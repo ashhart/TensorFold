@@ -280,3 +280,98 @@ tf_mg_post_norm_residual_fused(float* __restrict__ residual, const uint16_t* __r
         }
     }
 }
+
+// Tree-mode NeoX RoPE + KV write: RoPE uses rope_pos[row] while K/V writes to contiguous slot (kv_base + row).
+extern "C" __global__ void __launch_bounds__(64)
+tf_mg_rope_neox_kv_write_tree(uint16_t* __restrict__ q_io, const uint16_t* __restrict__ k_in,
+                              const uint16_t* __restrict__ v_in, uint16_t* __restrict__ k_cache,
+                              uint16_t* __restrict__ v_cache, const int64_t* __restrict__ rope_pos,
+                              const int64_t* __restrict__ kv_base_dev, const double* __restrict__ inv_freq,
+                              int q_heads, int kv_heads, int head_dim, int64_t kv_slots, int ring_window,
+                              float qk_scale, float eps, int is_fp16) {
+    __shared__ float s_warp[2];
+    const int head_idx = static_cast<int>(blockIdx.x);
+    const int64_t row = blockIdx.y;
+    const int p = threadIdx.x;
+    const int half = head_dim >> 1;
+    if (head_idx >= q_heads + kv_heads || p >= half) return;
+
+    const int64_t pos = rope_pos[row];
+    const int64_t kv_pos = kv_base_dev[0] + row;
+    if (pos < 0 || kv_pos < 0 || kv_slots <= 0) return;
+    const int64_t slot = ring_window > 0 ? (kv_pos % kv_slots) : kv_pos;
+    if (slot < 0 || slot >= kv_slots) return;
+
+    const bool is_q = (head_idx < q_heads);
+    const int h = is_q ? head_idx : (head_idx - q_heads);
+    const int64_t src_off = (row * static_cast<int64_t>(is_q ? q_heads : kv_heads) + h) * head_dim;
+    const uint16_t* src = is_q ? q_io : k_in;
+
+    const float a0 = mg_cuda::load_f16_or_bf16(src, src_off + p, is_fp16);
+    const float a1 = mg_cuda::load_f16_or_bf16(src, src_off + p + half, is_fp16);
+    float ss = __fmaf_rn(a0, a0, __fmul_rn(a1, a1));
+    ss = mg_cuda::warp_sum(ss);
+    if ((p & 31) == 0) s_warp[p >> 5] = ss;
+    __syncthreads();
+    const float total_ss = (half > 32) ? __fadd_rn(s_warp[0], s_warp[1]) : s_warp[0];
+
+    const float mult = is_q ? __fmul_rn(mg_cuda::rms_scale(total_ss, head_dim, eps), qk_scale)
+                            : mg_cuda::rms_scale(total_ss, head_dim, eps);
+    const float x0 = mg_cuda::round_f16_or_bf16(__fmul_rn(a0, mult), is_fp16);
+    const float x1 = mg_cuda::round_f16_or_bf16(__fmul_rn(a1, mult), is_fp16);
+
+    float y0 = x0;
+    float y1 = x1;
+    if (inv_freq != nullptr) {
+        constexpr double kInvTwoPi = 0.15915494309189533577;
+        constexpr double kTwoPi = 6.28318530717958647692;
+        const double ang = static_cast<double>(pos) * __ldg(inv_freq + p);
+        const double red = ang - rint(ang * kInvTwoPi) * kTwoPi;
+        float s_ang, c_ang;
+        __sincosf(static_cast<float>(red), &s_ang, &c_ang);
+        y0 = __fsub_rn(__fmul_rn(x0, c_ang), __fmul_rn(x1, s_ang));
+        y1 = __fmaf_rn(x0, s_ang, __fmul_rn(x1, c_ang));
+    }
+
+    if (is_q) {
+        q_io[src_off + p] = mg_cuda::store_f16_or_bf16(y0, is_fp16);
+        q_io[src_off + p + half] = mg_cuda::store_f16_or_bf16(y1, is_fp16);
+    } else {
+        const int64_t dst_off = (slot * static_cast<int64_t>(kv_heads) + h) * head_dim;
+        k_cache[dst_off + p] = mg_cuda::store_f16_or_bf16(y0, is_fp16);
+        k_cache[dst_off + p + half] = mg_cuda::store_f16_or_bf16(y1, is_fp16);
+        v_cache[dst_off + p] = v_in[src_off + p];
+        v_cache[dst_off + p + half] = v_in[src_off + p + half];
+    }
+}
+
+struct KvLayerDesc {
+    uint64_t k_off;
+    uint64_t v_off;
+    int64_t kv_slots;
+    int32_t ring_window;
+    int32_t pad;
+};
+
+// In-place compaction across all 52 target KV layers: moves kept tree path slots [base + path[i]] -> [base + i].
+extern "C" __global__ void __launch_bounds__(256)
+tf_mg_kv_compact_path(uint8_t* __restrict__ stream_base, const KvLayerDesc* __restrict__ layers,
+                      int64_t kv_base, uint64_t path_nibbles, int kept_len, int kv_elems) {
+    const int li = static_cast<int>(blockIdx.x);
+    const KvLayerDesc desc = layers[li];
+    const int stride_u2 = kv_elems >> 2;
+    uint2* k_ptr = reinterpret_cast<uint2*>(stream_base + desc.k_off);
+    uint2* v_ptr = reinterpret_cast<uint2*>(stream_base + desc.v_off);
+    for (int i = 1; i < kept_len; ++i) {
+        const int src = static_cast<int>((path_nibbles >> (i * 4)) & 0xFULL);
+        if (src == i) continue;
+        const int64_t s_pos = kv_base + src;
+        const int64_t d_pos = kv_base + i;
+        const int64_t s_slot = (desc.ring_window > 0) ? (s_pos % desc.kv_slots) : s_pos;
+        const int64_t d_slot = (desc.ring_window > 0) ? (d_pos % desc.kv_slots) : d_pos;
+        for (int c = threadIdx.x; c < stride_u2; c += 256) {
+            k_ptr[d_slot * stride_u2 + c] = k_ptr[s_slot * stride_u2 + c];
+            v_ptr[d_slot * stride_u2 + c] = v_ptr[s_slot * stride_u2 + c];
+        }
+    }
+}

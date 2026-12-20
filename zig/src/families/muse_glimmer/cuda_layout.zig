@@ -7,7 +7,7 @@ const Dtype = cfg_mod.Dtype;
 pub const kv_align: u64 = 256;
 pub const default_safety_reserve: u64 = 1 << 30;
 pub const default_workspace_bytes: usize = 32 << 20;
-pub const max_logit_rows: usize = 64;
+pub const max_logit_rows: usize = 128;
 
 pub const TensorEntry = struct {
     name: []const u8,

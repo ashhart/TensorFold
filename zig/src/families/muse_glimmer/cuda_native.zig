@@ -90,7 +90,7 @@ pub fn open(
     o: Options,
 ) !Loaded {
     if (kernels_dir != null) return error.CapturedKernels;
-    if (o.lanes_fixed and o.lanes > be.round_rows) return error.ParallelPastRound;
+    if (o.lanes_fixed and o.lanes > be.max_streams_cap) return error.ParallelPastRound;
     const own = try gpa.create(Owned);
     errdefer gpa.destroy(own);
     own.gpa = gpa;
@@ -113,7 +113,7 @@ pub fn open(
     if (context == 0) return error.ContextOverWindow;
     const chunk_rows: usize = @min(be.prompt_rows, context);
     const room: u64 = if (o.room) |r| r.read(r.ctx) orelse 0 else std.math.maxInt(u64);
-    const asked: usize = @intCast(std.math.clamp(o.lanes, 1, be.round_rows));
+    const asked: usize = @intCast(std.math.clamp(o.lanes, 1, be.max_streams_cap));
     const per_slot_logits: u64 = be.MuseGlimmer.openBytes(own.weights.config.vocab, 1);
     const df_wts: u64 = if (o.drafts and o.drafter != null) try drafterWeightBytes(gpa, io, o) else 0;
     const df_stream_ring: u64 = if (o.drafts and o.drafter != null) 44 * 1024 * 1024 else 0;
@@ -161,7 +161,7 @@ pub fn open(
     return .{
         .backend = own.served.backend(),
         .facts = own.served.facts(),
-        .rows = @intCast(be.max_window),
+        .rows = @intCast(own.served.windowCap()),
         .stream_bytes = std.math.cast(usize, per_stream_total) orelse return error.OutOfMemory,
         .free_streams = @intCast(streams),
         .draft_kind = if (own.drafter != null) "DFlash2" else null,

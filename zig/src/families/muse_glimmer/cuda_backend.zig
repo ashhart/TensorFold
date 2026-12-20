@@ -5,26 +5,18 @@ const lanes = @import("lanes");
 const fwd = @import("cuda_forward.zig");
 const snap = @import("cuda_snapshot.zig");
 const topk_mod = @import("cuda_topk.zig");
+const tree_mod = @import("cuda_tree.zig");
 
 const be = lanes.backend;
 const Stream = lanes.Stream;
 
-pub const max_window: usize = 16;
-pub const prompt_rows: usize = 512;
-pub const round_rows: usize = 64;
+pub const max_window: usize = 128;
+pub const max_draft_held: usize = 16;
+pub const prompt_rows: usize = 1024;
+pub const round_rows: usize = 128;
+pub const max_streams_cap: usize = 64;
 const handle_ring: usize = 2048;
 const snap_stage_bytes: usize = 16 << 20;
-
-const df_window_costs = [_]lanes.config.Cost{
-    .{ .width = 1, .ms = 11.70 },  .{ .width = 2, .ms = 11.71 },  .{ .width = 3, .ms = 11.72 },  .{ .width = 4, .ms = 11.73 },
-    .{ .width = 5, .ms = 11.74 },  .{ .width = 6, .ms = 11.75 },  .{ .width = 7, .ms = 11.76 },  .{ .width = 8, .ms = 11.77 },
-    .{ .width = 9, .ms = 11.78 },  .{ .width = 10, .ms = 11.79 }, .{ .width = 11, .ms = 11.80 }, .{ .width = 12, .ms = 11.81 },
-    .{ .width = 13, .ms = 11.82 }, .{ .width = 14, .ms = 11.83 }, .{ .width = 15, .ms = 11.84 }, .{ .width = 16, .ms = 11.85 },
-};
-
-const df_prior = [_]f64{
-    0.92, 0.86, 0.80, 0.74, 0.68, 0.62, 0.56, 0.50, 0.45, 0.40, 0.35, 0.30, 0.25, 0.20, 0.16,
-};
 
 const Lane = struct {
     slot: usize,
@@ -32,8 +24,14 @@ const Lane = struct {
     base: u64 = 0,
     fill: ?usize = null,
     rows: std.ArrayList(u32) = .empty,
-    held: [max_window]u32 = @splat(0),
+    held: [max_draft_held]u32 = @splat(0),
+    held_parents: [max_draft_held]i32 = @splat(-1),
     held_count: usize = 0,
+    held_is_tree: bool = false,
+    last_was_tree: bool = false,
+    last_row_off: u32 = 0,
+    last_wrote_taps: bool = false,
+    kept_applied: bool = true,
     last_logits: u64,
     last_pick: fwd.Pick = .{ .token = 0, .nonfinite = false },
     has_last_logits: bool = false,
@@ -83,7 +81,7 @@ pub const MuseGlimmer = struct {
         errdefer gpa.free(host_logits);
         // Only enable GPU Top-K & pinned host staging on real CUDA engines (q4_ops attached).
         var topk: ?topk_mod.TopkSampler = if (engine.q4_ops != null)
-            topk_mod.TopkSampler.init(gpa, d, engine.ops, max_window, vocab) catch null
+            topk_mod.TopkSampler.init(gpa, d, engine.ops, @min(max_window, engine.max_logit_rows), vocab) catch null
         else
             null;
         errdefer if (topk) |*t| t.deinit();
@@ -129,39 +127,40 @@ pub const MuseGlimmer = struct {
         };
     }
 
+    pub fn windowCap(x: *const MuseGlimmer) usize {
+        return @min(max_window, x.engine.max_logit_rows);
+    }
+
     pub fn facts(x: *const MuseGlimmer) lanes.Model {
+        const win_cap = x.windowCap();
+        const batch_cap = @min(round_rows, x.engine.max_logit_rows);
+        const streams_cap = @min(x.engine.kv.streams, max_streams_cap);
+        const first_copy: u32 = @intCast(@min(@as(usize, 64), win_cap));
+        var m: lanes.Model = .{
+            .copy_drafts = true,
+            .root_copies = true,
+            .context_copies = false,
+            .copy_match = 6,
+            .first_copy_rows = first_copy,
+            .exact_width = @intCast(win_cap),
+            .gpu_tokens = false,
+            .hidden_rows = true,
+            .batch_rows = @intCast(batch_cap),
+            .max_streams = @intCast(streams_cap),
+        };
         if (x.engine.drafter) |dr| {
             const B = dr.c.block_size;
-            return .{
-                .root_copies = false,
-                .context_copies = false,
-                .exact_width = max_window,
-                .gpu_tokens = false,
-                .mtp = true,
-                .speculate = true,
-                .speculate_early = false,
-                .plain_guard = false,
-                .draft_streams = true,
-                .drafts = B - 1,
-                .mtp_step_ms = 0.02,
-                .window_costs = df_window_costs[0..B],
-                .draft_prior = df_prior[0..@min(B - 1, df_prior.len)],
-                .hidden_rows = true,
-                .batch_rows = round_rows,
-                .max_streams = @intCast(@min(x.engine.kv.streams, round_rows)),
-            };
+            m.mtp = true;
+            m.speculate = true;
+            m.speculate_early = false;
+            m.plain_guard = false;
+            m.draft_streams = true;
+            m.drafts = B - 1;
+            m.mtp_step_ms = 0.02;
+            m.window_costs = if (win_cap > B) &tree_mod.df_window_costs else tree_mod.df_window_costs[0..@min(B, win_cap)];
+            m.draft_prior = tree_mod.df_prior[0..@min(B - 1, tree_mod.df_prior.len)];
         }
-        return .{
-            .root_copies = false,
-            .context_copies = false,
-            .exact_width = max_window,
-            .gpu_tokens = false,
-            .mtp = false,
-            .speculate = false,
-            .hidden_rows = true,
-            .batch_rows = round_rows,
-            .max_streams = @intCast(@min(x.engine.kv.streams, round_rows)),
-        };
+        return m;
     }
 
     const vtable: be.Backend.VTable = .{
@@ -174,6 +173,7 @@ pub const MuseGlimmer = struct {
         .verify = verify,
         .keep = keep,
         .draft = draft,
+        .tree = treeFn,
         .held = heldFn,
         .release = release,
         .reports_fill = true,
@@ -207,7 +207,7 @@ pub const MuseGlimmer = struct {
         if (p.len == 0) return error.EmptyPrompt;
         if (s.images.len > 0) return error.VisionNotEnabled;
         const total_need = std.math.add(u64, @intCast(p.len), @intCast(s.max_new)) catch return error.PastContext;
-        const with_win = std.math.add(u64, total_need, max_window) catch return error.PastContext;
+        const with_win = std.math.add(u64, total_need, x.windowCap()) catch return error.PastContext;
         if (with_win > @as(u64, x.engine.kv.plan.context)) return error.PastContext;
         const gop = try x.lanes_map.getOrPut(x.gpa, s);
         if (!gop.found_existing) {
@@ -441,28 +441,38 @@ pub const MuseGlimmer = struct {
         defer x.gpa.free(chains);
         var total: usize = 0;
         if (windows.len != out.len) return error.BadWindow;
+        const is_tree = (windows.len == 1 and windows[0].parents != null);
         for (windows, chains, out) |w, *c, o| {
             if (w.held != 0 and x.engine.drafter == null) return error.NoHeldDrafts;
-            if (w.parents != null) return error.ChainsOnly;
+            if (w.parents != null and !is_tree) return error.ChainsOnly;
             if (w.masks.len != 0) return error.StructuresUnsupported;
             const l = x.lanes_map.getPtr(w.stream) orelse return error.UnknownStream;
             if (w.held > l.held_count) return error.BadWindow;
-            if (w.rows() > max_window) return error.WindowTooWide;
+            if (w.rows() > x.windowCap()) return error.WindowTooWide;
             x.invalidateSlot(l.slot);
             l.base = l.len;
             l.has_last_logits = false;
+            l.last_was_tree = is_tree;
+            l.last_row_off = @intCast(total);
+            l.kept_applied = false;
             l.rows.clearRetainingCapacity();
             try l.rows.append(x.gpa, w.pending);
             if (w.held > 0) try l.rows.appendSlice(x.gpa, l.held[0..w.held]);
             if (w.tokens.len > 0) try l.rows.appendSlice(x.gpa, w.tokens);
             const n = l.rows.items.len;
             if (w.positions.len != n or o.sampled.len < n or o.drafts.len < n - 1) return error.BadWindow;
-            for (w.positions, 0..) |pos, r| if (pos != l.base + @as(u64, r) + 1) return error.PositionMismatch;
+            if (!is_tree) {
+                for (w.positions, 0..) |pos, r| if (pos != l.base + @as(u64, r) + 1) return error.PositionMismatch;
+            }
             c.* = .{ .slot = l.slot, .p0 = l.base, .tokens = l.rows.items };
-            total += l.rows.items.len;
+            total += n;
         }
         if (total > round_rows) return error.RoundTooWide;
-        try x.engine.forwardChains(chains, 0, total);
+        if (is_tree) {
+            try x.engine.forwardTree(chains[0].slot, chains[0].p0, chains[0].tokens, windows[0].parents.?);
+        } else {
+            try x.engine.forwardChains(chains, 0, total);
+        }
 
         var prelaunched_w0 = false;
         if (windows.len == 1) {
@@ -474,10 +484,12 @@ pub const MuseGlimmer = struct {
 
         var picks: [round_rows]fwd.Pick = undefined;
         try x.engine.readPicks(picks[0..total]);
+        const wrote_taps = x.engine.drafter != null and total <= x.engine.drafter.?.max_ctx_rows;
         const row_bytes: u64 = @as(u64, x.engine.w.config.vocab) * @sizeOf(f32);
         var at: usize = 0;
         for (windows, out, 0..) |w, o, wi| {
             const l = x.lanes_map.getPtr(w.stream).?;
+            l.last_wrote_taps = wrote_taps;
             const n = l.rows.items.len;
             const win_logits = x.engine.sc.logits + @as(u64, at) * row_bytes;
             if (x.topk) |*tk| if (w.stream.sampling) |smp| if (tk.canUse(smp, n)) {
@@ -499,21 +511,28 @@ pub const MuseGlimmer = struct {
         }
     }
 
+    fn applyKept(x: *MuseGlimmer, l: *Lane, path: []const u32) !void {
+        if (l.kept_applied) return;
+        if (path.len == 0 or path.len > l.rows.items.len) return error.EmptyPath;
+        if (l.last_was_tree) {
+            try x.engine.compactTreePath(l.slot, l.base, l.rows.items.len, path);
+        } else {
+            for (path, 0..) |r, i| if (r != i) return error.ChainsOnly;
+        }
+        l.len = l.base + @as(u64, path.len);
+        if (x.engine.drafter) |dr| if (l.last_wrote_taps) {
+            const off: u32 = if (l.last_was_tree) 0 else l.last_row_off;
+            const pos = x.engine.sc.positions + @as(u64, off) * @sizeOf(i64);
+            try dr.encodeContextUpdateAt(x.engine.s, @intCast(l.slot), off, @intCast(path.len), pos);
+        };
+        l.kept_applied = true;
+    }
+
     fn keep(ptr: *anyopaque, windows: []const be.Window, paths: []const []const u32) anyerror!void {
         const x = self(ptr);
         for (windows, paths) |w, path| {
             const l = x.lanes_map.getPtr(w.stream) orelse return error.UnknownStream;
-            if (path.len == 0 or path.len > l.rows.items.len) return error.EmptyPath;
-            for (path, 0..) |r, i| if (r != i) return error.ChainsOnly;
-            l.len = l.base + @as(u64, path.len);
-        }
-        if (x.engine.drafter) |dr| {
-            var row_off: u32 = 0;
-            for (windows, paths) |w, path| {
-                const l = x.lanes_map.getPtr(w.stream).?;
-                try dr.encodeContextUpdateAt(x.engine.s, @intCast(l.slot), row_off, @intCast(path.len), x.engine.sc.positions);
-                row_off += @intCast(l.rows.items.len);
-            }
+            try x.applyKept(l, path);
         }
     }
 
@@ -528,6 +547,7 @@ pub const MuseGlimmer = struct {
             if (req.lanes != null) return error.ChainsOnly;
             const l = x.lanes_map.getPtr(req.stream) orelse return error.UnknownStream;
             l.held_count = 0;
+            if (req.rows) |rows| try x.applyKept(l, rows);
             if (req.depth == 0) continue;
             const d: usize = @min(@as(usize, req.depth), max_d);
             const anchor_tok: u32 = if (req.follow.len > 0)
@@ -537,11 +557,25 @@ pub const MuseGlimmer = struct {
                 .handle => |h| try read(ptr, h),
             };
             x.invalidateSlot(l.slot);
+            l.held_is_tree = false;
             const pos0: u64 = req.position - 1;
-            try dr.runDraft(x.engine.s, x.engine.w, @intCast(l.slot), anchor_tok, pos0, 0, 0, x.engine.use_graphs);
-            try dr.readDrafts(x.engine.s, l.held[0..d]);
-            l.held_count = d;
+            if (x.engine.tree_ops != null and x.engine.w.q4 != null) {
+                const pr = tree_mod.makeParams(pos0, req.stream.sampling, d);
+                try dr.runDraftTree(x.engine.s, x.engine.w, @intCast(l.slot), anchor_tok, pos0, pr, x.engine.use_graphs);
+                const got = try dr.readDraftTree(x.engine.s, l.held[0..d], l.held_parents[0..d]);
+                l.held_count = got;
+                l.held_is_tree = got > 0 and !tree_mod.isChainDraftParents(l.held_parents[0..got]);
+            } else {
+                try dr.runDraft(x.engine.s, x.engine.w, @intCast(l.slot), anchor_tok, pos0, 0, 0, x.engine.use_graphs);
+                try dr.readDrafts(x.engine.s, l.held[0..d]);
+                l.held_count = d;
+            }
         }
+    }
+
+    fn treeFn(ptr: *anyopaque, s: *Stream, gpa: std.mem.Allocator) anyerror!?lanes.stream.Held {
+        const l = self(ptr).lanes_map.getPtr(s) orelse return null;
+        return tree_mod.dupeHeldTree(gpa, l.held_is_tree, l.held[0..l.held_count], l.held_parents[0..l.held_count]);
     }
 
     fn heldFn(ptr: *anyopaque, s: *Stream, out: []u32) anyerror!void {

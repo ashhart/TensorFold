@@ -12,6 +12,7 @@ const cvec_mod = @import("cuda_cvec.zig");
 const df2_mod = @import("cuda_dflash2.zig");
 const graph_mod = @import("cuda_graph.zig");
 const q4_fwd = @import("cuda_q4_forward.zig");
+const tree_mod = @import("cuda_tree.zig");
 
 const Config = cfg_mod.Config;
 const DeviceBuffer = cuda.DeviceBuffer;
@@ -55,6 +56,9 @@ pub const Scratch = struct {
     part_l: u64 = 0,
     q4_splitk: u64 = 0,
     rope_inv_freq: u64 = 0,
+    tree_masks: u64 = 0,
+    tree_base_dev: u64 = 0,
+    kv_layers: u64 = 0,
 };
 
 /// Executes exact BF16/FP16 and native Meta fractional_q4 Muse-Glimmer-1.5-30B prefill, decode, and DFlash-2 verify.
@@ -64,6 +68,8 @@ pub const Engine = struct {
     s: cuda.Stream,
     ops: *const kernels.Ops,
     q4_ops: ?*const q4k.Q4Ops = null,
+    tree_ops: ?tree_mod.TreeOps = null,
+    active_tree: bool = false,
     w: *const weights.Weights,
     kv: *kv_mod.KvCache,
     lin: *linear.LinearRunner,
@@ -75,6 +81,8 @@ pub const Engine = struct {
     max_logit_rows: usize,
     host_ids: []u32,
     host_pos: []i64,
+    host_tree_masks: [16]u16 = @splat(0),
+    host_tree_base: [1]i64 = .{0},
     sc: Scratch,
     buffers: std.ArrayList(DeviceBuffer) = .empty,
     scratch_bytes: u64 = 0,
@@ -93,7 +101,7 @@ pub const Engine = struct {
         const cfg = &w.config;
         const elem: usize = cfg.dtype.byteSize();
         const rows = max_batch_rows;
-        const logit_rows = @min(rows, layout.max_logit_rows);
+        const logit_rows: usize = @min(rows, layout.max_logit_rows);
         const h = cfg.hidden;
         const q_dim = cfg.heads * cfg.head_dim;
         const kv_dim = cfg.kv_heads * cfg.head_dim;
@@ -141,7 +149,7 @@ pub const Engine = struct {
     /// Attach Q4/fused/Split-KV kernel module, allocate Split-KV partial scratch, and enable CUDA Graphs.
     pub fn attachTurbo(e: *Engine, q4_ops: *const q4k.Q4Ops, enable_graphs: bool) !void {
         const cfg = &e.w.config;
-        const p_rows = @min(e.max_batch_rows, splitkv_chunk_rows);
+        const p_rows: usize = @min(e.max_batch_rows, splitkv_chunk_rows);
         const slots = p_rows * cfg.heads * splitkv_global_splits;
         e.sc.part_o = try e.allocBuf(slots * cfg.head_dim * @sizeOf(f32));
         e.sc.part_m = try e.allocBuf(slots * @sizeOf(f32));
@@ -164,6 +172,13 @@ pub const Engine = struct {
         }
         e.sc.rope_inv_freq = try e.allocBuf(half * @sizeOf(f64));
         try e.d.check(e.d.api.cuMemcpyHtoD_v2(e.sc.rope_inv_freq, inv_host.ptr, half * @sizeOf(f64)), "cuMemcpyHtoD");
+        e.tree_ops = tree_mod.TreeOps.load(&e.ops.ops_mod) catch null;
+        e.sc.tree_masks = try e.allocBuf(32);
+        e.sc.tree_base_dev = try e.allocBuf(16);
+        const descs = try tree_mod.buildLayerDescs(e.gpa, e.kv);
+        defer e.gpa.free(descs);
+        e.sc.kv_layers = try e.allocBuf(descs.len * @sizeOf(tree_mod.KvLayerDesc));
+        try e.d.check(e.d.api.cuMemcpyHtoD_v2(e.sc.kv_layers, descs.ptr, descs.len * @sizeOf(tree_mod.KvLayerDesc)), "cuMemcpyHtoD");
         e.q4_ops = q4_ops;
         e.use_graphs = enable_graphs;
         e.graphs.enabled = enable_graphs;
@@ -230,7 +245,7 @@ pub const Engine = struct {
         try e.uploadAsync(e.sc.ids, std.mem.sliceAsBytes(host_ids));
         try e.uploadAsync(e.sc.positions, std.mem.sliceAsBytes(host_pos));
 
-        const write_taps = e.drafter != null and chains.len == 1 and total_rows <= e.drafter.?.max_ctx_rows;
+        const write_taps = e.drafter != null and total_rows <= e.drafter.?.max_ctx_rows;
         if (e.use_graphs and chains.len == 1 and total_rows <= 16) {
             const Ctx = struct { eng: *Engine, slot: usize, rows: usize, ef: usize, ec: usize, taps: bool };
             const ctx: Ctx = .{ .eng = e, .slot = chains[0].slot, .rows = total_rows, .ef = emit_from, .ec = emit_count, .taps = write_taps };
@@ -274,7 +289,7 @@ pub const Engine = struct {
         const dt = cfg.dtype;
         const sm_scale: f32 = cfg.smScaleF32();
         if (e.q4_ops) |q4_ops| {
-            if (rows >= 32) {
+            if (rows > 128) {
                 if (dt == .bf16) {
                     try q4_ops.launchGqaFlashMma(e.s, rows, q_ptr, k_cache, v_cache, g_ptr, a_ptr, p_ptr, 0, 0, 0, @intCast(cfg.heads), @intCast(cfg.kv_heads), kv_slots, ring_win, 1, sm_scale);
                 } else {
@@ -283,52 +298,22 @@ pub const Engine = struct {
                 return;
             }
             if (e.sc.part_o != 0) {
-                const splits: u32 = if (is_full) splitkv_global_splits else splitkv_sliding_splits;
+                const splits: u32 = if (rows <= 16)
+                    (if (is_full) splitkv_global_splits else splitkv_sliding_splits)
+                else if (rows <= 32)
+                    8
+                else
+                    4;
                 const q_row_bytes: u64 = @as(u64, cfg.heads * cfg.head_dim) * dt.byteSize();
                 var off: u32 = 0;
                 while (off < rows) {
                     const take: u32 = @min(@as(u32, splitkv_chunk_rows), rows - off);
                     if (dt == .bf16) {
-                        try q4_ops.launchGqaFlashMma(
-                            e.s,
-                            take,
-                            q_ptr + @as(u64, off) * q_row_bytes,
-                            k_cache,
-                            v_cache,
-                            g_ptr + @as(u64, off) * q_row_bytes,
-                            a_ptr + @as(u64, off) * q_row_bytes,
-                            p_ptr + @as(u64, off) * @sizeOf(i64),
-                            e.sc.part_o,
-                            e.sc.part_m,
-                            e.sc.part_l,
-                            @intCast(cfg.heads),
-                            @intCast(cfg.kv_heads),
-                            kv_slots,
-                            ring_win,
-                            splits,
-                            sm_scale,
-                        );
+                        const tm = if (e.active_tree) e.sc.tree_masks else 0;
+                        const tb = if (e.active_tree) e.sc.tree_base_dev else 0;
+                        try q4_ops.launchGqaFlashMmaEx(e.s, take, q_ptr + @as(u64, off) * q_row_bytes, k_cache, v_cache, g_ptr + @as(u64, off) * q_row_bytes, a_ptr + @as(u64, off) * q_row_bytes, p_ptr + @as(u64, off) * @sizeOf(i64), tm, tb, e.sc.part_o, e.sc.part_m, e.sc.part_l, @intCast(cfg.heads), @intCast(cfg.kv_heads), kv_slots, ring_win, splits, sm_scale);
                     } else {
-                        try q4_ops.launchGqaSplitKvGated(
-                            e.s,
-                            take,
-                            q_ptr + @as(u64, off) * q_row_bytes,
-                            k_cache,
-                            v_cache,
-                            g_ptr + @as(u64, off) * q_row_bytes,
-                            a_ptr + @as(u64, off) * q_row_bytes,
-                            p_ptr + @as(u64, off) * @sizeOf(i64),
-                            e.sc.part_o,
-                            e.sc.part_m,
-                            e.sc.part_l,
-                            @intCast(cfg.heads),
-                            @intCast(cfg.kv_heads),
-                            kv_slots,
-                            ring_win,
-                            splits,
-                            sm_scale,
-                            dt,
-                        );
+                        try q4_ops.launchGqaSplitKvGated(e.s, take, q_ptr + @as(u64, off) * q_row_bytes, k_cache, v_cache, g_ptr + @as(u64, off) * q_row_bytes, a_ptr + @as(u64, off) * q_row_bytes, p_ptr + @as(u64, off) * @sizeOf(i64), e.sc.part_o, e.sc.part_m, e.sc.part_l, @intCast(cfg.heads), @intCast(cfg.kv_heads), kv_slots, ring_win, splits, sm_scale, dt);
                     }
                     off += take;
                 }
@@ -546,6 +531,48 @@ pub const Engine = struct {
         try e.readPicks(&pick);
         if (pick[0].nonfinite) return error.NonFiniteLogits;
         return pick[0];
+    }
+
+    /// Execute one 16-node DFlash-2 tree verify pass (graph-captured, 0-ULP bit-exact to serial).
+    pub fn forwardTree(e: *Engine, slot: usize, base_pos: u64, tokens: []const u32, parents: []const i32) !void {
+        const n = tokens.len;
+        if (n == 0 or n > 16 or n != parents.len or slot >= e.kv.streams or e.tree_ops == null or e.w.q4 == null) return error.BadWindow;
+        if (base_pos + @as(u64, n) > @as(u64, e.kv.plan.context)) return error.PastContext;
+        for (tokens) |tok| if (tok >= e.w.config.vocab) return error.InvalidConfig;
+        try tree_mod.buildTreeMeta(base_pos, parents, e.host_pos[0..n], e.host_tree_masks[0..n]);
+        @memcpy(e.host_ids[0..n], tokens);
+        e.host_tree_base[0] = @intCast(base_pos);
+        try e.uploadAsync(e.sc.ids, std.mem.sliceAsBytes(e.host_ids[0..n]));
+        try e.uploadAsync(e.sc.positions, std.mem.sliceAsBytes(e.host_pos[0..n]));
+        try e.uploadAsync(e.sc.tree_masks, std.mem.sliceAsBytes(e.host_tree_masks[0..n]));
+        try e.uploadAsync(e.sc.tree_base_dev, std.mem.sliceAsBytes(&e.host_tree_base));
+        const write_taps = e.drafter != null and n <= e.drafter.?.max_ctx_rows;
+        e.active_tree = true;
+        defer e.active_tree = false;
+        if (e.use_graphs) {
+            const Ctx = struct { eng: *Engine, slot: usize, rows: usize, taps: bool };
+            const key: graph_mod.Key = .{ .slot = @intCast(slot), .rows = @intCast(n), .emit_from = 0, .emit_count = @intCast(n), .has_taps = write_taps, .has_cvec = e.hasActiveCvec(), .is_tree = true };
+            try e.graphs.run(e.s, key, Ctx{ .eng = e, .slot = slot, .rows = n, .taps = write_taps }, struct {
+                fn rec(c: Ctx) !void {
+                    try c.eng.runSingleSlotLayers(c.slot, c.rows, 0, c.rows, c.taps);
+                }
+            }.rec);
+            return;
+        }
+        try e.runSingleSlotLayers(slot, n, 0, n, write_taps);
+    }
+
+    /// Compact kept tree path KV & DFlash-2 taps to sequential slots [base_pos..base_pos+path.len-1].
+    pub fn compactTreePath(e: *Engine, slot: usize, base_pos: u64, max_rows: usize, path: []const u32) !void {
+        const nibs = try tree_mod.packPathNibbles(path, max_rows);
+        if (!tree_mod.isContiguousPath(path)) {
+            const tops = &(e.tree_ops orelse return error.BuiltWithoutKernels);
+            const kv_elems: u32 = @intCast(e.w.config.kv_heads * e.w.config.head_dim);
+            try tops.launchKvCompactPath(e.s, e.kv.stream_bufs[slot].ptr, e.sc.kv_layers, @intCast(e.w.config.layers), base_pos, nibs, @intCast(path.len), kv_elems);
+            if (e.drafter) |dr| try dr.compactTaps(e.s, nibs, @intCast(path.len));
+        }
+        for (0..path.len) |i| e.host_pos[i] = @intCast(base_pos + @as(u64, i));
+        try e.uploadAsync(e.sc.positions, std.mem.sliceAsBytes(e.host_pos[0..path.len]));
     }
 
     /// Single-token autoregressive decode step for one stream.

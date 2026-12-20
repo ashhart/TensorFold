@@ -182,7 +182,7 @@ pub const Q4Ops = struct {
         req_splits: u32,
     ) !void {
         if (m == 0 or n == 0 or k == 0) return;
-        const splits: u32 = if (m <= 32 and splitk_buf != 0 and req_splits > 1 and (k >> 8) >= req_splits) req_splits else 1;
+        const splits: u32 = if (m <= 16 and splitk_buf != 0 and req_splits > 1 and (k >> 8) >= req_splits) req_splits else 1;
         const dst: u64 = if (splits > 1) splitk_buf else out;
         var a: cuda.Args = .{};
         a.add(x);
@@ -194,10 +194,10 @@ pub const Q4Ops = struct {
         a.add(@as(i32, @intCast(k)));
         a.add(@as(i32, @intFromBool(out_f32)));
         a.add(@as(i32, @intCast(splits)));
-        if (m > 32) {
-            const gx: u32 = (n + 63) >> 6;
-            const gy: u32 = (m + 63) >> 6;
-            try cuda.launch.launch(o.gemm_mma_m64, .{ .grid = .{ .x = gx, .y = gy, .z = splits }, .block = .{ .x = 256 } }, s, &a);
+        if (m > 16) {
+            const gx: u32 = (m + 63) >> 6;
+            const gy: u32 = (n + 63) >> 6;
+            try cuda.launch.launch(o.gemm_mma_m64, .{ .grid = .{ .x = gx, .y = gy, .z = splits }, .block = .{ .x = 128 } }, s, &a);
         } else if (n >= 32768 and splits == 1) {
             const gx: u32 = (n + 127) >> 7;
             const gy: u32 = (m + 15) >> 4;
@@ -236,7 +236,7 @@ pub const Q4Ops = struct {
         req_splits: u32,
     ) !u32 {
         if (m == 0 or n == 0 or k == 0) return 1;
-        const splits: u32 = if (m <= 32 and splitk_buf != 0 and req_splits > 1 and (k >> 8) >= req_splits) req_splits else 1;
+        const splits: u32 = if (m <= 16 and splitk_buf != 0 and req_splits > 1 and (k >> 8) >= req_splits) req_splits else 1;
         const dst: u64 = if (splits > 1) splitk_buf else out;
         var a: cuda.Args = .{};
         a.add(x);
@@ -248,10 +248,10 @@ pub const Q4Ops = struct {
         a.add(@as(i32, @intCast(k)));
         a.add(@as(i32, @intFromBool(out_f32)));
         a.add(@as(i32, @intCast(splits)));
-        if (m > 32) {
-            const gx: u32 = (n + 63) >> 6;
-            const gy: u32 = (m + 63) >> 6;
-            try cuda.launch.launch(o.gemm_mma_m64, .{ .grid = .{ .x = gx, .y = gy, .z = splits }, .block = .{ .x = 256 } }, s, &a);
+        if (m > 16) {
+            const gx: u32 = (m + 63) >> 6;
+            const gy: u32 = (n + 63) >> 6;
+            try cuda.launch.launch(o.gemm_mma_m64, .{ .grid = .{ .x = gx, .y = gy, .z = splits }, .block = .{ .x = 128 } }, s, &a);
         } else {
             const gx: u32 = (n + 63) >> 6;
             const gy: u32 = (m + 15) >> 4;
@@ -312,9 +312,9 @@ pub const Q4Ops = struct {
         req_splits: u32,
     ) !void {
         if (m == 0) return;
-        if (m > 32) {
-            const gx_p: u32 = ((nq + 63) >> 6) + ((nk + 63) >> 6) + ((nv + 63) >> 6) + ((ng + 63) >> 6);
-            const gy_p: u32 = (m + 63) >> 6;
+        if (m > 16) {
+            const gy_p: u32 = ((nq + 63) >> 6) + ((nk + 63) >> 6) + ((nv + 63) >> 6) + ((ng + 63) >> 6);
+            const gx_p: u32 = (m + 63) >> 6;
             var ap: cuda.Args = .{};
             ap.add(x);
             ap.add(wq);
@@ -335,7 +335,7 @@ pub const Q4Ops = struct {
             ap.add(@as(i32, @intCast(ng)));
             ap.add(@as(i32, @intCast(m)));
             ap.add(@as(i32, @intCast(k)));
-            try cuda.launch.launch(o.qkvg_m64, .{ .grid = .{ .x = gx_p, .y = gy_p }, .block = .{ .x = 256 } }, s, &ap);
+            try cuda.launch.launch(o.qkvg_m64, .{ .grid = .{ .x = gx_p, .y = gy_p }, .block = .{ .x = 128 } }, s, &ap);
             return;
         }
         const splits: u32 = if (sk_buf != 0 and req_splits > 1 and (k >> 8) >= req_splits) req_splits else 1;
@@ -407,10 +407,10 @@ pub const Q4Ops = struct {
         a.add(@as(i32, @intCast(m)));
         a.add(@as(i32, @intCast(n)));
         a.add(@as(i32, @intCast(k)));
-        if (m > 32) {
-            const gx: u32 = (n + 31) >> 5;
-            const gy: u32 = (m + 63) >> 6;
-            try cuda.launch.launch(o.gate_up_swiglu_m64, .{ .grid = .{ .x = gx, .y = gy }, .block = .{ .x = 256 } }, s, &a);
+        if (m > 16) {
+            const gx: u32 = (m + 63) >> 6;
+            const gy: u32 = (n + 31) >> 5;
+            try cuda.launch.launch(o.gate_up_swiglu_m64, .{ .grid = .{ .x = gx, .y = gy }, .block = .{ .x = 128 } }, s, &a);
         } else {
             const gx: u32 = (n + 31) >> 5;
             const gy: u32 = (m + 15) >> 4;
@@ -528,6 +528,10 @@ pub const Q4Ops = struct {
         dtype: Dtype,
     ) !void {
         return attn_k.launchGqaPrefillFlash(o, s, rows, q, k_cache, v_cache, gate, out, positions, q_heads, kv_heads, kv_slots, ring_window, sm_scale, dtype);
+    }
+
+    pub fn launchGqaFlashMmaEx(o: *const Q4Ops, s: cuda.Stream, rows: u32, q: u64, k_cache: u64, v_cache: u64, gate: u64, out: u64, positions: u64, tree_masks: u64, tree_base_dev: u64, part_o: u64, part_m: u64, part_l: u64, q_heads: u32, kv_heads: u32, kv_slots: u64, ring_window: u32, splits: u32, sm_scale: f32) !void {
+        return attn_k.launchGqaFlashMmaEx(o, s, rows, q, k_cache, v_cache, gate, out, positions, tree_masks, tree_base_dev, part_o, part_m, part_l, q_heads, kv_heads, kv_slots, ring_window, splits, sm_scale);
     }
 
     pub fn launchGqaFlashMma(

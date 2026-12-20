@@ -15,6 +15,8 @@ pub const Df2Ops = struct {
     topk_p2: cuda.Function,
     walk: cuda.Function,
     prep_verify: cuda.Function,
+    tree_walk: cuda.Function,
+    taps_compact: cuda.Function,
 
     pub fn load(d: *const cuda.Driver) !Df2Ops {
         if (!kern.available) return error.BuiltWithoutKernels;
@@ -34,6 +36,8 @@ pub const Df2Ops = struct {
             .topk_p2 = try mod.function("tf_mg_df_topk_p2"),
             .walk = try mod.function("tf_mg_df_walk"),
             .prep_verify = try mod.function("tf_mg_df_prep_verify"),
+            .tree_walk = try mod.function("tf_mg_df_tree_walk"),
+            .taps_compact = try mod.function("tf_mg_df_taps_compact"),
         };
     }
 
