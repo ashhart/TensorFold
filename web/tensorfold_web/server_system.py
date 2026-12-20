@@ -131,7 +131,7 @@ def install(app, cat, kept, s, used, eng, notice=None):
             "backend_aliases": dict(hardware_estimator.BACKEND_ALIASES),
             "default_context_tokens": hardware_estimator.DEFAULT_CONTEXT_TOKENS,
             "vulkan_max_context": hardware_estimator.VULKAN_MAX_CONTEXT,
-            "cuda_release_sms": sorted(hardware_estimator.CUDA_RELEASE_SMS),
+            "cuda_release_sms": sorted(fit.CUDA_RELEASE_SMS),
         }
         return Response(content=json.dumps(payload, allow_nan=False), media_type="application/json")
 
