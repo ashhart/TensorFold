@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- glm(cuda): add opt-in TF_GLM_OVN_MLA_FUSEMERGE fused MLA chunk-and-merge kernels (#10593, carries #10470, thanks @BadAd84)
+
 - Load GPTQ group-128 int4 routed experts and LM head in Flash Next CUDA MoE and readout passes (BadAd84) (#10829)
 
 - Optimize core EXL3 Metal 4 NAX decode/verify (0-ULP) and add opt-in seq_128x64 prefill (mrv777) (#10836)
