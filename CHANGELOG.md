@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Wire GPU full sampler (`tf_sample_full_f32`), GPU FP32 grammar mask, and `root_copies` into NemoChonk Metal decode and tree verify (Carries #10729) (#10772)
+
 - Document NemoChonk `TF_NEMOCHONK_*` runtime environment flags and add registry/doc parity host tests (Carries #10673) (#10769)
 
 - Index rows and refs in `engram_io.Scheduler` for O(1) membership checks without changing scheduling order (Carries #10755) (#10767)
