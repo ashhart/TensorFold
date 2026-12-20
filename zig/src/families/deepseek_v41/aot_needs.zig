@@ -451,15 +451,9 @@ fn prompts(gpa: std.mem.Allocator, a: std.mem.Allocator, n: *Needs, cfg: *const 
         if (!(try seen.getOrPut(a, f)).found_existing) try starts.append(a, s);
     }
     for (starts.items) |s0| {
-        try @import("aot_sweep.zig").sweepPrefill(n, cfg, w, sv.o, layers, s0, @min(P, sv.o.limit - s0));
-        if (sv.mode == .cone) { // a cone pass: rows of a segment, layers 20 on
-            var rows: i64 = 1;
-            while (rows <= P and s0 + rows <= sv.o.limit) : (rows += 1) {
-                var pa = std.heap.ArenaAllocator.init(gpa);
-                defer pa.deinit();
-                _ = try n.program(try block_prefill.emitCone(pa.allocator(), cfg, w, sv.o, layers[try ced.decoderStart(cfg)..], rows, s0, s0));
-            }
-        }
+        const seg = @min(P, sv.o.limit - s0);
+        try @import("aot_sweep.zig").sweepPrefill(n, cfg, w, sv.o, layers, s0, seg);
+        if (sv.mode == .cone) try @import("aot_sweep.zig").sweepCone(gpa, n, cfg, w, sv.o, layers[try ced.decoderStart(cfg)..], s0, seg);
         try log.print("aot-needs: prefill from {d}, {d} programs, {d} variants\n", .{ s0, n.programs, n.keys.count() });
         try log.flush();
     }
@@ -492,12 +486,7 @@ fn prompts(gpa: std.mem.Allocator, a: std.mem.Allocator, n: *Needs, cfg: *const 
         const dec = layers[try ced.decoderStart(cfg)..];
         const c: Ctx = .{ .cfg = cfg, .w = w, .o = sv.o, .layers = dec, .rows = ced.keep };
         try scan(n, .{ .ctx = &c, .emit = decoderAt }, ced.keep, sv.o.limit - 1);
-        var m: i64 = 1;
-        while (m < ced.keep) : (m += 1) {
-            var pa = std.heap.ArenaAllocator.init(gpa);
-            defer pa.deinit();
-            _ = try n.program(try block_prefill.emitReplay(pa.allocator(), cfg, w, sv.o, dec, m, 0, .decoder));
-        }
+        try @import("aot_sweep.zig").sweepReplayShort(gpa, n, cfg, w, sv.o, dec, ced.keep);
         try log.print("aot-needs: CED decoder, {d} programs, {d} variants\n", .{ n.programs, n.keys.count() });
         try log.flush();
         if (sv.replay_runs) {
