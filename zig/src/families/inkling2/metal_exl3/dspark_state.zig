@@ -2,17 +2,19 @@
 const std = @import("std");
 const mtl = @import("metal");
 const kernels = @import("dspark_kernels.zig");
+const host = @import("../dspark_lanes.zig");
+const base = @import("../metal/dspark_state.zig");
 
-pub const hidden = 2304;
-pub const query = 3072;
-pub const kv = 1024;
-pub const intermediate = 9216;
-pub const rank = 256;
-pub const vocabulary = 200058;
-pub const block = 8;
-pub const absorb_rows = 64;
-pub const local_ring = std.mem.alignForward(usize, 1024 + block, 128);
-pub const tap_row_bytes: usize = 4 * hidden * 2;
+pub const hidden = base.hidden;
+pub const query = base.query;
+pub const kv = base.kv;
+pub const intermediate = base.intermediate;
+pub const rank = base.rank;
+pub const vocabulary = base.vocabulary;
+pub const block = base.block;
+pub const absorb_rows = base.absorb_rows;
+pub const local_ring = base.local_ring;
+pub const tap_row_bytes = base.tap_row_bytes;
 
 const fields = [_][]const u8{
     "ids",    "resid", "next_resid", "x",    "y",     "q_raw", "k_raw", "v_raw", "q",     "kb",         "vb", "attn",
@@ -85,10 +87,8 @@ pub const Scratch = struct {
     }
 };
 /// A global ring's rows come this many at a time.
-pub const global_step = 128;
-pub fn globalRing(capacity: usize) usize {
-    return std.mem.alignForward(usize, capacity, global_step);
-}
+pub const global_step = base.global_step;
+pub const globalRing = base.globalRing;
 
 /// The attention scratch: a score a (row, head) and key, or the tensor-unit path's partials where they need more.
 pub fn scoreBytes(capacity: usize) u64 {
@@ -96,18 +96,9 @@ pub fn scoreBytes(capacity: usize) u64 {
     return @max(@as(u64, 8 * 24 * 4) * (capacity + block), kernels.unitsBytes(chunks));
 }
 
-/// Two sliding layers hold two fixed K/V rings; layer 1 holds two global K/V rings.
-pub fn laneFixedBytes() u64 {
-    return 2 * 2 * local_ring * kv * 2 + hidden * 2;
-}
-
-pub fn laneTokenBytes() u64 {
-    return 2 * kv * 2;
-}
-
-pub fn laneBytes(capacity: usize) u64 {
-    return laneFixedBytes() + globalRing(capacity) * laneTokenBytes();
-}
+pub const laneFixedBytes = base.laneFixedBytes;
+pub const laneTokenBytes = base.laneTokenBytes;
+pub const laneBytes = base.laneBytes;
 
 pub const Lane = struct {
     k: [3]mtl.Buffer,
@@ -125,46 +116,19 @@ pub const Lane = struct {
 
     pub fn init(device: mtl.Device, capacity: usize) !Lane {
         if (capacity == 0 or capacity > 1048576) return error.DSparkLaneGeometry;
-        var l: Lane = .{ .k = undefined, .v = undefined, .rings = .{ local_ring, globalRing(capacity), local_ring }, .newest = undefined };
-        var made: usize = 0;
-        errdefer {
-            for (0..made) |i| {
-                l.k[i].deinit();
-                l.v[i].deinit();
-            }
-        }
-        for (l.rings, 0..) |ring, i| {
-            const bytes = ring * kv * 2;
-            l.k[i] = try device.buffer(bytes, mtl.ResourceOptions.private);
-            l.v[i] = device.buffer(bytes, mtl.ResourceOptions.private) catch |err| {
-                l.k[i].deinit();
-                return err;
-            };
-            made += 1;
-        }
-        l.newest = try device.buffer(hidden * 2, mtl.ResourceOptions.private);
+        var l: Lane = .{ .k = undefined, .v = undefined, .rings = host.rings(capacity), .newest = undefined };
+        try base.initLaneBuffers(device, l.rings, &l.k, &l.v, &l.newest);
         return l;
     }
 
     pub fn deinit(l: *Lane) void {
-        l.newest.deinit();
-        for (0..3) |i| {
-            l.k[i].deinit();
-            l.v[i].deinit();
-        }
+        base.deinitLaneBuffers(&l.k, &l.v, &l.newest);
         l.* = undefined;
     }
 };
 
-fn exactSnapBytes(end: usize, has_tail: bool) u64 {
-    const keys = @as(u64, @intCast(end)) + 2 * @as(u64, @intCast(@min(end, local_ring)));
-    return keys * @as(u64, kv) * 4 + hidden * 2 + if (has_tail) @as(u64, tap_row_bytes) else 0;
-}
-
-/// Upper bound on GPU-private snapshot bytes at `at` tokens (includes optional unabsorbed prompt-end tap row).
-pub fn snapBytes(at: usize) u64 {
-    return exactSnapBytes(at, true);
-}
+const exactSnapBytes = base.exactSnapBytes;
+pub const snapBytes = base.snapBytes;
 
 /// Compact GPU-private snapshot of a DSpark lane's live K/V rings, newest fused row, and optional tail tap.
 pub const Snap = struct {
@@ -209,7 +173,8 @@ pub const Snap = struct {
         const tail_off: ?usize = if (has_tail) @intCast(size - tap_row_bytes) else null;
         const buf = try device.buffer(@intCast(size), mtl.ResourceOptions.private);
         errdefer buf.deinit();
-        try blitSnap(queue, lane, buf, end, tail_tap, tail_off, false, "save");
+        const tail: ?base.Tail = if (tail_tap) |src| .{ .buf = src } else null;
+        try base.blitSnap(queue, lane, buf, end, tail, tail_off, false, "save");
         return .{ .buf = buf, .from = lane.from, .end = lane.end, .bytes_held = size, .tail_off = tail_off };
     }
 
@@ -219,49 +184,12 @@ pub const Snap = struct {
         if (snap.freed or lane.end != 0 or lane.from != 0 or end > lane.rings[1] or lane.rings[0] != local_ring or lane.rings[2] != local_ring or snap.bytes_held < need) {
             return error.DSparkSnapshotGeometry;
         }
-        try blitSnap(queue, lane, snap.buf, end, null, null, true, "restore");
+        try base.blitSnap(queue, lane, snap.buf, end, null, null, true, "restore");
         lane.from = snap.from;
         lane.end = snap.end;
         lane.held_len = 0;
     }
 };
-
-fn blitSnap(queue: mtl.Queue, lane: *const Lane, snap_buf: mtl.Buffer, end: usize, tail_src: ?mtl.Buffer, tail_off: ?usize, restoring: bool, comptime what: []const u8) !void {
-    const pool = mtl.objc.Pool.push();
-    defer pool.pop();
-    const cb = queue.commandBuffer();
-    const e = cb.blit();
-    var at: usize = 0;
-    for (0..3) |i| {
-        const live = if (i == 1) end else @min(end, local_ring);
-        const n = live * kv * 2;
-        if (n != 0) {
-            if (restoring) {
-                e.copy(snap_buf, at, lane.k[i], 0, n);
-                at += n;
-                e.copy(snap_buf, at, lane.v[i], 0, n);
-            } else {
-                e.copy(lane.k[i], 0, snap_buf, at, n);
-                at += n;
-                e.copy(lane.v[i], 0, snap_buf, at, n);
-            }
-            at += n;
-        }
-    }
-    if (restoring) {
-        e.copy(snap_buf, at, lane.newest, 0, hidden * 2);
-    } else {
-        e.copy(lane.newest, 0, snap_buf, at, hidden * 2);
-        if (tail_src) |src| e.copy(src, 0, snap_buf, tail_off.?, tap_row_bytes);
-    }
-    e.end();
-    cb.commit();
-    cb.wait();
-    if (cb.failure()) |msg| {
-        std.log.err("inkling2_loop DSpark snapshot {s}: {s}", .{ what, msg });
-        return error.GpuFailed;
-    }
-}
 
 comptime {
     if (local_ring != 1152 or laneTokenBytes() != 4096) @compileError("DSpark ring geometry drift");
