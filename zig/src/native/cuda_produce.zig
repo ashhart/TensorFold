@@ -32,7 +32,7 @@ pub const Produce = struct {
     lock: std.atomic.Mutex = .unlocked, // `held`: the engine thread adds, the serving thread releases
 
     pub fn exporter(p: *Produce) api.LaneHost.Export.Exporter {
-        return .{ .ptr = p, .snapshots = .{ .ptr = p, .vtable = &.{ .bytes = bytes, .save = save, .restore = restore, .drop = drop } }, .exported = exported, .failed = failed };
+        return .{ .ptr = p, .transport = .mcdma, .snapshots = .{ .ptr = p, .vtable = &.{ .bytes = bytes, .save = save, .restore = restore, .drop = drop } }, .exported = exported, .failed = failed };
     }
 
     /// Stops serving and frees every export still held (after the lane host stopped: no export comes in).
@@ -134,6 +134,7 @@ pub const Produce = struct {
     }
 
     fn record(p: *Produce, h: Handoff, tokens: []const u32, copy: *reuse.Copy) !void {
+        if (h.transport != .mcdma) return error.HandoffTransportMismatch;
         if (copy.format != .bf16) return error.Fp8KvCachesAreNotExported;
         const at: u32 = @intCast(tokens.len);
         const plan: hx.Plan = .{ .g = hs.qwen27, .s = hx.qwen27, .at = at, .block = block, .order = .cuda };
@@ -164,6 +165,7 @@ pub const Produce = struct {
 
     fn failed(ptr: *anyopaque, h: Handoff, reason: []const u8) void {
         const p: *Produce = @ptrCast(@alignCast(ptr));
+        if (h.transport != .mcdma) return;
         const why = if (std.mem.eql(u8, reason, "HeldExportsFull")) "the producer already holds TF_PRODUCE_HELD_GIB of exports; it refuses more until the decoder closes some" else reason;
         std.log.warn("mcdma handoff {x}: no export ({s})", .{ &h.id, why });
         p.table.add(h.id, "failed", .{ .failed = why }) catch {};

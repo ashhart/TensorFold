@@ -175,20 +175,35 @@ pub fn discover(a: Allocator, r: Runner, c: config.Config) !struct { config: con
 
 /// The command that writes cluster.json and starts `bin` node detached, its stdio off ssh, so ssh returns at once.
 pub fn nodeCommand(a: Allocator, json: []const u8, bin: []const u8, name: []const u8, leader: []const u8, model: []const u8) ![]const u8 {
+    return nodeCommandWithSecret(a, json, bin, name, leader, model, null);
+}
+
+/// Forward a validated owner-only key path; secret bytes never enter the launched command.
+pub fn nodeCommandWithSecret(a: Allocator, json: []const u8, bin: []const u8, name: []const u8, leader: []const u8, model: []const u8, rank_secret: ?[]const u8) ![]const u8 {
+    const secret_arg = if (rank_secret) |path| blk: {
+        if (!std.fs.path.isAbsolute(path)) return error.InvalidRankSecretPath;
+        for (path) |byte| if (byte < 0x20 or byte == 0x7f) return error.InvalidRankSecretPath;
+        break :blk try std.fmt.allocPrint(a, " --rank-secret {s}", .{try shellQuote(a, path)});
+    } else "";
     const b64 = try a.alloc(u8, std.base64.standard.Encoder.calcSize(json.len));
     _ = std.base64.standard.Encoder.encode(b64, json);
-    return std.fmt.allocPrint(a, "mkdir -p ~/.config/tensorfold ~/.cache/tensorfold && printf %s {s} | base64 --decode > ~/.config/tensorfold/cluster.json && {{ nohup {s} node --name {s} --leader {s} --model {s} --cluster ~/.config/tensorfold/cluster.json >> ~/.cache/tensorfold/node.log 2>&1 < /dev/null & echo started $!; }}", .{ try shellQuote(a, b64), try shellQuote(a, bin), try shellQuote(a, name), try shellQuote(a, leader), try shellQuote(a, model) });
+    return std.fmt.allocPrint(a, "mkdir -p ~/.config/tensorfold ~/.cache/tensorfold && printf %s {s} | base64 --decode > ~/.config/tensorfold/cluster.json && {{ nohup {s} node --name {s} --leader {s} --model {s} --cluster ~/.config/tensorfold/cluster.json{s} >> ~/.cache/tensorfold/node.log 2>&1 < /dev/null & echo started $!; }}", .{ try shellQuote(a, b64), try shellQuote(a, bin), try shellQuote(a, name), try shellQuote(a, leader), try shellQuote(a, model), secret_arg });
 }
 
 pub const Started = struct { name: []const u8, argv: []const []const u8, ok: bool };
 
 /// `serve --cluster`: start `tensorfold node` on every model node except the leader (this host).
 pub fn launch(a: Allocator, r: Runner, c: config.Config, json: []const u8, model: config.Model, leader: []const u8, dry: bool) ![]Started {
+    return launchWithSecret(a, r, c, json, model, leader, dry, null);
+}
+
+/// Start peers with the same selected command-line secret path as the leader.
+pub fn launchWithSecret(a: Allocator, r: Runner, c: config.Config, json: []const u8, model: config.Model, leader: []const u8, dry: bool, rank_secret: ?[]const u8) ![]Started {
     var out: std.ArrayList(Started) = .empty;
     for (model.nodes) |name| {
         if (std.mem.eql(u8, name, leader)) continue;
         const n = c.nodes[c.find(name) orelse return error.UnknownNode];
-        const argv = try sshArgv(a, c, n, try nodeCommand(a, json, n.bin orelse "tensorfold", name, leader, model.id));
+        const argv = try sshArgv(a, c, n, try nodeCommandWithSecret(a, json, n.bin orelse "tensorfold", name, leader, model.id, rank_secret));
         var ok = true;
         if (!dry) {
             const res = try r.run(r.ptr, a, name, argv);
@@ -201,7 +216,8 @@ pub fn launch(a: Allocator, r: Runner, c: config.Config, json: []const u8, model
 
 /// Write `c` back out as cluster.json (what `cluster init` prints for the owner to edit).
 pub fn writeJson(w: *std.Io.Writer, c: config.Config) !void {
-    try w.print("{{\n  \"schema\": \"{s}\",\n  \"cluster\": \"{s}\",\n  \"transport\": \"mcdma\",\n", .{ config.schema, c.name });
+    try w.print("{{\n  \"schema\": \"{s}\",\n  \"cluster\": \"{s}\",\n  \"transport\": \"{s}\",\n", .{ config.schema, c.name, @tagName(c.transport) });
+    if (c.rank_secret) |rs| try w.print("  \"rank_secret\": \"{s}\",\n", .{rs});
     if (c.ssh.user != null or c.ssh.key != null) {
         try w.writeAll("  \"ssh\": {");
         if (c.ssh.user) |u| try w.print(" \"user\": \"{s}\"{s}", .{ u, if (c.ssh.key != null) "," else "" });
@@ -217,6 +233,8 @@ pub fn writeJson(w: *std.Io.Writer, c: config.Config) !void {
         if (n.gpu_limit) |g| try w.print(", \"gpu_limit_gb\": {d:.1}", .{@as(f64, @floatFromInt(g)) / @as(f64, @floatFromInt(node.gib))});
         if (n.library) |l| try w.print(", \"library\": \"{s}\"", .{l});
         if (n.bin) |b| try w.print(", \"bin\": \"{s}\"", .{b});
+        if (n.data_port) |dp| try w.print(", \"data_port\": {d}", .{dp});
+        if (n.kv_port) |kp| try w.print(", \"kv_port\": {d}", .{kp});
         if (n.ports) |ps| {
             try w.writeAll(",\n      \"ports\": [");
             for (ps, 0..) |p, k| try w.print("{s}{{ \"device\": \"{s}\", \"peer\": \"{s}\", \"gbps\": {d} }}", .{ if (k == 0) "" else ", ", p.device, p.peer, p.gbps });

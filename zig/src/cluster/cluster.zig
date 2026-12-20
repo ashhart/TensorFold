@@ -22,6 +22,10 @@ pub const admission = @import("admission.zig");
 pub const exchange = @import("exchange.zig");
 pub const fabric_link = @import("fabric_link.zig");
 pub const mcdma_link = @import("mcdma_link.zig");
+pub const tcp_frame = @import("tcp_frame.zig");
+pub const tcp_link = @import("tcp_link.zig");
+pub const disagg_wire = @import("disagg_wire.zig");
+pub const disagg_handover = @import("disagg_handover.zig");
 pub const barrier = @import("barrier.zig");
 pub const round = @import("round.zig");
 pub const backend = @import("backend.zig");
@@ -38,4 +42,5 @@ test {
     std.testing.refAllDecls(@This());
     _ = @import("toy.zig");
     _ = @import("toy_cluster.zig");
+    _ = @import("disagg_tcp_test.zig");
 }

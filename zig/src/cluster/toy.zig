@@ -124,12 +124,12 @@ pub const Rank = struct {
 
     fn cache(r: *Rank, slot: u32, layer: u32, head: u32) !*std.ArrayList(f32) {
         const D = r.w.dims;
-        const got = try r.caches.getOrPut(r.gpa, slot);
-        if (!got.found_existing) {
-            got.value_ptr.* = try r.gpa.alloc(std.ArrayList(f32), D.layers * D.heads);
-            for (got.value_ptr.*) |*l| l.* = .empty;
-        }
-        return &got.value_ptr.*[layer * D.heads + head];
+        if (r.caches.get(slot)) |lists| return &lists[layer * D.heads + head];
+        const lists = try r.gpa.alloc(std.ArrayList(f32), D.layers * D.heads);
+        errdefer r.gpa.free(lists);
+        for (lists) |*l| l.* = .empty;
+        try r.caches.put(r.gpa, slot, lists);
+        return &lists[layer * D.heads + head];
     }
 
     pub fn keep(r: *Rank, slot: u32, len: u32) void {
@@ -141,6 +141,41 @@ pub const Rank = struct {
         const kv = r.caches.fetchRemove(slot) orelse return;
         for (kv.value) |*l| l.deinit(r.gpa);
         r.gpa.free(kv.value);
+    }
+
+    /// Reads the raw KV float slice [token, k|v, hd] for `(slot, layer, head)` if populated.
+    pub fn slotHeadKv(r: *const Rank, slot: u32, layer: u32, head: u32) ?[]const f32 {
+        const lists = r.caches.get(slot) orelse return null;
+        return lists[layer * r.w.dims.heads + head].items;
+    }
+
+    /// Installs exact transferred KV floats [token, k|v, hd] into `(slot, layer, head)` for disaggregated decode.
+    pub fn installSlotHeadKv(r: *Rank, slot: u32, layer: u32, head: u32, kv: []const f32) !void {
+        var replacement: std.ArrayList(f32) = .empty;
+        errdefer replacement.deinit(r.gpa);
+        try replacement.appendSlice(r.gpa, kv);
+        const c = try r.cache(slot, layer, head);
+        c.deinit(r.gpa);
+        c.* = replacement;
+    }
+
+    /// Prepares every head before a single publication; allocation failure preserves the previous slot.
+    pub fn installSlotHeads(r: *Rank, slot: u32, heads: []const []const f32) !void {
+        if (heads.len != r.w.dims.layers * r.w.dims.heads) return error.InvalidHeads;
+        const lists = try r.gpa.alloc(std.ArrayList(f32), heads.len);
+        for (lists) |*l| l.* = .empty;
+        errdefer {
+            for (lists) |*l| l.deinit(r.gpa);
+            r.gpa.free(lists);
+        }
+        for (lists, heads) |*l, kv| try l.appendSlice(r.gpa, kv);
+        const entry = try r.caches.getOrPut(r.gpa, slot);
+        const old = if (entry.found_existing) entry.value_ptr.* else null;
+        entry.value_ptr.* = lists;
+        if (old) |previous| {
+            for (previous) |*l| l.deinit(r.gpa);
+            r.gpa.free(previous);
+        }
     }
 
     /// This rank's share of one round; the leader (rank 0) receives every sampled row's full logits in `logits`.

@@ -2,14 +2,15 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/ashhart/TensorFold/zig/src/cluster/cluster.schema.json",
   "title": "TensorFold cluster",
-  "description": "Nodes, how the leader reaches them for the launch step, their MCDMA links, and per model the nodes, parallel layout and budgets. The data plane is MCDMA direct memory access only.",
+  "description": "Nodes, how the leader reaches them for the launch step, their MCDMA or authenticated TCP data plane, and per model the nodes, parallel layout and budgets.",
   "type": "object",
   "required": ["schema", "cluster", "nodes"],
   "additionalProperties": false,
   "properties": {
     "schema": { "const": "tensorfold-cluster/1" },
     "cluster": { "type": "string", "minLength": 1, "description": "The cluster's name." },
-    "transport": { "const": "mcdma", "default": "mcdma", "description": "Direct memory access over MCDMA links; there is no TCP transport." },
+    "transport": { "enum": ["mcdma", "tcp"], "default": "mcdma", "description": "Data plane transport: mcdma (direct RDMA links) or tcp (rank-secret authenticated TCP for disaggregated serving across any two hosts)." },
+    "rank_secret": { "type": "string", "pattern": "^/", "description": "Absolute path to an owner-only rank secret file shared across hosts for authenticated TCP clusters; absent falls back to TF_RANK_SECRET_FILE." },
     "ssh": {
       "type": "object",
       "additionalProperties": false,
@@ -59,6 +60,8 @@
         "model_root": { "type": "string" },
         "library": { "type": "string", "pattern": "^/", "description": "libmcdma-fabric on this node, an absolute path; MCDMA's library is loaded from no other place." },
         "bin": { "type": "string", "pattern": "^/[A-Za-z0-9_./+-]+$", "description": "This node's tensorfold, an absolute path, for the launch over ssh (whose non-interactive PATH has only the system directories). Absent: tensorfold from that PATH." },
+        "data_port": { "type": "integer", "minimum": 1, "maximum": 65535, "description": "Authenticated TCP control-plane port when cluster transport is tcp (default 7490)." },
+        "kv_port": { "type": "integer", "minimum": 1, "maximum": 65535, "description": "Authenticated TCP disaggregated KV/recurrent handover port when cluster transport is tcp (default 7495)." },
         "ports": {
           "oneOf": [
             { "const": "auto" },
