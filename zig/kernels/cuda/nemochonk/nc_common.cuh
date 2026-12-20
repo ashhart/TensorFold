@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <cmath>
 #include "common/qmm_frag.cuh"
+#include "common/ldmatrix2t.cuh"
 
 __device__ __forceinline__ float nc_sigmoid(float x) {
   return 1.0f / (1.0f + expf(-x));
@@ -219,4 +220,60 @@ __device__ __forceinline__ uint8_t nc_amax_to_e8m0(float amax) {
 __device__ __forceinline__ void nc_mma_m16n8k16_bf16(
     float (&d)[4], uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t b0, uint32_t b1) {
   qmm_frag::mma(d, a0, a1, a2, a3, b0, b1);
+}
+
+// Blackwell/Ampere async global->shared 16-byte copy (L2 cached, bypasses L1) with hardware zero-fill.
+__device__ __forceinline__ void nc_cp_async_cg_16(void* smem_dst, const void* glob_src) {
+  tf_common::cp16(smem_dst, glob_src);
+}
+
+__device__ __forceinline__ void nc_cp_async_cg_16_z(void* smem_dst, const void* glob_src, bool live) {
+  tf_common::cp16z(smem_dst, glob_src, live);
+}
+
+__device__ __forceinline__ void nc_cp_async_commit() {
+  tf_common::cp_commit();
+}
+
+template <int N>
+__device__ __forceinline__ void nc_cp_async_wait() {
+  tf_common::cp_wait<N>();
+}
+
+// Warp-level shared->register matrix fragment loads matching mma.sync.aligned.m16n8k16.row.col.
+__device__ __forceinline__ void nc_ldmatrix_x4(
+    uint32_t& r0, uint32_t& r1, uint32_t& r2, uint32_t& r3, const void* smem_ptr) {
+  uint32_t r[4];
+  qmm_frag::ldmatrix4(r, smem_ptr);
+  r0 = r[0]; r1 = r[1]; r2 = r[2]; r3 = r[3];
+}
+
+__device__ __forceinline__ void nc_ldmatrix_x2(
+    uint32_t& r0, uint32_t& r1, const void* smem_ptr) {
+  uint32_t r[2];
+  qmm_frag::ldmatrix2(r, smem_ptr);
+  r0 = r[0]; r1 = r[1];
+}
+
+__device__ __forceinline__ void nc_ldmatrix_x4_trans(
+    uint32_t& r0, uint32_t& r1, uint32_t& r2, uint32_t& r3, const void* smem_ptr) {
+  uint32_t r[4];
+  qmm_frag::ldmatrix4t(r, smem_ptr);
+  r0 = r[0]; r1 = r[1]; r2 = r[2]; r3 = r[3];
+}
+
+__device__ __forceinline__ void nc_ldmatrix_x2_trans(
+    uint32_t& r0, uint32_t& r1, const void* smem_ptr) {
+  uint32_t r[2];
+  qmm_frag::ldmatrix2t(r, smem_ptr);
+  r0 = r[0]; r1 = r[1];
+}
+
+// Bank-conflict-free 16-byte chunk swizzle indices for 64-bf16 (128B) and 32-bf16 (64B) rows.
+__device__ __forceinline__ uint32_t nc_swiz64(uint32_t row, uint32_t c8) {
+  return (row << 3) | (c8 ^ (row & 7u));
+}
+
+__device__ __forceinline__ uint32_t nc_swiz32(uint32_t row, uint32_t c8) {
+  return (row << 2) | (c8 ^ ((row >> 1) & 3u));
 }

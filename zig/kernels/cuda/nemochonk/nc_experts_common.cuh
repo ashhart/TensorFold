@@ -116,3 +116,48 @@ __device__ __forceinline__ float nc_fp4_dot8(uint32_t word, float4 xa, float4 xb
   acc = fmaf(xb.z, f3.x, acc); acc = fmaf(xb.w, f3.y, acc);
   return acc;
 }
+
+// 0-ULP bit-exact E2M1->BF16 dequant directly into 3-bit XOR-swizzled 64-bf16 shared row (8 uint4 chunks).
+__device__ __forceinline__ void nc_xp_fp4_dequant32_swiz(
+    uint4 q, uint8_t e, uint4* row_u4, uint32_t base_c8, uint32_t sw) {
+  if (e >= 15u && e <= 252u) {
+    const uint32_t eb = (static_cast<uint32_t>(e) - 15u) << 7;
+    row_u4[(base_c8 + 0u) ^ sw] = nc_fp4_word_to_bf8_hw(q.x, eb);
+    row_u4[(base_c8 + 1u) ^ sw] = nc_fp4_word_to_bf8_hw(q.y, eb);
+    row_u4[(base_c8 + 2u) ^ sw] = nc_fp4_word_to_bf8_hw(q.z, eb);
+    row_u4[(base_c8 + 3u) ^ sw] = nc_fp4_word_to_bf8_hw(q.w, eb);
+    return;
+  }
+  const float sc = nc_e8m0_fp4(e);
+  const uint32_t ws[4] = { q.x, q.y, q.z, q.w };
+#pragma unroll
+  for (uint32_t j = 0u; j < 4u; ++j) {
+    const uint32_t w = ws[j];
+    const float2 p0 = nc_fp4_pair(w & 0xFFu), p1 = nc_fp4_pair((w >> 8) & 0xFFu);
+    const float2 p2 = nc_fp4_pair((w >> 16) & 0xFFu), p3 = nc_fp4_pair(w >> 24);
+    const uint2 lo = nc_pack_bf4(make_float4(p0.x * sc, p0.y * sc, p1.x * sc, p1.y * sc));
+    const uint2 hi = nc_pack_bf4(make_float4(p2.x * sc, p2.y * sc, p3.x * sc, p3.y * sc));
+    row_u4[(base_c8 + j) ^ sw] = make_uint4(lo.x, lo.y, hi.x, hi.y);
+  }
+}
+
+__device__ __forceinline__ void nc_xp_fp4_dequant16_swiz(
+    uint2 q, uint8_t e, uint4* row_u4, uint32_t base_c8, uint32_t sw) {
+  if (e >= 15u && e <= 252u) {
+    const uint32_t eb = (static_cast<uint32_t>(e) - 15u) << 7;
+    row_u4[(base_c8 + 0u) ^ sw] = nc_fp4_word_to_bf8_hw(q.x, eb);
+    row_u4[(base_c8 + 1u) ^ sw] = nc_fp4_word_to_bf8_hw(q.y, eb);
+    return;
+  }
+  const float sc = nc_e8m0_fp4(e);
+  const uint32_t ws[2] = { q.x, q.y };
+#pragma unroll
+  for (uint32_t j = 0u; j < 2u; ++j) {
+    const uint32_t w = ws[j];
+    const float2 p0 = nc_fp4_pair(w & 0xFFu), p1 = nc_fp4_pair((w >> 8) & 0xFFu);
+    const float2 p2 = nc_fp4_pair((w >> 16) & 0xFFu), p3 = nc_fp4_pair(w >> 24);
+    const uint2 lo = nc_pack_bf4(make_float4(p0.x * sc, p0.y * sc, p1.x * sc, p1.y * sc));
+    const uint2 hi = nc_pack_bf4(make_float4(p2.x * sc, p2.y * sc, p3.x * sc, p3.y * sc));
+    row_u4[(base_c8 + j) ^ sw] = make_uint4(lo.x, lo.y, hi.x, hi.y);
+  }
+}

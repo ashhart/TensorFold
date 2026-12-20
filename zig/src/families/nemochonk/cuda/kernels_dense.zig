@@ -142,7 +142,7 @@ pub const Ops = struct {
         args.add(p.e_base);
         try launch(f, .{
             .grid = .{ .x = (da.N + 15) / 16, .y = (da.rows + 15) / 16 },
-            .block = .{ .x = 64 },
+            .block = .{ .x = 256 },
         }, s, &args);
     }
 
