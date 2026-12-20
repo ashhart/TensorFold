@@ -5,6 +5,10 @@ const living = @import("living");
 const mem = living.memory;
 const Allocator = std.mem.Allocator;
 
+comptime {
+    if (mem.bank.max_restored_parents != api.memory_api.max_restored_parents) @compileError("restored parent bound differs between bank and engine API");
+}
+
 pub const Holder = struct {
     gpa: Allocator,
     bank: *mem.Bank,
@@ -182,16 +186,23 @@ pub const Holder = struct {
             },
             .forget_parent => |pid| {
                 // durable first: on a failed write the bank is unchanged and the error is the result
-                const removed = b.forgetDurable(pid) catch |e| {
+                const out = b.forgetDurableDetailed(pid) catch |e| {
                     return .{ .err = @errorName(e) };
                 };
-                return .{
+                var res: api.MemoryResult = .{
                     .units = b.activeUnitCount(),
-                    .affected = removed,
+                    .affected = out.removed,
                     .bytes = b.last_bytes,
                     .deltas = b.pending_deltas,
                     .clusters = @intCast(b.cluster_index.n_clusters),
+                    .restored_total = out.restored_total,
                 };
+                const n = @min(@as(usize, out.restored_count), api.memory_api.max_restored_parents);
+                if (out.restored_total == n) {
+                    res.restored_count = @intCast(n);
+                    @memcpy(res.restored_ids[0..n], out.restored_ids[0..n]);
+                }
+                return res;
             },
             .clear_all => {
                 const removed = b.clearDurable() catch |e| { // the files go first: on failure the units stay
