@@ -1,8 +1,12 @@
-# GGUF Q4_0 CPU repack experiment
+# GGUF Q4_0 CPU repacking
 
-This standalone Zig tool compares a 128-bit shuffle with TensorFold's
-[scalar repacker](../../zig/src/core/gguf_repack.zig) on little-endian hosts.
-It changes no loader or inference path. It uses generated blocks and needs no checkpoint or GPU.
+This local branch selects a 128-bit shuffle in the [block writer](../../zig/src/core/gguf_repack_blocks.zig) for little-endian Q4_0.
+Both the owned and caller-provided paths retain their existing checks.
+Other formats and big-endian targets keep the generic writer.
+
+[load.zig](load.zig) times file opening, mapping, Qwen3.5 host preparation and the first touch of borrowed dense arrays.
+It hashes every prepared tensor after timing. The native server still refuses GGUF.
+The separate [block test](bench.zig) uses the original checkout as its scalar reference to prevent comparing the integrated writer with itself.
 
 Each 18-byte block starts with a little-endian binary16 scale `d`.
 The next 16 bytes hold codes 0–15 in their low nibbles and codes 16–31
@@ -23,9 +27,12 @@ Use the version in [`.zig-version`](../../.zig-version) from the repository root
 
 ```sh
 d=tools/gguf_q4_repack
-zig test --dep gguf -Mroot="$d/bench.zig" -Mgguf=zig/src/core/gguf_repack.zig
+original=$(mktemp -d)
+git archive 633737fdeb6610f322ba27982bb7b808fa0cd570 'zig/src/core/gguf*.zig' | tar -xf - -C "$original"
+src=zig/src/core/gguf_repack.zig
+zig test --dep gguf --dep scalar -Mroot="$d/bench.zig" -Mgguf="$src" -Mscalar="$original/$src"
 zig build-exe -O ReleaseFast -mcpu=native -femit-bin=bench \
-  --dep gguf -Mroot="$d/bench.zig" -Mgguf=zig/src/core/gguf_repack.zig
+  --dep gguf --dep scalar -Mroot="$d/bench.zig" -Mgguf="$src" -Mscalar="$original/$src"
 ./bench > timings.csv
 ```
 
@@ -40,7 +47,37 @@ The CSV reports input bytes and wall-clock nanoseconds per pass. Each interval
 includes admission checks and writes. Poisoning the destination and comparing
 every output bit against the scalar reference happen outside the interval.
 A mismatch exits nonzero. The timings compare a specialized Q4_0 writer with
-the existing general writer. They do not measure disk I/O, model loading or inference.
+the original general writer. They do not measure disk I/O, model loading or inference.
+
+## Load a real checkpoint
+
+Run this from the repository root on a little-endian Linux host with Zig 0.17.0.
+Provide a dense, adapter-compatible Qwen3.5 GGUF with at least one Q4_0 matrix.
+Leave enough memory for the mapped weights and all expanded arrays.
+
+```sh
+zig build-exe -mcpu=native -femit-bin=qwen-load -O ReleaseFast -lc --dep qwen \
+  -Mroot=tools/gguf_q4_repack/load.zig \
+  --dep core --dep checkpoint_eos --dep rope_config \
+  --dep qwen35_layers --dep qwen35_rules --dep config_fields --dep rope_freq \
+  -Mqwen=zig/src/families/qwen27/gguf.zig \
+  -Mcore=zig/qwen27_gguf_core.zig \
+  -Mcheckpoint_eos=zig/src/core/tokenizer/eos.zig \
+  -Mrope_config=zig/src/core/rope_config.zig \
+  -Mqwen35_layers=zig/src/core/qwen35_layers.zig \
+  -Mqwen35_rules=zig/src/core/qwen35_rules.zig \
+  -Mconfig_fields=zig/src/core/config_fields.zig \
+  -Mrope_freq=zig/src/core/rope_freq.zig
+./qwen-load /path/to/Qwen3.5-9B-Q4_0.gguf
+```
+
+The single CSV row contains file bytes, total tensors, Q4_0 count, Q4_0 bytes,
+all quantized source bytes, dense bytes, prepared payload bytes, three cumulative
+times in nanoseconds and the SHA-256 digest. All three times start before file open.
+They end after mapping, after `Adapter.open`, and after touching borrowed dense pages
+and checking file length, respectively. Hashing and cleanup follow the last timestamp.
+Build the same driver against the original sources for the control.
+Use separate processes and record the file cache state before each run.
 
 ## Optional arithmetic proof
 

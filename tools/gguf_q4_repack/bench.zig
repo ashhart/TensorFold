@@ -8,15 +8,6 @@ comptime {
     if (@import("builtin").cpu.arch.endian() != .little) @compileError("requires a little-endian target");
 }
 
-// Swap the middle nibbles in each adjacent byte pair, then gather low and high code bytes separately.
-fn rearrange(payload: *const [16]u8) [4]u32 {
-    const Pairs = @Vector(8, u16);
-    const x: Pairs = @bitCast(payload.*);
-    const change = (x ^ (x >> @splat(4))) & @as(Pairs, @splat(0xf0));
-    const swapped: @Vector(16, u8) = @bitCast(x ^ change ^ (change << @splat(4)));
-    return @bitCast(@shuffle(u8, swapped, undefined, [16]i32{ 0, 2, 4, 6, 8, 10, 12, 14, 1, 3, 5, 7, 9, 11, 13, 15 }));
-}
-
 const Output = struct {
     words: []u32,
     scales: []f32,
@@ -46,24 +37,10 @@ const Output = struct {
 const Method = enum { scalar, simd };
 
 noinline fn repack(method: Method, src: []const u8, out: Output) !void {
-    if (method == .scalar) return gguf.into(.q4_0, src, out.words, out.scales, out.biases);
-    const shape = try gguf.layout(.q4_0, src.len);
-    if (out.words.len != shape.words or out.scales.len != shape.groups or out.biases.len != shape.groups)
-        return error.InvalidRepackStorage;
-    const parts = [_][]const u8{ src, std.mem.sliceAsBytes(out.words), std.mem.sliceAsBytes(out.scales), std.mem.sliceAsBytes(out.biases) };
-    for (parts, 0..) |a, i| for (parts[i + 1 ..]) |b| {
-        const x = @intFromPtr(a.ptr);
-        const y = @intFromPtr(b.ptr);
-        if (if (x < y) y - x < a.len else x - y < b.len) return error.OverlappingRepackStorage;
+    return switch (method) {
+        .scalar => @import("scalar").into(.q4_0, src, out.words, out.scales, out.biases),
+        .simd => gguf.into(.q4_0, src, out.words, out.scales, out.biases),
     };
-    try gguf.validate(.q4_0, src);
-    for (0..shape.groups) |i| {
-        const block = src[i * block_bytes ..][0..block_bytes];
-        const d: f16 = @bitCast(std.mem.readInt(u16, block[0..2], .little));
-        out.scales[i] = @floatCast(d);
-        out.biases[i] = -8 * out.scales[i];
-        out.words[i * 4 ..][0..4].* = rearrange(block[2..18]);
-    }
 }
 
 const Single = struct {
@@ -148,7 +125,7 @@ test "Q4_0 unaligned input, partial final blocks, invalid storage and last scale
     try testing.expectEqual(@as([5]f32, @splat(0)), biases);
     src[2 * block_bytes + 1] = 0x20;
     try repack(.simd, src, out);
-    var ref = try gguf.repack(testing.allocator, .q4_0, src);
+    var ref = try @import("scalar").repack(testing.allocator, .q4_0, src);
     defer ref.deinit();
     try out.verify(.{ .words = ref.words, .scales = ref.scales, .biases = ref.biases });
     try testing.expect(words[0] == 0 and words[13] == 0);

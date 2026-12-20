@@ -132,7 +132,22 @@ fn two(b: []const u8, out: Output) void {
         out.code(n * 128 + run * 32 + j, (b[16 + n * 32 + j] >> @intCast(2 * run)) & 3);
     };
 }
+// Each Q4_0 block stores codes i and i+16 in a byte. Swap the middle nibbles of each pair, then gather the two halves.
+fn writeQ4(src: []const u8, words: []u32, scales: []f32, biases: []f32) void {
+    const Pairs = @Vector(8, u16);
+    for (scales, biases, 0..) |*scale, *bias, i| {
+        const b = src[i * 18 ..][0..18];
+        const d = half(b, 0);
+        scale.* = d;
+        bias.* = -8 * d;
+        const x: Pairs = @bitCast(b[2..18].*);
+        const change = (x ^ (x >> @splat(4))) & @as(Pairs, @splat(0xf0));
+        const swapped: @Vector(16, u8) = @bitCast(x ^ change ^ (change << @splat(4)));
+        words[i * 4 ..][0..4].* = @bitCast(@shuffle(u8, swapped, undefined, [16]i32{ 0, 2, 4, 6, 8, 10, 12, 14, 1, 3, 5, 7, 9, 11, 13, 15 }));
+    }
+}
 pub fn write(kind: Kind, src: []const u8, bits: u8, group: usize, words: []u32, scales: []f32, biases: []f32) void {
+    if (@import("builtin").cpu.arch.endian() == .little and kind == .q4_0) return writeQ4(src, words, scales, biases);
     @memset(words, 0);
     const block = kind.block();
     var out: Output = .{ .bits = bits, .group = group, .words = words, .scales = scales, .biases = biases };
