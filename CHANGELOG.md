@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Fix NemoChonk Metal mapped-expert NAX prefill threadgroup dispatch (256 -> 128 threads, #10771) (#10796)
+
 - Update stale native Metal/CUDA host test fixtures so `zig build test-native` compiles and passes (Carries #10750) (#10792)
 
 - Restore NemoChonk CUDA SM12.1 exactness across cuBLAS clamped_relu2, rows 9..16, and deterministic DSA top-k (Refs #10727) (#10791)
