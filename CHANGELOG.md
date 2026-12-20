@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Report TFQ format in tensorfold info for GLM-5.3 Flash records and pull-style symlinks (#10802)
+
 - Index entries, free slots, and followers in inflight_prefix.Coordinator for O(1) lookups (#10801)
 
 - Collect in-window inflight set once per HorizonQueue.planHorizon for O(1) candidate deduplication (#10798)
