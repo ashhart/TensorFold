@@ -443,3 +443,100 @@ def test_strict_tfq_naming_fit_precedence_shlex_quoting_and_json_safety():
         mod.estimate_hardware(backend="cuda", memory_gb=10**400)
     with pytest.raises(ValueError, match="Non-finite|NaN"):
         mod.estimate_from_json('{"backend": "cuda", "memory_gb": NaN}')
+
+
+def test_rtx_a6000_ampere_preset_and_sm_status_classification():
+    mod = _load_estimator()
+    preset = mod.PRESETS_BY_ID["rtx-a6000-48gb"]
+    assert preset.backend == "cuda"
+    assert preset.memory_gb == 48.0
+    assert preset.gpu_count == 1
+    assert preset.unified_memory is False
+    assert preset.bandwidth_gbs == 768
+    assert preset.cuda_sm == 86
+
+    report = mod.estimate_preset("rtx-a6000-48gb")
+    assert report.hardware.cuda_sm == 86
+    assert any("sm_86" in note and "NVFP4" in note for note in report.notices)
+
+    expected_fit_ids = {
+        "mlx-community/Qwen3.5-2B-MLX-4bit",
+        "LiquidAI/LFM2.5-24B-A2B-MLX-4bit",
+        "TensorFold/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-MLX-4bit",
+        "TensorFold/Qwen3.8-27B-MLX-4bit",
+        "TensorFold/Qwen3.6-35B-A3B-MLX-4bit-MTP",
+        "mlx-community/gemma-4-31B-it-4bit",
+    }
+    assert expected_fit_ids.issubset({item.model_id for item in report.fitting})
+    for item in report.fitting:
+        assert item.cuda_sm_status == "release_sm_unmeasured"
+        assert "sm_86" in item.fit_reason
+
+    nvfp4 = next(i for i in report.ranked if i.model_id == "nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-NVFP4")
+    assert nvfp4.cuda_sm_status == "sm80_89_fallback_unqualified"
+    assert "sm_86" in nvfp4.fit_reason and "fallback" in nvfp4.fit_reason.lower()
+    assert "sm_86" in mod.render_estimator_html(report)
+
+
+def test_custom_cuda_sm_boundaries_and_payload_round_trip():
+    mod = _load_estimator()
+    a6000_custom = mod.estimate_hardware(backend="cuda", memory_gb=48, cuda_sm=86)
+    a6000_preset = mod.estimate_preset("rtx-a6000-48gb")
+    assert a6000_custom.hardware.cuda_sm == 86
+    assert [(i.model_id, i.cuda_sm_status) for i in a6000_custom.ranked] == [
+        (i.model_id, i.cuda_sm_status) for i in a6000_preset.ranked
+    ]
+
+    rtx5090 = mod.estimate_hardware(backend="cuda", memory_gb=32, cuda_sm=120)
+    assert rtx5090.hardware.cuda_sm == 120
+    cuda_rtx5090 = [i for i in rtx5090.ranked if "cuda" in i.supported_backends]
+    assert cuda_rtx5090 and all(i.cuda_sm_status == "release_sm_supported" for i in cuda_rtx5090)
+
+    sm89 = mod.estimate_hardware(backend="cuda", memory_gb=24, cuda_sm=89)
+    sm89_nvfp4 = next(i for i in sm89.ranked if i.model_id == "nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-NVFP4")
+    assert sm89_nvfp4.cuda_sm_status == "sm80_89_fallback_unqualified"
+    assert any("sm_89" in note for note in sm89.notices)
+
+    sm75 = mod.estimate_hardware(backend="cuda", memory_gb=24, cuda_sm=75)
+    assert sm75.hardware.cuda_sm == 75
+    cuda_sm75 = [i for i in sm75.ranked if "cuda" in i.supported_backends]
+    assert cuda_sm75 and all(i.cuda_sm_status == "sm_not_in_release_binary" for i in cuda_sm75)
+    assert any("sm_75" in note and "sm_86" in note for note in sm75.notices)
+
+    assert mod.estimate_from_payload({"backend": "cuda", "memory_gb": 48, "cuda_sm": 86}).hardware.cuda_sm == 86
+    assert mod.estimate_from_json('{"backend": "cuda", "memory_gb": 48, "cuda_sm": 86}').hardware.cuda_sm == 86
+    assert mod.PRESETS_BY_ID["rtx-4090-24gb"].cuda_sm == 89
+    assert mod.PRESETS_BY_ID["rtx-5090-32gb"].cuda_sm == 120
+    assert mod.PRESETS_BY_ID["dgx-spark-1x-128gb"].cuda_sm == 121
+    assert mod.PRESETS_BY_ID["dgx-spark-2x-256gb"].cuda_sm == 121
+
+
+def test_cuda_sm_rejects_invalid_values_and_non_cuda_backends():
+    mod = _load_estimator()
+    for backend in ("metal", "hip", "vulkan", "cpu"):
+        with pytest.raises(ValueError, match="cuda_sm"):
+            mod.estimate_hardware(backend=backend, memory_gb=32, cuda_sm=86)
+    for bad_sm in (True, False, "86", 86.0):
+        with pytest.raises((TypeError, ValueError), match="cuda_sm"):
+            mod.estimate_hardware(backend="cuda", memory_gb=48, cuda_sm=bad_sm)
+    for out_of_range in (69, 200, -86):
+        with pytest.raises(ValueError, match="cuda_sm"):
+            mod.estimate_hardware(backend="cuda", memory_gb=48, cuda_sm=out_of_range)
+
+
+def test_cuda_family_matrix_matches_native_registry_and_refuses_unregistered():
+    mod = _load_estimator()
+    cuda_families_zig = (REPO_ROOT / "zig/src/native/cuda_families.zig").read_text(encoding="utf-8")
+    glm_dsa_cfg = (REPO_ROOT / "zig/src/families/glm/config_dsa.zig").read_text(encoding="utf-8")
+    for family in ("qwen4", "qwen4_text", "muse_spark", "muse_glimmer"):
+        assert family in mod.NATIVE_BACKEND_FAMILIES["cuda"]
+        assert family in cuda_families_zig
+    assert "glm_moe_dsa" in mod.NATIVE_BACKEND_FAMILIES["cuda"]
+    assert "glm.native_dsa" in cuda_families_zig and 'model_type = "glm_moe_dsa"' in glm_dsa_cfg
+    dsv4 = [{"model_id": "deepseek-ai/DeepSeek-V4.1-Flash", "name": "DeepSeek V4.1 Flash",
+             "family": "deepseek_v41", "quant_label": "EXL3", "resident_gb": 16.0, "backends": ["cuda"]}]
+    report = mod.estimate_preset("rtx-a6000-48gb", catalog=dsv4)
+    assert report.recommended is None
+    assert report.ranked[0].fit_level == "incompatible"
+    assert report.ranked[0].cuda_sm_status is None
+    assert "not admitted on CUDA" in report.ranked[0].fit_reason

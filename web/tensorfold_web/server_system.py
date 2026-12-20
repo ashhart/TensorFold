@@ -131,6 +131,7 @@ def install(app, cat, kept, s, used, eng, notice=None):
             "backend_aliases": dict(hardware_estimator.BACKEND_ALIASES),
             "default_context_tokens": hardware_estimator.DEFAULT_CONTEXT_TOKENS,
             "vulkan_max_context": hardware_estimator.VULKAN_MAX_CONTEXT,
+            "cuda_release_sms": sorted(hardware_estimator.CUDA_RELEASE_SMS),
         }
         return Response(content=json.dumps(payload, allow_nan=False), media_type="application/json")
 
@@ -143,9 +144,10 @@ def install(app, cat, kept, s, used, eng, notice=None):
         gpu_count: int | None = None,
         unified_memory: bool | None = None,
         context_tokens: int = hardware_estimator.DEFAULT_CONTEXT_TOKENS,
+        cuda_sm: int | None = None,
     ):
         """Estimate model fit for a named preset, custom hardware spec, or the detected local host."""
-        has_custom = any(v is not None for v in (backend, memory_gb, gpu_count, unified_memory))
+        has_custom = any(v is not None for v in (backend, memory_gb, gpu_count, unified_memory, cuda_sm))
         if preset_id is not None and has_custom:
             raise HTTPException(400, "Specify either preset_id or custom hardware parameters, not both")
         try:
@@ -156,7 +158,7 @@ def install(app, cat, kept, s, used, eng, notice=None):
                     raise HTTPException(400, "Custom hardware queries require both backend and memory_gb")
                 report = hardware_estimator.estimate_hardware(
                     backend=backend, memory_gb=memory_gb, gpu_count=1 if gpu_count is None else gpu_count,
-                    context_tokens=context_tokens, unified_memory=unified_memory,
+                    context_tokens=context_tokens, unified_memory=unified_memory, cuda_sm=cuda_sm,
                 )
             else:
                 report = _estimate_detected_machine(detect(), context_tokens)
