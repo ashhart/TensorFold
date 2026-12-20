@@ -104,6 +104,7 @@ pub const LaneHost = struct {
     kv: ?@import("kv_ledger.zig").Ledger = null, // Info.ledger's budget or the paged pool's (lane_host_ledger.zig)
     trace: ?*lane_trace.Trace = null, // TF_LANE_TRACE=<file>, read once at start (unless set before); null: no trace
     myelin: ?api.MyelinHook = null, // --myelin: live self-evolving Metal 4 runtime and /myelin API; null: off
+    auto_serve: @import("lane_host_auto_serve.zig").State = .{}, // --auto-serve-tuner: opt-in shadow/canary
     keep_reply: bool = false, // opt-in exact reply-end snapshot before slot release (lane_host_reply_keep.zig)
     reply_hook: reply_keep.Hook = .{},
     pub const ThreadInit = struct { ctx: *anyopaque, run: *const fn (ctx: *anyopaque) anyerror!void };
@@ -201,6 +202,7 @@ pub const LaneHost = struct {
         .memory_op = memory_host.call,
         .myelin = @import("lane_host_myelin.zig").apiFn,
         .configure_stall = @import("lane_host_stall.zig").configure,
+        .configure_auto_serve = @import("lane_host_auto_serve.zig").configure,
     };
 
     const scored_vtable = @import("lane_host_vtable.zig").scoring(plain_vtable, scoring.score, null);
@@ -579,4 +581,5 @@ test {
     _ = @import("lane_host_fetch.zig");
     _ = @import("lane_host_cache_queue_test.zig");
     _ = @import("lane_host_reply_keep.zig");
+    _ = @import("lane_host_auto_serve_test.zig");
 }

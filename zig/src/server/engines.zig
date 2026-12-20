@@ -94,6 +94,14 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, dir: []const u8, model_typ
         };
         try configure(opened.engine.ctx, .{ .timeout_ns = args.stall_ns, .exit = args.stall_exit, .family = model_type });
     }
+    if (args.auto_serve_tuner != .off) {
+        const configure = opened.engine.vtable.configure_auto_serve orelse {
+            problem.* = "--auto-serve-tuner is not supported by this engine";
+            opened.close(opened.ctx);
+            return null;
+        };
+        try configure(opened.engine.ctx, args.auto_serve_tuner);
+    }
     return opened;
 }
 
