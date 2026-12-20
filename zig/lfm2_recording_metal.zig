@@ -10,6 +10,11 @@ pub const CompileOptions = struct {
         const options = real.CompileOptions.mlx();
         return .{ .math_mode = options.math_mode, .math_functions = options.math_functions, .language = options.language };
     }
+    pub fn mlxPrecise() CompileOptions {
+        var options = CompileOptions.mlx();
+        options.math_mode = .safe;
+        return options;
+    }
 };
 pub fn mlx() CompileOptions {
     return CompileOptions.mlx();
@@ -57,6 +62,22 @@ pub const Library = struct {
 pub const Pipeline = struct {
     pub fn init(_: Device, _: Library, _: []const u8, _: bool) !Pipeline {
         return .{};
+    }
+    pub fn fromSource(device: Device, source: []const u8, options: CompileOptions, name: []const u8) !Pipeline {
+        const lib = try Library.fromSource(device, source, options);
+        defer lib.deinit();
+        return Pipeline.init(device, lib, name, false);
+    }
+    pub fn loadAll(device: Device, lib: Library, names: anytype, out: []Pipeline, verbose: bool) !void {
+        for (names, 0..) |name, i| out[i] = try Pipeline.init(device, lib, name, verbose);
+    }
+    pub fn fromSourceAll(device: Device, source: []const u8, options: CompileOptions, names: anytype, out: []Pipeline) !void {
+        const lib = try Library.fromSource(device, source, options);
+        defer lib.deinit();
+        try loadAll(device, lib, names, out, false);
+    }
+    pub fn deinitAll(pipes: []const Pipeline) void {
+        for (pipes) |pipe| pipe.deinit();
     }
     pub fn deinit(_: Pipeline) void {}
 };
