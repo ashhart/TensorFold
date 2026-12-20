@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Drive Metal open dispatch and refusal gates from declarative metal_families table (lxman) (#10825)
+
 - Dedupe tier_residency prefetch experts via O(1) inline bitset instead of O(n^2) prefix rescan (joshuaswarren) (#10819)
 
 - Wire GPU full sampler (`tf_sample_full_f32`), GPU FP32 grammar mask, and `root_copies` into NemoChonk Metal decode and tree verify (Carries #10729) (#10772)
