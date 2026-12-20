@@ -498,3 +498,12 @@ pub const core_wsp_readout = @embedFile("core/wsp_readout.metal");
 
 pub const core_fitq_dequant = @embedFile("core/fitq_dequant.metal");
 pub const core_fitq_rot_gemv = core_fitq_dequant ++ @embedFile("core/fitq_rot_gemv.metal");
+
+const mg_common_hdr = blk: {
+    const raw = @embedFile("muse_glimmer/mg_common.h");
+    const pragma = "#pragma once\n";
+    break :blk if (std.mem.indexOf(u8, raw, pragma)) |at| raw[0..at] ++ raw[at + pragma.len ..] else raw;
+};
+pub const muse_glimmer_exl3_fuse = inlined(@embedFile("muse_glimmer/mg_exl3_fuse.metal"), "mg_common.h", mg_common_hdr);
+pub const muse_glimmer_ops = inlined(@embedFile("muse_glimmer/mg_ops.metal"), "mg_common.h", mg_common_hdr);
+pub const muse_glimmer_dflash2 = inlined(@embedFile("muse_glimmer/mg_dflash2.metal"), "mg_common.h", mg_common_hdr);

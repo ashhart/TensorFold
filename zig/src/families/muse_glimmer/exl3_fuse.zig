@@ -1,0 +1,539 @@
+//! 80-core-parallel fused Metal EXL3 forward pass for Muse Glimmer 1.5 (0-ULP bit-exact with unfused Layer 2).
+const std = @import("std");
+const mtl = @import("metal");
+const cb = @import("core_bridge");
+const proj = cb.exl3_projection;
+const nax_mod = cb.exl3_nax;
+const config = @import("config.zig");
+const store = @import("store.zig");
+const weights = @import("weights.zig");
+const exl3_w = @import("exl3_weights.zig");
+const exl3 = @import("exl3.zig");
+const kernels = @import("kernels.zig");
+const State = @import("state.zig").State;
+const round = @import("round.zig");
+const forward = @import("forward.zig");
+
+const Ref = store.Ref;
+const Exl3Mat = exl3_w.Exl3Mat;
+
+pub const Exl3SwigluArgs = extern struct {
+    I: u32,
+    rows: u32,
+    gate_sv_signs: u32,
+    up_sv_signs: u32,
+    down_su_signs: u32,
+};
+
+pub const Exl3QkvgRopeArgs = extern struct {
+    rows: u32,
+    n_heads: u32,
+    n_kv: u32,
+    kv_stride_slot: u32,
+    ring_mask: u32,
+    sv_signs_mask: u32,
+    eps: f32,
+    qk_scale: f32,
+    theta: f32,
+};
+
+pub const Exl3PostRstdArgs = extern struct {
+    D: u32,
+    rows: u32,
+    has_post: u32,
+    has_next: u32,
+    post_eps: f32,
+    next_eps: f32,
+};
+
+pub const Exl3NormRotArgs = extern struct {
+    D: u32,
+    rows: u32,
+    add_one: u32,
+    n_out: u32,
+    su_signs_mask: u32,
+};
+
+pub const Pipelines = struct {
+    rot_out_swiglu_rot_in: mtl.Pipeline,
+    qkvg_rot_out_rope_kv: mtl.Pipeline,
+    post_norm_rstd: mtl.Pipeline,
+    norm_rot_in_blk: mtl.Pipeline,
+
+    pub fn init(dev: mtl.Device, lib: mtl.Library) !Pipelines {
+        const sw = try mtl.Pipeline.init(dev, lib, "mg_exl3_rot_out_swiglu_rot_in", false);
+        errdefer sw.deinit();
+        const qk = try mtl.Pipeline.init(dev, lib, "mg_exl3_qkvg_rot_out_rope_kv", false);
+        errdefer qk.deinit();
+        const pr = try mtl.Pipeline.init(dev, lib, "mg_exl3_post_norm_rstd", false);
+        errdefer pr.deinit();
+        const nr = try mtl.Pipeline.init(dev, lib, "mg_exl3_norm_rot_in_blk", false);
+        return .{
+            .rot_out_swiglu_rot_in = sw,
+            .qkvg_rot_out_rope_kv = qk,
+            .post_norm_rstd = pr,
+            .norm_rot_in_blk = nr,
+        };
+    }
+
+    pub fn deinit(p: *const Pipelines) void {
+        p.norm_rot_in_blk.deinit();
+        p.post_norm_rstd.deinit();
+        p.qkvg_rot_out_rope_kv.deinit();
+        p.rot_out_swiglu_rot_in.deinit();
+    }
+
+    pub fn rotOutSwigluRotIn(
+        p: *const Pipelines,
+        e: mtl.ComputeEncoder,
+        gate_sums: proj.View,
+        up_sums: proj.View,
+        gate_m: proj.Matrix,
+        up_m: proj.Matrix,
+        down_m: proj.Matrix,
+        down_rot: proj.View,
+        rows: u32,
+        inter: u32,
+    ) void {
+        e.setPipeline(p.rot_out_swiglu_rot_in);
+        e.setBuffer(gate_sums.buffer, gate_sums.offset, 0);
+        e.setBuffer(up_sums.buffer, up_sums.offset, 1);
+        e.setBuffer(gate_m.svh.buffer, gate_m.svh.offset, 2);
+        e.setBuffer(up_m.svh.buffer, up_m.svh.offset, 3);
+        e.setBuffer(down_m.suh.buffer, down_m.suh.offset, 4);
+        e.setBuffer(down_rot.buffer, down_rot.offset, 5);
+        e.setValue(Exl3SwigluArgs{
+            .I = inter,
+            .rows = rows,
+            .gate_sv_signs = @intFromBool(gate_m.svh_format == .packed_signs),
+            .up_sv_signs = @intFromBool(up_m.svh_format == .packed_signs),
+            .down_su_signs = @intFromBool(down_m.suh_format == .packed_signs),
+        }, 6);
+        e.dispatchGroups(mtl.Size.of(inter / 128, rows, 1), mtl.Size.of(32, 1, 1));
+    }
+
+    pub fn qkvgRotOutRopeKv(
+        p: *const Pipelines,
+        e: mtl.ComputeEncoder,
+        sums: [4]proj.View,
+        mats: [4]proj.Matrix,
+        q_out: Ref,
+        g_out: Ref,
+        k_cache: Ref,
+        v_cache: Ref,
+        mrows: Ref,
+        a: Exl3QkvgRopeArgs,
+    ) void {
+        var args = a;
+        var mask: u32 = 0;
+        for (0..4) |i| {
+            if (mats[i].svh_format == .packed_signs) mask |= (@as(u32, 1) << @intCast(i));
+        }
+        args.sv_signs_mask = mask;
+        e.setPipeline(p.qkvg_rot_out_rope_kv);
+        for (0..4) |i| {
+            e.setBuffer(sums[i].buffer, sums[i].offset, i);
+            e.setBuffer(mats[i].svh.buffer, mats[i].svh.offset, 4 + i);
+        }
+        e.setBuffer(q_out.buf, q_out.off, 8);
+        e.setBuffer(g_out.buf, g_out.off, 9);
+        e.setBuffer(k_cache.buf, k_cache.off, 10);
+        e.setBuffer(v_cache.buf, v_cache.off, 11);
+        e.setBuffer(mrows.buf, mrows.off, 12);
+        e.setValue(args, 13);
+        e.dispatchGroups(mtl.Size.of(2 * args.n_heads + args.n_kv, args.rows, 1), mtl.Size.of(32, 1, 1));
+    }
+
+    pub fn postNormRstd(
+        p: *const Pipelines,
+        e: mtl.ComputeEncoder,
+        res: Ref,
+        upd: Ref,
+        post_w: Ref,
+        rstd_out: Ref,
+        rows: u32,
+        hidden: u32,
+        has_post: bool,
+        has_next: bool,
+        post_eps: f32,
+        next_eps: f32,
+    ) void {
+        e.setPipeline(p.post_norm_rstd);
+        e.setBuffer(res.buf, res.off, 0);
+        e.setBuffer(upd.buf, upd.off, 1);
+        e.setBuffer(post_w.buf, post_w.off, 2);
+        e.setBuffer(rstd_out.buf, rstd_out.off, 3);
+        e.setValue(Exl3PostRstdArgs{
+            .D = hidden,
+            .rows = rows,
+            .has_post = @intFromBool(has_post),
+            .has_next = @intFromBool(has_next),
+            .post_eps = post_eps,
+            .next_eps = next_eps,
+        }, 4);
+        e.dispatchGroups(mtl.Size.of(rows, 1, 1), mtl.Size.of(256, 1, 1));
+    }
+
+    pub fn normRotInBlk(
+        p: *const Pipelines,
+        e: mtl.ComputeEncoder,
+        x: Ref,
+        w: Ref,
+        rstd_in: Ref,
+        mats: []const proj.Matrix,
+        rots: []const proj.View,
+        rows: u32,
+        hidden: u32,
+        add_one: bool,
+    ) void {
+        std.debug.assert(mats.len >= 1 and mats.len <= 4 and rots.len == mats.len);
+        var mask: u32 = 0;
+        e.setPipeline(p.norm_rot_in_blk);
+        e.setBuffer(x.buf, x.off, 0);
+        e.setBuffer(w.buf, w.off, 1);
+        e.setBuffer(rstd_in.buf, rstd_in.off, 2);
+        for (0..4) |i| {
+            const m = if (i < mats.len) mats[i] else mats[0];
+            const rv = if (i < rots.len) rots[i] else rots[0];
+            if (i < mats.len and m.suh_format == .packed_signs) mask |= (@as(u32, 1) << @intCast(i));
+            e.setBuffer(m.suh.buffer, m.suh.offset, 3 + i);
+            e.setBuffer(rv.buffer, rv.offset, 7 + i);
+        }
+        e.setValue(Exl3NormRotArgs{
+            .D = hidden,
+            .rows = rows,
+            .add_one = @intFromBool(add_one),
+            .n_out = @intCast(mats.len),
+            .su_signs_mask = mask,
+        }, 11);
+        e.dispatchGroups(mtl.Size.of(hidden / 128, rows, @intCast(mats.len)), mtl.Size.of(32, 1, 1));
+    }
+};
+
+inline fn sync(e: mtl.ComputeEncoder) void {
+    if (e.dispatchType() == .concurrent) e.barrier();
+}
+
+inline fn align256(n: usize) usize {
+    return std.mem.alignForward(usize, n, 256);
+}
+
+const Layout = struct {
+    rot_h: usize,
+    rot_q: usize,
+    rot_i: usize,
+    sums_h: usize,
+    sums_q: usize,
+    sums_kv: usize,
+    sums_i: usize,
+    sums_gu_base: usize,
+    rstd_bytes: usize,
+    peak_bytes: usize,
+
+    fn init(c: config.Config, rows: u32) Layout {
+        const r: usize = rows;
+        const rot_h = align256(r * c.hidden * 2);
+        const rot_q = align256(r * c.qDim() * 2);
+        const rot_i = align256(r * c.intermediate * 2);
+        const sums_h = align256(r * c.hidden * 4);
+        const sums_q = align256(r * c.qDim() * 4);
+        const sums_kv = align256(r * c.kvDim() * 4);
+        const sums_i = align256(r * c.intermediate * 4);
+        const sums_gu_base = @max(2 * rot_h, rot_i);
+        const rstd_bytes = align256(r * 4);
+        const p1 = 4 * rot_h + 2 * sums_q + 2 * sums_kv;
+        const p2 = rot_q + sums_h;
+        const p3 = sums_gu_base + 2 * sums_i;
+        const p4 = rot_i + sums_h;
+        return .{
+            .rot_h = rot_h,
+            .rot_q = rot_q,
+            .rot_i = rot_i,
+            .sums_h = sums_h,
+            .sums_q = sums_q,
+            .sums_kv = sums_kv,
+            .sums_i = sums_i,
+            .sums_gu_base = sums_gu_base,
+            .rstd_bytes = rstd_bytes,
+            .peak_bytes = @max(@max(p1, p2), @max(p3, p4)) + rstd_bytes,
+        };
+    }
+};
+
+fn lmhScratchBytes(c: config.Config, lmh_n: u32, lrows: u32) usize {
+    return align256(@as(usize, lrows) * c.hidden * 2) + align256(@as(usize, lrows) * lmh_n * 4) + align256(@as(usize, lrows) * 4);
+}
+
+fn isNaxNoBias(lin: exl3_w.Linear) bool {
+    return switch (lin) {
+        .exl3 => |em| em.nax != null and em.mat.bias == null,
+        .bf16 => false,
+    };
+}
+
+/// Returns true iff `m` and `rows` can execute on the fused 80-core-parallel Metal 4 NAX forward path.
+pub fn canUseFused(m: *const weights.Model, ex: *const exl3.Gpu, rows: u32) bool {
+    const c = m.c;
+    if (!m.has_exl3 or ex.nax == null or rows == 0 or m.layers.len == 0) return false;
+    if (c.head_dim != 128 or (c.hidden % 128) != 0 or (c.intermediate % 128) != 0) return false;
+    if (Layout.init(c, rows).peak_bytes > ex.scratch.length()) return false;
+    for (m.layers) |lay| {
+        if (!isNaxNoBias(lay.q_proj) or !isNaxNoBias(lay.k_proj) or !isNaxNoBias(lay.v_proj) or !isNaxNoBias(lay.gate_proj)) return false;
+        if (!isNaxNoBias(lay.o_proj) or !isNaxNoBias(lay.mlp_gate) or !isNaxNoBias(lay.mlp_up) or !isNaxNoBias(lay.mlp_down)) return false;
+    }
+    return true;
+}
+
+/// Encodes all layers + optional DFlash-2 taps + final norm/LM-head with 80-core-parallel EXL3 fusions.
+pub fn encodeFused(
+    m: *const weights.Model,
+    k: *const kernels.Kernels,
+    fp: *const Pipelines,
+    ex: *const exl3.Gpu,
+    st: *const State,
+    sc: *const round.Scratch,
+    e: mtl.ComputeEncoder,
+    opt: forward.Options,
+) void {
+    const c = m.c;
+    const rows = sc.rows;
+    const H = c.hidden;
+    const I = c.intermediate;
+    const Q = c.qDim();
+    const sm_scale = c.smScale();
+    const np = &ex.nax.?;
+    const lay_mem = Layout.init(c, rows);
+    const scratch = ex.scratch;
+    const rstd_ref = Ref{ .buf = scratch, .off = scratch.length() - lay_mem.rstd_bytes };
+
+    const rot_qkvg = [4]proj.View{
+        .{ .buffer = scratch, .offset = 0 },
+        .{ .buffer = scratch, .offset = lay_mem.rot_h },
+        .{ .buffer = scratch, .offset = 2 * lay_mem.rot_h },
+        .{ .buffer = scratch, .offset = 3 * lay_mem.rot_h },
+    };
+    const sums_qkvg = [4]proj.View{
+        .{ .buffer = scratch, .offset = 4 * lay_mem.rot_h },
+        .{ .buffer = scratch, .offset = 4 * lay_mem.rot_h + lay_mem.sums_q },
+        .{ .buffer = scratch, .offset = 4 * lay_mem.rot_h + lay_mem.sums_q + lay_mem.sums_kv },
+        .{ .buffer = scratch, .offset = 4 * lay_mem.rot_h + lay_mem.sums_q + 2 * lay_mem.sums_kv },
+    };
+    const rot_o = proj.View{ .buffer = scratch, .offset = 0 };
+    const sums_o = proj.View{ .buffer = scratch, .offset = lay_mem.rot_q };
+    const rot_gu = [2]proj.View{
+        .{ .buffer = scratch, .offset = 0 },
+        .{ .buffer = scratch, .offset = lay_mem.rot_h },
+    };
+    const sums_gate = proj.View{ .buffer = scratch, .offset = lay_mem.sums_gu_base };
+    const sums_up = proj.View{ .buffer = scratch, .offset = lay_mem.sums_gu_base + lay_mem.sums_i };
+    const rot_down = proj.View{ .buffer = scratch, .offset = 0 };
+    const sums_down = proj.View{ .buffer = scratch, .offset = lay_mem.rot_i };
+
+    // Layer 0 entry: rstd(sc.h) -> 80-core-parallel Gemma RMSNorm + Q/K/V/Gate rotate_in(s).
+    {
+        const l0 = &m.layers[0];
+        const qkvg_m = [4]proj.Matrix{ l0.q_proj.exl3.mat, l0.k_proj.exl3.mat, l0.v_proj.exl3.mat, l0.gate_proj.exl3.mat };
+        const n_rot: usize = if (l0.shared_qkvg_suh) 1 else 4;
+        fp.postNormRstd(e, sc.ref("h"), sc.ref("o"), l0.input_norm, rstd_ref, rows, H, false, true, c.post_norm_eps, c.rms_norm_eps);
+        sync(e);
+        fp.normRotInBlk(e, sc.ref("h"), l0.input_norm, rstd_ref, qkvg_m[0..n_rot], rot_qkvg[0..n_rot], rows, H, true);
+        sync(e);
+    }
+
+    const lrows = opt.logits_rows;
+    const can_fuse_lmh = (lrows > 0) and isNaxNoBias(m.lm_head) and (lmhScratchBytes(c, m.lmHeadStride(), lrows) <= scratch.length());
+    const fuse_last_to_lmh = can_fuse_lmh and (lrows == rows);
+
+    for (m.layers, 0..) |*lay, li| {
+        const is_full = c.is_full[li];
+        const kv_idx = c.layer_kv_idx[li];
+        const k_cache: kernels.Ref = .{ .buf = if (is_full) st.full_k[kv_idx] else st.slide_k[kv_idx] };
+        const v_cache: kernels.Ref = .{ .buf = if (is_full) st.full_v[kv_idx] else st.slide_v[kv_idx] };
+        const kv_stride: u32 = if (is_full) st.limits.max_ctx else st.limits.ring_size;
+        const ring_mask: u32 = if (is_full) 0 else (st.limits.ring_size - 1);
+        const window: u32 = if (is_full) 0 else c.sliding_window;
+
+        // 1. Concurrent Q/K/V/Gate NAX matmuls.
+        const qkvg_em = [4]Exl3Mat{ lay.q_proj.exl3, lay.k_proj.exl3, lay.v_proj.exl3, lay.gate_proj.exl3 };
+        const qkvg_m = [4]proj.Matrix{ qkvg_em[0].mat, qkvg_em[1].mat, qkvg_em[2].mat, qkvg_em[3].mat };
+        for (0..4) |i| {
+            const em = qkvg_em[i];
+            const nr = em.nax.?;
+            const rv = rot_qkvg[if (lay.shared_qkvg_suh) 0 else i];
+            np.encodeMatmulPrefill(e, em.mat, nr.kind, nr.buf, nr.offset, rv, sums_qkvg[i], rows, .seq_128x64) catch unreachable;
+        }
+        sync(e);
+
+        // 2. Fused Q/K/V/Gate rotate_out + QK-norm + RoPE + KV-cache store (0 B TG mem, 80-core parallel).
+        fp.qkvgRotOutRopeKv(e, sums_qkvg, qkvg_m, sc.ref("q"), sc.ref("g"), k_cache, v_cache, sc.ref("mrows"), .{
+            .rows = rows,
+            .n_heads = c.n_heads,
+            .n_kv = c.n_kv,
+            .kv_stride_slot = kv_stride,
+            .ring_mask = ring_mask,
+            .sv_signs_mask = 0,
+            .eps = c.rms_norm_eps,
+            .qk_scale = c.qk_scale_factor,
+            .theta = c.rope_theta[li],
+        });
+        sync(e);
+
+        // 3. Attention + fused sigmoid gate (matching forward.zig's Split-K NAX decode & prefill).
+        if (sc.single_slot and rows > 16) {
+            k.attnPrefill(e, sc.ref("q"), k_cache, v_cache, sc.ref("mrows"), sc.ref("g"), sc.ref("attn_out"), .{
+                .rows = rows,
+                .n_heads = c.n_heads,
+                .n_kv = c.n_kv,
+                .head_dim = c.head_dim,
+                .kv_stride_slot = kv_stride,
+                .ring_mask = ring_mask,
+                .window = window,
+                .splits = 1,
+                .sm_scale = sm_scale,
+            });
+        } else {
+            const splits: u32 = if (is_full) round.max_splits else 4;
+            k.attnDecode(e, sc.ref("q"), k_cache, v_cache, sc.ref("mrows"), sc.ref("g"), sc.ref("attn_out"), sc.ref("part_o"), sc.ref("part_m"), sc.ref("part_l"), .{
+                .rows = rows,
+                .n_heads = c.n_heads,
+                .n_kv = c.n_kv,
+                .head_dim = c.head_dim,
+                .kv_stride_slot = kv_stride,
+                .ring_mask = ring_mask,
+                .window = window,
+                .splits = splits,
+                .sm_scale = sm_scale,
+            });
+        }
+        sync(e);
+
+        // 4. O projection -> sc.o, then fused post_attn_norm + pre_ffn rstd + 80-core-parallel GU rotate_in(s).
+        const o_em = lay.o_proj.exl3;
+        const o_nr = o_em.nax.?;
+        const attn_v = proj.View{ .buffer = sc.ref("attn_out").buf, .offset = sc.ref("attn_out").off };
+        const o_v = proj.View{ .buffer = sc.ref("o").buf, .offset = sc.ref("o").off };
+        nax_mod.encodeRotateIn(&ex.pipes, e, o_em.mat, attn_v, rot_o, .{ .count = rows, .x_stride = Q, .y_stride = H, .output = .bf16 }) catch unreachable;
+        sync(e);
+        np.encodeMatmulPrefill(e, o_em.mat, o_nr.kind, o_nr.buf, o_nr.offset, rot_o, sums_o, rows, .seq_128x64) catch unreachable;
+        sync(e);
+        nax_mod.encodeRotateOut(&ex.pipes, e, o_em.mat, sums_o, o_v, .{ .count = rows, .x_stride = Q, .y_stride = H, .output = .bf16 }) catch unreachable;
+        sync(e);
+        fp.postNormRstd(e, sc.ref("h"), sc.ref("o"), lay.post_attn_norm, rstd_ref, rows, H, true, true, c.post_norm_eps, c.rms_norm_eps);
+        sync(e);
+
+        const gu_m = [2]proj.Matrix{ lay.mlp_gate.exl3.mat, lay.mlp_up.exl3.mat };
+        const n_gu: usize = if (lay.shared_gu_suh) 1 else 2;
+        fp.normRotInBlk(e, sc.ref("h"), lay.pre_ffn_norm, rstd_ref, gu_m[0..n_gu], rot_gu[0..n_gu], rows, H, true);
+        sync(e);
+
+        // 5. Concurrent Gate + Up NAX matmuls -> fused SwiGLU seam -> mlp_down NAX matmul -> sc.o.
+        const g_em = lay.mlp_gate.exl3;
+        const u_em = lay.mlp_up.exl3;
+        np.encodeMatmulPrefill(e, g_em.mat, g_em.nax.?.kind, g_em.nax.?.buf, g_em.nax.?.offset, rot_gu[0], sums_gate, rows, .seq_128x64) catch unreachable;
+        np.encodeMatmulPrefill(e, u_em.mat, u_em.nax.?.kind, u_em.nax.?.buf, u_em.nax.?.offset, rot_gu[if (lay.shared_gu_suh) 0 else 1], sums_up, rows, .seq_128x64) catch unreachable;
+        sync(e);
+
+        const d_em = lay.mlp_down.exl3;
+        fp.rotOutSwigluRotIn(e, sums_gate, sums_up, g_em.mat, u_em.mat, d_em.mat, rot_down, rows, I);
+        sync(e);
+
+        np.encodeMatmulPrefill(e, d_em.mat, d_em.nax.?.kind, d_em.nax.?.buf, d_em.nax.?.offset, rot_down, sums_down, rows, .seq_128x64) catch unreachable;
+        sync(e);
+        nax_mod.encodeRotateOut(&ex.pipes, e, d_em.mat, sums_down, o_v, .{ .count = rows, .x_stride = I, .y_stride = H, .output = .bf16 }) catch unreachable;
+        sync(e);
+
+        // 6. Fused post_ffn_norm + next rstd -> 80-core-parallel next rotate_in(s) (+ concurrent DFlash-2 tap).
+        const has_next = (li + 1 < m.layers.len) or fuse_last_to_lmh;
+        fp.postNormRstd(e, sc.ref("h"), sc.ref("o"), lay.post_ffn_norm, rstd_ref, rows, H, true, has_next, c.post_norm_eps, c.rms_norm_eps);
+        sync(e);
+
+        if (opt.drafter) |dr| if (dr.c.tapIndexOf(li)) |tap_idx| {
+            dr.encodeTap(e, sc.ref("h"), rows, tap_idx);
+            if (!has_next) sync(e);
+        };
+        if (li + 1 < m.layers.len) {
+            const nxt = &m.layers[li + 1];
+            const nxt_m = [4]proj.Matrix{ nxt.q_proj.exl3.mat, nxt.k_proj.exl3.mat, nxt.v_proj.exl3.mat, nxt.gate_proj.exl3.mat };
+            const n_nxt: usize = if (nxt.shared_qkvg_suh) 1 else 4;
+            fp.normRotInBlk(e, sc.ref("h"), nxt.input_norm, rstd_ref, nxt_m[0..n_nxt], rot_qkvg[0..n_nxt], rows, H, true);
+            sync(e);
+        } else if (fuse_last_to_lmh) {
+            const lmh_m = [1]proj.Matrix{m.lm_head.exl3.mat};
+            fp.normRotInBlk(e, sc.ref("h"), m.final_norm, rstd_ref, &lmh_m, rot_qkvg[0..1], rows, H, false);
+            sync(e);
+        }
+    }
+
+    // DFlash-2 context KV update from captured taps.
+    if (opt.drafter) |dr| {
+        dr.encodeContextUpdate(k, e, sc.ref("mrows"), rows);
+    }
+
+    // Final norm + LM head + softcap + argmax.
+    if (lrows > 0) {
+        const lstride = sc.logits_stride;
+        if (can_fuse_lmh) {
+            const lmh_em = m.lm_head.exl3;
+            const lmh_rot = proj.View{ .buffer = scratch, .offset = 0 };
+            const lmh_sums = proj.View{ .buffer = scratch, .offset = align256(@as(usize, lrows) * H * 2) };
+            if (!fuse_last_to_lmh) {
+                const first_row: usize = rows - lrows;
+                const h_tail = sc.ref("h").at(first_row * H * 2);
+                const lmh_m = [1]proj.Matrix{lmh_em.mat};
+                const rots = [1]proj.View{lmh_rot};
+                fp.postNormRstd(e, h_tail, sc.ref("o"), m.final_norm, rstd_ref, lrows, H, false, true, c.post_norm_eps, c.rms_norm_eps);
+                sync(e);
+                fp.normRotInBlk(e, h_tail, m.final_norm, rstd_ref, &lmh_m, &rots, lrows, H, false);
+                sync(e);
+            }
+            const nr = lmh_em.nax.?;
+            np.encodeMatmulPrefill(e, lmh_em.mat, nr.kind, nr.buf, nr.offset, lmh_rot, lmh_sums, lrows, .seq_128x64) catch unreachable;
+            sync(e);
+            const yv = proj.View{ .buffer = sc.ref("logits").buf, .offset = sc.ref("logits").off };
+            nax_mod.encodeRotateOut(&ex.pipes, e, lmh_em.mat, lmh_sums, yv, .{
+                .count = lrows,
+                .x_stride = H,
+                .y_stride = lstride,
+                .output = .f32,
+            }) catch unreachable;
+            sync(e);
+        } else {
+            const first_row: usize = rows - lrows;
+            const h_tail = sc.ref("h").at(first_row * H * 2);
+            k.rmsNormPlain(e, h_tail, m.final_norm, sc.ref("x"), .{
+                .D = H,
+                .rows = lrows,
+                .x_stride = H,
+                .y_stride = H,
+                .eps = c.rms_norm_eps,
+            });
+            sync(e);
+            ex.encodeLinear(k, e, sc.ref("x"), m.lm_head, sc.ref("logits"), true, .{
+                .K = H,
+                .N = m.lmHeadStride(),
+                .rows = lrows,
+                .x_stride = H,
+                .y_stride = lstride,
+            });
+            sync(e);
+        }
+
+        if (lstride == c.vocab or lrows == 1) {
+            k.softcapArgmax(e, sc.ref("logits"), sc.ref("tokens"), .{
+                .vocab = c.vocab,
+                .rows = lrows,
+                .out_mult = c.output_multiplier,
+                .softcap = c.final_logit_softcapping,
+            });
+        } else {
+            for (0..lrows) |r| {
+                k.softcapArgmax(e, sc.ref("logits").at(r * lstride * 4), sc.ref("tokens").at(r * 4), .{
+                    .vocab = c.vocab,
+                    .rows = 1,
+                    .out_mult = c.output_multiplier,
+                    .softcap = c.final_logit_softcapping,
+                });
+            }
+        }
+    }
+}

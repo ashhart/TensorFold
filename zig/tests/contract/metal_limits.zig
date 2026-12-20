@@ -85,6 +85,18 @@ fn resolve(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch, comp
         if (!assemble) return undefined;
         return .{ .decl = d, .function = fun, .here = sources.core_exl3_dequant, .pre_m5 = sources.core_exl3_dequant };
     }
+    if (std.mem.startsWith(u8, d.name, "muse_glimmer exl3 ")) {
+        if (!assemble) return undefined;
+        const src = if (std.mem.startsWith(u8, d.name, "muse_glimmer exl3 fuse "))
+            sources.muse_glimmer_exl3_fuse
+        else if (std.mem.startsWith(u8, d.name, "muse_glimmer exl3 ops "))
+            sources.muse_glimmer_ops
+        else if (std.mem.startsWith(u8, d.name, "muse_glimmer exl3 df "))
+            sources.muse_glimmer_dflash2
+        else
+            return error.UnknownLaunch;
+        return .{ .decl = d, .function = fun, .here = src, .pre_m5 = src };
+    }
     if (std.mem.startsWith(u8, d.name, "w4a8 prefill ")) {
         if (!assemble) return undefined;
         const raw = sources.core_w4a8_nax;
