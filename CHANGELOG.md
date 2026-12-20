@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CI and Docker: add enforced `tools/copy_scan.py` clean-room check in `pr-fast.yml`, sync `Dockerfile` default `TENSORFOLD_VERSION` and docs to `1.4.7`, and enforce `Dockerfile`/`build.zig.zon` version parity in CI.
+
 - perf(nemochonk_cuda): bit-exact Blackwell sm_121 cp.async + swizzled ldmatrix MMA, LBF11, GDP, and DSA (#10918)
 
 - nemochonk: Tekken v15 native MODEL_SETTINGS json_schema, canonical AVAILABLE_TOOLS, and turn merging (#10920)
