@@ -1,15 +1,24 @@
-//! Muse-Glimmer-1.5-30B CUDA multi-layer forward, chunked prefill, and multi-stream decode execution engine.
+//! Muse-Glimmer-1.5-30B CUDA forward engine: BF16/FP16, fractional_q4 MMA, DFlash-2, cvec, and Graphs.
 const std = @import("std");
 const cuda = @import("cuda");
 const cfg_mod = @import("cuda_config.zig");
 const layout = @import("cuda_layout.zig");
 const kernels = @import("cuda_kernels.zig");
+const q4k = @import("cuda_q4_kernels.zig");
 const linear = @import("cuda_linear.zig");
 const weights = @import("cuda_weights.zig");
 const kv_mod = @import("cuda_kv.zig");
+const cvec_mod = @import("cuda_cvec.zig");
+const df2_mod = @import("cuda_dflash2.zig");
+const graph_mod = @import("cuda_graph.zig");
+const q4_fwd = @import("cuda_q4_forward.zig");
 
 const Config = cfg_mod.Config;
 const DeviceBuffer = cuda.DeviceBuffer;
+
+const splitkv_chunk_rows: usize = 64;
+const splitkv_global_splits: u32 = 16;
+const splitkv_sliding_splits: u32 = 8;
 
 /// One stream's contiguous token span in a forward call: KV slot, starting position, and token IDs.
 pub const Chain = struct {
@@ -41,17 +50,27 @@ pub const Scratch = struct {
     logits: u64,
     pick_tokens: u64,
     pick_nonfinite: u64,
+    part_o: u64 = 0,
+    part_m: u64 = 0,
+    part_l: u64 = 0,
+    q4_splitk: u64 = 0,
+    rope_inv_freq: u64 = 0,
 };
 
-/// Executes exact verbatim BF16/FP16 Muse-Glimmer-1.5-30B prefill and decode on CUDA.
+/// Executes exact BF16/FP16 and native Meta fractional_q4 Muse-Glimmer-1.5-30B prefill, decode, and DFlash-2 verify.
 pub const Engine = struct {
     gpa: std.mem.Allocator,
     d: *const cuda.Driver,
     s: cuda.Stream,
     ops: *const kernels.Ops,
+    q4_ops: ?*const q4k.Q4Ops = null,
     w: *const weights.Weights,
     kv: *kv_mod.KvCache,
     lin: *linear.LinearRunner,
+    cvec: ?*const cvec_mod.ControlVector = null,
+    drafter: ?*df2_mod.Drafter = null,
+    graphs: graph_mod.GraphCache = .{},
+    use_graphs: bool = false,
     max_batch_rows: usize,
     max_logit_rows: usize,
     host_ids: []u32,
@@ -119,7 +138,39 @@ pub const Engine = struct {
         return e;
     }
 
+    /// Attach Q4/fused/Split-KV kernel module, allocate Split-KV partial scratch, and enable CUDA Graphs.
+    pub fn attachTurbo(e: *Engine, q4_ops: *const q4k.Q4Ops, enable_graphs: bool) !void {
+        const cfg = &e.w.config;
+        const p_rows = @min(e.max_batch_rows, splitkv_chunk_rows);
+        const slots = p_rows * cfg.heads * splitkv_global_splits;
+        e.sc.part_o = try e.allocBuf(slots * cfg.head_dim * @sizeOf(f32));
+        e.sc.part_m = try e.allocBuf(slots * @sizeOf(f32));
+        e.sc.part_l = try e.allocBuf(slots * @sizeOf(f32));
+        const qkvg_cols = 2 * cfg.heads * cfg.head_dim + 2 * cfg.kv_heads * cfg.head_dim;
+        const sk_cols = @max(cfg.hidden, qkvg_cols);
+        e.sc.q4_splitk = try e.allocBuf(8 * 32 * sk_cols * @sizeOf(f32));
+        const half = cfg.head_dim / 2;
+        const inv_host = try e.gpa.alloc(f64, half);
+        defer e.gpa.free(inv_host);
+        const base_theta: f64 = blk: {
+            for (0..cfg.layers) |li| {
+                const th = cfg.layer_theta[li];
+                if (th > 0.0) break :blk th;
+            }
+            break :blk 500000.0;
+        };
+        for (0..half) |p_i| {
+            inv_host[p_i] = std.math.pow(f64, base_theta, -2.0 * @as(f64, @floatFromInt(p_i)) / @as(f64, @floatFromInt(cfg.head_dim)));
+        }
+        e.sc.rope_inv_freq = try e.allocBuf(half * @sizeOf(f64));
+        try e.d.check(e.d.api.cuMemcpyHtoD_v2(e.sc.rope_inv_freq, inv_host.ptr, half * @sizeOf(f64)), "cuMemcpyHtoD");
+        e.q4_ops = q4_ops;
+        e.use_graphs = enable_graphs;
+        e.graphs.enabled = enable_graphs;
+    }
+
     pub fn deinit(e: *Engine) void {
+        e.graphs.deinit();
         for (e.buffers.items) |*b| b.free();
         e.buffers.deinit(e.gpa);
         e.gpa.free(e.host_ids);
@@ -138,6 +189,11 @@ pub const Engine = struct {
 
     fn uploadAsync(e: *const Engine, dst: u64, bytes: []const u8) !void {
         try e.d.check(e.d.api.cuMemcpyHtoDAsync_v2(dst, bytes.ptr, bytes.len, e.s.handle), "cuMemcpyHtoDAsync");
+    }
+
+    fn hasActiveCvec(e: *const Engine) bool {
+        const cv = e.cvec orelse return false;
+        return cv.buf != null and cv.scale != 0.0;
     }
 
     /// Execute one batched forward pass over `chains`; optionally compute logits + argmax for `emit_count` rows.
@@ -173,7 +229,128 @@ pub const Engine = struct {
         }
         try e.uploadAsync(e.sc.ids, std.mem.sliceAsBytes(host_ids));
         try e.uploadAsync(e.sc.positions, std.mem.sliceAsBytes(host_pos));
-        try e.runLayers(chains, total_rows, emit_from, emit_count);
+
+        const write_taps = e.drafter != null and chains.len == 1 and total_rows <= e.drafter.?.max_ctx_rows;
+        if (e.use_graphs and chains.len == 1 and total_rows <= 16) {
+            const Ctx = struct { eng: *Engine, slot: usize, rows: usize, ef: usize, ec: usize, taps: bool };
+            const ctx: Ctx = .{ .eng = e, .slot = chains[0].slot, .rows = total_rows, .ef = emit_from, .ec = emit_count, .taps = write_taps };
+            const key: graph_mod.Key = .{
+                .slot = @intCast(chains[0].slot),
+                .rows = @intCast(total_rows),
+                .emit_from = @intCast(emit_from),
+                .emit_count = @intCast(emit_count),
+                .has_taps = write_taps,
+                .has_cvec = e.hasActiveCvec(),
+            };
+            try e.graphs.run(e.s, key, ctx, struct {
+                fn rec(c: Ctx) !void {
+                    try c.eng.runSingleSlotLayers(c.slot, c.rows, c.ef, c.ec, c.taps);
+                }
+            }.rec);
+            return;
+        }
+        try e.runLayers(chains, total_rows, emit_from, emit_count, write_taps);
+    }
+
+    fn runSingleSlotLayers(e: *Engine, slot: usize, total_rows: usize, emit_from: usize, emit_count: usize, write_taps: bool) !void {
+        const dummy_chain = [_]Chain{.{ .slot = slot, .p0 = 0, .tokens = e.host_ids[0..total_rows] }};
+        try e.runLayers(&dummy_chain, total_rows, emit_from, emit_count, write_taps);
+    }
+
+    pub fn launchAttention(
+        e: *const Engine,
+        rows: u32,
+        q_ptr: u64,
+        k_cache: u64,
+        v_cache: u64,
+        g_ptr: u64,
+        a_ptr: u64,
+        p_ptr: u64,
+        kv_slots: u64,
+        ring_win: u32,
+        is_full: bool,
+    ) !void {
+        const cfg = &e.w.config;
+        const dt = cfg.dtype;
+        const sm_scale: f32 = cfg.smScaleF32();
+        if (e.q4_ops) |q4_ops| {
+            if (rows >= 32) {
+                if (dt == .bf16) {
+                    try q4_ops.launchGqaFlashMma(e.s, rows, q_ptr, k_cache, v_cache, g_ptr, a_ptr, p_ptr, 0, 0, 0, @intCast(cfg.heads), @intCast(cfg.kv_heads), kv_slots, ring_win, 1, sm_scale);
+                } else {
+                    try q4_ops.launchGqaPrefillFlash(e.s, rows, q_ptr, k_cache, v_cache, g_ptr, a_ptr, p_ptr, @intCast(cfg.heads), @intCast(cfg.kv_heads), kv_slots, ring_win, sm_scale, dt);
+                }
+                return;
+            }
+            if (e.sc.part_o != 0) {
+                const splits: u32 = if (is_full) splitkv_global_splits else splitkv_sliding_splits;
+                const q_row_bytes: u64 = @as(u64, cfg.heads * cfg.head_dim) * dt.byteSize();
+                var off: u32 = 0;
+                while (off < rows) {
+                    const take: u32 = @min(@as(u32, splitkv_chunk_rows), rows - off);
+                    if (dt == .bf16) {
+                        try q4_ops.launchGqaFlashMma(
+                            e.s,
+                            take,
+                            q_ptr + @as(u64, off) * q_row_bytes,
+                            k_cache,
+                            v_cache,
+                            g_ptr + @as(u64, off) * q_row_bytes,
+                            a_ptr + @as(u64, off) * q_row_bytes,
+                            p_ptr + @as(u64, off) * @sizeOf(i64),
+                            e.sc.part_o,
+                            e.sc.part_m,
+                            e.sc.part_l,
+                            @intCast(cfg.heads),
+                            @intCast(cfg.kv_heads),
+                            kv_slots,
+                            ring_win,
+                            splits,
+                            sm_scale,
+                        );
+                    } else {
+                        try q4_ops.launchGqaSplitKvGated(
+                            e.s,
+                            take,
+                            q_ptr + @as(u64, off) * q_row_bytes,
+                            k_cache,
+                            v_cache,
+                            g_ptr + @as(u64, off) * q_row_bytes,
+                            a_ptr + @as(u64, off) * q_row_bytes,
+                            p_ptr + @as(u64, off) * @sizeOf(i64),
+                            e.sc.part_o,
+                            e.sc.part_m,
+                            e.sc.part_l,
+                            @intCast(cfg.heads),
+                            @intCast(cfg.kv_heads),
+                            kv_slots,
+                            ring_win,
+                            splits,
+                            sm_scale,
+                            dt,
+                        );
+                    }
+                    off += take;
+                }
+                return;
+            }
+        }
+        try e.ops.launchGqaDecodeGated(
+            e.s,
+            rows,
+            q_ptr,
+            k_cache,
+            v_cache,
+            g_ptr,
+            a_ptr,
+            p_ptr,
+            @intCast(cfg.heads),
+            @intCast(cfg.kv_heads),
+            kv_slots,
+            ring_win,
+            sm_scale,
+            dt,
+        );
     }
 
     fn runLayers(
@@ -182,6 +359,22 @@ pub const Engine = struct {
         total_rows: usize,
         emit_from: usize,
         emit_count: usize,
+        write_taps: bool,
+    ) !void {
+        if (e.w.q4 != null) {
+            try q4_fwd.run(e, chains, total_rows, emit_from, emit_count, write_taps);
+            return;
+        }
+        try e.runLayersDense(chains, total_rows, emit_from, emit_count, write_taps);
+    }
+
+    fn runLayersDense(
+        e: *Engine,
+        chains: []const Chain,
+        total_rows: usize,
+        emit_from: usize,
+        emit_count: usize,
+        write_taps: bool,
     ) !void {
         const cfg = &e.w.config;
         const dt = cfg.dtype;
@@ -195,23 +388,12 @@ pub const Engine = struct {
         const rms_eps: f32 = @floatCast(cfg.rms_norm_eps);
         const post_eps: f32 = @floatCast(cfg.post_norm_eps);
         const qk_scale: f32 = @floatCast(cfg.qk_scale_factor);
-        const sm_scale: f32 = cfg.smScaleF32();
         const q_row_bytes: u64 = @as(u64, q_dim) * elem;
         const kv_row_bytes: u64 = @as(u64, kv_dim) * elem;
         const h_row_bytes: u64 = @as(u64, h) * elem;
 
         try e.ops.launchEmbed(e.s, rows_u32, e.w.embed_tokens, e.sc.ids, e.sc.residual, h, vocab, rms_eps, dt);
-        try e.ops.launchCenteredRmsNorm(
-            e.s,
-            rows_u32,
-            e.sc.residual,
-            true,
-            e.w.layers[0].input_layernorm,
-            e.sc.normed,
-            h,
-            rms_eps,
-            dt,
-        );
+        try e.ops.launchCenteredRmsNorm(e.s, rows_u32, e.sc.residual, true, e.w.layers[0].input_layernorm, e.sc.normed, h, rms_eps, dt);
 
         for (e.w.layers, 0..) |ly, li| {
             try e.lin.project(e.s, rows_u32, e.sc.normed, ly.q_proj, e.sc.q, q_dim, h, false);
@@ -221,7 +403,8 @@ pub const Engine = struct {
 
             const kv_slots = e.kv.slotsForLayer(li);
             const ring_win = e.kv.ringWindowForLayer(li);
-            const theta = if (cfg.isFull(li)) 0.0 else cfg.layer_theta[li];
+            const is_full = cfg.isFull(li);
+            const theta = if (is_full) 0.0 else cfg.layer_theta[li];
             var row_off: u64 = 0;
             for (chains) |c| {
                 const c_rows: u32 = @intCast(c.tokens.len);
@@ -233,59 +416,13 @@ pub const Engine = struct {
                 const g_ptr = e.sc.gate + row_off * q_row_bytes;
                 const a_ptr = e.sc.attn_out + row_off * q_row_bytes;
                 const p_ptr = e.sc.positions + row_off * @sizeOf(i64);
-                try e.ops.launchRopeKvWrite(
-                    e.s,
-                    c_rows,
-                    q_ptr,
-                    k_ptr,
-                    v_ptr,
-                    k_cache,
-                    v_cache,
-                    p_ptr,
-                    @intCast(cfg.heads),
-                    @intCast(cfg.kv_heads),
-                    @intCast(cfg.head_dim),
-                    kv_slots,
-                    ring_win,
-                    theta,
-                    qk_scale,
-                    rms_eps,
-                    dt,
-                );
-                try e.ops.launchGqaDecodeGated(
-                    e.s,
-                    c_rows,
-                    q_ptr,
-                    k_cache,
-                    v_cache,
-                    g_ptr,
-                    a_ptr,
-                    p_ptr,
-                    @intCast(cfg.heads),
-                    @intCast(cfg.kv_heads),
-                    kv_slots,
-                    ring_win,
-                    sm_scale,
-                    dt,
-                );
+                try e.ops.launchRopeKvWrite(e.s, c_rows, q_ptr, k_ptr, v_ptr, k_cache, v_cache, p_ptr, @intCast(cfg.heads), @intCast(cfg.kv_heads), @intCast(cfg.head_dim), kv_slots, ring_win, theta, qk_scale, rms_eps, dt);
+                try e.launchAttention(c_rows, q_ptr, k_cache, v_cache, g_ptr, a_ptr, p_ptr, kv_slots, ring_win, is_full);
                 row_off += c_rows;
             }
 
             try e.lin.project(e.s, rows_u32, e.sc.attn_out, ly.o_proj, e.sc.sublayer, h, q_dim, false);
-            try e.ops.launchPostNormResidual(
-                e.s,
-                rows_u32,
-                e.sc.residual,
-                e.sc.sublayer,
-                ly.post_attention_layernorm,
-                ly.pre_feedforward_layernorm,
-                e.sc.normed,
-                h,
-                post_eps,
-                rms_eps,
-                true,
-                dt,
-            );
+            try e.ops.launchPostNormResidual(e.s, rows_u32, e.sc.residual, e.sc.sublayer, ly.post_attention_layernorm, ly.pre_feedforward_layernorm, e.sc.normed, h, post_eps, rms_eps, true, dt);
             try e.lin.project(e.s, rows_u32, e.sc.normed, ly.mlp_gate_proj, e.sc.mlp_gate, inter, h, false);
             try e.lin.project(e.s, rows_u32, e.sc.normed, ly.mlp_up_proj, e.sc.mlp_up, inter, h, false);
             try e.ops.launchSwiglu(e.s, e.sc.mlp_gate, e.sc.mlp_up, e.sc.mlp_act, @as(u64, total_rows) * inter, dt);
@@ -293,34 +430,75 @@ pub const Engine = struct {
 
             const is_last = (li + 1 == e.w.layers.len);
             const next_w = if (is_last) e.w.final_norm else e.w.layers[li + 1].input_layernorm;
-            try e.ops.launchPostNormResidual(
-                e.s,
-                rows_u32,
-                e.sc.residual,
-                e.sc.sublayer,
-                ly.post_feedforward_layernorm,
-                next_w,
-                e.sc.normed,
-                h,
-                post_eps,
-                rms_eps,
-                !is_last,
-                dt,
-            );
+            if (e.q4_ops) |q4_ops| {
+                const cv_ptr: u64 = if (e.cvec) |cv| cv.dirPtr(li) else 0;
+                const cv_scale: f32 = if (e.cvec) |cv| cv.scale else 0.0;
+                var tap_ptr: u64 = 0;
+                var ntaps: u32 = 0;
+                var tap_idx: i32 = -1;
+                if (write_taps) if (e.drafter) |dr| if (dr.c.tapIndexOf(li)) |ti| {
+                    tap_ptr = dr.taps_buf;
+                    ntaps = dr.c.ntaps;
+                    tap_idx = ti;
+                };
+                if (cv_ptr != 0 or tap_ptr != 0) {
+                    try q4_ops.launchPostNormResidualFused(e.s, rows_u32, e.sc.residual, e.sc.sublayer, ly.post_feedforward_layernorm, cv_ptr, cv_scale, tap_ptr, ntaps, tap_idx, next_w, e.sc.normed, h, post_eps, rms_eps, !is_last, dt);
+                    continue;
+                }
+            }
+            try e.ops.launchPostNormResidual(e.s, rows_u32, e.sc.residual, e.sc.sublayer, ly.post_feedforward_layernorm, next_w, e.sc.normed, h, post_eps, rms_eps, !is_last, dt);
         }
 
         if (emit_count == 0) return;
         const emit_u32: u32 = @intCast(emit_count);
         const head_in = e.sc.normed + @as(u64, emit_from) * h_row_bytes;
         try e.lin.project(e.s, emit_u32, head_in, e.w.lm_head, e.sc.logits, vocab, h, true);
-        try e.ops.launchLogitSoftcap(
-            e.s,
-            e.sc.logits,
-            @as(u64, emit_count) * vocab,
-            @floatCast(cfg.output_multiplier),
-            @floatCast(cfg.final_logit_softcapping),
-        );
+        try e.ops.launchLogitSoftcap(e.s, e.sc.logits, @as(u64, emit_count) * vocab, @floatCast(cfg.output_multiplier), @floatCast(cfg.final_logit_softcapping));
         try e.ops.launchArgmaxF32(e.s, emit_u32, e.sc.logits, e.sc.pick_tokens, e.sc.pick_nonfinite, vocab);
+    }
+
+    /// Execute one combined DFlash-2 draft + 16-row target verify round in a single CUDA Graph (1 sync/round!).
+    pub fn speculativeRound(e: *Engine, slot: usize, pos0: u64, anchor_tok: u32, out_drafts: []u32, out_picks: []Pick) !usize {
+        const dr = e.drafter orelse return error.NoDraftHead;
+        const B: usize = dr.c.block_size;
+        const B1: usize = B - 1;
+        if (out_drafts.len < B1 or out_picks.len < B) return error.BadWindow;
+        if (pos0 + @as(u64, B) > @as(u64, e.kv.plan.context)) return error.PastContext;
+
+        dr.host_anchor[0] = anchor_tok;
+        dr.host_pos0[0] = @intCast(pos0);
+        try dr.d.check(dr.d.api.cuMemcpyHtoDAsync_v2(dr.anchor_dev, &dr.host_anchor, 4, e.s.handle), "cuMemcpyHtoDAsync");
+        try dr.d.check(dr.d.api.cuMemcpyHtoDAsync_v2(dr.pos0_dev, &dr.host_pos0, 8, e.s.handle), "cuMemcpyHtoDAsync");
+
+        const Ctx = struct { eng: *Engine, dr: *df2_mod.Drafter, slot: usize, b: usize };
+        const ctx: Ctx = .{ .eng = e, .dr = dr, .slot = slot, .b = B };
+        const key: graph_mod.Key = .{
+            .slot = @intCast(slot),
+            .rows = @intCast(B),
+            .emit_from = 0,
+            .emit_count = @intCast(B),
+            .has_taps = true,
+            .has_cvec = e.hasActiveCvec(),
+            .combined_draft = true,
+        };
+        try e.graphs.run(e.s, key, ctx, struct {
+            fn rec(c: Ctx) !void {
+                try c.dr.encodeDraftBody(c.eng.s, c.eng.w, @intCast(c.slot), c.eng.sc.ids, c.eng.sc.positions);
+                try c.eng.runSingleSlotLayers(c.slot, c.b, 0, c.b, true);
+            }
+        }.rec);
+
+        try e.readPicks(out_picks[0..B]);
+        try cuda.memory.download(e.d, dr.out_drafts, std.mem.sliceAsBytes(out_drafts[0..B1]));
+        var acc: usize = 1;
+        while (acc < B) : (acc += 1) {
+            if (out_picks[acc - 1].nonfinite) return error.NonFiniteLogits;
+            if (out_picks[acc - 1].token != out_drafts[acc - 1]) break;
+        }
+        if (out_picks[acc - 1].nonfinite) return error.NonFiniteLogits;
+        // Commit accepted target taps to DFlash-2 context ring KV cache (positions already in sc.positions!).
+        try dr.encodeContextUpdate(e.s, @intCast(slot), @intCast(acc), e.sc.positions);
+        return acc;
     }
 
     /// Synchronize and download `out.len` greedy argmax picks (and non-finite flags) from the last forward.
@@ -346,18 +524,22 @@ pub const Engine = struct {
         try cuda.memory.download(e.d, e.sc.logits, std.mem.sliceAsBytes(dst[0..count]));
     }
 
-    /// Chunked prefill for one stream; emits logits and greedy argmax for the final prompt token.
+    /// Chunked prefill for one stream; updates DFlash-2 context KV if attached, emits final prompt token pick.
     pub fn prefill(e: *Engine, slot: usize, start_pos: u64, tokens: []const u32) !Pick {
         if (tokens.len == 0) return error.BadChain;
         var at: usize = 0;
+        const max_chunk = if (e.drafter) |dr| @min(e.max_batch_rows, dr.max_ctx_rows) else e.max_batch_rows;
         while (at < tokens.len) {
-            const take = @min(e.max_batch_rows, tokens.len - at);
+            const take = @min(max_chunk, tokens.len - at);
             const is_last = (at + take == tokens.len);
             try e.forwardChains(
                 &.{.{ .slot = slot, .p0 = start_pos + @as(u64, at), .tokens = tokens[at..][0..take] }},
                 if (is_last) take - 1 else 0,
                 @intFromBool(is_last),
             );
+            if (e.drafter) |dr| {
+                try dr.encodeContextUpdate(e.s, @intCast(slot), @intCast(take), e.sc.positions);
+            }
             at += take;
         }
         var pick: [1]Pick = undefined;

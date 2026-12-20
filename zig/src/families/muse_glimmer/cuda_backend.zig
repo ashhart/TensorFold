@@ -1,17 +1,27 @@
-//! Muse-Glimmer-1.5-30B CUDA serving backend implementing `lanes.backend.Backend`.
+//! Muse-Glimmer-1.5-30B CUDA `lanes.backend.Backend` adapter for verbatim BF16/FP16, fractional_q4, and DFlash-2.
 const std = @import("std");
 const cuda = @import("cuda");
 const lanes = @import("lanes");
-const layout = @import("cuda_layout.zig");
 const fwd = @import("cuda_forward.zig");
 
 const be = lanes.backend;
 const Stream = lanes.Stream;
 
-pub const prompt_rows: usize = 512;
-pub const round_rows: usize = layout.max_logit_rows;
 pub const max_window: usize = 16;
-const handle_ring: usize = 1024;
+pub const prompt_rows: usize = 512;
+pub const round_rows: usize = 64;
+const handle_ring: usize = 2048;
+
+const df_window_costs = [_]lanes.config.Cost{
+    .{ .width = 1, .ms = 9.5 },   .{ .width = 2, .ms = 9.6 },   .{ .width = 3, .ms = 9.7 },   .{ .width = 4, .ms = 9.8 },
+    .{ .width = 5, .ms = 9.9 },   .{ .width = 6, .ms = 10.0 },  .{ .width = 7, .ms = 10.1 },  .{ .width = 8, .ms = 10.2 },
+    .{ .width = 9, .ms = 10.3 },  .{ .width = 10, .ms = 10.4 }, .{ .width = 11, .ms = 10.5 }, .{ .width = 12, .ms = 10.6 },
+    .{ .width = 13, .ms = 10.7 }, .{ .width = 14, .ms = 10.8 }, .{ .width = 15, .ms = 10.9 }, .{ .width = 16, .ms = 11.0 },
+};
+
+const df_prior = [_]f64{
+    0.92, 0.86, 0.80, 0.74, 0.68, 0.62, 0.56, 0.50, 0.45, 0.40, 0.35, 0.30, 0.25, 0.20, 0.16,
+};
 
 const Lane = struct {
     slot: usize,
@@ -19,6 +29,8 @@ const Lane = struct {
     base: u64 = 0,
     fill: ?usize = null,
     rows: std.ArrayList(u32) = .empty,
+    held: [max_window]u32 = @splat(0),
+    held_count: usize = 0,
     last_logits: u64,
     last_pick: fwd.Pick = .{ .token = 0, .nonfinite = false },
 };
@@ -76,10 +88,36 @@ pub const MuseGlimmer = struct {
     }
 
     pub fn backend(x: *MuseGlimmer) be.Backend {
-        return .{ .ptr = x, .vtable = &vtable, .chunk_invariant = true };
+        return .{
+            .ptr = x,
+            .vtable = &vtable,
+            .chunk_invariant = true,
+            .keep_full_lone = x.engine.drafter != null,
+        };
     }
 
     pub fn facts(x: *const MuseGlimmer) lanes.Model {
+        if (x.engine.drafter) |dr| {
+            const B = dr.c.block_size;
+            return .{
+                .root_copies = false,
+                .context_copies = false,
+                .exact_width = max_window,
+                .gpu_tokens = false,
+                .mtp = true,
+                .speculate = true,
+                .speculate_early = false,
+                .plain_guard = false,
+                .draft_streams = true,
+                .drafts = B - 1,
+                .mtp_step_ms = 0.14,
+                .window_costs = df_window_costs[0..B],
+                .draft_prior = df_prior[0..@min(B - 1, df_prior.len)],
+                .hidden_rows = true,
+                .batch_rows = round_rows,
+                .max_streams = @intCast(@min(x.engine.kv.streams, round_rows)),
+            };
+        }
         return .{
             .root_copies = false,
             .context_copies = false,
@@ -102,6 +140,7 @@ pub const MuseGlimmer = struct {
         .verify = verify,
         .keep = keep,
         .draft = draft,
+        .held = heldFn,
         .release = release,
         .reports_fill = true,
     };
@@ -138,6 +177,7 @@ pub const MuseGlimmer = struct {
         const l = gop.value_ptr;
         l.fill = 0;
         l.len = 0;
+        l.held_count = 0;
         s.cached = 0;
         s.fill_at.store(0, .monotonic);
         return l;
@@ -147,7 +187,8 @@ pub const MuseGlimmer = struct {
         const p = s.prompt();
         const at = l.fill.?;
         if (s.isCancelled()) return error.Cancelled;
-        const limit = if (cap > 0) @min(@as(usize, cap), x.engine.max_batch_rows) else x.engine.max_batch_rows;
+        const max_rows = if (x.engine.drafter) |dr| @min(x.engine.max_batch_rows, dr.max_ctx_rows) else x.engine.max_batch_rows;
+        const limit = if (cap > 0) @min(@as(usize, cap), max_rows) else max_rows;
         const end = @min(p.len, at + limit);
         const done = end == p.len;
         const take = end - at;
@@ -156,6 +197,9 @@ pub const MuseGlimmer = struct {
             if (done) take - 1 else 0,
             @intFromBool(done),
         );
+        if (x.engine.drafter) |dr| {
+            try dr.encodeContextUpdate(x.engine.s, @intCast(l.slot), @intCast(take), x.engine.sc.positions);
+        }
         if (done) {
             const bytes = x.engine.w.config.vocab * @sizeOf(f32);
             try x.d.check(x.d.api.cuMemcpyDtoDAsync_v2(l.last_logits, x.engine.sc.logits, bytes, x.engine.s.handle), "cuMemcpyDtoDAsync");
@@ -223,6 +267,9 @@ pub const MuseGlimmer = struct {
         const tok_in = try x.feedValue(feed);
         if (position != l.len + 1) return error.PositionMismatch;
         const pick = try x.engine.decodeStep(l.slot, l.len, tok_in);
+        if (x.engine.drafter) |dr| {
+            try dr.encodeContextUpdate(x.engine.s, @intCast(l.slot), 1, x.engine.sc.positions);
+        }
         l.len += 1;
         const tok = try x.drawToken(s, x.engine.sc.logits, pick, position);
         return x.storeHandle(tok);
@@ -241,15 +288,17 @@ pub const MuseGlimmer = struct {
         var total: usize = 0;
         if (windows.len != out.len) return error.BadWindow;
         for (windows, chains, out) |w, *c, o| {
-            if (w.held != 0) return error.NoHeldDrafts;
+            if (w.held != 0 and x.engine.drafter == null) return error.NoHeldDrafts;
             if (w.parents != null) return error.ChainsOnly;
             if (w.masks.len != 0) return error.StructuresUnsupported;
             const l = x.lanes_map.getPtr(w.stream) orelse return error.UnknownStream;
+            if (w.held > l.held_count) return error.BadWindow;
             if (w.rows() > max_window) return error.WindowTooWide;
             l.base = l.len;
             l.rows.clearRetainingCapacity();
             try l.rows.append(x.gpa, w.pending);
-            try l.rows.appendSlice(x.gpa, w.tokens);
+            if (w.held > 0) try l.rows.appendSlice(x.gpa, l.held[0..w.held]);
+            if (w.tokens.len > 0) try l.rows.appendSlice(x.gpa, w.tokens);
             const n = l.rows.items.len;
             if (w.positions.len != n or o.sampled.len < n or o.drafts.len < n - 1) return error.BadWindow;
             for (w.positions, 0..) |pos, r| if (pos != l.base + @as(u64, r) + 1) return error.PositionMismatch;
@@ -283,10 +332,48 @@ pub const MuseGlimmer = struct {
             for (path, 0..) |r, i| if (r != i) return error.ChainsOnly;
             l.len = l.base + @as(u64, path.len);
         }
+        if (x.engine.drafter) |dr| {
+            var row_off: u32 = 0;
+            for (windows, paths) |w, path| {
+                const l = x.lanes_map.getPtr(w.stream).?;
+                try dr.encodeContextUpdateAt(x.engine.s, @intCast(l.slot), row_off, @intCast(path.len), x.engine.sc.positions);
+                row_off += @intCast(l.rows.items.len);
+            }
+        }
     }
 
-    fn draft(_: *anyopaque, requests: []const be.DraftRequest) anyerror!void {
-        for (requests) |r| if (r.depth != 0 or r.lanes != null) return error.NoDraftHead;
+    fn draft(ptr: *anyopaque, requests: []const be.DraftRequest) anyerror!void {
+        const x = self(ptr);
+        const dr = x.engine.drafter orelse {
+            for (requests) |r| if (r.depth != 0 or r.lanes != null) return error.NoDraftHead;
+            return;
+        };
+        const max_d: usize = dr.c.block_size - 1;
+        for (requests) |req| {
+            if (req.lanes != null) return error.ChainsOnly;
+            const l = x.lanes_map.getPtr(req.stream) orelse return error.UnknownStream;
+            l.held_count = 0;
+            if (req.depth == 0) continue;
+            const d: usize = @min(@as(usize, req.depth), max_d);
+            const anchor_tok: u32 = if (req.follow.len > 0)
+                req.follow[req.follow.len - 1]
+            else switch (req.first orelse return error.NoSuchToken) {
+                .value => |id| id,
+                .handle => |h| try read(ptr, h),
+            };
+            const pos0: u64 = req.position - 1;
+            try dr.runDraft(x.engine.s, x.engine.w, @intCast(l.slot), anchor_tok, pos0, 0, 0, x.engine.use_graphs);
+            try dr.readDrafts(x.engine.s, l.held[0..d]);
+            l.held_count = d;
+        }
+    }
+
+    fn heldFn(ptr: *anyopaque, s: *Stream, out: []u32) anyerror!void {
+        const x = self(ptr);
+        if (out.len == 0) return;
+        const l = x.lanes_map.getPtr(s) orelse return error.UnknownStream;
+        if (out.len > l.held_count) return error.NoHeldDrafts;
+        @memcpy(out, l.held[0..out.len]);
     }
 
     fn dropLane(x: *MuseGlimmer, s: *const Stream) void {
