@@ -17,6 +17,29 @@ pub const Pipeline = struct {
     pub fn initOptional(_: Device, _: Library, _: []const u8, _: bool) !@This() {
         return .{ .id = @ptrFromInt(1) };
     }
+    pub fn fromSource(device: Device, source: []const u8, options: CompileOptions, name: []const u8, fast_math: bool) !@This() {
+        const lib = try Library.fromSource(device, source, options);
+        defer lib.deinit();
+        return init(device, lib, name, fast_math);
+    }
+    pub fn loadAll(device: Device, lib: Library, comptime names: anytype, fast_math: bool) ![names.len]@This() {
+        var out: [names.len]@This() = undefined;
+        var made: usize = 0;
+        errdefer for (out[0..made]) |item| item.deinit();
+        inline for (names, 0..) |name, i| {
+            out[i] = try init(device, lib, name, fast_math);
+            made += 1;
+        }
+        return out;
+    }
+    pub fn fromSourceAll(device: Device, source: []const u8, options: CompileOptions, comptime names: anytype, fast_math: bool) ![names.len]@This() {
+        const lib = try Library.fromSource(device, source, options);
+        defer lib.deinit();
+        return loadAll(device, lib, names, fast_math);
+    }
+    pub fn deinitAll(pipes: anytype) void {
+        for (pipes) |item| item.deinit();
+    }
     pub fn deinit(_: @This()) void {}
     pub fn simdWidth(_: @This()) usize {
         return 32;
@@ -42,7 +65,31 @@ pub const CompileOptions = struct {
     pub fn mlx() @This() {
         return .{};
     }
+    pub fn mlxPrecise() @This() {
+        return .{};
+    }
 };
+pub fn PipelineTable(comptime names: anytype) type {
+    return struct {
+        items: [names.len]Pipeline,
+
+        pub fn load(device: Device, lib: Library, fast_math: bool) !@This() {
+            return .{ .items = try Pipeline.loadAll(device, lib, names, fast_math) };
+        }
+        pub fn fromSource(device: Device, source: []const u8, options: CompileOptions, fast_math: bool) !@This() {
+            return .{ .items = try Pipeline.fromSourceAll(device, source, options, names, fast_math) };
+        }
+        pub fn deinit(self: *const @This()) void {
+            Pipeline.deinitAll(&self.items);
+        }
+        pub fn get(self: *const @This(), comptime name: []const u8) Pipeline {
+            inline for (names, 0..) |entry, i| {
+                if (std.mem.eql(u8, entry, name)) return self.items[i];
+            }
+            @compileError("unknown pipeline name: " ++ name);
+        }
+    };
+}
 pub const Event = real.Event;
 pub const SharedEvent = struct {
     pub fn value(_: @This()) u64 {
