@@ -20,34 +20,7 @@ pub fn freeCaches(a: std.mem.Allocator, caches: []Cache) void {
 }
 const simd = core.row_projection.simd;
 /// Chips without tensor units: a prepared q4 matrix in MLX layout on simdgroup-matrix tiles.
-pub const Tiled = struct {
-    w: mtl.Buffer,
-    scales: mtl.Buffer,
-    biases: mtl.Buffer,
-    n: usize,
-    k: usize,
-    scalar: bool = false,
-    paired: bool = false,
-    pub fn init(device: mtl.Device, p: core.affine4.Prepared) !Tiled {
-        const w = try device.buffer(p.words.len * 4, options);
-        errdefer w.deinit();
-        const scales = try device.buffer(p.scales.len * 2, options);
-        errdefer scales.deinit();
-        const biases = try device.buffer(p.biases.len * 2, options);
-        @memcpy(w.slice(u32, p.words.len), p.words);
-        @memcpy(scales.slice(u16, p.scales.len), p.scales);
-        @memcpy(biases.slice(u16, p.biases.len), p.biases);
-        return .{ .w = w, .scales = scales, .biases = biases, .n = p.n, .k = p.k };
-    }
-    pub fn deinit(t: Tiled) void {
-        t.w.deinit();
-        t.scales.deinit();
-        t.biases.deinit();
-    }
-    pub fn matrix(t: Tiled) simd.Matrix {
-        return .{ .w = t.w, .scales = t.scales, .biases = t.biases, .n = t.n, .k = t.k };
-    }
-};
+pub const Tiled = @import("dflash").tiled.Tiled;
 const options = mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked;
 /// Ops a draft frame encodes before committing them, so the GPU starts while the CPU encodes the rest.
 const part_ops = 40;
