@@ -192,7 +192,9 @@ pub const Scratch = struct {
         s.sync = L.take(s, &off, 256);
         s.meta = L.take(s, &off, Meta.ints * 4);
         s.segs = L.take(s, &off, @as(usize, c.layers) * R * seg_bytes);
-        s.sgmm_parts = L.take(s, &off, attn.sgmm.scratchBytes(c.heads));
+        // Split-K partials only when the opt-in SGMM attention is loaded (pipelines.zig reads the same switch)
+        const sgmm = try @import("sys").environment.read(bool, "TF_DSV41_CSA2_SGMM", false);
+        s.sgmm_parts = L.take(s, &off, if (sgmm) attn.sgmm.scratchBytes(c.heads) else 0);
         s.x3 = L.take(s, &off, try pipelines.exl3.scratchBytes(c));
         return off;
     }
