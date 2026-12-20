@@ -144,6 +144,9 @@ pub const Shards = struct {
             const header = try st.parseHeader(a, hdr_buf, @intCast(f.file_size - data_off));
             for (header.keys(), header.values()) |key, value| {
                 if (!load_vision and !isTextTensor(key)) continue;
+                // A prepared checkpoint can redirect a dense tensor while retaining this shard for experts.
+                const owner = map.get(key) orelse continue;
+                if ((file_of.get(owner.string) orelse return error.BadIndex) != shard_idx) continue;
                 if (value.rank > 4) continue;
                 const dt: DType = switch (value.dtype) {
                     .bf16 => .bf16,

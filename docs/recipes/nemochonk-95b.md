@@ -10,6 +10,46 @@ This recipe covers running Mistral 5 NemoChonk (`NemoChonk-Nano-95B-A7B-Preview`
 | **Apple Silicon Metal** | `tensorfold-native` | **Native text serving** | One Metal device. Lossless BF16/LBF11 dense weights, native MXFP4 routed experts, BF16 KV and the checkpoint's own Tree-MTP drafter. |
 | **CUDA (`sm_121`)** | Standalone `tensorfold-nemochonk` (`zig build nemochonk-cuda-serve`) | **Native OpenAI-compatible HTTP/SSE serving (`serve`)** | One CUDA device (verified on NVIDIA GB10 / DGX Spark, `sm_121`); TP=2 (`--tp 2`) exists in the adapter but is not covered by the measurements below. Lossless LBF11 dense weights and LM head, native OCP MXFP4 routed experts, built-in 1-layer MTP linear draft chains + context-copy drafts, and the 0-ULP certified 4-bit proxy LM head screen by default. Optional `--vision` Pixtral tower and `--drafter` external DFlash2; `--drafter` and `--vision` are refused with `--tp 2`. |
 
+## TandemLLM EXL3 H2 overlay (experimental)
+
+The [H2-MXFP4 release](https://huggingface.co/0xBakeer/TandemLLM-NemoChonk-Nano-95B-A7B-EXL3-H2-MXFP4)
+needs the [Mistral Nano base](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview).
+Prepare a separate model directory once on a filesystem that supports symbolic links.
+Run these commands from the TensorFold root with the Hugging Face CLI and Zig from `.zig-version`.
+
+```sh
+hf download mistralai/NemoChonk-Nano-95B-A7B-Preview \
+  --revision 8b1fcd46eae2d962c3ccdab0d1dc929990ac2a07 --local-dir nano-base
+hf download 0xBakeer/TandemLLM-NemoChonk-Nano-95B-A7B-EXL3-H2-MXFP4 \
+  config.json exl3_h2_full.safetensors lm_head_5b.safetensors \
+  --revision 0669e4e60adbbade4e790cbfab5fbfe64d4f98db --local-dir nano-overlay
+zig build tf-nemochonk-h2 test-nemochonk-h2
+./zig-out/bin/tf-nemochonk-h2 nano-base nano-overlay nano-h2
+```
+
+Use a new output path and keep the base files in place. The tool links the original shards,
+`params.json` and `tekken.json`, then redirects 313 weights in the consolidated index to a new
+8.24 GB BF16 shard. It checks the H2 manifest, layer names, tensor shapes, codebooks and MXFP4
+expert layouts. The separate 5-bit output head supersedes the trunk's 6-bit copy.
+
+Use `nano-h2` as the model path in the Metal or Radeon Vulkan serve commands below.
+On Linux, build and run the standalone CUDA SM121 server with the same model path.
+
+```sh
+zig build nemochonk-cuda-serve -Dnemochonk-nvcc=/usr/local/cuda/bin/nvcc -Dnemochonk-sm=121
+./zig-out/bin/tensorfold-nemochonk serve nano-h2 --context 8192 --parallel 1
+```
+
+Preparation reconstructs the 4/5/6-bit mul1 projections with FP32 Hadamard transforms and rounds
+the weights to BF16. On CUDA, prepared `nano-h2` BF16 projections pack to lossless LBF11 at load
+time (`zig/src/families/nemochonk/cuda/weights_lbf11.zig`), matching plain Nano's C=1 dense decode
+path and memory footprint without packed EXL3 dense bandwidth reduction (unlike single-GPU native
+packed EXL3 checkpoints loaded via `weights_exl3.zig`). Budget for TensorFold's normal dense-weight
+footprint. The routed experts remain native MXFP4. TensorFold uses its own drafting path and does
+not import Tandem's optional NVFP4 draft heads. Tandem token parity and full-model device
+qualification for `nano-h2` are outside this conversion check. The original Nano instructions below
+still apply without preparation.
+
 ## Checkpoint architecture (`params.json`)
 
 Both `engines/vulkan_tf/src/nemochonk_config.zig` and `engines/mlx_tf/src/config_mistral5.zig` read checkpoint geometry directly from `params.json` rather than hardcoding model dimensions. For `NemoChonk-Nano-95B-A7B-Preview`:
