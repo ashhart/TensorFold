@@ -122,7 +122,7 @@ pub const Config = struct {
     pub fn read(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !Config {
         const path = try std.fs.path.join(gpa, &.{ dir, "config.json" });
         defer gpa.free(path);
-        const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(1 << 24));
+        const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(64 << 20));
         defer gpa.free(bytes);
         var c = try parse(gpa, bytes);
         if (c.format == .release_fp8) c.tfq6_moe = detectTfq6Moe(gpa, io, dir);
@@ -137,7 +137,7 @@ pub const Config = struct {
         } else blk: {
             const path = try std.fs.path.join(gpa, &.{ dir, "config.json" });
             defer gpa.free(path);
-            const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(1 << 24));
+            const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(64 << 20));
             defer gpa.free(bytes);
             break :blk if (small) try parseShapes(gpa, bytes) else try parse(gpa, bytes);
         };

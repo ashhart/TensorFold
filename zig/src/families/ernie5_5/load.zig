@@ -11,7 +11,7 @@ pub const config_edit = @import("config_edit.zig");
 const Checkpoint = core.checkpoint.Checkpoint;
 
 /// config.json's read limit, as Kolibri's.
-const config_limit = 1 << 22;
+const config_limit = 64 << 20;
 
 /// `dir`/config.json parsed; a refusal names the file and its key in the log.
 pub fn readConfig(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !config.Config {

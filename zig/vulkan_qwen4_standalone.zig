@@ -27,7 +27,7 @@ pub const Problem = cfg.Problem;
 pub fn matches(a: std.mem.Allocator, io: std.Io, dir: []const u8) bool {
     const config = std.fs.path.join(a, &.{ dir, "config.json" }) catch return false;
     defer a.free(config);
-    const text = std.Io.Dir.cwd().readFileAlloc(io, config, a, .limited(1 << 20)) catch return false;
+    const text = std.Io.Dir.cwd().readFileAlloc(io, config, a, .limited(64 << 20)) catch return false;
     defer a.free(text);
     const document = std.json.parseFromSlice(std.json.Value, a, text, .{}) catch return false;
     defer document.deinit();

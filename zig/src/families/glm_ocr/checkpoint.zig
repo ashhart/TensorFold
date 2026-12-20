@@ -32,7 +32,7 @@ pub const Checkpoint = struct {
 fn validate(a: std.mem.Allocator, io: std.Io, dir: []const u8, name: []const u8, check: anytype) !void {
     const path = try std.fs.path.join(a, &.{ dir, name });
     defer a.free(path);
-    const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(4 << 20));
+    const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(if (std.mem.eql(u8, name, "config.json")) 64 << 20 else 4 << 20));
     defer a.free(bytes);
     try check(a, bytes);
 }

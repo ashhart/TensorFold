@@ -23,7 +23,7 @@ pub fn checked(p: Place) !Place {
 pub fn weightShare(a: std.mem.Allocator, io: std.Io, dir: []const u8, total: u64, drafts: bool, rank: u32, world: u32) u64 {
     const p = checked(.{ .rank = rank, .world = world }) catch return total;
     const path = std.fs.path.join(a, &.{ dir, "config.json" }) catch return total;
-    const text = std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(1 << 24)) catch return total;
+    const text = std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(64 << 20)) catch return total;
     const c = @import("config_dsa.zig").of(a, text) catch return total;
     const f = (shard.Share.of(&c, p.rank, p.world) catch return total).part(&c);
     const whole = @import("cuda_thin_bytes.zig").count(a, io, dir, total, ranks.environment("TF_GLM_LAYERS"), c.layers, drafts and c.mtp > 0);

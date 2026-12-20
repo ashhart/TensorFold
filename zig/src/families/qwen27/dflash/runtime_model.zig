@@ -54,7 +54,7 @@ pub const Model = struct {
         if (mode == .python_q4g64) return error.DraftPreparationUnqualified;
         const path = try std.fs.path.join(a, &.{ dir, "config.json" });
         defer a.free(path);
-        const text = try std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(1 << 20));
+        const text = try std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(64 << 20));
         defer a.free(text);
         // the bound target's layer count stands for a num_target_layers the draft's config leaves out
         var c = try cfg.parseWith(a, text, .{ .layers = std.math.cast(u32, target.config.layers) orelse return error.DraftForAnotherTarget });

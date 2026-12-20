@@ -17,7 +17,7 @@ pub fn tagged(a: std.mem.Allocator, config: []const u8) bool {
 pub fn matches(a: std.mem.Allocator, io: std.Io, dir: []const u8) bool {
     const path = std.fs.path.join(a, &.{ dir, "config.json" }) catch return false;
     defer a.free(path);
-    const text = std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(1 << 24)) catch return false;
+    const text = std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(64 << 20)) catch return false;
     defer a.free(text);
     return tagged(a, text);
 }

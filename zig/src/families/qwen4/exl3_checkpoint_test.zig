@@ -38,7 +38,7 @@ test "Qwen4 EXL3 admission uses the family loader's config.json read limit" {
     const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
     defer a.free(dir);
     const json = "{\"model_type\":\"qwen4_exp\",\"quantization_config\":{\"quant_method\":\"exl3\"}}";
-    const limit = 16 << 20;
+    const limit = 64 << 20;
     const padded = try a.alloc(u8, limit);
     defer a.free(padded);
     @memcpy(padded[0..json.len], json);

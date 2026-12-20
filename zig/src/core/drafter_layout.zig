@@ -94,7 +94,7 @@ pub const Release = struct {
     vocab: []u32,
 
     pub fn open(gpa: std.mem.Allocator, io: Io, dir: Io.Dir, why: *Why) !Release {
-        const text = try dir.readFileAlloc(io, "config.json", gpa, .limited(1 << 20));
+        const text = try dir.readFileAlloc(io, "config.json", gpa, .limited(64 << 20));
         defer gpa.free(text);
         var m = try release.Manifest.parse(gpa, text, why);
         errdefer m.deinit();

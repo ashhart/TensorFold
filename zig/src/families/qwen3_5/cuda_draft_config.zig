@@ -51,7 +51,7 @@ pub const Config = struct {
     pub fn read(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, target: engine.Geometry) !Config {
         const path = try std.fs.path.join(gpa, &.{ dir, "config.json" });
         defer gpa.free(path);
-        const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(1 << 20));
+        const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(64 << 20));
         defer gpa.free(bytes);
         return parse(gpa, bytes, target);
     }
@@ -132,7 +132,7 @@ pub fn plainRope(o: std.json.ObjectMap) !std.json.ObjectMap {
 pub fn declared(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) bool {
     const path = std.fs.path.join(gpa, &.{ dir, "config.json" }) catch return false;
     defer gpa.free(path);
-    const bytes = std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(1 << 20)) catch return false;
+    const bytes = std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(64 << 20)) catch return false;
     defer gpa.free(bytes);
     const doc = std.json.parseFromSlice(std.json.Value, gpa, bytes, .{}) catch return false;
     defer doc.deinit();

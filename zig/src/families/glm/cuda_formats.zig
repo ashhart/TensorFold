@@ -354,7 +354,7 @@ pub fn readRecipes(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !?core.m
     const path = try std.fs.path.join(gpa, &.{ dir, "config.json" });
     defer gpa.free(path);
     // the entry read and admitted config.json: failing to read it here is an error, not a config without recipes
-    const text = try std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(1 << 24));
+    const text = try std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(64 << 20));
     defer gpa.free(text);
     var why: core.modelopt.Why = .{};
     return core.modelopt.admitRecipes(gpa, text, &why) catch |e| switch (e) {

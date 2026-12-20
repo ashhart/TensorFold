@@ -108,7 +108,7 @@ pub const VisionConfig = struct {
     pub fn loadFromDir(a: std.mem.Allocator, io: std.Io, dir: []const u8) !?VisionConfig {
         const cfg_path = try std.fs.path.join(a, &.{ dir, "config.json" });
         defer a.free(cfg_path);
-        const cfg_bytes = try std.Io.Dir.cwd().readFileAlloc(io, cfg_path, a, .limited(2 * 1024 * 1024));
+        const cfg_bytes = try std.Io.Dir.cwd().readFileAlloc(io, cfg_path, a, .limited(64 << 20));
         defer a.free(cfg_bytes);
 
         const parsed = try std.json.parseFromSlice(std.json.Value, a, cfg_bytes, .{});

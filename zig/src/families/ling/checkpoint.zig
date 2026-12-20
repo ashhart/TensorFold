@@ -28,7 +28,7 @@ pub const Checkpoint = struct {
         errdefer self.deinit();
         const a = self.arena.allocator();
         const config_path = try std.fs.path.join(a, &.{ dir, "config.json" });
-        const config_text = try std.Io.Dir.cwd().readFileAlloc(io, config_path, a, .limited(16 << 20));
+        const config_text = try std.Io.Dir.cwd().readFileAlloc(io, config_path, a, .limited(64 << 20));
         var why: config.Why = .{};
         self.config = try config.parse(a, config_text, &why);
         const path = try std.fs.path.join(a, &.{ dir, "model.safetensors.index.json" });

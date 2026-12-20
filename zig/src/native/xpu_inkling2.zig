@@ -12,7 +12,7 @@ pub const refuse_only = true;
 /// The refusal from config.json; never null, so an allocation failure still stops the open before the driver.
 pub fn refuse(a: Allocator, io: std.Io, o: api.Open) ?[]const u8 {
     const path = std.fs.path.join(a, &.{ o.dir, "config.json" }) catch return inkling2.unavailable;
-    const json = std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(16 << 20)) catch
+    const json = std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(64 << 20)) catch
         return std.fmt.allocPrint(a, "{s}: cannot read {s}", .{ model_type, path }) catch inkling2.unavailable;
     return inkling2.refusal(a, json) catch inkling2.unavailable;
 }

@@ -151,7 +151,7 @@ fn release(p: *const pq.Config, why: *pq.Why) !void {
 pub fn readStorage(a: std.mem.Allocator, io: std.Io, dir: []const u8) !Storage {
     const path = try std.fs.path.join(a, &.{ dir, "config.json" });
     defer a.free(path);
-    const json = try std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(1 << 20));
+    const json = try std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(64 << 20));
     defer a.free(json);
     var why: pq.Why = .{};
     return admitStorage(a, json, &why) catch |err| {
@@ -163,7 +163,7 @@ pub fn readStorage(a: std.mem.Allocator, io: std.Io, dir: []const u8) !Storage {
 pub fn read(a: std.mem.Allocator, io: std.Io, dir: []const u8) !void {
     const path = try std.fs.path.join(a, &.{ dir, "config.json" });
     defer a.free(path);
-    const json = try std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(1 << 20));
+    const json = try std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(64 << 20));
     defer a.free(json);
     try admit(a, json);
 }

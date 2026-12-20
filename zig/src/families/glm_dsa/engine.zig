@@ -71,7 +71,7 @@ pub const Engine = struct {
         e.queue = try e.device.queue();
         try frags.check(e.device, e.queue, gpa); // the fragment layout nax.h gives the EXLR8 prompt kernels
         e.pair = if (settings) |path| try pr.Pair.init(gpa, io, e.device, path, gpu.prompt_rows * 6144 * 4) else try pr.Pair.initSolo(gpa, e.device, gpu.prompt_rows * 6144 * 4);
-        const text = try std.Io.Dir.cwd().readFileAlloc(io, try std.fmt.allocPrint(gpa, "{s}/config.json", .{dir}), gpa, .limited(1 << 20));
+        const text = try std.Io.Dir.cwd().readFileAlloc(io, try std.fmt.allocPrint(gpa, "{s}/config.json", .{dir}), gpa, .limited(64 << 20));
         var c = try cfg.parse(gpa, text);
         try cfg.split(&c, e.pair.rank, e.pair.ranks());
         e.context = context;

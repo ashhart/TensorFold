@@ -53,7 +53,7 @@ pub const Encoder = struct {
     pub fn init(gpa: Allocator, io: std.Io, d: *const cuda.Driver, dir: []const u8) !Encoder {
         const path = try std.fs.path.join(gpa, &.{ dir, "config.json" });
         defer gpa.free(path);
-        const text = try std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(1 << 24));
+        const text = try std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(64 << 20));
         defer gpa.free(text);
         const c = try Config.parse(gpa, text);
         if (c.asr.width > vit.norm_most or c.spk.width > vit.norm_most or c.spk.dim() != 64 or c.asr.dim() != 128) return error.UnsupportedAudio;

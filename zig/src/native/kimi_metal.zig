@@ -109,7 +109,7 @@ pub fn open(a: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !?api.O
 fn inner(a: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opened {
     const config_path = try std.fs.path.join(a, &.{ o.dir, "config.json" });
     defer a.free(config_path);
-    const bytes = try std.Io.Dir.cwd().readFileAlloc(io, config_path, a, .limited(16 << 20));
+    const bytes = try std.Io.Dir.cwd().readFileAlloc(io, config_path, a, .limited(64 << 20));
     defer a.free(bytes);
     const c = try family.config.parse(gpa, bytes);
     try family.graph.nativeShape(c);

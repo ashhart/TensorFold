@@ -133,7 +133,7 @@ pub const Config = struct {
         for ([_][]const u8{ "config.json", "model_config.yaml" }) |name| {
             const path = try std.fs.path.join(gpa, &.{ dir, name });
             defer gpa.free(path);
-            const bytes = std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(1 << 24)) catch |err| {
+            const bytes = std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(if (std.mem.eql(u8, name, "config.json")) 64 << 20 else 1 << 24)) catch |err| {
                 if (err == error.FileNotFound) continue;
                 return err;
             };

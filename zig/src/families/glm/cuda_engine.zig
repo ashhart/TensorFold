@@ -134,7 +134,7 @@ pub const Engine = struct {
         defer arena.deinit();
         const a = arena.allocator();
         const cfg_path = try std.fs.path.join(a, &.{ checkpoint, "config.json" });
-        const text = try std.Io.Dir.cwd().readFileAlloc(io, cfg_path, a, .limited(1 << 24));
+        const text = try std.Io.Dir.cwd().readFileAlloc(io, cfg_path, a, .limited(64 << 20));
         const is_tfq3 = @import("cuda_tfq3.zig").isTfq3(gpa, io, checkpoint);
         var why: modelopt.Why = .{};
         @import("cuda_admit.zig").admit(gpa, text, is_tfq3, &why) catch |err| {

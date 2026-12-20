@@ -70,7 +70,7 @@ pub fn open(a: std.mem.Allocator, io: std.Io, dir: []const u8, c: Target, embed:
     var why: [192]u8 = undefined;
     const config_path = try std.fs.path.join(a, &.{ dir, "config.json" });
     defer a.free(config_path);
-    const text = std.Io.Dir.cwd().readFileAlloc(io, config_path, a, .limited(1 << 20)) catch return p.reject("DFlash2 config.json");
+    const text = std.Io.Dir.cwd().readFileAlloc(io, config_path, a, .limited(64 << 20)) catch return p.reject("DFlash2 config.json");
     defer a.free(text);
     const dc = dcfg.parseQwen4(a, text, .{ .layers = std.math.cast(u32, c.layers) orelse return p.reject("DFlash2 target layers") }) catch |e|
         return p.reject(try std.fmt.bufPrint(&why, "DFlash2 config.json ({s})", .{@errorName(e)}));

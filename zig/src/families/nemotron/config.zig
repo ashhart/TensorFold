@@ -200,7 +200,7 @@ pub const Config = struct {
     pub fn readWith(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, allow: Allow) !Config {
         const path = try std.fs.path.join(gpa, &.{ dir, "config.json" });
         defer gpa.free(path);
-        const text = try std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(1 << 25)); // ModelOpt names each module
+        const text = try std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(64 << 20)); // Per-module names.
         defer gpa.free(text);
         var why: Why = .{};
         return parseWith(gpa, text, &why, allow) catch |e| {

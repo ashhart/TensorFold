@@ -9,6 +9,28 @@ const checkpointCli = @import("cuda.zig").checkpointCli;
 
 /// Remaining CUDA host registrations, called in their original order after native startup checks.
 pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Module, mods: anytype, native_modules: anytype, native: *std.Build.Module, skip_drafts: *std.Build.Step, windows_port: *std.Build.Step, server_steps: bool, build_options: *std.Build.Step.Options, step: *std.Build.Step, test_optimize: std.builtin.OptimizeMode) void {
+    const config_metal = b.createModule(.{ .root_source_file = b.path("zig/src/families/qwen3_5/schedule_fake_metal.zig"), .target = host, .optimize = .ReleaseSafe, .link_libc = true });
+    const config_sizes = b.createModule(.{
+        .root_source_file = b.path("zig/config_size_host.zig"),
+        .target = host,
+        .optimize = .ReleaseSafe,
+        .link_libc = true,
+        .imports = &.{
+            .{ .name = "core", .module = mods.core },
+            .{ .name = "lanes", .module = mods.lanes },
+            .{ .name = "metal", .module = config_metal },
+            .{ .name = "cuda", .module = cuda },
+        },
+    });
+    const config_sources = b.createModule(.{ .root_source_file = b.path("zig/kernels/metal/sources.zig"), .target = host, .optimize = .ReleaseSafe });
+    const config_metal_root = b.createModule(.{ .root_source_file = b.path("zig/src/core/myelin_host_root.zig"), .target = host, .optimize = .ReleaseSafe, .link_libc = true, .imports = &.{ .{ .name = "metal", .module = config_metal }, .{ .name = "kernel_sources", .module = config_sources } } });
+    const config_metal_run = b.addRunArtifact(b.addTest(.{ .root_module = config_metal_root, .filters = &.{"config size:"} }));
+    const config_size_run = b.addRunArtifact(b.addTest(.{ .root_module = config_sizes, .filters = &.{"config size:"} }));
+    const config_size_step = b.step("test-config-large-admission-host", "Nemotron native and Metal/CUDA Day-0 config admission above eight MiB without devices");
+    config_size_step.dependOn(&config_size_run.step);
+    config_size_step.dependOn(&config_metal_run.step);
+    step.dependOn(&config_metal_run.step);
+    step.dependOn(&config_size_run.step);
     @import("flashnext_carveout_host.zig").steps(b, flashnextModule(b, host, .debug, cuda, mods.core, mods.lanes, mods.qwen_vision, mods.api), native, step);
     const h3_checkpoint = b.createModule(.{ .root_source_file = b.path("zig/src/families/h3/checkpoint.zig"), .target = host, .optimize = .debug, .link_libc = true, .imports = &.{.{ .name = "core", .module = @import("h3_host.zig").coreModule(b, host) }} });
     // the checkpoint maps its file with mmap: not Windows

@@ -74,7 +74,7 @@ fn checkedAny(a: Allocator, io: std.Io, path: []const u8, expected: []const u8, 
 fn paths(a: Allocator, io: std.Io, model_dir: []const u8, exe: ?[]const u8, config_pin: []const u8) !?Paths {
     const config = try std.fs.path.join(a, &.{ model_dir, "config.json" });
     defer a.free(config);
-    const raw_config = std.Io.Dir.cwd().readFileAlloc(io, config, a, .limited(1 << 20)) catch |e| switch (e) {
+    const raw_config = std.Io.Dir.cwd().readFileAlloc(io, config, a, .limited(64 << 20)) catch |e| switch (e) {
         error.FileNotFound, error.StreamTooLong => return null,
         else => return e,
     };

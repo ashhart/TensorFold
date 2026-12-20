@@ -281,7 +281,7 @@ pub fn loadProfile(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, di
     defer gpa.free(text);
     const source_path = try std.fs.path.join(gpa, &.{ dir, "auxiliary/config.json" });
     defer gpa.free(source_path);
-    const source_bytes = try std.Io.Dir.cwd().readFileAlloc(io, source_path, gpa, .limited(1 << 24));
+    const source_bytes = try std.Io.Dir.cwd().readFileAlloc(io, source_path, gpa, .limited(64 << 20));
     defer gpa.free(source_bytes);
     const source_config = try cfg.admitSource(gpa, text, source_bytes);
     try validateExpertShards(gpa, text, &source_config.text);

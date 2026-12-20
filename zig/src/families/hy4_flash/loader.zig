@@ -14,7 +14,7 @@ pub const Loaded = struct {
     pub fn open(a: std.mem.Allocator, io: std.Io, directory: []const u8) !Loaded {
         const config_path = try std.fs.path.join(a, &.{ directory, "config.json" });
         defer a.free(config_path);
-        const text = try std.Io.Dir.cwd().readFileAlloc(io, config_path, a, .limited(1 << 20));
+        const text = try std.Io.Dir.cwd().readFileAlloc(io, config_path, a, .limited(64 << 20));
         defer a.free(text);
         const parsed = try config.parse(a, text);
         errdefer parsed.deinit();

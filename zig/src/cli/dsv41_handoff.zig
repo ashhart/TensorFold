@@ -5,7 +5,7 @@ const refusal_hints = @import("refusal_hints.zig");
 const Allocator = std.mem.Allocator;
 
 pub const binary_name = "tensorfold-dsv41";
-pub const config_limit: usize = 4 << 20;
+pub const config_limit: usize = 64 << 20;
 
 test {
     _ = @import("dsv41_handoff_identity_test.zig");

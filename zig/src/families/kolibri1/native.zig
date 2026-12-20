@@ -32,7 +32,7 @@ pub const window_rows: u32 = be.max_window;
 fn configText(a: std.mem.Allocator, io: std.Io, dir: []const u8) ![]u8 {
     const path = try std.fs.path.join(a, &.{ dir, "config.json" });
     defer a.free(path);
-    return std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(1 << 22));
+    return std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(64 << 20));
 }
 
 /// The longest window: Kolibri 1.1 to its gated two-stage range (262,144), else max_position_embeddings.

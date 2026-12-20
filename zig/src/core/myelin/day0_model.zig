@@ -80,7 +80,7 @@ pub const Day0Model = struct {
     /// The config Day-0 admits for `dir`, or null with `why` naming what it does not implement (day0_admit.zig).
     pub fn admitted(a: Allocator, io: std.Io, dir: []const u8, why: *[]const u8) !?admit.Config {
         const path = try std.fmt.allocPrint(a, "{s}/config.json", .{dir});
-        const raw = std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(2 * 1024 * 1024)) catch {
+        const raw = std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(64 << 20)) catch {
             why.* = "Day-0 cannot read config.json";
             return null;
         };

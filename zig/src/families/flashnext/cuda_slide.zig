@@ -17,7 +17,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         pub fn layoutOf(a: std.mem.Allocator, io: std.Io, dir: []const u8) !living.Layout {
             const path = try std.fs.path.join(a, &.{ dir, "config.json" });
             defer a.free(path);
-            const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(16 << 20));
+            const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(64 << 20));
             defer a.free(bytes);
             var doc = try std.json.parseFromSlice(std.json.Value, a, bytes, .{});
             defer doc.deinit();

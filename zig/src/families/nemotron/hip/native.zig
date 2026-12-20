@@ -82,7 +82,7 @@ fn mtpQuantization(a: std.mem.Allocator, io: std.Io, dir: []const u8) !?[]const 
 pub fn factsOf(a: std.mem.Allocator, io: std.Io, dir: []const u8, problem: *[]const u8) Refused!admit.Facts {
     var lesson: [64]u8 = undefined;
     return .{
-        .config = readText(a, io, dir, "config.json", 1 << 22) catch |err| return refuse(
+        .config = readText(a, io, dir, "config.json", 64 << 20) catch |err| return refuse(
             a,
             problem,
             "cannot read {s}/config.json ({t})",

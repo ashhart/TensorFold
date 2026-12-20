@@ -91,7 +91,7 @@ pub fn bindRanks(comptime K: type, w: *Witness, loaded: anytype, ctx: *const cud
     };
     const e = loaded.target;
     const a = w.arena.allocator();
-    const text = std.Io.Dir.cwd().readFileAlloc(w.io, std.fs.path.join(a, &.{ w.dir, "config.json" }) catch return false, a, .limited(1 << 24)) catch return false;
+    const text = std.Io.Dir.cwd().readFileAlloc(w.io, std.fs.path.join(a, &.{ w.dir, "config.json" }) catch return false, a, .limited(64 << 20)) catch return false;
     const bits = K.uniformBits(a, text);
     const path = K.pathOf(e.c, bits, r.world, false) orelse {
         std.log.warn("execution witness: no path for this load (world {d}, expert bits {?d}, exl3 {}, layers {d}/{d})", .{ r.world, bits, e.c.exl3, e.c.run, e.c.layers });

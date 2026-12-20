@@ -211,3 +211,28 @@ test "dsv41 handoff: realpath failure gracefully falls back to PATH" {
     defer t.allocator.free(expected);
     try t.expectEqualStrings(expected, found);
 }
+
+test "dsv41 handoff detects configs above eight MiB and keeps the upper bound" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(dir);
+    const head = "{\"model_type\":\"deepseek_v41\"}";
+    for ([_]usize{ 8_668_620, 9 << 20 }) |size| {
+        const bytes = try a.alloc(u8, size);
+        defer a.free(bytes);
+        @memset(bytes, ' ');
+        @memcpy(bytes[0..head.len], head);
+        try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = bytes });
+        try std.testing.expect(@import("dsv41_handoff.zig").isDeepSeekV41Dir(a, io, dir));
+    }
+    const over = try a.alloc(u8, (64 << 20) + 1);
+    defer a.free(over);
+    @memset(over, ' ');
+    @memcpy(over[0..head.len], head);
+    try std.testing.expect(@import("dsv41_handoff.zig").isDeepSeekV41Config(a, over));
+    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = over });
+    try std.testing.expect(!@import("dsv41_handoff.zig").isDeepSeekV41Dir(a, io, dir));
+}

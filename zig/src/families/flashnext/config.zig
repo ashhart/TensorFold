@@ -80,7 +80,7 @@ pub const Config = struct {
     fn readWith(gpa: std.mem.Allocator, io: std.Io, directory: []const u8, allow_modelopt: bool) !Config {
         const path = try std.fs.path.join(gpa, &.{ directory, "config.json" });
         defer gpa.free(path);
-        const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(1 << 24));
+        const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(64 << 20));
         defer gpa.free(bytes);
         return parseWith(gpa, bytes, allow_modelopt);
     }

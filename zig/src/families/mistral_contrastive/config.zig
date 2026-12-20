@@ -201,7 +201,7 @@ fn readOptional(a: std.mem.Allocator, io: std.Io, dir: []const u8, name: []const
 pub fn read(a: std.mem.Allocator, io: std.Io, dir: []const u8) !Spec {
     const path = try std.fs.path.join(a, &.{ dir, "config.json" });
     defer a.free(path);
-    const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(1 << 20));
+    const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(64 << 20));
     defer a.free(bytes);
     var s = try parse(a, bytes);
     const pre = try readOptional(a, io, dir, "preprocessor_config.json");

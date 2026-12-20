@@ -111,7 +111,7 @@ pub fn buildFromCheckpoint(gpa: Allocator, io: std.Io, dir: []const u8) !BlockGr
     if (dir.len == 0) return error.EmptyModelDir;
     const cfg_path = try std.fs.path.join(gpa, &.{ dir, "config.json" });
     defer gpa.free(cfg_path);
-    const raw = try std.Io.Dir.cwd().readFileAlloc(io, cfg_path, gpa, .limited(4 << 20));
+    const raw = try std.Io.Dir.cwd().readFileAlloc(io, cfg_path, gpa, .limited(64 << 20));
     defer gpa.free(raw);
 
     var index_keys: u32 = 0;
@@ -480,4 +480,24 @@ test "parseConfigToGraph refuses out-of-range quantization fields and saturates 
     ;
     const g = try parseConfigToGraph(a, huge, false, false, false, false);
     try std.testing.expectEqual(std.math.maxInt(u32), g.intermediate);
+}
+
+test "checkpoint block graph accepts configs above eight MiB" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(dir);
+    const head = "{\"model_type\":\"llama\",\"hidden_size\":32,\"num_hidden_layers\":2,\"num_attention_heads\":4}";
+    for ([_]usize{ 8_668_620, 9 << 20 }) |size| {
+        const bytes = try a.alloc(u8, size);
+        defer a.free(bytes);
+        @memset(bytes, ' ');
+        @memcpy(bytes[0..head.len], head);
+        try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = bytes });
+        const graph = try buildFromCheckpoint(a, io, dir);
+        try std.testing.expectEqual(@as(u32, 32), graph.hidden);
+        try std.testing.expectEqual(@as(u32, 2), graph.layers);
+    }
 }

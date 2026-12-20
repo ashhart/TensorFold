@@ -15,7 +15,7 @@ pub fn claims(a: Allocator, io: std.Io, o: api.Open) bool {
     if (o.slide) return true;
     const path = std.fs.path.join(a, &.{ o.dir, "config.json" }) catch return false;
     defer a.free(path);
-    const text = std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(1 << 22)) catch return false;
+    const text = std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(64 << 20)) catch return false;
     defer a.free(text);
     return std.mem.indexOf(u8, text, "\"" ++ nd.config.architecture ++ "\"") != null;
 }

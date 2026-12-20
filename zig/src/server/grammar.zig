@@ -292,7 +292,7 @@ pub fn configVocab(io: std.Io, a: std.mem.Allocator, model_dir: []const u8, prob
         problem.* = "out of memory";
         return null;
     };
-    const text_bytes = std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(16 << 20)) catch {
+    const text_bytes = std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(64 << 20)) catch {
         problem.* = "the checkpoint has no config.json";
         return null;
     };
