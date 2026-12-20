@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- qwen4(metal): add zero-copy mmap unified-memory ModelOpt NVFP4 and Block-FP8 [128,128] routed-expert shaders, loader, and launch contracts (#10618, refs #7695)
+
 - Add independent HF/PyTorch Day-0 parity harness with 6 Metal+CUDA dense/MoE receipts and fix day0_add_norm reduction invariance (#10808)
 
 - server: normalize developer role across Chat, Responses and Messages routes and wire per-mode sampling defaults (#10580)
