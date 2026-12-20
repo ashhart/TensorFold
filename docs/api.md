@@ -2189,7 +2189,11 @@ snapshot never mixes two engines. The snapshot alone does not qualify a response
 The supported paths so far are `qwen3_5-2b/cuda/tp1/mlx-q4g64/text`, `qwen3_5-2b/metal/tp1/mlx-q4g64/text`,
 `qwen3_5-9b/metal/tp1/mlx-q4g64/text`, `qwen3_5-27b/metal/tp1/mlx-q4g64/text`,
 `qwen3_5-122b-moe/metal/tp1/mlx-q4g64/text`, `qwen3_5-27b/metal/tp1/mlx-q4g64/text+dflash2` and
-`glm5_3-flash/cuda/tp{2,4,8}/exl3-4bpw/text`. An engine at more
+`glm5_3-flash/cuda/tp{2,4,8}/exl3-4bpw/text` and `deepseek_v41-flash/cuda/tp1/exl3-<bits>bpw/text` (`<bits>`:
+`config.json`'s `avg_bits`, two decimals). DeepSeek-V4.1's path also binds every byte of `rope.bin`, the Engram
+token map, the captured `aot/` set and the rank's packed Engram shards; with DSpark loaded it reads
+`feature_excluded` (serve with `--no-drafts`), and without `--dsv41-engram-dir` (or `TF_DSV41_ENGRAM_DIR`)
+`unsupported_path`. An engine at more
 than one rank reads `unsupported_path` unless its path names its world. The first is native Qwen3.5-2B
 on a CUDA build at one rank,
 every module MLX affine 4-bit, text only, with none of the excluded flags. Any other checkpoint, format, backend or
