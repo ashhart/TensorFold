@@ -174,6 +174,7 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
     const report = platform.optional_libraries.atBoundary();
     defer report.deinit();
     if (try refusals.startup(a, o, problem)) return null;
+    if (try @import("gguf_gpu_refusal.zig").refuseWith(@import("core").gguf, a, io, "CUDA", o.dir, problem)) return null;
     if (try @import("core").cuda_vmm_sleep.refusal(a, platform.environment.Process{})) |why| {
         problem.* = why;
         return null;

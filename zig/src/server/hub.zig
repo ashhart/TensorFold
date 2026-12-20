@@ -56,8 +56,8 @@ pub fn resolve(a: Allocator, io: std.Io, environ: ?*const std.process.Environ.Ma
     const home = if (environ) |e| e.get("HOME") orelse e.get("USERPROFILE") orelse "" else ""; // Windows sets USERPROFILE
     const expanded = if (std.mem.startsWith(u8, model, "~/")) try std.fs.path.join(a, &.{ home, model[2..] }) else model;
     if (isDir(io, expanded)) return expanded;
-    if (@import("gguf_refusal.zig").forPath(expanded)) |why| {
-        problem.* = why;
+    if (@import("gguf_refusal.zig").isGguf(expanded)) {
+        if (try @import("gguf_refusal.zig").admitPath(a, io, expanded, problem)) return expanded;
         return null;
     }
     const at = std.mem.indexOfScalar(u8, model, '@');
