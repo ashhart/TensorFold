@@ -7,6 +7,7 @@ const layout = @import("cuda_layout.zig");
 const kern = @import("cuda_kernels.zig");
 const q4k = @import("cuda_q4_kernels.zig");
 const df2k = @import("cuda_df2_kernels.zig");
+const tree_mod = @import("cuda_tree.zig");
 const linear = @import("cuda_linear.zig");
 const q4_mod = @import("cuda_q4.zig");
 const wts_mod = @import("cuda_weights.zig");
@@ -92,6 +93,8 @@ pub const Drafter = struct {
     anchor_dev: u64,
     pos0_dev: u64,
     out_drafts: u64,
+    out_parents: u64,
+    tree_params_dev: u64,
     splitk_buf: u64,
 
     buffers: std.ArrayList(DeviceBuffer) = .empty,
@@ -102,7 +105,9 @@ pub const Drafter = struct {
     draft_graph_slot: u32 = std.math.maxInt(u32),
     draft_graph_verify_ids: u64 = 0,
     draft_graph_verify_pos: u64 = 0,
+    draft_graph_tree: bool = false,
     host_anchor: [1]u32 = .{0},
+    host_tree_params: [1]tree_mod.TreeParams = .{.{}},
     host_pos0: [1]i64 = .{0},
     ctx_graphs: [16]?cuda.graph.Exec = @splat(null),
     ctx_graph_slot: [16]u32 = @splat(std.math.maxInt(u32)),
@@ -180,6 +185,8 @@ pub const Drafter = struct {
             .anchor_dev = 0,
             .pos0_dev = 0,
             .out_drafts = 0,
+            .out_parents = 0,
+            .tree_params_dev = 0,
             .splitk_buf = 0,
         };
         errdefer dr.deinit();
@@ -265,6 +272,8 @@ pub const Drafter = struct {
         dr.anchor_dev = try dr.allocZero(s, 256);
         dr.pos0_dev = try dr.allocZero(s, 256);
         dr.out_drafts = try dr.allocZero(s, 256);
+        dr.out_parents = try dr.allocZero(s, 256);
+        dr.tree_params_dev = try dr.allocZero(s, 256);
         dr.splitk_buf = try dr.allocBuf(8 * 32 * @max(H, Q + 2 * KV) * 4);
         try s.synchronize();
         return dr;
@@ -404,14 +413,10 @@ pub const Drafter = struct {
     }
 
     /// Encode one 16-row DFlash-2 draft pass (reads anchor_dev and pos0_dev on GPU; 100% CUDA-Graph safe).
-    pub fn encodeDraftBody(
-        dr: *const Drafter,
-        s: cuda.Stream,
-        target_w: *const wts_mod.Weights,
-        slot: u32,
-        verify_ids_opt: u64,
-        verify_pos_opt: u64,
-    ) !void {
+    pub fn encodeDraftBody(dr: *const Drafter, s: cuda.Stream, target_w: *const wts_mod.Weights, slot: u32, verify_ids_opt: u64, verify_pos_opt: u64) !void {
+        return dr.encodeDraftBodyEx(s, target_w, slot, verify_ids_opt, verify_pos_opt, false);
+    }
+    pub fn encodeDraftBodyEx(dr: *const Drafter, s: cuda.Stream, target_w: *const wts_mod.Weights, slot: u32, verify_ids_opt: u64, verify_pos_opt: u64, use_tree: bool) !void {
         const c = dr.c;
         const B = c.block_size;
         const B1 = B - 1;
@@ -508,49 +513,49 @@ pub const Drafter = struct {
         try dr.lin.project(s, B1, dr.h, dr.sel_proj, dr.sg_h, c.sel_rank, H, false);
 
         try dr.df_ops.launchTopk(s, dr.logits, dr.p1_v, dr.p1_i, dr.uv, dr.ui, c.vocab, B1, dr.out_mult, dr.softcap);
-        try dr.df_ops.launchWalk(s, dr.uv, dr.ui, dr.sg_h, dr.pred_cb, dr.succ_cb, dr.anchor_dev, dr.out_drafts, B1, c.sel_rank, c.sel_top_k, c.vocab);
+        if (use_tree) {
+            try tree_mod.launchTreeWalk(dr.df_ops.tree_walk, s, dr.uv, dr.ui, dr.sg_h, dr.pred_cb, dr.succ_cb, dr.anchor_dev, dr.tree_params_dev, dr.out_drafts, dr.out_parents, B1, c.sel_rank, c.sel_top_k, c.vocab);
+        } else {
+            try dr.df_ops.launchWalk(s, dr.uv, dr.ui, dr.sg_h, dr.pred_cb, dr.succ_cb, dr.anchor_dev, dr.out_drafts, B1, c.sel_rank, c.sel_top_k, c.vocab);
+        }
         if (verify_ids_opt != 0 and verify_pos_opt != 0) {
             try dr.df_ops.launchPrepVerify(s, dr.anchor_dev, dr.out_drafts, dr.pos0_dev, verify_ids_opt, verify_pos_opt, B);
         }
     }
 
     /// Run draft pass using cached CUDA Graph when enabled; updates anchor_dev/pos0_dev asynchronously first.
-    pub fn runDraft(
-        dr: *Drafter,
-        s: cuda.Stream,
-        target_w: *const wts_mod.Weights,
-        slot: u32,
-        anchor_tok: u32,
-        pos0: u64,
-        verify_ids_opt: u64,
-        verify_pos_opt: u64,
-        use_graph: bool,
-    ) !void {
+    pub fn runDraft(dr: *Drafter, s: cuda.Stream, target_w: *const wts_mod.Weights, slot: u32, anchor_tok: u32, pos0: u64, verify_ids_opt: u64, verify_pos_opt: u64, use_graph: bool) !void {
+        return dr.runDraftEx(s, target_w, slot, anchor_tok, pos0, verify_ids_opt, verify_pos_opt, null, use_graph);
+    }
+    pub fn runDraftTree(dr: *Drafter, s: cuda.Stream, target_w: *const wts_mod.Weights, slot: u32, anchor_tok: u32, pos0: u64, params: tree_mod.TreeParams, use_graph: bool) !void {
+        return dr.runDraftEx(s, target_w, slot, anchor_tok, pos0, 0, 0, params, use_graph);
+    }
+    fn runDraftEx(dr: *Drafter, s: cuda.Stream, target_w: *const wts_mod.Weights, slot: u32, anchor_tok: u32, pos0: u64, verify_ids_opt: u64, verify_pos_opt: u64, tree_pr: ?tree_mod.TreeParams, use_graph: bool) !void {
+        const use_tree = (tree_pr != null);
         dr.host_anchor[0] = anchor_tok;
         dr.host_pos0[0] = @intCast(pos0);
         try dr.d.check(dr.d.api.cuMemcpyHtoDAsync_v2(dr.anchor_dev, &dr.host_anchor, 4, s.handle), "cuMemcpyHtoDAsync");
         try dr.d.check(dr.d.api.cuMemcpyHtoDAsync_v2(dr.pos0_dev, &dr.host_pos0, 8, s.handle), "cuMemcpyHtoDAsync");
-
-        if (!use_graph) {
-            try dr.encodeDraftBody(s, target_w, slot, verify_ids_opt, verify_pos_opt);
-            return;
+        if (tree_pr) |tp| {
+            dr.host_tree_params[0] = tp;
+            try dr.d.check(dr.d.api.cuMemcpyHtoDAsync_v2(dr.tree_params_dev, &dr.host_tree_params, @sizeOf(tree_mod.TreeParams), s.handle), "cuMemcpyHtoDAsync");
         }
+        if (!use_graph) return dr.encodeDraftBodyEx(s, target_w, slot, verify_ids_opt, verify_pos_opt, use_tree);
         const hit = dr.draft_graph != null and dr.draft_graph_slot == slot and
-            dr.draft_graph_verify_ids == verify_ids_opt and dr.draft_graph_verify_pos == verify_pos_opt;
+            dr.draft_graph_verify_ids == verify_ids_opt and dr.draft_graph_verify_pos == verify_pos_opt and dr.draft_graph_tree == use_tree;
         if (!hit) {
             if (dr.draft_graph) |*old| {
                 old.deinit();
                 dr.draft_graph = null;
             }
-            // Warm up cuBLASLt plans eagerly on first capture.
-            try dr.encodeDraftBody(s, target_w, slot, verify_ids_opt, verify_pos_opt);
+            try dr.encodeDraftBodyEx(s, target_w, slot, verify_ids_opt, verify_pos_opt, use_tree);
             try s.synchronize();
             try cuda.graph.beginCapture(s, .relaxed);
             errdefer {
                 var aborted = cuda.graph.endCapture(s) catch null;
                 if (aborted) |*g| g.deinit();
             }
-            try dr.encodeDraftBody(s, target_w, slot, verify_ids_opt, verify_pos_opt);
+            try dr.encodeDraftBodyEx(s, target_w, slot, verify_ids_opt, verify_pos_opt, use_tree);
             var g = try cuda.graph.endCapture(s);
             defer g.deinit();
             var exec = try g.instantiate();
@@ -559,13 +564,27 @@ pub const Drafter = struct {
             dr.draft_graph_slot = slot;
             dr.draft_graph_verify_ids = verify_ids_opt;
             dr.draft_graph_verify_pos = verify_pos_opt;
+            dr.draft_graph_tree = use_tree;
             return;
         }
         try dr.draft_graph.?.launchOn(s);
     }
-
     pub fn readDrafts(dr: *const Drafter, s: cuda.Stream, out: []u32) !void {
         try s.synchronize();
         try cuda.memory.download(dr.d, dr.out_drafts, std.mem.sliceAsBytes(out));
+    }
+    pub fn readDraftTree(dr: *const Drafter, s: cuda.Stream, out_toks: []u32, out_parents: []i32) !usize {
+        try s.synchronize();
+        var raw_p: [16]i32 = @splat(-1);
+        try cuda.memory.download(dr.d, dr.out_parents, std.mem.sliceAsBytes(&raw_p));
+        const n: usize = @intCast(@min(@max(raw_p[15], 0), @as(i32, @intCast(@min(out_toks.len, out_parents.len)))));
+        if (n > 0) {
+            try cuda.memory.download(dr.d, dr.out_drafts, std.mem.sliceAsBytes(out_toks[0..n]));
+            @memcpy(out_parents[0..n], raw_p[0..n]);
+        }
+        return n;
+    }
+    pub fn compactTaps(dr: *const Drafter, s: cuda.Stream, path_nibbles: u64, kept_len: u32) !void {
+        try tree_mod.launchTapsCompact(dr.df_ops.taps_compact, s, dr.taps_buf, path_nibbles, kept_len, dr.c.ntaps * dr.c.hidden);
     }
 };

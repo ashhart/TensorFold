@@ -12,6 +12,7 @@ pub const Key = struct {
     has_taps: bool,
     has_cvec: bool,
     combined_draft: bool = false,
+    is_tree: bool = false,
 };
 
 const Entry = struct {

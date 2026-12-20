@@ -480,3 +480,5 @@ tf_mg_df_prep_verify(const uint32_t* __restrict__ anchor_dev, const uint32_t* __
     verify_ids[tid] = (tid == 0) ? anchor_dev[0] : drafts_dev[tid - 1];
     verify_pos[tid] = pos0_dev[0] + static_cast<int64_t>(tid);
 }
+
+#include "muse_glimmer/df2_tree.cuh"
