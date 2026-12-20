@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- perf(nemochonk_cuda): bit-exact Blackwell sm_121 cp.async + swizzled ldmatrix MMA, LBF11, GDP, and DSA (#10918)
+
 - Raise GitHub Actions `zig-windows` job timeout from 90 to 150 minutes so cold-cache Windows host and `native-cpu` builds finish and populate cache (#10904).
 
 - flashnext(cuda): verify FP8 switch parity contract (Refs #6884) (#9968)
