@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Optimize core EXL3 Metal 4 NAX decode/verify (0-ULP) and add opt-in seq_128x64 prefill (mrv777) (#10836)
+
 - Share kept_disk range copy, validation, and rows.Options helpers across disk adapters (lxman) (#10834)
 
 - Add independent HF/PyTorch Day-0 parity harness with 6 Metal+CUDA dense/MoE receipts and fix day0_add_norm reduction invariance (#10808)
