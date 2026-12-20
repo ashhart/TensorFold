@@ -187,14 +187,15 @@ pub const Kernels = struct {
         return .{ .f = &k.rel.?.f, .s = s };
     }
 
-    pub fn loadTfq6Moe(k: *Kernels, gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, pack_dir: []const u8, num_layers: u32, experts_count: u32, dims: u32, inter: u32, topk: u32) !void {
+    /// Every backbone layer's TFQ experts, whole (`len == inter`) or this rank's width [lo, lo + len) of each.
+    pub fn loadTfq6Moe(k: *Kernels, gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, pack_dir: []const u8, num_layers: u32, experts_count: u32, dims: u32, inter: u32, lo: u32, len: u32, topk: u32) !void {
         if (k.tfq6_moe != null) return;
         const t = try gpa.create(Tfq6Moe);
         errdefer gpa.destroy(t);
         t.gpa = gpa;
         t.kernels = try cuda.tfq6.Kernels.load(d);
         errdefer t.kernels.unload();
-        try t.kernels.reserveMoe(4096 * @as(usize, topk) * (@as(usize, inter) + @as(usize, dims) / 2 + 256));
+        try t.kernels.reserveMoe(4096 * @as(usize, topk) * (@as(usize, len) + @as(usize, dims) / 2 + 256));
         try t.kernels.reserveMoeBatch(4096 * @as(usize, topk));
         t.owned = try gpa.alloc(cuda.tfq6.OwnedMoeLayer, num_layers);
         errdefer gpa.free(t.owned);
@@ -225,7 +226,11 @@ pub const Kernels = struct {
             try readShardBatch(gpa, io, &slots, batch_paths[0..batch]);
             for (0..batch) |bi| {
                 const li = base_li + bi;
-                t.owned[li] = try cuda.tfq6.uploadMoeBytesFullFast(gpa, d, pin.bytes, slots[bi].path, slots[bi].buf[0..slots[bi].len], experts_count, dims, inter);
+                const bytes = slots[bi].buf[0..slots[bi].len];
+                t.owned[li] = if (len == inter)
+                    try cuda.tfq6.uploadMoeBytesFullFast(gpa, d, pin.bytes, slots[bi].path, bytes, experts_count, dims, inter)
+                else
+                    try cuda.tfq6.moe_width.upload(gpa, d, slots[bi].path, bytes, experts_count, dims, inter, lo, len);
                 t.layers[li] = t.owned[li].layer;
                 total_bytes += t.owned[li].bytes;
                 loaded += 1;
@@ -236,7 +241,7 @@ pub const Kernels = struct {
             }
         }
         const ms = @as(f64, @floatFromInt(std.Io.Clock.awake.now(io).toNanoseconds() - t0)) / 1e6;
-        std.log.scoped(.dsv41).info("tfq moe: {d} layers uploaded ({d:.2} GiB, a8={any}) in {d:.0} ms", .{ num_layers, @as(f64, @floatFromInt(total_bytes)) / (1 << 30), if (num_layers > 0) t.layers[0].prefers_a8 else false, ms });
+        std.log.scoped(.dsv41).info("tfq moe: {d} layers uploaded, width {d}+{d} of {d} ({d:.2} GiB, a8={any}) in {d:.0} ms", .{ num_layers, lo, len, inter, @as(f64, @floatFromInt(total_bytes)) / (1 << 30), if (num_layers > 0) t.layers[0].prefers_a8 else false, ms });
         k.tfq6_moe = t;
     }
 
