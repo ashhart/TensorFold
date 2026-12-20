@@ -100,7 +100,7 @@ pub const Ops = struct {
         }
         if (da.rows >= 32 and da.K % 64 == 0) {
             if (k.cublas) |cb| {
-                const can_cublas = (!out_f32 or da.clamp_scale == 0.0) and (da.clamp_scale == 0.0 or (da.N == da.y_stride and (da.rows * da.N) % 8 == 0));
+                const can_cublas = (da.clamp_scale == 0.0);
                 if (can_cublas and cb.gemmBf16(s, x.ptr, w_ptr, y.ptr, out_f32, da)) {
                     if (da.clamp_scale > 0.0) {
                         const elems = da.rows * da.N;
@@ -149,7 +149,7 @@ pub const Ops = struct {
     pub fn denseMat(k: anytype, s: Stream, x: Ref, w: DenseWeight, y: Ref, tmp_bf16: ?Ref, out_f32: bool, da: DenseArgs) !void {
         switch (w) {
             .bf16 => |p| {
-                if (da.rows >= 16 and (da.K % 64 == 0 or (da.N < 64 and da.K % 8 == 0))) {
+                if (da.rows >= 17 and (da.K % 64 == 0 or (da.N < 64 and da.K % 8 == 0))) {
                     try runBf16Prefill(k, s, x, p.w.ptr, y, out_f32, da);
                     return;
                 }
@@ -164,11 +164,7 @@ pub const Ops = struct {
                 try launch(f, .{ .grid = .{ .x = (da.N + rpb - 1) / rpb }, .block = .{ .x = 128 } }, s, &args);
             },
             .lbf11 => |p| {
-                // Direct LBF11 MMA (r=9..16): 1x weight read, zero unpack; r=1..8 uses 0-ULP register GEMV.
-                if (da.rows >= 9 and da.rows <= 16 and da.K % 256 == 0) {
-                    try lbf11Mma(k, s, x, p, y, out_f32, da);
-                    return;
-                }
+                // Keep r=1..16 on 0-ULP register GEMV so concurrent/draft verify matches r=1 bit-for-bit.
                 if (da.rows >= 17 and da.K % 64 == 0) {
                     if (tmp_bf16) |tmp| {
                         try lbf11UnpackBf16(k, s, p, tmp);
@@ -235,7 +231,7 @@ pub const Ops = struct {
         const total_N = ga.N_gate + ga.N_down;
         switch (w) {
             .bf16 => |p| {
-                if (ga.rows >= 16 and ga.K % 32 == 0) {
+                if (ga.rows >= 17 and ga.K % 32 == 0) {
                     var args = Args{};
                     args.add(x.ptr);
                     args.add(p.w.ptr);
@@ -256,20 +252,6 @@ pub const Ops = struct {
                 try launch(k.bf16_gate_down[bi], .{ .grid = .{ .x = (total_N + rpb - 1) / rpb }, .block = .{ .x = 128 } }, s, &args);
             },
             .lbf11 => |p| {
-                if (ga.rows >= 9 and ga.rows <= 16 and ga.K % 256 == 0) {
-                    var args = Args{};
-                    args.add(x.ptr);
-                    args.add(p.sm.ptr);
-                    args.add(p.bp.ptr);
-                    args.add(p.esc_off.ptr);
-                    args.add(p.esc.ptr);
-                    args.add(y_gate.ptr);
-                    args.add(y_down.ptr);
-                    args.add(ga);
-                    args.add(p.e_base);
-                    try launch(k.lbf11.mma_gd, .{ .grid = .{ .x = (total_N + 15) / 16, .y = (ga.rows + 15) / 16 }, .block = .{ .x = 64 } }, s, &args);
-                    return;
-                }
                 if (ga.rows >= 17 and ga.K % 64 == 0) {
                     if (tmp_bf16) |tmp| {
                         try lbf11UnpackBf16(k, s, p, tmp);
@@ -339,13 +321,13 @@ pub const Ops = struct {
         const lut_ptr: u64 = if (row_lut) |r| r.ptr else 0;
         const blks_per: u32 = if (w_hi != null) 1024 else 512;
         const total_parts: u32 = if (w_hi != null) (blks_per * 2) else blks_per;
-        const fn_lmh = if (da.rows <= 8) switch (da.rows) {
+        const fn_lmh = switch (da.rows) {
             1, 2 => k.lbf11.lmh_reg[0],
             3 => k.lbf11.lmh_reg[1],
             4 => k.lbf11.lmh_reg[2],
             5 => k.lbf11.lmh_reg[3],
             else => k.lbf11.lmh_reg[4],
-        } else k.lbf11.lmh_mma;
+        };
 
         var a0 = Args{};
         var da0 = da;

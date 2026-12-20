@@ -78,37 +78,42 @@ __device__ __forceinline__ void nc_lbf11_sk_gemv_impl(
   const uint32_t g1 = (G * (sg + 1u)) / static_cast<uint32_t>(SK);
   const uint64_t b_base = static_cast<uint64_t>(n) * G;
 
-  const uint4* xp[RB];
-#pragma unroll
-  for (int r = 0; r < RB; ++r) {
-    const uint32_t rr = (static_cast<uint32_t>(r) < a.rows) ? static_cast<uint32_t>(r) : (a.rows - 1u);
-    xp[r] = reinterpret_cast<const uint4*>(X + static_cast<uint64_t>(rr) * a.x_stride);
-  }
-  float acc[RB];
-#pragma unroll
-  for (int r = 0; r < RB; ++r) acc[r] = 0.0f;
-
-  for (uint32_t g = g0; g < g1; ++g) {
-    float w[8];
-    nc_lbf11_sk_dec8_f(sm, bp, esc_off, esc, b_base + g, lane, lane_mask, e_base, w);
+  for (uint32_t r0 = 0u; r0 < a.rows; r0 += static_cast<uint32_t>(RB)) {
+    const uint32_t rem = a.rows - r0;
+    const uint32_t rn = (rem < static_cast<uint32_t>(RB)) ? rem : static_cast<uint32_t>(RB);
+    const uint4* xp[RB];
 #pragma unroll
     for (int r = 0; r < RB; ++r) {
-      const uint4 xv = __ldg(xp[r] + g * 32u + lane);
-      acc[r] = nc_sk_dot8(nc_bf16x4(make_uint2(xv.x, xv.y)), nc_bf16x4(make_uint2(xv.z, xv.w)), w, acc[r]);
+      const uint32_t rr = (static_cast<uint32_t>(r) < rn) ? (r0 + static_cast<uint32_t>(r)) : (a.rows - 1u);
+      xp[r] = reinterpret_cast<const uint4*>(X + static_cast<uint64_t>(rr) * a.x_stride);
     }
-  }
+    float acc[RB];
 #pragma unroll
-  for (int r = 0; r < RB; ++r) {
-    const float v = nc_warp_sum(acc[r]);
-    if (lane == 0u) part[sg][r] = v;
-  }
-  __syncthreads();
-  if (sg == 0u && lane < a.rows && lane < static_cast<uint32_t>(RB)) {
-    float tot = part[0][lane];
+    for (int r = 0; r < RB; ++r) acc[r] = 0.0f;
+
+    for (uint32_t g = g0; g < g1; ++g) {
+      float w[8];
+      nc_lbf11_sk_dec8_f(sm, bp, esc_off, esc, b_base + g, lane, lane_mask, e_base, w);
 #pragma unroll
-    for (int s = 1; s < SK; ++s) tot += part[s][lane];
-    if (a.clamp_scale > 0.0f) tot = nc_clamped_relu2(tot, a.clamp_scale);
-    Y[static_cast<uint64_t>(lane) * a.y_stride + n] = nc_cast_out<OutT>(tot);
+      for (int r = 0; r < RB; ++r) {
+        const uint4 xv = __ldg(xp[r] + g * 32u + lane);
+        acc[r] = nc_sk_dot8(nc_bf16x4(make_uint2(xv.x, xv.y)), nc_bf16x4(make_uint2(xv.z, xv.w)), w, acc[r]);
+      }
+    }
+#pragma unroll
+    for (int r = 0; r < RB; ++r) {
+      const float v = nc_warp_sum(acc[r]);
+      if (lane == 0u) part[sg][r] = v;
+    }
+    __syncthreads();
+    if (sg == 0u && lane < rn) {
+      float tot = part[0][lane];
+#pragma unroll
+      for (int s = 1; s < SK; ++s) tot += part[s][lane];
+      if (a.clamp_scale > 0.0f) tot = nc_clamped_relu2(tot, a.clamp_scale);
+      Y[static_cast<uint64_t>(r0 + lane) * a.y_stride + n] = nc_cast_out<OutT>(tot);
+    }
+    if (r0 + static_cast<uint32_t>(RB) < a.rows) __syncthreads();
   }
 }
 
@@ -146,35 +151,41 @@ __device__ __forceinline__ void nc_lbf11_sk4_gd_impl(
   const uint32_t g1 = (G * (sg + 1u)) >> 2;
   const uint64_t b_base = static_cast<uint64_t>(n) * G;
 
-  const uint4* xp[RB];
-#pragma unroll
-  for (int r = 0; r < RB; ++r) {
-    const uint32_t rr = (static_cast<uint32_t>(r) < a.rows) ? static_cast<uint32_t>(r) : (a.rows - 1u);
-    xp[r] = reinterpret_cast<const uint4*>(X + static_cast<uint64_t>(rr) * a.K);
-  }
-  float acc[RB];
-#pragma unroll
-  for (int r = 0; r < RB; ++r) acc[r] = 0.0f;
-
-  for (uint32_t g = g0; g < g1; ++g) {
-    float w[8];
-    nc_lbf11_sk_dec8_f(sm, bp, eo, esc, b_base + g, lane, lane_mask, e_base, w);
+  for (uint32_t r0 = 0u; r0 < a.rows; r0 += static_cast<uint32_t>(RB)) {
+    const uint32_t rem = a.rows - r0;
+    const uint32_t rn = (rem < static_cast<uint32_t>(RB)) ? rem : static_cast<uint32_t>(RB);
+    const uint4* xp[RB];
 #pragma unroll
     for (int r = 0; r < RB; ++r) {
-      const uint4 xv = __ldg(xp[r] + g * 32u + lane);
-      acc[r] = nc_sk_dot8(nc_bf16x4(make_uint2(xv.x, xv.y)), nc_bf16x4(make_uint2(xv.z, xv.w)), w, acc[r]);
+      const uint32_t rr = (static_cast<uint32_t>(r) < rn) ? (r0 + static_cast<uint32_t>(r)) : (a.rows - 1u);
+      xp[r] = reinterpret_cast<const uint4*>(X + static_cast<uint64_t>(rr) * a.K);
     }
-  }
+    float acc[RB];
 #pragma unroll
-  for (int r = 0; r < RB; ++r) {
-    const float v = nc_warp_sum(acc[r]);
-    if (lane == 0u) part[sg][r] = v;
-  }
-  __syncthreads();
-  if (sg == 0u && lane < a.rows && lane < static_cast<uint32_t>(RB)) {
-    const float tot = (part[0][lane] + part[1][lane]) + (part[2][lane] + part[3][lane]);
-    if (n < a.N_gate) Y_gate[static_cast<uint64_t>(lane) * a.N_gate + n] = tot;
-    else Y_down[static_cast<uint64_t>(lane) * a.N_down + (n - a.N_gate)] = __float2bfloat16(tot);
+    for (int r = 0; r < RB; ++r) acc[r] = 0.0f;
+
+    for (uint32_t g = g0; g < g1; ++g) {
+      float w[8];
+      nc_lbf11_sk_dec8_f(sm, bp, eo, esc, b_base + g, lane, lane_mask, e_base, w);
+#pragma unroll
+      for (int r = 0; r < RB; ++r) {
+        const uint4 xv = __ldg(xp[r] + g * 32u + lane);
+        acc[r] = nc_sk_dot8(nc_bf16x4(make_uint2(xv.x, xv.y)), nc_bf16x4(make_uint2(xv.z, xv.w)), w, acc[r]);
+      }
+    }
+#pragma unroll
+    for (int r = 0; r < RB; ++r) {
+      const float v = nc_warp_sum(acc[r]);
+      if (lane == 0u) part[sg][r] = v;
+    }
+    __syncthreads();
+    if (sg == 0u && lane < rn) {
+      const float tot = (part[0][lane] + part[1][lane]) + (part[2][lane] + part[3][lane]);
+      const uint64_t rr = static_cast<uint64_t>(r0 + lane);
+      if (n < a.N_gate) Y_gate[rr * a.N_gate + n] = tot;
+      else Y_down[rr * a.N_down + (n - a.N_gate)] = __float2bfloat16(tot);
+    }
+    if (r0 + static_cast<uint32_t>(RB) < a.rows) __syncthreads();
   }
 }
 
@@ -487,52 +498,57 @@ __device__ __forceinline__ void nc_lbf11_lmhead_reg_impl(
   const uint32_t row_beg = blockIdx.x * blk_rows;
   const uint32_t row_end = (row_beg + blk_rows < a.N) ? (row_beg + blk_rows) : a.N;
 
-  const uint4* xp[RB];
-  float bv[RB];
-  uint32_t bi[RB];
-#pragma unroll
-  for (int r = 0; r < RB; ++r) {
-    const uint32_t rr = (static_cast<uint32_t>(r) < a.rows) ? static_cast<uint32_t>(r) : (a.rows - 1u);
-    xp[r] = reinterpret_cast<const uint4*>(X + static_cast<uint64_t>(rr) * a.x_stride);
-    bv[r] = -INFINITY;
-    bi[r] = 0xFFFFFFFFu;
-  }
-
-  for (uint32_t n = row_beg + sg; n < row_end; n += 4u) {
-    const uint64_t b_base = static_cast<uint64_t>(n) * G;
-    float acc[RB];
-#pragma unroll
-    for (int r = 0; r < RB; ++r) acc[r] = 0.0f;
-    for (uint32_t g = 0u; g < G; ++g) {
-      float w[8];
-      nc_lbf11_sk_dec8_f(sm, bp, esc_off, esc, b_base + g, lane, lane_mask, e_base, w);
-#pragma unroll
-      for (int r = 0; r < RB; ++r) {
-        const uint4 xv = __ldg(xp[r] + g * 32u + lane);
-        acc[r] = nc_sk_dot8(nc_bf16x4(make_uint2(xv.x, xv.y)), nc_bf16x4(make_uint2(xv.z, xv.w)), w, acc[r]);
-      }
-    }
-    const uint32_t id = (lane == 0u) ? ((row_lut != nullptr) ? __ldg(row_lut + n) : (row_off + n)) : 0u;
+  for (uint32_t r0 = 0u; r0 < a.rows; r0 += static_cast<uint32_t>(RB)) {
+    const uint32_t rem = a.rows - r0;
+    const uint32_t rn = (rem < static_cast<uint32_t>(RB)) ? rem : static_cast<uint32_t>(RB);
+    const uint4* xp[RB];
+    float bv[RB];
+    uint32_t bi[RB];
 #pragma unroll
     for (int r = 0; r < RB; ++r) {
-      const float v = nc_warp_sum(acc[r]);
-      if (lane == 0u && nc_sk_better(v, id, bv[r], bi[r])) { bv[r] = v; bi[r] = id; }
+      const uint32_t rr = (static_cast<uint32_t>(r) < rn) ? (r0 + static_cast<uint32_t>(r)) : (a.rows - 1u);
+      xp[r] = reinterpret_cast<const uint4*>(X + static_cast<uint64_t>(rr) * a.x_stride);
+      bv[r] = -INFINITY;
+      bi[r] = 0xFFFFFFFFu;
     }
-  }
 
-  if (lane == 0u) {
+    for (uint32_t n = row_beg + sg; n < row_end; n += 4u) {
+      const uint64_t b_base = static_cast<uint64_t>(n) * G;
+      float acc[RB];
 #pragma unroll
-    for (int r = 0; r < RB; ++r) { s_bv[sg][r] = bv[r]; s_bi[sg][r] = bi[r]; }
-  }
-  __syncthreads();
-  if (tid < a.rows && tid < static_cast<uint32_t>(RB)) {
-    float rv = s_bv[0][tid];
-    uint32_t ri = s_bi[0][tid];
+      for (int r = 0; r < RB; ++r) acc[r] = 0.0f;
+      for (uint32_t g = 0u; g < G; ++g) {
+        float w[8];
+        nc_lbf11_sk_dec8_f(sm, bp, esc_off, esc, b_base + g, lane, lane_mask, e_base, w);
 #pragma unroll
-    for (int w = 1; w < 4; ++w) {
-      if (nc_sk_better(s_bv[w][tid], s_bi[w][tid], rv, ri)) { rv = s_bv[w][tid]; ri = s_bi[w][tid]; }
+        for (int r = 0; r < RB; ++r) {
+          const uint4 xv = __ldg(xp[r] + g * 32u + lane);
+          acc[r] = nc_sk_dot8(nc_bf16x4(make_uint2(xv.x, xv.y)), nc_bf16x4(make_uint2(xv.z, xv.w)), w, acc[r]);
+        }
+      }
+      const uint32_t id = (lane == 0u) ? ((row_lut != nullptr) ? __ldg(row_lut + n) : (row_off + n)) : 0u;
+#pragma unroll
+      for (int r = 0; r < RB; ++r) {
+        const float v = nc_warp_sum(acc[r]);
+        if (lane == 0u && nc_sk_better(v, id, bv[r], bi[r])) { bv[r] = v; bi[r] = id; }
+      }
     }
-    parts[static_cast<uint64_t>(tid) * total_parts + part_off + blockIdx.x] = { rv, ri };
+
+    if (lane == 0u) {
+#pragma unroll
+      for (int r = 0; r < RB; ++r) { s_bv[sg][r] = bv[r]; s_bi[sg][r] = bi[r]; }
+    }
+    __syncthreads();
+    if (tid < rn) {
+      float rv = s_bv[0][tid];
+      uint32_t ri = s_bi[0][tid];
+#pragma unroll
+      for (int w = 1; w < 4; ++w) {
+        if (nc_sk_better(s_bv[w][tid], s_bi[w][tid], rv, ri)) { rv = s_bv[w][tid]; ri = s_bi[w][tid]; }
+      }
+      parts[static_cast<uint64_t>(r0 + tid) * total_parts + part_off + blockIdx.x] = { rv, ri };
+    }
+    if (r0 + static_cast<uint32_t>(RB) < a.rows) __syncthreads();
   }
 }
 

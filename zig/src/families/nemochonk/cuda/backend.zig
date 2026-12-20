@@ -124,7 +124,7 @@ pub const CudaBackend = struct {
     pub fn backend(m: *CudaBackend) be.Backend {
         return .{
             .ptr = m,
-            .chunk_invariant = true,
+            .chunk_invariant = false,
             .vtable = &.{
                 .prefill = prefill,
                 .prefill_step = step,

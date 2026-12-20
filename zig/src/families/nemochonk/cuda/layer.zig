@@ -105,16 +105,8 @@ pub fn runDsa(
     const active_len = if (sc.graph_mode and sc.graph_sparse_len > 0) sc.graph_sparse_len else (max_pos + 1);
     const sparse_active = use_sparse and (if (sc.graph_mode) (sc.graph_sparse_len > c.dsa_topk) else (active_len > c.dsa_topk));
     const use_prefill_mma = (!sc.graph_mode and rows >= 17 and !sc.force_seq_gdp);
-    const splits: u32 = if (use_prefill_mma)
-        1
-    else if (sc.graph_mode)
-        (if (sparse_active) @as(u32, 16) else @as(u32, 4))
-    else if (rows >= 64 or active_len <= 64)
-        1
-    else if (active_len <= 256)
-        4
-    else
-        16;
+    // Fixed splits=16 for rows<=16 (row-invariant across batch/graph/max_pos); splits=1 if rows>32.
+    const splits: u32 = if (use_prefill_mma or rows > 32) 1 else 16;
 
     const dsa_args = kernels.DsaArgs{
         .rows = rows,
@@ -239,7 +231,7 @@ pub fn runMoeRouted(x: Ctx, s: Stream, m: *const weights.Moe, rows: u32) !void {
         const dn_args = kernels.XpArgs{ .K = I, .N = L, .topk = c.topk, .rows = rows, .clamp_scale = 0.0 };
         const tbl = Ref.fromBuf(m.table);
 
-        if (sc.force_rp4_moe or rows <= 8) {
+        if (sc.force_rp4_moe or rows <= 16) {
             try k.routePlan(s, sc.ref("tids"), sc.ref("slots"), sc.ref("nslots"), sc.ref("pairs"), sc.ref("where"), sc.ref("xp_tiles"), .{
                 .pairs = pairs,
                 .experts = c.experts,
@@ -249,21 +241,6 @@ pub fn runMoeRouted(x: Ctx, s: Stream, m: *const weights.Moe, rows: u32) !void {
             const max_slots = @min(c.experts, pairs);
             try k.xpW1Rp4(s, sc.ref("lat_in"), tbl, sc.ref("slots"), sc.ref("nslots"), sc.ref("pairs"), sc.ref("xp_act"), max_slots, up_args, false);
             try k.xpW2Rp4(s, sc.ref("xp_act"), tbl, sc.ref("slots"), sc.ref("nslots"), sc.ref("pairs"), sc.ref("xp_out"), max_slots, dn_args, false);
-        } else if (rows <= 16) {
-            try k.routePlanBuckets(s, sc.ref("tids"), sc.ref("slots"), sc.ref("nslots"), sc.ref("pairs"), sc.ref("where"), sc.ref("xp_tiles"), .{
-                .pairs = pairs,
-                .experts = c.experts,
-                .I = I,
-                .L = L,
-                .b_stride = sc.tiles_stride,
-                .verify_mode = 1,
-            });
-            const max_slots = @min(c.experts, pairs);
-            const max_m5 = @min(c.experts, pairs / 5);
-            try k.xpW1Rp4(s, sc.ref("lat_in"), tbl, sc.ref("slots"), sc.ref("nslots"), sc.ref("pairs"), sc.ref("xp_act"), max_slots, up_args, true);
-            try k.xpW1MmaBucket(s, 0, sc.ref("lat_in"), tbl, sc.ref("xp_tiles"), sc.ref("nslots"), sc.ref("pairs"), sc.ref("xp_act"), max_m5, up_args);
-            try k.xpW2Rp4(s, sc.ref("xp_act"), tbl, sc.ref("slots"), sc.ref("nslots"), sc.ref("pairs"), sc.ref("xp_out"), max_slots, dn_args, true);
-            try k.xpW2MmaBucket(s, 0, sc.ref("xp_act"), tbl, sc.ref("xp_tiles"), sc.ref("nslots"), sc.ref("xp_out"), max_m5, dn_args);
         } else {
             const stride_bytes = @as(usize, sc.tiles_stride) * 16;
             try k.routePlanBuckets(s, sc.ref("tids"), sc.ref("slots"), sc.ref("nslots"), sc.ref("pairs"), sc.ref("where"), sc.ref("xp_tiles"), .{
