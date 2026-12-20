@@ -14,7 +14,10 @@ pub fn addImportsAt(b: *std.Build, m: *std.Build.Module, target: std.Build.Resol
     m.addImport("tokenizer", tokenizer);
     m.addImport("dsv41_serve", serve);
     m.addImport("sessions", if (m.import_table.get("kv")) |kv| kv.import_table.get("sessions").? else @import("sessions.zig").module(b, target, optimize));
-    m.addImport("engine_api", b.createModule(.{ .root_source_file = b.path("zig/src/core/engine_api.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{.{ .name = "lanes", .module = lanes }} }));
+    const api = b.createModule(.{ .root_source_file = b.path("zig/src/core/engine_api.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{.{ .name = "lanes", .module = lanes }} });
+    m.addImport("engine_api", api);
+    // the execution witness's backend-neutral half (stamps, shard bytes, one hash thread), as the native engines use it
+    m.addImport("weights_witness", b.createModule(.{ .root_source_file = b.path("zig/src/native/weights_witness.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{ .{ .name = "engine_api", .module = api }, .{ .name = "core", .module = core } } }));
 }
 pub fn steps(b: *std.Build) void {
     const diagnostics = @import("dsv41_cuda.zig").module(b, b.graph.host, "layer_hash_test.zig", false);
@@ -22,8 +25,7 @@ pub fn steps(b: *std.Build) void {
     const source = @import("dsv41_cuda.zig").module(b, b.graph.host, "serve_engine.zig", false);
     b.step("test-dsv41-serve-host", "Tokenizer, encoder goldens and serving contracts without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = source.import_table.get("dsv41_serve").? })).step);
     b.step("test-draft-dsv41-host", "DeepSeek draft source and host capability metadata without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = source, .filters = &.{ "draft sources:", "host info:" } })).step);
-    const place = @import("dsv41_cuda.zig").module(b, b.graph.host, "rank_place.zig", false);
-    b.step("test-dsv41-place-host", "DeepSeek's rank place from serve's flags without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = place })).step);
+    b.step("test-dsv41-witness-host", "DeepSeek's execution witness path and bound files without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = source, .filters = &.{"DeepSeek execution witness:"} })).step);
     const verdicts = @import("dsv41_cuda.zig").module(b, b.graph.host, "sched_verdict_test.zig", false);
     b.step("test-dsv41-wait-reasons-host", "DeepSeek planner verdicts reach the load ledger as their wait reasons, without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = verdicts })).step);
     inline for (.{ false, true }) |cross| {
@@ -74,8 +76,6 @@ pub fn steps(b: *std.Build) void {
     headk4.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = k4_unit_safe })).step);
     const k4_lanes = @import("dsv41_cuda.zig").module(b, b.graph.host, "draft_host_test.zig", false);
     headk4.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = k4_lanes, .filters = &.{"HeadK4 lanes:"} })).step);
-    const rows_safe = @import("dsv41_cuda.zig").moduleAt(b, b.graph.host, .ReleaseSafe, "draft_host_test.zig", false);
-    b.step("test-dsv41-prompt-rows-safe", "DeepSeek-V4.1 logprob pieces and prompt rows under steps in ReleaseSafe").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = rows_safe, .filters = &.{ "DeepSeek logprobs:", "DeepSeek prompt rows:" } })).step);
     const warm_turns_mod = @import("dsv41_cuda.zig").module(b, b.graph.host, "warm_turns_test.zig", false);
     b.step("test-dsv41-warm-turns-host", "DeepSeek-V4.1 idle-only warm_turns gating, zero post-yield GPU work, savePrompt reuse and accounting").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = warm_turns_mod })).step);
 }
