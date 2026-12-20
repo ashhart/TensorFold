@@ -29,6 +29,7 @@ pub const MyelinMode = myelin_api.MyelinMode;
 pub const MyelinInstallSpec = myelin_api.MyelinInstallSpec;
 pub const MyelinApi = myelin_api.MyelinApi;
 pub const MyelinHook = myelin_api.MyelinHook;
+pub const AutoServeMode = enum(u8) { off = 0, shadow = 1, canary = 2 };
 /// One image of a request (``Request.images``): the tower's input and the placeholder rows its output replaces.
 pub const Image = lanes.stream.Image;
 pub const Audio = lanes.stream.Audio;
@@ -359,6 +360,7 @@ pub const Engine = struct {
         /// TensorFold Myelin live telemetry and control API when opened with --myelin; null otherwise.
         myelin: ?*const fn (ctx: *anyopaque) ?MyelinApi = null,
         configure_stall: ?*const fn (*anyopaque, stall.Config) anyerror!void = null, // --stall-seconds, once after open; null: refused
+        configure_auto_serve: ?*const fn (*anyopaque, AutoServeMode) anyerror!void = null, // --auto-serve-tuner, opt-in
     };
     pub fn info(e: Engine) Info {
         var out = e.vtable.info(e.ctx);
