@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Muse Glimmer Metal: fuse EXL3 norm/SwiGLU/QK-RoPE seams, zero-copy unaligned embed, and wire seq_128x64 prefill (#10709).
+
 - perf(core/exl3_nax_int8): add opt-in Metal 4 NAX INT8 EXL3 prefill kernels (#10803). Thanks to @mrv777.
 
 - qwen4(metal): add opt-in fused MoE router and pipelined LM head kernels (#10055)
