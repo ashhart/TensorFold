@@ -128,22 +128,18 @@ pub const Config = struct {
         return parseWithGeneration(gpa, config_bytes, null);
     }
 
+    /// Parse from already-decoded `config.json` and optional `generation_config.json` root objects.
+    pub fn parseParsed(root: std.json.ObjectMap, gen_obj: ?std.json.ObjectMap) Error!Config {
+        const tower = try validatedTower(root);
+        return parseObjects(root, tower, gen_obj);
+    }
+
     pub fn parseWithGeneration(gpa: std.mem.Allocator, config_bytes: []const u8, gen_bytes: ?[]const u8) Error!Config {
         const doc = try std.json.parseFromSlice(std.json.Value, gpa, config_bytes, .{});
         defer doc.deinit();
         if (doc.value != .object) return error.InvalidConfig;
         const root = doc.value.object;
-        const mt = root.get("model_type") orelse return error.UnsupportedModel;
-        if (mt != .string or !std.mem.eql(u8, mt.string, "sensenova_loop")) return error.UnsupportedModel;
-
-        const tower = try textTower(root);
-        if (tower.get("model_type")) |tmt| {
-            if (tmt != .string) return error.UnsupportedModel;
-            const ok = std.mem.eql(u8, tmt.string, "qwen3_5_text") or
-                std.mem.eql(u8, tmt.string, "sensenova_loop_text") or
-                std.mem.eql(u8, tmt.string, "sensenova_loop");
-            if (!ok) return error.UnsupportedModel;
-        }
+        const tower = try validatedTower(root);
 
         var gen_doc: ?std.json.Parsed(std.json.Value) = null;
         defer if (gen_doc) |*g| g.deinit();
@@ -195,6 +191,20 @@ fn textTower(root: std.json.ObjectMap) Error!std.json.ObjectMap {
         .object => |o| o,
         else => error.InvalidConfig,
     };
+}
+
+fn validatedTower(root: std.json.ObjectMap) Error!std.json.ObjectMap {
+    const mt = root.get("model_type") orelse return error.UnsupportedModel;
+    if (mt != .string or !std.mem.eql(u8, mt.string, "sensenova_loop")) return error.UnsupportedModel;
+    const tower = try textTower(root);
+    if (tower.get("model_type")) |tmt| {
+        if (tmt != .string) return error.UnsupportedModel;
+        const ok = std.mem.eql(u8, tmt.string, "qwen3_5_text") or
+            std.mem.eql(u8, tmt.string, "sensenova_loop_text") or
+            std.mem.eql(u8, tmt.string, "sensenova_loop");
+        if (!ok) return error.UnsupportedModel;
+    }
+    return tower;
 }
 
 fn parseObjects(root: std.json.ObjectMap, tower: std.json.ObjectMap, gen: ?std.json.ObjectMap) Error!Config {
@@ -283,63 +293,27 @@ fn parseLayerTypes(tower: std.json.ObjectMap, n_layers: u8, out: *[max_layers]bo
 }
 
 fn parseLoop(root: std.json.ObjectMap, n_layers: u8) Error!LoopSettings {
-    const lv = root.get("loop_settings") orelse return error.BadLoopSettings;
-    if (lv != .object) return error.BadLoopSettings;
-    const o = lv.object;
-    if (o.get("use_gate")) |ug| if (ug != .bool or ug.bool) return error.BadLoopSettings;
-    const sv = o.get("start") orelse return error.BadLoopSettings;
-    const ev = o.get("end") orelse return error.BadLoopSettings;
-    const cv = o.get("eval_count") orelse return error.BadLoopSettings;
-    const csv = o.get("counts") orelse return error.BadLoopSettings;
-    if (sv != .integer or ev != .integer or cv != .integer) return error.BadLoopSettings;
-    if (sv.integer < 0 or ev.integer <= sv.integer or ev.integer > n_layers or cv.integer < 1) {
-        return error.BadLoopSettings;
-    }
-    if (csv != .array or csv.array.items.len != 1) return error.BadLoopSettings;
-    const c0 = csv.array.items[0];
-    if (c0 != .integer or c0.integer != cv.integer) return error.BadLoopSettings;
-    const eval_count = std.math.cast(u32, cv.integer) orelse return error.BadLoopSettings;
-    return .{ .start = @intCast(sv.integer), .end = @intCast(ev.integer), .eval_count = eval_count };
+    const s = try @import("sensenova_loop_spec").parseLoop(root, n_layers);
+    return .{
+        .start = @intCast(s.start),
+        .end = @intCast(s.end),
+        .eval_count = std.math.cast(u32, s.count) orelse return error.BadLoopSettings,
+    };
 }
 
 fn parseMhc(root: std.json.ObjectMap, n_layers: u8, loop: LoopSettings) Error!?MhcConfig {
-    const mv = root.get("mhc") orelse return null;
-    if (mv == .null) return null;
-    if (mv != .object) return error.BadMhcConfig;
-    const o = mv.object;
-    var it = o.iterator();
-    while (it.next()) |e| {
-        const k = e.key_ptr.*;
-        const known = std.mem.eql(u8, k, "start") or std.mem.eql(u8, k, "end") or
-            std.mem.eql(u8, k, "streams") or std.mem.eql(u8, k, "iterations") or
-            std.mem.eql(u8, k, "fixed_identity") or std.mem.eql(u8, k, "pre_scale");
-        if (!known) return error.BadMhcConfig;
-    }
-    const sv = o.get("start") orelse return error.BadMhcConfig;
-    const ev = o.get("end") orelse return error.BadMhcConfig;
-    const stv = o.get("streams") orelse return error.BadMhcConfig;
-    const itv = o.get("iterations") orelse return error.BadMhcConfig;
-    const fiv = o.get("fixed_identity") orelse return error.BadMhcConfig;
-    if (sv != .integer or ev != .integer or stv != .integer or itv != .integer) return error.BadMhcConfig;
-    if (fiv != .bool) return error.BadMhcConfig;
-    if (sv.integer < 0 or ev.integer <= sv.integer or ev.integer > n_layers) return error.BadMhcConfig;
-    if (stv.integer != 2 and stv.integer != 4) return error.BadMhcConfig;
-    if (itv.integer < 1) return error.BadMhcConfig;
-    const pre_scale_f64 = if (o.get("pre_scale")) |pv| finiteNum(pv) catch return error.BadMhcConfig else 1.0;
-    if (pre_scale_f64 <= 0) return error.BadMhcConfig;
-
-    const ms: u8 = @intCast(sv.integer);
-    const me: u8 = @intCast(ev.integer);
-    const valid_phase = (0 <= ms and me <= loop.start) or (loop.start <= ms and me <= loop.end) or
-        (loop.end <= ms and me <= n_layers);
-    if (!valid_phase) return error.MhcCrossesLoopBoundary;
+    const m = try @import("sensenova_loop_spec").parseMhc(root, n_layers, .{
+        .start = loop.start,
+        .end = loop.end,
+        .count = loop.eval_count,
+    }) orelse return null;
     return .{
-        .start = ms,
-        .end = me,
-        .streams = @intCast(stv.integer),
-        .iterations = std.math.cast(u32, itv.integer) orelse return error.BadMhcConfig,
-        .fixed_identity = fiv.bool,
-        .pre_scale = pre_scale_f64,
+        .start = @intCast(m.start),
+        .end = @intCast(m.end),
+        .streams = @intCast(m.streams),
+        .iterations = std.math.cast(u32, m.iterations) orelse return error.BadMhcConfig,
+        .fixed_identity = m.fixed_identity,
+        .pre_scale = m.pre_scale,
     };
 }
 
