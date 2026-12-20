@@ -5,6 +5,7 @@ const core = @import("core");
 const check = @import("check.zig");
 const rig_ = @import("contract_rig.zig");
 const router_k = @import("contract_drama3_router.zig");
+const fp8_k = @import("contract_drama3_fp8.zig");
 
 const contract = core.contract;
 const c = contract.spec;
@@ -189,13 +190,14 @@ pub const Mix = struct {
     }
 };
 
-/// The drama3 image's registrations onto `kernels`: norm rows, then compact router and CFG mix each with its control.
+/// The drama3 images' registrations onto `kernels`: norm rows, compact router and CFG mix, FP8 expert downs; controls.
 pub const Group = struct {
     a: std.mem.Allocator,
     mod: cuda.Module,
     norm: Norm,
     routers: [2]router_k.Router,
     mixes: [2]Mix,
+    fp8: *fp8_k.Set,
 
     pub fn create(a: std.mem.Allocator, gpu: check.Gpu, s: cuda.Stream, kernels: *std.ArrayList(g.Kernel)) !*Group {
         const self = try a.create(Group);
@@ -209,6 +211,7 @@ pub const Group = struct {
         try kernels.append(a, self.norm.kernel());
         for (&self.routers) |*r| try kernels.append(a, r.kernel());
         for (&self.mixes) |*m| try kernels.append(a, m.kernel());
+        self.fp8 = try fp8_k.Set.init(gpu, s, a, kernels);
         return self;
     }
 
@@ -216,6 +219,7 @@ pub const Group = struct {
         self.norm.deinit();
         for (&self.routers) |*r| r.deinit();
         for (&self.mixes) |*m| m.deinit();
+        self.fp8.deinit();
         self.mod.unload();
         self.a.destroy(self);
     }
