@@ -5,30 +5,30 @@ const t = std.testing;
 const Value = std.json.Value;
 
 /// config.json (with any text_config inside), generation_config.json ("" for none), and each policy's answer.
-const Case = struct { config: []const u8, generation: []const u8, served: []const u8, qwen35: []const u8 };
+const Case = struct { config: []const u8, generation: []const u8, served: []const u8, qwen35: []const u8, spark: []const u8 };
 
-// Answers are "1,3" for ids in order, "-" for none, or an error name; one precedence for both policies.
+// Answers are "1,3" for ids in order, "-" for none, or an error name; one shared gather, each policy's own rules.
 const cases = [_]Case{
-    .{ .config = "{\"eos_token_id\":1,\"text_config\":{\"eos_token_id\":2}}", .generation = "{\"eos_token_id\":[3]}", .served = "1,3", .qwen35 = "1,3" },
-    .{ .config = "{\"text_config\":{\"eos_token_id\":2}}", .generation = "", .served = "2", .qwen35 = "2" },
-    // a root null or [] gives no ids of its own, so the tower's are the ones the rule takes
-    .{ .config = "{\"eos_token_id\":null,\"text_config\":{\"eos_token_id\":2}}", .generation = "", .served = "2", .qwen35 = "2" },
-    .{ .config = "{\"eos_token_id\":[],\"text_config\":{\"eos_token_id\":2}}", .generation = "", .served = "2", .qwen35 = "2" },
-    .{ .config = "{\"eos_token_id\":[1,1]}", .generation = "", .served = "1", .qwen35 = "1" },
-    .{ .config = "{\"eos_token_id\":[1,2,3,4,5,6,7,8]}", .generation = "{\"eos_token_id\":8}", .served = "1,2,3,4,5,6,7,8", .qwen35 = "1,2,3,4,5,6,7,8" },
-    .{ .config = "{\"eos_token_id\":[1,2,3,4,5,6,7,8]}", .generation = "{\"eos_token_id\":9}", .served = "1,2,3,4,5,6,7,8,9", .qwen35 = "TooManyEos" },
-    .{ .config = "{\"eos_token_id\":[[1,2]]}", .generation = "", .served = "BadEosValue", .qwen35 = "1,2" },
-    .{ .config = "{\"eos_token_id\":[1,null]}", .generation = "", .served = "1", .qwen35 = "1" },
-    .{ .config = "{\"eos_token_id\":\"1\"}", .generation = "", .served = "BadEosValue", .qwen35 = "BadEosValue" },
-    .{ .config = "{\"eos_token_id\":1.0}", .generation = "", .served = "BadEosValue", .qwen35 = "BadEosValue" },
-    .{ .config = "{\"eos_token_id\":-1}", .generation = "", .served = "BadEosValue", .qwen35 = "BadEosValue" },
-    .{ .config = "{\"eos_token_id\":4294967296}", .generation = "", .served = "BadEosValue", .qwen35 = "BadEosValue" },
-    .{ .config = "{\"eos_token_id\":[1,true]}", .generation = "", .served = "BadEosValue", .qwen35 = "BadEosValue" },
-    .{ .config = "{\"eos_token_id\":10}", .generation = "", .served = "BadEos", .qwen35 = "BadEos" },
-    .{ .config = "{}", .generation = "{\"eos_token_id\":3}", .served = "3", .qwen35 = "3" },
-    .{ .config = "{}", .generation = "{\"eos_token_id\":[9,10]}", .served = "BadEos", .qwen35 = "BadEos" },
-    .{ .config = "{}", .generation = "", .served = "-", .qwen35 = "MissingEos" },
-    .{ .config = "{}", .generation = "{\"eos_token_id\":null}", .served = "-", .qwen35 = "MissingEos" },
+    .{ .config = "{\"eos_token_id\":1,\"text_config\":{\"eos_token_id\":2}}", .generation = "{\"eos_token_id\":[3]}", .served = "1,3", .qwen35 = "1,3", .spark = "1,3" },
+    .{ .config = "{\"text_config\":{\"eos_token_id\":2}}", .generation = "", .served = "2", .qwen35 = "2", .spark = "2" },
+    // a root null or [] gives no ids of its own, so the tower's are the ones the rule takes; Spark refuses null
+    .{ .config = "{\"eos_token_id\":null,\"text_config\":{\"eos_token_id\":2}}", .generation = "", .served = "2", .qwen35 = "2", .spark = "BadEosValue" },
+    .{ .config = "{\"eos_token_id\":[],\"text_config\":{\"eos_token_id\":2}}", .generation = "", .served = "2", .qwen35 = "2", .spark = "2" },
+    .{ .config = "{\"eos_token_id\":[1,1]}", .generation = "", .served = "1", .qwen35 = "1", .spark = "1,1" },
+    .{ .config = "{\"eos_token_id\":[1,2,3,4,5,6,7,8]}", .generation = "{\"eos_token_id\":8}", .served = "1,2,3,4,5,6,7,8", .qwen35 = "1,2,3,4,5,6,7,8", .spark = "1,2,3,4" },
+    .{ .config = "{\"eos_token_id\":[1,2,3,4,5,6,7,8]}", .generation = "{\"eos_token_id\":9}", .served = "1,2,3,4,5,6,7,8,9", .qwen35 = "TooManyEos", .spark = "1,2,3,4" },
+    .{ .config = "{\"eos_token_id\":[[1,2]]}", .generation = "", .served = "BadEosValue", .qwen35 = "1,2", .spark = "1,2" },
+    .{ .config = "{\"eos_token_id\":[1,null]}", .generation = "", .served = "1", .qwen35 = "1", .spark = "BadEosValue" },
+    .{ .config = "{\"eos_token_id\":\"1\"}", .generation = "", .served = "BadEosValue", .qwen35 = "BadEosValue", .spark = "BadEosValue" },
+    .{ .config = "{\"eos_token_id\":1.0}", .generation = "", .served = "BadEosValue", .qwen35 = "BadEosValue", .spark = "BadEosValue" },
+    .{ .config = "{\"eos_token_id\":-1}", .generation = "", .served = "BadEosValue", .qwen35 = "BadEosValue", .spark = "BadEosValue" },
+    .{ .config = "{\"eos_token_id\":4294967296}", .generation = "", .served = "BadEosValue", .qwen35 = "BadEosValue", .spark = "BadEosValue" },
+    .{ .config = "{\"eos_token_id\":[1,true]}", .generation = "", .served = "BadEosValue", .qwen35 = "BadEosValue", .spark = "BadEosValue" },
+    .{ .config = "{\"eos_token_id\":10}", .generation = "", .served = "BadEos", .qwen35 = "BadEos", .spark = "BadEos" },
+    .{ .config = "{}", .generation = "{\"eos_token_id\":3}", .served = "3", .qwen35 = "3", .spark = "3" },
+    .{ .config = "{}", .generation = "{\"eos_token_id\":[9,10]}", .served = "BadEos", .qwen35 = "BadEos", .spark = "BadEos" },
+    .{ .config = "{}", .generation = "", .served = "-", .qwen35 = "MissingEos", .spark = "MissingEos" },
+    .{ .config = "{}", .generation = "{\"eos_token_id\":null}", .served = "-", .qwen35 = "MissingEos", .spark = "BadEosValue" },
 };
 
 /// Ids as the fixture spells them.
@@ -87,7 +87,7 @@ fn unionSources(buf: []u32, root: Value, text: Value, generation: Value, vocab: 
     return buf[0..n];
 }
 
-test "EOS policies: each fixture's ids or refusal under served and Qwen 3.5" {
+test "EOS policies: each fixture's ids or refusal under served, Qwen 3.5 and Spark 2.5" {
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -97,6 +97,7 @@ test "EOS policies: each fixture's ids or refusal under served and Qwen 3.5" {
         errdefer std.debug.print("config {s} generation {s}\n", .{ c.config, c.generation });
         try t.expectEqualStrings(c.served, try answer(a, eos.served, root, gen));
         try t.expectEqualStrings(c.qwen35, try answer(a, eos.qwen35, root, gen));
+        try t.expectEqualStrings(c.spark, try answer(a, eos.spark25, root, gen));
     }
 }
 
@@ -117,8 +118,34 @@ test "EOS policies: resolve is the served policy, every malformed value named Ba
 test "EOS policies: a source that is not an object is a malformed value under every policy" {
     var buf: [8]u32 = undefined;
     const root: Value = .{ .object = .empty };
-    for ([_]eos.Policy{ eos.served, eos.qwen35 }) |p|
+    for ([_]eos.Policy{ eos.served, eos.qwen35, eos.spark25 }) |p|
         try t.expectError(error.BadEosValue, eos.collect(&buf, p, root, root, .{ .integer = 1 }, 10));
+}
+
+test "EOS policy spark25: nested, first four slots keep duplicates, overflow is validated then dropped, null refused" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var buf: [4]u32 = undefined;
+    const good = [_]struct { text: []const u8, want: []const u32 }{
+        .{ .text = "{\"eos_token_id\":[1,2,3,4]}", .want = &.{ 1, 2, 3, 4 } },
+        .{ .text = "{\"eos_token_id\":[1,1,2,3,4]}", .want = &.{ 1, 1, 2, 3 } },
+        .{ .text = "{\"eos_token_id\":[1,2,3,4,5]}", .want = &.{ 1, 2, 3, 4 } },
+        .{ .text = "{\"eos_token_id\":[[1,2],3,4,5]}", .want = &.{ 1, 2, 3, 4 } },
+        .{ .text = "{\"eos_token_id\":[[1,2]]}", .want = &.{ 1, 2 } },
+    };
+    for (good) |c| try t.expectEqualSlices(u32, c.want, try eos.collect(&buf, eos.spark25, try parse(a, c.text), .null, .null, 10));
+    const bad = [_]struct { text: []const u8, want: eos.BufferError }{
+        .{ .text = "{\"eos_token_id\":[1,2,3,4,-1]}", .want = error.BadEosValue },
+        .{ .text = "{\"eos_token_id\":[1,2,3,4,10]}", .want = error.BadEos },
+        .{ .text = "{\"eos_token_id\":[1,2,3,4,null]}", .want = error.BadEosValue },
+        .{ .text = "{\"eos_token_id\":[1,2,3,4,1.0]}", .want = error.BadEosValue },
+        .{ .text = "{\"eos_token_id\":[1,null]}", .want = error.BadEosValue },
+        .{ .text = "{\"eos_token_id\":null}", .want = error.BadEosValue },
+        .{ .text = "{\"eos_token_id\":[]}", .want = error.MissingEos },
+        .{ .text = "{}", .want = error.MissingEos },
+    };
+    for (bad) |c| try t.expectError(c.want, eos.collect(&buf, eos.spark25, try parse(a, c.text), .null, .null, 10));
 }
 
 test "one rule: a root null or [] gives the tower's ids, the root-only control refuses them" {
