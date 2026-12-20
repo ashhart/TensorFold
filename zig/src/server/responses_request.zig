@@ -24,6 +24,11 @@ pub fn request(srv: *Server, conn: *Conn, a: Allocator, cx: *Cx) ?Request {
         .ok => |v| v,
         .err => return untranslated(conn, a, "the request body is not JSON"),
     };
+    return fromBody(srv, conn, a, cx, body);
+}
+
+/// Validates and translates an already-parsed `/v1/responses` JSON body.
+pub fn fromBody(srv: *Server, conn: *Conn, a: Allocator, cx: *Cx, body: Value) ?Request {
     // a restricted key, or any key under --confidential, is stateless: checked before any stored conversation is read
     if (@import("auth_scope.zig").responseDenial(conn.key_scopes, srv.config.confidential, body)) |why| {
         @import("auth_scope_reply.zig").deny(conn, false, why);
