@@ -52,6 +52,10 @@ const Ctrl = struct {
     routed: u32 = 0,
     dropped: u32 = 0,
     execs: u32 = 0,
+    detail_ids: []const u32 = &.{},
+    detail_calls: u32 = 0,
+    parent_units: u32 = 0,
+    parent_active_units: u32 = 0,
     handle: ?api.MemorySnapHandle = null,
     version: u64 = 7,
     fn of(ctx: *anyopaque) *Ctrl {
@@ -73,9 +77,28 @@ const Ctrl = struct {
     fn drop(ctx: *anyopaque, _: *anyopaque) void {
         of(ctx).dropped += 1;
     }
-    fn exec(ctx: *anyopaque, _: *const api.MemoryOp) api.MemoryResult {
-        of(ctx).execs += 1;
-        return .{};
+    fn exec(ctx: *anyopaque, op: *const api.MemoryOp) api.MemoryResult {
+        const c = of(ctx);
+        c.execs += 1;
+        switch (op.*) {
+            .forget_parent_detailed => |x| {
+                c.detail_calls += 1;
+                const d = x.detail;
+                d.ids.clearRetainingCapacity();
+                for (c.detail_ids) |id| d.ids.append(d.gpa, id) catch return .{ .err = "OutOfMemory" };
+                d.restored_total = @intCast(d.ids.items.len);
+                d.removed = 1;
+                d.published = true;
+                if (x.before_commit) |h| h.persist(h.ctx, x.parent_id, d.ids.items) catch |e| {
+                    d.err = @errorName(e);
+                    d.published = false;
+                    return .{ .err = d.err };
+                };
+                return .{ .affected = 1 };
+            },
+            .parent_active => return .{ .parent_units = c.parent_units, .parent_active_units = c.parent_active_units },
+            else => return .{},
+        }
     }
 };
 
@@ -231,6 +254,66 @@ test "folded memory: a reply reports the memory version its routing saw, and non
     defer off.deinit();
     try reply(&c, false, &off, null);
     try t.expectEqual(@as(?u64, null), off.memory_version);
+}
+
+test "folded memory: a queued detailed forget keeps request-owned revived ids alive through the lane queue" {
+    const memory = @import("lane_host_memory.zig");
+    const gpa = t.allocator;
+    var cfg = try lanes.Config.init(gpa, .{ .exact_width = 8, .gpu_tokens = true, .hidden_rows = true }, 8, 7);
+    defer cfg.deinit(gpa);
+    var target: lanes.fake.Fake = .{ .gpa = gpa };
+    defer target.deinit();
+    var clock: lanes.fake.FixedClock = .{};
+    var core = lanes.Engine.init(gpa, &cfg, target.backend(), clock.clock());
+    defer core.deinit();
+    var ctrl: Ctrl = .{ .detail_ids = &.{ 7, 8, 9 } };
+    var host = LaneHost.init(gpa, t.io, &core, .{ .lanes = 2 });
+    host.folded_memory = ctrl.controller();
+    try host.start();
+    defer host.stop();
+    const Job = struct {
+        host: *LaneHost,
+        detail: api.memory_api.ForgetDetail = undefined,
+        result: api.MemoryResult = .{},
+        hook_ids: std.ArrayList(u32) = .empty,
+        copied: [3]u32 = @splat(0),
+        copied_n: usize = 0,
+        done: std.atomic.Value(bool) = .init(false),
+        fn persist(ctx: *anyopaque, _: u32, ids: []const u32) anyerror!void {
+            const j: *@This() = @ptrCast(@alignCast(ctx));
+            for (ids) |id| try j.hook_ids.append(gpa, id);
+        }
+        fn run(j: *@This()) void {
+            j.detail = .{ .gpa = gpa };
+            defer j.detail.deinit();
+            const op: api.MemoryOp = .{ .forget_parent_detailed = .{
+                .parent_id = 42,
+                .detail = &j.detail,
+                .before_commit = .{ .ctx = j, .persist = persist },
+            } };
+            j.result = memory.call(j.host, &op);
+            j.copied_n = @min(j.copied.len, j.detail.ids.items.len);
+            @memcpy(j.copied[0..j.copied_n], j.detail.ids.items[0..j.copied_n]);
+            j.done.store(true, .release);
+        }
+    };
+    var job: Job = .{ .host = &host };
+    defer job.hook_ids.deinit(gpa);
+    const thread = try std.Thread.spawn(.{}, Job.run, .{&job});
+    for (0..5_000) |_| {
+        if (job.done.load(.acquire)) break;
+        std.Io.sleep(t.io, .fromMilliseconds(1), .awake) catch {};
+    }
+    thread.join();
+    try t.expect(job.done.load(.acquire));
+    try t.expectEqual(@as(u32, 1), ctrl.detail_calls);
+    try t.expectEqual(@as(u32, 1), job.result.affected);
+    try t.expect(job.result.err == null);
+    try t.expect(job.detail.published);
+    try t.expectEqual(@as(u32, 3), job.detail.restored_total);
+    try t.expectEqual(@as(usize, 3), job.copied_n);
+    try t.expectEqualSlices(u32, &.{ 7, 8, 9 }, job.copied[0..job.copied_n]);
+    try t.expectEqualSlices(u32, &.{ 7, 8, 9 }, job.hook_ids.items);
 }
 
 test "folded memory: without --slide no holder is built, and the engine thread never polls a memory op" {

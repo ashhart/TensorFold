@@ -27,14 +27,23 @@ pub const TeachChunkInput = types.TeachChunkInput;
 pub const ConsolidateReport = types.ConsolidateReport;
 pub const ConsolidateOutcome = lesson_mod.ConsolidateOutcome;
 
-pub const max_restored_parents = 16;
-
-/// What one forget did: units removed and the distinct parents fully revived by it.
+/// What one forget did: units removed, distinct parents fully revived, and whether the state change published.
 pub const ForgetOutcome = struct {
     removed: u32 = 0,
-    restored_ids: [max_restored_parents]u32 = @splat(0),
-    restored_count: u8 = 0,
     restored_total: u32 = 0,
+    published: bool = false, // true when a state change reached the published store, even if sync then failed
+};
+
+/// A parent's bank presence: total units (staged included) and active units (never superseded).
+pub const ParentState = struct {
+    units: u32 = 0,
+    active: u32 = 0,
+};
+
+/// Called once with the complete distinct revived parent IDs, before any mutation or persistence.
+pub const Precommit = struct {
+    ctx: *anyopaque,
+    persist: *const fn (ctx: *anyopaque, parent_id: u32, restored_ids: []const u32) anyerror!void,
 };
 
 pub const Bank = struct {
@@ -227,23 +236,15 @@ pub const Bank = struct {
         return self.forgetUnits(parent_id);
     }
 
-    /// `forgetParent` reporting the distinct revived parents; more than `max_restored_parents` errs first.
-    pub fn forgetParentDetailed(self: *Bank, parent_id: u32) error{TooManyRestoredParents}!ForgetOutcome {
-        var out: ForgetOutcome = .{};
-        const n = self.revivedParents(parent_id, &out.restored_ids) orelse return error.TooManyRestoredParents;
-        out.restored_count = @intCast(n);
-        out.restored_total = @intCast(n);
-        out.removed = self.forgetUnits(parent_id);
-        return out;
-    }
-
-    /// Distinct parents `parent_id` fully revives: at least one unit restored and none left superseded.
-    pub fn revivedParents(self: *const Bank, parent_id: u32, out: *[max_restored_parents]u32) ?usize {
-        var n: usize = 0;
+    /// Appends every parent `parent_id` fully revives into request-owned `out` (using `gpa`); zero revives none.
+    pub fn collectRevivedParents(self: *const Bank, parent_id: u32, gpa: Allocator, out: *std.ArrayList(u32)) !void {
+        out.clearRetainingCapacity();
+        if (parent_id == 0) return;
+        errdefer out.clearRetainingCapacity();
         for (self.units.items) |u| {
-            if (u.parent_id == parent_id or u.gate.superseded_by != parent_id) continue;
+            if (u.parent_id == 0 or u.parent_id == parent_id or u.gate.superseded_by != parent_id) continue;
             var seen = false;
-            for (out[0..n]) |id| if (id == u.parent_id) {
+            for (out.items) |id| if (id == u.parent_id) {
                 seen = true;
                 break;
             };
@@ -254,14 +255,27 @@ pub const Bank = struct {
                 break;
             };
             if (still) continue;
-            if (n == out.len) return null;
-            out[n] = u.parent_id;
-            n += 1;
+            try out.append(gpa, u.parent_id);
         }
-        return n;
     }
 
-    fn forgetUnits(self: *Bank, parent_id: u32) u32 {
+    /// Presence and active count of `parent_id`; zero (the sentinel) is never present.
+    pub fn parentState(self: *const Bank, parent_id: u32) ParentState {
+        var s: ParentState = .{};
+        if (parent_id == 0) return s;
+        for (self.units.items) |u| {
+            if (u.parent_id != parent_id) continue;
+            s.units += 1;
+            if (u.gate.isActive()) s.active += 1;
+        }
+        for (self.staged.items) |u| if (u.parent_id == parent_id) {
+            s.units += 1;
+        };
+        return s;
+    }
+
+    pub fn forgetUnits(self: *Bank, parent_id: u32) u32 {
+        if (parent_id == 0) return 0;
         var removed: u32 = 0;
         var restored: u32 = 0;
         var touched_standing = false;
@@ -377,9 +391,22 @@ pub const Bank = struct {
         return save_mod.forgetDurable(self, parent_id);
     }
 
-    /// `forgetDurable` with the distinct revived parents reported by the durable commit.
-    pub fn forgetDurableDetailed(self: *Bank, parent_id: u32) !ForgetOutcome {
-        return save_mod.forgetDurableDetailed(self, parent_id);
+    /// `forgetDurable` filling request-owned `ids` and `out`; `before_commit` runs once precommit.
+    pub fn forgetDurableDetailed(self: *Bank, parent_id: u32, gpa: Allocator, ids: *std.ArrayList(u32), out: *ForgetOutcome, before_commit: ?Precommit) !void {
+        return save_mod.forgetDurableDetailed(self, parent_id, gpa, ids, out, before_commit, store.syncParent);
+    }
+
+    /// `forgetDurableDetailed` with an explicit directory sync, so tests can inject a post-publication sync failure.
+    pub fn forgetDurableDetailedWithSync(
+        self: *Bank,
+        parent_id: u32,
+        gpa: Allocator,
+        ids: *std.ArrayList(u32),
+        out: *ForgetOutcome,
+        before_commit: ?Precommit,
+        sync_dir: *const fn (Io, []const u8) anyerror!void,
+    ) !void {
+        return save_mod.forgetDurableDetailed(self, parent_id, gpa, ids, out, before_commit, sync_dir);
     }
 
     /// Durable standalone supersession; a precommit failure leaves every gate and skill unchanged.
