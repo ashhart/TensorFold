@@ -108,7 +108,6 @@ extern "C" __global__ void __launch_bounds__(512) nc_gdp_dec(
   const float dt_b = __bfloat162float(w.dt_bias[h]);
 
   for (uint32_t r = 0; r < seg.rows; ++r) {
-    if (r > 0u) __syncthreads();
     if (is_tree && r > 0u) {
       const uint32_t par = static_cast<uint32_t>((seg.parent_nibbles >> (r * 4u)) & 0xFu);
       if (par != r - 1u) {

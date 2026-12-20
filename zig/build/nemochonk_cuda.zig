@@ -36,6 +36,7 @@ const common_headers = [_][]const u8{
     "qmm_frag.cuh",
     "fp_pairs.cuh",
     "cp_async.cuh",
+    "ldmatrix2t.cuh",
 };
 
 pub const Images = struct {

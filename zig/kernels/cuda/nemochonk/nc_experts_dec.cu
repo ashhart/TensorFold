@@ -121,21 +121,25 @@ extern "C" __global__ void __launch_bounds__(256) nc_xp_combine_norm_r1(
     __nv_bfloat16* __restrict__ ynorm,
     XpArgs a) {
   __shared__ float part[8];
+  __shared__ float sm_w[16];
   const uint32_t t = threadIdx.x;
   const uint32_t sg = t >> 5;
   const uint32_t lane = t & 31u;
-  float w_k[16];
-  for (uint32_t k = 0; k < a.topk; ++k) w_k[k] = tw[k];
-  float vals[4];
-  float ss = 0.0f;
-  uint32_t n_loc = 0;
-  for (uint32_t d = t; d < a.N; d += 256u) {
+  if (t < a.topk) sm_w[t] = tw[t];
+  __syncthreads();
+
+  auto combine_d = [&](uint32_t d) -> float {
     float s = 0.0f;
-    for (uint32_t k = 0; k < a.topk; ++k) s = fmaf(w_k[k], __bfloat162float(xout[static_cast<uint64_t>(k) * a.N + d]), s);
-    const float v = nc_bf16_round(s);
-    vals[n_loc++] = v;
-    ss = fmaf(v, v, ss);
-  }
+    for (uint32_t k = 0; k < a.topk; ++k) s = fmaf(sm_w[k], __bfloat162float(__ldg(xout + static_cast<uint64_t>(k) * a.N + d)), s);
+    return nc_bf16_round(s);
+  };
+
+  float v0 = 0.0f, v1 = 0.0f, v2 = 0.0f, v3 = 0.0f;
+  float ss = 0.0f;
+  if (t < a.N) { v0 = combine_d(t); ss = fmaf(v0, v0, ss); }
+  if (t + 256u < a.N) { v1 = combine_d(t + 256u); ss = fmaf(v1, v1, ss); }
+  if (t + 512u < a.N) { v2 = combine_d(t + 512u); ss = fmaf(v2, v2, ss); }
+  if (t + 768u < a.N) { v3 = combine_d(t + 768u); ss = fmaf(v3, v3, ss); }
   ss = nc_warp_sum(ss);
   if (lane == 0u) part[sg] = ss;
   __syncthreads();
@@ -143,10 +147,10 @@ extern "C" __global__ void __launch_bounds__(256) nc_xp_combine_norm_r1(
 #pragma unroll
   for (uint32_t i = 0; i < 8u; ++i) tot += part[i];
   const float rstd = rsqrtf(tot / static_cast<float>(a.N) + 1e-5f);
-  n_loc = 0;
-  for (uint32_t d = t; d < a.N; d += 256u) {
-    ynorm[d] = __float2bfloat16(vals[n_loc++] * rstd * __bfloat162float(norm_w[d]));
-  }
+  if (t < a.N) ynorm[t] = __float2bfloat16(v0 * rstd * __bfloat162float(__ldg(norm_w + t)));
+  if (t + 256u < a.N) ynorm[t + 256u] = __float2bfloat16(v1 * rstd * __bfloat162float(__ldg(norm_w + t + 256u)));
+  if (t + 512u < a.N) ynorm[t + 512u] = __float2bfloat16(v2 * rstd * __bfloat162float(__ldg(norm_w + t + 512u)));
+  if (t + 768u < a.N) ynorm[t + 768u] = __float2bfloat16(v3 * rstd * __bfloat162float(__ldg(norm_w + t + 768u)));
 }
 
 __device__ __forceinline__ uint32_t nc_warp_excl_scan(uint32_t x, uint32_t lane) {
