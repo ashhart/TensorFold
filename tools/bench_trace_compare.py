@@ -196,7 +196,14 @@ def compare(before, after, require_tokens=False):
         verified = all(isinstance(h, str) and re.fullmatch(r"[0-9a-f]{64}", h) for h in hashes)
         verified &= all(r.get("complete") is True and r.get("error") is None
                         and type(r.get("tokens")) is int and r["tokens"] > 0 for r in (left, right))
-        equality["unverified" if not verified else "equal" if hashes[0] == hashes[1] else "different"] += 1
+        if not verified:
+            equality["unverified"] += 1
+        elif hashes[0] != hashes[1]:
+            equality["different"] += 1
+        elif left["tokens"] != right["tokens"]:
+            equality["unverified"] += 1
+        else:
+            equality["equal"] += 1
     exact = equality["equal"] == len(before["rows"]) and equality["equal"] > 0
     if require_tokens and not exact:
         raise ValueError("token-equality gate failed or lacked complete evidence")
