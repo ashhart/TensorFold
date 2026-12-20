@@ -321,6 +321,7 @@ pub const Run = struct {
         const thought = try json.newObject(a);
         try thought.put(a, "reasoning_tokens", try json.intValue(a, reply.reasoning_tokens));
         try o.put(a, "completion_tokens_details", .{ .object = thought });
+        if (r.srv.config.usage_spec) if (try @import("usage_spec.zig").of(a, reply.speculative)) |s| try o.put(a, "spec", s);
         return .{ .object = o };
     }
 

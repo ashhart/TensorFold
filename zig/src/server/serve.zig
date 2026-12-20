@@ -243,6 +243,7 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
         .instruct_sampling = s.instruct,
         .use_drafts = !args.no_drafts,
         .responses_strict = args.responses_strict,
+        .usage_spec = args.usage_spec,
         .vision_urls = args.vision_urls,
         .vision_pdf = args.vision_pdf,
         .vision_image_cache_mib = args.vision_image_cache_mib,
