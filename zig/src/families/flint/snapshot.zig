@@ -5,35 +5,16 @@ const cfg = @import("config.zig");
 const st = @import("state.zig");
 
 /// One kept state: its bytes on the GPU (private) and the prompt tokens it holds.
-pub const Snap = struct {
-    buf: mtl.Buffer,
-    at: u32,
-    bytes: u64,
-    freed: bool = false, // its storage given back early (a stream needed the room); its entry goes at the pass's report
-    follow: ?mtl.ResidencySet.Follow = null,
-
-    pub fn free(self: *Snap) void {
-        if (!self.freed) {
-            if (self.follow) |f| f.leave(f.ctx, self.buf);
-            self.buf.deinit();
-        }
-        self.freed = true;
-    }
-};
-
-/// One contiguous piece of a cache's kv buffer (offset) and its length.
-const Piece = struct { off: usize, len: usize };
+pub const Snap = mtl.kv_snapshot.Snap;
+const Piece = mtl.kv_snapshot.Piece;
 
 /// Most pieces a state holds: two a sliding layer's keys and values (a ring may wrap), one a full layer's.
 const max_pieces = 4 * cfg.max_layers;
 
 /// Positions [lo, hi) of a ring of `ring` slots, `width` bytes each, from `base`: one piece, or two where it wraps.
 fn ring(base: usize, ring_: usize, width: usize, lo: usize, hi: usize, out: *std.ArrayList(Piece)) void {
-    if (hi <= lo) return;
-    const first = lo % ring_;
-    const n = @min(hi - lo, ring_ - first);
-    out.appendAssumeCapacity(.{ .off = base + first * width, .len = n * width });
-    if (n < hi - lo) out.appendAssumeCapacity(.{ .off = base, .len = (hi - lo - n) * width });
+    const spans = mtl.kv_snapshot.ringSpans(base, ring_, width, lo, hi);
+    for (spans.slice()) |p| out.appendAssumeCapacity(p);
 }
 
 /// The pieces a state at `at` holds, in the snapshot's order: what the next rows read, nothing older.
@@ -67,11 +48,10 @@ pub fn bytes(c: *const cfg.Config, at: usize) u64 {
 /// Copy `cache`'s state at its length into a new snapshot.
 pub fn save(device: mtl.Device, queue: mtl.Queue, c: *const cfg.Config, cache: *const st.Cache) !Snap {
     const n = bytes(c, cache.len);
-    const buf = try device.buffer(@intCast(@max(n, 16)), mtl.ResourceOptions.private);
+    const buf = try mtl.kv_snapshot.allocPrivate(device, n, 16);
     errdefer buf.deinit();
     try copy(queue, c, cache, buf, true);
-    if (cache.follow) |f| f.join(f.ctx, buf);
-    return .{ .buf = buf, .at = @intCast(cache.len), .bytes = n, .follow = cache.follow };
+    return mtl.kv_snapshot.finishSave(buf, cache.len, n, cache.follow);
 }
 
 /// Make `cache` (empty, any capacity past the state) hold `snap`'s state.
@@ -87,23 +67,7 @@ fn copy(queue: mtl.Queue, c: *const cfg.Config, cache: *const st.Cache, buf: mtl
     var store: [max_pieces]Piece = undefined;
     var list: std.ArrayList(Piece) = .initBuffer(&store);
     pieces(c, cache, cache.len, &list);
-    const pool = mtl.objc.Pool.push();
-    defer pool.pop();
-    const cb = queue.commandBuffer();
-    const e = cb.blit();
-    var at: usize = 0;
-    for (list.items) |p| {
-        if (p.len == 0) continue;
-        if (out) e.copy(cache.kv, p.off, buf, at, p.len) else e.copy(buf, at, cache.kv, p.off, p.len);
-        at += p.len;
-    }
-    e.end();
-    cb.commit();
-    cb.wait();
-    if (cb.failure()) |msg| {
-        std.log.err("flint prompt state copy: {s}", .{msg});
-        return error.GpuFailed;
-    }
+    try mtl.kv_snapshot.blitPieces(queue, "flint", cache.kv, buf, list.items, out);
 }
 
 test "flint snapshot: a state's bytes match its pieces, rings wrapped or not" {
