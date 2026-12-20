@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen4 CUDA: fuse hyper-connection down projection and residual inject in `tf_qwen4_hcn_down_inject_k256` with five-SM nvcc 13.0 Gate 5 contract records.
+
 - dsv41(metal): take the exact split-K walk by default for one-row EXL3 decode (#10917). Thanks to @spavlenko.
 
 - qwen4(mtp): add end-to-end host regression tests for sampled keyed-draw drafts and fused-argmax gating (`test-qwen4-mtp-sampled-host`) (#9696)
