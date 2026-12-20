@@ -18,7 +18,9 @@ const rowOptions = batch.rowOptions;
 pub fn body(ctx: *anyopaque, stream: cuda.Stream) anyerror!void {
     const b: *Batch = @ptrCast(@alignCast(ctx));
     _ = stream; // the runner's stream: the one the cache captures
-    try b.f.runner.window(b.current[b.span[0]..b.span[1]]);
+    const r = b.f.runner;
+    r.mark_base = @intCast(b.span[0]); // the marks are planned over the window: a split graph continues its plan
+    try r.window(b.current[b.span[0]..b.span[1]]);
 }
 
 /// The key's program: block.emit at R rows ending at the context bucket's end, in row mode.
@@ -118,6 +120,8 @@ pub fn fingerprint(b: *const Batch) u64 {
     if (f.kv) |k| for (k.dev.tensors) |t| h.update(std.mem.asBytes(&t.ptr));
     // the taps mark's event: a graph captured without it (or with another) records no mark, so it is dropped
     if (r.taps_mark) |m| h.update(std.mem.asBytes(&m.ev.handle));
+    // TF_DSV41_GRAPH_MARKS' events: likewise, a graph captured with one ring is never replayed with another
+    if (r.marks) |m| for (m.all) |e| h.update(std.mem.asBytes(&e.handle));
     return h.final();
 }
 
