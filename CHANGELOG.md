@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- nemotron_decision(cuda): add native CUDA BF16 support for Nemotron 3.5 Decision 8B on `/v1/systemone` (#10578, carries #10178, thanks @cswenor)
+
 - fix(tools): validate qr_collect server origins, payloads, follow batches, and Unix sockets (#9640).
 
 - Fix Windows first-pass flakes in sleep_wake_wiring_test and multi-GiB sparse test fixtures (#10848)
