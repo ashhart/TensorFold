@@ -19,6 +19,8 @@ FIELDS = (
     "map_ns open_ns ready_ns output_sha256"
 ).split()
 SHAPE = (5379417312, 427, 173, 4120510464, 5364203520, 4245504, 7280838656)
+# Supported Linux AArch64 base page sizes, in bytes.
+PAGE_COUNTS = {(SHAPE[0] + size - 1) // size for size in (4096, 16384, 65536)}
 
 
 def schedule(machine):
@@ -31,18 +33,20 @@ def schedule(machine):
 
 
 def check(row, expected):
+    if None in row or any(v is None or v == "" for v in row.values()):
+        raise ValueError("unexpected CSV row")
     if tuple(row[k] for k in FIELDS[1:5]) != expected:
         raise ValueError("unexpected order")
     if tuple(int(row[k]) for k in FIELDS[13:20]) != SHAPE or row["output_sha256"] != OUTPUT_SHA:
         raise ValueError("different model geometry or prepared weights")
     pages = int(row["total_pages"])
-    if pages <= 0 or int(row["resident_pages"]) != (pages if row["cache"] == "warm" else 0):
+    if pages not in PAGE_COUNTS or int(row["resident_pages"]) != (pages if row["cache"] == "warm" else 0):
         raise ValueError("inconsistent page cache")
     if not 0 < int(row["map_ns"]) <= int(row["open_ns"]) <= int(row["ready_ns"]):
         raise ValueError("invalid cumulative times")
 
 
-def verify(path):
+def verify(path, both):
     with path.open(newline="") as f:
         reader = csv.DictReader(f)
         if reader.fieldnames != FIELDS:
@@ -50,6 +54,8 @@ def verify(path):
         rows = list(reader)
     if not rows or any(row["machine"] not in MACHINES for row in rows):
         raise ValueError("expected GB10 measurements")
+    if both and {row["machine"] for row in rows} != set(MACHINES):
+        raise ValueError("missing machine in combined report")
     for machine in MACHINES:
         group = [row for row in rows if row["machine"] == machine]
         if not group:
@@ -132,14 +138,16 @@ def run(machine, model, core):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
-    commands.add_parser("verify").add_argument("csv", type=Path)
+    report = commands.add_parser("verify")
+    report.add_argument("csv", type=Path)
+    report.add_argument("--both", action="store_true", help="require all runs from both GB10 systems")
     bench = commands.add_parser("run")
     bench.add_argument("machine", choices=MACHINES)
     bench.add_argument("model", type=Path, help="private copy, file cache will be evicted")
     bench.add_argument("--cpu", type=int, default=7)
     args = parser.parse_args()
     if args.action == "verify":
-        verify(args.csv)
+        verify(args.csv, args.both)
     elif sys.platform == "linux":
         run(args.machine, args.model, args.cpu)
     else:

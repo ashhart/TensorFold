@@ -29,6 +29,10 @@ Shared helpers that hold the cross-family parts:
 - `zig/src/core/prompt_tail.zig`: the last layer's kept tile ([#2229]) and the chunks nothing reads ([#2432]).
 - `zig/src/core/state_walk.zig`: one walk for kept prompt states ([#2215]).
 
+Qwen3.5 GGUF host preparation is open in [#10782](https://github.com/ashhart/TensorFold/pull/10782).
+The shared Q4_0 writer in `zig/src/core/gguf_repack_blocks.zig` uses a 128-bit shuffle on little-endian CPUs.
+The [GB10 measurements](receipts/gguf-q4-host/README.md) cover host loading. GGUF serving remains unavailable.
+
 Flash Next CUDA sampled reductions: one check in top-k and batched verify/draft completions prepared (#2920);
 CUDA candidate bytes, parity and served/speed qualification are pending.
 

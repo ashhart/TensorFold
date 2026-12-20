@@ -15,16 +15,18 @@ The [64 measured loads](gb10.csv) give eight observations per cell. Times are me
 
 - Both NVIDIA GB10 systems ran Linux AArch64 7.0.0-1027-nvidia with 128 GB unified memory and Zig 0.17.0, `-O ReleaseFast -mcpu=native -lc`. Each process used one Cortex-X925 core, logical CPU 7. Storage was local NVMe.
 - The baseline used `633737fdeb6610f322ba27982bb7b808fa0cd570`. Its loader sources match main `91d4be1f5e1aebbf1f45f8963fc53bb82fff197e`. The candidate used `26f2c4c79b15013cf7e97352a1052656f8841a1e`. Both binaries compiled the same [driver](../../../tools/gguf_q4_repack/load.zig). Only [gguf_repack_blocks.zig](../../../zig/src/core/gguf_repack_blocks.zig) differed. The replay driver adds a short-file check before mapping. The measured writer is unchanged.
+- After rebasing onto `dade866e0b9bea1d99b1bb1906581e3a03db6014`, commits `57bacc747b50c2efaf2bfe4a786e1b5b9ba3072c` and `f7c4241a40d31421697ed258f48d296651724a48` contain the corresponding scalar and vectorized sources. The benchmark inputs in the loader source tree are byte-identical across the rebase.
 - The model file has 5,379,417,312 bytes and SHA-256 `17670346b4260ddcb0173965145155885024f3c9a4a24389a3370751edbcde24`. The 7,280,838,656 bytes of prepared payload, with tensor names, types and length framing, produced SHA-256 `9fd8d284a6f078c9240cb05d8401fdfbef540071cb5ce96599db83f830634659` on every run.
 - After one unscored load per binary, four rounds per cache condition alternated ABBA and BAAB, reversing the starting order across systems. Each load ran in a new process. Cold runs used file-specific `POSIX_FADV_DONTNEED`. `mincore` confirmed zero resident pages before cold runs and full residency before warm runs. This leaves device caches alone.
 - The three nanosecond columns share a start immediately before file open. They end after mapping, after [Adapter.open](../../../zig/src/families/qwen27/gguf.zig) and after touching borrowed dense pages and checking file length. The table uses `ready_ns`. The digest runs after timing. Resource counters cover the full child process. The CSV replaces hostnames with system classes and omits wall-clock start dates.
 
 ## Verify the saved data
 
-From the repository root with Python 3.11 or newer, check the order, cache state, dimensions and digests and recompute the table.
+From the repository root with Python 3.11 or newer, check both systems, the order, cache state, dimensions and digests and recompute the table. The verifier tests run without the checkpoint.
 
 ```sh
-python3 tools/gguf_q4_repack/loads.py verify docs/receipts/gguf-q4-host/gb10.csv
+python3 tools/gguf_q4_repack/loads.py verify --both docs/receipts/gguf-q4-host/gb10.csv
+python3 tools/gguf_q4_repack/test_loads.py
 ```
 
 ## Repeat on Linux
