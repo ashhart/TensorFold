@@ -106,6 +106,7 @@ pub fn openHealth(srv: *Server, a: Allocator, reset_peak: bool) !Value {
     }
     try o.put(a, "memory", .{ .object = memory });
     try o.put(a, "live", try live.snapshot(a, status));
+    if (try @import("serve_capacity.zig").object(a, info_early, srv.config.queue_depth)) |c| try o.put(a, "capacity", c);
     // --allow-switch: the compact switch object is additive to this detailed body; keyed health stays {"status": "ok"}
     if (srv.switch_state) |sw| try o.put(a, "switch", try @import("model_switch.zig").object(a, sw));
     if (srv.tier_residency_status) |tr| try @import("tier_residency_health.zig").attach(a, o, tr);
