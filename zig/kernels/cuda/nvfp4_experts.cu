@@ -7,6 +7,7 @@
 #include "experts.cuh"
 #include "common/fp_pairs.cuh"
 #include "common/l2_policy.cuh"
+#include "common/k32_register_ring.cuh"
 
 namespace tf_nvfp4_experts {
 
@@ -79,21 +80,8 @@ struct Ring {
   template <typename Sum>
   __device__ __forceinline__ void run(int KG, int, int lane, int t, int jh, const uint4* blk, const __nv_bfloat16* x0,
                                       const __nv_bfloat16* x1, bool v0, bool v1, Sum sum) {
-    constexpr int D = 2;
-    Stage<M, Word> st[D];
-#pragma unroll
-    for (int d = 0; d < D; ++d)
-      if (d < KG) load(st[d], d, lane, t, jh, blk, x0, x1, v0, v1);
-    for (int g0 = 0; g0 < KG; g0 += D) {
-#pragma unroll
-      for (int d = 0; d < D; ++d) {
-        const int g = g0 + d;
-        if (g < KG) {
-          sum(st[d]);
-          if (g + D < KG) load(st[d], g + D, lane, t, jh, blk, x0, x1, v0, v1);
-        }
-      }
-    }
+    auto fill = [&](Stage<M, Word>& st, int g, int) { load(st, g, lane, t, jh, blk, x0, x1, v0, v1); };
+    tf_common::K32RegisterRing::run<Stage<M, Word>>(KG, fill, sum);
   }
 };
 #else

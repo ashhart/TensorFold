@@ -7,6 +7,7 @@
 #include "experts.cuh"
 #include "common/cp_async.cuh"
 #include "common/fp_pairs.cuh"
+#include "common/k32_register_ring.cuh"
 
 namespace tf_nvfp4_experts32 {
 
@@ -132,7 +133,14 @@ __device__ __forceinline__ void unit_full(int unit, int lane, int gq, int t, con
     for (int m = 0; m < M; ++m)
 #pragma unroll
       for (int j = 0; j < NTW; ++j) acc[m][0][j][0] = acc[m][0][j][1] = acc[m][0][j][2] = acc[m][0][j][3] = 0.f;
-    k_loop<M, NZ>(acc, blk, bq, KG, lane, t, x0, x1, v0, v1);
+    if constexpr (M == 2 && EPI == 2 && NZ) {
+      // csf0 stores two k32 groups per pair. Decode NZ5 and scale each MMA result in compute_stage.
+      auto fill = [&](Stage<M>& st, int g, int odd) { load_stage<M>(st, blk, g, odd, lane, t, x0, x1, v0, v1); };
+      auto sum = [&](const Stage<M>& st) { compute_stage<M, NZ>(acc, st, bq, v1); };
+      tf_common::K32RegisterRing::run<Stage<M>>(KG, fill, sum);
+    } else {
+      k_loop<M, NZ>(acc, blk, bq, KG, lane, t, x0, x1, v0, v1);
+    }
 #pragma unroll
     for (int m = 0; m < M; ++m) {
       const float g = __ldg(scale + e * M + m);
