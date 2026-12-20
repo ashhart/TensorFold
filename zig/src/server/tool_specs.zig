@@ -30,7 +30,7 @@ fn nameText(a: Allocator, v: ?Value) Allocator.Error![]const u8 {
 
 pub fn toolName(a: Allocator, tool: Value) Allocator.Error![]const u8 {
     if (tool != .object) return "";
-    if (tool.get("function")) |function| if (function == .object) return nameText(a, function.get("name"));
+    if (!tool.typeIs("custom")) if (tool.get("function")) |function| if (function == .object) return nameText(a, function.get("name"));
     return nameText(a, tool.get("name"));
 }
 
@@ -90,6 +90,10 @@ pub fn active(cx: *Cx, tools: ?Value, choice: ?Value) errors.Refused![]Value {
             if ((try toolName(cx.a, tool)).len == 0) return cx.fail(.other, "tools[{d}] must include a function name", .{i});
         }
         specs = t.array;
+    };
+    if (choice) |c| if (c == .object and (c.get("function") != null or c.get("name") != null)) {
+        if ((try namedKind(cx.a, c)).len == 0) return cx.refuse("named tool_choice type must be function or custom");
+        if (c.get("namespace") != null) return cx.refuse("tool_choice namespace does not match a declared chat tool");
     };
     if (choiceDisables(choice)) return &.{};
     if (specs.len == 0) {

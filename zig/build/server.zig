@@ -226,6 +226,7 @@ pub fn toolHostTests(b: *std.Build, parser: *std.Build.Module, server: *std.Buil
     b.step("test-keepalive-delta-host", "TF_SSE_KEEPALIVE_DELTA's chunk and pass-through, without the server or sockets").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = delta })).step);
     b.step("test-keepalive-host", "Silent-stream keepalives: comments, pings and the opt-in empty content delta").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{"keepalive"} })).step);
     b.step("test-token-stream-host", "Native token streams, semantic anchors and cancellation without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{"token stream:"} })).step);
+    b.step("test-responses-tool-thinking-host", "Named tool namespaces and open-thinking post-tool prose through HTTP").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{"responses tool/thinking:"} })).step);
     b.step("test-thinking-tail-host", "Finished calls before a think close, whole and streamed without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{"thinking tail:"} })).step);
     const ling_chat = b.addTest(.{ .root_module = lingChat(b, server), .filters = &.{"Ling chat:"} });
     b.step("test-ling-chat-host", "Ling 3.2 reasoning and tool calls through the chat route, no devices")
