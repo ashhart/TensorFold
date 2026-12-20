@@ -5,32 +5,16 @@ const cfg = @import("config.zig");
 const st = @import("state.zig");
 
 /// One kept state: its bytes on the GPU (private) and the prompt tokens it holds.
-pub const Snap = struct {
-    buf: mtl.Buffer,
-    at: u32,
-    bytes: u64,
-    freed: bool = false, // its storage given back early (a stream needed the room); its entry goes at the pass's report
-    follow: ?mtl.ResidencySet.Follow = null,
-
-    pub fn free(self: *Snap) void {
-        if (!self.freed) {
-            if (self.follow) |f| f.leave(f.ctx, self.buf);
-            self.buf.deinit();
-        }
-        self.freed = true;
-    }
-};
+pub const Snap = mtl.kv_snapshot.Snap;
 
 /// One contiguous piece of a cache (offset into its kv or index buffer) and its length.
 const Piece = struct { index: bool, off: usize, len: usize };
 
 /// Positions [lo, hi) of a ring of `ring` slots, `width` bytes each, from `base`: one piece, or two where it wraps.
 fn ring(index: bool, base: usize, ring_: usize, width: usize, lo: usize, hi: usize, out: *std.ArrayList(Piece), gpa: std.mem.Allocator) !void {
-    if (hi <= lo) return;
-    const first = lo % ring_;
-    const n = @min(hi - lo, ring_ - first);
-    try out.append(gpa, .{ .index = index, .off = base + first * width, .len = n * width });
-    if (n < hi - lo) try out.append(gpa, .{ .index = index, .off = base, .len = (hi - lo - n) * width });
+    for (mtl.kv_snapshot.ringSpans(base, ring_, width, lo, hi).slice()) |s| {
+        try out.append(gpa, .{ .index = index, .off = s.off, .len = s.len });
+    }
 }
 
 /// The pieces a state at `at` holds, in the snapshot's order: what the next rows read, nothing older.
@@ -65,11 +49,10 @@ pub fn bytes(c: *const cfg.Config, at: usize) u64 {
 /// Copy `cache`'s state at its length into a new snapshot.
 pub fn save(gpa: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, c: *const cfg.Config, cache: *const st.Cache) !Snap {
     const n = bytes(c, cache.len);
-    const buf = try device.buffer(@intCast(n), mtl.ResourceOptions.private);
+    const buf = try mtl.kv_snapshot.allocPrivate(device, n, 0);
     errdefer buf.deinit();
     try copy(gpa, queue, c, cache, buf, true);
-    if (cache.follow) |f| f.join(f.ctx, buf);
-    return .{ .buf = buf, .at = @intCast(cache.len), .bytes = n, .follow = cache.follow };
+    return mtl.kv_snapshot.finishSave(buf, cache.len, n, cache.follow);
 }
 
 /// Make `cache` (empty, any capacity past the state) hold `snap`'s state.
@@ -85,24 +68,18 @@ fn copy(gpa: std.mem.Allocator, queue: mtl.Queue, c: *const cfg.Config, cache: *
     var list: std.ArrayList(Piece) = .empty;
     defer list.deinit(gpa);
     try pieces(c, cache, cache.len, &list, gpa);
-    const pool = mtl.objc.Pool.push();
-    defer pool.pop();
-    const cb = queue.commandBuffer();
-    const e = cb.blit();
-    var at: usize = 0;
-    for (list.items) |p| {
-        if (p.len == 0) continue;
-        const live = if (p.index) cache.index else cache.kv;
-        if (out) e.copy(live, p.off, buf, at, p.len) else e.copy(buf, at, live, p.off, p.len);
-        at += p.len;
-    }
-    e.end();
-    cb.commit();
-    cb.wait();
-    if (cb.failure()) |msg| {
-        std.log.err("step5 prompt state copy: {s}", .{msg});
-        return error.GpuFailed;
-    }
+    const Ctx = struct { cache: *const st.Cache, items: []const Piece, buf: mtl.Buffer, out: bool };
+    try mtl.kv_snapshot.blitWait(queue, "step5", Ctx{ .cache = cache, .items = list.items, .buf = buf, .out = out }, struct {
+        fn run(ctx: Ctx, e: mtl.BlitEncoder) void {
+            var at: usize = 0;
+            for (ctx.items) |p| {
+                if (p.len == 0) continue;
+                const live = if (p.index) ctx.cache.index else ctx.cache.kv;
+                if (ctx.out) e.copy(live, p.off, ctx.buf, at, p.len) else e.copy(ctx.buf, at, live, p.off, p.len);
+                at += p.len;
+            }
+        }
+    }.run);
 }
 
 test "a state's bytes match its pieces, rings wrapped or not" {
