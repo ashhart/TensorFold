@@ -29,6 +29,19 @@ pub fn queue(h: *LaneHost) void {
     }
     const store = h.cache orelse return;
     const r = store.disk orelse return;
+    if (r.eviction) |worker| {
+        worker.sweep(h, named);
+        if (prefetch.Limits.fromEnv().reads == 0) return;
+        for (h.queued.items) |job| {
+            if (job.fetch.looked or job.request.background or !keyed(job.request)) continue;
+            const q = job.request;
+            job.fetch.name = @import("prompt_cache_eviction_spill.zig").plan(store, readKey(h, store, q), q.chunks, h.spans(q), q.cacheSalt());
+            // Startup indexing is asynchronous; a request arriving before it completes may run cold.
+            job.fetch.looked = true;
+            job.fetch.since = write.nowNs();
+        }
+        return;
+    }
     if (r.fetch) |f| f.sweep(h, named);
     if (h.admitted.items.len == 0) return; // alone: its state is read where it is admitted, as before
     var fetcher: ?*prefetch.Prefetch = null;
@@ -61,6 +74,10 @@ pub fn queue(h: *LaneHost) void {
 /// Whether queued `job` waits for its read: still going and inside the bound (the lock held).
 pub fn held(h: *LaneHost, job: *const Job) bool {
     const r = (h.cache orelse return false).disk orelse return false;
+    if (r.eviction) |worker| {
+        const name = job.fetch.name orelse return false;
+        return write.nowNs() - job.fetch.since < prefetch.Limits.fromEnv().wait_ns and worker.pending(name);
+    }
     const f = r.fetch orelse return false;
     if (job.fetch.writing) |name| {
         if (write.nowNs() - job.fetch.since >= f.limits.wait_ns) return false;

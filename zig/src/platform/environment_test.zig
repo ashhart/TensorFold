@@ -37,7 +37,7 @@ test "environment: every strict reader refuses bad text before opening a model, 
 }
 
 const valid_cases = @import("environment_valid_cases.zig").valid;
-const valid = @import("environment_peer_fabric_valid.zig").cases(@TypeOf(valid_cases[0])) ++ valid_cases ++ @import("environment_qwen35_fork_prefill_valid.zig").cases(@TypeOf(valid_cases[0])) ++ @import("environment_qwen35_head_pair_valid.zig").cases(@TypeOf(valid_cases[0])) ++ [_]@TypeOf(valid_cases[0]){
+const valid = @import("environment_peer_fabric_valid.zig").cases(@TypeOf(valid_cases[0])) ++ @import("environment_active_kv.zig").cases(@TypeOf(valid_cases[0])) ++ valid_cases ++ @import("environment_qwen35_fork_prefill_valid.zig").cases(@TypeOf(valid_cases[0])) ++ @import("environment_qwen35_head_pair_valid.zig").cases(@TypeOf(valid_cases[0])) ++ [_]@TypeOf(valid_cases[0]){
     .{ .name = "TF_GEMMA4_FORK_PREFILL", .raw = "1", .n = 1 },
     .{ .name = "TF_GEMMA4_GRAMMAR_HISTORY", .raw = "1", .n = 1 },
     .{ .name = "TF_GEMMA4_SHARED_GRAMMAR", .raw = "1", .n = 1 },
