@@ -31,6 +31,7 @@ pub const Config = struct {
     theta: f32 = 10000.0,
     eps: f32 = 1e-6,
     softcap: f32 = 0.0,
+    raw_wide_readout: bool = false,
 
     pub fn tapSlice(c: *const Config) []const u32 {
         return c.taps[0..c.tap_count];
@@ -105,8 +106,14 @@ pub fn parse(gpa: std.mem.Allocator, bytes: []const u8, target: *const nc_cfg.Co
     if (d_val != .object) return error.NotNemochonkDFlash2;
     const dc = d_val.object;
 
+    var is_raw_tap_mode = false;
     if (dc.get("tap_mode")) |tm| {
-        if (tm != .string or !std.mem.eql(u8, tm.string, "block_readout")) return error.UnsupportedNemochonkDFlash2;
+        if (tm != .string) return error.UnsupportedNemochonkDFlash2;
+        if (std.mem.eql(u8, tm.string, "wide_residual_readout")) {
+            is_raw_tap_mode = true;
+        } else if (!std.mem.eql(u8, tm.string, "block_readout")) {
+            return error.UnsupportedNemochonkDFlash2;
+        }
     }
     if (o.get("num_target_layers")) |ntl| {
         if (ntl != .integer or ntl.integer != target.num_blocks) return error.UnsupportedNemochonkDFlash2;
@@ -157,7 +164,7 @@ pub fn parse(gpa: std.mem.Allocator, bytes: []const u8, target: *const nc_cfg.Co
     if (c.hidden != target.hidden or c.vocab != target.vocab) return error.UnsupportedNemochonkDFlash2;
     if (c.mask >= c.vocab) return error.UnsupportedNemochonkDFlash2;
     if (c.kv_heads == 0 or c.heads == 0 or (c.heads % c.kv_heads) != 0) return error.UnsupportedNemochonkDFlash2;
-    if (c.heads / c.kv_heads > 4) return error.UnsupportedNemochonkDFlash2;
+    if (c.heads / c.kv_heads > 16) return error.UnsupportedNemochonkDFlash2;
     if (c.ffn == 0 or (c.ffn % 64) != 0) return error.UnsupportedNemochonkDFlash2;
     if (c.block < 2 or c.block > max_block) return error.UnsupportedNemochonkDFlash2;
     if (c.window == 0 or c.window > global_window) return error.UnsupportedNemochonkDFlash2;
@@ -195,6 +202,7 @@ pub fn parse(gpa: std.mem.Allocator, bytes: []const u8, target: *const nc_cfg.Co
             c.rope[@intCast(item.integer)] = false;
         }
     }
+    c.raw_wide_readout = is_raw_tap_mode or (c.hidden >= 4096 and c.kv_heads == 4);
     return c;
 }
 
@@ -239,7 +247,25 @@ test "parse locked NemoChonk DFlash2DraftModel config.json and reject mismatched
     try t.expect(!c.global[0] and c.global[4]);
     try t.expectEqualSlices(u32, &.{ 0, 10, 19, 29, 39 }, c.tapSlice());
 
+    try t.expect(!c.raw_wide_readout);
     var wrong = target;
     wrong.num_blocks = 32;
     try t.expectError(error.UnsupportedNemochonkDFlash2, parse(t.allocator, sample, &wrong));
+
+    const flash_target = nc_cfg.Config{ .hidden = 5632, .vocab = 262144, .num_blocks = 52 };
+    const flash_sample =
+        \\{"architectures":["DFlash2DraftModel"],"attention_bias":false,"is_causal":false,"head_dim":128,
+        \\"hidden_size":5632,"intermediate_size":22528,"num_attention_heads":44,"num_hidden_layers":5,
+        \\"num_key_value_heads":4,"num_target_layers":52,"rms_norm_eps":1e-6,"rope_theta":10000.0,
+        \\"sliding_window":4096,"vocab_size":262144,"no_rope_layers":[4],
+        \\"layer_types":["sliding_attention","sliding_attention","sliding_attention","sliding_attention","full_attention"],
+        \\"dflash_config":{"block_size":16,"conv_group_size":16,"conv_kernel_size":4,"mask_token_id":999,
+        \\"selector_rank":256,"selector_top_k":32,"tap_mode":"block_readout","target_layer_ids":[0,13,25,38,51]}}
+    ;
+    const fc = try parse(t.allocator, flash_sample, &flash_target);
+    try t.expectEqual(@as(u32, 44), fc.heads);
+    try t.expectEqual(@as(u32, 4), fc.kv_heads);
+    try t.expectEqual(@as(u32, 2816), fc.dyn());
+    try t.expect(fc.raw_wide_readout);
+    try t.expectEqualSlices(u32, &.{ 0, 13, 25, 38, 51 }, fc.tapSlice());
 }

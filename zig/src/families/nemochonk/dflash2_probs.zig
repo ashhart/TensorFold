@@ -16,6 +16,18 @@ pub const verify_window_costs = [_]lanes.config.Cost{
     .{ .width = 16, .ms = 21.50 },
 };
 
+pub const flash_verify_window_costs = [_]lanes.config.Cost{
+    .{ .width = 1, .ms = 29.30 },
+    .{ .width = 2, .ms = 33.00 },
+    .{ .width = 3, .ms = 36.00 },
+    .{ .width = 4, .ms = 38.66 },
+    .{ .width = 5, .ms = 41.20 },
+    .{ .width = 6, .ms = 43.30 },
+    .{ .width = 8, .ms = 47.15 },
+    .{ .width = 12, .ms = 58.39 },
+    .{ .width = 16, .ms = 76.22 },
+};
+
 pub const draft_prior = [_]f64{ 0.85, 0.80, 0.75, 0.70, 0.65, 0.60, 0.55, 0.50, 0.45, 0.40, 0.35, 0.30, 0.25, 0.20, 0.16 };
 
 pub fn nowMs() f64 {

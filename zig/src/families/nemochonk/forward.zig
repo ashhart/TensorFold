@@ -191,7 +191,7 @@ pub fn encodeTarget(
             });
             sync(e);
             if (opts.taps) |tc| if (tc.plan.slotOf(bi)) |slot_k| {
-                taps_mod.encodeTap(tc, e, sc.ref("x_mixer"), rows, H, slot_k);
+                if (tc.raw_readout) taps_mod.encodeTapReadout(tc, e, sc.ref("streams"), m.head.read_sc, rows, H, slot_k) else taps_mod.encodeTap(tc, e, sc.ref("x_mixer"), rows, H, slot_k);
             };
         } else if (opts.stop_after_block != null) {
             k.wideWrite(e, sc.ref("streams"), last_upd, last_extra, last_conn.write_logit, last_conn.ret_logit, wide_args);
@@ -209,7 +209,7 @@ pub fn encodeTarget(
             });
             sync(e);
             if (opts.taps) |tc| if (tc.plan.slotOf(bi)) |slot_k| {
-                taps_mod.encodeTap(tc, e, sc.ref("h_final"), rows, H, slot_k);
+                if (tc.raw_readout) taps_mod.encodeTapReadout(tc, e, sc.ref("streams"), m.head.read_sc, rows, H, slot_k) else taps_mod.encodeTap(tc, e, sc.ref("h_final"), rows, H, slot_k);
             };
         }
     }

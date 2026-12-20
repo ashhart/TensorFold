@@ -67,8 +67,8 @@ pub const TapStore = struct {
         if (slot < ts.slots.len) ts.slots[slot] = .{};
     }
 
-    pub fn encodeCtx(ts: *const TapStore, pipe: mtl.Pipeline) taps_mod.TapCtx {
-        return .{ .plan = &ts.plan, .dst = .{ .buf = ts.scratch_buf, .off = 0 }, .pipe = pipe };
+    pub fn encodeCtx(ts: *const TapStore, pipe: mtl.Pipeline, readout_pipe: mtl.Pipeline, raw_readout: bool) taps_mod.TapCtx {
+        return .{ .plan = &ts.plan, .dst = .{ .buf = ts.scratch_buf, .off = 0 }, .pipe = pipe, .readout_pipe = readout_pipe, .raw_readout = raw_readout };
     }
 
     /// Record a completed prefill chunk's tapped rows (plus optional sink delivery and prompt-last row retention).

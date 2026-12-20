@@ -17,6 +17,7 @@ const Ref = kernels.Ref;
 
 const dprobs = @import("dflash2_probs.zig");
 const verify_window_costs = dprobs.verify_window_costs;
+const flash_verify_window_costs = dprobs.flash_verify_window_costs;
 const draft_prior = dprobs.draft_prior;
 const nowMs = dprobs.nowMs;
 
@@ -108,8 +109,8 @@ pub const Drafter = struct {
             .tree_mode = opts.tree_mode,
         };
         try d.warm();
-        std.log.info("nemochonk DFlash2: loaded {s} (layers={d}, block={d}, top_k={d}, tree={}, shortlist={}/{d}, block_ms={d:.2})", .{
-            dir, d.loaded.config.layers, d.loaded.config.block, d.loaded.config.top, d.tree_mode, d.use_shortlist, head_vocab, d.block_ms,
+        std.log.info("nemochonk DFlash2: loaded {s} (layers={d}, block={d}, top_k={d}, tree={}, raw_tap={}, shortlist={}/{d}, block_ms={d:.2})", .{
+            dir, d.loaded.config.layers, d.loaded.config.block, d.loaded.config.top, d.tree_mode, d.loaded.config.raw_wide_readout, d.use_shortlist, head_vocab, d.block_ms,
         });
         return d;
     }
@@ -181,8 +182,8 @@ pub const Drafter = struct {
             .slack = depth,
             .copy_first = false,
             .stream_bytes = @intCast(st.Lane.streamBytes(&d.loaded.config)),
-            .window_costs = &verify_window_costs,
-            .lane_costs = &verify_window_costs,
+            .window_costs = if (d.loaded.config.hidden >= 4096) &flash_verify_window_costs else &verify_window_costs,
+            .lane_costs = if (d.loaded.config.hidden >= 4096) &flash_verify_window_costs else &verify_window_costs,
             .prefill_warm_last_row = true,
         };
     }

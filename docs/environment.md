@@ -621,6 +621,8 @@ is invalid where the registry row does not admit it (same as other strict family
 | `TF_NEMOCHONK_SHORTLIST` | Exactly `0` or `1` | `1` | CUDA only: use the 64K expert shortlist path; `0` keeps the full routed table. |
 | `TF_NEMOCHONK_DFLASH2_SHORTLIST` | Exactly `0` or `1` | `1` | Metal only: `1` uses the exact BF16 ASCII_64K shortlist inside the DFlash2 drafter; `0` keeps the full routed table there. |
 | `TF_NEMOCHONK_DFLASH2_LBF11_NAX` | Exactly `0` or `1` | `1` | Metal only: `1` uses bit-exact Metal 4 LBF11 NAX for 6..16-row DFlash2 projections; `0` keeps the legacy path. |
+| `TF_NEMOCHONK_DFLASH2_TREE` | Exactly `0` or `1` | `1` | Metal only: `1` enables Tree-DFlash2 speculative drafting; `0` forces linear chain DFlash2. |
+| `TF_NEMOCHONK_DFLASH2_RAW_TAP` | Exactly `0` or `1` | Auto from drafter config | Metal only: `1` forces un-normalized `wide_residual_readout` taps for DFlash2 drafters; `0` uses normalized taps. |
 
 See [NemoChonk 95B recipe](recipes/nemochonk-95b.md) for architecture context; CUDA kernels landed in #10647.
 
