@@ -1,4 +1,4 @@
-//! Frozen-main planner with only the six-bucket ABI adapted; arithmetic bodies are frozen separately by host hashes.
+//! Frozen-main planner, six-bucket ABI adapted, mcg on the codebook table; host hashes freeze the bodies.
 const std = @import("std");
 const sources = @import("kernel_sources");
 
@@ -22,5 +22,16 @@ pub fn source(a: std.mem.Allocator) ![]u8 {
     }
     const begin = std.mem.indexOf(u8, sources.core_exl3_fast, "struct TfMoePlan {") orelse return error.BaselineNotAssembled;
     const end = std.mem.indexOfPos(u8, sources.core_exl3_fast, begin, "template <uint H, uint W>") orelse return error.BaselineNotAssembled;
-    return std.mem.concat(a, u8, &.{ sources.core_exl3_fast[0..begin], text, sources.core_exl3_fast[end..] });
+    const joined = try std.mem.concat(a, u8, &.{ sources.core_exl3_fast[0..begin], text, sources.core_exl3_fast[end..] });
+    defer a.free(joined);
+    if (std.mem.count(u8, joined, inline_mcg) != 3 or std.mem.count(u8, joined, inline_mcg32) != 1) return error.BaselineNotAssembled;
+    const narrow = try std.mem.replaceOwned(u8, a, joined, inline_mcg, "} else if (false) {");
+    defer a.free(narrow);
+    return std.mem.replaceOwned(u8, a, narrow, inline_mcg32, "} else if (false) {");
 }
+
+/// The 16-column routed walk's and the general routed kernels' inline mcg branch; the baseline disables it.
+pub const inline_mcg = "} else if (codebook == 1u) {";
+
+/// The 32-column routed walk's inline mcg branch; the baseline disables it so mcg reads the codebook table.
+pub const inline_mcg32 = "} else if (desc.codebook == 1u) {";
