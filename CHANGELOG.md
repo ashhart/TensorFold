@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- qwen4(metal): add zero-copy mmap unified-memory ModelOpt NVFP4 and Block-FP8 [128,128] routed-expert shaders, loader, and launch contracts (#10618, refs #7695)
+
 - Add fresh-vs-shared cache_salt follow-up benchmark tool and tests (Droptops) (#10820)
 
 - Read NemoChonk Metal private-expert weights through reusable staging buffers to avoid double memory usage during load (CodingEmil) (#10807)
