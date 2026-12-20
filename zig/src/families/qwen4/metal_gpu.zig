@@ -91,9 +91,12 @@ pub fn Gpu(comptime M: type) type {
             const body = @embedFile("../../../kernels/metal/core/weight_only.h");
             const hc_body = @embedFile("../../../kernels/metal/core/hc_activation.h");
             const wo_policy = try Projection.readPolicy();
-            const projection_main = (@embedFile("../../../kernels/metal/core/weight_only.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_fast_math.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_fast.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_argmax.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_mlx4.metal"));
+            const projection_main = (@embedFile("../../../kernels/metal/core/weight_only.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_fast_math.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_fast.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_argmax.metal"));
             const projection_wo = @embedFile("../../../kernels/metal/core/weight_only_gemv.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_sg.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_gemv4.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_sg4.metal");
-            const projection_text = try Projection.scalarSource(a, body, if (wo_policy.any()) projection_main ++ projection_wo else projection_main, false);
+            // Compile MLX4 g64 kernels only into the Metal 4 projection library.
+            const projection_mlx4 = @embedFile("../../../kernels/metal/core/weight_only_mlx4.metal");
+            const projection_lib: []const u8 = if (metal4) (if (wo_policy.any()) projection_main ++ projection_mlx4 ++ projection_wo else projection_main ++ projection_mlx4) else if (wo_policy.any()) projection_main ++ projection_wo else projection_main;
+            const projection_text = try Projection.scalarSource(a, body, projection_lib, false);
             defer a.free(projection_text);
             const wide_text = try Projection.source(a, body, @embedFile("../../../kernels/metal/core/weight_only_wide.h"), @embedFile("../../../kernels/metal/core/weight_only_wide.metal"), false);
             defer a.free(wide_text);

@@ -11,7 +11,6 @@ const limits = contract.limits;
 const registry = contract.registry;
 
 const launch_helpers = @import("metal_launch_helpers.zig");
-
 /// A registered pipeline's declaration, function, source here and pre-M5 source (empty: the loader has none).
 pub const Launch = launch_helpers.Launch;
 const preM5 = launch_helpers.preM5;
