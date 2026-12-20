@@ -55,6 +55,54 @@ extern "C" __global__ void __launch_bounds__(256) tf_qwen4_hcn_downact_k256_bad_
     qwen4_hcn_downact_run<1>(x, weights, scales, biases, low, mlx8);
 }
 
+// Fused HC down + inject k=256 projection and activation in one launch (grid.x = 260: 0..255 down, 256..259 inject).
+template<int CONTROL>
+__device__ __forceinline__ void qwen4_hcn_down_inject_run(
+    const unsigned short* x,
+    const unsigned char* w_down, const unsigned char* s_down, const unsigned char* b_down,
+    const unsigned char* w_inj, const unsigned char* s_inj, const unsigned char* b_inj,
+    unsigned short* low, unsigned short* inj, int mlx8_down, int mlx8_inj) {
+    const int row = blockIdx.y, bid = blockIdx.x, lane = threadIdx.x & 31;
+    const bool is_inj = bid >= 256;
+    const int col = is_inj ? (bid - 256) : bid;
+    const int n_out = is_inj ? 4 : 256;
+    const unsigned char* w = is_inj ? w_inj : w_down;
+    const unsigned char* s = is_inj ? s_inj : s_down;
+    const unsigned char* b = is_inj ? b_inj : b_down;
+    const int fmt = (is_inj ? mlx8_inj : mlx8_down) ? 2 : 0;
+    __shared__ float groups[128];
+    const TfWeightOnly p{1, n_out, 8192, fmt, 64, 0, 0, 0, 1.0f};
+    for (int group = threadIdx.x >> 5; group < 128; group += 8) {
+        float part = tf_wo_partial(x, w, s, b, p, row, col, group * 64, lane, 0);
+#pragma unroll
+        for (int offset = 16; offset; offset >>= 1)
+            part = __fadd_rn(part, __shfl_xor_sync(0xffffffffu, part, offset));
+        if (!lane) groups[group] = CONTROL ? tf_wo_bf(tf_wo_round(part)) : part;
+    }
+    __syncthreads();
+    if (!threadIdx.x) {
+        float total = 0.0f;
+        for (int group = 0; group < 128; ++group) total = __fadd_rn(total, groups[group]);
+        const unsigned short act = tf_hc_activation(tf_wo_round(total), 4, is_inj ? 1 : 0);
+        if (is_inj) inj[row * 4 + col] = act;
+        else low[row * 256 + col] = act;
+    }
+}
+extern "C" __global__ void __launch_bounds__(256) tf_qwen4_hcn_down_inject_k256(
+    const unsigned short* x,
+    const unsigned char* w_down, const unsigned char* s_down, const unsigned char* b_down,
+    const unsigned char* w_inj, const unsigned char* s_inj, const unsigned char* b_inj,
+    unsigned short* low, unsigned short* inj, int mlx8_down, int mlx8_inj) {
+    qwen4_hcn_down_inject_run<0>(x, w_down, s_down, b_down, w_inj, s_inj, b_inj, low, inj, mlx8_down, mlx8_inj);
+}
+extern "C" __global__ void __launch_bounds__(256) tf_qwen4_hcn_down_inject_k256_bad_sums(
+    const unsigned short* x,
+    const unsigned char* w_down, const unsigned char* s_down, const unsigned char* b_down,
+    const unsigned char* w_inj, const unsigned char* s_inj, const unsigned char* b_inj,
+    unsigned short* low, unsigned short* inj, int mlx8_down, int mlx8_inj) {
+    qwen4_hcn_down_inject_run<1>(x, w_down, s_down, b_down, w_inj, s_inj, b_inj, low, inj, mlx8_down, mlx8_inj);
+}
+
 template<int CONTROL>
 __device__ __forceinline__ void hc_run(const unsigned short* x,unsigned short* out,int rows,int cols,int streams,int injection,int repeat) {
     const unsigned long long i=(unsigned long long)blockIdx.x*blockDim.x+threadIdx.x;
