@@ -62,6 +62,13 @@ const request = "{\"model\":\"m\",\"stream\":true,\"max_tokens\":1500000,\"messa
 const messages_request = "{\"model\":\"m\",\"stream\":true,\"max_tokens\":1500000,\"messages\":[{\"role\":\"user\",\"content\":\"x\"}],\"tools\":[{\"name\":\"lookup\",\"input_schema\":{\"type\":\"object\"}}]}";
 
 fn run(a: A, messages: bool, raw: []const u8, stride: usize, fail_after: usize) !Capture {
+    const original = if (messages) messages_request else request;
+    const body = try std.mem.concat(a, u8, &.{ original[0 .. original.len - 1], if (messages) ",\"stop_sequences\":[\"END\"]}" else ",\"stop\":\"END\"}" });
+    return send(a, messages, body, raw, stride, fail_after);
+}
+
+/// POSTs `body` to Chat Completions or Messages while a scripted engine replies `raw`, one byte per token.
+pub fn send(a: A, messages: bool, body: []const u8, raw: []const u8, stride: usize, fail_after: usize) !Capture {
     const ids = try a.alloc(u32, raw.len);
     for (raw, ids) |b, *id| id.* = b;
     var script: Script = .{ .ids = ids, .stride = stride };
@@ -80,8 +87,6 @@ fn run(a: A, messages: bool, raw: []const u8, stride: usize, fail_after: usize) 
         .tool_id_key = &key,
     }, null);
     defer srv.deinit();
-    const original = if (messages) messages_request else request;
-    const body = try std.mem.concat(a, u8, &.{ original[0 .. original.len - 1], if (messages) ",\"stop_sequences\":[\"END\"]}" else ",\"stop\":\"END\"}" });
     var headers = [_]http.Header{.{ .name = "Content-Length", .value = try std.fmt.allocPrint(a, "{d}", .{body.len}) }};
     var capture: Capture = .{ .a = a, .fail_after = fail_after };
     var conn: http.Conn = .{
@@ -125,11 +130,21 @@ pub const Seen = struct {
     tokens: ?i64 = null,
     code: []const u8 = "",
     calls: usize = 0,
+    /// Non-empty argument deltas, and those of them that are not valid UTF-8.
+    deltas: usize = 0,
+    bad_utf8: usize = 0,
     starts: usize = 0,
     stops: usize = 0,
     done: bool = false,
     failed: bool = false,
     finish: []const u8 = "",
+
+    fn arg(seen: *Seen, a: A, s: []const u8) !void {
+        if (s.len == 0) return;
+        seen.deltas += 1;
+        if (!std.unicode.utf8ValidateSlice(s)) seen.bad_utf8 += 1;
+        try seen.args.appendSlice(a, s);
+    }
 };
 
 pub fn inspect(a: A, messages: bool, bytes: []const u8) !Seen {
@@ -171,7 +186,7 @@ pub fn inspect(a: A, messages: bool, bytes: []const u8) !Seen {
             } else if (std.mem.eql(u8, kind, "content_block_delta")) {
                 try std.testing.expectEqual(active.?, v.get("index").?.int64().?);
                 const d = v.get("delta").?;
-                if (d.strField("partial_json")) |s| try seen.args.appendSlice(a, s);
+                if (d.strField("partial_json")) |s| try seen.arg(a, s);
                 try seen.text.appendSlice(a, d.strField("text") orelse "");
             } else if (std.mem.eql(u8, kind, "message_delta")) {
                 seen.finish = v.get("delta").?.strField("stop_reason").?;
@@ -195,7 +210,7 @@ pub fn inspect(a: A, messages: bool, bytes: []const u8) !Seen {
                     try std.testing.expectEqualStrings("", call.get("function").?.strField("arguments").?);
                     seen.calls += 1;
                 } else try std.testing.expect(index >= 0 and index < seen.calls);
-                if (call.get("function").?.strField("arguments")) |s| try seen.args.appendSlice(a, s);
+                if (call.get("function").?.strField("arguments")) |s| try seen.arg(a, s);
             };
         };
         normalize(&v);

@@ -18,6 +18,17 @@ pub const Config = struct {
     max_header_bytes: usize = 512,
     max_name_bytes: usize = 128,
     max_argument_bytes: usize = 1024 * 1024,
+    /// Types `<parameter=K>` values, which carry no type of their own; null keeps every one a JSON string.
+    typer: ?Typer = null,
+};
+
+/// The caller's reading of a `<parameter=K>` value by the offered tool's schema.
+pub const Typer = struct {
+    ctx: *anyopaque,
+    /// Whether the value of `key` in tool `name` is held whole and given to `encodeFn` instead of streamed as a string.
+    typedFn: *const fn (ctx: *anyopaque, name: []const u8, key: []const u8) Allocator.Error!bool,
+    /// One strict JSON value for the value `typedFn` accepted last, valid until the next call; else the call drops.
+    encodeFn: *const fn (ctx: *anyopaque, value: []const u8) Allocator.Error![]const u8,
 };
 
 pub const InitError = Allocator.Error || error{
