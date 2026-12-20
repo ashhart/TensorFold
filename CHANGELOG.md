@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Add opt-in, strict zero-logs Myelin Hive client with pinned Ed25519 schedule verification, `tensorfold settings hive` CLI, and `/v1/myelin/hive/sync` routes (#10893).
+
 - flashnext(cuda): verify FP8 switch parity contract (Refs #6884) (#9968)
 
 - Pull & HTTP hardening: fix duplicate-SHA256 LFS races, refused tool-stream flush, `.incomplete`/`206` validation, Hub URL escaping, and `Connection`/`CONNECT` guards (#10464)
