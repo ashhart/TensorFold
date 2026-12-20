@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Recover bare Mistral offered_tool[ARGS]{...} calls when [TOOL_CALLS] is omitted in long agent sessions (#10806) (#10809)
+
 - Wire opt-in --auto-serve-tuner (off|shadow|canary) into live LaneHost with single-knob prefill_chunk canary and automatic rollback (#10810)
 
 - Add independent HF/PyTorch Day-0 parity harness with 6 Metal+CUDA dense/MoE receipts and fix day0_add_norm reduction invariance (#10808)
