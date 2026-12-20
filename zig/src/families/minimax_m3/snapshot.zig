@@ -5,24 +5,8 @@ const cfg = @import("config.zig");
 const st = @import("state.zig");
 
 /// One kept state: its bytes on the GPU (private) and the prompt tokens it holds.
-pub const Snap = struct {
-    buf: mtl.Buffer,
-    at: u32,
-    bytes: u64,
-    freed: bool = false, // its storage given back early (a stream needed the room); its entry goes at the pass's report
-    follow: ?mtl.ResidencySet.Follow = null,
-
-    pub fn free(self: *Snap) void {
-        if (!self.freed) {
-            if (self.follow) |f| f.leave(f.ctx, self.buf);
-            self.buf.deinit();
-        }
-        self.freed = true;
-    }
-};
-
-/// One contiguous piece of a cache's kv buffer (offset) and its length.
-const Piece = struct { off: usize, len: usize };
+pub const Snap = mtl.kv_snapshot.Snap;
+const Piece = mtl.kv_snapshot.Piece;
 
 /// Most pieces a state holds: a layer's keys, values and index keys.
 const max_pieces = 3 * cfg.max_layers;
@@ -45,11 +29,10 @@ pub fn bytes(c: *const cfg.Config, at: usize) u64 {
 /// Copy `cache`'s state at its length into a new snapshot.
 pub fn save(device: mtl.Device, queue: mtl.Queue, c: *const cfg.Config, cache: *const st.Cache) !Snap {
     const n = bytes(c, cache.len);
-    const buf = try device.buffer(@intCast(@max(n, 16)), mtl.ResourceOptions.private_untracked);
+    const buf = try mtl.kv_snapshot.allocPrivateOpts(device, n, 16, mtl.ResourceOptions.private_untracked);
     errdefer buf.deinit();
     try copy(queue, c, cache, buf, true);
-    if (cache.follow) |f| f.join(f.ctx, buf);
-    return .{ .buf = buf, .at = @intCast(cache.len), .bytes = n, .follow = cache.follow };
+    return mtl.kv_snapshot.finishSave(buf, cache.len, n, cache.follow);
 }
 
 /// Make `cache` (empty, any capacity past the state) hold `snap`'s state.
@@ -65,23 +48,7 @@ fn copy(queue: mtl.Queue, c: *const cfg.Config, cache: *const st.Cache, buf: mtl
     var store: [max_pieces]Piece = undefined;
     var list: std.ArrayList(Piece) = .initBuffer(&store);
     pieces(c, cache, cache.len, &list);
-    const pool = mtl.objc.Pool.push();
-    defer pool.pop();
-    const cb = queue.commandBuffer();
-    const e = cb.blit();
-    var at: usize = 0;
-    for (list.items) |p| {
-        if (p.len == 0) continue;
-        if (out) e.copy(cache.kv, p.off, buf, at, p.len) else e.copy(buf, at, cache.kv, p.off, p.len);
-        at += p.len;
-    }
-    e.end();
-    cb.commit();
-    cb.wait();
-    if (cb.failure()) |msg| {
-        std.log.err("minimax_m3 prompt state copy: {s}", .{msg});
-        return error.GpuFailed;
-    }
+    try mtl.kv_snapshot.blitPieces(queue, "minimax_m3", cache.kv, buf, list.items, out);
 }
 
 test "minimax_m3 snapshot: a state's bytes match its pieces" {
