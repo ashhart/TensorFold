@@ -99,7 +99,7 @@ pub const core_exl3_tensorops_moe = @embedFile("core/exl3_tensorops_moe.metal") 
 pub const core_exl3_rows = core_exl3_projection ++ @embedFile("core/exl3_rows.metal");
 pub const core_exl3_small_m = core_exl3_rows ++ @embedFile("core/exl3_small_m.metal");
 /// Optional split-K walk library; never compiled by the default row or gate/up loader.
-pub const core_exl3_walk = core_exl3_projection ++ @embedFile("core/exl3_row_walk.metal");
+pub const core_exl3_walk = core_exl3_projection ++ @embedFile("core/exl3_row_walk.metal") ++ @embedFile("core/exl3_rows_walk.metal");
 /// Pure Metal 3.2 EXL3 fast dense, indirect-bucketed MoE (16-col W=8 and 128-col), SGMM, and fused MoE epilogues.
 pub const core_exl3_fast = @embedFile("core/exl3_fast_common.metal") ++
     "\n" ++ @embedFile("core/exl3_fast_dense.metal") ++

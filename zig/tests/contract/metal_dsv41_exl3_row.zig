@@ -14,7 +14,18 @@ const fmt = ex.format;
 const base = "dsv41 exl3 row tf_exl3_matmul_row ";
 
 /// A registration: the matrix's width and codebook, the output, and whether it is the planted control.
-pub const Variant = struct { halves: u16, book: fmt.Codebook, out: ex.Output = .bf16, ctl: bool = false, split: u32 = 0, cancel: bool = false, walk_ctl: bool = false, signs: bool = false };
+pub const Variant = struct {
+    halves: u16,
+    book: fmt.Codebook,
+    out: ex.Output = .bf16,
+    ctl: bool = false,
+    split: u32 = 0,
+    cancel: bool = false,
+    walk_ctl: bool = false,
+    signs: bool = false,
+    /// The replaced bytes are each row's own split-K launch, which a multi-row walk launch must equal.
+    walk_rows: bool = false,
+};
 
 const why = "the K sums of decoded fp16 weights: no input makes them exact in fp32, so gate 4 proves fp16's miss (an overflow) alone";
 const rule = "tf_exl3_matmul_hoisted's bytes on the same inputs: a NaN and both infinities in x reach the outputs as its do";
@@ -235,10 +246,15 @@ pub const Proj = struct {
 
     /// Each row its own one-row launch, as decode calls it.
     pub fn run(p: *Proj) !void {
+        return p.oneRows(p.y);
+    }
+
+    /// Each row's own launch into `out`, its scratch a row's share of `scratch`.
+    pub fn oneRows(p: *Proj, out: rig_.Ref) !void {
         const s = p.shape;
         const sb = try ex.scratchBytes(s.k, s.n, 1);
         const pass = p.rig.begin();
-        for (0..s.rows) |r| try ex.encode(&p.pipes, pass.e, p.m, view(p.x, r * s.k * 2), view(p.y, r * s.n * p.es()), view(p.scratch, r * sb), .{ .count = 1, .x_stride = s.k, .y_stride = s.n, .output = p.v.out });
+        for (0..s.rows) |r| try ex.encode(&p.pipes, pass.e, p.m, view(p.x, r * s.k * 2), view(out, r * s.n * p.es()), view(p.scratch, r * sb), .{ .count = 1, .x_stride = s.k, .y_stride = s.n, .output = p.v.out });
         try p.rig.finish(pass);
     }
 
@@ -256,6 +272,7 @@ pub const Proj = struct {
             try ex.encode(&main, pass.e, p.m, view(p.x, 0), view(p.yb, 0), view(p.scratch_b, 0), .{ .count = s.rows, .x_stride = s.k, .y_stride = s.n, .output = p.v.out });
         }
         try p.rig.finish(pass);
+        if (p.v.walk_rows) try p.oneRows(p.yb);
         return p.rig.bytes(p.yb, s.rows * s.n * p.es());
     }
 
@@ -529,6 +546,10 @@ test "dsv41 exl3 suite: no walk pipelines are created unless split-K is above 1"
 
 test "dsv41 exl3 suite: observed walk and two-pass pairs cover both kernels slice counts and outputs" {
     try @import("exl3_walk_pairs.zig").paired(Proj);
+}
+
+test "dsv41 exl3 suite: a walk launch of 2 to 16 rows gives each row its own launch's bytes" {
+    try @import("exl3_walk_rows_pairs.zig").paired(Proj);
 }
 
 test "dsv41 exl3 suite: the vocab head runs one-pass without split partials" {
