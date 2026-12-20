@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **`POST /v1/chat/completions/render`:** Added an authenticated endpoint returning the exact rendered prompt text and token IDs produced by the chat completions path without running generation.
+
 - **Opt-in `--usage-spec` & `parallel_tool_calls: false` coverage:** Added `--usage-spec` (default off) to report speculative drafting counts in `usage.spec` when drafting occurs, plus single-tool streaming regression tests.
 
 - contract: the Metal limits check skips Inkling 2 EXL3 tensor-unit pipelines on GPUs without tensor units, as the loaders do (#10921). Thanks to @jishnuvenugopal.
