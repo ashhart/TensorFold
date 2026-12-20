@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Speed up streaming partial tag prefix checks in `reply_text.partialTag` without changing output framing (Carries #10751) (#10768)
+
 - Add compact synthetic image and video test fixtures and host media preprocessing tests for Muse Glimmer 1.5 (Carries #10699) (#10765)
 
 - Collapse 5 GLM Metal `gemv_t` and `gemv_scores` kernels into two parameterized templates (Carries #10679) (#10762)
