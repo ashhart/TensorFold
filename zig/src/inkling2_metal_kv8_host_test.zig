@@ -14,8 +14,8 @@ fn once(hay: []const u8, needle: []const u8) !usize {
 test "inkling2 metal kv8: serving still refuses --kv-cache fp8 on Metal before the Inkling 2 opens, and nothing serves the contract" {
     const metal = @embedFile("native/metal.zig");
     const check = try once(metal, "    if (try refusal(a, o, dense)) |why| {");
-    const loop = try once(metal, "if (std.mem.eql(u8, o.model_type, \"inkling2_loop\") or std.mem.eql(u8, o.model_type, \"inkling2_loop_text\"))");
-    const small = try once(metal, "if (std.mem.eql(u8, o.model_type, \"inkling2\")) return");
+    const loop = try once(metal, "        .inkling2_loop => return");
+    const small = try once(metal, "        .inkling2_small => return");
     const rule = try once(metal, "    if (o.kv8) return \"--kv-cache fp8 keeps fp8 caches on CUDA; the Metal engines keep bf16: serve without it\";");
     const body = try once(metal, "fn refusal(a: Allocator, o: api.Open, dense: bool) !?[]const u8 {");
     try std.testing.expect(check < loop and check < small and body < rule and rule - body < 400);
