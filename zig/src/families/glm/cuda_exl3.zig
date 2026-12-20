@@ -314,7 +314,7 @@ fn copyRows(stream: cuda.Stream, dst: u64, dpitch: usize, src: u64, spitch: usiz
 }
 pub fn run(k: *const Kernels, ek: *const experts.Kernels, stream: cuda.Stream, w: Experts, sc: Scratch, plan_buf: cuda.grouped.Plan, x: u64, x_stride: usize, picks: u64, slots: usize, rows: usize, count: usize, dims: usize, width: usize, limit: f32, prompt: bool, ey: u64, xd: u64) !void {
     _ = xd;
-    if (slots != top_k + 1) return error.UnsupportedTopK;
+    if (slots < 2 or slots > top_k + 1 or slots - 1 > count) return error.UnsupportedTopK;
     if (dims % 256 != 0 or width % 128 != 0) return error.UnreadableExl3;
     const l = layer(w, count, dims, width, limit);
     if (prompt and common.prompt.eligible(l)) {
@@ -354,16 +354,17 @@ pub fn directOut(w: Experts, sc: Scratch, rows: usize, count: usize, dims: usize
 /// Compact routed picks and output for decode or prompt layers without the whole-pass kernel.
 fn compact(k: *const Kernels, stream: cuda.Stream, w: Experts, sc: Scratch, x: u64, x_stride: usize, picks: u64, slots: usize, rows: usize, count: usize, dims: usize, width: usize, limit: f32, ey: u64) !void {
     const l = layer(w, count, dims, width, limit);
+    const picks_per_row = slots - 1;
     const cap: usize = @min(rows, chunk_rows);
     const arena = sc.picks + picksBytes(rows);
     var at: usize = 0;
     while (at < rows) : (at += chunk_rows) {
         const n: usize = @min(chunk_rows, rows - at);
-        try copyRows(stream, sc.picks, top_k * 4, picks + at * slots * 4, slots * 4, top_k * 4, n, "EXL3 compact route rows");
-        const scratch = try common.scratch(arena, l, cap, top_k);
+        try copyRows(stream, sc.picks, picks_per_row * 4, picks + at * slots * 4, slots * 4, picks_per_row * 4, n, "EXL3 compact route rows");
+        const scratch = try common.scratch(arena, l, cap, picks_per_row);
         try k.runSlots(stream, l, x + at * x_stride * 2, x_stride, .bf16, sc.picks, n, scratch);
         const output = scratch.y;
-        try copyRows(stream, ey + at * slots * dims * 4, slots * dims * 4, output, top_k * dims * 4, top_k * dims * 4, n, "EXL3 routed output slots");
+        try copyRows(stream, ey + at * slots * dims * 4, slots * dims * 4, output, picks_per_row * dims * 4, picks_per_row * dims * 4, n, "EXL3 routed output slots");
     }
 }
 

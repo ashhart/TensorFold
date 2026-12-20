@@ -362,6 +362,12 @@ const Loader = struct {
         const d: usize = c.hidden;
         const cut = try L.w.share.moeAt(c, i);
         const ni = cut.len();
+        try @import("cuda_moe_headers.zig").check(
+            try L.get("layers.{d}.mlp.gate.weight", .{i}),
+            try L.get("layers.{d}.mlp.gate.e_score_correction_bias", .{i}),
+            c.experts,
+            c.hidden,
+        );
         try L.whole(try L.get("layers.{d}.mlp.gate.weight", .{i}), .bf16);
         const router = try L.put("layers.{d}.moe.router", .{i});
         try L.whole(try L.get("layers.{d}.mlp.gate.e_score_correction_bias", .{i}), .f32);
@@ -529,6 +535,7 @@ test "GLM embedding: loader requires the configured vocabulary by hidden size" {
 }
 
 test {
+    _ = @import("cuda_pruned_test.zig");
     _ = @import("cuda_mul1_checkpoint_test.zig");
     _ = @import("cuda_formats.zig");
     _ = @import("cuda_proj.zig");
@@ -538,6 +545,10 @@ test {
     _ = @import("cuda_load_ahead.zig");
     _ = @import("cuda_load_pack.zig");
     _ = @import("cuda_mlp.zig");
+}
+
+test "GLM pruned: malformed router headers refuse in the real MoE loader before any upload" {
+    try @import("cuda_pruned_test.zig").loaderRefusals(Loader);
 }
 
 test "an empty mixed recipe table cannot make an undeclared NVFP4 projection look declared" {
