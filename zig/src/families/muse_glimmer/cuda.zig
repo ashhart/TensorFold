@@ -11,6 +11,7 @@ pub const dflash2 = @import("cuda_dflash2.zig");
 pub const graph = @import("cuda_graph.zig");
 pub const weights = @import("cuda_weights.zig");
 pub const kv = @import("cuda_kv.zig");
+pub const snapshot = @import("cuda_snapshot.zig");
 pub const forward = @import("cuda_forward.zig");
 pub const backend = @import("cuda_backend.zig");
 pub const native = @import("cuda_native.zig");

@@ -180,3 +180,51 @@ test "muse_glimmer cvec: parses GGUF v3, unit-normalizes, and rejects bad inputs
     defer a.free(nan_raw);
     try std.testing.expectError(error.BadControlVector, cvec.parseGgufVectors(a, nan_raw, 4, 4));
 }
+
+test "cuda snapshot ring spans handle linear and wrapped sliding windows" {
+    const snap = @import("cuda_snapshot.zig");
+    const c_mod = @import("cuda_config.zig");
+
+    // Pre-wrap: at=500, window=2048, ring=2560 -> [0..500)
+    const s0 = snap.ringSpans(500, 2048, 2560);
+    try std.testing.expectEqual(@as(usize, 0), s0.start_slot);
+    try std.testing.expectEqual(@as(usize, 500), s0.first_rows);
+    try std.testing.expectEqual(@as(usize, 0), s0.second_rows);
+
+    // Wrapped: at=4000, window=2048, ring=2560 -> lo=1952, start=1952, first=608, second=1440
+    const s1 = snap.ringSpans(4000, 2048, 2560);
+    try std.testing.expectEqual(@as(usize, 1952), s1.start_slot);
+    try std.testing.expectEqual(@as(usize, 608), s1.first_rows);
+    try std.testing.expectEqual(@as(usize, 1440), s1.second_rows);
+    try std.testing.expectEqual(@as(usize, 2048), s1.first_rows + s1.second_rows);
+
+    // Power-of-2 drafter ring (4096): at=5000, window=2048 -> lo=2952, first=1144, second=904
+    const s2 = snap.ringSpans(5000, 2048, 4096);
+    try std.testing.expectEqual(@as(usize, 2952), s2.start_slot);
+    try std.testing.expectEqual(@as(usize, 1144), s2.first_rows);
+    try std.testing.expectEqual(@as(usize, 904), s2.second_rows);
+
+    // Byte bound scales with full layers + capped sliding layers + logits
+    var cfg: c_mod.Config = .{
+        .layers = 52,
+        .hidden = 6656,
+        .heads = 32,
+        .kv_heads = 2,
+        .head_dim = 128,
+        .intermediate = 19968,
+        .vocab = 202048,
+        .max_position = 1048576,
+        .sliding_window = 2048,
+        .rms_norm_eps = 1e-5,
+        .post_norm_eps = 1e-8,
+        .qk_scale_factor = 3.87,
+        .output_multiplier = 0.19611613513818404,
+        .final_logit_softcapping = 20.0,
+    };
+    for (0..cfg.layers) |li| cfg.layer_kind[li] = if ((li + 1) % 4 == 0) .full else .sliding;
+    const b1000 = snap.bound(&cfg, null, 1000);
+    const b5000 = snap.bound(&cfg, null, 5000);
+    try std.testing.expect(b5000 > b1000);
+    const want_delta: u64 = 13 * (5000 - 1000) * 512 * 2 + 39 * (2048 - 1000) * 512 * 2;
+    try std.testing.expectEqual(want_delta, b5000 - b1000);
+}

@@ -3,6 +3,7 @@ const std = @import("std");
 const cuda = @import("cuda");
 const lanes = @import("lanes");
 const fwd = @import("cuda_forward.zig");
+const snap = @import("cuda_snapshot.zig");
 
 const be = lanes.backend;
 const Stream = lanes.Stream;
@@ -33,6 +34,7 @@ const Lane = struct {
     held_count: usize = 0,
     last_logits: u64,
     last_pick: fwd.Pick = .{ .token = 0, .nonfinite = false },
+    has_last_logits: bool = false,
 };
 
 pub const MuseGlimmer = struct {
@@ -134,6 +136,7 @@ pub const MuseGlimmer = struct {
     const vtable: be.Backend.VTable = .{
         .prefill = prefill,
         .prefill_step = prefillStep,
+        .cancel_prefill = cancelPrefill,
         .first = first,
         .queue = queue,
         .read = read,
@@ -178,18 +181,48 @@ pub const MuseGlimmer = struct {
         l.fill = 0;
         l.len = 0;
         l.held_count = 0;
+        l.has_last_logits = false;
         s.cached = 0;
-        s.fill_at.store(0, .monotonic);
+        if (s.reuse.saved) |saved| {
+            const k: *const snap.Snap = @ptrCast(@alignCast(saved));
+            const exact_end = (k.at == p.len);
+            const can_resume = k.at == s.reuse.at and k.at > 0 and k.at <= p.len and
+                (x.engine.drafter == null or k.has_drafter) and (!exact_end or k.last_logits != null);
+            if (can_resume) {
+                const dst_logits: u64 = if (exact_end) l.last_logits else 0;
+                if (snap.restore(x.engine.kv, x.engine.drafter, x.engine.s, l.slot, k, dst_logits)) {
+                    l.len = k.at;
+                    l.fill = if (exact_end) null else k.at;
+                    l.last_pick = k.last_pick;
+                    l.has_last_logits = exact_end;
+                    s.cached = k.at;
+                } else |_| {
+                    s.reuse_failed = true;
+                }
+            } else {
+                s.reuse_failed = true;
+            }
+        }
+        s.fill_at.store(@intCast(s.cached), .monotonic);
         return l;
     }
 
     fn runChunk(x: *MuseGlimmer, s: *Stream, l: *Lane, cap: u32) !bool {
         const p = s.prompt();
-        const at = l.fill.?;
-        if (s.isCancelled()) return error.Cancelled;
+        const at = l.fill orelse return true;
+        if (s.isCancelled()) {
+            s.keepInterruptedPrefill(@intCast(at));
+            return error.Cancelled;
+        }
         const max_rows = if (x.engine.drafter) |dr| @min(x.engine.max_batch_rows, dr.max_ctx_rows) else x.engine.max_batch_rows;
         const limit = if (cap > 0) @min(@as(usize, cap), max_rows) else max_rows;
-        const end = @min(p.len, at + limit);
+        var end = @min(p.len, at + limit);
+        for (s.chunks) |cut| if (cut > at and cut < end) {
+            end = cut;
+        };
+        for (s.reuse.marks) |mk| if (mk > at and mk < end) {
+            end = mk;
+        };
         const done = end == p.len;
         const take = end - at;
         try x.engine.forwardChains(
@@ -208,11 +241,51 @@ pub const MuseGlimmer = struct {
             l.last_pick = pick[0];
             l.len = @intCast(p.len);
             l.fill = null;
+            l.has_last_logits = true;
         } else {
             l.fill = end;
         }
         s.fill_at.store(@intCast(end), .monotonic);
+        if (s.reuse.hook) |hk| if (std.mem.indexOfScalar(u32, s.reuse.marks, @intCast(end)) != null) {
+            hk.at(hk.ptr, s, @intCast(end));
+        };
         return done;
+    }
+
+    fn cancelPrefill(ptr: *anyopaque, s: *Stream) anyerror!void {
+        const l = self(ptr).lanes_map.getPtr(s) orelse return;
+        if (l.fill) |at| s.keepInterruptedPrefill(@intCast(at));
+    }
+
+    pub fn saveState(x: *MuseGlimmer, owner: ?*anyopaque, at: u32) !*snap.Snap {
+        const s: *const Stream = @ptrCast(@alignCast(owner orelse return error.NoOwner));
+        const l = x.lanes_map.getPtr(s) orelse return error.UnknownStream;
+        if ((l.fill orelse l.len) != at) return error.NotAtMark;
+        return snap.save(
+            x.gpa,
+            x.engine.kv,
+            x.engine.drafter,
+            x.engine.s,
+            l.slot,
+            at,
+            l.last_logits,
+            l.last_pick,
+            l.has_last_logits and l.fill == null,
+        );
+    }
+
+    pub fn restoreState(x: *MuseGlimmer, owner: ?*anyopaque, k: *const snap.Snap) !void {
+        const s: *const Stream = @ptrCast(@alignCast(owner orelse return error.NoOwner));
+        const l = x.lanes_map.getPtr(s) orelse return error.UnknownStream;
+        try snap.restore(x.engine.kv, x.engine.drafter, x.engine.s, l.slot, k, if (k.last_logits != null) l.last_logits else 0);
+        l.len = k.at;
+        l.fill = k.at;
+        l.last_pick = k.last_pick;
+        l.has_last_logits = k.last_logits != null;
+    }
+
+    pub fn dropState(x: *MuseGlimmer, k: *snap.Snap) void {
+        k.deinit(x.gpa);
     }
 
     fn prefill(ptr: *anyopaque, s: *Stream) anyerror!void {
@@ -271,6 +344,7 @@ pub const MuseGlimmer = struct {
             try dr.encodeContextUpdate(x.engine.s, @intCast(l.slot), 1, x.engine.sc.positions);
         }
         l.len += 1;
+        l.has_last_logits = false;
         const tok = try x.drawToken(s, x.engine.sc.logits, pick, position);
         return x.storeHandle(tok);
     }
@@ -295,6 +369,7 @@ pub const MuseGlimmer = struct {
             if (w.held > l.held_count) return error.BadWindow;
             if (w.rows() > max_window) return error.WindowTooWide;
             l.base = l.len;
+            l.has_last_logits = false;
             l.rows.clearRetainingCapacity();
             try l.rows.append(x.gpa, w.pending);
             if (w.held > 0) try l.rows.appendSlice(x.gpa, l.held[0..w.held]);
