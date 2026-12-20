@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Fix timing flake in server glm_warm_cuts_test by polling warm-turn cache completion (#10841)
+
 - Share validated sensenova_loop/mHC spec parser and remove qwen27 double-parse (lxman) (#10838)
 
 - Wire opt-in --auto-serve-tuner (off|shadow|canary) into live LaneHost with single-knob prefill_chunk canary and automatic rollback (#10810)
