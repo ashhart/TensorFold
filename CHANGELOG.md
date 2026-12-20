@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Load GPTQ group-128 int4 routed experts and LM head in Flash Next CUDA MoE and readout passes (BadAd84) (#10829)
+
 - Optimize core EXL3 Metal 4 NAX decode/verify (0-ULP) and add opt-in seq_128x64 prefill (mrv777) (#10836)
 
 - Share kept_disk range copy, validation, and rows.Options helpers across disk adapters (lxman) (#10834)
