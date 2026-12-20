@@ -297,5 +297,6 @@ pub fn usage(a: Allocator, each: []const Value, sum: PromptSum) !Value {
     const thought = try json.newObject(a);
     try thought.put(a, "reasoning_tokens", try json.intValue(a, reasoning));
     try o.put(a, "completion_tokens_details", .{ .object = thought });
+    if (try @import("usage_spec.zig").sum(a, each)) |s| try o.put(a, "spec", s); // present only under --usage-spec
     return .{ .object = o };
 }

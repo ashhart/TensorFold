@@ -80,6 +80,7 @@ pub const Args = struct {
     loop_guard_stop: bool = false, // the reply ends where the loop guard fires (implies --loop-guard)
     tool_think_close: bool = false,
     responses_strict: bool = false, // a required or named tool call closes thinking in time for the call
+    usage_spec: bool = false, // usage.spec: a drafted reply's draft counters inside its OpenAI usage
     no_drafts: bool = false,
     no_pull: bool = false, // --no-pull: refuse uncached Hugging Face repo ids instead of pulling automatically
     auto_fit: bool = false, // --auto-fit: the `tensorfold fit` contract before the load (cli.zig's fit, opt-in)
