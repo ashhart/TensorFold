@@ -312,8 +312,8 @@ inline uint nc_f32_ord(float v) {
     uint t [[thread_index_in_threadgroup]],
     uint sg [[simdgroup_index_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]]) {
-  threadgroup float sk[HEAD_DIM];
-  threadgroup float sv[HEAD_DIM];
+  threadgroup float sk[2][HEAD_DIM];
+  threadgroup float sv[2][HEAD_DIM];
   const uint r = tg.x, h_base = tg.y * 16u;
   if (r >= a.rows || h_base >= a.n_heads) return;
   const DsaRow mr = mrows[r];
@@ -339,21 +339,27 @@ inline uint nc_f32_ord(float v) {
   const ulong slot_base = ulong(mr.slot) * a.slot_keys;
   device const uint* idx_row = topk_idx + ulong(r) * a.topk;
 
-  for (uint idx = 0; idx < n_keys; ++idx) {
+  auto load_key = [&](uint idx, uint buf) {
     const uint key_pos = sparse ? idx_row[idx] : idx;
     const ulong entry = slot_base + key_pos;
     device const bfloat* kvp = reinterpret_cast<device const bfloat*>(kv_cache) + entry * BF16_KV_ELEMS;
-    sk[t] = float(kvp[t]);
-    sv[t] = float(kvp[256 + t]);
-    threadgroup_barrier(mem_flags::mem_threadgroup);
+    sk[buf][t] = float(kvp[t]);
+    sv[buf][t] = float(kvp[256 + t]);
+  };
+  // Double-buffered KV row: one barrier per key fences the next row's publish and this row's reuse.
+  if (n_keys > 0u) load_key(0u, 0u);
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  for (uint idx = 0; idx < n_keys; ++idx) {
+    const uint buf = idx & 1u;
+    if (idx + 1u < n_keys) load_key(idx + 1u, buf ^ 1u);
 
     float s0 = 0.0f, s1 = 0.0f;
     float vv[8];
     #pragma clang loop unroll(full)
     for (int i = 0; i < 8; ++i) {
       const uint d = lane * 8 + i;
-      const float kd = sk[d];
-      vv[i] = sv[d];
+      const float kd = sk[buf][d];
+      vv[i] = sv[buf][d];
       s0 = fma(q0[i], kd, s0);
       s1 = fma(q1[i], kd, s1);
     }
@@ -402,8 +408,8 @@ inline uint nc_f32_ord(float v) {
     uint t [[thread_index_in_threadgroup]],
     uint sg [[simdgroup_index_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]]) {
-  threadgroup float sk[HEAD_DIM];
-  threadgroup float sv[HEAD_DIM];
+  threadgroup float sk[2][HEAD_DIM];
+  threadgroup float sv[2][HEAD_DIM];
   const uint split = tg.x, r = tg.y, h_base = tg.z * 16u;
   if (r >= a.rows || split >= a.splits || h_base >= a.n_heads) return;
   const DsaRow mr = mrows[r];
@@ -433,21 +439,27 @@ inline uint nc_f32_ord(float v) {
   const ulong slot_base = ulong(mr.slot) * a.slot_keys;
   device const uint* idx_row = topk_idx + ulong(r) * a.topk;
 
-  for (uint idx = k_beg; idx < k_end; ++idx) {
+  auto load_key = [&](uint idx, uint buf) {
     const uint key_pos = sparse ? idx_row[idx] : idx;
     const ulong entry = slot_base + key_pos;
     device const bfloat* kvp = reinterpret_cast<device const bfloat*>(kv_cache) + entry * BF16_KV_ELEMS;
-    sk[t] = float(kvp[t]);
-    sv[t] = float(kvp[256 + t]);
-    threadgroup_barrier(mem_flags::mem_threadgroup);
+    sk[buf][t] = float(kvp[t]);
+    sv[buf][t] = float(kvp[256 + t]);
+  };
+  // Double-buffered KV row: one barrier per key fences the next row's publish and this row's reuse.
+  if (k_beg < k_end) load_key(k_beg, 0u);
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  for (uint idx = k_beg; idx < k_end; ++idx) {
+    const uint buf = (idx - k_beg) & 1u;
+    if (idx + 1u < k_end) load_key(idx + 1u, buf ^ 1u);
 
     float s0 = 0.0f, s1 = 0.0f;
     float vv[8];
     #pragma clang loop unroll(full)
     for (int i = 0; i < 8; ++i) {
       const uint d = lane * 8 + i;
-      const float kd = sk[d];
-      vv[i] = sv[d];
+      const float kd = sk[buf][d];
+      vv[i] = sv[buf][d];
       s0 = fma(q0[i], kd, s0);
       s1 = fma(q1[i], kd, s1);
     }

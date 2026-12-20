@@ -34,8 +34,8 @@ struct DsaTreeArgs {
     uint t [[thread_index_in_threadgroup]],
     uint sg [[simdgroup_index_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]]) {
-  threadgroup float sk[DSA_HEAD_DIM];
-  threadgroup float sv[DSA_HEAD_DIM];
+  threadgroup float sk[2][DSA_HEAD_DIM];
+  threadgroup float sv[2][DSA_HEAD_DIM];
   const uint split = tg.x, r = tg.y, h_base = tg.z * 16u;
   if (r >= a.rows || split >= a.splits || h_base >= a.n_heads) return;
 
@@ -53,15 +53,14 @@ struct DsaTreeArgs {
   float m0 = -INFINITY, l0 = 0.0f;
   float m1 = -INFINITY, l1 = 0.0f;
 
-  auto attend_one = [&]() {
-    threadgroup_barrier(mem_flags::mem_threadgroup);
+  auto attend = [&](uint buf) {
     float s0 = 0.0f, s1 = 0.0f;
     float vv[8];
     #pragma clang loop unroll(full)
     for (int i = 0; i < 8; ++i) {
       const uint d = lane * 8u + uint(i);
-      const float kd = sk[d];
-      vv[i] = sv[d];
+      const float kd = sk[buf][d];
+      vv[i] = sv[buf][d];
       s0 = fma(q0[i], kd, s0);
       s1 = fma(q1[i], kd, s1);
     }
@@ -83,7 +82,6 @@ struct DsaTreeArgs {
     m1 = nm1;
     #pragma clang loop unroll(full)
     for (int i = 0; i < 8; ++i) acc1[i] = fma(acc1[i], e_old1, e_new1 * vv[i]);
-    threadgroup_barrier(mem_flags::mem_threadgroup);
   };
 
   // 1. Committed prefix exact BF16 KV slice for this split.
@@ -100,12 +98,21 @@ struct DsaTreeArgs {
   const ulong slot_base = ulong(a.slot) * a.slot_keys;
   device const uint* idx_row = topk_idx + ulong(r) * a.topk;
 
-  for (uint idx = k_beg; idx < min(n_pref, k_end); ++idx) {
+  const uint pref_end = min(n_pref, k_end);
+  auto load_prefix = [&](uint idx, uint buf) {
     const uint key_pos = sparse ? idx_row[idx] : idx;
     device const bfloat* kvp = kv_cache + (slot_base + key_pos) * DSA_BF16_KV_ELEMS;
-    sk[t] = float(kvp[t]);
-    sv[t] = float(kvp[256u + t]);
-    attend_one();
+    sk[buf][t] = float(kvp[t]);
+    sv[buf][t] = float(kvp[256u + t]);
+  };
+  // Double-buffered KV row: one barrier per key fences the next row's publish and this row's reuse.
+  if (k_beg < pref_end) load_prefix(k_beg, 0u);
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  for (uint idx = k_beg; idx < pref_end; ++idx) {
+    const uint buf = (idx - k_beg) & 1u;
+    if (idx + 1u < pref_end) load_prefix(idx + 1u, buf ^ 1u);
+    attend(buf);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
   }
 
   // 2. Live ancestors occupy the same logical key positions as a serial decode.
@@ -117,9 +124,11 @@ struct DsaTreeArgs {
         const uint pos = logical_key++;
         if (pos < k_beg || pos >= k_end) continue;
         device const bfloat* kvp = qkv + ulong(j) * a.qkv_stride + a.n_heads * DSA_HEAD_DIM;
-        sk[t] = float(kvp[t]);
-        sv[t] = float(kvp[256u + t]);
-        attend_one();
+        sk[0][t] = float(kvp[t]);
+        sv[0][t] = float(kvp[256u + t]);
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        attend(0u);
+        threadgroup_barrier(mem_flags::mem_threadgroup);
       }
     }
   }
