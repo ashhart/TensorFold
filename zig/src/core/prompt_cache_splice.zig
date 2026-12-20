@@ -126,6 +126,7 @@ fn materialize(
     };
     const charged = if (s.family.vtable.charged) |f| f(s.family.ptr, saved) else bytes;
     s.clock += 1;
+    defer s.clock_published.store(s.clock, .release);
     e.* = .{
         .salt = s.salt,
         .tokens = last[0..n],

@@ -131,7 +131,7 @@ pub fn add(
             if (interior.same(s, e, prompt, p, s.rules.lookahead, spans)) break true;
         } else false;
         if (required_) continue; // charged above at its new size
-        const protected = if (s.reservation_guard) |g| g.protects(s, e) else false;
+        const protected = (if (s.reservation_guard) |g| g.protects(s, e) else false) or @import("prompt_cache_fresh.zig").spares(s, e, restored, prompt);
         if (e.borrowers == 0 and e != restored and !protected and policy.redundant(s, e, prompt, born)) continue;
         used +|= e.bytes;
         slots +|= 1;

@@ -63,6 +63,7 @@ test {
 test {
     _ = @import("lane_host_backend_why_test.zig");
     _ = @import("lane_host_idle_warm_test.zig");
+    _ = @import("lane_host_warm_fresh_test.zig");
     _ = @import("lane_host_phase_test.zig");
     _ = @import("agent_loop/wiring_test.zig");
 }

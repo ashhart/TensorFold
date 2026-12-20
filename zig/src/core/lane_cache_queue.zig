@@ -63,6 +63,8 @@ const Snapshot = struct {
 
 pub fn lookup(h: *LaneHost, job: *Job) !pc.Lookup {
     const store = h.cache.?;
+    const fresh = warm.spare(store, job);
+    defer store.fresh = fresh;
     var snapshot = try Snapshot.init(h, job, null);
     defer snapshot.entries.deinit(h.gpa);
     const before = store.reservation_guard;

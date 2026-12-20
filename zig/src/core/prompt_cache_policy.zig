@@ -1,6 +1,7 @@
 //! Snapshot eviction order, excluding entries borrowed by unfinished prompt passes.
 const std = @import("std");
 const pc = @import("prompt_cache.zig");
+const fresh = @import("prompt_cache_fresh.zig");
 
 pub const Eligibility = struct {
     ctx: *const anyopaque,
@@ -37,6 +38,7 @@ fn mainIn(s: *const pc.Store, skip: ?*pc.Entry, prompt: []const u32, born: u32, 
     for (s.entries.items, 0..) |e, i| { // one prefix compare an entry: the superseded scan and the oldest scan share it
         if (e.borrowers > 0 or e.spill_pins > 0 or e == skip) continue;
         if (s.reservation_guard) |g| if (g.protects(s, e)) continue;
+        if (fresh.spares(s, e, skip, prompt)) continue;
         if (own_only and !own(e, skip, prompt)) continue;
         if (eligibility) |filter| if (!filter.allows(filter.ctx, e)) continue;
         const on = e.tokens.len <= prompt.len and std.mem.eql(u32, prompt[0..e.tokens.len], e.tokens);

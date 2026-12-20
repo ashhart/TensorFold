@@ -39,6 +39,7 @@ fn place(s: *Store, prompt: []const u32, born: u32, at: u32, owner: ?*anyopaque,
     const n = @as(usize, at) + s.rules.lookahead;
     if (at == 0 or n > prompt.len or s.hold) return false;
     s.clock += 1;
+    defer s.clock_published.store(s.clock, .release);
     const shared = if (s.keep_spliced) false else std.mem.indexOfScalar(u64, s.shared_keys.items, sharedKey(prompt[0..n])) != null;
     for (s.entries.items) |e| if (!e.expired and e.salt == s.salt and (!e.remote or s.keep_remote) and (!e.spliced or s.keep_spliced) and e.at == at and std.mem.eql(u32, e.tokens, prompt[0..n]) and modes.equal(e.decode_spans, spans, at) and images.matches(s, e)) {
         if (s.disk) |r| if (!e.remote and !e.spliced and r.second_sight.enabledNow()) rows.write.queuedGen(r, e, starts, keepGen(s));
@@ -74,7 +75,7 @@ fn place(s: *Store, prompt: []const u32, born: u32, at: u32, owner: ?*anyopaque,
             s.entries.items.len - can.slots >= slots)
         {
             s.ring.note(prompt[0..n], at, .not_kept);
-            return s.fail(at, error.CachePromised);
+            return if (s.fresh != null) @import("prompt_cache_fresh.zig").refuse(s, at, bytes) else s.fail(at, error.CachePromised);
         }
     }
     // Use fitting spare storage, otherwise make room for new storage.
@@ -88,7 +89,7 @@ fn place(s: *Store, prompt: []const u32, born: u32, at: u32, owner: ?*anyopaque,
         }
         s.remove(@import("rows_pin.zig").victimOthers(s, null, prompt, born, bytes, 1) orelse {
             s.ring.note(prompt[0..n], at, .not_kept);
-            return if (s.keep_others) others.refuse(s, at, bytes) else s.fail(at, error.CacheBorrowed);
+            return if (s.keep_others) others.refuse(s, at, bytes) else if (s.fresh != null) @import("prompt_cache_fresh.zig").refuse(s, at, bytes) else s.fail(at, error.CacheBorrowed);
         });
         s.counts.evicted += 1;
     }

@@ -28,6 +28,7 @@ pub const Job = struct {
     progress_rows: u32 = 0, // the most prompt rows a progress event has shown (return_progress requests)
     submitted: i96 = 0,
     admitted_ns: ?i96 = null, // first admission only, retained if a background pass later yields
+    cache_clock: ?u64 = null, // an idle warm pass: the prompt cache clock when admission first saw it queued
     fill_wait: usize = 0, // chunk choices it has waited since admission or its last chunk
     fill_lent_ns: f64 = 0, // decode time its prompt has lent replies (TENSORFOLD_PREFILL_ORDER=srpt)
     began: i96 = 0,

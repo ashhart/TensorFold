@@ -29,6 +29,7 @@ pub fn hasPinnedCandidate(s: *const pc.Store, skip: ?*pc.Entry, prompt: []const 
     for (s.entries.items) |e| {
         if (e.spill_pins == 0 or e.borrowers > 0 or e == skip) continue;
         if (s.reservation_guard) |g| if (g.protects(s, e)) continue;
+        if (@import("prompt_cache_fresh.zig").spares(s, e, skip, prompt)) continue;
         if (own_only and !policy.own(e, skip, prompt)) continue;
         return true;
     }

@@ -85,7 +85,6 @@ pub const Pages = struct {
 /// What a family's states depend on beyond their position.
 pub const Rules = @import("prompt_rules.zig").Rules;
 pub const Eviction = @import("prompt_cache_decay.zig").Policy;
-
 pub const Entry = struct {
     image_frame: u32 = 0, // the family frame can affect text rows before the first image
     image_noted: bool = false, // this conversation prefix already named its image-only RAM retention
@@ -143,6 +142,7 @@ pub const Store = struct {
     confidential_keep: bool = false, // --confidential-keep-seconds: only a request's own keep_seconds keeps or resumes
     held: u64 = 0,
     clock: u64 = 0,
+    clock_published: std.atomic.Value(u64) = .init(0),
     serials: u64 = 0, // entries kept so far: the next one's serial
     next_request: u64 = 0, // monotonic request generation counter for cadence turn deduplication
     request_gen: u64 = 0, // current request generation scoped around keeps (0: mint per standalone keep)
@@ -163,6 +163,7 @@ pub const Store = struct {
     report_state: @import("prompt_cache_report.zig").State = .{},
     over: []const u8 = "", // what refusing a state past the whole budget adds: the setting that keeps it otherwise
     keep_others: bool = false, // a new state may evict only its own conversation's states (prompt_cache_others.zig)
+    fresh: ?u64 = null, // scoped to an idle warm pass: states used after this clock stay (prompt_cache_fresh.zig)
     eviction: Eviction = .main,
     resume_carry: @import("prompt_cache_decay.zig").Credit = .{},
     repeat_log: @import("prompt_cache_repeat.zig").Log = .{},
@@ -589,7 +590,6 @@ pub const Store = struct {
     /// The entry to free first, never `skip`: a superseded one, no branch point, oldest; else the oldest, rewind last.
     pub const victimBut = policy.victimBut;
     pub const victimMain = policy.victimMain;
-    const extended = policy.extended;
 };
 pub const note = @import("prompt_cache_note.zig").note; // a line on the engine's log (tests stay quiet)
 pub const Seen = @import("prompt_cache_status.zig").Seen;
