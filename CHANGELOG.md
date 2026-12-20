@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Collapse 5 GLM Metal `gemv_t` and `gemv_scores` kernels into two parameterized templates (Carries #10679) (#10762)
+
 - Update remaining 7_168 Vulkan ceiling expectation in `web/tests/test_hardware_estimator.py` to 8_192 (#10763)
 
 - Update hardware estimator Vulkan SDPA context ceiling from 7168 to 8192 to match native Vulkan state (#10758)
