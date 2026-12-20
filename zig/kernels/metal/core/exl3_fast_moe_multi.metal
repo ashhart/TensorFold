@@ -1,4 +1,26 @@
-// Coalesced multi-row EXL3 routed MoE: exact 0-ULP 16-col row groups, 32-col singletons, and generic fallback.
+// Coalesced multi-row EXL3 routed MoE: gate+up route expander, 0-ULP 16-col row groups, 32-col rows, fallback.
+
+struct TfExl3GateUpRoutesArgs {
+  uint rows, picks, experts, reserved;
+};
+
+// Expands route picks [rows * picks] into fused gate+up routes [2 * rows * picks] and row source IDs.
+[[kernel, max_total_threads_per_threadgroup(32)]] void tf_exl3_fast_gateup_routes(
+    const device uint* picks [[buffer(0)]],
+    device uint* fused_ids [[buffer(1)]],
+    device uint* fused_sources [[buffer(2)]],
+    constant TfExl3GateUpRoutesArgs& a [[buffer(3)]],
+    uint tid [[thread_index_in_threadgroup]]) {
+  const uint slots = a.rows * a.picks;
+  for (uint i = tid; i < slots; i += 32u) {
+    const uint ex = picks[i];
+    const uint row = i / a.picks;
+    fused_ids[i] = ex;
+    fused_ids[slots + i] = (ex < a.experts) ? (ex + a.experts) : ex;
+    fused_sources[i] = row;
+    fused_sources[slots + i] = row;
+  }
+}
 
 struct TfMoeMultiPlan {
   uint ind[5][4];
@@ -164,10 +186,10 @@ inline void tf_exl3_fast_moe16_exact_multi(const device half* x, const device uc
 
 #define TF_MULTI_R32_CASE(H) { \
   const TfFastWalk walk = tf_fast_walk_init<H>(lane); \
-  if (aligned4) tf_exl3_fast_routed_loop32<H, true, true>(x, base_n, desc.tile_k_stride, desc.tile_n_stride, a.k, \
-                                                           row, b0, b1, walk, tab, lane, sg, red_buf); \
-  else tf_exl3_fast_routed_loop32<H, true, false>(x, base_n, desc.tile_k_stride, desc.tile_n_stride, a.k, \
-                                                   row, b0, b1, walk, tab, lane, sg, red_buf); \
+  if (aligned4) tf_exl3_fast_routed_loop32<H, 2u, true>(x, base_n, desc.tile_k_stride, desc.tile_n_stride, a.k, \
+                                                         row, b0, b1, walk, tab, lane, sg, red_buf); \
+  else tf_exl3_fast_routed_loop32<H, 2u, false>(x, base_n, desc.tile_k_stride, desc.tile_n_stride, a.k, \
+                                                 row, b0, b1, walk, tab, lane, sg, red_buf); \
   threadgroup_barrier(mem_flags::mem_threadgroup); \
   if (sg == 0u && lane < 32u) { \
     float s = 0.0f; \

@@ -57,9 +57,23 @@ inline half tf_fast_mul1(ushort state) {
   return fma(hs, as_type<half>(ushort(0x1EEEu)), as_type<half>(ushort(0xC931u)));
 }
 
+// Bit-exact register-only mcg decode: both FP16 terms and their FP32 sum are exact before the one FP16 rounding.
+inline half tf_fast_mcg(ushort state) {
+  const uint x = ((uint(state) * 0xCBAC1FEDu) & 0x8FFF8FFFu) ^ 0x3B603B60u;
+  return half(float(as_type<half>(ushort(x))) + float(as_type<half>(ushort(x >> 16u))));
+}
+
 template <bool Mul1>
 inline half tf_fast_decode(ushort state, const device half* tab) {
   if (Mul1) return tf_fast_mul1(state);
+  return tab[state];
+}
+
+// Routed decode by codebook: mul1 (2) and mcg (1) in registers, 3inst (0) from the table.
+template <uint Book>
+inline half tf_fast_decode_book(ushort state, const device half* tab) {
+  if (Book == 2u) return tf_fast_mul1(state);
+  if (Book == 1u) return tf_fast_mcg(state);
   return tab[state];
 }
 
@@ -176,17 +190,17 @@ inline void tf_fast_accum_multi_h_mul1(uint c0, uint c1,
   { const float v = float(tf_fast_mul1(tf_fast_state_h<H, 7>(c0, c1))); TF_FAST_UNROLL for (uint r = 0; r < R; ++r) acc1[r] = tf_fast_fma_step(float(xb[r].y), v, acc1[r]); }
 }
 
-template <uint H, bool Mul1>
+template <uint H, uint Book>
 inline void tf_fast_accum_scalar8(uint c0, uint c1, half2 xa, half2 xb,
                                   const device half* tab, thread float (&a)[8]) {
-  a[0] = tf_fast_fma_step(float(xa.x), float(tf_fast_decode<Mul1>(tf_fast_state_h<H, 0>(c0, c1), tab)), a[0]);
-  a[1] = tf_fast_fma_step(float(xa.y), float(tf_fast_decode<Mul1>(tf_fast_state_h<H, 1>(c0, c1), tab)), a[1]);
-  a[2] = tf_fast_fma_step(float(xb.x), float(tf_fast_decode<Mul1>(tf_fast_state_h<H, 2>(c0, c1), tab)), a[2]);
-  a[3] = tf_fast_fma_step(float(xb.y), float(tf_fast_decode<Mul1>(tf_fast_state_h<H, 3>(c0, c1), tab)), a[3]);
-  a[4] = tf_fast_fma_step(float(xa.x), float(tf_fast_decode<Mul1>(tf_fast_state_h<H, 4>(c0, c1), tab)), a[4]);
-  a[5] = tf_fast_fma_step(float(xa.y), float(tf_fast_decode<Mul1>(tf_fast_state_h<H, 5>(c0, c1), tab)), a[5]);
-  a[6] = tf_fast_fma_step(float(xb.x), float(tf_fast_decode<Mul1>(tf_fast_state_h<H, 6>(c0, c1), tab)), a[6]);
-  a[7] = tf_fast_fma_step(float(xb.y), float(tf_fast_decode<Mul1>(tf_fast_state_h<H, 7>(c0, c1), tab)), a[7]);
+  a[0] = tf_fast_fma_step(float(xa.x), float(tf_fast_decode_book<Book>(tf_fast_state_h<H, 0>(c0, c1), tab)), a[0]);
+  a[1] = tf_fast_fma_step(float(xa.y), float(tf_fast_decode_book<Book>(tf_fast_state_h<H, 1>(c0, c1), tab)), a[1]);
+  a[2] = tf_fast_fma_step(float(xb.x), float(tf_fast_decode_book<Book>(tf_fast_state_h<H, 2>(c0, c1), tab)), a[2]);
+  a[3] = tf_fast_fma_step(float(xb.y), float(tf_fast_decode_book<Book>(tf_fast_state_h<H, 3>(c0, c1), tab)), a[3]);
+  a[4] = tf_fast_fma_step(float(xa.x), float(tf_fast_decode_book<Book>(tf_fast_state_h<H, 4>(c0, c1), tab)), a[4]);
+  a[5] = tf_fast_fma_step(float(xa.y), float(tf_fast_decode_book<Book>(tf_fast_state_h<H, 5>(c0, c1), tab)), a[5]);
+  a[6] = tf_fast_fma_step(float(xb.x), float(tf_fast_decode_book<Book>(tf_fast_state_h<H, 6>(c0, c1), tab)), a[6]);
+  a[7] = tf_fast_fma_step(float(xb.y), float(tf_fast_decode_book<Book>(tf_fast_state_h<H, 7>(c0, c1), tab)), a[7]);
 }
 
 template <uint H, uint R>
