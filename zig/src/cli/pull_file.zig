@@ -484,3 +484,31 @@ test "snapshot links reach verified blobs through redirected directories" {
         }
     }
 }
+
+/// Valid UTF-8 without terminal controls, for a path before it reaches a URL, log or local filename.
+pub fn validEntryText(path: []const u8) bool {
+    if (path.len == 0) return false;
+    const view = std.unicode.Utf8View.init(path) catch return false;
+    var it = view.iterator();
+    while (it.nextCodepoint()) |cp| if (cp < 0x20 or (cp >= 0x7f and cp <= 0x9f)) return false;
+    return true;
+}
+
+pub fn parseHex(comptime n: usize, text: []const u8) ?[n]u8 {
+    if (text.len != 2 * n) return null;
+    var out: [n]u8 = undefined;
+    _ = std.fmt.hexToBytes(&out, text) catch return null;
+    return out;
+}
+
+pub fn readCapped(a: Allocator, reader: anytype, limit: usize) ![]u8 {
+    var body: std.ArrayList(u8) = .empty;
+    errdefer body.deinit(a);
+    var chunk: [16 << 10]u8 = undefined;
+    while (true) {
+        const n = reader.readSliceShort(&chunk) catch return error.HubUnreachable;
+        if (n == 0) return body.toOwnedSlice(a);
+        if (n > limit -| body.items.len) return error.HubTooLarge;
+        try body.appendSlice(a, chunk[0..n]);
+    }
+}
