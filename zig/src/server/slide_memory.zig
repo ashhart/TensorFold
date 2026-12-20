@@ -11,6 +11,7 @@ const log = @import("log.zig");
 const slide = @import("slide.zig");
 const slide_ask = @import("slide_ask.zig");
 const slide_graph = @import("slide_graph.zig");
+const graph_delete = @import("slide_graph_delete.zig");
 const Server = @import("server.zig").Server;
 const Conn = @import("http_conn.zig").Conn;
 const Allocator = std.mem.Allocator;
@@ -460,6 +461,18 @@ pub fn inflightStatus(srv: *Server, conn: *Conn, a: Allocator) void {
     conn.sendJson(200, body);
 }
 
+/// Applies a successful forget to the fact graph: delete `id` and restore the parents the engine revived.
+fn applyForgetGraph(srv: *Server, a: Allocator, id: u32, res: api.MemoryResult, reason: []const u8) void {
+    const n = @min(@as(usize, res.restored_count), res.restored_ids.len);
+    // a report past the transport bound restores nothing: never a silent partial restore
+    const restored: []const u32 = if (res.restored_total == n) res.restored_ids[0..n] else &.{};
+    if (res.restored_total != n) log.line("slide(v6): fact {d} restored parent report inconsistent ({d}/{d})", .{ id, n, res.restored_total });
+    const note = std.fmt.allocPrint(a, "restored: superseding fact {d} was deleted", .{id}) catch "restored";
+    graph_delete.removeAndRestore(&srv.slide, id, slide.now(srv), reason, restored, note) catch |e| {
+        log.line("slide(v6): fact {d} graph update failed ({s})", .{ id, @errorName(e) });
+    };
+}
+
 /// Exact atomic deletion of one fact (standing policy, or all chunks+digest of a whole document) by parent ID.
 pub fn forgetOne(srv: *Server, conn: *Conn, a: Allocator, id: u32, reason: []const u8) void {
     if (!@import("keyless_local.zig").authorizeAdmin(srv, conn, a, "forget a learned fact", false)) return;
@@ -492,9 +505,7 @@ pub fn forgetOne(srv: *Server, conn: *Conn, a: Allocator, id: u32, reason: []con
         return;
     }
 
-    if (found_fact != null) {
-        srv.slide.remove(id, slide.now(srv), reason) catch {};
-    }
+    applyForgetGraph(srv, a, id, res, reason);
     const msg = std.fmt.allocPrint(a, "deleted: removed {d} folded memory unit{s} cleanly (bit-exact revert)", .{ res.affected, if (res.affected == 1) "" else "s" }) catch "deleted";
     log.line("slide(v5): fact {d} {s}", .{ id, msg });
     out.event("forgot", .{ .id = id, .deleted = res.affected > 0, .state = "deleted", .neurons = res.affected, .message = msg });
@@ -523,7 +534,7 @@ pub fn forgetMany(srv: *Server, conn: *Conn, a: Allocator, ids: []const u32, rea
             continue;
         }
         total_removed += res.affected;
-        srv.slide.remove(id, slide.now(srv), reason) catch {};
+        applyForgetGraph(srv, a, id, res, reason);
         out.event("forgot", .{ .id = id, .selected = @as(u32, @intCast(ids.len)), .deleted = true, .state = "deleted", .total_neurons = total_removed, .message = "deleted from folded memory weights" });
     }
     sse.done(conn) catch {};
