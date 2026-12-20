@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Qwen4 64-stream aggregate prefill & Metal bounds tests:** Lifted opt-in CUDA aggregate prefill from 16 to 64 streams per call with 32/64-stream parity and Metal batch descriptor bounds tests.
+
 - qwen4(metal): add opt-in fused MoE router and pipelined LM head kernels (#10055)
 
 - feat(web): add CUDA SM compatibility status and RTX A6000 preset to hardware estimator (#10915). Thanks to @drakestapleton.
