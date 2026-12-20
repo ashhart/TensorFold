@@ -177,6 +177,7 @@ pub fn build(b: *std.Build) void {
     });
     sioq_host.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = sioq_mod, .filters = &.{"SiOQ"} })).step);
     test_step.dependOn(sioq_host);
+    @import("zig/build/sioq_v098_host.zig").steps(b, test_step);
     @import("zig/build/glm_ocr.zig").hostTests(b, test_step);
     @import("zig/build/dots_mocr.zig").hostTests(b, test_step);
     server_build.webHostTests(b, test_step);
