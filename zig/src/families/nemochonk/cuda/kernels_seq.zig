@@ -108,7 +108,7 @@ pub const Ops = struct {
         a3.add(o_norm.ptr);
         a3.add(y.ptr);
         a3.add(ga.eps);
-        try launch(k.gdp_onorm, .{ .grid = .{ .x = 24, .y = rows }, .block = .{ .x = 32 } }, s, &a3);
+        try launch(k.gdp_onorm, .{ .grid = .{ .x = 6, .y = rows }, .block = .{ .x = 128 } }, s, &a3);
     }
 
     pub fn gdpChunkMma(k: anytype, s: Stream, qkvg: Ref, scr: Ref, gdp_u: Ref, o_norm: Ref, y: Ref, gst: GdpState, gw: GdpWeights, ca: GdpChunkArgs) !void {
@@ -138,7 +138,7 @@ pub const Ops = struct {
         a4.add(o_norm.ptr);
         a4.add(y.ptr);
         a4.add(ca.eps);
-        try launch(k.gdp_onorm, .{ .grid = .{ .x = 24, .y = ca.rows }, .block = .{ .x = 32 } }, s, &a4);
+        try launch(k.gdp_onorm, .{ .grid = .{ .x = 6, .y = ca.rows }, .block = .{ .x = 128 } }, s, &a4);
     }
 
     pub fn dsaKvIxWrite(k: anytype, s: Stream, qkv: Ref, kv_cache: Ref, ln_w: Ref, ln_b: Ref, ix_cache: Ref, mrows: Ref, da: DsaArgs) !void {

@@ -109,27 +109,25 @@ extern "C" __global__ void __launch_bounds__(128) nc_gdp_state(
   }
 }
 
-// Grid: (24, rows, 1), Block: (32, 1, 1).
-extern "C" __global__ void __launch_bounds__(32) nc_gdp_onorm(
+
+// Grid: (6, rows, 1), Block: (128, 1, 1) -> 4 heads/block (4x fewer blocks, 0-ULP identical!).
+extern "C" __global__ void __launch_bounds__(128) nc_gdp_onorm(
     const float* __restrict__ gdp_u,
     const __nv_bfloat16* __restrict__ o_norm,
     __nv_bfloat16* __restrict__ y,
     float eps) {
-  const uint32_t h = blockIdx.x, row = blockIdx.y;
-  const uint32_t lane = threadIdx.x;
+  const uint32_t sg = threadIdx.x >> 5, lane = threadIdx.x & 31u;
+  const uint32_t h = blockIdx.x * 4u + sg, row = blockIdx.y;
   const float* ur = gdp_u + static_cast<uint64_t>(row) * (H_NUM * DV) + h * DV;
-  const float u0 = ur[lane];
-  const float u1 = ur[32u + lane];
+  const float u0 = __ldg(ur + lane), u1 = __ldg(ur + 32u + lane);
   const float tot = nc_warp_sum(fmaf(u0, u0, u1 * u1));
   const float rstd = rsqrtf(tot / static_cast<float>(DV) + eps);
   __nv_bfloat16* yr = y + static_cast<uint64_t>(row) * (H_NUM * DV) + h * DV;
-  yr[lane] = __float2bfloat16(u0 * rstd * __bfloat162float(o_norm[h * DV + lane]));
-  yr[32u + lane] = __float2bfloat16(u1 * rstd * __bfloat162float(o_norm[h * DV + 32u + lane]));
+  yr[lane] = __float2bfloat16(u0 * rstd * __bfloat162float(__ldg(o_norm + h * DV + lane)));
+  yr[32u + lane] = __float2bfloat16(u1 * rstd * __bfloat162float(__ldg(o_norm + h * DV + 32u + lane)));
 }
 
-// 4. CHUNKWISE PARALLEL WY 3-HOUSEHOLDER GDP ON BLACKWELL TENSOR CORES (PREFILL rows >= 32) C_TOK = 21 tokens/chunk
-
-// Kernel 4A: Parallel sliding Conv1d + SiLU + L2-norm + decay/beta across (24 heads, nc chunks). Grid: (24, nc, 1)
+// Kernel 4A: Parallel sliding Conv1d + SiLU + L2-norm + decay/beta across (24 heads, nc chunks). Stages conv weigh...
 extern "C" __global__ void __launch_bounds__(128) nc_gdp_chunk_qkv(
     const __nv_bfloat16* __restrict__ qkvg,
     uint8_t* __restrict__ SCR,
@@ -138,12 +136,8 @@ extern "C" __global__ void __launch_bounds__(128) nc_gdp_chunk_qkv(
     GdpChunkArgs a) {
   const uint32_t h = blockIdx.x, ch = blockIdx.y;
   if (h >= H_NUM || ch >= a.nc) return;
-  const uint32_t tid = threadIdx.x;
-  const uint32_t sg = tid >> 5;
-  const uint32_t lane = tid & 31u;
-  const uint32_t r_base = ch * C_TOK;
-  const uint32_t q_pad = a.nc * C_QT;
-  const uint32_t k_pad = a.nc * C_STEP;
+  const uint32_t tid = threadIdx.x, sg = tid >> 5, lane = tid & 31u;
+  const uint32_t r_base = ch * C_TOK, q_pad = a.nc * C_QT, k_pad = a.nc * C_STEP;
 
   __nv_bfloat16* Q_c = reinterpret_cast<__nv_bfloat16*>(SCR + a.off_q) + (static_cast<uint64_t>(h) * q_pad + static_cast<uint64_t>(ch) * C_QT) * DK;
   __nv_bfloat16* K_c = reinterpret_cast<__nv_bfloat16*>(SCR + a.off_k) + (static_cast<uint64_t>(h) * k_pad + static_cast<uint64_t>(ch) * C_STEP) * DK;
@@ -152,50 +146,50 @@ extern "C" __global__ void __launch_bounds__(128) nc_gdp_chunk_qkv(
   float* BT_c = reinterpret_cast<float*>(SCR + a.off_bt) + static_cast<uint64_t>(h) * k_pad + static_cast<uint64_t>(ch) * C_STEP;
   const __nv_bfloat16* conv_head = base.conv + (static_cast<uint64_t>(a.slot) * H_NUM + h) * (3u * HEAD_CH);
 
+  __shared__ uint2 sm_cw_q[DK];
+  __shared__ uint2 sm_cw_k[NH][DK];
+  __shared__ uint2 sm_cw_v[NH][DV];
+  __shared__ __nv_bfloat16 sm_vh[NH][3][DV];
+  __shared__ float ss_sg[2][4][4];
+
   const uint32_t cq = Q_OFF + h * DK + tid;
-  const float4 cw_q = nc_load_bf16x4(w.conv_q + (h * DK + tid) * TAPS);
-  uint32_t ck[3], cv[3];
-  float4 cw_k[3], cw_v[3];
+  sm_cw_q[tid] = *reinterpret_cast<const uint2*>(w.conv_q + (h * DK + tid) * TAPS);
+  const uint32_t ck0 = K_OFF + (h * NH + 0u) * DK + tid;
+  const uint32_t cv0 = V_OFF + (h * NH + 0u) * DV + tid;
 #pragma unroll
   for (uint32_t m = 0; m < NH; ++m) {
-    ck[m] = K_OFF + (h * NH + m) * DK + tid;
-    cw_k[m] = nc_load_bf16x4(w.conv_k + ((h * NH + m) * DK + tid) * TAPS);
-    if (tid < DV) {
-      cv[m] = V_OFF + (h * NH + m) * DV + tid;
-      cw_v[m] = nc_load_bf16x4(w.conv_v + ((h * NH + m) * DV + tid) * TAPS);
-    }
+    sm_cw_k[m][tid] = *reinterpret_cast<const uint2*>(w.conv_k + ((h * NH + m) * DK + tid) * TAPS);
+    if (tid < DV) sm_cw_v[m][tid] = *reinterpret_cast<const uint2*>(w.conv_v + ((h * NH + m) * DV + tid) * TAPS);
   }
 
-  auto load_hist = [&](uint32_t c_qkv, uint32_t c_lc, uint32_t row_m3) -> float {
-    return __bfloat162float((row_m3 < 3u) ? conv_head[row_m3 * HEAD_CH + c_lc]
-                                          : qkvg[static_cast<uint64_t>(row_m3 - 3u) * QKVG_STRIDE + c_qkv]);
+  auto load_hist_bf = [&](uint32_t c_qkv, uint32_t c_lc, uint32_t row_m3) -> __nv_bfloat16 {
+    return (row_m3 < 3u) ? __ldg(conv_head + row_m3 * HEAD_CH + c_lc)
+                         : __ldg(qkvg + static_cast<uint64_t>(row_m3 - 3u) * QKVG_STRIDE + c_qkv);
   };
 
-  float q0 = load_hist(cq, tid, r_base + 0u);
-  float q1 = load_hist(cq, tid, r_base + 1u);
-  float q2 = load_hist(cq, tid, r_base + 2u);
-  float k0[3], k1[3], k2[3], v0[3], v1[3], v2[3];
+  __nv_bfloat16 q0 = load_hist_bf(cq, tid, r_base + 0u);
+  __nv_bfloat16 q1 = load_hist_bf(cq, tid, r_base + 1u);
+  __nv_bfloat16 q2 = load_hist_bf(cq, tid, r_base + 2u);
+  __nv_bfloat16 k0[3], k1[3], k2[3];
 #pragma unroll
   for (uint32_t m = 0; m < NH; ++m) {
     const uint32_t klc = DK + m * DK + tid;
-    k0[m] = load_hist(ck[m], klc, r_base + 0u);
-    k1[m] = load_hist(ck[m], klc, r_base + 1u);
-    k2[m] = load_hist(ck[m], klc, r_base + 2u);
+    k0[m] = load_hist_bf(ck0 + m * DK, klc, r_base + 0u);
+    k1[m] = load_hist_bf(ck0 + m * DK, klc, r_base + 1u);
+    k2[m] = load_hist_bf(ck0 + m * DK, klc, r_base + 2u);
     if (tid < DV) {
       const uint32_t vlc = DK + NH * DK + m * DV + tid;
-      v0[m] = load_hist(cv[m], vlc, r_base + 0u);
-      v1[m] = load_hist(cv[m], vlc, r_base + 1u);
-      v2[m] = load_hist(cv[m], vlc, r_base + 2u);
+      sm_vh[m][0][tid] = load_hist_bf(cv0 + m * DV, vlc, r_base + 0u);
+      sm_vh[m][1][tid] = load_hist_bf(cv0 + m * DV, vlc, r_base + 1u);
+      sm_vh[m][2][tid] = load_hist_bf(cv0 + m * DV, vlc, r_base + 2u);
     }
   }
 
-  const float neg_A = -expf(__bfloat162float(w.A_log[h]));
-  const float dt_b = __bfloat162float(w.dt_bias[h]);
-  __shared__ float ss_sg[2][4][4];
+  const float neg_A = -expf(__bfloat162float(__ldg(w.A_log + h)));
+  const float dt_b = __bfloat162float(__ldg(w.dt_bias + h));
 
   for (uint32_t tc = 0; tc < C_TOK; ++tc) {
-    const uint32_t r = r_base + tc;
-    const uint32_t p0 = tc * 3u;
+    const uint32_t r = r_base + tc, p0 = tc * 3u;
     if (r >= a.rows) {
       Q_c[tc * DK + tid] = __float2bfloat16(0.0f);
 #pragma unroll
@@ -211,21 +205,28 @@ extern "C" __global__ void __launch_bounds__(128) nc_gdp_chunk_qkv(
     }
 
     const __nv_bfloat16* qkvg_row = qkvg + static_cast<uint64_t>(r) * QKVG_STRIDE;
-    const float q3 = __bfloat162float(qkvg_row[cq]);
-    const float q_act = nc_bf16_round(nc_silu(fmaf(cw_q.w, q3, fmaf(cw_q.z, q2, fmaf(cw_q.y, q1, cw_q.x * q0)))));
+    const __nv_bfloat16 q3 = __ldg(qkvg_row + cq);
+    const float4 cw_q = nc_bf16x4(sm_cw_q[tid]);
+    const float q_act = nc_bf16_round(nc_silu(fmaf(cw_q.w, __bfloat162float(q3),
+        fmaf(cw_q.z, __bfloat162float(q2), fmaf(cw_q.y, __bfloat162float(q1), cw_q.x * __bfloat162float(q0))))));
     q0 = q1; q1 = q2; q2 = q3;
 
     float k_act[3];
 #pragma unroll
     for (uint32_t m = 0; m < NH; ++m) {
-      const float k3 = __bfloat162float(qkvg_row[ck[m]]);
-      k_act[m] = nc_bf16_round(nc_silu(fmaf(cw_k[m].w, k3, fmaf(cw_k[m].z, k2[m], fmaf(cw_k[m].y, k1[m], cw_k[m].x * k0[m])))));
+      const __nv_bfloat16 k3 = __ldg(qkvg_row + ck0 + m * DK);
+      const float4 cw_k = nc_bf16x4(sm_cw_k[m][tid]);
+      k_act[m] = nc_bf16_round(nc_silu(fmaf(cw_k.w, __bfloat162float(k3),
+          fmaf(cw_k.z, __bfloat162float(k2[m]), fmaf(cw_k.y, __bfloat162float(k1[m]), cw_k.x * __bfloat162float(k0[m]))))));
       k0[m] = k1[m]; k1[m] = k2[m]; k2[m] = k3;
       if (tid < DV) {
-        const float v3 = __bfloat162float(qkvg_row[cv[m]]);
-        const float v_act = nc_silu(fmaf(cw_v[m].w, v3, fmaf(cw_v[m].z, v2[m], fmaf(cw_v[m].y, v1[m], cw_v[m].x * v0[m]))));
+        const __nv_bfloat16 v3 = __ldg(qkvg_row + cv0 + m * DV);
+        const float4 cw_v = nc_bf16x4(sm_cw_v[m][tid]);
+        const __nv_bfloat16 v0 = sm_vh[m][0][tid], v1 = sm_vh[m][1][tid], v2 = sm_vh[m][2][tid];
+        const float v_act = nc_silu(fmaf(cw_v.w, __bfloat162float(v3),
+            fmaf(cw_v.z, __bfloat162float(v2), fmaf(cw_v.y, __bfloat162float(v1), cw_v.x * __bfloat162float(v0)))));
         V_c[(p0 + m) * DV + tid] = __float2bfloat16(v_act);
-        v0[m] = v1[m]; v1[m] = v2[m]; v2[m] = v3;
+        sm_vh[m][0][tid] = v1; sm_vh[m][1][tid] = v2; sm_vh[m][2][tid] = v3;
       }
     }
 
@@ -249,12 +250,12 @@ extern "C" __global__ void __launch_bounds__(128) nc_gdp_chunk_qkv(
     K_c[(p0 + 2u) * DK + tid] = __float2bfloat16(k_act[2] * ik2);
 
     if (tid == 0u) {
-      LG_c[p0 + 0u] = neg_A * nc_softplus(__bfloat162float(qkvg_row[D_OFF + h]) + dt_b);
+      LG_c[p0 + 0u] = neg_A * nc_softplus(__bfloat162float(__ldg(qkvg_row + D_OFF + h)) + dt_b);
       LG_c[p0 + 1u] = 0.0f;
       LG_c[p0 + 2u] = 0.0f;
-      BT_c[p0 + 0u] = nc_sigmoid(__bfloat162float(qkvg_row[B_OFF + h * NH + 0u]));
-      BT_c[p0 + 1u] = nc_sigmoid(__bfloat162float(qkvg_row[B_OFF + h * NH + 1u]));
-      BT_c[p0 + 2u] = nc_sigmoid(__bfloat162float(qkvg_row[B_OFF + h * NH + 2u]));
+      BT_c[p0 + 0u] = nc_sigmoid(__bfloat162float(__ldg(qkvg_row + B_OFF + h * NH + 0u)));
+      BT_c[p0 + 1u] = nc_sigmoid(__bfloat162float(__ldg(qkvg_row + B_OFF + h * NH + 1u)));
+      BT_c[p0 + 2u] = nc_sigmoid(__bfloat162float(__ldg(qkvg_row + B_OFF + h * NH + 2u)));
     }
   }
 
