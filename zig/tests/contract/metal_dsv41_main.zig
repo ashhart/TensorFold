@@ -308,6 +308,7 @@ pub const Suites = struct {
         try s.attn.invariance(io, seed, t);
         if (std.c.getenv("TF_DSV41_TIME") != null) try s.attn.timing(io);
         try s.csa2_sgmm.segsParity(seed, t);
+        try s.csa2_sgmm.rowsParity(seed, t);
         if (std.c.getenv("TF_DSV41_TIME") != null) try s.csa2_sgmm.timing(io);
         t.failed += try s.ix.invariance(seed);
         t.failed += try s.engram.invariance(seed);
