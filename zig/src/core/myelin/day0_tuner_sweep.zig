@@ -157,12 +157,8 @@ pub fn appendCuratedSweep(out: []SuggestedCandidate, start: usize, key: open.Ope
         },
         .day0_add_norm => {
             const list = [_]cg.Day0Genome{
+                .{ .sgs_per_tg = 8, .vec_load = 4, .unroll = 2 },
                 .{ .sgs_per_tg = 8, .vec_load = 1, .unroll = 2 },
-                .{ .sgs_per_tg = 8, .vec_load = 4, .unroll = 1 },
-                .{ .sgs_per_tg = 4, .vec_load = 4, .unroll = 1 },
-                .{ .sgs_per_tg = 16, .vec_load = 4, .unroll = 1 },
-                .{ .sgs_per_tg = 4, .vec_load = 1, .unroll = 1 },
-                .{ .sgs_per_tg = 16, .vec_load = 1, .unroll = 1 },
             };
             for (list) |g| count = pushUnique(out, count, .{ .genome = g, .origin = .sweep }, key, has_tensor_units);
         },

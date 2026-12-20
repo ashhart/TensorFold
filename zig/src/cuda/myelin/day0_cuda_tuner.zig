@@ -359,7 +359,7 @@ pub const Day0CudaTuner = struct {
         var w: std.Io.Writer.Allocating = .init(a);
         errdefer w.deinit();
         const o = &w.writer;
-        try o.writeAll("{\"backend\":\"cuda\",\"mode\":\"day0\",\"chip\":");
+        try o.writeAll("{\"enabled\":true,\"backend\":\"cuda\",\"mode\":\"day0\",\"chip\":");
         try writeJsonStr(o, self.chip_name);
         try o.print(",\"sm\":{d},\"arch\":", .{self.sm});
         try writeJsonStr(o, self.arch_name);
