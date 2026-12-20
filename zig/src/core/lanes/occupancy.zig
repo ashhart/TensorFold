@@ -1,7 +1,4 @@
-//! RAIDFLASH occupancy for TensorFold 1.4.2 (DeepSeek-V4.1 port, from p1b-v2-hook).
-//! k lanes of one job until the knee. --parallel is the seat cap: DSV4.1 TP3 serves
-//! --parallel 6 (seats = srv.info.lanes = 6; /health.max_batch_size = 6).
-//! No GPU, no TFKV/NIXL here: the seed lane warms the shared document prefix.
+//! RAIDFLASH occupancy for TensorFold 1.4.2 (DSV4.1): k lanes per job; seats = max_batch_size; no TFKV/NIXL.
 
 const std = @import("std");
 
@@ -11,17 +8,13 @@ pub const default_d_most: u32 = 7;
 pub const seed_min_tokens: u32 = 16;
 pub const short_think_tokens: u32 = 80;
 pub const short_think_k: u32 = 4;
-/// Auto packer (sin k explícito): codo 8 = asientos del DSV4.1 TP3 con --parallel 8
-/// (2026-12-18: se relanzó con PARALLEL=8 y el motor abrió "slots: 8 live");
-/// con 2+ usuarios los asientos se reparten.
+/// Auto packer (no k): codo 8 = DSV4.1 TP3 seats with --parallel 8; 2+ users share the seats.
 pub const k_codo_packer: u32 = 8;
 /// n_sections * stripe_tokens below this: TTFT of k lanes costs more than C1.
 pub const min_raid_decode: u32 = 200;
 /// Bytes of shared ENCARGO before synthetic stripes are worth it (~100 tok).
 pub const min_prefix_bytes: u32 = 400;
-/// DSV4.1 marca el corte de shared_prefixes solo si el system prompt llega a 512 tokens
-/// (chat.prepare: cut >= 512). ~4 chars/token en prosa es-EN -> 2048 B quedaba al filo
-/// (~450-500 tok); 3072 B garantiza el corte del ENCARGO para que las hermanas lo reanuden.
+/// DSV4.1 cuts shared_prefixes only when the system prompt reaches 512 tok (chat.prepare); 3072 B guarantees it.
 pub const min_shared_prefix_bytes: u32 = 3072;
 pub const parteN: [8][]const u8 = .{
     "parte-1", "parte-2", "parte-3", "parte-4",
@@ -186,8 +179,7 @@ pub fn splitLanes(n_users: u32, parallel: u32, k_codo: u32) [8]u32 {
     return out;
 }
 
-/// Draft depth that still fits the shared verify window.
-/// WINDOW=32 / 8 streams → 4 rows/stream. most=7 does not fit.
+/// Draft depth that fits the shared verify window: WINDOW=32 / 8 streams -> 4 rows/stream; most=7 does not fit.
 pub fn mostForLanes(n: u32, window: u32, d_most: u32) u32 {
     const nn = @max(@as(u32, 1), n);
     const rows = @max(@as(u32, 1), window / nn);
@@ -314,10 +306,7 @@ pub fn uniqueToolCount(names: []const []const u8) u32 {
     return n;
 }
 
-/// ReAct fan-out: other tools in the same turn, no data dependency.
-/// causal=true (call → result → next call) stays k=1 even if N names.
-/// Unique names < 2 (same tool twice) stays k=1.
-/// Independent grep+read+glob: k = min(unique, codo, parallel). Short JSON; no min_raid_decode.
+/// ReAct fan-out: independent brother tools; causal or <2 unique names stays k=1; k=min(unique,codo,parallel).
 pub fn decideReAct(
     names: []const []const u8,
     causal: bool,
@@ -337,9 +326,7 @@ pub fn decideReAct(
     return .{ .raid = true, .k = k, .seed_tokens = seed_min_tokens, .why = "raid_tools" };
 }
 
-/// Debug Plan-Then-Act: seed = plan, k sisters = hipótesis/then independientes, 1 act = juez.
-/// linear=true (paso 2 usa el output del 1) stays k=1.
-/// n_hyp < 2 stays k=1. El act no es una hermana más: corre después, con el digest.
+/// Plan-Then-Act: seed=plan, k sisters=hypotheses, 1 act=judge runs after; linear or <2 hyp stays k=1.
 pub fn decideDebug(
     n_hyp: u32,
     linear: bool,
@@ -358,8 +345,7 @@ pub fn decideDebug(
     return .{ .raid = true, .k = k, .seed_tokens = seed_min_tokens, .why = "raid_debug" };
 }
 
-/// CoT best-of-k: k pensamientos cortos (content, thinking off) + 1 juez que los cita y elige.
-/// Concat de k traces NO es la respuesta. vote=false → una cadena, k=1.
+/// CoT best-of-k: k short thoughts (thinking off) + 1 judge that cites and picks; vote=false -> k=1.
 pub fn decideCoT(
     n_thoughts: u32,
     vote: bool,

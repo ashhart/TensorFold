@@ -1,5 +1,4 @@
-//! Thin HTTP envelope only: POST /v1/raidflash/complete and GET /health.raidflash.
-//! Occupancy cases live in raidflash_engine_test.zig (engine.submit, no TCP).
+//! HTTP envelope only: POST /v1/raidflash/complete + GET /health.raidflash; occupancy cases: raidflash_engine_test.zig.
 const std = @import("std");
 const api = @import("engine_api");
 const json = @import("json");

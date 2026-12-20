@@ -176,6 +176,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Raise GitHub Actions `zig` no-gpu job timeout from 120 to 150 minutes so cold-cache PR runs finish past the worst observed ~128-minute suite (#10900).
 
+- Add in-engine RAIDFLASH occupancy packer (switcher seats, rebalance between waves, cross-lane inject) for DeepSeek-V4.1 (#10544)
+
 ## 1.4.7
 
 - Keep NemoChonk Metal target verification row-invariant across 1..16 rows, guard packed-only LBF11 projections, flush kept linear state before snapshots, and emit linear chains for multi-stream MTP (#10746)

@@ -568,6 +568,14 @@ pub const Stream = struct {
         return c.check(c.ptr, s.emitted());
     }
 
+    /// P1b v2: drain the server's inject queue into s.force (cross-branch mid-flight).
+    pub fn drainInject(s: *Stream, gpa: Allocator) void {
+        const q = s.inject orelse return;
+        const Drain = *const fn (*anyopaque, Allocator, *std.ArrayList(u32)) bool;
+        const dr: Drain = @as(*align(1) const Drain, @ptrCast(@alignCast(q))).*;
+        _ = dr(q, gpa, &s.force);
+    }
+
     pub fn popForce(s: *Stream) ?u32 {
         if (s.force.items.len == 0) return null;
         return s.force.orderedRemove(0);

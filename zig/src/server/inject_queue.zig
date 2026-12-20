@@ -1,17 +1,11 @@
-//! P1b v2: inyeccion server->engine para cross-branch mid-flight.
-//! El engine drena la cola en forcedNext (lanes/engine.zig) via el contrato
-//! drainInto (primer campo). `dest` es el allocator del engine (`e.gpa`),
-//! distinto del gpa de la cola: drain copia a `out` con `dest`.
+//! P1b v2: server->engine injection queue; engine drains it in forcedNext; dest = engine gpa (e.gpa).
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 
-/// Cola de inyeccion por lane: el server la llena (texto tokenizado),
-/// el engine la drena en su loop de decode (hook forcedNext).
+/// Injection queue per lane: server fills it (tokenized text), engine drains it in the decode loop.
 pub const InjectQueue = struct {
-    /// FIRST FIELD: the engine hook calls this via the anyopaque pointer
-    /// (P1b v2 contract, lanes/engine.zig forcedNext). Returns true if it
-    /// drained tokens into `out` using `dest` (the engine's gpa).
+    /// FIRST FIELD: engine hook calls this via anyopaque (contract); true when tokens went into out using dest.
     drainInto: *const fn (*anyopaque, Allocator, *std.ArrayList(u32)) bool,
     mutex: std.Io.Mutex = .init,
     io: std.Io = undefined,
@@ -46,8 +40,7 @@ pub const InjectQueue = struct {
         self.pending.store(true, .release);
     }
 
-    /// El engine drena (fast-path atomico si vacio). `dest` debe ser el
-    /// allocator de `out` (e.gpa / stream.force), no el gpa de la cola.
+    /// Engine drains (atomic fast-path when empty); dest must be the allocator of out (e.gpa/stream.force).
     pub fn drain(self: *InjectQueue, dest: Allocator, out: *std.ArrayList(u32)) bool {
         if (!self.pending.load(.acquire)) return false;
         self.mutex.lock(self.io) catch return false;

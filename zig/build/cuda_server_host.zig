@@ -31,8 +31,7 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
     b.step("test-cache-why-host", "Cache miss metadata, metrics and unchanged replies with diagnostics off").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{"cache why:"} })).step);
     b.step("test-parallel-tool-order-host", "Flash Next's positional tool results in call order on every backend").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{ "parallel tool order:", "Flash Next positional tool results" } })).step);
     b.step("test-stream-context-http-host", "A chat or completion stream over the window: HTTP 400 before its head").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{ "context http:", "--check-request refuses a 5-image", "context gate: pre-prepare" } })).step);
-    // RAIDFLASH port: a focused root (raidflash_tests_root.zig) keeps the suite compiling
-    // where root.zig's full test block hits the pre-existing aarch64 speech_encode variadic test.
+    // RAIDFLASH port: focused root (raidflash_tests_root.zig) dodges the aarch64 speech_encode variadic test.
     const raidflash_tests = @import("server.zig").plain(b, "zig/src/server/raidflash_tests_root.zig", host, .debug, mods.lanes);
     raidflash_tests.addOptions("build_options", build_options);
     b.step("test-raidflash-host", "In-engine RAIDFLASH occupancy packer: HTTP envelope and lanes on the CPU fake engine").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = raidflash_tests, .filters = &.{"RAIDFLASH"} })).step);

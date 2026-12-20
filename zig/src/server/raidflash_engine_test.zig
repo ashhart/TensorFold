@@ -1,5 +1,4 @@
-//! Occupancy packer in-engine: raidflash.run → chat.generate → engine.submit.
-//! No TCP, no sister HTTP. Fake engine, 8 seats, no GPU.
+//! Occupancy packer in-engine: raidflash.run -> chat.generate -> engine.submit; fake engine, 8 seats, no GPU/TCP.
 const std = @import("std");
 const api = @import("engine_api");
 const json = @import("json");
