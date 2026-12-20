@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Muse Glimmer Metal: fuse EXL3 norm/SwiGLU/QK-RoPE seams, zero-copy unaligned embed, and wire seq_128x64 prefill (#10709).
+
 - tools: require matching token counts for trace equality (#10878). Thanks to @garvrao80.
 
 - Type streamed XML tool-call parameters according to offered tool schemas on /v1/chat/completions and /v1/messages (Carries #10895, Fixes #10966) (#10976).
