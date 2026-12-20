@@ -212,6 +212,22 @@ pub fn verifyHostTests(b: *std.Build, target: std.Build.ResolvedTarget, test_ste
     test_step.dependOn(step);
 }
 
+/// Host tests for `tensorfold bench` CLI parsing, prompts, metrics, exactness parity, and loopback HTTP.
+pub fn benchHostTests(b: *std.Build, target: std.Build.ResolvedTarget, test_step: *std.Build.Step) void {
+    const module = b.createModule(.{
+        .root_source_file = b.path("zig/src/cli/bench_test.zig"),
+        .target = target,
+        .optimize = .Debug,
+        .link_libc = true,
+    });
+    const bench_tests = b.addRunArtifact(b.addTest(.{ .root_module = module }));
+    const step = b.step("test-bench-host", "Reproducible bench CLI, metrics, exactness parity, redaction and HTTP");
+    step.dependOn(&bench_tests.step);
+    test_step.dependOn(step);
+    const focused = b.addRunArtifact(b.addTest(.{ .root_module = module, .filters = &.{ "bench V2", "bench V3" } }));
+    b.step("test-bench-v2-host", "Canonical evidence, redaction and truthful benchmark receipts without sockets").dependOn(&focused.step);
+}
+
 /// test-fused-epilogue-host: fused softcap and clamped-SwiGLU stores against the unfused graph's bf16 bits.
 pub fn fusedEpilogueHost(b: *std.Build, test_step: *std.Build.Step) void {
     const root = b.createModule(.{ .root_source_file = b.path("zig/src/core/fused_epilogue_test.zig"), .target = b.graph.host });

@@ -461,6 +461,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/src/core/autotune/governor_host.zig").steps(b, optimize, test_step);
     core_checks.realtimeVoiceHostTests(b, b.graph.host, test_step);
     core_checks.verifyHostTests(b, b.graph.host, test_step);
+    core_checks.benchHostTests(b, b.graph.host, test_step);
     core_checks.fusedEpilogueHost(b, test_step);
     @import("zig/build/solospec_host.zig").tests(b, test_step);
     @import("zig/build/vision_cache_host.zig").tests(b, test_step);
