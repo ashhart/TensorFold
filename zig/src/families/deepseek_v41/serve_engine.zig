@@ -22,6 +22,7 @@ const sched_host = @import("sched_host.zig");
 const serve_line = @import("serve_line.zig");
 const round_graph = @import("round_graph.zig");
 const Place = @import("rank_place.zig").Place;
+const cuda_witness = @import("cuda_witness.zig");
 
 /// The accepted settings of this rank; logging does not change the model or session.
 pub fn logStartup(m: *model.Model, pieces_floor: bool) void {
@@ -52,9 +53,16 @@ pub fn chip(_: Allocator) ?[]const u8 {
 /// The engine for `o.dir`, or null with `problem` set (the native_engines contract).
 pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]const u8) !?api.Opened {
     const assets = try startable(a, o, problem) orelse return null;
+    // stamped before the load reads them; bound to the loaded engine after it (cuda_witness.zig)
+    const w: ?*cuda_witness.Witness = if (cuda_witness.wanted(o)) try cuda_witness.Witness.openOrFailed(gpa, io, o.dir, .{ .assets = assets, .engram = startupEnv("TF_DSV41_ENGRAM_DIR") }) else null;
     const s = Served.openPlaced(gpa, io, o.dir, assets, o.drafts, o.context, o.prompt_cache_gib, rankPlace(o)) catch |e| {
+        cuda_witness.Witness.release(w);
         problem.* = try std.fmt.allocPrint(a, "the DeepSeek-V4.1 CUDA engine cannot load {s} ({s})", .{ o.dir, @errorName(e) });
         return null;
+    };
+    if (w) |x| if (cuda_witness.attach(x, s.m, io, o.dir, &s.witness_stop)) {
+        s.witness = x;
+        s.host.info_.witness = x.source();
     };
     return .{ .engine = s.engine(), .close = Served.close, .ctx = s, .halt = Served.halt };
 }
@@ -123,6 +131,9 @@ pub const Served = struct {
     sched: ?*sched_host.SchedHost = null,
     /// TF_DSV41_LOOKUP_PLAN=1 (draft/lookup.zig): priced lookup drafts for each request's copies
     lookup: ?*lookup.Planner = null,
+    /// --execution-witness on its path (cuda_witness.zig): the host's Info.witness, closed with the engine
+    witness: ?*cuda_witness.Witness = null,
+    witness_stop: std.atomic.Value(bool) = .init(false),
 
     /// Rank 0's engine over a loaded model (`drafts`: DSpark's pass, else serial windows through the same lanes).
     pub fn open(gpa: Allocator, io: std.Io, dir: []const u8, assets: []const u8, drafts: bool, context: ?i64, prompt_cache_gib: ?f64) !*Served {
@@ -148,6 +159,8 @@ pub const Served = struct {
         s.io = io;
         s.m = m;
         s.nd = .{};
+        s.witness = null;
+        s.witness_stop = .init(false);
         // draft pricing: the cached calibration and depth knobs (TF_DSV41_CALIB=measure: timed now, stored)
         const knobs = calib_env.Knobs.fromEnv();
         const want: calib_env.Shape = .{ .slots = m.slots, .world = m.f.comm.world(), .dspark = m.pass != null, .context = @intCast(@min(context orelse m.f.opts.limit, m.f.opts.limit)) };
@@ -299,6 +312,10 @@ pub const Served = struct {
     pub fn close(ctx: *anyopaque) void {
         const s: *Served = @ptrCast(@alignCast(ctx));
         const gpa = s.gpa;
+        if (s.witness) |w| {
+            s.witness_stop.store(true, .release);
+            w.close();
+        }
         s.host.stop();
         if (s.lookup) |pl| gpa.destroy(pl);
         if (s.sched) |sh| {
