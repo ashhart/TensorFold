@@ -268,15 +268,9 @@ fn stagingOf(comptime K: type, t: anytype) ?u64 {
 }
 
 fn open(o: api.Open, root: []const u8, id: u64, rate: f64, store: *api.prompt_cache.Store, name: []const u8, staging: ?u64, longest: u32) !void {
-    const gibs = struct {
-        fn bytes(g: f64) u64 {
-            return @intFromFloat(g * (1 << 30));
-        }
-    }.bytes;
     // --spill-gib: evicted states only (or with --learn-conversations, both); --checkpoint-slots bounds RAM beside it
-    var opts: rows.Options = .{ .root = root, .identity = id, .cap = gibs(o.learn_gib), .floor = gibs(o.learn_min_free_gib), .daily = gibs(o.learn_daily_gib), .max_age_s = o.learn_max_age_s, .reclaim_others = o.learn_reclaim_others, .lookahead = store.rules.lookahead, .planned = store.rules.planned, .grid = store.rules.grid, .spill = o.spill, .slots = @import("disk_spill.zig").slots(o) };
+    var opts = @import("kept_disk.zig").openOptions(o, root, id, store.rules, longest);
     if (staging) |bytes| opts.staging_bytes = bytes; // else the store's own default
-    opts.longest = longest; // a whole state at the served window: core prices the permit (rows.attach)
     const r = try rows.attach(store.gpa, store, opts);
     r.prefill_rate = rate;
     std.log.info("{s}: conversation states on disk in {s} ({d} states, {d} MiB of {d} MiB)", .{ name, r.dir, r.states.items.len, r.held() >> 20, r.cap >> 20 });
@@ -285,6 +279,7 @@ fn open(o: api.Open, root: []const u8, id: u64, rate: f64, store: *api.prompt_ca
 test {
     std.testing.refAllDecls(@This());
     _ = @import("disk_spill.zig");
+    _ = @import("kept_disk.zig");
     _ = @import("cuda_kept.zig");
     _ = @import("xstart_probe_cache.zig");
 }
