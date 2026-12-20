@@ -10,14 +10,19 @@ pub const fast = @embedFile(dir ++ "weight_only_gemv.metal") ++ @embedFile(dir +
 /// TF_WO_SPLIT.
 pub const split = @embedFile(dir ++ "weight_only_split.metal");
 
-/// `policy` is the weight-only adapter's Policy, read once before the library is compiled.
+/// Metal 4 appends MLX4 before the optional TF_WO_* sources.
+pub const mlx4 = @embedFile(dir ++ "weight_only_mlx4.metal");
+
+/// `policy` is read once before the library is compiled.
+pub fn wrapperMetal(policy: anytype, metal4: bool) []const u8 {
+    if (metal4) {
+        if (policy.any()) return if (policy.split) default ++ mlx4 ++ fast ++ split else default ++ mlx4 ++ fast;
+        return if (policy.split) default ++ mlx4 ++ split else default ++ mlx4;
+    }
+    return wrapper(policy);
+}
+
 pub fn wrapper(policy: anytype) []const u8 {
     if (policy.any()) return if (policy.split) default ++ fast ++ split else default ++ fast;
     return if (policy.split) default ++ split else default;
-}
-
-pub const mlx4 = @embedFile(dir ++ "weight_only_mlx4.metal");
-pub fn wrapperMlx4(policy: anytype) []const u8 {
-    if (policy.any()) return if (policy.split) default ++ mlx4 ++ fast ++ split else default ++ mlx4 ++ fast;
-    return if (policy.split) default ++ mlx4 ++ split else default ++ mlx4;
 }
