@@ -157,6 +157,7 @@ pub const Args = struct {
     myelin_cache_dir: ?[]const u8 = null, // --myelin-cache-dir: persisted evolved schedule directory
     myelin_no_cache: bool = false, // --myelin-no-cache: start cold without reading or writing disk cache
     myelin_day0: bool = false, // --myelin-day0: Day-0 for a model type no Metal engine claims (off: main's refusal)
+    auto_serve_tuner: api.AutoServeMode = .off, // --auto-serve-tuner: off|shadow|canary (opt-in closed-loop tuner)
 
     /// Whether `--allow-switch` was given at all: its presence publishes `POST /v1/switch`, its values where it may go.
     pub fn switching(a: Args) bool {
