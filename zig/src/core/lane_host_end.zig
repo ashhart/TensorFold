@@ -31,14 +31,16 @@ pub fn takeCancels(h: *LaneHost) void {
         };
         h.unlock();
         if (found) |job| {
-            if (job.fill_began and job.prefilled == null and !job.stream.finished) if (h.core.backend.vtable.cancel_prefill) |keep_prefix| {
+            if (job.fill_began and job.prefilled == null and !job.stream.finished) {
                 h.core.settleOrKeep(); // a partial prompt is kept with no pipelined round in flight
                 @import("lane_host_load.zig").calling(h, job);
-                keep_prefix(h.core.backend.ptr, &job.stream) catch |err| {
-                    _ = dropFailed(h, job, err);
-                    continue;
-                };
-            };
+                if (h.core.backend.vtable.cancel_prefill) |keep_prefix| {
+                    keep_prefix(h.core.backend.ptr, &job.stream) catch |err| {
+                        _ = dropFailed(h, job, err);
+                        continue;
+                    };
+                } else job.stream.keepInterruptedPrefill(@import("lane_host_mem_governor.zig").progress(h, job));
+            }
             if (job.started and !job.stream.finished) h.core.discard(&job.stream);
             // a cancel between two prompt calls ends the request with no call failing: this line marks the end
             if (job.fill_began) if (h.trace) |t| {
