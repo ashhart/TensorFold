@@ -1,5 +1,6 @@
 //! Hardware-keyed atomic persistent CUDA Day-0 schedule cache and cross-model nearest-shape transfer.
 const std = @import("std");
+const builtin = @import("builtin");
 const platform = @import("sys");
 const cg = @import("day0_cuda_codegen.zig");
 const Allocator = std.mem.Allocator;
@@ -124,7 +125,9 @@ pub fn parseCacheLine(line: []const u8) ?CacheEntry {
     const best_us = parseFloat(it.next()) orelse return null;
     const gain_pct = parseFloat(it.next()) orelse return null;
     const bit_exact = (parseInt(u8, it.next()) orelse return null) != 0;
+    if (k == 0 or n == 0 or bx == 0 or warps == 0 or cols == 0) return null;
     if (!std.math.isFinite(base_us) or !std.math.isFinite(best_us) or !std.math.isFinite(gain_pct)) return null;
+    if (base_us <= 0 or best_us <= 0 or gain_pct < 0) return null;
     return .{
         .kind = kind,
         .k = k,
@@ -162,29 +165,29 @@ pub const ScheduleCache = struct {
         self.count = 0;
     }
 
-    /// Loads existing entries from disk (ignoring malformed or missing files).
+    /// Loads existing entries from disk, refusing symlinks, non-regular files, and >2 MiB files.
     pub fn load(self: *ScheduleCache, gpa: Allocator, io: std.Io, path: ?[]const u8) void {
         self.count = 0;
         const p = path orelse return;
-        const f = std.Io.Dir.cwd().openFile(io, p, .{}) catch return;
-        defer f.close(io);
-        const st = f.stat(io) catch return;
-        const sz: usize = @intCast(@min(st.size, 2 * 1024 * 1024));
-        if (sz == 0) return;
-        const buf = gpa.alloc(u8, sz) catch return;
-        defer gpa.free(buf);
-        const got = f.readPositionalAll(io, buf, 0) catch return;
-        var lines = std.mem.splitScalar(u8, buf[0..got], '\n');
+        const data = readRegularNoFollow(gpa, io, p, 2 * 1024 * 1024) catch return;
+        defer gpa.free(data);
+        var lines = std.mem.splitScalar(u8, data, '\n');
         while (lines.next()) |line| {
             if (parseCacheLine(line)) |entry| _ = self.upsert(entry);
         }
     }
 
-    /// Atomically persists the cache via temp-file + fsync + rename; returns false on IO error.
+    /// Atomically persists the cache via temp-file + fsync + rename; refuses symlink targets.
     pub fn saveAtomic(self: *const ScheduleCache, gpa: Allocator, io: std.Io) bool {
         const p = self.path orelse return false;
         if (std.fs.path.dirname(p)) |dir| {
             std.Io.Dir.cwd().createDirPath(io, dir) catch return false;
+        }
+        if (std.Io.Dir.cwd().statFile(io, p, .{ .follow_symlinks = false })) |st| {
+            if (st.kind == .sym_link or st.kind != .file) return false;
+        } else |err| switch (err) {
+            error.FileNotFound => {},
+            else => return false,
         }
         var w: std.Io.Writer.Allocating = .init(gpa);
         defer w.deinit();
@@ -270,4 +273,31 @@ fn parseInt(comptime T: type, tok: ?[]const u8) ?T {
 
 fn parseFloat(tok: ?[]const u8) ?f64 {
     return std.fmt.parseFloat(f64, tok orelse return null) catch null;
+}
+
+fn readRegularNoFollow(gpa: Allocator, io: std.Io, path: []const u8, max_bytes: usize) ![]u8 {
+    const cwd = std.Io.Dir.cwd();
+    const parent_path = std.fs.path.dirname(path) orelse ".";
+    const leaf = std.fs.path.basename(path);
+    if (leaf.len == 0) return error.InvalidPath;
+    var parent_dir = try cwd.openDir(io, parent_path, .{ .follow_symlinks = false });
+    defer parent_dir.close(io);
+    const st = try parent_dir.statFile(io, leaf, .{ .follow_symlinks = false });
+    if (st.kind != .file or st.size == 0 or st.size > max_bytes) return error.InvalidCacheFile;
+    var f = if (comptime builtin.os.tag == .windows)
+        try parent_dir.openFile(io, leaf, .{ .allow_directory = false, .follow_symlinks = false })
+    else blk: {
+        var flags: std.posix.O = .{ .ACCMODE = .RDONLY, .NOFOLLOW = true, .NONBLOCK = true };
+        if (@hasField(std.posix.O, "CLOEXEC")) flags.CLOEXEC = true;
+        const fd = try std.posix.openat(parent_dir.handle, leaf, flags, 0);
+        break :blk std.Io.File{ .handle = fd, .flags = .{ .nonblocking = false } };
+    };
+    defer f.close(io);
+    const fst = try f.stat(io);
+    if (fst.kind != .file or fst.size == 0 or fst.size > max_bytes) return error.InvalidCacheFile;
+    const buf = try gpa.alloc(u8, @intCast(fst.size + 1));
+    defer gpa.free(buf);
+    const got = try f.readPositionalAll(io, buf, 0);
+    if (got > max_bytes) return error.InvalidCacheFile;
+    return gpa.dupe(u8, buf[0..got]);
 }

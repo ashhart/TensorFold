@@ -149,32 +149,72 @@ pub const Day0Backend = struct {
         const m_bytes = @as(usize, m_dim) * 2;
         const e_bytes = @as(usize, @max(c.experts, 16)) * 2;
 
-        const gdn_opt: ?dp.GdnScratch = if (c.linear_layers > 0) try dp.GdnScratch.init(dev, c, 1) else null;
+        var gdn_opt: ?dp.GdnScratch = if (c.linear_layers > 0) try dp.GdnScratch.init(dev, c, 1) else null;
+        errdefer if (gdn_opt) |*g| g.deinit();
         const b = try gpa.create(Day0Backend);
         errdefer gpa.destroy(b);
+
+        const tok_id_buf = try dev.buffer(16, opts);
+        errdefer tok_id_buf.deinit();
+        const hidden = try dev.buffer(h_bytes, opts);
+        errdefer hidden.deinit();
+        const residual = try dev.buffer(h_bytes, opts);
+        errdefer residual.deinit();
+        const norm_out = try dev.buffer(h_bytes, opts);
+        errdefer norm_out.deinit();
+        const q_buf = try dev.buffer(q_bytes, opts);
+        errdefer q_buf.deinit();
+        const q_gate_buf = if (c.attn_output_gate) try dev.buffer(2 * q_bytes, opts) else null;
+        errdefer if (q_gate_buf) |qb| qb.deinit();
+        const k_buf = try dev.buffer(kv_bytes, opts);
+        errdefer k_buf.deinit();
+        const v_buf = try dev.buffer(kv_bytes, opts);
+        errdefer v_buf.deinit();
+        const attn_out = try dev.buffer(q_bytes, opts);
+        errdefer attn_out.deinit();
+        const mlp_gate = try dev.buffer(m_bytes, opts);
+        errdefer mlp_gate.deinit();
+        const mlp_up = try dev.buffer(m_bytes, opts);
+        errdefer mlp_up.deinit();
+        const mlp_act = try dev.buffer(m_bytes, opts);
+        errdefer mlp_act.deinit();
+        const moe_logits = try dev.buffer(e_bytes, opts);
+        errdefer moe_logits.deinit();
+        const moe_ids = try dev.buffer(64, opts);
+        errdefer moe_ids.deinit();
+        const moe_weights = try dev.buffer(64, opts);
+        errdefer moe_weights.deinit();
+        const moe_exp_out = try dev.buffer(h_bytes, opts);
+        errdefer moe_exp_out.deinit();
+        const argmax_vals = try dev.buffer(ops.argmax_blocks * 4, opts);
+        errdefer argmax_vals.deinit();
+        const argmax_ids = try dev.buffer(ops.argmax_blocks * 4, opts);
+        errdefer argmax_ids.deinit();
+        const values = try gpa.alloc(f32, c.vocab);
+
         b.* = .{
             .gpa = gpa,
             .model = model,
             .myelin = myelin,
             .capacity = capacity,
-            .tok_id_buf = try dev.buffer(16, opts),
-            .hidden = try dev.buffer(h_bytes, opts),
-            .residual = try dev.buffer(h_bytes, opts),
-            .norm_out = try dev.buffer(h_bytes, opts),
-            .q_buf = try dev.buffer(q_bytes, opts),
-            .q_gate_buf = if (c.attn_output_gate) try dev.buffer(2 * q_bytes, opts) else null,
-            .k_buf = try dev.buffer(kv_bytes, opts),
-            .v_buf = try dev.buffer(kv_bytes, opts),
-            .attn_out = try dev.buffer(q_bytes, opts),
-            .mlp_gate = try dev.buffer(m_bytes, opts),
-            .mlp_up = try dev.buffer(m_bytes, opts),
-            .mlp_act = try dev.buffer(m_bytes, opts),
-            .moe_logits = try dev.buffer(e_bytes, opts),
-            .moe_ids = try dev.buffer(64, opts),
-            .moe_weights = try dev.buffer(64, opts),
-            .moe_exp_out = try dev.buffer(h_bytes, opts),
-            .argmax_vals = try dev.buffer(ops.argmax_blocks * 4, opts),
-            .argmax_ids = try dev.buffer(ops.argmax_blocks * 4, opts),
+            .tok_id_buf = tok_id_buf,
+            .hidden = hidden,
+            .residual = residual,
+            .norm_out = norm_out,
+            .q_buf = q_buf,
+            .q_gate_buf = q_gate_buf,
+            .k_buf = k_buf,
+            .v_buf = v_buf,
+            .attn_out = attn_out,
+            .mlp_gate = mlp_gate,
+            .mlp_up = mlp_up,
+            .mlp_act = mlp_act,
+            .moe_logits = moe_logits,
+            .moe_ids = moe_ids,
+            .moe_weights = moe_weights,
+            .moe_exp_out = moe_exp_out,
+            .argmax_vals = argmax_vals,
+            .argmax_ids = argmax_ids,
             .gdn_qkv = if (gdn_opt) |g| g.qkv else null,
             .gdn_qkv_act = if (gdn_opt) |g| g.qkv_act else null,
             .gdn_z = if (gdn_opt) |g| g.z else null,
@@ -182,7 +222,7 @@ pub const Day0Backend = struct {
             .gdn_b = if (gdn_opt) |g| g.b else null,
             .gdn_y = if (gdn_opt) |g| g.y else null,
             .gdn_out = if (gdn_opt) |g| g.out else null,
-            .values = try gpa.alloc(f32, c.vocab),
+            .values = values,
             .profile_trace = .{ .queue = model.queue, .enabled = false, .report_every = 0 },
         };
         return b;
@@ -280,7 +320,6 @@ pub const Day0Backend = struct {
         errdefer b.gpa.destroy(cache);
         cache.* = try Cache.init(b.model.device, b.model.cfg, cap);
         errdefer cache.deinit();
-        try b.caches.put(b.gpa, stream, cache);
         if (ids.len > 1) if (b.model.prefill_kernels) |*pk| {
             if (b.prefill_scratch == null) b.prefill_scratch = try dp.PrefillScratch.init(b.model.device, b.model.cfg, dpk.max_prefill_chunk);
             var off: usize = 0;
@@ -293,6 +332,7 @@ pub const Day0Backend = struct {
                 cache.len = @intCast(off);
                 lanes.prefill_widths.completed(b.gpa, stream, take);
             }
+            try insertCache(&b.caches, b.gpa, stream, cache);
             return;
         };
         for (ids, 0..) |tok, i| {
@@ -301,6 +341,15 @@ pub const Day0Backend = struct {
             cache.len = @intCast(i + 1);
             lanes.prefill_widths.completed(b.gpa, stream, 1);
         }
+        try insertCache(&b.caches, b.gpa, stream, cache);
+    }
+
+    fn insertCache(map: anytype, gpa: Allocator, stream: *lanes.Stream, cache: anytype) !void {
+        if (map.fetchRemove(stream)) |old| {
+            old.value.deinit();
+            gpa.destroy(old.value);
+        }
+        try map.put(gpa, stream, cache);
     }
 
     fn firstFn(ptr: *anyopaque, stream: *lanes.Stream, position: u64) !u64 {

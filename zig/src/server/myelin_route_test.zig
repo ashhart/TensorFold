@@ -132,3 +132,41 @@ test "myelin server: graph inspect reads the served model only, never a path fro
     try t.expectEqual(@as(u16, 200), (try post(srv, a, "/v1/myelin/graph/inspect", "{}", true, scope.full)).status);
     try t.expectEqualStrings("", e.inspected.?);
 }
+
+test "myelin server: keyless mutating POST routes refuse non-loopback callers" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var e: Engine = .{};
+    const srv = try serve(&e);
+    defer srv.deinit();
+
+    // Direct loopback keyless reset succeeds; remote/proxied keyless caller is refused 403 loopback_only.
+    try t.expectEqual(@as(u16, 200), (try post(srv, a, "/v1/myelin/reset", "{\"clear_cache\":true}", false, scope.full)).status);
+
+    var wire: Wire = .{ .a = a };
+    const body = "{\"clear_cache\":true}";
+    const headers = try a.dupe(http.Header, &.{
+        .{ .name = "Content-Length", .value = try std.fmt.allocPrint(a, "{d}", .{body.len}) },
+        .{ .name = "Forwarded", .value = "for=127.0.0.1" },
+    });
+    var conn: http.Conn = .{
+        .fd = -1,
+        .peer = "127.0.0.1",
+        .buf = try a.dupe(u8, body),
+        .end = body.len,
+        .gpa = a,
+        .version = "HTTP/1.1",
+        .method = "POST",
+        .path = "/v1/myelin/reset",
+        .headers = headers,
+        .write_hooks = .{ .ctx = &wire, .write = Wire.write },
+        .auth_enabled = false,
+        .key_scopes = scope.full,
+    };
+    routes.dispatch(srv, &conn, a);
+    const out = wire.bytes.items;
+    const at = std.mem.indexOf(u8, out, "\r\n\r\n") orelse return error.MissingHttpHead;
+    try t.expectEqual(@as(u16, 403), try std.fmt.parseInt(u16, out["HTTP/1.1 ".len..][0..3], 10));
+    try t.expect(std.mem.indexOf(u8, out[at + 4 ..], "loopback_only") != null);
+}

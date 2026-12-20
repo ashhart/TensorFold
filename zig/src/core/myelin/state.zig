@@ -452,9 +452,6 @@ pub const State = struct {
 
     pub fn saveCacheLocked(st: *State) void {
         const path = st.cache_path orelse return;
-        if (std.fs.path.dirname(path)) |dir| {
-            std.Io.Dir.cwd().createDirPath(st.io, dir) catch {};
-        }
         var out: std.Io.Writer.Allocating = .init(st.gpa);
         defer out.deinit();
         if (st.policy.commit_every != st.policy.commit_baseline) {
@@ -471,14 +468,15 @@ pub const State = struct {
                 .bit_exact = s.bit_exact,
             }) catch continue;
         }
-        std.Io.Dir.cwd().writeFile(st.io, .{ .sub_path = path, .data = out.written() }) catch {};
+        @import("cache_io.zig").writeAtomicPrivate(st.gpa, st.io, path, out.written()) catch {};
     }
 
     pub fn loadCache(st: *State, out: []fg.CacheEntry, policy_out: *?fg.PolicyCache) usize {
         policy_out.* = null;
         const path = st.cache_path orelse return 0;
         const suggestions = @import("transfer.zig");
-        const data = std.Io.Dir.cwd().readFileAlloc(st.io, path, st.gpa, .limited(2 << 20)) catch |err| switch (err) {
+        const cache_io = @import("cache_io.zig");
+        const data = cache_io.readRegularNoFollow(st.gpa, st.io, path, cache_io.max_cache_bytes) catch |err| switch (err) {
             error.FileNotFound => return suggestions.load(st.gpa, st.io, path, out, 0),
             else => return 0,
         };
