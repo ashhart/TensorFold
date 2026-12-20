@@ -168,6 +168,7 @@ pub const kernels = [_]Kernel{
     .{ .name = "nemotron_decision", .flags = glue, .min_sm = 80 }, // ours: Nemotron Decision glue and attention
     .{ .name = "lfm2_moe", .flags = glue }, // ours: LFM2.5-24B-A2B's router, Liquid's 3-tap conv and commit (liquid_conv.cuh)
     .{ .name = "dots_mocr", .flags = glue }, // ours: dots.mocr's text q|k|v RoPE, vision 2-D rotary and patch bias
+    .{ .name = "qwen3_vl", .src = "qwen3_vl/ops", .flags = glue, .min_sm = 80 }, // ours: Qwen3-VL QK-norm, 3D mRoPE [24,20,20], DeepStack
     .{ .name = "lfm3", .flags = glue }, // ours: LFM3's 7-tap Liquid conv and commit (liquid_conv.cuh)
     .{ .name = "vit", .flags = glue }, // ours: vision towers' LayerNorm, Linear epilogues, activations, unshuffle
     .{ .name = "moss_image", .flags = glue }, // ours: MOSS-Image's modulated norm, q/k rotary, situ, gated add

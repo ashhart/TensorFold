@@ -541,6 +541,7 @@ test {
     _ = media;
     _ = deepstack;
     _ = @import("qwen_cuda_test.zig");
+    _ = @import("qwen_cuda_attention.zig");
     _ = @import("qwen_video_settings_test.zig");
 }
 
@@ -586,14 +587,4 @@ test "a vision_config's tower is taken; other patches, depths, head widths and M
     const c2 = try parse(a, small);
     try std.testing.expectEqual(@as(usize, 64), c2.headDim());
     try std.testing.expectEqual(@as(usize, 24), c2.depth);
-}
-/// A Qwen-VL prompt's image rows on the device, shared by every CUDA family that runs this tower.
-pub const media = @import("qwen_cuda_media.zig");
-/// The completion policy the tower's owners follow: drain the stream, then the context, or end the process.
-pub const completion = @import("qwen_completion.zig");
-test {
-    _ = media;
-    _ = @import("qwen_cuda_test.zig");
-    _ = @import("qwen_cuda_attention.zig");
-    _ = @import("qwen_video_settings_test.zig");
 }
