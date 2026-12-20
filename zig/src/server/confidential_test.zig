@@ -514,8 +514,11 @@ test "confidential: DeepSeek's start-up inputs given as flags start with no TF_*
     defer arena.deinit();
     const a = arena.allocator();
     const sys = @import("sys");
-    defer for ([_][:0]const u8{ "TF_DSV41_ASSETS", "TF_DSV41_ENGRAM_DIR", "TF_EXPERIMENTAL" }) |name| {
-        _ = sys.env.unsetenv(name);
+    const names = [_][:0]const u8{ "TF_DSV41_ASSETS", "TF_DSV41_ENGRAM_DIR", "TF_EXPERIMENTAL" };
+    var saved: [names.len]?[:0]u8 = undefined;
+    for (names, &saved) |name, *s| s.* = if (sys.getenv(name)) |v| try a.dupeSentinel(u8, v, 0) else null;
+    defer for (names, saved) |name, s| {
+        _ = if (s) |v| sys.env.setenv(name, v, 1) else sys.env.unsetenv(name);
     };
     const on = try parse(a, &.{ "m", "--confidential", "--dsv41-assets", "/srv/assets", "--dsv41-engram-dir", "/srv/engram", "--experimental", "deepseek", "--prompt-cache-gib", "0" });
     try t.expectEqualStrings("/srv/assets", on.dsv41_assets.?);
