@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Muse-Glimmer-1.5 CUDA (`fractional_q4`, DFlash-2 trees, snapshots):** Added native 4-warp W4A16 MMA prefill, unified striped Split-KV FlashAttention-2, 16-node 0-ULP DFlash-2 speculative trees, 128-row copy speculation, 0-spill GPU top-k sampling, and host-RAM prompt-cache snapshots.
+
 - perf(nemochonk_cuda): bit-exact Blackwell sm_121 cp.async + swizzled ldmatrix MMA, LBF11, GDP, and DSA (#10918)
 
 - nemochonk: Tekken v15 native MODEL_SETTINGS json_schema, canonical AVAILABLE_TOOLS, and turn merging (#10920)
