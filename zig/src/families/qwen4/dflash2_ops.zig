@@ -7,6 +7,7 @@ const ck = @import("qwen27_dflash").checkpoint;
 const cfg = @import("config.zig");
 const gather = @import("dflash2_tap_gather.zig");
 const batch_ops = @import("dflash2_ops_batch.zig");
+pub const max_streams = @import("dflash2_drafter.zig").max_streams;
 
 /// Rows one absorb pass takes; the drafter appends longer spans in pieces of this size.
 pub const absorb_rows = 128;
@@ -68,7 +69,7 @@ pub fn Ops(comptime E: type, comptime K: type) type {
         caches: []Cache,
         cap: usize,
         views: std.ArrayList(T) = .empty,
-        batch_caches: [8]u64 = @splat(0),
+        batch_caches: [max_streams]u64 = @splat(0),
         batch_count: usize = 0,
         frame: u64 = 0,
         submitted: bool = true,
@@ -80,7 +81,7 @@ pub fn Ops(comptime E: type, comptime K: type) type {
         /// Uploads the draft's tensors (matrices bf16 or OTF-Q8, norms f32); codebooks stay with the host selector.
         pub fn init(a: std.mem.Allocator, e: *E, k: *K, g: *const dw.Graph, streams: usize) !*Self {
             const c = g.config;
-            if (c.variant != .dflash2 or c.hidden != e.c.hidden or streams == 0) return error.DFlash2Target;
+            if (c.variant != .dflash2 or c.hidden != e.c.hidden or streams == 0 or streams > max_streams) return error.DFlash2Target;
             const o = try a.create(Self);
             errdefer a.destroy(o);
             const cap = @as(usize, c.span()) - 1 + absorb_rows;
@@ -459,16 +460,15 @@ pub fn Ops(comptime E: type, comptime K: type) type {
         fn contextBegin(p: *anyopaque, context: op.Context) !u64 {
             const o = of(p);
             if (o.failed) return error.DFlash2DeviceFailed;
+            if (o.batch_count >= o.batch_caches.len) return error.BadDraftContext;
             const x = try o.cacheOf(context.cache);
             if (x.pending or x.staged != null) return error.BadDraftContext;
             // nothing kept: the cache re-bases on the drafter's context
             if (x.begin == x.end and context.begin == context.end) x.* = .{ .keys = x.keys, .values = x.values, .begin = context.end, .end = context.end, .open = true };
             if (x.end != context.end or x.begin > context.begin) return error.BadDraftContext;
             x.pending = true;
-            if (o.batch_count < o.batch_caches.len) {
-                o.batch_caches[o.batch_count] = context.cache;
-                o.batch_count += 1;
-            }
+            o.batch_caches[o.batch_count] = context.cache;
+            o.batch_count += 1;
             return context.cache;
         }
         /// Rows at `positions` into the layer's ring; a committed context names which of them are kept.
@@ -544,8 +544,8 @@ pub fn Bound(comptime O: type, comptime A: type, comptime L: type) type {
         }
         fn tapsStacked(p: *anyopaque, streams: []const *L.Stream, starts: []const u64, counts: []const u32) !op.View {
             const b = of(p);
-            if (streams.len == 0 or streams.len > 8) return error.DFlash2AbsorbRows;
-            var slots: [8]*const O.Slot = undefined;
+            if (streams.len == 0 or streams.len > max_streams) return error.DFlash2AbsorbRows;
+            var slots: [max_streams]*const O.Slot = undefined;
             for (streams, 0..) |s, i| slots[i] = try b.slot(s);
             return b.ops.tapViewStacked(slots[0..streams.len], starts, counts);
         }

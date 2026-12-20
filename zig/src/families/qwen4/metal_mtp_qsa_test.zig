@@ -315,6 +315,12 @@ test "Qwen4 MTP route and down_combine: 0-ULP parity with mtp_host and fail-clos
         .{ .h = 64, .inter = 128, .streams = 4, .ne = 16, .tk = 8, .fold = 1, .inj = 1, .rm = 1 },
         .{ .h = 19, .inter = 73, .streams = 2, .ne = 7, .tk = 3, .fold = 1, .inj = 0, .rm = 0 },
         .{ .h = 32, .inter = 24, .streams = 1, .ne = 4, .tk = 1, .fold = 0, .inj = 0, .rm = 0 },
+        .{ .h = 19, .inter = 73, .streams = 1, .ne = 7, .tk = 3, .fold = 1, .inj = 1, .rm = 0 },
+        .{ .h = 19, .inter = 73, .streams = 8, .ne = 7, .tk = 3, .fold = 1, .inj = 1, .rm = 0 },
+        .{ .h = 19, .inter = 73, .streams = 16, .ne = 7, .tk = 3, .fold = 1, .inj = 1, .rm = 0 },
+        .{ .h = 19, .inter = 73, .streams = 32, .ne = 7, .tk = 3, .fold = 1, .inj = 1, .rm = 1 },
+        .{ .h = 19, .inter = 73, .streams = 64, .ne = 7, .tk = 3, .fold = 1, .inj = 1, .rm = 0 },
+        .{ .h = 19, .inter = 73, .streams = 64, .ne = 7, .tk = 3, .fold = 1, .inj = 1, .rm = 1 },
     };
     for (cases) |c| {
         const acts = try t.allocator.alloc(u16, c.tk * c.inter);
