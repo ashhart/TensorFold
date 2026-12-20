@@ -26,6 +26,17 @@ inline float4 mg_load_bf16x4(device const bfloat* p) {
       float(as_type<bfloat>(u.w)));
 }
 
+// Byte-aligned 4-bf16 loads (safe for zero-copy mmap of unaligned safetensors shards).
+inline uint2 mg_load_unaligned_u16x4(device const uchar* p) {
+  const uint w0 = uint(p[0]) | (uint(p[1]) << 8) | (uint(p[2]) << 16) | (uint(p[3]) << 24);
+  const uint w1 = uint(p[4]) | (uint(p[5]) << 8) | (uint(p[6]) << 16) | (uint(p[7]) << 24);
+  return uint2(w0, w1);
+}
+
+inline float4 mg_load_unaligned_bf16x4(device const uchar* p) {
+  return mg_bf16x4(mg_load_unaligned_u16x4(p));
+}
+
 inline uint2 mg_pack_bf4(float4 v) {
   return uint2(
       as_type<uint>(bfloat2(bfloat(v.x), bfloat(v.y))),

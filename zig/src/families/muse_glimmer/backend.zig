@@ -249,6 +249,9 @@ pub const Metal = struct {
         try m.scratch.load(&m.state, segments, ids);
         const pool = mtl.objc.Pool.push();
         defer pool.pop();
+        const rname: []const u8 = if (m.scratch.rows == 1) "decode1" else if (m.scratch.rows <= 16) "verify16" else "prefill";
+        m.queue.roundBegin(rname);
+        defer m.queue.roundEnd();
         const cb = m.queue.commandBufferUnretained();
         const enc = cb.compute(.concurrent);
         forward.encode(m.model, m.k, &m.state, &m.scratch, enc, .{
@@ -328,6 +331,8 @@ pub const Metal = struct {
         if (anchor_tok >= m.model.c.vocab) return error.MuseGlimmerTokenOutOfRange;
         const pool = mtl.objc.Pool.push();
         defer pool.pop();
+        m.queue.roundBegin("draft15");
+        defer m.queue.roundEnd();
         const cb = m.queue.commandBufferUnretained();
         const enc = cb.compute(.concurrent);
         dr.encodeDraft(
