@@ -371,7 +371,9 @@ fn openInternal(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, why: *[]c
     defer if (!opened) h.model.deinit();
 
     const arch = if (cfg.model_type.len > 0) cfg.model_type else o.model_type;
-    h.tuner = try my.day0_tuner.Day0CudaTuner.init(gpa, io, sm, chip_name, arch, max_smem, o.myelin_cache_dir, !o.myelin_no_cache);
+    const tuning_on = tuningEnabled(o);
+    const cache_on = cacheEnabled(o);
+    h.tuner = try my.day0_tuner.Day0CudaTuner.init(gpa, io, sm, chip_name, arch, max_smem, if (cache_on) o.myelin_cache_dir else null, cache_on);
     defer if (!opened) h.tuner.deinit();
     h.engine = try my.day0_backend.Day0CudaEngine.init(gpa, &h.driver, &h.nv, h.model, &h.tuner);
     defer if (!opened) h.engine.deinit();
@@ -382,7 +384,8 @@ fn openInternal(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, why: *[]c
 
     const w_gib = @as(f64, @floatFromInt(h.model.weight_bytes)) / (1 << 30);
     const cache_label = h.tuner.cache.path orelse "disabled";
-    h.startup = try std.fmt.allocPrint(gpa, "Myelin Day-0 CUDA ({s}, {d}L, {d:.2} GiB, ctx {d} on {s} sm_{d}; live 0-ULP NVRTC autotuner ON, cache={s})", .{ arch, cfg.layers, w_gib, ctx_win, chip_name, sm, cache_label });
+    const tuner_label = if (tuning_on) "live 0-ULP NVRTC autotuner ON" else "baseline kernels (pass --myelin to enable tuning and API)";
+    h.startup = try std.fmt.allocPrint(gpa, "Myelin Day-0 CUDA ({s}, {d}L, {d:.2} GiB, ctx {d} on {s} sm_{d}; {s}, cache={s})", .{ arch, cfg.layers, w_gib, ctx_win, chip_name, sm, tuner_label, cache_label });
     defer if (!opened) gpa.free(h.startup);
 
     h.gpa = gpa;
@@ -392,43 +395,56 @@ fn openInternal(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, why: *[]c
     h.tokens = @splat(0);
     h.next_tok = 0;
     h.clock = .{ .io = io };
-    h.continuous = true;
-    h.baseline_only = false;
+    h.continuous = tuning_on;
+    h.baseline_only = !tuning_on;
     h.core = lanes.Engine.init(gpa, &h.cfg, h.backend(), h.clock.clock());
     defer if (!opened) h.core.deinit();
     h.host = api.LaneHost.init(gpa, io, &h.core, .{ .lanes = 1, .context_window = ctx_win, .prefill_step = 64, .structures = true, .startup = h.startup });
     h.host.on_thread = .{ .ctx = h, .run = Host.initThread };
     h.host.memory = .{ .read = family_memory.read };
-    h.host.myelin = .{
-        .api = .{
-            .ctx = h,
-            .vtable = &.{
-                .status_json = Host.statusJsonFn,
-                .source_json = Host.nullSourceFn,
-                .source_open_json = Host.nullSourceFn,
-                .events_sse = Host.emptySseFn,
-                .install_json = Host.stubInstallFn,
-                .uninstall_json = Host.stubTargetFn,
-                .check_json = Host.stubTargetFn,
-                .receipts_json = Host.emptyJsonFn,
-                .graph_json = Host.emptyJsonFn,
-                .inspect_graph_json = Host.stubDirFn,
-                .fuse_json = Host.stubFuseFn,
-                .export_pckg_json = Host.exportPckgJsonFn,
-                .request_profile = Host.noopFn,
-                .set_mode = Host.setModeFn,
-                .set_continuous = Host.setContinuousFn,
-                .rollback = Host.rollbackFn,
-                .trigger_step = Host.noopFn,
-                .reset = Host.resetFn,
+    if (tuning_on) {
+        h.host.myelin = .{
+            .api = .{
+                .ctx = h,
+                .vtable = &.{
+                    .status_json = Host.statusJsonFn,
+                    .source_json = Host.nullSourceFn,
+                    .source_open_json = Host.nullSourceFn,
+                    .events_sse = Host.emptySseFn,
+                    .install_json = Host.stubInstallFn,
+                    .uninstall_json = Host.stubTargetFn,
+                    .check_json = Host.stubTargetFn,
+                    .receipts_json = Host.emptyJsonFn,
+                    .graph_json = Host.emptyJsonFn,
+                    .inspect_graph_json = Host.stubDirFn,
+                    .fuse_json = Host.stubFuseFn,
+                    .export_pckg_json = Host.exportPckgJsonFn,
+                    .request_profile = Host.noopFn,
+                    .set_mode = Host.setModeFn,
+                    .set_continuous = Host.setContinuousFn,
+                    .rollback = Host.rollbackFn,
+                    .trigger_step = Host.noopFn,
+                    .reset = Host.resetFn,
+                },
             },
-        },
-        .has_work = Host.hasWorkFn,
-        .step = Host.stepFn,
-    };
+            .has_work = Host.hasWorkFn,
+            .step = Host.stepFn,
+        };
+    }
     try h.host.start();
     opened = true;
     return .{ .engine = h.host.engine(), .close = Host.close, .ctx = h, .halt = Host.halt };
+}
+
+/// Day-0 CUDA live tuning and `/v1/myelin` API activate only when `--myelin` is passed.
+pub fn tuningEnabled(o: api.Open) bool {
+    return o.myelin;
+}
+
+/// Day-0 CUDA disk caching requires `--myelin`, an explicit `--myelin-cache-dir`, and no `--myelin-no-cache`.
+pub fn cacheEnabled(o: api.Open) bool {
+    const dir = o.myelin_cache_dir orelse return false;
+    return o.myelin and !o.myelin_no_cache and dir.len > 0;
 }
 
 /// Explicit `--myelin-day0` open entry point on CUDA.
@@ -514,4 +530,13 @@ test "day0 cuda fallback: prefill cache error unwind never leaves dangling map e
     try std.testing.expect(freed_ok);
     try std.testing.expect(!freed_rep);
     try std.testing.expectEqual(@as(usize, 1), map.count());
+}
+
+test "day0 cuda: live tuning, /v1/myelin API, and disk cache require explicit --myelin and --myelin-cache-dir" {
+    try std.testing.expect(!tuningEnabled(.{ .dir = "/tmp/m", .model_type = "llama", .myelin_day0 = true }));
+    try std.testing.expect(tuningEnabled(.{ .dir = "/tmp/m", .model_type = "llama", .myelin_day0 = true, .myelin = true }));
+    try std.testing.expect(!cacheEnabled(.{ .dir = "/tmp/m", .model_type = "llama", .myelin_day0 = true, .myelin_cache_dir = "/tmp/c" }));
+    try std.testing.expect(!cacheEnabled(.{ .dir = "/tmp/m", .model_type = "llama", .myelin_day0 = true, .myelin = true }));
+    try std.testing.expect(!cacheEnabled(.{ .dir = "/tmp/m", .model_type = "llama", .myelin_day0 = true, .myelin = true, .myelin_cache_dir = "/tmp/c", .myelin_no_cache = true }));
+    try std.testing.expect(cacheEnabled(.{ .dir = "/tmp/m", .model_type = "llama", .myelin_day0 = true, .myelin = true, .myelin_cache_dir = "/tmp/c" }));
 }
