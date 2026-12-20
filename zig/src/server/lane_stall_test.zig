@@ -265,10 +265,16 @@ test "lane sentinel HTTP: stalled scoring refuses a second rerank and decision, 
 const Pace = struct {
     ms: i64,
     calls: std.atomic.Value(usize) = .init(0),
-    fn hook(p: *anyopaque, _: *lanes.Stream, _: usize) void {
+    hold_last: bool = false,
+    release: std.atomic.Value(bool) = .init(false),
+    fn hook(p: *anyopaque, _: *lanes.Stream, chunk: usize) void {
         const x: *@This() = @ptrCast(@alignCast(p));
         _ = x.calls.fetchAdd(1, .acq_rel);
         std.Io.sleep(t.io, .fromMilliseconds(x.ms), .awake) catch {};
+        // Keep the whole-fill scope open until the checking thread observes the sentinel.
+        if (x.hold_last and chunk == 9) {
+            while (!x.release.load(.acquire)) std.Io.sleep(t.io, .fromMilliseconds(1), .awake) catch {};
+        }
     }
 };
 
@@ -279,7 +285,7 @@ fn pacedPrompt(stepped: bool) !struct { stalls: ?u64, healthy: bool, calls: usiz
     defer cfg.deinit(a);
     var target: lanes.fake.Fake = .{ .gpa = a, .prefill_chunks = 10 };
     defer target.deinit();
-    var pace: Pace = .{ .ms = 60 };
+    var pace: Pace = .{ .ms = 60, .hold_last = !stepped };
     target.prefill_hook = Pace.hook;
     target.prefill_hook_ctx = &pace;
     var clock: lanes.fake.FixedClock = .{};
@@ -288,6 +294,7 @@ fn pacedPrompt(stepped: bool) !struct { stalls: ?u64, healthy: bool, calls: usiz
     var host = api.LaneHost.init(a, t.io, &core, .{ .lanes = 1 });
     try host.start();
     defer host.stop();
+    defer pace.release.store(true, .release);
     const engine = host.engine();
     try engine.vtable.configure_stall.?(engine.ctx, .{ .timeout_ns = 300 * std.time.ns_per_ms, .family = "fixture" });
     const prompt = try a.alloc(u32, 1024);
@@ -302,6 +309,7 @@ fn pacedPrompt(stepped: bool) !struct { stalls: ?u64, healthy: bool, calls: usiz
         if (done.done.load(.acquire)) break;
         engine.status(&status, &.{});
         healthy = healthy and status.healthy;
+        if (!status.healthy) pace.release.store(true, .release);
         std.Io.sleep(t.io, .fromMilliseconds(2), .awake) catch {};
     } else return error.TimedOut;
     engine.status(&status, &.{});

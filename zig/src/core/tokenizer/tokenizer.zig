@@ -574,6 +574,7 @@ test "an added token whose new id would be 2^32 - 1 or more is refused, not wrap
 }
 
 test {
+    _ = tekken;
     _ = @import("tokenizer_test.zig");
     _ = @import("json_depth.zig");
     _ = @import("masked_test.zig");
