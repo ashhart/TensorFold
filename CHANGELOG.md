@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- minimax_m3(cuda): add opt-in --moe-top-k served routed-expert width with topk-wide selection and normalization, off-family refusal, and TP width binding (#10515, carries #7910, thanks @joshuaswarren)
+
 - Add Tekken v15 HF ByteLevel grammar metadata, parallel 15-node Tree-MTP transitions, Mistral auto tool grammar/scanner fixes, and stall test barrier (#10805)
 
 - Add independent HF/PyTorch Day-0 parity harness with 6 Metal+CUDA dense/MoE receipts and fix day0_add_norm reduction invariance (#10808)
