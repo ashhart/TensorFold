@@ -145,7 +145,9 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
     h.host = api.LaneHost.init(gpa, io, &h.core, .{ .lanes = streams, .context_window = @intCast(window), .prefill_step = @intCast(chunk), .structures = true, .logprobs = true });
     // prompt chunks change arithmetic with their rows; row prompts do not (one-row bits), so they keep at any row
     const rules: api.prompt_cache.Rules = if (model.config.row_prompts) rowRules(@intCast(chunk)) else .{ .lookahead = 0, .planned = true, .grid = @intCast(chunk), .min_prompt = 0 };
-    lane_host.attachPromptCache(Host, h, gpa, lane_host.cacheCap(o.prompt_cache_gib, budget), budget, rules);
+    h.cache = null;
+    h.cache_cap = lane_host.cacheCap(o.prompt_cache_gib, budget);
+    lane_host.attachPromptCache(Host, h, gpa, budget, rules);
     errdefer if (h.cache) |*store| store.deinit();
     try fl.residency.hold(h);
     errdefer fl.residency.drop(h);
