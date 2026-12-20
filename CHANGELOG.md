@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Pull & HTTP hardening: fix duplicate-SHA256 LFS races, refused tool-stream flush, `.incomplete`/`206` validation, Hub URL escaping, and `Connection`/`CONNECT` guards (#10464)
+
 - Replaced quadratic at-capacity `prefix_index` LRU eviction scans with an exact lazy min-heap ordered by `(touch tick, physical id)` (#10867, carries #10859).
 
 - fix(tools): validate qr_collect server origins, payloads, follow batches, and Unix sockets (#9640).
