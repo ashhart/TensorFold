@@ -317,10 +317,7 @@ pub const Attention = struct {
     pub const tile_rows: u64 = tile_max_rows;
     /// The tiled score scratch's size in f32 words, for the gate's full-scratch fetch.
     pub const score_scratch_words: u64 = query_heads * tile_max_rows * max_visible_keys;
-    // selected position instead of visiting every cache row — the actual-cpp
-    // FC_flash_attn_ext_vec_row_list mechanism. index < 0 skips the slot; rows clamp
-    // to capacity-1. No gather pass materializes the picked rows; K/V traffic is the
-    // selected list only. matrix_k carries the list length, dims the row clamp bound.
+    // Row-list decode: i32 index per picked key (<0 skips, clamp capacity-1); matrix_k = list len, dims = clamp bound.
     pub fn attendIndexed(a: *Attention, cmds: *Commands, y: View, queries: View, cache_keys: View, cache_values: View, indices: *const Buffer, sel: u64, capacity: u64, timeout_ns: u64) Error!void {
         _ = try indexedAttendPlan(sel, capacity, queries.elements, y.elements, cache_keys.elements, cache_values.elements, indices.len);
         if (y.kind != .bf16 or queries.kind != .bf16) return error.Invalid;
@@ -442,9 +439,7 @@ pub fn attendPlan(prefix: u64, rows: u64, capacity: u64, q_elements: u64, y_elem
     return .{ .rows = @intCast(rows), .total_keys = try ops_mod.cast32(total) };
 }
 
-/// Row-list decode geometry: the picked-key list caps at 2048 entries (the QSA
-/// pick bound upstream), each i32; the cache and one-query activations are checked
-/// against the same shapes attendNative requires. Pure and host-tested.
+/// Row-list decode geometry: picked-key list caps at 2048 i32 entries (QSA pick bound); attendNative shape checks.
 pub const max_indexed_keys: u64 = 2048;
 pub const IndexedAttendPlan = struct { sel: u32 };
 
@@ -579,8 +574,7 @@ test "indexedAttendPlan bounds the pick list and checks the one-query shapes" {
 
 test "indexed decode source reads a row index per picked key and skips padded slots" {
     const src = @import("vulkan_comp_sources").sdpa_decode_indexed;
-    // The port contract: index list at binding 4, base offset from lhs_size,
-    // negative entries skipped, rows clamped to dims-1 before the K/V read.
+    // Port contract: index list at binding 4, offset lhs_size; negative skipped; rows clamped to dims-1.
     try testing.expect(std.mem.indexOf(u8, src, "index_data.values[params.lhs_size + key]") != null);
     try testing.expect(std.mem.indexOf(u8, src, "if (row >= 0)") != null);
     try testing.expect(std.mem.indexOf(u8, src, "min(uint(row), params.dims - 1u)") != null);

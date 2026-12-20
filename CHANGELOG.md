@@ -6,6 +6,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Raise GitHub Actions `zig-windows` job timeout from 90 to 150 minutes so cold-cache Windows host and `native-cpu` builds finish and populate cache (#10904).
 
+- vulkan: row-list decode SDPA (sdpa_indexed) — i32 row-index per picked key, no gather pass (tracks #2444) (#10875)
+
 - flashnext(cuda): verify FP8 switch parity contract (Refs #6884) (#9968)
 
 - Pull & HTTP hardening: fix duplicate-SHA256 LFS races, refused tool-stream flush, `.incomplete`/`206` validation, Hub URL escaping, and `Connection`/`CONNECT` guards (#10464)
