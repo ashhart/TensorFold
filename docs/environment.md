@@ -656,6 +656,32 @@ is invalid where the registry row does not admit it (same as other strict family
 
 See [NemoChonk 95B recipe](recipes/nemochonk-95b.md) for architecture context; CUDA kernels landed in #10647.
 
+### SiOQ-DynaMoE core settings
+
+Strict default-off registry rows for the host-only SiOQ-DynaMoE primitives (`SIQPROF2`, dual-clock Soft-LRU eviction,
+and optional `SIQKVMN1` KV channel-mean centering). Blank text is refused on every row.
+
+| Setting | Accepted value | Default | Effect |
+| --- | --- | --- | --- |
+| `TF_SIOQ_DYNAMOE_MODE` | `off`, `0`, `static`, `pinned`, or `adaptive` | `off` | Selects DynaMoE hot-pool residency mode; unset or `off`/`0` keeps default serving unchanged. |
+| `TF_SIOQ_DYNAMOE_HOT_GIB` | Whole integer `0..512` | `0` | Fixed hot-pool budget in GiB. |
+| `TF_SIOQ_DYNAMOE_HOT_SPLIT` | `auto`, `triple`, `hybrid21`, or `down` | `auto` | Slab layout split between 3-slab full experts and 1-slab down projections. |
+| `TF_SIOQ_DYNAMOE_SLOTS` | Whole integer `0..65535` | `0` | Explicit hot-pool slot count cap (`0` derives from budget). |
+| `TF_SIOQ_DYNAMOE_STAGING` | Whole integer `0..4096` | `0` | Staging slot count reserved for adaptive promotion. |
+| `TF_SIOQ_DYNAMOE_PIN_PCT` | Whole integer `0..100` | `70` | Percentage of highest-scored active hot slots pinned eviction-immune. |
+| `TF_SIOQ_DYNAMOE_LRU_STEPS` | Positive finite real | `256.0` | Step-clock exponential decay constant `tau_steps` for Soft-LRU scoring. |
+| `TF_SIOQ_DYNAMOE_LRU_SEC` | Finite real `0..86400` | `180.0` | Wall-clock exponential decay constant `tau_sec` in seconds for Soft-LRU scoring. |
+| `TF_SIOQ_DYNAMOE_STALE_STEPS` | Whole unsigned 64-bit integer | `512` | Idle step count threshold before a slot is classified as stale. |
+| `TF_SIOQ_DYNAMOE_STALE_SEC` | Finite real `0..86400` | `300.0` | Idle wall-clock threshold in seconds before a slot is classified as stale. |
+| `TF_SIOQ_DYNAMOE_STEP_CLOCK_ONLY` | Exactly `0` or `1` | `0` | `1` ignores wall-clock time for deterministic step-only eviction decisions. |
+| `TF_SIOQ_DYNAMOE_PROFILE` | Path without control characters | Unset | Optional `SIQPROF2` CRC32C-verified domain prototype bank file. |
+| `TF_SIOQ_DYNAMOE_COMMIT` | `async` or `prefill_sync` | `async` | Commit synchronization mode for hot-pool updates. |
+| `TF_SIOQ_DYNAMOE_FREEZE` | Exactly `0` or `1` | `0` | `1` freezes hot-pool residency updates. |
+| `TF_SIOQ_DYNAMOE_STATS` | Exactly `0` or `1` | `0` | `1` enables DynaMoE residency statistics reporting. |
+| `TF_SIOQ_DYNAMOE_LANE_LEASE` | Exactly `0` or `1` | `0` | `1` prevents eviction of slots holding active lane leases. |
+| `TF_SIOQ_DYNAMOE_LEASE_HORIZON` | Whole integer `0..65535` | `64` | Lease horizon in decode steps. |
+| `TF_SIOQ_KV_MEAN` | Exactly `0` or `1` | `0` | `1` enables optional `SIQKVMN1` KV channel-mean centering; `0` is a bit-exact no-op. |
+
 ### Qwen mapped-host KV capacity mode
 
 `TF_QWEN_KV_HOST=1` opts the dense and MoE CUDA hybrids into mapped pinned-host KV pages (#2637).
