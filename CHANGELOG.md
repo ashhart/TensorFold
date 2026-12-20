@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Optimize core EXL3 Metal 4 NAX decode/verify (0-ULP) and add opt-in seq_128x64 prefill (mrv777) (#10836)
+
 - Share kept_disk range copy, validation, and rows.Options helpers across disk adapters (lxman) (#10834)
 
 - Wire opt-in --auto-serve-tuner (off|shadow|canary) into live LaneHost with single-knob prefill_chunk canary and automatic rollback (#10810)
