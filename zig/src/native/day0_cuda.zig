@@ -70,6 +70,16 @@ const Host = struct {
         of(p).host.halt(reason);
     }
 
+    fn freeCache(h: *Host, c: *my.day0_backend.StreamCache) void {
+        if (c.has_paged_slot) {
+            h.engine.paged_kv.releaseStream(c.paged_slot);
+            c.has_paged_slot = false;
+        }
+        c.deinitHost(h.gpa);
+        c.deinit();
+        h.gpa.destroy(c);
+    }
+
     fn close(p: *anyopaque) void {
         const h = of(p);
         h.host.stop();
@@ -78,10 +88,7 @@ const Host = struct {
         h.core.deinit();
         h.cfg.deinit(h.gpa);
         var it = h.caches.valueIterator();
-        while (it.next()) |c| {
-            c.*.deinit();
-            h.gpa.destroy(c.*);
-        }
+        while (it.next()) |c| h.freeCache(c.*);
         h.caches.deinit(h.gpa);
         h.gpa.free(h.values);
         h.engine.deinit();
@@ -151,15 +158,24 @@ const Host = struct {
         const cache = try h.gpa.create(my.day0_backend.StreamCache);
         errdefer h.gpa.destroy(cache);
         cache.* = try my.day0_backend.StreamCache.init(&h.driver, h.model, cap);
-        errdefer cache.deinit();
+        errdefer {
+            if (cache.has_paged_slot) h.engine.paged_kv.releaseStream(cache.paged_slot);
+            cache.deinitHost(h.gpa);
+            cache.deinit();
+        }
         try h.engine.forwardPrefill(cache, ids, 0, true, nowNs(h.io));
-        try insertCache(&h.caches, h.gpa, stream, cache);
+        try insertCache(&h.caches, h.gpa, &h.engine.paged_kv, stream, cache);
         errdefer _ = h.caches.remove(stream);
         lanes.prefill_widths.completed(h.gpa, stream, ids.len);
     }
 
-    fn insertCache(map: anytype, gpa: Allocator, stream: *lanes.Stream, cache: anytype) !void {
+    fn insertCache(map: anytype, gpa: Allocator, paged_kv: anytype, stream: *lanes.Stream, cache: anytype) !void {
         if (map.fetchRemove(stream)) |old| {
+            if (@hasField(@TypeOf(old.value.*), "has_paged_slot") and old.value.has_paged_slot) {
+                paged_kv.releaseStream(old.value.paged_slot);
+                old.value.has_paged_slot = false;
+            }
+            if (@hasDecl(@TypeOf(old.value.*), "deinitHost")) old.value.deinitHost(gpa);
             old.value.deinit();
             gpa.destroy(old.value);
         }
@@ -237,10 +253,7 @@ const Host = struct {
     fn releaseFn(p: *anyopaque, stream: *lanes.Stream) void {
         const h = of(p);
         h.bind();
-        if (h.caches.fetchRemove(stream)) |e| {
-            e.value.deinit();
-            h.gpa.destroy(e.value);
-        }
+        if (h.caches.fetchRemove(stream)) |e| h.freeCache(e.value);
     }
 
     fn hasWorkFn(p: *anyopaque) bool {
@@ -482,53 +495,75 @@ test "day0 cuda fallback: refuses unsupported flags before device access and pre
     defer tmp.cleanup();
     const dir = try tmp.dir.realPathFileAlloc(io, ".", std.testing.allocator);
     defer std.testing.allocator.free(dir);
-    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = "{\"model_type\":\"bad_arch\",\"kv_lora_rank\":512}" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = "{\"model_type\":\"bad_arch\",\"encoder_config\":{}}" });
     problem = "";
     const bad = try tryOpenFallback(a, std.testing.allocator, io, .{ .dir = dir, .model_type = "bad_arch" }, &problem);
     try std.testing.expect(bad == null);
-    try std.testing.expect(std.mem.indexOf(u8, problem, "kv_lora_rank") != null);
+    try std.testing.expect(std.mem.indexOf(u8, problem, "encoder_config") != null);
 }
 
 test "day0 cuda fallback: prefill cache error unwind never leaves dangling map entry" {
+    const DummyPaged = struct {
+        released_slot: ?u32 = null,
+        pub fn releaseStream(self: *@This(), slot: u32) void {
+            self.released_slot = slot;
+        }
+    };
     const DummyCache = struct {
         freed: *bool,
+        host_freed: *bool,
+        has_paged_slot: bool = true,
+        paged_slot: u32 = 3,
+        pub fn deinitHost(self: *@This(), _: Allocator) void {
+            self.host_freed.* = true;
+        }
         pub fn deinit(self: *@This()) void {
             self.freed.* = true;
         }
     };
     const Runner = struct {
-        fn prefill(gpa: Allocator, map: *std.AutoHashMapUnmanaged(*lanes.Stream, *DummyCache), s: *lanes.Stream, freed: *bool, fail: bool) !void {
+        fn prefill(gpa: Allocator, map: *std.AutoHashMapUnmanaged(*lanes.Stream, *DummyCache), paged: *DummyPaged, s: *lanes.Stream, freed: *bool, host_freed: *bool, fail: bool) !void {
             const c = try gpa.create(DummyCache);
             errdefer gpa.destroy(c);
-            c.* = .{ .freed = freed };
-            errdefer c.deinit();
+            c.* = .{ .freed = freed, .host_freed = host_freed };
+            errdefer {
+                if (c.has_paged_slot) paged.releaseStream(c.paged_slot);
+                c.deinitHost(gpa);
+                c.deinit();
+            }
             if (fail) return error.PrefillFailed;
-            try Host.insertCache(map, gpa, s, c);
+            try Host.insertCache(map, gpa, paged, s, c);
         }
     };
     var map: std.AutoHashMapUnmanaged(*lanes.Stream, *DummyCache) = .empty;
     defer {
         var it = map.valueIterator();
         while (it.next()) |cp| {
+            cp.*.deinitHost(std.testing.allocator);
             cp.*.deinit();
             std.testing.allocator.destroy(cp.*);
         }
         map.deinit(std.testing.allocator);
     }
+    var paged: DummyPaged = .{};
     const fake_stream: *lanes.Stream = @ptrFromInt(0x1000);
     var freed = false;
-    try std.testing.expectError(error.PrefillFailed, Runner.prefill(std.testing.allocator, &map, fake_stream, &freed, true));
-    try std.testing.expect(freed);
+    var host_freed = false;
+    try std.testing.expectError(error.PrefillFailed, Runner.prefill(std.testing.allocator, &map, &paged, fake_stream, &freed, &host_freed, true));
+    try std.testing.expect(freed and host_freed and paged.released_slot == 3);
     try std.testing.expectEqual(@as(usize, 0), map.count());
 
+    paged.released_slot = null;
     var freed_ok = false;
-    try Runner.prefill(std.testing.allocator, &map, fake_stream, &freed_ok, false);
+    var host_freed_ok = false;
+    try Runner.prefill(std.testing.allocator, &map, &paged, fake_stream, &freed_ok, &host_freed_ok, false);
     try std.testing.expectEqual(@as(usize, 1), map.count());
-    try std.testing.expect(!freed_ok);
+    try std.testing.expect(!freed_ok and !host_freed_ok);
     var freed_rep = false;
-    try Runner.prefill(std.testing.allocator, &map, fake_stream, &freed_rep, false);
-    try std.testing.expect(freed_ok);
-    try std.testing.expect(!freed_rep);
+    var host_freed_rep = false;
+    try Runner.prefill(std.testing.allocator, &map, &paged, fake_stream, &freed_rep, &host_freed_rep, false);
+    try std.testing.expect(freed_ok and host_freed_ok and paged.released_slot == 3);
+    try std.testing.expect(!freed_rep and !host_freed_rep);
     try std.testing.expectEqual(@as(usize, 1), map.count());
 }
 

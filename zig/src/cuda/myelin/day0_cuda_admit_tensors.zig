@@ -1,6 +1,7 @@
 //! Day-0 CUDA tensor namespace canonicalization and fail-closed shape/dtype validation.
 const std = @import("std");
 const admit = @import("day0_cuda_admit.zig");
+const frontier = @import("day0_cuda_frontier.zig");
 const Allocator = std.mem.Allocator;
 
 /// Non-text or precomputed-buffer tensors that Day-0 CUDA safely skips during loading.
@@ -64,11 +65,18 @@ fn matchLinear(c: admit.Config, out: usize, in: usize, stack: usize, part: []con
     if (shape.len != want_rank) return false;
     const base: usize = if (stack > 0) 1 else 0;
     if (stack > 0 and shape[0] != stack) return false;
-    if (shape[base] != out) return false;
     const cols = shape[base + 1];
+
+    if (c.quant) |q| if (q.is_fp8_block and std.mem.eql(u8, part, "weight_scale_inv") and admit.isFloat(d)) {
+        const br: usize = @max(@as(usize, 1), q.block_rows);
+        const bc: usize = @max(@as(usize, 1), q.group);
+        return shape[base] == (out + br - 1) / br and cols == (in + bc - 1) / bc;
+    };
+    if (shape[base] != out) return false;
 
     if (std.mem.eql(u8, part, "weight") and admit.isFloat(d)) return cols == in;
     const q = c.quant orelse return false;
+    if (q.is_fp8_block) return std.mem.eql(u8, part, "weight") and d == .f8_e4m3 and cols == in;
     if (std.mem.eql(u8, part, "weight") and d == .u32) {
         if (q.has_overrides) {
             for ([_]usize{ 2, 3, 4, 6, 8 }) |bits| {
@@ -140,6 +148,10 @@ fn matchesTensor(c: admit.Config, name: []const u8, d: admit.Dtype, shape: []con
     const lin = split(rest) orelse return false;
     if (c.layerKind(li) == .linear_attention) {
         if (matchesLinearAttn(c, rest, lin[0], lin[1], d, shape)) return true;
+    } else if (c.layerKind(li) == .mla_attention) {
+        if (frontier.matchesMla(c, rest, lin[0], lin[1], d, shape, matchLinear, matchVec)) return true;
+    } else if (c.layerKind(li) == .mamba_ssm) {
+        if (frontier.matchesSsm(c, rest, lin[0], lin[1], d, shape, matchLinear, matchVec, admit.isFloat)) return true;
     } else {
         if (matchesSelfAttn(c, q, kv, rest, lin[0], lin[1], d, shape)) return true;
     }
@@ -225,7 +237,7 @@ fn matchesMoe(c: admit.Config, rest: []const u8, base: []const u8, part: []const
     const m = c.moe orelse return false;
     const e: usize = m.experts;
     const w: usize = m.width;
-    if (std.mem.eql(u8, rest, "mlp.gate.bias") or std.mem.eql(u8, rest, "block_sparse_moe.gate.bias")) return matchVec(d, shape, e);
+    if (std.mem.eql(u8, rest, "mlp.gate.bias") or std.mem.eql(u8, rest, "block_sparse_moe.gate.bias") or std.mem.eql(u8, rest, "mlp.gate.e_score_correction_bias")) return matchVec(d, shape, e);
     if (std.mem.eql(u8, base, "mlp.gate") or std.mem.eql(u8, base, "block_sparse_moe.gate")) return matchLinear(c, e, h, 0, part, d, shape);
 
     const stacked = [_]struct { []const u8, usize, usize }{

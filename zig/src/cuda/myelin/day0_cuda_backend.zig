@@ -5,6 +5,7 @@ const Stream = @import("../stream.zig").Stream;
 const DeviceBuffer = @import("../memory.zig").DeviceBuffer;
 const nvrtc = @import("nvrtc.zig");
 const admit = @import("day0_cuda_admit.zig");
+const frontier = @import("day0_cuda_frontier.zig");
 const dp = @import("day0_cuda_prefill_kernels.zig");
 const st = @import("day0_cuda_safetensors.zig");
 const dm = @import("day0_cuda_model.zig");
@@ -12,6 +13,9 @@ const ops = @import("day0_cuda_ops.zig");
 const ver = @import("day0_cuda_verify.zig");
 const tuner_mod = @import("day0_cuda_tuner.zig");
 const Allocator = std.mem.Allocator;
+
+pub const max_streams = frontier.max_streams;
+pub const max_verify_rows = frontier.max_verify_rows;
 
 /// Per-stream exact BF16/FP16 KV cache + GatedDeltaNet state + logit/argmax output buffers.
 pub const StreamCache = struct {
@@ -26,6 +30,12 @@ pub const StreamCache = struct {
     layer_stride_bytes: usize,
     conv_stride_bytes: usize = 0,
     delta_stride_bytes: usize = 0,
+    paged_slot: u32 = 0,
+    has_paged_slot: bool = false,
+    hidden_tap: ?frontier.HiddenTap = null,
+    conv_snap: ?[]u8 = null,
+    delta_snap: ?[]u8 = null,
+    has_recurrent_snap: bool = false,
 
     pub fn init(d: *const Driver, m: *const dm.Day0CudaModel, capacity: u32) !StreamCache {
         const c = m.cfg;
@@ -75,8 +85,25 @@ pub const StreamCache = struct {
 
     pub fn reset(self: *StreamCache) !void {
         self.len = 0;
+        self.has_recurrent_snap = false;
+        if (self.hidden_tap) |*tap| tap.reset(0);
         if (self.conv_states) |b| try b.fill8(0, null);
         if (self.delta_states) |b| try b.fill8(0, null);
+    }
+
+    pub fn deinitHost(self: *StreamCache, gpa: Allocator) void {
+        if (self.delta_snap) |s| {
+            gpa.free(s);
+            self.delta_snap = null;
+        }
+        if (self.conv_snap) |s| {
+            gpa.free(s);
+            self.conv_snap = null;
+        }
+        if (self.hidden_tap) |*tap| {
+            tap.deinit(gpa);
+            self.hidden_tap = null;
+        }
     }
 
     pub fn deinit(self: *StreamCache) void {
@@ -208,17 +235,23 @@ pub const Day0CudaEngine = struct {
     stream: Stream,
     scratch: Scratch,
     prefill_scratch: ?Scratch = null,
+    paged_kv: frontier.CudaPagedSlotTable,
     logit_bf16: []u16,
+    hidden_bf16: []u16,
 
     pub fn init(gpa: Allocator, d: *const Driver, nv: *const nvrtc.Nvrtc, model: *dm.Day0CudaModel, tuner: *tuner_mod.Day0CudaTuner) !*Day0CudaEngine {
         var s = try Stream.init(d, true);
         errdefer s.deinit();
         var sc = try Scratch.init(d, model, 1);
         errdefer sc.deinit();
+        var paged = try frontier.CudaPagedSlotTable.init(gpa, 256);
+        errdefer paged.deinit();
         const lb = try gpa.alloc(u16, model.cfg.vocab);
         errdefer gpa.free(lb);
+        const hb = try gpa.alloc(u16, model.cfg.hidden);
+        errdefer gpa.free(hb);
         const eng = try gpa.create(Day0CudaEngine);
-        eng.* = .{ .gpa = gpa, .driver = d, .nv = nv, .model = model, .tuner = tuner, .stream = s, .scratch = sc, .logit_bf16 = lb };
+        eng.* = .{ .gpa = gpa, .driver = d, .nv = nv, .model = model, .tuner = tuner, .stream = s, .scratch = sc, .paged_kv = paged, .logit_bf16 = lb, .hidden_bf16 = hb };
         return eng;
     }
 
@@ -226,7 +259,9 @@ pub const Day0CudaEngine = struct {
         self.stream.synchronize() catch {};
         if (self.prefill_scratch) |*ps| ps.deinit();
         self.scratch.deinit();
+        self.paged_kv.deinit();
         self.stream.deinit();
+        self.gpa.free(self.hidden_bf16);
         self.gpa.free(self.logit_bf16);
         self.gpa.destroy(self);
     }
@@ -286,6 +321,68 @@ pub const Day0CudaEngine = struct {
             cache.len = pos + chunk;
             done += chunk;
         }
+    }
+
+    /// Verifies a speculative window (`1 <= tokens.len <= 16`), exporting BF16 hidden taps and argmax ids.
+    pub fn forwardVerifyWindow(
+        self: *Day0CudaEngine,
+        cache: *StreamCache,
+        tokens: []const u32,
+        out_sampled: []u32,
+        now_ns: i64,
+    ) !void {
+        const n_rows = try frontier.SpecVerifyPlan.validateRows(tokens.len);
+        if (out_sampled.len < n_rows) return error.InvalidVerifyWindow;
+        if (cache.len + n_rows > cache.capacity) return error.ContextFull;
+        if (cache.has_paged_slot) try self.paged_kv.growStream(cache.paged_slot, cache.len + n_rows);
+        if (cache.hidden_tap == null) cache.hidden_tap = try frontier.HiddenTap.init(self.gpa, self.model.cfg.hidden);
+        cache.hidden_tap.?.reset(cache.len);
+        cache.has_recurrent_snap = false;
+
+        for (tokens, 0..) |tok, ri| {
+            try self.forwardToken(cache, tok, cache.len, true, now_ns);
+            out_sampled[ri] = try self.readArgmax(cache);
+            try self.scratch.hidden.download(0, std.mem.sliceAsBytes(self.hidden_bf16));
+            try cache.hidden_tap.?.captureRow(@intCast(ri), self.hidden_bf16);
+            if (ri == 0 and tokens.len > 1) try self.snapshotRecurrent(cache);
+        }
+    }
+
+    /// Rolls a speculative verify window back to `kept_rows` accepted tokens, restoring recurrent state.
+    pub fn keepVerifiedPrefix(self: *Day0CudaEngine, cache: *StreamCache, tokens: []const u32, kept_rows: usize, now_ns: i64) !void {
+        const drop = try frontier.SpecVerifyPlan.rollbackPrefix(kept_rows, tokens.len, &cache.len);
+        if (cache.has_paged_slot) self.paged_kv.truncateStream(cache.paged_slot, cache.len);
+        if (drop > 0 and cache.has_recurrent_snap and kept_rows >= 1) {
+            try self.restoreRecurrent(cache);
+            const replay_n = kept_rows - 1;
+            if (replay_n > 0) {
+                const replay_start = cache.len - @as(u32, @intCast(replay_n));
+                for (0..replay_n) |ri| {
+                    try self.forwardToken(cache, tokens[ri + 1], replay_start + @as(u32, @intCast(ri)), false, now_ns);
+                }
+            }
+        }
+        cache.has_recurrent_snap = false;
+    }
+
+    fn snapshotRecurrent(self: *Day0CudaEngine, cache: *StreamCache) !void {
+        if (cache.conv_states) |cb| {
+            const bytes = cache.conv_stride_bytes * self.model.linear_layers;
+            if (cache.conv_snap == null) cache.conv_snap = try self.gpa.alloc(u8, bytes);
+            try cb.download(0, cache.conv_snap.?);
+            cache.has_recurrent_snap = true;
+        }
+        if (cache.delta_states) |db| {
+            const bytes = cache.delta_stride_bytes * self.model.linear_layers;
+            if (cache.delta_snap == null) cache.delta_snap = try self.gpa.alloc(u8, bytes);
+            try db.download(0, cache.delta_snap.?);
+            cache.has_recurrent_snap = true;
+        }
+    }
+
+    fn restoreRecurrent(_: *Day0CudaEngine, cache: *StreamCache) !void {
+        if (cache.conv_states) |cb| if (cache.conv_snap) |cs| try cb.upload(0, cs);
+        if (cache.delta_states) |db| if (cache.delta_snap) |ds| try db.upload(0, ds);
     }
 
     pub fn readArgmax(self: *Day0CudaEngine, cache: *const StreamCache) !u32 {

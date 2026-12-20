@@ -1,7 +1,12 @@
 //! Universal Day-0 CUDA config admission: admits decoder-only checkpoints, failing closed on unsupported keys.
 const std = @import("std");
 const parse = @import("day0_cuda_admit_parse.zig");
+const frontier = @import("day0_cuda_frontier.zig");
 const Allocator = std.mem.Allocator;
+
+pub const DsaConfig = frontier.DsaConfig;
+pub const MlaConfig = frontier.MlaConfig;
+pub const SsmConfig = frontier.SsmConfig;
 
 pub const tensors = @import("day0_cuda_admit_tensors.zig");
 pub const isIgnoredTensor = tensors.isIgnoredTensor;
@@ -51,6 +56,8 @@ pub const LayerKind = enum(u8) {
     full_attention = 0,
     sliding_attention = 1,
     linear_attention = 2,
+    mla_attention = 3,
+    mamba_ssm = 4,
 };
 
 pub const KvDtype = enum(u8) {
@@ -66,11 +73,13 @@ pub const LinearAttn = struct {
     val_dim: u32,
 };
 
-/// MLX affine quantization: bits in {2, 3, 4, 6, 8}, group in {32, 64, 128}, with optional per-module overrides.
+/// MLX affine or block-FP8 quantization descriptor with optional per-module overrides.
 pub const Quant = struct {
     bits: u8,
     group: u16,
     has_overrides: bool = false,
+    is_fp8_block: bool = false,
+    block_rows: u16 = 0,
 };
 
 /// Top-K MoE: softmax or sigmoid router, optional renormalization, sparse step, dense prefix, and shared experts.
@@ -105,6 +114,8 @@ pub const Config = struct {
     quant: ?Quant = null,
     moe: ?Moe = null,
     linear_attn: ?LinearAttn = null,
+    mla: ?MlaConfig = null,
+    ssm: ?SsmConfig = null,
     layer_types: []const LayerKind = &.{},
     no_rope_layers: []const bool = &.{},
     norm_add_one: bool = false,
@@ -123,7 +134,10 @@ pub const Config = struct {
     model_type: []const u8 = "",
 
     pub fn layerKind(c: Config, i: usize) LayerKind {
-        return if (i < c.layer_types.len) c.layer_types[i] else .full_attention;
+        if (i < c.layer_types.len) return c.layer_types[i];
+        if (c.mla != null) return .mla_attention;
+        if (c.ssm != null) return .mamba_ssm;
+        return .full_attention;
     }
 
     pub fn isNoRope(c: Config, i: usize) bool {
@@ -159,10 +173,22 @@ pub const Config = struct {
         for (0..c.layers) |i| if (c.layerKind(i) == .linear_attention) return true;
         return false;
     }
+
+    pub fn hasMla(c: Config) bool {
+        if (c.mla == null) return false;
+        for (0..c.layers) |i| if (c.layerKind(i) == .mla_attention) return true;
+        return false;
+    }
+
+    pub fn hasSsm(c: Config) bool {
+        if (c.ssm == null) return false;
+        for (0..c.layers) |i| if (c.layerKind(i) == .mamba_ssm) return true;
+        return false;
+    }
 };
 
-/// Tensor dtypes Day-0 CUDA reads: BF16, FP16, FP32 floats, or MLX packed u32 codes.
-pub const Dtype = enum { bf16, f16, f32, u32, other };
+/// Tensor dtypes Day-0 CUDA reads: BF16, FP16, FP32 floats, FP8 E4M3, or MLX packed u32 codes.
+pub const Dtype = enum { bf16, f16, f32, u32, f8_e4m3, other };
 
 pub fn dtypeOf(d: anytype) Dtype {
     return switch (d) {
@@ -170,6 +196,7 @@ pub fn dtypeOf(d: anytype) Dtype {
         .f16 => .f16,
         .f32 => .f32,
         .u32 => .u32,
+        .f8_e4m3 => .f8_e4m3,
         else => .other,
     };
 }
@@ -181,14 +208,6 @@ pub fn isFloat(d: Dtype) bool {
 const forbidden_always = [_][]const u8{
     "encoder_config",
     "decoder_config",
-    "kv_lora_rank",
-    "q_lora_rank",
-    "qk_nope_head_dim",
-    "qk_rope_head_dim",
-    "ssm_state_size",
-    "mamba_num_heads",
-    "mamba_d_state",
-    "state_size",
     "conv_L_cache",
     "n_latent_dim",
     "num_recurrent_steps",
@@ -263,12 +282,18 @@ pub fn config(a: Allocator, raw: []const u8, why: *[]const u8) !?Config {
     else
         return parse.missing(Config, a, "intermediate_size", why);
 
+    const mla_cfg = try frontier.parseMla(a, tc, why);
+    if (why.*.len > 0) return null;
+    const ssm_cfg = try frontier.parseSsm(a, tc, hidden, why);
+    if (why.*.len > 0) return null;
+
     const head_dim: u32 = if (tc.get("head_dim")) |v| blk: {
         if (v != .null) break :blk try parse.need(a, tc, "head_dim", why) orelse return null;
+        if (mla_cfg) |m| break :blk m.qkHeadDim();
         if (hidden % heads == 0) break :blk hidden / heads;
         why.* = "head_dim is null and hidden_size is not a multiple of num_attention_heads";
         return null;
-    } else if (hidden % heads == 0) hidden / heads else {
+    } else if (mla_cfg) |m| m.qkHeadDim() else if (hidden % heads == 0) hidden / heads else {
         why.* = "head_dim is absent and hidden_size is not a multiple of num_attention_heads";
         return null;
     };
@@ -316,8 +341,16 @@ pub fn config(a: Allocator, raw: []const u8, why: *[]const u8) !?Config {
             if (qv == .null) continue;
             const got = try parse.parseQuant(a, key, qv, why) orelse return null;
             if (quant_cfg) |had| {
-                if (had.bits != got.bits or had.group != got.group) return parse.refuse(Config, a, key, "equal to quantization", why);
-                quant_cfg = .{ .bits = had.bits, .group = had.group, .has_overrides = had.has_overrides or got.has_overrides };
+                if (had.bits != got.bits or had.group != got.group or had.is_fp8_block != got.is_fp8_block or had.block_rows != got.block_rows) {
+                    return parse.refuse(Config, a, key, "equal to quantization", why);
+                }
+                quant_cfg = .{
+                    .bits = had.bits,
+                    .group = had.group,
+                    .has_overrides = had.has_overrides or got.has_overrides,
+                    .is_fp8_block = had.is_fp8_block,
+                    .block_rows = had.block_rows,
+                };
             } else {
                 quant_cfg = got;
             }
@@ -346,10 +379,15 @@ pub fn config(a: Allocator, raw: []const u8, why: *[]const u8) !?Config {
     const no_rope_layers = try parse.parseNoRopeLayers(a, tc, layers, why) orelse return null;
 
     var has_linear = false;
-    for (layer_types) |lt| if (lt == .linear_attention) {
-        has_linear = true;
-        break;
-    };
+    var has_mla_layer = false;
+    var has_ssm_layer = false;
+    for (layer_types) |lt| {
+        if (lt == .linear_attention) has_linear = true;
+        if (lt == .mla_attention) has_mla_layer = true;
+        if (lt == .mamba_ssm) has_ssm_layer = true;
+    }
+    if (has_mla_layer and mla_cfg == null) return parse.missing(Config, a, "kv_lora_rank", why);
+    if (has_ssm_layer and ssm_cfg == null) return parse.missing(Config, a, "ssm_state_size", why);
     const linear_attn: ?LinearAttn = if (has_linear or tc.get("linear_key_head_dim") != null)
         try parse.parseLinearAttn(a, tc, why) orelse return null
     else
@@ -406,6 +444,8 @@ pub fn config(a: Allocator, raw: []const u8, why: *[]const u8) !?Config {
         .quant = quant_cfg,
         .moe = moe_cfg,
         .linear_attn = linear_attn,
+        .mla = mla_cfg,
+        .ssm = ssm_cfg,
         .layer_types = layer_types,
         .no_rope_layers = no_rope_layers,
         .norm_add_one = norm_add_one,

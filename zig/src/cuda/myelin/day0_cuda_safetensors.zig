@@ -190,11 +190,13 @@ pub fn parseDtype(s: []const u8) admit.Dtype {
     if (std.mem.eql(u8, s, "F16")) return .f16;
     if (std.mem.eql(u8, s, "F32")) return .f32;
     if (std.mem.eql(u8, s, "U32")) return .u32;
+    if (std.mem.eql(u8, s, "F8_E4M3")) return .f8_e4m3;
     return .other;
 }
 
 pub fn dtypeBytes(d: admit.Dtype) u64 {
     return switch (d) {
+        .f8_e4m3 => 1,
         .bf16, .f16 => 2,
         .f32, .u32 => 4,
         .other => 0,

@@ -1,6 +1,7 @@
 //! Day-0 Universal Admission: admits decoder-only architectures while failing closed on unimplemented ones.
 const std = @import("std");
 const cfg = @import("day0_admit_config.zig");
+const af = @import("day0_admit_frontier.zig");
 const tens = @import("day0_admit_tensors.zig");
 const Allocator = std.mem.Allocator;
 
@@ -13,6 +14,9 @@ pub const RopeKind = cfg.RopeKind;
 pub const Rope = cfg.Rope;
 pub const LayerKind = cfg.LayerKind;
 pub const LinearAttn = cfg.LinearAttn;
+pub const DsaConfig = cfg.DsaConfig;
+pub const MlaConfig = cfg.MlaConfig;
+pub const SsmConfig = cfg.SsmConfig;
 pub const Quant = cfg.Quant;
 pub const Moe = cfg.Moe;
 pub const Config = cfg.Config;
@@ -29,14 +33,6 @@ pub const biases = tens.biases;
 const forbidden_always = [_][]const u8{
     "encoder_config",
     "decoder_config",
-    "kv_lora_rank",
-    "q_lora_rank",
-    "qk_nope_head_dim",
-    "qk_rope_head_dim",
-    "ssm_state_size",
-    "mamba_num_heads",
-    "mamba_d_state",
-    "state_size",
     "conv_L_cache",
     "n_latent_dim",
     "num_recurrent_steps",
@@ -120,12 +116,18 @@ pub fn config(a: Allocator, raw: []const u8, why: *[]const u8) !?Config {
     else
         return cfg.missing(Config, a, "intermediate_size", why);
 
+    const mla_cfg = try af.parseMla(a, tc, why);
+    if (why.*.len > 0) return null;
+    const ssm_cfg = try af.parseSsm(a, tc, hidden, why);
+    if (why.*.len > 0) return null;
+
     const head_dim: u32 = if (tc.get("head_dim")) |v| blk: {
         if (v != .null) break :blk try cfg.need(a, tc, "head_dim", why) orelse return null;
+        if (mla_cfg) |m| break :blk m.qkHeadDim();
         if (hidden % heads == 0) break :blk hidden / heads;
         why.* = "head_dim is null and hidden_size is not a multiple of num_attention_heads";
         return null;
-    } else if (hidden % heads == 0) hidden / heads else {
+    } else if (mla_cfg) |m| m.qkHeadDim() else if (hidden % heads == 0) hidden / heads else {
         why.* = "head_dim is absent and hidden_size is not a multiple of num_attention_heads";
         return null;
     };
@@ -173,8 +175,16 @@ pub fn config(a: Allocator, raw: []const u8, why: *[]const u8) !?Config {
             if (qv == .null) continue;
             const got = try cfg.parseQuant(a, key, qv, why) orelse return null;
             if (quant_cfg) |had| {
-                if (had.bits != got.bits or had.group != got.group) return cfg.refuse(Config, a, key, "equal to quantization", why);
-                quant_cfg = .{ .bits = had.bits, .group = had.group, .has_overrides = had.has_overrides or got.has_overrides };
+                if (had.bits != got.bits or had.group != got.group or had.is_fp8_block != got.is_fp8_block or had.block_rows != got.block_rows) {
+                    return cfg.refuse(Config, a, key, "equal to quantization", why);
+                }
+                quant_cfg = .{
+                    .bits = had.bits,
+                    .group = had.group,
+                    .has_overrides = had.has_overrides or got.has_overrides,
+                    .is_fp8_block = had.is_fp8_block,
+                    .block_rows = had.block_rows,
+                };
             } else {
                 quant_cfg = got;
             }
@@ -208,10 +218,15 @@ pub fn config(a: Allocator, raw: []const u8, why: *[]const u8) !?Config {
     const no_rope_layers = try tens.parseNoRopeLayers(a, tc, layers, why) orelse return null;
 
     var has_linear = false;
-    for (layer_types) |lt| if (lt == .linear_attention) {
-        has_linear = true;
-        break;
-    };
+    var has_mla_layer = false;
+    var has_ssm_layer = false;
+    for (layer_types) |lt| {
+        if (lt == .linear_attention) has_linear = true;
+        if (lt == .mla_attention) has_mla_layer = true;
+        if (lt == .mamba_ssm) has_ssm_layer = true;
+    }
+    if (has_mla_layer and mla_cfg == null) return cfg.missing(Config, a, "kv_lora_rank", why);
+    if (has_ssm_layer and ssm_cfg == null) return cfg.missing(Config, a, "ssm_state_size", why);
     const linear_attn: ?LinearAttn = if (has_linear or tc.get("linear_key_head_dim") != null)
         try tens.parseLinearAttn(a, tc, why) orelse return null
     else
@@ -281,6 +296,8 @@ pub fn config(a: Allocator, raw: []const u8, why: *[]const u8) !?Config {
         .quant = quant_cfg,
         .moe = moe_cfg,
         .linear_attn = linear_attn,
+        .mla = mla_cfg,
+        .ssm = ssm_cfg,
         .layer_types = layer_types,
         .no_rope_layers = no_rope_layers,
         .norm_add_one = norm_add_one,
