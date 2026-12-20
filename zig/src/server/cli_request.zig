@@ -68,9 +68,11 @@ pub fn request(a: Allocator, dir: []const u8, model_type: []const u8, args: Args
         .master_port = args.master_port,
         .policy = args.policy,
         .vision = if (args.vision) .{ .image_tokens = args.vision_image_tokens, .image_tokens_set = args.vision_image_tokens_set, .max_images = args.vision_max_images, .max_videos = args.vision_max_videos, .video_tokens = args.vision_video_tokens, .image_share = args.vision_image_share } else null,
-        .myelin = args.myelin,
-        .myelin_cache_dir = args.myelin_cache_dir,
-        .myelin_no_cache = args.myelin_no_cache,
+        .myelin = if (args.confidential) false else args.myelin,
+        .myelin_off = args.confidential or args.myelin_off,
+        .myelin_cache_dir = if (args.confidential) null else args.myelin_cache_dir,
+        .myelin_no_cache = args.confidential or args.myelin_no_cache,
         .myelin_day0 = args.myelin_day0,
+        .myelin_no_day0 = args.myelin_no_day0,
     }));
 }

@@ -79,15 +79,21 @@ const Wire = struct {
     }
 };
 
-/// One POST through the dispatcher, as the connection thread hands it over after the key gate.
-fn post(srv: *Server, a: Allocator, path: []const u8, body: []const u8, keyed: bool, scopes: scope.Scopes) !struct { status: u16, body: []const u8 } {
+const Resp = struct { status: u16, body: []const u8 };
+
+/// One HTTP request through the dispatcher, as the connection thread hands it over after the key gate.
+fn send(srv: *Server, a: Allocator, method: []const u8, path: []const u8, body: []const u8, keyed: bool, scopes: scope.Scopes) !Resp {
     var wire: Wire = .{ .a = a };
     const headers = try a.dupe(http.Header, &.{.{ .name = "Content-Length", .value = try std.fmt.allocPrint(a, "{d}", .{body.len}) }});
-    var conn: http.Conn = .{ .fd = -1, .peer = "127.0.0.1", .buf = try a.dupe(u8, body), .end = body.len, .gpa = a, .version = "HTTP/1.1", .method = "POST", .path = path, .headers = headers, .write_hooks = .{ .ctx = &wire, .write = Wire.write }, .auth_enabled = keyed, .key_scopes = scopes };
+    var conn: http.Conn = .{ .fd = -1, .peer = "127.0.0.1", .buf = try a.dupe(u8, body), .end = body.len, .gpa = a, .version = "HTTP/1.1", .method = method, .path = path, .headers = headers, .write_hooks = .{ .ctx = &wire, .write = Wire.write }, .auth_enabled = keyed, .key_scopes = scopes };
     routes.dispatch(srv, &conn, a);
     const out = wire.bytes.items;
     const at = std.mem.indexOf(u8, out, "\r\n\r\n") orelse return error.MissingHttpHead;
     return .{ .status = try std.fmt.parseInt(u16, out["HTTP/1.1 ".len..][0..3], 10), .body = out[at + 4 ..] };
+}
+
+fn post(srv: *Server, a: Allocator, path: []const u8, body: []const u8, keyed: bool, scopes: scope.Scopes) !Resp {
+    return send(srv, a, "POST", path, body, keyed, scopes);
 }
 
 fn serve(e: *Engine) !*Server {
@@ -131,4 +137,24 @@ test "myelin server: graph inspect reads the served model only, never a path fro
     try t.expectEqual(@as(?[]const u8, null), e.inspected);
     try t.expectEqual(@as(u16, 200), (try post(srv, a, "/v1/myelin/graph/inspect", "{}", true, scope.full)).status);
     try t.expectEqualStrings("", e.inspected.?);
+}
+
+test "myelin server: status reports enabled=false (200) and operational routes answer 501 when inactive" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var off: Engine = .{ .myelin = false };
+    const plain = try serve(&off);
+    defer plain.deinit();
+    const st_off = try send(plain, a, "GET", "/v1/myelin/status", "", false, scope.full);
+    try t.expectEqual(@as(u16, 200), st_off.status);
+    try t.expect(std.mem.indexOf(u8, st_off.body, "\"enabled\":false") != null);
+    try t.expectEqual(@as(u16, 501), (try send(plain, a, "GET", "/v1/myelin/receipts", "", false, scope.full)).status);
+    try t.expectEqual(@as(u16, 501), (try send(plain, a, "GET", "/v1/myelin/graph", "", false, scope.full)).status);
+
+    var on: Engine = .{ .myelin = true };
+    const active = try serve(&on);
+    defer active.deinit();
+    try t.expectEqual(@as(u16, 200), (try send(active, a, "GET", "/v1/myelin/status", "", false, scope.full)).status);
+    try t.expectEqual(@as(u16, 200), (try send(active, a, "GET", "/v1/myelin/receipts", "", false, scope.full)).status);
 }

@@ -154,10 +154,12 @@ pub const Args = struct {
     video_max_jobs: u32 = 32, // finished jobs retained beside the store budget
     video_queue_depth: u32 = 4, // queued plus running video jobs; one runs at a time
     glp: ?@import("glp_startup.zig").Vec = null, // --glp: the control vector file and the strength in force
-    myelin: bool = false, // --myelin: live self-evolving Metal 4 kernel synthesis and hot-swap runtime
+    myelin: bool = false, // --myelin: live self-evolving kernel synthesis and hot-swap runtime
+    myelin_off: bool = false, // --no-myelin: disable Day-0 live tuning, disk cache, and Myelin API
     myelin_cache_dir: ?[]const u8 = null, // --myelin-cache-dir: persisted evolved schedule directory
     myelin_no_cache: bool = false, // --myelin-no-cache: start cold without reading or writing disk cache
-    myelin_day0: bool = false, // --myelin-day0: Day-0 for a model type no Metal engine claims (off: main's refusal)
+    myelin_day0: bool = false, // --myelin-day0: force Day-0 executor even when a handwritten family claims model_type
+    myelin_no_day0: bool = false, // --no-myelin-day0: disable automatic Day-0 fallback for unclaimed model types
     auto_serve_tuner: api.AutoServeMode = .off, // --auto-serve-tuner: off|shadow|canary (opt-in closed-loop tuner)
 
     /// Whether `--allow-switch` was given at all: its presence publishes `POST /v1/switch`, its values where it may go.
