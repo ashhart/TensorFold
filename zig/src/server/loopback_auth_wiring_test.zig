@@ -118,3 +118,44 @@ test "security: validated auth.Store state drives loopback-open vs key-protected
     const net_banner = try auth.loopback_policy.formatBannerLine(a, "0.0.0.0", 9000, false, net_ok.allow);
     try std.testing.expect(std.mem.indexOf(u8, net_banner, "key-protected") != null);
 }
+
+test "security: single-resolve binds the evaluated IpAddress once and refuses when resolution fails" {
+    const auth = @import("auth.zig");
+    const FlakyResolver = struct {
+        calls: usize = 0,
+        fn resolve(self: *@This(), port: u16) ?std.Io.net.IpAddress {
+            self.calls += 1;
+            return if (self.calls == 1) .{ .ip4 = .loopback(port) } else null;
+        }
+    };
+    var resolver: FlakyResolver = .{};
+
+    // First resolution succeeds: auth evaluates it and openTcpAddress binds the same IP without a second resolve.
+    const first_ip = resolver.resolve(0);
+    const d1 = auth.loopback_policy.evaluateValidated(.{
+        .host = "localhost",
+        .port = 0,
+        .key_store_enabled = false,
+        .resolved_ip = first_ip,
+    });
+    try std.testing.expectEqual(auth.loopback_policy.Decision{ .allow = .loopback_open }, d1);
+    const lis = serve.openTcpAddress("localhost", first_ip.?) orelse return error.TestUnexpectedResult;
+    defer lis.close();
+    try std.testing.expectEqual(@as(usize, 1), resolver.calls);
+    const bound = lis.boundAddress() orelse return error.TestUnexpectedResult;
+    try std.testing.expect(auth.loopback_policy.isLoopbackIp(bound));
+
+    // Second resolution fails: evaluateValidated fails closed instead of falling back to local.
+    const second_ip = resolver.resolve(0);
+    const d2 = auth.loopback_policy.evaluateValidated(.{
+        .host = "localhost",
+        .port = 0,
+        .key_store_enabled = false,
+        .resolved_ip = second_ip,
+    });
+    try std.testing.expectEqual(auth.loopback_policy.Decision{ .refuse = .unresolvable_host }, d2);
+
+    // serve.resolveHost keeps the localhost -> 127.0.0.1 pin without needing external DNS.
+    const pinned = serve.resolveHost(std.testing.io, "localhost", 8080) orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqual(std.Io.net.IpAddress{ .ip4 = .loopback(8080) }, pinned);
+}

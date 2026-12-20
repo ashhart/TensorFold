@@ -68,7 +68,10 @@ pub const tf_metal4 = engines.metal4;
 
 pub fn main(init: std.process.Init) !u8 {
     const entry = std.Io.Clock.awake.now(init.io).toNanoseconds();
-    const gpa = init.gpa;
+    var server_gpa: @import("server_gpa.zig").ServerGpa = .{};
+    server_gpa.init(init.gpa);
+    defer server_gpa.deinit();
+    const gpa = server_gpa.allocator();
     const io = init.io;
     const a = init.arena.allocator();
     const argv = try init.minimal.args.toSlice(a);
