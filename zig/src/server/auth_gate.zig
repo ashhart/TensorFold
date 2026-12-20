@@ -25,8 +25,8 @@ pub fn admitWithSwitch(store: ?*auth.Store, conn: *http_conn.Conn, a: Allocator,
     const path = auth.routePath(conn.path);
     // a Responses WebSocket upgrade opens with an inference key; the socket checks each response.create again
     const upgrade = @import("ws_upgrade.zig").requested(conn) and std.mem.eql(u8, @import("responses.zig").route(path) orelse "-", "");
-    // with `--allow-switch` off and an admin key, /v1/switch is main's unknown path, never a scope 403
-    const switch_off = std.mem.eql(u8, path, "/v1/switch") and !has_switch and conn.key_scopes.admin;
+    // with `--allow-switch` off and an admin key, switch routes are unknown paths, never a scope 403
+    const switch_off = !has_switch and conn.key_scopes.admin and (std.mem.eql(u8, path, "/v1/switch") or std.mem.eql(u8, path, "/v1/switch/prefetch") or std.mem.startsWith(u8, path, "/v1/sioq/switch/"));
     if (matched != null and (switch_off or scope.allows(conn.key_scopes, conn.method, conn.path) or (upgrade and scope.allowsUpgrade(conn.key_scopes)))) return true;
     const messages = for ([_][]const u8{ "/v1/messages", "/v1/messages/count_tokens", "/messages", "/messages/count_tokens" }) |p| {
         if (std.mem.eql(u8, path, p)) break true;

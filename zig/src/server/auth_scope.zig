@@ -97,6 +97,8 @@ const reading = [_][]const u8{
     "/.well-known/oecp",
     "/v1/oecp/capabilities",
     "/v1/oecp/stats",
+    "/v1/sioq/switch/cost",
+    "/v1/sioq/switch/stats",
 };
 const inferring = [_][]const u8{
     "/chat/completions",    "/v1/chat/completions", "/completions",            "/v1/completions",
@@ -115,8 +117,8 @@ const inferring = [_][]const u8{
 /// A gated request a key may make: the route as the dispatcher reads it, matched exactly, never by suffix.
 pub fn allows(scopes: Scopes, method: []const u8, raw_path: []const u8) bool {
     const route = routePath(raw_path);
-    // an explicit switch grant reaches only the switch route; an unscoped key's admin bit does not switch
-    if (std.mem.eql(u8, route, "/v1/switch")) return std.mem.eql(u8, method, "POST") and maySwitch(scopes);
+    // an explicit switch grant reaches only switch control routes; an unscoped key's admin bit does not switch
+    if (std.mem.eql(u8, route, "/v1/switch") or std.mem.eql(u8, route, "/v1/switch/prefetch") or std.mem.eql(u8, route, "/v1/sioq/switch/config")) return std.mem.eql(u8, method, "POST") and maySwitch(scopes);
     if (scopes.admin) return true;
     if (std.mem.startsWith(u8, route, "/v1/images/jobs/")) {
         if (std.mem.eql(u8, method, "GET")) return scopes.inference or scopes.read;

@@ -261,7 +261,7 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
     );
     // --allow-switch: the switch's lifecycle, refusals, HTTP surfaces and the review's own regressions
     b.step("test-model-switch-host", "Model switch state, admission, release rule, status surfaces and idle reload without a GPU")
-        .dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{ "switch:", "switch text:", "switch review:", "admission:", "release:", "idle switch:" } })).step);
+        .dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{ "switch:", "switch text:", "switch review:", "admission:", "release:", "idle switch:", "sioq_switch:" } })).step);
     b.step("test-model-switch-diagnostics-host", "Allocation failures and switch route scope responses without sockets")
         .dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{ "model_switch_diagnostics_test.", "with --allow-switch a flush during a stop" } })).step);
     b.step("test-idle-unload-host", "Idle unload, reload scratch ownership and teardown without a GPU")

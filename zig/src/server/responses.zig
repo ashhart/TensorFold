@@ -82,8 +82,19 @@ pub fn post(srv: *Server, conn: *Conn, a: Allocator) void {
 pub fn postGated(srv: *Server, conn: *Conn, a: Allocator, held: ?*request_gate.Held) void {
     var cx: Cx = .{ .a = a };
     const r = incoming.request(srv, conn, a, &cx) orelse return;
+    finishPost(srv, conn, a, &cx, r, held);
+}
+
+/// POST /v1/responses on an already-parsed JSON body.
+pub fn postParsed(srv: *Server, conn: *Conn, a: Allocator, body: Value, held: ?*request_gate.Held) void {
+    var cx: Cx = .{ .a = a };
+    const r = incoming.fromBody(srv, conn, a, &cx, body) orelse return;
+    finishPost(srv, conn, a, &cx, r, held);
+}
+
+fn finishPost(srv: *Server, conn: *Conn, a: Allocator, cx: *Cx, r: incoming.Request, held: ?*request_gate.Held) void {
     if (r.t.background) return background.create(srv, conn, a, r.body, r.t, held);
-    switch (turn(srv, a, conn, &cx, r.body, r.t, @import("responses_sink.zig").sse(conn), .{})) {
+    switch (turn(srv, a, conn, cx, r.body, r.t, @import("responses_sink.zig").sse(conn), .{})) {
         .streamed => {},
         .refused => |x| routes.sendValue(conn, a, x.status, x.payload),
         .whole => |final| routes.sendValue(conn, a, 200, final),
