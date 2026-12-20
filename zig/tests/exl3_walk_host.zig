@@ -20,7 +20,7 @@ test "EXL3 walk isolation: actual core and DeepSeek defaults never acquire walk 
             var p = if (k) |v| try ex.Pipelines.loadWith(.{}, .{ .split_k = v }) else try ex.Pipelines.load(.{});
             defer p.deinit();
             try t.expect(p.row_walk == null and p.row_walk_mul1 == null and p.row_walk_rot == null and
-                p.row_walk_rot_mul1 == null and p.split_partials == null);
+                p.row_walk_rot_mul1 == null and p.rows_walk == null and p.split_partials == null);
             try legacy(m.state.hashes[0]);
             try t.expectEqual(@as(usize, 1), m.state.libraries);
             try t.expectEqual(@as(usize, 0), m.state.walk_libraries + m.state.walk_pipes);
@@ -31,7 +31,7 @@ test "EXL3 walk isolation: actual core and DeepSeek defaults never acquire walk 
             var p = if (k) |v| try lane.Pipes.loadWith(.{}, .{ .split_k = v }) else try lane.Pipes.load(.{});
             defer p.deinit();
             try t.expect(p.proj.row_walk == null and p.proj.row_walk_mul1 == null and p.proj.row_walk_rot == null and
-                p.proj.row_walk_rot_mul1 == null and p.proj.split_partials == null);
+                p.proj.row_walk_rot_mul1 == null and p.proj.rows_walk == null and p.proj.split_partials == null);
             try legacy(m.state.hashes[0]);
             try legacy(m.state.hashes[1]);
             try t.expect(p.fast_decode != null);
@@ -67,6 +67,7 @@ test "EXL3 walk isolation: selected acquisition and failed optional loads retain
             try t.expect(p.proj.row_split != null and p.proj.row_reduce != null and p.proj.split_partials != null);
             try t.expectEqual(fault == 0, p.proj.row_walk != null and p.proj.row_walk_mul1 != null and
                 p.proj.row_walk_rot != null and p.proj.row_walk_rot_mul1 != null);
+            try t.expectEqual(fault == 0, p.proj.rows_walk != null);
             try t.expectEqual(k, p.proj.split_k);
         }
         try clean();
@@ -164,6 +165,56 @@ test "EXL3 walk isolation: insufficient-thread fallback is separate from a passi
         try selection(k, book, .f32, 64);
         try clean();
     };
+}
+
+/// One launch of `count` rows at 16 slices through the production emitter, observed.
+fn rowsTrace(count: u32, threads: usize, routed: bool, walk_on: bool) !void {
+    m.state = .{ .walk_threads = threads };
+    var p = try ex.Pipelines.loadWith(.{}, .{ .split_k = 16 });
+    defer p.deinit();
+    const b = try m.Device.buffer(.{}, 1024 * 1024, 0);
+    defer b.deinit();
+    var a = std.mem.zeroes(ex.Args);
+    a.rows = count;
+    a.k = 5120;
+    a.n = 512;
+    a.halves = 12;
+    a.codebook = @intCast(@backingInt(ex.format.Codebook.mcg));
+    a.tile_n_stride = 192;
+    a.tile_k_stride = 6144;
+    a.x_stride = 5120;
+    a.y_stride = 512;
+    a.repeat = 1;
+    a.routed = @intFromBool(routed);
+    const off = @import("contract/exl3_split_checks.zig").WalkOff(ex.Pipelines).init(&p);
+    if (walk_on) off.deinit();
+    defer if (!walk_on) off.deinit();
+    const Trace = @import("contract/exl3_walk_trace.zig").Trace(m);
+    const set = if (walk_on) p.rows_walk.? else off.rows_walk.?;
+    const tile = ex.walk_rows.tile(@max(@min(count, ex.walk_rows.max_rows), 2));
+    var trace: Trace = .{ .inner = .{}, .walk = set[tile], .rotate_in = p.rotate_in, .split = p.row_split.?, .reduce = p.row_reduce.?, .n = 512, .slices = 16, .groups = (count + ex.walk_rows.tiles[tile] - 1) / ex.walk_rows.tiles[tile] };
+    const v: ex.View = .{ .buffer = b };
+    ex.stagesOn(&p, &trace, a, v, v, v, v, v, v, v, v, .{ .count = count, .x_stride = 5120, .y_stride = 512 }, .{ .indexed = false });
+    const walked = walk_on and !routed and count >= 2 and count <= ex.walk_rows.max_rows and threads >= 16 * 32;
+    if (walked) try trace.requireRotated() else try t.expectError(error.RotateInDispatchMissing, trace.requireRotated());
+    try t.expectEqual(@as(usize, 0), trace.seen[1] + trace.seen[2]);
+}
+
+test "EXL3 walk isolation: 2 to 16 unrouted rows take the rows walk, a tile of rows a threadgroup row" {
+    for ([_]u32{ 2, 3, 4, 5, 8, 9, 16 }) |count| {
+        try rowsTrace(count, 1024, false, true);
+        try clean();
+        try rowsTrace(count, 1024, false, false);
+        try clean();
+        try rowsTrace(count, 64, false, true);
+        try clean();
+        try rowsTrace(count, 1024, true, true);
+        try clean();
+    }
+    try rowsTrace(17, 1024, false, true);
+    try clean();
+    try rowsTrace(32, 1024, false, true);
+    try clean();
 }
 
 test "EXL3 walk isolation: boundary baseline explicitly uses split-disabled default" {
