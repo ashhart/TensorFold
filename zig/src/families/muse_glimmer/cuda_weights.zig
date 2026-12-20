@@ -6,6 +6,8 @@ const cfg_mod = @import("cuda_config.zig");
 const layout = @import("cuda_layout.zig");
 const q4k = @import("cuda_q4_kernels.zig");
 const q4_mod = @import("cuda_q4.zig");
+const vis_cfg_mod = @import("vision_config.zig");
+const vis_wts_mod = @import("cuda_vision_weights.zig");
 
 const Config = cfg_mod.Config;
 const Dtype = cfg_mod.Dtype;
@@ -46,12 +48,14 @@ pub const Weights = struct {
     lm_head: u64 = 0,
     layers: []LayerWeights = &.{},
     q4: ?q4_mod.Q4Weights = null,
+    vision: ?vis_wts_mod.VisionWeights = null,
     buffers: std.ArrayList(DeviceBuffer) = .empty,
     device_bytes: u64 = 0,
     ignored_vision_tensors: usize = 0,
 
     pub fn deinit(w: *Weights) void {
         if (w.q4) |*qw| qw.deinit();
+        if (w.vision) |*vw| vw.deinit();
         for (w.buffers.items) |*b| b.free();
         w.buffers.deinit(w.gpa);
         if (w.layers.len > 0) w.gpa.free(w.layers);
@@ -89,14 +93,54 @@ pub fn validateCheckpoint(
     ck: *const core.Checkpoint,
     vision: bool,
 ) !layout.ManifestSummary {
-    if (vision) return error.VisionNotEnabled;
+    return validateCheckpointWithVision(gpa, cfg, null, ck, vision);
+}
+
+fn validateVisionEntries(cfg: *const Config, vis_cfg: *const vis_cfg_mod.VisionConfig, ck: *const core.Checkpoint) !struct { count: usize, bytes: u64 } {
+    var vis_count: usize = 0;
+    var vis_bytes: u64 = 0;
+    for (ck.files.items) |*f| {
+        const keys = f.names.keys();
+        const vals = f.names.values();
+        for (keys, vals) |name, meta| {
+            if (!layout.isVisionTensor(name)) continue;
+            const want = vis_wts_mod.expectedVisionTensorShape(vis_cfg, name) orelse return error.UnexpectedTensor;
+            const dt = try fromSafetensorsDtype(meta.dtype);
+            if (dt != cfg.dtype) return error.UnsupportedDtype;
+            if (meta.rank != want.ndim or meta.shape[0] != want.shape[0] or (want.ndim == 2 and meta.shape[1] != want.shape[1])) {
+                return error.InvalidShape;
+            }
+            vis_count += 1;
+            const elems: u64 = if (want.ndim == 2) @as(u64, want.shape[0]) * @as(u64, want.shape[1]) else @as(u64, want.shape[0]);
+            vis_bytes += elems * cfg.dtype.byteSize();
+        }
+    }
+    if (vis_count != vis_wts_mod.expectedVisionTensorCount(vis_cfg)) return error.MissingTensor;
+    return .{ .count = vis_count, .bytes = vis_bytes };
+}
+
+pub fn validateCheckpointWithVision(
+    gpa: std.mem.Allocator,
+    cfg: *const Config,
+    vis_cfg: ?*const vis_cfg_mod.VisionConfig,
+    ck: *const core.Checkpoint,
+    vision: bool,
+) !layout.ManifestSummary {
+    if (vision and vis_cfg == null) return error.VisionNotEnabled;
     if (cfg.quant == .fractional_q4) {
         const ignored = try q4_mod.validateQ4Checkpoint(cfg, ck);
-        return .{
+        var summary: layout.ManifestSummary = .{
             .text_tensors = 3 * (2 + 8 * cfg.layers) + (1 + 4 * cfg.layers),
             .ignored_vision_tensors = ignored,
             .text_bytes = try layout.textWeightBytes(cfg),
         };
+        if (vision) {
+            const v = try validateVisionEntries(cfg, vis_cfg.?, ck);
+            summary.ignored_vision_tensors = 0;
+            summary.vision_tensors = v.count;
+            summary.vision_bytes = v.bytes;
+        }
+        return summary;
     }
     var entries: std.ArrayList(layout.TensorEntry) = .empty;
     defer entries.deinit(gpa);
@@ -118,7 +162,14 @@ pub fn validateCheckpoint(
             });
         }
     }
-    return layout.validateManifest(gpa, cfg, entries.items, vision);
+    var summary = try layout.validateManifest(gpa, cfg, entries.items, false);
+    if (vision) {
+        const v = try validateVisionEntries(cfg, vis_cfg.?, ck);
+        summary.ignored_vision_tensors = 0;
+        summary.vision_tensors = v.count;
+        summary.vision_bytes = v.bytes;
+    }
+    return summary;
 }
 
 /// Validate config + safetensors headers and return exact text weight bytes without GPU allocation.
@@ -130,7 +181,17 @@ pub fn textWeightBytes(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !u64
     return summary.text_bytes;
 }
 
-/// Load verbatim BF16/FP16 text weights (keeps original 5-arg API for existing tests).
+/// Validate config + vision safetensors headers and return exact vision bytes (0 if no vision tower).
+pub fn visionWeightBytes(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !u64 {
+    const cfg = try Config.read(gpa, io, dir);
+    const vis_cfg = (try vis_cfg_mod.VisionConfig.loadFromDir(gpa, io, dir)) orelse return 0;
+    var ck = try core.Checkpoint.openModel(gpa, io, dir);
+    defer ck.close();
+    const summary = try validateCheckpointWithVision(gpa, &cfg, &vis_cfg, &ck, true);
+    return summary.vision_bytes;
+}
+
+/// Load verbatim BF16/FP16 (or optional vision) weights (keeps original 5-arg API for existing tests).
 pub fn load(
     gpa: std.mem.Allocator,
     io: std.Io,
@@ -151,12 +212,14 @@ pub fn loadEx(
     dir: []const u8,
     vision: bool,
 ) !Weights {
-    if (vision) return error.VisionNotEnabled;
     const cfg = try Config.read(gpa, io, dir);
+    const vis_cfg_opt = if (vision) (try vis_cfg_mod.VisionConfig.loadFromDir(gpa, io, dir)) orelse return error.VisionNotEnabled else null;
     var ck = try core.Checkpoint.openModel(gpa, io, dir);
     defer ck.close();
-    const summary = try validateCheckpoint(gpa, &cfg, &ck, false);
-    for (vision_prefixes) |pfx| try ck.skip(pfx);
+    const summary = try validateCheckpointWithVision(gpa, &cfg, if (vis_cfg_opt) |*vc| vc else null, &ck, vision);
+    if (!vision) {
+        for (vision_prefixes) |pfx| try ck.skip(pfx);
+    }
     var w: Weights = .{
         .gpa = gpa,
         .config = cfg,
@@ -171,6 +234,10 @@ pub fn loadEx(
         w.q4 = qw;
         w.device_bytes = qw.device_bytes;
         w.final_norm = qw.final_norm;
+        if (vis_cfg_opt) |vc| {
+            w.vision = try vis_wts_mod.loadFromCheckpoint(gpa, d, &ck, vc, cfg.dtype);
+            w.device_bytes += w.vision.?.device_bytes;
+        }
         if (ck.unused() != 0) return error.UnexpectedTensor;
         ck.release();
         return w;
@@ -202,8 +269,12 @@ pub fn loadEx(
         ly.mlp_up_proj = try uploadLayer(&w, d, &ck, &name_buf, pfx, i, "mlp.up_proj.weight", st_dt, &.{ inter, h });
         ly.mlp_down_proj = try uploadLayer(&w, d, &ck, &name_buf, pfx, i, "mlp.down_proj.weight", st_dt, &.{ h, inter });
     }
+    if (vis_cfg_opt) |vc| {
+        w.vision = try vis_wts_mod.loadFromCheckpoint(gpa, d, &ck, vc, cfg.dtype);
+        w.device_bytes += w.vision.?.device_bytes;
+    }
     if (ck.unused() != 0) return error.UnexpectedTensor;
-    if (w.device_bytes != summary.text_bytes) return error.InvalidShape;
+    if (w.device_bytes != summary.text_bytes + summary.vision_bytes) return error.InvalidShape;
     ck.release();
     return w;
 }

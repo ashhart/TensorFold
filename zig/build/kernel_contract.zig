@@ -522,6 +522,8 @@ pub fn cuda(b: *std.Build, runner: *std.Build.Step.Compile, controls: ?std.Build
     runner.root_module.addAnonymousImport("fatbin_h3", .{ .root_source_file = h3 orelse b.addWriteFiles().add("h3.fatbin", "") });
     const names = [2][]const u8{ "h3_image_decoder", "h3_image_prompt" };
     for (names, h3_image) |n, file| runner.root_module.addAnonymousImport(b.fmt("fatbin_{s}", .{n}), .{ .root_source_file = file orelse b.addWriteFiles().add(b.fmt("{s}.fatbin", .{n}), "") });
+    const mg_vis = @import("muse_glimmer_cuda.zig").visionFatbin();
+    runner.root_module.addAnonymousImport("fatbin_muse_glimmer_vision", .{ .root_source_file = mg_vis orelse b.addWriteFiles().add("muse_glimmer_vision.fatbin", "") });
     const runner_install = b.addInstallArtifact(runner, .{});
     b.step("install-cuda-contract-runner", "Install the CUDA contract runner without executing it").dependOn(&runner_install.step);
     const install = b.step("kernel-contract-fatbins", "Install all CUDA contract images (fatbin/)");
@@ -529,6 +531,7 @@ pub fn cuda(b: *std.Build, runner: *std.Build.Step.Compile, controls: ?std.Build
     if (volta_controls) |file| install.dependOn(&b.addInstallFile(file, "fatbin/contract_volta_controls.fatbin").step);
     if (h3) |file| install.dependOn(&b.addInstallFile(file, "fatbin/h3.fatbin").step);
     for (names, h3_image) |n, file| if (file) |f| install.dependOn(&b.addInstallFile(f, b.fmt("fatbin/{s}.fatbin", .{n})).step);
+    if (mg_vis) |f| install.dependOn(&b.addInstallFile(f, "fatbin/muse_glimmer_vision.fatbin").step);
     const run = b.addRunArtifact(runner);
     run.addArg("kernel-contract");
     b.step("kernel-contract", "Every registered CUDA kernel through the contract's gates on this GPU, each control red").dependOn(&run.step);

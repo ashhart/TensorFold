@@ -43,7 +43,18 @@ pub fn offer(v: anytype, open: ?api.VisionOpen) ?api.Vision {
         return out;
     }
     if (comptime @hasDecl(T, "prepareVideo")) if (x.video_ids) |*vm| {
-        out.video = .{ .prepare = Video(T).prepare, .video_token = vm[1], .group_open = x.marks.open, .group_close = x.marks.close, .markers = vm, .video_tokens = x.limits.video_tokens, .max_videos = x.limits.max_videos, .max_frames = x.limits.max_frames };
+        const has_sep = comptime @typeInfo(@TypeOf(vm.*)).array.len == 4;
+        out.video = .{
+            .prepare = Video(T).prepare,
+            .video_token = vm[1],
+            .group_open = if (has_sep) vm[0] else x.marks.open,
+            .group_close = if (has_sep) vm[3] else x.marks.close,
+            .group_separator = if (has_sep) vm[2] else null,
+            .markers = vm,
+            .video_tokens = x.limits.video_tokens,
+            .max_videos = x.limits.max_videos,
+            .max_frames = x.limits.max_frames,
+        };
         // Qwen's groups: "<t seconds>" before the group's vision_start
         if (comptime @hasDecl(T, "video_time_first")) out.video.?.time_first = vm[1];
         if (comptime @hasDecl(T, "video_groups_replace_markers")) out.video.?.groups_replace_markers = true;
@@ -74,7 +85,8 @@ fn Video(comptime T: type) type {
             const p = try t.prepareVideo(a, s, max_tokens, max_frames);
             const groups = try a.alloc(api.PreparedImage, p.groups.len);
             for (groups, p.groups) |*g, q| g.* = .{ .pixels = q.pixels, .gh = q.gh, .gw = q.gw, .tokens = q.tokens, .hash = q.hash };
-            return .{ .groups = groups, .times = p.times };
+            const labels: []const []const u8 = if (comptime @hasField(@TypeOf(p), "labels")) p.labels else &.{};
+            return .{ .groups = groups, .times = p.times, .labels = labels };
         }
     };
 }
@@ -303,4 +315,98 @@ pub fn audio(x: ?*nemotron.audio.Audio) ?api.AudioOffer {
         }
     }.f;
     return .{ .ctx = a, .prepare = prepare, .locator = "<|audio|>", .audio_tokens = a.rows.limit, .max_audios = nemotron.audio.max_clips };
+}
+
+test "Muse-Glimmer vision offer exposes 4-marker video groups, time_first, separator, and labels" {
+    const FakeMedia = struct {
+        pub const part_type = "image_url";
+        pub const video_time_first = true;
+        pub const video = struct {
+            pub const Sink = struct {
+                pub fn take(_: *Sink, _: usize, _: []const u8, _: u32, _: u32, _: usize) !void {}
+            };
+            pub const Source = struct { frames: u64, rate_num: u64, rate_den: u64, width: u32, height: u32, ctx: *anyopaque, decode: *const fn (*anyopaque, []const u32, *Sink) anyerror!void };
+        };
+        marks: struct { open: u32 = 200080, image: u32 = 200092, close: u32 = 200081 } = .{},
+        mark_ids: [3]u32 = .{ 200080, 200092, 200081 },
+        video_ids: ?[4]u32 = .{ 200082, 200091, 200087, 200083 },
+        limits: struct { image_tokens: u32 = 4096, max_images: u32 = 4, video_tokens: u32 = 16384, max_videos: u32 = 2, max_frames: u32 = 256 } = .{},
+        fn prepare(_: *@This(), _: Allocator, _: []const u8, _: u32) !api.PreparedImage {
+            return error.Unused;
+        }
+        pub fn prepareVideo(_: *const @This(), a: Allocator, _: video.Source, _: u32, _: u32) !struct { groups: []api.PreparedImage, times: []f64, labels: []const []const u8 } {
+            const g = try a.alloc(api.PreparedImage, 1);
+            g[0] = .{ .pixels = &.{}, .gh = 4, .gw = 4, .tokens = 1, .hash = 1 };
+            const ts = try a.alloc(f64, 1);
+            ts[0] = 0.0;
+            const lbl = try a.alloc([]const u8, 1);
+            lbl[0] = "Time: 0.0s";
+            return .{ .groups = g, .times = ts, .labels = lbl };
+        }
+        fn explain(_: anyerror) ?[]const u8 {
+            return null;
+        }
+    };
+    var fm: FakeMedia = .{};
+    const held = offer(@as(?*FakeMedia, &fm), .{}).?;
+    try std.testing.expectEqualStrings("image_url", held.part_type);
+    try std.testing.expectEqual([2]u32{ 200080, 200081 }, held.wrap.?);
+    const v = held.video.?;
+    try std.testing.expectEqual(@as(u32, 200082), v.group_open);
+    try std.testing.expectEqual(@as(u32, 200091), v.video_token);
+    try std.testing.expectEqual(@as(?u32, 200091), v.time_first);
+    try std.testing.expectEqual(@as(?u32, 200087), v.group_separator);
+    try std.testing.expectEqual(@as(u32, 200083), v.group_close);
+    try std.testing.expectEqualSlices(u32, &.{ 200082, 200091, 200087, 200083 }, v.markers);
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const prep = try v.prepare(held.ctx, arena.allocator(), .{ .frames = 1, .rate_num = 1, .rate_den = 1, .width = 56, .height = 56, .ctx = &fm, .decode = struct {
+        fn d(_: *anyopaque, _: []const u32, _: api.FrameSink) anyerror!void {}
+    }.d }, 16384, 256);
+    try std.testing.expectEqual(@as(usize, 1), prep.groups.len);
+    try std.testing.expectEqual(@as(usize, 1), prep.labels.len);
+    try std.testing.expectEqualStrings("Time: 0.0s", prep.labels[0]);
+}
+
+test "Legacy 3-marker vision offer keeps group_separator null and labels empty" {
+    const FakeLegacy = struct {
+        pub const part_type = "image_url";
+        pub const video = struct {
+            pub const Sink = struct {
+                pub fn take(_: *Sink, _: usize, _: []const u8, _: u32, _: u32, _: usize) !void {}
+            };
+            pub const Source = struct { frames: u64, rate_num: u64, rate_den: u64, width: u32, height: u32, ctx: *anyopaque, decode: *const fn (*anyopaque, []const u32, *Sink) anyerror!void };
+        };
+        marks: struct { open: u32 = 10, image: u32 = 11, close: u32 = 12 } = .{},
+        mark_ids: [3]u32 = .{ 10, 11, 12 },
+        video_ids: ?[3]u32 = .{ 10, 13, 12 },
+        limits: struct { image_tokens: u32 = 1024, max_images: u32 = 2, video_tokens: u32 = 2048, max_videos: u32 = 1, max_frames: u32 = 32 } = .{},
+        fn prepare(_: *@This(), _: Allocator, _: []const u8, _: u32) !api.PreparedImage {
+            return error.Unused;
+        }
+        pub fn prepareVideo(_: *const @This(), a: Allocator, _: video.Source, _: u32, _: u32) !struct { groups: []api.PreparedImage, times: []f64 } {
+            const g = try a.alloc(api.PreparedImage, 1);
+            g[0] = .{ .pixels = &.{}, .gh = 4, .gw = 4, .tokens = 1, .hash = 7 };
+            const ts = try a.alloc(f64, 1);
+            ts[0] = 0.5;
+            return .{ .groups = g, .times = ts };
+        }
+        fn explain(_: anyerror) ?[]const u8 {
+            return null;
+        }
+    };
+    var fm: FakeLegacy = .{};
+    const held = offer(@as(?*FakeLegacy, &fm), .{}).?;
+    const v = held.video.?;
+    try std.testing.expectEqual(@as(u32, 10), v.group_open);
+    try std.testing.expectEqual(@as(u32, 13), v.video_token);
+    try std.testing.expectEqual(@as(?u32, null), v.group_separator);
+    try std.testing.expectEqual(@as(u32, 12), v.group_close);
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const prep = try v.prepare(held.ctx, arena.allocator(), .{ .frames = 1, .rate_num = 1, .rate_den = 1, .width = 56, .height = 56, .ctx = &fm, .decode = struct {
+        fn d(_: *anyopaque, _: []const u32, _: api.FrameSink) anyerror!void {}
+    }.d }, 2048, 32);
+    try std.testing.expectEqual(@as(usize, 1), prep.groups.len);
+    try std.testing.expectEqual(@as(usize, 0), prep.labels.len);
 }
