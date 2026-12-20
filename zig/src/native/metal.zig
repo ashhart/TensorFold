@@ -177,7 +177,10 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
     if (std.mem.eql(u8, o.model_type, "ricursive")) return openOrDay0(a, gpa, io, o, problem, try @import("ricursive.zig").open(a, gpa, io, o, problem));
     if (std.mem.eql(u8, o.model_type, "dory")) return openOrDay0(a, gpa, io, o, problem, try @import("dory_metal.zig").open(a, gpa, io, o, problem));
     if (std.mem.eql(u8, o.model_type, "lfm2_moe")) return openOrDay0(a, gpa, io, o, problem, try @import("lfm2_moe.zig").open(a, gpa, io, o, problem));
-    if (!std.mem.eql(u8, o.model_type, "nemotron_h") and !std.mem.eql(u8, o.model_type, "nemotron_h_puzzle")) return day0_metal.tryOpen(a, gpa, io, o, problem);
+    if (!std.mem.eql(u8, o.model_type, "nemotron_h") and !std.mem.eql(u8, o.model_type, "nemotron_h_puzzle")) {
+        problem.* = try @import("no_backend.zig").message(a, o.model_type);
+        return null;
+    }
     if (o.slide and mem_ctrl.useLegacyPocket()) if (try metal_slide.refusal(nemotron, a, io, o)) |why| {
         problem.* = why;
         return null;
@@ -527,6 +530,6 @@ test "HC-Cascade Metal refusal: early and post-qwen4 families" {
     try @import("loops_open_test.zig").checkHcCascadeRefusals(earlyHcCascadeRefusal, refusal);
 }
 
-test "Day-0 auto-fallback: unclaimed models try Day-0 automatically and --myelin-day0 preserves flag gates" {
-    try day0_metal.checkAutoFallback(open, prompt_int8_refusal);
+test "Day-0 opt-in: unclaimed models stay refused without --myelin-day0 and --myelin-day0 preserves flag gates" {
+    try day0_metal.checkOptInAndGates(open, prompt_int8_refusal);
 }
