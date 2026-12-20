@@ -146,8 +146,8 @@ test "llama config: every field a row shares with the config decides admission" 
         };
         try t.expectEqual(@as(?*const cfg.Qualified, null), c.qualificationIn(&.{row}));
     };
-    // weights, the seven dimensions, eps, theta, llama3 and tied
-    try t.expectEqual(@as(usize, 12), shared);
+    // weights, the seven dimensions, eps, theta, llama3, tied, loops and row_prompts
+    try t.expectEqual(@as(usize, 14), shared);
 }
 
 const mlx = published[6][1];
