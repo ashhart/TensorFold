@@ -100,6 +100,10 @@ pub const Config = struct {
     confidential: bool = false, // --confidential: Responses are stateless, nothing kept for a later read
     /// --confidential-keep-seconds: the most a request's ``keep_seconds`` may ask (0: the field is refused).
     confidential_keep_seconds: u32 = 0,
+    /// --dsv41-assets, --dsv41-engram-dir and --experimental (cli_dsv41.zig): the engine's start-up inputs as flags
+    dsv41_assets: ?[]const u8 = null,
+    dsv41_engram_dir: ?[]const u8 = null,
+    experimental: ?[]const u8 = null,
     timeouts: http_conn.Timeouts = .{},
     max_connections: u32 = @import("http_admission.zig").default_limit,
     /// --max-connections-per-address, --trusted-proxy: one address's share from three quarters full.
