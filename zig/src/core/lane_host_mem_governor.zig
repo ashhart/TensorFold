@@ -42,7 +42,7 @@ fn shedStore(h: *LaneHost, store: *@import("prompt_cache.zig").Store, stage: mg.
     store.hold = stage != .normal;
     if (!store.hold) return;
     while (telemetry.pressureBps() > target) {
-        const removed = @import("prompt_cache_shed.zig").shed(store, 0);
+        const removed = @import("prompt_cache_shed.zig").shedOne(store, 0);
         telemetry.* = measure(h, telemetry.total_budget_bytes);
         if (!removed) break;
     }

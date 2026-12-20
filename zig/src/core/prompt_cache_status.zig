@@ -134,6 +134,16 @@ pub fn Disk(s: *pc.Store) ?status.DiskCache {
             out.prefetch_held_reads = @intCast(c.held_reads);
             out.prefetch_held_bytes = c.held_bytes;
         }
+        if (r.eviction) |tier| {
+            const seen = tier.snapshot();
+            out.states = @intCast(seen.records);
+            out.held_bytes = seen.held;
+            out.writes = seen.written;
+            out.reads = seen.read;
+            out.failed = seen.failed;
+            out.skipped = seen.skipped;
+            out.queue_len = @intFromBool(seen.staged > 0);
+        }
         return out;
     }
     return null;

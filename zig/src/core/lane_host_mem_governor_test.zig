@@ -14,10 +14,11 @@ const Meter = struct {
     reads: usize = 0,
     limit: ?u64 = null,
     snapshots: ?*@import("prompt_cache_fake.zig").Fake = null,
+    bytes_per_snapshot: u64 = 16,
     fn read(ctx: ?*anyopaque, _: bool) ?api.Memory {
         const m: *Meter = @ptrCast(@alignCast(ctx.?));
         m.reads += 1;
-        return .{ .active = m.active + if (m.snapshots) |s| @as(u64, @intCast(s.live)) * 16 else 0, .limit = m.limit };
+        return .{ .active = m.active + if (m.snapshots) |s| @as(u64, @intCast(s.live)) * m.bytes_per_snapshot else 0, .limit = m.limit };
     }
     fn price(_: *anyopaque, prompt: u32, tokens: u32) u64 {
         return (@as(u64, prompt) + tokens) * 8;
@@ -507,4 +508,30 @@ test "serving governor: held full lanes wait behind GPU memory work and recover,
             try std.testing.expect(ask.result.err == null and behind.result.err == null);
         }
     }
+}
+
+test "serving governor: pressure recovering after one drop preserves other idle prefixes" {
+    var r: Rig = undefined;
+    try r.init(true);
+    defer r.deinit();
+    var snapshots: @import("prompt_cache_fake.zig").Fake = .{ .gpa = a };
+    var store = pc.Store.init(a, snapshots.snapshots(), .{ .min_prompt = 0 }, 1000);
+    defer store.deinit();
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    for (0..3) |i| {
+        const prompt = [_]u32{ @intCast(i + 1), 2, 3, 4, 5, 6 };
+        _ = snapshots.pass(&store, &prompt, try store.begin(arena.allocator(), &prompt, 4, &.{}, &.{}, null, &.{}));
+    }
+    try std.testing.expectEqual(@as(usize, 3), snapshots.live);
+    r.meter.snapshots = &snapshots;
+    r.meter.active = 5976;
+    r.meter.bytes_per_snapshot = 512;
+    r.host.cache = &store;
+    defer r.host.cache = null;
+    pressure.step(&r.host);
+    try std.testing.expectEqual(@as(usize, 2), snapshots.live);
+    try std.testing.expectEqual(@as(usize, 2), store.entries.items.len);
+    try std.testing.expectEqual(@as(u64, 1), store.counts.evicted);
+    try std.testing.expect(r.meter.reads >= 2);
 }
