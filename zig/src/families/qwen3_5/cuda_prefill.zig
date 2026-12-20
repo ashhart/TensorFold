@@ -13,23 +13,11 @@ const merge = @import("cuda_prefill_merge.zig");
 const ring = @import("cuda_ring.zig");
 const inline_anchor = @import("cuda_inline_anchor.zig");
 
-/// Where a prompt pass from `at` cuts its chunk: grid_rows rows on, or the request's next chunk start before that.
-fn nextCut(len: usize, chunks: []const u32, at: usize, max_rows: u32) usize {
-    const bound = if (max_rows > 0) @min(E.grid_rows, max_rows) else E.grid_rows;
-    var end: usize = @min(len, at + bound);
-    for (chunks) |boundary| if (boundary > at) {
-        end = @min(end, boundary);
-        break;
-    };
-    return end;
-}
-
-/// Whether a cold pass over `len` rows (from 0) cuts a chunk at `pos`.
-fn coldCut(len: usize, chunks: []const u32, pos: usize) bool {
-    var at: usize = 0;
-    while (at < pos and at < len) at = nextCut(len, chunks, at, 0);
-    return at == pos;
-}
+const cuts = @import("cuda_prefill_cuts.zig");
+pub const align_tail_switch = cuts.align_tail_switch;
+pub const alignTail = cuts.alignTail;
+pub const nextCut = cuts.nextCut;
+pub const coldCut = cuts.coldCut;
 
 test "a pass resumes only where a cold pass cuts: every grid_rows rows from 0 or from the request's chunk starts" {
     const m = E.grid_rows;

@@ -123,6 +123,7 @@ pub const Switch = enum {
     TF_DSV41_COPY_DRAFTER,
     TF_QWEN35_CUDA_ANCHOR,
     TF_QWEN35_CUDA_INLINE,
+    TF_QWEN35_GDN_ALIGN_TAIL,
 };
 pub const Syntax = enum { count, one, auto, present, not_zero };
 pub const Scope = struct { backend: []const u8, families: []const []const u8 };
@@ -331,6 +332,7 @@ pub const entries = [_]Entry{
     .{ .id = .TF_DSV41_COPY_DRAFTER, .families = &.{"deepseek_v41"}, .class = .experimental, .syntax = .present, .effect = "Adaptive suffix copy drafting in the lookup planner", .evidence = "#2638" },
     .{ .id = .TF_QWEN35_CUDA_ANCHOR, .families = qwen, .class = .arithmetic, .syntax = .one, .effect = "One aligned suffix checkpoint on eligible in-memory CUDA prompts", .evidence = "Experimental; disabled by default; requires request starts and tail retention" },
     .{ .id = .TF_QWEN35_CUDA_INLINE, .families = qwen, .class = .arithmetic, .syntax = .one, .effect = "Keep a CUDA suffix checkpoint within a single ModelOpt prefill", .evidence = "Experimental and disabled by default. Requires aligned suffix checkpoints" },
+    .{ .id = .TF_QWEN35_GDN_ALIGN_TAIL, .families = qwen, .backend = "cuda", .class = .experimental, .syntax = .one, .effect = "A bound cut leaving under one delta-rule block to the prompt end gives the block back, so the tail keeps the 64-row chain", .evidence = "Experimental; disabled by default; Apache-2.0 yasakani-dev/yasakani#119 port; GB10 token check required" },
 };
 
 comptime {
