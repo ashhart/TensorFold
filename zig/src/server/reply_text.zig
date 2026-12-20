@@ -92,7 +92,7 @@ fn trimNewlines(s: []const u8) []const u8 {
     return std.mem.trimStart(u8, s, "\n");
 }
 
-pub const Split = struct { reasoning: []const u8, answer: []const u8 };
+pub const Split = struct { reasoning: []const u8, answer: []const u8, unclosed_tools: bool = false };
 
 /// Where a reply's reasoning ends: the model's own close token, or the text's first spelling of the marker.
 pub const Close = union(enum) {
@@ -150,7 +150,7 @@ pub fn splitThinkingAt(a: Allocator, full: []const u8, finished: bool, m: Marker
                 .spelled, .pending => close,
                 .token => |v| .{ .token = if (v >= start) v - start else 0 },
             }, null);
-            return .{ .reasoning = inner.reasoning, .answer = try std.mem.concat(a, u8, &.{ prefix, inner.answer }) };
+            return .{ .reasoning = inner.reasoning, .answer = try std.mem.concat(a, u8, &.{ prefix, inner.answer }), .unclosed_tools = inner.unclosed_tools };
         };
         if (!finished) {
             var held = @max(partialTag(text, m.open), partialTag(text, m.close));
@@ -221,7 +221,7 @@ pub fn splitThinkingAt(a: Allocator, full: []const u8, finished: bool, m: Marker
         // a call written before the block closes: held while the block may still close, the answer if the reply ends
         if (!finished) return .{ .reasoning = text[0..at_call], .answer = "" };
         for (o.calls) |c| if (std.mem.startsWith(u8, text[at_call..], c[0]) and find(text[at_call..], c[1]) != null)
-            return .{ .reasoning = text[0..at_call], .answer = text[at_call..] };
+            return .{ .reasoning = text[0..at_call], .answer = text[at_call..], .unclosed_tools = true };
         return .{ .reasoning = text, .answer = "" };
     }
     var held: usize = 0;
@@ -233,10 +233,7 @@ pub fn splitThinkingAt(a: Allocator, full: []const u8, finished: bool, m: Marker
 }
 
 /// Hides tool-call blocks and partial opening tags while streaming, so calls arrive as deltas instead.
-pub fn hideToolCalls(a: Allocator, text: []const u8, finished: bool) Allocator.Error![]const u8 {
-    var out: std.ArrayList(u8) = .empty;
-    return hideInto(a, &out, text, finished, false, shared_openers);
-}
+pub const hideToolCalls = @import("reply_thinking_tools.zig").hide;
 
 /// ``hideToolCalls`` into ``out`` (cleared first) for openers ``o``; text without a call block is a slice of ``text``.
 pub fn hideInto(a: Allocator, out: *std.ArrayList(u8), text: []const u8, finished: bool, defer_closed: bool, o: Openers) Allocator.Error![]const u8 {

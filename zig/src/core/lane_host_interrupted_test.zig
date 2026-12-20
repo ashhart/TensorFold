@@ -148,7 +148,7 @@ const snapshots: pc.Snapshots.VTable = .{
 const long_prompt: [1024]u32 = @splat(3);
 const prompt = [_]u32{ 3, 1, 4, 1, 5, 9, 2, 6, 5, 3, 5, 8, 9, 7, 9, 3 };
 
-fn repeated(stepped: bool, reserved: bool) !void {
+fn repeated(stepped: bool, reserved: bool, cancel_hook: bool) !void {
     var cfg = try lanes.Config.init(a, .{ .exact_width = 8, .gpu_tokens = true, .hidden_rows = true }, 8, 7);
     defer cfg.deinit(a);
     var target: lanes.fake.Fake = .{ .gpa = a };
@@ -156,7 +156,7 @@ fn repeated(stepped: bool, reserved: bool) !void {
     var vt = target.backend().vtable.*;
     vt.prefill = Driver.prefill;
     vt.prefill_step = if (stepped) Driver.step else null;
-    vt.cancel_prefill = Driver.cancelPrefill;
+    vt.cancel_prefill = if (cancel_hook) Driver.cancelPrefill else null;
     var clock: lanes.fake.FixedClock = .{};
     var core = lanes.Engine.init(a, &cfg, .{ .ptr = &target, .vtable = &vt }, clock.clock());
     defer core.deinit();
@@ -213,11 +213,11 @@ fn repeated(stepped: bool, reserved: bool) !void {
 }
 
 test "interrupted prefill: whole passes retain repeated progress and concurrent retries equal fresh" {
-    try repeated(false, false);
+    try repeated(false, false, true);
 }
 
 test "interrupted prefill: cancellation between host steps retains progress and concurrent retries equal fresh" {
-    try repeated(true, false);
+    try repeated(true, false, true);
 }
 
 test "interrupted prefill: cache refusals, zero progress and backend failures leave clean retries" {
@@ -312,6 +312,11 @@ test "interrupted prefill: uncancelled whole and stepped paths do no retention w
 }
 
 test "interrupted prefill: cancellation spends its unneeded future promise on completed progress" {
-    try repeated(false, true);
-    try repeated(true, true);
+    try repeated(false, true, true);
+    try repeated(true, true, true);
+}
+
+test "preempt prefill: completed chunks survive cancellation without an optional backend cancel hook" {
+    try repeated(true, false, false);
+    try repeated(true, true, false);
 }

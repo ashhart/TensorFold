@@ -55,6 +55,7 @@ const Fake = struct {
     sink: ?chat.Sink,
     tools: []const json.Value,
     single: bool = false,
+    thinking: bool = false,
     lp: ?u8 = null,
     recipient: ?u8 = null,
     srv: *const Srv,
@@ -161,4 +162,22 @@ test "stream tool serving: a context-dependent decoder keeps the decode path and
         try expectEqualStrings("{\"q\":\"x\"}", seen.args.items);
         try expectEqualStrings(if (messages) "tool_use" else "tool_calls", seen.finish);
     };
+}
+
+test "responses tool/thinking: thinking uses deferred parsing while ordinary exact-byte tools retain incremental SSE" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var files = try Files.init(a, decoders[0].json);
+    defer files.tmp.cleanup();
+    var problem: []const u8 = "";
+    const hf = try HfText.load(std.testing.allocator, std.testing.io, files.path, null, a, &problem);
+    defer hf.deinit();
+    const tools = (try json.parse(a, "[{\"type\":\"function\",\"function\":{\"name\":\"lookup\"}}]")).ok.array;
+    var ctx: u8 = 0;
+    const srv: Fake.Srv = .{ .text = hf.text() };
+    var g: Fake = .{ .sink = .{ .ctx = &ctx, .call = ignore, .stream_event = ignoreEvent }, .tools = tools, .srv = &srv };
+    try expect(bridge.eligible(&g));
+    g.thinking = true;
+    try expect(!bridge.eligible(&g));
 }

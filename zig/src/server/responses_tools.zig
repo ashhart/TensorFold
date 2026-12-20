@@ -111,6 +111,13 @@ pub fn toolChoiceMode(cx: *Cx, raw: ?Value, offered: ?[]Value, strict: bool) err
     const k = kind(choice);
     if ((std.mem.eql(u8, k, "function") or std.mem.eql(u8, k, "custom")) and choice.strField("name") != null) {
         const choice_name = choice.strField("name").?;
+        if (choice.get("namespace") != null) return cx.refuse("tool_choice namespace does not match any declared namespace");
+        if (!strict and referenced(offered orelse &.{}, choice) == null) {
+            for (offered orelse &.{}) |tool| if (std.mem.eql(u8, name(tool), choice_name)) {
+                try unknown(cx, choice);
+                unreachable;
+            };
+        }
         if (!strict and std.mem.eql(u8, k, "function")) {
             const function = try json.newObject(cx.a);
             try function.put(cx.a, "name", .{ .string = choice_name });
