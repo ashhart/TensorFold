@@ -3,8 +3,8 @@ const std = @import("std");
 const mtl = @import("metal");
 const core = @import("core");
 const op = @import("dflash").operators;
-const ck = @import("../qwen27/checkpoint.zig");
-const Tiled = @import("../qwen27/dflash/runtime_backend.zig").Tiled;
+const ck = @import("dflash").checkpoint;
+const Tiled = @import("dflash").tiled.Tiled;
 const simd = core.row_projection.simd;
 
 /// The draft's linears: its rank-2 weights, which a 4-bit drafter reads only through their prepared copies.
@@ -86,7 +86,7 @@ pub const Copies = struct {
         var words = try core.affine4.prepare(c.gpa, rows, shape[0], shape[1]);
         defer words.deinit();
         if (order) |o| {
-            const adapter = try core.affine4_lane.Adapter.init(c.gpa, device, words, try @import("../qwen27/projection.zig").split(shape[0], shape[1]), o);
+            const adapter = try core.affine4_lane.Adapter.init(c.gpa, device, words, try @import("dflash").projection.split(shape[0], shape[1]), o);
             errdefer adapter.deinit();
             if (try c.adapters.fetchPut(c.gpa, key, adapter)) |old| old.value.deinit();
         } else {

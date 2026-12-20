@@ -7,7 +7,7 @@ const op = @import("dflash").operators;
 const w = @import("dflash").weights;
 const Config = @import("dflash").config.Config;
 const execution = @import("dflash").execution;
-const projection = @import("../qwen27/projection.zig");
+const projection = @import("dflash").projection;
 const backend_mod = @import("metal_dflash_backend.zig");
 const ring = @import("metal_dflash_context.zig").ring;
 
