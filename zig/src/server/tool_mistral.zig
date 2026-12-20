@@ -175,10 +175,12 @@ fn scanSingle(text: []const u8, body_start: usize, finished: bool) ScanResult {
     return if (finished) .{ .skip = text.len } else .pending;
 }
 
+const bare_args = @import("tool_mistral_bare.zig");
+
 /// Rewrite complete Mistral `[TOOL_CALLS]` blocks for offered tools into `<tool_call>` JSON blocks.
 pub fn rewrite(a: Allocator, text: []const u8, tools: []const Value, finished: bool) Allocator.Error![]const u8 {
     if (tools.len == 0) return text;
-    var at = reply_text.findTag(text, 0, open) orelse return text;
+    var at = reply_text.findTag(text, 0, open) orelse return bare_args.rewrite(a, text, tools, finished);
     var out: std.ArrayList(u8) = .empty;
     var pos: usize = 0;
     var rewrote = false;
@@ -271,8 +273,17 @@ pub fn rewrite(a: Allocator, text: []const u8, tools: []const Value, finished: b
     }
 
     if (!rewrote) return text;
-    try out.appendSlice(a, text[pos..]);
+    const tail = text[pos..];
+    const fixed_tail = if (reply_text.findTag(tail, 0, open) == null)
+        try bare_args.rewrite(a, tail, tools, finished)
+    else
+        tail;
+    try out.appendSlice(a, fixed_tail);
     return out.items;
+}
+
+test {
+    _ = bare_args;
 }
 
 test "tool_mistral: standard, parallel, CALL_ID, parenthesized, bare JSON, and safety" {
