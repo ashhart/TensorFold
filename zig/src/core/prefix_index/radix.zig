@@ -2,6 +2,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const block_hash = @import("block_hash.zig");
 const staging_mod = @import("staging.zig");
+pub const lru_heap = @import("lru_heap.zig");
 const types = @import("types.zig");
 
 pub const Digest = types.Digest;
@@ -38,6 +39,8 @@ pub const PrefixIndex = struct {
     free_slots: []u32,
     buckets: []Bucket,
     token_slab: []u32,
+    lru_heap: lru_heap.Heap,
+    unpinned_count: u32,
     staging: staging_mod.InsertStaging,
     chain_override_for_test: ?ChainDigestFn = null,
 
@@ -62,6 +65,8 @@ pub const PrefixIndex = struct {
         errdefer allocator.free(token_slab);
         var staging = try staging_mod.InsertStaging.init(allocator, config.max_entries, table_cap);
         errdefer staging.deinit(allocator);
+        const lru_items = try allocator.alloc(lru_heap.Item, 2 * @as(usize, config.max_entries));
+        errdefer allocator.free(lru_items);
 
         @memset(arena, ArenaSlot{});
         @memset(buckets, Bucket{});
@@ -82,6 +87,8 @@ pub const PrefixIndex = struct {
             .free_slots = free_slots,
             .buckets = buckets,
             .token_slab = token_slab,
+            .lru_heap = .{ .items = lru_items },
+            .unpinned_count = 0,
             .staging = staging,
         };
     }
@@ -89,6 +96,7 @@ pub const PrefixIndex = struct {
     /// Releases all pre-allocated arena, bucket, token-slab, and staging memory.
     pub fn deinit(self: *PrefixIndex, allocator: Allocator) void {
         self.staging.deinit(allocator);
+        allocator.free(self.lru_heap.items);
         allocator.free(self.token_slab);
         allocator.free(self.buckets);
         allocator.free(self.free_slots);
@@ -139,6 +147,7 @@ pub const PrefixIndex = struct {
             if (item.existing_slot) |slot_idx| {
                 self.arena[slot_idx].entry.last_touch_tick = tick;
                 self.arena[slot_idx].insert_epoch = epoch;
+                if (self.arena[slot_idx].entry.ref_count == 0) lru_heap.pushItem(self, slot_idx);
                 res.reused_blocks += 1;
             }
         }
@@ -250,6 +259,7 @@ pub const PrefixIndex = struct {
                         resolved_tick = t;
                         break :blk t;
                     };
+                    if (entry.ref_count == 0) self.unpinned_count -= 1;
                     entry.ref_count += 1;
                     entry.last_touch_tick = tick;
                     if (out_physical_block_ids) |out_ids| {
@@ -290,20 +300,17 @@ pub const PrefixIndex = struct {
                 },
             }
         }
-        for (slots[0..block_count]) |slot_idx| self.arena[slot_idx].entry.ref_count -= 1;
+        for (slots[0..block_count]) |slot_idx| lru_heap.releaseRef(self, slot_idx);
         return block_count;
     }
 
     /// Evicts up to `max_evict` unpinned (`ref_count == 0`) blocks by lowest tick, then lowest physical ID.
     pub fn evictLruUnpinned(self: *PrefixIndex, max_evict: u32, out_evicted_ids: ?[]u64) u32 {
         var evicted: u32 = 0;
-        while (evicted < max_evict) {
-            var evicted_id: u64 = 0;
-            if (!self.evictOneLruUnpinned(0, &evicted_id)) break;
-            if (out_evicted_ids) |out_ids| {
-                if (@as(usize, evicted) < out_ids.len) out_ids[evicted] = evicted_id;
-            }
-            evicted += 1;
+        while (evicted < max_evict) : (evicted += 1) {
+            var dst: ?*u64 = null;
+            if (out_evicted_ids) |ids| dst = if (evicted < ids.len) &ids[evicted] else null;
+            if (!self.evictOneLruUnpinned(0, dst)) break;
         }
         return evicted;
     }
@@ -313,8 +320,10 @@ pub const PrefixIndex = struct {
         if (forged_tokens.len != @as(usize, self.block_tokens)) return error.InvalidBlockLength;
         var probes: u32 = 0;
         if (self.findSlot(entry.chain_digest, &probes)) |slot_idx| {
+            if (self.arena[slot_idx].entry.ref_count == 0) self.unpinned_count -= 1;
             self.arena[slot_idx].entry = entry;
             @memcpy(self.slotTokensMut(slot_idx), forged_tokens);
+            if (entry.ref_count == 0) lru_heap.trackUnpinned(self, slot_idx);
             self.clock_tick = @max(self.clock_tick, entry.last_touch_tick);
             return;
         }
@@ -403,11 +412,7 @@ pub const PrefixIndex = struct {
         if (missing_blocks <= free_now) return;
         if (!self.evict_on_insert) return error.IndexFull;
 
-        var total_unpinned: u32 = 0;
-        for (self.arena) |slot| {
-            if (slot.active and slot.entry.ref_count == 0) total_unpinned += 1;
-        }
-        if (missing_blocks - free_now > total_unpinned -| reused_unpinned) return error.AllEntriesPinned;
+        if (missing_blocks - free_now > self.unpinned_count -| reused_unpinned) return error.AllEntriesPinned;
     }
 
     fn decrementRefs(self: *PrefixIndex, params: MatchParams, count: u32) void {
@@ -419,29 +424,15 @@ pub const PrefixIndex = struct {
             const chain = self.chainBlock(params.weight_revision_sha, params.kv_format_id, prev, params.tokens[start .. start + width]) catch unreachable;
             var probes: u32 = 0;
             const slot_idx = self.findSlot(chain, &probes) orelse unreachable;
-            self.arena[slot_idx].entry.ref_count -= 1;
+            lru_heap.releaseRef(self, slot_idx);
             prev = chain;
         }
     }
 
     fn evictOneLruUnpinned(self: *PrefixIndex, skip_epoch: u64, out_id: ?*u64) bool {
-        var best_slot: ?u32 = null;
-        var best_tick: u64 = std.math.maxInt(u64);
-        var best_phys: u64 = std.math.maxInt(u64);
-        for (self.arena, 0..) |slot, idx| {
-            if (!slot.active or slot.entry.ref_count > 0) continue;
-            if (skip_epoch != 0 and slot.insert_epoch == skip_epoch) continue;
-            const tick = slot.entry.last_touch_tick;
-            const phys = slot.entry.physical_block_id;
-            if (best_slot == null or tick < best_tick or (tick == best_tick and phys < best_phys)) {
-                best_slot = @intCast(idx);
-                best_tick = tick;
-                best_phys = phys;
-            }
-        }
-        const victim = best_slot orelse return false;
-        if (out_id) |ptr| ptr.* = best_phys;
-        self.removeSlot(victim);
+        const item = self.lru_heap.evictOne(self, skip_epoch, self.staging.rank_scratch) orelse return false;
+        if (out_id) |ptr| ptr.* = item.phys;
+        self.removeSlot(item.slot_idx);
         return true;
     }
 
@@ -487,6 +478,10 @@ pub const PrefixIndex = struct {
             self.arena[slot_idx].entry.last_touch_tick = rank;
         }
         self.clock_tick = rank;
+        self.lru_heap.len = 0;
+        for (self.arena, 0..) |slot, idx| {
+            if (slot.active and slot.entry.ref_count == 0) lru_heap.pushItem(self, @intCast(idx));
+        }
     }
 
     fn advanceInsertEpoch(self: *PrefixIndex) u64 {
@@ -505,6 +500,9 @@ pub const PrefixIndex = struct {
         @memcpy(self.slotTokensMut(slot_idx), tokens);
         self.insertBucket(slot_idx, entry.chain_digest);
         self.live_count += 1;
+        if (entry.ref_count == 0) {
+            lru_heap.trackUnpinned(self, slot_idx);
+        }
     }
 
     fn removeSlot(self: *PrefixIndex, slot_idx: u32) void {
@@ -520,6 +518,7 @@ pub const PrefixIndex = struct {
             }
             idx = (idx + 1) & mask;
         }
+        if (self.arena[slot_idx].entry.ref_count == 0) self.unpinned_count -= 1;
         @memset(self.slotTokensMut(slot_idx), 0);
         self.arena[slot_idx] = .{};
         self.free_slots[self.free_top] = slot_idx;

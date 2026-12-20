@@ -417,9 +417,9 @@ test "insert_epoch wraparound rehash_count saturation staging_gen wrap and refco
 
     const d0 = try block_hash.chainBlockDigest(rev, 1, block_hash.zero_digest, fresh[0..block_tokens], block_tokens);
     const d1 = try block_hash.chainBlockDigest(rev, 1, d0, fresh[block_tokens..], block_tokens);
-    for (index.arena) |*slot| {
+    for (index.arena, 0..) |slot, i| {
         if (slot.active and std.mem.eql(u8, &slot.entry.chain_digest, &d1)) {
-            slot.entry.ref_count = std.math.maxInt(u32);
+            radix.lru_heap.forceRefCountForTest(&index, @intCast(i), std.math.maxInt(u32));
         }
     }
     try testing.expectError(error.RefCountOverflow, index.acquirePrefix(matchParams(&fresh, rev, 1), null, null));
@@ -453,10 +453,9 @@ test "evict_on_insert protects later reused blocks in the same prefix from churn
     const d0 = try block_hash.chainBlockDigest(rev, 1, block_hash.zero_digest, prefix[0..block_tokens], block_tokens);
     const d1 = try block_hash.chainBlockDigest(rev, 1, d0, prefix[block_tokens .. 2 * block_tokens], block_tokens);
     const d2 = try block_hash.chainBlockDigest(rev, 1, d1, prefix[2 * block_tokens .. 3 * block_tokens], block_tokens);
-    for (index.arena) |*slot| {
+    for (index.arena, 0..) |slot, i| {
         if (slot.active and std.mem.eql(u8, &slot.entry.chain_digest, &d2)) {
-            slot.entry.ref_count = 0;
-            slot.entry.last_touch_tick = 1;
+            radix.lru_heap.forceUnpinnedForTest(&index, @intCast(i), 1);
         }
     }
 
@@ -472,4 +471,41 @@ test "evict_on_insert protects later reused blocks in the same prefix from churn
     const m = try index.longestMatch(matchParams(&prefix, rev, 1), &ids);
     try testing.expectEqual(@as(u32, 3), m.matched_blocks);
     try testing.expectEqualSlices(u64, &[_]u64{ 110, 120, 30 }, &ids);
+}
+
+test "a reused unpinned block's refreshed tick governs eviction order" {
+    const gpa = testing.allocator;
+    const block_tokens: u32 = 16;
+    const rev = makeDigest(0x91);
+
+    var index = try radix.PrefixIndex.init(gpa, .{
+        .block_tokens = block_tokens,
+        .max_entries = 3,
+        .evict_on_insert = true,
+    });
+    defer index.deinit(gpa);
+
+    var first: [block_tokens]u32 = undefined;
+    var second: [block_tokens]u32 = undefined;
+    var third: [block_tokens]u32 = undefined;
+    fillDeterministicTokens(&first, 0xA001);
+    fillDeterministicTokens(&second, 0xA002);
+    fillDeterministicTokens(&third, 0xA003);
+
+    _ = try index.insertPrefix(insertParams(&first, rev, 1, &[_]u64{10}, 1));
+    _ = try index.insertPrefix(insertParams(&second, rev, 1, &[_]u64{20}, 2));
+    // Re-inserting `first` touches it past `second`; the next eviction must take `second`.
+    _ = try index.insertPrefix(insertParams(&first, rev, 1, &[_]u64{10}, 3));
+
+    var evicted: [1]u64 = @splat(0);
+    try testing.expectEqual(@as(u32, 1), index.evictLruUnpinned(1, &evicted));
+    try testing.expectEqualSlices(u64, &[_]u64{20}, &evicted);
+    try testing.expectEqual(@as(u32, 1), index.stats().live_entries);
+    try testing.expectEqual(@as(u32, 1), index.stats().unpinned_entries);
+
+    // The refreshed entry stays a verified prefix match after the eviction.
+    var ids: [1]u64 = @splat(0);
+    const m = try index.longestMatch(matchParams(&first, rev, 1), &ids);
+    try testing.expectEqual(@as(u32, 1), m.matched_blocks);
+    try testing.expectEqualSlices(u64, &[_]u64{10}, &ids);
 }
