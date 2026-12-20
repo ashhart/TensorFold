@@ -105,7 +105,7 @@
   <div id="cachetable"></div>
   <div id="totalsbar"></div>
 </main>
-<footer>sampled once a second · decode/prefill are the same numbers the terminal's live line shows</footer>
+<footer>sampled once a second · prefill estimated from completed chunks</footer>
 <script>
 "use strict";
 const nf = new Intl.NumberFormat();
@@ -120,8 +120,10 @@ const STATS_URL = location.pathname.replace(/\/(dashboard)?\/?$/, "") + "/stats?
 let shown = { decode: 0, prefill: 0 }, target = { decode: 0, prefill: 0 }, scaleMax = 80;
 let lastGood = 0;
 let histPoints = [];            // the polled decode rates: [{t, tok_s}], newest last, sparse over 5 minutes
-let prefillRates = [];          // the polled prefill rates while a prefill ran, for the average tile
-let fillSamples = [];           // the polled tokens left: [{t, left}], the drain the ETA reads
+const completedFills = [];
+let lastCompletedFill = null;
+let filling = false, fillStart = null, fillElapsed = 0;
+let fillSamples = [];   // One observation per progress change, not per poll.
 let fillRun = 0;                // the fill the samples belong to: the server's own transition marker
 let histTop = 0;                // the chart's current y scale, decayed like the dial's
 
@@ -143,21 +145,21 @@ function draw() {
   x.clearRect(0, 0, S, S);
   const cx = S / 2, cy = S / 2;
   arc(x, cx, cy, 232, 22, 1, css("--line"), 1);               // one track
-  // prefill and decode share the dial: whichever mode is live colors the arc (they never run together)
-  const filling = fillSamples.length > 0;                     // a prompt is going in right now
-  const mode = filling || shown.prefill > 0.5 ? "prefill" : "decode";
-  if (mode === "prefill") {
+  if (filling) {
     arc(x, cx, cy, 232, 22, Math.min(1, Math.log10(1 + shown.prefill) / 4), css("--cool"), 1);
   } else {
     arc(x, cx, cy, 232, 22, shown.decode / scaleMax, band(shown.decode), 1);
   }
-  x.textAlign = "center"; x.fillStyle = css("--text");
-  x.font = "600 88px ui-sans-serif,system-ui"; x.fillText(shown.decode.toFixed(1), cx, cy + 10);
-  x.font = "400 26px ui-sans-serif,system-ui"; x.fillStyle = css("--muted"); x.fillText("tok/s decode", cx, cy + 52);
-  x.font = "500 30px ui-sans-serif,system-ui"; x.fillStyle = css("--cool");
-  x.fillText(fmt(shown.prefill) + " tok/s prefill", cx, cy + 112);
-  x.fillStyle = css("--muted"); x.font = "400 22px ui-sans-serif,system-ui";
-  x.fillText("0", cx - 176, cy + 182); x.fillText(Math.round(scaleMax), cx + 158, cy + 182);
+  x.textAlign = "center"; x.fillStyle = css(filling ? "--cool" : "--text");
+  x.font = "600 88px ui-sans-serif,system-ui";
+  const timing = filling && !target.prefill;
+  const value = timing ? `${fillElapsed} s` : filling ? fmt(shown.prefill) : shown.decode.toFixed(1);
+  x.fillText(value, cx, cy + 10, 390);
+  x.font = "400 26px ui-sans-serif,system-ui"; x.fillStyle = css("--muted");
+  x.fillText(timing ? "prefilling" : filling ? "tok/s prefill" : "tok/s decode", cx, cy + 52);
+  if (filling && target.decode > 0) x.fillText(`${shown.decode.toFixed(1)} tok/s decode`, cx, cy + 112);
+  x.font = "400 22px ui-sans-serif,system-ui";
+  x.fillText("0", cx - 176, cy + 182); x.fillText(filling ? "10k" : Math.round(scaleMax), cx + 158, cy + 182);
   drawHistory();
   requestAnimationFrame(draw);
 }
@@ -211,14 +213,18 @@ function drawHistory() {
   x.fillText("now", padL + iw, H - 3);
 }
 
+function fillRate(a, b) {
+  if (!a || b.t <= a.t) return 0;
+  const tokens = a.computed != null && b.computed != null ? b.computed - a.computed : a.left - b.left;
+  return Math.max(0, tokens) / (b.t - a.t);
+}
+
 function apply(s) {
   target.decode = s.decode_tokens_per_second ?? 0;
-  target.prefill = s.prefill_tokens_per_second ?? 0;
+  filling = s.fill_tokens_left != null || !!s.fill_unknown;
   const now = Date.now() / 1000;
   if (target.decode > 0) { histPoints.push({ t: now, tok_s: target.decode }); }
-  if (target.prefill > 0) { prefillRates.push(target.prefill); } else { prefillRates = []; }
   while (histPoints.length && now - histPoints[0].t > 300) histPoints.shift();
-  if (prefillRates.length > 256) prefillRates.shift();
   el("histlabel").style.display = histPoints.length ? "" : "none";
   el("hist").parentElement.style.display = histPoints.length ? "" : "none";
 
@@ -257,23 +263,35 @@ function apply(s) {
   // The server's fill_run marker changes whenever the filling set does (a new prompt, a cancel, a
   // requeue): the samples reset then, so one prompt's drain is never mixed with another's.
   const run = s.fill_run || 0;
-  if (run !== fillRun) { fillRun = run; fillSamples = []; }
-  if (s.fill_tokens_left != null) {
-    // more left than before: the fill restarted
-    if (fillSamples.length && s.fill_tokens_left > fillSamples[fillSamples.length - 1].left) fillSamples = [];
-    fillSamples.push({ t: now, left: s.fill_tokens_left });
-    if (fillSamples.length > 64) fillSamples.shift();
-    el("fill").innerHTML = `${fmt(s.fill_tokens_left)} <small>tok</small>`;
-    let rate = null;                                   // tokens a second, from the poll-to-poll drain
-    if (fillSamples.length > 1) {
-      const a = fillSamples[0], b = fillSamples[fillSamples.length - 1];
-      if (b.t > a.t && b.left < a.left) rate = (a.left - b.left) / (b.t - a.t);
+  const left = s.fill_tokens_left, computed = s.prefill_reuse?.prefill_compute;
+  const last = fillSamples.at(-1);
+  if (!filling || run !== fillRun || (last && (left > last.left || computed < last.computed))) {
+    fillSamples = [];
+    shown.prefill = 0;
+    fillStart = null;
+  }
+  if (filling) {
+    fillStart ??= now;
+    fillElapsed = Math.max(0, Math.floor(now - fillStart));
+  }
+  fillRun = run;
+  target.prefill = 0;
+  let average = 0;
+  if (left != null) {
+    if (!fillSamples.length || left !== last.left) {
+      fillSamples.push({ t: now, left, computed });
+      if (fillSamples.length > 64) fillSamples.shift();
     }
-    if (rate == null && target.prefill > 0) rate = target.prefill;   // one sample: the server's 2 s rate
-    const eta = rate ? s.fill_tokens_left / rate : null;
+    el("fill").innerHTML = `${fmt(left)} <small>tok</small>`;
+    // Keep the last measured rate between chunks; the server's final rate can arrive during decode.
+    const first = fillSamples[0], latest = fillSamples.at(-1);
+    target.prefill = fillRate(fillSamples.at(-5) ?? first, latest);
+    average = fillRate(first, latest);
+    const eta = average ? left / average : null;
     el("fillcap").textContent =
       `of ${fmt(s.fill_prompt_tokens)} · queue drains in ~${eta == null ? "—" : etaText(eta)}`;
   } else if (s.fill_unknown) {
+    shown.prefill = 0;
     fillSamples = [];
     el("fill").textContent = "prefilling";
     el("fillcap").textContent = "this backend reports no fill progress"; // honest unknown: not idle, no guessed numbers
@@ -297,11 +315,18 @@ function apply(s) {
   el("gen5").innerHTML = g.mean == null ? "—" : `${fmt(g.mean)} <small>tok/s</small>`;
   el("gen5cap").textContent = g.count ? `min ${fmt(g.min)} · max ${fmt(g.max)} · ${g.count} samples` : "";
 
-  const p = prefillRates.length
-    ? { avg_tok_s: prefillRates.reduce((a, b) => a + b, 0) / prefillRates.length, count: prefillRates.length }
-    : { avg_tok_s: null, count: 0 };
-  el("pavg").innerHTML = p.avg_tok_s == null ? "—" : `${fmt(p.avg_tok_s)} <small>tok/s</small>`;
-  el("pavgcap").textContent = p.count ? `${p.count} samples this prefill` : "";
+  // Repeated polls must not extend the two-second window from the accepted sample.
+  const rate = s.prefill_tokens_per_second || 0;
+  if (rate <= 0) lastCompletedFill = null;
+  else if (rate !== lastCompletedFill?.rate || now - lastCompletedFill.t > 2) {
+    lastCompletedFill = { t: now, rate };
+    completedFills.push(lastCompletedFill);
+  }
+  while (completedFills.length && now - completedFills[0].t > 300) completedFills.shift();
+  const count = completedFills.length;
+  const mean = count ? completedFills.reduce((sum, p) => sum + p.rate, 0) / count : average;
+  el("pavg").innerHTML = mean ? `${fmt(mean)} <small>tok/s</small>` : "—";
+  el("pavgcap").textContent = count ? `last 5 min · ${count} observed` : average ? "current fill estimate" : "";
 
   const drafted = s.mtp_drafted_total || 0, accepted = s.mtp_accepted_total || 0;
   el("acc").innerHTML = drafted ? `${(100 * accepted / drafted).toFixed(1)}<small>%</small>` : "—";
