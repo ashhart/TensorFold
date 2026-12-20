@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Wire GPU full sampler (`tf_sample_full_f32`), GPU FP32 grammar mask, and `root_copies` into NemoChonk Metal decode and tree verify (Carries #10729) (#10772)
+
 - Add fresh-vs-shared cache_salt follow-up benchmark tool and tests (Droptops) (#10820)
 
 - Read NemoChonk Metal private-expert weights through reusable staging buffers to avoid double memory usage during load (CodingEmil) (#10807)
