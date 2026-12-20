@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Add Metal 4 NAX Pixtral 30-layer ViT vision encoder for NemoChonk (Carries #10682) (#10793)
+
 - Collect running prefix hashes once per fair-scheduler admission into an inline 64-entry set with hash-map spill (Carries #10739, Fixes #10718) (#10760)
 
 - Update remaining 7_168 Vulkan ceiling expectation in `web/tests/test_hardware_estimator.py` to 8_192 (#10763)
