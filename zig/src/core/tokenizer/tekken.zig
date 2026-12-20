@@ -357,6 +357,21 @@ pub const Tekken = struct {
         return if (rank < t.vocab_bytes.len) t.vocab_bytes[rank] else null;
     }
 
+    /// Reply-visible bytes include the control markers rendered by the Mistral tool protocol.
+    pub fn replyBytes(t: *const Tekken, id: u32) ?[]const u8 {
+        if (t.tokenBytes(id)) |bytes| return bytes;
+        if (id >= t.num_special) return null;
+        const marker = t.specials[id].str;
+        for ([_][]const u8{ "[TOOL_CALLS]", "[ARGS]", "[CALL_ID]" }) |name| {
+            if (std.mem.eql(u8, marker, name)) return marker;
+        }
+        return null;
+    }
+
+    pub fn grammarTokenizerJson(t: *const Tekken, a: Allocator) ![]u8 {
+        return @import("tekken_grammar.zig").grammarTokenizerJson(t, a);
+    }
+
     pub fn tokenString(t: *const Tekken, a: Allocator, id: u32) Allocator.Error![]u8 {
         if (id < t.num_special) return a.dupe(u8, t.specials[id].str);
         const rank = id - t.num_special;
@@ -553,4 +568,8 @@ test "Tekken v15 exact regex splitting including RTL 3-digit grouping" {
         }
         try std.testing.expectEqual(c.want.len, idx);
     }
+}
+
+test {
+    _ = @import("tekken_grammar.zig");
 }

@@ -54,42 +54,24 @@ fn offeredTool(tools: []const Value, raw_name: []const u8) ?[]const u8 {
 
 const JsonScan = union(enum) { end: usize, broken: usize, incomplete };
 
-/// Scan balanced JSON from `start`, aborting at a subsequent `[TOOL_CALLS]` boundary outside strings.
-fn scanJson(text: []const u8, start: usize) JsonScan {
+/// Scan one JSON object or array, resyncing on syntax errors without breaking unfinished strings.
+fn scanJson(a: Allocator, text: []const u8, start: usize) Allocator.Error!JsonScan {
     if (start >= text.len) return .incomplete;
-    const open_ch = text[start];
-    const close_ch: u8 = switch (open_ch) {
-        '{' => '}',
-        '[' => ']',
-        else => return .{ .broken = start },
+    if (text[start] != '{' and text[start] != '[') return .{ .broken = start };
+    var scanner = std.json.Scanner.initCompleteInput(a, text[start..]);
+    defer scanner.deinit();
+    scanner.skipValue() catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.UnexpectedEndOfInput => return .incomplete,
+        error.SyntaxError => {
+            const at = start + scanner.cursor;
+            // The marker's opening bracket may itself have been read as JSON.
+            const from = @max(start, at -| (open.len - 1));
+            const marker = reply_text.findTag(text, from, open) orelse return .{ .broken = at };
+            return .{ .broken = marker };
+        },
     };
-    var depth: usize = 0;
-    var in_str = false;
-    var esc = false;
-    var i = start;
-    while (i < text.len) : (i += 1) {
-        const ch = text[i];
-        if (in_str) {
-            if (esc) {
-                esc = false;
-            } else if (ch == '\\') {
-                esc = true;
-            } else if (ch == '"') {
-                in_str = false;
-            }
-        } else {
-            if (depth > 0 and std.mem.startsWith(u8, text[i..], open)) return .{ .broken = i };
-            if (ch == '"') {
-                in_str = true;
-            } else if (ch == open_ch) {
-                depth += 1;
-            } else if (ch == close_ch) {
-                depth -= 1;
-                if (depth == 0) return .{ .end = i + 1 };
-            }
-        }
-    }
-    return .incomplete;
+    return .{ .end = start + scanner.cursor };
 }
 
 fn appendJsonString(a: Allocator, out: *std.ArrayList(u8), s: []const u8) Allocator.Error!void {
@@ -122,7 +104,7 @@ const ScanResult = union(enum) {
 };
 
 /// Scan one non-array Mistral call after `[TOOL_CALLS]`: `[ARGS]{...}`, `({...})`, or bare `{...}`.
-fn scanSingle(text: []const u8, body_start: usize, finished: bool) ScanResult {
+fn scanSingle(a: Allocator, text: []const u8, body_start: usize, finished: bool) Allocator.Error!ScanResult {
     var i = body_start;
     var saw_id = false;
     while (i < text.len) : (i += 1) {
@@ -141,7 +123,7 @@ fn scanSingle(text: []const u8, body_start: usize, finished: bool) ScanResult {
             const js = skipSpaces(text, i + args_tag.len);
             if (js >= text.len) return if (finished) .{ .skip = text.len } else .pending;
             if (text[js] != '{') return .{ .skip = js };
-            return switch (scanJson(text, js)) {
+            return switch (try scanJson(a, text, js)) {
                 .end => |je| .{ .parsed = .{ .name = name_raw, .args_json = text[js..je], .end = je } },
                 .broken => |next_tc| .{ .skip = next_tc },
                 .incomplete => if (finished) .{ .skip = text.len } else .pending,
@@ -152,7 +134,7 @@ fn scanSingle(text: []const u8, body_start: usize, finished: bool) ScanResult {
             const js = skipSpaces(text, i + 1);
             if (js >= text.len) return if (finished) .{ .skip = text.len } else .pending;
             if (text[js] != '{') return .{ .skip = js };
-            const je = switch (scanJson(text, js)) {
+            const je = switch (try scanJson(a, text, js)) {
                 .end => |v| v,
                 .broken => |next_tc| return .{ .skip = next_tc },
                 .incomplete => return if (finished) .{ .skip = text.len } else .pending,
@@ -164,7 +146,7 @@ fn scanSingle(text: []const u8, body_start: usize, finished: bool) ScanResult {
         }
         if (!saw_id and text[i] == '{') {
             const name_raw = reply_text.pyStrip(text[body_start..i]);
-            return switch (scanJson(text, i)) {
+            return switch (try scanJson(a, text, i)) {
                 .end => |je| .{ .parsed = .{ .name = name_raw, .args_json = text[i..je], .end = je } },
                 .broken => |next_tc| .{ .skip = next_tc },
                 .incomplete => if (finished) .{ .skip = text.len } else .pending,
@@ -201,7 +183,7 @@ pub fn rewrite(a: Allocator, text: []const u8, tools: []const Value, finished: b
 
         // Legacy Mistral array syntax: `[TOOL_CALLS][{"name":...,"arguments":...}]`
         if (text[body_start] == '[') {
-            const arr_end = switch (scanJson(text, body_start)) {
+            const arr_end = switch (try scanJson(a, text, body_start)) {
                 .end => |v| v,
                 .broken => |next_tc| {
                     at = reply_text.findTag(text, next_tc, open) orelse break;
@@ -247,7 +229,7 @@ pub fn rewrite(a: Allocator, text: []const u8, tools: []const Value, finished: b
             continue;
         }
 
-        switch (scanSingle(text, body_start, finished)) {
+        switch (try scanSingle(a, text, body_start, finished)) {
             .pending => break,
             .skip => |next_from| {
                 at = reply_text.findTag(text, next_from, open) orelse break;
@@ -352,4 +334,14 @@ test "tool_mistral: standard, parallel, CALL_ID, parenthesized, bare JSON, and s
     const p8 = try @import("tool_parse.zig").parse(a, r8, tools.array, null);
     try std.testing.expectEqual(@as(usize, 1), p8.calls.?.len);
     try std.testing.expectEqualStrings("read", p8.calls.?[0].get("function").?.get("name").?.string);
+
+    // A marker inside a valid JSON string remains part of that argument.
+    const embedded = "[TOOL_CALLS]read[ARGS]{\"path\":\"literal [TOOL_CALLS]read[ARGS]{\\\"path\\\":\\\"example\\\"}\"}";
+    const r9 = try rewrite(a, embedded, tools.array, true);
+    const p9 = try @import("tool_parse.zig").parse(a, r9, tools.array, null);
+    try std.testing.expectEqual(@as(usize, 1), p9.calls.?.len);
+
+    // An unfinished quoted value never becomes a second standalone call.
+    const unfinished = "[TOOL_CALLS]read[ARGS]{\"path\":\"literal [TOOL_CALLS]read[ARGS]{\\\"path\\\":\\\"example\\\"}";
+    try std.testing.expectEqualStrings(unfinished, try rewrite(a, unfinished, tools.array, true));
 }
