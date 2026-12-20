@@ -1,0 +1,12 @@
+fn main() -> u8 {
+    let p = rt_alloc(131072, 8);
+    if p == 0 { return 2; }
+    let mut x = 0u64;
+    while x < 65536 {
+        rt_store(p + x * 2, 2, pair(x));
+        x = x + 1;
+    }
+    let n = sys_write(1, p, 131072);
+    rt_free(p);
+    if n == 131072 { 0 } else { 3 }
+}
