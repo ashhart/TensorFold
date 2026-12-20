@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- exl3 metal: add 0-ULP fast decode bedrock, overlap schedule, coalesced multi-row MoE, and contracts (#9959, carries #9936, thanks @EugeneClaw)
+
 - Pull & HTTP hardening: fix duplicate-SHA256 LFS races, refused tool-stream flush, `.incomplete`/`206` validation, Hub URL escaping, and `Connection`/`CONNECT` guards (#10464)
 
 - Rename backend-neutral native/cuda_prompt_pages.zig to prompt_pages.zig (lxman) (#10832)
