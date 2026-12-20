@@ -124,6 +124,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             next: []const u32 = &.{}, // ids likely to start the next prompt pass
             /// TF_FLASHNEXT_GRAPH_TAIL: a lone verify's copies and row best in its graph.
             tail: ?*const @import("cuda_graph_tail.zig").NS(S).Tail = null,
+            scratch_origin: ?@import("cuda_prefill_telemetry.zig").Origin = null, // Scratch growth cause.
         };
 
         /// Rows a layer's pending-row log holds, and the pending count past which a chain stores its state in place.

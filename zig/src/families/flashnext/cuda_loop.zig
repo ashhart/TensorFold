@@ -218,8 +218,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         pub fn streamBytes(l: ?*const Loop, cap: usize, h: anytype) usize {
             const x = l orelse return 0;
             const sizes = @import("cuda_seq_bytes.zig").NS(S);
-            const att = 2 * sizes.kvBytes(cap, h) + sizes.indexBytes(cap) + sizes.pooledBytes(cap);
-            return x.slots.linear * (sizes.convBytes(h) + sizes.stateBytes(h)) + x.slots.attn * att;
+            const att = sizes.attentionSlotBytes(cap, h);
+            return sizes.gdnLinearSlotBytes(h, x.slots.linear) + x.slots.attn * att;
         }
 
         test {

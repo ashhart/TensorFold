@@ -30,7 +30,6 @@ pub fn Namespace(comptime S: flashnext_geom.Shape, comptime Tri: type) type {
         const kvl = @import("cuda_kv_lanes.zig").NS(S);
         const lane_costs = @import("cuda_lane_costs.zig").NS(S);
         const pens = @import("cuda_penalties.zig").NS(S);
-
         pub const model_type = "qwen4_exp";
         pub const formats: []const []const u8 = &.{ "mlx-q4g32", "modelopt-mixed", "tfq3", "exl3" };
         // the model's window: past 2,048 keys the block indexer picks each row's 512 best blocks of 4 (cuda_batch.zig)
@@ -55,6 +54,7 @@ pub fn Namespace(comptime S: flashnext_geom.Shape, comptime Tri: type) type {
         pub fn attach(p: *anyopaque, streams: u32, count: usize) !void {
             const own = of(p);
             try own.kv.attach(own.gpa, own.engine, own.context, streams, count, own.device, own.io);
+            if (comptime flashnext_geom.isQwen4Moe(S)) if (own.prefill_profile.enabled) @import("cuda_prefill_sizing.zig").reportPool(&own.kv, &own.engine.prefill_memory, "after_attach");
         }
         /// TF_KV_SHARE: prompts kept as pool pages, past them DeltaNet states and n-gram tails (cuda_lanes_share.zig).
         pub const share_pool = ledgerPool;
@@ -181,6 +181,7 @@ pub fn Namespace(comptime S: flashnext_geom.Shape, comptime Tri: type) type {
             dflash: ?*dflash2.Drafter = null,
             /// A load's timed lane prices (cuda_lane_costs.zig): windows, shared passes and a chained draft step.
             prices: ?lane_costs.Costs = null,
+            prefill_profile: @import("cuda_prefill_profile.zig").Profile = .{},
             depth: usize = mtp.default_depth,
             depth_greedy: usize = mtp.default_depth_greedy,
             confidence: f64 = mtp.default_confidence,
@@ -346,23 +347,26 @@ pub fn Namespace(comptime S: flashnext_geom.Shape, comptime Tri: type) type {
                     s.keepInterruptedPrefill(@intCast(at));
                     return error.Cancelled;
                 }
-                const rows = @import("cuda_chunk.zig").NS(S).passRows(&self.lanes, s, if (s.yield_check == null) self.engine.chunk else self.engine.busy_chunk, self.engine.busy_chunk);
+                const pass = self.prefill_profile.plan(S, &self.lanes, s, self.engine.chunk, self.engine.busy_chunk, s.yield_check != null);
                 var marks: [prompt.batch.max_marks]prompt.batch.Mark = .{ .{}, .{} };
                 defer snaps.dropPrepared(self, l);
-                const cut = snaps.cut(self, s, l, ids, at, @min(ids.len, at + rows), &marks);
+                const cut = snaps.cut(self, s, l, ids, at, @min(ids.len, at + pass.rows), &marks);
                 const last = cut.stop == ids.len;
                 // Borrows immutable ids and post-init ngram readers until defer ahead.join() runs before return.
-                var ahead = self.engine.ngram.warmAsync(ids, cut.stop, @min(ids.len, cut.stop + rows));
+                var ahead = self.engine.ngram.warmAsync(ids, cut.stop, @min(ids.len, cut.stop + pass.rows));
                 defer ahead.join();
-                const next = ids[cut.stop..@min(ids.len, cut.stop + rows)];
+                const next = ids[cut.stop..@min(ids.len, cut.stop + pass.rows)];
                 if (self.dflash) |df| try df.prefillLane(Tri, self.tri(), self.engine, self.stream, &l.seq, &l.dflash, ids, at, cut.stop, marks, last) else if (l.draft) |*d| {
                     try self.ops().prefillChunk(&l.seq, d, ids, at, cut.stop, marks, next);
                 } else if (self.ranks) |r| {
                     try r.forward(Tri, self.tri(), &l.seq, ids[at..cut.stop], .{ .logits = if (last) .last else .none, .prompt = true });
                 } else try self.engine.forward(Tri, self.tri(), &l.seq, ids[at..cut.stop], .{ .logits = if (last) .last else .none, .prompt = true, .marks = marks, .next = next });
+                self.prefill_profile.record(pass, cut.stop - at, ids.len - at);
+                lanes.prefill_widths.completed(self.gpa, s, cut.stop - at);
                 l.filled = if (last) null else cut.stop;
                 if (cut.kept > 0) try snaps.handOver(self, s, l, marks[0..cut.kept]);
                 try snaps.reached(self, s, l, cut.stop, last);
+                if (comptime flashnext_geom.isQwen4Moe(S)) if (last and self.prefill_profile.enabled) @import("cuda_prefill_sizing.zig").reportRequestMemory(self, s, ids.len, cut.stop - at);
                 return last;
             }
         };
@@ -383,6 +387,11 @@ pub fn Namespace(comptime S: flashnext_geom.Shape, comptime Tri: type) type {
         pub fn release(p: *anyopaque) void {
             const own: *Cuda = @ptrCast(@alignCast(p));
             cuda.completion.drain(own.engine.driver, own.stream, "flashnext: release did not drain");
+            if (comptime flashnext_geom.isQwen4Moe(S)) if (own.prefill_profile.enabled) {
+                own.prefill_profile.report(own.engine.admittedRows());
+                @import("cuda_prefill_sizing.zig").reportPool(&own.kv, &own.engine.prefill_memory, "before_release");
+                @import("cuda_prefill_sizing.zig").reportHighwater(own.engine);
+            };
             var it = own.lanes.valueIterator();
             while (it.next()) |l| dropLane(own, l);
             own.lanes.deinit(own.gpa);
@@ -570,13 +579,7 @@ pub fn Namespace(comptime S: flashnext_geom.Shape, comptime Tri: type) type {
         }
 
         test {
-            _ = @import("cuda_images_test.zig").NS(S).Cases(Cuda, Cuda.open, dropLane);
-            _ = @import("cuda_lanes_restore_test.zig").NS(S).Cases(Cuda, Cuda.open, snaps.restore, dropLane);
-            _ = @import("cuda_lanes_admission_test.zig").NS(S).Cases(Cuda, Cuda.open, dropLane);
-            _ = @import("cuda_score.zig").NS(S).CapabilityCases(Cuda);
-            _ = @import("cuda_lanes_vision_test.zig").NS(S).Cases(@This());
-            _ = @import("cuda_lanes_load.zig").NS(S).EnvRefusalCases(@This());
-            _ = @import("cuda_lane_costs.zig").NS(S);
+            _ = @import("cuda_lanes_tests.zig").Cases(S, @This(), Cuda, Cuda.open, snaps.restore, dropLane);
             _ = dflash2;
         }
     };

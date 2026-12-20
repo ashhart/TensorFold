@@ -318,6 +318,52 @@ fresh servers for each setting:
 Decode speed is level and the replies are the same bytes. What remains is the scratch, and a cancel that arrives during
 a pass, which waits for that pass to end. `TF_FLASHNEXT_CHUNK_SOLO=1536` keeps the shorter passes.
 
+### Qwen4 prefill accounting
+
+For #6553, build with `-Dflashnext-qwen4-moe=true` and use one GPU, repository kernels and no slide mode.
+Check for `backend=flashnext_cuda shape=qwen4_moe` in the startup log before comparing runs. This path admits
+Qwen4-35B-A3B ModelOpt NVFP4, supported TFQ checkpoints (including TFQ5 with MLX dense weights) and routed EXL3
+with a supported dense backbone. Official BF16, block-FP8, full EXL3 and standard-build ModelOpt NVFP4 use the
+separate native Qwen4 CUDA backend. Profiling that backend would require a separate change.
+
+Keep the startup records with the server's admitted stream count, KV plan, build options and exact checkpoint
+revision and manifest. The format label distinguishes the loaded TFQ tables, including mixed tables. The records
+give the configured solo and busy budgets, reserved scratch rows, rank, head counts, context and drafter mode.
+
+- Startup scratch sums the live pass buffer lengths (including each 256-byte minimum) and the QSA score buffer.
+  Pinned host staging is separate. Scratch can grow during serving. The existing `memory:` report tracks CUDA
+  buffer usage and peak. Neither figure measures driver overhead or physical process memory.
+- Per-stream target payload counts FP32 GDN matrices, BF16 convolution histories and the PLE tail, including
+  additional linear loop slots. For this shape each buffer length equals its payload and is 256-byte aligned.
+  The sequence may own those buffers or use views of a shared allocation.
+- The planned run is per **pool lane**. Normally the first lane has contiguous storage. A run includes the
+  base target state and any MTP buffers, rounded together to whole pages. Paging off and shared prompt pages
+  (`TF_KV_SHARE`) both report zero run bytes because those states live outside the page run. The target bytes
+  describe where the same state lives and must not be added to the per-stream payload.
+
+Set `TF_FLASHNEXT_PREFILL_PROFILE=1` to report successful lane prompt passes once at shutdown. Counts include
+total and maximum rows submitted, the largest selected budget, solo/busy row totals and effective-width buckets.
+They are lifetime aggregates since engine load, not per-request receipts or representative maxima. A yield check
+reduces the budget only when the lane would otherwise use a wider solo pass; a short prompt tail can reduce that
+budget further, and a checkpoint can shorten the remaining span. These counts can overlap. Profile-on and
+profile-off continue to use the same `passRows` decision; this switch adds no chunk execution path.
+
+The high-water record separates pass scratch rows/device bytes, QSA score bytes and pinned staging bytes, and
+counts scratch and score allocation/replacement attempts by source (startup, plain target prompt/runtime, prompt
+windows, MTP prefill/runtime, DFlash2 target/verify, or training).
+The existing CUDA allocator counters are process-wide tracked live/peak bytes, so other CUDA engines in the same
+process can contribute. Tracked virtual reservations and allocator peak resets can affect these counters.
+The request receipt separately reports retained ordinary host PLE lookahead buffers and ready mapped pool backing,
+whose extent may lag an asynchronous map in flight. Target verifier rollback storage includes MTP and DFlash2;
+DFlash2 absorption includes the gathered taps and key/value projections. The final scratch capacity can be zero after a failed replacement. These counters do not
+measure throughput.
+
+The startup execution record includes the TFQ MMA settings and loaded kernels, lean MTP prefill, shared-expert
+side-stream setting/readiness and loaded projection selections. Memory components identify recurrent state,
+convolution and PLE, live activation scratch, attention KV/pages, QSA scores, prefix snapshots and drafter costs.
+Except for the live activation buffer and allocation high-waters, these are sizing estimates; they do not replace
+separate SM120 and SM121 baseline measurements.
+
 ### One-launch attention
 
 `TF_FLASHNEXT_ATTN_LANES=1` runs a shared decode round's attention in one launch a kernel: each row finds its stream's

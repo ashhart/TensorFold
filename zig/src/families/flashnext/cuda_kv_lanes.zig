@@ -10,6 +10,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         const pages = @import("cuda_pages.zig").NS(S);
         const mtp = @import("cuda_mtp.zig").NS(S);
         const wt = @import("cuda_prompt_wt.zig").NS(S);
+        const seq_sizes = @import("cuda_seq_bytes.zig").NS(S);
 
         /// Rows past a request's prompt and reply its pages hold: one drafted window's.
         pub fn windowRows() usize {
@@ -42,13 +43,13 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return std.mem.alignForward(usize, n, 256);
         }
 
-        const conv_bytes = mtp.conv_bytes;
-        const state_bytes = wt.state_n * 4;
-        const tail_bytes = wt.ple_tail_n * wt.wide * 2;
+        const conv_bytes = seq_sizes.convBytes(.full);
+        const state_bytes = seq_sizes.stateBytes(.full);
+        const tail_bytes = seq_sizes.pleTailBytes();
 
         /// A running stream's own states in its run: each DeltaNet layer's convolution tail and state, the n-gram tail.
         fn seqRunBytes() usize {
-            return wt.linear_n * (al(conv_bytes) + al(state_bytes)) + al(tail_bytes);
+            return seq_sizes.fixedTargetStatePageRunBytes(.full);
         }
 
         /// The MTP head a drafting lane runs: its draft vocabulary and the widest prompt chunk whose streams it keeps.

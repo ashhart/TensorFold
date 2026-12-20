@@ -19,6 +19,15 @@ pub const Mapper = struct {
     }
 };
 
+pub fn mappedBytes(len: usize, piece: usize, mapped: []const bool) usize {
+    var bytes: usize = 0;
+    for (mapped, 0..) |is_mapped, k| if (is_mapped) {
+        const offset = k * piece;
+        if (offset < len) bytes += @min(piece, len - offset);
+    };
+    return bytes;
+}
+
 /// A reserved range of `len` bytes whose pieces of `piece` bytes are mapped on first use; `mapped` one flag a piece.
 pub const Lazy = struct {
     base: u64,
@@ -267,6 +276,8 @@ pub const Arena = struct {
         }
     };
 
+    pub const Memory = struct { lazy_vmm: bool, virtual_reserved_bytes: usize, mapped_physical_bytes: usize };
+
     /// The pieces open libcuda.so.1 through std.DynLib: Linux only; elsewhere the arena is one cuMemAlloc, as before.
     const pieces_os = @import("builtin").os.tag == .linux;
 
@@ -333,6 +344,27 @@ pub const Arena = struct {
     /// Whether the arena maps its pieces on first use (else every byte is there from the start).
     pub fn lazy(a: *const Arena) bool {
         return a.pieces != null;
+    }
+
+    /// Snapshot mapped backing under the map-ahead lock without waiting for queued mapping work.
+    pub fn memory(a: *Arena) Memory {
+        const p = a.pieces orelse return .{
+            .lazy_vmm = false,
+            .virtual_reserved_bytes = 0,
+            .mapped_physical_bytes = a.buf.len,
+        };
+        const z = &p.lazy.?;
+        const mapped = if (p.ahead) |*ahead| blk: {
+            const io = p.io orelse unreachable;
+            ahead.mu.lockUncancelable(io);
+            defer ahead.mu.unlock(io);
+            break :blk mappedBytes(z.len, z.piece, z.mapped);
+        } else mappedBytes(z.len, z.piece, z.mapped);
+        return .{
+            .lazy_vmm = true,
+            .virtual_reserved_bytes = p.vmm.va_len,
+            .mapped_physical_bytes = mapped,
+        };
     }
 
     /// The thread stopped, the buffer (its pieces unmapped), then the virtual range.

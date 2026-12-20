@@ -2,6 +2,55 @@
 const std = @import("std");
 const cuda = @import("cuda");
 
+/// Grow sparse attention score storage after draining the old allocation.
+pub fn reserveScores(e: anytype, need: usize, origin: @import("cuda_prefill_telemetry.zig").Origin) !u64 {
+    var replaced = false;
+    if (e.scores) |*b| {
+        if (b.len >= need) return b.ptr;
+        try e.complete();
+        e.prefill_memory.noteScoreReplacementAttempt(origin);
+        replaced = true;
+        e.round_graph.clear();
+        e.graphs.clear(e.gpa);
+        b.free();
+        e.scores = null;
+    }
+    e.prefill_memory.noteScoreAllocationAttempt(origin);
+    e.scores = cuda.DeviceBuffer.alloc(e.driver, need) catch |err| {
+        e.prefill_memory.noteScoreAllocationFailure(origin, replaced);
+        return err;
+    };
+    e.prefill_memory.recordScores(origin, need, replaced);
+    return e.scores.?.ptr;
+}
+
+/// Grow pass storage after draining the old allocation.
+pub fn reserveScratch(comptime S: @import("cuda_shape.zig").Shape, e: anytype, rows: usize, origin: @import("cuda_prefill_telemetry.zig").Origin) !*@import("cuda_batch_state.zig").NS(S).Scratch {
+    var cap = rows;
+    var replaced = false;
+    if (e.batch_s) |*bs| {
+        if (@import("cuda_scratch_sizes.zig").NS(S).fits(bs.cap, bs.hc_part_bytes, rows, e.keep_rows)) return bs;
+        cap = @max(rows, bs.cap); // a trainer's kept rows grow hc_part, never the rows
+        try e.complete();
+        e.prefill_memory.noteScratchReplacementAttempt(origin);
+        replaced = true;
+        e.round_graph.clear();
+        e.graphs.clear(e.gpa);
+        bs.free(e.gpa);
+        e.batch_s = null;
+    }
+    // head_local: the draft head's lanes on one GPU, a pass's rows split
+    const parts = @import("cuda_batch_state.zig").NS(S);
+    const z: parts.Sizes = .{ .head_rows = if (e.collective != null) @max(cap, parts.head_rows_one) else parts.head_rows_one, .lane_reduce = !e.batch_k.native_lane.clusters, .slots = e.widths.slots(), .shared = e.widths.shared, .keep_rows = e.keep_rows, .exl3 = e.batch_k.exl3 != null, .tp = if (e.collective) |c| c.world else 1 };
+    e.prefill_memory.noteScratchAllocationAttempt(origin);
+    e.batch_s = parts.Scratch.alloc(e.gpa, e.driver, e.stream.*, cap, z) catch |err| {
+        e.prefill_memory.noteScratchAllocationFailure(origin, replaced);
+        return err;
+    };
+    e.prefill_memory.recordScratch(origin, cap, &e.batch_s.?, replaced);
+    return &e.batch_s.?;
+}
+
 /// `n` allocated buffers; unread capacity retains its allocation contents.
 pub fn buffers(gpa: std.mem.Allocator, driver: *cuda.Driver, n: usize, len: usize, carved: []const cuda.DeviceBuffer) ![]cuda.DeviceBuffer {
     const Allocated = struct {

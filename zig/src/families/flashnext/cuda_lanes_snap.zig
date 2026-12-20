@@ -23,6 +23,10 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return struct {
                 const share = @import("cuda_lanes_share.zig").NS(S).Share(Cuda);
 
+                fn trackedBytes(saved: *const snap.Snap) usize {
+                    return saved.buf.len + if (saved.dflash_buf) |b| b.len else 0;
+                }
+
                 /// The n-gram history (the last two tokens) at position `to` of a pass from `from` that began at `old`.
                 pub fn historyAt(old: [2]i64, ids: []const u32, from: usize, to: usize) [2]i64 {
                     if (to - from >= 2) return .{ ids[to - 2], ids[to - 1] };
@@ -41,6 +45,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                         if (inpass and n < parts.max_marks) {
                             if (snap.prepare(self.gpa, self.engine.driver, m, historyAt(l.seq.history, ids, at, m), self.head != null and l.draft != null, l.seq.heads)) |p| {
                                 l.prepared[n] = p;
+                                self.engine.prefill_memory.noteDirectSnapshotAllocation(trackedBytes(p));
                                 marks[n] = .{ .at = m, .base = p.buf.ptr };
                                 n += 1;
                                 continue;
@@ -68,6 +73,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 /// The kept states a chunk prepared that the cache did not take.
                 pub fn dropPrepared(self: *Cuda, l: anytype) void {
                     for (&l.prepared) |*p| if (p.*) |x| {
+                        self.engine.prefill_memory.noteDirectSnapshotDrop(trackedBytes(x));
                         snap.drop(self.gpa, self.stream, x);
                         p.* = null;
                     };
@@ -116,6 +122,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                         saved.dflash_from = dl.from;
                         saved.dflash_end = dl.end;
                     };
+                    self.engine.prefill_memory.noteDirectSnapshotAllocation(trackedBytes(saved));
                     return saved;
                 }
 
@@ -167,7 +174,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     const self = of(ptr);
                     if (self.ranks) |r| return r.dropSaved(@ptrCast(@alignCast(saved)));
                     if (self.kv.share) return share.drop(self, @ptrCast(@alignCast(saved)));
-                    snap.drop(self.gpa, self.stream, @ptrCast(@alignCast(saved)));
+                    const direct: *snap.Snap = @ptrCast(@alignCast(saved));
+                    self.engine.prefill_memory.noteDirectSnapshotDrop(trackedBytes(direct));
+                    snap.drop(self.gpa, self.stream, direct);
                 }
             };
         }

@@ -75,8 +75,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             defer e.gpa.free(untaught);
             const scales = try e.gpa.alloc(f32, total);
             defer e.gpa.free(scales);
-            const s = try e.reserve(total);
-            const scores = try e.reserveScores(cap, s.cap);
+            const origin: @import("cuda_prefill_telemetry.zig").Origin = if (taps.count != 0) .dflash2_verify else .prompt_window;
+            const s = try e.reserveFor(total, origin);
+            const scores = try e.reserveScoresFor(cap, s.cap, origin);
             var at: usize = 0;
             for (wins, lanes) |w, *l| {
                 l.* = .{ .seq = w.seq.view(scores), .pos = w.seq.fed, .rows = w.ids.len, .keep = w.keep, .streams = w.streams, .logits = w.logits, .taps = w.taps };
@@ -97,7 +98,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 .m = if (reads == .none) e.shipped() else e.model(),
                 .seq = lanes[0].seq,
                 .lanes = lanes,
-                .hooks = .{ .logits = .all, .logits_out = out, .greedy_best = greedy_best, .taps = taps },
+                .hooks = .{ .logits = .all, .logits_out = out, .greedy_best = greedy_best, .taps = taps, .scratch_origin = origin },
             };
             const best_key: u64 = if (greedy_best) |gb| gb.ptr else 0;
             const media = for (wins) |w| {

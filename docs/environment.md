@@ -498,6 +498,7 @@ stops the start with the variable, the supplied text and the accepted forms.
 | `TF_FLASHNEXT_WARM_ASYNC` | Exactly `0` or `1`; default off. `1` runs `TF_FLASHNEXT_WARM_AHEAD` file hints on a scoped helper thread joined before each prompt chunk returns |
 | `TF_FLASHNEXT_TABLE_WARM` | Exactly `0` or `1`; default off |
 | `TF_FLASHNEXT_GATHER_EARLY` | Exactly `0` or `1`; default off. `1` gathers a shared pass's n-gram rows for every stream in one pool call, so the pass shares one distinct-row read and one set of parked readers; the rows, their order and every reply are the per-stream call's |
+| `TF_FLASHNEXT_PREFILL_PROFILE` | Exactly `0` or `1`, default off. Report Qwen4 Flash Next CUDA prompt rows and pass limits at shutdown. |
 | `TF_FLASHNEXT_PROFILE` | Exactly `0` or `1`; default off |
 | `TF_FLASHNEXT_ROUND_PROFILE` | Exactly `0` or `1`; default off. `1` records the time of a pass's parts (input, attention, read-out, MoE, head) on the stream's clock and prints one line a pass and a totals line at release; the graph paths stand down so the marks land on real launches. With it off no event is created and the pass is byte-identical |
 | `TF_FLASHNEXT_LANE_PRICES` | Exactly `0` or `1`; default off. `1` times Flash Next's verify windows, shared passes and one chained draft step at load (with an MTP head, one rank) and lets those prices choose draft depths and shared budgets; off, scheduling is the node-chance rule and nothing is timed |

@@ -159,14 +159,14 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
                 /// A prompt head: scores and the last proposal row are unread; the opt-in keeps only its caches.
                 fn forwardPrefill(o: Self, d: *Draft, next: []const u32, rows: u64) !void {
-                    return o.forwardHeadImpl(d, next, rows, false, mtp.prefillLean());
+                    return o.forwardHeadImpl(d, next, rows, false, mtp.prefillLean(), .mtp_prefill);
                 }
                 /// The head over `next.len` rows of streams: cache, out, scores.
                 pub fn forwardHead(o: Self, d: *Draft, next: []const u32, rows: u64, scores: bool) !void {
-                    return o.forwardHeadImpl(d, next, rows, scores, false);
+                    return o.forwardHeadImpl(d, next, rows, scores, false, .mtp_runtime);
                 }
 
-                fn forwardHeadImpl(o: Self, d: *Draft, next: []const u32, rows: u64, scores: bool, lean: bool) !void {
+                fn forwardHeadImpl(o: Self, d: *Draft, next: []const u32, rows: u64, scores: bool, lean: bool, origin: @import("cuda_prefill_telemetry.zig").Origin) !void {
                     std.debug.assert(!lean or !scores);
                     const e = o.e;
                     const tri = o.tri;
@@ -174,13 +174,13 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     if (next.len == 0) return;
                     if (d.len + next.len > d.cap) return error.PromptTooLong;
                     const want = if (lean) plan.reservePrefillRows(next.len) else plan.reserveRows(next.len);
-                    const s = try e.reserve(want);
+                    const s = try e.reserveFor(want, origin);
                     const piece = if (lean)
                         plan.prefillPiece(s.cap)
                     else
                         @max(@as(usize, 1), @min(piece_rows, s.cap / 2));
                     // the engine's block scores, for rows past 2,048 keys of the head's cache
-                    const score_rows = if (lean) 0 else try e.reserveScores(d.cap, piece);
+                    const score_rows = if (lean) 0 else try e.reserveScoresFor(d.cap, piece, origin);
                     var p: batch.Pass(Tri) = .{
                         .gpa = e.gpa,
                         .io = e.io,
@@ -262,9 +262,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     if (n_l > max_lanes) return error.UnexpectedTensor;
                     // the head's plan: the admitted capacity bounds the pass's rows
                     const pl = plan.plan(e.admittedRows(), total);
-                    const s = try e.reserve(pl.pass_rows);
+                    const s = try e.reserveFor(pl.pass_rows, .mtp_runtime);
                     // the engine's block scores, priced to the piece (the single-stream head's rule)
-                    const score_rows = try e.reserveScores(cap, pl.score_rows);
+                    const score_rows = try e.reserveScoresFor(cap, pl.score_rows, .mtp_runtime);
                     // the lanes in groups whose rows fit the piece
                     var lane_rows: [max_lanes]usize = undefined;
                     for (nexts, 0..) |nx, i| lane_rows[i] = nx.len;
