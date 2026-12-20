@@ -17,6 +17,11 @@ const streams = weights.streams;
 
 /// `tokens` through every block; after each block, the last row's streams into `snap` and its picks into `picks`.
 fn pass(g: *rig.Gpu, w: *const weights.Weights, c: *const config.Config, st: *state.State, s: u64, tokens: []const u32, snap: ?[]u16, picks: ?[]i32) !void {
+    return passLogits(g, w, c, st, s, tokens, snap, picks, null);
+}
+
+/// `pass`, then the last row's logits into `logits`.
+fn passLogits(g: *rig.Gpu, w: *const weights.Weights, c: *const config.Config, st: *state.State, s: u64, tokens: []const u32, snap: ?[]u16, picks: ?[]i32, logits: ?[]f32) !void {
     const d = c.hidden;
     const rows = tokens.len;
     const x = try gpa.alloc(f32, rows * d);
@@ -43,6 +48,13 @@ fn pass(g: *rig.Gpu, w: *const weights.Weights, c: *const config.Config, st: *st
             defer gpa.free(h);
             @memcpy(pk[b * c.topk ..][0..c.topk], h);
         };
+    }
+    if (logits) |out| {
+        const lg = try forward.logits(o, w, c, s + forward.streamBytes(rows - 1, d), 1);
+        try g.stream.synchronize();
+        const h = try g.download(f32, lg.ptr, c.vocab);
+        defer gpa.free(h);
+        @memcpy(out, h);
     }
     st.pos += rows;
     st.flip ^= 1;
@@ -150,27 +162,45 @@ test "NemoChonk prompt rows on the matrix cores vs the dot2 linears vs decode ro
     const s = @intFromPtr(sb.ptr);
     const n = w.layers.len;
     const width = streams * c.hidden;
-    // 0: the matrix cores, 1: the dot2 linears, 2: decode rows
-    var snaps: [3][]u16 = undefined;
-    var picks: [3][]i32 = undefined;
-    for (&snaps, &picks) |*sn, *pk| {
+    // 0: the matrix cores, 1: the dot2 linears, 2: decode rows, 3: the matrix cores but dot2 for the routed experts
+    var snaps: [4][]u16 = undefined;
+    var picks: [4][]i32 = undefined;
+    var probs: [4][]f32 = undefined;
+    for (&snaps, &picks, &probs) |*sn, *pk, *pr| {
         sn.* = try gpa.alloc(u16, n * width);
         pk.* = try gpa.alloc(i32, n * c.topk);
+        pr.* = try gpa.alloc(f32, c.vocab);
         @memset(pk.*, -1);
     }
-    defer for (snaps, picks) |sn, pk| {
+    defer for (snaps, picks, probs) |sn, pk, pr| {
         gpa.free(sn);
         gpa.free(pk);
+        gpa.free(pr);
     };
-    try pass(g, &w, &c, &st, s, &prompt, snaps[0], picks[0]);
+    try passLogits(g, &w, &c, &st, s, &prompt, snaps[0], picks[0], probs[0]);
+    g.l.nemochonk.grouped_wide = 0;
+    try st.reset();
+    try passLogits(g, &w, &c, &st, s, &prompt, snaps[3], picks[3], probs[3]);
     g.l.nemochonk.wmma = false;
     try st.reset();
-    try pass(g, &w, &c, &st, s, &prompt, snaps[1], picks[1]);
+    try passLogits(g, &w, &c, &st, s, &prompt, snaps[1], picks[1], probs[1]);
     try st.reset();
     for (0..prompt.len - 1) |i| try pass(g, &w, &c, &st, s, prompt[i..][0..1], null, null);
-    try pass(g, &w, &c, &st, s, prompt[prompt.len - 1 ..], snaps[2], picks[2]);
+    try passLogits(g, &w, &c, &st, s, prompt[prompt.len - 1 ..], snaps[2], picks[2], probs[2]);
+    // the next token's distribution of each pass: softmax of the last row's logits
+    var next: [4]usize = undefined;
+    for (probs, &next) |pr, *nx| {
+        nx.* = std.mem.indexOfMax(f32, pr);
+        const top = pr[nx.*];
+        var sum: f64 = 0;
+        for (pr) |v| sum += @exp(@as(f64, v - top));
+        for (pr) |*v| v.* = @floatCast(@exp(@as(f64, v.* - top)) / sum);
+    }
     const bf16 = g.ops().bf16;
-    for ([_][2]usize{ .{ 0, 1 }, .{ 0, 2 }, .{ 1, 2 } }, [_][]const u8{ "matrix vs dot2", "matrix vs decode", "dot2 vs decode" }) |ab, name| {
+    var least: f64 = 1;
+    var apart: f64 = 0;
+    const names = [_][]const u8{ "matrix vs dot2", "matrix vs decode", "dot2 vs decode", "matrix vs matrix with dot2 experts" };
+    for ([_][2]usize{ .{ 0, 1 }, .{ 0, 2 }, .{ 1, 2 }, .{ 0, 3 } }, names) |ab, name| {
         var first: ?usize = null;
         var flipped: usize = 0;
         var worst: f64 = 1;
@@ -178,11 +208,16 @@ test "NemoChonk prompt rows on the matrix cores vs the dot2 linears vs decode ro
             const cos = cosine(snaps[ab[0]][b * width ..][0..width], snaps[ab[1]][b * width ..][0..width], bf16);
             flipped += flips(picks[ab[0]][b * c.topk ..][0..c.topk], picks[ab[1]][b * c.topk ..][0..c.topk]);
             if (first == null and cos < 0.99999) first = b;
-            worst = @min(worst, cos);
+            if (b + 1 < n) worst = @min(worst, cos);
         }
         const last = cosine(snaps[ab[0]][(n - 1) * width ..], snaps[ab[1]][(n - 1) * width ..], bf16);
-        std.debug.print("  nemochonk {d} rows, {s}: final cosine {d:.7}, worst block {d:.7}, first block under 0.99999: {?d}; {d} picks differ\n", .{ prompt.len, name, last, worst, first, flipped });
-        // an expert pick that flips costs about 0.004: the dot2 linears against decode rows give 0.9943 here
-        try std.testing.expect(last > 0.99);
+        var tv: f64 = 0;
+        for (probs[ab[0]], probs[ab[1]]) |p, q| tv += 0.5 * @abs(@as(f64, p) - q);
+        std.debug.print("  nemochonk {d} rows, {s}: final cosine {d:.7}, worst block before it {d:.7}, first block under 0.99999: {?d}; {d} picks differ; next token {d} ({d:.4}) vs {d} ({d:.4}), total variation {d:.4}\n", .{ prompt.len, name, last, worst, first, flipped, next[ab[0]], probs[ab[0]][next[ab[0]]], next[ab[1]], probs[ab[1]][next[ab[1]]], tv });
+        least = @min(least, worst);
+        apart = @max(apart, tv);
+        try std.testing.expectEqual(next[ab[0]], next[ab[1]]);
     }
+    // the last block's gate of the row's largest readout is near 0, so its stream cosine moves; the token must not
+    try std.testing.expect(least > 0.99 and apart < 0.01);
 }

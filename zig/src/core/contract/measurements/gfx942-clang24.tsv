@@ -897,6 +897,7 @@ tf_nc_index_score	32	26	0	2064	0	64	256
 tf_nc_kv_put	9	26	0	1024	0	64	256
 tf_nc_layernorm	16	36	0	17408	0	64	256
 tf_nc_linear_grouped_k6	306	66	50	3072	0	64	128
+tf_nc_linear_grouped_wmma_k6	0	6	0	0	0	64	256
 tf_nc_linear_split_k10	320	69	64	5120	0	64	128
 tf_nc_linear_split_k14	324	69	68	7168	0	64	128
 tf_nc_linear_wmma_k10	0	6	0	0	0	64	256

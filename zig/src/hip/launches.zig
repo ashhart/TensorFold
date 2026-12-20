@@ -403,6 +403,7 @@ pub const Launcher = struct {
         l.tfq6 = try tfq6.Fns.load(l.mods[@backingInt(kernels.Group.tfq6)]);
         l.nemochonk = try nemochonk.Fns.load(l.mods[@backingInt(kernels.Group.nemochonk)]);
         l.nemochonk.wmma = chip.matrix == .wmma12 and choices.products.matrix != .off;
+        if (l.nemochonk.wmma) l.nemochonk.grouped_wide = nemochonk.grouped_wide_rows;
         l.tfq6.configureWmma(chip, choices.products.matrix != .off);
         const tiles = l.mods[@backingInt(kernels.Group.affine_tiles)];
         const dot2 = l.mods[@backingInt(kernels.Group.affine_dot2)];

@@ -41,6 +41,10 @@ pub const wmma_widths = [_]u32{ 10, 14 };
 /// The rows a workgroup of the matrix-core linear takes, and the fewest that take it (dot2 is as fast under 32).
 pub const wmma_slab = 128;
 pub const wmma_rows = 32;
+/// The fewest rows of one expert that take the matrix-core grouped linear (dot2 is faster under 5, as fast at 5).
+pub const grouped_wide_rows = 6;
+/// The K columns the matrix-core grouped linear stages at a time (512 / kGroupedTiles): K is whole chunks.
+pub const grouped_chunk = 128;
 
 pub const Fns = struct {
     wide_read: Function,
@@ -69,6 +73,9 @@ pub const Fns = struct {
     linear_wmma: [wmma_widths.len]Function,
     plain_wmma: Function,
     wmma: bool = false,
+    /// The grouped linear on the matrix cores, and the rows of an expert from which it runs (0: dot2 for all).
+    linear_grouped_wmma: [grouped_widths.len]Function,
+    grouped_wide: usize = 0,
 
     pub fn load(m: Module) Error!Fns {
         var f: Fns = .{
@@ -93,10 +100,12 @@ pub const Fns = struct {
             .gather_rows = try m.function("tf_nc_gather_rows"),
             .linear_wmma = undefined,
             .plain_wmma = try m.function("tf_nc_plain_wmma"),
+            .linear_grouped_wmma = undefined,
         };
         inline for (wmma_widths, 0..) |k2, i| f.linear_wmma[i] = try m.function(std.fmt.comptimePrint("tf_nc_linear_wmma_k{d}", .{k2}));
         inline for (split_widths, 0..) |k2, i| f.linear_split[i] = try m.function(std.fmt.comptimePrint("tf_nc_linear_split_k{d}", .{k2}));
         inline for (grouped_widths, 0..) |k2, i| f.linear_grouped[i] = try m.function(std.fmt.comptimePrint("tf_nc_linear_grouped_k{d}", .{k2}));
+        inline for (grouped_widths, 0..) |k2, i| f.linear_grouped_wmma[i] = try m.function(std.fmt.comptimePrint("tf_nc_linear_grouped_wmma_k{d}", .{k2}));
         return f;
     }
 };
@@ -418,7 +427,11 @@ pub fn linearGrouped(l: *const Launcher, xh: u64, words: u64, halves: u32, svh: 
     try a.add(ys);
     try a.add(@as(c_int, @intCast(k)));
     try a.add(@as(c_int, @intCast(n)));
+    // an expert of `wide` rows or more is the matrix cores'; both kernels take the grid and leave the other's experts
+    const wide = if (l.nemochonk.wmma and k % grouped_chunk == 0) l.nemochonk.grouped_wide else 0;
+    try a.add(@as(c_int, if (wide == 0) std.math.maxInt(c_int) else @intCast(wide)));
     try l.go(l.nemochonk.linear_grouped[wi], dim(n / 128, experts, 1), dim(128, 1, 1), exl3.sharedBytes(4, 8), s, &a);
+    if (wide != 0) try l.go(l.nemochonk.linear_grouped_wmma[wi], dim(n / 128, experts, 1), dim(256, 1, 1), 0, s, &a);
 }
 
 /// y [pairs, n] fp32 = ys row slot[p] for each pair, zeros for a pair outside the tier.

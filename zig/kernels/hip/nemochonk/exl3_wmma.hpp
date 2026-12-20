@@ -14,7 +14,8 @@ typedef float w_f32x8 __attribute__((ext_vector_type(8)));
 typedef uint32_t w_u32x4 __attribute__((ext_vector_type(4)));
 
 constexpr int kWmmaWaves = 8;
-constexpr int kWmmaTiles = 8;  // 16-row tiles a workgroup: 4 are as fast up to 64 rows, 8 from 128 rows
+constexpr int kWmmaTiles = 8;  // 16-row tiles a workgroup: 4 are faster up to 64 rows, 8 from 128 rows
+constexpr int kGroupedTiles = 4;  // an expert's rows: 4 are the fastest from 5 to 256 rows
 
 #if TF_DEVICE_WMMA_GFX12
 // A workgroup barrier that orders LDS alone, so the weight loads in flight stay in flight.

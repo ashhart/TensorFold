@@ -52,4 +52,5 @@ pub const records = [_]Record{
     gfx12("tf_nc_linear_wmma_k10", .{ 249, 34, 22528 }),
     gfx12("tf_nc_linear_wmma_k14", .{ 249, 34, 22528 }),
     gfx12("tf_nc_plain_wmma", .{ 43, 18, 0 }),
+    gfx12("tf_nc_linear_grouped_wmma_k6", .{ 191, 48, 21504 }),
 };

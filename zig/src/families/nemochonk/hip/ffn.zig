@@ -147,6 +147,7 @@ pub fn moe(o: Ops, m: weights.Moe, s: Shape, x_sc: Tensor, x_ffn: Tensor, rows: 
     point("moe.down");
     // a prompt's host experts are read once each, from VRAM; a decode row reads its few over PCIe
     const host: ?weights.Tier = if (m.host) |h| (if (rows > 1 and stage != null) try staged(o, h, stage.?, pick, pairs) else h) else null;
+    point("moe.stage");
     // each tier writes its pairs and zeros elsewhere: the first present one's output, plus the other's
     const first = m.vram orelse host.?;
     const y = try tier(o, first, s, z, pick, pairs);
