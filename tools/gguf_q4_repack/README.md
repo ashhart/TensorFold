@@ -1,12 +1,13 @@
 # GGUF Q4_0 CPU repacking
 
-This local branch selects a 128-bit shuffle in the [block writer](../../zig/src/core/gguf_repack_blocks.zig) for little-endian Q4_0.
+The [block writer](../../zig/src/core/gguf_repack_blocks.zig) uses a 128-bit shuffle for little-endian Q4_0.
 Both the owned and caller-provided paths retain their existing checks.
 Other formats and big-endian targets keep the generic writer.
 
 [load.zig](load.zig) times file opening, mapping, Qwen3.5 host preparation and the first touch of borrowed dense arrays.
 It hashes every prepared tensor after timing. The native server still refuses GGUF.
-The separate [block test](bench.zig) uses the original checkout as its scalar reference to prevent comparing the integrated writer with itself.
+The separate [block test](bench.zig) imports the original scalar writer from a pinned main revision.
+See the [GB10 results and replay instructions](../../docs/receipts/gguf-q4-host/README.md) for the real checkpoint runs.
 
 Each 18-byte block starts with a little-endian binary16 scale `d`.
 The next 16 bytes hold codes 0–15 in their low nibbles and codes 16–31
@@ -23,12 +24,12 @@ Each block produces four packed words, an FP32 scale and an FP32 bias of `-8 * d
 
 ## Run with Zig
 
-Use the version in [`.zig-version`](../../.zig-version) from the repository root.
+Use the version in [`.zig-version`](../../.zig-version) from the repository root with the pinned commit present in the local Git history.
 
 ```sh
 d=tools/gguf_q4_repack
 original=$(mktemp -d)
-git archive 633737fdeb6610f322ba27982bb7b808fa0cd570 'zig/src/core/gguf*.zig' | tar -xf - -C "$original"
+git archive 91d4be1f5e1aebbf1f45f8963fc53bb82fff197e 'zig/src/core/gguf*.zig' | tar -xf - -C "$original"
 src=zig/src/core/gguf_repack.zig
 zig test --dep gguf --dep scalar -Mroot="$d/bench.zig" -Mgguf="$src" -Mscalar="$original/$src"
 zig build-exe -O ReleaseFast -mcpu=native -femit-bin=bench \
@@ -56,18 +57,7 @@ Provide a dense, adapter-compatible Qwen3.5 GGUF with at least one Q4_0 matrix.
 Leave enough memory for the mapped weights and all expanded arrays.
 
 ```sh
-zig build-exe -mcpu=native -femit-bin=qwen-load -O ReleaseFast -lc --dep qwen \
-  -Mroot=tools/gguf_q4_repack/load.zig \
-  --dep core --dep checkpoint_eos --dep rope_config \
-  --dep qwen35_layers --dep qwen35_rules --dep config_fields --dep rope_freq \
-  -Mqwen=zig/src/families/qwen27/gguf.zig \
-  -Mcore=zig/qwen27_gguf_core.zig \
-  -Mcheckpoint_eos=zig/src/core/tokenizer/eos.zig \
-  -Mrope_config=zig/src/core/rope_config.zig \
-  -Mqwen35_layers=zig/src/core/qwen35_layers.zig \
-  -Mqwen35_rules=zig/src/core/qwen35_rules.zig \
-  -Mconfig_fields=zig/src/core/config_fields.zig \
-  -Mrope_freq=zig/src/core/rope_freq.zig
+bash tools/gguf_q4_repack/build_load.sh qwen-load
 ./qwen-load /path/to/Qwen3.5-9B-Q4_0.gguf
 ```
 

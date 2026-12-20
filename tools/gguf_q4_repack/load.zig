@@ -19,6 +19,7 @@ pub fn main(init: std.process.Init) !void {
     const file = try std.Io.Dir.cwd().openFile(io, args[1], .{});
     defer file.close(io);
     const len = std.math.cast(usize, try file.length(io)) orelse return error.FileTooLarge;
+    if (len < 24) return error.TruncatedInput;
     var map = try std.Io.File.MemoryMap.create(io, file, .{ .len = len, .protection = .{ .read = true, .write = false }, .populate = false });
     defer map.destroy(io);
     const mapped = clock.now(io);
