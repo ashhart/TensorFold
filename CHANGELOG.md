@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Llama tests: update shared-field count in `zig/src/families/llama/config_test.zig` from 12 to 14 for `loops` and `row_prompts` so macOS `test-llama` passes (#10857; carries #10856).
+
 - GLM Metal: add opt-in `TF_GLM_ROUTED_NAX_WIDE=1` NAX gather dispatch for 5/6/8-bit routed experts (#10234, carries #4969, thanks @leolaporte)
 
 - Fix Windows first-pass flakes in sleep_wake_wiring_test and multi-GiB sparse test fixtures (#10848)
