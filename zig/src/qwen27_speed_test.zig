@@ -2,7 +2,7 @@
 const std = @import("std");
 const taps = @import("native/qwen27_prompt_taps.zig");
 const planning = @import("families/qwen27/attention_plan.zig");
-const caches = @import("families/dflash/caches.zig");
+const caches = @import("dflash").caches;
 const Ring = @import("families/qwen27/tap_ring.zig").Ring;
 
 const Gather = struct {
