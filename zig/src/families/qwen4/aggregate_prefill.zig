@@ -2,14 +2,18 @@
 const arena = @import("arena.zig");
 const admission = @import("native_admission.zig");
 
-/// Maximum concurrent sessions admitted into one aggregate prefill pass.
-pub const max_streams: usize = 16;
+/// Maximum concurrent sessions admitted into one aggregate prefill call: per-pass segments sit on the stack.
+pub const max_streams: usize = 64;
 
 /// Maximum per-prompt token length accepted by aggregate prefill (capped by model context).
 pub const max_prompt_rows: usize = 8192;
 
 /// Maximum queued segments between CUDA stream synchronizations to bound copy-source custody.
 pub const drain_segment_cap: usize = 64;
+
+comptime {
+    if (max_streams > drain_segment_cap) @compileError("one pass's segments must fit one drain window");
+}
 
 /// Aggregate prefill activates only when opted in on CUDA without wide prefill and with >1 lane.
 pub fn enabled(l: anytype) bool {
