@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Share Metal LFM state, snapshot, qualification, and sampling helpers across lfm2_moe and lfm3 (lxman) (#10842)
+
 - Fix timing flake in server glm_warm_cuts_test by polling warm-turn cache completion (#10841)
 
 - Share validated sensenova_loop/mHC spec parser and remove qwen27 double-parse (lxman) (#10838)
