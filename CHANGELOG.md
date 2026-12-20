@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Add grouped-window and 512-slot multi-stream planned CUDA TFQ MoE expert kernels preserving exact one-row bytes (#10573, carries #8990, #8993, thanks @ajensenwaud)
+
 - flashnext(cuda): verify FP8 switch parity contract (Refs #6884) (#9968)
 
 - Pull & HTTP hardening: fix duplicate-SHA256 LFS races, refused tool-stream flush, `.incomplete`/`206` validation, Hub URL escaping, and `Connection`/`CONNECT` guards (#10464)
