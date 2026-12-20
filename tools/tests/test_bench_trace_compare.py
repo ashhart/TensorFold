@@ -55,6 +55,31 @@ class BenchTraceCompareGuardTests(unittest.TestCase):
         self.assertTrue(result["all_tokens_equal"])
         self.assertEqual(result["metrics"]["slo_fraction"]["ratio"], 1.0)
 
+    def test_matching_hash_with_conflicting_counts_is_unverified(self):
+        baseline = make_receipt()
+        candidate = make_receipt(row_extra={"tokens": 40})
+        result = btc.compare(baseline, candidate)
+        self.assertEqual(result["metrics"]["token_goodput_per_s"]["ratio"], 10.0)
+        self.assertEqual(result["token_equality"], {"equal": 0, "different": 0, "unverified": 1})
+        self.assertFalse(result["all_tokens_equal"])
+
+        candidate["rows"][0]["token_sha256"] = "d" * 64
+        self.assertEqual(btc.compare(baseline, candidate)["token_equality"]["different"], 1)
+
+    def test_strict_cli_refuses_conflicting_counts_before_writing(self):
+        with tempfile.TemporaryDirectory() as folder:
+            base, head, out = (Path(folder) / name for name in ("base.json", "head.json", "out.json"))
+            base.write_text(json.dumps(make_receipt()), encoding="utf-8")
+            head.write_text(json.dumps(make_receipt(row_extra={"tokens": 40})), encoding="utf-8")
+            args = [str(base), str(head), "--require-token-equality", "--output", str(out)]
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(btc.main(args), 2)
+            self.assertFalse(out.exists())
+
+            head.write_text(json.dumps(make_receipt(elapsed_s=0.5)), encoding="utf-8")
+            self.assertEqual(btc.main(args), 0)
+            self.assertTrue(json.loads(out.read_text(encoding="utf-8"))["all_tokens_equal"])
+
     def test_verify_rejects_huge_integer_latency_without_overflow_error(self):
         receipt = make_receipt()
         receipt["rows"][0]["dispatch_lag_ms"] = 10 ** 400

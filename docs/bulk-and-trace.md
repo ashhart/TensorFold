@@ -122,7 +122,8 @@ The comparison checks the retained summaries against the rows, and requires the 
 arrivals, client implementation hash, concurrency, deadline, output bound, SLO thresholds, checkpoint, tokenizer,
 template, precision, hardware and rank count. Origins and declared engine/revision may differ. It refuses
 interrupted runs. It reports complete token hashes as equal, different or unverified; `--require-token-equality`
-requires every offered request to have complete positive-token evidence and matching full hashes.
+requires complete replies with matching full hashes and matching positive token counts for every offered request.
+If the hashes match but the counts disagree, the comparison marks that request unverified.
 
 The default comparison reports rates even when token hashes are unavailable, with equality explicitly unverified.
 A complete hash proves only the corresponding output identity. It does not prove semantic correctness, model
