@@ -104,6 +104,7 @@ pub const Config = struct {
     peering: @import("http_admission.zig").Peering = .{},
     /// --max-inflight, --max-inflight-per-key, --requests-per-second, --request-burst; all zero: no admission.
     admission: @import("request_admission.zig").Limits = .{},
+    queue_depth: ?u32 = null, // --queue-depth: requests past the lanes before 429, in force as max_inflight
     /// The open /health names these after its other keys; empty fields are left out.
     identity: Identity = .{},
     /// The process environment GET /v1/benchmark/manifest reads (revision and the hardware probe); null: none.

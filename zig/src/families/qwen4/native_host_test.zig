@@ -56,9 +56,13 @@ test "Qwen4 native host: advertised capabilities, real shared host startup and f
     const H = @import("native_host.zig").Host(P, Api, L);
     var problem: @import("config.zig").Problem = .{};
     P.freed = 0;
-    const opened = try H.open(a, std.testing.io, .{ .dir = path, .model_type = "qwen4", .context = 32, .lanes = 2, .lanes_fixed = true, .prompt_cache_gib = 0 }, &problem);
+    const opened = try H.open(a, std.testing.io, .{ .dir = path, .model_type = "qwen4", .context = 32, .lanes = 2, .lanes_fixed = true, .prompt_cache_gib = 0, .decode_gap_ms = 250 }, &problem);
     const info = opened.engine.info();
     try t.expectEqualStrings("qwen4", info.name);
+    try t.expectEqual(@as(u32, 250), info.decode_gap_ms);
+    const estimate = info.stream_capacity orelse return error.NoCapacityEstimate;
+    try t.expectEqual(@as(u32, 128), estimate.ceiling);
+    for (estimate.streams) |n| try t.expect(n <= estimate.ceiling);
     try t.expectEqual(@as(u32, 2), info.lanes);
     try t.expect(!info.plain_only and !info.greedy_only and info.structures and info.loop_guard and info.answer_limit);
     try t.expectEqual(@as(u32, 16), info.prefill_step);

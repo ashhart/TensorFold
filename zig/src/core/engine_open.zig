@@ -98,6 +98,8 @@ pub const Open = struct {
     mtp_confidence: ?f64 = null,
     /// --decode-share: the reply's share of a fill step's wall time beside live decoders; null: the engine's default.
     decode_share: ?f64 = null,
+    /// --decode-gap in milliseconds: a long prompt's chunks yield to decoders within it (0: off).
+    decode_gap_ms: u32 = 0,
     /// Kept prompt entries (--checkpoint-slots); null: the engine's plan.
     keep: ?i64 = null,
     /// Tensor parallelism: `rank` of `tp` (named on the command line when `given` says so); rank 0 listens on `master`.

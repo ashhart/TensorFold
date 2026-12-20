@@ -138,6 +138,8 @@ pub const flags = [_]Flag{
     .{ .name = "--max-snapshots", .native = true, .native_values = &.{"0"} },
     .{ .name = "--parallel", .native = true },
     .{ .name = "--decode-share", .native = true },
+    .{ .name = "--decode-gap", .native = true },
+    .{ .name = "--queue-depth", .native = true },
     .{ .name = "--prefill-pass" },
     .{ .name = "--pass-cache-gib" },
     .{ .name = "--mlx-cache-gib" },
@@ -358,6 +360,18 @@ fn apply(a: Allocator, out: *Args, name: []const u8, value: ?[]const u8, u: *Usa
         out.video_max_jobs = @intCast(n);
         return;
     }
+    if (is(name, "--decode-gap")) {
+        const ms = try int(u, a, name, v);
+        if (ms < 0 or ms > 60_000) return fail(u, a, "argument --decode-gap: expected 0 (off) to 60000 milliseconds: '{s}'", .{v});
+        out.decode_gap_ms = @intCast(ms);
+        return;
+    }
+    if (is(name, "--queue-depth")) {
+        const n = try int(u, a, name, v);
+        if (n < 0 or n > 65536) return fail(u, a, "argument --queue-depth: expected 0 to 65536 waiting requests: '{s}'", .{v});
+        out.queue_depth = @intCast(n);
+        return;
+    }
     if (is(name, "--video-queue-depth")) {
         const n = try int(u, a, name, v);
         if (n < 1 or n > 256) return fail(u, a, "argument --video-queue-depth: expected 1 to 256 jobs: '{s}'", .{v});
@@ -412,7 +426,10 @@ fn apply(a: Allocator, out: *Args, name: []const u8, value: ?[]const u8, u: *Usa
         out.max_frames = @intCast(n);
         return;
     }
-    if (try @import("admission_cli.zig").apply(a, &out.admission, name, v, u)) return;
+    if (try @import("admission_cli.zig").apply(a, &out.admission, name, v, u)) {
+        if (is(name, "--max-inflight")) out.max_inflight_set = true;
+        return;
+    }
     if (try @import("connection_cli.zig").apply(a, &out.connections, name, v, u)) return;
     if (try @import("vision_limits_cli.zig").apply(a, &out.vision_limits, name, v, u)) return;
     if (is(name, "--workspace") or is(name, "--workspace-state")) {

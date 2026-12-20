@@ -48,6 +48,9 @@ pub const Args = struct {
     fsr_trace: ?[]const u8 = null,
     // Reply share x: prompt owes 1 - x; null uses environment time share only.
     decode_share: ?f64 = null,
+    decode_gap_ms: u32 = 0, // --decode-gap: a long prompt's chunks yield to decoders within this (0: off)
+    queue_depth: ?u32 = null, // --queue-depth: requests waiting past the lanes before 429 (null: unbounded)
+    max_inflight_set: bool = false, // --max-inflight was given, 0 (no cap) included: --queue-depth leaves it alone
     prompt_cache_over_cap: bool = false, // a --prompt-cache-gib past that is kept, not refused
     learn: bool = false, // keep shared prompt states on disk (--learn-dir: where; it implies --learn)
     learn_dir: ?[]const u8 = null,

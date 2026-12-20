@@ -170,7 +170,7 @@ pub fn run(h: *LaneHost) void {
     if (first != null or (budget > 0 and used >= budget)) return; // one long step a visit at most, as before
     const at = pick(h, .long) orelse return;
     if (!due(h)) return;
-    if (h.between_rows > 0) return @import("lane_host_between.zig").visit(h, at, used); // TENSORFOLD_PREFILL_BETWEEN
+    if (h.between_rows > 0 or h.info_.decode_gap_ms > 0) return @import("lane_host_between.zig").visit(h, at, used);
     _ = longStep(h, at);
 }
 
