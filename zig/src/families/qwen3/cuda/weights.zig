@@ -19,6 +19,10 @@ pub const Layer = struct {
     k: u64,
     v: u64,
     o: u64,
+    q_bias: ?u64 = null,
+    k_bias: ?u64 = null,
+    v_bias: ?u64 = null,
+    o_bias: ?u64 = null,
     gate: u64,
     up: u64,
     down: u64,
@@ -90,6 +94,14 @@ fn norm(ck: *Checkpoint, st: *store.Store, name: []const u8, n: usize) !u64 {
     return st.put(std.mem.sliceAsBytes(wide));
 }
 
+fn bias(ck: *Checkpoint, st: *store.Store, name: []const u8, n: usize, enabled: bool) !?u64 {
+    if (!enabled) return null;
+    if (!ck.has(name)) return error.MissingTensor;
+    const tensor = try ck.get(name);
+    try @import("../bias.zig").check(tensor, n);
+    return try st.put(tensor.bytes);
+}
+
 fn layer(ck: *Checkpoint, st: *store.Store, s: config.Spec, i: usize) !Layer {
     var buf: [128]u8 = undefined;
     const qw = s.heads * s.head_dim;
@@ -103,6 +115,10 @@ fn layer(ck: *Checkpoint, st: *store.Store, s: config.Spec, i: usize) !Layer {
         .k = try projection(ck, st, try layerName(&buf, i, "self_attn.k_proj.weight"), kvw, s.hidden),
         .v = try projection(ck, st, try layerName(&buf, i, "self_attn.v_proj.weight"), kvw, s.hidden),
         .o = try projection(ck, st, try layerName(&buf, i, "self_attn.o_proj.weight"), s.hidden, qw),
+        .q_bias = try bias(ck, st, try layerName(&buf, i, "self_attn.q_proj.bias"), qw, s.attention_bias),
+        .k_bias = try bias(ck, st, try layerName(&buf, i, "self_attn.k_proj.bias"), kvw, s.attention_bias),
+        .v_bias = try bias(ck, st, try layerName(&buf, i, "self_attn.v_proj.bias"), kvw, s.attention_bias),
+        .o_bias = try bias(ck, st, try layerName(&buf, i, "self_attn.o_proj.bias"), s.hidden, s.attention_bias),
         .gate = try projection(ck, st, try layerName(&buf, i, "mlp.gate_proj.weight"), s.inter, s.hidden),
         .up = try projection(ck, st, try layerName(&buf, i, "mlp.up_proj.weight"), s.inter, s.hidden),
         .down = try projection(ck, st, try layerName(&buf, i, "mlp.down_proj.weight"), s.hidden, s.inter),
@@ -179,4 +195,22 @@ test "Qwen3 weights: every checkpoint tensor is bound once, and a stray one refu
     try fixture.write(a, io, tmp.dir, "model.safetensors", entries[0 .. entries.len - 1]);
     var m = try Model.load(a, io, &d, dir);
     m.deinit();
+    const biases = [_]fixture.Entry{
+        .{ .name = "layers.0.self_attn.q_proj.bias", .dtype = "BF16", .shape = &.{4}, .bytes = std.mem.sliceAsBytes(&vec) },
+        .{ .name = "layers.0.self_attn.k_proj.bias", .dtype = "BF16", .shape = &.{4}, .bytes = std.mem.sliceAsBytes(&vec) },
+        .{ .name = "layers.0.self_attn.v_proj.bias", .dtype = "BF16", .shape = &.{4}, .bytes = std.mem.sliceAsBytes(&vec) },
+        .{ .name = "layers.0.self_attn.o_proj.bias", .dtype = "BF16", .shape = &.{4}, .bytes = std.mem.sliceAsBytes(&vec) },
+    };
+    try tmp.dir.deleteFile(io, "model.safetensors");
+    try fixture.write(a, io, tmp.dir, "model.safetensors", entries[0 .. entries.len - 1] ++ biases);
+    const biased_json = try std.mem.replaceOwned(u8, a, json, "\"hidden_act\":\"silu\"", "\"hidden_act\":\"silu\",\"attention_bias\":true");
+    defer a.free(biased_json);
+    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = biased_json });
+    var biased_model = try Model.load(a, io, &d, dir);
+    defer biased_model.deinit();
+    try t.expect(biased_model.layers[0].q_bias != null and biased_model.layers[0].k_bias != null);
+    try t.expect(biased_model.layers[0].v_bias != null and biased_model.layers[0].o_bias != null);
+    try tmp.dir.deleteFile(io, "model.safetensors");
+    try fixture.write(a, io, tmp.dir, "model.safetensors", entries[0 .. entries.len - 1] ++ biases[0..3]);
+    try t.expectError(error.MissingTensor, Model.load(a, io, &d, dir));
 }

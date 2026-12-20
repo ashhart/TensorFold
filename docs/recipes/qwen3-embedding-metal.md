@@ -17,6 +17,10 @@ The final normalized last-token row is pooled. The checkpoint's Normalize module
 
 One pass admits at most 128 inputs and at most the admitted window's total tokens. The default window is 32,768 tokens; `--context 0` requests the checkpoint's trained limit. The memory budget can shrink the window down to 2,048. Empty inputs, out-of-vocabulary IDs, unsupported widths and batches beyond the admitted limits are refused. This is a prompt-only engine: generation, reranking, drafters, recording, learning, vision and multi-device loading are unsupported.
 
+A config with `attention_bias=true` is refused before loading weights. This forward cannot add a projection bias
+before its BF16 output rounding. CUDA and HIP have separate bias paths; their host checks do not qualify a biased
+checkpoint on Metal.
+
 Host checks precede GPU checks:
 
 ```sh

@@ -128,6 +128,16 @@ pub fn host(
         const run = b.addRunArtifact(b.addTest(.{ .root_module = module(b, host_target, mode, cuda, core, lanes) }));
         step.dependOn(&run.step);
     }
+    const media_step = b.step("test-muse-glimmer-media-host", "Glimmer image geometry and preprocessing bounds without devices");
+    for ([_]std.builtin.OptimizeMode{ .debug, .ReleaseSafe }) |mode| {
+        const bridge = b.createModule(.{ .root_source_file = b.path("zig/src/families/muse_glimmer/core_bridge.zig"), .target = host_target, .optimize = mode, .imports = &.{.{ .name = "core", .module = core }} });
+        const media = b.createModule(.{ .root_source_file = b.path("zig/src/families/muse_glimmer/media.zig"), .target = host_target, .optimize = mode, .link_libc = true, .imports = &.{.{ .name = "core_bridge", .module = bridge }} });
+        media_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = media })).step);
+        const surface = b.createModule(.{ .root_source_file = b.path("zig/src/families/muse_glimmer/media_host.zig"), .target = host_target, .optimize = mode, .link_libc = true, .imports = &.{.{ .name = "core_bridge", .module = bridge }} });
+        const fixtures = b.createModule(.{ .root_source_file = b.path("zig/tests/muse_glimmer/fixtures_test.zig"), .target = host_target, .optimize = mode, .link_libc = true, .imports = &.{.{ .name = "muse_glimmer", .module = surface }} });
+        media_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = fixtures })).step);
+    }
+    all.dependOn(media_step);
     const unit_mod = b.createModule(.{
         .root_source_file = b.path("zig/build/muse_glimmer_units.zig"),
         .target = host_target,

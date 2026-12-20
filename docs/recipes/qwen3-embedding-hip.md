@@ -15,6 +15,11 @@ gfx11 builds run the same code; FP16 builds (RDNA2) refuse the checkpoint.
 | Device contracts | `zig/tests/hip/contract_dense.zig`, `contract_dense_wmma12.zig`, `contract_heads_rows.zig` |
 | Pinned model-card oracle | `tools/zig/oracle_qwen3_embedding.py` |
 
+For `attention_bias=true`, all four attention projections require BF16 bias vectors, including `o_proj.bias`.
+HIP adds each widened vector to the FP32 accumulator before converting the result to BF16. CUDA uses a separate
+cuBLASLt bias plan and refuses unsupported epilogues. Bias-free configs keep their existing projection path.
+These bias paths have host arithmetic and loader checks; qualification on a biased checkpoint is still pending.
+
 The weights stay BF16 on the GPU (14.1 GiB). Activations are BF16 and every
 product sums in fp32. The head comes from the sentence-transformers folder:
 `1_Pooling/config.json` must pool the last token only, and `modules.json`'s

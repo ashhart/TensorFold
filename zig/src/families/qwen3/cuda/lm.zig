@@ -332,6 +332,10 @@ pub const Lm = struct {
     pub fn prepare(lm: *Lm, spec: config.Spec) !void {
         const qw = spec.heads * spec.head_dim;
         const kvw = spec.kv_heads * spec.head_dim;
+        if (spec.attention_bias) {
+            for ([_][2]usize{ .{ qw, spec.hidden }, .{ kvw, spec.hidden }, .{ spec.hidden, qw } }) |p|
+                _ = try lm.g.biasPlan(p[0], p[1]);
+        }
         // one algorithm per (n, k) at every row count: a batch's rows keep the bits they have alone
         try lm.g.prepare(&.{ .{ qw, spec.hidden }, .{ kvw, spec.hidden }, .{ spec.hidden, qw }, .{ spec.inter, spec.hidden }, .{ spec.hidden, spec.inter } });
     }
@@ -420,9 +424,9 @@ fn layerRows(lm: *Lm, m: *const weights.Model, l: *const weights.Layer, a: Addrs
     };
     if (tap0) |t| try t.put(t.ctx, "lm0_norm", a.normed, total, s.hidden);
     // the projected q goes to a.q, and the attention's rotated rows to a.attn, which the o_proj then reads
-    try lm.g.run(lm.s, a.normed, l.q, a.q, total, qw, s.hidden);
-    try lm.g.run(lm.s, a.normed, l.k, a.k, total, kvw, s.hidden);
-    try lm.g.run(lm.s, a.normed, l.v, a.v, total, kvw, s.hidden);
+    try lm.g.runBias(lm.s, a.normed, l.q, l.q_bias, a.q, total, qw, s.hidden);
+    try lm.g.runBias(lm.s, a.normed, l.k, l.k_bias, a.k, total, kvw, s.hidden);
+    try lm.g.runBias(lm.s, a.normed, l.v, l.v_bias, a.v, total, kvw, s.hidden);
     // the trunk's keys stay in the cache's first rows; each input after it attends to them and its own, from there
     if (trunk > 0) try attention(lm, m, l, a, cap, 0, trunk, x.start, li, x);
     var begin: usize = trunk;
@@ -431,7 +435,7 @@ fn layerRows(lm: *Lm, m: *const weights.Model, l: *const weights.Layer, a: Addrs
         try attention(lm, m, l, a, cap, begin, e, x.start + trunk, li, x);
     }
     if (tap0) |t| try t.put(t.ctx, "lm0_attn", a.attn, total, qw);
-    try lm.g.run(lm.s, a.attn, l.o, a.z, total, s.hidden, qw);
+    try lm.g.runBias(lm.s, a.attn, l.o, l.o_bias, a.z, total, s.hidden, qw);
     if (tap0) |t| try t.put(t.ctx, "lm0_o", a.z, total, s.hidden);
     try lm.nm.addRmsH(lm.s, a.z, a.x, l.post_norm, .f32, a.x, a.normed, null, total, s.hidden, eps);
     if (tap0) |t| try t.put(t.ctx, "lm0_post", a.normed, total, s.hidden);
