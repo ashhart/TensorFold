@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix(tools): validate qr_collect server origins, payloads, follow batches, and Unix sockets (#9640).
+
 - Fix Windows first-pass flakes in sleep_wake_wiring_test and multi-GiB sparse test fixtures (#10848)
 
 - Share Metal LFM state, snapshot, qualification, and sampling helpers across lfm2_moe and lfm3 (lxman) (#10842)
