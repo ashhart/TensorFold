@@ -8,6 +8,8 @@ pub const records = [_]Row{
     // Down and activation use the SM 121 column of the five-SM nvcc 13.0 audit.
     .{ .name = "qwen4_hc tf_qwen4_hcn_downact_k256", .usage = .{ .regs = 34, .static = 512, .bound = 256 } },
     .{ .name = "qwen4_hc tf_qwen4_hcn_downact_k256_bad_sums", .usage = .{ .regs = 34, .static = 512, .bound = 256 } },
+    .{ .name = "qwen4_hc tf_qwen4_hcn_down_inject_k256", .usage = .{ .regs = 40, .static = 512, .bound = 256 } },
+    .{ .name = "qwen4_hc tf_qwen4_hcn_down_inject_k256_bad_sums", .usage = .{ .regs = 40, .static = 512, .bound = 256 } },
     .{ .name = "qwen4_projection tf_qwen4_hcn_upmix_k256", .usage = .{ .regs = 40, .static = 32, .bound = 256 } },
     .{ .name = "qwen4_projection tf_qwen4_hcn_upmix_k256_raw", .usage = .{ .regs = 40, .static = 32, .bound = 256 } },
     .{ .name = "qwen4_projection tf_qwen4_projection", .usage = .{ .regs = 40, .static = 0, .bound = 128 } },
