@@ -1,0 +1,17 @@
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌/◌, ◌<◌
+from std.Path use ◌≡◌
+
+abbrev pub biased : ℕ → ℕ
+biased word = word + 32767 + (word / 65536 % 2)
+
+abbrev pub rounded : ℕ → ℕ
+rounded word = biased word / 65536
+
+pub nearest : (word : ℕ) → word < 4286578689
+    → (biased word < 4294967296)
+      × (rounded word < 65536)
+      × (word % 65536 < 32768 → rounded word ≡ (word / 65536))
+      × (32768 < word % 65536 → rounded word ≡ (word / 65536 + 1))
+      × (word % 65536 ≡ 32768 → rounded word ≡ (word / 65536 + word / 65536 % 2))
+      × (word % 65536 ≡ 32768 → rounded word % 2 ≡ 0)
+nearest word bound = (omega, omega, λ lt. omega, λ gt. omega, λ tie. omega, λ tie. omega)

@@ -32,6 +32,48 @@ test "gpt-oss MXFP4 preserves every code and all 255 finite UE8M0 scales exactly
     try t.expectError(error.BadMxfp4Scale, mx.decodeBlock(&block, 255, .low_first, &out));
 }
 
+test "gpt-oss MXFP4 every packed pair at every scale through both block and row readers" {
+    var blocks: [255 * 16]u8 = undefined;
+    var scales: [255]u8 = undefined;
+    for (&scales, 0..) |*s, group| s.* = @intCast(group);
+    const b: st.Tensor = .{ .dtype = .u8, .rank = 4, .shape = .{ 3, 5, 17, 16, 1 }, .bytes = &blocks };
+    const s: st.Tensor = .{ .dtype = .u8, .rank = 3, .shape = .{ 3, 5, 17, 1, 1 }, .bytes = &scales };
+    for ([_]mx.Order{ .low_first, .high_first }) |order| {
+        const h = try mx.Host.init(b, s, order);
+        for (0..16) |offset| {
+            // A full 16x16 grid per block, rotated differently in all 255 blocks to expose bad strides.
+            for (&blocks, 0..) |*pair, i| {
+                const low = (i + i / 16) % 16;
+                const high = (low + offset + i / 256) % 16;
+                pair.* = @intCast(low + 16 * high);
+            }
+            for (0..3) |expert| for (0..5) |index| {
+                var row: [17 * 32]f64 = undefined;
+                try h.row(expert, index, &row);
+                for (0..17) |group| {
+                    const scale: u8 = @intCast(expert * 85 + index * 17 + group);
+                    const start = @as(usize, scale) * 16;
+                    var out: [32]f64 = undefined;
+                    try mx.decodeBlock(blocks[start..][0..16], scale, order, &out);
+                    for (0..16) |i| {
+                        const code = (i + scale) % 16;
+                        const low = reference(@intCast(code), scale);
+                        const high = reference(@intCast((code + offset + scale / 16) % 16), scale);
+                        const pair = if (order == .low_first) [2]f64{ low, high } else [2]f64{ high, low };
+                        for (pair, 0..) |want, k| {
+                            const col = 2 * i + k;
+                            errdefer std.debug.print("{s}, scale {d}, column {d}\n", .{ @tagName(order), scale, col });
+                            const bits: u64 = @bitCast(want);
+                            try t.expectEqual(bits, @as(u64, @bitCast(out[col])));
+                            try t.expectEqual(bits, @as(u64, @bitCast(row[32 * group + col])));
+                        }
+                    }
+                }
+            };
+        }
+    }
+}
+
 test "gpt-oss MXFP4 packed reader respects expert row block and nibble boundaries" {
     var blocks: [2 * 2 * 2 * 16]u8 = @splat(0);
     var scales: [8]u8 = @splat(127);
