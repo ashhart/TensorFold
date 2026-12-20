@@ -34,6 +34,7 @@ pub fn steps(b: *std.Build) void {
     const warm = b.createModule(.{ .root_source_file = b.path("zig/src/native/planned_warm.zig"), .target = b.graph.host, .optimize = .debug, .link_libc = true, .imports = &.{ .{ .name = "lanes", .module = lanes }, .{ .name = "engine_api", .module = api } } });
     b.step("test-metal-planned-warm-host", "Planned cache warm policy and unchanged normal marks without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = warm })).step);
     const interrupted = b.createModule(.{ .root_source_file = b.path("zig/src/core/lane_host_interrupted_test.zig"), .target = b.graph.host, .optimize = .debug, .link_libc = true, .imports = &.{.{ .name = "lanes", .module = lanes }} });
+    b.step("test-preempt-prefill-host", "Retain completed prefill without a backend cancellation hook").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = interrupted, .filters = &.{"preempt prefill:"} })).step);
     b.step("test-lane-interrupted-host", "Interrupted prompt retention and clean retries without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = interrupted, .filters = &.{"interrupted prefill:"} })).step);
     const seeds = b.addOptions(); // -Dexplore-seeds=N sweeps N schedules; -Dexplore-seed=S replays one
     seeds.addOption(u32, "seeds", b.option(u32, "explore-seeds", "Schedules test-lane-explore-host runs a scenario") orelse 200);

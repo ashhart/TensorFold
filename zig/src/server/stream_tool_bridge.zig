@@ -6,6 +6,12 @@ const tool_params = @import("tool_params.zig");
 
 /// Decided before any output: a late fallback could not take back events already streamed.
 pub fn eligible(g: anytype) bool {
+    // Thinking calls need the final close/answer context before the parser can decide their channel.
+    if (comptime @hasField(@TypeOf(g.*), "thinking")) if (g.thinking) return false;
+    return eligibleBytes(g);
+}
+
+fn eligibleBytes(g: anytype) bool {
     const sink = g.sink orelse return false;
     if (sink.stream_event == null or g.tools.len == 0 or g.single or (@hasField(@TypeOf(g.*), "loop_guard") and g.loop_guard) or g.lp != null or g.recipient != null) return false;
     const t = g.srv.text;
@@ -25,6 +31,37 @@ pub fn eligible(g: anytype) bool {
             std.mem.indexOf(u8, source, "<arg_key>") == null) return true;
     }
     return false;
+}
+
+/// Preserve the former exact-byte stream's end classification when thinking requires deferred channel parsing.
+pub fn deferredReason(g: anytype, raw: []const u8, natural: []const u8) chat.Failure![]const u8 {
+    if (!g.thinking or !eligibleBytes(g) or !std.mem.eql(u8, natural, "stop") or g.stops.matched(raw) != null) return natural;
+    const Flags = struct {
+        cut: bool = false,
+        fn emit(ctx: *anyopaque, event: stream.StreamEvent) stream.Sink.Error!void {
+            const flags: *@This() = @ptrCast(@alignCast(ctx));
+            if (event == .truncated) switch (event.truncated.reason) {
+                .partial_tool_header, .unclosed_tool_call => flags.cut = true,
+                else => {},
+            };
+        }
+    };
+    var parser = stream.StreamParser.init(g.a, .{ .starts_in_thinking = true }) catch |err| {
+        if (err == error.OutOfMemory) return error.OutOfMemory;
+        return natural;
+    };
+    defer parser.deinit();
+    var flags: Flags = .{};
+    const sink: stream.Sink = .{ .ctx = &flags, .emitFn = Flags.emit };
+    parser.feed(raw, sink) catch |err| {
+        if (err == error.OutOfMemory) return error.OutOfMemory;
+        return natural;
+    };
+    parser.finish(sink) catch |err| {
+        if (err == error.OutOfMemory) return error.OutOfMemory;
+        return natural;
+    };
+    return if (flags.cut) "length" else natural;
 }
 
 /// The parser owns every stop and boundary decision; a chunk's events wait for its token frame, then go out.

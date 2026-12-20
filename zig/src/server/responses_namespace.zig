@@ -163,9 +163,11 @@ pub fn toolChoice(cx: *Cx, raw: ?Value, offered: ?[]Value, declared: ?Value) err
     const namespaced = hasNamespace(declared); // only these requests read the namespace a selector carries
     if (std.mem.eql(u8, k, "function") and choice.strField("name") != null) {
         const given = choice.strField("name").?;
+        if (choice.get("namespace")) |ns| if (ns != .string or ns.string.len == 0) return cx.refuse("tool_choice namespace must be a nonempty string");
         const found = try selectorName(cx.a, declared, given, if (namespaced) choice.strField("namespace") else null);
         if (found) |name| if (name.len == 0) return cx.fail(.request, "tool_choice {s} is ambiguous: name it as <namespace>__<tool>", .{try pyrepr.repr(cx.a, choice.get("name").?)});
-        // An unresolved name keeps its own spelling, which is the name tool_specs refuses it by.
+        if (found == null and choice.get("namespace") != null) return cx.refuse("tool_choice namespace does not match the named tool");
+        // An unresolved unqualified name is refused by tool_specs.
         const resolved = found orelse given;
         const function = try json.newObject(cx.a);
         try function.put(cx.a, "name", .{ .string = resolved });

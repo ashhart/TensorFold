@@ -227,3 +227,101 @@ test "thinking tail: partial call envelopes and prose payloads stay reasoning" {
     try std.testing.expectEqualStrings(prose, split.reasoning);
     try std.testing.expectEqualStrings("", split.answer);
 }
+
+test "responses tool/thinking: whole and streamed unclosed thinking preserve post-tool prose as reasoning" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for (formats) |c| {
+        const open = if (!c.own_open) "" else if (c.markers.open.len > 0) c.markers.open else if (std.mem.eql(u8, c.markers.close, reply.mm_markers.close)) "<mm:think>" else "<think>";
+        const output = try std.mem.concat(a, u8, &.{ open, "before ", c.call, " after" });
+        var tokens: std.ArrayList(u32) = .empty;
+        for (output) |byte| try tokens.append(a, byte);
+        try tokens.append(a, pre.eos);
+        const settings: pre.Text = .{ .markers = c.markers };
+        var whole = try pre.sendText(tokens.items, true, request ++ "}", settings, null);
+        defer whole.deinit();
+        try verify(try observe(a, &whole, false), 1, "before  after", "");
+        for ([_]usize{ 1, 7, 31 }) |stride| {
+            var streamed = try pre.sendText(tokens.items, true, request ++ ",\"stream\":true}", settings, stride);
+            defer streamed.deinit();
+            try verify(try observe(a, &streamed, true), 1, "before  after", "");
+        }
+    }
+}
+
+fn checkUnclosed(a: Allocator, body: []const u8, count: usize, reasoning: []const u8, content: []const u8) !void {
+    var tokens: std.ArrayList(u32) = .empty;
+    for (body) |byte| try tokens.append(a, byte);
+    try tokens.append(a, pre.eos);
+    var whole = try pre.sendText(tokens.items, true, request ++ "}", .{}, null);
+    defer whole.deinit();
+    try verify(try observe(a, &whole, false), count, reasoning, content);
+    for ([_]usize{ 1, 2, 7, 31, 4096 }) |stride| {
+        var streamed = try pre.sendText(tokens.items, true, request ++ ",\"stream\":true}", .{}, stride);
+        defer streamed.deinit();
+        try verify(try observe(a, &streamed, true), count, reasoning, content);
+    }
+}
+
+fn unfinished(streamed: bool) !void {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_][]const u8{
+        "Plan.<tool_call>{",
+        "Plan.<tool_call>{invalid",
+        "Plan.<tool_call>unfinished example",
+    }) |body| {
+        var tokens: std.ArrayList(u32) = .empty;
+        for (body) |byte| try tokens.append(a, byte);
+        try tokens.append(a, pre.eos);
+        if (streamed) {
+            for ([_]usize{ 1, 2, 7, 31, 4096 }) |stride| {
+                var got = try pre.sendText(tokens.items, true, request ++ ",\"stream\":true}", .{}, stride);
+                defer got.deinit();
+                try verify(try observe(a, &got, true), 0, body, "");
+            }
+        } else {
+            var got = try pre.sendText(tokens.items, true, request ++ "}", .{}, null);
+            defer got.deinit();
+            try verify(try observe(a, &got, false), 0, body, "");
+        }
+    }
+}
+
+test "thinking tail: unfinished markup in unclosed thinking stays reasoning in whole replies" {
+    try unfinished(false);
+}
+
+test "thinking tail: unfinished markup in unclosed thinking stays reasoning at every stream stride" {
+    try unfinished(true);
+}
+
+test "thinking tail: rejected unclosed envelopes retain following prose in content" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_][]const u8{
+        "<tool_call>{\"name\":\"other\",\"arguments\":{}}</tool_call>",
+        "<tool_call>{invalid}</tool_call>",
+        "<tool_call>{\"arguments\":{}}</tool_call>",
+        "<tool_call>\n<function=other>\n<parameter=q>example</parameter>\n</function>\n</tool_call>",
+    }) |envelope| {
+        const content = try std.mem.concat(a, u8, &.{ envelope, " done \n" });
+        try checkUnclosed(a, try std.mem.concat(a, u8, &.{ "Plan.", content }), 0, "Plan.", content);
+    }
+}
+
+test "thinking tail: accepted and rejected unclosed envelopes own their following prose" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const rejected = "<tool_call>{\"name\":\"other\",\"arguments\":{}}</tool_call>";
+    const malformed = "<tool_call>{invalid}</tool_call>";
+    const accepted = formats[0].call;
+    try checkUnclosed(a, "before " ++ accepted ++ " after accepted " ++ rejected ++ " retained", 1, "before  after accepted", rejected ++ " retained");
+    try checkUnclosed(a, "before " ++ rejected ++ " retained " ++ accepted ++ " after", 1, "before  after", rejected ++ " retained");
+    try checkUnclosed(a, "before " ++ rejected ++ " first " ++ malformed ++ " second", 0, "before", rejected ++ " first " ++ malformed ++ " second");
+    try checkUnclosed(a, "before " ++ accepted ++ " between " ++ accepted ++ " after", 2, "before  between  after", "");
+}
