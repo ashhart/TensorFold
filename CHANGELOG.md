@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- DeepSeek-V4.1 CUDA: add opt-in `TF_DSV41_PREFILL=cone` prompt mode running replay encoder passes followed by the exact decoder suffix cone for token-identical long-prompt prefill (#10854; carries #8496; fixes #3367).
+
 - Server: expand `/v1/decisions` host tests with 16 numeric parity assertions against Python v0.6.6 covering choice probabilities, yes/no responses, temperature scaling, label mass, tie-breaking, and expected scores (#10853; carries #10850).
 
 - metal(gemma4): fold duplicate lane_projection.metal into core behind opt-in fused hooks (#10466, carries #10383, thanks @lxman)
