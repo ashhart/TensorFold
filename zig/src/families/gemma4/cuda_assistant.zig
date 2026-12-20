@@ -65,7 +65,7 @@ pub const Drafter = struct {
         const geo = m.geo;
         const path = try std.fs.path.join(gpa, &.{ dir, "config.json" });
         defer gpa.free(path);
-        const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(1 << 20));
+        const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(64 << 20));
         defer gpa.free(bytes);
         const c = try Config.parse(gpa, bytes, geo);
         const x = try gpa.create(Drafter);

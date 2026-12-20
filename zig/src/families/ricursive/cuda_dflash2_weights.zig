@@ -222,7 +222,7 @@ fn build(gpa: std.mem.Allocator, ck: *Checkpoint, c: Config, sink: anytype) !Wei
 pub fn load(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, dir: []const u8, target: *const cfg.Config) !Weights {
     const path = try std.fs.path.join(gpa, &.{ dir, "config.json" });
     defer gpa.free(path);
-    const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(1 << 22));
+    const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(64 << 20));
     defer gpa.free(bytes);
     const c = try spec.parse(gpa, bytes, target);
     var ck = try Checkpoint.openModel(gpa, io, dir);

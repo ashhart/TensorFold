@@ -38,7 +38,7 @@ pub fn family(a: std.mem.Allocator, io: std.Io, dir: []const u8, meta: core.fit_
     const q8 = env.read(bool, "TF_QWEN4_Q8_BACKBONE", false) catch
         return unpriced(meta, try env.describe(a, "TF_QWEN4_Q8_BACKBONE", env.rawText("TF_QWEN4_Q8_BACKBONE").?));
     if (metal4 or q8) return unpriced(meta, "TF_METAL4 and TF_QWEN4_Q8_BACKBONE need their own complete fit costs");
-    const text = try std.Io.Dir.cwd().readFileAlloc(io, try std.fs.path.join(a, &.{ dir, "config.json" }), a, .limited(1 << 24));
+    const text = try std.Io.Dir.cwd().readFileAlloc(io, try std.fs.path.join(a, &.{ dir, "config.json" }), a, .limited(64 << 20));
     defer a.free(text);
     const q = try a.create(Quote);
     var config_ready = false;

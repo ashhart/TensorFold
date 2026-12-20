@@ -202,7 +202,7 @@ pub const Drafter = struct {
     pub fn load(gpa: std.mem.Allocator, io: std.Io, pool: ?*host_pool.Pool, d: *Dev, dir: []const u8, dims: usize, target_layers: usize, vocab: usize, chunk_cap: usize, tap_mixed: bool) !*Drafter {
         const cfg_path = try std.fs.path.join(gpa, &.{ dir, "config.json" });
         defer gpa.free(cfg_path);
-        const text = try std.Io.Dir.cwd().readFileAlloc(io, cfg_path, gpa, .limited(1 << 20));
+        const text = try std.Io.Dir.cwd().readFileAlloc(io, cfg_path, gpa, .limited(64 << 20));
         defer gpa.free(text);
         const cfg = try DConfig.parse(gpa, text);
         if (cfg.hidden != dims) return error.DrafterHiddenMismatch;

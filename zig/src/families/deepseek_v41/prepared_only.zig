@@ -190,7 +190,7 @@ pub fn write(c: *const prepared.Cache, p: *const pk.Pack, key: prepared.Key) !vo
     const config_json = if (p.bound) |b| try b.readConfig(a) else blk: {
         const path = try std.fs.path.join(a, &.{ p.dir, "config.json" });
         defer a.free(path);
-        break :blk try Io.Dir.cwd().readFileAlloc(c.io, path, a, .limited(1 << 24));
+        break :blk try Io.Dir.cwd().readFileAlloc(c.io, path, a, .limited(64 << 20));
     };
     defer a.free(config_json);
     try json.check(config_json, json.config_limit);

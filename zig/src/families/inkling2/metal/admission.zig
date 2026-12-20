@@ -140,7 +140,7 @@ pub const Admitted = struct {
 pub fn admitDir(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !Admitted {
     const config_path = try std.fs.path.join(gpa, &.{ dir, "config.json" });
     defer gpa.free(config_path);
-    const text = try std.Io.Dir.cwd().readFileAlloc(io, config_path, gpa, .limited(1 << 24));
+    const text = try std.Io.Dir.cwd().readFileAlloc(io, config_path, gpa, .limited(64 << 20));
     defer gpa.free(text);
     var why: cfg.Why = .{};
     const config = cfg.parse(gpa, text, &why) catch |err| {

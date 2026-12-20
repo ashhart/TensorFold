@@ -171,7 +171,7 @@ fn family(model_type: []const u8) ?Family {
 fn detect(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !Family {
     const path = try std.fs.path.join(gpa, &.{ dir, "config.json" });
     defer gpa.free(path);
-    const text = std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(1 << 22)) catch |e| {
+    const text = std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(64 << 20)) catch |e| {
         std.debug.print("cannot read {s}: {t}\n", .{ path, e });
         return error.NoConfig;
     };

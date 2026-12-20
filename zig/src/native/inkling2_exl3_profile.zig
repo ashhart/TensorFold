@@ -25,7 +25,7 @@ pub fn shouldHandle(a: std.mem.Allocator, io: std.Io, dir: []const u8, o: api.Op
     } else |_| {}
     const cfg_path = std.fs.path.join(a, &.{ dir, "config.json" }) catch return false;
     defer a.free(cfg_path);
-    if (std.Io.Dir.cwd().readFileAlloc(io, cfg_path, a, .limited(1 << 22))) |bytes| {
+    if (std.Io.Dir.cwd().readFileAlloc(io, cfg_path, a, .limited(64 << 20))) |bytes| {
         defer a.free(bytes);
         var parsed = std.json.parseFromSlice(std.json.Value, a, bytes, .{}) catch return false;
         defer parsed.deinit();

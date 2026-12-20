@@ -137,7 +137,7 @@ pub const Config = struct {
 pub fn readFile(a: Allocator, io: std.Io, dir: []const u8, name: []const u8) ![]u8 {
     const path = try std.fs.path.join(a, &.{ dir, name });
     defer a.free(path);
-    return std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(1 << 20));
+    return std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(if (std.mem.eql(u8, name, "config.json")) 64 << 20 else 1 << 20));
 }
 
 pub fn jsonError(e: anyerror) Error {

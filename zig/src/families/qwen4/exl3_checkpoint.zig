@@ -16,7 +16,7 @@ pub fn matches(a: std.mem.Allocator, io: std.Io, dir: []const u8, tag: []const u
     if (!std.mem.eql(u8, canonicalModelType(tag), "qwen4_exp")) return false;
     const path = std.fs.path.join(a, &.{ dir, "config.json" }) catch return false;
     defer a.free(path);
-    const config = std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(1 << 24)) catch return false;
+    const config = std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(64 << 20)) catch return false;
     defer a.free(config);
     const doc = std.json.parseFromSlice(std.json.Value, a, config, .{}) catch return false;
     defer doc.deinit();

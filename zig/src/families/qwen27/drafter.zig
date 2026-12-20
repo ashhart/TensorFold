@@ -12,7 +12,7 @@ pub const Kind = enum { dflash2, dspine };
 
 /// Whether the drafter checkpoint at `dir` declares DSpine (else it is read as DFlash2).
 pub fn kindOf(a: std.mem.Allocator, io: std.Io, dir: []const u8) !Kind {
-    const text = try readConfig(a, io, dir, 1 << 20);
+    const text = try readConfig(a, io, dir, 64 << 20);
     defer a.free(text);
     const doc = try std.json.parseFromSlice(std.json.Value, a, text, .{});
     defer doc.deinit();
@@ -144,9 +144,9 @@ pub fn admit(a: std.mem.Allocator, io: std.Io, target_dir: []const u8, draft_dir
     switch (try kindOf(a, io, draft_dir)) {
         .dflash2 => _ = try @import("dflash/admit.zig").admit(a, io, target_dir, draft_dir),
         .dspine => {
-            const target = try readConfig(a, io, target_dir, 16 << 20);
+            const target = try readConfig(a, io, target_dir, 64 << 20);
             defer a.free(target);
-            const draft = try readConfig(a, io, draft_dir, 1 << 20);
+            const draft = try readConfig(a, io, draft_dir, 64 << 20);
             defer a.free(draft);
             const t = try @import("config.zig").parse(a, target, null);
             try ds_config.bind(try ds_config.parse(a, draft), t.hidden, t.vocab, t.layers);

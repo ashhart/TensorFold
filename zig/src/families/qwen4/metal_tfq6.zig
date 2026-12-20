@@ -77,7 +77,7 @@ pub fn matches(a: std.mem.Allocator, io: std.Io, dir: []const u8, tag: []const u
     if (!hasFirst(a, io, dir)) return false;
     const file = std.fs.path.join(a, &.{ dir, "config.json" }) catch return false;
     defer a.free(file);
-    const text = std.Io.Dir.cwd().readFileAlloc(io, file, a, .limited(1 << 20)) catch return false;
+    const text = std.Io.Dir.cwd().readFileAlloc(io, file, a, .limited(64 << 20)) catch return false;
     defer a.free(text);
     var problem: cfg.Problem = .{};
     var c = cfg.parse(a, text, &problem) catch return false;

@@ -148,7 +148,7 @@ pub fn load(gpa: std.mem.Allocator, io: std.Io, device: mtl.Device, dir: []const
     defer arena_state.deinit();
     const arena = arena_state.allocator();
     const config_path = try std.fs.path.join(arena, &.{ dir, "config.json" });
-    try cfg.check(gpa, try std.Io.Dir.cwd().readFileAlloc(io, config_path, arena, .limited(1 << 20)));
+    try cfg.check(gpa, try std.Io.Dir.cwd().readFileAlloc(io, config_path, arena, .limited(64 << 20)));
     var w: Weights = undefined;
     w.ck = ck.Checkpoint.init(gpa);
     errdefer w.ck.deinit();

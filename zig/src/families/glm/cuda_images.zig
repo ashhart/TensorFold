@@ -54,7 +54,7 @@ pub const Images = struct {
         defer arena.deinit();
         const a = arena.allocator();
         const cwd = std.Io.Dir.cwd();
-        const cfg_text = try cwd.readFileAlloc(io, try std.fs.path.join(a, &.{ dir, "config.json" }), a, .limited(1 << 24));
+        const cfg_text = try cwd.readFileAlloc(io, try std.fs.path.join(a, &.{ dir, "config.json" }), a, .limited(64 << 20));
         const proc = cwd.readFileAlloc(io, try std.fs.path.join(a, &.{ dir, "processor_config.json" }), a, .limited(1 << 24)) catch null;
         const cfg = (try vcfg.Config.parse(a, cfg_text, proc)) orelse {
             problem.* = "this checkpoint has no vision tower: serve it without --vision";

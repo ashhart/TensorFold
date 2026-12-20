@@ -80,7 +80,7 @@ pub fn readAdapter(gpa: std.mem.Allocator, io: std.Io, path: []const u8) !looped
 pub fn readDims(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !Dims {
     const path = try std.fs.path.join(gpa, &.{ dir, "config.json" });
     defer gpa.free(path);
-    const text = try std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(1 << 24));
+    const text = try std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(64 << 20));
     defer gpa.free(text);
     const doc = try std.json.parseFromSlice(std.json.Value, gpa, text, .{});
     defer doc.deinit();

@@ -437,7 +437,7 @@ pub fn inspectDir(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, why: *con
         try std.fs.path.join(a, &.{ dir, "config.json" })
     else
         try std.fs.path.join(a, &.{ dir, "auxiliary", "config.json" });
-    const cfg_json = try std.Io.Dir.cwd().readFileAlloc(io, cfg_path, a, .limited(1 << 24));
+    const cfg_json = try std.Io.Dir.cwd().readFileAlloc(io, cfg_path, a, .limited(64 << 20));
     const parsed_cfg = try config.parse(a, cfg_json, why);
     if (parsed_cfg.quant != .exl3_kortexa_v1) {
         why.set("EXL3 pack config.json must declare quantization_config format {s}", .{format_id});

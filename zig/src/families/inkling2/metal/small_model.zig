@@ -426,7 +426,7 @@ pub const Model = struct {
         else
             try std.fs.path.join(gpa, &.{ dir, "auxiliary", "config.json" });
         defer gpa.free(cfg_path);
-        const cfg_text = try std.Io.Dir.cwd().readFileAlloc(io, cfg_path, gpa, .limited(1 << 24));
+        const cfg_text = try std.Io.Dir.cwd().readFileAlloc(io, cfg_path, gpa, .limited(64 << 20));
         defer gpa.free(cfg_text);
         var why: cfg.Why = .{};
         m.config = cfg.parse(gpa, cfg_text, &why) catch |err| {

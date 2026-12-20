@@ -96,7 +96,7 @@ pub fn load(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, dir: []co
     var scratch = std.heap.ArenaAllocator.init(gpa);
     defer scratch.deinit();
     const config_path = try std.fs.path.join(scratch.allocator(), &.{ dir, "config.json" });
-    try cfg.check(gpa, try std.Io.Dir.cwd().readFileAlloc(io, config_path, scratch.allocator(), .limited(1 << 20)));
+    try cfg.check(gpa, try std.Io.Dir.cwd().readFileAlloc(io, config_path, scratch.allocator(), .limited(64 << 20)));
     var ck = try core.Checkpoint.openModel(gpa, io, dir);
     defer ck.close();
     const w = try gpa.create(Weights);

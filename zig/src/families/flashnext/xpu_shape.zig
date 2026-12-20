@@ -108,7 +108,7 @@ fn arithmetic(t: std.json.ObjectMap) !void {
 pub fn read(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !Shape {
     const path = try std.fs.path.join(gpa, &.{ dir, "config.json" });
     defer gpa.free(path);
-    const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(1 << 24));
+    const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(64 << 20));
     defer gpa.free(bytes);
     const sidecar = try std.fs.path.join(gpa, &.{ dir, "moe_L00.tffp6" });
     defer gpa.free(sidecar);

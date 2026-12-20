@@ -37,7 +37,7 @@ pub fn attach(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, c: *const cfg
     defer arena.deinit();
     const scratch = arena.allocator();
     const path = try std.fs.path.join(scratch, &.{ dir, "config.json" });
-    const text = try std.Io.Dir.cwd().readFileAlloc(io, path, scratch, .limited(1 << 24));
+    const text = try std.Io.Dir.cwd().readFileAlloc(io, path, scratch, .limited(64 << 20));
     const coding = (try core.dfloat11_config.parse(scratch, text)) orelse return;
     for (cks) |ck| try core.checkpoint.coded.attach(ck, coding, .{ .ctx = c, .of = shape });
 }

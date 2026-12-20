@@ -41,7 +41,7 @@ pub fn resolve(text: std.json.ObjectMap, flag: ?f64) Error!Resolved {
 /// `resolve` over `dir`'s config.json (its text_config, else the root), read with `a` (an arena: nothing is freed).
 pub fn resolveDir(a: std.mem.Allocator, io: std.Io, dir: []const u8, flag: ?f64) !Resolved {
     const path = try std.fs.path.join(a, &.{ dir, "config.json" });
-    const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(16 << 20));
+    const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(64 << 20));
     const doc = try std.json.parseFromSliceLeaky(std.json.Value, a, bytes, .{});
     if (doc != .object) return error.BadQwenConfig;
     const text = if (doc.object.get("text_config")) |t| t else doc;

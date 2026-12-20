@@ -15,7 +15,7 @@ const depth = 15;
 pub fn matches(a: std.mem.Allocator, io: std.Io, dir: []const u8) !bool {
     const path = try std.fs.path.join(a, &.{ dir, "config.json" });
     defer a.free(path);
-    const config = std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(1 << 20)) catch return false;
+    const config = std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(64 << 20)) catch return false;
     defer a.free(config);
     return isConfig(a, config);
 }

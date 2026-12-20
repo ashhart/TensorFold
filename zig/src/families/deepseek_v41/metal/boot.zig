@@ -190,7 +190,7 @@ pub const Boot = struct {
         const text = if (o.bound) |bn| try bn.readConfig(b.a) else blk: {
             const path = try std.fs.path.join(b.a, &.{ dir, "config.json" });
             defer b.a.free(path);
-            break :blk try std.Io.Dir.cwd().readFileAlloc(io, path, b.a, .limited(1 << 24));
+            break :blk try std.Io.Dir.cwd().readFileAlloc(io, path, b.a, .limited(64 << 20));
         };
         defer b.a.free(text);
         const cfg = (try vision.Config.parse(b.a, text, b.c.hidden)) orelse vision.Config{ .out_dim = b.c.hidden };

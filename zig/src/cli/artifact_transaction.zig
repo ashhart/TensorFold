@@ -477,7 +477,7 @@ fn validateRepositories(request: resolution.Request) !void {
 
 fn checkStaged(a: Allocator, io: std.Io, work: []const u8) !void {
     const path = try std.fs.path.join(a, &.{ work, "config.json" });
-    const bytes = std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(16 << 20)) catch return error.InvalidStagedSnapshot;
+    const bytes = std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(64 << 20)) catch return error.InvalidStagedSnapshot;
     const parsed = std.json.parseFromSlice(std.json.Value, a, bytes, .{}) catch return error.InvalidStagedSnapshot;
     defer parsed.deinit();
     if (parsed.value != .object) return error.InvalidStagedSnapshot;

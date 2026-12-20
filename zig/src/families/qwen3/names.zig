@@ -21,7 +21,7 @@ pub fn headKey(tied: bool, scope: []const u8) []const u8 {
 pub fn readSpec(gpa: Allocator, io: std.Io, dir: []const u8) !config.Spec {
     const path = try std.fs.path.join(gpa, &.{ dir, "config.json" });
     defer gpa.free(path);
-    const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(1 << 20));
+    const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(64 << 20));
     defer gpa.free(bytes);
     return config.parse(gpa, bytes);
 }

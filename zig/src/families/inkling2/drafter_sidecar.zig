@@ -12,7 +12,7 @@ pub fn autoEnabled() !bool {
 pub fn isBundledDFlash2(a: std.mem.Allocator, io: std.Io, dir: []const u8) bool {
     const cfg_path = std.fs.path.join(a, &.{ dir, "config.json" }) catch return false;
     defer a.free(cfg_path);
-    const bytes = std.Io.Dir.cwd().readFileAlloc(io, cfg_path, a, .limited(1 << 22)) catch return false;
+    const bytes = std.Io.Dir.cwd().readFileAlloc(io, cfg_path, a, .limited(64 << 20)) catch return false;
     defer a.free(bytes);
     var doc = std.json.parseFromSlice(std.json.Value, a, bytes, .{}) catch return false;
     defer doc.deinit();

@@ -388,7 +388,7 @@ fn loadDirConfig(a: std.mem.Allocator, io: std.Io, dir: []const u8, fallback: ca
     const cfg_path = try std.fs.path.join(a, &.{ dir, "config.json" });
     defer a.free(cfg_path);
     if (!fileExists(io, cfg_path)) return fallback;
-    const bytes = try std.Io.Dir.cwd().readFileAlloc(io, cfg_path, a, .limited(1 << 20));
+    const bytes = try std.Io.Dir.cwd().readFileAlloc(io, cfg_path, a, .limited(64 << 20));
     defer a.free(bytes);
     return cascade_cfg.parseSidecarWithFallback(a, bytes, fallback);
 }
@@ -409,7 +409,7 @@ fn loadOptionalSiblingConfig(a: std.mem.Allocator, io: std.Io, safetensors_path:
     const cfg_path = try std.fs.path.join(a, &.{ parent, "config.json" });
     defer a.free(cfg_path);
     if (!fileExists(io, cfg_path)) return fallback;
-    const bytes = try std.Io.Dir.cwd().readFileAlloc(io, cfg_path, a, .limited(1 << 20));
+    const bytes = try std.Io.Dir.cwd().readFileAlloc(io, cfg_path, a, .limited(64 << 20));
     defer a.free(bytes);
     if (!cascade_cfg.isSidecarJson(a, bytes)) return fallback;
     return cascade_cfg.parseSidecarWithFallback(a, bytes, fallback);

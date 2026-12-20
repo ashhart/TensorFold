@@ -8,7 +8,7 @@ pub const adapter_weights_file = "adapter_model.safetensors";
 pub const tree_head_dir = "litetree";
 pub const tree_head_config_file = "config.json";
 pub const tree_head_weights_file = "head.safetensors";
-pub const max_config_bytes: usize = 4 << 20;
+pub const max_config_bytes: usize = 64 << 20;
 pub const max_block_depth: u32 = 63;
 pub const max_top_k: u32 = 64;
 
