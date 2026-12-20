@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- GLM Metal: add opt-in `TF_GLM_ROUTED_NAX_WIDE=1` NAX gather dispatch for 5/6/8-bit routed experts (#10234, carries #4969, thanks @leolaporte)
+
 - Fix Windows first-pass flakes in sleep_wake_wiring_test and multi-GiB sparse test fixtures (#10848)
 
 - Share Metal LFM state, snapshot, qualification, and sampling helpers across lfm2_moe and lfm3 (lxman) (#10842)
