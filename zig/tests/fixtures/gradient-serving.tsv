@@ -15,7 +15,8 @@ zig/kernels/cuda/flashnext_batch.cu	83af485d64e40168054971197e6cafad2e903a903bc6
 zig/kernels/cuda/flashnext_gdn.cu	d00409f95b6503e23e62523ae06a70691d787545e9aa0c00669889fdf2538bc0	raw
 zig/kernels/cuda/flashnext_hc.cu	12c01c9a090c6b557732a15f7b57bb3316597cbbbada999fd011db6ac8388478	raw	main 5c7cf5c117, d88c1ed57d (sum_rn and rms_scale shared; same SASS)
 zig/kernels/cuda/flashnext_mtp.cu	a9c21f52cd00d9aa05e9cf1dae5b0168e5e48f87cb3a4a226221b89037acd6d9	raw	#2927, the MTP rows' row best split over 32 blocks a row (fn_row_best_max, fn_row_best_sum), fn_row_best's bits
-zig/kernels/cuda/fp8_experts.cu	602a3616e2607716b7823c3aa88e347f394c8e6c879fcf645fc27a687c0c9e92	raw
+zig/kernels/cuda/fp8_experts.cu	ea48d02b61e46759e9f00e4b5c66ace39ceaa47aa434d20ad7e822cc64000ee4	raw	#6939 step 2: thin kernels on fp8_experts_parts.cuh, same SASS on sm_80-121
+zig/kernels/cuda/fp8_experts_parts.cuh	581659817a919984d305d12b44e8bac5c1c4ffffbdcaf7def4b1e2b17e9fd986	raw	#6939 step 2: the loop fp8_experts.cu and drama3_fp8.cu share
 zig/kernels/cuda/gdn.cu	e5ef9dcce75c478e59e476d2fa8747baee2317bd283b0756f125ea050dad9228	raw
 zig/kernels/cuda/glm_glue.cu	74e69a7c20827d498c190334fffaa896f2a4f05e107fdf9d2d34b09b55a1c75c	raw	#2722 (one added line, the include of glm_index_decode.cuh: the decode select's scan and merge)
 zig/kernels/cuda/glm_glue_attn.cuh	1bcfd9e30a3f77f7b9281a0d742099f6565c6e9a0287b0b66e8c13f5c8b99c8a	raw	main 42735f94f0 (#2335: MLA bodies to common/mla.cuh; glm_glue SASS identical on five SMs); dependent launches: each kernel opens with glm_pdl::enter() (glm_pdl.cuh); #6250: paged E4M3 chunk entries tf_glm_chunks_{16,32}_fp8_paged added, existing entries unchanged
