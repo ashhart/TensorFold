@@ -15,6 +15,7 @@ test {
     _ = @import("slot_transactions_test.zig");
     inline for (.{ @import("target.zig").GpuTarget, @import("batch.zig").Batch, @import("sampling_gpu.zig").GpuSampler, @import("grammar_gpu.zig").Masks, @import("sampling_dev.zig").Gpu, @import("dspark_gpu.zig").GpuPass, @import("dspark_slots.zig").SlotPass, @import("dspark_dev.zig").Dev, @import("sched_host.zig"), @import("phases_timed.zig"), @import("profile.zig"), @import("aot_needs.zig") }) |m| std.testing.refAllDecls(m);
     _ = @import("rows_test.zig");
+    _ = @import("marks.zig");
     _ = @import("batch_tree.zig");
     _ = @import("slot_drafts_test.zig");
     _ = @import("slot_drafts_chain_test.zig");
