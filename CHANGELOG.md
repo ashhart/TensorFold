@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Pull & HTTP hardening: fix duplicate-SHA256 LFS races, refused tool-stream flush, `.incomplete`/`206` validation, Hub URL escaping, and `Connection`/`CONNECT` guards (#10464)
+
 - Share Metal LFM state, snapshot, qualification, and sampling helpers across lfm2_moe and lfm3 (lxman) (#10842)
 
 - Fix timing flake in server glm_warm_cuts_test by polling warm-turn cache completion (#10841)
