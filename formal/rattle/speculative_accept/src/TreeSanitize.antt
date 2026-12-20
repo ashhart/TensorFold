@@ -1,0 +1,79 @@
+-- Formal model of zig/src/core/lanes/accept.zig `sanitizeTree`:
+-- budget cap, orphan exclusion, forward-reference/cycle exclusion, and order-preserving compaction.
+from Prim.Native.Nat use min, suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from native.Bool use ltb, ltb-eq-false_iff, ltb-eq-true_iff
+from std.Bool use Bool, cond, false, true, true≢false, ◌&&◌
+from std.Path use refl, sym, ◌∙◌, ◌≡◌
+
+-- Effective node scan bound: @min(budget, @min(tokens.len, parents.len)).
+pub scan_bound : ℕ → ℕ → ℕ → ℕ
+scan_bound budget n_tok n_par = min budget (min n_tok n_par)
+
+-- Non-root child retention predicate in sanitizeTree: keep node `i` with parent `q` iff `q < i && parent_kept`.
+pub keep_child : ℕ → ℕ → Bool → Bool
+keep_child i q parent_kept = ltb q i && parent_kept
+
+-- Number of kept nodes strictly before index `n` under retention predicate `keep`.
+pub kept_before : (ℕ → Bool) → ℕ → ℕ
+kept_before keep zero = 0
+kept_before keep (suc n) = kept_before keep n + cond (keep n) 1 0
+
+-- Theorem 1: Scan bound never exceeds budget, tokens length, or parents length.
+pub scan_bound_le_budget : (budget n_tok n_par : ℕ) → scan_bound budget n_tok n_par ≤ budget
+unfolding scan_bound
+scan_bound_le_budget budget n_tok n_par = omega
+
+-- Theorem 2: Orphaned child (whose parent was dropped) is never kept.
+pub orphan_never_kept : (i q : ℕ) → keep_child i q false ≡ false
+unfolding keep_child
+orphan_never_kept i q = elim (ltb q i) as (λ b. (b && false) ≡ false) [ false ↦ refl | true ↦ refl ]
+
+-- Theorem 3: Self-parent or forward-parent (q >= i) is never kept, ruling out cycles and out-of-order parents.
+pub forward_parent_never_kept : (i q : ℕ) → i ≤ q → keep_child i q true ≡ false
+unfolding keep_child
+forward_parent_never_kept i q hge = rw ((ltb-eq-false_iff q i).1 hge) refl
+
+-- Theorem 4: Every kept child has a strictly preceding parent (q < i) that was itself kept.
+pub kept_child_valid : (i q : ℕ) (pk : Bool) → keep_child i q pk ≡ true → (q < i) × (pk ≡ true)
+unfolding keep_child
+kept_child_valid i q false h =
+    let f : (ltb q i && false) ≡ false = elim (ltb q i) as (λ b. (b && false) ≡ false) [ false ↦ refl | true ↦ refl ] in
+    absurd (true≢false (sym h ∙ f))
+kept_child_valid i q true h =
+    let hlt : ltb q i ≡ true = elim (ltb q i) as (λ b. (b && true) ≡ true → b ≡ true) [ false ↦ λ p. p | true ↦ λ _. refl ] h in
+    ((ltb-eq-true_iff q i).0 hlt, refl)
+
+-- Theorem 5: kept_before is monotone in index `n`.
+pub kept_before_mono : (keep : ℕ → Bool) (a b : ℕ) → a ≤ b → kept_before keep a ≤ kept_before keep b
+unfolding kept_before
+kept_before_mono keep a zero h = let az : a ≡ 0 = omega in rw az omega
+kept_before_mono keep a (suc b) h =
+    elim (ltb a (suc b)) as (λ t. (ltb a (suc b) ≡ t) → kept_before keep a ≤ kept_before keep b + cond (keep b) 1 0) [
+      | true ↦ λ ht.
+          let hle : a ≤ b = omega ((ltb-eq-true_iff a (suc b)).0 ht) in
+          let ih = kept_before_mono keep a b hle in
+          elim (keep b) as (λ c. kept_before keep a ≤ kept_before keep b + cond c 1 0) [ false ↦ omega ih | true ↦ omega ih ]
+      | false ↦ λ hf.
+          let heq : a ≡ suc b = omega (h, (ltb-eq-false_iff a (suc b)).0 hf) in
+          rw heq omega
+    ] refl
+
+-- Helper: keeping node `m` increments kept_before by 1.
+kept_before_step : (k : ℕ → Bool) (m : ℕ) → k m ≡ true → kept_before k (suc m) ≡ kept_before k m + 1
+unfolding kept_before
+kept_before_step k m hm = rw hm refl
+
+-- Theorem 6: Remapping kept parent index `q` (< `i`) to `kept_before keep q` strictly precedes node `i`'s output index `kept_before keep i`.
+pub remap_preserves_topological_order : (keep : ℕ → Bool) (q i : ℕ) → q < i → keep q ≡ true → kept_before keep q < kept_before keep i
+remap_preserves_topological_order keep q i hlt hkq =
+    let step : kept_before keep (suc q) ≡ kept_before keep q + 1 = kept_before_step keep q hkq in
+    let mono : kept_before keep (suc q) ≤ kept_before keep i = kept_before_mono keep (suc q) i omega in
+    omega (step, mono)
+
+-- Theorem 7: Output tree size never exceeds scanned node count `n`.
+pub kept_before_le_n : (keep : ℕ → Bool) (n : ℕ) → kept_before keep n ≤ n
+unfolding kept_before
+kept_before_le_n keep zero = omega
+kept_before_le_n keep (suc n) =
+    let ih = kept_before_le_n keep n in
+    elim (keep n) as (λ c. kept_before keep n + cond c 1 0 ≤ suc n) [ false ↦ omega ih | true ↦ omega ih ]

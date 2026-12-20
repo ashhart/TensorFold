@@ -1,0 +1,120 @@
+-- Formal model of zig/src/core/lanes/accept.zig:
+-- speculative chain acceptance soundness, root-only mismatch fallback, rollback conservation, and tree progress.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff
+from std.Bool use cond, false, true
+from std.Logic use ◌≢◌
+from std.Path use refl, sym, ◌≡◌
+
+-- Count of consecutive accepted draft tokens starting at offset `off` for `rem` draft steps.
+pub accept_from : (ℕ → ℕ) → (ℕ → ℕ) → ℕ → ℕ → ℕ
+accept_from draft pick off zero = 0
+accept_from draft pick off (suc rem) =
+    cond (eqb (draft off) (pick off)) (suc (accept_from draft pick (suc off) rem)) 0
+
+-- Speculative chain acceptance length for `k` drafted tokens (offset 0).
+pub chain_accept_len : (ℕ → ℕ) → (ℕ → ℕ) → ℕ → ℕ
+chain_accept_len draft pick k = accept_from draft pick 0 k
+
+-- Committed tokens in a speculative round: 1 (root target pick) + accepted drafts.
+pub committed_count : (ℕ → ℕ) → (ℕ → ℕ) → ℕ → ℕ
+committed_count draft pick k = 1 + chain_accept_len draft pick k
+
+-- Rejected draft positions that must be rolled back from the KV cache.
+pub rollback_count : (ℕ → ℕ) → (ℕ → ℕ) → ℕ → ℕ
+rollback_count draft pick k = k - chain_accept_len draft pick k
+
+-- Chain depth function matching accept.depths on rowParents(rows, null).
+pub chain_depth : ℕ → ℕ
+chain_depth zero = 0
+chain_depth (suc r) = suc (chain_depth r)
+
+-- Helper: accept_from never exceeds the remaining draft count.
+accept_from_le : (draft pick : ℕ → ℕ) (off rem : ℕ) → accept_from draft pick off rem ≤ rem
+unfolding accept_from
+accept_from_le draft pick off zero = omega
+accept_from_le draft pick off (suc rem) =
+    elim (eqb (draft off) (pick off)) as (λ b. cond b (suc (accept_from draft pick (suc off) rem)) 0 ≤ suc rem) [
+      | false ↦ omega
+      | true ↦ omega (accept_from_le draft pick (suc off) rem)
+    ]
+
+-- Theorem 1: Accepted draft count never exceeds the drafted window length `k`.
+pub accept_len_le_k : (draft pick : ℕ → ℕ) (k : ℕ) → chain_accept_len draft pick k ≤ k
+unfolding chain_accept_len
+accept_len_le_k draft pick k = accept_from_le draft pick 0 k
+
+-- Theorem 2: Committed token count is always in [1, k + 1] (always at least the root target pick).
+pub committed_bounds : (draft pick : ℕ → ℕ) (k : ℕ) → (1 ≤ committed_count draft pick k) × (committed_count draft pick k ≤ k + 1)
+unfolding committed_count
+committed_bounds draft pick k = (omega, omega (accept_len_le_k draft pick k))
+
+-- Theorem 3: Accepted drafts + rolled-back drafts conserve the drafted window length `k`.
+pub rollback_conservation : (draft pick : ℕ → ℕ) (k : ℕ) → chain_accept_len draft pick k + rollback_count draft pick k ≡ k
+unfolding rollback_count
+rollback_conservation draft pick k = omega (accept_len_le_k draft pick k)
+
+-- Theorem 4: Mismatch at the first draft token forces zero accepted drafts (root-only fallback path [0]).
+pub root_mismatch_stops_at_zero : (draft pick : ℕ → ℕ) (k : ℕ) → draft 0 ≢ pick 0 → chain_accept_len draft pick k ≡ 0
+unfolding chain_accept_len accept_from
+root_mismatch_stops_at_zero draft pick zero hne = refl
+root_mismatch_stops_at_zero draft pick (suc rem) hne =
+    rw ((eqb-eq-false_iff (draft 0) (pick 0)).1 hne) refl
+
+-- Helper: every position strictly inside the accepted prefix matches the target pick token-for-token.
+accept_from_sound : (draft pick : ℕ → ℕ) (off rem i : ℕ) → i < accept_from draft pick off rem → draft (off + i) ≡ pick (off + i)
+unfolding accept_from
+accept_from_sound draft pick off zero i hi = absurd omega
+accept_from_sound draft pick off (suc rem) zero hi =
+    elim (eqb (draft off) (pick off)) as (λ b. (eqb (draft off) (pick off) ≡ b) → 0 < cond b (suc (accept_from draft pick (suc off) rem)) 0 → draft (off + 0) ≡ pick (off + 0)) [
+      | false ↦ λ _ hlt. absurd omega
+      | true ↦ λ heq _.
+          let z : off + 0 ≡ off = omega in
+          rw z ((eqb-eq-true_iff (draft off) (pick off)).0 heq)
+    ] refl hi
+accept_from_sound draft pick off (suc rem) (suc i) hi =
+    elim (eqb (draft off) (pick off)) as (λ b. (eqb (draft off) (pick off) ≡ b) → suc i < cond b (suc (accept_from draft pick (suc off) rem)) 0 → draft (off + suc i) ≡ pick (off + suc i)) [
+      | false ↦ λ _ hlt. absurd omega
+      | true ↦ λ _ hlt.
+          let step : draft (suc off + i) ≡ pick (suc off + i) = accept_from_sound draft pick (suc off) rem i omega in
+          let idx : off + suc i ≡ suc off + i = omega in
+          rw idx step
+    ] refl hi
+
+-- Theorem 5: Speculative acceptance soundness — every accepted draft position equals the target model's pick.
+pub accepted_tokens_match_target : (draft pick : ℕ → ℕ) (k i : ℕ) → i < chain_accept_len draft pick k → draft i ≡ pick i
+unfolding chain_accept_len
+accepted_tokens_match_target draft pick k i hi =
+    let eq : draft (0 + i) ≡ pick (0 + i) = accept_from_sound draft pick 0 k i hi in
+    let idx : 0 + i ≡ i = omega in
+    rw (sym idx) eq
+
+-- Helper: if every draft token in [off, off + rem) matches target, all `rem` tokens are accepted.
+accept_from_complete : (draft pick : ℕ → ℕ) (off rem : ℕ) → ((i : ℕ) → i < rem → draft (off + i) ≡ pick (off + i)) → accept_from draft pick off rem ≡ rem
+unfolding accept_from
+accept_from_complete draft pick off zero hall = refl
+accept_from_complete draft pick off (suc rem) hall =
+    let z : off ≡ off + 0 = omega in
+    let h0 : draft off ≡ pick off = rw z (hall 0 omega) in
+    let heq : eqb (draft off) (pick off) ≡ true = (eqb-eq-true_iff (draft off) (pick off)).1 h0 in
+    let ih : accept_from draft pick (suc off) rem ≡ rem = accept_from_complete draft pick (suc off) rem (λ i hi.
+        let idx : suc off + i ≡ off + suc i = omega in
+        rw idx (hall (suc i) omega)) in
+    rw heq (rw ih refl)
+
+-- Theorem 6: Completeness — if all `k` draft tokens match target picks, all `k` are accepted.
+pub all_match_accepts_all : (draft pick : ℕ → ℕ) (k : ℕ) → ((i : ℕ) → i < k → draft i ≡ pick i) → chain_accept_len draft pick k ≡ k
+unfolding chain_accept_len
+all_match_accepts_all draft pick k hall = accept_from_complete draft pick 0 k (λ i hi.
+    let idx : 0 + i ≡ i = omega in
+    rw idx (hall i hi))
+
+-- Theorem 7: Topological parent ordering guarantees strict forward row progress along any accepted tree path.
+pub tree_step_strict_progress : (at row : ℕ) → (parent_of_row : ℕ) → parent_of_row < row → parent_of_row ≡ at → at < row
+tree_step_strict_progress at row parent_of_row hlt heq = omega
+
+-- Theorem 8: In a chain window, each row's depth equals its row index.
+pub chain_depth_eq_row : (r : ℕ) → chain_depth r ≡ r
+unfolding chain_depth
+chain_depth_eq_row zero = refl
+chain_depth_eq_row (suc r) = omega (chain_depth_eq_row r)
