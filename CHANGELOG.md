@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- qwen4(cuda): load split block-FP8 MTP experts, hand off token one before tail absorption, and skip warm draft-ring copies (#10200, thanks @jschmied)
+
 - jobs: keep restored tool output off a surrogate pair (#9688).
 
 - web: name what a quality, tool or fixed-text run asked in its HTML report (#9637).
