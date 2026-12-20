@@ -3,7 +3,8 @@ const std = @import("std");
 const mtl = @import("metal");
 const api = @import("engine_api");
 const lanes = @import("lanes");
-const cache_room = api.cache_room;
+const lane_host = api.lane_host_setup;
+const vision_bridge = api.vision_bridge;
 const Model = @import("../families/inkling2/metal_exl3/model.zig").Model;
 const cfg = @import("../families/inkling2/config.zig");
 const st = @import("../families/inkling2/metal_exl3/state.zig");
@@ -120,8 +121,7 @@ pub const Host = struct {
 
     fn prepare(ctx: *anyopaque, a: std.mem.Allocator, bytes: []const u8, cap: u32) !api.PreparedImage {
         const h: *Host = @ptrCast(@alignCast(ctx));
-        const p = try vision.prepare(h.io, a, bytes, cap);
-        return .{ .pixels = p.pixels, .gh = p.gh, .gw = p.gw, .tokens = p.tokens, .hash = p.hash };
+        return vision_bridge.preparedImage(try vision.prepare(h.io, a, bytes, cap));
     }
 };
 
@@ -161,14 +161,7 @@ pub fn contextProblem(window: i64, fits: usize) ?[]const u8 {
 const profile = @import("inkling2_exl3_profile.zig");
 pub const shouldHandle = profile.shouldHandle;
 
-fn hostRamBytes() u64 {
-    var ram: u64 = 0;
-    if (comptime @import("builtin").os.tag.isDarwin()) {
-        var len: usize = @sizeOf(u64);
-        if (@import("sys").sysctlByName("hw.memsize", &ram, &len, null, 0) != 0) ram = 0;
-    }
-    return ram;
-}
+const hostRamBytes = lane_host.hostRamBytes;
 
 pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Open, problem: *[]const u8) !?api.Opened {
     if (refusal(o)) |why| {
@@ -314,20 +307,9 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
     const named: ?api.DraftSources.Named = if (drafter_dir) |dir| .{ .kind = drafter.?.kind(), .name = o.drafter_name orelse dir } else null;
     h.host = api.LaneHost.init(gpa, io, &h.core, .{ .lanes = active_lanes, .context_window = @intCast(window), .prefill_step = @intCast(model.prompt_rows), .decode_share = o.decode_share, .structures = true, .logprobs = true, .draft_sources = .{ .drafter = named } });
     if (o.vision) |v| h.host.info_.vision = .{ .ctx = h, .prepare = Host.prepare, .image_token = model.config.image_token, .markers = &h.markers, .part_type = "image", .image_tokens = v.image_tokens, .max_images = v.max_images, .explain = vision.problem };
-    h.cache = null;
-    h.cache_cap = if (o.prompt_cache_gib) |g| @intFromFloat(g * (1 << 30)) else budget;
-    if (h.cache_cap > 0) {
-        const M = backend.Metal;
-        const rules: api.prompt_cache.Rules = .{ .lookahead = 0, .planned = true, .grid = @intCast(model.prompt_rows), .min_prompt = 0 };
-        h.cache = api.prompt_cache.Store.init(gpa, .{ .ptr = h.metal, .vtable = &.{ .bytes = M.snapBytes, .save = M.snapSave, .restore = M.snapRestore, .drop = M.snapDrop } }, rules, @min(h.cache_cap, budget - reserved));
-        h.host.cache = &h.cache.?;
-        h.host.info_.prompt_cache = true;
-        h.metal.room = .{ .ctx = h, .fit = cache_room.fit(Host) };
-    }
+    lane_host.attachPromptCache(Host, h, gpa, lane_host.cacheCap(o.prompt_cache_gib, budget), budget - reserved, .{ .lookahead = 0, .planned = true, .grid = @intCast(model.prompt_rows), .min_prompt = 0 });
     errdefer if (h.cache) |*store| store.deinit();
-    h.host.keepalive_target = .{ .ctx = &h.warm, .tick = mtl.keepalive.Target.tick };
-    try h.host.start();
-    return .{ .engine = h.host.engine(), .close = Host.close, .ctx = h };
+    return try lane_host.start(h, Host.close);
 }
 
 /// Caps unfixed default lanes to 2 on <= 18 GiB Macs so bundled DFlash2 fits comfortably alongside KV state.

@@ -8,6 +8,7 @@ const lanes = tf.lanes;
 const Resident = @import("resident.zig").Resident;
 const cache_room = api.cache_room;
 const metal_admit = @import("metal_admit.zig");
+const lane_host = api.lane_host_setup;
 
 const Host = struct {
     gpa: std.mem.Allocator,
@@ -61,10 +62,8 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
     };
     errdefer model.deinit();
     // refusals that return null free what they hold themselves: errdefer runs only for errors
-    var ram: u64 = 0;
-    var len: usize = @sizeOf(u64);
-    if (@import("sys").sysctlByName("hw.memsize", &ram, &len, null, 0) != 0) ram = 0;
-    const text: ?[]const u8 = if (std.c.getenv("SPARK_LOAD_LIMIT_GB")) |v| std.mem.span(v) else null;
+    const ram = lane_host.hostRamBytes();
+    const text = lane_host.envSpan("SPARK_LOAD_LIMIT_GB");
     const budget = fl.budget.caches(ram, model.device.maxWorkingSet(), text, retainedBytes(model.checkpoint.residentBytes(), model.weights.stacked.items, model.inv) + fl.budget.scratch) catch {
         model.deinit();
         problem.* = "SPARK_LOAD_LIMIT_GB is not a load limit: give a number of GB above 0 and at most this Mac's RAM, or unset it for 75% of RAM";
@@ -98,23 +97,12 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
     h.core = lanes.Engine.init(gpa, &h.config, h.metal.backend(), h.clock.clock());
     errdefer h.core.deinit();
     h.host = api.LaneHost.init(gpa, io, &h.core, .{ .lanes = served, .context_window = @intCast(window), .prefill_step = fl.state.prompt_rows, .structures = true, .logprobs = true });
-    h.cache = null;
-    h.cache_cap = if (o.prompt_cache_gib) |g| @intFromFloat(g * (1 << 30)) else budget;
-    if (h.cache_cap > 0) {
-        const M = fl.backend.Metal;
-        // prompt chunks change arithmetic with their rows
-        const rules: api.prompt_cache.Rules = .{ .lookahead = 0, .planned = true, .grid = fl.state.prompt_rows, .min_prompt = 0 };
-        h.cache = api.prompt_cache.Store.init(gpa, .{ .ptr = h.metal, .vtable = &.{ .bytes = M.snapBytes, .save = M.snapSave, .restore = M.snapRestore, .drop = M.snapDrop } }, rules, @min(h.cache_cap, budget));
-        h.host.cache = &h.cache.?;
-        h.host.info_.prompt_cache = true;
-        h.metal.room = .{ .ctx = h, .fit = cache_room.fit(Host) };
-    }
+    // prompt chunks change arithmetic with their rows
+    lane_host.attachPromptCache(Host, h, gpa, lane_host.cacheCap(o.prompt_cache_gib, budget), budget, .{ .lookahead = 0, .planned = true, .grid = fl.state.prompt_rows, .min_prompt = 0 });
     errdefer if (h.cache) |*store| store.deinit();
     try fl.residency.hold(h);
     errdefer fl.residency.drop(h);
-    h.host.keepalive_target = .{ .ctx = &h.warm, .tick = mtl.keepalive.Target.tick };
-    try h.host.start();
-    return .{ .engine = h.host.engine(), .close = Host.close, .ctx = h };
+    return try lane_host.start(h, Host.close);
 }
 
 test "spark metal host: cache callback updates the owned store rather than a temporary value" {

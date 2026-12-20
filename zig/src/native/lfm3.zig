@@ -2,6 +2,7 @@
 const std = @import("std");
 const mtl = @import("metal");
 const api = @import("engine_api");
+const vision_bridge = api.vision_bridge;
 const tf = @import("tensorfold");
 const q = tf.lfm3;
 const lanes = tf.lanes;
@@ -158,8 +159,7 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
 
 fn prepareImage(ctx: *anyopaque, a: std.mem.Allocator, bytes: []const u8, max_tokens: u32) anyerror!api.PreparedImage {
     const h: *Host = @ptrCast(@alignCast(ctx));
-    const prepared = try q.image.prepare(h.clock.io, a, bytes, max_tokens);
-    return .{ .pixels = prepared.pixels, .gh = prepared.gh, .gw = prepared.gw, .tokens = prepared.tokens, .hash = prepared.hash };
+    return vision_bridge.preparedImage(try q.image.prepare(h.clock.io, a, bytes, max_tokens));
 }
 
 test "LFM3 repeats keep a resumable raw prefix without caching an unrelated prompt" {
