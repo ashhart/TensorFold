@@ -1,4 +1,4 @@
-//! DFlash-2 EXL3 lm_head chunked Q8_g64 packer and calibrated scheduler costs.
+//! DFlash-2 EXL3 lm_head chunked Q8/Q4_g64 packer and calibrated scheduler costs.
 const std = @import("std");
 const mtl = @import("metal");
 const lanes = @import("lanes");
@@ -55,8 +55,9 @@ pub fn modelFacts(draft_block: ?u32, has_exl3: bool, max_streams: u32, window: u
             .speculate_early = false,
             .plain_guard = false,
             .draft_streams = true,
+            .fixed_draft_block = has_exl3,
             .drafts = B - 1,
-            .mtp_step_ms = if (has_exl3) 5.0 else 4.4,
+            .mtp_step_ms = if (has_exl3) 3.5 / @as(f64, @floatFromInt(@max(B -| 1, 1))) else 4.4,
             .window_costs = (if (has_exl3) &df_window_costs_exl3 else &df_window_costs_bf16)[0..B],
             .draft_prior = df_prior[0..@min(B - 1, df_prior.len)],
         };
@@ -74,11 +75,12 @@ pub fn modelFacts(draft_block: ?u32, has_exl3: bool, max_streams: u32, window: u
 /// Chunk size (multiple of 128) for transient BF16 dequant buffer (~26 MiB at K=6656).
 const dequant_chunk_rows: u32 = 2048;
 
-/// Chunk-dequantizes an EXL3 `lm_head` on GPU once at load and packs `vocab` rows into DFlash-2 Q8_g64.
+/// Chunk-dequantizes an EXL3 `lm_head` on GPU once at load and packs `vocab` rows into DFlash-2 Q8/Q4_g64.
 pub fn packExl3LmHead(
     device: mtl.Device,
     queue: mtl.Queue,
     quant_pipe: mtl.Pipeline,
+    bits: cfg.PackBits,
     em: exl3_w.Exl3Mat,
     vocab: u32,
     hidden: u32,
@@ -106,8 +108,9 @@ pub fn packExl3LmHead(
         const enc = cmd.compute(.serial);
         try deq.encodeRowsBf16(enc, em.mat, .{ .buffer = bf16_tmp, .offset = 0 }, row0, want_rows, hidden);
 
-        const wp_off: usize = (@as(usize, row0) * hidden) / 2;
-        const sp_off: usize = (@as(usize, row0) * hidden) / 16;
+        const elems: usize = @as(usize, row0) * hidden;
+        const wp_off: usize = bits.wpBytes(elems);
+        const sp_off: usize = bits.spBytes(elems);
         enc.setPipeline(quant_pipe);
         enc.setBuffer(bf16_tmp, 0, 0);
         enc.setBuffer(wp_buf, wp_off, 1);
@@ -123,7 +126,7 @@ pub fn packExl3LmHead(
     }
 }
 
-/// Dispatches DFlash-2 draft logits through Q8_g64 NAX when packed, else BF16 or EXL3 Metal 3.2 fallback.
+/// Dispatches DFlash-2 draft logits through packed Q8/Q4_g64 NAX when packed, else BF16 or EXL3 fallback.
 pub fn encodeDraftLmHead(
     pipes: *const cfg.DfPipelines,
     k: *const kernels.Kernels,
@@ -131,6 +134,7 @@ pub fn encodeDraftLmHead(
     e: mtl.ComputeEncoder,
     x: store.Ref,
     target_lm_head: exl3_w.Linear,
+    lmh_bits: cfg.PackBits,
     lmh_wp: ?mtl.Buffer,
     lmh_sp: ?mtl.Buffer,
     logits: store.Ref,
@@ -141,8 +145,8 @@ pub fn encodeDraftLmHead(
 ) void {
     if (rows <= 16) {
         if (lmh_wp) |wp| if (lmh_sp) |sp| {
-            if (pipes.q4_nax_f32) |p| {
-                e.setPipeline(p);
+            if (pipes.densePipe(lmh_bits, true, (hidden & 511) == 0)) |d| {
+                e.setPipeline(d.pipe);
                 e.setBuffer(x.buf, x.off, 0);
                 e.setBuffer(wp, 0, 1);
                 e.setBuffer(sp, 0, 2);
@@ -154,7 +158,7 @@ pub fn encodeDraftLmHead(
                     .x_stride = hidden,
                     .y_stride = vocab,
                 }, 4);
-                e.dispatchGroups(mtl.Size.of(vocab / 16, (rows + 15) / 16, 1), mtl.Size.of(256, 1, 1));
+                e.dispatchGroups(mtl.Size.of(vocab / lmh_bits.denseBn(), (rows + 15) / 16, 1), mtl.Size.of(d.threads, 1, 1));
                 return;
             }
         };

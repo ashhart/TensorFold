@@ -9,9 +9,16 @@ pub const records = [_]M{
     .{ .name = "muse_glimmer exl3 fuse mg_exl3_norm_rot_in_blk", .threads = 32, .tg_memory = 0, .reserved = 32, .offline = true },
     .{ .name = "muse_glimmer exl3 ops mg_embed_rms_norm", .threads = 256, .tg_memory = 32, .reserved = 256, .offline = true },
     .{ .name = "muse_glimmer exl3 df mg_df_block_embed", .threads = 256, .tg_memory = 0, .reserved = 256, .offline = true },
+    .{ .name = "muse_glimmer exl3 df mg_df_softcap_topk_p1", .threads = 256, .tg_memory = 64, .reserved = 256, .offline = true },
+    .{ .name = "muse_glimmer exl3 df_q4 mg_q4g64_quant_packed", .threads = 128, .tg_memory = 1024, .reserved = 128, .offline = true },
+    .{ .name = "muse_glimmer exl3 df_q4 nax mg_q4g64_nax_ks4_bf16", .threads = 128, .tg_memory = 4096, .reserved = 128, .offline = false },
+    .{ .name = "muse_glimmer exl3 df_q4 nax mg_q4g64_nax_ks8_bf16", .threads = 256, .tg_memory = 8192, .reserved = 256, .offline = false },
+    .{ .name = "muse_glimmer exl3 df_q4 nax mg_q4g64_nax_ks4_f32", .threads = 128, .tg_memory = 4096, .reserved = 128, .offline = false },
+    .{ .name = "muse_glimmer exl3 df_q4 nax mg_q4g64_nax_ks8_f32", .threads = 256, .tg_memory = 8192, .reserved = 256, .offline = false },
+    .{ .name = "muse_glimmer exl3 df_q4 nax mg_q4g64_nax_ks4_gu_swiglu", .threads = 128, .tg_memory = 8192, .reserved = 128, .offline = false },
 };
 
 test "Muse Glimmer EXL3 fused and unaligned embedding launches fit every Apple family" {
-    try std.testing.expectEqual(@as(usize, 6), records.len);
+    try std.testing.expectEqual(@as(usize, 13), records.len);
     try std.testing.expectEqual(@as(usize, 0), try @import("registry.zig").checkMetal(std.testing.allocator, &records, true));
 }

@@ -203,6 +203,8 @@ pub fn refusal(o: api.Open) ?[]const u8 {
     if (o.speed_up != null) return "Muse Glimmer 1.5: --speed-up is unsupported on this native Metal adapter";
     if (o.prompt_cache_gib) |n| if (!std.math.isFinite(n) or n < 0 or n > 1024)
         return "Muse Glimmer 1.5: --prompt-cache-gib must be a finite budget from 0 through 1024";
+    if (o.drafts and o.drafter != null and o.drafter_bits != 0 and o.drafter_bits != 4)
+        return "Muse Glimmer 1.5: --drafter-bits must be 4 (Q4_g64 on EXL3; BF16 keeps Q8 layers + Q4 head) or 0 (Q8_g64)";
     return null;
 }
 
@@ -279,7 +281,8 @@ fn inner(a: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
         }
         if (use_drafter) {
             const ring_size = family.state.State.ringSizeFor(h.model.?.c, family.backend.gpu_rows);
-            h.drafter = try family.dflash2.Drafter.init(
+            const pack_bits = drafterPackBits(h.model.?.has_exl3, o.drafter_bits);
+            h.drafter = try family.dflash2.Drafter.initWithBits(
                 gpa,
                 io,
                 gpu.device,
@@ -291,6 +294,8 @@ fn inner(a: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
                 streams,
                 family.backend.gpu_rows,
                 ring_size,
+                pack_bits.layer,
+                pack_bits.lmh,
             );
         }
     }
@@ -491,6 +496,26 @@ pub fn checkMemoryFit(
     }
 }
 
+const DrafterBits = struct {
+    layer: family.dflash2.PackBits,
+    lmh: family.dflash2.PackBits,
+};
+
+/// Preserves Q8 layers + SWAR Q4 LM head on BF16 and `--drafter-bits 0`; `--drafter-bits 4` enables Q4 layers on EXL3.
+fn drafterPackBits(has_exl3: bool, drafter_bits: u8) DrafterBits {
+    return .{
+        .layer = if (has_exl3 and drafter_bits == 4) .q4 else .q8,
+        .lmh = .q4,
+    };
+}
+
+test "muse_glimmer_metal drafterPackBits preserves BF16 Q8+Q4 default and EXL3 drafter_bits" {
+    try std.testing.expectEqual(DrafterBits{ .layer = .q8, .lmh = .q4 }, drafterPackBits(false, 4));
+    try std.testing.expectEqual(DrafterBits{ .layer = .q8, .lmh = .q4 }, drafterPackBits(false, 0));
+    try std.testing.expectEqual(DrafterBits{ .layer = .q4, .lmh = .q4 }, drafterPackBits(true, 4));
+    try std.testing.expectEqual(DrafterBits{ .layer = .q8, .lmh = .q4 }, drafterPackBits(true, 0));
+}
+
 test "muse_glimmer_metal refusal rejects lossy kv8, precision, speed_up, and bad flags" {
     const base = api.Open{ .dir = "d", .model_type = "muse_glimmer" };
     try std.testing.expect(refusal(base) == null);
@@ -510,6 +535,19 @@ test "muse_glimmer_metal refusal rejects lossy kv8, precision, speed_up, and bad
     bad.lanes = 9;
     bad.lanes_fixed = true;
     try std.testing.expect(refusal(bad) != null);
+    var df = base;
+    df.drafter = "df";
+    df.drafter_bits = 4;
+    try std.testing.expect(refusal(df) == null);
+    df.drafter_bits = 0;
+    try std.testing.expect(refusal(df) == null);
+    df.drafter_bits = 8;
+    try std.testing.expect(std.mem.indexOf(u8, refusal(df).?, "--drafter-bits") != null);
+    df.drafts = false;
+    try std.testing.expect(refusal(df) == null);
+    df.drafts = true;
+    df.drafter = null;
+    try std.testing.expect(refusal(df) == null);
 }
 
 test "muse_glimmer_metal checkMemoryFit rejects buffers over maxBufferLength and working set" {

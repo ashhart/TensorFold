@@ -61,6 +61,7 @@ pub fn supported(device: mtl.Device, d: limits.MetalLaunch) bool {
         return @import("metal_support.zig").tensor(device.tensorUnits(), d.name);
     if (std.mem.startsWith(u8, d.name, "core exl3 nax tf_exl3_nax_"))
         return @import("metal_support.zig").tensor(device.tensorUnits(), d.name);
+    if (std.mem.startsWith(u8, d.name, "muse_glimmer exl3 df_q4 nax ")) return @import("metal_support.zig").tensor(device.tensorUnits(), d.name);
     if (std.mem.startsWith(u8, d.name, "lane projection ") and std.mem.indexOf(u8, d.name, " reg ") != null)
         return @import("metal_support.zig").tensor(device.tensorUnits(), d.name);
     if (std.mem.startsWith(u8, d.name, "qwen27 bytes ")) return @import("metal_support.zig").tensor(device.tensorUnits(), d.name);
@@ -87,15 +88,8 @@ fn resolve(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch, comp
     }
     if (std.mem.startsWith(u8, d.name, "muse_glimmer exl3 ")) {
         if (!assemble) return undefined;
-        const src = if (std.mem.startsWith(u8, d.name, "muse_glimmer exl3 fuse "))
-            sources.muse_glimmer_exl3_fuse
-        else if (std.mem.startsWith(u8, d.name, "muse_glimmer exl3 ops "))
-            sources.muse_glimmer_ops
-        else if (std.mem.startsWith(u8, d.name, "muse_glimmer exl3 df "))
-            sources.muse_glimmer_dflash2
-        else
-            return error.UnknownLaunch;
-        return .{ .decl = d, .function = fun, .here = src, .pre_m5 = src };
+        const src = try @import("metal_muse_glimmer_exl3.zig").limitSource(d.name);
+        return .{ .decl = d, .function = fun, .here = src, .pre_m5 = if (d.offline) src else "" };
     }
     if (std.mem.startsWith(u8, d.name, "w4a8 prefill ")) {
         if (!assemble) return undefined;

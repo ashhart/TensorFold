@@ -108,6 +108,29 @@ pub const DConfig = struct {
     }
 };
 
+pub const PackBits = enum(u8) {
+    q8 = 8,
+    q4 = 4,
+
+    pub fn wpBytes(self: PackBits, elems: usize) usize {
+        return switch (self) {
+            .q8 => elems,
+            .q4 => elems / 2,
+        };
+    }
+
+    pub fn denseBn(_: PackBits) u32 {
+        return 16;
+    }
+
+    pub fn spBytes(self: PackBits, elems: usize) usize {
+        return switch (self) {
+            .q8 => elems / 32,
+            .q4 => elems / 16,
+        };
+    }
+};
+
 pub const Q8SetupArgs = extern struct {
     N: u32,
     K: u32,
@@ -194,7 +217,42 @@ pub const DfPipelines = struct {
     q8_nax_f32: ?mtl.Pipeline = null,
     q8_nax_gu_swiglu: ?mtl.Pipeline = null,
     q4_quant: ?mtl.Pipeline = null,
+    q4_nax_bf16: ?mtl.Pipeline = null,
+    q4_nax_ks8_bf16: ?mtl.Pipeline = null,
     q4_nax_f32: ?mtl.Pipeline = null,
+    q4_nax_ks8_f32: ?mtl.Pipeline = null,
+    q4_nax_gu_swiglu: ?mtl.Pipeline = null,
+
+    pub const DispatchPipe = struct {
+        pipe: mtl.Pipeline,
+        threads: u32,
+    };
+
+    pub fn quantPipe(p: *const DfPipelines, bits: PackBits) ?mtl.Pipeline {
+        return switch (bits) {
+            .q8 => p.q8_quant,
+            .q4 => p.q4_quant,
+        };
+    }
+
+    pub fn densePipe(p: *const DfPipelines, bits: PackBits, f32_out: bool, use_ks8: bool) ?DispatchPipe {
+        return switch (bits) {
+            .q8 => if (if (f32_out) p.q8_nax_f32 else p.q8_nax_bf16) |pipe| .{ .pipe = pipe, .threads = 256 } else null,
+            .q4 => blk: {
+                if (use_ks8) {
+                    if (if (f32_out) p.q4_nax_ks8_f32 else p.q4_nax_ks8_bf16) |pipe| break :blk .{ .pipe = pipe, .threads = 256 };
+                }
+                break :blk if (if (f32_out) p.q4_nax_f32 else p.q4_nax_bf16) |pipe| .{ .pipe = pipe, .threads = 128 } else null;
+            },
+        };
+    }
+
+    pub fn guSwigluPipe(p: *const DfPipelines, bits: PackBits) ?DispatchPipe {
+        return switch (bits) {
+            .q8 => if (p.q8_nax_gu_swiglu) |pipe| .{ .pipe = pipe, .threads = 256 } else null,
+            .q4 => if (p.q4_nax_gu_swiglu) |pipe| .{ .pipe = pipe, .threads = 128 } else null,
+        };
+    }
 
     fn optPipe(dev: mtl.Device, lib: mtl.Library, name: []const u8) ?mtl.Pipeline {
         return mtl.Pipeline.init(dev, lib, name, false) catch null;
@@ -219,7 +277,11 @@ pub const DfPipelines = struct {
             .q8_nax_f32 = if (use_nax) optPipe(dev, lib, "mg_q8g64_nax_ks8_f32") else null,
             .q8_nax_gu_swiglu = if (use_nax) optPipe(dev, lib, "mg_q8g64_nax_ks8_gu_swiglu") else null,
             .q4_quant = if (use_nax) optPipe(dev, lib, "mg_q4g64_quant_packed") else null,
-            .q4_nax_f32 = if (use_nax) optPipe(dev, lib, "mg_q4g64_nax_ks8_f32") else null,
+            .q4_nax_bf16 = if (use_nax) optPipe(dev, lib, "mg_q4g64_nax_ks4_bf16") else null,
+            .q4_nax_ks8_bf16 = if (use_nax) optPipe(dev, lib, "mg_q4g64_nax_ks8_bf16") else null,
+            .q4_nax_f32 = if (use_nax) optPipe(dev, lib, "mg_q4g64_nax_ks4_f32") else null,
+            .q4_nax_ks8_f32 = if (use_nax) optPipe(dev, lib, "mg_q4g64_nax_ks8_f32") else null,
+            .q4_nax_gu_swiglu = if (use_nax) optPipe(dev, lib, "mg_q4g64_nax_ks4_gu_swiglu") else null,
         };
     }
 
@@ -240,7 +302,11 @@ pub const DfPipelines = struct {
         if (p.q8_nax_f32) |q| q.deinit();
         if (p.q8_nax_gu_swiglu) |q| q.deinit();
         if (p.q4_quant) |q| q.deinit();
+        if (p.q4_nax_bf16) |q| q.deinit();
+        if (p.q4_nax_ks8_bf16) |q| q.deinit();
         if (p.q4_nax_f32) |q| q.deinit();
+        if (p.q4_nax_ks8_f32) |q| q.deinit();
+        if (p.q4_nax_gu_swiglu) |q| q.deinit();
     }
 };
 
