@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- DeepSeek-V4.1 Metal: load release-format FP8/MXFP4 DSpark drafters beside EXL3 targets (#10983).
+
 - perf(core/exl3_nax_int8): add opt-in Metal 4 NAX INT8 EXL3 prefill kernels (#10803). Thanks to @mrv777.
 
 - qwen4(metal): add opt-in fused MoE router and pipelined LM head kernels (#10055)
