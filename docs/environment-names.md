@@ -540,9 +540,9 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_DSV41_PREFILL_PIECES` | tool, test | other |
 | `TF_DSV41_PREFILL_ROWS` | tool, test | other |
 | `TF_DSV41_PREFILL_SHARE` | tool, test | other |
-| `TF_DSV41_PREPARED_ONLY` | tool, test | other |
-| `TF_DSV41_PREPARED_KEY` | tool, test | loads |
 | `TF_DSV41_PREPARED` | tool, test | loads |
+| `TF_DSV41_PREPARED_KEY` | tool, test | loads |
+| `TF_DSV41_PREPARED_ONLY` | tool, test | other |
 | `TF_DSV41_PREPARED_VERIFY` | tool, test | other |
 | `TF_DSV41_PREPARED_WRITE` | tool, test | writes |
 | `TF_DSV41_PROFILE` | tool, test | writes |
@@ -560,10 +560,8 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_DSV41_ROUTER_GROUP_ROT` | tool, test | other |
 | `TF_KV_COMPRESS_LOSSLESS` | release, tool, test | other |
 | `TF_NEMOCHONK_MOE_COMPACT` | release, tool | other |
+| `TF_QWEN35_GDN_ALIGN_TAIL` | release, tool, test | other |
 
 `TF_DSV41_PREPARED_ONLY=1` boots CUDA from verified prepared images and stored checkpoint metadata.
 It defaults to `0`. `TF_DSV41_PREPARED_KEY` selects one 64-digit hexadecimal folder key; without it exactly one
 key for this rank must exist. See [prepared-only boot](recipes/deepseek-v41-cuda.md#prepared-only-boot).
-
-The inventory continues in [runtime A](environment-names/runtime-a.md) and
-[runtime B](environment-names/runtime-b.md).
