@@ -43,6 +43,17 @@ fn expectOk(doc: []const u8) !cfg.Config {
     return cfg.parseWhy(t.allocator, doc, &p);
 }
 
+fn expectRefusedText(doc: []const u8, want: cfg.Error, text: []const u8) !void {
+    var p: cfg.Problem = .{};
+    if (cfg.parseWhy(t.allocator, doc, &p)) |_| return error.ExpectedRefusal else |e| {
+        try t.expectEqual(want, e);
+        if (!std.mem.eql(u8, p.text(), text)) {
+            std.debug.print("refusal {t} has problem \"{s}\", want \"{s}\"\n", .{ e, p.text(), text });
+            return error.ProblemTextDiffers;
+        }
+    }
+}
+
 fn eosDoc(a: std.mem.Allocator, form: []const u8) ![]u8 {
     return edited(a, fixture, "  \"eos_token_id\": 1,", try std.fmt.allocPrint(a, "  \"eos_token_id\": {s},", .{form}));
 }
@@ -255,4 +266,92 @@ test "Spark 2.5 planted controls differ from the preserved reader" {
     const r: fields.Reader = .{ .object = bias_parsed.value.object, .source = "config.json", .problem = &problem };
     try t.expectError(error.BadConfigField, r.optionalFlag("attention_bias", .refused));
     _ = try expectOk(loose_bias);
+}
+
+test "Spark 2.5 refuses an empty root eos_token_id beside a valid nested text_config without fallback" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_][]const u8{ "[]", "null" }) |empty| {
+        const doc = try edited(a, fixture, "  \"eos_token_id\": 1,", try std.fmt.allocPrint(a, "  \"eos_token_id\": {s},\n  \"text_config\": {{ \"eos_token_id\": 7 }},", .{empty}));
+        // baseline refusal with its exact diagnostic, even though the tower names a valid id
+        try expectRefusedText(doc, error.BadSparkEos, "config.json: eos_token_id is invalid");
+        try t.expectError(error.BadSparkEos, cfg.parse(t.allocator, doc));
+        // collect would take 7 for an empty root; parse hands it no tower, and null fails in both
+        const parsed = try std.json.parseFromSlice(std.json.Value, a, doc, .{});
+        const text = parsed.value.object.get("text_config").?;
+        var control: [4]u32 = undefined;
+        if (std.mem.eql(u8, empty, "[]")) {
+            try t.expectEqualSlices(u32, &.{7}, try eos_ids.collect(&control, eos_ids.spark25, parsed.value, text, .null, cfg.vocab));
+        } else {
+            try t.expectError(error.BadEosValue, eos_ids.collect(&control, eos_ids.spark25, parsed.value, text, .null, cfg.vocab));
+        }
+        // without the tower the empty root refuses the same way
+        try expectRefusedText(try eosDoc(a, empty), error.BadSparkEos, "config.json: eos_token_id is invalid");
+    }
+}
+
+test "Spark 2.5 refuses a nested invalid EOS tail after four valid ids without fallback" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_][]const u8{
+        "[[1,2],[3,4],null]",
+        "[[1,2],[3,4],-1]",
+        "[[1,2],[3,4],131072]",
+        "[[1,2],[3,4],true]",
+        "[[1,2],[3,4],1.0]",
+        "[1,2,3,[4,true]]",
+        "[[1,2],[3,4],[5,null]]",
+    }) |tail| {
+        try expectRefusedText(try eosDoc(a, tail), error.BadSparkEos, "config.json: eos_token_id is invalid");
+        // with a valid nested text_config alternative the invalid tail is still refused, not replaced by 7
+        const doc = try edited(a, fixture, "  \"eos_token_id\": 1,", try std.fmt.allocPrint(a, "  \"eos_token_id\": {s},\n  \"text_config\": {{ \"eos_token_id\": 7 }},", .{tail}));
+        try expectRefusedText(doc, error.BadSparkEos, "config.json: eos_token_id is invalid");
+        try t.expectError(error.BadSparkEos, cfg.parse(t.allocator, doc));
+    }
+    // without the invalid tail the nested overflow is validated then dropped and the root's first four stay
+    const ok = try edited(a, fixture, "  \"eos_token_id\": 1,", "  \"eos_token_id\": [[1,2],[3,4],[5]],\n  \"text_config\": { \"eos_token_id\": 7 },");
+    const c = try expectOk(ok);
+    try t.expectEqualSlices(u32, &.{ 1, 2, 3, 4 }, c.eos[0..c.eos_count]);
+}
+
+test "Spark 2.5 parseWhy writes the exact refusal text while parse and Config.read discard it" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const cases = [_]struct { doc: []const u8, err: cfg.Error, text: []const u8 }{
+        .{ .doc = try eosDoc(a, "[]"), .err = error.BadSparkEos, .text = "config.json: eos_token_id is invalid" },
+        .{ .doc = try eosDoc(a, "[1,2,3,4,null]"), .err = error.BadSparkEos, .text = "config.json: eos_token_id is invalid" },
+        .{ .doc = try edited(a, fixture, "  \"max_position_embeddings\": 1048576,", "  \"max_position_embeddings\": 0,"), .err = error.BadSparkContext, .text = "config.json: max_position_embeddings is 0, outside 1..1048576" },
+        .{ .doc = try edited(a, fixture, "  \"hidden_size\": 2560,", "  \"hidden_size\": 5120,"), .err = error.UnsupportedSparkGeometry, .text = "config.json: hidden_size is 5120, expected 2560" },
+        .{ .doc = try edited(a, fixture, "    \"bits\": 8,", "    \"bits\": 7,"), .err = error.UnsupportedSparkQuantization, .text = "config.json quantization: bits is 7, not a supported width" },
+    };
+    for (cases) |case| {
+        var p: cfg.Problem = .{ .len = 4 };
+        p.bytes[0] = 'x';
+        try t.expectError(case.err, cfg.parseWhy(t.allocator, case.doc, &p));
+        try t.expectEqualStrings(case.text, p.text());
+        try t.expectError(case.err, cfg.parse(t.allocator, case.doc));
+    }
+    // a successful parse clears an earlier Problem; JSON syntax and duplicate-key errors return with it empty
+    var p: cfg.Problem = .{};
+    try t.expectError(error.BadSparkEos, cfg.parseWhy(t.allocator, cases[0].doc, &p));
+    _ = try cfg.parseWhy(t.allocator, fixture, &p);
+    try t.expectEqual(@as(usize, 0), p.text().len);
+    for ([_][]const u8{ "{\"model_type\":", "{\"model_type\":\"spark2_5\",\"model_type\":\"spark2_5\"}" }) |raw| {
+        var why: ?cfg.Error = null;
+        if (cfg.parseWhy(t.allocator, raw, &p)) |_| return error.ExpectedRefusal else |e| why = e;
+        var code: ?cfg.Error = null;
+        if (cfg.parse(t.allocator, raw)) |_| return error.ExpectedRefusal else |e| code = e;
+        try t.expectEqual(code, why);
+        try t.expectEqual(@as(usize, 0), p.text().len);
+    }
+    // Config.read keeps the code only: the same refusal text is available just to parseWhy callers
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const io = std.testing.io;
+    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = cases[0].doc });
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+    try t.expectError(error.BadSparkEos, cfg.Config.read(a, io, dir));
 }

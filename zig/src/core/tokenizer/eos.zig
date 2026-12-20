@@ -89,7 +89,7 @@ const Ids = struct {
     }
 };
 
-/// `policy`'s ids below `vocab` into `out`, each once; `out` holds at least `policy.max` ids.
+/// `policy`'s ids below `vocab` into `out`; repeats and ids past `policy.max` follow `policy.dedupe`/`policy.overflow`.
 pub fn collect(out: []u32, policy: Policy, root: Value, text: Value, generation: Value, vocab: usize) BufferError![]u32 {
     std.debug.assert(out.len >= policy.max orelse out.len);
     var s: Ids = .{ .list = .initBuffer(out), .a = null, .policy = policy, .vocab = vocab };
