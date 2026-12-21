@@ -121,10 +121,12 @@ fn fpField(v: json.Value, key: []const u8) !Fingerprint {
 pub fn load(a: Allocator, io: Io, graph_path: []const u8) !std.ArrayList(Pending) {
     var list: std.ArrayList(Pending) = .empty;
     const path = try pathFor(a, graph_path);
-    const bytes = Io.Dir.cwd().readFileAlloc(io, path, a, .limited(max_bytes)) catch |e| switch (e) {
+    const bytes = Io.Dir.cwd().readFileAlloc(io, path, a, .limited(max_bytes + 1)) catch |e| switch (e) {
         error.FileNotFound => return list,
+        error.StreamTooLong => return error.RecoveryTooLarge,
         else => return error.BadRecovery,
     };
+    if (bytes.len > max_bytes) return error.RecoveryTooLarge;
     const root = switch (try json.parse(a, bytes)) {
         .ok => |v| v,
         .err => return error.BadRecovery,
@@ -213,4 +215,63 @@ pub fn removeTarget(a: Allocator, io: Io, graph_path: []const u8, target: u32) !
     }
     list.items.len = n;
     try store(a, io, graph_path, list.items);
+}
+
+test "folded delete: recovery serialized limit is inclusive, oversize is refused before mutation and exact old records load" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const io = std.testing.io;
+    const ta = std.testing.allocator;
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", ta);
+    defer ta.free(dir);
+    const path = try std.fs.path.join(ta, &.{ dir, "graph.json" });
+    defer ta.free(path);
+    var arena = std.heap.ArenaAllocator.init(ta);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const fp: Fingerprint = .{ .present = true, .at = 9, .hash = 0x77 };
+    var restored = [_]RestoredRef{.{ .id = 4, .fp = fp }};
+    const rec: Pending = .{ .target = 8, .target_fp = fp, .target_state = .learned, .restored = &restored, .reason = "" };
+    try store(a, io, path, &.{rec});
+    const side = try pathFor(a, path);
+    const side_name = "graph.json.restore-pending";
+    const base: usize = @intCast((try Io.Dir.cwd().statFile(io, side, .{})).size);
+    const need = max_bytes - base; // one escaped quote adds its backslash on top of reason.len
+    const lens = [_]usize{ need - 2, need - 1, need };
+    var reasons: [3][]u8 = undefined;
+    for (lens, 0..) |len, i| {
+        const r = try a.alloc(u8, len);
+        @memset(r, 'x');
+        r[len - 1] = '"';
+        reasons[i] = r;
+    }
+    var minus = rec;
+    minus.reason = reasons[0];
+    try store(a, io, path, &.{minus});
+    try std.testing.expectEqual(max_bytes - 1, @as(usize, @intCast((try Io.Dir.cwd().statFile(io, side, .{})).size)));
+    try std.testing.expectEqual(@as(usize, 1), (try load(a, io, path)).items.len);
+    var exact_rec = rec;
+    exact_rec.reason = reasons[1];
+    try store(a, io, path, &.{exact_rec});
+    try std.testing.expectEqual(max_bytes, @as(usize, @intCast((try Io.Dir.cwd().statFile(io, side, .{})).size)));
+    const exact = try tmp.dir.readFileAlloc(io, side_name, a, .limited(max_bytes + 1));
+    try std.testing.expectEqual(max_bytes, exact.len);
+    try tmp.dir.writeFile(io, .{ .sub_path = side_name, .data = exact }); // an old exact-size record on disk
+    const loaded = try load(a, io, path);
+    try std.testing.expectEqual(@as(usize, 1), loaded.items.len);
+    try std.testing.expectEqual(@as(u32, 8), loaded.items[0].target);
+    try std.testing.expectEqual(lens[1], loaded.items[0].reason.len);
+    var plus = rec;
+    plus.reason = reasons[2];
+    try std.testing.expectError(error.RecoveryTooLarge, store(a, io, path, &.{plus}));
+    const after = try tmp.dir.readFileAlloc(io, side_name, a, .limited(max_bytes + 1));
+    try std.testing.expectEqualStrings(exact, after);
+    const over = try a.alloc(u8, max_bytes + 1);
+    @memcpy(over[0..max_bytes], exact);
+    over[max_bytes] = ' ';
+    try tmp.dir.writeFile(io, .{ .sub_path = side_name, .data = over });
+    try std.testing.expectError(error.RecoveryTooLarge, load(a, io, path));
+    try store(a, io, path, &.{});
+    try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, side_name, .{}));
+    try std.testing.expectEqual(@as(usize, 0), (try load(a, io, path)).items.len);
 }
