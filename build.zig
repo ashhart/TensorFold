@@ -61,14 +61,17 @@ fn poolChecks(b: *std.Build, target: std.Build.ResolvedTarget, test_step: *std.B
 
 pub fn build(b: *std.Build) void {
     @import("zig/build/fixed_cpu.zig").apply(b); // first: everything below compiles for the host it sets
-    @import("zig/build/table_rows.zig").steps(b);
-    @import("zig/build/test_allocator.zig").checks(b);
-    @import("zig/build/shared_filtered_tests.zig").checks(b);
     // -Dgpu: one server for one GPU, nothing else (zig/build/product.zig)
     if (@import("zig/build/product.zig").requested(b)) |gpu| {
         @import("zig/build/product.zig").build(b, gpu);
         return @import("zig/build/profile.zig").walk(b); // the one server's modules import the registry too
     }
+    if (@import("zig/build/pure_engine.zig").requested(b)) {
+        return @import("zig/build/pure_engine.zig").build(b);
+    }
+    @import("zig/build/table_rows.zig").steps(b);
+    @import("zig/build/test_allocator.zig").checks(b);
+    @import("zig/build/shared_filtered_tests.zig").checks(b);
     const selected_optimize = b.option(std.builtin.OptimizeMode, "optimize", "debug, safe, fast or small (default fast)");
     @import("zig/build/slot_compactor_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/weight_readout_host.zig").steps(b, selected_optimize orelse .debug);
