@@ -7,6 +7,24 @@ const extra = list.optional ++ list.release;
 pub const Images = struct { units: [list.units.len]std.Build.LazyPath, optional: [extra.len]?std.Build.LazyPath };
 /// The images `images` resolved in this build, for the installable pair (dsv41_serve.zig); null without a source.
 pub var built: ?*const Images = null;
+/// Load prebuilt DeepSeek-V4.1 fatbins from `dir` for dist packaging without registering a duplicate step.
+pub fn loadPrebuilt(b: *std.Build, dir: []const u8, missing: *?[]const u8) ?*const Images {
+    const result = b.allocator.create(Images) catch @panic("OOM");
+    for (list.units, &result.units) |unit, *path| {
+        const file = b.pathJoin(&.{ dir, b.fmt("{s}.fatbin", .{unit.name}) });
+        std.Io.Dir.cwd().access(b.graph.io, file, .{}) catch {
+            missing.* = file;
+            return null;
+        };
+        path.* = b.graph.cwdRelativePath(file);
+    }
+    for (extra, &result.optional) |unit, *path| {
+        const file = b.pathJoin(&.{ dir, b.fmt("{s}.fatbin", .{unit.name}) });
+        path.* = if (std.Io.Dir.cwd().access(b.graph.io, file, .{})) |_| b.graph.cwdRelativePath(file) else |_| null;
+    }
+    return result;
+}
+
 pub fn images(b: *std.Build, nvcc: ?[]const u8, prebuilt: ?[]const u8) ?*const Images {
     const step = b.step("fatbins-dsv41", "Build or install the complete family images, sm_121 only");
     const result = b.allocator.create(Images) catch @panic("OOM");

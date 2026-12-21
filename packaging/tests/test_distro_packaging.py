@@ -111,6 +111,9 @@ def test_homebrew_formula_renders_valid_ruby_contract():
     assert "depends_on macos: :ventura" in formula
     assert 'bin.install_symlink libexec/"bin/tensorfold-native" => "tensorfold-native"' in formula
     assert 'bin.install_symlink libexec/"bin/tensorfold-native" => "tensorfold"' in formula
+    assert 'bin.install_symlink libexec/"bin/tensorfold-dsv41" => "tensorfold-dsv41"' in formula
+    template_rb = (PACKAGING_DIR / "homebrew" / "tensorfold.rb.in").read_text(encoding="utf-8")
+    assert 'bin.install_symlink libexec/"bin/tensorfold-dsv41" => "tensorfold-dsv41"' in template_rb
     assert formula.count("class ") + formula.count("def ") + formula.count("test do") == formula.count("\n  end") + 1
     assert formula.rstrip().endswith("end")
 
@@ -191,6 +194,8 @@ def test_deb_and_rpm_manifests_reference_shipped_linux_archives():
     assert f"%global tf_sha256 {SHA_LINUX_ARM64}" in rpm
     assert "sha256sum -c -" in rpm
     assert "sha256sum --quiet -c SHA256SUMS" in rpm
+    assert "/opt/tensorfold/bin/tensorfold-dsv41" in rpm
+    assert "%{_bindir}/tensorfold-dsv41" in rpm
 
 
 @pytest.mark.parametrize(
