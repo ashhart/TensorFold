@@ -152,6 +152,30 @@ test "release fixture: the Engram tables are checked but never named for upload 
     for (p.layers) |*l| try testing.expect(l.bytes() < 4 << 30);
 }
 
+test "release fixture: a TFQ pack without routed experts or Engram tables plans at worlds 1 and 3, nothing left over" {
+    const a = testing.allocator;
+    var arena: std.heap.ArenaAllocator = .init(a);
+    defer arena.deinit();
+    var c = releaseConfig();
+    c.tfq6_moe = true;
+    // the backbone's routed experts live in moe_L{NN}.tffp6, the Engram rows in TF_DSV41_ENGRAM_DIR
+    var kept: Specs = .empty;
+    for (try releaseSpecs(arena.allocator(), &c)) |s| {
+        const routed = std.mem.startsWith(u8, s.name, "layers.") and std.mem.indexOf(u8, s.name, ".ffn.experts.") != null;
+        if (!routed and std.mem.indexOf(u8, s.name, ".engram.embed.") == null) try kept.append(arena.allocator(), s);
+    }
+    const header = try pk.headerOnly(a, kept.items);
+    defer a.free(header);
+    var pack = pk.Pack.init(a);
+    defer pack.deinit();
+    try pack.addHeader("model.safetensors", header[8..], std.math.maxInt(u64));
+    for ([_]u32{ 1, 3 }) |world| for (0..world) |rank| {
+        var p = try plan.build(a, &c, &pack, .{ .rank = @intCast(rank), .world = world });
+        defer p.deinit();
+        try testing.expectEqual(@as(usize, 0), p.leftovers.len);
+    };
+}
+
 test "release fixture: a misshaped scale and an F16 projection are refused by name" {
     const a = testing.allocator;
     var arena: std.heap.ArenaAllocator = .init(a);
