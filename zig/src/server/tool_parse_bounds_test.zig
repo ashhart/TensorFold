@@ -43,6 +43,30 @@ test "a stray <tool_call> opener in prose no longer swallows the real call" {
     try std.testing.expectEqualStrings("Trying <tool_call> tags.", r.content);
 }
 
+const pc = "</parameter>";
+
+test "an unclosed fence inside a first call's parameter does not hide the second call" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const tools = (try json.parse(a, "[{\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"parameters\":{\"properties\":{\"q\":{\"type\":\"string\"}}}}}]")).ok.array;
+    const first = "<tool_call>\n<function=lookup>\n<parameter=q>\n";
+    const second = "<tool_call>\n<function=lookup>\n<parameter=q>\nsecond\n</parameter>\n</function>\n</tool_call>";
+    const cases = [_][]const u8{
+        try std.mem.concat(a, u8, &.{ first, "```xml\ncode\n</parameter>\n</function>\n</tool_call>\n\nBetween.\n\n", second }),
+        try std.mem.concat(a, u8, &.{ first, "```xml\n<note>hi</note>\n</parameter>\n</function>\n</tool_call>\n\nBetween.\n\n", second }),
+        try std.mem.concat(a, u8, &.{ first, "~~~\n<note>hi\n</parameter>\n</function>\n</tool_call>\n\nBetween.\n\n", second }),
+        try std.mem.concat(a, u8, &.{ first, "```\n<note>hi\n</parameter>\n</function>\n</tool_call>\n\nBetween <b>bold</b>.\n\n", second }),
+    };
+    for (cases) |text| {
+        const r = try parse(a, text, tools, null);
+        try std.testing.expect(r.calls != null);
+        try std.testing.expectEqual(@as(usize, 2), r.calls.?.len);
+        try std.testing.expectEqualStrings("{\"q\":\"second\"}", r.calls.?[1].get("function").?.get("arguments").?.string);
+        try std.testing.expect(std.mem.indexOf(u8, r.content, "<tool_call") == null);
+    }
+}
+
 test "the reply's open call is the last unclosed opener, not the first (#6031's cut path)" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();

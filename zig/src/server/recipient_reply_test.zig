@@ -551,12 +551,17 @@ test "recipient replies: doubled tool names and inline ATEM blocks in answer mes
     const real_then_fenced = comptime atem("Paris", "3") ++ "\n\n" ++ fenced;
     const unclosed_bt = comptime "Before.\n\n" ++ atem("Paris", "3") ++ "\n\n```xml\n<note>cut";
     const unclosed_tilde = comptime atem("Paris", "3") ++ "\n\n~~~\n<note>cut";
+    // an unclosed fence inside a first call's string argument is data: the second call still parses
+    const fence_arg_bt = comptime atem("```xml\n<note>hi", "3") ++ "\n\nBetween.\n\n" ++ atem("Oslo", "1");
+    const fence_arg_tilde = comptime atem("~~~\n<note>hi", "3") ++ "\n\nBetween.\n\n" ++ atem("Oslo", "1");
     const multi_cases = [_]struct { body: []const u8, content: []const u8, args: []const u8, calls: usize }{
         .{ .body = two_blocks, .content = "Before.\n\nBetween.\n\nAfter.", .args = "{\"city\":\"Paris\",\"days\":3}{\"city\":\"Oslo\",\"days\":1}", .calls = 2 },
         .{ .body = real_fenced_real, .content = fenced, .args = "{\"city\":\"Paris\",\"days\":3}{\"city\":\"Oslo\",\"days\":1}", .calls = 2 },
         .{ .body = real_then_fenced, .content = fenced, .args = "{\"city\":\"Paris\",\"days\":3}", .calls = 1 },
         .{ .body = unclosed_bt, .content = "Before.\n\n```xml\n<note>cut", .args = "{\"city\":\"Paris\",\"days\":3}", .calls = 1 },
         .{ .body = unclosed_tilde, .content = "~~~\n<note>cut", .args = "{\"city\":\"Paris\",\"days\":3}", .calls = 1 },
+        .{ .body = fence_arg_bt, .content = "Between.", .args = "{\"city\":\"```xml\\n<note>hi\",\"days\":3}{\"city\":\"Oslo\",\"days\":1}", .calls = 2 },
+        .{ .body = fence_arg_tilde, .content = "Between.", .args = "{\"city\":\"~~~\\n<note>hi\",\"days\":3}{\"city\":\"Oslo\",\"days\":1}", .calls = 2 },
     };
     for (multi_cases) |mc| {
         const variants = [_][]const u8{ mc.body, try std.mem.concat(a, u8, &.{ " to=user<|message|>", mc.body, "<|eot|>" }) };
