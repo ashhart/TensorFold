@@ -38,6 +38,12 @@ pub const experts_exl3_lean = @embedFile("experts_exl3_lean.metal");
 pub const xmma = @embedFile("experts_mma.metal");
 /// DeepSeek V4.1's prompt experts on M5 tensor units, appended to xmma: exact groups there, the rest by decode fmas.
 pub const xunits = @embedFile("experts_units.metal");
+/// DeepSeek V4.1 native MXFP4 grouped MoE prefill on M5+ Metal 4 NAX (MT=128, 0-ULP bfloat16, indirect).
+pub const xnax = @embedFile("experts_mxfp4_nax.metal");
+/// DeepSeek V4.1 native MXFP4 unified decode on M5+ Metal 4 (r=1 lean GEMV + r>=2 NAX 8x32x32).
+pub const xdec = @embedFile("experts_mxfp4_dec.metal");
+/// DeepSeek V4.1 native FP8 decode on M5+ Metal 4 NAX (2-16 rows) and lean 1-row GEMV.
+pub const fp8_nax_dec = @embedFile("fp8_nax_dec.metal");
 /// DeepSeek-V4.1 sparse-attention indexer top-512 over fp32 score rows.
 pub const topk512 = @embedFile("topk512.metal");
 /// The same top-512 of long rows, appended to topk512: chunk bounds, then the keys at or above the 512th bound.
@@ -52,6 +58,8 @@ pub const compress = segs_h ++ @embedFile("compress.metal");
 pub const mv = @embedFile("mv.metal");
 /// DeepSeek-V4.1 prompt matvecs on simdgroup MMA: bit-identical to mv.metal.
 pub const mv_mma = @embedFile("mv_mma.metal");
+/// DeepSeek-V4.1 BF16 prompt projections on M5+ Metal 4 NAX (direct device tensors, zero TGSM).
+pub const mv_nax = @embedFile("mv_nax.metal");
 /// DeepSeek-V4.1 vectorized multi-row router gate (4 warps/TG, ushort4 loads, zero TG mem, bf16 & f16 weights).
 pub const gate_fast = @embedFile("gate_fast.metal");
 /// DeepSeek-V4.1 candidate blocks: block maxima, the newest block pinned, an exact top-2048 as a byte mask.

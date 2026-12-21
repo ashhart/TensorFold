@@ -61,6 +61,7 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
         .round_prof = try env.read(bool, "TF_DSV41_ROUND_PROF", false),
         .pool_tokens = if (stage_link != null) null else try env.read(?u64, "TF_DSV41_POOL_TOKENS", null),
         .stage_link = stage_link,
+        .nax_turbo = try env.read(bool, "TF_DSV41_NAX_TURBO", true),
     };
     var bound = if (o.remote_prefill.on()) try @import("core").checkpoint_identity.Bound.stamp(gpa, io, o.dir) else null;
     defer if (bound) |*bn| bn.deinit();

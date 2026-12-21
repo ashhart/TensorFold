@@ -79,11 +79,7 @@ pub const Px = struct {
 
     /// A bf16-weight prompt matvec: MMA tiles at >= 16 rows and K >= 32 (bit-equal to glue.mv), else glue.mv.
     pub fn mv(x: *const Px, e: mtl.ComputeEncoder, in: Ref, w: Ref, out: Ref, rows: u32, k: u32, n: u32, f32_out: bool) !void {
-        if (rows == 0) return;
-        if (rows >= 16 and k >= 32) {
-            return mv_mma.encode(&x.p.mv_mma, e, cv(mv_mma.Ref, in), cv(mv_mma.Ref, w), cv(mv_mma.Ref, out), .{ .k = k, .n = n, .rows = rows, .out = if (f32_out) .f32 else .bf16 });
-        }
-        return g.mv(&x.p.glue, e, in, w, out, rows, k, n, f32_out);
+        return fast.mvFast(x, e, in, w, out, rows, k, n, f32_out);
     }
 };
 
@@ -302,9 +298,12 @@ pub fn indexerSelect(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Laye
     const IX = c.index_heads * c.index_dim;
     const src = x.slot.source(c, w.layer).?;
     const masked = c.usesCandidates(w.layer);
+    const cap_elems = @as(usize, s.ix_rows) * s.keys;
     var t = o;
-    while (t < x.b) : (t += s.ix_rows) {
-        const rows = @min(s.ix_rows, x.b - t);
+    var rows: u32 = s.ix_rows;
+    while (t < x.b) : (t += rows) {
+        const dyn: usize = if (c.isCandidateSource(w.layer)) s.ix_rows else @max(@as(usize, s.ix_rows), cap_elems / @as(usize, @max(x.b / ratio, 1)));
+        rows = @intCast(@min(dyn, @as(usize, x.b - t)));
         const keys = (t + rows) / ratio;
         if (keys > s.keys) return error.PastLimit;
         const vis = x.byRatio(s.rec.vis, ratio, t);
@@ -374,9 +373,13 @@ fn moe(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Layer, o: u32) !vo
         try expertsTfq6(x, e, o, m);
     } else {
         const table: ex.Ref = .{ .buf = w.table };
-        if (x.expert_loop) try expertsLoop(x, e, o, table) else try expertsMma(x, e, o, table);
-        try cl.actqRows(x.p, e, hn2, x.at(s.hq2, o, 2 * H), R, H);
-        e.barrier();
+        if (!x.expert_loop and x.p.xnax != null and pipelines.xnax.eligible(.{ .rows = R, .k = H, .n = W, .experts = c.experts, .topk = K })) {
+            try fast.expertsXnax(x, e, o, table);
+        } else {
+            if (x.expert_loop) try expertsLoop(x, e, o, table) else try expertsMma(x, e, o, table);
+            try cl.actqRows(x.p, e, hn2, x.at(s.hq2, o, 2 * H), R, H);
+            e.barrier();
+        }
     }
     try cut(x, .experts);
     try x.proj(e, x.at(s.hq2, o, 2 * H), w.shared[0], x.at(s.sg, o, 2 * W), R);

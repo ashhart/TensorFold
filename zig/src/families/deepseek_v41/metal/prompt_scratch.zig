@@ -101,6 +101,7 @@ pub const Scratch = struct {
     plan: [4]Ref = undefined,
     /// the grouped experts' tile table, act_quant codes and scales, down's input halves (tensor units), gate scratch
     xtiles: Ref = undefined,
+    xnax_ind: Ref = undefined,
     xcodes: Ref = undefined,
     xscales: Ref = undefined,
     xdq: Ref = undefined,
@@ -204,6 +205,7 @@ pub const Scratch = struct {
         for (&s.plan, [4]usize{ 12 * P, 4, 4 * P, 4 * P }) |*m, n| m.* = L.take(s, &off, n);
         s.xtiles = L.take(s, &off, xb[0]);
         s.xcodes = L.take(s, &off, xb[1]);
+        s.xnax_ind = s.xcodes;
         s.xscales = L.take(s, &off, xb[2]);
         s.xdq = L.take(s, &off, xb[5]);
         s.moe_scratch = .{ .act_bytes = P * W * 2, .eout_bytes = P * H * 2 };

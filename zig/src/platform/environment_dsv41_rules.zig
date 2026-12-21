@@ -111,6 +111,7 @@ pub const rules = [_]Rule{
     .{ .name = "TF_DSV41_CSA2_NAX", .scope = .metal, .kind = .flag, .blank_default = false, .forms = "0 or 1 (1 enables Metal 4 NAX tensor-unit CSA2 prompt attention; default 0)" },
     .{ .name = "TF_DSV41_CSA2_SGMM", .scope = .metal, .kind = .flag, .forms = "0 or 1 (1 enables pure Metal 3.2 simdgroup_matrix sparse CSA2 attention; default 0)" },
     .{ .name = "TF_DSV41_IX_NAX", .scope = .metal, .kind = .flag, .forms = "0 or 1 (1 enables 0-ULP Metal 4 NAX 64x64x32 prefill indexer; default 1 on tensor-unit GPUs)" },
+    .{ .name = "TF_DSV41_NAX_TURBO", .scope = .metal, .kind = .flag, .blank_default = false, .forms = "0 or 1 (1 enables strictly lossless M5+ Metal 4 NAX prefill and MXFP4 decode kernels; default 1 in tensorfold-dsv41 serve, 0 in bit-invariant tests)" },
     .{ .name = "TF_DSV41_LBF11", .scope = .metal, .kind = .flag, .forms = "0 or 1 (1 enables 100% lossless LBF11 BF16 LM head on Metal 4; default 1 on tensor-unit GPUs)" },
     .{ .name = "TF_EXL3_ROW_SPLIT_K", .scope = .metal, .kind = .u32, .max = 32, .forms = "a whole slice count from 0 to 32 (default 16; 0 and 1 keep the single-pass tf_exl3_matmul_row; n > 1 splits the 1-row decode into n K slices with a fixed-order compensated merge)" },
     .{ .name = "TF_EXL3_FAST", .scope = .metal, .kind = .flag, .forms = "0 or 1 (1 enables pure Metal 3.2 EXL3 fast MoE kernels, fused epilogues and gate_fast on EXL3 packs; default 1)" },

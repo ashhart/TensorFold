@@ -264,7 +264,8 @@ pub const Metal = struct {
     fn logBudget(m: *Metal) !void {
         const c = m.parts.env.c;
         const pool_bytes: u64 = if (m.opt.pool) |p| @as(u64, p.blocks) * pool_bufs.bytesPerBlock(c) else 0;
-        const engram_cap = @min(try environment.read(u32, "TF_DSV41_ENGRAM_CACHE", 4_194_304), 8_388_608);
+        const default_engram: u32 = if ((mtl.ResidencySet.totalRam() orelse 0) >= 384 << 30) 16_777_216 else 4_194_304;
+        const engram_cap = @min(try environment.read(u32, "TF_DSV41_ENGRAM_CACHE", default_engram), 16_777_216);
         const engram_bytes = @as(u64, engram_cap) * 280 * @as(u64, c.engram_layers.len);
         const wired = if (m.parts.resident) |r| r.held.bytes else 0;
         const scratch: u64 = if (m.t.pr) |p| @as(u64, p.s.buf.length()) + @as(u64, p.b.buf.length()) else 0;
@@ -286,9 +287,10 @@ pub const Metal = struct {
         const target_bytes = pool_bytes +| scratch +| rope +| decode +| slots;
         const counted = if (wired > 0) wired else target_bytes;
         const total = counted +| engram_bytes +| m.opt.cache_bytes +| (2 << 30);
-        std.log.info("dsv41 budget: weights+target {d:.1} GiB wired (KV {d:.2} GiB, {d} B/pos inside), Engram {d:.2} GiB, cache cap {d:.2} GiB, margin 2.0 GiB: {d:.1} GiB of 230.0 GiB", .{ gib(counted), gib(pool_bytes), pool_bufs.bytesPerBlock(c) / pool.block, gib(engram_bytes), gib(m.opt.cache_bytes), gib(total) });
+        const ceiling: u64 = if (m.parts.resident) |r| (r.held.limit orelse 230 << 30) else 230 << 30;
+        std.log.info("dsv41 budget: weights+target {d:.1} GiB wired (KV {d:.2} GiB, {d} B/pos inside), Engram {d:.2} GiB, cache cap {d:.2} GiB, margin 2.0 GiB: {d:.1} GiB of {d:.1} GiB", .{ gib(counted), gib(pool_bytes), pool_bufs.bytesPerBlock(c) / pool.block, gib(engram_bytes), gib(m.opt.cache_bytes), gib(total), gib(ceiling) });
         if (m.parts.resident == null) std.log.warn("dsv41 budget: weights are unwired; the total omits them and cannot be trusted", .{});
-        if (total > 230 << 30) std.log.warn("dsv41 budget: {d:.1} GiB exceeds the 230.0 GiB ceiling; lower the prompt cache or pool", .{gib(total)});
+        if (total > ceiling) std.log.warn("dsv41 budget: {d:.1} GiB exceeds the {d:.1} GiB ceiling; lower the prompt cache or pool", .{ gib(total), gib(ceiling) });
     }
 
     fn healthy(ctx: *anyopaque) bool {

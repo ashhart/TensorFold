@@ -507,6 +507,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_DSV41_MHC_SITE_ROWS` | tool, test | other |
 | `TF_DSV41_MHC_TAIL` | tool, test | other |
 | `TF_DSV41_MOE_BF16` | tool, test | other |
+| `TF_DSV41_NAX_TURBO` | release, tool, test | other |
 | `TF_DSV41_NEEDS_POOL` | tool, test | other |
 | `TF_DSV41_NUCLEUS` | tool, test | other |
 | `TF_DSV41_OWN_PREFILL` | tool, test | other |
