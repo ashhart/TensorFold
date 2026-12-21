@@ -1,0 +1,151 @@
+#version 460
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int16 : require
+
+// Clean-room fused Gate+Up Q4 affine projection + SwiGLU (Vulkan 1.2).
+// Thirty-two lanes cooperatively accumulate gate and up dot products for one
+// output element (m, n), reading each activation word once and applying
+// silu(gate) * up in FP32 with a single RNE store (or optional MID_ROUND_BF16
+// to match unfused BF16 gate/up materialization bit-for-bit).
+
+float bf16_pair(uint word, uint lane) {
+    uint bits = (lane == 0u) ? ((word & 0xffffu) << 16u) : (word & 0xffff0000u);
+    return uintBitsToFloat(bits);
+}
+
+float bf16_to_f32(uint h) { return uintBitsToFloat((h & 0xffffu) << 16u); }
+
+uint16_t bf16_store(float value) {
+    uint bits = floatBitsToUint(value);
+    uint high = bits >> 16u;
+    if ((bits & 0x7f800000u) == 0x7f800000u && (bits & 0x007fffffu) != 0u) {
+        return uint16_t(high | 0x0040u);
+    }
+    uint low = bits & 0xffffu;
+    bool up = low > 0x8000u || (low == 0x8000u && (high & 1u) != 0u);
+    return uint16_t(high + (up ? 1u : 0u));
+}
+
+layout(local_size_x = 256) in;
+
+#if defined(ACT_F32)
+layout(set = 0, binding = 0, std430) readonly buffer InputX { float values[]; } input_x;
+#else
+layout(set = 0, binding = 0, std430) readonly buffer InputX { uvec4 values[]; } input_x;
+#endif
+layout(set = 0, binding = 1, std430) readonly buffer GateW { uint values[]; } gate_w;
+layout(set = 0, binding = 2, std430) readonly buffer GateScales { uint16_t values[]; } gate_scales;
+layout(set = 0, binding = 3, std430) readonly buffer GateBiases { uint16_t values[]; } gate_biases;
+layout(set = 0, binding = 4, std430) readonly buffer UpW { uint values[]; } up_w;
+layout(set = 0, binding = 5, std430) readonly buffer UpScales { uint16_t values[]; } up_scales;
+layout(set = 0, binding = 6, std430) readonly buffer UpBiases { uint16_t values[]; } up_biases;
+#if defined(ACT_F32)
+layout(set = 0, binding = 7, std430) writeonly buffer Output { float values[]; } output_data;
+#else
+layout(set = 0, binding = 7, std430) writeonly buffer Output { uint16_t values[]; } output_data;
+#endif
+
+layout(push_constant, std430) uniform Params {
+    uint count;
+    uint operation;
+    uint lhs_size;
+    uint rhs_size;
+    uint reduce_size;
+    uint output_size;
+    uint lhs_offset;
+    uint rhs_offset;
+    uint output_offset;
+    uint aux_size;
+    uint aux_offset;
+    uint matrix_m;
+    uint matrix_n;
+    uint matrix_k;
+    uint flags;
+    float alpha;
+    float beta;
+    uint dims;
+    uint shape[4];
+    uint in_strides[4];
+    uint out_strides[4];
+} p;
+
+shared float gate_partials[256];
+shared float up_partials[256];
+
+void main() {
+    const uint team_lanes = 32u;
+    const uint output_index = gl_GlobalInvocationID.x / team_lanes;
+    const uint lane = gl_GlobalInvocationID.x % team_lanes;
+    const uint m = output_index / p.matrix_n;
+    const uint n = output_index % p.matrix_n;
+    const uint words = p.matrix_k / 8u;
+    const uint groups = p.matrix_k / 64u;
+
+    float gate_part = 0.0;
+    float up_part = 0.0;
+    if (output_index < p.count) {
+        const uint gw_base = p.rhs_offset + n * words;
+        const uint gs_base = p.aux_offset + n * groups;
+        const uint gb_base = p.aux_size + n * groups;
+        const uint uw_base = p.in_strides[0] + n * words;
+        const uint us_base = p.in_strides[1] + n * groups;
+        const uint ub_base = p.in_strides[2] + n * groups;
+#if defined(ACT_F32)
+        const uint x_base = p.lhs_offset + m * p.matrix_k;
+#else
+        const uint x_vecs = p.lhs_offset / 8u + m * words;
+#endif
+
+        for (uint i = lane; i < words; i += team_lanes) {
+            const uint gw = gate_w.values[gw_base + i];
+            const uint uw = up_w.values[uw_base + i];
+            const uint g = i / 8u;
+            const float gs = bf16_to_f32(uint(gate_scales.values[gs_base + g]));
+            const float gb = bf16_to_f32(uint(gate_biases.values[gb_base + g]));
+            const float us = bf16_to_f32(uint(up_scales.values[us_base + g]));
+            const float ub = bf16_to_f32(uint(up_biases.values[ub_base + g]));
+#if !defined(ACT_F32)
+            const uvec4 packed_x = input_x.values[x_vecs + i];
+#endif
+            for (uint j = 0u; j < 8u; ++j) {
+#if defined(ACT_F32)
+                float xv = input_x.values[x_base + i * 8u + j];
+#else
+                float xv = bf16_pair(packed_x[j / 2u], j % 2u);
+#endif
+                // Exact dequantized product x * (q * s + b) preserves NaN on (inf, q=0).
+                gate_part += xv * (float((gw >> (4u * j)) & 0xfu) * gs + gb);
+                up_part += xv * (float((uw >> (4u * j)) & 0xfu) * us + ub);
+            }
+        }
+    }
+
+    const uint lid = gl_LocalInvocationID.x;
+    gate_partials[lid] = gate_part;
+    up_partials[lid] = up_part;
+    barrier();
+
+    if (lane != 0u || output_index >= p.count) {
+        return;
+    }
+
+    float gate_acc = 0.0;
+    float up_acc = 0.0;
+    for (uint i = 0u; i < team_lanes; ++i) {
+        gate_acc += gate_partials[lid + i];
+        up_acc += up_partials[lid + i];
+    }
+
+#if defined(MID_ROUND_BF16) && !defined(ACT_F32)
+    gate_acc = bf16_to_f32(uint(bf16_store(gate_acc)));
+    up_acc = bf16_to_f32(uint(bf16_store(up_acc)));
+#endif
+
+    const float out_val = (gate_acc / (1.0 + exp(-gate_acc))) * up_acc;
+    const uint out_idx = p.output_offset + m * p.matrix_n + n;
+#if defined(ACT_F32)
+    output_data.values[out_idx] = out_val;
+#else
+    output_data.values[out_idx] = bf16_store(out_val);
+#endif
+}

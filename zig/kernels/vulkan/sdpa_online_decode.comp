@@ -1,0 +1,196 @@
+#version 450
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int16 : require
+
+// Clean-room 1-dispatch online-softmax causal decode SDPA (Vulkan 1.2).
+// One 256-thread workgroup per (query head, row) tiles keys in 16-key steps,
+// maintaining running (m, l, acc) without a full score scratch buffer.
+// Shared footprint: 256*4 + 256*4 + 16*4 + 4*4 = 2128 bytes; unbounded key_end.
+
+#ifndef SDPA_DIM
+#define SDPA_DIM 256
+#endif
+
+const uint kTileK = 16u;
+const float kNegMax = -3.4028234663852886e38;
+
+layout(local_size_x = 256) in;
+
+layout(push_constant) uniform Params {
+    uint count;
+    uint operation;
+    uint lhs_size;
+    uint rhs_size;
+    uint reduce_size;
+    uint output_size;
+    uint lhs_offset;
+    uint rhs_offset;
+    uint output_offset;
+    uint aux_size;
+    uint aux_offset;
+    uint matrix_m;
+    uint matrix_n;
+    uint matrix_k;
+    uint flags;
+    float alpha;
+    float beta;
+    uint dims;
+    uint shape[4];
+    uint in_strides[4];
+    uint out_strides[4];
+} params;
+
+float bf16_to_f32(uint h) { return uintBitsToFloat((h & 0xffffu) << 16u); }
+
+// NaN-propagating max: never drop a NaN score during online softmax updates.
+float nan_max(float a, float b) { return isnan(a) ? a : (isnan(b) ? b : max(a, b)); }
+
+uint16_t f32_to_bf16(float x) {
+    uint u = floatBitsToUint(x);
+    if ((u & 0x7fffffffu) > 0x7f800000u) {
+        return uint16_t((u >> 16u) | 0x0040u);
+    }
+    return uint16_t((u + 0x7fffu + ((u >> 16u) & 1u)) >> 16u);
+}
+
+#if defined(F32_Q)
+layout(set = 0, binding = 0, std430) readonly buffer Q { float v[]; } qbuf;
+#else
+layout(set = 0, binding = 0, std430) readonly buffer Q { uint16_t v[]; } qbuf;
+#endif
+layout(set = 0, binding = 1, std430) readonly buffer KC { uint16_t v[]; } kbuf;
+layout(set = 0, binding = 2, std430) readonly buffer VC { uint16_t v[]; } vbuf;
+#if defined(F32_OUT)
+layout(set = 0, binding = 3, std430) writeonly buffer Y { float v[]; } ybuf;
+#else
+layout(set = 0, binding = 3, std430) writeonly buffer Y { uint16_t v[]; } ybuf;
+#endif
+
+shared float qs[256];
+shared float tile_dot[256];
+shared float tile_w[kTileK];
+shared float online_state[4];
+
+void main() {
+    const uint head = gl_WorkGroupID.x;
+    const uint row = gl_WorkGroupID.y;
+    const uint thread = gl_LocalInvocationID.x;
+    const uint D = uint(SDPA_DIM);
+
+    const uint key_end = params.matrix_k - params.dims + row + 1u;
+    const uint kv_head = head / (params.matrix_m / params.matrix_n);
+    const uint k_row_stride = params.shape[2];
+    const uint k_head_base = kv_head * params.shape[1];
+    const uint qbase = (row * params.matrix_m + head) * D;
+    const uint obase = row * params.out_strides[0] + head * D + thread;
+
+    if (thread < D) {
+#if defined(F32_Q)
+        qs[thread] = params.alpha * qbuf.v[qbase + thread];
+#else
+        qs[thread] = params.alpha * bf16_to_f32(uint(qbuf.v[qbase + thread]));
+#endif
+    }
+    if (thread == 0u) {
+        online_state[0] = kNegMax;
+        online_state[1] = 0.0;
+        online_state[2] = 0.0;
+        online_state[3] = 0.0;
+    }
+    barrier();
+
+    const uint k_slot = thread >> 4u;
+    const uint d_lane = thread & 15u;
+    float acc = 0.0;
+
+    for (uint tile_base = 0u; tile_base < key_end; tile_base += kTileK) {
+        const uint tile_len = min(kTileK, key_end - tile_base);
+        float part = 0.0;
+        if (k_slot < tile_len) {
+            uint kbase = k_head_base + (tile_base + k_slot) * k_row_stride;
+            for (uint d = d_lane; d < D; d += 16u) {
+                part += qs[d] * bf16_to_f32(uint(kbuf.v[kbase + d]));
+            }
+        }
+        tile_dot[thread] = part;
+        barrier();
+
+        // Deterministic 16-lane tree per key in the tile (no subgroup dependency).
+        for (uint stride = 8u; stride > 0u; stride >>= 1u) {
+            if (d_lane < stride) {
+                tile_dot[thread] += tile_dot[thread + stride];
+            }
+            barrier();
+        }
+
+        if (thread == 0u) {
+            float tile_m = tile_dot[0];
+            for (uint j = 1u; j < tile_len; ++j) {
+                tile_m = nan_max(tile_m, tile_dot[j * 16u]);
+            }
+            if (tile_base == 0u && key_end == 1u && !isnan(tile_m) && !isinf(tile_m)) {
+                online_state[3] = 1.0;
+            } else {
+                float m_prev = online_state[0];
+                float l_prev = online_state[1];
+                float m_new = (tile_base == 0u) ? tile_m : nan_max(m_prev, tile_m);
+                float rescale = 0.0;
+                float tile_l = 0.0;
+                if (isinf(m_new) && m_new < 0.0) {
+                    // All scores seen so far are -Inf: defer weights without 0/NaN taint.
+                    for (uint j = 0u; j < tile_len; ++j) {
+                        tile_w[j] = 0.0;
+                    }
+                    rescale = 0.0;
+                    tile_l = 0.0;
+                } else {
+                    if (tile_base > 0u) {
+                        rescale = (isinf(m_prev) && m_prev < 0.0 && !isnan(m_new) && !isinf(m_new))
+                            ? 0.0
+                            : exp(m_prev - m_new);
+                    }
+                    for (uint j = 0u; j < tile_len; ++j) {
+                        float w = exp(tile_dot[j * 16u] - m_new);
+                        tile_w[j] = w;
+                        tile_l += w;
+                    }
+                }
+                online_state[0] = m_new;
+                online_state[1] = l_prev * rescale + tile_l;
+                online_state[2] = rescale;
+            }
+        }
+        barrier();
+
+        if (online_state[3] != 0.0) {
+            if (thread < D) {
+                uint v0 = k_head_base + thread;
+#if defined(F32_OUT)
+                ybuf.v[obase] = bf16_to_f32(uint(vbuf.v[v0]));
+#else
+                ybuf.v[obase] = vbuf.v[v0];
+#endif
+            }
+            return;
+        }
+
+        if (thread < D) {
+            float v_tile = 0.0;
+            for (uint j = 0u; j < tile_len; ++j) {
+                uint vbase = k_head_base + (tile_base + j) * k_row_stride + thread;
+                v_tile += tile_w[j] * bf16_to_f32(uint(vbuf.v[vbase]));
+            }
+            acc = (tile_base == 0u) ? v_tile : (acc * online_state[2] + v_tile);
+        }
+        barrier();
+    }
+
+    if (thread < D) {
+        float out_val = acc / online_state[1];
+#if defined(F32_OUT)
+        ybuf.v[obase] = out_val;
+#else
+        ybuf.v[obase] = f32_to_bf16(out_val);
+#endif
+    }
+}
