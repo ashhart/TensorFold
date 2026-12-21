@@ -222,6 +222,8 @@ pub fn oneLane(srv: *Server, cx: *Cx, sys: ?[]const u8, text: []const u8, max_to
     const fields = try json.newObject(a);
     try fields.put(a, "enable_thinking", .{ .bool = thinking });
     try fields.put(a, "draft", .{ .bool = true });
+    // resolveChoiceSampling lee temperature de fields (no del arg): sin esto el modo vote sale greedy.
+    if (temperature > 0) try fields.put(a, "temperature", .{ .float = temperature });
     const input: chat.Input = .{
         .messages = try messages.normalize(cx, .{ .array = msgs }, "system", srv.needs_user_after_tool),
         .max_tokens = @as(i64, max_tokens),
