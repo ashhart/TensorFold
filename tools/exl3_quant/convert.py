@@ -25,7 +25,8 @@ if __package__ in (None, ""):
         is_quantizable_tensor, is_stacked_expert_tensor, parse_rule_spec,
         plan_weighted_mixed_bpw, unpack_stacked_expert_specs,
     )
-    from calibrate import CalibrationConfig, CalibrationRunner, HessianCache  # type: ignore
+    from calibrate import CalibrationConfig, CalibrationRunner, HessianCache, load_calibration_tokens  # type: ignore
+    from calibrate_qep import run_sequential_qep_torch  # type: ignore
     from convert_cli import (  # type: ignore
         apply_qep_weight, build_arg_parser, build_quantization_config,
         find_tensorfold_bin as _find_tensorfold_bin, load_cache_aux_npy, load_channel_fisher_map,
@@ -42,7 +43,8 @@ else:
         is_quantizable_tensor, is_stacked_expert_tensor, parse_rule_spec,
         plan_weighted_mixed_bpw, unpack_stacked_expert_specs,
     )
-    from .calibrate import CalibrationConfig, CalibrationRunner, HessianCache
+    from .calibrate import CalibrationConfig, CalibrationRunner, HessianCache, load_calibration_tokens
+    from .calibrate_qep import run_sequential_qep_torch
     from .convert_cli import (
         apply_qep_weight, build_arg_parser, build_quantization_config,
         find_tensorfold_bin as _find_tensorfold_bin, load_cache_aux_npy, load_channel_fisher_map,
@@ -330,17 +332,19 @@ def convert_model(
     model_dir: Union[str, Path], out_dir: Union[str, Path], bpw: float = 4.0, codebook: str = "mul1",
     backend: str = "auto", calib_file: Optional[str] = None, hessian_cache: Optional[str] = None,
     calib_samples: int = 32, calib_seq_len: int = 512, head_bits: Optional[float] = None,
-    attn_bits: Optional[float] = None, mlp_bits: Optional[float] = None, expert_bits: Optional[float] = None,
+    attn_bits: Optional[float] = None, mamba_bits: Optional[float] = None,
+    mlp_bits: Optional[float] = None, expert_bits: Optional[float] = None,
     rules: Sequence[Tuple[str, float]] = (), target_bpw: Optional[float] = None, out_scales: bool = True,
     refit_svh: bool = True, damp: float = 0.01, seed: int = 0, workspace_mib: int = 512,
     shard_gib: float = 4.0, resume: bool = False, quantize_head: bool = True, max_experts: Optional[int] = None,
     fast_sram: bool = False, suh_alpha: float = 0.0, svh_gamma: float = 0.0, refine_pass: bool = False,
     per_group_g: bool = False, intra_tile_weights: bool = False, block_actorder: bool = False,
     auto_codebook: bool = False, fisher_json: Optional[str] = None, fisher_safetensors: Optional[str] = None,
-    empirical_bpw: bool = False, homogeneous_moe: bool = False, batch_experts: int = 1,
-    lib_path: Optional[Union[str, Path]] = None, post_check: bool = False, verbose: bool = True,
-    qep_alpha: float = 0.0, qep_damp: float = 0.05, absorb_bias: bool = False,
-    finetune_scales: bool = False, finetune_steps: int = 30,
+    empirical_bpw: bool = False, homogeneous_moe: bool = False, probe_experts: int = 8,
+    batch_experts: int = 1, lib_path: Optional[Union[str, Path]] = None, post_check: bool = False,
+    verbose: bool = True, sequential_qep: bool = False, qep_alpha: float = 0.0, qep_damp: float = 0.05,
+    absorb_bias: bool = False, finetune_scales: bool = False, finetune_steps: int = 30,
+    block_finetune: bool = False, block_finetune_steps: int = 30,
 ) -> Dict[str, Any]:
     """Convert a Hugging Face safetensors checkpoint into a sharded EXL3 checkpoint on Metal/CUDA."""
     src_dir, dst_dir = Path(model_dir), Path(out_dir)
@@ -357,17 +361,21 @@ def convert_model(
             stacked_specs[name] = specs
             layers.extend(specs)
     calib_cfg = CalibrationConfig(
-        backend=backend, calib_file=calib_file, hessian_cache=hessian_cache,
+        backend=("none" if sequential_qep else backend), calib_file=calib_file, hessian_cache=hessian_cache,
         num_samples=calib_samples, seq_len=calib_seq_len,
     )
     runner = CalibrationRunner(calib_cfg)
-    cache: Optional[HessianCache] = runner.run(src_dir, cache_dir=hessian_cache, target_layers=[l.prefix for l in layers])
+    cache: Optional[HessianCache] = (
+        HessianCache(hessian_cache or (dst_dir / ".exl3_qep_cache"))
+        if sequential_qep
+        else runner.run(src_dir, cache_dir=hessian_cache, target_layers=[l.prefix for l in layers])
+    )
     fisher_sens = load_fisher_sensitivities(fisher_json) if fisher_json else None
     chan_sens = load_channel_fisher_map(fisher_safetensors)
     planner = BitBudgetPlanner(
         default_bpw=bpw, codebook=codebook, head_bits=head_bits, attn_bits=attn_bits,
-        mlp_bits=mlp_bits, expert_bits=expert_bits, rules=rules, target_bpw=target_bpw,
-        group_homogeneous_moe=homogeneous_moe,
+        mamba_bits=mamba_bits, mlp_bits=mlp_bits, expert_bits=expert_bits, rules=rules,
+        target_bpw=target_bpw, group_homogeneous_moe=homogeneous_moe,
     )
     plan: Dict[str, float] = {}
     if target_bpw is not None and not empirical_bpw and fisher_sens is not None:
@@ -427,10 +435,21 @@ def convert_model(
             if verbose:
                 mode = "data-free" if qt.stats.data_free else "ldlq"
                 print(f"  [{len(layer_reports)}/{len(layers)}] {prefix} ({qt.k}x{qt.n}, {bits:.1f}bpw) snr={qt.stats.snr_db:.2f} dB ({mode})", flush=True)
+        if prefix in block_ft_overrides["scales"] and _np is not None:
+            suh_ft, svh_ft = block_ft_overrides["scales"][prefix]
+            qt.suh = suh_ft
+            qt.svh = svh_ft
+            qt.suh_bytes = _np.ascontiguousarray(suh_ft, dtype="<f2").tobytes()
+            qt.svh_bytes = _np.ascontiguousarray(svh_ft, dtype="<f2").tobytes()
         bias_name = f"{prefix}.bias"
         if bias_override_f32 is not None and _np is not None:
             bias_f16 = encode_to_f16_bytes(
                 _np.ascontiguousarray(bias_override_f32, dtype="<f4").tobytes(), "F32", pad_len=qt.n
+            )
+        elif bias_name in block_ft_overrides["params"] and _np is not None:
+            bias_f16 = encode_to_f16_bytes(
+                _np.ascontiguousarray(block_ft_overrides["params"][bias_name], dtype="<f4").tobytes(),
+                "F32", pad_len=qt.n,
             )
         elif bias_name in reader.tensors:
             bias_f16 = encode_to_f16_bytes(
@@ -575,13 +594,27 @@ def convert_model(
             processed_names.add(gname)
         return True
 
+    block_ft_overrides: Dict[str, Any] = {"scales": {}, "params": {}, "block_reports": []}
     with Exl3MetalQuantizer(lib_path=lib_path, workspace_mib=workspace_mib) as quantizer:
         if not plan and target_bpw is not None and empirical_bpw:
             fixed = {l.name: fb for l in layers if (fb := planner.fixed_bits_for(l)) is not None}
             plan = probe_and_plan_empirical(
                 quantizer, reader, layers, stacked_specs, cache, target_bpw, codebook, fisher_json,
-                out_scales, fast_sram, suh_alpha, seed, homogeneous_moe, fixed,
+                out_scales, fast_sram, suh_alpha, seed, homogeneous_moe, fixed, probe_experts=probe_experts,
             )
+        if sequential_qep:
+            seqs = load_calibration_tokens(src_dir, calib_file=calib_file, num_samples=calib_samples, seq_len=calib_seq_len)
+            eff_qep_alpha = qep_alpha if qep_alpha > 0.0 else 0.5
+            block_ft_overrides = run_sequential_qep_torch(
+                src_dir, cache, quantizer, plan, seqs, codebook=codebook,
+                qep_alpha=eff_qep_alpha, qep_damp=qep_damp, out_scales=out_scales,
+                refit_svh=refit_svh, damp=damp, seed=seed, fast_sram=fast_sram,
+                suh_alpha=suh_alpha, refine_pass=refine_pass, per_group_g=per_group_g,
+                intra_tile_weights=intra_tile_weights, block_actorder=block_actorder,
+                block_finetune=block_finetune, block_finetune_steps=block_finetune_steps,
+            )
+            if qep_alpha <= 0.0:
+                qep_alpha = eff_qep_alpha
         sibling_groups: Dict[Tuple[str, str, int], List[str]] = {}
         for name in reader.order:
             if name in plan and name not in stacked_specs:
@@ -694,7 +727,18 @@ def convert_model(
                     )
                 continue
             if name not in plan:
-                writer.add_tensor(name, meta.dtype, meta.shape, reader.read_bytes(name))
+                if name in block_ft_overrides["params"] and _np is not None:
+                    arr_f32 = _np.ascontiguousarray(block_ft_overrides["params"][name], dtype=_np.float32)
+                    dt_u = meta.dtype.upper()
+                    if dt_u == "F16":
+                        raw_p = arr_f32.astype("<f2").tobytes()
+                    elif dt_u == "BF16":
+                        raw_p = (arr_f32.view("<u4") >> 16).astype("<u2").tobytes()
+                    else:
+                        raw_p = arr_f32.astype("<f4").tobytes()
+                    writer.add_tensor(name, meta.dtype, meta.shape, raw_p)
+                else:
+                    writer.add_tensor(name, meta.dtype, meta.shape, reader.read_bytes(name))
                 continue
             gk = sibling_group_key(name, meta.shape[1])
             if gk is not None and len(sibling_groups.get(gk, ())) >= 2:
@@ -740,17 +784,19 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         model_dir=args.model, out_dir=args.out, bpw=args.bpw, codebook=args.codebook, backend=args.backend,
         calib_file=args.calib_file, hessian_cache=args.hessian_cache, calib_samples=args.calib_samples,
         calib_seq_len=args.calib_seq_len, head_bits=args.head_bits, attn_bits=args.attn_bits,
-        mlp_bits=args.mlp_bits, expert_bits=args.expert_bits, rules=[parse_rule_spec(r) for r in args.rule],
+        mamba_bits=args.mamba_bits, mlp_bits=args.mlp_bits, expert_bits=args.expert_bits,
+        rules=[parse_rule_spec(r) for r in args.rule],
         target_bpw=args.target_bpw, out_scales=not args.no_out_scales, refit_svh=not args.no_refit,
         damp=args.damp, seed=args.seed, workspace_mib=args.workspace_mib, shard_gib=args.shard_gib,
         resume=args.resume, quantize_head=not args.no_quantize_head, max_experts=args.max_experts,
         fast_sram=args.fast, suh_alpha=args.suh_alpha, svh_gamma=args.svh_gamma, refine_pass=args.refine_pass,
         per_group_g=args.per_group_g, intra_tile_weights=args.intra_tile_weights, block_actorder=args.block_actorder,
         auto_codebook=args.auto_codebook, fisher_json=args.fisher_json, fisher_safetensors=args.fisher_safetensors,
-        empirical_bpw=args.empirical_bpw, homogeneous_moe=args.homogeneous_moe, batch_experts=args.batch_experts,
-        lib_path=args.lib, post_check=args.post_check, verbose=not args.quiet,
-        qep_alpha=args.qep_alpha, qep_damp=args.qep_damp, absorb_bias=args.absorb_bias,
-        finetune_scales=args.finetune_scales, finetune_steps=args.finetune_steps,
+        empirical_bpw=args.empirical_bpw, homogeneous_moe=args.homogeneous_moe, probe_experts=args.probe_experts,
+        batch_experts=args.batch_experts, lib_path=args.lib, post_check=args.post_check, verbose=not args.quiet,
+        sequential_qep=args.sequential_qep, qep_alpha=args.qep_alpha, qep_damp=args.qep_damp,
+        absorb_bias=args.absorb_bias, finetune_scales=args.finetune_scales, finetune_steps=args.finetune_steps,
+        block_finetune=args.block_finetune, block_finetune_steps=args.block_finetune_steps,
     )
     return 0
 

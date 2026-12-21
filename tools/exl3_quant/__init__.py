@@ -46,7 +46,13 @@ from .calibrate import (
     detect_backend,
     load_calibration_tokens,
 )
-from .calibrate_qep import SequentialQepCalibrator, gpu_cross_cov_f64, gpu_gram_f64
+from .calibrate_qep import (
+    SequentialQepCalibrator,
+    gpu_cross_cov_f64,
+    gpu_gram_f64,
+    run_sequential_qep_torch,
+    save_qep_cache_aux,
+)
 from .convert import (
     SafetensorsReader,
     ShardedSafetensorsWriter,
@@ -103,6 +109,8 @@ __all__ = [
     "parse_rule_spec",
     "plan_empirical_mixed_bpw",
     "plan_weighted_mixed_bpw",
+    "run_sequential_qep_torch",
+    "save_qep_cache_aux",
     "unpack_stacked_expert_specs",
     "valid_bpw_for_codebook",
 ]

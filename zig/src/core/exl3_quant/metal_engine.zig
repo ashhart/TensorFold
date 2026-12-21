@@ -308,16 +308,16 @@ pub const Quantizer = struct {
         };
         const total = k_pad * n_pad;
 
-        const sc = try scale_opt.computeDoublyBalancedScales(gpa, w_src, k_pad, n_pad, n_orig, opts.codebook, opts.out_scales, opts.out_sens, opts.svh_gamma, opts.seed);
+        const h_diag_s: ?[]f64 = if (opts.suh_alpha > 0.0 and h_in != null)
+            try scale_opt.extractDiagF64(gpa, if (h_in.? == .f64) h_in.?.f64 else null, if (h_in.? == .f32) h_in.?.f32 else null, k_orig)
+        else
+            null;
+        defer if (h_diag_s) |hd| gpa.free(hd);
+        const sc = try scale_opt.computeDoublyBalancedScalesWeighted(gpa, w_src, k_pad, n_pad, k_orig, n_orig, opts.codebook, opts.out_scales, h_diag_s, opts.suh_alpha, opts.out_sens, opts.svh_gamma, opts.seed);
         errdefer {
             gpa.free(sc.suh);
             gpa.free(sc.svh);
         }
-        if (opts.suh_alpha > 0.0) if (h_in) |hin| {
-            const h_diag = try scale_opt.extractDiagF64(gpa, if (hin == .f64) hin.f64 else null, if (hin == .f32) hin.f32 else null, k_orig);
-            defer gpa.free(h_diag);
-            try scale_opt.applySuhSalience(gpa, sc.suh, k_orig, h_diag, opts.suh_alpha);
-        };
         const suh_orig_refine: ?[]f16 = if (opts.refine_pass and opts.refit_svh) try gpa.dupe(f16, sc.suh) else null;
         defer if (suh_orig_refine) |s| gpa.free(s);
 

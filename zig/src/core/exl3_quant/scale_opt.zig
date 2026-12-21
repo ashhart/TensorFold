@@ -58,6 +58,9 @@ fn runParallel(n_threads: usize, ctx: anytype, comptime func: fn (@TypeOf(ctx), 
     for (threads[0..spawned]) |t| t.join();
 }
 
+/// Doubly-balanced (suh, svh) pre-quantization scales returned by Sinkhorn balancing.
+pub const BalancedScales = struct { suh: []f16, svh: []f16 };
+
 /// Doubly-balanced pre-quant scales via 3 Sinkhorn row/column RMS balancing iterations.
 pub fn computeDoublyBalancedScales(
     gpa: std.mem.Allocator,
@@ -70,7 +73,26 @@ pub fn computeDoublyBalancedScales(
     out_sens: ?[]const f32,
     svh_gamma: f32,
     seed: u64,
-) !struct { suh: []f16, svh: []f16 } {
+) !BalancedScales {
+    return computeDoublyBalancedScalesWeighted(gpa, w_kn, k, n, k, n_orig, codebook, out_scales, null, 0.0, out_sens, svh_gamma, seed);
+}
+
+/// Doubly-balanced pre-quant scales via 3 Sinkhorn passes with optional Hessian row & Fisher col tilts.
+pub fn computeDoublyBalancedScalesWeighted(
+    gpa: std.mem.Allocator,
+    w_kn: []const f32,
+    k: usize,
+    n: usize,
+    k_orig: usize,
+    n_orig: usize,
+    codebook: params.Codebook,
+    out_scales: bool,
+    h_diag: ?[]const f64,
+    suh_alpha: f32,
+    out_sens: ?[]const f32,
+    svh_gamma: f32,
+    seed: u64,
+) !BalancedScales {
     const scales = @import("scales.zig");
     if (k == 0 or n == 0 or k % hadamard_dim != 0 or n % hadamard_dim != 0) return error.InvalidShape;
     if (w_kn.len != try std.math.mul(usize, k, n)) return error.InvalidShape;
@@ -149,6 +171,26 @@ pub fn computeDoublyBalancedScales(
             }
             const geo_mean = @exp(log_sum / @as(f64, @floatFromInt(n_orig)));
             for (0..n_orig) |c| col_tilt[c] /= geo_mean;
+        }
+    };
+
+    // Optional Hessian-salience row tilt on suh[0..k_orig] (preserved across Sinkhorn iterations).
+    const row_tilt = try gpa.alloc(f64, k);
+    defer gpa.free(row_tilt);
+    @memset(row_tilt, 1.0);
+    if (suh_alpha > 0.0 and k_orig > 0) if (h_diag) |hd| {
+        if (hd.len != k_orig) return error.InvalidShape;
+        const med_h = try positiveMedian(gpa, hd);
+        if (med_h > 1.0e-12) {
+            const a_f64: f64 = suh_alpha;
+            var log_sum: f64 = 0.0;
+            for (0..k_orig) |r| {
+                const tv = std.math.clamp(std.math.pow(f64, @max(hd[r], 1.0e-12) / med_h, -a_f64), 0.5, 2.0);
+                row_tilt[r] = tv;
+                log_sum += @log(tv);
+            }
+            const geo_mean = @exp(log_sum / @as(f64, @floatFromInt(k_orig)));
+            for (0..k_orig) |r| row_tilt[r] /= geo_mean;
         }
     };
 
@@ -249,7 +291,7 @@ pub fn computeDoublyBalancedScales(
             for (0..k) |r| {
                 const rr = @sqrt(row_sq[r] * inv_n);
                 if (rr > 1.0e-12) {
-                    const u_norm = std.math.clamp(@max(rr, row_floor) * inv_mean_rrms, min_f16_scale, max_f16_scale);
+                    const u_norm = std.math.clamp(@max(rr, row_floor) * inv_mean_rrms * row_tilt[r], min_f16_scale, max_f16_scale);
                     inv_su_sq[r] = 1.0 / (u_norm * u_norm);
                 } else {
                     inv_su_sq[r] = 0.0;
@@ -265,12 +307,27 @@ pub fn computeDoublyBalancedScales(
     for (0..k) |r| {
         const rr = @sqrt(row_sq[r] * inv_n);
         const eff_rr = if (rr > row_floor) rr else row_floor;
-        suh[r] = clampScaleF16(su_sign[r], eff_rr * inv_mean_rrms);
+        suh[r] = clampScaleF16(su_sign[r], eff_rr * inv_mean_rrms * row_tilt[r]);
     }
     for (0..n) |c| {
         svh[c] = clampScaleF16(sv_sign[c], sv_mag[c] * global_sv);
     }
     return .{ .suh = suh, .svh = svh };
+}
+
+/// Fast check on GPU-reduced per-group [max_abs_bits, max_tile_rms_bits] (len >= 2 * n_groups).
+/// Returns true iff any 128-col group exceeds the guardRotatedClipGroups threshold (or is non-finite).
+pub fn clipStatsNeedGuard(stats_bits: []const u32, n_groups: usize, codebook: params.Codebook) bool {
+    const max_peak = 1.65 * params.codebookMax(codebook);
+    const max_rms = 1.45 * params.codebookRms(codebook);
+    for (0..n_groups) |g| {
+        const max_abs: f64 = @as(f32, @bitCast(stats_bits[2 * g]));
+        const max_tile_rms: f64 = @as(f32, @bitCast(stats_bits[2 * g + 1]));
+        if (!std.math.isFinite(max_abs) or !std.math.isFinite(max_tile_rms)) return true;
+        const guard = @max(1.0, @max(max_abs / max_peak, max_tile_rms / max_rms));
+        if (guard > 1.05 or !std.math.isFinite(guard)) return true;
+    }
+    return false;
 }
 
 /// Guards rotated weights per 128-column Hadamard group so localized outliers never crush normal columns.
@@ -1117,4 +1174,49 @@ test "refitSuhHessian strictly lowers Hessian proxy error on misaligned rows and
     try std.testing.expectApproxEqAbs(@as(f32, 1.0), b_p[0], 1e-5);
     try std.testing.expectApproxEqAbs(@as(f32, 1.0), b_p[1], 1e-5);
     try std.testing.expectApproxEqAbs(@as(f32, 1.0), b_p[2], 1e-5);
+}
+
+test "computeDoublyBalancedScalesWeighted keeps Sinkhorn balance under Hessian row salience" {
+    const gpa = std.testing.allocator;
+    const k: usize = 128;
+    const n: usize = 128;
+    const w = try gpa.alloc(f32, k * n);
+    defer gpa.free(w);
+    const h_diag = try gpa.alloc(f64, k);
+    defer gpa.free(h_diag);
+    var prng = std.Random.DefaultPrng.init(0x51A1_E0CE);
+    for (0..k) |r| {
+        h_diag[r] = if (r < 32) 100.0 else 1.0;
+        for (0..n) |c| {
+            const col_scale: f64 = if (c < 32) 4.0 else 0.5;
+            w[r * n + c] = @floatCast(prng.random().floatNorm(f64) * 0.04 * col_scale);
+        }
+    }
+    const sc = try computeDoublyBalancedScalesWeighted(gpa, w, k, n, k, n, .mul1, true, h_diag, 0.2, null, 0.0, 42);
+    defer gpa.free(sc.suh);
+    defer gpa.free(sc.svh);
+    var hi_sum: f64 = 0.0;
+    var lo_sum: f64 = 0.0;
+    for (0..32) |r| hi_sum += @abs(@as(f64, @floatCast(sc.suh[r])));
+    for (32..k) |r| lo_sum += @abs(@as(f64, @floatCast(sc.suh[r])));
+    try std.testing.expect((hi_sum / 32.0) < (lo_sum / @as(f64, k - 32)) * 0.8);
+
+    // Zero-alpha weighted call must match unweighted computeDoublyBalancedScales bit-for-bit.
+    const sc_base = try computeDoublyBalancedScales(gpa, w, k, n, n, .mul1, true, null, 0.0, 42);
+    defer gpa.free(sc_base.suh);
+    defer gpa.free(sc_base.svh);
+    const sc_zero = try computeDoublyBalancedScalesWeighted(gpa, w, k, n, k, n, .mul1, true, h_diag, 0.0, null, 0.0, 42);
+    defer gpa.free(sc_zero.suh);
+    defer gpa.free(sc_zero.svh);
+    try std.testing.expectEqualSlices(f16, sc_base.suh, sc_zero.suh);
+    try std.testing.expectEqualSlices(f16, sc_base.svh, sc_zero.svh);
+
+    // clipStatsNeedGuard must cleanly accept safe stats and flag peak/RMS/non-finite violations.
+    var safe_bits = [_]u32{ @bitCast(@as(f32, 1.0)), @bitCast(@as(f32, 0.5)), @bitCast(@as(f32, 2.0)), @bitCast(@as(f32, 1.0)) };
+    try std.testing.expect(!clipStatsNeedGuard(&safe_bits, 2, .mul1));
+    safe_bits[2] = @bitCast(@as(f32, 100.0));
+    try std.testing.expect(clipStatsNeedGuard(&safe_bits, 2, .mul1));
+    safe_bits[2] = @bitCast(@as(f32, 1.0));
+    safe_bits[3] = @bitCast(std.math.inf(f32));
+    try std.testing.expect(clipStatsNeedGuard(&safe_bits, 2, .mul1));
 }

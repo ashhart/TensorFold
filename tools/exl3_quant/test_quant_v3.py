@@ -16,11 +16,14 @@ if str(_ROOT) not in sys.path:
 from tools.exl3_quant.block_finetune import finetune_linear_scales
 from tools.exl3_quant.bridge import Exl3MetalQuantizer, dequantize_exl3, find_library
 from tools.exl3_quant.budget import (
-    LayerSpec, effective_bpw, layer_sensitivity_weight, moe_group_key,
+    BitBudgetPlanner, LayerSpec, classify_layer, effective_bpw, is_quantizable_tensor,
+    is_stacked_expert_tensor, layer_sensitivity_weight, moe_group_key,
     plan_empirical_mixed_bpw, plan_weighted_mixed_bpw,
 )
-from tools.exl3_quant.calibrate import HessianAccumulator
-from tools.exl3_quant.calibrate_qep import SequentialQepCalibrator, gpu_gram_f64
+from tools.exl3_quant.calibrate import HessianAccumulator, HessianCache
+from tools.exl3_quant.calibrate_qep import (
+    SequentialQepCalibrator, gpu_cross_cov_f64, gpu_gram_f64, save_qep_cache_aux,
+)
 from tools.exl3_quant.convert import ShardedSafetensorsWriter, convert_model
 from tools.exl3_quant.quant_helpers import (
     QepAccumulator,
@@ -442,6 +445,47 @@ class TestQuantV3Helpers(unittest.TestCase):
             self.assertLessEqual(mse_ft, mse_abs)
             if sum_ft["layers"][0].get("finetuned"):
                 self.assertLess(mse_ft, mse_abs)
+
+    def test_nemotron_h_classification_and_embedding_skip(self) -> None:
+        self.assertFalse(is_quantizable_tensor("backbone.embeddings.weight", (131072, 2688)))
+        self.assertTrue(is_quantizable_tensor("backbone.layers.0.mixer.in_proj.weight", (10304, 2688)))
+        self.assertTrue(is_quantizable_tensor("backbone.layers.0.mixer.out_proj.weight", (2688, 4096)))
+        self.assertEqual(classify_layer("backbone.layers.0.mixer.in_proj.weight"), "mamba")
+        self.assertEqual(classify_layer("backbone.layers.0.mixer.out_proj.weight"), "mamba")
+        self.assertEqual(classify_layer("backbone.layers.1.mixer.shared_experts.up_proj.weight"), "mlp")
+        self.assertEqual(classify_layer("backbone.layers.1.mixer.experts.7.up_proj.weight"), "expert")
+        self.assertEqual(classify_layer("backbone.layers.5.mixer.q_proj.weight"), "attn")
+        self.assertTrue(is_stacked_expert_tensor("backbone.layers.1.mixer.switch_mlp.fc1.weight", (128, 1856, 2688)))
+        planner = BitBudgetPlanner(default_bpw=3.0, mamba_bits=5.0, attn_bits=6.0, expert_bits=2.5)
+        specs = [
+            LayerSpec("backbone.layers.0.mixer.in_proj.weight", 2688, 10304),
+            LayerSpec("backbone.layers.1.mixer.experts.0.up_proj.weight", 2688, 1856),
+            LayerSpec("backbone.layers.5.mixer.q_proj.weight", 2688, 4096),
+        ]
+        plan = planner.plan(specs)
+        self.assertEqual(plan["backbone.layers.0.mixer.in_proj.weight"], 5.0)
+        self.assertEqual(plan["backbone.layers.1.mixer.experts.0.up_proj.weight"], 2.5)
+        self.assertEqual(plan["backbone.layers.5.mixer.q_proj.weight"], 6.0)
+
+    @unittest.skipUnless(np is not None, "numpy required")
+    def test_scale_safe_gram_and_qep_cache_aux(self) -> None:
+        import tempfile
+
+        rng = np.random.default_rng(77)
+        x = (rng.standard_normal((8, 16, 32)) * 1e4).astype(np.float32)
+        gram, n = gpu_gram_f64(x, 32)
+        self.assertEqual(n, 128)
+        x2 = x.reshape(-1, 32).astype(np.float64)
+        np.testing.assert_allclose(gram, x2.T @ x2, rtol=1e-4, atol=1e-2)
+        hq, dc, sx, n2 = gpu_cross_cov_f64(x * 0.95, x, 32)
+        self.assertEqual(n2, 128)
+        self.assertTrue(np.all(np.isfinite(hq)) and np.all(np.isfinite(dc)) and np.all(np.isfinite(sx)))
+        with tempfile.TemporaryDirectory() as td:
+            cache = HessianCache(td)
+            save_qep_cache_aux(cache, "backbone.layers.0.mixer.in_proj", hq / n2, dc / n2, sx / n2, n_samples=n2)
+            loaded = cache.load("backbone.layers.0.mixer.in_proj")
+            self.assertIsNotNone(loaded)
+            self.assertEqual(loaded[1], 32)
 
 
 if __name__ == "__main__":
