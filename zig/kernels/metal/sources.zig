@@ -304,6 +304,7 @@ pub const flashnext_tfq3 = @import("flashnext_tfq3/sources.zig");
 pub const packed_metallib = @import("nemotron_packed_metallib").bytes;
 /// The core lane projection (tensor units): every window row's sums in one weight read, and its row order.
 pub const core_lane_projection = @embedFile("core/lane_projection.metal");
+pub const core_lane_projection_rm = @embedFile("core/lane_projection_rm.metal");
 pub const core_lane_order = @embedFile("core/lane_order.metal");
 /// qk: M5 4-bit g64 products on the loaded lane layout, tf_lane_reg words (core/qk_projection.zig).
 pub const core_qk = @embedFile("core/qk.metal");

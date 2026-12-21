@@ -136,11 +136,13 @@ pub fn source(a: std.mem.Allocator, l: Layout) ![]u8 {
     try text.appendSlice(a, if (l.ranges.len == 0) "  return j;\n}\n" else "  return 0;\n}\n");
     try text.print(a, "#define TF_PRECOMPUTE_SUMS {d}\n", .{@intFromBool(l.precompute_sums)});
     try text.print(a, "#define TF_ROW_BLOCKS {d}\n", .{@intFromBool(l.row_blocks and !l.reg and !l.cooperative and l.rows > 16)});
+    const rm_on = l.reg and l.reg_rm > 1 and l.sk == 1 and l.format.bits == 8 and !l.inline_sums;
     if (l.reg) try text.appendSlice(a, "#define TF_REG 1\n");
-    if (l.reg and l.reg_rm > 1 and l.sk == 1 and l.format.bits == 8 and !l.inline_sums) try text.print(a, "#define TF_REG_RM {d}\n", .{l.reg_rm});
+    if (rm_on) try text.print(a, "#define TF_REG_RM {d}\n", .{l.reg_rm});
     if (l.inline_sums) try text.appendSlice(a, "#define TF_INLINE_SUMS 1\n");
     if (l.y_stride) |s| try text.print(a, "#define TF_YS {d}\n", .{s});
     try text.appendSlice(a, ks.core_lane_projection);
+    if (rm_on) try text.appendSlice(a, ks.core_lane_projection_rm);
     return text.toOwnedSlice(a);
 }
 
@@ -376,7 +378,7 @@ pub const Projection = struct {
         const text = try source(a, kernel_layout);
         defer a.free(text);
         const rm: u8 = if (l.reg and l.reg_rm > 1 and l.sk == 1 and l.format.bits == 8 and !l.inline_sums) l.reg_rm else 1;
-        return @import("lane_compile.zig").projection(a, device, l, text, capacity, .{ .row_mult = rm }, null);
+        return @import("lane_compile.zig").projection(a, device, l, text, capacity, .{ .row_mult = rm, .reg_rm_kernel = rm > 1 }, null);
     }
 
     pub fn deinit(p: Projection) void {

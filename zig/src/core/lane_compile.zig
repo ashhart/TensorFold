@@ -4,7 +4,7 @@ const mtl = @import("metal");
 const lane = @import("lane_projection.zig");
 
 /// A Myelin schedule (lane_projection_myelin.zig); main's kernels compile at the default.
-pub const Schedule = struct { row_mult: u8 = 1, tile_mult: u8 = 1, sg_m: u8 = 1 };
+pub const Schedule = struct { row_mult: u8 = 1, tile_mult: u8 = 1, sg_m: u8 = 1, reg_rm_kernel: bool = false };
 /// Where a failed compile's Metal error text goes; null logs it as main does.
 pub const Capture = struct { buf: []u8, len: *usize };
 
@@ -13,7 +13,8 @@ pub fn projection(a: std.mem.Allocator, device: mtl.Device, l: lane.Layout, text
     defer a.free(adapted);
     const lib = try if (log) |c| mtl.Library.fromSourceWithLog(device, adapted, mtl.CompileOptions.mlx(), c.buf, c.len) else mtl.Library.fromSource(device, adapted, mtl.CompileOptions.mlx());
     defer lib.deinit();
-    const p = try pipeline(device, lib, if (l.reg) "tf_lane_reg" else if (l.cooperative) "tf_lane_pair" else "tf_lane", log);
+    const fn_name = if (sched.reg_rm_kernel) "tf_lane_reg_rm" else if (l.reg) "tf_lane_reg" else if (l.cooperative) "tf_lane_pair" else "tf_lane";
+    const p = try pipeline(device, lib, fn_name, log);
     errdefer p.deinit();
     const need = l.sk * @as(usize, sched.sg_m) * (if (l.cooperative) @as(usize, 64) else 32);
     if (p.simdWidth() != 32 or p.maxThreads() < need) {
