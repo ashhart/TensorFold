@@ -35,6 +35,7 @@ pub const Group = enum {
     affine_slim,
     exl3_hc,
     exl3_mul24,
+    sioq_v098,
 };
 pub const group_count = @typeInfo(Group).@"enum".field_names.len;
 
