@@ -8,7 +8,7 @@ const loop_w = @import("loop4hc_weights.zig");
 const metal_loop = @import("metal_loop4hc.zig");
 const cascade_cfg = @import("hc_cascade_config.zig");
 const cascade_fwd = @import("hc_cascade_forward.zig");
-const state_layout_mod = @import("state_layout.zig");
+const frame_rotation = @import("frame_rotation.zig");
 pub fn Engine(comptime G: type) type {
     const B = G.Storage;
     const Placed = @import("device_weights.zig").Placed(B);
@@ -77,6 +77,8 @@ pub fn Engine(comptime G: type) type {
             }
             e.c = try cfg.parse(a, e.config_text, p);
             e.stage = .config;
+            const split_gdn = try frame_rotation.resolveEngine(G, o.frame_rotation, p);
+            e.o.frame_rotation_metrics = try frame_rotation.resolveMetrics(G, o.frame_rotation, o.frame_rotation_metrics, p);
             _ = try admission.check(&e.c, G.kind, p);
             if (o.loops) |req| if (req < 1 or req > @import("loop4hc_config.zig").max_trained_passes_limit) return p.reject("--loops must be 1 through 4");
             var discovered = try loop_w.discover(a, io, dir, e.c.root);
@@ -96,7 +98,7 @@ pub fn Engine(comptime G: type) type {
             const LoopPlan = struct {
                 adapter: @import("loop4hc_config.zig").Adapter,
                 schedule: @import("loop4hc_config.zig").Schedule,
-                layout: state_layout_mod.Layout,
+                layout: @import("state_layout.zig").Layout,
                 num_passes: usize,
                 weight_bytes: usize,
                 scratch_bytes: usize,
@@ -114,13 +116,16 @@ pub fn Engine(comptime G: type) type {
                 }
                 if (o.capacity == 0 or o.capacity > e.c.context or o.capacity > std.math.maxInt(i32)) return p.reject("--context");
                 const schedule = try @import("loop4hc_config.zig").buildSchedule(adp, num_passes);
-                const layout = try state_layout_mod.Layout.ofSchedule(&e.c, &schedule, o.capacity);
+                const layout = try @import("state_layout.zig").Layout.ofSchedule(&e.c, &schedule, o.capacity);
                 const w_bytes = try loop_w.deviceBytes(adp, num_passes);
                 const s_bytes = try @import("loop4hc_forward.zig").scratchBytes(&e.c, adp, num_passes, try admission.maxBatchRows(o));
                 break :blk .{ .adapter = adp, .schedule = schedule, .layout = layout, .num_passes = num_passes, .weight_bytes = w_bytes, .scratch_bytes = s_bytes };
             } else null;
+            try @import("frame_rotation.zig").rejectLoopSchedule(split_gdn, want_passes, p);
             var hc_plan = try cascade_fwd.planOpen(G, a, io, dir, &e.c, o, want_passes, p);
             defer if (hc_plan) |*hp| hp.deinit(a);
+            try @import("frame_rotation.zig").rejectHcCascade(split_gdn, hc_plan != null, p);
+
             const use_utq = e.c.quant.mode == .utq;
             const use_exl3 = e.c.quant.mode == .exl3;
             const use_tfp6 = if (@hasDecl(G, "usesTfp6")) !fitq_marked and !use_exl3 and !use_utq and e.c.experts > 0 and G.usesTfp6(a, io, dir) else false;
@@ -161,6 +166,7 @@ pub fn Engine(comptime G: type) type {
             const total = try std.math.add(usize, bytes, expert_bytes);
             var placed_options = e.o;
             placed_options.embedding = placement.embedding;
+            var standard_layout = try frame_rotation.layoutFor(&e.c, e.o.capacity, split_gdn, e.o.window, if (loop_plan) |lp| lp.layout else null);
             const mapped = if (G.kind == .metal and o.mapped != null)
                 try @import("core").safetensors.mapped_tables.bytes(e.reader.header)
             else
@@ -171,19 +177,24 @@ pub fn Engine(comptime G: type) type {
                 e.o = selection.options;
                 e.plan = selection.plan;
                 e.mapped_selection = selection;
+                standard_layout = try frame_rotation.layoutFor(&e.c, e.o.capacity, split_gdn, e.o.window, if (loop_plan) |lp| lp.layout else null);
             } else e.plan = if (loop_plan) |lp|
                 try admission.Plan.makeWithLayout(&e.c, G.kind, try std.math.add(u64, total, lp.weight_bytes), lp.layout, lp.scratch_bytes, placed_options, p)
             else if (hc_plan) |hp|
-                try cascade_fwd.makePlan(&e.c, G.kind, total, hp, placed_options, p)
+                try cascade_fwd.makePlan(&e.c, G.kind, total, hp, standard_layout, placed_options, p)
+            else if (split_gdn and @hasDecl(G, "planForRotation"))
+                try G.planForRotation(b, &e.c, total, standard_layout, placed_options, p)
+            else if (split_gdn)
+                try admission.Plan.makeWithRotation(&e.c, G.kind, total, standard_layout, e.o.window, 0, placed_options, p)
             else if (@hasDecl(G, "planFor"))
                 try G.planFor(b, &e.c, total, placed_options, p)
             else blk: {
-                break :blk admission.Plan.make(&e.c, G.kind, total, placed_options, p) catch |err| inner: {
+                break :blk admission.Plan.makeWithLayout(&e.c, G.kind, total, standard_layout, 0, placed_options, p) catch |err| inner: {
                     if (err == error.Qwen4PathDoesNotFit and placed_options.ane_columns != 0) {
                         std.log.warn("qwen4: the ANE share does not fit the device budget; prompts run on the GPU alone", .{});
                         e.o.ane_columns = 0;
                         placed_options.ane_columns = 0;
-                        break :inner try admission.Plan.make(&e.c, G.kind, total, placed_options, p);
+                        break :inner try admission.Plan.makeWithLayout(&e.c, G.kind, total, standard_layout, 0, placed_options, p);
                     }
                     return err;
                 };
@@ -243,18 +254,7 @@ pub fn Engine(comptime G: type) type {
             // The budget allows allocation rounding to the backend's word (Vulkan: 4 bytes).
             e.scratch = try Scratch.open(b, e.plan.scratch, std.mem.alignForward(u64, e.plan.scratch, 16));
             e.stage = .scratch;
-            const slot_layout = if (loop_plan) |lp| lp.layout else try state_layout_mod.Layout.of(&e.c, e.o.capacity);
-            e.slots = try a.alloc(Slot, e.o.streams);
-            e.stage = .slots;
-            for (e.slots) |*slot| {
-                var state = try State.openWithLayout(a, b, &e.c, slot_layout, e.o.window, e.plan.state);
-                const last = b.allocate(e.plan.last_logits) catch |err| {
-                    state.deinitDrained();
-                    return err;
-                };
-                slot.* = .{ .state = state, .last = last };
-                e.created += 1;
-            }
+            try frame_rotation.openSlots(e, standard_layout, split_gdn);
             return e;
         }
         fn atLeast(e: *const Self, stage: Stage) bool {
@@ -286,9 +286,15 @@ pub fn Engine(comptime G: type) type {
         }
         pub fn close(e: *Self) !void {
             try e.backend.drain();
+            frame_rotation.reportMetrics(State_.RotationMetrics, e.slots[0..e.created], e.o.frame_rotation_metrics);
             const a = e.a;
             e.drop();
             a.destroy(e);
+        }
+        pub fn pendingDeviceReservation(e: *const Self) !u64 {
+            const state = try frame_rotation.pendingDeviceReservation(e.slots[0..e.created]);
+            const projection = if (comptime @hasDecl(G, "pendingProjectionReservation")) e.gpu.pendingProjectionReservation() else 0;
+            return std.math.add(u64, state, projection);
         }
         pub fn lease(e: *Self) !*Slot {
             if (!e.healthy()) return error.Qwen4EngineFailed;
@@ -354,6 +360,7 @@ pub fn Engine(comptime G: type) type {
         }
         fn forwardRowsFull(e: *Self, items: []const Segment, selection: @import("arena.zig").HeadRows, apply_bridges: bool, is_prefill: bool, skip_taps: bool, after: anytype, p: *cfg.Problem) !void {
             if (!e.healthy()) return error.Qwen4EngineFailed;
+            try frame_rotation.rejectTrace(G, e, items);
             if (comptime G.kind == .cuda and @hasDecl(G, "has_decode_graph") and G.has_decode_graph) {
                 if (try @import("cuda_decode_graph.zig").tryForwardM1(e, items, selection, is_prefill, after, p)) return;
             }
@@ -366,7 +373,7 @@ pub fn Engine(comptime G: type) type {
             if (e.trace != null and (head_rows.start != 0 or head_rows.count != count)) return error.Qwen4HeadTraceRequiresAll;
             for (items) |item| {
                 _ = try e.own(item.state);
-                try item.state.canBeginMode(item.tokens.len, last_only);
+                try item.state.canBeginCommitMode(item.tokens.len, last_only, item.commit_mode);
                 for (item.tokens) |token| if (token >= e.c.vocab) return error.TokenOutOfRange;
             }
             var local: @import("verifier_plan.zig").Plan = .{};
@@ -393,7 +400,7 @@ pub fn Engine(comptime G: type) type {
             var patch_count: usize = 0;
             var patch_off: usize = 0;
             for (items) |item| {
-                if (item.state.vision) |vis| {
+                if (item.state.visionValue()) |vis| {
                     const p0 = item.state.base_pos;
                     const n = item.tokens.len;
                     for (vis.spans) |sp| {
@@ -530,6 +537,7 @@ pub fn Engine(comptime G: type) type {
         /// Greedy-only forward writes exact head picks to the existing drawer output.
         pub fn forwardGreedy(e: *Self, items: []const Segment, out_buffer: B.Buffer, out_offset: usize, p: *cfg.Problem) !void {
             if (!e.healthy()) return error.Qwen4EngineFailed;
+            try frame_rotation.rejectTrace(G, e, items);
             if (!e.canFusedArgmax()) return error.Qwen4FusedArgmaxUnavailable;
             var batch: Batch = .{ .items = items };
             const count = try batch.count();
@@ -569,21 +577,13 @@ pub fn Engine(comptime G: type) type {
             for (items) |item| (try e.own(item.state)).has_logits = false;
         }
         pub fn keep(e: *Self, slot: *Slot, count: usize) !void {
-            if (!e.healthy()) return error.Qwen4EngineFailed;
-            _ = try e.own(&slot.state);
-            const all = count == slot.state.rows;
-            slot.state.keep(count) catch |err| {
-                e.fail();
-                return err;
-            };
-            if (!all) slot.has_logits = false;
-            slot.phase.commit(count);
+            return frame_rotation.keep(G, e, slot, count);
         }
         /// Release keeps storage warm until the drained idle owner or teardown reclaims it.
         pub fn release(e: *Self, slot: *Slot) !void {
             _ = try e.own(&slot.state);
             if (slot.state.rows != 0) try e.keep(slot, 0);
-            slot.state.vision = null;
+            slot.state.setVision(null);
             slot.leased = false;
             slot.has_logits = false;
             slot.phase.reset();

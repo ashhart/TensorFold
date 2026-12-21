@@ -120,6 +120,7 @@ pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
     runner.addImport("gpu_memory", @import("gpu_memory.zig").module(b, target));
     runner.addImport("core", mods.core);
     runner.addImport("qwen4", native.engines.import_table.get("qwen4").?);
+    @import("qwen4_device.zig").cuda(b, target, optimize, cuda, mods.core, native.engines.import_table.get("qwen4").?, mods.lanes);
     runner.addImport("lanes", mods.lanes);
     runner.addImport("nemotron", mods.nemotron);
     runner.addImport("engine_api", mods.api); // #2349: the prompt cache and handover bundles, for the handover gate
@@ -248,12 +249,10 @@ const kolibri1Module = @import("kolibri.zig").module;
 fn radioModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, cuda: *std.Build.Module, core: *std.Build.Module, lanes: *std.Build.Module) *std.Build.Module {
     return b.createModule(.{ .root_source_file = b.path("zig/src/families/radio/radio.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "core", .module = core }, .{ .name = "lanes", .module = lanes } } });
 }
-
 /// The Qwen-VL tower on CUDA that Qwen and Flash Next share, one module for a build so both import the same one.
 fn qwenVisionModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, cuda: *std.Build.Module, core: *std.Build.Module, lanes: *std.Build.Module) *std.Build.Module {
     return b.createModule(.{ .root_source_file = b.path("zig/src/vision/qwen_cuda.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "core", .module = core }, .{ .name = "lanes", .module = lanes } } });
 }
-
 /// The checkpoint subcommands' module: `models`, `info` and `pull` over the CUDA families.
 pub fn checkpointCli(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, strip: ?bool, engines_mod: *std.Build.Module, core: *std.Build.Module) *std.Build.Module {
     const cli = b.createModule(.{ .root_source_file = b.path("zig/src/cli/cli.zig"), .target = target, .optimize = optimize, .link_libc = true, .strip = strip, .imports = &.{ .{ .name = "native_engines", .module = engines_mod }, exlr8_build.cliImport(b, target, optimize, core), .{ .name = "core", .module = core } } });
@@ -262,7 +261,6 @@ pub fn checkpointCli(b: *std.Build, target: std.Build.ResolvedTarget, optimize: 
     _ = @import("hexagon.zig").addCheckpoint(b, cli, target, optimize, core);
     return cli;
 }
-
 /// `zig build native`: tensorfold-native with the CUDA engines into zig-out/native/bin, as the Metal build makes it.
 pub fn nativeServer(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, cuda: *std.Build.Module, core: *std.Build.Module, lanes: *std.Build.Module, nemotron: *std.Build.Module, heat: *std.Build.Module, qwen35: *std.Build.Module, qwen_vision: *std.Build.Module, tokenizer: *std.Build.Module, living: *std.Build.Module, build_options: *std.Build.Step.Options, install_native: bool, strip: ?bool) *std.Build.Step.Compile {
     const m = engines(b, target, optimize, cuda, core, lanes, nemotron, heat, qwen35, qwen_vision);
@@ -462,6 +460,9 @@ pub fn hostTests(b: *std.Build, draft_ids: *std.Build.Module, build_options: *st
     @import("rows_host.zig").tests(b, native_modules.api, step);
     const native = native_modules.engines;
     b.step("test-metal-idle-residency-cuda-host", "Native CUDA injected idle hold and verify-sink startup refusals without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = native, .filters = &.{ "metal idle hold startup:", "verify sink startup:" } })).step);
+    const qwen4_factory = b.addRunArtifact(b.addTest(.{ .root_module = native, .filters = &.{"isQwen4 routes 35B"} }));
+    b.step("test-qwen4-cuda-factory-host", "Qwen4 serving factory ownership for 35B quant packs without devices").dependOn(&qwen4_factory.step);
+    step.dependOn(&qwen4_factory.step);
     b.step("test-cuda-product-dispatch-host", "CUDA pipeline and selected product refusals without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = native, .filters = &.{"cuda pipeline dispatch:"} })).step);
     b.step("test-inkling2-cuda-capabilities-host", "Inkling grammar offer through the native host and server engine info").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = native, .filters = &.{"Inkling grammar capability:"} })).step);
     const inkling_dflash2 = b.addRunArtifact(b.addTest(.{ .root_module = native, .filters = &.{ "Inkling 2 Mini admits", "CUDA DFlash2 target compatibility" } }));
@@ -555,7 +556,6 @@ pub fn hostTests(b: *std.Build, draft_ids: *std.Build.Module, build_options: *st
     const check_native = nativeServer(b, cuda_target, .debug, check_cuda, check_mods.core, check_mods.lanes, check_mods.nemotron, check_mods.heat, check_mods.qwen35, check_mods.qwen_vision, check_mods.tokenizer, check_mods.living, build_options, false, null);
     b.step("check-native-cuda-host", "Compile the real native CUDA server without kernels or GPU execution").dependOn(&check_native.step);
     b.step("compile-config-server", "Compile the actual CUDA server config entry point without installing or running").dependOn(&check_native.step);
-
     const offer_tests = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/native/cuda_vision_offer.zig"), .target = host, .link_libc = true, .imports = &.{ .{ .name = "engine_api", .module = native_modules.api }, .{ .name = "nemotron", .module = mods.nemotron }, .{ .name = "qwen35", .module = mods.qwen35 } } }), .filters = if (video_filter) |f| &.{f} else &.{} }));
     offer_tests.has_side_effects = true;
     video_step.dependOn(&offer_tests.step);

@@ -188,6 +188,7 @@ test {
     _ = @import("kv_pages_test.zig");
     _ = @import("kv_runs_test.zig");
     _ = @import("state_test.zig");
+    _ = @import("frame_rotation_test.zig");
     _ = @import("batch_state_test.zig");
     _ = @import("engine_test.zig");
     _ = @import("idle_buffers_test.zig");

@@ -4254,6 +4254,8 @@ Tools: fail closed on incomplete filtered restart checks in exact_restarts. Than
 
 - Kernel contract: refreshed the stale sm_121 register records for DeepSeek x3ld and Qwen4 EXLR8 jobs to the values measured on GB10 (records only).
 
+- Qwen4 standalone CUDA: add opt-in `TF_QWEN4_GDN_FRAME_ROTATION=1` for ownership-rotated FP32 GDN frames and lazy accepted-prefix rollback projections; Flash Next CUDA keeps its existing state path (#6556)
+
 - Serving: opt-in `TENSORFOLD_PREFILL_BETWEEN=N` feeds a long prompt in whole prefill steps of at most N rows between decode rounds, within the prefill budget, so live streams keep decoding; off by default, tokens unchanged.
 
 - Kernel contract: the Qwen4 DFlash2 Metal norm check compares NaNs by class like the other Metal contracts, so it passes on M5 Ultra; finite values still compared bit for bit.

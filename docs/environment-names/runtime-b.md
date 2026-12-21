@@ -73,6 +73,8 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_QWEN4_FAST_PROJ` | release, tool, test | other |
 | `TF_QWEN4_FUSED_ARGMAX` | release, tool, test | other |
 | `TF_QWEN4_FUSED_ROUTER` | release, tool, test | other |
+| `TF_QWEN4_GDN_FRAME_ROTATION_METRICS` | release, tool, test | logs |
+| `TF_QWEN4_GDN_FRAME_ROTATION` | release, tool, test | logs |
 | `TF_QWEN4_HC_CACHE` | release, tool, test | other |
 | `TF_QWEN4_HC_INT8` | release, tool, test | other |
 | `TF_QWEN4_INT8_DENSE` | release, tool, test | other |

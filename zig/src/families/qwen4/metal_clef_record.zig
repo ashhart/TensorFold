@@ -50,7 +50,7 @@ pub fn forward(e: anytype, state: anytype, stream: anytype, joint: anytype, req:
             e.fail();
         }
     }
-    try state.beginMode(n, true);
+    try state.beginMode(n, true, .full_or_zero);
     for (0..40) |layer| {
         const l = e.model.layers[layer];
         o.finished = layer;

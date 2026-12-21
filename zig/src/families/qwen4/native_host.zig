@@ -2,6 +2,7 @@
 const std = @import("std");
 const cuda_prefill = @import("cuda_prefill.zig");
 const cfg = @import("config.zig");
+const admission = @import("native_admission.zig");
 pub const formats: []const []const u8 = &.{ "exlr8", "bf16", "mlx-q4g32", "mlx-q4g64", "mlx-q4g128", "mlx-q8g32", "mlx-q8g64", "mlx-q8g128", "modelopt-fp8", "modelopt-nvfp4", "fp8-block128" };
 pub fn refusal(o: anytype) ?[]const u8 {
     return refusalFor(o, .cuda);
@@ -314,6 +315,7 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
             if (!h.wrap_ready and o.drafts and c.mtp_layers > 0 and (o.mtp_drafts orelse default_mtp_depth) > 0) mtp: {
                 var why: cfg.Problem = .{};
                 const room_now = platform.room(a, io) catch 0;
+                const mtp_budget = admission.mtpBudget(room_now, cache, try e.pendingDeviceReservation());
                 // the default reads the prompt in long head passes; an explicit depth keeps a pass a prompt step
                 const absorb_rows: usize = if (o.mtp_drafts == null) Mtp.prompt_rows else e.o.window;
                 const ring = if (cuda_window == 0) 0 else blk: {
@@ -321,7 +323,7 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
                     const rows = E.ringRows(width, @min(absorb_rows, e.o.capacity));
                     break :blk try std.math.mul(usize, e.o.streams * rows, e.c.wide() * 2);
                 };
-                h.mtp = Mtp.load(a, e, &h.adapter, o.mtp_drafts orelse default_mtp_depth, absorb_rows, room_now -| cache -| ring, &why) catch |err| {
+                h.mtp = Mtp.load(a, e, &h.adapter, o.mtp_drafts orelse default_mtp_depth, absorb_rows, mtp_budget -| ring, &why) catch |err| {
                     std.log.warn("Qwen4: MTP drafting is off ({s}); copied drafts remain", .{if (why.name().len > 0) why.name() else @errorName(err)});
                     break :mtp;
                 };
@@ -375,9 +377,8 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
         /// Streams the opened budget would hold at 4K, 16K and 32K of context each: a startup estimate.
         fn capacityOf(c: *const cfg.Config, e: anytype) Api.stream_capacity.Estimate {
             const sc = Api.stream_capacity;
-            const admission = @import("native_admission.zig");
             var costs: [sc.contexts.len]u64 = undefined;
-            for (&costs, sc.contexts) |*b, ctx| b.* = admission.streamBytes(c, e.o.window, ctx) catch 0;
+            for (&costs, sc.contexts) |*b, ctx| b.* = admission.streamBytesMode(c, e.o.window, ctx, e.slots[0].state.hasFrameRotation()) catch 0;
             return sc.estimate(admission.streamRoom(e.plan, e.o), costs, admission.max_streams);
         }
         fn policyOf(c: *const cfg.Config, e: anytype) []const u8 {

@@ -3,7 +3,8 @@ const std = @import("std");
 pub fn Batch(comptime S: type) type {
     return struct {
         const Self = @This();
-        pub const Segment = struct { state: *S, tokens: []const u32 };
+        pub const CommitMode = if (@hasDecl(S, "CommitMode")) S.CommitMode else enum { full_or_zero, arbitrary_prefix };
+        pub const Segment = struct { state: *S, tokens: []const u32, commit_mode: CommitMode = .arbitrary_prefix };
         items: []const Segment,
         last_only: bool = false,
         pub fn segments(b: *const Self) []const Segment {
@@ -24,13 +25,11 @@ pub fn Batch(comptime S: type) type {
         }
         pub fn begin(b: *Self) !void {
             _ = try b.count();
-            if (comptime @hasDecl(S, "canBeginMode")) {
-                if (b.last_only and b.items.len == 1) {
-                    try b.items[0].state.canBeginMode(b.items[0].tokens.len, true);
-                    errdefer b.poison();
-                    try b.items[0].state.beginMode(b.items[0].tokens.len, true);
-                    return;
-                }
+            if (comptime @hasDecl(S, "canBeginCommitMode")) {
+                for (b.items) |item| try item.state.canBeginCommitMode(item.tokens.len, b.last_only and b.items.len == 1, item.commit_mode);
+                errdefer b.poison();
+                for (b.items) |item| try item.state.beginMode(item.tokens.len, b.last_only and b.items.len == 1, item.commit_mode);
+                return;
             }
             for (b.items) |item| try item.state.canBegin(item.tokens.len);
             errdefer b.poison();

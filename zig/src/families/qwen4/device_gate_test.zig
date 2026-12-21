@@ -19,6 +19,14 @@ test "Qwen4 device gate: same capture, oracle, state seams and lane checks on th
     try @import("device_gate.zig").Gate(n.G, D, @import("core").lanes, read).runAll(std.testing.allocator, std.testing.io, &b, n.Loader{}, &d);
     try std.testing.expectEqual(@as(usize, 0), b.held);
 }
+test "Qwen4 device gate: split recurrent rotation, concurrent references, prefill and trace refusal on host" {
+    const was = swap(.failures);
+    defer f.say = was;
+    var b: n.B = .{};
+    var d: D = .{};
+    try @import("device_gate.zig").Gate(n.G, D, @import("core").lanes, read).runFrameRotation(std.testing.allocator, std.testing.io, &b, n.Loader{}, &d);
+    try std.testing.expectEqual(@as(usize, 0), b.held);
+}
 test "Qwen4 device gate: one wrong logit or GPU token cannot pass" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();

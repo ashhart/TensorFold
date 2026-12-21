@@ -3,7 +3,7 @@ const std = @import("std");
 const wo = @import("core").weight_only;
 pub const Gate = enum(c_int) { silu, sigmoid };
 pub const Control = @import("gdn_control_source.zig").Control;
-pub const Params = struct { rows: usize, keys: usize, values: usize, eps: f32, gate: Gate = .silu, weight_flags: u4 = 3, row_stride: usize = 0, final_only: bool = false };
+pub const Params = struct { rows: usize, keys: usize, values: usize, eps: f32, gate: Gate = .silu, weight_flags: u4 = 3, row_stride: usize = 0, state_stride: ?usize = null, final_only: bool = false };
 /// Widened storage retains checkpoint dtypes at the convolution and norm rounding nodes.
 pub fn weightFlags(conv_bf16: bool, norm_bf16: bool) u4 {
     return @as(u4, if (norm_bf16) 3 else 7) | @as(u4, if (conv_bf16) 8 else 0);
@@ -17,7 +17,9 @@ pub fn sizes(p: Params) !Sizes {
     if (channels > std.math.maxInt(c_int) / 4 or width > std.math.maxInt(c_int)) return error.Qwen4GdnShape;
     const state = try std.math.mul(usize, p.values, 128 * 128 * 4);
     const conv = try std.math.mul(usize, channels, 6);
-    if (p.row_stride != 0 and (p.row_stride < @max(state, conv) or p.row_stride % 16 != 0)) return error.Qwen4GdnShape;
+    if (p.row_stride != 0 and (p.row_stride < conv or p.row_stride % 16 != 0)) return error.Qwen4GdnShape;
+    const state_stride = try recurrenceStride(p, state);
+    if (state_stride != 0 and (state_stride < state or state_stride % 16 != 0)) return error.Qwen4GdnShape;
     return .{
         .projection = try std.math.mul(usize, try std.math.mul(usize, p.rows, width), 2),
         .conv_state = try std.math.mul(usize, channels, 6),
@@ -31,6 +33,15 @@ pub fn sizes(p: Params) !Sizes {
     };
 }
 pub fn extent(p: Params, bytes: usize) !usize {
+    if (p.rows == 0) return error.Qwen4GdnShape;
+    if (p.final_only) return bytes;
+    return std.math.add(usize, try std.math.mul(usize, p.rows - 1, try recurrenceStride(p, bytes)), bytes);
+}
+pub fn recurrenceStride(p: Params, bytes: usize) !usize {
+    if (p.state_stride) |stride| return stride;
+    return if (p.row_stride == 0) bytes else p.row_stride;
+}
+pub fn convExtent(p: Params, bytes: usize) !usize {
     if (p.rows == 0) return error.Qwen4GdnShape;
     if (p.final_only) return bytes;
     return std.math.add(usize, try std.math.mul(usize, p.rows - 1, if (p.row_stride == 0) bytes else p.row_stride), bytes);
@@ -54,7 +65,7 @@ pub fn saveConvMode(backend: anytype, p: Params, dest: anytype, projection: anyt
         }
         return;
     }
-    if (dest.len < try extent(p, z.conv_state) or projection.len < z.projection or prior.len < z.conv_state) return error.Qwen4GdnBuffer;
+    if (dest.len < try convExtent(p, z.conv_state) or projection.len < z.projection or prior.len < z.conv_state) return error.Qwen4GdnBuffer;
     inline for (.{ dest, projection, prior }) |v| {
         _ = std.math.add(usize, v.offset, v.len) catch return error.Qwen4GdnBuffer;
     }
@@ -72,7 +83,7 @@ pub fn saveConvCols(comptime C: type, copy_cols: ?C.Function, backend: anytype, 
     const width = z.conv_state / 3;
     const input_stride = z.projection / p.rows;
     const stride = if (p.row_stride == 0) z.conv_state else p.row_stride;
-    if (dest.len < try extent(p, z.conv_state) or projection.len < z.projection or prior.len < z.conv_state) return error.Qwen4GdnBuffer;
+    if (dest.len < try convExtent(p, z.conv_state) or projection.len < z.projection or prior.len < z.conv_state) return error.Qwen4GdnBuffer;
     for (0..3) |tap| {
         const prior_rows = 2 - tap;
         for (0..prior_rows) |r| {
@@ -220,7 +231,7 @@ pub fn Kernels(comptime cuda: type) type {
             args.add(@as(c_int, @backingInt(p.gate)));
             args.add(@as(c_int, p.weight_flags));
             if (!p.final_only) {
-                const stride_f32: u64 = if (last_only) 0 else @intCast((if (p.row_stride == 0) (try sizes(p)).state else p.row_stride) / 4);
+                const stride_f32: u64 = if (last_only) 0 else @intCast(try recurrenceStride(p, (try sizes(p)).state) / 4);
                 args.add(stride_f32);
             }
             if (control != .production) args.add(@as(c_int, @intCast(repeat)));

@@ -287,14 +287,47 @@ fn auditLaunch(launch: limits.CudaLaunch, sm: u32) limits.CudaLaunch {
     return launch;
 }
 
-/// kernel-contract-limits DIR: each record against DIR's fatbins; a RECORD line keeps the record for SMs not built.
+/// Optional SMS and IMAGE narrow checks; RECORD rows retain unselected SM measurements.
 fn keep(a: std.mem.Allocator, line: *std.ArrayList(u8), r: registry.CudaRecord, compiler: ?limits.Nvcc, i: usize) !void {
     const u = registry.usageFor(r, compiler)[i];
     try line.print(a, ".{{ .regs = {d}, .static = {d}, .bound = {d} }}, ", .{ u.regs, u.static, u.bound });
 }
 
-pub fn fatbins(gpu: check.Gpu, dir: []const u8) !void {
+const TargetSelection = struct {
+    indices: [limits.sms.len]usize = undefined,
+    len: usize = 0,
+};
+
+fn selectTargets(raw: ?[]const u8) !TargetSelection {
+    var selected: TargetSelection = .{};
+    if (raw) |text| {
+        var parts = std.mem.splitScalar(u8, text, ',');
+        while (parts.next()) |part| {
+            if (part.len == 0) return error.InvalidSmSelection;
+            const sm = std.fmt.parseInt(u32, part, 10) catch return error.InvalidSmSelection;
+            const index = for (limits.sms, 0..) |target, i| {
+                if (target.sm == sm) break i;
+            } else return error.UnsupportedSmSelection;
+            for (selected.indices[0..selected.len]) |prior| {
+                if (prior == index) return error.DuplicateSmSelection;
+            }
+            if (selected.len == selected.indices.len) return error.InvalidSmSelection;
+            selected.indices[selected.len] = index;
+            selected.len += 1;
+        }
+        if (selected.len == 0) return error.InvalidSmSelection;
+    } else {
+        for (limits.sms, 0..) |_, i| {
+            selected.indices[selected.len] = i;
+            selected.len += 1;
+        }
+    }
+    return selected;
+}
+
+pub fn fatbins(gpu: check.Gpu, dir: []const u8, sms: ?[]const u8, only_image: ?[]const u8) !void {
     const a = gpu.gpa;
+    const selected = try selectTargets(sms);
     var n: usize = 0;
     var said: ?limits.Nvcc = null;
     const mode_path = try std.fmt.allocPrint(a, "{s}/norms.fatbin", .{dir});
@@ -311,8 +344,23 @@ pub fn fatbins(gpu: check.Gpu, dir: []const u8) !void {
         volta = volta or img.sm == 70;
         for (limits.sms) |t| release = release or img.sm == t.sm;
     }
+    if (sms != null) for (selected.indices[0..selected.len]) |i| {
+        const sm = limits.sms[i].sm;
+        const found = for (mode_images) |img| {
+            if (img.sm == sm) break true;
+        } else false;
+        if (!found) {
+            std.debug.print("FAIL kernel-contract-limits: requested sm_{d} is absent from {s}/norms.fatbin\n", .{ sm, dir });
+            return error.SelectedSmMissing;
+        }
+    };
     if (!release and !thor and !volta) return error.NoKnownSmInFatbins;
+    var matched_image = only_image == null;
     if (release or thor) for (registry.all_cuda ++ registry.cuda_controls, 0..) |r, idx| {
+        if (only_image) |name| {
+            if (!std.mem.eql(u8, r.launch.image, name)) continue;
+            matched_image = true;
+        }
         const control = idx >= registry.all_cuda.len;
         const any_target = for (limits.sms, 0..) |target, index| {
             if (registry.targetDecision(r, target, r.usage[index]) == .applicable) break true;
@@ -334,7 +382,8 @@ pub fn fatbins(gpu: check.Gpu, dir: []const u8) !void {
         const compiler: ?limits.Nvcc = if (imgs.len > 0) try contract.cubin.release(a, imgs[0].elf) else null;
         var line: std.ArrayList(u8) = .empty;
         defer line.deinit(a);
-        if (release) for (limits.sms, 0..) |t, i| {
+        if (release) for (selected.indices[0..selected.len]) |i| {
+            const t = limits.sms[i];
             const decision = registry.targetDecision(r, t, r.usage[i]);
             if (!control and decision != .applicable) {
                 std.debug.print("N/A limits {s} sm_{d}: {t}\n", .{ r.launch.name, t.sm, decision });
@@ -414,6 +463,10 @@ pub fn fatbins(gpu: check.Gpu, dir: []const u8) !void {
     if (volta) for (contract.volta_cuda_records.sm70 ++ registry.cuda_controls) |r| {
         const control = std.mem.startsWith(u8, r.launch.name, "control");
         const img_name = imageForSm(r.launch.image, 70);
+        if (only_image) |name| {
+            if (!std.mem.eql(u8, img_name, name)) continue;
+            matched_image = true;
+        }
         const path = try std.fmt.allocPrint(a, "{s}/{s}.fatbin", .{ dir, img_name });
         defer a.free(path);
         const bytes = try std.Io.Dir.cwd().readFileAlloc(gpu.io, path, a, .limited(1 << 28));
@@ -453,8 +506,17 @@ pub fn fatbins(gpu: check.Gpu, dir: []const u8) !void {
             if (problems != 0) std.debug.print("{s}", .{out.items});
         }
     };
+    if (!matched_image) return error.NoLaunchRecordsForImage;
     try check.expect(n == 0, "kernel-contract-limits: {d} problems", .{n});
-    if (volta and !release and !thor) {
+    if (only_image) |name| {
+        if (sms) |targets| {
+            check.pass("kernel-contract-limits: every registered {s} launch fits selected SMs {s}, every control red", .{ name, targets });
+        } else {
+            check.pass("kernel-contract-limits: every registered {s} launch fits compiled release SMs, every control red", .{name});
+        }
+    } else if (sms) |targets| {
+        check.pass("kernel-contract-limits: every registered launch fits selected SMs {s}, every control red", .{targets});
+    } else if (volta and !release and !thor) {
         check.pass("kernel-contract-limits: every registered launch fits sm_70 from compiled cubins, every control red", .{});
     } else if (thor and !release and !volta) {
         check.pass("kernel-contract-limits: every registered launch fits sm_110 from compiled cubins, every control red", .{});

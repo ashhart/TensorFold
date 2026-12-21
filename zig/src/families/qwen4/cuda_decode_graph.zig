@@ -177,7 +177,7 @@ pub fn runDecodeM1(
     if (!e.healthy()) return error.Qwen4EngineFailed;
     if (e.gpu.hc_opt.embed_bcast == null) return false;
     if (e.trace != null or e.gpu.profile != null or e.loop4hc != null or e.hc_cascade != null or e.features) return false;
-    if (slot.state.vision != null or e.c.hidden != 2048 or e.c.streams != 4 or e.c.ple_count > 1) return false;
+    if (slot.state.hasFrameRotation() or slot.state.visionValue() != null or e.c.hidden != 2048 or e.c.streams != 4 or e.c.ple_count > 1) return false;
     if (token >= e.c.vocab) return error.TokenOutOfRange;
     try slot.state.canBeginMode(1, false);
     const greedy = out_buf != null;

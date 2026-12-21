@@ -7,6 +7,7 @@ const tiles = @import("projection_tile_records.zig");
 const hcn = @import("qwen4_hcn_rows.zig");
 const m1_opt = @import("qwen4_m1_opt_records.zig");
 const utq_cuda = @import("utq_cuda_records.zig");
+const qwen4_135 = @import("measurements/qwen4_135_sm120_121.zig");
 fn fiveSm(name: []const u8) bool {
     for (fast.cuda ++ tiles.cuda ++ hcn.cuda) |r| if (std.mem.eql(u8, r.launch.name, name)) return true;
     return false;
@@ -19,7 +20,11 @@ fn isHcnGs64Pending(name: []const u8) bool {
     for (utq_cuda.qwen4_hcn_gs64) |r| if (std.mem.eql(u8, r.launch.name, name)) return true;
     return false;
 }
-test "Qwen4 CUDA receipts: fresh 13.0 resources fit five SMs without qualifying another compiler" {
+fn qwen4GdnReceipt(name: []const u8) ?[limits.sms.len]limits.Usage {
+    for (qwen4_135.records) |r| if (std.mem.eql(u8, r.name, name)) return r.usage;
+    return null;
+}
+test "Qwen4 CUDA receipts: compiler resources are checked only on measured SMs" {
     const t = std.testing;
     const a = t.allocator;
     var count: usize = 0;
@@ -71,6 +76,34 @@ test "Qwen4 CUDA receipts: fresh 13.0 resources fit five SMs without qualifying 
             var fresh = record;
             fresh.usage = registry.usageFor(record, .{ .major = 13, .minor = 2 });
             try t.expectEqual(@as(usize, 0), try registry.checkCuda(a, &.{fresh}, true));
+            continue;
+        }
+        if (qwen4GdnReceipt(record.launch.name)) |receipt| {
+            count += 1;
+            try t.expect(record.later_pending);
+            try t.expectEqualDeep(record.usage, registry.usageFor(record, null));
+            try t.expectEqualDeep(record.usage, registry.usageFor(record, .{ .major = 13, .minor = 1 }));
+            for ([_]limits.Nvcc{ .{ .major = 13, .minor = 2 }, .{ .major = 13, .minor = 3 }, .{ .major = 13, .minor = 4 } }) |version|
+                try t.expectEqualDeep(registry.none, registry.usageFor(record, version));
+            for ([_]limits.Nvcc{ .{ .major = 13, .minor = 5 }, .{ .major = 14, .minor = 0 } }) |version|
+                try t.expectEqualDeep(receipt, registry.usageFor(record, version));
+            for (receipt[3..5]) |usage| {
+                try t.expect(usage.regs > 0);
+                try t.expectEqual(record.launch.threads, usage.bound);
+            }
+            var fresh = record;
+            fresh.usage = receipt;
+            // This compiler receipt covers SM120 and SM121; keep the three absent target records explicit.
+            var unmeasured: usize = 0;
+            for (receipt) |usage| if (usage.regs == 0) {
+                unmeasured += 1;
+            };
+            try t.expectEqual(unmeasured, try registry.checkCuda(a, &.{fresh}, true));
+            for (limits.sms[3..5], receipt[3..5]) |sm, usage| {
+                var text: std.ArrayList(u8) = .empty;
+                defer text.deinit(a);
+                try t.expectEqual(@as(usize, 0), try limits.cuda(record.launch, usage, sm, &text, a));
+            }
             continue;
         }
         count += 1;

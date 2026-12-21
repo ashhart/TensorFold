@@ -224,7 +224,7 @@ pub const usage =
     \\  qwen-table                qwen35's gdn_pre, conv_commit, gdn_chain, tf_q35k_conv: _table on pieces == main's, red controls
     \\  rope-yarn                 YaRN rope in tf_q35_rope, tf_q35_rope8 and tf_q36m_norm_rope against float64, to 1M
     \\  glm-loop-mla              GLM-5.4 looped MLA against its lane model: batch vs rows alone, chunk vs decode, controls red
-    \\  kernel-contract-limits DIR   each registered launch against release SMs or sm_110 in DIR's fatbins
+    \\  kernel-contract-limits DIR [SMS] [IMAGE]  each registered launch against DIR's compiled images; SMS is comma-separated (for example 120,121), IMAGE limits the check to one fatbin
     \\  pocket-contract           Nemotron's pocket kernels (learned neurons) through gates 1-4, controls red
     \\  flashnext-modelopt-contract  Flash Next NVFP4's BF16 dense and FP8 MTP-expert downs through gates 1-4
     \\  minimax-contract          MiniMax-M3.1-Flash's indexer and block-sparse attention through gates 1-4, controls red

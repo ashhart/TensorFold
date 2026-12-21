@@ -7,6 +7,7 @@ pub const Backend = enum { metal, cuda, vulkan };
 pub const cuda_utq_enabled = true;
 /// The most serving lanes (--parallel) one engine opens.
 pub const max_streams = 128;
+pub const FrameRotationPolicy = @import("frame_rotation.zig").Policy;
 pub fn check(c: *const cfg.Config, backend: Backend, p: *cfg.Problem) !qsa.Geometry {
     if (c.quant.mode == .exl3 and backend != .cuda and backend != .metal) return p.reject("EXL3 backend");
     if (c.quant.mode == .utq and (!cuda_utq_enabled or backend != .cuda)) return p.reject("UTQ backend");
@@ -35,6 +36,10 @@ pub fn check(c: *const cfg.Config, backend: Backend, p: *cfg.Problem) !qsa.Geome
 }
 /// The lane host steps 16 rows a stream; the engine and the draft charge size rings from it.
 pub const serving_window: usize = 16;
+/// Memory still promised to the target must not be re-admitted to an auxiliary drafter.
+pub fn mtpBudget(room_now: u64, prompt_cache: u64, pending_target_reservation: u64) u64 {
+    return room_now -| prompt_cache -| pending_target_reservation;
+}
 pub const Options = struct {
     variant: ?[]const u8 = null,
     capacity: usize,
@@ -55,6 +60,8 @@ pub const Options = struct {
     ane_columns: u32 = 0,
     unmapped: bool = false,
     expert_cache_bytes: u64 = 0,
+    frame_rotation: FrameRotationPolicy = .environment,
+    frame_rotation_metrics: bool = false,
 };
 pub fn prefillWindow(o: Options) usize {
     return if (o.prefill_window > 0) @min(o.prefill_window, o.capacity) else o.window;
@@ -77,12 +84,16 @@ pub const Plan = struct {
     device: u64,
     embedding: @import("input_embedding.zig").Bytes = .{},
     pub fn make(c: *const cfg.Config, backend: Backend, weights: u64, o: Options, p: *cfg.Problem) !Plan {
-        return makeInternal(c, backend, weights, null, 0, o, p);
+        return makeInternal(c, backend, weights, null, 0, null, o, p);
     }
     pub fn makeWithLayout(c: *const cfg.Config, backend: Backend, weights: u64, layout: @import("state_layout.zig").Layout, extra_scratch: usize, o: Options, p: *cfg.Problem) !Plan {
-        return makeInternal(c, backend, weights, layout, extra_scratch, o, p);
+        return makeInternal(c, backend, weights, layout, extra_scratch, null, o, p);
     }
-    fn makeInternal(c: *const cfg.Config, backend: Backend, weights: u64, layout_opt: ?@import("state_layout.zig").Layout, extra_scratch: usize, o: Options, p: *cfg.Problem) !Plan {
+    pub fn makeWithRotation(c: *const cfg.Config, backend: Backend, weights: u64, layout: @import("state_layout.zig").Layout, rollback_window: usize, extra_scratch: usize, o: Options, p: *cfg.Problem) !Plan {
+        if (rollback_window > o.window) return p.reject("--window");
+        return makeInternal(c, backend, weights, layout, extra_scratch, rollback_window, o, p);
+    }
+    fn makeInternal(c: *const cfg.Config, backend: Backend, weights: u64, layout_opt: ?@import("state_layout.zig").Layout, extra_scratch: usize, rollback_window: ?usize, o: Options, p: *cfg.Problem) !Plan {
         const g = try check(c, backend, p);
         if (o.capacity == 0 or o.capacity > c.context or o.capacity > std.math.maxInt(i32)) return p.reject("--context");
         if (o.window == 0 or o.window > 16) return p.reject("--window");
@@ -95,7 +106,10 @@ pub const Plan = struct {
         const logit_rows = try verifyRows(o);
         const scratch = try std.math.add(usize, extra_scratch, try scratchBytes(c, g, backend, .{ .rows = rows, .call_rows = call_rows, .logit_rows = logit_rows, .streams = o.streams, .capacity = o.capacity }));
         const layout = layout_opt orelse try @import("state_layout.zig").Layout.of(c, o.capacity);
-        const state = try layout.deviceBytes(o.window);
+        const state = if (rollback_window) |width|
+            try layout.rotatedDeviceBytes(c, o.window, width)
+        else
+            try layout.deviceBytes(o.window);
         const logits = try std.math.mul(usize, c.vocab, 2);
         const slots = try std.math.mul(u64, o.streams, try std.math.add(usize, state, logits));
         const indexed = for (c.kinds[0..c.layers]) |kind| {
@@ -115,8 +129,13 @@ pub const Plan = struct {
 
 /// Device bytes one stream's state and last logits take at `context` tokens; 0 past the model's own context.
 pub fn streamBytes(c: *const cfg.Config, window: usize, context: usize) !u64 {
+    return streamBytesMode(c, window, context, false);
+}
+
+pub fn streamBytesMode(c: *const cfg.Config, window: usize, context: usize, split: bool) !u64 {
     if (context == 0 or context > c.context) return 0;
-    const state = try (try @import("state_layout.zig").Layout.of(c, context)).deviceBytes(window);
+    const layout = try @import("state_layout.zig").Layout.ofModeWindow(c, context, split, if (split) window else 0);
+    const state = if (split) try layout.rotatedDeviceBytes(c, window, window) else try layout.deviceBytes(window);
     return std.math.add(u64, state, try std.math.mul(usize, c.vocab, 2));
 }
 
@@ -285,6 +304,9 @@ test "Qwen4 stream capacity: a budget of exactly the plan holds its own streams;
     const plan = try Plan.make(&c, .cuda, 12345, options, &p);
     const one = try streamBytes(&c, options.window, options.capacity);
     try t.expectEqual(@as(u64, plan.state + plan.last_logits), one);
+    const split_layout = try @import("state_layout.zig").Layout.ofModeWindow(&c, options.capacity, true, options.window);
+    const split_plan = try Plan.makeWithRotation(&c, .cuda, 12345, split_layout, options.window, 0, options, &p);
+    try t.expectEqual(@as(u64, split_plan.state + split_plan.last_logits), try streamBytesMode(&c, options.window, options.capacity, true));
     options.budget = plan.device;
     try t.expectEqual(@as(u64, 3), streamRoom(plan, options) / one);
     options.budget = plan.device - 1;
@@ -293,4 +315,17 @@ test "Qwen4 stream capacity: a budget of exactly the plan holds its own streams;
     try t.expectEqual(@as(u64, 0), try streamBytes(&c, options.window, c.context + 1));
     try t.expectEqual(@as(u64, 0), try streamBytes(&c, options.window, 0));
     try t.expectEqual(@as(u64, 0), streamRoom(plan, .{ .capacity = 32, .streams = 3, .budget = 0 }));
+}
+
+test "Qwen4 native admission: outstanding target state reservations are removed from the MTP budget" {
+    const t = std.testing;
+    const room_now: u64 = 1000;
+    const prompt_cache: u64 = 500;
+    const pending_state: u64 = 45;
+    const mtp_need: u64 = 480;
+    try t.expect(mtp_need <= room_now - prompt_cache);
+    try t.expect(mtp_need > mtpBudget(room_now, prompt_cache, pending_state));
+    try t.expectEqual(@as(u64, 455), mtpBudget(room_now, prompt_cache, pending_state));
+    try t.expectEqual(@as(u64, 0), mtpBudget(room_now, prompt_cache, 600));
+    try t.expectEqual(@as(u64, 0), mtpBudget(room_now, 1200, pending_state));
 }

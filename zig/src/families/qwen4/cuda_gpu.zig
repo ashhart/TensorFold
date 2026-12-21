@@ -38,6 +38,7 @@ pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
         pub const UtqWeights = if (@hasDecl(C, "utq")) @import("cuda_utq_weights.zig").Weights(C) else void;
         pub const MtpLayer = if (SafetensorsMoe != void) SafetensorsMoe.LayerBuffers else void;
         pub const kind: @import("native_admission.zig").Backend = .cuda;
+        pub const supportsGdnFrameRotation = true;
         pub const projection_rows = core.weight_only.max_rows; // Ops.project slices longer calls
         /// The ANE prompt share exists only on the Metal backend.
         pub const has_ane = false;
@@ -322,7 +323,13 @@ pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
             return if (g.exl3) |*v| v.projectPair(g.backend.stream, a, b, x, ya, yb) else false;
         }
         pub fn planFor(b: *B, c: *const cfg.Config, weights: u64, o: @import("native_admission.zig").Options, p: *cfg.Problem) !@import("native_admission.zig").Plan {
-            var plan = try @import("native_admission.zig").Plan.make(c, .cuda, weights, o, p);
+            return addProjectionPlan(b, c, o, try @import("native_admission.zig").Plan.make(c, .cuda, weights, o, p));
+        }
+        pub fn planForRotation(b: *B, c: *const cfg.Config, weights: u64, layout: @import("state_layout.zig").Layout, o: @import("native_admission.zig").Options, p: *cfg.Problem) !@import("native_admission.zig").Plan {
+            return addProjectionPlan(b, c, o, try @import("native_admission.zig").Plan.makeWithRotation(c, .cuda, weights, layout, o.window, 0, o, p));
+        }
+        fn addProjectionPlan(b: *B, c: *const cfg.Config, o: @import("native_admission.zig").Options, admitted: @import("native_admission.zig").Plan) !@import("native_admission.zig").Plan {
+            var plan = admitted;
             const fast = @import("cuda_fast_projection.zig").selected(c, try Projection.Kernels.fastOverride(@import("sys").environment.rawText("TF_QWEN4_FAST_PROJ")));
             const projection = try @import("cuda_projection_memory.zig").Plan.fit(c, fast, o.budget - plan.device - (if (o.shared_pool) o.embedding.pinned else 0));
             plan.auxiliary = try std.math.add(usize, plan.auxiliary, projection.bytes());
@@ -334,6 +341,9 @@ pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
         pub fn projectionBytes(g: *const Self) usize {
             return (if (g.wide_x) |v| v.len else @as(usize, 0)) +
                 (if (g.split_sums) |v| v.len else @as(usize, 0)) + g.regrouped_bytes;
+        }
+        pub fn pendingProjectionReservation(g: *const Self) usize {
+            return g.projection_memory.cache -| g.regrouped_bytes;
         }
         /// Regroup each matrix on its first wide pass.
         fn regroupedFor(g: *Self, w: *const Model.Matrix, p: core.weight_only.Params) !?*const C.DeviceBuffer {
@@ -518,7 +528,7 @@ pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
             const gdn = @import("cuda_gdn.zig");
             const f = g.gdn_save orelse return gdn.saveConvCols(C, g.copy_cols, g.backend, p, dest, projection, prior);
             const z = try gdn.sizes(p);
-            const bytes = try gdn.extent(p, z.conv_state);
+            const bytes = try gdn.convExtent(p, z.conv_state);
             if (dest.len < bytes or projection.len < z.projection or prior.len < z.conv_state) return error.Qwen4GdnBuffer;
             const d = try g.range(dest.buffer, dest.offset, bytes);
             const x = try g.range(projection.buffer, projection.offset, z.projection);
@@ -539,6 +549,8 @@ pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
         fn stateView(v: anytype) Tensor {
             return .{ .buffer = v.buffer, .offset = v.offset, .rows = 1, .width = (v.len + 3) / 4, .kind = .f32 };
         }
+        const GdnFrames = @import("cuda_gdn_frames.zig").Frames(C, Self, B, Model, Tensor, Scratch);
+        pub const prepareRecurrent = GdnFrames.prepareRecurrent;
         pub fn indexed(g: *Self, scratch: *Scratch, w: Model.Indexed, state: anytype, layer: usize, x: Tensor, y: Tensor) !void {
             return g.indexedImpl(scratch, w, state, layer, x, y);
         }

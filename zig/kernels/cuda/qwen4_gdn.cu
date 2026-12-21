@@ -134,7 +134,7 @@ extern "C" __global__ void __launch_bounds__(1024) qwen4_gdn_chain(
             if (lane == 0) xs[(size_t)r * (NV * DV / 32) + hv * (DV / 32) + warp] = gs;
         }
         __syncthreads();
-        if (state_out != nullptr) {
+        if (state_out != nullptr && (STATE_STRIDE != 0 || r + 1 == rows)) {
 #pragma unroll
             for (int j = 0; j < 4; ++j)
 #pragma unroll

@@ -250,7 +250,7 @@ test "Loop4-HC state layout: T=1..4 map 40/56/72/88 slots, Snapshot savedBytes a
         const sb0 = try lay.savedBytes(&c, 0);
         const sb8 = try lay.savedBytes(&c, 8);
         try t.expect(sb8 > sb0);
-        var st = try state_mod.State(support.B).openWithLayout(a, &b, &c, lay, 4, std.math.maxInt(u64));
+        var st = try state_mod.State(support.B).openWithLayout(a, &b, &c, lay, 4, std.math.maxInt(u64), true);
         defer st.close() catch unreachable;
         try st.reset();
         try t.expectEqual(want_slots, st.layers());

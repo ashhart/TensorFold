@@ -176,7 +176,7 @@ decode speed gate.
 | 2. Paged KV | done C[#1503] | yes | yes | yes |
 | 3. Prompt store | done C[#1503] | yes | yes | yes |
 | 4. iGPU states | yes | yes | yes | yes |
-| 5. State walk | yes | yes | yes | yes |
+| 5. State walk | yes | yes | yes ([CUDA GDN rotation, opt-in](receipts/qwen4-gdn-frame-rotation/README.md)) | yes |
 | 6. KV ledger | yes | yes | yes | yes |
 | 7. Host KV tier | yes | yes | yes | yes |
 | 8. Disk cache | yes | yes | yes | yes |

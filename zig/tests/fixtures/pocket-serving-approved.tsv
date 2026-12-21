@@ -81,3 +81,6 @@ zig/src/families/inkling2/metal/model.zig	36749c195cf26f5ce38c512393bf96486f6a65
 zig/src/families/flashnext/cuda_projection.zig	3468794cb7d2a02a3dff7c8b4b6095802cb935cb8dcd80f54fa0bf5e69c129ed	0	#10656 block-FP8 mixer/shared-expert FP8G loader (unreachable until admission; existing paths unchanged)
 zig/src/families/flashnext/cuda_projection_load.zig	bbaa6f2e0dd4a1c8ca153022302114154ede0de57c98f3ae5226d5745bb52ea1	0	#10656 block-FP8 mixer/shared-expert FP8G loader (unreachable until admission; existing paths unchanged)
 zig/kernels/cuda/nvfp4_experts.cu	97533adda83dad599b68651a0e1f9ff7ada70996376aeee91426fcd6f5e69626	0
+zig/src/platform/environment.zig	6d2b974b66ba1dbe7a89f0e2dccc30b60e98c4d9685e5db5a7e60c296541a031	0	#6556: register default-off frame rotation and metrics
+zig/src/platform/environment_test.zig	ba1bf22215ccfa95a7ea29379dcb2230ac799b6e45355061db47ecfc7063686c	0	#6556: validate frame rotation switches and malformed values
+zig/src/families/qwen4/metal_gpu.zig	cd8a03871061fb7d0cacefe171d5e0b91e92aed2f8dbd2d264692a4022758f3e	0	#6556: opt-in recurrent-frame accessors

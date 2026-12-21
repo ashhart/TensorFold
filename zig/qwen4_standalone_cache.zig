@@ -411,7 +411,7 @@ test "qwen4 standalone prefix cache: real Snapshot eviction and logits-upgrade a
     try slot.state.reset();
     const hit = try cache.restore(&eng, &slot, &.{ 7, 8 });
     try std.testing.expectEqual(Restore{ .matched = 2, .has_logits = true }, hit);
-    for (slot.last) |byte| try std.testing.expectEqual(@as(u8, 0x23), byte);
+    for (slot.last[0 .. c.vocab * 2]) |byte| try std.testing.expectEqual(@as(u8, 0x23), byte);
     cache.deinit();
     try std.testing.expectEqual(@as(u64, 0), cache.used);
     try std.testing.expectEqual(@as(usize, 2), b.live);
@@ -445,7 +445,7 @@ test "qwen4 standalone prefix cache: real Snapshot eviction and logits-upgrade a
     try slot.state.reset();
     const up_hit = try up.restore(&eng, &slot, &.{ 10, 11 });
     try std.testing.expectEqual(Restore{ .matched = 2, .has_logits = true }, up_hit);
-    for (slot.last) |byte| try std.testing.expectEqual(@as(u8, 0x55), byte);
+    for (slot.last[0 .. c.vocab * 2]) |byte| try std.testing.expectEqual(@as(u8, 0x55), byte);
 
     // (3) Failed drain on close during eviction keeps accounting and live buffers intact.
     b.fail_drain = true;
