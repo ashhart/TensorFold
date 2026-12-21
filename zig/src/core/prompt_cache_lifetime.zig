@@ -95,7 +95,7 @@ pub fn resumedWithReason(s: *pc.Store, e: *pc.Entry, prompt: []const u32, failur
         return;
     }
     s.clock += 1;
-    e.used = e.seen.hit(s.clock);
+    e.used = e.seen.hit(if (s.keep_warm) e.used else s.clock); // a warm pass's hit does not move the state newer
     @import("prompt_cache_decay.zig").resumed(s, e);
     const branch = @import("prompt_cache_policy.zig").continuedLater(s, e) and !std.mem.eql(u32, prompt, e.last);
     e.branched = e.branched or branch; // an identical re-send adds no branch

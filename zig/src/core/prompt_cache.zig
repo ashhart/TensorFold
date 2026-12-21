@@ -163,6 +163,7 @@ pub const Store = struct {
     report_state: @import("prompt_cache_report.zig").State = .{},
     over: []const u8 = "", // what refusing a state past the whole budget adds: the setting that keeps it otherwise
     keep_others: bool = false, // a new state may evict only its own conversation's states (prompt_cache_others.zig)
+    keep_warm: bool = false, // a warm pass may not evict a state newer than its conversation's own, and its touches keep that recency
     eviction: Eviction = .main,
     resume_carry: @import("prompt_cache_decay.zig").Credit = .{},
     repeat_log: @import("prompt_cache_repeat.zig").Log = .{},
@@ -174,7 +175,6 @@ pub const Store = struct {
     pub const keepBornImages = images.keepBorn;
     pub const lookupUserFrame = images.lookupUserFrame;
     pub const keepBornFrame = images.keepBornFrame;
-
     pub fn init(gpa: Allocator, family: Snapshots, rules: Rules, budget: u64) Store {
         return .{ .gpa = gpa, .family = family, .rules = @import("prompt_message_starts.zig").configured(rules), .budget = budget, .eviction = @import("prompt_cache_decay.zig").fromEnv() };
     }
@@ -551,13 +551,14 @@ pub const Store = struct {
         if (s.image_frame != 0 or !images.diskSafe(m.tokens) or !images.equal(&.{}, s.image_query orelse &.{}, @intCast(m.tokens.len))) return have;
         if (!modes.equal(&.{}, spans, m.at)) return have; // the request decodes rows the learned prompt pass prefilled
         const bytes = s.family.vtable.bytes(s.family.ptr, m.at);
+        const warm_floor: u64 = if (s.keep_warm) policy.warmFloor(s, prompt) else 0;
         while (bytes <= s.budget and (s.held + s.spare() + bytes > s.budget or s.entries.items.len >= s.most)) {
-            s.remove(@import("rows_pin.zig").victimOthers(s, have, prompt, born, bytes, 1) orelse return have);
+            s.remove((if (s.keep_warm) @import("rows_pin.zig").victimFloor(s, have, prompt, born, warm_floor) else @import("rows_pin.zig").victimOthers(s, have, prompt, born, bytes, 1)) orelse return have);
             s.counts.evicted += 1;
         }
         if (bytes > s.budget) return have;
         const e = s.gpa.create(Entry) catch return have;
-        e.* = .{ .tokens = &.{}, .at = m.at, .saved = undefined, .bytes = bytes, .born = born, .used = s.clock, .seen = .of(s, m.tokens, &.{}, m.starts, m.at), .last = &.{}, .shared = true };
+        e.* = .{ .tokens = &.{}, .at = m.at, .saved = undefined, .bytes = bytes, .born = born, .used = if (s.keep_warm) warm_floor else s.clock, .seen = .of(s, m.tokens, &.{}, m.starts, m.at), .last = &.{}, .shared = true };
         e.tokens = s.gpa.dupe(u32, m.tokens) catch return s.drop(e, have, false);
         e.last = s.gpa.dupe(u32, prompt) catch return s.drop(e, have, false);
         const key = m.key;
@@ -582,7 +583,6 @@ pub const Store = struct {
         s.gpa.destroy(e);
         return have;
     }
-
     /// One log line after a prompt pass: where it resumed, how many states it kept, and what the store holds.
     pub const report = @import("prompt_cache_report.zig").report;
     pub const fail = @import("prompt_cache_note.zig").fail;

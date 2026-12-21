@@ -78,6 +78,15 @@ fn place(s: *Store, prompt: []const u32, born: u32, at: u32, owner: ?*anyopaque,
         }
     }
     // Use fitting spare storage, otherwise make room for new storage.
+    const warm_floor = if (s.keep_warm) policy.warmFloor(s, prompt) else null;
+    var warm_room: u64 = 0; // what the floor-eligible victims can still free, so a warm keep stops before an eviction that cannot complete
+    var warm_slots: usize = 0;
+    if (warm_floor) |floor| for (s.entries.items) |e| {
+        if (e.borrowers == 0 and e.spill_pins == 0 and e.used <= floor) {
+            warm_room += e.bytes;
+            warm_slots += 1;
+        }
+    };
     while (s.entries.items.len > 0) {
         if (s.family.vtable.reuses) |f| if (s.entries.items.len < slots and (promised.bytes == 0 or s.held + bytes <= limit) and f(s.family.ptr, at)) break;
         const free_ = s.spare();
@@ -86,10 +95,25 @@ fn place(s: *Store, prompt: []const u32, born: u32, at: u32, owner: ?*anyopaque,
             if (s.family.vtable.trim) |f| f(s.family.ptr, limit -| s.held -| bytes); // trim unusable spare first
             if (s.spare() < free_) continue;
         }
-        s.remove(@import("rows_pin.zig").victimOthers(s, null, prompt, born, bytes, 1) orelse {
+        const victim = if (warm_floor) |floor| @import("rows_pin.zig").victimFloor(s, null, prompt, born, floor) else @import("rows_pin.zig").victimOthers(s, null, prompt, born, bytes, 1);
+        const idx = victim orelse {
             s.ring.note(prompt[0..n], at, .not_kept);
+            if (warm_floor != null) { // a warm keep refuses rather than evict a newer state; the disk copy still serves
+                s.counts.refused += 1;
+                return false;
+            }
             return if (s.keep_others) others.refuse(s, at, bytes) else s.fail(at, error.CacheBorrowed);
-        });
+        };
+        if (warm_floor != null and (s.held +| s.spare() -| warm_room +| bytes > limit or s.entries.items.len -| warm_slots + 1 > slots)) {
+            s.ring.note(prompt[0..n], at, .not_kept); // the eligible pool cannot fit it: evict nothing, keep nothing
+            s.counts.refused += 1;
+            return false;
+        }
+        if (warm_floor != null) {
+            warm_room -|= s.entries.items[idx].bytes;
+            warm_slots -|= 1;
+        }
+        s.remove(idx);
         s.counts.evicted += 1;
     }
     if (bytes > limit or slots == 0) {
@@ -108,7 +132,7 @@ fn place(s: *Store, prompt: []const u32, born: u32, at: u32, owner: ?*anyopaque,
         return s.fail(at, err);
     };
     const charged = if (s.family.vtable.charged) |f| f(s.family.ptr, saved) else bytes;
-    e.* = .{ .salt = s.salt, .image_noted = image_noted, .tokens = last[0..n], .images = image_ids, .image_frame = s.image_frame, .decode_spans = decoded, .at = at, .saved = saved, .bytes = charged, .born = born, .used = s.clock, .seen = .of(s, last[0..n], decoded, starts, at), .last = last, .shared = shared, .rewind = at == s.active_rewind_at and sharedKey(last[0..n]) == s.active_rewind_key, .intermediate = @import("prompt_intermediate.zig").is(s.rules, prompt.len, at), .own = last, .remote = s.keep_remote, .spliced = s.keep_spliced };
+    e.* = .{ .salt = s.salt, .image_noted = image_noted, .tokens = last[0..n], .images = image_ids, .image_frame = s.image_frame, .decode_spans = decoded, .at = at, .saved = saved, .bytes = charged, .born = born, .used = warm_floor orelse s.clock, .seen = .of(s, last[0..n], decoded, starts, at), .last = last, .shared = shared, .rewind = at == s.active_rewind_at and sharedKey(last[0..n]) == s.active_rewind_key, .intermediate = @import("prompt_intermediate.zig").is(s.rules, prompt.len, at), .own = last, .remote = s.keep_remote, .spliced = s.keep_spliced };
     owns_decoded = false;
     owns_images = false;
     index.add(s, e) catch {

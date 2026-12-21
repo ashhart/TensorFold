@@ -79,6 +79,9 @@ pub fn lookup(h: *LaneHost, job: *Job) !pc.Lookup {
     defer store.message_starts = previous_messages;
     const previous_gen = store.request_gen;
     defer store.request_gen = previous_gen;
+    const previous_warm = store.keep_warm;
+    store.keep_warm = warm.isWarm(job);
+    defer store.keep_warm = previous_warm;
     const query = try media.query(h.gpa, r.images, r.audios);
     defer media.release(h.gpa, query, r.audios);
     const out = try store.lookupUserFrame(h.gpa, job.cacheKey(), r.bornLen(), r.history_len, r.rewind_len, r.user_end, r.shared_prefixes, r.chunks, h.spans(r), query, job.frame);
@@ -171,6 +174,9 @@ fn keepAt(h: *LaneHost, job: *Job, stream: *anyopaque, at: u32, cancelled: bool,
         return;
     };
     defer media.release(h.gpa, query, job.request.audios);
+    const previous_warm = store.keep_warm;
+    store.keep_warm = warm.isWarm(job);
+    defer store.keep_warm = previous_warm;
     _ = store.keepBornFrame(job.cacheKey(), job.request.bornLen(), at, stream, job.request.chunks, h.spans(job.request), query, job.frame);
     if (store.confidential_keep) store.confine(serials, job.request.keep_s);
     if (!planned) return;

@@ -137,7 +137,12 @@ pub const Job = struct {
             return;
         }
         if (job.request.scope != 0) { // #2349: its scope's own store, never the shared queue's
-            if (job.promptStore()) |store| _ = store.keepBornFrame(job.cacheKey(), job.request.bornLen(), at, s, job.request.chunks, job.host.spans(job.request), job.request.images, job.frame);
+            if (job.promptStore()) |store| {
+                const previous_warm = store.keep_warm;
+                store.keep_warm = @import("lane_host_warm.zig").isWarm(job);
+                defer store.keep_warm = previous_warm;
+                _ = store.keepBornFrame(job.cacheKey(), job.request.bornLen(), at, s, job.request.chunks, job.host.spans(job.request), job.request.images, job.frame);
+            }
             return;
         }
         const store = job.host.cache orelse return;
@@ -161,6 +166,9 @@ pub const Job = struct {
         const previous_spliced = store.keep_spliced;
         store.keep_spliced = s.reuse.spliced and !s.reuse_failed;
         defer store.keep_spliced = previous_spliced;
+        const previous_warm = store.keep_warm;
+        store.keep_warm = @import("lane_host_warm.zig").isWarm(job);
+        defer store.keep_warm = previous_warm;
         _ = store.keepBornFrame(job.cacheKey(), job.request.bornLen(), at, s, job.request.chunks, job.host.spans(job.request), job.request.images, job.frame);
     }
 

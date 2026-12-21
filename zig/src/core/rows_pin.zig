@@ -75,3 +75,11 @@ test {
     _ = @import("rows_pin_test.zig");
     _ = @import("lane_host_reply_keep_test.zig");
 }
+
+/// A warm keep's victim: policy order over states no newer than `floor`, the warmed conversation's latest use.
+pub fn victimFloor(s: *pc.Store, skip: ?*pc.Entry, prompt: []const u32, born: u32, floor: u64) ?usize {
+    const el = policy.floorEligibility(&floor);
+    if (policy.victimEligible(s, skip, prompt, born, false, el)) |i| return i;
+    if (!finishAndFence(s)) return null;
+    return policy.victimEligible(s, skip, prompt, born, false, el);
+}

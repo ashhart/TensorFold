@@ -114,8 +114,9 @@ pub fn reserve(s: *pc.Store, prompt: []const u32, born: u32, from: ?*pc.Entry, m
         need += s.family.vtable.bytes(s.family.ptr, at);
         new += 1;
     };
+    var warm_floor: u64 = if (s.keep_warm) policy.warmFloor(s, prompt) else 0;
     while (s.held + need > s.budget or s.entries.items.len + @min(new, s.most) > s.most) {
-        const i = others.victim(s, from, prompt, born, need, @min(new, s.most)) orelse return;
+        const i = (if (s.keep_warm) policy.victimEligible(s, from, prompt, born, false, policy.floorEligibility(&warm_floor)) else others.victim(s, from, prompt, born, need, @min(new, s.most))) orelse return;
         s.remove(i);
         s.counts.evicted += 1;
     }
@@ -146,9 +147,10 @@ fn makeRoom(s: *pc.Store, prompt: []const u32, born: u32, from: ?*pc.Entry, need
     var slots: i128 = @as(i128, s.most) - s.entries.items.len + credit.slots - promised.slots;
     const can = evictable(s, from, prompt);
     if (bytes + can.bytes < need.bytes or slots + can.slots < need.slots) return;
+    var warm_floor: u64 = if (s.keep_warm) policy.warmFloor(s, prompt) else 0;
     while (bytes < need.bytes or slots < need.slots) {
         // The proof above includes restore credit and promises; the save-side fits check does not.
-        const i = policy.victimIn(s, from, prompt, born, s.keep_others) orelse return;
+        const i = (if (s.keep_warm) policy.victimEligible(s, from, prompt, born, false, policy.floorEligibility(&warm_floor)) else policy.victimIn(s, from, prompt, born, s.keep_others)) orelse return;
         bytes += s.entries.items[i].bytes;
         slots += 1;
         s.remove(i);

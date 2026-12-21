@@ -116,3 +116,23 @@ pub fn unlink(s: *pc.Store, x: *pc.Entry) void {
         _ = o.ext.swapRemove(i);
     };
 }
+
+/// Latest use on the prompt's own conversation path: a warm keep may not evict a state newer than it.
+pub fn warmFloor(s: *const pc.Store, prompt: []const u32) u64 {
+    var floor: u64 = 0;
+    for (s.entries.items) |e| {
+        if (!e.expired and e.tokens.len <= prompt.len and std.mem.eql(u32, e.tokens, prompt[0..e.tokens.len]))
+            floor = @max(floor, e.used);
+    }
+    return floor;
+}
+
+/// The `Eligibility` a warm pass evicts by: states no newer than `floor`, its conversation's own latest use.
+pub fn floorEligibility(floor: *const u64) Eligibility {
+    return .{ .ctx = floor, .allows = struct {
+        fn f(ctx: *const anyopaque, e: *const pc.Entry) bool {
+            const fl: *const u64 = @ptrCast(@alignCast(ctx));
+            return e.used <= fl.*;
+        }
+    }.f };
+}

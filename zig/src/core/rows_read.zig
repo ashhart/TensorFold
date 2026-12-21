@@ -224,19 +224,20 @@ fn attempt(s: *pc.Store, prompt: []const u32, born: u32, starts: []const u32, sp
     defer if (have) |h| pin.unpinEntry(h);
     if (!ready(s, candidate.at, bytes)) present(r, chosen) catch |err| return failed(before, candidate.at, err, have); // nothing goes to make room for a state whose file is gone
     if (r.spill != .off) r.touch(chosen); // the newest: the spills that make room for it push older states off first
+    const warm_floor: u64 = if (s.keep_warm) @import("prompt_cache_policy.zig").warmFloor(s, prompt) else 0;
     while (!ready(s, candidate.at, bytes)) {
         if (s.family.vtable.trim) |trim| {
             const spare = s.spare();
             trim(s.family.ptr, s.budget -| s.held -| bytes);
             if (s.spare() < spare) continue;
         }
-        s.remove(pin.victimOthers(s, have, prompt, born, bytes, 1) orelse return have);
+        s.remove((if (s.keep_warm) pin.victimFloor(s, have, prompt, born, warm_floor) else pin.victimOthers(s, have, prompt, born, bytes, 1)) orelse return have);
         s.counts.evicted += 1;
     }
     const i = r.find(name) orelse return have; // a spill that made room went past the disk cap and took it
     const st = r.states.items[i];
     const e = s.gpa.create(pc.Entry) catch return have;
-    e.* = .{ .tokens = &.{}, .at = st.at, .saved = undefined, .bytes = bytes, .born = born, .used = s.clock, .last = &.{}, .shared = st.shared };
+    e.* = .{ .tokens = &.{}, .at = st.at, .saved = undefined, .bytes = bytes, .born = born, .used = if (s.keep_warm) warm_floor else s.clock, .last = &.{}, .shared = st.shared };
     var ok = false;
     defer if (!ok) {
         @import("prompt_cache_lifetime.zig").freeTokens(s, e.tokens);

@@ -207,6 +207,9 @@ fn scopedLookup(h: *LaneHost, job: *Job, store: *pc.Store) !pc.Lookup {
     const previous_messages = store.message_starts;
     store.message_starts = r.message_starts;
     defer store.message_starts = previous_messages;
+    const previous_warm = store.keep_warm;
+    store.keep_warm = @import("lane_host_warm.zig").isWarm(job);
+    defer store.keep_warm = previous_warm;
     return store.lookupUserFrame(h.gpa, job.cacheKey(), r.bornLen(), r.history_len, r.rewind_len, r.user_end, r.shared_prefixes, r.chunks, h.spans(r), r.images, job.frame);
 }
 

@@ -127,13 +127,14 @@ fn restore(s: *pc.Store, r: *rows.Rows, b: *const data.Blob, prompt: []const u32
         try header.check(b.payload[0..header.bytes]);
     }
     const estimate = r.blankBytes(b.meta.at);
+    const warm_floor: u64 = if (s.keep_warm) @import("prompt_cache_policy.zig").warmFloor(s, prompt) else 0;
     while (!rows.read.ready(s, b.meta.at, estimate)) {
         if (s.family.vtable.trim) |trim| {
             const before = s.spare();
             trim(s.family.ptr, s.budget -| s.held -| estimate);
             if (s.spare() < before) continue;
         }
-        const victim = @import("prompt_cache_others.zig").victim(s, have, prompt, born, estimate, 1) orelse return error.SpillRamBudget;
+        const victim = (if (s.keep_warm) @import("rows_pin.zig").victimFloor(s, have, prompt, born, warm_floor) else @import("prompt_cache_others.zig").victim(s, have, prompt, born, estimate, 1)) orelse return error.SpillRamBudget;
         s.remove(victim);
         s.counts.evicted += 1;
     }
@@ -150,7 +151,7 @@ fn restore(s: *pc.Store, r: *rows.Rows, b: *const data.Blob, prompt: []const u32
     try r.img.scatter(r.family.ptr, saved, ranges.items, b.payload[0..b.length]);
     const charged = if (s.family.vtable.charged) |charge| charge(s.family.ptr, saved) else estimate;
     if (!rows.read.ready(s, b.meta.at, charged)) return error.SpillRamBudget;
-    e.* = .{ .tokens = tokens, .salt = b.meta.salt, .at = b.meta.at, .decode_spans = spans, .saved = saved, .bytes = charged, .born = born, .used = s.clock, .last = last, .shared = b.meta.shared };
+    e.* = .{ .tokens = tokens, .salt = b.meta.salt, .at = b.meta.at, .decode_spans = spans, .saved = saved, .bytes = charged, .born = born, .used = if (s.keep_warm) warm_floor else s.clock, .last = last, .shared = b.meta.shared };
     try @import("prompt_cache_index.zig").add(s, e);
     @import("prompt_cache_policy.zig").link(s, e);
     s.held += charged;
