@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Defaults: graduate 10 receipt-backed bit-exact CUDA and Metal optimizations to default-on while preserving explicit =0 opt-outs
+
 - Tools: cover every character script in draft_vocab_extend and refuse out-of-vocabulary base ids (#11104)
 
 - contract: dsv41 moe switch-off test rechecks a load that leaves one-time device bytes, so it holds when it runs first (#11087). Thanks to @jishnuvenugopal.
