@@ -2,6 +2,7 @@
 const fwd = @import("cuda_forward.zig");
 const Engine = fwd.Engine;
 const Chain = fwd.Chain;
+const q4k = @import("cuda_q4_kernels.zig");
 
 pub fn run(
     e: *Engine,
@@ -28,6 +29,16 @@ pub fn run(
     const q_row_bytes: u64 = @as(u64, q_dim) * elem;
     const kv_row_bytes: u64 = @as(u64, kv_dim) * elem;
     const h_row_bytes: u64 = @as(u64, h) * elem;
+    // W4A8 prompt lane scratch (zeroed pointers keep everything on the bf16 lane).
+    const a8 = q4k.A8Scratch{
+        .enabled = e.sc.q4_a8_xq != 0,
+        .xq = e.sc.q4_a8_xq,
+        .xa = e.sc.q4_a8_xa,
+        .xs = e.sc.q4_a8_xs,
+        .gate_tmp = e.sc.mlp_gate,
+        .up_tmp = e.sc.mlp_up,
+        .exceptional = e.sc.q4_a8_exc,
+    };
 
     try q4_ops.launchEmbed(e.s, rows_u32, qw.embed.packed_ptr, qw.embed.scale_ptr, qw.embed.offset_ptr, e.sc.ids, e.sc.residual, h, vocab, rms_eps);
     try e.ops.launchCenteredRmsNorm(e.s, rows_u32, e.sc.residual, true, qw.layers[0].input_layernorm, e.sc.normed, h, rms_eps, dt);
@@ -56,6 +67,7 @@ pub fn run(
             rows_u32,
             h,
             4,
+            a8,
         );
 
         const kv_slots = e.kv.slotsForLayer(li);
@@ -83,11 +95,11 @@ pub fn run(
             row_off += c_rows;
         }
 
-        const o_sp = try q4_ops.launchGemmRawSplitk(e.s, e.sc.attn_out, ly.o_proj.mma, ly.o_proj.so, e.sc.sublayer, e.sc.q4_splitk, rows_u32, h, q_dim, false, 8);
+        const o_sp = try q4_ops.launchGemmRawSplitk(e.s, e.sc.attn_out, ly.o_proj.mma, ly.o_proj.so, e.sc.sublayer, e.sc.q4_splitk, rows_u32, h, q_dim, false, 8, a8);
         try q4_ops.launchPostNormResidualFusedEx(e.s, rows_u32, e.sc.residual, e.sc.sublayer, ly.post_attention_layernorm, 0, 0.0, 0, 0, -1, ly.pre_feedforward_layernorm, e.sc.normed, h, post_eps, rms_eps, true, dt, e.sc.q4_splitk, o_sp);
 
-        try q4_ops.launchGateUpSwiglu(e.s, e.sc.normed, ly.mlp_gate_proj.mma, ly.mlp_gate_proj.so, ly.mlp_up_proj.mma, ly.mlp_up_proj.so, e.sc.mlp_act, rows_u32, inter, h);
-        const dn_sp = try q4_ops.launchGemmRawSplitk(e.s, e.sc.mlp_act, ly.mlp_down_proj.mma, ly.mlp_down_proj.so, e.sc.sublayer, e.sc.q4_splitk, rows_u32, h, inter, false, 8);
+        try q4_ops.launchGateUpSwiglu(e.s, e.sc.normed, ly.mlp_gate_proj.mma, ly.mlp_gate_proj.so, ly.mlp_up_proj.mma, ly.mlp_up_proj.so, e.sc.mlp_act, rows_u32, inter, h, a8);
+        const dn_sp = try q4_ops.launchGemmRawSplitk(e.s, e.sc.mlp_act, ly.mlp_down_proj.mma, ly.mlp_down_proj.so, e.sc.sublayer, e.sc.q4_splitk, rows_u32, h, inter, false, 8, a8);
 
         const is_last = (li + 1 == qw.layers.len);
         const next_w = if (is_last) qw.final_norm else qw.layers[li + 1].input_layernorm;

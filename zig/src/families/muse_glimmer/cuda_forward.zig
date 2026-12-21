@@ -55,6 +55,10 @@ pub const Scratch = struct {
     part_m: u64 = 0,
     part_l: u64 = 0,
     q4_splitk: u64 = 0,
+    q4_a8_xq: u64 = 0,
+    q4_a8_xa: u64 = 0,
+    q4_a8_xs: u64 = 0,
+    q4_a8_exc: u64 = 0,
     rope_inv_freq: u64 = 0,
     tree_masks: u64 = 0,
     tree_base_dev: u64 = 0,
@@ -157,6 +161,16 @@ pub const Engine = struct {
         const qkvg_cols = 2 * cfg.heads * cfg.head_dim + 2 * cfg.kv_heads * cfg.head_dim;
         const sk_cols = @max(cfg.hidden, qkvg_cols);
         e.sc.q4_splitk = try e.allocBuf(8 * 32 * sk_cols * @sizeOf(f32));
+        // W4A8 prompt lane: quantized activations + per-64-group scale/sum, sized for the
+        // largest projection K (covers every reuse of the buffer downstream).
+        if (q4k.a8Enabled()) {
+            const a8_k: usize = @max(@max(cfg.hidden, cfg.intermediate), cfg.heads * cfg.head_dim);
+            e.sc.q4_a8_xq = try e.allocBuf(e.max_batch_rows * a8_k);
+            e.sc.q4_a8_xa = try e.allocBuf(e.max_batch_rows * (a8_k / 64) * @sizeOf(f32));
+            e.sc.q4_a8_xs = try e.allocBuf(e.max_batch_rows * (a8_k / 64) * @sizeOf(f32));
+            e.sc.q4_a8_exc = try e.allocBuf(@sizeOf(u32));
+            try e.d.check(e.d.api.cuMemsetD8_v2(e.sc.q4_a8_exc, 0, @sizeOf(u32)), "cuMemsetD8");
+        }
         const half = cfg.head_dim / 2;
         const inv_host = try e.gpa.alloc(f64, half);
         defer e.gpa.free(inv_host);

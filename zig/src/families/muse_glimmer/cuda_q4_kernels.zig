@@ -11,8 +11,26 @@ pub const q4_mma_threads: u32 = 128;
 pub const q4_repack_threads: u32 = 256;
 pub const splitkv_max_splits: u32 = 16;
 
+/// W4A8 prompt-GEMM scratch: quantized activations + per-64-group scales/sums. Zeroed pointers
+/// (or `enabled == false`) keep every caller on the bf16 lane.
+pub const A8Scratch = struct {
+    enabled: bool = false,
+    xq: u64 = 0,
+    xa: u64 = 0,
+    xs: u64 = 0,
+    gate_tmp: u64 = 0,
+    up_tmp: u64 = 0,
+    exceptional: u64 = 0,
+};
+
+/// Opt-in via TF_Q4_PROMPT_A8=1: route m>16 prompt projections through the W4A8 int8 lane.
+pub fn a8Enabled() bool {
+    return if (std.c.getenv("TF_Q4_PROMPT_A8")) |v| std.mem.eql(u8, std.mem.span(v), "1") else false;
+}
+
 pub const Q4Ops = struct {
     q4_mod: cuda.Module,
+    base: *const kern.Ops,
     repack_mma: cuda.Function,
     embed_lookup: cuda.Function,
     block_embed_raw: cuda.Function,
@@ -25,6 +43,8 @@ pub const Q4Ops = struct {
     gate_up_swiglu_mma: cuda.Function,
     gate_up_swiglu_m64: cuda.Function,
     gemm_mma_m64: cuda.Function,
+    quantize_a8: cuda.Function,
+    gemm_mma_m64_a8: cuda.Function,
     rope_kv_write_fast: cuda.Function,
     post_norm_residual_fused: cuda.Function,
     gqa_decode_splitkv: cuda.Function,
@@ -42,6 +62,7 @@ pub const Q4Ops = struct {
         errdefer q4_mod.unload();
         return .{
             .q4_mod = q4_mod,
+            .base = base,
             .repack_mma = try q4_mod.function("tf_mg_q4_repack_mma"),
             .embed_lookup = try q4_mod.function("tf_mg_q4_embed_lookup"),
             .block_embed_raw = try q4_mod.function("tf_mg_q4_block_embed_raw"),
@@ -54,6 +75,8 @@ pub const Q4Ops = struct {
             .gate_up_swiglu_mma = try q4_mod.function("tf_mg_q4_gate_up_swiglu_mma"),
             .gate_up_swiglu_m64 = try q4_mod.function("tf_mg_q4_gate_up_swiglu_m64"),
             .gemm_mma_m64 = try q4_mod.function("tf_mg_q4_gemm_mma_m64"),
+            .quantize_a8 = try q4_mod.function("tf_mg_q4_quantize_a8"),
+            .gemm_mma_m64_a8 = try q4_mod.function("tf_mg_q4_gemm_mma_m64_a8"),
             .rope_kv_write_fast = try base.ops_mod.function("tf_mg_rope_neox_kv_write_fast"),
             .post_norm_residual_fused = try base.ops_mod.function("tf_mg_post_norm_residual_fused"),
             .gqa_decode_splitkv = try base.attn_mod.function("tf_mg_gqa_decode_splitkv"),
@@ -164,7 +187,7 @@ pub const Q4Ops = struct {
         k: u32,
         out_f32: bool,
     ) !void {
-        return o.launchGemmEx(s, x, w_mma, w_so, out, 0, m, n, k, out_f32, 1);
+        return o.launchGemmEx(s, x, w_mma, w_so, out, 0, m, n, k, out_f32, 1, .{});
     }
 
     pub fn launchGemmEx(
@@ -180,6 +203,7 @@ pub const Q4Ops = struct {
         k: u32,
         out_f32: bool,
         req_splits: u32,
+        a8: A8Scratch,
     ) !void {
         if (m == 0 or n == 0 or k == 0) return;
         const splits: u32 = if (m <= 16 and splitk_buf != 0 and req_splits > 1 and (k >> 8) >= req_splits) req_splits else 1;
@@ -197,7 +221,12 @@ pub const Q4Ops = struct {
         if (m > 16) {
             const gx: u32 = (m + 63) >> 6;
             const gy: u32 = (n + 63) >> 6;
-            try cuda.launch.launch(o.gemm_mma_m64, .{ .grid = .{ .x = gx, .y = gy, .z = splits }, .block = .{ .x = 128 } }, s, &a);
+            if (a8.enabled and a8.xq != 0 and !out_f32 and (k & 255) == 0) {
+                try o.quantizeA8(s, x, a8, m, k);
+                try o.gemmA8(s, a8, w_mma, w_so, dst, m, n, k);
+            } else {
+                try cuda.launch.launch(o.gemm_mma_m64, .{ .grid = .{ .x = gx, .y = gy, .z = splits }, .block = .{ .x = 128 } }, s, &a);
+            }
         } else if (n >= 32768 and splits == 1) {
             const gx: u32 = (n + 127) >> 7;
             const gy: u32 = (m + 15) >> 4;
@@ -220,6 +249,37 @@ pub const Q4Ops = struct {
         }
     }
 
+    /// Quantize bf16 rows (natural k order) into the W4A8 scratch: xq bytes, per-64-group
+    /// scale (amax/127) and fp32 sum of x. Grid (rows, ceil(K/256)), one warp a group.
+    fn quantizeA8(o: *const Q4Ops, s: cuda.Stream, x: u64, a8: A8Scratch, m: u32, k: u32) !void {
+        const kg: u32 = k >> 6;
+        var a: cuda.Args = .{};
+        a.add(x);
+        a.add(a8.xq);
+        a.add(a8.xa);
+        a.add(a8.xs);
+        a.add(@as(i32, @intCast(m)));
+        a.add(@as(i32, @intCast(k)));
+        a.add(a8.exceptional);
+        try cuda.launch.launch(o.quantize_a8, .{ .grid = .{ .x = m, .y = (kg + 3) >> 2 }, .block = .{ .x = 128 } }, s, &a);
+    }
+
+    /// One m>16 projection on the W4A8 lane (k must be a multiple of 256; the a8 kernel only
+    /// writes bf16, so f32 outputs stay on the bf16 lane). Caller provisions the scratch.
+    fn gemmA8(o: *const Q4Ops, s: cuda.Stream, a8: A8Scratch, w_mma: u64, w_so: u64, dst: u64, m: u32, n: u32, k: u32) !void {
+        var a: cuda.Args = .{};
+        a.add(a8.xq);
+        a.add(a8.xa);
+        a.add(a8.xs);
+        a.add(w_mma);
+        a.add(w_so);
+        a.add(dst);
+        a.add(@as(i32, @intCast(m)));
+        a.add(@as(i32, @intCast(n)));
+        a.add(@as(i32, @intCast(k)));
+        try cuda.launch.launch(o.gemm_mma_m64_a8, .{ .grid = .{ .x = (m + 63) >> 6, .y = (n + 63) >> 6 }, .block = .{ .x = 128 } }, s, &a);
+    }
+
     /// Launch GEMM into `splitk_buf` without reduction when `m <= 32` and `splits > 1`; returns effective splits.
     pub fn launchGemmRawSplitk(
         o: *const Q4Ops,
@@ -234,6 +294,7 @@ pub const Q4Ops = struct {
         k: u32,
         out_f32: bool,
         req_splits: u32,
+        a8: A8Scratch,
     ) !u32 {
         if (m == 0 or n == 0 or k == 0) return 1;
         const splits: u32 = if (m <= 16 and splitk_buf != 0 and req_splits > 1 and (k >> 8) >= req_splits) req_splits else 1;
@@ -251,7 +312,12 @@ pub const Q4Ops = struct {
         if (m > 16) {
             const gx: u32 = (m + 63) >> 6;
             const gy: u32 = (n + 63) >> 6;
-            try cuda.launch.launch(o.gemm_mma_m64, .{ .grid = .{ .x = gx, .y = gy, .z = splits }, .block = .{ .x = 128 } }, s, &a);
+            if (a8.enabled and a8.xq != 0 and !out_f32 and (k & 255) == 0) {
+                try o.quantizeA8(s, x, a8, m, k);
+                try o.gemmA8(s, a8, w_mma, w_so, dst, m, n, k);
+            } else {
+                try cuda.launch.launch(o.gemm_mma_m64, .{ .grid = .{ .x = gx, .y = gy, .z = splits }, .block = .{ .x = 128 } }, s, &a);
+            }
         } else {
             const gx: u32 = (n + 63) >> 6;
             const gy: u32 = (m + 15) >> 4;
@@ -283,7 +349,7 @@ pub const Q4Ops = struct {
         m: u32,
         k: u32,
     ) !void {
-        return o.launchQkvgEx(s, x, wq, soq, oq, nq, wk, sok, ok, nk, wv, sov, ov, nv, wg, sog, og, ng, 0, m, k, 1);
+        return o.launchQkvgEx(s, x, wq, soq, oq, nq, wk, sok, ok, nk, wv, sov, ov, nv, wg, sog, og, ng, 0, m, k, 1, .{});
     }
 
     pub fn launchQkvgEx(
@@ -310,9 +376,20 @@ pub const Q4Ops = struct {
         m: u32,
         k: u32,
         req_splits: u32,
+        a8: A8Scratch,
     ) !void {
         if (m == 0) return;
         if (m > 16) {
+            if (a8.enabled and a8.xq != 0 and (k & 255) == 0) {
+                // Quantize the shared bf16 input once, then run the four projections as
+                // separate W4A8 GEMMs (they write disjoint bf16 outputs).
+                try o.quantizeA8(s, x, a8, m, k);
+                try o.gemmA8(s, a8, wq, soq, oq, m, nq, k);
+                try o.gemmA8(s, a8, wk, sok, ok, m, nk, k);
+                try o.gemmA8(s, a8, wv, sov, ov, m, nv, k);
+                try o.gemmA8(s, a8, wg, sog, og, m, ng, k);
+                return;
+            }
             const gy_p: u32 = ((nq + 63) >> 6) + ((nk + 63) >> 6) + ((nv + 63) >> 6) + ((ng + 63) >> 6);
             const gx_p: u32 = (m + 63) >> 6;
             var ap: cuda.Args = .{};
@@ -395,8 +472,16 @@ pub const Q4Ops = struct {
         m: u32,
         n: u32,
         k: u32,
+        a8: A8Scratch,
     ) !void {
         if (m == 0) return;
+        if (a8.enabled and a8.xq != 0 and a8.gate_tmp != 0 and a8.up_tmp != 0 and (k & 255) == 0) {
+            try o.quantizeA8(s, x, a8, m, k);
+            try o.gemmA8(s, a8, w_gate, so_gate, a8.gate_tmp, m, n, k);
+            try o.gemmA8(s, a8, w_up, so_up, a8.up_tmp, m, n, k);
+            try o.base.launchSwiglu(s, a8.gate_tmp, a8.up_tmp, out, @as(u64, m) * n, .bf16);
+            return;
+        }
         var a: cuda.Args = .{};
         a.add(x);
         a.add(w_gate);

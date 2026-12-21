@@ -332,7 +332,7 @@ pub const Drafter = struct {
         switch (mref) {
             .q4 => |qm| {
                 const sp: u32 = if (n <= 8192 and k >= 16384) 8 else if (n <= 8192 and k >= 4096) 4 else 1;
-                try dr.q4_ops.launchGemmEx(s, x, qm.mma, qm.so, out, dr.splitk_buf, rows, n, k, out_f32, sp);
+                try dr.q4_ops.launchGemmEx(s, x, qm.mma, qm.so, out, dr.splitk_buf, rows, n, k, out_f32, sp, .{});
             },
             .bf16 => |ptr| try dr.lin.project(s, rows, x, ptr, out, n, k, out_f32),
         }
@@ -385,7 +385,7 @@ pub const Drafter = struct {
             if (ly.k_proj == .q4 and ly.v_proj == .q4) {
                 const km = ly.k_proj.q4;
                 const vm = ly.v_proj.q4;
-                try dr.q4_ops.launchQkvgEx(s, dr.ctx, km.mma, km.so, dr.k_tmp, KV, vm.mma, vm.so, dr.v_tmp, KV, 0, 0, 0, 0, 0, 0, 0, 0, dr.splitk_buf, rows, H, 4);
+                try dr.q4_ops.launchQkvgEx(s, dr.ctx, km.mma, km.so, dr.k_tmp, KV, vm.mma, vm.so, dr.v_tmp, KV, 0, 0, 0, 0, 0, 0, 0, 0, dr.splitk_buf, rows, H, 4, .{});
             } else {
                 try dr.runMat(s, dr.ctx, ly.k_proj, dr.k_tmp, rows, KV, H, false);
                 try dr.runMat(s, dr.ctx, ly.v_proj, dr.v_tmp, rows, KV, H, false);
@@ -442,7 +442,7 @@ pub const Drafter = struct {
                 const qm = ly.q_proj.q4;
                 const km = ly.k_proj.q4;
                 const vm = ly.v_proj.q4;
-                try dr.q4_ops.launchQkvgEx(s, dr.c16, qm.mma, qm.so, dr.q, Q, km.mma, km.so, dr.k_tmp, KV, vm.mma, vm.so, dr.v_tmp, KV, 0, 0, 0, 0, dr.splitk_buf, B, H, 4);
+                try dr.q4_ops.launchQkvgEx(s, dr.c16, qm.mma, qm.so, dr.q, Q, km.mma, km.so, dr.k_tmp, KV, vm.mma, vm.so, dr.v_tmp, KV, 0, 0, 0, 0, dr.splitk_buf, B, H, 4, .{});
             } else {
                 try dr.runMat(s, dr.c16, ly.q_proj, dr.q, B, Q, H, false);
                 try dr.runMat(s, dr.c16, ly.k_proj, dr.k_tmp, B, KV, H, false);
@@ -470,7 +470,7 @@ pub const Drafter = struct {
             try dr.df_ops.launchAttn(s, dr.q, dr.kc[li], dr.vc[li], dr.attn_out, dr.pos0_dev, B, c.n_heads, c.n_kv, slot, c.sliding_window, dr.ring_size, sm_scale);
             if (ly.o_proj == .q4) {
                 const qm = ly.o_proj.q4;
-                const sp = try dr.q4_ops.launchGemmRawSplitk(s, dr.attn_out, qm.mma, qm.so, dr.o, dr.splitk_buf, B, H, Q, false, 8);
+                const sp = try dr.q4_ops.launchGemmRawSplitk(s, dr.attn_out, qm.mma, qm.so, dr.o, dr.splitk_buf, B, H, Q, false, 8, .{});
                 try dr.df_ops.launchConvFinishAddEx(s, dr.x, dr.o, dr.dyn, ly.aconv_base, B, H, B, c.convGroups(), c.conv_k, dr.splitk_buf, sp);
             } else {
                 try dr.runMat(s, dr.attn_out, ly.o_proj, dr.o, B, H, Q, false);
@@ -484,7 +484,7 @@ pub const Drafter = struct {
             switch (ly.mlp_gate) {
                 .q4 => |gm| {
                     const um = ly.mlp_up.q4;
-                    try dr.q4_ops.launchGateUpSwiglu(s, dr.c16, gm.mma, gm.so, um.mma, um.so, dr.mlp_act, B, I, H);
+                    try dr.q4_ops.launchGateUpSwiglu(s, dr.c16, gm.mma, gm.so, um.mma, um.so, dr.mlp_act, B, I, H, .{});
                 },
                 .bf16 => {
                     try dr.runMat(s, dr.c16, ly.mlp_gate, dr.mlp_gate, B, I, H, false);
@@ -494,7 +494,7 @@ pub const Drafter = struct {
             }
             if (ly.mlp_down == .q4) {
                 const qm = ly.mlp_down.q4;
-                const sp = try dr.q4_ops.launchGemmRawSplitk(s, dr.mlp_act, qm.mma, qm.so, dr.o, dr.splitk_buf, B, H, I, false, 8);
+                const sp = try dr.q4_ops.launchGemmRawSplitk(s, dr.mlp_act, qm.mma, qm.so, dr.o, dr.splitk_buf, B, H, I, false, 8, .{});
                 try dr.df_ops.launchConvFinishAddEx(s, dr.x, dr.o, dr.dyn, ly.mconv_base, B, H, B, c.convGroups(), c.conv_k, dr.splitk_buf, sp);
             } else {
                 try dr.runMat(s, dr.mlp_act, ly.mlp_down, dr.o, B, H, I, false);
