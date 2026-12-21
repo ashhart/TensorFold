@@ -8,6 +8,7 @@
 #include "common/cp_async.cuh"
 #include "common/fp_pairs.cuh"
 #include "common/k32_register_ring.cuh"
+#include "common/cp_stage_ring.cuh"
 
 namespace tf_nvfp4_experts32 {
 
@@ -243,17 +244,28 @@ __device__ __forceinline__ void prompt_tiles(const __nv_bfloat16* __restrict__ X
     for (int r = 0; r < NT; ++r)
 #pragma unroll
       for (int j = 0; j < NTW; ++j) acc[m][r][j][0] = acc[m][r][j][1] = acc[m][r][j][2] = acc[m][r][j][3] = 0.f;
+  // NZ5's gate-up takes the shared stage ring; csf0 pairs, NZ5 codes and the scale-first fragments stay below.
+  constexpr bool ring = M == 2 && EPI == 2 && NZ;
+  using Ring = tf_common::CpStageRing<STAGES, P::SG>;
   const int steps = (KG + P::SG - 1) / P::SG;
+  if constexpr (ring) {
+    Ring::prime(steps, stage);
+  } else {
 #pragma unroll
-  for (int s = 0; s < STAGES - 1; ++s) {
-    if (s < steps) stage(s, s * P::SG);
-    cp_commit();
+    for (int s = 0; s < STAGES - 1; ++s) {
+      if (s < steps) stage(s, s * P::SG);
+      cp_commit();
+    }
   }
   for (int k = 0; k < steps; ++k) {
-    cp_wait<STAGES - 2>();
-    __syncthreads();
-    if (k + STAGES - 1 < steps) stage((k + STAGES - 1) % STAGES, (k + STAGES - 1) * P::SG);
-    cp_commit();
+    if constexpr (ring) {
+      Ring::next(k, steps, stage);
+    } else {
+      cp_wait<STAGES - 2>();
+      __syncthreads();
+      if (k + STAGES - 1 < steps) stage((k + STAGES - 1) % STAGES, (k + STAGES - 1) * P::SG);
+      cp_commit();
+    }
     if (!active) continue;
     const uint4* xs = sm + (k % STAGES) * P::SU;
 #pragma unroll
