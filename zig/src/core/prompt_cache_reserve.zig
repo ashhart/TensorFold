@@ -41,20 +41,20 @@ fn exists(s: *const pc.Store, prompt: []const u32, at: u32, spans: []const modes
     return false;
 }
 
-/// The current restore funds its replacement only when no other borrower or branch will still need it.
+/// The current restore funds its replacement only when no borrow, spill pin or branch will still need it.
 fn reclaimable(s: *const pc.Store, from: ?*pc.Entry, prompt: []const u32, born: u32) Room {
     const e = from orelse return .{};
-    if (e.borrowers > 0 or !policy.redundant(s, e, prompt, born)) return .{};
+    if (e.borrowers > 0 or e.spill_pins > 0 or !policy.redundant(s, e, prompt, born)) return .{};
     if (policy.continuedLater(s, e) and !std.mem.eql(u32, prompt, e.last)) return .{};
     if (s.reservation_guard) |g| if (g.protects(s, e)) return .{};
     return .{ .bytes = e.bytes, .slots = 1 };
 }
 
-/// Bytes and slots the victim order can eventually free, excluding borrowed, protected and skipped entries.
-pub fn evictable(s: *const pc.Store, skip: ?*pc.Entry, prompt: []const u32) Room {
+/// Bytes and slots available to a caller that can either evict immediately or fence a spill first.
+pub fn evictable(s: *const pc.Store, skip: ?*pc.Entry, prompt: []const u32, spill: enum { immediate, after_fence }) Room {
     var out: Room = .{};
     for (s.entries.items) |e| {
-        if (e.borrowers > 0 or e == skip) continue;
+        if (e.borrowers > 0 or e == skip or (spill == .immediate and e.spill_pins > 0)) continue;
         if (s.reservation_guard) |g| if (g.protects(s, e)) continue;
         if (s.keep_others and !policy.own(e, skip, prompt)) continue;
         out.bytes += e.bytes;
@@ -144,7 +144,7 @@ fn makeRoom(s: *pc.Store, prompt: []const u32, born: u32, from: ?*pc.Entry, need
     // Preserve deficits: freeing a state must pay the other jobs' promises before this state can fit.
     var bytes: i128 = @as(i128, s.budget) - s.held + credit.bytes - promised.bytes;
     var slots: i128 = @as(i128, s.most) - s.entries.items.len + credit.slots - promised.slots;
-    const can = evictable(s, from, prompt);
+    const can = evictable(s, from, prompt, .immediate);
     if (bytes + can.bytes < need.bytes or slots + can.slots < need.slots) return;
     while (bytes < need.bytes or slots < need.slots) {
         // The proof above includes restore credit and promises; the save-side fits check does not.
@@ -168,7 +168,7 @@ pub fn fallbackRoom(s: *const pc.Store, prompt: []const u32, born: u32, from: ?*
     const reusable = s.family.vtable.reuses != null and s.family.vtable.charged != null;
     const fixed_spare = s.family.vtable.trim == null and !reusable;
     const credit = fallbackCredit(s, from, prompt, born);
-    const can = evictable(s, from, prompt);
+    const can = evictable(s, from, prompt, .immediate);
     const promised: Room = if (s.reservation_guard) |g| g.promised else .{};
     const freeable = !fixed_spare or s.family.vtable.spare == null;
     var bytes: i128 = @as(i128, s.budget) - s.held - promised.bytes;

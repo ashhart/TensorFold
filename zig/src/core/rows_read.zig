@@ -252,6 +252,7 @@ fn attempt(s: *pc.Store, prompt: []const u32, born: u32, starts: []const u32, sp
     const name = candidate.name;
     const bytes = r.blankBytes(candidate.at);
     if (bytes > s.budget or s.most == 0) return have;
+    const promised: @import("prompt_cache_reserve.zig").Room = if (s.reservation_guard) |g| g.promised else .{};
     r.pinned_disk = name;
     defer r.pinned_disk = null;
     if (have) |h| pin.pinEntry(h);
@@ -261,10 +262,10 @@ fn attempt(s: *pc.Store, prompt: []const u32, born: u32, starts: []const u32, sp
     while (!ready(s, candidate.at, bytes)) {
         if (s.family.vtable.trim) |trim| {
             const spare = s.spare();
-            trim(s.family.ptr, s.budget -| s.held -| bytes);
+            trim(s.family.ptr, s.budget -| s.held -| bytes -| promised.bytes);
             if (s.spare() < spare) continue;
         }
-        s.remove(pin.victimOthers(s, have, prompt, born, bytes, 1) orelse return have);
+        s.remove(pin.victimOthers(s, have, prompt, born, bytes +| promised.bytes, 1 +| promised.slots) orelse return have);
         s.counts.evicted += 1;
     }
     const i = r.find(name) orelse return have; // a spill that made room went past the disk cap and took it
@@ -295,11 +296,13 @@ fn attempt(s: *pc.Store, prompt: []const u32, born: u32, starts: []const u32, sp
 
 /// Room in `s` for a read state of `bytes` at `at` without evicting (a handover import makes room the same way).
 pub fn ready(s: *const pc.Store, at: u32, bytes: u64) bool {
-    if (s.held > s.budget or s.entries.items.len >= s.most) return false;
+    const promised: @import("prompt_cache_reserve.zig").Room = if (s.reservation_guard) |g| g.promised else .{};
+    if (s.held +| promised.bytes > s.budget or s.entries.items.len +| promised.slots >= s.most) return false;
     const f = s.family.vtable;
     // a pool without trim reads into spare storage that takes the state, as a keep would
-    if (f.trim == null) if (f.reuses) |reuses| if (reuses(s.family.ptr, at)) return true;
-    const room = s.budget - s.held;
+    if (f.trim == null) if (f.reuses) |reuses| if (reuses(s.family.ptr, at))
+        return promised.bytes == 0 or bytes +| promised.bytes <= s.spare();
+    const room = s.budget - s.held - promised.bytes;
     const spare = s.spare();
     return spare <= room and bytes <= room - spare;
 }

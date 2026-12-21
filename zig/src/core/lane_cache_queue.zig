@@ -21,10 +21,14 @@ const Snapshot = struct {
             fail_snapshots -= 1;
             return error.OutOfMemory;
         }
-        var out: Snapshot = .{ .replacement = replacement, .warming = if (warm.isWarm(current)) current else null, .at = at };
-        errdefer out.entries.deinit(h.gpa);
         h.lock();
         defer h.unlock();
+        return initLocked(h, current, replacement, at);
+    }
+
+    fn initLocked(h: *LaneHost, current: *Job, replacement: ?u32, at: u32) !Snapshot {
+        var out: Snapshot = .{ .replacement = replacement, .warming = if (warm.isWarm(current)) current else null, .at = at };
+        errdefer out.entries.deinit(h.gpa);
         for (h.queued.items) |job| try out.protect(h, current, job);
         for (h.admitted.items) |job| {
             try out.protect(h, current, job);
@@ -73,6 +77,17 @@ fn replaceable(job: *const Job, e: *const pc.Entry, at: u32) bool {
         @import("prompt_cache_policy.zig").own(e, null, key) and
         @import("cache_modes.zig").equal(e.decode_spans, job.host.spans(r), e.at) and
         media.equal(e.images, r.images, r.audios, @intCast(e.tokens.len));
+}
+
+/// Check read-ahead feasibility with the admission guard while the caller holds the host lock.
+pub fn prefetchChoice(h: *LaneHost, job: *Job, key: []const u32) ?usize {
+    const store = h.cache orelse return null;
+    var snapshot = Snapshot.initLocked(h, job, null, @intCast(job.request.prompt.len)) catch return null;
+    defer snapshot.entries.deinit(h.gpa);
+    const before = store.reservation_guard;
+    store.reservation_guard = snapshot.guard();
+    defer store.reservation_guard = before;
+    return @import("rows_prefetch.zig").choose(store, key, job.request.chunks, h.spans(job.request));
 }
 
 pub fn lookup(h: *LaneHost, job: *Job) !pc.Lookup {
@@ -170,7 +185,7 @@ fn keepAt(h: *LaneHost, job: *Job, stream: *anyopaque, at: u32, cancelled: bool,
         (warm.isWarm(job) and at == job.request.prompt.len);
     if (cancelled or warm.isWarm(job)) {
         const bytes = store.family.vtable.bytes(store.family.ptr, at);
-        const can = reserve.evictable(store, null, job.cacheKey());
+        const can = reserve.evictable(store, null, job.cacheKey(), .after_fence);
         const held = store.held +| if (store.family.vtable.trim == null) store.spare() else 0;
         if (bytes > store.budget -| snapshot.promised.bytes or
             held -| can.bytes +| bytes > store.budget -| snapshot.promised.bytes or
