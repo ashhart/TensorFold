@@ -1,6 +1,7 @@
 //! Lockstep collectives over one-sided writes: per peer one chunk write, then a flag (step << 32 | bytes); no atomics.
 const std = @import("std");
 const rdma = @import("rdma.zig");
+const inline_barrier = @import("inline_barrier.zig");
 const words = @import("words.zig");
 const bf16_round = @import("bf16_round");
 const Rdma = rdma.Rdma;
@@ -23,6 +24,7 @@ pub const Channel = struct {
     completed: u64 = 0,
     own: []const u8 = &.{},
     timeout_ns: u64 = 10 * std.time.ns_per_s,
+    inline_backend: inline_barrier.Backend = .host_fallback,
 
     /// Window bytes a channel of `n` ranks with `slot_bytes` slots takes (a `layout_align` multiple).
     pub fn bytes(n: u32, slot_bytes: usize) usize {
@@ -99,6 +101,39 @@ pub const Channel = struct {
 
     pub fn myRank(ch: *const Channel) u32 {
         return ch.ep.rank();
+    }
+
+    /// Build a GPU-stream inline barrier plan matching this channel's flag parity and rank geometry.
+    pub fn inlineBarrierPlan(ch: *const Channel, step: u64) inline_barrier.Error!inline_barrier.BarrierPlan {
+        const backend: inline_barrier.Backend = if (ch.inline_backend != .host_fallback)
+            ch.inline_backend
+        else switch (ch.ep.capabilities().barrier) {
+            .host_poll => .host_fallback,
+            .metal_shared_event => .metal_shared_event,
+            .cuda_ptx_coherent => .cuda_ptx_coherent,
+        };
+        return inline_barrier.BarrierPlan.build(backend, ch.ep.rank(), ch.ep.size(), step, ch.base);
+    }
+
+    /// Encode this channel's next barrier on a Metal command buffer; leaves completion pending until GPU finishes.
+    pub fn encodeMetalBarrier(
+        ch: *Channel,
+        mb: *inline_barrier.MetalBarrier,
+        enc: inline_barrier.MetalCommandEncoder,
+    ) (Error || inline_barrier.Error)!u64 {
+        if (ch.completed != ch.step) return error.Outstanding;
+        if (mb.rank != ch.ep.rank()) return error.InvalidRank;
+        if (mb.world != ch.ep.size()) return error.InvalidWorld;
+        if (mb.step != ch.step) return error.InvalidStep;
+        const step = try mb.encodeStep(enc);
+        ch.step = step;
+        return step;
+    }
+
+    /// Mark an encoded inline barrier step complete after the GPU command buffer finishes executing.
+    pub fn completeInlineBarrier(ch: *Channel, step: u64) Error!void {
+        if (ch.completed == ch.step or step != ch.step) return error.Stale;
+        ch.completed = step;
     }
 };
 
@@ -277,4 +312,88 @@ test "collective toBf16: the old spelling's bits on every zero, subnormal, infin
     for (0..1 << 16) |hi| for ([_]u32{ 0, 1, 0x7fff, 0x8000, 0x8001, 0xffff }) |lo| try old.kept(@as(u32, @intCast(hi)) << 16 | lo);
     var prng = std.Random.DefaultPrng.init(1863);
     for (0..1 << 22) |_| try old.kept(prng.random().int(u32));
+}
+
+test "collective inline barrier: channel builds parity plan and encodes Metal shared events" {
+    const fake = @import("fake.zig");
+    const c = try fake.Cluster.init(std.testing.allocator, 2, Channel.bytes(2, 64), .immediate, null);
+    defer c.deinit();
+    var ch = Channel.init(c.endpoint(0), 0, 64);
+    ch.inline_backend = .metal_shared_event;
+    const plan = try ch.inlineBarrierPlan(3);
+    try std.testing.expectEqual(inline_barrier.Backend.metal_shared_event, plan.backend);
+    try std.testing.expectEqual(@as(u1, 1), plan.parity);
+    try std.testing.expectEqual(@as(usize, 16), plan.flags_offset);
+
+    const Log = struct {
+        signals: u32 = 0,
+        waits: u32 = 0,
+        fn enc(self: *@This()) inline_barrier.MetalCommandEncoder {
+            return .{ .ptr = self, .encode_signal = onSignal, .encode_wait = onWait };
+        }
+        fn onSignal(ptr: *anyopaque, _: u32, _: u64, _: u32, _: u64) inline_barrier.Error!void {
+            const self: *@This() = @ptrCast(@alignCast(ptr));
+            self.signals += 1;
+        }
+        fn onWait(ptr: *anyopaque, _: u32, _: u64, _: u32, _: u64) inline_barrier.Error!void {
+            const self: *@This() = @ptrCast(@alignCast(ptr));
+            self.waits += 1;
+        }
+    };
+    var log: Log = .{};
+    var mb = try inline_barrier.MetalBarrier.init(0, 2, &.{ 7, 8 });
+    const step = try ch.encodeMetalBarrier(&mb, log.enc());
+    try std.testing.expectEqual(@as(u64, 1), step);
+    try std.testing.expectEqual(@as(u64, 1), ch.step);
+    try std.testing.expectEqual(@as(u64, 0), ch.completed);
+    try std.testing.expectEqual(@as(u32, 2), log.signals);
+    try std.testing.expectEqual(@as(u32, 1), log.waits);
+
+    // Encoding alone does not retire the channel; post() stays blocked until completeInlineBarrier runs.
+    const empty: [2][]const u8 = .{ &.{}, &.{} };
+    try std.testing.expectError(error.Outstanding, ch.post(&empty));
+    try std.testing.expectError(error.Stale, ch.completeInlineBarrier(2));
+    try ch.completeInlineBarrier(step);
+    try std.testing.expectEqual(@as(u64, 1), ch.completed);
+}
+
+test "collective inline barrier: rejects outstanding post, geometry mismatch, and preserves buffer guard" {
+    const fake = @import("fake.zig");
+    const c = try fake.Cluster.init(std.testing.allocator, 2, Channel.bytes(2, 64), .immediate, null);
+    defer c.deinit();
+    var ch = Channel.init(c.endpoint(0), 0, 64);
+
+    const Log = struct {
+        calls: u32 = 0,
+        fn enc(self: *@This()) inline_barrier.MetalCommandEncoder {
+            return .{ .ptr = self, .encode_signal = onOp, .encode_wait = onOp };
+        }
+        fn onOp(ptr: *anyopaque, _: u32, _: u64, _: u32, _: u64) inline_barrier.Error!void {
+            const self: *@This() = @ptrCast(@alignCast(ptr));
+            self.calls += 1;
+        }
+    };
+    var log: Log = .{};
+    var mb = try inline_barrier.MetalBarrier.init(0, 2, &.{ 7, 8 });
+
+    // Start an exchange via post(): step=1, completed=0; encodeMetalBarrier must refuse without mutating state.
+    const chunks: [2][]const u8 = .{ "a", "b" };
+    const posted_step = try ch.post(&chunks);
+    try std.testing.expectEqual(@as(u64, 1), posted_step);
+    try std.testing.expectError(error.Outstanding, ch.encodeMetalBarrier(&mb, log.enc()));
+    try std.testing.expectEqual(@as(u32, 0), log.calls);
+    try std.testing.expectEqual(@as(u64, 1), ch.step);
+    try std.testing.expectEqual(@as(u64, 0), ch.completed);
+    try std.testing.expectEqual(@as(u64, 0), mb.step);
+    try std.testing.expectError(error.Outstanding, ch.post(&chunks));
+
+    // Geometry and step mismatches are also refused before invoking encoder hooks.
+    var ch_idle = Channel.init(c.endpoint(0), 0, 64);
+    var wrong_rank = try inline_barrier.MetalBarrier.init(1, 2, &.{ 7, 8 });
+    try std.testing.expectError(error.InvalidRank, ch_idle.encodeMetalBarrier(&wrong_rank, log.enc()));
+    var wrong_world = try inline_barrier.MetalBarrier.init(0, 3, &.{ 7, 8, 9 });
+    try std.testing.expectError(error.InvalidWorld, ch_idle.encodeMetalBarrier(&wrong_world, log.enc()));
+    mb.step = 5;
+    try std.testing.expectError(error.InvalidStep, ch_idle.encodeMetalBarrier(&mb, log.enc()));
+    try std.testing.expectEqual(@as(u32, 0), log.calls);
 }
