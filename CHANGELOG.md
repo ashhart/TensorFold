@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Ship pure-engine GitHub source tarballs (`.gitattributes` `export-ignore` removes ~8,008 test/receipt/CI files / ~141 MB) with automatic pure-engine `build.zig` detection and clear `zig build test` refusal on extracted archives.
+
 - cluster(pair): reject peer names colliding with local or coordinator node (#11142). Thanks to @Coinupbtc.
 
 - tools/clef_e2e: load the tokenizer, not the processor, in records (#11160). Thanks to @joshuaswarren.
