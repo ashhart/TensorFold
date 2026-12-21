@@ -81,14 +81,12 @@
 #pragma unroll
                 for (int t = 0; t < BN / 64; ++t) {
                     const void* src = w + (static_cast<size_t>(n0 / 64 + t) * KG + g) * TILE_BYTES;
-                    asm volatile("cp.async.bulk.shared::cta.global.mbarrier::complete_tx::bytes [%0], [%1], %2, [%3];"
-                                 :: "r"(smem(pw + t * TILE_BYTES)), "l"(src), "r"(TILE_BYTES), "r"(bar) : "memory");
+                    cp_bulk_tx(pw + t * TILE_BYTES, src, TILE_BYTES, bar);
 #ifdef TF_QMMF_ERNIE_BULK
                     // The same arrival covers both packed 64-column slabs and their fp32 scales.
                     constexpr int bytes = 64 * sizeof(float);
                     const void* ss = bs + (static_cast<size_t>(n0 / 64 + t) * KG + g) * bytes;
-                    asm volatile("cp.async.bulk.shared::cta.global.mbarrier::complete_tx::bytes [%0], [%1], %2, [%3];"
-                                 :: "r"(smem(pw + T::W + t * bytes)), "l"(ss), "r"(bytes), "r"(bar) : "memory");
+                    cp_bulk_tx(pw + T::W + t * bytes, ss, bytes, bar);
 #endif
                 }
             }
