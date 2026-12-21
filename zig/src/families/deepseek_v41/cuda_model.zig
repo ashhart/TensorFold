@@ -257,17 +257,20 @@ pub const Model = struct {
         const ex_on = try ex_stacks.enabledFor(m.cfg.format);
         const fi_on = try forms_inplace.enabledFor(m.cfg.format);
         const lazy_on = try longpf.lazyFor();
-        m.weights = .{ .gpa = gpa, .digest = false, .pair_stacks = ex_on };
+        m.weights = .{ .gpa = gpa, .digest = false, .pair_stacks = ex_on, .pipeline = true };
         // TF_DSV41_PREPARED (prepared.zig): each layer's host images read back instead of rebuilt from the pack
         if (prepared_boot == null and !cuda_stage.isStaged(o)) cache = try prepared.Cache.fromEnv(gpa, io, &m.pack, try prepared.keyFor(&m.cfg, m.tcfg.rank, world, blocks, o.drafts));
         var t_build: i96 = 0;
         var t_upload: i96 = 0;
         const t_load = std.Io.Clock.awake.now(io).toNanoseconds();
-        const readers = try @import("core").checkpoint_read_ahead.optInReaders();
+        const readers = try @import("core").checkpoint_read_ahead.readers();
+        // O_DIRECT bypasses page cache, so buffered read-ahead only wastes NVMe bandwidth when direct IO is active.
+        const prefetch_readers = if (@import("core").direct_io.enabled()) 0 else readers;
+        const stage_readers: usize = if (readers > 0) @min(readers, 8) else 8;
         for (m.pl.layers, 0..) |*l, i| {
             var reading: @import("core").checkpoint_read_ahead.Scope = .{};
             defer reading.deinit();
-            var b: named.Builder = .{ .gpa = gpa, .io = io, .pack = &m.pack };
+            var b: named.Builder = .{ .gpa = gpa, .io = io, .pack = &m.pack, .readers = stage_readers };
             defer b.deinit();
             var tag_buf: [16]u8 = undefined;
             const tag = try std.fmt.bufPrint(&tag_buf, "L{d}", .{i});
@@ -276,7 +279,7 @@ pub const Model = struct {
             defer schema.deinit();
             if (cache != null) try schema.layer(l, m.cfg.o_groups, m.tcfg.rank, world);
             if (cache == null or !try cache.?.get(&b, tag, schema.out.items)) {
-                reading = try @import("cuda_load_prefetch.zig").begin(gpa, io, &m.pack, &m.cfg, l.index, readers);
+                reading = try @import("cuda_load_prefetch.zig").begin(gpa, io, &m.pack, &m.cfg, l.index, prefetch_readers);
                 try b.layer(l, m.cfg.o_groups, m.tcfg.rank, world);
                 _ = try reading.check();
                 if (cache) |*c| c.put(&b, tag) catch |e| if (!quiet) std.log.warn("dsv41 prepared: {s} not written ({t})", .{ tag, e });
@@ -292,7 +295,7 @@ pub const Model = struct {
             t_upload += std.Io.Clock.awake.now(io).toNanoseconds() - t1;
         }
         {
-            var b: named.Builder = .{ .gpa = gpa, .io = io, .pack = &m.pack };
+            var b: named.Builder = .{ .gpa = gpa, .io = io, .pack = &m.pack, .readers = stage_readers };
             defer b.deinit();
             const t0 = std.Io.Clock.awake.now(io).toNanoseconds();
             var schema: named.Builder = .{ .gpa = gpa, .io = io, .pack = &m.pack, .metadata_only = true };
@@ -308,6 +311,7 @@ pub const Model = struct {
             }
             const t1 = std.Io.Clock.awake.now(io).toNanoseconds();
             try m.weights.upload(&m.driver, &b);
+            try m.weights.finish();
             t_build += t1 - t0;
             t_upload += std.Io.Clock.awake.now(io).toNanoseconds() - t1;
         }
