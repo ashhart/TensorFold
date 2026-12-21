@@ -311,3 +311,121 @@ test "Metal idle release: the real lane worker serializes an arrival behind idle
     try t.expectEqual(Api.Reason.length, race.reason);
     try t.expectEqual(@as(usize, 64), race.tokens);
 }
+
+test "Metal idle release: feature rings reclaim at idle and restore on lease for final and tapped drafters" {
+    const cases = [_][]const u32{ &.{}, &.{ 0, 1 } };
+    for (cases) |taps| {
+        var f = try support.Fixture.open();
+        defer f.close();
+        try f.e.keepFeatures(taps);
+        const E = @TypeOf(f.e.*);
+        const ring_bytes = f.e.featureRows() * f.e.featureRowBytes();
+        const with_rings = f.b.held;
+        try reclaim(f.e, false);
+        try t.expectEqual(with_rings - f.e.plan.scratch - f.e.slots.len * ring_bytes, f.b.held);
+        for (f.e.slots) |slot| try t.expect(slot.rows == null);
+
+        const first = try f.e.lease();
+        try t.expect(first.rows != null);
+        try t.expectEqual(with_rings - (f.e.slots.len - 1) * ring_bytes, f.b.held);
+        var problem: @import("config.zig").Problem = .{};
+        try f.e.forward(&.{.{ .state = &first.state, .tokens = &.{ 1, 2, 3 } }}, E.NoDraw{}, &problem);
+        try f.e.keep(first, 3);
+        try t.expectEqual(@as(usize, 3), first.rows_end);
+        try t.expectEqual(@as(usize, 0), try f.e.featureRow(first, 0));
+        if (taps.len > 0) {
+            const copied = try f.b.allocate(3 * f.e.featureRowBytes());
+            defer f.b.release(copied);
+            try f.e.copyTaps(first, 0, 3, copied, 0);
+        }
+
+        const second = try f.e.lease();
+        try t.expect(second.rows != null);
+        try f.e.forward(&.{.{ .state = &second.state, .tokens = &.{ 4, 5 } }}, E.NoDraw{}, &problem);
+        try f.e.keep(second, 2);
+        try f.e.release(second);
+        try f.e.release(first);
+
+        try reclaim(f.e, true);
+        const low = f.b.held;
+        for (f.e.slots) |slot| try t.expect(slot.rows == null);
+        const third = try f.e.lease();
+        try t.expect(third.rows != null);
+        try t.expectEqual(low + f.e.plan.scratch + ring_bytes + third.state.bytes + f.e.plan.last_logits, f.b.held);
+        try f.e.forward(&.{.{ .state = &third.state, .tokens = &.{ 1, 2, 3 } }}, E.NoDraw{}, &problem);
+        try f.e.keep(third, 3);
+        try f.e.release(third);
+    }
+}
+
+test "Metal idle release: feature ring restoration failure rolls back cleanly and remains retryable" {
+    for ([_]bool{ false, true }) |slots| {
+        const limit: usize = if (slots) 5 else 3;
+        for (1..limit) |offset| {
+            var f = try support.Fixture.open();
+            defer f.close();
+            try f.e.keepFeatures(&.{});
+            try reclaim(f.e, slots);
+            f.b.fail_alloc = f.b.allocs + offset;
+            try t.expectError(error.PlantedAllocation, f.e.lease());
+            for (f.e.slots) |slot| {
+                try t.expect(!slot.leased);
+                try t.expect(slot.rows == null);
+                try t.expectEqual(slots, slot.state.isReleased());
+            }
+            f.b.fail_alloc = 0;
+            const slot = try f.e.lease();
+            try t.expect(slot.rows != null);
+            var problem: @import("config.zig").Problem = .{};
+            try f.e.forward(&.{.{ .state = &slot.state, .tokens = &.{ 1, 2 } }}, @TypeOf(f.e.*).NoDraw{}, &problem);
+            try f.e.keep(slot, 2);
+            try f.e.release(slot);
+        }
+    }
+}
+
+test "Metal idle release: recreated feature rings reproduce exact BF16 logits and ring bytes" {
+    const numeric = @import("../../../tests/qwen4/numeric_gpu.zig");
+    const cases = [_][]const u32{ &.{}, &.{ 0, 1 } };
+    for (cases) |taps| {
+        var f = try @import("numeric_engine_test.zig").Fixture.open();
+        defer f.deinit();
+        try f.e.keepFeatures(taps);
+        const E = @TypeOf(f.e.*);
+        const Capture = struct {
+            words: []u16,
+            pub fn encode(c: @This(), _: *numeric.G, logits: numeric.Tensor, _: []const E.Segment) !void {
+                try t.expectEqual(c.words.len, numeric.bits(logits).len);
+                @memcpy(c.words, numeric.bits(logits));
+            }
+        };
+        var problem: @import("config.zig").Problem = .{};
+        const tokens = f.doc.value.tokens;
+        const count = tokens.len * f.e.c.vocab;
+        const ring_bytes = f.e.featureRows() * f.e.featureRowBytes();
+        const before_logits = try t.allocator.alloc(u16, count);
+        defer t.allocator.free(before_logits);
+        const before_ring = try t.allocator.alloc(u8, ring_bytes);
+        defer t.allocator.free(before_ring);
+        const cur_logits = try t.allocator.alloc(u16, count);
+        defer t.allocator.free(cur_logits);
+
+        const left = try f.e.lease();
+        @memset(left.rows.?, 0);
+        try f.e.forward(&.{.{ .state = &left.state, .tokens = tokens }}, Capture{ .words = before_logits }, &problem);
+        @memcpy(before_ring, left.rows.?);
+        try f.e.keep(left, tokens.len);
+        try f.e.release(left);
+
+        for ([_]bool{ false, true }) |slots| {
+            try reclaim(f.e, slots);
+            const next = try f.e.lease();
+            if (next.rows) |r| @memset(r, 0);
+            try f.e.forward(&.{.{ .state = &next.state, .tokens = tokens }}, Capture{ .words = cur_logits }, &problem);
+            try t.expectEqualSlices(u16, before_logits, cur_logits);
+            try t.expectEqualSlices(u8, before_ring, next.rows.?);
+            try f.e.keep(next, tokens.len);
+            try f.e.release(next);
+        }
+    }
+}
