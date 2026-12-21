@@ -47,6 +47,7 @@ test {
     _ = @import("cuda_wide_walk_test.zig");
     _ = @import("cuda_attn_segs_test.zig");
     _ = @import("cuda_bolt_lanes_test.zig");
+    _ = @import("cuda_mtp_autodetect_test.zig");
     _ = @import("cuda_shared_draw.zig");
     _ = @import("cuda_lanes.zig");
     _ = @import("cuda_shared_grants_test.zig");
