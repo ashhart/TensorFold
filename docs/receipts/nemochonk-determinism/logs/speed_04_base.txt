@@ -1,0 +1,10 @@
+PREFILL n=2048 rep=0 prompt_tokens=2048 ttft=0.800s tok/s=2562
+PREFILL n=2048 rep=1 prompt_tokens=2048 ttft=0.799s tok/s=2563
+PREFILL n=8192 rep=0 prompt_tokens=8192 ttft=3.235s tok/s=2532
+PREFILL n=8192 rep=1 prompt_tokens=8192 ttft=3.209s tok/s=2553
+PREFILL n=30000 rep=0 prompt_tokens=30000 ttft=11.891s tok/s=2523
+PREFILL n=30000 rep=1 prompt_tokens=30000 ttft=11.929s tok/s=2515
+DECODE prose draft=True completion_tokens=256 decode tok/s=41.3
+DECODE prose draft=False completion_tokens=256 decode tok/s=29.5
+DECODE code draft=True completion_tokens=256 decode tok/s=63.1
+DECODE code draft=False completion_tokens=256 decode tok/s=29.7
