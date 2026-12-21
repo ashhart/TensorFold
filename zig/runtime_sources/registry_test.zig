@@ -71,6 +71,14 @@ test "Metal runtime source registry: Flash Next scale-index variants match both 
     }
 }
 
+test "Metal runtime source registry: EXL3 fast decode emits the default and plain-FP32 variants" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const set = try inventory.generate(arena.allocator(), false, 13);
+    try expectEvery(set, ks.core_exl3_fast_decode);
+    try expectEvery(set, "#define TF_FAST_DECODE_PLAIN_FP32 1\n" ++ ks.core_exl3_fast_decode);
+}
+
 test "Metal runtime source registry: raw Hy4 elementwise is present on pre-M5 and tensor units" {
     for ([_]bool{ false, true }) |units| {
         var arena: std.heap.ArenaAllocator = .init(t.allocator);

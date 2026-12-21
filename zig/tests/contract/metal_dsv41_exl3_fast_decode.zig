@@ -1,11 +1,10 @@
-//! Opt-in compensated-TwoSum mul1 SWAR decode: gates 1-4, default-off isolation, row-invariance and controls.
+//! Opt-in plain-FP32 or compensated-TwoSum mul1 SWAR decode: gates 1-4, isolation, row-invariance and controls.
 const std = @import("std");
 const mtl = @import("metal");
 const tf = @import("tensorfold");
 const sources = @import("kernel_sources");
 const contract = @import("contract");
 const rig_ = @import("rig.zig");
-
 const c = contract.spec;
 const g = contract.gates;
 const rows_mod = contract.rows;
@@ -13,7 +12,6 @@ const ex = tf.exl3_projection;
 const fd = tf.exl3_fast_decode;
 const fmt = ex.format;
 const base = "dsv41 exl3 fast decode ";
-
 pub const Variant = struct {
     r: fd.Group,
     halves: u16 = 6,
@@ -21,12 +19,12 @@ pub const Variant = struct {
     signs: bool = false,
     /// The fused 128-column kernel (rotate_in, walk and rotate_out in one launch, no scratch).
     fused: bool = false,
+    /// Opt-in single-FMA accumulation mode (TF_FAST_DECODE_PLAIN_FP32=1).
+    plain_fp32: bool = false,
 };
-
 fn depth(s: c.Shape) usize {
     return s.k + 32;
 }
-
 fn served(comptime r: u32) []const c.Shape {
     const list = [_]c.Shape{
         .{ .rows = r, .n = 256, .k = 512 },
@@ -34,6 +32,9 @@ fn served(comptime r: u32) []const c.Shape {
     };
     return &list;
 }
+
+const exact_sums: c.Sums = .{ .exact = true, .why = "compensated TwoSum on every product and reduction: bit-equal to the exact lane" };
+const plain_sums: c.Sums = .{ .f16 = 4, .bf16 = 0, .exact = false, .why = "the K sums of decoded fp16 weights: plain FP32 FMA accumulation is in the derived bound, which fp16 sums leave" };
 
 fn spec(v: Variant, name: []const u8) c.Spec {
     return .{
@@ -49,7 +50,7 @@ fn spec(v: Variant, name: []const u8) c.Spec {
             .r4 => served(4),
             .r8 => served(8),
         },
-        .sums = .{ .exact = true, .why = "compensated TwoSum on every product and reduction: bit-equal to the exact lane" },
+        .sums = if (v.plain_fp32) plain_sums else exact_sums,
     };
 }
 
@@ -80,11 +81,12 @@ pub const FastDecodeProj = struct {
 
     pub fn init(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, v: Variant, name: []const u8) !FastDecodeProj {
         var pipes = if (v.ctl == 0)
-            try fd.Pipelines.load(device)
+            try fd.Pipelines.loadWith(device, .{ .plain_fp32 = v.plain_fp32 })
         else blk: {
-            const text = try std.fmt.allocPrint(a, "#define TF_FAST_DECODE_CTL {d}\n{s}", .{ v.ctl, sources.core_exl3_fast_decode });
+            const prefix = if (v.plain_fp32) "#define TF_FAST_DECODE_PLAIN_FP32 1\n" else "";
+            const text = try std.fmt.allocPrint(a, "#define TF_FAST_DECODE_CTL {d}\n{s}{s}", .{ v.ctl, prefix, sources.core_exl3_fast_decode });
             defer a.free(text);
-            break :blk try fd.Pipelines.loadSource(device, text);
+            break :blk try fd.Pipelines.loadSource(device, text, .{ .plain_fp32 = v.plain_fp32 });
         };
         errdefer pipes.deinit();
         const exact = try ex.Pipelines.load(device);
@@ -274,19 +276,26 @@ pub const Suite = struct {
     a: std.mem.Allocator,
     probes: std.ArrayList(*FastDecodeProj) = .empty,
 
-    const list = [_]struct { v: Variant, name: []const u8 }{
-        .{ .v = .{ .r = .r1 }, .name = base ++ "tf_exl3_fast_decode_r1" },
-        .{ .v = .{ .r = .r2 }, .name = base ++ "tf_exl3_fast_decode_r2" },
-        .{ .v = .{ .r = .r4 }, .name = base ++ "tf_exl3_fast_decode_r4" },
-        .{ .v = .{ .r = .r1, .ctl = 1 }, .name = base ++ "control: r1 bad mul1 constant" },
-        .{ .v = .{ .r = .r2, .ctl = 1 }, .name = base ++ "control: r2 bad mul1 constant" },
-        .{ .v = .{ .r = .r4, .ctl = 1 }, .name = base ++ "control: r4 bad mul1 constant" },
-        .{ .v = .{ .r = .r1, .fused = true }, .name = base ++ "tf_exl3_fast_decode_out_r1" },
-        .{ .v = .{ .r = .r2, .fused = true }, .name = base ++ "tf_exl3_fast_decode_out_r2" },
-        .{ .v = .{ .r = .r4, .fused = true }, .name = base ++ "tf_exl3_fast_decode_out_r4" },
-        .{ .v = .{ .r = .r1, .fused = true, .ctl = 1 }, .name = base ++ "control: out_r1 bad mul1 constant" },
-        .{ .v = .{ .r = .r2, .fused = true, .ctl = 1 }, .name = base ++ "control: out_r2 bad mul1 constant" },
-        .{ .v = .{ .r = .r4, .fused = true, .ctl = 1 }, .name = base ++ "control: out_r4 bad mul1 constant" },
+    const list = blk: {
+        var out: [28]struct { v: Variant, name: []const u8 } = undefined;
+        var i: usize = 0;
+        for ([_]bool{ false, true }) |plain| {
+            for ([_]bool{ false, true }) |ctl| {
+                for ([_]bool{ false, true }) |fused| {
+                    for ([_]fd.Group{ .r1, .r2, .r4, .r8 }) |r| {
+                        if (!plain and r == .r8) continue;
+                        const tag = @tagName(r);
+                        const name = if (ctl)
+                            base ++ "control: " ++ (if (fused) "out_" else "") ++ tag ++ (if (plain) " plain" else "") ++ " bad mul1 constant"
+                        else
+                            base ++ (if (fused) "tf_exl3_fast_decode_out_" else "tf_exl3_fast_decode_") ++ tag ++ (if (plain) " plain fp32" else "");
+                        out[i] = .{ .v = .{ .r = r, .fused = fused, .ctl = @intFromBool(ctl), .plain_fp32 = plain }, .name = name };
+                        i += 1;
+                    }
+                }
+            }
+        }
+        break :blk out;
     };
 
     pub fn create(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, kernels: *std.ArrayList(g.Kernel), only: ?[]const u8) !*Suite {

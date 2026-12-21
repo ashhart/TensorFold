@@ -201,13 +201,14 @@ test "Metal launch map: the opt-in EXL3 fast decode launches are mapped on M3 an
         const fused = std.mem.indexOf(u8, d.name, "decode_out_") != null;
         try std.testing.expectEqual(@as(u32, if (fused) 512 else 256), d.threads);
         try std.testing.expectEqual(@as(u32, if (fused) 512 else 256), d.reserved);
-        const rows: u32 = if (std.mem.endsWith(u8, d.name, "_r1")) 1 else if (std.mem.endsWith(u8, d.name, "_r2")) 2 else 4;
-        try std.testing.expectEqual(rows * (if (fused) @as(u32, 4096) else 2048), d.tg_memory);
+        const rows: u32 = if (std.mem.endsWith(u8, d.name, "_r1")) 1 else if (std.mem.endsWith(u8, d.name, "_r2")) 2 else if (std.mem.endsWith(u8, d.name, "_r4")) 4 else 8;
+        const tg: u32 = if (fused and rows == 8) 16384 else rows * (if (fused) @as(u32, 4096) else 2048);
+        try std.testing.expectEqual(tg, d.tg_memory);
         try std.testing.expect(d.offline);
         try std.testing.expect(launches.supported(.{ .units = false }, d));
         try std.testing.expect(launches.supported(.{ .units = true }, d));
     }
-    try std.testing.expectEqual(@as(usize, 6), count);
+    try std.testing.expectEqual(@as(usize, 8), count);
 }
 
 test "Metal launch map: all three EXL3 split stages are mapped on M3 and M5" {

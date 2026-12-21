@@ -131,7 +131,11 @@ pub fn launchOf(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch,
     }
     if (std.mem.startsWith(u8, d.name, "dsv41 exl3 fast decode ")) {
         if (!assemble) return @as(Launch, undefined);
-        return .{ .decl = d, .function = fun, .here = sources.core_exl3_fast_decode, .pre_m5 = sources.core_exl3_fast_decode };
+        const text = if (std.mem.endsWith(u8, d.name, "_r8"))
+            try std.fmt.allocPrint(a, "#define TF_FAST_DECODE_PLAIN_FP32 1\n{s}", .{sources.core_exl3_fast_decode})
+        else
+            sources.core_exl3_fast_decode;
+        return .{ .decl = d, .function = fun, .here = text, .pre_m5 = text };
     }
     if (std.mem.startsWith(u8, d.name, "dsv41 exl3 fast ")) {
         if (!assemble) return @as(Launch, undefined);

@@ -56,19 +56,19 @@ pub const Pipelines = struct {
     }
 
     pub fn loadWith(device: mtl.Device, opts: LoadOpts) !Pipelines {
-        if (!opts.plain_fp32) return loadSourceWith(device, sources.core_exl3_fast_decode, false);
+        if (!opts.plain_fp32) return loadCompiled(device, sources.core_exl3_fast_decode, false);
         const prefix = "#define TF_FAST_DECODE_PLAIN_FP32 1\n";
         var text: [prefix.len + sources.core_exl3_fast_decode.len]u8 = undefined;
         @memcpy(text[0..prefix.len], prefix);
         @memcpy(text[prefix.len..], sources.core_exl3_fast_decode);
-        return loadSourceWith(device, &text, true);
+        return loadCompiled(device, &text, true);
     }
 
-    pub fn loadSource(device: mtl.Device, text: []const u8) !Pipelines {
-        return loadSourceWith(device, text, false);
+    pub fn loadSource(device: mtl.Device, text: []const u8, opts: LoadOpts) !Pipelines {
+        return loadCompiled(device, text, opts.plain_fp32);
     }
 
-    fn loadSourceWith(device: mtl.Device, text: []const u8, plain: bool) !Pipelines {
+    fn loadCompiled(device: mtl.Device, text: []const u8, plain: bool) !Pipelines {
         const lib = try mtl.Library.fromSource(device, text, mtl.CompileOptions.mlx());
         defer lib.deinit();
         const r1 = try mtl.Pipeline.init(device, lib, "tf_exl3_fast_decode_r1", false);
