@@ -46,6 +46,17 @@ pub const exl3_block_size: usize = 128;
 
 pub const LayerKind = enum(u8) { sliding, full };
 
+/// This rank's place under --tp: rank `rank` of `world` (1: one GPU).
+pub const Tp = struct {
+    rank: u32 = 0,
+    world: u32 = 1,
+
+    /// The first of the full model's KV heads this rank holds (ranks past the KV head count share one).
+    pub fn kvHead0(p: Tp, full_kv_heads: usize) usize {
+        return @as(usize, p.rank) * full_kv_heads / p.world;
+    }
+};
+
 pub const Config = struct {
     layers: usize,
     hidden: usize,
@@ -71,6 +82,25 @@ pub const Config = struct {
     eos_len: usize = 0,
     is_multimodal: bool = true,
     has_vision_config: bool = false,
+    tp: Tp = .{},
+
+    /// Rank `tp.rank`'s share at --tp 2 or 4 (NVFP4 only): its query heads, KV heads (repeated past two) and MLP rows.
+    pub fn local(c: *const Config, tp: Tp) !Config {
+        if (tp.world == 1) return c.*;
+        if ((tp.world != 2 and tp.world != 4) or tp.rank >= tp.world) return error.UnsupportedTp;
+        if (c.quant != .modelopt_nvfp4) return error.TpNeedsNvfp4;
+        const w: usize = tp.world;
+        if (c.heads % w != 0 or (c.kv_heads % w != 0 and w % c.kv_heads != 0)) return error.UnsupportedTp;
+        if (c.intermediate % (w * nvfp4_lane_inputs) != 0 or (c.heads / w * c.head_dim) % nvfp4_lane_inputs != 0) return error.UnsupportedTp;
+        // the ranks' sums meet in tf_mg_post_norm_residual_fused, whose split-partial path holds a row in registers
+        if (c.hidden % 4 != 0 or c.hidden / 4 > 2048) return error.UnsupportedTp;
+        var l = c.*;
+        l.heads = c.heads / w;
+        l.kv_heads = @max(1, c.kv_heads / w);
+        l.intermediate = c.intermediate / w;
+        l.tp = tp;
+        return l;
+    }
 
     pub fn tensorPrefix(c: *const Config) []const u8 {
         return if (c.is_multimodal) text_prefix else bare_prefix;
