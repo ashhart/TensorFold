@@ -410,6 +410,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_DSV41_DRAFT_TEMP_SCALE` | tool, test | other |
 | `TF_DSV41_DRAFT_TIMED` | tool, test | other |
 | `TF_DSV41_DSPARK_BLOCK` | tool, test | other |
+| `TF_DSV41_EMBED_MMAP` | tool, test | other |
 | `TF_DSV41_ENGRAM_AIO` | tool, test | other |
 | `TF_DSV41_ENGRAM_CACHE` | tool, test | other |
 | `TF_DSV41_ENGRAM_DIR` | tool, test | loads |
@@ -465,6 +466,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_DSV41_IMAGES` | tool, test | other |
 | `TF_DSV41_INDEX_BOUND` | tool, test | other |
 | `TF_DSV41_INDEX_BUDGET_MIB` | tool, test | other |
+| `TF_DSV41_INDEX_TP_SHARD` | tool, test | other |
 | `TF_DSV41_JOIN_DRAFTS` | tool, test | other |
 | `TF_DSV41_KV_CHECK_PARK` | tool | other |
 | `TF_DSV41_KV_CHECK_POOL_TOKENS` | tool | other |
