@@ -247,6 +247,59 @@ const Fold = struct {
     }
 };
 
+fn bf(u: u16) f32 {
+    return @bitCast(@as(u32, u) << 16);
+}
+
+fn bfr(f: f32) f32 {
+    return bf(bf16(f));
+}
+
+/// World 1's xout, read-out partials and collapsed row on the host, kernel layout; one rounding an operation.
+fn foldReference(gpa: std.mem.Allocator, e: *const Fold) ![]u8 {
+    const R = e.R;
+    const xo_len = R * 4 * D * 2;
+    const part_len = R * 4 * 40 * 32 * 4;
+    const out = try gpa.alloc(u8, xo_len + part_len + R * D * 2);
+    @memset(out, 0);
+    const xo = std.mem.bytesAsSlice(u16, out[0..xo_len]);
+    const part = std.mem.bytesAsSlice(f32, out[xo_len..][0..part_len]);
+    const c = std.mem.bytesAsSlice(u16, out[xo_len + part_len ..]);
+    const pre = e.coef[0 .. 4 * R];
+    const post = e.coef[4 * R .. 8 * R];
+    const comb = e.coef[8 * R .. 24 * R];
+    for (0..R) |r| {
+        for (0..D) |d| {
+            var x: [4]f32 = undefined;
+            for (0..4) |s| x[s] = bf(e.x[r * 4 * D + s * D + d]);
+            const br = bf(e.parts[0][r * D + d]);
+            var y: [4]f32 = undefined;
+            for (0..4) |i| {
+                const cm = comb[r * 16 ..];
+                const m = ((cm[i] * x[0] + cm[4 + i] * x[1]) + cm[8 + i] * x[2]) + cm[12 + i] * x[3];
+                y[i] = bfr(post[r * 4 + i] * br + m);
+                xo[r * 4 * D + i * D + d] = bf16(y[i]);
+            }
+            const q = pre[r * 4 ..];
+            c[r * D + d] = bf16(((q[0] * y[0] + q[1] * y[1]) + q[2] * y[2]) + q[3] * y[3]);
+        }
+        for (0..4) |j| for (0..40) |b| {
+            const at = ((r * 4 + j) * 40 + b) * 32;
+            for (0..26) |kind| {
+                if (kind == 25 and j != 0) continue;
+                var acc: f32 = 0;
+                for (b * 128..b * 128 + 128) |d| {
+                    const v = if (kind == 25) bf(c[r * D + d]) else bf(xo[r * 4 * D + j * D + d]);
+                    const w = if (kind < 24) bf(e.fnw[kind * 4 * D + j * D + d]) else v;
+                    acc = @mulAdd(f32, v, w, acc);
+                }
+                part[at + kind] = acc;
+            }
+        };
+    }
+    return out;
+}
+
 /// Worlds 2-4 against world 1 holding the sum: multiples of 1/16 under 16 in size are exact in bf16 and in fp32 sums.
 fn fold(gpu: Gpu, k: *const dsv41.Kernels, rnd: std.Random, pf: bool, R: usize) !void {
     const gpa = gpu.gpa;
@@ -295,11 +348,14 @@ fn fold(gpu: Gpu, k: *const dsv41.Kernels, rnd: std.Random, pf: bool, R: usize) 
         // the first round is the reference; the second shows the kernel repeats its bytes
         if (round == 0) {
             @memcpy(want, e.got[0]);
+            const host = try foldReference(gpa, &e);
+            defer gpa.free(host);
+            try check.sameBytes(try std.fmt.bufPrint(&what, "{s} R {d} against the host", .{ name, R }), want[0..host.len], host);
             continue;
         }
         for (0..w) |r| try check.sameBytes(try std.fmt.bufPrint(&what, "{s} R {d} world {d} rank {d}", .{ name, R, w, r }), e.got[r], want);
     }
-    check.pass("BITEXACT exchanges {s}: R {d}, partials of worlds 2-4 == world 1 holding their exact sum, every output", .{ name, R });
+    check.pass("BITEXACT exchanges {s}: R {d}, new streams, collapsed row and read-out partials == the host; worlds 2-4 == world 1 holding their exact sum, every output", .{ name, R });
 }
 
 pub fn run(gpu: Gpu, k: *const dsv41.Kernels) !void {
