@@ -166,6 +166,36 @@ test "dsv41 metal prompt: a prompt then 8 decode steps equal the same tokens dec
     try testing.expectEqual(@as(usize, 3), skipped);
 }
 
+test "dsv41 metal prompt: final slot taps equal single-token decode with or without tap history" {
+    const a = testing.allocator;
+    var cfg = fixture.promptConfig();
+    cfg.dspark_targets = @TypeOf(cfg.dspark_targets).of(&.{ 6, 4, 5 });
+    const f = try ff.Fwd.initWith(a, testing.io, cfg, limit, 73);
+    defer f.deinit();
+    const c = &f.r.c;
+    const hist = try ff.ids(a, c, 19, 74);
+    defer a.free(hist);
+    var ref = try pkg.kv.Slot.init(a, f.r.device, c, limit);
+    defer ref.deinit();
+    try decode(f, &ref, hist, 0, hist.len, null);
+    const width = c.dspark_targets.len * c.hidden;
+    const expected = ref.taps.?.slice(u16, width);
+
+    for ([_]u32{ 0, 1, 8, 128 }) |taps| {
+        var run = try Run.init(a, f, .{ .chunk = 7, .taps_rows = taps }, 0);
+        defer run.deinit();
+        const storage = run.slot.taps.?.slice(u16, run.slot.taps.?.length() / @sizeOf(u16));
+        @memset(storage, 0x55aa);
+        try run.p.run(env(f), &run.slot, &run.tail, hist);
+        try testing.expectEqualSlices(u16, expected, storage[0..width]);
+        for (storage[width..]) |v| try testing.expectEqual(@as(u16, 0x55aa), v);
+
+        const captured = run.p.tapRows(c);
+        try testing.expectEqual(@min(@as(usize, taps), hist.len) * width, captured.len);
+        if (taps > 0) try testing.expectEqualSlices(u16, expected, captured[captured.len - width ..]);
+    }
+}
+
 test "dsv41 metal prompt: chunk sizes 1, 7, 64 and whole, and a cold chunk in two runs, give the same logits, taps, slot and tail" {
     const a = testing.allocator;
     const f = try ff.Fwd.initWith(a, testing.io, fixture.promptConfig(), limit, 63);
