@@ -183,8 +183,8 @@ extern "C" __global__ void __launch_bounds__(256, 4) nc_dsa_ix_topk_fast(
     uint32_t* __restrict__ topk_idx,
     DsaArgs a) {
   __shared__ uint32_t hist[2048];
-  __shared__ uint32_t sg_tot[8];
-  __shared__ uint32_t out_cnt, eq_cnt, sm_chosen, sm_cnt, sm_target;
+  __shared__ uint32_t sg_tot[8], sg_g[8], sg_e[8];
+  __shared__ uint32_t sm_chosen, sm_cnt, sm_target;
 
   const uint32_t r_loc = blockIdx.x, t = threadIdx.x, sg = t >> 5, lane = t & 31u;
   if (r_loc >= a.rows) return;
@@ -277,32 +277,35 @@ extern "C" __global__ void __launch_bounds__(256, 4) nc_dsa_ix_topk_fast(
     matched_prefix |= sm_chosen; matched_mask = 0xFFFFFFFFu; target = sm_target;
   }
 
-  const bool take_all_eq = (target >= sm_cnt);
-  if (t == 0u) { out_cnt = 0u; eq_cnt = 0u; }
-  __syncthreads();
-  auto emit_one = [&](uint32_t ord, uint32_t j) {
-    const uint32_t key = ord & matched_mask;
-    if (key > matched_prefix || (take_all_eq && key == matched_prefix)) {
-      const uint32_t pos = atomicAdd(&out_cnt, 1u);
-      if (pos < a.topk) dst[pos] = j;
-    } else if (!take_all_eq && key == matched_prefix) {
-      const uint32_t ep = atomicAdd(&eq_cnt, 1u);
-      if (ep < target && ep < 2048u) hist[ep] = j;
-    }
-  };
-  for (uint32_t j4 = t; j4 < n4; j4 += 256u) {
-    const float4 fv = __ldg(reinterpret_cast<const float4*>(sr) + j4);
-    const uint32_t j0 = j4 << 2;
-    emit_one(nc_f32_ord(fv.x), j0 + 0u); emit_one(nc_f32_ord(fv.y), j0 + 1u);
-    emit_one(nc_f32_ord(fv.z), j0 + 2u); emit_one(nc_f32_ord(fv.w), j0 + 3u);
+  // Index-ordered emission (deterministic): each thread owns a contiguous span, block-wide prefix counts place its keys.
+  // The first `target` keys equal to the threshold (by index) are kept, so ties resolve the same way on every run.
+  const uint32_t span = (c_end + 255u) >> 8;
+  const uint32_t lo = (t * span < c_end) ? t * span : c_end;
+  const uint32_t hi = (lo + span < c_end) ? lo + span : c_end;
+  uint32_t g_cnt = 0u, e_cnt = 0u;
+  for (uint32_t j = lo; j < hi; ++j) {
+    const uint32_t key = nc_f32_ord(__ldg(sr + j)) & matched_mask;
+    g_cnt += (key > matched_prefix) ? 1u : 0u;
+    e_cnt += (key == matched_prefix) ? 1u : 0u;
   }
-  for (uint32_t j = (n4 << 2) + t; j < c_end; j += 256u) emit_one(nc_f32_ord(__ldg(sr + j)), j);
-  if (!take_all_eq) {
-    __syncthreads();
-    const uint32_t base = out_cnt;
-    const uint32_t rem = (base < a.topk) ? (a.topk - base) : 0u;
-    const uint32_t need = (target < rem) ? target : rem;
-    for (uint32_t i = t; i < need; i += 256u) dst[base + i] = hist[i];
+  const uint32_t g_ex = nc_warp_excl_scan_u32(g_cnt, lane), e_ex = nc_warp_excl_scan_u32(e_cnt, lane);
+  if (lane == 31u) { sg_g[sg] = g_ex + g_cnt; sg_e[sg] = e_ex + e_cnt; }
+  __syncthreads();
+  uint32_t g_pre = g_ex, e_pre = e_ex;
+  for (uint32_t w = 0u; w < sg; ++w) { g_pre += sg_g[w]; e_pre += sg_e[w]; }
+  uint32_t gl = 0u, el = 0u;
+  for (uint32_t j = lo; j < hi; ++j) {
+    const uint32_t key = nc_f32_ord(__ldg(sr + j)) & matched_mask;
+    if (key > matched_prefix) {
+      const uint32_t eq_before = (e_pre + el < target) ? e_pre + el : target;
+      const uint32_t pos = g_pre + gl + eq_before;
+      ++gl;
+      if (pos < a.topk) dst[pos] = j;
+    } else if (key == matched_prefix) {
+      const uint32_t rank = e_pre + el;
+      ++el;
+      if (rank < target && g_pre + gl + rank < a.topk) dst[g_pre + gl + rank] = j;
+    }
   }
 }
 
