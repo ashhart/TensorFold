@@ -337,7 +337,7 @@ fn runShape(gpu: check.Gpu, s: cuda.Stream, kernels: fw.Kernels, cfg: *const fam
     var k = kernels;
     var most: usize = 0;
     for ([_]Weight{ w.q_down, w.kv, w.ckv, w.q_up_ranks[0], w.gate_ranks[0], w.wa[0], w.wb[0] }) |weight| {
-        most = @max(most, k.lane.partBytes(n, weight), k.lane.partBytes(n / 2, weight));
+        most = @max(most, k.lane.partBytes(n, weight));
     }
     k.part = if (most == 0) 0 else try rig.scratch(most);
     var bench: Bench = .{
