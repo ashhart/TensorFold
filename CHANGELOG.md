@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Hardened the Myelin Hive registry worker and client with bounded `gain_pct` checks, `GET /v1/genomes/:id`, KV-race-safe genome listing and per-voter vote keys, explicit `allow_pickle=False` in `tools/zig/zonos3_reference_edit.py`, and fail-closed `TF_TRUST_REMOTE_CODE=1` gating in reference scripts.
+
 - Harden CLI `setup --apply` key-file permissions (`0o600`), fail-closed `pull` digest/size and no-follow partial guards, RFC 6890 IPv6 filtering, direct handler-level admin checks on mutating Myelin/Slide routes, `kv_pool`/prefix-index bounds, and `LaneHost` cancel OOM telemetry.
 
 - Require Ed25519 `.sha256.sig` verification in `install.sh`, `install.ps1`, and Dockerfiles, make Windows installer PATH updates opt-in (`-ModifyPath`), pin `xgrammar`/`dlpack` to immutable commit SHAs with CI coverage, and enforce frozen `web/uv.lock` installs in web CI.
