@@ -61,6 +61,12 @@ pub fn steps(b: *std.Build) void {
     @import("unbounded_core_host.zig").steps(b, lanes, api);
     const lane_api = b.step("test-lane-api-host", "Shared lane host and engine API CPU regressions");
     _ = @import("shard_helper.zig").attach(b, lane_api, b.addTest(.{ .root_module = api }), 4);
+    const warm_cache = b.step("test-lane-cache-warm-host", "Idle warming preserves foreground cache states in Debug and ReleaseSafe");
+    for ([_]std.builtin.OptimizeMode{ .debug, .ReleaseSafe }) |mode| {
+        const warm_lanes = b.createModule(.{ .root_source_file = b.path("zig/src/core/lanes/lanes.zig"), .target = b.graph.host, .optimize = mode, .link_libc = true });
+        const warm_api = b.createModule(.{ .root_source_file = b.path("zig/src/core/engine_api.zig"), .target = b.graph.host, .optimize = mode, .link_libc = true, .imports = &.{.{ .name = "lanes", .module = warm_lanes }} });
+        warm_cache.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = warm_api, .filters = &.{ "warm cache:", "idle-only warm:", "queued cache: progress", "lane_host_warm_test" } })).step);
+    }
     b.step("test-drafter-shared-prices-host", "Legacy drafter prices and explicitly measured shared rounds through the real configuration").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lanes, .filters = &.{"drafter shared prices:"} })).step);
     b.step("test-shared-price-learning-host", "Independent plain prices and signed row learning together without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lanes, .filters = &.{ "shared combined prices:", "shared price modes:" } })).step);
     b.step("test-hold-pass-host", "A drafter's timed hold pass priced against copy rounds under a legacy cap, without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lanes, .filters = &.{"hold pass:"} })).step);
