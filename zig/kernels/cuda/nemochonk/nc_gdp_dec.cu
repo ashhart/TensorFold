@@ -102,6 +102,8 @@ extern "C" __global__ void __launch_bounds__(512) nc_gdp_dec(
         *reinterpret_cast<float4*>(S_head + (sg * 4u + j) * DK + 4u * lane) = st[j];
       }
     }
+    // Replay reads lg_slot[ri]; the main loop's thread 0 overwrites lg_slot[0] (ri == 0): order them across warps.
+    __syncthreads();
   }
 
   const float neg_A = -expf(__bfloat162float(w.A_log[h]));
