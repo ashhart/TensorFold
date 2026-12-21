@@ -173,7 +173,8 @@ pub const Model = struct {
         const cwd = std.Io.Dir.cwd();
         m.tcfg = try tp.Config.fromEnv();
         // TF_DSV41_PREFILL: replay and cone join the TP agreement (a mixed pair hangs); full leaves the digest default
-        const prefill_mode = try @import("serve_knobs.zig").prefillMode(&@import("serve_knobs.zig").env);
+        const pk = @import("serve_knobs.zig");
+        const prefill_mode = try @import("serve_knobs.zig").prefillModeFor(&pk.env, o.own_prefill, try pk.promptTail(&pk.env), try pk.pf4k(&pk.env), try pk.pfTbo(&pk.env), cuda_stage.isStaged(o));
         m.tcfg.family_settings = switch (prefill_mode) {
             .full => "",
             inline else => |md| "TF_DSV41_PREFILL=" ++ @tagName(md),
@@ -346,7 +347,7 @@ pub const Model = struct {
         m.f = fwd.Forward.init(gpa, &m.cfg, &m.widths, .{ .world = world, .rank = m.tcfg.rank, .expert_topp = topp, .r1 = r1, .taps = o.drafts, .front_stage = o.front_stage }, &m.runner, comm);
         try @import("engine_hooks.zig").open(&m.f); // the forward's later-layer hooks and prefill state
         cuda_stage.configureForward(&m.f, backbone, o);
-        try @import("serve_knobs_apply.zig").apply(&m.f, a, io, m.tcfg.rank);
+        try @import("serve_knobs_apply.zig").applyFor(&m.f, a, io, m.tcfg.rank, o.own_prefill);
         const env_ctx = try contextEnv();
         try kv_auto.bootSetup(m, gpa, io, assets, asset_names.rope, env_ctx, o, ex_on, fi_on, lazy_on, world, comm, &tr);
         try cuda_stage.validateRuntime(o, m.slots, m.f.opts.limit, m.f.kv != null);

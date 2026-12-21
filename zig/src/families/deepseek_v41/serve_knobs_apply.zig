@@ -14,13 +14,10 @@ const mhcPfRows = pk.mhcPfRows;
 const mhcSiteRows = pk.mhcSiteRows;
 const pf4k = pk.pf4k;
 const pf4k_rows = pk.pf4k_rows;
-const pfDense = pk.pfDense;
 const pfOverlap = pk.pfOverlap;
 const pfOverlapSite = pk.pfOverlapSite;
 const pfTbo = pk.pfTbo;
 const pfTboGmSms = pk.pfTboGmSms;
-const prefetchAhead = pk.prefetchAhead;
-const prefillMode = pk.prefillMode;
 const prefillRows = pk.prefillRows;
 const routerGroupRot = pk.routerGroupRot;
 const streamRb = pk.streamRb;
@@ -29,29 +26,38 @@ const cudaFuseDec = pk.cudaFuseDec;
 
 /// The knobs onto a forward before its buffer plan, on every rank; R1 is read where the forward is made (`r1`).
 pub fn apply(f: *Forward, a: std.mem.Allocator, io: std.Io, rank: u32) !void {
+    const own_prefill = try @import("sys").environment.read(bool, "TF_DSV41_OWN_PREFILL", true);
+    return applyFor(f, a, io, rank, own_prefill);
+}
+
+/// Applies served knobs with the caller's resolved `own_prefill` and staged state (`front_stage`/`stage_rank`).
+pub fn applyFor(f: *Forward, a: std.mem.Allocator, io: std.Io, rank: u32, own_prefill: bool) !void {
     try @import("layer_hash_forward.zig").attach(f, io, env("TF_DSV41_LAYER_HASH"), rank);
     f.opts.kv_norm_store = try kvNormStore(&env);
     f.opts.router_group_rot = try routerGroupRot(&env);
     f.opts.x3ld_epi = try x3ldEpi(&env);
     f.opts.cuda_fuse_dec = try cudaFuseDec(&env);
-    f.opts.pfd = try pfDense(a, io, &env);
+    f.opts.pfd = try pk.pfDenseFor(a, io, &env, f.opts.format);
     // TF_DSV41_PF_4K: the forward's own options keep 2,048-row segments; 4,096-row ones use the prefill workspace
     const big = try pf4k(&env);
     if (try prefillRows(&env)) |r| if (!big) {
         f.opts.prefill_rows = r;
     };
     if (try indexBudget(&env)) |b| f.opts.index_budget = b;
-    pf.state(f).ahead = try prefetchAhead(&env);
-    f.opts.gm_v2 = try @import("gm2pf.zig").mode(&env);
+    pf.state(f).ahead = try pk.prefetchAheadDefault(&env);
+    f.opts.gm_v2 = try @import("gm2pf.zig").modeFor(&env, f.opts.format, f.widths);
     f.opts.mhc_pf_rows = try mhcPfRows(&env);
-    pf.state(f).mode = try prefillMode(&env);
+    f.opts.pf_tbo = try pfTbo(&env);
+    const tail = try pk.promptTail(&env);
+    const explicit_prefill = env("TF_DSV41_PREFILL") != null;
+    const staged = f.front_stage or f.stage_rank != null;
+    pf.state(f).mode = try pk.prefillModeFor(&env, own_prefill, tail, big, f.opts.pf_tbo, staged);
     pf.state(f).k4 = big;
     // 4K needs x3gm v2 (v1's 4K tuning is not emitted) and replay (the workspace is released at the CED finish)
     if (big and ((f.opts.format != .release_fp8 and f.opts.gm_v2 == .off) or pf.state(f).mode != .replay)) {
         std.log.scoped(.dsv41).err("TF_DSV41_PF_4K=1 needs TF_DSV41_GM_V2=1 (or split) and TF_DSV41_PREFILL=replay", .{});
         return error.BadKnob;
     }
-    f.opts.pf_tbo = try pfTbo(&env);
     f.opts.stream_rb = try streamRb(&env);
     f.opts.index_bound = try indexBound(&env);
     // TF_DSV41_BRANCHES: the side stream exists before any capture
@@ -86,16 +92,26 @@ pub fn apply(f: *Forward, a: std.mem.Allocator, io: std.Io, rank: u32) !void {
     if (pf.state(f).mode != .full) {
         const ced = @import("ced.zig");
         const mode = pf.state(f).mode;
-        const d = ced.decoderStart(f.cfg) catch |e| {
-            std.log.scoped(.dsv41).err("TF_DSV41_PREFILL={t}: no decoder layer in this model ({t}: the first ratio-1 layer must be a kv source and no later layer Engram's)", .{ mode, e });
-            return e;
-        };
-        if (std.mem.indexOfScalar(u32, try f.backbone(a), d) == null) {
-            std.log.scoped(.dsv41).err("TF_DSV41_PREFILL={t}: the forward's layers do not reach the decoder's first ({d})", .{ mode, d });
-            return error.BadKnob;
+        if (ced.decoderStart(f.cfg)) |d| {
+            if (std.mem.indexOfScalar(u32, try f.backbone(a), d) == null) {
+                if (!explicit_prefill) {
+                    pf.state(f).mode = .full;
+                } else {
+                    std.log.scoped(.dsv41).err("TF_DSV41_PREFILL={t}: the forward's layers do not reach the decoder's first ({d})", .{ mode, d });
+                    return error.BadKnob;
+                }
+            } else if (mode == .cone) {
+                // TF_DSV41_PREFILL=cone: stash ring holds the cone's rows (encoder passes -> decoder entry)
+                f.opts.stash_rows = try cone.ring(f.cfg);
+            }
+        } else |e| {
+            if (!explicit_prefill) {
+                pf.state(f).mode = .full;
+            } else {
+                std.log.scoped(.dsv41).err("TF_DSV41_PREFILL={t}: no decoder layer in this model ({t}: the first ratio-1 layer must be a kv source and no later layer Engram's)", .{ mode, e });
+                return e;
+            }
         }
-        // TF_DSV41_PREFILL=cone: the stash ring holds the cone's rows (a call's encoder passes, the decoder's entry)
-        if (mode == .cone) f.opts.stash_rows = try cone.ring(f.cfg);
     }
     if (rank != 0) return;
     const log = std.log.scoped(.dsv41);

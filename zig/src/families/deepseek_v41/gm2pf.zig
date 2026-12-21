@@ -36,6 +36,17 @@ pub fn mode(get: Get) !Mode {
     return @fromBackingInt(@intCast(try @import("sys").environment.value(u8, "TF_DSV41_GM_V2", get("TF_DSV41_GM_V2"), 0)));
 }
 
+/// Default-on x3gm v2 (.one) on EXL3 packs whose expert widths fit `k2s`; explicit env always wins.
+pub fn modeFor(get: Get, format: @import("config.zig").Format, widths: *const block.Widths) !Mode {
+    if (get("TF_DSV41_GM_V2") != null) return mode(get);
+    if (format == .release_fp8) return .off;
+    var it = widths.gm.valueIterator();
+    while (it.next()) |w| {
+        if ((w.*[0] | w.*[1]) & ~k2s != 0 or w.*[0] == 0 or w.*[1] == 0) return .off;
+    }
+    return .one;
+}
+
 /// The mode a capture's prefill ran, read from its launches: no `gateup2` is off, one a rotation `one`, more `split`.
 pub fn ofLaunches(names: anytype) Mode {
     var rot: usize = 0;

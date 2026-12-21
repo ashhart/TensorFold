@@ -153,10 +153,10 @@ test "DeepSeek strict env: actual flag readers keep defaults, zero, one and name
         .{ .name = "TF_DSV41_ENGRAM_POLL", .default = false, .read = @import("engram_io.zig").pollEnv },
         .{ .name = "TF_DSV41_ENGRAM_AIO", .default = false, .read = @import("engram_io.zig").aioEnv },
         .{ .name = "TF_DSV41_ENGRAM_REAP_BATCH", .default = false, .read = @import("engram_io.zig").reapBatchEnv },
-        .{ .name = "TF_DSV41_KV_SKIP_CLEAN_SYNC", .default = false, .read = @import("kv").device.skipCleanSyncOn },
+        .{ .name = "TF_DSV41_KV_SKIP_CLEAN_SYNC", .default = true, .read = @import("kv").device.skipCleanSyncOn },
         .{ .name = "TF_DSV41_KV_SPLIT_DEDUP", .default = false, .read = @import("kv").split.dedupOn },
         .{ .name = "TF_DSV41_KV_SPLIT_EARLY", .default = false, .read = @import("kv").split.earlyOn },
-        .{ .name = "TF_DSV41_KV_SPLIT_HISTORY", .default = false, .read = @import("kv").split.historyOn },
+        .{ .name = "TF_DSV41_KV_SPLIT_HISTORY", .default = true, .read = @import("kv").split.historyOn },
     };
     for (cases) |c| {
         _ = env.unsetenv(c.name);
