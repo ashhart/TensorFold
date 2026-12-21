@@ -52,3 +52,25 @@ test "edge cases: n 1 and cached n - 1 are finals at once; nothing is planned fo
     try std.testing.expectEqual(@as(usize, 0), r.pieces.len);
     try std.testing.expectEqualSlices(usize, &.{ 1, 2 }, r.finals);
 }
+
+test "a new decoder does not inherit the entire solo prefill" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var p = sched.Planner.init(arena.allocator(), .{ .sessions = false, .share = 0.5 });
+    try p.seqs.append(p.gpa, seqOf(1, 150_000, 0, 0));
+    for (0..32) |_| {
+        _ = try planOnce(&p);
+        p.after(0.25, 0);
+    }
+    try p.seqs.append(p.gpa, seqOf(2, 17, 0, 8));
+    try std.testing.expectEqualSlices(usize, &.{2}, (try planOnce(&p)).finals);
+    p.after(0.25, 0.0625);
+
+    // Pay for the last solo piece and the transition piece, including the first decode step.
+    var waits: usize = 0;
+    while ((try planOnce(&p)).pieces.len == 0) : (waits += 1) {
+        try std.testing.expect(waits < 256);
+        p.after(0, 0.0625);
+    }
+    try std.testing.expectEqual(7, waits);
+}
