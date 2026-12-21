@@ -138,6 +138,7 @@ pub const LaneHost = struct {
     }
 
     pub fn start(h: *LaneHost) !void {
+        try admit.configureSpf(h, try @import("sys").environment.read(bool, "TENSORFOLD_ADMISSION_SPF", false));
         h.core.cfg.checkSharedPrices() catch {
             std.log.err("shared rounds would draft unpriced: no shared-round cost table (time the target's windows, or set shared_heads = false)", .{});
             return error.UnpricedSharedDrafts;
@@ -427,6 +428,7 @@ pub const LaneHost = struct {
             h.finish(job, .failed, "out of memory");
             return .failed;
         };
+        admit.admittedSpf(h, job);
         h.unlock();
         return .{ .job = job };
     }

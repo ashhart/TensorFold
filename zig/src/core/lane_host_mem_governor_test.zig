@@ -76,6 +76,15 @@ const Rig = struct {
     }
 };
 
+test "serving governor: shortest prefill refuses an admission policy without a compatible memory scan" {
+    var r: Rig = undefined;
+    try r.init(true);
+    defer r.deinit();
+    r.core.backend.chunk_invariant = true;
+    try std.testing.expectError(error.ShortestPrefillWithMemoryGovernor, @import("lane_host_admit.zig").configureSpf(&r.host, true));
+    try std.testing.expect(!r.host.share.balance.spf_enabled);
+}
+
 fn workload(enabled: bool) !Box {
     var r: Rig = undefined;
     try r.init(enabled);

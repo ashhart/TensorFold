@@ -21,6 +21,7 @@ pub const rules = [_]Rule{
     .{ .name = "TF_QWEN35_CUDA_INLINE", .scope = .cuda, .kind = .flag, .blank_default = false, .forms = "0 or 1 (take that checkpoint within one Qwen CUDA prompt pass, default 0)" },
     .{ .name = "TF_GLM_ROUTED_NAX_WIDE", .scope = .metal, .kind = .flag, .forms = "0 or 1 (default 0; 1 routes GLM prompt experts at 5, 6 and 8 bits through the group products)" },
     .{ .name = "TF_LOAD_PREFETCH", .scope = .common, .kind = .size, .max = 16, .blank_default = false, .forms = "a whole reader-thread count from 0 to 16 (unset: the caller's default)" },
+    .{ .name = "TENSORFOLD_ADMISSION_SPF", .scope = .common, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0; 1 enables bounded shortest-prefill-first admission)" },
     .{ .name = "TENSORFOLD_PREFILL_SHARE", .scope = .common, .kind = .positive_real, .max = 1, .forms = "a finite share from 0.01 to 1 (unset or exactly empty uses the caller default; startup enforces the lower bound)" },
     .{ .name = "TENSORFOLD_PREFILL_BUDGET", .scope = .common, .kind = .u32, .trim = " \t", .first_digit = true, .forms = "a whole row budget from 0 to 4294967295 (0 disables the budget)" },
     .{ .name = "TENSORFOLD_PREFILL_BETWEEN", .scope = .common, .kind = .u32, .trim = " \t", .first_digit = true, .forms = "a whole row bound from 0 to 4294967295 for a long prompt's own chunks a visit beside decoders (0: one chunk)" },
