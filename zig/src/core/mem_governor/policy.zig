@@ -20,6 +20,7 @@ pub const BackpressureReason = enum(u8) {
     pressure_critical,
     projected_oom,
     prefill_paused,
+    rapid_ram_drop_cooldown,
 
     pub fn code(self: BackpressureReason) []const u8 {
         return switch (self) {
@@ -27,6 +28,7 @@ pub const BackpressureReason = enum(u8) {
             .pressure_critical => "memory_pressure_critical",
             .projected_oom => "memory_pressure_projected_oom",
             .prefill_paused => "memory_pressure_prefill_paused",
+            .rapid_ram_drop_cooldown => "memory_pressure_rapid_ram_drop_cooldown",
         };
     }
 };

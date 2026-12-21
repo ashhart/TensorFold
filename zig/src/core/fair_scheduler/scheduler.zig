@@ -2,6 +2,8 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const policy = @import("policy.zig");
 const progress = @import("progress.zig");
+const reservation = @import("reservation.zig");
+const RunningPrefixSet = @import("prefix_set.zig").RunningPrefixSet;
 
 pub const PriorityClass = policy.PriorityClass;
 pub const Config = policy.Config;
@@ -41,6 +43,7 @@ pub const Slot = struct {
     active_grant_tokens: u64 = 0,
     grant_start_done: u64 = 0,
     active_grant_vcost: u128 = 0,
+    loaned_from_p0_floor: bool = false,
 };
 
 pub const Admission = struct {
@@ -51,6 +54,7 @@ pub const Admission = struct {
     granted_tokens: u64,
     locality_credit: u64,
     rescued: bool,
+    reclaimed_loan_id: ?u64 = null,
 };
 
 pub const ProgressUpdate = struct {
@@ -102,38 +106,6 @@ const CandidateKey = struct {
     remaining_tokens: u64,
 };
 
-// Running prefix hashes collected once per admission so each waiting candidate's hot check is O(1)-ish.
-const RunningPrefixSet = struct {
-    inline_buf: [64]u64 = undefined,
-    inline_len: usize = 0,
-    spilled: bool = false,
-    map: std.AutoHashMapUnmanaged(u64, void) = .empty,
-
-    fn deinit(self: *RunningPrefixSet, allocator: Allocator) void {
-        self.map.deinit(allocator);
-    }
-
-    fn add(self: *RunningPrefixSet, allocator: Allocator, prefix_hash: u64) Allocator.Error!void {
-        if (self.spilled) return self.map.put(allocator, prefix_hash, {});
-        if (self.inline_len < self.inline_buf.len) {
-            self.inline_buf[self.inline_len] = prefix_hash;
-            self.inline_len += 1;
-            return;
-        }
-        try self.map.ensureTotalCapacity(allocator, 2 * self.inline_buf.len);
-        for (self.inline_buf) |hash| self.map.putAssumeCapacity(hash, {});
-        self.spilled = true;
-        self.map.putAssumeCapacity(prefix_hash, {});
-    }
-
-    fn contains(self: *const RunningPrefixSet, last_admitted: ?u64, prefix_hash: u64) bool {
-        if (prefix_hash == 0) return false;
-        if (last_admitted == prefix_hash) return true;
-        if (self.spilled) return self.map.contains(prefix_hash);
-        return std.mem.indexOfScalar(u64, self.inline_buf[0..self.inline_len], prefix_hash) != null;
-    }
-};
-
 // Pure-integer fair-share, starvation-proof, permutation-invariant token-budget scheduler.
 pub const FairScheduler = struct {
     allocator: Allocator,
@@ -144,6 +116,7 @@ pub const FairScheduler = struct {
     logical_tick: u64 = 0,
     last_admitted_prefix: ?u64 = null,
     class_vtime: [PriorityClass.count]u64 = @splat(0),
+    p0_floor: reservation.InteractiveFloorState = .{},
     telemetry: Telemetry = .{},
 
     pub fn init(allocator: Allocator, config: Config) Error!FairScheduler {
@@ -158,7 +131,17 @@ pub const FairScheduler = struct {
 
     pub fn setMaxRunning(self: *FairScheduler, max_running: usize) Error!void {
         if (max_running == 0 or max_running > self.config.max_queued) return error.InvalidParallel;
+        if (max_running < self.config.reserve_interactive_slots) return error.InvalidInteractiveReserve;
         self.config.max_running = max_running;
+    }
+
+    pub fn setReserveInteractiveSlots(self: *FairScheduler, reserve: usize) Error!void {
+        if (reserve > self.config.max_running) return error.InvalidInteractiveReserve;
+        self.config.reserve_interactive_slots = reserve;
+    }
+
+    pub fn isInteractiveFloorLoaned(self: *const FairScheduler) bool {
+        return self.p0_floor.loan_active;
     }
 
     pub fn setStepTokenBudget(self: *FairScheduler, step_token_budget: u64) Error!void {
@@ -182,6 +165,7 @@ pub const FairScheduler = struct {
             .grant_start_done = prog.done_tokens,
         };
         try self.slots.put(self.allocator, spec.id, slot);
+        if (spec.class == .interactive) self.p0_floor.recordActivity(self.logical_tick);
     }
 
     // Preflights logical_tick and every waiting slot's wait_ticks before applying any mutation.
@@ -194,12 +178,53 @@ pub const FairScheduler = struct {
         for (self.slots.values()) |*slot| {
             if (slot.state == .waiting) slot.wait_ticks += elapsed;
         }
+        const p0_run = self.runningCountForClass(.interactive);
+        const p0_wait = self.waitingCountForClass(.interactive);
+        _ = self.p0_floor.evaluate(self.config, self.logical_tick, p0_run, p0_wait);
     }
 
-    // Selects the unique total-order winner, preflights all counters, and commits atomically.
+    /// Cooperatively preempts one occupied loaned non-P0 slot at its committed boundary for P0.
+    pub fn reclaimLoanedSlot(self: *FairScheduler) Error!?PreemptResult {
+        if (self.config.reserve_interactive_slots == 0) return null;
+        if (self.runningCountForClass(.interactive) >= self.config.reserve_interactive_slots) return null;
+        var has_waiting_p0 = false;
+        var has_zero_rem_p0 = false;
+        for (self.slots.values()) |slot| {
+            if (slot.state == .waiting and slot.class == .interactive) {
+                has_waiting_p0 = true;
+                if (slot.progress.remaining() == 0) has_zero_rem_p0 = true;
+            }
+        }
+        if (!has_waiting_p0) return null;
+        const victim = reservation.selectLoanedVictim(
+            self.slots.values(),
+            self.availableTokenBudget(),
+            has_zero_rem_p0,
+        ) orelse return null;
+        const next_reclaims = try checkedAdd(self.telemetry.interactive_floor_reclaims, 1);
+        const res = try self.preempt(victim);
+        self.telemetry.interactive_floor_reclaims = next_reclaims;
+        return res;
+    }
+
+    // Selects the unique total-order winner, reclaiming an occupied loaned slot for P0 if full.
     pub fn admit(self: *FairScheduler) Error!?Admission {
-        if (self.running_count >= self.config.max_running) return null;
+        var reclaimed_loan_id: ?u64 = null;
+        if (self.running_count >= self.config.max_running) {
+            const rec = (try self.reclaimLoanedSlot()) orelse return null;
+            reclaimed_loan_id = rec.id;
+        }
         const avail = self.availableTokenBudget();
+        const run_p0 = self.runningCountForClass(.interactive);
+        const wait_p0 = self.waitingCountForClass(.interactive);
+        const gate = reservation.AdmitFloorGate.check(
+            &self.p0_floor,
+            self.config,
+            self.logical_tick,
+            self.running_count,
+            run_p0,
+            wait_p0,
+        );
         var hot = RunningPrefixSet{};
         defer hot.deinit(self.allocator);
         for (self.slots.values()) |slot| {
@@ -207,16 +232,27 @@ pub const FairScheduler = struct {
         }
         var best_opt: ?CandidateKey = null;
         var base_best_opt: ?CandidateKey = null;
+        var blocked_by_floor = false;
         for (self.slots.values()) |slot| {
             if (slot.state != .waiting) continue;
             if (slot.progress.remaining() > 0 and avail == 0) continue;
+            if (slot.class != .interactive and !gate.allow_non_p0) {
+                blocked_by_floor = true;
+                continue;
+            }
             const loc = self.config.localityCredit(slot.warm_prefix_tokens, hot.contains(self.last_admitted_prefix, slot.prefix_hash));
             const key = self.candidateKey(slot, loc);
             const base_key = if (loc == 0) key else self.candidateKey(slot, 0);
             if (best_opt == null or isBetterKey(key, best_opt.?)) best_opt = key;
             if (base_best_opt == null or isBetterKey(base_key, base_best_opt.?)) base_best_opt = base_key;
         }
-        const best = best_opt orelse return null;
+        const best = best_opt orelse {
+            if (blocked_by_floor) {
+                const b = self.telemetry.interactive_floor_blocks;
+                self.telemetry.interactive_floor_blocks = try checkedAdd(b, 1);
+            }
+            return null;
+        };
         const base_best = base_best_opt.?;
         const winner = self.slots.getPtr(best.id).?;
         const rem = winner.progress.remaining();
@@ -237,6 +273,11 @@ pub const FairScheduler = struct {
             try checkedAdd(self.telemetry.locality_boosts, 1)
         else
             self.telemetry.locality_boosts;
+        const uses_loaned_slot = winner.class != .interactive and gate.uses_loan_if_non_p0;
+        const next_loans = if (uses_loaned_slot)
+            try checkedAdd(self.telemetry.interactive_floor_loans, 1)
+        else
+            self.telemetry.interactive_floor_loans;
         for (self.slots.values()) |slot| {
             if (slot.state == .waiting and slot.id != winner.id) _ = try checkedAdd(slot.wait_ticks, 1);
         }
@@ -247,18 +288,21 @@ pub const FairScheduler = struct {
         winner.active_grant_tokens = grant_tokens;
         winner.grant_start_done = winner.progress.done_tokens;
         winner.active_grant_vcost = vcost;
+        winner.loaned_from_p0_floor = uses_loaned_slot;
         for (self.slots.values()) |*slot| {
             if (slot.state == .waiting) slot.wait_ticks += 1;
         }
         self.running_count += 1;
         self.in_flight_tokens = next_in_flight;
         self.chargeVtime(winner.class, vcost);
+        if (winner.class == .interactive) self.p0_floor.recordActivity(self.logical_tick);
         self.last_admitted_prefix = if (winner.prefix_hash != 0) winner.prefix_hash else null;
         self.telemetry.admissions = next_admissions;
         self.telemetry.class_admissions[c_idx] = next_class_admissions;
         self.telemetry.tokens_granted = next_tokens_granted;
         self.telemetry.starvation_rescues = next_rescues;
         self.telemetry.locality_boosts = next_locality;
+        self.telemetry.interactive_floor_loans = next_loans;
         return .{
             .id = winner.id,
             .class = winner.class,
@@ -267,6 +311,7 @@ pub const FairScheduler = struct {
             .granted_tokens = grant_tokens,
             .locality_credit = best.locality_credit,
             .rescued = best.rescued,
+            .reclaimed_loan_id = reclaimed_loan_id,
         };
     }
 
@@ -367,6 +412,7 @@ pub const FairScheduler = struct {
             slot.active_grant_tokens = 0;
             slot.grant_start_done = slot.progress.done_tokens;
             slot.active_grant_vcost = 0;
+            slot.loaned_from_p0_floor = false;
         }
         return .{
             .id = id,
