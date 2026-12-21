@@ -12,6 +12,8 @@ const cli_model = @import("cli_model.zig");
 const mcdma_link = @import("mcdma_link.zig");
 const tcp_link = @import("tcp_link.zig");
 const node = @import("node.zig");
+const pair = @import("pair.zig");
+const pair_up = @import("pair_up.zig");
 
 const Allocator = std.mem.Allocator;
 const W = std.Io.Writer;
@@ -27,8 +29,10 @@ pub const Env = struct {
 pub const usage =
     \\usage: tensorfold config validate FILE
     \\       tensorfold cluster init --node NAME=ADDRESS[@VIA]... [--cuda NAME]... [--ssh-user U] [--ssh-key FILE] [--name CLUSTER] [--probes DIR]
+    \\       tensorfold cluster pair [--init | HOST --code ONE_TIME_TOKEN] [--fingerprint SHA256] [--config PATH]
+    \\       tensorfold cluster up MODEL [--config PATH] [--tp N] [--probes DIR] [--dry-run] [--json]
     \\       tensorfold cluster check --cluster FILE [--model ID] [--model-config FILE [--model-files FILE]] [--probe | --probes DIR]
-    \\       tensorfold cluster status --cluster FILE [--model ID] [--probe | --probes DIR]
+    \\       tensorfold cluster status [--cluster FILE | --config PATH] [--model ID] [--probe | --probes DIR]
     \\       tensorfold serve [MODEL] --cluster FILE [--leader NAME] [--dry-run] [--hold SECONDS] [--rank-secret FILE] [--model-config FILE [--model-files FILE]] [--probe | --probes DIR]
     \\       tensorfold node --name NAME --cluster FILE [--leader NAME] [--model ID] [--rank-secret FILE] [--probes DIR]
     \\--probes DIR reads each node's probe output from DIR/NAME/ and records launches in DIR/launches.log (fake hosts).
@@ -56,9 +60,15 @@ pub fn run(env_in: Env, args: []const []const u8) !u8 {
     }
     if (args.len < 1) return bad(env);
     if (std.mem.eql(u8, args[0], "cluster") and args.len >= 2) {
+        const pair_env: pair.IoEnv = .{ .io = env.io, .a = env.a, .out = env.out, .err = env.err, .runner = env.runner };
         if (std.mem.eql(u8, args[1], "init")) return initCmd(env, args[2..]);
+        if (std.mem.eql(u8, args[1], "pair")) return pair.pairCmd(pair_env, args[2..]);
+        if (std.mem.eql(u8, args[1], "up")) return pair_up.upCmd(pair_env, args[2..]);
         if (std.mem.eql(u8, args[1], "check")) return checkCmd(env, args[2..], false, flag(args, "--model"));
-        if (std.mem.eql(u8, args[1], "status")) return checkCmd(env, args[2..], true, flag(args, "--model"));
+        if (std.mem.eql(u8, args[1], "status")) {
+            if (flag(args[2..], "--cluster") == null) return pair.statusCmd(pair_env, args[2..]);
+            return checkCmd(env, args[2..], true, flag(args, "--model"));
+        }
     }
     if (std.mem.eql(u8, args[0], "serve")) return serveCmd(env, args[1..]);
     if (std.mem.eql(u8, args[0], "node")) return nodeCmd(env, args[1..]);
