@@ -338,7 +338,7 @@ fn openWith(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, o: api.O
         .reasoning = reasoning(F),
         .vision = offer.vision,
         .ocr = offer.ocr,
-        .prompt_cache = offer.cache != null,
+        .prompt_cache = fam.keepsPrompts(offer),
         .prompt_cache_capacity = offer.cache_capacity,
         .warm_turns = offer.warm_turns,
         .thinking_budget = offer.thinking_budget orelse true,
@@ -389,9 +389,9 @@ test "a HIP family declares replies without reasoning with `pub const reasoning 
     }));
 }
 
-test "text-only Nemotron has no offer; Flash Next, GLM-OCR, Qwen3, Qwen3.5, dots.mocr and Parse offer through Loaded" {
+test "Nemotron, Flash Next, GLM-OCR, Qwen3, Qwen3.5, dots.mocr and Parse offer through Loaded" {
     const NemotronLoaded = @typeInfo(@typeInfo(@TypeOf(nemotron.native.open)).@"fn".return_type.?).error_union.payload;
-    try std.testing.expect(!@hasField(NemotronLoaded, "offer"));
+    try std.testing.expect(@FieldType(NemotronLoaded, "offer") == serve.Offer);
     try std.testing.expect(@FieldType(flashnext.native.Loaded, "offer") == serve.Offer);
     try std.testing.expect(@FieldType(glm_ocr.native.Loaded, "offer") == serve.Offer);
     inline for (.{ "vision", "cache", "cache_capacity" }) |old| try std.testing.expect(!@hasField(glm_ocr.native.Loaded, old));

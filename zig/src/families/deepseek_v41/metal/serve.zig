@@ -184,6 +184,7 @@ pub const Metal = struct {
             .calib = knobs(),
             .steps = m.opt.steps,
             .decode_share = m.opt.decode_share,
+            .prompt_cache = m.t.cache.on(),
         };
     }
 

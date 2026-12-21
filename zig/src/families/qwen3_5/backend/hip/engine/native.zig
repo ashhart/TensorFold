@@ -408,7 +408,7 @@ fn openEngine(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, dev: hip
         .deinit = release,
         .streams = p.streams,
         .startup = p.startup,
-        .offer = .{ .readouts = own.backend.readouts(), .vision = serve.vision.offer(p.e.vision) },
+        .offer = .{ .readouts = own.backend.readouts(), .vision = serve.vision.offer(p.e.vision), .prompt_cache = p.cache.pages > 0 },
         .drafter = if (p.draft) |d| d.drafter() else null,
     };
 }
