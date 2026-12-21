@@ -19,7 +19,7 @@ pub fn host(b: *std.Build, all: *std.Build.Step) void {
         .{ "return;", "co_return;" },
     };
     for (edits) |e| s = std.mem.replaceOwned(u8, b.allocator, s, e[0], e[1]) catch @panic("attn edit");
-    var support: []const u8 = @embedFile("../tests/qwen4/hc_native_support.h");
+    var support: []const u8 = std.Io.Dir.cwd().readFileAlloc(b.graph.io, "zig/tests/qwen4/hc_native_support.h", b.allocator, .limited(1 << 20)) catch @panic("hc_native_support.h unreadable");
     support = std.mem.replaceOwned(u8, b.allocator, support, "kind==1||kind==3||kind==5", "kind==1||kind==3||kind==5||kind>=101") catch @panic("shuffle kind");
     support = std.mem.replaceOwned(u8, b.allocator, support, "if(kind==5){", "if(kind>=101){for(int i=0;i<32;++i)next[i]=v[i^(kind-100)];std::memcpy(v,next,sizeof(v));}\n            if(kind==5){") catch @panic("shuffle body");
     const text = b.fmt("{s}\n{s}\n{s}\n{s}", .{ support, @embedFile("draft_attn_prefix.cpp"), s, @embedFile("draft_attn_tail.cpp") });
