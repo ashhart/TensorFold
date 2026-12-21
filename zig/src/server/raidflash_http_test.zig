@@ -169,7 +169,7 @@ test "RAIDFLASH HTTP: envelope only — 400, health, one POST" {
     try t.expect(health_j.get("raidflash").?.truthy());
     try t.expectEqualStrings("lanes-occupancy-1.4.2", health_j.strField("protocol") orelse "");
     try t.expectEqual(@as(i64, 8), health_j.get("parallel").?.int64().?);
-    try t.expectEqual(@as(i64, 8), health_j.get("k_codo").?.int64().?);
+    try t.expectEqual(@as(i64, api.occupancy.k_codo_packer), health_j.get("k_codo").?.int64().?);
 
     const nixl_body =
         \\{"document":"ENCARGO solar GB10 TensorFold pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad","k":2,"sections":["parte-1","parte-2"],"stripe_tokens":256,"skip_seed":true,"nixl":true}

@@ -9,7 +9,7 @@ pub const seed_min_tokens: u32 = 16;
 pub const short_think_tokens: u32 = 80;
 pub const short_think_k: u32 = 4;
 /// Auto packer (no k): codo 8 = DSV4.1 TP3 seats with --parallel 8; 2+ users share the seats.
-pub const k_codo_packer: u32 = 8;
+pub const k_codo_packer: u32 = 16;
 /// n_sections * stripe_tokens below this: TTFT of k lanes costs more than C1.
 pub const min_raid_decode: u32 = 200;
 /// Bytes of shared ENCARGO before synthetic stripes are worth it (~100 tok).
