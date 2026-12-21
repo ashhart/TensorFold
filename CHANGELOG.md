@@ -177,6 +177,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Raise GitHub Actions `zig` no-gpu job timeout from 120 to 150 minutes so cold-cache PR runs finish past the worst observed ~128-minute suite (#10900).
 
 - Add in-engine RAIDFLASH occupancy packer (switcher seats, rebalance between waves, cross-lane inject) for DeepSeek-V4.1 (#10544)
+- Add `POST /v1/raidflash/reason`: k thinking-ON lanes in parallel (decompose or self-consistency vote) merged by a synthesis lane (#10544)
 
 ## 1.4.7
 
