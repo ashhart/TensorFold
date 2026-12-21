@@ -40,6 +40,20 @@ const Args = extern struct {
     w_scale: f32,
 };
 
+const DirectArgs = extern struct {
+    rows: u32,
+    keys: u32,
+    start: u32,
+    ratio: u32,
+    total_rows: u32,
+    row_off: u32,
+    out_stride: u32,
+    w_stride: u32,
+    ik_stride: u32,
+    mask_stride: u32,
+    w_scale: f32,
+};
+
 const TopkPartArgs = extern struct {
     width: u32,
     parts: u32,
@@ -51,6 +65,10 @@ pub const Pipelines = struct {
     score: mtl.Pipeline,
     /// Metal 4 NAX 64x64x32 prefill indexer (0-ULP bit-exact; null off tensor-unit GPUs or TF_CTL != 0)
     score_nax: ?mtl.Pipeline = null,
+    /// Pre-unpacked head-major bf16 Q + direct-device BK=128 Metal 4 NAX prefill indexers (loadTurbo only)
+    unpack_q: ?mtl.Pipeline = null,
+    score_nax_direct_64: ?mtl.Pipeline = null,
+    score_nax_direct_128: ?mtl.Pipeline = null,
     /// decode's few rows: eight simdgroups a group over one decoded query (the same bits)
     dec: mtl.Pipeline,
     /// one decode row over long keys: keys M and heads N on MMA, the same bits as `dec`
@@ -62,19 +80,35 @@ pub const Pipelines = struct {
     topk_merge: mtl.Pipeline,
 
     pub fn load(device: mtl.Device) !Pipelines {
-        return loadSource(device, sources.dsv41.index);
+        return loadSourceWith(device, sources.dsv41.index, false);
+    }
+
+    /// Production loader: enables pre-scaled bfloat16 Metal 4 NAX BK=128 prefill indexers on M5+ GPUs.
+    pub fn loadTurbo(device: mtl.Device) !Pipelines {
+        return loadSourceWith(device, sources.dsv41.index, true);
     }
 
     /// The same kernel from other text: the contract's planted controls prefix a TF_CTL define.
     pub fn loadSource(device: mtl.Device, text: []const u8) !Pipelines {
+        return loadSourceWith(device, text, false);
+    }
+
+    fn loadSourceWith(device: mtl.Device, text: []const u8, turbo: bool) !Pipelines {
         const lib = try mtl.Library.fromSource(device, text, mtl.CompileOptions.mlx());
         defer lib.deinit();
         var p: Pipelines = undefined;
         const use_nax = device.tensorUnits() and (@import("sys").environment.read(bool, "TF_DSV41_IX_NAX", true) catch true);
+        const use_turbo = turbo and use_nax;
         p.score = try mtl.Pipeline.init(device, lib, "tf_dsv41_ix_scores", false);
         errdefer p.score.deinit();
         p.score_nax = if (use_nax) mtl.Pipeline.initOptional(device, lib, "tf_dsv41_ix_scores_nax", false) catch null else null;
         errdefer if (p.score_nax) |sn| sn.deinit();
+        p.unpack_q = if (use_turbo) mtl.Pipeline.initOptional(device, lib, "tf_dsv41_ix_unpack_q_bf16", false) catch null else null;
+        errdefer if (p.unpack_q) |sn| sn.deinit();
+        p.score_nax_direct_64 = if (use_turbo) mtl.Pipeline.initOptional(device, lib, "tf_dsv41_ix_scores_nax_direct_64", false) catch null else null;
+        errdefer if (p.score_nax_direct_64) |sn| sn.deinit();
+        p.score_nax_direct_128 = if (use_turbo) mtl.Pipeline.initOptional(device, lib, "tf_dsv41_ix_scores_nax_direct_128", false) catch null else null;
+        errdefer if (p.score_nax_direct_128) |sn| sn.deinit();
         p.dec = try mtl.Pipeline.init(device, lib, "tf_dsv41_ix_scores_dec", false);
         errdefer p.dec.deinit();
         p.dec_r1 = try mtl.Pipeline.init(device, lib, "tf_dsv41_ix_scores_dec_r1", false);
@@ -90,6 +124,9 @@ pub const Pipelines = struct {
     pub fn deinit(p: *Pipelines) void {
         p.score.deinit();
         if (p.score_nax) |sn| sn.deinit();
+        if (p.unpack_q) |sn| sn.deinit();
+        if (p.score_nax_direct_64) |sn| sn.deinit();
+        if (p.score_nax_direct_128) |sn| sn.deinit();
         p.dec.deinit();
         p.dec_r1.deinit();
         p.dec_segs.deinit();
@@ -162,6 +199,57 @@ pub fn encode(p: *const Pipelines, e: mtl.ComputeEncoder, q: Ref, qs: Ref, w: Re
     } else {
         const chunks = (c.keys + args.chunk - 1) / args.chunk;
         e.dispatchGroups(mtl.Size.of(chunks, (c.rows + rows_group - 1) / rows_group, 1), mtl.Size.of(32 * simdgroups, 1, 1));
+    }
+}
+
+pub fn hasDirect(p: *const Pipelines) bool {
+    return p.unpack_q != null and p.score_nax_direct_64 != null and p.score_nax_direct_128 != null;
+}
+
+/// Pre-unpacks FP4 Q/QS/W into head-major Q_bf [32][rows][128] bf16 and scaled W_t [32][rows] f32.
+pub fn encodeUnpackQ(p: *const Pipelines, e: mtl.ComputeEncoder, q: Ref, qs: Ref, w: Ref, q_bf: Ref, w_t: Ref, rows: u32, w_stride: u32, w_scale: f32) void {
+    std.debug.assert(p.unpack_q != null and rows > 0);
+    const args = DirectArgs{ .rows = rows, .keys = 0, .start = 0, .ratio = 1, .total_rows = rows, .row_off = 0, .out_stride = 0, .w_stride = w_stride, .ik_stride = 68, .mask_stride = 0, .w_scale = w_scale };
+    e.setPipeline(p.unpack_q.?);
+    e.setBuffer(q.buf, q.off, 0);
+    e.setBuffer(qs.buf, qs.off, 1);
+    e.setBuffer(w.buf, w.off, 2);
+    e.setBuffer(q_bf.buf, q_bf.off, 3);
+    e.setBuffer(w_t.buf, w_t.off, 4);
+    e.setValue(args, 5);
+    e.dispatchGroups(mtl.Size.of((rows + 31) / 32, heads, 1), mtl.Size.of(128, 1, 1));
+}
+
+/// Direct-device BK=128 NAX indexer over pre-unpacked Q_bf & W_t starting at row_off.
+pub fn encodeDirect(p: *const Pipelines, e: mtl.ComputeEncoder, q_bf: Ref, w_t: Ref, ik: Ref, s: Ref, cm: Ref, total_rows: u32, row_off: u32, c: Call) !void {
+    try check(c);
+    if (!hasDirect(p) or row_off > total_rows or c.rows > total_rows - row_off) return error.BadIxRows;
+    if (c.ik_stride < 68 or c.ik_stride % 4 != 0) return error.BadIxKeys;
+    const args = DirectArgs{
+        .rows = c.rows,
+        .keys = c.keys,
+        .start = c.start,
+        .ratio = c.ratio,
+        .total_rows = total_rows,
+        .row_off = row_off,
+        .out_stride = c.keys,
+        .w_stride = c.w_stride,
+        .ik_stride = c.ik_stride,
+        .mask_stride = c.mask_stride,
+        .w_scale = c.w_scale,
+    };
+    const use_128 = c.rows >= 96;
+    e.setPipeline(if (use_128) p.score_nax_direct_128.? else p.score_nax_direct_64.?);
+    e.setBuffer(q_bf.buf, q_bf.off, 0);
+    e.setBuffer(w_t.buf, w_t.off, 1);
+    e.setBuffer(ik.buf, ik.off, 2);
+    e.setBuffer(s.buf, s.off, 3);
+    e.setBuffer(cm.buf, cm.off, 4);
+    e.setValue(args, 5);
+    if (use_128) {
+        e.dispatchGroups(mtl.Size.of((c.keys + 63) / 64, (c.rows + 127) / 128, 1), mtl.Size.of(256, 1, 1));
+    } else {
+        e.dispatchGroups(mtl.Size.of((c.keys + 63) / 64, (c.rows + 63) / 64, 1), mtl.Size.of(128, 1, 1));
     }
 }
 

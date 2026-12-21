@@ -28,6 +28,7 @@ pub fn maxTiles(c: Call) u32 {
 
 pub const Pipelines = struct {
     tiles: mtl.Pipeline,
+    gather_x: mtl.Pipeline,
     up: mtl.Pipeline,
     down: mtl.Pipeline,
 
@@ -41,21 +42,24 @@ pub const Pipelines = struct {
         defer lib.deinit();
         const tiles_p = try mtl.Pipeline.init(device, lib, "tf_dsv41_xnax_tiles", false);
         errdefer tiles_p.deinit();
+        const gather_p = try mtl.Pipeline.init(device, lib, "tf_dsv41_xnax_gather_x", false);
+        errdefer gather_p.deinit();
         const up_p = try mtl.Pipeline.init(device, lib, "tf_dsv41_xnax_up", false);
         errdefer up_p.deinit();
         const down_p = try mtl.Pipeline.init(device, lib, "tf_dsv41_xnax_down", false);
-        return .{ .tiles = tiles_p, .up = up_p, .down = down_p };
+        return .{ .tiles = tiles_p, .gather_x = gather_p, .up = up_p, .down = down_p };
     }
 
     pub fn deinit(p: *Pipelines) void {
         p.tiles.deinit();
+        p.gather_x.deinit();
         p.up.deinit();
         p.down.deinit();
     }
 };
 
 pub fn eligible(c: Call) bool {
-    return c.rows > 0 and c.k > 0 and c.k % 32 == 0 and c.n > 0 and c.n % 64 == 0 and c.topk > 0 and c.topk <= topk and c.experts > 0;
+    return c.rows > 0 and c.k > 0 and c.k % 64 == 0 and c.n > 0 and c.n % 64 == 0 and c.topk > 0 and c.topk <= topk and c.experts > 0;
 }
 
 pub fn check(c: Call) !void {
@@ -71,6 +75,17 @@ pub fn encodeTiles(p: *const Pipelines, e: mtl.ComputeEncoder, r: Route, table: 
     e.setBuffer(ind.buf, ind.off, 3);
     e.setValue(TileArgs{ .gx_up = (c.n + col_tile - 1) / col_tile, .gx_dn = (c.k + col_tile - 1) / col_tile, .max_tiles = maxTiles(c) }, 4);
     e.dispatchGroups(mtl.Size.of(1, 1, 1), mtl.Size.of(32, 1, 1));
+}
+
+pub fn encodeGatherX(p: *const Pipelines, e: mtl.ComputeEncoder, x_hq2: Ref, r: Route, x_gath: Ref, c: Call) void {
+    std.debug.assert(eligible(c));
+    const pairs = c.rows * c.topk;
+    e.setPipeline(p.gather_x);
+    e.setBuffer(x_hq2.buf, x_hq2.off, 0);
+    e.setBuffer(r.pairs.buf, r.pairs.off, 1);
+    e.setBuffer(x_gath.buf, x_gath.off, 2);
+    e.setValue(XnaxArgs{ .K = c.k, .N = c.n, .topk = c.topk, .pairs = pairs, .limit = 0 }, 3);
+    e.dispatchGroups(mtl.Size.of(pairs, 1, 1), mtl.Size.of(128, 1, 1));
 }
 
 pub fn encodeUp(p: *const Pipelines, e: mtl.ComputeEncoder, x_hq2: Ref, table: Ref, r: Route, tile_table: Ref, ind: Ref, act: Ref, c: Call, limit: f32) void {
@@ -97,12 +112,15 @@ pub fn encodeDown(p: *const Pipelines, e: mtl.ComputeEncoder, act: Ref, table: R
     e.dispatchIndirect(ind.buf, ind.off + 16, mtl.Size.of(threads, 1, 1));
 }
 
-test "xnax shape guard requires 64-aligned expert width and MT=128 tile bound" {
+test "xnax shape guard requires 64-aligned hidden and expert width and MT=128 tile bound" {
     try check(.{ .rows = 256, .k = 5120, .n = 2048, .experts = 384, .topk = 6 });
     try check(.{ .rows = 64, .k = 5120, .n = 2304, .experts = 384, .topk = 6 });
     try std.testing.expect(!eligible(.{ .rows = 64, .k = 5120, .n = 96, .experts = 16, .topk = 6 }));
+    try std.testing.expect(!eligible(.{ .rows = 64, .k = 96, .n = 2048, .experts = 16, .topk = 6 }));
     try std.testing.expectError(error.BadExpertShape, check(.{ .rows = 64, .k = 5120, .n = 32, .experts = 16, .topk = 6 }));
     try std.testing.expectError(error.BadExpertShape, check(.{ .rows = 64, .k = 5120, .n = 96, .experts = 16, .topk = 6 }));
+    try std.testing.expectError(error.BadExpertShape, check(.{ .rows = 64, .k = 32, .n = 2048, .experts = 16, .topk = 6 }));
+    try std.testing.expectError(error.BadExpertShape, check(.{ .rows = 64, .k = 96, .n = 2048, .experts = 16, .topk = 6 }));
     try std.testing.expectEqual(@as(u32, 128), tile_rows);
     try std.testing.expectEqual(@as(u32, 396), maxTiles(.{ .rows = 256, .k = 5120, .n = 2048, .experts = 384, .topk = 6 }));
 }

@@ -1,4 +1,4 @@
-// DeepSeek V4.1 native MXFP4 decode on M5+ Metal 4 (V4: lean 256T GEMV for count<=4 + concurrent 128T 4-SG BK=64 NAX).
+// DeepSeek V4.1 native MXFP4 decode on M5+ Metal 4 (256T GEMV for count<=4 + concurrent 128T 4-SG BK=64 NAX).
 #include <metal_stdlib>
 using namespace metal;
 
@@ -163,7 +163,7 @@ inline void xdec_up_multi(device const bfloat* X, XdecExpertPtrs w, device const
   if (sg < RP) xdec_quant_row32(sm_v + sg * 32u, act + ulong(first + sg) * a.N + n0, lane);
 }
 
-// Lean 256-thread (32 cols/TG, 512 B TGSM -> max occupancy!) gate+up+SwiGLU+act_quant (defers count>=5 when rows>=16).
+// Lean 256-thread (32 cols/TG, 512 B TGSM -> max occupancy!) gate+up+SwiGLU+act_quant (defers count>=5 when rows>16).
 [[kernel, max_total_threads_per_threadgroup(256)]] void tf_dsv41_xdec_up(
     device const bfloat* X [[buffer(0)]], device const XdecExpertPtrs* table [[buffer(1)]],
     device const uint* slots [[buffer(2)]], device const uint* nslots [[buffer(3)]],
@@ -173,7 +173,7 @@ inline void xdec_up_multi(device const bfloat* X, XdecExpertPtrs w, device const
     uint lane [[thread_index_in_simdgroup]]) {
   if (tg.y >= nslots[0]) return;
   const uint e = slots[3u * tg.y], first = slots[3u * tg.y + 1u], count = slots[3u * tg.y + 2u];
-  if (count == 0u || (a.rows_max >= 16u && count >= 5u)) return;
+  if (count == 0u || (a.rows_max > 16u && count >= 5u)) return;
   const uint n0 = tg.x * 32u;
   if (n0 >= a.N) return;
   const XdecExpertPtrs w = table[e];
@@ -289,9 +289,9 @@ inline void xdec_up_nax_body(device const bfloat* X, XdecExpertPtrs w, device co
   if (count < 5u) return;
   const uint n0 = tg.x * 32u;
   if (n0 >= a.N) return;
-  threadgroup bfloat sm_x[2][16 * 64];
-  threadgroup bfloat sm_w1[2][32 * 64];
-  threadgroup bfloat sm_w3[2][32 * 64];
+  alignas(16) threadgroup bfloat sm_x[2][16 * 64];
+  alignas(16) threadgroup bfloat sm_w1[2][32 * 64];
+  alignas(16) threadgroup bfloat sm_w3[2][32 * 64];
   if (count <= 8u) xdec_up_nax_body<8>(X, table[e], pairs, rweights, act, sm_x, sm_w1, sm_w3, a, first, count, n0, tid, sg, lane);
   else xdec_up_nax_body<16>(X, table[e], pairs, rweights, act, sm_x, sm_w1, sm_w3, a, first, count, n0, tid, sg, lane);
 }
@@ -320,7 +320,7 @@ inline void xdec_down_multi(device const bfloat* act, XdecExpertPtrs w, device b
   }
 }
 
-// Zero-TGSM 256-thread (32 cols/TG) MXFP4 down projection (defers count>=5 only when rows>=16).
+// Zero-TGSM 256-thread (32 cols/TG) MXFP4 down projection (defers count>=5 only when rows>16).
 [[kernel, max_total_threads_per_threadgroup(256)]] void tf_dsv41_xdec_down(
     device const bfloat* act [[buffer(0)]], device const XdecExpertPtrs* table [[buffer(1)]],
     device const uint* slots [[buffer(2)]], device const uint* nslots [[buffer(3)]],
@@ -329,7 +329,7 @@ inline void xdec_down_multi(device const bfloat* act, XdecExpertPtrs w, device b
     uint lane [[thread_index_in_simdgroup]]) {
   if (tg.y >= nslots[0]) return;
   const uint e = slots[3u * tg.y], first = slots[3u * tg.y + 1u], count = slots[3u * tg.y + 2u];
-  if (count == 0u || (a.rows_max >= 16u && count >= 5u)) return;
+  if (count == 0u || (a.rows_max > 16u && count >= 5u)) return;
   const uint n0 = tg.x * 32u;
   if (n0 >= a.N) return;
   const XdecExpertPtrs w = table[e];
@@ -417,7 +417,7 @@ inline void xdec_dn_nax_body(device const bfloat* act, XdecExpertPtrs w, device 
   if (count < 5u) return;
   const uint n0 = tg.x * 32u;
   if (n0 >= a.N) return;
-  threadgroup bfloat sm_w[2][32 * 64];
+  alignas(16) threadgroup bfloat sm_w[2][32 * 64];
   if (count <= 8u) xdec_dn_nax_body<8>(act, table[e], out, sm_w, a, first, count, n0, tid);
   else xdec_dn_nax_body<16>(act, table[e], out, sm_w, a, first, count, n0, tid);
 }

@@ -70,7 +70,7 @@ pub fn encodeUp(p: *const Pipelines, e: mtl.ComputeEncoder, x_hq2: Ref, table: R
     e.setBuffer(act.buf, act.off, 6);
     e.setValue(args, 7);
     e.dispatchGroups(mtl.Size.of(c.n / 32, max_slots, 1), mtl.Size.of(gemv_threads, 1, 1));
-    if (c.rows >= 16) {
+    if (c.rows > 16) {
         e.setPipeline(p.up_nax);
         e.dispatchGroups(mtl.Size.of(c.n / 32, max_slots, 1), mtl.Size.of(nax_threads, 1, 1));
     }
@@ -88,7 +88,7 @@ pub fn encodeDown(p: *const Pipelines, e: mtl.ComputeEncoder, act: Ref, table: R
     e.setBuffer(out.buf, out.off, 4);
     e.setValue(args, 5);
     e.dispatchGroups(mtl.Size.of(c.k / 32, max_slots, 1), mtl.Size.of(gemv_threads, 1, 1));
-    if (c.rows >= 16) {
+    if (c.rows > 16) {
         e.setPipeline(p.down_nax);
         e.dispatchGroups(mtl.Size.of(c.k / 32, max_slots, 1), mtl.Size.of(nax_threads, 1, 1));
     }
