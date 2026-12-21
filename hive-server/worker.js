@@ -9,8 +9,20 @@ const VOTE_SCHEMA = "myelin.vote.v2";
 const MAX_SOURCE_BYTES = 128 * 1024;
 const MAX_GENOME_BODY_BYTES = 256 * 1024;
 const MAX_VOTE_BODY_BYTES = 16 * 1024;
+const MIN_GAIN_PCT = 0;
+const MAX_GAIN_PCT = 500;
 const GENOME_ID = /^[A-Za-z0-9_-]{1,64}$/;
+const HEX64 = /^[0-9a-f]{64}$/;
 const UNSIGNED = new Set(["signature", "hive"]);
+
+function isValidGainPct(v) {
+  return typeof v === "number" && Number.isFinite(v) && v >= MIN_GAIN_PCT && v <= MAX_GAIN_PCT;
+}
+
+function safeGainPct(g) {
+  const v = g && typeof g === "object" && g.proof && typeof g.proof === "object" ? g.proof.gain_pct : 0;
+  return isValidGainPct(v) ? v : 0;
+}
 
 function hexToBytes(hex) {
   if (typeof hex !== "string" || hex.length % 2 !== 0 || !/^[0-9a-fA-F]*$/.test(hex)) return null;
@@ -79,11 +91,14 @@ async function verifyEd25519(pubkeyHex, msgText, sigHex) {
 async function verifyPckg(p, pinned) {
   if (!p || typeof p !== "object" || Array.isArray(p) || p.schema !== SCHEMA) return [false, "unsupported schema"];
   if (!GENOME_ID.test(String(p.genome_id || ""))) return [false, "invalid genome_id"];
-  const pay = p.payload || {};
-  const src = String(pay.source || "");
+  const pay = p.payload && typeof p.payload === "object" && !Array.isArray(p.payload) ? p.payload : null;
+  const proof = p.proof && typeof p.proof === "object" && !Array.isArray(p.proof) ? p.proof : null;
+  if (!pay || !proof) return [false, "payload and proof must be objects"];
+  const src = typeof pay.source === "string" ? pay.source : "";
   if (!src || new TextEncoder().encode(src).length > MAX_SOURCE_BYTES) return [false, "missing or oversized kernel source"];
   if ((await sha256Hex(src)) !== String(pay.code_sha256 || "")) return [false, "code_sha256 mismatch"];
-  if ((p.proof || {}).bit_exact !== true) return [false, "only genomes whose output bytes matched their baseline are accepted"];
+  if (proof.bit_exact !== true) return [false, "only genomes whose output bytes matched their baseline are accepted"];
+  if (!isValidGainPct(proof.gain_pct)) return [false, "proof.gain_pct must be a finite number between 0 and 500"];
   const pub = String(p.publisher_pubkey || "").toLowerCase();
   if (!pub || !p.signature) return [false, "unsigned genome: a publisher_pubkey and signature are required"];
   if (!pinned.has(pub)) return [false, "publisher key is not pinned on this registry"];
@@ -95,6 +110,106 @@ async function verifyPckg(p, pinned) {
   }
   if (!(await verifyEd25519(pub, msg, p.signature))) return [false, "invalid Ed25519 signature"];
   return [true, "ok"];
+}
+
+async function listKeysByPrefix(kv, prefix) {
+  if (!kv || typeof kv.list !== "function") return [];
+  const names = [];
+  const seenCursors = new Set();
+  let cursor;
+  for (;;) {
+    const page = await kv.list(cursor ? { prefix, cursor } : { prefix });
+    const keys = page && Array.isArray(page.keys) ? page.keys : [];
+    for (const entry of keys) {
+      if (entry && typeof entry.name === "string" && entry.name.startsWith(prefix)) names.push(entry.name);
+    }
+    if (!page || page.list_complete || !page.cursor || seenCursors.has(page.cursor)) break;
+    seenCursors.add(page.cursor);
+    cursor = page.cursor;
+  }
+  return names;
+}
+
+async function listGenomeIds(kv) {
+  const idSet = new Set();
+  const rawIdx = await kv.get("index:genomes");
+  if (rawIdx) {
+    try {
+      const idx = JSON.parse(rawIdx);
+      if (Array.isArray(idx)) {
+        for (const gid of idx) if (typeof gid === "string" && GENOME_ID.test(gid)) idSet.add(gid);
+      }
+    } catch {
+      // Ignore corrupted index; fall through to prefix scan.
+    }
+  }
+  const prefix = "genome:";
+  for (const name of await listKeysByPrefix(kv, prefix)) {
+    const gid = name.slice(prefix.length);
+    if (GENOME_ID.test(gid)) idSet.add(gid);
+  }
+  return [...idSet];
+}
+
+async function collectVoters(kv, gid, g, pinned) {
+  const voters = new Set();
+  const expectedSha = String((g.payload && typeof g.payload === "object" ? g.payload.code_sha256 : "") || "");
+  const shaValid = HEX64.test(expectedSha);
+  if (typeof g.publisher_pubkey === "string") {
+    const pub = g.publisher_pubkey.toLowerCase();
+    if (HEX64.test(pub) && pinned.has(pub)) voters.add(pub);
+  }
+  const hive = g.hive && typeof g.hive === "object" && !Array.isArray(g.hive) ? g.hive : {};
+  if (Array.isArray(hive.voters)) {
+    for (const v of hive.voters) {
+      if (typeof v !== "string") continue;
+      const vk = v.toLowerCase();
+      if (HEX64.test(vk) && pinned.has(vk)) voters.add(vk);
+    }
+  }
+  if (shaValid) {
+    const prefix = `vote:${gid}:`;
+    for (const name of await listKeysByPrefix(kv, prefix)) {
+      const voter = name.slice(prefix.length).toLowerCase();
+      if (!HEX64.test(voter) || !pinned.has(voter)) continue;
+      const rawVote = await kv.get(name);
+      if (!rawVote) continue;
+      let rec;
+      try {
+        rec = JSON.parse(rawVote);
+      } catch {
+        continue;
+      }
+      if (
+        rec &&
+        typeof rec === "object" &&
+        !Array.isArray(rec) &&
+        rec.voter === voter &&
+        rec.code_sha256 === expectedSha &&
+        isValidGainPct(rec.gain_pct)
+      ) {
+        voters.add(voter);
+      }
+    }
+  }
+  return voters;
+}
+
+async function loadGenomeWithVotes(kv, gid, pinned) {
+  const raw = await kv.get(`genome:${gid}`);
+  if (!raw) return null;
+  let g;
+  try {
+    g = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!g || typeof g !== "object" || Array.isArray(g)) return null;
+  const hive = g.hive && typeof g.hive === "object" && !Array.isArray(g.hive) ? { ...g.hive } : {};
+  const voters = await collectVoters(kv, gid, g, pinned);
+  hive.voters = [...voters];
+  hive.verifications = voters.size;
+  return { ...g, hive };
 }
 
 function normalizeBackend(raw) {
@@ -141,22 +256,29 @@ export default {
       return json({ ok: true, service: "tensorfold-myelin-hive", schema: SCHEMA, pinned_publishers: pinned.size });
     }
 
+    if (request.method === "GET" && url.pathname.startsWith("/v1/genomes/")) {
+      const gid = url.pathname.slice("/v1/genomes/".length);
+      if (!GENOME_ID.test(gid)) return json({ ok: false, error: "invalid genome_id" }, 400);
+      const genome = await loadGenomeWithVotes(kv, gid, pinned);
+      if (!genome) return json({ ok: false, error: "genome not found" }, 404);
+      return json({ ok: true, genome });
+    }
+
     if (request.method === "GET" && (url.pathname === "/v1/genomes" || url.pathname === "/v1/stats")) {
       const chip = (url.searchParams.get("chip") || "").trim().toLowerCase();
       const arch = (url.searchParams.get("arch") || "").trim().toLowerCase();
       const backend = normalizeBackend(url.searchParams.get("backend") || "");
-      const ids = JSON.parse((await kv.get("index:genomes")) || "[]");
+      const ids = await listGenomeIds(kv);
       const items = [];
       for (const gid of ids) {
-        const raw = await kv.get(`genome:${gid}`);
-        if (!raw) continue;
-        const g = JSON.parse(raw);
+        const g = await loadGenomeWithVotes(kv, gid, pinned);
+        if (!g) continue;
         if (chip && String((g.hardware || {}).chip_norm || "").toLowerCase() !== chip) continue;
         if (arch && String((g.target || {}).arch || "").toLowerCase() !== arch) continue;
         if (backend && normalizeBackend((g.hardware || {}).backend || "") !== backend) continue;
         items.push(g);
       }
-      items.sort((a, b) => Number((b.proof || {}).gain_pct || 0) - Number((a.proof || {}).gain_pct || 0));
+      items.sort((a, b) => safeGainPct(b) - safeGainPct(a));
       if (url.pathname === "/v1/stats") {
         const chips = [...new Set(items.map((g) => (g.hardware || {}).chip_norm).filter(Boolean))];
         const backends = {};
@@ -164,7 +286,10 @@ export default {
           const b = normalizeBackend((g.hardware || {}).backend || "") || "unknown";
           backends[b] = (backends[b] || 0) + 1;
         }
-        const votes = items.reduce((acc, g) => acc + Number((g.hive || {}).verifications || 1), 0);
+        const votes = items.reduce((acc, g) => {
+          const n = Number((g.hive || {}).verifications);
+          return acc + (Number.isFinite(n) && n >= 0 ? n : 0);
+        }, 0);
         return json({ ok: true, total_genomes: items.length, chips, backends, total_verifications: votes });
       }
       return json({ genomes: items });
@@ -179,8 +304,16 @@ export default {
       const gid = String(pckg.genome_id);
       const existingRaw = await kv.get(`genome:${gid}`);
       if (existingRaw) {
-        const existing = JSON.parse(existingRaw);
-        if (existing.signature !== pckg.signature || signingMessage(existing) !== signingMessage(pckg)) {
+        const existing = await loadGenomeWithVotes(kv, gid, pinned);
+        let sameMsg = false;
+        if (existing) {
+          try {
+            sameMsg = existing.signature === pckg.signature && signingMessage(existing) === signingMessage(pckg);
+          } catch {
+            sameMsg = false;
+          }
+        }
+        if (!sameMsg) {
           return json({ ok: false, error: "genome_id already published with other content" }, 409);
         }
         return json({ ok: true, genome_id: gid, verifications: Number((existing.hive || {}).verifications || 1) });
@@ -188,7 +321,13 @@ export default {
       const pub = String(pckg.publisher_pubkey).toLowerCase();
       const stored = { ...pckg, hive: { origin: "registry", verifications: 1, voters: [pub], updated_at: Date.now() } };
       await kv.put(`genome:${gid}`, JSON.stringify(stored));
-      const idx = JSON.parse((await kv.get("index:genomes")) || "[]");
+      let idx = [];
+      try {
+        const parsedIdx = JSON.parse((await kv.get("index:genomes")) || "[]");
+        if (Array.isArray(parsedIdx)) idx = parsedIdx;
+      } catch {
+        idx = [];
+      }
       if (!idx.includes(gid)) {
         idx.push(gid);
         await kv.put("index:genomes", JSON.stringify(idx));
@@ -200,7 +339,12 @@ export default {
       const parsed = await readJsonBody(request, MAX_VOTE_BODY_BYTES);
       if (parsed.tooLarge) return json({ ok: false, error: "request body too large" }, 413);
       const v = parsed.data;
-      if (!v || !v.genome_id || !v.voter_pubkey || !v.signature) return json({ ok: false, error: "missing vote fields" }, 400);
+      if (!v || typeof v !== "object" || Array.isArray(v) || !v.genome_id || !v.voter_pubkey || !v.signature) {
+        return json({ ok: false, error: "missing vote fields" }, 400);
+      }
+      const gid = String(v.genome_id);
+      if (!GENOME_ID.test(gid)) return json({ ok: false, error: "invalid genome_id" }, 400);
+      if (!isValidGainPct(v.gain_pct)) return json({ ok: false, error: "gain_pct must be a finite number between 0 and 500" }, 400);
       const voter = String(v.voter_pubkey).toLowerCase();
       if (!pinned.has(voter)) return json({ ok: false, error: "voter key is not pinned on this registry" }, 403);
       let msg;
@@ -210,17 +354,27 @@ export default {
         return json({ ok: false, error: "malformed vote" }, 400);
       }
       if (!(await verifyEd25519(voter, msg, v.signature))) return json({ ok: false, error: "invalid vote Ed25519 signature" }, 400);
-      const raw = await kv.get(`genome:${v.genome_id}`);
-      if (!raw) return json({ ok: false, error: "genome not found" }, 404);
-      const g = JSON.parse(raw);
-      if (String(v.code_sha256 || "") !== String((g.payload || {}).code_sha256 || "")) {
+      const g = await loadGenomeWithVotes(kv, gid, pinned);
+      if (!g) return json({ ok: false, error: "genome not found" }, 404);
+      const expectedSha = String((g.payload && typeof g.payload === "object" ? g.payload.code_sha256 : "") || "");
+      const voteSha = String(v.code_sha256 || "");
+      if (!HEX64.test(expectedSha) || voteSha !== expectedSha) {
         return json({ ok: false, error: "the vote names other code than this genome's" }, 409);
       }
-      const voters = new Set((g.hive && g.hive.voters) || []);
+      const now = Date.now();
+      const voteRec = {
+        voter,
+        code_sha256: expectedSha,
+        chip_norm: typeof v.chip_norm === "string" ? v.chip_norm : "",
+        gain_pct: v.gain_pct,
+        updated_at: now,
+      };
+      await kv.put(`vote:${gid}:${voter}`, JSON.stringify(voteRec));
+      const voters = await collectVoters(kv, gid, g, pinned);
       voters.add(voter);
-      g.hive = { ...(g.hive || {}), verifications: voters.size, voters: [...voters], updated_at: Date.now() };
-      await kv.put(`genome:${v.genome_id}`, JSON.stringify(g));
-      return json({ ok: true, genome_id: v.genome_id, verifications: voters.size });
+      g.hive = { ...(g.hive || {}), verifications: voters.size, voters: [...voters], updated_at: now };
+      await kv.put(`genome:${gid}`, JSON.stringify(g));
+      return json({ ok: true, genome_id: gid, verifications: voters.size });
     }
 
     return json({ ok: false, error: "not found" }, 404);
