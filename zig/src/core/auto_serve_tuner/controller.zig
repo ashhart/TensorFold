@@ -18,6 +18,7 @@ pub const TelemetryWindow = struct {
     spec_accept_bps: u16 = 0,
     active_streams: u32 = 1,
     mixed_traffic: bool = false,
+    prefill_cap_used: bool = false,
     thermal_throttled: bool = false,
 
     pub fn validate(self: TelemetryWindow) Error!void {
@@ -158,6 +159,7 @@ pub const AutoServeController = struct {
     commits: u64 = 0,
     rollbacks: u64 = 0,
     emergency_backoffs: u64 = 0,
+    prefill_only: bool = false,
 
     pub fn init(hw: prof.HardwareProfile, rails: SloRails) Error!AutoServeController {
         try rails.validate();
@@ -230,7 +232,7 @@ pub const AutoServeController = struct {
     }
 
     fn buildCandidate(self: *const AutoServeController, knob: KnobKind, dir: Direction) ?prof.ServeKnobs {
-        if (self.isLocked(knob, dir)) return null;
+        if ((self.prefill_only and knob != .prefill_chunk) or self.isLocked(knob, dir)) return null;
         var c = self.baseline;
         switch (knob) {
             .prefill_chunk => switch (dir) {
@@ -327,6 +329,7 @@ pub const AutoServeController = struct {
         dir: Direction,
         cand: prof.ServeKnobs,
     } {
+        if (self.prefill_only and !w.prefill_cap_used) return null;
         if (w.mixed_traffic and w.p95_tpot_ms > self.rails.max_p95_tpot_ms) {
             if (self.buildCandidate(.prefill_chunk, .down)) |c| {
                 return .{ .knob = .prefill_chunk, .dir = .down, .cand = c };
@@ -368,13 +371,14 @@ pub const AutoServeController = struct {
         if (self.isEmergency(w)) {
             return self.applyEmergencyBackoff(w, score);
         }
+        if (self.prefill_only and self.stage != .steady and !w.prefill_cap_used) return self.rollbackTrial(score);
         switch (self.stage) {
             .steady => {
                 if (score > self.best_score) {
                     self.best_score = score;
                     self.best_knobs = self.baseline;
                 }
-                const severe_tpot = w.mixed_traffic and
+                const severe_tpot = w.mixed_traffic and (!self.prefill_only or w.prefill_cap_used) and
                     @as(u64, w.p95_tpot_ms) * 2 > @as(u64, self.rails.max_p95_tpot_ms) * 3;
                 if (severe_tpot and self.baseline.prefill_chunk_tokens > prof.min_chunk_tokens) {
                     var shrunk = self.baseline;

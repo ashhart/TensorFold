@@ -265,6 +265,7 @@ pub fn step(h: *LaneHost, at: usize) u64 {
         if (j == job) break remaining(h, j);
     } else 0;
     const advanced = before -| after;
+    if (h.auto_serve.mode == .canary) h.auto_serve.noteCap(h.io, h.share.call_rows, before, advanced);
     return if (advanced > 0) advanced else std.math.maxInt(u64);
 }
 
