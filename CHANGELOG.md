@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- core: adopt shared config_fields parsing helpers across 10 model family config parsers (#11166). Thanks to @lxman.
+
 ## 1.4.8
 
 - Build: trim GitHub source archives to pure-engine sources via `.gitattributes` `export-ignore`, omitting test suites, CI configs, and historical receipts (#11148).
