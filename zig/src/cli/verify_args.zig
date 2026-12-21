@@ -18,12 +18,14 @@ pub const usage =
     \\       tensorfold verify --check-seal FILE.json [--json]
     \\       tensorfold verify --audit-weights PATH [--max-z FLOAT] [--json]
     \\       tensorfold verify --audit-gguf PATH [--compare-gguf PATH]... [--max-z FLOAT] [--json]
+    \\       tensorfold verify --kl-pack emit --model MODEL [--url URL] [--top-k K] [--out FILE.kl.json[.gz]] [--json]
+    \\       tensorfold verify --kl-pack diff --baseline BASE --candidate CAND [--max-kl NATS] [--max-jsd BITS] [--json]
     \\       tensorfold verify --help
     \\
     \\options:
     \\  --url URL           Server base URL (default: http://127.0.0.1:8080)
     \\  --cold-url URL      Optional uncached server URL for resumed_equals_fresh
-    \\  --model MODEL       Served model identifier (required unless seal/audit mode)
+    \\  --model MODEL       Served model identifier (required unless seal, audit, or diff mode)
     \\  --api-key KEY       Optional Bearer API key (falls back to TENSORFOLD_API_KEY)
     \\  --prompt TEXT       Deterministic prompt to verify
     \\  --max-tokens N      Maximum completion tokens per check (default: 64)
@@ -31,18 +33,24 @@ pub const usage =
     \\  --logprobs          Require top-5 logprobs for every token; bind their digest into the seal
     \\  --timeout SECONDS   Deadline per request: connect, send and full reply (default: 120)
     \\  --checks LIST       Subset of checks: repeat,drafted,resumed,concurrent
-    \\  --out PATH          Write the self-digested exactness seal JSON to PATH
-    \\  --json              Emit the exactness seal JSON receipt to stdout
+    \\  --out PATH          Write the exactness seal JSON or KL pack (.kl.json / .kl.json.gz) to PATH
+    \\  --json              Emit JSON output to stdout
     \\  --check-seal PATH   Verify a previously emitted exactness seal JSON file
     \\  --audit-weights P   Zero-GPU streaming safetensors header, LFS, and W_E/W_U MAD-z audit
     \\  --audit-gguf PATH   Zero-GPU streaming GGUF header, ne[0]%256, and K/V bpw audit
     \\  --compare-gguf P    Additional GGUF file for cross-quant monotonicity comparison
     \\  --max-z FLOAT       MAD robust z-score ceiling for W_E/W_U audit (default: 6.0)
+    \\  --kl-pack MODE      KL/JSD drift pack mode: emit or diff
+    \\  --baseline PATH     Baseline KL pack path for --kl-pack diff
+    \\  --candidate PATH    Candidate KL pack path for --kl-pack diff
+    \\  --top-k N           Top-K logprobs per step for --kl-pack emit (default: 5, range 1..20)
+    \\  --max-kl NATS       Max forward KL threshold in nats for --kl-pack diff (default: 0.01)
+    \\  --max-jsd BITS      Max symmetric JSD threshold in bits for --kl-pack diff (default: 0.01)
     \\  --help, -h          Show this help text
     \\
 ;
 
-pub const Action = enum { help, run, check_seal, audit_weights, audit_gguf };
+pub const Action = enum { help, run, check_seal, audit_weights, audit_gguf, kl_pack_emit, kl_pack_diff };
 
 pub const CheckMask = struct {
     repeat_deterministic: bool = true,
@@ -89,6 +97,11 @@ pub const Options = struct {
     audit_paths: [8][]const u8 = @splat(""),
     audit_path_count: usize = 0,
     max_z: f64 = 6.0,
+    kl_baseline: ?[]const u8 = null,
+    kl_candidate: ?[]const u8 = null,
+    top_k: u8 = 5,
+    max_kl_nats: f64 = 0.01,
+    max_jsd_bits: f64 = 0.01,
     json: bool = false,
 
     pub fn auditSlice(self: *const Options) []const []const u8 {
@@ -138,6 +151,9 @@ pub fn parseArgs(args: []const []const u8) ?Options {
     var saw_audit_weights = false;
     var saw_audit_gguf = false;
     var saw_max_z = false;
+    var saw_kl_emit = false;
+    var saw_kl_diff = false;
+    var saw_kl_only_flag = false;
     var i: usize = 0;
     while (i < args.len) : (i += 1) {
         const arg = args[i];
@@ -173,6 +189,51 @@ pub fn parseArgs(args: []const []const u8) ?Options {
             if (!std.math.isFinite(z) or z <= 0.0) return null;
             opts.max_z = z;
             saw_max_z = true;
+        } else if (std.mem.eql(u8, arg, "--kl-pack")) {
+            if (saw_kl_emit or saw_kl_diff or i + 1 >= args.len) return null;
+            i += 1;
+            if (std.mem.eql(u8, args[i], "emit")) {
+                opts.action = .kl_pack_emit;
+                saw_kl_emit = true;
+            } else if (std.mem.eql(u8, args[i], "diff")) {
+                opts.action = .kl_pack_diff;
+                saw_kl_diff = true;
+            } else {
+                return null;
+            }
+        } else if (std.mem.eql(u8, arg, "--baseline")) {
+            if (i + 1 >= args.len) return null;
+            i += 1;
+            if (args[i].len == 0 or hasControlChar(args[i])) return null;
+            opts.kl_baseline = args[i];
+            saw_kl_only_flag = true;
+        } else if (std.mem.eql(u8, arg, "--candidate")) {
+            if (i + 1 >= args.len) return null;
+            i += 1;
+            if (args[i].len == 0 or hasControlChar(args[i])) return null;
+            opts.kl_candidate = args[i];
+            saw_kl_only_flag = true;
+        } else if (std.mem.eql(u8, arg, "--top-k")) {
+            if (i + 1 >= args.len) return null;
+            i += 1;
+            const k = std.fmt.parseInt(u8, args[i], 10) catch return null;
+            if (k == 0 or k > 20) return null;
+            opts.top_k = k;
+            saw_kl_only_flag = true;
+        } else if (std.mem.eql(u8, arg, "--max-kl")) {
+            if (i + 1 >= args.len) return null;
+            i += 1;
+            const v = std.fmt.parseFloat(f64, args[i]) catch return null;
+            if (!std.math.isFinite(v) or v < 0.0) return null;
+            opts.max_kl_nats = v;
+            saw_kl_only_flag = true;
+        } else if (std.mem.eql(u8, arg, "--max-jsd")) {
+            if (i + 1 >= args.len) return null;
+            i += 1;
+            const v = std.fmt.parseFloat(f64, args[i]) catch return null;
+            if (!std.math.isFinite(v) or v < 0.0 or v > 1.0) return null;
+            opts.max_jsd_bits = v;
+            saw_kl_only_flag = true;
         } else if (std.mem.eql(u8, arg, "--url")) {
             if (i + 1 >= args.len) return null;
             i += 1;
@@ -247,14 +308,22 @@ pub fn parseArgs(args: []const []const u8) ?Options {
         }
     }
     if (saw_check_seal) {
-        if (saw_run_flag or saw_audit_weights or saw_audit_gguf or saw_max_z) return null;
+        if (saw_run_flag or saw_audit_weights or saw_audit_gguf or saw_max_z or saw_kl_emit or saw_kl_diff or saw_kl_only_flag) return null;
         return opts;
     }
     if (saw_audit_weights or saw_audit_gguf) {
-        if (saw_run_flag or opts.audit_path_count == 0) return null;
+        if (saw_run_flag or saw_kl_emit or saw_kl_diff or saw_kl_only_flag or opts.audit_path_count == 0) return null;
         return opts;
     }
-    if (saw_max_z or opts.model.len == 0) return null;
+    if (saw_kl_emit) {
+        if (saw_max_z or opts.model.len == 0 or opts.kl_baseline != null or opts.kl_candidate != null) return null;
+        return opts;
+    }
+    if (saw_kl_diff) {
+        if (saw_run_flag or saw_max_z or opts.kl_baseline == null or opts.kl_candidate == null) return null;
+        return opts;
+    }
+    if (saw_max_z or saw_kl_only_flag or opts.model.len == 0) return null;
     return opts;
 }
 
