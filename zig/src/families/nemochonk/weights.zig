@@ -5,6 +5,7 @@ const config = @import("config.zig");
 const store = @import("store.zig");
 const kernels = @import("kernels.zig");
 const vision = @import("vision.zig");
+const moe_compact = @import("weights_moe_compact.zig");
 
 const Config = config.Config;
 const Ref = kernels.Ref;
@@ -15,6 +16,7 @@ pub const LoadOptions = struct {
     build_shortlist: bool = false,
     load_vision: bool = false,
     private_experts: bool = true,
+    compact_experts: bool = false,
     dir: []const u8 = "",
     io: ?std.Io = null,
     lbf11_k: ?*const kernels.Kernels = null,
@@ -77,6 +79,7 @@ pub const Moe = struct {
     slab_w1s_off: usize = 0,
     slab_w2_off: usize = 0,
     slab_w2s_off: usize = 0,
+    comp: ?moe_compact.CompactMoe = null,
 };
 
 pub const Block = struct {
@@ -244,6 +247,7 @@ fn loadMoe(c: *const Config, prefix: []const u8, has_wide: bool, has_shortcut: b
     var slab_w1s_off: usize = 0;
     var slab_w2_off: usize = 0;
     var slab_w2s_off: usize = 0;
+    var comp: ?moe_compact.CompactMoe = null;
     if (opts.private_experts) {
         const w1_e: usize = @as(usize, I) * (L / 2);
         const w1s_e: usize = @as(usize, I) * (L / 32);
@@ -277,6 +281,14 @@ fn loadMoe(c: *const Config, prefix: []const u8, has_wide: bool, has_shortcut: b
             };
         }
         try p.flushBlits(queue);
+        if (opts.compact_experts) if (opts.lbf11_k) |lk| {
+            const raw_total = slab_w2s_off + @as(usize, E) * w2s_e;
+            if (try moe_compact.maybeCompact(p.gpa, device, queue, lk, p.owned, c, sb, slab_w1s_off, slab_w2_off, slab_w2s_off, raw_total)) |cm| {
+                comp = cm;
+                slab = null;
+                @memset(rows, .{ .w1p = 0, .w1s = 0, .w2p = 0, .w2s = 0 });
+            }
+        };
     } else {
         for (0..E) |ei| {
             const e: u32 = @intCast(ei);
@@ -313,6 +325,7 @@ fn loadMoe(c: *const Config, prefix: []const u8, has_wide: bool, has_shortcut: b
         .slab_w1s_off = slab_w1s_off,
         .slab_w2_off = slab_w2_off,
         .slab_w2s_off = slab_w2s_off,
+        .comp = comp,
     };
 }
 

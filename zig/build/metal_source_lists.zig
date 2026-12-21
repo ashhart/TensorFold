@@ -39,6 +39,8 @@ pub const nemochonk_kernels = [_][]const u8{
     "experts.metal",
     "experts_nax.metal",
     "experts_nax_dec.metal",
+    "experts_comp.metal",
+    "experts_comp_nax.metal",
     "gdp_dec.metal",
     "gdp_dec8.metal",
     "gdp_round.metal",

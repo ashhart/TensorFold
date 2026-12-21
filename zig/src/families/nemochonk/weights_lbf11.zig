@@ -75,7 +75,13 @@ pub fn packModel(
     try packList(gpa, device, queue, k, &m.owned, list.items);
 
     // Release raw BF16 GDP.qkvg_fused buffers on large models (-13.9 GiB) and unpack on-the-fly for prefill.
-    if (m.c.hidden >= 4096) {
+    var comp_saved: usize = 0;
+    for (m.blocks[0..m.ready]) |blk| {
+        if (blk.ffn == .moe) if (blk.ffn.moe.comp) |cp| {
+            comp_saved += cp.orig_bytes - cp.comp_bytes;
+        };
+    }
+    if (m.c.hidden >= 4096 and comp_saved < 15 * 1024 * 1024 * 1024) {
         for (m.blocks[0..m.ready]) |*blk| {
             if (blk.mixer == .gdp) {
                 const dw = &blk.mixer.gdp.qkvg_fused;
