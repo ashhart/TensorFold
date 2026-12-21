@@ -12,6 +12,7 @@ const stream_k = @import("contract_stream.zig");
 const mamba_k = @import("contract_mamba.zig");
 const scan_k = @import("contract_scan.zig");
 const moe_k = @import("contract_nemo_moe.zig");
+const moe_prune_k = @import("contract_moe_prune.zig");
 const walk_k = @import("contract_walk.zig");
 const walk_rows_k = @import("contract_walk_rows.zig");
 const apply_rows_k = @import("contract_apply_rows.zig");
@@ -186,6 +187,10 @@ fn run(a: std.mem.Allocator, io: std.Io) !usize {
     for (&moes, [_]moe_k.Which{ .relu2, .combine, .combine_f32 }) |*m, w| m.* = .init(a, &r, s, &l, w);
     defer for (&moes) |*m| m.deinit();
     for (&moes) |*m| try kernels.append(a, m.kernel());
+    var moe_prunes: [std.enums.values(moe_prune_k.Mode).len]moe_prune_k.MoePruneCase = undefined;
+    for (&moe_prunes, std.enums.values(moe_prune_k.Mode)) |*m, mode| m.* = .init(a, &r, s, &l, mode);
+    defer for (&moe_prunes) |*m| m.deinit();
+    for (&moe_prunes) |*m| try kernels.append(a, m.kernel());
     var products: [2]nvfp4_k.Product = undefined;
     for (&products, std.enums.values(nvfp4_k.Which)) |*p, w| p.* = .init(a, &r, s, &l, w);
     defer for (&products) |*p| p.deinit();

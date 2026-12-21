@@ -107,6 +107,7 @@ pub const Ops = struct {
     pub const moeAct = moe.moeAct;
     pub const moeCombine = moe.moeCombine;
     pub const moeCombineGate = moe.moeCombineGate;
+    pub const moeSelectPruned = moe.moeSelectPruned;
     pub const argmaxRows = draw.argmaxRows;
     pub const topkRows = draw.topkRows;
     pub const topkMergeTail = draw.topkMergeTail;

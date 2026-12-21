@@ -125,12 +125,20 @@ pub fn expertRows(rows: usize, top_k: usize, experts: usize) u32 {
     return @intCast((rows * top_k + experts - 1) / experts);
 }
 
+/// Routed experts dropped by opt-in CASE pruning for this call (0 = exact default path).
+fn activeDrop(o: Ops, r: Routed) usize {
+    if (r.remap != 0 or r.top_k < 2 or r.top_k > 31 or r.count() > 1024 or r.top_k > r.count()) return 0;
+    return @min(o.l.moe_prune.dropFor(o.prefill), r.top_k - 1);
+}
+
 /// `x` (rows, D) to (rows, D) in its dtype: the top-k experts plus the shared one; a tp rank returns its fp32 share.
 pub fn run(o: Ops, kind: Kind, r: Routed, x: Tensor, rows: usize, prefill: bool) ops.Error!Tensor {
     _ = prefill; // the affine experts' arithmetic does not depend on it (the plan's tiles come from `o`)
     const ex = r.experts;
     if (ex.exl3) |stacks| return @import("moe_exl3.zig").run(o, kind, r, stacks, x, rows);
-    const slots = r.top_k + 1;
+    const drop = activeDrop(o, r);
+    const keep_k = r.top_k - drop;
+    const slots = keep_k + 1;
     const size = planRows(o, r.exact, rows);
     const pairs = rows * slots;
     const cap = capacity(size * slots, r.rows);
@@ -172,7 +180,7 @@ pub fn run(o: Ops, kind: Kind, r: Routed, x: Tensor, rows: usize, prefill: bool)
         try o.moeCombine(y, wts, .{ .ptr = share, .kind = .f32 }, rows, slots, ex.dims);
         return .{ .ptr = share, .kind = .f32 };
     }
-    const p = try expertParts(o, kind, r, x, rows, logits, pick, wts, items, members, cap);
+    const p = try expertParts(o, kind, r, x, rows, logits, pick, wts, items, members, cap, drop, keep_k);
     const out = try o.arena.take(rows * ex.dims * kind.size());
     if (ex.shared) |sh| {
         const s = try sharedRun(o, sh, x, rows, kind, ex.limit);
@@ -198,7 +206,9 @@ pub const Parts = struct { y: u64, wts: u64, slots: usize };
 pub fn parts(o: Ops, kind: Kind, r: Routed, x: Tensor, rows: usize) ops.Error!Parts {
     std.debug.assert(r.experts.shared == null);
     if (r.experts.exl3 != null) return error.BadShape; // EXL3 stacks combine in moe_exl3.run alone
-    const slots = r.top_k + 1;
+    const drop = activeDrop(o, r);
+    const keep_k = r.top_k - drop;
+    const slots = keep_k + 1;
     const size = planRows(o, r.exact, rows);
     const cap = capacity(size * slots, r.rows);
     const logits = try o.arena.of(f32, rows * r.rows);
@@ -207,7 +217,7 @@ pub fn parts(o: Ops, kind: Kind, r: Routed, x: Tensor, rows: usize) ops.Error!Pa
     const items = try o.arena.of(i32, cap * 3);
     const members = try o.arena.of(i32, size * slots);
     try o.moeRouterRows(x, r.rows32, r.rows16, logits, rows, r.experts.dims, r.rows);
-    const p = try expertParts(o, kind, r, x, rows, logits, pick, wts, items, members, cap);
+    const p = try expertParts(o, kind, r, x, rows, logits, pick, wts, items, members, cap, drop, keep_k);
     return .{ .y = p.y, .wts = wts, .slots = slots };
 }
 
@@ -227,17 +237,21 @@ fn tfq6ActAllocBytes(rows: usize, slots: usize, width: usize, fused: bool) ops.E
 }
 
 /// Select, plan, gate and up, the activation and down: the rows' slots before the combine.
-fn expertParts(o: Ops, kind: Kind, r: Routed, x: Tensor, rows: usize, logits: u64, pick: u64, wts: u64, items: u64, members: u64, cap: usize) ops.Error!struct { y: u64 } {
+fn expertParts(o: Ops, kind: Kind, r: Routed, x: Tensor, rows: usize, logits: u64, pick: u64, wts: u64, items: u64, members: u64, cap: usize, drop: usize, keep_k: usize) ops.Error!struct { y: u64 } {
     const ex = r.experts;
-    const slots = r.top_k + 1;
+    const slots = keep_k + 1;
     const pairs = rows * slots;
     var count: usize = cap;
     var tile: usize = undefined;
     // the tile the plan cuts the routed experts at: what bounds the items it fills
     var cut: usize = 1;
     if (rows == 1) {
-        try o.moeSelect(logits, pick, wts, .{ .items = items, .members = members }, cap, 1, r.count(), r.top_k);
-        if (o.route_tap) |tap| try tap.record(tap.ctx, pick, rows, slots, r.top_k);
+        if (drop != 0) {
+            try o.moeSelectPruned(logits, pick, wts, .{ .items = items, .members = members }, cap, 1, r.count(), r.top_k, keep_k);
+        } else {
+            try o.moeSelect(logits, pick, wts, .{ .items = items, .members = members }, cap, 1, r.count(), r.top_k);
+        }
+        if (o.route_tap) |tap| try tap.record(tap.ctx, pick, rows, slots, keep_k);
         tile = 1;
         count = slots;
     } else {
@@ -246,7 +260,7 @@ fn expertParts(o: Ops, kind: Kind, r: Routed, x: Tensor, rows: usize, logits: u6
         // the stacked shared expert is the last id; beside the stack its items are zeroed below, so it keeps the tile
         const shared: ?usize = if (ex.shared == null) r.count() else null;
         const sh_tile = sharedTileFor(o, rows);
-        if (o.l.fuse and o.route_tap == null and rows <= 64 and r.count() <= 256 and r.top_k <= 8) {
+        if (drop == 0 and o.l.fuse and o.route_tap == null and rows <= 64 and r.count() <= 256 and r.top_k <= 8) {
             try o.l.tf_moe_select_route(
                 @ptrFromInt(logits),
                 @ptrFromInt(pick),
@@ -263,8 +277,12 @@ fn expertParts(o: Ops, kind: Kind, r: Routed, x: Tensor, rows: usize, logits: u6
                 o.stream,
             );
         } else {
-            try o.moeSelect(logits, pick, wts, null, 0, rows, r.count(), r.top_k);
-            if (o.route_tap) |tap| try tap.record(tap.ctx, pick, rows, slots, r.top_k);
+            if (drop != 0) {
+                try o.moeSelectPruned(logits, pick, wts, null, 0, rows, r.count(), r.top_k, keep_k);
+            } else {
+                try o.moeSelect(logits, pick, wts, null, 0, rows, r.count(), r.top_k);
+            }
+            if (o.route_tap) |tap| try tap.record(tap.ctx, pick, rows, slots, keep_k);
             try o.moeRoute(pick, pairs, r.rows, tile, shared, sh_tile, members, items, cap);
         }
         // the launches' m: the most rows an item holds, the shared expert's whole item in a prompt pass
@@ -272,7 +290,7 @@ fn expertParts(o: Ops, kind: Kind, r: Routed, x: Tensor, rows: usize, logits: u6
     }
     // beside the stack the shared pair's id is the stack's first id past its experts: zero its item, never read its row
     if (ex.shared != null) try o.moeForeignItems(items, count, ex.count);
-    const expert_rows = expertRows(rows, r.top_k, r.count());
+    const expert_rows = expertRows(rows, keep_k, r.count());
     // the gate and up's activation is the launch's epilogue when the tile takes the shape
     const n = live(pairs, r.rows, @min(cut, rows), count);
     if (ex.tfq6) |layer| {
@@ -437,4 +455,30 @@ test "tfq6ActAllocBytes stays monotonically non-decreasing across rows 1..64" {
             prev_total = total;
         }
     }
+}
+
+test "activeDrop stays off by default, honors decode-only modes, and guards unsupported shapes" {
+    const Launcher = @import("launches.zig").Launcher;
+    var l: Launcher = undefined;
+    l.moe_prune = .off;
+    const base_r: Routed = .{ .rows32 = 0, .experts = undefined, .top_k = 8, .rows = 206 };
+    const dec: Ops = .{ .l = &l, .bf16 = true, .stream = undefined, .arena = undefined, .prefill = false };
+    const pf: Ops = .{ .l = &l, .bf16 = true, .stream = undefined, .arena = undefined, .prefill = true };
+    try std.testing.expectEqual(@as(usize, 0), activeDrop(dec, base_r));
+    try std.testing.expectEqual(@as(usize, 0), activeDrop(pf, base_r));
+    l.moe_prune = .case3;
+    try std.testing.expectEqual(@as(usize, 3), activeDrop(dec, base_r));
+    try std.testing.expectEqual(@as(usize, 3), activeDrop(pf, base_r));
+    l.moe_prune = .case3_dec;
+    try std.testing.expectEqual(@as(usize, 3), activeDrop(dec, base_r));
+    try std.testing.expectEqual(@as(usize, 0), activeDrop(pf, base_r));
+    var small = base_r;
+    small.top_k = 2;
+    try std.testing.expectEqual(@as(usize, 1), activeDrop(dec, small));
+    var tp = base_r;
+    tp.remap = 1;
+    try std.testing.expectEqual(@as(usize, 0), activeDrop(dec, tp));
+    var big = base_r;
+    big.rows = 1026;
+    try std.testing.expectEqual(@as(usize, 0), activeDrop(dec, big));
 }

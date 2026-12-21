@@ -71,6 +71,7 @@ pub const AnchorSlot = anchor.AnchorSlot;
 pub const AnchorRound = anchor.AnchorRound;
 pub const ConvRingArgs = anchor.ConvRingArgs;
 pub const GdnConvAnchorArgs = anchor.GdnConvAnchorArgs;
+pub const MoePrune = moe.MoePrune;
 /// The stream tile's columns a lane, for launches that copy its geometry.
 pub const stream_pick = @import("launches/stream_pick.zig");
 
@@ -117,6 +118,8 @@ pub const Launcher = struct {
     wide: bool,
     /// The edge pass runs after the prompt tile (`edge_pass`; tests turn it off to see the tile alone).
     edge: bool,
+    /// Opt-in lossy MoE expert pruning mode (off by default).
+    moe_prune: MoePrune,
     /// The MLX affine products and the registry that picks their tiles.
     affine: affine.Kernels,
     /// The BF16 dense GEMM (raw BF16 weights through the dot2 GEMM tile).
@@ -226,6 +229,7 @@ pub const Launcher = struct {
         moe_localize: Function,
         moe_foreign_items: Function,
         moe_zero_foreign: Function,
+        moe_select_pruned: Function,
         token_prob: Function,
     };
 
@@ -233,7 +237,7 @@ pub const Launcher = struct {
     pub const edge_pass = if (caps.Caps.of(kernels.arch)) |c| !c.dot2_signed_zero else true;
 
     /// Which kernels a run takes where two give the same bits, plus opt-in non-exact paths (default off).
-    pub const Choices = struct { fuse: bool = true, wide: bool = true, idx_wmma: bool = false, products: affine.Choices = .{} };
+    pub const Choices = struct { fuse: bool = true, wide: bool = true, idx_wmma: bool = false, moe_prune: MoePrune = .off, products: affine.Choices = .{} };
 
     /// Loads the code objects on the current device and resolves every kernel the launchers use.
     pub fn load(r: *const runtime.Runtime, choices: Choices, images: [kernels.group_count][]align(8) const u8) Error!Launcher {
@@ -256,6 +260,7 @@ pub const Launcher = struct {
         l.fuse = choices.fuse;
         l.wide = choices.wide;
         l.edge = edge_pass;
+        l.moe_prune = choices.moe_prune;
         l.dec = .{ .router = .{ try dec.function("tf_router_decode_f16"), try dec.function("tf_router_decode_bf16") }, .router_bf16 = .{ try dec.function("tf_router_bf16_f16"), try dec.function("tf_router_bf16") }, .tail = try dec.function("tf_tail"), .conv_split = try dec.function("tf_conv_split"), .rms2 = try dec.function("tf_rms2"), .gnorm_out = try dec.function("tf_gnorm_out"), .select = try dec.function("tf_select_decode"), .select_route = try dec.function("tf_moe_select_route"), .conv_split_ring = try dec.function("tf_conv_split_ring"), .conv_flush_ring = try dec.function("tf_conv_flush_ring") };
         l.plan = .{
             .kv_write = try pl.function("tf_plan_kv_write"),
@@ -328,6 +333,7 @@ pub const Launcher = struct {
             .moe_localize = try ops.function("tf_moe_localize"),
             .moe_foreign_items = try ops.function("tf_moe_foreign_items"),
             .moe_zero_foreign = try ops.function("tf_moe_zero_foreign"),
+            .moe_select_pruned = try ops.function("tf_moe_select_pruned"),
             .token_prob = try ops.function("tf_token_prob"),
         };
         const ns = "_ZN2tf4rocm";
@@ -448,6 +454,7 @@ pub const Launcher = struct {
     pub const tf_moe_act = moe.tf_moe_act;
     pub const tf_moe_combine = moe.tf_moe_combine;
     pub const tf_moe_combine_gate = moe.tf_moe_combine_gate;
+    pub const tf_moe_select_pruned = moe.tf_moe_select_pruned;
     pub const tf_moe_route = moe.tf_moe_route;
     pub const tf_causal = attention.tf_causal;
     pub const tf_attn_gate = attention.tf_attn_gate;

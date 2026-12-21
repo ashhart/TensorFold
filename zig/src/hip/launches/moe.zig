@@ -18,6 +18,30 @@ const cdiv = util.cdiv;
 const tri = util.tri;
 const invalid = util.invalid;
 
+/// Opt-in lossy CASE MoE expert pruning (TF_HIP_MOE_PRUNE): off by default for bit-exact baseline output.
+pub const MoePrune = enum(u4) {
+    off = 0,
+    case1 = 1,
+    case2 = 2,
+    case3 = 3,
+    case1_dec = 4,
+    case2_dec = 5,
+    case3_dec = 6,
+
+    /// Routed experts to drop for the current phase (0 = exact default path).
+    pub fn dropFor(m: MoePrune, prefill: bool) usize {
+        return switch (m) {
+            .off => 0,
+            .case1 => 1,
+            .case2 => 2,
+            .case3 => 3,
+            .case1_dec => if (prefill) 0 else 1,
+            .case2_dec => if (prefill) 0 else 2,
+            .case3_dec => if (prefill) 0 else 3,
+        };
+    }
+};
+
 /// The most rows the router's wave-an-expert kernel takes in prefill.
 pub const router_small_rows = 32;
 
@@ -179,4 +203,21 @@ pub fn tf_moe_select_route(
         ad(logits), ad(pick), ad(wts), ad(members), ad(items), capacity, r, experts, top_k, tile, shared, shared_tile,
     }) |v| try a.add(v);
     try l.go(l.dec.select_route, dim(1, 1, 1), dim(512, 1, 1), 0, s, &a);
+}
+
+/// Fused top-k select with compacted CASE slot pruning (`1 <= keep_k <= top_k`, full top-k softmax denominator).
+pub fn tf_moe_select_pruned(l: *const Launcher, logits: CF, pick: I, wts: F, items: I, members: I, capacity: c_int, r: c_int, experts: c_int, top_k: c_int, keep_k: c_int, s: S) Error!void {
+    if (experts < 1 or experts > 1024 or r < 1 or top_k < 1 or top_k > 31 or top_k > experts or keep_k < 1 or keep_k > top_k)
+        return invalid("moe_select_pruned");
+    var a: Args = .{};
+    try a.add(ad(logits));
+    try a.add(ad(pick));
+    try a.add(ad(wts));
+    try a.add(ad(items));
+    try a.add(ad(members));
+    try a.add(capacity);
+    try a.add(experts);
+    try a.add(top_k);
+    try a.add(keep_k);
+    try l.go(l.op.moe_select_pruned, dim(r, 1, 1), dim(512, 1, 1), 0, s, &a);
 }

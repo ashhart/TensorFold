@@ -51,6 +51,11 @@ pub fn moeCombine(o: Ops, y: u64, wts: u64, out: Tensor, r: usize, slots: usize,
     try o.l.tf_moe_combine(f(y), f(wts), p(out.ptr), @backingInt(out.kind), int(r), int(slots), int(d), o.stream);
 }
 
+/// Fused top-k select with compacted CASE slot pruning (`1 <= keep_k <= top_k`, full top-k softmax denominator).
+pub fn moeSelectPruned(o: Ops, logits: u64, pick: u64, wts: u64, plan: ?struct { items: u64, members: u64 }, capacity: usize, r: usize, experts: usize, top_k: usize, keep_k: usize) Error!void {
+    try o.l.tf_moe_select_pruned(f(logits), i(pick), f(wts), if (plan) |pl| i(pl.items) else null, if (plan) |pl| i(pl.members) else null, int(capacity), int(r), int(experts), int(top_k), int(keep_k), o.stream);
+}
+
 /// The sum with a shared expert beside the stack (`shared` fp32, 0: none); pairs picking `skip` read zero, not y.
 pub fn moeCombineGate(o: Ops, y: u64, wts: u64, shared: u64, out: Tensor, r: usize, slots: usize, d: usize, picks: u64, skip: usize) Error!void {
     if (slots < 2) return error.BadShape;
