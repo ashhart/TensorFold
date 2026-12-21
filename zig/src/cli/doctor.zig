@@ -3,12 +3,14 @@ const std = @import("std");
 pub const checks = @import("doctor_checks.zig");
 pub const probes = @import("doctor_probes.zig");
 pub const apple_pmp = @import("doctor_apple_pmp.zig");
+pub const live_url = @import("doctor_url.zig");
 const Allocator = std.mem.Allocator;
 
 pub const schema_version: u32 = 1;
 
 pub const usage =
     \\usage: tensorfold doctor [--json] [--port PORT] [--cache-dir DIR] [--spill-dir DIR] [--help]
+    \\       tensorfold doctor --url URL [--model MODEL] [--api-key KEY] [--timeout SEC] [--strict-load] [--json]
     \\
 ;
 
@@ -18,6 +20,11 @@ pub const Options = struct {
     port: u16 = 8080,
     cache_dir: ?[]const u8 = null,
     spill_dir: ?[]const u8 = null,
+    url: ?[]const u8 = null,
+    model: ?[]const u8 = null,
+    api_key: ?[]const u8 = null,
+    timeout_s: u32 = live_url.http.default_timeout_s,
+    strict_load: bool = false,
 };
 
 pub const Report = struct {
@@ -87,6 +94,28 @@ pub fn parseArgs(args: []const []const u8) ?Options {
             i += 1;
             if (i >= args.len or args[i].len == 0) return null;
             out.spill_dir = args[i];
+        } else if (std.mem.eql(u8, arg, "--url")) {
+            i += 1;
+            if (i >= args.len) return null;
+            const trimmed = std.mem.trimEnd(u8, args[i], "/");
+            if (!live_url.http.isValidHttpUrl(trimmed)) return null;
+            out.url = trimmed;
+        } else if (std.mem.eql(u8, arg, "--model")) {
+            i += 1;
+            if (i >= args.len or args[i].len == 0) return null;
+            out.model = args[i];
+        } else if (std.mem.eql(u8, arg, "--api-key")) {
+            i += 1;
+            if (i >= args.len or args[i].len == 0) return null;
+            out.api_key = args[i];
+        } else if (std.mem.eql(u8, arg, "--timeout")) {
+            i += 1;
+            if (i >= args.len) return null;
+            const sec = std.fmt.parseInt(u32, args[i], 10) catch return null;
+            if (sec == 0 or sec > live_url.http.max_timeout_s) return null;
+            out.timeout_s = sec;
+        } else if (std.mem.eql(u8, arg, "--strict-load")) {
+            out.strict_load = true;
         } else {
             return null;
         }
@@ -250,6 +279,16 @@ pub fn run(a: Allocator, io: std.Io, out: *std.Io.Writer, err: *std.Io.Writer, e
         try out.writeAll(usage);
         return 0;
     }
+    if (opts.url) |target_url| {
+        return live_url.run(a, io, out, env, .{
+            .url = target_url,
+            .model = opts.model,
+            .api_key = opts.api_key,
+            .timeout_s = opts.timeout_s,
+            .strict_load = opts.strict_load,
+            .json = opts.json,
+        });
+    }
     var owned = try collectLocal(a, io, env, opts);
     defer owned.deinit();
     var pmp = try apple_pmp.probeLocal(a, io);
@@ -260,4 +299,5 @@ pub fn run(a: Allocator, io: std.Io, out: *std.Io.Writer, err: *std.Io.Writer, e
 test {
     _ = @import("doctor_test.zig");
     _ = @import("doctor_apple_pmp.zig");
+    _ = @import("doctor_url_test.zig");
 }
