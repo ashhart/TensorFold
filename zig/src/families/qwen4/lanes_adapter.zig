@@ -12,7 +12,7 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
         pub const Snap = @import("snapshot.zig").Snapshot(B);
         pub const VisionHook = struct {
             ctx: *anyopaque,
-            encode: *const fn (ctx: *anyopaque, s: *L.Stream, slot_idx: usize) anyerror!E.State.Vision,
+            encode: *const fn (ctx: *anyopaque, s: *L.Stream, slot_idx: usize, from: usize) anyerror!E.State.Vision,
             release: *const fn (ctx: *anyopaque, slot_idx: usize) void,
         };
         /// The MTP head's rows in prompt states: a bound at `at`, a keep beside a saved state, a restore at acquire.
@@ -135,16 +135,9 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
                 if (comptime @hasField(B, "skip_zero")) l.e.backend.skip_zero = false;
                 const slot = try leased;
                 const slot_idx = (@intFromPtr(slot) - @intFromPtr(l.e.slots.ptr)) / @sizeOf(E.Slot);
-                if (s.images.len > 0) {
-                    const vh = l.vision.?;
-                    slot.state.vision = vh.encode(vh.ctx, s, slot_idx) catch |err| {
-                        l.e.release(slot) catch {};
-                        return err;
-                    };
-                }
                 lane.* = .{ .stream = s, .slot = slot };
                 var restored: ?*Snap = null;
-                if (s.readout == null and s.images.len == 0) if (s.reuse.saved) |ptr| {
+                if (s.readout == null) if (s.reuse.saved) |ptr| {
                     const snap: *Snap = @ptrCast(@alignCast(ptr));
                     restored = snap;
                     l.restore(lane, snap) catch |err| {
@@ -156,8 +149,17 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
                         slot.has_logits = false;
                     };
                 };
-                if (l.mtp) |m| m.acquired(m.ptr, s, slot, restored);
                 lane.filled = slot.state.pos;
+                if (s.images.len > 0) {
+                    const vh = l.vision.?;
+                    slot.state.vision = vh.encode(vh.ctx, s, slot_idx, lane.filled) catch |err| {
+                        vh.release(vh.ctx, slot_idx);
+                        lane.* = .{};
+                        l.e.release(slot) catch {};
+                        return err;
+                    };
+                }
+                if (l.mtp) |m| m.acquired(m.ptr, s, slot, restored);
                 if (@hasField(E, "hc_cascade")) if (l.e.hc_cascade) |*rt| {
                     slot.phase.initFromPrefix(s.prompt()[0..lane.filled], rt.think, l.e.c.eos[0..l.e.c.eos_count]);
                 };
@@ -216,7 +218,7 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
                 end = @min(end, cut);
                 break;
             };
-            if (s.readout == null and s.images.len == 0) for (s.reuse.marks) |cut| if (cut > lane.filled) {
+            if (s.readout == null) for (s.reuse.marks) |cut| if (cut > lane.filled) {
                 end = @min(end, cut);
                 break;
             };

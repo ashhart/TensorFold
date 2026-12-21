@@ -411,3 +411,112 @@ pub fn born(keepEnd: anytype) !void {
     keepEnd(&store, true, gpa, &s, tokens.len - 1); // with it on, kept and marked remote
     try t.expect(store.entries.items[store.entries.items.len - 1].remote and !store.keep_remote);
 }
+
+fn findImages(
+    store: *pc.Store,
+    prompt: []const u32,
+    spans: []const api.cache_modes.Span,
+    images: []const lanes.stream.Image,
+    salt: ?u64,
+) ?*pc.Entry {
+    const prev_q, const prev_s = .{ store.image_query, store.salt };
+    store.image_query, store.salt = .{ images, salt };
+    defer {
+        store.image_query, store.salt = .{ prev_q, prev_s };
+    }
+    return store.find(prompt, &.{}, spans);
+}
+
+fn keyedImageWords(base: []const u32, at: usize, len: usize, tag: u32, out: []u32) void {
+    @memcpy(out, base);
+    for (0..len) |i| out[at + i] = 0x8000_0000 | (tag + @as(u32, @intCast(i)));
+}
+
+/// Reply-end keeps carry image identities and cache salt: retained images hit, replaced/removed miss, salts isolate.
+pub fn multimodal(keepEnd: anytype) !void {
+    const gpa = t.allocator;
+    var fake: FakeStates = .{};
+    var store = pc.Store.init(gpa, .{
+        .ptr = &fake,
+        .vtable = &.{
+            .bytes = FakeStates.bytes,
+            .save = FakeStates.save,
+            .restore = FakeStates.restore,
+            .drop = FakeStates.drop,
+        },
+    }, .{ .warm = .on, .chunk = 512 }, 64 << 20);
+    defer {
+        store.deinit();
+        t.expectEqual(@as(usize, 0), fake.live) catch unreachable;
+    }
+    const t1_prompt = [_]u32{ 10, 11, 12, 13, 14, 15, 16, 17 };
+    const t1_reply = [_]u32{ 20, 21, 22, 23 };
+    const t1_spans = [_]api.cache_modes.Span{.{ 8, 12 }};
+    var s1 = try lanes.Stream.init(gpa, .{ .id = "t1-text", .prompt = &t1_prompt, .max_new = 4 });
+    defer s1.deinit(gpa);
+    try s1.context.appendSlice(gpa, &t1_reply);
+    keepEnd(&store, false, gpa, &s1, 12);
+
+    // Scenario (a): text-only follow-up hits Turn 1 at 12.
+    const t2_text = [_]u32{ 10, 11, 12, 13, 14, 15, 16, 17, 20, 21, 22, 23, 30, 31 };
+    const hit_a = findImages(&store, &t2_text, &t1_spans, &.{}, null) orelse return error.MissingTextHit;
+    try t.expectEqual(@as(u32, 12), hit_a.at);
+
+    // Scenario (b): adding Image A at [14..18) still reuses pre-image text prefix at 12.
+    const img_a = lanes.stream.Image{ .pixels = &.{}, .gh = 4, .gw = 4, .at = 14, .tokens = 4, .hash = 0x1111_2222 };
+    const img_b = lanes.stream.Image{ .pixels = &.{}, .gh = 4, .gw = 4, .at = 14, .tokens = 4, .hash = 0x3333_4444 };
+    const t2_raw = [_]u32{
+        10, 11, 12, 13, 14, 15, 16, 17, 20, 21, 22, 23, 30, 31, 99, 99, 99, 99, 40, 41,
+    };
+    var t2_key_a: [t2_raw.len]u32 = undefined;
+    keyedImageWords(&t2_raw, 14, 4, 0x100, &t2_key_a);
+    const hit_b = findImages(&store, &t2_key_a, &t1_spans, &.{img_a}, null) orelse return error.MissingPreImg;
+    try t.expectEqual(@as(u32, 12), hit_b.at);
+
+    const t2_reply = [_]u32{ 50, 51, 52, 53 };
+    const t2_spans = [_]api.cache_modes.Span{ .{ 8, 12 }, .{ 20, 24 } };
+    var s2 = try lanes.Stream.init(gpa, .{
+        .id = "t2-img-a",
+        .prompt = &t2_raw,
+        .key = &t2_key_a,
+        .images = &.{img_a},
+        .decode_spans = &t1_spans,
+        .max_new = 4,
+    });
+    defer s2.deinit(gpa);
+    try s2.context.appendSlice(gpa, &t2_reply);
+    keepEnd(&store, false, gpa, &s2, 24);
+
+    // Scenario (c): retained Image A on Turn 3 MUST reuse Turn 2's reply-end state at 24.
+    const t3_key_a = t2_key_a ++ t2_reply ++ [_]u32{ 60, 61 };
+    const hit_c = findImages(&store, &t3_key_a, &t2_spans, &.{img_a}, null) orelse return error.MissingImageReuse;
+    try t.expectEqual(@as(u32, 24), hit_c.at);
+
+    // Scenario (d1/d2): replaced or removed image MUST reject 24 and fall back to pre-image text at 12.
+    var t3_key_b = t3_key_a;
+    keyedImageWords(t3_key_a[0..t2_raw.len], 14, 4, 0x200, t3_key_b[0..t2_raw.len]);
+    const hit_d1 = findImages(&store, &t3_key_b, &t2_spans, &.{img_b}, null) orelse return error.MissingFallB;
+    try t.expectEqual(@as(u32, 12), hit_d1.at);
+    const hit_d1m = findImages(&store, &t3_key_a, &t2_spans, &.{img_b}, null) orelse return error.MissingMetaB;
+    try t.expectEqual(@as(u32, 12), hit_d1m.at);
+    const t3_no_img = [_]u32{ 10, 11, 12, 13, 14, 15, 16, 17, 20, 21, 22, 23, 30, 31, 40, 41 };
+    const hit_d2 = findImages(&store, &t3_no_img, &t1_spans, &.{}, null) orelse return error.MissingFallNoImg;
+    try t.expectEqual(@as(u32, 12), hit_d2.at);
+
+    // Scenario (e): cache_salt isolation on multimodal reply-end states.
+    var s2_salted = try lanes.Stream.init(gpa, .{
+        .id = "t2-salted",
+        .prompt = &t2_raw,
+        .key = &t2_key_a,
+        .images = &.{img_a},
+        .decode_spans = &t1_spans,
+        .cache_salt = 0xCAFE,
+        .max_new = 4,
+    });
+    defer s2_salted.deinit(gpa);
+    try s2_salted.context.appendSlice(gpa, &t2_reply);
+    keepEnd(&store, false, gpa, &s2_salted, 24);
+    try t.expect(findImages(&store, &t3_key_a, &t2_spans, &.{img_a}, 0xBEEF) == null);
+    const hit_s = findImages(&store, &t3_key_a, &t2_spans, &.{img_a}, 0xCAFE) orelse return error.MissingSalt;
+    try t.expectEqual(@as(u32, 24), hit_s.at);
+}

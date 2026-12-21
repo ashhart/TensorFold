@@ -81,8 +81,17 @@ pub fn keep(h: *Host, r: *const api.Request, key: []const u32, emitted: []const 
     const prev_prompt = h.prompt;
     h.prompt = full_tokens;
     defer h.prompt = prev_prompt;
+    const frame = fz.vis_prompt.frameKey(r.images);
+    const prev_salt = store.salt;
+    store.salt = r.cacheSalt();
+    defer store.salt = prev_salt;
     const target: u32 = if (r.history_len > 0) (if (r.history_len == r.prompt.len and store.rules.lookahead > 0) @intCast(r.prompt.len -| store.rules.lookahead) else r.history_len) else 0;
     const pin = if (target > 0 and target < stands) blk: {
+        const prev_q, const prev_f = .{ store.image_query, store.image_frame };
+        store.image_query, store.image_frame = .{ r.images, frame };
+        defer {
+            store.image_query, store.image_frame = .{ prev_q, prev_f };
+        }
         const probe = full_key[0..@min(full_key.len, @as(usize, target) + @max(@as(usize, 1), store.rules.lookahead))];
         const entry = store.find(probe, r.chunks, &.{}) orelse break :blk null;
         break :blk if (pinReplyHistory(store, entry, target, @intCast(stands))) entry else null;
@@ -91,7 +100,7 @@ pub fn keep(h: *Host, r: *const api.Request, key: []const u32, emitted: []const 
     defer if (pin) |entry| {
         entry.borrowers -= 1;
     };
-    _ = store.keepBorn(full_key, r.bornLen(), @intCast(stands), null, r.chunks, &.{});
+    _ = store.keepBornFrame(full_key, r.bornLen(), @intCast(stands), null, r.chunks, &.{}, r.images, frame);
 }
 
 test "status after a reply finishes: Flash Next reply keep exact stand position" {
