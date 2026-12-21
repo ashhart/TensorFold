@@ -135,8 +135,8 @@ def questions(rng, words):
 def cmd_records(a):
     rt = rows_tool()
     jsm = load(Path(a.model) / "joint_schema_model.py", "joint_schema_model")
-    from transformers import AutoProcessor
-    tok = AutoProcessor.from_pretrained(a.model).tokenizer
+    from transformers import AutoTokenizer
+    tok = AutoTokenizer.from_pretrained(a.model)
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     index = []

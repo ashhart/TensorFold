@@ -4,6 +4,7 @@ import io
 import json
 import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -153,6 +154,31 @@ class ClefE2EGuardsTests(unittest.TestCase):
                 idx_path.write_text(json.dumps(bad_idx))
                 with mock.patch.object(sys, "stdout", new=io.StringIO()), self.assertRaises(SystemExit):
                     clef_e2e.cmd_compare(args)
+
+    def test_cmd_records_loads_the_tokenizer_not_the_processor(self):
+        # records only encodes text: a host without the checkpoint's processor stack (torchvision) must still build the pack.
+        jsm = types.SimpleNamespace(
+            encode_record=lambda tok, req: types.SimpleNamespace(input_ids=[0] * len(req["state"])))
+        rows = types.SimpleNamespace(
+            lengths=lambda: [[10]],
+            WORDS=["alpha", "beta"],
+            state_text=lambda rng, words: "x" * 50)
+        tokenizer = types.SimpleNamespace(
+            from_pretrained=lambda model: "the tokenizer")
+        transformers = types.SimpleNamespace(AutoTokenizer=tokenizer)
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "records"
+            args = argparse.Namespace(model=str(Path(tmp) / "model"), out=str(out))
+            with mock.patch.dict(sys.modules, {"transformers": transformers}), \
+                 mock.patch.object(clef_e2e, "load", return_value=jsm), \
+                 mock.patch.object(clef_e2e, "rows_tool", return_value=rows), \
+                 mock.patch.object(sys, "stdout", new=io.StringIO()):
+                clef_e2e.cmd_records(args)
+            index = json.loads((out / "index.json").read_text())
+            self.assertEqual(len(index["records"]), 1)
+            self.assertEqual(index["records"][0]["tokens"], 10)
+            req = json.loads((out / "rec_00.json").read_text())
+            self.assertEqual(req["state"], "x" * 10)
 
 
 if __name__ == "__main__":
