@@ -580,7 +580,8 @@ test "validateOptions enforces suh_alpha, svh_gamma, and out_sens bounds" {
 }
 
 test {
-    _ = @import("scale_opt.zig");
+    _ = @import("scale_opt_test.zig");
+    _ = @import("hessian_fast_test.zig");
     _ = @import("layer_queue_test.zig");
     _ = @import("block_order.zig");
 }

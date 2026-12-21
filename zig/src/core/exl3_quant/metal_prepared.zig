@@ -10,7 +10,7 @@ const hessian_fast = @import("hessian_fast.zig");
 const blas_metrics = @import("blas_metrics.zig");
 const block_order = @import("block_order.zig");
 const md = @import("metal_dispatch.zig");
-const mg = @import("metal_gsearch.zig");
+const mgb = @import("metal_gsearch_batch.zig");
 const mp = @import("metal_pass.zig");
 const metal_engine = @import("metal_engine.zig");
 
@@ -461,7 +461,7 @@ pub fn probeDistortion(
         max_cost_elem = @max(max_cost_elem, md.costElemBytes(w));
     }
     try q.ensureWorkspace(64, max_cost_elem, max_q_bytes, !need_dram_cost);
-    try mg.probeWidthsSampled(
+    try mgb.probeWidthsSampled(
         &q.gsearch,
         q.device,
         q.queue,
