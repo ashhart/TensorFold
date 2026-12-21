@@ -145,11 +145,10 @@ fn run(ctx: *const Context, args: Args) !u8 {
         return fail(ctx, 1, "no catalog model that this machine can start automatically; tensorfold models --all shows the reasons and manual recipes", .{});
     const e = choice.entry;
     try say(ctx.out, "Selected {s}, {s}: {s}", .{ e.title, e.format, e.repo });
-    if (choice.cached) {
+    if (choice.cached()) {
         try say(ctx.out, "Checkpoint and any drafter are already cached; no download is needed", .{});
     } else {
-        try say(ctx.out, "Download {s}: {d:.1} GiB ({d} bytes) of model weights, including any drafter", .{ choice.model, gibs(choice.download_bytes), choice.download_bytes });
-        if (choice.drafter) |d| try say(ctx.out, "Drafter download: {s}", .{d});
+        try showDownloads(ctx.out, choice);
         if (!args.yes) {
             if (!ctx.interactive) return fail(ctx, 2, "stdin is not a terminal to ask on; pass --yes to consent in a non-interactive run; nothing was downloaded", .{});
             try ctx.err.writeAll("Download these model weights? [y/N] ");
@@ -160,12 +159,38 @@ fn run(ctx: *const Context, args: Args) !u8 {
                 return 1;
             }
         }
-        if (try pull(ctx, choice.model) != 0) return fail(ctx, 1, "pull {s} failed; fix the reported error and run start again", .{choice.model});
-        if (choice.drafter) |d| if (try pull(ctx, d) != 0) return fail(ctx, 1, "pull {s} failed; fix the reported error and run start again", .{d});
+        if (!choice.model_cached and try pull(ctx, choice.model) != 0)
+            return fail(ctx, 1, "pull {s} failed; fix the reported error and run start again", .{choice.model});
+        if (choice.drafter) |d| {
+            if (!choice.drafter_cached and try pull(ctx, d) != 0)
+                return fail(ctx, 1, "pull {s} failed; fix the reported error and run start again", .{d});
+        }
+        if (try choice.unpublished(ctx.a, ctx.io)) |spec|
+            return fail(ctx, 1, "the selected snapshot {s} is unavailable; run start again to repair it", .{spec});
     }
     if (ctx.signals) stop.install();
     defer if (ctx.signals) stop.restore();
     return serve(ctx, args, choice, caller_key);
+}
+
+fn showDownloads(out: *std.Io.Writer, choice: registry.Choice) !void {
+    if (choice.drafter) |draft| {
+        if (choice.model_cached != choice.drafter_cached) {
+            const pending = if (choice.model_cached) draft else choice.model;
+            const size: ?u64 = if (choice.entry.download_main) |main_bytes|
+                if (choice.model_cached) choice.download_bytes -| main_bytes else main_bytes
+            else
+                null;
+            if (size) |bytes| {
+                try say(out, "Download {s}: {d:.1} GiB ({d} bytes) of model weights", .{ pending, gibs(bytes), bytes });
+            } else {
+                try say(out, "Download {s}; the catalog lists the combined bundle size", .{pending});
+            }
+            return;
+        }
+    }
+    try say(out, "Download {s}: {d:.1} GiB ({d} bytes) of model weights, including any drafter", .{ choice.model, gibs(choice.download_bytes), choice.download_bytes });
+    if (choice.drafter) |draft| try say(out, "Drafter download: {s}", .{draft});
 }
 
 fn pull(ctx: *const Context, spec: []const u8) !u8 {

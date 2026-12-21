@@ -9,8 +9,8 @@ const fake = @import("benchmark_fake.zig");
 const stop = @import("benchmark_stop.zig");
 const stream = @import("benchmark_stream.zig");
 const Allocator = std.mem.Allocator;
-const revision = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-const draft_revision = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+pub const revision = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+pub const draft_revision = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 pub const gib = machine_mod.gib;
 const entries = [_]registry.Entry{
     .{ .title = "Fixture", .format = "4-bit", .repo = "Org/Model", .revision = revision, .drafter = "Org/Draft", .drafter_revision = draft_revision, .download = 5 * gib, .metal = true, .cuda = true, .m5 = .drafts, .recipe = "fixture" },
@@ -28,7 +28,8 @@ pub const Run = struct {
     output_tty: bool = false,
     self_exe: ?[]const u8 = null,
     machine: machine_mod.Machine = .{ .backend = .metal, .memory = 96 * gib, .gpu_limit = 64 * gib },
-    pull_code: u8 = 0,
+    drafter_pull_code: u8 = 0,
+    pull_publishes: bool = true,
     catalog: []const registry.Entry = &entries,
     cancel_in_pull: bool = false,
     pulls: std.ArrayList([]const u8) = .empty,
@@ -78,24 +79,35 @@ pub const Run = struct {
         try sink.print("stored {s} at {s}/private-snapshot\n", .{ spec, r.root });
         progress.update(2 * gib, 4 * gib, 10 * std.time.ns_per_s);
         const model = std.mem.eql(u8, spec, "Org/Model@" ++ revision);
-        const repo = if (model) "models--Org--Model" else "models--Org--Draft";
-        const rev = if (model) revision else draft_revision;
-        try std.Io.Dir.cwd().createDirPath(std.testing.io, try std.fs.path.join(r.a, &.{ r.root, repo, "snapshots", rev }));
-        return if (r.pull_code != 0 and r.pulls.items.len >= 2) r.pull_code else 0;
+        if (!model and r.drafter_pull_code != 0) return r.drafter_pull_code;
+        if (r.pull_publishes) {
+            try r.cacheOne(model);
+            const repo = if (model) "models--Org--Model" else "models--Org--Draft";
+            const rev = if (model) revision else draft_revision;
+            const ref_path = try std.fs.path.join(r.a, &.{ r.root, repo, "refs", rev });
+            try std.Io.Dir.cwd().writeFile(std.testing.io, .{ .sub_path = ref_path, .data = rev });
+        }
+        return 0;
     }
 
     pub fn cache(r: *Run) !void {
-        const repo = try std.fs.path.join(r.a, &.{ r.root, "models--Org--Model" });
-        try std.Io.Dir.cwd().createDirPath(std.testing.io, try std.fs.path.join(r.a, &.{ repo, "refs" }));
-        try std.Io.Dir.cwd().createDirPath(std.testing.io, try std.fs.path.join(r.a, &.{ repo, "snapshots", revision }));
-        try std.Io.Dir.cwd().writeFile(std.testing.io, .{ .sub_path = try std.fs.path.join(r.a, &.{ repo, "refs/main" }), .data = revision });
-        try std.Io.Dir.cwd().writeFile(std.testing.io, .{ .sub_path = try std.fs.path.join(r.a, &.{ repo, "snapshots", revision, "config.json" }), .data = "{\"model_type\": \"qwen4_exp\", \"quantization\": {\"bits\": 6, \"group_size\": 32}}" });
-        try std.Io.Dir.cwd().writeFile(std.testing.io, .{ .sub_path = try std.fs.path.join(r.a, &.{ repo, "snapshots", revision, "model.safetensors" }), .data = "fixture" });
-        const draft = try std.fs.path.join(r.a, &.{ r.root, "models--Org--Draft" });
-        try std.Io.Dir.cwd().createDirPath(std.testing.io, try std.fs.path.join(r.a, &.{ draft, "refs" }));
-        try std.Io.Dir.cwd().createDirPath(std.testing.io, try std.fs.path.join(r.a, &.{ draft, "snapshots", draft_revision }));
-        try std.Io.Dir.cwd().writeFile(std.testing.io, .{ .sub_path = try std.fs.path.join(r.a, &.{ draft, "refs/main" }), .data = draft_revision });
-        try std.Io.Dir.cwd().writeFile(std.testing.io, .{ .sub_path = try std.fs.path.join(r.a, &.{ draft, "snapshots", draft_revision, "config.json" }), .data = "{\"model_type\": \"qwen4_exp_draft\"}" });
+        try r.cacheOne(true);
+        try r.cacheOne(false);
+    }
+
+    pub fn cacheOne(r: *Run, model: bool) !void {
+        const name = if (model) "models--Org--Model" else "models--Org--Draft";
+        const rev = if (model) revision else draft_revision;
+        const repo = try std.fs.path.join(r.a, &.{ r.root, name });
+        const dir = try std.fs.path.join(r.a, &.{ repo, "snapshots", rev });
+        const cwd = std.Io.Dir.cwd();
+        const io = std.testing.io;
+        try cwd.createDirPath(io, dir);
+        try cwd.createDirPath(io, try std.fs.path.join(r.a, &.{ repo, "refs" }));
+        const config = if (model) "{\"model_type\": \"qwen4_exp\", \"quantization\": {\"bits\": 6, \"group_size\": 32}}" else "{\"model_type\": \"qwen4_exp_draft\"}";
+        try cwd.writeFile(io, .{ .sub_path = try std.fs.path.join(r.a, &.{ dir, "config.json" }), .data = config });
+        if (model) try cwd.writeFile(io, .{ .sub_path = try std.fs.path.join(r.a, &.{ dir, "model.safetensors" }), .data = "fixture" });
+        try cwd.writeFile(io, .{ .sub_path = try std.fs.path.join(r.a, &.{ repo, "refs/main" }), .data = rev });
     }
 
     pub fn standIn(r: *Run, port: u16) !void {
@@ -192,7 +204,7 @@ test "start CLI: explicit consent shows sizes and pulls both pinned specs before
     defer tmp.cleanup();
     var r = try Run.init(a, &tmp);
     try r.env.put("TENSORFOLD_API_KEY", "fixture-consent-key");
-    r.pull_code = 1;
+    r.drafter_pull_code = 1;
     try std.testing.expectEqual(@as(u8, 1), try r.command(&.{"--yes"}));
     try std.testing.expect(std.mem.indexOf(u8, r.out.written(), "5.0 GiB (5368709120 bytes) of model weights") != null);
     try std.testing.expectEqual(@as(usize, 2), r.pulls.items.len);
@@ -213,7 +225,8 @@ test "start CLI: explicit consent shows sizes and pulls both pinned specs before
     r.output_tty = true;
     r.input = "yes\n";
     try std.testing.expectEqual(@as(u8, 1), try r.command(&.{}));
-    try std.testing.expectEqual(@as(usize, 2), r.pulls.items.len);
+    try std.testing.expectEqual(@as(usize, 1), r.pulls.items.len);
+    try std.testing.expectEqualStrings("Org/Draft@" ++ draft_revision, r.pulls.items[0]);
     try std.testing.expect(std.mem.indexOf(u8, r.out.written(), "\r\x1b[K  [##########----------]") != null);
 }
 
@@ -224,7 +237,7 @@ test "start CLI: managed pull writes progress through a streaming file writer" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     var r = try Run.init(a, &tmp);
-    r.pull_code = 1;
+    r.drafter_pull_code = 1;
     try r.env.put("TENSORFOLD_API_KEY", "fixture-progress-key");
     const path = try r.path("progress.log");
     const file = try std.Io.Dir.cwd().createFile(std.testing.io, path, .{});
@@ -348,9 +361,8 @@ test "start CLI: a malformed cached config requires repair while valid caches sk
     defer f.stop();
     try r.standIn(f.port);
     try std.testing.expectEqual(@as(u8, 0), try r.command(&.{ "--yes", "--check" }));
-    try std.testing.expectEqual(@as(usize, 2), r.pulls.items.len);
+    try std.testing.expectEqual(@as(usize, 1), r.pulls.items.len);
     try std.testing.expectEqualStrings("Org/Model@" ++ revision, r.pulls.items[0]);
-    try std.testing.expectEqualStrings("Org/Draft@" ++ draft_revision, r.pulls.items[1]);
 }
 test "start CLI: managed first-reply failures redact every configured credential" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
@@ -578,4 +590,5 @@ test {
     _ = @import("start_cli_containment_test.zig");
     _ = @import("start_cli_persistent_test.zig");
     _ = @import("start_cli_reasoning_test.zig");
+    _ = @import("start_cli_resume_test.zig");
 }

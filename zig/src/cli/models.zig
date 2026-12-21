@@ -2,6 +2,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const hub = @import("hub.zig");
+const pinned_cache = @import("models_pinned.zig");
 const catalog = @import("catalog.zig");
 const registry = @import("core").pipeline_registry;
 const sys = @import("sys");
@@ -51,26 +52,20 @@ pub const StartChoice = struct {
     model_dir: []const u8,
     drafter_dir: ?[]const u8,
     download_bytes: u64,
-    cached: bool,
+    model_cached: bool,
+    drafter_cached: bool,
+
+    pub fn cached(self: StartChoice) bool {
+        return self.model_cached and self.drafter_cached;
+    }
+
+    /// Check the selected revisions again after pulls, without selecting a different checkpoint.
+    pub fn unpublished(self: StartChoice, a: Allocator, io: std.Io) !?[]const u8 {
+        if (!try pinned_cache.published(a, io, self.model_dir)) return self.model;
+        if (self.drafter_dir) |dir| if (!try pinned_cache.published(a, io, dir)) return self.drafter;
+        return null;
+    }
 };
-
-fn pinned(repo: []const u8, revision: []const u8, a: Allocator) ![]const u8 {
-    return std.fmt.allocPrint(a, "{s}@{s}", .{ repo, revision });
-}
-
-/// A pinned entry is cached only after pull publishes its exact revision through refs/main.
-fn startSnapshot(a: Allocator, io: std.Io, root: []const u8, repo: []const u8, revision: []const u8) !struct { []const u8, bool } {
-    const repo_dir = try std.fs.path.join(a, &.{ root, try hub.repoDirName(a, repo) });
-    const dir = try std.fs.path.join(a, &.{ repo_dir, "snapshots", revision });
-    var ref_buf: [128]u8 = undefined;
-    const ref = std.Io.Dir.cwd().readFile(io, try std.fs.path.join(a, &.{ repo_dir, "refs", "main" }), &ref_buf) catch return .{ dir, false };
-    if (!std.mem.eql(u8, std.mem.trim(u8, ref, " \r\n"), revision)) return .{ dir, false };
-    if (!hub.isDir(io, dir)) return .{ dir, false };
-    const bytes = @import("checkpoint_config").optional(a, io, dir) orelse return .{ dir, false };
-    var parsed = std.json.parseFromSlice(std.json.Value, a, bytes, .{}) catch return .{ dir, false };
-    defer parsed.deinit();
-    return .{ dir, parsed.value == .object };
-}
 
 /// Largest comfortably fitting fully pinned `models` row that `tensorfold pull` can install; ties keep registry order.
 pub fn chooseForStart(a: Allocator, io: std.Io, env: ?*const std.process.Environ.Map, override: ?[]const u8, entries: []const Entry, mc: *const Machine) !?StartChoice {
@@ -87,16 +82,17 @@ pub fn chooseForStart(a: Allocator, io: std.Io, env: ?*const std.process.Environ
     const e = best orelse return null;
     const drafting = startUsesDrafter(e, mc);
     const root = try hub.cacheDir(a, env, override);
-    const main = try startSnapshot(a, io, root, e.repo, e.revision.?);
-    const draft = if (drafting) try startSnapshot(a, io, root, e.drafter.?, e.drafter_revision.?) else .{ @as([]const u8, ""), true };
+    const main = try pinned_cache.snapshot(a, io, root, e.repo, e.revision.?);
+    const draft = if (drafting) try pinned_cache.snapshot(a, io, root, e.drafter.?, e.drafter_revision.?) else .{ @as([]const u8, ""), true };
     return .{
         .entry = e,
-        .model = try pinned(e.repo, e.revision.?, a),
-        .drafter = if (drafting) try pinned(e.drafter.?, e.drafter_revision.?, a) else null,
+        .model = try pinned_cache.spec(a, e.repo, e.revision.?),
+        .drafter = if (drafting) try pinned_cache.spec(a, e.drafter.?, e.drafter_revision.?) else null,
         .model_dir = main[0],
         .drafter_dir = if (drafting) draft[0] else null,
         .download_bytes = if (drafting) e.download else e.download_main orelse e.download,
-        .cached = main[1] and draft[1],
+        .model_cached = main[1],
+        .drafter_cached = draft[1],
     };
 }
 
@@ -578,7 +574,7 @@ test "start CLI: a fake registry picks the largest pullable fit and refuses a ma
     try std.testing.expectEqualStrings("Org/Draft@3333333333333333333333333333333333333333", picked.drafter.?);
     try std.testing.expect(picked.drafter_dir != null);
     try std.testing.expectEqual(@as(u64, 9 * gib), picked.download_bytes);
-    try std.testing.expect(!picked.cached);
+    try std.testing.expect(!picked.cached());
     mc.setChip("Apple M4 Max");
     const plain = (try chooseForStart(a, io, null, missing, &entries, &mc)).?;
     try std.testing.expectEqualStrings("Org/Large", plain.entry.repo);
