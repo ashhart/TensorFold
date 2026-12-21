@@ -6,10 +6,43 @@ __device__ __forceinline__ uint32_t tf_exl3q_swiz(uint32_t q) {
   return q + (q >> 8);
 }
 
-// One single-buffered exact DP step for integer width K in 1..4 (FP16 cost storage, warp-shuffle predecessor load).
-template <uint32_t TgThreads, uint32_t K, bool RecordPred, uint32_t Cb>
+template <uint32_t Warps>
+__device__ __forceinline__ void tf_exl3q_warp_argmin(
+    float best_v, uint32_t best_q, float* sh_warp_min, uint32_t* sh_warp_arg, uint32_t warp, uint32_t lane) {
+  #pragma unroll
+  for (int d = 16; d > 0; d >>= 1) {
+    const float ov = __shfl_xor_sync(0xFFFFFFFFu, best_v, d);
+    const uint32_t oq = __shfl_xor_sync(0xFFFFFFFFu, best_q, d);
+    if (ov < best_v || (ov == best_v && oq < best_q)) {
+      best_v = ov;
+      best_q = oq;
+    }
+  }
+  if (lane == 0u) {
+    sh_warp_min[warp] = best_v;
+    sh_warp_arg[warp] = best_q;
+  }
+  __syncthreads();
+}
+
+template <uint32_t Warps>
+__device__ __forceinline__ uint32_t tf_exl3q_reduce_warps_argmin(const float* sh_warp_min, const uint32_t* sh_warp_arg) {
+  uint32_t q = sh_warp_arg[0];
+  float gbest = sh_warp_min[0];
+  #pragma unroll
+  for (uint32_t i = 1u; i < Warps; ++i) {
+    if (sh_warp_min[i] < gbest || (sh_warp_min[i] == gbest && sh_warp_arg[i] < q)) {
+      gbest = sh_warp_min[i];
+      q = sh_warp_arg[i];
+    }
+  }
+  return q;
+}
+
+// One single-buffered exact DP step for integer width K in 1..3 (FP16 cost storage, L2-cached LUT).
+template <uint32_t TgThreads, uint32_t K, bool RecordPred>
 __device__ __forceinline__ void tf_exl3q_sram_lowk_step(
-    __half* sh_cost, float* sh_warp_min, uint8_t* pred_row,
+    __half* sh_cost, float* sh_warp_min, uint8_t* pred_row, const float* __restrict__ lut,
     float target, float sqrt_w, float& prev_min, uint32_t warp, uint32_t lane, uint32_t pshift) {
   constexpr uint32_t Q = 1u << (16u - K);
   constexpr uint32_t Branch = 1u << K;
@@ -37,15 +70,13 @@ __device__ __forceinline__ void tf_exl3q_sram_lowk_step(
 
     float best_f = INFINITY;
     uint32_t best_u = 0u;
-    #pragma unroll
-    for (uint32_t j = 0u; j < Branch; ++j) {
-      const uint32_t u = r ^ j;
-      const float pc = __shfl_xor_sync(0xFFFFFFFFu, my_pc, j);
-      const uint16_t st = static_cast<uint16_t>((u << (16u - K)) | q_next);
-      const float val = __half2float(tf_exl3q_value_cb<Cb>(st));
+    #pragma unroll 4
+    for (uint32_t u = 0u; u < Branch; ++u) {
+      const float pc = __shfl_sync(0xFFFFFFFFu, my_pc, u, Branch);
+      const float val = lut[(u << (16u - K)) | q_next];
       const float diff = fmaf(val, neg_sw, sw_t);
       const float tot = fmaf(diff, diff, pc);
-      if (tot < best_f || (RecordPred && tot == best_f && u < best_u)) {
+      if (tot < best_f) {
         best_f = tot;
         best_u = u;
       }
@@ -75,7 +106,7 @@ __device__ __forceinline__ void tf_exl3q_sram_lowk_step(
   __syncthreads();
 }
 
-// One single-buffered exact DP step for integer width K in 5..8 (exact FP32 cost storage, L2-cached LUT).
+// One single-buffered exact DP step for integer width K in 4..8 (exact FP32 cost storage, L2-cached LUT).
 template <uint32_t TgThreads, uint32_t K, bool RecordPred>
 __device__ __forceinline__ void tf_exl3q_sram_highk_step(
     float* sh_cost, float* sh_warp_min, uint8_t* pred_row, const float* __restrict__ lut,
@@ -85,6 +116,7 @@ __device__ __forceinline__ void tf_exl3q_sram_highk_step(
   constexpr uint32_t Warps = TgThreads / 32u;
   constexpr uint32_t GCount = Q / TgThreads;
   constexpr uint32_t ShiftHi = (16u >= 2u * K) ? (16u - 2u * K) : 0u;
+  constexpr uint32_t PShift = (K == 4u) ? 1u : 0u;
 
   const float neg_sw = -sqrt_w;
   const float sw_t = target * sqrt_w;
@@ -99,7 +131,22 @@ __device__ __forceinline__ void tf_exl3q_sram_highk_step(
     float best_f = INFINITY;
     uint32_t best_u = 0u;
 
-    if constexpr (K == 5u) {
+    if constexpr (K == 4u) {
+      const uint32_t r = lane & 15u;
+      const float raw_pc = sh_cost[tf_exl3q_swiz((r << 8) | q_hi)];
+      const float my_pc = isfinite(raw_pc) ? (raw_pc - prev_min) : INFINITY;
+      #pragma unroll 4
+      for (uint32_t u = 0u; u < 16u; ++u) {
+        const float pc = __shfl_sync(0xFFFFFFFFu, my_pc, u, 16);
+        const float val = lut[(u << 12) | q_next];
+        const float diff = fmaf(val, neg_sw, sw_t);
+        const float tot = fmaf(diff, diff, pc);
+        if (tot < best_f) {
+          best_f = tot;
+          best_u = u;
+        }
+      }
+    } else if constexpr (K == 5u) {
       const float raw_pc = sh_cost[(lane << ShiftHi) | q_hi];
       const float my_pc = isfinite(raw_pc) ? (raw_pc - prev_min) : INFINITY;
       #pragma unroll 4
@@ -128,7 +175,7 @@ __device__ __forceinline__ void tf_exl3q_sram_highk_step(
       }
     }
     if constexpr (RecordPred) {
-      tf_exl3q_store_pred_warp(pred_row, s_base, lane, best_u, 0u);
+      tf_exl3q_store_pred_warp(pred_row, s_base, lane, best_u, PShift);
     }
     out_c[g] = best_f;
     local_min = fminf(local_min, best_f);
@@ -141,7 +188,7 @@ __device__ __forceinline__ void tf_exl3q_sram_highk_step(
   #pragma unroll
   for (uint32_t g = 0u; g < GCount; ++g) {
     const uint32_t q_next = g * TgThreads + (warp << 5) + lane;
-    sh_cost[q_next] = out_c[g];
+    sh_cost[(K == 4u) ? tf_exl3q_swiz(q_next) : q_next] = out_c[g];
   }
   float step_min = sh_warp_min[0];
   #pragma unroll
@@ -186,21 +233,23 @@ __device__ __forceinline__ void tf_exl3q_sram_fixed_impl(
   }
   uint8_t* pred_tile = pred_buf + static_cast<uint64_t>(bid) * 256ull * static_cast<uint64_t>(QStrideBytes);
 
-  if constexpr (K <= 4u) {
+  if constexpr (K <= 3u) {
     __half* sh_cost = reinterpret_cast<__half*>(dyn_smem);
     for (uint32_t q = tid; q < Q; q += TgThreads) sh_cost[tf_exl3q_swiz(q)] = __float2half_rn(0.0f);
     __syncthreads();
 
+    // Pass 1 two-sided seam warmup: 16 steps before seam (240..255) + 16 steps across seam (0..15).
+    constexpr uint32_t PreSteps = 16u;
+    constexpr uint32_t PostSteps = 16u;
     float prev_min = 0.0f;
-    for (uint32_t p = 128u; p < 256u; ++p) {
+    for (uint32_t p = 256u - PreSteps; p < 256u; ++p) {
       const uint32_t pr = 2u * ((p >> 3) & 3u) + (p & 1u) + 8u * ((p >> 1) & 1u);
-      if (a.codebook == 2u) {
-        tf_exl3q_sram_lowk_step<TgThreads, K, false, 2u>(sh_cost, sh_warp_min, pred_tile, sh_target[p], sh_row_sw[pr], prev_min, warp, lane, PShift);
-      } else if (a.codebook == 1u) {
-        tf_exl3q_sram_lowk_step<TgThreads, K, false, 1u>(sh_cost, sh_warp_min, pred_tile, sh_target[p], sh_row_sw[pr], prev_min, warp, lane, PShift);
-      } else {
-        tf_exl3q_sram_lowk_step<TgThreads, K, false, 0u>(sh_cost, sh_warp_min, pred_tile, sh_target[p], sh_row_sw[pr], prev_min, warp, lane, PShift);
-      }
+      tf_exl3q_sram_lowk_step<TgThreads, K, false>(sh_cost, sh_warp_min, pred_tile, lut, sh_target[p], sh_row_sw[pr], prev_min, warp, lane, PShift);
+    }
+    for (uint32_t p = 0u; p < PostSteps; ++p) {
+      const uint32_t pr = 2u * ((p >> 3) & 3u) + (p & 1u) + 8u * ((p >> 1) & 1u);
+      uint8_t* pred_row = pred_tile + static_cast<uint64_t>(p) * static_cast<uint64_t>(QStrideBytes);
+      tf_exl3q_sram_lowk_step<TgThreads, K, true>(sh_cost, sh_warp_min, pred_row, lut, sh_target[p], sh_row_sw[pr], prev_min, warp, lane, PShift);
     }
 
     float best_v = INFINITY;
@@ -212,29 +261,18 @@ __device__ __forceinline__ void tf_exl3q_sram_fixed_impl(
         best_q = q;
       }
     }
-    #pragma unroll
-    for (int d = 16; d > 0; d >>= 1) {
-      const float ov = __shfl_xor_sync(0xFFFFFFFFu, best_v, d);
-      const uint32_t oq = __shfl_xor_sync(0xFFFFFFFFu, best_q, d);
-      if (ov < best_v || (ov == best_v && oq < best_q)) {
-        best_v = ov;
-        best_q = oq;
+    tf_exl3q_warp_argmin<Warps>(best_v, best_q, sh_warp_min, sh_warp_arg, warp, lane);
+    if (tid == 0u) {
+      uint32_t q = tf_exl3q_reduce_warps_argmin<Warps>(sh_warp_min, sh_warp_arg);
+      for (int step = static_cast<int>(PostSteps) - 1; step >= 0; --step) {
+        const uint8_t pb = pred_tile[static_cast<uint64_t>(step) * static_cast<uint64_t>(QStrideBytes) + (q >> PShift)];
+        const uint32_t u = (PShift == 2u) ? ((pb >> ((q & 3u) << 1)) & 3u) : ((pb >> ((q & 1u) << 2)) & 0xFu);
+        q = ((u << (16u - K)) | q) >> K;
       }
-    }
-    if (lane == 0u) {
-      sh_warp_min[warp] = best_v;
-      sh_warp_arg[warp] = best_q;
+      sh_warp_arg[0] = q;
     }
     __syncthreads();
-    uint32_t anchor = sh_warp_arg[0];
-    float gbest = sh_warp_min[0];
-    #pragma unroll
-    for (uint32_t i = 1u; i < Warps; ++i) {
-      if (sh_warp_min[i] < gbest || (sh_warp_min[i] == gbest && sh_warp_arg[i] < anchor)) {
-        gbest = sh_warp_min[i];
-        anchor = sh_warp_arg[i];
-      }
-    }
+    const uint32_t anchor = sh_warp_arg[0];
 
     for (uint32_t q = tid; q < Q; q += TgThreads) {
       sh_cost[tf_exl3q_swiz(q)] = __float2half_rn((q == anchor) ? 0.0f : INFINITY);
@@ -245,13 +283,7 @@ __device__ __forceinline__ void tf_exl3q_sram_fixed_impl(
     for (uint32_t p = 0u; p < 256u; ++p) {
       const uint32_t pr = 2u * ((p >> 3) & 3u) + (p & 1u) + 8u * ((p >> 1) & 1u);
       uint8_t* pred_row = pred_tile + static_cast<uint64_t>(p) * static_cast<uint64_t>(QStrideBytes);
-      if (a.codebook == 2u) {
-        tf_exl3q_sram_lowk_step<TgThreads, K, true, 2u>(sh_cost, sh_warp_min, pred_row, sh_target[p], sh_row_sw[pr], prev_min, warp, lane, PShift);
-      } else if (a.codebook == 1u) {
-        tf_exl3q_sram_lowk_step<TgThreads, K, true, 1u>(sh_cost, sh_warp_min, pred_row, sh_target[p], sh_row_sw[pr], prev_min, warp, lane, PShift);
-      } else {
-        tf_exl3q_sram_lowk_step<TgThreads, K, true, 0u>(sh_cost, sh_warp_min, pred_row, sh_target[p], sh_row_sw[pr], prev_min, warp, lane, PShift);
-      }
+      tf_exl3q_sram_lowk_step<TgThreads, K, true>(sh_cost, sh_warp_min, pred_row, lut, sh_target[p], sh_row_sw[pr], prev_min, warp, lane, PShift);
     }
 
     uint16_t* sh_emitted = reinterpret_cast<uint16_t*>(dyn_smem);
@@ -272,49 +304,46 @@ __device__ __forceinline__ void tf_exl3q_sram_fixed_impl(
     tf_exl3q_pack_fixed_k<K>(w_hat, trellis_out, a, sh_emitted, sh_words32, trellis_idx, hat_row_base, p_row, p_col, col_base, tid);
   } else {
     float* sh_cost = reinterpret_cast<float*>(dyn_smem);
-    for (uint32_t q = tid; q < Q; q += TgThreads) sh_cost[q] = 0.0f;
+    for (uint32_t q = tid; q < Q; q += TgThreads) sh_cost[(K == 4u) ? tf_exl3q_swiz(q) : q] = 0.0f;
     __syncthreads();
 
+    // Pass 1 two-sided seam warmup: 16+16 steps for K=4, 12+12 steps for K>=5.
+    constexpr uint32_t PreSteps = (K == 4u) ? 16u : 12u;
+    constexpr uint32_t PostSteps = (K == 4u) ? 16u : 12u;
     float prev_min = 0.0f;
-    for (uint32_t p = 192u; p < 256u; ++p) {
+    for (uint32_t p = 256u - PreSteps; p < 256u; ++p) {
       const uint32_t pr = 2u * ((p >> 3) & 3u) + (p & 1u) + 8u * ((p >> 1) & 1u);
       tf_exl3q_sram_highk_step<TgThreads, K, false>(sh_cost, sh_warp_min, pred_tile, lut, sh_target[p], sh_row_sw[pr], prev_min, warp, lane);
+    }
+    for (uint32_t p = 0u; p < PostSteps; ++p) {
+      const uint32_t pr = 2u * ((p >> 3) & 3u) + (p & 1u) + 8u * ((p >> 1) & 1u);
+      uint8_t* pred_row = pred_tile + static_cast<uint64_t>(p) * static_cast<uint64_t>(QStrideBytes);
+      tf_exl3q_sram_highk_step<TgThreads, K, true>(sh_cost, sh_warp_min, pred_row, lut, sh_target[p], sh_row_sw[pr], prev_min, warp, lane);
     }
 
     float best_v = INFINITY;
     uint32_t best_q = 0u;
     for (uint32_t q = tid; q < Q; q += TgThreads) {
-      const float c = sh_cost[q];
+      const float c = sh_cost[(K == 4u) ? tf_exl3q_swiz(q) : q];
       if (c < best_v || (c == best_v && q < best_q)) {
         best_v = c;
         best_q = q;
       }
     }
-    #pragma unroll
-    for (int d = 16; d > 0; d >>= 1) {
-      const float ov = __shfl_xor_sync(0xFFFFFFFFu, best_v, d);
-      const uint32_t oq = __shfl_xor_sync(0xFFFFFFFFu, best_q, d);
-      if (ov < best_v || (ov == best_v && oq < best_q)) {
-        best_v = ov;
-        best_q = oq;
+    tf_exl3q_warp_argmin<Warps>(best_v, best_q, sh_warp_min, sh_warp_arg, warp, lane);
+    if (tid == 0u) {
+      uint32_t q = tf_exl3q_reduce_warps_argmin<Warps>(sh_warp_min, sh_warp_arg);
+      for (int step = static_cast<int>(PostSteps) - 1; step >= 0; --step) {
+        const uint8_t pb = pred_tile[static_cast<uint64_t>(step) * static_cast<uint64_t>(QStrideBytes) + (q >> PShift)];
+        const uint32_t u = (K == 4u) ? ((pb >> ((q & 1u) << 2)) & 0xFu) : static_cast<uint32_t>(pb);
+        q = ((u << (16u - K)) | q) >> K;
       }
-    }
-    if (lane == 0u) {
-      sh_warp_min[warp] = best_v;
-      sh_warp_arg[warp] = best_q;
+      sh_warp_arg[0] = q;
     }
     __syncthreads();
-    uint32_t anchor = sh_warp_arg[0];
-    float gbest = sh_warp_min[0];
-    #pragma unroll
-    for (uint32_t i = 1u; i < Warps; ++i) {
-      if (sh_warp_min[i] < gbest || (sh_warp_min[i] == gbest && sh_warp_arg[i] < anchor)) {
-        gbest = sh_warp_min[i];
-        anchor = sh_warp_arg[i];
-      }
-    }
+    const uint32_t anchor = sh_warp_arg[0];
 
-    for (uint32_t q = tid; q < Q; q += TgThreads) sh_cost[q] = (q == anchor) ? 0.0f : INFINITY;
+    for (uint32_t q = tid; q < Q; q += TgThreads) sh_cost[(K == 4u) ? tf_exl3q_swiz(q) : q] = (q == anchor) ? 0.0f : INFINITY;
     __syncthreads();
 
     prev_min = 0.0f;
@@ -331,7 +360,8 @@ __device__ __forceinline__ void tf_exl3q_sram_fixed_impl(
       constexpr uint32_t mask = (1u << K) - 1u;
       for (uint32_t rev = 0u; rev < 256u; ++rev) {
         const uint32_t step = 255u - rev;
-        const uint32_t u = pred_tile[static_cast<uint64_t>(step) * static_cast<uint64_t>(QStrideBytes) + q];
+        const uint8_t pb = pred_tile[static_cast<uint64_t>(step) * static_cast<uint64_t>(QStrideBytes) + (q >> PShift)];
+        const uint32_t u = (K == 4u) ? ((pb >> ((q & 1u) << 2)) & 0xFu) : static_cast<uint32_t>(pb);
         const uint32_t s = (u << (16u - K)) | q;
         sh_emitted[step] = static_cast<uint16_t>(s & mask);
         q = s >> K;
@@ -390,6 +420,7 @@ __device__ __forceinline__ void tf_exl3q_sram_half_step(
   #pragma unroll
   for (uint32_t i = 1u; i < Warps; ++i) step_min = fminf(step_min, sh_warp_min[i]);
   prev_min = isfinite(step_min) ? step_min : 0.0f;
+  __syncthreads();
 }
 
 template <uint32_t TgThreads, uint32_t Halves>
@@ -434,12 +465,23 @@ __device__ __forceinline__ void tf_exl3q_sram_half_impl(
   for (uint32_t q = tid; q < Q0; q += TgThreads) sh_a[q] = __float2half_rn(0.0f);
   __syncthreads();
 
+  // Pass 1 two-sided seam warmup: 16 steps before seam (240..255) + 16 steps across seam (0..15).
+  constexpr uint32_t PreSteps = 16u;
+  constexpr uint32_t PostSteps = 16u;
   float prev_min = 0.0f;
-  for (uint32_t p = 128u; p < 256u; p += 2u) {
+  for (uint32_t p = 256u - PreSteps; p < 256u; p += 2u) {
     const uint32_t pr0 = 2u * ((p >> 3) & 3u) + (p & 1u) + 8u * ((p >> 1) & 1u);
     const uint32_t pr1 = 2u * (((p + 1u) >> 3) & 3u) + ((p + 1u) & 1u) + 8u * (((p + 1u) >> 1) & 1u);
     tf_exl3q_sram_half_step<TgThreads, K0, K1, false>(sh_a, sh_b, sh_warp_min, pred_tile, sh_target[p], sh_row_sw[pr0], prev_min, warp, lane, PShift);
     tf_exl3q_sram_half_step<TgThreads, K1, K0, false>(sh_b, sh_a, sh_warp_min, pred_tile, sh_target[p + 1u], sh_row_sw[pr1], prev_min, warp, lane, PShift);
+  }
+  for (uint32_t p = 0u; p < PostSteps; p += 2u) {
+    const uint32_t pr0 = 2u * ((p >> 3) & 3u) + (p & 1u) + 8u * ((p >> 1) & 1u);
+    const uint32_t pr1 = 2u * (((p + 1u) >> 3) & 3u) + ((p + 1u) & 1u) + 8u * (((p + 1u) >> 1) & 1u);
+    uint8_t* r0 = pred_tile + static_cast<uint64_t>(p) * static_cast<uint64_t>(QStrideBytes);
+    uint8_t* r1 = pred_tile + static_cast<uint64_t>(p + 1u) * static_cast<uint64_t>(QStrideBytes);
+    tf_exl3q_sram_half_step<TgThreads, K0, K1, true>(sh_a, sh_b, sh_warp_min, r0, sh_target[p], sh_row_sw[pr0], prev_min, warp, lane, PShift);
+    tf_exl3q_sram_half_step<TgThreads, K1, K0, true>(sh_b, sh_a, sh_warp_min, r1, sh_target[p + 1u], sh_row_sw[pr1], prev_min, warp, lane, PShift);
   }
 
   float best_v = INFINITY;
@@ -451,29 +493,20 @@ __device__ __forceinline__ void tf_exl3q_sram_half_impl(
       best_q = q;
     }
   }
-  #pragma unroll
-  for (int d = 16; d > 0; d >>= 1) {
-    const float ov = __shfl_xor_sync(0xFFFFFFFFu, best_v, d);
-    const uint32_t oq = __shfl_xor_sync(0xFFFFFFFFu, best_q, d);
-    if (ov < best_v || (ov == best_v && oq < best_q)) {
-      best_v = ov;
-      best_q = oq;
+  tf_exl3q_warp_argmin<Warps>(best_v, best_q, sh_warp_min, sh_warp_arg, warp, lane);
+  if (tid == 0u) {
+    uint32_t q = tf_exl3q_reduce_warps_argmin<Warps>(sh_warp_min, sh_warp_arg);
+    for (int step = static_cast<int>(PostSteps) - 1; step >= 0; --step) {
+      const uint32_t kc = (step & 1) ? K1 : K0;
+      const uint32_t kn = (step & 1) ? K0 : K1;
+      const uint8_t pb = pred_tile[static_cast<uint64_t>(step) * static_cast<uint64_t>(QStrideBytes) + (q >> PShift)];
+      const uint32_t u = (PShift == 2u) ? ((pb >> ((q & 3u) << 1)) & 3u) : ((pb >> ((q & 1u) << 2)) & 0xFu);
+      q = ((u << (16u - kn)) | q) >> kc;
     }
-  }
-  if (lane == 0u) {
-    sh_warp_min[warp] = best_v;
-    sh_warp_arg[warp] = best_q;
+    sh_warp_arg[0] = q;
   }
   __syncthreads();
-  uint32_t anchor = sh_warp_arg[0];
-  float gbest = sh_warp_min[0];
-  #pragma unroll
-  for (uint32_t i = 1u; i < Warps; ++i) {
-    if (sh_warp_min[i] < gbest || (sh_warp_min[i] == gbest && sh_warp_arg[i] < anchor)) {
-      gbest = sh_warp_min[i];
-      anchor = sh_warp_arg[i];
-    }
-  }
+  const uint32_t anchor = sh_warp_arg[0];
 
   for (uint32_t q = tid; q < Q0; q += TgThreads) sh_a[q] = __float2half_rn((q == anchor) ? 0.0f : INFINITY);
   __syncthreads();
