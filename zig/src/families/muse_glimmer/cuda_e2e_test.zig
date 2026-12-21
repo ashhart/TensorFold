@@ -86,12 +86,42 @@ test "muse_glimmer cuda e2e: real safetensors loader, 0-ULP prefill/decode/multi
             var eng = try fwd.Engine.init(t.allocator, &gpu.drv, stream, &ops, &w_mm, &kv, &lin, chunk);
             defer eng.deinit();
 
+            const launches_before = gpu.launch_count;
+            const gemms_before = gpu.gemmCount();
+            const allocations_before = gpu.allocs.count();
             const pick = try eng.prefill(0, 0, &prompt_a);
+            const skipped_launches = gpu.launch_count - launches_before;
+            const skipped_gemms = gpu.gemmCount() - gemms_before;
             var got: [Micro.vocab]f32 = undefined;
             try eng.readLogits(1, &got);
             try t.expectEqualSlices(f32, &ref_a, &got);
             try t.expectEqual(ref.argmaxF32(&ref_a).token, pick.token);
             try t.expect(!pick.nonfinite);
+
+            // Compare all target KV bytes and final logits against complete zero-logit intermediate forwards.
+            const candidate_kv = try t.allocator.alloc(u8, @intCast(kv.plan.stream_bytes));
+            defer t.allocator.free(candidate_kv);
+            const baseline_kv = try t.allocator.alloc(u8, candidate_kv.len);
+            defer t.allocator.free(baseline_kv);
+            try cuda.memory.download(&gpu.drv, kv.stream_bufs[0].ptr, candidate_kv);
+            try kv.resetSlot(stream, 0);
+            const full_launches_before = gpu.launch_count;
+            const full_gemms_before = gpu.gemmCount();
+            var at: usize = 0;
+            while (at < prompt_a.len) {
+                const end = @min(at + chunk, prompt_a.len);
+                const done = end == prompt_a.len;
+                try eng.forwardChains(&.{.{ .slot = 0, .p0 = at, .tokens = prompt_a[at..end] }}, if (done) end - at - 1 else 0, @intFromBool(done));
+                at = end;
+            }
+            const dead_chunks = (prompt_a.len - 1) / chunk;
+            try t.expectEqual(dead_chunks * 4, gpu.launch_count - full_launches_before - skipped_launches);
+            try t.expectEqual(dead_chunks * 4, gpu.gemmCount() - full_gemms_before - skipped_gemms);
+            try cuda.memory.download(&gpu.drv, kv.stream_bufs[0].ptr, baseline_kv);
+            try t.expectEqualSlices(u8, baseline_kv, candidate_kv);
+            try eng.readLogits(1, &got);
+            try t.expectEqualSlices(f32, &ref_a, &got);
+            try t.expectEqual(allocations_before, gpu.allocs.count());
         }
 
         // Batched multi-stream decode (slot 0 + slot 1 in one forwardChains call) matches single-stream 0-ULP.
