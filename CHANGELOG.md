@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Cluster UX: add tensorfold cluster pair and cluster up commands for guided multi-node setup
+
 - Preserve completed prefill progress on preempted requests and keep unfinished tool markup inside unclosed thinking.
 
 - Add opt-in lossless active-stream KV SSD spill (TF_ACTIVE_KV_SSD_SPILL) and incremental single-victim allocator pressure recovery (#10994).
