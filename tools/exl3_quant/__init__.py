@@ -60,6 +60,15 @@ from .convert import (
     convert_model,
     emit_exl3_layer,
 )
+from .moe_shrink import (
+    MoeShrinkCache,
+    apply_trace_ridge,
+    parse_moe_expert_prefix,
+    shrink_moe_down_hessian,
+    shrink_moe_down_hessians,
+    shrink_moe_gate_up_hessian,
+    spectral_entropy_rank,
+)
 
 __all__ = [
     "BitBudgetPlanner",
@@ -76,6 +85,7 @@ __all__ = [
     "INTEGER_BPW",
     "LayerSpec",
     "MlxCalibrationBackend",
+    "MoeShrinkCache",
     "NoOpCalibrationBackend",
     "PreparedHessianHandle",
     "QuantStats",
@@ -88,6 +98,7 @@ __all__ = [
     "TfExl3Result",
     "TorchCalibrationBackend",
     "VALID_BPW",
+    "apply_trace_ridge",
     "bit_histogram",
     "bits_to_halves",
     "build_quantization_config",
@@ -106,11 +117,16 @@ __all__ = [
     "is_stacked_expert_tensor",
     "load_calibration_tokens",
     "moe_group_key",
+    "parse_moe_expert_prefix",
     "parse_rule_spec",
     "plan_empirical_mixed_bpw",
     "plan_weighted_mixed_bpw",
     "run_sequential_qep_torch",
     "save_qep_cache_aux",
+    "shrink_moe_down_hessian",
+    "shrink_moe_down_hessians",
+    "shrink_moe_gate_up_hessian",
+    "spectral_entropy_rank",
     "unpack_stacked_expert_specs",
     "valid_bpw_for_codebook",
 ]
