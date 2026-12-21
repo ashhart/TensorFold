@@ -103,7 +103,7 @@ pub const Pipelines = struct {
         exl3_moe128: ?bool = null,
         /// Split-K Compensated TwoSum slices; 0 keeps tf_exl3_matmul_row (the server passes TF_EXL3_ROW_SPLIT_K).
         split_k: u32 = 0,
-        /// TF_EXL3_PREFILL_TENSOROPS: off, twosum (BK=16 TwoSum), or turbo (Stage 3B-Plus) EXL3 prefill.
+        /// TF_EXL3_PREFILL_TENSOROPS: off, twosum, or turbo; turbo also enables Metal 4 NAX attention and matvecs.
         prefill_tensorops: Mode = .off,
         /// TF_DSV41_EXL3_REGLEAN: the register-lean exact EXL3 slot kernels on Apple10+ GPUs.
         exl3_reglean: bool = false,
@@ -130,14 +130,15 @@ pub const Pipelines = struct {
         p.attn = if (c.mtp_layers > 0) try attn.Pipelines.loadWithDspark(device) else try attn.Pipelines.load(device);
         errdefer p.attn.deinit();
         if (try @import("sys").environment.read(bool, "TF_DSV41_CSA2_SGMM", false)) try p.attn.enableSgmm(device);
-        if (try @import("sys").environment.read(bool, "TF_DSV41_CSA2_NAX", nax_turbo and attn.nax.available(device))) try p.attn.enableNax(device);
+        const nax_override = try @import("sys").environment.read(bool, "TF_DSV41_CSA2_NAX", nax_turbo and attn.nax.available(device));
+        if (nax_override or opts.prefill_tensorops == .turbo) try p.attn.enableNax(device);
         p.index = if (nax_turbo) try index.Pipelines.loadTurbo(device) else try index.Pipelines.load(device);
         errdefer p.index.deinit();
         p.experts = try experts.Pipelines.load(a, device);
         errdefer p.experts.deinit();
         p.glue = try glue.Pipelines.load(device, sources.dsv41.glue_tmp);
         errdefer p.glue.deinit();
-        p.mv_mma = try mv_mma.Pipelines.load(device);
+        p.mv_mma = try mv_mma.Pipelines.loadWith(device, opts.prefill_tensorops == .turbo);
         errdefer p.mv_mma.deinit();
         p.compress = try compress.Pipelines.load(device);
         errdefer p.compress.deinit();
