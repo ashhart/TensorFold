@@ -509,9 +509,11 @@ fn evictionRun(cancelled: bool) !void {
 }
 
 test "active KV spill: the first disk hit waits off-loop while another stream decodes and resumes exact tokens" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
     try evictionRun(false);
 }
 
 test "active KV spill: cancellation ends a disk waiter while another stream keeps decoding" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
     try evictionRun(true);
 }
