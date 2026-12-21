@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools: refuse malformed or out-of-vocabulary --base/--exclude ids in draft_vocab (#11114). Thanks to @joshuaswarren.
+
 - Cluster fabric: add persistent RoCE endpoint state, inline barrier framing, and versioned wire validation
 
 - Prompt cache: add bit-exact lossless RAM/disk KV compression with exact write accounting and reasoning-anchor prefix retention
