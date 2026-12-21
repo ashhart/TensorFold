@@ -18,7 +18,7 @@ pub fn metallib(b: *std.Build, flags: []const []const u8) std.Build.LazyPath {
     const sample_cc = b.addSystemCommand(&.{ "xcrun", "-sdk", "macosx", "metal" });
     sample_cc.addArgs(flags);
     sample_cc.addArg("-c");
-    sample_cc.addFileArg(b.path("zig/kernels/metal/nemotron_sample.metal"));
+    sample_cc.addFileArg(b.path("zig/kernels/metal/nemotron/nemotron_sample.metal"));
     sample_cc.addArg("-o");
     link.addFileArg(sample_cc.addOutputFileArg("nc_nemotron_sample.air"));
     return out;

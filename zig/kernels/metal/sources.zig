@@ -75,7 +75,7 @@ pub const lfm3_projection_dual = @embedFile("lfm3/projectiondual.metal");
 pub const lfm3_projection = @embedFile("lfm3/projection.metal");
 
 /// Our glue kernels around them: embedding, MLX's RMS arithmetic, argmax, layout moves.
-pub const nemotron_glue = core_copy_u32 ++ inlined(@embedFile("nemotron_glue.metal"), "rms_row.metal", rms_row);
+pub const nemotron_glue = core_copy_u32 ++ inlined(@embedFile("nemotron/glue.metal"), "rms_row.metal", rms_row);
 pub const core_row_projection = rowProjection(@embedFile("core/row_projection.metal"));
 pub const core_row_projection_legacy = rowProjection(@embedFile("core/row_projection_legacy.metal"));
 /// A row projection source with the helpers and the indexed kernel and instances it shares with the other put in.
@@ -131,23 +131,23 @@ pub const core_grammar_mask = @embedFile("core/grammar_mask.metal");
 pub const counter_probe = @embedFile("core/counter_probe.metal");
 
 /// Routed experts with an expert's member rows two or four at a time (each row's sums unchanged).
-pub const nemotron_experts = @embedFile("nemotron/rowdot.h") ++ "\n" ++ @embedFile("nemotron_experts.metal");
+pub const nemotron_experts = @embedFile("nemotron/rowdot.h") ++ "\n" ++ @embedFile("nemotron/experts.metal");
 
 /// Tree windows: Mamba by parent, attention by logical key position, KV compaction, row gathers, draft top-k.
-pub const nemotron_tree = @embedFile("nemotron_tree.metal");
+pub const nemotron_tree = @embedFile("nemotron/tree.metal");
 
 /// A lone stream's GPU-side round: the verify's arguments, the accept, the confidence stop, a row gather.
-pub const nemotron_round = @embedFile("nemotron_round.metal");
+pub const nemotron_round = @embedFile("nemotron/round.metal");
 
 /// The MTP head's one-row kernels fused (bit-identical to the kernels they replace).
-pub const nemotron_head = @embedFile("nemotron_head.metal");
+pub const nemotron_head = @embedFile("nemotron/head.metal");
 
 /// Keyed draws over the whole vocabulary where tf_gpu_sample would keep only its 1,024 candidates.
-pub const nemotron_sample = @embedFile("nemotron_sample.metal");
+pub const nemotron_sample = @embedFile("nemotron/nemotron_sample.metal");
 
 /// Sliding Weights: learned changes and bounded steps on captured rows, with low-rank per-layer gradients.
-pub const train = @embedFile("train.metal");
-pub const train_mixers = @embedFile("train_mixers.metal");
+pub const train = @embedFile("train/train.metal");
+pub const train_mixers = @embedFile("train/train_mixers.metal");
 
 /// The NAX helpers the prefill files include (`#include "../nax.h"`, inlined before compiling).
 pub const nax = @embedFile("nax.h");
@@ -223,32 +223,32 @@ pub const flashnext_gx_mb2 = @embedFile("decode/fn_gx_mb2.metal");
 /// GLM-5.3-Flash's decode kernels from our Python family (tools/zig/gen_glm_kernels.py).
 pub const glm = @import("glm/kernels.zig");
 /// GLM-5.3-Flash's glue: MLX's arithmetic where the Python family calls MLX ops; selection, argmax, small steps.
-pub const glm_glue = core_copy_u32 ++ inlined(@embedFile("glm_glue.metal"), "rms_row.metal", rms_row);
+pub const glm_glue = core_copy_u32 ++ inlined(@embedFile("glm/glue.metal"), "rms_row.metal", rms_row);
 /// Fused MTP embedding+enorm+hnorm prep and fused 4-bit/64 greedy LM head+top1 kernels.
-pub const glm_mtp_opt = @embedFile("glm_mtp_opt.metal");
+pub const glm_mtp_opt = @embedFile("glm/mtp_opt.metal");
 /// GLM-5.3-Flash opt-in float32 activation kernels: linear, hyper-connections, KDA, MLA and draw.
-pub const glm32_linear = @embedFile("glm32_linear.metal");
-pub const glm32_hc = @embedFile("glm32_hc.metal");
-pub const glm32_kda = @embedFile("glm32_kda.metal");
-pub const glm32_mla = @embedFile("glm32_mla.metal");
-pub const glm32_draw = @embedFile("glm32_draw.metal");
+pub const glm32_linear = @embedFile("glm/glm32_linear.metal");
+pub const glm32_hc = @embedFile("glm/glm32_hc.metal");
+pub const glm32_kda = @embedFile("glm/glm32_kda.metal");
+pub const glm32_mla = @embedFile("glm/glm32_mla.metal");
+pub const glm32_draw = @embedFile("glm/glm32_draw.metal");
 /// Its products at the widths the generated kernels do not read, after core_row_projection (glm/wide.zig).
-pub const glm_rows = @embedFile("glm_rows.metal");
-pub const glm_gather = @embedFile("glm_gather.metal");
+pub const glm_rows = @embedFile("glm/rows.metal");
+pub const glm_gather = @embedFile("glm/gather.metal");
 /// GLM-5.3-Flash's latent attention for rows that read every key: 64 heads as one matrix on the tensor units.
-pub const glm_attn = @embedFile("glm_attn.metal");
+pub const glm_attn = @embedFile("glm/attn.metal");
 /// A window's rows' dense-attention softmaxes in one launch, appended to ops/softmax.metal (tf_softmax_row).
-pub const glm_softmax_rows = @embedFile("glm_softmax_rows.metal");
+pub const glm_softmax_rows = @embedFile("glm/softmax_rows.metal");
 /// GLM-5.3-Flash's image tower: prefill GEMM projections and attention products, then the tower's own steps.
-pub const glm_vision = vision_head_glue ++ @embedFile("glm_vision.metal");
+pub const glm_vision = vision_head_glue ++ @embedFile("glm/vision.metal");
 /// The Qwen-VL image tower (core/qwen_vl): the prefill GEMM template's products, then its own steps.
 pub const core_qwen_vision = vision_head_glue ++ @embedFile("core/qwen_vision.metal");
 /// Qwen-Image-2.1: prefill attention template, then its transformer steps (projections: core_qwen_vision).
-pub const qwen_image = @embedFile("prefill/attention_nax.metal") ++ vision_helpers ++ @embedFile("qwen_image.metal");
+pub const qwen_image = @embedFile("prefill/attention_nax.metal") ++ vision_helpers ++ @embedFile("qwen_image/qwen_image.metal");
 /// Idol's denoiser: the prefill GEMM template, then its own steps and head-64 attention.
-pub const idol = @embedFile("prefill/gemm_nax.metal") ++ vision_helpers ++ @embedFile("idol.metal") ++ @embedFile("idol_attention.metal");
+pub const idol = @embedFile("prefill/gemm_nax.metal") ++ vision_helpers ++ @embedFile("idol/idol.metal") ++ @embedFile("idol/attention.metal");
 /// MOSS-Image: prefill attention template, then transformer and encoder steps (gemms: core_qwen_vision).
-pub const moss_image = @embedFile("prefill/attention_nax.metal") ++ vision_helpers ++ @embedFile("moss_image.metal") ++ @embedFile("moss_image_encoder.metal");
+pub const moss_image = @embedFile("prefill/attention_nax.metal") ++ vision_helpers ++ @embedFile("moss_image/moss_image.metal") ++ @embedFile("moss_image/encoder.metal");
 /// Unlimited-OCR-2: its image encoder's and decoder's own steps (projections: core_qwen_vision).
 pub const uocr = vision_helpers ++ @embedFile("uocr/vision.metal");
 pub const uocr_decoder = vision_helpers ++ @embedFile("uocr/decoder.metal");
@@ -256,36 +256,36 @@ pub const uocr_decoder = vision_helpers ++ @embedFile("uocr/decoder.metal");
 pub const qwen3_asr = @embedFile("qwen3_asr/qwen3_asr.metal");
 /// MOSS-Image's image decoder: its own float32 steps, without a template.
 const core_flux2_vae = @embedFile("core/flux2_vae.metal");
-pub const moss_image_decoder = @embedFile("moss_image_decoder.metal") ++ "\n" ++ core_flux2_vae;
+pub const moss_image_decoder = @embedFile("moss_image/decoder.metal") ++ "\n" ++ core_flux2_vae;
 /// Idol decoders' steps and attention (families/idol/decoder_kernels.zig); denoiser projections and norms.
-pub const idol_decoder = @embedFile("idol_decoder.metal");
+pub const idol_decoder = @embedFile("idol/decoder.metal");
 /// Idol's image encoder (FLUX.2's VAE encoder) in fp32.
-pub const idol_vae = @embedFile("idol_vae.metal") ++ "\n" ++ core_flux2_vae;
+pub const idol_vae = @embedFile("idol/vae.metal") ++ "\n" ++ core_flux2_vae;
 /// Idol's DINOv3 ViT-H+/16 image encoder: the prefill GEMM template, then its own bf16 steps and attention.
-pub const idol_dino = @embedFile("prefill/gemm_nax.metal") ++ vision_helpers ++ @embedFile("idol_dino.metal");
+pub const idol_dino = @embedFile("prefill/gemm_nax.metal") ++ vision_helpers ++ @embedFile("idol/dino.metal");
 /// Idol's background remover (BiRefNet: Swin-L and its ASPP-deformable decoder) in fp32.
-pub const idol_birefnet = @embedFile("idol_birefnet.metal");
+pub const idol_birefnet = @embedFile("idol/birefnet.metal");
 /// A prompt chunk's KDA layer in three passes, appended to the generated kda_rows source (its helpers).
-pub const glm_kda_prompt = @embedFile("glm_kda_prompt.metal");
+pub const glm_kda_prompt = @embedFile("glm/kda_prompt.metal");
 /// A decode window's fused KDA step: kda_rows' arithmetic over independent row parts, also appended there.
-const glm_kda_common = @embedFile("glm_kda_common.metal");
-pub const glm_kda_window = glm_kda_common ++ "\n" ++ @embedFile("glm_kda_window.metal");
+const glm_kda_common = @embedFile("glm/kda_common.metal");
+pub const glm_kda_window = glm_kda_common ++ "\n" ++ @embedFile("glm/kda_window.metal");
 /// Two groups a head over value columns, then each head's norm: kda_rows' values on Ultra-class GPUs.
-pub const glm_kda_parts = @embedFile("glm_kda_parts.metal");
+pub const glm_kda_parts = @embedFile("glm/kda_parts.metal");
 /// Prompt expert gathers in column groups, appended to core/affine_mm.metal at 4 bits with groups of 64.
-pub const glm_mm_groups = @embedFile("glm_mm_groups.metal");
+pub const glm_mm_groups = @embedFile("glm/mm_groups.metal");
 /// The router's logits for a one-row window, appended to core/moe_route.metal at GLM's two shapes.
-pub const glm_route_one = @embedFile("glm_route_one.metal");
+pub const glm_route_one = @embedFile("glm/route_one.metal");
 /// GLM-5.3-Flash speed-up mode's exchange kernels (families/glm/ep.zig).
-pub const glm_ep = @embedFile("glm_ep.metal");
+pub const glm_ep = @embedFile("glm/ep.metal");
 /// A prompt chunk's sparse MLA attention on the tensor units (nax.h inlined at load).
-pub const glm_sparse_nax = @embedFile("glm_sparse_nax.metal");
+pub const glm_sparse_nax = @embedFile("glm/sparse_nax.metal");
 /// A prompt chunk's index scores on the tensor units (nax.h inlined at load).
-pub const glm_index_nax = @embedFile("glm_index_nax.metal");
+pub const glm_index_nax = @embedFile("glm/index_nax.metal");
 /// Decode rows' key lists on many threadgroups: a sampled floor marks candidates, a merge selects among them.
-pub const glm_select = @embedFile("glm_select.metal");
+pub const glm_select = @embedFile("glm/select.metal");
 /// A prompt chunk's MLA absorb on the tensor units (nax.h inlined at load).
-pub const glm_absorb_nax = @embedFile("glm_absorb_nax.metal");
+pub const glm_absorb_nax = @embedFile("glm/absorb_nax.metal");
 /// GLM-5.3-Flash Living Weights shared-expert SwiGLU pocket kernels (#1567), named over core/pocket.metal.
 pub const glm_pocket = "#define TF_POCKET_IN tf_glm_pocket_in\n#define TF_POCKET_OUT tf_glm_pocket_out\n" ++
     @embedFile("core/pocket.metal");
@@ -444,13 +444,13 @@ pub const lfm2_prompt_masked = @import("lfm2/prompt_masked.zig");
 /// Qwen3 embeddings' projected-head RMS norm (128-wide Q and K, V unchanged).
 pub const qwen3_heads = @embedFile("qwen3/heads.metal");
 /// GLM-5.3-Flash's DFlash2 drafter attention: Q/K rotary + normalized GQA partials and their merge.
-pub const glm_draft_attention = @embedFile("glm_draft_attention.metal");
+pub const glm_draft_attention = @embedFile("glm/draft_attention.metal");
 /// GLM-5.3-Flash's DFlash2 drafter top-k: row-wise top 16 over vocabulary logits into packed candidates.
-pub const glm_draft_topk = @embedFile("glm_draft_topk.metal");
+pub const glm_draft_topk = @embedFile("glm/draft_topk.metal");
 /// GLM-5.3-Flash's DFlash2 inline chain accept: compares verified picks against drafted tokens on the GPU.
-pub const glm_draft_accept = @embedFile("glm_draft_accept.metal");
+pub const glm_draft_accept = @embedFile("glm/draft_accept.metal");
 /// GLM-5.3-Flash's DFlash2 inline follow: copies accepted tap rows into the drafter ring ahead of its block.
-pub const glm_draft_follow = @embedFile("glm_draft_follow.metal");
+pub const glm_draft_follow = @embedFile("glm/draft_follow.metal");
 /// GLM-5.3-Flash's TFQ3 (2D-AffineCoset/half4) decode and prefill kernels.
 pub const glm_tfq3 = @import("glm_tfq3/sources.zig");
 
@@ -466,7 +466,7 @@ pub const inkling2_runtime = inkling2.runtime;
 pub const inkling2_tfq3 = @import("inkling2/tfq3_sources.zig").tfq3;
 
 /// Fused DFlash2 decode kernels: K-norm+RoPE+append, QKV prep, and dynamic-conv2+residual+RMSNorm.
-pub const glm_dflash_opt = @embedFile("glm_dflash_opt.metal");
+pub const glm_dflash_opt = @embedFile("glm/dflash_opt.metal");
 /// Qwen27 flat activation shares the production specialization with its contract.
 pub const q27_mlp_xs = @embedFile("qwen27/mlp_xs.metal");
 
