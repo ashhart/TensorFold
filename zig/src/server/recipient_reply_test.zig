@@ -564,7 +564,11 @@ test "recipient replies: doubled tool names and inline ATEM blocks in answer mes
         .{ .body = fence_arg_tilde, .content = "Between.", .args = "{\"city\":\"~~~\\n<note>hi\",\"days\":3}{\"city\":\"Oslo\",\"days\":1}", .calls = 2 },
     };
     for (multi_cases) |mc| {
-        const variants = [_][]const u8{ mc.body, try std.mem.concat(a, u8, &.{ " to=user<|message|>", mc.body, "<|eot|>" }) };
+        const variants = [_][]const u8{
+            mc.body,
+            try std.mem.concat(a, u8, &.{ " to=user<|message|>", mc.body, "<|eot|>" }),
+            try std.mem.concat(a, u8, &.{ " to=commentary<|message|>", mc.body, "<|eot|>" }),
+        };
         for (variants) |r| {
             var mw = try send(.{}, r, 4096, ask ++ weather ++ "}");
             defer mw.deinit();
