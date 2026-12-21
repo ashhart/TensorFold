@@ -95,7 +95,7 @@ fn serve(e: *Engine) !*Server {
     return Server.init(t.allocator, t.io, e.engine(), text, .{ .served_name = "m", .model_ids = &.{"m"}, .enable_thinking = false, .use_drafts = false }, null);
 }
 
-test "myelin server: install compiles nothing without --myelin, API keys and an admin key" {
+test "myelin server: install compiles nothing without --myelin, --allow-myelin-install, API keys and an admin key" {
     var arena = std.heap.ArenaAllocator.init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -107,11 +107,18 @@ test "myelin server: install compiles nothing without --myelin, API keys and an 
     var e: Engine = .{};
     const srv = try serve(&e);
     defer srv.deinit();
+    // Default off: even with --myelin + API keys + [admin], install stays refused until --allow-myelin-install is set.
+    const disabled = try post(srv, a, "/v1/myelin/install", kernel, true, scope.full);
+    try t.expectEqual(@as(u16, 403), disabled.status);
+    try t.expect(std.mem.indexOf(u8, disabled.body, "myelin_install_disabled") != null);
+    try t.expectEqual(@as(u32, 0), e.installs);
+    srv.config.allow_myelin_install = true;
     const keyless = try post(srv, a, "/v1/myelin/install", kernel, false, scope.full);
     try t.expectEqual(@as(u16, 403), keyless.status);
     try t.expect(std.mem.indexOf(u8, keyless.body, "keys_required") != null);
     const reader = try post(srv, a, "/v1/myelin/install", kernel, true, .{ .read = true, .inference = true });
     try t.expectEqual(@as(u16, 403), reader.status);
+    try t.expect(std.mem.indexOf(u8, reader.body, "admin_required") != null);
     try t.expectEqual(@as(u32, 0), e.installs);
     const admin = try post(srv, a, "/v1/myelin/install", kernel, true, scope.full);
     try t.expectEqual(@as(u16, 200), admin.status);

@@ -336,7 +336,7 @@ fn loop(comptime memory: bool, h: *LaneHost, rd: Rounds) void {
         if (!work) {
             if (@import("lane_activity.zig").idleRows(h, &activity)) continue;
             @import("lane_idle_reclaim.zig").step(h);
-            if (h.cancels.items.len == 0 and (!memory or h.mem_ops.asks.items.len == 0)) h.wake.waitTimeout(h.io, &h.mutex, .{ .duration = .{ .raw = .fromMilliseconds(100), .clock = .awake } }) catch {};
+            if (!@import("lane_host_end.zig").hasPendingCancels(h) and (!memory or h.mem_ops.asks.items.len == 0)) h.wake.waitTimeout(h.io, &h.mutex, .{ .duration = .{ .raw = .fromMilliseconds(100), .clock = .awake } }) catch {};
             h.unlock();
             continue;
         }
@@ -345,7 +345,7 @@ fn loop(comptime memory: bool, h: *LaneHost, rd: Rounds) void {
         status.noteLive(h);
         if (!did) {
             h.lock();
-            if (h.cancels.items.len == 0) h.wake.waitTimeout(h.io, &h.mutex, .{ .duration = .{ .raw = .fromMilliseconds(20), .clock = .awake } }) catch {};
+            if (!@import("lane_host_end.zig").hasPendingCancels(h)) h.wake.waitTimeout(h.io, &h.mutex, .{ .duration = .{ .raw = .fromMilliseconds(20), .clock = .awake } }) catch {};
             h.unlock();
         }
     }

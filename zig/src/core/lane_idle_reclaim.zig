@@ -31,9 +31,17 @@ pub const Owner = struct {
     }
 };
 
+fn hasPendingCancels(h: anytype) bool {
+    const T = @typeInfo(@TypeOf(h)).pointer.child;
+    if (h.cancels.items.len != 0) return true;
+    if (comptime @hasField(T, "cancel_overflow_len")) if (h.cancel_overflow_len != 0) return true;
+    if (comptime @hasField(T, "cancel_all_on_oom")) if (h.cancel_all_on_oom) return true;
+    return false;
+}
+
 fn hasWork(h: anytype) bool {
     return h.closing.load(.acquire) or h.queued.items.len != 0 or h.admitted.items.len != 0 or
-        h.filling.items.len != 0 or h.cancels.items.len != 0 or h.core.activeCount() != 0 or
+        h.filling.items.len != 0 or hasPendingCancels(h) or h.core.activeCount() != 0 or
         h.lone_job != null or h.scores.asks.items.len != 0 or h.mem_ops.asks.items.len != 0 or
         h.lesson_open or h.lessons.items.len != 0;
 }

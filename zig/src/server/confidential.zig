@@ -57,6 +57,7 @@ pub fn kept(args: cli.Args) ?[]const u8 {
         .{ "--media-jobs-dir", args.media_jobs_dir != null }, // a job's request and its result kept in the folder
         .{ "--prefill-from or --mcdma-link", args.remote_prefill.on() }, // the prompt goes to the other host
         .{ "--mcdma-produce", args.remote_prefill.produce != null }, // sends hand-off prompt state over link
+        .{ "--allow-myelin-install", args.allow_myelin_install }, // installs HTTP-supplied kernel source in-process
     };
     for (checks) |c| if (c[1]) return c[0];
     return null;

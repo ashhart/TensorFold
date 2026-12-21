@@ -180,3 +180,44 @@ def test_api_key_rejected_before_mutating_settings(tmp_path, monkeypatch, key):
     c, s = _client(tmp_path, monkeypatch, 9)
     assert c.put("/api/settings", json={"api_key": key}).status_code == 400
     assert s.api_key is None
+
+
+def test_access_redeem_rejects_oversized_chunk_before_buffering(tmp_path, monkeypatch):
+    import asyncio
+
+    from fastapi import HTTPException
+
+    from tensorfold_web.server_http import REDEEM_BYTES
+
+    c, _ = _client(tmp_path, monkeypatch, 9)
+    endpoint = next(r.endpoint for r in c.app.routes if getattr(r, "path", None) == "/api/access/redeem")
+
+    class OversizedChunk:
+        def __init__(self, size: int):
+            self._size = size
+
+        def __len__(self) -> int:
+            return self._size
+
+        def __radd__(self, other):
+            raise AssertionError("access_redeem concatenated an oversized chunk before enforcing REDEEM_BYTES")
+
+    class FakeStreamRequest:
+        def __init__(self, chunks):
+            self._chunks = chunks
+            self.yielded = 0
+
+        async def stream(self):
+            for chunk in self._chunks:
+                self.yielded += 1
+                yield chunk
+
+    for chunks in (
+        [OversizedChunk(REDEEM_BYTES + 1), b"never-read"],
+        [b"a" * 600, OversizedChunk(REDEEM_BYTES - 599), b"never-read"],
+    ):
+        req = FakeStreamRequest(chunks)
+        with pytest.raises(HTTPException) as exc:
+            asyncio.run(endpoint(req))
+        assert exc.value.status_code == 413
+        assert req.yielded == len(chunks) - 1

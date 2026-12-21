@@ -59,7 +59,7 @@ pub inline fn held(h: *LaneHost) bool {
     if (!holds(h)) return false;
     h.lock();
     defer h.unlock();
-    const quiet = h.core.activeCount() == 0 and h.cancels.items.len == 0 and !@import("lane_host_memory.zig").runnable(h);
+    const quiet = h.core.activeCount() == 0 and !@import("lane_host_end.zig").hasPendingCancels(h) and !@import("lane_host_memory.zig").runnable(h);
     if (quiet and !h.closing.load(.acquire))
         h.wake.waitTimeout(h.io, &h.mutex, .{ .duration = .{ .raw = .fromMilliseconds(100), .clock = .awake } }) catch {};
     return true;
