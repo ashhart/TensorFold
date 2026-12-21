@@ -96,21 +96,35 @@ struct TfGRopeArgs {
 kernel void tf_dsv41_g_rope(const device bfloat* X [[buffer(0)]], device bfloat* Y [[buffer(1)]],
                             const device int* P [[buffer(2)]], const device float* CS [[buffer(3)]],
                             constant TfGRopeArgs& a [[buffer(4)]], uint3 g [[thread_position_in_grid]]) {
-  if (g.x >= a.pairs || g.y >= a.heads) return;
+  const uint x0 = g.x * 4u;
+  if (x0 >= a.pairs || g.y >= a.heads) return;
   const int pos = P[g.z];
   if (pos < 0 || uint(pos) >= a.positions) return; // a row past the table is left unwritten, as a negative one is
-  const ulong at = ulong(g.z) * a.row_stride + ulong(g.y) * a.head_stride + 2u * g.x;
-  const float x0 = tf_g_in(float(X[at])), x1 = tf_g_in(float(X[at + 1]));
-  if (2u * g.x < a.off) {
-    Y[at] = bfloat(x0);
-    Y[at + 1] = bfloat(x1);
+  const uint cnt = min(4u, a.pairs - x0);
+  const ulong base = ulong(g.z) * a.row_stride + ulong(g.y) * a.head_stride;
+#if TF_CTL == 0
+  if (cnt == 4u && 2u * (x0 + 3u) < a.off && ((base + 2u * x0) & 7ul) == 0ul) {
+    const device uint4* src = reinterpret_cast<const device uint4*>(X + base + 2u * x0);
+    device uint4* dst = reinterpret_cast<device uint4*>(Y + base + 2u * x0);
+    *dst = *src;
     return;
   }
-  const uint pr = g.x - a.off / 2u;
-  const float c = CS[ulong(pos) * 64u + pr], s = CS[ulong(pos) * 64u + 32u + pr];
-  Y[at] = bfloat(x0 * c + (TF_CTL == 2 ? x1 * s : -x1 * s)); // control 2: the rotation's sign lost
-  Y[at + 1] = bfloat(x0 * s + x1 * c);
-  if (TF_CTL == 4 && g.x == a.pairs - 1u && g.y == a.heads - 1u) Y[at + 1u] = bfloat(1.0f);
+#endif
+  for (uint j = 0; j < cnt; ++j) {
+    const uint x = x0 + j;
+    const ulong at = base + 2u * x;
+    const float v0 = tf_g_in(float(X[at])), v1 = tf_g_in(float(X[at + 1]));
+    if (2u * x < a.off) {
+      Y[at] = bfloat(v0);
+      Y[at + 1] = bfloat(v1);
+      continue;
+    }
+    const uint pr = x - a.off / 2u;
+    const float c = CS[ulong(pos) * 64u + pr], s = CS[ulong(pos) * 64u + 32u + pr];
+    Y[at] = bfloat(v0 * c + (TF_CTL == 2 ? v1 * s : -v1 * s)); // control 2: the rotation's sign lost
+    Y[at + 1] = bfloat(v0 * s + v1 * c);
+    if (TF_CTL == 4 && x == a.pairs - 1u && g.y == a.heads - 1u) Y[at + 1u] = bfloat(1.0f);
+  }
 }
 
 struct TfGFp4Args {
