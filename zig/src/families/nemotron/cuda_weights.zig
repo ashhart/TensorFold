@@ -467,7 +467,13 @@ pub const PendingLoad = @import("cuda_load.zig").Pending;
 pub fn loadMtp(gpa: std.mem.Allocator, io: std.Io, L: *Loader, main: *core.Checkpoint, dir: []const u8, c: Config) !void {
     var ck: core.Checkpoint = .{ .gpa = gpa, .io = io };
     defer core.checkpoint.cache.close(&ck);
-    try ck.add(dir, mtp_file);
+    ck.add(dir, mtp_file) catch |err| switch (err) {
+        error.FileNotFound => {
+            std.log.info("[tensorfold] nemotron: no {s} in checkpoint; MTP head disabled", .{mtp_file});
+            return;
+        },
+        else => return err,
+    };
     try L.src.add(&ck);
     L.w.mtp = .{
         .enorm = try L.raw("mtp.enorm", try ck.get("layers.0.enorm.weight")),

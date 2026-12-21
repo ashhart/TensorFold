@@ -55,6 +55,10 @@ pub const Options = struct {
     launch_from: []const u8 = "",
 };
 
+pub fn headEnabled(drafts: bool, bolt: bool, has_mtp: bool) bool {
+    return drafts and !bolt and has_mtp;
+}
+
 pub fn usageEnabled(o: Options, bolt: bool, latent: usize) bool {
     return @import("lanes").pocket_usage.enabled(o.slide, o.slide_forget) and !bolt and latent == 0;
 }
@@ -172,8 +176,8 @@ pub fn open(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: [
     const e = try engine.Engine.init(gpa, io, ctx, dir, kernels, .{ .context = o.context, .mtp = o.drafts, .graphs = true, .sampling = null, .segments = o.segments, .carveout = carve, .slide = o.slide, .vision = o.vision, .precision = o.precision, .place = .{ .rank = o.rank, .world = o.tp } });
     errdefer e.deinit();
     if (o.mtp_drafts) |n| if (n >= state.windowRows(e.c)) return error.DraftsPastWindow;
-    // Bolt has no MTP weights; copy drafts use the lane core and the target's ordinary verify windows.
-    const head_enabled = o.drafts and !e.c.bolt;
+    // Bolt and non-MTP checkpoints (e.g. Cascade-3) have no MTP weights; copy drafts still use the lane core.
+    const head_enabled = headEnabled(o.drafts, e.c.bolt, e.w.mtp != null);
     const head: ?*Head = if (head_enabled) try Head.init(e) else null;
     errdefer if (head) |h| h.deinit();
     if (head) |h| try h.capture();
