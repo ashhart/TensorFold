@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Nemotron CUDA: auto-disable the MTP head when a checkpoint omits MTP weights (#11098)
+
 - Preserve completed prefill progress on preempted requests and keep unfinished tool markup inside unclosed thinking.
 
 - Tools: cover every character script in draft_vocab_extend and refuse out-of-vocabulary base ids (#11104)
