@@ -36,6 +36,7 @@ if __package__ in (None, ""):
         write_updated_config,
     )
     from quant_helpers import load_fisher_sensitivities, quantize_best  # type: ignore
+    from moe_shrink import MoeShrinkCache  # type: ignore
     from safetensors_io import (  # type: ignore
         _AUXILIARY_FILES, _DTYPE_SIZES, SafetensorsReader, ShardedSafetensorsWriter,
         TensorMeta, decode_to_f32_bytes, emit_exl3_layer, encode_to_f16_bytes,
@@ -58,6 +59,7 @@ else:
         write_updated_config,
     )
     from .quant_helpers import load_fisher_sensitivities, quantize_best
+    from .moe_shrink import MoeShrinkCache
     from .safetensors_io import (
         _AUXILIARY_FILES, _DTYPE_SIZES, SafetensorsReader, ShardedSafetensorsWriter,
         TensorMeta, decode_to_f32_bytes, emit_exl3_layer, encode_to_f16_bytes,
@@ -81,6 +83,8 @@ def convert_model(
     verbose: bool = True, sequential_qep: bool = False, qep_alpha: float = 0.0, qep_damp: float = 0.05,
     absorb_bias: bool = False, finetune_scales: bool = False, finetune_steps: int = 30,
     block_finetune: bool = False, block_finetune_steps: int = 30,
+    moe_shrink_tau: float = 0.0, moe_shrink_sigma_reg: float = 0.025,
+    moe_shrink_min_rank: Optional[float] = None,
 ) -> Dict[str, Any]:
     """Convert a Hugging Face safetensors checkpoint into a sharded EXL3 checkpoint on Metal/CUDA."""
     src_dir, dst_dir = Path(model_dir), Path(out_dir)
@@ -105,6 +109,13 @@ def convert_model(
         HessianCache(hessian_cache or (dst_dir / ".exl3_qep_cache"))
         if sequential_qep
         else runner.run(src_dir, cache_dir=hessian_cache, target_layers=[l.prefix for l in layers])
+    )
+    moe_shrink: Optional[MoeShrinkCache] = (
+        MoeShrinkCache(
+            cache, [l.prefix for l in layers], tau=moe_shrink_tau,
+            sigma_reg=moe_shrink_sigma_reg, min_entropy_rank=moe_shrink_min_rank,
+        )
+        if (cache is not None and moe_shrink_tau > 0.0 and _np is not None) else None
     )
     fisher_sens = load_fisher_sensitivities(fisher_json) if fisher_json else None
     chan_sens = load_channel_fisher_map(fisher_safetensors)
@@ -204,8 +215,13 @@ def convert_model(
         if qt is not None:
             _record_and_emit(prefix, bits, qt, from_resume=True)
             return
-        loaded = cache.load(prefix) if cache is not None else None
-        h_raw = loaded[0] if loaded is not None else None
+        shrink_info: Dict[str, Any] = {}
+        if moe_shrink is not None:
+            k_dim = shape_2d[1] if transpose_nk else shape_2d[0]
+            h_raw, shrink_info = moe_shrink.load_hessian(prefix, k_hint=k_dim)
+        else:
+            loaded = cache.load(prefix) if cache is not None else None
+            h_raw = loaded[0] if loaded is not None else None
         out_sens = chan_sens.get(prefix)
         has_bias = f"{prefix}.bias" in reader.tensors
         mean_x, x_act, need_wq = _load_postproc_aux(prefix, has_bias, fallback_prefixes)
@@ -235,6 +251,8 @@ def convert_model(
             )
             if need_wq else (None, {})
         )
+        if shrink_info:
+            extra["moe_shrink_mode"] = shrink_info["mode"]
         _record_and_emit(prefix, bits, qt, bias_override_f32=bias_override, extra_report=extra)
 
     def _try_quant_sibling_group(
@@ -263,6 +281,11 @@ def convert_model(
         h_shared = resolve_shared_hessian(cache, parent, kind, prefixes, k)
         if h_shared is None:
             return False
+        sib_shrink_info: Dict[str, Any] = {}
+        if moe_shrink is not None:
+            loaded_0 = cache.load(prefixes[0]) if cache is not None else None
+            n_toks_0 = int(loaded_0[2]) if loaded_0 is not None else 0
+            h_shared, sib_shrink_info = moe_shrink.shrink_shared(prefixes[0], h_shared, n_tokens=n_toks_0)
         for gname, resumed_qt in cached_entries:
             _record_and_emit(gname[:-7], plan[gname], resumed_qt, from_resume=True)
             processed_names.add(gname)
@@ -326,6 +349,8 @@ def convert_model(
             )
             extra["shared_hessian"] = True
             extra["prepared_batch"] = can_batch_prep
+            if sib_shrink_info:
+                extra["moe_shrink_mode"] = sib_shrink_info["mode"]
             _record_and_emit(pfx, bits_list[i], qt, bias_override_f32=bias_override, extra_report=extra)
             processed_names.add(gname)
         return True
@@ -428,13 +453,19 @@ def convert_model(
                             _np.frombuffer(reader.read_slice_f32_bytes(name, (b0 + i) * cnt, cnt), dtype="<f4").reshape(shp).copy()
                             for i in range(len(chunk))
                         ]
-                        hs_loaded = [cache.load(sp.prefix) if cache is not None else None for sp in chunk]
-                        hs_raw = [h[0] if h is not None else None for h in hs_loaded]
+                        if moe_shrink is not None:
+                            h_pairs = [moe_shrink.load_hessian(sp.prefix, k_hint=s0.k) for sp in chunk]
+                            hs_raw = [hp[0] for hp in h_pairs]
+                            sh_infos = [hp[1] for hp in h_pairs]
+                        else:
+                            hs_loaded = [cache.load(sp.prefix) if cache is not None else None for sp in chunk]
+                            hs_raw = [h[0] if h is not None else None for h in hs_loaded]
+                            sh_infos = [{} for _ in chunk]
                         ws_q = [
                             apply_qep_weight(w, s0.transpose_nk, h_r, cache, sp.prefix, qep_alpha, qep_damp)
                             for w, h_r, sp in zip(ws_orig, hs_raw, chunk)
                         ]
-                        hs = [_np.ascontiguousarray(h[0], dtype=_np.float32) for h in hs_loaded] if all(h is not None for h in hs_loaded) else None
+                        hs = [_np.ascontiguousarray(h, dtype=_np.float32) for h in hs_raw] if all(h is not None for h in hs_raw) else None
                         auxs = [_load_postproc_aux(sp.prefix, f"{sp.prefix}.bias" in reader.tensors) for sp in chunk]
                         qts = quantizer.quantize_batch(
                             ws_q, hessians=hs, bits=plan[s0.name], codebook=codebook, transpose_nk=s0.transpose_nk,
@@ -443,7 +474,7 @@ def convert_model(
                             suh_alpha=suh_alpha, per_group_g=per_group_g, intra_tile_weights=intra_tile_weights,
                             block_actorder=block_actorder,
                         )
-                        for sp, qt, w_o, (mx, xa, need_wq) in zip(chunk, qts, ws_orig, auxs):
+                        for sp, qt, w_o, (mx, xa, need_wq), sinfo in zip(chunk, qts, ws_orig, auxs, sh_infos):
                             b_ov, extra = (
                                 postprocess_quantized_layer(
                                     qt, w_o, s0.transpose_nk, _read_bias_f32(sp.prefix), mx, xa,
@@ -451,6 +482,8 @@ def convert_model(
                                 )
                                 if need_wq else (None, {})
                             )
+                            if sinfo:
+                                extra["moe_shrink_mode"] = sinfo["mode"]
                             _record_and_emit(sp.prefix, plan[sp.name], qt, bias_override_f32=b_ov, extra_report=extra)
                     continue
                 for idx, spec in enumerate(specs):
@@ -533,6 +566,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         sequential_qep=args.sequential_qep, qep_alpha=args.qep_alpha, qep_damp=args.qep_damp,
         absorb_bias=args.absorb_bias, finetune_scales=args.finetune_scales, finetune_steps=args.finetune_steps,
         block_finetune=args.block_finetune, block_finetune_steps=args.block_finetune_steps,
+        moe_shrink_tau=args.moe_shrink_tau, moe_shrink_sigma_reg=args.moe_shrink_sigma_reg,
+        moe_shrink_min_rank=args.moe_shrink_min_rank,
     )
     return 0
 
