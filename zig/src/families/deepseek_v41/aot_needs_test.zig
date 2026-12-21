@@ -281,3 +281,43 @@ test "aot-needs: in cone mode the plan lists no variant full mode does not (the 
     try testing.expectEqual(@as(usize, 0), coneOnly(full, full));
     try testing.expectEqual(@as(usize, 0), coneOnly(coned, full)); // the cone also lists every variant full mode lists
 }
+
+test "aot-needs: 3,840-row wide encoder passes require ZERO Triton AOT variants beyond standard 2,048-row AOT set" {
+    const gpa = testing.allocator;
+    const parsed = try std.json.parseFromSlice(struct { kernels: Sigs }, gpa, @embedFile("fixtures/aot-sigs.json"), .{ .ignore_unknown_fields = true, .allocate = .alloc_always });
+    defer parsed.deinit();
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const cfg: Config = .{};
+    const w = try mainWidths(a, &cfg);
+    // Enumerate standard 2,048-row AOT set at 65,536 context (covers both dense and streamed top-k regimes)
+    const set = [_][2][:0]const u8{
+        .{ "TF_DSV41_PREFILL", "cone" },
+        .{ "TF_DSV41_OWN_PREFILL", "1" },
+        .{ "TF_DSV41_PROMPT_TAIL", "verify" },
+        .{ "TF_DSV41_CONTEXT", "65536" },
+        .{ "TF_DSV41_DRAFTS", "0" },
+    };
+    defer for (set) |kv| {
+        _ = env.unsetenv(kv[0]);
+    };
+    for (set) |kv| _ = env.setenv(kv[0], kv[1], 1);
+    const sv = try aot_needs.Served.fromEnv();
+    var n: Needs = .{ .gpa = gpa, .sigs = &parsed.value.kernels };
+    defer n.deinit();
+    var log: std.Io.Writer.Allocating = .init(gpa);
+    defer log.deinit();
+    try aot_needs.enumerate(gpa, &n, &cfg, &w, sv, &log.writer);
+    // Emit 3,840-row encoder segments (start=0, start=32768 streamed) with k4OptionsFor(..., 3840) and GU2
+    var backbone: [64]u32 = undefined;
+    for (backbone[0..cfg.layers], 0..) |*l, i| l.* = @intCast(i);
+    const d0 = try ced.decoderStart(&cfg);
+    var o3 = @import("forward_prefill.zig").k4OptionsFor(sv.o, @import("serve_knobs.zig").wide_rows);
+    o3.gm_v2 = .one;
+    o3.gm_gu2 = true;
+    for ([_]i64{ 0, 32768 }) |start| {
+        const cs = try block_prefill.emitReplay(a, &cfg, &w, o3, backbone[0 .. d0 + 1], 3840, start, .encoder);
+        try testing.expectEqual(@as(usize, 0), try unlisted(a, &n, cs));
+    }
+}

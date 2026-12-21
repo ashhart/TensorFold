@@ -227,6 +227,66 @@ const buffers = @import("buffers.zig");
 const fp = @import("forward_prefill.zig");
 const branches = @import("branches.zig");
 
+fn planResolvedContext(limit: i64) !void {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const aa = arena.allocator();
+    const cfg: Config = .{};
+    const w = try widths(aa);
+    const Empty = struct {
+        fn get(_: []const u8) ?[]const u8 {
+            return null;
+        }
+    };
+    for ([_]pk.PrefillMode{ .cone, .replay }) |mode| {
+        const wide = pk.widePrefillRows(&Empty.get, .exl3, .one, mode, false, null);
+        var group = @import("tp").host.Group.init(1);
+        var rank = group.rank(0);
+        var f = @import("forward.zig").Forward.init(aa, &cfg, &w, .{
+            .gm_v2 = .one,
+            .limit = 65536,
+            .rope_rows = 67584,
+            .stash_rows = try @import("cone.zig").ring(&cfg),
+        }, undefined, rank.iface());
+        var layers: [25]u32 = undefined;
+        for (&layers, 0..) |*l, i| l.* = @intCast(i);
+        f.layers = &layers;
+        var state: fp.State = .{ .mode = mode, .k4 = wide > 0, .k4_rows = wide, .k4_opportunistic = true };
+        f.prefill_state = &state;
+        // Boot resolves the serving context, including a pool clamp, after applying the knobs.
+        f.opts.limit = limit;
+        f.opts.rope_rows = limit + f.opts.prefill_rows;
+        var p: buffers.Plan = .{ .a = aa };
+        try fp.plan(&f, &p, 2048);
+        try testing.expect(p.sizes.count() > 0);
+        try testing.expectEqual(@as(i64, 2048), f.opts.prefill_rows);
+        const enabled = limit >= pk.wide_rows;
+        try testing.expectEqual(enabled, state.k4);
+        try testing.expectEqual(enabled, state.k4_opportunistic);
+        try testing.expectEqual(@as(usize, if (enabled) pk.wide_rows else 2048), fp.segmentRows(&f));
+        const bytes = try fp.workspaceBytes(&f, 2048);
+        try testing.expectEqual(enabled, bytes > 0);
+        // Explicit 4K keeps its admission contract even when automatic wide planning is unavailable.
+        state.k4 = true;
+        state.k4_opportunistic = false;
+        state.k4_rows = pk.pf4k_rows;
+        var wp: buffers.Plan = .{ .a = aa };
+        try testing.expectError(error.BadWindow, @import("forward_prefill_k4.zig").planWorkspace(&f, &wp, 2048, &layers));
+    }
+}
+
+test "automatic wide workspace: resolved context 3072 retains baseline planning" {
+    try planResolvedContext(3072);
+}
+
+test "automatic wide workspace: resolved context 3839 retains baseline planning" {
+    try planResolvedContext(3839);
+}
+
+test "automatic wide workspace: resolved context 3840 enables wide planning" {
+    try planResolvedContext(3840);
+}
+
 test "TF_DSV41_PF_4K adds no byte to the forward's buffer plan: the 4K program's own roles are its workspace's, the rest the 2K plan's at their sizes" {
     // the forward's options under 4K are its 2K ones (the knob apply step leaves them); 4K segments use k4Options
     try planWithin(.{ .gm_v2 = .one, .limit = 1 << 20, .rope_rows = (1 << 20) + 2048, .index_budget = 64 << 20, .taps = true });
@@ -321,7 +381,7 @@ fn shared4k(aa: std.mem.Allocator, p2: *const buffers.Plan, p4: *const buffers.P
     }
 }
 
-test "TF_DSV41_GM_GU2: 0 / 1, and a 4,096-row segment's gate / up at GU2 over its own 128-member plan, down unchanged" {
+test "TF_DSV41_GM_GU2: 0 / 1, and wide >=3,072-row segments (3,840 & 4,096) use GU2 over a 128-member plan, down unchanged" {
     Fake.pairs = &.{};
     try testing.expect(!try pk.gmGu2(&Fake.get));
     Fake.pairs = &.{.{ "TF_DSV41_GM_GU2", "1" }};
@@ -338,10 +398,10 @@ test "TF_DSV41_GM_GU2: 0 / 1, and a 4,096-row segment's gate / up at GU2 over it
     const four: block.Options = .{ .gm_v2 = .one, .limit = 1 << 16, .rope_rows = (1 << 16) + 2048, .pf4k = true, .prefill_rows = 4096 };
     var on_o = four;
     on_o.gm_gu2 = true;
-    for ([_]i64{ 2048, 4096 }) |n| {
+    for ([_]i64{ 2048, 3840, 4096 }) |n| {
         const off = try bp.emitPrefill(aa, &cfg, &w, four, &layers, n, 0, false);
         const gu2 = try bp.emitPrefill(aa, &cfg, &w, on_o, &layers, n, 0, false);
-        if (n < 4096) { // a 2K segment: the knob changes nothing
+        if (n < 3072) { // a 2K segment: the knob changes nothing
             try sameCalls(off, gu2, 1);
             continue;
         }
@@ -376,6 +436,45 @@ test "TF_DSV41_GM_GU2: 0 / 1, and a 4,096-row segment's gate / up at GU2 over it
         try testing.expectEqual(layers.len, gu);
         try testing.expectEqual(layers.len, dn);
     }
+}
+
+test "auto-3840 wide encoder workspace shares s.stage.* (RING=4096) with 2K forward plan and stays smaller than 4K" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const aa = arena.allocator();
+    const cfg: Config = .{};
+    const w = try widths(aa);
+    var enc: [21]u32 = undefined;
+    for (&enc, 0..) |*l, i| l.* = @intCast(i);
+    const base: block.Options = .{ .gm_v2 = .one, .gm_gu2 = true, .limit = 1 << 20, .rope_rows = (1 << 20) + 2048, .index_budget = 64 << 20, .taps = true };
+    const o3840 = fp.k4OptionsFor(base, pk.wide_rows);
+    const o4096 = fp.k4Options(base);
+    var p2: buffers.Plan = .{ .a = aa };
+    var p3: buffers.Plan = .{ .a = aa };
+    var p4: buffers.Plan = .{ .a = aa };
+    for ([_]i64{ 0, (1 << 20) - 4096 - 1 }) |start| {
+        try p2.add(try bp.emitReplay(aa, &cfg, &w, base, &enc, 2048, start + 2048, .encoder));
+        try p3.add(try bp.ownCalls(aa, try bp.emitReplay(aa, &cfg, &w, o3840, &enc, pk.wide_rows, start, .encoder), fp.K4.tag));
+        try p4.add(try bp.ownCalls(aa, try bp.emitReplay(aa, &cfg, &w, o4096, &enc, pk.pf4k_rows, start, .encoder), fp.K4.tag));
+    }
+    var keep3: bp.Keep = .empty;
+    var wp3: buffers.Plan = .{ .a = aa };
+    for (p3.sizes.keys(), p3.sizes.values()) |k, v| try wp3.sizes.put(aa, k, v);
+    try fp.k4Trim(aa, &wp3, &p2, &keep3);
+    var keep4: bp.Keep = .empty;
+    var wp4: buffers.Plan = .{ .a = aa };
+    for (p4.sizes.keys(), p4.sizes.values()) |k, v| try wp4.sizes.put(aa, k, v);
+    try fp.k4Trim(aa, &wp4, &p2, &keep4);
+    // RING stays 4096 at 3840 rows (3840 + 127 = 3967 <= 4096), so s.stage.* is shared with zero extra bytes!
+    try testing.expect(keep3.contains("s.stage.v") and keep3.contains("s.stage.s"));
+    try testing.expect(!keep4.contains("s.stage.v") and !keep4.contains("s.stage.s"));
+    try testing.expect(keep3.contains("L.ix.stream") and keep3.contains("L.ix.keys"));
+    const k4 = @import("forward_prefill_k4.zig");
+    const ws3 = k4.planBytes(&wp3);
+    const ws4 = k4.planBytes(&wp4);
+    const raw3 = k4.planBytes(&p3);
+    try testing.expect(raw3 >= ws3 + (400 << 20));
+    try testing.expect(ws3 + (100 << 20) < ws4);
 }
 
 test {
