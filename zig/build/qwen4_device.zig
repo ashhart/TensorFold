@@ -41,3 +41,15 @@ pub fn deviceCore(b: *std.Build, target: std.Build.ResolvedTarget, lanes: *std.B
     core.addImport("core", core); // exl3_projection reads exl3_load and exl3_format through `@import("core")`
     return core;
 }
+
+/// Focused device gate links only Qwen4's runner while importing the actual native CUDA engine.
+pub fn cuda(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, runtime: *std.Build.Module, core: *std.Build.Module, family: *std.Build.Module, lanes: *std.Build.Module) void {
+    const root = b.createModule(.{ .root_source_file = b.path("zig/tests/cuda/qwen4_device_main.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{
+        .{ .name = "cuda", .module = runtime },
+        .{ .name = "core", .module = core },
+        .{ .name = "qwen4", .module = family },
+        .{ .name = "lanes", .module = lanes },
+    } });
+    const exe = b.addExecutable(.{ .name = "tf-qwen4-cuda-device", .root_module = root });
+    b.step("compile-qwen4-cuda-device", "Install the focused Qwen4 CUDA device gate").dependOn(&b.addInstallArtifact(exe, .{}).step);
+}

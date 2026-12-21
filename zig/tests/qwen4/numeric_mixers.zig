@@ -9,12 +9,27 @@ pub fn delta(g: *n.G, w: n.Model.Linear, state: anytype, layer: usize, x: n.Tens
     const c = g.c;
     const l = state.layout.layers[layer];
     const conv = n.view(u16, try state.current(l.conv));
-    const recurrent = n.view(f32, try state.current(l.recurrent));
+    const split = state.hasFrameRotation();
+    const recurrent_base = if (split) try state.recurrentCurrent(l.recurrent) else try state.current(l.recurrent);
+    if (split) {
+        const recurrent_bytes = state.frameRotation().?.recurrent_bytes;
+        const trace_bytes = try std.math.mul(usize, state.window, recurrent_bytes);
+        const diagnostic_budget = try @TypeOf(state.backend.*).allocationBytes(trace_bytes);
+        try state.ensureTraceRecurrent(x.rows, recurrent_bytes, diagnostic_budget);
+        if (state.commitsArbitraryPrefix() and x.rows > 1)
+            try state.saveGdnProjection(layer, x.rows, .{ .buffer = x.buffer, .offset = x.offset, .len = try x.bytes() });
+    }
     const cw = n.vector(w.conv);
     const nw = n.vector(w.norm.buffer);
     const alog = n.vector(w.alog);
     const dt = n.vector(w.dt);
     for (0..x.rows) |r| {
+        const recurrent_view = if (split) try state.traceRecurrentRow(l.recurrent, r) else recurrent_base;
+        const recurrent = n.view(f32, recurrent_view);
+        if (split) {
+            const previous = if (r == 0) recurrent_base else try state.traceRecurrentRow(l.recurrent, r - 1);
+            @memcpy(recurrent, n.view(f32, previous));
+        }
         const p = n.row(x, r);
         const front = try g.a.alloc(f32, c.convWidth());
         for (front, 0..) |*out, i| {
@@ -69,9 +84,15 @@ pub fn delta(g: *n.G, w: n.Model.Linear, state: anytype, layer: usize, x: n.Tens
             }
         }
         @memcpy(n.view(u16, try state.row(r, l.conv)), conv);
-        @memcpy(n.view(f32, try state.row(r, l.recurrent)), recurrent);
+        if (!split) @memcpy(n.view(f32, try state.row(r, l.recurrent)), recurrent);
         try trace.note(g, layer, "linear_attn", "conv_tail", conv, .bf16, r);
         try trace.note(g, layer, "linear_attn", "recurrent", recurrent, .f32, r);
+    }
+    if (split) {
+        const source = try state.traceRecurrentRow(l.recurrent, x.rows - 1);
+        const dest = try state.recurrentSpare(l.recurrent);
+        try state.backend.copy(dest.buffer, dest.offset, source.buffer, source.offset, source.len);
+        state.noteRecurrentD2DCopy(source.len, .commit);
     }
 }
 fn normalized(g: *n.G, x: []const u16, w: n.Model.Norm, pos: usize) ![]u16 {

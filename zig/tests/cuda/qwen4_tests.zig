@@ -17,22 +17,55 @@ pub const Loader = struct {
 fn read(_: *B, buffer: B.Buffer, out: []u8) !void {
     try buffer.download(0, out);
 }
+fn reportGdnResources(gpu: check.Gpu) !void {
+    var module = try C.Module.load(gpu.d, C.kernels.qwen4_gdn);
+    defer module.unload();
+    const function = try module.function("qwen4_gdn_chain");
+    const active_ctas = try function.occupancy(1024, 0);
+    std.debug.print(
+        "QWEN4_GDN_LIVE sm_{d}: block=1024, active_ctas_per_sm={d}, registers_per_thread={d}, local_bytes_per_thread={d}, static_shared_bytes={d}, max_threads_per_block={d}\n",
+        .{
+            try gpu.ctx.capability(),
+            active_ctas,
+            try function.attribute(.num_regs),
+            try function.attribute(.local_size_bytes),
+            try function.attribute(.shared_size_bytes),
+            try function.attribute(.max_threads_per_block),
+        },
+    );
+}
 pub fn run(gpu: check.Gpu) !void {
     if (!C.kernels.available) return error.BuiltWithoutKernels;
     return execute(gpu);
 }
 pub fn execute(gpu: check.Gpu) !void {
     std.debug.print("QWEN4_DEVICE cuda sm_{d}\n", .{try gpu.ctx.capability()});
+    try reportGdnResources(gpu);
     var stream = try C.Stream.init(gpu.d, true);
     defer stream.deinit();
     var b: B = .{ .driver = gpu.d, .context = gpu.ctx, .stream = stream };
     var d = try D.load(&b, 32, 32, 2, C.kernels.sample, C.kernels.torch_argmax);
     var closed = false;
     defer if (!closed) d.close() catch {};
-    try @import("qwen4_hcn_upmix.zig").run(gpu.gpa, &b, Loader{});
-    const nodes = try F.node_gate.run(G, read, gpu.gpa, gpu.io, &b, Loader{}, .nodes);
+    @import("qwen4_hcn_upmix.zig").run(gpu.gpa, &b, Loader{}) catch |err| {
+        std.debug.print("FAIL qwen4 CUDA HCN kernel gate error={t}\n", .{err});
+        return err;
+    };
+    const nodes = F.node_gate.run(G, read, gpu.gpa, gpu.io, &b, Loader{}, .nodes) catch |err| {
+        std.debug.print("FAIL qwen4 CUDA baseline node gate error={t}\n", .{err});
+        return err;
+    };
     if (nodes.different != 0) return error.Qwen4NodeMismatch;
-    try F.device_gate.Gate(G, D, @import("lanes"), read).runAll(gpu.gpa, gpu.io, &b, Loader{}, &d);
+    std.debug.print("PASS qwen4 CUDA baseline node oracle: {d} storage node rows checked with frame rotation disabled\n", .{nodes.checked});
+    F.device_gate.Gate(G, D, @import("lanes"), read).runAll(gpu.gpa, gpu.io, &b, Loader{}, &d) catch |err| {
+        std.debug.print("FAIL qwen4 CUDA resident device gate error={t}\n", .{err});
+        return err;
+    };
+    std.debug.print("PASS qwen4 CUDA resident device reference: frame rotation explicitly disabled\n", .{});
+    F.device_gate.Gate(G, D, @import("lanes"), read).runFrameRotation(gpu.gpa, gpu.io, &b, Loader{}, &d) catch |err| {
+        std.debug.print("FAIL qwen4 CUDA recurrent-frame gate error={t}\n", .{err});
+        return err;
+    };
     try d.close();
     closed = true;
 }

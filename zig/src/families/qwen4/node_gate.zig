@@ -33,17 +33,35 @@ pub fn runRows(
     const file = try fixture.Fixture.open(a, io);
     defer file.close();
     var p: @import("config.zig").Problem = .{};
-    const e = try E.open(a, io, file.path, b, .{ .capacity = 32, .window = 16, .streams = 2, .budget = std.math.maxInt(u64) }, &p, loader);
+    b.drain() catch |err| {
+        std.debug.print("QWEN4_NODE_GATE_STAGE pre_open_drain error={t}\n", .{err});
+        return err;
+    };
+    const e = E.open(a, io, file.path, b, .{ .capacity = 32, .window = 16, .streams = 2, .budget = std.math.maxInt(u64), .frame_rotation = .disabled }, &p, loader) catch |err| {
+        std.debug.print("QWEN4_NODE_GATE_STAGE open error={t}\n", .{err});
+        return err;
+    };
     defer e.close() catch {};
     var snapshots: capture.Capture(G.Storage, read) = .{ .a = a, .backend = b };
     defer snapshots.close() catch {};
     const doc = try std.json.parseFromSlice(capture.Oracle, a, reference, .{ .ignore_unknown_fields = true });
     defer doc.deinit();
-    const slot = try e.lease();
+    const slot = e.lease() catch |err| {
+        std.debug.print("QWEN4_NODE_GATE_STAGE lease error={t}\n", .{err});
+        return err;
+    };
     e.trace = snapshots.sink();
     e.gpu.trace = snapshots.sink();
-    try e.forward(&.{.{ .state = &slot.state, .tokens = ids }}, E.NoDraw{}, &p);
-    try b.drain();
+    e.forward(&.{.{ .state = &slot.state, .tokens = ids }}, E.NoDraw{}, &p) catch |err| {
+        std.debug.print("QWEN4_NODE_GATE_STAGE forward error={t}, rows={d}, capacity={d}, layers={d}, experts={d}, plan_rows={d}\n", .{
+            err, ids.len, e.o.capacity, e.c.layers, e.c.experts, e.plan.rows,
+        });
+        return err;
+    };
+    b.drain() catch |err| {
+        std.debug.print("QWEN4_NODE_GATE_STAGE drain error={t}\n", .{err});
+        return err;
+    };
     e.trace = null;
     e.gpu.trace = null;
     if (ids.len == 2 and ids[0] == 3 and ids[1] == 5) {
@@ -56,8 +74,17 @@ pub fn runRows(
     }
     const profile = if (@hasDecl(@TypeOf(loader), "node_profile")) @TypeOf(loader).node_profile else "Metal scalar nodes and FP32 probabilities";
     if (verbose) std.debug.print("QWEN4_REFERENCE {s}: strict storage nodes\n", .{profile});
-    const result = try snapshots.report(doc.value, say);
-    try e.keep(slot, ids.len);
-    try e.release(slot);
+    const result = snapshots.report(doc.value, say) catch |err| {
+        std.debug.print("QWEN4_NODE_GATE_STAGE compare error={t}\n", .{err});
+        return err;
+    };
+    e.keep(slot, ids.len) catch |err| {
+        std.debug.print("QWEN4_NODE_GATE_STAGE keep error={t}\n", .{err});
+        return err;
+    };
+    e.release(slot) catch |err| {
+        std.debug.print("QWEN4_NODE_GATE_STAGE release error={t}\n", .{err});
+        return err;
+    };
     return result;
 }

@@ -14,6 +14,7 @@ pub const B = struct {
     verify_projection: bool = false,
     saw_verify_projection: bool = false,
     fail_alloc: usize = 0, // tests: the allocation that would be number `fail_alloc` fails (0: none)
+    fail_copy_at: usize = 0, // tests: fail this queued copy number (0: none)
     copies: usize = 0,
     writes: usize = 0,
     mapped_bytes: usize = 0,
@@ -57,6 +58,7 @@ pub const B = struct {
     }
     pub fn copy(b: *B, to: Buffer, to_off: usize, from: Buffer, from_off: usize, n: usize) !void {
         b.copies += 1;
+        if (b.fail_copy_at == b.copies) return error.PlantedCopy;
         @memcpy(to[to_off..][0..n], from[from_off..][0..n]);
     }
     pub fn read(b: *B, from: Buffer, off: usize, out: []u8) !void {

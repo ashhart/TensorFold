@@ -75,3 +75,5 @@ zig/src/core/lane_host_run.zig	36c079991772129abc3f3cb63876bf2b2057729a66461a819
 zig/kernels/cuda/glm_glue.cu	0d233bee137223b133c1a230ca15433bee754d66439045624329d8850d3b99c4	0	#10470: opt-in TF_GLM_OVN_MLA_FUSEMERGE kernels (default off, existing launches unchanged)
 zig/src/core/weight_only_wide_metal_impl.zig	9250321104834d65ee711dfe9e6b8bbb0de2843a70381109f7977eb7871c80e3	0	#7594: forward opt-in TF_WO_* policy; default off unchanged
 zig/src/platform/environment_test.zig	31622685a431441d09aa1d839e41929aff2e1a3c338935e4c3d0a59de08d1728	0	active-kv-ssd-spill: append valid cases for opt-in TF_ACTIVE_KV_SSD_SPILL and TENSORFOLD_ROWS_SYNC
+zig/src/families/qwen4/metal_gpu.zig	0a931be72a538f747fad582bda26b554086e99ae5839da3a959aba53745ad1ff	0	#6556: opt-in recurrent-frame accessors and environment registry
+zig/src/platform/environment.zig	9063ef334e2bded6de7418c5e8602d5bd185033b2299ff637a5ec8920658514f	0	#6556: opt-in recurrent-frame accessors and environment registry
