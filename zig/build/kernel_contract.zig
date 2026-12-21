@@ -152,6 +152,7 @@ pub fn hostTests(b: *std.Build, family: *std.Build.Step) void {
             .{ .name = "contract", .module = contract },
             .{ .name = "inkling2_metal", .module = @import("inkling2_sources.zig").standalone(b, b.graph.host, .debug) },
             .{ .name = "inkling2_exl3_metal", .module = @import("inkling2_sources.zig").exl3(b, b.graph.host, .debug) },
+            .{ .name = "nemochonk_metal", .module = b.createModule(.{ .root_source_file = b.path("zig/kernels/metal/nemochonk/sources.zig") }) },
             .{ .name = "metal", .module = mapping_stub },
             .{ .name = "tensorfold", .module = mapping_tf },
             .{ .name = "kernel_sources", .module = mapping_stub },
@@ -271,6 +272,7 @@ pub fn metalRootImports(b: *std.Build, engine: *std.Build.Module, root: *std.Bui
     root.addImport("w4a8_nax", w4Module(b, root.resolved_target orelse b.graph.host, .Debug, root.import_table.get("metal").?, root.import_table.get("kernel_sources").?));
     inline for (.{ "inkling2_metal", "inkling2_exl3_metal", "inkling2_glue_plan", "inkling2_loop_plan", "inkling2_small_ops_plan" }) |name| root.addImport(name, engine.import_table.get(name).?);
     root.addImport("inkling2_runtime_plan", runtimePlan(b, engine.import_table.get("inkling2_glue_plan").?));
+    root.addImport("nemochonk_metal", b.createModule(.{ .root_source_file = b.path("zig/kernels/metal/nemochonk/sources.zig") }));
     root.addImport("mlx_tf_kernels", b.createModule(.{ .root_source_file = b.path("engines/mlx_tf/kernels/embed.zig") }));
     root.addImport("mlx_tf_tfq5_tables", b.createModule(.{ .root_source_file = b.path("engines/mlx_tf/src/tfq5_tables.zig") }));
     root.addImport("nemochonk_wide_sources", nemochonkWideSources(b));
@@ -310,6 +312,7 @@ pub fn metal(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
             .{ .name = "masked_sources", .module = b.createModule(.{ .root_source_file = b.path("zig/masked_value_sources.zig"), .imports = &.{.{ .name = "kernel_sources", .module = sources }} }) },
             .{ .name = "inkling2_metal", .module = inkling2_metal },
             .{ .name = "inkling2_exl3_metal", .module = inkling2_exl3_metal },
+            .{ .name = "nemochonk_metal", .module = b.createModule(.{ .root_source_file = b.path("zig/kernels/metal/nemochonk/sources.zig") }) },
             .{ .name = "inkling2_glue_plan", .module = inkling2_glue_plan },
             .{ .name = "inkling2_loop_plan", .module = inkling2_loop_plan },
             .{ .name = "inkling2_tree_plan", .module = inkling2_tree_plan },
