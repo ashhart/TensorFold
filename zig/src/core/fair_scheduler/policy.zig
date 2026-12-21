@@ -30,7 +30,24 @@ pub const PolicyError = error{
     InvalidStarvationAge,
     InvalidChunkCap,
     InvalidLocalityUnit,
+    InvalidInteractiveReserve,
 };
+
+/// CLI flag name for reserving a hard interactive (P0) slot floor.
+pub const reserve_interactive_slots_flag = "--reserve-interactive-slots";
+
+/// Parses a non-negative integer value for `--reserve-interactive-slots`.
+pub fn parseReserveInteractiveSlots(value: []const u8) PolicyError!usize {
+    if (value.len == 0) return error.InvalidInteractiveReserve;
+    return std.fmt.parseInt(usize, value, 10) catch error.InvalidInteractiveReserve;
+}
+
+/// Parses `--reserve-interactive-slots=N` if the argument carries that prefix, else returns null.
+pub fn parseReserveInteractiveSlotsArg(arg: []const u8) PolicyError!?usize {
+    const prefix = reserve_interactive_slots_flag ++ "=";
+    if (!std.mem.startsWith(u8, arg, prefix)) return null;
+    return try parseReserveInteractiveSlots(arg[prefix.len..]);
+}
 
 pub const ClassPolicy = struct {
     weight: u64,
@@ -61,10 +78,13 @@ pub const Config = struct {
     age_weight: u64 = 16,
     classes: [PriorityClass.count]ClassPolicy = default_classes,
     locality: LocalityPolicy = .{},
+    reserve_interactive_slots: usize = 0,
+    interactive_idle_loan_ticks: u64 = 0,
 
     pub fn validate(self: Config) PolicyError!void {
         if (self.max_queued == 0) return error.InvalidCapacity;
         if (self.max_running == 0 or self.max_running > self.max_queued) return error.InvalidParallel;
+        if (self.reserve_interactive_slots > self.max_running) return error.InvalidInteractiveReserve;
         if (self.step_token_budget == 0) return error.InvalidTokenBudget;
         if (self.fair_scale == 0) return error.InvalidFairScale;
         if (self.max_vtime_lead == 0) return error.InvalidVtimeLead;
