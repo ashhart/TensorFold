@@ -18,6 +18,7 @@ pub const rules = [_]Rule{
     .{ .name = "TF_CUDA_VMM_SLEEP_WAKE", .scope = .cuda, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0; 1 is refused until a server endpoint drives GPU sleep/wake)" },
     .{ .name = "TF_QWEN35_CUDA_TAIL", .scope = .cuda, .kind = .flag, .blank_default = false, .forms = "0 or 1 (retain an existing Qwen CUDA prompt cut on a single device, default 0)" },
     .{ .name = "TF_QWEN35_CUDA_ANCHOR", .scope = .cuda, .kind = .flag, .blank_default = false, .forms = "0 or 1 (one aligned suffix checkpoint for a raw Qwen CUDA prompt, default 0)" },
+    .{ .name = "TF_QWEN35_CUDA_FORK_PREFILL", .scope = .cuda, .kind = .flag, .blank_default = false, .forms = "0 or 1 (share a natural-grid in-flight prompt checkpoint on dense Qwen CUDA; default 0)" },
     .{ .name = "TF_QWEN35_CUDA_INLINE", .scope = .cuda, .kind = .flag, .blank_default = false, .forms = "0 or 1 (take that checkpoint within one Qwen CUDA prompt pass, default 0)" },
     .{ .name = "TF_GLM_ROUTED_NAX_WIDE", .scope = .metal, .kind = .flag, .forms = "0 or 1 (default 0; 1 routes GLM prompt experts at 5, 6 and 8 bits through the group products)" },
     .{ .name = "TF_LOAD_PREFETCH", .scope = .common, .kind = .size, .max = 16, .blank_default = false, .forms = "a whole reader-thread count from 0 to 16 (unset: the caller's default)" },

@@ -75,6 +75,7 @@ pub const Host = struct { // One loaded model behind the lane host: everything t
     startup: []u8 = &.{},
     lone: ?LoneRun = null, // the family's driver for a lone drafted stream, called with `family`
     store: ?*api.prompt_cache.Store = null, // kept Nemotron states; null when the budget is 0
+    discover_raw_grid: bool = false,
     kv: kv_pages.Watch = .{}, // what the load ledger hears of the KV pool (cuda_kv_pool.zig)
     kv_count: ?*@import("core").kv_pool.Pool = null, // the paged pool the lane host's ledger admits (#1943)
     kv_plan: ?@import("cuda_ledger.zig").Plan = null, // the KV ledger's budget and cost, read by the lane host
@@ -406,6 +407,12 @@ fn openWith(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, asked: a
     errdefer gpa.free(h.startup);
     try @import("cuda_host_store.zig").open(h, F, gpa, loaded, o, a, io, g, kernels, kept, cache, share);
     errdefer if (h.store) |store| kv_pages.closeStore(gpa, store);
+    if (comptime F == qwen35.native) {
+        h.discover_raw_grid = try platform.environment.read(bool, "TF_QWEN35_CUDA_FORK_PREFILL", false) and
+            h.store != null and loaded.prompt_rows == F.snap_grid and streams > 1 and o.tp == 1 and
+            o.vision == null and o.drafter == null and served.source == null and !o.slide and
+            !o.kv8 and !o.prompt_int8 and o.loops == null and !o.remote_prefill.on() and o.remote_prefill.produce == null;
+    }
     if (!try @import("cuda_produce.zig").attach(h, F, gpa, loaded, o, a, if (stamps) |*b| b else null, problem)) return null;
     errdefer if (h.produce) |x| x.stop();
     if (comptime @hasDecl(F, "share_attach")) if (store_limit) |limit| {
@@ -567,27 +574,6 @@ test {
     _ = @import("cuda_pool_after_warmup.zig");
     _ = @import("clef_ranks.zig"); // the Clef-2 split's handshake, refusal and weight-digest tests
     _ = @import("clef_precision.zig");
-}
-test "Learner ownership: actual native close drains Nemotron before any source, trainer or parent free" {
-    try @import("nemotron_trainer_test.zig").run(Host, Host.serve, Host.close, false);
-}
-test "Learner ownership: direct Nemotron trainer destruction drains before its first owner free" {
-    try @import("nemotron_trainer_test.zig").run(Host, Host.serve, Host.close, true);
-}
-test "Save recovery: real native close drains the accepted trainer before any child or parent is released" {
-    try @import("trainer_close_test.zig").run(Host, Host.serve, Host.close);
-}
-test "Save recovery: real native close drains the dense trainer before any child or parent is released" {
-    try @import("dense_trainer_close_test.zig").run(Host, Host.serve, Host.close);
-}
-test "slide admission: cuda refuses before checkpoint or device access" {
-    try @import("slide_open_test.zig").omni(open);
-}
-test "qwen3 on CUDA refuses the flags it does not serve by name, before any checkpoint or device access" {
-    try @import("cuda_qwen3_test.zig").flags(open);
-    try @import("cuda_qwen3_test.zig").kernels(open);
-}
-test {
     _ = @import("copy_drafts_cuda_test.zig");
     _ = @import("glm_mtp_depth_cuda_test.zig");
     _ = cuda_families;
@@ -596,4 +582,19 @@ test {
     _ = @import("cuda_slide_audit_test.zig"); // every model type learns or refuses --slide by name
     _ = @import("cuda_lifecycle_test.zig");
     _ = @import("day0_cuda.zig");
+}
+test "Learner ownership: Nemotron close and direct trainer destruction drain before owner free" {
+    try @import("nemotron_trainer_test.zig").run(Host, Host.serve, Host.close, false);
+    try @import("nemotron_trainer_test.zig").run(Host, Host.serve, Host.close, true);
+}
+test "Save recovery: real native close drains accepted and dense trainers before release" {
+    try @import("trainer_close_test.zig").run(Host, Host.serve, Host.close);
+    try @import("dense_trainer_close_test.zig").run(Host, Host.serve, Host.close);
+}
+test "slide admission: cuda refuses before checkpoint or device access" {
+    try @import("slide_open_test.zig").omni(open);
+}
+test "qwen3 on CUDA refuses the flags it does not serve by name, before any checkpoint or device access" {
+    try @import("cuda_qwen3_test.zig").flags(open);
+    try @import("cuda_qwen3_test.zig").kernels(open);
 }
