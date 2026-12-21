@@ -37,6 +37,7 @@ pub fn serve(h: anytype, io: std.Io, facts: lanes.Model, rows: u32, info: api.In
     h.host.explain = explain;
     h.host.health = @import("cuda_readiness.zig").source(h);
     h.host.cache = h.store;
+    h.host.prefix.discover_raw_grid = h.discover_raw_grid and h.core.backend.chunk_invariant;
     if (h.prompts) |p| {
         h.host.page_disk = p.store.disk;
         h.host.disk.shared = &p.store; // TF_KV_SHARE: flushes, imprint asks and moved weights reach it

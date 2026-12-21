@@ -4,6 +4,7 @@ const LaneHost = @import("lane_host.zig").LaneHost;
 const Job = LaneHost.Job;
 const Room = @import("prompt_cache_reserve.zig").Room;
 const Waiting = @import("lane_host_prefix.zig").Waiting;
+const Share = @import("lane_host_fill.zig").Share;
 
 fn eligible(j: *const Job) bool {
     const r = j.request;
@@ -38,6 +39,11 @@ fn candidate(h: *LaneHost, s: *pc.Store, leader: *Job, follower: *Job, least: u3
     if (!leader.started or leader.prefilled != null or leader.fork_mark or !eligible(leader)) return 0;
     const l = leader.request;
     const r = follower.request;
+    if (h.prefix.discover_raw_grid) {
+        // Retain an existing cold cut. Request starts and a capped visit can move the forward boundary.
+        if (l.chunks.len != 0 or r.chunks.len != 0 or @max(l.prompt.len, r.prompt.len) >= Share.default_arm_rows) return 0;
+        if (h.share.policy != .stock or h.share.rows != 0 or (h.share.p < 1 and !h.share.defaulted)) return 0;
+    }
     if (l.cacheSalt() != r.cacheSalt()) return 0;
     const stream = &leader.stream;
     if (stream.reuse.pulled or stream.reuse.remote or stream.reuse.hook == null or leader.key.len != 0) return 0;
