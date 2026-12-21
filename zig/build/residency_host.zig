@@ -32,7 +32,10 @@ pub fn steps(b: *std.Build) void {
     const wait_sys = b.createModule(.{ .root_source_file = b.path("zig/src/platform/sys.zig"), .target = b.graph.host, .link_libc = true });
     const wait_mod = b.createModule(.{ .root_source_file = b.path("zig/src/metal/metal4_wait.zig"), .target = b.graph.host, .link_libc = true, .imports = &.{.{ .name = "sys", .module = wait_sys }} });
     b.step("test-metal4-wait-host", "Metal 4 opt-in event spin-wait bounds without a device").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = wait_mod })).step);
-    const recording = b.createModule(.{ .root_source_file = b.path("zig/residency_recording_metal.zig"), .target = b.graph.host });
+    const recording = b.createModule(.{ .root_source_file = b.path("zig/residency_recording_metal.zig"), .target = b.graph.host, .link_libc = true });
+    if (b.graph.host.result.os.tag == .macos) recording.linkSystemLibrary("objc", .{});
+    const recording_api_run = b.addRunArtifact(b.addTest(.{ .root_module = recording, .filters = &.{"residency recording metal:"} }));
+    residency.dependOn(&recording_api_run.step);
     const lanes = b.createModule(.{ .root_source_file = b.path("zig/src/core/lanes/lanes.zig"), .target = b.graph.host, .link_libc = true });
     // the prompt cache's budget over the same residency limits, so its no-footprint branch runs off macOS too
     const api = b.createModule(.{ .root_source_file = b.path("zig/src/core/engine_api.zig"), .target = b.graph.host, .link_libc = true, .imports = &.{.{ .name = "lanes", .module = lanes }} });
