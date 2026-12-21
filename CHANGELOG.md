@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Core scheduler & governor: add async prefix hashing, Little's-law tuner, cooperative P0 slot preemption, and exact rapid-drop memory governor
+
 - Cluster UX: add tensorfold cluster pair and cluster up commands for guided multi-node setup
 
 - Add opt-in Linux `oom_score_adj` support via `TF_OOM_SCORE_ADJ` and `--oom-score-adj`.
