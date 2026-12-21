@@ -46,6 +46,7 @@ MANAGED = {"--host": "TensorFold Web sets it (Settings, Share on the network)", 
            "--no-thinking": "Thinking in Settings", "--dashboard": "TensorFold Web turns it on",
            "--cortheon": "Web research in Settings, which says what leaves the machine",
            "--myelin": "Myelin self-evolving kernels in Settings",
+           "--allow-myelin-install": "HTTP kernel install must be enabled on the server CLI, never via extra_args",
            # a config file can hold any serve flag, the ones above and the secret and learning ones among them
            "--config": "a config file could set the flags TensorFold Web keeps to itself; add its flags here one by one"}
 # Living Weights: learning is turned on by TensorFold Web for a copy that learns, bound to loopback; never by hand

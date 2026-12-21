@@ -67,7 +67,7 @@ pub fn install(srv: *Server, conn: *Conn, a: Allocator) void {
     const ma = srv.engine.myelinApi() orelse return conn.sendJson(501, disabled_json);
     const has_store = if (srv.keys) |k| k.enabled() else false;
     const auth_ok = (conn.auth_enabled or has_store) and (!has_store or conn.key_label != null);
-    if (installRefusal(auth_ok, conn.key_scopes)) |body| return conn.sendJson(403, body);
+    if (installRefusal(srv.config.allow_myelin_install, auth_ok, conn.key_scopes)) |body| return conn.sendJson(403, body);
     const val = switch (json.parse(a, if (raw.len == 0) "{}" else raw) catch return conn.sendJson(500, "{\"error\":\"out of memory\"}")) {
         .ok => |v| v,
         .err => return conn.sendJson(400, "{\"error\":\"invalid JSON body\"}"),
@@ -287,8 +287,9 @@ pub fn reset(srv: *Server, conn: *Conn, a: Allocator) void {
     conn.sendJson(200, if (clear_cache) "{\"ok\":true,\"clear_cache\":true}" else "{\"ok\":true,\"clear_cache\":false}");
 }
 
-/// An installed kernel runs inside the serving process with its memory, so only an admin key on a keyed server may.
-pub fn installRefusal(auth_enabled: bool, scopes: @import("auth_scope.zig").Scopes) ?[]const u8 {
+/// An installed kernel runs inside the serving process with its memory, so it requires opt-in and an admin key.
+pub fn installRefusal(allow_install: bool, auth_enabled: bool, scopes: @import("auth_scope.zig").Scopes) ?[]const u8 {
+    if (!allow_install) return "{\"error\":{\"code\":\"myelin_install_disabled\",\"message\":\"installing a kernel via HTTP is disabled by default; start the server with --allow-myelin-install along with API keys and an admin key\"}}";
     if (!auth_enabled) return "{\"error\":{\"code\":\"keys_required\",\"message\":\"installing a kernel needs API keys: it runs inside the serving process\"}}";
     if (!scopes.admin) return "{\"error\":{\"code\":\"admin_required\",\"message\":\"installing a kernel needs an admin key\"}}";
     return null;

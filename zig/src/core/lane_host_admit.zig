@@ -72,7 +72,7 @@ pub fn refused(h: *LaneHost) ?usize {
     const a = h.info_.admit orelse return null;
     if (a.need == null) return null; // no owner-class hook: no queue scan or per-job read/cancel checks
     for (h.queued.items, 0..) |j, i| {
-        if (passed(h, j) or std.mem.indexOfScalar(Id, h.cancels.items, j.id) != null) continue;
+        if (passed(h, j) or @import("lane_host_end.zig").cancelPending(h, j.id)) continue;
         if (ledger.pastClass(h, j)) return i;
     }
     return null;

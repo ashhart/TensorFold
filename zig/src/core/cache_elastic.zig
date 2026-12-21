@@ -91,7 +91,7 @@ test "cache pool: do not reserve a second copy that cannot fit" {
 fn quiet(h: anytype) bool {
     return !h.closing.load(.acquire) and h.core.activeCount() == 0 and
         h.queued.items.len == 0 and h.admitted.items.len == 0 and h.filling.items.len == 0 and
-        h.cancels.items.len == 0 and h.scores.asks.items.len == 0 and h.mem_ops.asks.items.len == 0 and
+        !@import("lane_host_end.zig").hasPendingCancels(h) and h.scores.asks.items.len == 0 and h.mem_ops.asks.items.len == 0 and
         h.lessons.items.len == 0 and !h.lesson_open and h.scoped.slots.items.len == 0;
 }
 

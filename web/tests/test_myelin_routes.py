@@ -212,6 +212,7 @@ def test_myelin_subflags_are_refused_in_extra_args_and_stripped_by_safe_extra(ho
         "--myelin-day0": {"value": False},
         "--myelin-cache-dir": {"value": True},
         "--myelin-no-cache": {"value": False},
+        "--allow-myelin-install": {"value": False},
         "--keep-warm": {"value": True},
     }
     for extra in (
@@ -219,6 +220,7 @@ def test_myelin_subflags_are_refused_in_extra_args_and_stripped_by_safe_extra(ho
         ["--myelin-cache-dir", "/tmp/myelin-cache"],
         ["--myelin-cache-dir=/tmp/myelin-cache"],
         ["--myelin-no-cache"],
+        ["--allow-myelin-install"],
     ):
         r = guest.put("/api/settings", json={"extra_args": extra})
         assert r.status_code == 400 and "set by TensorFold Web" in r.json()["detail"], extra
@@ -231,9 +233,16 @@ def test_myelin_subflags_are_refused_in_extra_args_and_stripped_by_safe_extra(ho
         "/tmp/myelin-cache",
         "--myelin-cache-dir=/tmp/myelin-cache",
         "--myelin-no-cache",
+        "--allow-myelin-install",
         "--keep-warm",
         "5",
     ])
     assert kept == ["--keep-warm", "5"]
-    assert dropped == ["--myelin-day0", "--myelin-cache-dir", "--myelin-cache-dir", "--myelin-no-cache"]
+    assert dropped == [
+        "--myelin-day0",
+        "--myelin-cache-dir",
+        "--myelin-cache-dir",
+        "--myelin-no-cache",
+        "--allow-myelin-install",
+    ]
     assert native.managed("--no-drafts") is None and native.managed("--myelinish") is None
