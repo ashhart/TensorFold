@@ -455,6 +455,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_DSV41_GRAPH_FLOOR` | tool, test | other |
 | `TF_DSV41_GRAPH_FLOOR_GIB` | tool, test | other |
 | `TF_DSV41_GRAPH_LOG` | tool, test | logs |
+| `TF_DSV41_GRAPH_MARKS` | tool, test | logs |
 | `TF_DSV41_GRAPH_ROWS_MAX` | tool, test | other |
 | `TF_DSV41_GREEDY_GPU` | tool, test | other |
 | `TF_DSV41_HEAD_FP8` | tool, test | other |
