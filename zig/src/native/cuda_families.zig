@@ -169,16 +169,17 @@ test "CUDA aliases: Qwen4 EXLR8 format joins the native release owner and retain
     return error.MissingQwen4Family;
 }
 
-test "CUDA capabilities: muse_glimmer and muse_glimmer_text advertise verbatim bf16, fp16, fractional-q4 and NVFP4" {
+test "CUDA capabilities: muse_glimmer and muse_glimmer_text advertise verbatim bf16, fp16, fractional-q4, NVFP4, and exl3" {
     for ([_][]const u8{ "muse_glimmer", "muse_glimmer_text" }) |mt| {
         const f = for (families) |f| {
             if (std.mem.eql(u8, f.model_type, mt)) break f;
         } else return error.MissingMuseGlimmerFamily;
-        try std.testing.expectEqual(@as(usize, 4), f.formats.len);
+        try std.testing.expectEqual(@as(usize, 5), f.formats.len);
         try std.testing.expectEqualStrings("bf16", f.formats[0]);
         try std.testing.expectEqualStrings("fp16", f.formats[1]);
         try std.testing.expectEqualStrings("fractional-q4", f.formats[2]);
         try std.testing.expectEqualStrings("modelopt-nvfp4", f.formats[3]);
+        try std.testing.expectEqualStrings("exl3", f.formats[4]);
     }
 }
 

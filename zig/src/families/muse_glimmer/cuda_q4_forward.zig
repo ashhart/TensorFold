@@ -31,6 +31,7 @@ pub fn run(
     const h_row_bytes: u64 = @as(u64, h) * elem;
 
     try q4_ops.launchEmbed(e.s, rows_u32, qw.embed.packed_ptr, qw.embed.scale_ptr, qw.embed.offset_ptr, e.sc.ids, e.sc.residual, h, vocab, rms_eps);
+    try e.applyVisionOverrides(chains);
     try e.ops.launchCenteredRmsNorm(e.s, rows_u32, e.sc.residual, true, qw.layers[0].input_layernorm, e.sc.normed, h, rms_eps, dt);
 
     layer_loop: for (qw.layers, 0..) |ly, li| {

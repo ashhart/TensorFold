@@ -114,7 +114,7 @@ pub fn steps(b: *std.Build) void {
     consumers.addOptions("contract_options", controls);
     consumers.addAnonymousImport("fatbin_h3", .{ .root_source_file = b.addWriteFiles().add("compile-h3", "SYNTHETIC-COMPILE-ONLY") });
     consumers.addAnonymousImport("fatbin_clef_cuda", .{ .root_source_file = b.addWriteFiles().add("compile-clef", "SYNTHETIC-COMPILE-ONLY") });
-    for ([_][]const u8{ "h3_image_decoder", "h3_image_prompt", "thor_union", "ling_glue", "ling_act", "nc_exl3_dense", "nc_exl3_moe_dec", "nc_exl3_moe_prefill", "nc_tp", "nc_vision" }) |n| consumers.addAnonymousImport(b.fmt("fatbin_{s}", .{n}), .{ .root_source_file = b.addWriteFiles().add(b.fmt("compile-{s}", .{n}), "SYNTHETIC-COMPILE-ONLY") });
+    for ([_][]const u8{ "h3_image_decoder", "h3_image_prompt", "thor_union", "ling_glue", "ling_act", "nc_exl3_dense", "nc_exl3_moe_dec", "nc_exl3_moe_prefill", "nc_tp", "nc_vision", "muse_glimmer_vision", "muse_glimmer_dflash2" }) |n| consumers.addAnonymousImport(b.fmt("fatbin_{s}", .{n}), .{ .root_source_file = b.addWriteFiles().add(b.fmt("compile-{s}", .{n}), "SYNTHETIC-COMPILE-ONLY") });
     consumers.addAnonymousImport("fatbin_contract_controls", .{ .root_source_file = b.addWriteFiles().add("compile-controls", "SYNTHETIC-COMPILE-ONLY") });
     @import("qwen_contract.zig").q4wide(b, consumers, consumers.import_table.get("cuda").?);
     @import("cuda_contract_deepseek.zig").inert(b, consumers);

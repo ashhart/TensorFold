@@ -79,6 +79,7 @@ pub fn run(e: *Engine, chains: []const Chain, total_rows: usize, emit_from: usiz
     // the NVFP4 rows dequantized to bf16, then the BF16 path's weightless embed RMSNorm over them in row order
     try ops.embedRows(e.s, e.sc.ids, nw.embed, e.sc.sublayer, rows, h);
     try e.ops.launchEmbed(e.s, rows, e.sc.sublayer, e.nv.iota, e.sc.residual, h, rows, rms_eps, dt);
+    try e.applyVisionOverrides(chains);
     try e.ops.launchCenteredRmsNorm(e.s, rows, e.sc.residual, true, nw.layers[0].input_layernorm, e.sc.normed, h, rms_eps, dt);
 
     layer_loop: for (nw.layers, 0..) |ly, li| {

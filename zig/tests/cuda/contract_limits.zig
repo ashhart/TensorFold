@@ -68,6 +68,14 @@ const nc_tp_image = struct {
     pub const bytes align(16) = @embedFile("fatbin_nc_tp").*;
 };
 
+const mg_vision_image = struct {
+    pub const bytes align(16) = @embedFile("fatbin_muse_glimmer_vision").*;
+};
+
+const mg_dflash2_image = struct {
+    pub const bytes align(16) = @embedFile("fatbin_muse_glimmer_dflash2").*;
+};
+
 /// The named embedded image; only contract_controls may select the planted controls.
 pub fn image(name: []const u8) error{UnknownContractImage}![]const u8 {
     if (std.mem.eql(u8, name, "flashnext_gdn_vsplit")) return kk.flashnext_gdn_vsplit;
@@ -92,6 +100,8 @@ pub fn image(name: []const u8) error{UnknownContractImage}![]const u8 {
     if (std.mem.eql(u8, name, "nc_exl3_moe_dec")) return &nc_exl3_moe_dec_image.bytes;
     if (std.mem.eql(u8, name, "nc_exl3_moe_prefill")) return &nc_exl3_moe_prefill_image.bytes;
     if (std.mem.eql(u8, name, "nc_tp")) return &nc_tp_image.bytes;
+    if (std.mem.eql(u8, name, "muse_glimmer_vision")) return &mg_vision_image.bytes;
+    if (std.mem.eql(u8, name, "muse_glimmer_dflash2")) return &mg_dflash2_image.bytes;
     if (std.mem.eql(u8, name, "h3")) return &h3_image.bytes;
     if (std.mem.eql(u8, name, "flashnext_hcn")) return kk.flashnext_hcn;
     if (std.mem.eql(u8, name, "h3_image_decoder")) return &h3_image_decoder.bytes;
