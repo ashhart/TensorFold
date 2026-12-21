@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Metal / ANE: add multi-generation ANE wavefront descriptors and scheduling helpers
+
 - Metal / ANE: add persistent content-addressed ANE program cache with bounded LRU eviction
 
 - Add opt-in lossless active-stream KV SSD spill (TF_ACTIVE_KV_SSD_SPILL) and incremental single-victim allocator pressure recovery (#10994).
