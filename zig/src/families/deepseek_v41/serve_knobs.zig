@@ -132,6 +132,12 @@ pub fn indexBound(get: Get) !bool {
     return @import("sys").environment.value(bool, "TF_DSV41_INDEX_BOUND", get("TF_DSV41_INDEX_BOUND"), false);
 }
 
+/// TF_DSV41_INDEX_TP_SHARD (default 1 on TP > 1): shard streamed index top-k across TP ranks, then all-gather.
+pub fn indexTpShardFor(get: Get, world: u32) !bool {
+    const on = try @import("sys").environment.value(bool, "TF_DSV41_INDEX_TP_SHARD", get("TF_DSV41_INDEX_TP_SHARD"), true);
+    return world > 1 and on;
+}
+
 /// TF_DSV41_PREFETCH_AHEAD (raw parser; unset -> false).
 pub fn prefetchAhead(get: Get) !bool {
     return @import("sys").environment.value(bool, "TF_DSV41_PREFETCH_AHEAD", get("TF_DSV41_PREFETCH_AHEAD"), false);
