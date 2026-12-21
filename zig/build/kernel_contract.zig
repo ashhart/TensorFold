@@ -76,6 +76,9 @@ pub fn hostTests(b: *std.Build, family: *std.Build.Step) void {
             .{ .name = "inkling2_tree_plan", .module = b.createModule(.{ .root_source_file = b.path("zig/src/families/inkling2/metal/tree_plan.zig") }) },
             .{ .name = "inkling2_small_ops_plan", .module = b.createModule(.{ .root_source_file = b.path("zig/src/families/inkling2/metal/small_ops_plan.zig") }) },
             .{ .name = "inkling2_experts_plan", .module = b.createModule(.{ .root_source_file = b.path("zig/src/families/inkling2/metal/experts_plan.zig") }) },
+            .{ .name = "inkling2_small_f32_kernels", .module = b.createModule(.{ .root_source_file = b.path("zig/src/families/inkling2/metal/small_f32_kernels.zig") }) },
+            .{ .name = "inkling2_small_exl3_kernels", .module = b.createModule(.{ .root_source_file = b.path("zig/src/families/inkling2/metal/small_exl3_kernels.zig") }) },
+            .{ .name = "inkling2_small_exl3_prefill", .module = b.createModule(.{ .root_source_file = b.path("zig/src/families/inkling2/metal/small_exl3_prefill.zig") }) },
         },
     }) }));
     b.step("test-inkling2-controls-host", "Inkling 2 Mini source controls plant one fault without a Metal compiler").dependOn(&inkling_controls.step);

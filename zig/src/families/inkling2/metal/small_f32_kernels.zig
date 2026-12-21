@@ -60,21 +60,11 @@ pub const dense_f32_suffix =
     \\    }
     \\  }
     \\  if (ROWS1) {
-    \\    if (row0_lane) {
-    \\      TF_UNROLL
-    \\      for (uint e = 0u; e < 4u; ++e) {
-    \\        part[sg * 32u + uint(home.x) + e] = lo[0][e];
-    \\        part[sg * 32u + 16u + uint(home.x) + e] = hi[0][e];
-    \\      }
-    \\    }
+    \\    if (row0_lane) { TF_UNROLL for (uint e = 0u; e < 4u; ++e) { part[sg * 32u + uint(home.x) + e] = lo[0][e]; part[sg * 32u + 16u + uint(home.x) + e] = hi[0][e]; } }
     \\    threadgroup_barrier(mem_flags::mem_threadgroup);
     \\    if (sg == 0u && row0_lane) {
-    \\      TF_UNROLL
-    \\      for (uint e = 0u; e < 4u; ++e) {
-    \\        for (uint o = 1u; o < 8u; ++o) {
-    \\          lo[0][e] += part[o * 32u + uint(home.x) + e];
-    \\          hi[0][e] += part[o * 32u + 16u + uint(home.x) + e];
-    \\        }
+    \\      TF_UNROLL for (uint e = 0u; e < 4u; ++e) {
+    \\        for (uint o = 1u; o < 8u; ++o) { lo[0][e] += part[o * 32u + uint(home.x) + e]; hi[0][e] += part[o * 32u + 16u + uint(home.x) + e]; }
     \\        const uint c0 = uint(home.x) + e, c1 = 16u + c0;
     \\        if (full_n || c0 < n_rem) Yr[c0] = CAP30 ? ink2s_nax_cap30(lo[0][e]) : lo[0][e];
     \\        if (full_n || c1 < n_rem) Yr[c1] = CAP30 ? ink2s_nax_cap30(hi[0][e]) : hi[0][e];
@@ -82,26 +72,21 @@ pub const dense_f32_suffix =
     \\    }
     \\    return;
     \\  }
-    \\  TF_UNROLL
-    \\  for (uint bb = 0u; bb < BANDS; ++bb) {
-    \\    if (BANDS == 1u || bb < n_bands) {
-    \\      const uint r_off = 16u * bb;
-    \\      ink2_part_put(part, lo[bb], hi[bb], sg, lane);
-    \\      threadgroup_barrier(mem_flags::mem_threadgroup);
-    \\      if (sg == 0u) {
-    \\        ink2_part_sum(part, lo[bb], hi[bb], lane);
-    \\        TF_UNROLL
-    \\        for (uint e = 0u; e < 8u; ++e) {
-    \\          const uint rr = r_off + uint(home.y) + (e >> 2) * 8u;
-    \\          const uint c0 = uint(home.x) + (e & 3u), c1 = 16u + c0;
-    \\          if (rr < rows_rem) {
-    \\            if (full_n || c0 < n_rem) Yr[ulong(rr) * ldy + c0] = CAP30 ? ink2s_nax_cap30(lo[bb][e]) : lo[bb][e];
-    \\            if (full_n || c1 < n_rem) Yr[ulong(rr) * ldy + c1] = CAP30 ? ink2s_nax_cap30(hi[bb][e]) : hi[bb][e];
-    \\          }
+    \\  TF_UNROLL for (uint bb = 0u; bb < BANDS; ++bb) if (BANDS == 1u || bb < n_bands) {
+    \\    const uint r_off = 16u * bb;
+    \\    ink2_part_put(part, lo[bb], hi[bb], sg, lane);
+    \\    threadgroup_barrier(mem_flags::mem_threadgroup);
+    \\    if (sg == 0u) {
+    \\      ink2_part_sum(part, lo[bb], hi[bb], lane);
+    \\      TF_UNROLL for (uint e = 0u; e < 8u; ++e) {
+    \\        const uint rr = r_off + uint(home.y) + (e >> 2) * 8u, c0 = uint(home.x) + (e & 3u), c1 = 16u + c0;
+    \\        if (rr < rows_rem) {
+    \\          if (full_n || c0 < n_rem) Yr[ulong(rr) * ldy + c0] = CAP30 ? ink2s_nax_cap30(lo[bb][e]) : lo[bb][e];
+    \\          if (full_n || c1 < n_rem) Yr[ulong(rr) * ldy + c1] = CAP30 ? ink2s_nax_cap30(hi[bb][e]) : hi[bb][e];
     \\        }
     \\      }
-    \\      if (BANDS > 1u && bb + 1u < n_bands) threadgroup_barrier(mem_flags::mem_threadgroup);
     \\    }
+    \\    if (BANDS > 1u && bb + 1u < n_bands) threadgroup_barrier(mem_flags::mem_threadgroup);
     \\  }
     \\}
     \\
@@ -160,49 +145,65 @@ pub const dense_f32_suffix =
     \\    k1 = s1 + bias[e1];
     \\  }
     \\  threadgroup float cand_k[64], cand_s[64];
-    \\  threadgroup uint cand_i[64];
-    \\  for (uint p = 0u; p < 8u; ++p) {
-    \\    const bool use1 = (k1 > k0);
-    \\    const float bv = use1 ? k1 : k0;
-    \\    const uint bi = use1 ? e1 : e0;
-    \\    const float sm = simd_max(bv);
-    \\    const uint si = simd_min((bv == sm) ? bi : 0xffffffffu);
-    \\    if (e0 == si) { cand_k[sg * 8u + p] = k0; cand_s[sg * 8u + p] = s0; cand_i[sg * 8u + p] = e0; k0 = -INFINITY; }
-    \\    else if (lane < 16u && e1 == si) { cand_k[sg * 8u + p] = k1; cand_s[sg * 8u + p] = s1; cand_i[sg * 8u + p] = e1; k1 = -INFINITY; }
+    \\  threadgroup uint cand_i[64], sg_nan[8];
+    \\  const bool nan_sg = simd_any(isnan(k0) || (lane < 16u && isnan(k1)));
+    \\  if (lane == 0u) sg_nan[sg] = nan_sg ? 1u : 0u;
+    \\  if (!nan_sg) {
+    \\    for (uint p = 0u; p < 8u; ++p) {
+    \\      const bool use1 = (k1 > k0);
+    \\      const float bv = use1 ? k1 : k0;
+    \\      const uint bi = use1 ? e1 : e0;
+    \\      const float sm = simd_max(bv);
+    \\      const uint si = simd_min((bv == sm) ? bi : 0xffffffffu);
+    \\      if (e0 == si) { cand_k[sg * 8u + p] = k0; cand_s[sg * 8u + p] = s0; cand_i[sg * 8u + p] = e0; k0 = -INFINITY; }
+    \\      else if (lane < 16u && e1 == si) { cand_k[sg * 8u + p] = k1; cand_s[sg * 8u + p] = s1; cand_i[sg * 8u + p] = e1; k1 = -INFINITY; }
+    \\    }
     \\  }
     \\  threadgroup_barrier(mem_flags::mem_threadgroup);
     \\  if (sg != 0u) return;
-    \\  float mk0 = cand_k[lane], ms0 = cand_s[lane], mk1 = cand_k[lane + 32u], ms1 = cand_s[lane + 32u];
-    \\  uint mi0 = cand_i[lane], mi1 = cand_i[lane + 32u];
-    \\  uint picked[8];
-    \\  float chosen[8];
-    \\  for (uint p = 0u; p < 8u; ++p) {
-    \\    const bool use1 = (mk1 > mk0) || (mk1 == mk0 && mi1 < mi0);
-    \\    const float bv = use1 ? mk1 : mk0;
-    \\    const uint bi = use1 ? mi1 : mi0;
-    \\    const float sm = simd_max(bv);
-    \\    const uint si = simd_min((bv == sm) ? bi : 0xffffffffu);
-    \\    float ws = 0.0f;
-    \\    if (mi0 == si && mk0 == sm) { ws = ms0; mk0 = -INFINITY; }
-    \\    else if (mi1 == si && mk1 == sm) { ws = ms1; mk1 = -INFINITY; }
-    \\    const float win_s = simd_sum(ws);
-    \\    picked[p] = si;
-    \\    chosen[p] = win_s;
+    \\  const bool any_nan = (sg_nan[0] | sg_nan[1] | sg_nan[2] | sg_nan[3] | sg_nan[4] | sg_nan[5] | sg_nan[6] | sg_nan[7]) != 0u;
+    \\  uint picked[8]; float chosen[8];
+    \\  if (any_nan) {
+    \\    if (lane == 0u) {
+    \\      for (uint j = 0u; j < 8u; ++j) {
+    \\        uint best = 384u; float bk = 0.0f, bs = 0.0f;
+    \\        for (uint e = 0u; e < 384u; ++e) {
+    \\          bool dup = false;
+    \\          for (uint p = 0u; p < j; ++p) if (picked[p] == e) dup = true;
+    \\          if (dup) continue;
+    \\          const float x = logits[ulong(row) * 384u + e];
+    \\          const float ex = precise::exp(-fabs(x));
+    \\          const float sc = x < 0.0f ? precise::divide(ex, 1.0f + ex) : precise::divide(1.0f, 1.0f + ex);
+    \\          const float ky = sc + bias[e];
+    \\          if (best == 384u || ky > bk) { best = e; bk = ky; bs = sc; }
+    \\        }
+    \\        picked[j] = best; chosen[j] = bs;
+    \\      }
+    \\    }
+    \\  } else {
+    \\    float mk0 = cand_k[lane], ms0 = cand_s[lane], mk1 = cand_k[lane + 32u], ms1 = cand_s[lane + 32u];
+    \\    uint mi0 = cand_i[lane], mi1 = cand_i[lane + 32u];
+    \\    for (uint p = 0u; p < 8u; ++p) {
+    \\      const bool use1 = (mk1 > mk0) || (mk1 == mk0 && mi1 < mi0);
+    \\      const float bv = use1 ? mk1 : mk0;
+    \\      const uint bi = use1 ? mi1 : mi0;
+    \\      const float sm = simd_max(bv);
+    \\      const uint si = simd_min((bv == sm) ? bi : 0xffffffffu);
+    \\      float ws = 0.0f;
+    \\      if (mi0 == si && mk0 == sm) { ws = ms0; mk0 = -INFINITY; }
+    \\      else if (mi1 == si && mk1 == sm) { ws = ms1; mk1 = -INFINITY; }
+    \\      picked[p] = si; chosen[p] = simd_sum(ws);
+    \\    }
     \\  }
     \\  if (lane == 0u) {
     \\    for (uint i = 1u; i < 8u; ++i) {
-    \\      const uint pi = picked[i];
-    \\      const float ci = chosen[i];
-    \\      uint j = i;
+    \\      const uint pi = picked[i]; const float ci = chosen[i]; uint j = i;
     \\      while (j > 0u && picked[j - 1u] > pi) { picked[j] = picked[j - 1u]; chosen[j] = chosen[j - 1u]; --j; }
     \\      picked[j] = pi; chosen[j] = ci;
     \\    }
     \\    float den = 1e-20f;
     \\    for (uint j = 0u; j < 8u; ++j) den += chosen[j];
-    \\    for (uint j = 0u; j < 8u; ++j) {
-    \\      ids[row * 8u + j] = picked[j];
-    \\      weights[row * 8u + j] = precise::divide(chosen[j], den) * 8.0f;
-    \\    }
+    \\    for (uint j = 0u; j < 8u; ++j) { ids[row * 8u + j] = picked[j]; weights[row * 8u + j] = precise::divide(chosen[j], den) * 8.0f; }
     \\  }
     \\}
     \\
