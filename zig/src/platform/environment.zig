@@ -5,7 +5,7 @@ const sys = @import("sys.zig");
 const words = @import("environment_words.zig");
 pub const Error = error{InvalidEnvironment};
 pub const Scope = enum { common, cuda, hip, metal, xpu, cpu, slide, hooks, dsv41, gemma4, drama3, glm, flashnext, nemotron, minimax_m3, chat, hub, model_switch, stage };
-pub const Kind = enum { u32, u64, size, percent, positive, device, segments, mib, bit_width, word, prompt, flag, toggle, real, positive_real, signed_real, range, path, parallel, names, pairs, word_set, pair, peers, layout };
+pub const Kind = @import("environment_kind.zig").Kind;
 /// The release from which the server refuses the rank aliases: the one after the release that first ships the flags.
 pub const alias_retire = "1.4.0";
 pub const Rule = struct {
@@ -381,6 +381,10 @@ pub fn parse(name: []const u8, raw: ?[]const u8) Error!?u64 {
     }
     const text = std.mem.trim(u8, raw_text, r.trim);
     if (r.first_digit and (text[0] < '0' or text[0] > '9')) return error.InvalidEnvironment;
+    if (r.kind == .oom_score) {
+        const n = @import("oom_score.zig").parse(text) catch return error.InvalidEnvironment;
+        return @bitCast(@as(i64, n));
+    }
     if (r.kind == .word) {
         for (r.words, 0..) |v, i| if (words.equal(r, text, v)) return if (r.word_values.len == 0) i else r.word_values[i];
         return r.word_fallback orelse error.InvalidEnvironment;
@@ -489,21 +493,16 @@ pub fn check(name: [:0]const u8, raw: ?[]const u8) Error!void {
 /// One setting in its reader's type: a switch as bool, a real as a float, any other kind as its whole number.
 pub fn value(comptime T: type, name: [:0]const u8, raw: ?[]const u8, default: T) Error!T {
     std.debug.assert(isReal(rule(name).kind) == (@typeInfo(Plain(T)) == .float) and rule(name).kind != .range and rule(name).kind != .path and rule(name).kind != .pair);
-    return decode(T, (try checked(name, raw)) orelse return default);
+    const n = (try checked(name, raw)) orelse return default;
+    if (rule(name).kind == .oom_score) return decode.score(T, n);
+    return decode.number(T, n);
 }
 
 fn Plain(comptime T: type) type {
     return if (@typeInfo(T) == .optional) @typeInfo(T).optional.child else T;
 }
 
-fn decode(comptime T: type, n: u64) T {
-    return switch (@typeInfo(T)) {
-        .optional => |o| decode(o.child, n),
-        .bool => n != 0,
-        .float => @floatCast(@as(f64, @bitCast(n))),
-        else => @intCast(n),
-    };
-}
+const decode = @import("environment_decode.zig");
 
 pub fn canonicalRope() bool {
     return read(bool, "TF_CANONICAL_ROPE", false) catch @panic("TF_CANONICAL_ROPE must be 0 or 1");
