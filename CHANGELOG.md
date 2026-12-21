@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Cluster UX: add tensorfold cluster pair and cluster up commands for guided multi-node setup
+
 - Add opt-in Linux `oom_score_adj` support via `TF_OOM_SCORE_ADJ` and `--oom-score-adj`.
 
 - Add opt-in lossless active-stream KV SSD spill (TF_ACTIVE_KV_SSD_SPILL) and incremental single-victim allocator pressure recovery (#10994).
