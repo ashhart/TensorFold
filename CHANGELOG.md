@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- contract: dsv41 moe switch-off test rechecks a load that leaves one-time device bytes, so it holds when it runs first (#11087). Thanks to @jishnuvenugopal.
+
 - Speculation / ANE: add UCB1 speculative arbiter with atomic exclusive bandit persistence and ANE advisor host tests
 
 - Core scheduler & governor: add async prefix hashing, Little's-law tuner, cooperative P0 slot preemption, and exact rapid-drop memory governor
