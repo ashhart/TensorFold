@@ -10,6 +10,7 @@ const plan = @import("plan.zig");
 const budget = @import("budget.zig");
 const admission = @import("admission.zig");
 const traffic = @import("traffic.zig");
+const placement_cal = @import("placement_cal.zig");
 
 const Allocator = std.mem.Allocator;
 
@@ -93,6 +94,87 @@ pub fn planModel(src: Source, m: config.Model, invs: []const node.Inventory) !Pl
     const i = admission.best(cands, &shape, traffic.tb5_polled);
     const p = plans.items[i];
     return .{ .shape = shape, .ck = ck, .p = p, .needs = needs.items[i], .fits = try budget.fits(src.a, &p, needs.items[i]), .chosen = plans.items.len > 1 };
+}
+
+pub const Measured = struct {
+    plan: Planned,
+    layer_ms: [2]f64,
+    link_gbps: u32,
+};
+
+fn rocePort(inv: *const node.Inventory, end: config.End) u32 {
+    for (inv.ports()) |port| {
+        if ((port.kind == .cx5 or port.kind == .cx7) and port.up and
+            port.gid_index == end.gidIndex() and std.mem.eql(u8, port.device.str(), end.device)) return port.gbps;
+    }
+    return 0;
+}
+
+fn pairedRoce(c: config.Config, m: config.Model, pair: *const [2]node.Inventory) u32 {
+    var fastest: u32 = 0;
+    for (c.links) |link| {
+        if (link.kind == .tb5 or !link.joins(m.nodes[0], m.nodes[1])) continue;
+        const left = link.endOf(m.nodes[0]).?;
+        fastest = @max(fastest, @min(rocePort(&pair[0], link.ends[left]), rocePort(&pair[1], link.ends[1 - left])));
+    }
+    return fastest;
+}
+
+/// An explicit planning-only layout. No rank order, weight precision, or native TP contract changes.
+pub fn planMeasured(src: Source, c: config.Config, m: config.Model, invs: []const node.Inventory, store: *const placement_cal.Store, fp: placement_cal.EnvFingerprint) !Measured {
+    if (!src.live or src.shape_path != null or src.files_path != null or invs.len != 2 or m.nodes.len != 2 or
+        m.mode != .converged or m.vision or m.drafter != null or m.layout.pipeline != 2 or m.layout.tensor != 1)
+        return error.UnsupportedMeasuredLayout;
+    const pair = try src.a.create([2]node.Inventory);
+    pair.* = .{ invs[0], invs[1] };
+    if (pair[0].id == pair[1].id) return error.DuplicateMeasuredHost;
+    var layer_ms: [2]f64 = undefined;
+    for (pair, &layer_ms) |*inv, *ms| {
+        if (inv.backend != .cuda or std.mem.indexOf(u8, inv.chip.str(), "GB10") == null) return error.UnsupportedMeasuredDevice;
+        inv.gpu_limit = @min(inv.gpu_limit, inv.free);
+        var local_fp = fp;
+        local_fp.chip = inv.chip.str();
+        ms.* = store.lookup(inv.id, local_fp) orelse return error.MissingMatchingLayerCalibration;
+    }
+    const link_gbps = pairedRoce(c, m, pair);
+    if (link_gbps == 0) return error.NoActiveDeclaredRoceLink;
+    const shape, const ck = try table(src, m);
+    if (!std.mem.eql(u8, shape.family, "glm_moe_dsa")) return error.UnsupportedMeasuredFamily;
+    const p = try plan.planCalibrated(src.a, ck, &shape, pair, m.options(), store, fp);
+    const needs = try budget.needs(src.a, &p, ck, &shape);
+    return .{
+        .plan = .{ .shape = shape, .ck = ck, .p = p, .needs = needs, .fits = try budget.fits(src.a, &p, needs), .chosen = false },
+        .layer_ms = layer_ms,
+        .link_gbps = link_gbps,
+    };
+}
+
+/// Load a placement calibration store, plan a measured stage split, and print the cluster preflight report.
+pub fn runMeasured(env: anytype, src: Source, c: config.Config, id: []const u8, file: []const u8, driver: []const u8, build: []const u8) !u8 {
+    const m = c.model(id) orelse {
+        try env.err.print("cluster check: unknown model {s}\n", .{id});
+        return 1;
+    };
+    const invs = inventories(src, c, m.nodes) catch |err| {
+        if (err != error.GpuLimitMissing) try env.err.print("{s}: give memory_gb for every node, or pass --probe or --probes DIR\n", .{@errorName(err)});
+        return 1;
+    };
+    var store = placement_cal.Store.load(env.a, env.io, file) catch |err| {
+        try env.err.print("cluster check: placement calibration {s}: {s}\n", .{ file, @errorName(err) });
+        return 1;
+    };
+    defer store.deinit();
+    const report = planMeasured(src, c, m, invs, &store, .{ .driver_version = driver, .binary_build_id = build, .model_id = m.id }) catch |err| {
+        try env.err.print("cluster check: measured placement refused: {s}\n", .{@errorName(err)});
+        return 1;
+    };
+    const pl = &report.plan;
+    try env.out.print("measured placement (planning only): {s}, declared RoCE link with active ports at up to {d} Gb/s\n", .{ m.id, report.link_gbps });
+    for (pl.p.stages, pl.p.nodes, report.layer_ms, 0..) |stage, inv, ms, rank| {
+        try env.out.print("rank {d} {s}: layers [{d}, {d}), {d:.3} ms/layer\n", .{ rank, inv.name.str(), stage.layers.begin, stage.layers.end, ms });
+    }
+    try @import("status.zig").placement(env.out, &pl.p, pl.needs, pl.fits);
+    return if (budget.allFit(pl.fits)) 0 else 1;
 }
 
 /// What the plan admits: streams at the model's context, context at its streams, rows and prompt rows a round.

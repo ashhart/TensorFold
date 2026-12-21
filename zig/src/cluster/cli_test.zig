@@ -5,6 +5,8 @@ const cli = @import("cli.zig");
 const config = @import("config.zig");
 const mcdma_link = @import("mcdma_link.zig");
 const fixtures = @import("probe_fixtures.zig");
+const placement_cal = @import("placement_cal.zig");
+const node_mod = @import("node.zig");
 
 const io = std.testing.io;
 
@@ -39,6 +41,75 @@ test "only cluster, node and serve --cluster belong to the cluster commands" {
     try std.testing.expect(cli.wants(&.{ "cluster", "check" }) and cli.wants(&.{ "node", "--name", "x" }));
     try std.testing.expect(cli.wants(&.{ "serve", "m", "--cluster", "c.json" }) and cli.wants(&.{ "serve", "--cluster=c.json" }));
     try std.testing.expect(!cli.wants(&.{ "serve", "m", "--port", "9" }) and !cli.wants(&.{ "run", "m" }) and !cli.wants(&.{}));
+}
+
+test "cluster check applies matching GB10 placement evidence in configured rank order" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    const file = try std.fs.path.join(a, &.{ root, "cluster.json" });
+    const timings = try std.fs.path.join(a, &.{ root, "layer-ms.json" });
+    var store = placement_cal.Store.init(a);
+    defer store.deinit();
+    const fp: placement_cal.EnvFingerprint = .{ .driver_version = "drv-1", .binary_build_id = "bin-1", .chip = "NVIDIA GB10", .model_id = "glm-pinned" };
+    for ([_][]const u8{ "first", "second" }, [_][]const u8{ "00112233445566778899aabbccddeeff", "10112233445566778899aabbccddeeff" }, [_]f64{ 10, 4 }) |name, machine_id, t4| {
+        try tmp.dir.createDirPath(io, name);
+        var host = try tmp.dir.openDir(io, name, .{});
+        defer host.close(io);
+        try host.writeFile(io, .{ .sub_path = "meminfo.txt", .data = "MemTotal: 131072000 kB\nMemAvailable: 80000000 kB\n" });
+        try host.writeFile(io, .{ .sub_path = "nvidia.txt", .data = "NVIDIA GB10, [N/A], [N/A]\n" });
+        try host.writeFile(io, .{ .sub_path = "ibv_devinfo.txt", .data = @embedFile("testdata/gb10-ibv.txt") });
+        try host.writeFile(io, .{ .sub_path = "df-root.txt", .data = "Filesystem 1K-blocks Used Available Use% Mounted on\n/dev/nvme0n1p2 900000000 100000000 750000000 12% /\n" });
+        try host.writeFile(io, .{ .sub_path = "machine-id.txt", .data = machine_id });
+        _ = try store.record(node_mod.idFrom(machine_id), name, fp, 1, t4);
+    }
+    try store.saveAtomic(io, timings);
+    const model_cfg = try std.mem.replaceOwned(u8, a, glm53_config, "num_hidden_layers\": 78", "num_hidden_layers\": 4");
+    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = model_cfg });
+    const header =
+        \\{"model.layers.0.input_layernorm.weight":{"dtype":"BF16","shape":[1],"data_offsets":[0,2]},
+        \\ "model.layers.1.input_layernorm.weight":{"dtype":"BF16","shape":[1],"data_offsets":[2,4]},
+        \\ "model.layers.2.input_layernorm.weight":{"dtype":"BF16","shape":[1],"data_offsets":[4,6]},
+        \\ "model.layers.3.input_layernorm.weight":{"dtype":"BF16","shape":[1],"data_offsets":[6,8]}}
+    ;
+    var image: [8 + header.len + 8]u8 = @splat(0);
+    std.mem.writeInt(u64, image[0..8], header.len, .little);
+    @memcpy(image[8..][0..header.len], header);
+    try tmp.dir.writeFile(io, .{ .sub_path = "model.safetensors", .data = &image });
+    const cluster_json = try std.fmt.allocPrint(a,
+        \\{{ "schema":"tensorfold-cluster/1", "cluster":"fixture",
+        \\ "nodes":[{{"name":"first","address":"192.0.2.10","backend":"cuda","gpu_limit_gb":96}},
+        \\          {{"name":"second","address":"192.0.2.11","backend":"cuda","gpu_limit_gb":96}}],
+        \\ "links":[{{"name":"fabric","kind":"cx5","mtu":1024,"ends":[
+        \\     {{"node":"first","device":"rocep1s0f0","via":"link0/192.0.2.11","port":7090,"gid":1}},
+        \\     {{"node":"second","device":"rocep1s0f0","via":"link0/192.0.2.10","port":7091,"gid":1}}]}}],
+        \\ "models":{{"glm-pinned":{{"path":"{s}","nodes":["second","first"],"parallel":{{"tensor":1,"pipeline":2}},"context":2048}}}} }}
+    , .{root});
+    try tmp.dir.writeFile(io, .{ .sub_path = "cluster.json", .data = cluster_json });
+    var args = [_][]const u8{ "cluster", "check", "--cluster", file, "--model", "glm-pinned", "--probes", root, "--placement-calibration", timings, "--placement-driver", "drv-1", "--placement-build", "bin-1" };
+    const measured = try run(a, &args);
+    if (measured.code != 0) std.debug.print("{s}{s}", .{ measured.out, measured.err });
+    try std.testing.expectEqual(@as(u8, 0), measured.code);
+    try std.testing.expect(has(measured.out, "rank 0 second: layers [0, 3)") and has(measured.out, "rank 1 first: layers [3, 4)"));
+    args[args.len - 1] = "bin-2";
+    const stale = try run(a, &args);
+    try std.testing.expectEqual(@as(u8, 1), stale.code);
+    try std.testing.expect(has(stale.err, "MissingMatchingLayerCalibration"));
+    const low = try std.mem.replaceOwned(u8, a, cluster_json, "gpu_limit_gb\":96", "gpu_limit_gb\":1");
+    try tmp.dir.writeFile(io, .{ .sub_path = "cluster.json", .data = low });
+    args[args.len - 1] = "bin-1";
+    const over_budget = try run(a, &args);
+    try std.testing.expectEqual(@as(u8, 1), over_budget.code);
+    try std.testing.expect(has(over_budget.out, "NO"));
+    const down = try std.mem.replaceOwned(u8, a, @embedFile("testdata/gb10-ibv.txt"), "PORT_ACTIVE (4)", "PORT_DOWN (1)");
+    try tmp.dir.writeFile(io, .{ .sub_path = "second/ibv_devinfo.txt", .data = down });
+    const disconnected = try run(a, &args);
+    try std.testing.expectEqual(@as(u8, 1), disconnected.code);
+    try std.testing.expect(has(disconnected.err, "NoActiveDeclaredRoceLink"));
+    try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, "launches.log", .{}));
 }
 
 test "four fake hosts: init discovers the mesh, check plans GLM-5.3, serve brings the cluster up in-process" {
