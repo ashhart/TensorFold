@@ -256,7 +256,7 @@ pub const Pack = struct {
     }
 };
 
-const q8_metal_source =
+pub const q8_metal_source =
     \\
     \\struct Ink2Q8QuantArgs { uint groups; };
     \\[[kernel, max_total_threads_per_threadgroup(256)]] void tf_ink2_small_quant_q8(
@@ -290,7 +290,7 @@ const q8_metal_source =
     \\inline void ink2_small_q8_core(const device bfloat* X, const device char* W, const device float* S,
     \\                               device OutT* Y, uint rows, uint n, uint k, uint ldy,
     \\                               uint r_base, uint col0, uint sg, uint lane, threadgroup float* part) {
-    \\  if (r_base >= rows || col0 >= n) return;
+    \\  if (r_base >= rows || col0 >= n || k < 512u || (k & 511u) != 0u) return;
     \\  const uint gpr = k >> 6u;
     \\  const uint g_steps = k >> 9u;
     \\  const short2 home = tfp::frag_home(ushort(lane));
@@ -499,6 +499,7 @@ const q8_metal_source =
     \\  threadgroup float sh_lam[8][256], sh_m[8], sh_l[8], sh_bv[8];
     \\  threadgroup uint sh_bi[8];
     \\  const uint S = a.streams, groups = (a.count + 255u) / 256u;
+    \\  if (S == 0u || S > 8u) return;
     \\  for (uint i = tid; i < S * 256u; i += 256u) sh_lam[i >> 8u][i & 255u] = float(lambda[i]);
     \\  threadgroup_barrier(mem_flags::mem_threadgroup);
     \\  const uint sub_id = tid >> 3u, sub_lane = tid & 7u;

@@ -119,3 +119,19 @@ test "environment: TF_INKLING2_Q8_DENSE defaults off and parses 0 or 1 strictly"
     }
     try t.expect((try e.refusal(a, Env{ .name = name, .raw = "bogus" }, .{})) == null);
 }
+
+test "environment: TF_INKLING2_SMALL_NAX defaults off and parses 0 or 1 strictly" {
+    const name = "TF_INKLING2_SMALL_NAX";
+    try t.expectEqual(e.Scope.metal, e.rule(name).scope);
+    for ([_]?[]const u8{ null, "", " \t", "0" }) |raw| {
+        try t.expectEqual(false, try e.value(bool, name, raw, false));
+    }
+    try t.expectEqual(true, try e.value(bool, name, "1", false));
+    for ([_][]const u8{ "2", "true", "yes", "on", "-1", " 1", "1 ", "bogus" }) |raw| {
+        try t.expectError(error.InvalidEnvironment, e.value(bool, name, raw, false));
+        const why = (try e.refusal(a, Env{ .name = name, .raw = raw }, .{ .metal = true })).?;
+        defer a.free(why);
+        try t.expect(std.mem.indexOf(u8, why, name) != null);
+    }
+    try t.expect((try e.refusal(a, Env{ .name = name, .raw = "bogus" }, .{})) == null);
+}

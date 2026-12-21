@@ -76,8 +76,11 @@ equal the default path's, so replies and tokens can change. [Environment validat
   block, with each 128-column block of activations quantized to int8 first; the default kernels there keep fp32
   activations. `TF_QWEN4_EXPERT_BLOCKS_CHECK=1` logs how many 16-bit words differ and refuses nothing.
 - `TF_INKLING2_Q8_DENSE` (`1`): Inkling 2 Small EXL3 on M5-class Metal GPUs with tensor units performs lossy load-time
-  symmetric Q8/64 quantization of the dense projections and `unembed` (and uses Q8 DSpark logits), keeping the BF16
-  originals at `+5.57 GiB`. This changes output bits relative to exact BF16 dense; unset, blank or `0` keeps BF16.
+  symmetric Q8/64 quantization of the dense projections and `unembed` (and uses Q8 DSpark logits with `TF_INKLING2_SMALL_NAX=1`),
+  keeping the BF16 originals at `+5.57 GiB`. This changes output bits relative to exact BF16 dense; unset, blank or `0` keeps BF16.
+- `TF_INKLING2_SMALL_NAX` (`1`): Inkling 2 Small EXL3 on M5-class Metal GPUs with tensor units runs the Metal 4 NAX EXL3,
+  BF16 dense, router, fused AR+RMSNorm, cooperative prefill attention, GQA2 decode attention and DSpark kernels. This
+  changes FP32/BF16 reduction order relative to the bit-exact default path; unset, blank or `0` keeps the exact default.
 
 ## Variables
 

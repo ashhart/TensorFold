@@ -651,7 +651,7 @@
       ],
       "default": "0",
       "host": "q8-dense-env-parser",
-      "selector": "zig/src/families/inkling2/metal/small_model.zig:458,555",
+      "selector": "zig/src/families/inkling2/metal/small_model.zig:462,559",
       "alternatives": [
         {
           "value": null
@@ -664,6 +664,26 @@
       ]
     },
     {
+      "name": "TF_INKLING2_SMALL_NAX",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": "0",
+      "host": "small-nax-env-parser",
+      "selector": "zig/src/families/inkling2/metal/small_model.zig:95,461",
+      "alternatives": [
+        {
+          "value": null
+        },
+        {
+          "value": "1",
+          "expect": "different",
+          "reason": "Metal 4 NAX EXL3, dense, router, fused AR+norm and attention kernels change FP32/BF16 reduction order relative to the bit-exact default path"
+        }
+      ]
+    },
+    {
       "name": "TF_METAL4",
       "kind": "environment",
       "backends": [
@@ -671,7 +691,7 @@
       ],
       "default": "1",
       "host": "device-only",
-      "selector": "zig/src/families/inkling2/metal/small_model.zig:461",
+      "selector": "zig/src/families/inkling2/metal/small_model.zig:465",
       "alternatives": [
         {
           "value": "0",

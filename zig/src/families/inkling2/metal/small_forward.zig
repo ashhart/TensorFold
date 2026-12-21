@@ -254,7 +254,8 @@ fn attendSegments(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, v: 
         const layer = ap.Layer{ .window = layer0.window, .ring = @intCast(cache.ring(v.cache_slot)), .chunk = chunk, .tau = layer0.tau };
         const stride = ap.slotsFor(layer, total_pos);
         if (stride > state.max_attention_stride) return error.Inkling2Partials;
-        const rr = ap.Rows{ .rows = @intCast(rows), .heads = state.heads, .kv_heads = state.kv_heads, .last_pos = @intCast(total_pos - 1), .streams = 1, .prompt = use_nax_prompt or rows > ap.split_rows };
+        const attn_stride: u32 = if (m.pipes.nax != null) stride else state.max_attention_stride;
+        const rr = ap.Rows{ .rows = @intCast(rows), .heads = state.heads, .kv_heads = state.kv_heads, .last_pos = @intCast(total_pos - 1), .streams = 1, .prompt = if (m.pipes.nax != null) (use_nax_prompt or rows > ap.split_rows) else false };
         const prep = ap.Prep{ .qk_clip = m.config.text.qk_clip, .rel_clip = m.config.text.rel_clip, .floor = @floatFromInt(m.config.text.log_floor), .alpha = m.config.text.log_alpha, .eps = m.config.text.eps };
         const meta = attention.RowMeta{
             .pos = a(at(s.pos, base * 4)),
@@ -314,8 +315,8 @@ fn attendSegments(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, v: 
                 attention.mergeRaw(&m.pipes.attention, e, rr, layer, stride, 1, meta, a(po), a(pml), a(at(s.sink, base * state.heads * 2)), a(at(s.gate, base * state.query_width * 2)), a(at(s.att, base * state.query_width * 2)));
             }
         } else {
-            const slots: usize = if (use_nax_prompt) 0 else seg.rows * state.heads * state.max_attention_stride;
-            try attention.attend(&m.pipes.attention, e, rr, layer, stride, slots, meta, a(at(s.q_prep, base * state.query_width * 2)), kv, a(at(s.rel_prep, base * state.rel_width * 2)), a(r(w.attn.rel_projection)), a(po), a(pml), a(at(s.sink, base * state.heads * 2)), a(at(s.gate, base * state.query_width * 2)), a(at(s.att, base * state.query_width * 2)));
+            const slots: usize = if (m.pipes.nax == null or use_nax_prompt) 0 else seg.rows * state.heads * state.max_attention_stride;
+            try attention.attend(&m.pipes.attention, e, rr, layer, attn_stride, slots, meta, a(at(s.q_prep, base * state.query_width * 2)), kv, a(at(s.rel_prep, base * state.rel_width * 2)), a(r(w.attn.rel_projection)), a(po), a(pml), a(at(s.sink, base * state.heads * 2)), a(at(s.gate, base * state.query_width * 2)), a(at(s.att, base * state.query_width * 2)));
         }
         e.barrier();
         base += rows;

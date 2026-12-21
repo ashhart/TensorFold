@@ -49,6 +49,8 @@ fn Cases(comptime Case: type) type {
             .{ .name = "TF_INKLING2_SLIDING_V2", .raw = "0", .n = 0 },
             .{ .name = "TF_INKLING2_SLIDING_V2", .raw = "1", .n = 1 },
             .{ .name = "TF_INKLING2_SLIDING_V2", .raw = "2", .n = 2 },
+            .{ .name = "TF_INKLING2_SMALL_NAX", .raw = "0", .n = 0 },
+            .{ .name = "TF_INKLING2_SMALL_NAX", .raw = "1", .n = 1 },
             .{ .name = "TF_INKLING2_UNIT_SUMS", .raw = "0", .n = 0 },
             .{ .name = "TF_INKLING2_UNIT_SUMS", .raw = "1", .n = 1 },
         };

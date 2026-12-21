@@ -308,6 +308,10 @@ fn q8DenseEnvironment(value: ?[]const u8) !void {
     const enabled = try environment.value(bool, "TF_INKLING2_Q8_DENSE", value, false);
     try t.expectEqual(value != null and std.mem.eql(u8, value.?, "1"), enabled);
 }
+fn smallNaxEnvironment(value: ?[]const u8) !void {
+    const enabled = try environment.value(bool, "TF_INKLING2_SMALL_NAX", value, false);
+    try t.expectEqual(value != null and std.mem.eql(u8, value.?, "1"), enabled);
+}
 
 fn exl3Rows(value: ?[]const u8) !void {
     const v = value orelse return error.MissingFamilyValue;
@@ -341,6 +345,7 @@ fn runHost(sw: generated.Switch) !void {
     if (std.mem.eql(u8, sw.host, "batch-reset")) return each(sw, batchReset);
     if (std.mem.eql(u8, sw.host, "sliding-v2")) return each(sw, slidingV2);
     if (std.mem.eql(u8, sw.host, "q8-dense-env-parser")) return each(sw, q8DenseEnvironment);
+    if (std.mem.eql(u8, sw.host, "small-nax-env-parser")) return each(sw, smallNaxEnvironment);
     return error.UnknownHostCoverage;
 }
 
@@ -419,8 +424,8 @@ test "every generated Inkling selector and alternative is covered or explicitly 
             host_count += 1;
         }
     };
-    try t.expectEqual(@as(usize, 47), inkling_count);
-    try t.expectEqual(@as(usize, 17), host_count);
+    try t.expectEqual(@as(usize, 48), inkling_count);
+    try t.expectEqual(@as(usize, 18), host_count);
     try t.expectEqual(@as(usize, 30), device_count);
 }
 

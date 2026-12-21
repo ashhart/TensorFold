@@ -20,6 +20,7 @@ pub const exl3_small_suffix =
     \\    device uint* members [[buffer(2)]], device uint* meta [[buffer(3)]],
     \\    constant Ink2SmallGroupArgs& a [[buffer(4)]], uint t [[thread_index_in_threadgroup]]) {
     \\  threadgroup atomic_uint tg_counts[384];
+    \\  if (a.experts > 384u) return;
     \\  for (uint e = t; e < a.experts; e += 256u) {
     \\    atomic_store_explicit(&tg_counts[e], 0u, memory_order_relaxed);
     \\  }

@@ -156,6 +156,10 @@ fn syntheticConfig() cfg.Config {
 }
 
 pub fn buildSyntheticModel(gpa: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue) !*model_file.Model {
+    return buildSyntheticModelWithNax(gpa, device, queue, null);
+}
+
+pub fn buildSyntheticModelWithNax(gpa: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, nax_override: ?bool) !*model_file.Model {
     const n_layers: u32 = 6; // Layers 0..4 local + layer 5 global (tests block boundary, dynamic conv, tap 0 & final).
     const vocab: u32 = 64;
     var prng = std.Random.DefaultPrng.init(0x5094_2026);
@@ -305,7 +309,7 @@ pub fn buildSyntheticModel(gpa: std.mem.Allocator, device: mtl.Device, queue: mt
         .mlp_queries = mlp_queries,
         .layers = layers,
     };
-    m.pipes = try model_file.Pipelines.load(gpa, device);
+    m.pipes = if (nax_override) |nax| try model_file.Pipelines.loadWith(gpa, device, nax) else try model_file.Pipelines.load(gpa, device);
     m.q8_dense = null;
     return m;
 }
@@ -429,4 +433,58 @@ test "inkling2 small: runShared refuses oversized combined segments before writi
     try t.expectEqual(@as(u32, 0xdeadbeef), s.ids.slice(u32, 1)[0]);
     try t.expectEqual(@as(i32, 9), s.segs.slice(ap.Seg, state.max_segments)[0].p0);
     try t.expectEqual(@as(i32, 8), s.segs.slice(ap.Seg, state.max_segments)[1].p0);
+}
+
+test "inkling2 small: TF_INKLING2_SMALL_NAX defaults off and opt-in NAX stays chunk == decode and shared == solo" {
+    const device = mtl.Device.init() catch return error.SkipZigTest;
+    const queue = device.queue() catch {
+        device.deinit();
+        return error.SkipZigTest;
+    };
+    const gpa = t.allocator;
+    const m_default = try buildSyntheticModel(gpa, device, queue);
+    defer m_default.deinit();
+    try t.expect(m_default.pipes.nax == null);
+    if (!device.tensorUnits()) return;
+    const dev2 = mtl.Device.init() catch return error.SkipZigTest;
+    const q2 = dev2.queue() catch {
+        dev2.deinit();
+        return error.SkipZigTest;
+    };
+    const m_nax = try buildSyntheticModelWithNax(gpa, dev2, q2, true);
+    defer m_nax.deinit();
+    try t.expect(m_nax.pipes.nax != null);
+    const vocab = m_nax.config.text.unpadded_vocab;
+    const tokens = [_]u32{ 3, 17, 42, 7, 55, 12 };
+    var s1 = try state.Scratch.initFor(dev2, 8, vocab);
+    defer s1.deinit();
+    var c_seq = try state.Cache.initFor(dev2, 64, &m_nax.weight_plan, 8, vocab);
+    defer c_seq.deinit();
+    var seq_logits: [tokens.len][64]u32 = undefined;
+    for (tokens, 0..) |tok, i| {
+        try fwd.run(m_nax, &s1, &c_seq, &.{tok}, .{ .all = true });
+        c_seq.len += 1;
+        @memcpy(&seq_logits[i], s1.logits_all.slice(u32, vocab));
+    }
+    var c_chunk = try state.Cache.initFor(dev2, 64, &m_nax.weight_plan, 8, vocab);
+    defer c_chunk.deinit();
+    try fwd.run(m_nax, &s1, &c_chunk, &tokens, .{ .all = true });
+    for (0..tokens.len) |i| {
+        try t.expectEqualSlices(u32, &seq_logits[i], s1.logits_all.slice(u32, tokens.len * vocab)[i * vocab ..][0..vocab]);
+    }
+    var c_a = try state.Cache.initFor(dev2, 64, &m_nax.weight_plan, 8, vocab);
+    defer c_a.deinit();
+    var c_b = try state.Cache.initFor(dev2, 64, &m_nax.weight_plan, 8, vocab);
+    defer c_b.deinit();
+    try fwd.run(m_nax, &s1, &c_a, tokens[0..2], .{ .all = false });
+    c_a.len += 2;
+    try fwd.run(m_nax, &s1, &c_b, tokens[0..2], .{ .all = false });
+    c_b.len += 2;
+    const batch_ids = [_]u32{ tokens[2], tokens[3], tokens[2], tokens[3], tokens[4], tokens[5] };
+    try fwd.runShared(m_nax, &s1, &.{ .{ .cache = &c_a, .rows = 2 }, .{ .cache = &c_b, .rows = 4 } }, &batch_ids, .{ .all = true });
+    const batch_out = s1.logits_all.slice(u32, 6 * vocab);
+    try t.expectEqualSlices(u32, &seq_logits[2], batch_out[0 * vocab ..][0..vocab]);
+    try t.expectEqualSlices(u32, &seq_logits[3], batch_out[1 * vocab ..][0..vocab]);
+    try t.expectEqualSlices(u32, &seq_logits[4], batch_out[4 * vocab ..][0..vocab]);
+    try t.expectEqualSlices(u32, &seq_logits[5], batch_out[5 * vocab ..][0..vocab]);
 }

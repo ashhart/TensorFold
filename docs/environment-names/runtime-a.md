@@ -283,6 +283,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_INKLING2_Q8_DENSE` | release, tool, test | other |
 | `TF_INKLING2_RELBIAS` | release, tool, test | other |
 | `TF_INKLING2_SLIDING_V2` | release, tool, test | other |
+| `TF_INKLING2_SMALL_NAX` | release, tool, test | other |
 | `TF_INKLING2_UNIT_SUMS` | release, tool, test | other |
 | `TF_INK_AUTO_DRAFTER` | release, tool, test | other |
 | `TF_INK_DF2_CHANCES` | release, tool, test | other |

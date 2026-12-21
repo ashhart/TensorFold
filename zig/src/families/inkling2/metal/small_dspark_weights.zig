@@ -407,7 +407,8 @@ pub fn load(gpa: std.mem.Allocator, target: *const Model, dir: []const u8) !Load
     const rnn_rec = try target.device.buffer(2 * rank * 3 * rank * 2, mtl.ResourceOptions.shared);
     errdefer rnn_rec.deinit();
     packRnn(weights.rnn.host(u16), rnn_rec.slice(u16, 2 * rank * 3 * rank), rnn_kappa.slice(u16, 2 * hidden * 3 * rank));
-    const use_q4 = target.pipes.nax != null and (try sys.environment.read(bool, q4.env_name, true));
+    const wants_q4 = try sys.environment.read(bool, q4.env_name, true);
+    const use_q4 = target.pipes.nax != null and wants_q4;
     var q4_pack: ?Q4Pack = if (use_q4) try Q4Pack.init(target.device, target, &weights, phi.slice(u16, vocab_n * rank), vocab_n) else null;
     errdefer if (q4_pack) |*qp| qp.deinit();
     return .{

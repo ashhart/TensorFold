@@ -19,6 +19,7 @@ pub const exl3_prefill_suffix =
     \\    uint lane [[thread_index_in_simdgroup]]) {
     \\  threadgroup atomic_uint tg_cnt[384], tg_cur[384];
     \\  threadgroup uint sg_sum[8], sg_wrk[8];
+    \\  if (a.experts > 384u) return;
     \\  for (uint e = t; e < a.experts; e += 256u) atomic_store_explicit(&tg_cnt[e], 0u, memory_order_relaxed);
     \\  threadgroup_barrier(mem_flags::mem_threadgroup);
     \\  for (uint p = t; p < a.pairs; p += 256u) {

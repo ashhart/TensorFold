@@ -373,7 +373,7 @@ pub const dense_f32_suffix =
     \\    constant Ink2SmallKappaArgs& a [[buffer(12)]], uint2 tg [[threadgroup_position_in_grid]],
     \\    uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) {
     \\  const uint ch = tg.x * 8u + sg, s = tg.y;
-    \\  if (ch >= 768u || s >= a.streams) return;
+    \\  if (ch >= 768u || s >= a.streams || a.rows > 7u || a.streams > 8u) return;
     \\  const device bfloat* f = s == 0u ? f0 : s == 1u ? f1 : s == 2u ? f2 : s == 3u ? f3 : s == 4u ? f4 : s == 5u ? f5 : s == 6u ? f6 : f7;
     \\  const device bfloat* ys = y + ulong(s * a.stride_s + a.row_off) * 4608u;
     \\  const device bfloat* wy = w_rnn + ulong(ch) * 9728u + 512u;
@@ -505,7 +505,7 @@ pub const dense_f32_suffix =
     \\    const device bfloat* y, device bfloat* out, constant Ink2SmallQ4Args& a,
     \\    uint2 tg, uint sg, uint lane, threadgroup float* part) {
     \\  const uint r_base = MAX_R * tg.y, col0 = 32u * tg.x;
-    \\  if (r_base >= a.rows || col0 >= a.n) return;
+    \\  if (r_base >= a.rows || col0 >= a.n || a.k < 512u || (a.k & 511u) != 0u) return;
     \\  const uint g_steps = a.k >> 9u, hpr = a.k >> 2u, gpr = a.k >> 6u;
     \\  const short2 home = tfp::frag_home(ushort(lane));
     \\  const uint hx = uint(home.x), hy = uint(home.y), hx4 = hx >> 2u;

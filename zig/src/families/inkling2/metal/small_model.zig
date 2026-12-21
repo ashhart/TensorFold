@@ -92,6 +92,10 @@ pub const Pipelines = struct {
     runtime: [runtime_names.len]mtl.Pipeline,
 
     pub fn load(gpa: std.mem.Allocator, device: mtl.Device) !Pipelines {
+        return loadWith(gpa, device, try platform.environment.read(bool, "TF_INKLING2_SMALL_NAX", false));
+    }
+
+    pub fn loadWith(gpa: std.mem.Allocator, device: mtl.Device, nax_enabled: bool) !Pipelines {
         var p: Pipelines = undefined;
         p.matvec_outputs = try mv.readCount();
         p.attention = try attention.Kernels.init(gpa, device);
@@ -136,7 +140,7 @@ pub const Pipelines = struct {
         }
         p.dense_mma = try dense_file.Mma.load(device);
         errdefer if (p.dense_mma) |mma| mma.deinit();
-        p.nax = if (device.tensorUnits()) try small_exl3_units.Bundle.load(gpa, device) else null;
+        p.nax = if (nax_enabled and device.tensorUnits()) try small_exl3_units.Bundle.load(gpa, device) else null;
         errdefer if (p.nax) |*nax| nax.deinit();
         {
             const lib = try mtl.Library.fromSource(device, sources.inkling2_runtime, mtl.CompileOptions.mlx());
@@ -455,6 +459,7 @@ pub const Model = struct {
         };
         defer manifest.deinit();
 
+        const wants_nax = try platform.environment.read(bool, "TF_INKLING2_SMALL_NAX", false);
         const wants_q8_dense = try platform.environment.read(bool, "TF_INKLING2_Q8_DENSE", false);
         m.device = try mtl.Device.init();
         errdefer m.device.deinit();
@@ -550,9 +555,9 @@ pub const Model = struct {
             loaded_layers += 1;
         }
 
-        m.pipes = try Pipelines.load(gpa, m.device);
+        m.pipes = try Pipelines.loadWith(gpa, m.device, wants_nax);
         errdefer m.pipes.deinit();
-        m.q8_dense = if (strict_small and m.pipes.nax != null and wants_q8_dense)
+        m.q8_dense = if (strict_small and m.device.tensorUnits() and wants_q8_dense)
             try small_q8_dense.Pack.init(gpa, m.device, m.queue, &m.weights, m.config.text.unpadded_vocab)
         else
             null;
