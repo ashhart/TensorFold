@@ -276,7 +276,7 @@ pub fn bootSetup(
     const pf = @import("forward_prefill.zig");
     const kn = @import("serve_knobs.zig");
     const staged = @import("cuda_stage.zig").isStaged(o);
-    const pfr: i64 = if (pf.state(&m.f).k4) kn.pf4k_rows else m.f.opts.prefill_rows;
+    const pfr: i64 = if (pf.state(&m.f).k4 and !pf.state(&m.f).k4_opportunistic) pf.state(&m.f).k4_rows else m.f.opts.prefill_rows;
     const rrows = @import("cuda_stage.zig").ropeFileRows(io, assets, rope_name);
     const max_pos: i64 = @intCast(m.cfg.rope.max_positions);
     const limit = try agreeContext(&m.session.plan, env_ctx, o.context, rrows, pfr, max_pos, staged);
@@ -289,7 +289,8 @@ pub fn bootSetup(
     m.carve = try kvs.openCarveout(gpa, &m.driver, pool_want, @import("sys").environment.Process{});
     const scr = kn.streamScratch(&m.cfg, limit, m.f.opts.prefill_rows);
     const resident: u64 = if (lazy_on) 0 else scr;
-    var ws: u64 = if (o.own_prefill) try pf.workspaceBytes(&m.f, @intCast(m.f.opts.prefill_rows)) else 0;
+    const required_ws = !pf.state(&m.f).k4_opportunistic;
+    var ws: u64 = if (o.own_prefill and required_ws) try pf.workspaceBytes(&m.f, @intCast(m.f.opts.prefill_rows)) else 0;
     ws = @import("forward_prefill_cone.zig").bootWorkspace(&m.f, ws);
     const pool = try resolve(.{
         .plan = &m.session.plan,
