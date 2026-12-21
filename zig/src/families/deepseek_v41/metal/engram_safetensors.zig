@@ -11,12 +11,12 @@ const Pack = host.pack.Pack;
 
 pub const min_cache_slots: u32 = 64;
 pub const default_cache_slots: u32 = 1 << 18;
-pub const max_cache_slots: u32 = 1 << 20;
-pub const max_workers: u32 = 16;
+pub const max_cache_slots: u32 = 1 << 24;
+pub const max_workers: u32 = 32;
 
 const empty_key: i64 = -1;
 const num_stripes: usize = 512;
-const queue_cap: usize = 4096;
+const queue_cap: usize = 131072;
 const queue_mask: usize = queue_cap - 1;
 const max_engram_layers: usize = eh.max_layers;
 const max_pread_chunk: usize = 32 * 1024 * 1024;
@@ -548,18 +548,18 @@ pub const SafetensorsRows = struct {
             stack_jobs[n_jobs] = job;
             n_jobs += 1;
             if (n_jobs == stack_jobs.len) {
-                self.dispatchRowsBatch(li, stack_jobs[0..n_jobs]);
+                self.enqueueRowsBatch(li, stack_jobs[0..n_jobs]);
                 n_jobs = 0;
             }
         }
-        if (n_jobs > 0) self.dispatchRowsBatch(li, stack_jobs[0..n_jobs]);
+        if (n_jobs > 0) self.enqueueRowsBatch(li, stack_jobs[0..n_jobs]);
+        self.drainLayer(li);
         if (err_flag.load(.acquire)) return error.EngramReadFailed;
     }
 
-    fn dispatchRowsBatch(self: *SafetensorsRows, li: usize, batch: []const Job) void {
+    fn enqueueRowsBatch(self: *SafetensorsRows, li: usize, batch: []const Job) void {
         const added = self.enqueueBatch(li, batch);
         for (batch[added..]) |j| self.executeJob(j);
-        self.drainLayer(li);
     }
 
     fn issueFn(ptr: *anyopaque, li: usize, idx: []const i64) anyerror!void {

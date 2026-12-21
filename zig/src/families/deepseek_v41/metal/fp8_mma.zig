@@ -29,6 +29,13 @@ pub const Pipelines = struct {
         return loadSource(device, sources.dsv41.fp8_mma);
     }
 
+    /// Production loader: enables Metal 4 NAX 64x64x32 BF16xBF16->FP32 on M5+ tensor-unit GPUs.
+    pub fn loadTurbo(device: mtl.Device) !Pipelines {
+        if (!useUnits(device)) return load(device);
+        const text = "#define TF_DSV41_NAX_QUALIFIED 1\n" ++ sources.dsv41.fp8_mma;
+        return loadSource(device, text);
+    }
+
     pub fn loadSource(device: mtl.Device, text: []const u8) !Pipelines {
         const units = shape.qualified(text) and useUnits(device);
         var buf: [32768]u8 = undefined;
