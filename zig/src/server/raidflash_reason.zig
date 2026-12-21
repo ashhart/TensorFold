@@ -224,7 +224,6 @@ fn parallelThink(srv: *Server, a: Allocator, sys: []const u8, prompts: []const [
         const got = w.out orelse continue;
         const c = try a.dupe(u8, got.content);
         const r = try a.dupe(u8, got.reasoning);
-        w.out = null;
         bag.appendAssumeCapacity(.{
             .content = c,
             .reasoning = r,

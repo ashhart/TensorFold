@@ -202,3 +202,27 @@ test "RAIDFLASH HTTP: inject route — 400 sin job_id/tokens, 404 job inexistent
     const ghost = try h.request(a, "/v1/raidflash/inject", "{\"job_id\":42,\"lane\":1,\"tokens\":[1,2]}");
     try expectStatus(ghost, 404);
 }
+
+test "RAIDFLASH HTTP: reason route — vote k=2 devuelve threads y sintesis" {
+    var engine: Engine = .{};
+    var h: Harness = .{};
+    try h.start(&engine);
+    defer h.deinit();
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const no_problem = try h.request(a, "/v1/raidflash/reason", "{}");
+    try expectStatus(no_problem, 400);
+
+    const reply = try h.request(a, "/v1/raidflash/reason", "{\"problem\":\"hola\",\"raidflash_r\":{\"k\":2,\"mode\":\"vote\"}}");
+    try expectStatus(reply, 200);
+    const j = try jsonBody(a, reply);
+    const rr = j.get("raidflash_r") orelse return error.NoRaidflashRBlock;
+    try t.expectEqualStrings("vote", rr.strField("mode") orelse "");
+    try t.expectEqual(@as(i64, 2), rr.get("minds").?.int64().?);
+    const threads = rr.get("threads") orelse return error.NoThreads;
+    try t.expectEqual(@as(usize, 2), threads.array.len);
+    const ch = j.get("choices").?.array[0];
+    try t.expect(ch.get("message").?.strField("content").?.len > 0);
+}
