@@ -7,10 +7,36 @@
 #include <cstdint>  // what the cut torch includes provided: the fixed-width integers
 
 #include "experts_grouped.cuh"
+#include "common/cp_async.cuh"
 
 namespace tf_exl3_experts {
 
 constexpr float HAD_SCALE = 0.08838834764831845f;   // 1 / sqrt(128)
+
+// Vectorized 128-bit streaming load for single-use split-K partials Z (evict_first on Hopper+).
+__device__ __forceinline__ float4 ld_z4_evict_first(const float* p) {
+    const uint4 u = tf_common::ld_nc_evict_first(reinterpret_cast<const uint4*>(p));
+    return make_float4(__uint_as_float(u.x), __uint_as_float(u.y), __uint_as_float(u.z), __uint_as_float(u.w));
+}
+
+// Vectorized 64-bit streaming load for four FP16 Hadamard scale values (evict_first on Hopper+).
+__device__ __forceinline__ void load4_h2f_evict_first(const half* p, float (&out)[4]) {
+    const uint2 u = tf_common::ld_u2_nc_evict_first(p);
+    half h[4];
+    __builtin_memcpy(h, &u, sizeof(h));
+#pragma unroll
+    for (int j = 0; j < 4; ++j) out[j] = __half2float(h[j]);
+}
+
+// Vectorized 64-bit store of four scaled FP32 outputs rounded to FP16.
+__device__ __forceinline__ void store4_f2h(half* p, const float (&v)[4], float scale) {
+    half h[4];
+#pragma unroll
+    for (int j = 0; j < 4; ++j) h[j] = __float2half_rn(v[j] * scale);
+    uint2 u;
+    __builtin_memcpy(&u, h, sizeof(u));
+    *reinterpret_cast<uint2*>(p) = u;
+}
 
 // Grouping in one block: distinct experts (< E) in id order, members row * 32 + slot in row order, -1 after the last.
 constexpr int GROUP_THREADS = 1024;
@@ -89,6 +115,21 @@ template <typename T> __device__ __forceinline__ float to_f(T v);
 template <> __device__ __forceinline__ float to_f<__nv_bfloat16>(__nv_bfloat16 v) { return __bfloat162float(v); }
 template <> __device__ __forceinline__ float to_f<half>(half v) { return __half2float(v); }
 
+// Vectorized 64-bit load for four reused BF16/FP16 activations (evict_last on Hopper+), scalar fallback if unaligned.
+template <typename TIN>
+__device__ __forceinline__ void load4_in_evict_last(const TIN* p, float (&out)[4]) {
+    if ((reinterpret_cast<uintptr_t>(p) & 7u) == 0) {
+        const uint2 u = tf_common::ld_u2_evict_last(p);
+        TIN q[4];
+        __builtin_memcpy(q, &u, sizeof(q));
+#pragma unroll
+        for (int j = 0; j < 4; ++j) out[j] = to_f<TIN>(q[j]);
+    } else {
+#pragma unroll
+        for (int j = 0; j < 4; ++j) out[j] = to_f<TIN>(p[j]);
+    }
+}
+
 // Program (member row, 128-block of K, matrix): Xh = fp16((x * suh) @ H) for gate and up of every routed slot.
 template <typename TIN>
 __global__ void rot_in_kernel(const TIN* __restrict__ x, int x_stride, const int* __restrict__ pick,
@@ -101,13 +142,14 @@ __global__ void rot_in_kernel(const TIN* __restrict__ x, int x_stride, const int
     const int lane = threadIdx.x;
     const half* suh = (mat ? suh1 : suh0) + (size_t)e * K + blk * 128 + 4 * lane;
     const TIN* xr = x + (size_t)row * x_stride + blk * 128 + 4 * lane;
-    float v[4];
+    float xv[4], sv[4], v[4];
+    load4_in_evict_last<TIN>(xr, xv);
+    load4_h2f_evict_first(suh, sv);
 #pragma unroll
-    for (int j = 0; j < 4; ++j) v[j] = to_f<TIN>(xr[j]) * __half2float(suh[j]);
+    for (int j = 0; j < 4; ++j) v[j] = __fmul_rn(xv[j], sv[j]);
     fwht128(v, lane);
     half* o = (mat ? out1 : out0) + (size_t)p * K + blk * 128 + 4 * lane;
-#pragma unroll
-    for (int j = 0; j < 4; ++j) o[j] = __float2half_rn(v[j] * HAD_SCALE);
+    store4_f2h(o, v, HAD_SCALE);
 }
 
 __device__ __forceinline__ float bf16r(float x) { return __bfloat162float(__float2bfloat16_rn(x)); }
@@ -122,39 +164,35 @@ __global__ void gateup_epilogue_kernel(const float* __restrict__ Z, const int* _
     if (e < 0 || e >= E) return;
     const int lane = threadIdx.x;
     const int n = blk * 128 + 4 * lane;
-    float gv[4], uv[4];
-#pragma unroll
-    for (int j = 0; j < 4; ++j) {
-        float sg = 0.f, su = 0.f;
-        for (int s = 0; s < SK; ++s) {
-            sg += Z[((size_t)(0 * SK + s) * P + p) * N + n + j];
-            su += Z[((size_t)(1 * SK + s) * P + p) * N + n + j];
-        }
-        gv[j] = sg;
-        uv[j] = su;
+    float gv[4] = {0.f, 0.f, 0.f, 0.f}, uv[4] = {0.f, 0.f, 0.f, 0.f};
+    for (int s = 0; s < SK; ++s) {
+        const float4 zg = ld_z4_evict_first(Z + (((size_t)(0 * SK + s) * P + p) * N + n));
+        const float4 zu = ld_z4_evict_first(Z + (((size_t)(1 * SK + s) * P + p) * N + n));
+        gv[0] += zg.x; gv[1] += zg.y; gv[2] += zg.z; gv[3] += zg.w;
+        uv[0] += zu.x; uv[1] += zu.y; uv[2] += zu.z; uv[3] += zu.w;
     }
     fwht128(gv, lane);
     fwht128(uv, lane);
-    float v[4];
+    float sg[4], su[4], sd[4], v[4];
+    load4_h2f_evict_first(svh_g + ((size_t)e * N + n), sg);
+    load4_h2f_evict_first(svh_u + ((size_t)e * N + n), su);
+    load4_h2f_evict_first(suh_d + ((size_t)e * N + n), sd);
 #pragma unroll
     for (int j = 0; j < 4; ++j) {
         float act;
         if (act_mode == 0) {
-            float gg = fminf(bf16r(gv[j] * HAD_SCALE * __half2float(svh_g[(size_t)e * N + n + j])), limit);
-            float uu = fminf(fmaxf(bf16r(uv[j] * HAD_SCALE * __half2float(svh_u[(size_t)e * N + n + j])), -limit),
-                             limit);
+            float gg = fminf(bf16r(gv[j] * HAD_SCALE * sg[j]), limit);
+            float uu = fminf(fmaxf(bf16r(uv[j] * HAD_SCALE * su[j]), -limit), limit);
             act = bf16r(bf16r(gg / (1.f + expf(-gg))) * uu);
         } else {
-            float gg = fminf(gv[j] * HAD_SCALE * __half2float(svh_g[(size_t)e * N + n + j]), limit);
-            float uu = fminf(fmaxf(uv[j] * HAD_SCALE * __half2float(svh_u[(size_t)e * N + n + j]), -limit), limit);
+            float gg = fminf(gv[j] * HAD_SCALE * sg[j], limit);
+            float uu = fminf(fmaxf(uv[j] * HAD_SCALE * su[j], -limit), limit);
             act = gg / (1.f + expf(-gg)) * uu;
         }
-        v[j] = act * __half2float(suh_d[(size_t)e * N + n + j]);
+        v[j] = __fmul_rn(act, sd[j]);
     }
     fwht128(v, lane);
-    half* o = xd + (size_t)p * N + n;
-#pragma unroll
-    for (int j = 0; j < 4; ++j) o[j] = __float2half_rn(v[j] * HAD_SCALE);
+    store4_f2h(xd + (size_t)p * N + n, v, HAD_SCALE);
 }
 
 // Program (member row, 128-block of the model width): Y = (splits summed in order) @ H * svh_d, fp32.
@@ -166,17 +204,17 @@ __global__ void down_epilogue_kernel(const float* __restrict__ Z, const int* __r
     if (e < 0 || e >= E) return;
     const int lane = threadIdx.x;
     const int n = blk * 128 + 4 * lane;
-    float v[4];
-#pragma unroll
-    for (int j = 0; j < 4; ++j) {
-        float s = 0.f;
-        for (int k = 0; k < SK; ++k) s += Z[((size_t)k * P + p) * D + n + j];
-        v[j] = s;
+    float v[4] = {0.f, 0.f, 0.f, 0.f};
+    for (int k = 0; k < SK; ++k) {
+        const float4 zk = ld_z4_evict_first(Z + (((size_t)k * P + p) * D + n));
+        v[0] += zk.x; v[1] += zk.y; v[2] += zk.z; v[3] += zk.w;
     }
     fwht128(v, lane);
-    float* o = y + (size_t)p * D + n;
-#pragma unroll
-    for (int j = 0; j < 4; ++j) o[j] = v[j] * HAD_SCALE * __half2float(svh_d[(size_t)e * D + n + j]);
+    float svd[4];
+    load4_h2f_evict_first(svh_d + ((size_t)e * D + n), svd);
+    *reinterpret_cast<float4*>(y + ((size_t)p * D + n)) =
+        make_float4(v[0] * HAD_SCALE * svd[0], v[1] * HAD_SCALE * svd[1],
+                    v[2] * HAD_SCALE * svd[2], v[3] * HAD_SCALE * svd[3]);
 }
 
 // out[r][d] = sum over slots in order of wts[r][k] * y[r * slots + k][d] (fp32, fma chain from 0).
@@ -214,6 +252,17 @@ __global__ void combine_add_kernel(const float* __restrict__ y, const float* __r
 // down_epilogue_kernel then combine_kernel in one launch, the same arithmetic in the same order (the same bits).
 __device__ __forceinline__ void store_out(float* o, float v) { *o = v; }
 __device__ __forceinline__ void store_out(__nv_bfloat16* o, float v) { *o = __float2bfloat16_rn(v); }
+__device__ __forceinline__ void store4_out(float* o, const float (&acc)[4]) {
+    *reinterpret_cast<float4*>(o) = make_float4(acc[0], acc[1], acc[2], acc[3]);
+}
+__device__ __forceinline__ void store4_out(__nv_bfloat16* o, const float (&acc)[4]) {
+    __nv_bfloat16 b[4];
+#pragma unroll
+    for (int j = 0; j < 4; ++j) b[j] = __float2bfloat16_rn(acc[j]);
+    uint2 u;
+    __builtin_memcpy(&u, b, sizeof(u));
+    *reinterpret_cast<uint2*>(o) = u;
+}
 
 // OutT bf16: the fp32 sum rounded to nearest even as it is stored (same bits as fp32 out then to bfloat16)
 template <typename OutT>
@@ -227,26 +276,23 @@ __global__ void down_combine_kernel(const float* __restrict__ Z, const int* __re
     const int n = blk * 128 + 4 * lane;
     const int p = r * slots + k;
     const int e = pick[p];
-    float o[4];
+    float4 o4;
     if (e >= 0 && e < E) {
-        float v[4];
-#pragma unroll
-        for (int j = 0; j < 4; ++j) {
-            float s = 0.f;
-            for (int q = 0; q < SK; ++q) s += Z[((size_t)q * P + p) * D + n + j];
-            v[j] = s;
+        float v[4] = {0.f, 0.f, 0.f, 0.f};
+        for (int q = 0; q < SK; ++q) {
+            const float4 zq = ld_z4_evict_first(Z + (((size_t)q * P + p) * D + n));
+            v[0] += zq.x; v[1] += zq.y; v[2] += zq.z; v[3] += zq.w;
         }
         fwht128(v, lane);
-#pragma unroll
-        for (int j = 0; j < 4; ++j) {
-            o[j] = v[j] * HAD_SCALE * __half2float(svh_d[(size_t)e * D + n + j]);
-            y[(size_t)p * D + n + j] = o[j];
-        }
+        float svd[4];
+        load4_h2f_evict_first(svh_d + ((size_t)e * D + n), svd);
+        o4 = make_float4(v[0] * HAD_SCALE * svd[0], v[1] * HAD_SCALE * svd[1],
+                         v[2] * HAD_SCALE * svd[2], v[3] * HAD_SCALE * svd[3]);
+        *reinterpret_cast<float4*>(y + ((size_t)p * D + n)) = o4;
     } else {
-#pragma unroll
-        for (int j = 0; j < 4; ++j) o[j] = y[(size_t)p * D + n + j];
+        o4 = *reinterpret_cast<const float4*>(y + ((size_t)p * D + n));
     }
-    part[k][lane] = make_float4(o[0], o[1], o[2], o[3]);
+    part[k][lane] = o4;
     __syncthreads();
     if (k != 0) return;
     float acc[4] = {0.f, 0.f, 0.f, 0.f};
@@ -258,8 +304,7 @@ __global__ void down_combine_kernel(const float* __restrict__ Z, const int* __re
         acc[2] = fmaf(w, u.z, acc[2]);
         acc[3] = fmaf(w, u.w, acc[3]);
     }
-#pragma unroll
-    for (int j = 0; j < 4; ++j) store_out(out + (size_t)r * D + n + j, acc[j]);
+    store4_out(out + (size_t)r * D + n, acc);
 }
 
 }  // namespace tf_exl3_experts
