@@ -79,6 +79,7 @@ pub const audio = @import("core/audio.zig");
 pub const mel = @import("core/mel.zig");
 pub const ids_json = @import("core/ids_json.zig");
 pub const json_typed = @import("core/json_typed.zig");
+pub const oom_score = @import("core/oom_score.zig");
 pub const resource_limits = @import("resource_limits");
 pub const lanes = @import("lanes");
 pub const explain = @import("core/explain.zig");

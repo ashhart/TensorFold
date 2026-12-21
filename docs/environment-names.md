@@ -7,6 +7,8 @@ Every environment variable the engine's Zig source reads, where it is read, and 
 
 `TF_ERNIE55_BATCH_FFN` defaults to `1` for supported two-rank DSpark verification. Set `0` on both ranks to disable it. See [Environment validation](environment.md) for the hardware and weight requirements.
 
+[Linux OOM victim preference](linux-oom-score-adj.md) documents `TF_OOM_SCORE_ADJ` and its default-off startup policy.
+
 ## How the list stays complete
 
 `python3 tools/zig/env_names.py` rebuilds the list from the source and fails when this page disagrees with it. It finds
@@ -570,6 +572,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_DSV41_ROUTER_GROUP_ROT` | tool, test | other |
 | `TF_KV_COMPRESS_LOSSLESS` | release, tool, test | other |
 | `TF_NEMOCHONK_MOE_COMPACT` | release, tool | other |
+| `TF_OOM_SCORE_ADJ` | release, tool, test | writes |
 | `TF_SESSION_AUTO_PARK_MS` | release, tool, test | other |
 
 `TF_DSV41_PREPARED_ONLY=1` boots CUDA from verified prepared images and stored checkpoint metadata.

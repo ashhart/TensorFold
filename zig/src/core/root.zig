@@ -168,6 +168,8 @@ pub const rope_words = @import("rope_words.zig");
 pub const kv_prompts = @import("kv_prompts.zig");
 pub const state_walk = @import("state_walk.zig");
 pub const resource_limits = @import("resource_limits");
+/// Serving startup's OOM score selection, shared by the checkpoint CLI and the server flags.
+pub const oom_score = @import("oom_score.zig");
 pub const scale_pairs = @import("scale_pairs.zig");
 pub const scope = @import("scope/root.zig");
 pub const cuda_vmm_sleep = @import("cuda_vmm_sleep.zig");
