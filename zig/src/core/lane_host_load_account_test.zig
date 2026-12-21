@@ -57,10 +57,10 @@ const Host = struct {
     fn work(x: *Host) [2]u64 {
         return .{ x.host.load.prefill_compute, x.host.load.busy_ns };
     }
-    fn report(x: *Host, j: *Job) void {
+    fn report(x: *Host, j: *Job) u64 {
         x.host.lock();
-        load.credit(&x.host, j);
-        x.host.unlock();
+        defer x.host.unlock();
+        return load.credit(&x.host, j);
     }
 };
 
@@ -98,11 +98,11 @@ test "waiting between a pass's calls is not busy time; each chunk's work moves w
     j.stream.fill_at.store(800, .monotonic);
     load.progress(&x.host, &j);
     try std.testing.expectEqual([2]u64{ 800, 800 }, x.work());
-    Hand.wait(500); // another stream's work: not this pass's
+    Hand.wait(500); // another stream's work
     load.calling(&x.host, &j);
     Hand.wait(200);
     j.stream.fill_at.store(1000, .monotonic);
-    x.report(&j);
+    try std.testing.expectEqual(@as(u64, 1000), x.report(&j));
     try std.testing.expectEqual([2]u64{ 1000, 1000 }, x.work());
 }
 
@@ -118,7 +118,7 @@ test "a start in doubt counts nothing until the report, which counts the whole p
     try std.testing.expectEqual([2]u64{ 0, 0 }, x.work());
     load.calling(&x.host, &j);
     Hand.wait(200);
-    x.report(&j);
+    try std.testing.expectEqual(@as(u64, 1000), x.report(&j));
     try std.testing.expectEqual([2]u64{ 1000, 1000 }, x.work());
 }
 
@@ -133,7 +133,8 @@ test "a confirmed restore counts from its end; a rejected one counts from zero" 
     kept.stream.fill_at.store(800, .monotonic);
     load.progress(&x.host, &kept);
     try std.testing.expectEqual([2]u64{ 400, 400 }, x.work());
-    x.report(&kept); // 200 more computed after 0 ns: tokens move, and only the time since the last take
+    Hand.wait(500); // the completed call's report runs later
+    try std.testing.expectEqual(@as(u64, 400), x.report(&kept));
     try std.testing.expectEqual(@as(u64, 600), x.host.load.prefill_compute);
     try std.testing.expectEqual(@as(u64, 400), x.host.load.prefill_cache);
     var rejected = x.job(&request, 400);
@@ -161,7 +162,7 @@ test "an error return counts nothing; an early report inside a call takes the ti
     var early = x.job(&request, 0);
     load.calling(&x.host, &early);
     Hand.wait(300);
-    x.report(&early); // the first token inside the call
+    try std.testing.expectEqual(@as(u64, 300), x.report(&early)); // first token inside the call
     Hand.wait(100);
     load.progress(&x.host, &early); // after the call returns: nothing more
     try std.testing.expectEqual([2]u64{ 1000, 300 }, x.work());
@@ -178,7 +179,7 @@ test "a lone driver's unfinished prompt keeps its call's time across other work 
     Hand.wait(500); // another job runs
     load.calling(&x.host, &j);
     Hand.wait(200);
-    x.report(&j);
+    try std.testing.expectEqual(@as(u64, 1000), x.report(&j));
     try std.testing.expectEqual([2]u64{ 1000, 1000 }, x.work());
 }
 
@@ -194,7 +195,7 @@ test "a batch counts every completed prompt, a later first-token failure include
     const jobs = [_]*Job{ &a, &b, &c };
     load.creditBatch(&x.host, &jobs, &.{ true, true, false }, t0); // b's first token failed after its prompt ran
     try std.testing.expectEqual([2]u64{ 2000, 900 }, x.work());
-    x.report(&a); // its own report finds it counted
+    try std.testing.expectEqual(@as(u64, 0), x.report(&a)); // ledger counted as a group; no solo sample
     try std.testing.expectEqual([2]u64{ 2000, 900 }, x.work());
 }
 

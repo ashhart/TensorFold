@@ -149,6 +149,7 @@ pub const LaneHost = struct {
         lane_trace.openInto(&h.trace, h.gpa, h.io);
         errdefer lane_trace.drop(&h.trace);
         if (h.rounds != null and !h.core.backend.pieces()) return error.PiecesUnsupported; // a drafter wrapper runs whole prompts
+        try @import("lane_host_packed_prefill.zig").configureFromEnv(h);
         reply_keep.attach(h);
         errdefer reply_keep.detach(h);
         h.thread = try std.Thread.spawn(.{ .stack_size = 16 << 20 }, run, .{h});
@@ -506,11 +507,11 @@ pub const LaneHost = struct {
         if (done > began) h.st.prefill_rate = @as(f64, @floatFromInt(filled_new)) / (@as(f64, @floatFromInt(done - began)) / 1e9);
         h.st.prefill_at = done;
         job.prefilled = done;
-        load.credit(h, job);
+        const prompt_ns = load.credit(h, job);
         h.unlock();
         @import("lane_host_status.zig").publish(h); // the fill ends here
         rows_host.prefilled(h, filled_new, done - began);
-        h.packed_prefill.notePrefilled(job, filled_new, done - began);
+        h.packed_prefill.notePrefilled(job, filled_new, prompt_ns);
         job.reported();
         if (job.memory_snap == null and job.request.scope == 0) if (h.cache) |store| {
             store.report(job.request.prompt.len, remote.cachedOwn(job), store.counts.kept - job.kept0, done);

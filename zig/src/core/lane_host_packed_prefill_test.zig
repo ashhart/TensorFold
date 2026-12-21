@@ -66,7 +66,7 @@ fn collectSerial(requests: []const api.Request, image_words: bool, out_tokens: [
     }
 }
 
-test "packed prefill live: concurrent mixed-length cohort via prefill_many matches serial B=1 token-for-token" {
+test "packed prefill live: accepted and declined cohorts match serial B=1 token-for-token" {
     const lens = [_]usize{ 36, 48, 64, 40, 56, 44 };
     var storage: [6][64]u32 = undefined;
     var requests: [6]api.Request = undefined;
@@ -78,34 +78,54 @@ test "packed prefill live: concurrent mixed-length cohort via prefill_many match
     }
     try collectSerial(&requests, false, &serial_out);
 
-    var cfg = try lanes.Config.init(gpa, .{ .exact_width = 8, .gpu_tokens = true, .hidden_rows = true }, 8, 7);
-    defer cfg.deinit(gpa);
-    var target: lanes.fake.Fake = .{ .gpa = gpa };
-    defer target.deinit();
-    var clock: lanes.fake.FixedClock = .{};
-    var core = lanes.Engine.init(gpa, &cfg, target.batched(), clock.clock());
-    defer core.deinit();
-    var host = LaneHost.init(gpa, t.io, &core, .{ .lanes = 8 });
-    host.packed_prefill.enable(.{ .max_concurrency = 8, .min_efficiency_bps = 5000 }, pp.CostModel.moeBandwidthBound());
+    for ([_]bool{ false, true }) |decline| {
+        var cfg = try lanes.Config.init(gpa, .{ .exact_width = 8, .gpu_tokens = true, .hidden_rows = true }, 8, 7);
+        defer cfg.deinit(gpa);
+        var target: lanes.fake.Fake = .{ .gpa = gpa };
+        defer target.deinit();
+        var backend = target.batched();
+        var table = backend.vtable.*;
+        if (decline) table.prefill_many = DeclinedCohort.prefill;
+        backend.vtable = &table;
+        var clock: lanes.fake.FixedClock = .{};
+        var core = lanes.Engine.init(gpa, &cfg, backend, clock.clock());
+        defer core.deinit();
+        var host = LaneHost.init(gpa, t.io, &core, .{ .lanes = 8 });
+        try t.expect(lpp.configureNative(&host));
 
-    var boxes: [6]Box = @splat(.{});
-    defer for (&boxes) |*b| b.tokens.deinit(gpa);
-    const eng = host.engine();
-    for (&requests, &boxes, 0..) |*req, *box, i| {
-        try eng.submit(@intCast(i + 1), req, .{ .ctx = box, .event = Box.event });
+        var boxes: [6]Box = @splat(.{});
+        defer for (&boxes) |*b| b.tokens.deinit(gpa);
+        const eng = host.engine();
+        for (&requests, &boxes, 0..) |*req, *box, i| {
+            try eng.submit(@intCast(i + 1), req, .{ .ctx = box, .event = Box.event });
+        }
+        try host.start();
+        defer host.stop();
+        for (&boxes, &serial_out) |*box, *ref| {
+            try t.expectEqual(api.Reason.length, try box.wait());
+            try t.expectEqualSlices(u32, ref.items, box.tokens.items);
+        }
+        try t.expectEqual(@as(usize, 6), target.many_streams);
+        if (decline) {
+            try t.expectEqual(@as(u64, 0), host.packed_prefill.stats.cohorts_dispatched);
+            try t.expectEqual(@as(u64, 0), host.packed_prefill.stats.packed_tokens);
+            try t.expectEqual(@as(u64, 6), host.packed_prefill.stats.solo_fallbacks);
+        } else {
+            try t.expect(host.packed_prefill.stats.cohorts_dispatched >= 1);
+            try t.expectEqual(@as(u64, 6), host.packed_prefill.stats.packed_lanes);
+            try t.expectEqual(@as(u64, 288), host.packed_prefill.stats.packed_tokens);
+            try t.expect(target.many_passes >= 1);
+        }
     }
-    try host.start();
-    defer host.stop();
-    for (&boxes, &serial_out) |*box, *ref| {
-        try t.expectEqual(api.Reason.length, try box.wait());
-        try t.expectEqualSlices(u32, ref.items, box.tokens.items);
-    }
-    try t.expect(host.packed_prefill.stats.cohorts_dispatched >= 1);
-    try t.expectEqual(@as(u64, 6), host.packed_prefill.stats.packed_lanes);
-    try t.expectEqual(@as(u64, 288), host.packed_prefill.stats.packed_tokens);
-    try t.expect(target.many_passes >= 1);
-    try t.expectEqual(@as(usize, 6), target.many_streams);
 }
+
+const DeclinedCohort = struct {
+    fn prefill(ptr: *anyopaque, streams: []const *lanes.Stream) anyerror!bool {
+        const target: *lanes.fake.Fake = @ptrCast(@alignCast(ptr));
+        target.many_streams += streams.len; // in this control, count attempts instead of accepted work
+        return false;
+    }
+};
 
 const FakePackedExec = struct {
     target: *lanes.fake.Fake,
