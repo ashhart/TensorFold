@@ -2,7 +2,7 @@
 const std = @import("std");
 const edit = @import("../flashnext/geometry_source.zig");
 const qsa = @import("cuda_attention.zig");
-const Plan = @import("attention_plan.zig").Plan;
+const BatchPlan = @import("attention_plan.zig").BoundedPlan(max_batch_rows);
 const generation = @import("metal_attention_source.zig");
 
 pub const max_batch_rows = 8;
@@ -152,7 +152,7 @@ pub fn encodeBatch(
 
     const Item = struct {
         p: qsa.Call,
-        plan: Plan,
+        plan: BatchPlan,
         z: @import("metal_attention.zig").Sizes,
         v: [18]Attention.View,
         y_view: Attention.View,
@@ -180,7 +180,7 @@ pub fn encodeBatch(
             if (st.vision != null) return false;
         }
         const p: qsa.Call = .{ .rows = rows, .start = st.base_pos, .capacity = st.layout.capacity, .eps = g.c.eps };
-        const plan = Plan.init(geo, p) catch return false;
+        const plan = BatchPlan.init(geo, p) catch return false;
         const z = @import("metal_attention.zig").sizes(geo, p) catch return false;
         const l = st.layout.layers[layer];
         const xb = try x.subRows(row_off, rows);
