@@ -153,7 +153,7 @@ pub const Vision = struct {
         sb.spans.clearRetainingCapacity();
     }
 
-    fn encodeSlot(ctx: *anyopaque, s: *L.Stream, slot_idx: usize) anyerror!StateVision {
+    fn encodeSlot(ctx: *anyopaque, s: *L.Stream, slot_idx: usize, from: usize) anyerror!StateVision {
         const v: *Vision = @ptrCast(@alignCast(ctx));
         if (slot_idx >= v.slots.len) return error.Qwen4NoStreamSlot;
         releaseSlot(ctx, slot_idx);
@@ -168,10 +168,18 @@ pub const Vision = struct {
             const mw = img.gw / merge;
             if (img.tokens == 0 or img.tokens != mh * mw) return error.ImageGrid;
             if (@as(usize, img.at) + img.tokens > s.prompt_len or img.at < end) return error.ImageOutOfPrompt;
-            if (row + img.tokens > v.capacity) return error.ImageTooLarge;
-            try v.tower.image(v.queue, img.pixels, img.gh, img.gw, .{ .buf = sb.rows, .off = @as(usize, row) * width * 2 });
-            try sb.spans.append(v.gpa, .{ .at = img.at, .n = img.tokens, .row = row });
-            row += img.tokens;
+            if (@as(usize, img.at) + img.tokens > from) {
+                if (row + img.tokens > v.capacity) return error.ImageTooLarge;
+                try v.tower.image(
+                    v.queue,
+                    img.pixels,
+                    img.gh,
+                    img.gw,
+                    .{ .buf = sb.rows, .off = @as(usize, row) * width * 2 },
+                );
+                try sb.spans.append(v.gpa, .{ .at = img.at, .n = img.tokens, .row = row });
+                row += img.tokens;
+            }
             end = @as(usize, img.at) + img.tokens;
         }
         if (end == 0 or end > std.math.maxInt(i32)) return error.ImageOutOfPrompt;

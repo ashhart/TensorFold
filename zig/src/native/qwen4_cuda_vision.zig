@@ -127,7 +127,7 @@ pub const Vision = struct {
         v.pos3 = &.{};
     }
 
-    fn encodeSlot(ctx: *anyopaque, s: *L.Stream, slot: usize) anyerror!E.State.Vision {
+    fn encodeSlot(ctx: *anyopaque, s: *L.Stream, slot: usize, from: usize) anyerror!E.State.Vision {
         if (slot != 0) return error.Qwen4NoStreamSlot;
         const v: *Vision = @ptrCast(@alignCast(ctx));
         if (v.pos3.len != 0) return error.Qwen4VisionSlotBusy;
@@ -139,16 +139,25 @@ pub const Vision = struct {
         const pos3 = try v.a.alloc(i32, 3 * @as(usize, end));
         errdefer v.a.free(pos3);
         interleave(plan.pos, pos3);
-        try v.storage.enter();
         var row: u32 = 0;
-        for (s.images, 0..) |im, i| {
+        var span_count: usize = 0;
+        for (s.images) |im| {
+            if (@as(usize, im.at) + im.tokens <= from) continue;
+            if (span_count == 0) try v.storage.enter();
             const out = v.rows.ptr + row * tower.c.out_hidden * 2;
             try tower.encode(im.pixels, &.{.{ .h = im.gh, .w = im.gw }}, out);
-            v.spans[i] = .{ .at = im.at, .n = im.tokens, .row = row };
+            v.spans[span_count] = .{ .at = im.at, .n = im.tokens, .row = row };
+            span_count += 1;
             row += im.tokens;
         }
         v.pos3 = pos3;
-        return .{ .rows = v.rows, .spans = v.spans[0..s.images.len], .pos3 = pos3, .frame_end = end, .delta = plan.delta };
+        return .{
+            .rows = v.rows,
+            .spans = v.spans[0..span_count],
+            .pos3 = pos3,
+            .frame_end = end,
+            .delta = plan.delta,
+        };
     }
 };
 

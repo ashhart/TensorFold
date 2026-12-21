@@ -348,6 +348,11 @@ pub const Fill = struct {
     }
 };
 
+/// Whether `TF_QWEN_KV_SHARE` may serve `stream`: images require content-keyed words so identities never alias.
+pub fn canShare(has_prefix: bool, stream: *const lanes.Stream) bool {
+    return has_prefix and stream.chunks.len == 0 and (stream.images.len == 0 or stream.key.len == stream.prompt_len);
+}
+
 /// A prompt pass begins: its images encoded, a cache, a kept state restored where a cold pass cuts.
 fn opening(comptime traced: bool, self: anytype, stream: *lanes.Stream, stepped: bool) !Fill {
     const ids = stream.prompt();
@@ -360,13 +365,20 @@ fn opening(comptime traced: bool, self: anytype, stream: *lanes.Stream, stepped:
         return err;
     };
     errdefer if (self.seen.fetchRemove(stream)) |kv| self.gpa.free(kv.value);
-    // TF_QWEN_KV_SHARE: snapshots use the request's effective key, not raw prompt ids
+    // TF_QWEN_KV_SHARE: snapshots use the request's effective key and exact image identities
     const cache_key = if (stream.key.len != 0) stream.key else ids;
-    const share = self.prefix != null and stream.images.len == 0 and stream.chunks.len == 0;
+    const share = canShare(self.prefix != null, stream);
     var allocation: attribution.Ticket = if (traced) attribution.begin(.cache_allocate, true) else null;
     defer if (traced) attribution.end(allocation);
     errdefer if (traced) attribution.failed(allocation);
-    const shared = if (share) try self.prefix.?.open(cache_key, stream.max_new, stream.history_len, stream.shared_prefixes, stream.cache_salt) else null;
+    const shared = if (share) blk: {
+        const p = self.prefix.?;
+        const s = stream;
+        if (comptime @hasDecl(@TypeOf(p.*), "openImages"))
+            break :blk try p.openImages(cache_key, s.max_new, s.history_len, s.shared_prefixes, s.cache_salt, s.images)
+        else
+            break :blk try p.open(cache_key, s.max_new, s.history_len, s.shared_prefixes, s.cache_salt);
+    } else null;
     errdefer if (shared) |x| self.gpa.free(x.plan.marks);
     const cache = if (shared) |x| x.cache else try self.take(ids.len, stream.max_new);
     errdefer self.give(cache);
@@ -552,7 +564,13 @@ fn chunkMode(comptime traced: bool, self: anytype, stream: *lanes.Stream, f: *Fi
             const publication = if (traced) attribution.begin(.cache_publish, true) else null;
             defer if (traced) attribution.end(publication);
             errdefer if (traced) attribution.failed(publication);
-            self.prefix.?.keep(cache, if (stream.key.len != 0) stream.key else ids, stream.cache_salt, forward_end) catch |err| {
+            const key = if (stream.key.len != 0) stream.key else ids;
+            const p = self.prefix.?;
+            const keep_res = if (comptime @hasDecl(@TypeOf(p.*), "keepImages"))
+                p.keepImages(cache, key, stream.cache_salt, stream.images, forward_end)
+            else
+                p.keep(cache, key, stream.cache_salt, forward_end);
+            keep_res catch |err| {
                 if (err == error.QwenLaneTable) return err; // its table maps pages it may not hold
                 std.log.warn("qwen3_5: prompt pages not kept: {s}", .{@errorName(err)});
             };

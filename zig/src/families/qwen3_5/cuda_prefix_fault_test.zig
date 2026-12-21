@@ -310,3 +310,75 @@ test "Qwen share faults: a failed D2D restore keeps its snapshot and settles eve
     try t.expectEqual(@as(usize, 3), D.dtods);
     try w.deinit();
 }
+
+test "Qwen share faults: multimodal prefix reuse, replacement/removal miss, unkeyed refusal and salt isolation" {
+    const prefill = @import("cuda_prefill.zig");
+    const lanes = @import("lanes");
+    var w: World = undefined;
+    try w.init(t.allocator); // keeps text-only prefix at 4096
+    defer w.deinit() catch unreachable;
+
+    // Gate check: keyed images are admitted to TF_QWEN_KV_SHARE, unkeyed images are refused.
+    const img_a = lanes.stream.Image{ .pixels = &.{}, .gh = 8, .gw = 8, .at = 4200, .tokens = 16, .hash = 0x1111 };
+    const img_b = lanes.stream.Image{ .pixels = &.{}, .gh = 8, .gw = 8, .at = 4200, .tokens = 16, .hash = 0x2222 };
+    var s_keyed = try lanes.Stream.init(t.allocator, .{
+        .id = "k",
+        .prompt = w.next,
+        .key = w.next,
+        .images = &.{img_a},
+        .max_new = 4,
+    });
+    defer s_keyed.deinit(t.allocator);
+    var s_unkeyed = try lanes.Stream.init(t.allocator, .{
+        .id = "u",
+        .prompt = w.next,
+        .images = &.{img_a},
+        .max_new = 4,
+    });
+    defer s_unkeyed.deinit(t.allocator);
+    try t.expect(prefill.canShare(true, &s_keyed));
+    try t.expect(!prefill.canShare(true, &s_unkeyed));
+
+    // Scenario (b): adding Image A after 4096 still reuses the text-only prefix at 4096 and keeps multimodal 8960.
+    const key_a = try t.allocator.dupe(u32, w.next);
+    defer t.allocator.free(key_a);
+    for (0..16) |i| key_a[4200 + i] = 0x8000_0000 | @as(u32, @intCast(0x100 + i));
+    const r_b = try w.x.openImages(key_a, 16, 9100, &.{}, null, &.{img_a});
+    defer w.x.gpa.free(r_b.plan.marks);
+    try t.expectEqual(@as(u32, 4096), r_b.plan.from);
+    w.seed(r_b.cache.state.ptr, key_a[0..8960]);
+    const state_a = try t.allocator.dupe(u8, D.bytes(r_b.cache.state.ptr, w.e.g.stateBytes()));
+    defer t.allocator.free(state_a);
+    try w.x.keepImages(r_b.cache, key_a, null, &.{img_a}, 8960);
+    try t.expect(w.p.close(r_b.cache));
+    try settled(w.p);
+
+    // Scenario (c): retained Image A resumes the full multimodal state at 8960 with exact recurrent bytes.
+    const r_c = try w.x.openImages(key_a, 16, 9100, &.{}, null, &.{img_a});
+    defer w.x.gpa.free(r_c.plan.marks);
+    try t.expectEqual(@as(u32, 8960), r_c.plan.from);
+    try t.expectEqualSlices(u8, state_a, D.bytes(r_c.cache.state.ptr, w.e.g.stateBytes()));
+    try t.expect(w.p.close(r_c.cache));
+    try settled(w.p);
+
+    // Scenario (d1): replacing Image A -> Image B (even under compact-key collision) rejects 8960, resumes 4096.
+    const r_d1 = try w.x.openImages(key_a, 16, 9100, &.{}, null, &.{img_b});
+    defer w.x.gpa.free(r_d1.plan.marks);
+    try t.expectEqual(@as(u32, 4096), r_d1.plan.from);
+    try t.expect(w.p.close(r_d1.cache));
+    try settled(w.p);
+
+    // Scenario (d2): removing the image rejects 8960 and resumes only the pre-image text prefix at 4096.
+    const r_d2 = try w.x.openImages(w.next, 16, 9100, &.{}, null, &.{});
+    defer w.x.gpa.free(r_d2.plan.marks);
+    try t.expectEqual(@as(u32, 4096), r_d2.plan.from);
+    try t.expect(w.p.close(r_d2.cache));
+    try settled(w.p);
+
+    // Scenario (e): cache_salt isolates multimodal shared entries.
+    const r_salt = try w.x.openImages(key_a, 16, 9100, &.{}, 0xCAFE, &.{img_a});
+    defer w.x.gpa.free(r_salt.plan.marks);
+    try t.expectEqual(@as(u32, 0), r_salt.plan.from);
+    try t.expect(w.p.close(r_salt.cache));
+    try settled(w.p);
+}

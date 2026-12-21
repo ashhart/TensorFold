@@ -131,3 +131,7 @@ test "qwen27 reply cache: three reasoning-free turns resume with a full 16 GiB c
 test "a reply's end is born with its request's prompt, and remote only with TF_PREFILL_KEEP" {
     try @import("qwen27_reply_cache_test.zig").born(served.keepEnd);
 }
+
+test "qwen27 reply cache: multimodal reply-end reuse, replacement/removal miss and salt isolation" {
+    try @import("qwen27_reply_cache_test.zig").multimodal(reply.keepEnd);
+}
