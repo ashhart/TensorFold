@@ -15,7 +15,7 @@ const Rec = struct {
         barrier,
     };
     pub const Log = struct {
-        events: [32]Event = undefined,
+        events: [64]Event = undefined,
         n: usize = 0,
         fn add(l: *Log, e: Event) void {
             l.events[l.n] = e;
@@ -31,8 +31,20 @@ const Rec = struct {
             return .{ .v = .{ gx, gy, gz } };
         }
     };
-    pub const Buffer = struct { id: usize };
+    pub const Buffer = struct {
+        id: usize,
+        pub fn deviceId(_: Buffer) usize {
+            return 1;
+        }
+        pub fn length(_: Buffer) usize {
+            return 8192;
+        }
+        pub fn gpuAddress(b: Buffer) usize {
+            return b.id * 16384;
+        }
+    };
     pub const Device = struct {
+        id: usize = 1,
         units: bool = false,
         pub fn tensorUnits(d: Device) bool {
             return d.units;
@@ -70,6 +82,9 @@ const Rec = struct {
     };
     pub const ComputeEncoder = struct {
         log: *Log,
+        pub fn deviceId(_: ComputeEncoder) usize {
+            return 1;
+        }
         pub fn setPipeline(e: ComputeEncoder, p: Pipeline) void {
             e.log.add(.{ .pipe = p.name });
         }
@@ -99,18 +114,20 @@ fn expectTwin(with: *const Rec.Log, without: *const Rec.Log) !void {
     try t.expect(w[w.len - 1] == .barrier);
     for (w[0 .. w.len - 1]) |e| try t.expect(e != .barrier);
     try t.expectEqual(w.len - 1, without.n);
-    for (w[0 .. w.len - 1], without.slice()) |a, b| {
-        try t.expectEqual(std.meta.activeTag(a), std.meta.activeTag(b));
-        switch (a) {
-            .pipe => |name| try t.expectEqualStrings(name, b.pipe),
-            .buffer => |v| try t.expectEqual(v, b.buffer),
-            .bytes => |v| {
-                try t.expectEqual(v.index, b.bytes.index);
-                try t.expectEqualSlices(u8, v.data[0..v.len], b.bytes.data[0..b.bytes.len]);
-            },
-            .dispatch => |v| try t.expectEqual(v, b.dispatch),
-            .barrier => unreachable,
-        }
+    for (w[0 .. w.len - 1], without.slice()) |a, b| try expectCall(a, b);
+}
+
+fn expectCall(a: Rec.Event, b: Rec.Event) !void {
+    try t.expectEqual(std.meta.activeTag(a), std.meta.activeTag(b));
+    switch (a) {
+        .pipe => |name| try t.expectEqualStrings(name, b.pipe),
+        .buffer => |v| try t.expectEqual(v, b.buffer),
+        .bytes => |v| {
+            try t.expectEqual(v.index, b.bytes.index);
+            try t.expectEqualSlices(u8, v.data[0..v.len], b.bytes.data[0..b.bytes.len]);
+        },
+        .dispatch => |v| try t.expectEqual(v, b.dispatch),
+        .barrier => unreachable,
     }
 }
 
@@ -204,4 +221,51 @@ test "Qwen4 in-frame MTP: with a Q8 cache present the twins encode nothing and d
     n.q8 = .{ .device = .{}, .a = t.allocator };
     try t.expect(E.hcUpMix(&n, .{ .log = &b }, 32, 64, 64, 4, h, 16, wt, nw, 32, y, 48));
     try t.expectEqualStrings("qwen4_hc_up_mix_nax", b.events[0].pipe);
+}
+
+test "Qwen4 packed wide projection: preserve ordered arguments and keep a single final barrier" {
+    const A = @import("core").weight_only_wide.Adapter(wo, Rec);
+    var k: A.Kernels = .{ .scalar = .{ .device = .{} }, .count = 1 };
+    k.pipes[0] = .{ .name = A.names[0] };
+    const x: A.View = .{ .buffer = h, .len = 64 };
+    const out: A.View = .{ .buffer = y, .offset = 16, .len = 92 };
+    var products: [4]A.Product = undefined;
+    var separate: Rec.Log = .{};
+    var bundled: Rec.Log = .{};
+    var slice = out;
+    for ([_]c_int{ 16, 1, 20, 9 }, 0..) |n, i| {
+        const p: wo.Params = .{ .rows = 1, .n = n, .k = 32, .format = .bf16, .group = 64, .scale_kind = .bf16 };
+        products[i] = .{ .p = p, .w = .{ .buffer = wt, .offset = i * 1024, .len = 4096 }, .s = .{ .buffer = nw, .len = 0 }, .b = .{ .buffer = nw, .len = 0 } };
+        slice.len = @as(usize, @intCast(n)) * 2;
+        const product = products[i];
+        try k.testEncode(.{ .log = &separate }, .wide, p, x, product.w, product.s, product.b, slice, .production, 0);
+        slice.offset += slice.len;
+    }
+    try t.expect(try k.encodePackedWide(.{ .log = &bundled }, .wide, x, out, &products));
+    try t.expectEqual(separate.n - products.len + 1, bundled.n);
+    try t.expect(bundled.events[bundled.n - 1] == .barrier);
+    var seen: usize = 0;
+    var barriers: usize = 0;
+    for (separate.slice()) |event| {
+        if (event == .barrier) {
+            barriers += 1;
+            continue;
+        }
+        try expectCall(event, bundled.events[seen]);
+        seen += 1;
+    }
+    try t.expectEqual(products.len, barriers);
+    try t.expectEqual(bundled.n - 1, seen);
+
+    bundled = .{};
+    const e: Rec.ComputeEncoder = .{ .log = &bundled };
+    try t.expect(!try k.encodePackedWide(e, .scalar, x, out, &products));
+    products[3].w.offset += 2;
+    try t.expect(!try k.encodePackedWide(e, .wide, x, out, &products));
+    products[3].w.offset -= 2;
+    products[3].w.len = 2;
+    try t.expectError(error.WeightOnlyBuffer, k.encodePackedWide(e, .wide, x, out, &products));
+    products[3].w = .{ .buffer = y, .offset = out.offset, .len = 4096 };
+    try t.expectError(error.WeightOnlyAlias, k.encodePackedWide(e, .wide, x, out, &products));
+    try t.expectEqual(@as(usize, 0), bundled.n);
 }
