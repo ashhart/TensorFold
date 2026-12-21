@@ -224,6 +224,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `STEP5_LOAD_LIMIT_GB` | release, tool, test | other |
 | `TEMP` | release, tool, test | writes |
 | `TENSORFOLD_AOTRITON` | release, tool, test | loads |
+| `TENSORFOLD_ADMISSION_SPF` | release, tool, test | other |
 | `TENSORFOLD_API_KEY` | release, tool, test | other |
 | `TENSORFOLD_BENCHMARK_TOKEN` | release, tool, test | other |
 | `TENSORFOLD_CHECKPOINT_SHA256` | release, tool, test | other |
