@@ -188,6 +188,19 @@ test "pull downloads, verifies, retries a cut body, resumes and refuses a family
     const resumed = try std.Io.Dir.cwd().readFileAlloc(io, weights_link, a, .limited(1 << 20));
     try std.testing.expectEqualSlices(u8, FakeHub.weights_body, resumed);
 
+    // A stop before publishing leaves a complete staged blob. Only verified bytes can skip the GET.
+    const partial = try std.fmt.allocPrint(a, "{s}.incomplete", .{blob_path});
+    const corrupt = try a.dupe(u8, FakeHub.weights_body);
+    corrupt[corrupt.len - 1] ^= 1;
+    for ([_][]const u8{ FakeHub.weights_body, corrupt }, [_]u32{ 2, 3 }) |bytes, expected_gets| {
+        try std.Io.Dir.cwd().deleteFile(io, blob_path);
+        try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = partial, .data = bytes });
+        try std.testing.expectEqual(@as(u8, 0), try pull.run(a, io, &out3.writer, &err_out.writer, &env, root, "Org/Flash"));
+        try std.testing.expectEqual(expected_gets, fake_hub.weight_requests.load(.monotonic));
+        try std.testing.expectError(error.FileNotFound, std.Io.Dir.cwd().access(io, partial, .{}));
+        try std.testing.expectEqualSlices(u8, FakeHub.weights_body, try std.Io.Dir.cwd().readFileAlloc(io, weights_link, a, .limited(1 << 20)));
+    }
+
     // A family Zig cannot serve is refused with the 0.6 line, after the config check only.
     var refused_out: std.Io.Writer.Allocating = .init(a);
     var refused_err: std.Io.Writer.Allocating = .init(a);
