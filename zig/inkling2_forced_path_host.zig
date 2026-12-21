@@ -296,8 +296,8 @@ fn q4Environment(value: ?[]const u8) !void {
     try t.expectEqual(value != null and std.mem.eql(u8, value.?, "1"), enabled);
 }
 fn batchReset(value: ?[]const u8) !void {
-    const enabled = try environment.value(bool, "TF_INKLING2_BATCH_RESET", value, false);
-    try t.expectEqual(value != null and std.mem.eql(u8, value.?, "1"), enabled);
+    const enabled = try environment.value(bool, "TF_INKLING2_BATCH_RESET", value, true);
+    try t.expectEqual(value == null or !std.mem.eql(u8, value.?, "0"), enabled);
 }
 fn slidingV2(value: ?[]const u8) !void {
     const mode = try environment.value(u32, "TF_INKLING2_SLIDING_V2", value, 0);

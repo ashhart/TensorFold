@@ -44,7 +44,7 @@ pub const Settings = struct {
     kv_live_half: bool = false, // TF_GLM_KV_LIVE_HALF=1: a keep carries the live KDA half alone (cuda_snapshot_layout.zig)
     graphs: bool = false, // TF_GLM_GRAPHS: 1 (verify windows as CUDA graphs, cuda_window_graph) or 0
     draft_split: bool = false, // TF_GLM_DRAFT_SPLIT=1: three ranks or more split the drafter MLP without TF_ROCE=1
-    index_share: bool = false, // TF_GLM_INDEX_SHARE=1: a shared window's streams over one kept prefix score it once
+    index_share: bool = true, // TF_GLM_INDEX_SHARE (default 1 unless graphs): shared prefix scored once per run
     dflash2_one_sync: bool = false, // TF_GLM_DFLASH2_ONE_SYNC=1: one sync before DFlash2's two readbacks
     mtp_chain: bool = false, // TF_GLM_MTP_CHAIN: greedy TP=2 MTP steps keep their intermediate IDs on device
 
@@ -197,14 +197,19 @@ pub const Settings = struct {
             problem.* = "TF_GLM_PROMPT_K=shape requires TF_GLM_MM=1";
             return error.BadSetting;
         }
-        inline for (.{ .{ "TF_GLM_GRAPHS", "graphs" }, .{ "TF_GLM_INDEX_SHARE", "index_share" } }) |e| @field(s, e[1]) = @import("sys").environment.value(bool, e[0], get(e[0]), false) catch {
-            problem.* = e[0] ++ ": 0 or 1";
+        s.graphs = @import("sys").environment.value(bool, "TF_GLM_GRAPHS", get("TF_GLM_GRAPHS"), false) catch {
+            problem.* = "TF_GLM_GRAPHS: 0 or 1";
             return error.BadSetting;
         };
-        if (s.index_share and s.graphs) { // a graph's key holds no page list, and the shared runs follow the streams' pages
+        const share = @import("sys").environment.value(?bool, "TF_GLM_INDEX_SHARE", get("TF_GLM_INDEX_SHARE"), null) catch {
+            problem.* = "TF_GLM_INDEX_SHARE: 0 or 1";
+            return error.BadSetting;
+        };
+        if (share == true and s.graphs) { // graphs hold no page list, so explicit 1 beside graphs is refused
             problem.* = "TF_GLM_INDEX_SHARE=1 beside TF_GLM_GRAPHS=1: a graph would replay another window's shared runs";
             return error.BadSetting;
         }
+        s.index_share = share orelse !s.graphs;
         if (get("TF_GLM_KV_HOST")) |v| {
             if (std.mem.eql(u8, v, "1")) s.kv_host = 1 else if (!std.mem.eql(u8, v, "0")) {
                 problem.* = "TF_GLM_KV_HOST: 0 or 1";
@@ -318,7 +323,7 @@ pub const Fingerprint = extern struct {
     roce_multi: u32 = 0, // TF_GLM_ROCE_MULTI: every rank opens the borrowed wire or none does (a lone rank would wait on it)
     roce_wide: u32 = 0, // TF_ROCE=1: three ranks or more split the drafter MLP and gather by RoCE, or none does
     draft_split: u32 = 0, // TF_GLM_DRAFT_SPLIT=1: three ranks or more split the drafter MLP, or none does
-    index_share: u32 = 0, // TF_GLM_INDEX_SHARE: every rank puts a shared window's streams in one order, or none does
+    index_share: u32 = 1, // TF_GLM_INDEX_SHARE: every rank puts a shared window's streams in one order, or none does
     dflash2_one_sync: u32 = 0, // TF_GLM_DFLASH2_ONE_SYNC: every rank runs the same DFlash2 readback sync
     kv_host: u32 = 0, // TF_GLM_KV_HOST(_SHARED): every rank sizes the pool alike and maps the shared file, or none does
     solo: u32 = 0, // TF_GLM_CHUNK_SOLO: rank 0's solo passes need the wider prompt buffers on every rank

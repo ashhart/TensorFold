@@ -328,7 +328,7 @@ pub const Model = struct {
             return err;
         };
         try admitConfig(&m.config);
-        m.batch_reset = try sys.environment.read(bool, "TF_INKLING2_BATCH_RESET", false);
+        m.batch_reset = try sys.environment.read(bool, "TF_INKLING2_BATCH_RESET", true);
         m.relbias_min = try env.read(u32, "TF_INKLING2_RELBIAS", attention.relbias.default_min_context);
         m.commit_visits = try commit.visitsFromEnv();
         m.matvec_outputs = try mv.readCount();

@@ -260,8 +260,8 @@ pub fn openDrafter(gpa: std.mem.Allocator, io: std.Io, ptr: *anyopaque, dir: []c
         return error.MtpDepthZero;
     };
     if (own.w.draft != null) return error.DSparkAlreadyAttached;
-    // the confidence head prices greedy verify rows only at TF_ERNIE55_CONFIDENCE=1 (and never without the head)
-    const chances = try @import("sys").environment.read(bool, "TF_ERNIE55_CONFIDENCE", false);
+    // the confidence head prices greedy verify rows by default (0 disables; never without the head)
+    const chances = try @import("sys").environment.read(bool, "TF_ERNIE55_CONFIDENCE", true);
     try own.w.loadDraft(io, own.m.d, dir);
     const d = try drafter.Drafter.init(gpa, &own.m, chances);
     errdefer d.deinit();

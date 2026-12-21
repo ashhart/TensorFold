@@ -30,7 +30,7 @@ Every alternative uses the default or its declared matched reference. `different
 | inkling2 | `INKLING2_VISION_TILE_LAYOUT` | `aligned_m_n` | metal | device-only | `ragged_m` (equal); `ragged_n` (equal); `ragged_m_n` (equal) | `zig/src/families/inkling2/metal/vision_gemm.zig:39-46,82-92` |
 | inkling2 | `TF_INK2_GPU_TOKENS` | `0` | metal | device-only | `1` (equal) | `zig/src/native/inkling2.zig:154; zig/src/families/inkling2/metal/backend.zig:21,58-68` |
 | inkling2 | `TF_INK2_PREFILL_1024` | `0` | metal | device-only | `1` (equal) | `zig/src/families/inkling2/metal/prefill_rows.zig:4` |
-| inkling2 | `TF_INKLING2_BATCH_RESET` | `0` | metal | batch-reset | `unset` (equal); `1` (equal) | `zig/src/families/inkling2/metal/model.zig:307; zig/src/families/inkling2/metal/reset.zig:35-44; zig/src/families/inkling2/metal/forward.zig:173-179` |
+| inkling2 | `TF_INKLING2_BATCH_RESET` | `1` | metal | batch-reset | `unset` (equal); `0` (equal) | `zig/src/families/inkling2/metal/model.zig:331; zig/src/families/inkling2/metal/reset.zig:35-44; zig/src/families/inkling2/metal/forward.zig:173-179` |
 | inkling2 | `TF_INKLING2_COMMIT_VISITS` | unset | metal | device-only | `0` (equal); `4` (equal); `16` (equal); `48` (equal) | `zig/src/families/inkling2/metal/commit.zig:4` |
 | inkling2 | `TF_INKLING2_DRAFT_HEAD_Q4` | `0` | metal | q4-env-parser | `unset` (equal); `1` (different: Q4 affine draft unembedding is explicitly approximate and can change draft proposals, acceptance, and sampled final tokens; target math is unchanged) | `zig/src/families/inkling2/metal/draft_head_q4.zig:48-50,99-104; zig/src/families/inkling2/metal/dspark_kernels.zig:58-104` |
 | inkling2 | `TF_INKLING2_FEWER_LAUNCHES` | `0` | metal | device-only | `1` (equal) | `zig/src/families/inkling2/metal/model.zig:308` |
@@ -65,7 +65,7 @@ Every alternative uses the default or its declared matched reference. `different
 | qwen35 | `TENSORFOLD_PROMPT_CACHE_KEEP_OTHERS` | unset | cuda | host prompt_cache_others.wanted/fromEnv plus real victim policy | `0` (equal); `1` (equal) | `zig/src/core/prompt_cache_others.zig:9` |
 | qwen35 | `TF_ANE_COLUMNS` | unset | metal | host ane_policy.requestedOnChip plus single-rank dense qualification | `0` (equal); `3072` (different: ANE/GPU numerical precision and accumulation order can change emitted tokens; profile marks exact_output_qualified false.) | `zig/src/families/qwen27/ane_policy.zig:6` |
 | qwen35 | `TF_CACHE_EVICT` | `main` | cuda | host prompt_cache_decay.fromText and real cache victim/resume queue | `decayed_resume` (equal) | `zig/src/core/prompt_cache_decay.zig:12` |
-| qwen35 | `TF_CUDA_QWEN_PROMPT_STAGES2` | `0` | cuda | host strict reader and stages2_shape; qualifying affine-4 tile on CUDA | `1` (equal) | `zig/src/families/qwen3_5/cuda_engine.zig:258` |
+| qwen35 | `TF_CUDA_QWEN_PROMPT_STAGES2` | unset | cuda | host strict reader and stages2_shape; qualifying affine-4 tile on CUDA | `0` (equal); `1` (equal) | `zig/src/families/qwen3_5/cuda_sm70_init.zig:52` |
 | qwen35 | `TF_CUDA_SEGMENTS` | `1` | cuda | host native CUDA segment setting and prompt-chunk dispatch contract | `2` (equal) | `zig/src/native/cuda.zig:217` |
 | qwen35 | `TF_CUDA_TEST_ATTN_MT2` | unset | cuda | host sm120_test_override.enabled plus cuda_mt2.shape; SM120 kernel on CUDA | `0` (equal); `1` (equal) | `zig/src/cuda/sm120_test_override.zig:26` |
 | qwen35 | `TF_CUDA_TEST_MLP128` | unset | cuda | host sm120_test_override.enabled plus mlp128_rows; SM120 recording and device tile | `0` (equal); `1` (equal) | `zig/src/cuda/affine4_kernels.zig:64` |
@@ -86,7 +86,7 @@ Every alternative uses the default or its declared matched reference. `different
 | qwen35 | `TF_PROMPT_INTERMEDIATE` | `0` | cuda | host profile-backed intermediate snapshot policy and real lane cache queue | `1` (equal) | `zig/src/native/cuda_snaps.zig:14` |
 | qwen35 | `TF_PROMPT_ROWS` | unset | metal | host prompt_rows.requested and lastOutputQualified exact multiple/frame bounds | `128` (equal); `2048` (equal) | `zig/src/families/qwen27/prompt_rows.zig:6` |
 | qwen35 | `TF_Q27_COPY_ROWS` | `48` | metal | host strict copy cap and qwen27_window.proposal geometry | `0` (equal); `16` (equal) | `zig/src/native/qwen27_slots.zig:531` |
-| qwen35 | `TF_Q27_DFLASH_ABSORB_BATCH` | `0` | metal | host absorb_batch.batches shared-round scheduler with raw flag resolution | `1` (equal) | `zig/src/families/qwen27/dflash/absorb_batch.zig:32` |
+| qwen35 | `TF_Q27_DFLASH_ABSORB_BATCH` | `1` | metal | host absorb_batch.batches shared-round scheduler with raw flag resolution | `0` (equal) | `zig/src/families/qwen27/dflash/absorb_batch.zig:32` |
 | qwen35 | `TF_Q27_DFLASH_ADAPTIVE_BLOCK` | `0` | metal | host slots.adaptiveBlockEnv raw reader plus drafts_block.adaptive Rule | `1` (equal) | `zig/src/native/qwen27_slots.zig:230` |
 | qwen35 | `TF_Q27_DRAFT_SLOTS` | `8` | metal | host qwen27_drafts.slotsEnv raw reader and 1..max_streams clamping | `1` (equal); `128` (equal) | `zig/src/native/qwen27_drafts.zig:174` |
 | qwen35 | `TF_Q27_DRAFT_TWINS` | `0` | metal | device-only: paired DFlash drafter matmul twins on Metal | `1` (equal) | `zig/src/families/qwen27/dflash/runtime_backend.zig:128` |
@@ -106,7 +106,7 @@ Every alternative uses the default or its declared matched reference. `different
 | qwen35 | `TF_Q27_STACK_ROWS` | `0` | metal | device-only: batches mixed-stack prompt rows on Metal | `1` (equal) | `zig/src/families/qwen27/model.zig:207` |
 | qwen35 | `TF_Q35_ACTIVE_TABLES` | `0` | cuda | device-only: uploads only active recorded-verify table spans on CUDA | `1` (equal) | `zig/src/families/qwen3_5/cuda_lever7.zig:13` |
 | qwen35 | `TF_Q35_CAPTURE` | `0` | cuda | device-only: captures safe uniform land and prefix keep kernels on CUDA | `1` (equal) | `zig/src/families/qwen3_5/cuda_lever7.zig:14` |
-| qwen35 | `TF_Q35_DFLASH_ABSORB_BATCH` | `0` | cuda | host on plus absorb.batches eligibility on real production Absorb rows | `1` (equal) | `zig/src/families/qwen3_5/cuda_draft_absorb.zig:13` |
+| qwen35 | `TF_Q35_DFLASH_ABSORB_BATCH` | `1` | cuda | host on plus absorb.batches eligibility on real production Absorb rows | `0` (equal) | `zig/src/families/qwen3_5/cuda_draft_absorb.zig:13` |
 | qwen35 | `TF_Q35_DFLASH_CONTEXT_HOLD` | `0` | cuda | device-only: short-context N15 8-row DFlash2 proposal pass on CUDA | `1` (equal) | `zig/src/families/qwen3_5/cuda_draft_hold.zig:9` |
 | qwen35 | `TF_Q35_GROUP_PROJ` | `0` | cuda | host on/load cluster admission and recording dispatch; CUDA ModelOpt execution | `1` (equal) | `zig/src/families/qwen3_5/cuda_group_proj.zig:10` |
 | qwen35 | `TF_Q35_SKIP_XS` | `0` | cuda | device-only: skips unread ModelOpt norm and glue group-sum writes on CUDA | `1` (equal) | `zig/src/families/qwen3_5/cuda_lever7.zig:12` |
