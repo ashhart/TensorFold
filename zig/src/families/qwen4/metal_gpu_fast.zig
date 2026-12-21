@@ -300,30 +300,60 @@ pub fn routedFused(
     if (ex.isStreaming()) {
         if (layer >= ex.layers.items.len or x.rows == 0 or x.rows > ex.max_rows or x.rows > G.projection_rows) return false;
         const cmd = g.backend.commands orelse return false;
-        // CB #1 (open): router + shared_router + route (or route+bucket for small multi-row).
-        if (!(try g.projectPair(router_w, shared_router_w, x, logits, shared_gate))) {
-            try g.project(router_w, x, logits);
-            try g.project(shared_router_w, x, shared_gate);
-        }
-        const enc0 = try cmd.encoder();
-        const did_bucket = ex.canRouteBucket(g, layer, x.rows);
-        if (did_bucket) {
-            ex.encodeRouteBucket(enc0, g, x.rows, logits, picks, weights, true);
+        const Bf16 = Bf16Mod.Kernels(G.Metal);
+        const fast_opt = if (g.bf16) |*f| f else null;
+        // CB #1 (open): fused router+topk when eligible (matches resident bits), else projectPair + route.
+        const use_fused_router = fast_opt != null and fast_opt.?.q8 == null and
+            router_w.exl3_halves == 0 and shared_router_w.exl3_halves == 0 and
+            ex.canFusedRouter(g, x.rows, x.offset, 0, 0);
+        var did_bucket = false;
+        if (use_fused_router) {
+            const enc0 = try cmd.encoder();
+            ex.encodeFusedRouterTopk(enc0, g, x, router_w, shared_router_w, picks, weights, shared_gate, true);
         } else {
-            ex.encodeRoute(enc0, g, x.rows, logits, picks, weights, true);
+            if (!(try g.projectPair(router_w, shared_router_w, x, logits, shared_gate))) {
+                try g.project(router_w, x, logits);
+                try g.project(shared_router_w, x, shared_gate);
+            }
+            const enc0 = try cmd.encoder();
+            did_bucket = ex.canRouteBucket(g, layer, x.rows);
+            if (did_bucket) {
+                ex.encodeRouteBucket(enc0, g, x.rows, logits, picks, weights, true);
+            } else {
+                ex.encodeRoute(enc0, g, x.rows, logits, picks, weights, true);
+            }
         }
         const route_cb = (cmd.active orelse return false).retain();
         defer route_cb.release();
         try g.flush();
         // CB #2: shared_expert runs concurrently on GPU while CPU waits for CB #1 and streams missed LRU experts.
-        const sg = shared_g orelse return error.Qwen4RoutedLayer;
-        const su = shared_u orelse return error.Qwen4RoutedLayer;
-        if (!(try g.projectPair(dense.gate, dense.up, x, sg, su))) {
-            try g.project(dense.gate, x, sg);
-            try g.project(dense.up, x, su);
+        var fused_shared = false;
+        if (fast_opt) |fast| {
+            if (dense.gate.exl3_halves == 0 and dense.up.exl3_halves == 0 and dense.down.exl3_halves == 0) {
+                var gp = dense.gate.params;
+                var up = dense.up.params;
+                var dp = dense.down.params;
+                gp.rows = @intCast(x.rows);
+                up.rows = @intCast(x.rows);
+                dp.rows = @intCast(x.rows);
+                if (Bf16.canHandle(gp, x.offset) and Bf16.canHandle(up, x.offset) and Bf16.canHandle(dp, shared_act.offset) and gp.n == up.n and gp.k == up.k) {
+                    const enc1 = try cmd.encoder();
+                    fast.encodeGuSwiglu(enc1, gp, x.buffer, x.offset, dense.gate.weight, dense.up.weight, shared_act.buffer, shared_act.offset, true);
+                    fast.encode(enc1, dp, shared_act.buffer, shared_act.offset, dense.down.weight, shared.buffer, shared.offset, shared.width, 0, true);
+                    fused_shared = true;
+                }
+            }
         }
-        try g.swiglu(sg, su, shared_act);
-        try g.project(dense.down, shared_act, shared);
+        if (!fused_shared) {
+            const sg = shared_g orelse return error.Qwen4RoutedLayer;
+            const su = shared_u orelse return error.Qwen4RoutedLayer;
+            if (!(try g.projectPair(dense.gate, dense.up, x, sg, su))) {
+                try g.project(dense.gate, x, sg);
+                try g.project(dense.up, x, su);
+            }
+            try g.swiglu(sg, su, shared_act);
+            try g.project(dense.down, shared_act, shared);
+        }
         try g.flush();
         // Wait only for CB #1 (route) while CB #2 (shared_expert) runs; ensureActive is disjoint from CB #2.
         try cmd.waitOnly(route_cb);
