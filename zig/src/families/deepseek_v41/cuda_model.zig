@@ -268,6 +268,7 @@ pub const Model = struct {
         // O_DIRECT bypasses page cache, so buffered read-ahead only wastes NVMe bandwidth when direct IO is active.
         const prefetch_readers = if (@import("core").direct_io.enabled()) 0 else readers;
         const stage_readers: usize = if (readers > 0) @min(readers, 8) else 8;
+        if (cache) |*c| @import("prepared_read.zig").warmStart(c, m.pl.layers.len);
         for (m.pl.layers, 0..) |*l, i| {
             var reading: @import("core").checkpoint_read_ahead.Scope = .{};
             defer reading.deinit();
@@ -275,6 +276,7 @@ pub const Model = struct {
             defer b.deinit();
             var tag_buf: [16]u8 = undefined;
             const tag = try std.fmt.bufPrint(&tag_buf, "L{d}", .{i});
+            if (cache) |*c| @import("prepared_read.zig").warmStep(c, i, m.pl.layers.len);
             const t0 = std.Io.Clock.awake.now(io).toNanoseconds();
             var schema: named.Builder = .{ .gpa = gpa, .io = io, .pack = &m.pack, .metadata_only = true };
             defer schema.deinit();
@@ -286,11 +288,6 @@ pub const Model = struct {
                 if (cache) |*c| c.put(&b, tag) catch |e| if (!quiet) std.log.warn("dsv41 prepared: {s} not written ({t})", .{ tag, e });
             }
             const t1 = std.Io.Clock.awake.now(io).toNanoseconds();
-            // the next prepared file read ahead by the kernel while this layer uploads
-            if (cache) |*c| {
-                var next_buf: [16]u8 = undefined;
-                c.willNeed(if (i + 1 < m.pl.layers.len) std.fmt.bufPrint(&next_buf, "L{d}", .{i + 1}) catch "" else "top");
-            }
             try m.weights.upload(&m.driver, &b);
             t_build += t1 - t0;
             t_upload += std.Io.Clock.awake.now(io).toNanoseconds() - t1;
