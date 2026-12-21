@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Cluster placement: add empirical placement calibration, overflow-safe exact SWA budget accounting, and opt-in prefill chunk fitter
+
 - KV pool: add lossless XKV1 framing, OECP-1 coherency helpers, and shared-memory CXL KV pool
 
 - Add opt-in lossless active-stream KV SSD spill (TF_ACTIVE_KV_SSD_SPILL) and incremental single-victim allocator pressure recovery (#10994).
