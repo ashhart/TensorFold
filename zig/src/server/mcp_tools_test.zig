@@ -104,12 +104,25 @@ test "mcp models and info: the cached checkpoints a family serves, and one check
     }
 }
 
+fn gitBlobHex(data: []const u8) [40]u8 {
+    var h = std.crypto.hash.Sha1.init(.{});
+    var hdr: [32]u8 = undefined;
+    h.update(std.fmt.bufPrint(&hdr, "blob {d}\x00", .{data.len}) catch unreachable);
+    h.update(data);
+    return std.fmt.bytesToHex(h.finalResult(), .lower);
+}
+
 /// A fake hub serving Org/Lightning (a family this build serves) and Org/Draft (one it does not).
 fn hub(a: Allocator, gate: ?*std.Io.Event) !*fake.Fake {
     const weights: [300]u8 = @splat('w');
-    const tree = try std.fmt.allocPrint(a, "[{{\"type\": \"file\", \"path\": \"config.json\", \"size\": {d}}}, {{\"type\": \"file\", \"path\": \"model.safetensors\", \"size\": {d}}}]", .{ fixture.lightning.len, weights.len });
+    var weights_sha: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(&weights, &weights_sha, .{});
+    const config_oid = gitBlobHex(fixture.lightning);
+    const weights_hex = std.fmt.bytesToHex(weights_sha, .lower);
+    const tree = try std.fmt.allocPrint(a, "[{{\"type\": \"file\", \"path\": \"config.json\", \"size\": {d}, \"oid\": \"{s}\"}}, {{\"type\": \"file\", \"path\": \"model.safetensors\", \"size\": {d}, \"lfs\": {{\"oid\": \"{s}\", \"size\": {d}}}}}]", .{ fixture.lightning.len, &config_oid, weights.len, &weights_hex, weights.len });
     const draft = "{\"model_type\": \"gemma3n\"}";
-    const draft_tree = try std.fmt.allocPrint(a, "[{{\"type\": \"file\", \"path\": \"config.json\", \"size\": {d}}}]", .{draft.len});
+    const draft_oid = gitBlobHex(draft);
+    const draft_tree = try std.fmt.allocPrint(a, "[{{\"type\": \"file\", \"path\": \"config.json\", \"size\": {d}, \"oid\": \"{s}\"}}]", .{ draft.len, &draft_oid });
     const revision = "{\"sha\": \"" ++ fixture.sha ++ "\"}";
     const slow: []const fake.Write = if (gate) |g| try a.dupe(fake.Write, &.{
         .{ .bytes = try std.fmt.allocPrint(a, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {d}\r\nConnection: close\r\n\r\n", .{revision.len}), .after = g },

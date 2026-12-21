@@ -355,7 +355,7 @@ test "fact usage: dispatcher pins and unpins the requested fact without touching
         var capture: Capture = .{};
         defer capture.bytes.deinit(t.allocator);
         var headers = [_]@import("http_conn.zig").Header{.{ .name = "Content-Length", .value = try std.fmt.allocPrint(a, "{d}", .{body.len}) }};
-        var conn: Conn = .{ .fd = -1, .peer = "", .buf = try a.dupe(u8, body), .end = body.len, .gpa = a, .method = "POST", .path = "/v1/slide/facts/3/pin", .version = "HTTP/1.1", .headers = &headers, .write_hooks = .{ .ctx = &capture, .write = Capture.write } };
+        var conn: Conn = .{ .fd = -1, .peer = "127.0.0.1", .buf = try a.dupe(u8, body), .end = body.len, .gpa = a, .method = "POST", .path = "/v1/slide/facts/3/pin", .version = "HTTP/1.1", .headers = &headers, .write_hooks = .{ .ctx = &capture, .write = Capture.write } };
         @import("routes.zig").dispatch(f.srv, &conn, a);
         try t.expect(std.mem.indexOf(u8, capture.bytes.items, "200 OK") != null);
         try t.expectEqual(pinned, f.srv.slide.find(3).?.pinned);
@@ -389,7 +389,7 @@ test "fact usage: folded-memory pins persist without legacy learner admission" {
         var capture: Capture = .{};
         defer capture.bytes.deinit(t.allocator);
         var headers = [_]@import("http_conn.zig").Header{.{ .name = "Content-Length", .value = try std.fmt.allocPrint(a, "{d}", .{body.len}) }};
-        var conn: Conn = .{ .fd = -1, .peer = "", .buf = try a.dupe(u8, body), .end = body.len, .gpa = a, .method = "POST", .path = "/v1/slide/facts/3/pin", .version = "HTTP/1.1", .headers = &headers, .write_hooks = .{ .ctx = &capture, .write = Capture.write } };
+        var conn: Conn = .{ .fd = -1, .peer = "127.0.0.1", .buf = try a.dupe(u8, body), .end = body.len, .gpa = a, .method = "POST", .path = "/v1/slide/facts/3/pin", .version = "HTTP/1.1", .headers = &headers, .write_hooks = .{ .ctx = &capture, .write = Capture.write } };
         @import("routes.zig").dispatch(f.srv, &conn, a);
         try t.expect(std.mem.indexOf(u8, capture.bytes.items, "200 OK") != null);
         try t.expectEqual(pinned, f.srv.slide.find(f.ids[2]).?.pinned);

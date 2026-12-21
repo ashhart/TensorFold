@@ -256,23 +256,23 @@ fn parseTreePageEntries(
         const owned_path = try a.dupe(u8, path_v.string);
         errdefer a.free(folded);
         try seen.put(a, folded, owned_path);
-        const size_v = o.get("size");
-        const size: u64 = if (size_v != null and size_v.? == .integer and size_v.?.integer >= 0)
-            @intCast(size_v.?.integer)
-        else
-            0;
+        const size_v = o.get("size") orelse return error.HubMissingSize;
+        if (size_v != .integer or size_v.integer < 0) return error.HubMissingSize;
+        const size: u64 = @intCast(size_v.integer);
         var sha256: ?[32]u8 = null;
         if (o.get("lfs")) |lfs| {
-            if (lfs == .object) {
-                if (lfs.object.get("oid")) |oid| {
-                    if (oid == .string) sha256 = lfsDigest(oid.string);
-                }
+            if (lfs != .null) {
+                if (lfs != .object) return error.HubMissingDigest;
+                const oid = lfs.object.get("oid") orelse return error.HubMissingDigest;
+                if (oid != .string) return error.HubMissingDigest;
+                sha256 = lfsDigest(oid.string) orelse return error.HubMissingDigest;
             }
         }
         var git_sha1: ?[20]u8 = null;
         if (sha256 == null) if (o.get("oid")) |oid| if (oid == .string) {
             git_sha1 = single.parseHex(20, oid.string);
         };
+        if (sha256 == null and git_sha1 == null) return error.HubMissingDigest;
         try entries.append(a, .{
             .path = owned_path,
             .size = size,

@@ -15,6 +15,7 @@ pub const ClaudeMergeResult = struct {
     needs_api_key: bool = false,
     preserved_user_key: bool = false,
     user_key_mismatch: bool = false,
+    embeds_api_key: bool = false,
 };
 
 /// Merges Claude Code `settings.json` preserving unrelated keys and respecting persistent-server credentials.
@@ -38,6 +39,7 @@ pub fn mergeClaudeSettings(
     const existing_key = jh.strField(env_obj.*, "ANTHROPIC_API_KEY");
     const existing_auth = jh.strField(env_obj.*, st.claude_auth_key);
     if (existing_key != null or existing_auth != null) {
+        res.embeds_api_key = true;
         const cur_key = existing_key orelse existing_auth.?;
         const owned_by_tf = if (existing_key) |k|
             if (own.claude_key_sha256) |h| std.mem.eql(u8, try st.sha256Hex(a, k), h) else false
@@ -55,6 +57,7 @@ pub fn mergeClaudeSettings(
             }
         }
     } else if (resolved_api_key) |new_key| {
+        res.embeds_api_key = true;
         try env_obj.put(a, "ANTHROPIC_API_KEY", .{ .string = new_key });
         own.claude_key_sha256 = try st.sha256Hex(a, new_key);
     } else {

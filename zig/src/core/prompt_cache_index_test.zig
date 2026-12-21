@@ -413,6 +413,25 @@ test "snapshot index: forked conversations on full stores resume and evict as th
     try std.testing.expect(hits > 500 and evicted > 1000); // resumes and evictions were exercised
 }
 
+test "snapshot index: find safely skips an empty-token entry without underflow" {
+    var f: Fake = .{ .gpa = a, .at = 1 };
+    var s = pc.Store.init(a, f.snapshots(), .{ .min_prompt = 0, .any_endpoint = true }, 1 << 20);
+    defer s.deinit();
+    const e = try a.create(pc.Entry);
+    e.* = .{
+        .tokens = try a.alloc(u32, 0),
+        .at = 1,
+        .saved = try f.snapshots().vtable.save(f.snapshots().ptr, null, 1),
+        .bytes = 0,
+        .born = 1,
+        .used = 0,
+        .last = try a.alloc(u32, 0),
+    };
+    try index.add(&s, e);
+    try std.testing.expect(index.find(&s, &.{ 1, 2, 3 }, &.{}, &.{}) == null);
+    try std.testing.expect(oracle.find(&s, &.{ 1, 2, 3 }, &.{}, &.{}) == null);
+}
+
 test {
     _ = @import("prompt_cache_index_persistence_test.zig");
 }

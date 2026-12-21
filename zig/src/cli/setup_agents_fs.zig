@@ -403,12 +403,14 @@ pub fn execute(
             });
             pinned_moved = true;
         } else {
+            var force_restrictive = false;
             const next = switch (t.kind) {
                 .claude_settings => blk: {
                     const cr = fmt.mergeClaudeSettings(a, read.bytes, req.url, req.model, resolved_key, &own) catch |e|
                         return reportFsError(e, t.path, err);
                     if (cr.needs_api_key) needs_claude_key = true;
                     if (cr.user_key_mismatch) claude_key_mismatch = true;
+                    if (cr.embeds_api_key) force_restrictive = true;
                     break :blk cr.bytes;
                 },
                 .mcp_servers => fmt.mergeMcpServersJson(a, read.bytes, &own) catch |e| return reportFsError(e, t.path, err),
@@ -420,13 +422,16 @@ pub fn execute(
                     return reportFsError(e, t.path, err),
             };
             const same = read.bytes != null and std.mem.eql(u8, read.bytes.?, next);
+            const target_perms = if (force_restrictive) sio.restrictiveFilePerms() else read.perms;
+            const perms_tightened = force_restrictive and (@import("builtin").os.tag != .windows) and
+                if (read.perms) |p| (p.toMode() & 0o777) != 0o600 else false;
             try plans.append(a, .{
                 .kind = t.kind,
                 .path = t.path,
                 .canon = pinned.canonical_key,
                 .body = next,
-                .changed = !same,
-                .perms = read.perms,
+                .changed = !same or perms_tightened,
+                .perms = target_perms,
                 .under_home = t.under_home,
                 .prev_own = prev_own,
                 .ownership = own,

@@ -89,7 +89,7 @@ fn dirPerms() std.Io.File.Permissions {
     return if (comptime builtin.os.tag == .windows) .default_dir else .fromMode(0o700);
 }
 
-fn restrictiveFilePerms() std.Io.File.Permissions {
+pub fn restrictiveFilePerms() std.Io.File.Permissions {
     return if (comptime builtin.os.tag == .windows) .default_file else .fromMode(0o600);
 }
 

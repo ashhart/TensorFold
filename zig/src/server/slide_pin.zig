@@ -23,6 +23,7 @@ pub fn value(v: json.Value) !bool {
 }
 
 pub fn route(srv: *Server, conn: *Conn, a: std.mem.Allocator, path: []const u8) void {
+    if (!@import("keyless_local.zig").authorizeAdmin(srv, conn, a, "pin or unpin a learned fact", true)) return;
     const raw = switch (body.read(conn, a, body.limit) catch return) {
         .ok => |v| v,
         .refused => |why| return slide.refuse(conn, a, 400, why),

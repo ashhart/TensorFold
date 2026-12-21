@@ -38,6 +38,25 @@ const Shared = struct {
     stop: std.atomic.Value(bool) = .init(false),
 };
 
+fn openPartNoFollow(io: std.Io, path: []const u8) !std.Io.File {
+    const w = std.Io.Dir.cwd();
+    if (w.createFile(io, path, .{ .read = true, .exclusive = true })) |created| {
+        return created;
+    } else |err| switch (err) {
+        error.PathAlreadyExists => {},
+        else => return err,
+    }
+    const file = w.openFile(io, path, .{ .mode = .read_write, .follow_symlinks = false, .allow_directory = false }) catch |err| switch (err) {
+        error.SymLinkLoop => return error.SymlinkEscape,
+        else => return err,
+    };
+    errdefer file.close(io);
+    const st = try file.stat(io);
+    if (st.kind == .sym_link) return error.SymlinkEscape;
+    if (st.kind != .file) return error.NotAFile;
+    return file;
+}
+
 /// `files` as `bytes`-sized pieces over up to 16 connections; error.RangeUnsupported when a range gets the whole file.
 pub fn fetch(a: Allocator, io: std.Io, files: []const File, bytes: u64, auth: Auth, progress: ?*Status) !void {
     const w = std.Io.Dir.cwd();
@@ -56,7 +75,7 @@ pub fn fetch(a: Allocator, io: std.Io, files: []const File, bytes: u64, auth: Au
     for (bodies) |*body| body.* = .init(auth);
     defer for (bodies) |*body| body.deinit(std.heap.page_allocator);
     for (files, 0..) |f, k| {
-        handles[k] = try w.createFile(io, f.path, .{ .read = true, .truncate = false });
+        handles[k] = try openPartNoFollow(io, f.path);
         opened += 1;
         try handles[k].setLength(io, f.size);
         for (0..count(f.size, bytes)) |i| {

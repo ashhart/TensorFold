@@ -352,11 +352,13 @@ test "security: a hub response cannot write beyond the manifest file size" {
     var client = @import("pull_http.zig").client(a, io);
     defer client.deinit();
     var out: std.Io.Writer.Allocating = .init(a);
-    try std.testing.expectError(error.SizeMismatch, single.downloadRetrying(a, io, &client, .{}, &out.writer, url, dir, .{
+    const overflow_entry: single.Entry = .{
         .path = "overflow.bin",
         .size = 8,
-    }));
-    const partial = try std.fs.path.join(a, &.{ dir, "overflow.bin.incomplete" });
+        .git_sha1 = @splat(0xaa),
+    };
+    try std.testing.expectError(error.SizeMismatch, single.downloadRetrying(a, io, &client, .{}, &out.writer, url, dir, overflow_entry));
+    const partial = try std.fmt.allocPrint(a, "{s}.incomplete", .{try std.fs.path.join(a, &.{ dir, try single.blobName(a, overflow_entry) })});
     const written = single.fileStat(io, partial) catch |err| switch (err) {
         error.FileNotFound => 0,
         else => return err,
