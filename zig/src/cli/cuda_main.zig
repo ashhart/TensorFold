@@ -64,7 +64,7 @@ const usage =
     \\       tensorfold config validate FILE
     \\       tensorfold doctor [--json] [--port PORT] [--cache-dir DIR] [--spill-dir DIR]
     \\       tensorfold update [--check] [--version VER] [--allow-prerelease] [--base-url URL] [--json]
-    \\       tensorfold cluster init|join|check|status
+    \\       tensorfold cluster init|join|pair|up|check|status
     \\       tensorfold serve [MODEL] --cluster FILE
     \\       tensorfold node --name NAME --cluster FILE
     \\
