@@ -70,6 +70,8 @@ test "slide admission: DeepSeek refuses before assets or checkpoint access" {
 
 test {
     _ = @import("env_startup_test.zig");
+    _ = @import("cuda_stage.zig");
+    _ = @import("kv_pool_auto.zig");
     _ = @import("carveout_kv_test.zig");
     _ = @import("slot_tree_test.zig");
 }
