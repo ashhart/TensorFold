@@ -6,6 +6,7 @@ const fwd = @import("cuda_forward.zig");
 const snap = @import("cuda_snapshot.zig");
 const topk_mod = @import("cuda_topk.zig");
 const tree_mod = @import("cuda_tree.zig");
+const vis_mod = @import("cuda_vision.zig");
 const prefill_mod = @import("cuda_prefill.zig");
 
 const be = lanes.backend;
@@ -36,12 +37,14 @@ const Lane = struct {
     last_logits: u64,
     last_pick: fwd.Pick = .{ .token = 0, .nonfinite = false },
     has_last_logits: bool = false,
+    vis: vis_mod.SlotVision = .{},
 };
 
 pub const MuseGlimmer = struct {
     gpa: std.mem.Allocator,
     d: *const cuda.Driver,
     engine: *fwd.Engine,
+    vision: ?*vis_mod.Vision = null,
     lanes_map: std.AutoHashMapUnmanaged(*const Stream, Lane) = .empty,
     free_slots: []bool,
     slot_logits: []cuda.DeviceBuffer,
@@ -80,33 +83,18 @@ pub const MuseGlimmer = struct {
         }
         const host_logits = try gpa.alloc(f32, vocab);
         errdefer gpa.free(host_logits);
-        // Only enable GPU Top-K & pinned host staging on real CUDA engines (q4_ops attached).
-        var topk: ?topk_mod.TopkSampler = if (engine.q4_ops != null)
-            topk_mod.TopkSampler.init(gpa, d, engine.ops, @min(max_window, engine.max_logit_rows), vocab) catch null
-        else
-            null;
+        var topk: ?topk_mod.TopkSampler = if (engine.q4_ops != null) topk_mod.TopkSampler.init(gpa, d, engine.ops, @min(max_window, engine.max_logit_rows), vocab) catch null else null;
         errdefer if (topk) |*t| t.deinit();
-        const snap_stage = if (engine.q4_ops != null)
-            cuda.HostBuffer.alloc(d, snap_stage_bytes) catch null
-        else
-            null;
-        return .{
-            .gpa = gpa,
-            .d = d,
-            .engine = engine,
-            .free_slots = free_slots,
-            .slot_logits = slot_logits,
-            .slot_snap_id = slot_snap_id,
-            .slot_snap_at = slot_snap_at,
-            .snap_stage = snap_stage,
-            .topk = topk,
-            .host_logits = host_logits,
-        };
+        const snap_stage = if (engine.q4_ops != null) cuda.HostBuffer.alloc(d, snap_stage_bytes) catch null else null;
+        return .{ .gpa = gpa, .d = d, .engine = engine, .free_slots = free_slots, .slot_logits = slot_logits, .slot_snap_id = slot_snap_id, .slot_snap_at = slot_snap_at, .snap_stage = snap_stage, .topk = topk, .host_logits = host_logits };
     }
 
     pub fn deinit(x: *MuseGlimmer) void {
         var it = x.lanes_map.valueIterator();
-        while (it.next()) |l| l.rows.deinit(x.gpa);
+        while (it.next()) |l| {
+            l.vis.deinit(x.gpa);
+            l.rows.deinit(x.gpa);
+        }
         x.lanes_map.deinit(x.gpa);
         if (x.snap_stage) |*b| b.free();
         if (x.topk) |*t| t.deinit();
@@ -129,6 +117,7 @@ pub const MuseGlimmer = struct {
     }
 
     pub fn windowCap(x: *const MuseGlimmer) usize {
+        if (x.engine.w.exl3 != null and x.engine.drafter != null) return @min(max_draft_held, x.engine.max_logit_rows);
         return @min(max_window, x.engine.max_logit_rows);
     }
 
@@ -171,6 +160,7 @@ pub const MuseGlimmer = struct {
         .prefill_step = prefillStep,
         .cancel_prefill = cancelPrefill,
         .first = first,
+        .first_masked = firstMasked,
         .queue = queue,
         .read = read,
         .verify = verify,
@@ -191,29 +181,24 @@ pub const MuseGlimmer = struct {
         x.slot_snap_at[slot] = 0;
     }
 
-    fn snapStageSlice(x: *MuseGlimmer) ?[]u8 {
-        return if (x.snap_stage) |b| b.slice(u8) else null;
-    }
-
     fn takeSlot(x: *MuseGlimmer) !usize {
-        for (x.free_slots, 0..) |*avail, i| {
-            if (avail.*) {
-                avail.* = false;
-                return i;
-            }
-        }
+        for (x.free_slots, 0..) |*avail, i| if (avail.*) {
+            avail.* = false;
+            return i;
+        };
         return error.NoFreeSlot;
     }
 
     fn openLane(x: *MuseGlimmer, s: *Stream) !*Lane {
         const p = s.prompt();
         if (p.len == 0) return error.EmptyPrompt;
-        if (s.images.len > 0) return error.VisionNotEnabled;
+        if (s.images.len > 0 and x.vision == null) return error.VisionNotEnabled;
         const total_need = std.math.add(u64, @intCast(p.len), @intCast(s.max_new)) catch return error.PastContext;
         const with_win = std.math.add(u64, total_need, x.windowCap()) catch return error.PastContext;
         if (with_win > @as(u64, x.engine.kv.plan.context)) return error.PastContext;
         const gop = try x.lanes_map.getOrPut(x.gpa, s);
-        if (!gop.found_existing) {
+        const created = !gop.found_existing;
+        if (created) {
             const slot = x.takeSlot() catch |err| {
                 x.lanes_map.removeByPtr(gop.key_ptr);
                 return err;
@@ -221,11 +206,14 @@ pub const MuseGlimmer = struct {
             gop.value_ptr.* = .{ .slot = slot, .last_logits = x.slot_logits[slot].ptr };
         }
         const l = gop.value_ptr;
+        errdefer if (created) x.dropLane(s) else l.vis.deinit(x.gpa);
+        l.vis.deinit(x.gpa);
         l.fill = 0;
         l.len = 0;
         l.held_count = 0;
         l.has_last_logits = false;
         s.cached = 0;
+        const stage = if (x.snap_stage) |b| b.slice(u8) else null;
         if (s.reuse.saved) |saved| {
             const k: *const snap.Snap = @ptrCast(@alignCast(saved));
             const exact_end = (k.at == p.len);
@@ -234,14 +222,12 @@ pub const MuseGlimmer = struct {
             if (can_resume) {
                 const resident = (k.id != 0 and x.slot_snap_id[l.slot] == k.id and x.slot_snap_at[l.slot] == k.at);
                 const ok = if (resident) blk: {
-                    if (exact_end) {
-                        snap.restoreLogitsOnly(x.d, x.engine.s, k, l.last_logits, x.snapStageSlice()) catch break :blk false;
-                    }
+                    if (exact_end) snap.restoreLogitsOnly(x.d, x.engine.s, k, l.last_logits, stage) catch break :blk false;
                     break :blk true;
                 } else blk: {
                     x.invalidateSlot(l.slot);
                     const dst_logits: u64 = if (exact_end) l.last_logits else 0;
-                    snap.restore(x.engine.kv, x.engine.drafter, x.engine.s, l.slot, k, dst_logits, x.snapStageSlice()) catch break :blk false;
+                    snap.restore(x.engine.kv, x.engine.drafter, x.engine.s, l.slot, k, dst_logits, stage) catch break :blk false;
                     x.slot_snap_id[l.slot] = k.id;
                     x.slot_snap_at[l.slot] = k.at;
                     break :blk true;
@@ -263,6 +249,9 @@ pub const MuseGlimmer = struct {
             x.invalidateSlot(l.slot);
         }
         s.fill_at.store(@intCast(s.cached), .monotonic);
+        if (s.images.len > 0) {
+            try l.vis.encodeForStream(x.gpa, x.vision.?, x.engine.s, x.engine.lin, s.images, p.len, @intCast(s.cached));
+        }
         return l;
     }
 
@@ -286,6 +275,8 @@ pub const MuseGlimmer = struct {
         x.invalidateSlot(l.slot);
         x.engine.prompt_pass = true;
         defer x.engine.prompt_pass = false;
+        x.engine.active_vis = l.vis.override();
+        defer x.engine.active_vis = null;
         try prefill_mod.runChunk(x.engine, l.slot, @intCast(at), p[at..end], .{
             .total_len = @intCast(p.len),
             .done = done,
@@ -298,6 +289,7 @@ pub const MuseGlimmer = struct {
             try x.d.check(x.d.api.cuMemcpyDtoDAsync_v2(l.last_logits, x.engine.sc.logits, bytes, x.engine.s.handle), "cuMemcpyDtoDAsync");
             var pick: [1]fwd.Pick = undefined;
             try x.engine.readPicks(&pick);
+            l.vis.deinit(x.gpa);
             l.last_pick = pick[0];
             l.len = @intCast(p.len);
             l.fill = null;
@@ -321,18 +313,8 @@ pub const MuseGlimmer = struct {
         const s: *const Stream = @ptrCast(@alignCast(owner orelse return error.NoOwner));
         const l = x.lanes_map.getPtr(s) orelse return error.UnknownStream;
         if ((l.fill orelse l.len) != at) return error.NotAtMark;
-        const k = try snap.save(
-            x.gpa,
-            x.engine.kv,
-            x.engine.drafter,
-            x.engine.s,
-            l.slot,
-            at,
-            l.last_logits,
-            l.last_pick,
-            l.has_last_logits and l.fill == null,
-            x.snapStageSlice(),
-        );
+        const stage = if (x.snap_stage) |b| b.slice(u8) else null;
+        const k = try snap.save(x.gpa, x.engine.kv, x.engine.drafter, x.engine.s, l.slot, at, l.last_logits, l.last_pick, l.has_last_logits and l.fill == null, stage);
         k.id = x.next_snap_id;
         x.next_snap_id += 1;
         x.slot_snap_id[l.slot] = k.id;
@@ -344,11 +326,12 @@ pub const MuseGlimmer = struct {
         const s: *const Stream = @ptrCast(@alignCast(owner orelse return error.NoOwner));
         const l = x.lanes_map.getPtr(s) orelse return error.UnknownStream;
         const resident = (k.id != 0 and x.slot_snap_id[l.slot] == k.id and x.slot_snap_at[l.slot] == k.at);
+        const stage = if (x.snap_stage) |b| b.slice(u8) else null;
         if (resident) {
-            if (k.last_logits != null) try snap.restoreLogitsOnly(x.d, x.engine.s, k, l.last_logits, x.snapStageSlice());
+            if (k.last_logits != null) try snap.restoreLogitsOnly(x.d, x.engine.s, k, l.last_logits, stage);
         } else {
             x.invalidateSlot(l.slot);
-            try snap.restore(x.engine.kv, x.engine.drafter, x.engine.s, l.slot, k, if (k.last_logits != null) l.last_logits else 0, x.snapStageSlice());
+            try snap.restore(x.engine.kv, x.engine.drafter, x.engine.s, l.slot, k, if (k.last_logits != null) l.last_logits else 0, stage);
             x.slot_snap_id[l.slot] = k.id;
             x.slot_snap_at[l.slot] = k.at;
         }
@@ -377,21 +360,33 @@ pub const MuseGlimmer = struct {
         return x.runChunk(s, l, max_rows);
     }
 
-    fn drawToken(x: *MuseGlimmer, s: *const Stream, logits_ptr: u64, pick: fwd.Pick, position: u64) !u32 {
+    fn drawToken(x: *MuseGlimmer, s: *const Stream, logits_ptr: u64, pick: fwd.Pick, position: u64, mask: []const u32) !u32 {
         if (pick.nonfinite) return error.NonFiniteLogits;
-        const smp = s.sampling orelse return pick.token;
-        if (smp.temperature <= 0.0) return pick.token;
-        if (x.topk) |*tk| if (tk.canUse(smp, 1)) {
-            try tk.launch(x.engine.s, logits_ptr, 1, smp);
-            var out_tok: [1]u32 = undefined;
-            const p_arr = [1]fwd.Pick{pick};
-            const pos_arr = [1]u64{position};
-            try tk.finishBatch(x.engine.s, smp, 1, &p_arr, &pos_arr, &out_tok, true);
-            return out_tok[0];
-        };
+        if (mask.len == 0) {
+            const smp = s.sampling orelse return pick.token;
+            if (smp.temperature <= 0.0) return pick.token;
+            if (x.topk) |*tk| if (tk.canUse(smp, 1)) {
+                try tk.launch(x.engine.s, logits_ptr, 1, smp);
+                var out_tok: [1]u32 = undefined;
+                try tk.finishBatch(x.engine.s, smp, 1, &.{pick}, &.{position}, &out_tok, true);
+                return out_tok[0];
+            };
+        }
         try x.engine.s.synchronize();
         try cuda.memory.download(x.d, logits_ptr, std.mem.sliceAsBytes(x.host_logits));
-        return lanes.gpu_full.draw(x.gpa, x.host_logits, smp, @intCast(position - 1), null);
+        if (mask.len > 0) {
+            for (x.host_logits, 0..) |*v, i| if (!lanes.grammar.allows(mask, i)) {
+                v.* = -std.math.inf(f32);
+            };
+        }
+        if (s.sampling) |smp| if (smp.temperature > 0.0) return lanes.gpu_full.draw(x.gpa, x.host_logits, smp, @intCast(position - 1), null);
+        var best: f32 = -std.math.inf(f32);
+        var id: u32 = 0;
+        for (x.host_logits, 0..) |v, i| if (v > best) {
+            best = v;
+            id = @intCast(i);
+        };
+        return id;
     }
 
     fn storeHandle(x: *MuseGlimmer, tok: u32) u64 {
@@ -402,10 +397,14 @@ pub const MuseGlimmer = struct {
     }
 
     fn first(ptr: *anyopaque, s: *Stream, position: u64) anyerror!u64 {
+        return firstMasked(ptr, s, position, &.{});
+    }
+
+    fn firstMasked(ptr: *anyopaque, s: *Stream, position: u64, mask: []const u32) anyerror!u64 {
         const x = self(ptr);
         const l = x.lanes_map.getPtr(s) orelse return error.UnknownStream;
         if (position != l.len or l.fill != null) return error.PositionMismatch;
-        const tok = try x.drawToken(s, l.last_logits, l.last_pick, position);
+        const tok = try x.drawToken(s, l.last_logits, l.last_pick, position, mask);
         return x.storeHandle(tok);
     }
 
@@ -423,13 +422,10 @@ pub const MuseGlimmer = struct {
         if (position != l.len + 1) return error.PositionMismatch;
         x.invalidateSlot(l.slot);
         const pick = try x.engine.decodeStep(l.slot, l.len, tok_in);
-        if (x.engine.drafter) |dr| {
-            try dr.encodeContextUpdate(x.engine.s, @intCast(l.slot), 1, x.engine.sc.positions);
-        }
+        if (x.engine.drafter) |dr| try dr.encodeContextUpdate(x.engine.s, @intCast(l.slot), 1, x.engine.sc.positions);
         l.len += 1;
         l.has_last_logits = false;
-        const tok = try x.drawToken(s, x.engine.sc.logits, pick, position);
-        return x.storeHandle(tok);
+        return x.storeHandle(try x.drawToken(s, x.engine.sc.logits, pick, position, &.{}));
     }
 
     fn read(ptr: *anyopaque, h: u64) anyerror!u32 {
@@ -448,7 +444,6 @@ pub const MuseGlimmer = struct {
         for (windows, chains, out) |w, *c, o| {
             if (w.held != 0 and x.engine.drafter == null) return error.NoHeldDrafts;
             if (w.parents != null and !is_tree) return error.ChainsOnly;
-            if (w.masks.len != 0) return error.StructuresUnsupported;
             const l = x.lanes_map.getPtr(w.stream) orelse return error.UnknownStream;
             if (w.held > l.held_count) return error.BadWindow;
             if (w.rows() > x.windowCap()) return error.WindowTooWide;
@@ -478,7 +473,7 @@ pub const MuseGlimmer = struct {
         }
 
         var prelaunched_w0 = false;
-        if (windows.len == 1) {
+        if (windows.len == 1 and windows[0].masks.len == 0) {
             if (x.topk) |*tk| if (windows[0].stream.sampling) |smp| if (tk.canUse(smp, total)) {
                 try tk.launch(x.engine.s, x.engine.sc.logits, total, smp);
                 prelaunched_w0 = true;
@@ -488,14 +483,16 @@ pub const MuseGlimmer = struct {
         var picks: [round_rows]fwd.Pick = undefined;
         try x.engine.readPicks(picks[0..total]);
         const wrote_taps = x.engine.drafter != null and total <= x.engine.drafter.?.max_ctx_rows;
-        const row_bytes: u64 = @as(u64, x.engine.w.config.vocab) * @sizeOf(f32);
+        const vocab = x.engine.w.config.vocab;
+        const row_bytes: u64 = @as(u64, vocab) * @sizeOf(f32);
+        const mask_words: usize = (vocab + 31) / 32;
         var at: usize = 0;
         for (windows, out, 0..) |w, o, wi| {
             const l = x.lanes_map.getPtr(w.stream).?;
             l.last_wrote_taps = wrote_taps;
             const n = l.rows.items.len;
             const win_logits = x.engine.sc.logits + @as(u64, at) * row_bytes;
-            if (x.topk) |*tk| if (w.stream.sampling) |smp| if (tk.canUse(smp, n)) {
+            if (w.masks.len == 0) if (x.topk) |*tk| if (w.stream.sampling) |smp| if (tk.canUse(smp, n)) {
                 const pre = prelaunched_w0 and wi == 0;
                 if (!pre) try tk.launch(x.engine.s, win_logits, n, smp);
                 try tk.finishBatch(x.engine.s, smp, n, picks[at..][0..n], w.positions, o.sampled[0..n], !pre);
@@ -506,7 +503,8 @@ pub const MuseGlimmer = struct {
             };
             for (0..n) |r| {
                 const lp = win_logits + @as(u64, r) * row_bytes;
-                o.sampled[r] = try x.drawToken(w.stream, lp, picks[at + r], w.positions[r]);
+                const mask = if (w.masks.len >= (r + 1) * mask_words) w.masks[r * mask_words ..][0..mask_words] else &.{};
+                o.sampled[r] = try x.drawToken(w.stream, lp, picks[at + r], w.positions[r], mask);
             }
             @memcpy(o.drafts[0 .. n - 1], l.rows.items[1..]);
             l.len = l.base + @as(u64, n);
@@ -561,7 +559,7 @@ pub const MuseGlimmer = struct {
             x.invalidateSlot(l.slot);
             l.held_is_tree = false;
             const pos0: u64 = req.position - 1;
-            if (x.lanes_map.count() == 1 and requests.len == 1 and x.engine.tree_ops != null and x.engine.w.q4 != null) {
+            if (x.lanes_map.count() == 1 and requests.len == 1 and x.engine.tree_ops != null and (x.engine.w.q4 != null or x.engine.w.exl3 != null)) {
                 const pr = tree_mod.makeParams(pos0, req.stream.sampling, d);
                 try dr.runDraftTree(x.engine.s, x.engine.w, @intCast(l.slot), anchor_tok, pos0, pr, x.engine.use_graphs);
                 const got = try dr.readDraftTree(x.engine.s, l.held[0..d], l.held_parents[0..d]);
@@ -591,6 +589,7 @@ pub const MuseGlimmer = struct {
         if (x.lanes_map.fetchRemove(s)) |entry| {
             var l = entry.value;
             x.free_slots[l.slot] = true;
+            l.vis.deinit(x.gpa);
             l.rows.deinit(x.gpa);
         }
     }

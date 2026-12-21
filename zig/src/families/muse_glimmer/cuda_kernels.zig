@@ -20,6 +20,7 @@ pub const images = struct {
     pub const attn: []const u8 = if (available) &Blob("mg_fatbin_muse_glimmer_attn").bytes else &.{};
     pub const q4: []const u8 = if (available) &Blob("mg_fatbin_muse_glimmer_q4").bytes else &.{};
     pub const dflash2: []const u8 = if (available) &Blob("mg_fatbin_muse_glimmer_dflash2").bytes else &.{};
+    pub const vision: []const u8 = if (available) &Blob("mg_fatbin_muse_glimmer_vision").bytes else &.{};
 };
 
 pub const ops_threads: u32 = 256;

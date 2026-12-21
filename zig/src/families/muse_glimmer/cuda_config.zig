@@ -37,11 +37,12 @@ pub const Dtype = enum(u8) {
     }
 };
 
-pub const Quant = enum(u8) { none, fractional_q4, modelopt_nvfp4 };
+pub const Quant = enum(u8) { none, fractional_q4, modelopt_nvfp4, exl3 };
 pub const q4_group_size: usize = 256;
 /// ModelOpt NVFP4 inputs per e4m3 block scale; the lane packs inputs 64 at a time.
 pub const nvfp4_group_size: usize = 16;
 pub const nvfp4_lane_inputs: usize = 64;
+pub const exl3_block_size: usize = 128;
 
 pub const LayerKind = enum(u8) { sliding, full };
 
@@ -255,6 +256,10 @@ fn validateGeometry(c: *const Config) !void {
         if (c.dtype != .bf16) return error.UnsupportedDtype;
         if (c.hidden % q4_group_size != 0 or c.intermediate % q4_group_size != 0) return error.InvalidConfig;
         if ((c.heads * c.head_dim) % q4_group_size != 0 or (c.kv_heads * c.head_dim) % q4_group_size != 0) return error.InvalidConfig;
+    } else if (c.quant == .exl3) {
+        if (c.dtype != .bf16) return error.UnsupportedDtype;
+        if (c.hidden % exl3_block_size != 0 or c.intermediate % exl3_block_size != 0) return error.InvalidConfig;
+        if ((c.heads * c.head_dim) % exl3_block_size != 0 or (c.kv_heads * c.head_dim) % exl3_block_size != 0) return error.InvalidConfig;
     }
     if (c.quant == .modelopt_nvfp4) {
         if (c.dtype != .bf16) return error.UnsupportedDtype;
@@ -357,6 +362,14 @@ fn parseQuant(o: std.json.ObjectMap) !Quant {
     const qo = qv.object;
     const method = jsonStr(qo, "quant_method") orelse return error.UnsupportedDtype;
     if (std.mem.eql(u8, method, "modelopt")) return parseModelOpt(qo);
+    if (std.mem.eql(u8, method, "exl3")) {
+        if (jsonStr(qo, "codebook")) |cb| {
+            if (!std.mem.eql(u8, cb, "mcg") and !std.mem.eql(u8, cb, "mul1") and !std.mem.eql(u8, cb, "inst3")) {
+                return error.UnsupportedDtype;
+            }
+        }
+        return .exl3;
+    }
     if (!std.mem.eql(u8, method, "fractional_q4")) return error.UnsupportedDtype;
     const bits = jsonUsize(qo, "bits") orelse return error.UnsupportedDtype;
     const gs = jsonUsize(qo, "group_size") orelse return error.UnsupportedDtype;

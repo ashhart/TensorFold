@@ -1,4 +1,4 @@
-//! Muse-Glimmer-1.5-30B CUDA safetensors validator and GPU loader (BF16/FP16, Meta fractional_q4, ModelOpt NVFP4).
+//! Muse-Glimmer-1.5-30B CUDA safetensors validator and GPU loader (BF16/FP16, fractional_q4, NVFP4, EXL3).
 const std = @import("std");
 const core = @import("core");
 const cuda = @import("cuda");
@@ -7,6 +7,7 @@ const layout = @import("cuda_layout.zig");
 const q4k = @import("cuda_q4_kernels.zig");
 const q4_mod = @import("cuda_q4.zig");
 const nv = @import("cuda_nvfp4.zig");
+const exl3_mod = @import("cuda_exl3.zig");
 
 const Config = cfg_mod.Config;
 const Dtype = cfg_mod.Dtype;
@@ -48,6 +49,7 @@ pub const Weights = struct {
     layers: []LayerWeights = &.{},
     q4: ?q4_mod.Q4Weights = null,
     nvfp4: ?nv.Nvfp4Weights = null,
+    exl3: ?exl3_mod.Exl3Weights = null,
     buffers: std.ArrayList(DeviceBuffer) = .empty,
     device_bytes: u64 = 0,
     ignored_vision_tensors: usize = 0,
@@ -55,6 +57,7 @@ pub const Weights = struct {
     pub fn deinit(w: *Weights) void {
         if (w.q4) |*qw| qw.deinit();
         if (w.nvfp4) |*nw| nw.deinit();
+        if (w.exl3) |*ew| ew.deinit();
         for (w.buffers.items) |*b| b.free();
         w.buffers.deinit(w.gpa);
         if (w.layers.len > 0) w.gpa.free(w.layers);
@@ -106,6 +109,9 @@ pub fn validateCheckpoint(
             .text_bytes = try layout.textWeightBytes(cfg),
         };
     }
+    if (cfg.quant == .exl3) {
+        return exl3_mod.validateExl3Checkpoint(cfg, ck);
+    }
     var entries: std.ArrayList(layout.TensorEntry) = .empty;
     defer entries.deinit(gpa);
     for (ck.files.items) |*f| {
@@ -149,7 +155,7 @@ pub fn load(
     return loadEx(gpa, io, d, null, null, null, dir, vision);
 }
 
-/// Load verbatim BF16/FP16, native Meta fractional_q4 (GPU MMA repack) or ModelOpt NVFP4 (GPU lane pack).
+/// Load verbatim BF16/FP16, Meta fractional_q4, ModelOpt NVFP4, or EXL3 text weights.
 pub fn loadEx(
     gpa: std.mem.Allocator,
     io: std.Io,
@@ -192,6 +198,20 @@ pub fn loadEx(
         w.q4 = qw;
         w.device_bytes = qw.device_bytes;
         w.final_norm = qw.final_norm;
+        if (ck.unused() != 0) return error.UnexpectedTensor;
+        ck.release();
+        return w;
+    }
+    if (cfg.quant == .exl3) {
+        const ew = try exl3_mod.load(gpa, d, &cfg, &ck);
+        w.exl3 = ew;
+        w.device_bytes = ew.device_bytes;
+        w.embed_tokens = ew.embed_tokens;
+        w.final_norm = ew.final_norm;
+        w.lm_head = switch (ew.lm_head) {
+            .bf16 => |ptr| ptr,
+            .exl3 => 0,
+        };
         if (ck.unused() != 0) return error.UnexpectedTensor;
         ck.release();
         return w;

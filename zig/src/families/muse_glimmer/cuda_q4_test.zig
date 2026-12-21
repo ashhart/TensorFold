@@ -288,3 +288,18 @@ test "cuda_tree: buildTreeMeta, packPathNibbles, isChainDraftParents, and makePa
     try t.expectEqual(@as(u64, 42), ps.seed);
     try t.expectEqual(@as(f32, 0.7), ps.noise_w);
 }
+
+test "muse_glimmer exl3: parses BobClawblaw mcg EXL3 config" {
+    const a = std.testing.allocator;
+    const exl3_json = try std.mem.replaceOwned(
+        u8,
+        a,
+        stock_q4_json,
+        "\"quant_method\": \"fractional_q4\",\n    \"bits\": 4,\n    \"group_size\": 256,\n    \"format\": \"packed\"",
+        "\"quant_method\": \"exl3\",\n    \"bits\": 4.0,\n    \"codebook\": \"mcg\"",
+    );
+    defer a.free(exl3_json);
+    const c = try cfg_mod.Config.parse(a, exl3_json, null);
+    try std.testing.expectEqual(cfg_mod.Quant.exl3, c.quant);
+    try std.testing.expectEqual(cfg_mod.Dtype.bf16, c.dtype);
+}

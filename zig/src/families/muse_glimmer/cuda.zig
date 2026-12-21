@@ -1,4 +1,4 @@
-//! Muse-Glimmer-1.5-30B native CUDA family: config, layout, kernels, Q4, NVFP4, DFlash-2, cvec, graphs, and serving.
+//! Muse-Glimmer-1.5-30B native CUDA family: Q4, NVFP4, EXL3, vision, DFlash-2, cvec, graphs, and serving.
 pub const config = @import("cuda_config.zig");
 pub const layout = @import("cuda_layout.zig");
 pub const kernels = @import("cuda_kernels.zig");
@@ -7,6 +7,9 @@ pub const df2_kernels = @import("cuda_df2_kernels.zig");
 pub const linear = @import("cuda_linear.zig");
 pub const q4 = @import("cuda_q4.zig");
 pub const nvfp4 = @import("cuda_nvfp4.zig");
+pub const exl3 = @import("cuda_exl3.zig");
+pub const vision_kernels = @import("cuda_vision_kernels.zig");
+pub const vision = @import("cuda_vision.zig");
 pub const cvec = @import("cuda_cvec.zig");
 pub const dflash2 = @import("cuda_dflash2.zig");
 pub const graph = @import("cuda_graph.zig");

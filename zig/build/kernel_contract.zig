@@ -527,6 +527,7 @@ pub fn cuda(b: *std.Build, runner: *std.Build.Step.Compile, controls: ?std.Build
     runner.root_module.addAnonymousImport("fatbin_contract_volta_controls", .{ .root_source_file = volta_controls orelse empty.add("contract_volta_controls.fatbin", "") });
     // MiniMax H3's image (the tf-h3 library's) for its kernels' registrations
     runner.root_module.addAnonymousImport("fatbin_h3", .{ .root_source_file = h3 orelse b.addWriteFiles().add("h3.fatbin", "") });
+    @import("muse_glimmer_cuda.zig").addFatbinImports(b, runner.root_module);
     const names = [2][]const u8{ "h3_image_decoder", "h3_image_prompt" };
     for (names, h3_image) |n, file| runner.root_module.addAnonymousImport(b.fmt("fatbin_{s}", .{n}), .{ .root_source_file = file orelse b.addWriteFiles().add(b.fmt("{s}.fatbin", .{n}), "") });
     const runner_install = b.addInstallArtifact(runner, .{});

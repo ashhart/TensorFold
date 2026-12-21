@@ -228,13 +228,15 @@ pub fn scratchBytes(cfg: *const Config, max_batch_rows: usize) !u64 {
     const inter: u64 = cfg.intermediate;
     const meta = try std.math.mul(u64, rows, 12);
     const res_f32 = try std.math.mul(u64, try std.math.mul(u64, rows, h), 4);
-    const normed = try std.math.mul(u64, try std.math.mul(u64, rows, h), elem);
-    const sublayer = normed;
+    const normed_rows: u64 = if (cfg.quant == .exl3) try std.math.add(u64, rows, 15) else rows;
+    const normed = try std.math.mul(u64, try std.math.mul(u64, normed_rows, h), elem);
+    const sublayer = try std.math.mul(u64, try std.math.mul(u64, rows, h), elem);
     const q_gate_attn = try std.math.mul(u64, try std.math.mul(u64, rows, q_dim), try std.math.mul(u64, elem, 3));
     const kv_proj = try std.math.mul(u64, try std.math.mul(u64, rows, kv_dim), try std.math.mul(u64, elem, 2));
     const mlp_bufs = try std.math.mul(u64, try std.math.mul(u64, rows, inter), try std.math.mul(u64, elem, 3));
     const logits_rows: u64 = @min(rows, max_logit_rows);
-    const logits_f32 = try std.math.mul(u64, try std.math.mul(u64, logits_rows, cfg.vocab), 4);
+    const logits_buf_rows: u64 = if (cfg.quant == .exl3) try alignUpChecked(logits_rows, 16) else logits_rows;
+    const logits_f32 = try std.math.mul(u64, try std.math.mul(u64, logits_buf_rows, cfg.vocab), 4);
     const picks = try std.math.mul(u64, logits_rows, 8);
     var sum: u64 = 0;
     for ([_]u64{ meta, res_f32, normed, sublayer, q_gate_attn, kv_proj, mlp_bufs, logits_f32, picks }) |part| {
