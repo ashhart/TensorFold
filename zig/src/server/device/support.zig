@@ -132,11 +132,28 @@ fn cuda(a: Allocator, m: Machine, o: Offer) !Support {
     const g = m.gpus[pick.?];
     var out: std.ArrayList(Unavailable) = .empty;
     var notes: std.ArrayList([]const u8) = .empty;
-    if (g.sm != 121 and has(o.families, "minimax_m3_vl"))
-        try out.append(a, .{ .family = "minimax_m3_vl", .reason = "MiniMax-M3.1-Flash on CUDA is served on GB10 (sm_121) only so far" });
-    if (g.sm < 120) try notes.append(a, "NVFP4 and FP8 weights run by decoding to BF16 here; the FP4 tensor-core paths need Blackwell (sm_12x)");
-    if (g.sm < 90) try notes.append(a, "no NVFP4 or FP8 model run is recorded on sm_80 to sm_89 yet");
-    if (g.sm < 120 and has(o.families, "nemotron_h")) try notes.append(a, "Nemotron's --precision checkpoint (its FP4 math) needs Blackwell (sm_12x)");
+    var supported_formats: []const []const u8 = &.{};
+    if (g.sm == 70) {
+        // Match the CUDA startup gate in cuda_sm70_refusal.zig. Kernel coverage alone does not admit a family.
+        for (o.families) |f| {
+            const affine4 = for (f.formats) |fmt| {
+                if (eql(fmt, "mlx-q4g64")) break true;
+            } else false;
+            if (eql(f.model_type, "qwen3_5") and affine4) {
+                supported_formats = &.{"mlx-q4g64"};
+                continue;
+            }
+            try out.append(a, .{ .family = f.model_type, .reason = "sm_70 serves only dense Qwen3.5 MLX affine 4-bit/group-64 text checkpoints" });
+        }
+        try notes.append(a, "Volta serving requires TF_CUDA_VOLTA_FP16=1. Its FP16 target math can produce different tokens from other GPUs");
+    } else {
+        if (g.sm != 121 and has(o.families, "minimax_m3_vl"))
+            try out.append(a, .{ .family = "minimax_m3_vl", .reason = "MiniMax-M3.1-Flash on CUDA is served on GB10 (sm_121) only so far" });
+        if (g.sm < 120) try notes.append(a, "NVFP4 and FP8 weights run by decoding to BF16 here; the FP4 tensor-core paths need Blackwell (sm_12x)");
+        if (g.sm < 90) try notes.append(a, "no NVFP4 or FP8 model run is recorded on sm_80 to sm_89 yet");
+        if (g.sm < 120 and has(o.families, "nemotron_h")) try notes.append(a, "Nemotron's --precision checkpoint (its FP4 math) needs Blackwell (sm_12x)");
+        supported_formats = try formats(a, o.families, out.items);
+    }
     if (g.sm != 121) try notes.append(a, "--slide learning runs on GB10 (sm_121) only so far");
     if (!known) try notes.append(a, "this build does not record its kernel SMs: the release set (sm_80, sm_86, sm_120, sm_121) is assumed");
     if (g.source != .driver) try notes.append(a, "the compute capability comes from the card's name: `tensorfold device` asks the driver");
@@ -146,8 +163,9 @@ fn cuda(a: Allocator, m: Machine, o: Offer) !Support {
     return .{
         .backend = "cuda",
         .gpu = pick,
-        .certain = g.source == .driver,
-        .formats = try formats(a, o.families, out.items),
+        // A cached scan picks its first covered GPU; serve can explicitly select another.
+        .certain = g.source == .driver and (g.sm != 70 or nvidia == 1),
+        .formats = supported_formats,
         .unavailable = out.items,
         .notes = notes.items,
         .budget = memory -| reserve,
@@ -159,6 +177,7 @@ fn cuda(a: Allocator, m: Machine, o: Offer) !Support {
 /// Why no NVIDIA GPU of `g`'s compute capability runs this build's kernels.
 fn smRefusal(a: Allocator, g: Gpu, sms: []const u32, known: bool) ![]const u8 {
     const name = machine.shortName(g.name);
+    if (g.sm == 70) return std.fmt.allocPrint(a, "{s} is a Volta GPU (sm_70): use a -Dgpu=sm_70 build for qualified dense Qwen3.5 MLX affine 4-bit checkpoints", .{name});
     if (g.sm == 90) return std.fmt.allocPrint(a, "{s} is a Hopper GPU (sm_90): TensorFold has no Hopper kernels now", .{name});
     if (g.sm == 100 or g.sm == 103) return std.fmt.allocPrint(a, "{s} is data-center Blackwell (sm_{d}): TensorFold has no kernels for it now", .{ name, g.sm });
     if (g.sm < 80) return std.fmt.allocPrint(a, "{s} is sm_{d}: TensorFold's CUDA kernels need sm_80 (Ampere) or newer", .{ name, g.sm });
