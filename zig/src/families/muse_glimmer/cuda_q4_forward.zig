@@ -10,6 +10,7 @@ pub fn run(
     emit_from: usize,
     emit_count: usize,
     write_taps: bool,
+    kv_only_final_layer: bool,
 ) !void {
     const q4_ops = e.q4_ops orelse return error.BuiltWithoutKernels;
     const qw = &(e.w.q4 orelse return error.UnsupportedDtype);
@@ -32,7 +33,8 @@ pub fn run(
     try q4_ops.launchEmbed(e.s, rows_u32, qw.embed.packed_ptr, qw.embed.scale_ptr, qw.embed.offset_ptr, e.sc.ids, e.sc.residual, h, vocab, rms_eps);
     try e.ops.launchCenteredRmsNorm(e.s, rows_u32, e.sc.residual, true, qw.layers[0].input_layernorm, e.sc.normed, h, rms_eps, dt);
 
-    for (qw.layers, 0..) |ly, li| {
+    layer_loop: for (qw.layers, 0..) |ly, li| {
+        const is_last = (li + 1 == qw.layers.len);
         try q4_ops.launchQkvgEx(
             e.s,
             e.sc.normed,
@@ -79,6 +81,7 @@ pub fn run(
             } else {
                 try q4_ops.launchRopeKvWriteFast(e.s, c_rows, q_ptr, k_ptr, v_ptr, k_cache, v_cache, p_ptr, if (theta > 0.0) e.sc.rope_inv_freq else 0, @intCast(cfg.heads), @intCast(cfg.kv_heads), @intCast(cfg.head_dim), kv_slots, ring_win, qk_scale, rms_eps, dt);
             }
+            if (is_last and kv_only_final_layer) break :layer_loop;
             try e.launchAttention(c_rows, q_ptr, k_cache, v_cache, g_ptr, a_ptr, p_ptr, kv_slots, ring_win, is_full);
             row_off += c_rows;
         }
@@ -89,7 +92,6 @@ pub fn run(
         try q4_ops.launchGateUpSwiglu(e.s, e.sc.normed, ly.mlp_gate_proj.mma, ly.mlp_gate_proj.so, ly.mlp_up_proj.mma, ly.mlp_up_proj.so, e.sc.mlp_act, rows_u32, inter, h);
         const dn_sp = try q4_ops.launchGemmRawSplitk(e.s, e.sc.mlp_act, ly.mlp_down_proj.mma, ly.mlp_down_proj.so, e.sc.sublayer, e.sc.q4_splitk, rows_u32, h, inter, false, 8);
 
-        const is_last = (li + 1 == qw.layers.len);
         const next_w = if (is_last) qw.final_norm else qw.layers[li + 1].input_layernorm;
         const cv_ptr: u64 = if (e.cvec) |cv| cv.dirPtr(li) else 0;
         const cv_scale: f32 = if (e.cvec) |cv| cv.scale else 0.0;

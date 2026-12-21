@@ -329,89 +329,22 @@ pub const Drafter = struct {
     }
 
     fn runMat(dr: *const Drafter, s: cuda.Stream, x: u64, mref: MatRef, out: u64, rows: u32, n: u32, k: u32, out_f32: bool) !void {
+        return dr.runMatRows(s, x, mref, out, rows, n, k, out_f32, rows);
+    }
+
+    pub fn runMatRows(dr: *const Drafter, s: cuda.Stream, x: u64, mref: MatRef, out: u64, rows: u32, n: u32, k: u32, out_f32: bool, dispatch_rows: u32) !void {
         switch (mref) {
             .q4 => |qm| {
                 const sp: u32 = if (n <= 8192 and k >= 16384) 8 else if (n <= 8192 and k >= 4096) 4 else 1;
-                try dr.q4_ops.launchGemmEx(s, x, qm.mma, qm.so, out, dr.splitk_buf, rows, n, k, out_f32, sp);
+                try dr.q4_ops.launchGemmExRows(s, x, qm.mma, qm.so, out, dr.splitk_buf, rows, n, k, out_f32, sp, dispatch_rows);
             },
             .bf16 => |ptr| try dr.lin.project(s, rows, x, ptr, out, n, k, out_f32),
         }
     }
 
-    /// Project tapped target residuals -> hidden_norm -> 5-layer K/V into DFlash-2 ring cache.
-    pub fn encodeContextUpdate(dr: *Drafter, s: cuda.Stream, slot: u32, rows: u32, pos_dev: u64) !void {
-        if (rows == 0) return;
-        if (rows <= 16) {
-            const idx: usize = rows - 1;
-            const hit = dr.ctx_graphs[idx] != null and dr.ctx_graph_slot[idx] == slot and dr.ctx_graph_pos[idx] == pos_dev;
-            if (!hit) {
-                if (dr.ctx_graphs[idx]) |*old| {
-                    old.deinit();
-                    dr.ctx_graphs[idx] = null;
-                }
-                try cuda.graph.beginCapture(s, .relaxed);
-                errdefer {
-                    var ab = cuda.graph.endCapture(s) catch null;
-                    if (ab) |*g| g.deinit();
-                }
-                try dr.encodeContextUpdateBody(s, slot, 0, rows, pos_dev);
-                var g = try cuda.graph.endCapture(s);
-                defer g.deinit();
-                dr.ctx_graphs[idx] = try g.instantiate();
-                dr.ctx_graph_slot[idx] = slot;
-                dr.ctx_graph_pos[idx] = pos_dev;
-            }
-            try dr.ctx_graphs[idx].?.launchOn(s);
-            return;
-        }
-        try dr.encodeContextUpdateBody(s, slot, 0, rows, pos_dev);
-    }
-
-    /// pos_dev is the positions buffer base; row_off selects matching positions and tap rows exactly once.
-    pub fn encodeContextUpdateAt(dr: *Drafter, s: cuda.Stream, slot: u32, row_off: u32, rows: u32, pos_dev: u64) !void {
-        if (rows == 0) return;
-        if (row_off == 0) return dr.encodeContextUpdate(s, slot, rows, pos_dev);
-        try dr.encodeContextUpdateBody(s, slot, row_off, rows, pos_dev + @as(u64, row_off) * @sizeOf(i64));
-    }
-
-    fn encodeContextUpdateBody(dr: *const Drafter, s: cuda.Stream, slot: u32, row_off: u32, rows: u32, pos_dev: u64) !void {
-        if (rows == 0) return;
-        const c = dr.c;
-        const H = c.hidden;
-        const KV = c.kvDim();
-        const taps_ptr = dr.taps_buf + @as(u64, row_off) * @as(u64, c.ntaps) * @as(u64, H) * 2;
-        try dr.runMat(s, taps_ptr, dr.fc, dr.ctx_raw, rows, H, c.ntaps * H, false);
-        try dr.base_ops.launchPlainRmsNorm(s, rows, dr.ctx_raw, false, dr.hidden_norm, dr.ctx, H, c.rms_norm_eps, .bf16);
-        for (dr.layers, 0..) |*ly, li| {
-            if (ly.k_proj == .q4 and ly.v_proj == .q4) {
-                const km = ly.k_proj.q4;
-                const vm = ly.v_proj.q4;
-                try dr.q4_ops.launchQkvgEx(s, dr.ctx, km.mma, km.so, dr.k_tmp, KV, vm.mma, vm.so, dr.v_tmp, KV, 0, 0, 0, 0, 0, 0, 0, 0, dr.splitk_buf, rows, H, 4);
-            } else {
-                try dr.runMat(s, dr.ctx, ly.k_proj, dr.k_tmp, rows, KV, H, false);
-                try dr.runMat(s, dr.ctx, ly.v_proj, dr.v_tmp, rows, KV, H, false);
-            }
-            try dr.df_ops.launchQkNormRopeKv(
-                s,
-                dr.q,
-                dr.k_tmp,
-                dr.v_tmp,
-                ly.q_norm,
-                ly.k_norm,
-                dr.kc[li],
-                dr.vc[li],
-                pos_dev,
-                rows,
-                c.n_heads,
-                c.n_kv,
-                slot,
-                dr.ring_size,
-                0,
-                c.rms_norm_eps,
-                c.rope_theta,
-            );
-        }
-    }
+    pub const encodeContextUpdate = @import("cuda_dflash2_context.zig").encodeContextUpdate;
+    pub const encodeContextUpdateAt = @import("cuda_dflash2_context.zig").encodeContextUpdateAt;
+    pub const encodeContextPrefillAt = @import("cuda_dflash2_context.zig").encodeContextPrefillAt;
 
     /// Encode one 16-row DFlash-2 draft pass (reads anchor_dev and pos0_dev on GPU; 100% CUDA-Graph safe).
     pub fn encodeDraftBody(dr: *const Drafter, s: cuda.Stream, target_w: *const wts_mod.Weights, slot: u32, verify_ids_opt: u64, verify_pos_opt: u64) !void {

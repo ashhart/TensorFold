@@ -13,6 +13,8 @@ const df2_mod = @import("cuda_dflash2.zig");
 const graph_mod = @import("cuda_graph.zig");
 const q4_fwd = @import("cuda_q4_forward.zig");
 const tree_mod = @import("cuda_tree.zig");
+const prefill_mod = @import("cuda_prefill.zig");
+const prefill_plan = @import("cuda_prefill_plan.zig");
 
 const Config = cfg_mod.Config;
 const DeviceBuffer = cuda.DeviceBuffer;
@@ -218,6 +220,16 @@ pub const Engine = struct {
         emit_from: usize,
         emit_count: usize,
     ) !void {
+        return e.forwardChainsWithOptions(chains, emit_from, emit_count, .{});
+    }
+
+    pub fn forwardChainsWithOptions(
+        e: *Engine,
+        chains: []const Chain,
+        emit_from: usize,
+        emit_count: usize,
+        options: prefill_plan.ForwardOptions,
+    ) !void {
         if (chains.len == 0) return error.BadChain;
         const cfg = &e.w.config;
         var total_rows: usize = 0;
@@ -245,10 +257,21 @@ pub const Engine = struct {
         try e.uploadAsync(e.sc.ids, std.mem.sliceAsBytes(host_ids));
         try e.uploadAsync(e.sc.positions, std.mem.sliceAsBytes(host_pos));
 
-        const write_taps = e.drafter != null and total_rows <= e.drafter.?.max_ctx_rows;
+        const write_taps = options.write_taps and e.drafter != null and total_rows <= e.drafter.?.max_ctx_rows;
+        const kv_only_final_layer = options.kv_only_final_layer;
+        const taps: []const u32 = if (e.drafter) |dr| dr.c.taps[0..dr.c.ntaps] else &.{};
+        if (kv_only_final_layer and (e.active_tree or !prefill_plan.shouldSkipFinalLayerPostKv(
+            false,
+            emit_count,
+            chains.len == 1,
+            cfg.layers,
+            write_taps,
+            taps,
+            false,
+        ))) return error.BadWindow;
         if (e.use_graphs and chains.len == 1 and total_rows <= 16) {
-            const Ctx = struct { eng: *Engine, slot: usize, rows: usize, ef: usize, ec: usize, taps: bool };
-            const ctx: Ctx = .{ .eng = e, .slot = chains[0].slot, .rows = total_rows, .ef = emit_from, .ec = emit_count, .taps = write_taps };
+            const Ctx = struct { eng: *Engine, slot: usize, rows: usize, ef: usize, ec: usize, taps: bool, kv_only: bool };
+            const ctx: Ctx = .{ .eng = e, .slot = chains[0].slot, .rows = total_rows, .ef = emit_from, .ec = emit_count, .taps = write_taps, .kv_only = kv_only_final_layer };
             const key: graph_mod.Key = .{
                 .slot = @intCast(chains[0].slot),
                 .rows = @intCast(total_rows),
@@ -256,20 +279,21 @@ pub const Engine = struct {
                 .emit_count = @intCast(emit_count),
                 .has_taps = write_taps,
                 .has_cvec = e.hasActiveCvec(),
+                .kv_only_final_layer = kv_only_final_layer,
             };
             try e.graphs.run(e.s, key, ctx, struct {
                 fn rec(c: Ctx) !void {
-                    try c.eng.runSingleSlotLayers(c.slot, c.rows, c.ef, c.ec, c.taps);
+                    try c.eng.runSingleSlotLayers(c.slot, c.rows, c.ef, c.ec, c.taps, c.kv_only);
                 }
             }.rec);
             return;
         }
-        try e.runLayers(chains, total_rows, emit_from, emit_count, write_taps);
+        try e.runLayers(chains, total_rows, emit_from, emit_count, write_taps, kv_only_final_layer);
     }
 
-    fn runSingleSlotLayers(e: *Engine, slot: usize, total_rows: usize, emit_from: usize, emit_count: usize, write_taps: bool) !void {
+    fn runSingleSlotLayers(e: *Engine, slot: usize, total_rows: usize, emit_from: usize, emit_count: usize, write_taps: bool, kv_only_final_layer: bool) !void {
         const dummy_chain = [_]Chain{.{ .slot = slot, .p0 = 0, .tokens = e.host_ids[0..total_rows] }};
-        try e.runLayers(&dummy_chain, total_rows, emit_from, emit_count, write_taps);
+        try e.runLayers(&dummy_chain, total_rows, emit_from, emit_count, write_taps, kv_only_final_layer);
     }
 
     pub fn launchAttention(
@@ -345,12 +369,13 @@ pub const Engine = struct {
         emit_from: usize,
         emit_count: usize,
         write_taps: bool,
+        kv_only_final_layer: bool,
     ) !void {
         if (e.w.q4 != null) {
-            try q4_fwd.run(e, chains, total_rows, emit_from, emit_count, write_taps);
+            try q4_fwd.run(e, chains, total_rows, emit_from, emit_count, write_taps, kv_only_final_layer);
             return;
         }
-        try e.runLayersDense(chains, total_rows, emit_from, emit_count, write_taps);
+        try e.runLayersDense(chains, total_rows, emit_from, emit_count, write_taps, kv_only_final_layer);
     }
 
     fn runLayersDense(
@@ -360,6 +385,7 @@ pub const Engine = struct {
         emit_from: usize,
         emit_count: usize,
         write_taps: bool,
+        kv_only_final_layer: bool,
     ) !void {
         const cfg = &e.w.config;
         const dt = cfg.dtype;
@@ -380,7 +406,8 @@ pub const Engine = struct {
         try e.ops.launchEmbed(e.s, rows_u32, e.w.embed_tokens, e.sc.ids, e.sc.residual, h, vocab, rms_eps, dt);
         try e.ops.launchCenteredRmsNorm(e.s, rows_u32, e.sc.residual, true, e.w.layers[0].input_layernorm, e.sc.normed, h, rms_eps, dt);
 
-        for (e.w.layers, 0..) |ly, li| {
+        layer_loop: for (e.w.layers, 0..) |ly, li| {
+            const is_last = (li + 1 == e.w.layers.len);
             try e.lin.project(e.s, rows_u32, e.sc.normed, ly.q_proj, e.sc.q, q_dim, h, false);
             try e.lin.project(e.s, rows_u32, e.sc.normed, ly.k_proj, e.sc.k, kv_dim, h, false);
             try e.lin.project(e.s, rows_u32, e.sc.normed, ly.v_proj, e.sc.v, kv_dim, h, false);
@@ -402,6 +429,7 @@ pub const Engine = struct {
                 const a_ptr = e.sc.attn_out + row_off * q_row_bytes;
                 const p_ptr = e.sc.positions + row_off * @sizeOf(i64);
                 try e.ops.launchRopeKvWrite(e.s, c_rows, q_ptr, k_ptr, v_ptr, k_cache, v_cache, p_ptr, @intCast(cfg.heads), @intCast(cfg.kv_heads), @intCast(cfg.head_dim), kv_slots, ring_win, theta, qk_scale, rms_eps, dt);
+                if (is_last and kv_only_final_layer) break :layer_loop;
                 try e.launchAttention(c_rows, q_ptr, k_cache, v_cache, g_ptr, a_ptr, p_ptr, kv_slots, ring_win, is_full);
                 row_off += c_rows;
             }
@@ -413,7 +441,6 @@ pub const Engine = struct {
             try e.ops.launchSwiglu(e.s, e.sc.mlp_gate, e.sc.mlp_up, e.sc.mlp_act, @as(u64, total_rows) * inter, dt);
             try e.lin.project(e.s, rows_u32, e.sc.mlp_act, ly.mlp_down_proj, e.sc.sublayer, h, inter, false);
 
-            const is_last = (li + 1 == e.w.layers.len);
             const next_w = if (is_last) e.w.final_norm else e.w.layers[li + 1].input_layernorm;
             if (e.q4_ops) |q4_ops| {
                 const cv_ptr: u64 = if (e.cvec) |cv| cv.dirPtr(li) else 0;
@@ -421,12 +448,13 @@ pub const Engine = struct {
                 var tap_ptr: u64 = 0;
                 var ntaps: u32 = 0;
                 var tap_idx: i32 = -1;
-                if (write_taps) if (e.drafter) |dr| if (dr.c.tapIndexOf(li)) |ti| {
-                    tap_ptr = dr.taps_buf;
+                if (e.drafter) |dr| if (total_rows <= dr.max_ctx_rows) if (dr.c.tapIndexOf(li)) |ti| {
+                    if (write_taps) tap_ptr = dr.taps_buf;
                     ntaps = dr.c.ntaps;
                     tap_idx = ti;
                 };
-                if (cv_ptr != 0 or tap_ptr != 0) {
+                // Suppressing stores must retain the fused update and residual rounding of a tapped layer.
+                if (cv_ptr != 0 or tap_idx >= 0) {
                     try q4_ops.launchPostNormResidualFused(e.s, rows_u32, e.sc.residual, e.sc.sublayer, ly.post_feedforward_layernorm, cv_ptr, cv_scale, tap_ptr, ntaps, tap_idx, next_w, e.sc.normed, h, post_eps, rms_eps, !is_last, dt);
                     continue;
                 }
@@ -469,7 +497,7 @@ pub const Engine = struct {
         try e.graphs.run(e.s, key, ctx, struct {
             fn rec(c: Ctx) !void {
                 try c.dr.encodeDraftBody(c.eng.s, c.eng.w, @intCast(c.slot), c.eng.sc.ids, c.eng.sc.positions);
-                try c.eng.runSingleSlotLayers(c.slot, c.b, 0, c.b, true);
+                try c.eng.runSingleSlotLayers(c.slot, c.b, 0, c.b, true, false);
             }
         }.rec);
 
@@ -511,26 +539,7 @@ pub const Engine = struct {
 
     /// Chunked prefill for one stream; updates DFlash-2 context KV if attached, emits final prompt token pick.
     pub fn prefill(e: *Engine, slot: usize, start_pos: u64, tokens: []const u32) !Pick {
-        if (tokens.len == 0) return error.BadChain;
-        var at: usize = 0;
-        const max_chunk = if (e.drafter) |dr| @min(e.max_batch_rows, dr.max_ctx_rows) else e.max_batch_rows;
-        while (at < tokens.len) {
-            const take = @min(max_chunk, tokens.len - at);
-            const is_last = (at + take == tokens.len);
-            try e.forwardChains(
-                &.{.{ .slot = slot, .p0 = start_pos + @as(u64, at), .tokens = tokens[at..][0..take] }},
-                if (is_last) take - 1 else 0,
-                @intFromBool(is_last),
-            );
-            if (e.drafter) |dr| {
-                try dr.encodeContextUpdate(e.s, @intCast(slot), @intCast(take), e.sc.positions);
-            }
-            at += take;
-        }
-        var pick: [1]Pick = undefined;
-        try e.readPicks(&pick);
-        if (pick[0].nonfinite) return error.NonFiniteLogits;
-        return pick[0];
+        return prefill_mod.prefill(e, slot, start_pos, tokens, Pick);
     }
 
     /// Execute one 16-node DFlash-2 tree verify pass (graph-captured, 0-ULP bit-exact to serial).
@@ -554,12 +563,12 @@ pub const Engine = struct {
             const key: graph_mod.Key = .{ .slot = @intCast(slot), .rows = @intCast(n), .emit_from = 0, .emit_count = @intCast(n), .has_taps = write_taps, .has_cvec = e.hasActiveCvec(), .is_tree = true };
             try e.graphs.run(e.s, key, Ctx{ .eng = e, .slot = slot, .rows = n, .taps = write_taps }, struct {
                 fn rec(c: Ctx) !void {
-                    try c.eng.runSingleSlotLayers(c.slot, c.rows, 0, c.rows, c.taps);
+                    try c.eng.runSingleSlotLayers(c.slot, c.rows, 0, c.rows, c.taps, false);
                 }
             }.rec);
             return;
         }
-        try e.runSingleSlotLayers(slot, n, 0, n, write_taps);
+        try e.runSingleSlotLayers(slot, n, 0, n, write_taps, false);
     }
 
     /// Compact kept tree path KV & DFlash-2 taps to sequential slots [base_pos..base_pos+path.len-1].
