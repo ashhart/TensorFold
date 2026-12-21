@@ -91,6 +91,19 @@ class SmokeLegalFileTests(unittest.TestCase):
         non_exec = self.smoke(self.archive(platform="macos-arm64", dsv41=NATIVE, dsv41_mode=0o644))
         self.assertNotEqual(non_exec.returncode, 0, non_exec.stdout)
 
+    def test_linux_archive_verifies_bundled_dsv41_when_present(self):
+        for platform in ("linux-x86_64", "linux-aarch64"):
+            with self.subTest(platform=platform):
+                valid = self.smoke(self.archive(platform=platform, dsv41=NATIVE))
+                self.assertEqual(valid.returncode, 0, valid.stderr)
+                self.assertIn(f"PASS tensorfold-{VERSION}-{platform}", valid.stdout)
+
+                bad_version = self.smoke(self.archive(platform=platform, dsv41=NATIVE.replace(VERSION, "0.0.0")))
+                self.assertNotEqual(bad_version.returncode, 0, bad_version.stdout)
+
+                non_exec = self.smoke(self.archive(platform=platform, dsv41=NATIVE, dsv41_mode=0o644))
+                self.assertNotEqual(non_exec.returncode, 0, non_exec.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

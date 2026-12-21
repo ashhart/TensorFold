@@ -304,6 +304,7 @@ def render_homebrew_formula(manifest: ReleaseManifest) -> str:
         '    libexec.install Dir["*"]\n'
         '    bin.install_symlink libexec/"bin/tensorfold-native" => "tensorfold-native"\n'
         '    bin.install_symlink libexec/"bin/tensorfold-native" => "tensorfold"\n'
+        '    bin.install_symlink libexec/"bin/tensorfold-dsv41" => "tensorfold-dsv41" if (libexec/"bin/tensorfold-dsv41").exist?\n'
         "  end\n"
         "\n"
         "  def caveats\n"
@@ -316,6 +317,7 @@ def render_homebrew_formula(manifest: ReleaseManifest) -> str:
         "  test do\n"
         '    assert_equal "tensorfold-native #{version}", shell_output("#{bin}/tensorfold-native --version").strip\n'
         '    assert_match "serve MODEL", shell_output("#{bin}/tensorfold-native --help")\n'
+        '    assert_equal "tensorfold-native #{version}", shell_output("#{bin}/tensorfold-dsv41 --version").strip if (bin/"tensorfold-dsv41").exist?\n'
         "  end\n"
         "end\n"
     )
@@ -464,8 +466,13 @@ def render_rpm_spec(manifest: ReleaseManifest) -> str:
         "cp -a %{_builddir}/tensorfold-%{version}-%{tf_platform}/. %{buildroot}/opt/tensorfold/\n"
         "ln -s /opt/tensorfold/bin/tensorfold-native %{buildroot}%{_bindir}/tensorfold-native\n"
         "ln -s /opt/tensorfold/bin/tensorfold-native %{buildroot}%{_bindir}/tensorfold\n"
+        ": > %{_builddir}/tensorfold-extra.files\n"
+        "if [ -x %{buildroot}/opt/tensorfold/bin/tensorfold-dsv41 ]; then\n"
+        "  ln -s /opt/tensorfold/bin/tensorfold-dsv41 %{buildroot}%{_bindir}/tensorfold-dsv41\n"
+        "  printf '%s\\n' '%{_bindir}/tensorfold-dsv41' >> %{_builddir}/tensorfold-extra.files\n"
+        "fi\n"
         "\n"
-        "%files\n"
+        "%files -f %{_builddir}/tensorfold-extra.files\n"
         "/opt/tensorfold\n"
         "%{_bindir}/tensorfold-native\n"
         "%{_bindir}/tensorfold\n"

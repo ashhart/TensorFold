@@ -5,7 +5,45 @@ const refusal_hints = @import("refusal_hints.zig");
 const Allocator = std.mem.Allocator;
 
 pub const binary_name = "tensorfold-dsv41";
+pub const experimental_env_key = "TF_EXPERIMENTAL";
+pub const experimental_env_value = "deepseek";
 pub const config_limit: usize = 64 << 20;
+
+/// Hardware-aware default serving budget for DeepSeek-V4.1 handoff.
+pub const AutoFitDefaults = struct { parallel: u32, context: u32, prompt_cache_gib: u32 };
+
+/// Selects conservative KV and prefix-cache defaults scaled to usable GPU/unified memory.
+pub fn autoFitDefaults(usable_bytes: u64) AutoFitDefaults {
+    const gib: u64 = 1 << 30;
+    if (usable_bytes >= 192 * gib) return .{ .parallel = 1, .context = 65536, .prompt_cache_gib = 4 };
+    if (usable_bytes >= 112 * gib) return .{ .parallel = 1, .context = 32768, .prompt_cache_gib = 2 };
+    return .{ .parallel = 1, .context = 32768, .prompt_cache_gib = 1 };
+}
+
+/// Child environment prepared for sibling `tensorfold-dsv41` handoff.
+pub const HandoffEnv = struct {
+    environ_map: std.process.Environ.Map,
+    bridged_experimental: bool,
+
+    pub fn deinit(self: *HandoffEnv) void {
+        self.environ_map.deinit();
+    }
+};
+
+/// Clones `env` and bridges `TF_EXPERIMENTAL=deepseek` only when `TF_EXPERIMENTAL` is absent.
+pub fn buildHandoffEnv(a: Allocator, env: ?*const std.process.Environ.Map) !HandoffEnv {
+    var environ_map: std.process.Environ.Map = .init(a);
+    errdefer environ_map.deinit();
+    if (env) |src| {
+        var it = src.iterator();
+        while (it.next()) |entry| try environ_map.put(entry.key_ptr.*, entry.value_ptr.*);
+    }
+    if (environ_map.get(experimental_env_key) == null) {
+        try environ_map.put(experimental_env_key, experimental_env_value);
+        return .{ .environ_map = environ_map, .bridged_experimental = true };
+    }
+    return .{ .environ_map = environ_map, .bridged_experimental = false };
+}
 
 test {
     _ = @import("dsv41_handoff_identity_test.zig");
@@ -158,8 +196,8 @@ pub fn missingBinaryMessage(a: Allocator, os_tag: std.Target.Os.Tag, model_arg: 
     defer if (quoted_model) |q| a.free(q);
     const model = quoted_model orelse "<MODEL_DIR>";
     return switch (os_tag) {
-        .macos => std.fmt.allocPrint(a, "deepseek_v41 checkpoints are served by tensorfold-dsv41 (not found beside tensorfold or in PATH). Build it on macOS Metal with `zig build dsv41-metal-serve` (place tensorfold-dsv41 beside tensorfold for automatic handoff), then run: TF_EXPERIMENTAL=deepseek tensorfold-dsv41 serve {s} --parallel 1 --context 32768 --prompt-cache-gib 1. See docs/recipes/deepseek-v41-metal.md (Linux CUDA: docs/recipes/deepseek-v41-cuda.md)", .{model}),
-        .linux => std.fmt.allocPrint(a, "deepseek_v41 checkpoints are served by tensorfold-dsv41 (not found beside tensorfold or in PATH). Build it on Linux CUDA with `zig build dsv41-serve` (or on macOS Metal with `zig build dsv41-metal-serve`, placing tensorfold-dsv41 beside tensorfold for automatic handoff), then run: TF_EXPERIMENTAL=deepseek tensorfold-dsv41 serve {s} --parallel 1 --context 32768 --prompt-cache-gib 1. See docs/recipes/deepseek-v41-cuda.md (macOS Metal: docs/recipes/deepseek-v41-metal.md)", .{model}),
+        .macos => std.fmt.allocPrint(a, "deepseek_v41 checkpoints are served by tensorfold-dsv41 (not found beside tensorfold or in PATH). Official macOS releases (`packaging/install.sh` or Homebrew) bundle tensorfold-dsv41 beside tensorfold for automatic handoff; or build from source with `zig build dsv41-metal-serve`, then run: TF_EXPERIMENTAL=deepseek tensorfold-dsv41 serve {s} --parallel 1 --context 32768 --prompt-cache-gib 1. See docs/recipes/deepseek-v41-metal.md (Linux CUDA: docs/recipes/deepseek-v41-cuda.md)", .{model}),
+        .linux => std.fmt.allocPrint(a, "deepseek_v41 checkpoints are served by tensorfold-dsv41 (not found beside tensorfold or in PATH). Official Linux CUDA releases (`packaging/install.sh` when bundled) install tensorfold-dsv41 beside tensorfold for automatic handoff; or build from source with `zig build dsv41-serve` (macOS Metal: `zig build dsv41-metal-serve`), then run: TF_EXPERIMENTAL=deepseek tensorfold-dsv41 serve {s} --parallel 1 --context 32768 --prompt-cache-gib 1. See docs/recipes/deepseek-v41-cuda.md (macOS Metal: docs/recipes/deepseek-v41-metal.md)", .{model}),
         else => std.fmt.allocPrint(a, "deepseek_v41 checkpoints are served by tensorfold-dsv41 on macOS Metal (`zig build dsv41-metal-serve`) or Linux CUDA (`zig build dsv41-serve`); native serving is not available on this OS. On macOS or Linux run: TF_EXPERIMENTAL=deepseek tensorfold-dsv41 serve {s} --parallel 1 --context 32768 --prompt-cache-gib 1. See docs/recipes/deepseek-v41-metal.md and docs/recipes/deepseek-v41-cuda.md", .{model}),
     };
 }
@@ -183,7 +221,7 @@ pub fn decide(
     return .{ .missing = try missingBinaryMessage(a, os_tag, model_arg) };
 }
 
-/// Replaces the current Unix process with `exe_path` carrying `user_args` and `environ_map`.
+/// Replaces the current Unix process with `exe_path`, auto-bridging `TF_EXPERIMENTAL=deepseek` if unset.
 pub fn exec(
     a: Allocator,
     io: std.Io,
@@ -193,7 +231,9 @@ pub fn exec(
 ) !u8 {
     if (comptime builtin.os.tag == .windows) return error.UnsupportedPlatform;
     const argv = try buildArgv(a, exe_path, user_args);
-    return std.process.replace(io, .{ .exe = .{ .path = .cwd() }, .argv = argv, .environ_map = environ_map });
+    var handoff_env = try buildHandoffEnv(a, environ_map);
+    defer handoff_env.deinit();
+    return std.process.replace(io, .{ .exe = .{ .path = .cwd() }, .argv = argv, .environ_map = &handoff_env.environ_map });
 }
 
 test "dsv41 handoff: isDeepSeekV41Config matches exact top-level model_type only" {
@@ -335,4 +375,47 @@ test "dsv41 identity: failed filesystem identity syscall refuses" {
     if (builtin.os.tag == .windows) return error.SkipZigTest;
     const invalid = std.Io.File{ .handle = -1, .flags = .{ .nonblocking = false } };
     try std.testing.expectError(error.ExecutableIdentityUnavailable, Identity.read(invalid));
+}
+
+test "dsv41 handoff: buildHandoffEnv bridges unset TF_EXPERIMENTAL and preserves explicit values" {
+    const a = std.testing.allocator;
+    var env: std.process.Environ.Map = .init(a);
+    defer env.deinit();
+    try env.put("PATH", "/usr/bin:/bin");
+
+    var bridged = try buildHandoffEnv(a, &env);
+    defer bridged.deinit();
+    try std.testing.expect(bridged.bridged_experimental);
+    try std.testing.expectEqualStrings("deepseek", bridged.environ_map.get(experimental_env_key).?);
+    try std.testing.expectEqualStrings("/usr/bin:/bin", bridged.environ_map.get("PATH").?);
+
+    try env.put(experimental_env_key, "bogus");
+    var preserved = try buildHandoffEnv(a, &env);
+    defer preserved.deinit();
+    try std.testing.expect(!preserved.bridged_experimental);
+    try std.testing.expectEqualStrings("bogus", preserved.environ_map.get(experimental_env_key).?);
+
+    try env.put(experimental_env_key, "");
+    var empty_val = try buildHandoffEnv(a, &env);
+    defer empty_val.deinit();
+    try std.testing.expect(!empty_val.bridged_experimental);
+    try std.testing.expectEqualStrings("", empty_val.environ_map.get(experimental_env_key).?);
+}
+
+test "dsv41 handoff: autoFitDefaults scales KV context and prompt cache by usable memory" {
+    const gib: u64 = 1 << 30;
+    const small = autoFitDefaults(96 * gib);
+    try std.testing.expectEqual(@as(u32, 1), small.parallel);
+    try std.testing.expectEqual(@as(u32, 32768), small.context);
+    try std.testing.expectEqual(@as(u32, 1), small.prompt_cache_gib);
+
+    const spark = autoFitDefaults(128 * gib);
+    try std.testing.expectEqual(@as(u32, 1), spark.parallel);
+    try std.testing.expectEqual(@as(u32, 32768), spark.context);
+    try std.testing.expectEqual(@as(u32, 2), spark.prompt_cache_gib);
+
+    const ultra = autoFitDefaults(256 * gib);
+    try std.testing.expectEqual(@as(u32, 1), ultra.parallel);
+    try std.testing.expectEqual(@as(u32, 65536), ultra.context);
+    try std.testing.expectEqual(@as(u32, 4), ultra.prompt_cache_gib);
 }

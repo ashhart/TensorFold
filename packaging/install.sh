@@ -408,7 +408,7 @@ atomic_install_file() {
     tf_src=$1; tf_dst=$2; tf_mode=$3
     TF_STAGE_FILE="$(dirname -- "$tf_dst")/.$(basename -- "$tf_dst").install.$$"
     cp -- "$tf_src" "$TF_STAGE_FILE"
-    chmod "$tf_mode" -- "$TF_STAGE_FILE"
+    chmod -- "$tf_mode" "$TF_STAGE_FILE"
     mv -f -- "$TF_STAGE_FILE" "$tf_dst"
     TF_STAGE_FILE=""
 }
@@ -547,6 +547,12 @@ main() {
     mkdir -p -- "$TF_PREFIX"
     atomic_install_file "$tf_src_bin" "${TF_PREFIX}/tensorfold" 755
     say_ok "Installed ${TF_PREFIX}/tensorfold"
+    for tf_extra_bin in tensorfold-dsv41 tf-dsv41; do
+        if [ -f "${tf_root}/bin/${tf_extra_bin}" ] && [ ! -L "${tf_root}/bin/${tf_extra_bin}" ]; then
+            atomic_install_file "${tf_root}/bin/${tf_extra_bin}" "${TF_PREFIX}/${tf_extra_bin}" 755
+            say_ok "Installed ${TF_PREFIX}/${tf_extra_bin}"
+        fi
+    done
 
     tf_libs_installed=0
     for tf_lib_dir in "${tf_root}/lib" "${tf_root}/bin"; do

@@ -17,6 +17,7 @@ class Tensorfold < Formula
     libexec.install Dir["*"]
     bin.install_symlink libexec/"bin/tensorfold-native" => "tensorfold-native"
     bin.install_symlink libexec/"bin/tensorfold-native" => "tensorfold"
+    bin.install_symlink libexec/"bin/tensorfold-dsv41" => "tensorfold-dsv41" if (libexec/"bin/tensorfold-dsv41").exist?
   end
 
   def caveats
@@ -29,5 +30,6 @@ class Tensorfold < Formula
   test do
     assert_equal "tensorfold-native #{version}", shell_output("#{bin}/tensorfold-native --version").strip
     assert_match "serve MODEL", shell_output("#{bin}/tensorfold-native --help")
+    assert_equal "tensorfold-native #{version}", shell_output("#{bin}/tensorfold-dsv41 --version").strip if (bin/"tensorfold-dsv41").exist?
   end
 end

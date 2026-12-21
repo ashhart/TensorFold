@@ -358,9 +358,9 @@ pub fn build(backing: Allocator, category: Category, ctx: Context) Allocator.Err
                 const metal_hint = ctx.backend == .metal or (ctx.backend == .unknown and ctx.os == .macos);
                 const cuda_hint = ctx.backend == .cuda or (ctx.backend == .unknown and ctx.os == .linux);
                 why = if (metal_hint)
-                    try a.dupe(u8, "Build tensorfold-dsv41 with `zig build dsv41-metal-serve`, set TF_EXPERIMENTAL=deepseek, or place tensorfold-dsv41 beside tensorfold for automatic handoff (docs/recipes/deepseek-v41-metal.md).")
+                    try a.dupe(u8, "Official macOS releases (`packaging/install.sh` or Homebrew) bundle tensorfold-dsv41 beside tensorfold for automatic handoff; or build with `zig build dsv41-metal-serve` and set TF_EXPERIMENTAL=deepseek (docs/recipes/deepseek-v41-metal.md).")
                 else if (cuda_hint)
-                    try a.dupe(u8, "Build tensorfold-dsv41 with `zig build dsv41-serve`, set TF_EXPERIMENTAL=deepseek, or place tensorfold-dsv41 beside tensorfold for automatic handoff (docs/recipes/deepseek-v41-cuda.md).")
+                    try a.dupe(u8, "Official Linux CUDA releases (`packaging/install.sh` when bundled) install tensorfold-dsv41 beside tensorfold for automatic handoff; or build with `zig build dsv41-serve` and set TF_EXPERIMENTAL=deepseek (docs/recipes/deepseek-v41-cuda.md).")
                 else
                     try a.dupe(u8, "Serve deepseek_v41 with tensorfold-dsv41 and TF_EXPERIMENTAL=deepseek on macOS Metal (docs/recipes/deepseek-v41-metal.md) or Linux CUDA (docs/recipes/deepseek-v41-cuda.md).");
                 next_argv = try dupArgv(a, &.{ "tensorfold-dsv41", "serve", model, "--parallel", "1", "--context", "32768", "--prompt-cache-gib", "1" });
