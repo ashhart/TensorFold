@@ -537,6 +537,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/cpu.zig").steps(b, target, optimize, build_options, cuda_options.strip, test_step);
     @import("zig/build/peer_fabric.zig").steps(b);
     @import("zig/build/mem_governor_host.zig").wire(b);
+    @import("zig/build/ane_cache_host.zig").steps(b, selected_optimize orelse .debug);
     sys_build.wire(b);
     @import("zig/build/checkpoint_config.zig").tests(b);
     @import("zig/build/checkpoint_config.zig").wire(b);
