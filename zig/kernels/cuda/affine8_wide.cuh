@@ -160,7 +160,7 @@ __device__ __forceinline__ void gemv_wide(const __nv_bfloat16* x, const float* x
                 const float xv[2] = {px[r0], px[r0 + 8]};
 #pragma unroll
                 for (int e = 0; e < 4; ++e)
-                    acc[m][j][e] = __fmaf_rn(xv[e >> 1], bv[e & 1], __fmaf_rn(d[m][j][e], sv[e & 1], acc[m][j][e]));
+                    acc[m][j][e] = affine_group(acc[m][j][e], d[m][j][e], sv[e & 1], bv[e & 1], xv[e >> 1]);
             }
         }
         const int g = it % KG;
