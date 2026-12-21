@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Add Gemma 4 26B-A4B native CUDA MoE kernels with non-finite router bounds guard and 12-kernel CUDA contract coverage.
+
 - tools: refuse malformed or out-of-vocabulary --base/--exclude ids in draft_vocab (#11114). Thanks to @joshuaswarren.
 
 - Cluster fabric: add persistent RoCE endpoint state, inline barrier framing, and versioned wire validation
