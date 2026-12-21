@@ -68,8 +68,7 @@ fn sharedCandidateTails(kind: cli.SiblingKind) []const []const u8 {
     };
 }
 
-/// Quantizes >= 2 shared-input sibling dense projections reusing one PreparedHessian.
-/// Returns true if a shared Hessian was found and all siblings were quantized; false to fall back per-layer.
+/// Quantizes >= 2 shared-input sibling dense projections reusing one PreparedHessian; returns false on fallback.
 pub fn quantizeSiblingGroup(
     comptime eq: type,
     a: Allocator,

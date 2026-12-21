@@ -29,7 +29,7 @@ inline void tf_exl3q_hadamard(thread float (&v)[4], uint lane) {
   v[3] = f - h;
 }
 
-// Lane l holds contiguous float4 [4*l + 0..3]; runs bit stages 0..6 in identical order to tf_exl3q_hadamard (bit-exact).
+// Lane l holds contiguous float4 [4*l + 0..3]; runs bit stages 0..6 identically to tf_exl3q_hadamard.
 inline void tf_exl3q_hadamard_vec4(thread float4& v, uint lane) {
   const float a = v.x + v.y;
   const float b = v.x - v.y;
@@ -79,7 +79,7 @@ inline float tf_exl3q_post_scale(float v, const device float* scale, uint idx, u
   }
 }
 
-// High-occupancy 8-row/TG 128-pt FWHT along columns with float4 coalesced I/O. Grid: (N / 128, (K + 7) / 8, 1), TG: (256, 1, 1).
+// 8-row/TG 128-pt FWHT along cols with float4 I/O; grid (N/128, (K+7)/8, 1), TG (256, 1, 1).
 [[kernel, max_total_threads_per_threadgroup(256)]] void tf_exl3q_fwht_rows_256(
     const device float* src [[buffer(0)]],
     device float* dst [[buffer(1)]],
@@ -107,8 +107,7 @@ inline float tf_exl3q_post_scale(float v, const device float* scale, uint idx, u
   ((device float4*)(dst + row_off))[lane] = v;
 }
 
-// Batched 128-pt FWHT along rows (stride N), 128x32 XOR-swizzled tile (16,384 B exact -> 2 TGs/core).
-// Grid: ((N + 31) / 32, K / 128, 1), TG: (256, 1, 1).
+// 128-pt FWHT along rows (128x32 XOR tile, 16 KiB); grid ((N+31)/32, K/128, 1), TG (256, 1, 1).
 [[kernel, max_total_threads_per_threadgroup(256)]] void tf_exl3q_fwht_cols(
     const device float* src [[buffer(0)]],
     device float* dst [[buffer(1)]],

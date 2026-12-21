@@ -351,8 +351,7 @@ test "strip_actorder moves high-energy strip 0 to last slot and round-trips H, r
     const h32 = try gpa.alloc(f32, k * k);
     defer gpa.free(h32);
     @memset(h64, 0.0);
-    // Make strip 0 inside block 0 the highest energy (trace = 16 * 50), strip 9 second (16 * 10),
-    // and remaining strips low (16 * 1.0 + 0.01 * s).
+    // Strip 0 gets highest energy (trace = 16*50), strip 9 second (16*10), remaining low (16*(1+0.01*s)).
     for (0..ns) |s| {
         const val: f64 = if (s == 0) 50.0 else if (s == 9) 10.0 else 1.0 + 0.01 * @as(f64, @floatFromInt(s));
         for (0..tile_dim) |dr| {
