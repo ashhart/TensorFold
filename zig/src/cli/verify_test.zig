@@ -569,4 +569,5 @@ test "verify runs end-to-end over loopback HTTP, writes seal file, and catches d
 
 test {
     _ = @import("verify_evidence_test.zig");
+    _ = @import("verify_audit_test.zig");
 }

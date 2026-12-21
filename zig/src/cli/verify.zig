@@ -3,6 +3,7 @@
 const std = @import("std");
 pub const seal = @import("verify_seal.zig");
 pub const client = @import("verify_client.zig");
+pub const audit = @import("verify_audit.zig");
 const args_mod = @import("verify_args.zig");
 const Allocator = std.mem.Allocator;
 
@@ -465,6 +466,8 @@ pub fn run(
             return 0;
         },
         .check_seal => return runCheckSeal(a, io, out, err_w, opts),
+        .audit_weights => return audit.runCli(a, io, out, false, opts.auditSlice(), opts.max_z, opts.json),
+        .audit_gguf => return audit.runCli(a, io, out, true, opts.auditSlice(), opts.max_z, opts.json),
         .run => {
             const api_key = resolveApiKey(opts, env);
             var primary_http: client.HttpResponder = .{
