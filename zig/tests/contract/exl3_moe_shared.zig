@@ -1,4 +1,4 @@
-//! Production shared prompt regions, with neighboring data and row records retained across GPU launches.
+//! Production shared prompt regions for the MoE suite, and its check that a refused launch ends its encoder.
 const std = @import("std");
 const mtl = @import("metal");
 const tf = @import("tensorfold");
@@ -40,3 +40,25 @@ pub const Shared = struct {
         s.scratch.deinit();
     }
 };
+
+test "dsv41 exl3 suite: a tensorops moe launch that fails ends its encoder, so the error returns instead of aborting" {
+    const a = std.testing.allocator;
+    const sh = @import("exl3_moe_cases.zig").sh;
+    const device = try mtl.Device.init();
+    defer device.deinit();
+    const queue = try device.queue();
+    defer queue.deinit();
+    // the pool encloses every pass: draining it releases any encoder left open, which Metal asserts on
+    const pool = mtl.objc.Pool.push();
+    defer pool.pop();
+    var q = try @import("metal_dsv41_exl3_tensorops_moe.zig").Proj.init(a, device, queue, .{ .mode = .low }, "moe refused");
+    defer q.deinit();
+    // without tensor units the MoE pipelines never load; with them the test takes them away for the two calls
+    const loaded = q.pipes.tensorops_moe;
+    defer q.pipes.tensorops_moe = loaded;
+    q.pipes.tensorops_moe = null;
+    try std.testing.expect(try q.prepare(sh(8, 256, 512), .random, 0x7401));
+    try std.testing.expectError(error.TensorOpsMoEMissing, q.run());
+    try std.testing.expect(try q.prepare(sh(17, 256, 512), .random, 0x7402));
+    try std.testing.expectError(error.TensorPathRefused, q.run());
+}
