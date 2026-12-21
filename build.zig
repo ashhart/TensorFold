@@ -273,6 +273,7 @@ pub fn build(b: *std.Build) void {
         @import("zig/build/glm_tfq3_host.zig").compileSteps(b, runtime_mods.metal, runtime_mods.engine);
         @import("zig/build/myelin_compile.zig").compileSteps(b, runtime_mods.metal, runtime_mods.engine);
         @import("zig/build/metal_prompt_sources.zig").hostSteps(b, runtime_mods.metal, runtime_mods.engine, test_step);
+        @import("zig/build/qwen35_cache_host.zig").compileHost(b, runtime_mods.metal, runtime_mods.engine, runtime_mods.lanes);
         b.step("test-step5-host", "Step-5 portable geometry and shared verify recordings").dependOn(@import("zig/build/step5_host.zig").recordingTests(b));
     }
     @import("zig/build/h3_host.zig").tests(b, target, test_step);

@@ -72,4 +72,16 @@ pub fn compileHost(b: *std.Build, metal: *std.Build.Module, engine: *std.Build.M
     }) });
     _ = object.getEmittedBin();
     b.step("check-qwen35-cache-host", "Compile Qwen2B served startup with a test-only empty packed image").dependOn(&object.step);
+    const default_cache_mod = b.createModule(.{
+        .root_source_file = b.path("zig/src/native/qwen35.zig"),
+        .target = b.graph.host,
+        .optimize = .debug,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "metal", .module = metal }, .{ .name = "tensorfold", .module = engine }, .{ .name = "core", .module = engine }, .{ .name = "engine_api", .module = api }, .{ .name = "living", .module = engine.import_table.get("living").? } },
+    });
+    if (b.graph.host.result.os.tag != .macos) {
+        default_cache_mod.addCSourceFile(.{ .file = b.path("zig/tests/dsv41_metal_host_objc.c"), .flags = &.{} });
+    }
+    const default_cache_run = b.addRunArtifact(b.addTest(.{ .root_module = default_cache_mod, .filters = &.{"qwen3.5 Metal prompt cache:"} }));
+    b.step("test-qwen35-metal-default-cache-host", "Qwen3.5-2B Metal default-on prompt cache sizing and opt-out without a GPU").dependOn(&default_cache_run.step);
 }
