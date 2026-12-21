@@ -737,6 +737,8 @@ Tool controls for decode-TP gates, KV checks and the session-slots CLI stay loca
 | `TF_DSV41_PF_OVERLAP_SITE` | 0 or 1 |
 | `TF_DSV41_PF_TBO` | 0 or 1 |
 | `TF_DSV41_INDEX_BOUND` | 0 or 1 |
+| `TF_DSV41_INDEX_TP_SHARD` | 0 or 1 (default `1` when TP `world > 1`: shards streamed long-context index top-k rows across TP ranks and all-gathers `[h, topk]` int32 bit-exactly; `0` duplicates every row on every rank; every rank must agree) |
+| `TF_DSV41_EMBED_MMAP` | 0 or 1 (default automatic on Linux unified-memory ATS GPUs: maps this rank's BF16 `embed.weight` shard read-only from the checkpoint file as reclaimable page-cache memory instead of device allocation; `0` restores `cuMemAlloc` upload) |
 | `TF_DSV41_X3LD_EPI` | 0 or 1 |
 | `TF_DSV41_PF_DENSE` | off or 0 or no or false or fused (case-insensitive) |
 | `TF_DSV41_GM_V2` | 0 or 1 or split |

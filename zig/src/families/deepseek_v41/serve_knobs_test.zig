@@ -419,3 +419,103 @@ test "spark_b staged config with own_prefill=false and unset prefill env agrees 
     try @import("serve_knobs_apply.zig").apply(&f, aa, testing.io, 0);
     try testing.expectEqual(pk.PrefillMode.full, pf.state(&f).mode);
 }
+
+test "TF_DSV41_INDEX_TP_SHARD: default on for TP>1, shards streamed indexer rows across ranks bit-exactly" {
+    const a = testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const aa = arena.allocator();
+    Fake.pairs = &.{};
+    defer Fake.pairs = &.{};
+    // Knob default: on for world > 1, off for world == 1, explicit opt-out and validation
+    try testing.expect(!(try pk.indexTpShardFor(&Fake.get, 1)));
+    try testing.expect(try pk.indexTpShardFor(&Fake.get, 2));
+    Fake.pairs = &.{.{ "TF_DSV41_INDEX_TP_SHARD", "0" }};
+    try testing.expect(!(try pk.indexTpShardFor(&Fake.get, 2)));
+    Fake.pairs = &.{.{ "TF_DSV41_INDEX_TP_SHARD", "1" }};
+    try testing.expect(!(try pk.indexTpShardFor(&Fake.get, 1)));
+    try testing.expect(try pk.indexTpShardFor(&Fake.get, 2));
+    Fake.pairs = &.{.{ "TF_DSV41_INDEX_TP_SHARD", "yes" }};
+    try testing.expectError(error.InvalidEnvironment, pk.indexTpShardFor(&Fake.get, 2));
+    Fake.pairs = &.{};
+
+    const cfg: Config = .{};
+    var w = try widths(aa);
+    const layers = [_]u32{ 0, 1, 2, 3 };
+    const start: i64 = 65536;
+    const n: i64 = 2048;
+    const h: i64 = 1024;
+    const qi_row_bytes: i64 = @as(i64, cfg.index_heads) * cfg.index_dim * 2;
+    const w_row_bytes: i64 = @as(i64, cfg.index_heads) * 4;
+
+    const base_o: block.Options = .{ .world = 2, .limit = 1 << 20, .rope_rows = (1 << 20) + 4096, .index_tp_shard = true };
+    var o0 = base_o;
+    o0.rank = 0;
+    var o1 = base_o;
+    o1.rank = 1;
+    const cs0 = try bp.emitPrefill(aa, &cfg, &w, o0, &layers, n, start, false);
+    const cs1 = try bp.emitPrefill(aa, &cfg, &w, o1, &layers, n, start, false);
+
+    // Count _stream rows and select_gather on both ranks
+    const Stats = struct {
+        stream_rows: i64 = 0,
+        min_qi_off: i64 = std.math.maxInt(i64),
+        min_w_off: i64 = std.math.maxInt(i64),
+        gathers: usize = 0,
+        has_r1_pos: bool = false,
+        fn scan(cs: []const calls.Call, expected_r1_pos: i64) @This() {
+            var s: @This() = .{};
+            for (cs) |c| {
+                if (c.triton and std.mem.eql(u8, c.name, "_stream")) {
+                    s.stream_rows += c.grid[0];
+                    for (c.args) |x| {
+                        if (std.mem.eql(u8, x.name, "QI")) s.min_qi_off = @min(s.min_qi_off, x.arg.t.offset);
+                        if (std.mem.eql(u8, x.name, "W")) s.min_w_off = @min(s.min_w_off, x.arg.t.offset);
+                    }
+                }
+                if (c.glue and std.mem.eql(u8, c.name, "glue.select_gather")) {
+                    s.gathers += 1;
+                }
+                if (c.glue and std.mem.eql(u8, c.name, "glue.block_pos")) {
+                    if (c.args[1].arg.i == expected_r1_pos) s.has_r1_pos = true;
+                }
+            }
+            return s;
+        }
+    };
+    const s0 = Stats.scan(cs0, start + h);
+    const s1 = Stats.scan(cs1, start + h);
+    // Layer 0 is the full index layer in layers[0..4]; each rank computes exactly h = n/2 rows + 1 all-gather
+    try testing.expectEqual(h, s0.stream_rows);
+    try testing.expectEqual(h, s1.stream_rows);
+    try testing.expectEqual(@as(i64, 0), s0.min_qi_off);
+    try testing.expectEqual(@as(i64, 0), s0.min_w_off);
+    try testing.expectEqual(h * qi_row_bytes, s1.min_qi_off);
+    try testing.expectEqual(h * w_row_bytes, s1.min_w_off);
+    try testing.expect(s1.has_r1_pos);
+    try testing.expectEqual(@as(usize, 1), s0.gathers);
+    try testing.expectEqual(@as(usize, 1), s1.gathers);
+
+    // Fallback when disabled, world==1, or ragged row count (not divisible by 16 * world)
+    var o_off = o0;
+    o_off.index_tp_shard = false;
+    const cs_off = try bp.emitPrefill(aa, &cfg, &w, o_off, &layers, n, start, false);
+    const s_off = Stats.scan(cs_off, start + h);
+    try testing.expectEqual(n, s_off.stream_rows);
+    try testing.expectEqual(@as(usize, 0), s_off.gathers);
+
+    const cs_rag = try bp.emitPrefill(aa, &cfg, &w, o0, &layers, 2000, start, false);
+    const s_rag = Stats.scan(cs_rag, start + 1000);
+    try testing.expectEqual(@as(i64, 2000), s_rag.stream_rows);
+    try testing.expectEqual(@as(usize, 0), s_rag.gathers);
+
+    // Verify L.ix.sel_part size is identical across rank 0 and rank 1 buffer plans
+    const buffers = @import("buffers.zig");
+    var p0: buffers.Plan = .{ .a = aa };
+    var p1: buffers.Plan = .{ .a = aa };
+    try p0.add(cs0);
+    try p1.add(cs1);
+    const want_part: u64 = @intCast(h * cfg.index_topk * 4);
+    try testing.expectEqual(want_part, p0.sizes.get("L.ix.sel_part").?);
+    try testing.expectEqual(want_part, p1.sizes.get("L.ix.sel_part").?);
+}
