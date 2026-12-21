@@ -336,6 +336,67 @@ pub fn allocate(e: *Engine, plans: []Plan) !void {
         if (pick.trial) |rows| plans[0].cost_probe_rows = rows;
         break :blk pick.counts;
     } else try sharedCounts(e, a, plans, fixed, probs, explicit);
+    // Flat-bucket tile snapping + symmetric/quantized split stabilization (eliminates 50+ CUDA graph captures on C=2/C=4
+    // and fills 100% of free draft slots inside the chosen 16/32/64-row hardware tile!).
+    if (!e.cfg.shared_costs.empty()) {
+        var snap_on = true;
+        if (std.c.getenv("TF_MG_BUCKET_SNAP")) |v| {
+            const sv = std.mem.span(v);
+            snap_on = !(std.mem.eql(u8, sv, "0") or std.mem.eql(u8, sv, "false"));
+        }
+        if (plans.len == 1 and plans[0].kind == .head and plans[0].count() > 0) {
+            if (snap_on) {
+                const r = 1 + @as(usize, counts[0]);
+                const tgt: usize = if (r > 32) 64 else if (r > 16) 32 else if (r > 1) 16 else 0;
+                if (tgt > r and plans[0].count() >= tgt - 1) {
+                    const c_cur = e.cfg.shared_costs.get(@intCast(r));
+                    const c_tgt = e.cfg.shared_costs.get(@intCast(tgt));
+                    if (c_cur != null and c_tgt != null and c_cur.? == c_tgt.?) {
+                        counts[0] = @intCast(tgt - 1);
+                    }
+                }
+            }
+        }
+        if (!live and plans.len >= 2) {
+            var sym_on = true;
+            if (std.c.getenv("TF_SYM_SPLIT")) |v| {
+                const sv = std.mem.span(v);
+                sym_on = !(std.mem.eql(u8, sv, "0") or std.mem.eql(u8, sv, "false"));
+            }
+            if (sym_on or snap_on) {
+                var all_head = true;
+                var total_rows: usize = 0;
+                for (plans, counts) |p, c| {
+                    if (p.kind != .head or p.count() == 0) all_head = false;
+                    total_rows += 1 + c;
+                }
+                if (all_head and total_rows >= 2 * plans.len) {
+                    const tgt_tot: usize = if (snap_on and total_rows > 32)
+                        64
+                    else if (snap_on and total_rows > 16)
+                        32
+                    else if (snap_on and total_rows > plans.len)
+                        16
+                    else
+                        total_rows;
+                    const c_cur = e.cfg.shared_costs.get(@intCast(total_rows));
+                    const c_tgt = e.cfg.shared_costs.get(@intCast(tgt_tot));
+                    const flat = c_cur != null and c_tgt != null and c_cur.? == c_tgt.?;
+                    if (flat and tgt_tot % plans.len == 0) {
+                        const sym_drafts: u32 = @intCast(tgt_tot / plans.len - 1);
+                        var fits_all = true;
+                        for (plans) |p| if (p.count() < sym_drafts) {
+                            fits_all = false;
+                            break;
+                        };
+                        if (fits_all) {
+                            for (counts) |*c| c.* = sym_drafts;
+                        }
+                    }
+                }
+            }
+        }
+    }
     if (live) {
         // a depth probe asks one draft past the priced width: keep it, or the acceptance it explores never moves
         keepProbe(&plans[0], counts);

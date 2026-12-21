@@ -192,6 +192,7 @@ pub const muse_attention: []const u8 = if (available) &Blob("fatbin_muse_attenti
 pub const muse_dflash2: []const u8 = if (available) &Blob("fatbin_muse_dflash2").bytes else &.{};
 pub const muse_experts2: []const u8 = if (available) &Blob("fatbin_muse_experts2").bytes else &.{};
 pub const muse_linear: []const u8 = if (available) &Blob("fatbin_muse_linear").bytes else &.{};
+pub const muse_glimmer: []const u8 = if (available) &Blob("fatbin_muse_glimmer").bytes else &.{};
 pub const nemotron_route: []const u8 = if (available) &Blob("fatbin_nemotron_route").bytes else &.{};
 pub const nemotron_mamba: []const u8 = if (available) &Blob("fatbin_nemotron_mamba").bytes else &.{};
 pub const nemotron_attention: []const u8 = if (available) &Blob("fatbin_nemotron_attention").bytes else &.{};

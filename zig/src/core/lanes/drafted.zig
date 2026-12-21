@@ -292,15 +292,27 @@ pub const Drafted = struct {
     fn take(ptr: *anyopaque, s: *Stream, f: be.Features, start: u64) anyerror!void {
         const x = self(ptr);
         const ids = s.prompt();
-        const warm_last = x.drafter.facts().prefill_warm_last_row;
+        const d = x.drafter.facts();
+        const warm_last = d.prefill_warm_last_row;
         const limit: u64 = if (warm_last) ids.len else ids.len - 1;
         if (start >= limit or !drafting(s)) return;
         var rows = f;
         rows.rows = @intCast(@min(@as(u64, f.rows), limit - start));
-        const follow_start: usize = @min(@as(usize, @intCast(start + 1)), ids.len);
+        var eff_start = start;
+        if (d.prompt_reach > 0) {
+            const reach_from = limit -| d.prompt_reach;
+            if (eff_start + rows.rows <= reach_from) return;
+            if (eff_start < reach_from) {
+                const skip: u64 = reach_from - eff_start;
+                rows.offset += skip * rows.row_bytes;
+                rows.rows -= @intCast(skip);
+                eff_start = reach_from;
+            }
+        }
+        const follow_start: usize = @min(@as(usize, @intCast(eff_start + 1)), ids.len);
         const follow_len: usize = @min(@as(usize, rows.rows), ids.len - follow_start);
-        try x.drafter.absorb(&.{.{ .stream = s, .features = rows, .start = start, .follow = ids[follow_start..][0..follow_len] }});
-        if (warm_last and start + rows.rows == ids.len) if (x.lanes.getPtr(s)) |lane| {
+        try x.drafter.absorb(&.{.{ .stream = s, .features = rows, .start = eff_start, .follow = ids[follow_start..][0..follow_len] }});
+        if (warm_last and eff_start + rows.rows == ids.len) if (x.lanes.getPtr(s)) |lane| {
             lane.warmed_last = true;
             lane.rows = true;
         };
@@ -494,7 +506,15 @@ pub const Drafted = struct {
             if ((x.drafter.proposal_head == null or x.drafter.proposal_head.?.mode == .legacy) and
                 (x.absorbs.items.len > 0 or x.holds.items.len > 0))
             {
-                return f(x.drafter.ptr, x.absorbs.items, x.holds.items);
+                const t0 = profStart();
+                try f(x.drafter.ptr, x.absorbs.items, x.holds.items);
+                if (profileOn()) {
+                    profile.hold += profileNow() - t0;
+                    dp.profile_round += 1;
+                    std.debug.print("[round-profile] n={d} rows={d} offers={d} kept={d} held={d:.2} fwd={d:.2} keep={d:.2} absorb={d:.2} hold={d:.2}\n", .{ dp.profile_round, profile.rows, profile.offers, profile.kept, profile.held, profile.fwd, profile.keep, profile.absorb, profile.hold });
+                    dp.profile = .{};
+                }
+                return;
             }
         }
         if (x.absorbs.items.len > 0) {

@@ -39,7 +39,10 @@ pub const Input = struct {
     messages: Value = .{ .array = &.{} },
     /// Original request history for the loop guard, before template-only turns; null uses messages.
     logical_messages: ?Value = null,
+    /// Tools allowed to be called in the reply (empty when tool_choice is "none").
     tools: []const Value = &.{},
+    /// Tools rendered into the prompt; when null, falls back to `tools` (keeps prefix cache warm on tool_choice="none").
+    prompt_tools: ?[]const Value = null,
     prompt: ?Prompt = null,
     workspace: ?workspace.Request = null,
     max_tokens: ?i64 = null,
@@ -84,6 +87,10 @@ pub const Input = struct {
     execution_witness: bool = false,
     /// Continue the final assistant message (continue_final_message or a Messages prefill): prefill.zig.
     prefill: bool = false,
+
+    pub fn renderedTools(self: *const Input) []const Value {
+        return self.prompt_tools orelse self.tools;
+    }
 
     /// The prompt rows the engine computes: ``prompt_logprobs``' alternatives, or echo's ``logprobs`` when more.
     pub fn promptRows(input: Input) ?u8 {
@@ -374,7 +381,8 @@ pub fn prepare(srv: *Server, cx: *Cx, initial: Input, gone: anytype) Failure!Pre
         if (!srv.config.clamp_max_tokens and input.max_tokens != null and limit > room) return cx.fail(.context_length, "{s} {d} tokens, but the rendered prompt has {d} tokens and requests {d} reply tokens, which exceeds the context window. Reduce the prompt to at most {d} prompt tokens or request at most {d} reply tokens, including chat template and thinking tokens.", .{ errors.context_limit, window, n, limit, @max(0, window - limit), room });
         limit = if (input.fill_room) room else @min(limit, room);
     }
-    const sys_prefix: prompt_mod.SystemPrefix = if (input.prompt != null) .{} else prompt_mod.systemPrefixRawLen(srv, cx, input.messages, input.tools, rendered.ids, thinking, effort);
+    const prompt_tools = input.renderedTools();
+    const sys_prefix: prompt_mod.SystemPrefix = if (input.prompt != null) .{} else prompt_mod.systemPrefixRawLen(srv, cx, input.messages, prompt_tools, rendered.ids, thinking, effort);
     const system_len: usize = sys_prefix.len;
     var shared: std.ArrayList(u32) = .empty;
     if (system_len > 0) for ([_]i64{ @as(i64, @intCast(system_len)) - 2048, @as(i64, @intCast(system_len)) - 512, @intCast(system_len) }) |cut| {
@@ -415,7 +423,7 @@ pub fn prepare(srv: *Server, cx: *Cx, initial: Input, gone: anytype) Failure!Pre
         .chunks = try srv.chunks.request(a, rendered.ids, system_len),
         // from the tokens alone, for every request: cached states are keyed by tokens
         .decode_spans = try prompt_mod.replySpans(srv, cx, rendered.ids),
-        .tools_json = if (input.tools.len > 0) try json.stringify(a, .{ .array = @constCast(input.tools) }, .{ .ascii = false }) else "",
+        .tools_json = if (prompt_tools.len > 0) try json.stringify(a, .{ .array = @constCast(prompt_tools) }, .{ .ascii = false }) else "",
         .decide = if (input.prompt == null and !background) prompt_mod.decideOf(srv, rendered.ids) else null,
         .images = rendered.images,
         .audios = rendered.audios,

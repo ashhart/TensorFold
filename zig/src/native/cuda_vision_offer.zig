@@ -43,8 +43,11 @@ pub fn offer(v: anytype, open: ?api.VisionOpen) ?api.Vision {
         return out;
     }
     if (comptime @hasDecl(T, "prepareVideo")) if (x.video_ids) |*vm| {
-        out.video = .{ .prepare = Video(T).prepare, .video_token = vm[1], .group_open = x.marks.open, .group_close = x.marks.close, .markers = vm, .video_tokens = x.limits.video_tokens, .max_videos = x.limits.max_videos, .max_frames = x.limits.max_frames };
-        // Qwen's groups: "<t seconds>" before the group's vision_start
+        const v_open = if (comptime @hasDecl(T, "video_open")) T.video_open else x.marks.open;
+        const v_close = if (comptime @hasDecl(T, "video_close")) T.video_close else x.marks.close;
+        out.video = .{ .prepare = Video(T).prepare, .video_token = vm[1], .group_open = v_open, .group_close = v_close, .markers = vm, .video_tokens = x.limits.video_tokens, .max_videos = x.limits.max_videos, .max_frames = x.limits.max_frames };
+        if (comptime @hasDecl(T, "video_group_separator")) out.video.?.group_separator = T.video_group_separator;
+        // Qwen's/Muse-Glimmer's groups: time/label before the group's visual tokens
         if (comptime @hasDecl(T, "video_time_first")) out.video.?.time_first = vm[1];
         if (comptime @hasDecl(T, "video_groups_replace_markers")) out.video.?.groups_replace_markers = true;
     };
@@ -72,9 +75,10 @@ fn Video(comptime T: type) type {
             var ad: @This() = .{ .src = src };
             const s: T.video.Source = .{ .frames = src.frames, .rate_num = src.rate_num, .rate_den = src.rate_den, .width = src.width, .height = src.height, .ctx = &ad, .decode = decode };
             const p = try t.prepareVideo(a, s, max_tokens, max_frames);
+            defer a.free(p.groups);
             const groups = try a.alloc(api.PreparedImage, p.groups.len);
             for (groups, p.groups) |*g, q| g.* = .{ .pixels = q.pixels, .gh = q.gh, .gw = q.gw, .tokens = q.tokens, .hash = q.hash };
-            return .{ .groups = groups, .times = p.times };
+            return .{ .groups = groups, .times = p.times, .labels = if (@hasField(@TypeOf(p), "labels")) p.labels else &.{} };
         }
     };
 }

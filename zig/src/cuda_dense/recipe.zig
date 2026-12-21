@@ -22,6 +22,25 @@ pub const Geometry = struct {
     inv_freq: ?[]const f32 = null, // the reference's own inverse frequencies, when its pow is not correctly rounded
     /// Use the same segmented FP32 attention in prefill and verified windows.
     prompt_attention: PromptAttention = .tiled,
+    /// Optional paged KV row stride in 2-byte (bf16-equivalent) units when a recipe packs KV (e.g. FP8 E4M3 + scales).
+    /// Zero means standard uncompressed BF16 (`kvWidth()`).
+    kv_row_elems: usize = 0,
+    /// Sliding-window layers kept in per-slot fixed ring buffers instead of the full KV page pool.
+    /// Zero means all `layers` are stored in the full KV pool (default for non-hybrid dense models).
+    swa_layers: usize = 0,
+    /// Sliding window size in tokens (used for ring sizing and prompt-cache tail length when `swa_layers > 0`).
+    swa_window: usize = 0,
+
+    pub fn fullLayers(g: Geometry) usize {
+        return g.layers - g.swa_layers;
+    }
+
+    /// Fixed 512-row ring pages per slot for sliding-window layers: covers `swa_window + prompt_rows (2304)`
+    /// across arbitrary page alignments without wrapping onto any live key during prefill or verify.
+    pub fn swaRingPages(g: Geometry) usize {
+        if (g.swa_layers == 0) return 0;
+        return ((g.swa_window + 2304 + 511) / 512) + 3;
+    }
 
     pub fn qWidth(g: Geometry) usize {
         return g.heads * g.head_dim;
@@ -29,6 +48,10 @@ pub const Geometry = struct {
 
     pub fn kvWidth(g: Geometry) usize {
         return g.kv_heads * g.head_dim;
+    }
+
+    pub fn kvRowElems(g: Geometry) usize {
+        return if (g.kv_row_elems > 0) g.kv_row_elems else g.kvWidth();
     }
 
     pub fn group(g: Geometry) usize {

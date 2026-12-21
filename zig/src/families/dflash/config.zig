@@ -132,6 +132,8 @@ pub const Config = struct {
         const flint = c.hidden == 2048 and c.intermediate == 6144 and c.layers == 5 and c.heads == 32 and c.kv_heads == 8 and c.target_layers == 49 and c.vocab == 150144 and c.mask == 150019 and c.block == 8 and c.tap_count == 5 and c.theta == 10000 and std.mem.eql(u32, c.tapIds(), flint_tap_ids[0..5]);
         const sliding = c.head_dim == 128 and c.window == 2048 and c.group == 16 and c.conv == 2 and c.rank == 256 and c.topk == 16 and c.eps == 1e-6;
         if (flint and sliding) return;
+        const muse_glimmer = c.hidden == 6656 and c.intermediate == 19968 and c.layers == 5 and c.heads == 32 and c.kv_heads == 8 and c.head_dim == 128 and c.target_layers == 52 and c.vocab == 202048 and c.mask == 201818 and c.block == 16 and c.tap_count == 5 and c.window == 2048 and c.group == 16 and c.conv == 2 and c.rank == 256 and c.topk == 16 and c.eps == 1e-5 and c.theta == 500000 and std.mem.eql(u32, c.tapIds(), &.{ 1, 13, 25, 37, 49 });
+        if (muse_glimmer) return;
         if (c.allFull() or std.mem.indexOfScalar(bool, &c.full, true) != null) return c.requireNanbeige();
         const flashnext = c.hidden == 2560 and c.intermediate == 7680 and c.layers == 5 and c.heads == 32 and c.kv_heads == 8 and c.target_layers == 48 and c.vocab == 248320 and c.mask == 248077 and c.block == 8 and c.theta == 10000 and std.mem.eql(u32, c.tapIds(), flashnext_tap_ids[0..5]);
         if (flashnext and sliding) return;
@@ -210,7 +212,8 @@ fn parseProfile(gpa: std.mem.Allocator, raw: []const u8, target: ?Target, causal
     const mask = o.get("is_causal") orelse return error.BadDraftConfig;
     if (mask != .bool or mask.bool != causal) return error.BadDraftConfig;
     const sliding = o.get("use_sliding_window") orelse return error.BadDraftConfig;
-    if (sliding != .bool or !sliding.bool or try number(o, "attention_dropout") != 0) return error.BadDraftConfig;
+    const dropout = if (o.get("attention_dropout") != null) try number(o, "attention_dropout") else 0.0;
+    if (sliding != .bool or !sliding.bool or dropout != 0) return error.BadDraftConfig;
     const rope = try object(o.get("rope_parameters") orelse return error.BadDraftConfig);
     try text(rope, "rope_type", "default");
     if (!causal) if (o.get("rope_scaling")) |v| {
@@ -326,7 +329,8 @@ fn parseV1(o: std.json.ObjectMap, d: std.json.ObjectMap, target: ?Target) !Confi
     if (o.get("is_causal")) |v| if (v != .bool or v.bool) return error.BadDraftConfig;
     for ([_][]const u8{ "conv_group_size", "conv_kernel_size", "selector_rank", "selector_top_k" }) |key| if (d.get(key) != null) return error.BadDraftConfig;
     const sliding = o.get("use_sliding_window") orelse return error.BadDraftConfig;
-    if (sliding != .bool or !sliding.bool or try number(o, "attention_dropout") != 0) return error.BadDraftConfig;
+    const dropout = if (o.get("attention_dropout") != null) try number(o, "attention_dropout") else 0.0;
+    if (sliding != .bool or !sliding.bool or dropout != 0) return error.BadDraftConfig;
     const rope = try object(o.get("rope_parameters") orelse return error.BadDraftConfig);
     try text(rope, "rope_type", "default");
     if (o.get("rope_scaling")) |v| if (v != .null) return error.BadDraftConfig;

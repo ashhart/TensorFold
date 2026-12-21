@@ -80,13 +80,14 @@ fn cut(whole: model_text.Rendered, marked: []const u8, text: []const u8) ?usize 
 
 /// A continued request's prompt with its cache hints: the conversation before the continued message, and its rewind.
 pub fn prepare(srv: *Server, cx: *Cx, input: chat.Input, thinking: bool, effort: ?[]const u8) errors.Refused!prompt.Rendered {
-    const prompt_ids = try ids(srv, cx, input.messages, input.tools, thinking, effort);
-    const history_len = before(srv, cx, input.messages, input.tools, thinking, effort, prompt_ids);
+    const prompt_tools = input.renderedTools();
+    const prompt_ids = try ids(srv, cx, input.messages, prompt_tools, thinking, effort);
+    const history_len = before(srv, cx, input.messages, prompt_tools, thinking, effort, prompt_ids);
     const fetch = if (srv.config.vision_urls) images.Fetch.network(srv.io) else null;
     if (try images.expandWithLimits(srv.info.vision, fetch, srv.text, cx, input.messages, prompt_ids, history_len, srv.imageLimitsFor(input.image_bytes, input.image_picture), srv.imageCache())) |x|
         return .{ .ids = x.ids, .history_len = x.history_len, .images = x.images, .cache_key = x.cache_key, .frames = x.frames };
     const count = input.messages.array.len;
-    const rewind_len = if (srv.info.prompt_cache) prompt.rewindLen(srv, cx, input.messages, count, input.tools, prompt_ids, thinking, effort) else 0;
+    const rewind_len = if (srv.info.prompt_cache) prompt.rewindLen(srv, cx, input.messages, count, prompt_tools, prompt_ids, thinking, effort) else 0;
     return .{ .ids = prompt_ids, .history_len = history_len, .rewind_len = rewind_len };
 }
 

@@ -300,6 +300,7 @@ pub const kernels = [_]Kernel{
     .{ .name = "muse_dflash2", .src = "muse_spark/dflash2", .flags = glue }, // Muse Spark: DFlash2 convs, top-k, selector walk
     .{ .name = "muse_experts2", .src = "muse_spark/experts2", .flags = &.{"-O3"}, .min_sm = 80 }, // Muse Spark: 32-member expert tiles
     .{ .name = "muse_linear", .src = "muse_spark/linear_multi", .flags = &.{ "-O3", "--expt-relaxed-constexpr" }, .min_sm = 80 }, // Muse Spark: q/k/v/gate in one launch
+    .{ .name = "muse_glimmer", .flags = &.{"-O3"}, .arch_specific = true, .min_sm = 80 }, // Muse Glimmer 1.5: NVFP4 embed, norms, QK-norm/RoPE, SWA, softcap, sm_121a NVFP4 FFN
     .{ .name = "drama3_staged_gemv", .flags = glue, .min_sm = 80 },
     .{ .name = "drama3", .flags = &.{"-O3"} },
     .{ .name = "drama3_fp8", .flags = &.{"-O3"}, .min_sm = 80 },

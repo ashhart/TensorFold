@@ -3,7 +3,7 @@ const std = @import("std");
 const weights = @import("weights.zig");
 const op = @import("operators.zig");
 pub const Noise = struct { ptr: *anyopaque, draw: *const fn (*anyopaque, u64, u32) anyerror!f64 };
-pub const Options = struct { nodes: u32 = 15, children: u32 = 4, tau: f64 = 1.5, edge: f64 = 0.6, noise_weight: f64 = 0.7, temperature: f64 = 1, noise: ?Noise = null, costs: []const f64 = &.{}, overhead_ms: f64 = 0 };
+pub const Options = struct { nodes: u32 = 15, children: u32 = 4, tau: f64 = 1.5, edge: f64 = 0.6, noise_weight: f64 = 0.7, temperature: f64 = 1, top_k: u32 = 0, top_p: f64 = 1.0, min_p: f64 = 0.0, noise: ?Noise = null, costs: []const f64 = &.{}, overhead_ms: f64 = 0 };
 pub const Tree = struct {
     gpa: std.mem.Allocator,
     tokens: []u32,
@@ -56,17 +56,28 @@ fn parentWeights(g: *const weights.Graph, lattice: op.Lattice, parent: u32, dept
 /// `edges` with the parent's products hoisted: the same f64 terms, multiplied and summed in the same order.
 fn edgesFrom(g: *const weights.Graph, parent_weights: []const f64, token: u32) !f64 {
     @setFloatMode(.strict);
+    const rank = g.config.rank;
+    const row_start = (try std.math.mul(usize, token, rank)) * 2;
+    const row_end = try std.math.add(usize, row_start, rank * 2);
+    if (row_end > g.successor.bytes.len) return error.DraftCodebookShape;
+    const bytes = g.successor.bytes[row_start..row_end];
     var sum: f64 = 0;
-    for (parent_weights, 0..) |w, r| sum += w * (try native(g.successor, token, @intCast(r)));
+    for (parent_weights, 0..) |w, r| {
+        const bits = std.mem.readInt(u16, bytes[r * 2 ..][0..2], .little);
+        const value: f32 = @bitCast(@as(u32, bits) << 16);
+        if (!std.math.isFinite(value)) return error.DraftCodebookFinite;
+        sum += w * @as(f64, value);
+    }
     return sum;
 }
 fn expand(g: *const weights.Graph, lattice: op.Lattice, options: Options, first: u64, parent_token: u32, parent: i32, depth: u32, cumulative: f64, frontier: *std.ArrayList(Node)) !void {
     @setFloatMode(.strict);
-    var scores: [16]f64 = undefined;
-    var order: [16]u32 = undefined;
+    var raw_z: [64]f64 = undefined;
+    var scores: [64]f64 = undefined;
+    var order: [64]u32 = undefined;
+    var kept: [64]bool = @splat(true);
     const temperature = if (options.noise != null) @max(options.temperature, 1e-6) else 1;
     const row = @as(usize, depth) * lattice.topk;
-    var maximum: f64 = -std.math.inf(f64);
     var parent_weights: [edge_rank_max]f64 = undefined;
     const hoisted = g.config.rank <= edge_rank_max;
     const pw = parent_weights[0..if (hoisted) g.config.rank else 0];
@@ -74,21 +85,79 @@ fn expand(g: *const weights.Graph, lattice: op.Lattice, options: Options, first:
     for (0..lattice.topk) |i| {
         const token = lattice.candidates[row + i];
         const edge = if (hoisted) try edgesFrom(g, pw, token) else try edges(g, lattice, parent_token, token, depth);
-        var score = @as(f64, lattice.unary[row + i]) / temperature + options.edge * edge / temperature;
-        if (options.noise) |n| score += options.noise_weight * try n.draw(n.ptr, try std.math.add(u64, first, depth), token);
-        score /= options.tau;
-        if (!std.math.isFinite(score)) return error.DraftScoreFinite;
+        const z = @as(f64, lattice.unary[row + i]) / temperature + options.edge * edge / temperature;
+        if (!std.math.isFinite(z)) return error.DraftScoreFinite;
+        raw_z[i] = z;
+        order[i] = @intCast(i);
+    }
+    // When sampling with top_k / top_p / min_p, filter to the target nucleus before adding Gumbel noise
+    // so out-of-nucleus tokens never steal draft slots under keyed Gumbel coupling.
+    if (options.noise != null and (options.top_k > 0 or (options.top_p > 0.0 and options.top_p < 1.0) or options.min_p > 0.0)) {
+        const ZRank = struct {
+            zs: []const f64,
+            cands: []const u32,
+            fn less(x: @This(), a: u32, b: u32) bool {
+                return x.zs[a] > x.zs[b] or (x.zs[a] == x.zs[b] and x.cands[a] < x.cands[b]);
+            }
+        };
+        std.mem.sort(u32, order[0..lattice.topk], ZRank{ .zs = raw_z[0..lattice.topk], .cands = lattice.candidates[row..][0..lattice.topk] }, ZRank.less);
+        var keep: usize = lattice.topk;
+        if (options.top_k > 0 and options.top_k < keep) keep = options.top_k;
+        const slack: f64 = if (lattice.topk >= 64) 0.01 else 0.03;
+        const eff_top_p = if (options.top_p > 0.0 and options.top_p < 1.0) @min(1.0, options.top_p + slack) else options.top_p;
+        if (eff_top_p > 0.0 and eff_top_p < 1.0 and keep > 1) {
+            const z0 = raw_z[order[0]];
+            var probs: [64]f64 = undefined;
+            var total: f64 = 0;
+            for (0..keep) |j| {
+                probs[j] = @exp(raw_z[order[j]] - z0);
+                total += probs[j];
+            }
+            if (total > 0 and std.math.isFinite(total)) {
+                var cum: f64 = 0;
+                var below: usize = 0;
+                for (0..keep) |j| {
+                    cum += probs[j] / total;
+                    if (cum < eff_top_p) below += 1;
+                }
+                keep = @min(keep, below + 1);
+            }
+        }
+        if (options.min_p > 0.0 and keep > 1) {
+            const fl = raw_z[order[0]] + @log(options.min_p);
+            var m: usize = 0;
+            for (0..keep) |j| {
+                if (raw_z[order[j]] >= fl) m += 1 else break;
+            }
+            keep = @max(1, m);
+        }
+        @memset(kept[0..lattice.topk], false);
+        for (0..keep) |j| kept[order[j]] = true;
+    }
+    var maximum: f64 = -std.math.inf(f64);
+    for (0..lattice.topk) |i| {
+        const token = lattice.candidates[row + i];
+        var score: f64 = -std.math.inf(f64);
+        if (kept[i]) {
+            score = raw_z[i];
+            if (options.noise) |n| score += options.noise_weight * try n.draw(n.ptr, try std.math.add(u64, first, depth), token);
+            score /= options.tau;
+            if (!std.math.isFinite(score)) return error.DraftScoreFinite;
+            maximum = @max(maximum, score);
+        }
         scores[i] = score;
         order[i] = @intCast(i);
-        maximum = @max(maximum, score);
     }
     var denominator: f64 = 0;
-    for (scores[0..lattice.topk]) |*score| {
+    for (scores[0..lattice.topk], kept[0..lattice.topk]) |*score, is_kept| {
+        if (!is_kept) continue;
         score.* -= maximum;
         denominator += @exp(score.*);
     }
     const normalizer = @log(denominator);
-    for (scores[0..lattice.topk]) |*score| score.* -= normalizer;
+    for (scores[0..lattice.topk], kept[0..lattice.topk]) |*score, is_kept| {
+        if (is_kept) score.* -= normalizer;
+    }
     const Rank = struct {
         scores: []const f64,
         fn less(x: @This(), a: u32, b: u32) bool {
@@ -96,9 +165,12 @@ fn expand(g: *const weights.Graph, lattice: op.Lattice, options: Options, first:
         }
     };
     std.mem.sort(u32, order[0..lattice.topk], Rank{ .scores = scores[0..lattice.topk] }, Rank.less);
-    for (order[0..@min(options.children, lattice.topk)]) |i| {
+    var pushed: usize = 0;
+    for (order[0..lattice.topk]) |i| {
+        if (!kept[i] or pushed >= options.children) break;
         std.debug.assert(frontier.items.len < frontier.capacity);
         frontier.appendAssumeCapacity(.{ .score = cumulative + scores[i], .parent = parent, .token = lattice.candidates[row + i], .depth = depth });
+        pushed += 1;
     }
 }
 pub fn propose(gpa: std.mem.Allocator, g: *const weights.Graph, lattice: op.Lattice, anchor: u32, first_position: u64, options: Options) !Tree {
@@ -106,7 +178,7 @@ pub fn propose(gpa: std.mem.Allocator, g: *const weights.Graph, lattice: op.Latt
     // a v1 draft has no codebooks (rank 0): its edges score nothing and its tree follows each depth's marginals
     if (g.config.rank > 0) for ([_]weights.Tensor{ g.predecessor, g.successor }) |t| if (t.dtype != .bf16 or t.rank != 2 or t.shape[0] != g.config.vocab or t.shape[1] != g.config.rank) return error.DraftCodebookShape;
     try lattice.check(g.config);
-    if (anchor >= g.config.vocab or options.nodes > 63 or options.children == 0 or options.children > 16 or lattice.topk > 16 or !std.math.isFinite(options.tau) or options.tau <= 0 or !std.math.isFinite(options.edge) or !std.math.isFinite(options.noise_weight) or !std.math.isFinite(options.temperature) or options.temperature <= 0) return error.BadDraftSelector;
+    if (anchor >= g.config.vocab or options.nodes > 63 or options.children == 0 or options.children > 16 or lattice.topk > 64 or !std.math.isFinite(options.tau) or options.tau <= 0 or !std.math.isFinite(options.edge) or !std.math.isFinite(options.noise_weight) or !std.math.isFinite(options.temperature) or options.temperature <= 0) return error.BadDraftSelector;
     if (!std.math.isFinite(options.overhead_ms) or options.overhead_ms < 0) return error.BadDraftCosts;
     if (options.costs.len > 0) {
         if (options.costs.len <= options.nodes) return error.BadDraftCosts;

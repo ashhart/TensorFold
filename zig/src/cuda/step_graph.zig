@@ -4,7 +4,7 @@ const graph = @import("graph.zig");
 const Stream = @import("stream.zig").Stream;
 
 /// Graphs kept at once (least recently used replaced), and step keys remembered while not yet captured.
-pub const slots = 64;
+pub const slots = 128;
 const seen_n = 256;
 /// Sightings a key needs before capture: two at first, up to `most_need` for a kind whose graphs do not replay.
 pub const least_need: u8 = 2;

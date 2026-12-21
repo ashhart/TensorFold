@@ -33,7 +33,7 @@ pub const Lattice = struct {
     unary: []f32,
     projected: []f32,
     pub fn check(l: Lattice, c: Config) !void {
-        if (l.depth == 0 or l.depth > 15 or l.topk != c.topk or l.rank != c.rank or l.candidates.len != @as(usize, l.depth) * l.topk or l.unary.len != l.candidates.len or l.projected.len != @as(usize, l.depth) * l.rank) return error.DraftLatticeShape;
+        if (l.depth == 0 or l.depth > 15 or l.topk < c.topk or l.topk > 64 or l.rank != c.rank or l.candidates.len != @as(usize, l.depth) * l.topk or l.unary.len != l.candidates.len or l.projected.len != @as(usize, l.depth) * l.rank) return error.DraftLatticeShape;
         for (l.candidates) |id| if (id >= c.vocab) return error.DraftCandidateId;
         for (l.unary) |v| if (!std.math.isFinite(v)) return error.DraftLatticeFinite;
         for (l.projected) |v| if (!std.math.isFinite(v)) return error.DraftLatticeFinite;
@@ -53,6 +53,36 @@ pub const Conv = struct { dynamic: View, base: ck.Tensor, branch: u32, group: u3
 pub const BlockMask = enum { all_slots };
 /// `streams`: a batched pass's contexts, one `block` of rows each, stream k's caches the backend's batch[k].
 pub const Attention = struct { context: Context, config: Config, layer: u32, query: View, keys: View, values: View, positions: []const u64, mask: BlockMask = .all_slots, streams: []const Context = &.{}, block: u32 = 0 };
+/// Parameters for GPU-side coupled Gumbel-max tree selection (avoids D2H lattice + CPU codebook reads).
+pub const SelectReq = struct {
+    anchor: u32,
+    first_position: u64,
+    seed: u64,
+    nodes: u32,
+    children: u32,
+    top_k: u32,
+    is_sampled: bool,
+    use_tree: bool,
+    temperature: f32,
+    top_p: f32,
+    min_p: f32,
+    tau: f32,
+    edge: f32,
+    noise_weight: f32,
+    top_p_slack: f32,
+    edge0: f32 = 1.0,
+    tau_slope: f32 = 0.0,
+    soft_p: f32 = 0.0,
+    depth_decay: f32 = 1.0,
+    noise_slope: f32 = 0.0,
+    chance_scale: f32 = 1.0,
+};
+pub const SelectOut = struct {
+    count: u32 = 0,
+    tokens: [64]u32 = undefined,
+    parents: [64]i32 = @splat(-1),
+    chances: [64]f32 = @splat(0),
+};
 pub const Ops = struct {
     ptr: *anyopaque,
     vtable: *const VTable,
@@ -83,6 +113,8 @@ pub const Ops = struct {
         stream_append: *const fn (*anyopaque, u64, u32, u32, View, View, []const u64) anyerror!void,
         // x + y, row for row: a DFlash v1 layer's residuals (DFlash2 adds them inside its conv).
         add: ?*const fn (*anyopaque, u64, View, View) anyerror!View = null,
+        // Optional GPU-side fused top-k + coupled Gumbel tree selector for 1..max_batch streams.
+        select_trees: ?*const fn (*anyopaque, u64, Head, View, Config, u32, []const SelectReq, []SelectOut) anyerror!void = null,
     };
 };
 

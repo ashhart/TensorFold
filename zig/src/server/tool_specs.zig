@@ -80,8 +80,17 @@ fn namedKind(a: Allocator, c: Value) Allocator.Error![]const u8 {
     return "";
 }
 
-/// The tools the template offers: none for "none", only the same-namespace named one for a named tool.
+/// The tools the reply may call: none for "none", only the same-namespace named one for a named tool.
 pub fn active(cx: *Cx, tools: ?Value, choice: ?Value) errors.Refused![]Value {
+    return select(cx, tools, choice, false);
+}
+
+/// The tools rendered into the prompt: keeps offered tools under "none" so the prefix cache stays warm (0114).
+pub fn rendered(cx: *Cx, tools: ?Value, choice: ?Value) errors.Refused![]Value {
+    return select(cx, tools, choice, true);
+}
+
+fn select(cx: *Cx, tools: ?Value, choice: ?Value, keep_on_none: bool) errors.Refused![]Value {
     var specs: []Value = &.{};
     if (tools) |t| if (t != .null) {
         if (t != .array) return cx.other("tools must be a list");
@@ -91,7 +100,7 @@ pub fn active(cx: *Cx, tools: ?Value, choice: ?Value) errors.Refused![]Value {
         }
         specs = t.array;
     };
-    if (choiceDisables(choice)) return &.{};
+    if (choiceDisables(choice)) return if (keep_on_none) specs else &.{};
     if (specs.len == 0) {
         if (try choiceRequiresCall(cx.a, choice)) return cx.other("tool_choice requires a tool call, but the request offers no tools");
         return &.{};

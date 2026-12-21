@@ -15,8 +15,20 @@ const tail: cuda.norms.Tail = .{ .round = true }; // the norms' torch points: bf
 /// Image rows over a chain's embedding: chain rows [row, row + rows) take `src` [rows, hidden] bf16.
 pub const Inject = struct { row: usize, rows: usize, src: u64 };
 
-/// A stream's rows in one forward: its slot, first position, tokens, and the image rows spliced over them.
-pub const Chain = struct { slot: usize, p0: usize, tokens: []const u32, images: []const Inject = &.{} };
+/// A stream's rows in one forward: its slot, first position, tokens, optional tree geometry, and image rows.
+pub const Chain = struct {
+    slot: usize,
+    p0: usize,
+    tokens: []const u32,
+    images: []const Inject = &.{},
+    tree_depths: ?[]const u32 = null,
+    tree_anc: ?[]const u64 = null,
+};
+
+pub fn hasTree(chains: []const Chain) bool {
+    for (chains) |ch| if (ch.tree_anc != null) return true;
+    return false;
+}
 
 /// Step kinds cached by the dense decode CUDA graph cache.
 pub const GraphKind = enum(u64) { decode = 1 };
@@ -217,6 +229,10 @@ pub fn keyDecode(c: *GraphCache, gpa: std.mem.Allocator, m: *const Model, chains
     try c.word(@intCast(heads));
     try c.word(m.arena);
     try c.word(m.table);
+    if (m.swa_arena != 0) {
+        try c.word(m.swa_arena);
+        try c.word(m.swa_table);
+    }
     try c.word(m.s.ids);
     try c.word(m.s.logits);
     try c.word(m.s.part);
@@ -226,6 +242,7 @@ pub fn keyDecode(c: *GraphCache, gpa: std.mem.Allocator, m: *const Model, chains
     try c.word(m.s.pl);
     try c.word(@intCast(m.chunks()));
     try c.word(@intCast(z));
+    try c.word(@intFromBool(hasTree(chains)));
     try c.word(@intCast(chains.len));
     for (chains) |ch| {
         try c.word(@intCast(ch.slot));
@@ -290,15 +307,21 @@ fn put(m: *const Model, s: Stream, dst: u64, bytes: []const u8) !void {
     try mdl.put(m.d, s, dst, bytes);
 }
 
-/// Tokens and positions a row, each chain's first position, staged for the launches.
+/// Tokens and positions a row, each chain's first position, and tree ancestor masks when verifying trees.
 fn upload(m: *const Model, s: Stream, chains: []const Chain, rows: usize) !void {
+    const is_tree = hasTree(chains);
     const ids = try m.gpa.alloc(i32, 2 * rows + chains.len);
     defer m.gpa.free(ids);
+    var anc_buf: [mdl.round_rows]u64 = undefined;
     var at: usize = 0;
     for (chains, 0..) |ch, j| {
         for (ch.tokens, 0..) |t, i| {
             ids[at + i] = @intCast(t);
-            ids[rows + at + i] = @intCast(ch.p0 + i);
+            const dep: usize = if (ch.tree_depths) |ds| ds[i] else i;
+            ids[rows + at + i] = @intCast(ch.p0 + dep);
+            if (is_tree) {
+                anc_buf[at + i] = if (ch.tree_anc) |am| am[i] else (if (i < 63) ((@as(u64, 1) << @intCast(i + 1)) - 1) else std.math.maxInt(u64));
+            }
         }
         ids[2 * rows + j] = @intCast(ch.p0);
         at += ch.tokens.len;
@@ -307,6 +330,7 @@ fn upload(m: *const Model, s: Stream, chains: []const Chain, rows: usize) !void 
     try put(m, s, x.ids, std.mem.sliceAsBytes(ids[0..rows]));
     try put(m, s, x.pos, std.mem.sliceAsBytes(ids[rows .. 2 * rows]));
     try put(m, s, x.meta, std.mem.sliceAsBytes(ids[2 * rows ..]));
+    if (is_tree) try put(m, s, x.anc_mask, std.mem.sliceAsBytes(anc_buf[0..rows]));
 }
 
 test "decode step-graph key distinguishes slot, row counts, heads and z while ignoring token ids and p0" {

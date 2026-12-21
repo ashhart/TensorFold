@@ -6,7 +6,7 @@ const Geometry = @import("recipe.zig").Geometry;
 /// Rows a page holds: one decode attention chunk (nemotron_attention.cu's PAGE).
 pub const page_rows = 512;
 /// The widest window a stream verifies: a request's pages hold that many rows past its prompt and reply.
-pub const window = 16;
+pub const window = 64;
 
 /// Pages that hold positions [0, positions).
 pub fn pagesOf(positions: usize) usize {
@@ -23,24 +23,48 @@ pub fn perSlot(context: usize) usize {
     return pagesOf(context + window);
 }
 
-/// bf16 elements a page holds: [layer][K, V][512][kv width].
+/// bf16-equivalent 2-byte elements a full-pool page holds: [full_layer][K, V][512][kvRowElems].
 pub fn pageElems(g: Geometry) usize {
-    return g.layers * 2 * page_rows * g.kvWidth();
+    return g.fullLayers() * 2 * page_rows * g.kvRowElems();
 }
 
 pub fn pageBytes(g: Geometry) u64 {
     return pageElems(g) * 2;
 }
 
-/// Bytes of one stream at a whole `context`-token window: its pages and its table row.
-pub fn streamBytes(g: Geometry, context: usize) u64 {
-    return perSlot(context) * (pageBytes(g) + 4);
+/// bf16-equivalent 2-byte elements a sliding-ring page holds: [swa_layer][K, V][512][kvRowElems].
+pub fn swaPageElems(g: Geometry) usize {
+    return g.swa_layers * 2 * page_rows * g.kvRowElems();
 }
 
-/// What the host's pool plans: a token's keys and values over every layer, a stream's table row fixed.
+pub fn swaPageBytes(g: Geometry) u64 {
+    return swaPageElems(g) * 2;
+}
+
+/// Fixed sliding-window ring + ring page-table bytes per stream (0 when g.swa_layers == 0).
+pub fn swaSlotBytes(g: Geometry, context: usize) u64 {
+    if (g.swa_layers == 0) return 0;
+    return g.swaRingPages() * swaPageBytes(g) + perSlot(context) * 4;
+}
+
+/// Bytes of one stream at a whole `context`-token window: its full pages, its table row, and any SWA ring.
+pub fn streamBytes(g: Geometry, context: usize) u64 {
+    return perSlot(context) * (pageBytes(g) + 4) + swaSlotBytes(g, context);
+}
+
+/// What the host's pool plans: full-attention layers in pages, SWA ring + page tables in fixed_bytes.
 pub fn layout(g: Geometry, context: usize) kv.Layout {
-    const row: u64 = 2 * g.kvWidth() * 2;
-    return kv.Layout.ofRows(.{ .kind = .full, .row = row, .layers = @intCast(g.layers) }, page_rows, perSlot(context) * 4, 0);
+    const row: u64 = 2 * g.kvRowElems() * 2;
+    var l = kv.Layout.ofRows(
+        .{ .kind = .full, .row = row, .layers = @intCast(g.fullLayers()) },
+        page_rows,
+        perSlot(context) * 4 + swaSlotBytes(g, context),
+        0,
+    );
+    if (g.swa_layers > 0) {
+        l.window = .{ .kind = .window, .row = row, .layers = @intCast(g.swa_layers) };
+    }
+    return l;
 }
 
 const dots: Geometry = .{ .hidden = 1536, .layers = 28, .heads = 12, .kv_heads = 2, .head_dim = 128, .vocab = 151936, .eps = 1e-6, .context = 131072, .acc = 2048, .wide = 17920, .mid = 8960, .theta = 1e6 };

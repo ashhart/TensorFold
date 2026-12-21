@@ -19,11 +19,13 @@ pub const Draws = struct {
     picks: cuda.DeviceBuffer, // argmax picks (Pick), the same entries
     greedy: []bool, // entry e of the ring (and the round's rows) is a pick, not a draw
     meta: cuda.DeviceBuffer, // a draw's first position minus one, a window each
+    row_rules: cuda.DeviceBuffer, // per-row Rule [round_rows] for tree/multi-stream tf_draw_rows
+    row_meta: cuda.DeviceBuffer, // per-row (position - 1) [round_rows] for tree/multi-stream tf_draw_rows
     next: u64 = 0,
 
     /// The device bytes `init` allocates: the token and pick entries and the metas.
     pub fn openBytes() usize {
-        return (ring + round_rows) * (4 + @sizeOf(Pick)) + round_rows * 16;
+        return (ring + round_rows) * (4 + @sizeOf(Pick)) + round_rows * (16 + @sizeOf(cuda.sample.Rule) + 4);
     }
 
     pub fn init(gpa: std.mem.Allocator, d: *const cuda.Driver, k: *const kern.Kernels, s: cuda.Stream, vocab: usize) !Draws {
@@ -34,8 +36,12 @@ pub const Draws = struct {
         errdefer tok.free();
         var picks = try cuda.DeviceBuffer.alloc(d, (ring + round_rows) * @sizeOf(Pick));
         errdefer picks.free();
-        const meta = try cuda.DeviceBuffer.alloc(d, round_rows * 16);
-        return .{ .d = d, .k = k, .s = s, .vocab = vocab, .tok = tok, .picks = picks, .greedy = greedy, .meta = meta };
+        var meta = try cuda.DeviceBuffer.alloc(d, round_rows * 16);
+        errdefer meta.free();
+        var row_rules = try cuda.DeviceBuffer.alloc(d, round_rows * @sizeOf(cuda.sample.Rule));
+        errdefer row_rules.free();
+        const row_meta = try cuda.DeviceBuffer.alloc(d, round_rows * 4);
+        return .{ .d = d, .k = k, .s = s, .vocab = vocab, .tok = tok, .picks = picks, .greedy = greedy, .meta = meta, .row_rules = row_rules, .row_meta = row_meta };
     }
 
     pub fn deinit(x: *Draws, gpa: std.mem.Allocator) void {
@@ -43,6 +49,8 @@ pub const Draws = struct {
         x.tok.free();
         x.picks.free();
         x.meta.free();
+        x.row_rules.free();
+        x.row_meta.free();
     }
 
     /// The next handle and its ring entry.
@@ -87,6 +95,27 @@ pub const Draws = struct {
         const mp = x.meta.ptr + meta_at * 16;
         try mdl.put(x.d, x.s, mp, std.mem.asBytes(&meta));
         try x.k.draws.draw(x.s, logits + row0 * v * 2, v, rule, mp, 0, x.tok.ptr + at * 4, n, null, null);
+    }
+
+    /// Per-row keyed samples (supports arbitrary tree row positions and batched multi-stream rules in one launch).
+    pub fn drawManyRows(x: *Draws, rules: []const cuda.sample.Rule, metas: []const i32, logits: u64, row0: usize, n: usize, at: usize) !void {
+        if (n == 0) return;
+        const v = x.vocab;
+        const rp = x.row_rules.ptr + row0 * @sizeOf(cuda.sample.Rule);
+        const mp = x.row_meta.ptr + row0 * 4;
+        try mdl.put(x.d, x.s, rp, std.mem.sliceAsBytes(rules[0..n]));
+        try mdl.put(x.d, x.s, mp, std.mem.sliceAsBytes(metas[0..n]));
+        try x.k.draws.drawRows(x.s, logits + row0 * v * 2, v, rp, mp, x.tok.ptr + at * 4, n, null);
+    }
+
+    /// Entries [at, at + out.len) as sampled tokens when nonfinite flags were already computed by head_softcap.
+    pub fn tokensSampled(x: *Draws, at: usize, out: []u32, nonfinite_dev: u64) !void {
+        try x.s.synchronize();
+        try x.tok.download(at * 4, std.mem.sliceAsBytes(out));
+        var nf: [round_rows]u32 = undefined;
+        const nf_buf: cuda.DeviceBuffer = .{ .d = x.d, .ptr = nonfinite_dev, .len = round_rows * 4, .borrowed = true };
+        try nf_buf.download(0, std.mem.sliceAsBytes(nf[0..out.len]));
+        for (nf[0..out.len]) |flag| if (flag != 0) return error.NonFiniteLogits;
     }
 
     /// Entries [at, at + out.len) as tokens after the stream's work; non-finite logits are an error, drawn or picked.

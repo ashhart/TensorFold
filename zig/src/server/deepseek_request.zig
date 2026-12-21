@@ -49,3 +49,8 @@ pub fn active(cx: *errors.Cx, value: ?json.Value, choice: ?json.Value) errors.Re
     try tools(cx, value);
     return @import("tool_specs.zig").active(cx, value, choice);
 }
+
+pub fn rendered(cx: *errors.Cx, value: ?json.Value, choice: ?json.Value) errors.Refused![]json.Value {
+    try tools(cx, value);
+    return @import("tool_specs.zig").rendered(cx, value, choice);
+}

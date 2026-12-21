@@ -9,8 +9,8 @@ const rope = @import("rope.zig");
 const DeviceBuffer = cuda.DeviceBuffer;
 const Geometry = recipe.Geometry;
 
-/// Rows a prompt chunk takes.
-pub const prompt_rows = 2048;
+/// Rows a prompt chunk takes (2304 = 18*128 = 144*16 -> exact 8x144/384 CTA waves on GB10 48 SMs!).
+pub const prompt_rows = 2304;
 /// Rows a round of windows takes over every stream.
 pub const round_rows = 128;
 /// Key chunks one decode attention launch walks in parallel at most.
@@ -21,6 +21,7 @@ pub const Scratch = struct {
     ids: u64, // int32 [R]: tokens
     pos: u64, // int32 [R]: each row's position
     meta: u64, // int32 [round_rows]: each chain's first position (AttnSegs' META)
+    anc_mask: u64, // uint32 [round_rows]: per-row tree ancestor bitmask within each chain (tree verify)
     h: u64, // bf16 [R, hidden]: the residual
     x: u64, // bf16 [R, hidden]: a norm's output
     r: u64, // bf16 [R, hidden]: a block's output
@@ -49,9 +50,12 @@ pub const Model = struct {
     context: usize, // the served window: a request's prompt and reply fit in it
     slots: usize = 0, // streams with a table row: none until attach
     pages: usize = 0, // pages in the arena
-    arena: u64 = 0, // [page][layer][K, V][512][kv width] bf16
-    table: u64 = 0, // int32 [slots][perSlot()]: slot s's page ids in position order
+    arena: u64 = 0, // [page][full_layer][K, V][512][kvRowElems]
+    table: u64 = 0, // int32 [slots][perSlot()]: slot s's full-pool page ids in position order
     ids: []u32 = &.{}, // the tables on the host
+    swa_arena: u64 = 0, // [slot * swaRingPages + ring_page][swa_layer][K, V][512][kvRowElems]
+    swa_table: u64 = 0, // int32 [slots][perSlot()]: static modulo ring page ids
+    swa_ids: []u32 = &.{}, // host copy of sliding ring tables
     caps: []usize = &.{}, // positions slot s's pages cover
     inv: u64 = 0, // fp32 [head_dim / 2]: RoPE's inverse frequencies (a geometry with theta)
     acc_width: usize,
@@ -75,6 +79,14 @@ pub const Model = struct {
 
     pub fn pageBytes(m: *const Model) u64 {
         return pages.pageBytes(m.g);
+    }
+
+    pub fn swaPageElems(m: *const Model) usize {
+        return pages.swaPageElems(m.g);
+    }
+
+    pub fn swaPageBytes(m: *const Model) u64 {
+        return pages.swaPageBytes(m.g);
     }
 
     pub fn layout(m: *const Model) kv.Layout {
@@ -149,6 +161,7 @@ pub const Model = struct {
             .ids = try m.alloc(r * 4),
             .pos = try m.alloc(r * 4),
             .meta = try m.alloc(round_rows * 4),
+            .anc_mask = try m.alloc(round_rows * 8),
             .h = try m.alloc(r * g.hidden * 2),
             .x = try m.alloc(r * g.hidden * 2),
             .r = try m.alloc(r * g.hidden * 2),
@@ -185,6 +198,7 @@ pub const Model = struct {
         for (m.buffers.items) |*b| b.free();
         m.buffers.deinit(m.gpa);
         m.gpa.free(m.ids);
+        m.gpa.free(m.swa_ids);
         m.gpa.free(m.caps);
     }
 
@@ -197,12 +211,27 @@ pub const Model = struct {
         m.arena = try m.alloc(bytes);
         try m.d.check(m.d.api.cuMemsetD8Async(m.arena, 0, bytes, s.handle), "cuMemsetD8Async");
         const slots = extra + 1;
-        m.table = try m.alloc(slots * m.perSlot() * 4);
-        m.ids = try m.gpa.alloc(u32, slots * m.perSlot());
+        const per = m.perSlot();
+        m.table = try m.alloc(slots * per * 4);
+        m.ids = try m.gpa.alloc(u32, slots * per);
         @memset(m.ids, 0);
         m.caps = try m.gpa.alloc(usize, slots);
         @memset(m.caps, 0);
         try m.upload(s, m.table, std.mem.sliceAsBytes(m.ids));
+        if (m.g.swa_layers > 0) {
+            const ring_pages = m.g.swaRingPages();
+            const swa_bytes = slots * ring_pages * m.swaPageBytes();
+            m.swa_arena = try m.alloc(swa_bytes);
+            try m.d.check(m.d.api.cuMemsetD8Async(m.swa_arena, 0, swa_bytes, s.handle), "cuMemsetD8Async");
+            m.swa_table = try m.alloc(slots * per * 4);
+            m.swa_ids = try m.gpa.alloc(u32, slots * per);
+            for (0..slots) |sl| {
+                for (0..per) |pg| {
+                    m.swa_ids[sl * per + pg] = @intCast(sl * ring_pages + (pg % ring_pages));
+                }
+            }
+            try m.upload(s, m.swa_table, std.mem.sliceAsBytes(m.swa_ids));
+        }
         try s.synchronize();
         m.slots = slots;
         m.pages = pool;
@@ -216,11 +245,15 @@ pub const Model = struct {
             b.free();
         }
         m.gpa.free(m.ids);
+        m.gpa.free(m.swa_ids);
         m.gpa.free(m.caps);
         m.ids = &.{};
+        m.swa_ids = &.{};
         m.caps = &.{};
         m.arena = 0;
         m.table = 0;
+        m.swa_arena = 0;
+        m.swa_table = 0;
     }
 
     /// Slot `slot`'s pages from table entry `from` on are `ids` (arena page numbers in position order).
@@ -241,11 +274,21 @@ pub const Model = struct {
 
     /// Layer `layer`'s key (or value) cache as the kernels take it: its part of page 0.
     pub fn cache(m: *const Model, layer: usize, value: bool) u64 {
-        return m.arena + ((2 * layer + @intFromBool(value)) * pages.page_rows * m.g.kvWidth()) * 2;
+        return m.arena + ((2 * layer + @intFromBool(value)) * pages.page_rows * m.g.kvRowElems()) * 2;
     }
 
     /// Slot s's page table row.
     pub fn tableOf(m: *const Model, slot: usize) u64 {
         return m.table + slot * m.perSlot() * 4;
+    }
+
+    /// Sliding-window layer `swa_layer`'s key (or value) cache in ring page 0.
+    pub fn swaCache(m: *const Model, swa_layer: usize, value: bool) u64 {
+        return m.swa_arena + ((2 * swa_layer + @intFromBool(value)) * pages.page_rows * m.g.kvRowElems()) * 2;
+    }
+
+    /// Slot s's sliding-window ring page table row.
+    pub fn swaTableOf(m: *const Model, slot: usize) u64 {
+        return m.swa_table + slot * m.perSlot() * 4;
     }
 };

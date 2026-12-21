@@ -21,6 +21,8 @@ pub fn budgets(e: *Engine, plans: []const win.Plan, heads: []const usize, out: [
     const neural = try a.alloc(bool, plans.len);
     const sampled = win.anySampled(plans);
     const limits = try costLimits(e, plans, heads, sampled, out);
+    var total_live: usize = 0;
+    for (plans) |p| total_live += @intFromBool(!p.stream.finished and !p.stream.paused);
     var live: usize = 0;
     var ctx_sum: u128 = 0;
     for (plans, fixed, probs, neural, 0..) |p, *fx, *pr, *head, i| {
@@ -44,7 +46,11 @@ pub fn budgets(e: *Engine, plans: []const win.Plan, heads: []const usize, out: [
         if (!s.drafts or !e.cfg.shared_heads) continue; // Model.shared_heads: no head drafts in a shared round
         const cap = if (e.backend.vtable.draft_capacity) |f| f(e.backend.ptr, s) else e.cfg.most_drafts;
         const shared = if (e.cfg.shared_drafts > 0) e.cfg.shared_drafts else e.cfg.most_drafts; // Model.shared_drafts
-        const chain = if (e.cfg.shared_mtp_cap > 0) e.cfg.shared_mtp_cap else e.cfg.most_drafts; // Model.shared_mtp_cap
+        const raw_chain = if (e.cfg.shared_mtp_cap > 0) e.cfg.shared_mtp_cap else e.cfg.most_drafts; // Model.shared_mtp_cap
+        const chain = if (total_live >= 4 and e.cfg.shared_mtp_cap > 0)
+            @min(raw_chain, @as(u32, @intCast(@max(@as(usize, 1), e.cfg.batch_rows / total_live -| 1))))
+        else
+            raw_chain;
         const most = @min(cap, shared, chain, e.cfg.most_drafts, if (limits) |l| l.depths[i] else e.cfg.most_drafts, @as(u32, @intCast(@max(0, s.draftRoom() - 1))));
         if (most == 0) continue;
         head.* = true;
@@ -71,10 +77,38 @@ pub fn budgets(e: *Engine, plans: []const win.Plan, heads: []const usize, out: [
     }
     const bucket = ctx.of(@intCast(ctx_sum / live));
     const paired = e.rule.sharedPriceAt(live, bucket, sampled);
+    const least_rows = e.rule.row_cost.leastRowsAt(live, bucket, sampled);
     const counts = if (paired) |p|
-        try alloc.allocateDrafts(a, fixed, probs, &e.cfg.shared_costs, if (e.rule.k.fixed_draft_block) p.plain else p.fixed, e.rule.row_cost.capRowsAt(live, bucket, sampled, @max(live, e.cfg.batch_rows)), .{ .plain_ms = p.plain, .block_ms = if (e.rule.k.fixed_draft_block) p.fixed + p.head - p.plain else 0, .step_ms = if (e.rule.k.fixed_draft_block) 0 else e.cfg.mtp_step_ms, .extra_step_ms = if (e.rule.k.fixed_draft_block) 0 else e.cfg.draft_step_ms, .batched = e.cfg.draft_streams and alloc.pricedBatched(), .heads = neural, .row_ms = p.row, .least_rows = e.rule.row_cost.leastRowsAt(live, bucket, sampled) })
+        try alloc.allocateDrafts(a, fixed, probs, &e.cfg.shared_costs, if (e.rule.k.fixed_draft_block) p.plain else p.fixed, e.rule.row_cost.capRowsAt(live, bucket, sampled, @max(live, e.cfg.batch_rows)), .{ .plain_ms = p.plain, .block_ms = if (e.rule.k.fixed_draft_block) p.fixed + p.head - p.plain else 0, .step_ms = if (e.rule.k.fixed_draft_block) 0 else e.cfg.mtp_step_ms, .extra_step_ms = if (e.rule.k.fixed_draft_block) 0 else e.cfg.draft_step_ms, .batched = e.cfg.draft_streams and alloc.pricedBatched(), .heads = neural, .row_ms = p.row, .least_rows = least_rows })
     else
-        try alloc.allocateDrafts(a, fixed, probs, &e.cfg.shared_costs, e.rule.overheadMsAt(@intCast(live), bucket, sampled), e.rule.row_cost.capRowsAt(live, bucket, sampled, @max(live, e.cfg.batch_rows)), .{ .row_ms = e.rule.row_cost.extraMsAt(live, bucket, sampled), .least_rows = e.rule.row_cost.leastRowsAt(live, bucket, sampled) });
+        try alloc.allocateDrafts(a, fixed, probs, &e.cfg.shared_costs, e.rule.overheadMsAt(@intCast(live), bucket, sampled), e.rule.row_cost.capRowsAt(live, bucket, sampled, @max(live, e.cfg.batch_rows)), .{ .row_ms = e.rule.row_cost.extraMsAt(live, bucket, sampled), .least_rows = least_rows });
+    // Snap flat-bucket hardware tiles up to their ceiling (16/32/64 rows) so C=1 and C=4 never waste free tile slots
+    // or thrash CUDA graph captures with uneven splits.
+    var snap_on = true;
+    if (std.c.getenv("TF_MG_BUCKET_SNAP")) |v| {
+        const sv = std.mem.span(v);
+        snap_on = !(std.mem.eql(u8, sv, "0") or std.mem.eql(u8, sv, "false"));
+    }
+    if (snap_on and !e.cfg.shared_costs.empty() and heads.len == live and (live == 1 or live == 2 or live == 4)) {
+        var all_n = true;
+        var tot_r: usize = 0;
+        for (plans, fixed, counts, neural) |p, fx, cnt, is_n| {
+            if (p.stream.finished or p.stream.paused) continue;
+            if (!is_n) all_n = false;
+            tot_r += fx + (if (is_n) cnt else 0);
+        }
+        if (all_n and tot_r > live) {
+            const target_tot: usize = if (tot_r > 32) 64 else if (tot_r > 16) 32 else 16;
+            if (target_tot > 0 and target_tot <= e.cfg.batch_rows) {
+                const c_cur = e.cfg.shared_costs.get(@intCast(tot_r));
+                const c_tgt = e.cfg.shared_costs.get(@intCast(target_tot));
+                if (c_cur != null and c_tgt != null and c_cur.? == c_tgt.?) {
+                    const per_s: u32 = @intCast(target_tot / live - 1);
+                    for (heads) |i| counts[i] = @min(per_s, @as(u32, @intCast(probs[i].len)));
+                }
+            }
+        }
+    }
     for (heads, out) |i, *budget| {
         budget.* = if (neural[i]) counts[i] else 0;
     }

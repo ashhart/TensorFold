@@ -18,6 +18,11 @@ pub const Held = struct {
 
     /// Images ascending and disjoint inside the prompt, every row of each `mark`, their tokens within `budget`.
     pub fn check(images: []const Image, prompt: []const u32, mark: u32, budget: usize) error{DenseImageSpan}!void {
+        return checkWithVideo(images, prompt, mark, null, budget);
+    }
+
+    /// Images/video groups ascending and disjoint inside the prompt, every row matching `mark` or `video_mark`.
+    pub fn checkWithVideo(images: []const Image, prompt: []const u32, mark: u32, video_mark: ?u32, budget: usize) error{DenseImageSpan}!void {
         var end: usize = 0;
         var total: usize = 0;
         for (images) |im| {
@@ -26,7 +31,7 @@ pub const Held = struct {
             end = first + im.tokens;
             total += im.tokens;
             if (total > budget) return error.DenseImageSpan;
-            for (prompt[first..end]) |id| if (id != mark) return error.DenseImageSpan;
+            for (prompt[first..end]) |id| if (id != mark and (video_mark == null or id != video_mark.?)) return error.DenseImageSpan;
         }
     }
 

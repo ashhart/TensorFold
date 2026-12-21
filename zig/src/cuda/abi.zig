@@ -158,6 +158,33 @@ pub const event_record_external: c_uint = 0x1;
 
 /// CU_MEMORYTYPE_DEVICE
 pub const memory_type_host: c_uint = 1;
+
+pub const TensorMap = extern struct {
+    data: [128]u8 align(64) = @splat(0),
+};
+
+pub const MemPool = ?*opaque {};
+pub const mempool_attr_release_threshold: c_int = 4;
+
+pub const DeviceGetDefaultMemPool = *const fn (*MemPool, Device) callconv(.c) Result;
+pub const MemPoolSetAttribute = *const fn (MemPool, c_int, *anyopaque) callconv(.c) Result;
+pub const MemAllocAsync = *const fn (*DevicePtr, usize, Stream) callconv(.c) Result;
+pub const MemFreeAsync = *const fn (DevicePtr, Stream) callconv(.c) Result;
+
+pub const TensorMapEncodeTiled = *const fn (
+    *TensorMap,
+    c_uint,
+    u32,
+    ?*anyopaque,
+    [*]const u64,
+    [*]const u64,
+    [*]const u32,
+    [*]const u32,
+    c_uint,
+    c_uint,
+    c_uint,
+    c_uint,
+) callconv(.c) Result;
 pub const memory_type_device: c_uint = 2;
 
 pub const jit_info_log_buffer: c_int = 3;

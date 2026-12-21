@@ -25,6 +25,13 @@ pub const Driver = struct {
     func_name: ?FuncGetName = null,
     /// Optional, as cuFuncGetName: only TF_CUDA_HOST_WFE's stream waits use it.
     write_value32: ?WriteValue32 = null,
+    /// Optional (CUDA 12.0+ Hopper/Blackwell TMA): cuTensorMapEncodeTiled for 2D TMA loads.
+    tensor_map_encode_tiled: ?abi.TensorMapEncodeTiled = null,
+    /// Optional (CUDA 11.2+ stream-ordered mempool): non-synchronizing pool allocations for prompt-cache snapshots.
+    device_get_default_mem_pool: ?abi.DeviceGetDefaultMemPool = null,
+    mem_pool_set_attribute: ?abi.MemPoolSetAttribute = null,
+    mem_alloc_async: ?abi.MemAllocAsync = null,
+    mem_free_async: ?abi.MemFreeAsync = null,
 
     pub const FuncGetName = *const fn (*?[*:0]const u8, abi.Function) callconv(.c) abi.Result;
     pub const WriteValue32 = *const fn (abi.Stream, abi.DevicePtr, u32, c_uint) callconv(.c) abi.Result;
@@ -45,7 +52,17 @@ pub const Driver = struct {
                 return error.MissingSymbol;
             };
         }
-        const d: Driver = .{ .lib = lib, .api = api, .func_name = lib.lookup(FuncGetName, "cuFuncGetName"), .write_value32 = lib.lookup(WriteValue32, "cuStreamWriteValue32_v2") };
+        const d: Driver = .{
+            .lib = lib,
+            .api = api,
+            .func_name = lib.lookup(FuncGetName, "cuFuncGetName"),
+            .write_value32 = lib.lookup(WriteValue32, "cuStreamWriteValue32_v2"),
+            .tensor_map_encode_tiled = lib.lookup(abi.TensorMapEncodeTiled, "cuTensorMapEncodeTiled"),
+            .device_get_default_mem_pool = lib.lookup(abi.DeviceGetDefaultMemPool, "cuDeviceGetDefaultMemPool"),
+            .mem_pool_set_attribute = lib.lookup(abi.MemPoolSetAttribute, "cuMemPoolSetAttribute"),
+            .mem_alloc_async = lib.lookup(abi.MemAllocAsync, "cuMemAllocAsync"),
+            .mem_free_async = lib.lookup(abi.MemFreeAsync, "cuMemFreeAsync"),
+        };
         try d.check(api.cuInit(0), "cuInit");
         var buf: [256]u8 = undefined;
         if (d.tooOld(&buf)) |why| {
@@ -161,6 +178,51 @@ pub const Driver = struct {
         try self.check(self.api.cuDeviceGet(&dev, ordinal), "cuDeviceGet");
         try self.check(self.api.cuDeviceGetName(buf.ptr, @intCast(buf.len), dev), "cuDeviceGetName");
         return std.mem.sliceTo(buf, 0);
+    }
+
+    /// Encodes a 2D UINT8 TMA tensor map for `ptr` ([rows, width_bytes], row-major) with box [box_h, box_w].
+    pub fn encodeTensorMap2D(
+        self: *const Driver,
+        ptr: u64,
+        width_bytes: u64,
+        rows: u64,
+        box_w: u32,
+        box_h: u32,
+        swizzle: c_uint,
+    ) Error!abi.TensorMap {
+        const f = self.tensor_map_encode_tiled orelse return error.MissingSymbol;
+        var map: abi.TensorMap = .{};
+        const gdim = [2]u64{ width_bytes, rows };
+        const gstr = [1]u64{ width_bytes };
+        const bdim = [2]u32{ box_w, box_h };
+        const estr = [2]u32{ 1, 1 };
+        try self.check(f(
+            &map,
+            0, // CU_TENSOR_MAP_DATA_TYPE_UINT8
+            2,
+            @ptrFromInt(ptr),
+            &gdim,
+            &gstr,
+            &bdim,
+            &estr,
+            0, // CU_TENSOR_MAP_INTERLEAVE_NONE
+            swizzle,
+            2, // CU_TENSOR_MAP_L2_PROMOTION_L2_128B
+            0, // CU_TENSOR_MAP_FLOAT_OOB_FILL_NONE
+        ), "cuTensorMapEncodeTiled");
+        return map;
+    }
+
+    /// Configures the current device's default CUDA mempool to retain freed slabs up to `release_threshold` bytes.
+    pub fn retainDefaultMemPool(self: *const Driver, release_threshold: u64) void {
+        const get_pool = self.device_get_default_mem_pool orelse return;
+        const set_attr = self.mem_pool_set_attribute orelse return;
+        var dev: abi.Device = 0;
+        if (self.api.cuCtxGetDevice(&dev) != abi.success) return;
+        var pool: abi.MemPool = null;
+        if (get_pool(&pool, dev) != abi.success or pool == null) return;
+        var thr: u64 = release_threshold;
+        _ = set_attr(pool, abi.mempool_attr_release_threshold, @ptrCast(&thr));
     }
 };
 

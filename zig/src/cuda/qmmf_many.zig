@@ -73,6 +73,7 @@ pub fn matmulMany(l: q.Lane, s: Stream, x: u64, ldx: usize, rows: usize, parts: 
         .block = .{ .x = 128 },
         .shared = q.sharedBytes(.fp4, p.bm),
         .cluster = if (p.cluster) .{ .x = 1, .y = 1, .z = p.sk } else null,
+        .pdl = l.pdl,
     }, s, &args);
 }
 

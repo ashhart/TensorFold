@@ -168,7 +168,8 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
     const resolved_ip = if (local_sock) null else resolveHost(io, args.host, args.port);
     const auth_decision = auth.loopback_policy.evaluateValidated(.{ .host = args.host, .port = args.port, .key_store_enabled = store.enabled(), .require_api_key = args.require_api_key, .local_socket = local_sock, .resolved_ip = resolved_ip });
     if (auth_decision == .refuse) {
-        if (s.allow_open_network_fixture and auth_decision.refuse == .non_loopback_requires_key) {
+        const allow_open_lan = if (env(s, "TENSORFOLD_ALLOW_OPEN_LAN")) |v| std.mem.eql(u8, std.mem.trim(u8, v, " \t\r\n"), "1") else false;
+        if ((s.allow_open_network_fixture or allow_open_lan) and auth_decision.refuse == .non_loopback_requires_key) {
             log.line("warning: non-loopback server has no API key; requests are open", .{});
         } else {
             const msg = auth.loopback_policy.formatRefusal(a, args.host, auth_decision.refuse) catch "non-loopback server requires an API key";

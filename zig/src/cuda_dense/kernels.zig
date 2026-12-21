@@ -70,8 +70,14 @@ pub const Kernels = struct {
         else
             null;
         k.silu_mul = try m[4].function("tf_lfm2_silu_mul");
-        k.lane = try cuda.qmmf.Lane.load(d, (try ctx.capability()) / 10);
+        const sm = (try ctx.capability()) / 10;
+        k.lane = try cuda.qmmf.Lane.load(d, sm);
         errdefer k.lane.unload();
+        k.lane.pdl = sm >= 9;
+        if (std.c.getenv("TF_QMMF_PDL")) |v| {
+            const s = std.mem.span(v);
+            k.lane.pdl = std.mem.eql(u8, s, "1") or std.mem.eql(u8, s, "true");
+        }
         try loadPromptEnabled(&k.lane, d);
         k.norms = try cuda.norms.Norms.load(d);
         errdefer k.norms.unload();

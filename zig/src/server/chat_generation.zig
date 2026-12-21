@@ -83,6 +83,41 @@ pub const Generation = struct {
     deadline_ns: ?i96 = null, // "deadline_s": when the server ends the reply itself
     deadline_hit: bool = false, // it did: the engine was cancelled there; what it gave before its end still lands
     message_starts: []const u32 = &.{}, // exact rendered offsets, independent of stepped prefill
+    /// Adaptive SSE pacer state (TF_SSE_PACE=1; 0078): smooths bursty DFlash-2 multi-token delivery.
+    pace_ema_ms: f64 = 16.0,
+    pace_last_ns: ?i96 = null,
+    pace_started: bool = false,
+
+    const PaceCfg = struct {
+        enabled: bool,
+        min_ms: f64,
+        max_ms: f64,
+        hold_ms: f64,
+    };
+
+    fn envFlag(name: [*:0]const u8, default: bool) bool {
+        const raw = std.c.getenv(name) orelse return default;
+        const v = std.mem.trim(u8, std.mem.span(raw), " \t\r\n");
+        if (v.len == 0) return default;
+        if (std.mem.eql(u8, v, "0") or std.ascii.eqlIgnoreCase(v, "false") or std.ascii.eqlIgnoreCase(v, "off")) return false;
+        if (std.mem.eql(u8, v, "1") or std.ascii.eqlIgnoreCase(v, "true") or std.ascii.eqlIgnoreCase(v, "on")) return true;
+        return default;
+    }
+
+    fn envFloat(name: [*:0]const u8, default: f64) f64 {
+        const raw = std.c.getenv(name) orelse return default;
+        const v = std.mem.trim(u8, std.mem.span(raw), " \t\r\n");
+        if (v.len == 0) return default;
+        return std.fmt.parseFloat(f64, v) catch default;
+    }
+
+    fn paceCfg() PaceCfg {
+        const on = envFlag("TF_SSE_PACE", true);
+        const min_ms = @max(1.0, envFloat("TF_SSE_PACE_MIN_MS", 6.0));
+        const max_ms = @max(min_ms, envFloat("TF_SSE_PACE_MAX_MS", 24.0));
+        const hold_ms = @max(0.0, envFloat("TF_SSE_PACE_HOLD_MS", 35.0));
+        return .{ .enabled = on, .min_ms = min_ms, .max_ms = max_ms, .hold_ms = hold_ms };
+    }
 
     fn eos(g: *const Generation, t: u32) bool {
         return g.grammar.ends(g.ignore_eos, g.ends, t);
@@ -330,7 +365,51 @@ pub const Generation = struct {
                 }) g.wrote_ns = now;
             }
             const tokens = chunk orelse continue;
-            if (g.reason == null) try g.commit(tokens);
+            if (g.reason == null) {
+                const now_p = nowNs(g.srv.io);
+                const pcfg = paceCfg();
+                const can_pace = pcfg.enabled and tokens.len > 1 and g.sink != null and g.sink.?.tokens == null and
+                    g.liveRows() == null and g.srv.text.vtable.format != .kimi and !@import("chat_inkling2.zig").enabled(g.srv);
+                if (g.pace_last_ns) |prev| {
+                    const step_ms = std.math.clamp(@as(f64, @floatFromInt(@max(0, now_p - prev))) / 1e6, 5.0, 200.0);
+                    const per_tok = step_ms / @as(f64, @floatFromInt(tokens.len));
+                    g.pace_ema_ms = std.math.clamp(0.75 * g.pace_ema_ms + 0.25 * per_tok, pcfg.min_ms, pcfg.max_ms);
+                }
+                g.pace_last_ns = now_p;
+                if (can_pace) {
+                    var delay_ms = std.math.clamp(g.pace_ema_ms, pcfg.min_ms, pcfg.max_ms);
+                    if (tokens.len >= 6) delay_ms *= 0.5;
+                    delay_ms = @min(delay_ms, pcfg.hold_ms / @as(f64, @floatFromInt(tokens.len - 1)));
+                    const delay_ns: i64 = @intFromFloat(delay_ms * 1e6);
+                    for (tokens, 0..) |tok, ti| {
+                        if (g.reason != null) break;
+                        const prev_c = g.streamed.text.items.len;
+                        const prev_r = g.streamed_reasoning.text.items.len;
+                        const prev_tool = if (g.calls) |cc| cc.streamed else false;
+                        const was_started = g.pace_started;
+                        try g.commit(&.{tok});
+                        const now_tool = if (g.calls) |cc| cc.streamed else false;
+                        const emitted = g.streamed.text.items.len > prev_c or g.streamed_reasoning.text.items.len > prev_r or (now_tool and !prev_tool);
+                        if (emitted) g.pace_started = true;
+                        if (ti + 1 >= tokens.len or !emitted or !was_started or (now_tool and !prev_tool) or g.streaming_done or g.reason != null or delay_ns <= 0) continue;
+                        m.mutex.lockUncancelable(m.io);
+                        const has_more = g.chunk_index < m.chunks.items.len or m.finished;
+                        if (!has_more) {
+                            m.cond.waitTimeout(m.io, &m.mutex, .{ .duration = .{ .raw = .fromNanoseconds(delay_ns), .clock = .awake } }) catch {};
+                        }
+                        m.mutex.unlock(m.io);
+                        if (gone.check()) {
+                            g.cancel();
+                            return error.Cancelled;
+                        }
+                    }
+                } else {
+                    try g.commit(tokens);
+                    if (g.streamed.text.items.len > 0 or g.streamed_reasoning.text.items.len > 0 or (g.calls != null and g.calls.?.streamed)) {
+                        g.pace_started = true;
+                    }
+                }
+            }
             _ = m.unread.fetchSub(@intCast(tokens.len), .monotonic); // written out: the lane host may run it again
         }
     }

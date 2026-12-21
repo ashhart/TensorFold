@@ -133,9 +133,10 @@ fn TextOnly(comptime R: type) type {
     };
 }
 
-/// A recipe with tower `T`: the text-only decls, plus the options, loaded tower and bytes of --vision.
+/// A recipe with tower `T`: the text-only decls, plus the options, loaded tower and bytes of --vision (and optional drafter).
 fn WithTower(comptime R: type, comptime T: type) type {
     const C = Core(R);
+    const Dr = recipe.drafterOf(R);
     return struct {
         pub const model_type = C.model_type;
         pub const formats = C.formats;
@@ -146,8 +147,7 @@ fn WithTower(comptime R: type, comptime T: type) type {
         pub const window_rows = C.window_rows;
         /// `explain` words this family's open refusals too.
         pub const explains_open = true;
-        /// No drafter: --drafter is refused before the load.
-        pub const takes_drafter = false;
+        pub const takes_drafter = (Dr != null);
         pub const drafter_refusal = C.drafter_refusal;
         /// No prompt states: the host plans no prompt cache for this family and refuses --prompt-cache-gib.
         pub const keeps_no_prompts = true;
@@ -172,10 +172,33 @@ fn WithTower(comptime R: type, comptime T: type) type {
             /// --vision: what the server's image requests reach (native/cuda_vision_offer.zig).
             vision: ?*T = null,
         };
+        pub const OpenedDrafter = struct {
+            drafter: lanes.drafter.Drafter,
+            ctx: *anyopaque,
+            close: *const fn (*anyopaque) void,
+            reserve: *const fn (*anyopaque, u32) anyerror!void,
+        };
 
         /// The checkpoint, the tower with --vision, the kernels, the scratch; streams' pages come with attach.
         pub fn open(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: []const u8, kernels: ?[]const u8, o: Options) !Loaded {
             return C.loaded(Loaded, try C.open(gpa, io, ctx, dir, kernels, o));
+        }
+
+        pub fn openDrafter(gpa: std.mem.Allocator, io: std.Io, p: *anyopaque, dir: []const u8, _: u8) !OpenedDrafter {
+            const D = Dr orelse return error.NoDraftHead;
+            const dr = try D.init(gpa, io, &C.owned(p).b, dir);
+            return .{
+                .drafter = dr.drafter(),
+                .ctx = dr,
+                .close = struct {
+                    fn f(q: *anyopaque) void {
+                        @as(*D, @ptrCast(@alignCast(q))).deinit();
+                    }
+                }.f,
+                .reserve = struct {
+                    fn f(_: *anyopaque, _: u32) anyerror!void {}
+                }.f,
+            };
         }
 
         /// The tower's device bytes on rank 0, which holds it: its weights, its largest image's scratch, its workspace.
@@ -188,7 +211,9 @@ fn WithTower(comptime R: type, comptime T: type) type {
         pub const attach = C.attach;
         pub const fits = C.fits;
         pub const ledgerPool = C.ledgerPool;
-        pub const explain = C.explain;
+        pub fn explain(p: ?*anyopaque, err: anyerror) ?[]const u8 {
+            return C.explain(p, err) orelse if (Dr) |D| (if (@hasDecl(D, "explain")) D.explain(err) else null) else null;
+        }
     };
 }
 

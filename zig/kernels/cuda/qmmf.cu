@@ -86,6 +86,7 @@ static_assert(sizeof(ManyPart) == 40 && sizeof(ManyParts) == 168, "grouped launc
 template <int BM, bool CLUSTER>
 __device__ __forceinline__ void qmmf_many_body(const __nv_bfloat16* x, ManyParts parts,
                                                int M, int K, int SK, int ldx, int group) {
+    qmm_frag::grid_launch();
     constexpr int MODE = FP4, BN = 64, WM = 1, WN = 4, STAGES = 4;
     constexpr bool F32 = false, FUSE = false;
     int local_tile = int(blockIdx.x);
@@ -102,7 +103,9 @@ __device__ __forceinline__ void qmmf_many_body(const __nv_bfloat16* x, ManyParts
     const float scale = selected->scale;
     const int N = selected->n, npad = selected->npad;
 #define TF_QMMF_GROUPED
+#define TF_QMMF_WFIRST
 #include "qmmf_body.cuh"
+#undef TF_QMMF_WFIRST
 #undef TF_QMMF_GROUPED
 }
 

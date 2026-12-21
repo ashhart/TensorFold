@@ -183,8 +183,11 @@ pub fn main(init: std.process.Init) !u8 {
     const env_keys = init.environ_map.get("TENSORFOLD_API_KEY") orelse "";
     const early_auth = @import("auth.zig").loopback_policy.evaluateInputs(args.host, args.port, args.api_key, env_keys, args.api_key_file, args.require_api_key, args.listen_fd != null or args.unix_socket != null);
     if (early_auth == .refuse) {
-        std.debug.print("tensorfold: {s}\n", .{try @import("auth.zig").loopback_policy.formatRefusal(a, args.host, early_auth.refuse)});
-        return 2;
+        const allow_open_lan = if (init.environ_map.get("TENSORFOLD_ALLOW_OPEN_LAN")) |v| std.mem.eql(u8, std.mem.trim(u8, v, " \t\r\n"), "1") else false;
+        if (!(allow_open_lan and early_auth.refuse == .non_loopback_requires_key)) {
+            std.debug.print("tensorfold: {s}\n", .{try @import("auth.zig").loopback_policy.formatRefusal(a, args.host, early_auth.refuse)});
+            return 2;
+        }
     }
     if (!engines.servesFamily("deepseek_v41")) {
         var handoff_problem: []const u8 = "";

@@ -31,10 +31,12 @@ const Lane = struct {
     rows: std.ArrayList(u32) = .empty, // the last verify's row tokens
     last: u64, // the prompt's last row's bf16 logits [V] (the first draw reads them)
     rule: u64, // sample.cu's Rule, when the stream samples
+    rule_val: cuda.sample.Rule = std.mem.zeroes(cuda.sample.Rule),
     sampled: bool = false,
     fill: ?usize = null, // a prompt pass going a chunk at a time: where its next chunk starts
     lease: kv.Lease = .{}, // the pages it holds and is promised
     held: Held = .{}, // its images' rows in the slot's feature buffer
+    feat_buf: ?cuda.DeviceBuffer = null, // lazily allocated per-request image rows when Tower.lazy_features
     last_prompt_pos: ?u64 = null, // position of the last prompt row copied into tap_last[slot]
     tap_gen: u64 = 0, // verify generation matching x.tap_step_gen
     tap_row0: usize = 0, // starting row inside tap_step
@@ -75,9 +77,10 @@ pub fn Dense(comptime R: type) type {
             return Draws.openBytes() + round_rows * (vocab * 2 + @sizeOf(cuda.sample.Rule));
         }
 
-        /// One slot's image rows: the tower's per-request image tokens at `hidden` bf16, 0 without a tower.
+        /// One slot's image rows: the tower's per-request image tokens at `hidden` bf16, 0 without a tower or when lazy.
         pub fn featureBytes(v: Vision, hidden: usize) usize {
-            if (Tower) |_| {
+            if (Tower) |T| {
+                if (@hasDecl(T, "lazy_features") and T.lazy_features) return 0;
                 const t = v orelse return 0;
                 return @as(usize, t.limits.image_tokens) * hidden * 2;
             } else return 0;
@@ -148,6 +151,9 @@ pub fn Dense(comptime R: type) type {
             errdefer x.dropFeatures(mark);
             try x.m.attach(x.e.s, extra, n);
             x.pool = try kv.Pool.init(x.gpa, n, x.m.pageBytes());
+            if (@hasDecl(R, "keeps_copied_prefixes") and R.keeps_copied_prefixes) {
+                snapshot.warmPool(x.m, x.e.s);
+            }
         }
 
         /// The pool's free pages in a seeded random order, leased in that order (a check's hook).
@@ -223,9 +229,13 @@ pub fn Dense(comptime R: type) type {
         }
 
         fn forward(x: *D, chains: []const pass.Chain, prompt: bool, head0: usize, heads: usize) !void {
+            return x.forwardOpts(chains, prompt, head0, heads, true);
+        }
+
+        fn forwardOpts(x: *D, chains: []const pass.Chain, prompt: bool, head0: usize, heads: usize, capture_taps: bool) !void {
             var e = x.e;
             e.graphs = &x.graphs;
-            if (x.tap_layers.len > 0) {
+            if (capture_taps and x.tap_layers.len > 0) {
                 e.feature_taps = .{ .layers = x.tap_layers, .buf = if (prompt) x.tap_prompt.?.ptr else x.tap_step.?.ptr };
             }
             try pass.forward(R, e, chains, prompt, head0, heads);
@@ -292,6 +302,7 @@ pub fn Dense(comptime R: type) type {
             if (s.sampling) |sp| if (sp.temperature > 0) {
                 const r = cuda.sample.Rule.from(lanes.gpu_rule.rule(sp));
                 try mdl.put(x.d, x.e.s, l.rule, std.mem.asBytes(&r));
+                l.rule_val = r;
                 l.sampled = true;
             };
             s.cached = 0;
@@ -318,9 +329,12 @@ pub fn Dense(comptime R: type) type {
 
         /// Images for a recipe with a tower served with --vision, their spans inside the prompt and the budget.
         fn admitImages(x: *const D, images: []const recipe.Image, p: []const u32) !void {
-            if (Tower) |_| {
+            if (Tower) |T| {
                 const t = x.tower orelse return error.DenseServedWithoutVision;
-                try Held.check(images, p, t.marks.image, t.limits.image_tokens);
+                const vmark: ?u32 = if (@hasField(T, "video_ids")) (if (t.video_ids) |vi| vi[1] else null) else null;
+                const budget: usize = @as(usize, t.limits.image_tokens) +
+                    if (@hasField(T.Limits, "video_tokens")) @as(usize, t.limits.video_tokens) else 0;
+                try Held.checkWithVideo(images, p, t.marks.image, vmark, budget);
             } else return error.DenseTextOnly;
         }
 
@@ -328,7 +342,19 @@ pub fn Dense(comptime R: type) type {
         fn encodeImages(x: *D, s: *const Stream, l: *Lane) !void {
             if (Tower) |T| {
                 l.held.deinit(x.gpa);
-                l.held = try Held.init(x.gpa, s.images, x.feats.items[l.slot].ptr, x.m.g.hidden);
+                if (l.feat_buf) |*fb| {
+                    cuda.completion.drain(x.d, x.e.s, "the dense engine's lazy feature buffer did not drain");
+                    fb.free();
+                    l.feat_buf = null;
+                }
+                const base: u64 = if (@hasDecl(T, "lazy_features") and T.lazy_features) blk: {
+                    var total_tokens: usize = 0;
+                    for (s.images) |im| total_tokens += im.tokens;
+                    const fb = try cuda.DeviceBuffer.alloc(x.d, @max(total_tokens * x.m.g.hidden * 2, 256));
+                    l.feat_buf = fb;
+                    break :blk fb.ptr;
+                } else x.feats.items[l.slot].ptr;
+                l.held = try Held.init(x.gpa, s.images, base, x.m.g.hidden);
                 try l.held.encode(T, x.tower.?, x.e.s, s);
             } else return error.DenseTextOnly;
         }
@@ -341,13 +367,21 @@ pub fn Dense(comptime R: type) type {
                 s.keepInterruptedPrefill(@intCast(at));
                 return error.Cancelled;
             }
-            var end = @min(p.len, (at / prompt_rows + 1) * prompt_rows);
-            for (s.reuse.marks) |mk| if (mk > at and mk < end) {
-                end = mk;
+            var next_limit = p.len;
+            for (s.reuse.marks) |mk| if (mk > at and mk < next_limit) {
+                next_limit = mk;
             };
+            var end = @min(next_limit, at + prompt_rows);
+            const rem = next_limit - at;
+            // Avoid tiny (<512-row) final tail chunks that stream full NVFP4 weights for poor amortization
+            if (rem > prompt_rows and rem < prompt_rows + 512) {
+                const bal = std.mem.alignForward(usize, (rem + 1) / 2, 128);
+                if (bal < prompt_rows) end = at + bal;
+            }
             const done = end == p.len;
-            try x.forward(&.{.{ .slot = l.slot, .p0 = at, .tokens = p[at..end], .images = l.held.intersect(at, end) }}, true, end - at - 1, @intFromBool(done));
-            if (x.tap_layers.len > 0) {
+            const need_taps = if (@hasDecl(R, "prompt_tap_reach")) (done or end > p.len -| (R.prompt_tap_reach + 1)) else true;
+            try x.forwardOpts(&.{.{ .slot = l.slot, .p0 = at, .tokens = p[at..end], .images = l.held.intersect(at, end) }}, true, end - at - 1, @intFromBool(done), need_taps);
+            if (x.tap_layers.len > 0 and need_taps) {
                 x.tap_chunk_stream = s;
                 x.tap_chunk_start = at;
                 x.tap_chunk_rows = end - at;
@@ -358,6 +392,12 @@ pub fn Dense(comptime R: type) type {
                 }
             }
             if (done) try x.d.check(x.d.api.cuMemcpyDtoDAsync_v2(l.last, x.m.s.logits, x.m.g.vocab * 2, x.e.s.handle), "cuMemcpyDtoDAsync");
+            if (done) if (l.feat_buf) |*fb| {
+                try x.e.s.synchronize();
+                fb.free();
+                l.feat_buf = null;
+                l.held.deinit(x.gpa);
+            };
             s.fill_at.store(@intCast(end), .monotonic);
             l.fill = if (done) null else end;
             if (done) l.len = p.len;
@@ -458,10 +498,11 @@ pub fn Dense(comptime R: type) type {
             if (windows.len > round_rows) return error.RoundTooWide;
             const chains = try x.gpa.alloc(pass.Chain, windows.len);
             defer x.gpa.free(chains);
+            var depth_buf: [round_rows]u32 = undefined;
+            var anc_buf: [round_rows]u64 = undefined;
             var total: usize = 0;
             for (windows, chains) |w, *c| {
                 if (w.held != 0) return error.NoHeldDrafts; // no draft head: every draft comes from the host
-                if (w.parents != null) return error.ChainsOnly;
                 if (w.masks.len != 0) return error.StructuresUnsupported;
                 const l = x.lanes.getPtr(w.stream) orelse return error.UnknownStream;
                 if (w.rows() > max_window) return error.WindowTooWide;
@@ -469,16 +510,37 @@ pub fn Dense(comptime R: type) type {
                 l.rows.clearRetainingCapacity();
                 try l.rows.append(x.gpa, w.pending);
                 try l.rows.appendSlice(x.gpa, w.tokens);
-                for (w.positions, 0..) |pos, r| if (pos != l.base + r + 1) return error.PositionMismatch;
-                try x.reach(l, l.base + l.rows.items.len);
-                c.* = .{ .slot = l.slot, .p0 = l.base, .tokens = l.rows.items };
-                total += l.rows.items.len;
+                const n = l.rows.items.len;
+                if (total + n > round_rows) return error.RoundTooWide;
+                var tree_d: ?[]const u32 = null;
+                var tree_a: ?[]const u64 = null;
+                if (w.parents) |parents| {
+                    if (!@hasDecl(R, "compactKv") or parents.len != n or parents[0] != -1) return error.ChainsOnly;
+                    const ds = depth_buf[total..][0..n];
+                    const am = anc_buf[total..][0..n];
+                    ds[0] = 0;
+                    am[0] = 1;
+                    for (1..n) |r| {
+                        const p = parents[r];
+                        if (p < 0 or p >= @as(i32, @intCast(r))) return error.ChainsOnly;
+                        const pu: usize = @intCast(p);
+                        ds[r] = ds[pu] + 1;
+                        am[r] = am[pu] | (@as(u64, 1) << @intCast(r));
+                    }
+                    for (w.positions, 0..) |pos, r| if (pos != l.base + ds[r] + 1) return error.PositionMismatch;
+                    tree_d = ds;
+                    tree_a = am;
+                } else {
+                    for (w.positions, 0..) |pos, r| if (pos != l.base + r + 1) return error.PositionMismatch;
+                }
+                try x.reach(l, l.base + n);
+                c.* = .{ .slot = l.slot, .p0 = l.base, .tokens = l.rows.items, .tree_depths = tree_d, .tree_anc = tree_a };
+                total += n;
             }
             if (total > round_rows) return error.RoundTooWide;
             try x.forward(chains, false, 0, total);
             if (x.tap_layers.len > 0) x.tap_step_gen += 1;
             var at: usize = 0;
-            var sampled = false;
             for (windows) |w| {
                 const l = x.lanes.getPtr(w.stream).?;
                 const n = l.rows.items.len;
@@ -489,26 +551,57 @@ pub fn Dense(comptime R: type) type {
                     l.tap_pos0 = l.base;
                 }
                 @memset(x.draws.greedy[ring + at ..][0..n], !l.sampled);
-                sampled = sampled or l.sampled;
                 at += n;
             }
-            if (total > 0) try x.draws.pickRange(x.m.s.logits, 0, total, ring);
-            if (sampled) try x.draws.finite(ring, total); // one wait a round, before any draw reads a row
+            var row_rules: [round_rows]cuda.sample.Rule = undefined;
+            var row_metas: [round_rows]i32 = undefined;
+            var all_sampled = total > 0;
+            var any_sampled = false;
             at = 0;
-            for (windows, 0..) |w, i| {
+            for (windows) |w| {
                 const l = x.lanes.getPtr(w.stream).?;
-                if (l.sampled) try x.draws.draw(l.rule, x.m.s.logits, at, l.rows.items.len, w.positions[0], ring + at, i);
-                at += l.rows.items.len;
+                const n = l.rows.items.len;
+                if (l.sampled) {
+                    any_sampled = true;
+                    for (0..n) |r| {
+                        row_rules[at + r] = l.rule_val;
+                        row_metas[at + r] = @intCast(w.positions[r] - 1);
+                    }
+                } else {
+                    all_sampled = false;
+                }
+                at += n;
+            }
+            const fused_nf: ?u64 = if (all_sampled and @hasDecl(R, "headNonfinite")) R.headNonfinite(x.e) else null;
+            if (total > 0 and fused_nf == null) try x.draws.pickRange(x.m.s.logits, 0, total, ring);
+            if (any_sampled) {
+                if (all_sampled) {
+                    try x.draws.drawManyRows(row_rules[0..total], row_metas[0..total], x.m.s.logits, 0, total, ring);
+                } else {
+                    at = 0;
+                    for (windows) |w| {
+                        const l = x.lanes.getPtr(w.stream).?;
+                        const n = l.rows.items.len;
+                        if (l.sampled) {
+                            try x.draws.drawManyRows(row_rules[at..][0..n], row_metas[at..][0..n], x.m.s.logits, at, n, ring + at);
+                        }
+                        at += n;
+                    }
+                }
             }
             var got: [round_rows]u32 = undefined;
-            try x.draws.tokens(ring, got[0..total]);
+            if (fused_nf) |nf_ptr| {
+                try x.draws.tokensSampled(ring, got[0..total], nf_ptr);
+            } else {
+                try x.draws.tokens(ring, got[0..total]);
+            }
             at = 0;
             for (windows, out) |w, o| {
                 const l = x.lanes.getPtr(w.stream).?;
                 const n = l.rows.items.len;
                 @memcpy(o.sampled[0..n], got[at..][0..n]);
                 @memcpy(o.drafts[0 .. n - 1], l.rows.items[1..]);
-                l.len = l.base + n; // a chain keeps every row unless rolled back
+                l.len = l.base + n;
                 at += n;
             }
         }
@@ -518,7 +611,17 @@ pub fn Dense(comptime R: type) type {
             for (windows, paths) |w, path| {
                 const l = x.lanes.getPtr(w.stream) orelse return error.UnknownStream;
                 if (path.len == 0 or path.len > l.rows.items.len) return error.EmptyPath;
-                for (path, 0..) |r, j| if (r != j) return error.ChainsOnly; // a chain keeps a prefix of its rows
+                var is_prefix = true;
+                for (path, 0..) |r, j| {
+                    if (r != j) is_prefix = false;
+                    if (r >= l.rows.items.len or (j > 0 and r <= path[j - 1])) return error.ChainsOnly;
+                }
+                if (!is_prefix) {
+                    if (path[0] != 0) return error.ChainsOnly;
+                    if (@hasDecl(R, "compactKv")) {
+                        try R.compactKv(x.e, l.slot, l.base, path);
+                    } else return error.ChainsOnly;
+                }
                 l.len = l.base + path.len; // caches are positional: later rows overwrite what the rejected ones wrote
             }
         }
@@ -532,7 +635,8 @@ pub fn Dense(comptime R: type) type {
             if (x.lanes.fetchRemove(s)) |entry| {
                 var l = entry.value;
                 // the tower's reads of the request's pixels and writes of the slot's rows end before either is reused
-                if (l.held.spans.len > 0) cuda.completion.drain(x.d, x.e.s, "the dense engine's image encode did not drain before its lane was dropped");
+                if (l.held.spans.len > 0 or l.feat_buf != null) cuda.completion.drain(x.d, x.e.s, "the dense engine's image encode did not drain before its lane was dropped");
+                if (l.feat_buf) |*fb| fb.free();
                 l.held.deinit(x.gpa);
                 if (x.pool) |*p| p.finish(&l.lease); // one CUDA stream: a later lease's writes queue behind these reads
                 x.m.unmapPages(l.slot);

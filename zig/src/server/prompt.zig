@@ -339,8 +339,9 @@ fn memoKey(srv: *Server, cx: *Cx, input: chat.Input, thinking: bool, effort: ?[]
     try k.flag('c', cx.clear_thinking);
     try k.optional('E', cx.named_effort);
     try k.value(input.messages);
-    try k.int(input.tools.len);
-    for (input.tools) |tool| try k.value(tool);
+    const prompt_tools = input.renderedTools();
+    try k.int(prompt_tools.len);
+    for (prompt_tools) |tool| try k.value(tool);
     try k.value(input.fields);
     return k.out.items;
 }
@@ -360,12 +361,13 @@ fn prepareFull(srv: *Server, cx: *Cx, input: chat.Input, thinking: bool, effort:
     const cap_on = capture != null and srv.info.vision == null and srv.info.audio == null;
     var prompt_rend: model_text.Rendered = .{ .text = "" };
     var hist_rend: model_text.Rendered = .{ .text = "" };
-    const prompt = try renderStartsOut(srv, cx, input.messages, input.tools, thinking, effort, true, input.explicit_off, if (marks) &message_starts else null, if (cap_on) &prompt_rend else null);
-    const history = try renderStartsOut(srv, cx, input.messages, input.tools, thinking, effort, false, false, null, if (cap_on) &hist_rend else null);
+    const prompt_tools = input.renderedTools();
+    const prompt = try renderStartsOut(srv, cx, input.messages, prompt_tools, thinking, effort, true, input.explicit_off, if (marks) &message_starts else null, if (cap_on) &prompt_rend else null);
+    const history = try renderStartsOut(srv, cx, input.messages, prompt_tools, thinking, effort, false, false, null, if (cap_on) &hist_rend else null);
     var history_len: usize = 0;
     if (history.len > 0 and history.len < prompt.len and std.mem.eql(u32, prompt[0..history.len], history)) history_len = history.len;
     if (history_len == 0 and prompt.len > 1 and std.mem.eql(u32, history, prompt)) history_len = prompt.len - 1; // a template with no generation suffix
-    if (history_len > 0) history_len = continuedLen(srv, cx, input.messages, input.tools, thinking, effort, history, history_len);
+    if (history_len > 0) history_len = continuedLen(srv, cx, input.messages, prompt_tools, thinking, effort, history, history_len);
     // --vision: placeholders expanded to image tokens before the window, chunks and cache see it; no rewind kept
     if (try images.expandWithLimits(srv.info.vision, if (srv.config.vision_urls) images.Fetch.network(srv.io) else null, srv.text, cx, input.messages, prompt, history_len, srv.imageLimitsFor(input.image_bytes, input.image_picture), srv.imageCache())) |x| return .{ .ids = x.ids, .history_len = x.history_len, .images = x.images, .cache_key = x.cache_key, .frames = x.frames };
     // audio input: the rendered prompt with each clip's rows (audio.zig)
@@ -373,7 +375,7 @@ fn prepareFull(srv: *Server, cx: *Cx, input: chat.Input, thinking: bool, effort:
     const count = if (input.messages == .array) input.messages.array.len else 0;
     var rw_rend: model_text.Rendered = .{ .text = "" };
     var rw_ids: []const u32 = &.{};
-    const rewind_len = if (srv.info.prompt_cache) rewindLenOut(srv, cx, input.messages, count, input.tools, prompt, thinking, effort, if (cap_on) &rw_rend else null, if (cap_on) &rw_ids else null) else 0;
+    const rewind_len = if (srv.info.prompt_cache) rewindLenOut(srv, cx, input.messages, count, prompt_tools, prompt, thinking, effort, if (cap_on) &rw_rend else null, if (cap_on) &rw_ids else null) else 0;
     if (cap_on) if (capture) |c| {
         if (hist_rend.text.len > 0 and hist_rend.segments.len == 0 and history.len > 0) {
             c.hist_rend = hist_rend;

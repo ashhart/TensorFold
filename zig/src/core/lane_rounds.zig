@@ -182,6 +182,7 @@ fn round(h: *LaneHost, rd: Rounds) bool {
         did = true;
         runFinals(h);
     }
+    var stepped = false;
     if (h.core.activeCount() > 0) {
         did = true;
         const lt = @import("lane_trace.zig");
@@ -192,20 +193,30 @@ fn round(h: *LaneHost, rd: Rounds) bool {
             return true;
         };
         if (h.trace) |t| t.end(&traced);
+        stepped = true;
     }
     if (!join and h.finals.items.len > 0) {
         did = true;
+        // Flush already-decoding streams' newly sampled tokens before blocking on joiners'
+        // non-join final passes; skip keys still in `h.finals` so their jobs stay live (0117).
+        if (stepped) deliverReady(h, h.finals.items);
         runFinals(h);
     }
     const t2 = std.Io.Clock.awake.now(h.io).toNanoseconds();
+    deliverReady(h, &.{});
+    rd.vtable.after(rd.ctx, seconds(t1 - t0), seconds(t2 - t1));
+    return did;
+}
+
+/// Flushes newly emitted tokens (and finished streams) to their sinks; skips any job in `skip` so
+/// pointers held in `h.finals` stay live until `runFinals` consumes them.
+fn deliverReady(h: *LaneHost, skip: []const usize) void {
     var i: usize = 0;
     while (i < h.admitted.items.len) {
         const job = h.admitted.items[i];
-        if (job.started and h.deliver(job)) continue; // it left the list: the next job slid into slot i
+        if (job.started and std.mem.indexOfScalar(usize, skip, @intFromPtr(job)) == null and h.deliver(job)) continue; // it left the list: the next job slid into slot i
         i += 1;
     }
-    rd.vtable.after(rd.ctx, seconds(t1 - t0), seconds(t2 - t1));
-    return did;
 }
 
 /// A job whose piece failed: dropped and taken out of this round's finals (`drop` frees the job).

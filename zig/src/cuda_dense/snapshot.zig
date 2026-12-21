@@ -8,10 +8,49 @@ const pages = @import("pages.zig");
 pub const Saved = struct {
     at: u32,
     buf: cuda.DeviceBuffer,
+    async_pool: bool = false,
 };
 
+var pool_configured: std.atomic.Value(bool) = .init(false);
+
+/// Pre-warm the default CUDA mempool at startup so the first cold 8K/16K prompt-cache save
+/// pays 0 ms of Linux unified-memory OS first-touch page faults.
+pub fn warmPool(m: *const mdl.Model, stream: cuda.Stream) void {
+    const alloc_fn = m.d.mem_alloc_async orelse return;
+    const free_fn = m.d.mem_free_async orelse return;
+    if (!pool_configured.swap(true, .acq_rel)) {
+        m.d.retainDefaultMemPool(std.math.maxInt(u64));
+    }
+    var warm_mib: u64 = 2560;
+    if (std.c.getenv("TF_MEMPOOL_WARM_MIB")) |v| {
+        warm_mib = std.fmt.parseInt(u64, std.mem.span(v), 10) catch 2560;
+    }
+    if (warm_mib == 0) return;
+    const bytes: usize = @intCast(warm_mib * 1024 * 1024);
+    var ptr: cuda.abi.DevicePtr = 0;
+    if (alloc_fn(&ptr, bytes, stream.handle) != cuda.abi.success) return;
+    _ = m.d.api.cuMemsetD8Async(ptr, 0, bytes, stream.handle);
+    _ = free_fn(ptr, stream.handle);
+    stream.synchronize() catch {};
+    std.log.info("cuda_dense: pre-warmed async prompt-cache mempool ({d} MiB)", .{warm_mib});
+}
+
+fn fullBytes(m: *const mdl.Model, at: u32) u64 {
+    return @as(u64, at) * m.g.fullLayers() * 2 * m.g.kvRowElems() * 2;
+}
+
+fn swaKeepRows(m: *const mdl.Model, at: u32) usize {
+    if (m.g.swa_layers == 0) return 0;
+    return @min(@as(usize, at), m.g.swa_window);
+}
+
+fn swaBytes(m: *const mdl.Model, at: u32) u64 {
+    if (m.g.swa_layers == 0) return 0;
+    return @as(u64, swaKeepRows(m, at)) * m.g.swa_layers * 2 * m.g.kvRowElems() * 2;
+}
+
 fn stateBytes(m: *const mdl.Model, at: u32) u64 {
-    return @as(u64, at) * m.g.layers * 2 * m.g.kvWidth() * 2;
+    return fullBytes(m, at) + swaBytes(m, at);
 }
 
 fn blank(m: *const mdl.Model, at: u32) !*Saved {
@@ -22,11 +61,33 @@ fn blank(m: *const mdl.Model, at: u32) !*Saved {
     return saved;
 }
 
+fn blankAsync(m: *const mdl.Model, stream: cuda.Stream, at: u32) !*Saved {
+    if (at == 0 or at > m.context) return error.NotAtMark;
+    const alloc_fn = m.d.mem_alloc_async orelse return blank(m, at);
+    if (m.d.mem_free_async == null) return blank(m, at);
+    if (!pool_configured.swap(true, .acq_rel)) {
+        m.d.retainDefaultMemPool(std.math.maxInt(u64));
+    }
+    const len = stateBytes(m, at);
+    var ptr: cuda.abi.DevicePtr = 0;
+    const res = alloc_fn(&ptr, len, stream.handle);
+    if (res != cuda.abi.success) return blank(m, at);
+    const saved = try m.gpa.create(Saved);
+    errdefer {
+        if (m.d.mem_free_async) |free_fn| _ = free_fn(ptr, stream.handle);
+        m.gpa.destroy(saved);
+    }
+    saved.* = .{
+        .at = at,
+        .buf = .{ .d = m.d, .ptr = ptr, .len = len, .borrowed = true },
+        .async_pool = true,
+    };
+    return saved;
+}
+
 pub fn save(m: *const mdl.Model, stream: cuda.Stream, slot: usize, at: u32) !*Saved {
-    const saved = try blank(m, at);
-    errdefer m.gpa.destroy(saved);
-    errdefer saved.buf.free();
-    errdefer cuda.completion.drain(m.d, stream, "dense prefix save did not drain before freeing its buffer");
+    const saved = try blankAsync(m, stream, at);
+    errdefer drop(m, stream, saved);
     try transfer(m, stream, slot, saved, true);
     return saved;
 }
@@ -36,6 +97,13 @@ pub fn restore(m: *const mdl.Model, stream: cuda.Stream, slot: usize, saved: *co
 }
 
 pub fn drop(m: *const mdl.Model, stream: cuda.Stream, saved: *Saved) void {
+    if (saved.async_pool) {
+        if (m.d.mem_free_async) |free_fn| {
+            _ = free_fn(saved.buf.ptr, stream.handle);
+        }
+        m.gpa.destroy(saved);
+        return;
+    }
     cuda.completion.drain(m.d, stream, "dense prefix copies did not drain before freeing their buffer");
     saved.buf.free();
     m.gpa.destroy(saved);
@@ -46,6 +114,8 @@ fn transfer(m: *const mdl.Model, stream: cuda.Stream, slot: usize, saved: *const
     if (slot >= m.slots or at == 0 or at > m.context or at > m.caps[slot]) return error.NotAtMark;
     const table = m.ids[slot * m.perSlot() ..][0..pages.pagesOf(at)];
     const page_bytes = m.pageBytes();
+    const row_bytes: usize = m.g.kvRowElems() * 2;
+    const full_pitch: usize = pages.page_rows * row_bytes;
     for (table, 0..) |id, page| {
         const dev = m.arena + id * page_bytes;
         const kept = saved.buf.ptr + page * page_bytes;
@@ -54,18 +124,50 @@ fn transfer(m: *const mdl.Model, stream: cuda.Stream, slot: usize, saved: *const
         if (rows == pages.page_rows) {
             try m.d.check(m.d.api.cuMemcpyDtoDAsync_v2(dst, src, page_bytes, stream.handle), "cuMemcpyDtoDAsync");
         } else {
-            const row = m.g.kvWidth() * 2;
-            const full = pages.page_rows * row;
-            const partial = rows * row;
+            const partial = rows * row_bytes;
             const cp: cuda.abi.Memcpy2D = .{
                 .src = src,
                 .dst = dst,
-                .src_pitch = if (outward) full else partial,
-                .dst_pitch = if (outward) partial else full,
+                .src_pitch = if (outward) full_pitch else partial,
+                .dst_pitch = if (outward) partial else full_pitch,
                 .width = partial,
-                .height = 2 * m.g.layers,
+                .height = 2 * m.g.fullLayers(),
             };
             try m.d.check(m.d.api.cuMemcpy2DAsync_v2(&cp, stream.handle), "cuMemcpy2DAsync");
+        }
+    }
+    if (m.g.swa_layers > 0) {
+        const keep = swaKeepRows(m, at);
+        var pos: usize = @as(usize, at) - keep;
+        var kept_off: u64 = fullBytes(m, at);
+        const swa_page_bytes = m.swaPageBytes();
+        const swa_planes: usize = 2 * m.g.swa_layers;
+        const swa_table = m.swa_ids[slot * m.perSlot() ..];
+        while (pos < at) {
+            const pg = pos / pages.page_rows;
+            const row_in_pg = pos % pages.page_rows;
+            const take = @min(@as(usize, at) - pos, pages.page_rows - row_in_pg);
+            const dev_page = m.swa_arena + swa_table[pg] * swa_page_bytes;
+            const dev_off = dev_page + row_in_pg * row_bytes;
+            const kept_chunk = saved.buf.ptr + kept_off;
+            const chunk_bytes: u64 = @as(u64, take) * row_bytes * swa_planes;
+            if (row_in_pg == 0 and take == pages.page_rows) {
+                const src, const dst = if (outward) .{ dev_page, kept_chunk } else .{ kept_chunk, dev_page };
+                try m.d.check(m.d.api.cuMemcpyDtoDAsync_v2(dst, src, swa_page_bytes, stream.handle), "cuMemcpyDtoDAsync");
+            } else {
+                const slice_bytes = take * row_bytes;
+                const cp: cuda.abi.Memcpy2D = .{
+                    .src = if (outward) dev_off else kept_chunk,
+                    .dst = if (outward) kept_chunk else dev_off,
+                    .src_pitch = if (outward) full_pitch else slice_bytes,
+                    .dst_pitch = if (outward) slice_bytes else full_pitch,
+                    .width = slice_bytes,
+                    .height = swa_planes,
+                };
+                try m.d.check(m.d.api.cuMemcpy2DAsync_v2(&cp, stream.handle), "cuMemcpy2DAsync");
+            }
+            kept_off += chunk_bytes;
+            pos += take;
         }
     }
 }
@@ -105,8 +207,12 @@ pub fn Hooks(comptime D: type) type {
             }
 
             pub fn facts(t: *const D) [5]u64 {
-                // Layout version, logical layers, KV channels, page rows, and context.
-                return .{ 1, t.m.g.layers, t.m.g.kvWidth(), pages.page_rows, t.m.context };
+                // Layout version (with split SWA ring metadata when enabled), logical layers, KV row elems, page rows, and context.
+                const ver: u64 = if (t.m.g.swa_layers > 0)
+                    (2 | (@as(u64, t.m.g.swa_layers) << 16) | (@as(u64, t.m.g.swa_window) << 32))
+                else
+                    1;
+                return .{ ver, t.m.g.layers, t.m.g.kvRowElems(), pages.page_rows, t.m.context };
             }
         };
 
@@ -179,6 +285,9 @@ test "snapshots compact the tail of every K/V plane and restore into a different
     m.g.layers = 44;
     m.g.head_dim = 128;
     m.g.kv_heads = 8;
+    m.g.kv_row_elems = 0;
+    m.g.swa_layers = 0;
+    m.g.swa_window = 0;
     m.ids = &ids;
     m.caps = &caps;
     m.arena = 0x100000;
