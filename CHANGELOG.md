@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Prevent idle warm passes from evicting foreground prompt-cache states used after warm enqueue (#10974).
+
 - perf(nemochonk): double-buffer the DSA decode KV row, one threadgroup barrier per key (#10849). Thanks to @joshuaswarren.
 
 - Support pruned GLM MoE expert counts/EXL3 routed picks and harden DeepSeek-V4.1 historical tool namespaces and tool-result image ordering (#11008).
