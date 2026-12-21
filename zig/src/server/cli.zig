@@ -297,6 +297,11 @@ pub fn parse(a: Allocator, argv: []const []const u8, u: *Usage) error{ Usage, Ou
 
 /// One flag's own checks and its effect on `out`; a config file's entry is checked with it before the merge.
 pub fn one(a: Allocator, out: *Args, repeated: *Repeated, flag: Flag, value: ?[]const u8, u: *Usage) error{ Usage, OutOfMemory }!void {
+    if (value) |v| {
+        if (std.mem.eql(u8, flag.name, "--backend") and std.mem.eql(u8, v, "xdna2")) {
+            return fail(u, a, "--backend xdna2 requires an XDNA2 serving backend. TensorFold's ROCm backend uses AMD GPUs. Run `tensorfold device` to check this build's routes.", .{});
+        }
+    }
     // --profile names its own refusals (apply); other flags keep the table's generic invalid-choice line
     if (value) |v| if (flag.choices.len > 0 and !std.mem.eql(u8, flag.name, "--profile")) for (flag.choices) |c| {
         if (std.mem.eql(u8, c, v)) break;
