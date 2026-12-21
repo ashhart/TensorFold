@@ -6,7 +6,13 @@ pub fn family(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
     return b.createModule(.{ .root_source_file = b.path("zig/src/families/nemochonk/hip_family.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = imports });
 }
 
-pub fn host(b: *std.Build, core: *std.Build.Module, test_step: *std.Build.Step) void {
+pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, host_hip: *std.Build.Module, gpu_hip: *std.Build.Module, kernel_module: *std.Build.Module, test_step: *std.Build.Step) void {
+    host(b, host_hip.import_table.get("core").?, test_step);
+    kernels(b, kernel_module);
+    gpuTests(b, target, gpu_hip);
+}
+
+fn host(b: *std.Build, core: *std.Build.Module, test_step: *std.Build.Step) void {
     const m = b.createModule(.{
         .root_source_file = b.path("zig/src/families/nemochonk/hip_root.zig"),
         .target = b.graph.host,
@@ -19,14 +25,14 @@ pub fn host(b: *std.Build, core: *std.Build.Module, test_step: *std.Build.Step) 
 }
 
 /// The GPU kernel tests whose names hold "NemoChonk", alone: real-checkpoint ones run when TF_NEMOCHONK_EXL3 is set.
-pub fn kernels(b: *std.Build, kernel_module: *std.Build.Module) void {
+fn kernels(b: *std.Build, kernel_module: *std.Build.Module) void {
     const run = b.addRunArtifact(b.addTest(.{ .root_module = kernel_module, .filters = &.{"NemoChonk"} }));
     run.has_side_effects = true; // the checkpoint folder comes from the environment, which the step's cache does not see
     b.step("nemochonk-hip-kernel-test", "NemoChonk's HIP kernels against their host references (TF_NEMOCHONK_EXL3)").dependOn(&run.step);
 }
 
 /// The family's GPU checks on real weights (TF_NEMOCHONK_EXL3), run by nemochonk-hip-kernel-test with the kernels'.
-pub fn gpuTests(b: *std.Build, target: std.Build.ResolvedTarget, hip: *std.Build.Module) void {
+fn gpuTests(b: *std.Build, target: std.Build.ResolvedTarget, hip: *std.Build.Module) void {
     const m = b.createModule(.{
         .root_source_file = b.path("zig/src/families/nemochonk/hip_gpu_root.zig"),
         .target = target,
