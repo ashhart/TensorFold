@@ -3,6 +3,7 @@ const std = @import("std");
 const cuda = @import("cuda");
 const cfg_mod = @import("cuda_config.zig");
 const layout = @import("cuda_layout.zig");
+const tp = @import("cuda_tp.zig");
 
 const Config = cfg_mod.Config;
 const DeviceBuffer = cuda.DeviceBuffer;
@@ -16,6 +17,7 @@ pub const KvCache = struct {
     streams: usize,
     max_chunk_rows: usize,
     stream_bufs: []DeviceBuffer,
+    tp: ?*tp.Link = null, // rank 0 at --tp: its snapshot saves and restores go to the other ranks too
 
     /// Allocate `streams` chunk-safe verbatim BF16/FP16 KV caches for `context` tokens.
     pub fn init(

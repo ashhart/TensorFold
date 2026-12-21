@@ -202,7 +202,7 @@ pub fn main(init: std.process.Init) !void {
     if (model_dir.len == 0 or draft_dir.len == 0) return error.MissingModelDir;
 
     const t_load0 = std.Io.Clock.awake.now(io);
-    var wts = try mg.weights.loadEx(a, io, &drv, stream, &q4_ops, null, model_dir, false);
+    var wts = try mg.weights.loadEx(a, io, &drv, stream, &q4_ops, null, .{}, model_dir, false);
     defer wts.deinit();
     std.debug.print("[LOAD] Target {s}: {d:.2} GiB in {d:.1} ms (quant={s})\n", .{
         model_dir,
