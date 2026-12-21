@@ -289,10 +289,120 @@ test "the prefill mode joins the TP settings agreement: cuda_model sets family_s
     const t = std.testing;
     const src = @embedFile("cuda_model.zig");
     const from_env = std.mem.indexOf(u8, src, "m.tcfg = try tp.Config.fromEnv();") orelse return error.TestUnexpectedResult;
-    const mode = std.mem.indexOf(u8, src, "const prefill_mode = try @import(\"serve_knobs.zig\").prefillMode(") orelse return error.TestUnexpectedResult;
+    const mode = std.mem.indexOf(u8, src, "const prefill_mode = try @import(\"serve_knobs.zig\").prefillModeFor(") orelse return error.TestUnexpectedResult;
     const set = std.mem.indexOf(u8, src, "m.tcfg.family_settings = switch (prefill_mode)") orelse return error.TestUnexpectedResult;
     const open = std.mem.indexOf(u8, src, "m.session.open(&m.driver, m.tcfg, image)") orelse return error.TestUnexpectedResult;
-    try t.expect(from_env < mode and mode < set and set < open); // set after the env read, before the bootstrap that agrees on it
+    try t.expect(from_env < mode and mode < set and set < open);
     try t.expect(std.mem.indexOf(u8, src, "\"TF_DSV41_PREFILL=\" ++ @tagName(md)") != null);
-    try t.expect(std.mem.indexOf(u8, src, ".full => \"\"") != null); // full leaves the digest as upstream's default (the lever is off)
+    try t.expect(std.mem.indexOf(u8, src, ".full => \"\"") != null);
+}
+
+test "bit-exact served TTFT defaults: cone, pfDense, gm_v2, prefetchAhead respect EXL3 gating and opt-outs" {
+    const gm2 = @import("gm2pf.zig");
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const aa = arena.allocator();
+    var w = try widths(aa);
+    Fake.pairs = &.{};
+    defer Fake.pairs = &.{};
+    // Unset: EXL3 enables fused dense prefill, x3gm v2 (.one), exact cone prefill, and Engram prefetch-ahead
+    try testing.expect((try pk.pfDenseFor(aa, testing.io, &Fake.get, .exl3)) != null);
+    try testing.expectEqual(knob_types.GmMode.one, try gm2.modeFor(&Fake.get, .exl3, &w));
+    try testing.expect(try pk.prefetchAheadDefault(&Fake.get));
+    try testing.expectEqual(pk.PrefillMode.cone, try pk.prefillModeFor(&Fake.get, true, .verify, false, false, false));
+    // Release FP8 keeps EXL3-only knobs off by default so release admission never trips BadKnob
+    try testing.expect((try pk.pfDenseFor(aa, testing.io, &Fake.get, .release_fp8)) == null);
+    try testing.expectEqual(knob_types.GmMode.off, try gm2.modeFor(&Fake.get, .release_fp8, &w));
+    // Unsupported expert width disables default gm_v2 cleanly
+    try w.gm.put(aa, 0, .{ 1 << 12, 1 << 12 });
+    try testing.expectEqual(knob_types.GmMode.off, try gm2.modeFor(&Fake.get, .exl3, &w));
+    // Incompatible flags fall back auto prefill mode to .full (never tripping cone refusal)
+    try testing.expectEqual(pk.PrefillMode.full, try pk.prefillModeFor(&Fake.get, false, .verify, false, false, false));
+    try testing.expectEqual(pk.PrefillMode.full, try pk.prefillModeFor(&Fake.get, true, .prefill, false, false, false));
+    try testing.expectEqual(pk.PrefillMode.full, try pk.prefillModeFor(&Fake.get, true, .verify, true, false, false));
+    try testing.expectEqual(pk.PrefillMode.full, try pk.prefillModeFor(&Fake.get, true, .verify, false, true, false));
+    try testing.expectEqual(pk.PrefillMode.full, try pk.prefillModeFor(&Fake.get, true, .verify, false, false, true));
+    // Explicit opt-outs win over defaults
+    Fake.pairs = &.{
+        .{ "TF_DSV41_PF_DENSE", "0" },
+        .{ "TF_DSV41_GM_V2", "0" },
+        .{ "TF_DSV41_PREFETCH_AHEAD", "0" },
+        .{ "TF_DSV41_PREFILL", "full" },
+    };
+    try testing.expect((try pk.pfDenseFor(aa, testing.io, &Fake.get, .exl3)) == null);
+    try testing.expectEqual(knob_types.GmMode.off, try gm2.modeFor(&Fake.get, .exl3, &w));
+    try testing.expect(!(try pk.prefetchAheadDefault(&Fake.get)));
+    try testing.expectEqual(pk.PrefillMode.full, try pk.prefillModeFor(&Fake.get, true, .verify, false, false, false));
+    // Explicit EXL3-only knobs on release_fp8 still parse as on so cuda_format.checkKnobs refuses them
+    Fake.pairs = &.{ .{ "TF_DSV41_PF_DENSE", "fused" }, .{ "TF_DSV41_GM_V2", "1" } };
+    try testing.expect((try pk.pfDenseFor(aa, testing.io, &Fake.get, .release_fp8)) != null);
+    try testing.expectEqual(knob_types.GmMode.one, try gm2.modeFor(&Fake.get, .release_fp8, &w));
+    // Combined bit-exact defaults (cone + pfDense + gm_v2 + split KV) emit valid encoder and decoder programs
+    const cfg: Config = .{};
+    var w_ok = try widths(aa);
+    const pfd_def = knob_types.PfDense{};
+    const opts: block.Options = .{
+        .world = 2,
+        .rank = 0,
+        .pfd = &pfd_def,
+        .gm_v2 = .one,
+        .stash_rows = try @import("cone.zig").ring(&cfg),
+        .pool = .{ .comp_pages = 256, .ik_pages = 256, .pts = 160, .split = true },
+    };
+    var enc_layers: [21]u32 = undefined;
+    for (&enc_layers, 0..) |*l, i| l.* = @intCast(i);
+    var dec_layers: [20]u32 = undefined;
+    for (&dec_layers, 0..) |*l, i| l.* = @intCast(20 + i);
+    const enc_cs = try bp.emitReplay(aa, &cfg, &w_ok, opts, &enc_layers, 2048, 0, .encoder);
+    const dec_cs = try bp.emitCone(aa, &cfg, &w_ok, opts, &dec_layers, 1072, 32768 - 1072, 32768 - 2672);
+    try testing.expect(enc_cs.len > 0 and dec_cs.len > 0);
+}
+
+test "spark_b staged config with own_prefill=false and unset prefill env agrees on full and passes refuseUnsupported" {
+    const sys_env = @import("sys").env;
+    const cuda_stage = @import("cuda_stage.zig");
+    const pf = @import("forward_prefill.zig");
+    const names = [_][:0]const u8{
+        "TF_DSV41_PREFILL",
+        "TF_DSV41_OWN_PREFILL",
+        "TF_DSV41_PROMPT_TAIL",
+        "TF_DSV41_PF_4K",
+        "TF_DSV41_PF_TBO",
+        "TF_DSV41_BRANCHES",
+    };
+    for (names) |name| _ = sys_env.unsetenv(name);
+    defer for (names) |name| {
+        _ = sys_env.unsetenv(name);
+    };
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const aa = arena.allocator();
+    const cfg: Config = .{};
+    const w = try widths(aa);
+    const opts = @import("cuda_model.zig").Options{
+        .stage_rank = .spark_b,
+        .drafts = false,
+        .own_prefill = false,
+    };
+    try cuda_stage.validateOptions(opts);
+    const startup_mode = try pk.prefillModeFor(
+        &pk.env,
+        opts.own_prefill,
+        try pk.promptTail(&pk.env),
+        try pk.pf4k(&pk.env),
+        try pk.pfTbo(&pk.env),
+        cuda_stage.isStaged(opts),
+    );
+    try testing.expectEqual(pk.PrefillMode.full, startup_mode);
+    const backbone = try cuda_stage.backboneLayers(aa, &cfg, opts);
+    var f = @import("forward.zig").Forward.init(aa, &cfg, &w, .{ .world = 1, .rank = 0 }, undefined, undefined);
+    var state: pf.State = .{};
+    f.prefill_state = &state;
+    cuda_stage.configureForward(&f, backbone, opts);
+    try @import("serve_knobs_apply.zig").applyFor(&f, aa, testing.io, 0, opts.own_prefill);
+    try testing.expectEqual(startup_mode, pf.state(&f).mode);
+    try pf.refuseUnsupported(&f, opts.own_prefill, try pk.promptTail(&pk.env));
+    // Also verify legacy apply() respects f.stage_rank when called directly on a spark_b forward.
+    try @import("serve_knobs_apply.zig").apply(&f, aa, testing.io, 0);
+    try testing.expectEqual(pk.PrefillMode.full, pf.state(&f).mode);
 }

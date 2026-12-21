@@ -83,7 +83,7 @@ test "Snapshot state: failed page table publication restores the dirty range for
     }
     _ = env.unsetenv("TF_DSV41_KV_SKIP_CLEAN_SYNC");
     p.skip_clean_sync = try kv.device.skipCleanSyncOn();
-    try t.expect(!p.skip_clean_sync);
+    try t.expect(p.skip_clean_sync);
     mock.fail_copy = true;
     try t.expectError(error.NotReady, p.syncTables());
     try t.expectEqual(@as(u32, 0), slot.dirty_lo);
@@ -92,14 +92,14 @@ test "Snapshot state: failed page table publication restores the dirty range for
     try p.syncTables();
     try t.expect(slot.takeDirty() == null);
     try t.expectEqual(@as(i32, @intCast(slot.tableAt(0))), ht[0]);
-    // Default (unset) and explicit 0 keep synchronizing even when every slot is clean.
+    // Default (unset) skips clean syncs; explicit 0 keeps synchronizing even when every slot is clean.
     mock.fail_sync = true;
-    try t.expectError(error.NotReady, p.syncTables());
+    try p.syncTables();
     _ = env.setenv("TF_DSV41_KV_SKIP_CLEAN_SYNC", "0", 1);
     p.skip_clean_sync = try kv.device.skipCleanSyncOn();
     try t.expect(!p.skip_clean_sync);
     try t.expectError(error.NotReady, p.syncTables());
-    // Enabled (=1) skips clean syncs, keeps slot bounds checks, and preserves/drains dirty retries.
+    // Explicit =1 also skips clean syncs, keeps slot bounds checks, and preserves/drains dirty retries.
     _ = env.setenv("TF_DSV41_KV_SKIP_CLEAN_SYNC", "1", 1);
     p.skip_clean_sync = try kv.device.skipCleanSyncOn();
     try t.expect(p.skip_clean_sync);
