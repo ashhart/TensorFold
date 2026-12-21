@@ -38,6 +38,23 @@ pub const Plan = struct {
         return p.g.linear + p.g.attention;
     }
 
+    /// Check a decoder-validated manifest's complete layout before reserving receiver state.
+    pub fn checkManifest(p: Plan, m: manifest.Manifest) !void {
+        if (m.first_token != 0 or m.prompt_tokens != p.at or m.block_size != p.block) return error.HybridBlock;
+        if (m.layers.len != p.layers()) return error.HybridLayer;
+        for (m.layers) |*layer| {
+            const w = p.which(layer.index) orelse return error.HybridLayer;
+            if (!p.fitsLayer(w, layer)) return error.HybridLayer;
+        }
+    }
+
+    fn fitsLayer(p: Plan, w: Which, layer: *const manifest.Layer) bool {
+        if (!w.attention) return layer.kind == .recurrent and ourParts(p, layer.parts);
+        return layer.kind == .attention and layer.dtype == .bfloat16 and
+            layer.heads == p.g.kv_heads and layer.total_heads == p.g.kv_heads and layer.head_size == p.s.head_dim and
+            std.mem.eql(u64, layer.shape, &p.pageShape()) and std.mem.eql(manifest.Dim, layer.dims, &page_dims);
+    }
+
     /// Model layer `index` as linear layer n or attention layer n; null past the model's layers.
     pub fn which(p: Plan, index: u32) ?Which {
         if (index >= p.layers()) return null;
@@ -132,17 +149,14 @@ pub const Landing = struct {
         var p = d.plan;
         p.order = .neutral;
         const w = p.which(layer.index) orelse return error.HybridLayer;
+        if (!p.fitsLayer(w, layer)) return error.HybridLayer;
         if (!w.attention) {
-            if (layer.kind != .recurrent or !ourParts(p, layer.parts)) return error.HybridLayer;
             if (rows != 1 or row_start > 1) return error.HybridFrame;
             const len = if (row_start == 0) p.g.rec_bytes else p.g.conv_bytes;
             if (bytes.len != len) return error.HybridFrame;
             const off = p.partOff(w.n, @intCast(row_start));
             @memcpy(d.image[@intCast(off)..][0..bytes.len], bytes);
         } else {
-            const shape = p.pageShape();
-            if (layer.kind != .attention or layer.dtype != .bfloat16) return error.HybridLayer;
-            if (!std.mem.eql(u64, layer.shape, &shape) or !std.mem.eql(manifest.Dim, layer.dims, &page_dims)) return error.HybridLayer;
             if (rows == 0 or rows > p.blocks() or row_start > p.blocks() - rows) return error.HybridFrame;
             const inner = @as(u64, p.block) * p.g.row_bytes;
             const outer = 2 * @as(u64, p.g.kv_heads);
