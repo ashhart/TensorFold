@@ -22,13 +22,20 @@ pub const Weights = struct {
     digest: bool = true,
     pair_stacks: ?bool = null,
     driver: ?*const cuda.Driver = null,
-    source: cuda.copy_source.Stage = .{},
+    sources: [2]cuda.copy_source.Stage = .{ .{}, .{} },
+    slot: u1 = 0,
+    pipeline: bool = false,
     dirty: bool = false,
     poisoned: bool = false,
-    fn finish(w: *Weights) !void {
+    pub fn finish(w: *Weights) !void {
         if (w.dirty) try w.driver.?.synchronize();
         w.dirty = false;
-        try w.source.close();
+        var first_err: ?anyerror = null;
+        for (&w.sources) |*s| s.close() catch |e| if (first_err == null) {
+            first_err = e;
+        };
+        w.slot = 0;
+        if (first_err) |e| return e;
     }
     /// Failure leaves every owner intact. The caller must retain Weights and Driver and retry close after recovery.
     pub fn close(w: *Weights) !void {
@@ -73,7 +80,7 @@ pub const Weights = struct {
         for (b.out.items, 0..) |n, i| if (!paired.contains(i)) {
             try w.transfer(d, &.{n});
         };
-        try w.finish();
+        if (!w.pipeline) try w.finish();
     }
     fn transfer(w: *Weights, d: *const cuda.Driver, items: []const named.Named) !void {
         var total: usize = 0;
@@ -111,10 +118,12 @@ pub const Weights = struct {
             var from: usize = 0;
             while (from < n.bytes.len) {
                 const len = @min(n.bytes.len - from, @import("host_stage.zig").upload_chunk);
-                const copy = try w.source.take(d, len);
+                const s = &w.sources[if (w.pipeline) w.slot else 0];
+                const copy = try s.take(d, len);
                 @memcpy(copy, n.bytes[from..][0..len]);
                 w.dirty = true;
-                try w.source.copyTo(buf, offset + from, .{ .d = d, .handle = null });
+                try s.copyTo(buf, offset + from, .{ .d = d, .handle = null });
+                if (w.pipeline) w.slot ^= 1;
                 from += len;
             }
             offset += n.bytes.len;
@@ -140,32 +149,104 @@ pub fn admitExpertWidths(lo: u32, hi: u32) !void {
 // This adapter executes the chain's mul1 tiled route. The shared loader still represents all T20 codebooks.
 pub fn load(w: *Weights, d: *const cuda.Driver, io: std.Io, cfg: *const @import("config.zig").Config, pack: *const @import("pack.zig").Pack, plan: *const @import("plan.zig").Plan) !void {
     try admitPlan(io, cfg, pack, plan);
-    var b: named.Builder = .{ .gpa = w.gpa, .io = io, .pack = pack };
+    const readers = try @import("core").checkpoint_read_ahead.readers();
+    const prefetch = if (@import("core").direct_io.enabled()) 0 else readers;
+    var b: named.Builder = .{ .gpa = w.gpa, .io = io, .pack = pack, .readers = if (readers > 0) @min(readers, 8) else 8 };
     defer b.deinit();
-    try @import("cuda_load_prefetch.zig").all(&b, plan, cfg, try @import("core").checkpoint_read_ahead.optInReaders());
+    try @import("cuda_load_prefetch.zig").all(&b, plan, cfg, prefetch);
     try w.upload(d, &b);
     @import("core").checkpoint.cache.files(io, pack.dir, pack.files.items);
 }
-fn admitGroup(pack: *const @import("pack.zig").Pack, io: std.Io, group: @import("plan.zig").GroupPlan) !void {
+fn admitGroup(pack: *const @import("pack.zig").Pack, io: std.Io, group: @import("plan.zig").GroupPlan, scratch: *@import("pack_read.zig").Scratch, scratch_gpa: std.mem.Allocator) !void {
     if (group.form != .exl3) return; // release forms: dtypes, shapes and 32-blocks checked when planned (plan_release.zig)
-    try admitWidth(try pack.codebook(io, group.prefix), group.form.exl3.part.group.k2());
+    try admitWidth(try pack.codebookScratch(io, group.prefix, scratch, scratch_gpa), group.form.exl3.part.group.k2());
     if (std.mem.indexOfScalar(u32, &cuda.qlinear.block.dense.linear_k2s, group.form.exl3.part.group.k2()) == null)
         return error.UnsupportedCudaWidth;
+}
+
+fn admitExpertsParallel(io: std.Io, pack: *const @import("pack.zig").Pack, layers: []const @import("plan.zig").LayerPlan) !void {
+    const reads = @import("pack_read.zig");
+    const Ctx = struct {
+        io: std.Io,
+        pack: *const @import("pack.zig").Pack,
+        layers: []const @import("plan.zig").LayerPlan,
+        next: std.atomic.Value(usize) = std.atomic.Value(usize).init(0),
+        failed: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
+        err_lock: std.atomic.Mutex = .unlocked,
+        first_err: ?anyerror = null,
+
+        fn record(self: *@This(), err: anyerror) void {
+            self.failed.store(true, .release);
+            while (!self.err_lock.tryLock()) std.atomic.spinLoopHint();
+            defer self.err_lock.unlock();
+            if (self.first_err == null) self.first_err = err;
+        }
+
+        fn run(self: *@This()) void {
+            var scratch: reads.Scratch = .{};
+            defer scratch.deinit(std.heap.page_allocator);
+            while (!self.failed.load(.acquire)) {
+                const li = self.next.fetchAdd(1, .monotonic);
+                if (li >= self.layers.len) break;
+                for (self.layers[li].experts) |projection| switch (projection.form) {
+                    .exl3 => |x| for (x.prefixes, x.parts) |prefix, part| {
+                        if (self.failed.load(.acquire)) return;
+                        const cb = self.pack.codebookScratch(self.io, prefix, &scratch, std.heap.page_allocator) catch |e| {
+                            self.record(e);
+                            return;
+                        };
+                        admitWidth(cb, part.group.k2()) catch |e| {
+                            self.record(e);
+                            return;
+                        };
+                        admitExpertWidths(part.group.k2(), part.group.k2()) catch |e| {
+                            self.record(e);
+                            return;
+                        };
+                    },
+                    .mxfp4, .tfq6 => {},
+                };
+            }
+        }
+    };
+    var ctx: Ctx = .{ .io = io, .pack = pack, .layers = layers };
+    const nw: usize = @min(@as(usize, 8), layers.len);
+    var threads: [8]std.Thread = undefined;
+    var spawned: usize = 0;
+    defer for (threads[0..spawned]) |thr| thr.join();
+    for (0..nw) |i| {
+        threads[i] = std.Thread.spawn(.{}, Ctx.run, .{&ctx}) catch |e| {
+            ctx.record(e);
+            break;
+        };
+        spawned += 1;
+    }
+    for (threads[0..spawned]) |thr| thr.join();
+    spawned = 0;
+    if (ctx.first_err) |e| return e;
 }
 
 pub fn admitPlan(io: std.Io, cfg: *const @import("config.zig").Config, pack: *const @import("pack.zig").Pack, plan: *const @import("plan.zig").Plan) !void {
     try cfg.validateRelease();
     if (plan.leftovers.len != 0 or pack.missing != 0) return error.UnclaimedTensor;
+    var scratch: @import("pack_read.zig").Scratch = .{};
+    defer scratch.deinit(std.heap.page_allocator);
     for (plan.layers) |layer| {
-        for (layer.groups) |group| try admitGroup(pack, io, group);
-        for (layer.experts) |projection| switch (projection.form) {
-            .exl3 => |x| for (x.prefixes, x.parts) |prefix, part| {
-                try admitWidth(try pack.codebook(io, prefix), part.group.k2());
-                try admitExpertWidths(part.group.k2(), part.group.k2());
-            },
-            .mxfp4, .tfq6 => {},
-        };
+        for (layer.groups) |group| try admitGroup(pack, io, group, &scratch, std.heap.page_allocator);
     }
-    if (plan.head) |group| try admitGroup(pack, io, group);
-    if (plan.dspark) |draft| try admitGroup(pack, io, draft.main_proj);
+    if (plan.layers.len >= 4 and pack.bound == null and pack.handles.items.len > 0) {
+        try admitExpertsParallel(io, pack, plan.layers);
+    } else {
+        for (plan.layers) |layer| {
+            for (layer.experts) |projection| switch (projection.form) {
+                .exl3 => |x| for (x.prefixes, x.parts) |prefix, part| {
+                    try admitWidth(try pack.codebookScratch(io, prefix, &scratch, std.heap.page_allocator), part.group.k2());
+                    try admitExpertWidths(part.group.k2(), part.group.k2());
+                },
+                .mxfp4, .tfq6 => {},
+            };
+        }
+    }
+    if (plan.head) |group| try admitGroup(pack, io, group, &scratch, std.heap.page_allocator);
+    if (plan.dspark) |draft| try admitGroup(pack, io, draft.main_proj, &scratch, std.heap.page_allocator);
 }
