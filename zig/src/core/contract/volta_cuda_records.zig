@@ -71,6 +71,21 @@ pub const sm70 = [_]CudaRecord{
     .{ .launch = .{ .name = "sample volta tf_penalize_rows", .symbol = "tf_penalize_rows", .image = "sample", .threads = 256, .min_sm = 70, .max_sm = 70 }, .usage = none },
     .{ .launch = .{ .name = "sample volta tf_topk_slices", .symbol = "tf_topk_slices", .image = "sample", .threads = 256, .min_sm = 70, .max_sm = 70 }, .usage = none },
     .{ .launch = .{ .name = "sample volta tf_topk_merge", .symbol = "tf_topk_merge", .image = "sample", .threads = 256, .min_sm = 70, .max_sm = 70 }, .usage = none },
+    // sioq_hsq4: portable sm_70+ HSQ4_GAUSS_G16 decode, prefill, quant, and MoE kernels
+    .{ .launch = .{ .name = "sioq_hsq4_decode volta tf_sioq_hsq4_g16_decode_m1_blk128", .symbol = "tf_sioq_hsq4_g16_decode_m1_blk128", .image = "sioq_hsq4_decode", .threads = 128, .min_sm = 70, .max_sm = 70 }, .usage = none },
+    .{ .launch = .{ .name = "sioq_hsq4_decode volta tf_sioq_hsq4_g16_decode_m1_rot", .symbol = "tf_sioq_hsq4_g16_decode_m1_rot", .image = "sioq_hsq4_decode", .threads = 128, .min_sm = 70, .max_sm = 70 }, .usage = none },
+    .{ .launch = .{ .name = "sioq_hsq4_decode volta tf_sioq_hsq4_g16_decode_m4_blk128", .symbol = "tf_sioq_hsq4_g16_decode_m4_blk128", .image = "sioq_hsq4_decode", .threads = 128, .min_sm = 70, .max_sm = 70 }, .usage = none },
+    .{ .launch = .{ .name = "sioq_hsq4_decode volta tf_sioq_hsq4_g16_decode_m4_rot", .symbol = "tf_sioq_hsq4_g16_decode_m4_rot", .image = "sioq_hsq4_decode", .threads = 128, .min_sm = 70, .max_sm = 70 }, .usage = none },
+    .{ .launch = .{ .name = "sioq_hsq4_decode volta tf_sioq_hsq4_g16_decode_m8_blk128", .symbol = "tf_sioq_hsq4_g16_decode_m8_blk128", .image = "sioq_hsq4_decode", .threads = 128, .min_sm = 70, .max_sm = 70 }, .usage = none },
+    .{ .launch = .{ .name = "sioq_hsq4_decode volta tf_sioq_hsq4_g16_decode_m8_rot", .symbol = "tf_sioq_hsq4_g16_decode_m8_rot", .image = "sioq_hsq4_decode", .threads = 128, .min_sm = 70, .max_sm = 70 }, .usage = none },
+    .{ .launch = .{ .name = "sioq_hsq4_moe volta tf_sioq_hsq4_moe_down", .symbol = "tf_sioq_hsq4_moe_down", .image = "sioq_hsq4_moe", .threads = 128, .min_sm = 70, .max_sm = 70 }, .usage = none },
+    .{ .launch = .{ .name = "sioq_hsq4_moe volta tf_sioq_hsq4_moe_gate_up_swiglu", .symbol = "tf_sioq_hsq4_moe_gate_up_swiglu", .image = "sioq_hsq4_moe", .threads = 128, .min_sm = 70, .max_sm = 70 }, .usage = none },
+    .{ .launch = .{ .name = "sioq_hsq4_prefill volta tf_sioq_hsq4_g16_prefill_blk128", .symbol = "tf_sioq_hsq4_g16_prefill_blk128", .image = "sioq_hsq4_prefill", .threads = 256, .min_sm = 70, .max_sm = 70 }, .usage = none },
+    .{ .launch = .{ .name = "sioq_hsq4_prefill volta tf_sioq_hsq4_g16_prefill_rot", .symbol = "tf_sioq_hsq4_g16_prefill_rot", .image = "sioq_hsq4_prefill", .threads = 256, .min_sm = 70, .max_sm = 70 }, .usage = none },
+    .{ .launch = .{ .name = "sioq_hsq4_quant volta tf_sioq_bcast_row_scales", .symbol = "tf_sioq_bcast_row_scales", .image = "sioq_hsq4_quant", .threads = 256, .min_sm = 70, .max_sm = 70 }, .usage = none },
+    .{ .launch = .{ .name = "sioq_hsq4_quant volta tf_sioq_bf16_fwht_quant_i8", .symbol = "tf_sioq_bf16_fwht_quant_i8", .image = "sioq_hsq4_quant", .threads = 128, .min_sm = 70, .max_sm = 70 }, .usage = none },
+    .{ .launch = .{ .name = "sioq_hsq4_quant volta tf_sioq_f32_fwht_quant_i8", .symbol = "tf_sioq_f32_fwht_quant_i8", .image = "sioq_hsq4_quant", .threads = 128, .min_sm = 70, .max_sm = 70 }, .usage = none },
+    .{ .launch = .{ .name = "sioq_hsq4_quant volta tf_sioq_f32_to_out", .symbol = "tf_sioq_f32_to_out", .image = "sioq_hsq4_quant", .threads = 256, .min_sm = 70, .max_sm = 70 }, .usage = none },
 };
 
 test "volta sm_70 Gate 5 records: unique names and symbols, exact sm_70 bounds, and p256_ids shared budget" {

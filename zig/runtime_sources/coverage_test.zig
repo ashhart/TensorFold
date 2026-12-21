@@ -16,6 +16,7 @@ const exclusions = [_]Exclusion{
     .{ .path = "kernel_sources.packed_metallib", .reason = "prebuilt binary bytes, not a runtime source export" },
     .{ .path = "kernel_sources.rms_row", .reason = "include-only fragment inlined into ops/embed_norm and glm_glue; never compiled alone" },
     .{ .path = "kernel_sources.core_w4a8_nax", .reason = "isolated W4A8/W8A8 NAX operators with no engine loader yet; register them once one serves them" },
+    .{ .path = "kernel_sources.core_sioq_hi6_lut64", .reason = "SiOQ v0.9.8 kernels consumed by PRs #11011, #11012, #11013, and #11017; register once a consumer lands" },
     .{ .path = "kernel_sources.nemotron_paged.glue_names", .reason = "pipeline symbols, not Metal source" },
     .{ .path = "kernel_sources.nemotron_paged.partial_names", .reason = "pipeline symbols, not Metal source" },
     .{ .path = "kernel_sources.nemotron_paged.tree_name", .reason = "pipeline symbol, not Metal source" },
