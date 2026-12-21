@@ -12,7 +12,12 @@ pub const BudgetPolicy = budget.BudgetPolicy;
 pub const Candidate = budget.Candidate;
 pub const allocateStreamBudget = budget.allocateStreamBudget;
 pub const pruneToTree = budget.pruneToTree;
+pub const StairKnot = budget.StairKnot;
+pub const StairTable = budget.StairTable;
+pub const StaircutPolicy = budget.StaircutPolicy;
+pub const cutToStaircase = budget.cutToStaircase;
 
 comptime {
     _ = @import("draft_tree_budget_test.zig");
+    _ = @import("staircut_test.zig");
 }

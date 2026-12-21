@@ -15,6 +15,7 @@ pub const BudgetError = error{
     DepthExceeded,
     DuplicateCandidateId,
     OutputTooSmall,
+    InvalidStairTable,
 };
 
 pub const DrafterStats = struct {
@@ -67,6 +68,53 @@ pub const BudgetPolicy = struct {
         if (self.max_tree_nodes == 0 or self.max_tree_nodes > spec.MAX_TREE_NODES or
             self.max_depth == 0 or self.max_depth > 16 or self.max_batch_verify_tokens == 0 or
             self.min_branch_score_bps > 10000 or self.backoff_reject_threshold == 0)
+            return error.InvalidPolicy;
+    }
+};
+
+pub const StairKnot = struct {
+    /// The row count at which this measured verify price starts (1 = the root-only verify).
+    rows: u16,
+    /// Measured verify cost, valid from `rows` until the next knot.
+    nanos: u64,
+};
+
+/// A measured, stepwise table of verify cost by tree rows: flat across a tile, jumping at the knots.
+pub const StairTable = struct {
+    knots: []const StairKnot,
+
+    pub fn validate(self: StairTable) BudgetError!void {
+        if (self.knots.len == 0 or self.knots[0].rows == 0) return error.InvalidStairTable;
+        for (self.knots[1..], 0..) |knot, i| {
+            if (knot.rows <= self.knots[i].rows) return error.InvalidStairTable;
+        }
+    }
+
+    /// Stepwise lookup: below the first knot pays its price, past the last knot the measured cost stays flat.
+    pub fn cost(self: StairTable, rows: u16) u64 {
+        var price: u64 = if (self.knots.len == 0) 0 else self.knots[0].nanos;
+        for (self.knots) |knot| {
+            if (rows < knot.rows) break;
+            price = knot.nanos;
+        }
+        return price;
+    }
+};
+
+pub const StaircutPolicy = struct {
+    max_tree_nodes: u16 = 64,
+    max_depth: u16 = 16,
+    min_branch_score_bps: u16 = 0,
+    /// The router's online-learned scale on each node's q, capped at 1.0 (10000 bps).
+    calibration_bps: u16 = 10000,
+    /// The round's fixed prices beyond verify: what drafting the candidates cost.
+    draft_ns: u64 = 0,
+    commit_ns: u64 = 0,
+
+    pub fn validate(self: StaircutPolicy) BudgetError!void {
+        if (self.max_tree_nodes == 0 or self.max_tree_nodes > spec.MAX_TREE_NODES or
+            self.max_depth == 0 or self.max_depth > 16 or
+            self.min_branch_score_bps > 10000 or self.calibration_bps > 10000)
             return error.InvalidPolicy;
     }
 };
@@ -216,4 +264,112 @@ pub fn pruneToTree(
     if (out_nodes.len < count) return error.OutputTooSmall;
     @memcpy(out_nodes[0..count], selected[0..count]);
     return count;
+}
+
+const Admitted = struct {
+    candidate: Candidate,
+    parent: u16, // position in the admitted sequence; the root sits at 0
+    path_bps: u32, // uncalibrated path probability: the product of ancestor scores
+};
+
+// Admission order is canonical: higher own score first, then smaller candidate id.
+fn admissionBefore(a: Candidate, b: Candidate) bool {
+    if (a.score_bps != b.score_bps) return a.score_bps > b.score_bps;
+    return a.id < b.id;
+}
+
+/// Emits `id` and its ancestors root-first, aliasing a token an earlier drafter emitted under the same parent.
+fn emitChain(
+    candidates: []const Candidate,
+    admitted: *[spec.MAX_TREE_NODES]Admitted,
+    count: *u16,
+    cap: u16,
+    id: u16,
+) ?u16 {
+    for (admitted[0..count.*], 0..) |entry, i| {
+        if (entry.candidate.id == id) return @intCast(i);
+    }
+    const candidate = find(candidates, id) catch return null;
+    const parent: u16 = if (candidate.parent_idx == 0) 0 else emitChain(candidates, admitted, count, cap, candidate.parent_idx) orelse return null;
+    for (admitted[1..count.*], 1..) |entry, i| {
+        if (entry.parent == parent and entry.candidate.token_id == candidate.token_id) return @intCast(i);
+    }
+    if (count.* >= cap) return null;
+    const path_bps = @as(u64, admitted[parent].path_bps) * candidate.score_bps / 10000;
+    admitted[count.*] = .{ .candidate = candidate, .parent = parent, .path_bps = @intCast(path_bps) };
+    count.* += 1;
+    return count.* - 1;
+}
+
+/// StairCut, clean-room from the CC BY 4.0 paper: keep the prefix maximizing (1+min(sum_q,kept))/(verify+draft+commit).
+pub fn cutToStaircase(
+    policy: StaircutPolicy,
+    table: StairTable,
+    candidates: []const Candidate,
+    out_nodes: []TreeNode,
+) BudgetError!u16 {
+    try policy.validate();
+    try table.validate();
+    const view: BudgetPolicy = .{
+        .max_tree_nodes = policy.max_tree_nodes,
+        .max_depth = policy.max_depth,
+        .max_batch_verify_tokens = policy.max_tree_nodes,
+        .min_branch_score_bps = policy.min_branch_score_bps,
+    };
+    const root = try validateCandidates(view, candidates);
+
+    var admitted: [spec.MAX_TREE_NODES]Admitted = undefined;
+    admitted[0] = .{ .candidate = root, .parent = 0, .path_bps = 10000 };
+    var count: u16 = 1;
+
+    var after: ?Candidate = null;
+    while (count < policy.max_tree_nodes) {
+        var top: [spec.MAX_TREE_NODES - 1]Candidate = undefined;
+        var top_count: usize = 0;
+        for (candidates) |candidate| {
+            if (candidate.id == 0 or candidate.score_bps < policy.min_branch_score_bps) continue;
+            if (after) |previous| if (!admissionBefore(previous, candidate)) continue;
+            var slot: usize = top_count;
+            while (slot > 0 and admissionBefore(candidate, top[slot - 1])) : (slot -= 1) {}
+            if (slot == top.len) continue;
+            if (top_count < top.len) top_count += 1;
+            var i: usize = top_count - 1;
+            while (i > slot) : (i -= 1) top[i] = top[i - 1];
+            top[slot] = candidate;
+        }
+        if (top_count == 0) break;
+        for (top[0..top_count]) |candidate| {
+            if (count >= policy.max_tree_nodes) break;
+            _ = emitChain(candidates, &admitted, &count, policy.max_tree_nodes, candidate.id);
+        }
+        after = top[top_count - 1];
+    }
+
+    var sum_q: u64 = 0;
+    var best_n: u16 = 1;
+    var best_num: u128 = 10000;
+    var best_den: u128 = @as(u128, table.cost(1)) + policy.draft_ns + policy.commit_ns;
+    var n: u16 = 1;
+    while (n < count) : (n += 1) {
+        const q_bps: u64 = @min(10000, @as(u64, admitted[n].path_bps) * policy.calibration_bps / 10000);
+        sum_q += q_bps;
+        const expected_bps: u128 = 10000 + @min(sum_q, @as(u64, n) * 10000);
+        const price: u128 = @as(u128, table.cost(n + 1)) + policy.draft_ns + policy.commit_ns;
+        if (expected_bps * best_den > best_num * price) {
+            best_num = expected_bps;
+            best_den = price;
+            best_n = n + 1;
+        }
+    }
+
+    if (out_nodes.len < best_n) return error.OutputTooSmall;
+    for (admitted[0..best_n], 0..) |entry, i| {
+        out_nodes[i] = .{
+            .token_id = entry.candidate.token_id,
+            .parent_idx = entry.parent,
+            .drafter_kind = entry.candidate.drafter_kind,
+            .score_bps = entry.candidate.score_bps,
+        };
+    }
+    return best_n;
 }
