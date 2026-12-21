@@ -12,22 +12,23 @@ INTEGER_BPW: Tuple[float, ...] = (2.0, 3.0, 4.0, 5.0, 6.0, 8.0)
 ROLE_SENSITIVITY: Dict[str, float] = {
     "head": 4.0,
     "attn": 1.8,
+    "mamba": 1.6,
     "mlp": 1.1,
     "expert": 0.65,
     "other": 1.0,
 }
 
 _SKIP_SUBSTRINGS = (
-    "norm", "ln_", "layernorm", "rmsnorm", "embed_tokens", "tok_embeddings", "wte", "wpe",
-    "rotary_emb", "inv_freq", "vision_model", "vision_tower", "visual.", "multi_modal_projector",
-    "mm_projector", "ngram_embedding", "ple_embedding", "shared_expert_gate", "hyper_connection",
-    "block_inject_weight", "input_mix_weight", "in_proj_a", "in_proj_b", "indexer.",
+    "norm", "ln_", "layernorm", "rmsnorm", "embed_tokens", "tok_embeddings", "backbone.embeddings",
+    "wte", "wpe", "rotary_emb", "inv_freq", "vision_model", "vision_tower", "visual.",
+    "multi_modal_projector", "mm_projector", "ngram_embedding", "ple_embedding", "shared_expert_gate",
+    "hyper_connection", "block_inject_weight", "input_mix_weight", "in_proj_a", "in_proj_b", "indexer.",
     "patch_embed", "pos_embed", "gate_kernel", "router_bias", "mtp.",
 )
 
 _ROUTER_RE = re.compile(r"(?:^|\.)(?:router|gate|block_sparse_moe\.gate|mlp\.gate)\.weight$")
 _STACKED_EXPERT_RE = re.compile(
-    r"^(?P<base>.*\.experts)\.(?P<proj>gate_up_proj|down_proj|gate_proj|up_proj|w1|w2|w3)(?:\.weight)?$"
+    r"^(?P<base>.*\.(?:experts|switch_mlp))\.(?P<proj>gate_up_proj|down_proj|gate_proj|up_proj|fc1|fc2|w1|w2|w3)(?:\.weight)?$"
 )
 _ERGO_EXPERT_RE = re.compile(r"^(?P<base>.*layers\.\d+\.feed_forward\.(?:up_proj|down_proj))$")
 _HEAD_RE = re.compile(r"(?:^|\.)(?:lm_head|embed_out|output)(?:\.weight)?$")
@@ -50,7 +51,10 @@ def moe_group_key(name: str) -> Optional[str]:
 _ATTN_RE = re.compile(
     r"(?:self_attn|attn\.|attention\.(?:wqkv|wo)|(?:^|\.)(?:q|k|v|o|qkv|wq|wk|wv|wo|q_a|q_b|kv_a|kv_b)_proj)"
 )
-_MLP_RE = re.compile(r"(?:mlp\.|feed_forward\.|(?:^|\.)(?:gate|up|down|gate_up|fc1|fc2|w1|w2|w3)_proj)")
+_MAMBA_RE = re.compile(r"(?:^|\.)mixer\.(?:in_proj|out_proj)$")
+_MLP_RE = re.compile(
+    r"(?:mlp\.|feed_forward\.|shared_experts\.|(?:^|\.)(?:gate|up|down|gate_up|fc1|fc2|w1|w2|w3)_proj)"
+)
 
 
 def pad128(dim: int) -> int:
@@ -81,7 +85,7 @@ def snap_bpw(bits: float, codebook: str = "mul1") -> float:
 
 
 def classify_layer(name: str) -> str:
-    """Classify a linear layer name into head, expert, attn, mlp, or other."""
+    """Classify a linear layer name into head, expert, attn, mamba, mlp, or other."""
     clean = name[:-7] if name.endswith(".weight") else name
     if _HEAD_RE.search(clean):
         return "head"
@@ -89,6 +93,8 @@ def classify_layer(name: str) -> str:
         return "expert"
     if _ATTN_RE.search(clean):
         return "attn"
+    if _MAMBA_RE.search(clean):
+        return "mamba"
     if _MLP_RE.search(clean):
         return "mlp"
     return "other"
@@ -235,6 +241,7 @@ class BitBudgetPlanner:
         codebook: str = "mul1",
         head_bits: Optional[float] = None,
         attn_bits: Optional[float] = None,
+        mamba_bits: Optional[float] = None,
         mlp_bits: Optional[float] = None,
         expert_bits: Optional[float] = None,
         rules: Sequence[Tuple[str, float]] = (),
@@ -248,6 +255,7 @@ class BitBudgetPlanner:
         for role, val in (
             ("head", head_bits),
             ("attn", attn_bits),
+            ("mamba", mamba_bits),
             ("mlp", mlp_bits),
             ("expert", expert_bits),
         ):

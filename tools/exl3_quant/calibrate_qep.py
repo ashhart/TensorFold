@@ -1,7 +1,7 @@
 """GPU-accelerated Gram accumulation (MLX / PyTorch CUDA & MPS) and sequential QEP calibration."""
 from __future__ import annotations
 
-from typing import Any, Callable, Dict, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 try:
     import numpy as _np
@@ -32,7 +32,11 @@ def gpu_gram_f64(activations: Any, k: int) -> Tuple[Any, int]:
         with torch.no_grad():
             if t2.device.type in ("cuda", "mps"):
                 x_f32 = t2.float()
-                gram = torch.mm(x_f32.t(), x_f32).to(device="cpu", dtype=torch.float64).numpy()
+                scale = float(x_f32.abs().max().item())
+                if not (scale > 0.0) or not _np.isfinite(scale):
+                    return _np.zeros((k, k), dtype=_np.float64), n_rows
+                x_s = x_f32 * (1.0 / scale)
+                gram = torch.mm(x_s.t(), x_s).to(device="cpu", dtype=torch.float64).numpy() * (scale * scale)
                 return gram, n_rows
             x_f64 = t2.to(dtype=torch.float64)
             gram = torch.mm(x_f64.t(), x_f64).numpy()
@@ -46,9 +50,15 @@ def gpu_gram_f64(activations: Any, k: int) -> Tuple[Any, int]:
         n_rows = int(x2.shape[0])
         if n_rows == 0:
             return _np.zeros((k, k), dtype=_np.float64), 0
-        gram_mx = mx.matmul(mx.transpose(x2), x2)
+        s_mx = mx.max(mx.abs(x2))
+        mx.eval(s_mx)
+        scale = float(s_mx.item())
+        if not (scale > 0.0) or not _np.isfinite(scale):
+            return _np.zeros((k, k), dtype=_np.float64), n_rows
+        x_s = x2 * (1.0 / scale)
+        gram_mx = mx.matmul(mx.transpose(x_s), x_s)
         mx.eval(gram_mx)
-        return _np.asarray(gram_mx, dtype=_np.float64), n_rows
+        return _np.asarray(gram_mx, dtype=_np.float64) * (scale * scale), n_rows
     arr = _np.asarray(activations)
     if arr.ndim < 1 or int(arr.shape[-1]) != k:
         raise ValueError(f"Expected activations with last dim {k}, got shape {arr.shape}")
@@ -73,8 +83,20 @@ def gpu_cross_cov_f64(x_q: Any, x_bf: Any, k: int) -> Tuple[Any, Any, Any, int]:
         if n_rows == 0:
             return _np.zeros((k, k)), _np.zeros((k, k)), _np.zeros((k,)), 0
         with torch.no_grad():
-            hq = torch.mm(q2.t(), q2).to(device="cpu", dtype=torch.float64).numpy()
-            dc = torch.mm((b2 - q2).t(), q2).to(device="cpu", dtype=torch.float64).numpy()
+            sq = float(q2.abs().max().item())
+            diff = b2 - q2
+            sd = float(diff.abs().max().item())
+            if sq > 0.0 and _np.isfinite(sq):
+                qs = q2 * (1.0 / sq)
+                hq = torch.mm(qs.t(), qs).to(device="cpu", dtype=torch.float64).numpy() * (sq * sq)
+                if sd > 0.0 and _np.isfinite(sd):
+                    ds = diff * (1.0 / sd)
+                    dc = torch.mm(ds.t(), qs).to(device="cpu", dtype=torch.float64).numpy() * (sd * sq)
+                else:
+                    dc = _np.zeros((k, k), dtype=_np.float64)
+            else:
+                hq = _np.zeros((k, k), dtype=_np.float64)
+                dc = _np.zeros((k, k), dtype=_np.float64)
             sx = q2.sum(dim=0, dtype=torch.float64).to(device="cpu").numpy()
         return hq, dc, sx, n_rows
     if mod.startswith("mlx"):
@@ -85,16 +107,26 @@ def gpu_cross_cov_f64(x_q: Any, x_bf: Any, k: int) -> Tuple[Any, Any, Any, int]:
         n_rows = int(q2.shape[0])
         if n_rows == 0:
             return _np.zeros((k, k)), _np.zeros((k, k)), _np.zeros((k,)), 0
-        hq_m = mx.matmul(mx.transpose(q2), q2)
-        dc_m = mx.matmul(mx.transpose(b2 - q2), q2)
-        sx_m = mx.sum(q2, axis=0)
-        mx.eval(hq_m, dc_m, sx_m)
-        return (
-            _np.asarray(hq_m, dtype=_np.float64),
-            _np.asarray(dc_m, dtype=_np.float64),
-            _np.asarray(sx_m, dtype=_np.float64),
-            n_rows,
-        )
+        diff = b2 - q2
+        sq_m, sd_m, sx_m = mx.max(mx.abs(q2)), mx.max(mx.abs(diff)), mx.sum(q2, axis=0)
+        mx.eval(sq_m, sd_m, sx_m)
+        sq, sd = float(sq_m.item()), float(sd_m.item())
+        if sq > 0.0 and _np.isfinite(sq):
+            qs = q2 * (1.0 / sq)
+            hq_m = mx.matmul(mx.transpose(qs), qs)
+            if sd > 0.0 and _np.isfinite(sd):
+                ds = diff * (1.0 / sd)
+                dc_m = mx.matmul(mx.transpose(ds), qs)
+                mx.eval(hq_m, dc_m)
+                dc_np = _np.asarray(dc_m, dtype=_np.float64) * (sd * sq)
+            else:
+                mx.eval(hq_m)
+                dc_np = _np.zeros((k, k), dtype=_np.float64)
+            hq_np = _np.asarray(hq_m, dtype=_np.float64) * (sq * sq)
+        else:
+            hq_np = _np.zeros((k, k), dtype=_np.float64)
+            dc_np = _np.zeros((k, k), dtype=_np.float64)
+        return hq_np, dc_np, _np.asarray(sx_m, dtype=_np.float64), n_rows
     q2_np = _np.ascontiguousarray(x_q, dtype=_np.float64).reshape(-1, k)
     b2_np = _np.ascontiguousarray(x_bf, dtype=_np.float64).reshape(-1, k)
     n_rows = int(q2_np.shape[0])
@@ -159,3 +191,231 @@ class SequentialQepCalibrator:
             states_bf = next_bf
             states_q = next_q
         return states_q, states_bf
+
+
+def save_qep_cache_aux(
+    cache: Any,
+    prefix: str,
+    h_q: Any,
+    delta_c: Any,
+    mean_x: Any,
+    n_samples: int = 0,
+    x_sample: Optional[Any] = None,
+) -> None:
+    """Persist sequential QEP (H_q, .dc.npy, .mx.npy, optional .x.npy) into HessianCache."""
+    import os
+    from pathlib import Path
+
+    if _np is None or cache is None:
+        return
+    h_arr = _np.ascontiguousarray(h_q, dtype=_np.float64)
+    k = int(h_arr.shape[0])
+    cache.save(prefix, h_arr, k, n_samples=n_samples)
+    root = Path(cache.root)
+    clean = prefix[:-7] if prefix.endswith(".weight") else prefix
+    safe = clean.replace("/", "_")
+    for suffix, arr, dt in (
+        (".dc.npy", delta_c, _np.float64),
+        (".mx.npy", mean_x, _np.float32),
+        (".x.npy", x_sample, _np.float32),
+    ):
+        if arr is None:
+            continue
+        dst = root / f"{safe}{suffix}"
+        tmp = root / f"{safe}{suffix}.tmp.npy"
+        _np.save(tmp, _np.ascontiguousarray(arr, dtype=dt))
+        os.replace(tmp, dst)
+
+
+def run_sequential_qep_torch(
+    model_dir: Any,
+    cache: Any,
+    quantizer: Any,
+    plan: Dict[str, float],
+    sequences: Sequence[Sequence[int]],
+    codebook: str = "mul1",
+    qep_alpha: float = 0.5,
+    qep_damp: float = 0.05,
+    out_scales: bool = True,
+    refit_svh: bool = True,
+    damp: float = 0.01,
+    seed: int = 0,
+    fast_sram: bool = False,
+    suh_alpha: float = 0.0,
+    refine_pass: bool = False,
+    per_group_g: bool = False,
+    intra_tile_weights: bool = False,
+    block_actorder: bool = False,
+    block_finetune: bool = False,
+    block_finetune_steps: int = 30,
+    device: str = "auto",
+) -> Dict[str, Any]:
+    """Run layer-by-layer PyTorch sequential QEP calibration (+ optional block fine-tuning).
+
+    Loads the checkpoint strictly from local files (never trust_remote_code), streams paired
+    (X_q, X_bf) states across decoder blocks, saves exact (H_q, .dc.npy, .mx.npy) into `cache`,
+    and returns optional block-finetuned parameter overrides (suh/svh/norms/biases).
+    """
+    import torch  # type: ignore
+    from transformers import AutoModelForCausalLM  # type: ignore
+
+    if __package__ in (None, ""):
+        from block_finetune import finetune_torch_block  # type: ignore
+        from quant_helpers import compute_qep_target_weight  # type: ignore
+    else:
+        from .block_finetune import finetune_torch_block
+        from .quant_helpers import compute_qep_target_weight
+
+    dev = device
+    if dev == "auto":
+        dev = "cuda" if torch.cuda.is_available() else ("mps" if torch.backends.mps.is_available() else "cpu")
+    model = AutoModelForCausalLM.from_pretrained(
+        str(model_dir), torch_dtype=torch.bfloat16, local_files_only=True,
+    )
+    model.eval()
+    backbone = getattr(model, "model", None) or getattr(model, "backbone", None) or getattr(model, "transformer", None)
+    blocks = getattr(backbone, "layers", None) or getattr(backbone, "h", None)
+    if blocks is None:
+        raise RuntimeError("Could not locate decoder block list on PyTorch model for sequential QEP")
+    blocks_prefix = "model.layers" if hasattr(model, "model") else ("backbone.layers" if hasattr(model, "backbone") else "transformer.h")
+
+    # Capture initial inputs to block 0 from BF16 embedding pass.
+    captured_in: List[Tuple[Tuple[Any, ...], Dict[str, Any]]] = []
+
+    class _Catch(Exception):
+        pass
+
+    def _catch_hook(_mod: Any, args: Any, kwargs: Any) -> None:
+        a_cpu = tuple(t.detach().cpu() if isinstance(t, torch.Tensor) else t for t in args)
+        kw_cpu = {k: (v.detach().cpu() if isinstance(v, torch.Tensor) else v) for k, v in kwargs.items()}
+        captured_in.append((a_cpu, kw_cpu))
+        raise _Catch()
+
+    handle = blocks[0].register_forward_pre_hook(_catch_hook, with_kwargs=True)
+    with torch.no_grad():
+        for seq in sequences:
+            inp = torch.tensor([list(seq)], dtype=torch.long)
+            try:
+                model(input_ids=inp, use_cache=False)
+            except _Catch:
+                pass
+    handle.remove()
+
+    def _to_dev(obj: Any) -> Any:
+        if isinstance(obj, torch.Tensor):
+            return obj.to(device=dev)
+        if isinstance(obj, tuple):
+            return tuple(_to_dev(x) for x in obj)
+        if isinstance(obj, dict):
+            return {k: _to_dev(v) for k, v in obj.items()}
+        return obj
+
+    def _replace_hidden(state: Tuple[Tuple[Any, ...], Dict[str, Any]], h_new: Any) -> Tuple[Tuple[Any, ...], Dict[str, Any]]:
+        args, kwargs = state
+        if args:
+            return (h_new,) + args[1:], kwargs
+        kw = dict(kwargs)
+        kw["hidden_states"] = h_new
+        return args, kw
+
+    states_bf = list(captured_in)
+    states_q = list(captured_in)
+    overrides: Dict[str, Any] = {"scales": {}, "params": {}, "block_reports": []}
+    cal = SequentialQepCalibrator(qep_alpha=qep_alpha, qep_damp=qep_damp)
+
+    for b_idx, block in enumerate(blocks):
+        block.to(device=dev)
+        linears = {
+            name: mod for name, mod in block.named_modules()
+            if isinstance(mod, torch.nn.Linear) and f"{blocks_prefix}.{b_idx}.{name}.weight" in plan
+        }
+        bf_in: Dict[str, List[Any]] = {n: [] for n in linears}
+        q_in: Dict[str, List[Any]] = {n: [] for n in linears}
+        bf_outs: List[Any] = []
+
+        def _rec_into(store: Dict[str, List[Any]]) -> List[Any]:
+            hs = []
+            for lname, lmod in linears.items():
+                def _mk(bucket: List[Any]) -> Callable[..., Any]:
+                    def _hk(_m: Any, inp_t: Any) -> None:
+                        if inp_t and isinstance(inp_t[0], torch.Tensor):
+                            bucket.append(inp_t[0].detach().cpu())
+                    return _hk
+                hs.append(lmod.register_forward_pre_hook(_mk(store[lname])))
+            return hs
+
+        hs_bf = _rec_into(bf_in)
+        next_bf: List[Tuple[Tuple[Any, ...], Dict[str, Any]]] = []
+        with torch.no_grad():
+            for st in states_bf:
+                a_d, kw_d = _to_dev(st[0]), _to_dev(st[1])
+                out = block(*a_d, **kw_d)
+                h = (out[0] if isinstance(out, tuple) else out).detach().cpu()
+                bf_outs.append(h)
+                next_bf.append(_replace_hidden(st, h))
+        for h in hs_bf:
+            h.remove()
+
+        hs_q = _rec_into(q_in)
+        with torch.no_grad():
+            for st in states_q:
+                a_d, kw_d = _to_dev(st[0]), _to_dev(st[1])
+                block(*a_d, **kw_d)
+        for h in hs_q:
+            h.remove()
+
+        exl3_specs: Dict[str, Tuple[Any, Any, int, int]] = {}
+        for lname, lmod in linears.items():
+            full_name = f"{blocks_prefix}.{b_idx}.{lname}.weight"
+            pfx = full_name[:-7]
+            k_in = int(lmod.in_features)
+            n_out = int(lmod.out_features)
+            if not q_in[lname]:
+                continue
+            hq, dc, mx_vec = cal.collect_projection_stats(k_in, q_in[lname], bf_in[lname] if bf_in[lname] else None)
+            n_toks = sum(int(t.numel() // k_in) for t in q_in[lname])
+            save_qep_cache_aux(cache, pfx, hq, dc, mx_vec, n_samples=n_toks)
+            w_np = lmod.weight.detach().cpu().float().numpy()
+            w_tgt = compute_qep_target_weight(w_np, dc, hq, qep_alpha=qep_alpha, qep_damp=qep_damp) if qep_alpha > 0.0 else w_np
+            qt = quantizer.quantize_layer(
+                w_tgt, hessian=_np.ascontiguousarray(hq, dtype=_np.float32), bits=plan[full_name],
+                codebook=codebook, transpose_nk=True, out_scales=out_scales, refit_svh=refit_svh,
+                damp=damp, seed=seed, fast_sram=fast_sram, return_weight_q=True,
+                suh_alpha=suh_alpha, refine_pass=refine_pass, per_group_g=per_group_g,
+                intra_tile_weights=intra_tile_weights, block_actorder=block_actorder,
+            )
+            if qt.weight_q is not None:
+                with torch.no_grad():
+                    lmod.weight.copy_(torch.from_numpy(qt.weight_q).to(device=dev, dtype=lmod.weight.dtype))
+                exl3_specs[lname] = (qt.suh, qt.svh, k_in, n_out)
+
+        if block_finetune and exl3_specs and block_finetune_steps > 0:
+            dev_inputs = [(_to_dev(st[0]), _to_dev(st[1])) for st in states_q]
+            upd_scales, rep = finetune_torch_block(
+                block, exl3_specs, dev_inputs, bf_outs, steps=int(block_finetune_steps),
+            )
+            overrides["block_reports"].append({
+                "block": b_idx, "accepted": rep.accepted,
+                "mse_before": rep.mse_before, "mse_after": rep.mse_after,
+            })
+            if rep.accepted:
+                for lname, (suh_ft, svh_ft) in upd_scales.items():
+                    overrides["scales"][f"{blocks_prefix}.{b_idx}.{lname}"] = (suh_ft, svh_ft)
+                for pname, param in block.named_parameters():
+                    full_p = f"{blocks_prefix}.{b_idx}.{pname}"
+                    if ("norm" in pname.lower() or pname.endswith(".bias")) and full_p not in plan:
+                        overrides["params"][full_p] = param.detach().cpu().float().numpy()
+
+        next_q: List[Tuple[Tuple[Any, ...], Dict[str, Any]]] = []
+        with torch.no_grad():
+            for st in states_q:
+                a_d, kw_d = _to_dev(st[0]), _to_dev(st[1])
+                out = block(*a_d, **kw_d)
+                h = (out[0] if isinstance(out, tuple) else out).detach().cpu()
+                next_q.append(_replace_hidden(st, h))
+        block.to(device="cpu")
+        states_bf = next_bf
+        states_q = next_q
+
+    del model
+    return overrides

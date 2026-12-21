@@ -286,48 +286,64 @@ fn runBatchPass(
         }
     }
 
-    // Stage 4c: Apply g_scales and copy w_rot -> t_buf concurrently across all cb experts on GPU.
+    // Stage 4c: Apply g_scales, copy w_rot -> t_buf, and compute exact GPU clip stats across all cb experts.
+    const clip_u32_all = bufs.ratios_buf.slice(u32, cb * bufs.ratio_stride_f32);
+    for (0..cb) |e| @memset(clip_u32_all[e * bufs.ratio_stride_f32 ..][0 .. 2 * n_groups], 0);
     {
         const cmd = q.queue.commandBuffer();
         const enc = cmd.compute(.concurrent);
         for (0..cb) |e| {
             const w_off = e * total * @sizeOf(f32);
             const g_off = e * bufs.g_stride_f32 * @sizeOf(f32);
-            md.encodeScaleGroupsCopyAt(&q.pipes, enc, .{ .buf = bufs.w_rot_buf, .off = w_off }, .{ .buf = bufs.t_buf, .off = w_off }, .{ .buf = bufs.g_scales_buf, .off = g_off }, k_pad, n_pad, true);
+            const c_off = e * bufs.ratio_stride_f32 * @sizeOf(f32);
+            md.encodeScaleGroupsCopyAt(&q.pipes, enc, .{ .buf = bufs.w_rot_buf, .off = w_off }, .{ .buf = bufs.t_buf, .off = w_off }, .{ .buf = bufs.g_scales_buf, .off = g_off }, .{ .buf = bufs.ratios_buf, .off = c_off }, k_pad, n_pad, true, true);
         }
         enc.end();
         try metal_engine.finishCommandBuffer(cmd);
     }
 
-    // Stage 4d: Parallel clip guard across experts (syncs t_buf only on rare clipped experts).
-    const GuardCtx = struct {
-        w_rot: []f32,
-        t_all: []f32,
-        svh: [][]f16,
-        sv_f32: []f32,
-        k_pad: usize,
-        n_pad: usize,
-        total: usize,
-        codebook: params.Codebook,
-    };
-    runParallel(cb, GuardCtx{
-        .w_rot = bufs.w_rot_buf.slice(f32, cb * total),
-        .t_all = bufs.t_buf.slice(f32, cb * total),
-        .svh = svh_list,
-        .sv_f32 = sv_all,
-        .k_pad = k_pad,
-        .n_pad = n_pad,
-        .total = total,
-        .codebook = opts.codebook,
-    }, struct {
-        fn run(c: GuardCtx, e: usize) void {
-            const w_s = c.w_rot[e * c.total ..][0..c.total];
-            if (scale_opt.guardRotatedClipGroups(w_s, c.svh[e], c.k_pad, c.n_pad, c.codebook)) {
-                for (c.sv_f32[e * c.n_pad ..][0..c.n_pad], c.svh[e]) |*d, s| d.* = @floatCast(s);
-                @memcpy(c.t_all[e * c.total ..][0..c.total], w_s);
-            }
+    // Stage 4d: Parallel clip guard ONLY on experts whose GPU clip stats exceeded threshold.
+    var any_clip_needed = false;
+    var need_clip: [max_chunk]bool = @splat(false);
+    for (0..cb) |e| {
+        if (scale_opt.clipStatsNeedGuard(clip_u32_all[e * bufs.ratio_stride_f32 ..][0 .. 2 * n_groups], n_groups, opts.codebook)) {
+            need_clip[e] = true;
+            any_clip_needed = true;
         }
-    }.run);
+    }
+    if (any_clip_needed) {
+        const GuardCtx = struct {
+            w_rot: []f32,
+            t_all: []f32,
+            svh: [][]f16,
+            sv_f32: []f32,
+            need: []const bool,
+            k_pad: usize,
+            n_pad: usize,
+            total: usize,
+            codebook: params.Codebook,
+        };
+        runParallel(cb, GuardCtx{
+            .w_rot = bufs.w_rot_buf.slice(f32, cb * total),
+            .t_all = bufs.t_buf.slice(f32, cb * total),
+            .svh = svh_list,
+            .sv_f32 = sv_all,
+            .need = need_clip[0..cb],
+            .k_pad = k_pad,
+            .n_pad = n_pad,
+            .total = total,
+            .codebook = opts.codebook,
+        }, struct {
+            fn run(c: GuardCtx, e: usize) void {
+                if (!c.need[e]) return;
+                const w_s = c.w_rot[e * c.total ..][0..c.total];
+                if (scale_opt.guardRotatedClipGroups(w_s, c.svh[e], c.k_pad, c.n_pad, c.codebook)) {
+                    for (c.sv_f32[e * c.n_pad ..][0..c.n_pad], c.svh[e]) |*d, s| d.* = @floatCast(s);
+                    @memcpy(c.t_all[e * c.total ..][0..c.total], w_s);
+                }
+            }
+        }.run);
+    }
 
     // Stage 5: Double-buffered concurrent GPU LDLQ across all cb experts simultaneously (M5 NAX rank-128 updates).
     const cb_id = md.codebookId(opts.codebook);
@@ -514,8 +530,8 @@ fn runBatchPass(
         }
     }
 
-    // Stage 7b: Optional batched closed-form Hessian suh refit (exact distinct-Hessian batches only; skipped for fast_sram/PreparedHessian).
-    const do_suh_refit = allow_suh_refit and !opts.fast_sram and has_distinct_h and opts.refit_svh and use_h_stats and k_pad >= 512 and (n_orig == n_pad or opts.out_scales);
+    // Stage 7b: Optional batched closed-form Hessian suh refit (exact distinct or shared PreparedHessian batches).
+    const do_suh_refit = allow_suh_refit and !opts.fast_sram and has_any_h and opts.refit_svh and use_h_stats and k_pad >= 512 and (n_orig == n_pad or opts.out_scales);
     if (do_suh_refit) {
         if (any_svh_changed) {
             const cmd = q.queue.commandBuffer();
@@ -533,7 +549,7 @@ fn runBatchPass(
         const gram_chunk = @max(@as(usize, 1), @min(cb, (budget_bytes / 2) / @max(kk * @sizeOf(f32), 1)));
         const gram_buf = try q.ensureBuf(&q.gram_buf, gram_chunk * kk * @sizeOf(f32), mtl.ResourceOptions.shared);
         const rhs_buf = try q.ensureBuf(&q.suh_rhs_buf, cb * k_pad * @sizeOf(f32), mtl.ResourceOptions.shared);
-        const h_all_f32 = bufs.h_f32_buf.?.slice(f32, cb * kk);
+        const h_all_f32 = bufs.h_f32_buf.?.slice(f32, if (has_distinct_h) cb * kk else kk);
         const rhs_all = rhs_buf.slice(f32, cb * k_pad);
 
         var suh_accepted: [max_chunk]bool = @splat(false);
@@ -571,9 +587,10 @@ fn runBatchPass(
                 old_suhs[e] = try gpa.dupe(f16, suh_list[e]);
                 old_svhs[e] = try gpa.dupe(f16, svh_list[e]);
                 const eff_mu = ratios_all[e * bufs.ratio_stride_f32 ..][0..k_pad];
+                const h_e = if (has_distinct_h) h_all_f32[e * kk ..][0..kk] else h_all_f32[0..kk];
                 const ok = try scale_opt.refitSuhHessian(
                     gpa,
-                    h_all_f32[e * kk ..][0..kk],
+                    h_e,
                     gram_s[gi * kk ..][0..kk],
                     rhs_all[e * k_pad ..][0..k_pad],
                     suh_list[e],
@@ -605,7 +622,7 @@ fn runBatchPass(
                 for (0..cb) |e| {
                     if (!suh_accepted[e]) continue;
                     const w_off = e * total * @sizeOf(f32);
-                    const h_off = e * kk * @sizeOf(f32);
+                    const h_off = if (has_distinct_h) e * kk * @sizeOf(f32) else 0;
                     md.encodeSgemmPairAt(&q.pipes, enc, .{ .buf = bufs.h_f32_buf.?, .off = h_off }, .{ .buf = bufs.w_hat_buf, .off = w_off }, .{ .buf = bufs.w_rot_buf, .off = w_off }, .{ .buf = bufs.t_buf, .off = w_off }, .{ .buf = bufs.hw_buf.?, .off = w_off }, k_pad, n_pad);
                 }
                 enc.barrier();
@@ -802,15 +819,15 @@ fn quantizeChunk(
             perm_views[e] = prep.perm;
             rdiag_views[e] = prep.row_diag;
         } else {
-            const sc = try scale_opt.computeDoublyBalancedScales(gpa, w_srcs[e], k_pad, n_pad, n_orig, opts.codebook, opts.out_scales, opts.out_sens, opts.svh_gamma, opts.seed ^ @as(u64, base_idx + e));
+            const hd_opt: ?[]f64 = if (opts.suh_alpha > 0.0 and h_chunk != null)
+                try scale_opt.extractDiagF64(gpa, null, h_chunk.?[e], k_orig)
+            else
+                null;
+            defer if (hd_opt) |hd| gpa.free(hd);
+            const sc = try scale_opt.computeDoublyBalancedScalesWeighted(gpa, w_srcs[e], k_pad, n_pad, k_orig, n_orig, opts.codebook, opts.out_scales, hd_opt, opts.suh_alpha, opts.out_sens, opts.svh_gamma, opts.seed ^ @as(u64, base_idx + e));
             suh_list[e] = sc.suh;
             svh_list[e] = sc.svh;
             scales_built += 1;
-            if (opts.suh_alpha > 0.0) if (h_chunk) |hc| {
-                const hd = try scale_opt.extractDiagF64(gpa, null, hc[e], k_orig);
-                defer gpa.free(hd);
-                try scale_opt.applySuhSalience(gpa, suh_list[e], k_orig, hd, opts.suh_alpha);
-            };
         }
         if (opts.refine_pass and opts.refit_svh) {
             suh_orig_list[e] = try gpa.dupe(f16, suh_list[e]);
