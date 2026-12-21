@@ -8,6 +8,7 @@
 
 #include "common/fold.cuh"
 #include "common/glue_math.cuh"
+#include "common/affine_group.cuh"
 #include "common/qmm_frag.cuh"
 #include "flashnext_shape.cuh"
 
@@ -57,6 +58,7 @@ using tf_common::block_sum_serial;
 }  // namespace fn_hc
 
 using namespace fn_hc;
+using tf_common::affine_group;
 
 // glue._hc_writeback, program (row, 256 columns): MODE 0 sums only, 2 MoE slots (fp32 y and weights), 4 K slices.
 template <int MODE>
@@ -258,10 +260,10 @@ extern "C" __global__ void __launch_bounds__(128) fn_hc_down(const __nv_bfloat16
             const float s1 = n + 1 < N ? bf(S[static_cast<long long>(grp) * N + n + 1]) : 0.0f;
             const float b0 = n < N ? bf(B[static_cast<long long>(grp) * N + n]) : 0.0f;
             const float b1 = n + 1 < N ? bf(B[static_cast<long long>(grp) * N + n + 1]) : 0.0f;
-            acc[j][0] = __fmaf_rn(xs0, b0, __fmaf_rn(p[0], s0, acc[j][0]));
-            acc[j][1] = __fmaf_rn(xs0, b1, __fmaf_rn(p[1], s1, acc[j][1]));
-            acc[j][2] = __fmaf_rn(xs1, b0, __fmaf_rn(p[2], s0, acc[j][2]));
-            acc[j][3] = __fmaf_rn(xs1, b1, __fmaf_rn(p[3], s1, acc[j][3]));
+            acc[j][0] = affine_group(acc[j][0], p[0], s0, b0, xs0);
+            acc[j][1] = affine_group(acc[j][1], p[1], s1, b1, xs0);
+            acc[j][2] = affine_group(acc[j][2], p[2], s0, b0, xs1);
+            acc[j][3] = affine_group(acc[j][3], p[3], s1, b1, xs1);
         }
     }
 #pragma unroll
@@ -383,10 +385,10 @@ extern "C" __global__ void __launch_bounds__(256) fn_hc_upmix(const __nv_bfloat1
             const int n = row0 + q * 8 + 2 * t;
             const float s0 = bf(S[static_cast<long long>(grp) * N + n]), s1 = bf(S[static_cast<long long>(grp) * N + n + 1]);
             const float b0 = bf(B[static_cast<long long>(grp) * N + n]), b1 = bf(B[static_cast<long long>(grp) * N + n + 1]);
-            acc[q][0] = __fmaf_rn(xs0, b0, __fmaf_rn(p[0], s0, acc[q][0]));
-            acc[q][1] = __fmaf_rn(xs0, b1, __fmaf_rn(p[1], s1, acc[q][1]));
-            acc[q][2] = __fmaf_rn(xs1, b0, __fmaf_rn(p[2], s0, acc[q][2]));
-            acc[q][3] = __fmaf_rn(xs1, b1, __fmaf_rn(p[3], s1, acc[q][3]));
+            acc[q][0] = affine_group(acc[q][0], p[0], s0, b0, xs0);
+            acc[q][1] = affine_group(acc[q][1], p[1], s1, b1, xs0);
+            acc[q][2] = affine_group(acc[q][2], p[2], s0, b0, xs1);
+            acc[q][3] = affine_group(acc[q][3], p[3], s1, b1, xs1);
         }
     }
 #pragma unroll
@@ -557,10 +559,10 @@ extern "C" __global__ void __launch_bounds__(256) fn_hc_upmix_up(const __nv_bflo
             const int n = row0 + q * 8 + 2 * t;
             const float s0 = bf(S[static_cast<long long>(grp) * N + n]), s1 = bf(S[static_cast<long long>(grp) * N + n + 1]);
             const float b0 = bf(B[static_cast<long long>(grp) * N + n]), b1 = bf(B[static_cast<long long>(grp) * N + n + 1]);
-            acc[q][0] = __fmaf_rn(xs0, b0, __fmaf_rn(p[0], s0, acc[q][0]));
-            acc[q][1] = __fmaf_rn(xs0, b1, __fmaf_rn(p[1], s1, acc[q][1]));
-            acc[q][2] = __fmaf_rn(xs1, b0, __fmaf_rn(p[2], s0, acc[q][2]));
-            acc[q][3] = __fmaf_rn(xs1, b1, __fmaf_rn(p[3], s1, acc[q][3]));
+            acc[q][0] = affine_group(acc[q][0], p[0], s0, b0, xs0);
+            acc[q][1] = affine_group(acc[q][1], p[1], s1, b1, xs0);
+            acc[q][2] = affine_group(acc[q][2], p[2], s0, b0, xs1);
+            acc[q][3] = affine_group(acc[q][3], p[3], s1, b1, xs1);
         }
     }
 #pragma unroll
