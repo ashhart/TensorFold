@@ -41,7 +41,8 @@ pub const Options = struct {
     /// positions a slot holds (null: 262,144, at most the checkpoint's)
     context: ?u64 = null,
     drafts: bool = true,
-    cache_bytes: u64 = 4 << 30,
+    /// bytes of kept prompt states (null: auto-sized from working set up to 16 GiB; 0: off)
+    cache_bytes: ?u64 = null,
     /// a checkpoint of the release's format at other shapes (TF_DSV41_SMALL=1: the smoke test's tiny model)
     small: bool = false,
     /// TF_DSV41_ROUND_PROF: time each decode round and log a summary
@@ -174,8 +175,10 @@ pub const Boot = struct {
         const env: target_.Env = .{ .device = b.device, .queue = b.queue, .c = c, .p = &b.p, .tables = &b.tables, .s = &b.s, .model = b.w.view(), .lookup = lookup, .vision = if (b.vw) |*w| .{ .kit = &b.kit.?, .w = w } else null };
         const markov_topk = try environment.read(u32, "TF_DSV41_MARKOV_TOPK", 64);
         const front_timing = try environment.read(bool, "TF_DSV41_3NODE_TIMING", false);
+        const kv_reserve = estimatedKvBytes(c, slots, limit, ps);
+        const cache_bytes = resolveCacheBytes(tail, o.cache_bytes, b.device.allocated() +| kv_reserve, b.device.maxWorkingSet());
         if (o.bound) |bn| try bn.referenced();
-        const served = try serve.Metal.open(a, .{ .env = env, .top = &b.w.top, .dspark = if (b.ds) |*w| w else null, .owner = .{ .ctx = b, .close = close }, .resident = if (b.w.resident) |*wr| wr else null, .images = if (b.vw != null) .{ .io = io, .tokens = o.image_tokens, .count = o.max_images } else null, .front = front }, .{ .slots = slots, .limit = limit, .drafts = o.drafts, .cache_bytes = if (tail) 0 else o.cache_bytes, .prompt = .{ .replay = replay }, .steps = if (tail) false else o.steps, .decode_share = o.decode_share, .gpu_chain = try environment.read(bool, "TF_DSV41_MARKOV_GPU", true), .narrow = blocks.narrow, .round_prof = o.round_prof, .front_timing = front_timing, .pool = ps, .markov_topk = markov_topk, .identity = try identity(a, io, dir, b.device, b.ds != null, o.bound) });
+        const served = try serve.Metal.open(a, .{ .env = env, .top = &b.w.top, .dspark = if (b.ds) |*w| w else null, .owner = .{ .ctx = b, .close = close }, .resident = if (b.w.resident) |*wr| wr else null, .images = if (b.vw != null) .{ .io = io, .tokens = o.image_tokens, .count = o.max_images } else null, .front = front }, .{ .slots = slots, .limit = limit, .drafts = o.drafts, .cache_bytes = cache_bytes, .prompt = .{ .replay = replay }, .steps = if (tail) false else o.steps, .decode_share = o.decode_share, .gpu_chain = try environment.read(bool, "TF_DSV41_MARKOV_GPU", true), .narrow = blocks.narrow, .round_prof = o.round_prof, .front_timing = front_timing, .pool = ps, .markov_topk = markov_topk, .identity = try identity(a, io, dir, b.device, b.ds != null, o.bound) });
         front_owned = false;
         return served;
     }
@@ -250,6 +253,12 @@ pub const Boot = struct {
             std.log.err("dsv41 metal: {s}", .{why});
             return error.PoolTooLarge;
         }
+    }
+
+    fn estimatedKvBytes(c: *const Config, slots: u32, limit: u32, ps: ?pool.Setting) u64 {
+        const seat = 2 * @as(u64, kv.windowSlots(c)) * c.head_dim * 2 * c.layers + kv.tapBytes(c);
+        const blocks: u64 = if (ps) |s| s.blocks else @as(u64, slots) * pool.blocksFor(limit);
+        return blocks * pool_bufs.bytesPerBlock(c) +| @as(u64, slots) * seat;
     }
 
     /// Engram hashes and packed or direct safetensors row shards; null without Engram layers.
@@ -470,4 +479,37 @@ test "engram map (TF_DSV41_ENGRAM_DIR) alone resolves the map and restores both 
         try std.testing.expectEqualDeep(assets, environment.Process.get(.{}, "TF_DSV41_ASSETS"));
         try std.testing.expectEqualDeep(rows, environment.Process.get(.{}, "TF_DSV41_ENGRAM_DIR"));
     };
+}
+
+pub const default_cache_min: u64 = 4 << 30;
+pub const default_cache_max: u64 = 16 << 30;
+pub const cache_margin: u64 = 2 << 30;
+
+/// Prompt-cache budget: tails hold 0, explicit values pass through, null auto-sizes safely.
+pub fn resolveCacheBytes(tail: bool, asked: ?u64, used: u64, working_set: u64) u64 {
+    if (tail) return 0;
+    if (asked) |bytes| return bytes;
+    if (working_set == 0) return default_cache_min;
+    const room = working_set -| used -| cache_margin;
+    if (room == 0) return 0;
+    return @min(room, @min(default_cache_max, @max(default_cache_min, room / 2)));
+}
+
+test "dsv41 metal prompt cache: default auto-sizes safely from working set, 0 and tails opt out" {
+    const gib: u64 = 1 << 30;
+    // Large Mac (384 GiB working set, 210 GiB used): auto-sized cap reaches 16 GiB.
+    try std.testing.expectEqual(16 * gib, resolveCacheBytes(false, null, 210 * gib, 384 * gib));
+    // Mid Mac (230 GiB working set, 210 GiB used -> 18 GiB room): half room = 9 GiB.
+    try std.testing.expectEqual(9 * gib, resolveCacheBytes(false, null, 210 * gib, 230 * gib));
+    // Tight Mac (230 GiB working set, 226 GiB used -> 2 GiB room): clamps to 2 GiB instead of hardcoding 4 GiB.
+    try std.testing.expectEqual(2 * gib, resolveCacheBytes(false, null, 226 * gib, 230 * gib));
+    // Full Mac (no room past margin): clamps safely to 0 without OOM.
+    try std.testing.expectEqual(@as(u64, 0), resolveCacheBytes(false, null, 229 * gib, 230 * gib));
+    // Unknown working set (0): conservative 4 GiB default.
+    try std.testing.expectEqual(4 * gib, resolveCacheBytes(false, null, 0, 0));
+    // Explicit 0 opts out; explicit positive budget passes through; disaggregated tail stays 0.
+    try std.testing.expectEqual(@as(u64, 0), resolveCacheBytes(false, 0, 210 * gib, 384 * gib));
+    try std.testing.expectEqual(24 * gib, resolveCacheBytes(false, 24 * gib, 210 * gib, 384 * gib));
+    try std.testing.expectEqual(@as(u64, 0), resolveCacheBytes(true, null, 50 * gib, 384 * gib));
+    try std.testing.expectEqual(@as(u64, 0), resolveCacheBytes(true, 8 * gib, 50 * gib, 384 * gib));
 }

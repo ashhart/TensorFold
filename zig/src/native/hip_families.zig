@@ -74,6 +74,11 @@ pub fn generates(offer: Offer) bool {
     return offer.text_generation and offer.readouts == null;
 }
 
+/// Whether the family keeps prompt states (via LaneHost's store or an internal paged radix cache).
+pub fn keepsPrompts(offer: Offer) bool {
+    return offer.cache != null or offer.prompt_cache;
+}
+
 /// --vision asked of a model this family serves without images: it starts text-only and logs so.
 pub fn textOnly(o: api.Open, offer: Offer) bool {
     return o.vision != null and offer.vision == null;
@@ -155,4 +160,9 @@ test "kv=host is allowed only on single-GPU families that declare supports_kv_ho
     try std.testing.expect(kvRefused(HostKv, host_p, 1) == null);
     try std.testing.expect(std.mem.indexOf(u8, kvRefused(HostKv, host_p, 2).?, "--tp 1") != null);
     try std.testing.expect(std.mem.indexOf(u8, kvRefused(Plain, host_p, 1).?, "kv=device") != null);
+}
+
+test "keepsPrompts is true for both LaneHost stores and internal paged prefix caches" {
+    try std.testing.expect(!keepsPrompts(.{}));
+    try std.testing.expect(keepsPrompts(.{ .prompt_cache = true }));
 }

@@ -120,8 +120,17 @@ pub fn hostSteps(b: *std.Build) void {
     const p = package(b, metal, sources, .Debug);
     publishedFixtures(b, p.pkg);
     if (b.graph.host.result.os.tag != .macos) {
+        const host_step = b.step("test-dsv41-metal-host", "DeepSeek-V4.1 Metal package host checks without a device");
         const host_run = b.addRunArtifact(b.addTest(.{ .root_module = p.pkg }));
-        b.step("test-dsv41-metal-host", "DeepSeek-V4.1 Metal package host checks without a device").dependOn(&host_run.step);
+        host_step.dependOn(&host_run.step);
+        const lanes_test = b.createModule(.{
+            .root_source_file = b.path("zig/src/families/deepseek_v41/serve_lanes_test.zig"),
+            .target = b.graph.host,
+            .optimize = .Debug,
+            .link_libc = true,
+            .imports = &.{ .{ .name = "core", .module = p.host.import_table.get("core").? }, .{ .name = "engine_api", .module = p.host.import_table.get("engine_api").? }, .{ .name = "lanes", .module = p.host.import_table.get("lanes").? }, .{ .name = "tokenizer", .module = p.host.import_table.get("tokenizer").? }, .{ .name = "sessions", .module = p.host.import_table.get("sessions").? } },
+        });
+        host_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lanes_test })).step);
         const published = b.addRunArtifact(b.addTest(.{ .root_module = p.pkg, .filters = &.{"published admission:"} }));
         b.step("test-dsv41-published-host", "Published EXL3/FP8 metadata admission and refusals").dependOn(&published.step);
     }
