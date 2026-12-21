@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Tools: cover every character script in draft_vocab_extend and refuse out-of-vocabulary base ids (#11104)
+
 - contract: dsv41 moe switch-off test rechecks a load that leaves one-time device bytes, so it holds when it runs first (#11087). Thanks to @jishnuvenugopal.
 
 - cuda: share the k32 register ring with NVFP4 NZ5 block-32 gate-up decode (RFC #6939 step 1) (#11021). Thanks to @jschmied.
