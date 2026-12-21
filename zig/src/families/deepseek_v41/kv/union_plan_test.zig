@@ -41,7 +41,7 @@ fn refRange(gpa: std.mem.Allocator, in: split.UnionIn, a: u32, b: u32, out: *std
         lists[at[r]] = t;
         at[r] += 1;
     }
-    var blk: split.Block = .{ .a = a, .b = b, .m = m, .phys = try gpa.alloc(u32, m), .tokens = try gpa.alloc(i32, part.len) };
+    var blk: split.Block = .{ .a = a, .b = b, .m = m, .owner_rows = sizes, .phys = try gpa.alloc(u32, m), .tokens = try gpa.alloc(i32, part.len) };
     errdefer blk.deinit(gpa);
     const mask = (@as(u32, 1) << @intCast(in.psh)) - 1;
     const mine = lists[starts[in.rank]..][0..sizes[in.rank]];
@@ -99,6 +99,7 @@ fn expectSame(in: split.UnionIn, want_blocks: ?usize) !void {
         try testing.expectEqual(r.a, g.a);
         try testing.expectEqual(r.b, g.b);
         try testing.expectEqual(r.m, g.m);
+        try testing.expectEqual(r.owner_rows, g.owner_rows);
         try testing.expectEqualSlices(u32, r.phys, g.phys);
         try testing.expectEqualSlices(i32, r.tokens, g.tokens);
     }
@@ -131,4 +132,35 @@ test "union plan == the sort-and-search plan: 7K, 184K and 1M contexts (1M cappe
     const table = try a.alloc(u32, 30000 / 64 + 1);
     for (table, 0..) |*t, i| t.* = @intCast(i);
     try expectSame(.{ .sel = sel, .k = 512, .table = table, .psh = psh, .world = 2, .rank = 1, .row_bytes = 584, .cap = 3 * 300 * 584 }, null);
+}
+
+test "union cap rejects an unsplittable row and preserves blocks from previous plans" {
+    const gpa = testing.allocator;
+    const sel = [_]i32{ 3, -1, 3, 1, -1, 0 };
+    var in: split.UnionIn = .{
+        .sel = &sel,
+        .k = 3,
+        .table = &.{ 3, 5 },
+        .psh = 1,
+        .world = 2,
+        .rank = 0,
+        .row_bytes = 584,
+        .cap = 3 * 2 * 584,
+    };
+    var blocks: std.ArrayList(split.Block) = .empty;
+    defer {
+        for (blocks.items) |*blk| blk.deinit(gpa);
+        blocks.deinit(gpa);
+    }
+    try split.planUnion(gpa, in, &blocks);
+    try testing.expectEqual(@as(usize, 1), blocks.items.len);
+    try testing.expectEqual(@as(u32, 2), blocks.items[0].m);
+    try testing.expectEqualSlices(u32, &.{ 6, 7 }, blocks.items[0].phys);
+    try testing.expectEqualSlices(i32, &.{ 2, -1, 2, 1, -1, 0 }, blocks.items[0].tokens);
+
+    // The first half fits; the second half still needs two rows on rank 0 after splitting.
+    in.cap = 3 * 584;
+    try testing.expectError(error.UnionCapTooSmall, split.planUnion(gpa, in, &blocks));
+    try testing.expectEqual(@as(usize, 1), blocks.items.len);
+    try testing.expectEqualSlices(i32, &.{ 2, -1, 2, 1, -1, 0 }, blocks.items[0].tokens);
 }

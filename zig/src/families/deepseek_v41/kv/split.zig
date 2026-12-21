@@ -344,6 +344,7 @@ pub const Block = struct {
     a: u32,
     b: u32,
     m: u32,
+    owner_rows: [max_world]u32,
     phys: []u32,
     tokens: []i32,
 
@@ -374,6 +375,11 @@ pub const max_world = 8;
 pub fn planUnion(gpa: std.mem.Allocator, in: UnionIn, out: *std.ArrayList(Block)) !void {
     if (in.world < 1 or in.world > max_world or in.rank >= in.world) return error.BadWorld;
     const rows: u32 = @intCast(in.sel.len / in.k);
+    const first = out.items.len;
+    errdefer {
+        for (out.items[first..]) |*blk| blk.deinit(gpa);
+        out.shrinkRetainingCapacity(first);
+    }
     // a row's mark, then its index + 1 in its owner's list (every row a selection names is in the table's pages)
     const seen = try gpa.alloc(u32, in.table.len << @intCast(in.psh));
     defer gpa.free(seen);
@@ -396,13 +402,17 @@ fn planRange(gpa: std.mem.Allocator, in: UnionIn, seen: []u32, a: u32, b: u32, o
     };
     var m: u32 = 1;
     for (sizes[0..in.world]) |sz| m = @max(m, sz);
-    if (@as(u64, in.world + 1) * m * in.row_bytes > in.cap and b - a > 1) {
+    if (@as(u64, in.world + 1) * m * in.row_bytes > in.cap) {
+        if (b - a <= 1) return error.UnionCapTooSmall;
         const h = a + (b - a) / 2;
         try planRange(gpa, in, seen, a, h, out);
         return planRange(gpa, in, seen, h, b, out);
     }
-    var blk: Block = .{ .a = a, .b = b, .m = m, .phys = try gpa.alloc(u32, m), .tokens = try gpa.alloc(i32, part.len) };
-    errdefer blk.deinit(gpa);
+    const phys = try gpa.alloc(u32, m);
+    errdefer gpa.free(phys);
+    const tokens = try gpa.alloc(i32, part.len);
+    errdefer gpa.free(tokens);
+    const blk: Block = .{ .a = a, .b = b, .m = m, .owner_rows = sizes, .phys = phys, .tokens = tokens };
     @memset(blk.phys, 0); // padding: any stored row
     const mask = (@as(u32, 1) << @intCast(in.psh)) - 1;
     for (seen, 0..) |x, t| if (x != 0 and ownerOf(@intCast(t), in.psh, in.world) == in.rank) {
@@ -432,6 +442,19 @@ pub fn parseCompact(text: []const u8) error{InvalidEnvironment}!Compact {
 /// The knob from the environment (unset: off).
 pub fn compactMode() error{InvalidEnvironment}!Compact {
     return parseCompact(@import("sys").environment.Process.get(.{}, compact_env) orelse "");
+}
+
+pub const UnionLengths = struct { lengths: [max_world]u32 = @splat(0), bytes: u64 = 0 };
+
+/// The gathered logical rows must match in order, including duplicates and masked entries.
+pub fn agreedUnionSelection(gathered: []const i32, entries: usize) error{UnionSelectionMismatch}![]const i32 {
+    std.debug.assert(entries > 0 and gathered.len >= entries and gathered.len % entries == 0);
+    const first = gathered[0..entries];
+    var at = entries;
+    while (at < gathered.len) : (at += entries) {
+        if (!std.mem.eql(i32, first, gathered[at..][0..entries])) return error.UnionSelectionMismatch;
+    }
+    return first;
 }
 
 /// The exchange itself: kernels to fill the send buffer, the communicator's all-gather to fill the receive buffer.
@@ -499,5 +522,34 @@ pub const Exchange = struct {
     pub fn unionBlock(x: Exchange, base: u64, row_bytes: u32, phys: DevicePtr, m: u32, send: DevicePtr, recv: DevicePtr, stream: Stream) !void {
         try x.kernels.vtable.gather(x.kernels.ptr, base, row_bytes, phys, m, send, stream);
         try x.comm.allGather(send, recv, @as(usize, m) * row_bytes, .u8, stream);
+    }
+
+    /// The shared shape alone decides whether every rank joins this fixed-size gather before planning.
+    pub fn gatherUnionSelection(x: Exchange, selection: DevicePtr, entries: usize, stream: Stream) !?DevicePtr {
+        if (x.compact != .on or !x.var_ok) return null;
+        const agree = x.agree orelse return null;
+        if (entries == 0 or entries > agree.entries) return null;
+        try x.comm.allGather(selection, agree.buf, @sizeOf(i32) * entries, .u8, stream);
+        return agree.buf;
+    }
+
+    /// Omit padding only after exact selection agreement and when the negotiated transport saves bytes.
+    pub fn unionLengths(x: Exchange, b: Block, row_bytes: u32, selection_agreed: bool) ?UnionLengths {
+        const stride = @as(u64, b.m) * row_bytes;
+        if (!selection_agreed or x.compact != .on or stride > std.math.maxInt(i32) or !x.packs(stride)) return null;
+        const world = x.comm.world();
+        var plan: UnionLengths = .{};
+        for (b.owner_rows[0..world], plan.lengths[0..world]) |rows, *length| {
+            length.* = rows * row_bytes;
+            plan.bytes += length.*;
+        }
+        return if (plan.bytes < stride * world) plan else null;
+    }
+
+    /// Keep the original rank stride and token indices, but gather and send only the rows they reference.
+    pub fn unionBlockCompact(x: Exchange, base: u64, row_bytes: u32, phys: DevicePtr, b: Block, lens: DevicePtr, send: DevicePtr, recv: DevicePtr, stream: Stream) !void {
+        const owned = b.owner_rows[x.comm.rank()];
+        if (owned > 0) try x.kernels.vtable.gather(x.kernels.ptr, base, row_bytes, phys, owned, send, stream);
+        try x.comm.allGatherV(send, recv, @as(usize, b.m) * row_bytes, lens, .u8, stream);
     }
 };

@@ -98,6 +98,51 @@ fn rank(comm: tp.Collective, me: u32, ctx: *const Ctx) anyerror!void {
             for (row, 0..) |b, j| try testing.expectEqual(value(2, @intCast(t), j), b);
         }
     }
+
+    // The first owner has three rows, the second one, and (in a three-rank run) the third has none.
+    const selected = [_]i32{ -1, 1, 1, 34, 2, 0 };
+    var compact = try split.Exchange.init(comm, hk.kernels(), .on);
+    try testing.expectEqual(@as(?u64, null), try compact.gatherUnionSelection(@intFromPtr(&selected), selected.len, null));
+    var gathered: [tp.host.max_ranks * selected.len]i32 = undefined;
+    compact.agree = .{ .buf = @intFromPtr(&gathered), .entries = selected.len };
+    try testing.expectEqual(@as(?u64, null), try compact.gatherUnionSelection(@intFromPtr(&selected), selected.len + 1, null));
+    const all = gathered[0 .. W * selected.len];
+    // Changing a mask to a repeated row keeps the owner counts. Adding a new row changes the lengths, but keeps M.
+    for ([_]i32{ 1, 35 }) |replacement| {
+        var different = selected;
+        if (me == W - 1) different[0] = replacement;
+        try testing.expectEqual(@as(?u64, @intFromPtr(&gathered)), try compact.gatherUnionSelection(@intFromPtr(&different), selected.len, null));
+        try testing.expectError(error.UnionSelectionMismatch, split.agreedUnionSelection(all, selected.len));
+    }
+    try testing.expectEqual(@as(?u64, @intFromPtr(&gathered)), try compact.gatherUnionSelection(@intFromPtr(&selected), selected.len, null));
+    const agreed = try split.agreedUnionSelection(all, selected.len);
+    try testing.expectEqualSlices(i32, &selected, agreed);
+    const index = blocks.items.len;
+    try split.planUnion(gpa, .{ .sel = agreed, .k = selected.len, .table = &table2, .psh = psh, .world = W, .rank = me, .row_bytes = rb, .cap = 3 * 4 * rb }, &blocks);
+    try testing.expectEqual(index + 1, blocks.items.len);
+    const blk = blocks.items[index];
+    try testing.expectEqual(@as(?split.UnionLengths, null), compact.unionLengths(blk, rb, false));
+    const lengths = compact.unionLengths(blk, rb, true) orelse return error.MissingCompactUnion;
+    try testing.expectEqual(@as(u64, 4 * rb), lengths.bytes);
+    var dense_send: [3 * rb]u8 = undefined;
+    var dense_recv: [tp.host.max_ranks * 3 * rb]u8 = undefined;
+    try x.unionBlock(base, rb, @intFromPtr(blk.phys.ptr), blk.m, @intFromPtr(&dense_send), @intFromPtr(&dense_recv), null);
+    var compact_send: [3 * rb]u8 = @splat(0xcc);
+    var compact_recv: [tp.host.max_ranks * 3 * rb]u8 = @splat(0xcc);
+    try compact.unionBlockCompact(base, rb, @intFromPtr(blk.phys.ptr), blk, @intFromPtr(&lengths.lengths), @intFromPtr(&compact_send), @intFromPtr(&compact_recv), null);
+    for (selected, blk.tokens) |t, o| {
+        if (t < 0) {
+            try testing.expectEqual(@as(i32, -1), o);
+            continue;
+        }
+        const at = @as(usize, @intCast(o)) * rb;
+        try testing.expectEqualSlices(u8, dense_recv[at..][0..rb], compact_recv[at..][0..rb]);
+        for (compact_recv[at..][0..rb], 0..) |v, i| try testing.expectEqual(value(2, @intCast(t), i), v);
+    }
+    for (lengths.lengths[0..W], 0..) |used, owner| {
+        for (compact_recv[owner * 3 * rb + used ..][0 .. 3 * rb - used]) |v| try testing.expectEqual(@as(u8, 0xcc), v);
+    }
+    for (compact_send[lengths.lengths[me]..]) |v| try testing.expectEqual(@as(u8, 0xcc), v);
 }
 
 test "split == replicated: dense row-mode and capped union exchanges on two and three ranks" {
