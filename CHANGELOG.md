@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Vulkan & Doctor: add fused QKNorm+RoPE, Q4 Gate+Up+SwiGLU, and SDPA decode shaders with host oracles, atomic vkprobe caching, and Apple PMP diagnostics
+
 - dsv41(metal): make a CSA2 SGMM row's bytes independent of its launch (#11018). Thanks to @spavlenko.
 
 - Dashboard: show live prefill progress until decode takes over (#10986). Thanks to @heitke.
