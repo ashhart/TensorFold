@@ -159,6 +159,7 @@ pub fn hostTests(b: *std.Build, family: *std.Build.Step) void {
             .{ .name = "mlx_tf_kernels", .module = b.createModule(.{ .root_source_file = b.path("engines/mlx_tf/kernels/embed.zig") }) },
             .{ .name = "mlx_tf_tfq5_tables", .module = b.createModule(.{ .root_source_file = b.path("engines/mlx_tf/src/tfq5_tables.zig") }) },
             .{ .name = "nemochonk_wide_sources", .module = nemochonkWideSources(b) },
+            .{ .name = "nemochonk_gdp_sources", .module = nemochonkGdpSources(b) },
         },
     });
     const mapping = b.addRunArtifact(b.addTest(.{ .root_module = mapping_root }));
@@ -266,6 +267,10 @@ fn nemochonkWideSources(b: *std.Build) *std.Build.Module {
     return b.createModule(.{ .root_source_file = b.path("zig/kernels/metal/nemochonk/wide_sources.zig") });
 }
 
+fn nemochonkGdpSources(b: *std.Build) *std.Build.Module {
+    return b.createModule(.{ .root_source_file = b.path("zig/kernels/metal/nemochonk/gdp_sources.zig") });
+}
+
 /// A compile-only root of metal_main.zig gets tf-kernel-contract's Inkling 2 and H3 image modules, the engine's shared.
 pub fn metalRootImports(b: *std.Build, engine: *std.Build.Module, root: *std.Build.Module) void {
     root.addImport("fitq_plan", @import("metal_fitq_host.zig").module(b, root.resolved_target orelse b.graph.host, .debug, engine));
@@ -276,6 +281,7 @@ pub fn metalRootImports(b: *std.Build, engine: *std.Build.Module, root: *std.Bui
     root.addImport("mlx_tf_kernels", b.createModule(.{ .root_source_file = b.path("engines/mlx_tf/kernels/embed.zig") }));
     root.addImport("mlx_tf_tfq5_tables", b.createModule(.{ .root_source_file = b.path("engines/mlx_tf/src/tfq5_tables.zig") }));
     root.addImport("nemochonk_wide_sources", nemochonkWideSources(b));
+    root.addImport("nemochonk_gdp_sources", nemochonkGdpSources(b));
     root.addImport("nemochonk_metallib", b.createModule(.{ .root_source_file = b.addWriteFiles().add("nemochonk_metallib.zig", "pub const bytes = \"\";\n") }));
     for (@import("h3_image_contract.zig").sources(b)) |image| root.addImport(image.name, image.module);
 }
@@ -322,6 +328,7 @@ pub fn metal(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
             .{ .name = "mlx_tf_tfq5_tables", .module = b.createModule(.{ .root_source_file = b.path("engines/mlx_tf/src/tfq5_tables.zig") }) },
             .{ .name = "nemochonk_metallib", .module = nemochonk_metallib },
             .{ .name = "nemochonk_wide_sources", .module = nemochonkWideSources(b) },
+            .{ .name = "nemochonk_gdp_sources", .module = nemochonkGdpSources(b) },
         },
     }) });
     const mixed_check = b.addExecutable(.{ .name = "tf-q27-mixed", .root_module = b.createModule(.{
@@ -377,6 +384,9 @@ pub fn metal(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     const ink2_fp8_root = b.createModule(.{ .root_source_file = b.path("zig/tests/contract/metal_inkling2_fp8_prefill.zig"), .target = target, .optimize = optimize, .link_libc = true });
     for (exe.root_module.import_table.keys(), exe.root_module.import_table.values()) |name, m| ink2_fp8_root.addImport(name, m);
     b.step("test-inkling2-fp8-contract", "Inkling 2 Mini Block-FP8 and prefill tl128 NAX gates 1-4 and planted controls on Metal").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = ink2_fp8_root, .filters = &.{"inkling2 fp8 contract:"} })).step);
+    const nc_gdp_root = b.createModule(.{ .root_source_file = b.path("zig/tests/contract/metal_nemochonk_gdp.zig"), .target = target, .optimize = optimize, .link_libc = true });
+    for (exe.root_module.import_table.keys(), exe.root_module.import_table.values()) |name, m| nc_gdp_root.addImport(name, m);
+    b.step("test-nemochonk-gdp-contract", "NemoChonk GDP contract suite restores kernels and frees all allocations on OOM").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = nc_gdp_root, .filters = &.{"nemochonk gdp suite:"} })).step);
     const ink2_route32_root = b.createModule(.{ .root_source_file = b.path("zig/tests/contract/metal_inkling2_exl3_route32.zig"), .target = target, .optimize = optimize, .link_libc = true });
     for (exe.root_module.import_table.keys(), exe.root_module.import_table.values()) |name, m| ink2_route32_root.addImport(name, m);
     const ink2_route32_run = b.addRunArtifact(b.addTest(.{ .root_module = ink2_route32_root, .filters = &.{"inkling2 exl3 route32 contract:"} }));

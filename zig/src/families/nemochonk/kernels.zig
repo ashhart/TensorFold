@@ -461,7 +461,7 @@ pub const Kernels = struct {
     }
 
     pub fn gdpOnorm2d(k: *const Kernels, e: mtl.ComputeEncoder, gdp_u_wv: Ref, head_ss: Ref, o_norm: Ref, gdp_y: Ref, rows: u32, eps: f32, out_wv: bool) void {
-        const a = GdpArgs{ .log_rows = if (out_wv) 1 else 0, .eps = eps };
+        const a = GdpArgs{ .log_rows = if (out_wv) 1 else 0, .eps = eps, .h_num = 24, .decay_lower_bound = -1e30 };
         e.setPipeline(k.gdp_onorm_2d);
         bind(e, .{ gdp_u_wv, head_ss, o_norm, gdp_y });
         e.setValue(a, 4);
