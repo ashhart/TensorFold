@@ -1,4 +1,4 @@
-"""kv_budget with fixture configs: layer mixes, page rounding and refusals."""
+"""kv_budget with fixture configs: layer mixes, byte math, page rounding and refusals."""
 import argparse
 import unittest
 
@@ -6,7 +6,7 @@ import kv_budget
 
 
 def gemma3_style():
-    """46 layers, every 6th global — the Gemma-3/4 sliding pattern."""
+    """6 layers, every 6th global — the Gemma-3/4 sliding pattern shape."""
     return {
         "num_hidden_layers": 6, "num_attention_heads": 4,
         "num_key_value_heads": 2, "hidden_size": 1024, "head_dim": 256,

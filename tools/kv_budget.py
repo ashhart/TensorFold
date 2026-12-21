@@ -1,18 +1,4 @@
-"""Per-class KV cache budget for hybrid sliding-window/global attention models.
-
-Models that mix sliding-window (SWA) and global attention layers — the
-Gemma, gpt-oss and Qwen3-Next layouts — do not cost `layers * context` of
-KV. A sliding layer keeps at most `window` tokens while a global layer
-keeps the whole context, so the memory a stream needs splits by class.
-This tool reads a HF-style config.json (or a model directory containing
-one) and reports the exact per-class byte budget for a context size, KV
-dtype and optional page granularity — the same accounting the paged pool
-in zig/src/core/kv_window.zig bills against.
-
-It is a calculator, not a benchmark: every number derives from the config
-fields it prints, and an unresolvable config is refused by name instead
-of guessed.
-"""
+"""Per-class KV cache bytes for hybrid sliding-window/global configs — the accounting kv_window.zig bills against."""
 import argparse
 import json
 import sys
@@ -41,7 +27,7 @@ def _int(cfg: dict, *keys: str) -> int | None:
 
 
 def _head_shape(cfg: dict, p: argparse.ArgumentParser) -> tuple[int, int, int]:
-    """(layers, kv_heads, head_dim) from the config's own field names."""
+    """(layers, kv_heads, head_dim) from the config's own field names; MHA defaults kv_heads to heads."""
     layer_types = cfg.get("layer_types")
     layers = len(layer_types) if isinstance(layer_types, list) else _int(cfg, *_LAYERS_KEYS)
     if layers is None:
@@ -62,13 +48,7 @@ def _head_shape(cfg: dict, p: argparse.ArgumentParser) -> tuple[int, int, int]:
 
 
 def _layer_classes(cfg: dict, layers: int, p: argparse.ArgumentParser) -> tuple[list[str], int | None]:
-    """Per-layer "swa"/"global" classes plus the sliding window in tokens.
-
-    Sources, most explicit first: a layer_types list (Gemma-3/4, gpt-oss),
-    a sliding_window_pattern (every pattern-th layer is global), then a
-    bare sliding_window flag (uniform SWA, e.g. Mistral — global only when
-    use_sliding_window is explicitly false).
-    """
+    """Per-layer swa/global classes plus the window: layer_types, then sliding_window_pattern, then a bare window."""
     window = _int(cfg, *_WINDOW_KEYS)
     layer_types = cfg.get("layer_types")
     if isinstance(layer_types, list):
