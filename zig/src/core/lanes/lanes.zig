@@ -99,6 +99,7 @@ test {
     _ = @import("plain_streams_test.zig");
     _ = @import("deep_chain_test.zig");
     _ = @import("shared_heads_test.zig");
+    _ = @import("shared_verify.zig");
     _ = @import("shared_trees_test.zig");
     _ = @import("late_draft_test.zig");
     _ = @import("long_loop.zig");
