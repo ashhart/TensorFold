@@ -1,16 +1,21 @@
-//! Opt-in RAM copies of checked SSD payloads; low or unknown free memory drops every copy.
+//! Opt-in RAM copies of checked SSD payloads with lossless compression; low memory or corruption drops copies.
 const std = @import("std");
 const builtin = @import("builtin");
 const sys = @import("sys");
 const chain = @import("rows_chain.zig");
 const file = @import("rows_file.zig");
+const comp = @import("prompt_cache_compress.zig");
 
 pub const Cache = struct {
     const Key = struct { name: chain.Name, kind: file.Kind };
-    const Entry = struct { payload: []u8 };
+    const Entry = struct { stored: comp.StoredPayload };
     entries: std.AutoHashMapUnmanaged(Key, Entry) = .empty,
     configured: bool = false,
+    compress: bool = true,
     floor_bytes: u64 = 0,
+    raw_bytes: u64 = 0,
+    stored_bytes: u64 = 0,
+    corrupt_evictions: u64 = 0,
     test_gauge: ?*const fn () ?u64 = null,
 
     pub fn deinit(c: *Cache, gpa: std.mem.Allocator) void {
@@ -19,23 +24,53 @@ pub const Cache = struct {
         c.entries = .empty;
     }
 
-    /// Only payload allocations are counted; a missing gauge conservatively keeps no cache.
+    pub fn has(c: *Cache, gpa: std.mem.Allocator, name: chain.Name, kind: file.Kind) bool {
+        c.configure();
+        if (c.floor_bytes == 0 or !c.room(gpa)) return false;
+        return c.entries.contains(.{ .name = name, .kind = kind });
+    }
+
+    /// Borrowed raw view for uncompressed entries only; fails closed and evicts on CRC-32 corruption.
     pub fn get(c: *Cache, gpa: std.mem.Allocator, name: chain.Name, kind: file.Kind) ?[]const u8 {
         c.configure();
         if (c.floor_bytes == 0 or !c.room(gpa)) return null;
-        return if (c.entries.get(.{ .name = name, .kind = kind })) |entry| entry.payload else null;
+        const entry = c.entries.get(.{ .name = name, .kind = kind }) orelse return null;
+        if (entry.stored.compressed) return null;
+        if (entry.stored.data.len != entry.stored.raw_len or comp.crc32(entry.stored.data) != entry.stored.raw_crc32) {
+            c.corrupt_evictions += 1;
+            c.invalidate(gpa, name, kind);
+            return null;
+        }
+        return entry.stored.data;
+    }
+
+    /// Restores a verified uncompressed copy of a cached entry; fails closed and evicts on corruption.
+    pub fn readAlloc(c: *Cache, gpa: std.mem.Allocator, name: chain.Name, kind: file.Kind) ?[]u8 {
+        c.configure();
+        if (c.floor_bytes == 0 or !c.room(gpa)) return null;
+        const entry = c.entries.get(.{ .name = name, .kind = kind }) orelse return null;
+        return entry.stored.restoreAlloc(gpa) catch |err| {
+            if (err != error.OutOfMemory) {
+                c.corrupt_evictions += 1;
+                c.invalidate(gpa, name, kind);
+            }
+            return null;
+        };
     }
 
     /// Cache failures never fail a correct SSD restore.
     pub fn remember(c: *Cache, gpa: std.mem.Allocator, name: chain.Name, kind: file.Kind, payload: []const u8) void {
         c.configure();
         if (c.floor_bytes == 0 or !c.room(gpa)) return;
-        if (c.entries.contains(.{ .name = name, .kind = kind })) return;
-        const copy = gpa.dupe(u8, payload) catch return;
-        c.entries.put(gpa, .{ .name = name, .kind = kind }, .{ .payload = copy }) catch {
-            gpa.free(copy);
+        const key: Key = .{ .name = name, .kind = kind };
+        if (c.entries.contains(key)) return;
+        var stored = comp.StoredPayload.encode(gpa, payload, .auto, c.compress) catch return;
+        c.entries.put(gpa, key, .{ .stored = stored }) catch {
+            stored.deinit(gpa);
             return;
         };
+        c.raw_bytes += stored.raw_len;
+        c.stored_bytes += stored.storedBytes();
         _ = c.room(gpa);
     }
 
@@ -49,17 +84,32 @@ pub const Cache = struct {
 
     /// Takes ownership only of a checked payload; pressure or duplicate keys release the admitted copy.
     pub fn rememberOwned(c: *Cache, gpa: std.mem.Allocator, name: chain.Name, kind: file.Kind, payload: []u8) void {
+        c.configure();
         const key: Key = .{ .name = name, .kind = kind };
         if (!c.room(gpa) or c.entries.contains(key)) {
             gpa.free(payload);
             return;
         }
-        c.entries.put(gpa, key, .{ .payload = payload }) catch gpa.free(payload);
+        var stored = comp.StoredPayload.encodeOwned(gpa, payload, .auto, c.compress) catch {
+            gpa.free(payload);
+            return;
+        };
+        c.entries.put(gpa, key, .{ .stored = stored }) catch {
+            stored.deinit(gpa);
+            return;
+        };
+        c.raw_bytes += stored.raw_len;
+        c.stored_bytes += stored.storedBytes();
         _ = c.room(gpa);
     }
 
     pub fn invalidate(c: *Cache, gpa: std.mem.Allocator, name: chain.Name, kind: file.Kind) void {
-        if (c.entries.fetchRemove(.{ .name = name, .kind = kind })) |old| gpa.free(old.value.payload);
+        if (c.entries.fetchRemove(.{ .name = name, .kind = kind })) |old| {
+            var stored = old.value.stored;
+            c.raw_bytes -|= stored.raw_len;
+            c.stored_bytes -|= stored.storedBytes();
+            stored.deinit(gpa);
+        }
     }
 
     /// A removed block file can have many full names sharing its stem; remove every one, or all on OOM.
@@ -82,6 +132,7 @@ pub const Cache = struct {
     fn configure(c: *Cache) void {
         if (c.configured) return;
         c.configured = true;
+        c.compress = comp.enabledFromEnv(c.compress);
         const mib = sys.environment.read(u64, "TENSORFOLD_ROWS_RAM_CACHE_FLOOR_MIB", 0) catch 0;
         const bytes = @mulWithOverflow(mib, 1024 * 1024);
         c.floor_bytes = if (bytes[1] == 0) bytes[0] else std.math.maxInt(u64);
@@ -111,9 +162,11 @@ pub const Cache = struct {
 
     pub fn clear(c: *Cache, gpa: std.mem.Allocator) void {
         var values = c.entries.valueIterator();
-        while (values.next()) |entry| gpa.free(entry.payload);
+        while (values.next()) |entry| entry.stored.deinit(gpa);
         c.entries.deinit(gpa);
         c.entries = .empty;
+        c.raw_bytes = 0;
+        c.stored_bytes = 0;
     }
 };
 

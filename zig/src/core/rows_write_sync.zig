@@ -31,6 +31,10 @@ pub const Job = struct {
     own: []image.Range,
     own_i: usize = 0,
     own_off: u64 = 0,
+    own_compressed: bool = false,
+    own_raw_bytes: u64 = 0,
+    raw_written: u64 = 0,
+    disk_written: u64 = 0,
     writer: ?file.Writer = null,
     bytes: u64 = 0, // new bytes this job writes, reserved under the free-disk floor
     reserved: bool = false,
@@ -215,10 +219,11 @@ fn admit(r: *Rows, j: *Job) !void {
     };
     j.bytes += image.total(j.own) + 4 * (3 + e.tokens.len + 2 * e.decode_spans.len + j.starts.len) + @sizeOf(file.Trailer);
     if (!r.budget(j.bytes)) return error.DailyBudgetSpent;
+    const cap_bytes = if (r.compress and j.bytes > r.cap) r.estimateBytes(j.bytes) else j.bytes;
     // the free-disk floor first: a write the floor refuses anyway must not evict states to make room for it
     if (r.admission.waiting(r.dir)) return error.UnderFreeDiskFloor;
-    if (r.admission.shortfall(r.dir, j.bytes)) |short| if (short > r.overCap(j.bytes)) return error.UnderFreeDiskFloor;
-    if (!r.room(j.bytes)) return error.OverCap;
+    if (r.admission.shortfall(r.dir, j.bytes)) |short| if (short > r.overCap(cap_bytes)) return error.UnderFreeDiskFloor;
+    if (!r.room(cap_bytes)) return error.OverCap;
     switch (r.admission.reserve(r.dir, j.bytes)) {
         .ready => j.reserved = true,
         else => return error.UnderFreeDiskFloor,
@@ -235,31 +240,98 @@ fn unit(r: *Rows, j: *Job) !void {
         var ranges: std.ArrayList(image.Range) = .empty;
         defer ranges.deinit(r.gpa);
         try image.blockRanges(j.parts, r.keying.block, w.window, w.k, &ranges, r.gpa);
-        var wr = try file.Writer.open(r.dir, &chain.hex(w.name), ".blk");
-        errdefer wr.abort();
-        wr.io = r.file_io;
-        var pieces: std.ArrayList(image.Range) = .empty;
-        defer pieces.deinit(r.gpa);
-        var cursor: image.Cursor = .{};
-        while (cursor.index < ranges.items.len) {
-            pieces.clearRetainingCapacity();
-            const n = try image.nextChunk(ranges.items, &cursor, image.copyChunk, &pieces, r.gpa);
-            const stage = try r.staged(n);
-            try gather(r.family.ptr, j.entry.saved, pieces.items, stage[0..@intCast(n)]);
-            try wr.append(stage[0..@intCast(n)]);
+        var trailer: file.Trailer = .{ .kind = @backingInt(file.Kind.block), .payload = 0, .payload_hash = 0, .name = w.name, .block = r.keying.block };
+        const total = image.total(ranges.items);
+        var wr: file.Writer = undefined;
+        var wr_open = false;
+        errdefer if (wr_open) wr.abort();
+        if (r.compress and total <= image.copyChunk and total > 0) {
+            const stage = try r.staged(total);
+            try gather(r.family.ptr, j.entry.saved, ranges.items, stage[0..@intCast(total)]);
+            const raw = stage[0..@intCast(total)];
+            const encoded = @import("rows_compress_io.zig").encodeWorker(r.gpa, raw, true);
+            defer if (encoded) |enc| r.gpa.free(enc);
+            const exact_bytes: u64 = (if (encoded) |enc| enc.len else raw.len) + @sizeOf(file.Trailer);
+            if (j.disk_written +| exact_bytes > r.cap) {
+                r.compress_ratio.note(w.bytes, exact_bytes);
+                return error.OverCap;
+            }
+            if (r.held() +| exact_bytes > r.cap and !r.room(exact_bytes)) {
+                r.compress_ratio.note(w.bytes, exact_bytes);
+                return error.OverCap;
+            }
+            if (!r.budget(exact_bytes)) return error.DailyBudgetSpent;
+            wr = try file.Writer.open(r.dir, &chain.hex(w.name), ".blk");
+            wr_open = true;
+            wr.io = r.file_io;
+            if (encoded) |enc| {
+                trailer.flags |= file.flag_compressed;
+                trailer.reserved = raw.len;
+                try wr.append(enc);
+            } else try wr.append(raw);
+        } else {
+            const exact_bytes: u64 = total + @sizeOf(file.Trailer);
+            if (j.disk_written +| exact_bytes > r.cap) return error.OverCap;
+            if (r.held() +| exact_bytes > r.cap and !r.room(exact_bytes)) return error.OverCap;
+            if (!r.budget(exact_bytes)) return error.DailyBudgetSpent;
+            wr = try file.Writer.open(r.dir, &chain.hex(w.name), ".blk");
+            wr_open = true;
+            wr.io = r.file_io;
+            var pieces: std.ArrayList(image.Range) = .empty;
+            defer pieces.deinit(r.gpa);
+            var cursor: image.Cursor = .{};
+            while (cursor.index < ranges.items.len) {
+                pieces.clearRetainingCapacity();
+                const n = try image.nextChunk(ranges.items, &cursor, image.copyChunk, &pieces, r.gpa);
+                const stage = try r.staged(n);
+                try gather(r.family.ptr, j.entry.saved, pieces.items, stage[0..@intCast(n)]);
+                try wr.append(stage[0..@intCast(n)]);
+            }
         }
-        const bytes = try wr.finish(.{ .kind = @backingInt(file.Kind.block), .payload = 0, .payload_hash = 0, .name = w.name, .block = r.keying.block }, &.{}, false);
+        const bytes = try wr.finish(trailer, &.{}, false);
         try r.blocks.put(r.gpa, chain.stem(w.name), .{ .bytes = bytes });
+        j.raw_written +|= w.bytes;
+        j.disk_written +|= bytes;
         r.spent(bytes);
         j.blocks += 1;
         j.next += 1;
         return;
     }
+    const e = j.entry;
+    const meta_len: u64 = 4 * (3 + e.tokens.len + 2 * e.decode_spans.len + j.starts.len);
     if (j.writer == null) {
         j.writer = try file.Writer.open(r.dir, &chain.hex(j.name), ".st");
         j.writer.?.io = r.file_io;
     }
-    if (j.own_i < j.own.len) {
+    const own_total = image.total(j.own);
+    if (j.own_i == 0 and j.own_off == 0 and r.compress and own_total <= image.copyChunk and own_total > 0) {
+        const stage = try r.staged(own_total);
+        try gather(r.family.ptr, j.entry.saved, j.own, stage[0..@intCast(own_total)]);
+        const raw = stage[0..@intCast(own_total)];
+        const encoded = @import("rows_compress_io.zig").encodeWorker(r.gpa, raw, true);
+        defer if (encoded) |enc| r.gpa.free(enc);
+        const exact_st: u64 = (if (encoded) |enc| enc.len else raw.len) + meta_len + @sizeOf(file.Trailer);
+        if (j.disk_written +| exact_st > r.cap) return error.OverCap;
+        if (r.held() +| exact_st > r.cap and !r.room(exact_st)) return error.OverCap;
+        if (!r.budget(exact_st)) return error.DailyBudgetSpent;
+        if (encoded) |enc| {
+            j.own_compressed = true;
+            j.own_raw_bytes = raw.len;
+            try j.writer.?.append(enc);
+        } else {
+            j.own_compressed = false;
+            j.own_raw_bytes = 0;
+            try j.writer.?.append(raw);
+        }
+        j.own_i = j.own.len;
+        return;
+    } else if (j.own_i < j.own.len) {
+        if (j.own_i == 0 and j.own_off == 0) {
+            const exact_st: u64 = own_total + meta_len + @sizeOf(file.Trailer);
+            if (j.disk_written +| exact_st > r.cap) return error.OverCap;
+            if (r.held() +| exact_st > r.cap and !r.room(exact_st)) return error.OverCap;
+            if (!r.budget(exact_st)) return error.DailyBudgetSpent;
+        }
         var pieces: std.ArrayList(image.Range) = .empty;
         defer pieces.deinit(r.gpa);
         var cursor: image.Cursor = .{ .index = j.own_i, .off = j.own_off };
@@ -271,11 +343,17 @@ fn unit(r: *Rows, j: *Job) !void {
         try j.writer.?.append(stage[0..@intCast(n)]);
         return;
     }
-    const e = j.entry;
+    const final_st: u64 = j.writer.?.payload + meta_len + @sizeOf(file.Trailer);
+    if (j.disk_written +| final_st > r.cap) return error.OverCap;
+    if (r.held() +| final_st > r.cap and !r.room(final_st)) return error.OverCap;
+    if (!r.budget(final_st)) return error.DailyBudgetSpent;
+    const st_flags: u32 = @as(u32, @intFromBool(e.shared)) | (if (j.own_compressed) file.flag_compressed else 0);
+    const st_trailer: file.Trailer = .{ .kind = @backingInt(file.Kind.state), .payload = 0, .payload_hash = 0, .name = j.name, .at = e.at, .block = r.keying.block, .flags = st_flags, .reserved = if (j.own_compressed) j.own_raw_bytes else 0 };
     const counts = [3]u32{ @intCast(e.tokens.len), @intCast(e.decode_spans.len), @intCast(j.starts.len) };
     const meta = [_][]const u8{ std.mem.sliceAsBytes(&counts), std.mem.sliceAsBytes(e.tokens), std.mem.sliceAsBytes(e.decode_spans), std.mem.sliceAsBytes(j.starts) };
-    const bytes = try j.writer.?.finish(.{ .kind = @backingInt(file.Kind.state), .payload = 0, .payload_hash = 0, .name = j.name, .at = e.at, .block = r.keying.block, .flags = @intFromBool(e.shared) }, &meta, true);
+    const bytes = try j.writer.?.finish(st_trailer, &meta, true);
     j.writer = null;
+    r.compress_ratio.note(j.raw_written +| own_total +| meta_len +| @sizeOf(file.Trailer), j.disk_written +| bytes);
     r.spent(bytes);
     var s: rows_store.State = .{ .name = j.name, .at = e.at, .tokens = &.{}, .spans = &.{}, .starts = &.{}, .own = bytes, .rows = 0, .used = 0, .shared = e.shared, .written_s = rows_store.wallSeconds() };
     try r.states.ensureUnusedCapacity(r.gpa, 1);
@@ -286,7 +364,7 @@ fn unit(r: *Rows, j: *Job) !void {
     };
     s.starts = j.starts;
     j.starts = &.{};
-    for (j.wants) |w| s.rows += w.bytes;
+    for (j.wants) |w| s.rows += if (r.blocks.get(chain.stem(w.name))) |b| b.bytes else w.bytes;
     r.states.appendAssumeCapacity(s);
     r.ref(j.wants, 1);
     r.touch(r.states.items.len - 1);

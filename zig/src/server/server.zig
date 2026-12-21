@@ -87,6 +87,7 @@ pub const Server = struct {
     /// Replies are messages to recipients (`to=self` reasoning, `to=user` answer, a tool's name a call).
     recipients: bool = false,
     close_id: ?u32 = null, // the close marker's own token, when the marker is one token
+    think_open_id: ?u32 = null, // the active reasoning opener's token, when single-token
     chunks: chunk_plan.Plan = .{},
     suffix_gate: @import("suffix_gate.zig").Gate = .{},
     effort_levels: []const []const u8 = &.{},
@@ -220,6 +221,7 @@ pub const Server = struct {
         const mistral_think = text.tokenId(reply_text.mistral_markers.close) != null;
         if (minimax) srv.markers = reply_text.mm_markers else if (mistral_think) srv.markers = reply_text.mistral_markers else if (srv.info.reasoning_optional and std.mem.eql(u8, srv.markers.close, reply_text.think_markers.close)) srv.markers.optional = true;
         srv.close_id = text.tokenId(srv.markers.close);
+        srv.think_open_id = text.tokenId(reply_text.openMarker(srv.markers));
         srv.recipients = recipient_reply.detect(text);
         const source = text.templateSource();
         srv.effort_levels = try fields.effortLevels(a, source);

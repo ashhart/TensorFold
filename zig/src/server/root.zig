@@ -374,6 +374,7 @@ test {
     _ = @import("message_starts_test.zig");
     _ = @import("message_starts_proof_test.zig");
     _ = @import("message_starts_resume_test.zig");
+    _ = @import("reasoning_anchor_resume_test.zig");
     _ = @import("message_marks_test.zig");
     _ = @import("ernie5_5_chat_test.zig");
     _ = @import("hf_marks.zig");

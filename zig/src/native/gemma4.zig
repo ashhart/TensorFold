@@ -208,6 +208,7 @@ fn enableCache(h: *Host, a: std.mem.Allocator, o: api.Open, served: u32, window:
     // a prompt chunk's rows are its own arithmetic: keep and resume only where the request's chunks start
     const rules: api.prompt_cache.Rules = .{ .planned = true, .grid = g.state.chunk_rows, .min_prompt = 0 };
     h.cache = api.prompt_cache.Store.init(h.gpa, .{ .ptr = h, .vtable = &.{ .bytes = Snaps.bytes, .save = Snaps.save, .restore = Snaps.restore, .drop = Snaps.drop, .rows = &disk.image } }, rules, plan.budget_bytes);
+    _ = try h.cache.?.enableLosslessRam(.auto);
     h.host.cache = &h.cache.?;
     h.host.info_.prompt_cache = true;
     h.host.info_.prompt_cache_plan = plan;

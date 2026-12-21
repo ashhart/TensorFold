@@ -57,6 +57,12 @@ pub const Job = struct {
     failure_mutex: std.atomic.Mutex = .unlocked,
     producer_done: std.atomic.Value(bool) = .init(true),
     verify: bool = false,
+    compress: bool = false,
+    cap_budget: u64 = std.math.maxInt(u64),
+    daily_budget: u64 = std.math.maxInt(u64),
+    physical_written: u64 = 0,
+    observed_raw: u64 = 0,
+    observed_disk: u64 = 0,
     began: i128 = 0,
     abandoned: std.atomic.Value(bool) = .init(false),
     abandon_err: ?anyerror = null,
@@ -406,6 +412,16 @@ pub const Worker = struct {
         return amount;
     }
 
+    pub fn reservedCap(w: *Worker) u64 {
+        w.lock();
+        defer w.mutex.unlock();
+        var amount: u64 = 0;
+        for (w.slots) |s| if (s) |j| {
+            amount +|= @min(j.bytes, j.cap_budget);
+        };
+        return amount;
+    }
+
     /// No old job can publish after this returns; publication belongs only to the engine.
     pub fn fence(w: *Worker) void {
         _ = w.generation.fetchAdd(1, .acq_rel);
@@ -452,6 +468,10 @@ pub const Worker = struct {
     }
 
     /// A real write, seal or verify error: remembered so a later cancel cannot excuse the brake.
+    pub fn ioFail(_: *Worker, j: *Job, err: anyerror) anyerror {
+        return ioFailure(j, err);
+    }
+
     fn ioFailure(j: *Job, err: anyerror) anyerror {
         j.io_failure = true;
         return err;
@@ -489,34 +509,7 @@ pub const Worker = struct {
             w.in_io.store(true, .release);
             defer w.in_io.store(false, .release);
             const ext: []const u8 = if (f.trailer.kind == @backingInt(file.Kind.state)) ".st" else ".blk";
-            f.writer = file.Writer.openUnique(w.dir, &chain.hex(f.trailer.name), ext, j.id) catch |err| return ioFailure(j, err);
-            const out = &f.writer.?;
-            out.io = w.io;
-            var off: u64 = 0;
-            const length = if (j.streamed) f.payload_len else f.payload.len;
-            while (off < length) {
-                if (!w.valid(j)) return error.Cancelled;
-                if (j.abandoned.load(.acquire)) return j.abandon_err orelse error.Cancelled;
-                if (j.streamed) {
-                    const c = try w.takeChunk(j, index, off);
-                    const payload = c.bytes[0..c.len];
-                    out.append(payload) catch |err| return ioFailure(j, err);
-                    if (j.verify) verify.chunk(f, payload, off) catch |err| return ioFailure(j, err);
-                    off += c.len;
-                    c.state.store(0, .release);
-                    j.get += 1;
-                } else {
-                    const end = @min(length, off + chunk_bytes);
-                    const payload = f.payload[@intCast(off)..@intCast(end)];
-                    out.append(payload) catch |err| return ioFailure(j, err);
-                    if (j.verify) verify.chunk(f, payload, off) catch |err| return ioFailure(j, err);
-                    off = end;
-                }
-            }
-            if (!w.valid(j)) return error.Cancelled;
-            if (j.abandoned.load(.acquire)) return j.abandon_err orelse error.Cancelled;
-            f.bytes = out.seal(f.trailer, f.meta, true) catch |err| return ioFailure(j, err);
-            if (j.verify) verify.sealed(f, length) catch |err| return ioFailure(j, err);
+            try @import("rows_compress_io.zig").writeAndSealWorkerFile(w, j, f, index, ext, chunk_bytes, verify);
             if (j.sliced) w.freeFile(j, f);
         }
         if (!w.valid(j)) return error.Cancelled;

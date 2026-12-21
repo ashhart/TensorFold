@@ -91,6 +91,12 @@ pub fn lookup(h: *LaneHost, job: *Job) !pc.Lookup {
     const previous_messages = store.message_starts;
     store.message_starts = r.message_starts;
     defer store.message_starts = previous_messages;
+    const previous_reasoning_at = store.reasoning_open_at;
+    store.reasoning_open_at = r.reasoning_open_at;
+    defer store.reasoning_open_at = previous_reasoning_at;
+    const previous_reasoning_tok = store.reasoning_open_token;
+    store.reasoning_open_token = r.reasoning_open_token;
+    defer store.reasoning_open_token = previous_reasoning_tok;
     const previous_gen = store.request_gen;
     defer store.request_gen = previous_gen;
     const query = try media.query(h.gpa, r.images, r.audios);

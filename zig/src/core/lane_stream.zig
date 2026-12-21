@@ -195,10 +195,19 @@ fn kept(h: *LaneHost, job: *Job) lanes.stream.Reuse {
         return .{};
     };
     lookup_log.succeeded(store);
+    var reuse_saved: ?pc.Saved = if (l.entry) |e| e.saved else null;
+    if (l.entry) |e| if (store.ram_compress) |rc| {
+        reuse_saved = rc.materialize(e.saved) catch |err| {
+            store.resumedWithReason(e, job.cacheKey(), err);
+            h.gpa.free(l.marks);
+            return .{};
+        };
+        job.materialized_saved = reuse_saved;
+    };
     job.entry = l.entry;
     job.why = l.why;
     job.marks = l.marks;
-    return .{ .saved = if (l.entry) |e| e.saved else null, .at = if (l.entry) |e| e.at else 0, .marks = l.marks, .hook = .{ .ptr = job, .at = Job.kept, .interrupted = Job.interrupted }, .remote = if (l.entry) |e| e.remote else false, .spliced = if (l.entry) |e| e.spliced else false, .generation = job.request_gen };
+    return .{ .saved = reuse_saved, .at = if (l.entry) |e| e.at else 0, .marks = l.marks, .hook = .{ .ptr = job, .at = Job.kept, .interrupted = Job.interrupted }, .remote = if (l.entry) |e| e.remote else false, .spliced = if (l.entry) |e| e.spliced else false, .generation = job.request_gen };
 }
 
 /// #2349: a scoped job's lookup in its scope's own store, keyed as the shared lookup is; never the shared store.
@@ -207,11 +216,18 @@ fn scopedLookup(h: *LaneHost, job: *Job, store: *pc.Store) !pc.Lookup {
     const previous_messages = store.message_starts;
     store.message_starts = r.message_starts;
     defer store.message_starts = previous_messages;
+    const previous_reasoning_at = store.reasoning_open_at;
+    store.reasoning_open_at = r.reasoning_open_at;
+    defer store.reasoning_open_at = previous_reasoning_at;
+    const previous_reasoning_tok = store.reasoning_open_token;
+    store.reasoning_open_token = r.reasoning_open_token;
+    defer store.reasoning_open_token = previous_reasoning_tok;
     return store.lookupUserFrame(h.gpa, job.cacheKey(), r.bornLen(), r.history_len, r.rewind_len, r.user_end, r.shared_prefixes, r.chunks, h.spans(r), r.images, job.frame);
 }
 
 /// A lent state gone at the job's first call: looked up again as at admission, with its fill and load hint.
 pub fn lookAgain(h: *LaneHost, job: *Job) void {
+    job.dropMaterialized();
     h.gpa.free(job.marks);
     job.marks = &.{};
     job.cache_promise = .{};

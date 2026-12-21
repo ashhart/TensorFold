@@ -24,11 +24,17 @@ pub fn configured(r: pc.Rules) pc.Rules {
 
 /// Earliest starts, then latest starts within the total cap, under `history` and apart from `from` and the marks.
 pub fn cuts(a: Allocator, r: pc.Rules, prompt_len: usize, history: u32, from: u32, messages: []const u32, marks: []const u32) ![]u32 {
+    return cutsExcluding(a, r, prompt_len, history, from, messages, marks, 0);
+}
+
+/// Like `cuts`, skipping an uneconomical boundary deferred by the anchor planner (`excluded == 0`: none).
+fn cutsExcluding(a: Allocator, r: pc.Rules, prompt_len: usize, history: u32, from: u32, messages: []const u32, marks: []const u32, excluded: u32) ![]u32 {
     var out: std.ArrayList(u32) = .empty;
     defer out.deinit(a);
     const head_cap = @min(r.head_message_starts, r.message_starts);
     if (head_cap > 0) for (messages) |at| {
         if (out.items.len >= head_cap) break;
+        if (excluded > 0 and at == excluded) continue;
         if (!eligible(r, prompt_len, history, from, at, marks)) continue;
         const near = for (marks) |m| {
             if (m == at) break true;
@@ -43,6 +49,7 @@ pub fn cuts(a: Allocator, r: pc.Rules, prompt_len: usize, history: u32, from: u3
         i -= 1;
         const at = messages[i];
         if (at <= from or at - from < r.min_gap) break; // ascending starts: every earlier one is nearer still
+        if (excluded > 0 and at == excluded) continue;
         if (!eligible(r, prompt_len, history, from, at, marks)) continue;
         const near = for (marks) |m| {
             if (head_cap > 0 and m == at) break true;
@@ -71,6 +78,7 @@ fn earlier(
         i -= 1;
         const at = s.message_starts[i];
         if (at >= before) continue;
+        if (s.deferred_anchor_at > 0 and at == s.deferred_anchor_at) continue;
         if (at == 0 or at <= from or at - from < s.rules.min_gap) break;
         if (i + 1 < s.message_starts.len and s.message_starts[i + 1] == at) continue;
         if (!eligible(s.rules, prompt_len, history, from, at, required)) continue;
@@ -112,7 +120,10 @@ pub fn add(
 ) ![]const u32 {
     if (s.rules.message_starts == 0 or s.hold or s.message_starts.len == 0) return marks;
     if (endpoint_bytes > 0 and endpoint_bytes > s.budget) return marks;
-    const candidates = try cuts(a, s.rules, prompt.len, history, from, s.message_starts, marks);
+    var rules_for_starts = s.rules;
+    if (s.anchor_used_msg_slot) rules_for_starts.message_starts -|= 1;
+    if (rules_for_starts.message_starts == 0) return marks;
+    const candidates = try cutsExcluding(a, rules_for_starts, prompt.len, history, from, s.message_starts, marks, s.deferred_anchor_at);
     defer a.free(candidates);
     if (candidates.len == 0) return marks;
     var required: std.ArrayList(u32) = .empty;

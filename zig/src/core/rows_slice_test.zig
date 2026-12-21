@@ -490,7 +490,7 @@ test "rows slice: a write failure that follows a cancel still brakes" {
     try t.expectEqual(@as(usize, 0), fx.files(x.r.dir, ".part"));
 }
 
-test "rows slice: genuine final rename failure spends only published blocks" {
+test "rows slice: genuine final rename failure charges all physically written bytes" {
     const x = try Fixture.open("slice-rename", .off, false, 1 << 20);
     defer x.close();
     ReviewDisk.use(x);
@@ -504,6 +504,8 @@ test "rows slice: genuine final rename failure spends only published blocks" {
     var block_bytes: u64 = 0;
     for (job.blocks()) |b| block_bytes += b.bytes;
     try t.expect(block_bytes > 0);
+    const total_written = job.physical_written;
+    try t.expect(total_written > block_bytes);
     const chain = @import("rows_chain.zig");
     var buf: [1200]u8 = undefined;
     const dest = try std.fmt.bufPrintSentinel(&buf, "{s}/{s}.st", .{ x.r.dir, &chain.hex(job.name) }, 0);
@@ -511,7 +513,8 @@ test "rows slice: genuine final rename failure spends only published blocks" {
     try x.settle();
     try t.expectEqual(error.RowsWrite, x.r.failures.records[0].?.err);
     try t.expectEqual(@as(usize, 0), x.r.states.items.len);
-    try t.expectEqual(block_bytes, x.r.counts.written);
+    try t.expectEqual(total_written, x.r.counts.written);
+    try t.expectEqual(total_written, x.r.written().bytes);
     try t.expectEqual(@as(usize, 0), fx.files(x.r.dir, ".blk"));
     try t.expectEqual(@as(usize, 0), fx.files(x.r.dir, ".part"));
     try t.expectEqual(@as(u64, 0), x.r.admission.reserved);
@@ -539,7 +542,8 @@ test "rows slice: a dependent MissingBlock leaves the earlier write brake armed"
     try t.expectEqual(error.NoSpaceLeft, x.r.failures.records[0].?.err);
     try t.expectEqual(error.MissingBlock, x.r.failures.records[1].?.err);
     try t.expectEqual(@as(u64, 0), x.r.admission.reserved);
-    try t.expectEqual(@as(u64, 0), x.r.counts.written);
+    try t.expect(x.r.counts.written > 0);
+    try t.expectEqual(x.r.written().bytes, x.r.counts.written);
     try t.expectEqual(@as(u64, 101), x.r.admission.retry_at);
 }
 
