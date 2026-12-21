@@ -245,6 +245,8 @@ pub fn postInject(srv: *Server, conn: *Conn, a: Allocator) void {
 
 pub const LaneOut = struct {
     content: []const u8,
+    reasoning: []const u8 = "",
+    reasoning_tokens: usize = 0,
     prompt_tokens: usize = 0,
     cached_tokens: usize = 0,
     completion_tokens: usize = 0,

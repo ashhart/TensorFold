@@ -246,6 +246,7 @@ fn post(srv: *Server, conn: *Conn, a: Allocator) void {
     }
     if (@import("raidflash.zig").isRoute(route)) return @import("raidflash.zig").post(srv, conn, a);
     if (@import("raidflash.zig").isInjectRoute(route)) return @import("raidflash.zig").postInject(srv, conn, a);
+    if (@import("raidflash_reason.zig").isReasonRoute(route)) return @import("raidflash_reason.zig").post(srv, conn, a);
     if (media_jobs.cancelPath(route)) |id| {
         discardBody(conn, a);
         return media_jobs.post(srv, conn, a, id);

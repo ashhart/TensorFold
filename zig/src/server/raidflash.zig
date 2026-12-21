@@ -202,7 +202,7 @@ pub fn post(srv: *Server, conn: *Conn, a: Allocator) void {
     routes.sendValue(conn, a, 200, out);
 }
 
-fn oneLane(srv: *Server, cx: *Cx, sys: ?[]const u8, text: []const u8, max_tokens: u32, thinking: bool, gone: Cancel, inject: ?*anyopaque, share: ?*TurnShare) error{ Refused, OutOfMemory, Failed, Cancelled }!LaneOut {
+pub fn oneLane(srv: *Server, cx: *Cx, sys: ?[]const u8, text: []const u8, max_tokens: u32, thinking: bool, temperature: f64, gone: Cancel, inject: ?*anyopaque, share: ?*TurnShare) error{ Refused, OutOfMemory, Failed, Cancelled }!LaneOut {
     const a = cx.a;
     const user = try json.newObject(a);
     try user.put(a, "role", .{ .string = "user" });
@@ -225,7 +225,7 @@ fn oneLane(srv: *Server, cx: *Cx, sys: ?[]const u8, text: []const u8, max_tokens
     const input: chat.Input = .{
         .messages = try messages.normalize(cx, .{ .array = msgs }, "system", srv.needs_user_after_tool),
         .max_tokens = @as(i64, max_tokens),
-        .temperature = 0,
+        .temperature = temperature,
         .fields = .{ .object = fields },
         .own = true,
         .inject = inject,
@@ -244,6 +244,8 @@ fn oneLane(srv: *Server, cx: *Cx, sys: ?[]const u8, text: []const u8, max_tokens
     };
     return .{
         .content = reply.content,
+        .reasoning = reply.reasoning orelse "",
+        .reasoning_tokens = reply.reasoning_tokens,
         .prompt_tokens = reply.prompt_tokens,
         .cached_tokens = reply.cached_tokens,
         .completion_tokens = reply.completion_tokens,
@@ -279,7 +281,7 @@ const Worker = struct {
                 share_ptr = &ts;
             }
         }
-        const got = oneLane(self.srv, &cx, self.sys, self.text, self.max_tokens, false, self.gone, self.inject, share_ptr) catch |e| {
+        const got = oneLane(self.srv, &cx, self.sys, self.text, self.max_tokens, false, 0, self.gone, self.inject, share_ptr) catch |e| {
             self.cancelled = e == error.Cancelled;
             self.err = true;
             return;
@@ -416,7 +418,7 @@ pub fn run(srv: *Server, a: Allocator, raw: Value, gone: Cancel, cx: *Cx) error{
     var force_stats: ForceStats = .{};
     if (!decision.raid) {
         const thinking = json.truthyField(rf, "thinking") or json.truthyField(raw, "enable_thinking");
-        const lane = oneLane(srv, cx, null, document, stripe, thinking, gone, null, null) catch |e| return propagate(cx, e, "raidflash lane failed");
+        const lane = oneLane(srv, cx, null, document, stripe, thinking, 0, gone, null, null) catch |e| return propagate(cx, e, "raidflash lane failed");
         sisters = try a.alloc(LaneOut, 1);
         sisters[0] = lane;
         merged = lane.content;
@@ -425,7 +427,7 @@ pub fn run(srv: *Server, a: Allocator, raw: Value, gone: Cancel, cx: *Cx) error{
         // DSV4.1 1.4.2: no NIXL/TFKV. Seed warms the shared prefix; sisters resume it; skip_seed skips the seed.
         const skip_seed = json.truthyField(rf, "skip_seed") or json.truthyField(raw, "skip_seed");
         if (decision.seed_tokens > 0 and !skip_seed) {
-            seed = oneLane(srv, cx, sys, "Prepara el ENCARGO. No escribas secciones.", decision.seed_tokens, false, gone, null, null) catch |e| return propagate(cx, e, "raidflash seed failed");
+            seed = oneLane(srv, cx, sys, "Prepara el ENCARGO. No escribas secciones.", decision.seed_tokens, false, 0, gone, null, null) catch |e| return propagate(cx, e, "raidflash seed failed");
         }
         const n_sec: u32 = prefixBytes(live.len);
         var width = @max(decision.k, 1);
@@ -472,7 +474,7 @@ pub fn run(srv: *Server, a: Allocator, raw: Value, gone: Cancel, cx: *Cx) error{
         merged = try std.mem.join(a, "\n\n", texts.items);
         if (needsJudge(decision.why)) {
             const jp = try judgePrompt(a, decision.why, live, sisters);
-            const judge = oneLane(srv, cx, sys, jp, stripe, false, gone, null, null) catch |e| return propagate(cx, e, "raidflash judge failed");
+            const judge = oneLane(srv, cx, sys, jp, stripe, false, 0, gone, null, null) catch |e| return propagate(cx, e, "raidflash judge failed");
             seed.prompt_tokens += judge.prompt_tokens;
             seed.cached_tokens += judge.cached_tokens;
             seed.completion_tokens += judge.completion_tokens;

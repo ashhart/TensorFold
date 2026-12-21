@@ -5,4 +5,5 @@ test {
     _ = @import("inject_queue.zig");
     _ = @import("raidflash.zig");
     _ = @import("raidflash_lanes_test.zig");
+    _ = @import("raidflash_reason.zig");
 }
