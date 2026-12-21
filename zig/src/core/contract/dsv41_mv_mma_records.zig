@@ -5,6 +5,8 @@ const M = @import("limits.zig").MetalLaunch;
 pub const records = [_]M{
     .{ .name = "dsv41 mv mma tf_dsv41_mv_mma_f32", .threads = 128, .tg_memory = 16384, .reserved = 128 },
     .{ .name = "dsv41 mv mma tf_dsv41_mv_mma_bf16", .threads = 128, .tg_memory = 16384, .reserved = 128 },
+    .{ .name = "dsv41 mv mma tf_dsv41_mv_nax_f32", .threads = 128, .tg_memory = 0, .reserved = 128, .offline = false },
+    .{ .name = "dsv41 mv mma tf_dsv41_mv_nax_bf16", .threads = 128, .tg_memory = 0, .reserved = 128, .offline = false },
 };
 
 test "the DeepSeek V4.1 prompt MMA matvec launches fit every Apple family" {

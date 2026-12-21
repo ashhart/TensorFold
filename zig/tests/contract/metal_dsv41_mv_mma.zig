@@ -13,7 +13,7 @@ const mv = tf.dsv41_metal.mv;
 const mv_mma = tf.dsv41_metal.mv_mma;
 const base = "dsv41 mv mma ";
 
-pub const Variant = struct { out: mv_mma.Out = .f32, ctl: u8 = 0 };
+pub const Variant = struct { out: mv_mma.Out = .f32, ctl: u8 = 0, nax: bool = false };
 
 const served = [_]c.Shape{
     .{ .rows = 16, .n = 64, .k = 5120 },
@@ -30,13 +30,18 @@ const served = [_]c.Shape{
     .{ .rows = 1, .n = 16, .k = 512 },
 };
 
+fn naxDepth(s: c.Shape) usize {
+    return s.k + 1;
+}
+
+// MPP accumulation differs from the exact matvec; the gates use the float64 bound.
 pub fn spec(v: Variant, name: []const u8) c.Spec {
     return .{
         .name = name,
         .accum = .f32,
-        .depth = ref.depth,
+        .depth = if (v.nax) naxDepth else ref.depth,
         .out = if (v.out == .f32) .f32 else .bf16,
-        .tiles = .{ .{ .size = 16 }, .{ .size = 16 }, .{ .size = 32 } },
+        .tiles = if (v.nax) .{ .{ .size = 64 }, .{ .size = 64 }, .{ .size = 32 } } else .{ .{ .size = 16 }, .{ .size = 16 }, .{ .size = 32 } },
         .served = &served,
     };
 }
@@ -47,15 +52,28 @@ pub const Proj = struct {
     v: Variant,
     name: []const u8,
     pipes: mv_mma.Pipelines,
+    base: ?mv_mma.Pipelines = null,
     f: ?ref.Mv = null,
     fill: g.Fill = .random,
     x: rig_.Ref = undefined,
     w: rig_.Ref = undefined,
     y: rig_.Ref = undefined,
+    yb: ?rig_.Ref = null,
 
     pub fn init(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, v: Variant, name: []const u8) !Proj {
         var p: Proj = .{ .a = a, .rig = .{ .a = a, .device = device, .queue = queue }, .v = v, .name = name, .pipes = undefined };
-        if (v.ctl == 0) {
+        errdefer p.rig.deinit();
+        if (v.nax) {
+            if (v.ctl == 0) {
+                p.pipes = try mv_mma.Pipelines.loadWith(device, true);
+            } else {
+                const text = try std.fmt.allocPrint(a, "#define TF_CTL {d}\n{s}", .{ v.ctl, sources.dsv41.mv_mma });
+                defer a.free(text);
+                p.pipes = try mv_mma.Pipelines.loadSourceWith(device, text, true);
+            }
+            errdefer p.pipes.deinit();
+            p.base = try mv_mma.Pipelines.load(device);
+        } else if (v.ctl == 0) {
             p.pipes = try mv_mma.Pipelines.load(device);
         } else {
             const text = try std.fmt.allocPrint(a, "#define TF_CTL {d}\n{s}", .{ v.ctl, sources.dsv41.mv_mma });
@@ -67,6 +85,7 @@ pub const Proj = struct {
 
     pub fn deinit(p: *Proj) void {
         p.drop();
+        if (p.base) |*b| b.deinit();
         p.pipes.deinit();
         p.rig.deinit();
     }
@@ -74,6 +93,7 @@ pub const Proj = struct {
     fn drop(p: *Proj) void {
         if (p.f) |f| f.deinit();
         p.f = null;
+        p.yb = null;
         p.rig.reset();
     }
 
@@ -103,6 +123,7 @@ pub const Proj = struct {
         p.x = try p.rig.input(std.mem.sliceAsBytes(f.x));
         p.w = try p.rig.input(f.wBytes());
         p.y = try p.rig.output(f.outputs() * p.es());
+        if (p.v.nax) p.yb = try p.rig.scratch(f.outputs() * p.es());
         return true;
     }
 
@@ -118,7 +139,22 @@ pub const Proj = struct {
     /// Rows r0..r0+rows of the prepared call as one launch.
     pub fn encode(p: *Proj, e: anytype, r0: usize, rows: usize) !void {
         const f = p.f.?;
-        try mv_mma.encode(&p.pipes, e, at(p.x, 2 * r0 * f.shape.k), at(p.w, 0), at(p.y, p.es() * r0 * f.shape.n), p.call(rows));
+        const invocation = p.call(rows);
+        const x = at(p.x, 2 * r0 * f.shape.k);
+        const y = at(p.y, p.es() * r0 * f.shape.n);
+        if (p.v.nax) return mv_mma.encodeNax(&p.pipes, e, x, at(p.w, 0), y, invocation);
+        return mv_mma.encode(&p.pipes, e, x, at(p.w, 0), y, invocation);
+    }
+
+    /// The exact prompt matvec this NAX kernel replaces, on the prepared rows.
+    pub fn replaced(p: *Proj) ![]const u8 {
+        const f = p.f.?;
+        const yb = p.yb orelse return error.NoBaseline;
+        const baseline = if (p.base) |*b| b else return error.NoBaseline;
+        const pass = p.rig.begin();
+        try mv_mma.encode(baseline, pass.e, at(p.x, 0), at(p.w, 0), .{ .buf = yb.buf, .off = yb.off }, p.call(f.shape.rows));
+        try p.rig.finish(pass);
+        return p.rig.bytes(yb, p.count() * p.es());
     }
 
     pub fn run(p: *Proj) !void {
@@ -135,9 +171,9 @@ pub const Proj = struct {
         return p.f.?.reference(want, mag, p.v.out == .bf16);
     }
 
-    /// Exact order: every output must equal the oracle's bits.
+    /// Exact order: every non-NAX output must equal the oracle's bits.
     pub fn bounds(p: *Proj, _: []const f64, _: []const f64, allow: []f64) !void {
-        if (p.fill == .stress) return;
+        if (p.fill == .stress or p.v.nax) return;
         @memset(allow, 0);
     }
 
@@ -193,12 +229,19 @@ pub const Suite = struct {
         .{ .v = .{ .ctl = 2 }, .name = base ++ "control: a partial last K step dropped" },
         .{ .v = .{ .ctl = 3 }, .name = base ++ "control: sums rounded to fp16" },
         .{ .v = .{ .ctl = 4 }, .name = base ++ "control: writes past its output" },
+        .{ .v = .{ .nax = true }, .name = base ++ "nax tf_dsv41_mv_nax_f32" },
+        .{ .v = .{ .nax = true, .out = .bf16 }, .name = base ++ "nax tf_dsv41_mv_nax_bf16" },
+        .{ .v = .{ .nax = true, .ctl = 1 }, .name = base ++ "nax control: non-finite inputs flushed" },
+        .{ .v = .{ .nax = true, .ctl = 2 }, .name = base ++ "nax control: the last K tile dropped" },
+        .{ .v = .{ .nax = true, .ctl = 3 }, .name = base ++ "nax control: sums rounded to fp16" },
+        .{ .v = .{ .nax = true, .ctl = 4 }, .name = base ++ "nax control: writes past its output" },
     };
 
     pub fn create(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, kernels: *std.ArrayList(g.Kernel), only: ?[]const u8) !*Suite {
         const s = try a.create(Suite);
         s.* = .{ .a = a, .device = device, .queue = queue };
         for (list) |entry| {
+            if (entry.v.nax and !device.tensorUnits()) continue;
             if (only) |text| if (std.mem.indexOf(u8, entry.name, text) == null) continue;
             const p = try a.create(Proj);
             errdefer a.destroy(p);
@@ -219,7 +262,7 @@ pub const Suite = struct {
     }
 
     fn find(s: *Suite, out: mv_mma.Out) ?*Proj {
-        for (s.probes.items) |p| if (p.v.ctl == 0 and p.v.out == out) return p;
+        for (s.probes.items) |p| if (p.v.ctl == 0 and !p.v.nax and p.v.out == out) return p;
         return null;
     }
 
@@ -235,7 +278,7 @@ pub const Suite = struct {
             .{ .rows = 33, .n = 35, .k = 289 },
         };
         for (s.probes.items) |p| {
-            if (p.v.ctl != 0) continue;
+            if (p.v.ctl != 0 or p.v.nax) continue;
             for (shapes) |shape| {
                 if (!try p.prepare(shape, .random, seed)) return error.Refused;
                 try p.run();
