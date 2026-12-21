@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Add pure-Zig reproducible `tensorfold bench` CLI with exactness parity and complete local-path privacy redaction (#11001).
+
 - Lift Qwen4 Metal DFlash-2 request/cache/lattice and MTP fanout planner caps from 8 to 64 streams while preserving 4-reader microbatch exactness (#10982).
 
 - Raise checkpoint config.json read limit consistently to 64 MiB across all family, CLI, and Day-0 loaders (#11004).
