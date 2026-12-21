@@ -1,5 +1,7 @@
 //! MiniMax-M3.1-Flash's shape from the release's config.json (text_config): routed or dense MLP, sparse attention.
 const std = @import("std");
+const fields = @import("config_fields");
+const cf = fields.Family(error.BadMiniMaxConfig);
 
 pub const max_layers = 128;
 
@@ -73,18 +75,11 @@ fn field(o: std.json.ObjectMap, key: []const u8) !std.json.Value {
     };
 }
 
-fn number(v: std.json.Value) !f64 {
-    return switch (v) {
-        .integer => |i| @floatFromInt(i),
-        .float => |f| f,
-        else => error.BadMiniMaxConfig,
-    };
-}
+const number = cf.float;
 
 fn int(o: std.json.ObjectMap, key: []const u8) !u32 {
-    const v = try field(o, key);
-    if (v != .integer or v.integer <= 0 or v.integer > std.math.maxInt(u32)) return error.BadMiniMaxConfig;
-    return @intCast(v.integer);
+    _ = try field(o, key);
+    return cf.int(u32, o, key, fields.positive_u32);
 }
 
 fn flag(o: std.json.ObjectMap, key: []const u8, want: bool) !void {

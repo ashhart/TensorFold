@@ -1,5 +1,7 @@
 //! GLM-5.3-Flash's shape from config.json's text_config, full GLM-5.3's from config_dsa.zig: what the kernels take.
 const std = @import("std");
+const fields = @import("config_fields");
+const cf = fields.Family(error.BadConfig);
 
 pub const max_layers = 96; // full GLM-5.3's 78 backbone layers and its MTP layer fit
 pub const flash_layers = 46; // GLM-5.3-Flash's configs (parse) and the Metal family's weights
@@ -174,30 +176,18 @@ fn defaultMla() std.StaticBitSet(max_layers) {
 }
 
 fn int(o: std.json.ObjectMap, key: []const u8) !i64 {
-    const v = o.get(key) orelse return error.BadConfig;
-    return switch (v) {
-        .integer => |i| i,
-        else => error.BadConfig,
-    };
+    return cf.int(i64, o, key, fields.any_int);
 }
 
 fn u32Field(o: std.json.ObjectMap, key: []const u8) !u32 {
-    return std.math.cast(u32, try int(o, key)) orelse error.BadConfig;
+    return cf.int(u32, o, key, .{});
 }
 
 fn optInt(o: std.json.ObjectMap, key: []const u8, default: i64) !i64 {
-    const v = o.get(key) orelse return default;
-    return if (v == .integer) v.integer else error.BadConfig;
+    return cf.optInt(i64, o, key, .refused, fields.any_int, default);
 }
 
-fn float(o: std.json.ObjectMap, key: []const u8) !f64 {
-    const v = o.get(key) orelse return error.BadConfig;
-    return switch (v) {
-        .float => |f| f,
-        .integer => |i| @floatFromInt(i),
-        else => error.BadConfig,
-    };
-}
+const float = cf.floatField;
 
 /// The activation dtypes recognized in `tensorfold_activation_dtype` (exact strings only).
 const served_activation = "bfloat16";
