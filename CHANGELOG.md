@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Verify / tooling: add streaming weight-audit bounds checks and static GPU regression guard
+
 - Add opt-in lossless active-stream KV SSD spill (TF_ACTIVE_KV_SSD_SPILL) and incremental single-victim allocator pressure recovery (#10994).
 
 - Build: renamed the duplicate `test-qwen4-stream-capacity-host` step in `zig/build/qwen4.zig` to `test-qwen4-capacity-estimates-host` so `zig build` configuration succeeds on `main` (#11054).
