@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- inkling2: deduplicate quant-agnostic plans, DSpark weights, and state between metal and metal_exl3 (#10908). Thanks to @lxman.
+
 - Raise checkpoint config.json read limit consistently to 64 MiB across all family, CLI, and Day-0 loaders (#11004).
 
 - Harden Muse Glimmer media clamping/grid bounds, add Qwen3 CUDA/HIP attention_bias (with Metal refusal), and stabilize extreme-gap rerank scoring (#11016).
