@@ -4,12 +4,14 @@ const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const catalog = @import("catalog.zig");
 const cli_hints = @import("cli_hints.zig");
+const dsv41_handoff = @import("dsv41_handoff.zig");
 const interactive_picker = @import("interactive_picker.zig");
 const hub = @import("hub.zig");
 const model_ref = @import("model_ref.zig");
 const models = @import("models.zig");
 const pull = @import("pull.zig");
 const run_check = @import("run_check.zig");
+const run_dsv41 = @import("run_dsv41.zig");
 const sys = @import("sys");
 const Machine = sys.machine.Machine;
 
@@ -81,6 +83,7 @@ pub const Plan = struct {
     mode: Mode,
     check: bool,
     delegates_start_check: bool = false,
+    uses_dsv41: bool = false,
     dry_run: bool,
     host: []const u8,
     port: u16,
@@ -105,6 +108,7 @@ pub const Deps = struct {
     machine: ?Machine = null,
     cache_override: ?[]const u8 = null,
     exe: ?[]const u8 = null,
+    dsv41_exe: ?[]const u8 = null,
     is_windows: ?bool = null,
     check_timeout_ms: u64 = 120_000,
     pull_ctx: ?*anyopaque = null,
@@ -246,7 +250,7 @@ pub fn buildPlan(a: Allocator, io: std.Io, env: ?*const std.process.Environ.Map,
     else
         try run_check.formatEndpointUrl(a, opts.host, opts.port);
     const mc = deps.machine orelse sys.machine.detect(a, io);
-    const exe = deps.exe orelse try defaultExe(a, io);
+    const exe = deps.exe orelse try run_dsv41.defaultExe(a, io);
 
     var p: Plan = .{
         .source = .recommended,
@@ -271,6 +275,7 @@ pub fn buildPlan(a: Allocator, io: std.Io, env: ?*const std.process.Environ.Map,
     };
 
     var launch_target: []const u8 = "";
+    var matched_alias: ?[]const u8 = null;
     if (opts.model == null) {
         const picked = try models.chooseForStart(a, io, env, deps.cache_override, deps.entries, &mc) orelse {
             return .{ .refused = "no catalog model fits this machine automatically; run 'tensorfold models' or pass a model name" };
@@ -302,6 +307,7 @@ pub fn buildPlan(a: Allocator, io: std.Io, env: ?*const std.process.Environ.Map,
             .invalid => |inv| return .{ .invalid = inv.reason },
         };
         if (try compatibilityRefusal(a, resolved, &mc)) |why| return .{ .refused = why };
+        matched_alias = resolved.matched_alias;
         p.title = resolved.title;
         p.target = resolved.target;
         p.served_name = servedBase(resolved.target);
@@ -348,7 +354,16 @@ pub fn buildPlan(a: Allocator, io: std.Io, env: ?*const std.process.Environ.Map,
         }
     }
     p.needs_pull = p.pull_specs.len > 0;
-    const cmds = try buildCommands(a, exe, mode, opts, launch_target, p.local_drafter_dir, p.repo);
+    var launch_exe = exe;
+    if (run_dsv41.isDeepSeekV41Target(a, io, p.local_model_dir, matched_alias, p.target)) {
+        if (try run_dsv41.resolveForRun(a, io, env, exe, deps.dsv41_exe)) |dsv41_path| {
+            launch_exe = dsv41_path;
+            p.uses_dsv41 = true;
+        } else if (p.source == .local_dir and !opts.dry_run) {
+            return .{ .refused = try dsv41_handoff.missingBinaryMessage(a, builtin.os.tag, p.target) };
+        }
+    }
+    const cmds = try buildCommands(a, launch_exe, mode, opts, launch_target, p.local_drafter_dir, p.repo, p.uses_dsv41, &mc);
     p.delegates_start_check = cmds.delegates_start_check;
     p.display_command = cmds.display;
     p.exec_command = cmds.exec;
@@ -365,12 +380,12 @@ fn compatibilityRefusal(a: Allocator, r: model_ref.Resolved, mc: *const Machine)
         .too_big => blk: {
             var nbuf: [32]u8 = undefined;
             var lbuf: [32]u8 = undefined;
-            break :blk try std.fmt.allocPrint(a, "model '{s}' ({s}) needs {s}, exceeding this machine's {s} GPU limit{s}", .{ r.title, r.target, formatMemory(&nbuf, r.need_bytes), formatMemory(&lbuf, mc.gpu_limit), recipe_note });
+            break :blk try std.fmt.allocPrint(a, "model '{s}' ({s}) needs {s}, exceeding this machine's {s} GPU limit{s}", .{ r.title, r.target, run_dsv41.formatMemory(&nbuf, r.need_bytes), run_dsv41.formatMemory(&lbuf, mc.gpu_limit), recipe_note });
         },
         .raise_limit => blk: {
             var nbuf: [32]u8 = undefined;
             var lbuf: [32]u8 = undefined;
-            break :blk try std.fmt.allocPrint(a, "model '{s}' ({s}) needs {s}, above current {s} GPU limit (raise macOS wired limit){s}", .{ r.title, r.target, formatMemory(&nbuf, r.need_bytes), formatMemory(&lbuf, mc.gpu_limit), recipe_note });
+            break :blk try std.fmt.allocPrint(a, "model '{s}' ({s}) needs {s}, above current {s} GPU limit (raise macOS wired limit){s}", .{ r.title, r.target, run_dsv41.formatMemory(&nbuf, r.need_bytes), run_dsv41.formatMemory(&lbuf, mc.gpu_limit), recipe_note });
         },
     };
 }
@@ -378,7 +393,7 @@ fn compatibilityRefusal(a: Allocator, r: model_ref.Resolved, mc: *const Machine)
 /// Writes the concise 3-line human status summary showing model, format, memory, endpoint, and auth.
 pub fn writeSummary(w: *std.Io.Writer, plan: Plan) !void {
     var mem_buf: [32]u8 = undefined;
-    const mem = formatMemory(&mem_buf, plan.memory_bytes);
+    const mem = run_dsv41.formatMemory(&mem_buf, plan.memory_bytes);
     const auth_note = switch (plan.auth) {
         .loopback_open => "no API key needed locally",
         .key_protected => "API key required",
@@ -426,6 +441,7 @@ pub fn writeJson(a: Allocator, w: *std.Io.Writer, plan: Plan) !void {
         .auth = plan.auth.label(),
         .context = plan.context,
         .parallel = par,
+        .dsv41_handoff = plan.uses_dsv41,
         .command = plan.display_command,
     }, .{}, w);
     try w.writeByte('\n');
@@ -486,17 +502,23 @@ pub fn runWithDeps(a: Allocator, io: std.Io, out: *std.Io.Writer, err_out: *std.
         const dir = try hub.cachedSnapshotRev(a, io, cache_root, plan.repo.?, plan.revision);
         const d_dir = if (plan.drafter) |d| try hub.cachedSnapshotRev(a, io, cache_root, d, plan.drafter_revision) else null;
         if (dir) |resolved_dir| {
-            const exe = deps.exe orelse try defaultExe(a, io);
-            final_cmd = (try buildCommands(a, exe, plan.mode, run_opts, resolved_dir, d_dir, plan.repo)).exec;
+            const mc = deps.machine orelse sys.machine.detect(a, io);
+            const base_exe = deps.exe orelse try run_dsv41.defaultExe(a, io);
+            const prev_exe = if (plan.exec_command.len > 0) plan.exec_command[0] else null;
+            const post = try run_dsv41.resolvePostPull(a, io, env, base_exe, deps.dsv41_exe, resolved_dir, plan.target, plan.uses_dsv41, prev_exe);
+            final_cmd = (try buildCommands(a, post.exe, plan.mode, run_opts, resolved_dir, d_dir, plan.repo, post.uses_dsv41, &mc)).exec;
         }
     }
+    const uses_dsv41_exec = plan.uses_dsv41 or (final_cmd.len > 0 and std.mem.endsWith(u8, final_cmd[0], dsv41_handoff.binary_name));
     if (plan.check and !plan.delegates_start_check) {
         if (deps.check_fn) |cf| return cf(deps.check_ctx, final_cmd, plan);
         const env_key = hub.envValue(env, "TENSORFOLD_API_KEY") orelse "";
         const bearer = opts.api_key orelse run_check.firstKey(env_key);
-        return run_check.runCheckChild(a, io, out, err_out, env, final_cmd, plan.host, plan.port, plan.served_name, bearer, deps.check_timeout_ms);
+        var bridged: ?dsv41_handoff.HandoffEnv = if (uses_dsv41_exec) try dsv41_handoff.buildHandoffEnv(a, env) else null;
+        defer if (bridged) |*b| b.deinit();
+        return run_check.runCheckChild(a, io, out, err_out, if (bridged) |*b| &b.environ_map else env, final_cmd, plan.host, plan.port, plan.served_name, bearer, deps.check_timeout_ms);
     }
-    return if (deps.exec_fn) |ef| ef(deps.exec_ctx, final_cmd) else spawnChild(io, env, final_cmd);
+    return if (deps.exec_fn) |ef| ef(deps.exec_ctx, final_cmd) else run_dsv41.spawnChild(a, io, env, final_cmd, uses_dsv41_exec);
 }
 
 /// Production entry point invoked from `zig/src/cli/cli.zig`.
@@ -504,33 +526,9 @@ pub fn run(a: Allocator, io: std.Io, out: *std.Io.Writer, err_out: *std.Io.Write
     return runWithDeps(a, io, out, err_out, env, args, .{});
 }
 
-fn spawnChild(io: std.Io, env: ?*const std.process.Environ.Map, argv: []const []const u8) !u8 {
-    var child = try std.process.spawn(io, .{ .argv = argv, .environ_map = env });
-    defer child.kill(io);
-    const term = try child.wait(io);
-    return switch (term) {
-        .exited => |code| @intCast(@min(code, 255)),
-        .signal => |sig| 128 + @as(u8, @intCast(@min(@backingInt(sig), 127))),
-        else => 1,
-    };
-}
-
-fn defaultExe(a: Allocator, io: std.Io) ![]const u8 {
-    const current = std.process.executablePathAlloc(io, a) catch return "tensorfold";
-    const name = std.fs.path.basename(current);
-    const sibling = if (std.ascii.eqlIgnoreCase(name, "tensorfold")) "tensorfold-native" else if (std.ascii.eqlIgnoreCase(name, "tensorfold.exe")) "tensorfold-native.exe" else return current;
-    const dir = std.fs.path.dirname(current) orelse ".";
-    const cand = if (std.ascii.eqlIgnoreCase(std.fs.path.basename(dir), "bin"))
-        try std.fs.path.join(a, &.{ std.fs.path.dirname(dir) orelse ".", "native", "bin", sibling })
-    else
-        try std.fs.path.join(a, &.{ dir, sibling });
-    const stat = std.Io.Dir.cwd().statFile(io, cand, .{}) catch return current;
-    return if (stat.kind == .file or stat.kind == .sym_link) cand else current;
-}
-
 const BuiltCommands = struct { display: []const []const u8, exec: []const []const u8, delegates_start_check: bool = false };
 
-fn buildCommands(a: Allocator, exe: []const u8, mode: Mode, opts: Options, target: []const u8, drafter_dir: ?[]const u8, repo: ?[]const u8) !BuiltCommands {
+fn buildCommands(a: Allocator, exe: []const u8, mode: Mode, opts: Options, target: []const u8, drafter_dir: ?[]const u8, repo: ?[]const u8, uses_dsv41: bool, mc: *const Machine) !BuiltCommands {
     if (opts.check and opts.model == null and !opts.serve and !opts.host_explicit and !opts.port_explicit and opts.context == null and opts.parallel == .default and opts.api_key == null and !opts.require_api_key) {
         const argv = try a.dupe([]const u8, &.{ exe, "start", "--check" });
         return .{ .display = argv, .exec = argv, .delegates_start_check = true };
@@ -549,6 +547,7 @@ fn buildCommands(a: Allocator, exe: []const u8, mode: Mode, opts: Options, targe
             .auto => try extra.appendSlice(a, &.{ "--parallel", "auto" }),
             .fixed => |n| try extra.appendSlice(a, &.{ "--parallel", try std.fmt.allocPrint(a, "{d}", .{n}) }),
         }
+        if (uses_dsv41) try run_dsv41.appendAutoFitFlags(a, &extra, mc, opts.context != null, opts.parallel != .default);
         if (extra.items.len > 0) {
             try appendBoth(a, &disp, &exec, &.{"--"});
             try appendBoth(a, &disp, &exec, extra.items);
@@ -565,6 +564,11 @@ fn buildCommands(a: Allocator, exe: []const u8, mode: Mode, opts: Options, targe
         .default => {},
         .auto => try appendBoth(a, &disp, &exec, &.{ "--parallel", "auto" }),
         .fixed => |n| try appendBoth(a, &disp, &exec, &.{ "--parallel", try std.fmt.allocPrint(a, "{d}", .{n}) }),
+    }
+    if (uses_dsv41) {
+        var fit_flags: std.ArrayList([]const u8) = .empty;
+        try run_dsv41.appendAutoFitFlags(a, &fit_flags, mc, opts.context != null, opts.parallel != .default);
+        try appendBoth(a, &disp, &exec, fit_flags.items);
     }
     if (opts.require_api_key) try appendBoth(a, &disp, &exec, &.{"--require-api-key"});
     if (opts.api_key) |key| {
@@ -586,10 +590,4 @@ fn servedBase(target: []const u8) []const u8 {
 
 fn formatPullSpec(a: Allocator, repo: []const u8, rev: ?[]const u8) ![]const u8 {
     return if (rev) |r| std.fmt.allocPrint(a, "{s}@{s}", .{ repo, r }) else repo;
-}
-
-fn formatMemory(buf: *[32]u8, maybe_bytes: ?u64) []const u8 {
-    const bytes = maybe_bytes orelse return "unknown";
-    const gib: f64 = @as(f64, @floatFromInt(bytes)) / @as(f64, @floatFromInt(sys.machine.gib));
-    return std.fmt.bufPrint(buf, "{d:.1} GiB", .{gib}) catch "unknown";
 }

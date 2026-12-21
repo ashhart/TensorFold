@@ -64,7 +64,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_EXL3_PDL` | release, tool, test | other |
 | `TF_EXL3_PREFILL_TENSOROPS` | tool, test | other |
 | `TF_EXL3_ROW_SPLIT_K` | tool, test | other |
-| `TF_EXPERIMENTAL` | tool, test | other |
+| `TF_EXPERIMENTAL` | release, tool, test | other |
 | `TF_EXPLAIN` | release, tool, test | logs |
 | `TF_FLASHNEXT_ATTN_LANES` | release, tool, test | other |
 | `TF_FLASHNEXT_BATCH_DRAWS` | release, tool, test | other |

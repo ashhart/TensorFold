@@ -47,7 +47,7 @@ class RedirectAwareHandler(SimpleHTTPRequestHandler):
 def build_archive(dest_dir: Path, version: str, platform: str, lib_name: str, *,
                   bad_sha: bool = False, wrong_sum_name: bool = False,
                   traversal_entry: bool = False, symlink_entry: bool = False,
-                  hardlink_entry: bool = False) -> Path:
+                  hardlink_entry: bool = False, with_dsv41: bool = False) -> Path:
     """Create a synthetic release .tar.gz and companion .sha256 matching package.sh layout."""
     tag_dir = dest_dir / f"v{version}"
     tag_dir.mkdir(parents=True, exist_ok=True)
@@ -71,6 +71,13 @@ def build_archive(dest_dir: Path, version: str, platform: str, lib_name: str, *,
         ]
         if traversal_entry:
             entries.append(("../escape.txt", b"should-never-extract\n", 0o644))
+        if with_dsv41:
+            fake_dsv41 = (
+                f"#!/bin/sh\n"
+                f"if [ \"${{1:-}}\" = \"--version\" ]; then echo 'tensorfold-dsv41 {version} ({platform})'; exit 0; fi\n"
+                f"echo 'tensorfold-dsv41 stub'\n"
+            ).encode("utf-8")
+            entries.append((f"{stem}/bin/tensorfold-dsv41", fake_dsv41, 0o755))
         for arcname, payload, mode in entries:
             info = tarfile.TarInfo(name=arcname)
             info.size = len(payload)
@@ -255,6 +262,24 @@ class InstallShellTests(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
         self.assertIn("macos-arm64 (backend: metal)", res.stdout)
         self.assertTrue((prefix / "tensorfold").is_file() and (prefix / "libtfgrammar.dylib").is_file())
+        self.assertFalse((prefix / "tensorfold-dsv41").exists())
+
+    def test_bundled_dsv41_companion_installed_beside_tensorfold_on_macos_and_linux_cuda(self):
+        cases = (
+            ("Darwin", "arm64", "cpu", "macos-arm64", "libtfgrammar.dylib"),
+            ("Linux", "aarch64", "cuda", "linux-aarch64", "libtfgrammar.so"),
+        )
+        for os_name, arch_name, gpu_mode, platform, lib_name in cases:
+            with self.subTest(platform=platform):
+                build_archive(self.web_root, "1.4.8", platform, lib_name, with_dsv41=True)
+                prefix = self.root / f"dsv41-{platform}"
+                env = make_mock_env(self.root, os_name=os_name, arch_name=arch_name, gpu_mode=gpu_mode)
+                res = self.run_installer(["--version", "1.4.8", "--prefix", str(prefix), "--base-url", self.base_url, "--yes"], env)
+                self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+                dsv41_bin = prefix / "tensorfold-dsv41"
+                self.assertTrue(dsv41_bin.is_file() and os.access(dsv41_bin, os.X_OK))
+                ver = subprocess.run([str(dsv41_bin), "--version"], capture_output=True, text=True, check=True)
+                self.assertIn(f"tensorfold-dsv41 1.4.8 ({platform})", ver.stdout)
 
     def test_macos_intel_refused_and_rosetta_accepted(self):
         prefix = self.root / "mac-x64"

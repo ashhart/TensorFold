@@ -26,7 +26,7 @@ pub fn steps(b: *std.Build, tool: *std.Build.Step.Compile, ids: *std.Build.Modul
             return;
         };
         const target = b.resolveTargetQuery(p.query);
-        const dsv41 = if (dist.dsv41Server(b, target, options, sdk)) |exe| exe.getEmittedBin() else null;
+        const dsv41 = if (dist.dsv41Server(b, target, options, sdk, null, null)) |exe| exe.getEmittedBin() else null;
         step.dependOn(&binaries(b, tool, dist.server(b, target, ids, options, sdk, null).getEmittedBin(), dsv41).step);
         break;
     } else {
@@ -36,6 +36,12 @@ pub fn steps(b: *std.Build, tool: *std.Build.Step.Compile, ids: *std.Build.Modul
     const dsv41_obj = b.addObject(.{ .name = "tensorfold-dsv41-macos-dist", .root_module = @import("dsv41_metal.zig").distModuleAt(b, mac_target, .Debug, .Debug, options, null) });
     const dsv41_check = binaries(b, tool, b.addWriteFiles().add("native-stub", head ++ clean ++ "\x01\x02"), dsv41_obj.getEmittedBin());
     b.step("compile-dsv41-metal-dist", "Emit stripped macOS arm64 tensorfold-dsv41 object and verify zero leaked paths").dependOn(&dsv41_check.step);
+    const cuda_dsv41_step = b.step("compile-dsv41-cuda-dist", "Emit stripped Linux x86_64/aarch64 tensorfold-dsv41 objects and verify zero leaked paths");
+    for (dist.platforms[1..]) |p| {
+        const linux_target = b.resolveTargetQuery(p.query);
+        const obj = b.addObject(.{ .name = b.fmt("tensorfold-dsv41-{s}-dist", .{p.label}), .root_module = @import("dsv41_serve.zig").distModuleAt(b, linux_target, .Debug, .Debug, options, null, null) });
+        cuda_dsv41_step.dependOn(&binaries(b, tool, b.addWriteFiles().add(b.fmt("native-stub-{s}", .{p.label}), head ++ clean ++ "\x01\x02"), obj.getEmittedBin()).step);
+    }
 }
 
 fn macosSdk(b: *std.Build) ?[]const u8 {

@@ -419,3 +419,53 @@ test "run_cmd preserves pre-M5 Metal drafter exclusion across no-model post-pull
         }
     }
 }
+
+test "run_cmd auto-detects sibling tensorfold-dsv41 and injects hardware auto-fit KV/cache defaults" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, "dsv41_ckpt");
+    try tmp.dir.writeFile(io, .{ .sub_path = "dsv41_ckpt/config.json", .data = "{\"model_type\":\"deepseek_v41\"}" });
+    const model_dir = try tmp.dir.realPathFileAlloc(io, "dsv41_ckpt", a);
+
+    // Spark 128 GiB gets parallel=1, context=32768, prompt-cache-gib=2 automatically.
+    var out: std.Io.Writer.Allocating = .init(a);
+    var err_out: std.Io.Writer.Allocating = .init(a);
+    const rc_spark = try run_cmd.runWithDeps(a, io, &out.writer, &err_out.writer, null, &.{ model_dir, "--serve", "--dry-run", "--json" }, .{
+        .machine = gpu(128),
+        .exe = "/opt/tensorfold/bin/tensorfold-native",
+        .dsv41_exe = "/opt/tensorfold/bin/tensorfold-dsv41",
+    });
+    try std.testing.expectEqual(@as(u8, 0), rc_spark);
+    const parsed_spark = try std.json.parseFromSlice(std.json.Value, a, out.written(), .{});
+    const root_spark = parsed_spark.value.object;
+    try std.testing.expect(root_spark.get("dsv41_handoff").?.bool);
+    const spark_cmd = root_spark.get("command").?.array.items;
+    try std.testing.expectEqualStrings("/opt/tensorfold/bin/tensorfold-dsv41", spark_cmd[0].string);
+    var spark_argv = try a.alloc([]const u8, spark_cmd.len);
+    for (spark_cmd, 0..) |v, idx| spark_argv[idx] = v.string;
+    try std.testing.expect(hasArgPair(spark_argv, "--parallel", "1"));
+    try std.testing.expect(hasArgPair(spark_argv, "--context", "32768"));
+    try std.testing.expect(hasArgPair(spark_argv, "--prompt-cache-gib", "2"));
+
+    // Explicit --context and --parallel override auto-fit defaults while still setting prompt-cache-gib.
+    out.clearRetainingCapacity();
+    err_out.clearRetainingCapacity();
+    const rc_custom = try run_cmd.runWithDeps(a, io, &out.writer, &err_out.writer, null, &.{ model_dir, "--serve", "--context", "65536", "--parallel", "2", "--dry-run", "--json" }, .{
+        .machine = mac(256, 224),
+        .exe = "/opt/tensorfold/bin/tensorfold-native",
+        .dsv41_exe = "/opt/tensorfold/bin/tensorfold-dsv41",
+    });
+    try std.testing.expectEqual(@as(u8, 0), rc_custom);
+    const parsed_custom = try std.json.parseFromSlice(std.json.Value, a, out.written(), .{});
+    const custom_cmd = parsed_custom.value.object.get("command").?.array.items;
+    var custom_argv = try a.alloc([]const u8, custom_cmd.len);
+    for (custom_cmd, 0..) |v, idx| custom_argv[idx] = v.string;
+    try std.testing.expect(hasArgPair(custom_argv, "--context", "65536"));
+    try std.testing.expect(hasArgPair(custom_argv, "--parallel", "2"));
+    try std.testing.expect(hasArgPair(custom_argv, "--prompt-cache-gib", "4"));
+}

@@ -189,17 +189,7 @@ pub fn main(init: std.process.Init) !u8 {
     if (!engines.servesFamily("deepseek_v41")) {
         var handoff_problem: []const u8 = "";
         if (try hub.resolve(a, io, init.environ_map, args.model, &handoff_problem)) |probe_dir| {
-            const self_exe = std.process.executablePathAlloc(io, a) catch null;
-            const self_dir = if (self_exe) |p| std.fs.path.dirname(p) else (std.process.executableDirPathAlloc(io, a) catch null);
-            switch (try checkpoint_cli.dsv41_handoff.decide(a, io, false, probe_dir, args.model, self_dir, self_exe, init.environ_map.get("PATH"), @import("builtin").os.tag)) {
-                .passthrough => {},
-                .handoff => |exe_path| {
-                    log.line("deepseek_v41: handing off to {s}", .{exe_path});
-                    return checkpoint_cli.dsv41_handoff.exec(a, io, exe_path, argv[1..], init.environ_map) catch |err|
-                        fail(try std.fmt.allocPrint(a, "could not hand off deepseek_v41 serve to {s} ({s})", .{ exe_path, @errorName(err) }));
-                },
-                .missing => |why| return fail(why),
-            }
+            if (try maybeHandoffDsv41(a, io, init.environ_map, argv[1..], probe_dir, args.model)) |rc| return rc;
         }
     }
     // taken once, before the load: serving keeps the parent recorded now, so an exit during the load stops it
@@ -230,6 +220,9 @@ pub fn main(init: std.process.Init) !u8 {
         problem = "";
         break :blk try hub.resolve(a, io, init.environ_map, args.model, &problem) orelse return fail(problem);
     };
+    if (!engines.servesFamily("deepseek_v41")) {
+        if (try maybeHandoffDsv41(a, io, init.environ_map, argv[1..], dir, args.model)) |rc| return rc;
+    }
     if (try drafter.servedAsModel(a, io, args.model, dir)) |line| return fail(line); // before its text: it has none
     if (!try drafter.validateFitqModel(a, io, dir, &problem)) return fail(problem);
     const backend = if (std.mem.eql(u8, args.backend, "auto")) @import("benchmark_server.zig").buildBackend() else args.backend;
@@ -399,6 +392,31 @@ fn canAutoPull(args: cli.Args) bool {
 fn fail(message: []const u8) u8 {
     std.debug.print("tensorfold: {s}\n", .{message});
     return 1;
+}
+
+fn maybeHandoffDsv41(
+    a: std.mem.Allocator,
+    io: std.Io,
+    environ: *const std.process.Environ.Map,
+    user_args: []const []const u8,
+    probe_dir: []const u8,
+    model_arg: []const u8,
+) !?u8 {
+    const self_exe = std.process.executablePathAlloc(io, a) catch null;
+    const self_dir = if (self_exe) |p| std.fs.path.dirname(p) else (std.process.executableDirPathAlloc(io, a) catch null);
+    switch (try checkpoint_cli.dsv41_handoff.decide(a, io, false, probe_dir, model_arg, self_dir, self_exe, environ.get("PATH"), @import("builtin").os.tag)) {
+        .passthrough => return null,
+        .handoff => |exe_path| {
+            if (environ.get(checkpoint_cli.dsv41_handoff.experimental_env_key) == null) {
+                log.line("deepseek_v41: handing off to {s} (experimental backend; auto-enabling TF_EXPERIMENTAL=deepseek)", .{exe_path});
+            } else {
+                log.line("deepseek_v41: handing off to {s}", .{exe_path});
+            }
+            return checkpoint_cli.dsv41_handoff.exec(a, io, exe_path, user_args, environ) catch |err|
+                fail(try std.fmt.allocPrint(a, "could not hand off deepseek_v41 serve to {s} ({s})", .{ exe_path, @errorName(err) }));
+        },
+        .missing => |why| return fail(why),
+    }
 }
 
 fn modelType(a: std.mem.Allocator, io: std.Io, dir: []const u8, problem: *[]const u8) ![]const u8 {

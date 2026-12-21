@@ -68,6 +68,13 @@ async function nativeProbe(directory, pkg) {
     env: { PATH: '/usr/bin:/bin', HOME: source, HF_HUB_OFFLINE: '1', TRANSFORMERS_OFFLINE: '1' } };
   const { stdout } = await execFile(binary, ['--version'], options);
   if (stdout.trim() !== `tensorfold-native ${pkg.version}`) throw new Error('Runtime version probe failed.');
+  const dsv41Record = pkg.files.find(file => file.path === 'bin/tensorfold-dsv41');
+  if (dsv41Record) {
+    const dsv41Bin = path.join(source, dsv41Record.path);
+    await chmod(dsv41Bin, 0o755);
+    const { stdout: dsv41Out } = await execFile(dsv41Bin, ['--version'], options);
+    if (dsv41Out.trim() !== `tensorfold-native ${pkg.version}`) throw new Error('Companion tensorfold-dsv41 version probe failed.');
+  }
   const result = JSON.parse((await execFile(binary, ['capabilities', '--json'], options)).stdout);
   if (result.engine !== 'zig' || result.schema !== 1 || result.version !== pkg.version || !result.backends?.includes('metal') ||
     !result.optional_libraries?.some(library => library.name === 'TensorFold grammar' && library.found === true)) {
