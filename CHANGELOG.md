@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- contract: dsv41 moe switch-off test rechecks a load that leaves one-time device bytes, so it holds when it runs first (#11087). Thanks to @jishnuvenugopal.
+
 - Kernel contract (CUDA): implement TopK.replaced() warp baseline for grouped row MoE top-k checks
 
 - cuda: share the k32 register ring with NVFP4 NZ5 block-32 gate-up decode (RFC #6939 step 1) (#11021). Thanks to @jschmied.
