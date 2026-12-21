@@ -47,6 +47,8 @@ const allowed = [_]Site{
     .{ .path = "zig/src/families/ricursive/tp2_forward.zig", .func = "load", .why = .authenticated },
     // Ling TP2: native.openRank and the Ling TP2 checks run tp_watch.start before tp.group sends or takes the id
     .{ .path = "zig/src/families/ling/tp.zig", .func = "group", .why = .authenticated },
+    // Muse-Glimmer TP2: cuda_native.open runs tp_watch.start before cuda_tp_ranks.group sends or takes the id
+    .{ .path = "zig/src/families/muse_glimmer/cuda_tp_ranks.zig", .func = "group", .why = .authenticated },
     // the fabric's Bootstrap proves the key on every connection; the id is broadcast over it
     .{ .path = "zig/src/fabric/tp/tp.zig", .func = "open", .why = .authenticated },
     // Flash Next's ranks (TP=2/4): TF_RANK_SECRET_FILE's key opens every wire.Peers link, the id is sent over them

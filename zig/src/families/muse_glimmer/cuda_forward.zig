@@ -156,7 +156,7 @@ pub const Engine = struct {
             .mlp_gate = try e.allocBuf(rows * inter * elem),
             .mlp_up = try e.allocBuf(rows * inter * elem),
             .mlp_act = try e.allocBuf(rows * inter * elem),
-            .logits = try e.allocBuf(logit_buf_rows * cfg.vocab * @sizeOf(f32)),
+            .logits = try e.allocBuf(if (cfg.tp.rank == 0) logit_buf_rows * cfg.vocab * @sizeOf(f32) else 0),
             .pick_tokens = try e.allocBuf(logit_rows * @sizeOf(u32)),
             .pick_nonfinite = try e.allocBuf(logit_rows * @sizeOf(u32)),
         };
@@ -255,7 +255,15 @@ pub const Engine = struct {
         }
         if (total_rows > e.max_batch_rows) return error.BadWindow;
         if (emit_count > e.max_logit_rows or emit_from > total_rows or emit_count > total_rows - emit_from) return error.BadWindow;
+        const write_taps = options.write_taps and e.drafter != null and total_rows <= e.drafter.?.max_ctx_rows;
+        const taps: []const u32 = if (e.drafter) |dr| dr.c.taps[0..dr.c.ntaps] else &.{};
+        if (options.kv_only_final_layer and (e.active_tree or !prefill_plan.shouldSkipFinalLayerPostKv(false, emit_count, chains.len == 1, cfg.layers, write_taps, taps, false))) return error.BadWindow;
+        if (e.nv.tp) |t| return nv_fwd.stepped(e, t, chains, total_rows, emit_from, emit_count, options);
+        return e.pass(chains, total_rows, emit_from, emit_count, options);
+    }
 
+    /// The pass forwardChains checked (at --tp, after rank 0's step): ids and positions up, then the layers.
+    pub fn pass(e: *Engine, chains: []const Chain, total_rows: usize, emit_from: usize, emit_count: usize, options: prefill_plan.ForwardOptions) !void {
         const host_ids = e.host_ids[0..total_rows];
         const host_pos = e.host_pos[0..total_rows];
         var cursor: usize = 0;
@@ -271,16 +279,6 @@ pub const Engine = struct {
 
         const write_taps = options.write_taps and e.drafter != null and total_rows <= e.drafter.?.max_ctx_rows;
         const kv_only_final_layer = options.kv_only_final_layer;
-        const taps: []const u32 = if (e.drafter) |dr| dr.c.taps[0..dr.c.ntaps] else &.{};
-        if (kv_only_final_layer and (e.active_tree or !prefill_plan.shouldSkipFinalLayerPostKv(
-            false,
-            emit_count,
-            chains.len == 1,
-            cfg.layers,
-            write_taps,
-            taps,
-            false,
-        ))) return error.BadWindow;
         if (e.use_graphs and chains.len == 1 and total_rows <= 16 and e.active_vis == null) {
             const Ctx = struct { eng: *Engine, slot: usize, rows: usize, ef: usize, ec: usize, taps: bool, kv_only: bool };
             const ctx: Ctx = .{ .eng = e, .slot = chains[0].slot, .rows = total_rows, .ef = emit_from, .ec = emit_count, .taps = write_taps, .kv_only = kv_only_final_layer };
@@ -303,6 +301,8 @@ pub const Engine = struct {
         }
         try e.runLayers(chains, total_rows, emit_from, emit_count, write_taps, kv_only_final_layer);
     }
+
+    pub const forwardPrompt = nv_fwd.forwardPrompt;
 
     fn runSingleSlotLayers(e: *Engine, slot: usize, total_rows: usize, emit_from: usize, emit_count: usize, write_taps: bool, kv_only_final_layer: bool) !void {
         const dummy_chain = [_]Chain{.{ .slot = slot, .p0 = 0, .tokens = e.host_ids[0..total_rows] }};

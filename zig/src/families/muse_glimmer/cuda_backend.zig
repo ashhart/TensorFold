@@ -551,9 +551,8 @@ pub const MuseGlimmer = struct {
         return tree_mod.dupeHeldTree(gpa, l.held_is_tree, l.held[0..l.held_count], l.held_parents[0..l.held_count]);
     }
     fn heldFn(ptr: *anyopaque, s: *Stream, out: []u32) anyerror!void {
-        const x = self(ptr);
         if (out.len == 0) return;
-        const l = x.lanes_map.getPtr(s) orelse return error.UnknownStream;
+        const l = self(ptr).lanes_map.getPtr(s) orelse return error.UnknownStream;
         if (out.len > l.held_count) return error.NoHeldDrafts;
         @memcpy(out, l.held[0..out.len]);
     }
@@ -564,6 +563,7 @@ pub const MuseGlimmer = struct {
             x.free_slots[l.slot] = true;
             l.vis.deinit(x.gpa);
             l.rows.deinit(x.gpa);
+            if (x.lanes_map.count() == 0) if (x.engine.nv.tp) |t| t.idle(); // no stream left: the others sleep
         }
     }
     fn release(ptr: *anyopaque, s: *Stream) void {
