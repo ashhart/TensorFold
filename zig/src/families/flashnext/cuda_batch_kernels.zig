@@ -437,7 +437,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             try std.testing.expect(!try sys.environment.value(bool, "TF_FLASHNEXT_GDN_FAST_WY", null, false));
             try std.testing.expect(!try sys.environment.value(bool, "TF_FLASHNEXT_GDN_FAST_WY", "0", false));
             try std.testing.expect(try sys.environment.value(bool, "TF_FLASHNEXT_GDN_FAST_WY", "1", false));
-            const room = launch.wy_row_bytes;
+            const room = 64 * launch.wy_row_bytes;
             try std.testing.expect(!launch.useFastWy(false, true, 64, false, true, true, true, room));
             try std.testing.expect(launch.useFastWy(true, true, 64, false, true, true, true, room));
             try std.testing.expect(!launch.useFastWy(true, false, 64, false, true, true, true, room));
@@ -447,6 +447,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             try std.testing.expect(!launch.useFastWy(true, true, 64, false, true, false, true, room));
             try std.testing.expect(!launch.useFastWy(true, true, 64, false, true, true, false, room));
             try std.testing.expect(!launch.useFastWy(true, true, 64, false, true, true, true, room - 1));
+            try std.testing.expect(!launch.useFastWy(true, true, 65, false, true, true, true, room));
         }
     };
 }

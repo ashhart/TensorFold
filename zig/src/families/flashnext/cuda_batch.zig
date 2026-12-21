@@ -275,16 +275,15 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                         try self.copy(keep.hist, self.seq.conv[li].ptr, (gdn.taps - 1) * cd * 2);
                     }
                     // every row's conv, norms and gates, the recurrence, then the gated norm
-                    const fast_wy = gdn_launch.useFastWy(self.k.forms.gdn_fast_wy, self.lanes.len == 0, n, marks.inPass(self), keep.log == 0, h.nv == gdn.nv, self.k.gdn_wy_prep != null and self.k.gdn_wy_recur != null, s.slots * dims * 4);
-                    const fast_gdn = !fast_wy and self.lanes.len == 0 and n >= 64 and !marks.inPass(self) and keep.log == 0 and h.nv == gdn.nv and self.k.gdn_prompt != null;
-                    const vsplit = !fast_wy and !fast_gdn and self.lanes.len == 0 and n >= 64 and keep.log == 0 and h.eql(.full) and self.k.gdn_vsplit != null;
-                    const fused = !fast_wy and !fast_gdn and !vsplit and self.lanes.len == 0 and (n >= 64 or marks.inPass(self)) and self.k.forms.gdn_fused;
+                    const y_bytes = s.cap * s.slots * dims * 4;
+                    const fast_wy = gdn_launch.useFastWy(self.k.forms.gdn_fast_wy, self.lanes.len == 0, n, marks.inPass(self), keep.log == 0, h.nv == gdn.nv, self.k.gdn_wy_prep != null and self.k.gdn_wy_recur != null, y_bytes);
+                    const vsplit = !fast_wy and self.lanes.len == 0 and n >= 64 and keep.log == 0 and h.eql(.full) and self.k.gdn_vsplit != null;
+                    const fused = !fast_wy and !vsplit and self.lanes.len == 0 and (n >= 64 or marks.inPass(self)) and self.k.forms.gdn_fused;
+                    const fast_gdn = !fast_wy and !vsplit and !fused and self.lanes.len == 0 and n >= 64 and !marks.inPass(self) and keep.log == 0 and h.nv == gdn.nv and self.k.gdn_prompt != null;
                     const cuts = try marks.cuts(self, li, fused or vsplit);
                     if (fused and keep.log != 0) return error.UnexpectedTensor;
                     if (fast_wy) {
                         try gdn_launch.wy(self, g, lw, li, keep.state_out, n);
-                    } else if (fast_gdn) {
-                        try gdn_launch.rowsPrompt(self, g, lw, li, keep.state_out, n);
                     } else if (fused) {
                         // the three in one kernel a value head: the same per-row op sequences
                         const st = self.seq.state[li].ptr;
@@ -293,6 +292,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     } else if (vsplit) {
                         try gdn_launch.front(self, g, lw, s.proj, self.seq.conv[li].ptr, n, s.gq, s.gk, s.gv, s.ggb);
                         try gdn_launch.vsplit(self, s.gq, s.gk, s.gv, s.ggb, self.seq.state[li].ptr, keep.state_out, n, s.ys, cuts);
+                    } else if (fast_gdn) {
+                        try gdn_launch.rowsPrompt(self, g, lw, li, keep.state_out, n);
                     } else if (self.lanes.len == 0 and keep.log != 0) {
                         // pending rows (one GPU, whole heads: --tp refuses them): the window into the log
                         try late.front(self.k, self.stream, lw, s.proj, self.seq.conv[li].ptr, n, s.gq, keep);

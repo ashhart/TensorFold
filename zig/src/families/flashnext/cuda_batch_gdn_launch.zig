@@ -3,6 +3,7 @@ const flashnext_geom = @import("cuda_shape.zig");
 pub fn NS(comptime S: flashnext_geom.Shape) type {
     return struct {
         //! The batched pass's DeltaNet launches over a block of rows: fn_gdn_front, then fn_gdn_rows or its forms.
+        const std = @import("std");
         const cuda = @import("cuda");
         const gdn = @import("cuda_gdn.zig").NS(S);
         const gdn_fused = @import("cuda_gdn_fused.zig").NS(S);
@@ -78,8 +79,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         pub const wy_recur_smem: u32 = 3 * 32 * 132 * 4 + 2 * 32 * 36 * 4 + 32 * 4;
 
         /// True only when TF_FLASHNEXT_GDN_FAST_WY is opted in and all single-lane WY prompt preconditions hold.
-        pub fn useFastWy(opt_in: bool, lone: bool, rows: usize, in_pass_marks: bool, log_off: bool, full_nv: bool, has_kernels: bool, scratch_row_bytes: usize) bool {
-            return opt_in and lone and rows >= 64 and !in_pass_marks and log_off and full_nv and has_kernels and scratch_row_bytes >= wy_row_bytes;
+        pub fn useFastWy(opt_in: bool, lone: bool, rows: usize, in_pass_marks: bool, log_off: bool, full_nv: bool, has_kernels: bool, scratch_bytes: usize) bool {
+            const need = std.math.mul(usize, rows, wy_row_bytes) catch return false;
+            return opt_in and lone and rows >= 64 and !in_pass_marks and log_off and full_nv and has_kernels and scratch_bytes >= need;
         }
 
         /// Opt-in lossy TF32/logf/expf chunkwise WY GDN recurrence (TF_FLASHNEXT_GDN_FAST_WY=1), reusing s.y.
@@ -103,7 +105,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             try cuda.launch.launch(self.k.gdn_wy_recur.?, .{ .grid = .{ .x = h.nv, .y = 4 }, .block = .{ .x = 256 }, .shared = wy_recur_smem }, self.stream, &ra);
         }
 
-        /// High-occupancy 128-block exact prompt GDN recurrence (default when TF_FLASHNEXT_GDN_FAST_WY is off).
+        /// High-occupancy 128-block exact prompt GDN recurrence (used when TF_FLASHNEXT_GDN_FUSED=0).
         pub fn rowsPrompt(self: anytype, g: *const Gdn, lw: anytype, li: usize, state_out: u64, n: usize) !void {
             const s = self.s;
             const h = lw.heads;

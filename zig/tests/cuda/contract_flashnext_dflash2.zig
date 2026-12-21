@@ -1,4 +1,4 @@
-//! The eleven Flash Next CUDA DFlash2 launches, guarded buffers, exact selectors, and planted red controls.
+//! The twelve Flash Next CUDA DFlash2 launches, guarded buffers, exact selectors, and planted red controls.
 const std = @import("std");
 const cuda = @import("cuda");
 const core = @import("core");
@@ -14,16 +14,18 @@ const Kind = ref.Kind;
 pub const Fault = enum { none, shapes, nonfinite };
 pub const Entry = struct { kind: Kind, fault: Fault = .none };
 pub const entries = [_]Entry{
-    .{ .kind = .embed },                       .{ .kind = .norm },                     .{ .kind = .norm16 },                         .{ .kind = .conv },
-    .{ .kind = .ctx_kv },                      .{ .kind = .block_qkv },                .{ .kind = .attend },                         .{ .kind = .attend_merge },
-    .{ .kind = .silu_mul },                    .{ .kind = .topk16 },                   .{ .kind = .walk },                           .{ .kind = .embed, .fault = .shapes },
-    .{ .kind = .norm, .fault = .shapes },      .{ .kind = .norm16, .fault = .shapes }, .{ .kind = .conv, .fault = .shapes },         .{ .kind = .ctx_kv, .fault = .shapes },
-    .{ .kind = .block_qkv, .fault = .shapes }, .{ .kind = .attend, .fault = .shapes }, .{ .kind = .attend_merge, .fault = .shapes }, .{ .kind = .silu_mul, .fault = .shapes },
-    .{ .kind = .topk16, .fault = .shapes },    .{ .kind = .walk, .fault = .shapes },   .{ .kind = .topk16, .fault = .nonfinite },    .{ .kind = .walk, .fault = .nonfinite },
+    .{ .kind = .rope_init },                      .{ .kind = .embed },                      .{ .kind = .norm },                        .{ .kind = .norm16 },
+    .{ .kind = .conv },                           .{ .kind = .ctx_kv },                     .{ .kind = .block_qkv },                   .{ .kind = .attend },
+    .{ .kind = .attend_merge },                   .{ .kind = .silu_mul },                   .{ .kind = .topk16 },                      .{ .kind = .walk },
+    .{ .kind = .rope_init, .fault = .shapes },    .{ .kind = .embed, .fault = .shapes },    .{ .kind = .norm, .fault = .shapes },      .{ .kind = .norm16, .fault = .shapes },
+    .{ .kind = .conv, .fault = .shapes },         .{ .kind = .ctx_kv, .fault = .shapes },   .{ .kind = .block_qkv, .fault = .shapes }, .{ .kind = .attend, .fault = .shapes },
+    .{ .kind = .attend_merge, .fault = .shapes }, .{ .kind = .silu_mul, .fault = .shapes }, .{ .kind = .topk16, .fault = .shapes },    .{ .kind = .walk, .fault = .shapes },
+    .{ .kind = .topk16, .fault = .nonfinite },    .{ .kind = .walk, .fault = .nonfinite },
 };
 
 fn symbols(kind: Kind) []const []const u8 {
     return switch (kind) {
+        .rope_init => &.{"tf_fn_df2_rope_init"},
         .embed => &.{"tf_fn_df2_embed"},
         .norm => &.{"tf_fn_df2_norm"},
         .norm16 => &.{"tf_fn_df2_norm16"},
@@ -39,6 +41,7 @@ fn symbols(kind: Kind) []const []const u8 {
 }
 fn name(e: Entry) []const u8 {
     if (e.fault == .none) return switch (e.kind) {
+        .rope_init => "cuda flashnext_dflash2 tf_fn_df2_rope_init",
         .embed => "cuda flashnext_dflash2 tf_fn_df2_embed",
         .norm => "cuda flashnext_dflash2 tf_fn_df2_norm",
         .norm16 => "cuda flashnext_dflash2 tf_fn_df2_norm16",
@@ -57,6 +60,7 @@ fn name(e: Entry) []const u8 {
         else => unreachable,
     };
     return switch (e.kind) {
+        .rope_init => "control: cuda flashnext_dflash2 tf_fn_df2_rope_init wrong arguments",
         .embed => "control: cuda flashnext_dflash2 tf_fn_df2_embed wrong arguments",
         .norm => "control: cuda flashnext_dflash2 tf_fn_df2_norm wrong arguments",
         .norm16 => "control: cuda flashnext_dflash2 tf_fn_df2_norm16 wrong arguments",
@@ -72,6 +76,7 @@ fn name(e: Entry) []const u8 {
 }
 fn served(kind: Kind) []const c.Shape {
     return switch (kind) {
+        .rope_init => &.{ .{ .rows = 5, .n = 64, .k = 0 }, .{ .rows = 1, .n = 64, .k = 1 } },
         .embed => &.{ .{ .rows = ref.BLOCK, .n = ref.H, .k = 0 }, .{ .rows = 1, .n = ref.H, .k = 0 } },
         .norm, .conv => &.{ .{ .rows = ref.BLOCK, .n = ref.H, .k = 0 }, .{ .rows = ref.BLOCK, .n = ref.H, .k = 1 } },
         .norm16 => &.{ .{ .rows = 5, .n = ref.H, .k = 0 }, .{ .rows = 1, .n = ref.H, .k = 0 }, .{ .rows = ref.BLOCK, .n = ref.H, .k = 0 } },
@@ -129,6 +134,7 @@ pub const Probe = struct {
             .accum = .none,
             .depth = depth,
             .out = switch (self.entry.kind) {
+                .rope_init => .raw,
                 .embed, .attend, .topk16, .walk => .f32,
                 else => .bf16,
             },
@@ -139,6 +145,7 @@ pub const Probe = struct {
     pub fn count(self: *Probe) usize {
         const rows = self.shape.rows;
         return switch (self.entry.kind) {
+            .rope_init => 64 * 8,
             .embed => rows * ref.H,
             .norm => 2 * rows * ref.H,
             .norm16, .conv => rows * ref.H,
@@ -183,6 +190,11 @@ pub const Probe = struct {
         const nf = fill == .nonfinite;
         const rows = shape.rows;
         switch (self.entry.kind) {
+            .rope_init => {
+                self.f[0] = try self.arena.allocator().alloc(f32, 1);
+                self.f[0][0] = if (nf) std.math.nan(f32) else if (shape.k != 0) 1_000_000.0 else ref.THETA;
+                try self.output(0, 64 * 8, .raw);
+            },
             .embed => {
                 const vocab = 32;
                 self.u[0] = try self.arena.allocator().alloc(u32, rows);
@@ -381,6 +393,12 @@ pub const Probe = struct {
         const s = self.rig.s;
         const fault = self.entry.fault == .shapes;
         switch (self.entry.kind) {
+            .rope_init => {
+                var a: cuda.Args = .{};
+                a.add(if (fault) self.f[0][0] * 2.0 else self.f[0][0]);
+                a.add(O[0]);
+                try go(k.rope_init_fn, s, .{ .x = 1 }, 64, &a);
+            },
             .embed => {
                 var a: cuda.Args = .{};
                 a.add(R[0]);
@@ -505,6 +523,7 @@ pub const Probe = struct {
     pub fn check(self: *Probe, gate: g.Gate) !?[]const u8 {
         if (gate != .shapes and gate != .nonfinite) return "numeric hooks must be used";
         const bytes = try self.rig.outputBytes();
+        if (self.entry.kind == .rope_init) return ref.checkRopeInit(self.f[0][0], bytes);
         if (self.entry.kind == .topk16) return ref.checkTopk16(self.a, self.shape, self.f[0], bytes);
         if (self.entry.kind == .walk) return ref.checkWalk(self.shape, self.f, self.u[0], bytes);
         const want = try self.a.alloc(f64, self.count());
@@ -547,9 +566,9 @@ pub const Set = struct {
     }
 };
 
-test "Flash Next CUDA DFlash2 contract covers eleven launches and each planted control" {
+test "Flash Next CUDA DFlash2 contract covers twelve launches and each planted control" {
     std.mem.doNotOptimizeAway(&Probe.vt);
-    try std.testing.expectEqual(@as(usize, 11), entries.len - 13);
-    try std.testing.expectEqual(@as(usize, 24), entries.len);
+    try std.testing.expectEqual(@as(usize, 12), entries.len - 14);
+    try std.testing.expectEqual(@as(usize, 26), entries.len);
     for (entries) |e| if (e.fault == .none) for (symbols(e.kind)) |sym| try std.testing.expect(std.mem.indexOf(u8, name(e), sym) != null);
 }
