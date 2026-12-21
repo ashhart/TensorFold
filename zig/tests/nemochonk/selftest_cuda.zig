@@ -573,6 +573,7 @@ pub fn runKernelSelfTest(gpa: std.mem.Allocator, d: *const cuda.Driver, stream: 
     }
 
     try @import("selftest_cuda_prefill.zig").run(gpa, d, stream, k, &rng);
+    try @import("selftest_cuda_det.zig").run(gpa, d, stream, k, &rng);
 
     std.debug.print("=== ALL SYNTHETIC KERNEL SELF-TESTS PASSED! ===\n", .{});
 }
