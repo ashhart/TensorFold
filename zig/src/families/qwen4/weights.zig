@@ -18,8 +18,8 @@ pub const Namespace = enum {
     }
 };
 pub const Shape = struct { rank: u8, dims: [3]usize = @splat(1) };
-pub const Role = enum { matrix, norm, conv, scalar_vector, embedding, integer_vector, fp8_table, bf16_table, table_scale, expert_stack };
-pub const PackedPle = enum { scaled_fp8, bf16, exl3 };
+pub const Role = enum { matrix, norm, conv, scalar_vector, embedding, integer_vector, fp8_table, bf16_table, nf4_table, table_scale, expert_stack };
+pub const PackedPle = enum { scaled_fp8, bf16, exl3, sioq_nf4 };
 pub const SharedExpert = enum { safetensors, tfp6 };
 pub const RoutedFormat = @import("safetensors_moe.zig").Format;
 pub const Want = struct {
@@ -265,6 +265,16 @@ fn Walker(comptime Sink: type) type {
             try w.raw(pre, "ple_embedding.ngram_heads_offsets", .integer_vector, &.{heads});
             if (c.experts > 0) {
                 const shard_rows = try packedShardRows(rows, c.ngram_parts, w.p);
+                if (w.packed_ple == .sioq_nf4) {
+                    const width = c.ple_dim / heads;
+                    if (width == 0 or (width & 1) != 0) return w.p.reject("SIOQPLE1 nf4_row width");
+                    const blob_bytes = try std.math.add(usize, 64, try std.math.mul(usize, shard_rows, 2 + width / 2));
+                    for (0..c.ngram_parts) |i| {
+                        var tail: [96]u8 = undefined;
+                        try w.raw(pre, try std.fmt.bufPrint(&tail, "ple_embedding.ngram_embedding.shard_{d}.weight", .{i}), .nf4_table, &.{blob_bytes});
+                    }
+                    return;
+                }
                 const storage: Role = if (w.packed_ple == .bf16) .bf16_table else .fp8_table;
                 for (0..c.ngram_parts) |i| {
                     var tail: [96]u8 = undefined;
@@ -315,8 +325,14 @@ pub fn headers(name: []const u8, w: Want, map: st.Header, p: *cfg.Problem) !void
         if (w.role == .expert_stack) return if (same(e, .bf16, w.shape.dims[0..w.shape.rank])) {} else p.reject(name);
         if (w.role == .table_scale) {
             if (!same(e, .bf16, &.{1}) and !same(e, .f32, &.{}) and !same(e, .f32, &.{1})) return p.reject(name);
-        } else if (w.role == .fp8_table or w.role == .bf16_table) {
-            if (!same(e, if (w.role == .fp8_table) .f8_e4m3 else .bf16, w.shape.dims[0..w.shape.rank])) {
+        } else if (w.role == .fp8_table or w.role == .bf16_table or w.role == .nf4_table) {
+            const want_dt: st.DType = switch (w.role) {
+                .fp8_table => .f8_e4m3,
+                .bf16_table => .bf16,
+                .nf4_table => .u8,
+                else => unreachable,
+            };
+            if (!same(e, want_dt, w.shape.dims[0..w.shape.rank])) {
                 return @import("moe_quant.zig").fileError(p, name, error.Qwen4MoeTableShardShape);
             }
         } else if (w.role == .integer_vector) {
@@ -403,6 +419,7 @@ fn packedPleOf(c: *const cfg.Config, ns: Namespace, map: st.Header, p: *cfg.Prob
             break :blk switch (e.dtype) {
                 .bf16 => .bf16,
                 .f8_e4m3 => .scaled_fp8,
+                .u8 => .sioq_nf4,
                 else => return p.reject(name),
             };
         };

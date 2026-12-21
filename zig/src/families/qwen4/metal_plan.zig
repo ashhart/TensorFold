@@ -20,6 +20,7 @@ pub const Inventory = struct {
     embedding: @import("input_embedding.zig").Bytes = .{},
     tfp6: bool = false,
     exl3: bool = false,
+    sioq: bool = false,
     pub fn at(i: Inventory, c: *const cfg.Config, rows: usize) !u64 {
         const extra: u64 = if (i.tfp6)
             tfp6.scratchBytes(rows)

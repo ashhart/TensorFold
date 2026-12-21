@@ -27,8 +27,27 @@ pub const Bound = struct {
     }
 };
 
+/// Validate a borrowed target matrix from `r.header` without reading quantized payload bytes.
+fn borrowedHeader(r: *const Reader, c: *const cfg.Config, base: []const u8, p: *cfg.Problem) !ck.Linear {
+    var name: [96]u8 = undefined;
+    const weight_name = try std.fmt.bufPrint(&name, "{s}.weight", .{base});
+    const e = r.header.get(weight_name) orelse return p.reject(base);
+    if (!ck.floating(e.dtype) or e.rank != 2 or e.shape[0] != c.vocab or e.shape[1] != c.hidden) return p.reject(base);
+    return .{ .dense = .{ .dtype = e.dtype, .rank = e.rank, .shape = e.shape, .bytes = &.{} } };
+}
+
 /// A target tensor as stored: dense float, or MLX affine with its scales and biases; FP8 and NVFP4 are refused by name.
 pub fn borrowed(r: *Reader, c: *const cfg.Config, base: []const u8, p: *cfg.Problem) !ck.Linear {
+    if (r.isSioq()) {
+        var name: [96]u8 = undefined;
+        const weight_name = try std.fmt.bufPrint(&name, "{s}.weight", .{base});
+        if (!r.sioq.?.isQuantized(weight_name)) {
+            const weight = r.get(weight_name) catch return p.reject(base);
+            if (!ck.floating(weight.dtype) or weight.rank != 2 or weight.shape[0] != c.vocab or weight.shape[1] != c.hidden) return p.reject(base);
+            return .{ .dense = weight };
+        }
+        return borrowedHeader(r, c, base, p);
+    }
     const recipe = try c.quant.of(base, p);
     var name: [96]u8 = undefined;
     const weight_name = try std.fmt.bufPrint(&name, "{s}.weight", .{base});
@@ -172,6 +191,11 @@ pub const Options = struct { runs: bool, priced: bool = false };
 
 /// --drafter at startup, before any device allocation: bound on the host; refused by name where its forward is not.
 pub fn startup(a: std.mem.Allocator, io: std.Io, target: []const u8, dir: []const u8, c: *const cfg.Config, shared: weights.SharedExpert, options: Options, p: *cfg.Problem) !Bound {
+    return startupWithPle(a, io, target, dir, c, shared, null, options, p);
+}
+
+/// --drafter at startup, forwarding optional --ple-dir for pure-SiOQ packs omitting inline PLE shards.
+pub fn startupWithPle(a: std.mem.Allocator, io: std.Io, target: []const u8, dir: []const u8, c: *const cfg.Config, shared: weights.SharedExpert, ple_dir: ?[]const u8, options: Options, p: *cfg.Problem) !Bound {
     var why_buf: [192]u8 = undefined;
     const target_mrope = @import("mtp_config.zig").parseTargetMrope(c.text) catch |e|
         return p.reject(try std.fmt.bufPrint(&why_buf, "DFlash2 target mrope ({s})", .{@errorName(e)}));
@@ -198,7 +222,7 @@ pub fn startup(a: std.mem.Allocator, io: std.Io, target: []const u8, dir: []cons
     };
     // Check an explicit price table against the drafter before mapping either checkpoint.
     const dc = if (options.priced) try readConfig(a, io, dir, shape, true, p) else null;
-    var r = try Reader.openLayout(a, io, target, c, shared, p);
+    var r = try Reader.openLayoutWithPle(a, io, target, c, shared, ple_dir, p);
     defer r.close();
     var buf: [64]u8 = undefined;
     const names = try borrowedNames(r.namespace, c.tie_embeddings, &buf);

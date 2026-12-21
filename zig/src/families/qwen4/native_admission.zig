@@ -52,6 +52,7 @@ pub const Options = struct {
     ane_columns: u32 = 0,
     unmapped: bool = false,
     expert_cache_bytes: u64 = 0,
+    ple_dir: ?[]const u8 = null,
 };
 pub fn prefillWindow(o: Options) usize {
     return if (o.prefill_window > 0) @min(o.prefill_window, o.capacity) else o.window;

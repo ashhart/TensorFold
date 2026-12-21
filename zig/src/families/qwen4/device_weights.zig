@@ -9,6 +9,8 @@ const quant = @import("core").quant;
 const embed = @import("input_embedding.zig");
 const exl3 = @import("exl3_checkpoint.zig");
 const batch_lookup = @import("batch_lookup.zig");
+const sioq_hi_mod = @import("metal_sioq_hi.zig");
+const ple_ext = @import("device_weights_ple.zig");
 
 pub fn centeredNorm(name: []const u8) bool {
     for ([_][]const u8{ ".pre_fc_norm_embedding.weight", ".pre_fc_norm_hidden.weight", ".hc_norm.weight", ".q_norm.weight", ".k_norm.weight", ".q_layernorm.weight", ".k_layernorm.weight", ".norm_key.weight", ".norm_query.weight", ".norm_conv.weight" }) |tail|
@@ -43,6 +45,7 @@ pub fn Placed(comptime B: type) type {
     return struct {
         const Self = @This();
         const FitqName = if (@hasDecl(B, "supports_fitq") and B.supports_fitq) ?[]const u8 else void;
+        const SioqId = if (@hasDecl(B, "supports_sioq") and B.supports_sioq) u32 else void;
         pub const Matrix = struct {
             weight: B.Buffer,
             scales: B.Buffer,
@@ -51,8 +54,12 @@ pub fn Placed(comptime B: type) type {
             exl3_halves: u16 = 0,
             exl3_codebook: exl3.Codebook = .mul1,
             fitq_name: FitqName = if (FitqName == void) {} else null,
+            sioq_hi_id: SioqId = if (SioqId == void) {} else 0,
             pub fn isFitq(w: @This()) bool {
                 return if (FitqName == void) false else w.fitq_name != null;
+            }
+            pub fn sioqHiId(w: @This()) u32 {
+                return if (SioqId == void) 0 else w.sioq_hi_id;
             }
         };
         a: std.mem.Allocator,
@@ -69,6 +76,7 @@ pub fn Placed(comptime B: type) type {
         bytes: u64 = 0,
         dry: bool = true,
         mtp_fp8: bool = false,
+        sioq_hi: ?*const sioq_hi_mod.Index = null,
         input: embed.Held(B) = .{},
         embedding_bytes: embed.Bytes = .{},
         /// The text model, or the MTP draft head (whose tensors plain decoding never places).
@@ -85,7 +93,10 @@ pub fn Placed(comptime B: type) type {
             return measurePart(a, reader, c, .model, problem);
         }
         pub fn measurePart(a: std.mem.Allocator, reader: *Reader, c: *const cfg.Config, part: Part, problem: *cfg.Problem) !u64 {
-            var out: Self = .{ .a = a, .storage = .init(a), .backend = undefined, .reader = reader, .c = c };
+            return measurePartSioqHi(a, reader, c, part, null, problem);
+        }
+        fn measurePartSioqHi(a: std.mem.Allocator, reader: *Reader, c: *const cfg.Config, part: Part, sioq_hi: ?*const sioq_hi_mod.Index, problem: *cfg.Problem) !u64 {
+            var out: Self = .{ .a = a, .storage = .init(a), .backend = undefined, .reader = reader, .c = c, .sioq_hi = sioq_hi };
             defer out.storage.deinit();
             try out.addBytes(4);
             try out.walk(part, problem);
@@ -95,20 +106,26 @@ pub fn Placed(comptime B: type) type {
             return openFor(a, backend, reader, c, budget, .auto, problem);
         }
         pub fn measureFor(a: std.mem.Allocator, reader: *Reader, c: *const cfg.Config, mode: embed.Residency, problem: *cfg.Problem) !embed.Summary {
+            return measureForSioqHi(a, reader, c, mode, null, problem);
+        }
+        pub fn measureForSioqHi(a: std.mem.Allocator, reader: *Reader, c: *const cfg.Config, mode: embed.Residency, sioq_hi: ?*const sioq_hi_mod.Index, problem: *cfg.Problem) !embed.Summary {
             if (comptime !@hasDecl(B, "Mapped")) if (mode == .host) return problem.reject("--embedding-residency host: backend has no mapped-host storage");
             const embedding = try embed.measure(B, reader, c, mode, problem);
             const extra = if (mode == .device and !c.tie_embeddings) embedding.device else 0;
-            return .{ .device = try std.math.add(u64, try measure(a, reader, c, problem), extra), .embedding = embedding };
+            return .{ .device = try std.math.add(u64, try measurePartSioqHi(a, reader, c, .model, sioq_hi, problem), extra), .embedding = embedding };
         }
         pub fn openFor(a: std.mem.Allocator, backend: *B, reader: *Reader, c: *const cfg.Config, budget: u64, mode: embed.Residency, problem: *cfg.Problem) !Self {
-            return openPartFor(a, backend, reader, c, .model, budget, mode, problem);
+            return openPartFor(a, backend, reader, c, .model, budget, mode, null, problem);
+        }
+        pub fn openForSioqHi(a: std.mem.Allocator, backend: *B, reader: *Reader, c: *const cfg.Config, budget: u64, mode: embed.Residency, sioq_hi: ?*const sioq_hi_mod.Index, problem: *cfg.Problem) !Self {
+            return openPartFor(a, backend, reader, c, .model, budget, mode, sioq_hi, problem);
         }
         pub fn openPart(a: std.mem.Allocator, backend: *B, reader: *Reader, c: *const cfg.Config, part: Part, budget: u64, problem: *cfg.Problem) !Self {
-            return openPartFor(a, backend, reader, c, part, budget, .auto, problem);
+            return openPartFor(a, backend, reader, c, part, budget, .auto, null, problem);
         }
-        fn openPartFor(a: std.mem.Allocator, backend: *B, reader: *Reader, c: *const cfg.Config, part: Part, budget: u64, mode: embed.Residency, problem: *cfg.Problem) !Self {
+        fn openPartFor(a: std.mem.Allocator, backend: *B, reader: *Reader, c: *const cfg.Config, part: Part, budget: u64, mode: embed.Residency, sioq_hi: ?*const sioq_hi_mod.Index, problem: *cfg.Problem) !Self {
             if (part == .mtp and reader.checkpoint.fitq != null) return problem.reject("FITQ MTP weights");
-            var out: Self = .{ .a = a, .storage = .init(a), .backend = backend, .reader = reader, .c = c };
+            var out: Self = .{ .a = a, .storage = .init(a), .backend = backend, .reader = reader, .c = c, .sioq_hi = sioq_hi };
             errdefer out.drop();
             out.mtp_fp8 = part == .mtp_fp8;
             if (part == .model) {
@@ -168,7 +185,7 @@ pub fn Placed(comptime B: type) type {
             try self.allocations.append(self.a, buffer);
             return buffer;
         }
-        fn tensor(self: *Self, name: []const u8, tail: []const u8) !st.Tensor {
+        pub fn tensor(self: *Self, name: []const u8, tail: []const u8) !st.Tensor {
             var buf: [320]u8 = undefined;
             return self.reader.get(try std.fmt.bufPrint(&buf, "{s}.{s}", .{ name, tail }));
         }
@@ -204,7 +221,7 @@ pub fn Placed(comptime B: type) type {
             return self.place(name, want);
         }
         fn place(self: *Self, name: []const u8, want: schema.Want) !void {
-            if (want.role == .integer_vector or want.role == .fp8_table or want.role == .bf16_table or want.role == .table_scale) return;
+            if (want.role == .integer_vector or want.role == .fp8_table or want.role == .bf16_table or want.role == .nf4_table or want.role == .table_scale) return;
             if (want.role == .expert_stack) return self.stack(name, want);
             if (want.role == .embedding and !(self.c.tie_embeddings and std.mem.endsWith(u8, name, "embed_tokens"))) return;
             const mem = self.storage.allocator();
@@ -261,6 +278,22 @@ pub fn Placed(comptime B: type) type {
                     .exl3_codebook = spec.codebook,
                 });
                 return;
+            }
+            if (SioqId != void) {
+                if (self.sioq_hi) |hi_idx| if (hi_idx.lookup(name, n, k)) |hi_id| {
+                    if (self.dry) return;
+                    const p_hi: wo.Params = .{ .rows = 1, .n = @intCast(n), .k = @intCast(k), .format = .bf16, .group = 64, .scale_kind = .bf16, .global_scale = 1 };
+                    return self.matrices.put(mem, try mem.dupe(u8, name), .{ .weight = self.dummy, .scales = self.dummy, .biases = self.dummy, .params = p_hi, .sioq_hi_id = hi_id });
+                };
+                if (self.reader.sioq) |*sq| {
+                    var wbuf: [320]u8 = undefined;
+                    const wname = std.fmt.bufPrint(&wbuf, "{s}.weight", .{name}) catch name;
+                    if (sq.quantDescId(name) orelse sq.quantDescId(wname)) |id| {
+                        if (self.dry) return;
+                        const p_sq: wo.Params = .{ .rows = 1, .n = @intCast(n), .k = @intCast(k), .format = .bf16, .group = 64, .scale_kind = .bf16, .global_scale = 1 };
+                        return self.matrices.put(mem, try mem.dupe(u8, name), .{ .weight = self.dummy, .scales = self.dummy, .biases = self.dummy, .params = p_sq, .sioq_hi_id = id });
+                    }
+                }
             }
             const scale = switch (recipe.format) {
                 .bf16 => self.dummy,
@@ -413,6 +446,7 @@ pub fn Placed(comptime B: type) type {
                     return;
                 }
                 const cached = self.ple_cache.get(name) orelse blk: {
+                    if (self.reader.stats.packed_ple == .sioq_nf4) break :blk try ple_ext.buildNf4Cache(self, name, out.len);
                     const first = try self.tensor(name, "shard_0.weight");
                     if (first.rank != 2 or first.shape[0] == 0 or first.shape[1] != out.len) return error.Qwen4MoeTableShardShape;
                     const is_bf16 = self.reader.stats.packed_ple == .bf16;
@@ -432,22 +466,30 @@ pub fn Placed(comptime B: type) type {
                     if (!is_bf16) for (&lut, 0..) |*dst, code| {
                         dst.* = quant.convert.bf16(@as(f32, @floatCast(quant.fp8.e4m3(@intCast(code)))) * scale);
                     };
-                    const entry: batch_lookup.CachedPle = .{ .shards = shards, .rows_per_shard = first.shape[0], .cols = out.len, .is_bf16 = is_bf16, .fp8_lut = lut };
+                    const entry: batch_lookup.CachedPle = .{
+                        .shards = shards,
+                        .rows_per_shard = first.shape[0],
+                        .cols = out.len,
+                        .kind = if (is_bf16) .bf16 else .fp8,
+                        .row_stride = out.len * (if (is_bf16) @as(usize, 2) else 1),
+                        .fp8_lut = lut,
+                    };
                     try self.ple_cache.put(mem, try mem.dupe(u8, name), entry);
                     break :blk entry;
                 };
                 if (cached.cols != out.len) return error.Qwen4MoeTableShardShape;
                 const shard_id = id / cached.rows_per_shard;
                 if (shard_id >= cached.shards.len) return error.Qwen4LookupShape;
-                const esz: usize = if (cached.is_bf16) 2 else 1;
-                const row_b = out.len * esz;
+                const row_b = cached.row_stride;
                 const start = (id % cached.rows_per_shard) * row_b;
                 const row = cached.shards[shard_id][start..][0..row_b];
-                if (cached.is_bf16) {
-                    @memcpy(std.mem.sliceAsBytes(out), row);
-                    return;
+                switch (cached.kind) {
+                    .bf16 => @memcpy(std.mem.sliceAsBytes(out), row),
+                    .nf4_row => batch_lookup.decodeNf4Row(row, out),
+                    .fp8 => for (out, row) |*v, code| {
+                        v.* = cached.fp8_lut[code];
+                    },
                 }
-                for (out, row) |*v, code| v.* = cached.fp8_lut[code];
                 return;
             }
             if (self.embed_cache.get(name)) |cached| {

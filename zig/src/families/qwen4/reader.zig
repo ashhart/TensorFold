@@ -7,6 +7,7 @@ const weights = @import("weights.zig");
 const ngram = @import("hybrid_ngram");
 const exl3 = @import("exl3_checkpoint.zig");
 const exl3_load = @import("core").exl3_load;
+const sioq_reader = @import("sioq_reader.zig");
 
 pub const Reader = struct {
     a: std.mem.Allocator,
@@ -18,6 +19,11 @@ pub const Reader = struct {
     ngram_k: u8 = 8,
     /// The checkpoint maps a tensor on its first `get` and no shard whole (`lazyMaps`); row lookups read, not map.
     lazy: bool = false,
+    sioq: ?sioq_reader.Store = null,
+
+    pub fn isSioq(r: *const Reader) bool {
+        return r.sioq != null;
+    }
 
     /// TF_QWEN4_LAZY_MAPS: 1 maps tensors one at a time; unset or blank is 0, except on iOS, where it is 1.
     pub fn lazyMaps() !bool {
@@ -27,10 +33,32 @@ pub const Reader = struct {
         return openLayout(a, io, dir, c, .safetensors, p);
     }
     pub fn openLayout(a: std.mem.Allocator, io: std.Io, dir: []const u8, c: *const cfg.Config, shared_expert: weights.SharedExpert, p: *cfg.Problem) !Reader {
-        return openMaps(a, io, dir, c, shared_expert, try lazyMaps(), p);
+        return openLayoutWithPle(a, io, dir, c, shared_expert, null, p);
+    }
+    pub fn openLayoutWithPle(a: std.mem.Allocator, io: std.Io, dir: []const u8, c: *const cfg.Config, shared_expert: weights.SharedExpert, ple_dir: ?[]const u8, p: *cfg.Problem) !Reader {
+        return openMapsWithPle(a, io, dir, c, shared_expert, try lazyMaps(), ple_dir, p);
     }
     /// `openLayout` with the choice of maps made by the caller: `lazy` is refused where a loader keeps mapped slices.
     pub fn openMaps(a: std.mem.Allocator, io: std.Io, dir: []const u8, c: *const cfg.Config, shared_expert: weights.SharedExpert, lazy: bool, p: *cfg.Problem) !Reader {
+        return openMapsWithPle(a, io, dir, c, shared_expert, lazy, null, p);
+    }
+    pub fn openMapsWithPle(a: std.mem.Allocator, io: std.Io, dir: []const u8, c: *const cfg.Config, shared_expert: weights.SharedExpert, lazy: bool, ple_dir: ?[]const u8, p: *cfg.Problem) !Reader {
+        if (sioq_reader.hasPureSioq(io, dir)) {
+            if (lazy) return p.reject("TF_QWEN4_LAZY_MAPS=1: pure-SiOQ containers are mapped zero-copy whole");
+            var header: st.Header = .empty;
+            var transferred = false;
+            errdefer if (!transferred) header.deinit(a);
+            var store = try sioq_reader.Store.open(a, io, dir, c, ple_dir, &header, p);
+            errdefer if (!transferred) store.close();
+            const ns = try namespace(header, p);
+            try normPolicy(ns, c, p);
+            const stats = try weights.admitLayoutK(a, c, ns, header, shared_expert, p, 8);
+            var out: Reader = .{ .a = a, .checkpoint = undefined, .header = header, .namespace = ns, .stats = stats, .ngram_k = 8, .lazy = false, .sioq = store };
+            transferred = true;
+            errdefer out.close();
+            try out.constants(c, p);
+            return out;
+        }
         const release = @import("exlr8_release.zig");
         if (lazy and (release.is(io, dir) or (c.quant.mode == .exl3 and c.ple_count > 0 and exl3.hasSidecar(a, io, dir))))
             return p.reject("TF_QWEN4_LAZY_MAPS=1: EXLR8 release folders and EXL3 sidecar checkpoints are mapped whole");
@@ -82,10 +110,15 @@ pub const Reader = struct {
     pub fn close(r: *Reader) void {
         @import("cuda_fitq_reader.zig").close(r);
         r.header.deinit(r.a);
-        r.checkpoint.close();
+        if (r.sioq) |*s| {
+            s.close();
+        } else {
+            r.checkpoint.close();
+        }
         r.* = undefined;
     }
     pub fn get(r: *Reader, name: []const u8) !st.Tensor {
+        if (r.sioq) |*s| return s.get(name);
         if (r.checkpoint.fitq) |index| {
             const record = (try index.lookup(name, null)) orelse return error.MissingTensor;
             if (record.kind != .exact) return @import("cuda_fitq_reader.zig").get(r, record);

@@ -104,6 +104,9 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     const shared = b.addRunArtifact(b.addTest(.{ .root_module = m.import_table.get("qwen27_dflash").? }));
     b.step("test-dflash-schedule-host", "Shared DFlash2 contracts without a Metal module").dependOn(&shared.step);
     b.step("test-qwen4-readout-host", "Readout capture layout, untraced Metal refusal and default tap ownership").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{ "Qwen4 features:", "Qwen4 DFlash2 taps:" } })).step);
+    b.step("test-qwen4-sioq-reader-host", "Pure-SiOQ multi-shard zero-copy reader without safetensors").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"pure-sioq multi-shard reader"} })).step);
+    b.step("test-qwen4-sioq-gpu-host", "Unified SiOQ v0.9.8 GPU ABI admission (sm12x, gfx115x, sm70)").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"sioq_gpu admits"} })).step);
+    b.step("test-qwen4-sioq-helpers-host", "SiOQ v0.9.8 STEPQuant, KV_ASYM, and inline NF4_ROW PLE helpers").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{ "sioq gdn stepquant:", "sioq kv asym:", "SIOQPLE1" } })).step);
     b.step("test-qwen4-verifier-reuse-host", "Persistent Qwen4 verifier layout and lane lifetimes").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{ "Qwen4 graph:", "Qwen4 drafted lanes:", "Qwen4 frames:", "Qwen4 lanes:" } })).step);
     const refusal = b.createModule(.{ .root_source_file = b.path("zig/qwen4_unpriced_startup_host.zig"), .target = b.graph.host, .optimize = .ReleaseSafe, .link_libc = true, .link_libcpp = m.link_libcpp });
     var refusal_imports = m.import_table.iterator();

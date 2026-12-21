@@ -4,6 +4,7 @@ pub fn Backend(comptime metal: type) type {
         const Self = @This();
         pub const Metal = metal;
         pub const Buffer = metal.Buffer;
+        pub const supports_sioq = true;
         device: metal.Device,
         queue: metal.Queue,
         commands: ?*metal.CommandSession = null,

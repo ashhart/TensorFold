@@ -67,6 +67,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_QWEN4_CUDA_EXL3_ITEMS` | release, tool, test | other |
 | `TF_QWEN4_CUDA_EXL3_OVERLAP` | release, tool, test | other |
 | `TF_QWEN4_DFLASH_PRICES_MS` | release, tool, test | other |
+| `TF_QWEN4_CUDA_MOE_PROMPT` | release, tool, test | other |
 | `TF_QWEN4_DFLASH_SHARED_2` | release, tool, test | other |
 | `TF_QWEN4_EXPERT_BLOCKS` | release, tool, test | other |
 | `TF_QWEN4_EXPERT_BLOCKS_CHECK` | release, tool, test | logs |
@@ -75,9 +76,13 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_QWEN4_FUSED_ROUTER` | release, tool, test | other |
 | `TF_QWEN4_HC_CACHE` | release, tool, test | other |
 | `TF_QWEN4_HC_INT8` | release, tool, test | other |
+| `TF_QWEN4_HI6_COAL` | release, tool, test | other |
+| `TF_QWEN4_HSQ4_COAL` | release, tool, test | other |
+| `TF_QWEN4_HSQ4_COAL_MIN` | release, tool, test | other |
 | `TF_QWEN4_INT8_DENSE` | release, tool, test | other |
 | `TF_QWEN4_INT8_MOE` | release, tool, test | other |
 | `TF_QWEN4_LAZY_MAPS` | release, tool, test | other |
+| `TF_QWEN4_PLE_DIR` | release, tool, test | other |
 | `TF_QWEN4_PLE_HOST_MIB` | release, tool, test | other |
 | `TF_Q4_ROWPAR_QKN` | release, tool, test | other |
 | `TF_QWEN4_METAL_GPU_SAMPLE_VERIFY` | release, tool, test | other |
@@ -90,7 +95,10 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_QWEN4_NAX_OPROJ_HC` | release, tool, test | other |
 | `TF_QWEN4_Q8_BACKBONE` | release, tool, test | other |
 | `TF_QWEN4_QSA_SPLITK_ADAPT` | release, tool, test | other |
+| `TF_QWEN4_SIOQ_HI_LM_HEAD` | release, tool, test | other |
+| `TF_QWEN4_SIOQ_NAX_MIN_ROWS` | release, tool, test | other |
 | `TF_QWEN4_SSD_SPARSE_STATE` | release, tool, test | other |
+| `TF_SIOQ_RESET_NVFP4` | release, tool, test | other |
 | `TF_QWEN4_TFP6_PREFILL_ROWS` | release, tool, test | other |
 | `TF_QWEN4_TFP6_TIGHT_TILES` | release, tool, test | other |
 | `TF_QWEN_BYTEHINGE_EMBED` | release, tool, test | other |

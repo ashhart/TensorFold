@@ -164,6 +164,8 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
             _ = try @import("native_admission.zig").check(&c, E.Gpu.kind, p);
             const uses_tfp6 = if (@hasDecl(E.Gpu, "usesTfp6")) c.experts > 0 and E.Gpu.usesTfp6(a, io, o.dir) else false;
             const tfp6_rows: usize = if ((comptime E.Gpu.kind == .metal) and uses_tfp6) try @import("tfp6_prefill_rows.zig").read() else 0;
+            const uses_sioq_pop25 = if (@hasDecl(E.Gpu, "usesSioqPop25")) c.experts > 0 and E.Gpu.usesSioqPop25(a, io, o.dir) else false;
+            const uses_sioq_hi = if (@hasDecl(E.Gpu, "usesSioqHi")) E.Gpu.usesSioqHi(a, io, o.dir) else false;
             // --no-drafts never drafts, so it never reads --drafter's files (missing or not, they refuse nothing)
             var ds_dir: ?[]const u8 = null;
             if (o.drafts) if (o.drafter) |dir| {
@@ -174,7 +176,8 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
                     ds_dir = dir;
                 } else {
                     // Reader layout the engine uses: packed TFQ shared experts where supported.
-                    h.bound = try @import("dflash2.zig").startup(a, io, o.dir, dir, &c, if (uses_tfp6) .tfp6 else .safetensors, .{
+                    const ple_dir: ?[]const u8 = if (@hasField(Api.Open, "ple_dir")) o.ple_dir else null;
+                    h.bound = try @import("dflash2.zig").startupWithPle(a, io, o.dir, dir, &c, if (uses_tfp6) .tfp6 else .safetensors, ple_dir, .{
                         .runs = has_draft,
                         .priced = prices != null,
                     }, p);
@@ -224,8 +227,9 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
                 const pinned: u64 = if (mode == .host) if (@hasDecl(P, "pinnedRoom")) platform.pinnedRoom(a, io) catch return p.reject("--embedding-residency host: available host memory cannot be measured") else 0 else 0;
                 const shared_pool = if (mode == .host) if (@hasDecl(P, "sharedPool")) try platform.sharedPool() else false else false;
                 const is_metal4 = if (@hasDecl(P, "isMetal4")) platform.isMetal4() else false;
-                const wide_prefill = (comptime E.Gpu.kind == .metal) and is_metal4 and c.experts > 0 and (c.quant.mode == .exl3 or (uses_tfp6 and tfp6_rows == 0));
-                const cuda_wide = (comptime E.Gpu.kind == .cuda) and @import("prompt_rows.zig").cudaWidePrefill(c.experts, c.quant.mode, uses_tfp6);
+                const uses_cuda_sioq = (comptime E.Gpu.kind == .cuda) and if (@hasDecl(E.Gpu, "usesSioq")) E.Gpu.usesSioq(a, io, o.dir) else false;
+                const wide_prefill = (comptime E.Gpu.kind == .metal) and is_metal4 and c.experts > 0 and (c.quant.mode == .exl3 or uses_sioq_pop25 or uses_sioq_hi or (uses_tfp6 and tfp6_rows == 0));
+                const cuda_wide = (comptime E.Gpu.kind == .cuda) and (@import("prompt_rows.zig").cudaWidePrefill(c.experts, c.quant.mode, uses_tfp6) or (uses_cuda_sioq and c.experts > 0));
                 const metal_pw = [_]usize{ 8192, 4096, 2048, 1024, 512, 256, 0 };
                 const pw_memory: usize = if (room >= @as(u64, 64) << 30) 0 else if (room >= @as(u64, 32) << 30) 1 else if (room >= @as(u64, 16) << 30) 2 else 6;
                 const pw_start = if (wide_prefill) @max(pw_memory, try @import("prefill_invariant.zig").windowStart(a, io, &metal_pw)) else pw_memory;
@@ -235,7 +239,7 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
                 for (prefill_candidates) |pw| {
                     const draw = base_draw + drafterBytes(h, streams, o.drafts, @min(pw, cap));
                     if (draw > room - cache) continue;
-                    const options: @import("native_admission.zig").Options = .{ .capacity = cap, .window = @import("native_admission.zig").serving_window, .prefill_window = pw, .decision_only = decision_bytes > 0 and E.Gpu.kind == .cuda and !uses_tfp6, .streams = streams, .budget = room - cache - draw, .config_digest = digest, .embedding_residency = mode, .pinned_budget = pinned, .shared_pool = shared_pool, .loops = o.loops, .hc_cascade = if (@hasField(Api.Open, "hc_cascade")) o.hc_cascade else null, .hc_cascade_phase_gated = if (@hasField(Api.Open, "hc_cascade_phase_gated")) o.hc_cascade_phase_gated else null, .variant = if (@hasField(Api.Open, "variant")) o.variant else null, .mapped = mapped };
+                    const options: @import("native_admission.zig").Options = .{ .capacity = cap, .window = @import("native_admission.zig").serving_window, .prefill_window = pw, .decision_only = decision_bytes > 0 and E.Gpu.kind == .cuda and !uses_tfp6, .streams = streams, .budget = room - cache - draw, .config_digest = digest, .embedding_residency = mode, .pinned_budget = pinned, .shared_pool = shared_pool, .loops = o.loops, .hc_cascade = if (@hasField(Api.Open, "hc_cascade")) o.hc_cascade else null, .hc_cascade_phase_gated = if (@hasField(Api.Open, "hc_cascade_phase_gated")) o.hc_cascade_phase_gated else null, .variant = if (@hasField(Api.Open, "variant")) o.variant else null, .mapped = mapped, .ple_dir = if (@hasField(Api.Open, "ple_dir")) o.ple_dir else null };
                     h.e = E.open(a, io, o.dir, &platform.storage, options, p, platform.loader()) catch |err| {
                         if (err == error.Qwen4PathDoesNotFit) continue;
                         return err;
@@ -364,6 +368,8 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
         fn policyOf(c: *const cfg.Config, e: anytype) []const u8 {
             if (e.reader.checkpoint.fitq != null) return "Qwen4 FITQ 1.0 projections and routed experts with A8 activations";
             if (c.quant.mode == .exl3) return "Qwen4 MoE, EXL3 projections and experts with disk-mapped n-gram rows";
+            if (comptime @hasField(@TypeOf(e.gpu), "sioq_pop25")) if (e.gpu.sioq_pop25 != null) return "Qwen4 MoE, SiOQ v0.9.8 routed experts with bf16 activations";
+            if (comptime @hasField(@TypeOf(e.gpu), "sioq")) if (e.gpu.sioq != null) return "Qwen4 MoE, SiOQ v0.9.8 CUDA routed experts with bf16 activations";
             if (e.reader.stats.shared_expert == .tfp6) return "Qwen4 MoE, TFP6 routed and shared experts with checkpoint-flagged A8";
             if (comptime @hasField(E, "expert_identity")) if (e.expert_identity != null) return "Qwen4 MoE, EXLR8 routed units with bf16 activations";
             if (comptime @hasField(@TypeOf(e.reader.stats), "routed")) switch (e.reader.stats.routed) {

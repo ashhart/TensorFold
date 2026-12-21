@@ -1,7 +1,8 @@
 //! Valid parse cases for Qwen4 EXL3 environment settings, then Clef-2's fast-tier cases.
 pub fn cases(comptime Case: type) []const Case {
     const clef = @import("environment_clef_fast.zig").cases(Case);
-    return comptime &(Cases(Case).all ++ clef[0..clef.len].*);
+    const sioq = @import("environment_qwen4_sioq_valid.zig").cases(Case);
+    return comptime &(Cases(Case).all ++ clef[0..clef.len].* ++ sioq[0..sioq.len].*);
 }
 
 fn Cases(comptime Case: type) type {

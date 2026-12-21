@@ -14,6 +14,10 @@ pub fn Gpu(comptime M: type) type {
     const Exl3 = if (@hasDecl(core, "exl3_projection")) @import("metal_exl3.zig").Weights(M, core.exl3_projection) else void;
     const bf16_moe = @import("metal_bf16_moe.zig");
     const Bf16Moe = if (@hasDecl(M, "Pipeline")) bf16_moe.Experts(M) else void;
+    const sioq_hi_mod = @import("metal_sioq_hi.zig");
+    const SioqHi = if (@hasDecl(M, "Pipeline") and @hasDecl(M, "MappedFile")) sioq_hi_mod.DenseHi(M) else void;
+    const sioq_pop25_mod = @import("metal_sioq_pop25_moe.zig");
+    const SioqPop25 = if (@hasDecl(M, "Pipeline") and @hasDecl(M, "MappedFile")) sioq_pop25_mod.Experts(M) else void;
     const Bf16 = if (@hasDecl(M, "Pipeline")) @import("metal_bf16.zig").Kernels(M) else void;
     const Q8 = if (@hasDecl(M, "Pipeline")) @import("metal_q8.zig").Cache(M) else void;
     const fast_ops = @import("metal_gpu_fast.zig");
@@ -47,6 +51,8 @@ pub fn Gpu(comptime M: type) type {
         exlr8: ?Exlr8 = null,
         exl3: ?Exl3 = null,
         bf16_moe: ?Bf16Moe = null,
+        sioq_hi: ?SioqHi = null,
+        sioq_pop25: ?SioqPop25 = null,
         backend: *B,
         c: *const cfg.Config,
         rounding: core.hc_pointwise.Rounding,
@@ -191,6 +197,25 @@ pub fn Gpu(comptime M: type) type {
             if (Bf16Moe == void) return error.Qwen4RoutedLayer;
             g.bf16_moe = try Bf16Moe.load(a, reader, g, p);
         }
+        pub fn usesSioqPop25(a: std.mem.Allocator, io: std.Io, dir: []const u8) bool {
+            return SioqPop25 != void and sioq_pop25_mod.hasFile(a, io, dir);
+        }
+        pub fn sioqPop25Bytes(a: std.mem.Allocator, io: std.Io, dir: []const u8, c: *const cfg.Config, rows: usize, p: *cfg.Problem) !usize {
+            if (SioqPop25 == void) return error.Qwen4RoutedLayer;
+            return sioq_pop25_mod.bytes(a, io, dir, c, rows, p);
+        }
+        pub fn loadSioqPop25(g: *Self, a: std.mem.Allocator, dir: []const u8, rows: usize, p: *cfg.Problem) !void {
+            if (SioqPop25 == void) return error.Qwen4RoutedLayer;
+            g.sioq_pop25 = try SioqPop25.load(a, dir, g, rows, p);
+        }
+        pub fn usesSioqHi(a: std.mem.Allocator, io: std.Io, dir: []const u8) bool {
+            return SioqHi != void and sioq_hi_mod.hasContainer(a, io, dir);
+        }
+        pub fn loadSioqHi(g: *Self, a: std.mem.Allocator, dir: []const u8, rows: usize, p: *cfg.Problem) !void {
+            if (SioqHi == void) return error.Qwen4RoutedLayer;
+            const max_k = @max(g.c.hidden, @max(g.c.intermediate, g.c.wide()));
+            g.sioq_hi = try SioqHi.load(a, dir, g.backend.device, rows, max_k, p);
+        }
         pub fn usesTfp6(a: std.mem.Allocator, io: std.Io, dir: []const u8) bool {
             return Tfp6 != void and packed_moe.hasFirst(a, io, dir);
         }
@@ -220,6 +245,8 @@ pub fn Gpu(comptime M: type) type {
         pub fn expertsForward(g: *Self, layer: usize, x: Tensor, logits: Tensor, shared_gate: Tensor, shared: Tensor, picks: Tensor, weights: Tensor, acts: Tensor, expert_out: Tensor, y: Tensor) !void {
             if (Exl3 != void) if (g.exl3) |*v|
                 return v.forward(g, layer, x, logits, shared_gate, shared, picks, weights, acts, y);
+            if (SioqPop25 != void) if (g.sioq_pop25) |*v|
+                return v.forward(g, layer, x, logits, shared_gate, shared, picks, weights, acts, expert_out, y);
             if (Bf16Moe != void) if (g.bf16_moe) |*v|
                 return v.forward(g, layer, x, logits, shared_gate, shared, picks, weights, acts, expert_out, y);
             if (Exlr8 != void) if (g.exlr8) |*v|
@@ -238,6 +265,8 @@ pub fn Gpu(comptime M: type) type {
             if (Tfp6 != void) if (g.tfp6) |*e| e.deinit();
             if (Exl3 != void) if (g.exl3) |*e| e.deinit(g.backend);
             if (Bf16Moe != void) if (g.bf16_moe) |*e| e.deinit(g.backend);
+            if (SioqPop25 != void) if (g.sioq_pop25) |*e| e.deinit();
+            if (SioqHi != void) if (g.sioq_hi) |*h| h.deinit();
             if (Q8 != void) if (g.q8) |*k| k.deinit();
             g.int8_prefill.deinit();
             if (Bf16 != void) if (g.bf16) |*k| k.deinit();
@@ -304,6 +333,10 @@ pub fn Gpu(comptime M: type) type {
             p.rows = @intCast(x.rows);
             if (y.rows != x.rows or y.width != w.params.n) return error.Qwen4ProjectionShape;
             if (Exl3 != void and w.exl3_halves != 0) return fast_ops.projectExl3(g, w, x, y);
+            if (SioqHi != void and w.sioq_hi_id != 0) {
+                const hi = if (g.sioq_hi) |*v| v else return error.Qwen4RoutedLayer;
+                return hi.project(try g.encoder(), w.sioq_hi_id - 1, x, y);
+            }
             if (comptime Bf16 != void) if (g.bf16) |*fast| if (Bf16.canHandle(p, x.offset)) {
                 fast.encode(try g.encoder(), p, x.buffer, x.offset, w.weight, y.buffer, y.offset, y.width, 0, true);
                 return;
@@ -320,9 +353,14 @@ pub fn Gpu(comptime M: type) type {
             }
         }
         pub fn projectPair(g: *Self, w0: Model.Matrix, w1: Model.Matrix, x: Tensor, y0: Tensor, y1: Tensor) !bool {
+            if (SioqHi != void and w0.sioq_hi_id != 0 and w1.sioq_hi_id != 0) {
+                const hi = if (g.sioq_hi) |*v| v else return error.Qwen4RoutedLayer;
+                return hi.projectPair(try g.encoder(), w0.sioq_hi_id - 1, w1.sioq_hi_id - 1, x, y0, y1);
+            }
             return if (comptime Bf16 != void) fast_ops.projectPair(g, w0, w1, x, y0, y1) else false;
         }
         pub fn projectPacked(g: *Self, matrices: []const Model.Matrix, x: Tensor, out: Tensor) !bool {
+            if (SioqHi != void and try @import("metal_sioq_hi_aux.zig").tryProjectPacked(g, matrices, x, out)) return true;
             if (comptime Bf16 == void) return false;
             if (try fast_ops.projectPacked(g, matrices, x, out)) return true;
             if (!g.packed_wide or g.trace != null or g.bf16 != null or g.q8 != null or x.rows != 1 or out.rows != 1) return false;
@@ -358,6 +396,7 @@ pub fn Gpu(comptime M: type) type {
             return if (comptime Bf16 != void) fast_ops.routedFused(g, layer, router_w, shared_router_w, dense, x, logits, shared_gate, shared_g, shared_u, shared_act, shared, picks, weights, y) else false;
         }
         pub fn supportsFusedArgmax(g: *const Self, w: Model.Matrix) bool {
+            if (w.sioq_hi_id != 0) return false;
             const proj = g.projection orelse return false;
             return proj.supportsFusedArgmax(w.params);
         }
