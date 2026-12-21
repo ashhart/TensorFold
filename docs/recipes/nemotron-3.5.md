@@ -190,7 +190,7 @@ states took 213 MB on disk.
 
 ## Routed experts past one row
 
-Windows and shared rounds take the routed experts through `tf_experts_w` (`zig/kernels/metal/nemotron_experts.metal`):
+Windows and shared rounds take the routed experts through `tf_experts_w` (`zig/kernels/metal/nemotron/experts.metal`):
 a 16-group's four weight words as the outer loop, three member rows a pass, four simdgroups a threadgroup. Each lane
 sums in the one-row kernel's order, so every width gives the one-row bits; `zig build tf-nemotron-experts` checks that
 and times the shapes. On an M5 Ultra the 23 layers' up and down projections went from 2.35 to 2.27 ms at 4 rows, 6.68

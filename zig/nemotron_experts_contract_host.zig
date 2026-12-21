@@ -6,7 +6,7 @@ const cases = @import("tests/contract/nemotron_experts_cases.zig");
 const fixture = @import("tests/contract/nemotron_experts_fixture.zig");
 const Fixture = fixture.Fixture;
 const a = std.testing.allocator;
-const experts_source = @embedFile("kernels/metal/nemotron_experts.metal");
+const experts_source = @embedFile("kernels/metal/nemotron/experts.metal");
 
 const Collector = struct {
     a: std.mem.Allocator,

@@ -26,6 +26,37 @@ from metal_source import (  # noqa: E402
 ROOT = py_kernels.ROOT
 OUT = ROOT / "zig/kernels/metal/glm"
 NAMES = OUT / "kernels.zig"
+# Handwritten GLM Metal shaders housed beside the generated decode kernels in zig/kernels/metal/glm/.
+HANDWRITTEN = frozenset({
+    "absorb_nax.metal",
+    "attn.metal",
+    "dflash_opt.metal",
+    "draft_accept.metal",
+    "draft_attention.metal",
+    "draft_follow.metal",
+    "draft_topk.metal",
+    "ep.metal",
+    "gather.metal",
+    "glm32_draw.metal",
+    "glm32_hc.metal",
+    "glm32_kda.metal",
+    "glm32_linear.metal",
+    "glm32_mla.metal",
+    "glue.metal",
+    "index_nax.metal",
+    "kda_common.metal",
+    "kda_parts.metal",
+    "kda_prompt.metal",
+    "kda_window.metal",
+    "mm_groups.metal",
+    "mtp_opt.metal",
+    "route_one.metal",
+    "rows.metal",
+    "select.metal",
+    "softmax_rows.metal",
+    "sparse_nax.metal",
+    "vision.metal",
+})
 
 # GLM-5.3-Flash (TensorFold/GLM-5.3-Flash-MLX-4bit-MTP)
 HIDDEN, VOCAB, EXPERTS, TOP_K, EXPERT, DENSE = 4096, 154880, 288, 8, 2048, 12288
@@ -402,6 +433,14 @@ def names_zig(entries: list[tuple[Spec, str]]) -> str:
     lines += ["};", ""]
     return "\n".join(lines)
 
+def check_ownership(files: dict[Path, str], out_dir: Path = OUT) -> tuple[list[Path], list[Path], list[Path]]:
+    """Verify generated vs handwritten .metal ownership in `out_dir`: returns (overlap, missing_handwritten, extra)."""
+    overlap = sorted(p for p in files if p.name in HANDWRITTEN)
+    missing_hw = sorted(out_dir / name for name in HANDWRITTEN if not (out_dir / name).is_file())
+    extra = sorted(p for p in out_dir.glob("*.metal") if p not in files and p.name not in HANDWRITTEN)
+    return overlap, missing_hw, extra
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--check", action="store_true", help="fail if the written files are stale")
@@ -440,10 +479,14 @@ def main() -> int:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text)
     if args.check:
-        extra = sorted(p for p in OUT.glob("*.metal") if p not in files)
+        overlap, missing_hw, extra = check_ownership(files, OUT)
+        for path in overlap:
+            print(f"handwritten overlaps generated: {path.relative_to(ROOT)}")
+        for path in missing_hw:
+            print(f"missing handwritten: {path.relative_to(ROOT)}")
         for path in extra:
             print(f"not generated: {path.relative_to(ROOT)}")
-        return 1 if stale or extra else 0
+        return 1 if stale or overlap or missing_hw or extra else 0
     print(f"wrote {len(entries)} kernels to {OUT.relative_to(ROOT)} and {NAMES.relative_to(ROOT)}")
     return 0
 

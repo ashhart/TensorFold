@@ -47,7 +47,7 @@ pub const partial_names = blk: {
 
 /// A tree's tail chunks (tf_tree_tail): each gathered key and value row from its page; nemotron_tree.metal before it.
 pub const tree = blk: {
-    const source = @embedFile("../nemotron_tree.metal");
+    const source = @embedFile("tree.metal");
     present(source, "decltype(tf_tree_tail<16, 128, 512, 64, 64>)");
     var body = between(source, "// A node's keys past the shared pass", "// A node's attention output");
     body = edit(body, "[[kernel]] void tf_tree_tail(", "[[kernel]] void nemotron_tree_tail_paged(", 1);

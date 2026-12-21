@@ -1,6 +1,6 @@
 /// Our Metal sources, compiled into one metallib that executables embed.
 pub const kernels = [_][]const u8{
-    "zig/kernels/metal/runtime_tests.metal",
+    "zig/kernels/metal/core/runtime_tests.metal",
     "zig/kernels/metal/nemotron/expert_rows_aot.metal",
     "zig/kernels/metal/nemotron/add_norm_moe_xs.metal", // for the hand-authored <4096,512,1> (add_norm_moe_xs_bolt) instantiation
 };
