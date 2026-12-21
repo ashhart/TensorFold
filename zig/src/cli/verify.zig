@@ -4,6 +4,7 @@ const std = @import("std");
 pub const seal = @import("verify_seal.zig");
 pub const client = @import("verify_client.zig");
 pub const audit = @import("verify_audit.zig");
+pub const kl_pack = @import("verify_kl_pack.zig");
 const args_mod = @import("verify_args.zig");
 const Allocator = std.mem.Allocator;
 
@@ -468,6 +469,32 @@ pub fn run(
         .check_seal => return runCheckSeal(a, io, out, err_w, opts),
         .audit_weights => return audit.runCli(a, io, out, false, opts.auditSlice(), opts.max_z, opts.json),
         .audit_gguf => return audit.runCli(a, io, out, true, opts.auditSlice(), opts.max_z, opts.json),
+        .kl_pack_emit => return kl_pack.runEmit(
+            a,
+            io,
+            out,
+            err_w,
+            opts.url,
+            opts.model,
+            opts.prompt,
+            opts.max_tokens,
+            opts.top_k,
+            resolveApiKey(opts, env),
+            opts.timeout_s,
+            opts.out_path,
+            opts.json,
+        ),
+        .kl_pack_diff => return kl_pack.runDiff(
+            a,
+            io,
+            out,
+            err_w,
+            opts.kl_baseline.?,
+            opts.kl_candidate.?,
+            opts.max_kl_nats,
+            opts.max_jsd_bits,
+            opts.json,
+        ),
         .run => {
             const api_key = resolveApiKey(opts, env);
             var primary_http: client.HttpResponder = .{
