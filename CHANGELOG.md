@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CUDA EXL3 MoE: add vectorized L2 eviction hints for split-K epilogues and input rotations (#11121)
+
 - DeepSeek-V4.1 CUDA: default-enable auto-sized paged + TP-split lossless MLA KV pool, parallel pipelined weight upload, and prefix-cache sessions (#11074)
 
 - Nemotron CUDA: auto-disable the MTP head when a checkpoint omits MTP weights (#11098)
