@@ -5,6 +5,7 @@ const auth = platform.rank_auth;
 const config = @import("config.zig");
 const mcdma_link = @import("mcdma_link.zig");
 const tcp_frame = @import("tcp_frame.zig");
+const pipelined_wire = @import("pipelined_wire.zig");
 const tr = @import("transport.zig");
 
 const Allocator = std.mem.Allocator;
@@ -35,11 +36,17 @@ pub const Spec = struct {
     max_message_bytes: usize = 64 << 10,
     connect_timeout_ms: u64 = 30_000,
     io_timeout_ms: u64 = 10_000,
+    pipelined_offer: pipelined_wire.Offer = .{},
 
     pub fn hasNonLoopback(s: Spec) bool {
         if (!tcp_frame.isLoopbackHost(s.listen_host)) return true;
         for (s.peers) |p| if (!tcp_frame.isLoopbackHost(p.host)) return true;
         return false;
+    }
+
+    /// Negotiate ack-free pipelined TCP and 1..4 multi-wire KV striping against a peer offer.
+    pub fn negotiateWire(s: Spec, remote: pipelined_wire.Offer) pipelined_wire.Error!pipelined_wire.Negotiated {
+        return pipelined_wire.negotiate(s.pipelined_offer, remote);
     }
 };
 
@@ -47,6 +54,7 @@ pub const Options = struct {
     max_message_bytes: usize = 64 << 10,
     connect_timeout_ms: u64 = 30_000,
     io_timeout_ms: u64 = 10_000,
+    pipelined_offer: pipelined_wire.Offer = .{},
 };
 
 pub const SpecError = error{ NotARank, ListedTwice, TooManyRanks, UnknownNode, PortCollision } || Allocator.Error;
@@ -115,6 +123,7 @@ pub fn spec(a: Allocator, c: config.Config, m: config.Model, name: []const u8, o
         .max_message_bytes = opts.max_message_bytes,
         .connect_timeout_ms = opts.connect_timeout_ms,
         .io_timeout_ms = opts.io_timeout_ms,
+        .pipelined_offer = opts.pipelined_offer,
     };
 }
 
@@ -447,4 +456,28 @@ test "tcp live revision: control reader uses the configured deadline across frag
     reading.join();
     try std.testing.expect(got);
     try std.testing.expectEqualSlices(u8, "hello", opened.inbox.items[0].bytes);
+}
+
+test "tcp_link: Spec.negotiateWire intersects ack-free pipelined and multi-wire capabilities" {
+    const s: Spec = .{
+        .names = &.{ "p", "d" },
+        .rank = 0,
+        .model_id = "m",
+        .role = .prefill,
+        .listen_host = "127.0.0.1",
+        .listen_port = 7490,
+        .kv_port = 7495,
+        .peers = &.{},
+        .pipelined_offer = .{ .max_wires = 4, .max_in_flight = 32 },
+    };
+    const fast = try s.negotiateWire(.{ .max_wires = 3, .max_in_flight = 16 });
+    try std.testing.expect(fast.ack_free_pipelined);
+    try std.testing.expectEqual(@as(u8, 3), fast.wires);
+    const lockstep = try s.negotiateWire(.{
+        .caps = .{ .pipelined_ack_free = false, .multi_wire_kv = false },
+        .max_wires = 1,
+        .max_in_flight = 1,
+    });
+    try std.testing.expect(!lockstep.ack_free_pipelined);
+    try std.testing.expectEqual(@as(u8, 1), lockstep.wires);
 }
