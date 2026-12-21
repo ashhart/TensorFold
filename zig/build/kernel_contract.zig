@@ -157,6 +157,7 @@ pub fn hostTests(b: *std.Build, family: *std.Build.Step) void {
             .{ .name = "kernel_sources", .module = mapping_stub },
             .{ .name = "mlx_tf_kernels", .module = b.createModule(.{ .root_source_file = b.path("engines/mlx_tf/kernels/embed.zig") }) },
             .{ .name = "mlx_tf_tfq5_tables", .module = b.createModule(.{ .root_source_file = b.path("engines/mlx_tf/src/tfq5_tables.zig") }) },
+            .{ .name = "ace_music_sources", .module = @import("ace_music_metal.zig").sourcesModule(b) },
         },
     });
     const mapping = b.addRunArtifact(b.addTest(.{ .root_module = mapping_root }));
@@ -268,6 +269,7 @@ pub fn metalRootImports(b: *std.Build, engine: *std.Build.Module, root: *std.Bui
     root.addImport("inkling2_runtime_plan", runtimePlan(b, engine.import_table.get("inkling2_glue_plan").?));
     root.addImport("mlx_tf_kernels", b.createModule(.{ .root_source_file = b.path("engines/mlx_tf/kernels/embed.zig") }));
     root.addImport("mlx_tf_tfq5_tables", b.createModule(.{ .root_source_file = b.path("engines/mlx_tf/src/tfq5_tables.zig") }));
+    root.addImport("ace_music_sources", @import("ace_music_metal.zig").sourcesModule(b));
     for (@import("h3_image_contract.zig").sources(b)) |image| root.addImport(image.name, image.module);
 }
 
@@ -310,6 +312,7 @@ pub fn metal(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
             .{ .name = "inkling2_small_ops_plan", .module = inkling2_small_ops_plan },
             .{ .name = "mlx_tf_kernels", .module = b.createModule(.{ .root_source_file = b.path("engines/mlx_tf/kernels/embed.zig") }) },
             .{ .name = "mlx_tf_tfq5_tables", .module = b.createModule(.{ .root_source_file = b.path("engines/mlx_tf/src/tfq5_tables.zig") }) },
+            .{ .name = "ace_music_sources", .module = @import("ace_music_metal.zig").sourcesModule(b) },
         },
     }) });
     const mixed_check = b.addExecutable(.{ .name = "tf-q27-mixed", .root_module = b.createModule(.{

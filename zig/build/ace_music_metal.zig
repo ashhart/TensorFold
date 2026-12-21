@@ -3,7 +3,7 @@ const std = @import("std");
 
 const shader_dir = "zig/kernels/metal/ace_music";
 
-fn sourcesModule(b: *std.Build) *std.Build.Module {
+pub fn sourcesModule(b: *std.Build) *std.Build.Module {
     const wf = b.addWriteFiles();
     _ = wf.addCopyFile(b.path(shader_dir ++ "/common.h"), "common.h");
     _ = wf.addCopyFile(b.path(shader_dir ++ "/linear.metal"), "linear.metal");

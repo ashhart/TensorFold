@@ -137,5 +137,10 @@ pub fn launchOf(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch,
         const text_d3 = try @import("metal_drama3.zig").source(a, d.name);
         return .{ .decl = d, .function = fun, .here = text_d3, .pre_m5 = text_d3 };
     }
+    if (std.mem.startsWith(u8, d.name, "ace_music ")) {
+        if (!assemble) return @as(Launch, undefined);
+        const t = try @import("metal_ace_music.zig").limitsText(a, device, d.name);
+        return .{ .decl = d, .function = fun, .here = t.here, .pre_m5 = t.pre_m5, .math_functions = .precise };
+    }
     return null;
 }

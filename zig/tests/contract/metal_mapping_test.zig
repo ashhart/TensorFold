@@ -364,3 +364,15 @@ test "Metal launch map: Qwen4 zero-copy safetensors MoE kernels support M1-M5" {
     }
     try std.testing.expectEqual(@as(usize, 10), sf_count);
 }
+
+test "Metal launch map: ACE-Music-V1-Flash kernels map and support M1-M5" {
+    var count: usize = 0;
+    for (registry.all_metal) |d| {
+        if (!std.mem.startsWith(u8, d.name, "ace_music ")) continue;
+        count += 1;
+        try launches.requireMapped(d);
+        try std.testing.expect(launches.supported(.{ .units = false }, d));
+        try std.testing.expect(launches.supported(.{ .units = true }, d));
+    }
+    try std.testing.expectEqual(@as(usize, 31), count);
+}

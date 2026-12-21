@@ -230,6 +230,7 @@ pub const all_metal = @import("gemma_exlr8_records.zig").metal ++ @import("exlr8
     @import("ricursive_records.zig").records ++
     @import("dory_metal_records.zig").records ++
     @import("zonos3_records.zig").records ++
+    @import("ace_music_records.zig").records ++
     @import("mlx_tf_tfq5_records.zig").records;
 pub const landed_cuda = registry.cuda ++ @import("muse_cuda_records.zig").cuda ++
     @import("dory_cuda_records.zig").cuda ++
@@ -303,6 +304,7 @@ test {
     _ = @import("inkling2_small_metal_records.zig");
     _ = @import("inkling2_small_dspark_metal_records.zig");
     _ = @import("zonos3_cuda_records.zig");
+    _ = @import("ace_music_records.zig");
     _ = @import("qwen35_ane_records.zig");
     _ = @import("hy4_ihc_hc_records.zig");
     _ = @import("qmmf_many_records.zig");

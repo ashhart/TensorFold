@@ -10,7 +10,6 @@ const topk_k = @import("metal_topk.zig");
 const ling_route = @import("metal_ling_route.zig");
 const ling_mla = @import("metal_ling_mla.zig");
 const tile_k = @import("metal_tile.zig");
-const h3_k = @import("metal_h3.zig");
 const h3_topk = @import("metal_h3_topk.zig");
 const drama3_k = @import("metal_drama3.zig");
 const drama_nvfp4 = @import("metal_drama3_nvfp4.zig");
@@ -18,8 +17,6 @@ const drama_router = @import("metal_drama_router.zig");
 const drama_combine = @import("metal_drama_combine.zig");
 const drama_cfg = @import("metal_drama_cfg.zig");
 const glm_eh_k = @import("metal_glm_eh.zig");
-const pair_k = @import("metal_pair.zig");
-const minimax_k = @import("metal_minimax.zig");
 const flash_pool = @import("metal_flashnext_pool.zig");
 const flash = @import("metal_flashnext.zig");
 const fsr = @import("metal_fsr.zig");
@@ -28,7 +25,6 @@ const tfq3_dedup = @import("metal_flashnext_tfq3_dedup.zig");
 const gemma = @import("metal_gemma4.zig");
 const gemma_embed = @import("metal_gemma4_embed.zig");
 const gemma_mixed = @import("metal_gemma4_mixed.zig");
-const llama_k = @import("metal_llama_all.zig");
 const g = contract.gates;
 pub const tf_metal4 = true;
 const opts = @import("metal_opts.zig");
@@ -151,7 +147,7 @@ pub fn main(init: std.process.Init) !u8 {
     }
     const w4a8_suite = try @import("metal_w4a8_nax.zig").Suite.create(a, device, queue, &kernels, o.only);
     defer w4a8_suite.destroy();
-    var pair_suite = try pair_k.Suite.create(a, device, queue, &kernels, o.only);
+    var pair_suite = try @import("metal_pair.zig").Suite.create(a, device, queue, &kernels, o.only);
     defer pair_suite.destroy();
     const bolt_suite = try @import("metal_bolt_main.zig").Suite.create(a, device, queue, &kernels, o.only);
     defer bolt_suite.destroy();
@@ -319,7 +315,7 @@ pub fn main(init: std.process.Init) !u8 {
         ane35_list.deinit(a);
     }
     try @import("metal_qwen35_ane.zig").collect(a, device, queue, o.only, &kernels, &ane35_list);
-    var llama_set = llama_k.Set{};
+    var llama_set = @import("metal_llama_all.zig").Set{};
     defer llama_set.deinit(a);
     try llama_set.collect(a, device, queue, tensor, &kernels, o.only);
     var masked_values = @import("metal_masked_values.zig").Suite{ .a = a, .device = device, .queue = queue, .kernels = &kernels };
@@ -328,7 +324,7 @@ pub fn main(init: std.process.Init) !u8 {
     var ricursive_set = @import("metal_ricursive_all.zig").Set{};
     defer ricursive_set.deinit(a);
     try ricursive_set.collect(a, device, queue, tensor, &kernels, o.only);
-    var h3: h3_k.Suite = .{ .a = a, .device = device, .queue = queue, .kernels = &kernels };
+    var h3: @import("metal_h3.zig").Suite = .{ .a = a, .device = device, .queue = queue, .kernels = &kernels };
     defer h3.deinit();
     try h3.collect(o.only);
     var h3_top: ?h3_topk.TopK = null;
@@ -448,7 +444,7 @@ pub fn main(init: std.process.Init) !u8 {
     var q27_bytes: @import("metal_q27_bytes.zig").Suite = .{ .a = a, .device = device, .queue = queue, .kernels = &kernels };
     defer q27_bytes.deinit();
     try q27_bytes.collect(o.only);
-    var minimax: minimax_k.Suite = .{ .a = a, .device = device, .queue = queue, .kernels = &kernels };
+    var minimax: @import("metal_minimax.zig").Suite = .{ .a = a, .device = device, .queue = queue, .kernels = &kernels };
     defer minimax.deinit();
     try minimax.collect(o.only);
     var uocr: @import("metal_uocr.zig").Suite = .{ .a = a, .device = device, .queue = queue, .kernels = &kernels };
@@ -567,6 +563,8 @@ pub fn main(init: std.process.Init) !u8 {
     defer mlx_tf_tfq5_moe.destroy();
     const mg_exl3 = try @import("metal_muse_glimmer_exl3.zig").Suite.create(a, device, queue, &kernels, o.only);
     defer mg_exl3.destroy();
+    const ace_music = try @import("metal_ace_music.zig").Suite.create(a, device, queue, &kernels, o.only);
+    defer ace_music.destroy();
     try @import("metal_selection.zig").validate(o.only, kernels.items);
     var t: g.Tally = .{};
     const t0 = std.Io.Clock.awake.now(init.io);
