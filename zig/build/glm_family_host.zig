@@ -5,6 +5,23 @@ pub fn steps(b: *std.Build, cuda: *std.Build.Module, glm: *std.Build.Module, mod
     const pruned = b.addRunArtifact(b.addTest(.{ .root_module = glm, .filters = &.{"GLM pruned:"} }));
     b.step("test-glm-pruned-host", "Pruned expert admission, router geometry and stored tensor bounds without devices").dependOn(&pruned.step);
     step.dependOn(&pruned.step);
+    const pack_module = b.createModule(.{
+        .root_source_file = b.path("zig/src/families/glm/pack_quantized.zig"),
+        .target = b.graph.host,
+        .optimize = .debug,
+        .link_libc = true,
+        .imports = &.{
+            .{ .name = "core", .module = mods.core },
+            .{ .name = "glm_dsa_config", .module = glm.import_table.get("glm_dsa_config").? },
+        },
+    });
+    const packed_run = b.addRunArtifact(b.addTest(.{
+        .root_module = pack_module,
+        .filters = &.{"GLM pack-quantized:"},
+    }));
+    b.step("test-glm-pack-quantized-host", "GLM INT4 g32 checkpoint admission and exact BF16 host oracle")
+        .dependOn(&packed_run.step);
+    step.dependOn(&packed_run.step);
     const scratch = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("zig/src/cuda/tfq6_scratch_test.zig"),
         .target = b.graph.host,

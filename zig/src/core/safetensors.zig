@@ -234,6 +234,8 @@ pub const File = struct {
     map: Io.File.MemoryMap,
     data: usize,
     names: Header,
+    /// Prefix selection can omit stored names, so this index cannot establish a whole-file inventory.
+    filtered: bool = false,
     arena: std.heap.ArenaAllocator,
     snapshot: ?[]align(std.heap.page_size_min) u8 = null,
     snapshot_gpa: ?std.mem.Allocator = null,
@@ -266,7 +268,15 @@ pub const File = struct {
         errdefer arena.deinit();
         const names = try parseHeaderPrefixes(arena.allocator(), map.memory[8..][0..header_len], len - 8 - header_len, prefixes);
         const own = try arena.allocator().dupeSentinel(u8, label, 0);
-        return .{ .path = own, .file = owned, .map = map, .data = 8 + header_len, .names = names, .arena = arena };
+        return .{
+            .path = own,
+            .file = owned,
+            .map = map,
+            .data = 8 + header_len,
+            .names = names,
+            .filtered = prefixes.len > 0,
+            .arena = arena,
+        };
     }
 
     /// As `openHandlePrefixes`, reading into an immutable private buffer and closing the descriptor immediately.
@@ -289,6 +299,7 @@ pub const File = struct {
             .map = .{ .file = undefined, .offset = 0, .memory = snap, .section = null },
             .data = 8 + header_len,
             .names = names,
+            .filtered = prefixes.len > 0,
             .arena = arena,
             .snapshot = snap,
             .snapshot_gpa = gpa,
