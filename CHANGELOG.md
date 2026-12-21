@@ -2,9 +2,23 @@
 
 Each release's page on GitHub has its notes and measurements. See [the 1.0.0 release notes](docs/release-notes-1.0.0.md) for the native binary's supported models and migration details. For Desktop installers and changes awaiting a Desktop build, see the [Desktop changelog](app/CHANGELOG.md).
 
-## Unreleased
+## 1.4.8
 
-- **DeepSeek-V4.1 Metal lossless NAX decode & prefill:** added M5+ Metal 4 NAX split-K CSA2 decode, direct-device `BK=128` NAX indexer, ping-pong `BK=64` MXFP4 MoE with single-dispatch `rows <= 16` GEMV, `128x64x64` FP8 NAX prefill with batched `wo_a`, and vectorized `hcmix` decode projections.
+- Build: trim GitHub source archives to pure-engine sources via `.gitattributes` `export-ignore`, omitting test suites, CI configs, and historical receipts (#11148).
+
+- Security: add OOM-proof `LaneHost` cancel fallback, require explicit opt-in `--allow-myelin-install` for `/v1/myelin/install`, and cap redeem payloads before append (#11163).
+
+- Qwen4 Metal: restore idle-reclaimed draft feature rings on slot lease, fixing Apple silicon `Qwen4DeviceContext` startup failures (#11159).
+
+- DeepSeek-V4.1 Metal: add strictly lossless M5+ Metal 4 NAX prefill, MXFP4 decode, and Engram turbo (#11156).
+
+- Security: harden CLI setup/pull, IPv6 SSRF guards, handler authorization, core bounds, and Myelin Hive client/registry/reference scripts (#11153, #11154).
+
+- NemoChonk Metal: add lossless c4x2 MoE compaction, pipelined MoE decode, Metal 4 NAX prefill/decode, and GPU keepalive for Flash-422B (#11147).
+
+- Gemma 4 CUDA: add native 26B-A4B MoE serving, Blackwell `sm_120` fast paths, and fused LM-head argmax (#11145).
+
+- **DeepSeek-V4.1 Metal lossless NAX decode & prefill:** added M5+ Metal 4 NAX split-K CSA2 decode, direct-device `BK=128` NAX indexer, ping-pong `BK=64` MXFP4 MoE with single-dispatch `rows <= 16` GEMV, `128x64x64` FP8 NAX prefill with batched `wo_a`, and vectorized `hcmix` decode projections (#11170).
 
 - cluster(pair): reject peer names colliding with local or coordinator node (#11142). Thanks to @Coinupbtc.
 
@@ -65,7 +79,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Type streamed XML tool-call parameters according to offered tool schemas on /v1/chat/completions and /v1/messages (Carries #10895, Fixes #10966) (#10976).
 
-- tests: skip the TFQ3 grouped CUDA host oracle on hosts without binary128, so zig build test compiles on a Mac (#10954). Thanks to @karthikodes.
+- tests: skip the TFQ grouped CUDA host oracle on hosts without binary128, so zig build test compiles on a Mac (#10954). Thanks to @karthikodes.
 
 - perf(core/exl3_nax_int8): add opt-in Metal 4 NAX INT8 EXL3 prefill kernels (#10803). Thanks to @mrv777.
 
