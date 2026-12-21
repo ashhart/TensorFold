@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- cuda: share the k32 register ring with NVFP4 NZ5 block-32 gate-up decode (RFC #6939 step 1) (#11021). Thanks to @jschmied.
+
 - Speculation / ANE: add UCB1 speculative arbiter with atomic exclusive bandit persistence and ANE advisor host tests
 
 - Core scheduler & governor: add async prefix hashing, Little's-law tuner, cooperative P0 slot preemption, and exact rapid-drop memory governor
