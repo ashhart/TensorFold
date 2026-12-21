@@ -101,7 +101,7 @@ pub const Ops = struct {
         a2.add(gseg.ptr);
         a2.add(gst);
         a2.add(ga);
-        try launch(k.gdp_state, .{ .grid = .{ .x = 96, .y = nseg }, .block = .{ .x = 128 } }, s, &a2);
+        try launch(k.gdp_state, .{ .grid = .{ .x = 24, .y = nseg }, .block = .{ .x = 512 } }, s, &a2);
 
         var a3 = Args{};
         a3.add(gdp_u.ptr);

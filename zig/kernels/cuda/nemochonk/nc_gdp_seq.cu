@@ -1,18 +1,18 @@
 #include "nc_gdp_common.cuh"
 
 
-extern "C" __global__ void __launch_bounds__(128) nc_gdp_state(
+extern "C" __global__ void __launch_bounds__(512) nc_gdp_state(
     const __nv_bfloat16* __restrict__ qkvg,
     const float* __restrict__ gdp_gb,
     float* __restrict__ gdp_u,
     const GdpSeg* __restrict__ segs,
     GdpState base,
     GdpArgs a) {
-  const uint32_t h = blockIdx.x >> 2;
-  const uint32_t tile = blockIdx.x & 3u;
+  const uint32_t h = blockIdx.x;
+  const uint32_t tile = threadIdx.x >> 7;
   const uint32_t v_base = tile * 16u;
   const GdpSeg seg = segs[blockIdx.y];
-  const uint32_t t = threadIdx.x;
+  const uint32_t t = threadIdx.x & 127u;
   const uint32_t sg = t >> 5;
   const uint32_t lane = t & 31u;
   const uint64_t slot = seg.slot;
@@ -52,6 +52,8 @@ extern "C" __global__ void __launch_bounds__(128) nc_gdp_state(
     for (uint32_t j = 0; j < 4u; ++j) {
       *reinterpret_cast<float4*>(S_head + (v_base + sg * 4u + j) * DK + 4u * lane) = st[j];
     }
+    // The four tiles of a head share lg/lk rows: every replay read must finish before any main-loop log write below.
+    __syncthreads();
   }
 
   for (uint32_t r = 0; r < seg.rows; ++r) {
