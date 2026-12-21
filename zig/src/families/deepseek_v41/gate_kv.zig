@@ -1,4 +1,4 @@
-//! `tf-dsv41 kv MODE PACK REF OUT` (a process a rank): the KV pool's paged / split / compact / park checks.
+//! `tf-dsv41 kv MODE PACK REF OUT` (a process a rank): the KV pool's paged, split, compact, union and park checks.
 
 const std = @import("std");
 const cuda = @import("cuda");
@@ -7,7 +7,7 @@ const model = @import("cuda_model.zig");
 const block = @import("block.zig");
 const Value = std.json.Value;
 
-pub const Mode = enum { paged, split, compact, park };
+pub const Mode = enum { paged, split, compact, union_compact, park };
 
 fn sha(bytes: []const u8) [64]u8 {
     var d: [32]u8 = undefined;
@@ -56,9 +56,14 @@ pub fn main(gpa: std.mem.Allocator, io: std.Io, mode_name: []const u8, pack: []c
     try environment.check("TF_DSV41_KV_CHECK_POOL_TOKENS", pool_tokens);
     try put("TF_DSV41_POOL_TOKENS", pool_tokens orelse "16384");
     try put("TF_DSV41_BOOT_MEASURED", "0");
-    const split = mode == .split or mode == .compact or (mode == .park and std.mem.eql(u8, envOr("TF_DSV41_KV_CHECK_PARK", "pool"), "split"));
+    const split = mode == .split or mode == .compact or mode == .union_compact or (mode == .park and std.mem.eql(u8, envOr("TF_DSV41_KV_CHECK_PARK", "pool"), "split"));
     try put("TF_DSV41_KV_SPLIT", if (split) "1" else "0");
-    try put("TF_DSV41_KV_SPLIT_COMPACT", if (mode == .compact) "force" else "0");
+    try put("TF_DSV41_KV_SPLIT_COMPACT", switch (mode) {
+        .compact => "force",
+        .union_compact => "1",
+        else => "0",
+    });
+    if (mode == .union_compact) try put("TF_DSV41_KV_SPLIT_HISTORY", "0");
     if (mode == .park) try put("TF_DSV41_SESSION_DISK", try std.fmt.allocPrint(a, "{s}/disk-r{d}", .{ out, rank }));
     if (environment.rawText("TF_DSV41_KV_CHECK_TOPP")) |text| {
         try environment.check("TF_DSV41_KV_CHECK_TOPP", text);
@@ -88,7 +93,13 @@ pub fn main(gpa: std.mem.Allocator, io: std.Io, mode_name: []const u8, pack: []c
         all_ok = all_ok and ok;
         try ss.reset();
     }
-    if (m.f.kv) |kx| try log.writer.print("{{\"rank\": {d}, \"exchanges\": {{\"dense\": {d}, \"unions\": {d}, \"union_rows_max\": {d}, \"bytes\": {d}}}}}\n", .{ rank, kx.stats.dense, kx.stats.unions, kx.stats.union_rows_max, kx.stats.bytes });
+    if (m.f.kv) |kx| {
+        try log.writer.print("{{\"rank\": {d}, \"exchanges\": {{\"dense\": {d}, \"unions\": {d}, \"union_rows_max\": {d}, \"bytes\": {d}, \"union_padding_saved\": {d}}}}}\n", .{ rank, kx.stats.dense, kx.stats.unions, kx.stats.union_rows_max, kx.stats.bytes, kx.stats.union_padding_saved });
+        if (mode == .union_compact and kx.stats.union_padding_saved == 0) {
+            std.debug.print("rank {d}: no transport-eligible union omitted any padding\n", .{rank});
+            all_ok = false;
+        }
+    }
     try cwd.writeFile(io, .{ .sub_path = try std.fmt.allocPrint(a, "{s}/kv-rank{d}.jsonl", .{ out, rank }), .data = log.written() });
     std.debug.print("{s} kv {s} rank {d}: {d} prompt(s)\n", .{ if (all_ok) "PASS" else "FAIL", mode_name, rank, dirs.items.len });
     return if (all_ok) 0 else 1;
