@@ -401,6 +401,86 @@ inline void tf_attn_pkey(thread TfAccN<TF_ATTN_PH>& s, thread const float (*q)[1
   s.n += 1;
 }
 
+#define TF_ATTN_DOT2_DIM(I, AV, BV)                                                                      \
+  for (uint hh = 0; hh < TF_ATTN_PH; ++hh) {                                                             \
+    va[hh] = tf_attn_step(va[hh], q[hh][I], (AV));                                                       \
+    vb[hh] = tf_attn_step(vb[hh], q[hh][I], (BV));                                                       \
+  }
+#define TF_ATTN_ACC_DIM(I, XV)                                                                          \
+  for (uint hh = 0; hh < TF_ATTN_PH; ++hh) s.acc[hh][I] = fma(ph[hh], (XV), s.acc[hh][I]);
+
+inline void tf_attn_key_apply_k(thread TfAccN<TF_ATTN_PH>& s, float w, TfKey k, uint lane) {
+  if (TF_CTL == 1 && simd_any(w != w)) return;
+  const uint mine = lane % TF_ATTN_PH;
+  float mm = s.m[0];
+  for (uint hh = 1; hh < TF_ATTN_PH; ++hh) mm = mine == hh ? s.m[hh] : mm;
+  const bool rise = w > mm;
+  if (simd_any(rise)) {
+    const float a = precise::exp(mm - w);
+    for (uint hh = 0; hh < TF_ATTN_PH; ++hh)
+      if (simd_broadcast(rise ? 1u : 0u, hh) != 0) {
+        const float ah = simd_broadcast(a, hh);
+        s.l[hh] = s.l[hh] * ah;
+        for (uint i = 0; i < 16; ++i) s.acc[hh][i] = s.acc[hh][i] * ah;
+        s.m[hh] = simd_broadcast(w, hh);
+      }
+    mm = rise ? w : mm;
+  }
+  const float p = precise::exp(w - mm);
+  float ph[TF_ATTN_PH];
+  for (uint hh = 0; hh < TF_ATTN_PH; ++hh) {
+    ph[hh] = simd_broadcast(p, hh);
+    s.l[hh] = s.l[hh] + ph[hh];
+  }
+    { const float xv = tf_attn_lo(k.a[0]); TF_ATTN_ACC_DIM(0, xv); }
+    { const float xv = tf_attn_hi(k.a[0]); TF_ATTN_ACC_DIM(1, xv); }
+    { const float xv = tf_attn_lo(k.a[1]); TF_ATTN_ACC_DIM(2, xv); }
+    { const float xv = tf_attn_hi(k.a[1]); TF_ATTN_ACC_DIM(3, xv); }
+    { const float xv = tf_attn_lo(k.a[2]); TF_ATTN_ACC_DIM(4, xv); }
+    { const float xv = tf_attn_hi(k.a[2]); TF_ATTN_ACC_DIM(5, xv); }
+    { const float xv = tf_attn_lo(k.a[3]); TF_ATTN_ACC_DIM(6, xv); }
+    { const float xv = tf_attn_hi(k.a[3]); TF_ATTN_ACC_DIM(7, xv); }
+    { const float xv = tf_attn_lo(k.b[0]); TF_ATTN_ACC_DIM(8, xv); }
+    { const float xv = tf_attn_hi(k.b[0]); TF_ATTN_ACC_DIM(9, xv); }
+    { const float xv = tf_attn_lo(k.b[1]); TF_ATTN_ACC_DIM(10, xv); }
+    { const float xv = tf_attn_hi(k.b[1]); TF_ATTN_ACC_DIM(11, xv); }
+    { const float xv = tf_attn_lo(k.b[2]); TF_ATTN_ACC_DIM(12, xv); }
+    { const float xv = tf_attn_hi(k.b[2]); TF_ATTN_ACC_DIM(13, xv); }
+    { const float xv = tf_attn_lo(k.b[3]); TF_ATTN_ACC_DIM(14, xv); }
+    { const float xv = tf_attn_hi(k.b[3]); TF_ATTN_ACC_DIM(15, xv); }
+  s.n += 1;
+}
+
+inline void tf_attn_pkey2(thread TfAccN<TF_ATTN_PH>& s, thread const float (*q)[16], TfKey ka, TfKey kb, float scale, uint lane) {
+  float va[TF_ATTN_PH], vb[TF_ATTN_PH];
+  for (uint hh = 0; hh < TF_ATTN_PH; ++hh) {
+    va[hh] = 0.0f;
+    vb[hh] = 0.0f;
+  }
+  { const float av = tf_attn_lo(ka.a[0]), bv = tf_attn_lo(kb.a[0]); TF_ATTN_DOT2_DIM(0, av, bv); }
+  { const float av = tf_attn_hi(ka.a[0]), bv = tf_attn_hi(kb.a[0]); TF_ATTN_DOT2_DIM(1, av, bv); }
+  { const float av = tf_attn_lo(ka.a[1]), bv = tf_attn_lo(kb.a[1]); TF_ATTN_DOT2_DIM(2, av, bv); }
+  { const float av = tf_attn_hi(ka.a[1]), bv = tf_attn_hi(kb.a[1]); TF_ATTN_DOT2_DIM(3, av, bv); }
+  { const float av = tf_attn_lo(ka.a[2]), bv = tf_attn_lo(kb.a[2]); TF_ATTN_DOT2_DIM(4, av, bv); }
+  { const float av = tf_attn_hi(ka.a[2]), bv = tf_attn_hi(kb.a[2]); TF_ATTN_DOT2_DIM(5, av, bv); }
+  { const float av = tf_attn_lo(ka.a[3]), bv = tf_attn_lo(kb.a[3]); TF_ATTN_DOT2_DIM(6, av, bv); }
+  { const float av = tf_attn_hi(ka.a[3]), bv = tf_attn_hi(kb.a[3]); TF_ATTN_DOT2_DIM(7, av, bv); }
+  { const float av = tf_attn_lo(ka.b[0]), bv = tf_attn_lo(kb.b[0]); TF_ATTN_DOT2_DIM(8, av, bv); }
+  { const float av = tf_attn_hi(ka.b[0]), bv = tf_attn_hi(kb.b[0]); TF_ATTN_DOT2_DIM(9, av, bv); }
+  { const float av = tf_attn_lo(ka.b[1]), bv = tf_attn_lo(kb.b[1]); TF_ATTN_DOT2_DIM(10, av, bv); }
+  { const float av = tf_attn_hi(ka.b[1]), bv = tf_attn_hi(kb.b[1]); TF_ATTN_DOT2_DIM(11, av, bv); }
+  { const float av = tf_attn_lo(ka.b[2]), bv = tf_attn_lo(kb.b[2]); TF_ATTN_DOT2_DIM(12, av, bv); }
+  { const float av = tf_attn_hi(ka.b[2]), bv = tf_attn_hi(kb.b[2]); TF_ATTN_DOT2_DIM(13, av, bv); }
+  { const float av = tf_attn_lo(ka.b[3]), bv = tf_attn_lo(kb.b[3]); TF_ATTN_DOT2_DIM(14, av, bv); }
+  { const float av = tf_attn_hi(ka.b[3]), bv = tf_attn_hi(kb.b[3]); TF_ATTN_DOT2_DIM(15, av, bv); }
+  const float wa = tf_attn_reduce2(va[0], va[1], lane) * scale;
+  const float wb = tf_attn_reduce2(vb[0], vb[1], lane) * scale;
+  tf_attn_key_apply_k(s, wa, ka, lane);
+  tf_attn_key_apply_k(s, wb, kb, lane);
+}
+#undef TF_ATTN_DOT2_DIM
+#undef TF_ATTN_ACC_DIM
+
 template <typename T>
 [[kernel, max_total_threads_per_threadgroup(32 * TF_ATTN_RR * TF_ATTN_HG)]] void tf_dsv41_attn_pre(
     TF_ATTN_ARGS, uint2 tg [[threadgroup_position_in_grid]], uint sg [[simdgroup_index_in_threadgroup]],
@@ -419,7 +499,10 @@ template <typename T>
   tf_attn_zero(s);
   const int lo = max(max(m.pos - int(TF_ATTN_WIN) + 1, 0), m.wlo);
   const device uint4* wk = W + ulong(m.wofs + lo - m.wbase) * (TF_ATTN_D / 8) + 2 * lane;
-  for (int t = lo; t <= m.pos; ++t, wk += TF_ATTN_D / 8) tf_attn_pkey(s, q, TfKey{wk[0], wk[1]}, scale, lane);
+  int t = lo;
+  for (; t + 1 <= m.pos; t += 2, wk += 2 * (TF_ATTN_D / 8))
+    tf_attn_pkey2(s, q, TfKey{wk[0], wk[1]}, TfKey{wk[TF_ATTN_D / 8], wk[TF_ATTN_D / 8 + 1]}, scale, lane);
+  if (t <= m.pos) tf_attn_pkey(s, q, TfKey{wk[0], wk[1]}, scale, lane);
   const device int4* ix = (const device int4*)(I + ulong(r) * TF_ATTN_SEL);
   const device uint4* ck = C + ulong(m.cofs) * (TF_ATTN_D / 8) + 2 * lane;
   for (uint run = 0; run < TF_ATTN_NCH - 1; ++run) {
@@ -429,6 +512,16 @@ template <typename T>
     tf_attn_zero(c);
     for (int j = int(run * TF_ATTN_RUN); j < end; j += 4) {
       const int4 iv = ix[j / 4];
+      if (j + 3 < end && iv[0] >= 0 && iv[1] >= 0 && iv[2] >= 0 && iv[3] >= 0 &&
+          !(TF_CTL == 2 && j + 3 >= m.ncomp - 1)) {
+        const device uint4* p0 = ck + uint(iv[0]) * (TF_ATTN_D / 8);
+        const device uint4* p1 = ck + uint(iv[1]) * (TF_ATTN_D / 8);
+        tf_attn_pkey2(c, q, TfKey{p0[0], p0[1]}, TfKey{p1[0], p1[1]}, scale, lane);
+        const device uint4* p2 = ck + uint(iv[2]) * (TF_ATTN_D / 8);
+        const device uint4* p3 = ck + uint(iv[3]) * (TF_ATTN_D / 8);
+        tf_attn_pkey2(c, q, TfKey{p2[0], p2[1]}, TfKey{p3[0], p3[1]}, scale, lane);
+        continue;
+      }
       for (uint u = 0; u < 4; ++u) {
         const int jj = j + int(u);
         if (jj >= end || iv[u] < 0 || (TF_CTL == 2 && jj == m.ncomp - 1)) continue;
