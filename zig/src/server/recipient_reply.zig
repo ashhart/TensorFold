@@ -1,6 +1,7 @@
 //! Replies written as messages to recipients: `<|start|>assistant to=R<|message|>body<|eom|>`, the last one `<|eot|>`.
 const std = @import("std");
 const json = @import("json");
+const reply_code = @import("reply_code.zig");
 const reply_text = @import("reply_text.zig");
 const tool_specs = @import("tool_specs.zig");
 const Allocator = std.mem.Allocator;
@@ -69,13 +70,33 @@ fn offered(a: Allocator, name: []const u8, tools: []const Value) Allocator.Error
         const spelled = try tool_specs.toolName(a, tool);
         if (spelled.len > 0 and std.ascii.eqlIgnoreCase(spelled, name)) return spelled;
     }
-    const dot = std.mem.indexOfScalar(u8, name, '.') orelse return null;
-    if (!std.ascii.eqlIgnoreCase(name[0..dot], name[dot + 1 ..])) return null;
+    if (name.len < 3 or name.len % 2 == 0) return null;
+    const mid = name.len / 2;
+    if (name[mid] != '.' or !std.ascii.eqlIgnoreCase(name[0..mid], name[mid + 1 ..])) return null;
     for (tools) |tool| {
         const spelled = try tool_specs.toolName(a, tool);
-        if (spelled.len > 0 and std.ascii.eqlIgnoreCase(spelled, name[dot + 1 ..])) return spelled;
+        if (spelled.len > 0 and std.ascii.eqlIgnoreCase(spelled, name[mid + 1 ..])) return spelled;
     }
     return null;
+}
+
+/// The first `<atem:function_calls>` outside Markdown code spans and fences; null: none (or only quoted).
+fn findBlock(text: []const u8, finished: bool) ?usize {
+    var code: reply_code.Scanner = .{};
+    var pos: usize = 0;
+    while (findTag(text, pos, block)) |at| {
+        switch (code.check(text, at, finished)) {
+            .outside, .pending => return at,
+            .skip => |end| pos = @max(end, at + 1),
+        }
+    }
+    return null;
+}
+
+/// Trailing non-whitespace prose after the last `</atem:function_calls>` in `tail`; empty if none.
+fn trailingAfterBlock(tail: []const u8) []const u8 {
+    const last_close = std.mem.lastIndexOf(u8, tail, block_close) orelse return "";
+    return reply_text.pyStrip(tail[last_close + block_close.len ..]);
 }
 
 /// A call message as the `<tool_call>` markup tool_parse reads, a cut one left open; null: keep the model's text.
@@ -221,19 +242,17 @@ pub const Reading = struct {
     /// An answer message's text, extracting an inline `<atem:function_calls>` block when tools are offered.
     fn answerBody(r: *Reading, a: Allocator, o: *Open, text: []const u8, done: bool, as: End) Allocator.Error!void {
         if (r.tools.len == 0) return grow(a, &r.st.answer, o, text);
-        if (findTag(text, 0, block)) |at| {
+        if (findBlock(text, done)) |at| {
             try grow(a, &r.st.answer, o, text[0..at]);
             if (!done) return;
             if (try calls(a, text[at..], "", r.tools, as)) |tc| {
+                const after = trailingAfterBlock(text[at..]);
+                if (after.len > 0) {
+                    if (r.st.answer.items.len > 0) try keep(a, &r.st.answer, "\n\n");
+                    try keep(a, &r.st.answer, after);
+                }
                 if (r.st.answer.items.len > 0) try keep(a, &r.st.answer, "\n\n");
                 try keep(a, &r.st.answer, tc);
-                if (std.mem.lastIndexOf(u8, text[at..], block_close)) |last_close| {
-                    const after = reply_text.pyStrip(text[at + last_close + block_close.len ..]);
-                    if (after.len > 0) {
-                        try keep(a, &r.st.answer, "\n\n");
-                        try keep(a, &r.st.answer, after);
-                    }
-                }
                 o.begun = true;
                 return;
             }
@@ -258,12 +277,32 @@ pub const Reading = struct {
         defer r.mark(reply);
         if (r.plain(reply, end)) |p| {
             if (r.tools.len == 0) return .{ .reasoning = "", .answer = p };
-            if (findTag(p, 0, block)) |at| {
+            if (findBlock(p, end != .streaming)) |at| {
                 const head = reply_text.pyRstrip(p[0..at]);
                 if (end == .streaming) return .{ .reasoning = "", .answer = head };
                 if (try calls(a, p[at..], "", r.tools, end)) |tc| {
-                    const ans = if (head.len > 0) try std.mem.concat(a, u8, &.{ head, "\n\n", tc }) else tc;
-                    return .{ .reasoning = "", .answer = ans };
+                    const after = trailingAfterBlock(p[at..]);
+                    var parts: [5][]const u8 = undefined;
+                    var n: usize = 0;
+                    if (head.len > 0) {
+                        parts[n] = head;
+                        n += 1;
+                    }
+                    if (after.len > 0) {
+                        if (n > 0) {
+                            parts[n] = "\n\n";
+                            n += 1;
+                        }
+                        parts[n] = after;
+                        n += 1;
+                    }
+                    if (n > 0) {
+                        parts[n] = "\n\n";
+                        n += 1;
+                    }
+                    parts[n] = tc;
+                    n += 1;
+                    return .{ .reasoning = "", .answer = try std.mem.concat(a, u8, parts[0..n]) };
                 }
             } else if (end == .streaming) {
                 return .{ .reasoning = "", .answer = reply_text.pyRstrip(p[0 .. p.len - reply_text.partialTag(p, block)]) };
