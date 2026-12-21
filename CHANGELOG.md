@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- dsv41(cuda): accelerate prepared-cache weight loads with parallel pread workers and 2-layer readahead (#11149). Thanks to @micachi.
+
 ## 1.4.8
 
 - Build: trim GitHub source archives to pure-engine sources via `.gitattributes` `export-ignore`, omitting test suites, CI configs, and historical receipts (#11148).
