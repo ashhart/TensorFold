@@ -211,31 +211,40 @@ pub const PrefillServer = struct {
         const a = arena.allocator();
         const req_frame = stream.recvFrameAlloc(a, srv.opts.max_req_bytes, srv.opts.io_timeout_ms) catch return;
         if (req_frame.kind != @backingInt(dw.Kind.prefill_req)) {
-            sendRefuse(a, stream, @splat(0), .bad_request, "expected prefill_req", srv.opts.io_timeout_ms);
             _ = srv.refused.fetchAdd(1, .acq_rel);
+            sendRefuse(a, stream, @splat(0), .bad_request, "expected prefill_req", srv.opts.io_timeout_ms);
             return;
         }
         const req = dw.decodePrefillRequest(a, req_frame.payload) catch |err| {
-            sendRefuse(a, stream, @splat(0), .bad_request, @errorName(err), srv.opts.io_timeout_ms);
             _ = srv.refused.fetchAdd(1, .acq_rel);
+            sendRefuse(a, stream, @splat(0), .bad_request, @errorName(err), srv.opts.io_timeout_ms);
             return;
         };
         const slot_idx = srv.active_slots.fetchAdd(1, .acq_rel);
-        defer _ = srv.active_slots.fetchSub(1, .acq_rel);
+        var slot_held = true;
+        defer if (slot_held) {
+            _ = srv.active_slots.fetchSub(1, .acq_rel);
+        };
         if (slot_idx >= srv.opts.max_concurrent) {
-            sendRefuse(a, stream, req.handoff_id, .capacity_full, "prefill handover slots full", srv.opts.io_timeout_ms);
+            slot_held = false;
+            _ = srv.active_slots.fetchSub(1, .acq_rel);
             _ = srv.refused.fetchAdd(1, .acq_rel);
+            sendRefuse(a, stream, req.handoff_id, .capacity_full, "prefill handover slots full", srv.opts.io_timeout_ms);
             return;
         }
         const local_fp = srv.executor.fingerprint();
         local_fp.checkMatch(req.fingerprint) catch |err| {
-            sendRefuse(a, stream, req.handoff_id, dw.refuseCodeFor(err), @errorName(err), srv.opts.io_timeout_ms);
+            slot_held = false;
+            _ = srv.active_slots.fetchSub(1, .acq_rel);
             _ = srv.refused.fetchAdd(1, .acq_rel);
+            sendRefuse(a, stream, req.handoff_id, dw.refuseCodeFor(err), @errorName(err), srv.opts.io_timeout_ms);
             return;
         };
         var out = srv.executor.prefill(a, req.handoff_id, req.prompt, req.sampling, req.compute_first_token) catch |err| {
-            sendRefuse(a, stream, req.handoff_id, .internal, @errorName(err), srv.opts.io_timeout_ms);
+            slot_held = false;
+            _ = srv.active_slots.fetchSub(1, .acq_rel);
             _ = srv.refused.fetchAdd(1, .acq_rel);
+            sendRefuse(a, stream, req.handoff_id, .internal, @errorName(err), srv.opts.io_timeout_ms);
             return;
         };
         defer out.release();
