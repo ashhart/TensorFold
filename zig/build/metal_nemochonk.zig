@@ -48,5 +48,6 @@ pub fn module(
         },
     });
     nc.addImport("lanes", lanes);
+    nc.addAnonymousImport("nemochonk_wide_res_fast", .{ .root_source_file = b.path("zig/kernels/metal/nemochonk/wide_res_fast.metal") });
     return nc;
 }

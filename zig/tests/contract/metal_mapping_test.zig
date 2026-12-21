@@ -364,3 +364,19 @@ test "Metal launch map: Qwen4 zero-copy safetensors MoE kernels support M1-M5" {
     }
     try std.testing.expectEqual(@as(usize, 10), sf_count);
 }
+
+test "Metal launch map: NemoChonk fast wide-residual launches map and support M1-M5" {
+    var count: usize = 0;
+    for (registry.all_metal) |d| {
+        if (!std.mem.startsWith(u8, d.name, "nemochonk wide ")) continue;
+        try launches.requireMapped(d);
+        try std.testing.expectEqual(@as(u32, 256), d.threads);
+        try std.testing.expectEqual(@as(u32, 256), d.reserved);
+        try std.testing.expectEqual(@as(u32, 64), d.tg_memory);
+        try std.testing.expect(d.offline);
+        try std.testing.expect(launches.supported(.{ .units = false }, d));
+        try std.testing.expect(launches.supported(.{ .units = true }, d));
+        count += 1;
+    }
+    try std.testing.expectEqual(@as(usize, 2), count);
+}
