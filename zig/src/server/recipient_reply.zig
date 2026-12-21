@@ -93,10 +93,57 @@ fn findBlock(text: []const u8, finished: bool) ?usize {
     return null;
 }
 
-/// Trailing non-whitespace prose after the last `</atem:function_calls>` in `tail`; empty if none.
-fn trailingAfterBlock(tail: []const u8) []const u8 {
-    const last_close = std.mem.lastIndexOf(u8, tail, block_close) orelse return "";
-    return reply_text.pyStrip(tail[last_close + block_close.len ..]);
+/// Inline ATEM extraction result: prose kept outside/between blocks, and converted `<tool_call>` blocks.
+const Inline = struct { prose: []const u8, calls: []const u8 };
+
+/// Extracts each unfenced `<atem:function_calls>` block in `tail`, preserving intervening prose and code fences.
+fn extractInline(a: Allocator, tail: []const u8, tools: []const Value, as: End) Allocator.Error!?Inline {
+    var code: reply_code.Scanner = .{};
+    var prose: std.ArrayList(u8) = .empty;
+    var call_out: std.ArrayList(u8) = .empty;
+    var pos: usize = 0;
+    while (pos < tail.len) {
+        const next_at = blk: {
+            var p = pos;
+            while (findTag(tail, p, block)) |s| {
+                switch (code.check(tail, s, true)) {
+                    .outside, .pending => break :blk s,
+                    .skip => |end| p = @max(end, s + 1),
+                }
+            }
+            break :blk null;
+        };
+        const s = next_at orelse {
+            const rest = reply_text.pyStrip(tail[pos..]);
+            if (rest.len > 0) {
+                if (prose.items.len > 0) try prose.appendSlice(a, "\n\n");
+                try prose.appendSlice(a, rest);
+            }
+            break;
+        };
+        const between = reply_text.pyStrip(tail[pos..s]);
+        if (between.len > 0) {
+            if (prose.items.len > 0) try prose.appendSlice(a, "\n\n");
+            try prose.appendSlice(a, between);
+        }
+        const close = findTag(tail, s + block.len, block_close);
+        const block_end = if (close) |c| c + block_close.len else tail.len;
+        const slice = tail[s..block_end];
+        if (try calls(a, slice, "", tools, as)) |tc| {
+            if (call_out.items.len > 0) try call_out.appendSlice(a, "\n\n");
+            try call_out.appendSlice(a, tc);
+        } else {
+            const raw = reply_text.pyStrip(slice);
+            if (raw.len > 0) {
+                if (prose.items.len > 0) try prose.appendSlice(a, "\n\n");
+                try prose.appendSlice(a, raw);
+            }
+        }
+        pos = block_end;
+        code.jumpTo(pos);
+    }
+    if (call_out.items.len == 0) return null;
+    return .{ .prose = prose.items, .calls = call_out.items };
 }
 
 /// A call message as the `<tool_call>` markup tool_parse reads, a cut one left open; null: keep the model's text.
@@ -245,14 +292,13 @@ pub const Reading = struct {
         if (findBlock(text, done)) |at| {
             try grow(a, &r.st.answer, o, text[0..at]);
             if (!done) return;
-            if (try calls(a, text[at..], "", r.tools, as)) |tc| {
-                const after = trailingAfterBlock(text[at..]);
-                if (after.len > 0) {
+            if (try extractInline(a, text[at..], r.tools, as)) |ex| {
+                if (ex.prose.len > 0) {
                     if (r.st.answer.items.len > 0) try keep(a, &r.st.answer, "\n\n");
-                    try keep(a, &r.st.answer, after);
+                    try keep(a, &r.st.answer, ex.prose);
                 }
                 if (r.st.answer.items.len > 0) try keep(a, &r.st.answer, "\n\n");
-                try keep(a, &r.st.answer, tc);
+                try keep(a, &r.st.answer, ex.calls);
                 o.begun = true;
                 return;
             }
@@ -280,27 +326,26 @@ pub const Reading = struct {
             if (findBlock(p, end != .streaming)) |at| {
                 const head = reply_text.pyRstrip(p[0..at]);
                 if (end == .streaming) return .{ .reasoning = "", .answer = head };
-                if (try calls(a, p[at..], "", r.tools, end)) |tc| {
-                    const after = trailingAfterBlock(p[at..]);
+                if (try extractInline(a, p[at..], r.tools, end)) |ex| {
                     var parts: [5][]const u8 = undefined;
                     var n: usize = 0;
                     if (head.len > 0) {
                         parts[n] = head;
                         n += 1;
                     }
-                    if (after.len > 0) {
+                    if (ex.prose.len > 0) {
                         if (n > 0) {
                             parts[n] = "\n\n";
                             n += 1;
                         }
-                        parts[n] = after;
+                        parts[n] = ex.prose;
                         n += 1;
                     }
                     if (n > 0) {
                         parts[n] = "\n\n";
                         n += 1;
                     }
-                    parts[n] = tc;
+                    parts[n] = ex.calls;
                     n += 1;
                     return .{ .reasoning = "", .answer = try std.mem.concat(a, u8, parts[0..n]) };
                 }

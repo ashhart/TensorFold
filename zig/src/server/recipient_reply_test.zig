@@ -545,4 +545,27 @@ test "recipient replies: doubled tool names and inline ATEM blocks in answer mes
         const got = try fgoing.split(a, fenced_trim[0..n], .streaming);
         try std.testing.expectEqualStrings(want.answer, got.answer);
     }
+    // prose between separate inline blocks and fenced examples after a real call stay intact whole and streamed
+    const two_blocks = comptime "Before.\n\n" ++ atem("Paris", "3") ++ "\n\nBetween.\n\n" ++ atem("Oslo", "1") ++ "\n\nAfter.";
+    const real_fenced_real = comptime atem("Paris", "3") ++ "\n\n" ++ fenced ++ "\n\n" ++ atem("Oslo", "1");
+    const real_then_fenced = comptime atem("Paris", "3") ++ "\n\n" ++ fenced;
+    const multi_cases = [_]struct { body: []const u8, content: []const u8, args: []const u8, calls: usize }{
+        .{ .body = two_blocks, .content = "Before.\n\nBetween.\n\nAfter.", .args = "{\"city\":\"Paris\",\"days\":3}{\"city\":\"Oslo\",\"days\":1}", .calls = 2 },
+        .{ .body = real_fenced_real, .content = fenced, .args = "{\"city\":\"Paris\",\"days\":3}{\"city\":\"Oslo\",\"days\":1}", .calls = 2 },
+        .{ .body = real_then_fenced, .content = fenced, .args = "{\"city\":\"Paris\",\"days\":3}", .calls = 1 },
+    };
+    for (multi_cases) |mc| {
+        const variants = [_][]const u8{ mc.body, try std.mem.concat(a, u8, &.{ " to=user<|message|>", mc.body, "<|eot|>" }) };
+        for (variants) |r| {
+            var mw = try send(.{}, r, 4096, ask ++ weather ++ "}");
+            defer mw.deinit();
+            var ms = try send(.{}, r, 1, ask ++ weather ++ ",\"stream\":true}");
+            defer ms.deinit();
+            for ([_]*const Shown{ &mw, &ms }) |s| {
+                try std.testing.expectEqualStrings(mc.content, s.content.items);
+                try std.testing.expectEqualStrings(mc.args, s.arguments.items);
+                try std.testing.expectEqual(mc.calls, s.calls);
+            }
+        }
+    }
 }
