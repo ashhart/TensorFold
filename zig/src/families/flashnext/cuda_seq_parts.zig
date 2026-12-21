@@ -11,8 +11,6 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         const Seq = prompt.Seq;
         const linear_n = wt.linear_n;
         const attn_n = wt.attn_n;
-        const ple_tail_n = wt.ple_tail_n;
-        const wide = wt.wide;
         const vocab = wt.vocab;
         const sizes = @import("cuda_seq_bytes.zig").NS(S);
         const Heads = @import("cuda_heads.zig").NS(S).Heads;
@@ -20,8 +18,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
         /// A sequence's fixed-size buffers in one block (newSeqIn) at heads `h`.
         pub fn seqPartsBytes(h: Heads) usize {
-            const a = std.mem.alignForward;
-            return linear_n * a(usize, sizes.convBytes(h), 256) + linear_n * a(usize, sizes.stateBytes(h), 256) + a(usize, ple_tail_n * wide * 2, 256);
+            return sizes.fixedTargetStatePageRunBytes(h);
         }
 
         /// Total bytes for a sequence's contiguous KV/index/pooled caches packed into one 256-byte-aligned block.
@@ -84,7 +81,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             var at = block.ptr;
             seq.conv = try viewsAt(e.gpa, e.driver, &at, linear_n, sizes.convBytes(e.heads));
             seq.state = try viewsAt(e.gpa, e.driver, &at, linear_n, sizes.stateBytes(e.heads));
-            seq.tail = viewAt(e.driver, &at, ple_tail_n * wide * 2);
+            seq.tail = viewAt(e.driver, &at, sizes.pleTailBytes());
             var kat = kv_block.ptr;
             seq.kc = try viewsAt(e.gpa, e.driver, &kat, attn_n, sizes.kvBytes(cap, e.heads));
             seq.vc = try viewsAt(e.gpa, e.driver, &kat, attn_n, sizes.kvBytes(cap, e.heads));
@@ -131,7 +128,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             var at = block.ptr;
             seq.conv = try viewsAt(e.gpa, e.driver, &at, linear_n, sizes.convBytes(e.heads));
             seq.state = try viewsAt(e.gpa, e.driver, &at, linear_n, sizes.stateBytes(e.heads));
-            seq.tail = viewAt(e.driver, &at, ple_tail_n * wide * 2);
+            seq.tail = viewAt(e.driver, &at, sizes.pleTailBytes());
             // TF_CUDA_CARVEOUT: the planes the load plan counts into the room are claimed here, as newSeqOn does.
             if (e.carve) |c| try c.take(&seq.carved, cap);
             seq.kc = try prompt.zeros(e.gpa, e.driver, e.stream.*, attn_n, sizes.kvBytes(cap, e.heads), seq.carved.of(.key));

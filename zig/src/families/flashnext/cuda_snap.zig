@@ -266,7 +266,14 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             gpa.destroy(snap);
         }
 
-        test "a state's bytes: about 110 MiB of DeltaNet states and the n-gram tail, then 27 KiB a token" {
+        test "a state's bytes: fixed DeltaNet state and n-gram tail, then attention rows" {
+            if (comptime flashnext_geom.isQwen4Moe(S)) {
+                try std.testing.expectEqual(@as(usize, 64_536_576), bytes(0, false, .full));
+                try std.testing.expectEqual(@as(usize, 10 * (2 * 2 * 256 * 2 + 128 * 2)), bytes(1, false, .full) - bytes(0, false, .full));
+                try std.testing.expectEqual(@as(usize, 10 * (4 * (2 * 2 * 256 * 2 + 128 * 2) + 128 * 2)), bytes(4, false, .full) - bytes(0, false, .full));
+                try std.testing.expectEqual(@as(usize, 11 * (2 * 2 * 256 * 2 + 128 * 2)), bytes(1, true, .full) - bytes(0, true, .full));
+                return;
+            }
             try std.testing.expectEqual(@as(usize, 12 * (2 * 2 * 256 * 2 + 128 * 2)), bytes(1, false, .full) - bytes(0, false, .full));
             // a complete block of 4 adds its pooled row
             try std.testing.expectEqual(@as(usize, 12 * (4 * (2 * 2 * 256 * 2 + 128 * 2) + 128 * 2)), bytes(4, false, .full) - bytes(0, false, .full));
@@ -277,6 +284,20 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
         test "a state at a rank's half of the heads: half the conv windows, states and KV rows, the indexer and the head's whole" {
             const h = Heads.half;
+            if (comptime flashnext_geom.isQwen4Moe(S)) {
+                try std.testing.expectEqual(@as(usize, 32_342_016), bytes(0, false, h));
+                try std.testing.expectEqual(@as(usize, 10 * (2 * 256 * 2 + 128 * 2)), bytes(1, false, h) - bytes(0, false, h));
+                try std.testing.expectEqual(@as(usize, 10 * (2 * 256 * 2 + 128 * 2) + (2 * 2 * 256 * 2 + 128 * 2)), bytes(1, true, h) - bytes(0, true, h));
+                const o = order(8, true, h);
+                try std.testing.expectEqual(@as(usize, 24_576), o.p[0].n);
+                try std.testing.expectEqual(@as(usize, 1_048_576), o.p[1].n);
+                for (o.p[2..4]) |part| try std.testing.expectEqual(@as(usize, 512), part.row);
+                for (o.p[7..9]) |part| try std.testing.expectEqual(@as(usize, 1024), part.row);
+                var sum: usize = 0;
+                for (o.p[0..o.len]) |part| sum += part.layers * part.n;
+                try std.testing.expectEqual(bytes(8, true, h), sum);
+                return;
+            }
             try std.testing.expectEqual(@as(usize, 36 * (3 * 5120 * 2 + 24 * 128 * 128 * 4) + 9 * 4 * 2560 * 2), bytes(0, false, h));
             try std.testing.expectEqual(@as(usize, 12 * (2 * 256 * 2 + 128 * 2)), bytes(1, false, h) - bytes(0, false, h));
             // the head's cache keeps its two KV heads beside the model's one

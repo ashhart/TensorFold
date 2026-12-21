@@ -69,6 +69,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         const round_prof = @import("cuda_round_prof.zig").NS(S);
         const pages = @import("cuda_pages.zig").NS(S);
         const carveout = @import("cuda_carve.zig").NS(S);
+        const prefill_telemetry = @import("cuda_prefill_telemetry.zig");
         /// One loaded checkpoint: the embedding table, every layer, the mixer and head, and the batched pass's scratch.
         pub const Engine = struct {
             gpa: std.mem.Allocator,
@@ -93,6 +94,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             batch_s: ?batch.Scratch = null,
             /// The next prompt pass's n-gram rows, gathered on a host thread during the pass before it.
             ahead: @import("cuda_ple_next.zig").NS(S).Next = .{},
+            prefill_memory: prefill_telemetry.Telemetry = .{},
             /// A trainer's pass rows (0: none): hc_part holds hc_sk slices of each.
             keep_rows: usize = 0,
             /// Block scores for the sparse rows of an attention block, grown to the longest sequence's need.
@@ -381,17 +383,11 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
             /// Block scores for a `cap`-token sequence's chunks of up to `rows` rows, reallocated only to grow.
             pub fn reserveScores(e: *Engine, cap: usize, rows: usize) !u64 {
-                const need = batch.scoreBytes(cap, rows);
-                if (e.scores) |*b| {
-                    if (b.len >= need) return b.ptr;
-                    try e.complete();
-                    e.round_graph.clear();
-                    e.graphs.clear(e.gpa);
-                    b.free();
-                    e.scores = null;
-                }
-                e.scores = try cuda.DeviceBuffer.alloc(e.driver, need);
-                return e.scores.?.ptr;
+                return e.reserveScoresFor(cap, rows, .unknown);
+            }
+
+            pub fn reserveScoresFor(e: *Engine, cap: usize, rows: usize, origin: prefill_telemetry.Origin) !u64 {
+                return @import("cuda_prompt_alloc.zig").reserveScores(e, batch.scoreBytes(cap, rows), origin);
             }
 
             /// The pass's rows as admitted: the scratch's own capacity.
@@ -401,29 +397,20 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
             /// Scratch for chunks of `rows` rows, reallocated only to grow.
             pub fn reserve(e: *Engine, rows: usize) !*batch.Scratch {
-                var cap = rows;
-                if (e.batch_s) |*bs| {
-                    if (@import("cuda_scratch_sizes.zig").NS(S).fits(bs.cap, bs.hc_part_bytes, rows, e.keep_rows)) return bs;
-                    cap = @max(rows, bs.cap); // a trainer's kept rows grow hc_part, never the rows
-                    try e.complete();
-                    e.round_graph.clear();
-                    e.graphs.clear(e.gpa);
-                    bs.free(e.gpa);
-                    e.batch_s = null;
-                }
-                // head_local: the draft head's lanes on one GPU, a pass's rows split
-                const parts = @import("cuda_batch_state.zig").NS(S);
-                const z: parts.Sizes = .{ .head_rows = if (e.collective != null) @max(cap, parts.head_rows_one) else parts.head_rows_one, .lane_reduce = !e.batch_k.native_lane.clusters, .slots = e.widths.slots(), .shared = e.widths.shared, .keep_rows = e.keep_rows, .exl3 = e.batch_k.exl3 != null, .tp = if (e.collective) |c| c.world else 1 };
-                e.batch_s = try batch.Scratch.alloc(e.gpa, e.driver, e.stream.*, cap, z);
-                return &e.batch_s.?;
+                return e.reserveFor(rows, .unknown);
+            }
+
+            pub fn reserveFor(e: *Engine, rows: usize, origin: prefill_telemetry.Origin) !*batch.Scratch {
+                return @import("cuda_prompt_alloc.zig").reserveScratch(S, e, rows, origin);
             }
 
             /// The batched pass over `ids` from `seq.fed` in chunks.
             pub fn forward(e: *Engine, comptime Tri: type, tri: Tri, seq: *Seq, ids: []const u32, hooks: batch.Hooks) !void {
                 if (ids.len == 0 or seq.fed + ids.len > seq.cap) return error.UnexpectedTensor;
                 if ((hooks.keep != null or hooks.logits == .all) and ids.len > e.chunk) return error.UnexpectedTensor;
-                const s = try e.reserve(@min(ids.len, e.chunk));
-                const scores = try e.reserveScores(seq.cap, s.cap);
+                const origin: prefill_telemetry.Origin = hooks.scratch_origin orelse if (hooks.prompt) .target_prompt else .target_runtime;
+                const s = try e.reserveFor(@min(ids.len, e.chunk), origin);
+                const scores = try e.reserveScoresFor(seq.cap, s.cap, origin);
                 var p: batch.Pass(Tri) = .{
                     .gpa = e.gpa,
                     .io = e.io,
@@ -474,9 +461,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 }
                 const rows = try e.gpa.alloc(batch.Lane, seqs.len);
                 defer e.gpa.free(rows);
-                const s = try e.reserve(seqs.len);
+                const s = try e.reserveFor(seqs.len, .target_runtime);
                 // each row's attention runs alone on the block scores
-                const scores = try e.reserveScores(cap, 1);
+                const scores = try e.reserveScoresFor(cap, 1, .target_runtime);
                 for (rows, seqs) |*l, q| l.* = .{ .seq = q.view(scores), .pos = q.fed };
                 // an untaught stream's row reads no pocket: a round of them leaves it out
                 const untaught = try e.gpa.alloc(bool, seqs.len);

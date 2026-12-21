@@ -74,6 +74,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             const own = try gpa.create(Cuda);
             errdefer gpa.destroy(own);
             own.* = .{ .gpa = gpa, .context = o.context, .engine = undefined, .glue = undefined, .stream = undefined, .logits = undefined, .device = ctx.device, .io = io };
+            if (comptime flashnext_geom.isQwen4Moe(S)) own.prefill_profile.enabled = try @import("sys").environment.read(bool, "TF_FLASHNEXT_PREFILL_PROFILE", false);
             // fixed-size lane buffers reused across streams (cuda_lane_parts.zig; TF_FLASHNEXT_LANE_PARTS=0 off)
             own.parts.on = try @import("sys").environment.read(bool, "TF_FLASHNEXT_LANE_PARTS", true);
             own.stream = try cuda.Stream.init(driver, true);
@@ -100,6 +101,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             own.engine = try prompt.Engine.initRank(gpa, io, driver, &own.stream, dir, o.tp, o.rank, !o.slide);
             errdefer own.engine.deinit();
             own.engine.chunk = chunk;
+            own.engine.prefill_memory.enabled = own.prefill_profile.enabled;
+            errdefer if (comptime flashnext_geom.isQwen4Moe(S)) if (own.prefill_profile.enabled) @import("cuda_prefill_sizing.zig").reportHighwater(own.engine);
             if (own.ranks) |r| {
                 r.engine = own.engine;
                 own.engine.collective = &r.collective;
@@ -114,7 +117,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             }
             errdefer if (own.vision) |v| v.deinit();
             // the pass's scratch for a full chunk, once for the engine (every prompt, window, round and head pass)
-            _ = try own.engine.reserve(@max(@min(o.context, own.engine.chunk), if (o.slide) @as(usize, @import("cuda_train.zig").NS(S).pack_rows) else 0));
+            _ = try own.engine.reserveFor(@max(@min(o.context, own.engine.chunk), if (o.slide) @as(usize, @import("cuda_train.zig").NS(S).pack_rows) else 0), .startup);
             // --loop-adapter: device overlay, refused beside unsupported modes; each stream owns its caches
             if (o.loop_adapter) |path| own.engine.loop = try @import("cuda_loop.zig").NS(S).attach(own.engine, path, o.loop_passes, .{ .drafts = o.drafts, .tp = o.tp, .slide = o.slide, .paging = page_tokens > 0, .decode_graph = @import("cuda_round_graph.zig").NS(S).enabled(), .pockets = own.engine.pockets.mask() != 0 }, o.loop_cd_omega, o.loop_cd_ref_first);
             if (own.engine.loop != null) own.parts.on = false;
@@ -149,7 +152,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             @import("cuda_prompt_wt.zig").NS(S).dropPageCache(gpa, io, dir, e.ngram.files.items);
             const window = @min(o.context + mtp.bufferRows(), prompt.max_tokens);
             // and an attention block's block scores at the window (64 MiB at 262,144 tokens)
-            _ = try own.engine.reserveScores(window, @min(o.context, own.engine.chunk));
+            _ = try own.engine.reserveScoresFor(window, @min(o.context, own.engine.chunk), .startup);
             // a shared round's or a shared verify's scores: up to a drafting round's rows (facts' batch_rows)
             own.logits = try cuda.DeviceBuffer.alloc(driver, @max(round_streams, mtp.round_rows) * prompt.vocabulary * 2);
             errdefer own.logits.free();
@@ -183,6 +186,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 own.kv.layout = if (share) kvl.ownStates(l) else l;
                 own.kv.share = share;
             }
+            if (comptime flashnext_geom.isQwen4Moe(S)) try @import("cuda_prefill_sizing.zig").log(own, mode, o);
             if (own.ranks) |r| try load_cache.finishAfter(.{ r, std.math.maxInt(u64) }, ranks.Session.room) else load_cache.finish();
             // weights are in: warm n-gram table into page cache so the first prompt finds rows in RAM
             own.engine.ngram.warm();

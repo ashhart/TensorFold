@@ -65,6 +65,19 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             };
         }
 
+        /// The allocation size for a named DFlash2 scratch buffer.
+        pub fn scratchSize(comptime name: []const u8) usize {
+            inline for (scratch_fields, 0..) |field, i| {
+                if (comptime std.mem.eql(u8, field, name)) return scratchSizes()[i];
+            }
+            @compileError("unknown Flash Next DFlash2 scratch field");
+        }
+
+        /// Absorption workspace used by the key and value projections.
+        pub fn absorptionScratchBytes() usize {
+            return scratchSize("ck") + scratchSize("cv");
+        }
+
         pub fn scratchBytes() u64 {
             var total: u64 = 0;
             for (scratchSizes()) |size| total += size;

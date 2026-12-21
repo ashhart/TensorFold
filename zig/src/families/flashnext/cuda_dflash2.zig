@@ -187,6 +187,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     .taps = if (want_taps) self.config.tapSpec(lane.taps.ptr) else .{},
                     .prompt = true,
                     .marks = marks,
+                    .scratch_origin = .dflash2_target,
                 };
                 try e.forward(Tri, tri, seq, ids[at..stop], hooks);
                 if (want_taps) {
