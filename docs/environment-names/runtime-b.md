@@ -51,6 +51,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_QWEN35_CPU_TRACE` | tool, test | logs |
 | `TF_QWEN35_CPU_WINDOWS` | tool, test | other |
 | `TF_QWEN35_CUDA_ANCHOR` | release, tool, test | other |
+| `TF_QWEN35_CUDA_FORK_PREFILL` | release, tool, test | other |
 | `TF_QWEN35_CUDA_INLINE` | release, tool, test | other |
 | `TF_QWEN35_CUDA_NVFP4_PREFILL_V2` | release, tool, test | other |
 | `TF_QWEN35_CUDA_TAIL` | release, tool, test | other |

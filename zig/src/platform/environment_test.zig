@@ -46,6 +46,7 @@ const valid = @import("environment_peer_fabric_valid.zig").cases(@TypeOf(valid_c
     .{ .name = "TF_GEMMA4_V_ONLY", .raw = "0", .n = 0 },
     .{ .name = "TF_GEMMA4_V_ONLY", .raw = "1", .n = 1 },
     .{ .name = "TF_QWEN35_CUDA_TAIL", .raw = "1", .n = 1 },
+    .{ .name = "TF_QWEN35_CUDA_FORK_PREFILL", .raw = "1", .n = 1 },
     .{ .name = "TF_QWEN4_METAL_PROJECTION", .raw = "scalar", .n = 0 },
     .{ .name = "TF_QWEN4_METAL_PROJECTION", .raw = "wide", .n = 1 },
     .{ .name = "TF_QWEN4_METAL_PROJECTION", .raw = "auto", .n = 2 },
