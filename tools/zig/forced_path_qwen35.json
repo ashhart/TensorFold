@@ -46,10 +46,14 @@
       "backends": [
         "cuda"
       ],
-      "default": "0",
+      "default": null,
       "host": "host strict reader and stages2_shape; qualifying affine-4 tile on CUDA",
-      "selector": "zig/src/families/qwen3_5/cuda_engine.zig:258",
+      "selector": "zig/src/families/qwen3_5/cuda_sm70_init.zig:52",
       "alternatives": [
+        {
+          "value": "0",
+          "expect": "equal"
+        },
         {
           "value": "1",
           "expect": "equal"
@@ -405,12 +409,12 @@
       "backends": [
         "cuda"
       ],
-      "default": "0",
+      "default": "1",
       "host": "host on plus absorb.batches eligibility on real production Absorb rows",
       "selector": "zig/src/families/qwen3_5/cuda_draft_absorb.zig:13",
       "alternatives": [
         {
-          "value": "1",
+          "value": "0",
           "expect": "equal",
           "reason": "Shared absorb scheduling changes draft work/counters, not target replies."
         }
@@ -1195,12 +1199,12 @@
       "backends": [
         "metal"
       ],
-      "default": "0",
+      "default": "1",
       "host": "host absorb_batch.batches shared-round scheduler with raw flag resolution",
       "selector": "zig/src/families/qwen27/dflash/absorb_batch.zig:32",
       "alternatives": [
         {
-          "value": "1",
+          "value": "0",
           "expect": "equal",
           "reason": "Shared absorb scheduling changes draft counters and performance, not target replies."
         }

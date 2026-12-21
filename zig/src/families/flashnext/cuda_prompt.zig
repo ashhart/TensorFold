@@ -128,8 +128,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 // refused before anything loads: a bad TF_FLASHNEXT_CHUNK leaves no module or buffer behind
                 const busy = try chunkRows();
                 const chunk = try chunks.soloRows(busy, false);
-                const fuse_split_n = @import("fused_split.zig").columns(try @import("fused_split.zig").on());
-                if (fuse_split_n != 0) std.log.info("flashnext: TF_FLASHNEXT_FUSED_SPLIT=1: split-K lane calls of {d} columns or more run on the fused form", .{fuse_split_n});
+                const fuse_split_n = @import("fused_split.zig").columns(try @import("fused_split.zig").cudaOn());
+                if (fuse_split_n == 0) std.log.info("flashnext: TF_FLASHNEXT_FUSED_SPLIT=0: split-K lane calls use unfused form", .{});
                 const e = try gpa.create(Engine);
                 errdefer gpa.destroy(e);
                 e.* = .{ .gpa = undefined, .io = undefined, .driver = undefined, .stream = undefined, .store = undefined, .model_dir = undefined, .table = undefined, .mixer = undefined, .head_q = undefined, .eos = undefined, .layers = undefined, .n_layers = undefined, .batch_k = undefined, .ngram = undefined, .chunk = undefined }; // its defaults: create applies none

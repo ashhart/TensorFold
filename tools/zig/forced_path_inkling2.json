@@ -31,15 +31,15 @@
       "backends": [
         "metal"
       ],
-      "default": "0",
+      "default": "1",
       "host": "batch-reset",
-      "selector": "zig/src/families/inkling2/metal/model.zig:307; zig/src/families/inkling2/metal/reset.zig:35-44; zig/src/families/inkling2/metal/forward.zig:173-179",
+      "selector": "zig/src/families/inkling2/metal/model.zig:331; zig/src/families/inkling2/metal/reset.zig:35-44; zig/src/families/inkling2/metal/forward.zig:173-179",
       "alternatives": [
         {
           "value": null
         },
         {
-          "value": "1",
+          "value": "0",
           "expect": "equal"
         }
       ]

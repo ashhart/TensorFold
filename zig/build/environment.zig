@@ -69,7 +69,7 @@ pub fn tests(b: *std.Build, parent: *std.Build.Step) void {
     // TF_VULKAN_NORM_SUBGROUP's parse and the image at all six norm sites, also without Vulkan headers.
     const norm_select = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/vulkan/norm_select_test.zig"), .target = b.graph.host, .link_libc = true }) });
     environment_step.dependOn(&b.addRunArtifact(norm_select).step);
-    // TF_ERNIE55_CONFIDENCE's strict default-off row, beside the pinned registry rather than inside it
+    // TF_ERNIE55_CONFIDENCE's strict default-on row, beside the pinned registry rather than inside it
     const ernie = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/platform/environment_ernie5_5_test.zig"), .target = b.graph.host, .link_libc = true }) });
     environment_step.dependOn(&b.addRunArtifact(ernie).step);
     const matvec = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/core/bf16_matvec.zig"), .target = b.graph.host, .link_libc = true }) });

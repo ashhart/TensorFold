@@ -26,7 +26,7 @@ const switches = [_]Name{
     .{ .name = "TF_GLM_SHARED", .default = true },
     .{ .name = "TF_GLM_DSEL", .default = true },
     .{ .name = "TF_GLM_GRAPHS" },
-    .{ .name = "TF_GLM_INDEX_SHARE" },
+    .{ .name = "TF_GLM_INDEX_SHARE", .default = true },
     .{ .name = "TF_GLM_INDEX_NAN" },
     .{ .name = "TF_GLM_DSCORES", .default = true },
     .{ .name = "TF_GLM_GATHER_POST", .default = true },
