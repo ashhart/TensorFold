@@ -3,6 +3,7 @@ const std = @import("std");
 const mtl = @import("metal");
 const Kernels = @import("kernels.zig").Kernels;
 const lbf = @import("kernels_lbf11.zig");
+const comp_k = @import("kernels_moe_comp.zig");
 
 /// Loads a Metal 4 NAX pipeline only on Apple10/M5+ (tensorUnits), avoiding M1-M4 emulated matmul2d.
 pub fn loadOptionalNax(comptime PipelineT: type, device: anytype, lib: anytype, name: []const u8) ?PipelineT {
@@ -95,6 +96,7 @@ pub fn init(device: mtl.Device, lib: mtl.Library) !Kernels {
         k.bf16_lmhead_tree[i] = try mtl.Pipeline.init(device, lib, try std.fmt.bufPrint(&tb, "nc_bf16_u4_lmhead_argmax_r{d}", .{rb}), false);
     }
     k.lbf11 = try lbf.Pipelines.load(device, lib);
+    k.comp = try comp_k.Pipelines.load(device, lib);
     k.bf16_nax_tree_bf16 = loadOptionalNax(mtl.Pipeline, device, lib, "nc_bf16_nax_tree_bf16");
     k.bf16_nax_tree_f32 = loadOptionalNax(mtl.Pipeline, device, lib, "nc_bf16_nax_tree_f32");
     k.bf16_nax_64_bf16 = loadOptionalNax(mtl.Pipeline, device, lib, "nc_bf16_nax_64_bf16");
@@ -175,6 +177,7 @@ pub fn init(device: mtl.Device, lib: mtl.Library) !Kernels {
 pub fn deinit(k: *Kernels) void {
     k.vis.deinit();
     k.lbf11.deinit();
+    k.comp.deinit();
     for (0..3) |i| k.bf16_lmhead_tree[i].deinit();
     inline for (@typeInfo(Kernels).@"struct".field_names, @typeInfo(Kernels).@"struct".field_types) |f, T| {
         if (T == mtl.Pipeline) @field(k, f).deinit();

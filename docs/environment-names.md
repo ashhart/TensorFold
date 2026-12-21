@@ -76,6 +76,9 @@ equal the default path's, so replies and tokens can change. [Environment validat
   block, with each 128-column block of activations quantized to int8 first; the default kernels there keep fp32
   activations. `TF_QWEN4_EXPERT_BLOCKS_CHECK=1` logs how many 16-bit words differ and refuses nothing.
 
+- `TF_NEMOCHONK_MOE_COMPACT` (`1`): experimental Metal expert compaction changes W2 reductions and may change tokens.
+  Unset is off. See [the compaction scope and pending device checks](recipes/nemochonk-compaction.md).
+
 ## Variables
 
 | Name | Scope | Tags |
@@ -554,6 +557,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_DSV41_ROUND_PROF` | tool, test | logs |
 | `TF_DSV41_ROUTER_GROUP_ROT` | tool, test | other |
 | `TF_KV_COMPRESS_LOSSLESS` | release, tool, test | other |
+| `TF_NEMOCHONK_MOE_COMPACT` | release, tool | other |
 
 `TF_DSV41_PREPARED_ONLY=1` boots CUDA from verified prepared images and stored checkpoint metadata.
 It defaults to `0`. `TF_DSV41_PREPARED_KEY` selects one 64-digit hexadecimal folder key; without it exactly one

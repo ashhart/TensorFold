@@ -340,15 +340,28 @@ template <int RB, int NC>
     #pragma clang loop unroll(full)
     for (int c = 0; c < NC; ++c) for (int r = 0; r < RB; ++r) acc[c][r] = 0.0f;
 
+    uint2 sm[NC]; uint b24[NC];
+    #pragma clang loop unroll(full)
+    for (int c = 0; c < NC; ++c) {
+      device const uchar* wp = dp[c];
+      sm[c] = reinterpret_cast<device const uint2*>(wp)[lane];
+      b24[c] = uint(reinterpret_cast<device const ushort*>(wp + 256u)[lane]) | (uint(wp[320u + lane]) << 16);
+    }
     for (uint wv = 0u; wv < n_waves; ++wv) {
+      uint2 nsm[NC]; uint nb[NC];
+      if (wv + 1u < n_waves) {
+        #pragma clang loop unroll(full)
+        for (int c = 0; c < NC; ++c) {
+          device const uchar* nwp = dp[c] + ulong(wv + 1u) * LBF11_WAVE_BYTES;
+          nsm[c] = reinterpret_cast<device const uint2*>(nwp)[lane];
+          nb[c] = uint(reinterpret_cast<device const ushort*>(nwp + 256u)[lane]) | (uint(nwp[320u + lane]) << 16);
+        }
+      }
       const uint b = wv * 32u + lane;
       float4 w0[NC], w1[NC];
       #pragma clang loop unroll(full)
       for (int c = 0; c < NC; ++c) {
-        device const uchar* wp = dp[c] + ulong(wv) * LBF11_WAVE_BYTES;
-        const uint2 sm2 = reinterpret_cast<device const uint2*>(wp)[lane];
-        const uint bits24 = uint(reinterpret_cast<device const ushort*>(wp + 256u)[lane]) | (uint(wp[320u + lane]) << 16);
-        const uint4 wv4 = nc_lbf11_unpack8(sm2, bits24, esc, esc_cur[c], a.base_pair);
+        const uint4 wv4 = nc_lbf11_unpack8(sm[c], b24[c], esc, esc_cur[c], a.base_pair);
         w0[c] = nc_bf16x4(wv4.xy); w1[c] = nc_bf16x4(wv4.zw);
       }
       if (b < blocks) {
@@ -359,6 +372,10 @@ template <int RB, int NC>
           #pragma clang loop unroll(full)
           for (int c = 0; c < NC; ++c) acc[c][r] += dot(x0, w0[c]) + dot(x1, w1[c]);
         }
+      }
+      if (wv + 1u < n_waves) {
+        #pragma clang loop unroll(full)
+        for (int c = 0; c < NC; ++c) { sm[c] = nsm[c]; b24[c] = nb[c]; }
       }
     }
     #pragma clang loop unroll(full)

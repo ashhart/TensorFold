@@ -335,3 +335,53 @@ inline void nc_xp_fp4_dequant32_bf_fast(uint4 q, uchar e, threadgroup bfloat* ds
   nc_xp_fp4_dequant8_bf(q.z, sc, dst[4], dst[5]);
   nc_xp_fp4_dequant8_bf(q.w, sc, dst[6], dst[7]);
 }
+
+// Per-expert metadata for experimental c4x2 compacted MXFP4 routed experts (48 bytes).
+struct CompMeta {
+  uint live_I;
+  uint n_ch4;
+  uint w2_row_bytes;
+  uint g_lut_off;
+  ulong w1p_off;
+  ulong w1s_off;
+  ulong w2p_off;
+  ulong w2s_off;
+};
+
+template <int RN>
+inline void nc_w1_comp_1r_run(device const bfloat* const thread (&xp)[RN], device const uchar* wp, device const uchar* ws,
+                              device bfloat* act, uint groups, uint N, uint first_r0, uint n, uint c, float cs) {
+  float acc[RN];
+  #pragma clang loop unroll(full)
+  for (int r = 0; r < RN; ++r) acc[r] = 0.0f;
+  if (c < groups) {
+    uint4 q = *reinterpret_cast<device const uint4*>(wp + c * 16u);
+    uchar sc = ws[c];
+    for (uint g = c; g < groups; g += 8u) {
+      uint4 nq = q; uchar nsc = sc;
+      if (g + 8u < groups) { nq = *reinterpret_cast<device const uint4*>(wp + (g + 8u) * 16u); nsc = ws[g + 8u]; }
+      const float s = nc_e8m0_fp4(sc);
+      float ga[RN];
+      #pragma clang loop unroll(full)
+      for (int r = 0; r < RN; ++r) ga[r] = 0.0f;
+      #pragma clang loop unroll(full)
+      for (uint j = 0u; j < 4u; ++j) {
+        float4 wa, wb; nc_xp_fp4_unpack8(q[j], wa, wb);
+        const uint k_off = (g << 5) + (j << 3);
+        #pragma clang loop unroll(full)
+        for (int r = 0; r < RN; ++r) {
+          const uint4 xv = *reinterpret_cast<device const uint4*>(xp[r] + k_off);
+          ga[r] += dot(nc_bf16x4(xv.xy), wa) + dot(nc_bf16x4(xv.zw), wb);
+        }
+      }
+      #pragma clang loop unroll(full)
+      for (int r = 0; r < RN; ++r) acc[r] = fma(ga[r], s, acc[r]);
+      q = nq; sc = nsc;
+    }
+  }
+  #pragma clang loop unroll(full)
+  for (int r = 0; r < RN; ++r) {
+    const float v = nc_tree8(acc[r]);
+    if (c == 0u) act[ulong(first_r0 + uint(r)) * N + n] = bfloat(nc_clamped_relu2(v, cs));
+  }
+}
