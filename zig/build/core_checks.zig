@@ -228,6 +228,22 @@ pub fn benchHostTests(b: *std.Build, target: std.Build.ResolvedTarget, test_step
     b.step("test-bench-v2-host", "Canonical evidence, redaction and truthful benchmark receipts without sockets").dependOn(&focused.step);
 }
 
+/// Host tests for Linux Apple Silicon `apple_pmp` memory DVFS detection and `doctor` integration.
+pub fn doctorApplePmpHostTests(b: *std.Build, target: std.Build.ResolvedTarget, test_step: *std.Build.Step) void {
+    const pmp_tests = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/src/cli/doctor_apple_pmp.zig"),
+        .target = target,
+        .optimize = .Debug,
+        .link_libc = true,
+    }) }));
+    const step = b.step(
+        "test-doctor-apple-pmp-host",
+        "Linux Apple Silicon apple_pmp DVFS doctor detection, sysfs probe, and report integration",
+    );
+    step.dependOn(&pmp_tests.step);
+    test_step.dependOn(step);
+}
+
 /// test-fused-epilogue-host: fused softcap and clamped-SwiGLU stores against the unfused graph's bf16 bits.
 pub fn fusedEpilogueHost(b: *std.Build, test_step: *std.Build.Step) void {
     const root = b.createModule(.{ .root_source_file = b.path("zig/src/core/fused_epilogue_test.zig"), .target = b.graph.host });
