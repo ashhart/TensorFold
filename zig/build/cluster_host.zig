@@ -36,6 +36,39 @@ pub fn steps(b: *std.Build, test_optimize: std.builtin.OptimizeMode) void {
     const glm_pair_run = b.addRunArtifact(b.addTest(.{ .root_module = glm_pair }));
     b.step("test-glm-pair-uneven-host", "GLM-5.3 uneven 2-Mac TP canonical reduction and draft/loop policy, without a GPU").dependOn(&glm_pair_run.step);
     peers.dependOn(&glm_pair_run.step);
+    const placement_cal_step = b.step(
+        "test-cluster-placement-cal-host",
+        "Empirical 1-vs-4 layer calibration, exact SWA/hybrid KV sizing, and chunked prefill fitter",
+    );
+    for ([_][]const u8{
+        "zig/src/cluster/placement_cal.zig",
+        "zig/src/cluster/swa_budget.zig",
+        "zig/src/cluster/prefill_fitter.zig",
+    }) |root| {
+        const m = b.createModule(.{
+            .root_source_file = b.path(root),
+            .target = host,
+            .optimize = test_optimize,
+            .link_libc = true,
+        });
+        placement_cal_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m })).step);
+    }
+    const plan_cal_mod = b.createModule(.{
+        .root_source_file = b.path("zig/src/cluster/plan.zig"),
+        .target = host,
+        .optimize = test_optimize,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "canon", .module = canon_mod }, .{ .name = "core", .module = core } },
+    });
+    placement_cal_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = plan_cal_mod })).step);
+    const budget_cal_mod = b.createModule(.{
+        .root_source_file = b.path("zig/src/cluster/budget.zig"),
+        .target = host,
+        .optimize = test_optimize,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "canon", .module = canon_mod }, .{ .name = "core", .module = core } },
+    });
+    placement_cal_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = budget_cal_mod })).step);
     const handoff = b.step("test-fabric-handoff-host", "A KV handoff's manifest and frames from the other node, without a GPU");
     const prefill = b.createModule(.{ .root_source_file = b.path("zig/tests/fabric_handoff.zig"), .target = host, .link_libc = true, .imports = &.{.{ .name = "fabric", .module = fabric }} });
     b.step("test-prefill-roundtrip-host", "Remote-prefix producer/decoder round trips and accounting without a GPU").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = prefill })).step);
