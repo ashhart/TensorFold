@@ -20,6 +20,12 @@ pub fn body(ctx: *anyopaque, stream: cuda.Stream) anyerror!void {
     _ = stream; // the runner's stream: the one the cache captures
     const r = b.f.runner;
     r.mark_base = @intCast(b.span[0]); // the marks are planned over the window: a split graph continues its plan
+    // the mark cursor, per body from its span: a mark on the split is the head's closing one, not the tail's
+    if (r.marks) |m| {
+        const first = if (r.mark_base == 0) 0 else r.mark_base + 1;
+        m.next = 0;
+        while (m.next < m.p.n and m.p.at[m.next] < first) m.next += 1;
+    }
     try r.window(b.current[b.span[0]..b.span[1]]);
 }
 
