@@ -34,6 +34,7 @@ if str(_ROOT) not in sys.path:
 from tools.exl3_quant.block_finetune import finetune_linear_scales
 from tools.exl3_quant.bridge import CODEBOOK_MARKERS, Exl3MetalQuantizer
 from tools.exl3_quant.budget import LayerSpec, plan_weighted_mixed_bpw
+from tools.exl3_quant.moe_shrink import shrink_moe_down_hessians
 from tools.exl3_quant.quant_helpers import (
     adaptive_eb_shrink_hessians,
     compute_swiglu_scales,
@@ -159,6 +160,8 @@ def quantize_layer_experts(
     seed: int = 0x5446_4558_4C33_0001,
     finetune_scales: bool = False,
     finetune_steps: int = 30,
+    moe_shrink_tau: float = 0.0,
+    moe_shrink_sigma_reg: float = 0.025,
 ) -> Tuple[str, List[str], Dict[str, float]]:
     if bits is not None:
         gu_bits = float(bits)
@@ -199,7 +202,13 @@ def quantize_layer_experts(
 
     h_dn_all = load_down_hessians(hess_dir, layer, num_experts, inter)
     eb_stats: Dict[str, float] = {}
-    if adaptive_eb:
+    if moe_shrink_tau > 0.0:
+        cnt_path = hess_dir / f"layer_{layer:02d}_down_counts.npy"
+        dn_counts = np.load(cnt_path).astype(int).tolist() if cnt_path.is_file() else None
+        h_dn_all, eb_stats = shrink_moe_down_hessians(
+            h_dn_all, n_samples=dn_counts, tau=moe_shrink_tau, sigma_reg=moe_shrink_sigma_reg,
+        )
+    elif adaptive_eb:
         h_dn_all, eb_stats = adaptive_eb_shrink_hessians(
             h_dn_all, reff_pivot=reff_pivot, min_lam_mean=min_lam_mean,
             max_lam_mean=max_lam_mean, lam_eye_base=lam_eye_base, lam_eye_scale=lam_eye_scale,
@@ -355,7 +364,10 @@ def quantize_layer_experts(
         "dn_snr": round(float(np.mean(dn_snrs)), 2), "dn_proxy": round(float(np.mean(dn_proxies)), 5),
     }
     stats.update({k: round(v, 4) for k, v in eb_stats.items()})
-    eb_str = f" eb_lam={eb_stats['lam_mean_avg']:.2f}" if eb_stats else ""
+    eb_str = (
+        f" shrink_w={eb_stats['moe_shrink_w_avg']:.2f}" if "moe_shrink_w_avg" in eb_stats
+        else (f" eb_lam={eb_stats['lam_mean_avg']:.2f}" if eb_stats else "")
+    )
     print(
         f"[L{layer:02d}/39] {dt:.1f}s ({gu_bits:g}/{dn_bits:g}b{eb_str} "
         f"gu={t_gu:.1f}s snr={stats['gu_snr']:.2f}dB px={stats['gu_proxy']:.5f}, "
@@ -481,6 +493,8 @@ def main() -> int:
     ap.add_argument("--codebook", choices=tuple(CODEBOOK_MARKERS.keys()), default="mul1")
     ap.add_argument("--auto-codebook", action="store_true", help="Pick lower proxy_err of mul1 vs mcg per tensor.")
     ap.add_argument("--adaptive-eb", action="store_true", help="Effective-rank adaptive EB shrinkage on H_down.")
+    ap.add_argument("--moe-shrink-tau", type=float, default=0.0, help="Diagonal shrinkage prior tau on H_down (e.g. 8000).")
+    ap.add_argument("--moe-shrink-sigma-reg", type=float, default=0.025, help="Trace ridge for --moe-shrink-tau.")
     ap.add_argument("--reff-pivot", type=float, default=24.0)
     ap.add_argument("--min-lam-mean", type=float, default=0.08)
     ap.add_argument("--max-lam-mean", type=float, default=0.80)
@@ -533,6 +547,7 @@ def main() -> int:
                 intra_tile_weights=args.intra_tile_weights, block_actorder=args.block_actorder,
                 fast_sram=not args.exact, batch_experts=args.batch_experts, batch_down=args.batch_down,
                 finetune_scales=args.finetune_scales, finetune_steps=args.finetune_steps,
+                moe_shrink_tau=args.moe_shrink_tau, moe_shrink_sigma_reg=args.moe_shrink_sigma_reg,
             )
             for k in keys:
                 new_wm[k] = sh
