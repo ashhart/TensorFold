@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Added lossless M5+ Metal 4 NAX prefill, zero-quant MXFP4 decode, direct-device BF16 NAX projections, and high-RAM Engram streaming optimizations for DeepSeek-V4.1 on Metal.
+
 - cluster(pair): reject peer names colliding with local or coordinator node (#11142). Thanks to @Coinupbtc.
 
 - Require Ed25519 `.sha256.sig` verification in `install.sh`, `install.ps1`, and Dockerfiles, make Windows installer PATH updates opt-in (`-ModifyPath`), pin `xgrammar`/`dlpack` to immutable commit SHAs with CI coverage, and enforce frozen `web/uv.lock` installs in web CI.
