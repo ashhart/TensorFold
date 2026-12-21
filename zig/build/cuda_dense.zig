@@ -19,6 +19,11 @@ pub fn host(b: *std.Build, m: *std.Build.Module, all: *std.Build.Step) void {
     const offer = b.addRunArtifact(b.addTest(.{ .root_module = offerTest(b, m) }));
     step.dependOn(&offer.step);
     all.dependOn(&offer.step);
+    const rope = b.createModule(.{ .root_source_file = b.path("zig/src/cuda_dense/dflash2_rope_test.zig"), .target = m.resolved_target.?, .optimize = m.optimize, .link_libc = true, .imports = &.{ .{ .name = "cuda", .module = m.import_table.get("cuda").? }, .{ .name = "cuda_dense", .module = m } } });
+    @import("qwen4_dflash2_cuda_host.zig").wire(b, rope); // the kernel's own body, compiled for the CPU
+    const turns = b.addRunArtifact(b.addTest(.{ .root_module = rope }));
+    step.dependOn(&turns.step);
+    all.dependOn(&turns.step);
 }
 
 /// The tower variant through the host's own vision offer and options; the two towers they name by type are stubs.
