@@ -90,7 +90,7 @@ const fast_argmax_src =
 pub const fast_argmax_source = "#include <metal_stdlib>\nusing namespace metal;\n" ++ fast_argmax_src;
 pub fn source(a: std.mem.Allocator, index: usize, replay: []const u8) ![]u8 {
     return switch (index) {
-        0 => a.dupe(u8, @embedFile("../../../kernels/metal/nemotron_sample.metal")),
+        0 => a.dupe(u8, @embedFile("../../../kernels/metal/nemotron/nemotron_sample.metal")),
         1 => std.mem.concat(a, u8, &.{ "#include <metal_stdlib>\nusing namespace metal;\n", try edit.function(replay, "kernel void fz_argmax("), fast_argmax_src }),
         2 => a.dupe(u8, @embedFile("../../../kernels/metal/core/grammar_mask.metal")),
         else => error.Qwen4DrawSource,
