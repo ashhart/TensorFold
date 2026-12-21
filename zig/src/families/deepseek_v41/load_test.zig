@@ -359,3 +359,63 @@ test "two-plan form construction reads the original uploaded image for both role
     try t.expectEqualSlices(u8, expected, strips);
     try t.expectEqualSlices(u8, bytes, &mock.memory[1]);
 }
+
+test "pipelined multi-layer weight upload defers context sync until finish and preserves failure custody" {
+    const a = t.allocator;
+    const SyncCount = struct {
+        var ctx_syncs: usize = 0;
+        var orig: @FieldType(cuda.abi.Api, "cuCtxSynchronize") = undefined;
+        fn hooked() callconv(.c) cuda.abi.Result {
+            ctx_syncs += 1;
+            return orig();
+        }
+    };
+    var b0 = try builder(a);
+    defer b0.deinit();
+    var b1: named.Builder = .{ .gpa = a, .io = t.io, .pack = undefined };
+    defer b1.deinit();
+    for ([_][]const u8{ "three", "four" }, 0..) |name, idx| {
+        const key = try a.dupe(u8, name);
+        errdefer a.free(key);
+        const bytes = try a.alignedAlloc(u8, .@"16", 16);
+        errdefer a.free(bytes);
+        @memset(bytes, @intCast(0x20 + idx));
+        try b1.out.append(a, .{ .name = key, .kind = .bf16, .shape = .{ 8, 1, 1, 1 }, .rank = 1, .bytes = bytes });
+    }
+    var driver = mock.init();
+    SyncCount.ctx_syncs = 0;
+    SyncCount.orig = driver.api.cuCtxSynchronize;
+    driver.api.cuCtxSynchronize = SyncCount.hooked;
+    var w: Weights = .{ .gpa = a, .pipeline = true, .pair_stacks = false };
+    try w.upload(&driver, &b0);
+    try w.upload(&driver, &b1);
+    try t.expectEqual(@as(usize, 0), SyncCount.ctx_syncs);
+    try w.finish();
+    try t.expectEqual(@as(usize, 1), SyncCount.ctx_syncs);
+    try t.expectEqual(@as(usize, 4), mock.allocated);
+    for (b1.out.items, 0..) |item, i| {
+        const dev = w.get(item.name).?;
+        try t.expectEqualSlices(u8, item.bytes, mock.memory[dev.ptr / 256][0..16]);
+        try t.expectEqual(@as(u8, @intCast(0x20 + i)), mock.memory[dev.ptr / 256][0]);
+    }
+    try w.close();
+    try t.expectEqual(mock.allocated, mock.freed);
+    try t.expectEqual(@as(usize, 0), mock.early_free);
+    try t.expectEqual(@as(usize, 0), mock.double_free);
+
+    // Mid-pipeline failure retains device/pinned owners until recovery close.
+    driver = mock.init();
+    var w_fail: Weights = .{ .gpa = a, .pipeline = true, .pair_stacks = false };
+    try w_fail.upload(&driver, &b0);
+    mock.fail_copy = true;
+    mock.fail_sync = true;
+    try t.expectError(error.NotReady, w_fail.upload(&driver, &b1));
+    try t.expectError(error.NotReady, w_fail.close());
+    try t.expectEqual(@as(usize, 0), mock.freed);
+    try t.expectEqual(@as(usize, 0), mock.early_free);
+    mock.fail_sync = false;
+    try w_fail.close();
+    try t.expectEqual(mock.allocated, mock.freed);
+    try t.expectEqual(@as(usize, 0), mock.early_free);
+    try t.expectEqual(@as(usize, 0), mock.double_free);
+}
