@@ -17,6 +17,10 @@ pub fn tests(b: *std.Build, parent: *std.Build.Step) void {
     b.step("test-grammar-head-subset-host", "Grammar head policy and reference logit bits").dependOn(&subset_run.step);
     parent.dependOn(&subset_run.step);
     const lanes = b.createModule(.{ .root_source_file = b.path("zig/src/core/lanes/lanes.zig"), .target = b.graph.host, .link_libc = true });
+    const llama_root = b.createModule(.{ .root_source_file = b.path("zig/src/llama_prefill_host_test.zig"), .target = b.graph.host, .optimize = .debug, .link_libc = true, .imports = &.{.{ .name = "lanes", .module = lanes }} });
+    const llama_run = b.addRunArtifact(b.addTest(.{ .root_module = llama_root, .filters = &.{"Llama Metal steps:"} }));
+    b.step("test-llama-prefill-host", "Llama's exact prompt cuts, decode interleaving and interrupted cleanup without devices").dependOn(&llama_run.step);
+    parent.dependOn(&llama_run.step);
     const root = b.createModule(.{ .root_source_file = b.path("zig/src/families/nemotron/prompt_flight_test.zig"), .target = b.graph.host, .optimize = .debug, .link_libc = true, .imports = &.{.{ .name = "lanes", .module = lanes }} });
     const run = b.addRunArtifact(b.addTest(.{ .root_module = root, .filters = &.{"Nemotron prefill widths:"} }));
     run.has_side_effects = true;
