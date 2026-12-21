@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Formal verification & docs: add bounded TLA+ specs and host BFS checker for GDN rollback ring and seqlock advisor plus AGX3 ISA reference
+
 - Dashboard: show live prefill progress until decode takes over (#10986). Thanks to @heitke.
 
 - Add pure-Zig reproducible `tensorfold bench` CLI with exactness parity and complete local-path privacy redaction (#11001).
