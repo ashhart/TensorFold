@@ -4,6 +4,7 @@ const node = @import("node.zig");
 const checkpoint = @import("checkpoint.zig");
 const model = @import("model.zig");
 const roles = @import("roles.zig");
+const placement_cal = @import("placement_cal.zig");
 const canon = @import("canon");
 
 const Allocator = std.mem.Allocator;
@@ -44,6 +45,8 @@ pub const Options = struct {
     vision: bool = false,
     margin: u64 = 4 * node.gib,
     os_floor: u64 = 16 * node.gib,
+    /// Optional empirical per-stage throughput weights overriding static memory-limit layer split.
+    stage_weights: ?[]const u64 = null,
 };
 
 pub const Kind = enum(u3) { replicate, column, row, expert, single, skip };
@@ -139,6 +142,23 @@ pub fn plan(a: Allocator, c: checkpoint.Checkpoint, s: *const model.Shape, nodes
     return p;
 }
 
+/// Plan `c` over `nodes` using empirical min-keep step-time weights when available for `fp`.
+pub fn planCalibrated(
+    a: Allocator,
+    c: checkpoint.Checkpoint,
+    s: *const model.Shape,
+    nodes: []const node.Inventory,
+    opts: Options,
+    store: *const placement_cal.Store,
+    fp: placement_cal.EnvFingerprint,
+) !Plan {
+    const layout = try resolve(s, @intCast(nodes.len), opts.layout);
+    const weights = try store.stageWeights(a, nodes, layout.pipeline, layout.tensor, fp);
+    var cal_opts = opts;
+    cal_opts.stage_weights = weights;
+    return plan(a, c, s, nodes, cal_opts);
+}
+
 fn weight(inv: node.Inventory) u64 {
     return if (inv.bandwidth > 0) inv.bandwidth else @max(inv.gpu_limit, 1);
 }
@@ -151,9 +171,20 @@ fn stages(a: Allocator, p: *Plan, c: checkpoint.Checkpoint, s: *const model.Shap
         layer_bytes[x] += t.bytes;
     };
     const stage_weight = try a.alloc(u64, l.pipeline);
-    for (stage_weight, 0..) |*w, i| {
-        w.* = 0;
-        for (p.nodes[i * l.tensor ..][0..l.tensor]) |inv| w.* += @max(inv.gpu_limit, 1) / node.gib;
+    if (p.opts.stage_weights) |custom| {
+        if (custom.len == l.pipeline) {
+            @memcpy(stage_weight, custom);
+        } else {
+            for (stage_weight, 0..) |*w, i| {
+                w.* = 0;
+                for (p.nodes[i * l.tensor ..][0..l.tensor]) |inv| w.* += @max(inv.gpu_limit, 1) / node.gib;
+            }
+        }
+    } else {
+        for (stage_weight, 0..) |*w, i| {
+            w.* = 0;
+            for (p.nodes[i * l.tensor ..][0..l.tensor]) |inv| w.* += @max(inv.gpu_limit, 1) / node.gib;
+        }
     }
     const layer_ranges = try a.alloc(Range, l.pipeline);
     splitLayers(layer_bytes, stage_weight, layer_ranges);
@@ -271,4 +302,34 @@ fn digestOf(a: Allocator, p: *const Plan, c: checkpoint.Checkpoint) !u64 {
 
 test {
     _ = @import("plan_test.zig");
+}
+
+test "planCalibrated shifts pipeline layers proportionally to empirical 1-vs-4 layer speed" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const pt = @import("plan_test.zig");
+    const c = try pt.k3(a);
+    const s = model.k3();
+    const nodes = [_]node.Inventory{
+        pt.studio(0, 512 * node.gib, 0),
+        pt.studio(1, 512 * node.gib, 0),
+    };
+    var store = placement_cal.Store.init(a);
+    defer store.deinit();
+    const fp: placement_cal.EnvFingerprint = .{
+        .driver_version = "drv-1",
+        .binary_build_id = "bin-1",
+        .chip = "Apple M3 Ultra",
+        .model_id = "k3",
+    };
+    // Node 0 is 3x faster per layer (1.0 ms/layer vs 3.0 ms/layer), so stage 0 gets ~3x layers.
+    _ = try store.record(nodes[0].id, "node-a", fp, 2.0, 5.0);
+    _ = try store.record(nodes[1].id, "node-b", fp, 2.0, 11.0);
+    const pp = try planCalibrated(a, c, &s, &nodes, .{ .layout = .{ .pipeline = 2 } }, &store, fp);
+    try std.testing.expectEqual(@as(usize, 2), pp.stages.len);
+    const s0_layers = pp.stages[0].layers.len();
+    const s1_layers = pp.stages[1].layers.len();
+    try std.testing.expectEqual(@as(u32, s.layers), s0_layers + s1_layers);
+    try std.testing.expect(s0_layers > s1_layers * 2);
 }
