@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools/clef_e2e: load the tokenizer, not the processor, in records (#11160). Thanks to @joshuaswarren.
+
 - Require Ed25519 `.sha256.sig` verification in `install.sh`, `install.ps1`, and Dockerfiles, make Windows installer PATH updates opt-in (`-ModifyPath`), pin `xgrammar`/`dlpack` to immutable commit SHAs with CI coverage, and enforce frozen `web/uv.lock` installs in web CI.
 
 - tools: refuse malformed or out-of-vocabulary --base/--exclude ids in draft_vocab (#11114). Thanks to @joshuaswarren.
