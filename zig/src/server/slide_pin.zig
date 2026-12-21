@@ -38,11 +38,26 @@ pub fn route(srv: *Server, conn: *Conn, a: std.mem.Allocator, path: []const u8) 
         if (!srv.teacher.learning.tryLock()) return slide.refuse(conn, a, 503, "a learn or delete request is running: send yours when it ends");
     } else if (@import("slide_forget.zig").admit(srv, a)) |r| return slide.refuse(conn, a, r.code, r.message);
     defer srv.teacher.learning.unlock(srv.io);
-    srv.slide.pin(n, pinned) catch |e| return slide.refuse(conn, a, switch (e) {
+    if (srv.info.folded_memory and pinned) {
+        const refusal = @import("slide_folded_delete.zig").pinRefusal(srv, a, n) catch {
+            return slide.refuse(conn, a, 500, "the pin was not changed: pending deletion could not be checked");
+        };
+        if (refusal) |why| return slide.refuse(conn, a, 409, why);
+    }
+    if (!pinned) {
+        srv.slide.pin(n, false) catch |e| {
+            if (e != error.FactNotLearned) return refusePin(conn, a, e);
+            @import("slide_graph_delete.zig").repairPinnedTombstone(&srv.slide, n) catch |re| return refusePin(conn, a, re);
+        };
+    } else srv.slide.pin(n, true) catch |e| return refusePin(conn, a, e);
+    const out = std.fmt.allocPrint(a, "{{\"id\":{d},\"pinned\":{s}}}", .{ n, if (pinned) "true" else "false" }) catch return;
+    conn.sendJson(200, out);
+}
+
+fn refusePin(conn: *Conn, a: std.mem.Allocator, e: anyerror) void {
+    slide.refuse(conn, a, switch (e) {
         error.NoSuchFact => 404,
         error.FactNotLearned => 409,
         else => 500,
     }, "the pin was not changed: the fact must be learned and its graph writable");
-    const out = std.fmt.allocPrint(a, "{{\"id\":{d},\"pinned\":{s}}}", .{ n, if (pinned) "true" else "false" }) catch return;
-    conn.sendJson(200, out);
 }

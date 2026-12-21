@@ -270,6 +270,34 @@ fn forgetFolded(srv: *Server, a: Allocator, id: u32, reason: []const u8, facts: 
     }
 }
 
+/// Refuses a new pin on a matching pending target verified absent from the bank; caller holds the learning lock.
+pub fn pinRefusal(srv: *Server, a: Allocator, id: u32) !?[]const u8 {
+    const path = srv.slide.path orelse return null;
+    const list = recovery.load(a, srv.io, path) catch |e| {
+        return try std.fmt.allocPrint(a, "pending deletion could not be checked ({s})", .{@errorName(e)});
+    };
+    var matched = false;
+    var have_facts = false;
+    var facts: []const slide_graph.Fact = &.{};
+    for (list.items) |rec| {
+        if (rec.target != id) continue;
+        if (rec.target_fp.present) {
+            if (!have_facts) {
+                facts = try srv.slide.snapshot(a);
+                have_facts = true;
+            }
+            if (!recovery.matches(recovery.find(facts, id), rec.target_fp)) continue;
+        }
+        matched = true;
+        break;
+    }
+    if (!matched) return null;
+    const probe = probeParent(srv, id);
+    if (!probe.ok) return try std.fmt.allocPrint(a, "pending deletion could not be verified ({s})", .{probe.err});
+    if (probe.units != 0) return null;
+    return "fact has a pending deletion: finish the delete before pinning it";
+}
+
 /// Exact atomic deletion of one fact (standing policy, or all chunks+digest of a whole document) by parent ID.
 pub fn forgetOne(srv: *Server, conn: *Conn, a: Allocator, id: u32, reason: []const u8) void {
     if (!@import("keyless_local.zig").authorizeAdmin(srv, conn, a, "forget a learned fact", false)) return;
