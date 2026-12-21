@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Prompt cache: preserve prefix reuse across multimodal image sessions with exact image-identity invalidation and cache-salt isolation
+
 - Raise checkpoint config.json read limit consistently to 64 MiB across all family, CLI, and Day-0 loaders (#11004).
 
 - Harden Muse Glimmer media clamping/grid bounds, add Qwen3 CUDA/HIP attention_bias (with Metal refusal), and stabilize extreme-gap rerank scoring (#11016).
