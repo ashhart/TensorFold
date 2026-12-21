@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Add GLM compressed-tensors pack-quantized INT4 g32 host admission, exact BF16 oracle, and filtered-inventory refusal.
+
 - Metal / ANE: add multi-generation ANE wavefront descriptors and scheduling helpers
 
 - Add opt-in lossless active-stream KV SSD spill (TF_ACTIVE_KV_SSD_SPILL) and incremental single-victim allocator pressure recovery (#10994).
