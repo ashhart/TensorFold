@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **DeepSeek-V4.1 Metal lossless NAX decode & prefill:** added M5+ Metal 4 NAX split-K CSA2 decode, direct-device `BK=128` NAX indexer, ping-pong `BK=64` MXFP4 MoE with single-dispatch `rows <= 16` GEMV, `128x64x64` FP8 NAX prefill with batched `wo_a`, and vectorized `hcmix` decode projections.
+
 - cluster(pair): reject peer names colliding with local or coordinator node (#11142). Thanks to @Coinupbtc.
 
 - tools/clef_e2e: load the tokenizer, not the processor, in records (#11160). Thanks to @joshuaswarren.
