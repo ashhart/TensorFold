@@ -16,8 +16,6 @@ from __future__ import annotations
 import argparse
 import unicodedata
 
-from tokenizers import Tokenizer
-
 SCRIPTS: dict[str, tuple[tuple[int, int], ...]] = {
     "cjk": ((0x3000, 0x303F), (0x3400, 0x4DBF), (0x4E00, 0x9FFF), (0xF900, 0xFAFF),
             (0xFF00, 0xFFEF), (0x20000, 0x2FA1F)),
@@ -35,11 +33,13 @@ def in_scripts(text: str, ranges: tuple[tuple[int, int], ...]) -> bool:
 
     if not text:
         return False
-    if "CJK" in unicodedata.name(text[0], "") and any(a <= 0x4E00 <= b for a, b in ranges):
-        return True
+    # Names catch CJK blocks the pinned ranges miss, and every character earns the check: "a⺀" drafts too.
+    named_cjk = any(a <= 0x4E00 <= b for a, b in ranges)
     for char in text:
         point = ord(char)
         if any(a <= point <= b for a, b in ranges):
+            return True
+        if named_cjk and "CJK" in unicodedata.name(char, ""):
             return True
     return False
 
@@ -53,10 +53,17 @@ def main() -> None:
                    help="a script whose ids to add; repeat for more")
     args = p.parse_args()
 
+    from tokenizers import Tokenizer
     tok = Tokenizer.from_file(args.tokenizer)
     vocab = tok.get_vocab_size(with_added_tokens=False)
     with open(args.base, encoding="utf-8") as handle:
-        base = {int(line) for line in handle if line.strip()}
+        try:
+            base = {int(line) for line in handle if line.strip()}
+        except ValueError:
+            p.error(f"{args.base} is not a draft vocabulary (one id per line)")
+    out_of_range = sorted(i for i in base if not 0 <= i < vocab)
+    if out_of_range:
+        p.error(f"{args.base}: {len(out_of_range)} ids are outside the tokenizer's {vocab} ids")
     ranges = tuple(r for name in args.script for r in SCRIPTS[name])
 
     added: set[int] = set()
