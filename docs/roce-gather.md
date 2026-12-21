@@ -24,3 +24,24 @@ Small all-gathers between two ranks as one-shot RDMA writes over RoCE: b12x's "R
 A failed exchange writes nothing into the gathered rows. Call `Group.check` after any synchronize whose result reads a gather: it returns the error the GPU or the proxy recorded.
 
 `tf-cuda-test roce-gather <rank> [world]` runs on every rank (NCCL_COMM_ID set; world 2 by default): every size up to the cap and past it against NCCL's all-gather, byte for byte, a captured graph replayed, 3,000 mixed-size calls (16, 32 and 64 KiB a rank with tiny ones between) each against NCCL's rows, then each path's time a call at 4 to 64 KiB. Its last line, `RESULT roce-gather world N rank R: 32 KiB a rank RoCE X us a call (GO at most 25.0), 3000 mixed-size calls, M mismatch(es) (GO 0)`, is the gate a recipe reads before setting `TF_ROCE=1` at four ranks (the test needs it set there). Worlds 2 and 4 are measured (four GB10s behind a switch, 32 KiB a rank: RoCE 22.0 us a call against NCCL's 39.4, byte-equal, 0 mismatches in 3,000 calls); three ranks or more take the gather only with `TF_ROCE=1`, and any other value keeps NCCL.
+
+### All-gather beside prefill compute
+
+Build the same runner for both ranks with `zig build cuda-test-runner -Dnvcc=/path/to/nvcc -Dsm=121 -Doptimize=ReleaseFast`.
+Run `zig-out/bin/tf-cuda-test roce-gather-overlap 0` on rank zero and the same binary with rank `1` on its peer.
+Use the same `NCCL_COMM_ID`, NIC selection and NCCL version as the existing two-rank test.
+Set `TF_ROCE=1` on both hosts and retain the link-selection receipts.
+
+The benchmark checks 4, 16, 32 and 64 KiB shards in rank-ordered, two-way all-gathers.
+It runs compute alone, each transport alone and each transport alongside a BF16 64 by 4096 by 4096 projection
+with FP32 accumulation and output. There are 64 operations per relevant stream and two measured repetitions,
+with reversed arm order after the first repetition. Each all-gather receives distinct seeded shards and each
+projection writes a separate output region. The runner compares the complete device outputs against both host
+references before printing hashes. Each shape has ten results per rank, and both ranks must have the same
+gather hash for that shape. The projection hash is rank-specific and must agree across that rank's compute arms.
+
+Read the host wall interval and both device-stream intervals. A concurrent arm requires intersecting GPU event
+windows. Event windows can include scheduler stalls, so compare the whole concurrent arm with the two standalone
+arms and report any increased compute time as well as any reduced wall time. Pair rank receipts by shape and
+repetition, using the slower rank's wall time for the pair. The measured transport is the serving all-gather path.
+A physical NCCL route needs its own transport receipt, and model token parity needs a served test.
