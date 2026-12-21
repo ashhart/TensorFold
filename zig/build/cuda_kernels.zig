@@ -301,6 +301,7 @@ pub const kernels = [_]Kernel{
     .{ .name = "muse_attention", .src = "muse_spark/attention", .flags = &.{"-O3"} }, // Muse Spark: head_dim 64 decode attention
     .{ .name = "muse_dflash2", .src = "muse_spark/dflash2", .flags = glue }, // Muse Spark: DFlash2 convs, top-k, selector walk
     .{ .name = "muse_experts2", .src = "muse_spark/experts2", .flags = &.{"-O3"}, .min_sm = 80 }, // Muse Spark: 32-member expert tiles
+    .{ .name = "muse_glimmer_nvfp4", .flags = glue }, // Muse Glimmer 1.5: ModelOpt NVFP4 embedding rows
     .{ .name = "muse_linear", .src = "muse_spark/linear_multi", .flags = &.{ "-O3", "--expt-relaxed-constexpr" }, .min_sm = 80 }, // Muse Spark: q/k/v/gate in one launch
     .{ .name = "drama3_staged_gemv", .flags = glue, .min_sm = 80 },
     .{ .name = "drama3", .flags = &.{"-O3"} },

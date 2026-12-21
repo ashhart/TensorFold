@@ -1,4 +1,4 @@
-//! Native CUDA DFlash-2 speculative drafter for Muse-Glimmer-1.5-30B (fractional_q4 & BF16, CUDA-Graph safe).
+//! Native CUDA DFlash-2 speculative drafter for Muse-Glimmer-1.5-30B (fractional_q4, NVFP4, BF16; CUDA-Graph safe).
 const std = @import("std");
 const core = @import("core");
 const cuda = @import("cuda");
@@ -11,6 +11,8 @@ const tree_mod = @import("cuda_tree.zig");
 const linear = @import("cuda_linear.zig");
 const q4_mod = @import("cuda_q4.zig");
 const wts_mod = @import("cuda_weights.zig");
+const mat = @import("cuda_df2_mat.zig");
+const nv = @import("cuda_nvfp4.zig");
 
 const Config = cfg_mod.Config;
 const DeviceBuffer = cuda.DeviceBuffer;
@@ -20,10 +22,7 @@ pub const default_ring_size: u32 = 4096;
 
 pub const DConfig = @import("cuda_df2_config.zig").DConfig;
 
-const MatRef = union(enum) {
-    bf16: u64,
-    q4: Q4Mat,
-};
+const MatRef = mat.MatRef;
 
 const DLayer = struct {
     in_norm: u64,
@@ -50,6 +49,8 @@ pub const Drafter = struct {
     q4_ops: *const q4k.Q4Ops,
     df_ops: df2k.Df2Ops,
     lin: *linear.LinearRunner,
+    mats: mat.Runner,
+    block: mat.BlockEmbed = .{},
     c: DConfig,
     slots: u32,
     ring_size: u32,
@@ -121,11 +122,13 @@ pub const Drafter = struct {
         base_ops: *const kern.Ops,
         q4_ops: *const q4k.Q4Ops,
         lin: *linear.LinearRunner,
-        target_cfg: *const Config,
+        nv_ops: ?*const nv.Ops,
+        target_w: *const wts_mod.Weights,
         dir: []const u8,
         slots: u32,
         max_ctx_rows: u32,
     ) !*Drafter {
+        const target_cfg = &target_w.config;
         const c = try DConfig.loadFromDir(gpa, io, dir);
         if (c.hidden != target_cfg.hidden or c.vocab != target_cfg.vocab) return error.DrafterTargetMismatch;
         for (c.taps[0..c.ntaps]) |t| if (t >= target_cfg.layers) return error.DrafterTapOutOfRange;
@@ -133,18 +136,19 @@ pub const Drafter = struct {
         var ck = try core.Checkpoint.openModel(gpa, io, dir);
         defer ck.close();
 
-        var df_ops = try df2k.Df2Ops.load(d);
-        errdefer df_ops.unload();
-
+        // deinit() owns dr and df_ops from here, so it is the one errdefer: a failed load frees each exactly once
         const dr = try gpa.create(Drafter);
-        errdefer gpa.destroy(dr);
         dr.* = .{
             .gpa = gpa,
             .d = d,
             .base_ops = base_ops,
             .q4_ops = q4_ops,
-            .df_ops = df_ops,
+            .df_ops = df2k.Df2Ops.load(d) catch |err| {
+                gpa.destroy(dr);
+                return err;
+            },
             .lin = lin,
+            .mats = .{ .q4_ops = q4_ops, .lin = lin, .nv_ops = nv_ops },
             .c = c,
             .slots = slots,
             .ring_size = default_ring_size,
@@ -200,13 +204,21 @@ pub const Drafter = struct {
         const R = c.sel_rank;
         const max_k = @max(@max(c.ntaps * H, I), Q);
 
-        var stage_opt: ?q4_mod.RepackStage = if (c.quant == .fractional_q4)
-            try q4_mod.RepackStage.init(d, s, q4_ops, 4096, max_k)
-        else
-            null;
-        defer if (stage_opt) |*st| st.deinit();
+        var q4_stage: ?q4_mod.RepackStage = if (c.quant == .fractional_q4) try q4_mod.RepackStage.init(d, s, q4_ops, 4096, max_k) else null;
+        defer if (q4_stage) |*st| st.deinit();
+        var nv_stage: ?nv.Stage = if (c.quant == .modelopt_nvfp4) try nv.Stage.init(d, s, nv_ops orelse return error.BuiltWithoutKernels, max_k) else null;
+        defer if (nv_stage) |*st| st.deinit();
+        const ld: mat.Loader = .{
+            .gpa = gpa,
+            .d = d,
+            .ck = &ck,
+            .buffers = &dr.buffers,
+            .bytes = &dr.device_bytes,
+            .q4 = if (q4_stage) |*st| st else null,
+            .nv = if (nv_stage) |*st| st else null,
+        };
 
-        dr.fc = try dr.loadMat(&ck, &stage_opt, "fc", H, c.ntaps * H);
+        dr.fc = try ld.load("fc", H, c.ntaps * H);
         dr.hidden_norm = try dr.uploadBf16(&ck, "hidden_norm.weight", &.{H});
         dr.norm = try dr.uploadBf16(&ck, "norm.weight", &.{H});
         dr.sel_proj = try dr.uploadBf16(&ck, "candidate_selector.hidden_projection.weight", &.{ R, H });
@@ -221,13 +233,13 @@ pub const Drafter = struct {
                 .post_norm = try dr.uploadBf16(&ck, try std.fmt.bufPrint(&nb, "layers.{d}.post_attention_layernorm.weight", .{li}), &.{H}),
                 .q_norm = try dr.uploadBf16(&ck, try std.fmt.bufPrint(&nb, "layers.{d}.self_attn.q_norm.weight", .{li}), &.{c.head_dim}),
                 .k_norm = try dr.uploadBf16(&ck, try std.fmt.bufPrint(&nb, "layers.{d}.self_attn.k_norm.weight", .{li}), &.{c.head_dim}),
-                .q_proj = try dr.loadMat(&ck, &stage_opt, try std.fmt.bufPrint(&nb, "layers.{d}.self_attn.q_proj", .{li}), Q, H),
-                .k_proj = try dr.loadMat(&ck, &stage_opt, try std.fmt.bufPrint(&nb, "layers.{d}.self_attn.k_proj", .{li}), KV, H),
-                .v_proj = try dr.loadMat(&ck, &stage_opt, try std.fmt.bufPrint(&nb, "layers.{d}.self_attn.v_proj", .{li}), KV, H),
-                .o_proj = try dr.loadMat(&ck, &stage_opt, try std.fmt.bufPrint(&nb, "layers.{d}.self_attn.o_proj", .{li}), H, Q),
-                .mlp_gate = try dr.loadMat(&ck, &stage_opt, try std.fmt.bufPrint(&nb, "layers.{d}.mlp.gate_proj", .{li}), I, H),
-                .mlp_up = try dr.loadMat(&ck, &stage_opt, try std.fmt.bufPrint(&nb, "layers.{d}.mlp.up_proj", .{li}), I, H),
-                .mlp_down = try dr.loadMat(&ck, &stage_opt, try std.fmt.bufPrint(&nb, "layers.{d}.mlp.down_proj", .{li}), H, I),
+                .q_proj = try ld.load(try std.fmt.bufPrint(&nb, "layers.{d}.self_attn.q_proj", .{li}), Q, H),
+                .k_proj = try ld.load(try std.fmt.bufPrint(&nb, "layers.{d}.self_attn.k_proj", .{li}), KV, H),
+                .v_proj = try ld.load(try std.fmt.bufPrint(&nb, "layers.{d}.self_attn.v_proj", .{li}), KV, H),
+                .o_proj = try ld.load(try std.fmt.bufPrint(&nb, "layers.{d}.self_attn.o_proj", .{li}), H, Q),
+                .mlp_gate = try ld.load(try std.fmt.bufPrint(&nb, "layers.{d}.mlp.gate_proj", .{li}), I, H),
+                .mlp_up = try ld.load(try std.fmt.bufPrint(&nb, "layers.{d}.mlp.up_proj", .{li}), I, H),
+                .mlp_down = try ld.load(try std.fmt.bufPrint(&nb, "layers.{d}.mlp.down_proj", .{li}), H, I),
                 .aconv_proj = try dr.uploadBf16(&ck, try std.fmt.bufPrint(&nb, "layers.{d}.attention_conv.kernel_projection.weight", .{li}), &.{ DYN, H }),
                 .aconv_base = try dr.uploadBf16(&ck, try std.fmt.bufPrint(&nb, "layers.{d}.attention_conv.base_kernel", .{li}), &.{ 2, c.conv_k, H }),
                 .mconv_proj = try dr.uploadBf16(&ck, try std.fmt.bufPrint(&nb, "layers.{d}.mlp_conv.kernel_projection.weight", .{li}), &.{ DYN, H }),
@@ -275,6 +287,16 @@ pub const Drafter = struct {
         dr.out_parents = try dr.allocZero(s, 256);
         dr.tree_params_dev = try dr.allocZero(s, 256);
         dr.splitk_buf = try dr.allocBuf(8 * 32 * @max(H, Q + 2 * KV) * 4);
+        dr.mats.splitk = dr.splitk_buf;
+        var nv_mats: std.ArrayList(MatRef) = .empty;
+        defer nv_mats.deinit(gpa);
+        try nv_mats.append(gpa, dr.fc);
+        for (dr.layers) |ly| try nv_mats.appendSlice(gpa, &.{ ly.q_proj, ly.k_proj, ly.v_proj, ly.o_proj, ly.mlp_gate, ly.mlp_up, ly.mlp_down });
+        // the target's lm_head takes the draft block's B1 rows; the drafter's own matrices take up to CR rows
+        var part = dr.mats.partBytes(CR, nv_mats.items);
+        if (target_w.nvfp4) |nw| part = @max(part, dr.mats.partBytes(B1, &.{.{ .nv = nw.lm_head }}));
+        if (part > 0) dr.mats.part = try dr.allocBuf(part);
+        dr.block = try mat.BlockEmbed.init(d, target_w, try dr.allocBuf(64), c.block_size, c.mask_token_id);
         try s.synchronize();
         return dr;
     }
@@ -287,6 +309,7 @@ pub const Drafter = struct {
         if (dr.vc.len > 0) dr.gpa.free(dr.vc);
         if (dr.kc.len > 0) dr.gpa.free(dr.kc);
         if (dr.layers.len > 0) dr.gpa.free(dr.layers);
+        dr.block.deinit();
         dr.df_ops.unload();
         dr.gpa.destroy(dr);
     }
@@ -319,15 +342,6 @@ pub const Drafter = struct {
         return b.ptr;
     }
 
-    fn loadMat(dr: *Drafter, ck: *core.Checkpoint, stage_opt: *?q4_mod.RepackStage, prefix: []const u8, n: usize, k: usize) !MatRef {
-        if (stage_opt.*) |*st| {
-            return .{ .q4 = try st.loadMat(dr.gpa, &dr.buffers, &dr.device_bytes, ck, prefix, n, k) };
-        }
-        var nb: [256]u8 = undefined;
-        const name = try std.fmt.bufPrint(&nb, "{s}.weight", .{prefix});
-        return .{ .bf16 = try dr.uploadBf16(ck, name, &.{ n, k }) };
-    }
-
     fn runMat(dr: *const Drafter, s: cuda.Stream, x: u64, mref: MatRef, out: u64, rows: u32, n: u32, k: u32, out_f32: bool) !void {
         return dr.runMatRows(s, x, mref, out, rows, n, k, out_f32, rows);
     }
@@ -339,6 +353,7 @@ pub const Drafter = struct {
                 try dr.q4_ops.launchGemmExRows(s, x, qm.mma, qm.so, out, dr.splitk_buf, rows, n, k, out_f32, sp, dispatch_rows);
             },
             .bf16 => |ptr| try dr.lin.project(s, rows, x, ptr, out, n, k, out_f32),
+            .nv => return dr.mats.run(s, x, mref, out, rows, n, k, out_f32),
         }
     }
 
@@ -361,11 +376,7 @@ pub const Drafter = struct {
         const DYN = c.convDynDim();
         const sm_scale: f32 = 1.0 / @sqrt(@as(f32, @floatFromInt(c.head_dim)));
 
-        if (target_w.q4) |*qw| {
-            try dr.q4_ops.launchBlockEmbedRaw(s, qw.embed.packed_ptr, qw.embed.scale_ptr, qw.embed.offset_ptr, dr.anchor_dev, dr.x, H, c.vocab, B, c.mask_token_id);
-        } else {
-            return error.UnsupportedDtype;
-        }
+        try dr.block.run(s, &dr.mats, target_w, dr.anchor_dev, dr.x, H, B, c.mask_token_id);
 
         for (dr.layers, 0..) |*ly, li| {
             try dr.base_ops.launchPlainRmsNorm(s, B, dr.x, false, ly.in_norm, dr.h, H, c.rms_norm_eps, .bf16);
@@ -420,7 +431,7 @@ pub const Drafter = struct {
                     const um = ly.mlp_up.q4;
                     try dr.q4_ops.launchGateUpSwiglu(s, dr.c16, gm.mma, gm.so, um.mma, um.so, dr.mlp_act, B, I, H);
                 },
-                .bf16 => {
+                .bf16, .nv => {
                     try dr.runMat(s, dr.c16, ly.mlp_gate, dr.mlp_gate, B, I, H, false);
                     try dr.runMat(s, dr.c16, ly.mlp_up, dr.mlp_up, B, I, H, false);
                     try dr.base_ops.launchSwiglu(s, dr.mlp_gate, dr.mlp_up, dr.mlp_act, @as(u64, B) * I, .bf16);
@@ -441,6 +452,8 @@ pub const Drafter = struct {
 
         if (target_w.q4) |*qw| {
             try dr.q4_ops.launchGemm(s, dr.h, qw.lm_head.mma, qw.lm_head.so, dr.logits, B1, c.vocab, H, true);
+        } else if (target_w.nvfp4) |*nw| {
+            try dr.runMat(s, dr.h, .{ .nv = nw.lm_head }, dr.logits, B1, c.vocab, H, true);
         } else {
             try dr.lin.project(s, B1, dr.h, target_w.lm_head, dr.logits, c.vocab, H, true);
         }
