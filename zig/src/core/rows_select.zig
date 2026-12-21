@@ -3,6 +3,7 @@ const std = @import("std");
 const pc = @import("prompt_cache.zig");
 const modes = @import("cache_modes.zig");
 const rows = @import("rows_store.zig");
+const policy = @import("prompt_cache_policy.zig");
 
 pub const Choice = struct {
     disk: ?usize = null,
@@ -21,7 +22,7 @@ pub fn shorter(s: *const pc.Store, prompt: []const u32, starts: []const u32, spa
 
 fn chooseAt(s: *const pc.Store, prompt: []const u32, starts: []const u32, spans: []const modes.Span, have: ?*pc.Entry, before: ?u32) Choice {
     const r = s.disk orelse return .{};
-    const room = capacity(s, have) orelse return .{};
+    const room = capacity(s, r, prompt, have) orelse return .{};
     const from = if (have) |e| e.at else 0;
     var out: Choice = .{};
     var best_saved: f64 = 0;
@@ -51,27 +52,49 @@ fn chooseAt(s: *const pc.Store, prompt: []const u32, starts: []const u32, spans:
     return out;
 }
 
-fn capacity(s: *const pc.Store, have: ?*pc.Entry) ?u64 {
+fn capacity(s: *const pc.Store, r: *const rows.Rows, prompt: []const u32, have: ?*pc.Entry) ?u64 {
     var reclaimable: u64 = 0;
     var protected: usize = 0;
     const f = s.family.vtable;
     const spare_only = f.spare != null and f.trim == null and f.reuses == null;
+    const fenced = if (!r.stopped and !r.sync_writes) r.sliced.active else null;
+    const eviction: Eviction = .{ .store = s, .prompt = prompt, .have = have, .fenced = if (fenced) |act| act.entry else null };
     for (s.entries.items) |e| {
-        // Unborrowed entries reclaim space; spare-only pools skip ancestors of protected entries.
-        if (e == have or e.borrowers > 0) protected += 1 else if (!spare_only or !heldByProtected(s, e, have)) reclaimable +|= e.bytes;
+        if (!eviction.allows(e)) {
+            protected += 1;
+        } else if (!spare_only or !heldByProtected(eviction, e)) {
+            reclaimable +|= e.bytes;
+        }
     }
-    if (protected >= s.most) return null;
+    const promised: @import("prompt_cache_reserve.zig").Room = if (s.reservation_guard) |g| g.promised else .{};
+    if (protected +| promised.slots >= s.most) return null;
     // a pool that reuses spare storage without trimming it (GLM's snapshot pages): a read takes spare or evicted pages
-    if (f.reuses != null and f.trim == null) return s.spare() +| reclaimable;
-    const fixed = (s.held -| reclaimable) +| if (f.trim == null) s.spare() else 0;
+    if (f.reuses != null and f.trim == null) return (s.spare() +| reclaimable) -| promised.bytes;
+    const fixed = (s.held -| reclaimable) +| promised.bytes +| if (f.trim == null) s.spare() else 0;
     if (fixed > s.budget) return null;
     return s.budget - fixed;
 }
 
+const Eviction = struct {
+    store: *const pc.Store,
+    prompt: []const u32,
+    have: ?*pc.Entry,
+    fenced: ?*pc.Entry,
+
+    fn allows(eviction: Eviction, e: *const pc.Entry) bool {
+        const s = eviction.store;
+        if (e == eviction.have or e.borrowers != 0) return false;
+        // The restore's existing spill fence can release a sliced gather's one pin.
+        if (e.spill_pins != 0 and !(e == eviction.fenced and e.spill_pins == 1)) return false;
+        if (s.reservation_guard) |g| if (g.protects(s, e)) return false;
+        return !s.keep_others or policy.own(e, eviction.have, eviction.prompt);
+    }
+};
+
 /// Scan protected entries for prefix matches, conservatively counting separately backed matches as held.
-fn heldByProtected(s: *const pc.Store, e: *const pc.Entry, have: ?*pc.Entry) bool {
-    for (s.entries.items) |p| {
-        if (p == e or !(p == have or p.borrowers > 0)) continue;
+fn heldByProtected(eviction: Eviction, e: *const pc.Entry) bool {
+    for (eviction.store.entries.items) |p| {
+        if (p == e or eviction.allows(p)) continue;
         if (p.at > e.at and p.tokens.len >= e.at and e.tokens.len >= e.at and std.mem.eql(u32, p.tokens[0..e.at], e.tokens[0..e.at])) return true;
     }
     return false;

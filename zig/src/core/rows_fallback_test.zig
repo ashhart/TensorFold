@@ -1,4 +1,4 @@
-//! A multi-turn chain's disk states, with its longest files damaged after catalog opening.
+//! A multi-turn chain's disk states and fallback when a restore fails or will not fit.
 const std = @import("std");
 const platform = @import("sys");
 const pc = @import("prompt_cache.zig");
@@ -206,4 +206,80 @@ test "restore fallback: two state files gone under a tight budget leave the look
     try t.expectEqual(fake.fresh(&prompt), f.pass(&s, plan));
     try t.expect(f.restored_ok);
     for (s.entries.items) |e| try t.expectEqual(@as(u32, 0), e.borrowers);
+}
+
+test "restore fallback: a queued RAM prefix cannot fund an SSD restore" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(t.io, ".", a);
+    defer a.free(root);
+    const prompt: [5000]u32 = @splat(19);
+    const other: [2500]u32 = @splat(23);
+    const queued: [2500]u32 = @splat(29);
+    try seed(root, &prompt);
+
+    var f: fake.Fake = .{ .gpa = a, .prompt = &prompt, .at = 500 };
+    const r = try rows.Rows.open(a, f.snapshots(), options(root));
+    defer r.deinit();
+    var s = pc.Store.init(a, f.snapshots(), rules, 1 << 30);
+    defer s.deinit();
+    try t.expect(s.keep(&prompt, 500, null, &.{}, &.{}));
+    const have = s.find(&prompt, &.{}, &.{}).?;
+    f.prompt = &other;
+    try t.expect(s.keep(&other, 500, null, &.{}, &.{}));
+    const hot = s.find(&other, &.{}, &.{}).?;
+    f.prompt = &queued;
+    f.at = 2100;
+    try t.expect(s.keep(&queued, 2100, null, &.{}, &.{}));
+    const reserved = s.find(&queued, &.{}, &.{}).?;
+
+    s.disk = r;
+    s.budget = s.held;
+    f.prompt = &prompt;
+    r.prefill_rate = 100;
+    r.read_rate = 1e9;
+    const prefetch = @import("rows_prefetch.zig").choose;
+    try t.expect(prefetch(&s, &prompt, &.{}, &.{}) != null);
+    try t.expect(hot.bytes < r.blankBytes(1000));
+    s.keep_others = true;
+    try t.expect(prefetch(&s, &prompt, &.{}, &.{}) == null);
+    s.keep_others = false;
+
+    const pin = @import("rows_pin.zig");
+    pin.pinEntry(reserved);
+    try t.expect(prefetch(&s, &prompt, &.{}, &.{}) == null);
+    pin.unpinEntry(reserved);
+
+    const Queue = struct {
+        fn none(_: *anyopaque, _: *const pc.Entry) bool {
+            return false;
+        }
+
+        fn needed(ctx: *anyopaque, e: *const pc.Entry) bool {
+            const reserved_entry: *const pc.Entry = @ptrCast(@alignCast(ctx));
+            return e == reserved_entry;
+        }
+    };
+    s.reservation_guard = .{ .ctx = reserved, .needed = Queue.needed, .exact = true };
+    try t.expect(prefetch(&s, &prompt, &.{}, &.{}) == null);
+    try t.expect(rows.read.recall(&s, &prompt, prompt.len, &.{}, &.{}, have) == have);
+    try t.expectEqual(@as(u64, 0), s.counts.evicted);
+    try t.expectEqual(@as(u64, 0), r.counts.reads);
+    try t.expectEqual(@as(usize, 0), f.blanks);
+    try t.expect(s.find(&other, &.{}, &.{}) == hot);
+    try t.expect(s.find(&queued, &.{}, &.{}) == reserved);
+
+    s.reservation_guard = .{ .ctx = reserved, .needed = Queue.none, .exact = true, .promised = .{ .slots = s.most } };
+    try t.expect(prefetch(&s, &prompt, &.{}, &.{}) == null);
+    try t.expect(rows.read.recall(&s, &prompt, prompt.len, &.{}, &.{}, have) == have);
+    s.reservation_guard.?.promised = .{ .bytes = s.budget };
+    try t.expect(prefetch(&s, &prompt, &.{}, &.{}) == null);
+    try t.expect(rows.read.recall(&s, &prompt, prompt.len, &.{}, &.{}, have) == have);
+    try t.expectEqual(@as(u64, 0), s.counts.evicted);
+    try t.expectEqual(@as(u64, 0), r.counts.reads);
+
+    const family = f.snapshots();
+    try family.vtable.restore(family.ptr, null, have.saved);
+    try t.expectEqual(fake.fresh(&prompt), f.pass(&s, .{ .from = have.at, .marks = &.{} }));
+    try t.expect(f.restored_ok);
 }
