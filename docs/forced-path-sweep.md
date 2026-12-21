@@ -108,6 +108,7 @@ Every alternative uses the default or its declared matched reference. `different
 | qwen35 | `TF_Q35_CAPTURE` | `0` | cuda | device-only: captures safe uniform land and prefix keep kernels on CUDA | `1` (equal) | `zig/src/families/qwen3_5/cuda_lever7.zig:14` |
 | qwen35 | `TF_Q35_DFLASH_ABSORB_BATCH` | `1` | cuda | host on plus absorb.batches eligibility on real production Absorb rows | `0` (equal) | `zig/src/families/qwen3_5/cuda_draft_absorb.zig:13` |
 | qwen35 | `TF_Q35_DFLASH_CONTEXT_HOLD` | `0` | cuda | device-only: short-context N15 8-row DFlash2 proposal pass on CUDA | `1` (equal) | `zig/src/families/qwen3_5/cuda_draft_hold.zig:9` |
+| qwen35 | `TF_Q35_DFLASH_DIRECT_ABSORB` | `0` | cuda | host directInput address and alignment checks; eager GB10 DFlash2 ring slice projection | `1` (equal) | `zig/src/families/qwen3_5/cuda_drafter_open.zig:77` |
 | qwen35 | `TF_Q35_GROUP_PROJ` | `0` | cuda | host on/load cluster admission and recording dispatch; CUDA ModelOpt execution | `1` (equal) | `zig/src/families/qwen3_5/cuda_group_proj.zig:10` |
 | qwen35 | `TF_Q35_SKIP_XS` | `0` | cuda | device-only: skips unread ModelOpt norm and glue group-sum writes on CUDA | `1` (equal) | `zig/src/families/qwen3_5/cuda_lever7.zig:12` |
 | qwen35 | `TF_QMMF_HALF_BELOW` | unset | cuda | host below threshold reader plus QMMF index and launch shape | `0` (equal); `1` (equal); `340` (equal) | `zig/src/cuda/qmmf_half.zig:23` |

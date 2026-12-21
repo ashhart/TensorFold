@@ -17,6 +17,9 @@ pub fn steps(b: *std.Build, cuda: *std.Build.Module, mods: anytype, step: *std.B
     const tap_gather_bodies = b.addObject(.{ .name = "qwen35-adopt-tap-gather", .root_module = b.createModule(.{ .root_source_file = b.path("zig/qwen35_adopt_tap_gather_bodies.zig"), .target = host, .optimize = .debug, .link_libc = true, .imports = &.{ .{ .name = "qwen35", .module = mods.qwen35 }, .{ .name = "cuda", .module = cuda }, .{ .name = "lanes", .module = mods.lanes } } }) });
     _ = tap_gather_bodies.getEmittedBin();
     b.step("check-qwen35-tap-gather-bodies", "Emit the real modified drafter startup without GPU execution").dependOn(&tap_gather_bodies.step);
+    const direct_absorb = b.addRunArtifact(b.addTest(.{ .root_module = mods.qwen35, .filters = &.{"DFlash2 direct absorb:"} }));
+    b.step("test-qwen35-dflash-direct-absorb-host", "DFlash2 live tap-ring address and exact bytes without a GPU").dependOn(&direct_absorb.step);
+    step.dependOn(&direct_absorb.step);
 
     const handoff_geometry = b.createModule(.{ .root_source_file = b.path("zig/handoff_geometry_cuda_host.zig"), .target = host, .link_libc = true, .imports = &.{ .{ .name = "qwen35", .module = mods.qwen35 }, .{ .name = "engine_api", .module = mods.qwen35.import_table.get("engine_api").? }, .{ .name = "lanes", .module = mods.lanes }, .{ .name = "fabric", .module = b.createModule(.{ .root_source_file = b.path("zig/src/fabric/fabric.zig"), .target = host }) } } });
     const handoff_run = b.addRunArtifact(b.addTest(.{ .root_module = handoff_geometry, .filters = &.{"handoff geometry:"} }));
