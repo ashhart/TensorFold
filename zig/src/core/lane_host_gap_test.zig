@@ -13,9 +13,15 @@ const hour_ms: u32 = 3_600_000;
 
 const Setup = struct { gap_ms: u32 = 0, bound: u32 = 0, budget: u64 = 0, p: f64 = 1, decoders: usize = 1, slow: bool = false };
 
-/// A backend prompt call that takes 2 ms: longer than a 1 ms gap whatever the clock's jitter.
+/// Wait for the host's awake clock: a short sleep can return before 2 ms elapse.
 fn slowCall(_: *anyopaque, _: *lanes.Stream, _: usize) void {
-    std.Io.sleep(std.testing.io, .fromMilliseconds(2), .awake) catch {};
+    const began = std.Io.Clock.awake.now(std.testing.io);
+    for (0..1000) |_| {
+        std.Io.sleep(std.testing.io, .fromMilliseconds(2), .awake) catch @panic("sleep failed");
+        const elapsed = began.durationTo(std.Io.Clock.awake.now(std.testing.io)).toNanoseconds();
+        if (elapsed >= 2 * std.time.ns_per_ms) return;
+    }
+    @panic("awake clock did not advance by 2 ms");
 }
 
 fn sink(_: *anyopaque, _: api.Id, _: *const api.Event) void {}
