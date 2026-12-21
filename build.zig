@@ -561,6 +561,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/pack_integrity_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/prefix_tree_cow_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/sampled_block_verify_host.zig").steps(b, selected_optimize orelse .debug);
+    @import("zig/build/formal_rollback_verify_host.zig").steps(b, selected_optimize orelse .debug, test_step);
     @import("zig/build/host_ci.zig").steps(b);
     @import("zig/build/shared_filtered_tests.zig").wire(b);
     @import("zig/build/test_reads.zig").wire(b); // tests declare the files they read
