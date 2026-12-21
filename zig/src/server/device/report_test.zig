@@ -4,6 +4,7 @@ const report = @import("report.zig");
 const support = @import("support.zig");
 const machine = @import("machine.zig");
 const parse = @import("parse.zig");
+const profile = @import("profile.zig");
 const scan = @import("scan.zig");
 const fx = @import("test_fixtures.zig");
 const t = std.testing;
@@ -53,6 +54,27 @@ fn summary(a: std.mem.Allocator, m: machine.Machine, o: support.Offer) ![]const 
     var out: std.Io.Writer.Allocating = .init(a);
     try report.summary(&out.writer, m, try support.derive(a, m, o));
     return out.written();
+}
+
+test "device report: an inventory-only XDNA2 device offers no checkpoint route" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const offer: support.Offer = .{ .version = "test", .backends = &.{"hip"} };
+    var m = try parse.linux(a, "x86_64", fx.strix_halo);
+    m.xdna2_npus = 1;
+    const mixed = try support.derive(a, m, offer);
+    try t.expectEqualStrings("hip", mixed.backend.?);
+    m.gpus = &.{};
+    const got = try scan.current(a, t.io, null, m, .{ .version = "test", .offer = offer }, "2026-11-13T01:22:01Z", false, true);
+    try t.expect(got.support.backend == null);
+    var out: std.Io.Writer.Allocating = .init(a);
+    try report.full(&out.writer, got.doc, got.support, "test", &.{});
+    try t.expect(std.mem.indexOf(u8, out.written(), "AMD XDNA2 NPUs: 1 (PCI inventory only)") != null);
+    try t.expect(!got.support.certain);
+    const json = try std.json.Stringify.valueAlloc(a, got.doc, .{});
+    const saved = profile.parse(a, json) orelse return error.InvalidTestProfile;
+    try t.expectEqual(@as(u32, 1), saved.machine.xdna2_npus);
 }
 
 fn driver(a: std.mem.Allocator, m: machine.Machine, g: machine.Gpu) !machine.Machine {

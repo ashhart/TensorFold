@@ -67,6 +67,7 @@ pub fn full(w: *Writer, doc: profile.Doc, s: Support, version: []const u8, fits:
         }});
     }
     if (m.gpus.len == 0) try w.writeAll("  GPU: none listed\n");
+    if (m.xdna2_npus > 0) try w.print("  AMD XDNA2 NPUs: {d} (PCI inventory only). TensorFold has no XDNA2 serving backend.\n", .{m.xdna2_npus});
     if (s.backend) |b| {
         try w.print("Supported: {s}{s}, tensorfold-native {s}\n  Formats: ", .{ backendName(b), if (s.certain) "" else " (likely)", version });
         try formatNames(w, s.formats);
