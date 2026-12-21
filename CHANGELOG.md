@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- core: add SiOQ v0.9.8 direct multi-shard reader, validators, SIOQHI01, and C12 codec (#10995). Thanks to @gilby.
+
 - CUDA EXL3 MoE: add vectorized L2 eviction hints for split-K epilogues and input rotations (#11121)
 
 - DeepSeek-V4.1 CUDA: default-enable auto-sized paged + TP-split lossless MLA KV pool, parallel pipelined weight upload, and prefix-cache sessions (#11074)
