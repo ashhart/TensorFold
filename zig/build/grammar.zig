@@ -4,6 +4,8 @@ const std = @import("std");
 
 /// The xgrammar release the shim is written and checked against (its masks against the Python package's).
 pub const pinned = @import("../src/platform/grammar_library.zig").pinned;
+pub const pinned_sha = @import("../src/platform/grammar_library.zig").pinned_sha;
+pub const dlpack_sha = @import("../src/platform/grammar_library.zig").dlpack_sha;
 
 pub const clone = @import("../src/platform/grammar_library.zig").clone;
 
@@ -25,7 +27,7 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, dir: ?[]const u8, 
         return;
     };
     const lib = library(b, target, root) orelse {
-        const fail = b.addFail(b.fmt("-Dxgrammar={s} is not an xgrammar " ++ pinned ++ " checkout: " ++ clone, .{root}));
+        const fail = b.addFail(b.fmt("-Dxgrammar={s} is not an xgrammar " ++ pinned ++ " (" ++ pinned_sha ++ ") checkout with pinned 3rdparty/dlpack: " ++ clone, .{root}));
         step.dependOn(&fail.step);
         budget.dependOn(&fail.step);
         tools.dependOn(&fail.step);
@@ -99,11 +101,19 @@ pub fn hostTests(b: *std.Build, all: *std.Build.Step, lanes: *std.Build.Module) 
     step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lanes, .filters = &.{"grammar compile:"} })).step);
 }
 
-/// libtfgrammar for `target` from the checkout at `dir`; null unless `dir` is a git checkout at the pinned tag.
-pub fn library(b: *std.Build, target: std.Build.ResolvedTarget, dir: []const u8) ?*std.Build.Step.Compile {
+/// Verify `dir` is checked out at the immutable pinned xgrammar and 3rdparty/dlpack commit SHAs.
+pub fn verifyCheckout(b: *std.Build, dir: []const u8) bool {
     var code: u8 = 0;
-    const tag = b.runAllowFail(&.{ "git", "-C", dir, "describe", "--tags", "--exact-match" }, &code, .ignore) catch return null;
-    if (!std.mem.eql(u8, std.mem.trim(u8, tag, "\r\n"), pinned)) return null;
+    const head = b.runAllowFail(&.{ "git", "-C", dir, "rev-parse", "--verify", "HEAD^{commit}" }, &code, .ignore) catch return false;
+    if (!std.mem.eql(u8, std.mem.trim(u8, head, " \t\r\n"), pinned_sha)) return false;
+    const dlpack_dir = b.pathJoin(&.{ dir, "3rdparty", "dlpack" });
+    const dl_head = b.runAllowFail(&.{ "git", "-C", dlpack_dir, "rev-parse", "--verify", "HEAD^{commit}" }, &code, .ignore) catch return false;
+    return std.mem.eql(u8, std.mem.trim(u8, dl_head, " \t\r\n"), dlpack_sha);
+}
+
+/// libtfgrammar for `target` from the checkout at `dir`; null unless `dir` matches the immutable pinned commit SHAs.
+pub fn library(b: *std.Build, target: std.Build.ResolvedTarget, dir: []const u8) ?*std.Build.Step.Compile {
+    if (!verifyCheckout(b, dir)) return null;
     const root: std.Build.LazyPath = .{ .cwd_relative = dir };
     const mod = b.createModule(.{ .target = target, .optimize = .ReleaseFast, .link_libcpp = true, .strip = true });
     // xgrammar's checks keep __FILE__: the map keeps the checkout's absolute path out of the shipped library
