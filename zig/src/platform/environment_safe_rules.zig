@@ -145,6 +145,7 @@ pub const rules = [_]Rule{
     .{ .name = "TF_GLM_KEPT_SLOT", .scope = .glm, .kind = .flag, .forms = "0 or 1 (default 1)" },
     .{ .name = "TF_Q27_PAIR_TRACE", .scope = .metal, .kind = .toggle, .forms = "0, 1, true, false, on or off (any case); set prints the pair trace counters" },
     .{ .name = "TF_Q27_PAIR_TRACE_EVERY", .scope = .metal, .kind = .u64, .trim = " \t", .first_digit = true, .min = 1, .max = 4294967295, .forms = "a whole number of rounds from 1 to 4294967295 between trace flushes" },
+    .{ .name = "TF_QWEN4_METAL_PACKED_WIDE", .scope = .metal, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0; share one barrier across eligible one-row Qwen4 wide projections)" },
     .{ .name = "TF_QWEN4_METAL_PROJECTION", .scope = .metal, .kind = .word, .words = &.{ "scalar", "wide", "auto" }, .forms = "scalar, wide or auto (default: aligned wide loads at 1-4 rows; auto picks wide on Ultra, main's tiled body elsewhere)" },
     .{ .name = "TF_CPU_AARCH64_SME2", .scope = .cpu, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0; Ling CPU SME2 contract scaffold, exact portable arithmetic, requires aarch64 Linux SME2/F32 support)" },
     .{ .name = "TF_LING_AVX2", .scope = .cpu, .kind = .flag, .blank_default = false, .forms = "0 or 1 (1: approximate Ling CPU F32 GGUF dots on x86_64 Linux with AVX2/FMA and OS YMM state; selected at setup)" },

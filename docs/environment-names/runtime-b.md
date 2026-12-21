@@ -74,6 +74,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_QWEN4_PLE_HOST_MIB` | release, tool, test | other |
 | `TF_Q4_ROWPAR_QKN` | release, tool, test | other |
 | `TF_QWEN4_METAL_GPU_SAMPLE_VERIFY` | release, tool, test | other |
+| `TF_QWEN4_METAL_PACKED_WIDE` | release, tool, test | other |
 | `TF_QWEN4_METAL_PROJECTION` | release, tool, test | other |
 | `TF_QWEN4_MTP_GPU_CHAIN` | release, tool, test | other |
 | `TF_QWEN4_PREFILL_INVARIANT` | release, tool, test | other |
