@@ -530,9 +530,11 @@ pub const Planner = struct {
             x.long = x.n > p.s.long_prompt;
             x.save_at = if (p.s.sessions) snapshotPoint(x.n) else null;
         };
-        var prefilling = false;
-        for (p.seqs.items) |x| prefilling = prefilling or !x.decoding;
-        p.fair.after(piece_s, decode_s, prefilling);
+        var decoders: usize = 0;
+        for (p.seqs.items) |x| decoders += @intFromBool(x.decoding);
+        // With nobody decoding, carry only this piece into the next round.
+        if (decoders == 0) p.fair.debt = 0;
+        p.fair.after(piece_s, decode_s, decoders < p.seqs.items.len);
     }
 };
 
