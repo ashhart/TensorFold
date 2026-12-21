@@ -13,7 +13,7 @@ zig/kernels/cuda/experts_rows.cu	cc16c1d01ada0877c4f809264a2c6f545ac7ccf59b29784
 zig/kernels/cuda/flashnext_attn.cu	a35c504d0b0ce6573115c6145f2c226aa555f36109c80c341a0b750f38ad2a29	raw
 zig/kernels/cuda/flashnext_batch.cu	83af485d64e40168054971197e6cafad2e903a903bc6e14ca81567eb3feb1239	raw	fn_qsa_select_cl selects blocks for up to 3 long decode rows on sm_90+; the same bytes
 zig/kernels/cuda/flashnext_gdn.cu	d00409f95b6503e23e62523ae06a70691d787545e9aa0c00669889fdf2538bc0	raw
-zig/kernels/cuda/flashnext_hc.cu	12c01c9a090c6b557732a15f7b57bb3316597cbbbada999fd011db6ac8388478	raw	main 5c7cf5c117, d88c1ed57d (sum_rn and rms_scale shared; same SASS)
+zig/kernels/cuda/flashnext_hc.cu	acfdcf83c66c324346962db53c924e8695270015933c33c8e723962cdfc70424	raw	main 5c7cf5c117, d88c1ed57d (sum_rn and rms_scale shared; same SASS); #6939 step 3: factored group update from common/affine_group.cuh, same SASS on sm_80-121
 zig/kernels/cuda/flashnext_mtp.cu	a9c21f52cd00d9aa05e9cf1dae5b0168e5e48f87cb3a4a226221b89037acd6d9	raw	#2927, the MTP rows' row best split over 32 blocks a row (fn_row_best_max, fn_row_best_sum), fn_row_best's bits
 zig/kernels/cuda/fp8_experts.cu	ea48d02b61e46759e9f00e4b5c66ace39ceaa47aa434d20ad7e822cc64000ee4	raw	#6939 step 2: thin kernels on fp8_experts_parts.cuh, same SASS on sm_80-121
 zig/kernels/cuda/fp8_experts_parts.cuh	581659817a919984d305d12b44e8bac5c1c4ffffbdcaf7def4b1e2b17e9fd986	raw	#6939 step 2: the loop fp8_experts.cu and drama3_fp8.cu share
@@ -34,7 +34,7 @@ zig/kernels/cuda/glm_ops.cu	a1bce733ad303e91ba3765cb7006742861ee33fa3d9b26d21bed
 zig/kernels/cuda/glm_quant.cu	e04ee0760ddd215244117bbf113f625ce2e9da3eef04345eb0741e1cd2c876ea	raw	dependent launches: each kernel opens with glm_pdl::enter() (glm_pdl.cuh)
 zig/kernels/cuda/glm_triton.cuh	ef83c300106e0db5474eddbd7d16740fb18e6705746167f8d302a9b1b26c7b53	raw	P3 of #4861 (bf and rbf take tf_glue's copies in common/glue_math.cuh; block_sum's warp butterfly through tf_common::warp_sum; same SASS on sm_80/86/89/120/121)
 zig/kernels/cuda/common/glue_math.cuh	4e14ab2c200f37d55b3e4cb95a75eb521d702034177a166d8f5ddb2591c7f4af	raw	add hc_mix_term helper shared by Flash Next and Qwen4 HCN up+mix; existing helpers unchanged
-zig/kernels/cuda/lane_gemv.cu	dba5aae94115571ed48933d80f646fff31b2a7da226569867c74a1dc061d2ca2	raw
+zig/kernels/cuda/lane_gemv.cu	a01ad5648c9b3a548bebeccc76496c058a3a191f65a830b256cbcd956da1db76	raw	#6939 step 3: factored group update from common/affine_group.cuh, same SASS on sm_80-121
 zig/kernels/cuda/lfm2.cu	4eab7c34951d9d97e41c9561845ef68a07decb09fddc9a104ba03d980a6302d1	raw
 zig/kernels/cuda/logprob_rows.cuh	ee5711c4cb8656b7aa887ab4aa2b73ec4e8e65fdb5dc5aca8ab21f5ef499a5d2	raw	series patches 02-cuda-rounds.patch; HELD: must be re-qualified by the LW device gates on the 1.1.1 candidate
 zig/kernels/cuda/mma4.cuh	17fc08c5b3bd47162d171af125283e72a841617c23727e2f8333dc9515634565	raw
@@ -53,11 +53,12 @@ zig/kernels/cuda/prefill_attention.cu	f8b8c2ab1de28a01255f43c4afb57594bd4b43ee6b
 zig/kernels/cuda/prefill_attention_rows.cuh	b367a1dba39d5c887000959ff009f310d9ca7d591eeb61c159d78c16ed5e88cf	raw	main 94a9a48d6 (helpers shared with the contract controls, SASS unchanged); #5309: the tile fold's steps moved into prefill_attention.cuh helpers the split passes share, SASS unchanged
 zig/kernels/cuda/probe.cu	94a3118894b3066e0f0f6fc1cfc3c03828d291077cb26c437b62fcc9b177a210	raw	glm-pdl-order's slow writer, planted early reader and glm_pdl::enter() reader
 zig/kernels/cuda/prompt16.cu	d3a32b0a6c93bdb38fb793e11acbf7dd16bbd71cb53cb90374437fac30e127b9	raw	#3252: the lean gate/up SwiGLU pair launch for a dense MLP prompt; current-main carry preserves existing behavior; #7431: add the opt-in Thor NVFP4 to BF16 unpack kernel
-zig/kernels/cuda/qmm.cu	a55a9d00d9097c5f5bd88c8c538a0481fe13b37badd2e3faf4cdde9c86c9f93d	raw
+zig/kernels/cuda/qmm.cu	2ca172efb42a7edba26eea5ab5dcb6622a437f9871875110d655f300f35b8959	raw	#6939 step 3: factored group update from common/affine_group.cuh, same SASS on sm_80-121
 zig/kernels/cuda/common/qmm_frag.cuh	418dce9d64df0b8751c8ca982ae3f93c5fc54e4aecb9a8df3f0780129dcb675a	raw
+zig/kernels/cuda/common/affine_group.cuh	3d68a3851bc16ed7c46d4a18703f5452c55e4864705e73e5e2a062b5898ef621	raw	#6939 step 3: the MLX affine factored group update the lane matmuls share
 zig/kernels/cuda/common/router_tiles.cuh	4821df3837800da846781f4942c6e1239e35742272249df5a0915b37110813f3	raw
 zig/kernels/cuda/common/router_mma.cuh	408d3484ef6958db3b05c511d7cbab8086c6699cfc01bff6d4780468f47c074e	raw	optional weight-first PDL template parameter (PDL_W=false default unchanged)
-zig/kernels/cuda/qmm_group.cu	8780fd710be3ce2f04e53fa1e69eb062809d3bec6391d9bd49983d0588e374d0	raw
+zig/kernels/cuda/qmm_group.cu	693a4536c84bb047e6fc566f1e901667285fee7eaf31e52c6e30ddee70223198	raw	#6939 step 3: factored group update from common/affine_group.cuh, same SASS on sm_80-121
 zig/kernels/cuda/qmm_prefill.cu	1d2ba21f6340872568ed78ec99de6a1437b31c13a2d85cbe1f6b0421173165eb	raw	#2825 hoists copy addresses before the K loop; copy order and math match prefill_kernel; #4951 gives only the two-stage 2x4 tile a two-CTA launch bound, same math; #5763: full specialization limits only 2x4 stages2; generic declaration/body restored to main
 zig/kernels/cuda/qmmf.cu	0e6a16bcca8885dcedc0b435bed01a22cc64baee85f07bc2816f06fb89056a2e	raw	main ec76abd45 (128-row BF16 prompt tile, bytes unchanged), c3acc3466 (K32 staging, bytes unchanged), e32de56c6 (#2721: tf_qmmf_native_fp4_check and the e2m1 pair decode behind -Dnative-fp-decode; default builds byte-identical); dependent decode launches: weights load before griddepcontrol.wait (TF_QMMF_WFIRST), Lane.pdl; TF_FLASHNEXT_FUSED_SPLIT (fused instances at row tiles 16 and 32; off keeps main's kernels); #4515 (opt-in grouped same-input projections preserving each split-K and K-slice order; device gate unchecked); #4533 TF_QMMF_HALF_BN adds FP4/FP8/FP8G 32-column instances, default off; #3131 (grouped NVFP4 QKVG and gate/up decode launches); qmmf FP4/MXFP8 prompt tiles, FP4 fused-split/shared-down, shared gate/up matmulMany
 zig/kernels/cuda/qwen_bytehinge.cuh	9eec0654d9639914c7e7f01862326f335626b5c725120b58efe38a5cfe2b9251	raw	#6086: lossless Qwen BF16 embedding storage and row lookup
