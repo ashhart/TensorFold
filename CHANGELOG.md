@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- cuda: share the k32 register ring with NVFP4 NZ5 block-32 gate-up decode (RFC #6939 step 1) (#11021). Thanks to @jschmied.
+
 - Add opt-in lossless active-stream KV SSD spill (TF_ACTIVE_KV_SSD_SPILL) and incremental single-victim allocator pressure recovery (#10994).
 
 - Build: renamed the duplicate `test-qwen4-stream-capacity-host` step in `zig/build/qwen4.zig` to `test-qwen4-capacity-estimates-host` so `zig build` configuration succeeds on `main` (#11054).
