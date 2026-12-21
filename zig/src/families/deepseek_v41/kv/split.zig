@@ -148,9 +148,15 @@ pub fn historyIndex(t: u32, psh: u32, world: u32) u32 {
     return (((t >> @intCast(psh)) / world) << @intCast(psh)) | (t & mask);
 }
 
-/// TF_DSV41_KV_SPLIT_HISTORY=1: a prefill union under the cap sends the owned rows; no plan, no host sync.
+/// TF_DSV41_KV_SPLIT_HISTORY=0/1: prefill union under cap sends owned rows on GPU; no host sync (default on).
 pub fn historyOn() !bool {
-    return @import("sys").environment.read(bool, "TF_DSV41_KV_SPLIT_HISTORY", false);
+    return @import("sys").environment.read(bool, "TF_DSV41_KV_SPLIT_HISTORY", true);
+}
+
+/// True when TF_DSV41_KV_SPLIT_HISTORY was explicitly set in the environment (non-blank).
+pub fn historyExplicit() bool {
+    const raw = @import("sys").environment.rawText("TF_DSV41_KV_SPLIT_HISTORY") orelse return false;
+    return std.mem.trim(u8, raw, " \t").len > 0;
 }
 
 comptime {

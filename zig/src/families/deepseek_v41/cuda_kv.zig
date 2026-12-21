@@ -239,12 +239,13 @@ pub const Kv = struct {
             k.x = try kv.split.Exchange.init(comm, k.ops.kernels(), try kv.split.compactMode());
             if ((try kv.split.dedupOn())) try k.initDedup(d, cfg.index_topk);
             if (k.x.compact != .off) try k.initAgree(d, cfg.index_topk);
-            if ((try kv.split.historyOn())) {
-                if (runner.kernels.ops.kv_hist == null) {
-                    if (!quiet) std.log.err("[tensorfold] TF_DSV41_KV_SPLIT_HISTORY=1: the kvsplit fatbin has no history kernels (rebuild it)", .{});
+            if (try kv.split.historyOn()) {
+                if (runner.kernels.ops.kv_hist != null) {
+                    k.hist = true;
+                } else if (kv.split.historyExplicit()) {
+                    if (!quiet) std.log.err("[tensorfold] TF_DSV41_KV_SPLIT_HISTORY=1: kvsplit lacks history kernels", .{});
                     return error.MissingKernel;
                 }
-                k.hist = true;
             }
         }
         return k;
