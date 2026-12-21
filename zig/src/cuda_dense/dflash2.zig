@@ -55,7 +55,7 @@ pub fn Drafter(comptime R: type) type {
             x.graph = try dw.loadOwn(gpa, .{ .source = .{ .ptr = &x.file, .getFn = tensor }, .names = x.file.names.keys() }, c);
             errdefer x.graph.deinit();
             const e = b.e;
-            x.ops = try draft_ops.Ops.init(gpa, .{ .d = b.d, .s = e.s, .k = e.k, .embed = e.w.embed, .head = R.head(e.w), .hidden = g.hidden, .vocab = g.vocab }, &x.graph, backend.round_rows, form.mode);
+            x.ops = try draft_ops.Ops.init(gpa, .{ .d = b.d, .s = e.s, .k = .{ .lane = &e.k.lane, .norms = &e.k.norms, .embed = &e.k.embed, .silu_mul = e.k.silu_mul }, .embed = e.w.embed, .head = R.head(e.w), .hidden = g.hidden, .vocab = g.vocab }, &x.graph, backend.round_rows, form.mode);
             errdefer x.ops.deinit();
             const inner = try Inner.init(gpa, x.ops.ops(), &x.graph, .{ .ptr = x, .taps = taps, .cache = cache }, c.depth(), step_ms, backend.round_rows);
             x.inner = priced(inner, c);
