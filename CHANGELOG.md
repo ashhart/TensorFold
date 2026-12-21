@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Prompt cache: auto-size DeepSeek-V4.1 Metal prefix cache by default and advertise active internal caches across Metal and HIP
+
 - Prompt cache: enable default-on auto-sized prefix caching for native Qwen3.5-2B Metal and CPU serving
 
 - Add opt-in lossless active-stream KV SSD spill (TF_ACTIVE_KV_SSD_SPILL) and incremental single-victim allocator pressure recovery (#10994).
