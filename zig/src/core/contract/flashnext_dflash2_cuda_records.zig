@@ -40,6 +40,9 @@ pub const cuda = [_]C{
 pub const cuda_132 = [_]registry.Override{
     .{ .name = "flashnext_dflash2 tf_fn_df2_attend_merge", .usage = usageOf(32, .{ 56, 54, 51, 53, 53 }, 0) },
     .{ .name = "flashnext_dflash2 tf_fn_df2_ctx_kv", .usage = usageOf(32, .{ 36, 34, 36, 42, 42 }, 512) },
+    .{ .name = "flashnext_dflash2 tf_fn_df2_walk", .usage = usageOf(256, .{ 31, 34, 34, 36, 36 }, 516) },
+    .{ .name = "flashnext_dflash2 tf_fn_df2_walk_sampled", .usage = usageOf(256, .{ 32, 38, 38, 38, 38 }, 516) },
+    .{ .name = "flashnext_dflash2 tf_fn_df2_ctx_kv_batch", .usage = usageOf(32, .{ 42, 44, 42, 52, 52 }, 512) },
 };
 
 /// No nvcc 13.3 overrides recorded yet; nvcc 13.3 reuses nvcc 13.2 until updated symbols are measured.
