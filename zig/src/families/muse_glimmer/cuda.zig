@@ -22,5 +22,6 @@ test {
     _ = @import("cuda_parity_test.zig");
     _ = @import("cuda_e2e_test.zig");
     _ = @import("cuda_q4_test.zig");
+    _ = @import("cuda_kept_test.zig");
 }
 pub const tree = @import("cuda_tree.zig");
