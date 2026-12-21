@@ -226,7 +226,7 @@ pub fn poolFromEnv(limit: i64, world: u32) !?block.Pool {
     const ko = try kvs.optionsFromEnv(@intCast(limit), world);
     if (!(force orelse (ko != null))) return null;
     const pages = @divExact(limit, block.Pool.page);
-    const split = if (ko) |k| k.split else try envOn("TF_DSV41_KV_SPLIT", false);
+    const split = if (ko) |k| k.split else try kvs.splitFromEnv(@intCast(world));
     return .{
         .comp_pages = if (split) @divExact(pages, 2) + 2 else pages + 1,
         .ik_pages = pages + 1,

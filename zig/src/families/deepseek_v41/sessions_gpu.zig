@@ -38,8 +38,8 @@ pub const Options = struct {
     staging_mib: u32 = 128,
     skip_covered: bool = false,
     delta: bool = false,
-    /// TF_DSV41_SESSION_SLOTS=1: the store with several live slots too (default off)
-    several: bool = false,
+    /// TF_DSV41_SESSION_SLOTS (default 1): keep prefix-cache sessions active with several live slots too.
+    several: bool = true,
 };
 
 fn flag(name: [:0]const u8) !bool {
@@ -73,7 +73,7 @@ pub fn optionsFromEnv() !Options {
     o.staging_mib = try @import("sys").environment.read(u32, "TF_DSV41_SESSION_STAGING_MIB", o.staging_mib);
     o.skip_covered = try flag("TF_DSV41_SESSION_SKIP_COVERED");
     o.delta = try flag("TF_DSV41_SESSION_DELTA");
-    o.several = try flag("TF_DSV41_SESSION_SLOTS");
+    o.several = try @import("sys").environment.read(bool, "TF_DSV41_SESSION_SLOTS", o.several);
     return o;
 }
 

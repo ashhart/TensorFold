@@ -34,6 +34,7 @@ const dspark_rows = @import("dspark_rows.zig");
 const dspark_slots = @import("dspark_slots.zig");
 const l2pf_mod = @import("l2pf.zig");
 const iface = @import("draft/iface.zig");
+const kv_auto = @import("kv_pool_auto.zig");
 const cuda_stage = @import("cuda_stage.zig");
 const stage = @import("stage_range.zig");
 /// The files `boot` opens under TF_DSV41_ASSETS, and the refusal that names them when it is unset (serve_engine.zig).
@@ -53,6 +54,9 @@ pub const Options = struct {
     layers: ?[]const u32 = null,
     /// the server's --prompt-cache-gib on rank 0: every rank's resident limit (session_budget.zig)
     prompt_cache_gib: ?f64 = null,
+    context: ?i64 = null,
+    lanes: u32 = 1,
+    lanes_fixed: bool = false,
     bound: ?*const @import("core").checkpoint_identity.Bound = null,
     stage_rank: ?stage.Rank = null,
     /// TP=1 or TP=2 front stage (layers 0..31 + embedding, CED prefill + graphed decode) feeding a Metal tail
@@ -250,7 +254,10 @@ pub const Model = struct {
         if (prepared_boot) |*b| try b.check(try prepared.keyFor(&m.cfg, m.tcfg.rank, world, blocks, o.drafts));
         m.pl = try cuda_stage.buildPlan(gpa, &m.cfg, &m.pack, m.tcfg.rank, world, blocks, o, float_linear);
         try load.admitPlan(io, &m.cfg, &m.pack, &m.pl);
-        m.weights = .{ .gpa = gpa, .digest = false }; // no weights check reads the digests here (load.zig)
+        const ex_on = try ex_stacks.enabledFor(m.cfg.format);
+        const fi_on = try forms_inplace.enabledFor(m.cfg.format);
+        const lazy_on = try longpf.lazyFor();
+        m.weights = .{ .gpa = gpa, .digest = false, .pair_stacks = ex_on };
         // TF_DSV41_PREPARED (prepared.zig): each layer's host images read back instead of rebuilt from the pack
         if (prepared_boot == null and !cuda_stage.isStaged(o)) cache = try prepared.Cache.fromEnv(gpa, io, &m.pack, try prepared.keyFor(&m.cfg, m.tcfg.rank, world, blocks, o.drafts));
         var t_build: i96 = 0;
@@ -314,8 +321,16 @@ pub const Model = struct {
         if (m.cfg.tfq6_moe) {
             try m.kernels.loadTfq6Moe(gpa, io, &m.driver, pack_dir, m.cfg.layers, m.cfg.experts, m.cfg.hidden, m.cfg.expert_width, m.cfg.topk);
         }
+        const Ready = struct {
+            fn wait(c: @TypeOf(comm)) !void {
+                try c.barrier();
+            }
+        };
+        try load_cache.finishAfter(.{comm}, Ready.wait);
+        boot_mem.trimHeap();
         tr.step("weights", cuda.usage(false));
-        m.aot = try cuda.aot.Set.load(gpa, io, &m.driver, m.ctx.device, try std.fs.path.join(a, &.{ assets, asset_names.aot }));
+        const aot_dir = try std.fs.path.join(a, &.{ assets, asset_names.aot });
+        m.aot = try cuda_stage.loadAot(gpa, io, &m.driver, m.ctx.device, aot_dir);
         try @import("aot_trace.zig").attach(gpa, io, &m.aot, @import("aot_trace.zig").pathFromEnv());
         m.widths = try gate_forward.widths(a, &m.weights, &m.pl);
         m.runner = .{ .gpa = gpa, .d = &m.driver, .stream = m.stream, .kernels = &m.kernels, .triton = &m.aot, .weights = &m.weights };
@@ -327,33 +342,9 @@ pub const Model = struct {
         m.f = fwd.Forward.init(gpa, &m.cfg, &m.widths, .{ .world = world, .rank = m.tcfg.rank, .expert_topp = topp, .r1 = r1, .taps = o.drafts, .front_stage = o.front_stage }, &m.runner, comm);
         try @import("engine_hooks.zig").open(&m.f); // the forward's later-layer hooks and prefill state
         cuda_stage.configureForward(&m.f, backbone, o);
-        // the rope tables cover the limit + a prefill segment (the assets' rope.bin)
-        if (try contextEnv()) |c| {
-            m.f.opts.limit = c;
-            m.f.opts.rope_rows = c + 4096;
-        }
         try @import("serve_knobs_apply.zig").apply(&m.f, a, io, m.tcfg.rank);
-        try @import("cuda_format.zig").checkKnobs(&m.cfg, m.f.opts, (try l2pf_mod.settings(m.f.opts)).mode != .off, try ex_stacks.enabled(), try forms_inplace.enabled());
-        m.slots = try slots_mod.countFromEnv();
-        const pool_opts = try kvs.optionsFromEnv(@intCast(m.f.opts.limit), world);
-        // TF_CUDA_CARVEOUT=1: the pool's family tensors in the display carveout first; refused without a pool
-        m.carve = try kvs.openCarveout(gpa, &m.driver, pool_opts != null, @import("sys").environment.Process{});
-        if (pool_opts) |ko_| {
-            var ko = ko_;
-            ko.slots = m.slots;
-            ko.carve = m.carve;
-            // the long-prompt stream scratch the buffer plan will hold (not in the measured terms)
-            ko.resident = if ((try longpf.lazyEnv())) 0 else @import("serve_knobs.zig").streamScratch(&m.cfg, m.f.opts.limit, m.f.opts.prefill_rows);
-            // TF_DSV41_PF_4K / _PF_TBO: the prefill workspace a long prompt allocates, priced on top of the worst point
-            if (o.own_prefill) ko.workspace = try @import("forward_prefill.zig").workspaceBytes(&m.f, @intCast(m.f.opts.prefill_rows));
-            // TF_DSV41_PREFILL=cone: its stash ring (the cone's rows, not replay's 128) on top of the same worst point
-            ko.workspace = @import("forward_prefill_cone.zig").bootWorkspace(&m.f, ko.workspace);
-            tr.step("forward", cuda.usage(false));
-            m.boot_check = try kvs.bootCheck(gpa, &m.ctx, &m.cfg, ko, m.tcfg.rank, world);
-            m.f.kv = try kvs.Kv.init(gpa, &m.driver, &m.ctx, &m.cfg, ko, &m.runner, comm);
-            m.f.opts.pool = try m.f.kv.?.options();
-            tr.step("kv pool", cuda.usage(false));
-        }
+        const env_ctx = try contextEnv();
+        try kv_auto.bootSetup(m, gpa, io, assets, asset_names.rope, env_ctx, o, ex_on, fi_on, lazy_on, world, comm, &tr);
         try cuda_stage.validateRuntime(o, m.slots, m.f.opts.limit, m.f.kv != null);
         // the buffer plan: every window up to the prefill rows (a verify window is at most a block + 1), DSpark's too
         var buckets: [64]u32 = undefined;
@@ -371,14 +362,11 @@ pub const Model = struct {
         const group = if (slot_drafts) try dspark_rows.groupFromEnv(m.cfg.dspark_block) else 1;
         if (slot_drafts) try dspark_slots.SlotPass.plan(m.f.arena.allocator(), &m.f, &bp, m.slots, group);
         if (m.f.kv) |k| try k.bind(&m.runner, &bp);
-        // TF_DSV41_STREAM_LAZY: the stream top-k's scratch out of the plan, allocated by the prompts that stream
-        if ((try longpf.lazyEnv())) if (bp.sizes.fetchOrderedRemove(longpf.lazy_role)) |kv| {
+        if (lazy_on) if (bp.sizes.fetchOrderedRemove(longpf.lazy_role)) |kv| {
             pf.state(&m.f).long.lazy = .{ .bytes = kv.value };
         };
-        // TF_DSV41_EX_STACKS=1: the experts' suh / svh stacks read where the weights hold them (no second copy)
-        if ((try ex_stacks.enabled())) _ = try ex_stacks.bind(&m.runner, &m.weights, &bp);
-        // TF_DSV41_FORMS_INPLACE=1: the dense forms over their trellis (not a second copy), unless a program reads it
-        if ((try forms_inplace.enabled())) {
+        if (ex_on) _ = try ex_stacks.bind(&m.runner, &m.weights, &bp);
+        if (fi_on) {
             const ws = &pf.state(&m.f).k4ws.plan;
             _ = try forms_inplace.bind(gpa, &m.runner, &m.weights, if (ws.*) |*w| &.{ &bp, w } else &.{&bp});
         }
@@ -450,12 +438,7 @@ pub const Model = struct {
         if (m.dev_arena) |x| x.endBoot(m.tcfg.rank); // TF_DSV41_ARENA=pack: boot's buffers in, the rest as before
         // the boot check on the boot's own figures: what it took, the dip below idle, the hard floor
         if (m.boot_check) |b| try kvs.afterBoot(b);
-        const Ready = struct {
-            fn wait(c: @TypeOf(comm)) !void {
-                try c.barrier();
-            }
-        };
-        try load_cache.finishAfter(.{comm}, Ready.wait);
+        if (world > 1) try comm.barrier();
     }
 
     /// Several live slots: the stacked roles' bases, the row runner, the followers' row ops; one-slot graphs off.
