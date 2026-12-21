@@ -347,7 +347,7 @@ def test_cuda_dockerfile_enforces_sig_before_checksum_nonroot_and_healthcheck():
 
     sig_pos = text.find("openssl pkeyutl -verify")
     sha_pos = text.find('sha256sum -c "$a.sha256"')
-    tar_pos = text.find('tar -xzf "$a"')
+    tar_pos = text.find('tar --no-same-owner --no-same-permissions -xzf "$a"')
     assert sig_pos != -1 and sha_pos != -1 and tar_pos != -1
     assert sig_pos < sha_pos < tar_pos, "Ed25519 signature must precede sha256sum -c and tar extraction"
     assert "packaging/runtime-trust.json" in text

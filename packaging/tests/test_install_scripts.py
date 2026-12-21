@@ -44,10 +44,18 @@ class RedirectAwareHandler(SimpleHTTPRequestHandler):
         return
 
 
+def _find_openssl3() -> str | None:
+    for cand in (shutil.which("openssl"), "/opt/homebrew/opt/openssl@3/bin/openssl", "/opt/homebrew/bin/openssl", "/usr/local/opt/openssl@3/bin/openssl", "/usr/bin/openssl"):
+        if cand and Path(cand).is_file() and re.match(r"^OpenSSL (1\.1\.1|[3-9]\.|[1-9][0-9]\.)", subprocess.run([cand, "version"], capture_output=True, text=True).stdout):
+            return cand
+    return None
+
+
 def build_archive(dest_dir: Path, version: str, platform: str, lib_name: str, *,
                   bad_sha: bool = False, wrong_sum_name: bool = False,
                   traversal_entry: bool = False, symlink_entry: bool = False,
-                  hardlink_entry: bool = False, with_dsv41: bool = False) -> Path:
+                  hardlink_entry: bool = False, with_dsv41: bool = False,
+                  sign_key: Path | None = None) -> Path:
     """Create a synthetic release .tar.gz and companion .sha256 matching package.sh layout."""
     tag_dir = dest_dir / f"v{version}"
     tag_dir.mkdir(parents=True, exist_ok=True)
@@ -98,7 +106,13 @@ def build_archive(dest_dir: Path, version: str, platform: str, lib_name: str, *,
     if bad_sha:
         digest = ("0" if digest[0] != "0" else "f") + digest[1:]
     recorded_name = "other-archive.tar.gz" if wrong_sum_name else archive_name
-    (tag_dir / f"{archive_name}.sha256").write_text(f"{digest}  {recorded_name}\n", encoding="utf-8")
+    sum_path = tag_dir / f"{archive_name}.sha256"
+    sum_path.write_text(f"{digest}  {recorded_name}\n", encoding="utf-8")
+    if sign_key is not None and (ossl := _find_openssl3()):
+        payload = tag_dir / f"{archive_name}.payload"
+        payload.write_bytes(b"tensorfold-native-checksum-v1\n" + sum_path.read_bytes())
+        subprocess.run([ossl, "pkeyutl", "-sign", "-inkey", str(sign_key), "-rawin", "-in", str(payload), "-out", str(tag_dir / f"{archive_name}.sha256.sig")], check=True, capture_output=True)
+        payload.unlink(missing_ok=True)
     return archive_path
 
 
@@ -135,7 +149,7 @@ def make_mock_env(root: Path, *, os_name: str, arch_name: str,
     tool_dir.mkdir(parents=True, exist_ok=True)
     needed = ("awk", "basename", "cat", "chmod", "cp", "curl", "dirname", "find",
               "grep", "head", "id", "mkdir", "mktemp", "mv", "rm", "sed", "sh",
-              "sha256sum", "shasum", "tar", "tr", "wc", "gzip")
+              "sha256sum", "shasum", "tar", "tr", "wc", "gzip", "python3")
     for name in needed:
         if name in omit_tools or (shim_dir / name).exists():
             continue
@@ -144,6 +158,8 @@ def make_mock_env(root: Path, *, os_name: str, arch_name: str,
             link = tool_dir / name
             if not link.exists():
                 link.symlink_to(found)
+    if "openssl" not in omit_tools and (ossl := _find_openssl3()) and not (tool_dir / "openssl").exists():
+        (tool_dir / "openssl").symlink_to(ossl)
 
     tmp_dir = root / "tmp"
     tmp_dir.mkdir(parents=True, exist_ok=True)
@@ -175,25 +191,22 @@ class InstallShellTests(unittest.TestCase):
         self.root = Path(self.tmp.name)
         self.web_root = self.root / "www"
         self.web_root.mkdir()
+        self.priv_key, self.pub_key = self.root / "test-priv.pem", self.root / "test-pub.pem"
+        ossl = _find_openssl3()
+        if not ossl:
+            self.skipTest("OpenSSL 3+ required for Ed25519 signing")
+        subprocess.run([ossl, "genpkey", "-algorithm", "ED25519", "-out", str(self.priv_key)], check=True, capture_output=True)
+        subprocess.run([ossl, "pkey", "-in", str(self.priv_key), "-pubout", "-out", str(self.pub_key)], check=True, capture_output=True)
         self.requests: list[str] = []
         self.redirects = {
-            "/redir-ok/": lambda rest: f"/{rest}",
-            "/redir-ext/": lambda rest: f"http://example.com/{rest}",
+            "/redir-ok/": lambda rest: f"/{rest}", "/redir-ext/": lambda rest: f"http://example.com/{rest}",
             "/redir-spoof/": lambda rest: f"http://127.0.0.1.example.test:8080/{rest}",
-            "/redir-port/": lambda rest: f"http://127.0.0.1:9/{rest}",
-            "/redir-loop/": lambda rest: f"/redir-loop/{rest}",
+            "/redir-port/": lambda rest: f"http://127.0.0.1:9/{rest}", "/redir-loop/": lambda rest: f"/redir-loop/{rest}",
         }
-        handler_cls = type(
-            "ScopedHandler",
-            (RedirectAwareHandler,),
-            {"request_paths": self.requests, "redirect_map": self.redirects},
-        )
-        bound_handler = functools.partial(handler_cls, directory=str(self.web_root))
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), bound_handler)
-        self.port = self.server.server_address[1]
-        self.base_url = f"http://127.0.0.1:{self.port}"
-        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
-        self.thread.start()
+        handler_cls = type("ScopedHandler", (RedirectAwareHandler,), {"request_paths": self.requests, "redirect_map": self.redirects})
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(handler_cls, directory=str(self.web_root)))
+        self.base_url = f"http://127.0.0.1:{self.server.server_address[1]}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.addCleanup(self._stop_server)
 
     def _stop_server(self):
@@ -201,7 +214,11 @@ class InstallShellTests(unittest.TestCase):
         self.server.server_close()
 
     def run_installer(self, args: list[str], env: dict[str, str]) -> subprocess.CompletedProcess:
-        return subprocess.run(["sh", str(INSTALL_SH), *args], env=env, capture_output=True, text=True, timeout=30)
+        extra = ["--public-key", str(self.pub_key)] if "--public-key" not in args else []
+        return subprocess.run(["sh", str(INSTALL_SH), *extra, *args], env=env, capture_output=True, text=True, timeout=30)
+
+    def build_signed(self, version: str, platform: str, lib_name: str, **kwargs) -> Path:
+        return build_archive(self.web_root, version, platform, lib_name, sign_key=self.priv_key, **kwargs)
 
     def test_shell_syntax_hygiene_and_help(self):
         text = INSTALL_SH.read_text(encoding="utf-8")
@@ -226,8 +243,8 @@ class InstallShellTests(unittest.TestCase):
             self.assertIn(flag, help_res.stdout)
 
     def test_happy_path_linux_cuda_install_and_upgrade(self):
-        build_archive(self.web_root, "1.4.4", "linux-x86_64", "libtfgrammar.so")
-        build_archive(self.web_root, "1.4.5", "linux-x86_64", "libtfgrammar.so")
+        self.build_signed("1.4.4", "linux-x86_64", "libtfgrammar.so")
+        self.build_signed("1.4.5", "linux-x86_64", "libtfgrammar.so")
         prefix = self.root / "custom-prefix"
         env = make_mock_env(self.root, os_name="Linux", arch_name="x86_64", gpu_mode="cuda", driver_ver="580.95.05")
         res = self.run_installer(
@@ -253,7 +270,7 @@ class InstallShellTests(unittest.TestCase):
         self.assertEqual(list((self.root / "tmp").glob("tensorfold-install.*")), [])
 
     def test_happy_path_macos_arm64_shasum_fallback_and_latest(self):
-        build_archive(self.web_root, "1.4.5", "macos-arm64", "libtfgrammar.dylib")
+        self.build_signed("1.4.5", "macos-arm64", "libtfgrammar.dylib")
         (self.web_root / "latest").write_text("v1.4.5\n", encoding="utf-8")
         prefix = self.root / "mac-bin"
         omit = ("sha256sum",) if shutil.which("shasum") else ()
@@ -271,7 +288,7 @@ class InstallShellTests(unittest.TestCase):
         )
         for os_name, arch_name, gpu_mode, platform, lib_name in cases:
             with self.subTest(platform=platform):
-                build_archive(self.web_root, "1.4.8", platform, lib_name, with_dsv41=True)
+                self.build_signed("1.4.8", platform, lib_name, with_dsv41=True)
                 prefix = self.root / f"dsv41-{platform}"
                 env = make_mock_env(self.root, os_name=os_name, arch_name=arch_name, gpu_mode=gpu_mode)
                 res = self.run_installer(["--version", "1.4.8", "--prefix", str(prefix), "--base-url", self.base_url, "--yes"], env)
@@ -322,7 +339,7 @@ class InstallShellTests(unittest.TestCase):
         self.assertIn("R580+", res_old.stderr)
 
     def test_kfd_device_detection_and_explicit_cuda_override_on_rocm_host(self):
-        build_archive(self.web_root, "1.4.4", "linux-x86_64", "libtfgrammar.so")
+        self.build_signed("1.4.4", "linux-x86_64", "libtfgrammar.so")
         env_kfd = make_mock_env(self.root, os_name="Linux", arch_name="x86_64", gpu_mode="cpu", kfd_present=True)
         res_kfd = self.run_installer(["--version", "1.4.4", "--prefix", str(self.root / "kfd-deny"), "--base-url", self.base_url], env_kfd)
         self.assertNotEqual(res_kfd.returncode, 0)
@@ -332,19 +349,12 @@ class InstallShellTests(unittest.TestCase):
         self.assertEqual(self.requests, [])
 
         prefix_kfd = self.root / "kfd-cuda-stage"
-        res_stage_kfd = self.run_installer(
-            ["--backend", "cuda", "--version", "1.4.4", "--prefix", str(prefix_kfd), "--base-url", self.base_url],
-            env_kfd,
-        )
+        res_stage_kfd = self.run_installer(["--backend", "cuda", "--version", "1.4.4", "--prefix", str(prefix_kfd), "--base-url", self.base_url], env_kfd)
         self.assertEqual(res_stage_kfd.returncode, 0, res_stage_kfd.stderr + res_stage_kfd.stdout)
         self.assertTrue((prefix_kfd / "tensorfold").is_file())
 
-        env_rocm_kfd = make_mock_env(self.root, os_name="Linux", arch_name="x86_64", gpu_mode="rocm",
-                                     rocm_gfx="gfx1201", kfd_present=True)
-        res_stage_rocm = self.run_installer(
-            ["--dry-run", "--backend", "cuda", "--version", "1.4.4", "--prefix", str(self.root / "rocm-cuda-dry")],
-            env_rocm_kfd,
-        )
+        env_rocm_kfd = make_mock_env(self.root, os_name="Linux", arch_name="x86_64", gpu_mode="rocm", rocm_gfx="gfx1201", kfd_present=True)
+        res_stage_rocm = self.run_installer(["--dry-run", "--backend", "cuda", "--version", "1.4.4", "--prefix", str(self.root / "rocm-cuda-dry")], env_rocm_kfd)
         self.assertEqual(res_stage_rocm.returncode, 0, res_stage_rocm.stderr)
         self.assertIn("tensorfold-1.4.4-linux-x86_64.tar.gz", res_stage_rocm.stdout)
 
@@ -355,14 +365,14 @@ class InstallShellTests(unittest.TestCase):
 
     def test_sha256_mismatch_and_filename_mismatch_refused_without_partial_files(self):
         env = make_mock_env(self.root, os_name="Linux", arch_name="x86_64", gpu_mode="cuda")
-        build_archive(self.web_root, "1.4.4", "linux-x86_64", "libtfgrammar.so", bad_sha=True)
+        self.build_signed("1.4.4", "linux-x86_64", "libtfgrammar.so", bad_sha=True)
         prefix_a = self.root / "bad-sha"
         res_a = self.run_installer(["--version", "1.4.4", "--prefix", str(prefix_a), "--base-url", self.base_url], env)
         self.assertNotEqual(res_a.returncode, 0)
         self.assertIn("SHA-256 mismatch", res_a.stderr)
         self.assertFalse(prefix_a.exists())
 
-        build_archive(self.web_root, "1.4.5", "linux-x86_64", "libtfgrammar.so", wrong_sum_name=True)
+        self.build_signed("1.4.5", "linux-x86_64", "libtfgrammar.so", wrong_sum_name=True)
         prefix_b = self.root / "bad-name"
         res_b = self.run_installer(["--version", "1.4.5", "--prefix", str(prefix_b), "--base-url", self.base_url], env)
         self.assertNotEqual(res_b.returncode, 0)
@@ -378,7 +388,7 @@ class InstallShellTests(unittest.TestCase):
         )
         for ver, flags, expected_err in cases:
             with self.subTest(version=ver, flags=flags):
-                build_archive(self.web_root, ver, "linux-x86_64", "libtfgrammar.so", **flags)
+                self.build_signed(ver, "linux-x86_64", "libtfgrammar.so", **flags)
                 prefix = self.root / f"bad-tar-{ver}"
                 res = self.run_installer(["--version", ver, "--prefix", str(prefix), "--base-url", self.base_url], env)
                 self.assertNotEqual(res.returncode, 0, res.stdout)
@@ -386,35 +396,24 @@ class InstallShellTests(unittest.TestCase):
                 self.assertFalse(prefix.exists())
 
     def test_redirect_policy_permits_same_loopback_and_refuses_escape(self):
-        build_archive(self.web_root, "1.4.4", "linux-x86_64", "libtfgrammar.so")
+        self.build_signed("1.4.4", "linux-x86_64", "libtfgrammar.so")
         env = make_mock_env(self.root, os_name="Linux", arch_name="x86_64", gpu_mode="cuda")
 
         ok_prefix = self.root / "redir-ok-bin"
-        res_ok = self.run_installer(
-            ["--version", "1.4.4", "--prefix", str(ok_prefix), "--base-url", f"{self.base_url}/redir-ok"],
-            env,
-        )
+        res_ok = self.run_installer(["--version", "1.4.4", "--prefix", str(ok_prefix), "--base-url", f"{self.base_url}/redir-ok"], env)
         self.assertEqual(res_ok.returncode, 0, res_ok.stderr + res_ok.stdout)
         self.assertTrue((ok_prefix / "tensorfold").is_file())
 
-        for route, needle in (
-            ("redir-ext", "Refusing insecure HTTP URL"),
-            ("redir-spoof", "Refusing"),
-            ("redir-port", "permitted loopback authority"),
-            ("redir-loop", "Too many redirects"),
-        ):
+        for route, needle in (("redir-ext", "Refusing insecure HTTP URL"), ("redir-spoof", "Refusing"), ("redir-port", "permitted loopback authority"), ("redir-loop", "Too many redirects")):
             with self.subTest(route=route):
                 prefix = self.root / f"bad-{route}"
-                res = self.run_installer(
-                    ["--version", "1.4.4", "--prefix", str(prefix), "--base-url", f"{self.base_url}/{route}"],
-                    env,
-                )
+                res = self.run_installer(["--version", "1.4.4", "--prefix", str(prefix), "--base-url", f"{self.base_url}/{route}"], env)
                 self.assertNotEqual(res.returncode, 0)
                 self.assertIn(needle, res.stderr)
                 self.assertFalse(prefix.exists())
 
     def test_dry_run_and_path_rc_idempotency_with_apostrophe_backslash_and_fish(self):
-        build_archive(self.web_root, "1.4.4", "linux-x86_64", "libtfgrammar.so")
+        self.build_signed("1.4.4", "linux-x86_64", "libtfgrammar.so")
         home_dir = self.root / "fake-home"
         home_dir.mkdir(parents=True, exist_ok=True)
         prefix = self.root / "opt's\\bin"

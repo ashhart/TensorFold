@@ -4,9 +4,11 @@ set -eu
 
 TF_DEFAULT_BASE_URL="https://github.com/ashhart/TensorFold/releases/download"
 TF_DEFAULT_API_URL="https://api.github.com/repos/ashhart/TensorFold/releases/latest"
+TF_RELEASE_PUBKEY_B64="MCowBQYDK2VwAyEA80FFo6a9/NXHNX9zBV3/2tM9AbC//mShbseG74mkkGw="
 TF_VERSION=""
 TF_PREFIX=""
 TF_BASE_URL="$TF_DEFAULT_BASE_URL"
+TF_PUBLIC_KEY_FILE=""
 TF_REQUESTED_BACKEND="auto"
 TF_DRY_RUN=0
 TF_YES=0
@@ -55,7 +57,8 @@ Options:
   --yes, -y           Run non-interactively
   --modify-path       Append the install directory to your shell profile if missing
   --no-modify-path    Never edit shell profile files; only print PATH instructions
-  --base-url <url>    Override release base URL (HTTPS only, or http://127.0.0.1:... for tests)
+  --base-url <url>    Override release base URL (HTTPS or http://127.0.0.1:...; verified by release key)
+  --public-key <pem>  Override embedded Ed25519 release public key PEM (for mirrors/tests)
   --help, -h          Show this help text
 USAGE
 }
@@ -76,6 +79,8 @@ parse_args() {
             --prefix=*) TF_PREFIX=${1#--prefix=}; [ -n "$TF_PREFIX" ] || { printf '[error] Missing value for --prefix\n' >&2; exit 2; }; shift ;;
             --base-url) require_value "$@"; TF_BASE_URL=$2; shift 2 ;;
             --base-url=*) TF_BASE_URL=${1#--base-url=}; [ -n "$TF_BASE_URL" ] || { printf '[error] Missing value for --base-url\n' >&2; exit 2; }; shift ;;
+            --public-key) require_value "$@"; TF_PUBLIC_KEY_FILE=$2; shift 2 ;;
+            --public-key=*) TF_PUBLIC_KEY_FILE=${1#--public-key=}; [ -n "$TF_PUBLIC_KEY_FILE" ] || { printf '[error] Missing value for --public-key\n' >&2; exit 2; }; shift ;;
             --backend) require_value "$@"; TF_REQUESTED_BACKEND=$2; shift 2 ;;
             --backend=*) TF_REQUESTED_BACKEND=${1#--backend=}; [ -n "$TF_REQUESTED_BACKEND" ] || { printf '[error] Missing value for --backend\n' >&2; exit 2; }; shift ;;
             --dry-run) TF_DRY_RUN=1; shift ;;
@@ -102,32 +107,20 @@ validate_url() {
     case "$tf_u" in ''|*[!A-Za-z0-9._~:/?%\&=+-]*) die "Refusing URL with invalid or unsafe characters." ;; esac
     case "$tf_u" in
         https://*)
-            tf_rest=${tf_u#https://}
-            tf_auth=${tf_rest%%/*}
-            tf_auth=${tf_auth%%\?*}
+            tf_rest=${tf_u#https://}; tf_auth=${tf_rest%%/*}; tf_auth=${tf_auth%%\?*}
             [ -n "$tf_auth" ] || die "Refusing URL with empty host."
-            case "$tf_auth" in
-                *:*) tf_h=${tf_auth%%:*}; tf_p=${tf_auth#*:}; [ -n "$tf_h" ] || die "Refusing URL with empty host."; validate_port "$tf_p" ;;
-            esac
-            TF_HOP_SCHEME="https"
-            TF_HOP_AUTHORITY="$tf_auth"
-            ;;
+            case "$tf_auth" in *:*) tf_h=${tf_auth%%:*}; tf_p=${tf_auth#*:}; [ -n "$tf_h" ] || die "Refusing URL with empty host."; validate_port "$tf_p" ;; esac
+            TF_HOP_SCHEME="https"; TF_HOP_AUTHORITY="$tf_auth" ;;
         http://127.0.0.1|http://127.0.0.1/*|http://127.0.0.1:*)
             [ "$tf_allow_lb" -eq 1 ] || die "Refusing HTTP URL where HTTPS is required."
-            tf_rest=${tf_u#http://}
-            tf_auth=${tf_rest%%/*}
-            tf_auth=${tf_auth%%\?*}
+            tf_rest=${tf_u#http://}; tf_auth=${tf_rest%%/*}; tf_auth=${tf_auth%%\?*}
             case "$tf_auth" in
                 127.0.0.1) ;;
                 127.0.0.1:*) validate_port "${tf_auth#127.0.0.1:}" ;;
                 *) die "Refusing non-loopback HTTP URL." ;;
             esac
-            if [ -n "$tf_pinned_auth" ] && [ "$tf_auth" != "$tf_pinned_auth" ]; then
-                die "Refusing HTTP redirect outside permitted loopback authority ($tf_pinned_auth)."
-            fi
-            TF_HOP_SCHEME="http-loopback"
-            TF_HOP_AUTHORITY="$tf_auth"
-            ;;
+            [ -z "$tf_pinned_auth" ] || [ "$tf_auth" = "$tf_pinned_auth" ] || die "Refusing HTTP redirect outside permitted loopback authority ($tf_pinned_auth)."
+            TF_HOP_SCHEME="http-loopback"; TF_HOP_AUTHORITY="$tf_auth" ;;
         http://*) die "Refusing insecure HTTP URL (only https:// or http://127.0.0.1:... is allowed)." ;;
         *) die "Refusing unsupported URL scheme (only https:// or http://127.0.0.1:... is allowed)." ;;
     esac
@@ -138,13 +131,7 @@ validate_base_url() {
     case "$tf_raw_base" in *\?*|*\&*|*=*) die "Refusing --base-url containing query parameters." ;; esac
     validate_url "$tf_raw_base" 1 ""
     TF_BASE_URL="$tf_raw_base"
-    if [ "$TF_HOP_SCHEME" = "http-loopback" ]; then
-        TF_ALLOW_LOOPBACK=1
-        TF_LOOPBACK_AUTHORITY="$TF_HOP_AUTHORITY"
-    else
-        TF_ALLOW_LOOPBACK=0
-        TF_LOOPBACK_AUTHORITY=""
-    fi
+    if [ "$TF_HOP_SCHEME" = "http-loopback" ]; then TF_ALLOW_LOOPBACK=1; TF_LOOPBACK_AUTHORITY="$TF_HOP_AUTHORITY"; else TF_ALLOW_LOOPBACK=0; TF_LOOPBACK_AUTHORITY=""; fi
 }
 
 resolve_redirect_url() {
@@ -187,12 +174,8 @@ detect_platform() {
             case "$tf_raw_arch" in
                 arm64|aarch64) TF_ARCH="arm64" ;;
                 x86_64|amd64)
-                    if [ "$(sysctl -n sysctl.proc_translated 2>/dev/null || printf 0)" = "1" ]; then
-                        TF_ARCH="arm64"
-                        say_info "Apple Silicon detected under Rosetta; selecting macos-arm64 archive."
-                    else
-                        die "Prebuilt macOS releases require Apple Silicon (arm64); Intel x86_64 is unsupported."
-                    fi ;;
+                    [ "$(sysctl -n sysctl.proc_translated 2>/dev/null || printf 0)" = "1" ] || die "Prebuilt macOS releases require Apple Silicon (arm64); Intel x86_64 is unsupported."
+                    TF_ARCH="arm64"; say_info "Apple Silicon detected under Rosetta; selecting macos-arm64 archive." ;;
                 *) die "Unsupported macOS architecture: $tf_raw_arch" ;;
             esac ;;
         Linux)
@@ -209,15 +192,10 @@ detect_platform() {
 }
 
 detect_gpu() {
-    TF_BACKEND="cpu"
-    TF_GPU_SUMMARY="CPU fallback (no supported GPU runtime detected)"
-    TF_GPU_GUIDANCE=""
-    TF_ROCM_GFX=""
+    TF_BACKEND="cpu"; TF_GPU_SUMMARY="CPU fallback (no supported GPU runtime detected)"; TF_GPU_GUIDANCE=""; TF_ROCM_GFX=""
     if [ "$TF_OS" = "macos" ]; then
         [ "$TF_REQUESTED_BACKEND" = "cuda" ] && die "--backend cuda is supported on Linux only; macOS Apple Silicon uses Metal."
-        TF_BACKEND="metal"
-        TF_GPU_SUMMARY="Apple Silicon Metal"
-        return
+        TF_BACKEND="metal"; TF_GPU_SUMMARY="Apple Silicon Metal"; return
     fi
     if command -v nvidia-smi >/dev/null 2>&1; then
         TF_BACKEND="cuda"
@@ -238,27 +216,20 @@ detect_gpu() {
         return
     fi
     if [ "$TF_REQUESTED_BACKEND" = "cuda" ]; then
-        TF_BACKEND="cuda"
-        TF_GPU_SUMMARY="Linux CUDA requested explicitly via --backend cuda (no local NVIDIA GPU probed)"
-        TF_GPU_GUIDANCE="Runtime inference requires an NVIDIA GPU with driver R580+ (CUDA 13.0) and glibc 2.28+."
-        return
+        TF_BACKEND="cuda"; TF_GPU_SUMMARY="Linux CUDA requested explicitly via --backend cuda (no local NVIDIA GPU probed)"
+        TF_GPU_GUIDANCE="Runtime inference requires an NVIDIA GPU with driver R580+ (CUDA 13.0) and glibc 2.28+."; return
     fi
     tf_kfd_path=${INSTALL_KFD_PATH-/dev/kfd}
     if command -v rocminfo >/dev/null 2>&1 || { [ -n "$tf_kfd_path" ] && [ -e "$tf_kfd_path" ]; }; then
         TF_BACKEND="rocm"
-        if command -v rocminfo >/dev/null 2>&1; then
-            TF_ROCM_GFX=$(rocminfo 2>/dev/null | sed -n 's/.*\(gfx[0-9][0-9][0-9][0-9a-z]*\).*/\1/p' | grep -v '^gfx000$' | head -n 1 || true)
-        fi
+        command -v rocminfo >/dev/null 2>&1 && TF_ROCM_GFX=$(rocminfo 2>/dev/null | sed -n 's/.*\(gfx[0-9][0-9][0-9][0-9a-z]*\).*/\1/p' | grep -v '^gfx000$' | head -n 1 || true)
         TF_GPU_SUMMARY="AMD ROCm (${TF_ROCM_GFX:-/dev/kfd detected})"
-        tf_groups=" $(id -nG 2>/dev/null || true) "
-        tf_missing=""
+        tf_groups=" $(id -nG 2>/dev/null || true) "; tf_missing=""
         case "$tf_groups" in *" render "*) ;; *) tf_missing="render" ;; esac
         case "$tf_groups" in *" video "*) ;; *) tf_missing="${tf_missing:+${tf_missing},}video" ;; esac
         tf_target_gfx=${TF_ROCM_GFX:-gfx1201}
         TF_GPU_GUIDANCE="Prebuilt Linux archives target NVIDIA CUDA only. Build HIP from source: zig build -Dgpu=${tf_target_gfx} -Dhipcc=/opt/rocm/bin/hipcc"
-        if [ -n "$tf_missing" ]; then
-            TF_GPU_GUIDANCE="${TF_GPU_GUIDANCE}. Missing ${tf_missing} group(s): sudo usermod -aG render,video \"\$USER\""
-        fi
+        [ -n "$tf_missing" ] && TF_GPU_GUIDANCE="${TF_GPU_GUIDANCE}. Missing ${tf_missing} group(s): sudo usermod -aG render,video \"\$USER\""
         return
     fi
     TF_GPU_GUIDANCE="Prebuilt Linux archives require an NVIDIA GPU with driver R580+ (CUDA 13.0); no prebuilt CPU inference archive is published. Pass --backend cuda only when staging for a CUDA host."
@@ -273,16 +244,11 @@ ensure_supported_release_backend() {
 resolve_prefix() {
     if [ -n "$TF_PREFIX" ]; then
         case "$TF_PREFIX" in *"$TF_NL"*) die "Invalid newline in --prefix." ;; esac
-        [ "$TF_PREFIX" = "/" ] || TF_PREFIX=${TF_PREFIX%/}
-        return
+        [ "$TF_PREFIX" = "/" ] || TF_PREFIX=${TF_PREFIX%/}; return
     fi
-    if [ -d /usr/local/bin ] && [ -w /usr/local/bin ]; then
-        TF_PREFIX="/usr/local/bin"
-    elif [ -n "${HOME:-}" ]; then
-        TF_PREFIX="${HOME%/}/.local/bin"
-    else
-        die "HOME is unset and /usr/local/bin is not writable; pass --prefix <dir>."
-    fi
+    if [ -d /usr/local/bin ] && [ -w /usr/local/bin ]; then TF_PREFIX="/usr/local/bin"
+    elif [ -n "${HOME:-}" ]; then TF_PREFIX="${HOME%/}/.local/bin"
+    else die "HOME is unset and /usr/local/bin is not writable; pass --prefix <dir>."; fi
 }
 
 fetch_file() {
@@ -356,8 +322,77 @@ compute_sha256() {
     fi
 }
 
+find_openssl3() {
+    tf_cand=$(command -v openssl 2>/dev/null || true)
+    for tf_bin in "$tf_cand" /opt/homebrew/opt/openssl@3/bin/openssl /opt/homebrew/bin/openssl /usr/local/opt/openssl@3/bin/openssl /usr/local/bin/openssl; do
+        [ -n "$tf_bin" ] && [ -x "$tf_bin" ] || continue
+        case "$("$tf_bin" version 2>/dev/null || true)" in
+            OpenSSL\ 1.1.1*|OpenSSL\ [3-9].*|OpenSSL\ [1-9][0-9].*) printf '%s\n' "$tf_bin"; return 0 ;;
+        esac
+    done
+    return 1
+}
+
+verify_signature_python() {
+    python3 - "$1" "$2" "$3" <<'PY'
+import base64, hashlib, sys
+p, L = (1 << 255) - 19, (1 << 252) + 27742317777372353535851937790883648493
+d, I = (-121665 * pow(121666, p - 2, p)) % p, pow(2, (p - 1) // 4, p)
+def pt(b):
+    y = int.from_bytes(b, "little"); s, y = y >> 255, y & ((1 << 255) - 1)
+    if y >= p: raise ValueError
+    u, v = (y * y - 1) % p, (d * y * y + 1) % p; x = pow(u * pow(v, p - 2, p), (p + 3) // 8, p)
+    if (v * x * x - u) % p: x = (x * I) % p
+    if (v * x * x - u) % p or (x == 0 and s): raise ValueError
+    x = p - x if (x & 1) != s else x; return (x, y, 1, (x * y) % p)
+def add(P, Q):
+    A, B, C, D = ((P[1] - P[0]) * (Q[1] - Q[0])) % p, ((P[1] + P[0]) * (Q[1] + Q[0])) % p, (2 * P[3] * Q[3] * d) % p, (2 * P[2] * Q[2]) % p
+    E, F, G, H = (B - A) % p, (D - C) % p, (D + C) % p, (B + A) % p; return ((E * F) % p, (G * H) % p, (F * G) % p, (E * H) % p)
+def mul(P, e):
+    R = (0, 1, 1, 0)
+    while e:
+        if e & 1: R = add(R, P)
+        P, e = add(P, P), e >> 1
+    return R
+der = base64.b64decode("".join(l.strip() for l in open(sys.argv[1]) if not l.startswith("-----")))
+if len(der) != 44 or der[:12] != b"\x30\x2a\x30\x05\x06\x03\x2b\x65\x70\x03\x21\x00": sys.exit(1)
+A_b, msg, sig = der[12:], open(sys.argv[2], "rb").read(), open(sys.argv[3], "rb").read()
+if len(sig) != 64: sys.exit(1)
+R_b, s = sig[:32], int.from_bytes(sig[32:], "little")
+if s >= L: sys.exit(1)
+B, A, R = pt(((4 * pow(5, p - 2, p)) % p).to_bytes(32, "little")), pt(A_b), pt(R_b)
+k = int.from_bytes(hashlib.sha512(R_b + A_b + msg).digest(), "little") % L
+Lpt, Rpt = mul(B, s), add(R, mul(A, k))
+sys.exit(0 if (Lpt[0] * Rpt[2] - Rpt[0] * Lpt[2]) % p == 0 and (Lpt[1] * Rpt[2] - Rpt[1] * Lpt[2]) % p == 0 else 1)
+PY
+}
+
+verify_signature() {
+    tf_sum_file=$1; tf_sig_file=$2; tf_expected_name=$3
+    tf_sig_len=$(wc -c < "$tf_sig_file" | tr -d ' ')
+    [ "$tf_sig_len" -eq 64 ] || die "Invalid Ed25519 signature size for ${tf_expected_name}.sha256."
+    tf_key_pem="${TF_TMP_DIR}/release.pem"
+    if [ -n "$TF_PUBLIC_KEY_FILE" ]; then
+        [ -f "$TF_PUBLIC_KEY_FILE" ] && [ ! -L "$TF_PUBLIC_KEY_FILE" ] || die "Refusing unreadable or symlink --public-key: $TF_PUBLIC_KEY_FILE"
+        cp -- "$TF_PUBLIC_KEY_FILE" "$tf_key_pem"
+    else
+        printf '%s\n%s\n%s\n' '-----BEGIN PUBLIC KEY-----' "$TF_RELEASE_PUBKEY_B64" '-----END PUBLIC KEY-----' > "$tf_key_pem"
+    fi
+    tf_signed="${TF_TMP_DIR}/signed.txt"
+    { printf 'tensorfold-native-checksum-v1\n'; cat "$tf_sum_file"; } > "$tf_signed"
+    if tf_ossl=$(find_openssl3); then
+        "$tf_ossl" pkeyutl -verify -pubin -inkey "$tf_key_pem" -rawin -in "$tf_signed" -sigfile "$tf_sig_file" >/dev/null 2>&1 || die "Ed25519 signature verification failed for ${tf_expected_name}.sha256."
+    elif command -v python3 >/dev/null 2>&1; then
+        verify_signature_python "$tf_key_pem" "$tf_signed" "$tf_sig_file" 2>/dev/null || die "Ed25519 signature verification failed for ${tf_expected_name}.sha256."
+    else
+        die "Ed25519 signature verification requires OpenSSL 3+ or python3; refusing unverified download."
+    fi
+    say_ok "Ed25519 signature verified"
+}
+
 verify_sha256() {
     tf_archive=$1; tf_sum_file=$2; tf_expected_name=$3
+    [ "$(wc -l < "$tf_sum_file" | tr -d ' ')" -eq 1 ] || die "Malformed SHA-256 checksum file for $tf_expected_name."
     tf_line=$(head -n 1 "$tf_sum_file" | tr -d '\r' || true)
     tf_expected=$(printf '%s\n' "$tf_line" | awk '{print $1}' | tr 'A-F' 'a-f')
     tf_recorded=$(printf '%s\n' "$tf_line" | awk '{print $2}' | sed 's/^\*//; s|^\./||')
@@ -372,26 +407,17 @@ verify_sha256() {
 }
 
 check_archive_members() {
-    tf_names="${TF_TMP_DIR}/entries.txt"
-    tf_verb="${TF_TMP_DIR}/members.txt"
+    tf_names="${TF_TMP_DIR}/entries.txt"; tf_verb="${TF_TMP_DIR}/members.txt"
     LC_ALL=C tar -tzf "$1" > "$tf_names" || die "Could not inspect release archive entries."
     LC_ALL=C tar -tvzf "$1" > "$tf_verb" || die "Could not inspect release archive member types."
-    tf_n_count=$(wc -l < "$tf_names" | tr -d ' ')
-    tf_v_count=$(wc -l < "$tf_verb" | tr -d ' ')
+    tf_n_count=$(wc -l < "$tf_names" | tr -d ' '); tf_v_count=$(wc -l < "$tf_verb" | tr -d ' ')
     [ "$tf_n_count" -gt 0 ] && [ "$tf_n_count" -eq "$tf_v_count" ] || die "Refusing archive with malformed member listing."
     while IFS= read -r tf_entry; do
-        case "$tf_entry" in
-            /*|..|../*|*/..|*/../*|*\\*) die "Refusing archive with unsafe path entry: $tf_entry" ;;
-        esac
+        case "$tf_entry" in /*|..|../*|*/..|*/../*|*\\*) die "Refusing archive with unsafe path entry: $tf_entry" ;; esac
     done < "$tf_names"
     while IFS= read -r tf_meta; do
-        case "$tf_meta" in
-            -*|d*) ;;
-            *) die "Refusing archive with non-regular or link member: $tf_meta" ;;
-        esac
-        case "$tf_meta" in
-            *" -> "*|*" link to "*) die "Refusing archive with symbolic or hard link member: $tf_meta" ;;
-        esac
+        case "$tf_meta" in -*|d*) ;; *) die "Refusing archive with non-regular or link member: $tf_meta" ;; esac
+        case "$tf_meta" in *" -> "*|*" link to "*) die "Refusing archive with symbolic or hard link member: $tf_meta" ;; esac
     done < "$tf_verb"
 }
 
@@ -436,39 +462,21 @@ fish_quote() {
 
 detect_shell_rc() {
     case "$(basename -- "${SHELL:-sh}")" in
-        zsh)
-            TF_RC_FILE="${HOME%/}/.zshrc"
-            TF_PATH_LINE="export PATH=$(shell_quote "$TF_PREFIX"):\"\$PATH\"" ;;
+        zsh) TF_RC_FILE="${HOME%/}/.zshrc"; TF_PATH_LINE="export PATH=$(shell_quote "$TF_PREFIX"):\"\$PATH\"" ;;
         bash)
-            if [ "$TF_OS" = "macos" ] && [ -f "${HOME%/}/.bash_profile" ]; then
-                TF_RC_FILE="${HOME%/}/.bash_profile"
-            else
-                TF_RC_FILE="${HOME%/}/.bashrc"
-            fi
+            if [ "$TF_OS" = "macos" ] && [ -f "${HOME%/}/.bash_profile" ]; then TF_RC_FILE="${HOME%/}/.bash_profile"; else TF_RC_FILE="${HOME%/}/.bashrc"; fi
             TF_PATH_LINE="export PATH=$(shell_quote "$TF_PREFIX"):\"\$PATH\"" ;;
-        fish)
-            TF_RC_FILE="${HOME%/}/.config/fish/config.fish"
-            TF_PATH_LINE="fish_add_path $(fish_quote "$TF_PREFIX")" ;;
-        *)
-            TF_RC_FILE="${HOME%/}/.profile"
-            TF_PATH_LINE="export PATH=$(shell_quote "$TF_PREFIX"):\"\$PATH\"" ;;
+        fish) TF_RC_FILE="${HOME%/}/.config/fish/config.fish"; TF_PATH_LINE="fish_add_path $(fish_quote "$TF_PREFIX")" ;;
+        *) TF_RC_FILE="${HOME%/}/.profile"; TF_PATH_LINE="export PATH=$(shell_quote "$TF_PREFIX"):\"\$PATH\"" ;;
     esac
 }
 
 handle_path() {
-    case ":${PATH:-}:" in
-        *":${TF_PREFIX}:"*|*":${TF_PREFIX}/:"*) say_ok "PATH already includes ${TF_PREFIX}"; return ;;
-    esac
-    if [ -z "${HOME:-}" ]; then
-        say_warn "${TF_PREFIX} is not on PATH; add it before running tensorfold."
-        return
-    fi
+    case ":${PATH:-}:" in *":${TF_PREFIX}:"*|*":${TF_PREFIX}/:"*) say_ok "PATH already includes ${TF_PREFIX}"; return ;; esac
+    if [ -z "${HOME:-}" ]; then say_warn "${TF_PREFIX} is not on PATH; add it before running tensorfold."; return; fi
     detect_shell_rc
     if [ "$TF_MODIFY_PATH" -eq 1 ] && [ "$TF_NO_MODIFY_PATH" -eq 0 ]; then
-        if [ "$TF_DRY_RUN" -eq 1 ]; then
-            say_info "Dry run: would add ${TF_PREFIX} to ${TF_RC_FILE}"
-            return
-        fi
+        if [ "$TF_DRY_RUN" -eq 1 ]; then say_info "Dry run: would add ${TF_PREFIX} to ${TF_RC_FILE}"; return; fi
         mkdir -p -- "$(dirname -- "$TF_RC_FILE")"
         if [ -f "$TF_RC_FILE" ] && grep -Fx -- "$TF_PATH_LINE" "$TF_RC_FILE" >/dev/null 2>&1; then
             say_ok "${TF_RC_FILE} already configures ${TF_PREFIX}"
@@ -507,10 +515,12 @@ main() {
         tf_archive_url="${TF_BASE_URL}/v${TF_VERSION}/${tf_asset}"
     fi
     tf_checksum_url="${tf_archive_url}.sha256"
+    tf_sig_url="${tf_checksum_url}.sig"
 
     say_info "Version:  ${TF_VERSION}"
     say_info "Archive:  ${tf_archive_url}"
     say_info "Checksum: ${tf_checksum_url}"
+    say_info "Sig:      ${tf_sig_url}"
     say_info "Install:  ${TF_PREFIX}/tensorfold"
 
     if [ "$TF_DRY_RUN" -eq 1 ]; then
@@ -522,8 +532,11 @@ main() {
     say_step "Downloading and verifying archive"
     tf_archive_path="${TF_TMP_DIR}/${tf_asset}"
     tf_checksum_path="${TF_TMP_DIR}/${tf_asset}.sha256"
+    tf_sig_path="${TF_TMP_DIR}/${tf_asset}.sha256.sig"
     fetch_file "$tf_archive_url" "$tf_archive_path"
     fetch_file "$tf_checksum_url" "$tf_checksum_path"
+    fetch_file "$tf_sig_url" "$tf_sig_path"
+    verify_signature "$tf_checksum_path" "$tf_sig_path" "$tf_asset"
     verify_sha256 "$tf_archive_path" "$tf_checksum_path" "$tf_asset"
 
     say_step "Extracting and installing tensorfold"

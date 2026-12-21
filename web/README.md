@@ -13,8 +13,8 @@ would like from the engine, with the bugs found on 1.0.7 and checked again on 1.
 ## Run it
 
 ```bash
-uv venv .venv && . .venv/bin/activate          # or python -m venv
-uv pip install -e '.[dev]'
+uv sync --frozen --extra dev                   # locked dependencies from uv.lock
+. .venv/bin/activate
 tensorfold-web                               # http://127.0.0.1:8090, opens the page
 tensorfold-web --mock-engine                 # without a model: a stand-in engine on port 8080
 tensorfold-web --engine-url http://engine.local:8080   # watch a TensorFold running elsewhere
