@@ -87,7 +87,21 @@ fn topkRepeat(gpa: std.mem.Allocator, d: *const cuda.Driver, stream: cuda.Stream
     defer gpa.free(got);
     const want = try gpa.alloc(u32, topk);
     defer gpa.free(want);
+    // The deterministic reference kernel (index-ordered, lowest-index ties): the fast kernel must equal it bit for bit.
+    var d_ref = try cuda.DeviceBuffer.fromHost(d, std.mem.sliceAsBytes(poison));
+    defer d_ref.free();
+    var ref_args = cuda.Args{};
+    ref_args.add(d_sc.ptr);
+    ref_args.add(d_mr.ptr);
+    ref_args.add(d_ref.ptr);
+    ref_args.add(da);
+    try cuda.launch.launch(k.dsa_ix_topk, .{ .grid = .{ .x = rows }, .block = .{ .x = 256 } }, stream, &ref_args);
+    const ref = try gpa.alloc(u32, rows * topk);
+    defer gpa.free(ref);
+    try stream.synchronize();
+    try d_ref.download(0, std.mem.sliceAsBytes(ref));
     var runs_differ: u32 = 0;
+    var runs_off_ref: u32 = 0;
     var rows_off_oracle: u32 = 0;
     for (0..24) |rep| {
         try d_out.upload(0, std.mem.sliceAsBytes(poison));
@@ -101,9 +115,10 @@ fn topkRepeat(gpa: std.mem.Allocator, d: *const cuda.Driver, stream: cuda.Stream
                 if (!std.mem.eql(u32, got[r * topk ..][0..topk], want)) rows_off_oracle += 1;
             }
         } else if (!std.mem.eql(u32, got, first)) runs_differ += 1;
+        if (!std.mem.eql(u32, got, ref)) runs_off_ref += 1;
     }
-    std.debug.print("  DSA fast top-k, heavy ties (10 rows x 24 runs): runs differing from run 0 = {d}, rows off the index-ordered oracle = {d}\n", .{ runs_differ, rows_off_oracle });
-    if (runs_differ != 0 or rows_off_oracle != 0) return error.SelfTestFailed;
+    std.debug.print("  DSA fast top-k, heavy ties (10 rows x 24 runs): runs differing from run 0 = {d}, runs off the reference kernel = {d}, rows off the oracle = {d}\n", .{ runs_differ, runs_off_ref, rows_off_oracle });
+    if (runs_differ != 0 or runs_off_ref != 0 or rows_off_oracle != 0) return error.SelfTestFailed;
 }
 
 const Trial = struct {
