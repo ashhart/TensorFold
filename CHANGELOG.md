@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Muse Glimmer CUDA: skip final-layer post-KV work and overwritten DFlash-2 prefill projections with bit-exact chunk dispatch (#11025)
+
 - CUDA EXL3 MoE: add vectorized L2 eviction hints for split-K epilogues and input rotations (#11121)
 
 - Prompt cache: keep idle background warming and disk restores from evicting foreground cached states (#10947)
