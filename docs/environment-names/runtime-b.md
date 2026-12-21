@@ -130,6 +130,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_ROUND_PROFILE` | release, tool, test | logs |
 | `TF_SESSIONS_DISK_URING` | tool, test | other |
 | `TF_SHARED_PRICE_LOG` | release, tool, test | logs |
+| `TF_SHARED_VERIFY_MEASURED_RATE` | release, tool, test | other |
 | `TF_SLIDE_AUTO` | release, tool, test | learns |
 | `TF_SLIDE_AUTO_ALL` | release, tool, test | learns |
 | `TF_SLIDE_EDIT` | release, tool, test | other |

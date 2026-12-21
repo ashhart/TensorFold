@@ -62,6 +62,7 @@ Diagnostics quote and escape the supplied text so it cannot create another termi
 
 | `TENSORFOLD_DEVICE_CHECK` | Exactly `0` or `1`; default 1. `0` skips serve's pre-load check against the saved [device profile](device.md) |
 | `TF_SHARED_PRICE_LOG` | Exactly `0` or `1`; default off. `1` logs, at an engine's first priced shared round, the load-time shared forward costs and head steps, then one `shared price: round` line a priced shared round: its trial flag, rows, time, each stream's drafts and next depth, the plain and row prices and each stream's acceptance estimates |
+| `TF_SHARED_VERIFY_MEASURED_RATE` | Exactly `0` or `1`; default off. With a timed fixed-block drafter using shared prices, select ordinary greedy verify prefixes by marginal accepted work against the measured committed tokens per millisecond of the same stream count and context bucket. Requires four completed observations. Target verification and verification caps stay in effect. Combine with `TF_SHARED_PRICE_LOG=1` for separate path evidence. |
 | `TF_EDIT_CACHE` | 0 or 1, off by default. Move the interior checkpoint to a legal chunk boundary before a previous long-message edit. |
 | `TF_SUFFIX_VOTE` | 0 or 1, off by default. Propose a short continuation when at least three recent matches agree. The target still verifies every row. |
 | `TF_ADAPTIVE_DEPTH` | Exactly `0` or `1`; default off. Use per-stream verified acceptance forecasts to choose draft depths within the existing measured-cost and row bounds. The target verifies every proposed row. |
