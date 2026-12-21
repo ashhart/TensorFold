@@ -520,10 +520,10 @@ test "model discovery publishes the thinking facts last in its one capabilities 
         for (entry_keys, entry.object.keys()) |want, got| try std.testing.expectEqualStrings(want, got);
         const flags = entry.get("capabilities").?.object;
         const names = @typeInfo(api.Info.Capability).@"enum".field_names;
-        try std.testing.expectEqual(names.len - @intFromBool(!anchor), flags.count());
+        try std.testing.expectEqual(names.len - @intFromBool(!anchor) - 1, flags.count());
         var at: usize = 0;
         for (names) |want| {
-            if (!anchor and std.mem.eql(u8, want, "prefill_anchor")) continue;
+            if ((!anchor and std.mem.eql(u8, want, "prefill_anchor")) or std.mem.eql(u8, want, "music")) continue;
             try std.testing.expectEqualStrings(want, flags.keys()[at]);
             at += 1;
         }

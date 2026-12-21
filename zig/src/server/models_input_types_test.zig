@@ -22,6 +22,11 @@ test "model discovery anchor: the off path omits the new key and the enabled pat
     srv.info.prefill_anchor = true;
     const on = (try listed(a, &srv))[0].object.get("capabilities").?.object;
     try t.expectEqual(true, on.get("prefill_anchor").?.bool);
+    try t.expect(off.get("music") == null);
+    srv.info.music = .{};
+    const with_music = (try listed(a, &srv))[0].object;
+    try t.expectEqual(true, with_music.get("capabilities").?.object.get("music").?.bool);
+    try t.expect(with_music.get("music") != null);
 }
 
 pub const Wire = struct {

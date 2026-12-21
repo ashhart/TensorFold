@@ -144,7 +144,8 @@ pub fn modelValue(a: Allocator, id: []const u8, info: api.Info, created: i64, re
     const capabilities = try json.newObject(a);
     inline for (@typeInfo(api.Info.Capability).@"enum".field_names) |name| {
         const enabled = info.capability(@field(api.Info.Capability, name));
-        if (!std.mem.eql(u8, name, "prefill_anchor") or enabled)
+        const omit_when_off = std.mem.eql(u8, name, "prefill_anchor") or std.mem.eql(u8, name, "music");
+        if (!omit_when_off or enabled)
             try capabilities.put(a, name, .{ .bool = enabled });
     }
     try m.put(a, "capabilities", .{ .object = capabilities });
