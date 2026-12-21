@@ -548,6 +548,33 @@ test "folded delete: legacy pending records without target_state still reconcile
     try t.expectEqual(graph.State.deleted, b.srv.slide.find(victim).?.state);
 }
 
+test "folded delete: pin checks preserve a live fact whose identity changed" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try support.tempGraphPath(&tmp);
+    defer t.allocator.free(path);
+    var b: Bench = .{};
+    try b.start(path);
+    defer b.stop();
+    const live = learned(b.srv, "live fact after identity change");
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const facts = try b.srv.slide.snapshot(a);
+    var changed = recovery.fingerprintFor(facts, live);
+    changed.hash ^= 1;
+    try recovery.append(a, t.io, path, .{ .target = live, .target_fp = changed, .reason = "old identity" });
+    const allowed = try b.pin(live, true);
+    try t.expect(std.mem.indexOf(u8, allowed, "200 OK") != null);
+    try t.expect(b.srv.slide.find(live).?.pinned);
+    const victim = learned(b.srv, "unrelated cleanup after identity change");
+    b.script.bankAdd(victim, 1, 1);
+    try b.delete(victim, "cleanup");
+    try t.expectEqual(graph.State.learned, b.srv.slide.find(live).?.state);
+    try t.expect(b.srv.slide.find(live).?.pinned);
+    try t.expectError(error.FileNotFound, tmp.dir.access(t.io, "graph.json.restore-pending", .{}));
+}
+
 test {
     _ = @import("slide_folded_delete_test.zig");
 }

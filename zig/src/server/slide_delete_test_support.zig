@@ -2,6 +2,8 @@
 const std = @import("std");
 const api = @import("engine_api");
 const slide_memory = @import("slide_memory.zig");
+const recovery = @import("slide_graph_recovery.zig");
+const graph = @import("slide_graph.zig");
 const Server = @import("server.zig").Server;
 const TestText = @import("stream_preflight_test.zig").TestText;
 const t = std.testing;
@@ -272,6 +274,13 @@ pub const Bench = struct {
         var c = try b.wire.conn(b.a(), "DELETE", "/v1/slide/facts", body);
         @import("slide_forget_many.zig").route(b.srv, &c, b.a());
     }
+    pub fn pin(b: *Bench, id: u32, pinned: bool) ![]const u8 {
+        b.wire.capture.bytes.clearRetainingCapacity();
+        const url = try std.fmt.allocPrint(b.a(), "/v1/slide/facts/{d}/pin", .{id});
+        var c = try b.wire.conn(b.a(), "POST", url, if (pinned) "{\"pinned\":true}" else "{\"pinned\":false}");
+        @import("slide_pin.zig").route(b.srv, &c, b.a(), url);
+        return b.wire.capture.bytes.items;
+    }
 };
 
 /// The SSE block for a forgot event about `id`, if one was written.
@@ -306,4 +315,237 @@ pub fn learned(srv: *Server, text: []const u8) u32 {
     const id = srv.slide.add(text, "chat", 1);
     srv.slide.mark(id, .learned);
     return id;
+}
+
+/// Rewrites the active pending record with an escaped reason whose serialized bytes fill exactly 16 MiB.
+fn exactPending(tmp: *t.TmpDir, a: std.mem.Allocator, io: std.Io, path: []const u8) ![]const u8 {
+    const list = try recovery.load(a, io, path);
+    var rec = list.items[0];
+    rec.reason = "";
+    try recovery.store(a, io, path, &.{rec});
+    const side = try recovery.pathFor(a, path);
+    const base: usize = @intCast((try std.Io.Dir.cwd().statFile(io, side, .{})).size);
+    const len = recovery.max_bytes - base - 1;
+    const reason = try a.alloc(u8, len);
+    @memset(reason, 'x');
+    reason[len - 1] = '"';
+    rec.reason = reason;
+    try recovery.store(a, io, path, &.{rec});
+    const bytes = try tmp.dir.readFileAlloc(io, "graph.json.restore-pending", a, .limited(recovery.max_bytes + 1));
+    if (bytes.len != recovery.max_bytes) return error.TestUnexpectedResult;
+    try tmp.dir.writeFile(io, .{ .sub_path = "graph.json.restore-pending", .data = bytes });
+    return bytes;
+}
+
+test "folded delete: exact 16 MiB pending recovers directly after reopening and failed rename" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try tempGraphPath(&tmp);
+    defer t.allocator.free(path);
+    var p: Pair = undefined;
+    {
+        var b: Bench = .{};
+        try b.start(path);
+        defer b.stop();
+        p = try supersede(b.srv, &b.script, "Old exact code ORBIT-417.", "New exact code ORBIT-418.");
+        b.script.bankAdd(p.old, 1, 0);
+        b.script.restored_for = p.new;
+        b.script.restored_ids[0] = p.old;
+        b.script.restored_count = 1;
+        b.script.bankAdd(p.new, 1, 1);
+        b.srv.slide.fault = .rename;
+        try b.delete(p.new, "first");
+    }
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const exact = try exactPending(&tmp, a, t.io, path);
+    {
+        var b: Bench = .{};
+        try b.start(path);
+        defer b.stop();
+        b.script.bankAdd(p.old, 1, 1);
+        b.srv.slide.fault = .rename;
+        try b.delete(p.new, "during fault");
+        try t.expectEqual(graph.State.learned, b.srv.slide.find(p.new).?.state);
+        const after = try tmp.dir.readFileAlloc(t.io, "graph.json.restore-pending", a, .limited(recovery.max_bytes + 1));
+        try t.expectEqualStrings(exact, after);
+        b.srv.slide.fault = .none;
+        b.wire.capture.bytes.clearRetainingCapacity();
+        try b.delete(p.new, "direct retry");
+        const ev = try requireForgot(&b, p.new);
+        try t.expect(std.mem.indexOf(u8, ev, "\"deleted\": false") == null);
+        try t.expect(std.mem.indexOf(u8, ev, "completed pending graph recovery") != null);
+        try t.expectEqual(graph.State.deleted, b.srv.slide.find(p.new).?.state);
+        try t.expect(!b.srv.slide.find(p.new).?.pinned);
+        try t.expectEqual(graph.State.learned, b.srv.slide.find(p.old).?.state);
+        try t.expectError(error.FileNotFound, tmp.dir.access(t.io, "graph.json.restore-pending", .{}));
+    }
+    var g = graph.Graph.init(t.allocator, t.io, path);
+    defer g.deinit();
+    try t.expectEqual(graph.State.deleted, g.find(p.new).?.state);
+    try t.expect(!g.find(p.new).?.pinned);
+    try t.expectEqual(graph.State.learned, g.find(p.old).?.state);
+}
+
+test "folded delete: exact 16 MiB pending settles on unrelated recovery after reopening" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try tempGraphPath(&tmp);
+    defer t.allocator.free(path);
+    var p: Pair = undefined;
+    {
+        var b: Bench = .{};
+        try b.start(path);
+        defer b.stop();
+        p = try supersede(b.srv, &b.script, "Old unrelated code ORBIT-417.", "New unrelated code ORBIT-418.");
+        b.script.bankAdd(p.old, 1, 0);
+        b.script.restored_for = p.new;
+        b.script.restored_ids[0] = p.old;
+        b.script.restored_count = 1;
+        b.script.bankAdd(p.new, 1, 1);
+        b.srv.slide.fault = .rename;
+        try b.delete(p.new, "first");
+    }
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    _ = try exactPending(&tmp, a, t.io, path);
+    var victim_id: u32 = 0;
+    {
+        var b: Bench = .{};
+        try b.start(path);
+        defer b.stop();
+        b.script.bankAdd(p.old, 1, 1);
+        b.srv.slide.fault = .rename;
+        try b.delete(p.new, "during fault");
+        b.srv.slide.fault = .none;
+        const victim = learned(b.srv, "unrelated delete triggers recovery");
+        victim_id = victim;
+        b.script.bankAdd(victim, 1, 1);
+        b.wire.capture.bytes.clearRetainingCapacity();
+        try b.delete(victim, "cleanup");
+        const ev_victim = try requireForgot(&b, victim);
+        try t.expect(std.mem.indexOf(u8, ev_victim, "\"deleted\": true") != null);
+        const ev_new = forgotEvent(&b, p.new);
+        try t.expect(ev_new == null or std.mem.indexOf(u8, ev_new.?, "\"deleted\": true") != null);
+        try t.expectEqual(graph.State.deleted, b.srv.slide.find(p.new).?.state);
+        try t.expectEqual(graph.State.learned, b.srv.slide.find(p.old).?.state);
+        try t.expectEqual(graph.State.deleted, b.srv.slide.find(victim).?.state);
+        try t.expectError(error.FileNotFound, tmp.dir.access(t.io, "graph.json.restore-pending", .{}));
+    }
+    var g = graph.Graph.init(t.allocator, t.io, path);
+    defer g.deinit();
+    try t.expectEqual(graph.State.deleted, g.find(p.new).?.state);
+    try t.expectEqual(graph.State.learned, g.find(p.old).?.state);
+    try t.expectEqual(graph.State.deleted, g.find(victim_id).?.state);
+}
+
+test "folded delete: pending pins are refused, recovery rolls back and clears accepted pins" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try tempGraphPath(&tmp);
+    defer t.allocator.free(path);
+    var p: Pair = undefined;
+    {
+        var b: Bench = .{};
+        try b.start(path);
+        defer b.stop();
+        p = try supersede(b.srv, &b.script, "Old pin code ORBIT-417.", "New pin code ORBIT-418.");
+        b.script.bankAdd(p.old, 1, 0);
+        b.script.restored_for = p.new;
+        b.script.restored_ids[0] = p.old;
+        b.script.restored_count = 1;
+        b.script.bankAdd(p.new, 1, 1);
+        b.srv.slide.fault = .rename;
+        try b.delete(p.new, "first");
+    }
+    {
+        var b: Bench = .{};
+        try b.start(path);
+        defer b.stop();
+        b.script.bankAdd(p.old, 1, 1);
+        const refused = try b.pin(p.new, true);
+        try t.expect(std.mem.indexOf(u8, refused, "409") != null);
+        try t.expect(std.mem.indexOf(u8, refused, "pending deletion") != null);
+        try t.expect(!b.srv.slide.find(p.new).?.pinned);
+        const live = learned(b.srv, "valid live pin control");
+        const on = try b.pin(live, true);
+        try t.expect(std.mem.indexOf(u8, on, "200 OK") != null);
+        try t.expect(b.srv.slide.find(live).?.pinned);
+        const off = try b.pin(live, false);
+        try t.expect(std.mem.indexOf(u8, off, "200 OK") != null);
+        try t.expect(!b.srv.slide.find(live).?.pinned);
+        try b.srv.slide.pin(p.new, true); // simulate a legacy pin persisted during pending recovery
+        try t.expect(b.srv.slide.find(p.new).?.pinned);
+        b.srv.slide.fault = .rename;
+        try b.delete(p.new, "fault rollback");
+        const failed = try requireForgot(&b, p.new);
+        try t.expect(std.mem.indexOf(u8, failed, "\"deleted\": false") != null);
+        try t.expect(std.mem.indexOf(u8, failed, "fact is pinned") != null);
+        try t.expectEqual(graph.State.learned, b.srv.slide.find(p.new).?.state);
+        try t.expect(b.srv.slide.find(p.new).?.pinned);
+        try tmp.dir.access(t.io, "graph.json.restore-pending", .{});
+        b.srv.slide.fault = .none;
+        b.wire.capture.bytes.clearRetainingCapacity();
+        try b.delete(p.new, "direct retry");
+        const ok = try requireForgot(&b, p.new);
+        try t.expect(std.mem.indexOf(u8, ok, "\"deleted\": true") != null);
+        try t.expectEqual(graph.State.deleted, b.srv.slide.find(p.new).?.state);
+        try t.expect(!b.srv.slide.find(p.new).?.pinned);
+        try t.expectEqual(graph.State.learned, b.srv.slide.find(p.old).?.state);
+        try t.expectError(error.FileNotFound, tmp.dir.access(t.io, "graph.json.restore-pending", .{}));
+    }
+    var g = graph.Graph.init(t.allocator, t.io, path);
+    defer g.deinit();
+    try t.expectEqual(graph.State.deleted, g.find(p.new).?.state);
+    try t.expect(!g.find(p.new).?.pinned);
+}
+
+test "folded delete: legacy pinned tombstones unpin narrowly with rollback and live pins still work" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try tempGraphPath(&tmp);
+    defer t.allocator.free(path);
+    var legacy: u32 = 0;
+    {
+        var g = graph.Graph.init(t.allocator, t.io, path);
+        defer g.deinit();
+        legacy = g.add("Legacy pinned tombstone ORBIT-419.", "chat", 77);
+        g.mark(legacy, .learned);
+        try g.pin(legacy, true);
+        const f = g.find(legacy).?;
+        f.state = .deleted;
+        f.deleted = 88;
+        f.pinned = true;
+        try g.persist();
+    }
+    {
+        var b: Bench = .{};
+        try b.start(path);
+        defer b.stop();
+        b.srv.slide.fault = .rename;
+        const fail = try b.pin(legacy, false);
+        try t.expect(std.mem.indexOf(u8, fail, "500") != null);
+        try t.expect(b.srv.slide.find(legacy).?.pinned);
+        b.srv.slide.fault = .none;
+        const repair = try b.pin(legacy, false);
+        try t.expect(std.mem.indexOf(u8, repair, "200 OK") != null);
+        try t.expect(!b.srv.slide.find(legacy).?.pinned);
+        try t.expectEqual(graph.State.deleted, b.srv.slide.find(legacy).?.state);
+        const again = try b.pin(legacy, false);
+        try t.expect(std.mem.indexOf(u8, again, "409") != null);
+        const pin_deleted = try b.pin(legacy, true);
+        try t.expect(std.mem.indexOf(u8, pin_deleted, "409") != null);
+        try t.expect(!b.srv.slide.find(legacy).?.pinned);
+        const live = learned(b.srv, "live fact after tombstone repair");
+        try t.expect(std.mem.indexOf(u8, try b.pin(live, true), "200 OK") != null);
+        try t.expect(b.srv.slide.find(live).?.pinned);
+        try t.expect(std.mem.indexOf(u8, try b.pin(live, false), "200 OK") != null);
+        try t.expect(!b.srv.slide.find(live).?.pinned);
+    }
+    var g = graph.Graph.init(t.allocator, t.io, path);
+    defer g.deinit();
+    try t.expect(!g.find(legacy).?.pinned);
+    try t.expectEqual(graph.State.deleted, g.find(legacy).?.state);
 }

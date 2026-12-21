@@ -13,8 +13,13 @@ pub fn record(g: *Graph, id: u32, state: slide_graph.State) !void {
     defer g.mutex.unlock(g.io);
     const f = g.find(id) orelse return error.NoSuchFact;
     const was = f.state;
-    errdefer f.state = was;
+    const was_pin = f.pinned;
+    errdefer {
+        f.state = was;
+        f.pinned = was_pin;
+    }
     f.state = state;
+    if (state == .deleted) f.pinned = false;
     try g.persist();
 }
 
@@ -31,6 +36,7 @@ pub fn remove(g: *Graph, id: u32, at: i64, why: []const u8) !void {
     f.neurons = &.{};
     f.deleted = at;
     f.message = message;
+    f.pinned = false;
     try g.persist();
 }
 
@@ -42,6 +48,17 @@ pub fn brief(g: *Graph, id: u32) ?Brief {
     defer g.mutex.unlock(g.io);
     const f = g.find(id) orelse return null;
     return .{ .state = f.state, .pinned = f.pinned };
+}
+
+/// Clears only a previously persisted pin on a deleted tombstone, leaving its state deleted; failures keep the pin.
+pub fn repairPinnedTombstone(g: *Graph, id: u32) !void {
+    g.mutex.lockUncancelable(g.io);
+    defer g.mutex.unlock(g.io);
+    const f = g.find(id) orelse return error.NoSuchFact;
+    if (f.state != .deleted or !f.pinned) return error.FactNotLearned;
+    f.pinned = false;
+    errdefer f.pinned = true;
+    try g.persist();
 }
 
 /// Deletes `id` and returns each revived parent in `restored_ids` to learned in one graph write, or none of it.
@@ -93,6 +110,7 @@ pub fn reconcile(g: *Graph, id: u32, at: i64, why: []const u8, restored_ids: []c
         f.neurons = &.{};
         f.deleted = at;
         f.message = message;
+        f.pinned = false;
     }
     try g.persist();
 }
@@ -134,6 +152,7 @@ fn update(g: *Graph, ids: []const u32, states: []const slide_graph.State, at: ?i
     for (ids, states) |id, state| {
         const f = g.find(id).?;
         f.state = state;
+        if (state == .deleted) f.pinned = false;
         if (at) |when| {
             f.neurons = &.{};
             f.deleted = when;
