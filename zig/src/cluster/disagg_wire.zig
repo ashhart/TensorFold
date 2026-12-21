@@ -17,6 +17,7 @@ pub const Kind = enum(u16) {
     state_chunk = 3,
     handover_commit = 4,
     handover_refuse = 5,
+    cap_offer = 6,
 };
 
 pub const RefuseCode = enum(u16) {
