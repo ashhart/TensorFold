@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Harden Muse Glimmer media clamping/grid bounds, add Qwen3 CUDA/HIP attention_bias (with Metal refusal), and stabilize extreme-gap rerank scoring (#11016).
+
 - cuda: drama3_fp8 on fp8_experts' loop, Drama 3's arithmetic kept as policies (RFC #6939 step 2) (#10988). Thanks to @jschmied.
 
 - perf(nemochonk): double-buffer the DSA decode KV row, one threadgroup barrier per key (#10849). Thanks to @joshuaswarren.
