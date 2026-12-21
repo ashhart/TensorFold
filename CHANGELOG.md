@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Security hardening (cancel OOM fallback, opt-in Myelin install, redeem cap):** made `LaneHost` cancellation OOM-proof with a 16-slot inline overflow buffer and atomic `cancel_all_on_oom` drain, gated `POST /v1/myelin/install` off by default behind `--allow-myelin-install` (refused under `--confidential` and Web `extra_args`), and enforced `REDEEM_BYTES` pre-append in the web bridge.
+
 - cluster(pair): reject peer names colliding with local or coordinator node (#11142). Thanks to @Coinupbtc.
 
 - tools/clef_e2e: load the tokenizer, not the processor, in records (#11160). Thanks to @joshuaswarren.
