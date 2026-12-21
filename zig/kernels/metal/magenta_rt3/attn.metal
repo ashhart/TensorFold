@@ -43,7 +43,7 @@ struct LocalAttnArgs {
   float dad_rate, dad_alpha, scale;
 };
 
-// Sliding-window MHA over ring KV cache [window, H, D] with optional sink_scalars and inference DistanceAwareDropout.
+// Sliding-window MHA over ring KV [window, H, D] with optional sink_scalars and inference DistanceAwareDropout.
 [[max_total_threads_per_threadgroup(128)]] kernel void mrt3_local_attn_bf16(
     device const bf16* q [[buffer(0)]], device const bf16* k_cache [[buffer(1)]],
     device const bf16* v_cache [[buffer(2)]], device const float* sinks [[buffer(3)]],
@@ -99,7 +99,7 @@ inline float splitmix_u01(ulong x) {
   return float(x >> 40) * (1.0f / 16777216.0f);
 }
 
-// Softcap(30) + greedy or top-k temperature sampling over one 1024-entry RVQ slice; writes raw code and decoder ID.
+// Softcap(30) + greedy/top-k sampling over one 1024-entry RVQ slice; writes raw code and decoder ID.
 [[max_total_threads_per_threadgroup(256)]] kernel void mrt3_sample_rvq(
     device const float* logits [[buffer(0)]], device uint* out_codes [[buffer(1)]],
     device uint* out_ids [[buffer(2)]], constant SampleArgs& a [[buffer(3)]],

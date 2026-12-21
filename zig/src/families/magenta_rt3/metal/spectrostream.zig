@@ -1,4 +1,4 @@
-//! Streaming Metal SpectroStream 48 kHz stereo codec: causal STFT/Conv2D encoder, RVQ, and Conv2DTranspose decoder.
+//! Streaming Metal SpectroStream 48 kHz stereo codec: causal STFT/Conv2D encoder, RVQ, Conv2DTranspose decoder.
 const std = @import("std");
 const cfg = @import("../config.zig");
 const stft_mod = @import("../stft.zig");
@@ -191,7 +191,7 @@ pub const SpectroStream = struct {
                 dst[(t * 480 + f) * 2 + 1] = spec[t][f][grp * 2 + 1];
             };
         }
-        // Run both stereo channel groups sequentially in 1 GPU command buffer -> grp_out[0..1], then concat on GPU.
+        // Run both stereo channel groups sequentially in 1 command buffer -> grp_out[0..1], then concat on GPU.
         for (0..2) |grp| {
             self.runConv(self.grp_in[grp], self.enc_base_hist[grp], self.w.enc[0], self.buf_b, .{
                 .t_in = 4,

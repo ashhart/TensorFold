@@ -10,7 +10,7 @@ pub const num_bins = cfg.stft_num_bins; // 480 (bins 0..479 when keep_dc=true, o
 
 pub const Complex = struct { re: f32, im: f32 };
 
-/// Periodic Hann window of length 960 matching tensorflow.signal.hann_window / sequence_layers.mlx.signal.hann_window.
+/// Periodic Hann window (960) matching tensorflow.signal.hann_window / sequence_layers.mlx.signal.hann_window.
 pub fn hannWindow() [frame_len]f32 {
     var w: [frame_len]f32 = undefined;
     for (0..frame_len) |i| {

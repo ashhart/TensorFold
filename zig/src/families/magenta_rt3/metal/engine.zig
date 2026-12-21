@@ -82,7 +82,7 @@ pub const Engine = struct {
         return out;
     }
 
-    /// Full-duplex 40 ms audio step: 1920 stereo samples in -> SpectroStream enc -> Depthformer -> SpectroStream dec.
+    /// Full-duplex 40 ms step: 1920 stereo samples -> SpectroStream enc -> Depthformer -> SpectroStream dec.
     pub fn stepAudio(
         self: *Engine,
         pcm_in: ?*const [cfg.samples_per_frame][2]f32,

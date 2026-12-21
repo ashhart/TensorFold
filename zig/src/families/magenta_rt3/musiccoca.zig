@@ -183,7 +183,7 @@ pub const MusicCoCa = struct {
         const tensors = vecAt(b, fieldOff(b, sg, 0) orelse return error.BadTflite);
         const ops = vecAt(b, fieldOff(b, sg, 3) orelse return error.BadTflite);
 
-        // Extract constant tensors by walking exact op roles: embed, 12x(LN1, K, V, Q, O, LN2, W1, W2), exitLN, pooler.
+        // Extract constant tensors by op role: embed, 12x(LN1, K, V, Q, O, LN2, W1, W2), exitLN, pooler.
         var fcs: [75]struct { w: usize, b: usize } = undefined;
         var n_fc: usize = 0;
         var lns: [26]struct { s: usize, b: usize } = undefined;

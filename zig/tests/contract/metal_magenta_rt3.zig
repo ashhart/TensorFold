@@ -10,7 +10,7 @@ const g = contract.gates;
 const rows = contract.rows;
 const dense = contract.dense;
 
-/// Return a magenta_rt3 Metal source with mrt3_common.h inlined, keyed by gate-5 label ("magenta_rt3 <file> <fn>").
+/// Return a magenta_rt3 Metal source with mrt3_common.h inlined for a gate-5 label ("magenta_rt3 <file> <fn>").
 pub fn source(a: std.mem.Allocator, label: []const u8) ![]u8 {
     const m = if (@hasDecl(sources, "magenta_rt3")) sources.magenta_rt3 else sources;
     const files = .{ .{ "dense", m.dense }, .{ "attn", m.attn }, .{ "codec", m.codec } };

@@ -152,7 +152,7 @@ fn loadFfn(g: *Gpu, f: *const st.File, pref: []const u8, d: usize, ffn: usize, a
     };
 }
 
-/// Load a full google/magenta-realtime-3 mrt3_base.safetensors file onto Metal (BF16 Depthformer + F32 SpectroStream).
+/// Load a google/magenta-realtime-3 mrt3_base.safetensors checkpoint onto Metal (BF16 Depthformer, F32 codec).
 pub fn loadSafetensors(gpa: std.mem.Allocator, io: std.Io, g: *Gpu, path: []const u8, c: cfg.Config, load_codec: bool) !AllWeights {
     var f = try st.File.open(gpa, io, path);
     defer f.closeCopied(io);

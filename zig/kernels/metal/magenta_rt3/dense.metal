@@ -5,7 +5,7 @@ struct GemvArgs {
   uint K, N, row_off, flags;
 };
 
-// flags: bit0=has_bias, bit1=apply_gelu, bit2=f32out; y[n] = x . W[row_off+n] (+ bias), 1 col/simdgroup, K % 8 == 0.
+// flags: bit0=bias, bit1=gelu, bit2=f32out; y[n] = x . W[row_off+n] (+ bias), 1 col/simdgroup, K % 8 == 0.
 [[max_total_threads_per_threadgroup(128)]] kernel void mrt3_gemv_bf16(
     device const bf16* W [[buffer(0)]], device const bf16* X [[buffer(1)]], device const bf16* B [[buffer(2)]],
     device void* Y [[buffer(3)]], constant GemvArgs& a [[buffer(4)]], uint tg [[threadgroup_position_in_grid]],
@@ -109,7 +109,7 @@ struct EmbedMultiArgs {
   float scale;
 };
 
-// Sum (scale=1) or mean (scale=1/count) or scaled-mean (scale=sqrt(D)/count) over `count` token IDs in table [V, D].
+// Sum (scale=1), mean (1/count), or scaled mean (sqrt(D)/count) over `count` token IDs in table [V, D].
 [[max_total_threads_per_threadgroup(256)]] kernel void mrt3_embed_reduce(
     device const uint* ids [[buffer(0)]], device const bf16* table [[buffer(1)]], device bf16* out [[buffer(2)]],
     constant EmbedMultiArgs& a [[buffer(3)]], uint i [[thread_position_in_grid]]) {
