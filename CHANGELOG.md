@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Dashboard: show live prefill progress until decode takes over (#10986). Thanks to @heitke.
+
 - Add pure-Zig reproducible `tensorfold bench` CLI with exactness parity and complete local-path privacy redaction (#11001).
 
 - Add pure-Zig authenticated AEAD TCP disaggregated Prefill->Decode handover (MKVH v1/v2) with fail-closed compatibility and lifecycle controls (#10992).
