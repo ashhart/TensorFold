@@ -429,3 +429,70 @@ test "recipient replies: a reply with no markup streams as it comes; one that ma
     for ([_][]const u8{ " t", " to", " to=se", " <" }) |p| try std.testing.expectEqualStrings("", (try h.split(a, p, .streaming)).answer);
     try std.testing.expectEqualStrings("hi", (try h.split(a, " to=user<|message|>hi", .streaming)).answer);
 }
+
+test "recipient replies: doubled tool names and inline ATEM blocks in answer messages become tool calls" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const tools = (try json.parse(a, weather[",\"tools\":".len..])).ok.array;
+    const doubled_atem = "<atem:function_calls>\n<atem:invoke name=\"get_weather.get_weather\">\n" ++
+        "<atem:parameter name=\"city\">Cape Town</atem:parameter>\n" ++
+        "<atem:parameter name=\"days\">2</atem:parameter>\n</atem:invoke>\n</atem:function_calls>";
+    // doubled name under a call recipient matches the offered tool; distinct prefixes do not
+    const parsed = try tool_parse.parse(a, (try recipient_reply.calls(a, doubled_atem, "get_weather.get_weather", tools, .ended)).?, tools, null);
+    try std.testing.expectEqualStrings("get_weather", parsed.calls.?[0].get("function").?.strField("name").?);
+    try std.testing.expectEqualStrings("{\"city\":\"Cape Town\",\"days\":2}", parsed.calls.?[0].get("function").?.strField("arguments").?);
+    const other_ns = "<atem:function_calls>\n<atem:invoke name=\"other.get_weather\">\n</atem:invoke>\n</atem:function_calls>";
+    try std.testing.expect((try recipient_reply.calls(a, other_ns, "other.get_weather", tools, .ended)) == null);
+    const unoffered = "<atem:function_calls>\n<atem:invoke name=\"get_time.get_time\">\n</atem:invoke>\n</atem:function_calls>";
+    try std.testing.expect((try recipient_reply.calls(a, unoffered, "get_time.get_time", tools, .ended)) == null);
+    // inline ATEM inside to=user (both plain and doubled), doubled call recipient, and headerless reply
+    const user_inline = " to=self<|message|>Check weather.<|eom|><|start|>assistant to=user<|message|>Checking now.\n\n" ++ doubled_atem ++ "<|eot|>";
+    const call_doubled = " to=self<|message|>Check weather.<|eom|><|start|>assistant to=commentary<|message|>Checking now." ++
+        "<|eom|><|start|>assistant to=get_weather.get_weather<|message|>" ++ doubled_atem ++ "<|eot|>";
+    const plain_inline = "Checking now.\n\n" ++ doubled_atem;
+    for ([_]struct { reply: []const u8, reasoning: []const u8 }{
+        .{ .reply = user_inline, .reasoning = "Check weather." },
+        .{ .reply = call_doubled, .reasoning = "Check weather." },
+        .{ .reply = plain_inline, .reasoning = "" },
+    }) |c| {
+        const body = ask ++ weather ++ "}";
+        var whole = try send(.{}, c.reply, 4096, body);
+        defer whole.deinit();
+        try std.testing.expectEqual(@as(u16, 200), whole.status);
+        for ([_]usize{ 1, 7, 4096 }) |stride| {
+            var streamed = try send(.{}, c.reply, stride, ask ++ weather ++ ",\"stream\":true}");
+            defer streamed.deinit();
+            for ([_]*const Shown{ &whole, &streamed }) |s| {
+                try std.testing.expectEqualStrings("Checking now.", s.content.items);
+                try std.testing.expectEqualStrings(c.reasoning, s.reasoning.items);
+                try std.testing.expectEqualStrings("{\"city\":\"Cape Town\",\"days\":2}", s.arguments.items);
+                try std.testing.expectEqual(@as(usize, 1), s.calls);
+            }
+        }
+    }
+    // negative control: inline ATEM for an unoffered tool stays verbatim in content
+    const bad_inline = " to=user<|message|>Checking now.\n\n" ++ unoffered ++ "<|eot|>";
+    var bad_whole = try send(.{}, bad_inline, 4096, ask ++ weather ++ "}");
+    defer bad_whole.deinit();
+    var bad_stream = try send(.{}, bad_inline, 1, ask ++ weather ++ ",\"stream\":true}");
+    defer bad_stream.deinit();
+    for ([_]*const Shown{ &bad_whole, &bad_stream }) |s| {
+        try std.testing.expectEqualStrings("Checking now.\n\n" ++ unoffered, s.content.items);
+        try std.testing.expectEqual(@as(usize, 0), s.calls);
+    }
+    // streaming invariant: inline ATEM in to=user never leaks `<atem` mid-stream and equals fresh at every length
+    const trimmed = user_inline[0 .. user_inline.len - "<|eot|>".len];
+    var going: recipient_reply.Reading = .{ .lead = "assistant", .tools = tools };
+    var last_ans: []const u8 = "";
+    for (1..trimmed.len + 1) |n| {
+        var fresh: recipient_reply.Reading = .{ .lead = "assistant", .tools = tools };
+        const want = try fresh.split(a, trimmed[0..n], .streaming);
+        const got = try going.split(a, trimmed[0..n], .streaming);
+        try std.testing.expectEqualStrings(want.reasoning, got.reasoning);
+        try std.testing.expectEqualStrings(want.answer, got.answer);
+        try std.testing.expect(std.mem.startsWith(u8, got.answer, last_ans));
+        try std.testing.expect(std.mem.indexOf(u8, got.answer, "atem") == null);
+        last_ans = got.answer;
+    }
+}

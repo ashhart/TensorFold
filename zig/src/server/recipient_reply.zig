@@ -63,11 +63,17 @@ fn unescape(a: Allocator, s: []const u8) Allocator.Error![]const u8 {
     return out.items;
 }
 
-/// The offered tool's spelling of `name`, as tool_parse matches a call's name; null: not offered.
+/// The offered tool's spelling of `name`, unwrapping a doubled `x.x` name; null: not offered.
 fn offered(a: Allocator, name: []const u8, tools: []const Value) Allocator.Error!?[]const u8 {
     for (tools) |tool| {
         const spelled = try tool_specs.toolName(a, tool);
         if (spelled.len > 0 and std.ascii.eqlIgnoreCase(spelled, name)) return spelled;
+    }
+    const dot = std.mem.indexOfScalar(u8, name, '.') orelse return null;
+    if (!std.ascii.eqlIgnoreCase(name[0..dot], name[dot + 1 ..])) return null;
+    for (tools) |tool| {
+        const spelled = try tool_specs.toolName(a, tool);
+        if (spelled.len > 0 and std.ascii.eqlIgnoreCase(spelled, name[dot + 1 ..])) return spelled;
     }
     return null;
 }
@@ -212,11 +218,36 @@ pub const Reading = struct {
         return reply_text.pyStrip(p);
     }
 
+    /// An answer message's text, extracting an inline `<atem:function_calls>` block when tools are offered.
+    fn answerBody(r: *Reading, a: Allocator, o: *Open, text: []const u8, done: bool, as: End) Allocator.Error!void {
+        if (r.tools.len == 0) return grow(a, &r.st.answer, o, text);
+        if (findTag(text, 0, block)) |at| {
+            try grow(a, &r.st.answer, o, text[0..at]);
+            if (!done) return;
+            if (try calls(a, text[at..], "", r.tools, as)) |tc| {
+                if (r.st.answer.items.len > 0) try keep(a, &r.st.answer, "\n\n");
+                try keep(a, &r.st.answer, tc);
+                if (std.mem.lastIndexOf(u8, text[at..], block_close)) |last_close| {
+                    const after = reply_text.pyStrip(text[at + last_close + block_close.len ..]);
+                    if (after.len > 0) {
+                        try keep(a, &r.st.answer, "\n\n");
+                        try keep(a, &r.st.answer, after);
+                    }
+                }
+                o.begun = true;
+                return;
+            }
+            return grow(a, &r.st.answer, o, text);
+        }
+        if (!done) return grow(a, &r.st.answer, o, text[0 .. text.len - reply_text.partialTag(text, block)]);
+        return grow(a, &r.st.answer, o, text);
+    }
+
     /// An open message's text into the split: reasoning and answer as they grow, a call once closed or at the end.
     fn body(r: *Reading, a: Allocator, o: *Open, text: []const u8, done: bool, as: End) Allocator.Error!void {
         switch (o.kind) {
             .reasoning => if (r.reasoning) try grow(a, &r.st.reasoning, o, text),
-            .answer => try grow(a, &r.st.answer, o, text),
+            .answer => try r.answerBody(a, o, text, done, as),
             .call => if (done and !o.begun) try grow(a, &r.st.answer, o, (try calls(a, text, o.recipient, r.tools, as)) orelse text),
         }
     }
@@ -225,7 +256,20 @@ pub const Reading = struct {
     pub fn split(r: *Reading, a: Allocator, reply: []const u8, end: End) Allocator.Error!Split {
         if (!r.grew(reply)) try r.restart(a);
         defer r.mark(reply);
-        if (r.plain(reply, end)) |p| return .{ .reasoning = "", .answer = p };
+        if (r.plain(reply, end)) |p| {
+            if (r.tools.len == 0) return .{ .reasoning = "", .answer = p };
+            if (findTag(p, 0, block)) |at| {
+                const head = reply_text.pyRstrip(p[0..at]);
+                if (end == .streaming) return .{ .reasoning = "", .answer = head };
+                if (try calls(a, p[at..], "", r.tools, end)) |tc| {
+                    const ans = if (head.len > 0) try std.mem.concat(a, u8, &.{ head, "\n\n", tc }) else tc;
+                    return .{ .reasoning = "", .answer = ans };
+                }
+            } else if (end == .streaming) {
+                return .{ .reasoning = "", .answer = reply_text.pyRstrip(p[0 .. p.len - reply_text.partialTag(p, block)]) };
+            }
+            return .{ .reasoning = "", .answer = p };
+        }
         const st = &r.st;
         while (true) {
             if (st.open == null) { // the next header, the lead before the reply's first
