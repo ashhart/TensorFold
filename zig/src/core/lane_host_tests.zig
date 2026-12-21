@@ -67,4 +67,5 @@ test {
     _ = @import("lane_host_phase_test.zig");
     _ = @import("lane_host_cancel_oom_test.zig");
     _ = @import("agent_loop/wiring_test.zig");
+    _ = @import("agent_loop/prefix_tree_ledger_test.zig");
 }
