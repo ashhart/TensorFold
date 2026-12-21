@@ -165,8 +165,8 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     b.step("test-qwen4-ane-host", "Qwen4 ANE default-off logits and explicit sharing policy without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{ "ANE policy:", "ANE share default-off:" } })).step);
     const state = b.createModule(.{ .root_source_file = b.path("zig/src/families/qwen4/state_test.zig"), .target = b.graph.host, .optimize = .debug, .link_libc = true, .imports = &.{.{ .name = "core", .module = core }} });
     b.step("test-qwen4-frames-record-host", "Main backend frame call and byte oracle").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = state, .filters = &.{"Qwen4 frames: unset replay"} })).step);
-    const state_step = b.step("test-qwen4-state-host", "Qwen4 frame rollback, reset and KV-capacity preservation");
-    state_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = state, .filters = &.{"Qwen4 frames:"} })).step);
+    const state_step = b.step("test-qwen4-state-host", "Qwen4 frame rollback, reset, split recurrent ownership and KV-capacity preservation");
+    state_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = state, .filters = &.{ "Qwen4 frames:", "Qwen4 recurrent copy metrics:", "Qwen4 split frames:", "Qwen4 split metrics:", "Qwen4 split projections:", "Qwen4 split commit:", "Qwen4 split trace:" } })).step);
     const kv_pages_step = b.step("test-qwen4-kv-pages-host", "Opt-in Qwen4 KV page layout, TF_QWEN4_KV_PAGES refusals, paged plan and page runs; unset keeps Plan.make");
     kv_pages_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Qwen4 KV pages:"} })).step);
     kv_pages_step.dependOn(&b.addFmt(.{ .paths = &.{ b.path("zig/build/qwen4.zig"), b.path("zig/src/families/qwen4/kv_pages.zig"), b.path("zig/src/families/qwen4/kv_pages_test.zig"), b.path("zig/src/families/qwen4/kv_runs.zig"), b.path("zig/src/families/qwen4/kv_runs_test.zig"), b.path("zig/src/families/qwen4/qwen4.zig"), b.path("zig/qwen4_core_host.zig") }, .check = true }).step);
@@ -203,6 +203,7 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     backward.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Qwen4 QSA backward:"} })).step);
     const device_host = b.step("test-qwen4-device-host", "The full native device gate under numeric host instruments and refusal controls");
     device_host.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Qwen4 device gate:"} })).step);
+    device_host.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Qwen4 native serving engine: CUDA rotation environment"} })).step);
     const reference_step = b.step("test-qwen4-reference-host", "Qwen4 reference precision, rotary inputs and queued capture fault controls");
     reference_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{ "Qwen4 rotary table:", "Qwen4 node capture:", "Qwen4 device gate: Metal profile preserves" } })).step);
     const cuda_exact = b.step("test-qwen4-cuda-exact-host", "CUDA probability stores and merge retain exact native graph logits without a device");

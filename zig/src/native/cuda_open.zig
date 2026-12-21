@@ -144,3 +144,27 @@ test "isQwen4 routes 35B qwen4_moe NVFP4, Block-FP8 and BF16 without claiming 12
     try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = "{\"model_type\":\"qwen4_moe\",\"quantization_config\":{\"quant_method\":\"fp8\",\"weight_block_size\":[128,128]}," ++ body125 ++ "}" });
     try std.testing.expect(!isQwen4(std.testing.allocator, io, .{ .dir = dir, .model_type = "qwen4_exp" }));
 }
+
+test "isQwen4 routes 35B TFQ5 and TFQ6 packs while Flash Next TP2 remains outside the Qwen4 factory" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", std.testing.allocator);
+    defer std.testing.allocator.free(dir);
+    const body35 = "\"text_config\":{\"model_type\":\"qwen4_moe_text\",\"hidden_size\":2048,\"num_experts\":256,\"num_experts_per_tok\":8,\"moe_intermediate_size\":512}";
+    const config35 = "{\"model_type\":\"qwen4_moe\",\"quantization_config\":{\"quant_method\":\"modelopt\",\"quant_algo\":\"MIXED_PRECISION\"}," ++ body35 ++ "}";
+    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = config35 });
+    try tmp.dir.writeFile(io, .{ .sub_path = "moe_L00.tffp5", .data = "fixture" });
+    try std.testing.expect(isQwen4(std.testing.allocator, io, .{ .dir = dir, .model_type = "qwen4_exp" }));
+    try tmp.dir.deleteFile(io, "moe_L00.tffp5");
+    try tmp.dir.writeFile(io, .{ .sub_path = "moe_L00.tffp6", .data = "fixture" });
+    try std.testing.expect(isQwen4(std.testing.allocator, io, .{ .dir = dir, .model_type = "qwen4_exp" }));
+
+    try tmp.dir.deleteFile(io, "moe_L00.tffp6");
+    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = "{\"model_type\":\"qwen4_moe\",\"quantization_config\":{\"bits\":4,\"group_size\":32,\"mode\":\"affine\"}," ++ body35 ++ "}" });
+    const flashnext_tp2: api.Open = .{ .dir = dir, .model_type = "qwen4_exp", .tp = 2 };
+    try std.testing.expect(!isQwen4(std.testing.allocator, io, flashnext_tp2));
+    var why: []const u8 = "";
+    const answer = try special(std.testing.allocator, std.testing.allocator, io, flashnext_tp2, &why);
+    try std.testing.expect(answer == .not_mine);
+}

@@ -25,6 +25,7 @@ pub fn Gpu(comptime C: type) type {
         const Self = @This();
         pub const Storage = B;
         pub const kind: @import("native_admission.zig").Backend = .cuda;
+        pub const supportsGdnFrameRotation = true;
         pub const projection_rows = core.weight_only.max_rows; // Ops.project slices longer calls
         /// The ANE prompt share exists only on the Metal backend.
         pub const has_ane = false;
@@ -282,7 +283,13 @@ pub fn Gpu(comptime C: type) type {
             return exl3.projectPair(g.backend.stream, a, b, x, ya, yb);
         }
         pub fn planFor(b: *B, c: *const cfg.Config, weights: u64, o: @import("native_admission.zig").Options, p: *cfg.Problem) !@import("native_admission.zig").Plan {
-            var plan = try @import("native_admission.zig").Plan.make(c, .cuda, weights, o, p);
+            return addProjectionPlan(b, c, o, try @import("native_admission.zig").Plan.make(c, .cuda, weights, o, p));
+        }
+        pub fn planForRotation(b: *B, c: *const cfg.Config, weights: u64, layout: @import("state_layout.zig").Layout, o: @import("native_admission.zig").Options, p: *cfg.Problem) !@import("native_admission.zig").Plan {
+            return addProjectionPlan(b, c, o, try @import("native_admission.zig").Plan.makeWithRotation(c, .cuda, weights, layout, o.window, 0, o, p));
+        }
+        fn addProjectionPlan(b: *B, c: *const cfg.Config, o: @import("native_admission.zig").Options, admitted: @import("native_admission.zig").Plan) !@import("native_admission.zig").Plan {
+            var plan = admitted;
             const projection = try @import("cuda_projection_memory.zig").Plan.fit(c, try core.weight_only.fastProjEnabled(), o.budget - plan.device - (if (o.shared_pool) o.embedding.pinned else 0));
             plan.auxiliary = try std.math.add(usize, plan.auxiliary, projection.bytes());
             plan.device = try std.math.add(u64, plan.device, projection.bytes());
@@ -293,6 +300,9 @@ pub fn Gpu(comptime C: type) type {
         pub fn projectionBytes(g: *const Self) usize {
             return (if (g.wide_x) |v| v.len else @as(usize, 0)) +
                 (if (g.split_sums) |v| v.len else @as(usize, 0)) + g.regrouped_bytes;
+        }
+        pub fn pendingProjectionReservation(g: *const Self) usize {
+            return g.projection_memory.cache -| g.regrouped_bytes;
         }
         /// Regroup each matrix on its first wide pass.
         fn regroupedFor(g: *Self, w: *const Model.Matrix, p: core.weight_only.Params) !?*const C.DeviceBuffer {
@@ -465,7 +475,7 @@ pub fn Gpu(comptime C: type) type {
                 try g.hc.?.encode(g.backend.stream, .act, .{ .rows = chunk, .width = gate.width }, &.{ try view(Hc.View, &gs), try view(Hc.View, &us), try view(Hc.View, &ys) });
             }
         }
-        fn range(g: *Self, b: C.DeviceBuffer, offset: usize, len: usize) !core.weight_only.Range {
+        pub fn range(g: *Self, b: C.DeviceBuffer, offset: usize, len: usize) !core.weight_only.Range {
             if (b.d != g.backend.driver) return error.Qwen4DeviceContext;
             if (offset > b.len or len > b.len - offset) return error.Qwen4StateRange;
             return .{ .address = try std.math.add(usize, @intCast(b.ptr), offset), .len = len };
@@ -477,52 +487,9 @@ pub fn Gpu(comptime C: type) type {
             try sink.view(try @import("node_trace.zig").label(&key, layer, scope, node), .{ .buffer = buffer, .offset = v.offset }, rows, width, element, first);
         }
         /// Fall back to saveConvCols/queued copies for older images, unaligned spans or overlapping state.
-        fn saveConv(g: *Self, p: @import("cuda_gdn.zig").Params, dest: anytype, projection: anytype, prior: anytype) !void {
-            const gdn = @import("cuda_gdn.zig");
-            const f = g.gdn_save orelse return gdn.saveConvCols(C, g.copy_cols, g.backend, p, dest, projection, prior);
-            const z = try gdn.sizes(p);
-            const bytes = try gdn.extent(p, z.conv_state);
-            if (dest.len < bytes or projection.len < z.projection or prior.len < z.conv_state) return error.Qwen4GdnBuffer;
-            const d = try g.range(dest.buffer, dest.offset, bytes);
-            const x = try g.range(projection.buffer, projection.offset, z.projection);
-            const c = try g.range(prior.buffer, prior.offset, z.conv_state);
-            const plan = gdn.savePlan(p, z, d, x, c) orelse return gdn.saveConvCols(C, g.copy_cols, g.backend, p, dest, projection, prior);
-            var args: C.Args = .{};
-            args.add(@as(u64, @intCast(d.address)));
-            args.add(@as(u64, @intCast(x.address)));
-            args.add(@as(u64, @intCast(c.address)));
-            args.add(plan.stride);
-            args.add(plan.input_stride);
-            args.add(plan.width);
-            try C.launch.launch(f, .{ .grid = .{ .x = @intCast(p.rows) }, .block = .{ .x = 1024 } }, g.backend.stream, &args);
-        }
-        pub fn delta(g: *Self, w: Model.Linear, state: anytype, layer: usize, x: Tensor, y: Tensor, sums: Tensor) !void {
-            const l = state.layout.layers[layer];
-            const cs = try state.current(l.conv);
-            const input = try state.current(l.recurrent);
-            const out = try state.rowSpan(l.recurrent);
-            const last_only = g.last_state_only and x.rows > 1;
-            const p: @import("cuda_gdn.zig").Params = .{ .rows = x.rows, .keys = g.c.key_heads, .values = g.c.value_heads, .eps = g.c.eps, .gate = if (g.c.gate == .silu) .silu else .sigmoid, .row_stride = if (last_only) 0 else state.layout.state_bytes, .weight_flags = @import("cuda_gdn.zig").weightFlags(w.conv_bf16, w.norm.mid_bf16) };
-            try g.gdn.?.encodeLastOnly(g.backend.stream, p, .{
-                try g.range(x.buffer, x.offset, try x.bytes()),          try g.range(cs.buffer, cs.offset, cs.len),    try g.range(w.conv, 0, w.conv.len),               try g.range(input.buffer, input.offset, input.len),
-                try g.range(w.alog, 0, w.alog.len),                      try g.range(w.dt, 0, w.dt.len),               try g.range(w.norm.buffer, 0, w.norm.buffer.len), try g.range(y.buffer, y.offset, try y.bytes()),
-                try g.range(sums.buffer, sums.offset, try sums.bytes()), try g.range(out.buffer, out.offset, out.len),
-            }, last_only);
-            if (last_only) {
-                try @import("cuda_gdn.zig").saveConvMode(g.backend, p, try state.rowSpan(l.conv), .{ .buffer = x.buffer, .offset = x.offset, .len = try x.bytes() }, cs, last_only);
-            } else {
-                try g.saveConv(p, try state.rowSpan(l.conv), .{ .buffer = x.buffer, .offset = x.offset, .len = try x.bytes() }, cs);
-            }
-            if (g.trace != null) for (0..x.rows) |r| {
-                const conv = try state.row(r, l.conv);
-                const recurrent = try state.row(r, l.recurrent);
-                try g.note(layer, "linear_attn", "conv_tail", conv, 1, conv.len / 2, .bf16, r);
-                try g.note(layer, "linear_attn", "recurrent", recurrent, 1, recurrent.len / 4, .f32, r);
-            };
-        }
-        fn stateView(v: anytype) Tensor {
-            return .{ .buffer = v.buffer, .offset = v.offset, .rows = 1, .width = (v.len + 3) / 4, .kind = .f32 };
-        }
+        const GdnFrames = @import("cuda_gdn_frames.zig").Frames(C, Self, B, Model, Tensor, Scratch);
+        pub const delta = GdnFrames.delta;
+        pub const prepareRecurrent = GdnFrames.prepareRecurrent;
         pub fn indexed(g: *Self, scratch: *Scratch, w: Model.Indexed, state: anytype, layer: usize, x: Tensor, y: Tensor) !void {
             return g.indexedImpl(scratch, w, state, layer, x, y);
         }

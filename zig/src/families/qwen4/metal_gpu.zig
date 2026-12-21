@@ -434,7 +434,7 @@ pub fn Gpu(comptime M: type) type {
             const merge_pipe = if (fuse_gate) g.bf16.?.qsaMergePipe() else null;
             const gated_view: ?Attention.View = if (fuse_gate) try view(Attention.View, y) else null;
             if (comptime @hasField(@TypeOf(state.*), "vision")) {
-                if (state.vision) |*vis| {
+                if (state.visionMut()) |vis| {
                     const plan = try @import("attention_plan.zig").Plan.init(k.geometry, p);
                     var pos3_buf: [256 * 3]i32 = undefined;
                     var bpos3_buf: [128 * 3]i32 = undefined;

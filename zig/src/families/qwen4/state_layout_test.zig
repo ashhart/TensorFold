@@ -7,6 +7,7 @@ test "Qwen4 state layout: every persistent component and speculative row is coun
     var c = try cfg.parse(std.testing.allocator, @embedFile("fixtures/tiny-dense.json"), &p);
     defer c.deinit();
     const l = try layout.Layout.of(&c, 32);
+    try std.testing.expectEqual(l.layers[0].recurrent.bytes + l.layers[1].recurrent.bytes, try l.recurrentPayloadBytes());
     try std.testing.expectEqual(@as(usize, 96), l.layers[0].conv.bytes);
     try std.testing.expectEqual(@as(usize, 128), l.layers[0].recurrent.bytes);
     try std.testing.expect(l.layers[0].ple.bytes > 0);
@@ -31,4 +32,21 @@ test "Qwen4 state layout: every persistent component and speculative row is coun
             try std.testing.expect(x.offset + x.bytes <= y.offset or y.offset + y.bytes <= x.offset);
         };
     }
+}
+
+test "Qwen4 split state layout: two FP32 frames and only the configured rollback rows are charged" {
+    var problem: cfg.Problem = .{};
+    var c = try cfg.parse(std.testing.allocator, @embedFile("fixtures/tiny-dense.json"), &problem);
+    defer c.deinit();
+    const split = try layout.Layout.ofModeWindow(&c, 32, true, 4);
+    const recurrent = try split.recurrentPayloadBytes();
+    try std.testing.expect(recurrent > 0);
+    const two_rows = try split.gdnProjectionBytes(&c, 4, 2);
+    const four_rows = try split.gdnProjectionBytes(&c, 4, 4);
+    try std.testing.expect(two_rows < four_rows);
+    const recurrent_frames = try std.math.mul(usize, 2, recurrent);
+    const want = try std.math.add(usize, try split.frameBytes(4), try std.math.add(usize, recurrent_frames, four_rows));
+    try std.testing.expectEqual(want, try split.rotatedDeviceBytes(&c, 4, 4));
+    try std.testing.expectEqual(try split.frameBytes(4), try split.deviceBytes(4));
+    try std.testing.expectError(error.Qwen4Window, layout.Layout.ofModeWindow(&c, 32, false, 4));
 }

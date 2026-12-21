@@ -188,7 +188,7 @@ test "Qwen4 lanes: multimodal prompt cache reuse, mark cuts, invalidation and sa
     try t.expectEqual(@as(usize, 4), vp.last_from);
     try t.expectEqual(@as(usize, 1), vp.uncached);
     try t.expectEqual(@as(usize, 1), mk.kept);
-    try t.expect((try f.adapter.find(&s2)).slot.?.state.vision != null);
+    try t.expect((try f.adapter.find(&s2)).slot.?.state.visionValue() != null);
     backend.release(&s2);
 
     // Scenario (c): Turn 3 retains SAME Image A -> MUST reuse multimodal state at 12 and keep M-RoPE vision state.
@@ -213,7 +213,7 @@ test "Qwen4 lanes: multimodal prompt cache reuse, mark cuts, invalidation and sa
     try t.expectEqual(@as(u32, 12), s3.cached);
     try t.expectEqual(@as(usize, 12), vp.last_from);
     try t.expectEqual(@as(usize, 0), vp.uncached);
-    try t.expect((try f.adapter.find(&s3)).slot.?.state.vision != null);
+    try t.expect((try f.adapter.find(&s3)).slot.?.state.visionValue() != null);
     backend.release(&s3);
 
     // Scenario (d1/d2): replace Image A -> Image B or remove Image A falls back to pre-image state at 4.

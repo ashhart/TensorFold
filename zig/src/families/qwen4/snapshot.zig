@@ -17,13 +17,18 @@ pub fn Snapshot(comptime B: type) type {
         bytes: usize,
         payload_bytes: usize,
         charged: u64,
+        separate_recurrent: bool,
         ready: bool = false,
         last_valid: bool = false,
         retained_next: ?*Self = null,
         /// The MTP head's rows up to `at`, when the drafter could keep them (charged with this state).
         head: ?Head = null,
         pub fn deviceBytes(s: *const State) !usize {
-            return std.math.add(usize, (try s.layout.savedBytes(s.c, s.pos)) - s.layout.history_bytes, try std.math.mul(usize, s.c.vocab, 2));
+            var bytes = (try s.layout.savedBytes(s.c, s.pos)) - s.layout.history_bytes;
+            if (s.hasFrameRotation()) {
+                bytes = try std.math.add(usize, bytes, try s.layout.recurrentPayloadBytes());
+            }
+            return std.math.add(usize, bytes, try std.math.mul(usize, s.c.vocab, 2));
         }
         pub fn charge(s: *const State) !u64 {
             return std.math.add(u64, try B.allocationBytes(try deviceBytes(s)), try std.math.add(u64, @sizeOf(Self), try std.math.mul(u64, s.pos, 4)));
@@ -36,7 +41,7 @@ pub fn Snapshot(comptime B: type) type {
             const tokens = try a.dupe(u32, s.history());
             errdefer a.free(tokens);
             const n = try deviceBytes(s);
-            return .{ .a = a, .backend = s.backend, .c = s.c, .key = key, .buffer = try s.backend.allocate(n), .tokens = tokens, .at = s.pos, .bytes = n, .payload_bytes = n - s.c.vocab * 2, .charged = charged };
+            return .{ .a = a, .backend = s.backend, .c = s.c, .key = key, .buffer = try s.backend.allocate(n), .tokens = tokens, .at = s.pos, .bytes = n, .payload_bytes = n - s.c.vocab * 2, .charged = charged, .separate_recurrent = s.hasFrameRotation() };
         }
         pub fn close(s: *Self) !void {
             try s.backend.drain();
@@ -55,18 +60,28 @@ pub fn Snapshot(comptime B: type) type {
             s.head = part;
         }
         fn valid(s: *const Self, state: *const State, key: [32]u8) !void {
-            if (s.backend != state.backend or s.c != state.c or !std.mem.eql(u8, &s.key, &key)) return error.Qwen4SnapshotIdentity;
+            if (s.backend != state.backend or s.c != state.c or s.separate_recurrent != state.hasFrameRotation() or !std.mem.eql(u8, &s.key, &key)) return error.Qwen4SnapshotIdentity;
             if (s.at > state.layout.capacity) return error.Qwen4SnapshotCapacity;
         }
         fn piece(s: *Self, state: *State, offset: usize, n: usize, cursor: *usize, save: bool) !void {
+            return s.pieceView(state, .{ .buffer = state.buffer, .offset = offset, .len = n }, cursor, save);
+        }
+        fn pieceView(s: *Self, state: *State, view: State.View, cursor: *usize, save: bool) !void {
+            const n = view.len;
             if (n == 0) return;
             if (cursor.* > s.bytes or n > s.bytes - cursor.*) return error.Qwen4SnapshotLayout;
-            if (save) try s.backend.copy(s.buffer, cursor.*, state.buffer, offset, n) else try s.backend.copy(state.buffer, offset, s.buffer, cursor.*, n);
+            if (save) try s.backend.copy(s.buffer, cursor.*, view.buffer, view.offset, n) else try s.backend.copy(view.buffer, view.offset, s.buffer, cursor.*, n);
+            state.noteSnapshotCopy(n, save);
             cursor.* += n;
         }
         fn move(s: *Self, state: *State, save: bool) !void {
             var cursor: usize = 0;
             try s.piece(state, state.layout.kv_bytes, state.layout.state_bytes, &cursor, save);
+            const recurrent_bytes = if (state.hasFrameRotation() or state.metricsEnabled()) try state.layout.recurrentPayloadBytes() else 0;
+            if (state.hasFrameRotation() and recurrent_bytes != 0) {
+                try s.pieceView(state, try state.currentRecurrent(), &cursor, save);
+            }
+            state.noteRecurrentD2DCopy(recurrent_bytes, if (save) .snapshot_capture else .snapshot_restore);
             for (state.layout.layers[0..state.layout.count]) |layer| {
                 if (layer.key.bytes == 0) continue;
                 const kv = s.at * s.c.kv_heads * s.c.head_dim * 2;
@@ -91,6 +106,7 @@ pub fn Snapshot(comptime B: type) type {
             try s.capture(state, key);
             s.ready = false;
             try s.backend.copy(s.buffer, s.payload_bytes, last.buffer, last.offset, s.c.vocab * 2);
+            state.noteSnapshotCopy(s.c.vocab * 2, true);
             s.last_valid = true;
             s.ready = true;
         }
@@ -115,6 +131,7 @@ pub fn Snapshot(comptime B: type) type {
             errdefer state.poison();
             try s.restore(state, key);
             try s.backend.copy(last.buffer, last.offset, s.buffer, s.payload_bytes, s.c.vocab * 2);
+            state.noteSnapshotCopy(s.c.vocab * 2, false);
         }
     };
 }

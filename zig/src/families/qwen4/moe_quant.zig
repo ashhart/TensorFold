@@ -114,8 +114,28 @@ test "Qwen4 TFQ5 packs with MLX-quantised dense layers are told apart from Model
 
 /// Include the grouped prompt workspace only on backends that allocate it.
 pub fn residentBytes(comptime G: type, a: std.mem.Allocator, io: std.Io, dir: []const u8, c: anytype, o: anytype, p: *cfg.Problem) !usize {
+    if (c.experts == 0) return 0;
     const packed_bytes = try bytes(a, io, dir, c, p);
     if (!@hasDecl(G, "tfq5ScratchBytes")) return packed_bytes;
     const rows = try @import("native_admission.zig").maxBatchRows(o);
     return std.math.add(usize, packed_bytes, try G.tfq5ScratchBytes(c, rows));
+}
+
+test "Qwen4 dense admission: grouped TFQ5 scratch is never planned for zero experts" {
+    const t = std.testing;
+    const G = struct {
+        pub fn tfq5ScratchBytes(_: *const cfg.Config, _: usize) !usize {
+            return error.UnexpectedRoutedScratch;
+        }
+    };
+    var p: cfg.Problem = .{};
+    var c = try cfg.parse(t.allocator, @embedFile("fixtures/native-dense.json"), &p);
+    defer c.deinit();
+    const o: @import("native_admission.zig").Options = .{
+        .capacity = 32,
+        .window = 16,
+        .streams = 2,
+        .budget = std.math.maxInt(u64),
+    };
+    try t.expectEqual(@as(usize, 0), try residentBytes(G, t.allocator, t.io, "", &c, o, &p));
 }

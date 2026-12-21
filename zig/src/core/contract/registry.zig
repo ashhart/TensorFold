@@ -233,6 +233,16 @@ pub const cuda_sets = @import("bytehinge_cuda_records.zig").withCompilerSets(@im
 pub fn newer(x: limits.Nvcc, y: limits.Nvcc) bool {
     return x.major > y.major or (x.major == y.major and x.minor > y.minor);
 }
+fn overrideFor(name: []const u8, release: limits.Nvcc) ?[limits.sms.len]U {
+    var usage: ?[limits.sms.len]U = null;
+    for (cuda_sets) |s| {
+        if (newer(s.release, release)) break;
+        for (s.usage) |o| if (std.mem.eql(u8, o.name, name)) {
+            usage = o.usage;
+        };
+    }
+    return usage;
+}
 /// The release whose records a compiler's images are checked against: the newest set at or below it, else cuda's.
 pub fn setFor(release: ?limits.Nvcc) limits.Nvcc {
     var at = cuda_release;
@@ -251,16 +261,27 @@ pub fn usageFor(r: CudaRecord, release: ?limits.Nvcc) [limits.sms.len]U {
     var u = r.usage;
     const rel = release orelse return u;
     if (r.later_pending and !newer(.{ .major = 13, .minor = 2 }, rel)) u = none;
+    const versioned = overrideFor(r.launch.name, rel);
     if (for (u) |v| {
         if (v.regs > 0) break false;
-    } else true) u = @import("pending_132.zig").lookup(r.launch.name, rel) orelse return u;
-    for (cuda_sets) |s| {
-        if (newer(s.release, rel)) break;
-        for (s.usage) |o| if (std.mem.eql(u8, o.name, r.launch.name)) {
-            u = o.usage;
-        };
-    }
+    } else true) u = versioned orelse @import("pending_132.zig").lookup(r.launch.name, rel) orelse return u else if (versioned) |measured| u = measured;
     return u;
+}
+
+test "a later compiler receipt survives a missing intermediate pending record" {
+    const record = for (all_cuda) |r| {
+        if (std.mem.eql(u8, r.launch.name, "qwen4_gdn qwen4_gdn_chain")) break r;
+    } else return error.MissingQwen4GdnRecord;
+    const pending = usageFor(record, .{ .major = 13, .minor = 2 });
+    try std.testing.expectEqual(@as(u32, 0), pending[3].regs);
+    for ([_]limits.Nvcc{ .{ .major = 13, .minor = 3 }, .{ .major = 13, .minor = 4 } }) |version|
+        try std.testing.expectEqual(@as(u32, 0), usageFor(record, version)[3].regs);
+    const measured = usageFor(record, .{ .major = 13, .minor = 5 });
+    try std.testing.expectEqual(@as(u32, 64), measured[3].regs);
+    try std.testing.expectEqual(@as(u32, 2060), measured[3].static);
+    try std.testing.expectEqual(@as(u32, 1024), measured[3].bound);
+    const inherited = usageFor(record, .{ .major = 14, .minor = 0 });
+    try std.testing.expectEqual(measured, inherited);
 }
 /// Restored Qwen launches, and Ripple's unmeasured ones, retain a pending entry wherever a compiler receipt is absent.
 pub const cuda_pending = joins.cuda_pending ++ @import("qwen_prompt_stages2_records.zig").cuda;

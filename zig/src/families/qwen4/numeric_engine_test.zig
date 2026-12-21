@@ -19,11 +19,18 @@ pub const Fixture = struct {
     tmp: std.testing.TmpDir,
     b: *n.B,
     e: *E,
+    closed: bool = false,
     doc: std.json.Parsed(Oracle),
     pub fn open() !Fixture {
-        return openMode(.auto);
+        return openModeAndRotation(.auto, .environment);
     }
     pub fn openMode(mode: @import("input_embedding.zig").Residency) !Fixture {
+        return openModeAndRotation(mode, .environment);
+    }
+    pub fn openFrameRotation() !Fixture {
+        return openModeAndRotation(.auto, .enabled);
+    }
+    fn openModeAndRotation(mode: @import("input_embedding.zig").Residency, rotation: @import("frame_rotation.zig").Policy) !Fixture {
         var arena: std.heap.ArenaAllocator = .init(a);
         errdefer arena.deinit();
         const mem = arena.allocator();
@@ -38,13 +45,13 @@ pub const Fixture = struct {
         const path = try std.fmt.allocPrint(mem, ".zig-cache/tmp/{s}", .{tmp.sub_path});
         const b = try mem.create(n.B);
         b.* = .{};
-        const e = try E.open(a, std.testing.io, path, b, .{ .capacity = 32, .window = 16, .streams = 2, .budget = std.math.maxInt(u64), .embedding_residency = mode }, &p, n.Loader{});
+        const e = try E.open(a, std.testing.io, path, b, .{ .capacity = 32, .window = 16, .streams = 2, .budget = std.math.maxInt(u64), .embedding_residency = mode, .frame_rotation = rotation }, &p, n.Loader{});
         errdefer e.close() catch unreachable;
         const doc = try std.json.parseFromSlice(Oracle, mem, @import("device_fixture.zig").cuda_reference, .{});
         return .{ .arena = arena, .tmp = tmp, .b = b, .e = e, .doc = doc };
     }
     pub fn deinit(f: *Fixture) void {
-        f.e.close() catch unreachable;
+        if (!f.closed) f.e.close() catch unreachable;
         t.expectEqual(@as(usize, 0), f.b.held) catch unreachable;
         f.tmp.cleanup();
         f.arena.deinit();
@@ -69,6 +76,100 @@ test "Qwen4 native numeric: loaded nonzero weights and actual packed graph match
     try t.expectEqual(@as(usize, 0), different);
     try t.expect(f.e.scratch.peak <= f.e.plan.scratch);
     try t.expect(f.b.held <= f.e.plan.device);
+}
+
+test "Qwen4 native serving engine: CUDA rotation environment reaches the layout with default off" {
+    const sys = @import("sys");
+    const rotation_name = "TF_QWEN4_GDN_FRAME_ROTATION";
+    const pages_name = "TF_QWEN4_KV_PAGES";
+    const metrics_name = "TF_QWEN4_GDN_FRAME_ROTATION_METRICS";
+    const old_metrics: ?[:0]u8 = if (std.c.getenv(metrics_name)) |v| try a.dupeSentinel(u8, std.mem.span(v), 0) else null;
+    const old_rotation: ?[:0]u8 = if (std.c.getenv(rotation_name)) |v| try a.dupeSentinel(u8, std.mem.span(v), 0) else null;
+    const old_pages: ?[:0]u8 = if (std.c.getenv(pages_name)) |v| try a.dupeSentinel(u8, std.mem.span(v), 0) else null;
+    defer {
+        if (old_metrics) |v| {
+            _ = sys.env.setenv(metrics_name, v.ptr, 1);
+            a.free(v);
+        } else _ = sys.env.unsetenv(metrics_name);
+        if (old_rotation) |v| {
+            _ = sys.env.setenv(rotation_name, v.ptr, 1);
+            a.free(v);
+        } else _ = sys.env.unsetenv(rotation_name);
+        if (old_pages) |v| {
+            _ = sys.env.setenv(pages_name, v.ptr, 1);
+            a.free(v);
+        } else _ = sys.env.unsetenv(pages_name);
+    }
+    _ = sys.env.unsetenv(rotation_name);
+    _ = sys.env.unsetenv(pages_name);
+    _ = sys.env.unsetenv(metrics_name);
+    {
+        var baseline = try Fixture.open();
+        defer baseline.deinit();
+        try t.expect(!baseline.e.slots[0].state.hasFrameRotation());
+        try t.expect(!baseline.e.slots[0].state.metricsEnabled());
+    }
+    _ = sys.env.setenv(metrics_name, "1", 1);
+    {
+        var resident = try Fixture.open();
+        defer resident.deinit();
+        try t.expect(!resident.e.slots[0].state.hasFrameRotation());
+        try t.expect(resident.e.slots[0].state.metricsEnabled());
+    }
+
+    _ = sys.env.setenv(rotation_name, "1", 1);
+    _ = sys.env.setenv(pages_name, "0", 1);
+    var enabled = try Fixture.open();
+    defer enabled.deinit();
+    try t.expect(enabled.e.slots[0].state.hasFrameRotation());
+    try t.expect(enabled.e.slots[0].state.metricsEnabled());
+}
+
+test "Qwen4 split replay failure: engine fails closed before publishing a partial candidate" {
+    var f = try Fixture.openFrameRotation();
+    defer f.deinit();
+    const slot = try f.e.lease();
+    try t.expect(slot.state.hasFrameRotation());
+    const tokens = f.doc.value.tokens;
+    _ = try f.run(slot, tokens);
+    const owner_before = slot.state.frameRotation().?.recurrent_current_slot;
+    f.e.gpu.fail_replay = true;
+    try t.expectError(error.PlantedReplay, f.e.keep(slot, tokens.len / 2));
+    try t.expect(!f.e.healthy());
+    try t.expectEqual(owner_before, slot.state.frameRotation().?.recurrent_current_slot);
+    try t.expectError(error.Qwen4EngineFailed, f.e.keep(slot, 0));
+}
+
+test "Qwen4 split commit failure: failed non-recurrent copy keeps the old owner and fails the engine closed" {
+    var f = try Fixture.openFrameRotation();
+    defer f.deinit();
+    const slot = try f.e.lease();
+    try t.expect(slot.state.hasFrameRotation());
+    const tokens = f.doc.value.tokens;
+    _ = try f.run(slot, tokens);
+    const owner_before = slot.state.frameRotation().?.recurrent_current_slot;
+    f.e.gpu.fail_commit = true;
+    try t.expectError(error.PlantedCopy, f.e.keep(slot, tokens.len / 2));
+    try t.expect(!f.e.healthy());
+    try t.expectEqual(owner_before, slot.state.frameRotation().?.recurrent_current_slot);
+    try t.expectError(error.Qwen4EngineFailed, f.e.keep(slot, 0));
+}
+
+test "Qwen4 split async drain failure: retain engine and rollback allocations until a successful drain" {
+    var f = try Fixture.openFrameRotation();
+    defer f.deinit();
+    const slot = try f.e.lease();
+    _ = try f.run(slot, f.doc.value.tokens[0..4]);
+    try f.e.keep(slot, 2);
+    const retained_bytes = f.b.held;
+    try t.expect(retained_bytes > 0);
+    f.b.fail_drain = true;
+    try t.expectError(error.PlantedDrain, f.e.close());
+    try t.expectEqual(retained_bytes, f.b.held);
+    f.b.fail_drain = false;
+    try f.e.close();
+    f.closed = true;
+    try t.expectEqual(@as(usize, 0), f.b.held);
 }
 
 test "Qwen4 input residency: default lookup and explicit mapped-host/device rows retain every stored word and logit" {
@@ -121,8 +222,10 @@ test "Qwen4 native numeric: every prompt cut, saved state, concurrent stream and
     }
     try left.state.reset();
     try right.state.reset();
-    const other = [_]u32{ 19, 1, 4, 17, 9, 6, 12, 24, 8, 3, 5, 11 };
-    const other_baseline = try f.run(right, &other);
+    const other_pattern = [_]u32{ 19, 1, 4, 17, 9, 6, 12, 24, 8, 3, 5, 11 };
+    const other = try f.arena.allocator().alloc(u32, tokens.len);
+    for (other, 0..) |*token, i| token.* = other_pattern[i % other_pattern.len];
+    const other_baseline = try f.run(right, other);
     try e.keep(right, other.len);
     try right.state.reset();
     var p: cfg.Problem = .{};

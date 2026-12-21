@@ -58,12 +58,12 @@ fn approved(pin: Pin, bytes: []const u8) bool {
         const wanted = cols.next().?;
         var digest: [32]u8 = undefined;
         std.crypto.hash.sha2.Sha256.hash(bytes, &digest, .{});
-        if (!std.mem.eql(u8, &std.fmt.bytesToHex(digest, .lower), wanted)) return false;
-        const prefix = std.fmt.parseInt(usize, cols.next().?, 10) catch return false;
+        if (!std.mem.eql(u8, &std.fmt.bytesToHex(digest, .lower), wanted)) continue;
+        const prefix = std.fmt.parseInt(usize, cols.next().?, 10) catch continue;
         if (prefix > 0) {
-            if (prefix > bytes.len) return false;
+            if (prefix > bytes.len) continue;
             std.crypto.hash.sha2.Sha256.hash(bytes[0..prefix], &digest, .{});
-            if (!std.mem.eql(u8, &std.fmt.bytesToHex(digest, .lower), pin.hash)) return false;
+            if (!std.mem.eql(u8, &std.fmt.bytesToHex(digest, .lower), pin.hash)) continue;
         }
         return true;
     }
