@@ -40,6 +40,7 @@ pub const gdn = @import("gdn.zig");
 pub const Gdn = gdn.Gdn;
 pub const greedy = @import("greedy.zig");
 pub const Greedy = greedy.Greedy;
+pub const vkprobe = @import("vkprobe.zig");
 
 test {
     const std = @import("std");
@@ -56,4 +57,5 @@ test {
     _ = @import("ple_path.zig");
     _ = @import("argreduce_sg.zig");
     _ = @import("finite_control_sg.zig");
+    _ = vkprobe;
 }

@@ -36,6 +36,28 @@ pub fn sourceTests(b: *std.Build, all: *std.Build.Step) void {
     const step = b.step("test-vulkan-norm-order-host", "Ordered norm gather and shuffle-source regressions, without an SDK");
     step.dependOn(&run.step);
     all.dependOn(step);
+
+    const fused_files = b.addWriteFiles();
+    inline for (.{ "sdpa_online_decode", "fused_qknorm_rope", "fused_gate_up_swiglu_q4" }) |name|
+        _ = fused_files.addCopyFile(b.path("zig/kernels/vulkan/" ++ name ++ ".comp"), name ++ ".comp");
+    const fused_sources = b.createModule(.{ .root_source_file = fused_files.add("fused_sources.zig",
+        \\pub const sdpa_online_decode = @embedFile("sdpa_online_decode.comp");
+        \\pub const fused_qknorm_rope = @embedFile("fused_qknorm_rope.comp");
+        \\pub const fused_gate_up_swiglu_q4 = @embedFile("fused_gate_up_swiglu_q4.comp");
+        \\
+    ) });
+    const fused_root = b.createModule(.{
+        .root_source_file = b.path("zig/src/vulkan/fused_kernels_host_test.zig"),
+        .target = b.graph.host,
+        .imports = &.{.{ .name = "vulkan_fused_sources", .module = fused_sources }},
+    });
+    const fused_run = b.addRunArtifact(b.addTest(.{ .root_module = fused_root }));
+    const fused_step = b.step(
+        "test-vulkan-fused-host",
+        "Fused Vulkan shader FP64/FP32 host oracles, ABI checks, vkprobe, and session flag cache",
+    );
+    fused_step.dependOn(&fused_run.step);
+    all.dependOn(fused_step);
 }
 
 /// vulkan-host-test (part of `test`), vulkan-gpu-build and vulkan-gpu-test, vulkan-probe-build and vulkan-probe.
@@ -264,6 +286,40 @@ pub const stage5_variants = [_]ShaderVariant{
     .{ .name = "argreduce_chunk_sg", .src = "zig/kernels/vulkan/argreduce_chunk.comp", .defines = &.{ "-DUSE_BF16", "-DSUBGROUP_FOLD" } },
     .{ .name = "argreduce_combine", .src = "zig/kernels/vulkan/argreduce_combine.comp", .defines = &.{} },
     .{ .name = "argreduce_combine_sg", .src = "zig/kernels/vulkan/argreduce_combine.comp", .defines = &.{"-DSUBGROUP_FOLD"} },
+};
+
+/// Opt-in fused Vulkan compute shader variants (1-dispatch online SDPA, QK-Norm+RoPE, Gate+Up Q4 SwiGLU).
+pub const fused_variants = [_]ShaderVariant{
+    .{
+        .name = "sdpa_online_decode_bf16",
+        .src = "zig/kernels/vulkan/sdpa_online_decode.comp",
+        .defines = &.{"-DSDPA_DIM=256"},
+    },
+    .{
+        .name = "sdpa_online_decode_f32",
+        .src = "zig/kernels/vulkan/sdpa_online_decode.comp",
+        .defines = &.{ "-DF32_Q", "-DF32_OUT", "-DSDPA_DIM=256" },
+    },
+    .{
+        .name = "fused_qknorm_rope_bf16",
+        .src = "zig/kernels/vulkan/fused_qknorm_rope.comp",
+        .defines = &.{"-DMID_ROUND_BF16"},
+    },
+    .{
+        .name = "fused_qknorm_rope_f32",
+        .src = "zig/kernels/vulkan/fused_qknorm_rope.comp",
+        .defines = &.{ "-DACT_IN_F32", "-DACT_OUT_F32" },
+    },
+    .{
+        .name = "fused_gate_up_swiglu_q4_bf16",
+        .src = "zig/kernels/vulkan/fused_gate_up_swiglu_q4.comp",
+        .defines = &.{"-DMID_ROUND_BF16"},
+    },
+    .{
+        .name = "fused_gate_up_swiglu_q4_f32",
+        .src = "zig/kernels/vulkan/fused_gate_up_swiglu_q4.comp",
+        .defines = &.{"-DACT_F32"},
+    },
 };
 
 pub const stage5_shaders_src =
