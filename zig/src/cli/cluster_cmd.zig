@@ -27,6 +27,8 @@ pub fn wantsWizard(args: []const []const u8) bool {
     if (std.mem.eql(u8, sub, "status")) {
         for (args[2..]) |arg| {
             if (std.mem.eql(u8, arg, "--cluster") or std.mem.startsWith(u8, arg, "--cluster=")) return false;
+            if (std.mem.eql(u8, arg, "--config") or std.mem.startsWith(u8, arg, "--config=")) return false;
+            if (std.mem.eql(u8, arg, "--paired")) return false;
         }
         return true;
     }
