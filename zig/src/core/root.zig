@@ -12,6 +12,10 @@ pub const boot_manifest = @import("boot_manifest/root.zig");
 pub const zero_trust = @import("zero_trust/root.zig");
 pub const edit_copy_drafter = @import("edit_copy_drafter/root.zig");
 pub const day0_admit = @import("myelin/day0_admit.zig");
+pub const myelin_hive_settings = @import("myelin/hive_settings.zig");
+pub const myelin_hive_schema = @import("myelin/hive_schema.zig");
+pub const myelin_hive_verify = @import("myelin/hive_verify.zig");
+pub const myelin_hive_sync = @import("myelin/hive_sync.zig");
 
 pub const startup_receipt = @import("profile").startup_receipt;
 pub const benchmark_group = @import("benchmark_group.zig");

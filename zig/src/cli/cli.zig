@@ -33,6 +33,7 @@ pub const cluster_wizard = @import("cluster_wizard.zig");
 pub const cluster_state_store = @import("cluster_state_store.zig");
 pub const cluster_wizard_transport = @import("cluster_wizard_transport.zig");
 pub const cluster_cmd = @import("cluster_cmd.zig");
+pub const settings_cmd = @import("settings_cmd.zig");
 pub const interactive_picker = @import("interactive_picker.zig");
 pub const refusal_hints = @import("refusal_hints.zig");
 pub const cli_hints = @import("cli_hints.zig");
@@ -71,6 +72,7 @@ const usage =
     \\       tensorfold cluster init [--name NAME] [--host HOST] [--iface IFACE] [--port PORT] [--transport auto|usb4|rdma|tcp] [--ttl SEC] [--state-file PATH] [--listen] [--json]
     \\       tensorfold cluster join <token-or-uri> [--iface IFACE] [--state-file PATH] [--dry-run] [--json]
     \\       tensorfold cluster status [--state-file PATH] [--json]
+    \\       tensorfold settings hive <status|off|fetch|contribute|sync|interval MINUTES> [--config PATH] [--json]
     \\
 ;
 
@@ -85,7 +87,7 @@ pub fn wants(args: []const []const u8) bool {
     const cmd = args[0];
     if (std.mem.eql(u8, cmd, "run")) return !run_cmd.isLowLevelRunnerArgs(args[1..]);
     if (std.mem.eql(u8, cmd, "cluster")) return cluster_cmd.wantsWizard(args);
-    return std.mem.eql(u8, cmd, "models") or std.mem.eql(u8, cmd, "info") or std.mem.eql(u8, cmd, "pull") or std.mem.eql(u8, cmd, "merge") or std.mem.eql(u8, cmd, "plan") or std.mem.eql(u8, cmd, "fit") or std.mem.eql(u8, cmd, "rm") or std.mem.eql(u8, cmd, "tfq3") or std.mem.eql(u8, cmd, "exl3") or std.mem.eql(u8, cmd, "log") or std.mem.eql(u8, cmd, "setup") or std.mem.eql(u8, cmd, "tune") or std.mem.eql(u8, cmd, "verify") or std.mem.eql(u8, cmd, "doctor") or std.mem.eql(u8, cmd, "update");
+    return std.mem.eql(u8, cmd, "models") or std.mem.eql(u8, cmd, "info") or std.mem.eql(u8, cmd, "pull") or std.mem.eql(u8, cmd, "merge") or std.mem.eql(u8, cmd, "plan") or std.mem.eql(u8, cmd, "fit") or std.mem.eql(u8, cmd, "rm") or std.mem.eql(u8, cmd, "tfq3") or std.mem.eql(u8, cmd, "exl3") or std.mem.eql(u8, cmd, "log") or std.mem.eql(u8, cmd, "setup") or std.mem.eql(u8, cmd, "tune") or std.mem.eql(u8, cmd, "verify") or std.mem.eql(u8, cmd, "doctor") or std.mem.eql(u8, cmd, "update") or std.mem.eql(u8, cmd, "settings");
 }
 
 /// Runs a checkpoint subcommand; `argv` is argv[1..] as in cluster.cli.main.
@@ -223,6 +225,9 @@ pub fn dispatch(
     if (std.mem.eql(u8, args[0], "cluster")) {
         return cluster_cmd.run(a, io, out, err, env, args[1..]);
     }
+    if (std.mem.eql(u8, args[0], "settings")) {
+        return settings_cmd.run(a, io, out, err, env, args[1..]);
+    }
     const info_start = if (args.len >= 2) info.parseStart(args[2..]) else null;
     if (info_start == null) {
         try err.writeAll(usage);
@@ -257,4 +262,5 @@ test {
     _ = @import("refusal_hints.zig");
     _ = @import("cli_dispatch_test.zig");
     _ = @import("cli_wiring_ux_test.zig");
+    _ = @import("settings_cmd_test.zig");
 }

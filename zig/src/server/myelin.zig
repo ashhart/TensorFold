@@ -5,6 +5,7 @@ const json = @import("json");
 const sse = @import("sse.zig");
 const http_body = @import("http_body.zig");
 const routes = @import("routes.zig");
+const myelin_hive = @import("myelin_hive.zig");
 const Server = @import("server.zig").Server;
 const Conn = @import("http_conn.zig").Conn;
 const Allocator = std.mem.Allocator;
@@ -30,9 +31,17 @@ pub fn view(_: *Server, conn: *Conn, _: Allocator) void {
 pub fn status(srv: *Server, conn: *Conn, a: Allocator) void {
     if (srv.draining.load(.seq_cst)) return routes.sendDraining(conn, "{\"status\":\"draining\"}");
     conn.quiet_log = true;
-    const ma = srv.engine.myelinApi() orelse return conn.sendJson(200, disabled_json);
-    const body = ma.statusJson(a) catch return conn.sendJson(500, "{\"error\":\"out of memory\"}");
+    const raw = if (srv.engine.myelinApi()) |ma|
+        ma.statusJson(a) catch return conn.sendJson(500, "{\"error\":\"out of memory\"}")
+    else
+        disabled_json;
+    const body = myelin_hive.injectHiveBlock(srv, a, raw) catch return conn.sendJson(500, "{\"error\":\"out of memory\"}");
     conn.sendJson(200, body);
+}
+
+/// POST /v1/myelin/hive/sync: explicit opt-in Myelin Hive sync trigger.
+pub fn hiveSync(srv: *Server, conn: *Conn, a: Allocator) void {
+    myelin_hive.syncRoute(srv, conn, a);
 }
 
 /// GET /v1/myelin/source?id=N or ?open_id=N: returns live compilable Metal 4 kernel source executing on GPU.

@@ -400,4 +400,5 @@ test {
     _ = @import("cluster_wizard_test.zig");
     _ = @import("cluster_transport_test.zig");
     _ = @import("cluster_cancel_test.zig");
+    _ = @import("settings_cmd_test.zig");
 }

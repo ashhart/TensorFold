@@ -178,6 +178,13 @@ pub fn renderStatusJsonWithOpen(st: *st_mod.State, open_targets: []const open.Op
         st.ledger.count,
         st.ledger.head_hash,
     });
+    try o.print(",\"hive\":{{\"mode\":\"{s}\",\"effective_mode\":\"{s}\",\"interval_minutes\":{d},\"last_revision\":{d},\"zero_logs\":{}}}", .{
+        st.hive.mode.name(),
+        st.hive.effective_mode.name(),
+        st.hive.interval_minutes,
+        st.hive.last_revision,
+        st.hive.zero_logs,
+    });
     try o.writeAll(",\"speed\":[");
     const sp_start = if (st.speed_count < st_mod.max_speed_points) 0 else st.speed_head;
     for (0..st.speed_count) |k| {

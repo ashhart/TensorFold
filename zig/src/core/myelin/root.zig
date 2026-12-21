@@ -13,6 +13,10 @@ pub const open_verify = @import("open_verify.zig");
 pub const block_graph = @import("block_graph.zig");
 pub const fusion = @import("fusion.zig");
 pub const hive = @import("hive.zig");
+pub const hive_settings = @import("hive_settings.zig");
+pub const hive_schema = @import("hive_schema.zig");
+pub const hive_verify = @import("hive_verify.zig");
+pub const hive_sync = @import("hive_sync.zig");
 pub const day0_admit = @import("day0_admit.zig");
 pub const day0_kernels = @import("day0_kernels.zig");
 pub const day0_prefill_kernels = @import("day0_prefill_kernels.zig");
@@ -46,4 +50,9 @@ test {
     _ = open_kernels;
     _ = block_graph;
     _ = hive;
+    _ = hive_settings;
+    _ = hive_schema;
+    _ = hive_verify;
+    _ = hive_sync;
+    _ = @import("hive_test.zig");
 }
