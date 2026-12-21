@@ -129,7 +129,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             const hash = try ple.Hash.init(.{ .vocab = 100, .ngram = 3, .per = 2, .base = 13, .divisor = 2, .shards = 2, .seed = 1234, .eos = 99, .ple_dim = 64, .ple_index = 0 });
             const defaults: ple.Ngram = .{ .gpa = std.testing.allocator, .hash = hash, .scale = 1 };
             try std.testing.expect(!defaults.warm_ahead);
-            try std.testing.expect(!defaults.warm_async);
+            try std.testing.expect(defaults.warm_async);
             try std.testing.expect(defaults.ahead == null);
             var g: struct {
                 hash: ple.Hash,

@@ -175,7 +175,7 @@ test "the DSpark drafter prices no verify row unless asked and the folder has a 
     defer t.allocator.free(head);
     for (head, 0..) |*h, i| h.* = @intCast(0x3f80 + (i % 64)); // bf16 1.0 and its next 63 words
     const at: u64 = @intFromPtr(head.ptr);
-    // TF_ERNIE55_CONFIDENCE unset or 0 (native reads false): a folder with a head is never read and never priced
+    // TF_ERNIE55_CONFIDENCE=0 (native reads false): a folder with a head is never read and never priced
     for ([_]u64{ 0, at }) |where| {
         var r: Rig = undefined;
         r.init(c, where);

@@ -149,14 +149,20 @@ pub fn share(f: *const fw.Forward, r: fw.Rank, l: dsa_block.Layer, di: usize, pr
     }
 }
 
-test "TF_GLM_INDEX_SHARE: off by default, 1 or 0, refused beside TF_GLM_GRAPHS=1, and in the ranks' agreement" {
+test "TF_GLM_INDEX_SHARE: default on, 0 opts out, off under TF_GLM_GRAPHS=1, refused at 1+1, in rank agreement" {
     const ranks = @import("cuda_ranks.zig");
     const Get = struct {
         fn none(_: [:0]const u8) ?[]const u8 {
             return null;
         }
+        fn off(name: [:0]const u8) ?[]const u8 {
+            return if (std.mem.eql(u8, name, "TF_GLM_INDEX_SHARE")) "0" else null;
+        }
         fn on(name: [:0]const u8) ?[]const u8 {
             return if (std.mem.eql(u8, name, "TF_GLM_INDEX_SHARE")) "1" else null;
+        }
+        fn graphsOnly(name: [:0]const u8) ?[]const u8 {
+            return if (std.mem.eql(u8, name, "TF_GLM_GRAPHS")) "1" else null;
         }
         fn typo(name: [:0]const u8) ?[]const u8 {
             return if (std.mem.eql(u8, name, "TF_GLM_INDEX_SHARE")) "yes" else null;
@@ -166,15 +172,19 @@ test "TF_GLM_INDEX_SHARE: off by default, 1 or 0, refused beside TF_GLM_GRAPHS=1
         }
     };
     var problem: []const u8 = "";
-    try std.testing.expect(!(try ranks.Settings.read(&Get.none, &problem)).index_share);
+    try std.testing.expect((try ranks.Settings.read(&Get.none, &problem)).index_share);
+    const s_off = try ranks.Settings.read(&Get.off, &problem);
+    try std.testing.expect(!s_off.index_share);
     const s = try ranks.Settings.read(&Get.on, &problem);
     try std.testing.expect(s.index_share);
+    const g_only = try ranks.Settings.read(&Get.graphsOnly, &problem);
+    try std.testing.expect(g_only.graphs and !g_only.index_share);
     try std.testing.expectError(error.BadSetting, ranks.Settings.read(&Get.typo, &problem));
     try std.testing.expectEqualStrings("TF_GLM_INDEX_SHARE: 0 or 1", problem);
     try std.testing.expectError(error.BadSetting, ranks.Settings.read(&Get.graphed, &problem));
     try std.testing.expect(std.mem.startsWith(u8, problem, "TF_GLM_INDEX_SHARE=1 beside TF_GLM_GRAPHS=1"));
     const on = ranks.Fingerprint.of(2, 0, s, 8192, true, @splat(0), @splat(0), ranks.hashBytes("/c"));
-    const off = ranks.Fingerprint.of(2, 1, .{}, 8192, true, @splat(0), @splat(0), ranks.hashBytes("/c"));
+    const off = ranks.Fingerprint.of(2, 1, s_off, 8192, true, @splat(0), @splat(0), ranks.hashBytes("/c"));
     try std.testing.expectEqual(ranks.Fingerprint.Field.index_share, ranks.mismatch(&[_]ranks.Fingerprint{ on, off }).?.field);
 }
 

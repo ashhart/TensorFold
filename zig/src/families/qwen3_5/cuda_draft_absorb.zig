@@ -9,9 +9,9 @@ const Ctx = draft.Ctx;
 /// Rows one absorb pass runs (the drafter's absorb scratch).
 const max_rows = engine.most_verify;
 
-/// The switch; default off. The startup check refused every malformed value already, so a plain default stands here.
+/// The switch; default on (0 opts out). The startup check refused every malformed value already.
 pub fn on() bool {
-    return @import("sys").environment.read(bool, "TF_Q35_DFLASH_ABSORB_BATCH", false) catch false;
+    return @import("sys").environment.read(bool, "TF_Q35_DFLASH_ABSORB_BATCH", true) catch true;
 }
 
 /// Rows [start, start + n) an absorb runs, the context's window opened for them (the ring holds no more behind).
