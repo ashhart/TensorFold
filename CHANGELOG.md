@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Prompt cache: keep idle background warming and disk restores from evicting foreground cached states (#10947)
+
 - NemoChonk Metal: size fast wide-residual scratch arrays for Flash-422B and wider hidden dims (#11097)
 
 - Tools: cover every character script in draft_vocab_extend and refuse out-of-vocabulary base ids (#11104)
