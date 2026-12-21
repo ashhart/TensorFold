@@ -488,8 +488,7 @@ pub fn main(init: std.process.Init) !u8 {
     var weight_cases: [weight_only.count]weight_only.Case = undefined;
     const weight_made = try weight_only.collect(a, device, queue, &weight_kernels, &weight_cases, &kernels, o.only);
     defer for (weight_cases[0..weight_made]) |*case| case.deinit();
-    const fused = @import("metal_weight_only_fast.zig").Suite;
-    const fused_argmax = try fused.create(a, device, queue, &weight_kernels, &kernels, o.only);
+    const fused_argmax = try @import("metal_weight_only_fast.zig").Suite.create(a, device, queue, &weight_kernels, &kernels, o.only);
     defer fused_argmax.destroy();
     const weight_wide = try @import("metal_weight_only_wide.zig").Set.create(a, device, queue, &kernels, o.only);
     defer weight_wide.destroy();
@@ -568,6 +567,8 @@ pub fn main(init: std.process.Init) !u8 {
     defer mg_exl3.destroy();
     const nc_wide = try @import("metal_nemochonk_wide.zig").Suite.create(a, device, queue, &kernels, o.only);
     defer nc_wide.destroy();
+    const nc_gdp = try @import("metal_nemochonk_gdp.zig").Suite.create(a, device, queue, &kernels, o.only);
+    defer nc_gdp.destroy();
     try @import("metal_selection.zig").validate(o.only, kernels.items);
     var t: g.Tally = .{};
     const t0 = std.Io.Clock.awake.now(init.io);
