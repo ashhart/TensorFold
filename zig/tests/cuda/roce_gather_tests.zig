@@ -24,7 +24,7 @@ fn shard(out: []u8, seed: u64, rank: usize) void {
 }
 
 /// Every rank's shard of `n` bytes for `seed`, in rank order: what both all-gathers must produce.
-fn expected(want: []u8, n: usize, seed: u64, world: usize) void {
+pub fn expected(want: []u8, n: usize, seed: u64, world: usize) void {
     for (0..world) |r| shard(want[r * n ..][0..n], seed, r);
 }
 

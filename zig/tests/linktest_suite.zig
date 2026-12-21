@@ -206,6 +206,7 @@ fn stream(c: *Ctx, size: usize, sends: usize, recvs: usize) !u64 {
         }
         if (c.raw.outstanding > 0) try c.raw.reapSends();
         if (got < recvs) if (try c.ring.next()) |m| {
+            if (m.len != size) return error.WrongPayloadSize;
             bytes += m.len;
             try c.ring.release();
             got += 1;
@@ -226,9 +227,10 @@ fn bandwidth(c: *Ctx) !void {
             try c.sync();
             const t0 = now();
             const bytes = try stream(c, size, sends, recvs);
-            const dt = now() - t0;
+            const t1 = now();
+            const dt = t1 - t0;
             const gbs = @as(f64, @floatFromInt(@max(bytes, sends * size))) / @as(f64, @floatFromInt(dt));
-            out("R bandwidth rank={d} mode={s} bytes={d} messages={d} received={d} seconds={d:.3} GB_s={d:.3} Gb_s={d:.2}", .{ c.rank, if (who == 2) "both" else if (who == 0) "0to1" else "1to0", size, count, bytes, @as(f64, @floatFromInt(dt)) / 1e9, gbs, gbs * 8 });
+            out("R bandwidth rank={d} mode={s} bytes={d} messages={d} received={d} seconds={d:.3} GB_s={d:.3} Gb_s={d:.2} start_ns={d} end_ns={d}", .{ c.rank, if (who == 2) "both" else if (who == 0) "0to1" else "1to0", size, count, bytes, @as(f64, @floatFromInt(dt)) / 1e9, gbs, gbs * 8, t0, t1 });
         }
     }
 }
