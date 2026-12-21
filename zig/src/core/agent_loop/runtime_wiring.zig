@@ -5,7 +5,6 @@ const lanes = @import("lanes");
 const inflight_mod = @import("inflight_prefix.zig");
 const partial_mod = @import("partial_resume.zig");
 const adaptive_mod = @import("adaptive_draft.zig");
-const spf_mod = @import("shortest_prefill.zig");
 
 const Allocator = std.mem.Allocator;
 
@@ -107,6 +106,7 @@ pub const InflightPrefixTracker = struct {
     gpa: ?Allocator = null,
     coordinator: ?inflight_mod.Coordinator = null,
     leaders: std.AutoHashMapUnmanaged(usize, LeaderRecord) = .empty,
+    next_job_id: u64 = 1,
     next_waiter_seq: u64 = 1,
 
     const LeaderRecord = struct {
@@ -141,12 +141,15 @@ pub const InflightPrefixTracker = struct {
         if (self.gpa == null) self.gpa = gpa;
         if (self.coordinator == null) {
             self.coordinator = inflight_mod.Coordinator.init(gpa, .{}) catch return null;
+            self.coordinator.?.next_job_id = self.next_job_id;
         }
         const c = &self.coordinator.?;
         var created_leader = false;
         var created_ticket: inflight_mod.LeaderTicket = undefined;
 
-        if (!self.leaders.contains(leader_ptr)) {
+        if (self.leaders.get(leader_ptr)) |rec| {
+            if (rec.ticket.request_id != leader_req_id or !rec.key.eql(key)) return null;
+        } else {
             const started = c.joinOrStart(key, leader_req_id) catch {
                 self.releaseIfEmpty();
                 return null;
@@ -162,7 +165,9 @@ pub const InflightPrefixTracker = struct {
                     created_ticket = lt;
                 },
                 .waiter => |wt| {
+                    // LaneHost already selected a different filling request with this prefix key.
                     _ = c.cancelWaiter(wt);
+                    return null;
                 },
             }
         }
@@ -194,7 +199,8 @@ pub const InflightPrefixTracker = struct {
 
     /// Detaches a waiting request ticket and immediately retires the leader job once zero waiters remain.
     pub fn detachWaiter(self: *InflightPrefixTracker, ticket: inflight_mod.WaiterTicket) void {
-        if (self.coordinator) |*c| _ = c.cancelWaiter(ticket);
+        const c = if (self.coordinator) |*coordinator| coordinator else return;
+        if (!c.cancelWaiter(ticket)) return;
         var drop_ptr: ?usize = null;
         var it = self.leaders.iterator();
         while (it.next()) |entry| {
@@ -283,6 +289,8 @@ pub const InflightPrefixTracker = struct {
         if (self.leaders.count() != 0) return;
         if (self.coordinator) |*c| {
             if (c.stats().active_jobs == 0) {
+                // Releasing storage between bursts must not reissue a retired job's tickets.
+                self.next_job_id = c.next_job_id;
                 c.deinit();
                 self.coordinator = null;
                 if (self.gpa) |gpa| {
@@ -350,62 +358,3 @@ pub const PartialResumeAdapter = struct {
         };
     }
 };
-
-/// One queued prefill candidate evaluated by the opt-in Shortest-Prefill-First picker.
-pub const QueuedCandidate = struct {
-    queue_index: usize,
-    request_id: u64,
-    prompt_tokens: u32,
-    wait_ticks: u64,
-};
-
-/// Picks the next queue index using Shortest-Prefill-First with starvation-proof aging.
-pub fn pickShortestPrefill(
-    gpa: Allocator,
-    cfg: spf_mod.Config,
-    parallel_limit: usize,
-    candidates: []const QueuedCandidate,
-) ?usize {
-    if (candidates.len == 0) return null;
-    var eff = cfg;
-    eff.parallel_limit = @max(@as(usize, 1), parallel_limit);
-    eff.max_queued_and_running = @max(eff.max_queued_and_running, candidates.len);
-    var sched = spf_mod.Scheduler.init(gpa, eff) catch return candidates[0].queue_index;
-    defer sched.deinit();
-
-    var max_wait: u64 = 0;
-    for (candidates) |c| max_wait = @max(max_wait, c.wait_ticks);
-
-    const order = gpa.alloc(usize, candidates.len) catch return candidates[0].queue_index;
-    defer gpa.free(order);
-    for (order, 0..) |*slot, i| slot.* = i;
-    const SortCtx = struct {
-        items: []const QueuedCandidate,
-        pub fn lessThan(ctx: @This(), a: usize, b: usize) bool {
-            const ca = ctx.items[a];
-            const cb = ctx.items[b];
-            if (ca.wait_ticks != cb.wait_ticks) return ca.wait_ticks > cb.wait_ticks;
-            return ca.queue_index < cb.queue_index;
-        }
-    };
-    std.mem.sort(usize, order, SortCtx{ .items = candidates }, SortCtx.lessThan);
-
-    var cur_tick: u64 = 0;
-    for (order) |idx| {
-        const c = candidates[idx];
-        const arrival_tick = max_wait - c.wait_ticks;
-        if (arrival_tick > cur_tick) {
-            sched.advanceTick(arrival_tick - cur_tick) catch return candidates[0].queue_index;
-            cur_tick = arrival_tick;
-        }
-        sched.enqueue(c.request_id, c.prompt_tokens) catch return candidates[0].queue_index;
-    }
-    if (max_wait > cur_tick) {
-        sched.advanceTick(max_wait - cur_tick) catch return candidates[0].queue_index;
-    }
-    const decision = sched.dispatchNext() orelse return candidates[0].queue_index;
-    for (candidates) |c| {
-        if (c.request_id == decision.request_id) return c.queue_index;
-    }
-    return candidates[0].queue_index;
-}
