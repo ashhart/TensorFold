@@ -34,6 +34,7 @@ class Evidence:
         self.choices = {}
         self.tools = {}
         self.observed_output = False
+        self.observed_tool_output = False
 
     def add(self, choice):
         """Take one choice delta; returns the output kinds it carried ("content", "reasoning", "tool")."""
@@ -54,6 +55,7 @@ class Evidence:
             parts[1].append(name)
             parts[2].append(arguments)
         tool = any(name or arguments for _, _, name, arguments in calls)
+        self.observed_tool_output |= tool
         return {kind for kind, seen in (("content", content), ("reasoning", reasoning), ("tool", tool)) if seen}
 
     def digest(self):
@@ -69,7 +71,7 @@ class Evidence:
                  for kind, name, arguments in [self.tools[key]]]
         return hashlib.sha256(json.dumps(calls, separators=(",", ":")).encode("utf-8")).hexdigest() if calls else None
 
-    def finish(self, usage, runtime, complete):
+    def finish(self, usage, runtime, complete, *, include_tools=False):
         usage = usage if isinstance(usage, dict) else {}
         runtime = runtime if isinstance(runtime, dict) else {}
         details = usage.get("prompt_tokens_details")
@@ -89,7 +91,7 @@ class Evidence:
             token_sha256 = None
         if token_sha and token_sha256 and not token_sha256.startswith(token_sha):
             token_sha = token_sha256 = None
-        verified_output = complete and self.observed_output
+        verified_output = complete and (self.observed_output or (include_tools and self.observed_tool_output))
         return {"prompt_tokens": prompt, "cached_tokens": cached, "tokens": tokens, "cache_state": state,
                 "complete": complete, "token_sha": token_sha if verified_output else None,
                 "token_sha256": token_sha256 if verified_output else None,
