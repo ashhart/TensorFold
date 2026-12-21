@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Cluster fabric: add persistent RoCE endpoint state, inline barrier framing, and versioned wire validation
+
 - Prompt cache: add bit-exact lossless RAM/disk KV compression with exact write accounting and reasoning-anchor prefix retention
 
 - CUDA EXL3 MoE: add vectorized L2 eviction hints for split-K epilogues and input rotations (#11121)
