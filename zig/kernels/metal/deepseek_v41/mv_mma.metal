@@ -178,3 +178,101 @@ template <typename T>
 
 template [[host_name("tf_dsv41_mv_mma_f32")]] [[kernel]] decltype(tf_dsv41_mv_mma<float>) tf_dsv41_mv_mma<float>;
 template [[host_name("tf_dsv41_mv_mma_bf16")]] [[kernel]] decltype(tf_dsv41_mv_mma<bfloat>) tf_dsv41_mv_mma<bfloat>;
+
+#if defined(__METAL_VERSION__) && (__METAL_VERSION__ >= 400)
+#include <metal_tensor>
+#include <MetalPerformancePrimitives/MetalPerformancePrimitives.h>
+
+struct TfDsv41MvNaxArgs {
+  uint k, n, rows;
+};
+
+inline float tf_dsv41_mv_nax_x(float v) {
+  return (TF_CTL == 1 && !isfinite(v)) ? 0.0f : v;
+}
+
+inline float tf_dsv41_mv_nax_round(float v) {
+#if TF_CTL == 3
+  return float(half(v));
+#else
+  return v;
+#endif
+}
+
+// 64x64x32 BF16 NAX matmul, 128 threads: four simdgroups a tile; edge tiles take an fp32 fallback.
+template <typename O>
+[[kernel, max_total_threads_per_threadgroup(128)]] void tf_dsv41_mv_nax(
+    const device bfloat* X [[buffer(0)]], const device bfloat* W [[buffer(1)]], device O* Y [[buffer(2)]],
+    constant TfDsv41MvNaxArgs& a [[buffer(3)]], uint2 tg [[threadgroup_position_in_grid]],
+    uint tid [[thread_index_in_threadgroup]]) {
+  constexpr uint BM = 64u, BN = 64u, BK = 32u, SG = 4u;
+  const uint m0 = tg.y * BM, n0 = tg.x * BN;
+  uint k_end = a.k;
+#if TF_CTL == 2
+  k_end = (a.k >= BK) ? (a.k - BK) : 0u;
+#endif
+  if (m0 + BM > a.rows || n0 + BN > a.n || TF_CTL == 1) {
+    for (uint e = tid; e < BM * BN; e += 128u) {
+      const uint r = e / BN, col = e % BN;
+      const uint gr = m0 + r, gc = n0 + col;
+      if (gr < a.rows && gc < a.n) {
+        float acc = 0.0f;
+        const device bfloat* xr = X + ulong(gr) * a.k;
+        const device bfloat* wc = W + ulong(gc) * a.k;
+        for (uint kk = 0u; kk < k_end; ++kk) {
+          acc = fma(tf_dsv41_mv_nax_x(float(xr[kk])), float(wc[kk]), acc);
+          acc = tf_dsv41_mv_nax_round(acc);
+        }
+        Y[ulong(gr) * a.n + gc] = O(acc);
+      }
+    }
+    if (TF_CTL == 4 && tid == 0u && tg.x == 0u && tg.y == 0u) Y[ulong(a.rows) * a.n] = O(1.0f);
+    return;
+  }
+  using namespace mpp::tensor_ops;
+  constexpr auto desc = matmul2d_descriptor(int(BM), int(BN), int(BK), false, true, false,
+                                            matmul2d_descriptor::mode::multiply_accumulate);
+  matmul2d<desc, execution_simdgroups<SG>> op;
+  tensor<device bfloat, dextents<int32_t, 2>, tensor_inline> tX(
+      const_cast<device bfloat*>(X), dextents<int32_t, 2>(int(a.k), int(a.rows)));
+  tensor<device bfloat, dextents<int32_t, 2>, tensor_inline> tW(
+      const_cast<device bfloat*>(W), dextents<int32_t, 2>(int(a.k), int(a.n)));
+  auto sX = tX.slice<BK, BM>(0, int(m0));
+  auto sW = tW.slice<BK, BN>(0, int(n0));
+  auto cT = op.template get_destination_cooperative_tensor<decltype(sX), decltype(sW), float>();
+#pragma clang loop unroll(full)
+  for (ushort e = 0u; e < ushort(cT.get_capacity()); ++e)
+    if (cT.is_valid_element(e)) cT[e] = 0.0f;
+  uint k0 = 0u;
+  for (; k0 + BK <= k_end; k0 += BK) {
+    auto x0 = tX.slice<BK, BM>(int(k0), int(m0));
+    auto w0 = tW.slice<BK, BN>(int(k0), int(n0));
+    op.run(x0, w0, cT);
+#if TF_CTL == 3
+#pragma clang loop unroll(full)
+    for (ushort e = 0u; e < ushort(cT.get_capacity()); ++e)
+      if (cT.is_valid_element(e)) cT[e] = tf_dsv41_mv_nax_round(cT[e]);
+#endif
+  }
+#pragma clang loop unroll(full)
+  for (ushort e = 0u; e < ushort(cT.get_capacity()); ++e) {
+    if (!cT.is_valid_element(e)) continue;
+    const auto idx = cT.get_multidimensional_index(e);
+    const uint col = uint(idx[0]), row = uint(idx[1]);
+    float v = cT[e];
+    if (k0 < k_end) {
+      const device bfloat* xr = X + ulong(m0 + row) * a.k;
+      const device bfloat* wc = W + ulong(n0 + col) * a.k;
+      for (uint kk = k0; kk < k_end; ++kk) {
+        v = fma(tf_dsv41_mv_nax_x(float(xr[kk])), float(wc[kk]), v);
+        v = tf_dsv41_mv_nax_round(v);
+      }
+    }
+    Y[ulong(m0 + row) * a.n + n0 + col] = O(v);
+  }
+  if (TF_CTL == 4 && tid == 0u && tg.x == 0u && tg.y == 0u) Y[ulong(a.rows) * a.n] = O(1.0f);
+}
+
+template [[host_name("tf_dsv41_mv_nax_f32")]] [[kernel]] decltype(tf_dsv41_mv_nax<float>) tf_dsv41_mv_nax<float>;
+template [[host_name("tf_dsv41_mv_nax_bf16")]] [[kernel]] decltype(tf_dsv41_mv_nax<bfloat>) tf_dsv41_mv_nax<bfloat>;
+#endif
