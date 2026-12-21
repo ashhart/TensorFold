@@ -421,6 +421,23 @@
       ]
     },
     {
+      "name": "TF_Q35_DFLASH_DIRECT_ABSORB",
+      "kind": "environment",
+      "backends": [
+        "cuda"
+      ],
+      "default": "0",
+      "host": "host directInput address and alignment checks; eager GB10 DFlash2 ring slice projection",
+      "selector": "zig/src/families/qwen3_5/cuda_drafter_open.zig:77",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal",
+          "reason": "Direct ring projection preserves exact kept tap bytes without changing target replies."
+        }
+      ]
+    },
+    {
       "name": "TF_QWEN35_CHUNK_SOLO",
       "kind": "environment",
       "backends": [
