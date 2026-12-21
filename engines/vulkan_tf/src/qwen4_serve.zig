@@ -41,6 +41,7 @@ const Context = struct {
         return .{
             .prompt_tokens = @intCast(token_ids.len),
             .completion_tokens = st.generated,
+            .cached_tokens = st.cached_tokens,
             .rounds = st.generated,
             .prefill_ms = st.prefill_ms,
             .decode_ms = st.decode_ms,
@@ -98,6 +99,7 @@ pub fn run(a: std.mem.Allocator, io: std.Io, dir: []const u8, flags: []const [:0
         .max_tokens = 0,
         .device = opts.flags.dev_idx,
         .budget = opts.budget,
+        .enable_prefix_cache = opts.flags.enable_prefix_cache,
     }, &p) catch |err| {
         if (p.len != 0) std.log.err("{s}", .{p.name()});
         return err;
@@ -113,6 +115,7 @@ pub fn run(a: std.mem.Allocator, io: std.Io, dir: []const u8, flags: []const [:0
         .encode = Context.encode,
         .generate = Context.generate,
     }, &decoder, opts.flags.name);
+    listener.enable_prefix_cache = opts.flags.enable_prefix_cache;
     defer listener.deinit();
     try listener.serveHost(opts.flags.host, opts.flags.port);
     return 0;

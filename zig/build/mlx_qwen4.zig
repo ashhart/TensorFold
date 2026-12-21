@@ -54,9 +54,10 @@ pub fn steps(b: *std.Build, optimize: std.builtin.OptimizeMode, parent: *std.Bui
     const tests = b.step("test-mlx-qwen4-host", "mlx_tf's Qwen4 routing, HTTP admission and flags, without Metal");
     const match = source(b, "zig/mlx_qwen4_match.zig", host, .Debug);
     match.addImport("core", hostCore(b, host, .Debug, "zig/qwen4_core_host.zig"));
+    const cache = source(b, "zig/qwen4_standalone_cache.zig", host, .Debug);
     const frontend = source(b, "engines/mlx_tf/src/qwen4_serve.zig", host, .Debug);
     frontend.addImport("shaders", b.createModule(.{ .root_source_file = b.path("engines/mlx_tf/kernels/embed.zig") }));
-    for ([_]*std.Build.Module{ match, frontend }) |m| tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m })).step);
+    for ([_]*std.Build.Module{ match, cache, frontend }) |m| tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m })).step);
     parent.dependOn(tests);
 
     const object = b.addObject(.{ .name = "mlx_tf-qwen4", .root_module = executable(b, b.resolveTargetQuery(.{ .cpu_arch = .aarch64, .os_tag = .macos }), optimize) });

@@ -6,6 +6,8 @@ const G = @import("src/families/qwen4/metal_gpu.zig").Gpu(M);
 const B = G.Storage;
 const E = @import("src/families/qwen4/engine.zig").Engine(G);
 const D = @import("src/families/qwen4/metal_draw.zig").Drawer(M, @import("lanes"), B);
+const CacheMod = @import("qwen4_standalone_cache.zig");
+const PrefixCache = CacheMod.Cache(E);
 pub const Text = @import("vulkan_qwen4_text.zig").Text;
 pub const Problem = cfg.Problem;
 pub const matches = @import("mlx_qwen4_match.zig").matches;
@@ -20,8 +22,8 @@ const Loader = struct {
     }
 };
 
-pub const Options = struct { context: usize, budget: ?u64 = null };
-pub const Stats = struct { generated: u32 = 0, prefill_ms: f64 = 0, decode_ms: f64 = 0 };
+pub const Options = struct { context: usize, budget: ?u64 = null, enable_prefix_cache: bool = true };
+pub const Stats = struct { generated: u32 = 0, cached_tokens: u32 = 0, prefill_ms: f64 = 0, decode_ms: f64 = 0 };
 
 /// One Metal device, queue and native engine with one lane; the HTTP listener serializes requests onto it.
 pub const Session = struct {
@@ -32,6 +34,7 @@ pub const Session = struct {
     storage: B,
     engine: *E,
     drawer: D,
+    prefix_cache: PrefixCache,
 
     pub fn open(a: std.mem.Allocator, io: std.Io, dir: []const u8, opts: Options, p: *Problem) !*Session {
         if (opts.context == 0) return error.Qwen4MetalPromptLength;
@@ -56,10 +59,13 @@ pub const Session = struct {
         s.engine = try E.open(a, io, dir, &s.storage, .{ .capacity = opts.context, .window = window, .budget = room - draw }, p, Loader{});
         errdefer s.engine.close() catch s.engine.fail();
         s.drawer = try D.load(a, &s.storage, s.engine.c.vocab, s.engine.plan.rows, 1);
+        const remaining = (room - draw) -| s.engine.plan.device;
+        s.prefix_cache = PrefixCache.init(a, CacheMod.budgetFor(remaining, opts.enable_prefix_cache));
         return s;
     }
 
     pub fn close(s: *Session) void {
+        s.prefix_cache.deinit();
         // Keep every Metal object alive if draining fails, as the native lane host does.
         s.drawer.close() catch |err| return std.log.err("Metal Qwen4 close: {s}", .{@errorName(err)});
         s.engine.close() catch |err| return std.log.err("Metal Qwen4 close: {s}", .{@errorName(err)});
@@ -127,7 +133,8 @@ pub const Session = struct {
         const start = std.Io.Clock.awake.now(s.io);
         const slot = try engine.lease();
         defer engine.release(slot) catch engine.fail();
-        var used: usize = 0;
+        const restored = try s.prefix_cache.restore(engine, slot, tokens);
+        var used: usize = restored.matched;
         while (used < tokens.len) {
             const n = @min(window, tokens.len - used);
             try engine.forward(&.{.{ .state = &slot.state, .tokens = tokens[used..][0..n] }}, E.NoDraw{}, p);
@@ -138,7 +145,8 @@ pub const Session = struct {
             };
             used += n;
         }
-        var result: Stats = .{ .prefill_ms = s.elapsed(start) };
+        if (restored.matched < tokens.len) s.prefix_cache.save(engine, slot, true);
+        var result: Stats = .{ .cached_tokens = @intCast(restored.matched), .prefill_ms = s.elapsed(start) };
         const decode = std.Io.Clock.awake.now(s.io);
         const limit = @min(max_tokens, s.capacity - used);
         try s.first(slot);
@@ -149,6 +157,7 @@ pub const Session = struct {
             if (i + 1 == limit) break;
             id = try s.next(slot, id, p);
         }
+        if (result.generated > 0) s.prefix_cache.save(engine, slot, false);
         result.decode_ms = s.elapsed(decode);
         return result;
     }

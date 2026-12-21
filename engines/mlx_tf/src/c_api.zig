@@ -12,6 +12,7 @@ const srv_mod = @import("server.zig");
 const conv_mod = @import("convert.zig");
 const tfq3_conv = @import("tfq3_convert.zig");
 const vision_mod = @import("vision.zig");
+const pcache_mod = @import("prefix_cache.zig");
 const safety = @import("c_api_safety.zig");
 comptime {
     _ = @import("c_api_generate.zig"); // its exports are part of the C API
@@ -75,6 +76,7 @@ pub const MlxTfEngine = struct {
     cross_dec: ?cross_mod.CrossModelDecoder = null,
     copy_dec: spec_mod.AdaptiveSpecDecoder,
     fork_engine: ?batch_mod.ForkBatchEngine = null,
+    prefix_cache: ?pcache_mod.HybridPrefixCache = null,
     vision: ?vision_mod.VisionEncoder = null,
     max_streams: usize,
     device_cstr: [128]u8 = @splat(0),
@@ -136,6 +138,18 @@ const LiveLoadHooks = struct {
     }
     pub fn tryInitVision(_: @This(), a: std.mem.Allocator, ctx: *mtl.Context, dir: []const u8) ?vision_mod.VisionEncoder {
         return vision_mod.VisionEncoder.tryInit(a, ctx, dir) catch null;
+    }
+    pub fn tryInitPrefixCache(_: @This(), a: std.mem.Allocator, m: *Model, tok: *Tokenizer) ?pcache_mod.HybridPrefixCache {
+        const raw: ?[]const u8 = if (getenv("MLX_TF_PREFIX_CACHE")) |p| std.mem.span(p) else null;
+        if (!safety.prefixCacheEnvEnabled(raw)) return null;
+        if (m.c.arch == .nemotron_h or m.c.arch == .ergo or m.c.is_lfm) return null;
+        var im_end_id: u32 = 0;
+        if (tok.encode(a, tok.turnEndToken())) |ids| {
+            defer a.free(ids);
+            if (ids.len == 1) im_end_id = ids[0];
+        } else |_| {}
+        const cache_slots: usize = if (m.w.total_bytes > 8 * 1024 * 1024 * 1024) 4 else 8;
+        return pcache_mod.HybridPrefixCache.init(a, m, cache_slots, im_end_id) catch null;
     }
 };
 
@@ -323,6 +337,7 @@ pub export fn mlxtf_stream_parallel(
     var wb = WaveBridge{ .tok = &e.tok, .cb = cb, .ud = user_data };
     const zig_cb: ?batch_mod.StreamTokenCallback = if (cb != null) WaveBridge.onTok else null;
 
+    if (e.prefix_cache) |*pc| pc.invalidate();
     var ws = e.fork_engine.?.runWave(shared_ids, specs, null, e.a, zig_cb, &wb) catch return -6;
     defer ws.deinit(e.a);
 
@@ -355,7 +370,20 @@ pub export fn mlxtf_serve_host(eng: ?*MlxTfEngine, host_c: ?[*:0]const u8, port:
     const cd_ptr: ?*cross_mod.CrossModelDecoder = if (e.cross_dec) |*cd| cd else null;
     const ve_ptr: ?*vision_mod.VisionEncoder = if (e.vision) |*v| v else null;
 
-    var srv = srv_mod.ServerEngine.init(e.a, &e.ctx, &e.model, &e.tok, mname, dd_ptr, cd_ptr, ve_ptr, e.max_streams) catch return -2;
+    if (e.prefix_cache) |*pc| pc.invalidate();
+    const raw_pc: ?[]const u8 = if (getenv("MLX_TF_PREFIX_CACHE")) |p| std.mem.span(p) else null;
+    var srv = srv_mod.ServerEngine.initWithPrefixCache(
+        e.a,
+        &e.ctx,
+        &e.model,
+        &e.tok,
+        mname,
+        dd_ptr,
+        cd_ptr,
+        ve_ptr,
+        e.max_streams,
+        safety.prefixCacheEnvEnabled(raw_pc),
+    ) catch return -2;
     defer srv.deinit();
     srv.serveHost(host, port) catch return -3;
     return 0;

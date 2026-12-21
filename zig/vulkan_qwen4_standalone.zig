@@ -5,6 +5,8 @@ const native = @import("src/families/qwen4/vulkan_gpu.zig");
 const Gpu = native.Gpu;
 const cfg = @import("src/families/qwen4/config.zig");
 const image = @import("qwen4_spirv");
+const CacheMod = @import("qwen4_standalone_cache.zig");
+const PrefixCache = CacheMod.Cache(Gpu.Engine);
 pub const Text = @import("vulkan_qwen4_text.zig").Text;
 
 const images: native.Images = .{
@@ -45,10 +47,12 @@ pub const Options = struct {
     max_tokens: usize,
     device: ?u32,
     budget: ?u64,
+    enable_prefix_cache: bool = true,
 };
 
 pub const Stats = struct {
     generated: u32 = 0,
+    cached_tokens: u32 = 0,
     prefill_ms: f64 = 0,
     decode_ms: f64 = 0,
 };
@@ -64,6 +68,7 @@ pub const Session = struct {
     staging: vk.Buffer,
     storage: Gpu.Storage,
     engine: *Gpu.Engine,
+    prefix_cache: PrefixCache,
 
     pub fn open(a: std.mem.Allocator, io: std.Io, dir: []const u8, opts: Options, p: *Problem) !*Session {
         if (opts.context == 0) return error.Qwen4VulkanPromptLength;
@@ -92,10 +97,13 @@ pub const Session = struct {
         errdefer s.staging.deinit();
         s.storage = .{ .dev = &s.device, .commands = &s.commands, .staging = s.staging, .timeout_ns = 120 * std.time.ns_per_s };
         s.engine = try Gpu.Engine.open(a, io, dir, &s.storage, .{ .capacity = opts.context, .window = @min(8, opts.context), .budget = budget }, p, Gpu.Loader{ .images = images });
+        const remaining = budget -| s.engine.plan.device;
+        s.prefix_cache = PrefixCache.init(a, CacheMod.budgetFor(remaining, opts.enable_prefix_cache));
         return s;
     }
 
     pub fn close(s: *Session) void {
+        s.prefix_cache.deinit();
         // Keep every GPU resource alive if draining fails. Timeout and unknown fence states terminate through orExit.
         s.engine.close() catch |err| {
             std.log.err("Vulkan Qwen4 close: {s}", .{@errorName(err)});
@@ -131,15 +139,17 @@ pub const Session = struct {
         const start = std.Io.Clock.awake.now(s.io);
         const slot = try engine.lease();
         defer engine.release(slot) catch engine.fail();
+        const restored = try s.prefix_cache.restore(engine, slot, tokens);
         const window = @min(8, s.capacity);
-        var used: usize = 0;
+        var used: usize = restored.matched;
         while (used < tokens.len) {
             const n = @min(window, tokens.len - used);
             try engine.forward(&.{.{ .state = &slot.state, .tokens = tokens[used..][0..n] }}, Gpu.Engine.NoDraw{}, p);
             try engine.keep(slot, n);
             used += n;
         }
-        var result: Stats = .{ .prefill_ms = s.elapsed(start) };
+        if (restored.matched < tokens.len) s.prefix_cache.save(engine, slot, true);
+        var result: Stats = .{ .cached_tokens = @intCast(restored.matched), .prefill_ms = s.elapsed(start) };
         const decode = std.Io.Clock.awake.now(s.io);
         const limit = @min(max_tokens, s.capacity - used);
         for (0..limit) |i| {
@@ -150,6 +160,7 @@ pub const Session = struct {
             try engine.forward(&.{.{ .state = &slot.state, .tokens = &.{id} }}, Gpu.Engine.NoDraw{}, p);
             try engine.keep(slot, 1);
         }
+        if (result.generated > 0) s.prefix_cache.save(engine, slot, false);
         result.decode_ms = s.elapsed(decode);
         return result;
     }

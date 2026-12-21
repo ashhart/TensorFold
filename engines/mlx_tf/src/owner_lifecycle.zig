@@ -59,6 +59,7 @@ pub fn deinitModel(model: anytype, timeout_ms: u64) bool {
 pub fn deinitEngine(e: anytype, timeout_ms: u64) bool {
     if (!e.ctx.ensureDrained(timeout_ms)) return false;
     if (e.vision) |*v| v.deinit();
+    if (@hasField(@TypeOf(e.*), "prefix_cache")) if (e.prefix_cache) |*pc| pc.deinit();
     if (e.fork_engine) |*fe| fe.deinit();
     if (e.dflash_dec) |*dd| dd.deinit();
     if (e.dflash) |*d| d.deinit();

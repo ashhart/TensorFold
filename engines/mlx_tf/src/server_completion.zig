@@ -281,6 +281,7 @@ pub const Methods = struct {
             if (stop_matcher.count > 0) sink.stop = @TypeOf(at_stop).reached;
             sink.stop_ctx = &at_stop;
             stats = try q.generate(q.ctx, prompt_ids, max_tokens_clamped, &sink);
+            cached_tokens = stats.cached_tokens;
             hit_stop_seq = at_stop.hit;
             // The backend does not count the id its sink refused, which the direct loop counts as generated.
             if (hit_stop_seq) stats.tokens_generated = out_ids.items.len;

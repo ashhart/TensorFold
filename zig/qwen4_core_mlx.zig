@@ -33,4 +33,11 @@ pub const tfq6_moe_layout = host.tfq6_moe_layout;
 // The same files the native engine's core names as tfq5_metal and tfq5_metal_store.
 pub const tfq5_metal = @import("src/core/tfq5_metal.zig");
 pub const tfq5_store = @import("src/core/tfq5_metal_store.zig");
+pub const exlr8 = host.exlr8;
+pub const bf16_round = host.bf16_round;
+pub const kv_pool = host.kv_pool;
+pub const rope_yarn = host.rope_yarn;
+pub const bf16_topk = host.bf16_topk;
+pub const joint_schema = host.joint_schema;
+pub const dflash_checkpoint = host.dflash_checkpoint;
 pub const draft_metadata = host.draft_metadata;
