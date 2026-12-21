@@ -194,6 +194,7 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
     const models_run = b.addRunArtifact(b.addTest(.{ .root_module = models_cli }));
     b.step("test-models-host", "Model catalog, human table and JSON without devices").dependOn(&models_run.step);
     const cli_step = b.step("test-cli-host", "Checkpoint CLI parsing and CUDA start dispatch without devices");
+    @import("oom_score.zig").tests(b, server_tests, cli_step);
     const admission_cli = checkpointCli(b, host, test_optimize, false, native_modules.engines, mods.core);
     admission_cli.root_source_file = b.path("zig/src/cli/pipeline_admission_test.zig");
     admission_cli.addImport("flashnext_memory", b.createModule(.{ .root_source_file = b.path("zig/src/families/flashnext/load_memory.zig"), .target = host }));
