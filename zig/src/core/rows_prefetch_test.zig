@@ -284,7 +284,7 @@ test "prefetch: streamed restores retain checked shared blocks only in the admit
     defer plan.deinit(gpa);
     var expected: u64 = 0;
     for (plan.pieces) |piece| {
-        if (cache.get(x.r.gpa, piece.name, piece.kind) != null) continue;
+        if (cache.has(x.r.gpa, piece.name, piece.kind)) continue;
         var name_buf: [1200]u8 = undefined;
         const path = try rows.file.path(&name_buf, x.r.dir, &rows.chain.hex(piece.name), prefetch.ext(piece.kind), false);
         var opened = try rows.file.open(path, piece.kind, piece.name);

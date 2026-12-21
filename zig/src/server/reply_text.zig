@@ -13,8 +13,8 @@ pub const mm_markers: Markers = .{ .open = "", .close = "</mm:think>" };
 pub const mistral_markers: Markers = .{ .open = "", .close = "[/THINK]" };
 /// Opener written by a reply when its template leaves thinking open (Kolibri 1, MiniMax-M3, Mistral 5).
 const think_open = "<think>";
-fn openerOf(m: Markers) []const u8 {
-    return if (std.mem.eql(u8, m.close, mm_markers.close)) "<mm:think>" else if (std.mem.eql(u8, m.close, mistral_markers.close)) "[THINK]" else think_open;
+pub fn openMarker(m: Markers) []const u8 {
+    return if (m.open.len > 0) m.open else if (std.mem.eql(u8, m.close, mm_markers.close)) "<mm:think>" else if (std.mem.eql(u8, m.close, mistral_markers.close)) "[THINK]" else think_open;
 }
 pub const channel_markers: Markers = .{ .open = "<|channel>thought", .close = "<channel|>" };
 /// (opener, closer) of a tool call's markup: Qwen's, Gemma 4's, DeepSeek-V4's DSML block, LFM2's, V4.1's spaced DSML.
@@ -165,12 +165,12 @@ pub fn splitThinkingAt(a: Allocator, full: []const u8, finished: bool, m: Marker
         const trimmed = trimNewlines(rest);
         shift = m.open.len + (rest.len - trimmed.len);
         text = trimmed;
-    } else if (std.mem.startsWith(u8, text, openerOf(m))) {
-        const rest = text[openerOf(m).len..];
+    } else if (std.mem.startsWith(u8, text, openMarker(m))) {
+        const rest = text[openMarker(m).len..];
         const trimmed = trimNewlines(rest);
-        shift = openerOf(m).len + (rest.len - trimmed.len);
+        shift = openMarker(m).len + (rest.len - trimmed.len);
         text = trimmed;
-    } else if (!finished and std.mem.startsWith(u8, openerOf(m), text)) {
+    } else if (!finished and std.mem.startsWith(u8, openMarker(m), text)) {
         return .{ .reasoning = "", .answer = "" }; // held while the reply may still be writing that opener
     } else if (m.optional) {
         var held: usize = 0; // a reply without the opener answers: only a partial call opener is held while it streams

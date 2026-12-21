@@ -18,7 +18,9 @@ pub fn read(r: *Rows, i: usize) !pc.Saved {
     const f = r.family.vtable;
     const s = r.states.items[i];
     const t0 = write.nowNs();
-    if (r.img.header) |h| try @import("rows_header.zig").check(r.dir, s.name, s.at, h);
+    if (r.img.header) |h| @import("rows_header.zig").check(r.dir, s.name, s.at, h) catch |err| {
+        return if (headerCorrupt(err)) bad(r, s.name, ".st", err) else err;
+    };
     var plan = try prefetch.Plan.of(r, r.gpa, &s);
     defer plan.deinit(r.gpa);
     const fetch = r.fetch;
@@ -43,7 +45,8 @@ pub fn read(r: *Rows, i: usize) !pc.Saved {
 
 /// One file's payload read past the page cache, checked, and copied into `ranges` of `saved`; its bytes on disk.
 fn one(r: *Rows, name: Name, kind: file.Kind, ext: []const u8, at: u32, ranges: []const image.Range, saved: pc.Saved) !u64 {
-    if (r.read_cache.get(r.gpa, name, kind)) |cached| {
+    if (r.read_cache.readAlloc(r.gpa, name, kind)) |cached| {
+        defer r.gpa.free(cached);
         if (cached.len != image.total(ranges)) return bad(r, name, ext, error.RowsRead);
         try scatter(r, name, ext, saved, ranges, cached);
         r.read_cache.enforce(r.gpa);
@@ -54,7 +57,33 @@ fn one(r: *Rows, name: Name, kind: file.Kind, ext: []const u8, at: u32, ranges: 
     const p = try file.path(&buf, r.dir, &chain.hex(name), ext, false);
     var o = file.open(p, kind, name) catch |err| return bad(r, name, ext, err);
     defer o.close();
-    if (o.trailer.payload != n or o.trailer.block != r.keying.block or o.trailer.at != at) return bad(r, name, ext, error.RowsRead);
+    if (o.trailer.block != r.keying.block or o.trailer.at != at) return bad(r, name, ext, error.RowsRead);
+    if ((o.trailer.flags & file.flag_compressed) != 0) {
+        var retained = r.read_cache.allocate(r.gpa, n);
+        defer if (retained) |bytes| r.gpa.free(bytes);
+        var dec: @import("rows_compress_io.zig").StreamDecoder = .{};
+        dec.begin(&o, n) catch |err| return bad(r, name, ext, err);
+        var pieces: std.ArrayList(image.Range) = .empty;
+        defer pieces.deinit(r.gpa);
+        var cursor: image.Cursor = .{};
+        var done: u64 = 0;
+        while (dec.nextChunk(&o) catch |err| return bad(r, name, ext, err)) |chunk| {
+            pieces.clearRetainingCapacity();
+            const planned = try image.nextChunk(ranges, &cursor, chunk.len, &pieces, r.gpa);
+            if (planned != chunk.len) return bad(r, name, ext, error.RowsHash);
+            try scatter(r, name, ext, saved, pieces.items, chunk);
+            if (retained) |bytes| @memcpy(bytes[@intCast(done)..][0..chunk.len], chunk);
+            done += chunk.len;
+        }
+        const disk_bytes = dec.finish(&o) catch |err| return bad(r, name, ext, err);
+        if (done != n) return bad(r, name, ext, error.RowsHash);
+        if (retained) |bytes| {
+            retained = null;
+            r.read_cache.rememberOwned(r.gpa, name, kind, bytes);
+        }
+        return disk_bytes;
+    }
+    if (o.trailer.payload != n) return bad(r, name, ext, error.RowsRead);
     const stage = try r.staged(@min(n, image.copyChunk));
     var retained = r.read_cache.allocate(r.gpa, n);
     defer if (retained) |bytes| r.gpa.free(bytes);
@@ -145,6 +174,11 @@ fn refused(err: anyerror) bool {
         error.SnapshotSize, error.BadKeptRange, error.DiskWords, error.KeptWordsDiffer, error.DiskWorld, error.DiskLayout, error.DiskKdaForm => true,
         else => false,
     };
+}
+
+/// Whether an early header-check failure signals a missing or corrupt state file (not refusal or OOM).
+fn headerCorrupt(err: anyerror) bool {
+    return err == error.RowsHash or err == error.RowsRead or err == error.RowsMissing;
 }
 
 /// A file's payload copied into `ranges` of `saved`; a refusal of its words is a failed check of the file.

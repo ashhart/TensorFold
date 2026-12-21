@@ -114,7 +114,7 @@ pub fn reserve(s: *pc.Store, prompt: []const u32, born: u32, from: ?*pc.Entry, m
         need += s.family.vtable.bytes(s.family.ptr, at);
         new += 1;
     };
-    while (s.held + need > s.budget or s.entries.items.len + @min(new, s.most) > s.most) {
+    while ((!s.family.vtable.compressed_ram and s.held + need > s.budget) or s.entries.items.len + @min(new, s.most) > s.most) {
         const i = others.victim(s, from, prompt, born, need, @min(new, s.most)) orelse return;
         s.remove(i);
         s.counts.evicted += 1;

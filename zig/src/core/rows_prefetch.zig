@@ -152,7 +152,7 @@ pub const Prefetch = struct {
         if (f.held_reads >= f.limits.reads) return null;
         var plan = Plan.of(r, f.gpa, s) catch return null;
         // Let the synchronous reader use every existing RAM hit, including a partially cached plan.
-        for (plan.pieces) |piece| if (r.read_cache.get(r.gpa, piece.name, piece.kind) != null) {
+        for (plan.pieces) |piece| if (r.read_cache.has(r.gpa, piece.name, piece.kind)) {
             plan.deinit(f.gpa);
             return null;
         };
@@ -408,7 +408,7 @@ pub const Prefetch = struct {
         }
     }
 
-    fn claim(f: *Prefetch, rd: *Read) !u1 {
+    pub fn claim(f: *Prefetch, rd: *Read) !u1 {
         f.lock();
         defer f.unlock();
         while (true) {
@@ -423,14 +423,14 @@ pub const Prefetch = struct {
         }
     }
 
-    fn abandon(f: *Prefetch, rd: *Read, index: u1) void {
+    pub fn abandon(f: *Prefetch, rd: *Read, index: u1) void {
         f.lock();
         defer f.unlock();
         rd.slots[index].state = .empty;
         f.cond.broadcast(f.io);
     }
 
-    fn publish(f: *Prefetch, rd: *Read, index: u1, piece: usize, off: u64, len: usize) void {
+    pub fn publish(f: *Prefetch, rd: *Read, index: u1, piece: usize, off: u64, len: usize) void {
         f.lock();
         defer f.unlock();
         const slot = &rd.slots[index];
@@ -443,7 +443,7 @@ pub const Prefetch = struct {
         f.cond.signal(f.io);
     }
 
-    fn announce(f: *Prefetch, rd: *Read) void {
+    pub fn announce(f: *Prefetch, rd: *Read) void {
         f.lock();
         if (rd.detached or rd.announced) {
             f.unlock();
@@ -552,10 +552,11 @@ pub fn choose(s: *pc.Store, prompt: []const u32, starts: []const u32, spans: []c
 /// Every file of `rd`, checked as a synchronous read checks it, its payload into the buffer (the I/O thread).
 pub fn readFiles(f: *Prefetch, rd: *Read) anyerror!void {
     if (f.header) |h| {
-        const own = for (rd.plan.pieces) |p| {
-            if (p.kind == .state) break p;
+        const own_i = for (rd.plan.pieces, 0..) |p, idx| {
+            if (p.kind == .state) break idx;
         } else return error.RowsRead;
-        try @import("rows_header.zig").check(f.dir, own.name, own.at, h);
+        rd.failed_piece = own_i;
+        try @import("rows_header.zig").check(f.dir, rd.plan.pieces[own_i].name, rd.plan.pieces[own_i].at, h);
     }
     for (rd.plan.pieces, 0..) |p, piece| {
         if (rd.cancel.load(.acquire)) return error.Cancelled;
@@ -572,25 +573,7 @@ pub fn readFiles(f: *Prefetch, rd: *Read) anyerror!void {
         const path = try file.path(&buf, f.dir, &chain.hex(p.name), ext(p.kind), false);
         var o = try file.open(path, p.kind, p.name);
         defer o.close();
-        if (o.trailer.payload != p.len or o.trailer.block != f.block or o.trailer.at != p.at) return error.RowsRead;
-        var hash: std.hash.Wyhash = .init(0);
-        var off: u64 = 0;
-        while (off < p.len) {
-            const index = try f.claim(rd);
-            const logical = p.off + off;
-            const got = file.payloadChunk(&o, rd.slots[index].buf, &off, &hash) catch |err| {
-                f.abandon(rd, index);
-                return err;
-            };
-            if (got.len == 0) {
-                f.abandon(rd, index);
-                return error.RowsRead;
-            }
-            f.publish(rd, index, piece, logical, got.len);
-            f.announce(rd);
-        }
-        if (hash.final() != o.trailer.payload_hash) return error.RowsHash;
-        rd.disk += o.trailer.payload + o.trailer.meta + @sizeOf(file.Trailer);
+        rd.disk += try @import("rows_compress_io.zig").readPrefetchPiece(f, rd, &o, p, piece);
     }
 }
 test {

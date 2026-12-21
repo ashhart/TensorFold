@@ -80,6 +80,7 @@ pub const Options = struct {
     max_age_s: u64 = 0,
     eviction: ?@import("eviction_spill.zig").Options = null,
     cadence: ?cadence.Policy = null, // null reads TF_IMPRINT_MIN_* strictly at open; set overrides in host tests
+    compress: bool = true,
 };
 
 /// The store under `o`, the RAM store's disk: `o.slots` bounds what it keeps in RAM.
@@ -138,6 +139,8 @@ pub const Rows = struct {
     second_sight: @import("rows_second_sight.zig").SecondSight = .{},
     cadence: cadence.Cadence = .{},
     read_cache: @import("rows_read_cache.zig").Cache = .{},
+    compress: bool = true,
+    compress_ratio: @import("rows_compress_io.zig").Ratio = .{},
     forget_pending: @import("rows_forget.zig").Pending = .{},
     pinned_disk: ?Name = null, // disk state being restored: skipped by disk eviction while making RAM room
 
@@ -157,6 +160,7 @@ pub const Rows = struct {
         r.staging_bytes = o.staging_bytes;
         r.next_job = @truncate(@as(u128, @intCast(write.nowNs())));
         r.verify = if (platform.c.getenv("TF_IMPRINT_VERIFY")) |v| v[0] == '1' else false;
+        r.compress = @import("prompt_cache_compress.zig").enabledFromEnv(o.compress);
         return r;
     }
 
@@ -328,6 +332,9 @@ pub const Rows = struct {
     }
 
     pub const overCap = expiry.overCap;
+    pub fn estimateBytes(r: *const Rows, raw_bytes: u64) u64 {
+        return if (r.compress) r.compress_ratio.estimate(raw_bytes) else raw_bytes;
+    }
     /// Room for `bytes` more under the cap: other identities first (least recently opened), then this one's by value.
     pub fn room(r: *Rows, bytes: u64) bool {
         const others = if (r.reclaim_others) r.over.total(dirs.sizeOthers(r.root, r.dir, &r.over.bad)) orelse return false else 0;
@@ -385,7 +392,7 @@ pub const Rows = struct {
 
     const Day = struct { day: u64, bytes: u64 };
 
-    fn written(r: *const Rows) Day {
+    pub fn written(r: *const Rows) Day {
         const today = dayNow();
         var buf: [1100]u8 = undefined;
         const p = std.fmt.bufPrintSentinel(&buf, "{s}/written", .{r.root}, 0) catch return .{ .day = today, .bytes = std.math.maxInt(u64) };
@@ -512,7 +519,7 @@ pub const Rows = struct {
             }
             r.ref(wants.items, 1);
             s.rows = 0;
-            for (wants.items) |w| s.rows += w.bytes;
+            for (wants.items) |w| s.rows += if (r.blocks.get(chain.stem(w.name))) |b| b.bytes else w.bytes;
             i += 1;
         }
         const named = r.blocks.count();

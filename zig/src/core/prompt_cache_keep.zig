@@ -46,6 +46,7 @@ fn place(s: *Store, prompt: []const u32, born: u32, at: u32, owner: ?*anyopaque,
         e.shared = e.shared or (shared and !e.spliced);
         @import("prompt_cache_decay.zig").kept(s, e, prompt);
         e.rewind = e.rewind or (at == s.active_rewind_at and sharedKey(e.tokens) == s.active_rewind_key);
+        e.anchor = e.anchor or (at == s.active_anchor_at and sharedKey(e.tokens) == s.active_anchor_key);
         if (shared and !e.remote and !e.spliced) learned.learn(s, e, starts);
         return true;
     };
@@ -57,7 +58,7 @@ fn place(s: *Store, prompt: []const u32, born: u32, at: u32, owner: ?*anyopaque,
     var owns_decoded = true;
     defer if (owns_decoded) s.gpa.free(decoded);
     const bytes = s.family.vtable.bytes(s.family.ptr, at);
-    if (bytes > s.budget or s.most == 0) {
+    if ((!s.family.vtable.compressed_ram and bytes > s.budget) or s.most == 0 or s.budget == 0) {
         s.counts.refused += 1;
         s.ring.note(prompt[0..n], at, .not_kept);
         note("kept nothing at {d} tokens: {d} MiB passes the {d} MiB budget{s}", .{ at, bytes >> 20, s.budget >> 20, if (bytes > s.budget) s.over else "" });
@@ -66,6 +67,7 @@ fn place(s: *Store, prompt: []const u32, born: u32, at: u32, owner: ?*anyopaque,
     const promised = if (s.reservation_guard) |g| g.promised else @import("prompt_cache_reserve.zig").Room{};
     const limit = s.budget -| promised.bytes;
     const slots = s.most -| promised.slots;
+    if (s.family.vtable.compressed_ram) return placeCompressed(s, prompt, born, at, owner, starts, n, shared, image_noted, image_ids, decoded, &owns_images, &owns_decoded, bytes, limit, slots);
     if (s.reservation_guard != null) {
         const can = @import("prompt_cache_reserve.zig").evictable(s, null, prompt);
         // Only a charged-state family can use reusable storage for less than its conservative byte estimate.
@@ -108,7 +110,7 @@ fn place(s: *Store, prompt: []const u32, born: u32, at: u32, owner: ?*anyopaque,
         return s.fail(at, err);
     };
     const charged = if (s.family.vtable.charged) |f| f(s.family.ptr, saved) else bytes;
-    e.* = .{ .salt = s.salt, .image_noted = image_noted, .tokens = last[0..n], .images = image_ids, .image_frame = s.image_frame, .decode_spans = decoded, .at = at, .saved = saved, .bytes = charged, .born = born, .used = s.clock, .seen = .of(s, last[0..n], decoded, starts, at), .last = last, .shared = shared, .rewind = at == s.active_rewind_at and sharedKey(last[0..n]) == s.active_rewind_key, .intermediate = @import("prompt_intermediate.zig").is(s.rules, prompt.len, at), .own = last, .remote = s.keep_remote, .spliced = s.keep_spliced };
+    e.* = .{ .salt = s.salt, .image_noted = image_noted, .tokens = last[0..n], .images = image_ids, .image_frame = s.image_frame, .decode_spans = decoded, .at = at, .saved = saved, .bytes = charged, .born = born, .used = s.clock, .seen = .of(s, last[0..n], decoded, starts, at), .last = last, .shared = shared, .rewind = at == s.active_rewind_at and sharedKey(last[0..n]) == s.active_rewind_key, .anchor = at == s.active_anchor_at and sharedKey(last[0..n]) == s.active_anchor_key, .intermediate = @import("prompt_intermediate.zig").is(s.rules, prompt.len, at), .own = last, .remote = s.keep_remote, .spliced = s.keep_spliced };
     owns_decoded = false;
     owns_images = false;
     index.add(s, e) catch {
@@ -123,6 +125,86 @@ fn place(s: *Store, prompt: []const u32, born: u32, at: u32, owner: ?*anyopaque,
     if (shared and !e.remote and !e.spliced) learned.learn(s, e, starts);
     if (s.disk) |r| if (!e.remote and !e.spliced) rows.write.queuedGen(r, e, starts, keepGen(s)); // remote and spliced states never spill to disk
     if (s.family.vtable.trim) |f| f(s.family.ptr, s.budget -| s.held); // spare storage only within the budget's room
+    return true;
+}
+
+fn placeCompressed(
+    s: *Store,
+    prompt: []const u32,
+    born: u32,
+    at: u32,
+    owner: ?*anyopaque,
+    starts: []const u32,
+    n: usize,
+    shared: bool,
+    image_noted: bool,
+    image_ids: []images.Identity,
+    decoded: []modes.Span,
+    owns_images: *bool,
+    owns_decoded: *bool,
+    raw_bytes: u64,
+    limit: u64,
+    slots: usize,
+) bool {
+    const saved = saveWithTrim(s, owner, at, raw_bytes) catch |err| return s.fail(at, err);
+    const charged = if (s.family.vtable.charged) |f| f(s.family.ptr, saved) else raw_bytes;
+    if (charged > s.budget) {
+        s.family.vtable.drop(s.family.ptr, saved);
+        s.counts.refused += 1;
+        s.ring.note(prompt[0..n], at, .not_kept);
+        return false;
+    }
+    if (s.reservation_guard != null) {
+        const can = @import("prompt_cache_reserve.zig").evictable(s, null, prompt);
+        if (charged > limit or slots == 0 or s.held -| can.bytes + charged > limit or s.entries.items.len - can.slots >= slots) {
+            s.family.vtable.drop(s.family.ptr, saved);
+            s.ring.note(prompt[0..n], at, .not_kept);
+            return s.fail(at, error.CachePromised);
+        }
+    }
+    while (s.entries.items.len > 0) {
+        const free_ = s.spare();
+        if (s.held + free_ + charged <= limit and s.entries.items.len < slots) break;
+        if (free_ > 0) {
+            if (s.family.vtable.trim) |f| f(s.family.ptr, limit -| s.held -| charged);
+            if (s.spare() < free_) continue;
+        }
+        s.remove(@import("rows_pin.zig").victimOthers(s, null, prompt, born, charged, 1) orelse {
+            s.family.vtable.drop(s.family.ptr, saved);
+            s.ring.note(prompt[0..n], at, .not_kept);
+            return if (s.keep_others) others.refuse(s, at, charged) else s.fail(at, error.CacheBorrowed);
+        });
+        s.counts.evicted += 1;
+    }
+    if (charged > limit or slots == 0) {
+        s.family.vtable.drop(s.family.ptr, saved);
+        s.ring.note(prompt[0..n], at, .not_kept);
+        return s.fail(at, error.CachePromised);
+    }
+    const e = s.gpa.create(Entry) catch {
+        s.family.vtable.drop(s.family.ptr, saved);
+        return s.fail(at, error.OutOfMemory);
+    };
+    const last = s.gpa.dupe(u32, prompt) catch {
+        s.family.vtable.drop(s.family.ptr, saved);
+        s.gpa.destroy(e);
+        return s.fail(at, error.OutOfMemory);
+    };
+    e.* = .{ .salt = s.salt, .image_noted = image_noted, .tokens = last[0..n], .images = image_ids, .image_frame = s.image_frame, .decode_spans = decoded, .at = at, .saved = saved, .bytes = charged, .born = born, .used = s.clock, .seen = .of(s, last[0..n], decoded, starts, at), .last = last, .shared = shared, .rewind = at == s.active_rewind_at and sharedKey(last[0..n]) == s.active_rewind_key, .anchor = at == s.active_anchor_at and sharedKey(last[0..n]) == s.active_anchor_key, .intermediate = @import("prompt_intermediate.zig").is(s.rules, prompt.len, at), .own = last, .remote = s.keep_remote, .spliced = s.keep_spliced };
+    owns_decoded.* = false;
+    owns_images.* = false;
+    index.add(s, e) catch {
+        s.free(e);
+        return s.fail(at, error.OutOfMemory);
+    };
+    policy.link(s, e);
+    @import("prompt_cache_decay.zig").kept(s, e, prompt);
+    s.held += charged;
+    s.counts.kept += 1;
+    if (!e.remote and !e.spliced) @import("prompt_cache_remote.zig").retireTwins(s, e);
+    if (shared and !e.remote and !e.spliced) learned.learn(s, e, starts);
+    if (s.disk) |r| if (!e.remote and !e.spliced) rows.write.queuedGen(r, e, starts, keepGen(s));
+    if (s.family.vtable.trim) |f| f(s.family.ptr, s.budget -| s.held);
     return true;
 }
 

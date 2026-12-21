@@ -273,6 +273,8 @@ pub fn reap(r: *Rows) void {
         r.waiting = null;
         const err: ?anyerror = j.failure orelse if (j.abandoned.load(.acquire)) j.abandon_err orelse error.Cancelled else if (j.generation != w.generation.load(.acquire)) error.Cancelled else null;
         if (err) |e| {
+            if (j.physical_written > 0) r.spent(j.physical_written);
+            if (j.observed_raw > 0) r.compress_ratio.note(j.observed_raw, j.observed_disk);
             failed(r, j, e);
             if (j.io_failure) {
                 // A real write, seal or verify failure arms the free-disk brake even if a drop or fence followed it.
@@ -284,10 +286,14 @@ pub fn reap(r: *Rows) void {
             r.collect();
             continue;
         }
-        publish(r, j) catch |e| {
+        var published_bytes: u64 = 0;
+        publish(r, j, &published_bytes) catch |e| {
+            const uncharged = j.physical_written -| published_bytes;
+            if (uncharged > 0) r.spent(uncharged);
+            if (j.observed_raw > 0) r.compress_ratio.note(j.observed_raw, j.observed_disk);
             failed(r, j, e);
-            // A missing dependency left the brake to the job that owed the block; other publish failures are the disk.
-            if (e == error.MissingBlock) r.admission.release(j.bytes) else r.admission.finish(r.dir, j.bytes, false);
+            // A missing dependency or cap/budget refusal releases without arming the disk-full brake.
+            if (e == error.MissingBlock or e == error.OverCap or e == error.DailyBudgetSpent) r.admission.release(j.bytes) else r.admission.finish(r.dir, j.bytes, false);
             r.collect();
             continue;
         };
@@ -295,10 +301,19 @@ pub fn reap(r: *Rows) void {
     }
 }
 
-fn publish(r: *Rows, j: *io.Job) !void {
-    if (r.find(j.name)) |_| return;
+fn publish(r: *Rows, j: *io.Job, published_bytes: *u64) !void {
+    if (r.find(j.name)) |_| {
+        if (j.physical_written > 0) r.spent(j.physical_written);
+        return;
+    }
     if (!complete(r, j)) return error.MissingBlock;
     var s: store.State = .{ .name = j.name, .at = j.at, .tokens = &.{}, .spans = &.{}, .starts = &.{}, .own = j.files[j.files.len - 1].bytes, .rows = 0, .used = 0, .shared = j.shared, .written_s = store.wallSeconds() };
+    var actual_new: u64 = s.own;
+    for (j.files[0 .. j.files.len - 1]) |*f| {
+        if (!r.blocks.contains(chain.stem(f.trailer.name))) actual_new +|= f.bytes;
+    }
+    if (actual_new > r.cap or (r.held() +| actual_new > r.cap and !r.room(actual_new))) return error.OverCap;
+    if (!r.budget(actual_new)) return error.DailyBudgetSpent;
     s.tokens = try r.gpa.dupe(u32, j.tokens);
     errdefer r.gpa.free(s.tokens);
     s.spans = try r.gpa.dupe(@import("cache_modes.zig").Span, j.spans);
@@ -318,10 +333,13 @@ fn publish(r: *Rows, j: *io.Job) !void {
         try f.writer.?.publish();
         r.blocks.putAssumeCapacity(n, .{ .bytes = f.bytes, .refs = 0 });
         r.spent(f.bytes);
+        published_bytes.* +|= f.bytes;
     }
     try j.files[j.files.len - 1].writer.?.publish();
     r.spent(s.own);
-    for (j.wants) |want| s.rows += want.bytes;
+    published_bytes.* +|= s.own;
+    @import("rows_compress_io.zig").noteJob(&r.compress_ratio, j);
+    for (j.wants) |want| s.rows += if (r.blocks.get(chain.stem(want.name))) |b| b.bytes else want.bytes;
     r.states.appendAssumeCapacity(s);
     r.ref(j.wants, 1);
     r.touch(r.states.items.len - 1);
@@ -456,10 +474,11 @@ fn stageJob(r: *Rows, prepared: *const Job, may_wait: bool) !void {
         if (!w.fitsEviction(charge)) return if (may_wait and w.busyEviction(charge)) error.StagingBusy else error.StagingFull;
         const reserved = w.reserved();
         if (!r.budget(bytes + reserved)) return error.DailyBudgetSpent;
+        const cap_bytes = if (r.compress and bytes + reserved > r.cap) r.estimateBytes(bytes) +| r.estimateBytes(reserved) else bytes + reserved;
         // the free-disk floor first: a write the floor refuses anyway must not evict states to make room for it
         if (r.admission.waiting(r.dir)) return error.UnderFreeDiskFloor;
-        if (r.admission.shortfall(r.dir, bytes)) |short| if (short > r.overCap(bytes + reserved)) return error.UnderFreeDiskFloor;
-        if (!r.room(bytes + reserved)) return error.OverCap;
+        if (r.admission.shortfall(r.dir, bytes)) |short| if (short > r.overCap(cap_bytes)) return error.UnderFreeDiskFloor;
+        if (!r.room(cap_bytes)) return error.OverCap;
         try slice.promisedForEviction(r, w, r.gpa, &promised); // a fence inside room frees the blocks cancelled jobs promised
         var again_count: usize = 0;
         const again = slice.newBytes(r, &promised, prepared, metadata, &again_count);
@@ -498,7 +517,9 @@ fn stageJob(r: *Rows, prepared: *const Job, may_wait: bool) !void {
     const wants = try a.dupe(Want, prepared.wants);
     charge += @intCast(range_count * @sizeOf(image.Range));
     if (!w.fitsEviction(charge)) return if (may_wait and w.busyEviction(charge)) error.StagingBusy else error.StagingFull;
-    j.* = .{ .producer_done = .init(false), .streamed = true, .arena = arena, .id = r.next_job, .generation = w.generation.load(.acquire), .name = prepared.name, .at = e.at, .shared = e.shared, .eviction = true, .tokens = tokens, .spans = spans, .starts = starts, .wants = wants, .files = files, .bytes = bytes, .staged = charge, .verify = r.verify, .began = prepared.began };
+    const cap_budget = (r.cap -| r.held()) -| w.reservedCap();
+    const daily_budget = r.daily -| r.written().bytes -| w.reserved();
+    j.* = .{ .producer_done = .init(false), .streamed = true, .arena = arena, .id = r.next_job, .generation = w.generation.load(.acquire), .name = prepared.name, .at = e.at, .shared = e.shared, .eviction = true, .tokens = tokens, .spans = spans, .starts = starts, .wants = wants, .files = files, .bytes = bytes, .staged = charge, .verify = r.verify, .compress = r.compress, .cap_budget = cap_budget, .daily_budget = daily_budget, .began = prepared.began };
     for (&j.chunks) |*c| c.bytes = try a.alloc(u8, io.chunk_bytes);
     w.submitEviction(j);
     stream(r, w, j, e.saved) catch |err| j.fail(err);

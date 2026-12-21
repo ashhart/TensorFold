@@ -124,9 +124,10 @@ pub fn start(r: *Rows, prepared: *const sync.Job) !void {
         }
         const reserved = w.reserved();
         if (!r.budget(bytes + reserved)) return error.DailyBudgetSpent;
+        const cap_bytes = if (r.compress and bytes + reserved > r.cap) r.estimateBytes(bytes) +| r.estimateBytes(reserved) else bytes + reserved;
         if (r.admission.waiting(r.dir)) return error.UnderFreeDiskFloor;
-        if (r.admission.shortfall(r.dir, bytes)) |short| if (short > overCap(r, bytes + reserved)) return error.UnderFreeDiskFloor;
-        if (!r.room(bytes + reserved)) return error.OverCap;
+        if (r.admission.shortfall(r.dir, bytes)) |short| if (short > overCap(r, cap_bytes)) return error.UnderFreeDiskFloor;
+        if (!r.room(cap_bytes)) return error.OverCap;
         try w.promised(r.gpa, &promised);
         var again_count: usize = 0;
         const again = newBytes(r, &promised, prepared, metadata, &again_count);
@@ -170,6 +171,8 @@ pub fn start(r: *Rows, prepared: *const sync.Job) !void {
     errdefer r.gpa.free(parts_copy);
     const own_copy = try r.gpa.dupe(image.Range, prepared.own);
     errdefer r.gpa.free(own_copy);
+    const cap_budget = (r.cap -| r.held()) -| w.reservedCap();
+    const daily_budget = r.daily -| r.written().bytes -| w.reserved();
     j.* = .{
         .arena = arena,
         .payload_alloc = w.payload_alloc,
@@ -187,6 +190,9 @@ pub fn start(r: *Rows, prepared: *const sync.Job) !void {
         .bytes = bytes,
         .staged = 0,
         .verify = r.verify,
+        .compress = r.compress,
+        .cap_budget = cap_budget,
+        .daily_budget = daily_budget,
         .began = prepared.began,
     };
     act.* = .{ .job = j, .entry = e, .parts = parts_copy, .wants = need_wants, .own = own_copy };
@@ -262,6 +268,7 @@ fn gatherOne(r: *Rows, act: *Active) StepOutcome {
     }
     const f = &act.job.files[act.next];
     f.payload = payload;
+    f.payload_len = payload_len;
     f.charge = payload_len;
     f.ready.store(true, .release);
     act.next += 1;
