@@ -4,6 +4,7 @@ const api = @import("engine_api");
 const json = @import("json");
 const sse = @import("sse.zig");
 const http_body = @import("http_body.zig");
+const keyless_local = @import("keyless_local.zig");
 const routes = @import("routes.zig");
 const Server = @import("server.zig").Server;
 const Conn = @import("http_conn.zig").Conn;
@@ -91,6 +92,7 @@ pub fn install(srv: *Server, conn: *Conn, a: Allocator) void {
 pub fn uninstall(srv: *Server, conn: *Conn, a: Allocator) void {
     const raw = readBodyOrRefuse(conn, a) orelse return;
     if (srv.draining.load(.seq_cst)) return routes.sendDraining(conn, "{\"status\":\"draining\"}");
+    if (!keyless_local.allows(srv, conn)) return keyless_local.refuse(conn, a, "uninstall a Myelin kernel", false);
     const ma = srv.engine.myelinApi() orelse return conn.sendJson(501, disabled_json);
     const val = switch (json.parse(a, if (raw.len == 0) "{}" else raw) catch return conn.sendJson(500, "{\"error\":\"out of memory\"}")) {
         .ok => |v| v,
@@ -123,6 +125,7 @@ pub fn check(srv: *Server, conn: *Conn, a: Allocator) void {
 pub fn profile(srv: *Server, conn: *Conn, a: Allocator) void {
     _ = readBodyOrRefuse(conn, a) orelse return;
     if (srv.draining.load(.seq_cst)) return routes.sendDraining(conn, "{\"status\":\"draining\"}");
+    if (!keyless_local.allows(srv, conn)) return keyless_local.refuse(conn, a, "arm a Myelin profile pass", false);
     const ma = srv.engine.myelinApi() orelse return conn.sendJson(501, disabled_json);
     ma.requestProfile();
     conn.sendJson(200, "{\"ok\":true,\"armed\":true}");
@@ -155,6 +158,7 @@ pub fn inspectGraph(srv: *Server, conn: *Conn, a: Allocator) void {
 pub fn fuseGraph(srv: *Server, conn: *Conn, a: Allocator) void {
     const raw = readBodyOrRefuse(conn, a) orelse return;
     if (srv.draining.load(.seq_cst)) return routes.sendDraining(conn, "{\"status\":\"draining\"}");
+    if (!keyless_local.allows(srv, conn)) return keyless_local.refuse(conn, a, "compile a Myelin fusion pass", false);
     const ma = srv.engine.myelinApi() orelse return conn.sendJson(501, disabled_json);
     const val = switch (json.parse(a, if (raw.len == 0) "{}" else raw) catch return conn.sendJson(500, "{\"error\":\"out of memory\"}")) {
         .ok => |v| v,
@@ -216,6 +220,7 @@ pub fn events(srv: *Server, conn: *Conn, _: Allocator) void {
 pub fn mode(srv: *Server, conn: *Conn, a: Allocator) void {
     const raw = readBodyOrRefuse(conn, a) orelse return;
     if (srv.draining.load(.seq_cst)) return routes.sendDraining(conn, "{\"status\":\"draining\"}");
+    if (!keyless_local.allows(srv, conn)) return keyless_local.refuse(conn, a, "change Myelin runtime mode", false);
     const ma = srv.engine.myelinApi() orelse return conn.sendJson(501, disabled_json);
     const val = switch (json.parse(a, if (raw.len == 0) "{}" else raw) catch return conn.sendJson(500, "{\"error\":\"out of memory\"}")) {
         .ok => |v| v,
@@ -253,6 +258,7 @@ pub fn mode(srv: *Server, conn: *Conn, a: Allocator) void {
 pub fn step(srv: *Server, conn: *Conn, a: Allocator) void {
     _ = readBodyOrRefuse(conn, a) orelse return;
     if (srv.draining.load(.seq_cst)) return routes.sendDraining(conn, "{\"status\":\"draining\"}");
+    if (!keyless_local.allows(srv, conn)) return keyless_local.refuse(conn, a, "trigger a Myelin tuning step", false);
     const ma = srv.engine.myelinApi() orelse return conn.sendJson(501, disabled_json);
     ma.triggerStep();
     conn.sendJson(200, "{\"ok\":true}");
@@ -262,6 +268,7 @@ pub fn step(srv: *Server, conn: *Conn, a: Allocator) void {
 pub fn reset(srv: *Server, conn: *Conn, a: Allocator) void {
     const raw = readBodyOrRefuse(conn, a) orelse return;
     if (srv.draining.load(.seq_cst)) return routes.sendDraining(conn, "{\"status\":\"draining\"}");
+    if (!keyless_local.allows(srv, conn)) return keyless_local.refuse(conn, a, "reset Myelin evolved kernels", false);
     const ma = srv.engine.myelinApi() orelse return conn.sendJson(501, disabled_json);
     var clear_cache = false;
     if (raw.len > 0) {

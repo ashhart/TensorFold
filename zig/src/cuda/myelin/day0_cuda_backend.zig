@@ -133,28 +133,73 @@ const Scratch = struct {
             break;
         };
 
+        var tok_ids = try DeviceBuffer.alloc(d, @max(mr * 4, 16));
+        errdefer tok_ids.free();
+        var hidden = try DeviceBuffer.alloc(d, h_b);
+        errdefer hidden.free();
+        var residual = try DeviceBuffer.alloc(d, h_b);
+        errdefer residual.free();
+        var norm_out = try DeviceBuffer.alloc(d, h_b);
+        errdefer norm_out.free();
+        var q_buf = try DeviceBuffer.alloc(d, q_b);
+        errdefer q_buf.free();
+        var q_gate_buf = if (has_gate) try DeviceBuffer.alloc(d, 2 * q_b) else null;
+        errdefer if (q_gate_buf) |*b| b.free();
+        var k_buf = try DeviceBuffer.alloc(d, kv_b);
+        errdefer k_buf.free();
+        var v_buf = try DeviceBuffer.alloc(d, kv_b);
+        errdefer v_buf.free();
+        var attn_out = try DeviceBuffer.alloc(d, q_b);
+        errdefer attn_out.free();
+        var mlp_gate = try DeviceBuffer.alloc(d, m_b);
+        errdefer mlp_gate.free();
+        var mlp_up = try DeviceBuffer.alloc(d, m_b);
+        errdefer mlp_up.free();
+        var mlp_act = try DeviceBuffer.alloc(d, m_b);
+        errdefer mlp_act.free();
+        var moe_logits = try DeviceBuffer.alloc(d, e_b);
+        errdefer moe_logits.free();
+        var moe_ids = try DeviceBuffer.alloc(d, 64);
+        errdefer moe_ids.free();
+        var moe_weights = try DeviceBuffer.alloc(d, 64);
+        errdefer moe_weights.free();
+        var moe_exp_out = try DeviceBuffer.alloc(d, h_b);
+        errdefer moe_exp_out.free();
+        var argmax_vals = try DeviceBuffer.alloc(d, ops.argmax_blocks * 4);
+        errdefer argmax_vals.free();
+        var argmax_ids = try DeviceBuffer.alloc(d, ops.argmax_blocks * 4);
+        errdefer argmax_ids.free();
+
         var sc: Scratch = .{
-            .tok_ids = try DeviceBuffer.alloc(d, @max(mr * 4, 16)),
-            .hidden = try DeviceBuffer.alloc(d, h_b),
-            .residual = try DeviceBuffer.alloc(d, h_b),
-            .norm_out = try DeviceBuffer.alloc(d, h_b),
-            .q_buf = try DeviceBuffer.alloc(d, q_b),
-            .q_gate_buf = if (has_gate) try DeviceBuffer.alloc(d, 2 * q_b) else null,
-            .k_buf = try DeviceBuffer.alloc(d, kv_b),
-            .v_buf = try DeviceBuffer.alloc(d, kv_b),
-            .attn_out = try DeviceBuffer.alloc(d, q_b),
-            .mlp_gate = try DeviceBuffer.alloc(d, m_b),
-            .mlp_up = try DeviceBuffer.alloc(d, m_b),
-            .mlp_act = try DeviceBuffer.alloc(d, m_b),
-            .moe_logits = try DeviceBuffer.alloc(d, e_b),
-            .moe_ids = try DeviceBuffer.alloc(d, 64),
-            .moe_weights = try DeviceBuffer.alloc(d, 64),
-            .moe_exp_out = try DeviceBuffer.alloc(d, h_b),
-            .argmax_vals = try DeviceBuffer.alloc(d, ops.argmax_blocks * 4),
-            .argmax_ids = try DeviceBuffer.alloc(d, ops.argmax_blocks * 4),
+            .tok_ids = tok_ids,
+            .hidden = hidden,
+            .residual = residual,
+            .norm_out = norm_out,
+            .q_buf = q_buf,
+            .q_gate_buf = q_gate_buf,
+            .k_buf = k_buf,
+            .v_buf = v_buf,
+            .attn_out = attn_out,
+            .mlp_gate = mlp_gate,
+            .mlp_up = mlp_up,
+            .mlp_act = mlp_act,
+            .moe_logits = moe_logits,
+            .moe_ids = moe_ids,
+            .moe_weights = moe_weights,
+            .moe_exp_out = moe_exp_out,
+            .argmax_vals = argmax_vals,
+            .argmax_ids = argmax_ids,
         };
-        errdefer sc.deinit();
         if (m.linear_layers > 0) {
+            errdefer {
+                if (sc.gdn_out) |*b| b.free();
+                if (sc.gdn_y) |*b| b.free();
+                if (sc.gdn_b) |*b| b.free();
+                if (sc.gdn_a) |*b| b.free();
+                if (sc.gdn_z) |*b| b.free();
+                if (sc.gdn_qkv_act) |*b| b.free();
+                if (sc.gdn_qkv) |*b| b.free();
+            }
             const la = c.linear_attn.?;
             const conv_dim: usize = 2 * @as(usize, la.key_heads) * la.key_dim + @as(usize, la.val_heads) * la.val_dim;
             const val_dim: usize = @as(usize, la.val_heads) * la.val_dim;

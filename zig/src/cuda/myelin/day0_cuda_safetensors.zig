@@ -72,10 +72,12 @@ pub const ShardSet = struct {
     fn parseHeader(self: *ShardSet, io: std.Io, path: []const u8, file_idx: usize) !void {
         const f = try std.Io.Dir.cwd().openFile(io, path, .{});
         defer f.close(io);
+        const fstat = try f.stat(io);
+        if (fstat.kind != .file or fstat.size < 8) return error.InvalidSafetensors;
         var hdr_len_b: [8]u8 = undefined;
         if (try f.readPositionalAll(io, &hdr_len_b, 0) != 8) return error.InvalidSafetensors;
         const hdr_len = std.mem.readInt(u64, &hdr_len_b, .little);
-        if (hdr_len == 0 or hdr_len > 128 * 1024 * 1024) return error.InvalidSafetensors;
+        if (hdr_len == 0 or hdr_len > 128 * 1024 * 1024 or hdr_len > fstat.size - 8) return error.InvalidSafetensors;
         const hdr_buf = try self.gpa.alloc(u8, @intCast(hdr_len));
         defer self.gpa.free(hdr_buf);
         if (try f.readPositionalAll(io, hdr_buf, 8) != hdr_buf.len) return error.InvalidSafetensors;
@@ -106,6 +108,10 @@ pub const ShardSet = struct {
                 if (dv != .integer or dv.integer < 0) return error.InvalidSafetensors;
                 shape[i] = @intCast(dv.integer);
             }
+            const off_start = std.math.add(u64, data_base, @as(u64, @intCast(s0.integer))) catch return error.InvalidSafetensors;
+            const nbytes: u64 = @intCast(s1.integer - s0.integer);
+            const off_end = std.math.add(u64, off_start, nbytes) catch return error.InvalidSafetensors;
+            if (off_end > fstat.size) return error.InvalidSafetensors;
             const name_owned = try self.gpa.dupe(u8, tensor_key);
             errdefer self.gpa.free(name_owned);
             const idx = self.tensors.items.len;
@@ -115,8 +121,8 @@ pub const ShardSet = struct {
                 .shape = shape,
                 .rank = sh_v.array.items.len,
                 .file_idx = file_idx,
-                .offset = data_base + @as(u64, @intCast(s0.integer)),
-                .nbytes = @intCast(s1.integer - s0.integer),
+                .offset = off_start,
+                .nbytes = nbytes,
             });
             try self.by_name.put(self.gpa, name_owned, idx);
         }
@@ -124,22 +130,29 @@ pub const ShardSet = struct {
 
     /// Reads raw bytes `[rel_off .. rel_off + dst.len]` of `info` from its shard file.
     pub fn readRange(self: *const ShardSet, io: std.Io, info: *const TensorInfo, rel_off: u64, dst: []u8) !void {
-        if (rel_off + dst.len > info.nbytes) return error.OutOfBounds;
+        const rel_end = std.math.add(u64, rel_off, dst.len) catch return error.OutOfBounds;
+        if (rel_end > info.nbytes) return error.OutOfBounds;
+        const file_off = std.math.add(u64, info.offset, rel_off) catch return error.OutOfBounds;
         const f = try std.Io.Dir.cwd().openFile(io, self.files.items[info.file_idx], .{});
         defer f.close(io);
-        const got = try f.readPositionalAll(io, dst, info.offset + rel_off);
+        const got = try f.readPositionalAll(io, dst, file_off);
         if (got != dst.len) return error.UnexpectedEof;
     }
 
     /// Loads a float tensor (or row slice `[row_start..row_start+rows]`) converted to BF16 u16 words.
     pub fn loadBf16Rows(self: *const ShardSet, gpa: Allocator, io: std.Io, info: *const TensorInfo, row_start: u64, rows: u64, cols: u64) ![]u16 {
-        const elems: usize = @intCast(rows * cols);
-        const out = try gpa.alloc(u16, elems);
-        errdefer gpa.free(out);
+        const elems_u64 = std.math.mul(u64, rows, cols) catch return error.OutOfBounds;
+        if (elems_u64 > std.math.maxInt(usize)) return error.OutOfBounds;
+        const elems: usize = @intCast(elems_u64);
         const elem_bytes: u64 = dtypeBytes(info.dtype);
         if (elem_bytes == 0) return error.UnsupportedDtype;
-        const rel_off = row_start * cols * elem_bytes;
-        const raw_bytes: usize = elems * @as(usize, @intCast(elem_bytes));
+        const row_elems = std.math.mul(u64, row_start, cols) catch return error.OutOfBounds;
+        const rel_off = std.math.mul(u64, row_elems, elem_bytes) catch return error.OutOfBounds;
+        const raw_bytes_u64 = std.math.mul(u64, elems_u64, elem_bytes) catch return error.OutOfBounds;
+        if (raw_bytes_u64 > std.math.maxInt(usize)) return error.OutOfBounds;
+        const raw_bytes: usize = @intCast(raw_bytes_u64);
+        const out = try gpa.alloc(u16, elems);
+        errdefer gpa.free(out);
         if (info.dtype == .bf16) {
             try self.readRange(io, info, rel_off, std.mem.sliceAsBytes(out));
             return out;

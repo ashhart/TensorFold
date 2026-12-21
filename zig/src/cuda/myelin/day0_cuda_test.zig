@@ -373,3 +373,36 @@ test "day0 cuda: safeKvHeads guarantees in-bounds GQA division and LongRoPE shor
     try std.testing.expect(long_t.mscale > 1.0);
     try std.testing.expect(short_t.inv_freq[0] > long_t.inv_freq[0]);
 }
+
+test "day0 cuda: cache refuses symlinks and malformed bounds, safetensors refuses OOB offsets" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+
+    // Reject zero dims or non-positive timings in CUDA cache lines.
+    try std.testing.expectEqual(@as(?cache_mod.CacheEntry, null), cache_mod.parseCacheLine("dc1 0 0 1024 0 0 | 128 4 1 1 4 1 4 16 1 120 | 10 8 20 1"));
+    try std.testing.expectEqual(@as(?cache_mod.CacheEntry, null), cache_mod.parseCacheLine("dc1 0 1024 1024 0 0 | 128 4 1 1 4 1 4 16 1 120 | 0 8 20 1"));
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(dir);
+
+    // Malicious safetensors header whose data_offsets extend past EOF must fail closed.
+    const bad_hdr = "{\"w\":{\"dtype\":\"BF16\",\"shape\":[4,4],\"data_offsets\":[0,999999]}}";
+    var st_buf: [8 + bad_hdr.len + 16]u8 = @splat(0);
+    std.mem.writeInt(u64, st_buf[0..8], bad_hdr.len, .little);
+    @memcpy(st_buf[8 .. 8 + bad_hdr.len], bad_hdr);
+    try tmp.dir.writeFile(io, .{ .sub_path = "bad.safetensors", .data = &st_buf });
+    try std.testing.expectError(error.InvalidSafetensors, st.ShardSet.open(a, io, dir));
+
+    if (comptime @import("builtin").os.tag != .windows) {
+        try tmp.dir.writeFile(io, .{ .sub_path = "real.myelin", .data = "dc1 0 1024 1024 0 0 | 128 4 1 1 4 1 4 16 1 120 | 10 8 20 1\n" });
+        try tmp.dir.symLink(io, "real.myelin", "link.myelin", .{});
+        const link_path = try std.fs.path.join(a, &.{ dir, "link.myelin" });
+        defer a.free(link_path);
+        var c: cache_mod.ScheduleCache = .{};
+        defer c.deinit(a);
+        c.load(a, io, link_path);
+        try std.testing.expectEqual(@as(usize, 0), c.count);
+    }
+}

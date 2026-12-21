@@ -282,3 +282,33 @@ test "day0_tuner pickNextJob prioritizes hot targets, respects custom overrides,
     try t.expectEqual(@as(usize, 1), mut.target_idx);
     try t.expectEqual(tuner_mod.CandidateOrigin.mutate, mut.origin);
 }
+
+test "day0_tuner cache_io refuses symlinks and parseCacheLine rejects zero dims or non-positive timings" {
+    const a = t.allocator;
+    const io = t.io;
+    const cache_io = @import("cache_io.zig");
+
+    // Reject zero dims and non-positive timings in cache lines.
+    try t.expectEqual(@as(?tuner_mod.CacheEntry, null), tuner_mod.parseCacheLine("d1 10 0 1024 0 0 | 4 1 1 0 32 64 8 | 10 8 20 1"));
+    try t.expectEqual(@as(?tuner_mod.CacheEntry, null), tuner_mod.parseCacheLine("d1 10 1024 1024 0 0 | 4 1 1 0 32 64 8 | 0 8 20 1"));
+    try t.expectEqual(@as(?tuner_mod.CacheEntry, null), tuner_mod.parseCacheLine("d1 10 1024 1024 0 0 | 4 1 1 0 32 64 8 | 10 -1 20 1"));
+
+    if (comptime @import("builtin").os.tag != .windows) {
+        var tmp = t.tmpDir(.{});
+        defer tmp.cleanup();
+        const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+        defer a.free(root);
+        try tmp.dir.writeFile(io, .{ .sub_path = "victim.txt", .data = "SAFE_SENTINEL" });
+        try tmp.dir.symLink(io, "victim.txt", "evil.myelin", .{});
+        const evil_path = try std.fs.path.join(a, &.{ root, "evil.myelin" });
+        defer a.free(evil_path);
+        const victim_path = try std.fs.path.join(a, &.{ root, "victim.txt" });
+        defer a.free(victim_path);
+
+        try t.expectError(error.SymlinkRefused, cache_io.readRegularNoFollow(a, io, evil_path, cache_io.max_cache_bytes));
+        try t.expectError(error.UnsafeCachePath, cache_io.writeAtomicPrivate(a, io, evil_path, "POISON"));
+        const victim_after = try std.Io.Dir.cwd().readFileAlloc(io, victim_path, a, .limited(1024));
+        defer a.free(victim_after);
+        try t.expectEqualStrings("SAFE_SENTINEL", victim_after);
+    }
+}

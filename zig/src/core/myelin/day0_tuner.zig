@@ -3,6 +3,7 @@ const std = @import("std");
 const open = @import("open_kernels.zig");
 const cg = @import("day0_codegen.zig");
 const sweep = @import("day0_tuner_sweep.zig");
+const cache_io = @import("cache_io.zig");
 const Allocator = std.mem.Allocator;
 
 pub const CandidateOrigin = sweep.CandidateOrigin;
@@ -196,7 +197,9 @@ pub fn parseCacheLine(line: []const u8) ?CacheEntry {
     const best_us = parseFloat(it.next()) orelse return null;
     const gain_pct = parseFloat(it.next()) orelse return null;
     const bit_exact = (parseInt(u8, it.next()) orelse return null) != 0;
+    if (k == 0 or n == 0 or sgs == 0 or cols == 0) return null;
     if (!std.math.isFinite(base_us) or !std.math.isFinite(best_us) or !std.math.isFinite(gain_pct)) return null;
+    if (base_us <= 0 or best_us <= 0 or gain_pct < 0) return null;
     return .{
         .kind = kind,
         .k = k,
@@ -261,7 +264,7 @@ pub const Day0Tuner = struct {
         self.mutex.lockUncancelable(io);
         defer self.mutex.unlock(io);
         const path = self.cache_path orelse return 0;
-        const data = std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(2 << 20)) catch return 0;
+        const data = cache_io.readRegularNoFollow(gpa, io, path, cache_io.max_cache_bytes) catch return 0;
         defer gpa.free(data);
         var loaded: usize = 0;
         var lines = std.mem.splitScalar(u8, data, '\n');
@@ -283,20 +286,12 @@ pub const Day0Tuner = struct {
 
     fn saveCacheLocked(self: *const Day0Tuner, gpa: Allocator, io: std.Io) void {
         const path = self.cache_path orelse return;
-        if (std.fs.path.dirname(path)) |dir| {
-            std.Io.Dir.cwd().createDirPath(io, dir) catch {};
-        }
         var out: std.Io.Writer.Allocating = .init(gpa);
         defer out.deinit();
         for (self.cache[0..self.cache_count]) |entry| {
             writeCacheLine(&out.writer, entry) catch continue;
         }
-        const tmp_path = std.fmt.allocPrint(gpa, "{s}.tmp", .{path}) catch return;
-        defer gpa.free(tmp_path);
-        std.Io.Dir.cwd().writeFile(io, .{ .sub_path = tmp_path, .data = out.written() }) catch return;
-        std.Io.Dir.cwd().rename(tmp_path, std.Io.Dir.cwd(), path, io) catch {
-            std.Io.Dir.cwd().deleteFile(io, tmp_path) catch {};
-        };
+        cache_io.writeAtomicPrivate(gpa, io, path, out.written()) catch {};
     }
 
     pub fn upsertCache(self: *Day0Tuner, io: std.Io, entry: CacheEntry) void {
