@@ -137,6 +137,17 @@ pub const TopK = struct {
         try self.rig.s.synchronize();
     }
 
+    /// The original warp kernel's picks and weights, kept separate from the candidate's bytes and planted functions.
+    pub fn replaced(self: *TopK) ![]const u8 {
+        var warp = self.form();
+        warp.groups_row = false;
+        const len = self.shape.rows * self.slots() * 4;
+        const base = try self.rig.scratch(2 * len);
+        try (cuda.DeviceBuffer{ .d = self.rig.gpu.d, .ptr = base, .len = 2 * len }).fill8(0xff, self.rig.s.handle);
+        try self.g.topk(self.rig.s, self.dev[0], self.dev[1], warp, base, base + len, self.shape.rows);
+        return self.rig.bytes(base, 2 * len);
+    }
+
     pub fn count(self: *TopK) usize {
         return self.shape.rows * self.slots() * 8;
     }
