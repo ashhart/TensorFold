@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Cluster fabric: add persistent RoCE endpoint state, inline barrier framing, and versioned wire validation
+
 - NemoChonk Metal: size fast wide-residual scratch arrays for Flash-422B and wider hidden dims (#11097)
 
 - Tools: cover every character script in draft_vocab_extend and refuse out-of-vocabulary base ids (#11104)
