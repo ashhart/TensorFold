@@ -94,6 +94,11 @@ pub fn drop(x: anytype, k: *snap.Saved) void {
     snap.drop(x.gpa, x.s, k);
 }
 
+fn insideImage(s: *const Stream, p: usize) bool {
+    for (s.images) |im| if (im.at < p and p < im.at + im.tokens) return true;
+    return false;
+}
+
 pub fn opening(comptime Lane: type, x: anytype, s: *Stream) !*Lane {
     const prompt = s.prompt();
     if (prompt.len == 0) return error.EmptyPrompt;
@@ -107,8 +112,15 @@ pub fn opening(comptime Lane: type, x: anytype, s: *Stream) !*Lane {
     x.restored_at = 0;
     var adopted = false;
     errdefer if (!adopted) for (adopt.items) |id| x.pool.?.release(id);
-    const pr = if (s.images.len == 0) x.prompts else null;
-    const plan: core.kv_prompts.Plan = if (pr) |p| try p.begin(.of(prompt), s.history_len, s.shared_prefixes, s, &adopt) else .{};
+    const key = core.kv_prompts.cacheKey(s);
+    const pr = if (key != null and core.kv_prompts.cacheable(s)) x.prompts else null;
+    const imgs = if (pr != null) try core.kv_prompts.images(x.gpa, s.images) else &[_]core.kv_prompts.Image{};
+    defer if (pr != null) x.gpa.free(imgs);
+    const q: core.kv_prompts.Query = if (key) |k|
+        .{ .key = k, .prompt_len = @intCast(prompt.len), .images = imgs, .salt = s.cache_salt }
+    else
+        .of(prompt);
+    const plan: core.kv_prompts.Plan = if (pr) |p| try p.begin(q, s.history_len, s.shared_prefixes, s, &adopt) else .{};
     if (pr != null) s.cache_why = plan.why;
     var l: Lane = .{ .slot = slot, .last = x.slot_bufs[2 * slot].ptr, .rule = x.slot_bufs[2 * slot + 1].ptr, .marks = plan.marks, .shared = pr != null };
     errdefer {
@@ -127,7 +139,7 @@ pub fn opening(comptime Lane: type, x: anytype, s: *Stream) !*Lane {
     try reach(x, &l, prompt.len);
     s.cached = 0;
     if (pr != null) {
-        if (plan.from != x.restored_at) return error.KeptStateMismatch;
+        if (plan.from != x.restored_at or insideImage(s, plan.from)) return error.KeptStateMismatch;
         s.cached = plan.from;
         l.fill = plan.from;
     } else l.fill = x.resumeAt(s, &l, prompt.len);
@@ -146,9 +158,19 @@ pub fn marked(x: anytype, s: *Stream, l: anytype, at: usize) !void {
     const pr = x.prompts orelse return;
     if (!l.shared) return;
     if (std.mem.indexOfScalar(u32, l.marks, @intCast(at)) != null) {
+        const key = core.kv_prompts.cacheKey(s) orelse return;
+        const imgs = try core.kv_prompts.images(x.gpa, s.images);
+        defer x.gpa.free(imgs);
+        const q: core.kv_prompts.Query = .{
+            .key = key,
+            .prompt_len = @intCast(s.prompt().len),
+            .images = imgs,
+            .salt = s.cache_salt,
+        };
         const M = Map(@TypeOf(x));
         var map: M = .{ .x = x, .slot = l.slot };
-        if (try pr.keepPages(x.gpa, &x.pool.?, &l.lease, .of(s.prompt()), at, s, fwd.pages.tokens, .{ .ctx = &map, .write = M.write })) l.kept += 1;
+        const writer: core.kv_pool.Table = .{ .ctx = &map, .write = M.write };
+        if (try pr.keepPages(x.gpa, &x.pool.?, &l.lease, q, at, s, fwd.pages.tokens, writer)) l.kept += 1;
     }
     if (at == s.prompt().len) pr.report(at, s.cached, l.kept);
 }

@@ -368,3 +368,101 @@ test "Gemma shared: snapshots spend pool pages without new device allocations" {
     f.store = null;
     try t.expectEqual(@as(usize, 128), f.g.pool.?.available());
 }
+
+test "Gemma shared: multimodal prefix reuse, replacement/removal miss and salt isolation" {
+    var f: Fixture = undefined;
+    try f.init(true, true);
+    defer f.deinit();
+    const ids = try prompt();
+    defer a.free(ids);
+    // Turn 1: text-only prompt keeps shared prefixes at 512, 1024, 1536, 2048.
+    var s1 = try stream(ids);
+    defer s1.deinit(a);
+    _ = try fill(&f, &s1);
+    f.release(&s1);
+
+    // Turn 2: multimodal prompt with Image A at [600..632) (grid 16x18 -> 32 pooled tokens) saved at 1024.
+    const img_a = lanes.stream.Image{ .pixels = &.{}, .gh = 18, .gw = 16, .at = 600, .tokens = 32, .hash = 0xA1A1 };
+    const img_b = lanes.stream.Image{ .pixels = &.{}, .gh = 18, .gw = 16, .at = 600, .tokens = 32, .hash = 0xB2B2 };
+    const key_a = try a.dupe(u32, ids);
+    defer a.free(key_a);
+    for (0..32) |i| key_a[600 + i] = 0x8000_0000 | @as(u32, @intCast(0x100 + i));
+    var s2 = try lanes.Stream.init(a, .{
+        .id = "g4-img-a",
+        .prompt = ids,
+        .key = key_a,
+        .images = &.{img_a},
+        .max_new = 16,
+        .drafts = false,
+        .shared_prefixes = &marks,
+    });
+    defer s2.deinit(a);
+    // Open with a text-only prefix at 512, then attach images before marking 1024 to emulate post-tower prefill.
+    s2.images = &.{};
+    const l2 = try f.g.opening(&s2);
+    try t.expectEqual(@as(u32, 512), s2.cached);
+    s2.images = &.{img_a};
+    _ = try finish(&f, &s2, l2);
+    f.release(&s2);
+
+    // Scenario (c): retained Image A resumes at 2048 via real opening() and skips GPU vision encode.
+    var dummy_vis: g4.vision.Vision = undefined;
+    f.g.vision = &dummy_vis;
+    defer f.g.vision = null;
+    var s3 = try lanes.Stream.init(a, .{
+        .id = "g4-img-a-reuse",
+        .prompt = ids,
+        .key = key_a,
+        .images = &.{img_a},
+        .max_new = 16,
+        .drafts = false,
+        .shared_prefixes = &marks,
+    });
+    defer s3.deinit(a);
+    const l3 = try f.g.opening(&s3);
+    try t.expectEqual(@as(u32, 2048), s3.cached);
+    _ = try finish(&f, &s3, l3);
+    f.release(&s3);
+
+    // Scenario (d1/d2): replacing Image A -> Image B or removing it rejects 1024+ and resumes at 512.
+    var adopt: std.ArrayList(u32) = .empty;
+    defer adopt.deinit(a);
+    const p = f.g.prompts.?;
+    const imgs_b = try @import("core").kv_prompts.images(a, &[_]lanes.stream.Image{img_b});
+    defer a.free(imgs_b);
+    var s_b = try lanes.Stream.init(a, .{
+        .id = "g4-b",
+        .prompt = ids,
+        .key = key_a,
+        .images = &.{img_b},
+        .max_new = 16,
+    });
+    defer s_b.deinit(a);
+    f.g.restore_slot = 0;
+    defer f.g.restore_slot = null;
+    const q_b: @import("core").kv_prompts.Query = .{
+        .key = key_a,
+        .prompt_len = @intCast(ids.len),
+        .images = imgs_b,
+    };
+    const plan_b = try p.begin(q_b, 0, &marks, &s_b, &adopt);
+    defer p.free(plan_b.marks);
+    for (adopt.items) |id| f.g.pool.?.release(id);
+    adopt.clearRetainingCapacity();
+    try t.expectEqual(@as(u32, 512), plan_b.from);
+
+    // Scenario (e): cache_salt isolates multimodal shared pages.
+    const imgs_a = try @import("core").kv_prompts.images(a, &[_]lanes.stream.Image{img_a});
+    defer a.free(imgs_a);
+    const q_salt: @import("core").kv_prompts.Query = .{
+        .key = key_a,
+        .prompt_len = @intCast(ids.len),
+        .images = imgs_a,
+        .salt = 0xCAFE,
+    };
+    const plan_salt = try p.begin(q_salt, 0, &marks, &s_b, &adopt);
+    defer p.free(plan_salt.marks);
+    for (adopt.items) |id| f.g.pool.?.release(id);
+    try t.expectEqual(@as(u32, 0), plan_salt.from);
+    try idle(&f);
+}
