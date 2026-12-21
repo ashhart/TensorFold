@@ -365,6 +365,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_NEMOTRON_WORLD` | release, tool, test | other |
 | `TF_NO_TREES` | release, tool, test | other |
 | `TF_NVFP4_DECODE_WARPS` | release, tool, test | other |
+| `TF_PACKED_PREFILL` | release, tool, test | other |
 | `TF_PLE_READAHEAD` | release, tool, test | other |
 | `TF_POLICY` | tool, test | other |
 | `TF_PREFILL_AHEAD` | release, tool, test | other |
