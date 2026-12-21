@@ -36,6 +36,8 @@ pub const Machine = struct {
     /// Linux under WSL 2: the GPUs reach it through the driver alone, so the OS's own listing has none.
     wsl: bool = false,
     gpus: []const Gpu = &.{},
+    /// XDNA2 PCI functions in the Linux listing. This count says nothing about runtime availability.
+    xdna2_npus: u32 = 0,
 };
 
 pub const Tier = enum { base, pro, max, ultra };
@@ -185,6 +187,10 @@ pub fn fingerprint(m: Machine) [16]u8 {
         h.update(@tagName(g.vendor));
         h.update(g.pci);
         h.update(g.name);
+    }
+    if (m.xdna2_npus > 0) {
+        h.update("xdna2");
+        h.update(std.mem.asBytes(&m.xdna2_npus));
     }
     const x = h.final();
     return std.fmt.bytesToHex(std.mem.asBytes(&x), .lower);

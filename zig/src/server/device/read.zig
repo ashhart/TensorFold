@@ -59,13 +59,14 @@ fn linuxTexts(a: Allocator, io: std.Io) !parse.LinuxTexts {
         while (it.next(io) catch null) |entry| {
             const slot = try a.dupe(u8, entry.name);
             const class = text(a, io, try std.fmt.allocPrint(a, "/sys/bus/pci/devices/{s}/class", .{slot}));
-            if (!std.mem.startsWith(u8, class, "0x03")) continue;
+            const display = std.mem.startsWith(u8, class, "0x03");
+            if (!display and !parse.signalProcessingClass(class)) continue;
             const f: parse.Pci = .{
                 .slot = slot,
                 .class = class,
                 .vendor = text(a, io, try std.fmt.allocPrint(a, "/sys/bus/pci/devices/{s}/vendor", .{slot})),
                 .device = text(a, io, try std.fmt.allocPrint(a, "/sys/bus/pci/devices/{s}/device", .{slot})),
-                .vram = text(a, io, try std.fmt.allocPrint(a, "/sys/bus/pci/devices/{s}/mem_info_vram_total", .{slot})),
+                .vram = if (display) text(a, io, try std.fmt.allocPrint(a, "/sys/bus/pci/devices/{s}/mem_info_vram_total", .{slot})) else "",
             };
             try pci.append(a, f);
             if (machine.vendorOf(f.vendor) == .nvidia) try nvidia.append(a, .{ .slot = slot, .text = text(a, io, try std.fmt.allocPrint(a, "/proc/driver/nvidia/gpus/{s}/information", .{slot})) });
