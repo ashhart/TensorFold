@@ -44,7 +44,7 @@ pub const Script = struct {
             s.forgotten_count += 1;
         }
     }
-    fn bankIndex(s: *@This(), id: u32) ?usize {
+    pub fn bankIndex(s: *@This(), id: u32) ?usize {
         for (s.bank_ids[0..s.bank_n], 0..) |bid, i| if (bid == id) return i;
         return null;
     }
@@ -268,7 +268,39 @@ pub const Bench = struct {
         var c = try b.wire.conn(b.a(), "DELETE", "/v1/slide/facts", "");
         slide_memory.forgetMany(b.srv, &c, b.a(), ids, reason);
     }
+    pub fn routeDeleteMany(b: *Bench, body: []const u8) !void {
+        var c = try b.wire.conn(b.a(), "DELETE", "/v1/slide/facts", body);
+        @import("slide_forget_many.zig").route(b.srv, &c, b.a());
+    }
 };
+
+/// The SSE block for a forgot event about `id`, if one was written.
+pub fn forgotEvent(b: *Bench, id: u32) ?[]const u8 {
+    const bytes = b.wire.capture.bytes.items;
+    const needle = "event: forgot\ndata: ";
+    var pos: usize = 0;
+    while (std.mem.indexOfPos(u8, bytes, pos, needle)) |start| {
+        const data_start = start + needle.len;
+        const end = std.mem.indexOfPos(u8, bytes, data_start, "\n\n") orelse bytes.len;
+        const block = bytes[start..end];
+        var id_buf: [32]u8 = undefined;
+        const idpat = std.fmt.bufPrint(&id_buf, "\"id\": {d},", .{id}) catch return null;
+        if (std.mem.indexOf(u8, block, idpat) != null) return block;
+        pos = data_start;
+    }
+    return null;
+}
+
+pub fn requireForgot(b: *Bench, id: u32) ![]const u8 {
+    return forgotEvent(b, id) orelse error.TestUnexpectedResult;
+}
+
+/// A fresh temp directory's graph.json path; caller frees the returned bytes.
+pub fn tempGraphPath(tmp: *t.TmpDir) ![]u8 {
+    const dir = try tmp.dir.realPathFileAlloc(t.io, ".", t.allocator);
+    defer t.allocator.free(dir);
+    return std.fs.path.join(t.allocator, &.{ dir, "graph.json" });
+}
 
 pub fn learned(srv: *Server, text: []const u8) u32 {
     const id = srv.slide.add(text, "chat", 1);

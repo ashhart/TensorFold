@@ -16,6 +16,7 @@ const PendingHook = struct {
     a: Allocator,
     target: u32,
     target_fp: recovery.Fingerprint,
+    target_state: ?slide_graph.State,
     reason: []const u8,
     facts: []const slide_graph.Fact,
 
@@ -29,6 +30,7 @@ const PendingHook = struct {
         try recovery.append(h.a, h.srv.io, path, .{
             .target = h.target,
             .target_fp = h.target_fp,
+            .target_state = h.target_state,
             .restored = refs,
             .reason = h.reason,
         });
@@ -36,10 +38,18 @@ const PendingHook = struct {
     }
 };
 
+const RecoverFailure = struct { target: u32, message: []const u8 };
+
 const RecoverReport = struct {
     ok: bool = true,
     message: []const u8 = "",
     settled: std.ArrayList(u32) = .empty,
+    failures: std.ArrayList(RecoverFailure) = .empty,
+
+    fn failed(r: *const RecoverReport, id: u32) ?[]const u8 {
+        for (r.failures.items) |f| if (f.target == id) return f.message;
+        return null;
+    }
 };
 
 const Probe = struct { ok: bool, units: u32 = 0, active: u32 = 0, err: []const u8 = "" };
@@ -55,6 +65,16 @@ fn settledContains(ids: []const u32, id: u32) bool {
     return std.mem.indexOfScalar(u32, ids, id) != null;
 }
 
+fn stateName(srv: *Server, id: u32) []const u8 {
+    const b = graph_delete.brief(&srv.slide, id) orelse return "unknown";
+    return @tagName(b.state);
+}
+
+fn addFailure(report: *RecoverReport, a: Allocator, target: u32, message: []const u8) bool {
+    report.failures.append(a, .{ .target = target, .message = message }) catch return false;
+    return true;
+}
+
 /// Reconciles pending forget records; restores only graph-replaced parents still present and active in the bank.
 fn recoverPending(srv: *Server, a: Allocator) RecoverReport {
     const path = srv.slide.path orelse return .{};
@@ -65,26 +85,18 @@ fn recoverPending(srv: *Server, a: Allocator) RecoverReport {
     var remaining: std.ArrayList(recovery.Pending) = .empty;
     var report: RecoverReport = .{};
     for (list.items) |rec| {
-        const facts = srv.slide.snapshot(a) catch {
-            remaining.append(a, rec) catch return .{ .ok = false, .message = "out of memory" };
-            report.ok = false;
-            report.message = "out of memory during pending graph recovery";
-            continue;
-        };
+        const facts = srv.slide.snapshot(a) catch return .{ .ok = false, .message = "out of memory during pending graph recovery" };
         const target_now = recovery.find(facts, rec.target);
         const compatible = if (rec.target_fp.present)
             (if (target_now) |f| recovery.matches(f, rec.target_fp) else true)
         else
             target_now == null; // a new fact now occupying the target id makes this record stale
         if (!compatible) continue;
-        if (target_now) |f| {
-            if (f.state != .learned and f.state != .deleted and f.state != .deleting) continue;
-        }
         const target_probe = probeParent(srv, rec.target);
         if (!target_probe.ok) {
             remaining.append(a, rec) catch return .{ .ok = false, .message = "out of memory" };
-            report.ok = false;
-            report.message = std.fmt.allocPrint(a, "pending graph recovery could not check the bank ({s})", .{target_probe.err}) catch "pending graph recovery could not check the bank";
+            const msg = std.fmt.allocPrint(a, "pending graph recovery could not check the bank ({s})", .{target_probe.err}) catch "pending graph recovery could not check the bank";
+            if (!addFailure(&report, a, rec.target, msg)) return .{ .ok = false, .message = "out of memory" };
             continue;
         }
         if (target_probe.units > 0) continue; // the forget did not commit: drop the stale pending record only
@@ -103,24 +115,36 @@ fn recoverPending(srv: *Server, a: Allocator) RecoverReport {
             if (p.units == 0 or p.active != p.units) continue;
             eligible.append(a, ref.id) catch return .{ .ok = false, .message = "out of memory" };
         }
-        if (probe_failed) |msg| {
+        if (probe_failed) |why| {
             remaining.append(a, rec) catch return .{ .ok = false, .message = "out of memory" };
-            report.ok = false;
-            report.message = std.fmt.allocPrint(a, "pending graph recovery could not check the bank ({s})", .{msg}) catch "pending graph recovery could not check the bank";
+            const msg = std.fmt.allocPrint(a, "pending graph recovery could not check the bank ({s})", .{why}) catch "pending graph recovery could not check the bank";
+            if (!addFailure(&report, a, rec.target, msg)) return .{ .ok = false, .message = "out of memory" };
             continue;
         }
-        const reason = if (rec.reason.len > 0) rec.reason else "deleted on request";
-        const note = std.fmt.allocPrint(a, "restored: superseding fact {d} was deleted", .{rec.target}) catch "restored";
-        const needs_write = (target_now == null) or (target_now.?.state != .deleted) or eligible.items.len > 0;
+        var preserve_target = false;
+        if (target_now) |f| if (rec.target_state) |original| {
+            if (f.state != original and f.state != .deleted and f.state != .deleting) preserve_target = true;
+        };
+        const mark_target = target_now != null and target_now.?.state != .deleted and !preserve_target;
+        const needs_write = mark_target or eligible.items.len > 0;
         if (needs_write) {
-            graph_delete.removeAndRestore(&srv.slide, rec.target, slide.now(srv), reason, eligible.items, note) catch |e| {
+            const reason = if (rec.reason.len > 0) rec.reason else "deleted on request";
+            const note = std.fmt.allocPrint(a, "restored: superseding fact {d} was deleted", .{rec.target}) catch "restored";
+            graph_delete.reconcile(&srv.slide, rec.target, slide.now(srv), reason, eligible.items, note, mark_target) catch |e| {
                 remaining.append(a, rec) catch return .{ .ok = false, .message = "out of memory" };
-                report.ok = false;
-                report.message = std.fmt.allocPrint(a, "pending graph recovery failed ({s})", .{@errorName(e)}) catch "pending graph recovery failed";
+                const msg = std.fmt.allocPrint(a, "pending graph recovery failed ({s})", .{@errorName(e)}) catch "pending graph recovery failed";
+                if (!addFailure(&report, a, rec.target, msg)) return .{ .ok = false, .message = "out of memory" };
                 log.line("slide(v6): pending graph recovery for fact {d} failed ({s})", .{ rec.target, @errorName(e) });
                 continue;
             };
         }
+        recovery.syncGraphDir(srv.io, path) catch |e| {
+            remaining.append(a, rec) catch return .{ .ok = false, .message = "out of memory" };
+            const msg = std.fmt.allocPrint(a, "pending graph recovery could not sync the graph directory ({s})", .{@errorName(e)}) catch "pending graph recovery could not sync the graph directory";
+            if (!addFailure(&report, a, rec.target, msg)) return .{ .ok = false, .message = "out of memory" };
+            log.line("slide(v6): pending graph recovery for fact {d} could not sync the graph directory ({s})", .{ rec.target, @errorName(e) });
+            continue;
+        };
         report.settled.append(a, rec.target) catch return .{ .ok = false, .message = "out of memory" };
     }
     if (remaining.items.len != list.items.len) {
@@ -147,17 +171,23 @@ fn validateDetail(target: u32, detail: *const api.memory_api.ForgetDetail) Detai
 
 const ApplyResult = struct { ok: bool, message: []const u8 = "" };
 
-fn applyFoldedGraph(srv: *Server, a: Allocator, id: u32, reason: []const u8, restored: []const u32) ApplyResult {
+fn applyFoldedGraph(srv: *Server, a: Allocator, id: u32, reason: []const u8, restored: []const u32, removed: u32, restored_total: u32) ApplyResult {
     const note = std.fmt.allocPrint(a, "restored: superseding fact {d} was deleted", .{id}) catch "restored";
     graph_delete.removeAndRestore(&srv.slide, id, slide.now(srv), reason, restored, note) catch |e| {
         log.line("slide(v6): fact {d} graph update failed ({s}); recovery pending", .{ id, @errorName(e) });
         return .{ .ok = false, .message = std.fmt.allocPrint(a, "deleted folded memory, but the graph file could not be written ({s}); recovery is pending", .{@errorName(e)}) catch "graph update failed; recovery pending" };
     };
     if (srv.slide.path) |path| {
-        recovery.removeTarget(a, srv.io, path, id) catch |e| {
-            log.line("slide(v6): fact {d} pending recovery could not be cleared ({s})", .{ id, @errorName(e) });
-            return .{ .ok = false, .message = std.fmt.allocPrint(a, "graph updated, but the pending recovery record could not be cleared ({s})", .{@errorName(e)}) catch "pending recovery could not be cleared" };
+        recovery.syncGraphDir(srv.io, path) catch |e| {
+            log.line("slide(v6): fact {d} graph directory could not be synced ({s}); recovery pending", .{ id, @errorName(e) });
+            return .{ .ok = false, .message = std.fmt.allocPrint(a, "graph updated, but the graph directory could not be synced ({s}); recovery is pending", .{@errorName(e)}) catch "graph directory could not be synced; recovery pending" };
         };
+        if (removed != 0 or restored_total != 0) {
+            recovery.removeTarget(a, srv.io, path, id) catch |e| {
+                log.line("slide(v6): fact {d} pending recovery could not be cleared ({s})", .{ id, @errorName(e) });
+                return .{ .ok = false, .message = std.fmt.allocPrint(a, "graph updated, but the pending recovery record could not be cleared ({s})", .{@errorName(e)}) catch "pending recovery could not be cleared" };
+            };
+        }
     }
     return .{ .ok = true };
 }
@@ -181,25 +211,19 @@ fn forgetFolded(srv: *Server, a: Allocator, id: u32, reason: []const u8, facts: 
         .a = a,
         .target = id,
         .target_fp = recovery.fingerprintFor(facts, id),
+        .target_state = if (found) |f| f.state else null,
         .reason = reason,
         .facts = facts,
     };
     const before: ?api.memory_api.BeforeCommit = if (srv.slide.path != null) .{ .ctx = &hook, .persist = PendingHook.persist } else null;
     const res = srv.engine.memoryOp(&.{ .forget_parent_detailed = .{ .parent_id = id, .detail = &detail, .before_commit = before } });
     const err = detail.err orelse res.err;
-    if (err) |msg| {
-        if (!detail.published) {
-            if (srv.slide.path) |path| recovery.removeTarget(a, srv.io, path, id) catch {};
-            return .{ .deleted = false, .state = original_state, .message = msg };
-        }
-    }
     if (!detail.published) {
-        if (srv.slide.path) |path| recovery.removeTarget(a, srv.io, path, id) catch {};
-        return .{ .deleted = false, .state = original_state, .message = "folded memory did not publish; the graph is unchanged" };
+        return .{ .deleted = false, .state = original_state, .message = err orelse "folded memory did not publish; the graph is unchanged" };
     }
     switch (validateDetail(id, &detail)) {
         .ok => |restored| {
-            const applied = applyFoldedGraph(srv, a, id, reason, restored);
+            const applied = applyFoldedGraph(srv, a, id, reason, restored, detail.removed, detail.restored_total);
             if (err) |msg| {
                 if (!applied.ok) return .{
                     .deleted = false,
@@ -237,7 +261,6 @@ fn forgetFolded(srv: *Server, a: Allocator, id: u32, reason: []const u8, facts: 
             };
         },
         .bad => |why| {
-            if (srv.slide.path) |path| recovery.removeTarget(a, srv.io, path, id) catch {};
             return .{
                 .deleted = false,
                 .state = original_state,
@@ -275,20 +298,28 @@ pub fn forgetOne(srv: *Server, conn: *Conn, a: Allocator, id: u32, reason: []con
         out.event("fact", .{ .id = id, .text = "", .state = "unknown" });
     }
     if (!rec.ok) {
-        out.event("forgot", .{ .id = id, .deleted = false, .state = if (found_fact) |f| @tagName(f.state) else "unknown", .message = rec.message });
+        out.event("forgot", .{ .id = id, .deleted = false, .state = stateName(srv, id), .message = rec.message });
+        sse.done(conn) catch {};
+        return;
+    }
+    if (rec.failed(id)) |msg| {
+        out.event("forgot", .{ .id = id, .deleted = false, .state = stateName(srv, id), .message = msg });
         sse.done(conn) catch {};
         return;
     }
     const result = forgetFolded(srv, a, id, reason, facts, found_fact, settledContains(rec.settled.items, id));
     log.line("slide(v5): fact {d} {s}", .{ id, result.message });
-    out.event("forgot", .{ .id = id, .deleted = result.deleted, .state = result.state, .neurons = result.removed, .message = result.message });
+    out.event("forgot", .{ .id = id, .deleted = result.deleted, .state = stateName(srv, id), .neurons = result.removed, .message = result.message });
     sse.done(conn) catch {};
 }
 
 /// Exact atomic deletion of multiple fact IDs.
 pub fn forgetMany(srv: *Server, conn: *Conn, a: Allocator, ids: []const u32, reason: []const u8) void {
     if (!@import("keyless_local.zig").authorizeAdmin(srv, conn, a, "forget learned facts", false)) return;
-    for (ids) |id| if (id == 0) return slide.refuse(conn, a, 400, "a fact's id is positive: id 0 is the empty sentinel and cannot be forgotten");
+    for (ids, 0..) |id, i| {
+        if (id == 0) return slide.refuse(conn, a, 400, "a fact's id is positive: id 0 is the empty sentinel and cannot be forgotten");
+        if (std.mem.indexOfScalar(u32, ids[0..i], id) != null) return slide.refuse(conn, a, 400, "facts must be distinct: each id may appear only once in a delete request");
+    }
     if (!srv.teacher.learning.tryLock()) return slide.refuse(conn, a, 503, "a learn or delete request is running: send yours when it ends");
     defer srv.teacher.learning.unlock(srv.io);
 
@@ -297,32 +328,37 @@ pub fn forgetMany(srv: *Server, conn: *Conn, a: Allocator, ids: []const u32, rea
     var out: slide.Out = .{ .conn = conn, .a = a };
     const facts = srv.slide.snapshot(a) catch return slide.refuse(conn, a, 500, "out of memory");
     for (ids) |id| for (facts) |f| if (f.id == id and f.pinned) {
-        out.event("forgot", .{ .id = id, .deleted = false, .state = @tagName(f.state), .message = "fact is pinned: unpin it before forgetting it" });
+        out.event("forgot", .{ .id = id, .deleted = false, .state = stateName(srv, id), .message = "fact is pinned: unpin it before forgetting it" });
         sse.done(conn) catch {};
         return;
     };
     if (!rec.ok) {
         for (ids) |id| {
-            var found: ?slide_graph.Fact = null;
-            for (facts) |f| if (f.id == id) {
-                found = f;
-                break;
-            };
-            out.event("forgot", .{ .id = id, .selected = @as(u32, @intCast(ids.len)), .deleted = false, .state = if (found) |f| @tagName(f.state) else "unknown", .total_neurons = @as(u32, 0), .message = rec.message });
+            out.event("forgot", .{ .id = id, .selected = @as(u32, @intCast(ids.len)), .deleted = false, .state = stateName(srv, id), .total_neurons = @as(u32, 0), .message = rec.message });
         }
         sse.done(conn) catch {};
         return;
     }
     var total_removed: u32 = 0;
     for (ids) |id| {
+        const selected = @as(u32, @intCast(ids.len));
+        if (rec.failed(id)) |msg| {
+            out.event("forgot", .{ .id = id, .selected = selected, .deleted = false, .state = stateName(srv, id), .total_neurons = total_removed, .message = msg });
+            continue;
+        }
+        const settled = settledContains(rec.settled.items, id);
+        var op_facts: []const slide_graph.Fact = &.{};
         var found: ?slide_graph.Fact = null;
-        for (facts) |f| if (f.id == id) {
-            found = f;
-            break;
-        };
-        const result = forgetFolded(srv, a, id, reason, facts, found, settledContains(rec.settled.items, id));
+        if (!settled) {
+            op_facts = srv.slide.snapshot(a) catch {
+                out.event("forgot", .{ .id = id, .selected = selected, .deleted = false, .state = stateName(srv, id), .total_neurons = total_removed, .message = "out of memory" });
+                continue;
+            };
+            if (recovery.find(op_facts, id)) |fp| found = fp.*;
+        }
+        const result = forgetFolded(srv, a, id, reason, op_facts, found, settled);
         total_removed += result.removed;
-        out.event("forgot", .{ .id = id, .selected = @as(u32, @intCast(ids.len)), .deleted = result.deleted, .state = result.state, .total_neurons = total_removed, .message = result.message });
+        out.event("forgot", .{ .id = id, .selected = selected, .deleted = result.deleted, .state = stateName(srv, id), .total_neurons = total_removed, .message = result.message });
     }
     sse.done(conn) catch {};
 }

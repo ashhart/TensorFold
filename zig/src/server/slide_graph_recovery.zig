@@ -1,6 +1,8 @@
 //! Durable pending forget-recovery records beside the fact graph, written precommit and reconciled on retry.
 const std = @import("std");
+const builtin = @import("builtin");
 const platform = @import("sys");
+const living = @import("living");
 const json = @import("json");
 const slide_graph = @import("slide_graph.zig");
 const Fact = slide_graph.Fact;
@@ -8,6 +10,13 @@ const Allocator = std.mem.Allocator;
 const Io = std.Io;
 
 const suffix = ".restore-pending";
+
+/// The largest pending file the reader accepts; writers refuse anything larger before committing.
+pub const max_bytes: usize = 1 << 24;
+
+/// Tests can fail either directory sync without touching the graph or bank stores.
+pub const SyncFault = enum { none, pending, graph };
+pub var test_sync_fault: if (builtin.is_test) SyncFault else void = if (builtin.is_test) .none else {};
 
 /// A fact's identity in the graph at the time the pending record was written.
 pub const Fingerprint = struct {
@@ -24,6 +33,8 @@ pub const RestoredRef = struct {
 pub const Pending = struct {
     target: u32,
     target_fp: Fingerprint = .{},
+    /// The target's state before the delete: newer replacements stay untouched on recovery.
+    target_state: ?slide_graph.State = null,
     restored: []RestoredRef = &.{},
     reason: []const u8 = "",
 };
@@ -59,6 +70,25 @@ pub fn find(facts: []const Fact, id: u32) ?*const Fact {
     return null;
 }
 
+fn testSync(kind: SyncFault) !void {
+    if (comptime builtin.is_test) {
+        if (test_sync_fault == kind) return error.DirectorySyncFailed;
+    }
+}
+
+/// Syncs the pending file's directory after its publication or removal; before the bank commits a delete.
+fn syncPendingDir(a: Allocator, io: Io, graph_path: []const u8) !void {
+    const path = try pathFor(a, graph_path);
+    try testSync(.pending);
+    try living.memory.store.syncParent(io, path);
+}
+
+/// Syncs the graph directory before the pending record that protects a recovery is removed.
+pub fn syncGraphDir(io: Io, graph_path: []const u8) !void {
+    try testSync(.graph);
+    try living.memory.store.syncParent(io, graph_path);
+}
+
 fn putFp(a: Allocator, o: *json.Object, key: []const u8, fp: Fingerprint) !void {
     try o.put(a, key, .{ .bool = fp.present });
     try o.put(a, try std.fmt.allocPrint(a, "{s}_at", .{key}), try json.intValue(a, fp.at));
@@ -91,7 +121,7 @@ fn fpField(v: json.Value, key: []const u8) !Fingerprint {
 pub fn load(a: Allocator, io: Io, graph_path: []const u8) !std.ArrayList(Pending) {
     var list: std.ArrayList(Pending) = .empty;
     const path = try pathFor(a, graph_path);
-    const bytes = Io.Dir.cwd().readFileAlloc(io, path, a, .limited(1 << 24)) catch |e| switch (e) {
+    const bytes = Io.Dir.cwd().readFileAlloc(io, path, a, .limited(max_bytes)) catch |e| switch (e) {
         error.FileNotFound => return list,
         else => return error.BadRecovery,
     };
@@ -101,9 +131,14 @@ pub fn load(a: Allocator, io: Io, graph_path: []const u8) !std.ArrayList(Pending
     };
     for ((root.field("pending") orelse return error.BadRecovery).items() orelse return error.BadRecovery) |item| {
         if (item != .object) return error.BadRecovery;
+        const state = if (item.strField("target_state")) |name|
+            std.meta.stringToEnum(slide_graph.State, name) orelse return error.BadRecovery
+        else
+            null;
         var p: Pending = .{
             .target = try intField(item, "target", u32),
             .target_fp = try fpField(item, "target_fp"),
+            .target_state = state,
             .reason = item.strField("reason") orelse "",
         };
         const refs = (item.field("restored") orelse return error.BadRecovery).items() orelse return error.BadRecovery;
@@ -125,6 +160,7 @@ pub fn store(a: Allocator, io: Io, graph_path: []const u8, list: []const Pending
             error.FileNotFound => {},
             else => return e,
         };
+        try syncPendingDir(a, io, graph_path);
         return;
     }
     const items = try a.alloc(json.Value, list.len);
@@ -132,6 +168,7 @@ pub fn store(a: Allocator, io: Io, graph_path: []const u8, list: []const Pending
         const o = try json.newObject(a);
         try o.put(a, "target", try json.intValue(a, p.target));
         try putFp(a, o, "target_fp", p.target_fp);
+        if (p.target_state) |state| try o.put(a, "target_state", .{ .string = @tagName(state) });
         try o.put(a, "reason", .{ .string = p.reason });
         const refs = try a.alloc(json.Value, p.restored.len);
         for (p.restored, refs) |r, *ro| {
@@ -147,9 +184,11 @@ pub fn store(a: Allocator, io: Io, graph_path: []const u8, list: []const Pending
     try root.put(a, "version", try json.intValue(a, 1));
     try root.put(a, "pending", .{ .array = items });
     const body = try json.stringify(a, .{ .object = root }, .{ .compact = true });
+    if (body.len > max_bytes) return error.RecoveryTooLarge;
     if (std.fs.path.dirname(path)) |dir| try Io.Dir.cwd().createDirPath(io, dir);
     const staged = try platform.atomic_file.stagePrivate(a, path, &.{body});
     try platform.atomic_file.commit(a, staged, path);
+    try syncPendingDir(a, io, graph_path);
 }
 
 pub fn append(a: Allocator, io: Io, graph_path: []const u8, record: Pending) !void {

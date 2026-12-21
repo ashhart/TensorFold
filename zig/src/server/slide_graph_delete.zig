@@ -34,11 +34,26 @@ pub fn remove(g: *Graph, id: u32, at: i64, why: []const u8) !void {
     try g.persist();
 }
 
-/// Deletes `id` and returns each revived parent in `restored_ids` to learned in one graph write, or none of it.
-pub fn removeAndRestore(g: *Graph, id: u32, at: i64, why: []const u8, restored_ids: []const u32, restored_note: []const u8) !void {
+pub const Brief = struct { state: slide_graph.State, pinned: bool };
+
+/// The current state and pin flag of one fact, read under the graph lock.
+pub fn brief(g: *Graph, id: u32) ?Brief {
     g.mutex.lockUncancelable(g.io);
     defer g.mutex.unlock(g.io);
-    const target = g.find(id);
+    const f = g.find(id) orelse return null;
+    return .{ .state = f.state, .pinned = f.pinned };
+}
+
+/// Deletes `id` and returns each revived parent in `restored_ids` to learned in one graph write, or none of it.
+pub fn removeAndRestore(g: *Graph, id: u32, at: i64, why: []const u8, restored_ids: []const u32, restored_note: []const u8) !void {
+    return reconcile(g, id, at, why, restored_ids, restored_note, true);
+}
+
+/// Revives replaced parents and optionally marks `id` deleted; with `mark_target` false a newer target state stays.
+pub fn reconcile(g: *Graph, id: u32, at: i64, why: []const u8, restored_ids: []const u32, restored_note: []const u8, mark_target: bool) !void {
+    g.mutex.lockUncancelable(g.io);
+    defer g.mutex.unlock(g.io);
+    const target = if (mark_target) g.find(id) else null;
     if (target == null and restored_ids.len == 0) return;
     const a = g.arena.allocator();
     const message = if (target != null) try a.dupe(u8, why) else "";
