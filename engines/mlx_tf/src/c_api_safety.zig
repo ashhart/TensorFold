@@ -39,6 +39,12 @@ pub fn hasActivePenalties(repetition_penalty: f32, frequency_penalty: f32, prese
         (std.math.isFinite(presence_penalty) and presence_penalty != 0.0);
 }
 
+/// Prefix caching defaults to ON unless explicitly disabled via "0", "false", or "off".
+pub fn prefixCacheEnvEnabled(raw: ?[]const u8) bool {
+    const s = raw orelse return true;
+    return !(std.mem.eql(u8, s, "0") or std.ascii.eqlIgnoreCase(s, "false") or std.ascii.eqlIgnoreCase(s, "off"));
+}
+
 /// Encodes and concatenates image embeddings under strict count, shape, context, and byte budgets.
 pub fn collectImages(
     a: std.mem.Allocator,
@@ -161,5 +167,101 @@ pub fn loadEngineWith(
     }
 
     eng.vision = hooks.tryInitVision(a, &eng.ctx, model_dir);
+    if (comptime @hasField(Engine, "prefix_cache") and @hasDecl(@TypeOf(hooks), "tryInitPrefixCache")) {
+        eng.prefix_cache = hooks.tryInitPrefixCache(a, &eng.model, &eng.tok);
+    }
     return eng;
+}
+
+test "audit safety: c_api prefix_cache defaults on, respects env opt-out, and tears down cleanly" {
+    const lifecycle = @import("owner_lifecycle.zig");
+    try std.testing.expect(prefixCacheEnvEnabled(null));
+    try std.testing.expect(prefixCacheEnvEnabled(""));
+    try std.testing.expect(prefixCacheEnvEnabled("1"));
+    try std.testing.expect(!prefixCacheEnvEnabled("0"));
+    try std.testing.expect(!prefixCacheEnvEnabled("FALSE"));
+    try std.testing.expect(!prefixCacheEnvEnabled("off"));
+
+    const H = struct {
+        dropped: *usize,
+        force_simd: bool = false,
+        pub fn deinit(self: *@This()) void {
+            self.dropped.* += 1;
+        }
+        pub fn deviceName(_: *const @This()) []const u8 {
+            return "FakeGPU";
+        }
+        pub fn ensureDrained(_: *const @This(), _: u64) bool {
+            return true;
+        }
+    };
+    const Eng = struct {
+        a: std.mem.Allocator,
+        ctx: H,
+        tok: H,
+        model: H,
+        dflash: ?H = null,
+        dflash_dec: ?H = null,
+        ergo_dspark: ?H = null,
+        ergo_dspark_dec: ?u8 = null,
+        cross_model: ?H = null,
+        cross_dec: ?H = null,
+        copy_dec: H,
+        fork_engine: ?H = null,
+        prefix_cache: ?H = null,
+        vision: ?H = null,
+        max_streams: usize,
+        device_cstr: [128]u8 = @splat(0),
+        arch_cstr: [64]u8 = @splat(0),
+    };
+    const Hooks = struct {
+        dropped: *usize,
+        pub fn initContext(s: @This(), _: usize) !H {
+            return .{ .dropped = s.dropped };
+        }
+        pub fn loadTokenizer(s: @This(), _: std.mem.Allocator, _: []const u8) !H {
+            return .{ .dropped = s.dropped };
+        }
+        pub fn initModel(s: @This(), _: std.mem.Allocator, _: *H, _: []const u8, _: u32, _: bool) !H {
+            return .{ .dropped = s.dropped };
+        }
+        pub fn archName(_: @This(), _: *const H) []const u8 {
+            return "qwen35_hybrid";
+        }
+        pub fn isErgo(_: @This(), _: *const H) bool {
+            return false;
+        }
+        pub fn initCopyDec(s: @This(), _: std.mem.Allocator, _: usize) !H {
+            return .{ .dropped = s.dropped };
+        }
+        pub fn initErgoDspark(s: @This(), _: std.mem.Allocator, _: *H, _: *H, _: []const u8) !H {
+            return .{ .dropped = s.dropped };
+        }
+        pub fn initErgoDsparkDec(_: @This(), _: std.mem.Allocator, _: *H) u8 {
+            return 0;
+        }
+        pub fn initDflash(s: @This(), _: std.mem.Allocator, _: *H, _: *H, _: []const u8) !H {
+            return .{ .dropped = s.dropped };
+        }
+        pub fn initDflashDec(s: @This(), _: std.mem.Allocator, _: *H, _: u32) !H {
+            return .{ .dropped = s.dropped };
+        }
+        pub fn initCrossModel(s: @This(), _: std.mem.Allocator, _: *H, _: []const u8, _: u32) !H {
+            return .{ .dropped = s.dropped };
+        }
+        pub fn initCrossDec(s: @This(), _: std.mem.Allocator, _: *H, _: *H, _: u32) !H {
+            return .{ .dropped = s.dropped };
+        }
+        pub fn tryInitVision(_: @This(), _: std.mem.Allocator, _: *H, _: []const u8) ?H {
+            return null;
+        }
+        pub fn tryInitPrefixCache(s: @This(), _: std.mem.Allocator, _: *H, _: *H) ?H {
+            return .{ .dropped = s.dropped };
+        }
+    };
+    var dropped: usize = 0;
+    const eng = try loadEngineWith(Eng, Hooks{ .dropped = &dropped }, std.testing.allocator, "m", null, null, 128, 1, false);
+    try std.testing.expect(eng.prefix_cache != null);
+    try std.testing.expect(lifecycle.deinitEngine(eng, 1000));
+    try std.testing.expectEqual(@as(usize, 5), dropped);
 }

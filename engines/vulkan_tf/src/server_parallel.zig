@@ -240,7 +240,7 @@ pub const Methods = struct {
                         .max_tokens = specs[sid].max_tokens,
                         .sampling = specs[sid].sampling,
                         .stop_on_eos = true,
-                    }, SeqCtx.cb, &sctx),
+                    }, day0_server.ensurePrefixCache(self), SeqCtx.cb, &sctx),
                     .standard => |m| try m.generate(full_ids.items, .{
                         .max_tokens = specs[sid].max_tokens,
                         .sampling = specs[sid].sampling,

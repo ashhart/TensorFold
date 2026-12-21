@@ -16,6 +16,7 @@ pub const SuffixIndex = suffix_mod.SuffixIndex;
 
 pub const SpecStats = struct {
     tokens_generated: usize = 0,
+    cached_tokens: usize = 0,
     rounds: usize = 0,
     spec_rounds: usize = 0,
     drafts_proposed: usize = 0,

@@ -14,6 +14,8 @@ pub const Options = struct {
     budget: ?u64 = null,
     /// The native server's default: the chat template thinks unless a request or --no-thinking turns it off.
     thinking: bool = true,
+    /// Prefix cache sessions are enabled by default; --no-prefix-cache opts out.
+    enable_prefix_cache: bool = true,
 
     pub fn parse(comptime S: type, args: []const S, bad: *[]const u8) !Options {
         var o: Options = .{};
@@ -23,6 +25,10 @@ pub const Options = struct {
             bad.* = flag;
             if (same(flag, "--no-thinking") or same(flag, "--thinking")) {
                 o.thinking = same(flag, "--thinking");
+                continue;
+            }
+            if (same(flag, "--no-prefix-cache")) {
+                o.enable_prefix_cache = false;
                 continue;
             }
             if (i + 1 == args.len) return error.Qwen4FlagValue;
@@ -86,7 +92,7 @@ pub fn Context(comptime Ultra: type) type {
                 if (p.len != 0) std.log.err("Qwen4 generation refused {s}: {s}", .{ p.name(), @errorName(err) });
                 return err;
             };
-            return .{ .tokens_generated = st.generated, .rounds = st.generated, .decode_ms = st.decode_ms };
+            return .{ .tokens_generated = st.generated, .cached_tokens = st.cached_tokens, .rounds = st.generated, .decode_ms = st.decode_ms };
         }
         pub fn backend(c: *Self, context: u32) qwen4.Backend {
             return .{ .ctx = c, .device = c.session.name(), .context = context, .available = available, .encode = encode, .generate = generate };
@@ -108,7 +114,7 @@ pub fn run(a: std.mem.Allocator, io: std.Io, dir: []const u8, flags: []const [:0
     var text = try Ultra.Text.open(a, io, dir, tok_dir);
     defer text.deinit();
     var p: Ultra.Problem = .{};
-    const session = Ultra.Session.open(a, io, dir, .{ .context = o.context, .budget = o.budget }, &p) catch |err| {
+    const session = Ultra.Session.open(a, io, dir, .{ .context = o.context, .budget = o.budget, .enable_prefix_cache = o.enable_prefix_cache }, &p) catch |err| {
         if (p.len != 0) std.log.err("Qwen4 Metal refused {s}", .{p.name()});
         return err;
     };
@@ -131,9 +137,9 @@ test "mlx_tf Qwen4 serve flags: defaults follow the native server and mlx_tf's l
     var bad: []const u8 = "";
     const d = try Options.parse([]const u8, &.{}, &bad);
     try t.expectEqualStrings(qwen4.model_id, d.name);
-    try t.expect(d.thinking and d.port == 8080 and d.context == 8192 and d.budget == null);
-    const o = try Options.parse([]const u8, &.{ "--host", "localhost", "-p", "9000", "--max-context", "4096", "--no-thinking", "--budget-gib", "100", "--qwen4-tokenizer", "/tok" }, &bad);
-    try t.expect(!o.thinking and o.port == 9000 and o.context == 4096 and o.budget.? == 100 << 30);
+    try t.expect(d.thinking and d.enable_prefix_cache and d.port == 8080 and d.context == 8192 and d.budget == null);
+    const o = try Options.parse([]const u8, &.{ "--host", "localhost", "-p", "9000", "--max-context", "4096", "--no-thinking", "--no-prefix-cache", "--budget-gib", "100", "--qwen4-tokenizer", "/tok" }, &bad);
+    try t.expect(!o.thinking and !o.enable_prefix_cache and o.port == 9000 and o.context == 4096 and o.budget.? == 100 << 30);
     try t.expectEqualStrings("localhost", o.host);
     try t.expectEqualStrings("/tok", o.tokenizer.?);
 }
