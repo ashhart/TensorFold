@@ -5,6 +5,7 @@ const sources = @import("kernel_sources");
 
 pub const Ref = struct { buf: mtl.Buffer, off: usize = 0 };
 pub const tg = 256;
+pub const mix_rows = 4;
 pub const mult = 4;
 
 const MixArgs = extern struct { dim: u32, rows: u32, iters: u32, eps: f32, hc_eps: f32, alpha: f32 };
@@ -55,7 +56,7 @@ pub fn mix(p: *const Pipelines, e: mtl.ComputeEncoder, x: Ref, w: [3]Ref, out: [
     e.setPipeline(p.mix);
     bind(e, &.{ x, w[0], w[1], w[2], out[0], out[1], out[2] });
     e.setValue(MixArgs{ .dim = h.dim, .rows = rows, .iters = h.iters, .eps = h.eps, .hc_eps = h.hc_eps, .alpha = h.alpha }, 7);
-    e.dispatchGroups(mtl.Size.of(rows, 1, 1), mtl.Size.of(tg, 1, 1));
+    e.dispatchGroups(mtl.Size.of((rows + mix_rows - 1) / mix_rows, 1, 1), mtl.Size.of(tg, 1, 1));
 }
 
 /// hc_pre: x [rows][4][dim] collapsed by the previous sublayer's `pre` [rows][4] into y [rows][dim] bf16 (O4).
@@ -63,7 +64,7 @@ pub fn pre(p: *const Pipelines, e: mtl.ComputeEncoder, x: Ref, pre_mix: Ref, y: 
     e.setPipeline(p.pre);
     bind(e, &.{ x, pre_mix, y });
     e.setValue(RowArgs{ .dim = dim, .rows = rows }, 3);
-    e.dispatchThreads(mtl.Size.of(dim, rows, 1), mtl.Size.of(64, 1, 1));
+    e.dispatchThreads(mtl.Size.of((dim + 3) / 4, rows, 1), mtl.Size.of(64, 1, 1));
 }
 
 /// hc_post (model.py:964-969): the branch [rows][dim] and the residual [rows][4][dim] into y [rows][4][dim] (O5).
