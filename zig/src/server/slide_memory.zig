@@ -305,6 +305,7 @@ fn learnCore(
 
 /// Fast Folded Memory Weights v5 learn path for `POST /v1/slide/learn`.
 pub fn learn(srv: *Server, conn: *Conn, a: Allocator, text: []const u8, source: []const u8, opts: LearnOpts) void {
+    if (!@import("keyless_local.zig").authorizeAdmin(srv, conn, a, "teach new facts into model weights", false)) return;
     srv.teacher.learning.lockUncancelable(srv.io);
     defer srv.teacher.learning.unlock(srv.io);
 
@@ -342,6 +343,7 @@ pub fn learnBackground(srv: *Server, text: []const u8, source: []const u8, opts:
 
 /// Sleep-time consolidation endpoint (`POST /v1/slide/consolidate`).
 pub fn consolidate(srv: *Server, conn: *Conn, a: Allocator) void {
+    if (!@import("keyless_local.zig").authorizeAdmin(srv, conn, a, "consolidate learned memory", true)) return;
     if (!srv.info.folded_memory) {
         // refused before the body: a small one is taken to keep the connection in step, a larger one closes it unread
         _ = http_body.read(conn, a, http_body.unread_limit) catch {

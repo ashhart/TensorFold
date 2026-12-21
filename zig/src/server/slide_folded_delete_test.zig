@@ -396,6 +396,9 @@ test "folded delete: batch reports the current locked state after an earlier ite
 test "folded delete: mixed recovery settles one id without giving it another id's graph rename error" {
     var tmp = t.tmpDir(.{});
     defer tmp.cleanup();
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
     const path = try support.tempGraphPath(&tmp);
     defer t.allocator.free(path);
     var first: Pair = undefined;
@@ -406,20 +409,8 @@ test "folded delete: mixed recovery settles one id without giving it another id'
         defer b.stop();
         first = try supersede(b.srv, &b.script, "First old code ORBIT-417.", "First new code ORBIT-418.");
         second = try supersede(b.srv, &b.script, "Second old code ORBIT-519.", "Second new code ORBIT-520.");
-        b.srv.slide.busy = true;
-        for ([_]Pair{ first, second }) |p| {
-            b.script.bankAdd(p.old, 1, 0);
-            b.script.bankAdd(p.new, 1, 1);
-            b.script.restored_for = p.new;
-            b.script.restored_ids[0] = p.old;
-            b.script.restored_count = 1;
-            try b.delete(p.new, if (p.new == first.new) "first pending" else "second pending");
-        }
-        b.srv.slide.busy = false;
-        try t.expectEqual(@as(u32, 2), b.script.forget_ops);
-        var arena = std.heap.ArenaAllocator.init(t.allocator);
-        defer arena.deinit();
-        const pending = try recovery.load(arena.allocator(), t.io, path);
+        for ([_]Pair{ first, second }) |p| try support.appendPending(a, path, b.srv, p);
+        const pending = try recovery.load(a, t.io, path);
         try t.expectEqual(@as(usize, 2), pending.items.len);
         try t.expectEqual(first.new, pending.items[0].target);
         try t.expectEqual(second.new, pending.items[1].target);
@@ -448,9 +439,7 @@ test "folded delete: mixed recovery settles one id without giving it another id'
         try t.expectEqual(graph.State.replaced, b2.srv.slide.find(first.old).?.state);
         try t.expectEqual(graph.State.deleted, b2.srv.slide.find(second.new).?.state);
         try t.expectEqual(graph.State.learned, b2.srv.slide.find(second.old).?.state);
-        var arena = std.heap.ArenaAllocator.init(t.allocator);
-        defer arena.deinit();
-        const pending = try recovery.load(arena.allocator(), t.io, path);
+        const pending = try recovery.load(a, t.io, path);
         try t.expectEqual(@as(usize, 1), pending.items.len);
         try t.expectEqual(first.new, pending.items[0].target);
     }
@@ -495,6 +484,46 @@ test "folded delete: recovery refuses data over the 16 MiB reader limit before a
     try t.expectEqual(@as(usize, 1), pending.items.len);
     try t.expectEqual(@as(u32, 77), pending.items[0].target);
     try t.expectEqualStrings("keep", pending.items[0].reason);
+}
+
+test "folded delete: unavailable path graphs keep pending evidence for direct and unrelated retries" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const c = try support.unavailableCase(&tmp, a);
+    defer t.allocator.free(c.path);
+    for ([_][]const u8{ "usage_invalid", "busy", "lease" }) |mode| {
+        const bad = std.mem.eql(u8, mode, "usage_invalid");
+        try tmp.dir.writeFile(t.io, .{ .sub_path = "graph.json", .data = if (bad) "{bad" else c.valid_graph });
+        var b: Bench = .{};
+        try b.start(c.path);
+        defer b.stop();
+        const saved = b.srv.slide.lease;
+        defer b.srv.slide.lease = saved;
+        if (bad) try t.expect(b.srv.slide.usage_invalid) else if (std.mem.eql(u8, mode, "busy")) b.srv.slide.busy = true else b.srv.slide.lease = null;
+        b.script.bankAdd(c.old, 1, 0);
+        b.script.bankAdd(c.victim, 1, 1);
+        try support.expectBlockedRetry(&tmp, a, &b, c, c.new, mode);
+        try support.expectBlockedRetry(&tmp, a, &b, c, c.victim, mode);
+    }
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "graph.json", .data = c.valid_graph });
+    {
+        var b: Bench = .{};
+        try b.start(c.path);
+        defer b.stop();
+        b.script.bankAdd(c.old, 1, 1);
+        try b.delete(c.new, "valid retry");
+        const ev = try support.requireForgot(&b, c.new);
+        try t.expect(std.mem.indexOf(u8, ev, "\"deleted\": true") != null and std.mem.indexOf(u8, ev, "completed pending graph recovery") != null);
+        try t.expectEqual(graph.State.deleted, b.srv.slide.find(c.new).?.state);
+        try t.expectEqual(graph.State.learned, b.srv.slide.find(c.old).?.state);
+        try t.expectError(error.FileNotFound, tmp.dir.access(t.io, "graph.json.restore-pending", .{}));
+    }
+    var g = graph.Graph.init(t.allocator, t.io, c.path);
+    defer g.deinit();
+    try t.expectEqual(graph.State.deleted, g.find(c.new).?.state);
 }
 
 test "folded delete: pending and graph directory sync failures retain recoverable evidence" {

@@ -304,6 +304,52 @@ pub fn requireForgot(b: *Bench, id: u32) ![]const u8 {
     return forgotEvent(b, id) orelse error.TestUnexpectedResult;
 }
 
+pub const UnavailableCase = struct { path: []const u8, old: u32, new: u32, victim: u32, pending: []const u8, valid_graph: []const u8 };
+pub fn appendPending(a: std.mem.Allocator, path: []const u8, srv: *Server, p: Pair) !void {
+    const facts = try srv.slide.snapshot(a);
+    try recovery.append(a, t.io, path, .{ .target = p.new, .target_fp = recovery.fingerprintFor(facts, p.new), .target_state = .learned, .restored = try a.dupe(recovery.RestoredRef, &.{.{ .id = p.old, .fp = recovery.fingerprintFor(facts, p.old) }}), .reason = "pending setup" });
+}
+pub fn unavailableCase(tmp: *t.TmpDir, a: std.mem.Allocator) !UnavailableCase {
+    const path = try tempGraphPath(tmp);
+    var p: Pair = undefined;
+    var victim: u32 = 0;
+    {
+        var b: Bench = .{};
+        try b.start(path);
+        defer b.stop();
+        p = try supersede(b.srv, &b.script, "Old unavailable code ORBIT-417.", "New unavailable code ORBIT-418.");
+        victim = learned(b.srv, "Unrelated unavailable fact ORBIT-419.");
+        b.script.restored_for = p.new;
+        b.script.restored_ids[0] = p.old;
+        b.script.restored_count = 1;
+        b.script.bankAdd(p.old, 1, 0);
+        b.script.bankAdd(p.new, 1, 1);
+        b.srv.slide.fault = .rename;
+        try b.delete(p.new, "first");
+    }
+    return .{ .path = path, .old = p.old, .new = p.new, .victim = victim, .pending = try tmp.dir.readFileAlloc(t.io, "graph.json.restore-pending", a, .limited(recovery.max_bytes)), .valid_graph = try tmp.dir.readFileAlloc(t.io, "graph.json", a, .limited(1 << 20)) };
+}
+pub fn expectBlockedRetry(tmp: *t.TmpDir, a: std.mem.Allocator, b: *Bench, c: UnavailableCase, id: u32, mode: []const u8) !void {
+    const graph_bytes = if (std.mem.eql(u8, mode, "usage_invalid")) "{bad" else c.valid_graph;
+    const probes = b.script.forgotten_probes;
+    const ops = b.script.forget_ops;
+    b.wire.capture.bytes.clearRetainingCapacity();
+    try b.delete(id, "unavailable retry");
+    const ev = try requireForgot(b, id);
+    try t.expect(std.mem.indexOf(u8, ev, "\"deleted\": false") != null and std.mem.indexOf(u8, ev, mode) != null);
+    try t.expectEqual(probes, b.script.forgotten_probes);
+    try t.expectEqual(ops, b.script.forget_ops);
+    try t.expectEqualStrings(c.pending, try tmp.dir.readFileAlloc(t.io, "graph.json.restore-pending", a, .limited(recovery.max_bytes)));
+    try t.expectEqualStrings(graph_bytes, try tmp.dir.readFileAlloc(t.io, "graph.json", a, .limited(1 << 20)));
+    const oi = b.script.bankIndex(c.old).?;
+    const vi = b.script.bankIndex(c.victim).?;
+    try t.expectEqual(@as(u32, 1), b.script.bank_units[oi]);
+    try t.expectEqual(@as(u32, 0), b.script.bank_active[oi]);
+    try t.expect(b.script.bankIndex(c.new) == null);
+    try t.expectEqual(@as(u32, 1), b.script.bank_units[vi]);
+    try t.expectEqual(@as(u32, 1), b.script.bank_active[vi]);
+}
+
 /// A fresh temp directory's graph.json path; caller frees the returned bytes.
 pub fn tempGraphPath(tmp: *t.TmpDir) ![]u8 {
     const dir = try tmp.dir.realPathFileAlloc(t.io, ".", t.allocator);

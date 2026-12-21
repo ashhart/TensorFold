@@ -75,9 +75,21 @@ fn addFailure(report: *RecoverReport, a: Allocator, target: u32, message: []cons
     return true;
 }
 
+/// A path-backed recovery needs a readable, unlocked, leased graph; mutex is released before any bank probe.
+fn graphUnavailable(srv: *Server) ?[]const u8 {
+    if (srv.slide.path == null) return null;
+    srv.slide.mutex.lockUncancelable(srv.io);
+    defer srv.slide.mutex.unlock(srv.io);
+    if (srv.slide.usage_invalid) return "pending graph recovery is blocked: graph unavailable (usage_invalid); pending records are kept";
+    if (srv.slide.busy) return "pending graph recovery is blocked: graph unavailable (busy); pending records are kept";
+    if (srv.slide.lease == null) return "pending graph recovery is blocked: graph unavailable (lease missing); pending records are kept";
+    return null;
+}
+
 /// Reconciles pending forget records; restores only graph-replaced parents still present and active in the bank.
 fn recoverPending(srv: *Server, a: Allocator) RecoverReport {
     const path = srv.slide.path orelse return .{};
+    if (graphUnavailable(srv)) |why| return .{ .ok = false, .message = why };
     const list = recovery.load(a, srv.io, path) catch |e| {
         return .{ .ok = false, .message = std.fmt.allocPrint(a, "pending graph recovery could not be read ({s})", .{@errorName(e)}) catch "pending graph recovery could not be read" };
     };
