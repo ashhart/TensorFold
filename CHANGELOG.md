@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- ernie5_5: stream SHA-256 rank identity files without full-file heap allocation (#11168). Thanks to @Bizuayeu.
+
 ## 1.4.8
 
 - Build: trim GitHub source archives to pure-engine sources via `.gitattributes` `export-ignore`, omitting test suites, CI configs, and historical receipts (#11148).
