@@ -6,7 +6,33 @@ const hub = @import("hub.zig");
 const fit = @import("fit.zig");
 const cli_hints = @import("cli_hints.zig");
 const fit_recommend_cmd = @import("fit_recommend_cmd.zig");
+const pull_tree = @import("pull_tree.zig");
 const sys = @import("sys");
+
+pub const QuantSizing = pull_tree.QuantSizing;
+pub const isAuxiliaryGguf = pull_tree.isAuxiliaryGguf;
+
+/// Totals base vs auxiliary (`mmproj`/`mtp`/`dflash`) GGUF bytes inside `dir` for quant sizing.
+pub fn ggufSizingInDir(a: std.mem.Allocator, io: std.Io, dir: []const u8, repo_name: []const u8) !QuantSizing {
+    var d = try std.Io.Dir.cwd().openDir(io, dir, .{ .iterate = true });
+    defer d.close(io);
+    var walker = try d.walk(a);
+    defer walker.deinit();
+    var out: QuantSizing = .{};
+    while (try walker.next(io)) |entry| {
+        if (entry.kind != .file) continue;
+        if (entry.path.len < 5 or !std.ascii.eqlIgnoreCase(entry.path[entry.path.len - 5 ..], ".gguf")) continue;
+        const st = entry.dir.statFile(io, entry.basename, .{}) catch continue;
+        if (isAuxiliaryGguf(repo_name, entry.path)) {
+            out.excluded_aux_bytes +|= st.size;
+            out.excluded_aux_files += 1;
+        } else {
+            out.base_gguf_bytes +|= st.size;
+            out.base_gguf_files += 1;
+        }
+    }
+    return out;
+}
 
 /// A family without a complete backend cost adapter stays explicitly unpriced.
 const unpriced = "this family/backend has no complete KV, recurrent, scratch and staging cost adapter for fit";
@@ -53,7 +79,21 @@ pub fn main(a: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, err: *std.Io.
         return 2;
     };
     const r = try fit.receipt(a, io, dir, parsed.flags, try source(a, io, dir));
-    if (parsed.json) try r.writeJson(a, out) else try r.writeProse(out);
+    if (parsed.json) try r.writeJson(a, out) else {
+        try r.writeProse(out);
+        if (ggufSizingInDir(a, io, dir, parsed.model) catch null) |gguf| {
+            if (gguf.base_gguf_files > 0 and gguf.excluded_aux_files > 0) {
+                try out.print(
+                    "gguf base sizing: {d:.2} MiB ({d} base, {d} auxiliary excluded)\n",
+                    .{
+                        @as(f64, @floatFromInt(gguf.base_gguf_bytes)) / (1 << 20),
+                        gguf.base_gguf_files,
+                        gguf.excluded_aux_files,
+                    },
+                );
+            }
+        }
+    }
     if (!parsed.json and r.reason != .fits) {
         const mc = sys.machine.detect(a, io);
         const req_ctx: u32 = if (parsed.flags.context) |c| @intCast(@max(@as(i64, 0), @min(c, std.math.maxInt(u32)))) else 0;
