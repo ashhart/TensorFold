@@ -147,7 +147,9 @@ fn get(s: *Shared, client: *std.http.Client, p: Piece) !void {
     var last: anyerror = error.ReadFailed;
     for (0..attempts) |_| {
         range(s, client, p, &done) catch |e| {
-            if (e == error.RangeUnsupported or e == error.HubDenied or e == error.HubCredentialBody) return e;
+            const stop_now = e == error.RangeUnsupported or e == error.HubDenied or
+                e == error.HubRateLimited or e == error.HubCredentialBody;
+            if (stop_now) return e;
             last = e;
             continue;
         };
@@ -166,7 +168,12 @@ fn range(s: *Shared, client: *std.http.Client, p: Piece, done: *u64) !void {
     var redirect_buf: [8 << 10]u8 = undefined;
     var response = try s.auth.send(client, &req, .GET, try std.Uri.parse(s.files[p.file].url), .{ .extra_headers = &headers, .headers = .{ .accept_encoding = .{ .override = "identity" } } }, &redirect_buf);
     defer req.deinit();
-    if (response.head.status != .partial_content or startOf(response.head) != from) return error.RangeUnsupported;
+    const status = response.head.status;
+    if (status == .too_many_requests) return error.HubRateLimited;
+    if (status == .unauthorized or status == .forbidden) return error.HubDenied;
+    if (status == .ok) return error.RangeUnsupported;
+    if (status != .partial_content) return error.HubStatus;
+    if (startOf(response.head) != from) return error.RangeUnsupported;
     var reader_buf: [64 << 10]u8 = undefined;
     var r = response.reader(&reader_buf);
     var chunk: [256 << 10]u8 = undefined;

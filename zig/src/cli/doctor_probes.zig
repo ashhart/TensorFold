@@ -4,7 +4,10 @@ const builtin = @import("builtin");
 const checks = @import("doctor_checks.zig");
 pub const parsers = @import("doctor_parsers.zig");
 const grammar_probe = @import("doctor_grammar.zig");
+pub const apfs = @import("doctor_apfs.zig");
 const Allocator = std.mem.Allocator;
+pub const MacCapacity = apfs.MacCapacity;
+pub const probeMacCapacityWith = apfs.probeMacCapacityWith;
 
 pub const CudaDeviceSelection = parsers.CudaDeviceSelection;
 pub const parseCudaDeviceEnv = parsers.parseCudaDeviceEnv;
@@ -50,6 +53,8 @@ pub const VolumeProbe = struct {
     resolved_path: []const u8 = "",
     fs: checks.FsKind = .unknown,
     free_bytes: ?u64 = null,
+    raw_free_bytes: ?u64 = null,
+    apfs_important_bytes: ?u64 = null,
     access: checks.AccessState = .probe_failed,
 };
 
@@ -398,13 +403,17 @@ fn resolveAndProbeStorageInternal(
         const sf = linuxStatfsResolved(resolved);
         v.fs = sf.fs;
         v.free_bytes = sf.free_bytes;
+        v.raw_free_bytes = sf.free_bytes;
         if (mounts.len > 0) {
             const m = try parseMountFs(a, mounts, resolved);
             if (v.fs == .unknown and m.fs != .unknown) v.fs = m.fs;
             if (v.fs == .unknown and m.device.len > 0) v.fs = probeBlockRotational(a, io, m.device);
         }
     } else if (os == .macos) {
-        if (runProbeCmd(a, io, &.{ "/bin/df", "-k", "-P", resolved })) |df_out| v.free_bytes = parseDfKb(df_out);
+        const cap = apfs.probeMacCapacity(a, io, resolved, runProbeCmd, parseDfKb);
+        v.raw_free_bytes = cap.raw_free_bytes;
+        v.apfs_important_bytes = cap.apfs_important_bytes;
+        v.free_bytes = cap.effective_free_bytes;
         if (mac_mounts.len > 0) {
             const m = parseMacMountFs(mac_mounts, resolved);
             v.fs = m.fs;
@@ -414,6 +423,7 @@ fn resolveAndProbeStorageInternal(
         }
     } else if (os == .windows) {
         v.free_bytes = windowsDiskFree(resolved);
+        v.raw_free_bytes = v.free_bytes;
     }
     return v;
 }
@@ -561,13 +571,21 @@ pub fn collectLocal(backing: Allocator, io: std.Io, env: ?*const std.process.Env
                 .cache_dir = cache_v.resolved_path,
                 .cache_fs = cache_v.fs,
                 .cache_free_bytes = cache_v.free_bytes,
+                .cache_raw_free_bytes = cache_v.raw_free_bytes,
+                .cache_apfs_important_bytes = cache_v.apfs_important_bytes,
                 .cache_access = cache_v.access,
                 .spill_dir = spill_v.resolved_path,
                 .spill_fs = spill_v.fs,
                 .spill_free_bytes = spill_v.free_bytes,
+                .spill_raw_free_bytes = spill_v.raw_free_bytes,
+                .spill_apfs_important_bytes = spill_v.apfs_important_bytes,
                 .spill_access = spill_v.access,
             },
             .env = env_info,
         },
     };
+}
+
+test {
+    _ = @import("doctor_apfs.zig");
 }

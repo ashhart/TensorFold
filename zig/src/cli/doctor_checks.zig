@@ -142,10 +142,14 @@ pub const StorageInfo = struct {
     cache_dir: []const u8 = "",
     cache_fs: FsKind = .unknown,
     cache_free_bytes: ?u64 = null,
+    cache_raw_free_bytes: ?u64 = null,
+    cache_apfs_important_bytes: ?u64 = null,
     cache_access: AccessState = .ok,
     spill_dir: []const u8 = "",
     spill_fs: FsKind = .unknown,
     spill_free_bytes: ?u64 = null,
+    spill_raw_free_bytes: ?u64 = null,
+    spill_apfs_important_bytes: ?u64 = null,
     spill_access: AccessState = .ok,
 };
 
@@ -488,11 +492,24 @@ pub fn evaluateStorage(a: Allocator, s: StorageInfo) Allocator.Error!CheckResult
         @min(s.cache_free_bytes.?, s.spill_free_bytes.?)
     else
         s.cache_free_bytes orelse s.spill_free_bytes;
+    const apfs_detail = if (s.os == .macos)
+        try @import("doctor_apfs.zig").formatStorageDetail(
+            a,
+            s.cache_raw_free_bytes,
+            s.cache_apfs_important_bytes,
+            s.spill_raw_free_bytes,
+            s.spill_apfs_important_bytes,
+        )
+    else
+        null;
+    defer if (apfs_detail) |d| a.free(d);
 
     if (min_free) |free_b| if (free_b < min_free_disk_fail_bytes) {
         const msg = try std.fmt.allocPrint(a, "Critically low disk space ({d:.1} GiB free) under {s}", .{ @as(f64, @floatFromInt(free_b)) / f_gib, cache });
         defer a.free(msg);
-        return ownedResult(a, .storage_spill, .fail, msg, null, "Free space with `tensorfold models` / `tensorfold rm <repo>` or move HF_HUB_CACHE to a larger volume");
+        const fix = "Free space with `tensorfold models` / `tensorfold rm <repo>` " ++
+            "or move HF_HUB_CACHE to a larger volume";
+        return ownedResult(a, .storage_spill, .fail, msg, apfs_detail, fix);
     };
     if (s.cache_fs == .tmpfs or s.cache_fs == .ramfs) {
         const msg = try std.fmt.allocPrint(a, "Model cache {s} is on RAM-backed tmpfs/ramfs", .{cache});
@@ -512,17 +529,19 @@ pub fn evaluateStorage(a: Allocator, s: StorageInfo) Allocator.Error!CheckResult
     if (min_free) |free_b| if (free_b < min_free_disk_warn_bytes) {
         const msg = try std.fmt.allocPrint(a, "Low free disk space ({d:.1} GiB free; recommended >= 20 GiB)", .{@as(f64, @floatFromInt(free_b)) / f_gib});
         defer a.free(msg);
-        return ownedResult(a, .storage_spill, .warn, msg, null, "Remove unused checkpoints (`tensorfold models` then `tensorfold rm <repo>`) or move HF_HUB_CACHE");
+        const fix = "Remove unused checkpoints (`tensorfold models` then `tensorfold rm <repo>`) or move HF_HUB_CACHE";
+        return ownedResult(a, .storage_spill, .warn, msg, apfs_detail, fix);
     };
     if (s.spill_fs == .unknown or s.cache_fs == .unknown or s.cache_free_bytes == null or s.spill_free_bytes == null) {
         const msg = try std.fmt.allocPrint(a, "Storage safety partially unverified for cache ({s}) or spill ({s})", .{ cache, spill });
         defer a.free(msg);
-        return ownedResult(a, .storage_spill, .warn, msg, null, "Confirm both cache and spill directories live on local SSD/NVMe with >= 20 GiB free");
+        const fix = "Confirm both cache and spill directories live on local SSD/NVMe with >= 20 GiB free";
+        return ownedResult(a, .storage_spill, .warn, msg, apfs_detail, fix);
     }
 
     const msg = try std.fmt.allocPrint(a, "Cache ({s}) and spill ({s}) on local SSD/NVMe; {d:.1} GiB free", .{ cache, spill, @as(f64, @floatFromInt(min_free.?)) / f_gib });
     defer a.free(msg);
-    return ownedResult(a, .storage_spill, .ok, msg, null, null);
+    return ownedResult(a, .storage_spill, .ok, msg, apfs_detail, null);
 }
 
 /// Evaluates local port availability, API key hygiene, proxy loopback bypass, and TF_* env vars.
