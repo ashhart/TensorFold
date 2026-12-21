@@ -285,18 +285,18 @@ pub const Quantizer = struct {
         };
         const total = k_pad * n_pad;
 
-        const sc = try scale_opt.computeDoublyBalancedScales(gpa, w_src, k_pad, n_pad, n_orig, opts.codebook, opts.out_scales, opts.out_sens, opts.svh_gamma, opts.seed);
+        const h_diag_s: ?[]f64 = if (opts.suh_alpha > 0.0 and h_in != null)
+            try scale_opt.extractDiagF64(gpa, if (h_in.? == .f64) h_in.?.f64 else null, if (h_in.? == .f32) h_in.?.f32 else null, k_orig)
+        else
+            null;
+        defer if (h_diag_s) |hd| gpa.free(hd);
+        const sc = try scale_opt.computeDoublyBalancedScalesWeighted(gpa, w_src, k_pad, n_pad, k_orig, n_orig, opts.codebook, opts.out_scales, h_diag_s, opts.suh_alpha, opts.out_sens, opts.svh_gamma, opts.seed);
         const suh = sc.suh;
         const svh = sc.svh;
         errdefer gpa.free(suh);
         errdefer gpa.free(svh);
-        if (opts.suh_alpha > 0.0 and h_in != null) {
-            const h64 = if (h_in.? == .f64) h_in.?.f64 else null;
-            const h32 = if (h_in.? == .f32) h_in.?.f32 else null;
-            const h_diag = try scale_opt.extractDiagF64(gpa, h64, h32, k_orig);
-            defer gpa.free(h_diag);
-            try scale_opt.applySuhSalience(gpa, suh, k_orig, h_diag, opts.suh_alpha);
-        }
+        const suh_orig_refine: ?[]f16 = if (opts.refine_pass and opts.refit_svh) try gpa.dupe(f16, suh) else null;
+        defer if (suh_orig_refine) |s| gpa.free(s);
 
         const suh_f32 = try gpa.alloc(f32, k_pad);
         defer gpa.free(suh_f32);
@@ -369,12 +369,12 @@ pub const Quantizer = struct {
                 try self.stream.synchronize();
 
                 var h_for_ldl: []const f32 = h_rot_host;
-                if (opts.block_actorder and k_pad > params.hadamard_dim) {
-                    const p = try block_order.computeBlockPerm(gpa, null, h_rot_host, k_pad);
+                if (opts.block_actorder and k_pad > params.tile_dim) {
+                    const p = try block_order.computeStripPerm(gpa, null, h_rot_host, k_pad);
                     if (block_order.isNonTrivialPerm(p)) {
                         perm_owned = p;
                         const hp = (try self.ensureHostF32(&self.h_perm_host, kk))[0..kk];
-                        block_order.permuteSymmetricBlocks(f32, h_rot_host, hp, p, k_pad);
+                        block_order.permuteSymmetricStrips(f32, h_rot_host, hp, p, k_pad);
                         h_for_ldl = hp;
                     } else gpa.free(p);
                 }
@@ -416,12 +416,12 @@ pub const Quantizer = struct {
                 const h_rot_s = (try self.ensureHostF64(&self.h_rot_f64, kk))[0..kk];
                 blas_metrics.rotateHessianParallel(h_pad_slice.?, suh, k_pad, h_rot_s);
                 var h_for_ldl64: []const f64 = h_rot_s;
-                if (opts.block_actorder and k_pad > params.hadamard_dim) {
-                    const p = try block_order.computeBlockPerm(gpa, h_rot_s, null, k_pad);
+                if (opts.block_actorder and k_pad > params.tile_dim) {
+                    const p = try block_order.computeStripPerm(gpa, h_rot_s, null, k_pad);
                     if (block_order.isNonTrivialPerm(p)) {
                         perm_owned = p;
                         const hp64 = (try self.ensureHostF64(&self.h_perm_f64, kk))[0..kk];
-                        block_order.permuteSymmetricBlocks(f64, h_rot_s, hp64, p, k_pad);
+                        block_order.permuteSymmetricStrips(f64, h_rot_s, hp64, p, k_pad);
                         h_for_ldl64 = hp64;
                     } else gpa.free(p);
                 }
@@ -490,6 +490,7 @@ pub const Quantizer = struct {
             .batch = batch_tiles,
             .ldlq_active = ldlq_active,
             .use_gpu_refit = use_gpu_refit,
+            .allow_suh_refit = true,
             .h_pad_slice = h_pad_slice,
             .opts = opts,
         };
@@ -498,6 +499,8 @@ pub const Quantizer = struct {
         var metrics = try cp.runQuantPass(self, gpa, pctx, trellis);
 
         if (opts.refine_pass and opts.refit_svh and metrics.proxy_err > 1.0e-12) {
+            const suh_best = try gpa.dupe(f16, suh);
+            defer gpa.free(suh_best);
             const svh_best = try gpa.dupe(f16, svh);
             defer gpa.free(svh_best);
             const trel_cand = try gpa.alloc(i16, trellis_len);
@@ -505,7 +508,10 @@ pub const Quantizer = struct {
             var hat_best: ?[]f32 = null;
             defer if (hat_best) |hb| gpa.free(hb);
             if (w_hat_out != null) hat_best = try gpa.dupe(f32, w_hat_host);
+            @memcpy(suh, suh_orig_refine.?);
+            for (suh_f32, suh) |*d, s| d.* = @floatCast(s);
             for (svh_f32, svh) |*d, s| d.* = @floatCast(s);
+            try self.uploadSliceAsync(suh_dev, suh_f32);
             try self.uploadSliceAsync(svh_dev, svh_f32);
             try self.uploadSliceAsync(w_rot_dev, w_src);
             try cd.launchFwhtRows(&self.pipes, self.stream, w_rot_dev, w_rot_dev, svh_dev, k_pad, n_pad, 2);
@@ -517,6 +523,7 @@ pub const Quantizer = struct {
                 metrics = m2;
                 @memcpy(trellis, trel_cand);
             } else {
+                @memcpy(suh, suh_best);
                 @memcpy(svh, svh_best);
                 if (hat_best) |hb| blas_metrics.memcpyF32Parallel(w_hat_host, hb);
             }

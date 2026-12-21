@@ -546,23 +546,27 @@ pub fn encodePermRowsAt(
     enc.dispatchGroups(.{ .width = (n_pad + 31) / 32, .height = k_pad / params.tile_dim }, .{ .width = 256 });
 }
 
-/// Encodes per-128-col group scaling of w_rot in-place with optional simultaneous copy into t_buf.
+/// Encodes per-128-col group scaling of w_rot, optional copy to t_buf, and optional GPU clip stats.
 pub fn encodeScaleGroupsCopyAt(
     pipes: *const metal_pipelines.Pipelines,
     enc: mtl.ComputeEncoder,
     w_rot: BufSlice,
     t_buf: BufSlice,
     g_scales: BufSlice,
+    clip_stats: BufSlice,
     k_pad: usize,
     n_pad: usize,
     copy_to_t: bool,
+    record_clip: bool,
 ) void {
+    const flags: u32 = @as(u32, @intFromBool(copy_to_t)) | (@as(u32, @intFromBool(record_clip)) << 1);
     enc.setPipeline(pipes.scale_groups_copy);
     enc.setBuffer(w_rot.buf, w_rot.off, 0);
     enc.setBuffer(t_buf.buf, t_buf.off, 1);
     enc.setBuffer(g_scales.buf, g_scales.off, 2);
-    enc.setValue(RefitArgs{ .k = @intCast(k_pad), .n = @intCast(n_pad), .write_hat = @intFromBool(copy_to_t) }, 3);
-    enc.dispatchGroups(.{ .width = (n_pad + 255) / 256, .height = (k_pad + 3) / 4 }, .{ .width = 256 });
+    enc.setValue(RefitArgs{ .k = @intCast(k_pad), .n = @intCast(n_pad), .write_hat = flags }, 3);
+    enc.setBuffer(clip_stats.buf, clip_stats.off, 4);
+    enc.dispatchGroups(.{ .width = n_pad / params.hadamard_dim, .height = k_pad / params.hadamard_dim }, .{ .width = 128 });
 }
 
 /// Encodes GPU weighted per-(candidate, group) MSE reduction for g-scale search.

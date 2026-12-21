@@ -243,28 +243,28 @@ pub fn runQuantPass(
         }
     }
 
-    // Apply g_scales to w_rot_buf and copy into t_buf in ONE GPU pass.
+    // Apply g_scales, copy to t_buf, and compute exact per-group clip stats in ONE GPU pass.
     if (p.ldlq_active) {
         t_buf_opt = t_buf_opt orelse try q.ensureBuf(&q.t_buf, total * @sizeOf(f32), mtl.ResourceOptions.shared);
     }
-    var any_g_scale = false;
-    for (g_gpu) |g| if (g != 1.0) {
-        any_g_scale = true;
-        break;
-    };
-    if (any_g_scale or p.ldlq_active) {
+    const clip_buf = try q.ensureBuf(&q.ratios_buf, @max(@max(p.k_pad, p.n_pad), 2 * n_groups) * @sizeOf(f32), mtl.ResourceOptions.shared);
+    const clip_u32 = clip_buf.slice(u32, 2 * n_groups);
+    @memset(clip_u32, 0);
+    {
         const pool = mtl.objc.Pool.push();
         defer pool.pop();
         const cmd = q.queue.commandBuffer();
         const enc = cmd.compute(.serial);
-        md.encodeScaleGroupsCopyAt(&q.pipes, enc, .{ .buf = p.w_rot_buf }, .{ .buf = t_buf_opt orelse p.w_rot_buf }, .{ .buf = g_scales_buf }, p.k_pad, p.n_pad, p.ldlq_active);
+        md.encodeScaleGroupsCopyAt(&q.pipes, enc, .{ .buf = p.w_rot_buf }, .{ .buf = t_buf_opt orelse p.w_rot_buf }, .{ .buf = g_scales_buf }, .{ .buf = clip_buf }, p.k_pad, p.n_pad, p.ldlq_active, true);
         enc.end();
         try metal_engine.finishCommandBuffer(cmd);
     }
 
-    if (scale_opt.guardRotatedClipGroups(p.w_rot_buf.slice(f32, total), p.svh, p.k_pad, p.n_pad, p.opts.codebook)) {
-        for (p.svh_buf.slice(f32, p.n_pad), p.svh) |*d, s| d.* = @floatCast(s);
-        if (p.ldlq_active) blas_metrics.memcpyF32Parallel(t_buf_opt.?.slice(f32, total), p.w_rot_buf.slice(f32, total));
+    if (scale_opt.clipStatsNeedGuard(clip_u32, n_groups, p.opts.codebook)) {
+        if (scale_opt.guardRotatedClipGroups(p.w_rot_buf.slice(f32, total), p.svh, p.k_pad, p.n_pad, p.opts.codebook)) {
+            for (p.svh_buf.slice(f32, p.n_pad), p.svh) |*d, s| d.* = @floatCast(s);
+            if (p.ldlq_active) blas_metrics.memcpyF32Parallel(t_buf_opt.?.slice(f32, total), p.w_rot_buf.slice(f32, total));
+        }
     }
 
     if (!p.ldlq_active) {
@@ -354,41 +354,47 @@ pub fn runQuantPass(
         const ref_res = applyRefitStatsCpu(stats_buf_opt.?.slice(f32, 6 * p.n_pad), p.svh, ratios_s, p.n_pad, p.n_orig, p.use_gpu_refit, p.opts.refit_svh);
         var metrics = ref_res.metrics;
 
-        // Optional closed-form Hessian-weighted suh refit (exact standalone layers; skipped for fast_sram and shared PreparedHessian).
+        // Optional 2-step alternating closed-form Hessian-weighted suh <-> svh refit (monotonic).
         const want_suh_refit = p.allow_suh_refit and !p.opts.fast_sram and p.opts.refit_svh and p.use_gpu_refit and p.k_pad >= 512 and (p.n_orig == p.n_pad or p.opts.out_scales);
         if (want_suh_refit) {
             const gram_buf = try q.ensureBuf(&q.gram_buf, p.k_pad * p.k_pad * @sizeOf(f32), mtl.ResourceOptions.shared);
             const rhs_buf = try q.ensureBuf(&q.suh_rhs_buf, p.k_pad * @sizeOf(f32), mtl.ResourceOptions.shared);
-            {
-                const pool = mtl.objc.Pool.push();
-                defer pool.pop();
-                const cmd = q.queue.commandBuffer();
-                const enc = cmd.compute(.serial);
-                if (ref_res.any_changed) {
-                    md.encodeScaleColsAt(&q.pipes, enc, .{ .buf = p.w_hat_buf }, .{ .buf = hw_hat_buf_opt.? }, .{ .buf = ratios_buf }, p.k_pad, p.n_pad, false);
-                }
-                md.encodeGramWwtAt(&q.pipes, enc, .{ .buf = p.w_hat_buf }, .{ .buf = gram_buf }, p.k_pad, p.n_pad);
-                md.encodeSuhRhsRowsAt(&q.pipes, enc, .{ .buf = hw_buf_opt.? }, .{ .buf = p.w_hat_buf }, .{ .buf = rhs_buf }, p.k_pad, p.n_pad);
-                enc.end();
-                try metal_engine.finishCommandBuffer(cmd);
-            }
-
-            const old_suh = try gpa.dupe(f16, p.suh);
+            const old_suh = try gpa.alloc(f16, p.k_pad);
             defer gpa.free(old_suh);
-            const old_svh = try gpa.dupe(f16, p.svh);
+            const old_svh = try gpa.alloc(f16, p.n_pad);
             defer gpa.free(old_svh);
-            const eff_mu = ratios_buf.slice(f32, p.k_pad);
-            const suh_accepted = try scale_opt.refitSuhHessian(
-                gpa,
-                p.h_ref_f32_opt.?.slice(f32, p.k_pad * p.k_pad),
-                gram_buf.slice(f32, p.k_pad * p.k_pad),
-                rhs_buf.slice(f32, p.k_pad),
-                p.suh,
-                eff_mu,
-                p.k_pad,
-                p.k_orig,
-            );
-            if (suh_accepted) {
+            var col_scale_pending = ref_res.any_changed;
+            var alt_iter: usize = 0;
+            while (alt_iter < 2) : (alt_iter += 1) {
+                {
+                    const pool = mtl.objc.Pool.push();
+                    defer pool.pop();
+                    const cmd = q.queue.commandBuffer();
+                    const enc = cmd.compute(.serial);
+                    if (col_scale_pending) {
+                        md.encodeScaleColsAt(&q.pipes, enc, .{ .buf = p.w_hat_buf }, .{ .buf = hw_hat_buf_opt.? }, .{ .buf = ratios_buf }, p.k_pad, p.n_pad, false);
+                    }
+                    md.encodeGramWwtAt(&q.pipes, enc, .{ .buf = p.w_hat_buf }, .{ .buf = gram_buf }, p.k_pad, p.n_pad);
+                    md.encodeSuhRhsRowsAt(&q.pipes, enc, .{ .buf = hw_buf_opt.? }, .{ .buf = p.w_hat_buf }, .{ .buf = rhs_buf }, p.k_pad, p.n_pad);
+                    enc.end();
+                    try metal_engine.finishCommandBuffer(cmd);
+                }
+                col_scale_pending = false;
+
+                @memcpy(old_suh, p.suh);
+                @memcpy(old_svh, p.svh);
+                const eff_mu = ratios_buf.slice(f32, p.k_pad);
+                const suh_accepted = try scale_opt.refitSuhHessian(
+                    gpa,
+                    p.h_ref_f32_opt.?.slice(f32, p.k_pad * p.k_pad),
+                    gram_buf.slice(f32, p.k_pad * p.k_pad),
+                    rhs_buf.slice(f32, p.k_pad),
+                    p.suh,
+                    eff_mu,
+                    p.k_pad,
+                    p.k_orig,
+                );
+                if (!suh_accepted) break;
                 const eff_mu_saved = if (p.need_w_hat) try gpa.dupe(f32, eff_mu) else null;
                 defer if (eff_mu_saved) |s| gpa.free(s);
                 {
@@ -404,16 +410,10 @@ pub fn runQuantPass(
                 }
                 const post = applyRefitStatsCpu(stats_buf_opt.?.slice(f32, 6 * p.n_pad), p.svh, ratios_buf.slice(f32, p.n_pad), p.n_pad, p.n_orig, true, true);
                 if (std.math.isFinite(post.metrics.proxy_err) and post.metrics.proxy_err < metrics.proxy_err) {
+                    const rel_gain = (metrics.proxy_err - post.metrics.proxy_err) / @max(metrics.proxy_err, 1.0e-12);
                     metrics = post.metrics;
-                    if (p.need_w_hat and post.any_changed) {
-                        const pool = mtl.objc.Pool.push();
-                        defer pool.pop();
-                        const cmd = q.queue.commandBuffer();
-                        const enc = cmd.compute(.serial);
-                        md.encodeScaleColsAt(&q.pipes, enc, .{ .buf = p.w_hat_buf }, .{ .buf = hw_hat_buf_opt.? }, .{ .buf = ratios_buf }, p.k_pad, p.n_pad, false);
-                        enc.end();
-                        try metal_engine.finishCommandBuffer(cmd);
-                    }
+                    col_scale_pending = post.any_changed;
+                    if (rel_gain < 1.0e-4) break;
                 } else {
                     @memcpy(p.suh, old_suh);
                     @memcpy(p.svh, old_svh);
@@ -428,7 +428,17 @@ pub fn runQuantPass(
                         enc.end();
                         try metal_engine.finishCommandBuffer(cmd);
                     }
+                    break;
                 }
+            }
+            if (p.need_w_hat and col_scale_pending) {
+                const pool = mtl.objc.Pool.push();
+                defer pool.pop();
+                const cmd = q.queue.commandBuffer();
+                const enc = cmd.compute(.serial);
+                md.encodeScaleColsAt(&q.pipes, enc, .{ .buf = p.w_hat_buf }, .{ .buf = hw_hat_buf_opt.? }, .{ .buf = ratios_buf }, p.k_pad, p.n_pad, false);
+                enc.end();
+                try metal_engine.finishCommandBuffer(cmd);
             }
         } else if (p.need_w_hat and ref_res.any_changed) {
             const pool = mtl.objc.Pool.push();

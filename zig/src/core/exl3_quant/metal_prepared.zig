@@ -57,6 +57,11 @@ pub fn prepareHessian(
 
     const suh = try gpa.alloc(f16, k_pad);
     errdefer gpa.free(suh);
+    const h_diag_s: ?[]f64 = if (opts.suh_alpha > 0.0 and (h_f64_opt != null or h_f32_opt != null))
+        try scale_opt.extractDiagF64(gpa, h_f64_opt, h_f32_opt, k_orig)
+    else
+        null;
+    defer if (h_diag_s) |hd| gpa.free(hd);
     if (ref_w_kn_opt) |rw_kn| {
         const n_pad = try params.pad128(ref_n_orig);
         var pad_owned: ?[]f32 = null;
@@ -66,7 +71,7 @@ pub fn prepareHessian(
             pad_owned = p.data;
             break :blk p.data;
         };
-        const sc = try scale_opt.computeDoublyBalancedScales(gpa, w_src, k_pad, n_pad, ref_n_orig, opts.codebook, opts.out_scales, null, 0.0, opts.seed);
+        const sc = try scale_opt.computeDoublyBalancedScalesWeighted(gpa, w_src, k_pad, n_pad, k_orig, ref_n_orig, opts.codebook, opts.out_scales, h_diag_s, opts.suh_alpha, null, 0.0, opts.seed);
         defer gpa.free(sc.svh);
         @memcpy(suh, sc.suh);
         gpa.free(sc.suh);
@@ -75,11 +80,7 @@ pub fn prepareHessian(
         defer gpa.free(signs);
         scales.rademacherSigns(opts.seed, 1, signs);
         for (suh, signs) |*d, s| d.* = @floatCast(s);
-    }
-    if (opts.suh_alpha > 0.0 and (h_f64_opt != null or h_f32_opt != null)) {
-        const h_diag = try scale_opt.extractDiagF64(gpa, h_f64_opt, h_f32_opt, k_orig);
-        defer gpa.free(h_diag);
-        try scale_opt.applySuhSalience(gpa, suh, k_orig, h_diag, opts.suh_alpha);
+        if (h_diag_s) |hd| try scale_opt.applySuhSalience(gpa, suh, k_orig, hd, opts.suh_alpha);
     }
 
     if (h_f64_opt == null and h_f32_opt == null) {
@@ -304,7 +305,7 @@ pub fn quantizeWithPrepared(
         .ldlq_active = ldlq_active,
         .ldlq_drift = ldlq_drift,
         .use_gpu_refit = use_gpu_refit,
-        .allow_suh_refit = false, // Preserve shared-suh invariant across sibling projections.
+        .allow_suh_refit = false, // Preserve byte-identical shared suh for inference encodeRotateShared.
         .need_w_hat = w_hat_out != null,
         .h_pad_slice = prep.h_pad_f64,
         .opts = opts,
@@ -395,17 +396,19 @@ pub fn probeDistortion(
         break :blk p.data;
     };
     const total = k_pad * n_pad;
-    const sc = try scale_opt.computeDoublyBalancedScales(gpa, w_src, k_pad, n_pad, n_orig, opts.codebook, opts.out_scales, opts.out_sens, opts.svh_gamma, opts.seed);
+    const h_diag_opt: ?[]f64 = if (h_f64_opt != null or h_f32_opt != null)
+        try scale_opt.extractDiagF64(gpa, h_f64_opt, h_f32_opt, k_orig)
+    else
+        null;
+    defer if (h_diag_opt) |hd| gpa.free(hd);
+    const sc = try scale_opt.computeDoublyBalancedScalesWeighted(gpa, w_src, k_pad, n_pad, k_orig, n_orig, opts.codebook, opts.out_scales, h_diag_opt, opts.suh_alpha, opts.out_sens, opts.svh_gamma, opts.seed);
     defer {
         gpa.free(sc.suh);
         gpa.free(sc.svh);
     }
     var row_diag: ?[]f32 = null;
     defer if (row_diag) |rd| gpa.free(rd);
-    if (h_f64_opt != null or h_f32_opt != null) {
-        const h_diag = try scale_opt.extractDiagF64(gpa, h_f64_opt, h_f32_opt, k_orig);
-        defer gpa.free(h_diag);
-        if (opts.suh_alpha > 0.0) try scale_opt.applySuhSalience(gpa, sc.suh, k_orig, h_diag, opts.suh_alpha);
+    if (h_diag_opt) |h_diag| {
         const rd = try gpa.alloc(f32, k_pad);
         const n_blocks = k_pad / params.hadamard_dim;
         var sum: f64 = 0.0;
