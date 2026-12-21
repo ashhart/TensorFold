@@ -446,6 +446,13 @@ test "recipient replies: doubled tool names and inline ATEM blocks in answer mes
     try std.testing.expect((try recipient_reply.calls(a, other_ns, "other.get_weather", tools, .ended)) == null);
     const unoffered = "<atem:function_calls>\n<atem:invoke name=\"get_time.get_time\">\n</atem:invoke>\n</atem:function_calls>";
     try std.testing.expect((try recipient_reply.calls(a, unoffered, "get_time.get_time", tools, .ended)) == null);
+    // doubled namespaced tool name (a.b.a.b -> a.b) matches at the midpoint; mismatched halves do not
+    const ns_tools = (try json.parse(a, "[{\"type\":\"function\",\"function\":{\"name\":\"a.b\",\"parameters\":{\"type\":\"object\"}}}]")).ok.array;
+    const ns_doubled = "<atem:function_calls>\n<atem:invoke name=\"a.b.a.b\">\n</atem:invoke>\n</atem:function_calls>";
+    const ns_parsed = try tool_parse.parse(a, (try recipient_reply.calls(a, ns_doubled, "a.b.a.b", ns_tools, .ended)).?, ns_tools, null);
+    try std.testing.expectEqualStrings("a.b", ns_parsed.calls.?[0].get("function").?.strField("name").?);
+    const ns_mismatch = "<atem:function_calls>\n<atem:invoke name=\"x.b.a.b\">\n</atem:invoke>\n</atem:function_calls>";
+    try std.testing.expect((try recipient_reply.calls(a, ns_mismatch, "x.b.a.b", ns_tools, .ended)) == null);
     // inline ATEM inside to=user (both plain and doubled), doubled call recipient, and headerless reply
     const user_inline = " to=self<|message|>Check weather.<|eom|><|start|>assistant to=user<|message|>Checking now.\n\n" ++ doubled_atem ++ "<|eot|>";
     const call_doubled = " to=self<|message|>Check weather.<|eom|><|start|>assistant to=commentary<|message|>Checking now." ++
@@ -494,5 +501,48 @@ test "recipient replies: doubled tool names and inline ATEM blocks in answer mes
         try std.testing.expect(std.mem.startsWith(u8, got.answer, last_ans));
         try std.testing.expect(std.mem.indexOf(u8, got.answer, "atem") == null);
         last_ans = got.answer;
+    }
+    // headerless and to=user replies preserve trailing prose after inline ATEM calls
+    const plain_trail = "Checking now.\n\n" ++ doubled_atem ++ "\n\nAfter note.";
+    for ([_][]const u8{ plain_trail, " to=user<|message|>" ++ plain_trail ++ "<|eot|>" }) |trail_reply| {
+        var pt_whole = try send(.{}, trail_reply, 4096, ask ++ weather ++ "}");
+        defer pt_whole.deinit();
+        var pt_stream = try send(.{}, trail_reply, 1, ask ++ weather ++ ",\"stream\":true}");
+        defer pt_stream.deinit();
+        for ([_]*const Shown{ &pt_whole, &pt_stream }) |s| {
+            try std.testing.expectEqualStrings("Checking now.\n\nAfter note.", s.content.items);
+            try std.testing.expectEqualStrings("{\"city\":\"Cape Town\",\"days\":2}", s.arguments.items);
+            try std.testing.expectEqual(@as(usize, 1), s.calls);
+        }
+    }
+    // fenced code examples stay literal prose in both to=user and headerless replies, while a later real call parses
+    const fenced = "Example:\n```xml\n" ++ doubled_atem ++ "\n```\nDone.";
+    for ([_][]const u8{ " to=user<|message|>" ++ fenced ++ "<|eot|>", fenced }) |fenced_reply| {
+        var fw = try send(.{}, fenced_reply, 4096, ask ++ weather ++ "}");
+        defer fw.deinit();
+        var fs = try send(.{}, fenced_reply, 1, ask ++ weather ++ ",\"stream\":true}");
+        defer fs.deinit();
+        for ([_]*const Shown{ &fw, &fs }) |s| {
+            try std.testing.expectEqualStrings(fenced, s.content.items);
+            try std.testing.expectEqual(@as(usize, 0), s.calls);
+        }
+    }
+    const fenced_then_real = " to=user<|message|>" ++ fenced ++ "\n\n" ++ doubled_atem ++ "<|eot|>";
+    var fr_w = try send(.{}, fenced_then_real, 4096, ask ++ weather ++ "}");
+    defer fr_w.deinit();
+    var fr_s = try send(.{}, fenced_then_real, 1, ask ++ weather ++ ",\"stream\":true}");
+    defer fr_s.deinit();
+    for ([_]*const Shown{ &fr_w, &fr_s }) |s| {
+        try std.testing.expectEqualStrings(fenced, s.content.items);
+        try std.testing.expectEqualStrings("{\"city\":\"Cape Town\",\"days\":2}", s.arguments.items);
+        try std.testing.expectEqual(@as(usize, 1), s.calls);
+    }
+    const fenced_trim = fenced_then_real[0 .. fenced_then_real.len - "<|eot|>".len];
+    var fgoing: recipient_reply.Reading = .{ .lead = "assistant", .tools = tools };
+    for (1..fenced_trim.len + 1) |n| {
+        var ffresh: recipient_reply.Reading = .{ .lead = "assistant", .tools = tools };
+        const want = try ffresh.split(a, fenced_trim[0..n], .streaming);
+        const got = try fgoing.split(a, fenced_trim[0..n], .streaming);
+        try std.testing.expectEqualStrings(want.answer, got.answer);
     }
 }
