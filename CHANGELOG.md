@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- NemoChonk Metal: size fast wide-residual scratch arrays for Flash-422B and wider hidden dims (#11097)
+
 - Nemotron CUDA: auto-disable the MTP head when a checkpoint omits MTP weights (#11098)
 
 - Add opt-in Linux `oom_score_adj` support via `TF_OOM_SCORE_ADJ` and `--oom-score-adj`.
