@@ -7,6 +7,7 @@ pub const Why = modelopt.Why;
 const object = modelopt.object;
 const text = modelopt.text;
 const int = modelopt.int;
+const matching = @import("pack_quantized_match.zig");
 
 const Allocator = std.mem.Allocator;
 
@@ -50,7 +51,7 @@ pub const Config = struct {
 
     /// Whether `ignore` names `module` (stored as the model computes it, not quantized).
     pub fn ignored(c: *const Config, module: []const u8) bool {
-        for (c.ignore) |i| if (std.mem.eql(u8, i, module)) return true;
+        for (c.ignore) |i| if (matching.matches(i, module)) return true;
         return false;
     }
 
@@ -90,6 +91,8 @@ pub fn quantization(gpa: Allocator, q: std.json.ObjectMap, why: *Why) ConfigErro
     errdefer c.deinit();
     const a = c.arena.allocator();
     if (q.get("ignore")) |v| c.ignore = try strings(a, v, "quantization_config.ignore", why);
+    for (c.ignore) |pattern| if (!matching.valid(pattern))
+        return refused(why, "quantization_config.ignore: unsupported pattern {s}", .{pattern});
     const groups = object(q.get("config_groups")) orelse
         return refused(why, "quantization_config.config_groups: absent or not an object", .{});
     if (groups.count() == 0) return refused(why, "quantization_config.config_groups: empty", .{});
@@ -327,4 +330,5 @@ pub fn expandPlanted(h: Host, comptime plant: Plant, out: []u16) error{BadLength
 
 test {
     _ = @import("pack_quantized_test.zig");
+    _ = matching;
 }
