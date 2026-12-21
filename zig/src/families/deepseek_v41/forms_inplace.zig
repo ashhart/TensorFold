@@ -10,6 +10,11 @@ pub fn enabled() !bool {
     return @import("sys").environment.read(bool, "TF_DSV41_FORMS_INPLACE", false);
 }
 
+/// Default on for EXL3 packs (reuses trellis allocations in place), off for release_fp8.
+pub fn enabledFor(format: @import("config.zig").Format) !bool {
+    return @import("sys").environment.read(bool, "TF_DSV41_FORMS_INPLACE", format != .release_fp8);
+}
+
 pub const Bound = struct { roles: u32 = 0, bytes: u64 = 0 };
 
 /// The source weight of a dense form role (`<w>` of "s.<w>.lanes" / "s.<w>.T"), null for any other role.

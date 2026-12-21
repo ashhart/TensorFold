@@ -71,7 +71,18 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
         problem.* = model.asset_names.unset;
         return null;
     };
-    const s = Served.open(gpa, io, o.dir, assets, o.drafts, o.context, o.prompt_cache_gib) catch |e| {
+    const s = Served.openWithLanes(
+        gpa,
+        io,
+        o.dir,
+        assets,
+        o.drafts,
+        o.context,
+        o.prompt_cache_gib,
+        o.lanes,
+        o.lanes_fixed,
+        null,
+    ) catch |e| {
         problem.* = try std.fmt.allocPrint(a, "the DeepSeek-V4.1 CUDA engine cannot load {s} ({s})", .{ o.dir, @errorName(e) });
         return null;
     };
@@ -105,8 +116,41 @@ pub const Served = struct {
         return openBound(gpa, io, dir, assets, drafts, context, prompt_cache_gib, null);
     }
 
-    pub fn openBound(gpa: Allocator, io: std.Io, dir: []const u8, assets: []const u8, drafts: bool, context: ?i64, prompt_cache_gib: ?f64, bound: ?*const @import("core").checkpoint_identity.Bound) !*Served {
-        const m = try model.Model.open(gpa, io, dir, assets, .{ .drafts = drafts, .own_prefill = (try model.ownPrefillEnv()), .layers = try model.layersEnv(gpa), .prompt_cache_gib = prompt_cache_gib, .bound = bound });
+    pub fn openBound(
+        gpa: Allocator,
+        io: std.Io,
+        dir: []const u8,
+        assets: []const u8,
+        drafts: bool,
+        context: ?i64,
+        prompt_cache_gib: ?f64,
+        bound: ?*const @import("core").checkpoint_identity.Bound,
+    ) !*Served {
+        return openWithLanes(gpa, io, dir, assets, drafts, context, prompt_cache_gib, 1, false, bound);
+    }
+
+    pub fn openWithLanes(
+        gpa: Allocator,
+        io: std.Io,
+        dir: []const u8,
+        assets: []const u8,
+        drafts: bool,
+        context: ?i64,
+        prompt_cache_gib: ?f64,
+        lanes_n: u32,
+        lanes_fixed: bool,
+        bound: ?*const @import("core").checkpoint_identity.Bound,
+    ) !*Served {
+        const m = try model.Model.open(gpa, io, dir, assets, .{
+            .drafts = drafts,
+            .own_prefill = (try model.ownPrefillEnv()),
+            .layers = try model.layersEnv(gpa),
+            .context = context,
+            .lanes = lanes_n,
+            .lanes_fixed = lanes_fixed,
+            .prompt_cache_gib = prompt_cache_gib,
+            .bound = bound,
+        });
         errdefer m.close();
         if (m.rank() != 0) return error.NotRankZero; // the other ranks run `tf-dsv41 follow`
         const s = try gpa.create(Served);
@@ -117,7 +161,7 @@ pub const Served = struct {
         s.nd = .{};
         // draft pricing: the cached calibration and depth knobs (TF_DSV41_CALIB=measure: timed now, stored)
         const knobs = calib_env.Knobs.fromEnv();
-        const want: calib_env.Shape = .{ .slots = m.slots, .world = m.f.comm.world(), .dspark = m.pass != null, .context = @intCast(@min(context orelse m.f.opts.limit, m.f.opts.limit)) };
+        const want: calib_env.Shape = .{ .slots = m.slots, .world = m.f.comm.world(), .dspark = m.pass != null, .context = @import("kv_pool_auto.zig").resolvedWindow(context, m.f.opts.limit) };
         var cal = try calib_env.load(gpa, io, knobs, want, 64);
         defer if (cal.path) |p| gpa.free(p);
         if (cal.source == .measure) {
@@ -163,7 +207,7 @@ pub const Served = struct {
         s.clock = .{ .io = io };
         s.core = lanes.Engine.init(gpa, &s.cfg, s.x.backend(), s.clock.clock());
         s.x.attach(&s.core);
-        const window: u32 = @intCast(@min(context orelse m.f.opts.limit, m.f.opts.limit));
+        const window: u32 = @import("kv_pool_auto.zig").resolvedWindow(context, m.f.opts.limit);
         const pieces_req = try model.Model.piecesEnv();
         const prompt_tail_verify = m.gt.prompt_tail == .verify;
         const pieces_rounds = pieces_req and m.gt.own_prefill and prompt_tail_verify;

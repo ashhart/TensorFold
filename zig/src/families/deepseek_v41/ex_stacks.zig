@@ -9,6 +9,11 @@ pub fn enabled() !bool {
     return @import("sys").environment.read(bool, "TF_DSV41_EX_STACKS", false);
 }
 
+/// Default on for EXL3 packs (zero-copy view over uploaded suh/svh weights), off for release_fp8.
+pub fn enabledFor(format: @import("config.zig").Format) !bool {
+    return @import("sys").environment.read(bool, "TF_DSV41_EX_STACKS", format != .release_fp8);
+}
+
 /// The shared expert's tensor for a routed suh / svh ("L3.moe.w1.suh" -> "L3.moe.shared.0.w1.suh"), else null.
 pub fn sharedOf(buf: []u8, name: []const u8) ?[]const u8 {
     const at = std.mem.indexOf(u8, name, ".moe.w") orelse return null;

@@ -63,6 +63,36 @@ pub fn validateRuntime(o: anytype, slots: u32, limit: i64, has_kv: bool) !void {
         return error.StageNeedsPagedKv;
 }
 
+pub fn loadAot(
+    gpa: std.mem.Allocator,
+    io: std.Io,
+    driver: *const @import("cuda").Driver,
+    device: @import("cuda").abi.Device,
+    dir: []const u8,
+) !@import("cuda").aot.Set {
+    const manifest = try std.fs.path.join(gpa, &.{ dir, "aot.json" });
+    defer gpa.free(manifest);
+    std.Io.Dir.cwd().access(io, manifest, .{}) catch |err| switch (err) {
+        error.FileNotFound => return .{
+            .parsed = try @import("cuda").aot.parseSpecs(gpa, "{\"kernels\":[]}"),
+            .variants = &.{},
+            .gpa = gpa,
+        },
+        else => return err,
+    };
+    return @import("cuda").aot.Set.load(gpa, io, driver, device, dir);
+}
+
+pub fn ropeFileRows(io: std.Io, assets: []const u8, rope_name: []const u8) ?u64 {
+    var buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const path = std.fmt.bufPrint(&buf, "{s}/{s}", .{ assets, rope_name }) catch return null;
+    const f = std.Io.Dir.cwd().openFile(io, path, .{}) catch return null;
+    defer f.close(io);
+    const len = f.length(io) catch return null;
+    if (len <= boot_mem.rope_header) return null;
+    return (len - boot_mem.rope_header) / (2 * 64 * 4);
+}
+
 pub fn uploadRope(gpa: std.mem.Allocator, io: std.Io, a: std.mem.Allocator, assets: []const u8, rope_name: []const u8, want: usize, runner: anytype, f: anytype, driver: anytype) !void {
     const Sink = struct {
         runner: @TypeOf(runner),
@@ -78,4 +108,23 @@ pub fn uploadRope(gpa: std.mem.Allocator, io: std.Io, a: std.mem.Allocator, asse
         }
     };
     try boot_mem.uploadRope(gpa, io, try std.fs.path.join(a, &.{ assets, rope_name }), want, Sink{ .runner = runner, .f = f, .driver = driver });
+}
+
+test "loadAot: absent aot.json returns empty set, while existing manifest with missing cubin preserves FileNotFound" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(dir);
+    var driver: @import("cuda").Driver = undefined;
+    const device: @import("cuda").abi.Device = 0;
+    var empty = try loadAot(gpa, io, &driver, device, dir);
+    defer empty.deinit();
+    try std.testing.expectEqual(@as(usize, 0), empty.variants.len);
+    const manifest =
+        \\{"kernels":[{"fn":"_probe","hash":"missing_cubin","name":"probe","num_warps":4,"params":[],"consts":{}}]}
+    ;
+    try tmp.dir.writeFile(io, .{ .sub_path = "aot.json", .data = manifest });
+    try std.testing.expectError(error.FileNotFound, loadAot(gpa, io, &driver, device, dir));
 }
