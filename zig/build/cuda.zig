@@ -296,7 +296,7 @@ pub fn hostTests(b: *std.Build, draft_ids: *std.Build.Module, build_options: *st
     if (b.top_level_steps.get("test-qwen-prompt-stages2-refusal-host")) |refusal| step.dependOn(&refusal.step);
     if (b.top_level_steps.get("test-nemochonk-cuda-host")) |nc_host| step.dependOn(&nc_host.step);
     @import("release_version.zig").tests(b, step);
-    @import("environment.zig").tests(b, step);
+    @import("environment.zig").tests(b, step, test_optimize);
     @import("machine.zig").tests(b, step);
     const flags = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/build/cuda_release_flags.zig"), .target = b.graph.host }) }));
     b.step("test-cuda-release-flags-host", "All CUDA image flags omit private source line data").dependOn(&flags.step);
