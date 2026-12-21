@@ -316,6 +316,8 @@ pub const Probe = struct {
                 self.refs[3] = try self.rig.input(std.mem.sliceAsBytes(self.absorb_rows[0..rows]));
                 self.refs[4] = try self.rig.input(std.mem.sliceAsBytes(fault_rows[0..rows]));
                 self.refs[5] = try self.rig.input(std.mem.sliceAsBytes(rings[0..nl]));
+                self.refs[6] = try self.rig.scratch(64 * 8);
+                try ops.ropeInit(self.kernels, self.rig.s, ref.THETA, self.refs[6]);
             },
         }
         return true;
@@ -377,6 +379,7 @@ pub const Probe = struct {
                     a.add(self.refs[0] + r * kv_row_bytes);
                     a.add(self.refs[1] + r * kv_row_bytes);
                     a.add(self.refs[2]);
+                    a.add(self.refs[6]);
                     a.add(ops.CtxArgs{ .rows = 1, .pos0 = ar.pos, .ring = test_ring, .eps = ref.EPS, .theta = ref.THETA });
                     a.add(self.base + (2 * ar.lane) * ring_bytes);
                     a.add(self.base + (2 * ar.lane + 1) * ring_bytes);

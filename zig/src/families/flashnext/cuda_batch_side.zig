@@ -45,16 +45,25 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     .{ .w = native.shared[0].native.?, .out = s.shared_gate },
                     .{ .w = native.shared[1].native.?, .out = s.shared_up },
                 };
+                const KType = switch (@typeInfo(@TypeOf(pass.k))) {
+                    .pointer => |p| p.child,
+                    else => @TypeOf(pass.k),
+                };
                 if (cuda.qmmf.manyEligible(pass.k.native_lane, n, &many)) {
                     try pass.k.native_lane.matmulMany(st, s.mixed, dims, n, &many, s.native_part);
-                } else if (pass.k.native_group) |ng| {
-                    const w_gate = native.shared[0].native.?;
-                    const w_up = native.shared[1].native.?;
-                    if (cuda.qmmf_group.plan(pass.k.native_lane, &.{ w_gate, w_up }, &.{ s.shared_gate, s.shared_up }, n)) |sh| {
-                        try ng.launch(st, s.mixed, n, dims, sh, pass.k.native_lane.pdl);
+                } else if (comptime @hasField(KType, "native_group")) {
+                    if (pass.k.native_group) |ng| {
+                        const w_gate = native.shared[0].native.?;
+                        const w_up = native.shared[1].native.?;
+                        if (cuda.qmmf_group.plan(pass.k.native_lane, &.{ w_gate, w_up }, &.{ s.shared_gate, s.shared_up }, n)) |sh| {
+                            try ng.launch(st, s.mixed, n, dims, sh, pass.k.native_lane.pdl);
+                        } else {
+                            try pass.k.nativeMatmul(st, s.mixed, dims, n, w_gate, s.shared_gate, s.native_part, .bf16);
+                            try pass.k.nativeMatmul(st, s.mixed, dims, n, w_up, s.shared_up, s.native_part, .bf16);
+                        }
                     } else {
-                        try pass.k.nativeMatmul(st, s.mixed, dims, n, w_gate, s.shared_gate, s.native_part, .bf16);
-                        try pass.k.nativeMatmul(st, s.mixed, dims, n, w_up, s.shared_up, s.native_part, .bf16);
+                        try pass.k.nativeMatmul(st, s.mixed, dims, n, native.shared[0].native.?, s.shared_gate, s.native_part, .bf16);
+                        try pass.k.nativeMatmul(st, s.mixed, dims, n, native.shared[1].native.?, s.shared_up, s.native_part, .bf16);
                     }
                 } else {
                     try pass.k.nativeMatmul(st, s.mixed, dims, n, native.shared[0].native.?, s.shared_gate, s.native_part, .bf16);
