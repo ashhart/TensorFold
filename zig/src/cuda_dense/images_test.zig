@@ -60,6 +60,16 @@ test "a chunk's injects: the image rows inside it, cut inside, at the first and 
     try t.expectEqual(@as(usize, 0), none.intersect(0, 1024).len);
 }
 
+test "Held.after: skips images completely inside the restored prefix and keeps straddling or later ones" {
+    const two = [_]Image{ image(3, 8), image(20, 4) };
+    try t.expectEqual(@as(usize, 2), Held.after(&two, 0).len);
+    try t.expectEqual(@as(usize, 2), Held.after(&two, 10).len); // straddles [3, 11)
+    try t.expectEqual(@as(usize, 1), Held.after(&two, 11).len); // [3, 11) fully covered
+    try t.expectEqual(@as(u32, 20), Held.after(&two, 11)[0].at);
+    try t.expectEqual(@as(usize, 1), Held.after(&two, 23).len); // straddles [20, 24)
+    try t.expectEqual(@as(usize, 0), Held.after(&two, 24).len); // both covered
+}
+
 const Src = struct {
     images: []const Image,
     after: usize, // cancelled from this check on
