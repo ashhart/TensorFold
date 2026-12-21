@@ -14,7 +14,19 @@ from typing import Any
 from fastapi import FastAPI, Request  # module level: the routes' annotations are strings, read from here
 from fastapi.responses import JSONResponse
 
-from .myelin_hive import SCHEMA, normalize_backend, normalize_chip, pinned_keys, verify_pckg, vote_message
+from .myelin_hive import (
+    _GENOME_ID,
+    _KEY_HEX,
+    MAX_GAIN_PCT,
+    MIN_GAIN_PCT,
+    SCHEMA,
+    gain_in_bounds,
+    normalize_backend,
+    normalize_chip,
+    pinned_keys,
+    verify_pckg,
+    vote_message,
+)
 
 _MAX_JSON_DEPTH = 128
 
@@ -112,8 +124,17 @@ class HiveRegistryStore:
             items = [g for g in items if str((g.get("target") or {}).get("arch") or "").lower() == al]
         if bn:
             items = [g for g in items if normalize_backend(str((g.get("hardware") or {}).get("backend") or "")) == bn]
-        items.sort(key=lambda g: _gain(g) or 0.0, reverse=True)   # a stored gain that is no number sorts as none
+        items.sort(key=lambda g: gain_in_bounds((g.get("proof") or {}).get("gain_pct", 0.0)) or 0.0, reverse=True)
         return items
+
+    def get_genome(self, genome_id: str) -> tuple[int, dict[str, Any]]:
+        if not _GENOME_ID.match(str(genome_id or "")):
+            return 400, {"ok": False, "error": "invalid genome_id"}
+        with self._lock:
+            g = self._genomes.get(genome_id)
+        if g is None:
+            return 404, {"ok": False, "error": "genome not found"}
+        return 200, {"ok": True, "genome": g}
 
     def stats(self) -> dict[str, Any]:
         items = self.list_genomes()
@@ -130,8 +151,11 @@ class HiveRegistryStore:
         ok, why = verify_pckg(pckg, self._publishers, self._crypto())
         if not ok:
             return 400, {"ok": False, "error": why}
-        if _gain(pckg) is None:
+        gain = _gain(pckg)
+        if gain is None:
             return 400, {"ok": False, "error": "proof.gain_pct must be a finite number"}
+        if not (MIN_GAIN_PCT <= gain <= MAX_GAIN_PCT):
+            return 400, {"ok": False, "error": "proof.gain_pct must be between 0 and 500"}
         gid = str(pckg["genome_id"])
         pub = str(pckg["publisher_pubkey"]).lower()
         with self._lock:
@@ -155,6 +179,10 @@ class HiveRegistryStore:
         sig = str(body.get("signature") or "")
         if not (gid and voter and sig):
             return 400, {"ok": False, "error": "missing vote fields"}
+        if not _GENOME_ID.match(gid):
+            return 400, {"ok": False, "error": "invalid genome_id"}
+        if gain_in_bounds(body.get("gain_pct")) is None:
+            return 400, {"ok": False, "error": "gain_pct must be a finite number between 0 and 500"}
         if voter not in self._publishers:
             return 403, {"ok": False, "error": "voter key is not pinned on this registry"}
         try:
@@ -167,7 +195,8 @@ class HiveRegistryStore:
             g = self._genomes.get(gid)
             if g is None:
                 return 404, {"ok": False, "error": "genome not found"}
-            if str(body.get("code_sha256") or "") != str((g.get("payload") or {}).get("code_sha256") or ""):
+            expected_sha = str((g.get("payload") or {}).get("code_sha256") or "")
+            if not _KEY_HEX.match(expected_sha) or str(body.get("code_sha256") or "") != expected_sha:
                 return 409, {"ok": False, "error": "the vote names other code than this genome's"}
             voters = self._voters.setdefault(gid, set())
             voters.add(voter)
@@ -196,6 +225,16 @@ def create_registry_app(store_path: Path | None = None, publishers: Iterable[str
     @app.get("/v1/genomes")
     def genomes(chip: str | None = None, arch: str | None = None, backend: str | None = None) -> dict[str, Any]:
         return {"genomes": store.list_genomes(chip, arch, backend)}
+
+    @app.get("/v1/genomes/{genome_id:path}")
+    def genome_by_id(genome_id: str, request: Request) -> JSONResponse:
+        raw_path = request.scope.get("raw_path")
+        if isinstance(raw_path, bytes) and raw_path.startswith(b"/v1/genomes/"):
+            raw_id = raw_path[len(b"/v1/genomes/"):].decode("ascii", "ignore")
+            if raw_id != genome_id or not _GENOME_ID.match(raw_id):
+                return JSONResponse({"ok": False, "error": "invalid genome_id"}, status_code=400)
+        code, payload = store.get_genome(genome_id)
+        return JSONResponse(payload, status_code=code)
 
     @app.post("/v1/genomes")
     async def publish(request: Request) -> JSONResponse:
