@@ -556,11 +556,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                                 }
                             }
                         }
-                        if (lw.linear) {
-                            try self.gdnBlock(lw, layer, wt.linearIndex(layer), keep);
-                        } else {
-                            try self.attnBlockKeep(lw, wt.attnIndex(layer), keep);
-                        }
+                        if (lw.linear) try self.gdnBlock(lw, layer, wt.linearIndex(layer), keep) else try self.attnBlockKeep(lw, wt.attnIndex(layer), keep);
                         if (prof) |p| p.mark(.attn);
                         if (keep.mix_branch != 0) try self.sumSlices(s.part, keep.mix_branch, true, n * dims, self.out_slices);
                         const rs = n * dims;
@@ -585,17 +581,14 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     if (self.m.collective) |c| return c.finish(self.stream);
                     try self.stream.synchronize();
                 }
-
                 /// Column tiles keep their own reduction order; each gathered row restores global vocabulary order.
                 pub fn projectHead(self: *Self, out: u64, n: usize) !void {
                     return @import("cuda_batch_head.zig").NS(S).projectHead(self, out, n);
                 }
-
                 /// After a layer's experts, when something keeps its output: slots' fp32 sum, adds, branch.
                 pub fn moeAdds(self: *Self, layer: usize, keep: LayerKeep) !void {
                     return @import("cuda_batch_moe.zig").NS(S).moeAdds(self, layer, keep);
                 }
-
                 pub fn head(self: *Self, logits_host: ?[]u8) !void {
                     return @import("cuda_batch_head.zig").NS(S).head(self, logits_host);
                 }
