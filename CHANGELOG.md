@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- dsv41(metal): make a CSA2 SGMM row's bytes independent of its launch (#11018). Thanks to @spavlenko.
+
 - Dashboard: show live prefill progress until decode takes over (#10986). Thanks to @heitke.
 
 - Add pure-Zig reproducible `tensorfold bench` CLI with exactness parity and complete local-path privacy redaction (#11001).
