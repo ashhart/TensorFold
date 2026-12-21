@@ -298,6 +298,11 @@ pub fn indexerSelect(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Laye
     const IX = c.index_heads * c.index_dim;
     const src = x.slot.source(c, w.layer).?;
     const masked = c.usesCandidates(w.layer);
+    if (try fast.indexerSelectDirect(x, e, w, ratio, o)) {
+        try cut(x, .ix_score);
+        try cut(x, .ix_select);
+        return;
+    }
     const cap_elems = @as(usize, s.ix_rows) * s.keys;
     var t = o;
     var rows: u32 = s.ix_rows;
@@ -331,17 +336,7 @@ fn output(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Layer, o: u32) 
     const ol = c.o_lora;
     try cl.actq(x.p, e, x.at(s.o, o, 2 * c.heads * c.head_dim), s.oq, .{ .k = kg, .nb = R, .na = G, .sa = kg, .sb = c.heads * c.head_dim, .ta = R * kg, .tb = kg });
     e.barrier();
-    for (0..G) |gi| {
-        const in = plus(s.oq, gi * R * kg * 2);
-        const out = plus(s.oa, gi * R * ol * 2);
-        if (w.x3) |*m| {
-            try x.x3Proj(e, m.m.wo_a[gi] orelse return error.MissingProjection, in, out, R, false);
-            e.barrier();
-            continue;
-        }
-        const wg: weights.Fp8 = .{ .w = plus(w.wo_a.w, gi * ol * kg), .s = plus(w.wo_a.s, gi * ol / 32 * (kg / 32)), .k = kg, .n = ol };
-        try x.proj(e, in, wg, out, R);
-    }
+    try fast.encodeWoA(x, e, w, R, G, kg, ol);
     if (w.x3 == null) e.barrier();
     try cl.actq(x.p, e, s.oa, s.ob, .{ .k = ol, .nb = R, .na = G, .sa = R * ol, .sb = ol, .ta = ol, .tb = G * ol });
     e.barrier();

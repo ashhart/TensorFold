@@ -16,7 +16,7 @@ pub const csa2_attn_dec = csa2_attn ++ @embedFile("csa2_attn_dec.metal");
 /// DeepSeek V4.1 CSA2 sparse attention on pure Metal 3.2 simdgroup_matrix (M1-M5, single-pass and Split-K).
 pub const csa2_sgmm = segs_h ++ @embedFile("csa2_sgmm.metal");
 /// DeepSeek V4.1 opt-in Metal 4 NAX CSA2 prompt attention.
-pub const csa2_nax = @embedFile("csa2_attn_nax.metal");
+pub const csa2_nax = segs_h ++ @embedFile("csa2_attn_nax.metal");
 /// DeepSeek V4.1 DSpark bidirectional block attention sharing KV loads across block rows.
 pub const dspark_attn = @embedFile("dspark_attn.metal");
 /// DeepSeek V4.1's copy of Kimi's expert plan, chains and combine: the E8M0 scale over its full range.
@@ -44,6 +44,8 @@ pub const xnax = @embedFile("experts_mxfp4_nax.metal");
 pub const xdec = @embedFile("experts_mxfp4_dec.metal");
 /// DeepSeek V4.1 native FP8 decode on M5+ Metal 4 NAX (2-16 rows) and lean 1-row GEMV.
 pub const fp8_nax_dec = @embedFile("fp8_nax_dec.metal");
+/// DeepSeek V4.1 M5+ lossless vectorized decode hcmix_part kernel.
+pub const decode_turbo = @embedFile("decode_turbo.metal");
 /// DeepSeek-V4.1 sparse-attention indexer top-512 over fp32 score rows.
 pub const topk512 = @embedFile("topk512.metal");
 /// The same top-512 of long rows, appended to topk512: chunk bounds, then the keys at or above the 512th bound.
