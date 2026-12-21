@@ -301,7 +301,15 @@ pub const Host = struct {
         fn marked(ctx: *anyopaque, at: usize) void {
             const c: *Ctx = @ptrCast(@alignCast(ctx));
             const t0 = c.h.now();
-            if (c.h.cache) |*store| if (store.keep(c.job.key, @intCast(at), null, c.job.request.chunks, &.{})) c.h.saved.append(c.h.gpa, @intCast(at)) catch {}; // held here: rank 1 keeps its copy
+            if (c.h.cache) |*store| {
+                const r = c.job.request;
+                const frame = tf.flashnext_replay.vis_prompt.frameKey(r.images);
+                const prev_salt = store.salt;
+                store.salt = r.cacheSalt();
+                defer store.salt = prev_salt;
+                if (store.keepBornFrame(c.job.key, r.bornLen(), @intCast(at), null, r.chunks, &.{}, r.images, frame))
+                    c.h.saved.append(c.h.gpa, @intCast(at)) catch {}; // held here: rank 1 keeps its copy
+            }
             c.job.keep_ns += c.h.now() - t0;
         }
 
@@ -373,7 +381,13 @@ pub const Host = struct {
         const t_begin = h.now();
         h.prompt = r.prompt; // a learned state read back in `begin` is named by these tokens
         job.key = if (r.images.len > 0) images.key(arena.allocator(), r) catch r.prompt else r.prompt; // a state fits its frame alone
+        const frame = tf.flashnext_replay.vis_prompt.frameKey(r.images);
         if (h.cache) |*store| if (r.prompt.len + r.max_tokens + fx.MARGIN <= h.eng.r.window.capacity) {
+            const prev_salt, const prev_q, const prev_f = .{ store.salt, store.image_query, store.image_frame };
+            store.salt, store.image_query, store.image_frame = .{ r.cacheSalt(), r.images, frame };
+            defer {
+                store.salt, store.image_query, store.image_frame = .{ prev_salt, prev_q, prev_f };
+            }
             plan = store.beginUser(arena.allocator(), job.key, r.history_len, r.rewind_len, r.user_end, r.shared_prefixes, &.{}, null, &.{}) catch .{};
             if (r.isWarmContinuation()) store.request_gen |= pc.Store.continuation_bit;
         };
@@ -403,7 +417,14 @@ pub const Host = struct {
         const res = h.eng.generateFrom(r.prompt, plan.from, plan.marks, r.max_tokens, r.eos, depth, budget, out) catch |e| retry: {
             if (e == error.PeerNotResumed) { // rank 1 lacks this state: both Macs read the prompt from the start
                 std.log.warn("speed-up mode: rank 1 could not resume at {d}; reading the prompt from the start", .{plan.from});
-                if (h.cache) |*store| store.forget(r.prompt, plan.from, &.{}); // so later prompts do not ask rank 1 for it again
+                if (h.cache) |*store| {
+                    const prev_salt, const prev_q, const prev_f = .{ store.salt, store.image_query, store.image_frame };
+                    store.salt, store.image_query, store.image_frame = .{ r.cacheSalt(), r.images, frame };
+                    defer {
+                        store.salt, store.image_query, store.image_frame = .{ prev_salt, prev_q, prev_f };
+                    }
+                    store.forget(job.key, plan.from, &.{}); // so later prompts do not ask rank 1 for it again
+                }
                 job.cached = 0;
                 break :retry h.eng.generateFrom(r.prompt, 0, plan.marks, r.max_tokens, r.eos, depth, budget, out) catch |e2| {
                     if (!job.prefill_sent) emit(job, .{ .prefilled = 0 });
