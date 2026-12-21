@@ -292,5 +292,3 @@ def emit_exl3_layer(
     if marker is not None:
         suffix, payload = marker
         writer.add_tensor(f"{prefix}.{suffix}", "I32", (1,), payload)
-
-
