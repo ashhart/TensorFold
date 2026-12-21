@@ -369,8 +369,14 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(metal_build.determinismStep(b, optimize));
     switch (target.result.os.tag) {
         .macos => metalTargets(b, target, optimize, draft_ids, build_options, test_step, null),
-        .linux => if (metal_lib != null) metalTargets(b, target, optimize, draft_ids, build_options, test_step, metal_lib) else cuda_build.targets(b, target, optimize, draft_ids, build_options, cuda_options),
-        .windows => cuda_build.targets(b, target, optimize, draft_ids, build_options, cuda_options),
+        .linux => if (metal_lib != null) metalTargets(b, target, optimize, draft_ids, build_options, test_step, metal_lib) else {
+            cuda_build.targets(b, target, optimize, draft_ids, build_options, cuda_options);
+            @import("zig/build/exl3_quant.zig").cudaTargets(b, target, optimize, cuda_options.nvcc, null, cuda_options.sms);
+        },
+        .windows => {
+            cuda_build.targets(b, target, optimize, draft_ids, build_options, cuda_options);
+            @import("zig/build/exl3_quant.zig").cudaTargets(b, target, optimize, cuda_options.nvcc, null, cuda_options.sms);
+        },
         else => {},
     }
     @import("zig/build/gemma4_backward.zig").tests(b, test_step);
@@ -467,6 +473,7 @@ pub fn build(b: *std.Build) void {
     }
     if (metal_lib == null) exlr8_build.hostTests(b, target, test_step);
     @import("zig/build/exl3_quant.zig").hostTargets(b, target, optimize, test_step);
+    @import("zig/build/exl3_quant.zig").cudaHostCompileDefault(b);
     @import("zig/build/gemma4_exlr8.zig").hostTests(b, test_step);
     xpu_build.steps(b, target, optimize, build_options);
     video_build.steps(b, target, test_step);

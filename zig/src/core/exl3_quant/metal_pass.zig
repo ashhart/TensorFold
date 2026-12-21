@@ -48,7 +48,7 @@ pub const SvhRefitResult = struct {
     any_changed: bool,
 };
 
-/// Computes monotonic FP16 svh refit ratios and exact algebraic post-refit metrics from GPU `refit_col_stats` [6 * n_pad].
+/// Computes monotonic FP16 svh refit ratios and algebraic post-refit metrics from GPU `refit_col_stats`.
 pub fn applyRefitStatsCpu(
     stats: []const f32,
     svh: []f16,
@@ -119,7 +119,7 @@ pub fn applyRefitStatsCpu(
     };
 }
 
-/// Applies per-group g_scales to svh + svh_f32 on CPU and writes effective scales to `g_gpu_out` (1.0 when unchanged).
+/// Applies per-group g_scales to svh + svh_f32 on CPU and writes effective scales to `g_gpu_out`.
 pub fn applyGroupScalesToSvh(
     svh: []f16,
     svh_f32: []f32,
@@ -144,7 +144,7 @@ pub fn applyGroupScalesToSvh(
     }
 }
 
-/// Executes one complete EXL3 quantization pass (GPU strip actorder, fused g-search, LDLQ/NAX, inverse FWHT, GPU refit).
+/// Executes one EXL3 quantization pass (GPU strip actorder, g-search, LDLQ/NAX, inverse FWHT, GPU refit).
 pub fn runQuantPass(
     q: *metal_engine.Quantizer,
     gpa: std.mem.Allocator,
