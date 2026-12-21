@@ -334,7 +334,7 @@ pub const Methods = struct {
         var stats: model_mod.GenStats = .{};
         switch (self.backend) {
             .qwen4 => |backend| stats = try backend.generate(backend.ctx, prompt_ids, max_tokens_clamped, EmitCtx.onTok, &emit_ctx),
-            .day0 => |m| stats = try day0_server.runCompletion(m, prompt_ids, gen_opts, EmitCtx.onTok, &emit_ctx),
+            .day0 => |m| stats = try day0_server.runCompletion(m, prompt_ids, gen_opts, day0_server.ensurePrefixCache(self), EmitCtx.onTok, &emit_ctx),
             .standard => |m| {
                 if (vis_embs_all.items.len > 0) {
                     try m.reset();

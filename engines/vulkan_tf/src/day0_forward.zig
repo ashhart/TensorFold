@@ -2,6 +2,7 @@
 const std = @import("std");
 const cg = @import("day0_codegen.zig");
 const dm = @import("day0_model.zig");
+const dpc = @import("day0_prefix_cache.zig");
 const gpu = @import("gpu.zig");
 const model_mod = @import("model.zig");
 const os = @import("os.zig");
@@ -240,7 +241,12 @@ pub fn forwardToken(m: *dm.Day0Model, token_id: u32, pos: u32, compute_logits: b
 /// Prefills `prompt_ids` into the exact BF16/FP16 KV cache and returns the first greedy token id.
 pub fn prefill(m: *dm.Day0Model, prompt_ids: []const u32) !u32 {
     m.reset();
-    for (prompt_ids, 0..) |tid, i| {
+    return prefillFrom(m, prompt_ids, 0);
+}
+
+/// Prefills suffix `prompt_ids[start_pos..]` into `m.kv` starting at `start_pos`.
+pub fn prefillFrom(m: *dm.Day0Model, prompt_ids: []const u32, start_pos: u32) !u32 {
+    for (prompt_ids[start_pos..], start_pos..) |tid, i| {
         try forwardToken(m, tid, @intCast(i), i + 1 == prompt_ids.len);
     }
     return readArgmax(m);
@@ -260,16 +266,46 @@ pub fn generate(
     cb: model_mod.TokenCallback,
     ud: ?*anyopaque,
 ) !model_mod.GenStats {
+    return generateWithCache(m, prompt_ids, opts, null, cb, ud);
+}
+
+/// Day-0 generation with optional bit-exact multi-turn prefix cache reuse (enabled by default in server mode).
+pub fn generateWithCache(
+    m: *dm.Day0Model,
+    prompt_ids: []const u32,
+    opts: model_mod.GenOptions,
+    cache: ?*dpc.Day0PrefixCache,
+    cb: model_mod.TokenCallback,
+    ud: ?*anyopaque,
+) !model_mod.GenStats {
     if (prompt_ids.len == 0) return .{};
+    const is_greedy = opts.sampling.temperature <= 1e-6;
     const t0 = os.nowMs();
-    var next_tok = try prefill(m, prompt_ids);
+    var cached_tokens: u32 = 0;
+    var next_tok: u32 = 0;
+    if (cache) |pc| {
+        const hit = try pc.preparePrefill(m, prompt_ids, !is_greedy);
+        cached_tokens = hit.cached_tokens;
+        if (hit.exact_next_tok) |tok| {
+            next_tok = tok;
+        } else {
+            next_tok = prefillFrom(m, prompt_ids, hit.start_pos) catch |err| {
+                pc.invalidateLive();
+                return err;
+            };
+            pc.commitPrompt(m, prompt_ids, next_tok);
+        }
+    } else {
+        next_tok = try prefill(m, prompt_ids);
+    }
     const tp_end = os.nowMs();
     const prefill_ms = tp_end - t0;
 
     var rng = samp_mod.Rng.init(opts.sampling.seed);
-    const is_greedy = opts.sampling.temperature <= 1e-6;
     if (!is_greedy) next_tok = try sampleCurrentLogits(m, opts.sampling, &rng);
 
+    var fed_tokens: std.ArrayList(u32) = .empty;
+    defer fed_tokens.deinit(m.a);
     var generated: u32 = 0;
     const td0 = os.nowMs();
     while (generated < opts.max_tokens) {
@@ -279,10 +315,17 @@ pub fn generate(
             if (!f(ud, next_tok)) break;
         }
         if (generated >= opts.max_tokens or m.kv.pos >= m.max_context) break;
-        try forwardToken(m, next_tok, m.kv.pos, true);
+        forwardToken(m, next_tok, m.kv.pos, true) catch |err| {
+            if (cache) |pc| pc.invalidateLive();
+            return err;
+        };
+        if (cache != null) fed_tokens.append(m.a, next_tok) catch {};
         next_tok = if (is_greedy) readArgmax(m) else try sampleCurrentLogits(m, opts.sampling, &rng);
     }
     const decode_ms = os.nowMs() - td0;
+    if (cache) |pc| {
+        if (fed_tokens.items.len > 0) pc.commitGenerated(m, fed_tokens.items);
+    }
     const dec_tps = if (generated > 1 and decode_ms > 0.0)
         @as(f64, @floatFromInt(generated - 1)) / (decode_ms / 1000.0)
     else
@@ -293,6 +336,7 @@ pub fn generate(
     return .{
         .prompt_tokens = @intCast(prompt_ids.len),
         .completion_tokens = generated,
+        .cached_tokens = cached_tokens,
         .prefill_ms = prefill_ms,
         .decode_ms = decode_ms,
         .total_ms = prefill_ms + decode_ms,
@@ -300,7 +344,7 @@ pub fn generate(
     };
 }
 
-fn readArgmax(m: *dm.Day0Model) u32 {
+pub fn readArgmax(m: *dm.Day0Model) u32 {
     m.ctx.invalidateMapped(m.scratch.argmax_out, 0, 4);
     return std.mem.readInt(u32, m.scratch.argmax_out.ptr.?[0..4], .little);
 }

@@ -556,3 +556,7 @@ test "audit safety: checkedSmallBytesNemotron and checkedSmallBytesStandard refu
     full_cfg.layer_kinds[0] = .full;
     try std.testing.expectEqual(@as(usize, 512), try small_chk.checkedSmallBytesStandard(full_cfg, 64));
 }
+
+test {
+    _ = c_safety;
+}

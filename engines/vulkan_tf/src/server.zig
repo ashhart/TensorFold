@@ -5,6 +5,7 @@ const Tokenizer = @import("tokenizer.zig").Tokenizer;
 const appendJsonEscaped = @import("server_request.zig").appendJsonEscaped;
 const batch_mod = @import("batch.zig");
 const day0_model = @import("day0_model.zig");
+const day0_pc = @import("day0_prefix_cache.zig");
 const day0_server = @import("day0_server.zig");
 const drafter_mod = @import("drafter.zig");
 pub const findInkling2SystemPrefixEnd = @import("server_inkling.zig").findInkling2SystemPrefixEnd;
@@ -110,6 +111,7 @@ pub const ServerEngine = struct {
     enable_prefix_cache: bool = true,
     draft_depth: u32 = 7,
     prefix_cache: ?pcache_mod.HybridPrefixCache = null,
+    day0_prefix_cache: ?day0_pc.Day0PrefixCache = null,
     dflash_runner: ?drafter_mod.DFlashRunner = null,
     wave_runner: ?batch_mod.WaveRunner = null,
     wave_unsupported: bool = false,
@@ -200,11 +202,11 @@ pub const ServerEngine = struct {
     }
 
     pub fn initQwen4(a: std.mem.Allocator, backend: qwen4.Backend, tok: *Tokenizer, model_name: []const u8) ServerEngine {
-        return .{ .a = a, .backend = .{ .qwen4 = backend }, .tok = tok, .model_name = model_name, .enable_prefix_cache = false };
+        return .{ .a = a, .backend = .{ .qwen4 = backend }, .tok = tok, .model_name = model_name, .enable_prefix_cache = true };
     }
 
     pub fn initDay0(a: std.mem.Allocator, ctx: *gpu.Context, model: *day0_model.Day0Model, tok: *Tokenizer, model_name: []const u8) ServerEngine {
-        return .{ .a = a, .ctx = ctx, .backend = .{ .day0 = model }, .tok = tok, .model_name = model_name, .enable_prefix_cache = false, .wave_unsupported = true };
+        return .{ .a = a, .ctx = ctx, .backend = .{ .day0 = model }, .tok = tok, .model_name = model_name, .enable_prefix_cache = true, .wave_unsupported = true };
     }
 
     pub fn initSlots(self: *ServerEngine, count: usize) !void {
@@ -237,6 +239,10 @@ pub const ServerEngine = struct {
         if (self.prefix_cache) |*pc| {
             pc.deinit();
             self.prefix_cache = null;
+        }
+        if (self.day0_prefix_cache) |*pc| {
+            pc.deinit();
+            self.day0_prefix_cache = null;
         }
     }
 
@@ -277,8 +283,7 @@ pub const ServerEngine = struct {
     fn hasPrefixCache(self: *const ServerEngine) bool {
         return switch (self.backend) {
             .standard => |m| self.enable_prefix_cache and m.c.numShortConvLayers() == 0,
-            .inkling2 => self.enable_prefix_cache,
-            .qwen4, .day0 => false,
+            .inkling2, .qwen4, .day0 => self.enable_prefix_cache,
         };
     }
 
@@ -583,8 +588,5 @@ fn resolveTurnEndId(a: std.mem.Allocator, tok: *const Tokenizer) u32 {
 test {
     _ = @import("server_inkling.zig");
     _ = @import("server_request.zig");
-}
-
-test {
     _ = @import("server_json_escape_test.zig");
 }

@@ -140,6 +140,21 @@ pub const ServerEngine = struct {
         vision: ?*vision_mod.VisionEncoder,
         max_streams: usize,
     ) !ServerEngine {
+        return initWithPrefixCache(a, ctx, model, tok, model_name, dflash_dec, cross_dec, vision, max_streams, true);
+    }
+
+    pub fn initWithPrefixCache(
+        a: std.mem.Allocator,
+        ctx: *mtl.Context,
+        model: *Model,
+        tok: *Tokenizer,
+        model_name: []const u8,
+        dflash_dec: ?*draft_mod.HybridDFlashDecoder,
+        cross_dec: ?*cross_mod.CrossModelDecoder,
+        vision: ?*vision_mod.VisionEncoder,
+        max_streams: usize,
+        enable_prefix_cache: bool,
+    ) !ServerEngine {
         var im_end_id: u32 = 0;
         if (tok.encode(a, tok.turnEndToken())) |ids| {
             defer a.free(ids);
@@ -147,7 +162,7 @@ pub const ServerEngine = struct {
         } else |_| {}
 
         const cache_slots: usize = if (model.w.total_bytes > 8 * 1024 * 1024 * 1024) 4 else 8;
-        const pcache: ?pcache_mod.HybridPrefixCache = if (model.c.arch == .nemotron_h or model.c.arch == .ergo)
+        const pcache: ?pcache_mod.HybridPrefixCache = if (!enable_prefix_cache or model.c.arch == .nemotron_h or model.c.arch == .ergo)
             null
         else
             (pcache_mod.HybridPrefixCache.init(a, model, cache_slots, im_end_id) catch null);

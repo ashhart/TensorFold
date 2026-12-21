@@ -485,6 +485,7 @@ fn cmdServe(a: std.mem.Allocator, ctx: *mtl.Context, model_dir: []const u8, rest
     var cross_draft_dir: ?[]const u8 = null;
     var max_streams: usize = 0;
     var max_context: u32 = 8192;
+    var enable_prefix_cache: bool = true;
 
     var i: usize = 0;
     while (i < rest.len) : (i += 1) {
@@ -512,6 +513,8 @@ fn cmdServe(a: std.mem.Allocator, ctx: *mtl.Context, model_dir: []const u8, rest
         } else if (std.mem.eql(u8, rest[i], "--max-context") and i + 1 < rest.len) {
             i += 1;
             max_context = try std.fmt.parseInt(u32, rest[i], 10);
+        } else if (std.mem.eql(u8, rest[i], "--no-prefix-cache")) {
+            enable_prefix_cache = false;
         }
     }
 
@@ -551,7 +554,7 @@ fn cmdServe(a: std.mem.Allocator, ctx: *mtl.Context, model_dir: []const u8, rest
     const dd_ptr: ?*draft_mod.HybridDFlashDecoder = if (dr_dec) |*x| x else null;
     const cd_ptr: ?*cross_mod.CrossModelDecoder = if (cross_dec) |*x| x else null;
     const ve_ptr: ?*vision_mod.VisionEncoder = if (ve) |*v| v else null;
-    var srv = try srv_mod.ServerEngine.init(a, ctx, &m, &tok, model_name, dd_ptr, cd_ptr, ve_ptr, max_streams);
+    var srv = try srv_mod.ServerEngine.initWithPrefixCache(a, ctx, &m, &tok, model_name, dd_ptr, cd_ptr, ve_ptr, max_streams, enable_prefix_cache);
     defer srv.deinit();
     try srv.serveHost(host, port);
     return 0;

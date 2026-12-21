@@ -4,6 +4,7 @@ const admit = @import("day0_admit.zig");
 const cfg_mod = @import("config.zig");
 const df = @import("day0_forward.zig");
 const dm = @import("day0_model.zig");
+const dpc = @import("day0_prefix_cache.zig");
 const gguf = @import("gguf.zig");
 const gpu = @import("gpu.zig");
 const model_mod = @import("model.zig");
@@ -54,15 +55,26 @@ pub fn renderMyelinStatus(a: Allocator, engine: *const srv_mod.ServerEngine) ![]
     return out.toOwnedSlice(a);
 }
 
+/// Lazily initializes the Day-0 Vulkan prefix cache unless opted out via `--no-prefix-cache`.
+pub fn ensurePrefixCache(srv: *srv_mod.ServerEngine) ?*dpc.Day0PrefixCache {
+    if (!srv.enable_prefix_cache or srv.backend != .day0) return null;
+    const ctx = srv.ctx orelse return null;
+    if (srv.day0_prefix_cache == null) {
+        srv.day0_prefix_cache = dpc.Day0PrefixCache.init(srv.a, ctx) catch return null;
+    }
+    return &srv.day0_prefix_cache.?;
+}
+
 /// Executes a single chat/text completion on a Day-0 Vulkan model backend.
 pub fn runCompletion(
     m: *dm.Day0Model,
     prompt_ids: []const u32,
     gen_opts: model_mod.GenOptions,
+    cache: ?*dpc.Day0PrefixCache,
     cb: model_mod.TokenCallback,
     ud: ?*anyopaque,
 ) !model_mod.GenStats {
-    return df.generate(m, prompt_ids, gen_opts, cb, ud);
+    return df.generateWithCache(m, prompt_ids, gen_opts, cache, cb, ud);
 }
 
 /// Zero-flag Day-0 HTTP server entry point (`vulkan_tf serve <DIR>`).
@@ -72,6 +84,7 @@ pub fn cmdServeDay0(a: Allocator, model_dir: []const u8, rest: []const [:0]const
     var name: []const u8 = "tensorfold-vulkan-day0";
     var max_context: u32 = 8192;
     var dev_idx: ?u32 = null;
+    var enable_prefix_cache: bool = true;
 
     var i: usize = 0;
     while (i < rest.len) : (i += 1) {
@@ -90,6 +103,8 @@ pub fn cmdServeDay0(a: Allocator, model_dir: []const u8, rest: []const [:0]const
         } else if (std.mem.eql(u8, rest[i], "--device") and i + 1 < rest.len) {
             i += 1;
             dev_idx = try std.fmt.parseInt(u32, rest[i], 10);
+        } else if (std.mem.eql(u8, rest[i], "--no-prefix-cache")) {
+            enable_prefix_cache = false;
         }
     }
 
@@ -112,6 +127,7 @@ pub fn cmdServeDay0(a: Allocator, model_dir: []const u8, rest: []const [:0]const
     defer m.deinit();
 
     var srv = srv_mod.ServerEngine.initDay0(a, &ctx, m, &tok, name);
+    srv.enable_prefix_cache = enable_prefix_cache;
     defer srv.deinit();
     try srv.serveHost(host, port);
     return 0;
