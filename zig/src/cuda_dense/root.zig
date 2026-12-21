@@ -13,6 +13,7 @@ pub const native = @import("native.zig");
 pub const dflash2 = @import("dflash2.zig");
 pub const dflash2_ops = @import("dflash2_ops.zig");
 pub const nvfp4_draft = @import("nvfp4_draft.zig");
+pub const dflash2_attention = @import("dflash2_attention.zig");
 
 pub const Native = native.Native;
 pub const Pass = pass.Pass;
@@ -33,6 +34,8 @@ test {
     _ = dflash2;
     _ = dflash2_ops;
     _ = nvfp4_draft;
+    _ = dflash2_attention;
+    _ = @import("dflash2_attention_test.zig");
     _ = @import("tap_rows.zig");
     _ = @import("native_test.zig");
     _ = @import("put_test.zig");
