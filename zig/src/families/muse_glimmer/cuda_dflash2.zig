@@ -1,4 +1,4 @@
-//! Native CUDA DFlash-2 speculative drafter for Muse-Glimmer-1.5-30B (fractional_q4, NVFP4, BF16; CUDA-Graph safe).
+//! Native CUDA DFlash-2 speculative drafter for Muse-Glimmer-1.5-30B (Q4, NVFP4, EXL3, BF16; CUDA-Graph safe).
 const std = @import("std");
 const core = @import("core");
 const cuda = @import("cuda");
@@ -132,6 +132,7 @@ pub const Drafter = struct {
         max_ctx_rows: u32,
     ) !*Drafter {
         const target_cfg = &target_w.config;
+        if (target_cfg.dtype != .bf16) return error.UnsupportedDtype;
         const c = try DConfig.loadFromDir(gpa, io, dir);
         if (c.hidden != target_cfg.hidden or c.vocab != target_cfg.vocab) return error.DrafterTargetMismatch;
         for (c.taps[0..c.ntaps]) |t| if (t >= target_cfg.layers) return error.DrafterTapOutOfRange;
@@ -300,7 +301,9 @@ pub const Drafter = struct {
         var part = dr.mats.partBytes(CR, nv_mats.items);
         if (target_w.nvfp4) |nw| part = @max(part, dr.mats.partBytes(B1, &.{.{ .nv = nw.lm_head }}));
         if (part > 0) dr.mats.part = try dr.allocBuf(part);
-        dr.block = try mat.BlockEmbed.init(d, target_w, try dr.allocBuf(64), c.block_size, c.mask_token_id);
+        if (target_w.exl3 == null) {
+            dr.block = try mat.BlockEmbed.init(d, target_w, try dr.allocBuf(64), c.block_size, c.mask_token_id);
+        }
         try s.synchronize();
         return dr;
     }
@@ -380,7 +383,11 @@ pub const Drafter = struct {
         const DYN = c.convDynDim();
         const sm_scale: f32 = 1.0 / @sqrt(@as(f32, @floatFromInt(c.head_dim)));
 
-        try dr.block.run(s, &dr.mats, target_w, dr.anchor_dev, dr.x, H, B, c.mask_token_id);
+        if (target_w.exl3 != null) {
+            try dr.df_ops.launchBlockEmbedBf16(s, target_w.embed_tokens, dr.anchor_dev, dr.x, H, c.vocab, B, c.mask_token_id);
+        } else {
+            try dr.block.run(s, &dr.mats, target_w, dr.anchor_dev, dr.x, H, B, c.mask_token_id);
+        }
 
         for (dr.layers, 0..) |*ly, li| {
             try dr.base_ops.launchPlainRmsNorm(s, B, dr.x, false, ly.in_norm, dr.h, H, c.rms_norm_eps, .bf16);
@@ -458,8 +465,10 @@ pub const Drafter = struct {
             try dr.q4_ops.launchGemm(s, dr.h, qw.lm_head.mma, qw.lm_head.so, dr.logits, B1, c.vocab, H, true);
         } else if (target_w.nvfp4) |*nw| {
             try dr.runMat(s, dr.h, .{ .nv = nw.lm_head }, dr.logits, B1, c.vocab, H, true);
-        } else {
+        } else if (target_w.lm_head != 0) {
             try dr.lin.project(s, B1, dr.h, target_w.lm_head, dr.logits, c.vocab, H, true);
+        } else {
+            return error.UnsupportedDtype;
         }
         try dr.lin.project(s, B1, dr.h, dr.sel_proj, dr.sg_h, c.sel_rank, H, false);
 

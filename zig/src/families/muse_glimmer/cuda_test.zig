@@ -438,6 +438,8 @@ test "muse_glimmer launchAttention keeps 16/8 Split-KV across rows <= 128 within
     var dummy_w: wts_mod.Weights = undefined;
     dummy_w.config = cfg;
     dummy_w.q4 = null;
+    dummy_w.nvfp4 = null;
+    dummy_w.exl3 = null;
     var dummy_lin: lin_mod.LinearRunner = undefined;
     var eng = try fwd.Engine.init(t.allocator, &drv, st, &ops, &dummy_w, &kv, &dummy_lin, 130);
     defer eng.deinit();

@@ -116,3 +116,95 @@ test "prefill graphs: skipped and complete zero-logit forwards have distinct key
     skipped.has_taps = true;
     try t.expect(!std.meta.eql(full, skipped));
 }
+
+test "splitKvPlan preserves 16/8-split arithmetic for existing dense, Q4, and NVFP4 formats" {
+    const fwd = @import("cuda_forward.zig");
+    const Dtype = @import("cuda_config.zig").Dtype;
+    for ([_]Dtype{ .fp16, .bf16 }) |dt| {
+        try t.expectEqual(@as(u32, 16), fwd.splitKvPlan(false, dt, 1, true).splits);
+        try t.expectEqual(@as(u32, 16), fwd.splitKvPlan(false, dt, 16, true).splits);
+        try t.expectEqual(@as(u32, 8), fwd.splitKvPlan(false, dt, 16, false).splits);
+        try t.expectEqual(@as(u32, 16), fwd.splitKvPlan(false, dt, 32, true).splits);
+        try t.expectEqual(@as(u32, 16), fwd.splitKvPlan(false, dt, 64, true).splits);
+        try t.expectEqual(@as(u32, 64), fwd.splitKvPlan(false, dt, 16, true).chunk_rows);
+    }
+    try t.expectEqual(@as(u32, 16), fwd.splitKvPlan(true, .fp16, 1, true).splits);
+    try t.expectEqual(@as(u32, 64), fwd.splitKvPlan(true, .bf16, 1, true).splits);
+    try t.expectEqual(@as(u32, 16), fwd.splitKvPlan(true, .bf16, 1, true).chunk_rows);
+}
+
+test "openLane releases newly acquired slot and lane entry when vision encoding fails" {
+    const be = @import("cuda_backend.zig");
+    const fwd = @import("cuda_forward.zig");
+    const kv_mod = @import("cuda_kv.zig");
+    const vis_mod = @import("cuda_vision.zig");
+    const weights = @import("cuda_weights.zig");
+    const cuda = @import("cuda");
+    const lanes = @import("lanes");
+
+    var w: weights.Weights = undefined;
+    w.nvfp4 = null;
+    w.exl3 = null;
+    var kv: kv_mod.KvCache = undefined;
+    kv.plan.context = 1024;
+    var eng: fwd.Engine = undefined;
+    eng.w = &w;
+    eng.kv = &kv;
+    eng.drafter = null;
+    eng.max_logit_rows = 16;
+
+    var free_slots = [_]bool{true};
+    var slot_logits = [_]cuda.DeviceBuffer{.{ .d = undefined, .ptr = 0x1000, .len = 64 }};
+    var slot_snap_id = [_]u64{0};
+    var slot_snap_at = [_]u32{0};
+    var dummy_vis: vis_mod.Vision = undefined;
+
+    var mg: be.MuseGlimmer = .{
+        .gpa = t.allocator,
+        .d = undefined,
+        .engine = &eng,
+        .vision = &dummy_vis,
+        .free_slots = &free_slots,
+        .slot_logits = &slot_logits,
+        .slot_snap_id = &slot_snap_id,
+        .slot_snap_at = &slot_snap_at,
+        .host_logits = &.{},
+    };
+    defer mg.lanes_map.deinit(t.allocator);
+
+    const b = mg.backend();
+    const prompt = [_]u32{ 1, 2, 3, 4 };
+    const bad_img = [_]lanes.stream.Image{.{ .pixels = &.{}, .gh = 2, .gw = 2, .at = 3, .tokens = 4 }};
+    var s0 = try lanes.Stream.init(t.allocator, .{ .id = "bad-vis-0", .prompt = &prompt, .images = &bad_img, .max_new = 4 });
+    defer s0.deinit(t.allocator);
+    try t.expectError(error.InvalidVisionGrid, b.vtable.prefill(b.ptr, &s0));
+    try t.expectEqual(@as(usize, 0), mg.lanes_map.count());
+    try t.expect(free_slots[0]);
+
+    var s1 = try lanes.Stream.init(t.allocator, .{ .id = "bad-vis-1", .prompt = &prompt, .images = &bad_img, .max_new = 4 });
+    defer s1.deinit(t.allocator);
+    try t.expectError(error.InvalidVisionGrid, b.vtable.prefill_step.?(b.ptr, &s1, 16));
+    try t.expectEqual(@as(usize, 0), mg.lanes_map.count());
+    try t.expect(free_slots[0]);
+}
+
+test "EXL3 BF16 lm_head keeps 16-row cuBLASLt tile at emit_from = max_batch_rows - 1" {
+    const exl3_fwd = @import("cuda_exl3_forward.zig");
+    const layout = @import("cuda_layout.zig");
+    for ([_]usize{ 1, 4, 16, 128, 1024, 2048, 4096 }) |max_batch_rows| {
+        const max_logit_rows = @min(max_batch_rows, layout.max_logit_rows);
+        const normed_cap = exl3_fwd.normedCapRows(max_batch_rows);
+        const logit_cap = exl3_fwd.logitCapRows(max_logit_rows);
+        // Full/near-full cold prompt chunks ending on max_batch_rows - 14 .. max_batch_rows.
+        const lo = max_batch_rows -| 15;
+        for (lo..max_batch_rows) |emit_from| {
+            try t.expectEqual(@as(u32, 16), exl3_fwd.lmHeadTileRows(emit_from, 1, 0, normed_cap, logit_cap));
+        }
+        // Multi-row verify / prompt-logprobs across 16-row tiles up to max_logit_rows.
+        var at: usize = 0;
+        while (at < max_logit_rows) : (at += 16) {
+            const emit_from = max_batch_rows - max_logit_rows;
+            try t.expectEqual(@as(u32, 16), exl3_fwd.lmHeadTileRows(emit_from, max_logit_rows, at, normed_cap, logit_cap));
+        }
+    }
+}

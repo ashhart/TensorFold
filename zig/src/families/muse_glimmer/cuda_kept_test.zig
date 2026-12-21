@@ -463,11 +463,14 @@ test "CtxGraphCache does not double-destroy when cuGraphLaunch fails after captu
 
 test "MuseGlimmer.facts enables multi-stream chain safety and suffix-first copy cascade" {
     var d: cuda.Driver = undefined;
+    var w: @import("cuda_weights.zig").Weights = undefined;
+    w.exl3 = null;
     var kv: @import("cuda_kv.zig").KvCache = undefined;
     kv.streams = 8;
     var dr: df2.Drafter = undefined;
     dr.c = .{ .block_size = 16 };
     var engine: fwd.Engine = undefined;
+    engine.w = &w;
     engine.kv = &kv;
     engine.max_logit_rows = 128;
     engine.drafter = &dr;
