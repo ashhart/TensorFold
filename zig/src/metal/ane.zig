@@ -279,6 +279,7 @@ pub const Program = struct {
 
     /// Loads `mil` with its weights under `cfg`, failing open to ephemeral compile on cache errors.
     pub fn initWithCacheConfig(mil: []const u8, weights: []const u8, cfg: cache.Config) !Program {
+        if (comptime @import("builtin").os.tag != .macos) return error.NoNeuralEngine;
         if (!available()) return error.NoNeuralEngine;
         const pool = objc.Pool.push();
         defer pool.pop();
