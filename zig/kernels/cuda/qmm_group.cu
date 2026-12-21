@@ -7,11 +7,13 @@
 #include <type_traits>
 #include <vector>
 
+#include "common/affine_group.cuh"
 #include "common/qmm_frag.cuh"
 
 namespace tf_qmm_group {
 
 using namespace qmm_frag;
+using tf_common::affine_group;
 
 constexpr int PARTS = 4;
 
@@ -182,7 +184,7 @@ __global__ void __launch_bounds__(WM * WN * 32) group_kernel(
                             const int col = wn * (BN / WN) + i * 16 + (lane >> 2) + (e >> 1) * 8;
                             const float sv = __bfloat162float(ps[col]), bv = __bfloat162float(ps[BN + col]);
                             const float xv = px[(lane & 3) * 2 + (e & 1)];
-                            acc[i][0][e] = __fmaf_rn(xv, bv, __fmaf_rn(d[i][0][e], sv, acc[i][0][e]));
+                            acc[i][0][e] = affine_group(acc[i][0][e], d[i][0][e], sv, bv, xv);
                         }
                 } else {
 #pragma unroll
@@ -217,9 +219,8 @@ __global__ void __launch_bounds__(WM * WN * 32) group_kernel(
                             const int row = wm * (BM / WM) + i * 16 + (lane >> 2);
                             const float xv[2] = {px[row], px[row + 8]};
 #pragma unroll
-                            for (int e = 0; e < 4; ++e)           // acc = fma(xs, b, fma(p, s, acc)): qmm.cu's order
-                                acc[i][j][e] = __fmaf_rn(xv[e >> 1], bv[e & 1],
-                                                         __fmaf_rn(d[i][j][e], sv[e & 1], acc[i][j][e]));
+                            for (int e = 0; e < 4; ++e)           // qmm.cu's order
+                                acc[i][j][e] = affine_group(acc[i][j][e], d[i][j][e], sv[e & 1], bv[e & 1], xv[e >> 1]);
                         }
                     }
                 }

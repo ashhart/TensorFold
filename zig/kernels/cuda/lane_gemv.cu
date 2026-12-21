@@ -4,11 +4,13 @@
 #include <cuda_runtime.h>
 #include <stdint.h>
 
+#include "common/affine_group.cuh"
 #include "common/qmm_frag.cuh"
 
 namespace tf_lane_gemv {
 
 using namespace qmm_frag;
+using tf_common::affine_group;
 
 struct Part {
     const uint32_t* w;
@@ -152,7 +154,7 @@ __device__ __forceinline__ void gemv_items(const __nv_bfloat16* __restrict__ x, 
             const float bv[2] = {__low2float(b2), __high2float(b2)};
 #pragma unroll
             for (int e = 0; e < 4; ++e)
-                acc[j][e] = __fmaf_rn(xv[e >> 1], bv[e & 1], __fmaf_rn(d[j][e], sv[e & 1], acc[j][e]));
+                acc[j][e] = affine_group(acc[j][e], d[j][e], sv[e & 1], bv[e & 1], xv[e >> 1]);
         }
         after(it);
     }
