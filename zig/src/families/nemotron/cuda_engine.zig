@@ -255,7 +255,7 @@ pub const Engine = struct {
             content = null;
             try load_cache.finishAfter(.{ io, try x.finish() }, cuda.tp_watch.ready);
         } else load_cache.finish();
-        if (opts.graphs) try e.capture(mtp);
+        if (opts.graphs) try e.capture(e.w.mtp != null);
         e.heat_gate = heat.Gate.fromEnv() catch |err| {
             std.log.err("TF_HEAT_HIGH and TF_HEAT_LOW: both or neither, in degrees, with low at or under high", .{});
             return err;
