@@ -67,6 +67,35 @@ fn tileWeight(row_diag: ?[]const f32, tk: usize) f64 {
     return @max(sum / @as(f64, params.tile_dim), 1.0e-6);
 }
 
+fn refineQuadratic(gs: []const f32, mses: []const f64) f32 {
+    var best_i: usize = 0;
+    var best_m: f64 = std.math.inf(f64);
+    for (mses, 0..) |m, i| {
+        if (std.math.isFinite(m) and m < best_m) {
+            best_m = m;
+            best_i = i;
+        }
+    }
+    var best_g: f32 = gs[best_i];
+    if (best_i > 0 and best_i + 1 < gs.len) {
+        const g_l: f64 = gs[best_i - 1];
+        const g_0: f64 = gs[best_i];
+        const g_r: f64 = gs[best_i + 1];
+        const dl = g_0 - g_l;
+        const dr = g_r - g_0;
+        if (dl > 1.0e-4 and dr > 1.0e-4 and @abs(dl - dr) < 1.0e-3) {
+            const denom = mses[best_i - 1] - 2.0 * mses[best_i] + mses[best_i + 1];
+            if (std.math.isFinite(denom) and denom > 1.0e-18) {
+                const delta = 0.5 * (mses[best_i - 1] - mses[best_i + 1]) / denom;
+                if (std.math.isFinite(delta) and @abs(delta) <= 0.5) {
+                    best_g = @floatCast(std.math.clamp(g_0 + delta * dl, g_l, g_r));
+                }
+            }
+        }
+    }
+    return best_g;
+}
+
 /// Fast CUDA global trellis scale search with reusable buffers and optional Hessian-diagonal tile weighting.
 pub fn searchOptimalGScale(
     gpa: std.mem.Allocator,
@@ -141,8 +170,7 @@ pub fn searchOptimalGScale(
             try w.out_dev.?.downloadAsync(0, std.mem.sliceAsBytes(out_s), st.handle);
             try st.synchronize();
 
-            var best_g: f32 = scales[0];
-            var best_mse: f64 = std.math.inf(f64);
+            var mses: [7]f64 = @splat(std.math.inf(f64));
             for (scales, 0..) |g, idx| {
                 const inv_g: f64 = 1.0 / @as(f64, g);
                 const q_s = out_s[idx * se ..][0..se];
@@ -159,6 +187,12 @@ pub fn searchOptimalGScale(
                     }
                     mse += tw[ti] * t_err;
                 }
+                mses[idx] = mse;
+            }
+            if (scales.len == 5) return refineQuadratic(scales, mses[0..scales.len]);
+            var best_g: f32 = scales[0];
+            var best_mse: f64 = std.math.inf(f64);
+            for (scales, mses[0..scales.len]) |g, mse| {
                 if (mse < best_mse) {
                     best_mse = mse;
                     best_g = g;
@@ -311,10 +345,11 @@ pub fn searchOptimalGScalePerGroup(
 
         for (0..g_cnt) |gi| {
             const g_center = out_scales[g0 + gi];
-            var best_g: f32 = g_center;
-            var best_mse: f64 = std.math.inf(f64);
+            var gs: [5]f32 = undefined;
+            var mses: [5]f64 = undefined;
             for (fine_off, 0..) |delta, idx| {
                 const g = @max(@as(f32, 0.55), g_center + delta);
+                gs[idx] = g;
                 const inv_g: f64 = 1.0 / @as(f64, g);
                 const q_s = out_f[idx * strip_elems ..][0..strip_elems];
                 var mse: f64 = 0.0;
@@ -331,12 +366,9 @@ pub fn searchOptimalGScalePerGroup(
                     }
                     mse += tile_w[ti] * t_err;
                 }
-                if (mse < best_mse) {
-                    best_mse = mse;
-                    best_g = g;
-                }
+                mses[idx] = mse;
             }
-            out_scales[g0 + gi] = best_g;
+            out_scales[g0 + gi] = refineQuadratic(&gs, &mses);
         }
     }
 }

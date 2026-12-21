@@ -62,7 +62,7 @@ pub fn predBytesPerStep(width: params.Width, fast_sram: bool) usize {
 
 pub fn hasBeam(halves: u16) bool {
     return switch (halves) {
-        4, 5, 6, 7, 8, 10 => true,
+        4, 5, 6, 7 => true,
         else => false,
     };
 }
@@ -71,9 +71,13 @@ fn sramSharedBytes(halves: u16) u32 {
     if ((halves & 1) == 0) {
         const k: u6 = @intCast(halves >> 1);
         const q: u32 = @as(u32, 1) << @intCast(16 - k);
-        if (k <= 4) {
+        if (k <= 3) {
             const swiz = q + (q >> 8);
             return std.mem.alignForward(u32, swiz * 2, 16);
+        }
+        if (k == 4) {
+            const swiz = q + (q >> 8);
+            return std.mem.alignForward(u32, swiz * 4, 16);
         }
         return q * 4;
     }
@@ -174,8 +178,6 @@ pub fn launchViterbi(
             5 => pipes.beam_h5,
             6 => pipes.beam_h6,
             7 => pipes.beam_h7,
-            8 => pipes.beam_h8,
-            10 => pipes.beam_h10,
             else => unreachable,
         };
         try cuda.launch.launch(func, .{ .grid = .{ .x = vargs.batch_tiles }, .block = .{ .x = 256 } }, stream, &args);
