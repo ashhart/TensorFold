@@ -22,6 +22,8 @@ pub const Offer = struct {
     ocr: ?api.ocr.Ocr = null,
     /// The family's own store; null whenever its cache is off (no budget or no slots).
     cache: ?*api.prompt_cache.Store = null,
+    /// True when the family runs an internal prefix cache (radix/paged) without exposing `LaneHost.cache`.
+    prompt_cache: bool = false,
     cache_capacity: ?api.PromptCacheCapacity = null,
     warm_turns: bool = false,
     /// The family's frame word for an image prompt, in its cache key (LaneHost.frame_key).
@@ -38,7 +40,7 @@ test "an empty offer is text only with the host's defaults" {
     const std = @import("std");
     const o: Offer = .{};
     try std.testing.expect(o.text_generation and o.embeddings == null and !o.decides and o.rerank == null and o.readouts == null and o.window == null);
-    try std.testing.expect(o.vision == null and o.cache == null and o.cache_capacity == null and !o.warm_turns);
+    try std.testing.expect(o.vision == null and o.cache == null and !o.prompt_cache and o.cache_capacity == null and !o.warm_turns);
     try std.testing.expect(o.frame_key == null and o.thinking_budget == null and o.on_thread == null and o.policy == null);
     try std.testing.expect(o.ocr == null);
 }

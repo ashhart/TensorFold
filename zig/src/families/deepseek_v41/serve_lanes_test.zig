@@ -225,3 +225,18 @@ test "the logprobs capability follows scored_prompt, as serve_lanes publishes it
     _ = try with.scoredPrompt(0, &.{ 1, 2 }, null, 0, 20, &row, false);
     try std.testing.expectError(error.LogprobsUnsupported, without.scoredPrompt(0, &.{1}, null, 0, 20, &row, false));
 }
+
+test "serve lanes: Info.prompt_cache follows Model.prompt_cache" {
+    const t = std.testing;
+    var cached_model = try TwinModel.open(2);
+    cached_model.prompt_cache = true;
+    const cached = try serve_lanes.Served.open(gpa, io, cached_model, ".", null);
+    defer serve_lanes.Served.close(cached);
+    try t.expect(cached.engine().info().prompt_cache);
+
+    var uncached_model = try TwinModel.open(2);
+    uncached_model.prompt_cache = false;
+    const uncached = try serve_lanes.Served.open(gpa, io, uncached_model, ".", null);
+    defer serve_lanes.Served.close(uncached);
+    try t.expect(!uncached.engine().info().prompt_cache);
+}

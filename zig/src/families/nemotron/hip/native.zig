@@ -2,6 +2,7 @@
 const std = @import("std");
 const hip = @import("hip");
 const lanes = @import("lanes");
+const serve = @import("hip_serve");
 const core = @import("core");
 const living = @import("../living.zig");
 const admit = @import("admit.zig");
@@ -42,6 +43,7 @@ pub const Loaded = struct {
     deinit: *const fn (*anyopaque) void,
     streams: usize,
     startup: []const u8,
+    offer: serve.Offer = .{},
 };
 
 pub const Refused = admit.Refused;
@@ -337,6 +339,7 @@ pub fn open(
         .deinit = release,
         .streams = p.streams,
         .startup = p.startup,
+        .offer = .{ .prompt_cache = p.cache.pages > 0 and p.cache.snaps > 0 },
     };
 }
 
