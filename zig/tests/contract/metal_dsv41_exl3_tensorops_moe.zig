@@ -347,16 +347,16 @@ pub const Proj = struct {
     }
 
     fn runFast(p: *Proj) !void {
+        const fp = if (p.pipes.fast) |*q| q else return error.FastPipelinesMissing;
         const pass = p.rrig.begin();
         for (p.ref_backing.items) |b| pass.e.useResource(b, mtl.ResourceUsage.read);
-        const fp = if (p.pipes.fast) |*q| q else return error.FastPipelinesMissing;
         const t: lane.ExpertTables = .{
             .gate = .{ .buf = p.ref_descs.buf, .off = p.ref_descs.off },
             .up = .{ .buf = p.ref_descs.buf, .off = p.ref_descs.off + experts * @sizeOf(ex.ExpertDescriptor) },
             .down = .{ .buf = p.ref_descs.buf, .off = p.ref_descs.off + 2 * experts * @sizeOf(ex.ExpertDescriptor) },
             .count = @as(u32, experts),
         };
-        try lane.expertsFast(fp, pass.e, .{ .buf = p.r_x.buf, .off = p.r_x.off }, t, .{ .buf = p.r_picks.buf, .off = p.r_picks.off }, .{ .buf = p.r_wts.buf, .off = p.r_wts.off }, .{ .buf = p.r_shared.buf, .off = p.r_shared.off }, .{ .buf = p.r_y.buf, .off = p.r_y.off }, .{ .buf = p.r_scratch.buf, .off = p.r_scratch.off }, @intCast(p.shape.rows), @intCast(p.shape.k), @intCast(p.shape.n), picks, 10.0, true);
+        lane.expertsFast(fp, pass.e, .{ .buf = p.r_x.buf, .off = p.r_x.off }, t, .{ .buf = p.r_picks.buf, .off = p.r_picks.off }, .{ .buf = p.r_wts.buf, .off = p.r_wts.off }, .{ .buf = p.r_shared.buf, .off = p.r_shared.off }, .{ .buf = p.r_y.buf, .off = p.r_y.off }, .{ .buf = p.r_scratch.buf, .off = p.r_scratch.off }, @intCast(p.shape.rows), @intCast(p.shape.k), @intCast(p.shape.n), picks, 10.0, true) catch |err| return p.rrig.cancel(pass, err);
         try p.rrig.finish(pass);
     }
 
@@ -374,8 +374,8 @@ pub const Proj = struct {
         const pass = p.rig.begin();
         for (p.backing.items) |b| pass.e.useResource(b, mtl.ResourceUsage.read);
         if (s.rows < 16) {
-            const mp = p.pipes.tensorops_moe orelse return error.TensorOpsMoEMissing;
-            try moe.encodeLaunch(&mp, pass.e, p.descView(p.descs, 0), p.descView(p.descs, 1), p.descView(p.descs, 2), view(p.picks_ref), view(p.wts_ref), view(p.shared), view(p.x), view(p.act), view(p.eout), view(p.y), .{
+            const mp = p.pipes.tensorops_moe orelse return p.rig.cancel(pass, error.TensorOpsMoEMissing);
+            moe.encodeLaunch(&mp, pass.e, p.descView(p.descs, 0), p.descView(p.descs, 1), p.descView(p.descs, 2), view(p.picks_ref), view(p.wts_ref), view(p.shared), view(p.x), view(p.act), view(p.eout), view(p.y), .{
                 .scratch = p.scratch_capacity,
                 .rows = @intCast(s.rows),
                 .experts = experts,
@@ -384,8 +384,8 @@ pub const Proj = struct {
                 .width = @intCast(s.n),
                 .limit = 10.0,
                 .has_shared = true,
-            });
-        } else if (!try p.tensorCall(pass.e, @intCast(s.rows), @intCast(s.k), @intCast(s.n))) return error.TensorPathRefused;
+            }) catch |err| return p.rig.cancel(pass, err);
+        } else if (!(p.tensorCall(pass.e, @intCast(s.rows), @intCast(s.k), @intCast(s.n)) catch |err| return p.rig.cancel(pass, err))) return p.rig.cancel(pass, error.TensorPathRefused);
         try p.rig.finish(pass);
         if (p.v.mode == .guard_control) p.shared_scratch.?.scratch.buf.contents()[p.shared_scratch.?.scratch.meta.off] ^= 1;
         try p.runFast();

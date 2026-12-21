@@ -115,6 +115,13 @@ pub const Rig = struct {
             return error.GpuFailed;
         }
     }
+
+    /// Ends a pass whose encoding failed and returns its error: Metal aborts on an encoder released unended.
+    pub fn cancel(_: *Rig, p: Pass, err: anytype) @TypeOf(err) {
+        p.e.end();
+        p.pool.pop();
+        return err;
+    }
 };
 
 /// A pipeline's bytes of static threadgroup memory, from Metal's own reflection.
