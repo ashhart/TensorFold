@@ -168,11 +168,11 @@ fn scale(a: std.mem.Allocator, ck: *checkpoint.Checkpoint, prefix: []const u8, n
         const packed_full = try std.mem.concat(a, u8, &.{ prefix, ".", packed_name });
         if (!ck.has(packed_full)) return error.Refuse;
         const p = try ck.get(packed_full);
-        if (p.dtype != .i16 or p.numel() != packed_len) return error.Refuse;
+        if (!p.is(.i16, &.{packed_len})) return error.Refuse;
         return .words;
     }
     const t = try ck.get(full);
-    if (t.dtype != .f16 or t.numel() != len) return error.Refuse;
+    if (!t.is(.f16, &.{len})) return error.Refuse;
     return .f16;
 }
 
@@ -292,6 +292,44 @@ test "packed sign planes the scan admits load as the parts" {
     try std.testing.expectEqual(@as(usize, 128), p.trellis.dim(0) * 16);
     try std.testing.expect(p.suh_packed);
     try std.testing.expectEqual(@as(usize, 8), p.svh.numel());
+}
+
+test "scan requires vector shapes for EXL3 scales, packed signs and bias" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(dir);
+
+    // Each malformed group has one matrix with exactly as many elements as the required vector.
+    const header =
+        \\{"ok.trellis":{"dtype":"I16","shape":[8,8,32],"data_offsets":[0,4096]},
+        \\"ok.suh":{"dtype":"F16","shape":[128],"data_offsets":[4096,4352]},
+        \\"ok.svh":{"dtype":"F16","shape":[128],"data_offsets":[4352,4608]},
+        \\"ok.bias":{"dtype":"F16","shape":[128],"data_offsets":[4608,4864]},
+        \\"scale.trellis":{"dtype":"I16","shape":[8,8,32],"data_offsets":[4864,8960]},
+        \\"scale.suh":{"dtype":"F16","shape":[8,16],"data_offsets":[8960,9216]},
+        \\"scale.svh":{"dtype":"F16","shape":[128],"data_offsets":[9216,9472]},
+        \\"sign.trellis":{"dtype":"I16","shape":[8,8,32],"data_offsets":[9472,13568]},
+        \\"sign.su":{"dtype":"I16","shape":[8],"data_offsets":[13568,13584]},
+        \\"sign.sv":{"dtype":"I16","shape":[2,4],"data_offsets":[13584,13600]},
+        \\"bias.trellis":{"dtype":"I16","shape":[8,8,32],"data_offsets":[13600,17696]},
+        \\"bias.suh":{"dtype":"F16","shape":[128],"data_offsets":[17696,17952]},
+        \\"bias.svh":{"dtype":"F16","shape":[128],"data_offsets":[17952,18208]},
+        \\"bias.bias":{"dtype":"F16","shape":[8,16],"data_offsets":[18208,18464]}}
+    ;
+    var file: [8 + header.len + 18464]u8 = @splat(0);
+    std.mem.writeInt(u64, file[0..8], header.len, .little);
+    @memcpy(file[8..][0..header.len], header);
+    try tmp.dir.writeFile(io, .{ .sub_path = "model.safetensors", .data = &file });
+
+    var s = try scan(a, io, dir);
+    defer s.deinit();
+    try std.testing.expectEqual(@as(usize, 3), s.bad);
+    try std.testing.expectEqual(@as(usize, 1), s.groups.len);
+    try std.testing.expectEqualStrings("ok", s.groups[0].prefix);
+    try std.testing.expect(s.groups[0].bias);
 }
 
 test "a group holding both codebooks' markers is refused" {
