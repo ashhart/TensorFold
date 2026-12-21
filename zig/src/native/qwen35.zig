@@ -158,7 +158,10 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
     // TF_QWEN35_METAL_KV_PAGES: the page plan sets the streams; otherwise each stream's whole cache is admitted at load
     const paged = try pagesOn();
     const share_bytes = try model.shareCacheBytes();
-    const served: u32 = if (paged) o.lanes else try metal_admit.streams(a, "qwen3.5", q.state.cacheBytes(@intCast(window)), metal_admit.room(model.device) -| share_bytes, o, @intCast(window), problem) orelse {
+    const stream_bytes = q.state.cacheBytes(@intCast(window));
+    const left = metal_admit.room(model.device) -| share_bytes;
+    const stream_left = cache_fit.automaticStreamRoom(left, stream_bytes, 0, o);
+    const served: u32 = if (paged) o.lanes else try metal_admit.streams(a, "qwen3.5", stream_bytes, stream_left, o, @intCast(window), problem) orelse {
         h.metal.deinit();
         model.deinit();
         gpa.destroy(h);
@@ -182,13 +185,14 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
     h.host = api.LaneHost.init(gpa, io, &h.core, .{ .lanes = served, .context_window = @intCast(window), .prefill_step = chunk_u32, .decode_share = o.decode_share, .structures = true, .witness = metal_witness.source(bound) });
     h.host.memory = .{ .ctx = h, .read = readMemory };
     h.cache = null;
-    if (o.prompt_cache_gib) |budget_gib| {
+    {
         var why: []const u8 = "";
         const later = @as(u64, h.metal.options.streams) * if (paged)
             q.state.pagedLayout().fixed_bytes
         else
-            q.state.cacheBytes(@intCast(window));
-        const plan = cache_fit.budgetBeside(budget_gib, o.prompt_cache_over_cap, 0, later, a, &why, "") catch |err| {
+            stream_bytes;
+        const spare = model.device.maxWorkingSet() -| model.device.allocated() -| cache_fit.MARGIN;
+        const plan = planCache(o, spare, later, a, &why) catch |err| {
             if (err == error.CacheOverCap) problem.* = why;
             return err;
         };
@@ -222,4 +226,42 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
     h.witness = bound;
     if (bound) |w| w.adopted = true;
     return .{ .engine = h.host.engine(), .close = Host.close, .ctx = h };
+}
+
+/// Default or --prompt-cache-gib plan beside Qwen3.5-2B's streams; null auto-sizes under the 70% cap, 0 opts out.
+pub fn planCache(o: api.Open, spare: u64, later: u64, a: std.mem.Allocator, why: *[]const u8) !api.PromptCachePlan {
+    return cache_fit.budgetBeside(o.prompt_cache_gib, o.prompt_cache_over_cap, spare, later, a, why, "");
+}
+
+test "qwen3.5 Metal prompt cache: default enables auto-sized budget, 0 opts out, automatic --parallel leaves room" {
+    const a = std.testing.allocator;
+    const g = cache_fit.GiB;
+    const stream_bytes = 512 << 20; // ~0.5 GiB per stream
+    const auto_open: api.Open = .{ .dir = "", .model_type = "qwen3_5", .lanes = 64 };
+    var why: []const u8 = "";
+
+    // Default (o.prompt_cache_gib == null) must produce a positive auto-sized budget when memory permits.
+    const default_plan = try planCache(auto_open, 12 * g, 2 * g, a, &why);
+    try std.testing.expect(default_plan.budget_bytes > 0);
+    try std.testing.expect(!default_plan.explicit_budget);
+
+    // Explicit --prompt-cache-gib 0 cleanly opts out.
+    var off_open = auto_open;
+    off_open.prompt_cache_gib = 0;
+    const off_plan = try planCache(off_open, 12 * g, 2 * g, a, &why);
+    try std.testing.expectEqual(@as(u64, 0), off_plan.budget_bytes);
+    try std.testing.expect(off_plan.explicit_budget);
+
+    // Automatic --parallel reserves cache room past one stream, while --prompt-cache-gib 0 keeps full room.
+    const left: u64 = 32 * g;
+    const room_auto = cache_fit.automaticStreamRoom(left, stream_bytes, 0, auto_open);
+    const room_off = cache_fit.automaticStreamRoom(left, stream_bytes, 0, off_open);
+    try std.testing.expect(room_auto < room_off);
+    try std.testing.expectEqual(left, room_off);
+    try std.testing.expect(room_auto >= stream_bytes);
+
+    // Under the 70% RAM rule on a 24 GiB unified machine, default stays positive and safe below cap.
+    const fit24 = try cache_fit.fit(24 * g, 4 * g, null, false);
+    try std.testing.expect(fit24.budget > 0 and fit24.budget <= fit24.room);
+    try std.testing.expectEqual(@as(u64, 0), (try cache_fit.fit(24 * g, 4 * g, 0, false)).budget);
 }
