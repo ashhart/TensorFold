@@ -5,6 +5,8 @@ Every environment variable the engine's Zig source reads, where it is read, and 
 
 `TF_DSV41_FORESPARK` uses a strict `0`/`1` contract in the DeepSeek draft-settings reader. Unset is off; blank, padded and word values are refused. Its joint-round scope is described in [Environment validation](environment.md).
 
+[Linux OOM victim preference](linux-oom-score-adj.md) documents `TF_OOM_SCORE_ADJ` and its default-off startup policy.
+
 ## How the list stays complete
 
 `python3 tools/zig/env_names.py` rebuilds the list from the source and fails when this page disagrees with it. It finds
@@ -560,6 +562,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_DSV41_ROUTER_GROUP_ROT` | tool, test | other |
 | `TF_KV_COMPRESS_LOSSLESS` | release, tool, test | other |
 | `TF_NEMOCHONK_MOE_COMPACT` | release, tool | other |
+| `TF_OOM_SCORE_ADJ` | release, tool, test | writes |
 
 `TF_DSV41_PREPARED_ONLY=1` boots CUDA from verified prepared images and stored checkpoint metadata.
 It defaults to `0`. `TF_DSV41_PREPARED_KEY` selects one 64-digit hexadecimal folder key; without it exactly one

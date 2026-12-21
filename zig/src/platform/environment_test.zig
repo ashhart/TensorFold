@@ -19,7 +19,16 @@ test "environment: every strict reader refuses bad text before opening a model, 
     for (e.rules) |r| {
         try t.expectEqual(@as(?u64, null), try e.parse(r.name, null));
         if (r.word_fallback != null) continue;
-        const bad: []const []const u8 = if (r.kind == .path) &.{ "key\nfile", "key\x1b[2Kfile", "\x7f" } else if (r.kind == .names) &.{ "a,b,c", ",", "1\nwrong" } else if (e.isReal(r.kind)) &.{ "typo", "nan", "-inf", "1\nwrong" } else &.{ "typo", "-1", "18446744073709551616", "1\nwrong" };
+        const bad: []const []const u8 = if (r.kind == .path)
+            &.{ "key\nfile", "key\x1b[2Kfile", "\x7f" }
+        else if (r.kind == .names)
+            &.{ "a,b,c", ",", "1\nwrong" }
+        else if (r.kind == .oom_score)
+            &.{ "typo", "-1001", "1001", "+500", "500 " }
+        else if (e.isReal(r.kind))
+            &.{ "typo", "nan", "-inf", "1\nwrong" }
+        else
+            &.{ "typo", "-1", "18446744073709551616", "1\nwrong" };
         for (bad) |raw| {
             try t.expectError(error.InvalidEnvironment, e.parse(r.name, raw));
             const why = (try e.refusal(a, Env{ .name = r.name, .raw = raw }, all)).?;
@@ -556,4 +565,12 @@ test "environment: the Qwen CUDA anchor and inline switches are exactly 0 or 1 a
             try t.expect(std.mem.startsWith(u8, why, name));
         }
     }
+}
+
+test "environment: signed OOM score values decode without changing the default" {
+    try t.expectEqual(@as(?i16, null), try e.value(?i16, "TF_OOM_SCORE_ADJ", null, null));
+    try t.expectEqual(@as(?i16, null), try e.value(?i16, "TF_OOM_SCORE_ADJ", "", null));
+    try t.expectEqual(@as(?i16, -1000), try e.value(?i16, "TF_OOM_SCORE_ADJ", "-1000", null));
+    try t.expectEqual(@as(?i16, 0), try e.value(?i16, "TF_OOM_SCORE_ADJ", "0", null));
+    try t.expectEqual(@as(?i16, 1000), try e.value(?i16, "TF_OOM_SCORE_ADJ", "1000", null));
 }
