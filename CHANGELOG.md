@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Speculation / ANE: add UCB1 speculative arbiter with atomic exclusive bandit persistence and ANE advisor host tests
+
 - Core scheduler & governor: add async prefix hashing, Little's-law tuner, cooperative P0 slot preemption, and exact rapid-drop memory governor
 
 - Prefix cache: enable default-on auto-sized prefix caching across standalone Qwen4, Day-0, mlx_tf, and vulkan_tf engines
