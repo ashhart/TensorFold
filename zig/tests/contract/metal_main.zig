@@ -567,6 +567,8 @@ pub fn main(init: std.process.Init) !u8 {
     defer mlx_tf_tfq5_moe.destroy();
     const mg_exl3 = try @import("metal_muse_glimmer_exl3.zig").Suite.create(a, device, queue, &kernels, o.only);
     defer mg_exl3.destroy();
+    const nc_wide = try @import("metal_nemochonk_wide.zig").Suite.create(a, device, queue, &kernels, o.only);
+    defer nc_wide.destroy();
     try @import("metal_selection.zig").validate(o.only, kernels.items);
     var t: g.Tally = .{};
     const t0 = std.Io.Clock.awake.now(init.io);
@@ -584,16 +586,14 @@ pub fn main(init: std.process.Init) !u8 {
         try inkling2_suites.slidingZeroUlp(o.seed, o.only);
         try @import("metal_tfq5_moe_checks.zig").gates(mlx_tf_tfq5_moe, o.seed);
         try @import("metal_gemma4_fuse_rows.zig").gates(a, device, queue, o.only, o.seed, &t);
+        t.failed += try nc_wide.checkLayouts(o.seed);
     }
     const t1 = std.Io.Clock.awake.now(init.io);
     var lim: usize = 0;
     if (o.limits) lim = try @import("metal_limits_all.zig").gate(a, init.io, device, o.offline, o.only);
     const t2 = std.Io.Clock.awake.now(init.io);
-    const ms = struct {
-        fn of(x: std.Io.Timestamp, y: std.Io.Timestamp) i64 {
-            return @intCast(@divTrunc(x.durationTo(y).toNanoseconds(), std.time.ns_per_ms));
-        }
-    };
-    std.debug.print("SUMMARY {d} kernels: {d} pass gates 1-4, {d} fail, {d} known findings; {d} controls: {d} red as planted, {d} missed; {d} limit problems; gates {d} ms, limits {d} ms\n", .{ t.kernels, t.passed, t.failed, t.known, t.controls, t.caught, t.missed, lim, ms.of(t0, t1), ms.of(t1, t2) });
+    const g_ms: i64 = @intCast(@divTrunc(t0.durationTo(t1).toNanoseconds(), std.time.ns_per_ms));
+    const l_ms: i64 = @intCast(@divTrunc(t1.durationTo(t2).toNanoseconds(), std.time.ns_per_ms));
+    std.debug.print("SUMMARY {d} kernels: {d} pass gates 1-4, {d} fail, {d} known findings; {d} controls: {d} red as planted, {d} missed; {d} limit problems; gates {d} ms, limits {d} ms\n", .{ t.kernels, t.passed, t.failed, t.known, t.controls, t.caught, t.missed, lim, g_ms, l_ms });
     return if (t.problems() + lim == 0) 0 else 1;
 }

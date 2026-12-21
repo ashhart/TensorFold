@@ -11,6 +11,11 @@ const pagedLaunch = @import("metal_launch_helpers.zig").pagedLaunch;
 
 /// These families' launch sources, or null when the name belongs to another resolver.
 pub fn launchOf(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch, fun: []const u8, comptime assemble: bool) !?Launch {
+    if (std.mem.startsWith(u8, d.name, "nemochonk wide ")) {
+        if (!assemble) return @as(Launch, undefined);
+        const body = try @import("nemochonk_wide_sources").standalone(a);
+        return .{ .decl = d, .function = fun, .here = body, .pre_m5 = body };
+    }
     if (std.mem.startsWith(u8, d.name, "metal inkling2 vision ")) {
         if (!assemble) return @as(Launch, undefined);
         const raw = @import("inkling2_metal").vision;
