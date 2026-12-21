@@ -17,7 +17,13 @@ pub fn add(s: *Set, device: mtl.Device) !void {
     try s.rawFrom("deepseek-v41", "experts", &.{ ks.experts_kimi, ks.experts }, try @import("../src/families/deepseek_v41/metal/experts.zig").source(s.a, "", &.{}));
     try s.rawFrom("deepseek-v41", "expert-mma", &.{ ks.experts_kimi, ks.experts, ks.xmma }, try xm.source(s.a, "", &.{}, false));
     if (expertUnits(device)) try s.rawFrom("deepseek-v41", "expert-mma-units", &.{ ks.experts_kimi, ks.experts, ks.xmma, ks.xunits }, try xm.source(s.a, "", &.{}, true));
-    if (device.tensorUnits()) try s.raw("deepseek-v41", "csa2_nax", ks.csa2_nax);
+    if (device.tensorUnits()) {
+        try s.raw("deepseek-v41", "csa2_nax", ks.csa2_nax);
+        try s.raw("deepseek-v41", "xnax", ks.xnax);
+        try s.raw("deepseek-v41", "xdec", ks.xdec);
+        try s.raw("deepseek-v41", "fp8_nax_dec", ks.fp8_nax_dec);
+        try s.raw("deepseek-v41", "mv_nax", ks.mv_nax);
+    }
     try s.raw("deepseek-v41", "tfq6", ks.tfq6);
     for ([_][2]u32{ .{ 256, 8 }, .{ 128, 4 } }) |shape|
         try s.rawFrom("deepseek-v41", "route", &.{ks.route}, try @import("../src/families/deepseek_v41/metal/pipelines.zig").routeSource(s.a, shape[0], shape[1]));
