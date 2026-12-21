@@ -13,13 +13,15 @@ const Snapshot = struct {
     entries: std.ArrayList(*const pc.Entry) = .empty,
     promised: reserve.Room = .{},
     replacement: ?u32 = null,
+    warming: ?*const Job = null,
+    at: u32 = 0,
 
-    fn init(h: *LaneHost, current: *Job, replacement: ?u32) !Snapshot {
+    fn init(h: *LaneHost, current: *Job, replacement: ?u32, at: u32) !Snapshot {
         if (@import("builtin").is_test and fail_snapshots > 0) { // a test's injected copy failure
             fail_snapshots -= 1;
             return error.OutOfMemory;
         }
-        var out: Snapshot = .{ .replacement = replacement };
+        var out: Snapshot = .{ .replacement = replacement, .warming = if (warm.isWarm(current)) current else null, .at = at };
         errdefer out.entries.deinit(h.gpa);
         h.lock();
         defer h.unlock();
@@ -53,6 +55,8 @@ const Snapshot = struct {
 
     fn needed(ptr: *anyopaque, e: *const pc.Entry) bool {
         const snapshot: *const Snapshot = @ptrCast(@alignCast(ptr));
+        // Idle work may deepen its own turn, but cannot displace another retained request.
+        if (snapshot.warming) |job| if (!replaceable(job, e, snapshot.at)) return true;
         return std.mem.indexOfScalar(*const pc.Entry, snapshot.entries.items, e) != null;
     }
 
@@ -61,9 +65,19 @@ const Snapshot = struct {
     }
 };
 
+fn replaceable(job: *const Job, e: *const pc.Entry, at: u32) bool {
+    const r = job.request;
+    const key = job.cacheKey();
+    return e.at < at and e.salt == r.cacheSalt() and e.image_frame == job.frame and
+        (e.last.len <= r.bornLen() or std.mem.eql(u32, e.last, key)) and
+        @import("prompt_cache_policy.zig").own(e, null, key) and
+        @import("cache_modes.zig").equal(e.decode_spans, job.host.spans(r), e.at) and
+        media.equal(e.images, r.images, r.audios, @intCast(e.tokens.len));
+}
+
 pub fn lookup(h: *LaneHost, job: *Job) !pc.Lookup {
     const store = h.cache.?;
-    var snapshot = try Snapshot.init(h, job, null);
+    var snapshot = try Snapshot.init(h, job, null, @intCast(job.request.prompt.len));
     defer snapshot.entries.deinit(h.gpa);
     const before = store.reservation_guard;
     store.reservation_guard = snapshot.guard();
@@ -133,7 +147,7 @@ fn keepAt(h: *LaneHost, job: *Job, stream: *anyopaque, at: u32, cancelled: bool,
     const previous_gen = store.request_gen;
     store.request_gen = job.request_gen;
     defer store.request_gen = previous_gen;
-    var snapshot = Snapshot.init(h, job, if (handoff) at else null) catch {
+    var snapshot = Snapshot.init(h, job, if (handoff) at else null, at) catch {
         job.cache_promise = .{};
         store.counts.failed += 1;
         pc.note("keeping {d} tokens failed (OutOfMemory); queue protection could not be copied", .{at});
@@ -146,8 +160,9 @@ fn keepAt(h: *LaneHost, job: *Job, stream: *anyopaque, at: u32, cancelled: bool,
     const keep_others = store.keep_others;
     store.keep_others = keep_others or handoff;
     defer store.keep_others = keep_others;
-    const planned = cancelled or handoff or std.mem.indexOfScalar(u32, job.marks, at) != null;
-    if (cancelled) {
+    const planned = cancelled or handoff or std.mem.indexOfScalar(u32, job.marks, at) != null or
+        (warm.isWarm(job) and at == job.request.prompt.len);
+    if (cancelled or warm.isWarm(job)) {
         const bytes = store.family.vtable.bytes(store.family.ptr, at);
         const can = reserve.evictable(store, null, job.cacheKey());
         const held = store.held +| if (store.family.vtable.trim == null) store.spare() else 0;
