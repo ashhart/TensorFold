@@ -242,6 +242,24 @@ test "protocol 2: a protocol 1 decoder refuses the export by its header" {
 
 test "protocol 2: a hybrid state crosses the link a part or a page row a frame, and lands byte for byte" {
     const hx = fabric.hybrid_export;
+    const Receiver = struct {
+        landing: hx.Landing,
+        reserved: bool = false,
+        refuse_reservation: bool = false,
+
+        fn prepare(ptr: *anyopaque, m: manifest.Manifest) decoder.Error!void {
+            const s: *@This() = @ptrCast(@alignCast(ptr));
+            s.landing.plan.checkManifest(m) catch return error.Mismatch;
+            if (s.refuse_reservation) return error.DestinationUnavailable;
+            s.reserved = true;
+        }
+
+        fn put(ptr: *anyopaque, layer: *const manifest.Layer, at: u64, rows: u64, bytes: []const u8) anyerror!void {
+            const s: *@This() = @ptrCast(@alignCast(ptr));
+            if (!s.reserved) return error.UnreservedFixture;
+            try s.landing.put(layer, at, rows, bytes);
+        }
+    };
     const plan: hx.Plan = .{ // six linear and two attention layers; 2048 tokens in page rows of 16
         .g = .{ .linear = 6, .attention = 2, .rec_bytes = 8 * 16 * 16 * 4, .conv_bytes = 3 * 96 * 2, .kv_heads = 4, .row_bytes = 256 * 2 },
         .s = .{ .rec = .{ 8, 16, 16 }, .conv = .{ 3, 96 }, .head_dim = 256, .interval = 4 },
@@ -267,10 +285,6 @@ test "protocol 2: a hybrid state crosses the link a part or a page row a frame, 
     defer p.responder.deinit();
     var tokens: [2048]u32 = undefined;
     for (&tokens, 0..) |*t, i| t.* = @intCast(1000 + i);
-    const id: [16]u8 = @splat(0x2b);
-    var exp: producer.Export = .{ .handoff = id, .tokens = &tokens, .first_token = 0, .tokens_per_row = plan.block, .layers = built.layers, .sources = built.sources };
-    defer gpa.free(exp.frames);
-    try table.add(id, "req-h", .{ .ready = &exp });
     var stop: std.atomic.Value(bool) = .init(false);
     const daemons = try std.Thread.spawn(.{}, fabric.link_fake.Link.run, .{ &link, &stop });
     const service = try std.Thread.spawn(.{}, Producer.run, .{&p});
@@ -283,14 +297,34 @@ test "protocol 2: a hybrid state crosses the link a part or a page row a frame, 
     var client = try mailbox.Client.init(&mac, fabric.words.native, 5 * std.time.ns_per_s);
     var reason: decoder.Reason = .{};
     const landed = try a.alloc(u8, image.len);
-    @memset(landed, 0);
-    var landing: hx.Landing = .{ .plan = plan, .image = landed };
     const expect: decoder.Expect = .{ .model = "org/hybrid", .tokens = &tokens, .protocol = fabric.wire.recurrent_version };
-    const got = try decoder.pull(a, &client, id, expect, .{ .ptr = &landing, .put_fn = hx.Landing.putAny }, &reason);
-    try std.testing.expectEqual(@as(u64, 6 * 2 + 2 * 3), got.frames);
-    try std.testing.expect(landing.whole());
-    try std.testing.expectEqualSlices(u8, image, landed);
-    try std.testing.expectEqual(@as(?producer.Entry, null), table.get(id));
+    const tail = &built.layers[built.layers.len - 1];
+    const head_size = tail.head_size;
+    for ([_]enum { wrong_final_layer, no_destination, correct }{ .wrong_final_layer, .no_destination, .correct }, 0..) |mode, i| {
+        const id: [16]u8 = @splat(@intCast(0x2b + i));
+        tail.head_size = if (mode == .wrong_final_layer) head_size + 1 else head_size;
+        var exp: producer.Export = .{ .handoff = id, .tokens = &tokens, .first_token = 0, .tokens_per_row = plan.block, .layers = built.layers, .sources = built.sources };
+        defer gpa.free(exp.frames);
+        try table.add(id, "req-h", .{ .ready = &exp });
+        var receiver: Receiver = .{
+            .landing = .{ .plan = plan, .image = landed },
+            .refuse_reservation = mode == .no_destination,
+        };
+        const sink: decoder.Sink = .{ .ptr = &receiver, .prepare_fn = Receiver.prepare, .put_fn = Receiver.put };
+        const seq = client.seq;
+        const got = decoder.pull(a, &client, id, expect, sink, &reason);
+        if (mode == .correct) {
+            try std.testing.expectEqual(@as(u64, 6 * 2 + 2 * 3), (try got).frames);
+            try std.testing.expect(receiver.reserved and receiver.landing.whole());
+            try std.testing.expectEqualSlices(u8, image, landed);
+        } else {
+            try std.testing.expectError(if (mode == .wrong_final_layer) error.Mismatch else error.DestinationUnavailable, got);
+            try std.testing.expect(!receiver.reserved);
+            try std.testing.expectEqual(@as(u64, 0), receiver.landing.landed);
+            try std.testing.expectEqual(seq + 2, client.seq); // OPEN, CLOSE. No PULL.
+        }
+        try std.testing.expectEqual(@as(?producer.Entry, null), table.get(id));
+    }
 }
 
 test "a handoff waits for its export, then every frame lands byte for byte (direct replies)" {
@@ -532,9 +566,13 @@ test "remote prefix round trip excludes the trigger lookahead and refuses shifte
         }
         try std.testing.expectEqual(@as(usize, 33), trigger.offered);
         if (mode != .correct) try std.testing.expect(state.aborted and state.committed == null);
-        if (mode == .cross_backend or mode == .unknown_backend) {
+        if (mode != .correct) {
             try std.testing.expectEqual(@as(usize, 0), state.written);
             try std.testing.expectEqual(@as(?producer.Entry, null), table.get(trigger.exp.handoff));
+        }
+        if (mode == .moved_start) {
+            // A ready export requires just OPEN and CLOSE when the manifest's start is refused.
+            try std.testing.expectEqual(@as(u32, 2), client.seq);
         }
     };
 }

@@ -14,6 +14,32 @@ const trigger = @import("remote_trigger.zig");
 /// Tokens to an attention layer's page row in the hand-off; the GB10's export uses the same.
 pub const block: u32 = 16;
 
+/// Transfer staging owned by this pull. A state leaves staging only after all frames and CLOSE succeed.
+const Incoming = struct {
+    pull: *Pull,
+    plan: hx.Plan,
+    state: ?*q.snapshot.State = null,
+    landing: hx.Landing = undefined,
+
+    fn prepare(ptr: *anyopaque, m: fabric.manifest.Manifest) fabric.decoder.Error!void {
+        const x: *Incoming = @ptrCast(@alignCast(ptr));
+        if (x.pull.closing.load(.acquire)) return error.DestinationUnavailable;
+        x.plan.checkManifest(m) catch return error.Mismatch;
+        const st = q.snapshot.blank(x.pull.gpa, x.pull.runner, null, x.plan.at) catch return error.DestinationUnavailable;
+        x.state = st;
+        x.landing = .{ .plan = x.plan, .image = st.buf.contents()[0..@intCast(x.plan.g.bytes(x.plan.at))] };
+    }
+
+    fn put(ptr: *anyopaque, layer: *const fabric.manifest.Layer, at: u64, rows: u64, bytes: []const u8) anyerror!void {
+        const x: *Incoming = @ptrCast(@alignCast(ptr));
+        try x.landing.put(layer, at, rows, bytes);
+    }
+
+    fn deinit(x: *Incoming) void {
+        if (x.state) |st| q.snapshot.drop(x.pull.gpa, st);
+    }
+};
+
 /// The lane host's remote source: one pull at a time over its link, each into a blank state of this runner's shape.
 pub const Pull = struct {
     gpa: std.mem.Allocator,
@@ -52,15 +78,16 @@ pub const Pull = struct {
         try plan.check();
         if (q.snapshot.slotBytes(p.runner, null, at) != hs.qwen27.bytes(at)) return error.HybridGeometryDiffers;
         const t0 = fabric.words.nowNs();
-        const st = try q.snapshot.blank(p.gpa, p.runner, null, at);
-        errdefer q.snapshot.drop(p.gpa, st);
-        var landing: hx.Landing = .{ .plan = plan, .image = st.buf.contents()[0..@intCast(hs.qwen27.bytes(at))] };
-        src.fill(prompt, offer, .{ .ptr = &landing, .put_fn = hx.Landing.putAny, .commit_fn = committed, .abort_fn = aborted }) catch |err| {
+        var incoming: Incoming = .{ .pull = p, .plan = plan };
+        defer incoming.deinit();
+        src.fill(prompt, offer, .{ .ptr = &incoming, .prepare_fn = Incoming.prepare, .put_fn = Incoming.put, .commit_fn = committed, .abort_fn = aborted }) catch |err| {
             if (err == error.Refused and p.remote.reason.len > 0) std.log.warn("remote prefill: the GB10 refused ({s})", .{p.remote.reason.text()});
             p.settle(err);
             return err;
         };
-        if (!landing.whole()) return error.PartialState;
+        const st = incoming.state orelse return error.PartialState;
+        if (!incoming.landing.whole()) return error.PartialState;
+        incoming.state = null;
         p.pulls += 1;
         p.ns += fabric.words.nowNs() - t0;
         return .{ .saved = st, .at = at };
@@ -90,8 +117,8 @@ pub const Pull = struct {
         q.snapshot.drop(p.gpa, @ptrCast(@alignCast(saved)));
     }
 
-    fn committed(_: *anyopaque, _: u64, _: ps.Provenance) void {} // landing.whole() is the check, after fill
-    fn aborted(_: *anyopaque) void {} // the caller drops the blank state
+    fn committed(_: *anyopaque, _: u64, _: ps.Provenance) void {} // the receiver checks landing.whole after CLOSE
+    fn aborted(_: *anyopaque) void {} // the receiver's defer releases the private image
 };
 
 /// What serve refuses before loading: one flag without the other, another model, or a drafter (no taps come across).
