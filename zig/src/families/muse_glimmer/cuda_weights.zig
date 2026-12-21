@@ -152,7 +152,7 @@ pub fn load(
     dir: []const u8,
     vision: bool,
 ) !Weights {
-    return loadEx(gpa, io, d, null, null, null, dir, vision);
+    return loadEx(gpa, io, d, null, null, null, .{}, dir, vision);
 }
 
 /// Load verbatim BF16/FP16, Meta fractional_q4, ModelOpt NVFP4, or EXL3 text weights.
@@ -163,6 +163,7 @@ pub fn loadEx(
     s_opt: ?cuda.Stream,
     q4_ops_opt: ?*const q4k.Q4Ops,
     nv_ops_opt: ?*const nv.Ops,
+    tp: cfg_mod.Tp,
     dir: []const u8,
     vision: bool,
 ) !Weights {
@@ -179,15 +180,17 @@ pub fn loadEx(
     };
     errdefer w.deinit();
 
+    const local = try cfg.local(tp);
     if (cfg.quant == .modelopt_nvfp4) {
         const s = s_opt orelse return error.BuiltWithoutKernels;
         const ops = nv_ops_opt orelse return error.BuiltWithoutKernels;
         try nv.checkRecipes(gpa, io, dir, &cfg);
-        w.nvfp4 = try nv.load(gpa, d, s, ops, &cfg, &ck);
+        w.nvfp4 = try nv.load(gpa, d, s, ops, &cfg, tp, &ck);
         w.device_bytes = w.nvfp4.?.device_bytes;
         w.final_norm = w.nvfp4.?.final_norm;
+        w.config = local;
         if (ck.unused() != 0) return error.UnexpectedTensor;
-        if (w.device_bytes != summary.text_bytes) return error.InvalidShape;
+        if (w.device_bytes != try layout.textWeightBytes(&local)) return error.InvalidShape;
         ck.release();
         return w;
     }
