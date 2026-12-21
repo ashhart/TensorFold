@@ -35,6 +35,10 @@ using tf_common::cp8;
 
 using tf_common::cp4;
 
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
+using tf_common::cp_bulk_tx;
+#endif
+
 using tf_common::ld_nc;
 
 __device__ __forceinline__ void commit() { tf_common::cp_commit(); }
