@@ -98,12 +98,12 @@ pub const Proj = struct {
     pub fn run(p: *Proj) !void {
         const s = p.inner.shape;
         const pass = p.rig.begin();
-        try to.encodeLaunch(&p.to, pass.e, p.inner.m, view(p.inner.x, 0), view(p.inner.y, 0), @intCast(s.rows), .{
+        to.encodeLaunch(&p.to, pass.e, p.inner.m, view(p.inner.x, 0), view(p.inner.y, 0), @intCast(s.rows), .{
             .count = s.rows,
             .x_stride = s.k,
             .y_stride = s.n,
             .output = p.v.out,
-        });
+        }) catch |err| return p.rig.cancel(pass, err);
         try p.rig.finish(pass);
     }
 
@@ -514,4 +514,22 @@ test "dsv41 exl3 suite: twosum dense matches FP64 and turbo bm64 matches hoisted
         std.debug.print("TURBO bm64 h{d} rel_rms={e:.3}\n", .{ halves, err });
         try std.testing.expect(err < 1e-4);
     }
+}
+
+test "dsv41 exl3 suite: a tensorops launch that fails ends its encoder, so the error returns instead of aborting" {
+    const a = std.testing.allocator;
+    const device = try mtl.Device.init();
+    defer device.deinit();
+    const queue = try device.queue();
+    defer queue.deinit();
+    // the pool encloses the pass: draining it releases any encoder left open, which Metal asserts on
+    const pool = mtl.objc.Pool.push();
+    defer pool.pop();
+    var p = try Proj.init(a, device, queue, .{ .halves = 6 }, "dense refused");
+    defer p.deinit();
+    try std.testing.expect(try p.prepare(sh(16, 128, 256), .random, 0x7400));
+    const width = p.inner.m.width;
+    defer p.inner.m.width = width;
+    p.inner.m.width.halves = 16;
+    try std.testing.expectError(error.UnsupportedExl3Width, p.run());
 }
