@@ -207,12 +207,13 @@ pub const Kv = struct {
     /// the last union's row blocks when it took several (empty: one block); longpf.zig exchanges them block by block
     blocks: std.ArrayList(kv.split.Block) = .empty,
     block_phys: std.ArrayList(u32) = .empty,
-    union_at: struct { comp: u64 = 0, send: u64 = 0, recv: u64 = 0 } = .{},
+    union_at: UnionBuffers = .{},
     /// a union's pinned staging: the selection read back, the tokens and rows sent up (reused after the next drain)
     pin_sel: ?cuda.HostBuffer = null,
     pin_up: ?cuda.HostBuffer = null,
 
-    pub const Stats = struct { dense: u64 = 0, unions: u64 = 0, union_rows_max: u64 = 0, bytes: u64 = 0 };
+    pub const Stats = struct { dense: u64 = 0, unions: u64 = 0, union_rows_max: u64 = 0, bytes: u64 = 0, union_padding_saved: u64 = 0 };
+    const UnionBuffers = struct { comp: u64 = 0, send: u64 = 0, recv: u64 = 0, selection_agreed: bool = false };
 
     pub fn init(gpa: std.mem.Allocator, d: *const cuda.Driver, ctx: *const cuda.Context, cfg: *const Config, o: Options, runner: *run.Runner, comm: tp.collective.Collective) !*Kv {
         const world: u32 = @intCast(comm.world());
@@ -422,10 +423,17 @@ pub const Kv = struct {
             const m = kv.split.historyRows(k.slot.len, a.psh, k.world);
             if (m > 0 and m <= k.opts.union_cap / ((@as(u64, k.world) + 1) * block.Pool.row_bytes)) return k.historyOf(r, a, n, kk, m);
         }
-        // the drain also ends the last union's async uploads, so its pinned staging is free again
+        const entries = n * kk;
+        const selected = try r.tensorAddr(a.sel);
+        const gathered = try k.x.gatherUnionSelection(selected, entries, r.stream.handle);
+        // the drain completes the selection gather and the last union's async uploads
         try r.stream.synchronize();
-        const sel = (try pinned(r.d, &k.pin_sel, n * kk * 4)).slice(i32)[0 .. n * kk];
-        try cuda.DeviceBuffer.download(.{ .d = r.d, .ptr = try r.tensorAddr(a.sel), .len = sel.len * 4 }, 0, std.mem.sliceAsBytes(sel));
+        if (gathered != null) try k.comm.check();
+        const read_entries = if (gathered != null) entries * k.world else entries;
+        const readback = (try pinned(r.d, &k.pin_sel, 4 * read_entries)).slice(i32)[0..read_entries];
+        try cuda.DeviceBuffer.download(.{ .d = r.d, .ptr = gathered orelse selected, .len = 4 * read_entries }, 0, std.mem.sliceAsBytes(readback));
+        const sel = if (gathered != null) try kv.split.agreedUnionSelection(readback, entries) else readback;
+        const buf: UnionBuffers = .{ .comp = a.comp, .send = a.send, .recv = a.recv, .selection_agreed = gathered != null };
         const table = try k.gpa.alloc(u32, k.slot.max_pages);
         defer k.gpa.free(table);
         for (table, 0..) |*t, i| t.* = k.slot.localTableAt(@intCast(i));
@@ -435,22 +443,23 @@ pub const Kv = struct {
             blocks.deinit(k.gpa);
         }
         try kv.split.planUnion(k.gpa, .{ .sel = sel, .k = kk, .table = table, .psh = a.psh, .world = k.world, .rank = k.rank, .row_bytes = block.Pool.row_bytes, .cap = k.opts.union_cap }, &blocks);
-        if (blocks.items.len != 1) return k.keepBlocks(r, a.comp, a.send, a.recv, a.tok, kk, &blocks);
+        if (blocks.items.len != 1) return k.keepBlocks(r, buf, a.tok, kk, &blocks);
         const b = blocks.items[0];
-        if (k.phys == null or k.phys.?.len < 4 * b.phys.len) {
+        const lengths = k.x.unionLengths(b, block.Pool.row_bytes, buf.selection_agreed);
+        const phys_words = b.phys.len + if (lengths != null) @as(usize, k.world) else 0;
+        if (k.phys == null or k.phys.?.len < 4 * phys_words) {
             if (k.phys) |*p| p.free();
             k.phys = null;
-            k.phys = try cuda.DeviceBuffer.alloc(r.d, @max(4 * b.phys.len, 256));
+            k.phys = try cuda.DeviceBuffer.alloc(r.d, @max(4 * phys_words, 256));
         }
-        const up = (try pinned(r.d, &k.pin_up, 4 * (b.phys.len + b.tokens.len))).slice(u32);
+        const up = (try pinned(r.d, &k.pin_up, 4 * (phys_words + b.tokens.len))).slice(u32);
         @memcpy(up[0..b.phys.len], b.phys);
-        @memcpy(up[b.phys.len..][0..b.tokens.len], std.mem.bytesAsSlice(u32, std.mem.sliceAsBytes(b.tokens)));
-        try cuda.DeviceBuffer.uploadAsync(k.phys.?, 0, std.mem.sliceAsBytes(up[0..b.phys.len]), r.stream.handle);
-        try cuda.DeviceBuffer.uploadAsync(.{ .d = r.d, .ptr = a.tok, .len = 4 * b.tokens.len }, 0, std.mem.sliceAsBytes(up[b.phys.len..][0..b.tokens.len]), r.stream.handle);
-        try k.x.unionBlock(a.comp, block.Pool.row_bytes, k.phys.?.ptr, b.m, a.send, a.recv, r.stream.handle);
-        k.stats.unions += 1;
-        k.stats.union_rows_max = @max(k.stats.union_rows_max, @as(u64, b.m) * k.world);
-        k.stats.bytes += @as(u64, b.m) * block.Pool.row_bytes * k.world;
+        if (lengths) |l| @memcpy(up[b.phys.len..phys_words], l.lengths[0..k.world]);
+        const token_words = up[phys_words..][0..b.tokens.len];
+        @memcpy(token_words, std.mem.bytesAsSlice(u32, std.mem.sliceAsBytes(b.tokens)));
+        try cuda.DeviceBuffer.uploadAsync(k.phys.?, 0, std.mem.sliceAsBytes(up[0..phys_words]), r.stream.handle);
+        try cuda.DeviceBuffer.uploadAsync(.{ .d = r.d, .ptr = a.tok, .len = 4 * b.tokens.len }, 0, std.mem.sliceAsBytes(token_words), r.stream.handle);
+        try k.sendUnion(r, buf, b, k.phys.?.ptr, lengths);
     }
 
     /// The union by history (TF_DSV41_KV_SPLIT_HISTORY): no selection read back, no plan, no drain; M rows an owner.
@@ -471,9 +480,7 @@ pub const Kv = struct {
             .tok = a.tok,
         };
         try k.x.history(h, a.recv, r.stream.handle);
-        k.stats.unions += 1;
-        k.stats.union_rows_max = @max(k.stats.union_rows_max, @as(u64, m) * k.world);
-        k.stats.bytes += @as(u64, m) * block.Pool.row_bytes * k.world;
+        k.recordUnion(m, null);
     }
 
     /// A pinned staging buffer of at least `len` bytes (grown, never shrunk).
@@ -491,10 +498,11 @@ pub const Kv = struct {
     }
 
     /// A union of several row blocks: every block's rows and tokens uploaded once; exchanges wait for `fetchBlock`.
-    fn keepBlocks(k: *Kv, r: *run.Runner, comp: u64, send: u64, recv: u64, tok: u64, kk: u32, blocks: *std.ArrayList(kv.split.Block)) !void {
+    fn keepBlocks(k: *Kv, r: *run.Runner, buf: UnionBuffers, tok: u64, kk: u32, blocks: *std.ArrayList(kv.split.Block)) !void {
         k.block_phys.clearRetainingCapacity();
         for (blocks.items) |b| {
             try k.block_phys.appendSlice(k.gpa, b.phys);
+            if (k.x.unionLengths(b, block.Pool.row_bytes, buf.selection_agreed)) |l| try k.block_phys.appendSlice(k.gpa, l.lengths[0..k.world]);
             try cuda.DeviceBuffer.upload(.{ .d = r.d, .ptr = tok + 4 * @as(u64, b.a) * kk, .len = 4 * b.tokens.len }, 0, std.mem.sliceAsBytes(b.tokens));
         }
         const bytes = 4 * k.block_phys.items.len;
@@ -504,19 +512,36 @@ pub const Kv = struct {
             k.phys = try cuda.DeviceBuffer.alloc(r.d, @max(bytes, 256));
         }
         try cuda.DeviceBuffer.upload(k.phys.?, 0, std.mem.sliceAsBytes(k.block_phys.items));
-        k.union_at = .{ .comp = comp, .send = send, .recv = recv };
+        k.union_at = buf;
         std.mem.swap(std.ArrayList(kv.split.Block), &k.blocks, blocks);
     }
 
     /// Block j of the kept union: its rows from their owners into the receive buffer (on the compute stream).
     pub fn fetchBlock(k: *Kv, r: *run.Runner, j: usize) !void {
         var off: u64 = 0;
-        for (k.blocks.items[0..j]) |b| off += b.phys.len;
+        for (k.blocks.items[0..j]) |b| off += b.phys.len + if (k.x.unionLengths(b, block.Pool.row_bytes, k.union_at.selection_agreed) != null) @as(u64, k.world) else 0;
         const b = k.blocks.items[j];
-        try k.x.unionBlock(k.union_at.comp, block.Pool.row_bytes, k.phys.?.ptr + 4 * off, b.m, k.union_at.send, k.union_at.recv, r.stream.handle);
+        const lengths = k.x.unionLengths(b, block.Pool.row_bytes, k.union_at.selection_agreed);
+        try k.sendUnion(r, k.union_at, b, k.phys.?.ptr + 4 * off, lengths);
+    }
+
+    fn sendUnion(k: *Kv, r: *run.Runner, buf: UnionBuffers, b: kv.split.Block, phys: u64, lengths: ?kv.split.UnionLengths) !void {
+        if (lengths != null) {
+            try k.x.unionBlockCompact(buf.comp, block.Pool.row_bytes, phys, b, phys + 4 * b.phys.len, buf.send, buf.recv, r.stream.handle);
+        } else {
+            try k.x.unionBlock(buf.comp, block.Pool.row_bytes, phys, b.m, buf.send, buf.recv, r.stream.handle);
+        }
+        k.recordUnion(b.m, lengths);
+    }
+
+    fn recordUnion(k: *Kv, m: u32, lengths: ?kv.split.UnionLengths) void {
+        const rows = @as(u64, m) * k.world;
+        const padded = rows * block.Pool.row_bytes;
+        const actual = if (lengths) |l| l.bytes else padded;
         k.stats.unions += 1;
-        k.stats.union_rows_max = @max(k.stats.union_rows_max, @as(u64, b.m) * k.world);
-        k.stats.bytes += @as(u64, b.m) * block.Pool.row_bytes * k.world;
+        k.stats.union_rows_max = @max(k.stats.union_rows_max, rows);
+        k.stats.bytes += actual;
+        k.stats.union_padding_saved += padded - actual;
     }
 };
 
