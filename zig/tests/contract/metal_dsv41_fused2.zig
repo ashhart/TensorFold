@@ -17,7 +17,7 @@ const blk: usize = 32;
 
 const quant_rule = "a block of 32 holding a NaN or an infinity is all NaN; every other output is the round trip, exact";
 
-pub const Fam = enum { actq, swiglu };
+pub const Fam = enum { actq, actq4, swiglu };
 
 fn noDepth(_: c.Shape) usize {
     return 0;
@@ -30,6 +30,10 @@ pub fn spec(f: Fam, name: []const u8) c.Spec {
     const t = [_]c.Tile{ .{ .size = 16 }, .{}, .{ .size = 256, .step = blk, .min = blk } };
     return switch (f) {
         .actq => .{ .name = name, .accum = .none, .depth = noDepth, .out = .bf16, .nan = .{ .stated = quant_rule }, .tiles = t, .served = &.{
+            .{ .rows = 1, .n = 1, .k = 2048 }, .{ .rows = 16, .n = 1, .k = 2048 }, .{ .rows = 5, .n = 1, .k = 512 }, .{ .rows = 8, .n = 1, .k = 128 },
+        } },
+        // Four values a thread only when k is a multiple of 128; served[0] one row so control 4 writes past the output.
+        .actq4 => .{ .name = name, .accum = .none, .depth = noDepth, .out = .bf16, .nan = .{ .stated = quant_rule }, .replaces = "tf_dsv41_f_actq, the thread-a-value quantizer", .tiles = .{ .{ .size = 16 }, .{}, .{ .size = 128, .step = 128, .min = 128 } }, .served = &.{
             .{ .rows = 1, .n = 1, .k = 2048 }, .{ .rows = 16, .n = 1, .k = 2048 }, .{ .rows = 5, .n = 1, .k = 512 }, .{ .rows = 8, .n = 1, .k = 128 },
         } },
         // served[0] one row a call so gate 4's short run puts control 4's past-the-end write outside its output
@@ -196,7 +200,7 @@ pub const Proj = struct {
         const k: u32 = @intCast(p.shape.k);
         const rows: u32 = @intCast(n);
         switch (p.fam) {
-            .actq => try fu.actq(p.pipes, e, at(p.in_g, r0 * p.shape.k * 2), at(p.out[0], r0 * p.shape.k * 2), .{
+            .actq, .actq4 => try fu.actq(p.pipes, e, at(p.in_g, r0 * p.shape.k * 2), at(p.out[0], r0 * p.shape.k * 2), .{
                 .k = k,
                 .nb = 1,
                 .na = rows,
@@ -215,9 +219,28 @@ pub const Proj = struct {
         try p.rig.finish(pass);
     }
 
+    /// The thread-a-value quantizer on the same prepared inputs: actq4's bit-exact baseline.
+    pub fn replaced(p: *Proj) ![]const u8 {
+        const k: u32 = @intCast(p.shape.k);
+        const rows: u32 = @intCast(p.shape.rows);
+        const pass = p.rig.begin();
+        pass.e.setPipeline(p.pipes.actq);
+        pass.e.setBuffer(p.in_g.buf, p.in_g.off, 0);
+        pass.e.setBuffer(p.out[0].buf, p.out[0].off, 1);
+        pass.e.setValue([7]u32{ k, 1, rows, k, 0, k, 0 }, 2);
+        pass.e.dispatchThreads(mtl.Size.of(k, 1, rows), mtl.Size.of(@min(k, 256), 1, 1));
+        try p.rig.finish(pass);
+        // output() concatenates both output slots; copy both so the comparison sees the same layout.
+        const n = p.shape.rows * p.shape.k * 2;
+        const whole = try p.arena.allocator().alloc(u8, 2 * n);
+        @memcpy(whole[0..n], p.rig.bytes(p.out[0], n));
+        @memcpy(whole[n..], p.rig.bytes(p.out[1], n));
+        return whole;
+    }
+
     /// y in the oracle's float64: the clamped gate through the sigmoid times the clamped up stream; actq reads x.
     fn yOf(p: *const Proj, i: usize) f64 {
-        if (p.fam == .actq) return c.fromBf16(p.gbf[i]);
+        if (p.fam == .actq or p.fam == .actq4) return c.fromBf16(p.gbf[i]);
         const gg = c.fromBf16(p.gbf[i]);
         const uu = c.fromBf16(p.ubf[i]);
         // the kernel clips g only at the top (clip(g, -INF, limit)) and u both ways
@@ -304,6 +327,9 @@ pub const Suite = struct {
         .{ .f = .actq, .ctl = 0, .name = base ++ "actq tf_dsv41_f_actq" },
         .{ .f = .actq, .ctl = 1, .name = base ++ "control: actq a non-finite input read as zero" },
         .{ .f = .actq, .ctl = 4, .name = base ++ "control: actq writes past its row" },
+        .{ .f = .actq4, .ctl = 0, .name = base ++ "actq4 tf_dsv41_f_actq4" },
+        .{ .f = .actq4, .ctl = 1, .name = base ++ "control: actq4 a non-finite input read as zero" },
+        .{ .f = .actq4, .ctl = 4, .name = base ++ "control: actq4 writes past its row" },
         .{ .f = .swiglu, .ctl = 0, .name = base ++ "swiglu tf_dsv41_f_swiglu" },
         .{ .f = .swiglu, .ctl = 1, .name = base ++ "control: swiglu a non-finite input read as zero" },
         .{ .f = .swiglu, .ctl = 2, .name = base ++ "control: swiglu loses the up half of the gate" },

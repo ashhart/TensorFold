@@ -42,7 +42,7 @@ pub const Opts = struct {
     head_rows: u32 = 1,
     taps_rows: u32 = pipelines.attn.window,
     /// index rows scored at once (the scores' memory)
-    ix_rows: u32 = 64,
+    ix_rows: u32 = 256,
     /// every decoder layer on every row (the reference the cone must equal)
     full: bool = false,
     /// opt-in TF_DSV41_PREFILL=replay: decoder layers d.. run only the trailing kept rows (not exact)
