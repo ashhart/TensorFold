@@ -35,6 +35,9 @@ test "cli.wants and cluster wizard precedence separate wizard commands from file
     try std.testing.expect(!cli.wantsClusterWizard(&.{ "cluster", "init", "--node", "a=127.0.0.1" }));
     try std.testing.expect(!cli.wantsClusterWizard(&.{ "cluster", "check", "--cluster", "cluster.json" }));
     try std.testing.expect(!cli.wantsClusterWizard(&.{ "cluster", "status", "--cluster", "cluster.json" }));
+    try std.testing.expect(!cli.wantsClusterWizard(&.{ "cluster", "status", "--config", "cluster.json" }));
+    try std.testing.expect(!cli.wantsClusterWizard(&.{ "cluster", "pair", "--init" }));
+    try std.testing.expect(!cli.wantsClusterWizard(&.{ "cluster", "up", "deepseek-v4.1" }));
 }
 
 test "cli.dispatch: doctor --help and doctor --json succeed without devices" {
