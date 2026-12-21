@@ -514,7 +514,7 @@ pub fn Engine(comptime G: type) type {
         }
         /// Ring row of position `pos`, if the last forwards still hold it (the drafter copies rows out in order).
         pub fn featureRow(e: *const Self, slot: *const Slot, pos: usize) !usize {
-            if (!e.features or pos >= slot.rows_end or slot.rows_end - pos > e.featureRows()) return error.Qwen4FeatureRows;
+            if (!e.features or slot.rows == null or pos >= slot.rows_end or slot.rows_end - pos > e.featureRows()) return error.Qwen4FeatureRows;
             return pos % e.featureRows();
         }
         pub fn canFusedArgmax(e: *const Self) bool {
