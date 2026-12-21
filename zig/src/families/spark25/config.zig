@@ -1,5 +1,7 @@
 //! Spark-X2.5/2.6 (spark2_5) admission: the 4B's geometry exactly, MLX affine widths, its RoPE per layer kind.
 const std = @import("std");
+const fields = @import("config_fields");
+const cf = fields.Family(error.BadSparkConfig);
 const rope_freq = @import("core").rope_freq;
 
 pub const vocab = 131072;
@@ -80,25 +82,15 @@ pub fn inverseFrequencies(is_full: bool, out: []f32) void {
     rope_freq.proportional(theta, rot, rot / 2, out);
 }
 
-fn object(v: std.json.Value) Error!std.json.ObjectMap {
-    return if (v == .object) v.object else error.BadSparkConfig;
-}
+const object = cf.object;
+const number = cf.float;
 
 fn field(o: std.json.ObjectMap, key: []const u8) Error!std.json.Value {
     return o.get(key) orelse error.BadSparkConfig;
 }
 
-fn number(v: std.json.Value) Error!f64 {
-    return switch (v) {
-        .integer => |i| @floatFromInt(i),
-        .float => |f| f,
-        else => error.BadSparkConfig,
-    };
-}
-
 fn integer(o: std.json.ObjectMap, key: []const u8) Error!i64 {
-    const v = try field(o, key);
-    return if (v == .integer) v.integer else error.BadSparkConfig;
+    return cf.int(i64, o, key, fields.any_int);
 }
 
 fn isString(v: ?std.json.Value, expected: []const u8) bool {
