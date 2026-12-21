@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Muse-Glimmer (CUDA): fix double position-buffer offset in applyKept for multi-stream DFlash-2 verify keeps
+
 - CLI doctor & verify: add live endpoint --url diagnostics and exact omitted-tail KL/JSD logprob pack verification
 
 - Add opt-in lossless active-stream KV SSD spill (TF_ACTIVE_KV_SSD_SPILL) and incremental single-victim allocator pressure recovery (#10994).
