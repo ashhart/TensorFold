@@ -91,6 +91,19 @@ test "Metal runtime source registry: both TP synchronization libraries retain id
     }
 }
 
+test "Metal runtime source registry: DeepSeek-V4.1 NAX sources are exact" {
+    for ([_]bool{ false, true }) |units| {
+        var arena: std.heap.ArenaAllocator = .init(t.allocator);
+        defer arena.deinit();
+        const set = try inventory.generate(arena.allocator(), units, if (units) 17 else 13);
+        try expectEvery(set, ks.dsv41.mv_mma);
+        for ([_][]const u8{ "tf_dsv41_mv_nax_f32", "tf_dsv41_mv_nax_bf16" }) |name| {
+            try t.expect(std.mem.indexOf(u8, ks.dsv41.mv_mma, name) != null);
+        }
+        if (units) try expectEvery(set, ks.dsv41.csa2_nax);
+    }
+}
+
 test "Metal runtime source registry: Dory prompt attention has a sliding ring for every RAM tier" {
     const dm = @import("../src/families/dory/metal_model.zig");
     const st = @import("../src/families/dory/metal_state.zig");
