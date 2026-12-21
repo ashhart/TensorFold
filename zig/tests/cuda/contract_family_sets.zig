@@ -55,6 +55,7 @@ pub const Sets = struct {
     a: std.mem.Allocator,
     joint_schema: *@import("contract_joint_schema.zig").Set,
     clef: ?*@import("contract_clef.zig").Set,
+    dsv41_top_positions: ?*@import("contract_dsv41_top_positions.zig").Set,
     repetition: *@import("contract_repetition_set.zig").Set,
     idol: *@import("contract_idol.zig").Set,
     idol_decoder: *@import("contract_idol_decoder.zig").Set,
@@ -193,6 +194,8 @@ pub const Sets = struct {
         errdefer joint_schema.deinit();
         const clef = if (cap == 121) try @import("contract_clef.zig").Set.init(gpu, s, a, list) else null;
         errdefer if (clef) |set| set.deinit();
+        const dsv41_top_positions = if (cap >= 90) try @import("contract_dsv41_top_positions.zig").Set.init(gpu, s, a, list) else null;
+        errdefer if (dsv41_top_positions) |set| set.deinit();
         const idol = try @import("contract_idol.zig").Set.init(gpu, s, a, list);
         errdefer idol.deinit();
         const idol_decoder = try @import("contract_idol_decoder.zig").Set.init(gpu, s, a, list);
@@ -320,6 +323,7 @@ pub const Sets = struct {
             .prompt = prompt,
             .joint_schema = joint_schema,
             .clef = clef,
+            .dsv41_top_positions = dsv41_top_positions,
             .repetition = repetition,
             .idol = idol,
             .muse = muse,
@@ -389,6 +393,7 @@ pub const Sets = struct {
         sets.idol.deinit();
         sets.ripple_draft.deinit();
         sets.ripple.deinit();
+        if (sets.dsv41_top_positions) |set| set.deinit();
         if (sets.clef) |set| set.deinit();
         sets.joint_schema.deinit();
         sets.repetition.deinit();
