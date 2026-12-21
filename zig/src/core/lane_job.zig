@@ -67,6 +67,7 @@ pub const Job = struct {
     cut: [1]u32 = .{0}, // a handoff request's one chunk start: its prompt's last token
     adaptive_draft: ?@import("agent_loop/runtime_wiring.zig").AdaptiveDraftAdapter = null,
     spf_wait_ticks: u64 = 0,
+    packed_pass: bool = false,
 
     /// Enables the opt-in adaptive speculative draft-length controller on this job's stream.
     pub fn enableAdaptiveDraft(job: *Job, cfg: @import("agent_loop/adaptive_draft.zig").Config, hint: @import("agent_loop/adaptive_draft.zig").ShapeHint) !void {

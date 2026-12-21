@@ -109,6 +109,7 @@ pub const LaneHost = struct {
     auto_serve: @import("lane_host_auto_serve.zig").State = .{}, // --auto-serve-tuner: opt-in shadow/canary
     keep_reply: bool = false, // opt-in exact reply-end snapshot before slot release (lane_host_reply_keep.zig)
     reply_hook: reply_keep.Hook = .{},
+    packed_prefill: @import("lane_host_packed_prefill.zig").State = .{},
     pub const ThreadInit = struct { ctx: *anyopaque, run: *const fn (ctx: *anyopaque) anyerror!void };
     const Lesson = struct { request: *const api.LearnRequest, sink: api.LearnSink };
     pub const Job = @import("lane_job.zig").Job;
@@ -507,6 +508,7 @@ pub const LaneHost = struct {
         h.unlock();
         @import("lane_host_status.zig").publish(h); // the fill ends here
         rows_host.prefilled(h, filled_new, done - began);
+        h.packed_prefill.notePrefilled(job, filled_new, done - began);
         job.reported();
         if (job.memory_snap == null and job.request.scope == 0) if (h.cache) |store| {
             store.report(job.request.prompt.len, remote.cachedOwn(job), store.counts.kept - job.kept0, done);
@@ -584,4 +586,5 @@ test {
     _ = @import("lane_host_cache_queue_test.zig");
     _ = @import("lane_host_reply_keep.zig");
     _ = @import("lane_host_auto_serve_test.zig");
+    _ = @import("lane_host_packed_prefill_test.zig");
 }

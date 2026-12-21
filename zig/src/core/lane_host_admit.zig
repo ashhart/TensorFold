@@ -189,8 +189,12 @@ pub fn ageFromEnv() i96 {
 /// If to admit several at once: prompts batch (beside chunked fills up to many_rows), two wait, two lanes free.
 pub fn batches(h: *LaneHost) bool {
     if (@import("lane_host_mem_governor.zig").state(h) != null) return false;
-    if (!h.core.batchesPrompts()) return false;
-    if (h.core.fills() and h.core.backend.vtable.many_rows == 0) return false;
+    if (h.packed_prefill.enabled) {
+        if (!h.packed_prefill.canBatch(h)) return false;
+    } else {
+        if (!h.core.batchesPrompts()) return false;
+        if (h.core.fills() and h.core.backend.vtable.many_rows == 0) return false;
+    }
     h.lock();
     defer h.unlock();
     const lanes_now = @min(h.info_.lanes, h.memory_lanes orelse h.info_.lanes);
@@ -199,6 +203,7 @@ pub fn batches(h: *LaneHost) bool {
 
 /// Every queued request a lane is free for, prompts in passes the engine sizes (lone and warm ones as before).
 pub fn many(h: *LaneHost) bool {
+    if (h.packed_prefill.active(h)) return @import("lane_host_packed_prefill.zig").admitMany(h);
     var jobs: std.ArrayList(*Job) = .empty;
     defer jobs.deinit(h.gpa);
     var began: std.ArrayList(i96) = .empty;
