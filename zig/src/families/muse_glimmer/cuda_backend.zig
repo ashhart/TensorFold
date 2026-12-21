@@ -282,6 +282,8 @@ pub const MuseGlimmer = struct {
         };
         const done = end == p.len;
         x.invalidateSlot(l.slot);
+        x.engine.prompt_pass = true;
+        defer x.engine.prompt_pass = false;
         try prefill_mod.runChunk(x.engine, l.slot, @intCast(at), p[at..end], .{
             .total_len = @intCast(p.len),
             .done = done,
