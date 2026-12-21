@@ -19,7 +19,7 @@ except ImportError:
 if __package__ in (None, ""):
     from block_finetune import finetune_linear_scales  # type: ignore
     from bridge import CODEBOOK_MARKERS, QuantStats, QuantizedTensor  # type: ignore
-    from budget import LayerSpec, plan_empirical_mixed_bpw, valid_bpw_for_codebook  # type: ignore
+    from budget import LayerSpec, moe_group_key, plan_empirical_mixed_bpw, valid_bpw_for_codebook  # type: ignore
     from calibrate import _safe_cache_stem  # type: ignore
     from quant_helpers import (  # type: ignore
         absorb_bias_dc, compute_qep_target_weight, load_fisher_sensitivities,
@@ -27,7 +27,7 @@ if __package__ in (None, ""):
 else:
     from .block_finetune import finetune_linear_scales
     from .bridge import CODEBOOK_MARKERS, QuantStats, QuantizedTensor
-    from .budget import LayerSpec, plan_empirical_mixed_bpw, valid_bpw_for_codebook
+    from .budget import LayerSpec, moe_group_key, plan_empirical_mixed_bpw, valid_bpw_for_codebook
     from .calibrate import _safe_cache_stem
     from .quant_helpers import absorb_bias_dc, compute_qep_target_weight, load_fisher_sensitivities
 
@@ -191,6 +191,7 @@ def probe_and_plan_empirical(
     seed: int,
     homogeneous_moe: bool,
     fixed_overrides: Optional[Dict[str, float]] = None,
+    probe_experts: int = 8,
 ) -> Dict[str, float]:
     """Probe empirical distortion curves on GPU and allocate mixed bit widths hitting target_bpw."""
     allowed = tuple(w for w in valid_bpw_for_codebook(codebook) if 2.0 <= w <= 6.0)
@@ -199,7 +200,28 @@ def probe_and_plan_empirical(
     for sname, specs in stacked_specs.items():
         for idx, sp in enumerate(specs):
             stacked_lookup[sp.name] = (sname, idx, sp)
-    for spec in layers:
+
+    # For homogeneous MoE groups, probe up to `probe_experts` evenly spaced experts and average the curve.
+    moe_groups: Dict[str, List[LayerSpec]] = {}
+    probe_list: List[LayerSpec] = []
+    if homogeneous_moe and probe_experts > 0:
+        for spec in layers:
+            gk = moe_group_key(spec.name)
+            if gk is None:
+                probe_list.append(spec)
+            else:
+                moe_groups.setdefault(gk, []).append(spec)
+        for members in moe_groups.values():
+            if len(members) <= probe_experts:
+                probe_list.extend(members)
+            else:
+                step = float(len(members) - 1) / float(max(probe_experts - 1, 1))
+                picked = sorted({int(round(i * step)) for i in range(probe_experts)})
+                probe_list.extend(members[i] for i in picked)
+    else:
+        probe_list = list(layers)
+
+    for spec in probe_list:
         if spec.name in stacked_lookup:
             sname, idx, sp = stacked_lookup[spec.name]
             cnt = sp.n * sp.k
@@ -216,6 +238,15 @@ def probe_and_plan_empirical(
             fast_sram=fast_sram, suh_alpha=suh_alpha, seed=seed, shape=shp,
         )
         curves[spec.name] = proxies
+
+    for members in moe_groups.values():
+        measured = [curves[m.name] for m in members if m.name in curves]
+        if not measured:
+            continue
+        avg_curve = {w: sum(c[w] for c in measured) / float(len(measured)) for w in allowed}
+        for m in members:
+            curves.setdefault(m.name, avg_curve)
+
     fisher_sens = load_fisher_sensitivities(fisher_json) if fisher_json else None
     return plan_empirical_mixed_bpw(
         layers, measured_curves=curves, target_bpw=target_bpw, fisher_sensitivities=fisher_sens,
@@ -457,8 +488,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--fisher-safetensors", default=None, help="Optional per-channel Fisher safetensors for svh_gamma.")
     p.add_argument("--empirical-bpw", action="store_true", help="Probe GPU distortion curves for target-bpw planning.")
     p.add_argument("--homogeneous-moe", action="store_true", help="Keep MoE experts in each layer/proj uniform-width.")
+    p.add_argument("--probe-experts", type=int, default=8, help="Sampled experts per MoE group for --empirical-bpw (0=all).")
     p.add_argument("--head-bits", type=float, default=None, help="Bit width override for lm_head/output.")
     p.add_argument("--attn-bits", type=float, default=None, help="Bit width override for attention projections.")
+    p.add_argument("--mamba-bits", type=float, default=None, help="Bit width override for Mamba in_proj/out_proj.")
     p.add_argument("--mlp-bits", type=float, default=None, help="Bit width override for dense MLP projections.")
     p.add_argument("--expert-bits", type=float, default=None, help="Bit width override for MoE expert projections.")
     p.add_argument("--rule", action="append", default=[], help="Regex width override REGEX=BITS (repeatable).")
@@ -473,9 +506,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--refine-pass", action="store_true", help="Monotonic 2-pass svh refit + re-LDLQ.")
     p.add_argument("--per-group-g", action="store_true", help="Per-128-col-group Hessian-weighted g-scale search.")
     p.add_argument("--intra-tile-weights", action="store_true", help="Cholesky diagonal intra-tile row weighting.")
-    p.add_argument("--block-actorder", action="store_true", help="Format-transparent 128-row Hadamard-block actorder.")
+    p.add_argument("--block-actorder", action="store_true", help="Format-transparent 16-row tile-strip actorder.")
+    p.add_argument("--sequential-qep", action="store_true", help="Layer-by-layer PyTorch quantized-state QEP calibration.")
     p.add_argument("--qep-alpha", type=float, default=0.0, help="QEP/GPTAQ error-cancelling weight shift alpha (default: 0.0).")
     p.add_argument("--qep-damp", type=float, default=0.05, help="QEP/GPTAQ Hessian solve relative damping (default: 0.05).")
+    p.add_argument("--block-finetune", action="store_true", help="Joint PyTorch block (suh/svh/norm/bias) fine-tuning with --sequential-qep.")
+    p.add_argument("--block-finetune-steps", type=int, default=30, help="Adam steps per block for --block-finetune (default: 30).")
     p.add_argument("--absorb-bias", action="store_true", help="Absorb quantization DC shift into bias using cached .mx.npy.")
     p.add_argument("--finetune-scales", action="store_true", help="Post-quantization Adam scale refinement using cached .x.npy.")
     p.add_argument("--finetune-steps", type=int, default=30, help="Adam steps for --finetune-scales (default: 30).")

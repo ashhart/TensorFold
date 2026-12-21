@@ -37,9 +37,45 @@ pub const PassCtx = struct {
     batch: usize,
     ldlq_active: bool,
     use_gpu_refit: bool,
+    allow_suh_refit: bool = false,
     h_pad_slice: ?[]const f64,
     opts: params.Options,
 };
+
+fn computeHostGramAndRhs(
+    w_hat: []const f32,
+    hw_orig: []const f32,
+    gram_out: []f32,
+    rhs_out: []f32,
+    k_pad: usize,
+    n_pad: usize,
+) void {
+    const Vec = @Vector(8, f32);
+    for (0..k_pad) |i| {
+        const ri = w_hat[i * n_pad ..][0..n_pad];
+        const hwi = hw_orig[i * n_pad ..][0..n_pad];
+        var rhs_v: Vec = @splat(0.0);
+        var c: usize = 0;
+        while (c + 8 <= n_pad) : (c += 8) {
+            rhs_v += @as(Vec, hwi[c..][0..8].*) * @as(Vec, ri[c..][0..8].*);
+        }
+        var rhs_acc: f32 = @reduce(.Add, rhs_v);
+        while (c < n_pad) : (c += 1) rhs_acc += hwi[c] * ri[c];
+        rhs_out[i] = rhs_acc;
+        for (i..k_pad) |j| {
+            const rj = w_hat[j * n_pad ..][0..n_pad];
+            var gv: Vec = @splat(0.0);
+            var col: usize = 0;
+            while (col + 8 <= n_pad) : (col += 8) {
+                gv += @as(Vec, ri[col..][0..8].*) * @as(Vec, rj[col..][0..8].*);
+            }
+            var gacc: f32 = @reduce(.Add, gv);
+            while (col < n_pad) : (col += 1) gacc += ri[col] * rj[col];
+            gram_out[i * k_pad + j] = gacc;
+            gram_out[j * k_pad + i] = gacc;
+        }
+    }
+}
 
 /// Executes one complete EXL3 quantization pass on CUDA (optional block_actorder, g-search, Viterbi/LDLQ, refit).
 pub fn runQuantPass(
@@ -53,10 +89,10 @@ pub fn runQuantPass(
     const tiles_n = p.n_pad / params.tile_dim;
     const total_tiles = tiles_k * tiles_n;
 
-    // 1. Optional Hadamard-block actorder row permutation on host W_rot.
+    // 1. Optional 16-row tile-strip actorder row permutation on host W_rot.
     if (p.perm) |perm| {
         const tmp = try q.ensureHostF32(&q.tmp_host, total);
-        block_order.permuteRowBlocks(f32, p.w_rot_host[0..total], tmp[0..total], perm, p.k_pad, p.n_pad);
+        block_order.permuteRowStrips(f32, p.w_rot_host[0..total], tmp[0..total], perm, p.k_pad, p.n_pad);
         blas_metrics.memcpyF32Parallel(p.w_rot_host[0..total], tmp[0..total]);
     }
 
@@ -146,16 +182,16 @@ pub fn runQuantPass(
         }
     }
 
-    // 5. Unpermute trellis and W_hat if block_actorder was active; otherwise run inverse FWHT straight on GPU.
+    // 5. Unpermute trellis and W_hat if strip actorder was active; otherwise run inverse FWHT straight on GPU.
     if (p.perm) |perm| {
         const trel_tmp = try gpa.alloc(i16, trellis_out.len);
         defer gpa.free(trel_tmp);
         try q.downloadSliceAsync(trel_tmp, p.trellis_dev);
         try q.downloadSliceAsync(p.w_hat_host[0..total], p.w_hat_dev);
         try q.stream.synchronize();
-        block_order.unpermuteTrellisBlocks(trel_tmp, trellis_out, perm, tiles_n, p.opts.width.tileWords());
+        block_order.unpermuteTrellisStrips(trel_tmp, trellis_out, perm, tiles_n, p.opts.width.tileWords());
         const tmp = try q.ensureHostF32(&q.tmp_host, total);
-        block_order.unpermuteRowBlocks(f32, p.w_hat_host[0..total], tmp[0..total], perm, p.k_pad, p.n_pad);
+        block_order.unpermuteRowStrips(f32, p.w_hat_host[0..total], tmp[0..total], perm, p.k_pad, p.n_pad);
         try q.uploadSliceAsync(p.w_hat_dev, tmp[0..total]);
     } else {
         try q.downloadSliceAsync(trellis_out, p.trellis_dev);
@@ -180,9 +216,52 @@ pub fn runQuantPass(
     try q.downloadSliceAsync(p.w_hat_host[0..total], p.w_hat_dev);
     try q.stream.synchronize();
 
-    // 7. Post-quantization svh least-squares refit and quality telemetry.
+    // 7. Post-quantization svh least-squares refit, optional closed-form Hessian suh refit, and telemetry.
     if (p.use_gpu_refit) {
-        return blas_metrics.refitAndMetricsFromHw(gpa, p.w_src, p.w_hat_host[0..total], hw_hat_host, hw_host, p.svh, p.k_pad, p.n_pad, p.k_orig, p.n_orig, p.opts.refit_svh);
+        var met = try blas_metrics.refitAndMetricsFromHw(gpa, p.w_src, p.w_hat_host[0..total], hw_hat_host, hw_host, p.svh, p.k_pad, p.n_pad, p.k_orig, p.n_orig, p.opts.refit_svh);
+        const want_suh = p.allow_suh_refit and !p.opts.fast_sram and p.opts.refit_svh and p.k_pad >= 512 and (p.n_orig == p.n_pad or p.opts.out_scales);
+        if (want_suh) {
+            const kk = p.k_pad * p.k_pad;
+            const h_host = try gpa.alloc(f32, kk);
+            defer gpa.free(h_host);
+            try q.downloadSliceAsync(h_host, p.h_ref_dev_opt.?);
+            try q.stream.synchronize();
+            const gram = try gpa.alloc(f32, kk);
+            defer gpa.free(gram);
+            const rhs = try gpa.alloc(f32, p.k_pad);
+            defer gpa.free(rhs);
+            const eff_mu = try gpa.alloc(f32, p.k_pad);
+            defer gpa.free(eff_mu);
+            const old_suh = try gpa.dupe(f16, p.suh);
+            defer gpa.free(old_suh);
+            const old_svh = try gpa.dupe(f16, p.svh);
+            defer gpa.free(old_svh);
+            computeHostGramAndRhs(p.w_hat_host[0..total], hw_host, gram, rhs, p.k_pad, p.n_pad);
+            if (try scale_opt.refitSuhHessian(gpa, h_host, gram, rhs, p.suh, eff_mu, p.k_pad, p.k_orig)) {
+                const w_cand = try gpa.dupe(f32, p.w_hat_host[0..total]);
+                defer gpa.free(w_cand);
+                for (0..p.k_pad) |r| {
+                    const m = eff_mu[r];
+                    if (m == 1.0) continue;
+                    for (w_cand[r * p.n_pad ..][0..p.n_pad]) |*v| v.* *= m;
+                }
+                const hw_hat_dev = try q.ensureDev(&q.t_buf, total * @sizeOf(f32));
+                const hw_dev = try q.ensureDev(&q.hw_buf, total * @sizeOf(f32));
+                try q.uploadSliceAsync(p.w_hat_dev, w_cand);
+                try cd.launchSgemmPair(&q.pipes, q.stream, p.h_ref_dev_opt.?, p.w_hat_dev, p.w_rot_dev, hw_hat_dev.ptr, hw_dev.ptr, p.k_pad, p.n_pad);
+                try q.downloadSliceAsync(hw_hat_host, hw_hat_dev.ptr);
+                try q.stream.synchronize();
+                const post = try blas_metrics.refitAndMetricsFromHw(gpa, p.w_src, w_cand, hw_hat_host, hw_host, p.svh, p.k_pad, p.n_pad, p.k_orig, p.n_orig, true);
+                if (std.math.isFinite(post.proxy_err) and post.proxy_err < met.proxy_err) {
+                    met = post;
+                    blas_metrics.memcpyF32Parallel(p.w_hat_host[0..total], w_cand);
+                } else {
+                    @memcpy(p.suh, old_suh);
+                    @memcpy(p.svh, old_svh);
+                }
+            }
+        }
+        return met;
     }
     if (p.h_pad_slice == null and total >= 65536) {
         return blas_metrics.refitAndMetricsDataFreeParallel(gpa, p.w_src, p.w_hat_host[0..total], p.svh, p.k_pad, p.n_pad, p.k_orig, p.n_orig, p.opts.refit_svh);
