@@ -18,6 +18,7 @@ pub const entries = [_]Entry{
     .{ .group = .lighton_ocr, .run = @import("contract_lighton.zig").run },
     .{ .group = .qwen_vision, .run = @import("contract_qwen_vision.zig").run },
     .{ .group = .tfq6, .run = @import("contract_tfq6.zig").run },
+    .{ .group = .sioq_v098, .run = @import("contract_sioq_v098.zig").run },
 };
 
 comptime { // one entry a group, so `image <group>` never has to choose

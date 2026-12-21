@@ -546,3 +546,4 @@ pub const muse_glimmer_dflash2 = inlined(@embedFile("muse_glimmer/mg_dflash2.met
 pub const muse_glimmer_tree = inlined(@embedFile("muse_glimmer/mg_tree.metal"), "mg_common.h", mg_common_hdr);
 pub const muse_glimmer_tree_sample = inlined(@embedFile("muse_glimmer/mg_tree_sample.metal"), "mg_common.h", mg_common_hdr);
 pub const muse_glimmer_attn = inlined(@embedFile("muse_glimmer/mg_attn.metal"), "mg_common.h", mg_common_hdr);
+pub const core_sioq_hi6_lut64 = @embedFile("core/sioq_hi6_lut64.metal");
