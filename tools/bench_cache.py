@@ -58,6 +58,25 @@ def qualify(rows, expected=None, require_cold=False, require_reuse=False):
     return True
 
 
+def concurrent_metrics(runs):
+    """Summarize observed concurrent reuse and first-to-second output chunk gaps, in seconds."""
+    verified = [r for r in runs if r.get("complete") is True and r.get("error") is None
+                and type(r.get("cached_tokens")) is int and type(r.get("prompt_tokens")) is int
+                and 0 <= r["cached_tokens"] <= r["prompt_tokens"]
+                and r.get("cache_state") == ("cold" if r["cached_tokens"] == 0 else "reused")]
+    gaps = []
+    for run in runs:
+        offsets = bench_timing.request(run)["chunk_offsets_s"]
+        if offsets is not None and len(offsets) >= 2:
+            gaps.append(offsets[1] - offsets[0])
+    observed = bool(runs) and len(verified) == len(runs)
+    return {"requests": len(runs), "cache_verified_requests": len(verified),
+            "cached_tokens": sum(r["cached_tokens"] for r in verified) if observed else None,
+            "cold_fallbacks": sum(r["cached_tokens"] == 0 for r in verified) if observed else None,
+            "chunk1_to_chunk2_requests": len(gaps),
+            "max_chunk1_to_chunk2_gap_s": max(gaps) if gaps else None}
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("base")
@@ -96,6 +115,7 @@ def main(argv=None):
     report = {"schema_version": 1, "fixture_sha256": hashlib.sha256(json.dumps(prompt).encode()).hexdigest(),
               "requested_reply_tokens": args.tokens, "temperature": 0, "seed": 1234, "rows": rows,
               "concurrent_timing": bench_timing.workload(runs),
+              "concurrent": concurrent_metrics(runs),
               "qualified": qualify(rows, args.expected_prompt_tokens, args.require_cold, args.require_reuse)}
     encoded = json.dumps(redact(report, api_key), indent=2, allow_nan=False) + "\n"
     if args.output:

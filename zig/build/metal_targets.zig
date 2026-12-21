@@ -435,7 +435,15 @@ pub fn metalTargets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: s
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = engine })).step);
     const round_depth = b.addRunArtifact(b.addTest(.{ .root_module = engine, .filters = &.{"round_depth"} }));
     b.step("test-nemotron-round-depth-host", "Priced head depth, nonlanding levels and fixed-depth controls without devices").dependOn(&round_depth.step);
-    const llama_tests = b.addRunArtifact(b.addTest(.{ .root_module = engine, .filters = &.{ "families.llama.", "core.rope_llama3." } }));
+    const llama_host = b.createModule(.{
+        .root_source_file = b.path("zig/src/llama_host_test.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "metal", .module = metal }, .{ .name = "lanes", .module = mods.lanes }, .{ .name = "kernel_sources", .module = mods.sources } },
+    });
+    llama_host.addImport("core", llama_host);
+    const llama_tests = b.addRunArtifact(b.addTest(.{ .root_module = llama_host, .filters = &.{ "families.llama.", "core.rope_llama3." } }));
     b.step("test-llama", "The Llama family's host tests: admission, Llama 3's rope, tied heads, MLX and int4 loading, no device").dependOn(&llama_tests.step);
     const lfm2_tests = b.addRunArtifact(b.addTest(.{ .root_module = engine, .filters = &.{"lfm2_moe"} }));
     b.step("test-lfm2", "The LFM2-MoE family's tests: config, draws, state and its shared rounds on this Mac's GPU").dependOn(&lfm2_tests.step);
