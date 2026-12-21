@@ -273,6 +273,42 @@ zig-out/bin/tf-cuda-test kernel-contract clef_cuda --jobs 6
 
 With the baseline's `attention.cuh` in the same runner, the updated cases failed as expected. Softmax, combine and both `tile_mma` cases failed the shapes gate at 129 positions with the chunk at 128. Softmax and combine also failed the sums gate, and their register records showed the baseline's 29 and 23. Only SM121 ran on hardware.
 
+### On main at `dd2860f5c`
+
+The three changes on main after the folded inject, the fast tier and the two- and four-rank split. The warp mixer RMS
+reached main with the folded inject. Here it adds the `combine_fused` records and the `normalize_warp` and
+`combine_fused` cases from four rows. Attention grids keep the KV-group dimension. New softmax and combine shapes
+launch one group through offset views, as an exact-split rank does. `clef_finish_bind` is optional, so the library
+ABI stays 3.
+
+Same GB10, checkpoint and serve command, with visits main, candidate, candidate, main. `clef_time.py --reps 3`
+medians, in seconds:
+
+| Input tokens | Main, visits 1 / 4 | Candidate, visits 2 / 3 | Speedup |
+|---:|---:|---:|---:|
+| 258 | 0.3631 / 0.3650 | 0.3665 / 0.3641 | 1.00× |
+| 1690 | 0.8327 / 0.8315 | 0.7837 / 0.7797 | 1.06× |
+| 2048 | 0.9343 / 0.9480 | 0.8798 / 0.8723 | 1.07× |
+| 2049 | 0.9464 / 0.9633 | 0.8903 / 0.8844 | 1.08× |
+| 2050 | 0.9549 / 0.9597 | 0.8896 / 0.8849 | 1.08× |
+| 2051 | 0.9592 / 0.9570 | 0.8875 / 0.8846 | 1.08× |
+| 8192 | 4.5964 / 4.6304 | 3.6810 / 3.6612 | 1.26× |
+
+The 96-record sweep took 44.194 and 44.863 s on main, against 42.657 and 42.759 s. The first 2,048-token request
+after ready took 2.105 and 2.142 s on main, against 1.476 and 1.495 s. Ready took 75.5 and 68.4 s, against 98.9 and
+97.4 s (about 25 s longer here than on the earlier unmerged tree, where main loaded fewer layers/tables). Visits ran
+without root `drop_caches`; the loader's `fadvise(DONTNEED)` drops mapped files on bind, though main's first visit
+started with warm page cache from prior runs (24.2 GiB vs 1.1 GiB on visit 4).
+
+All four visits matched the three ordered reply hashes (`db8e63a8…`, `a48f1846…`, `73ddc024…`) and the boundary
+digest `1a4ae00e…`, with identical replay output. With `--vision`, both builds passed the image checks with identical
+shifts. The fast tier gave the same hashes on both builds: `140ec98e…`, `af19c884…`, `c8ee600e…` with all four
+switches, and `808937a4…`, `e2dbf619…`, `4a78060e…` without `TF_CLEF_FAST_ATTENTION`. With flash attention the
+8,192-token median stayed within 1%. Without it, the median fell from 3.4956 to 2.5458 s.
+
+The Clef contract passed 69 of 69 kernels on SM121, with every control red and no limit problems. With main's
+`attention.cuh`, softmax, combine and both `tile_mma` cases failed the shapes gate at 129 positions.
+
 ## Inject folded into the next mix, and decision slots leased without zeroing
 
 Two more bit-exact changes to the decision path above.
