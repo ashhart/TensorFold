@@ -176,7 +176,7 @@ extern "C" __global__ void __launch_bounds__(256, 3) nc_dsa_ix_scores_mma(
   }
 }
 
-// 2. Fast exact top-2048 selection: 0-spill 2-pass 11-bit radix + float4 + 1-pass extract.
+// 2. Fast exact top-2048 selection: 0-spill 2-pass 11-bit radix, then index-ordered emission (deterministic).
 extern "C" __global__ void __launch_bounds__(256, 4) nc_dsa_ix_topk_fast(
     const float* __restrict__ scores,
     const DsaRow* __restrict__ mrows,
@@ -277,8 +277,7 @@ extern "C" __global__ void __launch_bounds__(256, 4) nc_dsa_ix_topk_fast(
     matched_prefix |= sm_chosen; matched_mask = 0xFFFFFFFFu; target = sm_target;
   }
 
-  // Index-ordered emission (deterministic): each thread owns a contiguous span, block-wide prefix counts place its keys.
-  // The first `target` keys equal to the threshold (by index) are kept, so ties resolve the same way on every run.
+  // Emit in index order: thread spans plus block prefix counts place each key; ties keep the first `target` by index.
   const uint32_t span = (c_end + 255u) >> 8;
   const uint32_t lo = (t * span < c_end) ? t * span : c_end;
   const uint32_t hi = (lo + span < c_end) ? lo + span : c_end;

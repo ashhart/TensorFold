@@ -102,7 +102,7 @@ extern "C" __global__ void __launch_bounds__(512) nc_gdp_dec(
         *reinterpret_cast<float4*>(S_head + (sg * 4u + j) * DK + 4u * lane) = st[j];
       }
     }
-    // Replay reads lg_slot[ri]; the main loop's thread 0 overwrites lg_slot[0] (ri == 0): order them across warps.
+    // Replay reads log rows ri that the main loop rewrites from r = 0 (thread 0, warp 0, lane 0): order them.
     __syncthreads();
   }
 
