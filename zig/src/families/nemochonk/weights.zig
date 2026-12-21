@@ -316,6 +316,17 @@ fn loadMoe(c: *const Config, prefix: []const u8, has_wide: bool, has_shortcut: b
     };
 }
 
+/// Fast wide-residual kernels hold 4 thread-local uint4 vectors across 256 threads and pack 32-vector waves.
+pub const wide_residual_max_hidden: u32 = 4 * 256 * 8;
+pub const wide_residual_wave_align: u32 = 256;
+
+/// Reject hidden widths that exceed fast wide-residual storage or leave partial 256-channel waves.
+pub fn validateWideResidualWidth(hidden: u32) error{UnsupportedWideResidualWidth}!void {
+    if (hidden == 0 or hidden > wide_residual_max_hidden or hidden % wide_residual_wave_align != 0) {
+        return error.UnsupportedWideResidualWidth;
+    }
+}
+
 pub const Model = struct {
     gpa: std.mem.Allocator,
     c: Config,
@@ -339,6 +350,7 @@ pub const Model = struct {
         src: store.Source,
         opts: LoadOptions,
     ) !Model {
+        try validateWideResidualWidth(c.hidden);
         var m = Model{
             .gpa = gpa,
             .c = c,
