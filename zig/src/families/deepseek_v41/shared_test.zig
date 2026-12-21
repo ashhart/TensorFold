@@ -14,6 +14,7 @@ test {
     _ = @import("engram_boundary_test.zig");
     _ = @import("engram_start_test.zig");
     _ = @import("engram_recovery_test.zig");
+    _ = @import("engram_pool.zig");
     _ = @import("ced.zig");
     _ = @import("suffix_test.zig");
     _ = @import("format_test.zig");
