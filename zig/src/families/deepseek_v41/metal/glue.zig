@@ -62,7 +62,7 @@ pub fn rope(p: *const Pipelines, e: mtl.ComputeEncoder, x: Ref, y: Ref, pos: Ref
     e.setPipeline(p.of(.rope));
     bind(e, &.{ x, y, pos, table });
     e.setValue([6]u32{ head / 2, heads, head, heads * head, head - 64, positions }, 4);
-    grid(e, head / 2, heads, rows);
+    grid(e, (head / 2 + 3) / 4, heads, rows);
 }
 
 /// The argument refusals of rope, before the launch computes head - 64: a head under 64 or odd, no heads, no rows.
