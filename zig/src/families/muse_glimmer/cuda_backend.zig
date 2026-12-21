@@ -522,8 +522,7 @@ pub const MuseGlimmer = struct {
         l.len = l.base + @as(u64, path.len);
         if (x.engine.drafter) |dr| if (l.last_wrote_taps) {
             const off: u32 = if (l.last_was_tree) 0 else l.last_row_off;
-            const pos = x.engine.sc.positions + @as(u64, off) * @sizeOf(i64);
-            try dr.encodeContextUpdateAt(x.engine.s, @intCast(l.slot), off, @intCast(path.len), pos);
+            try dr.encodeContextUpdateAt(x.engine.s, @intCast(l.slot), off, @intCast(path.len), x.engine.sc.positions);
         };
         l.kept_applied = true;
     }
