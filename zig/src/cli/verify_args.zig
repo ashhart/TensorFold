@@ -16,12 +16,14 @@ pub const default_prompt =
 pub const usage =
     \\usage: tensorfold verify --model MODEL [--url URL] [options]
     \\       tensorfold verify --check-seal FILE.json [--json]
+    \\       tensorfold verify --audit-weights PATH [--max-z FLOAT] [--json]
+    \\       tensorfold verify --audit-gguf PATH [--compare-gguf PATH]... [--max-z FLOAT] [--json]
     \\       tensorfold verify --help
     \\
     \\options:
     \\  --url URL           Server base URL (default: http://127.0.0.1:8080)
     \\  --cold-url URL      Optional uncached server URL for resumed_equals_fresh
-    \\  --model MODEL       Served model identifier (required unless --check-seal)
+    \\  --model MODEL       Served model identifier (required unless seal/audit mode)
     \\  --api-key KEY       Optional Bearer API key (falls back to TENSORFOLD_API_KEY)
     \\  --prompt TEXT       Deterministic prompt to verify
     \\  --max-tokens N      Maximum completion tokens per check (default: 64)
@@ -32,11 +34,15 @@ pub const usage =
     \\  --out PATH          Write the self-digested exactness seal JSON to PATH
     \\  --json              Emit the exactness seal JSON receipt to stdout
     \\  --check-seal PATH   Verify a previously emitted exactness seal JSON file
+    \\  --audit-weights P   Zero-GPU streaming safetensors header, LFS, and W_E/W_U MAD-z audit
+    \\  --audit-gguf PATH   Zero-GPU streaming GGUF header, ne[0]%256, and K/V bpw audit
+    \\  --compare-gguf P    Additional GGUF file for cross-quant monotonicity comparison
+    \\  --max-z FLOAT       MAD robust z-score ceiling for W_E/W_U audit (default: 6.0)
     \\  --help, -h          Show this help text
     \\
 ;
 
-pub const Action = enum { help, run, check_seal };
+pub const Action = enum { help, run, check_seal, audit_weights, audit_gguf };
 
 pub const CheckMask = struct {
     repeat_deterministic: bool = true,
@@ -80,7 +86,14 @@ pub const Options = struct {
     checks: CheckMask = .{},
     out_path: ?[]const u8 = null,
     check_seal_path: ?[]const u8 = null,
+    audit_paths: [8][]const u8 = @splat(""),
+    audit_path_count: usize = 0,
+    max_z: f64 = 6.0,
     json: bool = false,
+
+    pub fn auditSlice(self: *const Options) []const []const u8 {
+        return self.audit_paths[0..self.audit_path_count];
+    }
 };
 
 fn hasControlChar(text: []const u8) bool {
@@ -122,6 +135,9 @@ pub fn parseArgs(args: []const []const u8) ?Options {
     var opts: Options = .{};
     var saw_run_flag = false;
     var saw_check_seal = false;
+    var saw_audit_weights = false;
+    var saw_audit_gguf = false;
+    var saw_max_z = false;
     var i: usize = 0;
     while (i < args.len) : (i += 1) {
         const arg = args[i];
@@ -134,6 +150,29 @@ pub fn parseArgs(args: []const []const u8) ?Options {
             opts.action = .check_seal;
             opts.check_seal_path = args[i];
             saw_check_seal = true;
+        } else if (std.mem.eql(u8, arg, "--audit-weights")) {
+            if (saw_audit_weights or saw_audit_gguf or i + 1 >= args.len) return null;
+            i += 1;
+            if (args[i].len == 0 or hasControlChar(args[i])) return null;
+            opts.action = .audit_weights;
+            opts.audit_paths[0] = args[i];
+            opts.audit_path_count = 1;
+            saw_audit_weights = true;
+        } else if (std.mem.eql(u8, arg, "--audit-gguf") or std.mem.eql(u8, arg, "--compare-gguf")) {
+            if (saw_audit_weights or opts.audit_path_count >= opts.audit_paths.len or i + 1 >= args.len) return null;
+            i += 1;
+            if (args[i].len == 0 or hasControlChar(args[i])) return null;
+            opts.action = .audit_gguf;
+            opts.audit_paths[opts.audit_path_count] = args[i];
+            opts.audit_path_count += 1;
+            saw_audit_gguf = true;
+        } else if (std.mem.eql(u8, arg, "--max-z")) {
+            if (i + 1 >= args.len) return null;
+            i += 1;
+            const z = std.fmt.parseFloat(f64, args[i]) catch return null;
+            if (!std.math.isFinite(z) or z <= 0.0) return null;
+            opts.max_z = z;
+            saw_max_z = true;
         } else if (std.mem.eql(u8, arg, "--url")) {
             if (i + 1 >= args.len) return null;
             i += 1;
@@ -208,10 +247,14 @@ pub fn parseArgs(args: []const []const u8) ?Options {
         }
     }
     if (saw_check_seal) {
-        if (saw_run_flag) return null;
+        if (saw_run_flag or saw_audit_weights or saw_audit_gguf or saw_max_z) return null;
         return opts;
     }
-    if (opts.model.len == 0) return null;
+    if (saw_audit_weights or saw_audit_gguf) {
+        if (saw_run_flag or opts.audit_path_count == 0) return null;
+        return opts;
+    }
+    if (saw_max_z or opts.model.len == 0) return null;
     return opts;
 }
 
