@@ -54,10 +54,22 @@ pub const Held = struct {
         return (sp.at + row) * h.hidden * 2;
     }
 
+    /// Suffix of ascending, disjoint `images` whose rows extend past `skip_before`.
+    pub fn after(images: []const Image, skip_before: usize) []const Image {
+        var i: usize = 0;
+        while (i < images.len and @as(usize, images[i].at) + images[i].tokens <= skip_before) : (i += 1) {}
+        return images[i..];
+    }
+
     /// Each image of `src` through tower `t` in order on `s`, one call an image, a cancel check before each.
     pub fn encode(h: *const Held, comptime T: type, t: *T, s: cuda.Stream, src: anytype) !void {
-        if (src.images.len != h.spans.len) return error.DenseImageSpan;
-        for (src.images, h.spans) |*im, sp| {
+        return h.encodeSlice(T, t, s, src.images, src);
+    }
+
+    /// Each image of `images` through tower `t` in order on `s`, one call an image, a cancel check before each.
+    pub fn encodeSlice(h: *const Held, comptime T: type, t: *T, s: cuda.Stream, images: []const Image, src: anytype) !void {
+        if (images.len != h.spans.len) return error.DenseImageSpan;
+        for (images, h.spans) |*im, sp| {
             if (src.isCancelled()) return error.Cancelled;
             try T.encode(t, s, im, h.base + h.offset(sp, 0), null);
         }
