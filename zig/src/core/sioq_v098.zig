@@ -1,0 +1,60 @@
+//! Unified facade over PR 1's SiOQ v0.9.8 wire types, validators, reader, HI companion, and C12 codec.
+const types = @import("sioq_v098_types.zig");
+const validate = @import("sioq_v098_validate.zig");
+const reader = @import("sioq_v098_reader.zig");
+const hi = @import("sioq_v098_hi.zig");
+pub const c12 = @import("sioq_v098_c12.zig");
+
+pub const MAGIC_V5 = types.MAGIC_V5;
+pub const MAGIC_V6 = types.MAGIC_V6;
+pub const MAGIC_V8 = types.MAGIC_V8;
+pub const MAGIC_V9 = types.MAGIC_V9;
+pub const VERSION_MAJOR_V5 = types.VERSION_MAJOR_V5;
+pub const VERSION_MAJOR_V6 = types.VERSION_MAJOR_V6;
+pub const VERSION_MAJOR_V7 = types.VERSION_MAJOR_V7;
+pub const VERSION_MAJOR_V8 = types.VERSION_MAJOR_V8;
+pub const VERSION_MAJOR_V9 = types.VERSION_MAJOR_V9;
+pub const VERSION_MINOR = types.VERSION_MINOR;
+pub const MAX_NAME_LEN = types.MAX_NAME_LEN;
+pub const MAX_SHARDS = types.MAX_SHARDS;
+pub const INT8_K_MAX = types.INT8_K_MAX;
+pub const CUDA_STREAM_CHUNK_BYTES = types.CUDA_STREAM_CHUNK_BYTES;
+pub const HdrFlags = types.HdrFlags;
+pub const TensorFlags = types.TensorFlags;
+pub const AbiFlags = types.AbiFlags;
+pub const Tier = types.Tier;
+pub const ActMode = types.ActMode;
+pub const ScaleMode = types.ScaleMode;
+pub const AuxSubtype = types.AuxSubtype;
+pub const ScaleDtype = types.ScaleDtype;
+pub const Codebook = types.Codebook;
+pub const KvMeanDtype = types.KvMeanDtype;
+pub const KvMeanFlags = types.KvMeanFlags;
+pub const KvFmt = types.KvFmt;
+pub const KvProfileFlags = types.KvProfileFlags;
+pub const LayoutAbi = types.LayoutAbi;
+pub const MemoryPolicy = types.MemoryPolicy;
+pub const LoaderError = types.LoaderError;
+pub const ShardMapping = types.ShardMapping;
+pub const TensorViews = types.TensorViews;
+pub const KvProfile = types.KvProfile;
+pub const FileHeader = types.FileHeader;
+pub const TensorDesc = types.TensorDesc;
+pub const crc32c = types.crc32c;
+pub const isAllZero = types.isAllZero;
+pub const isValidLayoutAbi = types.isValidLayoutAbi;
+pub const abiDefaultAlign = types.abiDefaultAlign;
+pub const selectMemoryPolicy = types.selectMemoryPolicy;
+
+pub const scaleBufferIsFinite = validate.scaleBufferIsFinite;
+pub const validateShardHeader = validate.validateShardHeader;
+pub const validateTensorDesc = validate.validateTensorDesc;
+
+pub const supported = reader.supported;
+pub const KvChannelMeanView = reader.KvChannelMeanView;
+pub const SioqLoader = reader.SioqLoader;
+
+pub const HI_COMPANION_MAGIC = hi.HI_COMPANION_MAGIC;
+pub const HiCompanionHeader = hi.HiCompanionHeader;
+pub const validateHiCompanion = hi.validateHiCompanion;
+pub const validateHiCompanionEx = hi.validateHiCompanionEx;

@@ -8,6 +8,7 @@ const q4k = @import("cuda_q4_kernels.zig");
 const q4_mod = @import("cuda_q4.zig");
 const nv = @import("cuda_nvfp4.zig");
 const exl3_mod = @import("cuda_exl3.zig");
+const sioq_mod = @import("cuda_sioq.zig");
 
 const Config = cfg_mod.Config;
 const Dtype = cfg_mod.Dtype;
@@ -38,6 +39,14 @@ pub const LayerWeights = struct {
     mlp_gate_proj: u64 = 0,
     mlp_up_proj: u64 = 0,
     mlp_down_proj: u64 = 0,
+    sioq_q: ?sioq_mod.DeviceTensor = null,
+    sioq_k: ?sioq_mod.DeviceTensor = null,
+    sioq_v: ?sioq_mod.DeviceTensor = null,
+    sioq_gate: ?sioq_mod.DeviceTensor = null,
+    sioq_o: ?sioq_mod.DeviceTensor = null,
+    sioq_mlp_gate: ?sioq_mod.DeviceTensor = null,
+    sioq_mlp_up: ?sioq_mod.DeviceTensor = null,
+    sioq_mlp_down: ?sioq_mod.DeviceTensor = null,
 };
 
 pub const Weights = struct {
@@ -46,15 +55,21 @@ pub const Weights = struct {
     embed_tokens: u64 = 0,
     final_norm: u64 = 0,
     lm_head: u64 = 0,
+    sioq_lm_head: ?sioq_mod.DeviceTensor = null,
     layers: []LayerWeights = &.{},
     q4: ?q4_mod.Q4Weights = null,
     nvfp4: ?nv.Nvfp4Weights = null,
     exl3: ?exl3_mod.Exl3Weights = null,
+    sioq_pack: ?sioq_mod.StagedPack = null,
+    has_sioq: bool = false,
+    sioq_max_k: u32 = 0,
+    sioq_max_n: u32 = 0,
     buffers: std.ArrayList(DeviceBuffer) = .empty,
     device_bytes: u64 = 0,
     ignored_vision_tensors: usize = 0,
 
     pub fn deinit(w: *Weights) void {
+        if (w.sioq_pack) |*sp| sp.deinit();
         if (w.q4) |*qw| qw.deinit();
         if (w.nvfp4) |*nw| nw.deinit();
         if (w.exl3) |*ew| ew.deinit();
@@ -135,13 +150,96 @@ pub fn validateCheckpoint(
     return layout.validateManifest(gpa, cfg, entries.items, vision);
 }
 
-/// Validate config + safetensors headers and return exact text weight bytes without GPU allocation.
+/// Validate config + safetensors (or SiOQ v0.9.8) headers and return exact text weight bytes without GPU allocation.
 pub fn textWeightBytes(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !u64 {
+    if (sioq_mod.dirHasSioq(io, gpa, dir)) {
+        _ = try Config.readSioq(gpa, io, dir);
+        return sioq_mod.textWeightBytes(dir, layout.isVisionTensor);
+    }
     const cfg = try Config.read(gpa, io, dir);
     var ck = try core.Checkpoint.openModel(gpa, io, dir);
     defer ck.close();
     const summary = try validateCheckpoint(gpa, &cfg, &ck, false);
     return summary.text_bytes;
+}
+
+fn requireSioqNative(sp: *const sioq_mod.StagedPack, name: []const u8, want_n: u32, want_k: u32) !u64 {
+    const t = sp.lookup(name) orelse return error.MissingTensor;
+    if (t.kind != .native_bf16 or t.rows != want_n or t.cols != want_k) return error.InvalidShape;
+    return t.data_ptr;
+}
+
+fn requireSioqLin(sp: *const sioq_mod.StagedPack, name: []const u8, want_n: u32, want_k: u32) !struct { dense: u64, sioq: ?sioq_mod.DeviceTensor } {
+    const t = sp.lookup(name) orelse return error.MissingTensor;
+    if (t.rows != want_n or t.cols != want_k) return error.InvalidShape;
+    return if (t.kind == .native_bf16) .{ .dense = t.data_ptr, .sioq = null } else .{ .dense = 0, .sioq = t };
+}
+
+fn loadSioq(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, dir: []const u8) !Weights {
+    const cfg = try Config.readSioq(gpa, io, dir);
+    var sp = try sioq_mod.StagedPack.loadFiltered(gpa, d, dir, layout.isVisionTensor);
+    errdefer sp.deinit();
+    const pfx = cfg.tensorPrefix();
+    const h: u32 = @intCast(cfg.hidden);
+    const q_dim: u32 = @intCast(cfg.heads * cfg.head_dim);
+    const kv_dim: u32 = @intCast(cfg.kv_heads * cfg.head_dim);
+    const inter: u32 = @intCast(cfg.intermediate);
+    const lmh = try requireSioqLin(&sp, "lm_head.weight", @intCast(cfg.vocab), h);
+    var nb: [256]u8 = undefined;
+    var w: Weights = .{
+        .gpa = gpa,
+        .config = cfg,
+        .embed_tokens = try requireSioqNative(&sp, try std.fmt.bufPrint(&nb, "{s}embed_tokens.weight", .{pfx}), @intCast(cfg.vocab), h),
+        .final_norm = try requireSioqNative(&sp, try std.fmt.bufPrint(&nb, "{s}norm.weight", .{pfx}), h, 1),
+        .lm_head = lmh.dense,
+        .sioq_lm_head = lmh.sioq,
+        .device_bytes = sp.device_bytes,
+        .sioq_max_k = sp.max_k,
+        .sioq_max_n = sp.max_n,
+    };
+    w.layers = try gpa.alloc(LayerWeights, cfg.layers);
+    errdefer gpa.free(w.layers);
+    @memset(w.layers, .{});
+    var has_sioq = (w.sioq_lm_head != null);
+    for (w.layers, 0..) |*ly, i| {
+        ly.input_layernorm = try requireSioqNative(&sp, try std.fmt.bufPrint(&nb, "{s}layers.{d}.input_layernorm.weight", .{ pfx, i }), h, 1);
+        ly.post_attention_layernorm = try requireSioqNative(&sp, try std.fmt.bufPrint(&nb, "{s}layers.{d}.post_attention_layernorm.weight", .{ pfx, i }), h, 1);
+        ly.pre_feedforward_layernorm = try requireSioqNative(&sp, try std.fmt.bufPrint(&nb, "{s}layers.{d}.pre_feedforward_layernorm.weight", .{ pfx, i }), h, 1);
+        ly.post_feedforward_layernorm = try requireSioqNative(&sp, try std.fmt.bufPrint(&nb, "{s}layers.{d}.post_feedforward_layernorm.weight", .{ pfx, i }), h, 1);
+        const qp = try requireSioqLin(&sp, try std.fmt.bufPrint(&nb, "{s}layers.{d}.self_attn.q_proj.weight", .{ pfx, i }), q_dim, h);
+        const kp = try requireSioqLin(&sp, try std.fmt.bufPrint(&nb, "{s}layers.{d}.self_attn.k_proj.weight", .{ pfx, i }), kv_dim, h);
+        const vp = try requireSioqLin(&sp, try std.fmt.bufPrint(&nb, "{s}layers.{d}.self_attn.v_proj.weight", .{ pfx, i }), kv_dim, h);
+        const gp = try requireSioqLin(&sp, try std.fmt.bufPrint(&nb, "{s}layers.{d}.self_attn.gate_proj.weight", .{ pfx, i }), q_dim, h);
+        const op = try requireSioqLin(&sp, try std.fmt.bufPrint(&nb, "{s}layers.{d}.self_attn.o_proj.weight", .{ pfx, i }), h, q_dim);
+        const mg = try requireSioqLin(&sp, try std.fmt.bufPrint(&nb, "{s}layers.{d}.mlp.gate_proj.weight", .{ pfx, i }), inter, h);
+        const mu = try requireSioqLin(&sp, try std.fmt.bufPrint(&nb, "{s}layers.{d}.mlp.up_proj.weight", .{ pfx, i }), inter, h);
+        const md = try requireSioqLin(&sp, try std.fmt.bufPrint(&nb, "{s}layers.{d}.mlp.down_proj.weight", .{ pfx, i }), h, inter);
+        ly.q_proj = qp.dense;
+        ly.sioq_q = qp.sioq;
+        ly.k_proj = kp.dense;
+        ly.sioq_k = kp.sioq;
+        ly.v_proj = vp.dense;
+        ly.sioq_v = vp.sioq;
+        ly.gate_proj = gp.dense;
+        ly.sioq_gate = gp.sioq;
+        ly.o_proj = op.dense;
+        ly.sioq_o = op.sioq;
+        ly.mlp_gate_proj = mg.dense;
+        ly.sioq_mlp_gate = mg.sioq;
+        ly.mlp_up_proj = mu.dense;
+        ly.sioq_mlp_up = mu.sioq;
+        ly.mlp_down_proj = md.dense;
+        ly.sioq_mlp_down = md.sioq;
+        if (qp.sioq != null or kp.sioq != null or vp.sioq != null or gp.sioq != null or
+            op.sioq != null or mg.sioq != null or mu.sioq != null or md.sioq != null)
+        {
+            has_sioq = true;
+        }
+    }
+    if (!has_sioq) return error.MissingSioqWeights;
+    w.has_sioq = true;
+    w.sioq_pack = sp;
+    return w;
 }
 
 /// Load verbatim BF16/FP16 text weights (keeps original 5-arg API for existing tests).
@@ -167,6 +265,7 @@ pub fn loadEx(
     vision: bool,
 ) !Weights {
     if (vision) return error.VisionNotEnabled;
+    if (sioq_mod.dirHasSioq(io, gpa, dir)) return loadSioq(gpa, io, d, dir);
     const cfg = try Config.read(gpa, io, dir);
     var ck = try core.Checkpoint.openModel(gpa, io, dir);
     defer ck.close();

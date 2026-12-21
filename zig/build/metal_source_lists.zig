@@ -72,9 +72,12 @@ pub const glm_loop_kernels = [_][]const u8{
     "gl_nax.metal",
 };
 
-/// Muse Glimmer 1.5 kernels: one metallib, sharing mg_common.h.
+/// Muse Glimmer 1.5 kernels: one metallib, sharing mg_common.h and mg_sioq_common.h.
 pub const muse_glimmer_dir = "zig/kernels/metal/muse_glimmer";
-pub const muse_glimmer_headers = [_][]const u8{"mg_common.h"};
+pub const muse_glimmer_headers = [_][]const u8{ "mg_common.h", "mg_sioq_common.h" };
+pub const muse_glimmer_deps = [_][]const u8{
+    "zig/kernels/metal/core/sioq_hi6_lut64.metal",
+};
 pub const muse_glimmer_kernels = [_][]const u8{
     "mg_dense.metal",
     "mg_dense_fused.metal",
@@ -87,6 +90,12 @@ pub const muse_glimmer_kernels = [_][]const u8{
     "mg_dflash2_q8.metal",
     "mg_vision.metal",
     "mg_exl3_fuse.metal",
+    "mg_sioq_quant.metal",
+    "mg_sioq_hsq4.metal",
+    "mg_sioq_simd.metal",
+    "mg_sioq_qkvg_dec.metal",
+    "mg_sioq_fused_nax.metal",
+    "mg_sioq_fused_simd.metal",
 };
 
 /// Packed Nemotron kernels for compilers refusing uint4b_format (one AOT unit and its templates).

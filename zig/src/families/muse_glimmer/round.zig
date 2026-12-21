@@ -20,7 +20,7 @@ pub const Scratch = struct {
     max_pos: u32 = 0,
     single_slot: bool = true,
     seg_count: u32 = 0,
-    segs: [8]Segment = @splat(.{ .slot = 0, .rows = 0 }),
+    segs: [32]Segment = @splat(.{ .slot = 0, .rows = 0 }),
     ids: mtl.Buffer,
     mrows: mtl.Buffer,
     h: mtl.Buffer,
@@ -145,6 +145,7 @@ pub const Scratch = struct {
         sc.rows = total;
         sc.max_pos = mp;
         sc.single_slot = (segments.len == 1);
+        if (segments.len > sc.segs.len) return error.InvalidBatch;
         sc.seg_count = @intCast(segments.len);
         for (segments, 0..) |seg, si| sc.segs[si] = seg;
     }

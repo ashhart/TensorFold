@@ -134,6 +134,14 @@ pub const Config = struct {
 
     /// Parse multimodal `muse_glimmer` (unwrapping `text_config`) or standalone `muse_glimmer_text`.
     pub fn parse(gpa: std.mem.Allocator, config_json: []const u8, generation_json: ?[]const u8) !Config {
+        return parseInner(gpa, config_json, generation_json, false);
+    }
+
+    pub fn parseSioq(gpa: std.mem.Allocator, config_json: []const u8, generation_json: ?[]const u8) !Config {
+        return parseInner(gpa, config_json, generation_json, true);
+    }
+
+    fn parseInner(gpa: std.mem.Allocator, config_json: []const u8, generation_json: ?[]const u8, allow_sioq: bool) !Config {
         const parsed = try std.json.parseFromSlice(std.json.Value, gpa, config_json, .{});
         defer parsed.deinit();
         if (parsed.value != .object) return error.BadConfig;
@@ -142,7 +150,7 @@ pub const Config = struct {
         const is_multimodal = std.mem.eql(u8, top_mt, model_type);
         const is_text_only = std.mem.eql(u8, top_mt, text_type);
         if (!is_multimodal and !is_text_only) return error.UnsupportedModelType;
-        const top_quant = try parseQuant(top);
+        const top_quant = if (allow_sioq) .none else try parseQuant(top);
         const text = blk: {
             if (is_multimodal) {
                 const tc = top.get("text_config") orelse return error.MissingField;
@@ -155,7 +163,7 @@ pub const Config = struct {
             }
             break :blk top;
         };
-        const text_quant = try parseQuant(text);
+        const text_quant = if (allow_sioq) .none else try parseQuant(text);
         if (top_quant != .none and text_quant != .none and top_quant != text_quant) return error.UnsupportedDtype;
         const quant = if (top_quant != .none) top_quant else text_quant;
         if (top.get("vision_config")) |vc| if (vc != .null and vc != .object) return error.BadConfig;
@@ -211,6 +219,14 @@ pub const Config = struct {
 
     /// Read and validate `config.json` (and optional `generation_config.json`) from a checkpoint directory.
     pub fn read(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !Config {
+        return readInner(gpa, io, dir, false);
+    }
+
+    pub fn readSioq(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !Config {
+        return readInner(gpa, io, dir, true);
+    }
+
+    fn readInner(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, allow_sioq: bool) !Config {
         const cfg_path = try std.fs.path.join(gpa, &.{ dir, "config.json" });
         defer gpa.free(cfg_path);
         const cfg_text = try std.Io.Dir.cwd().readFileAlloc(io, cfg_path, gpa, .limited(64 << 20));
@@ -222,7 +238,7 @@ pub const Config = struct {
             else => return err,
         };
         defer if (gen_text) |g| gpa.free(g);
-        return parse(gpa, cfg_text, gen_text);
+        return parseInner(gpa, cfg_text, gen_text, allow_sioq);
     }
 
     fn addEos(c: *Config, v: std.json.Value) !void {

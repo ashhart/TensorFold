@@ -7,8 +7,10 @@ pub const exl3_load = cb.exl3_load;
 pub const proj = cb.exl3_projection;
 pub const nax = cb.exl3_nax;
 const store = @import("store.zig");
+const sioq_w = @import("sioq_weights.zig");
 
 pub const Ref = store.Ref;
+pub const SioqMat = sioq_w.SioqMat;
 
 pub const NaxRepack = struct {
     kind: nax.FastKind,
@@ -39,22 +41,28 @@ pub const Exl3Mat = struct {
 pub const Linear = union(enum) {
     bf16: Ref,
     exl3: Exl3Mat,
+    sioq: SioqMat,
 
     pub fn isExl3(self: Linear) bool {
         return self == .exl3;
+    }
+
+    pub fn isSioq(self: Linear) bool {
+        return self == .sioq;
     }
 
     pub fn outDim(self: Linear, default_n: u32) u32 {
         return switch (self) {
             .bf16 => default_n,
             .exl3 => |em| @intCast(em.mat.n),
+            .sioq => |sm| sm.n,
         };
     }
 
     pub fn bf16Ref(self: Linear) ?Ref {
         return switch (self) {
             .bf16 => |r| r,
-            .exl3 => null,
+            .exl3, .sioq => null,
         };
     }
 };
@@ -199,11 +207,11 @@ pub fn loadLinear(
 pub fn sameSuh(a: Linear, b: Linear) bool {
     const ea = switch (a) {
         .exl3 => |em| em,
-        .bf16 => return false,
+        .bf16, .sioq => return false,
     };
     const eb = switch (b) {
         .exl3 => |em| em,
-        .bf16 => return false,
+        .bf16, .sioq => return false,
     };
     if (ea.mat.k != eb.mat.k or ea.mat.suh_format != eb.mat.suh_format or ea.suh_bytes != eb.suh_bytes) return false;
     if (ea.suh_bytes == 0) return false;

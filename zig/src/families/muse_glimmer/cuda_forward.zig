@@ -19,6 +19,7 @@ const vis_mod = @import("cuda_vision.zig");
 const vk = @import("cuda_vision_kernels.zig");
 const prefill_mod = @import("cuda_prefill.zig");
 const prefill_plan = @import("cuda_prefill_plan.zig");
+const sioq_mod = @import("cuda_sioq.zig");
 
 const Config = cfg_mod.Config;
 const DeviceBuffer = cuda.DeviceBuffer;
@@ -94,6 +95,7 @@ pub const Engine = struct {
     lin: *linear.LinearRunner,
     cvec: ?*const cvec_mod.ControlVector = null,
     drafter: ?*df2_mod.Drafter = null,
+    sioq: ?*const sioq_mod.Runner = null,
     graphs: graph_mod.GraphCache = .{},
     use_graphs: bool = false,
     max_batch_rows: usize,
@@ -358,6 +360,11 @@ pub const Engine = struct {
         try vis_mod.applyOverrides(vops, e.s, vis, chains, e.sc.residual, @intCast(e.w.config.hidden));
     }
 
+    fn projectLin(e: *const Engine, rows: u32, x: u64, w_dense: u64, w_sioq: ?sioq_mod.DeviceTensor, out: u64, out_dim: u32, in_dim: u32, out_f32: bool) !void {
+        if (w_sioq) |mat| return (e.sioq orelse return error.BuiltWithoutKernels).project(e.s, mat, x, out, rows, in_dim, out_dim, e.w.config.dtype, out_f32);
+        return e.lin.project(e.s, rows, x, w_dense, out, out_dim, in_dim, out_f32);
+    }
+
     fn runLayersDense(e: *Engine, chains: []const Chain, total_rows: usize, emit_from: usize, emit_count: usize, write_taps: bool, kv_only_final_layer: bool) !void {
         const cfg = &e.w.config;
         const dt = cfg.dtype;
@@ -381,10 +388,10 @@ pub const Engine = struct {
 
         layer_loop: for (e.w.layers, 0..) |ly, li| {
             const is_last = (li + 1 == e.w.layers.len);
-            try e.lin.project(e.s, rows_u32, e.sc.normed, ly.q_proj, e.sc.q, q_dim, h, false);
-            try e.lin.project(e.s, rows_u32, e.sc.normed, ly.k_proj, e.sc.k, kv_dim, h, false);
-            try e.lin.project(e.s, rows_u32, e.sc.normed, ly.v_proj, e.sc.v, kv_dim, h, false);
-            try e.lin.project(e.s, rows_u32, e.sc.normed, ly.gate_proj, e.sc.gate, q_dim, h, false);
+            try e.projectLin(rows_u32, e.sc.normed, ly.q_proj, ly.sioq_q, e.sc.q, q_dim, h, false);
+            try e.projectLin(rows_u32, e.sc.normed, ly.k_proj, ly.sioq_k, e.sc.k, kv_dim, h, false);
+            try e.projectLin(rows_u32, e.sc.normed, ly.v_proj, ly.sioq_v, e.sc.v, kv_dim, h, false);
+            try e.projectLin(rows_u32, e.sc.normed, ly.gate_proj, ly.sioq_gate, e.sc.gate, q_dim, h, false);
 
             const kv_slots = e.kv.slotsForLayer(li);
             const ring_win = e.kv.ringWindowForLayer(li);
@@ -407,12 +414,12 @@ pub const Engine = struct {
                 row_off += c_rows;
             }
 
-            try e.lin.project(e.s, rows_u32, e.sc.attn_out, ly.o_proj, e.sc.sublayer, h, q_dim, false);
+            try e.projectLin(rows_u32, e.sc.attn_out, ly.o_proj, ly.sioq_o, e.sc.sublayer, h, q_dim, false);
             try e.ops.launchPostNormResidual(e.s, rows_u32, e.sc.residual, e.sc.sublayer, ly.post_attention_layernorm, ly.pre_feedforward_layernorm, e.sc.normed, h, post_eps, rms_eps, true, dt);
-            try e.lin.project(e.s, rows_u32, e.sc.normed, ly.mlp_gate_proj, e.sc.mlp_gate, inter, h, false);
-            try e.lin.project(e.s, rows_u32, e.sc.normed, ly.mlp_up_proj, e.sc.mlp_up, inter, h, false);
+            try e.projectLin(rows_u32, e.sc.normed, ly.mlp_gate_proj, ly.sioq_mlp_gate, e.sc.mlp_gate, inter, h, false);
+            try e.projectLin(rows_u32, e.sc.normed, ly.mlp_up_proj, ly.sioq_mlp_up, e.sc.mlp_up, inter, h, false);
             try e.ops.launchSwiglu(e.s, e.sc.mlp_gate, e.sc.mlp_up, e.sc.mlp_act, @as(u64, total_rows) * inter, dt);
-            try e.lin.project(e.s, rows_u32, e.sc.mlp_act, ly.mlp_down_proj, e.sc.sublayer, h, inter, false);
+            try e.projectLin(rows_u32, e.sc.mlp_act, ly.mlp_down_proj, ly.sioq_mlp_down, e.sc.sublayer, h, inter, false);
 
             const next_w = if (is_last) e.w.final_norm else e.w.layers[li + 1].input_layernorm;
             if (e.q4_ops) |q4_ops| {
@@ -438,7 +445,7 @@ pub const Engine = struct {
         if (emit_count == 0) return;
         const emit_u32: u32 = @intCast(emit_count);
         const head_in = e.sc.normed + @as(u64, emit_from) * h_row_bytes;
-        try e.lin.project(e.s, emit_u32, head_in, e.w.lm_head, e.sc.logits, vocab, h, true);
+        try e.projectLin(emit_u32, head_in, e.w.lm_head, e.w.sioq_lm_head, e.sc.logits, vocab, h, true);
         try e.ops.launchLogitSoftcap(e.s, e.sc.logits, @as(u64, emit_count) * vocab, @floatCast(cfg.output_multiplier), @floatCast(cfg.final_logit_softcapping));
         try e.ops.launchArgmaxF32(e.s, emit_u32, e.sc.logits, e.sc.pick_tokens, e.sc.pick_nonfinite, vocab);
     }

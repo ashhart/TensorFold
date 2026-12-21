@@ -245,9 +245,7 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     const parse_host = b.addRunArtifact(b.addTest(.{ .root_module = host.parse }));
     test_step.dependOn(&parse_host.step);
     b.step("test-nemotron-parse-prefill-host", "Parse cancelled-prefill prefix retention without GPU execution").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host.parse, .filters = &.{"Parse cancelled prefill"} })).step);
-    const native_host_tests = b.addRunArtifact(b.addTest(.{ .root_module = host.native }));
-    test_step.dependOn(&native_host_tests.step);
-    b.step("test-native-hip-host", "Native HIP family offers and flags without a device").dependOn(&native_host_tests.step);
+    @import("hip_sioq.zig").addHostTests(b, test_step, host.native, host.hip);
     // the GPU programs compile on any host against stub kernels, so `test` catches what only they reach
     test_step.dependOn(&checksExe(b, b.graph.host, .Debug, host).step);
     test_step.dependOn(&clefExe(b, b.graph.host, .Debug, host).step);

@@ -158,6 +158,7 @@ pub const VisionTower = struct {
         switch (lin) {
             .bf16 => |w| kernels.dense(e, x, w, y, false, a),
             .exl3 => |em| self.exl3_gpu.?.encodeExl3(e, em, x, y, false, a),
+            .sioq => unreachable,
         }
     }
 

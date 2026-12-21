@@ -6,6 +6,7 @@ pub const max_layers = 128;
 pub const Quant = enum {
     bf16,
     exl3,
+    sioq,
 };
 
 pub const Config = struct {

@@ -100,3 +100,4 @@ test {
     _ = @import("tuning/search.zig");
     _ = @import("kernel_tests/affine/cells.zig");
 }
+pub const sioq_v098 = @import("sioq_v098.zig");

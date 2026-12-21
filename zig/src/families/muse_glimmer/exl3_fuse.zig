@@ -273,7 +273,7 @@ fn lmhScratchBytes(c: config.Config, lmh_n: u32, lrows: u32) usize {
 fn isNaxNoBias(lin: exl3_w.Linear) bool {
     return switch (lin) {
         .exl3 => |em| em.nax != null and em.mat.bias == null,
-        .bf16 => false,
+        .bf16, .sioq => false,
     };
 }
 
