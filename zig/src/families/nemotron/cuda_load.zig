@@ -67,6 +67,13 @@ pub fn load(gpa: std.mem.Allocator, io: std.Io, ops: kern.Ops, dir: []const u8, 
     gpa.destroy(p);
     return out;
 }
+/// True when a ModelOpt checkpoint contains MTP head tensors under `mtp_prefix` (e.g. `mtp.` or `llm.mtp.`).
+pub fn hasModeloptMtp(ck: *const core.Checkpoint, mtp_prefix: []const u8) bool {
+    var buf: [128]u8 = undefined;
+    const key = std.fmt.bufPrint(&buf, "{s}layers.0.enorm.weight", .{mtp_prefix}) catch return false;
+    return ck.has(key);
+}
+
 fn fill(p: *Pending, io: std.Io, dir: []const u8, c: Config, with_mtp: bool) !void {
     const gpa = p.gpa;
     const ops = p.ops;
@@ -128,8 +135,17 @@ fn fill(p: *Pending, io: std.Io, dir: []const u8, c: Config, with_mtp: bool) !vo
         try modelopt.fp8Head(L, &ck, "head", head_pre)
     else
         try L.dense(&ck, "head", &.{head_pre});
-    // a ModelOpt checkpoint keeps its MTP head in its own shards
-    if (c_load.format == .modelopt) if (!with_mtp) try ck.skip(if (hf_salm) "llm.mtp." else try std.fmt.bufPrint(&tail, "{s}mtp.", .{pre})) else if (hf_salm) try salm.fp8Mtp(L, &ck, c_load) else if (c_load.salm) try salm.mtp(L, &ck, c_load) else if (c_load.latent > 0) try latent.mtp(L, &ck, c_load) else try modelopt.mtp(L, &ck, c_load);
+    // a ModelOpt checkpoint keeps its MTP head in its own shards (absent in non-MTP checkpoints)
+    if (c_load.format == .modelopt) {
+        const mtp_pre = if (hf_salm) "llm.mtp." else try std.fmt.bufPrint(&tail, "{s}mtp.", .{pre});
+        if (!with_mtp) {
+            try ck.skip(mtp_pre);
+        } else if (hasModeloptMtp(&ck, mtp_pre)) {
+            if (hf_salm) try salm.fp8Mtp(L, &ck, c_load) else if (c_load.salm) try salm.mtp(L, &ck, c_load) else if (c_load.latent > 0) try latent.mtp(L, &ck, c_load) else try modelopt.mtp(L, &ck, c_load);
+        } else {
+            std.log.info("[tensorfold] nemotron: no {s} tensors in checkpoint; MTP head disabled", .{mtp_pre});
+        }
+    }
     // the picture tower and its projector load with the image path (an omni checkpoint's other parts)
     if (c.omni) for ([_][]const u8{ "vision_model.", "mlp1.", "vision_projector." }) |part| try ck.skip(part);
     if (ck.unused() != 0) return error.UnusedCheckpointTensors;
