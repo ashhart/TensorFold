@@ -14,6 +14,7 @@ const Entry = struct {
 // One entry per emitted specialization. normalize uses 32, 64 or 128 threads.
 const entries = [_]Entry{
     .{ .name = "ple.gate", .symbol = "_ZN4clef10ple_detail4gateEPK13__nv_bfloat16S3_S3_Pf", .threads = 32, .regs = 44, .static = 1024 },
+    .{ .name = "ple.fused", .symbol = "_ZN4clef10ple_detail5fusedEPK13__nv_bfloat16PKfS3_S3_S3_S3_PfPS1_", .threads = 32, .regs = 40, .static = 1024 },
     .{ .name = "ple.conv", .symbol = "_ZN4clef10ple_detail4convEPK13__nv_bfloat16S3_Pf", .threads = 256, .regs = 18 },
     .{ .name = "ple.norm_bf16", .symbol = "_ZN4clef10ple_detail4normI13__nv_bfloat16EEvPKT_PKS2_PS2_", .threads = 32, .regs = 39, .static = 1024 },
     .{ .name = "ple.norm_f32", .symbol = "_ZN4clef10ple_detail4normIfEEvPKT_PK13__nv_bfloat16PS5_", .threads = 32, .regs = 40, .static = 1024 },
