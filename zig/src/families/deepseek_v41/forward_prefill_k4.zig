@@ -10,6 +10,7 @@ const block_prefill = @import("block_prefill.zig");
 const image_opts = @import("image_opts.zig");
 const fwd = @import("forward.zig");
 const graphs = @import("graphs.zig");
+const longpf = @import("longpf.zig");
 const serve_knobs = @import("serve_knobs.zig");
 const Forward = fwd.Forward;
 const pf = @import("forward_prefill.zig");
@@ -41,30 +42,37 @@ pub fn k4Trim(gpa: std.mem.Allocator, wp: *buffers.Plan, forward: *const buffers
     }
 }
 
-/// The workspace programs: TF_DSV41_PF_4K's 4,096-row encoder segment and TF_DSV41_PF_TBO's pair, at 0 and last start.
+/// The workspace programs: wide encoder segment (3,840 or 4,096 rows) and TF_DSV41_PF_TBO's pair, at 0 and last start.
 pub fn planWorkspace(f: *Forward, wp: *buffers.Plan, rows: u32, layers: []const u32) !void {
-    const replay = pf.state(f).mode == .replay;
-    if (pf.state(f).k4) {
+    const st = pf.state(f);
+    const replay = st.mode == .replay;
+    const k4_rows = st.k4_rows;
+    // Serving context resolves after the knobs and may shrink again when the KV pool is sized.
+    if (st.k4_opportunistic and f.opts.limit < k4_rows) {
+        st.k4 = false;
+        st.k4_opportunistic = false;
+    }
+    if (st.k4) {
         const enc = try encoderLayers(f, layers);
-        const o4 = k4Options(image_opts.planOptions(f));
-        const top4 = try lastStartWith(f, o4, enc, K4.rows, .encoder);
+        const o4 = k4OptionsFor(image_opts.planOptions(f), k4_rows);
+        const top4 = try lastStartWith(f, o4, enc, k4_rows, .encoder);
         for ([_]i64{ 0, top4 }) |start| {
             var ka = std.heap.ArenaAllocator.init(f.gpa);
             defer ka.deinit();
-            const cs = try block_prefill.emitReplay(ka.allocator(), f.cfg, f.widths, o4, enc, K4.rows, start, .encoder);
+            const cs = try block_prefill.emitReplay(ka.allocator(), f.cfg, f.widths, o4, enc, k4_rows, start, .encoder);
             try wp.add(try block_prefill.ownCalls(ka.allocator(), cs, K4.tag));
         }
-        try @import("index_scratch.zig").plan(wp, K4.rows, o4, f.cfg, K4.tag);
+        try @import("index_scratch.zig").plan(wp, k4_rows, o4, f.cfg, K4.tag);
     }
     if (replay and f.opts.pf_tbo and rows >= 2 * block_prefill.tbo_min) {
         const enc = try encoderLayers(f, layers);
         const k4 = pf.state(f).k4;
-        var op = if (k4) k4Options(image_opts.planOptions(f)) else image_opts.planOptions(f);
+        var op = if (k4) k4OptionsFor(image_opts.planOptions(f), k4_rows) else image_opts.planOptions(f);
         if (op.image_rows != 0) {
             op.image_rows = 0;
             op.image_keep = false;
         }
-        const seg: u32 = if (k4) K4.rows else rows;
+        const seg: u32 = if (k4) k4_rows else rows;
         const top = @max(0, try lastStartWith(f, op, enc, seg, .encoder) - seg); // B at the last start a segment takes
         for ([_]i64{ 0, top }) |start| {
             var ta = std.heap.ArenaAllocator.init(f.gpa);
@@ -128,10 +136,10 @@ pub const K4 = struct {
     gathered: ?cuda.DeviceBuffer = null,
 };
 
-/// The rows a prompt segment holds: 4,096 under TF_DSV41_PF_4K, else the forward's (the round planner's rows too).
+/// The rows a prompt segment holds: workspace rows (3,840 or 4,096) when agreed, else the forward's.
 pub fn segmentRows(f: *const Forward) usize {
     const st = pf.state(f);
-    return if (st.k4 and st.ws_ok) K4.rows else @intCast(f.opts.prefill_rows);
+    return if (st.k4 and st.ws_ok) st.k4_rows else @intCast(f.opts.prefill_rows);
 }
 
 /// Whether this prompt call may use the workspace, agreed by every rank; no: 2,048-row segments, same bits, logged.
@@ -140,7 +148,11 @@ pub fn wsAgreed(f: *Forward) !bool {
     const ws = &st.k4ws;
     if (ws.buf != null) return true;
     const pl = ws.plan orelse return false;
-    const bytes = planBytes(&pl);
+    var bytes = planBytes(&pl);
+    // When PF_WS_SHARE trims L.ix.stream into keep while STREAM_LAZY keeps it unallocated, price that transient too.
+    if (st.long.lazy) |z| if (z.buf == null and ws.keep.contains(longpf.lazy_role)) {
+        bytes += z.bytes;
+    };
     const hard = (try wsFloorGiB());
     const avail = graphs.memAvailableGiB();
     const left = if (avail) |v| v - @as(f64, @floatFromInt(bytes)) / (1 << 30) else hard;
@@ -154,12 +166,17 @@ pub fn wsAgreed(f: *Forward) !bool {
     return ok;
 }
 
-/// The options a 4,096-row segment emits with: the forward's at 4,096 rows with x3gm one block a segment.
-pub fn k4Options(o: block.Options) block.Options {
+/// The options a wide segment emits with: the forward's at `rows` rows with x3gm one block a segment.
+pub fn k4OptionsFor(o: block.Options, rows: u32) block.Options {
     var x = o;
-    x.prefill_rows = K4.rows;
+    x.prefill_rows = rows;
     x.pf4k = true;
     return x;
+}
+
+/// The options a 4,096-row segment emits with: the forward's at 4,096 rows with x3gm one block a segment.
+pub fn k4Options(o: block.Options) block.Options {
+    return k4OptionsFor(o, K4.rows);
 }
 
 /// A TF_DSV41_PF_TBO pair's calls with private roles in the workspace (B's always, A's too at 4K): no forward bytes.

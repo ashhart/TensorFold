@@ -316,12 +316,25 @@ test "bit-exact served TTFT defaults: cone, pfDense, gm_v2, prefetchAhead respec
     // Unsupported expert width disables default gm_v2 cleanly
     try w.gm.put(aa, 0, .{ 1 << 12, 1 << 12 });
     try testing.expectEqual(knob_types.GmMode.off, try gm2.modeFor(&Fake.get, .exl3, &w));
-    // Incompatible flags fall back auto prefill mode to .full (never tripping cone refusal)
+    // Incompatible flags fall back auto prefill mode to .full (never tripping cone refusal); PF_4K now keeps .cone
     try testing.expectEqual(pk.PrefillMode.full, try pk.prefillModeFor(&Fake.get, false, .verify, false, false, false));
     try testing.expectEqual(pk.PrefillMode.full, try pk.prefillModeFor(&Fake.get, true, .prefill, false, false, false));
-    try testing.expectEqual(pk.PrefillMode.full, try pk.prefillModeFor(&Fake.get, true, .verify, true, false, false));
+    try testing.expectEqual(pk.PrefillMode.cone, try pk.prefillModeFor(&Fake.get, true, .verify, true, false, false));
     try testing.expectEqual(pk.PrefillMode.full, try pk.prefillModeFor(&Fake.get, true, .verify, false, true, false));
     try testing.expectEqual(pk.PrefillMode.full, try pk.prefillModeFor(&Fake.get, true, .verify, false, false, true));
+    // Wide auto-3840 encoder workspace and GU2 defaults respect mode, format, and explicit opt-outs
+    try testing.expectEqual(@as(u32, 3840), pk.widePrefillRows(&Fake.get, .exl3, .one, .cone, false, null));
+    try testing.expectEqual(@as(u32, 3840), pk.widePrefillRows(&Fake.get, .exl3, .one, .replay, false, null));
+    try testing.expectEqual(@as(u32, 0), pk.widePrefillRows(&Fake.get, .exl3, .one, .full, false, null));
+    try testing.expectEqual(@as(u32, 0), pk.widePrefillRows(&Fake.get, .exl3, .off, .cone, false, null));
+    try testing.expectEqual(@as(u32, 0), pk.widePrefillRows(&Fake.get, .exl3, .one, .cone, false, 2048));
+    try testing.expectEqual(@as(u32, 4096), pk.widePrefillRows(&Fake.get, .exl3, .one, .cone, true, null));
+    try testing.expect(try pk.gmGu2For(&Fake.get, .one));
+    try testing.expect(!try pk.gmGu2For(&Fake.get, .off));
+    try testing.expect(!try pk.gmGu2For(&Fake.get, .split));
+    Fake.pairs = &.{ .{ "TF_DSV41_PF_4K", "0" }, .{ "TF_DSV41_GM_GU2", "0" } };
+    try testing.expectEqual(@as(u32, 0), pk.widePrefillRows(&Fake.get, .exl3, .one, .cone, false, null));
+    try testing.expect(!try pk.gmGu2For(&Fake.get, .one));
     // Explicit opt-outs win over defaults
     Fake.pairs = &.{
         .{ "TF_DSV41_PF_DENSE", "0" },

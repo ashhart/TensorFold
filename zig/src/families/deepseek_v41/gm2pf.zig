@@ -18,8 +18,8 @@ pub const cfg_gu: i64 = 1;
 /// TF_DSV41_GM_GU2: gate / up at x3gm.cu's GU2 (128-member passes, kernels_exl3.gu2_cfg) over a plan of bm2
 pub const cfg_gu2: i64 = 2;
 pub const bm2: i64 = 128;
-/// GU2 runs where passes fill: a 4,096-row segment's block (~64 members an expert)
-pub const gu2_rows: i64 = 4096;
+/// GU2 runs where passes fill: wide segments of >= 3,072 rows (~48-64 members an expert, 3840 & 4096)
+pub const gu2_rows: i64 = 3072;
 
 fn gu2On(e: *const E, r: Routed) bool {
     _ = r;
