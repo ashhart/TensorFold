@@ -4,6 +4,8 @@ const objc = @import("objc.zig");
 const Device = @import("device.zig").Device;
 const Buffer = @import("device.zig").Buffer;
 const types = @import("types.zig");
+const platform = @import("sys");
+pub const cache = @import("ane_cache.zig");
 
 const Id = objc.Id;
 
@@ -186,12 +188,97 @@ pub fn gateUpSlice(a: std.mem.Allocator, h: usize, c: usize, s: usize, w1: usize
     , .{ .h = h, .s = s, .c2 = 2 * c, .w1 = w1 });
 }
 
+fn readSysctl(name: [*:0]const u8, out: []u8) ?[]const u8 {
+    if (comptime @import("builtin").os.tag != .macos) return null;
+    var len: usize = out.len;
+    if (platform.sysctlByName(name, out.ptr, &len, null, 0) != 0 or len == 0) return null;
+    const end = if (out[len - 1] == 0) len - 1 else len;
+    return if (end > 0) out[0..end] else null;
+}
+
+fn queryAneVersion(out: []u8) []const u8 {
+    if (comptime @import("builtin").os.tag != .macos) return "unknown";
+    const pool = objc.Pool.push();
+    defer pool.pop();
+    if (objc_getClass("_ANEDeviceInfo")) |info_cls| {
+        if (objc.msg(bool, info_cls, "respondsToSelector:", .{objc.sel("buildVersion")})) {
+            if (objc.msg(?Id, info_cls, "buildVersion", .{})) |ver| {
+                const text = std.mem.span(objc.utf8(ver));
+                if (text.len > 0 and text.len <= out.len) {
+                    @memcpy(out[0..text.len], text);
+                    return out[0..text.len];
+                }
+            }
+        }
+    }
+    const fw_path = objc.string("/System/Library/PrivateFrameworks/AppleNeuralEngine.framework");
+    defer objc.release(fw_path);
+    if (objc.msg(?Id, objc.class("NSBundle"), "bundleWithPath:", .{fw_path})) |bundle| {
+        const key = objc.string("CFBundleVersion");
+        defer objc.release(key);
+        if (objc.msg(?Id, bundle, "objectForInfoDictionaryKey:", .{key})) |ver| {
+            const text = std.mem.span(objc.utf8(ver));
+            if (text.len > 0 and text.len <= out.len) {
+                @memcpy(out[0..text.len], text);
+                return out[0..text.len];
+            }
+        }
+    }
+    return "unknown";
+}
+
+/// Hardware model, macOS product build, and ANE runtime version bound into persistent compile keys.
+pub fn hostIdentity() cache.HostIdentity {
+    const State = struct {
+        var ready = false;
+        var hw_buf: [128]u8 = undefined;
+        var os_buf: [128]u8 = undefined;
+        var ane_buf: [128]u8 = undefined;
+        var id: cache.HostIdentity = .{ .hw_model = "unknown", .macos_build = "unknown", .ane_ver = "unknown" };
+    };
+    if (!State.ready) {
+        State.id = .{
+            .hw_model = readSysctl("hw.model", &State.hw_buf) orelse "unknown",
+            .macos_build = readSysctl("kern.osversion", &State.os_buf) orelse "unknown",
+            .ane_ver = queryAneVersion(&State.ane_buf),
+        };
+        State.ready = true;
+    }
+    return State.id;
+}
+
+fn compileIntoDir(model: Id, dir: Id, fm: Id, text: Id, data: Id, none: Id) !void {
+    const names = [_]Id{ objc.string("weights"), objc.string("model.mil"), objc.string("weights/weight.bin") };
+    defer for (names) |n| objc.release(n);
+    const w_dir = objc.msg(Id, dir, "stringByAppendingPathComponent:", .{names[0]});
+    const mil_p = objc.msg(Id, dir, "stringByAppendingPathComponent:", .{names[1]});
+    const bin_p = objc.msg(Id, dir, "stringByAppendingPathComponent:", .{names[2]});
+    _ = objc.msg(
+        bool,
+        fm,
+        "createDirectoryAtPath:withIntermediateDirectories:attributes:error:",
+        .{ w_dir, true, @as(?Id, null), @as(?*?Id, null) },
+    );
+    if (!objc.msg(bool, text, "writeToFile:atomically:", .{ mil_p, false })) return error.Compile;
+    if (!objc.msg(bool, data, "writeToFile:atomically:", .{ bin_p, false })) return error.Compile;
+    var err: ?Id = null;
+    if (!objc.msg(bool, model, "compileWithQoS:options:error:", .{ qos, none, &err })) {
+        std.log.err("ANE compile: {s}", .{objc.errorText(err)});
+        return error.Compile;
+    }
+}
+
 /// A compiled, loaded program.
 pub const Program = struct {
     model: Id,
 
-    /// Loads `mil` with its weights, compiling unless the Neural Engine's cache holds it; the work dir goes after.
+    /// Loads `mil` with its weights, reusing the persistent cross-process compile cache when enabled.
     pub fn init(mil: []const u8, weights: []const u8) !Program {
+        return initWithCacheConfig(mil, weights, .{});
+    }
+
+    /// Loads `mil` with its weights under `cfg`, failing open to ephemeral compile on cache errors.
+    pub fn initWithCacheConfig(mil: []const u8, weights: []const u8, cfg: cache.Config) !Program {
         if (!available()) return error.NoNeuralEngine;
         const pool = objc.Pool.push();
         defer pool.pop();
@@ -204,23 +291,74 @@ pub const Program = struct {
         const path = objc.string("@model_path/weights/weight.bin");
         defer objc.release(path);
         const files = dictionary(&.{path}, &.{dictionary(&.{ key_offset, key_data }, &.{ number(0), data })});
-        const desc = objc.msg(?Id, objc.class("_ANEInMemoryModelDescriptor"), "modelWithMILText:weights:optionsPlist:", .{ text, files, @as(?Id, null) }) orelse return error.Compile;
-        const model = objc.msg(?Id, objc.class("_ANEInMemoryModel"), "inMemoryModelWithDescriptor:", .{desc}) orelse return error.Compile;
+        const desc = objc.msg(
+            ?Id,
+            objc.class("_ANEInMemoryModelDescriptor"),
+            "modelWithMILText:weights:optionsPlist:",
+            .{ text, files, @as(?Id, null) },
+        ) orelse return error.Compile;
+        const model = objc.msg(
+            ?Id,
+            objc.class("_ANEInMemoryModel"),
+            "inMemoryModelWithDescriptor:",
+            .{desc},
+        ) orelse return error.Compile;
         const dir = objc.msg(Id, model, "localModelPath", .{});
+        const dir_slice = std.mem.span(objc.utf8(dir));
         const fm = objc.msg(Id, objc.class("NSFileManager"), "defaultManager", .{});
         defer _ = objc.msg(bool, fm, "removeItemAtPath:error:", .{ dir, @as(?*?Id, null) });
         const none = dictionary(&.{}, &.{});
         var err: ?Id = null;
+
+        const a = std.heap.page_allocator;
+        const io = std.Io.Threaded.global_single_threaded.io();
+        const now_ns = std.math.cast(u64, std.Io.Clock.real.now(io).toNanoseconds()) orelse 0;
+        const key = cache.computeKey(mil, weights, hostIdentity());
+        const root_opt = cache.resolveRootDir(a, cfg) catch null;
+        defer if (root_opt) |r| a.free(r);
+
+        if (root_opt) |root| {
+            if (cache.acquireKeyLock(a, root, &key)) |guard| {
+                defer guard.release();
+                const status = cache.verifyAndHydrate(
+                    a,
+                    io,
+                    root,
+                    &key,
+                    dir_slice,
+                    cfg.max_bytes,
+                    now_ns,
+                ) catch |e| switch (e) {
+                    error.CacheSymlink => cache.LookupStatus.disabled,
+                    else => cache.LookupStatus.corrupt,
+                };
+                if (status != .disabled) {
+                    if (status == .hit and objc.msg(bool, model, "compiledModelExists", .{})) {
+                        if (objc.msg(bool, model, "loadWithQoS:options:error:", .{ qos, none, &err })) {
+                            return .{ .model = objc.retain(model) };
+                        }
+                        err = null;
+                        _ = objc.msg(bool, fm, "removeItemAtPath:error:", .{ dir, @as(?*?Id, null) });
+                        cache.removeEntry(a, io, root, &key);
+                    } else if (status == .corrupt) {
+                        _ = objc.msg(bool, fm, "removeItemAtPath:error:", .{ dir, @as(?*?Id, null) });
+                        cache.removeEntry(a, io, root, &key);
+                    }
+                    if (!objc.msg(bool, model, "compiledModelExists", .{})) {
+                        try compileIntoDir(model, dir, fm, text, data, none);
+                        cache.storeFromDir(a, io, root, &key, dir_slice, cfg.max_bytes, now_ns) catch {};
+                    }
+                    if (!objc.msg(bool, model, "loadWithQoS:options:error:", .{ qos, none, &err })) {
+                        std.log.err("ANE load: {s}", .{objc.errorText(err)});
+                        return error.Load;
+                    }
+                    return .{ .model = objc.retain(model) };
+                }
+            } else |_| {}
+        }
+
         if (!objc.msg(bool, model, "compiledModelExists", .{})) {
-            const names = [_]Id{ objc.string("weights"), objc.string("model.mil"), objc.string("weights/weight.bin") };
-            defer for (names) |n| objc.release(n);
-            _ = objc.msg(bool, fm, "createDirectoryAtPath:withIntermediateDirectories:attributes:error:", .{ objc.msg(Id, dir, "stringByAppendingPathComponent:", .{names[0]}), true, @as(?Id, null), @as(?*?Id, null) });
-            if (!objc.msg(bool, text, "writeToFile:atomically:", .{ objc.msg(Id, dir, "stringByAppendingPathComponent:", .{names[1]}), false })) return error.Compile;
-            if (!objc.msg(bool, data, "writeToFile:atomically:", .{ objc.msg(Id, dir, "stringByAppendingPathComponent:", .{names[2]}), false })) return error.Compile;
-            if (!objc.msg(bool, model, "compileWithQoS:options:error:", .{ qos, none, &err })) {
-                std.log.err("ANE compile: {s}", .{objc.errorText(err)});
-                return error.Compile;
-            }
+            try compileIntoDir(model, dir, fm, text, data, none);
         }
         if (!objc.msg(bool, model, "loadWithQoS:options:error:", .{ qos, none, &err })) {
             std.log.err("ANE load: {s}", .{objc.errorText(err)});
