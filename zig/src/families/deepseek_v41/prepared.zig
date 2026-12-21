@@ -132,6 +132,7 @@ pub const Cache = struct {
         };
         defer file.close(c.io);
         defer @import("core").checkpoint.cache.drop(file);
+        @import("prepared_read.zig").adviseSequential(file);
         const got = readInto(b.gpa, c.io, file, b, c.verify or c.only, expected) catch |e| {
             if (c.only) return @import("prepared_only.zig").entryFailure(tag);
             if (!quiet) std.log.warn("dsv41 prepared: {s} unusable ({t}); building it from the pack", .{ pbuf[0 .. c.root.len + tag.len + 5], e });
@@ -316,7 +317,7 @@ fn readInto(gpa: Allocator, io: Io, file: Io.File, b: *named.Builder, verify: bo
         }
         const data = try gpa.alignedAlloc(u8, .@"16", e.len);
         errdefer gpa.free(data);
-        if (try file.readPositionalAll(io, data, e.offset) != data.len) return error.Truncated;
+        try @import("prepared_read.zig").readPayload(file, io, data, e.offset, b.readers);
         if (verify) {
             var sha: [32]u8 = undefined;
             std.crypto.hash.sha2.Sha256.hash(data, &sha, .{});
@@ -563,4 +564,5 @@ test "prepared digest: v3 identity moves the folder and images keep their versio
 
 test {
     _ = @import("prepared_only_test.zig");
+    _ = @import("prepared_read.zig");
 }
