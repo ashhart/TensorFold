@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Support pruned GLM MoE expert counts/EXL3 routed picks and harden DeepSeek-V4.1 historical tool namespaces and tool-result image ordering (#11008).
+
 - Promote shared DFlash tiled and tap_ring implementations into families/dflash and close the glm to qwen27 cross-family edge (#10909).
 
 - Muse Glimmer Metal: fuse EXL3 norm/SwiGLU/QK-RoPE seams, zero-copy unaligned embed, and wire seq_128x64 prefill (#10709).
