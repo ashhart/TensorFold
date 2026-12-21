@@ -26,6 +26,7 @@ test "active KV spill: pressure reaches its watermark in one visit while borrowe
 }
 
 test "active KV spill: eviction availability and sync checks run off the engine thread" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
     const x = try Fixture.open("thread", 1 << 20);
     defer x.close();
     const p = support.fx.prompt(87);
@@ -50,6 +51,7 @@ test "active KV spill: eviction availability and sync checks run off the engine 
 }
 
 test "active KV spill: an evicted canonical image restores byte for byte with salts and exact prefix metadata" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
     const x = try Fixture.open("exact", 1 << 20);
     defer x.close();
     const p = support.fx.prompt(888);
@@ -86,6 +88,7 @@ test "active KV spill: an evicted canonical image restores byte for byte with sa
 }
 
 test "active KV spill: disk sync failure publishes no partial state and releases bounded staging" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
     const x = try Fixture.open("sync-fault", 1 << 20);
     defer x.close();
     x.probe.fail_at.store(2, .release);
@@ -127,4 +130,10 @@ test "active KV spill: expiry collection keeps an in-flight pinned state until i
     e.spill_pins = 0;
     s.collectExpired();
     try t.expectEqual(@as(usize, 0), s.entries.items.len);
+}
+
+test "active KV spill: Windows refuses the POSIX disk tier" {
+    if (@import("builtin").os.tag != .windows) return error.SkipZigTest;
+    const Store = @import("eviction_spill.zig").Store;
+    try t.expectError(error.SpillPlatform, Store.open(".", 1 << 20, 0, 1 << 30, 1 << 22, .{}));
 }

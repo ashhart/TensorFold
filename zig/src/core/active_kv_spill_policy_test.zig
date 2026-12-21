@@ -38,6 +38,7 @@ fn take(s: *Store) !*tier_mod.data.Blob {
 }
 
 test "active KV spill: blocked availability cannot stall pressure reclamation beside an active borrower" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
     const x = try Fixture.open("blocked", 1 << 20);
     defer x.close();
     x.probe.block.store(true, .release);
@@ -63,6 +64,7 @@ test "active KV spill: blocked availability cannot stall pressure reclamation be
 }
 
 test "active KV spill: six-hour expiry follows successful disk reuse and expires at the exact idle boundary" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
     const x = try Fixture.open("lru-expiry", 1 << 20);
     defer x.close();
     const p = support.fx.prompt(101);
@@ -87,6 +89,7 @@ test "active KV spill: six-hour expiry follows successful disk reuse and expires
 }
 
 test "active KV spill: bounded disk capacity evicts the least recently reused state" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
     const x = try Fixture.open("cap", 15000);
     defer x.close();
     const tier = x.r.eviction.?;
@@ -121,6 +124,7 @@ test "active KV spill: bounded disk capacity evicts the least recently reused st
 }
 
 test "active KV spill: restart rechecks atomic files and a second owner cannot exceed the shared namespace cap" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
     const x = try Fixture.open("restart", 1 << 20);
     defer x.close();
     const p = support.fx.prompt(301);
@@ -156,6 +160,7 @@ test "active KV spill: restart rechecks atomic files and a second owner cannot e
 }
 
 test "active KV spill: staging refusal is bounded and clear invalidates a ready read before deferred deletion" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
     const x = try Fixture.open("clear", 1 << 20);
     defer x.close();
     const p = support.fx.prompt(401);
@@ -176,6 +181,7 @@ test "active KV spill: staging refusal is bounded and clear invalidates a ready 
 }
 
 test "active KV spill: clear fences an old blocked write and preserves a later generation" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
     const x = try Fixture.open("generation", 1 << 20);
     defer x.close();
     x.probe.block.store(true, .release);
@@ -201,6 +207,7 @@ test "active KV spill: clear fences an old blocked write and preserves a later g
 }
 
 test "active KV spill: a ready disk restore reclaims idle RAM without touching live borrowers" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
     const x = try Fixture.open("ram-room", 1 << 20);
     defer x.close();
     const p = support.fx.prompt(601);
@@ -222,6 +229,7 @@ test "active KV spill: a ready disk restore reclaims idle RAM without touching l
 }
 
 test "active KV spill: failed cleanup cannot grow orphan files beyond the disk cap" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
     const x = try Fixture.open("orphan-cap", 10000);
     defer x.close();
     const tier = x.r.eviction.?;
@@ -266,6 +274,7 @@ test "active KV spill: failed cleanup cannot grow orphan files beyond the disk c
 }
 
 test "active KV spill: a corrupted payload is refused before allocating a family restore target" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
     const platform = @import("sys");
     const x = try Fixture.open("corrupt", 1 << 20);
     defer x.close();
@@ -297,6 +306,7 @@ test "active KV spill: a corrupted payload is refused before allocating a family
 }
 
 test "active KV spill: daily allowance survives restart and refuses a second image until the next day" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
     const x = try Fixture.open("daily", 1 << 20);
     defer x.close();
     const p = support.fx.prompt(901);
@@ -323,6 +333,7 @@ test "active KV spill: daily allowance survives restart and refuses a second ima
 }
 
 test "active KV spill: a restored RAM prefix can spill again after its old disk copy expires" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
     const x = try Fixture.open("restored-eviction", 1 << 20);
     defer x.close();
     const p = support.fx.prompt(1001);
@@ -359,6 +370,7 @@ test "active KV spill: opt-in and sync switches use the registered strict parser
 }
 
 test "active KV spill: keep-others refuses an unrelated restore without evicting its RAM prefix" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
     const x = try Fixture.open("keep-others", 1 << 20);
     defer x.close();
     const prompt = support.fx.prompt(801);
