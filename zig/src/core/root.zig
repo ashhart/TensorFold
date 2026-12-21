@@ -304,3 +304,20 @@ pub const fsr_trace = @import("fsr/trace.zig");
 pub const solospec = @import("solospec/root.zig");
 pub const gumbel_verify = @import("gumbel_verify/root.zig");
 pub const env_seam = @import("env_seam/root.zig");
+pub const sioq_v098_types = @import("sioq_v098_types.zig");
+pub const sioq_v098_hi = @import("sioq_v098_hi.zig");
+pub const sioq_v098_reader = @import("sioq_v098_reader.zig");
+pub const sioq_v098_validate = @import("sioq_v098_validate.zig");
+pub const sioq_v098_c12 = @import("sioq_v098_c12.zig");
+pub const sioq_c12 = sioq_v098_c12;
+pub const sioq_dynamoe_proto = @import("sioq_dynamoe_proto.zig");
+pub const sioq_dynamoe_lru = @import("sioq_dynamoe_lru.zig");
+pub const sioq_kv_mean = @import("sioq_kv_mean.zig");
+pub const sioq_lm_head_shortlist = @import("sioq_lm_head_shortlist.zig");
+pub const sioq_lm_head_screen = @import("sioq_lm_head_screen.zig");
+
+test {
+    _ = sioq_lm_head_shortlist;
+    _ = sioq_lm_head_screen;
+    _ = @import("sioq_lm_head_shortlist_test.zig");
+}

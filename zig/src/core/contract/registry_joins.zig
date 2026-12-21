@@ -284,6 +284,7 @@ pub const all_cuda = @import("qmmf_prompt_records.zig").records ++
     landed_cuda ++
     dsv41_pending ++
     @import("dsv41_release_records.zig").cuda ++
+    @import("dsv41_sioq_records.zig").cuda ++
     @import("inc4_pending.zig").trees ++
     @import("inc4_pending.zig").rows ++
     @import("affine_verify_records.zig").records;
@@ -330,6 +331,7 @@ test {
     _ = @import("flashnext_dflash2_cuda_records.zig");
     _ = @import("dory_metal_records.zig");
     _ = @import("dsv41_release_records.zig");
+    _ = @import("dsv41_sioq_records.zig");
     _ = @import("fitq_cuda_records.zig");
     _ = @import("sioq_cuda_records.zig");
     _ = @import("qmmf_quarter_records.zig");

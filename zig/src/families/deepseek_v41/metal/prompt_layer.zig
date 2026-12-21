@@ -37,6 +37,8 @@ pub const Px = struct {
     b: u32,
     /// routed experts on the decode row kernels, expert_rows a launch (the reference for the grouped kernels)
     expert_loop: bool = false,
+    /// optional SiOQ-DynaMoE runtime backing `w.has_pop25_moe` layers
+    dynamoe: ?*@import("sioq_dynamoe.zig").DynaMoE = null,
     /// a timing harness's cut: encode stops with `error.Stopped` once this stage is encoded
     stop: Stage = .none,
 
@@ -343,6 +345,7 @@ pub fn moeSeq(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Layer, o: u
     g.route(x.p.route, e, @import("non_bos_guard.zig").prompt(x, w, o), R, K, c.routed_scale);
     e.barrier();
     try cut(x, .route);
+    if (w.has_pop25_moe and x.dynamoe == null) return error.MissingDynaMoE;
     ex.use(e, w.backing());
     if (w.x3) |*m| return moeExl3(x, e, m, o);
     if (w.tfq6) |*m| {

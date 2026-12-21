@@ -64,6 +64,8 @@ pub const exl3_fixture = @import("exl3_fixture.zig");
 pub const tail_input = @import("tail_input.zig");
 pub const tail_target = @import("tail_target.zig");
 pub const shared_nax_funnel = @import("shared_nax_funnel.zig");
+pub const e8m0_lut = @import("e8m0_lut.zig");
+pub const sioq_dynamoe = @import("sioq_dynamoe.zig");
 
 test {
     _ = @import("non_bos_guard_test.zig");

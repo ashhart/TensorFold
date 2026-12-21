@@ -102,6 +102,8 @@ pub const Layer = struct {
     x3: ?x3w.Layer = null,
     /// optional zero-copy TFQ (`moe_L{ll}.tffp6`) routed expert shard replacing MXFP4 on backbone layers
     tfq6: ?tfq6w.Layer = null,
+    /// true when routed experts live in a SiOQ cold pack owned by DynaMoE
+    has_pop25_moe: bool = false,
 
     /// the arena, then each mapped shard buffer a tensor of this layer lives in
     back: [max_backing]mtl.Buffer = undefined,
