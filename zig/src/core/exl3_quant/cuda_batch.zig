@@ -250,15 +250,15 @@ fn quantizeChunk(
             ldl_ok[e] = !prep.data_free;
             damp_used[e] = prep.damp_used;
         } else {
-            const sc = try scale_opt.computeDoublyBalancedScales(gpa, w_srcs[e], k_pad, n_pad, n_orig, opts.codebook, opts.out_scales, opts.out_sens, opts.svh_gamma, opts.seed ^ @as(u64, base_idx + e));
+            const hd_opt: ?[]f64 = if (opts.suh_alpha > 0.0 and h_chunk != null)
+                try scale_opt.extractDiagF64(gpa, null, h_chunk.?[e], k_orig)
+            else
+                null;
+            defer if (hd_opt) |hd| gpa.free(hd);
+            const sc = try scale_opt.computeDoublyBalancedScalesWeighted(gpa, w_srcs[e], k_pad, n_pad, k_orig, n_orig, opts.codebook, opts.out_scales, hd_opt, opts.suh_alpha, opts.out_sens, opts.svh_gamma, opts.seed ^ @as(u64, base_idx + e));
             suh_list[e] = sc.suh;
             svh_list[e] = sc.svh;
             scales_built += 1;
-            if (opts.suh_alpha > 0.0) if (h_chunk) |hc| {
-                const hd = try scale_opt.extractDiagF64(gpa, null, hc[e], k_orig);
-                defer gpa.free(hd);
-                try scale_opt.applySuhSalience(gpa, suh_list[e], k_orig, hd, opts.suh_alpha);
-            };
         }
         const su_s = suh_f32_all[e * k_pad ..][0..k_pad];
         const sv_s = svh_f32_all[e * n_pad ..][0..n_pad];
@@ -313,8 +313,8 @@ fn quantizeChunk(
 
         for (0..cb) |e| {
             rdiag_list[e] = try gpa.alloc(f32, k_pad);
-            if (opts.block_actorder and k_pad > params.hadamard_dim) {
-                const p = try block_order.computeBlockPerm(gpa, null, h_rot_all[e * kk ..][0..kk], k_pad);
+            if (opts.block_actorder and k_pad > params.tile_dim) {
+                const p = try block_order.computeStripPerm(gpa, null, h_rot_all[e * kk ..][0..kk], k_pad);
                 if (block_order.isNonTrivialPerm(p)) perm_list[e] = p else gpa.free(p);
             }
         }
@@ -349,7 +349,7 @@ fn quantizeChunk(
                 var h_in = c.h_rot[e * c.kk ..][0..c.kk];
                 if (c.perms[e]) |p| {
                     const dst = c.h_perm[e * c.kk ..][0..c.kk];
-                    block_order.permuteSymmetricBlocks(f32, h_in, dst, p, c.k_pad);
+                    block_order.permuteSymmetricStrips(f32, h_in, dst, p, c.k_pad);
                     h_in = dst;
                 }
                 block_order.extractRowDiagWeights(null, h_in, c.rdiags[e].?, c.k_pad);
@@ -388,7 +388,7 @@ fn quantizeChunk(
         const perm_e: ?[]const usize = if (shared_prep) |p| p.perm else perm_list[e];
         const rd_e: ?[]const f32 = if (shared_prep) |p| p.row_diag else rdiag_list[e];
         if (ldl_ok[e]) if (perm_e) |p| {
-            block_order.permuteRowBlocks(f32, w_s, tmp_s, p, k_pad, n_pad);
+            block_order.permuteRowStrips(f32, w_s, tmp_s, p, k_pad, n_pad);
             @memcpy(w_s, tmp_s);
         };
         const sv_s = svh_f32_all[e * n_pad ..][0..n_pad];
@@ -449,8 +449,8 @@ fn quantizeChunk(
             try q.downloadSliceOnStream(tr_tmp, trel_dev + tr_off, st);
             try q.downloadSliceOnStream(w_hat_host[e * total ..][0..total], w_hat_dev + w_off, st);
             try st.synchronize();
-            block_order.unpermuteTrellisBlocks(tr_tmp, trel_out_list[e], perm_e.?, tiles_n, opts.width.tileWords());
-            block_order.unpermuteRowBlocks(f32, w_hat_host[e * total ..][0..total], tmp_host[e * total ..][0..total], perm_e.?, k_pad, n_pad);
+            block_order.unpermuteTrellisStrips(tr_tmp, trel_out_list[e], perm_e.?, tiles_n, opts.width.tileWords());
+            block_order.unpermuteRowStrips(f32, w_hat_host[e * total ..][0..total], tmp_host[e * total ..][0..total], perm_e.?, k_pad, n_pad);
             try q.uploadSliceOnStream(w_hat_dev + w_off, tmp_host[e * total ..][0..total], st);
         } else {
             try q.downloadSliceOnStream(trel_out_list[e], trel_dev + tr_off, st);

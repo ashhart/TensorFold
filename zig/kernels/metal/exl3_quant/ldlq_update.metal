@@ -1003,26 +1003,70 @@ inline void tf_exl3q_dd_add_pair(thread float& hi, thread float& lo, float x_hi,
 // Scales w_rot[r, c] *= g_scales[c >> 7] in-place and optionally copies the scaled values into t_buf.
 // Flag bit 0 (a.write_hat & 1): 1 = also write scaled output to t_buf.
 // Grid: ((n + 255) / 256, (k + 3) / 4, 1), TG = 256.
-[[kernel, max_total_threads_per_threadgroup(256)]] void tf_exl3q_scale_groups_copy(
+// Fused per-128-col group scaling of w_rot, optional copy to t_buf, and exact 128x128 tile clip stats.
+// Grid: (n / 128, k / 128, 1), TG = 128 (1 thread per column in the 128x128 Hadamard tile).
+// write_hat bits: b0 = copy to t_buf, b1 = atomic-max [max_abs_bits, max_tile_rms_bits] into clip_stats[2 * g].
+[[kernel, max_total_threads_per_threadgroup(128)]] void tf_exl3q_scale_groups_copy(
     device float* w_rot [[buffer(0)]],
     device float* t_buf [[buffer(1)]],
     const device float* g_scales [[buffer(2)]],
     constant TfExl3qRefitArgs& a [[buffer(3)]],
+    device atomic_uint* clip_stats [[buffer(4)]],
     uint tid [[thread_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]],
+    uint sg [[simdgroup_index_in_threadgroup]],
     uint2 tg [[threadgroup_position_in_grid]]) {
-  const uint col = tg.x * 256u + tid;
-  const uint r0 = tg.y * 4u;
+  const uint g = tg.x;
+  const uint col = g * 128u + tid;
+  const uint r0 = tg.y * 128u;
   if (col >= a.n || r0 >= a.k) return;
-  const float raw_g = g_scales[col >> 7];
-  const float g = isfinite(raw_g) ? raw_g : 1.0f;
+  const float raw_g = g_scales[g];
+  const float gv = isfinite(raw_g) ? raw_g : 1.0f;
+  const bool do_scale = (gv != 1.0f);
   const bool do_copy = (a.write_hat & 1u) != 0u;
-  if (g == 1.0f && !do_copy) return;
-  const uint r1 = min(r0 + 4u, a.k);
+  const bool do_clip = (a.write_hat & 2u) != 0u;
+  if (!do_scale && !do_copy && !do_clip) return;
+
+  float max_a = 0.0f;
+  float sum_sq = 0.0f;
+  bool any_bad = false;
+  const uint r1 = min(r0 + 128u, a.k);
   for (uint r = r0; r < r1; ++r) {
     const ulong idx = ulong(r) * ulong(a.n) + ulong(col);
-    const float v = (g == 1.0f) ? w_rot[idx] : (w_rot[idx] * g);
-    if (g != 1.0f) w_rot[idx] = v;
+    const float v = do_scale ? (w_rot[idx] * gv) : w_rot[idx];
+    if (do_scale) w_rot[idx] = v;
     if (do_copy) t_buf[idx] = v;
+    if (do_clip) {
+      if (!isfinite(v)) {
+        any_bad = true;
+      } else {
+        const float av = fabs(v);
+        max_a = max(max_a, av);
+        sum_sq = fma(av, av, sum_sq);
+      }
+    }
+  }
+  if (!do_clip) return;
+
+  threadgroup float tg_max[4];
+  threadgroup float tg_sq[4];
+  threadgroup uint tg_bad[4];
+  float sm = simd_max(max_a);
+  float ss = simd_sum(sum_sq);
+  uint sb = simd_or(any_bad ? 1u : 0u);
+  if (lane == 0u) {
+    tg_max[sg] = sm;
+    tg_sq[sg] = ss;
+    tg_bad[sg] = sb;
+  }
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  if (tid == 0u) {
+    const bool bad = (tg_bad[0] | tg_bad[1] | tg_bad[2] | tg_bad[3]) != 0u;
+    const float tile_max = bad ? INFINITY : max(max(tg_max[0], tg_max[1]), max(tg_max[2], tg_max[3]));
+    const float tot_sq = tg_sq[0] + tg_sq[1] + tg_sq[2] + tg_sq[3];
+    const float tile_rms = bad ? INFINITY : sqrt(tot_sq * (1.0f / 16384.0f));
+    atomic_fetch_max_explicit(&clip_stats[2u * g], as_type<uint>(tile_max), memory_order_relaxed);
+    atomic_fetch_max_explicit(&clip_stats[2u * g + 1u], as_type<uint>(tile_rms), memory_order_relaxed);
   }
 }
 
