@@ -3,6 +3,7 @@
 Each release's page on GitHub has its notes and measurements. See [the 1.0.0 release notes](docs/release-notes-1.0.0.md) for the native binary's supported models and migration details. For Desktop installers and changes awaiting a Desktop build, see the [Desktop changelog](app/CHANGELOG.md).
 
 ## Unreleased
+- **Native serve:** opt in to Linux OOM victim preference with `TF_OOM_SCORE_ADJ` or `--oom-score-adj`; unset leaves the kernel value unchanged (#11028).
 
 - Qwen4 CUDA: split final-only GDN prompt into preparation, warp recurrence, and gated norm (#8394). Thanks to @jschmied.
 
