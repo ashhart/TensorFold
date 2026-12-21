@@ -140,6 +140,19 @@ pub fn preparation(a: Allocator, config: Config, text: model_text.Text) ![32]u8 
         field(&h, try std.fmt.bufPrint(&buf, "{d}", .{config.confidential_keep_seconds})); // #6460: the keep bound binds too
     }
     if (config.clamp_max_tokens) field(&h, "clamp_max_tokens"); // only when on, so every digest without it stays the same
+    if (config.forge.enabled) { // bind Forge compute mode (GPU hook vs CPU reference) into witness preparation digest
+        field(&h, "forge");
+        field(&h, if (config.forge.allow_cpu_reference) "cpu-ref" else "hook");
+    }
+    if (config.swarm.enabled) { // bind pipeline stage role & layer range when swarm mode is on
+        field(&h, "swarm");
+        field(&h, try std.fmt.bufPrint(&buf, "{d}:{d}:{d}:{d}", .{
+            config.swarm.stage_index,
+            @intFromBool(config.swarm.final_stage),
+            config.swarm.layer_start,
+            config.swarm.layer_end,
+        }));
+    }
     return h.finalResult();
 }
 

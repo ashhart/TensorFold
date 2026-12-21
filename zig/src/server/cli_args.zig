@@ -156,6 +156,15 @@ pub const Args = struct {
     myelin_cache_dir: ?[]const u8 = null, // --myelin-cache-dir: persisted evolved schedule directory
     myelin_no_cache: bool = false, // --myelin-no-cache: start cold without reading or writing disk cache
     myelin_day0: bool = false, // --myelin-day0: Day-0 for a model type no Metal engine claims (off: main's refusal)
+    forge_execute: bool = false, // --forge-execute: opt-in POST /v1/forge/execute compute route
+    forge_cpu_reference: bool = false, // --forge-cpu-reference: opt-in CPU reference kernels when no GPU Forge hook is attached
+    swarm_stage: ?u16 = null, // --swarm-stage N: enable POST /v1/swarm/hop serving TF-ACT/v1 pipeline stage N
+    swarm_final_stage: bool = false, // --swarm-final-stage: emit tokens/logits and token-bound witness receipts
+    swarm_layer_start: u32 = 0, // --swarm-layer-start L: first layer served by this swarm stage
+    swarm_layer_end: u32 = 0, // --swarm-layer-end L: last layer served by this swarm stage (inclusive)
+    swarm_circuit_ttl_ms: u64 = 300_000, // --swarm-circuit-ttl-ms MS: bounded KV circuit TTL (100..3600000)
+    swarm_layer_range_set: bool = false, // internal: detects --swarm-layer-* without --swarm-stage
+    swarm_circuit_ttl_set: bool = false, // internal: detects --swarm-circuit-ttl-ms without --swarm-stage
 
     /// Whether `--allow-switch` was given at all: its presence publishes `POST /v1/switch`, its values where it may go.
     pub fn switching(a: Args) bool {

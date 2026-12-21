@@ -189,6 +189,13 @@ pub const flags = [_]Flag{
     .{ .name = "--myelin-cache-dir", .path = true, .native = builtin.os.tag == .macos },
     .{ .name = "--myelin-no-cache", .kind = .store_true, .native = builtin.os.tag == .macos },
     .{ .name = "--myelin-day0", .kind = .store_true, .native = builtin.os.tag == .macos },
+    .{ .name = "--forge-execute", .kind = .store_true, .native = true },
+    .{ .name = "--forge-cpu-reference", .kind = .store_true, .native = true },
+    .{ .name = "--swarm-stage", .native = true },
+    .{ .name = "--swarm-final-stage", .kind = .store_true, .native = true },
+    .{ .name = "--swarm-layer-start", .native = true },
+    .{ .name = "--swarm-layer-end", .native = true },
+    .{ .name = "--swarm-circuit-ttl-ms", .native = true },
 } ++ @import("cli_gpu_flags.zig").flags ++ @import("cli_remote.zig").flags(Flag, served("--mcdma-produce"));
 
 /// The variables this binary honours as the Python engine does, then the CUDA build's or the Metal build's.
@@ -279,6 +286,11 @@ pub fn parse(a: Allocator, argv: []const []const u8, u: *Usage) error{ Usage, Ou
     out.cors_origin = repeated.cors.items;
     out.allow_switch = repeated.switches.items;
     if (out.slide_drift_gate and !out.slide) return fail(u, a, "--slide-drift-gate needs --slide", .{});
+    if (out.forge_cpu_reference and !out.forge_execute) return fail(u, a, "--forge-cpu-reference needs --forge-execute", .{});
+    if (out.swarm_final_stage and out.swarm_stage == null) return fail(u, a, "--swarm-final-stage needs --swarm-stage", .{});
+    if (out.swarm_layer_range_set and out.swarm_stage == null) return fail(u, a, "--swarm-layer-start and --swarm-layer-end need --swarm-stage", .{});
+    if (out.swarm_circuit_ttl_set and out.swarm_stage == null) return fail(u, a, "--swarm-circuit-ttl-ms needs --swarm-stage", .{});
+    if (out.swarm_stage != null and out.swarm_layer_end < out.swarm_layer_start) return fail(u, a, "--swarm-layer-end must be >= --swarm-layer-start", .{});
     // a prefill variable the lane host would misread, refused here; --confidential names it later, never its value
     var env_buf: [192]u8 = undefined;
     if (!out.confidential) if (api.prefill_env.problem(&env_buf)) |why| return fail(u, a, "{s}", .{why});
@@ -491,7 +503,32 @@ fn apply(a: Allocator, out: *Args, name: []const u8, value: ?[]const u8, u: *Usa
         out.redraw.budget_s = try float(u, a, name, v);
     } else if (is(name, "--short-reply-ratio")) out.redraw.short_ratio = try float(u, a, name, v) else if (is(name, "--short-reply-chars-per-s")) out.redraw.short_chars_per_s = try float(u, a, name, v) else if (is(name, "--silence-redraw-controls")) {
         out.redraw.controls = @import("drama_allow.zig").parse(v) catch return fail(u, a, "argument --silence-redraw-controls: expected comma-separated UTF-8 names without square brackets, or an empty list: '{s}'", .{v});
-    } else if (is(name, "--register-redraw-st")) out.redraw.register.st = try float(u, a, name, v) else if (is(name, "--register-redraw-high")) out.redraw.register.high = try float(u, a, name, v) else if (is(name, "--register-high-hz")) out.redraw.register.high_hz = try float(u, a, name, v) else if (is(name, "--glp")) out.glp = glp_startup.withPath(out.glp, v) else if (is(name, "--glp-alpha")) out.glp = glp_startup.withAlpha(out.glp, glp_startup.strength(v) orelse return fail(u, a, "argument --glp-alpha: expected a finite strength above 0: '{s}'", .{v}));
+    } else if (is(name, "--register-redraw-st")) out.redraw.register.st = try float(u, a, name, v) else if (is(name, "--register-redraw-high")) out.redraw.register.high = try float(u, a, name, v) else if (is(name, "--register-high-hz")) out.redraw.register.high_hz = try float(u, a, name, v) else if (is(name, "--glp")) out.glp = glp_startup.withPath(out.glp, v) else if (is(name, "--glp-alpha")) out.glp = glp_startup.withAlpha(out.glp, glp_startup.strength(v) orelse return fail(u, a, "argument --glp-alpha: expected a finite strength above 0: '{s}'", .{v})) else if (is(name, "--forge-execute")) {
+        out.forge_execute = true;
+    } else if (is(name, "--forge-cpu-reference")) {
+        out.forge_cpu_reference = true;
+    } else if (is(name, "--swarm-stage")) {
+        const n = try int(u, a, name, v);
+        if (n < 0 or n > 65_534) return fail(u, a, "argument --swarm-stage: expected 0 to 65534: '{s}'", .{v});
+        out.swarm_stage = @intCast(n);
+    } else if (is(name, "--swarm-final-stage")) {
+        out.swarm_final_stage = true;
+    } else if (is(name, "--swarm-layer-start")) {
+        const n = try int(u, a, name, v);
+        if (n < 0 or n > 4096) return fail(u, a, "argument --swarm-layer-start: expected 0 to 4096: '{s}'", .{v});
+        out.swarm_layer_start = @intCast(n);
+        out.swarm_layer_range_set = true;
+    } else if (is(name, "--swarm-layer-end")) {
+        const n = try int(u, a, name, v);
+        if (n < 0 or n > 4096) return fail(u, a, "argument --swarm-layer-end: expected 0 to 4096: '{s}'", .{v});
+        out.swarm_layer_end = @intCast(n);
+        out.swarm_layer_range_set = true;
+    } else if (is(name, "--swarm-circuit-ttl-ms")) {
+        const n = try int(u, a, name, v);
+        if (n < 100 or n > 3_600_000) return fail(u, a, "argument --swarm-circuit-ttl-ms: expected 100 to 3600000 ms: '{s}'", .{v});
+        out.swarm_circuit_ttl_ms = @intCast(n);
+        out.swarm_circuit_ttl_set = true;
+    }
 }
 
 pub const parallel = @import("cli_parallel.zig").parallel;

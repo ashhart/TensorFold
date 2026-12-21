@@ -153,6 +153,9 @@ pub const Server = struct {
     recall: ?*api.recall_store.Store = null,
     witness: ?*@import("witness.zig").State = null, // serve owns GET /v1/execution/witness state; null: off
     e2e_v4: ?*@import("e2e_v4.zig").State = null, // ephemeral X25519 keypair for GET /v1/e2e/key; null: off or witness.e2e
+    swarm_state: @import("swarm_hop.zig").State = .{}, // bounded LRU/TTL circuit KV state for POST /v1/swarm/hop
+    forge_hook: ?@import("forge_execute.zig").Hook = null, // optional GPU backend hook for POST /v1/forge/execute
+    swarm_hook: ?@import("swarm_hop.zig").Hook = null, // optional GPU backend hook for POST /v1/swarm/hop
     /// --vision-image-cache-mib's prepared images; null when the flag is off.
     image_cache: ?*@import("image_cache.zig").Cache = null,
     /// Reads what the template and tokenizer decide once: late system role, think markers, efforts, the forced close.
@@ -187,7 +190,7 @@ pub const Server = struct {
         var slide = try slide_graph.Graph.open(gpa, io, config.slide_graph);
         errdefer slide.deinit();
         const srv = try gpa.create(Server);
-        srv.* = .{ .tool_ids = tool_ids, .gpa = gpa, .io = io, .engine = engine, .info = engine.info(), .text = text, .config = config, .keys = keys, .metrics = .{ .gpa = gpa, .phases = config.phase_metrics }, .load = .init(io), .store = .{ .gpa = gpa }, .arena = .init(gpa), .slide = slide, .teacher = .init(gpa), .prompt_memo = .{ .gpa = gpa } };
+        srv.* = .{ .tool_ids = tool_ids, .gpa = gpa, .io = io, .engine = engine, .info = engine.info(), .text = text, .config = config, .keys = keys, .metrics = .{ .gpa = gpa, .phases = config.phase_metrics }, .load = .init(io), .store = .{ .gpa = gpa }, .arena = .init(gpa), .slide = slide, .teacher = .init(gpa), .prompt_memo = .{ .gpa = gpa }, .swarm_state = @import("swarm_hop.zig").State.init(config.swarm.initial_state) };
         slide = .{ .gpa = gpa, .io = io, .path = null, .arena = .init(gpa), .model_arena = .init(gpa) }; // moved to srv
         errdefer srv.deinit(); // a later step's failure stops the keepalive before the caller closes the engine
         srv.config.tool_id_key = null; // its key is zeroed: `tool_ids` is the one copy
@@ -287,6 +290,7 @@ pub const Server = struct {
         srv.teacher.deinit();
         if (srv.cortheon) |c| c.deinit();
         srv.prompt_memo.deinit();
+        srv.swarm_state.deinit(srv.gpa);
         if (srv.image_cache) |c| c.destroy();
         srv.gpa.destroy(srv);
     }

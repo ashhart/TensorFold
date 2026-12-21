@@ -89,6 +89,10 @@ pub const Conn = struct {
     }
 
     pub fn deinit(c: *Conn) void {
+        if (output.active()) {
+            if (c.buf.len > 0) std.crypto.secureZero(u8, c.buf);
+            if (c.out.items.len > 0) std.crypto.secureZero(u8, c.out.items);
+        }
         c.gpa.free(c.buf);
         c.out.deinit(c.gpa);
     }
@@ -401,13 +405,19 @@ pub const Conn = struct {
 
     /// Ends the head and sends it with ``body``.
     pub fn finish(c: *Conn, body: []const u8) error{Closed}!void {
+        defer {
+            if (output.active() and c.out.items.len > 0) std.crypto.secureZero(u8, c.out.items);
+            c.out.clearRetainingCapacity();
+        }
         var fixed: ?[]const u8 = null;
-        defer if (fixed) |f| c.gpa.free(f);
+        defer if (fixed) |f| {
+            if (output.active() and f.len > 0) std.crypto.secureZero(u8, @constCast(f));
+            c.gpa.free(f);
+        };
         if (output.active()) fixed = output.head(c, body) catch return c.fail();
         if (!std.mem.eql(u8, c.version, "HTTP/0.9")) c.out.appendSlice(c.gpa, "\r\n") catch return c.fail();
         c.out.appendSlice(c.gpa, fixed orelse body) catch return c.fail();
         try c.writeAll(c.out.items);
-        c.out.clearRetainingCapacity();
         c.response_complete = true;
     }
 
@@ -422,6 +432,14 @@ pub const Conn = struct {
     }
 
     fn sendJsonOr(c: *Conn, code: u16, body: []const u8, extra: []const [2][]const u8) !void {
+        var extra_len: usize = 0;
+        for (extra) |kv| extra_len = extra_len +| kv[0].len +| kv[1].len +| 4;
+        const cors_len: usize = if (c.cors_origin) |o| o.len else 0;
+        try c.out.ensureTotalCapacity(c.gpa, 1024 +| cors_len +| extra_len +| body.len);
+        defer if (output.active() and c.out.items.len > 0) {
+            std.crypto.secureZero(u8, c.out.items);
+            c.out.clearRetainingCapacity();
+        };
         try c.startResponse(code, null);
         try c.addHeader("Content-Type", "application/json");
         var len: [24]u8 = undefined;

@@ -67,6 +67,8 @@ const codes = [_][]const u8{
     "websocket_connection_limit_reached", "websocket_stream_limit_reached", "max_inflight_exceeded",        "insufficient_scope",
     "max_inflight_per_key_exceeded",      "admission_capacity_exceeded",    "requests_per_second_exceeded", "background_limit_exceeded",
     "reasoning_loop",                     "not_supported",                  "invalid_request_error",        "confidential",
+    "circuit_state_evicted",              "witness_unavailable",            "stage_paused",                 "stage_draining",
+    "circuit_busy",                       "circuits_busy",                  "forge_backend_unavailable",    "emitted_headers_too_large",
 };
 
 fn listed(list: []const []const u8, text: ?[]const u8) ?[]const u8 {

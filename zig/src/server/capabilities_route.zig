@@ -72,6 +72,11 @@ pub const Snapshot = struct {
     e2e_v4_key_exchange: bool,
     tf_act_v1: bool,
     tf_act_v1_codec: bool,
+    forge_execute: bool,
+    swarm_stage: ?u16 = null,
+    swarm_final_stage: ?bool = null,
+    swarm_layer_start: ?u32 = null,
+    swarm_layer_end: ?u32 = null,
     free_mem_mib: u64,
     device: []const u8,
     version: []const u8,
@@ -98,8 +103,13 @@ pub fn snapshot(srv: *Server) Snapshot {
         .execution_witness = srv.witness != null,
         .e2e_v4 = false,
         .e2e_v4_key_exchange = srv.e2e_v4 != null or srv.witness != null,
-        .tf_act_v1 = false,
+        .tf_act_v1 = srv.config.swarm.enabled,
         .tf_act_v1_codec = true,
+        .forge_execute = srv.config.forge.enabled and (srv.forge_hook != null or srv.config.forge.allow_cpu_reference),
+        .swarm_stage = if (srv.config.swarm.enabled) srv.config.swarm.stage_index else null,
+        .swarm_final_stage = if (srv.config.swarm.enabled) srv.config.swarm.final_stage else null,
+        .swarm_layer_start = if (srv.config.swarm.enabled) srv.config.swarm.layer_start else null,
+        .swarm_layer_end = if (srv.config.swarm.enabled) srv.config.swarm.layer_end else null,
         .free_mem_mib = freeMemMib(device),
         .device = srv.config.identity.device,
         .version = srv.config.identity.version,
@@ -107,7 +117,7 @@ pub fn snapshot(srv: *Server) Snapshot {
 }
 
 pub fn render(a: Allocator, snap: Snapshot) ![]u8 {
-    return std.json.Stringify.valueAlloc(a, snap, .{});
+    return std.json.Stringify.valueAlloc(a, snap, .{ .emit_null_optional_fields = false });
 }
 
 /// `GET /v1/capabilities`: returns HTTP 200 JSON capabilities, or 503 draining during shutdown.

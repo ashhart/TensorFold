@@ -13,6 +13,9 @@ pub const zero_topk_hex: [64]u8 = @splat('0');
 /// Exact canonical byte length of a witness receipt message (`witness_parts.field` framing of 8 fixed fields).
 pub const receipt_msg_len: usize =
     (8 + receipt_domain.len) + (8 + 64) + (8 + 64) + (8 + 8) + (8 + 8) + (8 + 64) + (8 + 32) + (8 + 8);
+pub const emitted_tokens_prefix = "|tokens=";
+pub const emitted_tokens_suffix_len: usize = emitted_tokens_prefix.len + 64;
+pub const receipt_msg_with_tokens_len: usize = receipt_msg_len + emitted_tokens_suffix_len;
 
 pub const LogitEntry = struct {
     token_id: u32,
@@ -150,6 +153,93 @@ pub fn verifyReceipt(
     const pk = try parsePubkeyHex(pubkey_hex);
     const sig = try parseSigHex(sig_hex);
     const msg = try receiptMessage(witness_hex, binding_hex, prompt_tokens, completion_tokens, topk_logit_sha256, instance_hex, epoch);
+    try sig.verify(&msg, pk);
+}
+
+/// Deterministic SHA-256 over emitted token strings and optional uint32 token IDs, matching `witness.ts` `hashEmittedTokens`.
+pub fn hashEmittedTokens(tokens: []const []const u8, token_ids: ?[]const u32) Error![32]u8 {
+    if (tokens.len > std.math.maxInt(u32)) return error.InvalidFieldLength;
+    var h = Sha256.init(.{});
+    var len_buf: [4]u8 = undefined;
+    std.mem.writeInt(u32, &len_buf, @intCast(tokens.len), .big);
+    h.update(&len_buf);
+    for (tokens) |tok| {
+        if (tok.len > std.math.maxInt(u32)) return error.InvalidFieldLength;
+        std.mem.writeInt(u32, &len_buf, @intCast(tok.len), .big);
+        h.update(&len_buf);
+        h.update(tok);
+    }
+    if (token_ids) |ids| {
+        if (ids.len != tokens.len) return error.InvalidFieldLength;
+        h.update("|ids");
+        std.mem.writeInt(u32, &len_buf, @intCast(ids.len), .big);
+        h.update(&len_buf);
+        for (ids) |id| {
+            std.mem.writeInt(u32, &len_buf, id, .big);
+            h.update(&len_buf);
+        }
+    }
+    return h.finalResult();
+}
+
+pub fn hashEmittedTokensHex(tokens: []const []const u8, token_ids: ?[]const u32) Error![64]u8 {
+    return std.fmt.bytesToHex(try hashEmittedTokens(tokens, token_ids), .lower);
+}
+
+/// Canonical receipt message bytes with optional emitted-tokens binding (`|tokens=<64-hex>`), matching `witness.ts`.
+pub fn receiptMessageWithTokens(
+    witness_hex: []const u8,
+    binding_hex: []const u8,
+    prompt_tokens: u64,
+    completion_tokens: u64,
+    topk_logit_sha256: []const u8,
+    instance_hex: []const u8,
+    epoch: u64,
+    emitted_tokens_sha256: []const u8,
+) Error![receipt_msg_with_tokens_len]u8 {
+    if (emitted_tokens_sha256.len != 64 or !isLowerHex(emitted_tokens_sha256)) return error.InvalidHex;
+    const base = try receiptMessage(witness_hex, binding_hex, prompt_tokens, completion_tokens, topk_logit_sha256, instance_hex, epoch);
+    var out: [receipt_msg_with_tokens_len]u8 = undefined;
+    @memcpy(out[0..receipt_msg_len], &base);
+    @memcpy(out[receipt_msg_len .. receipt_msg_len + emitted_tokens_prefix.len], emitted_tokens_prefix);
+    @memcpy(out[receipt_msg_len + emitted_tokens_prefix.len ..], emitted_tokens_sha256);
+    return out;
+}
+
+/// Signs the canonical receipt message bound to `emitted_tokens_sha256` with P-256 ECDSA (IEEE-P1363 `r || s`).
+pub fn signReceiptWithTokens(
+    kp: *const Ecdsa.KeyPair,
+    witness_hex: []const u8,
+    binding_hex: []const u8,
+    prompt_tokens: u64,
+    completion_tokens: u64,
+    topk_logit_sha256: []const u8,
+    instance_hex: []const u8,
+    epoch: u64,
+    emitted_tokens_sha256: []const u8,
+    noise: ?[Ecdsa.noise_length]u8,
+) ![128]u8 {
+    const msg = try receiptMessageWithTokens(witness_hex, binding_hex, prompt_tokens, completion_tokens, topk_logit_sha256, instance_hex, epoch, emitted_tokens_sha256);
+    const sig = try kp.sign(&msg, noise);
+    return std.fmt.bytesToHex(sig.toBytes(), .lower);
+}
+
+/// Verifies a 128-hex P-256 signature bound to `emitted_tokens_sha256`.
+pub fn verifyReceiptWithTokens(
+    pubkey_hex: []const u8,
+    sig_hex: []const u8,
+    witness_hex: []const u8,
+    binding_hex: []const u8,
+    prompt_tokens: u64,
+    completion_tokens: u64,
+    topk_logit_sha256: []const u8,
+    instance_hex: []const u8,
+    epoch: u64,
+    emitted_tokens_sha256: []const u8,
+) !void {
+    const pk = try parsePubkeyHex(pubkey_hex);
+    const sig = try parseSigHex(sig_hex);
+    const msg = try receiptMessageWithTokens(witness_hex, binding_hex, prompt_tokens, completion_tokens, topk_logit_sha256, instance_hex, epoch, emitted_tokens_sha256);
     try sig.verify(&msg, pk);
 }
 

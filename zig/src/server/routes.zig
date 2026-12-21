@@ -24,6 +24,8 @@ const status = @import("status_routes.zig");
 const capabilities = @import("capabilities_route.zig");
 const witness = @import("witness.zig");
 const e2e_v4 = @import("e2e_v4.zig");
+const forge_execute = @import("forge_execute.zig");
+const swarm_hop = @import("swarm_hop.zig");
 const memory = @import("memory_routes.zig");
 const slide = @import("slide.zig");
 const myelin_routes = @import("myelin.zig");
@@ -292,11 +294,13 @@ fn post(srv: *Server, conn: *Conn, a: Allocator) void {
     const is_ollama_embed = std.mem.eql(u8, route, "/api/embed");
     const is_ollama_embeddings = std.mem.eql(u8, route, "/api/embeddings");
     const is_ollama_show = std.mem.eql(u8, route, "/api/show");
+    const is_forge = srv.config.forge.enabled and std.mem.eql(u8, route, forge_execute.path);
+    const is_swarm = srv.config.swarm.enabled and std.mem.eql(u8, route, swarm_hop.path);
     if (videos.looksLike(conn.path) and !is_videos) { // malformed video shapes never reach chat or suffix routes
         discardBody(conn, a);
         return videos.reject(conn, a);
     }
-    if (!is_voices and !is_ocr and !is_rerank and !is_embedding and !is_speech and !is_images and !is_videos and !is_slide and !is_slide_consolidate and !is_pin and imprint_op == null and handover_post == null and !is_anthropic and !is_responses and !is_input_tokens and !is_decisions and !is_systemone and !is_chat and !is_ollama_chat and !is_ollama_generate and !is_ollama_embed and !is_ollama_embeddings and !is_ollama_show and !std.mem.endsWith(u8, route, "/completions")) {
+    if (!is_voices and !is_ocr and !is_rerank and !is_embedding and !is_speech and !is_images and !is_videos and !is_slide and !is_slide_consolidate and !is_pin and imprint_op == null and handover_post == null and !is_anthropic and !is_responses and !is_input_tokens and !is_decisions and !is_systemone and !is_chat and !is_ollama_chat and !is_ollama_generate and !is_ollama_embed and !is_ollama_embeddings and !is_ollama_show and !is_forge and !is_swarm and !std.mem.endsWith(u8, route, "/completions")) {
         discardBody(conn, a);
         return unknown(conn, a);
     }
@@ -311,7 +315,15 @@ fn post(srv: *Server, conn: *Conn, a: Allocator) void {
     defer entered.held.release();
     conn.lease = if (entered.held.lease) |*lease| lease else null; // n choices count each against the caps
     defer conn.lease = null;
-    if (entered.refusal) |refusal| return refuse(conn, a, is_anthropic, refusal);
+    if (entered.refusal) |refusal| {
+        if (is_swarm and refusal == .draining) {
+            discardBody(conn, a);
+            return conn.sendJsonWith(503, "{\"error\":{\"code\":\"stage_draining\",\"message\":\"Stage draining\"}}", &.{.{ "x-tf-stage-state", "draining" }});
+        }
+        return refuse(conn, a, is_anthropic, refusal);
+    }
+    if (is_forge) return forge_execute.route(srv, conn, a);
+    if (is_swarm) return swarm_hop.route(srv, conn, a);
     if (is_edit) return speech_edit.post(srv, conn, a, std.mem.eql(u8, route, speech_edit.align_route)) catch {};
     if (std.mem.eql(u8, route, "/v1/audio/speech")) return speech.post(srv, conn, a) catch {};
     if (is_voices) return voice_routes.post(srv, conn, a);

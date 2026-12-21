@@ -284,6 +284,18 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
         .identity = s.identity,
         .environ = s.environ,
         .tool_id_key = s.tool_id_key,
+        .forge = .{
+            .enabled = args.forge_execute,
+            .allow_cpu_reference = args.forge_cpu_reference,
+        },
+        .swarm = .{
+            .enabled = args.swarm_stage != null,
+            .stage_index = args.swarm_stage orelse 0,
+            .final_stage = args.swarm_final_stage,
+            .layer_start = args.swarm_layer_start,
+            .layer_end = args.swarm_layer_end,
+            .circuit_ttl_ms = args.swarm_circuit_ttl_ms,
+        },
     };
     const srv = server_mod.Server.init(gpa, io, s.engine, s.text, config, if (store.enabled()) &store else null) catch |err| {
         if (err == error.InvalidVisionMarkers)

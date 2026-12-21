@@ -13,9 +13,19 @@ pub const ScriptEngine = struct {
     mutex: std.Io.Mutex = .init,
     cancelled: std.AutoHashMapUnmanaged(api.Id, void) = .empty,
     active: u32 = 0,
+    witness_facts: api.execution_witness.Facts = .{ .known = .{ .path = "fake/cpu/tp1/bf16/text", .digest = @splat(0x42) } },
 
     pub fn engine(e: *ScriptEngine) api.Engine {
         return .{ .ctx = e, .vtable = &.{ .info = info, .submit = submit, .cancel = cancel, .status = status, .memory = memory, .score = score } };
+    }
+
+    pub fn witnessSource(e: *ScriptEngine) api.execution_witness.Source {
+        return .{ .ctx = e, .read = readWitness, .begin = beginWitness, .drafter = false };
+    }
+
+    fn beginWitness(_: *anyopaque) void {}
+    fn readWitness(ctx: *anyopaque) api.execution_witness.Facts {
+        return self(ctx).witness_facts;
     }
 
     fn self(ctx: *anyopaque) *ScriptEngine {

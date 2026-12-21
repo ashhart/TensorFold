@@ -49,13 +49,21 @@ pub fn main(init: std.process.Init) !u8 {
     const context: u32 = if (init.environ_map.get("TF_FAKE_CONTEXT")) |c| try std.fmt.parseInt(u32, c, 10) else 0;
     var engine: ScriptEngine = .{ .gpa = gpa, .io = io, .text = text, .scripts = scripts, .info_ = .{ .lanes = server.cli.parallel(args.parallel) orelse 8, .context_window = context, .call_gates = true } };
     defer engine.cancelled.deinit(gpa);
+    if (args.execution_witness) engine.info_.witness = engine.witnessSource();
+    const w_bin = if (args.execution_witness) server.witness.openBinary(a, io) else null;
+    defer if (w_bin) |b| b.close(io);
+    const w_text = if (args.execution_witness) server.witness.stampText(gpa, io, dir, args.chat_template) else null;
+    defer if (w_text) |wt| wt.deinit();
     return server.serve.run(gpa, io, args, .{
         .engine = engine.engine(),
         .text = text,
         .served = server.hub.servedName(args.name, args.model, dir),
+        .model_dir = if (args.execution_witness) dir else "",
         .environ = init.environ_map,
         .on_listen = announce,
         .listener = inherited,
+        .witness_binary = w_bin,
+        .witness_text = w_text,
         .allow_open_network_fixture = !args.require_api_key,
     });
 }

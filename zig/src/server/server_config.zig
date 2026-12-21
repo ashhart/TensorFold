@@ -114,4 +114,8 @@ pub const Config = struct {
     video_ttl_seconds: u64 = 3600,
     video_max_jobs: u32 = 32,
     video_queue_depth: u32 = 4,
+    /// Opt-in `POST /v1/forge/execute` native Forge compute configuration.
+    forge: @import("forge_execute.zig").Config = .{},
+    /// Opt-in `POST /v1/swarm/hop` TF-ACT/v1 pipeline stage configuration.
+    swarm: @import("swarm_hop.zig").Config = .{},
 };

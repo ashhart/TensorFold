@@ -6,9 +6,15 @@ const server = @import("server.zig");
 const listener = @import("listener.zig");
 const capabilities = @import("capabilities_route.zig");
 const witness = @import("witness.zig");
+const witness_parts = @import("witness_parts.zig");
 const receipt = @import("witness_receipt.zig");
 const e2e_v4 = @import("e2e_v4.zig");
 const tf_act = @import("tf_act_v1.zig");
+const tf_grad = @import("tf_grad_v1.zig");
+const forge_execute = @import("forge_execute.zig");
+const swarm_hop = @import("swarm_hop.zig");
+const auth = @import("auth.zig");
+const cli = @import("cli.zig");
 const fixture = @import("witness_fixture.zig");
 const ByteText = @import("embedding_protocol_test.zig").ByteText;
 const posix = @import("sys").posix;
@@ -125,6 +131,7 @@ test "antseed engine: GET /v1/capabilities normalizes backends and reports hones
         try t.expectEqual(false, v.get("e2e_v4_key_exchange").?.bool);
         try t.expectEqual(false, v.get("tf_act_v1").?.bool);
         try t.expectEqual(true, v.get("tf_act_v1_codec").?.bool);
+        try t.expectEqual(false, v.get("forge_execute").?.bool);
         try t.expectEqual(@as(?i64, 8192), v.get("free_mem_mib").?.int64());
         try t.expectEqualStrings("Apple M4 Max", v.strField("device").?);
         try t.expectEqualStrings("1.9.0", v.strField("version").?);
@@ -415,4 +422,475 @@ test "antseed engine: tf_act_v1 INT8_BLK64, BF16 clamping, tamper rejections, an
     try t.expectError(error.NonFiniteValue, tf_act.decodeBf16(t.allocator, &.{ 0x80, 0x7f }, 1));
     try t.expectError(error.NonFiniteValue, tf_act.quantizeInt8Blk64(t.allocator, &.{std.math.nan(f32)}));
     try t.expectError(error.NonFiniteValue, tf_act.encodeBf16(t.allocator, &.{std.math.inf(f32)}));
+}
+
+fn httpRaw(a: Allocator, port: u16, req_bytes: []const u8) ![]const u8 {
+    const address: std.Io.net.IpAddress = .{ .ip4 = .loopback(port) };
+    var storage: std.Io.Threaded.PosixAddress = undefined;
+    const len = std.Io.Threaded.addressToPosix(&address, &storage);
+    const rc = posix.system.socket(posix.AF.INET, posix.SOCK.STREAM, 0);
+    if (posix.errno(rc) != .SUCCESS) return error.Socket;
+    const fd: posix.socket_t = @intCast(rc);
+    defer _ = posix.system.close(fd);
+    if (posix.errno(posix.system.connect(fd, &storage.any, len)) != .SUCCESS) return error.Connect;
+    var sent: usize = 0;
+    while (sent < req_bytes.len) {
+        const n = posix.system.write(fd, req_bytes[sent..].ptr, req_bytes.len - sent);
+        if (posix.errno(n) != .SUCCESS or n == 0) return error.Write;
+        sent += @intCast(n);
+    }
+    var out: std.ArrayList(u8) = .empty;
+    var buf: [4096]u8 = undefined;
+    while (true) {
+        var fds = [_]posix.pollfd{.{ .fd = fd, .events = posix.POLL.IN, .revents = 0 }};
+        if (try posix.poll(&fds, 5000) == 0) return error.Timeout;
+        const n = posix.system.read(fd, &buf, buf.len);
+        if (posix.errno(n) != .SUCCESS) return error.Read;
+        if (n == 0) return out.items;
+        try out.appendSlice(a, buf[0..@intCast(n)]);
+    }
+}
+
+fn httpPost(a: Allocator, port: u16, req_path: []const u8, content_type: []const u8, extra_headers: []const u8, body: []const u8) ![]const u8 {
+    const head = try std.fmt.allocPrint(
+        a,
+        "POST {s} HTTP/1.1\r\nHost: localhost\r\nContent-Type: {s}\r\nContent-Length: {d}\r\n{s}Connection: close\r\n\r\n",
+        .{ req_path, content_type, body.len, extra_headers },
+    );
+    const full = try std.mem.concat(a, u8, &.{ head, body });
+    return httpRaw(a, port, full);
+}
+
+fn replyHeader(reply: []const u8, name: []const u8) ?[]const u8 {
+    const sep = std.mem.indexOf(u8, reply, "\r\n\r\n") orelse return null;
+    var lines = std.mem.splitSequence(u8, reply[0..sep], "\r\n");
+    _ = lines.next();
+    while (lines.next()) |line| {
+        const colon = std.mem.indexOfScalar(u8, line, ':') orelse continue;
+        if (std.ascii.eqlIgnoreCase(line[0..colon], name)) {
+            return std.mem.trim(u8, line[colon + 1 ..], " \t");
+        }
+    }
+    return null;
+}
+
+fn replyBody(reply: []const u8) []const u8 {
+    const sep = std.mem.indexOf(u8, reply, "\r\n\r\n") orelse return "";
+    return reply[sep + 4 ..];
+}
+
+test "antseed engine: witness_receipt token-bound signing and tf_grad_v1 dense codec" {
+    const w_hex: [64]u8 = @splat('a');
+    const b_hex: [64]u8 = @splat('b');
+    const i_hex: [32]u8 = @splat('c');
+    const toks = [_][]const u8{ "hello", "world" };
+    const ids = [_]u32{ 101, 202 };
+    const et_no_ids = try receipt.hashEmittedTokensHex(&toks, null);
+    const et_with_ids = try receipt.hashEmittedTokensHex(&toks, &ids);
+    try t.expect(!std.mem.eql(u8, &et_no_ids, &et_with_ids));
+
+    var kp = try receipt.Ecdsa.KeyPair.generateDeterministic(@splat(0x42));
+    defer std.crypto.secureZero(u8, &kp.secret_key.bytes);
+    const pub_hex = receipt.pubkeyHex(&kp);
+    const sig_hex = try receipt.signReceiptWithTokens(&kp, &w_hex, &b_hex, 8, 2, &receipt.zero_topk_hex, &i_hex, 1, &et_with_ids, null);
+    try receipt.verifyReceiptWithTokens(&pub_hex, &sig_hex, &w_hex, &b_hex, 8, 2, &receipt.zero_topk_hex, &i_hex, 1, &et_with_ids);
+    try t.expectError(error.SignatureVerificationFailed, receipt.verifyReceiptWithTokens(&pub_hex, &sig_hex, &w_hex, &b_hex, 8, 2, &receipt.zero_topk_hex, &i_hex, 1, &et_no_ids));
+    try t.expectError(error.SignatureVerificationFailed, receipt.verifyReceipt(&pub_hex, &sig_hex, &w_hex, &b_hex, 8, 2, &receipt.zero_topk_hex, &i_hex, 1));
+
+    // TF-GRAD/v1 encode/decode + tamper rejections
+    const grads = [_]f32{ 0.5, -1.25, 0.0, 2.0, -0.75 };
+    const frame = try tf_grad.encodeDense(t.allocator, &grads, 3, 4);
+    defer t.allocator.free(frame);
+    var dec = try tf_grad.decode(t.allocator, frame, grads.len);
+    defer dec.deinit(t.allocator);
+    try t.expectEqual(@as(u32, 3), dec.step_index);
+    try t.expectEqual(@as(u32, 4), dec.inner_steps);
+    try t.expectEqual(@as(u32, grads.len), dec.total_params);
+    for (grads, dec.values) |orig, got| try t.expect(@abs(orig - got) < 0.03);
+
+    const bad_digest = try t.allocator.dupe(u8, frame);
+    defer t.allocator.free(bad_digest);
+    bad_digest[bad_digest.len - 1] ^= 0x01;
+    try t.expectError(error.ChecksumMismatch, tf_grad.decode(t.allocator, bad_digest, grads.len));
+
+    const bad_reserved = try t.allocator.dupe(u8, frame);
+    defer t.allocator.free(bad_reserved);
+    bad_reserved[31] = 1;
+    try t.expectError(error.NonZeroReserved, tf_grad.decode(t.allocator, bad_reserved, grads.len));
+
+    const trailing = try std.mem.concat(t.allocator, u8, &.{ frame, &[_]u8{0x00} });
+    defer t.allocator.free(trailing);
+    try t.expectError(error.TrailingGarbage, tf_grad.decode(t.allocator, trailing, grads.len));
+    try t.expectError(error.LengthMismatch, tf_grad.decode(t.allocator, frame, grads.len + 1));
+    try t.expectError(error.NonFiniteNumber, tf_grad.encodeDense(t.allocator, &.{std.math.nan(f32)}, 0, 1));
+}
+
+test "antseed engine: POST /v1/forge/execute runs all 4 workloads, binds P-256 witness receipts, and enforces guards" {
+    var c = try fixture.Checkpoint.init();
+    defer c.deinit();
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    // Disabled by default -> 404; enabled without hook or cpu-reference -> 503 forge_backend_unavailable.
+    {
+        var eng0: fixture.Engine = .{};
+        var h0: fixture.Harness = .{};
+        try h0.start(&eng0, null, null, .{});
+        defer h0.deinit();
+        try fixture.expectStatus(try httpPost(a, h0.listener.port(), forge_execute.path, "application/json", "", "{}"), 404);
+        h0.srv.config.forge.enabled = true;
+        try t.expectEqual(false, (try fixture.payload(a, try httpGet(a, h0.listener.port(), capabilities.path))).get("forge_execute").?.bool);
+        try fixture.expectStatus(try httpPost(a, h0.listener.port(), forge_execute.path, "application/json", "", "{}"), 503);
+    }
+
+    var eng: fixture.Engine = .{};
+    var h: fixture.Harness = .{};
+    try h.start(&eng, null, &c, .{ .execution_witness = true, .unix_socket = "test" });
+    defer h.deinit();
+    h.srv.config.forge = .{ .enabled = true, .allow_cpu_reference = true };
+    try t.expectEqual(true, (try fixture.payload(a, try httpGet(a, h.listener.port(), capabilities.path))).get("forge_execute").?.bool);
+
+    const job_hash: [64]u8 = @splat('a');
+    const model_sha: [40]u8 = @splat('b');
+    const merkle: [64]u8 = @splat('c');
+    const zero_sha: [64]u8 = @splat('0');
+    const train_body = try std.fmt.allocPrint(a,
+        "{{\"version\":1,\"jobHash\":\"{s}\",\"jobId\":\"j1\",\"modelId\":\"m\",\"modelCommitSha\":\"{s}\",\"weightsMerkleRoot\":\"{s}\",\"workloadKind\":\"disagg_train\",\"backend\":\"mlx_tf\",\"slotIndex\":0,\"roundIndex\":0,\"effectiveMemBudgetMib\":1024,\"slotSpec\":{{\"totalParams\":16,\"innerSteps\":2,\"targetQuorum\":1,\"overcommitExtra\":0,\"outerLr\":0.1,\"outerMomentum\":0,\"maxRounds\":2,\"byzantineMode\":\"trimmed_mean\",\"maxByzantineFraction\":0.25}}}}",
+        .{ job_hash, model_sha, merkle },
+    );
+
+    // Witness still pending -> must fail closed with 503.
+    try fixture.expectStatus(try httpPost(a, h.listener.port(), forge_execute.path, "application/json", "", train_body), 503);
+
+    h.state.?.start(h.srv);
+    _ = fixture.settled(h.state.?, h.srv);
+
+    // Wrong content-type -> 415.
+    try fixture.expectStatus(try httpPost(a, h.listener.port(), forge_execute.path, "text/plain", "", train_body), 415);
+
+    // Run all 4 workloads (including large synthetic_batch budget 1000x8192 and domain-separated round checkpoint) and verify P-256 receipts.
+    const w_raw = [_]f32{ 1.0, -0.5, 0.25, 0.75 };
+    const w_b64 = try forge_execute.encodeBase64(a, std.mem.sliceAsBytes(&w_raw));
+    const valid_ckpt = forge_execute.computeCheckpointSha256Hex(2, std.mem.sliceAsBytes(&w_raw));
+    // Golden vector computed independently by TypeScript `@tensorfold/forge` `computeCheckpointSha256(2, new Float32Array([1.0, -0.5, 0.25, 0.75]))`.
+    try t.expectEqualStrings("398a44e170343b2af4ffd19475833b39e5332a400624b6d38deed3bd481e1b64", &valid_ckpt);
+    const bodies = [_][]const u8{
+        train_body,
+        try std.fmt.allocPrint(a,
+            "{{\"version\":1,\"jobHash\":\"{s}\",\"jobId\":\"j1c\",\"modelId\":\"m\",\"modelCommitSha\":\"{s}\",\"weightsMerkleRoot\":\"{s}\",\"workloadKind\":\"disagg_train\",\"backend\":\"mlx_tf\",\"slotIndex\":0,\"roundIndex\":2,\"effectiveMemBudgetMib\":1024,\"checkpointSha256\":\"{s}\",\"baseWeightsF32Base64\":\"{s}\",\"slotSpec\":{{\"totalParams\":4,\"innerSteps\":2,\"targetQuorum\":1,\"overcommitExtra\":0,\"outerLr\":0.1,\"outerMomentum\":0,\"maxRounds\":4,\"byzantineMode\":\"trimmed_mean\",\"maxByzantineFraction\":0.25}}}}",
+            .{ job_hash, model_sha, merkle, valid_ckpt[0..], w_b64 },
+        ),
+        try std.fmt.allocPrint(a,
+            "{{\"version\":1,\"jobHash\":\"{s}\",\"jobId\":\"j2\",\"modelId\":\"m\",\"modelCommitSha\":\"{s}\",\"weightsMerkleRoot\":\"{s}\",\"workloadKind\":\"quant_slice\",\"backend\":\"mlx_tf\",\"slotIndex\":1,\"roundIndex\":0,\"effectiveMemBudgetMib\":1024,\"slotSpec\":{{\"layerStart\":0,\"layerEnd\":3,\"expertsPerLayer\":2,\"targetBitWidths\":[4,8]}}}}",
+            .{ job_hash, model_sha, merkle },
+        ),
+        try std.fmt.allocPrint(a,
+            "{{\"version\":1,\"jobHash\":\"{s}\",\"jobId\":\"j3\",\"modelId\":\"m\",\"modelCommitSha\":\"{s}\",\"weightsMerkleRoot\":\"{s}\",\"workloadKind\":\"calib_stats\",\"backend\":\"cuda\",\"slotIndex\":2,\"roundIndex\":0,\"effectiveMemBudgetMib\":1024,\"slotSpec\":{{\"shardCount\":2,\"hiddenDim\":8,\"sampleCount\":8}}}}",
+            .{ job_hash, model_sha, merkle },
+        ),
+        try std.fmt.allocPrint(a,
+            "{{\"version\":1,\"jobHash\":\"{s}\",\"jobId\":\"j4\",\"modelId\":\"m\",\"modelCommitSha\":\"{s}\",\"weightsMerkleRoot\":\"{s}\",\"workloadKind\":\"synthetic_batch\",\"backend\":\"vulkan_tf\",\"slotIndex\":3,\"roundIndex\":0,\"effectiveMemBudgetMib\":1024,\"slotSpec\":{{\"batchCount\":1,\"promptsPerBatch\":1000,\"maxTokensPerPrompt\":8192,\"seedPrefixHex\":\"deadbeef01020304\"}}}}",
+            .{ job_hash, model_sha, merkle },
+        ),
+    };
+
+    for (bodies) |body| {
+        const reply = try httpPost(a, h.listener.port(), forge_execute.path, "application/json", "", body);
+        try fixture.expectStatus(reply, 200);
+        const doc = try fixture.payload(a, reply);
+        const wr = doc.get("witness_receipt").?;
+        try receipt.verifyReceipt(
+            wr.strField("signingPubKeyHex").?,
+            wr.strField("signatureHex").?,
+            wr.strField("witnessHex").?,
+            wr.strField("bindingHex").?,
+            @intCast(wr.get("promptTokens").?.int64().?),
+            @intCast(wr.get("completionTokens").?.int64().?),
+            wr.strField("topkLogitSha256").?,
+            wr.strField("instanceHex").?,
+            @intCast(wr.get("epoch").?.int64().?),
+        );
+    }
+
+    // Mismatched checkpointSha256 or raw-bytes SHA without checkpoint domain/round -> 400; boolean outerLr -> 400.
+    const bad_ckpt = try std.fmt.allocPrint(a,
+        "{{\"version\":1,\"jobHash\":\"{s}\",\"jobId\":\"j5\",\"modelId\":\"m\",\"modelCommitSha\":\"{s}\",\"weightsMerkleRoot\":\"{s}\",\"workloadKind\":\"disagg_train\",\"backend\":\"mlx_tf\",\"slotIndex\":0,\"roundIndex\":0,\"effectiveMemBudgetMib\":1024,\"checkpointSha256\":\"{s}\",\"baseWeightsF32Base64\":\"{s}\",\"slotSpec\":{{\"totalParams\":4,\"innerSteps\":2,\"targetQuorum\":1,\"overcommitExtra\":0,\"outerLr\":0.1,\"outerMomentum\":0,\"maxRounds\":2,\"byzantineMode\":\"trimmed_mean\",\"maxByzantineFraction\":0.25}}}}",
+        .{ job_hash, model_sha, merkle, zero_sha, w_b64 },
+    );
+    try fixture.expectStatus(try httpPost(a, h.listener.port(), forge_execute.path, "application/json", "", bad_ckpt), 400);
+    const bool_lr = try std.fmt.allocPrint(a,
+        "{{\"version\":1,\"jobHash\":\"{s}\",\"jobId\":\"j6\",\"modelId\":\"m\",\"modelCommitSha\":\"{s}\",\"weightsMerkleRoot\":\"{s}\",\"workloadKind\":\"disagg_train\",\"backend\":\"mlx_tf\",\"slotIndex\":0,\"roundIndex\":0,\"effectiveMemBudgetMib\":1024,\"slotSpec\":{{\"totalParams\":4,\"innerSteps\":2,\"targetQuorum\":1,\"overcommitExtra\":0,\"outerLr\":true,\"outerMomentum\":0,\"maxRounds\":2,\"byzantineMode\":\"trimmed_mean\",\"maxByzantineFraction\":0.25}}}}",
+        .{ job_hash, model_sha, merkle },
+    );
+    try fixture.expectStatus(try httpPost(a, h.listener.port(), forge_execute.path, "application/json", "", bool_lr), 400);
+
+    // Draining server -> 503 (routed through request_gate).
+    h.srv.draining.store(true, .seq_cst);
+    try fixture.expectStatus(try httpPost(a, h.listener.port(), forge_execute.path, "application/json", "", train_body), 503);
+}
+
+test "antseed engine: POST /v1/swarm/hop handles TF-ACT/v1 hops, token-bound witness, 409 KV eviction, 503 states, and auth scopes" {
+    var c = try fixture.Checkpoint.init();
+    defer c.deinit();
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    // Disabled by default -> 404.
+    {
+        var eng0: fixture.Engine = .{};
+        var h0: fixture.Harness = .{};
+        try h0.start(&eng0, null, null, .{});
+        defer h0.deinit();
+        try fixture.expectStatus(try httpPost(a, h0.listener.port(), swarm_hop.path, "application/octet-stream", "", ""), 404);
+    }
+
+    // Keyed final stage with witness enabled.
+    var tmp_dir = t.tmpDir(.{});
+    defer tmp_dir.cleanup();
+    try tmp_dir.dir.writeFile(t.io, .{ .sub_path = "keys.txt", .data = "infer[inference]: key-infer-1\nreader[read]: key-read-1\n" });
+    const keys_path = try std.fs.path.join(a, &.{ try tmp_dir.dir.realPathFileAlloc(t.io, ".", a), "keys.txt" });
+    const keys_pathz = try a.dupeSentinel(u8, keys_path, 0);
+    _ = @import("sys").c.chmod(keys_pathz, 0o600);
+    var problem: []const u8 = "";
+    var key_store = try auth.Store.init(t.allocator, &.{}, "", keys_path, false, &problem);
+    defer key_store.deinit();
+
+    var eng: fixture.Engine = .{};
+    const srv = try server.Server.init(t.allocator, t.io, eng.engine(), ByteText.model(), .{
+        .served_name = "m",
+        .model_ids = &.{"m"},
+        .enable_thinking = false,
+        .use_drafts = false,
+        .keep_warm_s = 0,
+        .swarm = .{ .enabled = true, .stage_index = 1, .final_stage = true, .layer_start = 16, .layer_end = 31 },
+    }, &key_store);
+    defer srv.deinit();
+    const w_text = try witness_parts.Text.stamp(t.allocator, t.io, c.path, null);
+    defer w_text.deinit();
+    const w_bin = try c.binary();
+    defer w_bin.close(t.io);
+    const w_state = try witness.State.init(t.allocator, t.io, srv, .{ .execution_witness = true, .api_key = &.{"k"} }, w_bin, w_text);
+    defer w_state.deinit();
+    srv.witness = w_state;
+    w_state.start(srv);
+    _ = fixture.settled(w_state, srv);
+
+    const lis = try listener.Listener.open(.{ .ip4 = .loopback(0) });
+    var stop: std.atomic.Value(bool) = .init(false);
+    const accept = try std.Thread.spawn(.{}, server.Server.serve, .{ srv, lis, &stop });
+    defer {
+        stop.store(true, .release);
+        accept.join();
+        while (srv.open_connections.load(.acquire) > 0) std.Io.sleep(t.io, .fromMilliseconds(1), .awake) catch {};
+        lis.close();
+    }
+
+    const circuit_id = [16]u8{ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 };
+    const vals = [_]f32{ 0.5, -0.25, 1.0, 0.75, -0.5, 0.25, 0.1, -0.9 };
+    const q_payload = try tf_act.quantizeInt8Blk64(a, &vals);
+    const in_frame = try tf_act.encodeActivationFrame(a, .{
+        .circuit_id = circuit_id,
+        .stage_from = 0,
+        .stage_to = 1,
+        .pos_offset = 0,
+        .seq_len = 2,
+        .d_model = 4,
+        .dtype = .int8_blk64,
+        .payload = q_payload,
+    });
+
+    // Missing key -> 401; [read] key -> 403; [inference] key -> 200.
+    try fixture.expectStatus(try httpPost(a, lis.port(), swarm_hop.path, "application/octet-stream", "", in_frame), 401);
+    try fixture.expectStatus(try httpPost(a, lis.port(), swarm_hop.path, "application/octet-stream", "Authorization: Bearer key-read-1\r\n", in_frame), 403);
+    try fixture.expectStatus(try httpPost(a, lis.port(), swarm_hop.path, "application/json", "Authorization: Bearer key-infer-1\r\n", in_frame), 415);
+
+    const auth_hdr = "Authorization: Bearer key-infer-1\r\nx-tf-prompt-tokens: 6\r\n";
+    const ok_reply = try httpPost(a, lis.port(), swarm_hop.path, "application/octet-stream", auth_hdr, in_frame);
+    try fixture.expectStatus(ok_reply, 200);
+    try t.expectEqualStrings("active", replyHeader(ok_reply, "x-tf-stage-state").?);
+    try t.expectEqualStrings("6", replyHeader(ok_reply, "x-tf-prompt-tokens").?);
+    try t.expectEqualStrings("2", replyHeader(ok_reply, "x-tf-completion-tokens").?);
+    try t.expect(replyHeader(ok_reply, "x-tf-emitted-tokens") != null);
+    try t.expect(replyHeader(ok_reply, "x-tf-emitted-token-ids") != null);
+    try t.expect(replyHeader(ok_reply, "x-tf-topk-logits") != null);
+    try t.expect(replyHeader(ok_reply, "x-tf-witness-receipt") != null);
+    const out_frame = try tf_act.decodeActivationFrame(replyBody(ok_reply));
+    try t.expectEqual(@as(u16, 1), out_frame.stage_from);
+    try t.expectEqual(@as(u16, 2), out_frame.stage_to);
+
+    // Continuation pos_offset=2 succeeds, even when draining; new pos_offset=0 fails with 503 draining.
+    const cont_frame = try tf_act.encodeActivationFrame(a, .{
+        .circuit_id = circuit_id,
+        .stage_from = 0,
+        .stage_to = 1,
+        .pos_offset = 2,
+        .seq_len = 2,
+        .d_model = 4,
+        .dtype = .int8_blk64,
+        .payload = q_payload,
+    });
+    srv.swarm_state.setStageState(.draining);
+    const drain_cont = try httpPost(a, lis.port(), swarm_hop.path, "application/octet-stream", auth_hdr, cont_frame);
+    try fixture.expectStatus(drain_cont, 200);
+    try t.expectEqualStrings("draining", replyHeader(drain_cont, "x-tf-stage-state").?);
+    const drain_new = try httpPost(a, lis.port(), swarm_hop.path, "application/octet-stream", auth_hdr, in_frame);
+    try fixture.expectStatus(drain_new, 503);
+    try t.expectEqualStrings("draining", replyHeader(drain_new, "x-tf-stage-state").?);
+
+    // Evict circuit -> continuation returns 409 circuit_state_evicted.
+    srv.swarm_state.setStageState(.active);
+    srv.swarm_state.evictCircuit(t.io, circuit_id);
+    const evicted = try httpPost(a, lis.port(), swarm_hop.path, "application/octet-stream", auth_hdr, cont_frame);
+    try fixture.expectStatus(evicted, 409);
+
+    // Overflowing pos_offset + seq_len -> 400 (no u32 overflow crash).
+    const overflow_frame = try tf_act.encodeActivationFrame(a, .{
+        .circuit_id = circuit_id,
+        .stage_from = 0,
+        .stage_to = 1,
+        .pos_offset = std.math.maxInt(u32),
+        .seq_len = 2,
+        .d_model = 4,
+        .dtype = .int8_blk64,
+        .payload = q_payload,
+    });
+    try fixture.expectStatus(try httpPost(a, lis.port(), swarm_hop.path, "application/octet-stream", auth_hdr, overflow_frame), 400);
+
+    // Final-stage seq_len exceeding max_emit_tokens -> 413 (prevents memory amplification / header overflow).
+    const huge_vals = try a.alloc(f32, swarm_hop.max_emit_tokens + 1);
+    @memset(huge_vals, 0.25);
+    const huge_payload = try tf_act.quantizeInt8Blk64(a, huge_vals);
+    const huge_frame = try tf_act.encodeActivationFrame(a, .{
+        .circuit_id = circuit_id,
+        .stage_from = 0,
+        .stage_to = 1,
+        .pos_offset = 0,
+        .seq_len = swarm_hop.max_emit_tokens + 1,
+        .d_model = 1,
+        .dtype = .int8_blk64,
+        .payload = huge_payload,
+    });
+    try fixture.expectStatus(try httpPost(a, lis.port(), swarm_hop.path, "application/octet-stream", "Authorization: Bearer key-infer-1\r\n", huge_frame), 413);
+
+    // Hook returning invalid UTF-8 token -> 500 (never hashes invalid UTF-8 differently from TS, and never commits KV state).
+    const BadUtf8Hook = struct {
+        fn exec(_: *anyopaque, ha: Allocator, input: *const swarm_hop.HookInput) anyerror!swarm_hop.HookOutput {
+            input.kv_summary[0] = 999.0;
+            const acts = try ha.dupe(f32, input.activations);
+            var toks = try ha.alloc([]u8, 1);
+            toks[0] = try ha.dupe(u8, &[_]u8{ 0xff, 0xfe });
+            return .{ .activations = acts, .emitted_tokens = toks };
+        }
+    };
+    const ObserveKvHook = struct {
+        observed_kv0: f32 = -1.0,
+        fn exec(ctx: *anyopaque, ha: Allocator, input: *const swarm_hop.HookInput) anyerror!swarm_hop.HookOutput {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            self.observed_kv0 = input.kv_summary[0];
+            const acts = try ha.dupe(f32, input.activations);
+            var toks = try ha.alloc([]u8, 1);
+            toks[0] = try ha.dupe(u8, "ok");
+            return .{ .activations = acts, .emitted_tokens = toks };
+        }
+    };
+    var dummy_ctx: u8 = 0;
+    srv.swarm_hook = .{ .ctx = &dummy_ctx, .execute = BadUtf8Hook.exec };
+    defer srv.swarm_hook = null;
+    try fixture.expectStatus(try httpPost(a, lis.port(), swarm_hop.path, "application/octet-stream", auth_hdr, in_frame), 500);
+    var obs_kv: ObserveKvHook = .{};
+    srv.swarm_hook = .{ .ctx = &obs_kv, .execute = ObserveKvHook.exec };
+    try fixture.expectStatus(try httpPost(a, lis.port(), swarm_hop.path, "application/octet-stream", auth_hdr, cont_frame), 200);
+    try t.expectEqual(@as(f32, 0.0), obs_kv.observed_kv0);
+    // Hook emitting headers exceeding 12 KiB budget -> 500 emitted_headers_too_large.
+    const HugeHdrHook = struct {
+        fn exec(_: *anyopaque, ha: Allocator, input: *const swarm_hop.HookInput) anyerror!swarm_hop.HookOutput {
+            const acts = try ha.dupe(f32, input.activations);
+            var toks = try ha.alloc([]u8, 1);
+            toks[0] = try ha.alloc(u8, 10 * 1024);
+            @memset(toks[0], 'x');
+            return .{ .activations = acts, .emitted_tokens = toks };
+        }
+    };
+    srv.swarm_hook = .{ .ctx = &dummy_ctx, .execute = HugeHdrHook.exec };
+    try fixture.expectStatus(try httpPost(a, lis.port(), swarm_hop.path, "application/octet-stream", auth_hdr, in_frame), 500);
+
+    // Concurrent hop on the same circuit -> second request rejected with 409 circuit_busy without blocking global mutex.
+    const BarrierCtx = struct {
+        io: std.Io,
+        entered: std.atomic.Value(bool) = .init(false),
+        release: std.atomic.Value(bool) = .init(false),
+        fn exec(ctx: *anyopaque, ha: Allocator, input: *const swarm_hop.HookInput) anyerror!swarm_hop.HookOutput {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            self.entered.store(true, .release);
+            while (!self.release.load(.acquire)) std.Io.sleep(self.io, .fromMilliseconds(2), .awake) catch {};
+            const acts = try ha.dupe(f32, input.activations);
+            var toks = try ha.alloc([]u8, 1);
+            toks[0] = try ha.dupe(u8, "ok");
+            return .{ .activations = acts, .emitted_tokens = toks };
+        }
+    };
+    var barrier: BarrierCtx = .{ .io = t.io };
+    srv.swarm_hook = .{ .ctx = &barrier, .execute = BarrierCtx.exec };
+    const WorkerCtx = struct {
+        port: u16,
+        frame: []const u8,
+        hdr: []const u8,
+        status: std.atomic.Value(u16) = .init(0),
+        fn run(w: *@This()) void {
+            var wa: std.heap.ArenaAllocator = .init(t.allocator);
+            defer wa.deinit();
+            const reply = httpPost(wa.allocator(), w.port, swarm_hop.path, "application/octet-stream", w.hdr, w.frame) catch return;
+            if (std.mem.indexOf(u8, reply, "HTTP/1.1 200 ") != null) w.status.store(200, .release);
+        }
+    };
+    var wctx: WorkerCtx = .{ .port = lis.port(), .frame = in_frame, .hdr = auth_hdr };
+    const slow_thread = try std.Thread.spawn(.{}, WorkerCtx.run, .{&wctx});
+    while (!barrier.entered.load(.acquire)) std.Io.sleep(t.io, .fromMilliseconds(2), .awake) catch {};
+    const busy_reply = try httpPost(a, lis.port(), swarm_hop.path, "application/octet-stream", auth_hdr, in_frame);
+    try fixture.expectStatus(busy_reply, 409);
+    try t.expect(std.mem.indexOf(u8, replyBody(busy_reply), "circuit_busy") != null);
+    barrier.release.store(true, .release);
+    slow_thread.join();
+    try t.expectEqual(@as(u16, 200), wctx.status.load(.acquire));
+    srv.swarm_hook = null;
+
+    // Paused -> 503 stage_paused.
+    srv.swarm_state.setStageState(.paused);
+    const paused = try httpPost(a, lis.port(), swarm_hop.path, "application/octet-stream", auth_hdr, in_frame);
+    try fixture.expectStatus(paused, 503);
+    try t.expectEqualStrings("paused", replyHeader(paused, "x-tf-stage-state").?);
+}
+
+test "antseed engine: forge & swarm CLI flags validate ranges and bind into witness preparation digest" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var u: cli.Usage = .{};
+    const parsed = try cli.parse(a, &.{ "m", "--forge-execute", "--forge-cpu-reference", "--swarm-stage", "1", "--swarm-final-stage", "--swarm-layer-start", "16", "--swarm-layer-end", "31", "--swarm-circuit-ttl-ms", "60000" }, &u);
+    try t.expect(parsed.forge_execute);
+    try t.expect(parsed.forge_cpu_reference);
+    try t.expectEqual(@as(?u16, 1), parsed.swarm_stage);
+    try t.expect(parsed.swarm_final_stage);
+    try t.expectEqual(@as(u32, 16), parsed.swarm_layer_start);
+    try t.expectEqual(@as(u32, 31), parsed.swarm_layer_end);
+    try t.expectEqual(@as(u64, 60_000), parsed.swarm_circuit_ttl_ms);
+
+    try t.expectError(error.Usage, cli.parse(a, &.{ "m", "--forge-cpu-reference" }, &u));
+    try t.expectError(error.Usage, cli.parse(a, &.{ "m", "--swarm-final-stage" }, &u));
+    try t.expectError(error.Usage, cli.parse(a, &.{ "m", "--swarm-layer-start", "0" }, &u));
+    try t.expectError(error.Usage, cli.parse(a, &.{ "m", "--swarm-circuit-ttl-ms", "5000" }, &u));
+    try t.expectError(error.Usage, cli.parse(a, &.{ "m", "--swarm-stage", "0", "--swarm-layer-start", "16", "--swarm-layer-end", "8" }, &u));
+    try t.expectError(error.Usage, cli.parse(a, &.{ "m", "--swarm-stage", "0", "--swarm-circuit-ttl-ms", "50" }, &u));
+
+    const p0 = try witness_parts.preparation(a, .{ .served_name = "m", .model_ids = &.{"m"} }, ByteText.model());
+    const pf_hook = try witness_parts.preparation(a, .{ .served_name = "m", .model_ids = &.{"m"}, .forge = .{ .enabled = true, .allow_cpu_reference = false } }, ByteText.model());
+    const pf_cpu = try witness_parts.preparation(a, .{ .served_name = "m", .model_ids = &.{"m"}, .forge = .{ .enabled = true, .allow_cpu_reference = true } }, ByteText.model());
+    const p1 = try witness_parts.preparation(a, .{ .served_name = "m", .model_ids = &.{"m"}, .swarm = .{ .enabled = true, .stage_index = 0, .layer_start = 0, .layer_end = 15 } }, ByteText.model());
+    const p2 = try witness_parts.preparation(a, .{ .served_name = "m", .model_ids = &.{"m"}, .swarm = .{ .enabled = true, .stage_index = 1, .final_stage = true, .layer_start = 16, .layer_end = 31 } }, ByteText.model());
+    try t.expect(!std.mem.eql(u8, &p0, &pf_hook));
+    try t.expect(!std.mem.eql(u8, &pf_hook, &pf_cpu));
+    try t.expect(!std.mem.eql(u8, &p0, &p1));
+    try t.expect(!std.mem.eql(u8, &p1, &p2));
 }
