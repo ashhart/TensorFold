@@ -1,0 +1,6 @@
+info: imprint: staging permits up to 1024 MiB host RAM, shared by every save, one gathering at a time; one file over the sliced cap may go alone in its pool, and retained restore scratch is extra
+info: glm: conversation states on disk in <hf>/glm53-zig-learn/w186-H/d4e03c762b350e41 (0 states, 0 MiB of 131072 MiB; 3 ranks' parts; staging permits up to 1024 MiB host RAM, shared by every save, one gathering at a time; one file over the sliced cap may go alone in its pool, and retained restore scratch is extra)
+[tensorfold] prompt cache: 7.5 GiB on device, disk tier at <hf>/glm53-zig-learn/w186-H
+info: imprint: 112640 tokens on disk: 440 new blocks and its own 501 MiB (1186 MiB this state, 685 MiB of rows it shares) in 10978 ms
+info: imprint: 127968 tokens on disk: 59 new blocks and its own 511 MiB (603 MiB this state, 777 MiB of rows it shares) in 1042 ms
+info: imprint: 129602 tokens on disk: 7 new blocks and its own 511 MiB (522 MiB this state, 788 MiB of rows it shares) in 635 ms
