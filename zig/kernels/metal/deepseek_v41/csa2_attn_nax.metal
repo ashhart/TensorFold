@@ -1,15 +1,16 @@
-// DeepSeek V4.1 opt-in Metal 4 NAX CSA2 prompt attention (16 heads x 512 dims per threadgroup).
+// DeepSeek V4.1 Metal 4 NAX CSA2 prompt and decode attention (16 heads x 512 dims, single-pass and Split-K).
 #include <metal_stdlib>
 using namespace metal;
 
 #define TF_ATTN_NAX_D 512u
 #define TF_ATTN_NAX_WIN 128u
 #define TF_ATTN_NAX_SEL 512u
+#define TF_ATTN_NAX_PSTRIDE 514u
 
 struct TfAttnNaxArgs {
   uint rows, heads;
   float scale;
-  uint pad;
+  uint splits;
 };
 
 struct TfAttnNaxMeta {
@@ -24,6 +25,7 @@ using namespace metal;
 using namespace mpp::tensor_ops;
 
 #define TF_NAX_UNROLL _Pragma("clang loop unroll(full)")
+constant constexpr float NO_SCORE = -3.4028234663852886e38f;
 
 template <typename T>
 using frag = vec<T, 8>;
@@ -83,52 +85,34 @@ inline float row_sum(float v) {
 inline const device bfloat* key_at(const device bfloat* W, const device bfloat* C, int k) {
   return (k >= 0) ? (C + ulong(k) * 512ul) : (W + ulong(max(-k - 2, 0)) * 512ul);
 }
-}  // namespace tf_csa2_nax
 
-template <typename T>
-[[kernel, max_total_threads_per_threadgroup(128)]] void tf_dsv41_attn_pre_nax(
-    const device uint4* Q [[buffer(0)]], const device uint4* W [[buffer(1)]],
-    const device uint4* C [[buffer(2)]], const device int* I [[buffer(3)]],
-    const device TfAttnNaxMeta* M [[buffer(4)]], const device float* SK [[buffer(5)]],
-    const device float* CS [[buffer(6)]], device T* O [[buffer(7)]],
-    constant TfAttnNaxArgs& a [[buffer(8)]], uint2 tg [[threadgroup_position_in_grid]],
-    uint s [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) {
-  using namespace tf_csa2_nax;
-  constexpr float NO_SCORE = -3.4028234663852886e38f;
-  const uint row = tg.y;
-  const uint h0 = tg.x * 16u;
-  if (row >= a.rows || h0 >= a.heads) return;
-
-  const device bfloat* Q_bf = reinterpret_cast<const device bfloat*>(Q);
-  const device bfloat* W_bf = reinterpret_cast<const device bfloat*>(W);
-  const device bfloat* C_bf = reinterpret_cast<const device bfloat*>(C);
-  const TfAttnNaxMeta meta = M[row];
+inline void nax_accum(const device bfloat* Q_bf, const device bfloat* W_bf, const device bfloat* C_bf,
+                      const device int* picks, TfAttnNaxMeta meta, uint row, uint h0, uint heads,
+                      float scale, int j_start, int j_step, uint s, uint lane,
+                      threadgroup float (&partial)[4][32][16], threadgroup int (&keyrow)[32],
+                      thread frag<float> (&acc)[4][2], thread float (&m)[2], thread float (&l)[2]) {
   const int lo = max(max(meta.pos - int(TF_ATTN_NAX_WIN) + 1, 0), meta.wlo);
-  const int nwin = meta.pos - lo + 1;
-  const int nkeys = nwin + meta.ncomp;
-  const int w_start = meta.wofs + lo - meta.wbase;
-  const device int* picks = I + ulong(row) * TF_ATTN_NAX_SEL;
-
-  threadgroup float partial[4][32][16];
-  threadgroup int keyrow[32];
-
+  const int nwin = max(meta.pos - lo + 1, 0);
+  const int nkeys = nwin + max(meta.ncomp, 0);
   const int d0 = int(s) * 128;
   const short2 home = frag_home(ushort(lane));
+
   frag<bfloat> q[8];
   TF_NAX_UNROLL for (short t = 0; t < 8; ++t) {
-    frag_get(q[t], Q_bf + (ulong(row) * a.heads + h0) * 512ul + d0, 512, 0, 16 * t, home);
+    frag_get(q[t], Q_bf + (ulong(row) * heads + h0) * 512ul + d0, 512, 0, 16 * t, home);
   }
-  frag<float> acc[4][2];
   TF_NAX_UNROLL for (short c = 0; c < 4; ++c) acc[c][0] = acc[c][1] = frag<float>(0.0f);
-  float m[2] = {NO_SCORE, NO_SCORE};
-  float l[2] = {0.0f, 0.0f};
+  m[0] = m[1] = NO_SCORE;
+  l[0] = l[1] = 0.0f;
 
-  for (int j0 = 0; j0 < nkeys; j0 += 32) {
+  for (int j0 = j_start; j0 < nkeys; j0 += j_step) {
     if (s == 0u) {
       const int j = j0 + int(lane);
       int k = -1;
       if (j < nwin) {
-        k = -(w_start + j) - 2;
+        const int t = lo + j;
+        const int wrow = meta.wofs + (meta.wbase < 0 ? (t & int(TF_ATTN_NAX_WIN - 1u)) : (t - meta.wbase));
+        k = -wrow - 2;
       } else if (j < nkeys) {
         const int iv = picks[j - nwin];
         k = (iv >= 0) ? (meta.cofs + iv) : -1;
@@ -162,7 +146,7 @@ template <typename T>
       const float v = ((partial[0][lane][i] + partial[1][lane][i]) +
                        partial[2][lane][i]) + partial[3][lane][i];
       const int col = (i < 8 ? 0 : 16) + home.x + (i & 3);
-      sc[i] = (keyrow[col] != -1) ? (v * a.scale) : NO_SCORE;
+      sc[i] = (keyrow[col] != -1) ? (v * scale) : NO_SCORE;
     }
 
     float factor[2];
@@ -210,24 +194,28 @@ template <typename T>
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
   }
+}
 
+template <typename T>
+inline void nax_store(thread const frag<float> (&acc)[4][2], thread const float (&m)[2],
+                      thread const float (&l)[2], const device float* SK, const device float* CS,
+                      device T* O, TfAttnNaxMeta meta, uint row, uint h0, uint heads, uint s, uint lane) {
+  const short2 home = frag_home(ushort(lane));
+  const int d0 = int(s) * 128;
   float scale_out[2];
   TF_NAX_UNROLL for (short h = 0; h < 2; ++h) {
     const float sk = SK[h0 + home.y + 8 * h];
     const float top = (sk > m[h]) ? sk : m[h];
     const float af = (m[h] > NO_SCORE) ? precise::exp(m[h] - top) : 0.0f;
     const float es = precise::exp(sk - top);
-    const float den = fma(l[h], af, es);
-    scale_out[h] = af / den;
+    scale_out[h] = af / fma(l[h], af, es);
   }
-
   const device float* cs = CS + ulong(meta.pos + meta.rope) * 64ul;
-  device T* obase = O + (ulong(row) * a.heads + h0) * 512ul + d0;
+  device T* obase = O + (ulong(row) * heads + h0) * 512ul + d0;
   TF_NAX_UNROLL for (short c = 0; c < 4; ++c) {
     TF_NAX_UNROLL for (short j = 0; j < 2; ++j) {
       frag<float> o = acc[c][j];
       TF_NAX_UNROLL for (short e = 0; e < 8; ++e) o[e] *= scale_out[e >> 2];
-      // Inverse RoPE on the last 64 dims (448..511 -> s == 3 && c >= 2).
       if (s == 3u && c >= 2) {
         const int pr0 = (32 * c + 16 * j - 64 + home.x) >> 1;
         const float c0 = cs[pr0], s0 = cs[32 + pr0];
@@ -244,6 +232,138 @@ template <typename T>
       frag_put(o, obase, 512, 0, 32 * c + 16 * j, home);
     }
   }
+}
+}  // namespace tf_csa2_nax
+
+template <typename T>
+[[kernel, max_total_threads_per_threadgroup(128)]] void tf_dsv41_attn_pre_nax(
+    const device uint4* Q [[buffer(0)]], const device uint4* W [[buffer(1)]],
+    const device uint4* C [[buffer(2)]], const device int* I [[buffer(3)]],
+    const device TfAttnNaxMeta* M [[buffer(4)]], const device float* SK [[buffer(5)]],
+    const device float* CS [[buffer(6)]], device T* O [[buffer(7)]],
+    constant TfAttnNaxArgs& a [[buffer(8)]], uint2 tg [[threadgroup_position_in_grid]],
+    uint s [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) {
+  using namespace tf_csa2_nax;
+  const uint row = tg.y, h0 = tg.x * 16u;
+  if (row >= a.rows || h0 >= a.heads) return;
+  threadgroup float partial[4][32][16];
+  threadgroup int keyrow[32];
+  frag<float> acc[4][2];
+  float m[2], l[2];
+  const TfAttnNaxMeta meta = M[row];
+  nax_accum(reinterpret_cast<const device bfloat*>(Q), reinterpret_cast<const device bfloat*>(W),
+            reinterpret_cast<const device bfloat*>(C), I + ulong(row) * TF_ATTN_NAX_SEL, meta,
+            row, h0, a.heads, a.scale, 0, 32, s, lane, partial, keyrow, acc, m, l);
+  nax_store(acc, m, l, SK, CS, O, meta, row, h0, a.heads, s, lane);
+}
+
+// Multi-slot decode over TfDsv41Seg table (16 heads x 512 dims per threadgroup).
+[[kernel, max_total_threads_per_threadgroup(128)]] void tf_dsv41_attn_dec_nax_segs_bf16(
+    const device uint4* Q [[buffer(0)]], const device int* I [[buffer(3)]],
+    const device TfAttnNaxMeta* M [[buffer(4)]], const device float* SK [[buffer(5)]],
+    const device float* CS [[buffer(6)]], device bfloat* O [[buffer(7)]],
+    constant TfAttnNaxArgs& a [[buffer(8)]], const device TfDsv41Seg* SG [[buffer(9)]],
+    const device int* RS [[buffer(10)]], uint2 tg [[threadgroup_position_in_grid]],
+    uint s [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) {
+  using namespace tf_csa2_nax;
+  const uint row = tg.y, h0 = tg.x * 16u;
+  if (row >= a.rows || h0 >= a.heads) return;
+  const TfDsv41Seg seg = SG[RS[row]];
+  threadgroup float partial[4][32][16];
+  threadgroup int keyrow[32];
+  frag<float> acc[4][2];
+  float m[2], l[2];
+  const TfAttnNaxMeta meta = M[row];
+  nax_accum(reinterpret_cast<const device bfloat*>(Q), reinterpret_cast<const device bfloat*>(seg.window),
+            reinterpret_cast<const device bfloat*>(seg.comp), I + ulong(row) * TF_ATTN_NAX_SEL, meta,
+            row, h0, a.heads, a.scale, 0, 32, s, lane, partial, keyrow, acc, m, l);
+  nax_store(acc, m, l, SK, CS, O, meta, row, h0, a.heads, s, lane);
+}
+
+// Split-K NAX decode partial pass for low-row decode (1-3 rows): grid = (heads/16, rows, splits).
+[[kernel, max_total_threads_per_threadgroup(128)]] void tf_dsv41_attn_dec_nax_part(
+    const device uint4* Q [[buffer(0)]], const device uint4* W [[buffer(1)]],
+    const device uint4* C [[buffer(2)]], const device int* I [[buffer(3)]],
+    const device TfAttnNaxMeta* M [[buffer(4)]], device float* PARTS [[buffer(7)]],
+    constant TfAttnNaxArgs& a [[buffer(8)]], uint3 tg [[threadgroup_position_in_grid]],
+    uint s [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) {
+  using namespace tf_csa2_nax;
+  const uint row = tg.y, h0 = tg.x * 16u, sp = tg.z;
+  if (row >= a.rows || h0 >= a.heads || sp >= a.splits) return;
+  threadgroup float partial[4][32][16];
+  threadgroup int keyrow[32];
+  frag<float> acc[4][2];
+  float m[2], l[2];
+  const TfAttnNaxMeta meta = M[row];
+  nax_accum(reinterpret_cast<const device bfloat*>(Q), reinterpret_cast<const device bfloat*>(W),
+            reinterpret_cast<const device bfloat*>(C), I + ulong(row) * TF_ATTN_NAX_SEL, meta,
+            row, h0, a.heads, a.scale, int(sp) * 32, int(a.splits) * 32, s, lane, partial, keyrow, acc, m, l);
+  const short2 home = frag_home(ushort(lane));
+  const int d0 = int(s) * 128;
+  device float* pbase = PARTS + ((ulong(row) * a.splits + sp) * a.heads + h0) * TF_ATTN_NAX_PSTRIDE;
+  TF_NAX_UNROLL for (short c = 0; c < 4; ++c) {
+    TF_NAX_UNROLL for (short j = 0; j < 2; ++j) {
+      frag_put(acc[c][j], pbase + d0, int(TF_ATTN_NAX_PSTRIDE), 0, 32 * c + 16 * j, home);
+    }
+  }
+  if (s == 0u && home.x == 0) {
+    pbase[ulong(home.y) * TF_ATTN_NAX_PSTRIDE + 512u] = m[0];
+    pbase[ulong(home.y) * TF_ATTN_NAX_PSTRIDE + 513u] = l[0];
+    pbase[ulong(home.y + 8) * TF_ATTN_NAX_PSTRIDE + 512u] = m[1];
+    pbase[ulong(home.y + 8) * TF_ATTN_NAX_PSTRIDE + 513u] = l[1];
+  }
+}
+
+// Split-K NAX decode merge + inverse RoPE: grid = (heads, rows, 1), 64 threads = 8 dims/thread.
+[[kernel, max_total_threads_per_threadgroup(64)]] void tf_dsv41_attn_dec_nax_merge_bf16(
+    const device float* PARTS [[buffer(0)]], const device TfAttnNaxMeta* M [[buffer(1)]],
+    const device float* SK [[buffer(2)]], const device float* CS [[buffer(3)]],
+    device bfloat* O [[buffer(4)]], constant TfAttnNaxArgs& a [[buffer(5)]],
+    uint2 tg [[threadgroup_position_in_grid]], uint tid [[thread_index_in_threadgroup]]) {
+  using namespace tf_csa2_nax;
+  const uint h = tg.x, row = tg.y;
+  if (row >= a.rows || h >= a.heads || a.splits == 0u || a.splits > 16u) return;
+  const ulong rbase = ulong(row) * a.splits * a.heads * TF_ATTN_NAX_PSTRIDE + ulong(h) * TF_ATTN_NAX_PSTRIDE;
+  const ulong sstride = ulong(a.heads) * TF_ATTN_NAX_PSTRIDE;
+  const float sk = SK[h];
+  float gmax = sk;
+  for (uint sp = 0u; sp < a.splits; ++sp) {
+    const float ms = PARTS[rbase + sp * sstride + 512u];
+    gmax = (ms != ms || ms > gmax) ? ms : gmax;
+  }
+  float gl = precise::exp(sk - gmax);
+  float wsp[16];
+  for (uint sp = 0u; sp < a.splits; ++sp) {
+    const float ms = PARTS[rbase + sp * sstride + 512u];
+    const float ls = PARTS[rbase + sp * sstride + 513u];
+    const float w = (ms != ms || ms > NO_SCORE) ? precise::exp(ms - gmax) : 0.0f;
+    wsp[sp] = w;
+    gl = fma(ls, w, gl);
+  }
+  const float inv_l = 1.0f / gl;
+  const uint d0 = tid * 8u;
+  float out[8] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+  for (uint sp = 0u; sp < a.splits; ++sp) {
+    const float w = wsp[sp];
+    if (w == 0.0f) continue;
+    const device float* src = PARTS + rbase + sp * sstride + d0;
+    TF_NAX_UNROLL for (uint k = 0u; k < 8u; ++k) out[k] = fma(src[k], w, out[k]);
+  }
+  TF_NAX_UNROLL for (uint k = 0u; k < 8u; ++k) out[k] *= inv_l;
+  if (d0 >= 448u) {
+    const TfAttnNaxMeta meta = M[row];
+    const device float* cs = CS + ulong(meta.pos + meta.rope) * 64ul;
+    const uint pr0 = (d0 - 448u) >> 1u;
+    TF_NAX_UNROLL for (uint p = 0u; p < 4u; ++p) {
+      const float c0 = cs[pr0 + p], s0 = cs[32u + pr0 + p];
+      const float x0 = out[2u * p], x1 = out[2u * p + 1u];
+      out[2u * p] = fma(x0, c0, x1 * s0);
+      out[2u * p + 1u] = fma(x1, c0, -(x0 * s0));
+    }
+  }
+  device bfloat* dst = O + (ulong(row) * a.heads + h) * 512ul + d0;
+  *(device bfloat4*)(dst) = bfloat4(float4(out[0], out[1], out[2], out[3]));
+  *(device bfloat4*)(dst + 4u) = bfloat4(float4(out[4], out[5], out[6], out[7]));
 }
 
 template [[host_name("tf_dsv41_attn_pre_nax_bf16")]] [[kernel]] decltype(tf_dsv41_attn_pre_nax<bfloat>) tf_dsv41_attn_pre_nax<bfloat>;

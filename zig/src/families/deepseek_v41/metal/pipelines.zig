@@ -19,6 +19,7 @@ pub const xnax = @import("experts_mxfp4_nax.zig");
 pub const xdec = @import("experts_mxfp4_dec.zig");
 pub const fp8_nax_dec = @import("fp8_nax_dec.zig");
 pub const mv_nax = @import("mv_nax.zig");
+pub const decode_turbo = @import("decode_turbo.zig");
 pub const fused = @import("fused.zig");
 pub const hc = @import("hc.zig");
 pub const glue_k = @import("glue_k.zig");
@@ -81,6 +82,7 @@ pub const Pipelines = struct {
     xdec: ?xdec.Pipelines = null,
     fp8_dec: ?fp8_nax_dec.Pipelines = null,
     mv_nax: ?mv_nax.Pipelines = null,
+    decode_turbo: ?decode_turbo.Pipelines = null,
     fused: fused.Pipelines,
     hc: hc.Pipelines,
     glue_k: glue_k.Pipelines,
@@ -125,7 +127,7 @@ pub const Pipelines = struct {
         errdefer p.attn.deinit();
         if (try @import("sys").environment.read(bool, "TF_DSV41_CSA2_SGMM", false)) try p.attn.enableSgmm(device);
         if (try @import("sys").environment.read(bool, "TF_DSV41_CSA2_NAX", nax_turbo and attn.nax.available(device))) try p.attn.enableNax(device);
-        p.index = try index.Pipelines.load(device);
+        p.index = if (nax_turbo) try index.Pipelines.loadTurbo(device) else try index.Pipelines.load(device);
         errdefer p.index.deinit();
         p.experts = try experts.Pipelines.load(a, device);
         errdefer p.experts.deinit();
@@ -165,6 +167,8 @@ pub const Pipelines = struct {
         errdefer if (p.fp8_dec) |*q| q.deinit();
         p.mv_nax = if (nax_turbo) mv_nax.Pipelines.load(device) catch null else null;
         errdefer if (p.mv_nax) |*q| q.deinit();
+        p.decode_turbo = if (nax_turbo) decode_turbo.Pipelines.load(device) catch null else null;
+        errdefer if (p.decode_turbo) |*q| q.deinit();
         p.fused = try fused.Pipelines.load(device);
         errdefer p.fused.deinit();
         p.hc = try hc.Pipelines.load(device);
@@ -175,7 +179,7 @@ pub const Pipelines = struct {
         errdefer p.fold.deinit();
         p.gate_fast = try gate_fast.Pipelines.load(device);
         errdefer p.gate_fast.deinit();
-        p.lbf11 = if (device.tensorUnits() and (@import("sys").environment.read(bool, "TF_DSV41_LBF11", true) catch true))
+        p.lbf11 = if (nax_turbo and (@import("sys").environment.read(bool, "TF_DSV41_LBF11", true) catch true))
             mtl.lbf11.GemvPipelines.load(device, sources.lbf11_gemv) catch null
         else
             null;
@@ -209,6 +213,7 @@ pub const Pipelines = struct {
         if (p.xdec) |*q| q.deinit();
         if (p.fp8_dec) |*q| q.deinit();
         if (p.mv_nax) |*q| q.deinit();
+        if (p.decode_turbo) |*q| q.deinit();
         p.fused.deinit();
         p.hc.deinit();
         if (p.x3) |*x| x.deinit();
@@ -248,4 +253,6 @@ test {
     _ = xnax;
     _ = xdec;
     _ = fp8_nax_dec;
+    _ = fp8_mma;
+    _ = decode_turbo;
 }

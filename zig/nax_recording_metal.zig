@@ -43,6 +43,11 @@ pub const Pipeline = struct {
         if (acquisitions == fail_at) return error.PlantedPipelineFailure;
         return .{ .id = acquisitions };
     }
+    pub fn initOptional(_: Device, _: Library, _: []const u8, _: bool) !Pipeline {
+        acquisitions += 1;
+        if (acquisitions == fail_at) return error.PlantedPipelineFailure;
+        return .{ .id = acquisitions };
+    }
     pub fn deinit(_: Pipeline) void {
         releases += 1;
     }
