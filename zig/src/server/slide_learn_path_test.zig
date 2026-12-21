@@ -336,7 +336,7 @@ pub fn learnWire(wire_a: Allocator, srv: *Server, body: []const u8) ![]u8 {
         if (n <= 0) return error.WriteFailed;
         sent += @intCast(n);
     }
-    var conn = try Conn.init(testing.allocator, pair[1], "test");
+    var conn = try Conn.init(testing.allocator, pair[1], "127.0.0.1");
     defer conn.deinit();
     conn.timeouts = .{ .idle_ms = 5000, .read_ms = 5000, .write_ms = 5000 };
     if (try conn.readRequest(a, false) != .ready) return error.BadRequest;

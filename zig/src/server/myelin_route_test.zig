@@ -132,3 +132,103 @@ test "myelin server: graph inspect reads the served model only, never a path fro
     try t.expectEqual(@as(u16, 200), (try post(srv, a, "/v1/myelin/graph/inspect", "{}", true, scope.full)).status);
     try t.expectEqualStrings("", e.inspected.?);
 }
+
+fn directCall(
+    srv: *Server,
+    a: Allocator,
+    method: []const u8,
+    path: []const u8,
+    body: []const u8,
+    peer: []const u8,
+    keyed: bool,
+    scopes: scope.Scopes,
+    handler: *const fn (*Server, *http.Conn, Allocator) void,
+) !struct { status: u16, body: []const u8 } {
+    var wire: Wire = .{ .a = a };
+    const headers = try a.dupe(http.Header, &.{.{ .name = "Content-Length", .value = try std.fmt.allocPrint(a, "{d}", .{body.len}) }});
+    var conn: http.Conn = .{
+        .fd = -1,
+        .peer = peer,
+        .buf = try a.dupe(u8, body),
+        .end = body.len,
+        .gpa = a,
+        .version = "HTTP/1.1",
+        .method = method,
+        .path = path,
+        .headers = headers,
+        .write_hooks = .{ .ctx = &wire, .write = Wire.write },
+        .auth_enabled = keyed,
+        .key_scopes = scopes,
+    };
+    handler(srv, &conn, a);
+    const out = wire.bytes.items;
+    const at = std.mem.indexOf(u8, out, "\r\n\r\n") orelse return error.MissingHttpHead;
+    return .{ .status = try std.fmt.parseInt(u16, out["HTTP/1.1 ".len..][0..3], 10), .body = out[at + 4 ..] };
+}
+
+test "security: Myelin and Slide mutating handlers enforce admin auth directly" {
+    const myelin_mod = @import("myelin.zig");
+    const slide_mod = @import("slide.zig");
+    const slide_mem = @import("slide_memory.zig");
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var e: Engine = .{};
+    const srv = try serve(&e);
+    defer srv.deinit();
+    const non_admin: scope.Scopes = .{ .read = true, .inference = true };
+
+    const myelin_cases = [_]struct { path: []const u8, body: []const u8, h: *const fn (*Server, *http.Conn, Allocator) void }{
+        .{ .path = "/v1/myelin/mode", .body = "{\"mode\":\"myelin\"}", .h = myelin_mod.mode },
+        .{ .path = "/v1/myelin/step", .body = "{}", .h = myelin_mod.step },
+        .{ .path = "/v1/myelin/reset", .body = "{}", .h = myelin_mod.reset },
+        .{ .path = "/v1/myelin/uninstall", .body = "{\"shape_id\":1}", .h = myelin_mod.uninstall },
+        .{ .path = "/v1/myelin/check", .body = "{\"shape_id\":1}", .h = myelin_mod.check },
+        .{ .path = "/v1/myelin/profile", .body = "{}", .h = myelin_mod.profile },
+        .{ .path = "/v1/myelin/graph/inspect", .body = "{}", .h = myelin_mod.inspectGraph },
+        .{ .path = "/v1/myelin/graph/fuse", .body = "{}", .h = myelin_mod.fuseGraph },
+    };
+    for (myelin_cases) |c| {
+        const denied_key = try directCall(srv, a, "POST", c.path, c.body, "127.0.0.1", true, non_admin, c.h);
+        try t.expectEqual(@as(u16, 403), denied_key.status);
+        const denied_net = try directCall(srv, a, "POST", c.path, c.body, "198.51.100.7", false, scope.full, c.h);
+        try t.expectEqual(@as(u16, 403), denied_net.status);
+        const ok_admin = try directCall(srv, a, "POST", c.path, c.body, "198.51.100.7", true, scope.full, c.h);
+        try t.expectEqual(@as(u16, 200), ok_admin.status);
+        const ok_loop = try directCall(srv, a, "POST", c.path, c.body, "127.0.0.1", false, scope.full, c.h);
+        try t.expectEqual(@as(u16, 200), ok_loop.status);
+    }
+
+    const slide_cases = [_]struct { method: []const u8, path: []const u8, body: []const u8, h: *const fn (*Server, *http.Conn, Allocator) void }{
+        .{ .method = "DELETE", .path = "/v1/slide/graph", .body = "", .h = slide_mod.forget },
+        .{ .method = "POST", .path = "/v1/slide/learn", .body = "{\"text\":\"x\"}", .h = slide_mod.learn },
+        .{ .method = "POST", .path = "/v1/slide/consolidate", .body = "{}", .h = slide_mem.consolidate },
+        .{ .method = "DELETE", .path = "/v1/slide/facts", .body = "{\"ids\":[1]}", .h = @import("slide_forget_many.zig").route },
+    };
+    for (slide_cases) |c| {
+        const denied_key = try directCall(srv, a, c.method, c.path, c.body, "127.0.0.1", true, non_admin, c.h);
+        try t.expectEqual(@as(u16, 403), denied_key.status);
+        const denied_net = try directCall(srv, a, c.method, c.path, c.body, "198.51.100.7", false, scope.full, c.h);
+        try t.expectEqual(@as(u16, 403), denied_net.status);
+        const ok_admin = try directCall(srv, a, c.method, c.path, c.body, "198.51.100.7", true, scope.full, c.h);
+        try t.expect(ok_admin.status != 403);
+        const ok_loop = try directCall(srv, a, c.method, c.path, c.body, "127.0.0.1", false, scope.full, c.h);
+        try t.expect(ok_loop.status != 403);
+    }
+
+    const PinWrap = struct {
+        fn call(s: *Server, c: *http.Conn, al: Allocator) void {
+            @import("slide_pin.zig").route(s, c, al, "/v1/slide/facts/1/pin");
+        }
+    };
+    const ForgetOneWrap = struct {
+        fn call(s: *Server, c: *http.Conn, al: Allocator) void {
+            @import("slide_forget.zig").route(s, c, al, "1");
+        }
+    };
+    for ([_]*const fn (*Server, *http.Conn, Allocator) void{ PinWrap.call, ForgetOneWrap.call }) |h| {
+        try t.expectEqual(@as(u16, 403), (try directCall(srv, a, "POST", "/v1/slide/facts/1/pin", "{}", "127.0.0.1", true, non_admin, h)).status);
+        try t.expectEqual(@as(u16, 403), (try directCall(srv, a, "POST", "/v1/slide/facts/1/pin", "{}", "198.51.100.7", false, scope.full, h)).status);
+        try t.expect((try directCall(srv, a, "POST", "/v1/slide/facts/1/pin", "{}", "127.0.0.1", false, scope.full, h)).status != 403);
+    }
+}

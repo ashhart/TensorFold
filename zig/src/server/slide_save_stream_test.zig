@@ -70,7 +70,7 @@ fn check(fail: bool) !void {
     var text: ByteText = .{};
     const srv = try Server.init(t.allocator, t.io, m.engine(), text.text(), .{ .served_name = "m", .model_ids = &.{"m"}, .enable_thinking = false }, null);
     defer srv.deinit();
-    var conn = try Conn.init(t.allocator, fds[1], "test");
+    var conn = try Conn.init(t.allocator, fds[1], "127.0.0.1");
     defer conn.deinit();
     const body = "{\"text\":\"I like blue.\"}";
     @memcpy(conn.buf[0..body.len], body);

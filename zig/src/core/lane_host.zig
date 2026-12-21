@@ -50,6 +50,7 @@ pub const LaneHost = struct {
     admitted: std.ArrayList(*Job) = .empty,
     filling: std.ArrayList(*Job) = .empty, // admitted jobs whose prompt is still going in, a chunk a round, oldest first
     cancels: std.ArrayList(Id) = .empty,
+    dropped_cancels: std.atomic.Value(u64) = .init(0),
     closing: std.atomic.Value(bool) = .init(false),
     stale: std.atomic.Value(bool) = .init(false), // the learner's last step: a put-back has not reached the device, so replies are refused
     st: @import("lane_host_status.zig").State = .{},
@@ -264,7 +265,12 @@ pub const LaneHost = struct {
         const h = self(ctx);
         h.mutex.lockUncancelable(h.io);
         defer h.mutex.unlock(h.io);
-        h.cancels.append(h.gpa, id) catch {};
+        h.cancels.append(h.gpa, id) catch {
+            h.cancels.append(h.gpa, id) catch |err| {
+                const dropped = h.dropped_cancels.fetchAdd(1, .monotonic) + 1;
+                if (!@import("builtin").is_test) std.log.scoped(.lane_host).err("cancel queue OOM for request {d} ({t}); dropped_cancels={d}", .{ id, err, dropped });
+            };
+        };
         h.wake.signal(h.io);
     }
 

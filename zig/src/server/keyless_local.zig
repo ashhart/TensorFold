@@ -24,6 +24,24 @@ pub fn allows(srv: *const Server, conn: *const Conn) bool {
     return keyed or cancel_ids.allowed(false, conn);
 }
 
+/// Handler-level defense-in-depth authorization for mutating admin endpoints (independent of middleware routing).
+pub fn authorizeAdmin(srv: *const Server, conn: *Conn, a: Allocator, what: []const u8, unread: bool) bool {
+    const has_store = if (srv.keys) |k| k.enabled() else false;
+    const keyed = conn.auth_enabled or has_store;
+    if (keyed) {
+        if (conn.key_scopes.admin and (!has_store or conn.key_label != null)) return true;
+        @import("auth_scope_reply.zig").deny(conn, false, .route);
+        return false;
+    }
+    if (!conn.key_scopes.admin) {
+        @import("auth_scope_reply.zig").deny(conn, false, .route);
+        return false;
+    }
+    if (cancel_ids.allowed(false, conn)) return true;
+    refuse(conn, a, what, unread);
+    return false;
+}
+
 /// The 403 by name; `unread`: the body is still on the connection, so a small one is taken and a larger one closes it.
 pub fn refuse(conn: *Conn, a: Allocator, what: []const u8, unread: bool) void {
     if (unread) _ = http_body.read(conn, a, http_body.unread_limit) catch {

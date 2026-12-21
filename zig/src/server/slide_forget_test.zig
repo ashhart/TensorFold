@@ -549,7 +549,7 @@ test "a delete keeps the folder's original files before anything changes, and a 
     var m: Model = .{};
     const t = try taught(&text, &m);
     defer t.srv.deinit();
-    var conn: Conn = .{ .fd = -1, .peer = "", .buf = &.{}, .gpa = a, .broken = true };
+    var conn: Conn = .{ .fd = -1, .peer = "127.0.0.1", .buf = &.{}, .gpa = a, .broken = true };
     // an unknown fact changes nothing, not even the snapshot
     const fresh = try folderAt(a, io, tmp, "fresh");
     t.srv.config.model_dir = fresh;

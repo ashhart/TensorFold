@@ -63,6 +63,7 @@ pub fn plan(a: A, facts: []const graph.Fact, ats: []const usize) !Batch {
 }
 
 pub fn route(srv: *Server, conn: *Conn, a: A) void {
+    if (!@import("keyless_local.zig").authorizeAdmin(srv, conn, a, "forget learned facts", true)) return;
     const raw = switch (http_body.read(conn, a, http_body.limit) catch return) {
         .ok => |b| b,
         .refused => |message| return slide.refuse(conn, a, 400, message),
