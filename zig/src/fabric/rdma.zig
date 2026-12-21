@@ -20,6 +20,21 @@ pub const LinkKind = enum {
 /// What a window may be used for by peers, as an MR's access flags.
 pub const Access = packed struct(u8) { remote_write: bool = true, remote_read: bool = true, remote_atomic: bool = true, _: u5 = 0 };
 
+/// Transport driver backing an RDMA endpoint, including DriverKit user-client RoCEv2 fallback.
+pub const DriverKind = enum { native_verbs, mcdma_kext, driverkit_roce };
+
+/// Synchronization primitive supported for collective steps on this endpoint.
+pub const BarrierKind = enum { host_poll, metal_shared_event, cuda_ptx_coherent };
+
+/// Negotiated endpoint capabilities for persistent QP/MR reuse, inline GPU barriers, and active path MTU.
+pub const Capabilities = struct {
+    persistent_qp_pool: bool = false,
+    refcounted_mr: bool = false,
+    barrier: BarrierKind = .host_poll,
+    driver: DriverKind = .native_verbs,
+    path_mtu: u32 = 4096,
+};
+
 pub const Error = error{ OutOfBounds, AccessDenied, Unaligned, PeerDown, NoSuchRank, Timeout, ClockUnavailable };
 
 /// One rank's endpoint. Writes to one peer land in posting order (RC); writes to different peers are unordered.
@@ -48,6 +63,7 @@ pub const Rdma = struct {
         flush: *const fn (ptr: *anyopaque) Error!void,
         link: *const fn (ptr: *anyopaque, peer: u32) LinkKind,
         deadline: ?*const fn (ptr: *anyopaque, deadline_ns: u64) void = null,
+        caps: ?*const fn (ptr: *anyopaque) Capabilities = null,
     };
 
     pub fn rank(r: Rdma) u32 {
@@ -90,6 +106,11 @@ pub const Rdma = struct {
 
     pub fn setDeadline(r: Rdma, deadline_ns: u64) void {
         if (r.vtable.deadline) |set| set(r.ptr, deadline_ns);
+    }
+
+    pub fn capabilities(r: Rdma) Capabilities {
+        if (r.vtable.caps) |get| return get(r.ptr);
+        return .{};
     }
 
     /// An acquire load of a word in this rank's own window (where peers' signals land).
