@@ -6,6 +6,7 @@ import hashlib
 import importlib.metadata
 import importlib.util
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -92,10 +93,18 @@ def has_flash():
         return False
 
 
+def require_trust_remote_code():
+    """Opt-in guard before loading checkpoint Python modules via Hugging Face trust_remote_code."""
+    if os.environ.get("TF_TRUST_REMOTE_CODE") != "1":
+        raise RuntimeError("Refusing trust_remote_code: Set TF_TRUST_REMOTE_CODE=1 only for trusted checkpoints.")
+    return True
+
+
 def tower_config(checkpoint, attention):
     """The checkpoint's config, its tower on `attention` when flash-attn is installed, else on SDPA (no flash-attn)."""
+    trust = require_trust_remote_code()
     from transformers import AutoConfig
-    config = AutoConfig.from_pretrained(checkpoint, trust_remote_code=True, local_files_only=True)
+    config = AutoConfig.from_pretrained(checkpoint, trust_remote_code=trust, local_files_only=True)
     config.vision_config.attn_implementation = attention if has_flash() else "sdpa"
     return config
 
@@ -110,9 +119,10 @@ def sdpa_backend(torch, name):
 
 def load_model(torch, checkpoint, config, attention):
     """Load the pinned model on cuda:0; an SDPA tower refuses a block whose attention is not VisionSdpaAttention."""
+    trust = require_trust_remote_code()
     from transformers import AutoModelForCausalLM
     model = AutoModelForCausalLM.from_pretrained(checkpoint, config=config, attn_implementation=attention, torch_dtype=torch.bfloat16,
-                                                 device_map="cuda:0", trust_remote_code=True, local_files_only=True).eval()
+                                                 device_map="cuda:0", trust_remote_code=trust, local_files_only=True).eval()
     if config.vision_config.attn_implementation != "sdpa":
         return model
     sdpa = sys.modules[type(model.vision_tower).__module__].VisionSdpaAttention
@@ -269,6 +279,7 @@ def processor(args):
 
 def text(args):
     """Greedy ids and scores for a text-only prompt: the decoder's own reference, on a HIP or CUDA GPU."""
+    trust = require_trust_remote_code()
     require(ORACLE_VERSIONS)
     source_sha256 = pinned(args.checkpoint)
     flash = flash_or_stand_in()
@@ -281,7 +292,7 @@ def text(args):
         raise RuntimeError(f"selected GPU {pci} differs from requested GPU {args.pci}")
     args.output.mkdir(parents=True, exist_ok=False)
     prompt = args.prompt_file.read_text() if args.prompt_file else args.prompt
-    processor = AutoProcessor.from_pretrained(args.checkpoint, trust_remote_code=True, local_files_only=True, use_fast=False)
+    processor = AutoProcessor.from_pretrained(args.checkpoint, trust_remote_code=trust, local_files_only=True, use_fast=False)
     rendered = processor.apply_chat_template([{"role": "user", "content": [{"type": "text", "text": prompt}]}],
                                              tokenize=False, add_generation_prompt=True)
     inputs = processor.tokenizer([rendered], return_tensors="pt")

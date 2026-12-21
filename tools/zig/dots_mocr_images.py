@@ -16,6 +16,13 @@ VISION_ROPE_POSITIONS = [0, 1, 239, 3393]  # the tower rotary contract's positio
 TAPS = ["vision-patch-bias", "vision-patch", "vision-block0", "vision-norm", "vision-merged"]
 
 
+def require_trust_remote_code():
+    """Opt-in guard before loading checkpoint Python modules via Hugging Face trust_remote_code."""
+    if os.environ.get("TF_TRUST_REMOTE_CODE") != "1":
+        raise RuntimeError("Refusing trust_remote_code: Set TF_TRUST_REMOTE_CODE=1 only for trusted checkpoints.")
+    return True
+
+
 def vision_rope(torch, model, output):
     """Dump the tower's rotary inv_freq as HF builds it on the CPU, and its FP32 angles, cos and sin on the device."""
     rotary = model.vision_tower.rotary_pos_emb
@@ -53,6 +60,7 @@ def patch_bias_rounding(module, x, tap):
 
 def oracle(args):
     """Run the HF example, its tower on --attention (SDPA without flash-attn); keep comparison inputs and BF16 taps."""
+    trust = require_trust_remote_code()
     require(ORACLE_VERSIONS | IMAGE_VERSIONS)
     source_sha256 = pinned(args.checkpoint)
     flash = flash_or_stand_in()
@@ -69,7 +77,7 @@ def oracle(args):
     image_paths = [args.image, *args.extra_image]
     messages = [{"role": "user", "content": [*({"type": "image", "image": str(p)} for p in image_paths),
                                                {"type": "text", "text": prompt}]}]
-    processor = AutoProcessor.from_pretrained(args.checkpoint, trust_remote_code=True, local_files_only=True, use_fast=False)
+    processor = AutoProcessor.from_pretrained(args.checkpoint, trust_remote_code=trust, local_files_only=True, use_fast=False)
     text = processor.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
     image_inputs, video_inputs = process_vision_info(messages)
     prepared_images = []
