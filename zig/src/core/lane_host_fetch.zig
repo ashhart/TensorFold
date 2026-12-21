@@ -67,7 +67,7 @@ pub fn queue(h: *LaneHost) void {
             continue;
         }
         job.fetch.looked = true;
-        job.fetch.name = f.start(r, prefetch.choose(store, key, q.chunks, h.spans(q)) orelse continue);
+        job.fetch.name = f.start(r, @import("lane_cache_queue.zig").prefetchChoice(h, job, key) orelse continue);
     }
 }
 
