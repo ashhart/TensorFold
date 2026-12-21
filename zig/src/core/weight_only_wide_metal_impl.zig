@@ -36,6 +36,7 @@ pub fn Adapter(comptime wo: type, comptime mtl: type) type {
         pub const Control = Scalar.Control;
         pub const View = Scalar.View;
         pub const Policy = Scalar.Policy;
+        pub const Product = struct { p: wo.Params, w: View, s: View, b: View };
         pub const readPolicy = Scalar.readPolicy;
         pub const names = [_][]const u8{
             "tf_weight_only_wide",          "tf_weight_only_wide_bad_nan",  "tf_weight_only_wide_bad_repeat",
@@ -104,12 +105,42 @@ pub fn Adapter(comptime wo: type, comptime mtl: type) type {
                 const views = [_]View{ x, w, s, b, out };
                 const d = k.scalar.device;
                 try wo.buffers(p, try x.range(d), try w.range(d), try s.range(d), try b.range(d), try out.range(d));
+                k.dispatchWide(enc, p, views, control, repetition);
+                enc.barrier();
+            }
+            /// Every product writes its own columns of the same row, with one barrier before the consumer.
+            pub fn encodePackedWide(k: *const Kernels, enc: mtl.ComputeEncoder, body: Body, x: View, out: View, products: []const Product) !bool {
+                if (k.scalar.fast_enabled or k.scalar.policy.any() or products.len < 2) return false;
+                for (products) |product| {
+                    if (product.p.rows != 1 or k.pick(body, product.p, x, product.w) != .wide) return false;
+                }
+                const d = k.scalar.device;
+                if (enc.deviceId() != d.id) return error.WeightOnlyContext;
+                if (k.count == 0) return error.WeightOnlyControl;
+                const xr = try x.range(d);
+                const yr = try out.range(d);
+                var total: usize = 0;
+                for (products) |product| {
+                    try wo.buffers(product.p, xr, try product.w.range(d), try product.s.range(d), try product.b.range(d), yr);
+                    const bytes = @as(usize, @intCast(product.p.n)) * 2;
+                    total = try std.math.add(usize, total, bytes);
+                }
+                if (total != out.len) return error.WeightOnlyBuffer;
+                var dest = out;
+                for (products) |product| {
+                    dest.len = @as(usize, @intCast(product.p.n)) * 2;
+                    k.dispatchWide(enc, product.p, .{ x, product.w, product.s, product.b, dest }, .production, 0);
+                    dest.offset += dest.len;
+                }
+                enc.barrier();
+                return true;
+            }
+            fn dispatchWide(k: *const Kernels, enc: mtl.ComputeEncoder, p: wo.Params, views: [5]View, control: Control, repetition: c_int) void {
                 enc.setPipeline(k.pipes[@backingInt(control)]);
                 for (views, 0..) |v, i| enc.setBuffer(v.buffer, v.offset, i);
                 enc.setBytes(std.mem.asBytes(&p), 5);
                 enc.setBytes(std.mem.asBytes(&repetition), 6);
                 enc.dispatchGroups(mtl.Size.of((@as(usize, @intCast(p.n)) + 3) / 4, @intCast(p.rows), 1), mtl.Size.of(128, 1, 1));
-                enc.barrier();
             }
         };
     };

@@ -55,6 +55,8 @@ pub fn Gpu(comptime M: type) type {
         projection: ?Projection.Kernels = null,
         /// TF_QWEN4_METAL_PROJECTION=scalar forces main's body; wide loads require small aligned batches.
         projection_body: core.weight_only_wide.Body = .wide,
+        packed_wide: bool = false,
+        packed_wide_logged: bool = false,
         bf16: ?Bf16 = null,
         q8: ?Q8 = null,
         pre_normed: ?M.Buffer = null,
@@ -97,6 +99,9 @@ pub fn Gpu(comptime M: type) type {
             const wide_text = try Projection.source(a, body, @embedFile("../../../kernels/metal/core/weight_only_wide.h"), @embedFile("../../../kernels/metal/core/weight_only_wide.metal"), false);
             defer a.free(wide_text);
             out.projection = try Projection.Kernels.loadPolicy(b.device, projection_text, wide_text, false, wo_policy);
+            if (comptime @hasDecl(M.Device, "tensorUnits")) {
+                out.packed_wide = try @import("sys").environment.read(bool, "TF_QWEN4_METAL_PACKED_WIDE", false) and !b.device.tensorUnits();
+            }
             if (comptime Bf16 != void) if (metal4) {
                 out.bf16 = try Bf16.load(b.device, true);
                 const pn_rows = @min(@as(usize, 8192), c.context);
@@ -292,7 +297,24 @@ pub fn Gpu(comptime M: type) type {
             return if (comptime Bf16 != void) fast_ops.projectPair(g, w0, w1, x, y0, y1) else false;
         }
         pub fn projectPacked(g: *Self, matrices: []const Model.Matrix, x: Tensor, out: Tensor) !bool {
-            return if (comptime Bf16 != void) fast_ops.projectPacked(g, matrices, x, out) else false;
+            if (comptime Bf16 == void) return false;
+            if (try fast_ops.projectPacked(g, matrices, x, out)) return true;
+            if (!g.packed_wide or g.trace != null or g.bf16 != null or g.q8 != null or x.rows != 1 or out.rows != 1) return false;
+            if (x.kind != .bf16 or out.kind != .bf16 or matrices.len < 2 or matrices.len > 4) return false;
+            var products: [4]Projection.Product = undefined;
+            for (matrices, products[0..matrices.len]) |m, *product| {
+                if (m.exl3_halves != 0 or m.params.k <= 0 or x.width != m.params.k) return false;
+                var p = m.params;
+                p.rows = 1;
+                product.* = .{ .p = p, .w = raw(Projection.View, m.weight), .s = raw(Projection.View, m.scales), .b = raw(Projection.View, m.biases) };
+            }
+            const proj = g.projection orelse return false;
+            if (!try proj.encodePackedWide(try g.encoder(), g.projection_body, try view(Projection.View, x), try view(Projection.View, out), products[0..matrices.len])) return false;
+            if (!g.packed_wide_logged) {
+                g.packed_wide_logged = true;
+                std.log.info("qwen4 metal: packed wide projections (one row, {d} products)", .{matrices.len});
+            }
+            return true;
         }
         pub fn hcFused(g: *Self, hc: Model.Hc, h: Tensor, normed: Tensor, low: Tensor, mixed: Tensor, inject_out: ?Tensor, eps: f32) !bool {
             return if (comptime Bf16 != void) fast_ops.hcFused(g, hc, h, normed, low, mixed, inject_out, eps) else false;
