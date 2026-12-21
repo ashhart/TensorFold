@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Dashboard: show live prefill progress until decode takes over (#10986). Thanks to @heitke.
+
 - Add pure-Zig reproducible `tensorfold bench` CLI with exactness parity and complete local-path privacy redaction (#11001).
 
 - Lift Qwen4 Metal DFlash-2 request/cache/lattice and MTP fanout planner caps from 8 to 64 streams while preserving 4-reader microbatch exactness (#10982).
