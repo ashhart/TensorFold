@@ -43,6 +43,7 @@ pub fn Cache(comptime Kind: type, comptime family: []const u8) type {
 
         gpa: ?std.mem.Allocator = null,
         entries: [slots]Entry = @splat(.{}),
+        last_slot: ?u32 = null,
         /// Keys of steps run plain, with their sightings: a key is captured on its `need[kind]`th.
         seen: [seen_n]Seen = @splat(.{}),
         seen_at: usize = 0,
@@ -100,15 +101,30 @@ pub fn Cache(comptime Kind: type, comptime family: []const u8) type {
 
         /// Runs the keyed step from its graph (replayed or captured on `need[kind]`th sighting); false: plain.
         pub fn run(c: *Self, stream: Stream, step: anytype) !bool {
-            return c.apply(c.decide(), stream, step);
+            if (c.broken) return false;
+            // Repeated decode shapes can replay with one exact key comparison and no hash or scan.
+            if (c.last_slot) |slot| {
+                const en = &c.entries[slot];
+                if (en.exec != null and std.mem.eql(u64, en.words, c.words.items))
+                    return c.replay(slot, stream, step);
+            }
+            const hash = c.keyHash();
+            return c.applyHashed(c.decideHashed(hash), hash, stream, step);
         }
 
         /// Policy for the keyed step: replay hit, capture into victim on `need[kind]`th sighting, else plain.
         pub fn decide(c: *Self) Action {
             if (c.broken) return .{};
+            return c.decideHashed(c.keyHash());
+        }
+
+        fn keyHash(c: *const Self) u64 {
+            return std.hash.Wyhash.hash(0, std.mem.sliceAsBytes(c.words.items));
+        }
+
+        fn decideHashed(c: *Self, hash: u64) Action {
             const key = c.words.items;
             const kind: u8 = @intCast(key[0]);
-            const hash = std.hash.Wyhash.hash(0, std.mem.sliceAsBytes(key));
             for (&c.entries, 0..) |*en, i| {
                 if (en.exec == null or en.hash != hash or !std.mem.eql(u64, en.words, key)) continue;
                 return .{ .op = .replay, .slot = @intCast(i) };
@@ -121,21 +137,21 @@ pub fn Cache(comptime Kind: type, comptime family: []const u8) type {
         /// Applies `a` on entry `a.slot`; false runs plain; mismatched key recaptures before replay.
         pub fn apply(c: *Self, a: Action, stream: Stream, step: anytype) !bool {
             if (c.broken or a.op == .eager) return false;
+            return c.applyHashed(a, c.keyHash(), stream, step);
+        }
+
+        fn applyHashed(c: *Self, a: Action, hash: u64, stream: Stream, step: anytype) !bool {
+            if (a.op == .eager) return false;
             if (a.slot >= slots) return error.BadGraphAction;
             const key = c.words.items;
             const kind: u8 = @intCast(key[0]);
-            const hash = std.hash.Wyhash.hash(0, std.mem.sliceAsBytes(key));
-            c.tick += 1;
             const en = &c.entries[a.slot];
-            if (a.op == .replay and en.exec != null and en.hash == hash and std.mem.eql(u64, en.words, key)) {
-                en.used = c.tick;
-                en.replays +|= 1;
-                try step.prepare();
-                try en.exec.?.launchOn(stream);
-                c.replays += 1;
-                c.kind_replays[kind] += 1;
-                return true;
-            }
+            if (a.op == .replay and en.exec != null and en.hash == hash and std.mem.eql(u64, en.words, key))
+                return c.replay(a.slot, stream, step);
+            c.tick += 1;
+            // Reserve the host key before CUDA work. Pressure here can use eager without disturbing the held graph.
+            var replacement: ?[]u64 = if (en.words.len == key.len) null else c.gpa.?.alloc(u64, key.len) catch return false;
+            defer if (replacement) |words| c.gpa.?.free(words);
             const same_key = en.exec != null and en.hash == hash and std.mem.eql(u64, en.words, key);
             if (en.exec != null and !same_key) c.judge(en);
             // captured before the host side moves on: a failed capture leaves the step to run plain
@@ -144,7 +160,11 @@ pub fn Cache(comptime Kind: type, comptime family: []const u8) type {
                 std.log.warn(family ++ ": decode graph capture failed ({t}): step graphs off, steps run without them", .{err});
                 return false;
             };
-            en.words = try c.gpa.?.realloc(en.words, key.len);
+            if (replacement) |words| {
+                c.gpa.?.free(en.words);
+                en.words = words;
+                replacement = null;
+            }
             @memcpy(en.words, key);
             en.hash = hash;
             en.used = c.tick;
@@ -157,6 +177,20 @@ pub fn Cache(comptime Kind: type, comptime family: []const u8) type {
                 std.log.info(family ++ ": decode graph {t} captured: {d} nodes; {d} captures, {d} replays so far; {t}: {d} captures, {d} replays, on sighting {d}", .{ @as(Kind, @fromBackingInt(@intCast(kind))), nodes, c.captures, c.replays, @as(Kind, @fromBackingInt(@intCast(kind))), c.kind_captures[kind], c.kind_replays[kind], c.need[kind] });
             try step.prepare();
             try en.exec.?.launchOn(stream);
+            c.last_slot = a.slot;
+            return true;
+        }
+
+        fn replay(c: *Self, slot: u32, stream: Stream, step: anytype) !bool {
+            const en = &c.entries[slot];
+            c.tick += 1;
+            en.used = c.tick;
+            en.replays +|= 1;
+            try step.prepare();
+            try en.exec.?.launchOn(stream);
+            c.last_slot = slot;
+            c.replays += 1;
+            c.kind_replays[en.kind] += 1;
             return true;
         }
 
@@ -248,7 +282,7 @@ test "step graph cache: a key runs plain until its sighting, sightings and need 
     try t.expect(!try c.run(.{ .d = undefined, .handle = null }, Never{}));
 }
 
-test "step graph cache: body failure exits capture mode cleanly and judge skips same-key update" {
+test "step graph cache: capture fallback, resident replay and shape changes" {
     const t = std.testing;
     const abi = @import("abi.zig");
     const Driver = @import("driver.zig").Driver;
@@ -259,6 +293,7 @@ test "step graph cache: body failure exits capture mode cleanly and judge skips 
         var updates: usize = 0;
         var uploads: usize = 0;
         var launches: usize = 0;
+        var last_launch: abi.GraphExec = null;
         var capturing: bool = false;
         fn begin(_: abi.Stream, _: abi.CaptureMode) callconv(.c) abi.Result {
             begins += 1;
@@ -288,12 +323,17 @@ test "step graph cache: body failure exits capture mode cleanly and judge skips 
             info.result = .success;
             return abi.success;
         }
+        fn execNew(out: *abi.GraphExec, _: abi.Graph, _: u64) callconv(.c) abi.Result {
+            out.* = @ptrFromInt(0x400);
+            return abi.success;
+        }
         fn execUpload(_: abi.GraphExec, _: abi.Stream) callconv(.c) abi.Result {
             uploads += 1;
             return abi.success;
         }
-        fn execLaunch(_: abi.GraphExec, _: abi.Stream) callconv(.c) abi.Result {
+        fn execLaunch(exec: abi.GraphExec, _: abi.Stream) callconv(.c) abi.Result {
             launches += 1;
+            last_launch = exec;
             return abi.success;
         }
         fn execDestroy(_: abi.GraphExec) callconv(.c) abi.Result {
@@ -307,6 +347,7 @@ test "step graph cache: body failure exits capture mode cleanly and judge skips 
     d.api.cuGraphDestroy = Fake.destroy;
     d.api.cuGraphGetNodes = Fake.getNodes;
     d.api.cuGraphExecUpdate_v2 = Fake.execUpdate;
+    d.api.cuGraphInstantiateWithFlags = Fake.execNew;
     d.api.cuGraphUpload = Fake.execUpload;
     d.api.cuGraphLaunch = Fake.execLaunch;
     d.api.cuGraphExecDestroy = Fake.execDestroy;
@@ -362,4 +403,52 @@ test "step graph cache: body failure exits capture mode cleanly and judge skips 
     try c2.word(22);
     try t.expect(try c2.apply(.{ .op = .capture, .slot = 0 }, s, OkStep{}));
     try t.expectEqual(least_need + 1, c2.need[1]); // distinct-key eviction judges exactly once
+
+    const captures = Fake.begins;
+    const launches = Fake.launches;
+    try c2.begin(t.allocator, .one);
+    try c2.word(33);
+    try c2.word(44);
+    {
+        var failing = t.FailingAllocator.init(t.allocator, .{ .fail_index = 0 });
+        c2.gpa = failing.allocator();
+        defer c2.gpa = t.allocator;
+        try t.expect(!try c2.apply(.{ .op = .capture, .slot = 0 }, s, OkStep{}));
+    }
+    try t.expectEqual(captures, Fake.begins);
+    try t.expectEqual(launches, Fake.launches);
+    try t.expectEqualSlices(u64, &.{ 1, 22 }, c2.entries[0].words);
+    try t.expectEqual(least_need + 1, c2.need[1]);
+    try c2.begin(t.allocator, .one);
+    try c2.word(22);
+    try t.expect(try c2.run(s, OkStep{}));
+    try t.expectEqual(captures, Fake.begins);
+    try t.expectEqual(launches + 1, Fake.launches);
+    try t.expectEqual(@as(?u32, 0), c2.last_slot);
+
+    // 3. A same-length different key misses the last slot. Both keys then replay their own execs.
+    try c2.begin(t.allocator, .two);
+    try c2.word(22);
+    try t.expect(!try c2.run(s, OkStep{}));
+    try t.expectEqual(launches + 1, Fake.launches);
+    try t.expect(try c2.run(s, OkStep{}));
+    try t.expectEqual(@as(?u32, 1), c2.last_slot);
+    try t.expect(try c2.run(s, OkStep{}));
+    try t.expectEqual(c2.entries[1].exec.?.handle, Fake.last_launch);
+    try c2.begin(t.allocator, .one);
+    try c2.word(22);
+    try t.expect(try c2.run(s, OkStep{}));
+    try t.expectEqual(c2.entries[0].exec.?.handle, Fake.last_launch);
+    try t.expectEqual(@as(?u32, 0), c2.last_slot);
+    try t.expectEqual(captures + 1, Fake.begins);
+    try t.expectEqual(launches + 4, Fake.launches);
+    try t.expectEqual(@as(u64, 2), c2.kind_replays[1]);
+    try t.expectEqual(@as(u64, 1), c2.kind_replays[2]);
+
+    c2.clear();
+    try t.expectEqual(@as(?u32, null), c2.last_slot);
+    try c2.begin(t.allocator, .one);
+    try c2.word(22);
+    try t.expect(!try c2.run(s, OkStep{}));
+    try t.expectEqual(launches + 4, Fake.launches);
 }
