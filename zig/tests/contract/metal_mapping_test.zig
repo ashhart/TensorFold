@@ -384,3 +384,19 @@ test "Metal launch map: NemoChonk fast wide-residual launches map and support M1
     }
     try std.testing.expectEqual(@as(usize, 2), count);
 }
+
+test "Metal launch map: NemoChonk GDP fast decode launch maps and supports M1-M5" {
+    var count: usize = 0;
+    for (registry.all_metal) |d| {
+        if (!std.mem.startsWith(u8, d.name, "nemochonk gdp ")) continue;
+        try launches.requireMapped(d);
+        try std.testing.expectEqual(@as(u32, 512), d.threads);
+        try std.testing.expectEqual(@as(u32, 512), d.reserved);
+        try std.testing.expectEqual(@as(u32, 6784), d.tg_memory);
+        try std.testing.expect(d.offline);
+        try std.testing.expect(launches.supported(.{ .units = false }, d));
+        try std.testing.expect(launches.supported(.{ .units = true }, d));
+        count += 1;
+    }
+    try std.testing.expectEqual(@as(usize, 1), count);
+}
