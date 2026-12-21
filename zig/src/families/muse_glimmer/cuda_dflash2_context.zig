@@ -1,0 +1,85 @@
+//! DFlash-2 target context encoding and graph ownership, with explicit prefill projection row policy.
+const cuda = @import("cuda");
+
+/// Project tapped target residuals -> hidden_norm -> 5-layer K/V into DFlash-2 ring cache.
+pub fn encodeContextUpdate(dr: anytype, s: cuda.Stream, slot: u32, rows: u32, pos_dev: u64) !void {
+    if (rows == 0) return;
+    if (rows <= 16) {
+        const idx: usize = rows - 1;
+        const hit = dr.ctx_graphs[idx] != null and dr.ctx_graph_slot[idx] == slot and dr.ctx_graph_pos[idx] == pos_dev;
+        if (!hit) {
+            if (dr.ctx_graphs[idx]) |*old| {
+                old.deinit();
+                dr.ctx_graphs[idx] = null;
+            }
+            try cuda.graph.beginCapture(s, .relaxed);
+            errdefer {
+                var ab = cuda.graph.endCapture(s) catch null;
+                if (ab) |*g| g.deinit();
+            }
+            try encodeContextUpdateBody(dr, s, slot, 0, rows, rows, pos_dev);
+            var g = try cuda.graph.endCapture(s);
+            defer g.deinit();
+            dr.ctx_graphs[idx] = try g.instantiate();
+            dr.ctx_graph_slot[idx] = slot;
+            dr.ctx_graph_pos[idx] = pos_dev;
+        }
+        try dr.ctx_graphs[idx].?.launchOn(s);
+        return;
+    }
+    try encodeContextUpdateBody(dr, s, slot, 0, rows, rows, pos_dev);
+}
+
+/// Both taps and pos_dev start at the full chunk's base; row_off is applied to each exactly once.
+pub fn encodeContextUpdateAt(dr: anytype, s: cuda.Stream, slot: u32, row_off: u32, rows: u32, pos_dev: u64) !void {
+    if (rows == 0) return;
+    if (row_off == 0) return dr.encodeContextUpdate(s, slot, rows, pos_dev);
+    try encodeContextUpdateBody(dr, s, slot, row_off, rows, rows, pos_dev + @as(u64, row_off) * @sizeOf(i64));
+}
+
+/// A trimmed suffix keeps the projection dispatch of the untrimmed prefill chunk; do not cache it as decode.
+pub fn encodeContextPrefillAt(dr: anytype, s: cuda.Stream, slot: u32, row_off: u32, rows: u32, chunk_rows: u32, pos_dev: u64) !void {
+    if (row_off > chunk_rows or rows > chunk_rows - row_off) return error.BadWindow;
+    if (rows == 0) return;
+    if (rows == chunk_rows) return dr.encodeContextUpdateAt(s, slot, row_off, rows, pos_dev);
+    try encodeContextUpdateBody(dr, s, slot, row_off, rows, chunk_rows, pos_dev + @as(u64, row_off) * @sizeOf(i64));
+}
+
+fn encodeContextUpdateBody(dr: anytype, s: cuda.Stream, slot: u32, row_off: u32, rows: u32, dispatch_rows: u32, pos_dev: u64) !void {
+    if (rows == 0) return;
+    const c = dr.c;
+    const H = c.hidden;
+    const KV = c.kvDim();
+    const taps_ptr = dr.taps_buf + @as(u64, row_off) * @as(u64, c.ntaps) * @as(u64, H) * 2;
+    try dr.runMatRows(s, taps_ptr, dr.fc, dr.ctx_raw, rows, H, c.ntaps * H, false, dispatch_rows);
+    try dr.base_ops.launchPlainRmsNorm(s, rows, dr.ctx_raw, false, dr.hidden_norm, dr.ctx, H, c.rms_norm_eps, .bf16);
+    for (dr.layers, 0..) |*ly, li| {
+        if (ly.k_proj == .q4 and ly.v_proj == .q4) {
+            const km = ly.k_proj.q4;
+            const vm = ly.v_proj.q4;
+            try dr.q4_ops.launchQkvgExRows(s, dr.ctx, km.mma, km.so, dr.k_tmp, KV, vm.mma, vm.so, dr.v_tmp, KV, 0, 0, 0, 0, 0, 0, 0, 0, dr.splitk_buf, rows, H, 4, dispatch_rows);
+        } else {
+            try dr.runMatRows(s, dr.ctx, ly.k_proj, dr.k_tmp, rows, KV, H, false, dispatch_rows);
+            try dr.runMatRows(s, dr.ctx, ly.v_proj, dr.v_tmp, rows, KV, H, false, dispatch_rows);
+        }
+        try dr.df_ops.launchQkNormRopeKv(
+            s,
+            dr.q,
+            dr.k_tmp,
+            dr.v_tmp,
+            ly.q_norm,
+            ly.k_norm,
+            dr.kc[li],
+            dr.vc[li],
+            pos_dev,
+            rows,
+            c.n_heads,
+            c.n_kv,
+            slot,
+            dr.ring_size,
+            0,
+            c.rms_norm_eps,
+            c.rope_theta,
+        );
+    }
+}

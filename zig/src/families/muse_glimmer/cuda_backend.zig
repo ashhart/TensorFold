@@ -6,6 +6,7 @@ const fwd = @import("cuda_forward.zig");
 const snap = @import("cuda_snapshot.zig");
 const topk_mod = @import("cuda_topk.zig");
 const tree_mod = @import("cuda_tree.zig");
+const prefill_mod = @import("cuda_prefill.zig");
 
 const be = lanes.backend;
 const Stream = lanes.Stream;
@@ -280,16 +281,14 @@ pub const MuseGlimmer = struct {
             end = mk;
         };
         const done = end == p.len;
-        const take = end - at;
         x.invalidateSlot(l.slot);
-        try x.engine.forwardChains(
-            &.{.{ .slot = l.slot, .p0 = @intCast(at), .tokens = p[at..end] }},
-            if (done) take - 1 else 0,
-            @intFromBool(done),
-        );
-        if (x.engine.drafter) |dr| {
-            try dr.encodeContextUpdate(x.engine.s, @intCast(l.slot), @intCast(take), x.engine.sc.positions);
-        }
+        try prefill_mod.runChunk(x.engine, l.slot, @intCast(at), p[at..end], .{
+            .total_len = @intCast(p.len),
+            .done = done,
+            // The same hook also saves interrupted prefixes between arbitrary chunks.
+            .snapshots = s.reuse.hook != null,
+            .final_output_needed = s.promptOnly(),
+        });
         if (done) {
             const bytes = x.engine.w.config.vocab * @sizeOf(f32);
             try x.d.check(x.d.api.cuMemcpyDtoDAsync_v2(l.last_logits, x.engine.sc.logits, bytes, x.engine.s.handle), "cuMemcpyDtoDAsync");

@@ -18,6 +18,10 @@ pub const native = @import("cuda_native.zig");
 pub const ref = @import("cuda_ref.zig");
 
 test {
+    _ = @import("cuda_prefill_plan.zig");
+    _ = @import("cuda_prefill_test.zig");
+    _ = @import("cuda_dense_taps_test.zig");
+    _ = @import("cuda_context_test.zig");
     _ = @import("cuda_test.zig");
     _ = @import("cuda_parity_test.zig");
     _ = @import("cuda_e2e_test.zig");
