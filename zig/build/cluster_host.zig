@@ -170,4 +170,55 @@ pub fn steps(b: *std.Build, test_optimize: std.builtin.OptimizeMode) void {
     rec_step.dependOn(&mcdma_link_run.step);
     peers.dependOn(&link_rec_run.step);
     peers.dependOn(&two_sided_run.step);
+    const roce_wire = b.step(
+        "test-fabric-roce-wire-host",
+        "Persistent QP/MR pool, inline GPU barriers, DriverKit RoCEv2, pipelined TCP, and per-hop negotiation",
+    );
+    for ([_][]const u8{
+        "zig/src/fabric/rdma_pool.zig",
+        "zig/src/fabric/inline_barrier.zig",
+        "zig/src/fabric/driverkit_roce.zig",
+    }) |root| {
+        const m = b.createModule(.{
+            .root_source_file = b.path(root),
+            .target = host,
+            .optimize = test_optimize,
+            .link_libc = true,
+        });
+        roce_wire.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m })).step);
+    }
+    const coll_inline = b.createModule(.{
+        .root_source_file = b.path("zig/src/fabric/collective.zig"),
+        .target = host,
+        .optimize = test_optimize,
+        .link_libc = true,
+    });
+    roce_wire.dependOn(&b.addRunArtifact(b.addTest(.{
+        .root_module = coll_inline,
+        .filters = &.{"collective inline barrier:"},
+    })).step);
+    for ([_][]const u8{
+        "zig/src/cluster/pipelined_wire.zig",
+        "zig/src/cluster/hop_transport.zig",
+    }) |root| {
+        const m = b.createModule(.{
+            .root_source_file = b.path(root),
+            .target = host,
+            .optimize = test_optimize,
+            .link_libc = true,
+            .imports = &.{.{ .name = "fabric", .module = fabric }},
+        });
+        roce_wire.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m })).step);
+    }
+    const tcp_wire_mod = b.createModule(.{
+        .root_source_file = b.path("zig/src/cluster/tcp_link.zig"),
+        .target = host,
+        .optimize = test_optimize,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "fabric", .module = fabric }, .{ .name = "canon", .module = canon } },
+    });
+    roce_wire.dependOn(&b.addRunArtifact(b.addTest(.{
+        .root_module = tcp_wire_mod,
+        .filters = &.{"tcp_link:"},
+    })).step);
 }
