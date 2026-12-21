@@ -30,6 +30,11 @@ pub fn lazyEnv() !bool {
     return @import("sys").environment.read(bool, "TF_DSV41_STREAM_LAZY", false);
 }
 
+/// Served default: keep long-prompt stream top-k scratch lazy unless TF_DSV41_STREAM_LAZY=0.
+pub fn lazyFor() !bool {
+    return @import("sys").environment.read(bool, "TF_DSV41_STREAM_LAZY", true);
+}
+
 /// The on-demand scratch: the plan's size for it, and its buffer while a prompt holds it.
 pub const Lazy = struct { bytes: u64, buf: ?cuda.DeviceBuffer = null, allocs: u64 = 0 };
 

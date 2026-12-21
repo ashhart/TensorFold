@@ -82,6 +82,12 @@ fn readMeminfo(buf: []u8) []const u8 {
 
 const malloc_trim = @extern(?*const fn (usize) callconv(.c) c_int, .{ .name = "malloc_trim", .linkage = .weak });
 
+/// Returns freed glibc heap pages to the OS on Linux (no-op without glibc).
+pub fn trimHeap() void {
+    if (@import("builtin").os.tag != .linux) return;
+    if (malloc_trim) |f| _ = f(0);
+}
+
 /// One boot step's figures: MemAvailable, the process's device and pinned bytes, its driver allocations, RssAnon.
 pub const Figures = struct {
     avail: ?u64,
@@ -147,7 +153,10 @@ pub const Trace = struct {
     /// glibc's free heap returned to the system, logged as RssAnon before and after (a no-op without glibc).
     pub fn trim(t: *const Trace) void {
         if (@import("builtin").os.tag != .linux) return;
-        if (!t.on) return;
+        if (!t.on) {
+            trimHeap();
+            return;
+        }
         const f = malloc_trim orelse return log.info("boot trace: malloc_trim: not in this libc", .{});
         const before = procField("/proc/self/status", "RssAnon:");
         _ = f(0);

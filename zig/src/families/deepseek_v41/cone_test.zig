@@ -154,10 +154,11 @@ test "cone: the session tag the store sees is the mode's, through Sessions.tag" 
 }
 
 test "cone: the model start calls the priced workspace and the refusal once each" {
-    const src = @embedFile("cuda_model.zig");
-    for ([_][]const u8{ "forward_prefill_cone.zig\").bootWorkspace(&m.f, ko.workspace)", "pf.refuseUnsupported(&m.f, o.own_prefill, m.gt.prompt_tail)" }) |call| {
-        try t.expectEqual(@as(usize, 1), std.mem.count(u8, src, call));
-    }
+    const model_src = @embedFile("cuda_model.zig");
+    const auto_src = @embedFile("kv_pool_auto.zig");
+    try t.expectEqual(@as(usize, 1), std.mem.count(u8, model_src, "kv_auto.bootSetup("));
+    try t.expectEqual(@as(usize, 1), std.mem.count(u8, auto_src, "forward_prefill_cone.zig\").bootWorkspace(&m.f, ws)"));
+    try t.expectEqual(@as(usize, 1), std.mem.count(u8, model_src, "pf.refuseUnsupported(&m.f, o.own_prefill, m.gt.prompt_tail)"));
 }
 
 test "cone refusals: each combination the first slice leaves out is refused by name" {

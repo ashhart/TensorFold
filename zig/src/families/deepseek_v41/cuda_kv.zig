@@ -34,15 +34,37 @@ pub const Options = struct {
     carve: ?*cuda.Carveout = null,
 };
 
-/// TF_DSV41_POOL_TOKENS / TF_DSV41_KV_SPLIT / TF_DSV41_KV_SPLIT_UNION_MIB (null: no pool, the contiguous slot).
+/// TF_DSV41_KV_SPLIT: defaults on for TP > 1 unless piece-runs/TBO opt out; explicit 1 on TP = 1 refuses.
+pub fn splitFromEnv(world: u32) !bool {
+    const e = @import("sys").environment;
+    const raw = e.rawText("TF_DSV41_KV_SPLIT");
+    if (raw != null and std.mem.trim(u8, raw.?, " \t\r\n").len > 0) {
+        const split = try e.read(bool, "TF_DSV41_KV_SPLIT", false);
+        if (split and world < 2) return error.SplitNeedsTp;
+        return split;
+    }
+    if (world < 2) return false;
+    const piece_runs = e.read(bool, "TF_DSV41_PIECE_RUNS", false) catch false;
+    const pf_tbo = e.read(bool, "TF_DSV41_PF_TBO", false) catch false;
+    return !piece_runs and !pf_tbo;
+}
+
+/// Rounds explicit pool token count up to a multiple of `unit`, failing cleanly on u64 overflow.
+pub fn roundPoolTokens(tokens: u64, unit: u64) !u64 {
+    if (unit == 0) return error.InvalidEnvironment;
+    const pages = std.math.divCeil(u64, tokens, unit) catch return error.InvalidEnvironment;
+    return std.math.mul(u64, pages, unit) catch return error.InvalidEnvironment;
+}
+
+/// TF_DSV41_POOL_TOKENS / TF_DSV41_KV_SPLIT / TF_DSV41_KV_SPLIT_UNION_MIB (null: unset or 0, no explicit pool).
 pub fn optionsFromEnv(capacity: u64, world: u32) !?Options {
     const tokens = (try @import("sys").environment.read(?u64, "TF_DSV41_POOL_TOKENS", null)) orelse return null;
-    const split = try @import("sys").environment.read(bool, "TF_DSV41_KV_SPLIT", false);
-    if (split and world < 2) return error.SplitNeedsTp;
+    if (tokens == 0) return null;
+    const split = try splitFromEnv(world);
     const mib = try @import("sys").environment.read(u64, "TF_DSV41_KV_SPLIT_UNION_MIB", 128);
     // pool settings: rounded up to whole pages of every residue
-    const unit: u64 = 256 * @as(u64, world);
-    return .{ .tokens = (tokens + unit - 1) / unit * unit, .split = split, .capacity = capacity, .union_cap = mib << 20 };
+    const unit: u64 = 256 * @as(u64, if (split) world else 1);
+    return .{ .tokens = try roundPoolTokens(tokens, unit), .split = split, .capacity = capacity, .union_cap = mib << 20 };
 }
 
 /// TF_CUDA_CARVEOUT=1 from the card or a lending daemon: the pool's family tensors go there first; null off.
