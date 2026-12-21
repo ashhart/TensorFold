@@ -35,7 +35,7 @@ const usage =
     \\                   1 / 8 / 32 / 64, the serving pool's batch times, idle and with spinning cores; no GPU)
     \\       tf-dsv41 aot-needs SIGS OUT (host only: every Triton variant the served config (env) can launch, for
     \\                   recipe/triton_fill.py compile; SIGS from its `sigs`)
-    \\       tf-dsv41 kv paged|split|compact|park PACK REF OUT (a rank of TP=2 on the paged pool vs the pool reference)
+    \\       tf-dsv41 kv paged|split|compact|union_compact|park PACK REF OUT (a rank of TP=2 on the paged pool vs the pool reference)
     \\       tf-dsv41 forward-digests PACK REF OUT (our forward vs recipe/dsv41_forward_digests.py's run, one GPU)
     \\       tf-dsv41 decode-tp PACK REF OUT (one NCCL rank, against matching-world reference tokens and digests)
     \\       tf-dsv41 follow PACK ASSETS (a served model's rank > 0: rank 0's forward operations until it stops)

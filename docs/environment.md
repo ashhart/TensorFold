@@ -797,7 +797,7 @@ Tool controls for decode-TP gates, KV checks and the session-slots CLI stay loca
 | `TF_DSV41_BOOT_GROWTH_GIB` | a finite number from 0 (default existing budget) |
 | `TF_DSV41_SERVE_DIP_GIB` | a finite number from 0 (default existing budget) |
 | `TF_DSV41_BOOT_MEASURED` | auto or 1 or on or yes or true or 0 or off or no or false (case-insensitive) |
-| `TF_DSV41_KV_SPLIT_COMPACT` | 0 or off or no or false or 1 or on or yes or true or force (case-insensitive) |
+| `TF_DSV41_KV_SPLIT_COMPACT` | 0 or off or no or false or 1 or on or yes or true or force (case-insensitive). On a negotiated variable-length transport, `1` also omits padding from host-planned CUDA prefill unions whose selections fit the shared scratch and match exactly across ranks. Larger unions use the padded exchange. History exchanges retain their existing layout. The CUDA KV gate reports `union_padding_saved` as avoided logical receive payload bytes. |
 | `TF_DSV41_PREFILL_CHUNK` | a whole count 32..4096, a multiple of 16 (default automatic) |
 | `TF_DSV41_FRONT_STAGE` | 0 or 1; `1` opens a CUDA DeepSeek-V4.1 TP rank as a headless front stage (layers 0..31, no LM head or DSpark) for disaggregated 3-node serving |
 | `TF_DSV41_FRONT_ONCE` | 0 or 1; `1` stops `tf-dsv41 front-serve` after one client disconnect or connect timeout instead of re-entering the accept loop |
