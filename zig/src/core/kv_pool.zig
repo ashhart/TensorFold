@@ -5,11 +5,6 @@ pub const groups = @import("kv_groups.zig");
 pub const retirement = @import("kv_pool_retire.zig");
 const owners = @import("kv_pool_classes.zig");
 
-test {
-    _ = @import("kv_groups_test.zig");
-    _ = @import("kv_pool_trim_cost_test.zig");
-}
-
 /// A family's stream memory: a fixed part at any length, paged caches a token, and a kept snapshot's slot.
 pub const Layout = struct {
     /// Bytes a stream holds whatever its length: recurrent states, window scratch, its page table.
@@ -46,17 +41,18 @@ pub const Layout = struct {
     }
 
     pub fn pageBytes(l: Layout) u64 {
-        return l.token_bytes * l.page_tokens;
+        return l.token_bytes *| l.page_tokens;
     }
 
     /// Pages `tokens` rows take.
     pub fn pages(l: Layout, tokens: u64) usize {
-        return @intCast((tokens + l.page_tokens - 1) / l.page_tokens);
+        if (l.page_tokens == 0 or tokens == 0) return 0;
+        return std.math.cast(usize, (tokens - 1) / @as(u64, l.page_tokens) + 1) orelse std.math.maxInt(usize);
     }
 
     /// Pages a request reserves at admission: its prompt, its reply and one last verify window, and its run.
     pub fn need(l: Layout, prompt: u64, max_tokens: u64, window: u64) usize {
-        return l.pages(prompt + max_tokens + window) + l.runPages();
+        return l.pages(prompt +| max_tokens +| window) +| l.runPages();
     }
 
     /// Consecutive pages a running stream's `run_bytes` take.
@@ -128,11 +124,12 @@ pub fn split(cache: u64, snap_bytes: u64, named: ?usize) struct { snaps: usize, 
 
 /// The pool as room - engine - (lanes - 1) x fixed - snaps x snap_bytes - copied, a page a stream beside it at least.
 pub fn plan(l: Layout, b: Budget) error{ NoStream, TooMany }!Plan {
+    const pb = l.pageBytes();
     const own = ownPages(l, b);
-    if (b.engine + own > b.room or b.lanes == 0) return error.NoStream;
+    if (l.page_tokens == 0 or pb == 0 or b.lanes == 0 or b.engine > b.room or own > b.room - b.engine) return error.NoStream;
     var left = b.room - b.engine - own;
     const extra: u64 = b.lanes - 1;
-    const each = l.fixed_bytes + (1 + l.runPages()) * l.pageBytes();
+    const each = l.fixed_bytes +| (1 +| @as(u64, l.runPages())) *| pb;
     const fit = @min(extra, left / each);
     if (fit < extra and b.fixed) return error.TooMany;
     left -= fit * l.fixed_bytes;
@@ -140,11 +137,12 @@ pub fn plan(l: Layout, b: Budget) error{ NoStream, TooMany }!Plan {
     const rest = left - first; // what the windows past the engine's own and the rest of the cache share
     const cache = first + @min(b.cache - first, rest -| held(l, b, fit, windows(l, b, rest) - 1));
     const taken = first + @min(b.cache - first, rest -| held(l, b, fit, 0)) - cache; // what the windows past the engine's own took
-    const kept = if (b.slots_only) cache - split(cache, l.snap_bytes, b.snaps).snaps * l.snap_bytes else cache / 1_000_000 * b.kept_ppm + cache % 1_000_000 * b.kept_ppm / 1_000_000; // the cache's share as pages
+    const ppm: u64 = @min(b.kept_ppm, 1_000_000);
+    const kept = if (b.slots_only) cache - split(cache, l.snap_bytes, b.snaps).snaps * l.snap_bytes else cache / 1_000_000 * ppm + cache % 1_000_000 * ppm / 1_000_000; // the cache's share as pages
     const c = split(cache - kept, l.snap_bytes, b.snaps);
     left -= c.snaps * l.snap_bytes + c.copied;
-    const most: u64 = if (b.window > 0) (fit + @intFromBool(b.engine_paged)) * l.pages(b.window) + fit * l.runPages() + kept / l.pageBytes() else std.math.maxInt(u64);
-    return .{ .lanes = @intCast(1 + fit), .snaps = c.snaps, .copied = c.copied, .pages = @intCast(@min((left + own) / l.pageBytes(), most)), .kept = kept, .taken = taken };
+    const most: u64 = if (b.window > 0) (fit + @intFromBool(b.engine_paged)) *| l.pages(b.window) +| fit *| l.runPages() +| kept / pb else std.math.maxInt(u64);
+    return .{ .lanes = @intCast(1 + fit), .snaps = c.snaps, .copied = c.copied, .pages = @intCast(@min((left +| own) / pb, most)), .kept = kept, .taken = taken };
 }
 
 /// `plan` over `l.classes` owner classes, and the classes a pool holds at most (kv_pool_classes.zig).
@@ -153,10 +151,11 @@ pub const max_classes = owners.max;
 
 /// Whether `b.cache` fits whole in what `plan` leaves it: the room past the engine and a fixed part and page a stream.
 pub fn holds(l: Layout, b: Budget) bool {
+    const pb = l.pageBytes();
     const own = ownPages(l, b);
-    if (b.engine + own > b.room or b.lanes == 0) return false;
+    if (l.page_tokens == 0 or pb == 0 or b.lanes == 0 or b.engine > b.room or own > b.room - b.engine) return false;
     const left = b.room - b.engine - own;
-    const each = l.fixed_bytes + (1 + l.runPages()) * l.pageBytes();
+    const each = l.fixed_bytes +| (1 +| @as(u64, l.runPages())) *| pb;
     const fit = @min(@as(u64, b.lanes - 1), left / each);
     const rest = left - fit * l.fixed_bytes; // what the cache and the pages share, as in plan
     return rest -| held(l, b, fit, windows(l, b, rest) - 1) >= b.cache;
@@ -177,20 +176,21 @@ pub fn holding(l: Layout, b: Budget, n: usize) struct { gib: ?u64, most: usize }
 
 /// The pages the cache leaves the other streams: a page and a run each, or `more` windows if those are more.
 fn held(l: Layout, b: Budget, fit: u64, more: u64) u64 {
-    return @max(fit * (1 + l.runPages()), more * l.pages(b.window)) * l.pageBytes();
+    return @max(fit *| (1 +| @as(u64, l.runPages())), more *| @as(u64, l.pages(b.window))) *| l.pageBytes();
 }
 
 /// Windows set aside before the cache, the engine's own among them: as many as the room holds and `rest` holds whole.
 fn windows(l: Layout, b: Budget, rest: u64) u64 {
     if (!b.engine_paged or b.window == 0 or b.asked) return 1; // an asked cache comes before all but the engine's own
     const own = ownPages(l, b);
-    const room = @min(b.lanes, 1 + (b.room - own) / (own + l.fixed_bytes)); // a window and a fixed part each
-    return if (own == 0) room else @min(room, 1 + rest / own); // `rest`: past the engine's own window, every fixed part and TF_KV_SHARE's slots
+    const step = own +| l.fixed_bytes;
+    const room = if (step == 0) b.lanes else @min(b.lanes, 1 +| (b.room -| own) / step);
+    return if (own == 0) room else @min(room, 1 +| rest / own);
 }
 
 /// The bytes of the engine's own window as pages, set aside first when its rows are pages (0 when it has a window).
 fn ownPages(l: Layout, b: Budget) u64 {
-    return if (b.engine_paged) l.pages(b.window) * l.pageBytes() else 0;
+    return if (b.engine_paged) @as(u64, l.pages(b.window)) *| l.pageBytes() else 0;
 }
 
 /// A stream's reservation: pages promised but not yet taken, and the pages it holds in token order (its table).
@@ -587,6 +587,8 @@ pub const Pool = struct {
 pub const tier = @import("kv_tier.zig");
 pub const Tier = tier.Tier;
 test {
+    _ = @import("kv_groups_test.zig");
+    _ = @import("kv_pool_trim_cost_test.zig");
     _ = @import("kv_pool_test.zig");
     _ = @import("kv_tier.zig");
     _ = @import("kv_pool_freed_test.zig");

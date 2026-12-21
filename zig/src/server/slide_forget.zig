@@ -35,6 +35,7 @@ const Stays = struct {
 };
 
 pub fn route(srv: *Server, conn: *Conn, a: Allocator, raw_id: []const u8) void {
+    if (!@import("keyless_local.zig").authorizeAdmin(srv, conn, a, "forget a learned fact", true)) return;
     const raw = switch (http_body.read(conn, a, http_body.limit) catch return) {
         .ok => |b| b,
         .refused => |message| return slide.refuse(conn, a, 400, message),

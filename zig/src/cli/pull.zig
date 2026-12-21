@@ -145,6 +145,10 @@ fn runWithProgress(a: Allocator, io: std.Io, out: *std.Io.Writer, err_out: *std.
             try err_out.print("{s}@{s}: the hub returned an unsafe file path\n", .{ repo, sha });
             return 1;
         },
+        error.HubMissingDigest, error.HubMissingSize => {
+            try err_out.print("{s}@{s}: the hub file tree omitted a required file digest or size; refusing\n", .{ repo, sha });
+            return 1;
+        },
         else => {
             try err_out.print("{s}@{s}: the hub's file tree is unreachable: ", .{ repo, revision });
             try route.explain(io, err_out, e);
@@ -215,6 +219,10 @@ fn runWithProgress(a: Allocator, io: std.Io, out: *std.Io.Writer, err_out: *std.
         const blob_name = blobName(a, e) catch |err| switch (err) {
             error.SnapshotPath => {
                 try err_out.print("  {s}: a hub path must stay inside the snapshot and not use a name TensorFold reserves; refusing\n", .{e.path});
+                return 1;
+            },
+            error.HubMissingDigest => {
+                try err_out.print("  {s}: the hub entry omitted a required file digest; refusing\n", .{e.path});
                 return 1;
             },
             else => return err,

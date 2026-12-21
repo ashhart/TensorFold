@@ -27,20 +27,83 @@ pub fn encodeUrlPath(a: Allocator, path: []const u8) ![]u8 {
     return out.toOwnedSlice(a);
 }
 
-/// The blob's cache name, as huggingface_hub names it: the LFS sha256, else the git blob sha1, else the path.
+/// The blob's cache name, as huggingface_hub names it: the LFS sha256 or the git blob sha1 (fail closed if neither).
 pub fn blobName(a: Allocator, e: Entry) ![]const u8 {
     if (!snapshotPathOk(e.path)) return error.SnapshotPath;
     if (e.sha256) |digest| return try std.fmt.allocPrint(a, "{s}", .{std.fmt.bytesToHex(digest, .lower)});
     if (e.git_sha1) |digest| return try std.fmt.allocPrint(a, "{s}", .{std.fmt.bytesToHex(digest, .lower)});
-    const safe = try a.dupe(u8, e.path);
-    for (safe) |*ch| if (ch.* == '/') {
-        ch.* = '_';
-    };
-    return safe;
+    return error.HubMissingDigest;
 }
 
 fn partialPath(a: Allocator, blobs_dir: []const u8, e: Entry) ![]const u8 {
     return std.fmt.allocPrint(a, "{s}.incomplete", .{try std.fs.path.join(a, &.{ blobs_dir, try blobName(a, e) })});
+}
+
+fn openBlobsDir(io: std.Io, blobs_dir: []const u8) !std.Io.Dir {
+    const dir = std.Io.Dir.cwd().openDir(io, blobs_dir, .{ .follow_symlinks = false }) catch |err| switch (err) {
+        error.SymLinkLoop => return error.SymlinkEscape,
+        error.NotDir => {
+            if (std.Io.Dir.cwd().statFile(io, blobs_dir, .{ .follow_symlinks = false })) |st| {
+                if (st.kind == .sym_link) return error.SymlinkEscape;
+            } else |_| {}
+            return error.NotDir;
+        },
+        else => return err,
+    };
+    errdefer dir.close(io);
+    if (comptime @import("builtin").os.tag == .windows) {
+        if (dir.stat(io)) |st| {
+            if (st.kind == .sym_link) return error.SymlinkEscape;
+        } else |_| {}
+    }
+    return dir;
+}
+
+fn checkPartialNoFollow(io: std.Io, dir: std.Io.Dir, name: []const u8) !?u64 {
+    const st = dir.statFile(io, name, .{ .follow_symlinks = false }) catch |err| switch (err) {
+        error.FileNotFound => return null,
+        error.SymLinkLoop => return error.SymlinkEscape,
+        else => return err,
+    };
+    if (st.kind == .sym_link) return error.SymlinkEscape;
+    return if (st.kind == .file) st.size else error.NotAFile;
+}
+
+fn openPartialNoFollow(io: std.Io, dir: std.Io.Dir, name: []const u8, restart: bool) !std.Io.File {
+    if (restart) if (dir.createFile(io, name, .{ .read = true, .exclusive = true })) |created| return created else |err| if (err != error.PathAlreadyExists) return err;
+    const file = dir.openFile(io, name, .{ .mode = .read_write, .follow_symlinks = false, .allow_directory = false }) catch |err| switch (err) {
+        error.SymLinkLoop => return error.SymlinkEscape,
+        error.FileNotFound => return dir.createFile(io, name, .{ .read = true, .exclusive = true }),
+        else => return err,
+    };
+    errdefer file.close(io);
+    const st = try file.stat(io);
+    if (st.kind == .sym_link) return error.SymlinkEscape;
+    if (st.kind != .file) return error.NotAFile;
+    if (restart) try file.setLength(io, 0);
+    return file;
+}
+
+fn partialHasCredential(a: Allocator, io: std.Io, dir: std.Io.Dir, name: []const u8, auth: Auth) !bool {
+    if (auth.bearer == null) return false;
+    const file = dir.openFile(io, name, .{ .follow_symlinks = false, .allow_directory = false }) catch |err| return if (err == error.SymLinkLoop) error.SymlinkEscape else true;
+    defer file.close(io);
+    const st = file.stat(io) catch return true;
+    if (st.kind == .sym_link) return error.SymlinkEscape;
+    if (st.kind != .file) return true;
+    var body: Auth.Body = .init(auth);
+    defer body.deinit(a);
+    var buf: [64 << 10]u8 = undefined;
+    var off: u64 = 0;
+    while (off < st.size) {
+        const n = file.readPositionalAll(io, buf[0..@intCast(@min(buf.len, st.size - off))], off) catch return true;
+        if (n == 0) break;
+        const safe = body.feed(a, buf[0..n]) catch |err| return if (err == error.HubCredentialBody) true else err;
+        body.commit(safe.len);
+        off += n;
+    }
+    _ = body.finish(a) catch |err| return if (err == error.HubCredentialBody) true else err;
+    return false;
 }
 
 /// `download` again after a reset or a short body, waiting longer each time; a sha256 mismatch starts over once.
@@ -56,6 +119,7 @@ pub fn downloadRetrying(a: Allocator, io: std.Io, client: *std.http.Client, auth
                 std.Io.Dir.cwd().deleteFile(io, try partialPath(a, blobs_dir, e)) catch {};
                 return err;
             }
+            if (err == error.SymlinkEscape or err == error.HubMissingDigest or err == error.SnapshotPath) return err;
             if (route.stalls() != stalls) { // no bytes within the stall timeout: resume from the .incomplete bytes now
                 resumes += 1;
                 if (resumes > max_resumes) return error.Stalled;
@@ -75,20 +139,21 @@ pub fn downloadRetrying(a: Allocator, io: std.Io, client: *std.http.Client, auth
 
 /// Downloads one file into ``blobs`` with HTTP range resume, verifies size and sha256, and returns the blob name.
 fn download(a: Allocator, io: std.Io, client: *std.http.Client, auth: Auth, out: *std.Io.Writer, url: []const u8, blobs_dir: []const u8, e: Entry) ![]const u8 {
+    if (e.sha256 == null and e.git_sha1 == null) return error.HubMissingDigest;
     const final_name = try blobName(a, e);
-    const final_path = try std.fs.path.join(a, &.{ blobs_dir, final_name });
-    const partial_path = try partialPath(a, blobs_dir, e);
-    const w = std.Io.Dir.cwd();
+    const partial_name = try std.fmt.allocPrint(a, "{s}.incomplete", .{final_name});
+    var blobs = try openBlobsDir(io, blobs_dir);
+    defer blobs.close(io);
     var resume_from: u64 = 0;
-    if (e.sha256 != null) {
-        if (fileStat(io, partial_path)) |size| resume_from = size else |_| {}
+    if (try checkPartialNoFollow(io, blobs, partial_name)) |size| {
+        if (e.sha256 != null) resume_from = size;
     }
     var restart = false;
     if (resume_from >= e.size) {
         resume_from = 0;
         restart = true;
     }
-    if (resume_from > 0 and (auth.fileContains(a, io, partial_path) catch true)) return error.HubCredentialBody;
+    if (resume_from > 0 and try partialHasCredential(a, io, blobs, partial_name, auth)) return error.HubCredentialBody;
 
     var headers: [1]std.http.Header = undefined;
     var range_buf: [32]u8 = undefined;
@@ -111,8 +176,8 @@ fn download(a: Allocator, io: std.Io, client: *std.http.Client, auth: Auth, out:
         resume_from = 0;
     }
     if (resume_from == 0) restart = true;
-    // Read access too: a resumed blob feeds its on-disk prefix into the same digest.
-    const file = try w.createFile(io, partial_path, .{ .read = true, .truncate = restart });
+    // Read access too: a resumed blob feeds its on-disk prefix into the same digest; never follow symlinks.
+    const file = try openPartialNoFollow(io, blobs, partial_name, restart);
     defer file.close(io);
     var body: Auth.Body = .init(auth);
     defer body.deinit(a);
@@ -170,6 +235,8 @@ fn download(a: Allocator, io: std.Io, client: *std.http.Client, auth: Auth, out:
         if (!std.mem.eql(u8, &digest, &want)) return error.ShaMismatch;
     } else if (e.git_sha1) |want| {
         if (!std.mem.eql(u8, &git.finalResult(), &want)) return error.ShaMismatch;
+    } else {
+        return error.HubMissingDigest;
     }
     const tail = try body.finish(a);
     if (tail.len > 0) {
@@ -178,7 +245,7 @@ fn download(a: Allocator, io: std.Io, client: *std.http.Client, auth: Auth, out:
     }
     try file.setLength(io, total);
     file.sync(io) catch {};
-    try std.Io.Dir.cwd().rename(partial_path, std.Io.Dir.cwd(), final_path, io);
+    try blobs.rename(partial_name, blobs, final_name, io);
     try out.print("  {s}: {d:.2} MiB\n", .{ e.path, @as(f64, @floatFromInt(total)) / (1 << 20) });
     return final_name;
 }
@@ -214,9 +281,15 @@ fn writeGuarded(a: Allocator, io: std.Io, file: std.Io.File, body: *Auth.Body, b
 
 /// Whether an existing cached blob still has the digest and byte count the hub advertised.
 pub fn cachedMatches(io: std.Io, path: []const u8, e: Entry) !bool {
-    if (try fileStat(io, path) != e.size) return false;
-    const file = try std.Io.Dir.cwd().openFile(io, path, .{});
+    if (e.sha256 == null and e.git_sha1 == null) return false;
+    const file = std.Io.Dir.cwd().openFile(io, path, .{ .follow_symlinks = false, .allow_directory = false }) catch |err| switch (err) {
+        error.SymLinkLoop => return error.SymlinkEscape,
+        else => return err,
+    };
     defer file.close(io);
+    const st = try file.stat(io);
+    if (st.kind == .sym_link) return error.SymlinkEscape;
+    if (st.kind != .file or st.size != e.size) return false;
     var hash = std.crypto.hash.sha2.Sha256.init(.{});
     var git = std.crypto.hash.Sha1.init(.{});
     var git_head: [32]u8 = undefined;

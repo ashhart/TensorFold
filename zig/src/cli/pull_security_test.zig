@@ -445,3 +445,124 @@ test "security: authenticated ranged and run fetches free Body buffers with thei
     const run_got = try std.Io.Dir.cwd().readFileAlloc(io, run_target.path, setup, .limited(1 << 20));
     try std.testing.expectEqualSlices(u8, fake.weights, run_got);
 }
+
+test "security: hub tree entries without digest or size fail closed before download" {
+    const BadTreeHub = struct {
+        fake: FakeHub,
+        resolved_downloads: std.atomic.Value(u32) = .init(0),
+        const sha_nodigest = "a111111111111111111111111111111111111111";
+        const sha_nosize = "a222222222222222222222222222222222222222";
+        const sha_badlfs = "a333333333333333333333333333333333333333";
+
+        fn route(fake: *FakeHub, conn: std.Io.net.Stream, head: []const u8) ?bool {
+            const self: *@This() = @fieldParentPtr("fake", fake);
+            const path = bodyPath(head);
+            if (std.mem.eql(u8, path, "/api/models/Org/NoDigest/revision/main")) {
+                fake.respond(conn, "{\"sha\":\"" ++ sha_nodigest ++ "\"}");
+                return true;
+            }
+            if (std.mem.startsWith(u8, path, "/api/models/Org/NoDigest/tree/" ++ sha_nodigest)) {
+                var buf: [256]u8 = undefined;
+                fake.respond(conn, std.fmt.bufPrint(&buf, "[{{\"type\":\"file\",\"path\":\"config.json\",\"size\":{d}}}]", .{fake.config.len}) catch return false);
+                return true;
+            }
+            if (std.mem.eql(u8, path, "/api/models/Org/NoSize/revision/main")) {
+                fake.respond(conn, "{\"sha\":\"" ++ sha_nosize ++ "\"}");
+                return true;
+            }
+            if (std.mem.startsWith(u8, path, "/api/models/Org/NoSize/tree/" ++ sha_nosize)) {
+                var buf: [256]u8 = undefined;
+                fake.respond(conn, std.fmt.bufPrint(&buf, "[{{\"type\":\"file\",\"path\":\"config.json\",\"oid\":\"{s}\"}}]", .{&fake.config_git_hex}) catch return false);
+                return true;
+            }
+            if (std.mem.eql(u8, path, "/api/models/Org/BadLfs/revision/main")) {
+                fake.respond(conn, "{\"sha\":\"" ++ sha_badlfs ++ "\"}");
+                return true;
+            }
+            if (std.mem.startsWith(u8, path, "/api/models/Org/BadLfs/tree/" ++ sha_badlfs)) {
+                var buf: [256]u8 = undefined;
+                fake.respond(conn, std.fmt.bufPrint(&buf, "[{{\"type\":\"file\",\"path\":\"config.json\",\"size\":{d},\"oid\":\"{s}\",\"lfs\":{{\"oid\":\"not-hex\"}}}}]", .{ fake.config.len, &fake.config_git_hex }) catch return false);
+                return true;
+            }
+            if (std.mem.indexOf(u8, path, "/resolve/") != null) {
+                _ = self.resolved_downloads.fetchAdd(1, .monotonic);
+                fake.respond(conn, fake.config);
+                return true;
+            }
+            return null;
+        }
+    };
+
+    var client_io: TestClient = undefined;
+    client_io.init();
+    defer client_io.deinit();
+    var arena = std.heap.ArenaAllocator.init(client_io.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = client_io.io();
+    var srv: BadTreeHub = .{ .fake = FakeHub.open() catch return error.SkipZigTest };
+    srv.fake.route = BadTreeHub.route;
+    srv.fake.start();
+    defer srv.fake.stopServer();
+    const ep = try srv.fake.endpoint(a);
+    const auth: @import("pull_auth.zig").Auth = .{ .endpoint = ep };
+    var client = @import("pull_http.zig").client(a, io);
+    defer client.deinit();
+
+    try std.testing.expectError(error.HubMissingDigest, pull.listTree(a, &client, auth, "Org/NoDigest", BadTreeHub.sha_nodigest));
+    try std.testing.expectError(error.HubMissingSize, pull.listTree(a, &client, auth, "Org/NoSize", BadTreeHub.sha_nosize));
+    try std.testing.expectError(error.HubMissingDigest, pull.listTree(a, &client, auth, "Org/BadLfs", BadTreeHub.sha_badlfs));
+
+    const single = @import("pull_file.zig");
+    try std.testing.expectError(error.HubMissingDigest, single.blobName(a, .{ .path = "config.json", .size = 10 }));
+
+    const env = try testEnv(a, ep);
+    const root = try std.fmt.allocPrint(a, ".tf-pull-nodigest-{d}", .{std.Io.Clock.awake.now(io).toNanoseconds()});
+    defer std.Io.Dir.cwd().deleteTree(io, root) catch {};
+    for ([_][]const u8{ "Org/NoDigest", "Org/NoSize", "Org/BadLfs" }) |repo| {
+        var out: std.Io.Writer.Allocating = .init(a);
+        var err_out: std.Io.Writer.Allocating = .init(a);
+        try std.testing.expectEqual(@as(u8, 1), try pull.run(a, io, &out.writer, &err_out.writer, &env, root, repo));
+    }
+    try std.testing.expectEqual(@as(u32, 0), srv.resolved_downloads.load(.monotonic));
+}
+
+test "security: pull refuses symlinked partial .incomplete file without touching victim target" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    var client_io: TestClient = undefined;
+    client_io.init();
+    defer client_io.deinit();
+    var arena = std.heap.ArenaAllocator.init(client_io.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = client_io.io();
+    var fake = FakeHub.open() catch return error.SkipZigTest;
+    fake.start();
+    defer fake.stopServer();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const base = try tmp.dir.realPathFileAlloc(io, ".", a);
+    try tmp.dir.createDirPath(io, "blobs");
+    const victim_data = "VICTIM-UNTOUCHED-SENTINEL";
+    try tmp.dir.writeFile(io, .{ .sub_path = "victim.txt", .data = victim_data });
+    const victim = try std.fs.path.join(a, &.{ base, "victim.txt" });
+    const blobs = try std.fs.path.join(a, &.{ base, "blobs" });
+
+    const single = @import("pull_file.zig");
+    const entry: single.Entry = .{
+        .path = "weights.safetensors",
+        .size = fake.weights.len,
+        .sha256 = single.parseHex(32, fake.weights_sha_hex),
+    };
+    const partial_name = try std.fmt.allocPrint(a, "{s}.incomplete", .{try single.blobName(a, entry)});
+    const partial_path = try std.fs.path.join(a, &.{ blobs, partial_name });
+    try std.Io.Dir.cwd().symLink(io, victim, partial_path, .{});
+
+    const url = try std.fmt.allocPrint(a, "{s}{s}", .{ try fake.endpoint(a), FakeHub.weights_path });
+    var client = @import("pull_http.zig").client(a, io);
+    defer client.deinit();
+    var out: std.Io.Writer.Allocating = .init(a);
+    try std.testing.expectError(error.SymlinkEscape, single.downloadRetrying(a, io, &client, .{}, &out.writer, url, blobs, entry));
+    const after = try std.Io.Dir.cwd().readFileAlloc(io, victim, a, .limited(256));
+    try std.testing.expectEqualStrings(victim_data, after);
+}

@@ -170,7 +170,7 @@ test "fact usage: folded deletion refuses pins before any single or batch engine
     defer capture.bytes.deinit(t.allocator);
     var conn: @import("http_conn.zig").Conn = .{
         .fd = -1,
-        .peer = "",
+        .peer = "127.0.0.1",
         .buf = &.{},
         .end = 0,
         .gpa = a,
@@ -246,7 +246,7 @@ test "fact usage: folded consolidation excludes pinned facts and their text" {
     }};
     var conn: @import("http_conn.zig").Conn = .{
         .fd = -1,
-        .peer = "",
+        .peer = "127.0.0.1",
         .buf = try a.dupe(u8, body),
         .end = body.len,
         .gpa = a,
