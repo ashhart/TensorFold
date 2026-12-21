@@ -165,6 +165,7 @@ pub const rules = [_]Rule{
     .{ .name = "TF_MUSE_GLIMMER_CVEC", .scope = .cuda, .kind = .path, .trim = " \t\r\n", .forms = "GGUF v3 control vector path for Muse-Glimmer (unset or blank keeps it off)" },
     .{ .name = "TF_MUSE_GLIMMER_CVEC_SCALE", .scope = .cuda, .kind = .signed_real, .forms = "finite control-vector scale multiplier (default 1.0)" },
     .{ .name = "TF_MUSE_GLIMMER_CVEC_LAYERS", .scope = .cuda, .kind = .path, .trim = " \t\r\n", .forms = "inclusive layer range FIRST:LAST for Muse-Glimmer control vector (default 1:51)" },
+    .{ .name = "TF_Q35_DFLASH_DIRECT_ABSORB", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (default 0)" },
 } ++ @import("environment_metal_idle_hold_rules.zig").rules ++ @import("environment_diffusion_rules.zig").rules;
 
 pub fn cases(comptime Case: type) @TypeOf(Cases(Case).all) {
