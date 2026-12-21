@@ -162,12 +162,8 @@ pub const Rows = struct {
     pub const stopPool = engram_io.stopPool;
 
     /// Blocks until batch `bi`'s reads are done (Darwin: only the reader threads complete them).
-    pub fn wait(r: *Rows, bi: u32) !void {
-        if (r.pool) |p| {
-            p.lock();
-            defer p.unlock();
-            while (r.batches.items[bi].left > 0) _ = c.pthread_cond_wait(&p.done, &p.mu);
-        }
+    pub fn wait(r: *Rows, bi: u32, demand: []const u32) !void {
+        if (r.pool) |p| return engram_io.waitPool(r, p, bi, demand);
         if (r.batches.items[bi].failed) return error.EngramReadFailed;
     }
     /// Completes batch `bi`'s reads (its buffer and map entries stay owned by the caller).
@@ -205,10 +201,10 @@ pub const Rows = struct {
             p.unlock();
             _ = c.pthread_cond_broadcast(&p.work);
             for (p.threads[0..made]) |t| t.join();
+            r.pool = null;
             r.gpa.free(p.threads);
         }
         r.pool = p;
-        errdefer r.pool = null;
         for (p.threads) |*t| {
             t.* = try std.Thread.spawn(.{ .stack_size = 1 << 20 }, worker, .{r});
             made += 1;
@@ -379,8 +375,8 @@ pub const Rows = struct {
             try r.want.append(r.gpa, bi);
         }
         const t0 = nowNs();
-        for (r.want.items) |bi| {
-            try r.wait(bi);
+        for (r.want.items, 0..) |bi, i| {
+            try r.wait(bi, if (i == 0) r.want.items else &.{});
             const b = &r.batches.items[bi];
             if (2 * @as(usize, b.taken) >= b.rows.len) b.read = true;
             b.taken = 0;

@@ -253,8 +253,8 @@ pub const Rows = struct {
             try r.want.append(r.gpa, bi);
         }
         const t0 = nowNs();
-        for (r.want.items) |bi| {
-            try r.wait(bi);
+        for (r.want.items, 0..) |bi, i| {
+            try r.wait(bi, if (i == 0) r.want.items else &.{});
             const b = &r.batches.items[bi];
             if (2 * @as(usize, b.taken) >= b.rows.len) b.read = true;
             b.taken = 0;
