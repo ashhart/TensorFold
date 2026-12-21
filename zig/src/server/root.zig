@@ -138,6 +138,7 @@ test {
     _ = @import("auth.zig");
     _ = @import("cli.zig");
     _ = @import("cli_test.zig");
+    _ = @import("oom_score_cli_test.zig");
     _ = @import("moe_topk_cli_test.zig");
     _ = @import("cli_spill_age_test.zig");
     _ = @import("cli_gpu_flags.zig");
