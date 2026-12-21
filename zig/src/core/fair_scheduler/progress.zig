@@ -113,4 +113,7 @@ pub const Telemetry = struct {
     tokens_discarded: u64 = 0,
     class_admissions: [PriorityClass.count]u64 = @splat(0),
     class_tokens_committed: [PriorityClass.count]u64 = @splat(0),
+    interactive_floor_blocks: u64 = 0,
+    interactive_floor_loans: u64 = 0,
+    interactive_floor_reclaims: u64 = 0,
 };

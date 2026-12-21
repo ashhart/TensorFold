@@ -4,6 +4,8 @@ const std = @import("std");
 pub const pressure = @import("pressure.zig");
 pub const prefill = @import("prefill.zig");
 pub const policy = @import("policy.zig");
+pub const rapid_drop = @import("rapid_drop.zig");
+pub const slot_retire = @import("slot_retire.zig");
 pub const governor = @import("governor.zig");
 
 pub const bps_scale = pressure.bps_scale;
@@ -49,11 +51,21 @@ pub const GovernorConfig = governor.GovernorConfig;
 pub const ReconcileReport = governor.ReconcileReport;
 pub const GovernorStats = governor.GovernorStats;
 pub const Governor = governor.Governor;
+pub const RapidDropError = rapid_drop.RapidDropError;
+pub const RapidDropConfig = rapid_drop.RapidDropConfig;
+pub const RapidDropOutcome = rapid_drop.RapidDropOutcome;
+pub const RapidDropGuard = rapid_drop.RapidDropGuard;
+pub const SlotRetireError = slot_retire.SlotRetireError;
+pub const SlotRetireConfig = slot_retire.SlotRetireConfig;
+pub const SlotCandidate = slot_retire.SlotCandidate;
+pub const RetireDecision = slot_retire.RetireDecision;
+pub const SlotRetireController = slot_retire.SlotRetireController;
 
 test {
     _ = @import("boundary_test.zig");
     _ = @import("reclamation_test.zig");
     _ = @import("mem_governor_test.zig");
     _ = @import("mem_governor_stress_test.zig");
+    _ = @import("rapid_drop_test.zig");
     std.testing.refAllDecls(@This());
 }
