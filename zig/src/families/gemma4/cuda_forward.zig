@@ -7,6 +7,7 @@ const cfg = @import("config_base.zig").WithWidths(@import("cuda_widths.zig"));
 const wts = @import("cuda_weights.zig");
 const kern = @import("cuda_kernels.zig");
 const solo = @import("cuda_solo.zig");
+const moe = @import("cuda_moe.zig");
 
 const DeviceBuffer = cuda.DeviceBuffer;
 const Window = cuda.window_attention.Window;
@@ -73,7 +74,7 @@ pub const Model = struct {
     tap_count: usize = 0,
     taps_buf: ?DeviceBuffer = null,
 
-    const Scratch = struct { ids: u64, pos: u64, slot: u64, hi: u64, h: [2]u64, n: u64, xs: u64, q: u64, k: u64, v: u64, qr: u64, kr: u64, vr: u64, att: u64, o: u64, gate: u64, up: u64, act: u64, y: u64, part: u64, logits: u64, li: LayerInputs = .{} };
+    const Scratch = struct { ids: u64, pos: u64, slot: u64, hi: u64, h: [2]u64, n: u64, xs: u64, q: u64, k: u64, v: u64, qr: u64, kr: u64, vr: u64, att: u64, o: u64, gate: u64, up: u64, act: u64, y: u64, part: u64, logits: u64, head_picks: u64 = 0, li: LayerInputs = .{}, moe: moe.Scratch = .{} };
 
     /// The E-series' rows: every layer's inputs [rows, layers * width], the projection and table rows, a gate's rows.
     const LayerInputs = struct { all: u64 = 0, proj: u64 = 0, table: u64 = 0, gate: u64 = 0 };
@@ -131,9 +132,13 @@ pub const Model = struct {
     }
 
     pub fn initPaged(gpa: std.mem.Allocator, d: *const cuda.Driver, s: cuda.Stream, w: *const wts.Weights, context: usize, slots: usize, paged: bool) !Model {
+        return initPagedCap(gpa, d, s, w, context, slots, paged, 0);
+    }
+
+    pub fn initPagedCap(gpa: std.mem.Allocator, d: *const cuda.Driver, s: cuda.Stream, w: *const wts.Weights, context: usize, slots: usize, paged: bool, cap: u32) !Model {
         var m = blank(gpa, d, w, context, if (paged) 1 else slots);
         m.paged = paged;
-        m.prompt_most = try solo.rows(); // refused before anything allocates
+        m.prompt_most = try solo.rowsFor(cap); // refused before anything allocates
         errdefer m.deinit();
         try m.build(s);
         return m;
@@ -145,9 +150,13 @@ pub const Model = struct {
     }
 
     pub fn openPagedBytes(gpa: std.mem.Allocator, d: *const cuda.Driver, s: cuda.Stream, w: *const wts.Weights, context: usize, slots: usize, paged: bool) !usize {
+        return openPagedBytesCap(gpa, d, s, w, context, slots, paged, 0);
+    }
+
+    pub fn openPagedBytesCap(gpa: std.mem.Allocator, d: *const cuda.Driver, s: cuda.Stream, w: *const wts.Weights, context: usize, slots: usize, paged: bool, cap: u32) !usize {
         var m = blank(gpa, d, w, context, if (paged) 1 else slots);
         m.paged = paged;
-        m.prompt_most = try solo.rows();
+        m.prompt_most = try solo.rowsFor(cap);
         defer m.deinit();
         m.planned = 0;
         try m.build(s);
@@ -204,11 +213,13 @@ pub const Model = struct {
             .y = try m.alloc(r * h * 2),
             .part = try m.alloc(part),
             .logits = try m.alloc(round_rows * cfg.vocab * 2),
+            .head_picks = try m.alloc(moe.max_head_blocks * 16 * moe.part_pick_bytes),
         };
         if (geo.layer_input != 0) {
             const stacked = geo.layers * geo.layer_input;
             m.s.li = .{ .all = try m.alloc(r * stacked * 2), .proj = try m.alloc(r * stacked * 2), .table = try m.alloc(r * stacked * (if (m.w.exlr8 != null) @as(usize, 4) else 2)), .gate = try m.alloc(r * geo.layer_input * 2) };
         }
+        if (geo.isMoe()) m.s.moe = try moe.allocScratch(m, r);
         if (m.planned == null) try s.synchronize();
     }
 
@@ -241,7 +252,7 @@ pub const Model = struct {
     }
 
     /// x [rows, k] through `l` into out [rows, n]: a prompt chunk's GEMM, or decode rows on their group sums `xs`.
-    fn project(m: *const Model, k: *const kern.Kernels, s: cuda.Stream, l: wts.Proj, x: u64, xs: u64, out: u64, rows: usize, prompt: bool) !void {
+    pub fn project(m: *const Model, k: *const kern.Kernels, s: cuda.Stream, l: wts.Proj, x: u64, xs: u64, out: u64, rows: usize, prompt: bool) !void {
         switch (l) {
             .x8 => |q| return m.w.exlr8.?.project(s, q, x, out, rows),
             .bf => |q| return m.w.exlr8.?.plain(s, q, x, out, rows),
@@ -271,11 +282,11 @@ pub const Model = struct {
         }
     }
 
-    /// Same-input affine-4 native projections share the GB10 grid; prompt and mixed widths keep their launches.
+    /// Same-input affine-4 decode projections share one grid (gemvMany on GB10, gemvSeg with split).
     pub fn projectMany(m: *const Model, k: *const kern.Kernels, s: cuda.Stream, ls: []const wts.Proj, x: u64, xs: u64, outs: []const u64, rows: usize, prompt: bool) !void {
         if (ls.len == 0 or ls.len != outs.len) return error.ShapeMismatch;
         const A = cuda.qlinear.Affine4Kernels;
-        if (k.affine.pdl and !prompt and ls.len >= 2 and ls.len <= A.segs_max) grouped: {
+        if ((k.affine.pdl or k.affine.split != null) and !prompt and ls.len >= 2 and ls.len <= A.segs_max) grouped: {
             var many: [A.segs_max]A.Out = undefined;
             for (ls, outs, many[0..ls.len]) |l, out, *v| {
                 if (l != .a4 or l.k() != ls[0].k()) break :grouped;
@@ -332,9 +343,15 @@ pub const Model = struct {
         try set[rows].?.launchOn(s);
     }
 
+    /// Greedy decode rows (1..16) on an affine-4 sk==1 head fuse lm_head + softcap + argmax without writing logits.
+    pub fn usesFusedHeadArgmax(m: *const Model, prompt: bool, head0: usize, heads: usize, rows: usize) bool {
+        return !prompt and m.argmax_to != 0 and m.w.head == .a4 and head0 == 0 and heads == rows and rows > 0 and rows <= 16 and m.s.head_picks != 0 and cuda.qlinear.splitK(m.w.head.a4.n, m.w.head.a4.k) == 1;
+    }
+
     /// With `argmax_to` set, every row's pick (tf_round_bf16_argmax) over the logits, as drawRows launches it.
     fn argmax(m: *const Model, k: *const kern.Kernels, s: cuda.Stream, rows: usize) !void {
-        if (m.argmax_to != 0) try k.round.argmax(s, m.s.logits, m.argmax_to, rows, cfg.vocab, cfg.vocab);
+        if (m.argmax_to == 0 or m.usesFusedHeadArgmax(false, 0, rows, rows)) return;
+        try k.round.argmax(s, m.s.logits, m.argmax_to, rows, cfg.vocab, cfg.vocab);
     }
 
     /// A decode forward of `rows` rows, every row's logits, captured as a graph.
@@ -373,6 +390,9 @@ pub const Model = struct {
         const unread = prompt and prompt_tail.unread(.{ .logits = heads != 0, .readers = tapped });
         for (0..m.layers) |i| try m.layer(k, s, chains, i, rows, prompt, unread and i + 1 == m.layers);
         if (heads == 0) return;
+        if (m.usesFusedHeadArgmax(prompt, head0, heads, rows)) {
+            return k.moe.headArgmax(s, x.n, x.xs, m.w.head.a4, x.head_picks, m.argmax_to, rows, cfg.softcap, k.affine.pdl or k.affine.pdl_split);
+        }
         try m.project(k, s, m.w.head, x.n + head0 * h * 2, x.xs + head0 * (h / 64) * 4, x.logits, heads, false);
         try k.act.softcap(s, x.logits, x.logits, heads, cfg.vocab, cfg.softcap);
     }
@@ -456,7 +476,9 @@ pub const Model = struct {
         try k.act.geglu(s, x.gate, geo.intermediate, x.up, geo.intermediate, x.act, x.xs, rows, geo.intermediate);
         try m.project(k, s, l.down, x.act, x.xs, x.y, rows, prompt);
         const next = if (i + 1 < m.layers) m.w.layers[i + 1].input_norm else m.w.final_norm;
-        if (l.ple) |p| { // the E-series: the layer scalar after the per-layer block, not the MLP
+        if (l.moe != null) {
+            try moe.runLayer(m, k, s, l, next, rows, prompt);
+        } else if (l.ple) |p| { // the E-series: the layer scalar after the per-layer block, not the MLP
             try k.norms.addRmsTail(s, x.y, x.h[1], next, x.h[0], x.n, x.xs, rows, h, cfg.eps, .{ .round = true, .branch = l.post_feedforward });
             try m.layerBlock(k, s, p, i, rows, prompt, next);
         } else try k.norms.addRmsTail(s, x.y, x.h[1], next, x.h[0], x.n, x.xs, rows, h, cfg.eps, .{ .round = true, .branch = l.post_feedforward, .scalar = l.scalar });
