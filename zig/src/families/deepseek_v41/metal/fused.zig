@@ -33,6 +33,8 @@ pub const Pipelines = struct {
     /// the wide rows' prenorm in two launches: a simdgroup a group for the sums (20 or 32 steps), then a thread a value
     pre_a: [2]mtl.Pipeline,
     pre_b: mtl.Pipeline,
+    /// 4-value-a-thread actq for aligned k % 128 == 0 (same bits as actq)
+    actq4: mtl.Pipeline,
 
     pub fn load(device: mtl.Device) !Pipelines {
         return loadSource(device, sources.dsv41.fused);
@@ -51,12 +53,14 @@ pub const Pipelines = struct {
         p.pre_a[0] = try mtl.Pipeline.init(device, lib, "tf_dsv41_f_pre_a_v20", false);
         p.pre_a[1] = try mtl.Pipeline.init(device, lib, "tf_dsv41_f_pre_a_v32", false);
         p.pre_b = try mtl.Pipeline.init(device, lib, "tf_dsv41_f_pre_b", false);
+        p.actq4 = try mtl.Pipeline.init(device, lib, "tf_dsv41_f_actq4", false);
         return p;
     }
 
     pub fn deinit(p: *Pipelines) void {
         for (p.pre_a) |x| x.deinit();
         p.pre_b.deinit();
+        p.actq4.deinit();
         inline for (@typeInfo(Pipelines).@"struct".field_names[0..names.len]) |f| @field(p, f).deinit();
         for (p.prenorm) |x| x.deinit();
         for (p.normq) |x| x.deinit();
@@ -211,8 +215,13 @@ pub fn joinpost(p: *const Pipelines, e: mtl.ComputeEncoder, routed: Ref, shared:
 /// glue.zig's act_quant round trip (its Strides) a thread a value, a simdgroup a block; k a multiple of 32.
 pub fn actq(p: *const Pipelines, e: mtl.ComputeEncoder, x: Ref, y: Ref, s: anytype) !void {
     if (s.k % 32 != 0) return error.BadQuantShape;
-    e.setPipeline(p.actq);
+    const aligned = s.k % 128 == 0 and s.sa % 4 == 0 and s.sb % 4 == 0 and s.ta % 4 == 0 and s.tb % 4 == 0 and
+        (x.buf.gpuAddress() + x.off) % 8 == 0 and (y.buf.gpuAddress() + y.off) % 8 == 0;
+    e.setPipeline(if (aligned) p.actq4 else p.actq);
     bind(e, &.{ x, y });
     e.setValue([7]u32{ s.k, s.nb, s.na, s.sa, s.sb, s.ta, s.tb }, 2);
-    e.dispatchThreads(mtl.Size.of(s.k, s.nb, s.na), mtl.Size.of(@min(s.k, 256), 1, 1));
+    if (aligned)
+        e.dispatchThreads(mtl.Size.of(s.k / 4, s.nb, s.na), mtl.Size.of(@min(s.k / 4, 256), 1, 1))
+    else
+        e.dispatchThreads(mtl.Size.of(s.k, s.nb, s.na), mtl.Size.of(@min(s.k, 256), 1, 1));
 }

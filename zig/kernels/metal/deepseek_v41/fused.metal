@@ -360,3 +360,40 @@ kernel void tf_dsv41_f_actq(const device bfloat* X [[buffer(0)]], device bfloat*
   Y[ulong(g.z) * a.ta + ulong(g.y) * a.tb + g.x] = tf_f_actq(tf_f_in(v));
   if (TF_CTL == 4 && g.x == 0 && g.y == 0 && g.z == 0) Y[a.k] = bfloat(1.0f);
 }
+
+
+// actq, four consecutive k a thread: a block of 32 is 8 lanes x 4 values (8-lane aligned lane groups).
+inline float tf_f_actq4_amax(float m) {
+  m = max(m, simd_shuffle_xor(m, 1));
+  m = max(m, simd_shuffle_xor(m, 2));
+  m = max(m, simd_shuffle_xor(m, 4));
+  return m;
+}
+inline uint tf_f_actq4_bad(uint b) {
+  b |= simd_shuffle_xor(b, 1);
+  b |= simd_shuffle_xor(b, 2);
+  b |= simd_shuffle_xor(b, 4);
+  return b;
+}
+kernel void tf_dsv41_f_actq4(const device bfloat* X [[buffer(0)]], device bfloat* Y [[buffer(1)]],
+                             constant TfFQuantArgs& a [[buffer(2)]], uint3 g [[thread_position_in_grid]]) {
+  const uint x0 = g.x * 4u;
+  if (x0 >= a.k || g.y >= a.nb || g.z >= a.na) return;
+  const ulong xoff = ulong(g.z) * a.sa + ulong(g.y) * a.sb + x0;
+  const ulong yoff = ulong(g.z) * a.ta + ulong(g.y) * a.tb + x0;
+  const bfloat4 xv = *reinterpret_cast<const device bfloat4*>(X + xoff);
+  const float v[4] = { tf_f_in(float(xv.x)), tf_f_in(float(xv.y)), tf_f_in(float(xv.z)), tf_f_in(float(xv.w)) };
+  const uint bl = ((!isfinite(v[0]) || !isfinite(v[1]) || !isfinite(v[2]) || !isfinite(v[3])) ? 1u : 0u);
+  const uint bad = tf_f_actq4_bad(bl);
+  const float lm = max(max(fabs(v[0]), fabs(v[1])), max(fabs(v[2]), fabs(v[3])));
+  const float amax = tf_f_actq4_amax(lm);
+  const int e = tf_f_log2c(max(amax, 1e-4f) * (1.0f / 448.0f));
+  bfloat qb[4];
+#pragma clang loop unroll(full)
+  for (uint j = 0; j < 4u; ++j) {
+    const float r = tf_f_e4m3v(tf_f_e4m3(min(fabs(v[j]) * tf_f_pow2(-e), 448.0f))) * tf_f_pow2(e);
+    qb[j] = bfloat(bad != 0u ? NAN : (signbit(v[j]) ? -r : r));
+  }
+  *reinterpret_cast<device bfloat4*>(Y + yoff) = bfloat4(qb[0], qb[1], qb[2], qb[3]);
+  if (TF_CTL == 4 && g.x == 0 && g.y == 0 && g.z == 0) Y[a.k] = bfloat(1.0f);
+}

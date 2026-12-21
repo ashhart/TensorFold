@@ -37,6 +37,8 @@ using namespace metal;
 #define TF_HC_MULT 4u
 #define TF_HC_MIX 24u // (2 + hc_mult) * hc_mult: pre 0-3, post 4-7, comb 8-23 (kernel.py:430-435)
 #define TF_HC_SG (TF_HC_TG / 32u)
+#define TF_HC_ROWS 4u
+#define TF_HC_MCH 12u
 
 // O1's fold: the same 5-level butterfly whatever the launch.
 inline float tf_hc_tree(float v) {
@@ -60,48 +62,113 @@ struct TfHcMixArgs {
   float eps, hc_eps, alpha;
 };
 
-// hc_mixes and hc_split_sinkhorn of one row: the norm and the 24 matvecs share one scan, each its own O1 chain.
+// hc_mixes and hc_split_sinkhorn of TF_HC_ROWS rows sharing one scan of hc_fn.
 [[kernel, max_total_threads_per_threadgroup(TF_HC_TG)]] void tf_dsv41_hc_mix(
     const device bfloat* X [[buffer(0)]], const device float* FN [[buffer(1)]], const device float* SCALE [[buffer(2)]],
     const device float* BASE [[buffer(3)]], device float* PRE [[buffer(4)]], device float* POST [[buffer(5)]],
-    device float* COMB [[buffer(6)]], constant TfHcMixArgs& a [[buffer(7)]], uint r [[threadgroup_position_in_grid]],
+    device float* COMB [[buffer(6)]], constant TfHcMixArgs& a [[buffer(7)]], uint tg [[threadgroup_position_in_grid]],
     uint t [[thread_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]], uint sg [[simdgroup_index_in_threadgroup]]) {
-  threadgroup float ss_part[TF_HC_SG];
-  threadgroup float part[TF_HC_SG * TF_HC_MIX];
-  const device bfloat* x = X + ulong(r) * a.dim;
-  float ss = 0.0f;
-  float acc[TF_HC_MIX];
-  for (uint m = 0; m < TF_HC_MIX; ++m) acc[m] = 0.0f;
-  for (uint i = t; i < a.dim; i += TF_HC_TG) {
-    const float v = tf_hc_nv(x, i);
-    ss = ss + v * v;
-    for (uint m = 0; m < TF_HC_MIX; ++m) {
-      acc[m] = fma(tf_hc_nv(FN, ulong(m) * a.dim + i), v, acc[m]); // fma, as the glue's hcmix: one rounding
-#if TF_CTL == 3 // control 3: the lane's running fp32 total flushes to fp16
-      acc[m] = float(half(acc[m]));
+  threadgroup float ss_part[TF_HC_ROWS][TF_HC_SG];
+  threadgroup float part[TF_HC_ROWS][TF_HC_SG * TF_HC_MIX];
+  const uint r0 = tg * TF_HC_ROWS;
+  const uint nr = min(TF_HC_ROWS, a.rows - r0);
+  const device bfloat* xp[TF_HC_ROWS];
+#pragma unroll
+  for (uint rr = 0; rr < TF_HC_ROWS; ++rr)
+    xp[rr] = X + ulong(min(r0 + rr, a.rows - 1u)) * ulong(a.dim);
+  float ss[TF_HC_ROWS];
+#pragma unroll
+  for (uint rr = 0; rr < TF_HC_ROWS; ++rr) ss[rr] = 0.0f;
+  {
+    float acc[TF_HC_ROWS][TF_HC_MCH];
+#pragma unroll
+    for (uint rr = 0; rr < TF_HC_ROWS; ++rr)
+#pragma unroll
+      for (uint m = 0; m < TF_HC_MCH; ++m) acc[rr][m] = 0.0f;
+    for (uint i = t; i < a.dim; i += TF_HC_TG) {
+      float xv[TF_HC_ROWS];
+#pragma unroll
+      for (uint rr = 0; rr < TF_HC_ROWS; ++rr) xv[rr] = tf_hc_nv(xp[rr], i);
+#pragma unroll
+    for (uint rr = 0; rr < TF_HC_ROWS; ++rr) ss[rr] = ss[rr] + xv[rr] * xv[rr];
+#pragma unroll
+      for (uint m = 0; m < TF_HC_MCH; ++m) {
+        const float f = tf_hc_nv(FN, ulong(0u + m) * a.dim + i);
+#pragma unroll
+        for (uint rr = 0; rr < TF_HC_ROWS; ++rr) {
+          acc[rr][m] = fma(f, xv[rr], acc[rr][m]);
+#if TF_CTL == 3
+          acc[rr][m] = float(half(acc[rr][m]));
 #endif
+        }
+      }
+    }
+#pragma unroll
+  for (uint rr = 0; rr < TF_HC_ROWS; ++rr) ss[rr] = tf_hc_tree(ss[rr]);
+#pragma unroll
+    for (uint rr = 0; rr < TF_HC_ROWS; ++rr)
+#pragma unroll
+      for (uint m = 0; m < TF_HC_MCH; ++m) acc[rr][m] = tf_hc_tree(acc[rr][m]);
+    if (lane == 0) {
+      #pragma unroll
+      for (uint rr = 0; rr < TF_HC_ROWS; ++rr) ss_part[rr][sg] = ss[rr];
+#pragma unroll
+      for (uint rr = 0; rr < TF_HC_ROWS; ++rr)
+#pragma unroll
+        for (uint m = 0; m < TF_HC_MCH; ++m)
+          part[rr][sg * TF_HC_MIX + 0u + m] = acc[rr][m];
     }
   }
-  const float sst = tf_hc_tree(ss); // the norm's own O1 chain, kept apart from the matvecs'
-  float tots[TF_HC_MIX];
-  for (uint m = 0; m < TF_HC_MIX; ++m) tots[m] = tf_hc_tree(acc[m]); // O1: the matvecs fold in m order
-  threadgroup_barrier(mem_flags::mem_threadgroup);
-  if (lane == 0) {
-    ss_part[sg] = sst;
-    for (uint m = 0; m < TF_HC_MIX; ++m) part[sg * TF_HC_MIX + m] = tots[m];
+  {
+    float acc[TF_HC_ROWS][TF_HC_MCH];
+#pragma unroll
+    for (uint rr = 0; rr < TF_HC_ROWS; ++rr)
+#pragma unroll
+      for (uint m = 0; m < TF_HC_MCH; ++m) acc[rr][m] = 0.0f;
+    for (uint i = t; i < a.dim; i += TF_HC_TG) {
+      float xv[TF_HC_ROWS];
+#pragma unroll
+      for (uint rr = 0; rr < TF_HC_ROWS; ++rr) xv[rr] = tf_hc_nv(xp[rr], i);
+
+#pragma unroll
+      for (uint m = 0; m < TF_HC_MCH; ++m) {
+        const float f = tf_hc_nv(FN, ulong(12u + m) * a.dim + i);
+#pragma unroll
+        for (uint rr = 0; rr < TF_HC_ROWS; ++rr) {
+          acc[rr][m] = fma(f, xv[rr], acc[rr][m]);
+#if TF_CTL == 3
+          acc[rr][m] = float(half(acc[rr][m]));
+#endif
+        }
+      }
+    }
+
+#pragma unroll
+    for (uint rr = 0; rr < TF_HC_ROWS; ++rr)
+#pragma unroll
+      for (uint m = 0; m < TF_HC_MCH; ++m) acc[rr][m] = tf_hc_tree(acc[rr][m]);
+    if (lane == 0) {
+
+#pragma unroll
+      for (uint rr = 0; rr < TF_HC_ROWS; ++rr)
+#pragma unroll
+        for (uint m = 0; m < TF_HC_MCH; ++m)
+          part[rr][sg * TF_HC_MIX + 12u + m] = acc[rr][m];
+    }
   }
   threadgroup_barrier(mem_flags::mem_threadgroup);
-  if (t != 0) return;
-  float tot = ss_part[0];
-  for (uint s = 1; s < TF_HC_SG; ++s) tot += ss_part[s]; // O1's tail: the eight partials, in order
+  if (t >= nr) return;
+  const uint r = r0 + t;
+  const uint rt = t;
+  float tot = ss_part[rt][0];
+  for (uint s = 1; s < TF_HC_SG; ++s) tot += ss_part[rt][s];
   const float inv = precise::rsqrt(tot / float(a.dim) + a.eps);
   float mix[TF_HC_MIX];
   for (uint m = 0; m < TF_HC_MIX; ++m) {
-    float dot = part[m];
-    for (uint s = 1; s < TF_HC_SG; ++s) dot += part[s * TF_HC_MIX + m];
+    float dot = part[rt][m];
+    for (uint s = 1; s < TF_HC_SG; ++s) dot += part[rt][s * TF_HC_MIX + m];
     mix[m] = dot * inv;
   }
-  // kernel.py:430-435. Control 2 takes the post mix from the pre slot, so the coefficients are the wrong ones.
   float c[TF_HC_MULT][TF_HC_MULT];
   for (uint j = 0; j < TF_HC_MULT; ++j) {
     PRE[r * TF_HC_MULT + j] = precise::divide(1.0f, 1.0f + precise::exp(-(mix[j] * SCALE[0] + BASE[j]))) + a.hc_eps;
@@ -113,7 +180,6 @@ struct TfHcMixArgs {
     POST[r * TF_HC_MULT + j] = a.alpha * precise::divide(1.0f, 1.0f + precise::exp(-(mix[wj] * SCALE[1] + BASE[wj])));
     for (uint k = 0; k < TF_HC_MULT; ++k) c[j][k] = mix[8u + 4u * j + k] * SCALE[2] + BASE[8u + 4u * j + k];
   }
-  // O2, then O3. Control 2 also stops before the Sinkhorn has run at all.
   for (uint j = 0; j < TF_HC_MULT; ++j) {
     const float mx = max(max(c[j][0], c[j][1]), max(c[j][2], c[j][3]));
     float s = 0.0f;
@@ -139,7 +205,7 @@ struct TfHcMixArgs {
   }
   for (uint j = 0; j < TF_HC_MULT; ++j)
     for (uint k = 0; k < TF_HC_MULT; ++k) COMB[r * 16u + 4u * j + k] = c[j][k];
-#if TF_CTL == 4 // control 4: one float past the last comb, into its guard
+#if TF_CTL == 4
   if (r == 0u && t == 0u) COMB[a.rows * 16u] = 1.0f;
 #endif
 }
@@ -148,28 +214,66 @@ struct TfHcArgs2 {
   uint dim, rows;
 };
 
-// hc_pre (model.py:959-963): O4, `pre` being the mix the PREVIOUS sublayer made; no cross-thread sum here.
+inline float tf_hc_nvf(float v) {
+#if TF_CTL == 1
+  return isfinite(v) ? v : 0.0f;
+#else
+  return v;
+#endif
+}
+
+// hc_pre (model.py:959-963): O4, no cross-thread sum; four dims a thread with bfloat4 loads/stores, same fp32 chain.
 [[kernel, max_total_threads_per_threadgroup(TF_HC_TG)]] void tf_dsv41_hc_pre(const device bfloat* X [[buffer(0)]],
                                                                                  const device float* PRE [[buffer(1)]],
                                                                                  device bfloat* Y [[buffer(2)]],
                                                                                  constant TfHcArgs2& a [[buffer(3)]],
                                                                                  uint2 g [[thread_position_in_grid]]) {
-  if (g.x >= a.dim || g.y >= a.rows) return;
-  const device bfloat* x = X + ulong(g.y) * TF_HC_MULT * a.dim + g.x;
+  const uint x0 = g.x * 4u;
+  if (x0 >= a.dim || g.y >= a.rows) return;
+  const device bfloat* x = X + ulong(g.y) * TF_HC_MULT * a.dim + x0;
   const device float* p = PRE + g.y * TF_HC_MULT;
 #if TF_CTL == 2 // control 2: the weights rotated by one stream
   const float w0 = p[1], w1 = p[2], w2 = p[3], w3 = p[0];
 #else
   const float w0 = p[0], w1 = p[1], w2 = p[2], w3 = p[3];
 #endif
-  float y = w0 * tf_hc_nv(x, 0) + w1 * tf_hc_nv(x, a.dim);
-#if TF_CTL == 3 // control 3: the running total, holding the small term, flushes to fp16 and drops it
-  y = float(half(y));
+  const bool v4 = (a.dim & 3u) == 0u && (reinterpret_cast<ulong>(X) & 7ul) == 0ul &&
+                  (reinterpret_cast<ulong>(Y) & 7ul) == 0ul && x0 + 4u <= a.dim;
+  if (v4) {
+    const bfloat4 b0 = *reinterpret_cast<const device bfloat4*>(x);
+    const bfloat4 b1 = *reinterpret_cast<const device bfloat4*>(x + a.dim);
+    const bfloat4 b2 = *reinterpret_cast<const device bfloat4*>(x + 2u * a.dim);
+    const bfloat4 b3 = *reinterpret_cast<const device bfloat4*>(x + 3u * a.dim);
+    const float xv[4][4] = {{ float(b0.x), float(b0.y), float(b0.z), float(b0.w) },
+                            { float(b1.x), float(b1.y), float(b1.z), float(b1.w) },
+                            { float(b2.x), float(b2.y), float(b2.z), float(b2.w) },
+                            { float(b3.x), float(b3.y), float(b3.z), float(b3.w) }};
+    float o[4];
+#pragma clang loop unroll(full)
+    for (uint j = 0; j < 4u; ++j) {
+      float y = w0 * tf_hc_nvf(xv[0][j]) + w1 * tf_hc_nvf(xv[1][j]);
+#if TF_CTL == 3
+      y = float(half(y));
 #endif
-  y = (y + w2 * tf_hc_nv(x, 2u * a.dim)) + w3 * tf_hc_nv(x, 3u * a.dim);
-  Y[ulong(g.y) * a.dim + g.x] = bfloat(y);
+      y = (y + w2 * tf_hc_nvf(xv[2][j])) + w3 * tf_hc_nvf(xv[3][j]);
+      o[j] = float(bfloat(y));
+    }
+    *reinterpret_cast<device bfloat4*>(Y + ulong(g.y) * a.dim + x0) =
+        bfloat4(bfloat(o[0]), bfloat(o[1]), bfloat(o[2]), bfloat(o[3]));
+  } else {
+    const uint cnt = min(4u, a.dim - x0);
+    for (uint j = 0; j < cnt; ++j) {
+      const device bfloat* xj = x + j;
+      float y = w0 * tf_hc_nvf(float(xj[0])) + w1 * tf_hc_nvf(float(xj[a.dim]));
+#if TF_CTL == 3
+      y = float(half(y));
+#endif
+      y = (y + w2 * tf_hc_nvf(float(xj[2u * a.dim]))) + w3 * tf_hc_nvf(float(xj[3u * a.dim]));
+      Y[ulong(g.y) * a.dim + x0 + j] = bfloat(y);
+    }
+  }
 #if TF_CTL == 4 // control 4: the last thread also writes one bf16 past the payload, into the buffer's guard
-  if (g.y == a.rows - 1u && g.x == a.dim - 1u) Y[ulong(a.rows) * a.dim] = bfloat(1.0f);
+  if (g.y == a.rows - 1u && x0 <= a.dim - 1u && x0 + 4u >= a.dim) Y[ulong(a.rows) * a.dim] = bfloat(1.0f);
 #endif
 }
 
