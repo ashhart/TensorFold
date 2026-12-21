@@ -52,6 +52,7 @@ pub const Affine4Kernels = struct {
     gemv_blocks: usize, // resident lane_gemv CTAs: per SM times SMs
     split: ?Split, // every GPU but GB10: lane_gemv's slices on CTAs of their own (one stream's decode() at a time)
     pdl: bool, // GB10: the decode kernels launch with programmatic dependent launch
+    pdl_split: bool = false, // sm_120: split-K and verify kernels launch with PDL (lane_gemv/qmm_group wait after load_w)
     wide_verify: bool, // off GB10: verify windows of 17 to 32 rows share one weight pass (sm_120, when its engine says)
     volta: ?@import("volta_affine.zig").Kernels = null, // Volta sm_70 mma.m8n8k4 path
 
@@ -64,6 +65,7 @@ pub const Affine4Kernels = struct {
         a.gemv_blocks = 1;
         a.split = null;
         a.pdl = false;
+        a.pdl_split = false;
         a.wide_verify = false;
         a.volta = try @import("volta_affine.zig").Kernels.resolve(d, volta_mod, max_k);
         return a;
@@ -113,6 +115,7 @@ pub const Affine4Kernels = struct {
         try a.many_fn.allowDynamicShared(group_smem);
         a.gemv_blocks = @max(1, try a.gemv_fn.occupancy(128, group_smem)) * sms;
         a.pdl = gb10;
+        a.pdl_split = false;
         a.wide_verify = false;
         a.split = if (gb10) null else try Split.initFor(d, segs_max);
         return a;
@@ -283,7 +286,7 @@ pub const Affine4Kernels = struct {
         for ([_]usize{ rows, outs[0].q.k, outs[0].q.k }) |v| g.add(int(v));
         g.add(sp.work.ptr);
         g.add(sp.tickets.ptr);
-        try launch_.launch(a.seg_fn, .{ .grid = .{ .x = u(blocks) }, .block = .{ .x = 128 }, .shared = split_smem }, s, &g);
+        try launch_.launch(a.seg_fn, .{ .grid = .{ .x = u(blocks) }, .block = .{ .x = 128 }, .shared = split_smem, .pdl = a.pdl_split }, s, &g);
     }
 
     /// 16 rows elsewhere; GB10 verify shares a weight panel across up to eight m16 row tiles, sm_120 across two.
@@ -329,7 +332,7 @@ pub const Affine4Kernels = struct {
         g.add(xs);
         g.add(parts);
         for ([_]usize{ rows, weight.k, weight.k, 1, sk }) |v| g.add(int(v));
-        try launch_.launch(f, .{ .grid = .{ .x = u(tiles * sk) }, .block = .{ .x = 128 }, .shared = shared, .cluster = if (sk > 1) .{ .x = u(sk) } else null, .pdl = a.pdl }, s, &g);
+        try launch_.launch(f, .{ .grid = .{ .x = u(tiles * sk) }, .block = .{ .x = 128 }, .shared = shared, .cluster = if (sk > 1) .{ .x = u(sk) } else null, .pdl = a.pdl or a.pdl_split }, s, &g);
     }
 
     /// Each CTA writes one K slice's partial from zero; the tile's last CTA sums them in slice order.
@@ -343,7 +346,7 @@ pub const Affine4Kernels = struct {
         for ([_]usize{ rows, q.k, q.k }) |v| g.add(int(v));
         g.add(sp.work.ptr);
         g.add(sp.tickets.ptr);
-        try launch_.launch(a.split_fn, .{ .grid = .{ .x = u(tiles * sk) }, .block = .{ .x = 128 }, .shared = split_smem }, s, &g);
+        try launch_.launch(a.split_fn, .{ .grid = .{ .x = u(tiles * sk) }, .block = .{ .x = 128 }, .shared = split_smem, .pdl = a.pdl_split }, s, &g);
     }
 
     /// lane_gemv: every K slice of a column tile in one CTA, summed in slice order, CTAs looping over the tiles.
@@ -378,7 +381,7 @@ pub const Affine4Kernels = struct {
             .block = .{ .x = if (tuned) 256 else 128 },
             .shared = if (tuned) 26880 else group_smem,
             .cluster = if (sk > 1) .{ .x = u(sk) } else null,
-            .pdl = a.pdl or tuned,
+            .pdl = a.pdl or a.pdl_split or tuned,
         };
         try launch_.launch(if (tuned) a.mlp128_fn else a.group_fn, cfg, s, &g);
     }

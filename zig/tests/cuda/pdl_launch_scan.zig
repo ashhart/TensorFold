@@ -17,7 +17,10 @@ const Rule = struct {
 };
 
 fn laneRule() Rule {
-    return .{ .source = "zig/kernels/cuda/lane_gemv.cu", .names = &.{ "gemv_kernel", "tf_lane_gemv_many", "tf_lane_gemv_split" }, .wait = "grid_wait();", .delegates = &.{ "gemv_items<", "gemv_split<", "many_body" }, .from = "for (int s = 0; s < STAGES - 1; ++s)", .to = "for (int it", .weights = "load_w", .inputs = "load_x" };
+    return .{ .source = "zig/kernels/cuda/lane_gemv.cu", .names = &.{ "gemv_kernel", "tf_lane_gemv_many", "tf_lane_gemv_split", "tf_lane_gemv_seg" }, .wait = "grid_wait();", .delegates = &.{ "gemv_items<", "gemv_split<", "many_body" }, .from = "for (int s = 0; s < STAGES - 1; ++s)", .to = "for (int it", .weights = "load_w", .inputs = "load_x" };
+}
+fn gemma4HeadRule() Rule {
+    return .{ .source = "zig/kernels/cuda/gemma4_moe_head.cuh", .names = &.{"tf_gemma4_head_argmax_part"}, .wait = "grid_wait();", .from = "for (int s = 0; s < STAGES - 1; ++s)", .to = "for (int it", .weights = "load_w", .inputs = "load_x" };
 }
 fn affineRule() Rule {
     return .{ .source = "zig/kernels/cuda/affine8.cu", .names = &.{ "tf_affine8_gemv", "tf_affine8_g32_gemv", "tf_affine##B##_gemv" }, .wait = "grid_wait();", .delegates = &.{"tf_affine8::gemv<"}, .from = "for (int s = 0; s < STAGES - 1; ++s)", .to = "for (int it", .weights = "load_w", .inputs = "load_x" };
@@ -68,6 +71,9 @@ const bindings = [_]Binding{
     .{ .path = "zig/src/cuda/affine4_kernels.zig", .handle = "f", .rules = &.{qmmGroupRule()} },
     .{ .path = "zig/src/cuda/affine4_kernels.zig", .handle = "a.many_fn", .rules = &.{laneRule()} },
     .{ .path = "zig/src/cuda/affine4_kernels.zig", .handle = "a.gemv_fn", .rules = &.{laneRule()} },
+    .{ .path = "zig/src/cuda/affine4_kernels.zig", .handle = "a.split_fn", .rules = &.{laneRule()} },
+    .{ .path = "zig/src/cuda/affine4_kernels.zig", .handle = "a.seg_fn", .rules = &.{laneRule()} },
+    .{ .path = "zig/src/families/gemma4/cuda_moe.zig", .handle = "k.head_part_fn", .rules = &.{gemma4HeadRule()} },
     .{ .path = "zig/src/cuda/affine4_kernels.zig", .handle = "if (tuned)", .rules = &.{qmmGroupRule()}, .prefix = true },
     .{ .path = "zig/src/cuda/qlinear.zig", .handle = "a.gemv_fns", .rules = &.{affineRule()}, .prefix = true },
     .{ .path = "zig/src/cuda/qlinear_g32.zig", .handle = "a.g32_gemv_fns", .rules = &.{affineRule()}, .prefix = true },
@@ -219,6 +225,7 @@ pub fn scan(a: std.mem.Allocator, problems: *usize) !void {
         "zig/src/cuda/exl3.zig",
         "zig/src/cuda/exl3_block_dense.zig",
         "zig/src/cuda/exl3_block_exl3.zig",
+        "zig/src/families/gemma4/cuda_moe.zig",
     };
     var used: [bindings.len]bool = @splat(false);
     for (paths) |path| {

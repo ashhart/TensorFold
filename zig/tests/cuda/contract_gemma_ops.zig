@@ -8,6 +8,7 @@ const norm = @import("contract_layer_norm.zig");
 const pick = @import("contract_pick_ids.zig");
 
 pub const Group = struct {
+    moe: ?*@import("contract_gemma_moe.zig").Group = null,
     softcaps: [softcap.entries.len]softcap.SoftCap = undefined,
     norms: [norm.entries.len]norm.LayerNorm = undefined,
     picks: [pick.entries.len]pick.PickIds = undefined,
@@ -15,8 +16,9 @@ pub const Group = struct {
     norm_made: usize = 0,
     pick_made: usize = 0,
 
-    pub fn init(group: *Group, gpu: check.Gpu, s: cuda.Stream, act: *const cuda.act_rows.ActRows, vit: *const cuda.vit.Kernels, round: *const cuda.tree_round.Kernels, controls: cuda.Module) !void {
+    pub fn init(group: *Group, gpu: check.Gpu, s: cuda.Stream, act: *const cuda.act_rows.ActRows, vit: *const cuda.vit.Kernels, round: *const cuda.tree_round.Kernels, controls: cuda.Module, affine: *const cuda.qlinear.Affine4Kernels) !void {
         errdefer group.deinit();
+        group.moe = try @import("contract_gemma_moe.zig").Group.create(gpu.gpa, gpu, s, affine, act, round);
         for (softcap.entries, &group.softcaps) |entry, *item| {
             const ctl = if (entry.keep == null) null else try controls.function("tf_ctl_softcap");
             item.* = .{ .rig = .{ .gpu = gpu, .s = s }, .entry = entry, .act = act, .ctl = ctl };
@@ -35,12 +37,15 @@ pub const Group = struct {
     }
 
     pub fn append(group: *Group, a: std.mem.Allocator, kernels: *std.ArrayList(core.contract.gates.Kernel)) !void {
+        try group.moe.?.append(a, kernels);
         for (group.picks[0..group.pick_made]) |*item| try kernels.append(a, item.kernel());
         for (group.softcaps[0..group.soft_made]) |*item| try kernels.append(a, item.kernel());
         for (group.norms[0..group.norm_made]) |*item| try kernels.append(a, item.kernel());
     }
 
     pub fn deinit(group: *Group) void {
+        if (group.moe) |x| x.destroy();
+        group.moe = null;
         for (group.picks[0..group.pick_made]) |*item| item.deinit();
         group.pick_made = 0;
         for (group.norms[0..group.norm_made]) |*item| item.deinit();

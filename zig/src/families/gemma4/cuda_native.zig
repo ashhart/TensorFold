@@ -94,7 +94,7 @@ const Plan = struct {
 
     fn bytes(p: Plan, n: usize) !u64 {
         const o = p.own;
-        return try fwd.Model.openPagedBytes(o.gpa, p.d, o.s, &o.w, p.context, n, p.paged) + be.Gemma.openBytes(if (p.paged) be.round_rows else n) + p.beside;
+        return try fwd.Model.openPagedBytesCap(o.gpa, p.d, o.s, &o.w, p.context, n, p.paged, o.k.cap) + be.Gemma.openBytes(if (p.paged) be.round_rows else n) + p.beside;
     }
 };
 
@@ -157,12 +157,12 @@ pub fn open(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: [
         }
         return e;
     };
-    own.m = try fwd.Model.initPaged(gpa, ctx.d, own.s, &own.w, context, n, paged);
+    own.m = try fwd.Model.initPagedCap(gpa, ctx.d, own.s, &own.w, context, n, paged, own.k.cap);
     errdefer own.m.deinit();
     const most = own.m.prompt_most;
     const busy = fwd.prompt_rows;
     if (most != busy) std.log.info("gemma4: prompt passes of {d} rows, {d} beside a decode", .{ most, busy });
-    own.m.graphed = !envOff("TENSORFOLD_GEMMA4_GRAPHS"); // =0: every decode forward eager
+    own.m.graphed = !if (@import("core").profile.get(.TENSORFOLD_GEMMA4_GRAPHS)) |v| std.mem.eql(u8, v, "0") else false;
     own.gb = try be.Gemma.init(gpa, ctx.d, &own.m, &own.k, own.s);
     own.gb.priority_copies = priority_copies;
     errdefer own.gb.deinit();
@@ -185,11 +185,6 @@ pub fn open(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: [
         .layout = if (paged) fwd.pages.layout(&own.m) else null,
         .vision = own.v,
     };
-}
-
-fn envOff(name: [*:0]const u8) bool {
-    const v = std.c.getenv(name) orelse return false;
-    return std.mem.eql(u8, std.mem.span(v), "0");
 }
 
 fn gib(bytes: u64) f64 {
@@ -271,6 +266,7 @@ pub fn explain(_: ?*anyopaque, err: anyerror) ?[]const u8 {
         error.ParallelPastMemory => "--parallel: the CUDA memory budget fits fewer Gemma 4 streams than asked (each stream's caches are allocated at load): lower --parallel or --context, serve --parallel auto, or adjust TENSORFOLD_MEMORY_RESERVE_GIB / TENSORFOLD_CUDA_MEMORY_LIMIT_GB",
         error.DrafterPastMemory => "--drafter: the CUDA memory budget leaves less room than the drafter's weights need after the streams: lower --parallel or --context, or adjust TENSORFOLD_MEMORY_RESERVE_GIB / TENSORFOLD_CUDA_MEMORY_LIMIT_GB",
         error.BadChunkSolo => "TF_GEMMA4_CHUNK_SOLO: a solo prompt pass's rows, a multiple of 512 up to 4096",
+        error.GemmaMoeExpertWidthNotServed => "Gemma 4 26B-A4B MoE on CUDA serves MLX 4-bit g64 experts (router.proj may be affine or bf16)",
         error.NoStreamFits => "the CUDA memory budget fits no Gemma 4 stream after the weights: lower --context, free device memory, or adjust TENSORFOLD_MEMORY_RESERVE_GIB / TENSORFOLD_CUDA_MEMORY_LIMIT_GB",
         else => null,
     };
@@ -334,7 +330,7 @@ fn release(p: *anyopaque) void {
 }
 
 test "every refusal of its own is worded, the rest left to the server" {
-    for ([_]anyerror{ error.PastContext, error.NoFreeSlot, error.NoDraftHead, error.StructuresUnsupported, error.NonFiniteLogits, error.CapturedKernels, error.ParallelPastRound, error.ParallelPastMemory, error.NoStreamFits, error.DrafterPastMemory, error.GemmaDrafterNotServed, error.AssistantForAnotherTarget, error.DrafterBitsUnsupported, error.NoGemmaVision, error.GemmaVisionDenseQuantized }) |e| {
+    for ([_]anyerror{ error.PastContext, error.NoFreeSlot, error.NoDraftHead, error.StructuresUnsupported, error.NonFiniteLogits, error.CapturedKernels, error.ParallelPastRound, error.ParallelPastMemory, error.NoStreamFits, error.DrafterPastMemory, error.GemmaDrafterNotServed, error.AssistantForAnotherTarget, error.DrafterBitsUnsupported, error.NoGemmaVision, error.GemmaVisionDenseQuantized, error.GemmaMoeExpertWidthNotServed }) |e| {
         try std.testing.expect(explain(null, e) != null);
     }
     try std.testing.expect(explain(null, error.OutOfMemory) == null);
