@@ -4,6 +4,7 @@ const lanes = @import("lanes");
 const backend = @import("backend.zig");
 const backend_prefill = @import("backend_prefill.zig");
 const backend_tree = @import("backend_tree.zig");
+const weights = @import("weights.zig");
 
 const t = std.testing;
 
@@ -79,4 +80,66 @@ test "nemochonk mapped-expert NAX dispatches stay within 128-thread kernel limit
     try t.expect(std.mem.indexOf(u8, src, "dispatchIndirect(sc.xp_ind, 48, mtl.Size.of(128, 1, 1))") != null);
     try t.expect(std.mem.indexOf(u8, src, "dispatchIndirect(sc.xp_ind, 32, mtl.Size.of(256, 1, 1))") == null);
     try t.expect(std.mem.indexOf(u8, src, "dispatchIndirect(sc.xp_ind, 48, mtl.Size.of(256, 1, 1))") == null);
+}
+
+fn parseScratchArrayCap(body: []const u8, sym: []const u8) !u32 {
+    const needle = try std.fmt.allocPrint(t.allocator, "{s}[", .{sym});
+    defer t.allocator.free(needle);
+    const start = (std.mem.indexOf(u8, body, needle) orelse return error.MissingScratchDecl) + needle.len;
+    const end = std.mem.indexOfScalarPos(u8, body, start, ']') orelse return error.MissingScratchDecl;
+    return std.fmt.parseInt(u32, body[start..end], 10);
+}
+
+fn maxVisitsPerThread(hidden: u32, threads: u32) u32 {
+    const d8 = hidden / 8;
+    var worst: u32 = 0;
+    for (0..threads) |tid| {
+        var visits: u32 = 0;
+        var idx: u32 = @intCast(tid);
+        while (idx < d8) : (idx += threads) visits += 1;
+        if (visits > worst) worst = visits;
+    }
+    return worst;
+}
+
+test "nemochonk metal validateWideResidualWidth accepts supported widths and rejects unsupported ones" {
+    for ([_]u32{ 3072, 4096, 5632, 8192 }) |hidden| {
+        try weights.validateWideResidualWidth(hidden);
+    }
+    for ([_]u32{ 0, 4104, 8200, 8448 }) |hidden| {
+        try t.expectError(error.UnsupportedWideResidualWidth, weights.validateWideResidualWidth(hidden));
+    }
+}
+
+test "nemochonk fast wide-residual Metal scratch fits every admitted width under 256-thread stride" {
+    const msl = @embedFile("nemochonk_wide_res_fast");
+    const host = @embedFile("kernels.zig");
+    try t.expect(std.mem.indexOf(u8, host, "e.setPipeline(k.wide_read_norm_fast);") != null);
+    try t.expect(std.mem.indexOf(u8, host, "e.setPipeline(k.wide_write_read_fast);") != null);
+
+    const fns = [_][]const u8{
+        "[[kernel, max_total_threads_per_threadgroup(256)]] void nc_wide_read_norm_fast(",
+        "[[kernel, max_total_threads_per_threadgroup(256)]] void nc_wide_write_read_fast(",
+    };
+    const next_fn = "struct NcTapReadoutArgs";
+    const end_all = std.mem.indexOf(u8, msl, next_fn) orelse return error.MissingKernelBoundary;
+
+    for (fns, 0..) |marker, fi| {
+        const start = std.mem.indexOf(u8, msl, marker) orelse return error.MissingKernelSymbol;
+        const stop = if (fi + 1 < fns.len)
+            std.mem.indexOf(u8, msl, fns[fi + 1]) orelse return error.MissingKernelBoundary
+        else
+            end_all;
+        const body = msl[start..stop];
+        const first_loop = std.mem.indexOf(u8, body, "for (uint d8 = t; d8 < D8; d8 += 256u)") orelse return error.MissingStrideLoop;
+        try t.expect(std.mem.indexOfPos(u8, body, first_loop + 1, "for (uint d8 = t; d8 < D8; d8 += 256u)") != null);
+
+        for ([_][]const u8{ "m1a", "m1b", "m2a", "m2b" }) |arr| {
+            const cap = try parseScratchArrayCap(body, arr);
+            for ([_]u32{ 3072, 4096, 5632, 8192 }) |hidden| {
+                const need = maxVisitsPerThread(hidden, 256);
+                try t.expect(need <= cap);
+            }
+        }
+    }
 }

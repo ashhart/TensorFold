@@ -41,7 +41,7 @@ inline float4 nc_wf_round_bf4(float4 v) {
   const bool has_read2 = (a.flags & 2u) != 0u;
   const uint D = a.D, D8 = D >> 3;
   device const uint4* base = reinterpret_cast<device const uint4*>(streams + ulong(r) * 3u * D);
-  float4 m1a[2], m1b[2], m2a[2], m2b[2];
+  float4 m1a[4], m1b[4], m2a[4], m2b[4];
   float ss1 = 0.0f, ss2 = 0.0f;
   uint cnt = 0;
   for (uint d8 = t; d8 < D8; d8 += 256u) {
@@ -124,7 +124,7 @@ inline float4 nc_wf_round_bf4(float4 v) {
   device uint4* base = reinterpret_cast<device uint4*>(streams + ulong(r) * 3u * D);
   device const uint4* upd = reinterpret_cast<device const uint4*>(update + ulong(r) * D);
   device const uint4* ext = reinterpret_cast<device const uint4*>(extra_update + ulong(r) * D);
-  float4 m1a[2], m1b[2], m2a[2], m2b[2];
+  float4 m1a[4], m1b[4], m2a[4], m2b[4];
   float ss1 = 0.0f, ss2 = 0.0f;
   uint cnt = 0;
   for (uint d8 = t; d8 < D8; d8 += 256u) {
