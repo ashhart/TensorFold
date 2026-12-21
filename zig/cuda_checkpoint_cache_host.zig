@@ -100,7 +100,8 @@ test "CUDA load cache: DeepSeek finishes backbone and DSpark before the pack swe
     const s = @embedFile("src/families/deepseek_v41/cuda_model.zig");
     const drop = std.mem.indexOf(u8, s, "@import(\"core\").checkpoint.cache.files(io, m.pack.dir, m.pack.files.items)") orelse return error.NoFinalPackDrop;
     const last = std.mem.lastIndexOf(u8, s, "try m.weights.upload(&m.driver, &b)").?;
-    try t.expect(last < drop);
+    const drain = std.mem.indexOfPos(u8, s, last, "try m.weights.finish()") orelse return error.NoFinalUploadDrain;
+    try t.expect(last < drain and drain < drop);
     const simple = @embedFile("src/families/deepseek_v41/cuda_weights.zig");
     try t.expect(std.mem.indexOf(u8, simple, "try w.upload(d, &b);\n    @import(\"core\").checkpoint.cache.files(io, pack.dir, pack.files.items);") != null);
     const prepared = @embedFile("src/families/deepseek_v41/prepared.zig");
@@ -141,12 +142,16 @@ test "CUDA load cache: every TP load scope defers file advice through all-rank r
         const ready = std.mem.indexOf(u8, source, "load_cache.finishAfter(") orelse return error.NoTpReady;
         try t.expect(start < close and close < ready);
         try t.expect(std.mem.indexOf(u8, source[start..close], "> 1") != null);
-        const last = if (std.mem.eql(u8, path, "flashnext/cuda_lanes_load.zig")) "mtp.Head.init" else if (std.mem.eql(u8, path, "glm/cuda_native.zig")) "dflash_load.load" else if (std.mem.eql(u8, path, "minimax_m3/cuda_native.zig")) "engine.Engine.init" else if (std.mem.eql(u8, path, "nemotron/cuda_engine.zig")) "weights.load(gpa" else if (std.mem.eql(u8, path, "nemotron/cuda_worker.zig")) "loadLayers(gpa" else "m.weights.upload";
+        const last = if (std.mem.eql(u8, path, "flashnext/cuda_lanes_load.zig")) "mtp.Head.init" else if (std.mem.eql(u8, path, "glm/cuda_native.zig")) "dflash_load.load" else if (std.mem.eql(u8, path, "minimax_m3/cuda_native.zig")) "engine.Engine.init" else if (std.mem.eql(u8, path, "nemotron/cuda_engine.zig")) "weights.load(gpa" else if (std.mem.eql(u8, path, "nemotron/cuda_worker.zig")) "loadLayers(gpa" else "m.weights.finish";
         const read = std.mem.indexOfPos(u8, source, start, last) orelse return error.NoLastLoad;
         try t.expect(start < read and read < ready);
         if (std.mem.eql(u8, path, "flashnext/cuda_lanes_load.zig")) {
             const drop = std.mem.indexOf(u8, source, "dropPageCache(gpa, io,") orelse return error.NoSweep;
             try t.expect(drop < ready);
+        }
+        if (std.mem.eql(u8, path, "deepseek_v41/cuda_model.zig")) {
+            const drop = std.mem.indexOfPos(u8, source, read, "checkpoint.cache.files(io,") orelse return error.NoSweep;
+            try t.expect(read < drop and drop < ready);
         }
     }
     const st = @embedFile("src/core/safetensors.zig");
@@ -154,8 +159,11 @@ test "CUDA load cache: every TP load scope defers file advice through all-rank r
     const identity = @embedFile("src/core/checkpoint_identity.zig");
     try t.expect(std.mem.indexOf(u8, identity, "@import(\"checkpoint_drop.zig\").range(f, at, n)") != null);
     const pack = @embedFile("src/families/deepseek_v41/pack.zig");
-    try t.expectEqual(@as(usize, 2), std.mem.count(u8, pack, "file.dropCache("));
+    try t.expectEqual(@as(usize, 2), std.mem.count(u8, pack, "return reads.readSpan("));
+    try t.expectEqual(@as(usize, 1), std.mem.count(u8, pack, "return reads.readSpanPath("));
     const reader = @embedFile("src/families/deepseek_v41/pack_read.zig");
+    try t.expectEqual(@as(usize, 2), std.mem.count(u8, reader, "file.dropCache("));
+    try t.expect(std.mem.indexOf(u8, reader, "core.checkpoint.cache.range(bf, offset, out.len)") != null);
     try t.expect(std.mem.indexOf(u8, reader, "core.checkpoint.cache.range(file, offset, len)") != null);
     try t.expect(std.mem.indexOf(u8, reader, "fadvise") == null);
     const cache = @embedFile("src/core/checkpoint_cache.zig");

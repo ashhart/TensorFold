@@ -45,6 +45,7 @@ pub const Pack = struct {
     io: ?Io = null,
     files: std.ArrayList([]const u8) = .empty,
     handles: std.ArrayList(Io.File) = .empty,
+    direct_handles: std.ArrayList(?core.direct_io.File) = .empty,
     names: std.StringArrayHashMapUnmanaged(Info) = .empty,
     /// the index's weight map (name -> shard); when set, names another shard owns are skipped
     owner: std.StringHashMapUnmanaged([]const u8) = .empty,
@@ -64,6 +65,7 @@ pub const Pack = struct {
 
     pub fn deinit(p: *Pack) void {
         if (p.cache) |c| if (c.bytes) |b| p.arena.child_allocator.free(b);
+        for (p.direct_handles.items) |*df| if (df.*) |*f| f.close();
         if (p.io) |io| for (p.handles.items) |f| f.close(io);
         p.arena.deinit();
         p.* = undefined;
@@ -149,7 +151,7 @@ pub const Pack = struct {
         if (shards.items.len == 0) return error.NoSafetensors;
         std.mem.sort([]const u8, shards.items, {}, lessStr);
         for (shards.items) |name| {
-            const path = try std.fs.path.join(a, &.{ dir, name });
+            const path = try std.fs.path.joinZ(a, &.{ dir, name });
             // a shard the index lists but the folder lacks: its tensors stay unknown (a plan needing one fails)
             const file = cwd.openFile(io, path, .{}) catch |e| switch (e) {
                 error.FileNotFound => {
@@ -159,9 +161,13 @@ pub const Pack = struct {
                 else => return e,
             };
             errdefer file.close(io);
+            var df: ?core.direct_io.File = if (core.direct_io.enabled()) try reads.openDirect(path) else null;
+            errdefer if (df) |*f| f.close();
             try p.handles.ensureUnusedCapacity(a, 1);
+            try p.direct_handles.ensureUnusedCapacity(a, 1);
             try p.readFileHeader(a, io, name, file);
             p.handles.appendAssumeCapacity(file);
+            p.direct_handles.appendAssumeCapacity(df);
         }
         return p;
     }
@@ -287,6 +293,21 @@ pub const Pack = struct {
 
     /// `span` of tensor `info`'s bytes into `out` (span.bytes() long), run by run.
     pub fn read(p: *const Pack, io: Io, info: Info, span: exl3.Span, out: []u8) !void {
+        var scratch: reads.Scratch = .{};
+        defer scratch.deinit(std.heap.page_allocator);
+        return p.readScratch(io, info, span, out, &scratch, std.heap.page_allocator);
+    }
+
+    /// `read` reusing caller-owned `scratch` and persistent shard handles to avoid per-tensor open/mmap/munmap.
+    pub fn readScratch(
+        p: *const Pack,
+        io: Io,
+        info: Info,
+        span: exl3.Span,
+        out: []u8,
+        scratch: *reads.Scratch,
+        scratch_gpa: std.mem.Allocator,
+    ) !void {
         const bytes = std.math.mul(u64, span.len, span.count) catch return error.BadSpan;
         if (out.len != bytes) return error.BadSpan;
         const last = std.math.mul(u64, span.count -| 1, span.stride) catch return error.BadSpan;
@@ -318,35 +339,38 @@ pub const Pack = struct {
             for (0..@intCast(span.count)) |i| @memcpy(out[i * len ..][0..len], src[@intCast(span.at(i))..][0..len]);
             return;
         }
-        var file = if (info.file < p.handles.items.len and !core.direct_io.enabled())
-            reads.Reader.fromHandle(std.heap.page_allocator, io, p.handles.items[info.file])
-        else blk: {
-            if (p.dir.len == 0) return error.HeaderOnlyPack;
-            var path_buf: [Io.Dir.max_path_bytes + 1]u8 = undefined;
-            const path = try std.fmt.bufPrint(path_buf[0 .. path_buf.len - 1], "{s}/{s}", .{ p.dir, p.files.items[info.file] });
-            path_buf[path.len] = 0;
-            break :blk try reads.Reader.open(std.heap.page_allocator, io, path_buf[0..path.len :0], core.direct_io.enabled());
-        };
-        defer file.close();
-        if (span.count <= 1) {
-            try file.read(out, info.start + span.offset);
-            file.dropCache(info.start + span.offset, out.len);
-            return;
+        const want_direct = core.direct_io.enabled();
+        if (info.file < p.handles.items.len) {
+            if (!want_direct) {
+                return reads.readSpan(scratch_gpa, io, null, p.handles.items[info.file], info.start, span, out, scratch);
+            }
+            if (info.file < p.direct_handles.items.len) {
+                const df = p.direct_handles.items[info.file];
+                return reads.readSpan(scratch_gpa, io, df, p.handles.items[info.file], info.start, span, out, scratch);
+            }
         }
-        // a strided part (a column split): one read covering every run, then the runs gathered
-        const first = span.at(0);
-        const cover: usize = @intCast(span.at(span.count - 1) + span.len - first);
-        const tmp = try std.heap.page_allocator.alloc(u8, cover);
-        defer std.heap.page_allocator.free(tmp);
-        try file.read(tmp, info.start + first);
-        file.dropCache(info.start + first, cover);
-        const len: usize = @intCast(span.len);
-        const stride: usize = @intCast(span.stride);
-        for (0..@intCast(span.count)) |i| @memcpy(out[i * len ..][0..len], tmp[i * stride ..][0..len]);
+        if (p.dir.len == 0) return error.HeaderOnlyPack;
+        var path_buf: [Io.Dir.max_path_bytes + 1]u8 = undefined;
+        const path = try std.fmt.bufPrint(path_buf[0 .. path_buf.len - 1], "{s}/{s}", .{ p.dir, p.files.items[info.file] });
+        path_buf[path.len] = 0;
+        return reads.readSpanPath(scratch_gpa, io, path_buf[0..path.len :0], want_direct, info.start, span, out, scratch);
     }
 
     /// The codebook of the group at `prefix`: its marker's value, else the 3-instruction default.
     pub fn codebook(p: *const Pack, io: Io, prefix: []const u8) !exl3.Codebook {
+        var scratch: reads.Scratch = .{};
+        defer scratch.deinit(std.heap.page_allocator);
+        return p.codebookScratch(io, prefix, &scratch, std.heap.page_allocator);
+    }
+
+    /// `codebook` reusing `scratch` and persistent shard handles across bulk admission scans.
+    pub fn codebookScratch(
+        p: *const Pack,
+        io: Io,
+        prefix: []const u8,
+        scratch: *reads.Scratch,
+        scratch_gpa: std.mem.Allocator,
+    ) !exl3.Codebook {
         var buf: [256]u8 = undefined;
         const marker_name = try p.marker(prefix, &buf);
         if (p.get(try std.fmt.bufPrint(&buf, "{s}.trellis", .{prefix}))) |t| {
@@ -357,7 +381,7 @@ pub const Pack = struct {
         const info = p.get(name).?;
         if (info.nbytes < 4) return error.BadMarker;
         var v: [4]u8 = undefined;
-        try p.read(io, info, .{ .offset = 0, .len = 4 }, &v);
+        try p.readScratch(io, info, .{ .offset = 0, .len = 4 }, &v, scratch, scratch_gpa);
         return exl3.fromMarker(std.mem.readInt(u32, &v, .little));
     }
 };
