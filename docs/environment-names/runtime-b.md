@@ -24,6 +24,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_Q35_CAPTURE` | release, tool, test | other |
 | `TF_Q35_DFLASH_ABSORB_BATCH` | release, tool, test | other |
 | `TF_Q35_DFLASH_CONTEXT_HOLD` | release, tool, test | other |
+| `TF_Q35_DFLASH_DIRECT_ABSORB` | release, tool, test | other |
 | `TF_Q35_DFLASH_TRACE` | release, tool, test | writes-content |
 | `TF_Q35_GROUP_PROJ` | release, tool, test | other |
 | `TF_Q35_SKIP_XS` | release, tool, test | other |

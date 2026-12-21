@@ -129,6 +129,7 @@
     "TF_Q35_CAPTURE",
     "TF_Q35_DFLASH_ABSORB_BATCH",
     "TF_Q35_DFLASH_CONTEXT_HOLD",
+    "TF_Q35_DFLASH_DIRECT_ABSORB",
     "TF_Q35_DFLASH_TRACE",
     "TF_Q35_GROUP_PROJ",
     "TF_Q35_SKIP_XS",
@@ -2189,6 +2190,24 @@
         {
           "value": "1",
           "expect": "equal"
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_Q35_DFLASH_DIRECT_ABSORB",
+      "kind": "environment",
+      "backends": [
+        "cuda"
+      ],
+      "default": "0",
+      "host": "host directInput address and alignment checks; eager GB10 DFlash2 ring slice projection",
+      "selector": "zig/src/families/qwen3_5/cuda_drafter_open.zig:77",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal",
+          "reason": "Direct ring projection preserves exact kept tap bytes without changing target replies."
         }
       ],
       "family": "qwen35"
