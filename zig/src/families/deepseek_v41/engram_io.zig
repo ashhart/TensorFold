@@ -99,27 +99,10 @@ pub const Table = struct {
     }
 };
 
-/// One extent for a pool thread: file bytes [off, off + buf.len) into `buf` (the batch's own buffer), batch `bi`.
-const Job = struct { bi: u32, fd: linux.fd_t, size: u64, direct: bool, buf: []u8, off: u64 };
-
-/// The reader threads without io_uring; `mu` guards the queue, every batch's `left` / `failed`, and the batch list.
-pub const Pool = struct {
-    mu: std.c.pthread_mutex_t = std.c.PTHREAD_MUTEX_INITIALIZER,
-    work: std.c.pthread_cond_t = .{},
-    done: std.c.pthread_cond_t = .{},
-    jobs: std.ArrayList(Job) = .empty,
-    head: usize = 0,
-    stop: bool = false,
-    threads: []std.Thread = &.{},
-
-    pub fn lock(p: *Pool) void {
-        _ = std.c.pthread_mutex_lock(&p.mu);
-    }
-
-    pub fn unlock(p: *Pool) void {
-        _ = std.c.pthread_mutex_unlock(&p.mu);
-    }
-};
+const engram_pool = @import("engram_pool.zig");
+const Job = engram_pool.Job;
+pub const Pool = engram_pool.Pool;
+pub const waitPool = engram_pool.waitPool;
 
 /// Linux native AIO (TF_DSV41_ENGRAM_AIO=1): one io_submit a batch, reaped by the waiter; works without io_uring.
 pub const Aio = struct {
@@ -201,10 +184,10 @@ pub fn startPool(r: *Rows, n: u32) !void {
         p.unlock();
         _ = std.c.pthread_cond_broadcast(&p.work);
         for (p.threads[0..made]) |t| t.join();
+        r.pool = null;
         r.gpa.free(p.threads);
     }
     r.pool = p;
-    errdefer r.pool = null;
     for (p.threads) |*t| {
         t.* = try std.Thread.spawn(.{ .stack_size = 1 << 20 }, worker, .{r});
         made += 1;
@@ -547,14 +530,10 @@ pub fn discard(r: anytype, bi: u32) void {
     b.in_use = false;
 }
 
-/// Blocks until batch `bi`'s reads are done.
-pub fn wait(r: *Rows, bi: u32) !void {
+/// Blocks for a demanded batch's reads.
+pub fn wait(r: *Rows, bi: u32, demand: []const u32) !void {
     if (r.pool) |p| {
-        p.lock();
-        defer p.unlock();
-        while (r.batches.items[bi].left > 0) _ = std.c.pthread_cond_wait(&p.done, &p.mu);
-        if (r.batches.items[bi].failed) return error.EngramReadFailed;
-        return;
+        return waitPool(r, p, bi, demand);
     }
     while (r.batches.items[bi].left > 0) try r.reap(@min(r.batches.items[bi].left, r.reapCap()));
     if (r.batches.items[bi].failed) return error.EngramReadFailed;
