@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Lift Qwen4 Metal DFlash-2 request/cache/lattice and MTP fanout planner caps from 8 to 64 streams while preserving 4-reader microbatch exactness (#10982).
+
 - Add pure-Zig authenticated AEAD TCP disaggregated Prefill->Decode handover (MKVH v1/v2) with fail-closed compatibility and lifecycle controls (#10992).
 
 - DeepSeek-V4.1 Metal: load release-format FP8/MXFP4 DSpark drafters beside EXL3 targets (#10983).
