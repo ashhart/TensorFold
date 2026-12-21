@@ -19,9 +19,9 @@ pub const View = struct {
 
 const fences = 8;
 
-/// TF_DSV41_KV_SKIP_CLEAN_SYNC=1: clean page-table checks skip compute.synchronize() (default off).
+/// TF_DSV41_KV_SKIP_CLEAN_SYNC=0/1: clean page-table checks skip compute.synchronize() (default on).
 pub fn skipCleanSyncOn() !bool {
-    return @import("sys").environment.read(bool, "TF_DSV41_KV_SKIP_CLEAN_SYNC", false);
+    return @import("sys").environment.read(bool, "TF_DSV41_KV_SKIP_CLEAN_SYNC", true);
 }
 
 pub const DevicePool = struct {

@@ -13,7 +13,16 @@ pub const Get = *const fn ([]const u8) ?[]const u8;
 
 /// TF_DSV41_PF_DENSE (off | fused; 0 / no / false = off): the fused path's settings, null when off.
 pub fn pfDense(a: std.mem.Allocator, io: std.Io, get: Get) !?*const PfDense {
-    if (!try @import("sys").environment.value(bool, "TF_DSV41_PF_DENSE", get("TF_DSV41_PF_DENSE"), false)) return null;
+    return pfDenseWithDefault(a, io, get, false);
+}
+
+/// Default-on fused dense prefill on EXL3 packs; release FP8 keeps it off unless explicitly set (then refused).
+pub fn pfDenseFor(a: std.mem.Allocator, io: std.Io, get: Get, format: @import("config.zig").Format) !?*const PfDense {
+    return pfDenseWithDefault(a, io, get, format != .release_fp8);
+}
+
+fn pfDenseWithDefault(a: std.mem.Allocator, io: std.Io, get: Get, default_on: bool) !?*const PfDense {
+    if (!try @import("sys").environment.value(bool, "TF_DSV41_PF_DENSE", get("TF_DSV41_PF_DENSE"), default_on)) return null;
     const p = try a.create(PfDense);
     errdefer a.destroy(p);
     p.* = .{ .override = if (get("TF_DSV41_PF_DENSE_CFG")) |raw| try PfDense.parseOverride(raw) else null };
@@ -100,9 +109,14 @@ pub fn indexBound(get: Get) !bool {
     return @import("sys").environment.value(bool, "TF_DSV41_INDEX_BOUND", get("TF_DSV41_INDEX_BOUND"), false);
 }
 
-/// TF_DSV41_PREFETCH_AHEAD (0 by default): the next prompt segment's Engram reads before this one runs.
+/// TF_DSV41_PREFETCH_AHEAD (raw parser; unset -> false).
 pub fn prefetchAhead(get: Get) !bool {
     return @import("sys").environment.value(bool, "TF_DSV41_PREFETCH_AHEAD", get("TF_DSV41_PREFETCH_AHEAD"), false);
+}
+
+/// Served prefill default: overlap next prompt segment's Engram reads unless TF_DSV41_PREFETCH_AHEAD=0.
+pub fn prefetchAheadDefault(get: Get) !bool {
+    return @import("sys").environment.value(bool, "TF_DSV41_PREFETCH_AHEAD", get("TF_DSV41_PREFETCH_AHEAD"), true);
 }
 
 /// TF_DSV41_KV_NORM_STORE=1: KV-only RMS + SWA RoPE/FP8 store, default off.
@@ -189,6 +203,13 @@ pub fn coneRefusal(own_prefill: bool, tail: PromptTail, pf4k_on: bool, tbo_on: b
 /// TF_DSV41_PREFILL: the prompt's prefill mode (full | replay | cone, ced.zig); unset is `full`.
 pub fn prefillMode(get: Get) !PrefillMode {
     return @fromBackingInt(@intCast(try @import("sys").environment.value(u8, "TF_DSV41_PREFILL", get("TF_DSV41_PREFILL"), 0)));
+}
+
+/// Served default: exact CED suffix cone when compatible and unset; explicit TF_DSV41_PREFILL always wins.
+pub fn prefillModeFor(get: Get, own_prefill: bool, tail: PromptTail, pf4k_on: bool, tbo_on: bool, staged: bool) !PrefillMode {
+    if (get("TF_DSV41_PREFILL") != null) return prefillMode(get);
+    if (!staged and coneRefusal(own_prefill, tail, pf4k_on, tbo_on) == null) return .cone;
+    return .full;
 }
 
 /// Where a served prompt's last token runs (TF_DSV41_PROMPT_TAIL): `verify` as a decode row (default), or `prefill`.
