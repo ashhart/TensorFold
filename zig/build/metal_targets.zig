@@ -464,6 +464,7 @@ pub fn metalTargets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: s
         kimi_test.dependOn(&run.step);
         test_step.dependOn(&run.step);
     }
+    @import("h3_targets.zig").targets(b, target, optimize, metal, mods.sources, test_step);
 }
 
 const MetalEngineModules = struct { metal: *std.Build.Module, lanes: *std.Build.Module, fabric: *std.Build.Module, sources: *std.Build.Module, engine: *std.Build.Module, living: *std.Build.Module, qwen27: qwen27_build.Shared };

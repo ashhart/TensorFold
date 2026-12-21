@@ -7,6 +7,11 @@ fn arena() std.heap.ArenaAllocator {
     return std.heap.ArenaAllocator.init(testing.allocator);
 }
 
+/// The positive fixture mirrors the published MiniMaxAI/MiniMax-H3-Image `vae/config.json` @ 492fd8c4.
+
+// Latent channels 24, vit_decoder_2d true, vit_decoder_kwargs num_layers 24, heads 16, dim_head 64; only
+
+// the 24 latent statistics become 0.5 (the loader reads them as data, not as geometry).
 fn configJson(a: std.mem.Allocator, change: []const u8) ![]const u8 {
     var mean: []const u8 = "0.5";
     for (1..24) |_| mean = try std.fmt.allocPrint(a, "{s}, 0.5", .{mean});
