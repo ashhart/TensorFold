@@ -2,6 +2,13 @@
 const Rule = @import("environment.zig").Rule;
 
 pub const rules = [_]Rule{
+    .{
+        .name = "TF_OOM_SCORE_ADJ",
+        .scope = .common,
+        .kind = .oom_score,
+        .empty_default_only = true,
+        .forms = "a decimal integer from -1000 to 1000 (unset or empty: off; Linux only; --oom-score-adj overrides)",
+    },
     .{ .name = "TF_PROMPT_MESSAGE_STARTS_HEAD", .scope = .common, .kind = .u32, .max = 255, .forms = "a whole count from 0 to 255 (unset or blank: 0; earliest eligible starts within the family's message-start cap)" },
     .{ .name = "TF_FLASHNEXT_MESSAGE_STARTS", .scope = .flashnext, .kind = .u32, .max = 255, .forms = "a whole count from 0 to 255 (unset or blank: 4; Flash Next CUDA message-start cap, 0 disables)" },
     .{ .name = "TF_CUDA_PEER_FORCE_HOST", .scope = .cuda, .kind = .flag, .blank_default = false, .trim = "", .forms = "0 or 1 (default 0; 1 disables NCCL P2P and CUDA IPC inboxes; integrity verification remains mandatory)" },
@@ -171,6 +178,10 @@ pub fn cases(comptime Case: type) @TypeOf(Cases(Case).all) {
 fn Cases(comptime Case: type) type {
     return struct {
         const all = [_]Case{
+            .{ .name = "TF_OOM_SCORE_ADJ", .raw = "-1000", .n = @bitCast(@as(i64, -1000)) },
+            .{ .name = "TF_OOM_SCORE_ADJ", .raw = "0", .n = 0 },
+            .{ .name = "TF_OOM_SCORE_ADJ", .raw = "500", .n = 500 },
+            .{ .name = "TF_OOM_SCORE_ADJ", .raw = "1000", .n = 1000 },
             .{ .name = "TF_PROMPT_MESSAGE_STARTS_HEAD", .raw = "0", .n = 0 },
             .{ .name = "TF_PROMPT_MESSAGE_STARTS_HEAD", .raw = "255", .n = 255 },
             .{ .name = "TF_FLASHNEXT_MESSAGE_STARTS", .raw = "0", .n = 0 },
