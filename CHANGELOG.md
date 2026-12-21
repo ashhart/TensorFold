@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- DeepSeek-V4.1 Metal: load release-format FP8/MXFP4 DSpark drafters beside EXL3 targets (#10983).
+
 - Promote shared DFlash tiled and tap_ring implementations into families/dflash and close the glm to qwen27 cross-family edge (#10909).
 
 - Muse Glimmer Metal: fuse EXL3 norm/SwiGLU/QK-RoPE seams, zero-copy unaligned embed, and wire seq_128x64 prefill (#10709).
