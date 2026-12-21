@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Cluster fabric: add persistent RoCE endpoint state, inline barrier framing, and versioned wire validation
+
 - CI: fix disaggregated handover refusal counter race and macOS ENOTCONN handling in listen_fd_check
 
 - Core scheduler: add opt-in bit-exact packed multi-request prefill cohorts, descriptor validation, cost gate, and transactional LaneHost rollback
