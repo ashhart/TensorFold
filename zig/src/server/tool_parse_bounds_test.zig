@@ -67,6 +67,21 @@ test "an unclosed fence inside a first call's parameter does not hide the second
     }
 }
 
+test "an unclosed fence inside a namespaced JSON argument does not hide the second call" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const tools = (try json.parse(a, "[{\"type\":\"function\",\"function\":{\"name\":\"lookup\"}}]")).ok.array;
+    const first = "<tools:tool_call>{\"name\":\"lookup\",\"arguments\":{\"q\":\"```xml\\n<note>hi\"}}";
+    const second = "<tools:tool_call>{\"name\":\"lookup\",\"arguments\":{\"q\":\"second\"}}</tools:tool_call>";
+    const text = try std.mem.concat(a, u8, &.{ first, "</tools:tool_call>\n\nBetween.\n\n", second });
+    const r = try parse(a, text, tools, null);
+    try std.testing.expect(r.calls != null);
+    try std.testing.expectEqual(@as(usize, 2), r.calls.?.len);
+    try std.testing.expectEqualStrings("{\"q\":\"second\"}", r.calls.?[1].get("function").?.get("arguments").?.string);
+    try std.testing.expect(std.mem.indexOf(u8, r.content, ":tool_call") == null);
+}
+
 test "the reply's open call is the last unclosed opener, not the first (#6031's cut path)" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
