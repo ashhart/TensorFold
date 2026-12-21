@@ -109,7 +109,7 @@ const inferring = [_][]const u8{
     "/score",               "/v1/score",               "/api/chat",                  "/api/generate",
     "/api/embed",           "/api/embeddings",         "/api/show",                  "/apply-template",
     "/v1/apply-template",   "/responses/input_tokens", "/v1/responses/input_tokens", "/v1/raidflash/complete",
-    "/raidflash/complete",  "/v1/raidflash/reason",  "/raidflash/reason",
+    "/raidflash/complete",  "/v1/raidflash/reason",    "/raidflash/reason",
 } ++ [_][]const u8{ "/chat/completions/render", "/v1/chat/completions/render" };
 
 /// A gated request a key may make: the route as the dispatcher reads it, matched exactly, never by suffix.
