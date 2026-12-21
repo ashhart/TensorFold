@@ -25,10 +25,10 @@ const at_ids = 0;
 const at_pos = 512;
 const at_table = 1024;
 const at_lens = 1040;
-const at_inv = 2048;
 const at_vals = 3072;
 const at_top = 4096;
-const small_bytes = 5120;
+const at_turns = 5120;
+const small_bytes = at_turns + df.rope.max_bytes;
 
 /// A view's rows on the device: `stride` columns apart, bf16.
 const Rows = struct { ptr: u64, rows: usize, width: usize, stride: usize };
@@ -64,7 +64,8 @@ pub const Ops = struct {
     views: std.ArrayList(Rows) = .empty,
     caches: []Cache,
     cap: usize,
-    inv_theta: f64 = 0,
+    /// RoPE's table as last sent.
+    turned: struct { positions: [128]u64 = undefined, rows: usize = 0, dim: u32 = 0, theta: f64 = 0 } = .{},
 
     /// The draft's tensors on the device (matrices packed for the lane, norms as f32), its kernels and buffers.
     pub fn init(a: std.mem.Allocator, t: Target, g: *const dw.Graph, streams: usize) !*Self {
@@ -350,18 +351,24 @@ pub const Ops = struct {
         const o = of(p);
         const in = try o.dense(x);
         if (r.positions.len != in.rows or in.rows > 128 or in.width != @as(usize, r.heads) * r.dim or r.dim % 2 != 0 or r.dim > 512) return error.DraftOperatorShape;
-        var pos: [128]i32 = undefined;
-        for (pos[0..in.rows], r.positions) |*q, at| q.* = std.math.cast(i32, at) orelse return error.DraftOperatorShape;
-        try o.put(at_pos, std.mem.sliceAsBytes(pos[0..in.rows]));
-        if (r.theta != o.inv_theta) {
-            var inv: [256]f32 = undefined;
-            for (inv[0 .. r.dim / 2], 0..) |*v, i| v.* = @floatCast(1.0 / std.math.pow(f64, r.theta, @as(f64, @floatFromInt(2 * i)) / @as(f64, @floatFromInt(r.dim))));
-            try o.put(at_inv, std.mem.sliceAsBytes(inv[0 .. r.dim / 2]));
-            o.inv_theta = r.theta;
+        // a frame's layers turn their queries and keys at the same positions: one table serves them all
+        const sent = &o.turned;
+        if (sent.dim != r.dim or sent.theta != r.theta or !std.mem.eql(u64, sent.positions[0..sent.rows], r.positions)) {
+            sent.rows = 0;
+            const words = try df.rope.build(o.a, r.positions, r.dim, r.theta);
+            defer o.a.free(words);
+            var pos: [128]i32 = undefined;
+            for (pos[0..in.rows], r.positions) |*q, at| q.* = @intCast(at);
+            try o.put(at_pos, std.mem.sliceAsBytes(pos[0..in.rows]));
+            try o.put(at_turns, std.mem.sliceAsBytes(words));
+            @memcpy(sent.positions[0..in.rows], r.positions);
+            sent.rows = in.rows;
+            sent.dim = r.dim;
+            sent.theta = r.theta;
         }
         const y = try o.take(in.rows, in.width);
         var args: cuda.Args = .{};
-        for ([_]u64{ in.ptr, o.small.ptr + at_pos, o.small.ptr + at_inv }) |v| args.add(v);
+        for ([_]u64{ in.ptr, o.small.ptr + at_pos, o.small.ptr + at_turns }) |v| args.add(v);
         args.add(Rope{ .rows = @intCast(in.rows), .heads = r.heads, .dim = r.dim });
         args.add(y.ptr);
         try o.launch(o.rope_fn, @intCast(in.rows), r.heads, 64, &args);
