@@ -14,6 +14,7 @@ pub const serve = @import("serve.zig");
 pub const ServerGpa = @import("server_gpa.zig").ServerGpa;
 pub const idle_unload = @import("idle_unload.zig");
 pub const hub = @import("hub.zig");
+pub const oecp = @import("oecp.zig");
 pub const tool_specs = @import("tool_specs.zig");
 pub const Server = server.Server;
 pub const Config = server.Config;
@@ -562,5 +563,6 @@ test {
     _ = @import("tool_schema.zig");
     _ = @import("mode_sampling_developer_test.zig");
     _ = @import("images_edits_test.zig");
+    _ = @import("oecp_test.zig");
     _ = @import("server_gpa.zig");
 }

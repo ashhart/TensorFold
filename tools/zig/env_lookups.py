@@ -204,6 +204,15 @@ NOT_READ: dict[str, str] = {
     "TENSORFOLD_BIN": "set for the web app's child process, not read",
     "MECT_B2": "a ZONOS3 speaker encoder backbone_type registry value",
     "MCDMA_FABRIC_QOS": "set for the MCDMA library, which reads it",
+    "OECP_VOCAB_PROBE_V1": "an OECP-1 canonical vocab fingerprint probe version literal, not an env var",
+    **{n: "an OECP-1 XKV1 fail-closed wire error code literal, not an env var" for n in (
+        "OECP_ERR_BAD_MAGIC", "OECP_ERR_CHUNK_ORDER", "OECP_ERR_CRC_MISMATCH",
+        "OECP_ERR_GEOMETRY_MISMATCH", "OECP_ERR_HEAD_ORDER_MISMATCH", "OECP_ERR_INVALID_SEGMENT",
+        "OECP_ERR_LOSSY_DTYPE_REJECTED", "OECP_ERR_PART_KIND_MISMATCH", "OECP_ERR_PAYLOAD_SIZE",
+        "OECP_ERR_PREFIX_HASH_MISMATCH", "OECP_ERR_ROPE_STYLE_MISMATCH", "OECP_ERR_TRUNCATED",
+        "OECP_ERR_UNKNOWN_DTYPE", "OECP_ERR_UNKNOWN_HEAD_ORDER", "OECP_ERR_UNKNOWN_PART_KIND",
+        "OECP_ERR_UNKNOWN_ROPE_STYLE", "OECP_ERR_UNKNOWN_STATE_KIND", "OECP_ERR_UNSUPPORTED_VERSION",
+        "OECP_ERR_VOCAB_MISMATCH")},
     **{n: "a prefix --confidential refuses in the environment, not read" for n in (
         "CUDA_INJECTION", "METAL_CAPTURE", "METAL_DEVICE_WRAPPER_TYPE", "MTL_CAPTURE", "MTL_DEBUG_LAYER",
         "MTL_SHADER_VALIDATION", "NVTX_INJECTION")},
