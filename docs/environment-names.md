@@ -270,6 +270,8 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TENSORFOLD_PREFILL_POLICY` | release, tool, test | other |
 | `TENSORFOLD_PREFILL_SHARE` | release, tool, test | other |
 | `TENSORFOLD_PREFILL_TOKENS` | release, tool, test | other |
+| `TENSORFOLD_PREFIX_TREE` | release, tool, test | other |
+| `TENSORFOLD_PREFIX_TREE_PAGES` | release, tool, test | other |
 | `TENSORFOLD_PREFIX_WAIT_MS` | release, tool, test | other |
 | `TENSORFOLD_PRESSURE_CACHE_PERCENT` | release, tool, test | other |
 | `TENSORFOLD_PRIORITY_AGE_MS` | release, tool, test | other |
