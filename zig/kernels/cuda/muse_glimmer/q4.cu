@@ -387,3 +387,4 @@ tf_mg_q4_gate_up_swiglu_mma(const uint16_t* __restrict__ x,
 }
 
 #include "muse_glimmer/q4_prefill.cuh"
+#include "muse_glimmer/q4_prefill_a8.cuh"
