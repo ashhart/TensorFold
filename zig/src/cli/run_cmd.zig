@@ -280,11 +280,10 @@ pub fn buildPlan(a: Allocator, io: std.Io, env: ?*const std.process.Environ.Map,
         const picked = try models.chooseForStart(a, io, env, deps.cache_override, deps.entries, &mc) orelse {
             return .{ .refused = "no catalog model fits this machine automatically; run 'tensorfold models' or pass a model name" };
         };
+        const cached = picked.cached();
         var specs: std.ArrayList([]const u8) = .empty;
-        if (!picked.cached) {
-            try specs.append(a, picked.model);
-            if (picked.drafter) |d| try specs.append(a, d);
-        }
+        if (!picked.model_cached) try specs.append(a, picked.model);
+        if (picked.drafter) |d| if (!picked.drafter_cached) try specs.append(a, d);
         p.title = picked.entry.title;
         p.target = picked.entry.repo;
         p.served_name = servedBase(picked.entry.repo);
@@ -292,14 +291,14 @@ pub fn buildPlan(a: Allocator, io: std.Io, env: ?*const std.process.Environ.Map,
         p.revision = picked.entry.revision;
         p.drafter = if (picked.drafter != null) picked.entry.drafter else null;
         p.drafter_revision = if (picked.drafter != null) picked.entry.drafter_revision else null;
-        p.local_model_dir = if (picked.cached) picked.model_dir else null;
-        p.local_drafter_dir = if (picked.cached and picked.drafter != null) picked.drafter_dir else null;
+        p.local_model_dir = if (cached) picked.model_dir else null;
+        p.local_drafter_dir = if (cached and picked.drafter != null) picked.drafter_dir else null;
         p.format = model_ref.displayFormat(picked.entry.format);
         p.fit = .fits;
         p.memory_bytes = picked.entry.residentBytes();
-        p.cached = picked.cached;
+        p.cached = cached;
         p.pull_specs = specs.items;
-        launch_target = if (picked.cached) picked.model_dir else picked.model;
+        launch_target = if (cached) picked.model_dir else picked.model;
     } else {
         const resolved = switch (try model_ref.resolve(a, opts.model.?, .{ .entries = deps.entries, .machine = mc, .io = io, .env = env })) {
             .resolved => |r| r,
