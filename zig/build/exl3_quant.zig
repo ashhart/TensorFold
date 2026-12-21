@@ -230,6 +230,13 @@ pub fn cudaTargets(
     bin_step.dependOn(&b.addInstallArtifact(gpu_test, .{}).step);
 }
 
+/// Cross-compiles the CUDA EXL3 quantizer on any host using a Linux/GNU CUDA runtime module.
+pub fn cudaHostCompileDefault(b: *std.Build) void {
+    const cuda_target = b.resolveTargetQuery(.{ .cpu_arch = b.graph.host.result.cpu.arch, .os_tag = .linux, .abi = .gnu });
+    const check_cuda = @import("cuda_runtime.zig").runtime(b, cuda_target, .debug, &.{});
+    cudaHostCompile(b, cuda_target, check_cuda);
+}
+
 /// Cross-compiles the CUDA EXL3 quantizer C-ABI library and GPU tests on any host without NVCC or GPU execution.
 pub fn cudaHostCompile(
     b: *std.Build,

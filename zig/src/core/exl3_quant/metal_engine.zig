@@ -21,18 +21,8 @@ const md = @import("metal_dispatch.zig");
 const mg = @import("metal_gsearch.zig");
 const mp = @import("metal_pass.zig");
 
-pub fn waitCommandBuffer(cb: mtl.CommandBuffer) !void {
-    cb.wait();
-    if (cb.failure()) |msg| {
-        std.log.err("exl3_quant Metal command buffer failed: {s}", .{msg});
-        return error.MetalExecutionFailed;
-    }
-}
-
-pub fn finishCommandBuffer(cb: mtl.CommandBuffer) !void {
-    cb.commit();
-    try waitCommandBuffer(cb);
-}
+pub const waitCommandBuffer = md.waitCommandBuffer;
+pub const finishCommandBuffer = md.finishCommandBuffer;
 
 /// Stateful Metal EXL3 quantizer owning compiled pipelines, codebook LUT, Metal 4 queue, and reusable workspace.
 pub const Quantizer = struct {
