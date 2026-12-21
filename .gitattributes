@@ -1,2 +1,42 @@
 # Text files check out with LF on every platform: tests embed fixtures and compare their bytes.
 * text=auto eol=lf
+
+# Pure-engine source archives: omit CI, historical receipts, test suites, and test fixtures from git archive / GitHub release tarballs.
+# Note: zig/src/**/*_test.zig and engines/*/src/*_test.zig stay in source archives until Phase B decouples their Zig 0.17 AstGen @import edges.
+/.github/ export-ignore
+/docs/receipts/ export-ignore
+/zig/tests/ export-ignore
+/zig/src/families/*/fixtures/* export-ignore
+/zig/src/families/*/*/fixtures/ export-ignore
+/zig/src/families/qwen4/fixtures/native-dense.json -export-ignore
+/zig/src/families/dots_mocr/fixtures/rope_inv_freq.txt -export-ignore
+/zig/src/families/dots_mocr/fixtures/vision_inv_freq.txt -export-ignore
+/tools/tests/ export-ignore
+/tools/comfyui_runtime/tests/ export-ignore
+/packaging/tests/ export-ignore
+/web/tests/ export-ignore
+/web/ui/tests/ export-ignore
+/engines/*/tests/ export-ignore
+
+# Language test files outside dedicated tests/ directories.
+tools/**/test_*.py export-ignore
+tools/**/*_test.py export-ignore
+tools/**/*.test.mjs export-ignore
+app/**/*.test.ts export-ignore
+app/**/*.test.tsx export-ignore
+app/**/*.test.js export-ignore
+app/**/*.test.mjs export-ignore
+app/**/*.test.cjs export-ignore
+app/**/*.spec.ts export-ignore
+app/**/*.spec.tsx export-ignore
+app/**/*.spec.js export-ignore
+app/**/__tests__/ export-ignore
+app/**/test-fixtures/ export-ignore
+app/**/*-test-fixture.ts export-ignore
+app/**/*-test-fixtures.ts export-ignore
+app/**/*-test-harness.ts export-ignore
+/app/electron/cluster-node/testing/ export-ignore
+app/mobile/**/androidTest/ export-ignore
+web/**/*_test.go export-ignore
+web/**/*.test.* export-ignore
+web/**/__tests__/ export-ignore

@@ -1,9 +1,8 @@
 //! The real readback expressions, with small host operands for their routing tests.
-pub const Site = struct { path: []const u8, source: []const u8, ordinal: usize, setup: []const u8, at: []const u8, out: []const u8 };
+pub const Site = struct { path: []const u8, ordinal: usize, setup: []const u8, at: []const u8, out: []const u8 };
 pub const sites = [_]Site{
     .{
         .path = "zig/src/families/flashnext/cuda_batch_head.zig",
-        .source = @embedFile("../src/families/flashnext/cuda_batch_head.zig"),
         .ordinal = 1,
         .setup = "const d = &rig.d; const vocab: usize = 17; const n: usize = 3; const lh = rig.dest(u16, vocab); const out = rig.src;",
         .at = "out + (n - 1) * vocab * 2",
@@ -11,7 +10,6 @@ pub const sites = [_]Site{
     },
     .{
         .path = "zig/src/families/flashnext/cuda_batch_head.zig",
-        .source = @embedFile("../src/families/flashnext/cuda_batch_head.zig"),
         .ordinal = 2,
         .setup = "const d = &rig.d; const vocab: usize = 17; const lh = rig.dest(u16, vocab); const s = .{ .logits = rig.src };",
         .at = "s.logits",
@@ -19,7 +17,6 @@ pub const sites = [_]Site{
     },
     .{
         .path = "zig/src/families/flashnext/cuda_learn_main.zig",
-        .source = @embedFile("../src/families/flashnext/cuda_learn_main.zig"),
         .ordinal = 1,
         .setup = "const d = &rig.d; const n: usize = 61; const out = rig.dest(u8, n); const ptr = rig.src;",
         .at = "ptr",
@@ -27,7 +24,6 @@ pub const sites = [_]Site{
     },
     .{
         .path = "zig/src/families/flashnext/cuda_mtp_draw.zig",
-        .source = @embedFile("../src/families/flashnext/cuda_mtp_draw.zig"),
         .ordinal = 1,
         .setup = "const st: cuda.Stream = .{ .d = &rig.d, .handle = null }; const dst = rig.dest(u8, 83); const src = rig.src;",
         .at = "src",
@@ -35,7 +31,6 @@ pub const sites = [_]Site{
     },
     .{
         .path = "zig/src/families/flashnext/cuda_mtp_ops.zig",
-        .source = @embedFile("../src/families/flashnext/cuda_mtp_ops.zig"),
         .ordinal = 1,
         .setup = "const d = &rig.d; const dst = rig.dest(u8, 83); const src = rig.src;",
         .at = "src",
@@ -43,7 +38,6 @@ pub const sites = [_]Site{
     },
     .{
         .path = "zig/src/families/flashnext/cuda_prompt.zig",
-        .source = @embedFile("../src/families/flashnext/cuda_prompt.zig"),
         .ordinal = 1,
         .setup = "const d = &rig.d; const vocab: usize = 17; const q = .{ .logits = rig.dest(u8, vocab * 2) }; const out = rig.src; const r: usize = 2;",
         .at = "out + r * vocab * 2",
@@ -51,7 +45,6 @@ pub const sites = [_]Site{
     },
     .{
         .path = "zig/src/families/flashnext/cuda_prompt_windows.zig",
-        .source = @embedFile("../src/families/flashnext/cuda_prompt_windows.zig"),
         .ordinal = 1,
         .setup = "const d = &rig.d; const vocab: usize = 17; const w = .{ .seq = .{ .logits = rig.dest(u8, vocab * 2) } }; const out = rig.src; const at: usize = 3;",
         .at = "out + (at - 1) * vocab * 2",
@@ -59,7 +52,6 @@ pub const sites = [_]Site{
     },
     .{
         .path = "zig/src/families/flashnext/cuda_train.zig",
-        .source = @embedFile("../src/families/flashnext/cuda_train.zig"),
         .ordinal = 1,
         .setup = "const d = &rig.d; const wide: usize = 35; var h: [wide]u16 = @splat(0xaaaa); const h_at = rig.src; const row: usize = 2;",
         .at = "h_at + row * wide * 2",
@@ -67,7 +59,6 @@ pub const sites = [_]Site{
     },
     .{
         .path = "zig/src/families/flashnext/cuda_train.zig",
-        .source = @embedFile("../src/families/flashnext/cuda_train.zig"),
         .ordinal = 2,
         .setup = "const d = &rig.d; const streams: usize = 4; var inj: [streams]u16 = @splat(0xaaaa); const kp = .{ .layers = [_]struct { mlp_hc: struct { inject: u64 } }{.{ .mlp_hc = .{ .inject = rig.src } }} }; const l: usize = 1; const row: usize = 2;",
         .at = "kp.layers[l - 1].mlp_hc.inject + row * streams * 2",
@@ -75,7 +66,6 @@ pub const sites = [_]Site{
     },
     .{
         .path = "zig/src/families/gemma4/cuda_assistant.zig",
-        .source = @embedFile("../src/families/gemma4/cuda_assistant.zig"),
         .ordinal = 1,
         .setup = "const Pick = cuda.tree_round.Pick; const max_items: usize = 32; const steps: usize = 3; var picks: [6 * max_items]Pick = undefined; @memset(std.mem.asBytes(&picks), 0xaa); const x = .{ .d = &rig.d, .x = .{ .picks = rig.src } };",
         .at = "x.x.picks",
@@ -83,7 +73,6 @@ pub const sites = [_]Site{
     },
     .{
         .path = "zig/src/families/gemma4/cuda_backend.zig",
-        .source = @embedFile("../src/families/gemma4/cuda_backend.zig"),
         .ordinal = 1,
         .setup = "const cfg = struct { const vocab: usize = 17; }; const row = rig.dest(u16, cfg.vocab); const src = rig.src; const r: usize = 2; const x = .{ .d = &rig.d };",
         .at = "src + r * cfg.vocab * 2",
@@ -91,7 +80,6 @@ pub const sites = [_]Site{
     },
     .{
         .path = "zig/src/families/gemma4/cuda_dflash.zig",
-        .source = @embedFile("../src/families/gemma4/cuda_dflash.zig"),
         .ordinal = 1,
         .setup = "const Pick = cuda.tree_round.Pick; const n: usize = 2; const width: usize = 3; var picks: [128]Pick = undefined; @memset(std.mem.asBytes(&picks), 0xaa); const x = .{ .d = &rig.d, .x = .{ .picks = rig.src } };",
         .at = "x.x.picks",
@@ -99,7 +87,6 @@ pub const sites = [_]Site{
     },
     .{
         .path = "zig/src/families/glm/cuda_engine_pick.zig",
-        .source = @embedFile("../src/families/glm/cuda_engine_pick.zig"),
         .ordinal = 1,
         .setup = "const world: usize = 3; const bytes: usize = 2 * 16; var all: [16][4]u32 = @splat(@splat(0xaaaaaaaa)); const e = .{ .d = &rig.d, .pairs = .{ .ptr = rig.src } };",
         .at = "e.pairs.ptr",
@@ -107,7 +94,6 @@ pub const sites = [_]Site{
     },
     .{
         .path = "zig/src/families/glm/cuda_engine_pick.zig",
-        .source = @embedFile("../src/families/glm/cuda_engine_pick.zig"),
         .ordinal = 2,
         .setup = "const world: usize = 3; const pair_bytes: usize = 16; var all: [16][4]u32 = @splat(@splat(0xaaaaaaaa)); const e = .{ .d = &rig.d, .pairs = .{ .ptr = rig.src } };",
         .at = "e.pairs.ptr",
@@ -115,7 +101,6 @@ pub const sites = [_]Site{
     },
     .{
         .path = "zig/src/families/glm/cuda_structured.zig",
-        .source = @embedFile("../src/families/glm/cuda_structured.zig"),
         .ordinal = 1,
         .setup = "var pick: [2]u32 = @splat(0xaaaaaaaa); const e = .{ .d = &rig.d, .pairs = .{ .ptr = rig.src } };",
         .at = "e.pairs.ptr",
@@ -123,7 +108,6 @@ pub const sites = [_]Site{
     },
     .{
         .path = "zig/src/families/glm/cuda_tile.zig",
-        .source = @embedFile("../src/families/glm/cuda_tile.zig"),
         .ordinal = 1,
         .setup = "const d = &rig.d; const n: usize = 3; const k: usize = 7; const host = .{ .items = rig.dest(u16, n * k) }; const ptr = rig.src;",
         .at = "ptr",
@@ -131,7 +115,6 @@ pub const sites = [_]Site{
     },
     .{
         .path = "zig/src/families/glm/cuda_vision.zig",
-        .source = @embedFile("../src/families/glm/cuda_vision.zig"),
         .ordinal = 1,
         .setup = "const n: usize = 27; const i: usize = 1; const dst = rig.dest(f32, n * 3); const x32 = rig.src; const t = .{ .d = &rig.d };",
         .at = "x32",
@@ -139,7 +122,6 @@ pub const sites = [_]Site{
     },
     .{
         .path = "zig/src/families/glm/dflash_block.zig",
-        .source = @embedFile("../src/families/glm/dflash_block.zig"),
         .ordinal = 1,
         .setup = "const e = .{ .d = &rig.d }; const dst = rig.dest(u8, 87); const src = rig.src;",
         .at = "src",
@@ -147,7 +129,6 @@ pub const sites = [_]Site{
     },
     .{
         .path = "zig/src/families/h3/cuda_packing.zig",
-        .source = @embedFile("../src/families/h3/cuda_packing.zig"),
         .ordinal = 1,
         .setup = "const m = .{ .driver = rig.d }; const slots = rig.dest(i32, 7); const in = .{ .slot = rig.src }; const p = .{ .input = [_]usize{ 0, 0, 0, 0, 0, 28 } };",
         .at = "in.slot",
@@ -155,7 +136,6 @@ pub const sites = [_]Site{
     },
     .{
         .path = "zig/src/families/h3/cuda_packing.zig",
-        .source = @embedFile("../src/families/h3/cuda_packing.zig"),
         .ordinal = 2,
         .setup = "const m = .{ .driver = rig.d }; const sizes = rig.dest(i32, 3); const in = .{ .sizes = rig.src }; const p = .{ .input = [_]usize{ 0, 0, 0, 0, 0, 0, 12 } };",
         .at = "in.sizes",
@@ -163,7 +143,6 @@ pub const sites = [_]Site{
     },
     .{
         .path = "zig/src/families/h3/cuda_packing.zig",
-        .source = @embedFile("../src/families/h3/cuda_packing.zig"),
         .ordinal = 3,
         .setup = "const m = .{ .driver = rig.d }; const lines = rig.dest(i32, 7); const in = .{ .line = rig.src }; const p = .{ .input = [_]usize{ 0, 0, 28 } };",
         .at = "in.line",
@@ -171,7 +150,6 @@ pub const sites = [_]Site{
     },
     .{
         .path = "zig/src/families/lfm2/vision.zig",
-        .source = @embedFile("../src/families/lfm2/vision.zig"),
         .ordinal = 1,
         .setup = "const d = &rig.d; const table = rig.dest(u16, 37); const w = .{ .position = rig.src };",
         .at = "w.position",
@@ -179,7 +157,6 @@ pub const sites = [_]Site{
     },
     .{
         .path = "zig/src/families/minimax_m3/cuda_dump_main.zig",
-        .source = @embedFile("../src/families/minimax_m3/cuda_dump_main.zig"),
         .ordinal = 1,
         .setup = "const self = .{ .d = &rig.d }; const bytes = rig.dest(u8, 113); const resid = rig.src;",
         .at = "resid",
@@ -187,7 +164,6 @@ pub const sites = [_]Site{
     },
     .{
         .path = "zig/src/families/minimax_m3/cuda_dump_main.zig",
-        .source = @embedFile("../src/families/minimax_m3/cuda_dump_main.zig"),
         .ordinal = 2,
         .setup = "const driver = rig.d; const logits = rig.dest(u8, 97); const b = .{ .logits = rig.src };",
         .at = "b.logits",
@@ -195,7 +171,6 @@ pub const sites = [_]Site{
     },
     .{
         .path = "zig/src/families/minimax_m3/cuda_dump_main.zig",
-        .source = @embedFile("../src/families/minimax_m3/cuda_dump_main.zig"),
         .ordinal = 3,
         .setup = "const driver = &rig.d; const start: usize = 2; const nv: usize = 17; const n: usize = 3; const all = rig.dest(u8, 7 * nv * 2); const b = .{ .logits = rig.src };",
         .at = "b.logits",
@@ -203,7 +178,6 @@ pub const sites = [_]Site{
     },
     .{
         .path = "zig/src/families/qwen3_5/cuda_train.zig",
-        .source = @embedFile("../src/families/qwen3_5/cuda_train.zig"),
         .ordinal = 1,
         .setup = "const d = &rig.d; const out = rig.dest(f32, 19); const raw = rig.dest(u16, out.len); const l: usize = 0; const t = .{ .e = .{ .layers = [_]struct { post_norm: u64 }{.{ .post_norm = rig.src }} } };",
         .at = "t.e.layers[l].post_norm",
@@ -211,7 +185,6 @@ pub const sites = [_]Site{
     },
     .{
         .path = "zig/src/families/qwen3_5/cuda_train.zig",
-        .source = @embedFile("../src/families/qwen3_5/cuda_train.zig"),
         .ordinal = 2,
         .setup = "const d = &rig.d; const t = .{ .resid = rig.dest(u16, 19), .g = .{ .hidden = @as(usize, 19) } }; const at = rig.src; const row: usize = 2;",
         .at = "at + row * t.g.hidden * 2",
@@ -219,7 +192,6 @@ pub const sites = [_]Site{
     },
     .{
         .path = "zig/src/families/qwen3_5/cuda_train_load.zig",
-        .source = @embedFile("../src/families/qwen3_5/cuda_train_load.zig"),
         .ordinal = 1,
         .setup = "const d = &rig.d; const n: usize = 19; const raw = rig.dest(u16, n); const ptr = rig.src;",
         .at = "ptr",
@@ -227,7 +199,6 @@ pub const sites = [_]Site{
     },
     .{
         .path = "zig/tests/bolt_vision_main.zig",
-        .source = @embedFile("../tests/bolt_vision_main.zig"),
         .ordinal = 1,
         .setup = "const d = &rig.d; const out = rig.dest(u8, 93); const src = rig.src;",
         .at = "src",
@@ -235,7 +206,6 @@ pub const sites = [_]Site{
     },
     .{
         .path = "zig/tests/cuda/experts_rows_tests.zig",
-        .source = @embedFile("../tests/cuda/experts_rows_tests.zig"),
         .ordinal = 1,
         .setup = "const r = .{ .gpu = .{ .d = &rig.d } }; const n: usize = 77; const out = rig.dest(u8, n); const ptr = rig.src;",
         .at = "ptr",
@@ -243,7 +213,6 @@ pub const sites = [_]Site{
     },
     .{
         .path = "zig/tests/cuda/flashnext_window_tests.zig",
-        .source = @embedFile("../tests/cuda/flashnext_window_tests.zig"),
         .ordinal = 1,
         .setup = "const e = .{ .driver = &rig.d }; const rows = rig.dest(u8, 102); const draft = .{ .logits = .{ .ptr = rig.src } };",
         .at = "draft.logits.ptr",
@@ -251,7 +220,6 @@ pub const sites = [_]Site{
     },
     .{
         .path = "zig/tests/cuda/flashnext_windows_tests.zig",
-        .source = @embedFile("../tests/cuda/flashnext_windows_tests.zig"),
         .ordinal = 1,
         .setup = "const e = .{ .driver = &rig.d }; const i: usize = 0; const w: usize = 3; const row_bytes: usize = 34; const row0: usize = 2; const alone = .{ .drafts = [_]struct { logits: struct { ptr: u64 }, streams: struct { ptr: u64 } }{.{ .logits = .{ .ptr = rig.src }, .streams = .{ .ptr = rig.src } }} }; const want_logits = rig.dest(u8, 7 * row_bytes);",
         .at = "alone.drafts[i].logits.ptr",
@@ -259,7 +227,6 @@ pub const sites = [_]Site{
     },
     .{
         .path = "zig/tests/cuda/flashnext_windows_tests.zig",
-        .source = @embedFile("../tests/cuda/flashnext_windows_tests.zig"),
         .ordinal = 2,
         .setup = "const e = .{ .driver = &rig.d }; const i: usize = 0; const w: usize = 3; const hidden: usize = 26; const row0: usize = 2; const alone = .{ .drafts = [_]struct { logits: struct { ptr: u64 }, streams: struct { ptr: u64 } }{.{ .logits = .{ .ptr = rig.src }, .streams = .{ .ptr = rig.src } }} }; const want_hidden = rig.dest(u8, 7 * hidden);",
         .at = "alone.drafts[i].streams.ptr",
@@ -267,7 +234,6 @@ pub const sites = [_]Site{
     },
     .{
         .path = "zig/tests/cuda/flashnext_windows_tests.zig",
-        .source = @embedFile("../tests/cuda/flashnext_windows_tests.zig"),
         .ordinal = 3,
         .setup = "const e = .{ .driver = &rig.d }; const i: usize = 0; const w: usize = 3; const row_bytes: usize = 34; const got = rig.dest(u8, 102); const together = .{ .drafts = [_]struct { logits: struct { ptr: u64 } }{.{ .logits = .{ .ptr = rig.src } }} };",
         .at = "together.drafts[i].logits.ptr",
@@ -275,7 +241,6 @@ pub const sites = [_]Site{
     },
     .{
         .path = "zig/tests/cuda/flashnext_windows_tests.zig",
-        .source = @embedFile("../tests/cuda/flashnext_windows_tests.zig"),
         .ordinal = 4,
         .setup = "const e = .{ .driver = &rig.d }; const i: usize = 0; const w: usize = 3; const hidden: usize = 26; const got = rig.dest(u8, 102); const together = .{ .drafts = [_]struct { streams: struct { ptr: u64 } }{.{ .streams = .{ .ptr = rig.src } }} };",
         .at = "together.drafts[i].streams.ptr",
@@ -283,7 +248,6 @@ pub const sites = [_]Site{
     },
     .{
         .path = "zig/tests/cuda/fn_pocket_tests.zig",
-        .source = @embedFile("../tests/cuda/fn_pocket_tests.zig"),
         .ordinal = 1,
         .setup = "const r = .{ .gpu = .{ .d = &rig.d } }; const n: usize = 77; const out = rig.dest(u8, n); const ptr = rig.src;",
         .at = "ptr",
@@ -291,7 +255,6 @@ pub const sites = [_]Site{
     },
     .{
         .path = "zig/tests/cuda/gemma4_e4b_force.zig",
-        .source = @embedFile("../tests/cuda/gemma4_e4b_force.zig"),
         .ordinal = 1,
         .setup = "const m = .{ .d = &rig.d, .s = .{ .logits = rig.src } }; const row: usize = 2; const vocab: usize = 17; const bf = rig.dest(u16, vocab);",
         .at = "m.s.logits + row * vocab * 2",
@@ -299,7 +262,6 @@ pub const sites = [_]Site{
     },
     .{
         .path = "zig/tests/cuda/gemma4_pages_tests.zig",
-        .source = @embedFile("../tests/cuda/gemma4_pages_tests.zig"),
         .ordinal = 1,
         .setup = "const gb = .{ .d = &rig.d }; const logits = rig.dest(u8, 102); const l = .{ .last = rig.src };",
         .at = "l.last",
@@ -307,7 +269,6 @@ pub const sites = [_]Site{
     },
     .{
         .path = "zig/tests/cuda/gemma4_states_tests.zig",
-        .source = @embedFile("../tests/cuda/gemma4_states_tests.zig"),
         .ordinal = 1,
         .setup = "const gb = .{ .d = &rig.d }; const logits = rig.dest(u8, 102); const l = .{ .last = rig.src };",
         .at = "l.last",
@@ -315,7 +276,6 @@ pub const sites = [_]Site{
     },
     .{
         .path = "zig/tests/cuda/glm_lanes_tests.zig",
-        .source = @embedFile("../tests/cuda/glm_lanes_tests.zig"),
         .ordinal = 1,
         .setup = "const gpu = .{ .d = &rig.d }; const V: usize = 17; const rows: usize = 3; const row0: usize = 2; const mine = rig.dest(u16, rows * V); const S = struct { logits: u64 }; const e = .{ .bs = @as(?S, .{ .logits = rig.src }) };",
         .at = "e.bs.?.logits + row0 * V * 2",
@@ -323,7 +283,6 @@ pub const sites = [_]Site{
     },
     .{
         .path = "zig/tests/cuda/glm_lanes_tests.zig",
-        .source = @embedFile("../tests/cuda/glm_lanes_tests.zig"),
         .ordinal = 2,
         .setup = "const gpu = .{ .d = &rig.d }; const V: usize = 17; const rows: usize = 3; const lone = rig.dest(u16, rows * V); const e = .{ .bd = .{ .logits = rig.src } };",
         .at = "e.bd.logits",
@@ -331,7 +290,6 @@ pub const sites = [_]Site{
     },
     .{
         .path = "zig/tests/cuda/glm_paged_tests.zig",
-        .source = @embedFile("../tests/cuda/glm_paged_tests.zig"),
         .ordinal = 1,
         .setup = "const gpu = .{ .d = &rig.d }; const V: usize = 17; const j: usize = 0; const mine = rig.dest(u16, 4 * V); const twin = rig.dest(u16, 4 * V); const e = .{ .bp = .{ .logits = rig.src } };",
         .at = "e.bp.logits",
@@ -339,7 +297,6 @@ pub const sites = [_]Site{
     },
     .{
         .path = "zig/tests/cuda/glm_paged_tests.zig",
-        .source = @embedFile("../tests/cuda/glm_paged_tests.zig"),
         .ordinal = 2,
         .setup = "const gpu = .{ .d = &rig.d }; const V: usize = 17; const rows: usize = 3; const j: usize = 1; const mine = rig.dest(u16, 4 * V); const twin = rig.dest(u16, 4 * V); const e = .{ .bd = .{ .logits = rig.src } };",
         .at = "e.bd.logits",
@@ -347,7 +304,6 @@ pub const sites = [_]Site{
     },
     .{
         .path = "zig/tests/cuda/glm_solo_tests.zig",
-        .source = @embedFile("../tests/cuda/glm_solo_tests.zig"),
         .ordinal = 1,
         .setup = "const gpu = .{ .d = &rig.d }; const V: usize = 17; const win = .{ .len = @as(usize, 3) }; const twin: usize = 1; const logits = [_][]u16{ rig.dest(u16, win.len * V), rig.dest(u16, win.len * V) }; const e = .{ .bd = .{ .logits = rig.src } };",
         .at = "e.bd.logits",
@@ -355,7 +311,6 @@ pub const sites = [_]Site{
     },
     .{
         .path = "zig/tests/cuda/glm_split_tests.zig",
-        .source = @embedFile("../tests/cuda/glm_split_tests.zig"),
         .ordinal = 1,
         .setup = "const gpu = .{ .d = &rig.d }; const V: usize = 17; const win = .{ .len = @as(usize, 3) }; const twin: usize = 1; const logits = [_][]u16{ rig.dest(u16, win.len * V), rig.dest(u16, win.len * V) }; const e = .{ .bd = .{ .logits = rig.src } };",
         .at = "e.bd.logits",
@@ -363,7 +318,6 @@ pub const sites = [_]Site{
     },
     .{
         .path = "zig/tests/cuda/glm_cap_tests.zig",
-        .source = @embedFile("../tests/cuda/glm_cap_tests.zig"),
         .ordinal = 1,
         .setup = "const gpu = .{ .d = &rig.d }; const V: usize = 17; const win = .{ .len = @as(usize, 3) }; const twin: usize = 1; const logits = [_][]u16{ rig.dest(u16, win.len * V), rig.dest(u16, win.len * V) }; const e = .{ .bd = .{ .logits = rig.src } };",
         .at = "e.bd.logits",
@@ -371,7 +325,6 @@ pub const sites = [_]Site{
     },
     .{
         .path = "zig/tests/cuda/glm_tap_tests.zig",
-        .source = @embedFile("../tests/cuda/glm_tap_tests.zig"),
         .ordinal = 1,
         .setup = "const gpu = .{ .d = &rig.d }; const n: usize = 3; const TAP_ROW: usize = 28; const lo: usize = 2; const host = rig.dest(u8, n * TAP_ROW); const dr = .{ .taps_prefill = rig.src };",
         .at = "dr.taps_prefill + lo * TAP_ROW",
@@ -379,7 +332,6 @@ pub const sites = [_]Site{
     },
     .{
         .path = "zig/tests/cuda/glue_rig.zig",
-        .source = @embedFile("../tests/cuda/glue_rig.zig"),
         .ordinal = 1,
         .setup = "const r = .{ .gpu = .{ .d = &rig.d } }; const T = f32; const want = rig.dest(T, 19); const got = rig.dest(T, want.len); const ptr = rig.src;",
         .at = "ptr",
@@ -387,7 +339,6 @@ pub const sites = [_]Site{
     },
     .{
         .path = "zig/tests/cuda/glue_rig.zig",
-        .source = @embedFile("../tests/cuda/glue_rig.zig"),
         .ordinal = 2,
         .setup = "const r = .{ .gpu = .{ .d = &rig.d } }; const T = u16; const n: usize = 37; const out = rig.dest(T, n); const ptr = rig.src;",
         .at = "ptr",
@@ -395,7 +346,6 @@ pub const sites = [_]Site{
     },
     .{
         .path = "zig/tests/cuda/kolibri_pages_tests.zig",
-        .source = @embedFile("../tests/cuda/kolibri_pages_tests.zig"),
         .ordinal = 1,
         .setup = "const kb = .{ .d = &rig.d }; const logits = rig.dest(u8, 102); const l = .{ .last = rig.src };",
         .at = "l.last",
@@ -403,7 +353,6 @@ pub const sites = [_]Site{
     },
     .{
         .path = "zig/tests/cuda/lfm2_kernel_tests.zig",
-        .source = @embedFile("../tests/cuda/lfm2_kernel_tests.zig"),
         .ordinal = 1,
         .setup = "const r = .{ .gpu = .{ .d = &rig.d } }; const T = f32; const want = rig.dest(T, 19); const got = rig.dest(T, want.len); const ptr = rig.src;",
         .at = "ptr",
@@ -411,7 +360,6 @@ pub const sites = [_]Site{
     },
     .{
         .path = "zig/tests/cuda/lfm2_vision_tests.zig",
-        .source = @embedFile("../tests/cuda/lfm2_vision_tests.zig"),
         .ordinal = 1,
         .setup = "const r = .{ .gpu = .{ .d = &rig.d } }; const T = u16; const n: usize = 37; const out = rig.dest(T, n); const ptr = rig.src;",
         .at = "ptr",
@@ -419,7 +367,6 @@ pub const sites = [_]Site{
     },
     .{
         .path = "zig/tests/cuda/moe_live_tests.zig",
-        .source = @embedFile("../tests/cuda/moe_live_tests.zig"),
         .ordinal = 1,
         .setup = "const c = .{ .gpu = .{ .d = &rig.d } }; const out = rig.dest(u8, 77); const ptr = rig.src;",
         .at = "ptr",
@@ -427,7 +374,6 @@ pub const sites = [_]Site{
     },
     .{
         .path = "zig/tests/cuda/pocket_tests.zig",
-        .source = @embedFile("../tests/cuda/pocket_tests.zig"),
         .ordinal = 1,
         .setup = "const r = .{ .gpu = .{ .d = &rig.d } }; const n: usize = 77; const out = rig.dest(u8, n); const ptr = rig.src;",
         .at = "ptr",
@@ -435,7 +381,6 @@ pub const sites = [_]Site{
     },
     .{
         .path = "zig/tests/cuda/audio_check.zig",
-        .source = @embedFile("../tests/cuda/audio_check.zig"),
         .ordinal = 1,
         .setup = "const c = .{ .d = &rig.d }; const raw = rig.dest(u8, 46); const at = rig.src;",
         .at = "at",
@@ -443,7 +388,6 @@ pub const sites = [_]Site{
     },
     .{
         .path = "zig/tests/cuda/radio_tests.zig",
-        .source = @embedFile("../tests/cuda/radio_tests.zig"),
         .ordinal = 1,
         .setup = "const gpu = .{ .d = &rig.d }; const len: usize = 39; const raw = rig.dest(u16, len); const at = rig.src;",
         .at = "at",
@@ -451,7 +395,6 @@ pub const sites = [_]Site{
     },
     .{
         .path = "zig/tests/cuda/spark25_pages_tests.zig",
-        .source = @embedFile("../tests/cuda/spark25_pages_tests.zig"),
         .ordinal = 1,
         .setup = "const gb = .{ .d = &rig.d }; const logits = rig.dest(u8, 102); const l = .{ .last = rig.src };",
         .at = "l.last",
