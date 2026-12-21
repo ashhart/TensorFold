@@ -192,23 +192,47 @@ test "Metal launch map: Qwen4 Metal 4 NAX launches are M5-only and non-NAX launc
     try std.testing.expectEqual(@as(usize, 11), df_base_count);
 }
 
-test "Metal launch map: the opt-in EXL3 fast decode launches are mapped on M3 and M5" {
+test "Metal launch map: the 14 EXL3 fast decode launches are mapped on M3 and M5" {
+    const Want = struct { name: []const u8, threads: u32, tg: u32 };
+    const want = [_]Want{
+        .{ .name = "dsv41 exl3 fast decode tf_exl3_fast_decode_r1", .threads = 256, .tg = 2048 },
+        .{ .name = "dsv41 exl3 fast decode tf_exl3_fast_decode_r2", .threads = 256, .tg = 4096 },
+        .{ .name = "dsv41 exl3 fast decode tf_exl3_fast_decode_r4", .threads = 256, .tg = 8192 },
+        .{ .name = "dsv41 exl3 fast decode tf_exl3_fast_decode_out_r1", .threads = 512, .tg = 4096 },
+        .{ .name = "dsv41 exl3 fast decode tf_exl3_fast_decode_out_r2", .threads = 512, .tg = 8192 },
+        .{ .name = "dsv41 exl3 fast decode tf_exl3_fast_decode_out_r4", .threads = 512, .tg = 16384 },
+        .{ .name = "dsv41 exl3 fast decode plain_fp32 tf_exl3_fast_decode_r1", .threads = 256, .tg = 2048 },
+        .{ .name = "dsv41 exl3 fast decode plain_fp32 tf_exl3_fast_decode_r2", .threads = 256, .tg = 4096 },
+        .{ .name = "dsv41 exl3 fast decode plain_fp32 tf_exl3_fast_decode_r4", .threads = 256, .tg = 8192 },
+        .{ .name = "dsv41 exl3 fast decode plain_fp32 tf_exl3_fast_decode_r8", .threads = 256, .tg = 16384 },
+        .{ .name = "dsv41 exl3 fast decode plain_fp32 tf_exl3_fast_decode_out_r1", .threads = 512, .tg = 4096 },
+        .{ .name = "dsv41 exl3 fast decode plain_fp32 tf_exl3_fast_decode_out_r2", .threads = 512, .tg = 8192 },
+        .{ .name = "dsv41 exl3 fast decode plain_fp32 tf_exl3_fast_decode_out_r4", .threads = 512, .tg = 16384 },
+        .{ .name = "dsv41 exl3 fast decode plain_fp32 tf_exl3_fast_decode_out_r8", .threads = 512, .tg = 16384 },
+    };
+    var seen: [want.len]bool = @splat(false);
     var count: usize = 0;
     for (registry.all_metal) |d| {
         if (!std.mem.startsWith(u8, d.name, "dsv41 exl3 fast decode ")) continue;
         count += 1;
-        try launches.requireMapped(d);
-        const fused = std.mem.indexOf(u8, d.name, "decode_out_") != null;
-        try std.testing.expectEqual(@as(u32, if (fused) 512 else 256), d.threads);
-        try std.testing.expectEqual(@as(u32, if (fused) 512 else 256), d.reserved);
-        const rows: u32 = if (std.mem.endsWith(u8, d.name, "_r1")) 1 else if (std.mem.endsWith(u8, d.name, "_r2")) 2 else if (std.mem.endsWith(u8, d.name, "_r4")) 4 else 8;
-        const tg: u32 = if (fused and rows == 8) 16384 else rows * (if (fused) @as(u32, 4096) else 2048);
-        try std.testing.expectEqual(tg, d.tg_memory);
-        try std.testing.expect(d.offline);
-        try std.testing.expect(launches.supported(.{ .units = false }, d));
-        try std.testing.expect(launches.supported(.{ .units = true }, d));
+        var found = false;
+        for (want, 0..) |w, i| {
+            if (!std.mem.eql(u8, d.name, w.name)) continue;
+            try std.testing.expect(!seen[i]);
+            seen[i] = true;
+            try std.testing.expectEqual(w.threads, d.threads);
+            try std.testing.expectEqual(w.threads, d.reserved);
+            try std.testing.expectEqual(w.tg, d.tg_memory);
+            try launches.requireMapped(d);
+            try std.testing.expect(d.offline);
+            try std.testing.expect(launches.supported(.{ .units = false }, d));
+            try std.testing.expect(launches.supported(.{ .units = true }, d));
+            found = true;
+        }
+        try std.testing.expect(found);
     }
-    try std.testing.expectEqual(@as(usize, 8), count);
+    for (seen) |s| try std.testing.expect(s);
+    try std.testing.expectEqual(@as(usize, 14), count);
 }
 
 test "Metal launch map: all three EXL3 split stages are mapped on M3 and M5" {

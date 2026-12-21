@@ -377,11 +377,10 @@ fn checkCase(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, plain: 
     var ratio: f64 = 0;
     for (0..groups.len) |gi| {
         const got = f32s(plain_batch[gi].?);
-        const ref = f32s(twosum_batch[gi].?);
         for (0..rows * n) |i| {
             const bound = highamBound(k, fused, want[i], mag[i]);
-            const err = @abs(@as(f64, got[i]) - ref[i]);
-            try testing.expect(err < bound);
+            const err = @abs(@as(f64, got[i]) - want[i]);
+            try testing.expect(err <= bound);
             max_abs = @max(max_abs, err);
             higham = @max(higham, bound);
             ratio = @max(ratio, err / bound);

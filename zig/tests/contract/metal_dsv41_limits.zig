@@ -131,7 +131,8 @@ pub fn launchOf(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch,
     }
     if (std.mem.startsWith(u8, d.name, "dsv41 exl3 fast decode ")) {
         if (!assemble) return @as(Launch, undefined);
-        const text = if (std.mem.endsWith(u8, d.name, "_r8"))
+        const plain = std.mem.indexOf(u8, d.name, " plain_fp32 ") != null;
+        const text = if (plain)
             try std.fmt.allocPrint(a, "#define TF_FAST_DECODE_PLAIN_FP32 1\n{s}", .{sources.core_exl3_fast_decode})
         else
             sources.core_exl3_fast_decode;
