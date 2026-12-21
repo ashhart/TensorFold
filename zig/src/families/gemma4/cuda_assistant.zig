@@ -236,7 +236,7 @@ pub const Drafter = struct {
     pub fn projectMany(x: *Drafter, ls: []const Affine4, in: u64, xs: u64, outs: []const u64, rows: usize) !void {
         const A = cuda.qlinear.Affine4Kernels;
         if (ls.len < 2 or ls.len > A.segs_max or ls.len != outs.len) return error.ShapeMismatch;
-        if (x.k.affine.pdl) {
+        if (x.k.affine.pdl or x.k.affine.split != null) {
             var many: [A.segs_max]A.Out = undefined;
             for (ls, outs, many[0..ls.len]) |l, out, *v| v.* = .{ .q = l, .out = out };
             return x.k.affine.verifyManyRows(x.s, in, xs, many[0..ls.len], rows);

@@ -394,7 +394,7 @@ fn registered(gpu: check.Gpu, opt: @import("contract_shard.zig").Options, t0: *i
     defer situ_acts.destroy();
     var gemma_ops: @import("contract_gemma_ops.zig").Group = .{};
     defer gemma_ops.deinit();
-    try gemma_ops.init(gpu, s, &act_rows, &vit, &round_fns, mods[5]);
+    try gemma_ops.init(gpu, s, &act_rows, &vit, &round_fns, mods[5], &affine4);
     try gemma_ops.append(a, &kernels);
     var vit_g4 = try vit_g4_group.Group.init(gpu, s, &vit, mods[5]);
     defer vit_g4.deinit();

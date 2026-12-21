@@ -6,8 +6,24 @@ const solo_chunk = @import("lanes").solo_chunk;
 pub const limits: solo_chunk.Limits = .{ .busy = grid, .most = 4096, .grid = grid };
 const grid = @import("cuda_forward.zig").prompt_rows;
 
+/// Default solo prompt chunk rows for a GPU capability: 2048 on sm_120 (RTX 5090), 512 elsewhere.
+pub fn defaultRows(cap: u32) usize {
+    return if (cap == 120) 2048 else grid;
+}
+
 pub fn rows() !usize {
     return solo_chunk.rows("TF_GEMMA4_CHUNK_SOLO", limits);
+}
+
+/// Explicit TF_GEMMA4_CHUNK_SOLO wins (and is validated); unset or blank takes `defaultRows(cap)`.
+pub fn rowsFor(cap: u32) !usize {
+    return readFor(@import("sys").environment.rawText("TF_GEMMA4_CHUNK_SOLO"), cap);
+}
+
+pub fn readFor(raw: ?[]const u8, cap: u32) !usize {
+    const set = @import("sys").environment.parse("TF_GEMMA4_CHUNK_SOLO", raw) catch return error.BadChunkSolo;
+    if (set == null) return defaultRows(cap);
+    return solo_chunk.parse(raw, limits);
 }
 
 test "TF_GEMMA4_CHUNK_SOLO takes whole grid chunks up to 4096" {
@@ -42,4 +58,18 @@ test "TF_GEMMA4_CHUNK_SOLO keeps the old reader's verdict on every nonblank text
         try std.testing.expectEqual(@as(usize, 512), try solo_chunk.read(name, v, limits));
     }
     try std.testing.expectEqual(@as(usize, 512), try solo_chunk.read(name, null, limits));
+}
+
+test "sm_120 defaults solo prompt chunk to 2048 while preserving explicit TF_GEMMA4_CHUNK_SOLO overrides" {
+    try std.testing.expectEqual(@as(usize, 2048), defaultRows(120));
+    try std.testing.expectEqual(@as(usize, 512), defaultRows(121));
+    try std.testing.expectEqual(@as(usize, 512), defaultRows(89));
+    try std.testing.expectEqual(@as(usize, 512), defaultRows(80));
+    try std.testing.expectEqual(@as(usize, 2048), try readFor(null, 120));
+    try std.testing.expectEqual(@as(usize, 2048), try readFor("  ", 120));
+    try std.testing.expectEqual(@as(usize, 512), try readFor("512", 120));
+    try std.testing.expectEqual(@as(usize, 4096), try readFor("4096", 120));
+    try std.testing.expectEqual(@as(usize, 512), try readFor(null, 121));
+    try std.testing.expectEqual(@as(usize, 1024), try readFor("1024", 121));
+    try std.testing.expectError(error.BadChunkSolo, readFor("777", 120));
 }

@@ -3,6 +3,7 @@ pub const delta_slots_ref = @import("contract/delta_slots_ref.zig");
 pub const inkling2_attn_ref = @import("contract/inkling2_attn_ref.zig");
 pub const inkling2_attn_xpu = @import("contract/inkling2_attn_xpu.zig");
 pub const delta_slots_records = @import("contract/delta_slots_records.zig");
+pub const gemma_moe = @import("contract/gemma_moe.zig");
 pub const spec = @import("contract/contract.zig");
 pub const gates = @import("contract/gates.zig");
 /// A probe and its kernel published together: see contract/register.zig.
@@ -127,4 +128,8 @@ test {
     _ = @import("contract/text_pair.zig");
     _ = q27_stack_sums;
     _ = sym_int8_qsa;
+}
+
+test {
+    _ = gemma_moe;
 }

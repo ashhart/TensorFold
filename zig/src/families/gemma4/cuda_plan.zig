@@ -29,6 +29,25 @@ pub const Linear = struct {
     }
 };
 
+/// A 3D stacked expert linear as MLX stores it: `[count, n, k * bits / 32]` words and `[count, n, k / group]` tables.
+pub const Experts = struct {
+    count: usize,
+    n: usize,
+    k: usize,
+    width: Width,
+
+    pub fn check(e: Experts, ck: anytype, name: []const u8) !void {
+        var buf: [192]u8 = undefined;
+        if (e.k % e.width.group != 0 or e.k * e.width.bits % 32 != 0) return error.BadGemmaWeight;
+        _ = try ck.expect(try std.fmt.bufPrint(&buf, "{s}.weight", .{name}), .u32, &.{ e.count, e.n, e.k * e.width.bits / 32 });
+        _ = try ck.expect(try std.fmt.bufPrint(&buf, "{s}.scales", .{name}), .bf16, &.{ e.count, e.n, e.k / e.width.group });
+        _ = try ck.expect(try std.fmt.bufPrint(&buf, "{s}.biases", .{name}), .bf16, &.{ e.count, e.n, e.k / e.width.group });
+    }
+};
+
+/// A layer's parallel MoE block (26B-A4B): router projection and 3D switch_glu expert weights.
+pub const Moe = struct { router: Linear, gate: Experts, up: Experts, down: Experts };
+
 /// A layer's per-layer input pair (E-series): the gate from the hidden state, and the projection back to it.
 pub const LayerInput = struct { gate: Linear, project: Linear };
 
@@ -44,6 +63,7 @@ pub const Layer = struct {
     v: ?Linear,
     head_dim: usize,
     layer_input: ?LayerInput,
+    moe: ?Moe = null,
     /// The layer whose cache this one reads (itself when it owns one).
     owner: usize,
 };
@@ -75,6 +95,12 @@ pub fn layer(c: cfg.Config, index: usize) Layer {
         .layer_input = if (g.layer_input == 0) null else .{
             .gate = .{ .n = g.layer_input, .k = g.hidden, .width = ws.layer_gate[index] },
             .project = .{ .n = g.hidden, .k = g.layer_input, .width = ws.layer_project[index] },
+        },
+        .moe = if (!g.isMoe()) null else .{
+            .router = .{ .n = g.num_experts, .k = g.hidden, .width = ws.router[index] },
+            .gate = .{ .count = g.num_experts, .n = g.moe_intermediate, .k = g.hidden, .width = ws.expert_gate[index] },
+            .up = .{ .count = g.num_experts, .n = g.moe_intermediate, .k = g.hidden, .width = ws.expert_up[index] },
+            .down = .{ .count = g.num_experts, .n = g.hidden, .k = g.moe_intermediate, .width = ws.expert_down[index] },
         },
         .owner = cfg.cacheOwner(index, g.cacheLayers()).?,
     };
@@ -132,6 +158,16 @@ fn checkLayer(l: Layer, ck: anytype, p: []const u8, hidden: usize) !void {
         try li.project.check(ck, try std.fmt.bufPrint(&buf, "{s}per_layer_projection", .{p}));
         try vector(ck, "{s}post_per_layer_input_norm.weight", .{p}, hidden);
     }
+    if (l.moe) |moe| {
+        try moe.router.check(ck, try std.fmt.bufPrint(&buf, "{s}router.proj", .{p}));
+        try vector(ck, "{s}router.scale", .{p}, hidden);
+        try vector(ck, "{s}router.per_expert_scale", .{p}, moe.gate.count);
+        try moe.gate.check(ck, try std.fmt.bufPrint(&buf, "{s}experts.switch_glu.gate_proj", .{p}));
+        try moe.up.check(ck, try std.fmt.bufPrint(&buf, "{s}experts.switch_glu.up_proj", .{p}));
+        try moe.down.check(ck, try std.fmt.bufPrint(&buf, "{s}experts.switch_glu.down_proj", .{p}));
+        inline for (.{ "pre_feedforward_layernorm_2", "post_feedforward_layernorm_1", "post_feedforward_layernorm_2" }) |t|
+            try vector(ck, "{s}" ++ t ++ ".weight", .{p}, hidden);
+    }
 }
 
 const DType = enum { u32, bf16 };
@@ -139,7 +175,7 @@ const DType = enum { u32, bf16 };
 /// A checkpoint as `check` sees it: tensors by name, the names asked for and the prefixes skipped.
 const Fake = struct {
     arena: std.heap.ArenaAllocator = .init(std.testing.allocator),
-    tensors: std.StringHashMapUnmanaged(struct { DType, [2]usize, usize }) = .empty,
+    tensors: std.StringHashMapUnmanaged(struct { DType, [3]usize, usize }) = .empty,
     asked: std.ArrayList([]const u8) = .empty,
     skipped: std.ArrayList([]const u8) = .empty,
 
@@ -149,7 +185,7 @@ const Fake = struct {
 
     fn put(f: *Fake, comptime fmt: []const u8, args: anytype, dtype: DType, shape: []const usize) !void {
         const a = f.arena.allocator();
-        var s: [2]usize = .{ 0, 0 };
+        var s: [3]usize = .{ 0, 0, 0 };
         @memcpy(s[0..shape.len], shape);
         try f.tensors.put(a, try std.fmt.allocPrint(a, fmt, args), .{ dtype, s, shape.len });
     }
@@ -315,8 +351,23 @@ test "the dense geometries plan no per-layer input and no v_proj on global layer
         try std.testing.expect(model(c).layer_table == null and model(c).model_project == null);
         for (0..g.layers) |i| {
             const l = layer(c, i);
-            try std.testing.expect(l.layer_input == null and l.k != null and l.owner == i);
+            try std.testing.expect(l.layer_input == null and l.moe == null and l.k != null and l.owner == i);
             try std.testing.expectEqual(!cfg.global(i), l.v != null);
         }
+    }
+}
+
+test "the 26B-A4B MoE plan: 30 layers, 128 experts, 8-bit router and global layers without v_proj" {
+    const c = try cfg.parse(std.testing.allocator, @embedFile("fixtures/config_26b_a4b.json"));
+    try std.testing.expectEqual(Linear{ .n = 262144, .k = 2816, .width = cfg.widths.fast }, model(c).embed);
+    for (0..30) |i| {
+        const l = layer(c, i);
+        try std.testing.expect(l.layer_input == null and l.k != null and l.owner == i);
+        try std.testing.expectEqual(!cfg.global(i), l.v != null);
+        const moe = l.moe.?;
+        try std.testing.expectEqual(Linear{ .n = 128, .k = 2816, .width = .{ .bits = 8, .group = 64 } }, moe.router);
+        try std.testing.expectEqual(Experts{ .count = 128, .n = 704, .k = 2816, .width = cfg.widths.fast }, moe.gate);
+        try std.testing.expectEqual(Experts{ .count = 128, .n = 704, .k = 2816, .width = cfg.widths.fast }, moe.up);
+        try std.testing.expectEqual(Experts{ .count = 128, .n = 2816, .k = 704, .width = cfg.widths.fast }, moe.down);
     }
 }
