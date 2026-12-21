@@ -13,6 +13,7 @@ from bench_trace_slo import IDENTITY_FIELDS, identity, schedule, summarize, thre
 from bulk_json import MAX_DEPTH, digest, dumps, loads
 
 _MAX_JSON_DEPTH = min(MAX_DEPTH, 128)
+_HEX64 = re.compile(r"[0-9a-f]{64}")
 
 
 def _scan_json_depth(raw_text: str, max_level: int = _MAX_JSON_DEPTH) -> None:
@@ -45,6 +46,10 @@ def _finite_nonneg(value):
         return math.isfinite(value) and value >= 0
     except OverflowError:
         return False
+
+
+def _is_sha256(value):
+    return isinstance(value, str) and _HEX64.fullmatch(value) is not None
 
 
 def _same_typed(left, right):
@@ -155,7 +160,7 @@ def verify(value):
         raise ValueError("invalid SLO declaration")
     thresholds(limits["ttft_ms"], limits["tpot_ms"], limits["e2e_ms"])
     for field in ("input_sha256", "workload_sha256"):
-        if not isinstance(value.get(field), str) or not re.fullmatch(r"[0-9a-f]{64}", value[field]):
+        if not _is_sha256(value.get(field)):
             raise ValueError("invalid workload fingerprint")
     if value["workload_sha256"] != workload_key(value["input_sha256"], offsets, config):
         raise ValueError("workload fingerprint mismatch")
@@ -179,23 +184,54 @@ def verify(value):
         raise ValueError("summary does not match retained observations")
 
 
-def compare(before, after, require_tokens=False):
-    if type(require_tokens) is not bool:
-        raise ValueError("require_tokens must be a boolean")
+def _successful_reply(row):
+    return (row["complete"] is True and "error" in row and row["error"] is None
+            and row.get("completion") in ("finished", "truncated"))
+
+
+def _reply_evidence(row):
+    if not _successful_reply(row):
+        return None
+    output, tools, tool_hash = (row.get(k) for k in ("output_sha256", "tool_calls", "tool_sha256"))
+    reasons = row.get("finish_reasons")
+    if not _is_sha256(output) or type(tools) is not int or tools < 0:
+        return None
+    if (tools > 0 and not _is_sha256(tool_hash)) or (tools == 0 and tool_hash is not None):
+        return None
+    if not isinstance(reasons, list) or len(reasons) != 1:
+        return None
+    reason = reasons[0]
+    if reason not in ("stop", "length", "tool_calls", "function_call"):
+        return None
+    if reason in ("tool_calls", "function_call") and tools == 0:
+        return None
+    if (reason == "length") != (row["completion"] == "truncated"):
+        return None
+    return output, tools, tool_hash, reason
+
+
+def compare(before, after, require_tokens=False, *, expected_workload_sha256=None, require_reply=False):
+    if type(require_tokens) is not bool or type(require_reply) is not bool:
+        raise ValueError("require_tokens and require_reply must be booleans")
+    if expected_workload_sha256 is not None and not _is_sha256(expected_workload_sha256):
+        raise ValueError("invalid expected workload fingerprint")
     verify(before)
     verify(after)
     if before["workload_sha256"] != after["workload_sha256"]:
         raise ValueError("workload, arrival, limits or measurement client changed")
+    if expected_workload_sha256 is not None and before["workload_sha256"] != expected_workload_sha256:
+        raise ValueError("receipts do not match expected workload")
     if any(before["identity"][k] != after["identity"][k] for k in IDENTITY_FIELDS):
         raise ValueError("checkpoint, tokenizer, template, precision, hardware or rank count changed")
     if before["summary"]["interrupted"] or after["summary"]["interrupted"]:
         raise ValueError("an interrupted run cannot qualify a comparison")
     equality = {"equal": 0, "different": 0, "unverified": 0}
+    reply_equality = equality.copy()
     for left, right in zip(before["rows"], after["rows"]):
         hashes = [left.get("token_sha256"), right.get("token_sha256")]
-        verified = all(isinstance(h, str) and re.fullmatch(r"[0-9a-f]{64}", h) for h in hashes)
-        verified &= all(r.get("complete") is True and r.get("error") is None
-                        and type(r.get("tokens")) is int and r["tokens"] > 0 for r in (left, right))
+        verified = all(_is_sha256(h) for h in hashes)
+        verified &= all(_successful_reply(r) and type(r.get("tokens")) is int and r["tokens"] > 0
+                        for r in (left, right))
         if not verified:
             equality["unverified"] += 1
         elif hashes[0] != hashes[1]:
@@ -204,9 +240,16 @@ def compare(before, after, require_tokens=False):
             equality["unverified"] += 1
         else:
             equality["equal"] += 1
-    exact = equality["equal"] == len(before["rows"]) and equality["equal"] > 0
+        a, b = _reply_evidence(left), _reply_evidence(right)
+        if a is None or b is None:
+            reply_equality["unverified"] += 1
+        else:
+            reply_equality["equal" if a == b else "different"] += 1
+    exact = equality["equal"] == len(before["rows"])
     if require_tokens and not exact:
         raise ValueError("token-equality gate failed or lacked complete evidence")
+    if require_reply and (not exact or reply_equality["equal"] != len(before["rows"])):
+        raise ValueError("reply-equality gate failed or lacked complete evidence")
     metrics = {}
     for name in ("request_goodput_per_s", "token_goodput_per_s", "completed_tokens_per_s", "slo_fraction"):
         a, b = before["summary"][name], after["summary"][name]
@@ -220,11 +263,17 @@ def compare(before, after, require_tokens=False):
         if ratio is not None and not math.isfinite(ratio):
             raise ValueError("non-finite metric ratio")
         metrics[name] = {"baseline": a, "candidate": b, "ratio": ratio}
-    return {"schema": "tensorfold.trace_comparison.v1", "workload_sha256": before["workload_sha256"],
-            "identity_evidence": "matched_user_declarations_not_hardware_or_quality_attestation",
-            "token_equality": equality, "all_tokens_equal": exact, "metrics": metrics,
-            "limitations": ["one run pair is not statistical significance", "token equality is not semantic correctness",
-                            "TPOT uses semantic event arrivals and reported token counts; not individual token timings"]}
+    result = {"schema": "tensorfold.trace_comparison.v1", "workload_sha256": before["workload_sha256"],
+              "identity_evidence": "matched_user_declarations_not_hardware_or_quality_attestation",
+              "token_equality": equality, "all_tokens_equal": exact, "reply_equality": reply_equality,
+              "metrics": metrics,
+              "limitations": ["one run pair is not statistical significance",
+                              "token equality is not semantic correctness",
+                              "internal logits and state require separate evidence",
+                              "TPOT uses semantic event arrivals and reported token counts; not individual token timings"]}
+    if expected_workload_sha256 is not None:
+        result["expected_workload_sha256"] = expected_workload_sha256
+    return result
 
 
 def main(argv=None):
@@ -232,13 +281,19 @@ def main(argv=None):
     p.add_argument("baseline", type=Path)
     p.add_argument("candidate", type=Path)
     p.add_argument("--require-token-equality", action="store_true")
+    p.add_argument("--require-reply-equality", action="store_true",
+                   help="require equal tokens, rendered output, tool calls and finish reason for every request")
+    p.add_argument("--expected-workload-sha256",
+                   help="require the workload fingerprint computed from the full plan before the runs")
     p.add_argument("--output", type=Path)
     args = p.parse_args(argv)
     try:
         if args.output:
             _preflight_output(args.output, (args.baseline, args.candidate))
         before, after = read(args.baseline), read(args.candidate)
-        result = compare(before, after, args.require_token_equality)
+        result = compare(before, after, args.require_token_equality,
+                         expected_workload_sha256=args.expected_workload_sha256,
+                         require_reply=args.require_reply_equality)
         result["baseline_receipt_sha256"] = digest(before)
         result["candidate_receipt_sha256"] = digest(after)
         raw = dumps(result) + b"\n"

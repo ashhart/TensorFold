@@ -80,6 +80,81 @@ class BenchTraceCompareGuardTests(unittest.TestCase):
             self.assertEqual(btc.main(args), 0)
             self.assertTrue(json.loads(out.read_text(encoding="utf-8"))["all_tokens_equal"])
 
+    def test_pinned_workload_detects_a_failed_row_omitted_from_both_receipts(self):
+        planned = make_receipt()
+        planned["arrivals_s"].append(0.5)
+        planned["rows"].append({"index": 1, "arrival_s": 0.5, "complete": False, "error": "client_overload"})
+        planned["workload_sha256"] = slo.workload_key(planned["input_sha256"], planned["arrivals_s"], planned["config"])
+        planned["summary"] = slo.summarize(planned["rows"], 1, planned["config"]["slo"])
+        expected = planned["workload_sha256"]
+        shortened = make_receipt()
+
+        self.assertTrue(btc.compare(shortened, copy.deepcopy(shortened), require_tokens=True)["all_tokens_equal"])
+        with self.assertRaisesRegex(ValueError, "expected workload"):
+            btc.compare(shortened, copy.deepcopy(shortened), require_tokens=True, expected_workload_sha256=expected)
+        result = btc.compare(planned, copy.deepcopy(planned), expected_workload_sha256=expected)
+        self.assertEqual(result["expected_workload_sha256"], expected)
+        self.assertEqual(result["token_equality"]["unverified"], 1)
+        with self.assertRaisesRegex(ValueError, "token-equality gate"):
+            btc.compare(planned, copy.deepcopy(planned), require_tokens=True, expected_workload_sha256=expected)
+
+    def test_token_equality_requires_successful_completion_and_explicit_error_state(self):
+        for field, value in (("completion", "unfinished"), ("completion", None), ("error", None)):
+            with self.subTest(field=field, value=value):
+                baseline = make_receipt()
+                candidate = make_receipt()
+                if value is None:
+                    del candidate["rows"][0][field]
+                else:
+                    candidate["rows"][0][field] = value
+                candidate["summary"] = slo.summarize(candidate["rows"], 1, candidate["config"]["slo"])
+                self.assertEqual(btc.compare(baseline, candidate)["token_equality"]["unverified"], 1)
+                with self.assertRaisesRegex(ValueError, "token-equality gate"):
+                    btc.compare(baseline, candidate, require_tokens=True)
+
+    def test_reply_gate_checks_rendered_output_tools_and_finish_reason(self):
+        row = {"output_sha256": "d" * 64, "tool_calls": 1, "tool_sha256": "e" * 64,
+               "finish_reasons": ["tool_calls"]}
+        baseline = make_receipt(row_extra=row)
+        result = btc.compare(baseline, copy.deepcopy(baseline), require_reply=True)
+        self.assertEqual(result["reply_equality"], {"equal": 1, "different": 0, "unverified": 0})
+        for change, outcome in (({"output_sha256": "f" * 64}, "different"),
+                                ({"tool_sha256": "f" * 64}, "different"),
+                                ({"finish_reasons": ["stop"]}, "different"),
+                                ({"output_sha256": None}, "unverified"),
+                                ({"tool_calls": 0, "tool_sha256": None}, "unverified"),
+                                ({"tool_sha256": None}, "unverified"),
+                                ({"finish_reasons": [None]}, "unverified"),
+                                ({"tool_calls": True}, "unverified")):
+            with self.subTest(change=change):
+                candidate = make_receipt(row_extra={**row, **change})
+                result = btc.compare(baseline, candidate, require_tokens=True)
+                self.assertTrue(result["all_tokens_equal"])
+                self.assertEqual(result["reply_equality"][outcome], 1)
+                with self.assertRaisesRegex(ValueError, "reply-equality gate"):
+                    btc.compare(baseline, candidate, require_reply=True)
+        with self.assertRaisesRegex(ValueError, "reply-equality gate"):
+            btc.compare(make_receipt(), make_receipt(), require_reply=True)
+
+    def test_cli_reply_gate_and_workload_pin_precede_output_publication(self):
+        row = {"output_sha256": "d" * 64, "tool_calls": 0, "tool_sha256": None,
+               "finish_reasons": ["stop"]}
+        receipt = make_receipt(row_extra=row)
+        with tempfile.TemporaryDirectory() as folder:
+            base, head, out = (Path(folder) / name for name in ("base.json", "head.json", "out.json"))
+            base.write_text(json.dumps(receipt), encoding="utf-8")
+            head.write_text(json.dumps(make_receipt()), encoding="utf-8")
+            args = [str(base), str(head), "--require-reply-equality", "--output", str(out),
+                    "--expected-workload-sha256"]
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(btc.main(args + [receipt["workload_sha256"]]), 2)
+                self.assertFalse(out.exists())
+                head.write_text(json.dumps(receipt), encoding="utf-8")
+                self.assertEqual(btc.main(args + ["f" * 64]), 2)
+            self.assertFalse(out.exists())
+            self.assertEqual(btc.main(args + [receipt["workload_sha256"]]), 0)
+            self.assertEqual(json.loads(out.read_text(encoding="utf-8"))["reply_equality"]["equal"], 1)
+
     def test_verify_rejects_huge_integer_latency_without_overflow_error(self):
         receipt = make_receipt()
         receipt["rows"][0]["dispatch_lag_ms"] = 10 ** 400
