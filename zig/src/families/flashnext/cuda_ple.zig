@@ -354,7 +354,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             readers: [max_shards]ple_reader.Reader = undefined,
             read_mode: ple_reader.Mode = .mmap,
             warm_ahead: bool = false,
-            warm_async: bool = false,
+            warm_async: bool = true,
             pool: ?*ple_pool.Pool = null, // the gather's parked workers (null: every row on the caller's thread)
             warmer: ?std.Thread = null, // warm's read-ahead thread until joined (waitWarm, deinit)
             ahead: ?std.Thread = null, // warmAsync's scoped read-ahead thread until joined (Ahead.join, deinit)
@@ -393,7 +393,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     } else if (@import("builtin").os.tag == .linux) .pread else .mmap;
                 }
                 g.warm_ahead = try @import("sys").environment.read(bool, "TF_FLASHNEXT_WARM_AHEAD", false);
-                g.warm_async = try @import("sys").environment.read(bool, "TF_FLASHNEXT_WARM_ASYNC", false);
+                g.warm_async = try @import("sys").environment.read(bool, "TF_FLASHNEXT_WARM_ASYNC", true);
                 g.scale = switch (g.format) {
                     .mlx => try tableScale(gpa, io, model_dir, wm),
                     .nvfp4 => try readScale(gpa, io, model_dir, wm, "model.language_model.layers.1.ple.ple_embedding.ngram_embedding.weight_scale_2", true),

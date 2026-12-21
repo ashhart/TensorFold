@@ -15,10 +15,10 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         /// The most lanes one pooled call takes: its parts and their histories sit on the gather's own stack.
         pub const max_lanes: usize = 64;
 
-        /// TF_FLASHNEXT_GATHER_EARLY=1: a shared pass gathers every lane's rows in one pool call.
+        /// TF_FLASHNEXT_GATHER_EARLY (default 1; 0 disables): a shared pass gathers every lane's rows in one pool call.
         pub fn gatherEarly() bool {
             // the startup check refused every malformed value already, so a plain default stands here
-            return @import("sys").environment.read(bool, "TF_FLASHNEXT_GATHER_EARLY", false) catch false;
+            return @import("sys").environment.read(bool, "TF_FLASHNEXT_GATHER_EARLY", true) catch true;
         }
 
         /// The switch and the lane bound: one lane, or 65 and more, keeps the pass's own `rows` call a stream.
