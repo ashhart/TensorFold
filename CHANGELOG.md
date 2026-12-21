@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Opt-in `--decode-gap` & stream capacity estimates:** Added `--decode-gap <ms>` (default off) to pace long prefills between active decode steps, advisory stream capacity estimates in startup/`/health`, and opt-in `--queue-depth` preserving explicit `--max-inflight` precedence.
+
 - Add pure-Zig authenticated AEAD TCP disaggregated Prefill->Decode handover (MKVH v1/v2) with fail-closed compatibility and lifecycle controls (#10992).
 
 - DeepSeek-V4.1 Metal: load release-format FP8/MXFP4 DSpark drafters beside EXL3 targets (#10983).
