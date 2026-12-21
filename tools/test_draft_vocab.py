@@ -81,6 +81,16 @@ class TextMain(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIsNone(ids)
 
+    def test_a_negative_exclude_id_is_refused(self):
+        code, ids = self.run_tool(200, [], lists={"exclude": ["5", "-1"]}, size=8)
+        self.assertEqual(code, 2)
+        self.assertIsNone(ids)
+
+    def test_an_out_of_vocabulary_exclude_id_is_refused(self):
+        code, ids = self.run_tool(200, [], lists={"exclude": ["199", "200"]}, size=8)
+        self.assertEqual(code, 2)
+        self.assertIsNone(ids)
+
     def test_excluded_ids_never_reach_the_list(self):
         code, ids = self.run_tool(200, ["5 5 5 5"], lists={"exclude": ["5"]},
                                   size=8, keep_below=0, min_count=1)

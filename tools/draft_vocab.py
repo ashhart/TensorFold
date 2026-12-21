@@ -69,6 +69,9 @@ def text_main() -> None:
             drop = {int(t) for t in open(args.exclude).read().split()}
         except ValueError:
             p.error(f"{args.exclude} is not an id list (one id per line)")
+        out_of_range = sorted(i for i in drop if not 0 <= i < vocab)
+        if out_of_range:
+            p.error(f"{args.exclude}: {len(out_of_range)} ids are outside the tokenizer's {vocab} ids")
     else:
         drop = set()
     keep -= drop
