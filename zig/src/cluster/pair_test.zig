@@ -314,6 +314,59 @@ test "pair_exchange: live loopback mutual HMAC pairing succeeds once, rejects wr
     try std.testing.expectEqualStrings(&want_hex, std.mem.trimEnd(u8, peer_key_text, "\r\n"));
 }
 
+test "pair: rejects name collisions without clobbering coordinator or burning live token" {
+    if (comptime platform.windows) return error.SkipZigTest;
+    var arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    const offline_cfg = try std.fs.path.join(a, &.{ root, "offline", "cluster.json" });
+    const coord_cfg = try std.fs.path.join(a, &.{ root, "coord", "cluster.json" });
+    const peer_cfg = try std.fs.path.join(a, &.{ root, "live", "cluster.json" });
+    const init = try runCli(a, &.{ "cluster", "pair", "--init", "--name", "spark-1", "--host", "127.0.0.1", "--config", coord_cfg, "--json" });
+    try std.testing.expectEqual(@as(u8, 0), init.code);
+    const doc = (try std.json.parseFromSlice(std.json.Value, a, init.out, .{})).value.object;
+    const code = doc.get("code").?.string;
+    const fp_str = doc.get("fingerprint").?.string;
+    const offline = try runCli(a, &.{ "cluster", "pair", "spark-1.local", "--code", code, "--fingerprint", fp_str, "--local-name", "spark-1", "--name", "spark-1", "--config", offline_cfg });
+    try std.testing.expect(offline.code == 1 and has(offline.err, "collides with local node"));
+    const clobber = try runCli(a, &.{ "cluster", "pair", "spark-2.local", "--code", code, "--fingerprint", fp_str, "--name", "spark-1", "--config", coord_cfg });
+    try std.testing.expect(clobber.code == 1 and has(clobber.err, "collides with existing coordinator"));
+    const add_n0 = try runCli(a, &.{ "cluster", "pair", "node-0.local", "--code", code, "--fingerprint", fp_str, "--name", "node-0", "--config", coord_cfg, "--json" });
+    try std.testing.expect(add_n0.code == 0 and has(add_n0.out, "\"peer_count\":2"));
+    var srv = try exchange.bindListener(io, "127.0.0.1", 0);
+    defer srv.deinit(io);
+    var port_buf: [8]u8 = undefined;
+    const port_str = try std.fmt.bufPrint(&port_buf, "{d}", .{srv.socket.address.getPort()});
+    const SrvCtx = struct {
+        srv: *std.Io.net.Server,
+        code: []const u8,
+        used: std.atomic.Value(bool) = .init(false),
+        paired: bool = false,
+        fn run(self: *@This()) void {
+            var ta: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
+            defer ta.deinit();
+            const coord: exchange.LocalIdentity = .{ .name = "spark-1", .host = "127.0.0.1", .backend = .cuda, .transport = .roce };
+            for (0..2) |_| if ((exchange.serveStream(ta.allocator(), io, self.srv.accept(io) catch break, self.code, coord, &self.used, 3_000) catch null) != null) {
+                self.paired = true;
+            };
+        }
+    };
+    var sctx: SrvCtx = .{ .srv = &srv, .code = code };
+    const thr = try std.Thread.spawn(.{}, SrvCtx.run, .{&sctx});
+    var joined = false;
+    defer if (!joined) thr.join();
+    const collide = try runCli(a, &.{ "cluster", "pair", "127.0.0.1", "--port", port_str, "--code", code, "--fingerprint", fp_str, "--local-name", "spark-1", "--local-host", "127.0.0.1", "--connect", "--config", peer_cfg });
+    try std.testing.expect(collide.code == 1 and has(collide.err, "collides with coordinator") and !sctx.used.load(.acquire));
+    const ok = try runCli(a, &.{ "cluster", "pair", "127.0.0.1", "--port", port_str, "--code", code, "--fingerprint", fp_str, "--local-name", "spark-2", "--local-host", "127.0.0.1", "--connect", "--config", peer_cfg, "--json" });
+    try std.testing.expect(ok.code == 0 and has(ok.out, "\"peer_count\":2"));
+    thr.join();
+    joined = true;
+    try std.testing.expect(sctx.paired);
+}
+
 test "cluster up: 2x GB10 ConnectX-7 RoCEv2, 2x Mac TB5, mixed disaggregated, unreachable and 0644 refusals" {
     if (comptime platform.windows) return error.SkipZigTest;
     var arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
