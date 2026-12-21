@@ -574,3 +574,26 @@ test "doctor: PowerShell/POSIX quoting, CLI flags, and live local probe leak-fre
     defer rep.deinit();
     try t.expectEqual(@as(u32, 5), rep.ok_count + rep.warn_count + rep.fail_count);
 }
+
+test "doctor: rendered human and JSON reports include macOS APFS purgeable capacity detail" {
+    const a = t.allocator;
+    var snap = healthyMacSnapshot();
+    snap.storage.cache_free_bytes = 180 * gib;
+    snap.storage.cache_raw_free_bytes = 4 * gib;
+    snap.storage.cache_apfs_important_bytes = 180 * gib;
+    snap.storage.spill_free_bytes = 180 * gib;
+    snap.storage.spill_raw_free_bytes = 4 * gib;
+    snap.storage.spill_apfs_important_bytes = 180 * gib;
+    var rep = try doctor.evaluate(a, snap);
+    defer rep.deinit();
+    try t.expectEqual(@as(u8, 0), rep.exitCode());
+    var human: std.Io.Writer.Allocating = .init(a);
+    defer human.deinit();
+    try doctor.renderHuman(rep, &human.writer);
+    try t.expect(std.mem.indexOf(u8, human.written(), "raw 4.0 GiB") != null);
+    try t.expect(std.mem.indexOf(u8, human.written(), "APFS important-available 180.0 GiB") != null);
+    try t.expect(std.mem.indexOf(u8, human.written(), "176.0 GiB purgeable") != null);
+    const json = try doctor.renderJsonAlloc(a, rep);
+    defer a.free(json);
+    try t.expect(std.mem.indexOf(u8, json, "APFS important-available 180.0 GiB") != null);
+}
