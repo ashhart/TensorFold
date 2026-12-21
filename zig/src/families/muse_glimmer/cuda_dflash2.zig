@@ -367,6 +367,7 @@ pub const Drafter = struct {
         try dr.encodeContextUpdateBody(s, slot, 0, rows, pos_dev);
     }
 
+    /// pos_dev is the positions buffer base; row_off selects matching positions and tap rows exactly once.
     pub fn encodeContextUpdateAt(dr: *Drafter, s: cuda.Stream, slot: u32, row_off: u32, rows: u32, pos_dev: u64) !void {
         if (rows == 0) return;
         if (row_off == 0) return dr.encodeContextUpdate(s, slot, rows, pos_dev);
