@@ -32,4 +32,8 @@ test {
     _ = @import("prompt_cache_remote_test.zig");
     _ = @import("prompt_splice.zig");
     _ = @import("prompt_cache_splice.zig");
+    _ = @import("prompt_cache_compress_test.zig");
+    _ = @import("prompt_cache_ram_prod_test.zig");
+    _ = @import("rows_compress_bounds_test.zig");
+    _ = @import("prompt_cache_anchors_test.zig");
 }

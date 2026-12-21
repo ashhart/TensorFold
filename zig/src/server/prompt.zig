@@ -17,7 +17,7 @@ test {
 const Cx = errors.Cx;
 
 /// With image input, `ids` holds each image's tokens, `images` the images and `cache_key` the prompt the cache matches.
-pub const Rendered = struct { ids: []const u32, history_len: usize = 0, rewind_len: usize = 0, user_end: usize = 0, images: []const api.Image = &.{}, audios: []const api.Audio = &.{}, cache_key: []const u32 = &.{}, frames: []const ?api.Size = &.{}, message_starts: []const u32 = &.{} };
+pub const Rendered = struct { ids: []const u32, history_len: usize = 0, rewind_len: usize = 0, user_end: usize = 0, images: []const api.Image = &.{}, audios: []const api.Audio = &.{}, cache_key: []const u32 = &.{}, frames: []const ?api.Size = &.{}, message_starts: []const u32 = &.{}, reasoning_open_at: u32 = 0 };
 
 /// Turn-1 rendered history and rewind-probe text captured during preparation for exact EOS suffix encoding.
 pub const WarmCapture = struct {
@@ -282,7 +282,7 @@ pub fn prepare(srv: *Server, cx: *Cx, input: chat.Input, thinking: bool, effort:
 /// Like `prepare`, optionally populating `capture` on a full text-only render for EOS suffix encoding.
 pub fn prepareWithCapture(srv: *Server, cx: *Cx, input: chat.Input, thinking: bool, effort: ?[]const u8, capture: ?*WarmCapture) errors.Refused!Rendered {
     comptime {
-        const want = [_][]const u8{ "ids", "history_len", "rewind_len", "user_end", "images", "audios", "cache_key", "frames", "message_starts" };
+        const want = [_][]const u8{ "ids", "history_len", "rewind_len", "user_end", "images", "audios", "cache_key", "frames", "message_starts", "reasoning_open_at" };
         const names = @typeInfo(Rendered).@"struct".field_names;
         if (names.len != want.len) @compileError("prompt memo: Rendered fields changed");
         for (names, want) |n, w| if (!std.mem.eql(u8, n, w)) @compileError("prompt memo: Rendered field mismatch");
@@ -290,10 +290,10 @@ pub fn prepareWithCapture(srv: *Server, cx: *Cx, input: chat.Input, thinking: bo
     if (input.prompt == null) cx.template_fields = input.fields;
     const key = try memoKey(srv, cx, input, thinking, effort);
     if (key) |k| if (try srv.prompt_memo.get(srv.io, cx.a, k)) |hit|
-        return .{ .ids = hit.ids, .history_len = hit.history_len, .rewind_len = hit.rewind_len, .user_end = hit.user_end, .message_starts = hit.message_starts };
+        return .{ .ids = hit.ids, .history_len = hit.history_len, .rewind_len = hit.rewind_len, .user_end = hit.user_end, .message_starts = hit.message_starts, .reasoning_open_at = hit.reasoning_open_at };
     const out = try prepareFull(srv, cx, input, thinking, effort, capture);
     if (key) |k| if (out.images.len == 0 and out.audios.len == 0 and out.cache_key.len == 0 and out.frames.len == 0)
-        srv.prompt_memo.put(srv.io, k, .{ .ids = out.ids, .history_len = out.history_len, .rewind_len = out.rewind_len, .user_end = out.user_end, .message_starts = out.message_starts });
+        srv.prompt_memo.put(srv.io, k, .{ .ids = out.ids, .history_len = out.history_len, .rewind_len = out.rewind_len, .user_end = out.user_end, .message_starts = out.message_starts, .reasoning_open_at = out.reasoning_open_at });
     return out;
 }
 
@@ -381,7 +381,35 @@ fn prepareFull(srv: *Server, cx: *Cx, input: chat.Input, thinking: bool, effort:
             captureRewindHist(srv.text, prompt_rend, prompt, hist_rend, history, rw_rend, rw_ids, c);
         }
     };
-    return .{ .ids = prompt, .history_len = history_len, .rewind_len = rewind_len, .user_end = userEnd(input.messages, history_len), .message_starts = message_starts };
+    const reasoning_open_at = if (srv.info.prompt_cache and thinking and srv.info.capability(.reasoning)) detectReasoningOpen(srv, cx.a, prompt) else 0;
+    return .{ .ids = prompt, .history_len = history_len, .rewind_len = rewind_len, .user_end = userEnd(input.messages, history_len), .message_starts = message_starts, .reasoning_open_at = reasoning_open_at };
+}
+
+/// Token offset of an open reasoning header in `ids` (`<think>`, `[THINK]`, etc.), or 0 when closed/absent.
+fn detectReasoningOpen(srv: *const Server, a: std.mem.Allocator, ids: []const u32) u32 {
+    if (ids.len < 2) return 0;
+    if (srv.think_open_id) |open_id| {
+        var i = ids.len;
+        while (i > 1) {
+            i -= 1;
+            if (srv.close_id) |close_id| if (ids[i] == close_id) return 0;
+            if (ids[i] == open_id) return @intCast(i);
+        }
+        return 0;
+    }
+    const opener = @import("reply_text.zig").openMarker(srv.markers);
+    if (opener.len == 0) return 0;
+    const open_ids = srv.text.encode(a, opener, false) catch return 0;
+    if (open_ids.len == 0 or open_ids.len >= ids.len) return 0;
+    const open_pos = std.mem.lastIndexOf(u32, ids, open_ids) orelse return 0;
+    if (open_pos == 0) return 0;
+    if (srv.close_id) |close_id| {
+        if (std.mem.indexOfScalar(u32, ids[open_pos + open_ids.len ..], close_id) != null) return 0;
+    } else if (srv.markers.close.len > 0) {
+        const close_ids = srv.text.encode(a, srv.markers.close, false) catch &.{};
+        if (close_ids.len > 0 and std.mem.indexOf(u32, ids[open_pos + open_ids.len ..], close_ids) != null) return 0;
+    }
+    return @intCast(open_pos);
 }
 
 fn captureRewindHist(t: model_text.Text, prompt_rend: model_text.Rendered, prompt: []const u32, hist_rend: model_text.Rendered, history: []const u32, rw_rend: model_text.Rendered, rw_ids: []const u32, c: *WarmCapture) void {

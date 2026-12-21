@@ -49,6 +49,10 @@ pub const Request = struct {
     chunks: []const u32 = &.{},
     /// Where each message the chat template renders begins, sorted, past 0; empty for raw prompts (never a cut).
     message_starts: []const u32 = &.{},
+    /// Token offset where an open reasoning header starts in `prompt` (0: none or auto-detect).
+    reasoning_open_at: u32 = 0,
+    /// Tokenizer ID of the active single-token reasoning opener (`<think>`, `[THINK]`, etc.), when known.
+    reasoning_open_token: ?u32 = null,
     /// Sorted, nonempty, separated decode intervals [start,end); an empty list uses prompt arithmetic.
     decode_spans: []const [2]u32 = &.{},
     /// Most reply tokens inside a think block before the engine writes ``think_close`` (0: no limit).

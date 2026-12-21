@@ -10,6 +10,7 @@ pub const Result = struct {
     rewind_len: usize = 0,
     user_end: usize = 0,
     message_starts: []const u32 = &.{},
+    reasoning_open_at: u32 = 0,
 };
 
 /// Retained bytes across every entry; a result larger than a quarter of it is never kept.
@@ -24,6 +25,7 @@ const Entry = struct {
     history_len: usize,
     rewind_len: usize,
     user_end: usize,
+    reasoning_open_at: u32 = 0,
     used: u64,
 
     fn bytes(e: Entry) usize {
@@ -83,7 +85,7 @@ pub const Memo = struct {
         const ids = try gpa.dupe(u32, r.ids);
         errdefer gpa.free(ids);
         const starts = try gpa.dupe(u32, r.message_starts);
-        return .{ .hash = hash, .key = k, .ids = ids, .starts = starts, .history_len = r.history_len, .rewind_len = r.rewind_len, .user_end = r.user_end, .used = 0 };
+        return .{ .hash = hash, .key = k, .ids = ids, .starts = starts, .history_len = r.history_len, .rewind_len = r.rewind_len, .user_end = r.user_end, .reasoning_open_at = r.reasoning_open_at, .used = 0 };
     }
 
     fn free(gpa: Allocator, e: Entry) void {
@@ -105,7 +107,7 @@ pub const Memo = struct {
             const ids = try a.dupe(u32, e.ids);
             errdefer a.free(ids);
             const starts = try a.dupe(u32, e.starts);
-            return .{ .ids = ids, .history_len = e.history_len, .rewind_len = e.rewind_len, .user_end = e.user_end, .message_starts = starts };
+            return .{ .ids = ids, .history_len = e.history_len, .rewind_len = e.rewind_len, .user_end = e.user_end, .message_starts = starts, .reasoning_open_at = e.reasoning_open_at };
         }
         return null;
     }

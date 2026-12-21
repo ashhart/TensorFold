@@ -12,6 +12,7 @@ pub const alignment = 16384;
 pub const Stage = []align(alignment) u8;
 
 pub const Kind = enum(u32) { block = 1, state = 2 };
+pub const flag_compressed: u32 = 1 << 1;
 
 /// Every file's last 96 bytes: what it is, its sizes and hashes, its name and (a state) its position.
 pub const Trailer = extern struct {
@@ -119,6 +120,7 @@ pub const Writer = struct {
     tmp_len: usize = 0,
     hash: std.hash.Wyhash = .init(0),
     payload: u64 = 0,
+    written: u64 = 0,
     io: IO = .{},
     dest: [1200]u8 = undefined,
     dest_len: usize = 0,
@@ -155,7 +157,7 @@ pub const Writer = struct {
     /// Payload bytes, appended.
     pub fn append(w: *Writer, bytes: []const u8) !void {
         w.hash.update(bytes);
-        try put(w.io, w.fd, bytes);
+        try put(w.io, w.fd, bytes, &w.written);
         w.payload += bytes.len;
     }
 
@@ -174,11 +176,11 @@ pub const Writer = struct {
         var mh = std.hash.Wyhash.init(1);
         for (pieces) |m| {
             mh.update(m);
-            try put(w.io, w.fd, m);
+            try put(w.io, w.fd, m, &w.written);
             trailer.meta += m.len;
         }
         trailer.meta_hash = mh.final();
-        try put(w.io, w.fd, std.mem.asBytes(&trailer));
+        try put(w.io, w.fd, std.mem.asBytes(&trailer), &w.written);
         if (sync) try w.io.sync(w.io.ctx, w.fd);
         if (builtin.os.tag == .linux and w.drop_cache) {
             _ = platform.c.fdatasync(w.fd);
@@ -202,11 +204,12 @@ pub const Writer = struct {
     }
 };
 
-fn put(io: IO, fd: c_int, bytes: []const u8) !void {
+fn put(io: IO, fd: c_int, bytes: []const u8, written: *u64) !void {
     var done: usize = 0;
     while (done < bytes.len) {
         const n = try io.write(io.ctx, fd, bytes[done..][0..@min(bytes.len - done, 1 << 30)]);
         if (n == 0 or n > bytes.len - done) return error.RowsWrite;
+        written.* += n;
         done += n;
     }
 }
@@ -293,6 +296,11 @@ pub fn payload(o: *const Opened, into: Stage) ![]u8 {
 
 /// The next payload bytes into `into`, checked in file order by the caller's `hash`; empty at the payload's end.
 pub fn payloadChunk(o: *const Opened, into: Stage, offset: *u64, hash: *std.hash.Wyhash) ![]u8 {
+    return payloadBytes(o, into, offset, hash);
+}
+
+/// Like `payloadChunk`, into an arbitrary-alignment slice via aligned bounce reads (`readUnaligned`).
+pub fn payloadBytes(o: *const Opened, into: []u8, offset: *u64, hash: *std.hash.Wyhash) ![]u8 {
     if (offset.* > o.trailer.payload) return error.RowsRead;
     const n = @min(o.trailer.payload - offset.*, into.len);
     const out = into[0..@intCast(n)];

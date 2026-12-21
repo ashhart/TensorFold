@@ -411,6 +411,8 @@ pub fn prepare(srv: *Server, cx: *Cx, initial: Input, gone: anytype) Failure!Pre
         .user_end = @intCast(rendered.user_end),
         .shared_prefixes = shared.items,
         .message_starts = rendered.message_starts,
+        .reasoning_open_at = rendered.reasoning_open_at,
+        .reasoning_open_token = if (reasoning) srv.think_open_id else null,
         // a cut before the conversation's own text: fresh sessions resume their whole harness
         .chunks = try srv.chunks.request(a, rendered.ids, system_len),
         // from the tokens alone, for every request: cached states are keyed by tokens

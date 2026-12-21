@@ -57,7 +57,26 @@ test "rows stage: a block still being written is charged and gathered once" {
     hold.release.store(true, .release);
     try x.settle();
     try t.expectEqual(@as(usize, 2), x.r.states.items.len);
-    try t.expectEqual(x.r.held(), charged);
+    var raw_held: u64 = 0;
+    var bit = x.r.blocks.keyIterator();
+    while (bit.next()) |stem| {
+        var buf: [1200]u8 = undefined;
+        const path = try rows.file.path(&buf, x.r.dir, &rows.chain.hex(stem.*), ".blk", false);
+        var o = try rows.file.open(path, .block, null);
+        defer o.close();
+        const pay = if ((o.trailer.flags & rows.file.flag_compressed) != 0) o.trailer.reserved else o.trailer.payload;
+        raw_held += pay + o.trailer.meta + @sizeOf(rows.file.Trailer);
+    }
+    for (x.r.states.items) |st| {
+        var buf: [1200]u8 = undefined;
+        const path = try rows.file.path(&buf, x.r.dir, &rows.chain.hex(st.name), ".st", false);
+        var o = try rows.file.open(path, .state, st.name);
+        defer o.close();
+        const pay = if ((o.trailer.flags & rows.file.flag_compressed) != 0) o.trailer.reserved else o.trailer.payload;
+        raw_held += pay + o.trailer.meta + @sizeOf(rows.file.Trailer);
+    }
+    try t.expectEqual(raw_held, charged);
+    try t.expect(x.r.held() <= charged);
     try t.expectEqual(x.r.blocks.count() + 2, x.f.gathered);
     const saved = try rows.read.read(x.r, 1);
     defer x.f.snapshots().vtable.drop(&x.f, saved);

@@ -40,12 +40,12 @@ fn mainIn(s: *const pc.Store, skip: ?*pc.Entry, prompt: []const u32, born: u32, 
         if (own_only and !own(e, skip, prompt)) continue;
         if (eligibility) |filter| if (!filter.allows(filter.ctx, e)) continue;
         const on = e.tokens.len <= prompt.len and std.mem.eql(u32, prompt[0..e.tokens.len], e.tokens);
-        const rewind = !e.expired and e.at == s.active_rewind_at and on; // the active rewind state goes last
+        const rewind = !e.expired and (e.at == s.active_rewind_at or e.at == s.active_anchor_at) and on; // active rewind/anchor goes last
         if (e.borrowers == 0 and e != skip and (oldest == null or (if (rewind != oldest_rewind) oldest_rewind else e.used < s.entries.items[oldest.?].used))) {
             oldest = i;
             oldest_rewind = rewind;
         }
-        if (e.borrowers > 0 or e.shared or e.branched or e == skip or rewind) continue;
+        if (e.borrowers > 0 or e.shared or e.branched or e.anchor or e == skip or rewind) continue;
         const now = (born > e.born or (born == e.born and !e.rewind)) and prompt.len > e.tokens.len and on;
         if (!now and !extended(s, e)) continue;
         const pick = if (e.intermediate) &rung else &best;
@@ -57,16 +57,16 @@ fn mainIn(s: *const pc.Store, skip: ?*pc.Entry, prompt: []const u32, born: u32, 
 /// A reservation may free redundant copies, but not a newest state just to plan more copies.
 pub fn redundant(s: *const pc.Store, e: *const pc.Entry, prompt: []const u32, born: u32) bool {
     if (e.expired) return true;
-    if (e.shared or e.branched) return false;
+    if (e.shared or e.branched or e.anchor) return false;
     const on = e.tokens.len <= prompt.len and std.mem.eql(u32, e.tokens, prompt[0..e.tokens.len]);
-    if (e.at == s.active_rewind_at and on) return false;
+    if ((e.at == s.active_rewind_at or e.at == s.active_anchor_at) and on) return false;
     const now = (born > e.born or (born == e.born and !e.rewind)) and prompt.len > e.tokens.len and on;
     return now or extended(s, e);
 }
 
 /// A state of the prompt's own conversation that may go: unborrowed, on its token path, neither shared nor a branch.
 pub fn own(e: *const pc.Entry, skip: ?*pc.Entry, prompt: []const u32) bool {
-    if (e.borrowers > 0 or e == skip or e.shared or e.branched or e.tokens.len > prompt.len) return false;
+    if (e.borrowers > 0 or e == skip or e.shared or e.branched or e.anchor or e.tokens.len > prompt.len) return false;
     return std.mem.eql(u32, prompt[0..e.tokens.len], e.tokens);
 }
 
