@@ -404,7 +404,7 @@ pub const openFlashNext = @import("flashnext_open.zig").openFlashNext;
 
 test {
     _ = .{ @import("kimi_metal.zig"), @import("nemochonk_metal.zig"), @import("muse_glimmer_metal.zig"), @import("lfm3.zig"), metal_slide, @import("metal_slide_test.zig"), @import("draft_sources_metal_test.zig"), @import("dory_metal.zig"), day0_metal, @import("metal_test.zig"), metal_families };
-    _ = .{ flashnext, glm, glm_dsa, qwen27, @import("cache_fit.zig"), metal_admit, @import("resident.zig"), @import("metal_identity.zig"), @import("qwen27_landing.zig"), spill, @import("metal_link.zig"), metal_shared, @import("uocr.zig") };
+    _ = .{ flashnext, glm, glm_dsa, qwen27, @import("cache_fit.zig"), metal_admit, @import("resident.zig"), @import("metal_identity.zig"), @import("qwen27_landing.zig"), spill, @import("metal_link.zig"), metal_shared, @import("uocr.zig"), @import("moss_image_host_metal_support.zig") };
 }
 
 /// GLM-5.3-Flash's caches hold this many tokens unless --context asks otherwise (its window is 1,048,576).

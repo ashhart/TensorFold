@@ -273,7 +273,7 @@ pub const Model = struct {
         t.k.linearBias(e, x, w, bias_ref, t.sums, y, M, N, K);
     }
 
-    /// Scratch for a width x height image from now on: the buffer kept, zeroed as a new one is, when the image fits.
+    /// Scratch for width x height: keeps the buffer when it fits, zeroed either way.
     pub fn resize(t: *Model, width: usize, height: usize) !void {
         const g = try cfg.grid(width, height);
         const image = try Scratch.mul(g.rows, g.columns);
@@ -409,7 +409,7 @@ pub const Model = struct {
         return timing;
     }
 
-    /// One batched CFG step on GPU-resident latents (41 shared layers batched, Euler or DPM++ 2M, optional TeaCache).
+    /// One batched CFG step on GPU-resident latents (41 shared layers, Euler/DPM++ 2M, optional TeaCache).
     pub fn stepPair(t: *Model, p_c: *const Prompt, p_u: *const Prompt, timestep: f32, skip: ?usize, guidance: f32, dt: f32, sigma_next: f32, opts: StepOpts) !Timing {
         return @import("model_step.zig").stepPair(t, p_c, p_u, timestep, skip, guidance, dt, sigma_next, opts);
     }
@@ -495,7 +495,7 @@ pub const Model = struct {
         ks.situV4(e, t.k.get("mi_situ_v4"), hidden, gate, t.s, rows, F, stride);
     }
 
-    /// Joint block body assuming `xn` already holds norm1(x); leaves FFN output in `y` for fused gate_f + next norm1.
+    /// Joint block body assuming `xn` holds norm1(x); leaves FFN output in `y` for fused gate_f + next norm1.
     pub fn blockBody(t: *const Model, e: mtl.ComputeEncoder, b: wts.Block, rows: usize, cos: Ref, sin: Ref) void {
         if (t.hasLora(b.q) or t.hasLora(b.k) or t.hasLora(b.v)) {
             t.linear(e, t.xn, b.q, t.qr, rows, H, H);

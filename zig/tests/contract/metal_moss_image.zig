@@ -10,6 +10,7 @@ const norms = @import("metal_moss_image_norms.zig");
 const steps = @import("metal_moss_image_steps.zig");
 const enc = @import("metal_moss_image_encoder.zig");
 const enc_state = @import("metal_moss_image_encoder_state.zig");
+const extra_mod = @import("metal_moss_image_extra.zig");
 
 const c = mi.c;
 const g = mi.g;
@@ -54,6 +55,7 @@ pub const Attention = struct {
     rig: rig_.Rig,
     pipe: mtl.Pipeline,
     form: usize,
+    fast: bool = false,
     name: []const u8,
     shape: c.Shape = undefined,
     stress: bool = false,
@@ -64,15 +66,16 @@ pub const Attention = struct {
     out: rig_.Ref = undefined,
 
     /// Rows: heads (each the launch's own y, so two stand for the 24); n: the head width; k: the rows L.
-    pub fn spec(name: []const u8, form: usize) c.Spec {
+    pub fn spec(name: []const u8, form: usize, fast: bool) c.Spec {
+        const fast_served = [_]c.Shape{ .{ .rows = 2, .n = D, .k = 64 }, .{ .rows = 2, .n = D, .k = 65 }, .{ .rows = 2, .n = D, .k = 96 }, .{ .rows = 2, .n = D, .k = 4160 } };
         return .{
             .name = name,
             .accum = .f32,
             .depth = attentionDepth,
             .ops = 8,
             .out = .bf16,
-            .tiles = .{ .{}, .{}, forms[form].tile },
-            .served = forms[form].served,
+            .tiles = .{ .{}, .{}, if (fast) .{ .size = 64, .step = 1, .min = 1 } else forms[form].tile },
+            .served = if (fast) &fast_served else forms[form].served,
         };
     }
 
@@ -89,12 +92,15 @@ pub const Attention = struct {
         t.v = &.{};
     }
     pub fn kernel(t: *Attention) g.Kernel {
-        return .{ .spec = spec(t.name, t.form), .ctx = t, .vt = &vt };
+        return .{ .spec = spec(t.name, t.form, t.fast), .ctx = t, .vt = &vt };
+    }
+    pub fn kernelControl(t: *Attention, control: ?g.Gate) g.Kernel {
+        return .{ .spec = spec(t.name, t.form, t.fast), .ctx = t, .vt = &vt, .control = control };
     }
     const vt = g.hooks(Attention);
 
     pub fn prepare(t: *Attention, shape: c.Shape, fill: g.Fill, seed: u64) !bool {
-        if (shape.rows == 0 or shape.n != D or shape.k == 0 or ks.attentionForm(shape.k) != t.form) return false;
+        if (shape.rows == 0 or shape.n != D or shape.k == 0 or (!t.fast and ks.attentionForm(shape.k) != t.form)) return false;
         t.rig.reset();
         t.free();
         t.shape = shape;
@@ -142,7 +148,10 @@ pub const Attention = struct {
 
     pub fn run(t: *Attention) !void {
         const p = t.rig.begin();
-        ks.attend(p.e, t.pipe, kref(t.ins[0]), kref(t.ins[1]), kref(t.ins[2]), kref(t.out), t.shape.k, t.shape.rows);
+        if (t.fast)
+            ks.flashAttend(p.e, t.pipe, kref(t.ins[0]), kref(t.ins[1]), kref(t.ins[2]), kref(t.out), t.shape.k, t.shape.rows)
+        else
+            ks.attend(p.e, t.pipe, kref(t.ins[0]), kref(t.ins[1]), kref(t.ins[2]), kref(t.out), t.shape.k, t.shape.rows);
         try t.rig.finish(p);
     }
 
@@ -212,7 +221,7 @@ pub const Attention = struct {
     }
 
     pub fn bounds(t: *Attention, want: []const f64, tolerance: []const f64, allow: []f64) !void {
-        for (want, tolerance, allow) |w, tl, *l| l.* = if (t.stress) c.boundExact(spec(t.name, t.form), w) else if (std.math.isFinite(w)) tl else 0;
+        for (want, tolerance, allow) |w, tl, *l| l.* = if (t.stress) c.boundExact(spec(t.name, t.form, t.fast), w) else if (std.math.isFinite(w)) tl else 0;
     }
 
     pub fn simulate(t: *Attention, acc: c.Accum, order: g.Order, out: []f64) !void {
@@ -241,9 +250,9 @@ const controls = [_]?Control{
     .{ .kernel = "mi_norm", .what = "drops bf16(x inv)", .from = "mi_bf(mi_bf(float(xr[i]) * inv) * float(w[i]))", .to = "mi_bf((float(xr[i]) * inv) * float(w[i]))" },
     .{ .kernel = "mi_norm modulated", .what = "drops bf16(y s)", .from = "v = mi_bf(v * float(s[i])) + float(b[i]);", .to = "v = (v * float(s[i])) + float(b[i]);" },
     .{ .kernel = "mi_qk", .what = "drops bf16(q inv)", .from = "q[i] = mi_bf(mi_bf(q[i] * qn)", .to = "q[i] = mi_bf((q[i] * qn)" },
-    .{ .kernel = "mi_qk", .what = "drops bf16(q cos)", .from = "Q[to + i] = bfloat(mi_bf(q[i] * c) + mi_bf(qp * s));", .to = "Q[to + i] = bfloat((q[i] * c) + mi_bf(qp * s));" },
-    .{ .kernel = "mi_situ", .what = "drops bf16(sigmoid(g))", .from = "const float sig = mi_bf(1.0f / (1.0f + metal::precise::exp(-gv)));", .to = "const float sig = (1.0f / (1.0f + metal::precise::exp(-gv)));" },
-    .{ .kernel = "mi_situ", .what = "drops bf16(tanh(h / 25))", .from = "mi_bf(25.0f * mi_bf(metal::precise::tanh(", .to = "mi_bf(25.0f * (metal::precise::tanh(" },
+    .{ .kernel = "mi_qk", .what = "drops bf16(q cos)", .from = "qo[i] = bfloat(mi_bf(q[i] * cv[i]) + mi_bf(qp * sv[i]));", .to = "qo[i] = bfloat((q[i] * cv[i]) + mi_bf(qp * sv[i]));" },
+    .{ .kernel = "mi_situ", .what = "drops bf16(sigmoid(g))", .from = "const float gv = float(g[i]), hv = float(h[i]);\n  const float sig = mi_bf(1.0f / (1.0f + metal::precise::exp(-gv)));", .to = "const float gv = float(g[i]), hv = float(h[i]);\n  const float sig = (1.0f / (1.0f + metal::precise::exp(-gv)));" },
+    .{ .kernel = "mi_situ", .what = "drops bf16(tanh(h / 25))", .from = "const float right = mi_bf(25.0f * mi_bf(metal::precise::tanh(mi_bf(hv * (1.0f / 25.0f)))));\n  o[ulong(at.y) * p.width + at.x]", .to = "const float right = mi_bf(25.0f * (metal::precise::tanh(mi_bf(hv * (1.0f / 25.0f)))));\n  o[ulong(at.y) * p.width + at.x]" },
     .{ .kernel = "mi_gate_add", .what = "drops bf16(g y)", .from = "x[i] = bfloat(float(x[i]) + mi_bf(float(g[at.x]) * float(y[i])));", .to = "x[i] = bfloat(float(x[i]) + (float(g[at.x]) * float(y[i])));" },
     .{ .kernel = "mi_bias", .what = "adds bf16(c) before the bias", .from = "y[i] = bfloat(c[i] + float(b[at.x]));", .to = "y[i] = bfloat(mi_bf(c[i]) + float(b[at.x]));" },
     .{ .kernel = "me_norm", .what = "adds bf16(x inv)", .from = "yr[i] = bfloat(float(xr[i]) * inv * (1.0f + float(w[i])));", .to = "yr[i] = bfloat(mi_bf(float(xr[i]) * inv) * (1.0f + float(w[i])));" },
@@ -300,6 +309,7 @@ pub const Suite = struct {
     preps: std.ArrayList(*enc_state.Prep) = .empty,
     gdns: std.ArrayList(*enc_state.Gdn) = .empty,
     encoder_attns: std.ArrayList(*enc_state.Attention) = .empty,
+    extra: ?*extra_mod.Suite = null,
 
     fn pipeline(s: *Suite, device: mtl.Device, lib: *Lazy, name: []const u8) !mtl.Pipeline {
         const p = try mtl.Pipeline.init(device, try lib.get(), name, false);
@@ -438,11 +448,13 @@ pub const Suite = struct {
             defer lib.deinit();
             try s.add(device, queue, &lib, x, out, only);
         }
+        s.extra = try extra_mod.Suite.create(a, device, queue, out, only);
         return s;
     }
 
     pub fn destroy(s: *Suite) void {
         const a = s.a;
+        if (s.extra) |x| x.destroy();
         inline for (.{ &s.norms, &s.qks, &s.situs, &s.adds, &s.biases, &s.attns, &s.heads, &s.gated, &s.rows, &s.preps, &s.gdns, &s.encoder_attns }) |list| {
             for (list.items) |t| {
                 t.deinit();

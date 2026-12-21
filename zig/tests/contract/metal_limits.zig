@@ -63,6 +63,8 @@ pub fn supported(device: mtl.Device, d: limits.MetalLaunch) bool {
         return @import("metal_support.zig").tensor(device.tensorUnits(), d.name);
     if (std.mem.startsWith(u8, d.name, "lane projection ") and std.mem.indexOf(u8, d.name, " reg ") != null)
         return @import("metal_support.zig").tensor(device.tensorUnits(), d.name);
+    if (std.mem.eql(u8, d.name, "moss image mi_nax_gemm") or std.mem.eql(u8, d.name, "moss image mi_flash_attn_nax"))
+        return @import("metal_support.zig").tensor(device.tensorUnits(), d.name);
     if (std.mem.startsWith(u8, d.name, "qwen27 bytes ")) return @import("metal_support.zig").tensor(device.tensorUnits(), d.name);
     return !std.mem.startsWith(u8, d.name, "qwen27 q8 ") or @import("metal_support.zig").tensor(device.tensorUnits(), d.name);
 }
@@ -461,6 +463,8 @@ fn resolve(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch, comp
         text = sources.moss_image_decoder;
     } else if (std.mem.startsWith(u8, d.name, "moss image ")) {
         if (!assemble) return undefined;
+        if (std.mem.eql(u8, fun, "mi_nax_gemm") or std.mem.eql(u8, fun, "mi_flash_attn_nax"))
+            return .{ .decl = d, .function = fun, .here = try tf.frags.source(device, a, sources.moss_image), .pre_m5 = "" };
         text = sources.moss_image;
         frags = true;
     } else if (std.mem.startsWith(u8, d.name, "idol decoder ")) {

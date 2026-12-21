@@ -1,4 +1,5 @@
 // MOSS-Image FlashAttention kernel after moss_image.metal (BQ=64, BK=32, D=128).
+#if !defined(TF_SIMD_FRAGS) && defined(__METAL_VERSION__) && (__METAL_VERSION__ >= 400)
 
 struct MiFlashAttn {
   uint L;
@@ -174,3 +175,5 @@ struct MiFlashAttn {
     }
   }
 }
+
+#endif

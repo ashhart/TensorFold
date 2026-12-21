@@ -497,3 +497,32 @@ pub const Bank = struct {
         }
     }
 };
+
+test "metal_lora host checks: names, key splitting, exact bf16 pieces, scale overflow and refusals" {
+    try std.testing.expect(validName("style_v1-a.safetensors"));
+    try std.testing.expect(!validName("") and !validName(".hidden") and !validName("../escape") and !validName("a/b"));
+    const sp1 = split("model.diffusion_model.layers.0.proj.q.lora_down.weight").?;
+    try std.testing.expectEqualStrings("layers.0.proj.q", sp1.module);
+    try std.testing.expectEqual(Side.a, sp1.side);
+    const sp2 = split("base_model.model.transformer.layers.1.proj.o.lora_B.default.weight").?;
+    try std.testing.expectEqualStrings("layers.1.proj.o", sp2.module);
+    try std.testing.expectEqual(Side.b, sp2.side);
+    const sp3 = split("diffusion_model.layers.2.proj.v.alpha").?;
+    try std.testing.expectEqualStrings("layers.2.proj.v", sp3.module);
+    try std.testing.expectEqual(Side.alpha, sp3.side);
+    try std.testing.expect(split("layers.0.proj.q.weight") == null);
+    const vals = [_]f32{ 0.0, 1.5, -0.33333334, 123.45679 };
+    const p = try pieces(std.testing.allocator, &vals);
+    defer std.testing.allocator.free(p.halves.ptr[0 .. max_parts * vals.len]);
+    try std.testing.expect(p.parts >= 2 and p.parts <= max_parts);
+    for (vals, 0..) |v, i| {
+        var sum: f32 = 0;
+        for (0..p.parts) |j| sum += host.widen(p.halves[j * vals.len + i]);
+        try std.testing.expectEqual(v, sum);
+    }
+    try std.testing.expect(cut(@as(f32, @bitCast(@as(u32, 0x0001_0000)))) == null);
+    try std.testing.expectEqual(@as(f32, 2.0), try fp32Scale(2.0));
+    try std.testing.expectError(error.LoraScaleOverflow, fp32Scale(1e300));
+    try std.testing.expect(isRefusal(error.LoraNotFound) and isRefusal(error.LoraCacheFull));
+    try std.testing.expect(!isRefusal(error.OutOfMemory));
+}

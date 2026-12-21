@@ -168,6 +168,7 @@ MI_ATTENTION(mi_attention_11, true, true)
   bfloat4 vals[3];
   float a = 0.0f;
   const uint n4 = p.width >> 2;
+  if (n4 > 3u * n) return;
   uint k = 0;
   for (uint i = t; i < n4; i += n, k++) {
     const uint off = i << 2;
@@ -274,7 +275,7 @@ inline uint2 mi_swizzle_tg(uint2 tg, uint2 tgs, uint gm_max) {
   return uint2(tn, tm);
 }
 
-#if defined(__METAL_VERSION__) && (__METAL_VERSION__ >= 400)
+#if !defined(TF_SIMD_FRAGS) && defined(__METAL_VERSION__) && (__METAL_VERSION__ >= 400)
 // Native Metal 4 tensor matmul2d BF16 GEMM (BM=64, BN=128, 2D L2 swizzle, 0 B TG SRAM).
 [[max_total_threads_per_threadgroup(128)]] [[kernel]] void mi_nax_gemm(
     const device bfloat* X [[buffer(0)]], const device bfloat* W [[buffer(1)]], device bfloat* Y [[buffer(2)]],
@@ -366,7 +367,7 @@ struct MiCfgDpm2m {
   float sigma_next;
 };
 
-// GPU-resident 2nd-order FlowMatch DPM++ 2M (variable-step AB2 on velocity): x += dt * (c_curr * v + c_prev * v_prev).
+// GPU-resident 2nd-order FlowMatch DPM++ 2M (variable-step AB2): x += dt * (c_curr * v + c_prev * v_prev).
 [[max_total_threads_per_threadgroup(256)]] [[kernel]] void mi_cfg_dpmpp2m(
     device float* x [[buffer(0)]], const device bfloat* cond [[buffer(1)]],
     const device bfloat* uncond [[buffer(2)]], device float* prev_v [[buffer(3)]],

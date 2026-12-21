@@ -1,4 +1,4 @@
-//! MOSS-Image's serving host on Metal: encoder, transformer and Winograd decoder resident, with SSE previews and LoRAs.
+//! MOSS-Image Metal serving host: encoder, transformer and Winograd decoder, with SSE previews and LoRAs.
 const std = @import("std");
 const api = @import("engine_api");
 const mtl = @import("metal");

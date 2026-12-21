@@ -8,7 +8,7 @@ const host = @import("host.zig");
 const names = @import("weight_names.zig");
 const Ref = @import("../../core/qwen_vl/weights.zig").Ref;
 
-/// A joint block: attention projections, fused qkv, the MLP's (hidden | gate) and its down projection, then the norms.
+/// A joint block: attention projections, fused qkv, MLP (hidden | gate) and down projection, then norms.
 pub const Block = struct { q: Ref, k: Ref, v: Ref, qkv: Ref, o: Ref, up_gate: Ref, down: Ref, norm1: Ref, norm2: Ref, q_norm: Ref, k_norm: Ref };
 pub const TextBlock = names.TextBlock(Ref);
 

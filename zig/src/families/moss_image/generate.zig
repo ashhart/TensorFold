@@ -473,3 +473,19 @@ test "a refusal names the refused token, else the bare sentence" {
     defer std.testing.allocator.free(no_out);
     try std.testing.expectEqualStrings("tf-moss-image-generate: the output PNG path is required", no_out);
 }
+
+test "fast-sampling options: sampler, teacache and cfg-stop parse and refuse out-of-range values" {
+    const valid = [_][]const u8{ "pic.png", "--prompt", "a fox", "--sampler", "dpmpp_2m", "--teacache", "0.2", "--cfg-stop", "0.75" };
+    const args = try check(&valid);
+    try std.testing.expectEqual(Sampler.dpmpp_2m, args.sampler);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.2), args.teacache, 1e-6);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.75), args.cfg_stop, 1e-6);
+    const bad_sampler = [_][]const u8{ "pic.png", "--prompt", "a fox", "--sampler", "ddim" };
+    try std.testing.expectError(error.BadValue, check(&bad_sampler));
+    for ([_][]const u8{ "-0.1", "1.1", "nan", "inf" }) |bad| {
+        const tc = [_][]const u8{ "pic.png", "--prompt", "a fox", "--teacache", bad };
+        try std.testing.expectError(error.BadValue, check(&tc));
+        const cs = [_][]const u8{ "pic.png", "--prompt", "a fox", "--cfg-stop", bad };
+        try std.testing.expectError(error.BadValue, check(&cs));
+    }
+}

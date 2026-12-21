@@ -25,7 +25,6 @@ pub fn steps(b: *std.Build, all: *std.Build.Step) void {
 /// The generate driver on an inert backend: seeded latents, schedule, both branches, the two refusals, the seam.
 fn generateSteps(b: *std.Build, all: *std.Build.Step) void {
     const st = b.createModule(.{ .root_source_file = b.path("zig/src/core/safetensors.zig"), .target = b.graph.host });
-    st.addImport("sys", b.createModule(.{ .root_source_file = b.path("zig/src/platform/sys.zig"), .target = b.graph.host, .link_libc = true }));
     const family = "zig/src/families/moss_image/";
     const diffusion = "zig/src/core/diffusion/";
     const files = b.addWriteFiles();
@@ -68,6 +67,8 @@ pub fn compileMetal(b: *std.Build, metal: *std.Build.Module, engine: *std.Build.
     step.dependOn(&gen_exe.step);
     const rotary = b.addRunArtifact(b.addTest(.{ .root_module = engine, .filters = &.{"moss image rotary:"} }));
     b.step("test-moss-image-rotary-host", "MOSS-Image encoder RoPE words and bf16 tables against the fp32-pow form, no device").dependOn(&rotary.step);
+    const lora_host = b.addRunArtifact(b.addTest(.{ .root_module = engine, .filters = &.{"metal_lora host checks:"} }));
+    b.step("test-moss-image-lora-host", "MOSS-Image Metal runtime LoRA names, key splitting, bf16 pieces and refusals, no device").dependOn(&lora_host.step);
 }
 
 /// Both transformer bindings (CUDA host, Metal aarch64-macos) compiled against transformer.zig and weight_names.zig.

@@ -230,3 +230,41 @@ pub fn bracket(a: Allocator, before: []const u32, ids: []const u32, after: []con
     }
     return out;
 }
+
+test "moss_image_host_metal_support: Queue, PromptCache LRU, preview scaling and bracket" {
+    var q: Queue = .{};
+    const s0 = q.admit(10).?;
+    const s1 = q.admit(20).?;
+    try std.testing.expect(q.admit(30) == null);
+    try std.testing.expectEqual(@as(usize, 2), q.held());
+    try std.testing.expectEqual(s0, q.next().?);
+    q.release(s0);
+    try std.testing.expectEqual(s1, q.find(20).?);
+    try std.testing.expectEqual(s1, q.next().?);
+    q.release(s1);
+    try std.testing.expectEqual(@as(usize, 0), q.held());
+
+    var cache: PromptCache = .{};
+    defer cache.deinit(std.testing.allocator);
+    for (0..PromptCache.cap + 2) |i| {
+        const id = [_]u32{@intCast(i + 1)};
+        const rows = [_]u16{@intCast(i + 100)};
+        cache.put(std.testing.allocator, &id, &rows);
+    }
+    try std.testing.expect((try cache.get(std.testing.allocator, &.{1})) == null);
+    const hit = (try cache.get(std.testing.allocator, &.{PromptCache.cap + 2})).?;
+    defer std.testing.allocator.free(hit);
+    try std.testing.expectEqual(@as(u16, PromptCache.cap + 101), hit[0]);
+
+    const sz = previewSize(1024, 512, 128);
+    try std.testing.expectEqual(@as(u16, 128), sz.w);
+    try std.testing.expectEqual(@as(u16, 64), sz.h);
+    const src = [_]u8{ 10, 20, 30, 30, 40, 50, 50, 60, 70, 70, 80, 90 };
+    var dst: [3]u8 = undefined;
+    downsampleRgb(&src, 2, 2, &dst, 1, 1);
+    try std.testing.expectEqualSlices(u8, &.{ 40, 50, 60 }, &dst);
+    try std.testing.expect(loraWhy(error.LoraNotFound) != null and loraWhy(error.OutOfMemory) == null);
+    const br = try bracket(std.testing.allocator, &.{ 1, 2 }, &.{3}, &.{ 4, 5 });
+    defer std.testing.allocator.free(br);
+    try std.testing.expectEqualSlices(u32, &.{ 1, 2, 3, 4, 5 }, br);
+}
