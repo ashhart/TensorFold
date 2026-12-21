@@ -7,6 +7,7 @@ const fwd = @import("forward.zig");
 const Model = @import("model.zig").Model;
 const snapshot = @import("snapshot.zig");
 const budget = @import("budget.zig");
+const prefill = @import("prefill.zig").Callbacks(Metal);
 const row = lanes.logprob.bf16Row;
 const gpu_full = lanes.gpu_full;
 const be = lanes.backend;
@@ -38,6 +39,7 @@ pub const Metal = struct {
     scratch: st.Scratch, // decode rounds
     prompt: st.Scratch, // prompt chunks
     caches: std.AutoHashMapUnmanaged(*lanes.Stream, *st.Cache) = .empty,
+    fills: std.AutoHashMapUnmanaged(*lanes.Stream, void) = .empty,
     follow: ?mtl.ResidencySet.Follow = null,
     ledger: budget.Ledger, // every cache's bytes against the one budget: the streams' and the drafter's slots
     room: ?Room = null, // the prompt cache, which takes what the ledger leaves
@@ -73,6 +75,7 @@ pub const Metal = struct {
             self.gpa.destroy(cache.*);
         }
         self.caches.deinit(self.gpa);
+        self.fills.deinit(self.gpa);
         self.scratch.deinit();
         self.prompt.deinit();
         self.gpa.destroy(self);
@@ -106,14 +109,14 @@ pub const Metal = struct {
     }
 
     pub fn backend(self: *Metal) be.Backend {
-        return .{ .ptr = self, .vtable = &.{ .prefill = prefillFn, .first = firstFn, .first_masked = firstMaskedFn, .queue = queueFn, .read = readFn, .verify = verifyFn, .keep = keepFn, .draft = draftFn, .release = releaseFn, .first_row = firstRowFn, .held = heldFn } };
+        return .{ .ptr = self, .vtable = &.{ .prefill = prefill.whole, .prefill_step = prefill.one, .cancel_prefill = prefill.cancel, .reports_fill = true, .first = firstFn, .first_masked = firstMaskedFn, .queue = queueFn, .read = readFn, .verify = verifyFn, .keep = keepFn, .draft = draftFn, .release = releaseFn, .first_row = firstRowFn, .held = heldFn } };
     }
 
     fn cast(ptr: *anyopaque) *Metal {
         return @ptrCast(@alignCast(ptr));
     }
 
-    fn cacheOf(self: *Metal, stream: *lanes.Stream) !*st.Cache {
+    pub fn cacheOf(self: *Metal, stream: *lanes.Stream) !*st.Cache {
         return self.caches.get(stream) orelse error.UnknownLlamaStream;
     }
 
@@ -172,32 +175,17 @@ pub const Metal = struct {
         while (self.flights.items.len > 0) try self.land();
     }
 
-    /// Run `ids` at the cache's end in prompt chunks; a stream's pass stops at its chunk starts and reuse marks.
-    fn feed(self: *Metal, cache: *st.Cache, ids: []const u32, stream: ?*lanes.Stream) !void {
-        const base = cache.len;
-        var at: usize = 0;
-        while (at < ids.len) {
-            var end = @min(ids.len, at + st.promptRows(&self.model.config));
-            if (stream) |sm| {
-                try checkCancelled(sm, cache.len);
-                for (sm.chunks) |x| if (x > base + at and x < base + end) {
-                    end = x - base;
-                };
-                for (sm.reuse.marks) |x| if (x > base + at and x < base + end) {
-                    end = x - base;
-                };
-            }
-            const s = if (end - at > st.batch_rows) &self.prompt else &self.scratch;
-            try fwd.run(self.model, s, cache, ids[at..end], .{});
-            cache.len += end - at;
-            if (stream) |sm| lanes.prefill_widths.completed(self.gpa, sm, end - at);
-            at = end;
-            if (stream) |sm| if (std.mem.indexOfScalar(u32, sm.reuse.marks, @intCast(cache.len)) != null) if (sm.reuse.hook) |k| k.at(k.ptr, sm, @intCast(cache.len));
-        }
+    pub fn promptRows(self: *const Metal) usize {
+        return st.promptRows(&self.model.config);
     }
 
-    fn prefillFn(ptr: *anyopaque, stream: *lanes.Stream) !void {
-        const self = cast(ptr);
+    pub fn promptChunk(self: *Metal, cache: *st.Cache, ids: []const u32) !void {
+        const scratch = if (ids.len > st.batch_rows) &self.prompt else &self.scratch;
+        try fwd.run(self.model, scratch, cache, ids, .{});
+    }
+
+    /// Admit and restore once, before either a whole prompt pass or its first step.
+    pub fn opening(self: *Metal, stream: *lanes.Stream) !*st.Cache {
         try self.drain();
         const ids = stream.prompt();
         if (ids.len == 0 or ids.len + stream.max_new > self.options.capacity or self.caches.contains(stream)) return error.InvalidLlamaPrompt;
@@ -256,7 +244,8 @@ pub const Metal = struct {
             } else stream.reuse_failed = true;
             if (stream.reuse_failed) try lanes.memory_restore.refuseFallback(stream); // never a placeholder row as text
         }
-        try self.feed(cache, ids[cache.len..], stream);
+        stream.fill_at.store(@intCast(cache.len), .monotonic);
+        return cache;
     }
 
     /// A prompt chunk and a decode window once: the first request skips the GPU's first touch.
@@ -266,7 +255,8 @@ pub const Metal = struct {
         defer cache.deinit();
         var ids: [st.prompt_rows]u32 = undefined;
         for (&ids, 0..) |*t, i| t.* = @intCast((1000 + i * 37) % self.model.config.vocab);
-        try self.feed(&cache, ids[0..chunk], null);
+        try self.promptChunk(&cache, ids[0..chunk]);
+        cache.len += chunk;
         try fwd.run(self.model, &self.scratch, &cache, ids[0..st.window_rows], .{ .all = true });
     }
 
@@ -394,6 +384,12 @@ pub const Metal = struct {
     fn releaseFn(ptr: *anyopaque, stream: *lanes.Stream) void {
         const self = cast(ptr);
         self.drain() catch |err| std.log.err("llama: a step in flight failed at release: {s}", .{@errorName(err)});
+        self.drop(stream);
+    }
+
+    /// A failed pass or a released stream returns its fill, cache and budget exactly once.
+    pub fn drop(self: *Metal, stream: *lanes.Stream) void {
+        _ = self.fills.remove(stream);
         if (self.caches.fetchRemove(stream)) |entry| {
             self.ledger.give(st.cacheBytes(&self.model.config, entry.value.capacity));
             entry.value.deinit();
@@ -445,38 +441,11 @@ fn argmax(l: []const u16) usize {
     return best;
 }
 
-fn checkCancelled(s: *lanes.Stream, at: usize) error{Cancelled}!void {
-    if (!s.isCancelled()) return;
-    s.keepInterruptedPrefill(@intCast(at));
-    return error.Cancelled;
-}
-
-test "llama prefill: cancellation keeps a restored pass's last completed chunk" {
-    const Observer = struct {
-        cancelled: bool = false,
-        marked: usize = 0,
-        interrupted: ?u32 = null,
-        fn cancel(ptr: *anyopaque) bool {
-            return @as(*@This(), @ptrCast(@alignCast(ptr))).cancelled;
-        }
-        fn mark(ptr: *anyopaque, _: *lanes.Stream, _: u32) void {
-            @as(*@This(), @ptrCast(@alignCast(ptr))).marked += 1;
-        }
-        fn interrupt(ptr: *anyopaque, _: *lanes.Stream, at: u32) void {
-            @as(*@This(), @ptrCast(@alignCast(ptr))).interrupted = at;
-        }
+test "llama prefill: Metal exposes stepped admission and completed progress" {
+    const stepped = comptime blk: {
+        var metal: Metal = undefined;
+        const b = metal.backend();
+        break :blk b.vtable.prefill_step != null and b.vtable.cancel_prefill != null and b.vtable.reports_fill and !b.chunk_invariant;
     };
-    var observer: Observer = .{};
-    const ids: [2 * st.prompt_rows + 17]u32 = @splat(3);
-    var stream = try lanes.Stream.init(std.testing.allocator, .{ .id = "cancel", .prompt = &ids, .max_new = 4, .drafts = false, .cancel_check = .{ .ptr = &observer, .check = Observer.cancel }, .reuse = .{ .hook = .{ .ptr = &observer, .at = Observer.mark, .interrupted = Observer.interrupt } } });
-    defer stream.deinit(std.testing.allocator);
-    stream.cached = 64;
-    const at = 64 + st.prompt_rows;
-    try checkCancelled(&stream, at);
-    try std.testing.expectEqual(@as(usize, 0), observer.marked);
-    try std.testing.expectEqual(@as(?u32, null), observer.interrupted);
-    observer.cancelled = true;
-    try std.testing.expectError(error.Cancelled, checkCancelled(&stream, at));
-    try std.testing.expectEqual(@as(usize, 0), observer.marked);
-    try std.testing.expectEqual(@as(?u32, @intCast(at)), observer.interrupted);
+    try std.testing.expect(stepped);
 }
