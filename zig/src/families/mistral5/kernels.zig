@@ -599,7 +599,7 @@ pub const Kernels = struct {
             return self.linearBf16Ptr(x, self.dequant_scratch.ptr, y, M, N, K, out_f32, stream);
         }
         if (w.scale != 0) {
-            if (M <= 16) {
+            if (M <= 8) {
                 const warps: usize = if (N <= 256) 1 else 8;
                 if ((K & 15) == 0 and ((M >= 1 and M <= 8 and !out_f32) or (M == 1 or M == 4 or M == 5 or M == 6 or M == 8))) {
                     var args: cuda.Args = .{};
@@ -638,7 +638,7 @@ pub const Kernels = struct {
     }
 
     pub fn linearBf16Ptr(self: *const Kernels, x: abi.DevicePtr, w: abi.DevicePtr, y: abi.DevicePtr, M: usize, N: usize, K: usize, out_f32: bool, stream: cuda.Stream) !void {
-        if (M <= 16) {
+        if (M <= 8) {
             const warps: usize = if (N <= 256) 1 else 8;
             if ((K & 7) == 0 and (M == 1 or M == 4 or M == 5 or M == 6 or M == 8)) {
                 var args: cuda.Args = .{};
