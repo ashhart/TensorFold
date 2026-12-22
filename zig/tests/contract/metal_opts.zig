@@ -26,3 +26,8 @@ pub fn parse(args: []const [:0]const u8) !Opts {
     }
     return o;
 }
+
+pub fn wanted(o: Opts, name: []const u8) bool {
+    const only = o.only orelse return true;
+    return std.mem.indexOf(u8, name, only) != null;
+}
