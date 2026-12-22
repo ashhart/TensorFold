@@ -5,6 +5,7 @@ const c = @import("contract").spec;
 pub const llama = @import("src/families/llama/llama.zig");
 pub const qwen27 = @import("src/families/qwen27/qwen27.zig");
 pub const row_projection = @import("src/core/row_projection.zig");
+pub const frags = @import("src/core/frags.zig");
 pub const affine_mm = @import("src/core/affine_mm.zig");
 pub const lane_projection = @import("src/core/lane_projection.zig");
 // the core pieces native/fit_llama.zig reads from `tensorfold`, so its tests run against the live Llama budget
@@ -131,4 +132,8 @@ test "Metal family contract: dsv41 tensorops dense and shared outputs take their
     try std.testing.expectError(error.PredecessorBytesUnmatched, exact.differing(want[0..10], &want));
     try std.testing.expectError(error.PredecessorBytesUnmatched, exact.differing(want[0..0], want[0..0]));
     try std.testing.expectError(error.PredecessorBytesUnmatched, exact.differing(want[0..3], want[0..3]));
+}
+
+comptime {
+    _ = @import("tests/contract/metal_affine_host_test.zig");
 }
