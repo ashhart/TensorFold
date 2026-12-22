@@ -10,9 +10,9 @@ Prompts are slices of `corpus_ids.json` (a tokenization of the repository's own 
 
 | Claim in the pull request | Receipt |
 |---|---|
-| Same 2100-token prompt sent alone 14 times: distinct outputs, base (c4b5fa378b) 5, head 1; on b8bdf5fa6: base 7, fix1 5, head7 1 | `logs/base_p2100.txt`, `logs/head_p2100.txt`; previous base: `logs/fix1_p2100.txt`, `logs/head7_p2100.txt` |
-| 8 prompts of 900-4000 tokens x 4: prompts with more than one output, base 4/8, head 0/8; on b8bdf5fa6: base 3/8, fix1 3/8 (all above 2048 tokens), head7 0/8 | `logs/base_sens.txt`, `logs/head_sens.txt`; previous base: `logs/fix1_sens.txt`, `logs/head7_sens.txt` |
-| 30 two-token prompts decoded twice: unstable, base 3/30, head 0/30; prefill != decode cells, base 33/270, head 37/300; on b8bdf5fa6: base 4/30 (28/260), head7 0/30 (37/300) | `logs/base_e1short.txt`, `logs/head_e1short.txt`; previous base: `logs/head7_e1short.txt` |
+| Same 2100-token prompt sent alone 14 times: distinct outputs, base (c4b5fa378b) 5, head 1; on b8bdf5fa6: base 7, fix1 5, head7 1 | `logs/base_p2100.txt`, `logs/head_p2100.txt`; previous base: `logs/b8base_p2100.txt`, `logs/fix1_p2100.txt`, `logs/head7_p2100.txt` |
+| 8 prompts of 900-4000 tokens x 4: prompts with more than one output, base 4/8, head 0/8; on b8bdf5fa6: base 3/8, fix1 3/8 (all above 2048 tokens), head7 0/8 | `logs/base_sens.txt`, `logs/head_sens.txt`; previous base: `logs/b8base_sens.txt`, `logs/fix1_sens.txt`, `logs/head7_sens.txt` |
+| 30 two-token prompts decoded twice: unstable, base 3/30, head 0/30; prefill != decode cells, base 33/270, head 37/300; on b8bdf5fa6: base 4/30 (28/260), head7 0/30 (37/300) | `logs/base_e1short.txt`, `logs/head_e1short.txt`; previous base: `logs/b8base_e1short.txt`, `logs/head7_e1short.txt` |
 | Self-test, main (existing checks) | `logs/selftest_base.txt` |
 | Self-test with the determinism test (two row strides, 4608 aligned and 4607 with unaligned rows): main's kernels fail (5 runs), head passes (5 runs) | `logs/selftest_base_kernels_with_new_test_FAILS*.txt`, `logs/selftest_head*.txt` |
 | Self-test, head7 passed the earlier one-stride version (5 runs; previous base b8bdf5fa6) | `logs/selftest_head7*.txt` |
