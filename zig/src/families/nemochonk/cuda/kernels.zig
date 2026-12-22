@@ -54,10 +54,10 @@ fn loadAlignedModule(gpa: std.mem.Allocator, d: *const Driver, raw: []const u8) 
 
 pub const Kernels = struct {
     gpa: std.mem.Allocator,
-    mods: [19]Module,
+    mods: [16]Module,
     cublas: ?*cublas_mod.Cublas = null,
     df2: df2_k.Funcs,
-    exl3: exl3_k.Funcs,
+    exl3_loaded: ?exl3_k.Loaded = null,
 
     embed_wide: Function,
     embed_one: Function,
@@ -152,11 +152,8 @@ pub const Kernels = struct {
             @embedFile("nemochonk_fatbin_lbf11_gemv"),
             @embedFile("nemochonk_fatbin_lbf11_sk"),
             @embedFile("nemochonk_fatbin_dflash2"),
-            @embedFile("nemochonk_fatbin_exl3_dense"),
-            @embedFile("nemochonk_fatbin_exl3_moe_dec"),
-            @embedFile("nemochonk_fatbin_exl3_moe_prefill"),
         };
-        var mods: [19]Module = undefined;
+        var mods: [16]Module = undefined;
         var loaded: usize = 0;
         errdefer for (mods[0..loaded]) |*m| m.unload();
         for (blobs, 0..) |b, i| {
@@ -195,7 +192,6 @@ pub const Kernels = struct {
             .mods = mods,
             .cublas = cb_ptr,
             .df2 = try df2_k.Funcs.load(m_df2, m_route),
-            .exl3 = try exl3_k.Funcs.load(mods[16], mods[17], mods[18]),
             .embed_wide = try m_wide.function("nc_embed_wide"),
             .embed_one = try m_wide.function("nc_embed_one"),
             .wide_read_norm = try m_wide.function("nc_wide_read_norm"),
@@ -342,7 +338,19 @@ pub const Kernels = struct {
         };
     }
 
+    pub fn loadExl3(k: *Kernels, d: *const Driver) !void {
+        if (k.exl3_loaded != null) return;
+        k.exl3_loaded = try exl3_k.Loaded.load(k.gpa, d);
+        if (k.cublas) |cb| cb.disableAtomics();
+    }
+    pub fn exl3Funcs(k: *const Kernels) ?*const exl3_k.Funcs {
+        return if (k.exl3_loaded) |*l| &l.funcs else null;
+    }
     pub fn deinit(k: *Kernels) void {
+        if (k.exl3_loaded) |*l| {
+            l.deinit();
+            k.exl3_loaded = null;
+        }
         if (k.cublas) |p| {
             p.close();
             k.gpa.destroy(p);

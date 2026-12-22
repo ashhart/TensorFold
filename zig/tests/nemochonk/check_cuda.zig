@@ -399,6 +399,7 @@ pub fn main(init: std.process.Init) !void {
     defer sh.deinit();
     var model = try nc.weights.Model.load(gpa, io, &driver, stream, &k, sh.cfg, &sh, .{ .load_mtp = true });
     defer model.deinit();
+    if (model.has_exl3) try k.loadExl3(&driver);
     const load_ms = @as(f64, @floatFromInt(nowNs(io) - t0)) / 1e6;
     std.debug.print("[MEASURED] Bit-Exact LBF11+MXFP4 Load: {d:.1} ms, weights VRAM={d:.2} GiB (cuBLAS={})\n", .{
         load_ms,
@@ -408,7 +409,7 @@ pub fn main(init: std.process.Init) !void {
 
     var state = try nc.state.State.init(gpa, &driver, model.c, .{ .slots = 1, .log_rows = 16, .max_ctx = 16384 }, model.mtp != null);
     defer state.deinit();
-    var sc = try nc.round.Scratch.init(&driver, &model.c, 2048, 16384);
+    var sc = try nc.round.Scratch.initEx(&driver, &model.c, 2048, 16384, model.has_exl3);
     defer sc.deinit();
     var graphs = nc.forward.GraphCache{ .enabled = true };
     defer graphs.deinit();

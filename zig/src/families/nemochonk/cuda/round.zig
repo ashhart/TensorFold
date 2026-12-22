@@ -196,7 +196,7 @@ pub const Scratch = struct {
         const max_exl3_w: usize = @max(@as(usize, c.gdpQkvgDim()) * H, @max(@as(usize, c.dense_inter) * H, @as(usize, c.dsaOutDim()) * H));
         const lbf11_a_need: usize = if (has_exl3) @max(@as(usize, c.experts + c.latent) * H * 2, 2 * H * H * 2) else @as(usize, c.gdpQkvgDbDim()) * H * 2;
         const exl3_x_rot_b: usize = if (has_exl3) R_pad * max_exl3_k * 2 else 16;
-        const exl3_sums_b: usize = if (has_exl3) @max(R_pad * max_exl3_n * 2, 16 * 4 * max_exl3_n * 4) else 16;
+        const exl3_sums_b: usize = if (has_exl3) @max(@min(R_pad, 1024) * max_exl3_n * 4, 16 * 4 * max_exl3_n * 4) else 16;
         const exl3_deq_w_b: usize = if (has_exl3) @max(max_exl3_w * 2, lbf11_a_need) else 16;
         const exl3_xp_x_rot_b: usize = if (has_exl3) R * c.latent * 2 else 16;
         const exl3_xp_x_sorted_b: usize = if (has_exl3) P * c.latent * 2 else 16;
@@ -251,7 +251,7 @@ pub const Scratch = struct {
             .{ "ix_scores", @as(usize, ix_rows) * max_ctx * 4 },
             .{ "topk_idx", R * c.dsa_topk * 4 },
             .{ "dsa_partial", partial_rows * c.attn_heads * 16 * (c.head_dim + 2) * 4 },
-            .{ "dense_act", R * c.dense_inter * 2 },
+            .{ "dense_act", (if (has_exl3) R_pad else R) * c.dense_inter * 2 },
             .{ "rlogits", R * c.experts * 4 },
             .{ "tids", P * 4 },
             .{ "tw", P * 4 },
@@ -264,7 +264,7 @@ pub const Scratch = struct {
             .{ "xp_act", P * c.moe_inter * 2 },
             .{ "xp_out", P * c.latent * 2 },
             .{ "lat_norm", R * c.latent * 2 },
-            .{ "sh_act", R * c.moe_inter * 2 },
+            .{ "sh_act", (if (has_exl3) R_pad else R) * c.moe_inter * 2 },
             .{ "mtp_sync_ids", R * 4 },
             .{ "mtp_cat", R * 2 * H * 2 },
             .{ "mtp_res", R * H * 2 },

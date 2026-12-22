@@ -1,8 +1,10 @@
 // CUDA SM12.1 4.0/3.0 bpw EXL3 (mcg) dense, fused FFN, and pruned MoE kernel handles & wrappers.
 const std = @import("std");
 const cuda = @import("cuda");
+const opts = @import("nemochonk_cuda_options");
 const kt = @import("kernel_types.zig");
 
+const Driver = cuda.Driver;
 const Module = cuda.Module;
 const Function = cuda.Function;
 const Stream = cuda.Stream;
@@ -14,12 +16,44 @@ const Exl3MoeWeight = kt.Exl3MoeWeight;
 const Exl3ScratchRefs = kt.Exl3ScratchRefs;
 const Exl3MoeScratchRefs = kt.Exl3MoeScratchRefs;
 
+fn loadAligned(gpa: std.mem.Allocator, d: *const Driver, raw: []const u8) !Module {
+    if (@intFromPtr(raw.ptr) % 8 == 0) return Module.load(d, raw);
+    const aligned = try gpa.alignedAlloc(u8, .@"8", raw.len);
+    defer gpa.free(aligned);
+    @memcpy(aligned, raw);
+    return Module.load(d, aligned);
+}
+
+pub const Loaded = struct {
+    mods: [3]Module,
+    funcs: Funcs,
+
+    pub fn load(gpa: std.mem.Allocator, d: *const Driver) !Loaded {
+        if (!opts.with_kernels) return error.KernelsNotEmbedded;
+        const blobs = [_][]const u8{
+            @embedFile("nemochonk_fatbin_exl3_dense"),
+            @embedFile("nemochonk_fatbin_exl3_moe_dec"),
+            @embedFile("nemochonk_fatbin_exl3_moe_prefill"),
+        };
+        var mods: [3]Module = undefined;
+        var n: usize = 0;
+        errdefer for (mods[0..n]) |*m| m.unload();
+        for (blobs, 0..) |b, i| {
+            mods[i] = try loadAligned(gpa, d, b);
+            n += 1;
+        }
+        return .{ .mods = mods, .funcs = try Funcs.load(mods[0], mods[1], mods[2]) };
+    }
+
+    pub fn deinit(l: *Loaded) void {
+        for (&l.mods) |*m| m.unload();
+    }
+};
+
 pub const Funcs = struct {
     rot_in: Function,
     rot_out: Function,
-    rot_out_f16: Function,
     rot_out_relu2_rot_in: Function,
-    rot_out_relu2_rot_in_f16: Function,
     k4_small_m4: Function,
     k4_small_m8: Function,
     k4_small: Function,
@@ -56,9 +90,7 @@ pub const Funcs = struct {
         return .{
             .rot_in = try m_dense.function("nc_exl3_rot_in"),
             .rot_out = try m_dense.function("nc_exl3_rot_out"),
-            .rot_out_f16 = try m_dense.function("nc_exl3_rot_out_f16"),
             .rot_out_relu2_rot_in = try m_dense.function("nc_exl3_rot_out_relu2_rot_in"),
-            .rot_out_relu2_rot_in_f16 = try m_dense.function("nc_exl3_rot_out_relu2_rot_in_f16"),
             .k4_small_m4 = try m_dense.function("nc_exl3_k4_small_m4"),
             .k4_small_m8 = try m_dense.function("nc_exl3_k4_small_m8"),
             .k4_small = try m_dense.function("nc_exl3_k4_small"),
@@ -115,16 +147,6 @@ pub const Ops = struct {
         try launch(f.rot_out, .{ .grid = .{ .x = gx, .y = rows }, .block = .{ .x = 128 } }, s, &args);
     }
 
-    pub fn rotOutF16(f: *const Funcs, s: Stream, sums_f16: Ref, svh: Ref, y: Ref, rows: u32, N: u32, y_stride: u32) !void {
-        var args = Args{};
-        args.add(sums_f16.ptr);
-        args.add(svh.ptr);
-        args.add(y.ptr);
-        args.add(kt.Exl3RotOutArgs{ .rows = rows, .n = N, .y_stride = y_stride, .splits = 1 });
-        const gx = ((N >> 7) + 3) / 4;
-        try launch(f.rot_out_f16, .{ .grid = .{ .x = gx, .y = rows }, .block = .{ .x = 128 } }, s, &args);
-    }
-
     pub fn rotOutRelu2RotIn(f: *const Funcs, s: Stream, sums: Ref, svh_w1: Ref, suh_w2: Ref, act_rot: Ref, rows: u32, N: u32, splits: u32, clamp_scale: f32) !void {
         var args = Args{};
         args.add(sums.ptr);
@@ -134,17 +156,6 @@ pub const Ops = struct {
         args.add(kt.Exl3Relu2RotArgs{ .rows = rows, .n = N, .splits = splits, .clamp_scale = clamp_scale });
         const gx = ((N >> 7) + 3) / 4;
         try launch(f.rot_out_relu2_rot_in, .{ .grid = .{ .x = gx, .y = rows }, .block = .{ .x = 128 } }, s, &args);
-    }
-
-    pub fn rotOutRelu2RotInF16(f: *const Funcs, s: Stream, sums_f16: Ref, svh_w1: Ref, suh_w2: Ref, act_rot: Ref, rows: u32, N: u32, clamp_scale: f32) !void {
-        var args = Args{};
-        args.add(sums_f16.ptr);
-        args.add(svh_w1.ptr);
-        args.add(suh_w2.ptr);
-        args.add(act_rot.ptr);
-        args.add(kt.Exl3Relu2RotArgs{ .rows = rows, .n = N, .splits = 1, .clamp_scale = clamp_scale });
-        const gx = ((N >> 7) + 3) / 4;
-        try launch(f.rot_out_relu2_rot_in_f16, .{ .grid = .{ .x = gx, .y = rows }, .block = .{ .x = 128 } }, s, &args);
     }
 
     fn chooseSplits(N: u32, K: u32) u32 {
@@ -177,10 +188,12 @@ pub const Ops = struct {
         try launch(fn_k, .{ .grid = .{ .x = w.N >> 4, .y = ((w.K >> 4) + 3) / 4 }, .block = .{ .x = 128 } }, s, &args);
     }
 
+    const prefill_f32_strip: u32 = 1024;
+
     /// Dense EXL3 projection: BF16 X[rows, x_stride] -> BF16 Y[rows, y_stride].
     pub fn dense(k: anytype, s: Stream, x: Ref, w: Exl3DenseWeight, y: Ref, scr: Exl3ScratchRefs, rows: u32, x_stride: u32, y_stride: u32) !void {
         if (rows == 0) return;
-        const f = &k.exl3;
+        const f = k.exl3Funcs() orelse return error.Exl3KernelsNotLoaded;
         try rotIn(f, s, x, w.suh, scr.x_rot, rows, w.K, x_stride);
         if (rows <= 16) {
             const splits = chooseSplits(w.N, w.K);
@@ -188,15 +201,24 @@ pub const Ops = struct {
             try rotOut(f, s, scr.sums, w.svh, y, rows, w.N, y_stride, splits);
             return;
         }
-        // Pad M to multiple of 8 so cuBLAS hits the 16B-aligned SM12.1 FP16 Tensor Core path.
+        // Pad M to 8 for 16B-aligned FP16 Tensor Core cuBLAS with FP32 sums (no FP16 overflow).
         if (rows > 48) {
             if (k.cublas) |cb| {
-                const m_pad: u32 = (rows + 7) & ~@as(u32, 7);
                 try runDequantF16(f, s, w, scr.deq_w);
-                if (cb.gemmF16ToF16(s, scr.x_rot.ptr, scr.deq_w.ptr, scr.sums.ptr, m_pad, w.N, w.K)) {
-                    try rotOutF16(f, s, scr.sums, w.svh, y, rows, w.N, y_stride);
-                    return;
+                var r0: u32 = 0;
+                var ok = true;
+                while (r0 < rows) {
+                    const chunk = @min(prefill_f32_strip, rows - r0);
+                    const m_pad: u32 = (chunk + 7) & ~@as(u32, 7);
+                    const x_ptr = scr.x_rot.at(@as(usize, r0) * w.K * 2).ptr;
+                    if (!cb.gemmF16ToF32(s, x_ptr, scr.deq_w.ptr, scr.sums.ptr, m_pad, w.N, w.K)) {
+                        ok = false;
+                        break;
+                    }
+                    try rotOut(f, s, scr.sums, w.svh, y.at(@as(usize, r0) * y_stride * 2), chunk, w.N, y_stride, 1);
+                    r0 += chunk;
                 }
+                if (ok) return;
             }
         }
         const splits = chooseSplits(w.N, w.K);
@@ -223,7 +245,7 @@ pub const Ops = struct {
         clamp_scale: f32,
     ) !void {
         if (rows == 0) return;
-        const f = &k.exl3;
+        const f = k.exl3Funcs() orelse return error.Exl3KernelsNotLoaded;
         try rotIn(f, s, x, w1.suh, scr.x_rot, rows, w1.K, w1.K);
         if (rows <= 16) {
             const sp1 = chooseSplits(w1.N, w1.K);
@@ -236,15 +258,35 @@ pub const Ops = struct {
         }
         if (rows > 48) {
             if (k.cublas) |cb| {
-                const m_pad: u32 = (rows + 7) & ~@as(u32, 7);
                 try runDequantF16(f, s, w1, scr.deq_w);
-                if (cb.gemmF16ToF16(s, scr.x_rot.ptr, scr.deq_w.ptr, scr.sums.ptr, m_pad, w1.N, w1.K)) {
-                    try rotOutRelu2RotInF16(f, s, scr.sums, w1.svh, w2.suh, act_rot, rows, w1.N, clamp_scale);
-                    try runDequantF16(f, s, w2, scr.deq_w);
-                    if (cb.gemmF16ToF16(s, act_rot.ptr, scr.deq_w.ptr, scr.sums.ptr, m_pad, w2.N, w2.K)) {
-                        try rotOutF16(f, s, scr.sums, w2.svh, y, rows, w2.N, w2.N);
-                        return;
+                var ok = true;
+                var r0: u32 = 0;
+                while (r0 < rows) {
+                    const chunk = @min(prefill_f32_strip, rows - r0);
+                    const m_pad: u32 = (chunk + 7) & ~@as(u32, 7);
+                    const x_ptr = scr.x_rot.at(@as(usize, r0) * w1.K * 2).ptr;
+                    if (!cb.gemmF16ToF32(s, x_ptr, scr.deq_w.ptr, scr.sums.ptr, m_pad, w1.N, w1.K)) {
+                        ok = false;
+                        break;
                     }
+                    try rotOutRelu2RotIn(f, s, scr.sums, w1.svh, w2.suh, act_rot.at(@as(usize, r0) * w1.N * 2), chunk, w1.N, 1, clamp_scale);
+                    r0 += chunk;
+                }
+                if (ok) {
+                    try runDequantF16(f, s, w2, scr.deq_w);
+                    r0 = 0;
+                    while (r0 < rows) {
+                        const chunk = @min(prefill_f32_strip, rows - r0);
+                        const m_pad: u32 = (chunk + 7) & ~@as(u32, 7);
+                        const a_ptr = act_rot.at(@as(usize, r0) * w2.K * 2).ptr;
+                        if (!cb.gemmF16ToF32(s, a_ptr, scr.deq_w.ptr, scr.sums.ptr, m_pad, w2.N, w2.K)) {
+                            ok = false;
+                            break;
+                        }
+                        try rotOut(f, s, scr.sums, w2.svh, y.at(@as(usize, r0) * w2.N * 2), chunk, w2.N, w2.N, 1);
+                        r0 += chunk;
+                    }
+                    if (ok) return;
                 }
             }
         }
@@ -276,7 +318,7 @@ pub const Ops = struct {
         topk: u32,
         clamp_scale: f32,
     ) !void {
-        const f = &k.exl3;
+        const f = k.exl3Funcs() orelse return error.Exl3KernelsNotLoaded;
         const pairs = rows * topk;
         const max_i = mw.max_padded_i;
         const ma = kt.Exl3MoeArgs{

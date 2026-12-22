@@ -2,9 +2,11 @@
 pub const config = @import("config.zig");
 pub const kernel_types = @import("cuda/kernel_types.zig");
 pub const kernels = @import("cuda/kernels.zig");
+pub const kernels_exl3 = @import("cuda/kernels_exl3.zig");
 pub const shards = @import("cuda/shards.zig");
 pub const weight_types = @import("cuda/weight_types.zig");
 pub const weights_lbf11 = @import("cuda/weights_lbf11.zig");
+pub const weights_exl3 = @import("cuda/weights_exl3.zig");
 pub const weights = @import("cuda/weights.zig");
 pub const state = @import("cuda/state.zig");
 pub const round = @import("cuda/round.zig");
@@ -26,6 +28,9 @@ const std = @import("std");
 
 test {
     _ = config;
+    _ = kernels_exl3;
+    _ = weights_exl3;
+    _ = @import("cuda/weights_exl3_test.zig");
     _ = taps;
     _ = dflash2_config;
     _ = @import("cuda/backend_helpers.zig");
