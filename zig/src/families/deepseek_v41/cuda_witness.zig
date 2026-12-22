@@ -55,10 +55,12 @@ fn interned(path: []const u8) !?[]const u8 {
     return null; // more distinct paths than one process serves: no path rather than an unbounded table
 }
 
-/// The Engram layers config.json names (`engram_layer_ids`); null: none named.
+/// The Engram layers config.json names (`engram_layer_ids` in text_config, else at the top, as config.zig reads it); null: none named.
 fn engramLayers(a: Allocator, config_json: []const u8) !?[]const u32 {
     const parsed = try parseConfig(a, config_json);
-    const ids = (if (parsed == .object) parsed.object.get("engram_layer_ids") else null) orelse return null;
+    if (parsed != .object) return null;
+    const text = if (parsed.object.get("text_config")) |t| (if (t == .object) t.object else return error.BadEngramLayers) else parsed.object;
+    const ids = text.get("engram_layer_ids") orelse return null;
     if (ids != .array or ids.array.items.len == 0) return null;
     const out = try a.alloc(u32, ids.array.items.len);
     for (ids.array.items, out) |v, *l| l.* = if (v == .integer and v.integer >= 0 and v.integer < 1 << 16) @intCast(v.integer) else return error.BadEngramLayers;
@@ -219,6 +221,16 @@ test "DeepSeek execution witness: the path names EXL3 at one rank with its bits,
     try std.testing.expect((try pathOf(a, exl3, 1)).?.len <= 64);
 }
 
+test "DeepSeek execution witness: Engram layers from text_config, else the top level" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try std.testing.expectEqualSlices(u32, &.{ 1, 14 }, (try engramLayers(a, "{\"text_config\":{\"engram_layer_ids\":[1,14]}}")).?);
+    try std.testing.expectEqualSlices(u32, &.{3}, (try engramLayers(a, "{\"engram_layer_ids\":[3]}")).?);
+    try std.testing.expectEqual(@as(?[]const u32, null), try engramLayers(a, "{\"text_config\":{}}"));
+    try std.testing.expectError(error.BadEngramLayers, engramLayers(a, "{\"text_config\":[]}"));
+}
+
 test "DeepSeek execution witness: binds the assets, kernels and the config's Engram shards, each byte moving it" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -229,7 +241,7 @@ test "DeepSeek execution witness: binds the assets, kernels and the config's Eng
     try tmp.dir.createDirPath(io, "assets/aot/cubins");
     try tmp.dir.createDirPath(io, "engram");
     try tmp.dir.createDirPath(io, "ckpt");
-    try tmp.dir.writeFile(io, .{ .sub_path = "ckpt/config.json", .data = "{\"engram_layer_ids\":[1,14]}" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "ckpt/config.json", .data = "{\"text_config\":{\"engram_layer_ids\":[1,14]}}" });
     try tmp.dir.writeFile(io, .{ .sub_path = "assets/rope.bin", .data = "rope" });
     try tmp.dir.writeFile(io, .{ .sub_path = "assets/engram-token-map.bin", .data = "map" });
     try tmp.dir.writeFile(io, .{ .sub_path = "assets/aot/aot.json", .data =
