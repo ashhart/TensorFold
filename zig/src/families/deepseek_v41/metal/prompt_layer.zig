@@ -357,7 +357,7 @@ fn moe(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Layer, o: u32) !vo
     const hn2 = x.at(s.hn2, o, 2 * H);
     try x.mv(e, hn2, w.gate_w, x.at(s.logits, o, 4 * c.experts), R, H, c.experts, true);
     e.barrier();
-    g.route(x.p.route, e, .{ .logits = x.at(s.logits, o, 4 * c.experts), .bias = w.gate_b, .bias_vl = w.gate_bvl orelse w.gate_b, .image = x.at(s.image, o, 1), .picks = x.at(s.picks, o, 4 * K), .weights = x.at(s.wts, o, 4 * K) }, R, K, c.routed_scale);
+    g.route(x.p.route, e, @import("non_bos_guard.zig").prompt(x, w, o), R, K, c.routed_scale);
     e.barrier();
     try cut(x, .route);
     ex.use(e, w.backing());

@@ -132,6 +132,9 @@ pub const Kernels = struct {
         k.dense = try dense.Functions.resolve(k.mods[4], k.mods[5], k.mods[6]);
         const m = k.mods;
         k.ops = try ops.Functions.resolve(m[7], m[8], m[9], m[10], m[11], .{ m[12], m[13], m[14], m[15] }, m[16], m[17], m[18], m[20], m[21], m[22], m[23], m[25], m[29], optin);
+        if (try @import("sys").environment.read(bool, "TF_DS_NON_BOS_GUARD", false))
+            k.ops.non_bos_guard = try @import("kernels_non_bos_guard.zig").Set.load(d, if (available) &Blob("dsv41_fatbin_dsv41_router_guard").bytes else &.{});
+        errdefer if (k.ops.non_bos_guard) |*g| g.mod.unload();
         k.sms = @intCast(try ctx.attribute(.multiprocessor_count));
         try k.loadLin2(d, blk: {
             var lm = try dense.lin2ModeWk(env("TF_DSV41_LIN2"), env("TF_DSV41_LIN2_PF"), env("TF_DSV41_LIN2_WK"));
@@ -241,6 +244,7 @@ pub const Kernels = struct {
         if (k.tfq6_moe) |t| t.deinit();
         if (k.rel) |*r| r.unload();
         if (k.dense.lin2) |*l| l.module.unload();
+        if (k.ops.non_bos_guard) |*g| g.mod.unload();
         for (&k.mods) |*m| m.unload();
     }
 

@@ -12,6 +12,7 @@ pub fn moduleAt(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.b
     return b.createModule(.{ .root_source_file = b.path(b.fmt("zig/src/families/deepseek_v41/{s}", .{file})), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "lanes", .module = lanes }, .{ .name = "canon", .module = canon }, .{ .name = "mesh", .module = @import("mesh.zig").module(b, target, optimize, canon) } } });
 }
 pub fn steps(b: *std.Build, prepared_optimize: std.builtin.OptimizeMode) void {
+    b.step("test-dsv41-non-bos-guard-host", "Position-based 1214 routing guard without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = module(b, b.graph.host, "non_bos_guard.zig") })).step);
     const env_tests = b.addRunArtifact(b.addTest(.{ .root_module = module(b, b.graph.host, "env_validate.zig") }));
     b.step("test-dsv41-env-host", "Named DeepSeek environment refusals and unchanged valid forms").dependOn(&env_tests.step);
     const prepared_tests = b.addRunArtifact(b.addTest(.{ .root_module = moduleAt(b, b.graph.host, prepared_optimize, "prepared_only_test.zig") }));

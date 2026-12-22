@@ -209,7 +209,10 @@ pub fn glueOne(ctx: *anyopaque, r: *run.Runner, c: *const calls.Call) anyerror!v
     if (eql(u8, step, "ced_stash") or eql(u8, step, "ced_load")) return stashCopy(f, r, c, eql(u8, step, "ced_stash"));
     if (eql(u8, step, "zeros")) return zero(r, try r.tensorAddr(x[0].arg.t), bytesOf(x[0].arg.t));
     if (eql(u8, step, "image_keep")) return (try hooks.vision()).keep(f, r, c);
-    if (eql(u8, step, "image_split") or eql(u8, step, "image_merge")) return (try hooks.vision()).split(f, r, c, eql(u8, step, "image_merge"));
+    if (eql(u8, step, "image_split") or eql(u8, step, "image_merge")) {
+        if (f.opts.non_bos_guard and eql(u8, step, "image_split") and r.addressOf("w.guard.text_pos") != null) try @import("cuda_non_bos_guard.zig").textPositions(f, r);
+        return (try hooks.vision()).split(f, r, c, eql(u8, step, "image_merge"));
+    }
     if (eql(u8, step, "gm_ticket_again")) return zero(r, try r.tensorAddr(x[0].arg.t), bytesOf(x[0].arg.t)); // vision.moe's text call: the same layer
     if (eql(u8, step, "cand_keys")) {
         const blocks = x[0].arg.t;

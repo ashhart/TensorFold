@@ -119,6 +119,7 @@ pub fn hostSteps(b: *std.Build) void {
     sources.addAnonymousImport("nemotron_packed_metallib", .{ .root_source_file = b.addWriteFiles().add("dsv41-profile-empty.zig", "pub const bytes = \"\";\n") });
     const p = package(b, metal, sources, .Debug);
     publishedFixtures(b, p.pkg);
+    b.top_level_steps.get("test-dsv41-non-bos-guard-host").?.step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = p.pkg, .filters = &.{"non-BOS Metal:"} })).step);
     if (b.graph.host.result.os.tag != .macos) {
         const host_step = b.step("test-dsv41-metal-host", "DeepSeek-V4.1 Metal package host checks without a device");
         const host_run = b.addRunArtifact(b.addTest(.{ .root_module = p.pkg }));
