@@ -73,22 +73,27 @@ test "Inkling 2 reply: every invalid UTF-8 form reads as the tokenizer's replace
     for (cases) |case| try t.expectEqualStrings(case.want, (try h.probeIds(a, "release", try text(a, case.bytes), "")).content);
 }
 
-test "Inkling 2 reply: finished bare calls before a cut one all return, and the reply keeps length" {
+test "Inkling 2 reply: finished bare calls before a cut one all return, the cut one streamed alone, and the reply keeps length" {
     var arena = std.heap.ArenaAllocator.init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();
     const one = "<tool_call>{\"name\":\"lookup\",\"arguments\":{\"q\":\"one\"}}</tool_call>";
     const two = try h.probeIds(a, "release", try h.encodeReply(a, one ++ "<tool_call>{\"name\":\"lookup\",\"arguments\":{\"q\":\"tw"), h.lookup);
-    try t.expectEqualStrings("lookuplookup", two.names);
-    try t.expectEqualStrings("{\"q\":\"one\"}{\"q\":\"tw", two.arguments);
+    try t.expectEqualStrings("lookup", two.names);
+    try t.expectEqualStrings("{\"q\":\"one\"}", two.arguments);
+    try t.expectEqualStrings("lookup", two.withheld.name);
+    try t.expectEqualStrings("{\"q\":\"tw", two.withheld.arguments);
     try t.expectEqualStrings("", two.content);
     try t.expectEqualStrings("length", two.finish);
     const many = try h.probeIds(a, "release", try h.encodeReply(a, one ++ one ++ "<tool_call>{\"name\":\"lookup\",\"arguments\":{\"q\":\"x"), h.lookup);
-    try t.expectEqualStrings("lookuplookuplookup", many.names);
+    try t.expectEqualStrings("lookuplookup", many.names);
+    try t.expectEqualStrings("lookup", many.withheld.name);
     try t.expectEqualStrings("length", many.finish);
     const prose = try h.probeIds(a, "release", try h.encodeReply(a, "Sure.<tool_call>{\"name\":\"lookup\",\"arguments\":{\"q\":\"x"), h.lookup);
-    try t.expectEqualStrings("lookup", prose.names);
-    try t.expectEqualStrings("{\"q\":\"x", prose.arguments);
+    try t.expectEqualStrings("", prose.names);
+    try t.expectEqualStrings("", prose.arguments);
+    try t.expectEqualStrings("lookup", prose.withheld.name);
+    try t.expectEqualStrings("{\"q\":\"x", prose.withheld.arguments);
     try t.expectEqualStrings("Sure.", prose.content);
     try t.expectEqualStrings("length", prose.finish);
 }
