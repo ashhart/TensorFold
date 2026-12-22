@@ -3,6 +3,7 @@ const std = @import("std");
 const auth = @import("auth.zig");
 const http = @import("auth_scope_http_test.zig");
 const KeyFile = @import("auth_scope_test.zig").KeyFile;
+const myelin_opts = @import("myelin_build_options");
 const t = std.testing;
 
 fn get(h: *http.Harness, a: std.mem.Allocator, path: []const u8) ![]const u8 {
@@ -29,7 +30,11 @@ test "security: every HTML reply forbids framing, and the slide page loads its p
     const a = arena.allocator();
     const long = try std.mem.concat(a, u8, &.{ "GET /slide HTTP/1.1\r\nHost: localhost\r\nX-Pad: ", try a.alloc(u8, 70_000), "\r\n\r\n" });
     @memset(long[std.mem.indexOf(u8, long, "X-Pad: ").? + 7 ..][0..70_000], 'a');
-    for ([_][]const u8{ "/slide", "/myelin", "/dashboard", "" }) |path| {
+    const paths: []const []const u8 = if (comptime myelin_opts.enabled)
+        &.{ "/slide", "/myelin", "/dashboard", "" }
+    else
+        &.{ "/slide", "/dashboard", "" };
+    for (paths) |path| {
         // the last one is the server's own error page, for a header line past its limit
         const reply = if (path.len > 0) try get(&h, a, path) else try h.exchange(a, long);
         errdefer std.debug.print("{s}: {s}\n", .{ path, reply[0..@min(reply.len, 400)] });
