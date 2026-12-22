@@ -104,7 +104,7 @@ pub fn Experts(comptime M: type) type {
         blocks: ?[block_names.len]M.Pipeline = null,
         work: ?[3]M.Buffer = null,
         block_rows: usize = 0,
-        /// q4_route's result from a whole threadgroup (moe_route_group.metal); null when off or past the chip's limits.
+        /// Optional 1024-thread reference for checking q4_route's picks and weights.
         route_group: ?M.Pipeline = null,
         /// TF_QWEN4_EXPERT_BLOCKS_CHECK: both paths run and their 16-bit words are compared on the device.
         check: ?Check = null,
@@ -146,13 +146,13 @@ pub fn Experts(comptime M: type) type {
                 blocks = try blockPipes(device, blib);
             }
             errdefer for (pipes[0..4]) |pipe| pipe.deinit();
-            const route = try M.Library.fromSource(device, if (on or m4_blocks) group_source else @import("limits_sources.zig").moe_source, options);
+            const route = try M.Library.fromSource(device, if (checking) group_source else @import("limits_sources.zig").moe_source, options);
             defer route.deinit();
             try build(device, route, 4, pipes[4..], false);
             errdefer for (pipes[4..]) |pipe| pipe.deinit();
             var route_group: ?M.Pipeline = null;
             errdefer if (route_group) |pipe| pipe.deinit();
-            if ((on or m4_blocks) and moe.experts <= 256) {
+            if (checking and moe.experts <= 256) {
                 const pipe = try M.Pipeline.init(device, route, "q4_route_group", false);
                 if (pipe.maxThreads() >= 1024 and pipe.simdWidth() == 32) route_group = pipe else pipe.deinit();
             }
@@ -403,27 +403,25 @@ pub fn Experts(comptime M: type) type {
             const enc = try g.backend.commands.?.encoder();
             var route_kept = false;
             if (self.check) |*v| if (layer == 0) v.report();
-            if (self.route_group == null or self.check != null) {
-                enc.setPipeline(self.pipes[4]);
-                inline for (.{ logits, picks, w }, 0..) |t, i| bind(enc, t, i);
-                enc.setBytes(std.mem.asBytes(&route), 3);
-                const route_grid = dispatch.routeGrid(rows);
-                const route_threads = dispatch.routeThreads();
-                enc.dispatchThreads(.{ .width = route_grid.width, .height = route_grid.height, .depth = route_grid.depth }, .{ .width = route_threads.width, .height = route_threads.height, .depth = route_threads.depth });
-                enc.barrier();
-                if (self.route_group != null) route_kept = self.check.?.keep(enc, picks.buffer, picks.offset, rows * moe.top * 4, .picks) and
-                    self.check.?.keep(enc, w.buffer, w.offset, rows * moe.top * 2, .weights);
-            }
             if (self.route_group) |pipe| {
                 enc.setPipeline(pipe);
                 inline for (.{ logits, picks, w }, 0..) |t, i| bind(enc, t, i);
                 enc.setBytes(std.mem.asBytes(&route), 3);
                 enc.dispatchGroups(.{ .width = rows }, .{ .width = 1024 });
                 enc.barrier();
-                if (route_kept) {
-                    self.check.?.compare(enc, picks.buffer, picks.offset, rows * moe.top * 4, .picks);
-                    self.check.?.compare(enc, w.buffer, w.offset, rows * moe.top * 2, .weights);
-                }
+                route_kept = self.check.?.keep(enc, picks.buffer, picks.offset, rows * moe.top * 4, .picks) and
+                    self.check.?.keep(enc, w.buffer, w.offset, rows * moe.top * 2, .weights);
+            }
+            enc.setPipeline(self.pipes[4]);
+            inline for (.{ logits, picks, w }, 0..) |t, i| bind(enc, t, i);
+            enc.setBytes(std.mem.asBytes(&route), 3);
+            const route_grid = dispatch.routeGrid(rows);
+            const route_threads = dispatch.routeThreads();
+            enc.dispatchThreads(.{ .width = route_grid.width, .height = route_grid.height, .depth = route_grid.depth }, .{ .width = route_threads.width, .height = route_threads.height, .depth = route_threads.depth });
+            enc.barrier();
+            if (route_kept) {
+                self.check.?.compare(enc, picks.buffer, picks.offset, rows * moe.top * 4, .picks);
+                self.check.?.compare(enc, w.buffer, w.offset, rows * moe.top * 2, .weights);
             }
 
             // A pass the shared expert was put off for must be this layer's, with the tensor it would have written.
