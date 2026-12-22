@@ -206,9 +206,12 @@ Unsupported image input, audio, video and non-text output requests receive HTTP 
 Each native GET /v1/models entry, including every configured alias, includes a capabilities object.
 It reports the loaded engine's boolean Info flags: text_generation, context_fitted, call_gates, loop_guard,
 thinking_budget, reasoning, reasoning_optional, answer_limit, structures, logprobs, penalties, prompt_logprobs,
-prompt_cache, cache_salt ([salts](#prompt-cache-salts)), warm_turns, plain_only, decides, pictures, greedy_only,
+prompt_cache, cache_salt ([salts](#prompt-cache-salts)), warm_turns, rewind_cuts, plain_only, decides, pictures, greedy_only,
 slide_conversations, folded_memory and pocket_usage. folded_memory is true when `--slide` has attached the engine's folded
-memory weights (living weights), and false when learning is off. The vision, speech, embeddings, readouts and rerank fields
+memory weights (living weights), and false when learning is off. warm_turns is true when the engine's kept-state store
+prefills replies for the next turn. rewind_cuts defaults to true as the family's policy; the server uses it only with
+prompt_cache. A family may opt out (DeepSeek-V4.1 Metal on an EXL3 pack clears both because it runs no speculative
+pass to mark). The vision, speech, embeddings, readouts and rerank fields
 report whether that user feature is present. The last two fields, thinking_switch and thinking_applicable, are the loaded
 chat template's and tokenizer's thinking facts (see
 [Reasoning](#reasoning)), set once at startup on the same Info flags. Every field is a JSON boolean, including false,

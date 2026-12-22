@@ -211,6 +211,8 @@ fn resolveSystemLen(srv: *Server, cx: *errors.Cx, messages: Value, tools: []cons
 
 /// Computes exact `rewindLen`, reusing Turn 1's probed barrier when real probed Jinja text proves match.
 fn resolveRewindLen(srv: *Server, cx: *errors.Cx, messages: Value, real_count: usize, tools: []const Value, prompt: []const u32, thinking: bool, effort: ?[]const u8, cached: Prefix, stats: ?*Stats) usize {
+    // an engine that keeps no rewind cut is sent none: the render is the one every request pays for it
+    if (!srv.info.effectiveRewindCuts()) return 0;
     if (cached.bound and cached.prompt_cache) {
         var reused = false;
         const len = prompt_mod.rewindLenWithPrefix(srv, cx, messages, real_count, tools, prompt, thinking, effort, cached.prompt_ids, cached.rewind_len, cached.capture.rewind_hist_rend, cached.capture.rewind_hist_ids, &reused);

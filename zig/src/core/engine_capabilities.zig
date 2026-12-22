@@ -20,6 +20,7 @@ pub const Capability = enum {
     cache_salt,
     confidential_keep,
     warm_turns,
+    rewind_cuts,
     plain_only,
     decides,
     pictures,

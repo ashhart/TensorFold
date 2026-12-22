@@ -195,6 +195,8 @@ pub const Info = struct {
     cuda_pool_after_warmup: ?CudaPoolSizing = null,
     /// A prompt-only request (max_tokens 0) keeps its end state: the server prefills each reply for the next turn.
     warm_turns: bool = false,
+    /// Family rewind policy, effective only with prompt_cache; preserved while adapters construct their cache.
+    rewind_cuts: bool = true,
     /// Where grammar requests keep prompt states: shared, or their own (the server then skips their warm passes).
     structured_states: enum { shared, own } = .shared,
     /// The engine decodes plain whatever a request asks: no drafter loaded, or this chip is faster plain.
@@ -253,6 +255,11 @@ pub const Info = struct {
         out.loop_guard = true;
         out.answer_limit = true;
         return out;
+    }
+
+    /// A rewind mark needs both the family's policy and an advertised prompt cache.
+    pub fn effectiveRewindCuts(i: Info) bool {
+        return i.prompt_cache and i.rewind_cuts;
     }
 };
 
