@@ -5,6 +5,7 @@ const st = @import("core").safetensors;
 const df = @import("dflash");
 const backend = @import("backend.zig");
 const draft_ops = @import("dflash2_ops.zig");
+const tap_rows = @import("tap_rows.zig");
 
 const op = df.operators;
 const dw = df.weights;
@@ -110,10 +111,11 @@ pub fn readConfig(a: std.mem.Allocator, io: std.Io, dir: []const u8, hidden: usi
     return c;
 }
 
-/// `d` with each slot's draft caches declared, so lanes admission counts them before a stream opens.
+/// `d` with a slot's draft caches and tapped rows declared, for lanes admission, and those rows owed by plain rounds.
 pub fn priced(d: df.drafter.Drafter(lanes), c: dcfg.Config) df.drafter.Drafter(lanes) {
     var p = d;
-    p.stream_bytes = draft_ops.Ops.slotBytes(c);
+    p.stream_bytes = draft_ops.Ops.slotBytes(c) + tap_rows.cap * @as(usize, c.tapWidth()) * 2;
+    p.lazy_rows = lanes.drafter.owed_max;
     return p;
 }
 
@@ -188,7 +190,11 @@ test "lanes admission counts a slot's draft caches: keys and values, 5 layers, 8
     const plain: lanes.drafted.Drafted = .{ .gpa = a, .target = undefined, .drafter = bare.drafter() };
     const wrapped: lanes.drafted.Drafted = .{ .gpa = a, .target = undefined, .drafter = inner.drafter() };
     try std.testing.expectEqual(@as(usize, 4096), try plain.streamBytes(4096));
-    try std.testing.expectEqual(@as(usize, 4096) + slot, try wrapped.streamBytes(4096));
+    const kept: usize = 160 * 5 * 3072 * 2; // and its newest 160 tapped rows
+    try std.testing.expectEqual(@as(usize, 4096) + slot + kept, try wrapped.streamBytes(4096));
+    // plain rounds owe their rows here alone: the shared drafter's other targets keep absorbing every round
+    try std.testing.expectEqual([2]u32{ 0, 64 }, .{ bare.drafter().facts().lazy_rows, inner.drafter().facts().lazy_rows });
+    try std.testing.expect(!bare.drafter().lazy and inner.drafter().lazy);
 }
 
 test "a dense recipe with a --drafter starts: only a lone stream drafts, since no shared round is timed" {
