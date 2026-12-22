@@ -9,6 +9,7 @@ pub const quant = owner.quant;
 pub const exl3_format = owner.exl3_format;
 pub const exl3_load = owner.exl3_load;
 pub const exl3_ngram = owner.exl3_ngram;
+pub const json_typed = owner.json_typed;
 pub const exl3_projection = owner.exl3_projection;
 pub const weight_only = owner.weight_only;
 pub const weight_only_metal_adapter = owner.weight_only_metal_adapter;

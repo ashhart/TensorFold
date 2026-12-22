@@ -124,7 +124,7 @@ fn table(a: std.mem.Allocator, io: std.Io, dir: []const u8, side: []const u8, la
     errdefer arena.deinit();
     const mem = arena.allocator();
     const text = try std.Io.Dir.cwd().readFileAlloc(io, try std.fs.path.join(mem, &.{ dir, side }), mem, .limited(1 << 20));
-    const s = std.json.parseFromSliceLeaky(Sidecar, mem, text, .{}) catch return p.reject(side);
+    const s = core.json_typed.parseFromSliceLeaky(Sidecar, mem, text, .{}) catch return p.reject(side);
     const dim = c.ple_dim / ((c.ngram - 1) * c.ngram_heads);
     var rows: usize = 0;
     for (s.shard_rows) |n| rows = try std.math.add(usize, rows, n);

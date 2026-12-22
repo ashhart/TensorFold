@@ -7,6 +7,7 @@ pub const quant = host.quant;
 pub const exl3_format = host.exl3_format;
 pub const exl3_load = host.exl3_load;
 pub const exl3_ngram = host.exl3_ngram;
+pub const json_typed = host.json_typed;
 pub const replay_glue = host.replay_glue;
 pub const api = host.api;
 pub const lanes = host.lanes;

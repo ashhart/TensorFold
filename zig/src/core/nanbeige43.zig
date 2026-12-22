@@ -1,6 +1,7 @@
 //! Shared Nanbeige4.3-3B geometry, strict BF16 admission and explicit CUDA pack-quantized storage admission.
 const std = @import("std");
 const pq = @import("quant/pack_quantized.zig");
+const json_typed = @import("json_typed.zig");
 
 pub const hidden = 3072;
 pub const intermediate = 10752;
@@ -72,7 +73,7 @@ pub const Storage = union(enum) {
 
 /// The existing Metal and shared BF16 contract keeps refusing quantized storage before geometry checks.
 pub fn admit(a: std.mem.Allocator, json: []const u8) !void {
-    const parsed = std.json.parseFromSlice(Contract, a, json, .{ .ignore_unknown_fields = true }) catch |err|
+    const parsed = json_typed.parseFromSlice(Contract, a, json, .{ .ignore_unknown_fields = true }) catch |err|
         return if (err == error.OutOfMemory) err else error.BadNanbeigeConfig;
     defer parsed.deinit();
     const c = parsed.value;
@@ -94,7 +95,7 @@ fn geometry(c: Contract) !void {
 }
 
 pub fn admitStorage(a: std.mem.Allocator, json: []const u8, why: *pq.Why) !Storage {
-    const parsed = std.json.parseFromSlice(Contract, a, json, .{ .ignore_unknown_fields = true }) catch |err|
+    const parsed = json_typed.parseFromSlice(Contract, a, json, .{ .ignore_unknown_fields = true }) catch |err|
         return if (err == error.OutOfMemory) err else error.BadNanbeigeConfig;
     defer parsed.deinit();
     const c = parsed.value;
