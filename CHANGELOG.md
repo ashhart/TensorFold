@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CUDA graph cache: retry graph capture with bounded exponential backoff after transient failures instead of permanently disabling graphs (#11378).
+
 - CUDA attention: share tensor-core fold helpers while preserving attention arithmetic (#11376).
 
 - Docs/CI: restore the 11 catalog-asserted receipt files (~242 KiB) read by `test-cli-host` while keeping ~83 MB of bulk receipts evicted (#11384).
