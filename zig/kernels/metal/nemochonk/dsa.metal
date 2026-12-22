@@ -144,8 +144,8 @@ inline uint nc_f32_ord(float v) {
     uint lane [[thread_index_in_simdgroup]]) {
   threadgroup atomic_uint hist[2048];
   threadgroup uint sg_tot[8];
-  threadgroup atomic_uint out_cnt;
-  threadgroup atomic_uint eq_cnt;
+  threadgroup uint sg_g[8];
+  threadgroup uint sg_e[8];
   threadgroup uint sm_chosen;
   threadgroup uint sm_cnt;
   threadgroup uint sm_target;
@@ -153,6 +153,8 @@ inline uint nc_f32_ord(float v) {
   const uint r = a.row_base + r_loc;
   const uint c_end = mrows[r].pos + 1u;
   device uint* dst = topk_idx + ulong(r) * a.topk;
+  // A zero target owns no radix bin: leave before the selection would emit from an uninitialized threshold.
+  if (a.topk == 0u) return;
   if (c_end <= a.topk) {
     for (uint j = t; j < c_end; j += 256u) dst[j] = j;
     return;
@@ -262,41 +264,54 @@ inline uint nc_f32_ord(float v) {
     target = sm_target;
   }
 
-  // Single-pass extraction: strictly greater directly to dst; boundary ties stashed in hist[] if needed.
-  const bool take_all_eq = (target >= sm_cnt);
-  if (t == 0u) {
-    atomic_store_explicit(&out_cnt, 0u, memory_order_relaxed);
-    atomic_store_explicit(&eq_cnt, 0u, memory_order_relaxed);
-  }
-  threadgroup_barrier(mem_flags::mem_threadgroup);
-  threadgroup uint* eq_buf = reinterpret_cast<threadgroup uint*>(hist);
-
-  auto emit_one = [&](uint ord, uint j) {
-    const uint key = ord & matched_mask;
-    if (key > matched_prefix || (take_all_eq && key == matched_prefix)) {
-      const uint pos = atomic_fetch_add_explicit(&out_cnt, 1u, memory_order_relaxed);
-      if (pos < a.topk) dst[pos] = j;
-    } else if (!take_all_eq && key == matched_prefix) {
-      const uint ep = atomic_fetch_add_explicit(&eq_cnt, 1u, memory_order_relaxed);
-      if (ep < target && ep < 2048u) eq_buf[ep] = j;
+  // Index-ordered emission: ascending tile runs plus prefix counts keep the first `target` ties by index.
+  const uint ntile = (c_end + 127u) >> 7;
+  const uint t_lo = (sg * ntile) >> 3, t_hi = ((sg + 1u) * ntile) >> 3;
+  auto classify = [&](uint j, uint& gm, uint& em) {  // bit k: key j+k is above / equal to the threshold
+    float v[4];
+    if (n4 != 0u && j + 4u <= c_end) {
+      const float4 f = *reinterpret_cast<device const float4*>(sr + j);
+      v[0] = f.x; v[1] = f.y; v[2] = f.z; v[3] = f.w;
+    } else {
+      for (uint k = 0; k < 4u; ++k) v[k] = (j + k < c_end) ? sr[j + k] : 0.0f;
+    }
+    gm = 0u; em = 0u;
+    for (uint k = 0; k < 4u; ++k) {
+      const uint key = nc_f32_ord(v[k]) & matched_mask;
+      gm |= ((j + k < c_end && key > matched_prefix) ? 1u : 0u) << k;
+      em |= ((j + k < c_end && key == matched_prefix) ? 1u : 0u) << k;
     }
   };
-
-  for (uint j4 = t; j4 < n4; j4 += 256u) {
-    const float4 fv = sr4[j4];
-    const uint j0 = j4 << 2;
-    emit_one(nc_f32_ord(fv.x), j0 + 0u);
-    emit_one(nc_f32_ord(fv.y), j0 + 1u);
-    emit_one(nc_f32_ord(fv.z), j0 + 2u);
-    emit_one(nc_f32_ord(fv.w), j0 + 3u);
+  uint g_cnt = 0u, e_cnt = 0u;
+  for (uint tl = t_lo; tl < t_hi; ++tl) {
+    uint gm, em;
+    classify((tl << 7) + lane * 4u, gm, em);
+    g_cnt += popcount(gm); e_cnt += popcount(em);
   }
-  if (tail_base + t < c_end) emit_one(nc_f32_ord(sr[tail_base + t]), tail_base + t);
-
-  if (!take_all_eq) {
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    const uint base = atomic_load_explicit(&out_cnt, memory_order_relaxed);
-    const uint need = min(target, a.topk - min(base, a.topk));
-    for (uint i = t; i < need; i += 256u) dst[base + i] = eq_buf[i];
+  g_cnt = simd_sum(g_cnt); e_cnt = simd_sum(e_cnt);
+  if (lane == 0u) { sg_g[sg] = g_cnt; sg_e[sg] = e_cnt; }
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  uint g_run = 0u, e_run = 0u;
+  for (uint w = 0; w < sg; ++w) { g_run += sg_g[w]; e_run += sg_e[w]; }
+  for (uint tl = t_lo; tl < t_hi; ++tl) {
+    const uint j0 = (tl << 7) + lane * 4u;
+    uint gm, em;
+    classify(j0, gm, em);
+    const uint pc = (popcount(gm) << 16) | popcount(em);
+    const uint ex = simd_prefix_exclusive_sum(pc);
+    const uint tot = simd_broadcast(ex + pc, 31);
+    uint gl = g_run + (ex >> 16), el = e_run + (ex & 0xFFFFu);
+    for (uint k = 0; k < 4u; ++k) {
+      if ((gm >> k) & 1u) {
+        const uint pos = gl + ((el < target) ? el : target);
+        ++gl;
+        if (pos < a.topk) dst[pos] = j0 + k;
+      } else if ((em >> k) & 1u) {
+        const uint rank = el++;
+        if (rank < target && gl + rank < a.topk) dst[gl + rank] = j0 + k;
+      }
+    }
+    g_run += tot >> 16; e_run += tot & 0xFFFFu;
   }
 }
 

@@ -151,7 +151,7 @@ pub fn runGdpMoeConcurrent(
         layer.bindRefs(e, .{ sc.ref("qkvg"), sc.ref("gdp_gb"), sc.ref("gdp_u"), sc.ref("gseg") });
         e.setValue(gst, 4);
         e.setValue(ga, 5);
-        e.dispatchGroups(mtl.Size.of(ga.h_num * 4, sc.nseg, 1), mtl.Size.of(128, 1, 1));
+        e.dispatchGroups(mtl.Size.of(ga.h_num, sc.nseg, 1), mtl.Size.of(512, 1, 1));
         layer.stepRoutedStage(x, e, m, rows, &stage);
         layer.sync(e);
 
