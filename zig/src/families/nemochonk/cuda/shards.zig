@@ -1,18 +1,16 @@
 // Sequential streaming safetensors shard reader with POSIX_FADV_DONTNEED page-cache dropping (keeps WSL2 vmmemWSL
 const std = @import("std");
 const builtin = @import("builtin");
+const sys = @import("sys").c;
 const st = @import("core").safetensors;
 const config = @import("../config.zig");
 
-const c_posix = struct {
-    extern "c" fn open(path: [*:0]const u8, flags: c_int, ...) c_int;
-    extern "c" fn close(fd: c_int) c_int;
-    extern "c" fn pread(fd: c_int, buf: [*]u8, count: usize, offset: i64) isize;
+const linux_fadvise = struct {
     extern "c" fn posix_fadvise(fd: c_int, offset: i64, len: i64, advice: c_int) c_int;
 };
 
-const O_RDONLY: c_int = 0;
 const POSIX_FADV_DONTNEED: c_int = 4;
+const max_pread: usize = 1 << 30;
 
 pub const DType = enum {
     bf16,
@@ -49,7 +47,7 @@ pub const TensorLoc = struct {
 
 pub const ShardFile = struct {
     path: [:0]const u8,
-    fd: c_int = -1,
+    fd: sys.fd_t = -1,
     file_size: u64 = 0,
 };
 
@@ -62,10 +60,13 @@ pub fn isTextTensor(name: []const u8) bool {
     return true;
 }
 
-fn preadAll(fd: c_int, buf: []u8, offset: u64) !void {
+fn preadAll(fd: sys.fd_t, buf: []u8, offset: u64) !void {
     var done: usize = 0;
     while (done < buf.len) {
-        const n = c_posix.pread(fd, buf.ptr + done, buf.len - done, @intCast(offset + done));
+        const at = std.math.add(u64, offset, done) catch return error.ShardReadFailed;
+        const off = std.math.cast(sys.off_t, at) orelse return error.ShardReadFailed;
+        const n = sys.pread(fd, buf.ptr + done, @min(buf.len - done, max_pread), off);
+        if (n < 0 and sys.errno(n) == .INTR) continue;
         if (n <= 0) return error.ShardReadFailed;
         done += @intCast(n);
     }
@@ -121,7 +122,7 @@ pub const Shards = struct {
 
         // Open each shard fd and parse ONLY its small JSON header (never mmaps the 59 GiB!).
         for (s.files.items, 0..) |*f, shard_idx| {
-            const fd = c_posix.open(f.path.ptr, O_RDONLY);
+            const fd = sys.open(f.path.ptr, .{ .ACCMODE = .RDONLY });
             if (fd < 0) {
                 std.log.err("nemochonk_cuda: cannot open shard {s}", .{f.path});
                 return error.ShardOpenFailed;
@@ -138,7 +139,7 @@ pub const Shards = struct {
             const hdr_buf = try gpa.alloc(u8, hdr_len);
             defer gpa.free(hdr_buf);
             try preadAll(fd, hdr_buf, 8);
-            if (builtin.os.tag == .linux) _ = c_posix.posix_fadvise(fd, 0, @intCast(data_off), POSIX_FADV_DONTNEED);
+            if (builtin.os.tag == .linux) _ = linux_fadvise.posix_fadvise(fd, 0, @intCast(data_off), POSIX_FADV_DONTNEED);
 
             const header = try st.parseHeader(a, hdr_buf, @intCast(f.file_size - data_off));
             for (header.keys(), header.values()) |key, value| {
@@ -207,7 +208,7 @@ pub const Shards = struct {
         }
         const n_threads = 4;
         const Worker = struct {
-            fd: c_int,
+            fd: sys.fd_t,
             buf: []u8,
             off: u64,
             ok: bool = false,
@@ -241,25 +242,54 @@ pub const Shards = struct {
         if (builtin.os.tag == .linux) {
             const fd = s.files.items[shard].fd;
             const len: i64 = @intCast(end_off & ~@as(u64, 4095));
-            if (fd >= 0 and len > 0) _ = c_posix.posix_fadvise(fd, 0, len, POSIX_FADV_DONTNEED);
+            if (fd >= 0 and len > 0) _ = linux_fadvise.posix_fadvise(fd, 0, len, POSIX_FADV_DONTNEED);
         }
     }
 
     pub fn dropShardCache(s: *const Shards, shard: u32) void {
         if (builtin.os.tag == .linux) {
             const fd = s.files.items[shard].fd;
-            if (fd >= 0) _ = c_posix.posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED);
+            if (fd >= 0) _ = linux_fadvise.posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED);
         }
     }
 
     pub fn deinit(s: *Shards) void {
         for (s.files.items) |*f| {
             if (f.fd >= 0) {
-                if (builtin.os.tag == .linux) _ = c_posix.posix_fadvise(f.fd, 0, 0, POSIX_FADV_DONTNEED);
-                _ = c_posix.close(f.fd);
+                if (builtin.os.tag == .linux) _ = linux_fadvise.posix_fadvise(f.fd, 0, 0, POSIX_FADV_DONTNEED);
+                _ = sys.close(f.fd);
                 f.fd = -1;
             }
         }
         s.arena.deinit();
     }
 };
+
+test "preadAll reads positional ranges and refuses past EOF" {
+    std.testing.refAllDecls(Shards);
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const data = "0123456789abcdef";
+    try tmp.dir.writeFile(io, .{ .sub_path = "shard.bin", .data = data });
+    const path = try tmp.dir.realPathFileAlloc(io, "shard.bin", a);
+    defer a.free(path);
+    const z = try a.dupeSentinel(u8, path, 0);
+    defer a.free(z);
+    const fd = sys.open(z, .{ .ACCMODE = .RDONLY });
+    try std.testing.expect(fd >= 0);
+    defer _ = sys.close(fd);
+
+    var head: [6]u8 = undefined;
+    try preadAll(fd, &head, 0);
+    try std.testing.expectEqualStrings("012345", &head);
+
+    var mid: [5]u8 = undefined;
+    try preadAll(fd, &mid, 7);
+    try std.testing.expectEqualStrings("789ab", &mid);
+
+    var tail: [4]u8 = undefined;
+    try std.testing.expectError(error.ShardReadFailed, preadAll(fd, &tail, data.len - 2));
+    try std.testing.expectError(error.ShardReadFailed, preadAll(fd, &tail, std.math.maxInt(u64)));
+}
