@@ -61,12 +61,15 @@ def build_archive(
     symlink_entry: bool = False,
     hardlink_entry: bool = False,
     with_dsv41: bool = False,
+    with_myelin: bool = False,
+    checksum_name: str | None = None,
     sign_key: Path | None = None,
 ) -> Path:
     """Create a synthetic release .tar.gz and companion .sha256 matching package.sh layout."""
     tag_dir = dest_dir / f"v{version}"
     tag_dir.mkdir(parents=True, exist_ok=True)
-    stem = f"tensorfold-{version}-{platform}"
+    suffix = "-myelin" if with_myelin else ""
+    stem = f"tensorfold-{version}-{platform}{suffix}"
     archive_name = f"{stem}.tar.gz"
     archive_path = tag_dir / archive_name
 
@@ -112,7 +115,7 @@ def build_archive(
     digest = hashlib.sha256(archive_path.read_bytes()).hexdigest()
     if bad_sha:
         digest = ("0" if digest[0] != "0" else "f") + digest[1:]
-    recorded_name = "other-archive.tar.gz" if wrong_sum_name else archive_name
+    recorded_name = checksum_name or ("other-archive.tar.gz" if wrong_sum_name else archive_name)
     sum_path = tag_dir / f"{archive_name}.sha256"
     sum_path.write_text(f"{digest}  {recorded_name}\n", encoding="utf-8")
     if sign_key is not None and (ossl := _find_openssl3()):
