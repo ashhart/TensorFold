@@ -6,7 +6,7 @@ const cuda_disk = @import("cuda_disk.zig");
 const kv_pages = @import("cuda_kv_pool.zig");
 const Allocator = @import("std").mem.Allocator;
 
-/// Enables default-on lossless host-RAM snapshot compression for eligible rows-capable host caches.
+/// Enables opt-in lossless host-RAM snapshot compression for eligible rows-capable host caches.
 pub fn attachRamCompression(store: *api.prompt_cache.Store, host_ram: bool, linked_pool: bool) !bool {
     if (!host_ram or linked_pool) return false;
     return store.enableLosslessRam(.auto);
@@ -45,7 +45,7 @@ pub fn open(h: anytype, comptime F: type, gpa: Allocator, loaded: anytype, o: ap
     }
 }
 
-test "cuda host store: attachRamCompression enables default-on host RAM compression and honors opt-outs" {
+test "cuda host store: attachRamCompression defaults off and honors rule and environment opt-ins" {
     const std = @import("std");
     const sys = @import("sys");
     const t = std.testing;
@@ -80,18 +80,20 @@ test "cuda host store: attachRamCompression enables default-on host RAM compress
     } else {
         _ = sys.env.unsetenv(env_name);
     };
-    _ = sys.env.unsetenv(env_name);
-
-    var host_store = api.prompt_cache.Store.init(t.allocator, copies, .{}, 1 << 20);
-    defer host_store.deinit();
-    try t.expect(!try attachRamCompression(&host_store, false, false));
-    try t.expect(!try attachRamCompression(&host_store, true, true));
-    try t.expect(try attachRamCompression(&host_store, true, false));
-    try t.expect(host_store.family.vtable.compressed_ram);
-
-    try t.expectEqual(@as(c_int, 0), sys.env.setenv(env_name, "0", 1));
-    var optout_store = api.prompt_cache.Store.init(t.allocator, copies, .{}, 1 << 20);
-    defer optout_store.deinit();
-    try t.expect(!try attachRamCompression(&optout_store, true, false));
-    try t.expect(!optout_store.family.vtable.compressed_ram);
+    const Case = struct { env: ?[:0]const u8, rule: bool = false, enabled: bool = false };
+    for ([_]Case{
+        .{ .env = null },
+        .{ .env = "0" },
+        .{ .env = "1", .enabled = true },
+        .{ .env = null, .rule = true, .enabled = true },
+        .{ .env = "0", .rule = true },
+    }) |case| {
+        try t.expectEqual(@as(c_int, 0), if (case.env) |v| sys.env.setenv(env_name, v, 1) else sys.env.unsetenv(env_name));
+        var store = api.prompt_cache.Store.init(t.allocator, copies, .{ .lossless_compress = case.rule }, 1 << 20);
+        defer store.deinit();
+        try t.expect(!try attachRamCompression(&store, false, false));
+        try t.expect(!try attachRamCompression(&store, true, true));
+        try t.expectEqual(case.enabled, try attachRamCompression(&store, true, false));
+        try t.expectEqual(case.enabled, store.family.vtable.compressed_ram);
+    }
 }

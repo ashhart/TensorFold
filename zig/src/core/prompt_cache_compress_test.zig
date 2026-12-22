@@ -395,7 +395,7 @@ test "prompt_cache_compress: NVMe rows_store compresses blocks, reads legacy unc
         while (rows.write.step(r)) {}
     }
 
-    // Reopen with compress = true and verify BOTH compressed (p1) and legacy uncompressed (p2) restore bit-exact.
+    // Reopen with default-off compression and verify both compressed and raw files still restore bit-exact.
     {
         var f: KvFake = .{ .gpa = a };
         const r = try rows.Rows.open(a, f.snapshots(), .{
@@ -405,7 +405,6 @@ test "prompt_cache_compress: NVMe rows_store compresses blocks, reads legacy unc
             .cap = 1 << 30,
             .floor = 0,
             .daily = 1 << 30,
-            .compress = true,
         });
         defer r.deinit();
         r.read_cache.configured = true;
@@ -424,7 +423,8 @@ test "prompt_cache_compress: NVMe rows_store compresses blocks, reads legacy unc
         try t.expectEqual(@as(u32, 512), hit1.from);
         _ = f.pass(&s, hit1);
         try t.expect(f.restored_ok);
-        try t.expect(r.read_cache.stored_bytes < r.read_cache.raw_bytes);
+        try t.expect(r.read_cache.raw_bytes > 0);
+        try t.expectEqual(r.read_cache.raw_bytes, r.read_cache.stored_bytes);
 
         f.prompt = p2;
         const hit2 = try s.begin(tmp, p2, 512, &.{}, &.{}, null, &.{});
