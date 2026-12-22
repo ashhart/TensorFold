@@ -5,6 +5,7 @@
 
 #include "exl3_decode.cuh"
 #include "common/fp_pairs.cuh"
+#include "inkling2/parts.cuh"
 
 namespace ink2x {
 using namespace tf_exl3;
@@ -332,8 +333,7 @@ extern "C" __global__ void __launch_bounds__(128) tf_ink2x_wide(const ink2x::Wid
 
 namespace ink2m {
 
-__device__ __forceinline__ float bf(uint16_t u) { return __uint_as_float(static_cast<uint32_t>(u) << 16); }
-__device__ __forceinline__ uint16_t tobf(float f) { return __bfloat16_as_ushort(__float2bfloat16_rn(f)); }
+using ink2s::bf, ink2s::tobf;
 
 struct CombineArgs {
     const uint16_t* experts;  // bf16 [rows * slots, H]

@@ -13,29 +13,6 @@ struct DspStream {
     int pad;
 };
 
-namespace ink2m {
-
-__device__ __forceinline__ bool better(float v, int i, float bv, int bi) { return v > bv || (v == bv && i < bi); }
-
-// sample.cu's keys (as ops.cu's tf_ink2_race1)
-__device__ __forceinline__ unsigned long long mix(unsigned long long x) {
-    x ^= x >> 30;
-    x *= 0xBF58476D1CE4E5B9ull;
-    x ^= x >> 27;
-    x *= 0x94D049BB133111EBull;
-    return x ^ (x >> 31);
-}
-
-__device__ __forceinline__ float race_uniform(unsigned long long seed, unsigned pos, unsigned id) {
-    unsigned long long x = mix(seed + 0x9E3779B97F4A7C15ull);
-    x = mix(x ^ (static_cast<unsigned long long>(pos) * 0xD1B54A32D192ED03ull));
-    x = mix(x ^ static_cast<unsigned long long>(id));
-    const float u = (static_cast<float>(static_cast<unsigned>(x >> 40)) + 0.5f) * (1.0f / 16777216.0f);
-    return fminf(u, __uint_as_float(0x3F7FFFFFu));
-}
-
-}  // namespace ink2m
-
 // tf_ink2_dsp_qk over every stream's rows: row r is stream at[2r]'s position at[2r + 1], into that slot's caches.
 extern "C" __global__ void __launch_bounds__(64) tf_ink2_dsp_qk_many(QkArgs a, const DspStream* __restrict__ st,
                                                                      const int* __restrict__ at, int layer) {
@@ -251,7 +228,7 @@ extern "C" __global__ void __launch_bounds__(1024) tf_ink2_dsp_pick_many(const f
                                                                          int base, const DspStream* __restrict__ st, int step,
                                                                          float* __restrict__ picks) {
     using namespace ink2d;
-    using ink2m::better;
+    using ink2s::better;
     __shared__ float sv[32];
     __shared__ int si[32];
     const DspStream& S = st[blockIdx.x];
@@ -261,7 +238,7 @@ extern "C" __global__ void __launch_bounds__(1024) tf_ink2_dsp_pick_many(const f
     if (S.race) {
         const unsigned pos = static_cast<unsigned>(S.p + 1 + step);
         for (int i = threadIdx.x; i < valid; i += blockDim.x) {
-            const float v = bfr(r[i]) * S.inv_t - logf(-logf(ink2m::race_uniform(S.seed, pos, static_cast<unsigned>(base + i))));
+            const float v = bfr(r[i]) * S.inv_t - logf(-logf(ink2s::race_uniform(S.seed, pos, static_cast<unsigned>(base + i))));
             if (better(v, i, bv, bi)) {
                 bv = v;
                 bi = i;

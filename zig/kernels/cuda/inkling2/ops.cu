@@ -5,6 +5,7 @@
 #include <cuda_pipeline.h>
 #include "exl3_decode.cuh"
 #include "common/row_stream.cuh"
+#include "inkling2/parts.cuh"
 
 namespace ink2o {
 
@@ -13,13 +14,7 @@ constexpr int kMaxQueries = 3;
 constexpr int kConvTaps = 4;
 constexpr int kMixCache = 10;  // tf_ink2_mix holds a row of up to kMixCache x blockDim columns in registers
 
-__device__ __forceinline__ float bf(uint16_t u) { return __uint_as_float(static_cast<uint32_t>(u) << 16); }
-__device__ __forceinline__ uint16_t tobf(float f) { return __bfloat16_as_ushort(__float2bfloat16_rn(f)); }
-__device__ __forceinline__ float bfr(float f) { return bf(tobf(f)); }
-__device__ __forceinline__ float warpSum(float v) {
-    for (int o = 16; o > 0; o >>= 1) v += __shfl_xor_sync(0xffffffffu, v, o);
-    return v;
-}
+using ink2s::bf, ink2s::tobf, ink2s::bfr, ink2s::warpSum, ink2s::better;
 
 // Sums of N values over the block in a fixed order: warp shuffles, then warp 0 over the warps' partials.
 template <int N>
@@ -476,12 +471,6 @@ extern "C" __global__ void tf_ink2_softcap(float* __restrict__ x, long long n, f
     if (i < n) x[i] = tanhf(x[i] / cap) * cap;
 }
 
-namespace ink2o {
-
-__device__ __forceinline__ bool better(float v, int i, float bv, int bi) { return v > bv || (v == bv && i < bi); }
-
-}  // namespace ink2o
-
 // Each row's greedy pick over its first n fp32 columns: the largest value, the lowest id among equals, plus base.
 extern "C" __global__ void __launch_bounds__(1024) tf_ink2_top1(const float* __restrict__ x, long long stride, int n,
                                                                 int base, float* __restrict__ val, int* __restrict__ id) {
@@ -529,27 +518,6 @@ extern "C" __global__ void __launch_bounds__(1024) tf_ink2_top1(const float* __r
     }
 }
 
-namespace ink2r {
-
-// sample.cu's keys, unchanged: a draft raced with them lands on the token a keyed draw at that position would take
-__device__ __forceinline__ unsigned long long mix(unsigned long long x) {
-    x ^= x >> 30;
-    x *= 0xBF58476D1CE4E5B9ull;
-    x ^= x >> 27;
-    x *= 0x94D049BB133111EBull;
-    return x ^ (x >> 31);
-}
-
-__device__ __forceinline__ float race_uniform(unsigned long long seed, unsigned pos, unsigned id) {
-    unsigned long long x = mix(seed + 0x9E3779B97F4A7C15ull);
-    x = mix(x ^ (static_cast<unsigned long long>(pos) * 0xD1B54A32D192ED03ull));
-    x = mix(x ^ static_cast<unsigned long long>(id));
-    const float u = (static_cast<float>(static_cast<unsigned>(x >> 40)) + 0.5f) * (1.0f / 16777216.0f);
-    return fminf(u, __uint_as_float(0x3F7FFFFFu));
-}
-
-}  // namespace ink2r
-
 // One fp32 row's Gumbel race at `pos` under sample.cu's keys (ids base + i): the best score and its id.
 extern "C" __global__ void __launch_bounds__(1024) tf_ink2_race1(const float* __restrict__ x, int n, int base,
                                                                  unsigned long long seed, float inv_t, unsigned pos,
@@ -560,7 +528,7 @@ extern "C" __global__ void __launch_bounds__(1024) tf_ink2_race1(const float* __
     float bv = -INFINITY;
     int bi = 0x7fffffff;
     for (int i = threadIdx.x; i < n; i += blockDim.x) {
-        const float v = bfr(x[i]) * inv_t - logf(-logf(ink2r::race_uniform(seed, pos, static_cast<unsigned>(base + i))));
+        const float v = bfr(x[i]) * inv_t - logf(-logf(ink2s::race_uniform(seed, pos, static_cast<unsigned>(base + i))));
         if (better(v, i, bv, bi)) {
             bv = v;
             bi = i;
