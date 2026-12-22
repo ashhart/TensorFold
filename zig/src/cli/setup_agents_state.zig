@@ -1,5 +1,6 @@
 //! Ownership state persistence, credential parsing, and shared string codecs for `tensorfold setup`.
 const std = @import("std");
+const json_typed = @import("core").json_typed;
 const Allocator = std.mem.Allocator;
 
 pub const claude_model_key = "ANTHROPIC" ++ "_MODEL";
@@ -218,7 +219,7 @@ pub fn parseStateMap(a: Allocator, existing: ?[]const u8) !StateMap {
     var out: StateMap = .empty;
     const raw = existing orelse return out;
     if (std.mem.trim(u8, raw, " \t\r\n").len == 0) return out;
-    const parsed = std.json.parseFromSliceLeaky(StateEnvelope, a, raw, .{
+    const parsed = json_typed.parseFromSliceLeaky(StateEnvelope, a, raw, .{
         .allocate = .alloc_always,
         .ignore_unknown_fields = true,
     }) catch return error.MalformedState;

@@ -1,5 +1,6 @@
 const std = @import("std");
 const fg = @import("genome.zig");
+const json_typed = @import("../json_typed.zig");
 const Alloc = std.mem.Allocator;
 const Str = []const u8;
 const version = 1;
@@ -52,7 +53,7 @@ pub fn pack(a: Alloc, cache: Str) !Str {
 // Only the search order travels. Measurements, generated source and installation rights stay local.
 pub fn append(a: Alloc, data: Str, out: []fg.CacheEntry, local: usize) !usize {
     if (local > out.len or data.len > 256 << 10) return error.InvalidBundle;
-    const parsed = try std.json.parseFromSlice(Bundle, a, data, .{});
+    const parsed = try json_typed.parseFromSlice(Bundle, a, data, .{});
     defer parsed.deinit();
     const p = parsed.value;
     if (p.schema != version or p.entries.len == 0 or p.entries.len > cap) return error.InvalidBundle;
