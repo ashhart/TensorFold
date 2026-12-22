@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **NemoChonk Metal replay & DSA top-k determinism (#11363):** ordered GDP replay reads before log writes with a device/threadgroup barrier, consolidated `nc_gdp_state` V tiles into one 512-thread threadgroup per head, switched `nc_dsa_ix_topk` to index-ordered prefix-sum emission, fixed prefill head dispatch for 40-head Flash-422B, removed dead float-CAS GEMV helpers, and added `test-nemochonk-metal-det-host`.
+
 - Load Flash Next CUDA block-FP8 mixer and shared-expert projections onto the fp8g lane (BadAd84) (#10852)
 
 - **Vulkan (`vulkan_tf`)**: remove fixed-size stack word staging buffers from variable-length SPIR-V instruction emission (`decorate`, `memberDecorate`, `extInst`, `compositeConstruct`, `constComposite`).
