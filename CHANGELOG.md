@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Cleanup: prune 109 dead orphan Zig/OpenCL files, obsolete tools, merged changelog fragments, 2 zero-caller env flags (`TF_LILICORR_DRAFTER`, `TENSORFOLD_VIDEO_TOKENS`), and the shadowed duplicate `TF_QWEN4_PROFILE` rule.
+
 - Myelin Hive: add pure-Zig lock-free atomic metrics, cumulative verification latency histograms, and redacted Prometheus/JSON exporters.
 
 - Cleanup: remove 20 unreferenced dead legacy Python and shell scripts from `tools/zig/` and `tools/lfm3/` (`-2,624` lines).
