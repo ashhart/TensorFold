@@ -31,7 +31,8 @@ pub fn attach(gpa: std.mem.Allocator, store: *pc.Store, o: rows.Options, comptim
 pub fn queued(r: *rows.Rows, e: *pc.Entry, starts: []const u32) void {
     for (r.queue.items) |q| if (q.entry == e) return;
     const copy = r.gpa.dupe(u32, starts) catch return;
-    r.queue.append(r.gpa, .{ .entry = e, .starts = copy }) catch {
+    const name = rows.chain.state(r.keying, e.tokens, e.decode_spans, copy, e.at);
+    r.queue.append(r.gpa, .{ .entry = e, .starts = copy, .name = name }) catch {
         r.gpa.free(copy);
     };
 }
