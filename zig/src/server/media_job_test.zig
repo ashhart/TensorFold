@@ -1,6 +1,7 @@
 //! Host fixtures for admission, ownership, cancellation, recovery, corruption and reclaim.
 const std = @import("std");
 const media = @import("media_job.zig");
+const disk = @import("media_job_store.zig");
 const t = std.testing;
 const Allocator = std.mem.Allocator;
 
@@ -462,4 +463,35 @@ test "media jobs: interrupted delete keeps a valid tombstone and restart complet
     try t.expect(try recovered.remove(submitted.id, owner(1)));
     try t.expect((try recovered.inspect(a, submitted.id, owner(1))) == null);
     try t.expectError(error.FileNotFound, tmp.dir.access(t.io, try job(a, submitted.id), .{}));
+}
+
+test "media jobs: short checksummed records are rejected before the id slice" {
+    var bytes: [104]u8 = undefined;
+    @memset(&bytes, 0);
+    @memcpy(bytes[0..8], "TFMJOB01");
+    std.mem.writeInt(u64, bytes[8..16], 1, .little);
+    std.mem.writeInt(u16, bytes[24..26], disk.id_len, .little);
+    bytes[26] = @backingInt(disk.Kind.image);
+    bytes[27] = @backingInt(disk.State.succeeded);
+    var digest: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(bytes[0..72], &digest, .{});
+    @memcpy(bytes[72..104], &digest);
+    try t.expectError(error.CorruptRecord, disk.decode(t.allocator, &bytes));
+}
+
+test "media jobs: result byte totals use checked artifact arithmetic" {
+    var artifacts = [_]disk.Artifact{
+        .{ .media_type = "image/png", .bytes = std.math.maxInt(u64), .digest = @splat(0) },
+        .{ .media_type = "image/png", .bytes = 1, .digest = @splat(0) },
+    };
+    const record: disk.Record = .{
+        .serial = 1,
+        .id = "media-00000000000000000000000000000000",
+        .kind = .image,
+        .owner = null,
+        .created = 0,
+        .state = .succeeded,
+        .artifacts = &artifacts,
+    };
+    try t.expectError(error.CorruptResult, record.resultBytes());
 }
