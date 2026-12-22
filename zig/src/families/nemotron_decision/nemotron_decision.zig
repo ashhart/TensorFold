@@ -5,11 +5,13 @@ pub const rope = @import("rope.zig");
 pub const weights = @import("weights.zig");
 pub const kernels = @import("kernels.zig");
 pub const model = @import("model.zig");
+pub const batch = @import("batch.zig");
 
 test {
     _ = config;
     _ = quant;
     _ = rope;
     _ = model;
+    _ = batch;
     _ = @import("weights_packed.zig");
 }
