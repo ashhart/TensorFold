@@ -549,15 +549,7 @@ pub fn spanWords(a: std.mem.Allocator, spans: []const images_mod.Span, max_words
 pub const encodeDraftShared = @import("cuda_mtp_wire.zig").encodeDraftShared;
 pub const decodeDraftShared = @import("cuda_mtp_wire.zig").decodeDraftShared;
 
-// Enough words for every offered frame pair and image, even with a small text context.
-pub fn linkCapacity(cap: usize, media: ?images_mod.Limits) !usize {
-    const lim = media orelse return cap;
-    const frames: usize = (@as(usize, lim.max_frames) + 1) / 2;
-    const pairs = std.math.mul(usize, frames, lim.max_videos) catch return error.TooManyImages;
-    const spans = std.math.add(usize, pairs, lim.max_images) catch return error.TooManyImages;
-    const words = std.math.mul(usize, spans, 3) catch return error.TooManyImages;
-    return @max(cap, words);
-}
+pub const linkCapacity = @import("cuda_link.zig").linkCapacity;
 
 test {
     _ = @import("cuda_follow_test.zig");

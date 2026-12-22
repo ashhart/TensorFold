@@ -33,6 +33,10 @@ test {
     _ = @import("metal_support.zig");
 }
 
+test "TFQ3 prefill keeps accumulation under the threadgroup-memory cliff" {
+    try @import("mlx_tf_kernels").tfq3_split_prefill_contract.check();
+}
+
 test "Metal launch map: Inkling 2 EXL3 tensor-unit launches follow their loaders" {
     var dspark_units: usize = 0;
     var dspark_base: usize = 0;
