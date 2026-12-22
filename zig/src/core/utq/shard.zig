@@ -118,6 +118,8 @@ pub const TrellisTensor = struct {
 };
 
 pub const VerifyOptions = struct {
+    // Standalone headers may declare any supported feature. Directories supply the manifest set.
+    aux_features: std.EnumSet(@import("auxiliary.zig").Kind) = .full,
     strict_utq: bool = true,
     strict_align: bool = false,
 };
@@ -126,6 +128,7 @@ pub const ShardInfo = struct {
     arena: std.heap.ArenaAllocator,
     data_start: u64,
     file_bytes: u64,
+    inode: ?std.Io.File.INode = null,
     aligned_16kb: bool,
     warning_unaligned: bool,
     is_passthrough: bool,
@@ -239,7 +242,7 @@ pub fn validateHeaderBytes(
         }
         if (meta.get("required_features_json")) |fv| {
             if (fv != .string) return error.UnsupportedRequiredFeature;
-            try smeta.parseRequiredFeatures(a, fv.string);
+            try smeta.parseRequiredFeatures(a, fv.string, opts.aux_features);
         }
         if (opts.strict_utq) {
             const mc = smeta.metaStr(meta, "mul_const") orelse return error.InvalidMulConst;
@@ -431,7 +434,8 @@ pub fn validateBytes(gpa: std.mem.Allocator, raw: []const u8, opts: VerifyOption
 
 /// Validates an open `.safetensors` file handle by reading only its 8-byte length prefix and JSON header.
 pub fn validateFileHandle(gpa: std.mem.Allocator, io: std.Io, file: std.Io.File, opts: VerifyOptions) !ShardInfo {
-    const file_bytes = try file.length(io);
+    const st = try file.stat(io);
+    const file_bytes = st.size;
     if (file_bytes < 16) return error.FileTooSmall;
     var len_buf: [8]u8 = undefined;
     if (try file.readPositionalAll(io, &len_buf, 0) != 8) return error.FileTooSmall;
@@ -443,7 +447,9 @@ pub fn validateFileHandle(gpa: std.mem.Allocator, io: std.Io, file: std.Io.File,
     const hdr_buf = try gpa.alloc(u8, hdr_len);
     defer gpa.free(hdr_buf);
     if (try file.readPositionalAll(io, hdr_buf, 8) != hdr_len) return error.InvalidHeaderLength;
-    return validateHeaderBytes(gpa, hdr_buf, 8 + hdr_len_u64, file_bytes, opts);
+    var header = try validateHeaderBytes(gpa, hdr_buf, 8 + hdr_len_u64, file_bytes, opts);
+    header.inode = st.inode;
+    return header;
 }
 
 /// Validates a `.safetensors` shard file on disk by reading only its header (bounded memory for multi-GiB shards).

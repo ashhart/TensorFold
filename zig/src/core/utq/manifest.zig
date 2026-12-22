@@ -6,6 +6,8 @@ const luts = @import("luts.zig");
 const shard = @import("shard.zig");
 const paths = @import("paths.zig");
 const compat = @import("compat.zig");
+const aux = @import("auxiliary.zig");
+const aux_checks = @import("aux_checks.zig");
 const checks = @import("manifest_checks.zig");
 
 pub const Error = error{
@@ -28,6 +30,9 @@ pub const Error = error{
     ShardHashMismatch,
     InvalidIndexJson,
     InvalidCompatFingerprint,
+    InvalidAuxScale,
+    InvalidAuxShape,
+    InvalidAuxManifest,
 };
 
 pub const PackagingMode = enum {
@@ -150,10 +155,12 @@ fn parseCodebookKey(key: []const u8) ?luts.CodebookId {
 pub const VerifiedPlan = struct {
     summary: DirSummary,
     utq_shards: [][]u8,
+    auxiliary: aux.Index,
 
     pub fn deinit(self: *VerifiedPlan, gpa: std.mem.Allocator) void {
         for (self.utq_shards) |s| gpa.free(s);
         gpa.free(self.utq_shards);
+        self.auxiliary.deinit();
         self.* = undefined;
     }
 };
@@ -205,12 +212,7 @@ pub fn verifyDirPlan(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, opts: 
     const min_ver = strictInt(mv_v) catch return error.UnsupportedReaderVersion;
     if (min_ver < 1 or min_ver > fmt.max_reader_version) return error.UnsupportedReaderVersion;
 
-    if (cfg.get("required_features")) |rf_v| {
-        if (rf_v != .array) return error.UnsupportedRequiredFeature;
-        for (rf_v.array.items) |item| {
-            if (item != .string or !fmt.isKnownFeature(item.string)) return error.UnsupportedRequiredFeature;
-        }
-    }
+    const declared = try aux_checks.features(cfg);
 
     const mc_v = cfg.get("mul_const") orelse return error.InvalidAbiFlag;
     if ((try parseHexOrDecU32(mc_v)) != fmt.mul_const) return error.InvalidAbiFlag;
@@ -245,6 +247,7 @@ pub fn verifyDirPlan(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, opts: 
     const pm_v = cfg.get("packaging_mode") orelse return error.InvalidPackagingMode;
     if (pm_v != .string) return error.InvalidPackagingMode;
     const pkg_mode = PackagingMode.parse(pm_v.string) orelse return error.InvalidPackagingMode;
+    if (pkg_mode == .overlay and declared.count() != 0) return error.InvalidPackagingMode;
     if (cfg.get("is_complete")) |ic_v| {
         if (ic_v != .bool or ic_v.bool != (pkg_mode == .complete)) return error.InvalidPackagingMode;
     }
@@ -325,6 +328,16 @@ pub fn verifyDirPlan(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, opts: 
 
     const idx = try checks.parseIndex(a, io, root_real, dir, @tagName(pkg_mode), pkg_mode == .overlay, opts.strict_utq, &all_shards);
 
+    // Reject unsupported declarations before reading any shard payload.
+    const model = if (pkg_mode == .complete)
+        checks.readModelConfig(a, io, root_real, dir) catch |err| switch (err) {
+            error.MissingConfig => if (declared.count() == 0) null else return err,
+            else => return err,
+        }
+    else
+        null;
+    try aux_checks.checkConfig(cfg, model, declared);
+
     var loaded: std.StringHashMapUnmanaged(shard.ShardInfo) = .empty;
     defer {
         var lit = loaded.valueIterator();
@@ -359,6 +372,7 @@ pub fn verifyDirPlan(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, opts: 
         if (is_pt) try passthrough_set.put(a, sname, {});
         var info = try shard.validateFileHandle(gpa, io, file, .{
             .strict_utq = opts.strict_utq and !is_pt,
+            .aux_features = declared,
             .strict_align = opts.strict_align,
         });
         errdefer info.deinit();
@@ -384,6 +398,7 @@ pub fn verifyDirPlan(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, opts: 
         try checks.validateUniqueOwnership(a, &loaded);
     }
     if (pkg_mode == .complete and opts.strict_utq) {
+        if (model == null) return error.MissingConfig;
         try checks.validateCompletePackageFiles(a, io, root_real, dir);
     }
     try checks.validatePassthroughTensors(
@@ -395,6 +410,10 @@ pub fn verifyDirPlan(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, opts: 
         &passthrough_set,
         &loaded,
     );
+
+    var auxiliary: aux.Index = .{ .arena = std.heap.ArenaAllocator.init(gpa) };
+    errdefer auxiliary.deinit();
+    try aux_checks.validate(a, cfg, declared, model, &loaded, &auxiliary);
 
     var min_rate: u8 = 255;
     var max_rate: u8 = 0;
@@ -433,6 +452,7 @@ pub fn verifyDirPlan(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, opts: 
             .max_bpw_x2 = max_rate,
         },
         .utq_shards = utq_shards,
+        .auxiliary = auxiliary,
     };
 }
 

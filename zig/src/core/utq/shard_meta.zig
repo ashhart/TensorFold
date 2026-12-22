@@ -67,13 +67,17 @@ pub fn checkAbiFlags(meta: std.json.ObjectMap) !void {
     }
 }
 
-/// Validates `required_features_json` as an array of known `utq.v1` feature identifiers.
-pub fn parseRequiredFeatures(arena: std.mem.Allocator, raw: []const u8) !void {
+const AuxKind = @import("auxiliary.zig").Kind;
+
+/// Checks shard feature identifiers against the supported core features and allowed auxiliary set.
+pub fn parseRequiredFeatures(arena: std.mem.Allocator, raw: []const u8, allowed: std.EnumSet(AuxKind)) !void {
     const parsed = std.json.parseFromSliceLeaky(std.json.Value, arena, raw, .{}) catch return error.UnsupportedRequiredFeature;
     if (parsed != .array) return error.UnsupportedRequiredFeature;
     for (parsed.array.items) |item| {
         if (item != .string) return error.UnsupportedRequiredFeature;
-        if (!fmt.isKnownFeature(item.string)) return error.UnsupportedRequiredFeature;
+        if (fmt.isKnownFeature(item.string)) continue;
+        const kind = std.meta.stringToEnum(AuxKind, item.string) orelse return error.UnsupportedRequiredFeature;
+        if (!allowed.contains(kind)) return error.UnsupportedRequiredFeature;
     }
 }
 

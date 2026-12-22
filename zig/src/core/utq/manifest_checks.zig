@@ -240,8 +240,8 @@ fn isLicenseName(name: []const u8) bool {
     return name.len >= 7 and std.ascii.eqlIgnoreCase(name[0..7], "LICENSE");
 }
 
-/// Validates complete-package `config.json`, tokenizer file, and upstream `LICENSE*`/`MODEL_LICENSE` file.
-pub fn validateCompletePackageFiles(a: std.mem.Allocator, io: std.Io, root_real: []const u8, dir: []const u8) !void {
+/// Reads and validates the complete package model configuration.
+pub fn readModelConfig(a: std.mem.Allocator, io: std.Io, root_real: []const u8, dir: []const u8) !std.json.ObjectMap {
     const cfg_real = paths.resolveContainedRegularFile(a, io, root_real, dir, "config.json") catch return error.MissingConfig;
     const cfg_raw = std.Io.Dir.cwd().readFileAlloc(io, cfg_real, a, .limited(64 << 20)) catch return error.MissingConfig;
     const parsed = std.json.parseFromSliceLeaky(std.json.Value, a, cfg_raw, .{}) catch return error.InvalidManifestJson;
@@ -277,6 +277,11 @@ pub fn validateCompletePackageFiles(a: std.mem.Allocator, io: std.Io, root_real:
         }
     }
 
+    return parsed.object;
+}
+
+/// Checks for a tokenizer and an upstream licence file in a complete package.
+pub fn validateCompletePackageFiles(a: std.mem.Allocator, io: std.Io, root_real: []const u8, dir: []const u8) !void {
     const has_tok = isContainedRegularFile(a, io, root_real, dir, "tokenizer.json") or
         isContainedRegularFile(a, io, root_real, dir, "tokenizer_config.json");
     if (!has_tok) return error.MissingTokenizer;

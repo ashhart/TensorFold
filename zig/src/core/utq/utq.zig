@@ -6,6 +6,7 @@ pub const luts = @import("luts.zig");
 pub const format = @import("format.zig");
 pub const shard = @import("shard.zig");
 pub const paths = @import("paths.zig");
+pub const auxiliary = @import("auxiliary.zig");
 pub const manifest = @import("manifest.zig");
 
 pub const CodebookId = luts.CodebookId;
