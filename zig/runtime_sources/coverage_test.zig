@@ -93,7 +93,7 @@ const Checker = struct {
     }
 
     fn registered(self: *const Checker, path: []const u8, text: []const u8) bool {
-        if (std.mem.startsWith(u8, path, "kernel_sources.core_fitq_")) {
+        if (std.mem.startsWith(u8, path, "kernel_sources.core_fitq_") or std.mem.startsWith(u8, path, "kernel_sources.core_fitq2_")) {
             const options = @import("metal").CompileOptions{
                 .language = @import("metal").types.languageVersion(3, 2),
                 .math_functions = .precise,
