@@ -1,1 +1,0 @@
-SAME_OK t4ma against t4c0: 8 streams x 2 reps

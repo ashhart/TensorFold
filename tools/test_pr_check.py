@@ -46,8 +46,8 @@ class ContributorChecks(unittest.TestCase):
     def test_documentation_examples_only_warn_and_main_stays_successful(self):
         examples = [('docs/vision.md', '.'.join(('1','2','3','4'))),
                     ('docs/recipes/example.md', '.'.join(('198','51','100','7'))),
-                    ('docs/receipts/README.md', '/' + 'home' + '/example/run'),
-                    ('docs/receipts/README.md', '..' + '/example.patch')]
+                    ('docs/receipts/example/README.md', '/' + 'home' + '/example/run'),
+                    ('docs/receipts/example/README.md', '..' + '/example.patch')]
         found = [f for name, text in examples for f in pc.private_additions(name, [(1, text)])]
         self.assertEqual(len(found), 4)
         self.assertTrue(all(level == 'WARN' for level, _ in found))

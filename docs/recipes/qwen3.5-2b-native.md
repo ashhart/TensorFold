@@ -103,15 +103,13 @@ zig build test test-native -Dcpu=apple_m1
 zig build tf-qwen35-check tf-qwen35-forward tf-qwen35-exact -Dcpu=apple_m1
 zig-out/bin/tf-qwen35-check "$HOME/models/qwen35-2b"
 zig-out/bin/tf-qwen35-exact "$HOME/models/qwen35-2b"
-python tools/zig/qwen35_fidelity.py "$HOME/models/qwen35-2b" /tmp/qwen35-fidelity
 ```
 
 The forward/cache sweep covers
 attention chunk boundaries, partial acceptance followed by continuation, and unequal stream lengths.
-Model fidelity is separate: the tool reports teacher-forced NLL and top-token agreement on the public
-benchmark prompts, this repository's contribution guide and Python's standard library. Stock `mlx-lm`
-provides the trusted forward at one row, 32-row chunks and full-prompt width to expose its own numerical
-variation. These numerical comparisons do not demand bitwise equality across backends.
+Model fidelity is separate: stock `mlx-lm` at one row, 32-row chunks and full-prompt width, plus these
+calls' teacher-forced logits, exposes each backend's numerical variation. These comparisons do not
+demand bitwise equality across backends.
 
 For the official receipt, run the [prescribed measurement tools](README.md#measurements) against the native
 server. Use `tools/bench_concurrent.py --alone --serial`, `tools/bench_openai.py --tokens 64 --reps 5

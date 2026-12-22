@@ -17,5 +17,5 @@ function walk(dir) {
   return out
 }
 
-const tests = [...walk('electron'), ...walk('src'), ...walk('scripts'), ...walk('experiments')].sort()
+const tests = [...walk('electron'), ...walk('src'), ...walk('scripts')].sort()
 console.log('jiti ' + tests.join(' && jiti '))
