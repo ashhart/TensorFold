@@ -191,6 +191,7 @@ pub fn moe(e: *E, L: u32) !void {
         more[last.args.len] = .{ .arg = .{ .list = try e.a.dupe(Arg, pa) } };
         last.args = more;
     } else if (e.o.r1_sig) try e.appendLast(&.{.{ .list = &.{} }}); // the twin's route always takes the prune list
+    try @import("cuda_non_bos_guard.zig").route(e, L, "w.pos64", 0);
     if (!fold) {
         try e.triton("_prune", .{ std.math.divCeil(i64, n, 16) catch unreachable, 1, 1 }, &.{
             .{ .name = "PICK", .arg = pick },             .{ .name = "WTS", .arg = wts },

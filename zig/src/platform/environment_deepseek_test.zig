@@ -264,3 +264,15 @@ test "DeepSeek runtime: TF_DSV41_EXL3_REGLEAN is exactly 0 or 1, unset is off an
         try t.expect(std.mem.startsWith(u8, why, name));
     }
 }
+
+test "non-BOS guard: registry defaults, strict values and named startup refusal" {
+    for ([_]?[]const u8{ null, "", "0" }) |raw| try t.expect(!try e.value(bool, "TF_DS_NON_BOS_GUARD", raw, false));
+    try t.expect(try e.value(bool, "TF_DS_NON_BOS_GUARD", "1", false));
+    for ([_][]const u8{ "2", "true", " 1", "1 ", " " }) |raw| {
+        const env: Fixture = .{ .name = "TF_DS_NON_BOS_GUARD", .raw = raw };
+        try t.expectError(error.InvalidEnvironment, e.checkScope(.dsv41, env));
+        const why = (try e.refusal(t.allocator, env, .{ .dsv41 = true })).?;
+        defer t.allocator.free(why);
+        try t.expect(std.mem.startsWith(u8, why, "TF_DS_NON_BOS_GUARD="));
+    }
+}

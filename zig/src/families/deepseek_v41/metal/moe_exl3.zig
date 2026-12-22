@@ -19,7 +19,7 @@ pub fn encode(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer, m: 
     const s = x.s;
     const R = x.rows;
     const p = if (x.p.x3) |*q| q else return error.Exl3PipelinesMissing;
-    const rt: g.Route = .{ .logits = s.logits, .bias = w.gate_b, .bias_vl = w.gate_bvl orelse w.gate_b, .image = s.image, .picks = s.picks, .weights = s.wts };
+    const rt = @import("non_bos_guard.zig").decode(x, w);
 
     if (p.fast) |*fp| {
         if (lane.canFastExperts(m.experts, c.hidden, c.expert_width, sh.topk, R)) {
