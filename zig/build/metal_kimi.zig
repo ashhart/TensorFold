@@ -15,5 +15,10 @@ pub fn module(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
         }) } },
     });
     kimi.addImport("lanes", lanes);
+    kimi.addImport("config_fields", b.createModule(.{
+        .root_source_file = b.path("zig/src/core/config_fields.zig"),
+        .target = target,
+        .optimize = optimize,
+    }));
     return kimi;
 }

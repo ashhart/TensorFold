@@ -57,7 +57,7 @@ fn isTfqFlag(arg: []const u8) bool {
 
 const Source = union(enum) {
     local: []const u8,
-    http: struct { base_url: []const u8, auth: Auth, client: *std.http.Client },
+    http: struct { base_url: []const u8, auth: Auth, client: *std.http.Client, manifest_entry: ?single.Entry = null },
 };
 
 const Transport = struct {
@@ -216,6 +216,7 @@ pub fn run(
     var client = @import("pull_http.zig").client(aa, io);
     defer client.deinit();
 
+    var manifest_entry: ?single.Entry = null;
     const base_url = if (is_http)
         std.mem.trimEnd(u8, spec, "/")
     else blk: {
@@ -224,10 +225,23 @@ pub fn run(
             try err_out.print("{s}@{s}: revision lookup failed ({t})\n", .{ repo, rev, e });
             return 1;
         };
+        const entries = pull.listTree(aa, &client, auth, repo, sha) catch |e| {
+            if (e == error.HubDenied) return auth.refuse(err_out, repo);
+            try err_out.print("{s}@{s}: file tree lookup failed ({t})\n", .{ repo, rev, e });
+            return 1;
+        };
+        for (entries) |e| if (std.mem.eql(u8, e.path, "tfq_profiles.json")) {
+            manifest_entry = e;
+            break;
+        };
+        if (manifest_entry == null) {
+            try err_out.print("{s}@{s}: hub tree has no tfq_profiles.json; refusing\n", .{ repo, rev });
+            return 1;
+        }
         break :blk try std.fmt.allocPrint(aa, "{s}/{s}/resolve/{s}", .{ auth.endpoint, repo, sha });
     };
 
-    const stats = executePull(aa, io, out, .{ .http = .{ .base_url = base_url, .auth = auth, .client = &client } }, o) catch |e| {
+    const stats = executePull(aa, io, out, .{ .http = .{ .base_url = base_url, .auth = auth, .client = &client, .manifest_entry = manifest_entry } }, o) catch |e| {
         if (e == error.HubDenied) return auth.refuse(err_out, spec);
         try err_out.print("tensorfold pull --tfq5: {s}: failed ({t})\n", .{ spec, e });
         return 1;
@@ -245,6 +259,10 @@ pub fn executePull(a: Allocator, io: std.Io, out: ?*std.Io.Writer, src: Source, 
     try hub.ensureDirPath(io, parts_dir);
 
     const manifest_raw = try tr.fetchFull("tfq_profiles.json");
+    switch (src) {
+        .http => |h| if (h.manifest_entry) |entry| try verifyManifestDigest(manifest_raw, entry),
+        .local => {},
+    }
     const m = try plan.Manifest.parse(a, manifest_raw);
     const alloc = try plan.resolveAllocation(a, m, o.profile, o.node);
     if (out) |w| {
@@ -400,13 +418,64 @@ fn httpGetFull(a: Allocator, client: *std.http.Client, auth: Auth, link: []const
     return try rd.allocRemaining(a, .limited(256 << 20));
 }
 
+/// Verifies `tfq_profiles.json` bytes against the Hub tree entry's advertised size and SHA-256 or Git blob SHA-1.
+pub fn verifyManifestDigest(data: []const u8, expected: single.Entry) !void {
+    if (data.len != expected.size) return error.SizeMismatch;
+    if (expected.sha256) |want| {
+        var got: [32]u8 = undefined;
+        std.crypto.hash.sha2.Sha256.hash(data, &got, .{});
+        if (!std.mem.eql(u8, &got, &want)) return error.ChecksumMismatch;
+        return;
+    }
+    if (expected.git_sha1) |want| {
+        var git = std.crypto.hash.Sha1.init(.{});
+        var head: [32]u8 = undefined;
+        git.update(try std.fmt.bufPrint(&head, "blob {d}\x00", .{data.len}));
+        git.update(data);
+        if (!std.mem.eql(u8, &git.finalResult(), &want)) return error.ChecksumMismatch;
+        return;
+    }
+    return error.HubMissingDigest;
+}
+
+/// Parses the byte start offset of a `Content-Range: bytes FIRST-LAST/...` header value.
+pub fn parseContentRangeStart(value: []const u8) ?u64 {
+    const v = std.mem.trim(u8, value, " \t");
+    if (!std.mem.startsWith(u8, v, "bytes ")) return null;
+    const rest = std.mem.trimStart(u8, v[6..], " \t");
+    const dash = std.mem.indexOfScalar(u8, rest, '-') orelse return null;
+    const slash = std.mem.indexOfScalarPos(u8, rest, dash + 1, '/') orelse return null;
+    const start_s = rest[0..dash];
+    const end_s = rest[dash + 1 .. slash];
+    if (start_s.len == 0 or end_s.len == 0) return null;
+    for (start_s) |ch| if (!std.ascii.isDigit(ch)) return null;
+    for (end_s) |ch| if (!std.ascii.isDigit(ch)) return null;
+    const start = std.fmt.parseInt(u64, start_s, 10) catch return null;
+    const end = std.fmt.parseInt(u64, end_s, 10) catch return null;
+    if (end < start) return null;
+    return start;
+}
+
+fn contentRangeStart(head: std.http.Client.Response.Head) ?u64 {
+    var found: ?u64 = null;
+    var it = head.iterateHeaders();
+    while (it.next()) |h| {
+        if (!std.ascii.eqlIgnoreCase(h.name, "content-range")) continue;
+        if (found != null) return null;
+        found = parseContentRangeStart(h.value) orelse return null;
+    }
+    return found;
+}
+
 fn httpGetRange(client: *std.http.Client, auth: Auth, link: []const u8, first: u64, buf: []u8) !void {
+    const last = std.math.add(u64, first, buf.len - 1) catch return error.RangeUnsupported;
     var r_hdr: [64]u8 = undefined;
-    const hdrs = [_]std.http.Header{.{ .name = "Range", .value = try std.fmt.bufPrint(&r_hdr, "bytes={d}-{d}", .{ first, first + buf.len - 1 }) }};
+    const hdrs = [_]std.http.Header{.{ .name = "Range", .value = try std.fmt.bufPrint(&r_hdr, "bytes={d}-{d}", .{ first, last }) }};
     var req: std.http.Client.Request = undefined;
     var resp = try auth.send(client, &req, .GET, try std.Uri.parse(link), .{ .redirect_behavior = .not_allowed, .extra_headers = &hdrs, .headers = .{ .accept_encoding = .{ .override = "identity" } } }, &.{});
     defer req.deinit();
     if (resp.head.status != .partial_content) return error.RangeUnsupported;
+    if (contentRangeStart(resp.head) != first) return error.RangeUnsupported;
     var rbuf: [64 << 10]u8 = undefined;
     var rd = resp.reader(&rbuf);
     var done: usize = 0;

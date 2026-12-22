@@ -105,15 +105,21 @@ pub fn parse(a: std.mem.Allocator, text: []const u8, target: Target, why: *Why) 
     if (s.taps != p.taps.len) return refuse(why, "drafter taps {d}, but {d} layers listed", .{ s.taps, p.taps.len });
     if (arch.as == .@"block-drafter" and !(s.chain_ctx and s.row0_chain)) return refuse(why, "a block drafter serves with chain_ctx and row0_chain only", .{});
     const ids = try a.alloc(u32, p.taps.len);
-    for (ids, p.taps) |*id, layer| id.* = layer + 1; // a layer's output is the stream after layer + 1 layers
     const t = target.adapter;
+    for (ids, p.taps) |*id, layer| {
+        const next = std.math.add(u32, layer, 1) catch return refuse(why, "tap layer {d} overflows u32", .{layer});
+        if (next > t.layers) return refuse(why, "tap {d} is past the target's {d} layers", .{ next, t.layers });
+        id.* = next; // a layer's output is the stream after layer + 1 layers
+    }
+    const row_bytes_wide = std.math.mul(u64, @as(u64, ids.len), std.math.mul(u64, t.hidden, 2) catch return refuse(why, "tap row bytes overflow u32", .{})) catch return refuse(why, "tap row bytes overflow u32", .{});
+    const row_bytes = std.math.cast(u32, row_bytes_wide) orelse return refuse(why, "tap row bytes overflow u32", .{});
     const serving: release.Serving = if (p.serving) |v| .{ .depth = v.depth, .body = v.quant, .head = v.head } else .{ .depth = 2, .body = .bf16, .head = .bf16 };
     return .{ .config = .{
         .format = release.format,
         .version = release.version,
         .architecture = arch.as,
         .target = .{ .repo = p.target, .revision = "", .layers = t.layers, .hidden = t.hidden, .vocab = t.vocab, .embed_scale = t.embed_scale, .tied = t.tied, .softcap = t.softcap, .head_bias = t.head_bias },
-        .taps = .{ .ids = ids, .stream = .residual, .normed = true, .dtype = .bf16, .row_bytes = @intCast(ids.len * @as(usize, t.hidden) * 2) },
+        .taps = .{ .ids = ids, .stream = .residual, .normed = true, .dtype = .bf16, .row_bytes = row_bytes },
         .drafter = .{ .hidden = s.hidden, .heads = s.heads, .head_dim = s.head_dim, .ffn = s.ffn, .layers = s.layers, .block = s.block, .window = window, .eps = s.eps, .theta = s.theta, .pred_rank = s.pred_rank, .spine_rank = s.spine_rank },
         .draft_vocab = .{ .file = p.draft_vocab, .size = p.draft_vocab_size },
         .weights = weights,

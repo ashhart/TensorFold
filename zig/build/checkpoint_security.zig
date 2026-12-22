@@ -5,10 +5,16 @@ pub fn tests(b: *std.Build, all: *std.Build.Step) void {
     const target = b.graph.host;
     const step = b.step("test-checkpoint-security", "Host checkpoint index, write containment and parser regressions");
     all.dependOn(step);
+    const config_fields = b.createModule(.{
+        .root_source_file = b.path("zig/src/core/config_fields.zig"),
+        .target = target,
+        .optimize = .debug,
+    });
     const k3_config = b.createModule(.{
         .root_source_file = b.path("zig/src/families/kimi_k3/config.zig"),
         .target = target,
         .optimize = .debug,
+        .imports = &.{.{ .name = "config_fields", .module = config_fields }},
     });
     const config_run = b.addRunArtifact(b.addTest(.{ .root_module = k3_config }));
     step.dependOn(&config_run.step);
