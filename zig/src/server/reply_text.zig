@@ -134,14 +134,15 @@ pub const SplitScan = struct {
     scanned: usize = 0, // the stripped text to here held no close or call opener start
 };
 
-/// Return true when Mistral v15 starts directly with [TOOL_CALLS] without an opening [THINK].
+/// Return true when Mistral v15 starts with [TOOL_CALLS] after optional whitespace, without [THINK].
 pub fn directMistralCall(m: Markers, text: []const u8) bool {
-    return std.mem.eql(u8, m.close, mistral_markers.close) and std.mem.startsWith(u8, text, "[TOOL_CALLS]");
+    return std.mem.eql(u8, m.close, mistral_markers.close) and std.mem.startsWith(u8, std.mem.trimStart(u8, text, " \t\r\n"), "[TOOL_CALLS]");
 }
 /// As `splitThinking`, but the close marker is the model's own close token: the reasoning ends at that token's bytes.
 pub fn splitThinkingAt(a: Allocator, full: []const u8, finished: bool, m: Markers, close: Close, scan: ?*SplitScan) Allocator.Error!Split {
+    if (directMistralCall(m, full)) return .{ .reasoning = "", .answer = std.mem.trimStart(u8, full, " \t\r\n") };
+    if (!finished and std.mem.eql(u8, m.close, mistral_markers.close) and std.mem.startsWith(u8, "[TOOL_CALLS]", std.mem.trimStart(u8, full, " \t\r\n"))) return .{ .reasoning = "", .answer = "" };
     const o = openersOf(m);
-    if (directMistralCall(m, full)) return .{ .reasoning = "", .answer = full };
     var text = full;
     var at: ?usize = switch (close) {
         .spelled, .pending => null,
@@ -591,7 +592,6 @@ test "reply text: MiniMax-M3's call opener is watched for only under MiniMax-M3'
     try std.testing.expectEqualStrings("x = a[i", try hideInto(a, &out, "x = a[i]", false, false, mm));
     try std.testing.expectEqualStrings("Checking. ", try hideInto(a, &out, "Checking. ]<]minimax[>[<tool_call>]<]minimax[>[<invoke", false, false, mm));
 }
-
 /// ``{key: text}``: a streamed delta (role, content or reasoning_content).
 pub fn deltaOf(a: Allocator, key: []const u8, text: []const u8) Allocator.Error!Value {
     const o = try json.newObject(a);
