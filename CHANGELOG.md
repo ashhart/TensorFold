@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Cleanup: prune 109 dead orphan Zig/OpenCL files, obsolete tools, merged changelog fragments, 2 zero-caller env flags (`TF_LILICORR_DRAFTER`, `TENSORFOLD_VIDEO_TOKENS`), and the shadowed duplicate `TF_QWEN4_PROFILE` rule.
+
 - perf(flashnext/hip): pipeline double-buffered async bounce copies in snapshot save/restore (#11212). Thanks to @discochuck.
 
 - glm cuda: skip MTP layer weights and KV cache with external drafter (#7868). Thanks to @Analyst4m456.
