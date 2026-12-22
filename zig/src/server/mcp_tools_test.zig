@@ -225,3 +225,59 @@ test "mcp pull: a second pull of a repo already downloading is refused while the
     gate.set(std.testing.io);
     try std.testing.expect(!fixture.isError(try live.answer(a, 2)));
 }
+
+test "mcp teardown: Call.report guards session.ending and finish joins in-flight calls before deinit" {
+    const mcp = @import("mcp.zig");
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var home = try fixture.Home.init(a);
+    defer home.deinit();
+    // 1. Call.report writes notifications before ending and drops them once session.ending is set.
+    var direct_out: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer direct_out.deinit();
+    var wire: @import("mcp_rpc.zig").Wire = .{ .out = &direct_out.writer, .io = std.testing.io };
+    var ctx = home.context();
+    var session: mcp.Session = .init(&ctx, &wire);
+    defer session.deinit();
+    var call_item: mcp.Call = .{
+        .session = &session,
+        .a = a,
+        .id = .{ .int = "1" },
+        .version = .@"2025-11-25",
+        .tool = .pull,
+        .args = .null,
+        .token = .{ .string = "tok-1" },
+        .arena = .init(std.testing.allocator),
+    };
+    defer call_item.arena.deinit();
+    call_item.report("before");
+    const len_before = direct_out.written().len;
+    try std.testing.expect(len_before > 0);
+    session.ending.store(true, .release);
+    call_item.report("after");
+    try std.testing.expectEqual(len_before, direct_out.written().len);
+
+    // 2. Even with drain_s = 0, finish() joins an in-flight pull thread cleanly without detaching or UAF.
+    var gate: std.Io.Event = .unset;
+    const f = try hub(a, &gate);
+    defer f.stop();
+    try home.env.put("HF_ENDPOINT", try f.url(a, ""));
+    var pull_ctx = home.context();
+    pull_ctx.drain_s = 0;
+    var live: fixture.Live = undefined;
+    live.setUp(&pull_ctx);
+    try live.send(initialize);
+    try live.send("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"pull\",\"arguments\":{\"repo\":\"Org/Lightning\"},\"_meta\":{\"progressToken\":\"p-end\"}}}\n");
+    var waited: u32 = 0;
+    while (f.count() == 0 and waited < 10_000) : (waited += 10) fake.nap(10);
+    const releaser = try std.Thread.spawn(.{}, struct {
+        fn go(g: *std.Io.Event) void {
+            fake.nap(60);
+            g.set(std.testing.io);
+        }
+    }.go, .{&gate});
+    live.tearDown();
+    releaser.join();
+    try std.testing.expectEqual(@as(usize, 0), live.session.active_calls.load(.acquire));
+}

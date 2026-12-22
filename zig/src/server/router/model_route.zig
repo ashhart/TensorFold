@@ -44,7 +44,9 @@ pub fn serve(f: *front.Front, conn: *Conn, a: Allocator, route: front.ModelRoute
     };
     defer f.pool.release(lease);
     const id = f.entries[i].id;
-    const result = relay.forward(conn, a, lease.port, &lease.key, body, f.limits);
+    const forward_body = rewriteForwardBody(a, body, value, id, resolved.match_kind) catch
+        return replies.send(conn, a, shape, .{ .status = 500, .kind = "server_error", .message = "out of memory" });
+    const result = relay.forward(conn, a, lease.port, &lease.key, forward_body, f.limits);
     switch (result.outcome) {
         .done => replies.relayed(conn, result.status, id),
         .no_reply => {
@@ -62,6 +64,20 @@ pub fn serve(f: *front.Front, conn: *Conn, a: Allocator, route: front.ModelRoute
         },
         .client_gone => conn.close = true,
     }
+}
+
+/// Rewrites `model` to the child's served `resolved_id` on capability/auto routes and strips router-only `capability`.
+pub fn rewriteForwardBody(a: Allocator, raw_body: []const u8, value: json.Value, resolved_id: []const u8, match_kind: policy_mod.MatchKind) ![]const u8 {
+    const rewrite_model = match_kind == .capability_intent or match_kind == .auto_default;
+    const has_capability = value == .object and value.object.contains("capability");
+    if (!rewrite_model and !has_capability) return raw_body;
+    if (value != .object) return raw_body;
+    const obj = try json.copyObject(a, value.object);
+    if (rewrite_model) try obj.put(a, "model", .{ .string = resolved_id });
+    if (has_capability) _ = obj.orderedRemove("capability");
+    var out: std.Io.Writer.Allocating = .init(a);
+    try json.write(&out.writer, .{ .object = obj }, .{ .compact = true });
+    return out.written();
 }
 
 /// The 503 a request gets when the pool gives it no child.
@@ -86,4 +102,30 @@ fn refusal(a: Allocator, f: *const front.Front, i: usize, r: pool_mod.Refusal) r
         .failed => |why| .{ .status = 503, .kind = "server_error", .message = std.fmt.allocPrint(a, "model '{s}' could not start: {s}", .{ id, why }) catch "the model could not start", .code = "model_load_failed" },
         .timeout => |s| .{ .status = 503, .kind = "server_error", .message = std.fmt.allocPrint(a, "model '{s}' was not ready within {d} s", .{ id, s }) catch "the model was not ready in time", .code = "model_load_timeout" },
     };
+}
+
+test "serve --router: capability and auto routes rewrite model to child id and strip capability" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const raw_auto = "{\"model\":\"auto\",\"capability\":\"embeddings\",\"input\":\"hi\"}";
+    const v_auto = (try json.parse(a, raw_auto)).ok;
+    const out_auto = try rewriteForwardBody(a, raw_auto, v_auto, "embed-v1", .capability_intent);
+    const parsed_auto = (try json.parse(a, out_auto)).ok;
+    try std.testing.expectEqualStrings("embed-v1", parsed_auto.strField("model").?);
+    try std.testing.expect(parsed_auto.get("capability") == null);
+    try std.testing.expectEqualStrings("hi", parsed_auto.strField("input").?);
+
+    const raw_def = "{\"model\":\"auto\",\"query\":\"q\",\"documents\":[\"d\"]}";
+    const v_def = (try json.parse(a, raw_def)).ok;
+    const out_def = try rewriteForwardBody(a, raw_def, v_def, "rerank-v1", .auto_default);
+    const parsed_def = (try json.parse(a, out_def)).ok;
+    try std.testing.expectEqualStrings("rerank-v1", parsed_def.strField("model").?);
+    try std.testing.expectEqualStrings("q", parsed_def.strField("query").?);
+
+    const raw_exact = "{\"model\":\"embed-v1\",\"input\":\"hi\"}";
+    const v_exact = (try json.parse(a, raw_exact)).ok;
+    const out_exact = try rewriteForwardBody(a, raw_exact, v_exact, "embed-v1", .exact_id);
+    try std.testing.expectEqual(raw_exact.ptr, out_exact.ptr);
 }

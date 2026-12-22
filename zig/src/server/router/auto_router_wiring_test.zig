@@ -125,6 +125,16 @@ test "serve --router: live HTTP capability intents route while exact, padded, wh
     const r3 = try h.postChat("{\"model\": \"auto\", \"capability\": \"coding\"}");
     try t.expectEqual(@as(u16, 200), tc.status(r3));
     try t.expect(std.mem.indexOf(u8, tc.bodyOf(r3), "coder-hi") != null);
+    const child0 = h.children.items[0].server;
+    var saw_rewritten: usize = 0;
+    for (0..child0.count()) |k| {
+        const req = child0.request(k);
+        if (!std.mem.eql(u8, req.path, "/v1/chat/completions")) continue;
+        try t.expect(std.mem.indexOf(u8, req.body, "\"model\":\"coder-hi\"") != null);
+        try t.expect(std.mem.indexOf(u8, req.body, "\"capability\"") == null);
+        saw_rewritten += 1;
+    }
+    try t.expectEqual(@as(usize, 2), saw_rewritten);
 
     const r_alias = try h.postChat("{\"model\": \"c-hi\"}");
     try t.expectEqual(@as(u16, 200), tc.status(r_alias));

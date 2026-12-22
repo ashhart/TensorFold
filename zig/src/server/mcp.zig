@@ -53,7 +53,7 @@ pub const Call = struct {
     done: std.atomic.Value(bool) = .init(false),
     arena: std.heap.ArenaAllocator,
     thread: ?std.Thread = null,
-    sent: u64 = 0,
+    sent: std.atomic.Value(u64) = .init(0),
 
     pub fn ctx(c: *const Call) *const Context {
         return c.session.ctx;
@@ -67,21 +67,24 @@ pub const Call = struct {
     /// A progress notification saying ``message``, when the client sent a progress token and still waits.
     pub fn report(c: *Call, message: []const u8) void {
         const token = c.token orelse return;
-        if (c.cancelled.load(.acquire)) return;
+        if (c.stopping()) return;
         var arena: std.heap.ArenaAllocator = .init(std.heap.smp_allocator);
         defer arena.deinit();
         const a = arena.allocator();
-        c.sent += 1;
+        const n = c.sent.fetchAdd(1, .monotonic) + 1;
         const p = json.newObject(a) catch return;
         p.put(a, "progressToken", token) catch return;
-        p.put(a, "progress", json.intValue(a, c.sent) catch return) catch return;
+        p.put(a, "progress", json.intValue(a, n) catch return) catch return;
         p.put(a, "message", .{ .string = message }) catch return;
-        c.session.wire.send(rpc.notification(a, "notifications/progress", p) catch return);
+        c.session.send(rpc.notification(a, "notifications/progress", p) catch return);
     }
 
-    /// The call's thread: its tool, then its answer unless the client cancelled it.
+    /// The call's thread: its tool, then its answer unless the client cancelled it or the session ended.
     fn run(c: *Call) void {
-        defer c.done.store(true, .release);
+        defer {
+            c.done.store(true, .release);
+            _ = c.session.active_calls.fetchSub(1, .acq_rel);
+        }
         c.session.answer(c, tools.call(c));
     }
 };
@@ -89,8 +92,11 @@ pub const Call = struct {
 pub const Session = struct {
     ctx: *const Context,
     wire: *rpc.Wire,
+    wire_mutex: std.Io.Mutex = .init,
+    wire_closed: bool = false,
     handshake: ?rpc.Version = null,
     ending: std.atomic.Value(bool) = .init(false),
+    active_calls: std.atomic.Value(usize) = .init(0),
     calls: std.ArrayList(*Call) = .empty,
     servers: serve.Registry,
     pulls: cache.Pulls = .{},
@@ -100,9 +106,17 @@ pub const Session = struct {
     }
 
     pub fn deinit(s: *Session) void {
+        if (s.calls.items.len > 0 or s.active_calls.load(.acquire) > 0) s.finish();
         s.calls.deinit(s.ctx.gpa);
         s.pulls.deinit(s.ctx.gpa);
         s.servers.deinit();
+    }
+
+    fn send(s: *Session, message: Value) void {
+        s.wire_mutex.lockUncancelable(s.ctx.io);
+        defer s.wire_mutex.unlock(s.ctx.io);
+        if (s.wire_closed or s.ending.load(.acquire)) return;
+        s.wire.send(message);
     }
 
     /// One line from the client, answered on the wire; pull and serve answer later from their own threads.
@@ -110,7 +124,7 @@ pub const Session = struct {
         s.reap();
         switch (try rpc.read(a, line)) {
             .dropped => |why| if (why.len > 0) std.debug.print("tensorfold mcp: dropped {s}\n", .{why}),
-            .refused => |r| s.wire.send(try rpc.failure(a, r)),
+            .refused => |r| s.send(try rpc.failure(a, r)),
             .notification => |n| s.notified(n),
             .request => |r| try s.request(a, r),
         }
@@ -119,15 +133,15 @@ pub const Session = struct {
     fn request(s: *Session, a: Allocator, r: rpc.Request) !void {
         const modern = (r.params.get("_meta") orelse none).get(rpc.meta_version) != null;
         if (!modern and eql(r.method, "initialize")) return s.initialize(a, r);
-        if (!modern and eql(r.method, "ping")) return s.wire.send(try rpc.result(a, r.id, try json.newObject(a)));
+        if (!modern and eql(r.method, "ping")) return s.send(try rpc.result(a, r.id, try json.newObject(a)));
         const v = switch (try rpc.version(a, r, s.handshake)) {
             .ok => |v| v,
-            .refused => |why| return s.wire.send(try rpc.failure(a, why)),
+            .refused => |why| return s.send(try rpc.failure(a, why)),
         };
         if (eql(r.method, "tools/list")) return s.reply(a, r.id, v, try tools.list(a, v));
         if (eql(r.method, "tools/call")) return s.call(a, r, v);
         if (eql(r.method, "server/discover") and v.stateless()) return s.reply(a, r.id, v, try discover(a));
-        s.wire.send(try rpc.failure(a, .{ .id = r.id, .code = rpc.method_not_found, .message = try std.fmt.allocPrint(a, "Method not found: {s}", .{r.method}) }));
+        s.send(try rpc.failure(a, .{ .id = r.id, .code = rpc.method_not_found, .message = try std.fmt.allocPrint(a, "Method not found: {s}", .{r.method}) }));
     }
 
     /// The handshake revisions' initialize: the negotiated version, the tools capability and who this server is.
@@ -139,7 +153,7 @@ pub const Session = struct {
         try body.put(a, "capabilities", try capabilities(a));
         try body.put(a, "serverInfo", try s.identity(a));
         try body.put(a, "instructions", .{ .string = instructions });
-        s.wire.send(try rpc.result(a, r.id, body));
+        s.send(try rpc.result(a, r.id, body));
     }
 
     pub fn identity(s: *const Session, a: Allocator) !Value {
@@ -152,18 +166,18 @@ pub const Session = struct {
 
     fn reply(s: *Session, a: Allocator, id: Value, v: rpc.Version, body: *json.Object) !void {
         try rpc.complete(a, body, v, try s.identity(a));
-        s.wire.send(try rpc.result(a, id, body));
+        s.send(try rpc.result(a, id, body));
     }
 
     /// tools/call: the envelope checked here, the tool run inline, or on its own thread when it can take minutes.
     fn call(s: *Session, a: Allocator, r: rpc.Request, v: rpc.Version) !void {
         const name = r.params.strField("name") orelse
-            return s.wire.send(try rpc.failure(a, .{ .id = r.id, .code = rpc.invalid_params, .message = "Invalid params: tools/call needs a tool name" }));
+            return s.send(try rpc.failure(a, .{ .id = r.id, .code = rpc.invalid_params, .message = "Invalid params: tools/call needs a tool name" }));
         const tool = std.meta.stringToEnum(tools.Tool, name) orelse
-            return s.wire.send(try rpc.failure(a, .{ .id = r.id, .code = rpc.invalid_params, .message = try std.fmt.allocPrint(a, "Unknown tool: {s}", .{name}) }));
+            return s.send(try rpc.failure(a, .{ .id = r.id, .code = rpc.invalid_params, .message = try std.fmt.allocPrint(a, "Unknown tool: {s}", .{name}) }));
         const args = r.params.get("arguments") orelse none;
         if (args != .null and args != .object)
-            return s.wire.send(try rpc.failure(a, .{ .id = r.id, .code = rpc.invalid_params, .message = "Invalid params: arguments must be an object" }));
+            return s.send(try rpc.failure(a, .{ .id = r.id, .code = rpc.invalid_params, .message = "Invalid params: arguments must be an object" }));
         if (tool.long() and s.calls.items.len >= max_running)
             return s.reply(a, r.id, v, try tools.failed(a, "{d} pulls and serves are running already; call again once one has answered", .{max_running}));
         const token = (r.params.get("_meta") orelse none).get("progressToken");
@@ -180,11 +194,16 @@ pub const Session = struct {
             c.token = try json.deepCopy(c.a, t);
         };
         try s.calls.ensureUnusedCapacity(s.ctx.gpa, 1);
-        if (tool.long()) if (std.Thread.spawn(.{}, Call.run, .{c})) |t| {
-            c.thread = t;
-            s.calls.appendAssumeCapacity(c);
-            return;
-        } else |_| {};
+        if (tool.long() and !s.ending.load(.acquire)) {
+            _ = s.active_calls.fetchAdd(1, .acq_rel);
+            if (std.Thread.spawn(.{}, Call.run, .{c})) |t| {
+                c.thread = t;
+                s.calls.appendAssumeCapacity(c);
+                return;
+            } else |_| {
+                _ = s.active_calls.fetchSub(1, .acq_rel);
+            }
+        }
         defer {
             c.arena.deinit();
             s.ctx.gpa.destroy(c);
@@ -192,9 +211,9 @@ pub const Session = struct {
         s.answer(c, tools.call(c));
     }
 
-    /// A call's result, unless the client cancelled it; a tool's own error becomes a tool error, never a crash.
+    /// A call's result, unless cancelled or ending; a tool's own error becomes a tool error, never a crash.
     fn answer(s: *Session, c: *Call, got: anyerror!*json.Object) void {
-        if (c.cancelled.load(.acquire)) return;
+        if (c.stopping()) return;
         const body = got catch |e| tools.failed(c.a, "{s} failed: {t}", .{ @tagName(c.tool), e }) catch return;
         s.reply(c.a, c.id, c.version, body) catch return;
     }
@@ -221,26 +240,22 @@ pub const Session = struct {
         }
     }
 
-    /// The end of a session: every server stops first, a loading one stopping itself, then running calls finish.
+    /// The end of a session: close the wire, stop every server, and join every call thread before teardown.
     pub fn finish(s: *Session) void {
         s.ending.store(true, .release);
+        s.wire_mutex.lockUncancelable(s.ctx.io);
+        s.wire_closed = true;
+        s.wire_mutex.unlock(s.ctx.io);
+        for (s.calls.items) |c| c.cancelled.store(true, .release);
         s.servers.stopAll();
-        const io = s.ctx.io;
-        const started = std.Io.Clock.awake.now(io).toNanoseconds();
-        // a loading server's own stop takes two grace periods at most; a pull gets drain_s and resumes next time
-        const serve_ms = 2 * @as(i96, s.ctx.grace_ms) + 1000 * @as(i96, s.ctx.drain_s);
-        while (true) {
-            s.reap();
-            if (s.calls.items.len == 0) break;
-            const waited_ms = @divTrunc(std.Io.Clock.awake.now(io).toNanoseconds() - started, std.time.ns_per_ms);
-            const serving = for (s.calls.items) |c| {
-                if (c.tool == .serve) break true;
-            } else false;
-            if (waited_ms >= (if (serving) serve_ms else 1000 * @as(i96, s.ctx.drain_s))) break;
-            io.sleep(.fromMilliseconds(20), .awake) catch {};
+        // Join every call thread so teardown never frees Session or Wire under a live worker.
+        for (s.calls.items) |c| {
+            if (c.thread) |t| t.join();
+            c.arena.deinit();
+            s.ctx.gpa.destroy(c);
         }
-        for (s.calls.items) |c| if (c.thread) |t| t.detach(); // left to the process's exit
         s.calls.clearRetainingCapacity();
+        while (s.active_calls.load(.acquire) > 0) s.ctx.io.sleep(.fromMilliseconds(5), .awake) catch {};
     }
 };
 
