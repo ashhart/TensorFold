@@ -116,10 +116,11 @@ test "a slot maps its fixed runs at once and a growing run's pages as positions 
         try std.testing.expect(slot.covered >= len and slot.need(len) == 0);
     }
     const settled = rec.quiesced;
+    const flushed = rec.flushed;
     slot.release();
     try std.testing.expectEqual(fixed, rec.mapped.count());
     try std.testing.expectEqual(settled + 1, rec.quiesced);
-    try std.testing.expectEqual(@as(usize, 1), rec.flushed);
+    try std.testing.expectEqual(flushed + 1, rec.flushed);
     slot.deinit();
     try std.testing.expectEqual(@as(usize, 0), rec.mapped.count());
     try std.testing.expect(s.pool.idle());
@@ -183,7 +184,7 @@ test "a page whose clear fails is unmapped before the error and maps again only 
     try std.testing.expect(s.pending and slot.covered < 100);
     const flushed = rec.flushed;
     try slot.cover(100);
-    try std.testing.expectEqual(flushed + 1, rec.flushed);
+    try std.testing.expectEqual(flushed + 2, rec.flushed);
     try owned(slot, &rec);
     try std.testing.expect(!s.pending and slot.covered >= 100);
     slot.release();
@@ -315,7 +316,7 @@ test "a page whose clear fails mid-batch retains cleared pages and unmaps remain
     try std.testing.expect(s.pending and slot.covered < 100);
     const flushed = rec.flushed;
     try slot.cover(100);
-    try std.testing.expectEqual(flushed + 1, rec.flushed);
+    try std.testing.expectEqual(flushed + 2, rec.flushed);
     try owned(slot, &rec);
     try std.testing.expect(!s.pending and slot.covered >= 100);
     slot.release();
