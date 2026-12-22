@@ -216,6 +216,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/qwen4_metal_fitq_host.zig").steps(b, test_step);
     @import("zig/build/qwen4_mtp_qsa_host.zig").steps(b, optimize, test_step);
     @import("zig/build/qwen4_fused_router_host.zig").steps(b, optimize, test_step);
+    @import("zig/build/qwen4_expert_source_host.zig").steps(b, test_step);
     @import("zig/build/qwen4_hc_cascade_metal.zig").steps(b);
     @import("zig/build/mlx_qwen4.zig").steps(b, optimize, test_step);
     @import("zig/build/cow_prefix_tree_host.zig").steps(b, optimize, test_step);
