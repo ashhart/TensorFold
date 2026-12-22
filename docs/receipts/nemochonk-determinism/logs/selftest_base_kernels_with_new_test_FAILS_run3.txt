@@ -1,4 +1,4 @@
-# build: b8bdf5fa6 plus the two self-test files of 8e102c6cf only (base kernels, final test)
+# build: c4b5fa378b (current main) plus the two self-test files of df956aa433 only (main's kernels, final test)
 
 === NemoChonk Exact BF16 CUDA SM12.1 Synthetic Kernel Self-Test (cuBLAS=true) ===
   BF16 K=256  rows=1 : cos=1.000000, max_abs=0.00000
@@ -32,6 +32,6 @@
   DSA fast top-k, heavy ties, row stride 4608 keys (10 rows x 24 runs): runs differing from run 0 = 23, runs off the reference kernel = 24, rows off the oracle = 10
   DSA fast top-k, heavy ties, row stride 4607 keys (10 rows x 24 runs): runs differing from run 0 = 23, runs off the reference kernel = 24, rows off the oracle = 10
   GDP kept-row replay, decode kernel, 1 row (64 segments x 40 runs): runs differing from run 0 = 0
-  GDP kept-row replay, state kernel, 20 rows (64 segments x 40 runs): runs differing from run 0 = 2
+  GDP kept-row replay, state kernel, 20 rows (64 segments x 40 runs): runs differing from run 0 = 1
 error: SelfTestFailed
 exit status 1

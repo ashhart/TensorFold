@@ -6,8 +6,9 @@ Zig: 0.17.0
 Checkpoint: mistralai/NemoChonk-Nano-95B-A7B-Preview @ 734979ee6f2e51b194a223139ce58b00f7a6dde2
 Server flags: serve --parallel 8 --context 32768 --no-update-check --prompt-cache-gib 0
 Requests: raw /v1/completions on token ids, temperature 0, draft false (determinism); drafting on and off (speed)
-Builds: base = b8bdf5fa6 (merge base); fix1 = base + both GDP barriers (no DSA change); head7 = the first seven commits of this branch (built at 52173f084); head = this branch with the coalesced top-k emission (built at 720e0ab82)
+Builds (current): base = c4b5fa378b (merge base, current main); head = df956aa433 (this branch, rebased onto c4b5fa378b); base-test = c4b5fa378b plus selftest_cuda_det.zig and its hook in selftest_cuda.zig only.
+Builds (previous base b8bdf5fa6, receipts kept for head7, fix1, ncu and the broken unaligned path): fix1 = b8bdf5fa6 + both GDP barriers (no DSA change); head7 = the first seven commits of the branch as they were on b8bdf5fa6 (built at 52173f084)
 Build command: zig build nemochonk-cuda-serve nemochonk-cuda-check -Dnemochonk-nvcc=<nvcc> (sm_121)
 Note: head7 binaries were built at 52173f084; the later commit e27fb914a changes only the self-test, which ran from a check binary built at that commit.
-Self-test (final, two row strides): check binary built at 8e102c6cf.
+Self-test, base / base-test / head logs (current): check binaries built from c4b5fa378b, c4b5fa378b + the two self-test files, and df956aa433.
 Profiler: Nsight Compute 2026.2.1 (kernel times).
