@@ -23,6 +23,7 @@ const topk_b_bench = @import("deepseek_v41/topk_b_bench.zig");
 const release_bench = @import("deepseek_v41/release_bench.zig");
 const router_eps = @import("deepseek_v41/router_eps.zig");
 const topk_keys = @import("deepseek_v41/topk_keys.zig");
+const linear_ref = @import("deepseek_v41/linear_ref.zig");
 
 const usage =
     \\usage: tf-dsv41-test <command> [fixture dir]
@@ -47,6 +48,7 @@ const usage =
     \\  release-bench [reps] [name]  release projections and experts at the world-4 shapes, 1-2048 rows: GB/s, TFLOPS
     \\  router-eps         the router's weight denominator sum + eps: zero sums at 0 and 1e-20, ordinary bytes equal
     \\  topk-keys          the logits top-k against a host sort: fp32, sub-bf16 near ties, bf16 ties, flat bands
+    \\  linear-ref         linear.cu, x3seg and dense3 linears and rot_in against a float64 host reference (no fixture)
     \\  all <fixtures>     every case directory under <fixtures> by its manifest's "kind"
     \\
 ;
@@ -106,6 +108,7 @@ fn run(gpu: check.Gpu, cmd: []const u8, rest: []const [:0]const u8) !void {
     if (std.mem.eql(u8, cmd, "release-bench")) return release_bench.run(gpu, &k, rest);
     if (std.mem.eql(u8, cmd, "router-eps")) return router_eps.run(gpu, &k);
     if (std.mem.eql(u8, cmd, "topk-keys")) return topk_keys.run(gpu, &k);
+    if (std.mem.eql(u8, cmd, "linear-ref")) return linear_ref.run(gpu, &k);
     if (std.mem.eql(u8, cmd, "x3ld-epi")) return x3ld_epi_bench.run(gpu, &k, if (rest.len > 0) rest[0] else null, if (rest.len > 1) rest[1] else null);
     if (std.mem.eql(u8, cmd, "all")) return all(gpu, &k, try arg(rest, 0));
     std.debug.print("{s}", .{usage});
