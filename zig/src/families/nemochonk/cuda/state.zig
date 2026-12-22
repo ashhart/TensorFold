@@ -48,6 +48,8 @@ pub const State = struct {
     gpa: std.mem.Allocator,
     d: *const Driver,
     c: Config,
+    world: u32 = 1,
+    local_gdp_heads: u32 = 24,
     limits: Limits,
     slab: DeviceBuffer,
     gdp: []GdpArena,
@@ -57,9 +59,14 @@ pub const State = struct {
     total_bytes: u64 = 0,
 
     pub fn init(gpa: std.mem.Allocator, d: *const Driver, c: Config, limits: Limits, has_mtp: bool) !State {
+        return initEx(gpa, d, c, limits, has_mtp, 1);
+    }
+
+    pub fn initEx(gpa: std.mem.Allocator, d: *const Driver, c: Config, limits: Limits, has_mtp: bool, world: u32) !State {
         const n: usize = limits.slots;
         const lr: usize = limits.log_rows;
-        const H_num: usize = c.gdp_heads;
+        const local_h: u32 = c.gdp_heads / world;
+        const H_num: usize = local_h;
         const dk: usize = c.gdp_qk_dim;
         const dv: usize = c.gdp_v_dim;
         const nh: usize = c.gdp_householder;
@@ -115,6 +122,8 @@ pub const State = struct {
             .gpa = gpa,
             .d = d,
             .c = c,
+            .world = world,
+            .local_gdp_heads = local_h,
             .limits = limits,
             .slab = slab,
             .gdp = gdp,
@@ -129,7 +138,7 @@ pub const State = struct {
 
     pub fn reset(s: *State, slot: u32, stream: ?cuda.abi.Stream) !void {
         s.streams[slot] = .{};
-        const H_num: usize = s.c.gdp_heads;
+        const H_num: usize = s.local_gdp_heads;
         const dk: usize = s.c.gdp_qk_dim;
         const dv: usize = s.c.gdp_v_dim;
         const head_ch: usize = dk + s.c.gdp_householder * (dk + dv);
@@ -151,7 +160,7 @@ pub const State = struct {
 
     pub fn gdpState(s: *const State, gdp_idx: u32, tree_scr_ptr: u64) kernels.GdpState {
         const g = s.gdp[gdp_idx];
-        const tree_s_bytes: u64 = 15 * 24 * 64 * 128 * 4;
+        const tree_s_bytes: u64 = 15 * @as(u64, s.local_gdp_heads) * 64 * 128 * 4;
         return .{
             .S = g.S.ptr,
             .conv = g.conv.ptr,

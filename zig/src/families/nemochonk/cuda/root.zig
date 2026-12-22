@@ -3,6 +3,8 @@ pub const config = @import("../config.zig");
 pub const kernel_types = @import("kernel_types.zig");
 pub const kernels = @import("kernels.zig");
 pub const kernels_exl3 = @import("kernels_exl3.zig");
+pub const kernels_tp = @import("kernels_tp.zig");
+pub const tp = @import("tp.zig");
 pub const shards = @import("shards.zig");
 pub const weight_types = @import("weight_types.zig");
 pub const weights_exl3 = @import("weights_exl3.zig");
@@ -21,11 +23,13 @@ pub const dflash2_state = @import("dflash2_state.zig");
 pub const dflash2_forward = @import("dflash2_forward.zig");
 pub const dflash2 = @import("dflash2.zig");
 pub const snapshot = @import("snapshot.zig");
+pub const backend_tp = @import("backend_tp.zig");
 pub const backend = @import("backend.zig");
 
 test {
     _ = config;
     _ = kernels_exl3;
+    _ = tp;
     _ = taps;
     _ = dflash2_config;
     _ = dflash2_kernels;
