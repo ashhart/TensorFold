@@ -1,3 +1,4 @@
+const std = @import("std");
 const spec = @import("tree_spec.zig");
 const TreeNode = spec.TreeNode;
 
@@ -95,12 +96,25 @@ pub const Candidate = struct {
     score_bps: u16,
 };
 
-fn find(candidates: []const Candidate, id: u16) BudgetError!Candidate {
-    for (candidates) |candidate| if (candidate.id == id) return candidate;
-    return error.OrphanCandidate;
+/// `id`'s slot when the input fills the id space, doubling as the empty marker.
+const no_index: u16 = std.math.maxInt(u16);
+
+/// `id`'s position in `candidates`, via the built index when there is one, else a scan.
+fn findIn(indexed: ?[]const u16, candidates: []const Candidate, id: u16) ?usize {
+    if (indexed) |by_id| {
+        if (id >= by_id.len or by_id[id] == no_index) return null;
+        return by_id[id];
+    }
+    for (candidates, 0..) |candidate, i| if (candidate.id == id) return i;
+    return null;
 }
 
-fn depthOf(candidates: []const Candidate, candidate: Candidate, max_depth: u16) BudgetError!u16 {
+fn find(indexed: ?[]const u16, candidates: []const Candidate, id: u16) BudgetError!Candidate {
+    const i = findIn(indexed, candidates, id) orelse return error.OrphanCandidate;
+    return candidates[i];
+}
+
+fn depthOf(indexed: ?[]const u16, candidates: []const Candidate, candidate: Candidate, max_depth: u16) BudgetError!u16 {
     var visited: [17]u16 = undefined;
     var depth: u16 = 0;
     var cursor = candidate;
@@ -109,36 +123,47 @@ fn depthOf(candidates: []const Candidate, candidate: Candidate, max_depth: u16) 
         if (depth > max_depth) return error.DepthExceeded;
         visited[depth] = cursor.id;
         depth += 1;
-        cursor = try find(candidates, cursor.parent_idx);
+        cursor = try find(indexed, candidates, cursor.parent_idx);
     }
     if (depth > max_depth) return error.DepthExceeded;
     return depth;
 }
 
-fn validateCandidates(policy: BudgetPolicy, candidates: []const Candidate) BudgetError!Candidate {
+/// `id -> first position` over `0..=max_id`, or null when `no_index` would collide with a real index.
+fn indexCandidates(by_id: *[65536]u16, candidates: []const Candidate) ?[]const u16 {
+    if (candidates.len > no_index) return null;
+    var max_id: u16 = 0;
+    for (candidates) |c| max_id = @max(max_id, c.id);
+    const m = by_id[0 .. @as(usize, max_id) + 1];
+    @memset(m, no_index);
+    for (candidates, 0..) |c, i| {
+        if (m[c.id] == no_index) m[c.id] = @intCast(i);
+    }
+    return m;
+}
+
+fn validateCandidates(indexed: ?[]const u16, policy: BudgetPolicy, candidates: []const Candidate) BudgetError!Candidate {
     if (candidates.len == 0) return error.InvalidCandidates;
-    const root = try find(candidates, 0);
+    const root = try find(indexed, candidates, 0);
     if (root.parent_idx != 0 or root.drafter_kind != .root) return error.InvalidCandidates;
     for (candidates, 0..) |candidate, i| {
         if (candidate.score_bps > 10000 or (candidate.id != 0 and candidate.drafter_kind == .root))
             return error.InvalidCandidates;
-        for (candidates[0..i]) |previous| {
-            if (previous.id == candidate.id) return error.DuplicateCandidateId;
-        }
-        _ = try depthOf(candidates, candidate, policy.max_depth);
+        if ((findIn(indexed, candidates, candidate.id) orelse unreachable) != i) return error.DuplicateCandidateId;
+        _ = try depthOf(indexed, candidates, candidate, policy.max_depth);
     }
     return root;
 }
 
 // Following token paths merges duplicate parents and preserves descendants from every drafter.
-fn parentInOutput(candidates: []const Candidate, candidate: Candidate, nodes: []const TreeNode) ?u16 {
+fn parentInOutput(indexed: ?[]const u16, candidates: []const Candidate, candidate: Candidate, nodes: []const TreeNode) ?u16 {
     var tokens: [16]u32 = undefined;
     var count: usize = 0;
-    var cursor = find(candidates, candidate.parent_idx) catch unreachable;
+    var cursor = find(indexed, candidates, candidate.parent_idx) catch unreachable;
     while (cursor.id != 0) {
         tokens[count] = cursor.token_id;
         count += 1;
-        cursor = find(candidates, cursor.parent_idx) catch unreachable;
+        cursor = find(indexed, candidates, cursor.parent_idx) catch unreachable;
     }
     var parent: u16 = 0;
     while (count != 0) {
@@ -188,7 +213,10 @@ pub fn pruneToTree(
     try policy.validate();
     if (stream_budget == 0 or stream_budget > policy.max_tree_nodes or stream_budget > policy.max_batch_verify_tokens)
         return error.InvalidStreamBudget;
-    const root = try validateCandidates(policy, candidates);
+    // One `id -> position` pass: parent walks would otherwise re-scan `candidates` per hop — O(N^2 * depth).
+    var by_id: [65536]u16 = undefined;
+    const indexed = indexCandidates(&by_id, candidates);
+    const root = try validateCandidates(indexed, policy, candidates);
     var selected: [spec.MAX_TREE_NODES]TreeNode = undefined;
     selected[0] = toNode(root, 0);
     var count: u16 = 1;
@@ -196,7 +224,7 @@ pub fn pruneToTree(
         var best: ?Ranked = null;
         for (candidates) |candidate| {
             if (candidate.id == 0 or candidate.score_bps < policy.min_branch_score_bps) continue;
-            const parent = parentInOutput(candidates, candidate, selected[0..count]) orelse continue;
+            const parent = parentInOutput(indexed, candidates, candidate, selected[0..count]) orelse continue;
             var duplicate = false;
             for (selected[1..count]) |node| {
                 if (node.parent_idx == parent and node.token_id == candidate.token_id) duplicate = true;
@@ -205,7 +233,7 @@ pub fn pruneToTree(
             const ranked: Ranked = .{
                 .candidate = candidate,
                 .parent = parent,
-                .depth = try depthOf(candidates, candidate, policy.max_depth),
+                .depth = try depthOf(indexed, candidates, candidate, policy.max_depth),
             };
             if (best == null or ranked.before(best.?)) best = ranked;
         }
