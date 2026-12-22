@@ -111,8 +111,8 @@ pub const Data = struct {
             for (0..ring) |slot| {
                 const p = lo + (slot + ring - lo % ring) % ring; // the position in lo.. that slot holds
                 if (p <= last) continue;
-                for (0..kv) |h| {
-                    const at = ((st * kv + h) * ring + slot) * D;
+                for (0..lay.geo.kv) |h| { // the layout's key heads: Mini-tiny's caches hold 2, not Mini's 8
+                    const at = ((st * lay.geo.kv + h) * ring + slot) * D;
                     @memset(d.kc[at..][0..D], 0x7fc0);
                     @memset(d.vc[at..][0..D], 0x7fc0);
                     planted += 1;
