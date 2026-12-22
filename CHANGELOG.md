@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Metal `affine_mm`: add opt-in `TF_AFFINE_6BIT_SHIFTED=1` branchless 6-bit bit-OR unpack with `OFF=128` (#10236, carries #4970, thanks @leolaporte)
+
 - Release checks: fail closed on malformed, aliased, or non-regular Mach-O sections and commands in `release_paths.zig`.
 
 - Tests: synchronize reader startup and final snapshot validation in `oecp_test.zig` to eliminate CI scheduler-contention flakes.
