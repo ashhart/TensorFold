@@ -17,14 +17,22 @@ pub fn openServes(rows: u32) bool {
     return rows == open_rows;
 }
 
-/// Whether a Day-0 open kernel of `kind` serves `rows`: prefill kinds serve >=1; M=1 kinds serve 1 only.
+/// Exact row counts verified 0-ULP bit-exact by the Day-0 open-kernel harness for `kind`.
+pub fn day0VerifiedRows(kind: open.OpenKind) open.VerifiedRows {
+    return switch (kind) {
+        .day0_add_norm => open.VerifiedRows.of(&.{ 1, 4 }),
+        .day0_silu_mul => open.VerifiedRows.of(&.{open_rows}),
+        .day0_gemm => open.VerifiedRows.of(&.{ 16, 64 }),
+        .day0_qmm => open.VerifiedRows.of(&.{ 5, 32 }),
+        .day0_gemv, .day0_gate_up, .day0_qmv, .day0_qmv_gate_up => open.VerifiedRows.of(&.{open_rows}),
+        else => open.VerifiedRows.of(&.{open_rows}),
+    };
+}
+
+/// Whether a Day-0 open kernel of `kind` serves `rows`: strictly limited to row counts verified 0-ULP exact.
 pub fn day0OpenServes(kind: open.OpenKind, rows: u32) bool {
     if (rows == 0) return false;
-    return switch (kind) {
-        .day0_gemm, .day0_qmm, .day0_add_norm, .day0_silu_mul => rows >= 1,
-        .day0_gemv, .day0_gate_up, .day0_qmv, .day0_qmv_gate_up => rows == open_rows,
-        else => openServes(rows),
-    };
+    return if (kind.isDay0()) day0VerifiedRows(kind).contains(rows) else openServes(rows);
 }
 
 /// A dispatch of more rows than this, one 16-row block, takes its shape's wide slot whatever pass it belongs to.
@@ -83,10 +91,13 @@ test "a candidate serves only the rows it was checked at" {
     try std.testing.expectEqual(@as(u32, 1), checkedRows(64, 1)); // compact_m1
     try std.testing.expectEqual(@as(u32, 1), checkedRows(0, 128));
     try std.testing.expect(openServes(1) and !openServes(2) and !openServes(16) and !openServes(0));
-    try std.testing.expect(day0OpenServes(.day0_gemm, 1) and day0OpenServes(.day0_gemm, 64) and !day0OpenServes(.day0_gemm, 0));
-    try std.testing.expect(day0OpenServes(.day0_qmm, 1) and day0OpenServes(.day0_qmm, 128) and !day0OpenServes(.day0_qmm, 0));
-    try std.testing.expect(day0OpenServes(.day0_add_norm, 1) and day0OpenServes(.day0_add_norm, 64));
-    try std.testing.expect(day0OpenServes(.day0_silu_mul, 1) and day0OpenServes(.day0_silu_mul, 64));
+    try std.testing.expect(day0OpenServes(.day0_gemm, 16) and day0OpenServes(.day0_gemm, 64));
+    try std.testing.expect(!day0OpenServes(.day0_gemm, 0) and !day0OpenServes(.day0_gemm, 1) and !day0OpenServes(.day0_gemm, 32) and !day0OpenServes(.day0_gemm, 128));
+    try std.testing.expect(day0OpenServes(.day0_qmm, 5) and day0OpenServes(.day0_qmm, 32));
+    try std.testing.expect(!day0OpenServes(.day0_qmm, 0) and !day0OpenServes(.day0_qmm, 1) and !day0OpenServes(.day0_qmm, 16) and !day0OpenServes(.day0_qmm, 128));
+    try std.testing.expect(day0OpenServes(.day0_add_norm, 1) and day0OpenServes(.day0_add_norm, 4));
+    try std.testing.expect(!day0OpenServes(.day0_add_norm, 2) and !day0OpenServes(.day0_add_norm, 64));
+    try std.testing.expect(day0OpenServes(.day0_silu_mul, 1) and !day0OpenServes(.day0_silu_mul, 2) and !day0OpenServes(.day0_silu_mul, 64));
     try std.testing.expect(day0OpenServes(.day0_gemv, 1) and !day0OpenServes(.day0_gemv, 2));
     try std.testing.expect(day0OpenServes(.day0_gate_up, 1) and !day0OpenServes(.day0_gate_up, 4));
     try std.testing.expect(day0OpenServes(.day0_qmv, 1) and !day0OpenServes(.day0_qmv, 2));

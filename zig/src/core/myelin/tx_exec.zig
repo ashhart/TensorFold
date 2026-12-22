@@ -143,7 +143,7 @@ fn executeMatmulInstall(m: *rt.Myelin, p: *tx.PendingInstall, residency: ?mtl.Re
     var new_proj = compiled.projection;
     new_proj.max_rows = @min(new_proj.max_rows, out.served_rows); // main's kernel past the rows it was checked at
     if (residency) |r| mtl.resident.fields.apply(&new_proj, r, true);
-    const fast: u8 = if (p.spec_force) 0xff else @import("widen.zig").wonAt(rows.bench_rows, out.served_rows);
+    const fast: u8 = @import("widen.zig").installMask(rows.bench_rows, out.served_rows, p.spec_force);
     @import("widen.zig").install(sl, new_proj, compiled.projection.max_rows, fast);
     rec.checked_rows = new_proj.max_rows;
     rec.served_blocks = fast;
@@ -307,6 +307,7 @@ fn executeOpenInstall(m: *rt.Myelin, p: *tx.PendingInstall) sb.InstallResult {
         .pipe = ot.active_pipe,
         .source = ot.active_source,
         .launch = ot.active_launch,
+        .verified_rows = ot.active_verified_rows,
         .code_sha256 = ot.active_sha256,
         .tx_id = ot.tx_id,
         .us = ot.active_us,
@@ -319,6 +320,7 @@ fn executeOpenInstall(m: *rt.Myelin, p: *tx.PendingInstall) sb.InstallResult {
     });
     ot.active_pipe = compiled.pipe;
     ot.active_launch = compiled.launch;
+    ot.active_verified_rows = out.verified_rows;
     ot.active_source = compiled.source_owned;
     ot.active_sha256 = compiled.code_sha256;
     ot.witness_calls.store(0, .monotonic);
@@ -385,6 +387,7 @@ pub fn executeUninstall(m: *rt.Myelin, u: tx.PendingUninstall, residency: ?mtl.R
         if (ot.active_source) |s| m.gpa.free(s);
         ot.active_pipe = prev.pipe;
         ot.active_launch = prev.launch;
+        ot.active_verified_rows = if (prev.pipe != null) prev.verified_rows else .{};
         ot.active_source = prev.source;
         ot.active_sha256 = if (prev.pipe != null) prev.code_sha256 else ot.base_sha256;
         ot.tx_id = prev.tx_id;
@@ -428,6 +431,8 @@ pub fn executeUninstall(m: *rt.Myelin, u: tx.PendingUninstall, residency: ?mtl.R
         return res;
     }
     const idx = u.target_id - 1;
+    m.state.mutex.lockUncancelable(m.io);
+    defer m.state.mutex.unlock(m.io);
     const sl = m.slotByShapeIdx(idx) orelse {
         pol.copyTrunc(&res.msg_buf, &res.msg_len, "shape_id not found");
         return res;
@@ -444,8 +449,6 @@ pub fn executeUninstall(m: *rt.Myelin, u: tx.PendingUninstall, residency: ?mtl.R
     @import("widen.zig").restored(sl);
     sl.witness_calls.store(0, .monotonic);
 
-    m.state.mutex.lockUncancelable(m.io);
-    defer m.state.mutex.unlock(m.io);
     if (idx < m.state.shape_count) {
         const rec = &m.state.shapes[idx];
         if (rec.active_source) |old_src| m.gpa.free(old_src);

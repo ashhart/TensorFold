@@ -1,5 +1,6 @@
 //! Open-Kernel Metal 4 Sandbox: validation, logged compilation, zero-recompile journal, and JSON APIs.
 const std = @import("std");
+const platform = @import("sys");
 const mtl = @import("metal");
 const lane = @import("../lane_projection.zig");
 const fg = @import("genome.zig");
@@ -257,7 +258,7 @@ pub fn persistCustomKernel(gpa: Allocator, io: std.Io, cache_path: ?[]const u8, 
     std.Io.Dir.cwd().createDirPath(io, sub) catch {};
     const path = std.fmt.allocPrint(gpa, "{s}/{s}.metal", .{ sub, sha[0..16] }) catch return;
     defer gpa.free(path);
-    std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = src }) catch {};
+    platform.atomic_file.replace(gpa, path, &.{src}) catch {};
 }
 
 pub fn renderInstallJson(a: Allocator, r: *const InstallResult) ![]u8 {

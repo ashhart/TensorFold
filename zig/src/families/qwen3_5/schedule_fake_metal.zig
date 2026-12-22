@@ -66,6 +66,9 @@ pub const Pipeline = struct {
     pub fn maxThreads(_: Pipeline) usize {
         return 1024;
     }
+    pub fn staticThreadgroupBytes(_: Pipeline) usize {
+        return 0;
+    }
 };
 pub const Library = struct {
     pub fn fromSource(_: Device, _: []const u8, _: CompileOptions) !Library {
@@ -147,6 +150,7 @@ pub const ComputeEncoder = struct {
     }
     pub fn setValue(_: ComputeEncoder, _: anytype, _: usize) void {}
     pub fn setBytes(_: ComputeEncoder, _: []const u8, _: usize) void {}
+    pub fn setThreadgroupMemory(_: ComputeEncoder, _: usize, _: usize) void {}
     pub fn waitForFence(_: ComputeEncoder, _: objc.Id) void {}
     pub fn dispatchThreads(e: ComputeEncoder, _: Size, _: Size) void {
         e.recorder.dispatch();

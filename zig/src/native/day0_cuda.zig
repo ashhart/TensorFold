@@ -21,9 +21,17 @@ pub fn flagRefusal(o: api.Open) ?[]const u8 {
     if (o.prompt_int8) return "--prompt-precision int8: Day-0 CUDA keeps exact BF16/FP16 activations only";
     if (o.vision != null) return "--vision: Day-0 CUDA serves text generation only";
     if (o.drafter != null) return "--drafter: Day-0 CUDA serves target models without a drafter";
-    if (o.tp > 1) return "--tp: Day-0 CUDA serves single-GPU checkpoints only";
+    if (o.tp != 1) return "--tp: Day-0 CUDA serves single-GPU checkpoints only";
+    if (o.rank != 0) return "--rank: Day-0 CUDA serves single-GPU rank 0 checkpoints only";
     if (o.loops != null) return "--loops: Day-0 CUDA does not serve recurrent-loop checkpoints";
     if (o.record != null) return "--record: Day-0 CUDA does not record drafter features";
+    if (o.learn != null) return "--learn: Day-0 CUDA does not persist learned prompt states";
+    if (o.learn_conversations) return "--learn-conversations: Day-0 CUDA does not persist conversation states";
+    if (o.recall) return "--recall: Day-0 CUDA does not attach Recall records";
+    if (o.spill != .off) return "--spill-gib: Day-0 CUDA does not spill prompt states to disk";
+    if (o.variant != null) return "--variant: Day-0 CUDA does not load EXLR8 variant manifests";
+    if (o.rope_yarn != null) return "--rope-yarn: Day-0 CUDA does not override YaRN scaling";
+    if (o.speed_up != null) return "--speed-up: Day-0 CUDA does not serve speculative speed-up adapters";
     return null;
 }
 
@@ -373,7 +381,7 @@ fn openInternal(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, why: *[]c
     const arch = if (cfg.model_type.len > 0) cfg.model_type else o.model_type;
     const tuning_on = tuningEnabled(o);
     const cache_on = cacheEnabled(o);
-    h.tuner = try my.day0_tuner.Day0CudaTuner.init(gpa, io, sm, chip_name, arch, max_smem, if (cache_on) o.myelin_cache_dir else null, cache_on);
+    h.tuner = try my.day0_tuner.Day0CudaTuner.init(gpa, io, sm, chip_name, arch, o.dir, max_smem, if (cache_on) o.myelin_cache_dir else null, cache_on);
     defer if (!opened) h.tuner.deinit();
     h.engine = try my.day0_backend.Day0CudaEngine.init(gpa, &h.driver, &h.nv, h.model, &h.tuner);
     defer if (!opened) h.engine.deinit();
@@ -539,4 +547,39 @@ test "day0 cuda: live tuning, /v1/myelin API, and disk cache require explicit --
     try std.testing.expect(!cacheEnabled(.{ .dir = "/tmp/m", .model_type = "llama", .myelin_day0 = true, .myelin = true }));
     try std.testing.expect(!cacheEnabled(.{ .dir = "/tmp/m", .model_type = "llama", .myelin_day0 = true, .myelin = true, .myelin_cache_dir = "/tmp/c", .myelin_no_cache = true }));
     try std.testing.expect(cacheEnabled(.{ .dir = "/tmp/m", .model_type = "llama", .myelin_day0 = true, .myelin = true, .myelin_cache_dir = "/tmp/c" }));
+}
+
+test "day0 cuda fallback: table-driven flagRefusal rejects every unsupported serve flag" {
+    const d = "/missing-day0-cuda-dir";
+    const base: api.Open = .{ .dir = d, .model_type = "llama", .myelin_day0 = true };
+    try std.testing.expectEqual(@as(?[]const u8, null), flagRefusal(base));
+
+    const Case = struct { open: api.Open, flag: []const u8 };
+    const cases = [_]Case{
+        .{ .open = .{ .dir = d, .model_type = "llama", .myelin_day0 = true, .slide = true }, .flag = "--slide" },
+        .{ .open = .{ .dir = d, .model_type = "llama", .myelin_day0 = true, .kv8 = true }, .flag = "--kv-cache fp8" },
+        .{ .open = .{ .dir = d, .model_type = "llama", .myelin_day0 = true, .prompt_int8 = true }, .flag = "--prompt-precision int8" },
+        .{ .open = .{ .dir = d, .model_type = "llama", .myelin_day0 = true, .vision = .{} }, .flag = "--vision" },
+        .{ .open = .{ .dir = d, .model_type = "llama", .myelin_day0 = true, .drafter = "/d" }, .flag = "--drafter" },
+        .{ .open = .{ .dir = d, .model_type = "llama", .myelin_day0 = true, .tp = 2 }, .flag = "--tp" },
+        .{ .open = .{ .dir = d, .model_type = "llama", .myelin_day0 = true, .rank = 1 }, .flag = "--rank" },
+        .{ .open = .{ .dir = d, .model_type = "llama", .myelin_day0 = true, .loops = 2 }, .flag = "--loops" },
+        .{ .open = .{ .dir = d, .model_type = "llama", .myelin_day0 = true, .record = "/r" }, .flag = "--record" },
+        .{ .open = .{ .dir = d, .model_type = "llama", .myelin_day0 = true, .learn = "/l" }, .flag = "--learn" },
+        .{ .open = .{ .dir = d, .model_type = "llama", .myelin_day0 = true, .learn_conversations = true }, .flag = "--learn-conversations" },
+        .{ .open = .{ .dir = d, .model_type = "llama", .myelin_day0 = true, .recall = true }, .flag = "--recall" },
+        .{ .open = .{ .dir = d, .model_type = "llama", .myelin_day0 = true, .spill = .evicted }, .flag = "--spill-gib" },
+        .{ .open = .{ .dir = d, .model_type = "llama", .myelin_day0 = true, .variant = "fast" }, .flag = "--variant" },
+        .{ .open = .{ .dir = d, .model_type = "llama", .myelin_day0 = true, .rope_yarn = 2.0 }, .flag = "--rope-yarn" },
+        .{ .open = .{ .dir = d, .model_type = "llama", .myelin_day0 = true, .speed_up = "mtp" }, .flag = "--speed-up" },
+    };
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    for (cases) |c| {
+        const why = flagRefusal(c.open) orelse return error.ExpectedFlagRefusal;
+        try std.testing.expect(std.mem.startsWith(u8, why, c.flag));
+        var problem: []const u8 = "";
+        try std.testing.expect((try open(arena.allocator(), std.testing.allocator, std.testing.io, c.open, &problem)) == null);
+        try std.testing.expect(std.mem.indexOf(u8, problem, c.flag) != null);
+    }
 }

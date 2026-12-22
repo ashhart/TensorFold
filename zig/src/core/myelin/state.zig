@@ -1,5 +1,6 @@
 //! Thread-safe Myelin telemetry, roofline table, Hall of Fame, event ring, speed curve, and disk cache.
 const std = @import("std");
+const platform = @import("sys");
 const fg = @import("genome.zig");
 const pol = @import("policy.zig");
 const exp = @import("explore.zig");
@@ -471,7 +472,7 @@ pub const State = struct {
                 .bit_exact = s.bit_exact,
             }) catch continue;
         }
-        std.Io.Dir.cwd().writeFile(st.io, .{ .sub_path = path, .data = out.written() }) catch {};
+        platform.atomic_file.replace(st.gpa, path, &.{out.written()}) catch {};
     }
 
     pub fn loadCache(st: *State, out: []fg.CacheEntry, policy_out: *?fg.PolicyCache) usize {
