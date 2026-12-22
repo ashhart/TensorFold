@@ -12,6 +12,7 @@ pub const day0_codegen = @import("day0_cuda_codegen.zig");
 pub const day0_verify = @import("day0_cuda_verify.zig");
 pub const day0_cache = @import("day0_cuda_cache.zig");
 pub const day0_tuner = @import("day0_cuda_tuner.zig");
+pub const day0_install = @import("day0_cuda_install.zig");
 pub const day0_safetensors = @import("day0_cuda_safetensors.zig");
 pub const day0_model = @import("day0_cuda_model.zig");
 pub const day0_ops = @import("day0_cuda_ops.zig");
@@ -22,5 +23,6 @@ test {
     _ = launch_spec;
     _ = kernels;
     _ = sandbox;
+    _ = day0_install;
     _ = @import("day0_cuda_test.zig");
 }

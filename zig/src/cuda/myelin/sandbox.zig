@@ -24,6 +24,13 @@ pub const EvalOutcome = struct {
     smem_bytes: u32 = 0,
 };
 
+/// Marks whether an installed kernel came from a user's custom source (with its label + tx) or the autotuner.
+pub const CustomMark = struct {
+    custom: bool = false,
+    label: []const u8 = "",
+    tx_id: u64 = 0,
+};
+
 pub const JournalEntry = struct {
     module: ?Module = null,
     func: ?Function = null,
@@ -32,6 +39,10 @@ pub const JournalEntry = struct {
     code_sha256: [64]u8 = @splat('0'),
     us: f64 = 0,
     gain_pct: f64 = 0,
+    custom: bool = false,
+    label_buf: [48]u8 = @splat(0),
+    label_len: u8 = 0,
+    tx_id: u64 = 0,
 
     pub fn deinit(self: *JournalEntry, gpa: Allocator) void {
         if (self.module) |*m| {
@@ -59,9 +70,17 @@ pub const CuKernelSlot = struct {
     baseline_us: f64 = 0,
     active_us: f64 = 0,
     gain_pct: f64 = 0,
+    custom: bool = false,
+    label_buf: [48]u8 = @splat(0),
+    label_len: u8 = 0,
+    tx_id: u64 = 0,
     witness_calls: std.atomic.Value(u64) = .init(0),
     journal: [max_journal_depth]JournalEntry = @splat(.{}),
     journal_len: usize = 0,
+
+    pub fn label(self: *const CuKernelSlot) []const u8 {
+        return self.label_buf[0..self.label_len];
+    }
 
     pub fn deinit(self: *CuKernelSlot, gpa: Allocator) void {
         if (self.active_mod) |*m| m.unload();
@@ -91,6 +110,7 @@ pub const CuKernelSlot = struct {
         source_owned: []u8,
         sha: [64]u8,
         out: EvalOutcome,
+        mark: CustomMark,
     ) void {
         if (self.journal_len == max_journal_depth) {
             self.journal[0].deinit(gpa);
@@ -105,6 +125,10 @@ pub const CuKernelSlot = struct {
             .code_sha256 = self.active_sha256,
             .us = self.active_us,
             .gain_pct = self.gain_pct,
+            .custom = self.custom,
+            .label_buf = self.label_buf,
+            .label_len = self.label_len,
+            .tx_id = self.tx_id,
         };
         self.journal_len += 1;
         self.active_mod = mod;
@@ -112,6 +136,11 @@ pub const CuKernelSlot = struct {
         self.active_launch = launch;
         self.active_source = source_owned;
         self.active_sha256 = sha;
+        self.custom = mark.custom;
+        self.tx_id = mark.tx_id;
+        const l = @min(self.label_buf.len, mark.label.len);
+        @memcpy(self.label_buf[0..l], mark.label[0..l]);
+        self.label_len = @intCast(l);
         if (self.baseline_us == 0) self.baseline_us = out.baseline_us;
         self.active_us = out.candidate_us;
         self.gain_pct = out.gain_pct;
@@ -133,6 +162,10 @@ pub const CuKernelSlot = struct {
         self.active_sha256 = prev.code_sha256;
         self.active_us = prev.us;
         self.gain_pct = prev.gain_pct;
+        self.custom = prev.custom;
+        self.label_buf = prev.label_buf;
+        self.label_len = prev.label_len;
+        self.tx_id = prev.tx_id;
         self.witness_calls.store(0, .monotonic);
         return true;
     }
@@ -393,7 +426,9 @@ test "cuda myelin sandbox: 0-ULP gate, A-B-B-A event timing, <1ms journal undo, 
     var slot: CuKernelSlot = .{ .name = "cuda_silu_mul", .entry = "cuda_silu_mul", .base_func = base_f };
     defer slot.deinit(std.testing.allocator);
     const src = try std.testing.allocator.dupe(u8, "extern \"C\" __global__ void cuda_silu_mul() {}");
-    slot.commitVerified(std.testing.allocator, .{ .d = &drv, .handle = @ptrFromInt(10) }, cand_f, .{ .has_block = true, .bx = 256 }, src, sha256Hex(src), good);
+    slot.commitVerified(std.testing.allocator, .{ .d = &drv, .handle = @ptrFromInt(10) }, cand_f, .{ .has_block = true, .bx = 256 }, src, sha256Hex(src), good, .{ .custom = true, .label = "SILU-V2" });
+    try std.testing.expect(slot.custom);
+    try std.testing.expectEqualStrings("SILU-V2", slot.label());
     _ = slot.current();
     try std.testing.expectEqual(@as(u64, 1), slot.witness_calls.load(.monotonic));
     const pckg = try renderCudaPckgJson(std.testing.allocator, "NVIDIA GeForce RTX 5090", 120, "qwen3_5", &slot);
