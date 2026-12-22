@@ -183,6 +183,14 @@ pub const Shards = struct {
         return loc;
     }
 
+    pub fn hasExl3(s: *const Shards) bool {
+        var it = s.tensors.keyIterator();
+        while (it.next()) |k| {
+            if (std.mem.endsWith(u8, k.*, ".trellis") or std.mem.endsWith(u8, k.*, ".experts.active_i")) return true;
+        }
+        return false;
+    }
+
     pub fn readRangeSingle(s: *const Shards, shard: u32, offset: u64, dst: []u8) !void {
         try preadAll(s.files.items[shard].fd, dst, offset);
     }

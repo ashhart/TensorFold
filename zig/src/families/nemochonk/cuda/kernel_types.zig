@@ -266,9 +266,14 @@ pub const GdpSeg = extern struct {
     save_nibbles: u64 = 0xFFFFFFFFFFFFFFFF,
 };
 
+pub const PutWords = extern struct {
+    w: [96]u32,
+};
+
 pub const GdpArgs = extern struct {
     log_rows: u32,
     eps: f32,
+    h_num: u32 = 24,
 };
 
 pub const GdpState = extern struct {
@@ -296,6 +301,8 @@ pub const GdpChunkArgs = extern struct {
     nc: u32,
     slot: u32,
     eps: f32,
+    h_num: u32 = 24,
+    pad_h: u32 = 0,
     off_q: u64,
     off_k: u64,
     off_v: u64,
@@ -329,6 +336,7 @@ pub const DsaArgs = extern struct {
     qkv_stride: u32 = 4608,
     has_ix: u32 = 0,
     row_base: u32 = 0,
+    n_heads: u32 = 16,
 };
 
 pub const ExpertPtrs = extern struct {

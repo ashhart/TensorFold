@@ -4,6 +4,7 @@ const cuda = @import("cuda");
 const weights = @import("weights.zig");
 const kernels = @import("kernels.zig");
 const taps_mod = @import("taps.zig");
+const tp_mod = @import("tp.zig");
 const State = @import("state.zig").State;
 const Scratch = @import("round.zig").Scratch;
 const fwd = @import("forward.zig");
@@ -26,6 +27,7 @@ pub const GraphKey = struct {
 pub const GraphCache = struct {
     const max_entries = 64;
     enabled: bool = true,
+    allow_tp_graphs: bool = true,
     adaptive_topk: bool = false,
     /// A long-context capture missed its plan once: long-context steps run eagerly from then on.
     long_off: bool = false,
@@ -52,8 +54,8 @@ pub const GraphCache = struct {
         return null;
     }
 
-    fn gate(gc: *const GraphCache, m: *const weights.Model) long.Gate {
-        return .{ .enabled = gc.enabled, .long_off = gc.long_off, .topk = m.c.dsa_topk };
+    fn gate(gc: *const GraphCache, m: *const weights.Model, tp: tp_mod.TpGroup) long.Gate {
+        return .{ .enabled = gc.enabled and (!tp.active() or gc.allow_tp_graphs), .long_off = gc.long_off, .topk = m.c.dsa_topk };
     }
 
     /// `pass` from `key`'s long-context graph: the eager pass captured once, its indexer grids set per step.
@@ -140,16 +142,17 @@ pub const GraphCache = struct {
         s: Stream,
         argmax_only: bool,
         taps: ?taps_mod.TapCtx,
+        tp: tp_mod.TpGroup,
     ) !void {
-        const route = long.decodeRoute(gc.gate(m), sc.max_pos, sc.nseg, sc.rows, sc.gdp_commit_nokept);
+        const route = long.decodeRoute(gc.gate(m, tp), sc.max_pos, sc.nseg, sc.rows, sc.gdp_commit_nokept);
         if (route == .eager) {
-            try encodeTarget(m, k, st, sc, s, .{ .logits_rows = 1, .argmax_only = argmax_only, .taps = taps, .adaptive_topk = gc.adaptive_topk });
+            try encodeTarget(m, k, st, sc, s, .{ .logits_rows = 1, .argmax_only = argmax_only, .taps = taps, .adaptive_topk = gc.adaptive_topk, .tp = tp });
             return;
         }
         const p2: u8 = @intCast(@as(u32, @intFromBool(argmax_only)) | (@as(u32, @intFromBool(taps != null)) << 1));
         const key = GraphKey{ .kind = .decode_r1, .p1 = 1, .p2 = p2, .long_ctx = route == .long };
         if (route == .long) {
-            const pass = TargetPass{ .m = m, .k = k, .st = st, .sc = sc, .s = s, .opts = .{ .logits_rows = 1, .argmax_only = argmax_only, .taps = taps, .adaptive_topk = gc.adaptive_topk } };
+            const pass = TargetPass{ .m = m, .k = k, .st = st, .sc = sc, .s = s, .opts = .{ .logits_rows = 1, .argmax_only = argmax_only, .taps = taps, .adaptive_topk = gc.adaptive_topk, .tp = tp } };
             return gc.runLong(k.dsa_ix_scores, s, key, targetShape(m, sc), .{ .max_pos = sc.max_pos }, pass);
         }
         if (gc.find(key)) |exec| {
@@ -165,7 +168,7 @@ pub const GraphCache = struct {
             sc.graph_sparse_len = prev_sl;
         }
         try cuda.graph.beginCapture(s, .thread_local);
-        encodeTarget(m, k, st, sc, s, .{ .logits_rows = 1, .argmax_only = argmax_only, .taps = taps, .adaptive_topk = gc.adaptive_topk }) catch |err| {
+        encodeTarget(m, k, st, sc, s, .{ .logits_rows = 1, .argmax_only = argmax_only, .taps = taps, .adaptive_topk = gc.adaptive_topk, .tp = tp }) catch |err| {
             var g = cuda.graph.endCapture(s) catch null;
             if (g) |*gr| gr.deinit();
             return err;
@@ -173,7 +176,7 @@ pub const GraphCache = struct {
         if (!try gc.finishCapture(s, key)) {
             sc.graph_mode = prev_gm;
             sc.graph_sparse_len = prev_sl;
-            try encodeTarget(m, k, st, sc, s, .{ .logits_rows = 1, .argmax_only = argmax_only, .taps = taps, .adaptive_topk = gc.adaptive_topk });
+            try encodeTarget(m, k, st, sc, s, .{ .logits_rows = 1, .argmax_only = argmax_only, .taps = taps, .adaptive_topk = gc.adaptive_topk, .tp = tp });
         }
     }
 
@@ -187,16 +190,17 @@ pub const GraphCache = struct {
         logits_rows: u32,
         argmax_only: bool,
         taps: ?taps_mod.TapCtx,
+        tp: tp_mod.TpGroup,
     ) !void {
-        const route = long.verifyRoute(gc.gate(m), sc.max_pos, sc.nseg, sc.rows, sc.gdp_commit_nokept);
+        const route = long.verifyRoute(gc.gate(m, tp), sc.max_pos, sc.nseg, sc.rows, sc.gdp_commit_nokept);
         if (route == .eager) {
-            try encodeTarget(m, k, st, sc, s, .{ .logits_rows = logits_rows, .argmax_only = argmax_only, .taps = taps, .adaptive_topk = gc.adaptive_topk });
+            try encodeTarget(m, k, st, sc, s, .{ .logits_rows = logits_rows, .argmax_only = argmax_only, .taps = taps, .adaptive_topk = gc.adaptive_topk, .tp = tp });
             return;
         }
         const p2: u8 = @intCast((logits_rows & 0x1F) | (@as(u32, @intFromBool(argmax_only)) << 5) | (@as(u32, @intFromBool(taps != null)) << 6));
         const key = GraphKey{ .kind = .verify_single, .p1 = @intCast(sc.rows), .p2 = p2, .long_ctx = route == .long };
         if (route == .long) {
-            const pass = TargetPass{ .m = m, .k = k, .st = st, .sc = sc, .s = s, .opts = .{ .logits_rows = logits_rows, .argmax_only = argmax_only, .taps = taps, .adaptive_topk = gc.adaptive_topk } };
+            const pass = TargetPass{ .m = m, .k = k, .st = st, .sc = sc, .s = s, .opts = .{ .logits_rows = logits_rows, .argmax_only = argmax_only, .taps = taps, .adaptive_topk = gc.adaptive_topk, .tp = tp } };
             return gc.runLong(k.dsa_ix_scores, s, key, targetShape(m, sc), .{ .max_pos = sc.max_pos }, pass);
         }
         if (gc.find(key)) |exec| {
@@ -212,7 +216,7 @@ pub const GraphCache = struct {
             sc.graph_sparse_len = prev_sl;
         }
         try cuda.graph.beginCapture(s, .thread_local);
-        encodeTarget(m, k, st, sc, s, .{ .logits_rows = logits_rows, .argmax_only = argmax_only, .taps = taps, .adaptive_topk = gc.adaptive_topk }) catch |err| {
+        encodeTarget(m, k, st, sc, s, .{ .logits_rows = logits_rows, .argmax_only = argmax_only, .taps = taps, .adaptive_topk = gc.adaptive_topk, .tp = tp }) catch |err| {
             var g = cuda.graph.endCapture(s) catch null;
             if (g) |*gr| gr.deinit();
             return err;
@@ -220,7 +224,7 @@ pub const GraphCache = struct {
         if (!try gc.finishCapture(s, key)) {
             sc.graph_mode = prev_gm;
             sc.graph_sparse_len = prev_sl;
-            try encodeTarget(m, k, st, sc, s, .{ .logits_rows = logits_rows, .argmax_only = argmax_only, .taps = taps, .adaptive_topk = gc.adaptive_topk });
+            try encodeTarget(m, k, st, sc, s, .{ .logits_rows = logits_rows, .argmax_only = argmax_only, .taps = taps, .adaptive_topk = gc.adaptive_topk, .tp = tp });
         }
     }
 
@@ -234,10 +238,11 @@ pub const GraphCache = struct {
         sync_rows: u32,
         draft_depth: u32,
         mtp_pos: u32,
+        tp: tp_mod.TpGroup,
     ) !void {
-        const route = long.fusedRoute(gc.gate(m), sc.max_pos, sc.rows, sync_rows, draft_depth, mtp_pos);
+        const route = long.fusedRoute(gc.gate(m, tp), sc.max_pos, sc.rows, sync_rows, draft_depth, mtp_pos);
         if (route == .eager) {
-            try encodeFusedMtpVerifyEx(m, k, st, sc, s, sync_rows, draft_depth, mtp_pos);
+            try encodeFusedMtpVerifyEx(m, k, st, sc, s, sync_rows, draft_depth, mtp_pos, tp);
             return;
         }
         const key = GraphKey{ .kind = .fused_mtp, .p1 = @intCast(sync_rows), .p2 = @intCast(draft_depth), .long_ctx = route == .long };
@@ -247,7 +252,7 @@ pub const GraphCache = struct {
             shape.mtp_mrows = sc.ref("mtp_mrows").ptr;
             shape.sync_rows = sync_rows;
             shape.draft_depth = draft_depth;
-            const pass = FusedPass{ .m = m, .k = k, .st = st, .sc = sc, .s = s, .sync_rows = sync_rows, .draft_depth = draft_depth, .mtp_pos = mtp_pos };
+            const pass = FusedPass{ .m = m, .k = k, .st = st, .sc = sc, .s = s, .sync_rows = sync_rows, .draft_depth = draft_depth, .mtp_pos = mtp_pos, .tp = tp };
             return gc.runLong(k.dsa_ix_scores, s, key, shape, .{ .max_pos = sc.max_pos, .mtp_pos = mtp_pos }, pass);
         }
         if (gc.find(key)) |exec| {
@@ -263,7 +268,7 @@ pub const GraphCache = struct {
             sc.graph_sparse_len = prev_sl;
         }
         try cuda.graph.beginCapture(s, .thread_local);
-        encodeFusedMtpVerifyEx(m, k, st, sc, s, sync_rows, draft_depth, mtp_pos) catch |err| {
+        encodeFusedMtpVerifyEx(m, k, st, sc, s, sync_rows, draft_depth, mtp_pos, tp) catch |err| {
             var g = cuda.graph.endCapture(s) catch null;
             if (g) |*gr| gr.deinit();
             return err;
@@ -271,7 +276,7 @@ pub const GraphCache = struct {
         if (!try gc.finishCapture(s, key)) {
             sc.graph_mode = prev_gm;
             sc.graph_sparse_len = prev_sl;
-            try encodeFusedMtpVerifyEx(m, k, st, sc, s, sync_rows, draft_depth, mtp_pos);
+            try encodeFusedMtpVerifyEx(m, k, st, sc, s, sync_rows, draft_depth, mtp_pos, tp);
         }
     }
 
@@ -285,6 +290,7 @@ pub const GraphCache = struct {
         sync_rows: u32,
         depth: u32,
         mtp_start: u32,
+        tp: tp_mod.TpGroup,
     ) !void {
         const row_sz = @sizeOf(kernels.DsaRow);
         const encodeBody = struct {
@@ -297,6 +303,7 @@ pub const GraphCache = struct {
                 sr: u32,
                 dep: u32,
                 ms: u32,
+                tpg: tp_mod.TpGroup,
             ) !void {
                 try encodeMtpEx(
                     mm,
@@ -311,6 +318,7 @@ pub const GraphCache = struct {
                     if (dep >= 1) scc.ref("ids").at(4) else null,
                     sr,
                     ms + sr - 1,
+                    tpg,
                 );
                 if (dep > 1) {
                     const hh: usize = mm.c.hidden;
@@ -333,6 +341,7 @@ pub const GraphCache = struct {
                             scc.ref("ids").at((step_i + 1) * 4),
                             1,
                             d_pos,
+                            tpg,
                         );
                         cur_h = out_h;
                     }
@@ -341,8 +350,9 @@ pub const GraphCache = struct {
         }.go;
 
         const long_ctx = (mtp_start + sync_rows + depth > m.c.dsa_topk);
-        if (!gc.enabled or long_ctx or sync_rows == 0 or sync_rows > 8 or depth > 8) {
-            try encodeBody(m, k, st, sc, s, sync_rows, depth, mtp_start);
+        const allow = gc.enabled and (!tp.active() or gc.allow_tp_graphs);
+        if (!allow or long_ctx or sync_rows == 0 or sync_rows > 8 or depth > 8) {
+            try encodeBody(m, k, st, sc, s, sync_rows, depth, mtp_start, tp);
             return;
         }
         const key = GraphKey{ .kind = .draft_chain, .p1 = @intCast(sync_rows), .p2 = @intCast(depth), .long_ctx = false };
@@ -359,7 +369,7 @@ pub const GraphCache = struct {
             sc.graph_sparse_len = prev_sl;
         }
         try cuda.graph.beginCapture(s, .thread_local);
-        encodeBody(m, k, st, sc, s, sync_rows, depth, mtp_start) catch |err| {
+        encodeBody(m, k, st, sc, s, sync_rows, depth, mtp_start, tp) catch |err| {
             var g = cuda.graph.endCapture(s) catch null;
             if (g) |*gr| gr.deinit();
             return err;
@@ -367,7 +377,7 @@ pub const GraphCache = struct {
         if (!try gc.finishCapture(s, key)) {
             sc.graph_mode = prev_gm;
             sc.graph_sparse_len = prev_sl;
-            try encodeBody(m, k, st, sc, s, sync_rows, depth, mtp_start);
+            try encodeBody(m, k, st, sc, s, sync_rows, depth, mtp_start, tp);
         }
     }
 
@@ -381,11 +391,13 @@ pub const GraphCache = struct {
         rows: u32,
         max_pos: u32,
         absorb_h_final: bool,
+        tp: tp_mod.TpGroup,
     ) !void {
         const long_ctx = (max_pos + 1 > m.c.dsa_topk);
         const max_r: u32 = if (absorb_h_final) 8 else 4;
-        if (!gc.enabled or long_ctx or rows == 0 or rows > max_r or m.head.draft_lm_head == null) {
-            try encodeMtpTop4(m, k, st, sc, s, rows, max_pos, absorb_h_final);
+        const allow = gc.enabled and (!tp.active() or gc.allow_tp_graphs);
+        if (!allow or long_ctx or rows == 0 or rows > max_r or m.head.draft_lm_head == null) {
+            try encodeMtpTop4(m, k, st, sc, s, rows, max_pos, absorb_h_final, tp);
             return;
         }
         const key = GraphKey{ .kind = .mtp_top4, .p1 = @intCast(rows), .p2 = @intFromBool(absorb_h_final), .long_ctx = false };
@@ -402,7 +414,7 @@ pub const GraphCache = struct {
             sc.graph_sparse_len = prev_sl;
         }
         try cuda.graph.beginCapture(s, .thread_local);
-        encodeMtpTop4(m, k, st, sc, s, rows, max_pos, absorb_h_final) catch |err| {
+        encodeMtpTop4(m, k, st, sc, s, rows, max_pos, absorb_h_final, tp) catch |err| {
             var g = cuda.graph.endCapture(s) catch null;
             if (g) |*gr| gr.deinit();
             return err;
@@ -410,7 +422,7 @@ pub const GraphCache = struct {
         if (!try gc.finishCapture(s, key)) {
             sc.graph_mode = prev_gm;
             sc.graph_sparse_len = prev_sl;
-            try encodeMtpTop4(m, k, st, sc, s, rows, max_pos, absorb_h_final);
+            try encodeMtpTop4(m, k, st, sc, s, rows, max_pos, absorb_h_final, tp);
         }
     }
 };
@@ -447,8 +459,9 @@ const FusedPass = struct {
     sync_rows: u32,
     draft_depth: u32,
     mtp_pos: u32,
+    tp: tp_mod.TpGroup,
 
     fn run(p: FusedPass) !void {
-        try encodeFusedMtpVerifyEx(p.m, p.k, p.st, p.sc, p.s, p.sync_rows, p.draft_depth, p.mtp_pos);
+        try encodeFusedMtpVerifyEx(p.m, p.k, p.st, p.sc, p.s, p.sync_rows, p.draft_depth, p.mtp_pos, p.tp);
     }
 };

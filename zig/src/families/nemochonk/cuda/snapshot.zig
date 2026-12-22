@@ -41,7 +41,11 @@ pub const Snap = struct {
 };
 
 pub fn bound(c: *const Config, at: u32, has_mtp: bool) u64 {
-    const H_num: u64 = c.gdp_heads;
+    return boundLocal(c, c.gdp_heads, at, has_mtp);
+}
+
+pub fn boundLocal(c: *const Config, local_gdp_heads: u32, at: u32, has_mtp: bool) u64 {
+    const H_num: u64 = local_gdp_heads;
     const dk: u64 = c.gdp_qk_dim;
     const dv: u64 = c.gdp_v_dim;
     const nh: u64 = c.gdp_householder;
@@ -55,7 +59,7 @@ pub fn bound(c: *const Config, at: u32, has_mtp: bool) u64 {
 
 pub fn save(a: A, st: *const state_mod.State, slot: u32, at: u32, h_last_slice: []const u8, logits_slice: []const f32, last_argmax: u32) !*Snap {
     const c = &st.c;
-    const H_num: usize = c.gdp_heads;
+    const H_num: usize = st.local_gdp_heads;
     const dk: usize = c.gdp_qk_dim;
     const dv: usize = c.gdp_v_dim;
     const nh: usize = c.gdp_householder;
@@ -122,7 +126,7 @@ pub fn save(a: A, st: *const state_mod.State, slot: u32, at: u32, h_last_slice: 
 pub fn restore(st: *state_mod.State, slot: u32, snap: *const Snap, h_last_dst: []u8, logits_dst: []f32) !void {
     if (snap.at > st.limits.max_ctx) return error.SnapshotIncompatible;
     const c = &st.c;
-    const H_num: usize = c.gdp_heads;
+    const H_num: usize = st.local_gdp_heads;
     const dk: usize = c.gdp_qk_dim;
     const dv: usize = c.gdp_v_dim;
     const nh: usize = c.gdp_householder;
