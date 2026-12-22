@@ -51,6 +51,10 @@ const valid = @import("environment_peer_fabric_valid.zig").cases(@TypeOf(valid_c
     .{ .name = "TF_QWEN4_METAL_PROJECTION", .raw = "auto", .n = 2 },
     .{ .name = "TF_EXL3_PREFILL_OZAKI", .raw = "0", .n = 0 },
     .{ .name = "TF_EXL3_PREFILL_OZAKI", .raw = "1", .n = 1 },
+    .{ .name = "TF_QWEN4_GDN_FRAME_ROTATION", .raw = "0", .n = 0 },
+    .{ .name = "TF_QWEN4_GDN_FRAME_ROTATION", .raw = "1", .n = 1 },
+    .{ .name = "TF_QWEN4_GDN_FRAME_ROTATION_METRICS", .raw = "0", .n = 0 },
+    .{ .name = "TF_QWEN4_GDN_FRAME_ROTATION_METRICS", .raw = "1", .n = 1 },
     .{ .name = "TENSORFOLD_GEMMA_CACHE_POOL", .raw = "/tmp/tf-cache", .n = 0 },
 };
 
