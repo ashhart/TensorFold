@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Security: harden cluster TCP loopback auth and per-peer accept handling, Engram manifest no-follow path checks, pull size/piece/HTTPS-downgrade/range/digest guards, keyed /health redaction, JSON digit and GIF/BMP/TIFF pixel limits, MCP teardown thread joins, router capability model rewrites, and Kimi/drafter bounds (#11193)
+
 - dsv41: clear unshared prefill debt when a decoder joins after solo prefill (#11167). Thanks to @ajbmachon.
 
 - cuda: one definition of DeepSeek V4.1's mHC parts for the decode boundary and prefill site (#6939 step 4) (#11181). Thanks to @jschmied.
