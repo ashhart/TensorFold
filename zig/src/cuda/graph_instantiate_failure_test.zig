@@ -38,7 +38,7 @@ const Fake = struct {
     }
 };
 
-test "CUDA graph refusal: 800 destroys capture and runs eager once; later same and different shapes do not retry" {
+test "CUDA graph refusal: 800 destroys capture and runs eager once; later same and different shapes wait" {
     Fake.captured = false;
     Fake.attempts = 0;
     Fake.graphs = 0;
@@ -68,7 +68,7 @@ test "CUDA graph refusal: 800 destroys capture and runs eager once; later same a
     try std.testing.expectEqual(@as(usize, 0), Fake.graphs);
     try std.testing.expectEqual(@as(usize, 4), Fake.eager);
     try std.testing.expectEqual(@as(usize, 2), Fake.votes);
-    try std.testing.expect(!Fake.captured and cache.failed);
+    try std.testing.expect(!Fake.captured and !cache.failed and cache.failures == 1);
     try std.testing.expect(health.healthy(&d, context));
     try std.testing.expectEqual(@as(usize, 0), cache.count());
 }
