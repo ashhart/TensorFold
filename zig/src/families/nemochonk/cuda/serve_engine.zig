@@ -230,7 +230,6 @@ const Host = struct {
             else => core.picture.decoderProblem(err),
         };
     }
->>>>>>> 26bc73ab03 (feat(nemochonk/cuda): add SM12.1 Pixtral 30-layer ViT vision encoder)
 
     fn close(ptr: *anyopaque) void {
         const h: *Host = @ptrCast(@alignCast(ptr));
@@ -415,6 +414,7 @@ fn inner(_: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
     const cache: u64 = if (o.prompt_cache_gib) |g| @intFromFloat(g * GiB) else GiB;
     const rt = try RuntimeEnv.read(c.mtp != null);
     const load_vis = try api.visionGate(o.vision != null, c.vision != null);
+    if (load_vis) try family.vision.validateGeometry(&c, &c.vision.?);
     const vis_tokens: u32 = if (load_vis) o.vision.?.image_tokens else 0;
 
     if (world > 1) {
@@ -640,6 +640,7 @@ pub fn words(_: ?*anyopaque, err: anyerror) ?[]const u8 {
         error.BadImageSpan => "NemoChonk CUDA: malformed image placeholder span in prompt",
         error.BadImagePatches => "NemoChonk CUDA: image patch dimensions exceed Pixtral limits",
         error.ImageTokensExceeded => "NemoChonk CUDA: image exceeds the per-image token budget (--vision-image-tokens)",
+        error.UnsupportedNemochonkVisionGeometry => "NemoChonk CUDA: vision encoder geometry does not match the fixed Pixtral CUDA tower (head_dim=128, patch=14, merge=2, hidden<=8192)",
         error.UnsupportedNemochonkDFlash2 => "NemoChonk CUDA: --drafter geometry does not match NemoChonk-Nano-95B",
         error.MixedExl3FfnPair => "NemoChonk CUDA: mixed EXL3 and non-EXL3 W1/W2 FFN pairs are not supported",
         error.MixedExl3FusedGroup => "NemoChonk CUDA: fused projection group mixes EXL3 and non-EXL3 tensors",

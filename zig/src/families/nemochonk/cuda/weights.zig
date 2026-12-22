@@ -341,6 +341,9 @@ pub const Model = struct {
         const world = opts.world;
         try tp_mod.validateGeometry(c, rank, world);
         if (world > 1 and shards.hasExl3()) return error.UnsupportedTpExl3;
+        if (opts.load_vision) if (c.vision) |*vc| {
+            try vision_mod.validateGeometry(&c, vc);
+        };
         var m = Model{
             .gpa = gpa,
             .c = c,

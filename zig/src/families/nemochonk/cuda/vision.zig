@@ -6,6 +6,7 @@ const config = @import("../config.zig");
 const shards_mod = @import("shards.zig");
 const kernels = @import("kernels.zig");
 const vk = @import("vision_kernels.zig");
+const geom = @import("vision_geometry.zig");
 const wt = @import("weight_types.zig");
 
 const Driver = cuda.Driver;
@@ -21,8 +22,12 @@ const DenseWeight = kernels.DenseWeight;
 
 pub const VisSpan = vk.VisSpan;
 pub const ScatterOpts = vk.ScatterOpts;
-pub const vis_patch_pad: u32 = 640; // ceil_64(3 * 14 * 14 = 588) for cuBLAS BF16 Tensor Core GEMM
-pub const max_vis_patches: u32 = 12100; // 110 x 110 (1540 / 14)
+pub const vis_head_dim = geom.vis_head_dim;
+pub const vis_max_norm_dim = geom.vis_max_norm_dim;
+pub const vis_patch_pad = geom.vis_patch_pad;
+pub const max_vis_patches = geom.max_vis_patches;
+pub const validateTower = geom.validateTower;
+pub const validateGeometry = geom.validateGeometry;
 
 pub const VisionLayerWeights = struct {
     attn_norm: Ref,
@@ -63,43 +68,15 @@ pub const VisScratch = struct {
     h_pixels: HostBuffer,
     bytes: u64 = 0,
 
-    fn align256(n: usize) usize {
-        return (@max(n, 16) + 255) & ~@as(usize, 255);
-    }
-
-    fn layout(vc: *const VisionConfig, hidden: u32, cap_patches: u32) struct { n: usize, specs: [9]usize, offs: [9]usize, total: usize } {
-        const N: usize = @max(cap_patches, 4);
-        const VD: usize = vc.hidden;
-        const VI: usize = vc.intermediate;
-        const specs = [9]usize{
-            N * vis_patch_pad * 2,
-            N * VD * 2,
-            N * VD * 2,
-            N * VD * 2,
-            N * VD * 2,
-            N * VD * 2,
-            N * VD * 2,
-            N * @max(3 * VD, 2 * VI) * 2,
-            N * @max(VI, @as(usize, hidden)) * 2,
-        };
-        var total: usize = 0;
-        var offs: [9]usize = undefined;
-        for (specs, 0..) |sz, i| {
-            offs[i] = total;
-            total += align256(sz);
-        }
-        return .{ .n = N, .specs = specs, .offs = offs, .total = total };
-    }
-
-    pub fn bytesNeeded(vc: *const VisionConfig, hidden: u32, cap_patches: u32) usize {
-        return layout(vc, hidden, cap_patches).total;
+    pub fn bytesNeeded(vc: *const VisionConfig, hidden: u32, cap_patches: u32) !usize {
+        return (try geom.scratchLayout(vc, hidden, cap_patches)).total;
     }
 
     pub fn init(d: *const Driver, vc: *const VisionConfig, hidden: u32, cap_patches: u32) !VisScratch {
-        const l = layout(vc, hidden, cap_patches);
+        const l = try geom.scratchLayout(vc, hidden, cap_patches);
         var slab = try DeviceBuffer.alloc(d, l.total);
         errdefer slab.free();
-        var h_pixels = try HostBuffer.alloc(d, l.n * vis_patch_pad * 2);
+        var h_pixels = try HostBuffer.alloc(d, l.specs[0]);
         errdefer h_pixels.free();
         const mk = struct {
             fn f(drv: *const Driver, base: u64, off: usize, sz: usize) DeviceBuffer {
@@ -139,11 +116,15 @@ pub const VisionRuntime = struct {
     encoded: []bool,
 
     pub fn init(a: std.mem.Allocator, d: *const Driver, streams: u32, hidden: u32, image_tokens: u32) !VisionRuntime {
+        if (streams == 0 or streams > 8 or hidden == 0 or (hidden % 8) != 0 or image_tokens == 0) {
+            return error.UnsupportedNemochonkVisionGeometry;
+        }
+        const row_bytes = std.math.mul(usize, hidden, 2) catch return error.UnsupportedNemochonkVisionGeometry;
+        const per_slot = std.math.mul(usize, image_tokens, row_bytes) catch return error.UnsupportedNemochonkVisionGeometry;
         const emb = try a.alloc(DeviceBuffer, streams);
         errdefer a.free(emb);
         var built: usize = 0;
         errdefer for (emb[0..built]) |*b| b.free();
-        const per_slot = @as(usize, image_tokens) * hidden * 2;
         for (emb) |*b| {
             b.* = try DeviceBuffer.alloc(d, @max(per_slot, 64));
             built += 1;
@@ -183,9 +164,11 @@ pub const VisionRuntime = struct {
     ) !void {
         if (vr.encoded[slot] or imgs.len == 0) return;
         const vc = &(c.vision orelse return error.NemochonkTextOnly);
+        try geom.validateGeometry(c, vc);
         var max_p: u32 = 4;
         for (imgs) |im| if (im.pixels.len > 0) {
-            max_p = @max(max_p, im.gh * im.gw);
+            const grid = try geom.checkImageGrid(im.gh, im.gw, max_vis_patches, im.pixels.len);
+            max_p = @max(max_p, grid.patches);
         };
         var vs = try VisScratch.init(vr.d, vc, c.hidden, @min(max_p, max_vis_patches));
         defer vs.deinit();
@@ -254,10 +237,11 @@ pub fn loadWeights(
     owned: *Owned,
     h_stage: HostBuffer,
 ) !VisionWeights {
+    try geom.validateGeometry(c, vc);
     const VD = vc.hidden;
     const VI = vc.intermediate;
     const H = c.hidden;
-    const raw_pw: usize = 3 * @as(usize, vc.patch) * vc.patch;
+    const raw_pw: usize = geom.vis_patch_raw;
 
     // Pad patch_conv [VD, 3, 14, 14] -> [VD, vis_patch_pad=640] BF16 for cuBLAS Tensor Core GEMM.
     const pc_loc = try shards.get("vision_encoder.patch_conv.weight", .bf16, &.{ VD, 3, vc.patch, vc.patch });
@@ -332,8 +316,8 @@ pub fn encodeSlotImages(
     skip_before: u32,
 ) !u32 {
     const vc = &(c.vision orelse return error.NemochonkTextOnly);
+    try geom.validateGeometry(c, vc);
     vis_spans.clearRetainingCapacity();
-    const raw_pw: usize = 3 * @as(usize, vc.patch) * vc.patch;
     var emb_cursor: u32 = 0;
     var cur_base: u32 = 0;
     var cur_off: u32 = 0;
@@ -345,10 +329,8 @@ pub fn encodeSlotImages(
         last_end = @as(usize, im.at) + im.tokens;
         if (im.pixels.len > 0) {
             if (cur_off != cur_total) return error.BadImageSpan;
-            if (im.gh < 2 or im.gw < 2 or (im.gh & 1) != 0 or (im.gw & 1) != 0 or im.gh > 110 or im.gw > 110) return error.BadImagePatches;
-            const n_patches: u32 = im.gh * im.gw;
-            if (n_patches > vs.cap_patches or im.pixels.len != @as(usize, n_patches) * raw_pw) return error.BadImagePatches;
-            const total_tok: u32 = (im.gh / 2) * (im.gw / 2);
+            const grid = try geom.checkImageGrid(im.gh, im.gw, vs.cap_patches, im.pixels.len);
+            const total_tok = grid.tokens;
             var img_end: usize = last_end;
             for (imgs[idx + 1 ..]) |nxt| {
                 if (nxt.pixels.len > 0) break;
@@ -356,17 +338,19 @@ pub fn encodeSlotImages(
             }
             skip_cur = (img_end <= skip_before);
             if (!skip_cur) {
-                if (emb_cursor + total_tok > vis_image_tokens) return error.ImageTokensExceeded;
+                const next_cursor = std.math.add(u32, emb_cursor, total_tok) catch return error.ImageTokensExceeded;
+                if (next_cursor > vis_image_tokens) return error.ImageTokensExceeded;
                 try encodeVisionImage(s, k, c, vc, vw, vs, vemb, emb_cursor, im.pixels, im.gh, im.gw);
                 cur_base = emb_cursor;
-                emb_cursor += total_tok;
+                emb_cursor = next_cursor;
             }
             cur_off = 0;
             cur_total = total_tok;
         }
-        if (cur_off + im.tokens > cur_total) return error.BadImageSpan;
+        const next_off = std.math.add(u32, cur_off, im.tokens) catch return error.BadImageSpan;
+        if (next_off > cur_total) return error.BadImageSpan;
         if (!skip_cur) try vis_spans.append(a, .{ .at = im.at, .tokens = im.tokens, .src_off = cur_base + cur_off });
-        cur_off += im.tokens;
+        cur_off = next_off;
     }
     if (cur_off != cur_total) return error.BadImageSpan;
     return emb_cursor;
@@ -385,14 +369,28 @@ pub fn encodeVisionImage(
     gh: u32,
     gw: u32,
 ) !void {
-    const N: u32 = gh * gw;
-    const tokens: u32 = (gh / 2) * (gw / 2);
+    try geom.validateGeometry(c, vc);
+    const grid = try geom.checkImageGrid(gh, gw, vs.cap_patches, pixels.len);
+    if (vw.layers.len != vc.layers) return error.UnsupportedNemochonkVisionGeometry;
+    const N: u32 = grid.patches;
+    const tokens: u32 = grid.tokens;
     const VD: u32 = vc.hidden;
     const VI: u32 = vc.intermediate;
     const H: u32 = vc.heads;
     const D: u32 = c.hidden;
-    const raw_pw: usize = 3 * @as(usize, vc.patch) * vc.patch;
+    const raw_pw: usize = geom.vis_patch_raw;
     const pad_pw: usize = vis_patch_pad;
+    const need_pix = @as(usize, N) * pad_pw * 2;
+    const need_vd = @as(usize, N) * VD * 2;
+    const need_work = @as(usize, N) * @max(3 * @as(usize, VD), 2 * @as(usize, VI)) * 2;
+    const need_mid = @as(usize, N) * @max(@as(usize, VI), @as(usize, D)) * 2;
+    if (vs.h_pixels.bytes.len < need_pix or vs.pixels.len < need_pix or vs.x.len < need_vd or vs.norm.len < need_vd or
+        vs.qh.len < need_vd or vs.kh.len < need_vd or vs.vh.len < need_vd or vs.ao.len < need_vd or
+        vs.work.len < need_work or vs.mid.len < need_mid) return error.BadImagePatches;
+    const dst_end_tok = std.math.add(u32, dst_tok_off, tokens) catch return error.ImageTokensExceeded;
+    const dst_need = std.math.mul(usize, dst_end_tok, @as(usize, D) * 2) catch return error.ImageTokensExceeded;
+    if (dst.len < dst_need) return error.ImageTokensExceeded;
+    const gelu_elems = std.math.mul(u32, tokens, D) catch return error.ImageTokensExceeded;
     const vf = &k.vis;
 
     const p_dst = vs.h_pixels.slice(u16)[0 .. @as(usize, N) * pad_pw];
@@ -470,7 +468,7 @@ pub fn encodeVisionImage(
         .x_stride = VD,
         .y_stride = D,
     });
-    try vf.geluTanh(s, Ref.fromBuf(vs.mid), (tokens * D) / 4);
+    try vf.geluTanh(s, Ref.fromBuf(vs.mid), gelu_elems / 4);
     try k.dense(s, Ref.fromBuf(vs.mid), vw.adapter_out, Ref.fromBuf(dst).at(@as(usize, dst_tok_off) * D * 2), false, .{
         .K = D,
         .N = D,
@@ -491,7 +489,7 @@ pub fn f32ToBf16(x: f32) u16 {
 test "VisScratch byte budget and bf16 conversion" {
     const t = std.testing;
     const vc = VisionConfig{};
-    const sz = VisScratch.bytesNeeded(&vc, 3072, 1024);
+    const sz = try VisScratch.bytesNeeded(&vc, 3072, 1024);
     try t.expect(sz > 0 and sz % 256 == 0);
     try t.expectEqual(@as(u16, 0x3F80), f32ToBf16(1.0));
     try t.expectEqual(@as(u16, 0xBF80), f32ToBf16(-1.0));
