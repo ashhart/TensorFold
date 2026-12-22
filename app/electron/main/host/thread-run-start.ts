@@ -89,6 +89,11 @@ export function createThreadRunStarter(deps: ThreadRuntimeDeps, support: ThreadR
     if (thread.projectId && (!project || project.archivedAt)) throw new Error('Restore or choose an active project before starting this thread.')
     const workspace = thread.workspace ?? project?.workspace ?? null
     const workspaceBoundary = payload.workspaceBoundary ?? thread.workspaceBoundary ?? project?.workspaceBoundary
+    if (workspaceBoundary === 'home' && thread.kind === 'chat' && !thread.cwd && !workspace && project?.cwd) {
+      // A chat with no folder of its own must still validate the project cwd;
+      // otherwise an outside project folder becomes an implicit workspace.
+      await resolveThreadRunCwd({ ...thread, cwd: project.cwd }, workspace, workspaceBoundary)
+    }
     if (workspaceBoundary === 'home') await resolveThreadRunCwd(thread, workspace, workspaceBoundary)
     const attachments = normalizeAttachments(payload.attachments)
     const surfaceRoute = thread.providerId ? null : surfaceModelOverride(store.settings, thread.kind === 'chat' ? 'chat' : 'code')

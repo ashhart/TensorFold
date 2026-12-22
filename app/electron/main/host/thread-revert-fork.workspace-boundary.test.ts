@@ -30,6 +30,10 @@ try {
   assert.equal(worktree?.workspaceBoundary, 'home', 'a worktree fork stays home-confined too')
 
   assert.equal('workspaceBoundary' in (createForkThread(ordinary.id, fork) ?? {}), false, 'an ordinary fork gains no boundary')
+  const confinedChat = { ...paired, id: 'confined-chat', kind: 'chat' } as unknown as Thread
+  await assert.rejects(resolveThreadRunCwd(confinedChat, confinedChat.workspace ?? null), /limited to the home folder/, 'chat runs keep the home folder check')
+  const chatWithoutWorkspace = { ...confinedChat, cwd: '', workspace: null }
+  assert.equal(await resolveThreadRunCwd(chatWithoutWorkspace, null), '', 'a chat with no workspace remains valid')
   console.log('PASS thread-revert-fork: a fork keeps the source task\'s home-folder boundary')
 } finally {
   store.threads = savedThreads

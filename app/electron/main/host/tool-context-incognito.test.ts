@@ -3,6 +3,7 @@ import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 const home = await mkdtemp(path.join(os.tmpdir(), 'tensorfold-incognito-tools-'))
+const outside = await mkdtemp(path.join(os.tmpdir(), 'tensorfold-confined-chat-outside-'))
 process.env.VONTRA_HOME = home
 const { defaultSettings } = await import('../../store')
 const { store } = await import('../state')
@@ -30,6 +31,19 @@ try {
   assert.throws(() => privateContext.sendSubAgentMessage({ agentId: 'private-child', text: 'synthetic', kind: 'question' }), /Incognito/)
   assert.throws(() => normalContext.readSubAgentMessages({ agentId: 'private-child', markRead: true }), /Private/)
   assert.equal(persistenceCalls, 0)
+  const confinedProject: any = { id: 'confined-project', cwd: outside, workspaceBoundary: 'home', workspace: { kind: 'local', path: outside } }
+  const confinedChat: any = { ...normal, id: 'confined-chat', kind: 'chat', projectId: confinedProject.id, cwd: outside, workspace: null, workspaceBoundary: 'home' }
+  store.projects = [confinedProject]
+  store.threads.push(confinedChat)
+  assert.throws(() => runtime.fullToolContext({ thread: confinedChat, provider, model: 'synthetic' }), /home folder/, 'a confined chat cannot inherit an outside project workspace')
+  confinedChat.cwd = ''
+  confinedProject.cwd = ''
+  confinedProject.workspace = null
+  const noWorkspaceChat = runtime.fullToolContext({ thread: confinedChat, provider, model: 'synthetic' })
+  assert.notEqual(noWorkspaceChat.workspace?.path, outside, 'an empty confined chat does not fall back to the project workspace')
+  store.projects = []
+  store.threads = store.threads.filter((thread) => thread.id !== confinedChat.id)
+  assert.equal(persistenceCalls, 0)
   assert.equal(store.artifacts.length, 0)
   assert.equal(store.suggestions.length, 0)
   assert.deepEqual(await readdir(home), [], 'private helper refusal happens before creating output/state directories')
@@ -47,4 +61,5 @@ try {
 } finally {
   Object.assign(store, saved)
   await rm(home, { recursive: true, force: true })
+  await rm(outside, { recursive: true, force: true })
 }

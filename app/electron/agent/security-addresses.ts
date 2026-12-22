@@ -19,7 +19,7 @@ export function ipv4MappedToDotted(ip: string): string | null {
 export function isLoopbackHost(hostname: string): boolean {
   const raw = hostname.toLowerCase().replace(/^\[|\]$/g, '')
   const host = ipv4MappedToDotted(raw) ?? raw
-  return host === 'localhost' || host === '::1' || host.startsWith('127.')
+  return host === 'localhost' || host === '::1' || isIP(host) === 4 && host.split('.')[0] === '127'
 }
 
 export function isPrivateHost(hostname: string): boolean {
@@ -102,7 +102,7 @@ export function isGloballyRoutableIp(ip: string): boolean {
 export function isLoopbackIp(ip: string): boolean {
   const addr = ip.toLowerCase().replace(/^\[|\]$/g, '').replace(/%.*$/, '')
   const mapped = ipv4MappedToDotted(addr) ?? addr
-  return mapped === '::1' || mapped.startsWith('127.')
+  return mapped === '::1' || isIP(mapped) === 4 && mapped.split('.')[0] === '127'
 }
 
 export function isAlwaysForbiddenConnectorIp(ip: string): boolean {

@@ -150,14 +150,53 @@ export class LocalBackend implements WorkspaceBackend {
     const target = await canonicalWorkspacePath(this.rootCwd, absPath, 'write')
     await fs.mkdir(target, { recursive: true })
   }
+  private async canonicalMutationPath(absPath: string): Promise<{ path: string; stat: Stats | null }> {
+    const resolved = await canonicalWorkspacePath(this.rootCwd, absPath, 'write')
+    let stat: Stats | null = null
+    try { stat = await fs.lstat(resolved) } catch (error: any) {
+      if (error?.code !== 'ENOENT') throw error
+    }
+    return { path: resolved, stat }
+  }
+
+  private async assertCanonicalMutationPath(absPath: string, expected: { path: string; stat: Stats | null }): Promise<void> {
+    let current: string
+    try {
+      current = await canonicalWorkspacePath(this.rootCwd, absPath, 'write')
+    } catch (error: any) {
+      // A renamed/removed leaf symlink can become dangling after the operation.
+      // That is the expected missing state, not a reason to report a failed mutation.
+      if (expected.stat === null && error?.code === 'ENOENT') return
+      throw error
+    }
+    let stat: Stats | null = null
+    try { stat = await fs.lstat(current) } catch (error: any) {
+      if (error?.code !== 'ENOENT') throw error
+    }
+    if (current !== expected.path || !!stat !== !!expected.stat || stat && expected.stat && (stat.dev !== expected.stat.dev || stat.ino !== expected.stat.ino)) {
+      throw Object.assign(new Error(`Workspace path changed during the call: ${absPath} no longer resolves to the same file.`), { code: WORKSPACE_PATH_CHANGED })
+    }
+  }
+
   async rename(from: string, to: string) {
-    await canonicalWorkspacePath(this.rootCwd, from, 'write')
-    await canonicalWorkspacePath(this.rootCwd, to, 'write')
-    await fs.rename(from, to)
+    const source = await this.canonicalMutationPath(from)
+    const target = await this.canonicalMutationPath(to)
+    // Re-check both canonical paths immediately before using them. The operation
+    // never follows the caller's possibly-swapped lexical paths.
+    await this.assertCanonicalMutationPath(from, source)
+    await this.assertCanonicalMutationPath(to, target)
+    if (source.path === target.path) return
+    await fs.rename(source.path, target.path)
+    // Detect a swap during the operation as well; a successful rename leaves the
+    // source absent and the destination with the source's identity.
+    await this.assertCanonicalMutationPath(from, { path: source.path, stat: null })
+    await this.assertCanonicalMutationPath(to, { path: target.path, stat: source.stat })
   }
   async remove(absPath: string) {
-    await canonicalWorkspacePath(this.rootCwd, absPath, 'write')
-    await fs.rm(absPath, { recursive: true, force: true })
+    const target = await this.canonicalMutationPath(absPath)
+    await this.assertCanonicalMutationPath(absPath, target)
+    await fs.rm(target.path, { recursive: true, force: true })
+    await this.assertCanonicalMutationPath(absPath, { path: target.path, stat: null })
   }
 
   async exists(absPath: string) {

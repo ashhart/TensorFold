@@ -76,7 +76,7 @@ export async function handleRemoteMutation(context: RemoteMutationContext): Prom
     if (protectedFieldError) { writeJson(res, 400, { error: protectedFieldError }); return }
     const kind = body.kind === 'chat' ? 'chat' : 'task'
     const requestedCwd = typeof body.cwd === 'string' ? body.cwd : ''
-    if (!ownerAuthed && kind !== 'chat' && requestedCwd && !await isHomeConfinedPath(requestedCwd)) {
+    if (!ownerAuthed && requestedCwd && !await isHomeConfinedPath(requestedCwd)) {
       writeJson(res, 403, { error: 'paired_sessions_are_limited_to_home_workspaces' })
       return
     }
