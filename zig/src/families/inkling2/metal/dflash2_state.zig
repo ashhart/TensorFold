@@ -7,16 +7,23 @@ const state_pool = @import("dflash2_state_pool.zig");
 
 pub const absorb_rows = state_pool.absorb_rows;
 pub const max_batch = state_pool.max_batch;
+pub const max_batch_streams = state_pool.max_batch_streams;
+pub const min_buffer_bytes = state_pool.min_buffer_bytes;
 pub const max_chunks = state_pool.max_chunks;
 pub const max_context = state_pool.max_context;
 pub const tap_row_bytes = state_pool.tap_row_bytes;
 pub const row_bytes = state_pool.row_bytes;
 pub const layer_row_bytes = state_pool.layer_row_bytes;
 pub const Tail = state_pool.Tail;
+pub const scratch_fields = state_pool.scratch_fields;
+pub const scratchSizes = state_pool.scratchSizes;
 pub const scratchBytes = state_pool.scratchBytes;
 pub const streamBytes = state_pool.streamBytes;
 pub const Scratch = state_pool.Scratch;
 pub const Lane = state_pool.Lane;
+pub const AbsorbSeg = state_pool.AbsorbSeg;
+pub const AbsorbWork = state_pool.AbsorbWork;
+pub const Block = state_pool.Block;
 pub const clearLane = state_pool.clearLane;
 
 /// Resolve an unabsorbed prompt-end or multi-stream tail tap row when `lane_end + 1 == at_pos`.
@@ -202,7 +209,8 @@ comptime {
 test "DFlash2 stream, scratch, and snapshot byte accounting fit fixed ring geometry" {
     try std.testing.expectEqual(@as(usize, 2176), w.ring_size);
     try std.testing.expectEqual(@as(u64, 5 * 2 * 2176 * 1024 * 2), streamBytes());
-    try std.testing.expect(scratchBytes() > 0);
+    try std.testing.expect(scratchBytes(1) > 0);
+    try std.testing.expect(scratchBytes(max_batch) > scratchBytes(1));
     try std.testing.expect(Snap.bytes(0) >= exactSnapBytes(0, true));
     try std.testing.expect(Snap.bytes(64) >= exactSnapBytes(64, false));
     try std.testing.expect(Snap.bytes(2048) >= exactSnapBytes(2048, true));
