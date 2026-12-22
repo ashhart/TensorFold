@@ -75,6 +75,7 @@ fn drafterType(comptime L: type, comptime capacity: ?usize) type {
         pair_rounds: u64 = 0, // rounds drafted in one shared pass of 2 x `pair_block` rows
         coupled_verify: bool = false,
         stream_bytes: usize = 0, // per-slot draft cache device bytes once opened (Facts.stream_bytes)
+        lazy_rows: u32 = 0, // rows a round without drafts may owe, where the target keeps them (Facts.lazy_rows)
         preparation: op.Preparation = .{ .mode = .bf16_reference },
         entries: []Entry, // one a target slot: every admitted stream can draft at once
 
@@ -90,7 +91,7 @@ fn drafterType(comptime L: type, comptime capacity: ?usize) type {
             d.gpa.free(d.entries);
         }
         pub fn drafter(d: *Self) dr.Drafter {
-            return .{ .kind = "DFlash2", .ptr = d, .vtable = &vtable };
+            return .{ .kind = "DFlash2", .lazy = d.lazy_rows > 0, .ptr = d, .vtable = &vtable };
         }
         const vtable: dr.Drafter.VTable = .{ .taps = taps, .facts = facts, .open = open, .absorb = absorb, .hold = hold, .draft_round = draftRound, .held = held, .release = release };
         fn of(p: *anyopaque) *Self {
@@ -101,7 +102,7 @@ fn drafterType(comptime L: type, comptime capacity: ?usize) type {
         }
         fn facts(p: *anyopaque) dr.Facts {
             const d = of(p);
-            return .{ .fixed_block = true, .depth = d.depth, .step_ms = d.step_ms, .stream_bytes = d.stream_bytes, .plain_guard = false, .batched = d.batched, .shared_heads = !d.lone_only, .prompt_reach = d.graph.config.span() - 1 };
+            return .{ .fixed_block = true, .depth = d.depth, .step_ms = d.step_ms, .stream_bytes = d.stream_bytes, .plain_guard = false, .batched = d.batched, .shared_heads = !d.lone_only, .prompt_reach = d.graph.config.span() - 1, .lazy_rows = d.lazy_rows };
         }
         fn entry(d: *Self, s: *const L.Stream) !*Entry {
             for (d.entries) |*e| if (e.stream == s) return e;
