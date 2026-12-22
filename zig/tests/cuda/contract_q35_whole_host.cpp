@@ -23,6 +23,7 @@ struct Seg { uintptr_t kv, pt; uint64_t ps; int cap, ptok; };
 struct TileStore { uint4 *kt, *vt; float *ksc, *vsc; };
 static int swz(int u, int chunk) { return u * CH + (chunk ^ (u & 7)); }
 static void widen16(uint4, uint4*, uint4*) {}
+#include "qwen35_attn_stage.cuh"
 #include "qwen35_attn_tiles.cuh"
 #include "qwen35_attn_whole.cuh"
 
