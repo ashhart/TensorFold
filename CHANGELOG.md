@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- DeepSeek-V4.1, Qwen4 & Qwen3.5: omit padding in negotiated split-KV prefill unions, prioritize Engram demand groups in reader pools, reuse final Metal prompt taps, bypass redundant CUDA top-position radix selection, and add opt-in Qwen4 packed wide barriers (`TF_QWEN4_METAL_PACKED_WIDE`) and Qwen3.5 DFlash2 direct ring absorb (`TF_Q35_DFLASH_DIRECT_ABSORB`).
+
 - Cleanup: remove 20 unreferenced dead legacy Python and shell scripts from `tools/zig/` and `tools/lfm3/` (`-2,624` lines).
 
 - dsv41(cuda): accelerate prepared-cache weight loads with parallel pread workers and 2-layer readahead (#11149). Thanks to @micachi.
