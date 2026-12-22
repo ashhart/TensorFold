@@ -57,6 +57,7 @@ pub const Pipelines = struct {
     /// opt-in pure Metal 3.2 simdgroup_matrix sparse CSA2 attention (TF_DSV41_CSA2_SGMM=1)
     sgmm_pipes: ?sgmm.Pipelines = null,
     nax_pipes: ?nax.Pipelines = null,
+    nax_decode: bool = false,
 
     pub fn load(device: mtl.Device) !Pipelines {
         return loadSource(device, sources.dsv41.csa2_attn_dec);
@@ -93,6 +94,7 @@ pub const Pipelines = struct {
         p.dspark = null;
         p.sgmm_pipes = null;
         p.nax_pipes = null;
+        p.nax_decode = false;
         return p;
     }
 
@@ -101,8 +103,21 @@ pub const Pipelines = struct {
         if (p.sgmm_pipes == null) p.sgmm_pipes = try sgmm.Pipelines.load(device);
     }
 
+    /// Load Metal 4 NAX CSA2 pipelines for both prefill and decode launches.
     pub fn enableNax(p: *Pipelines, device: mtl.Device) !void {
+        return p.enableNaxWith(device, true);
+    }
+
+    /// Load Metal 4 NAX CSA2 pipelines; `decode` also opts ordinary and segmented decode in.
+    pub fn enableNaxWith(p: *Pipelines, device: mtl.Device, decode: bool) !void {
         if (p.nax_pipes == null and nax.available(device)) p.nax_pipes = try nax.Pipelines.load(device);
+        p.nax_decode = decode and p.nax_pipes != null;
+    }
+
+    /// NAX attention pipelines for ordinary/segmented decode, or null when decode NAX is disabled.
+    pub fn decodeNax(p: *const Pipelines) ?*const nax.Pipelines {
+        if (!p.nax_decode) return null;
+        return if (p.nax_pipes) |*np| np else null;
     }
 
     pub fn deinit(p: *Pipelines) void {

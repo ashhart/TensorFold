@@ -100,7 +100,7 @@ pub fn attend(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer, rat
         }
     }
     const call: attn.Call = .{ .rows = x.rows, .heads = c.heads, .out = .bf16 };
-    if (x.p.attn.nax_pipes) |*np| {
+    if (x.p.attn.decodeNax()) |np| {
         if (attn.nax.eligible(call.heads)) {
             try attn.nax.encodeDecodeSegs(np, e, attn.naxBind(b), cv(attn.nax.Ref, tab), cv(attn.nax.Ref, segs.rowSlots(x)), attn.naxCall(call), if (ratio == 0) 0 else max_keys);
             return;

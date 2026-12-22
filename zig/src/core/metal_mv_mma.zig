@@ -114,7 +114,9 @@ fn encodeNaxPipe(np: *const Nax, e: mtl.ComputeEncoder, x: Ref, w: Ref, y: Ref, 
 
 test "dsv41 mv nax dispatch accepts only full aligned 64x64 tiles" {
     try std.testing.expect(naxEligible(.{ .k = 5120, .n = 384, .rows = 4096 }));
+    try std.testing.expect(naxEligible(.{ .k = 5120, .n = 64, .rows = 256 }));
     try std.testing.expect(!naxEligible(.{ .k = 5120, .n = 32, .rows = 4096 }));
+    try std.testing.expect(!naxEligible(.{ .k = 5120, .n = 63, .rows = 256 }));
     try std.testing.expect(!naxEligible(.{ .k = 5120, .n = 384, .rows = 255 }));
     try std.testing.expect(!naxEligible(.{ .k = 513, .n = 384, .rows = 4096 }));
     try std.testing.expect(!naxEligible(.{ .k = 5120, .n = 384, .rows = 300 }));
