@@ -135,7 +135,123 @@ pub fn render(
     return out.toOwnedSlice();
 }
 
-/// Writes the JSON manifest atomically via a synced temporary file and rename.
+pub const max_staging_attempts: usize = 16;
+
+pub const StagedFile = struct {
+    file: Io.File,
+    name: []const u8,
+};
+
+pub const PublishFault = enum { none, fail_manifest_stage, fail_manifest_rename };
+
+pub fn formatUniqueName(io: Io, out_buf: []u8, base: []const u8, tag: []const u8) ![]const u8 {
+    var nonce: [8]u8 = undefined;
+    io.random(&nonce);
+    const hex = std.fmt.bytesToHex(nonce, .lower);
+    return std.fmt.bufPrint(out_buf, ".{s}.{s}.{s}", .{ base, tag, &hex });
+}
+
+/// Creates a unique exclusive staging file in `dir`, retrying on name collisions.
+pub fn createExclusiveStage(io: Io, dir: Io.Dir, base: []const u8, tag: []const u8, out_buf: []u8) !StagedFile {
+    for (0..max_staging_attempts) |_| {
+        const cand = try formatUniqueName(io, out_buf, base, tag);
+        const file = dir.createFile(io, cand, .{ .exclusive = true, .truncate = true }) catch |err| switch (err) {
+            error.PathAlreadyExists => continue,
+            else => return err,
+        };
+        return .{ .file = file, .name = cand };
+    }
+    return error.PathAlreadyExists;
+}
+
+/// Stages and syncs the JSON manifest to a unique exclusive temporary file without touching the published manifest.
+pub fn stageExclusive(
+    allocator: std.mem.Allocator,
+    io: Io,
+    dir: Io.Dir,
+    rank: u32,
+    world: u32,
+    layer_indices: []const u32,
+    pack_manifest: *const espa.RowPackManifest,
+    exl3_meta: ?[]const [3]Exl3ProjMeta,
+    stage_buf: []u8,
+) ![]const u8 {
+    const json = try render(allocator, rank, world, layer_indices, pack_manifest, exl3_meta);
+    defer allocator.free(json);
+    var name_buf: [64]u8 = undefined;
+    const name = try fileName(&name_buf, rank, world);
+    const staged = try createExclusiveStage(io, dir, name, "tmp", stage_buf);
+    var closed = false;
+    errdefer {
+        if (!closed) staged.file.close(io);
+        dir.deleteFile(io, staged.name) catch {};
+    }
+    try staged.file.writePositionalAll(io, json, 0);
+    try staged.file.sync(io);
+    staged.file.close(io);
+    closed = true;
+    return staged.name;
+}
+
+/// Publishes staged binary and manifest files as a pair, restoring the previous binary if manifest publish fails.
+pub fn publishPair(
+    io: Io,
+    dir: Io.Dir,
+    bin_stage: []const u8,
+    bin_final: []const u8,
+    man_stage: []const u8,
+    man_final: []const u8,
+    fault: PublishFault,
+) !void {
+    var bak_buf: [128]u8 = undefined;
+    var bak_name: []const u8 = &.{};
+    var have_backup = false;
+    for (0..max_staging_attempts) |_| {
+        const cand = try formatUniqueName(io, &bak_buf, bin_final, "bak");
+        dir.access(io, cand, .{}) catch |err| switch (err) {
+            error.FileNotFound => {
+                bak_name = cand;
+                break;
+            },
+            else => return err,
+        };
+    }
+    if (bak_name.len == 0) return error.PathAlreadyExists;
+
+    dir.rename(bin_final, dir, bak_name, io) catch |err| switch (err) {
+        error.FileNotFound => {},
+        else => return err,
+    };
+    if (dir.access(io, bak_name, .{})) |_| {
+        have_backup = true;
+    } else |err| switch (err) {
+        error.FileNotFound => {},
+        else => return err,
+    }
+
+    dir.rename(bin_stage, dir, bin_final, io) catch |err| {
+        if (have_backup) dir.rename(bak_name, dir, bin_final, io) catch {};
+        return err;
+    };
+
+    const man_res: anyerror!void = if (fault == .fail_manifest_rename)
+        error.ManifestPublishFailed
+    else
+        dir.rename(man_stage, dir, man_final, io);
+
+    man_res catch |err| {
+        if (have_backup) {
+            dir.rename(bak_name, dir, bin_final, io) catch {};
+        } else {
+            dir.deleteFile(io, bin_final) catch {};
+        }
+        return err;
+    };
+
+    if (have_backup) dir.deleteFile(io, bak_name) catch {};
+}
+
+/// Writes the JSON manifest atomically via a unique exclusive staged file and rename.
 pub fn writeAtomic(
     allocator: std.mem.Allocator,
     io: Io,
@@ -146,23 +262,12 @@ pub fn writeAtomic(
     pack_manifest: *const espa.RowPackManifest,
     exl3_meta: ?[]const [3]Exl3ProjMeta,
 ) !void {
-    const json = try render(allocator, rank, world, layer_indices, pack_manifest, exl3_meta);
-    defer allocator.free(json);
     var name_buf: [64]u8 = undefined;
     const name = try fileName(&name_buf, rank, world);
-    var tmp_buf: [72]u8 = undefined;
-    const tmp = try std.fmt.bufPrint(&tmp_buf, ".{s}.tmp", .{name});
-    const file = try dir.createFile(io, tmp, .{});
-    var closed = false;
-    errdefer {
-        if (!closed) file.close(io);
-        dir.deleteFile(io, tmp) catch {};
-    }
-    try file.writePositionalAll(io, json, 0);
-    try file.sync(io);
-    file.close(io);
-    closed = true;
-    try dir.rename(tmp, dir, name, io);
+    var stage_buf: [128]u8 = undefined;
+    const staged = try stageExclusive(allocator, io, dir, rank, world, layer_indices, pack_manifest, exl3_meta, &stage_buf);
+    errdefer dir.deleteFile(io, staged) catch {};
+    try dir.rename(staged, dir, name, io);
 }
 
 fn reqInt(comptime T: type, obj: std.json.ObjectMap, key: []const u8) ManifestError!T {

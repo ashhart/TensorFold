@@ -374,6 +374,18 @@ pub fn packFromPlan(
     pl: *const plan.Plan,
     out_dir: Io.Dir,
 ) !PackSummary {
+    return packFromPlanWithFault(allocator, io, pack, pl, out_dir, .none);
+}
+
+/// Pack builder accepting a deterministic publication fault hook for replacement-rollback host tests.
+pub fn packFromPlanWithFault(
+    allocator: std.mem.Allocator,
+    io: Io,
+    pack: *const Pack,
+    pl: *const plan.Plan,
+    out_dir: Io.Dir,
+    fault: manifest.PublishFault,
+) !PackSummary {
     var pl_layout = try layoutFromPlan(allocator, pl);
     defer pl_layout.deinit();
     const layout = pl_layout.layout;
@@ -383,17 +395,16 @@ pub fn packFromPlan(
 
     var name_buf: [64]u8 = undefined;
     const name = try packFileName(&name_buf, pl.rank, pl.world);
-    var part_buf: [72]u8 = undefined;
-    const part_name = try std.fmt.bufPrint(&part_buf, "{s}.part", .{name});
-    const file = try out_dir.createFile(io, part_name, .{});
+    var stage_buf: [128]u8 = undefined;
+    const staged = try manifest.createExclusiveStage(io, out_dir, name, "part", &stage_buf);
     var closed = false;
     errdefer {
-        if (!closed) file.close(io);
-        out_dir.deleteFile(io, part_name) catch {};
+        if (!closed) staged.file.close(io);
+        out_dir.deleteFile(io, staged.name) catch {};
     }
 
     const head = (Header{ .rank = pl.rank, .world = pl.world, .layout = layout }).encode();
-    try file.writePositionalAll(io, &head, 0);
+    try staged.file.writePositionalAll(io, &head, 0);
 
     const row_buf = try allocator.alloc(u8, @intCast(layout.stride_bytes));
     defer allocator.free(row_buf);
@@ -417,16 +428,17 @@ pub fn packFromPlan(
                 break :blk try layout.packRow(row_buf, &slices);
             };
             try row_manifest.setDigest(id, digest);
-            try file.writePositionalAll(io, row_buf, try layout.rowOffset(id));
+            try staged.file.writePositionalAll(io, row_buf, try layout.rowOffset(id));
         }
     }
 
-    try file.sync(io);
-    file.close(io);
+    try staged.file.sync(io);
+    staged.file.close(io);
     closed = true;
-    try out_dir.rename(part_name, out_dir, name, io);
 
-    try manifest.writeAtomic(
+    if (fault == .fail_manifest_stage) return error.ManifestStageFailed;
+    var man_stage_buf: [128]u8 = undefined;
+    const man_stage = try manifest.stageExclusive(
         allocator,
         io,
         out_dir,
@@ -435,7 +447,13 @@ pub fn packFromPlan(
         pl_layout.layer_indices,
         &row_manifest,
         pl_layout.exl3_meta,
+        &man_stage_buf,
     );
+    errdefer out_dir.deleteFile(io, man_stage) catch {};
+
+    var man_name_buf: [64]u8 = undefined;
+    const man_name = try manifest.fileName(&man_name_buf, pl.rank, pl.world);
+    try manifest.publishPair(io, out_dir, staged.name, name, man_stage, man_name, fault);
     return .{
         .format = layout.format,
         .num_layers = layout.num_layers,
