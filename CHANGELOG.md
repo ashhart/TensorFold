@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Myelin: enforce Day-0 verified-row dispatch gates, serialize install/uninstall transactions, guard runtime slots with reset epochs, check LaunchSpec thread overflow, fix qwen27 cache_path double-free, isolate atomic O_NOFOLLOW model caches, and wire Day-0 disallowed flags (#11192)
+
 - perf(draft_tree_budget): index candidates by id instead of rescanning the slice (#10871). Thanks to @joshuaswarren.
 
 - qwen_vision(cuda): TensorCore FlashAttention-2 kernel for head_dim=64 (tf_qv_attention64_tc) (#9673). Thanks to @sauerlandtreffi.
