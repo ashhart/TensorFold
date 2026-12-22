@@ -30,15 +30,15 @@ pub const HandoffEnv = struct {
     }
 };
 
-/// Clones `env` and bridges `TF_EXPERIMENTAL=deepseek` only when `TF_EXPERIMENTAL` is absent.
-pub fn buildHandoffEnv(a: Allocator, env: ?*const std.process.Environ.Map) !HandoffEnv {
+/// Clones `env`, adding `TF_EXPERIMENTAL=deepseek` when it is absent, unless `flagged`: the child reads --experimental.
+pub fn buildHandoffEnv(a: Allocator, env: ?*const std.process.Environ.Map, flagged: bool) !HandoffEnv {
     var environ_map: std.process.Environ.Map = .init(a);
     errdefer environ_map.deinit();
     if (env) |src| {
         var it = src.iterator();
         while (it.next()) |entry| try environ_map.put(entry.key_ptr.*, entry.value_ptr.*);
     }
-    if (environ_map.get(experimental_env_key) == null) {
+    if (!flagged and environ_map.get(experimental_env_key) == null) {
         try environ_map.put(experimental_env_key, experimental_env_value);
         return .{ .environ_map = environ_map, .bridged_experimental = true };
     }
@@ -221,17 +221,18 @@ pub fn decide(
     return .{ .missing = try missingBinaryMessage(a, os_tag, model_arg) };
 }
 
-/// Replaces the current Unix process with `exe_path`, auto-bridging `TF_EXPERIMENTAL=deepseek` if unset.
+/// Replaces the current Unix process with `exe_path`, its environment `buildHandoffEnv`'s.
 pub fn exec(
     a: Allocator,
     io: std.Io,
     exe_path: []const u8,
     user_args: []const []const u8,
     environ_map: *const std.process.Environ.Map,
+    flagged: bool,
 ) !u8 {
     if (comptime builtin.os.tag == .windows) return error.UnsupportedPlatform;
     const argv = try buildArgv(a, exe_path, user_args);
-    var handoff_env = try buildHandoffEnv(a, environ_map);
+    var handoff_env = try buildHandoffEnv(a, environ_map, flagged);
     defer handoff_env.deinit();
     return std.process.replace(io, .{ .exe = .{ .path = .cwd() }, .argv = argv, .environ_map = &handoff_env.environ_map });
 }
@@ -383,20 +384,25 @@ test "dsv41 handoff: buildHandoffEnv bridges unset TF_EXPERIMENTAL and preserves
     defer env.deinit();
     try env.put("PATH", "/usr/bin:/bin");
 
-    var bridged = try buildHandoffEnv(a, &env);
+    var bridged = try buildHandoffEnv(a, &env, false);
     defer bridged.deinit();
     try std.testing.expect(bridged.bridged_experimental);
     try std.testing.expectEqualStrings("deepseek", bridged.environ_map.get(experimental_env_key).?);
     try std.testing.expectEqualStrings("/usr/bin:/bin", bridged.environ_map.get("PATH").?);
 
+    var flagged = try buildHandoffEnv(a, &env, true);
+    defer flagged.deinit();
+    try std.testing.expect(!flagged.bridged_experimental);
+    try std.testing.expect(flagged.environ_map.get(experimental_env_key) == null);
+
     try env.put(experimental_env_key, "bogus");
-    var preserved = try buildHandoffEnv(a, &env);
+    var preserved = try buildHandoffEnv(a, &env, false);
     defer preserved.deinit();
     try std.testing.expect(!preserved.bridged_experimental);
     try std.testing.expectEqualStrings("bogus", preserved.environ_map.get(experimental_env_key).?);
 
     try env.put(experimental_env_key, "");
-    var empty_val = try buildHandoffEnv(a, &env);
+    var empty_val = try buildHandoffEnv(a, &env, false);
     defer empty_val.deinit();
     try std.testing.expect(!empty_val.bridged_experimental);
     try std.testing.expectEqualStrings("", empty_val.environ_map.get(experimental_env_key).?);
