@@ -356,7 +356,7 @@ fn prepareFull(srv: *Server, cx: *Cx, input: chat.Input, thinking: bool, effort:
     cx.template_fields = input.fields;
     if (input.prefill) return @import("prefill.zig").prepare(srv, cx, input, thinking, effort);
     var message_starts: []const u32 = &.{};
-    const marks = srv.info.prompt_cache or srv.chunks.step > 0; // read only by the prompt cache and prompt cuts
+    const marks = srv.info.prompt_cache or srv.chunks.step > 0 or srv.info.message_starts; // the cache, cuts, a family store
     const cap_on = capture != null and srv.info.vision == null and srv.info.audio == null;
     var prompt_rend: model_text.Rendered = .{ .text = "" };
     var hist_rend: model_text.Rendered = .{ .text = "" };
