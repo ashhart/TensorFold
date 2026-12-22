@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- DeepSeek-V4.1, Qwen4 & Qwen3.5: omit padding in negotiated split-KV prefill unions, prioritize Engram demand groups in reader pools, reuse final Metal prompt taps, bypass redundant CUDA top-position radix selection, and add opt-in Qwen4 packed wide barriers (`TF_QWEN4_METAL_PACKED_WIDE`) and Qwen3.5 DFlash2 direct ring absorb (`TF_Q35_DFLASH_DIRECT_ABSORB`).
+
 - Release checks: fail closed on malformed, aliased, or non-regular Mach-O sections and commands in `release_paths.zig`.
 
 - Tests: synchronize reader startup and final snapshot validation in `oecp_test.zig` to eliminate CI scheduler-contention flakes.
