@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- metal: one shared MLX rms row for ops, GLM and Nemotron glue (refs #2251) (#9599). Thanks to @joshuaswarren.
+
 - perf(cuda_dense): skip vision encoding for images covered by restored KV prefix (#11137). Thanks to @mscnio.
 
 - server(recipient_reply): unwrap doubled tool names and parse inline ATEM blocks in answer messages (#11109). Thanks to @davidkinnes.
