@@ -322,12 +322,7 @@ pub const Engine = struct {
                 return;
             }
             if (e.sc.part_o != 0) {
-                const splits: u32 = if (rows <= 16)
-                    (if (is_full) splitkv_global_splits else splitkv_sliding_splits)
-                else if (rows <= 32)
-                    8
-                else
-                    4;
+                const splits: u32 = if (is_full) splitkv_global_splits else splitkv_sliding_splits;
                 const q_row_bytes: u64 = @as(u64, cfg.heads * cfg.head_dim) * dt.byteSize();
                 var off: u32 = 0;
                 while (off < rows) {
