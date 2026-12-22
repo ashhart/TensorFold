@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- gemma4(cuda): add opt-in TF_GEMMA4_V_ONLY V-only global sliding-window attention pages with fail-fast config refusals (#10253, carries #3389, thanks @jschmied)
+
 - metal: organize 47 loose root .metal files into family subdirectories (#10911). Thanks to @lxman.
 
 - TensorFold Web: remove Myelin and Hive UI, routes, and settings while preserving relay and `extra_args` security boundaries.
