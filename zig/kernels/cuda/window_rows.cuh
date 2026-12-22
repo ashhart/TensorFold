@@ -9,6 +9,7 @@
 #include "common/kv_pages.cuh"
 #include "common/qmm_frag.cuh"
 #include "common/cp_async.cuh"
+#include "common/attn_tc.cuh"
 #include "window_fallback.h"
 
 namespace tf_wrows {
@@ -293,11 +294,7 @@ __device__ __forceinline__ void merge(const float* __restrict__ po, const float*
 namespace prompt {
 
 using tf_common::cp_wait;
-
-__device__ __forceinline__ uint32_t pack(float lo, float hi) {
-    __nv_bfloat162 v = __floats2bfloat162_rn(lo, hi);
-    return *reinterpret_cast<uint32_t*>(&v);
-}
+using tf_attn_tc::pack;
 
 // The bf16 pair's fp32 values.
 __device__ __forceinline__ float2 unpack(uint32_t w) { return make_float2(lo16(w), hi16(w)); }
