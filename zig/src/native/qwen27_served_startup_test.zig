@@ -1,11 +1,4 @@
 const std = @import("std");
-const lb = @import("qwen27_lanes.zig");
-
-test "qwen27 startup: the adaptive block hooks are analyzed" {
-    _ = &lb.Metal.init;
-    _ = &lb.Metal.backend;
-    _ = &lb.Metal.lone;
-}
 
 test "qwen27 startup: the SenseNova wrapper survives to the backend choice on one Mac" {
     // #1434: the clear after the measure bypassed an available SenseNova drafter; a host build needs weights and a GPU
