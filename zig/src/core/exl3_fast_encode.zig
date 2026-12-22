@@ -25,7 +25,7 @@ pub const Options = struct {
     no_epilogue: bool = false,
     /// Override `p.prefer_moe128` for this call (used by tests and contracts to qualify both paths).
     force_moe128: ?bool = null,
-    /// Force the indirect-bucketed MoE plan even when `rows < 15` (used by unit tests and contracts).
+    /// Force the indirect-bucketed MoE plan where `bucketed` says no (used by unit tests and contracts).
     force_bucketed: bool = false,
     /// Force 16-col narrow dense kernels even when `n > p.narrow_n`.
     force_narrow: bool = false,
@@ -34,6 +34,14 @@ pub const Options = struct {
     /// Force the 32-col routed kernel even below the multi-row threshold.
     force_narrow32: bool = false,
 };
+
+/// Whether a routed launch takes the bucketed plan: only its mul1 buckets are fast, so a table without any skips it.
+fn bucketed(rows: usize, experts: Experts) bool {
+    if (rows < 15) return false;
+    const table: [*]const x3.ExpertDescriptor = @ptrCast(@alignCast(experts.descriptors.buffer.contents() + experts.descriptors.offset));
+    for (table[0..experts.count]) |d| if (d.codebook == @backingInt(x3.format.Codebook.mul1)) return true;
+    return false;
+}
 
 fn bind(e: mtl.ComputeEncoder, v: View, index: usize) void {
     e.setBuffer(v.buffer, v.offset, index);
@@ -267,7 +275,7 @@ pub fn encodeIndexed(p: *const Pipelines, e: mtl.ComputeEncoder, experts: Expert
     } else {
         const use_moe128 = opts.force_moe128 orelse p.prefer_moe128;
         const can_plan = a.rows <= fast.moe_plan_max_rows and
-            (a.rows >= 15 or opts.force_bucketed) and
+            (opts.force_bucketed or bucketed(a.rows, experts)) and
             scratch.buffer.length() >= scratch.offset + partials_off + fast.moe_plan_bytes;
         if (use_moe128 and can_plan) {
             a.splits = 128;
