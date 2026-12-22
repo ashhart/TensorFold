@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- qwen4(metal): add opt-in Metal 4 NAX INT8 prefill for HC and EXL3 gated on device capability (#10513, carries #7862, thanks @jayleaton)
+
 - CUDA attention: share tensor-core fold helpers while preserving attention arithmetic (#11376).
 
 - Docs/CI: restore the 11 catalog-asserted receipt files (~242 KiB) read by `test-cli-host` while keeping ~83 MB of bulk receipts evicted (#11384).
