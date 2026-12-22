@@ -210,7 +210,7 @@ pub const Graphed = struct {
     }
     pub fn deinitAfterDrain(g: *Graphed) void {
         const cs = g.cache.stats;
-        std.log.scoped(.dsv41).info("graphs: {d} captured, {d} replayed, {d} eager, {d} keys held, {d} evicted, {d} dropped{s}", .{ cs.captured, cs.replayed, cs.eager, g.cache.count(), cs.evicted, cs.dropped, if (g.cache.failed) " (off after a failed capture)" else "" });
+        std.log.scoped(.dsv41).info("graphs: {d} captured, {d} replayed, {d} eager, {d} keys held, {d} evicted, {d} dropped{s}", .{ cs.captured, cs.replayed, cs.eager, g.cache.count(), cs.evicted, cs.dropped, if (g.cache.failed) " (off after repeated failed captures)" else "" });
         g.cache.deinit();
         for (g.stages.items) |*st| st.deinit();
         g.stages.deinit(g.gpa);
