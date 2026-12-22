@@ -74,6 +74,6 @@ zig/src/core/lane_host.zig	83c6aa353e15283009918d5680ebc0990c7cb5bdafd7eebf9085a
 zig/src/core/lane_host_run.zig	22df51c1cacfa053e47adb325013e48d60cb9f3155732b9c4004bdc444b79402	0	#10810: wire opt-in --auto-serve-tuner (default off; inert when off); check pending OOM-overflow cancels before sleeping without touching raw gradient-serving.tsv pins
 zig/src/core/lane_rounds.zig	ecd9fde519e3329bf5a6afcad2f17f6a0e3c57ef3ba4968a8df1b1dd6b44aa54	0	check pending OOM-overflow cancels via hasPendingCancels before idle waits without touching raw gradient-serving.tsv pins
 zig/kernels/cuda/glm_glue.cu	0d233bee137223b133c1a230ca15433bee754d66439045624329d8850d3b99c4	0	#10470: opt-in TF_GLM_OVN_MLA_FUSEMERGE kernels (default off, existing launches unchanged)
-zig/src/core/weight_only_wide_metal_impl.zig	9250321104834d65ee711dfe9e6b8bbb0de2843a70381109f7977eb7871c80e3	0	#7594: forward opt-in TF_WO_* policy; default off unchanged
-zig/src/platform/environment_test.zig	ac45e5123b0d8d7858cffb078bdc66bc6d571a37184f7f9babdd96d65fdf6d9e	0	active-kv-ssd-spill: append valid cases for opt-in TF_ACTIVE_KV_SSD_SPILL and TENSORFOLD_ROWS_SYNC
+zig/src/core/weight_only_wide_metal_impl.zig	ecfd5078d39262c2cf47505168cf25567820aaa8d5d61918b79098f2f1a1ba36	0	#7773: rebased opt-in environment/dispatch coverage; existing defaults preserved
+zig/src/platform/environment_test.zig	9f017dbdf26db47fa822b994f158a4fcacd81f112924dc02ce7d897d17f3ba5b	0	#7773: rebased opt-in environment/dispatch coverage; existing defaults preserved
 zig/src/families/inkling2/metal/model.zig	36749c195cf26f5ce38c512393bf96486f6a65f3e877da29d4acb5abc8c49291	0	graduate TF_INKLING2_BATCH_RESET to default-on (exact order-preserving reset batching; opt-out 0) without touching raw gradient-serving.tsv pins
