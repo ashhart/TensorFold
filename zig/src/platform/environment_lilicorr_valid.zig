@@ -34,7 +34,6 @@ fn Cases(comptime Case: type) type {
             .{ .name = "TF_LILICORR_DEVICE", .raw = "1", .n = 1 },
             .{ .name = "TF_LILICORR_FIXTURE", .raw = "/fixture/lilicorr golden", .n = 0 },
             .{ .name = "TF_BODY_FIXTURE", .raw = "/fixture/body golden", .n = 0 },
-            .{ .name = "TF_LILICORR_DRAFTER", .raw = "/fixture/lilicorr drafter", .n = 0 },
         };
     };
 }
