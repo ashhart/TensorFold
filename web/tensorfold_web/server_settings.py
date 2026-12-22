@@ -14,20 +14,15 @@ from .server_http import (
     owner_request,
 )
 
-# Engine target, sharing, API key, and Myelin trust settings change from this machine only.
+# Engine target, sharing, and API key settings change from this machine only.
 OWNER_SETTINGS = (
     "engine_url",
     "remote",
     "api_key",
     "share",
-    "myelin",
-    "myelin_hive",
-    "myelin_hive_publishers",
-    "myelin_synth_external",
-    "myelin_synth_endpoint",
 )
 OWNER_ONLY_DETAIL = (
-    "Engine target, sharing, API key, and Myelin settings change from this machine only, "
+    "Engine target, sharing, and API key settings change from this machine only, "
     "not through a share link or a proxy"
 )
 
@@ -79,7 +74,7 @@ def install(app, eng, gate, s, save_settings, user_settings) -> None:
                     raise HTTPException(409, f"the engine's settings are not changed now: {exc}") from exc
                 patch = {k: v for k, v in patch.items() if k not in ENGINE_SETTINGS}
         try:
-            # Recheck effective share/key authorization atomically with target and Hive mutations.
+            # Recheck effective share/key authorization atomically with target mutations.
             with eng.target_lock:
                 if _share_key_mint_blocked(patch, s, is_owner, held=held):
                     raise HTTPException(403, OWNER_ONLY_DETAIL)
@@ -97,9 +92,6 @@ def install(app, eng, gate, s, save_settings, user_settings) -> None:
                 if target_changed:
                     eng.reset_target()                       # nothing read from the previous engine applies here
             save_settings()
-            hive = getattr(app.state, "myelin_hive", None)
-            if hive is not None:
-                hive.sync_daemon()
         finally:
             if held:
                 gate.give()
