@@ -1,6 +1,7 @@
-// DeepSeek V4.1 lean 4-SG 1-row FP8 GEMV on M5+ Metal 4 (exact E4M3 x E8M0 -> fp32/bf16).
+// DeepSeek V4.1 lean 4-SG 1-row FP8 GEMV on Metal 4 (exact E4M3 x E8M0 -> fp32/bf16, fp8_rows tree).
 #include <metal_stdlib>
 using namespace metal;
+#pragma clang fp contract(off)
 
 #if __METAL_VERSION__ >= 400
 struct TfDsv41Fp8NaxDecArgs {
@@ -19,6 +20,10 @@ inline float fp8d_e8m0(uint code) {
   return as_type<float>(code == 0u ? 0x00400000u : code << 23);
 }
 
+inline float fp8d_bf16(uint bits) {
+  return as_type<float>(bits << 16);
+}
+
 inline half2 fp8d_h2(uint word) {
   return as_type<half2>(((word & 0x007F007Fu) << 7) | ((word & 0x00800080u) << 8));
 }
@@ -35,13 +40,14 @@ template <typename T>
   device T* Y = (device T*)(Y0 + long(tg.y) * a.ys);
 
   const uint n = tg.x * 4u + sg;
-  if (n >= a.N) return;
-  const uint groups = a.K >> 5u;
-  const device uint4* Wn = W + ulong(n) * (a.K >> 4u);
+  if (n >= a.N || a.K != 4096u) return;
+  const uint groups = 128u;
+  const device uint4* Wn = W + ulong(n) * (4096u >> 4u);
   const device uchar* Sn = S + ulong(n >> 5u) * groups;
 
-  float acc = 0.0f;
-  for (uint g = lane; g < groups; g += 32u) {
+  float rt[4];
+  _Pragma("clang loop unroll(full)") for (uint t = 0u; t < 4u; ++t) {
+    const uint g = t * 32u + lane;
     const uint4 w0 = Wn[2u * g];
     const uint4 w1 = Wn[2u * g + 1u];
     const uint sc = Sn[g];
@@ -52,7 +58,7 @@ template <typename T>
     const uint4 x2 = X[4u * g + 2u];
     const uint4 x3 = X[4u * g + 3u];
     float p = 0.0f;
-    if (sc <= 246u && !any(((m0 | m1) & 0x80808080u) != 0u)) {
+    if (sc <= 247u && !any(((m0 | m1) & 0x80808080u) != 0u)) {
       const float x256 = fp8d_e8m0(sc) * 256.0f;
       const uint4 ws[2] = {w0, w1};
       const uint4 xs[4] = {x0, x1, x2, x3};
@@ -61,15 +67,12 @@ template <typename T>
           const half2 a2 = fp8d_h2(ws[h][j]), b2 = fp8d_h2(ws[h][j] >> 8u);
           const uint xw0 = xs[2u * h + (j >> 1u)][(j & 1u) * 2u];
           const uint xw1 = xs[2u * h + (j >> 1u)][(j & 1u) * 2u + 1u];
-          const float2 xf0 = float2(as_type<bfloat2>(xw0));
-          const float2 xf1 = float2(as_type<bfloat2>(xw1));
-          p = fma(xf0.x, float(a2.x), p);
-          p = fma(xf0.y, float(b2.x), p);
-          p = fma(xf1.x, float(a2.y), p);
-          p = fma(xf1.y, float(b2.y), p);
+          p = fma(fp8d_bf16(xw0 & 0xFFFFu), float(a2.x) * x256, p);
+          p = fma(fp8d_bf16(xw0 >> 16u), float(b2.x) * x256, p);
+          p = fma(fp8d_bf16(xw1 & 0xFFFFu), float(a2.y) * x256, p);
+          p = fma(fp8d_bf16(xw1 >> 16u), float(b2.y) * x256, p);
         }
       }
-      acc = fma(p, x256, acc);
     } else {
       const float scale = fp8d_e8m0(sc);
       const uint4 ws[2] = {w0, w1};
@@ -79,16 +82,17 @@ template <typename T>
           const uint xw0 = xs[2u * h + (j >> 1u)][(j & 1u) * 2u];
           const uint xw1 = xs[2u * h + (j >> 1u)][(j & 1u) * 2u + 1u];
           const float xv[4] = {
-              float(as_type<bfloat>(ushort(xw0 & 0xFFFFu))), float(as_type<bfloat>(ushort(xw0 >> 16u))),
-              float(as_type<bfloat>(ushort(xw1 & 0xFFFFu))), float(as_type<bfloat>(ushort(xw1 >> 16u)))};
+              fp8d_bf16(xw0 & 0xFFFFu), fp8d_bf16(xw0 >> 16u),
+              fp8d_bf16(xw1 & 0xFFFFu), fp8d_bf16(xw1 >> 16u)};
           for (uint b = 0u; b < 4u; ++b)
-            acc = fma(xv[b], fp8d_e4m3((ws[h][j] >> (8u * b)) & 0xFFu) * scale, acc);
+            p = fma(xv[b], fp8d_e4m3((ws[h][j] >> (8u * b)) & 0xFFu) * scale, p);
         }
       }
     }
+    for (ushort m = 1u; m < 32u; m <<= 1u) p += simd_shuffle_xor(p, m);
+    rt[t] = p;
   }
-  acc = simd_sum(acc);
-  if (lane == 0u) Y[n] = T(acc);
+  if (lane == 0u) Y[n] = T(((rt[0] + rt[1]) + (rt[2] + rt[3])) + 0.0f);
 }
 
 template [[host_name("tf_dsv41_fp8_fast1_f32")]] [[kernel]] decltype(tf_dsv41_fp8_fast1<float>) tf_dsv41_fp8_fast1<float>;

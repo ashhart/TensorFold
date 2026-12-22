@@ -62,3 +62,13 @@ test "fp8_nax_dec fits guards 1-row batched K=4096 shapes" {
     try std.testing.expect(!fits(.{ .k = 4096, .n = 512, .rows = 2 }, 8));
     try std.testing.expect(!fits(.{ .k = 2048, .n = 512, .rows = 1 }, 8));
 }
+
+test "fp8_nax_dec source matches fp8_rows per-element scale and fixed binary pair-tree" {
+    const src = sources.dsv41.fp8_nax_dec;
+    try std.testing.expect(std.mem.indexOf(u8, src, "fp contract(off)") != null);
+    try std.testing.expect(std.mem.indexOf(u8, src, "float(a2.x) * x256") != null);
+    try std.testing.expect(std.mem.indexOf(u8, src, "simd_shuffle_xor(p, m)") != null);
+    try std.testing.expect(std.mem.indexOf(u8, src, "((rt[0] + rt[1]) + (rt[2] + rt[3])) + 0.0f") != null);
+    try std.testing.expect(std.mem.indexOf(u8, src, "simd_sum(") == null);
+    try std.testing.expect(std.mem.indexOf(u8, src, "fma(p, x256, acc)") == null);
+}
