@@ -9,6 +9,7 @@ pub const rules = [_]Rule{
     .{ .name = "TF_NEMOCHONK_DFLASH2_LBF11_NAX", .scope = .metal, .kind = .flag, .forms = "0 or 1 (default 1; uses bit-exact Metal 4 LBF11 NAX for 6..16-row DFlash2 projections)" },
     .{ .name = "TF_NEMOCHONK_DFLASH2_TREE", .scope = .metal, .kind = .flag, .forms = "0 or 1 (default 1; 0 forces linear chain DFlash2)" },
     .{ .name = "TF_NEMOCHONK_DFLASH2_RAW_TAP", .scope = .metal, .kind = .flag, .forms = "0 or 1 (default auto from drafter config; 1 forces un-normalized wide_residual_readout taps)" },
+    .{ .name = "TF_NEMOCHONK_ADAPTIVE_TOPK", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (default 0, L8 fold of routed tails beyond the first two and last blocks)" },
 };
 
 pub fn cases(comptime Case: type) []const Case {
@@ -29,5 +30,7 @@ pub fn cases(comptime Case: type) []const Case {
         .{ .name = "TF_NEMOCHONK_DFLASH2_TREE", .raw = "1", .n = 1 },
         .{ .name = "TF_NEMOCHONK_DFLASH2_RAW_TAP", .raw = "0", .n = 0 },
         .{ .name = "TF_NEMOCHONK_DFLASH2_RAW_TAP", .raw = "1", .n = 1 },
+        .{ .name = "TF_NEMOCHONK_ADAPTIVE_TOPK", .raw = "0", .n = 0 },
+        .{ .name = "TF_NEMOCHONK_ADAPTIVE_TOPK", .raw = "1", .n = 1 },
     };
 }
