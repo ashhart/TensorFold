@@ -43,8 +43,11 @@ pub const Tower = struct {
     layers: []Layer,
 
     fn up(t: *Tower, bytes: []const u8) !Ptr {
-        const b = try Buf.alloc(t.ctx, @max(bytes.len, 256));
-        try t.kept.append(t.gpa, b);
+        var b = try Buf.alloc(t.ctx, @max(bytes.len, 256));
+        {
+            errdefer b.free();
+            try t.kept.append(t.gpa, b);
+        }
         try b.upload(t.stream, 0, bytes);
         return b.ptr;
     }
@@ -99,6 +102,7 @@ pub const Tower = struct {
     }
 
     pub fn deinit(t: *Tower) void {
+        t.stream.synchronize() catch {};
         for (t.kept.items) |*b| b.free();
         t.kept.deinit(t.gpa);
         t.gpa.free(t.layers);
@@ -120,6 +124,7 @@ pub const Tower = struct {
         if (pixels.len != @as(usize, pn) * g.patch_width) return error.Inkling2ImageRows;
         var scratch: std.ArrayList(Buf) = .empty;
         defer {
+            s.synchronize() catch {};
             for (scratch.items) |*b| b.free();
             scratch.deinit(t.gpa);
         }
@@ -135,13 +140,17 @@ pub const Tower = struct {
         host.vision_tables.fill(gh, gw, hd, taps, wts, cs, sin);
         const tmp = struct {
             fn up(sc: *std.ArrayList(Buf), tw: *Tower, data: []const u8) !Buf {
-                const b = try Buf.alloc(tw.ctx, @max(data.len, 256));
-                try sc.append(tw.gpa, b);
+                var b = try Buf.alloc(tw.ctx, @max(data.len, 256));
+                {
+                    errdefer b.free();
+                    try sc.append(tw.gpa, b);
+                }
                 try b.upload(tw.stream, 0, data);
                 return b;
             }
             fn alloc(sc: *std.ArrayList(Buf), tw: *Tower, n: usize) !Buf {
-                const b = try Buf.alloc(tw.ctx, @max(n, 256));
+                var b = try Buf.alloc(tw.ctx, @max(n, 256));
+                errdefer b.free();
                 try sc.append(tw.gpa, b);
                 return b;
             }
