@@ -6,7 +6,9 @@ const Stream = cuda.Stream;
 const Args = cuda.Args;
 const launch = cuda.launch.launch;
 const Ref = kt.Ref;
+const WideArgs = kt.WideArgs;
 const WideFastArgs = kt.WideFastArgs;
+const NormArgs = kt.NormArgs;
 const GdpArgs = kt.GdpArgs;
 const GdpState = kt.GdpState;
 const GdpWeights = kt.GdpWeights;
@@ -81,6 +83,67 @@ pub const Ops = struct {
         try launch(k.wide_write_read_fast, .{ .grid = .{ .x = wa.rows }, .block = .{ .x = 256 } }, s, &args);
     }
 
+    pub fn wideWrite(k: anytype, s: Stream, streams: Ref, upd: Ref, extra: ?Ref, wl: Ref, rt: Ref, wa: WideArgs) !void {
+        var a = wa;
+        a.has_extra = @intFromBool(extra != null);
+        var args = Args{};
+        args.add(streams.ptr);
+        args.add(upd.ptr);
+        args.add(if (extra) |x| x.ptr else upd.ptr);
+        args.add(wl.ptr);
+        args.add(rt.ptr);
+        args.add(a);
+        try launch(k.wide_write, .{ .grid = .{ .x = (a.D + 255) / 256, .y = a.rows }, .block = .{ .x = 256 } }, s, &args);
+    }
+
+    pub fn addRmsNorm(k: anytype, s: Stream, res: Ref, upd: Ref, extra: ?Ref, w: Ref, y: Ref, wa: WideArgs) !void {
+        var a = wa;
+        a.has_extra = @intFromBool(extra != null);
+        var args = Args{};
+        args.add(res.ptr);
+        args.add(upd.ptr);
+        args.add(if (extra) |x| x.ptr else upd.ptr);
+        args.add(w.ptr);
+        args.add(y.ptr);
+        args.add(a);
+        try launch(k.add_rms_norm, .{ .grid = .{ .x = a.rows }, .block = .{ .x = 256 } }, s, &args);
+    }
+
+    pub fn layerNorm(k: anytype, s: Stream, x: Ref, w: Ref, b: Ref, y: Ref, rows: u32, na: NormArgs) !void {
+        var args = Args{};
+        args.add(x.ptr);
+        args.add(w.ptr);
+        args.add(b.ptr);
+        args.add(y.ptr);
+        args.add(na);
+        try launch(k.layer_norm, .{ .grid = .{ .x = rows }, .block = .{ .x = 256 } }, s, &args);
+    }
+
+    pub fn mtpPrep(k: anytype, s: Stream, ids: Ref, tok_emb_lo: Ref, tok_emb_hi: Ref, h_in: Ref, ne: Ref, nh: Ref, cat: Ref, rows: u32, na: NormArgs, half_v: u32) !void {
+        var args = Args{};
+        args.add(ids.ptr);
+        args.add(tok_emb_lo.ptr);
+        args.add(tok_emb_hi.ptr);
+        args.add(h_in.ptr);
+        args.add(ne.ptr);
+        args.add(nh.ptr);
+        args.add(cat.ptr);
+        args.add(na);
+        args.add(half_v);
+        try launch(k.mtp_prep, .{ .grid = .{ .x = rows }, .block = .{ .x = 256 } }, s, &args);
+    }
+
+    pub fn dualRmsNorm(k: anytype, s: Stream, x: Ref, w1: Ref, y1: Ref, w2: Ref, y2: Ref, rows: u32, na: NormArgs) !void {
+        var args = Args{};
+        args.add(x.ptr);
+        args.add(w1.ptr);
+        args.add(y1.ptr);
+        args.add(w2.ptr);
+        args.add(y2.ptr);
+        args.add(na);
+        try launch(k.dual_rms_norm, .{ .grid = .{ .x = rows }, .block = .{ .x = 256 } }, s, &args);
+    }
+
     pub fn gdpDec(k: anytype, s: Stream, qkvg: Ref, y: Ref, gseg: Ref, nseg: u32, gst: GdpState, gw: GdpWeights, ga: GdpArgs) !void {
         var args = Args{};
         args.add(qkvg.ptr);
@@ -89,7 +152,7 @@ pub const Ops = struct {
         args.add(gst);
         args.add(gw);
         args.add(ga);
-        try launch(k.gdp_dec, .{ .grid = .{ .x = 24, .y = nseg }, .block = .{ .x = 512 } }, s, &args);
+        try launch(k.gdp_dec, .{ .grid = .{ .x = ga.h_num, .y = nseg }, .block = .{ .x = 512 } }, s, &args);
     }
 
     pub fn gdpDec4Commit(k: anytype, s: Stream, qkvg: Ref, gdp_u: Ref, o_norm: Ref, y: Ref, gseg: Ref, gst: GdpState, gw: GdpWeights, ga: GdpArgs) !void {
@@ -100,7 +163,7 @@ pub const Ops = struct {
         a1.add(gst);
         a1.add(gw);
         a1.add(ga);
-        try launch(k.gdp_dec4_commit, .{ .grid = .{ .x = 96, .y = 1 }, .block = .{ .x = 128 } }, s, &a1);
+        try launch(k.gdp_dec4_commit, .{ .grid = .{ .x = ga.h_num * 4, .y = 1 }, .block = .{ .x = 128 } }, s, &a1);
 
         var a2 = Args{};
         a2.add(qkvg.ptr);
@@ -110,7 +173,7 @@ pub const Ops = struct {
         a2.add(gseg.ptr);
         a2.add(gst);
         a2.add(ga);
-        try launch(k.gdp_onorm_tail, .{ .grid = .{ .x = 96 }, .block = .{ .x = 64 } }, s, &a2);
+        try launch(k.gdp_onorm_tail, .{ .grid = .{ .x = ga.h_num * 4 }, .block = .{ .x = 64 } }, s, &a2);
     }
 
     pub fn gdpRound(k: anytype, s: Stream, qkvg: Ref, gdp_gb: Ref, gdp_u: Ref, o_norm: Ref, y: Ref, gseg: Ref, nseg: u32, rows: u32, gst: GdpState, gw: GdpWeights, ga: GdpArgs) !void {
@@ -121,7 +184,7 @@ pub const Ops = struct {
         a1.add(gst);
         a1.add(gw);
         a1.add(ga);
-        try launch(k.gdp_conv, .{ .grid = .{ .x = 24, .y = nseg }, .block = .{ .x = 256 } }, s, &a1);
+        try launch(k.gdp_conv, .{ .grid = .{ .x = ga.h_num, .y = nseg }, .block = .{ .x = 256 } }, s, &a1);
 
         var a2 = Args{};
         a2.add(qkvg.ptr);
@@ -130,14 +193,15 @@ pub const Ops = struct {
         a2.add(gseg.ptr);
         a2.add(gst);
         a2.add(ga);
-        try launch(k.gdp_state, .{ .grid = .{ .x = 24, .y = nseg }, .block = .{ .x = 512 } }, s, &a2);
+        try launch(k.gdp_state, .{ .grid = .{ .x = ga.h_num, .y = nseg }, .block = .{ .x = 512 } }, s, &a2);
 
         var a3 = Args{};
         a3.add(gdp_u.ptr);
         a3.add(o_norm.ptr);
         a3.add(y.ptr);
         a3.add(ga.eps);
-        try launch(k.gdp_onorm, .{ .grid = .{ .x = 6, .y = rows }, .block = .{ .x = 128 } }, s, &a3);
+        a3.add(ga.h_num);
+        try launch(k.gdp_onorm, .{ .grid = .{ .x = (ga.h_num + 3) / 4, .y = rows }, .block = .{ .x = 128 } }, s, &a3);
     }
 
     pub fn gdpChunkMma(k: anytype, s: Stream, qkvg: Ref, scr: Ref, gdp_u: Ref, o_norm: Ref, y: Ref, gst: GdpState, gw: GdpWeights, ca: GdpChunkArgs) !void {
@@ -147,12 +211,12 @@ pub const Ops = struct {
         a1.add(gst);
         a1.add(gw);
         a1.add(ca);
-        try launch(k.gdp_chunk_qkv, .{ .grid = .{ .x = 24, .y = ca.nc }, .block = .{ .x = 128 } }, s, &a1);
+        try launch(k.gdp_chunk_qkv, .{ .grid = .{ .x = ca.h_num, .y = ca.nc }, .block = .{ .x = 128 } }, s, &a1);
 
         var a2 = Args{};
         a2.add(scr.ptr);
         a2.add(ca);
-        try launch(k.gdp_chunk_wy, .{ .grid = .{ .x = 24, .y = ca.nc }, .block = .{ .x = 128 } }, s, &a2);
+        try launch(k.gdp_chunk_wy, .{ .grid = .{ .x = ca.h_num, .y = ca.nc }, .block = .{ .x = 128 } }, s, &a2);
 
         var a3 = Args{};
         a3.add(qkvg.ptr);
@@ -160,14 +224,15 @@ pub const Ops = struct {
         a3.add(gdp_u.ptr);
         a3.add(gst);
         a3.add(ca);
-        try launch(k.gdp_chunk_recur_mma, .{ .grid = .{ .x = 2, .y = 24 }, .block = .{ .x = 128 } }, s, &a3);
+        try launch(k.gdp_chunk_recur_mma, .{ .grid = .{ .x = 2, .y = ca.h_num }, .block = .{ .x = 128 } }, s, &a3);
 
         var a4 = Args{};
         a4.add(gdp_u.ptr);
         a4.add(o_norm.ptr);
         a4.add(y.ptr);
         a4.add(ca.eps);
-        try launch(k.gdp_onorm, .{ .grid = .{ .x = 6, .y = ca.rows }, .block = .{ .x = 128 } }, s, &a4);
+        a4.add(ca.h_num);
+        try launch(k.gdp_onorm, .{ .grid = .{ .x = (ca.h_num + 3) / 4, .y = ca.rows }, .block = .{ .x = 128 } }, s, &a4);
     }
 
     pub fn dsaKvIxWrite(k: anytype, s: Stream, qkv: Ref, kv_cache: Ref, ln_w: Ref, ln_b: Ref, ix_cache: Ref, mrows: Ref, da: DsaArgs) !void {
@@ -234,7 +299,7 @@ pub const Ops = struct {
         args.add(topk_idx.ptr);
         args.add(out.ptr);
         args.add(da);
-        try launch(k.dsa_mqa_prefill_sparse, .{ .grid = .{ .x = da.rows }, .block = .{ .x = 256 } }, s, &args);
+        try launch(k.dsa_mqa_prefill_sparse, .{ .grid = .{ .x = da.rows, .y = (da.n_heads + 15) / 16 }, .block = .{ .x = 256 } }, s, &args);
     }
 
     pub fn dsaMqaDirect(k: anytype, s: Stream, qkv: Ref, kv_cache: Ref, mrows: Ref, topk_idx: Ref, out: Ref, da: DsaArgs) !void {
@@ -245,7 +310,7 @@ pub const Ops = struct {
         args.add(topk_idx.ptr);
         args.add(out.ptr);
         args.add(da);
-        try launch(k.dsa_mqa_direct, .{ .grid = .{ .x = da.rows }, .block = .{ .x = 256 } }, s, &args);
+        try launch(k.dsa_mqa_direct, .{ .grid = .{ .x = da.rows, .y = 1, .z = (da.n_heads + 15) / 16 }, .block = .{ .x = 256 } }, s, &args);
     }
 
     pub fn dsaMqaAttend(k: anytype, s: Stream, qkv: Ref, kv_cache: Ref, mrows: Ref, topk_idx: Ref, partial: Ref, da: DsaArgs) !void {
@@ -256,7 +321,7 @@ pub const Ops = struct {
         args.add(topk_idx.ptr);
         args.add(partial.ptr);
         args.add(da);
-        try launch(k.dsa_mqa_attend, .{ .grid = .{ .x = da.splits, .y = da.rows }, .block = .{ .x = 256 } }, s, &args);
+        try launch(k.dsa_mqa_attend, .{ .grid = .{ .x = da.splits, .y = da.rows, .z = (da.n_heads + 15) / 16 }, .block = .{ .x = 256 } }, s, &args);
     }
 
     pub fn dsaMqaMerge(k: anytype, s: Stream, partial: Ref, out: Ref, da: DsaArgs) !void {
@@ -264,7 +329,7 @@ pub const Ops = struct {
         args.add(partial.ptr);
         args.add(out.ptr);
         args.add(da);
-        try launch(k.dsa_mqa_merge, .{ .grid = .{ .x = 16, .y = da.rows }, .block = .{ .x = 256 } }, s, &args);
+        try launch(k.dsa_mqa_merge, .{ .grid = .{ .x = da.n_heads, .y = da.rows }, .block = .{ .x = 256 } }, s, &args);
     }
 
     pub fn xpW1R1(k: anytype, s: Stream, x: Ref, table: Ref, tids: Ref, act: Ref, xa: XpArgs) !void {

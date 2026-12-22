@@ -42,6 +42,23 @@ pub fn greedy(values: []const f32) u32 {
     return id;
 }
 
+pub fn drawToken(a: std.mem.Allocator, values: []f32, s: *lanes.Stream, logits_f32: ?[]const f32, gpu_argmax: ?u32, pos: u64, mask: []const u32) !u32 {
+    const is_greedy = (s.sampling == null or s.sampling.?.temperature <= 0);
+    if (is_greedy and mask.len == 0) {
+        if (gpu_argmax) |tok| return tok;
+        return greedy(logits_f32.?);
+    }
+    @memcpy(values, logits_f32.?);
+    if (mask.len > 0) {
+        for (values, 0..) |*out, i| {
+            if (!lanes.grammar.allows(mask, i)) out.* = -std.math.inf(f32);
+        }
+    }
+    if (s.sampling) |sample| if (sample.temperature > 0)
+        return lanes.gpu_full.sample(a, values, sample, @intCast(pos), null);
+    return greedy(values);
+}
+
 pub fn windowPosition(state: *State, slot: u32, record: Slot, kept: u32) void {
     state.streams[slot].pos = record.start;
     state.advance(slot, @intCast(record.verified), false, kept);

@@ -20,9 +20,9 @@ fn align256(n: u64) u64 {
     return (n + 255) & ~@as(u64, 255);
 }
 
-pub fn gdpChunkArgs(rows: u32, slot: u32, eps: f32) struct { args: kernels.GdpChunkArgs, total_bytes: u64 } {
+pub fn gdpChunkArgs(rows: u32, slot: u32, eps: f32, h_num: u32) struct { args: kernels.GdpChunkArgs, total_bytes: u64 } {
     const nc: u64 = (rows + 20) / 21;
-    const h: u64 = 24;
+    const h: u64 = h_num;
     const dk: u64 = 128;
     const dv: u64 = 64;
     var off: u64 = 0;
@@ -52,6 +52,7 @@ pub fn gdpChunkArgs(rows: u32, slot: u32, eps: f32) struct { args: kernels.GdpCh
             .nc = @intCast(nc),
             .slot = slot,
             .eps = eps,
+            .h_num = h_num,
             .off_q = off_q,
             .off_k = off_k,
             .off_v = off_v,
@@ -74,6 +75,7 @@ pub const Scratch = struct {
     ix_rows_max: u32,
     logits_rows_max: u32,
     tiles_stride: u32,
+    world: u32 = 1,
     rows: u32 = 0,
     nseg: u32 = 0,
     max_pos: u32 = 0,
@@ -159,6 +161,11 @@ pub const Scratch = struct {
     exl3_bpairs: DeviceBuffer,
     exl3_bcount: DeviceBuffer,
     lat_sum: DeviceBuffer,
+    tp_send: DeviceBuffer,
+    tp_recv: DeviceBuffer,
+    lmh_local_pairs: DeviceBuffer,
+    tp_send_bytes: usize = 0,
+    tp_recv_bytes: usize = 0,
 
     s_moe: cuda.Stream = undefined,
     ev_fork: cuda.Event = undefined,
@@ -175,23 +182,33 @@ pub const Scratch = struct {
     h_draft_top4: HostBuffer,
 
     pub fn init(d: *const Driver, c: *const Config, rows_max: u32, max_ctx: u32) !Scratch {
-        return initEx(d, c, rows_max, max_ctx, false);
+        return initEx(d, c, rows_max, max_ctx, 1, false);
     }
 
-    pub fn initEx(d: *const Driver, c: *const Config, rows_max: u32, max_ctx: u32, has_exl3: bool) !Scratch {
+    pub fn initEx(d: *const Driver, c: *const Config, rows_max: u32, max_ctx: u32, world: u32, has_exl3: bool) !Scratch {
         const R: usize = rows_max;
         const H: usize = c.hidden;
         const P: usize = R * c.topk;
+        const local_gdp_h: u32 = c.gdp_heads / world;
+        const local_attn_h: u32 = c.attn_heads / world;
+        const local_gdp_out: usize = @as(usize, local_gdp_h) * c.gdp_v_dim;
+        const local_gdp_qkvg: usize = @as(usize, local_gdp_h) * (c.gdp_qk_dim + c.gdp_householder * (c.gdp_qk_dim + c.gdp_v_dim) + c.gdp_v_dim);
+        const local_gdp_qkvg_db: usize = local_gdp_qkvg + @as(usize, local_gdp_h) * (1 + c.gdp_householder);
+        const local_dsa_q: usize = @as(usize, local_attn_h) * c.head_dim;
+        const local_dsa_qkv_ix: usize = local_dsa_q + 2 * @as(usize, c.kv_heads) * c.head_dim + c.ix_dim;
+        const local_dense_inter: usize = c.dense_inter / world;
+        const local_shared_inter: usize = c.moe_inter / world;
         const logits_rows: u32 = @min(rows_max, 16);
         const max_ix_raw: u32 = @max(@as(u32, 1), @as(u32, @intCast((32 * 1024 * 1024) / (@as(u64, max_ctx) * 4))));
         const ix_rows: u32 = @min(rows_max, if (max_ix_raw >= 64) (max_ix_raw & ~@as(u32, 63)) else max_ix_raw);
         const partial_rows: usize = @min(R, 32);
-        const tree_min_bytes: usize = 14 * 1024 * 1024;
-        const chunk_bytes: usize = @max(tree_min_bytes, if (rows_max >= 32) @as(usize, @intCast(gdpChunkArgs(rows_max, 0, 1e-5).total_bytes)) else 16);
+        const tree_min_bytes: usize = 15 * @as(usize, local_gdp_h) * (64 * 128 * 4 + 3 * 704 * 2) + 4096;
+        const chunk_bytes: usize = @max(tree_min_bytes, if (rows_max >= 32) @as(usize, @intCast(gdpChunkArgs(rows_max, 0, 1e-5, local_gdp_h).total_bytes)) else 16);
         const tiles_stride: u32 = @intCast(c.experts + P / 16 + 32);
         const max_exl3_k: usize = @max(H, @max(c.dense_inter, @max(c.dsaOutDim(), c.moe_inter)));
         const max_exl3_n: usize = @max(c.gdpQkvgDim(), @max(c.dense_inter, @max(c.dsaQkvIxDim(), H)));
-        const lbf11_a_need: usize = if (has_exl3) @max(@as(usize, c.experts + c.latent) * H * 2, 2 * H * H * 2) else @as(usize, c.gdpQkvgDbDim()) * H * 2;
+        const lbf11_a_need: usize = if (has_exl3) @max(@as(usize, c.experts + c.latent) * H * 2, 2 * H * H * 2) else @max(local_gdp_qkvg_db, 2 * H) * H * 2;
+        const lbf11_b_need: usize = if (has_exl3) @as(usize, c.experts + c.latent) * H * 2 else @max(local_shared_inter, @as(usize, c.experts + c.latent)) * H * 2;
         const exl3_x_rot_b: usize = if (has_exl3) R * max_exl3_k * 2 else 16;
         const exl3_sums_rows: usize = @min(@max(R, 16) * 4, 1024);
         const exl3_sums_b: usize = if (has_exl3) exl3_sums_rows * max_exl3_n * 4 else 16;
@@ -201,6 +218,8 @@ pub const Scratch = struct {
         const exl3_buckets_b: usize = if (has_exl3) (@as(usize, c.experts) + P / 8 + 64) * 16 else 16;
         const exl3_bpairs_b: usize = if (has_exl3) P * 4 else 16;
         const lat_sum_b: usize = if (has_exl3) R * c.latent * 4 else 16;
+        const tp_send_b: usize = if (world == 2) (4 * 1024 * 1024) else if (world > 2) @max(R * (H * 2 + c.latent * 4), 16 * 8) else 16;
+        const tp_recv_b: usize = if (world > 1) @max(@as(usize, world) * tp_send_b, @as(usize, logits_rows) * c.vocab * 4) else 16;
 
         var s: Scratch = undefined;
         s.d = d;
@@ -209,6 +228,7 @@ pub const Scratch = struct {
         s.ix_rows_max = ix_rows;
         s.logits_rows_max = logits_rows;
         s.tiles_stride = tiles_stride;
+        s.world = world;
         s.n_slabs = 0;
         s.rows = 0;
         s.nseg = 0;
@@ -222,6 +242,8 @@ pub const Scratch = struct {
         s.graph_mode = false;
         s.graph_sparse_len = 0;
         s.total_bytes = 0;
+        s.tp_send_bytes = tp_send_b;
+        s.tp_recv_bytes = tp_recv_b;
 
         const dev_specs = .{
             .{ "ids", R * 4 },
@@ -235,20 +257,20 @@ pub const Scratch = struct {
             .{ "f_out", R * H * 2 },
             .{ "s_out", R * H * 2 },
             .{ "h_final", R * H * 2 },
-            .{ "qkvg", R * c.gdpQkvgDbDim() * 2 },
-            .{ "gdp_gb", R * c.gdp_heads * 4 * 4 },
-            .{ "gdp_u", R * c.gdpOutDim() * 4 },
-            .{ "gdp_y", R * c.gdpOutDim() * 2 },
+            .{ "qkvg", R * local_gdp_qkvg_db * 2 },
+            .{ "gdp_gb", R * local_gdp_h * 4 * 4 },
+            .{ "gdp_u", R * local_gdp_out * 4 },
+            .{ "gdp_y", R * local_gdp_out * 2 },
             .{ "gdp_chunk_scr", chunk_bytes },
-            .{ "dsa_qkv", R * c.dsaQkvIxDim() * 2 },
-            .{ "dsa_y", R * c.dsaOutDim() * 2 },
+            .{ "dsa_qkv", R * local_dsa_qkv_ix * 2 },
+            .{ "dsa_y", R * local_dsa_q * 2 },
             .{ "ix_qn", R * H * 2 },
             .{ "ix_q", R * c.ix_heads * c.ix_dim * 2 },
             .{ "ix_w", R * c.ix_heads * 2 },
             .{ "ix_scores", @as(usize, ix_rows) * max_ctx * 4 },
             .{ "topk_idx", R * c.dsa_topk * 4 },
-            .{ "dsa_partial", partial_rows * c.attn_heads * 16 * (c.head_dim + 2) * 4 },
-            .{ "dense_act", R * c.dense_inter * 2 },
+            .{ "dsa_partial", partial_rows * local_attn_h * 16 * (c.head_dim + 2) * 4 },
+            .{ "dense_act", R * local_dense_inter * 2 },
             .{ "rlogits", R * c.experts * 4 },
             .{ "tids", P * 4 },
             .{ "tw", P * 4 },
@@ -261,7 +283,7 @@ pub const Scratch = struct {
             .{ "xp_act", P * c.moe_inter * 2 },
             .{ "xp_out", P * c.latent * 2 },
             .{ "lat_norm", R * c.latent * 2 },
-            .{ "sh_act", R * c.moe_inter * 2 },
+            .{ "sh_act", R * local_shared_inter * 2 },
             .{ "mtp_sync_ids", R * 4 },
             .{ "mtp_cat", R * 2 * H * 2 },
             .{ "mtp_res", R * H * 2 },
@@ -275,7 +297,7 @@ pub const Scratch = struct {
             .{ "argmax_part", @max(@as(usize, logits_rows) * 2048 * 8, 2048 * 8) },
             .{ "tokens", R * 4 },
             .{ "lbf11_tmp_a", lbf11_a_need },
-            .{ "lbf11_tmp_b", if (has_exl3) @as(usize, c.experts + c.latent) * H * 2 else @as(usize, c.moe_inter) * H * 2 },
+            .{ "lbf11_tmp_b", lbf11_b_need },
             .{ "exl3_x_rot", exl3_x_rot_b },
             .{ "exl3_sums", exl3_sums_b },
             .{ "exl3_xp_x_rot", exl3_xp_x_rot_b },
@@ -285,6 +307,9 @@ pub const Scratch = struct {
             .{ "exl3_bpairs", exl3_bpairs_b },
             .{ "exl3_bcount", 64 },
             .{ "lat_sum", lat_sum_b },
+            .{ "tp_send", tp_send_b },
+            .{ "tp_recv", tp_recv_b },
+            .{ "lmh_local_pairs", if (world > 1) @as(usize, logits_rows + 2) * 8 else 16 },
         };
         @setEvalBranchQuota(20000);
         const max_slab: usize = 384 * 1024 * 1024;

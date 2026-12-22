@@ -4,6 +4,9 @@ const cuda = @import("cuda");
 const config = @import("../config.zig");
 const weights = @import("weights.zig");
 const kernels = @import("kernels.zig");
+const dense_ops = @import("kernels_dense.zig").Ops;
+const tp_k = @import("kernels_tp.zig");
+const tp_mod = @import("tp.zig");
 const layer = @import("layer.zig");
 const taps_mod = @import("taps.zig");
 const State = @import("state.zig").State;
@@ -18,6 +21,7 @@ pub const ForwardOpts = struct {
     argmax_only: bool = false,
     taps: ?taps_mod.TapCtx = null,
     adaptive_topk: bool = false,
+    tp: tp_mod.TpGroup = .{},
 };
 
 pub fn encodeTarget(
@@ -31,11 +35,21 @@ pub fn encodeTarget(
     const c = &m.c;
     const H = c.hidden;
     const rows = sc.rows;
-    const x = layer.Ctx{ .c = c, .k = k, .st = st, .sc = sc, .adaptive_topk = opts.adaptive_topk };
+    const tp = opts.tp;
+    const x = layer.Ctx{ .c = c, .m = m, .k = k, .st = st, .sc = sc, .tp = tp, .adaptive_topk = opts.adaptive_topk };
     const wide_args = kernels.WideArgs{ .D = H, .rows = rows, .eps = c.norm_eps, .max_forget = c.max_forget };
     const zero3 = [3]f32{ 0, 0, 0 };
 
-    try k.embedWide(s, sc.ref("ids"), m.head.tok_emb_lo, m.head.tok_emb_hi, sc.ref("streams"), rows, H, m.head.vocab_half);
+    if (m.head.emb_sharded and tp.active()) {
+        const v_lo: u32 = if (tp.rank == 0) 0 else m.head.vocab_half;
+        const v_hi: u32 = if (tp.rank == 0) m.head.vocab_half else c.vocab;
+        const tbl = if (tp.rank == 0) m.head.tok_emb_lo else m.head.tok_emb_hi;
+        try tp_k.Ops.embedShard(&k.tp, s, sc.ref("ids"), tbl, sc.ref("x_mixer"), rows, H, v_lo, v_hi);
+        try tp.allReduceBf16(k, s, sc.ref("x_mixer"), sc.ref("tp_recv"), sc.tp_recv_bytes, rows * H);
+        try tp_k.Ops.replicateWide(&k.tp, s, sc.ref("x_mixer"), sc.ref("streams"), rows, H);
+    } else {
+        try k.embedWide(s, sc.ref("ids"), m.head.tok_emb_lo, m.head.tok_emb_hi, sc.ref("streams"), rows, H, m.head.vocab_half);
+    }
 
     const b0 = &m.blocks[0];
     const b0_has_sc = (b0.ffn == .moe);
@@ -153,18 +167,36 @@ pub fn encodeTarget(
     if (lr > 0) {
         const row0 = rows - lr;
         const h_ref = sc.ref("h_final").at(@as(usize, row0) * H * 2);
-        const da = kernels.DenseArgs{ .K = H, .N = c.vocab, .rows = lr, .x_stride = H, .y_stride = c.vocab };
-        const fused_done = if (opts.argmax_only) blk: {
-            if (lr == 1) break :blk try k.lmheadArgmaxR1(s, h_ref, m.head.lm_head_lo, m.head.lm_head_hi, null, sc.ref("argmax_part"), sc.ref("tokens"), da);
-            if (lr <= 16) break :blk try k.lmheadArgmaxMr(s, h_ref, m.head.lm_head_lo, m.head.lm_head_hi, null, sc.ref("argmax_part"), sc.ref("tokens"), da);
-            break :blk false;
-        } else false;
-        if (!fused_done) {
-            const da_lo = kernels.DenseArgs{ .K = H, .N = m.head.lm_head_lo.rows(), .rows = lr, .x_stride = H, .y_stride = c.vocab };
-            const da_hi = kernels.DenseArgs{ .K = H, .N = m.head.lm_head_hi.rows(), .rows = lr, .x_stride = H, .y_stride = c.vocab };
-            try k.dense(s, h_ref, m.head.lm_head_lo, sc.ref("logits"), true, da_lo);
-            try k.dense(s, h_ref, m.head.lm_head_hi, sc.ref("logits").at(@as(usize, m.head.lm_head_lo.rows()) * 4), true, da_hi);
-            try k.argmaxF32(s, sc.ref("logits"), sc.ref("argmax_part"), sc.ref("tokens"), lr, c.vocab);
+        if (m.head.lm_head_sharded and tp.active()) {
+            const w_loc = if (tp.rank == 0) m.head.lm_head_lo else m.head.lm_head_hi;
+            const v_loc = m.head.vocab_local;
+            const da_loc = kernels.DenseArgs{ .K = H, .N = v_loc, .rows = lr, .x_stride = H, .y_stride = v_loc };
+            const fused_done = if (opts.argmax_only)
+                try dense_ops.lmheadArgmaxLocalPairs(k, s, h_ref, w_loc, m.head.vocab_off, sc.ref("argmax_part"), sc.ref("lmh_local_pairs"), da_loc)
+            else
+                false;
+            if (fused_done) {
+                try tp.allGatherArgmaxPairs(k, s, sc.ref("lmh_local_pairs"), sc.ref("tp_recv"), sc.ref("tokens"), lr);
+            } else {
+                const local_out = if (lr == 1) sc.ref("tp_recv") else sc.ref("logits");
+                try k.dense(s, h_ref, w_loc, local_out, true, da_loc);
+                try tp.allGatherLogits(k, s, local_out, sc.ref("tp_recv"), sc.ref("logits"), lr, v_loc);
+                try k.argmaxF32(s, sc.ref("logits"), sc.ref("argmax_part"), sc.ref("tokens"), lr, c.vocab);
+            }
+        } else {
+            const da = kernels.DenseArgs{ .K = H, .N = c.vocab, .rows = lr, .x_stride = H, .y_stride = c.vocab };
+            const fused_done = if (opts.argmax_only) blk: {
+                if (lr == 1) break :blk try k.lmheadArgmaxR1(s, h_ref, m.head.lm_head_lo, m.head.lm_head_hi, null, sc.ref("argmax_part"), sc.ref("tokens"), da);
+                if (lr <= 16) break :blk try k.lmheadArgmaxMr(s, h_ref, m.head.lm_head_lo, m.head.lm_head_hi, null, sc.ref("argmax_part"), sc.ref("tokens"), da);
+                break :blk false;
+            } else false;
+            if (!fused_done) {
+                const da_lo = kernels.DenseArgs{ .K = H, .N = m.head.lm_head_lo.rows(), .rows = lr, .x_stride = H, .y_stride = c.vocab };
+                const da_hi = kernels.DenseArgs{ .K = H, .N = m.head.lm_head_hi.rows(), .rows = lr, .x_stride = H, .y_stride = c.vocab };
+                try k.dense(s, h_ref, m.head.lm_head_lo, sc.ref("logits"), true, da_lo);
+                try k.dense(s, h_ref, m.head.lm_head_hi, sc.ref("logits").at(@as(usize, m.head.lm_head_lo.rows()) * 4), true, da_hi);
+                try k.argmaxF32(s, sc.ref("logits"), sc.ref("argmax_part"), sc.ref("tokens"), lr, c.vocab);
+            }
         }
     }
 }
@@ -182,15 +214,25 @@ pub fn encodeMtpEx(
     out_tok_ref: ?Ref,
     rows: u32,
     max_pos: u32,
+    tp: tp_mod.TpGroup,
 ) !void {
     const c = &m.c;
     const H = c.hidden;
     const mtp = &m.mtp.?;
-    const x = layer.Ctx{ .c = c, .k = k, .st = st, .sc = sc };
+    const x = layer.Ctx{ .c = c, .m = m, .k = k, .st = st, .sc = sc, .tp = tp };
     const norm_args = kernels.NormArgs{ .D = H, .x_stride = H, .y_stride = H, .eps = c.norm_eps };
     const wide_args = kernels.WideArgs{ .D = H, .rows = rows, .eps = c.norm_eps, .max_forget = 0.0 };
 
-    try k.mtpPrep(s, ids_ref, m.head.tok_emb_lo, m.head.tok_emb_hi, h_in_ref, mtp.norm_e, mtp.norm_h, sc.ref("mtp_cat"), rows, norm_args, m.head.vocab_half);
+    if (m.head.emb_sharded and tp.active()) {
+        const v_lo: u32 = if (tp.rank == 0) 0 else m.head.vocab_half;
+        const v_hi: u32 = if (tp.rank == 0) m.head.vocab_half else c.vocab;
+        const tbl = if (tp.rank == 0) m.head.tok_emb_lo else m.head.tok_emb_hi;
+        try tp_k.Ops.embedShard(&k.tp, s, ids_ref, tbl, sc.ref("x_mixer"), rows, H, v_lo, v_hi);
+        try tp.allReduceBf16(k, s, sc.ref("x_mixer"), sc.ref("tp_recv"), sc.tp_recv_bytes, rows * H);
+        try tp_k.Ops.mtpPrepEmb(&k.tp, s, sc.ref("x_mixer"), h_in_ref, mtp.norm_e, mtp.norm_h, sc.ref("mtp_cat"), rows, norm_args);
+    } else {
+        try k.mtpPrep(s, ids_ref, m.head.tok_emb_lo, m.head.tok_emb_hi, h_in_ref, mtp.norm_e, mtp.norm_h, sc.ref("mtp_cat"), rows, norm_args, m.head.vocab_half);
+    }
     try k.denseMat(s, sc.ref("mtp_cat"), mtp.linear, sc.ref("mtp_res"), sc.ref("lbf11_tmp_a"), false, .{
         .K = 2 * H,
         .N = H,
@@ -252,6 +294,7 @@ pub fn encodeFusedMtpVerifyEx(
     sync_rows: u32,
     draft_depth: u32,
     mtp_pos: u32,
+    tp: tp_mod.TpGroup,
 ) !void {
     const H: usize = m.c.hidden;
     const row_sz = @sizeOf(kernels.DsaRow);
@@ -272,6 +315,7 @@ pub fn encodeFusedMtpVerifyEx(
             sc.ref("ids").at(4),
             sync_rows,
             mtp_pos + sync_rows - 1,
+            tp,
         );
         cur_h = sc.ref("mtp_h_out").at(@as(usize, sync_rows - 1) * H * 2);
         mrow_idx = sync_rows;
@@ -296,12 +340,13 @@ pub fn encodeFusedMtpVerifyEx(
             sc.ref("ids").at(@as(usize, step_i + 1) * 4),
             1,
             d_pos,
+            tp,
         );
         cur_h = out_h;
         mrow_idx += 1;
     }
 
-    try encodeTarget(m, k, st, sc, s, .{ .logits_rows = draft_depth + 1, .argmax_only = true });
+    try encodeTarget(m, k, st, sc, s, .{ .logits_rows = draft_depth + 1, .argmax_only = true, .tp = tp });
 }
 
 pub fn encodeMtpTop4(
@@ -313,6 +358,7 @@ pub fn encodeMtpTop4(
     rows: u32,
     max_pos: u32,
     absorb_h_final: bool,
+    tp: tp_mod.TpGroup,
 ) !void {
     const H: usize = m.c.hidden;
     const h_in = if (absorb_h_final) sc.ref("h_final") else sc.ref("mtp_h_in");
@@ -329,6 +375,7 @@ pub fn encodeMtpTop4(
         null,
         rows,
         max_pos,
+        tp,
     );
     const dh_full = m.head.draft_lm_head.?;
     const dv: u32 = if (sc.draft_vocab > 0 and sc.draft_vocab <= dh_full.rows()) sc.draft_vocab else dh_full.rows();

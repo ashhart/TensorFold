@@ -8,6 +8,7 @@ const dense_ops = @import("kernels_dense.zig").Ops;
 const seq_ops = @import("kernels_seq.zig").Ops;
 const df2_k = @import("dflash2_kernels.zig");
 const exl3_k = @import("kernels_exl3.zig");
+const tp_k = @import("kernels_tp.zig");
 
 const Driver = cuda.Driver;
 const Stream = cuda.Stream;
@@ -54,10 +55,11 @@ fn loadAlignedModule(gpa: std.mem.Allocator, d: *const Driver, raw: []const u8) 
 
 pub const Kernels = struct {
     gpa: std.mem.Allocator,
-    mods: [16]Module,
+    mods: [17]Module,
     cublas: ?*cublas_mod.Cublas = null,
     df2: df2_k.Funcs,
     exl3_loaded: ?exl3_k.Loaded = null,
+    tp: tp_k.Funcs,
 
     embed_wide: Function,
     embed_one: Function,
@@ -152,8 +154,9 @@ pub const Kernels = struct {
             @embedFile("nemochonk_fatbin_lbf11_gemv"),
             @embedFile("nemochonk_fatbin_lbf11_sk"),
             @embedFile("nemochonk_fatbin_dflash2"),
+            @embedFile("nemochonk_fatbin_tp"),
         };
-        var mods: [16]Module = undefined;
+        var mods: [17]Module = undefined;
         var loaded: usize = 0;
         errdefer for (mods[0..loaded]) |*m| m.unload();
         for (blobs, 0..) |b, i| {
@@ -192,6 +195,7 @@ pub const Kernels = struct {
             .mods = mods,
             .cublas = cb_ptr,
             .df2 = try df2_k.Funcs.load(m_df2, m_route),
+            .tp = try tp_k.Funcs.load(mods[16]),
             .embed_wide = try m_wide.function("nc_embed_wide"),
             .embed_one = try m_wide.function("nc_embed_one"),
             .wide_read_norm = try m_wide.function("nc_wide_read_norm"),
@@ -409,64 +413,19 @@ pub const Kernels = struct {
     }
 
     pub fn wideWrite(k: *const Kernels, s: Stream, streams: Ref, upd: Ref, extra: ?Ref, wl: Ref, rt: Ref, wa: WideArgs) !void {
-        var a = wa;
-        a.has_extra = @intFromBool(extra != null);
-        var args = Args{};
-        args.add(streams.ptr);
-        args.add(upd.ptr);
-        args.add(if (extra) |x| x.ptr else upd.ptr);
-        args.add(wl.ptr);
-        args.add(rt.ptr);
-        args.add(a);
-        try launch(k.wide_write, .{ .grid = .{ .x = (a.D + 255) / 256, .y = a.rows }, .block = .{ .x = 256 } }, s, &args);
+        return seq_ops.wideWrite(k, s, streams, upd, extra, wl, rt, wa);
     }
-
     pub fn addRmsNorm(k: *const Kernels, s: Stream, res: Ref, upd: Ref, extra: ?Ref, w: Ref, y: Ref, wa: WideArgs) !void {
-        var a = wa;
-        a.has_extra = @intFromBool(extra != null);
-        var args = Args{};
-        args.add(res.ptr);
-        args.add(upd.ptr);
-        args.add(if (extra) |x| x.ptr else upd.ptr);
-        args.add(w.ptr);
-        args.add(y.ptr);
-        args.add(a);
-        try launch(k.add_rms_norm, .{ .grid = .{ .x = a.rows }, .block = .{ .x = 256 } }, s, &args);
+        return seq_ops.addRmsNorm(k, s, res, upd, extra, w, y, wa);
     }
-
     pub fn layerNorm(k: *const Kernels, s: Stream, x: Ref, w: Ref, b: Ref, y: Ref, rows: u32, na: NormArgs) !void {
-        var args = Args{};
-        args.add(x.ptr);
-        args.add(w.ptr);
-        args.add(b.ptr);
-        args.add(y.ptr);
-        args.add(na);
-        try launch(k.layer_norm, .{ .grid = .{ .x = rows }, .block = .{ .x = 256 } }, s, &args);
+        return seq_ops.layerNorm(k, s, x, w, b, y, rows, na);
     }
-
     pub fn mtpPrep(k: *const Kernels, s: Stream, ids: Ref, tok_emb_lo: Ref, tok_emb_hi: Ref, h_in: Ref, ne: Ref, nh: Ref, cat: Ref, rows: u32, na: NormArgs, half_v: u32) !void {
-        var args = Args{};
-        args.add(ids.ptr);
-        args.add(tok_emb_lo.ptr);
-        args.add(tok_emb_hi.ptr);
-        args.add(h_in.ptr);
-        args.add(ne.ptr);
-        args.add(nh.ptr);
-        args.add(cat.ptr);
-        args.add(na);
-        args.add(half_v);
-        try launch(k.mtp_prep, .{ .grid = .{ .x = rows }, .block = .{ .x = 256 } }, s, &args);
+        return seq_ops.mtpPrep(k, s, ids, tok_emb_lo, tok_emb_hi, h_in, ne, nh, cat, rows, na, half_v);
     }
-
     pub fn dualRmsNorm(k: *const Kernels, s: Stream, x: Ref, w1: Ref, y1: Ref, w2: Ref, y2: Ref, rows: u32, na: NormArgs) !void {
-        var args = Args{};
-        args.add(x.ptr);
-        args.add(w1.ptr);
-        args.add(y1.ptr);
-        args.add(w2.ptr);
-        args.add(y2.ptr);
-        args.add(na);
-        try launch(k.dual_rms_norm, .{ .grid = .{ .x = rows }, .block = .{ .x = 256 } }, s, &args);
+        return seq_ops.dualRmsNorm(k, s, x, w1, y1, w2, y2, rows, na);
     }
 
     pub fn routeTopk(k: *const Kernels, s: Stream, logits: Ref, bias: Ref, tids: Ref, tw: Ref, rows: u32, ra: RouteArgs) !void {

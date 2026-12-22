@@ -112,19 +112,21 @@ extern "C" __global__ void __launch_bounds__(512) nc_gdp_state(
 }
 
 
-// Grid: (6, rows, 1), Block: (128, 1, 1) -> 4 heads/block (4x fewer blocks, 0-ULP identical!).
+// Grid: ((h_num + 3) / 4, rows, 1), Block: (128, 1, 1) -> 4 heads/block.
 extern "C" __global__ void __launch_bounds__(128) nc_gdp_onorm(
     const float* __restrict__ gdp_u,
     const __nv_bfloat16* __restrict__ o_norm,
     __nv_bfloat16* __restrict__ y,
-    float eps) {
+    float eps,
+    uint32_t h_num) {
   const uint32_t sg = threadIdx.x >> 5, lane = threadIdx.x & 31u;
   const uint32_t h = blockIdx.x * 4u + sg, row = blockIdx.y;
-  const float* ur = gdp_u + static_cast<uint64_t>(row) * (H_NUM * DV) + h * DV;
+  if (h >= h_num) return;
+  const float* ur = gdp_u + static_cast<uint64_t>(row) * (h_num * DV) + h * DV;
   const float u0 = __ldg(ur + lane), u1 = __ldg(ur + 32u + lane);
   const float tot = nc_warp_sum(fmaf(u0, u0, u1 * u1));
   const float rstd = rsqrtf(tot / static_cast<float>(DV) + eps);
-  __nv_bfloat16* yr = y + static_cast<uint64_t>(row) * (H_NUM * DV) + h * DV;
+  __nv_bfloat16* yr = y + static_cast<uint64_t>(row) * (h_num * DV) + h * DV;
   yr[lane] = __float2bfloat16(u0 * rstd * __bfloat162float(__ldg(o_norm + h * DV + lane)));
   yr[32u + lane] = __float2bfloat16(u1 * rstd * __bfloat162float(__ldg(o_norm + h * DV + 32u + lane)));
 }

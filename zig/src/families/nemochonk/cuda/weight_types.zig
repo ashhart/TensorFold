@@ -15,7 +15,18 @@ const DenseWeight = kernels.DenseWeight;
 pub const LoadOptions = struct {
     load_mtp: bool = true,
     build_shortlist: bool = false,
+    rank: u32 = 0,
+    world: u32 = 1,
 };
+
+pub fn sliceAxis0(loc: TensorLoc, row0: u32, n_rows: u32) TensorLoc {
+    const row_bytes: usize = loc.bytes / loc.shape[0];
+    var out = loc;
+    out.offset += @as(u64, row0) * row_bytes;
+    out.bytes = @as(usize, n_rows) * row_bytes;
+    out.shape[0] = n_rows;
+    return out;
+}
 
 pub const WideConn = struct {
     read_logit: Ref,
@@ -158,6 +169,10 @@ pub const Head = struct {
     tok_emb_lo: Ref,
     tok_emb_hi: Ref,
     vocab_half: u32,
+    emb_sharded: bool = false,
+    lm_head_sharded: bool = false,
+    vocab_off: u32 = 0,
+    vocab_local: u32 = 0,
     read_logit: Ref,
     read_sc: [3]f32 = .{ 0, 0, 0 },
     norm: Ref,
@@ -235,6 +250,8 @@ pub const PackJob = struct {
     n_items: u8 = 0,
     N: u32,
     K: u32,
+    col_off: u32 = 0,
+    col_full: u32 = 0,
     dst: *DenseWeight,
 
     pub fn lessThan(_: void, a: PackJob, b: PackJob) bool {

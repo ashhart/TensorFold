@@ -4,6 +4,7 @@ const cuda = @import("cuda");
 const weights = @import("weights.zig");
 const kernels = @import("kernels.zig");
 const forward = @import("forward.zig");
+const tp_mod = @import("tp.zig");
 const State = @import("state.zig").State;
 const Scratch = @import("round.zig").Scratch;
 
@@ -136,6 +137,7 @@ pub fn absorbAndDraftTree(
     mtp_start: u32,
     cfg: TreeConfig,
     graphs: *forward.GraphCache,
+    tp: tp_mod.TpGroup,
 ) !TreePlan {
     var plan = TreePlan{};
     const sync_rows: u32 = @intCast(sync_ids.len);
@@ -153,7 +155,7 @@ pub fn absorbAndDraftTree(
     const mr = sc.h_mtp_mrows.slice(kernels.DsaRow)[0..sync_rows];
     for (0..sync_rows) |i| mr[i] = .{ .slot = slot, .pos = mtp_start + @as(u32, @intCast(i)) };
     try sc.uploadMtpMeta(sync_ids[0..sync_rows], mr, s);
-    try graphs.runMtpTop4(m, k, st, sc, s, sync_rows, mtp_root, true);
+    try graphs.runMtpTop4(m, k, st, sc, s, sync_rows, mtp_root, true, tp);
     try d.check(d.api.cuMemcpyDtoDAsync_v2(
         sc.mtp_h_pool.ptr,
         sc.mtp_h_out.ptr + @as(usize, sync_rows - 1) * h_bytes,
@@ -220,7 +222,7 @@ pub fn absorbAndDraftTree(
         }
 
         try sc.uploadMtpMeta(exp_ids[0..expand_n], exp_mr[0..expand_n], s);
-        try graphs.runMtpTop4(m, k, st, sc, s, expand_n, mtp_base + next_kv_slot - 1, false);
+        try graphs.runMtpTop4(m, k, st, sc, s, expand_n, mtp_base + next_kv_slot - 1, false, tp);
         for (0..expand_n) |i| {
             try d.check(d.api.cuMemcpyDtoDAsync_v2(
                 sc.mtp_h_pool.ptr + @as(usize, exp_h_out[i]) * h_bytes,
@@ -339,6 +341,7 @@ pub fn runDraftSlot(
     depth: u32,
     use_tree: bool,
     graphs: *forward.GraphCache,
+    tp: tp_mod.TpGroup,
 ) !void {
     const sync_rows: u32 = @intCast(sync_ids.len);
     if (mtp_start + sync_rows + depth > st.limits.max_ctx) {
@@ -349,7 +352,7 @@ pub fn runDraftSlot(
     if (use_tree and depth >= 2 and m.head.draft_lm_head != null) {
         const plan = try absorbAndDraftTree(m, k, st, sc, s, slot, sync_ids, mtp_start, .{
             .max_nodes = @min(depth, 7),
-        }, graphs);
+        }, graphs, tp);
         rec.mtp_pos = mtp_start + sync_rows;
         rec.held_count = plan.len;
         rec.held_is_tree = (plan.len > 1);
@@ -363,7 +366,7 @@ pub fn runDraftSlot(
     for (0..sync_rows) |j| mr[j] = .{ .slot = slot, .pos = mtp_start + @as(u32, @intCast(j)) };
     for (0..extra_steps) |j| mr[sync_rows + j] = .{ .slot = slot, .pos = mtp_start + sync_rows + @as(u32, @intCast(j)) };
     try sc.uploadMtpMeta(sync_ids, mr, s);
-    try graphs.runDraftChain(m, k, st, sc, s, sync_rows, depth, mtp_start);
+    try graphs.runDraftChain(m, k, st, sc, s, sync_rows, depth, mtp_start, tp);
 
     if (depth > 0) {
         const dst = sc.h_ids.slice(u32)[1 .. depth + 1];
