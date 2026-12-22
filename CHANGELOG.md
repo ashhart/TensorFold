@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Core/Tests: retry `Credits.obtain` demand-lock acquisition within the wait window and harden `cache_elastic_host_test` against scheduler-contention flakes.
+
 - Picture decode: move decoded RGB buffers directly into Rgb on identity pixel maps via finishOwned (#10965).
 
 - Cleanup: remove 20 unreferenced dead legacy Python and shell scripts from `tools/zig/` and `tools/lfm3/` (`-2,624` lines).
