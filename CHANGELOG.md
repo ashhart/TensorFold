@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Load Flash Next CUDA block-FP8 mixer and shared-expert projections onto the fp8g lane (BadAd84) (#10852)
+
 - Release checks: fail closed on malformed, aliased, or non-regular Mach-O sections and commands in `release_paths.zig`.
 
 - Tests: synchronize reader startup and final snapshot validation in `oecp_test.zig` to eliminate CI scheduler-contention flakes.
