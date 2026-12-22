@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- server(recipient_reply): unwrap doubled tool names and parse inline ATEM blocks in answer messages (#11109). Thanks to @davidkinnes.
+
 - Vulkan Day-0 engine: fail closed with `error.UnsupportedDay0Model` on missing GDN states, pipelines, linear slots, or unmapped argmax pointers in `engines/vulkan_tf/src/day0_forward.zig`, with host regression tests.
 
 - Security: harden cluster TCP loopback auth and per-peer accept handling, Engram manifest no-follow path checks, pull size/piece/HTTPS-downgrade/range/digest guards, keyed /health redaction, JSON digit and GIF/BMP/TIFF pixel limits, MCP teardown thread joins, router capability model rewrites, and Kimi/drafter bounds (#11193)
