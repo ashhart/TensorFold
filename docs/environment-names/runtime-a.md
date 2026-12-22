@@ -114,6 +114,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_FLASHNEXT_PDL` | release, tool, test | other |
 | `TF_FLASHNEXT_PENALTIES` | release, tool, test | other |
 | `TF_FLASHNEXT_PLE_IO` | release, tool, test | other |
+| `TF_FLASHNEXT_PLE_NF4` | release, tool, test | writes |
 | `TF_FLASHNEXT_PREFILL_MTP_LEAN` | release, tool, test | other |
 | `TF_FLASHNEXT_PROFILE` | release, tool, test | logs |
 | `TF_FLASHNEXT_PROMPT` | release, tool, test | other |
