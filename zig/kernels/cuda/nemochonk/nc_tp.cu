@@ -16,7 +16,7 @@ extern "C" __global__ void __launch_bounds__(128) nc_put_words(
     uint32_t n,
     NcPutWords words) {
   const uint32_t i = threadIdx.x;
-  if (i < n) dst[i] = words.w[i];
+  if (i < n && i < 96u) dst[i] = words.w[i];
 }
 
 // Vocab-sharded embedding lookup for TP=2: writes table[(tok - v_lo)*D] if tok in [v_lo, v_hi), else 0.
@@ -121,7 +121,7 @@ extern "C" __global__ void __launch_bounds__(256) nc_reduce_add_bf16(
     uint32_t n,
     uint32_t world) {
   const uint32_t idx = (blockIdx.x * 256u + threadIdx.x) * 4u;
-  if (idx + 3u < n) {
+  if (((n & 3u) == 0u) && (idx + 3u < n)) {
     float4 acc = nc_bf16x4(__ldg(reinterpret_cast<const uint2*>(gathered + idx)));
     for (uint32_t r = 1u; r < world; ++r) {
       const float4 v = nc_bf16x4(__ldg(reinterpret_cast<const uint2*>(gathered + static_cast<uint64_t>(r) * n + idx)));
@@ -262,10 +262,9 @@ extern "C" __global__ void __launch_bounds__(32) nc_argmax_pairs_reduce(
     uint32_t world) {
   const uint32_t r = threadIdx.x;
   if (r >= rows) return;
-  const uint2 b = gathered[r];
-  float bv = __uint_as_float(b.x);
-  uint32_t bi = b.y;
-  for (uint32_t w = 1u; w < world; ++w) {
+  float bv = -INFINITY;
+  uint32_t bi = 0xFFFFFFFFu;
+  for (uint32_t w = 0u; w < world; ++w) {
     const uint2 p = gathered[static_cast<uint64_t>(w) * pair_stride + r];
     const float v = __uint_as_float(p.x);
     if (v > bv || (v == bv && p.y < bi)) {
