@@ -26,8 +26,8 @@ pub const records = [_]R{
     rec("nc_exl3_dense", "nc_exl3_k3_small_m4", 128),
     rec("nc_exl3_dense", "nc_exl3_k3_small_m8", 128),
     rec("nc_exl3_dense", "nc_exl3_k3_small", 128),
-    rec("nc_exl3_dense", "nc_exl3_k4_deq_f16", 128),
-    rec("nc_exl3_dense", "nc_exl3_k3_deq_f16", 128),
+    rec("nc_exl3_dense", "nc_exl3_k4_p64", 256),
+    rec("nc_exl3_dense", "nc_exl3_k3_p64", 256),
     // nc_exl3_moe_dec
     rec("nc_exl3_moe_dec", "nc_xp_exl3_bucket", 256),
     rec("nc_exl3_moe_dec", "nc_xp_exl3_gather_x", 128),

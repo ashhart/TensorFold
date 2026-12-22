@@ -1,4 +1,4 @@
-//! CUDA launch helpers and dynamic cuBLAS FP16->FP32 wrapper for NemoChonk EXL3 kernel contracts.
+//! CUDA launch helpers for NemoChonk EXL3 dense and pruned MoE kernel contracts.
 const std = @import("std");
 const cuda = @import("cuda");
 const ref = @import("contract_nemochonk_exl3_ref.zig");
@@ -35,8 +35,8 @@ pub const Fns = struct {
     rot_in: cuda.Function,
     rot_out: cuda.Function,
     relu2_rot: cuda.Function,
-    k4_deq: cuda.Function,
-    k3_deq: cuda.Function,
+    k4_p64: cuda.Function,
+    k3_p64: cuda.Function,
     k4_m4: cuda.Function,
     k4_m8: cuda.Function,
     k4_m16: cuda.Function,
@@ -71,8 +71,8 @@ pub const Fns = struct {
             .rot_in = try m0.function("nc_exl3_rot_in"),
             .rot_out = try m0.function("nc_exl3_rot_out"),
             .relu2_rot = try m0.function("nc_exl3_rot_out_relu2_rot_in"),
-            .k4_deq = try m0.function("nc_exl3_k4_deq_f16"),
-            .k3_deq = try m0.function("nc_exl3_k3_deq_f16"),
+            .k4_p64 = try m0.function("nc_exl3_k4_p64"),
+            .k3_p64 = try m0.function("nc_exl3_k3_p64"),
             .k4_m4 = try m0.function("nc_exl3_k4_small_m4"),
             .k4_m8 = try m0.function("nc_exl3_k4_small_m8"),
             .k4_m16 = try m0.function("nc_exl3_k4_small"),
@@ -105,121 +105,6 @@ pub const Fns = struct {
     }
 };
 
-const dl = struct {
-    extern "c" fn dlopen(path: [*:0]const u8, flags: c_int) ?*anyopaque;
-    extern "c" fn dlsym(handle: *anyopaque, symbol: [*:0]const u8) ?*anyopaque;
-    extern "c" fn dlclose(handle: *anyopaque) c_int;
-};
-
-pub const Cublas = struct {
-    const Handle = *anyopaque;
-    const FnCreate = *const fn (*?Handle) callconv(.c) c_int;
-    const FnDestroy = *const fn (Handle) callconv(.c) c_int;
-    const FnSetStream = *const fn (Handle, cuda.abi.Stream) callconv(.c) c_int;
-    const FnSetAtomics = *const fn (Handle, c_int) callconv(.c) c_int;
-    const FnGemmEx = *const fn (
-        Handle,
-        c_int,
-        c_int,
-        c_int,
-        c_int,
-        c_int,
-        *const f32,
-        ?*const anyopaque,
-        c_int,
-        c_int,
-        ?*const anyopaque,
-        c_int,
-        c_int,
-        *const f32,
-        ?*anyopaque,
-        c_int,
-        c_int,
-        c_int,
-        c_int,
-    ) callconv(.c) c_int;
-
-    lib: *anyopaque,
-    handle: Handle,
-    fn_destroy: FnDestroy,
-    fn_set_stream: FnSetStream,
-    fn_gemm_ex: FnGemmEx,
-
-    pub fn open() ?Cublas {
-        const names = [_][*:0]const u8{
-            "libcublas.so.13",
-            "/usr/local/cuda/lib64/libcublas.so.13",
-            "libcublas.so.12",
-            "libcublas.so",
-        };
-        var so_opt: ?*anyopaque = null;
-        for (names) |nm| if (dl.dlopen(nm, 1)) |h| {
-            so_opt = h;
-            break;
-        };
-        const so = so_opt orelse return null;
-        const create: FnCreate = @ptrCast(@alignCast(dl.dlsym(so, "cublasCreate_v2") orelse {
-            _ = dl.dlclose(so);
-            return null;
-        }));
-        const destroy: FnDestroy = @ptrCast(@alignCast(dl.dlsym(so, "cublasDestroy_v2") orelse {
-            _ = dl.dlclose(so);
-            return null;
-        }));
-        const set_s: FnSetStream = @ptrCast(@alignCast(dl.dlsym(so, "cublasSetStream_v2") orelse {
-            _ = dl.dlclose(so);
-            return null;
-        }));
-        const gemm: FnGemmEx = @ptrCast(@alignCast(dl.dlsym(so, "cublasGemmEx") orelse {
-            _ = dl.dlclose(so);
-            return null;
-        }));
-        var h: ?Handle = null;
-        if (create(&h) != 0 or h == null) {
-            _ = dl.dlclose(so);
-            return null;
-        }
-        if (dl.dlsym(so, "cublasSetAtomicsMode")) |sym| {
-            const set_a: FnSetAtomics = @ptrCast(@alignCast(sym));
-            _ = set_a(h.?, 0);
-        }
-        return .{ .lib = so, .handle = h.?, .fn_destroy = destroy, .fn_set_stream = set_s, .fn_gemm_ex = gemm };
-    }
-
-    pub fn close(cb: *Cublas) void {
-        _ = cb.fn_destroy(cb.handle);
-        _ = dl.dlclose(cb.lib);
-    }
-
-    pub fn gemmF16ToF32(cb: *const Cublas, s: cuda.Stream, x_ptr: u64, w_ptr: u64, y_ptr: u64, rows: u32, n: u32, k: u32) !void {
-        if (cb.fn_set_stream(cb.handle, s.handle) != 0) return error.CublasSetStreamFailed;
-        const alpha: f32 = 1.0;
-        const beta: f32 = 0.0;
-        const rc = cb.fn_gemm_ex(
-            cb.handle,
-            1, // CUBLAS_OP_T
-            0, // CUBLAS_OP_N
-            @intCast(n),
-            @intCast(rows),
-            @intCast(k),
-            &alpha,
-            @ptrFromInt(w_ptr),
-            2, // CUDA_R_16F
-            @intCast(k),
-            @ptrFromInt(x_ptr),
-            2, // CUDA_R_16F
-            @intCast(k),
-            &beta,
-            @ptrFromInt(y_ptr),
-            0, // CUDA_R_32F
-            @intCast(n),
-            68, // CUBLAS_COMPUTE_32F
-            99, // CUBLAS_GEMM_DEFAULT_TENSOR_OP
-        );
-        if (rc != 0) return error.CublasGemmFailed;
-    }
-};
-
 pub fn launchRotIn(f: *const Fns, s: cuda.Stream, x: u64, suh: u64, x_rot: u64, rows: u32, k: u32) !void {
     var a: cuda.Args = .{};
     for ([_]u64{ x, suh, x_rot }) |p| a.add(p);
@@ -246,33 +131,33 @@ pub fn launchSmall(f: *const Fns, s: cuda.Stream, bits: u8, x_rot: u64, trellis:
     try cuda.launch.launch(fk, .{ .grid = .{ .x = n >> 5, .y = 1, .z = grid_z }, .block = .{ .x = 128 } }, s, &a);
 }
 
-pub fn launchDeq(f: *const Fns, s: cuda.Stream, bits: u8, trellis: u64, deq_w: u64, n: u32, k: u32) !void {
+pub fn launchP64(f: *const Fns, s: cuda.Stream, bits: u8, x_rot: u64, trellis: u64, sums: u64, rows: u32, n: u32, k: u32, splits: u32) !void {
     const tile_b: u64 = if (bits == 3) 96 else 128;
     var a: cuda.Args = .{};
-    for ([_]u64{ trellis, deq_w }) |p| a.add(p);
-    a.add(DenseArgs{ .rows = 0, .n = n, .k = k, .splits = 1, .ks = (n / 16) * tile_b, .ns = tile_b });
-    const fk = if (bits == 3) f.k3_deq else f.k4_deq;
-    try cuda.launch.launch(fk, .{ .grid = .{ .x = n >> 4, .y = ((k >> 4) + 3) / 4 }, .block = .{ .x = 128 } }, s, &a);
+    for ([_]u64{ x_rot, trellis, sums }) |p| a.add(p);
+    a.add(DenseArgs{ .rows = rows, .n = n, .k = k, .splits = splits, .ks = (n / 16) * tile_b, .ns = tile_b });
+    const fk = if (bits == 3) f.k3_p64 else f.k4_p64;
+    try cuda.launch.launch(fk, .{ .grid = .{ .x = n >> 7, .y = (rows + 63) / 64, .z = splits }, .block = .{ .x = 256 } }, s, &a);
 }
 
-pub fn launchDenseCublas(f: *const Fns, cb: *const Cublas, s: cuda.Stream, bits: u8, d_in: [6]u64, d_scr: [10]u64, d_out: u64, rows: u32, n: u32, k: u32, drop_tail: bool) !void {
+pub fn launchDenseP64(f: *const Fns, s: cuda.Stream, bits: u8, d_in: [6]u64, d_scr: [10]u64, d_out: u64, rows: u32, n: u32, k: u32, drop_tail: bool) !void {
+    const splits = ref.chooseSplits(n, k);
+    const strip = prefill_f32_strip / splits;
     try launchRotIn(f, s, d_in[0], d_in[1], d_scr[0], rows, k);
-    try launchDeq(f, s, bits, d_in[3], d_scr[1], n, k);
     var r0: u32 = 0;
     while (r0 < rows) {
-        const chunk = @min(prefill_f32_strip, rows - r0);
-        const m_pad: u32 = (chunk + 7) & ~@as(u32, 7);
+        const chunk = @min(strip, rows - r0);
         const x_ptr = d_scr[0] + @as(u64, r0) * k * 2;
-        try cb.gemmF16ToF32(s, x_ptr, d_scr[1], d_scr[2], m_pad, n, k);
+        try launchP64(f, s, bits, x_ptr, d_in[3], d_scr[2], chunk, n, k, splits);
         const emit = if (drop_tail and chunk >= 8) (chunk & ~@as(u32, 7)) else chunk;
-        try launchRotOut(f, s, d_scr[2], d_in[2], d_out + @as(u64, r0) * n * 2, emit, n, 1);
+        try launchRotOut(f, s, d_scr[2], d_in[2], d_out + @as(u64, r0) * n * 2, emit, n, splits);
         r0 += chunk;
     }
 }
 
-pub fn launchDenseDispatch(f: *const Fns, cb: *const Cublas, s: cuda.Stream, bits: u8, d_in: [6]u64, d_scr: [10]u64, d_out: u64, rows: u32, n: u32, k: u32) !void {
+pub fn launchDenseDispatch(f: *const Fns, s: cuda.Stream, bits: u8, d_in: [6]u64, d_scr: [10]u64, d_out: u64, rows: u32, n: u32, k: u32) !void {
     if (rows > 48) {
-        try launchDenseCublas(f, cb, s, bits, d_in, d_scr, d_out, rows, n, k, false);
+        try launchDenseP64(f, s, bits, d_in, d_scr, d_out, rows, n, k, false);
         return;
     }
     try launchRotIn(f, s, d_in[0], d_in[1], d_scr[0], rows, k);

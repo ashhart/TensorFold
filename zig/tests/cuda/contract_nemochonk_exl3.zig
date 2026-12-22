@@ -9,7 +9,6 @@ const ops = @import("contract_nemochonk_exl3_ops.zig");
 
 const c = core.contract.spec;
 const g = core.contract.gates;
-const fmt = core.exl3_format;
 
 const Entry = ref.Entry;
 const entries = ref.entries;
@@ -23,7 +22,6 @@ const Case = struct {
     rig: rig_.Rig,
     entry: Entry,
     fns: *const ops.Fns,
-    cublas: *const ?ops.Cublas,
     shape: c.Shape = undefined,
     x_bf16: []u16 = &.{},
     x_f16: []f16 = &.{},
@@ -88,33 +86,12 @@ const Case = struct {
     }
 
     const vt = g.hooks(Case);
-    const vt_deq = blk: {
-        var v = g.hooks(Case);
-        v.check = checkDeq;
-        break :blk v;
-    };
-
-    fn checkDeq(ctx: *anyopaque, at: g.Gate) !?[]const u8 {
-        const self: *Case = @ptrCast(@alignCast(ctx));
-        const n = self.shape.n;
-        const k = self.shape.k;
-        const wq = try self.rig.gpu.gpa.alloc(f16, k * n);
-        defer self.rig.gpu.gpa.free(wq);
-        fmt.unpack(ref.widthOf(self.entry.bits), .mcg, self.trellis, k / 16, n / 16, wq);
-        const out = try self.rig.outputBytes();
-        for (0..n) |ni| for (0..k) |ki| {
-            const got = c.read(.f16, out, ni * k + ki);
-            const want: f64 = @floatCast(wq[ki * n + ni]);
-            if (!std.math.isFinite(got) or got != want) return if (at == .nonfinite) "nonfinite or mismatched codebook value" else "decoded value differs from scalar mcg codebook";
-        };
-        return null;
-    }
 
     fn kernel(self: *Case) g.Kernel {
         return .{
             .spec = specOf(self.entry),
             .ctx = self,
-            .vt = if (self.entry.kind == .deq) &vt_deq else &vt,
+            .vt = &vt,
             .control = if (self.entry.ctl != .none) .shapes else null,
         };
     }
@@ -123,8 +100,7 @@ const Case = struct {
         return switch (self.entry.kind) {
             .rot_in, .moe_dec, .moe_pre => self.shape.rows * self.shape.k,
             .rot_out, .relu2_rot, .dense_pre, .dense_dispatch, .rms_norm => self.shape.rows * self.shape.n,
-            .small => self.splits * self.shape.rows * self.shape.n,
-            .deq => self.shape.n * self.shape.k,
+            .small, .p64 => self.splits * self.shape.rows * self.shape.n,
         };
     }
 
@@ -132,7 +108,7 @@ const Case = struct {
         switch (self.entry.kind) {
             .rot_in => if (shape.rows == 0 or shape.k == 0 or shape.k % 128 != 0) return false,
             .rot_out, .relu2_rot => if (shape.rows == 0 or shape.n == 0 or shape.n % 128 != 0) return false,
-            .deq => if (shape.n == 0 or shape.k == 0 or shape.n % 128 != 0 or shape.k % 128 != 0) return false,
+            .p64 => if (shape.rows == 0 or shape.n == 0 or shape.k == 0 or shape.n % 128 != 0 or shape.k % 128 != 0) return false,
             .small => if (shape.rows == 0 or shape.rows > 16 or shape.n == 0 or shape.k == 0 or shape.n % 128 != 0 or shape.k % 128 != 0) return false,
             .dense_pre, .dense_dispatch => if (shape.rows == 0 or shape.n == 0 or shape.k == 0 or shape.n % 128 != 0 or shape.k % 128 != 0) return false,
             .moe_dec => if (shape.rows == 0 or shape.rows > 16 or shape.k == 0 or shape.k % 128 != 0) return false,
@@ -200,13 +176,7 @@ const Case = struct {
                 self.d_in[2] = try self.rig.input(std.mem.sliceAsBytes(self.suh));
                 self.d_out = try self.rig.output(slice_len * 2);
             },
-            .deq => {
-                self.trellis = try a.alloc(i16, (shape.k / 16) * (shape.n / 16) * tile_i16);
-                rng.bytes(std.mem.sliceAsBytes(self.trellis));
-                self.d_in[0] = try self.rig.input(std.mem.sliceAsBytes(self.trellis));
-                self.d_out = try self.rig.output(shape.n * shape.k * 2);
-            },
-            .small => {
+            .small, .p64 => {
                 self.splits = ref.chooseSplits(shape.n, shape.k);
                 self.x_f16 = try a.alloc(f16, shape.rows * shape.k);
                 self.trellis = try a.alloc(i16, (shape.k / 16) * (shape.n / 16) * tile_i16);
@@ -246,15 +216,12 @@ const Case = struct {
                     if (shape.rows > 1) self.x_bf16[shape.k + 3] = 0x7F80;
                     if (shape.rows > 2) self.x_bf16[2 * shape.k + 7] = 0xFF80;
                 }
-                const r_pad = (shape.rows + 7) & ~@as(usize, 7);
-                const strip_pad = @min(r_pad, @as(usize, ops.prefill_f32_strip));
-                const sums_rows = @max(strip_pad, @as(usize, 16) * self.splits);
+                const sums_rows = @min(@max(shape.rows, 16) * self.splits, @as(usize, ops.prefill_f32_strip));
                 self.d_in[0] = try self.rig.input(std.mem.sliceAsBytes(self.x_bf16));
                 self.d_in[1] = try self.rig.input(std.mem.sliceAsBytes(self.suh));
                 self.d_in[2] = try self.rig.input(std.mem.sliceAsBytes(self.svh));
                 self.d_in[3] = try self.rig.input(std.mem.sliceAsBytes(self.trellis));
-                self.d_scr[0] = try self.rig.scratch(r_pad * shape.k * 2);
-                self.d_scr[1] = try self.rig.scratch(shape.n * shape.k * 2);
+                self.d_scr[0] = try self.rig.scratch(shape.rows * shape.k * 2);
                 self.d_scr[2] = try self.rig.scratch(sums_rows * shape.n * 4);
                 self.d_out = try self.rig.output(shape.rows * shape.n * 2);
             },
@@ -360,19 +327,13 @@ const Case = struct {
                 a.add(ops.Relu2RotArgs{ .rows = @intCast(sh.rows), .n = @intCast(sh.n), .splits = self.splits, .clamp_scale = 16.0 });
                 try cuda.launch.launch(f.relu2_rot, .{ .grid = .{ .x = @intCast(((sh.n >> 7) + 3) / 4), .y = @intCast(sh.rows) }, .block = .{ .x = 128 } }, s, &a);
             },
-            .deq => try ops.launchDeq(f, s, self.entry.bits, self.d_in[0], self.d_out, @intCast(sh.n), @intCast(sh.k)),
+            .p64 => try ops.launchP64(f, s, self.entry.bits, self.d_in[0], self.d_in[1], self.d_out, @intCast(sh.rows), @intCast(sh.n), @intCast(sh.k), self.splits),
             .small => {
                 const gz: u32 = if (self.entry.ctl == .drop_splits) 1 else self.splits;
                 try ops.launchSmall(f, s, self.entry.bits, self.d_in[0], self.d_in[1], self.d_out, @intCast(sh.rows), @intCast(sh.n), @intCast(sh.k), self.splits, gz);
             },
-            .dense_pre => {
-                const cb = if (self.cublas.*) |*h| h else return error.CublasUnavailable;
-                try ops.launchDenseCublas(f, cb, s, self.entry.bits, self.d_in, self.d_scr, self.d_out, @intCast(sh.rows), @intCast(sh.n), @intCast(sh.k), self.entry.ctl == .drop_prefill_tail);
-            },
-            .dense_dispatch => {
-                const cb = if (self.cublas.*) |*h| h else return error.CublasUnavailable;
-                try ops.launchDenseDispatch(f, cb, s, self.entry.bits, self.d_in, self.d_scr, self.d_out, @intCast(sh.rows), @intCast(sh.n), @intCast(sh.k));
-            },
+            .dense_pre => try ops.launchDenseP64(f, s, self.entry.bits, self.d_in, self.d_scr, self.d_out, @intCast(sh.rows), @intCast(sh.n), @intCast(sh.k), self.entry.ctl == .drop_prefill_tail),
+            .dense_dispatch => try ops.launchDenseDispatch(f, s, self.entry.bits, self.d_in, self.d_scr, self.d_out, @intCast(sh.rows), @intCast(sh.n), @intCast(sh.k)),
             .moe_dec, .moe_pre => try ops.launchMoe(f, s, self.entry.bits, self.entry.kind == .moe_pre, self.d_in, self.d_scr, self.d_out, @intCast(sh.rows), @intCast(sh.k)),
             .rms_norm => {
                 var a: cuda.Args = .{};
@@ -412,8 +373,7 @@ const Case = struct {
             .rot_in => ref.refRotIn(self.x_bf16, self.suh, sh.rows, sh.k, out, cond),
             .rot_out => ref.refRotOut(self.x_f32, self.svh, self.suh, sh.rows, sh.n, self.splits, false, out, cond),
             .relu2_rot => ref.refRotOut(self.x_f32, self.svh, self.suh, sh.rows, sh.n, self.splits, true, out, cond),
-            .deq => unreachable,
-            .small => try ref.refSmall(a, self.entry.bits, self.x_f16, self.trellis, sh.rows, sh.n, sh.k, self.splits, out, cond),
+            .small, .p64 => try ref.refSmall(a, self.entry.bits, self.x_f16, self.trellis, sh.rows, sh.n, sh.k, self.splits, out, cond),
             .dense_pre, .dense_dispatch => try ref.refDense(a, self.entry.bits, self.x_bf16, self.suh, self.svh, self.trellis, sh.rows, sh.n, sh.k, out, cond),
             .moe_dec, .moe_pre => {
                 const m = self.moeSlices();
@@ -445,8 +405,7 @@ const Case = struct {
             .rot_in => ref.simRotIn(self.x_bf16, self.suh, sh.rows, sh.k, acc, order, out),
             .rot_out => ref.simRotOut(self.x_f32, self.svh, self.suh, sh.rows, sh.n, self.splits, false, acc, order, out),
             .relu2_rot => ref.simRotOut(self.x_f32, self.svh, self.suh, sh.rows, sh.n, self.splits, true, acc, order, out),
-            .deq => return error.NoSums,
-            .small => try ref.simSmall(a, self.entry.bits, self.x_f16, self.trellis, sh.rows, sh.n, sh.k, self.splits, acc, order, out),
+            .small, .p64 => try ref.simSmall(a, self.entry.bits, self.x_f16, self.trellis, sh.rows, sh.n, sh.k, self.splits, acc, order, out),
             .dense_pre, .dense_dispatch => try ref.simDense(a, self.entry.bits, self.x_bf16, self.suh, self.svh, self.trellis, sh.rows, sh.n, sh.k, acc, order, out),
             .moe_dec, .moe_pre => {
                 const m = self.moeSlices();
@@ -461,7 +420,6 @@ pub const Set = struct {
     gpa: std.mem.Allocator,
     mods: [3]cuda.Module,
     fns: ops.Fns,
-    cublas: ?ops.Cublas,
     cases: [entries.len]Case,
 
     pub fn init(gpu: check.Gpu, s: cuda.Stream, a: std.mem.Allocator, list: *std.ArrayList(g.Kernel)) !*Set {
@@ -476,15 +434,13 @@ pub const Set = struct {
         }
         self.gpa = gpu.gpa;
         self.fns = try ops.Fns.load(self.mods[0], self.mods[1], self.mods[2]);
-        self.cublas = ops.Cublas.open();
-        for (&self.cases, entries) |*cs, e| cs.* = .{ .rig = .{ .gpu = gpu, .s = s }, .entry = e, .fns = &self.fns, .cublas = &self.cublas };
+        for (&self.cases, entries) |*cs, e| cs.* = .{ .rig = .{ .gpu = gpu, .s = s }, .entry = e, .fns = &self.fns };
         for (&self.cases) |*cs| try list.append(a, cs.kernel());
         return self;
     }
 
     pub fn deinit(self: *Set) void {
         for (&self.cases) |*cs| cs.deinit();
-        if (self.cublas) |*cb| cb.close();
         for (&self.mods) |*m| m.unload();
         self.gpa.destroy(self);
     }

@@ -152,7 +152,6 @@ pub const Scratch = struct {
     lbf11_tmp_b: DeviceBuffer,
     exl3_x_rot: DeviceBuffer,
     exl3_sums: DeviceBuffer,
-    exl3_deq_w: DeviceBuffer,
     exl3_xp_x_rot: DeviceBuffer,
     exl3_xp_x_sorted: DeviceBuffer,
     exl3_xp_sums: DeviceBuffer,
@@ -181,7 +180,6 @@ pub const Scratch = struct {
 
     pub fn initEx(d: *const Driver, c: *const Config, rows_max: u32, max_ctx: u32, has_exl3: bool) !Scratch {
         const R: usize = rows_max;
-        const R_pad: usize = (R + 7) & ~@as(usize, 7);
         const H: usize = c.hidden;
         const P: usize = R * c.topk;
         const logits_rows: u32 = @min(rows_max, 16);
@@ -193,11 +191,10 @@ pub const Scratch = struct {
         const tiles_stride: u32 = @intCast(c.experts + P / 16 + 32);
         const max_exl3_k: usize = @max(H, @max(c.dense_inter, @max(c.dsaOutDim(), c.moe_inter)));
         const max_exl3_n: usize = @max(c.gdpQkvgDim(), @max(c.dense_inter, @max(c.dsaQkvIxDim(), H)));
-        const max_exl3_w: usize = @max(@as(usize, c.gdpQkvgDim()) * H, @max(@as(usize, c.dense_inter) * H, @as(usize, c.dsaOutDim()) * H));
         const lbf11_a_need: usize = if (has_exl3) @max(@as(usize, c.experts + c.latent) * H * 2, 2 * H * H * 2) else @as(usize, c.gdpQkvgDbDim()) * H * 2;
-        const exl3_x_rot_b: usize = if (has_exl3) R_pad * max_exl3_k * 2 else 16;
-        const exl3_sums_b: usize = if (has_exl3) @max(@min(R_pad, 1024) * max_exl3_n * 4, 16 * 4 * max_exl3_n * 4) else 16;
-        const exl3_deq_w_b: usize = if (has_exl3) @max(max_exl3_w * 2, lbf11_a_need) else 16;
+        const exl3_x_rot_b: usize = if (has_exl3) R * max_exl3_k * 2 else 16;
+        const exl3_sums_rows: usize = @min(@max(R, 16) * 4, 1024);
+        const exl3_sums_b: usize = if (has_exl3) exl3_sums_rows * max_exl3_n * 4 else 16;
         const exl3_xp_x_rot_b: usize = if (has_exl3) R * c.latent * 2 else 16;
         const exl3_xp_x_sorted_b: usize = if (has_exl3) P * c.latent * 2 else 16;
         const exl3_xp_sums_b: usize = if (has_exl3) @as(usize, 16) * c.topk * @max(c.latent, c.moe_inter) * 4 else 16;
@@ -251,7 +248,7 @@ pub const Scratch = struct {
             .{ "ix_scores", @as(usize, ix_rows) * max_ctx * 4 },
             .{ "topk_idx", R * c.dsa_topk * 4 },
             .{ "dsa_partial", partial_rows * c.attn_heads * 16 * (c.head_dim + 2) * 4 },
-            .{ "dense_act", (if (has_exl3) R_pad else R) * c.dense_inter * 2 },
+            .{ "dense_act", R * c.dense_inter * 2 },
             .{ "rlogits", R * c.experts * 4 },
             .{ "tids", P * 4 },
             .{ "tw", P * 4 },
@@ -264,7 +261,7 @@ pub const Scratch = struct {
             .{ "xp_act", P * c.moe_inter * 2 },
             .{ "xp_out", P * c.latent * 2 },
             .{ "lat_norm", R * c.latent * 2 },
-            .{ "sh_act", (if (has_exl3) R_pad else R) * c.moe_inter * 2 },
+            .{ "sh_act", R * c.moe_inter * 2 },
             .{ "mtp_sync_ids", R * 4 },
             .{ "mtp_cat", R * 2 * H * 2 },
             .{ "mtp_res", R * H * 2 },
@@ -277,11 +274,10 @@ pub const Scratch = struct {
             .{ "logits", @as(usize, logits_rows) * c.vocab * 4 },
             .{ "argmax_part", @max(@as(usize, logits_rows) * 2048 * 8, 2048 * 8) },
             .{ "tokens", R * 4 },
-            .{ "lbf11_tmp_a", if (has_exl3) 16 else lbf11_a_need },
+            .{ "lbf11_tmp_a", lbf11_a_need },
             .{ "lbf11_tmp_b", if (has_exl3) @as(usize, c.experts + c.latent) * H * 2 else @as(usize, c.moe_inter) * H * 2 },
             .{ "exl3_x_rot", exl3_x_rot_b },
             .{ "exl3_sums", exl3_sums_b },
-            .{ "exl3_deq_w", exl3_deq_w_b },
             .{ "exl3_xp_x_rot", exl3_xp_x_rot_b },
             .{ "exl3_xp_x_sorted", exl3_xp_x_sorted_b },
             .{ "exl3_xp_sums", exl3_xp_sums_b },
@@ -315,7 +311,6 @@ pub const Scratch = struct {
             const sz = @max(b[1], 16);
             @field(s, b[0]) = .{ .d = d, .ptr = s.slabs[buf_slab[bi]].ptr + buf_off[bi], .len = sz, .borrowed = true };
         }
-        if (has_exl3) s.lbf11_tmp_a = s.exl3_deq_w;
 
         s.h_ids = try HostBuffer.alloc(d, @max(R * 4, 16));
         errdefer s.h_ids.free();
@@ -346,7 +341,7 @@ pub const Scratch = struct {
     }
 
     pub fn exl3Refs(s: *const Scratch) kt.Exl3ScratchRefs {
-        return .{ .x_rot = s.ref("exl3_x_rot"), .sums = s.ref("exl3_sums"), .deq_w = s.ref("exl3_deq_w") };
+        return .{ .x_rot = s.ref("exl3_x_rot"), .sums = s.ref("exl3_sums") };
     }
 
     pub fn exl3MoeRefs(s: *const Scratch) kt.Exl3MoeScratchRefs {

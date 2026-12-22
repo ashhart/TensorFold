@@ -13,7 +13,7 @@ pub const Kind = enum {
     rot_in,
     rot_out,
     relu2_rot,
-    deq,
+    p64,
     small,
     dense_pre,
     dense_dispatch,
@@ -41,12 +41,12 @@ pub const entries = [_]Entry{
     .{ .name = "cuda nemochonk nc_exl3_rot_in", .kind = .rot_in },
     .{ .name = "cuda nemochonk nc_exl3_rot_out", .kind = .rot_out },
     .{ .name = "cuda nemochonk nc_exl3_rot_out_relu2_rot_in", .kind = .relu2_rot },
-    .{ .name = "cuda nemochonk nc_exl3_k4_deq_f16", .kind = .deq, .bits = 4 },
-    .{ .name = "cuda nemochonk nc_exl3_k3_deq_f16", .kind = .deq, .bits = 3 },
+    .{ .name = "cuda nemochonk nc_exl3_k4_p64 (64-row exact split-K 1/2/4)", .kind = .p64, .bits = 4 },
+    .{ .name = "cuda nemochonk nc_exl3_k3_p64 (64-row exact split-K 1/2/4)", .kind = .p64, .bits = 3 },
     .{ .name = "cuda nemochonk nc_exl3_k4_small (m4/m8/m16, split-K 1/2/4)", .kind = .small, .bits = 4 },
     .{ .name = "cuda nemochonk nc_exl3_k3_small (m4/m8/m16, split-K 1/2/4)", .kind = .small, .bits = 3 },
-    .{ .name = "cuda nemochonk nc_exl3_k4_prefill_cublas (>48 rows F32-out)", .kind = .dense_pre, .bits = 4 },
-    .{ .name = "cuda nemochonk nc_exl3_k3_prefill_cublas (>48 rows F32-out)", .kind = .dense_pre, .bits = 3 },
+    .{ .name = "cuda nemochonk nc_exl3_k4_prefill_p64 (>48 rows bit-exact)", .kind = .dense_pre, .bits = 4 },
+    .{ .name = "cuda nemochonk nc_exl3_k3_prefill_p64 (>48 rows bit-exact)", .kind = .dense_pre, .bits = 3 },
     .{ .name = "cuda nemochonk nc_exl3_k4_dense_dispatch (<=16/17..48/>48 seam)", .kind = .dense_dispatch, .bits = 4 },
     .{ .name = "cuda nemochonk nc_exl3_k3_dense_dispatch (<=16/17..48/>48 seam)", .kind = .dense_dispatch, .bits = 3 },
     .{ .name = "cuda nemochonk nc_xp_exl3 pruned MoE decode (4bpw)", .kind = .moe_dec, .bits = 4 },
@@ -56,7 +56,7 @@ pub const entries = [_]Entry{
     .{ .name = "cuda nemochonk nc_rms_norm_f32_to_bf16", .kind = .rms_norm },
     .{ .name = "control: nemochonk nc_exl3_rot_in with flipped suh", .kind = .rot_in, .ctl = .flip_suh },
     .{ .name = "control: nemochonk nc_exl3_k4_small launching 1 split when splits > 1", .kind = .small, .bits = 4, .ctl = .drop_splits },
-    .{ .name = "control: nemochonk nc_exl3_k4_prefill_cublas dropping unaligned >48 tail rows", .kind = .dense_pre, .bits = 4, .ctl = .drop_prefill_tail },
+    .{ .name = "control: nemochonk nc_exl3_k4_prefill_p64 dropping unaligned >48 tail rows", .kind = .dense_pre, .bits = 4, .ctl = .drop_prefill_tail },
     .{ .name = "control: nemochonk nc_xp_exl3 pruned MoE decode ignoring active_i mask", .kind = .moe_dec, .bits = 4, .ctl = .moe_no_mask },
     .{ .name = "control: nemochonk nc_xp_exl3 pruned MoE prefill ignoring active_i mask", .kind = .moe_pre, .bits = 4, .ctl = .moe_no_mask },
 };
@@ -73,9 +73,6 @@ pub fn rmsOutOff(k: usize, n: usize) u32 {
     return if (n < k) @intCast(k - n) else 0;
 }
 
-fn depthNone(_: c.Shape) usize {
-    return 0;
-}
 fn depthRot(_: c.Shape) usize {
     return 15;
 }
@@ -109,14 +106,15 @@ const s_relu2_rot = [_]c.Shape{
     .{ .rows = 49, .n = 4096, .k = 3072 },
     .{ .rows = 4, .n = 12288, .k = 3072 },
 };
-const s_deq = [_]c.Shape{
-    .{ .rows = 1, .n = 128, .k = 128 },
-    .{ .rows = 1, .n = 768, .k = 768 },
-    .{ .rows = 1, .n = 3072, .k = 768 },
-    .{ .rows = 1, .n = 768, .k = 3072 },
-    .{ .rows = 1, .n = 3072, .k = 3072 },
-    .{ .rows = 1, .n = 12288, .k = 3072 },
-    .{ .rows = 1, .n = 3072, .k = 12288 },
+const s_p64 = [_]c.Shape{
+    .{ .rows = 49, .n = 768, .k = 768 },
+    .{ .rows = 1, .n = 128, .k = 12288 },
+    .{ .rows = 17, .n = 768, .k = 3072 },
+    .{ .rows = 49, .n = 3072, .k = 768 },
+    .{ .rows = 64, .n = 3072, .k = 3072 },
+    .{ .rows = 65, .n = 768, .k = 768 },
+    .{ .rows = 49, .n = 12288, .k = 3072 },
+    .{ .rows = 49, .n = 3072, .k = 12288 },
 };
 const s_small = [_]c.Shape{
     .{ .rows = 4, .n = 128, .k = 256 },
@@ -187,7 +185,7 @@ pub fn specOf(e: Entry) c.Spec {
         .rot_in => .{ .name = e.name, .accum = .f32, .depth = depthRot, .ops = 4, .out = .f16, .tiles = .{ .{ .size = 16, .min = 1 }, no, t512 }, .served = &s_rot_in, .sums = f16_only },
         .rot_out => .{ .name = e.name, .accum = .f32, .depth = depthRot, .ops = 4, .out = .bf16, .tiles = .{ .{ .size = 16, .min = 1 }, t512, no }, .served = &s_rot_out, .sums = f16_bf16 },
         .relu2_rot => .{ .name = e.name, .accum = .f32, .depth = depthRot, .ops = 24, .mids = 2, .out = .f16, .store = .bf16, .nan = .{ .stated = "nc_clamped_relu2 maps x <= 0 and NaN to 0; post-activation suh_w2 propagates NaN" }, .tiles = .{ .{ .size = 16, .min = 1 }, t512, no }, .served = &s_relu2_rot, .sums = f16_bf16 },
-        .deq => .{ .name = e.name, .accum = .none, .depth = depthNone, .out = .f16, .nan = .{ .stated = "packed integer trellis states only, every decoded fp16 codebook value is finite" }, .tiles = .{ no, t256, t256 }, .served = &s_deq },
+        .p64 => .{ .name = e.name, .accum = .f32, .depth = depthSmall, .ops = 4, .out = .f32, .tiles = .{ .{ .size = 64, .min = 1 }, t256, t256 }, .served = &s_p64, .sums = f16_bf16 },
         .small => .{ .name = e.name, .accum = .f32, .depth = depthSmall, .ops = 4, .out = .f32, .tiles = .{ .{ .size = 16, .min = 1 }, t256, t256 }, .served = &s_small, .sums = f16_bf16 },
         .dense_pre => .{ .name = e.name, .accum = .f32, .depth = depthDense, .ops = 12, .mids = 1, .out = .bf16, .tiles = .{ .{ .size = 64, .min = 1 }, t256, t256 }, .served = &s_dense_pre, .sums = f16_only },
         .dense_dispatch => .{ .name = e.name, .accum = .f32, .depth = depthDense, .ops = 12, .mids = 1, .out = .bf16, .tiles = .{ .{ .size = 48, .min = 1 }, no, no }, .served = &s_dense_dispatch, .sums = f16_only },
