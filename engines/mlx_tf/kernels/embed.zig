@@ -29,3 +29,5 @@ pub const ergo = std.fmt.comptimePrint("#define ERGO_MAX_ROUTER_EXPERTS {d}\n#de
 pub const ergo_dspark = @embedFile("ergo_dspark.metal");
 pub const vision = @embedFile("vision.metal");
 pub const lbf11 = @embedFile("lbf11.metal");
+
+pub const tfq3_split_prefill_contract = @import("tfq3_split_prefill_contract.zig");

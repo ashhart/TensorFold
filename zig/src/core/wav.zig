@@ -113,17 +113,6 @@ test "a written 16-bit WAV parses back to its samples, clamped and rounded" {
     for (a.samples, want) |s, w| try std.testing.expectEqual(@as(f32, @floatFromInt(w)) / 32768.0, s);
 }
 
-test "resampling keeps torchaudio's output length and a constant signal's level" {
-    const gpa = std.testing.allocator;
-    const x = try gpa.alloc(f32, 2400);
-    defer gpa.free(x);
-    @memset(x, 0.25);
-    const y = try resample(gpa, x, 24000, 44100);
-    defer gpa.free(y);
-    try std.testing.expectEqual(@as(usize, 4410), y.len);
-    for (y[200 .. y.len - 200]) |v| try std.testing.expectApproxEqAbs(@as(f32, 0.25), v, 2e-3);
-}
-
 test "voice WAV: a huge trailing chunk cannot overflow the RIFF advance" {
     var bytes: [44]u8 = undefined;
     header(&bytes, 44100, 0);

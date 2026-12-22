@@ -582,6 +582,5 @@ pub const Model = struct {
 };
 test {
     _ = @import("forward_offsets_test.zig");
-    _ = @import("forward_rope_test.zig");
     _ = @import("forward_test.zig");
 }

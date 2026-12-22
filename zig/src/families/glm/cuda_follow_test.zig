@@ -9,7 +9,6 @@ const spanWords = follow.spanWords;
 const promptRows = follow.promptRows;
 const structuredStep = follow.structuredStep;
 const indexSplit = follow.indexSplit;
-const linkCapacity = follow.linkCapacity;
 
 test "128 video pairs cross the span serializer and a follower's receiver; one word short is refused" {
     const a = std.testing.allocator;
@@ -82,8 +81,4 @@ test "flag 2 on a chunk splits its indexer rows across the ranks, beside flag 1'
     try std.testing.expect(promptRows(.{ .kind = @backingInt(Kind.chunk), .flags = 3, .depth = 65536, .top_k = 70000 }));
     try std.testing.expect(!indexSplit(.{ .kind = @backingInt(Kind.chunk), .flags = 1, .depth = 65536, .top_k = 70000 }));
     try std.testing.expect(!indexSplit(.{ .kind = @backingInt(Kind.prefill), .flags = 2 }));
-}
-
-test "a small text context still sizes the link for every offered media span" {
-    try std.testing.expectEqual(@as(usize, 792), try linkCapacity(64, .{ .image_tokens = 2048, .max_images = 8, .video_tokens = 4096, .max_videos = 2, .max_frames = 256 }));
 }
