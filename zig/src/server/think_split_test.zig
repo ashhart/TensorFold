@@ -5,6 +5,7 @@ const server = @import("root.zig");
 const json = server.json;
 const model_text = @import("model_text.zig");
 const openai = @import("openai.zig");
+const reply_text = @import("reply_text.zig");
 const Conn = @import("http_conn.zig").Conn;
 
 pub const think_end: u32 = 300; // the close marker as one token
@@ -346,4 +347,20 @@ test "streamed reasoning equals the whole reply's, whitespace at either end stri
             try std.testing.expectEqualStrings(case.content, c);
         }
     }
+}
+
+test "Mistral direct calls skip thinking but quoted calls stay inside it" {
+    const a = std.testing.allocator;
+    const calls_text = "[TOOL_CALLS]read[ARGS]{}[TOOL_CALLS]grep[ARGS]{}";
+    for (0..calls_text.len + 1) |n| {
+        const part = try reply_text.splitThinkingAt(a, calls_text[0..n], false, reply_text.mistral_markers, .pending, null);
+        try std.testing.expectEqualStrings("", part.reasoning);
+    }
+    const direct = try reply_text.splitThinkingAt(a, calls_text, true, reply_text.mistral_markers, .pending, null);
+    try std.testing.expectEqualStrings(calls_text, direct.answer);
+    try std.testing.expectEqualStrings("", direct.reasoning);
+    const hidden = try reply_text.splitThinkingAt(a, "[THINK]" ++ calls_text, true, reply_text.mistral_markers, .pending, null);
+    try std.testing.expectEqualStrings("", hidden.answer);
+    const closed = try reply_text.splitThinking(a, "[THINK]" ++ calls_text ++ "[/THINK]ok", true, reply_text.mistral_markers);
+    try std.testing.expectEqualStrings("ok", closed.answer);
 }
