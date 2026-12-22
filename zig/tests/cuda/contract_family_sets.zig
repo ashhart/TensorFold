@@ -90,6 +90,7 @@ pub const Sets = struct {
     ling: *@import("contract_ling.zig").Set,
     vonly: *@import("contract_window_vonly.zig").Set,
     nemochonk_exl3: *@import("contract_nemochonk_exl3.zig").Set,
+    nemochonk_tp: *@import("contract_nemochonk_tp.zig").Set,
 
     pub fn init(gpu: check.Gpu, s: cuda.Stream, controls: cuda.Module, a: std.mem.Allocator, list: *std.ArrayList(g.Kernel), affine4: *cuda.qlinear.Affine4Kernels, cap: u32) !Sets {
         const bf16_experts = try @import("contract_experts_bf16.zig").Set.init(gpu, s, a, list);
@@ -291,6 +292,9 @@ pub const Sets = struct {
         errdefer vonly.deinit();
         errdefer ling.deinit();
         const nemochonk_exl3 = try @import("contract_nemochonk_exl3.zig").Set.init(gpu, s, a, list);
+        errdefer nemochonk_exl3.deinit();
+        const nemochonk_tp = try @import("contract_nemochonk_tp.zig").Set.init(gpu, s, controls, a, list);
+        errdefer nemochonk_tp.deinit();
         return .{
             .gpa = gpu.gpa,
             .bf16_experts = bf16_experts,
@@ -372,10 +376,12 @@ pub const Sets = struct {
             .flashnext_scale_idx = flashnext_scale_idx,
             .ling = ling,
             .nemochonk_exl3 = nemochonk_exl3,
+            .nemochonk_tp = nemochonk_tp,
         };
     }
 
     pub fn deinit(sets: Sets) void {
+        sets.nemochonk_tp.deinit();
         sets.nemochonk_exl3.deinit();
         sets.exl3_mul1_prompt.deinit();
         sets.exl3_mul1_rot.deinit();

@@ -60,6 +60,10 @@ const nc_exl3_moe_prefill_image = struct {
     pub const bytes align(16) = @embedFile("fatbin_nc_exl3_moe_prefill").*;
 };
 
+const nc_tp_image = struct {
+    pub const bytes align(16) = @embedFile("fatbin_nc_tp").*;
+};
+
 /// The named embedded image; only contract_controls may select the planted controls.
 pub fn image(name: []const u8) error{UnknownContractImage}![]const u8 {
     if (std.mem.eql(u8, name, "flashnext_gdn_vsplit")) return kk.flashnext_gdn_vsplit;
@@ -82,6 +86,7 @@ pub fn image(name: []const u8) error{UnknownContractImage}![]const u8 {
     if (std.mem.eql(u8, name, "nc_exl3_dense")) return &nc_exl3_dense_image.bytes;
     if (std.mem.eql(u8, name, "nc_exl3_moe_dec")) return &nc_exl3_moe_dec_image.bytes;
     if (std.mem.eql(u8, name, "nc_exl3_moe_prefill")) return &nc_exl3_moe_prefill_image.bytes;
+    if (std.mem.eql(u8, name, "nc_tp")) return &nc_tp_image.bytes;
     if (std.mem.eql(u8, name, "h3")) return &h3_image.bytes;
     if (std.mem.eql(u8, name, "flashnext_hcn")) return kk.flashnext_hcn;
     if (std.mem.eql(u8, name, "h3_image_decoder")) return &h3_image_decoder.bytes;

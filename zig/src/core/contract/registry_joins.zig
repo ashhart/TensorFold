@@ -62,7 +62,8 @@ pub const cuda_after = @import("registry_media.zig").cuda ++
     @import("hy4_route_rows_records.zig").cuda ++
     @import("hy4_mla_paged_records.zig").cuda ++
     @import("fitq_cuda_records.zig").cuda ++
-    @import("muse_glimmer_nvfp4_records.zig").cuda;
+    @import("muse_glimmer_nvfp4_records.zig").cuda ++
+    @import("nemochonk_tp_cuda_records.zig").cuda;
 pub const nvcc_132_after = @import("registry_learning.zig").cuda_132 ++
     @import("paging_pending.zig").cuda_132 ++
     @import("lfm2_moe_cuda_records.zig").cuda_132 ++
@@ -76,7 +77,8 @@ pub const nvcc_132_after = @import("registry_learning.zig").cuda_132 ++
     @import("pocket_records.zig").cuda_132 ++
     @import("minimax_cuda_records.zig").cuda_132 ++
     @import("inkling2_cuda_records.zig").cuda_132 ++
-    @import("qwen3_asr_cuda_records.zig").cuda_132;
+    @import("qwen3_asr_cuda_records.zig").cuda_132 ++
+    @import("nemochonk_tp_cuda_records.zig").cuda_132;
 pub const nvcc_133_after = @import("flashnext_tile_records.zig").cuda_133 ++
     @import("flashnext_dflash2_cuda_records.zig").cuda_133 ++
     @import("glm_cuda_records.zig").cuda_133 ++
@@ -330,4 +332,5 @@ test {
     _ = @import("mlx_tf_tfq5_records.zig");
     _ = @import("gguf_row_records.zig");
     _ = @import("nemochonk_exl3_cuda_records.zig");
+    _ = @import("nemochonk_tp_cuda_records.zig");
 }
