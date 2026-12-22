@@ -1,0 +1,187 @@
+{
+  "claim": "ERNIE 5.5's full 2,048-row prompt chunks run the TFQ6 A8 experts in tiles of 32 rows, so each tile decodes its weights once for twice the rows, with identical tokens on two GB10s at TP=2.",
+  "control": {
+    "alt_token_sha256": "d9b63c74a3afee56bf655e5d5c0da5b6964404d5c9be3c3f0079a70fe79ba07c",
+    "base_token_sha256": "9d13a33ac6f5b16818aa76281fcd0bb49d4823bdbbac03588223f763c20fc597",
+    "diverged": true,
+    "prompt_id": "cold8k_seeded"
+  },
+  "draft_check": null,
+  "environment": {
+    "arch": "aarch64",
+    "base_binary_sha256": "fb1f6914d9034faf5bfb88df0f177175c9ad1f2bd9e643a99cbe836994ce650a",
+    "checkpoint_id": "Bizuayeu/ERNIE-5.5-Flash-Preview-TFQ6-Uniform4-A8@cced8660ebc62149fcdd4fd0edcd78ad8285f9a7",
+    "chip": "gb10",
+    "draft": false,
+    "head_binary_sha256": "5cc3980b5f627d1d2ff32f92fdd09aab1cc9f80a27c20b847e503f446f9be8e5",
+    "os": "linux",
+    "rank_groups": [
+      "gb10-pair"
+    ],
+    "topology": "2x GB10 (sm_121), TP=2 over RoCE",
+    "world_size": 2
+  },
+  "exactness_sha256": "99e62b357f288e11f02ded6689f01b675a13e870a41cd8770ab66561eb7a91f3",
+  "generated_at_utc": "2026-12-22T09:24:17Z",
+  "git": {
+    "base_sha": "394db708bf030e71e780233c0cd2ddeda26943c4",
+    "head_sha": "374f4f8937deb1fca6278f969f5918b3895675c5"
+  },
+  "order": [
+    "base",
+    "head",
+    "head",
+    "base"
+  ],
+  "pack_id": "tf-ernie5_5-cold-8k-v1",
+  "pack_sha256": "0f4ffab8e56d15af79d94ae3ebeb9b53e12d2acaff95635a8fd01f1e110787f6",
+  "prompts": {
+    "cold8k_greedy_a": {
+      "base": {
+        "cache_state": "cold",
+        "cached_tokens": 0,
+        "complete": true,
+        "output_sha256": "a1d93cb00a0e9a730bcf92f1cd8d54e48ea867c1670718a03d8d587993105792",
+        "prompt_tokens": 7973,
+        "tok_s": 18.546,
+        "token_sha": "e46bf804742b",
+        "token_sha256": "e46bf804742bd1cf370b0352176d7e8ba976ee11bb02efcdfe82ba4dfd3eb3cc",
+        "tokens": 36,
+        "tool_calls": 0,
+        "tool_sha256": null,
+        "ttft_s": 8.0086,
+        "wall_s": 9.9497
+      },
+      "head": {
+        "cache_state": "cold",
+        "cached_tokens": 0,
+        "complete": true,
+        "output_sha256": "a1d93cb00a0e9a730bcf92f1cd8d54e48ea867c1670718a03d8d587993105792",
+        "prompt_tokens": 7973,
+        "tok_s": 18.64,
+        "token_sha": "e46bf804742b",
+        "token_sha256": "e46bf804742bd1cf370b0352176d7e8ba976ee11bb02efcdfe82ba4dfd3eb3cc",
+        "tokens": 36,
+        "tool_calls": 0,
+        "tool_sha256": null,
+        "ttft_s": 7.6099,
+        "wall_s": 9.5412
+      },
+      "token_equal": true
+    },
+    "cold8k_greedy_b": {
+      "base": {
+        "cache_state": "cold",
+        "cached_tokens": 0,
+        "complete": true,
+        "output_sha256": "4a11c536c1d6c44f1fc1e11fd2f950fe95a513320e6b54d5af124bc81b4fe369",
+        "prompt_tokens": 7996,
+        "tok_s": 18.472,
+        "token_sha": "ec25634479b7",
+        "token_sha256": "ec25634479b7aaaa6d3f050c920733289d11e684c0bb150d39ed4b87621814c0",
+        "tokens": 51,
+        "tool_calls": 0,
+        "tool_sha256": null,
+        "ttft_s": 7.8598,
+        "wall_s": 10.6207
+      },
+      "head": {
+        "cache_state": "cold",
+        "cached_tokens": 0,
+        "complete": true,
+        "output_sha256": "4a11c536c1d6c44f1fc1e11fd2f950fe95a513320e6b54d5af124bc81b4fe369",
+        "prompt_tokens": 7996,
+        "tok_s": 18.564,
+        "token_sha": "ec25634479b7",
+        "token_sha256": "ec25634479b7aaaa6d3f050c920733289d11e684c0bb150d39ed4b87621814c0",
+        "tokens": 51,
+        "tool_calls": 0,
+        "tool_sha256": null,
+        "ttft_s": 7.483,
+        "wall_s": 10.2303
+      },
+      "token_equal": true
+    },
+    "cold8k_seeded": {
+      "base": {
+        "cache_state": "cold",
+        "cached_tokens": 0,
+        "complete": true,
+        "output_sha256": "5fc46e2b4dd7ff4bf60d661f626231e2912720b0c9db6b0c23c221e86c95acf1",
+        "prompt_tokens": 7978,
+        "tok_s": 17.139,
+        "token_sha": "9d13a33ac6f5",
+        "token_sha256": "9d13a33ac6f5b16818aa76281fcd0bb49d4823bdbbac03588223f763c20fc597",
+        "tokens": 64,
+        "tool_calls": 0,
+        "tool_sha256": null,
+        "ttft_s": 7.8544,
+        "wall_s": 11.5886
+      },
+      "head": {
+        "cache_state": "cold",
+        "cached_tokens": 0,
+        "complete": true,
+        "output_sha256": "5fc46e2b4dd7ff4bf60d661f626231e2912720b0c9db6b0c23c221e86c95acf1",
+        "prompt_tokens": 7978,
+        "tok_s": 17.242,
+        "token_sha": "9d13a33ac6f5",
+        "token_sha256": "9d13a33ac6f5b16818aa76281fcd0bb49d4823bdbbac03588223f763c20fc597",
+        "tokens": 64,
+        "tool_calls": 0,
+        "tool_sha256": null,
+        "ttft_s": 7.476,
+        "wall_s": 11.1878
+      },
+      "token_equal": true
+    }
+  },
+  "rank_group_digests": {
+    "gb10-pair:base": "5d9f1f3bb468ec37e735610db3db12071b275954f12fe3c86a5d45fcb707f0f5",
+    "gb10-pair:head": "d8d2390cbe05aaf20aacef71d5b1e87094d3f0ef89007d40fe4f2d468ad3e003"
+  },
+  "receipt_sha256": "9ee4496d70a59ffcb66ad3d79caa03d3b918594978b80d90caf58c32cc6b3018",
+  "rounds": [
+    {
+      "agg_tok_s": 4.6952,
+      "arm": "base",
+      "index": 0
+    },
+    {
+      "agg_tok_s": 4.8771,
+      "arm": "head",
+      "index": 1
+    },
+    {
+      "agg_tok_s": 4.8826,
+      "arm": "head",
+      "index": 2
+    },
+    {
+      "agg_tok_s": 4.6985,
+      "arm": "base",
+      "index": 3
+    }
+  ],
+  "schema": 1,
+  "summary": {
+    "base_noise_pct": 0.07,
+    "gain_pct": 3.896,
+    "mean_base_tok_s": 4.697,
+    "mean_head_tok_s": 4.88
+  },
+  "workload": {
+    "base_median_prefill_tok_s": 744.8672,
+    "base_median_ttft_s": 7.86005,
+    "cold_cache": true,
+    "concurrency": 1,
+    "head_median_prefill_tok_s": 773.8931,
+    "head_median_ttft_s": 7.47825,
+    "profile": "prefill",
+    "prompt_lengths": {
+      "cold8k_greedy_a": 7973,
+      "cold8k_greedy_b": 7996,
+      "cold8k_seeded": 7978
+    }
+  }
+}
