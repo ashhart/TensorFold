@@ -16,6 +16,7 @@ pub const forward = @import("cuda_forward.zig");
 pub const backend = @import("cuda_backend.zig");
 pub const native = @import("cuda_native.zig");
 pub const ref = @import("cuda_ref.zig");
+pub const kvqsa = @import("kvqsa.zig");
 
 test {
     _ = @import("cuda_prefill_plan.zig");
@@ -27,5 +28,6 @@ test {
     _ = @import("cuda_e2e_test.zig");
     _ = @import("cuda_q4_test.zig");
     _ = @import("cuda_kept_test.zig");
+    _ = @import("kvqsa.zig");
 }
 pub const tree = @import("cuda_tree.zig");
