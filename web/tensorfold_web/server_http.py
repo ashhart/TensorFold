@@ -7,7 +7,7 @@ import ipaddress
 import mimetypes
 import socket
 from pathlib import Path
-from urllib.parse import quote, unquote, urlsplit
+from urllib.parse import quote, urlsplit
 
 from . import (
     recipes,
@@ -111,13 +111,14 @@ def relay_refuses(raw: str, path: str) -> str | None:
     segments = [x.lower() for x in decoded.split("/") if x]
     if segments[:1] == ["slide"] or segments[:2] == ["v1", "slide"] or any(x.startswith("slide") for x in segments[:2]):
         return "teach and read what a copy learned through TensorFold Web (Teach screen or /api/living), not the relay"
+    if (segments[:2] in (["v1", "myelin"], ["v1", "hive"])
+            or segments[:1] in (["myelin"], ["hive"])):  # optional plugin routes stay direct-to-engine
+        return "optional plugin routes are not forwarded through this relay; call the engine directly with an admin key"
     if raw and unquote(raw).strip("/") != decoded.strip("/"):
         return "this path is not forwarded to the engine"
     return None
 
 FORWARDED = ("forwarded", "x-forwarded-for", "x-forwarded-host", "x-real-ip")
-# engine routes that compile, install, remove or switch kernels: an installed kernel runs inside the engine's process
-MYELIN_CHANGES = {"install", "uninstall", "mode", "reset", "step", "check", "profile", "graph/fuse", "graph/inspect"}
 
 def owner_request(client_host: str | None, headers) -> bool:
     """A loopback peer asking for a loopback name through no proxy; a share token alone cannot prove the owner."""
@@ -126,12 +127,6 @@ def owner_request(client_host: str | None, headers) -> bool:
         return False
     return not any(headers.get(h) for h in FORWARDED)
 
-def myelin_change(path: str) -> bool:
-    """Whether a relayed engine path (no /engine prefix) is one of Myelin's kernel-changing routes."""
-
-    p = unquote(path).strip("/").lower()
-    return p.startswith("v1/myelin/") and p.removeprefix("v1/myelin/") in MYELIN_CHANGES
-
 REDEEM_BYTES = 1024                         # the body of the one route open without the token
 
 VIEW, VIEW_COOKIE = "/living-view", "tfs_living_view"
@@ -139,4 +134,4 @@ VIEW, VIEW_COOKIE = "/living-view", "tfs_living_view"
 LOGS_STREAM, LOGS_COOKIE = "/api/engine/logs/stream", "tfs_logs"      # an EventSource sends no header: a cookie
 
 ENGINE_SETTINGS = ("engine_url", "remote", "model", "budget_fraction", "context", "thinking", "extra_args", "share",
-                   "api_key", "cortheon", "myelin")
+                   "api_key", "cortheon")
