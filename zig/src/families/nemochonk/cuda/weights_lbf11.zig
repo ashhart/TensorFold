@@ -199,7 +199,7 @@ pub const PackStage = struct {
         return .{ .head = .{ .lbf11 = packed_w }, .lut = lut_ref };
     }
 
-    // Build exact LBF11 ASCII_32K draft shortlist head directly from output.weight on disk (works for TP=1 and TP=2).
+    // Build exact LBF11 ASCII_32K draft shortlist head directly from output.weight on disk (TP=1 and TP=2).
     pub fn buildAscii32kDraftHeadFromShards(
         ps: *PackStage,
         io: std.Io,

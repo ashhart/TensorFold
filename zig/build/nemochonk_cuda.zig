@@ -334,6 +334,9 @@ pub fn steps(
     const host_test = b.addTest(.{ .root_module = host_mod });
     const host_step = b.step("test-nemochonk-cuda-host", "NemoChonk CUDA config & host unit tests without GPU");
     host_step.dependOn(&b.addRunArtifact(host_test).step);
+    const serve_host_mod = serveEngineModule(b, b.graph.host, .Debug, host_stack.cuda, host_stack.core, host_stack.lanes, host_stack.api, null);
+    const serve_host_test = b.addTest(.{ .root_module = serve_host_mod });
+    host_step.dependOn(&b.addRunArtifact(serve_host_test).step);
     @import("nc_route_adaptive_host.zig").steps(b, host_step, host_stack.cuda);
     longGraphSteps(b, host_step);
 }
