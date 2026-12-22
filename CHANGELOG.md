@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Myelin Hive (pure Zig): add native Hive config persistence, SSRF registry URL guard, sliding 60s thermal budget governor, and idle-time sync/verify/publish daemon controller (zero Python).
+
 - **Clef-2 exact BF16 decisions:** Speed up exact BF16 decisions with chunked attention, warp mixer RMS, and prefaulted host tables. Thanks to @cswenor.
 
 - server(recipient_reply): unwrap doubled tool names and parse inline ATEM blocks in answer messages (#11109). Thanks to @davidkinnes.
