@@ -277,7 +277,7 @@ extern "C" __global__ void __launch_bounds__(256, 4) nc_dsa_ix_topk_fast(
     matched_prefix |= sm_chosen; matched_mask = 0xFFFFFFFFu; target = sm_target;
   }
 
-  // Index-ordered emission: each warp owns a run of 128-key tiles read coalesced; the first `target` ties by index win.
+  // Index-ordered emission: a warp owns a run of 128-key tiles, read coalesced; ties by index win up to `target`.
   const uint32_t ntile = (c_end + 127u) >> 7;
   const uint32_t t_lo = (sg * ntile) >> 3, t_hi = ((sg + 1u) * ntile) >> 3;
   auto classify = [&](uint32_t j, uint32_t& gm, uint32_t& em) {  // bit k: key j+k above / equal to the threshold

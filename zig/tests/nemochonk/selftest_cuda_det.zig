@@ -11,9 +11,12 @@ fn bf16(x: f32) u16 {
 
 pub fn run(gpa: std.mem.Allocator, d: *const cuda.Driver, stream: cuda.Stream, k: *const nc.kernels.Kernels, rng: *std.Random) !void {
     var failed = false;
-    topkRepeat(gpa, d, stream, k, rng) catch |e| if (e == error.SelfTestFailed) {
-        failed = true;
-    } else return e;
+    // Stride 4608: every row 16-byte aligned (vector loads). Stride 4607: rows 1-3, 5-7, 9 unaligned (scalar loads).
+    for ([_]u32{ 4608, 4607 }) |slot_keys| {
+        topkRepeat(gpa, d, stream, k, rng, slot_keys) catch |e| if (e == error.SelfTestFailed) {
+            failed = true;
+        } else return e;
+    }
     gdpReplayRepeat(gpa, d, stream, k, rng) catch |e| if (e == error.SelfTestFailed) {
         failed = true;
     } else return e;
@@ -46,10 +49,10 @@ fn oracleTopk(gpa: std.mem.Allocator, sr: []const f32, topk: usize, out: []u32) 
 }
 
 /// nc_dsa_ix_topk_fast over heavy-tie score rows: 24 launches give the same bytes, equal to the index-ordered oracle.
-fn topkRepeat(gpa: std.mem.Allocator, d: *const cuda.Driver, stream: cuda.Stream, k: *const nc.kernels.Kernels, rng: *std.Random) !void {
-    const c_ends = [_]u32{ 2049, 2051, 2303, 2560, 3000, 4097, 4351, 4608, 4608, 3333 };
+fn topkRepeat(gpa: std.mem.Allocator, d: *const cuda.Driver, stream: cuda.Stream, k: *const nc.kernels.Kernels, rng: *std.Random, slot_keys: u32) !void {
+    var c_ends = [_]u32{ 2049, 2051, 2303, 2560, 3000, 4097, 4351, 4608, 4608, 3333 };
+    for (&c_ends) |*ce| ce.* = @min(ce.*, slot_keys);
     const rows: u32 = c_ends.len;
-    const slot_keys: u32 = 4608;
     const topk: u32 = 2048;
     const scores = try gpa.alloc(f32, rows * slot_keys);
     defer gpa.free(scores);
@@ -117,7 +120,7 @@ fn topkRepeat(gpa: std.mem.Allocator, d: *const cuda.Driver, stream: cuda.Stream
         } else if (!std.mem.eql(u32, got, first)) runs_differ += 1;
         if (!std.mem.eql(u32, got, ref)) runs_off_ref += 1;
     }
-    std.debug.print("  DSA fast top-k, heavy ties (10 rows x 24 runs): runs differing from run 0 = {d}, runs off the reference kernel = {d}, rows off the oracle = {d}\n", .{ runs_differ, runs_off_ref, rows_off_oracle });
+    std.debug.print("  DSA fast top-k, heavy ties, row stride {d} keys (10 rows x 24 runs): runs differing from run 0 = {d}, runs off the reference kernel = {d}, rows off the oracle = {d}\n", .{ slot_keys, runs_differ, runs_off_ref, rows_off_oracle });
     if (runs_differ != 0 or runs_off_ref != 0 or rows_off_oracle != 0) return error.SelfTestFailed;
 }
 
