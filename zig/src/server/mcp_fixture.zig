@@ -4,6 +4,7 @@ const json = @import("json");
 const cli = @import("cli.zig");
 const mcp = @import("mcp.zig");
 const rpc = @import("mcp_rpc.zig");
+const stop = @import("benchmark_stop.zig");
 const Allocator = std.mem.Allocator;
 const Value = json.Value;
 
@@ -62,12 +63,20 @@ pub const Home = struct {
     }
 };
 
-/// ``input`` through ``mcp.run`` as stdin brings it, to its end; the lines written, each one JSON object.
+/// ``input`` through a session; threaded calls answer before its end; the lines written, each a JSON object.
 pub fn exchange(a: Allocator, ctx: *const mcp.Context, input: []const u8) ![]Value {
     var fixed: std.Io.Reader = .fixed(input);
     var stdin: std.Io.Reader.Limited = .init(&fixed, .unlimited, try a.alloc(u8, rpc.max_line));
     var out: std.Io.Writer.Allocating = .init(a);
-    try std.testing.expectEqual(@as(u8, 0), try mcp.run(ctx, &stdin.interface, &out.writer));
+    var wire: rpc.Wire = .{ .out = &out.writer, .io = ctx.io };
+    var session: mcp.Session = .init(ctx, &wire);
+    defer session.deinit();
+    var arena: std.heap.ArenaAllocator = .init(ctx.gpa);
+    defer arena.deinit();
+    session.pump(&stdin.interface, &arena);
+    session.drain();
+    session.finish();
+    try std.testing.expect(stop.requested() == null);
     return lines(a, out.written());
 }
 
