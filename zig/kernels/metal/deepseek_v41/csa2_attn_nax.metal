@@ -280,7 +280,7 @@ template <typename T>
   nax_store(acc, m, l, SK, CS, O, meta, row, h0, a.heads, s, lane);
 }
 
-// Split-K NAX decode partial pass for low-row decode (1-3 rows): grid = (heads/16, rows, splits).
+// Split-K NAX decode partial pass (1..16 rows): grid = (heads/16, rows, splits).
 [[kernel, max_total_threads_per_threadgroup(128)]] void tf_dsv41_attn_dec_nax_part(
     const device uint4* Q [[buffer(0)]], const device uint4* W [[buffer(1)]],
     const device uint4* C [[buffer(2)]], const device int* I [[buffer(3)]],
@@ -297,6 +297,41 @@ template <typename T>
   const TfAttnNaxMeta meta = M[row];
   nax_accum(reinterpret_cast<const device bfloat*>(Q), reinterpret_cast<const device bfloat*>(W),
             reinterpret_cast<const device bfloat*>(C), I + ulong(row) * TF_ATTN_NAX_SEL, meta,
+            row, h0, a.heads, a.scale, int(sp) * 32, int(a.splits) * 32, s, lane, partial, keyrow, acc, m, l);
+  const short2 home = frag_home(ushort(lane));
+  const int d0 = int(s) * 128;
+  device float* pbase = PARTS + ((ulong(row) * a.splits + sp) * a.heads + h0) * TF_ATTN_NAX_PSTRIDE;
+  TF_NAX_UNROLL for (short c = 0; c < 4; ++c) {
+    TF_NAX_UNROLL for (short j = 0; j < 2; ++j) {
+      frag_put(acc[c][j], pbase + d0, int(TF_ATTN_NAX_PSTRIDE), 0, 32 * c + 16 * j, home);
+    }
+  }
+  if (s == 0u && home.x == 0) {
+    pbase[ulong(home.y) * TF_ATTN_NAX_PSTRIDE + 512u] = m[0];
+    pbase[ulong(home.y) * TF_ATTN_NAX_PSTRIDE + 513u] = l[0];
+    pbase[ulong(home.y + 8) * TF_ATTN_NAX_PSTRIDE + 512u] = m[1];
+    pbase[ulong(home.y + 8) * TF_ATTN_NAX_PSTRIDE + 513u] = l[1];
+  }
+}
+
+// Split-K NAX multi-slot decode partial pass over TfDsv41Seg table: grid = (heads/16, rows, splits).
+[[kernel, max_total_threads_per_threadgroup(128)]] void tf_dsv41_attn_dec_nax_part_segs(
+    const device uint4* Q [[buffer(0)]], const device int* I [[buffer(3)]],
+    const device TfAttnNaxMeta* M [[buffer(4)]], device float* PARTS [[buffer(7)]],
+    constant TfAttnNaxArgs& a [[buffer(8)]], const device TfDsv41Seg* SG [[buffer(9)]],
+    const device int* RS [[buffer(10)]], uint3 tg [[threadgroup_position_in_grid]],
+    uint s [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) {
+  using namespace tf_csa2_nax;
+  const uint row = tg.y, h0 = tg.x * 16u, sp = tg.z;
+  if (row >= a.rows || h0 >= a.heads || sp >= a.splits) return;
+  const TfDsv41Seg seg = SG[RS[row]];
+  threadgroup float partial[4][32][16];
+  threadgroup int keyrow[32];
+  frag<float> acc[4][2];
+  float m[2], l[2];
+  const TfAttnNaxMeta meta = M[row];
+  nax_accum(reinterpret_cast<const device bfloat*>(Q), reinterpret_cast<const device bfloat*>(seg.window),
+            reinterpret_cast<const device bfloat*>(seg.comp), I + ulong(row) * TF_ATTN_NAX_SEL, meta,
             row, h0, a.heads, a.scale, int(sp) * 32, int(a.splits) * 32, s, lane, partial, keyrow, acc, m, l);
   const short2 home = frag_home(ushort(lane));
   const int d0 = int(s) * 128;
