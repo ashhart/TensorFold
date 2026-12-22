@@ -26,6 +26,7 @@ pub const units = [_]Unit{
 };
 
 const headers = [_][]const u8{
+    "nc_route_adaptive.cuh",
     "nc_common.cuh",
     "nc_gdp_common.cuh",
     "nc_experts_common.cuh",
@@ -326,4 +327,5 @@ pub fn steps(
     const host_test = b.addTest(.{ .root_module = host_mod });
     const host_step = b.step("test-nemochonk-cuda-host", "NemoChonk CUDA config & host unit tests without GPU");
     host_step.dependOn(&b.addRunArtifact(host_test).step);
+    @import("nc_route_adaptive_host.zig").steps(b, host_step, host_stack.cuda);
 }
