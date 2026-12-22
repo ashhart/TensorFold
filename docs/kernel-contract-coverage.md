@@ -2,7 +2,8 @@
 
 Metal also checks NemoChonk's DSA decode path on every chip: `nc_dsa_mqa_direct` (the kernel every M1-M4 decode row
 runs), `nc_dsa_mqa_attend` and `nc_dsa_mqa_merge` (split-K long-context decode), each against a float64 online-softmax
-reference, with planted controls for a dropped NaN, a dropped last key or split, fp16 QK dots, and a write past the output.
+reference, dense and past topk through the key index, with planted controls for a dropped NaN or infinity, a dropped last
+key or split, an ignored key index, fp16 QK dots or merge sums, and a write past the output.
 
 Metal: softmax, RMS norm, bf16 top-k, the row projection (3, 4, 6 and 8 bits), affine_mm (4 and 8 bits), simd_qmm (4
 bits) and simd_qmm_bits (3, 6 and 8 bits), and the lane projection (6-bit groups of 32 on every chip; 4- and 8-bit

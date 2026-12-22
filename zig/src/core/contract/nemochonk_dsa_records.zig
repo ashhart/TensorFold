@@ -4,7 +4,7 @@ const M = @import("limits.zig").MetalLaunch;
 pub const records = [_]M{
     .{ .name = "metal nemochonk dsa direct nc_dsa_mqa_direct", .threads = 256, .tg_memory = 4096, .reserved = 256 },
     .{ .name = "metal nemochonk dsa attend nc_dsa_mqa_attend", .threads = 256, .tg_memory = 4096, .reserved = 256 },
-    .{ .name = "metal nemochonk dsa merge nc_dsa_mqa_merge", .threads = 256, .tg_memory = 0, .reserved = 256 },
+    .{ .name = "metal nemochonk dsa merge nc_dsa_mqa_merge", .threads = 256, .tg_memory = 0, .m1 = 1024, .m2 = 1024 },
 };
 
 test "the NemoChonk DSA decode launches fit every Apple family" {
