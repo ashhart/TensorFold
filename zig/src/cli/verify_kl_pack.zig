@@ -4,6 +4,7 @@ const std = @import("std");
 pub const math = @import("verify_kl_math.zig");
 const seal = @import("verify_seal.zig");
 const doctor_http = @import("doctor_url_http.zig");
+const json_typed = @import("core").json_typed;
 const Allocator = std.mem.Allocator;
 
 pub const default_top_k: u8 = 5;
@@ -76,7 +77,7 @@ pub fn writePackFile(a: Allocator, io: std.Io, path: []const u8, pack: math.KlPa
 
 /// Parses and integrity-verifies a KlPack from raw JSON bytes (rejects tampered `pack_sha256`).
 pub fn parseAndVerifyPackJson(a: Allocator, raw: []const u8) !math.KlPack {
-    const parsed = std.json.parseFromSlice(JsonPack, a, raw, .{ .ignore_unknown_fields = false }) catch
+    const parsed = json_typed.parseFromSlice(JsonPack, a, raw, .{ .ignore_unknown_fields = false }) catch
         return error.InvalidKlPackJson;
     const jp = parsed.value;
     if (jp.schema_version != math.pack_schema_version) return error.UnsupportedKlPackSchema;

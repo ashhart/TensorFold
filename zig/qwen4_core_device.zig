@@ -11,6 +11,7 @@ pub const quant = h.quant;
 pub const exl3_format = h.exl3_format;
 pub const exl3_load = h.exl3_load;
 pub const exl3_ngram = h.exl3_ngram;
+pub const json_typed = h.json_typed;
 pub const replay_glue = h.replay_glue;
 pub const flashnext_replay = h.flashnext_replay;
 pub const api = h.api;

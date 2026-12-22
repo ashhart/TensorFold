@@ -89,6 +89,7 @@ pub const y4m = @import("y4m.zig"); // BT.709 YUV4MPEG2 out, beside the decoders
 pub const gpu_preflight = @import("gpu_preflight/root.zig");
 pub const proposal_vocab = @import("proposal_vocab.zig");
 pub const ids_json = @import("ids_json.zig");
+pub const json_typed = @import("json_typed.zig");
 pub const affine4_host = @import("affine4_host.zig");
 pub const affine4_fold = @import("affine4_fold.zig");
 pub const shard_edit = @import("shard_edit.zig");
@@ -281,6 +282,7 @@ test {
     _ = prompt_tail;
     _ = @import("copy_index.zig");
     _ = ids_json;
+    _ = json_typed;
     _ = pipeline_registry;
     _ = proposal_vocab;
     _ = proposal_rows;
