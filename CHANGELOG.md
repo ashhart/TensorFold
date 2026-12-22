@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Server/Tests: drain in-flight MCP test calls in `mcp_fixture.exchange` before EOF teardown to eliminate `mcp_serve_test` and `mcp_rpc_test` CI flakes.
+
 - muse_glimmer: KVQSA hybrid SWA/Global KV diagnostics and sparse global-layer page routing (#11136). Thanks to @joshuaswarren.
 
 - fix(nemochonk/metal): guard dense-block GDP decode and clamp decay_lower_bound (#11101). Thanks to @haxlys.
