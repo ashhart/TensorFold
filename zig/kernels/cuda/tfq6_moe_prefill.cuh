@@ -532,3 +532,5 @@ extern "C" __global__ __launch_bounds__(256, 2) void tf_tfq6_moe_down_a8_64(
         tfq6_store4_y(ey, (static_cast<uint64_t>(row) * out_slot_stride + s) * dims, col, dims, vy, out_f32);
     }
 }
+
+#include "tfq6_moe_tile.cuh"

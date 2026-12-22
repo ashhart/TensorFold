@@ -515,6 +515,8 @@ pub fn ergoSplitScratchCapRows(moe_act_bytes: usize, dims: u32, inter: u32, top_
     return 0;
 }
 
+pub const tile = @import("tfq6_moe_tile.zig");
+
 pub const launchOwnPicks = @import("tfq6_moe_launch.zig").launchOwnPicks;
 
 pub const launchBucketTokens = @import("tfq6_moe_launch.zig").launchBucketTokens;
