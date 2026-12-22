@@ -31,6 +31,7 @@ pub const Model = struct {
     allocate_shared_drafts: bool = false, // reserve useful shared head rows before a proposal pass
     limit_shared_drafts: bool = false, // retain the cost rule's depth cap before reserving shared rows
     shared_heads: bool = true, // a shared round's streams may take head drafts (false: lone rounds alone draft)
+    shared_most: u32 = 0, // a shared round of more streams takes no head drafts; its copies stay (0: any count)
     root_copies: bool = false, // verified context copies precede head drafts and skip their proposal pass
     copy_drafts: bool = true, // global serving switch, independent of shared verification capacity
     own_copy_rates: bool = false, // a copy window is priced by its stream's own copies, not copy_rate's prior
@@ -102,6 +103,7 @@ pub const Config = struct {
     allocate_shared_drafts: bool = false, // reserve useful shared head rows before a proposal pass
     limit_shared_drafts: bool = false, // retain the cost rule's depth cap before reserving shared rows
     shared_heads: bool = true, // Model.shared_heads
+    shared_most: u32 = 0, // Model.shared_most
     root_copies: bool = false,
     edit_cache: bool = false,
     suffix_vote: bool = false,
@@ -207,6 +209,7 @@ pub const Config = struct {
             .allocate_shared_drafts = m.allocate_shared_drafts,
             .limit_shared_drafts = m.limit_shared_drafts,
             .shared_heads = m.shared_heads,
+            .shared_most = m.shared_most,
             .shared_price_policy = m.shared_price_policy,
             .root_copies = (m.root_copies or indexed_suffix) and m.copy_drafts,
             .indexed_suffix = indexed_suffix and m.copy_drafts,
@@ -287,6 +290,11 @@ pub const Config = struct {
         c.opening_costs.deinit(gpa);
         c.shared_costs.deinit(gpa);
         c.lane_costs.deinit(gpa);
+    }
+
+    /// Whether a shared round of `streams` may hold head drafts.
+    pub fn headsAt(c: *const Config, streams: usize) bool {
+        return c.shared_heads and (c.shared_most == 0 or streams <= c.shared_most);
     }
 
     /// A shared forward's streams: the backend's count, else the host's admitted streams within its rows (32 at least).

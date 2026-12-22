@@ -131,6 +131,7 @@ pub const Drafted = struct {
         m.draft_streams = d.batched;
         m.zero_streams = d.zero_streams;
         m.shared_heads = target.shared_heads and d.shared_heads;
+        m.shared_most = d.shared_most;
         m.draft_probabilities = false;
         m.head_trees = d.trees;
         m.copy_first = d.copy_first;
