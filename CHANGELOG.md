@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Enable Metal GPU verify draws for drafted sampled Inkling-2-Mini streams (#7703). Thanks to @lotar.
+
 - contract: NemoChonk Metal DSA decode registers the direct, attend and merge kernels with the five gates (#11102). Thanks to @jishnuvenugopal.
 
 - metal: one shared MLX rms row for ops, GLM and Nemotron glue (refs #2251) (#9599). Thanks to @joshuaswarren.
