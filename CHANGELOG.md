@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Cleanup: remove 20 unreferenced dead legacy Python and shell scripts from `tools/zig/` and `tools/lfm3/` (`-2,624` lines).
+
 - ernie5_5(cuda): opt split ckv and router projections into BF16 and FP8G bulk prompt tiles and share `cp_bulk_tx` in common CUDA helpers (#11158)
 
 - cuda: share the MLX affine factored group update across the lane matmuls (#11140). Thanks to @jschmied.
