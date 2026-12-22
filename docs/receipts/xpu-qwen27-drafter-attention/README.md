@@ -1,7 +1,7 @@
 # XPU Qwen3.8-27B: keep the drafter's prompt window, then make its attention and one-stream decode cheaper
 
 Receipts for four commits on `main` at `8520b7a49f`, measured on 2026-12-11 (the contract and `perf_receipt` again on
-2026-12-12 for the fourth):
+2026-12-12 for the fourth; after the rebase onto `fec7a61cd7`, the contract and `perf_receipt` again on 2026-12-22):
 
 - `a6942c2c40`, the guard. `Drafter.skip(n)` sets the context's `start` to its `end` (`zig/src/xpu/drafter.zig`), and
   the prompt feed called it for every chunk, `skip(0)` included. Each chunk that skipped no rows therefore dropped the
@@ -24,9 +24,10 @@ is slower than `main` at most lengths. The two kernels take that cost back.
 
 - Binaries: `zig build xpu-native -Doptimize=ReleaseFast -Dxpu=true -Docloc=/usr/bin/ocloc -Dxpu-device=bmg
   -Dngen-include=<nGEN>`. `binaries.sha256`: main (`ead0ae38…`), main + guard (`dc07c70d…`), head (`c031f71a…`); main
-  and head are the binaries `perf-receipt.json` records. The guard binary was built before two lines of the guard's test
-  changed, and the head binary was rebuilt at `b353a2786b` after the last comment change, and at `e90b273600`: same
-  SHA-256.
+  and head are the binaries the receipt of 2026-12-12 recorded. The current `perf-receipt.json` records main at
+  `fec7a61cd7` (`af279167…`) and head `dfdd73cb43` (`9a34b3bd…`), also listed in `binaries.sha256`. The guard binary was
+  built before two lines of the guard's test changed, and the head binary was rebuilt at `b353a2786b` after the last
+  comment change, and at `e90b273600`: same SHA-256.
 - Cards: two Intel Arc Pro B70 (BMG-G31, PCI id `0xe223`), one behind a PCIe 5.0 x16 root port and one behind a
   PCIe 4.0 x4 root port (`environment.out`, which also prints each device's own link line). Every timing ran with
   `ZE_AFFINITY_MASK=0` and nothing else started on the other card; the byte benches and the kernel contract ran with
@@ -74,13 +75,23 @@ speed, not output.
 
 ### perf_receipt
 
-`perf-receipt.json`, from `tools/perf_receipt.py run` (`scripts/chain6.sh`), `verify --expect-base
-8520b7a49f18ce9955e216fdfe969a6807ddef7b --expect-head e90b2736007abe13bfe09270cc0e9fce83d9c909`: PASS
-`26b6120253002707`. Aggregate 142.278 → 158.924 tok/s, **+11.7 %**, base noise 0.55 %; tokens equal on all five
-prompts, `--check-draft` equal, the planted seed control diverged. `logprobs_long` (16,384 generated tokens) 143.321 →
-160.638, +12.1 %; the four short prompts (one request each from an arm's last round: 128 tokens, `prose_seeded` 64)
-+0.7 to +1.6 %. Two earlier runs on the same two binaries, for earlier head commits, gave +11.8 % and
-+11.7 %.
+`perf-receipt.json`, from `tools/perf_receipt.py run` with the `perf_receipt.py` flags of `scripts/chain6.sh`, on
+2026-12-22 after the rebase: base `main` at the merge-base `fec7a61cd7`, head `dfdd73cb43`, binaries `af279167…` and
+`9a34b3bd…` (`binaries.sha256`), card 0, the only Arc Pro B70 in the host that day (`environment-dfdd73cb43.out`).
+`verify --expect-base fec7a61cd71b19986efd4d027aec7012c6e4eac5 --expect-head dfdd73cb43fcfad59766a56b3ae224c49fcf63c3`:
+PASS `b640569c5c00b9c4`. Aggregate 142.183 → 158.856 tok/s, **+11.7 %**, base noise 0.66 %; tokens equal on all five
+prompts, `--check-draft` equal, the planted seed control diverged. `logprobs_long` (16,384 generated tokens) 143.333 →
+160.511, +12.0 %; the four short prompts (one request each from an arm's last round: 128 tokens, `prose_seeded` 64) +0.7
+to +1.6 %. On the base `8520b7a49f`, the run of 2026-12-12 gave +11.7 %; two earlier runs on the same two binaries, for
+earlier head commits, gave +11.8 % and +11.7 %.
+
+On the same head, on card 0 before the timing: the kernel contract (`contract/contract-run-dfdd73cb43.out`: 203
+kernels pass gates 1-4, 0 fail; 138 planted controls, 138 red) and the drafter attention bench
+(`contract/drafter-attention-dfdd73cb43.out`: 50 cells byte-equal on five repeats, 50 dropped-key controls red). On
+the host: the four test steps of "Tests and bytes" with a fresh cache, 21/21 steps, 850/851 passed, 1 skipped
+(`host-tests-dfdd73cb43.out`; the mismatch lines and the `failed command:` line above its summary are the stderr of
+`test-shared-lane-regressions-host`'s passing run, which zig prints with the command, as the step tree below it
+shows); lean 41 problems on the base, 41 on the head (`lean-dfdd73cb43.out`).
 
 ### Prompt lengths: main, main + guard, head
 

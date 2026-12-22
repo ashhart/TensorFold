@@ -1,0 +1,18 @@
+$ date -u (2026-12-22, the perf_receipt and contract runs)
+2026-12-22
+$ uname -r
+7.0.0-48-generic
+$ lspci -d 8086: | grep -i -E "vga|display"
+00:02.0 VGA compatible controller: Intel Corporation Arrow Lake-S [Intel Graphics] (rev 06)
+04:00.0 VGA compatible controller: Intel Corporation Battlemage G31 [Intel Graphics]
+80:14.5 Non-VGA unclassified device: Intel Corporation Device 7f2f (rev 10)
+$ PCI id of each Battlemage G31 [8086:e223]
+04:00.0 VGA compatible controller [0300]: Intel Corporation Battlemage G31 [Intel Graphics] [8086:e223]
+$ dpkg -l (driver packages)
+intel-igc-core-2 2.41.5
+intel-ocloc 26.35.39758.21-1~26.04~ppa1
+intel-opencl-icd 26.35.39758.21-1~26.04~ppa1
+libze-intel-gpu1 26.35.39758.21-1~26.04~ppa1
+libze1 1.32.0-1~26.04~ppa1
+$ zig version
+0.17.0
