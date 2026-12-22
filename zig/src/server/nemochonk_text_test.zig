@@ -184,4 +184,16 @@ test "nemochonk_text: MODEL_SETTINGS json_schema, canonical AVAILABLE_TOOLS, and
     }, &problem);
     try t.expect(std.mem.indexOf(u8, r2.text, "[MODEL_SETTINGS]{\"json_schema\": {\"type\": \"object\"}}[/MODEL_SETTINGS]") != null);
     try t.expect(std.mem.endsWith(u8, r2.text, "[THINK][/THINK]"));
+
+    // V15 inherits V13 tool history. Results have neither a call ID nor a content marker.
+    const history = (try json.parse(a,
+        \\[
+        \\  {"role":"user","content":"Check both"},
+        \\  {"role":"assistant","tool_calls":[{"id":"a","function":{"name":"read","arguments":"{}"}},{"id":"b","function":{"name":"grep","arguments":"{}"}}]},
+        \\  {"role":"tool","tool_call_id":"a","content":"one"},
+        \\  {"role":"tool","tool_call_id":"b","content":"two"}
+        \\]
+    )).ok;
+    const r3 = try nt.text().render(a, history, .{ .enable_thinking = true }, &problem);
+    try t.expect(std.mem.endsWith(u8, r3.text, "[/INST][TOOL_CALLS]read[ARGS]{}[TOOL_CALLS]grep[ARGS]{}</s>[TOOL_RESULTS]one[/TOOL_RESULTS][TOOL_RESULTS]two[/TOOL_RESULTS]"));
 }
