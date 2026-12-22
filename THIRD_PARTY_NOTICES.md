@@ -16,6 +16,16 @@ Copyright 2026 Maharajahu. The CUDA row codec is adapted from
 [ByteHinge v1.1.0](https://github.com/Maharajahu/ByteHinge/tree/96fe21b8a8fe41d867b4045c5bfa9a59ac96b2ac/integrations/qwen-embedding)
 under the [Apache License, Version 2.0](LICENSES/Apache-2.0.txt).
 
+## UTQ (`utq.v1`) quantization format and conformance vectors
+
+Copyright 2026 Scott Biggart. The `utq.v1` reader (`zig/src/core/utq/`), analytical signed `int8` Gaussian
+codebooks (`zig/src/core/utq/luts.bin`), and conformance fixtures (`zig/tests/fixtures/utq_v1/`) are adapted from
+the [UTQ 0.1.0 specification and conformance suite](https://github.com/swbiggart/utq/tree/ca896e2f2912802fd73637f5db4e0b1b30c72e99)
+under the
+[Apache License, Version 2.0](LICENSES/Apache-2.0.txt). Its tail-biting trellis concepts retain the ExLlamaV3
+attribution below; its `TILE_32x8` layout and FWHT-128 butterfly build on TensorFold's TFQ5 conventions. No model
+weights are bundled.
+
 ## Kimi K3 and K3.1-Pro release fixtures and native text adapter
 
 The configuration fixtures in `zig/src/families/kimi_k3/fixtures/` are Moonshot AI's release files, Copyright (c) 2026
