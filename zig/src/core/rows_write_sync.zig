@@ -17,6 +17,7 @@ pub const Want = struct { name: Name, window: u32, k: u32, bytes: u64 };
 pub const Queued = struct {
     entry: *pc.Entry,
     starts: []u32,
+    name: Name, // the exact durable state this save publishes
     waited: bool = false, // the jobs in flight once left it no room, so losing its entry counts as a skipped save
 };
 
@@ -46,43 +47,61 @@ pub const Job = struct {
 pub const Queue = enum { queued, held, refused };
 
 /// A newly kept entry joins the queue (the RAM store calls this on every new keep), with the request's chunk starts.
-pub fn queued(r: *Rows, e: *pc.Entry, starts: []const u32) void {
-    _ = queuedGen(r, e, starts, 0);
+pub fn queuedGen(r: *Rows, e: *pc.Entry, starts: []const u32, request_gen: u64) Queue {
+    return queuedGenPoint(r, e, starts, request_gen, null);
 }
 
-/// Queue a newly kept entry under request generation `request_gen`, applying opt-in cadence when enabled.
-pub fn queuedGen(r: *Rows, e: *pc.Entry, starts: []const u32, request_gen: u64) Queue {
-    if (r.cadence.policy.min_tokens > 0 and e.at < r.cadence.policy.min_tokens) return .held;
+/// Queue a newly kept entry under request generation `request_gen`; a queued save returns its exact durable point.
+pub fn queuedGenPoint(r: *Rows, e: *pc.Entry, starts: []const u32, request_gen: u64, ticket: ?*?Name) Queue {
     const own = rows_store.startsBelow(r, r.gpa, starts, e.at) catch |err| {
         refusedQueue(r, e.at, err);
         return .refused;
     };
+    const name = chain.state(r.keying, e.tokens, e.decode_spans, own, e.at);
+    if (r.find(name)) |i| {
+        r.touch(i);
+        r.gpa.free(own);
+        if (ticket) |out| out.* = name;
+        return .refused;
+    }
+    if (r.cadence.policy.min_tokens > 0 and e.at < r.cadence.policy.min_tokens) {
+        r.gpa.free(own);
+        return .held;
+    }
     if (r.second_sight.enabledNow()) {
-        const name = chain.state(r.keying, e.tokens, e.decode_spans, own, e.at);
+        if (pendingEntry(r, e)) |pending_name| {
+            r.gpa.free(own);
+            if (ticket) |out| out.* = pending_name;
+            return .refused;
+        }
         if (!r.second_sight.admit(name)) {
             r.gpa.free(own);
             return .refused;
         }
-        for (r.queue.items) |q| if (q.entry == e) {
+        if (r.find(name)) |i| {
+            r.touch(i);
             r.gpa.free(own);
-            return .refused;
-        };
-        if (r.job) |j| if (j.entry == e) {
-            r.gpa.free(own);
-            return .refused;
-        };
-        if (r.find(name) != null) {
-            r.gpa.free(own);
+            if (ticket) |out| out.* = name;
             return .refused;
         }
     }
     if (r.cadence.policy.enabled() and !r.cadence.admit(r, e, own, request_gen)) return .held;
-    r.queue.append(r.gpa, .{ .entry = e, .starts = own }) catch |err| {
+    r.queue.append(r.gpa, .{ .entry = e, .starts = own, .name = name }) catch |err| {
         r.gpa.free(own);
         refusedQueue(r, e.at, err);
         return .refused;
     };
+    if (ticket) |out| out.* = name;
     return .queued;
+}
+
+/// The durable name of a save already pending for this exact kept entry, in any write stage.
+fn pendingEntry(r: *const Rows, e: *pc.Entry) ?Name {
+    for (r.queue.items) |q| if (q.entry == e) return q.name;
+    if (r.job) |j| if (j.entry == e) return j.name;
+    if (r.sliced.active) |act| if (act.entry == e) return act.job.name;
+    if (r.worker) |w| if (w.nameOfEntry(e.serial)) |pending_name| return pending_name;
+    return null;
 }
 
 fn refusedQueue(r: *Rows, at: u32, err: anyerror) void {
@@ -182,7 +201,7 @@ pub fn prepare(r: *Rows, q: Queued) !?*Job {
     const gpa = r.gpa;
     errdefer gpa.free(q.starts);
     const e = q.entry;
-    const name = chain.state(r.keying, e.tokens, e.decode_spans, q.starts, e.at);
+    const name = q.name;
     if (r.find(name)) |i| {
         r.touch(i);
         gpa.free(q.starts);

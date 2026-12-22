@@ -61,7 +61,7 @@ pub const Key = struct {
         return k.*;
     }
 
-    fn sign(k: *const Key, parts: []const []const u8) [Hmac.mac_length]u8 {
+    pub fn sign(k: *const Key, parts: []const []const u8) [Hmac.mac_length]u8 {
         var h = k.mac;
         for (parts) |part| h.update(part);
         return h.finalResult();

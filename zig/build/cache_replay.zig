@@ -33,6 +33,8 @@ pub fn steps(b: *std.Build) void {
     b.step("test-paged-prompt-cache-host", "Paged prompt lookup, ownership, eviction and miss reasons without a device").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = paged, .filters = &.{ "paged miss why:", "head message starts:" } })).step);
     const store_tests = b.addTest(.{ .root_module = cache_debug, .filters = &.{ "prompt_cache", "prompt_radix" } });
     b.step("test-cache-store-host", "Snapshot store lookup, lifetime, reservation and eviction tests without devices").dependOn(&b.addRunArtifact(store_tests).step);
+    const point_tests = b.addTest(.{ .root_module = cache_debug, .filters = &.{"durable point:"} });
+    b.step("test-cache-touch-core-host", "Durable point tickets: publish association, refusal and metadata-only touch").dependOn(&b.addRunArtifact(point_tests).step);
     const agent = b.addExecutable(.{ .name = "tf-cache-agent-replay", .root_module = b.createModule(.{ .root_source_file = b.path("zig/cache_agent_replay.zig"), .target = target, .optimize = .ReleaseSafe, .link_libc = true, .imports = imports }) });
     const agent_run = b.addRunArtifact(agent);
     agent_run.has_side_effects = true;
