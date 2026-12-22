@@ -1,0 +1,174 @@
+{
+  "claim": "Chunked fused EXL3 prefill (.seq_128x64, base-matched chunk bounds) accelerates 2k and 8k cold prefill on Apple M5 Ultra with 0-ULP bit-identical tokens.",
+  "environment": {
+    "arch": "arm64",
+    "base_binary_sha256": "16acc6903f193b94d64b01e391767731d554ff0a9676799ea5f8dbe2c3a10a2e",
+    "checkpoint_id": "mrv777/Muse-Glimmer-1.5-30B-EXL3-SC-5.00bpw",
+    "chip": "apple-m5-ultra",
+    "context": 32768,
+    "draft": false,
+    "head_binary_sha256": "ab53cd80158b146ff4c7f35dd9b62c25587730e48f2a9e47b305c6f21f734cc5",
+    "os": "darwin",
+    "prompt_cache_gib": 0
+  },
+  "generated_at_utc": "2026-12-22T05:01:34Z",
+  "git": {
+    "base_sha": "91b8d42c51ce9b62feeb37f3b5e8b9609bba1610",
+    "head_sha": "c66d7c88714bc27367c1a8bd16c1505636582ddf"
+  },
+  "order": [
+    "base",
+    "head",
+    "head",
+    "base"
+  ],
+  "rebase_revalidation": {
+    "conflict_resolved": "zig/src/families/muse_glimmer/test_root.zig",
+    "measured_base_sha": "91b8d42c51ce9b62feeb37f3b5e8b9609bba1610",
+    "measured_code_sha": "c66d7c88714bc27367c1a8bd16c1505636582ddf",
+    "original_receipt_sha256": "bc133b2de7559fd19352fb13c97dccf43c5d6b721aa236a188a5a1cfc23bff21",
+    "rebased_base_sha": "96188630c91ef2a96b152f08df395ff2bcaa7142",
+    "rebased_code_sha": "458feec691d82187c458f8e2b51106d3851596c6",
+    "runtime_and_contract_diff_bytes_vs_measured": 0
+  },
+  "receipt_sha256": "b20069fd97153c06432792c75c2e4525e4004ea1fbe58e06bca0f0a437d02c8d",
+  "rounds": [
+    {
+      "arm": "base",
+      "index": 0,
+      "lengths": {
+        "2k": {
+          "cached_tokens": 0,
+          "complete": true,
+          "output_sha256": "3bc2d16f5ab10225ac86e25dddbafc13536a9406b2431774b11036ac8842f8bc",
+          "prefill_tok_s": 1130.86,
+          "prompt_tokens": 2007,
+          "token_sha256": "3bf1fb60b9641a08b84ea66c8855c63fcb1c4bd9407c899a3b0fef934d05ba45",
+          "tokens": 32,
+          "ttft_s": 1.7747,
+          "wall_s": 2.7397
+        },
+        "8k": {
+          "cached_tokens": 0,
+          "complete": true,
+          "output_sha256": "a247178d39d58f81585e088e28b0e8f554478b6d92f7e4d9b11e9d44d1a332ce",
+          "prefill_tok_s": 1114.73,
+          "prompt_tokens": 7810,
+          "token_sha256": "0ac80bfd75275d1fe571b897d63281e2b5fd33750841522d36a6cb57fe9b8e04",
+          "tokens": 32,
+          "ttft_s": 7.0062,
+          "wall_s": 8.0222
+        }
+      }
+    },
+    {
+      "arm": "head",
+      "index": 1,
+      "lengths": {
+        "2k": {
+          "cached_tokens": 0,
+          "complete": true,
+          "output_sha256": "3bc2d16f5ab10225ac86e25dddbafc13536a9406b2431774b11036ac8842f8bc",
+          "prefill_tok_s": 1147.57,
+          "prompt_tokens": 2007,
+          "token_sha256": "3bf1fb60b9641a08b84ea66c8855c63fcb1c4bd9407c899a3b0fef934d05ba45",
+          "tokens": 32,
+          "ttft_s": 1.7489,
+          "wall_s": 2.722
+        },
+        "8k": {
+          "cached_tokens": 0,
+          "complete": true,
+          "output_sha256": "a247178d39d58f81585e088e28b0e8f554478b6d92f7e4d9b11e9d44d1a332ce",
+          "prefill_tok_s": 1136.9,
+          "prompt_tokens": 7810,
+          "token_sha256": "0ac80bfd75275d1fe571b897d63281e2b5fd33750841522d36a6cb57fe9b8e04",
+          "tokens": 32,
+          "ttft_s": 6.8696,
+          "wall_s": 7.8888
+        }
+      }
+    },
+    {
+      "arm": "head",
+      "index": 2,
+      "lengths": {
+        "2k": {
+          "cached_tokens": 0,
+          "complete": true,
+          "output_sha256": "3bc2d16f5ab10225ac86e25dddbafc13536a9406b2431774b11036ac8842f8bc",
+          "prefill_tok_s": 1198.0,
+          "prompt_tokens": 2007,
+          "token_sha256": "3bf1fb60b9641a08b84ea66c8855c63fcb1c4bd9407c899a3b0fef934d05ba45",
+          "tokens": 32,
+          "ttft_s": 1.6753,
+          "wall_s": 2.6281
+        },
+        "8k": {
+          "cached_tokens": 0,
+          "complete": true,
+          "output_sha256": "a247178d39d58f81585e088e28b0e8f554478b6d92f7e4d9b11e9d44d1a332ce",
+          "prefill_tok_s": 1185.16,
+          "prompt_tokens": 7810,
+          "token_sha256": "0ac80bfd75275d1fe571b897d63281e2b5fd33750841522d36a6cb57fe9b8e04",
+          "tokens": 32,
+          "ttft_s": 6.5898,
+          "wall_s": 7.5964
+        }
+      }
+    },
+    {
+      "arm": "base",
+      "index": 3,
+      "lengths": {
+        "2k": {
+          "cached_tokens": 0,
+          "complete": true,
+          "output_sha256": "3bc2d16f5ab10225ac86e25dddbafc13536a9406b2431774b11036ac8842f8bc",
+          "prefill_tok_s": 1175.15,
+          "prompt_tokens": 2007,
+          "token_sha256": "3bf1fb60b9641a08b84ea66c8855c63fcb1c4bd9407c899a3b0fef934d05ba45",
+          "tokens": 32,
+          "ttft_s": 1.7079,
+          "wall_s": 2.666
+        },
+        "8k": {
+          "cached_tokens": 0,
+          "complete": true,
+          "output_sha256": "a247178d39d58f81585e088e28b0e8f554478b6d92f7e4d9b11e9d44d1a332ce",
+          "prefill_tok_s": 1156.7,
+          "prompt_tokens": 7810,
+          "token_sha256": "0ac80bfd75275d1fe571b897d63281e2b5fd33750841522d36a6cb57fe9b8e04",
+          "tokens": 32,
+          "ttft_s": 6.752,
+          "wall_s": 7.766
+        }
+      }
+    }
+  ],
+  "schema": 1,
+  "summary": {
+    "2k": {
+      "base_noise_pct": 3.92,
+      "gain_pct": 1.72,
+      "mean_base_prefill_tok_s": 1153.01,
+      "mean_base_ttft_s": 1.7413,
+      "mean_head_prefill_tok_s": 1172.78,
+      "mean_head_ttft_s": 1.7121,
+      "prompt_tokens": 2007,
+      "token_equal": true,
+      "token_sha256": "3bf1fb60b9641a08b84ea66c8855c63fcb1c4bd9407c899a3b0fef934d05ba45"
+    },
+    "8k": {
+      "base_noise_pct": 3.77,
+      "gain_pct": 2.23,
+      "mean_base_prefill_tok_s": 1135.72,
+      "mean_base_ttft_s": 6.8791,
+      "mean_head_prefill_tok_s": 1161.03,
+      "mean_head_ttft_s": 6.7297,
+      "prompt_tokens": 7810,
+      "token_equal": true,
+      "token_sha256": "0ac80bfd75275d1fe571b897d63281e2b5fd33750841522d36a6cb57fe9b8e04"
+    }
+  }
+}
