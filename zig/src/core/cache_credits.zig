@@ -122,10 +122,22 @@ pub const Credits = struct {
 
     pub fn obtain(c: *Credits, target: usize, wait_ms: u32) !bool {
         if (try c.grow(target)) return true;
-        if (wait_ms == 0 or !try c.demand.tryLock(c.io, .exclusive)) return false;
-        defer c.demand.unlock(c.io);
+        if (wait_ms == 0) return false;
         const start = Io.Clock.awake.now(c.io);
-        while (start.durationTo(Io.Clock.awake.now(c.io)).toNanoseconds() < @as(i96, wait_ms) * std.time.ns_per_ms) {
+        const end = @as(i96, wait_ms) * std.time.ns_per_ms;
+        var signalled = false;
+        defer if (signalled) c.demand.unlock(c.io);
+        while (start.durationTo(Io.Clock.awake.now(c.io)).toNanoseconds() < end) {
+            if (!signalled) {
+                // wanted() briefly takes the shared lock: retry exclusive demand acquisition inside the wait window.
+                if (try c.demand.tryLock(c.io, .exclusive)) {
+                    signalled = true;
+                } else {
+                    try Io.sleep(c.io, .fromMilliseconds(1), .awake);
+                    if (try c.grow(target)) return true;
+                    continue;
+                }
+            }
             try Io.sleep(c.io, .fromMilliseconds(4), .awake);
             if (try c.grow(target)) return true;
         }
