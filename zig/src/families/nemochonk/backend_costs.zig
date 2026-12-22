@@ -64,11 +64,6 @@ pub const verify_ms_table = [17]f32{
     14.29, 14.98, 15.66, 16.34, 16.93, 17.52, 18.10, 18.69,
 };
 
-pub const flash_verify_ms_table = [17]f32{
-    30.41, 30.41, 34.51, 37.10, 39.61, 41.80, 44.00, 46.20, 48.35,
-    51.80, 55.25, 58.70, 62.14, 67.95, 73.75, 79.55, 85.36,
-};
-
 // Calibrated exact 4bpw EXL3 dead-neuron-pruned Flash-422B FullTarget verify latency (ms) by rows = 1 + M_draft.
 pub const flash_exl3_verify_ms_table = [17]f32{
     18.44, 18.44, 21.67, 23.75, 25.82, 26.70, 27.60, 28.48, 29.37,

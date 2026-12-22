@@ -537,17 +537,21 @@ pub const Model = struct {
             const mdsa = try loadDsa(gpa, device, queue, &c, "mtp_layers.0", true, src, &packer, &m.has_exl3);
             const mfn = try packer.copyPrivate(try src.get("mtp_layers.0.ffn_norm.weight", .bf16, &.{H}));
             const mmoe = try loadMoe(gpa, &c, "mtp_layers.0", false, c.mtp.?.shortcut_moe, src, device, queue, &packer, opts, &m.has_exl3);
+            var mmoe_table_owned = true;
+            errdefer if (mmoe_table_owned) if (mmoe.table) |tb| tb.deinit();
             const mnorm = try packer.copyPrivate(try src.get("mtp_norm.weight", .bf16, &.{H}));
+            const mlin = try packer.one(ml);
             m.mtp = .{
                 .norm_e = ne,
                 .norm_h = nh,
-                .linear = try packer.one(ml),
+                .linear = mlin,
                 .attn_norm = man,
                 .dsa = mdsa,
                 .ffn_norm = mfn,
                 .moe = mmoe,
                 .final_norm = mnorm,
             };
+            mmoe_table_owned = false;
         }
 
         if (opts.load_vision) if (c.vision) |*vc| {

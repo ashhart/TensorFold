@@ -107,7 +107,7 @@ fn runCb(cb: mtl.CommandBuffer) !void {
 
 /// Throughput-optimal CPU tree selection (<2us); any prefix of (cum_p desc, depth asc) is parent-closed.
 fn selectOptimalTree(st: *const TreeStateFull, max_nodes: u32, cal: f32, t_draft_ms: f32, is_flash: bool, has_exl3: bool) TreeOut {
-    const vms: []const f32 = if (is_flash and has_exl3) &costs.flash_exl3_verify_ms_table else if (is_flash) &costs.flash_verify_ms_table else &costs.verify_ms_table;
+    const vms: []const f32 = if (is_flash and has_exl3) &costs.flash_exl3_verify_ms_table else &costs.verify_ms_table;
     const nc: usize = @min(st.hdr.ncands, 160);
     if (nc == 0 or max_nodes == 0) return .{ .levels = st.hdr.levels_used };
     const max_m: usize = @min(@min(max_nodes, 15), nc);

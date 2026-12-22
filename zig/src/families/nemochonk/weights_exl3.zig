@@ -1,5 +1,6 @@
 //! EXL3 4.0/3.0 bpw (mcg) weight loader for NemoChonk: pair-repacked dense & pruned MoE slabs.
 const std = @import("std");
+const builtin = @import("builtin");
 const mtl = @import("metal");
 const config = @import("config.zig");
 const store = @import("store.zig");
@@ -31,6 +32,51 @@ pub const ValidActiveI = struct {
 /// Reject mixed EXL3 / non-EXL3 FFN pairs (dense FFN W1/W2 or shared_experts W1/W2) at load time.
 pub fn validateFfnPair(w1_exl3: bool, w2_exl3: bool) error{MixedExl3FfnPair}!void {
     if (w1_exl3 != w2_exl3) return error.MixedExl3FfnPair;
+}
+
+/// Verify fused dense group is either all EXL3 or all non-EXL3 (rejects mixed groups in any order).
+pub fn checkFusedTrellisGroup(present: []const bool) error{ TensorShape, MixedExl3FusedGroup }!bool {
+    if (present.len == 0) return error.TensorShape;
+    const first = present[0];
+    for (present[1..]) |has| {
+        if (has != first) return error.MixedExl3FusedGroup;
+    }
+    return first;
+}
+
+/// Enforce positive 128-element FWHT tile multiples on dense EXL3 output (N) and input (K) widths.
+pub fn validateDenseDims(N: u32, K: u32) error{TensorShape}!void {
+    if (N < 128 or N % 128 != 0 or K < 128 or K % 128 != 0) return error.TensorShape;
+}
+
+/// Enforce positive 128-element FWHT tile multiples on every fused EXL3 member and checked sum_n.
+pub fn validateFusedDenseDims(ns: []const u32, K: u32) error{ TensorShape, Overflow }!u32 {
+    if (ns.len == 0 or K < 128 or K % 128 != 0) return error.TensorShape;
+    var sum_n: u32 = 0;
+    for (ns) |n| {
+        if (n < 128 or n % 128 != 0) return error.TensorShape;
+        sum_n = try std.math.add(u32, sum_n, n);
+    }
+    return sum_n;
+}
+
+/// Validate rank-3 EXL3 trellis dimensions against 128-element tile multiples and return 4 or 3 bpw.
+pub fn validateTrellisShape(rank: u8, shape: [4]u32, N: u32, K: u32) error{TensorShape}!u8 {
+    try validateDenseDims(N, K);
+    if (rank != 3 or shape[0] != K / 16 or shape[1] != N / 16) return error.TensorShape;
+    return switch (shape[2]) {
+        64 => 4,
+        48 => 3,
+        else => error.TensorShape,
+    };
+}
+
+/// Validate routed EXL3 MoE geometry against exl3_moe_plan.metal fixed scratch limits.
+pub fn validateMoeDims(experts: u32, topk: u32, latent: u32, moe_inter: u32) error{InvalidExl3ActiveInter}!void {
+    if (experts == 0 or experts > 512) return error.InvalidExl3ActiveInter;
+    if (topk == 0 or topk > 16) return error.InvalidExl3ActiveInter;
+    if (latent < 128 or latent % 128 != 0 or latent > 2048) return error.InvalidExl3ActiveInter;
+    if (moe_inter < 128 or moe_inter % 128 != 0) return error.InvalidExl3ActiveInter;
 }
 
 /// Refuse EXL3 checkpoints cleanly when Metal 4 tensor units (Apple10/M5+ NAX) are unavailable.
@@ -83,34 +129,66 @@ fn tensorBytes(t: store.Tensor) []const u8 {
     return t.ref.buf.contents()[t.ref.off..][0..t.bytes()];
 }
 
+const StoreSuhReader = struct {
+    src: store.Source,
+
+    fn get(r: StoreSuhReader, name: []const u8, dim: u32) !store.Tensor {
+        return r.src.get(name, .f16, &.{dim});
+    }
+
+    fn bytes(_: StoreSuhReader, t: store.Tensor) []const u8 {
+        return tensorBytes(t);
+    }
+};
+
 /// Load and verify every stem in a fused EXL3 projection group shares an identical FP16 `.suh`.
-pub fn loadValidatedSharedSuh(src: store.Source, stems: []const []const u8, K: u32) !store.Tensor {
-    if (stems.len == 0 or K == 0) return error.TensorShape;
+pub fn loadSharedSuhChecked(comptime T: type, reader: anytype, stems: []const []const u8, K: u32) !T {
+    if (stems.len == 0 or K < 128 or K % 128 != 0) return error.TensorShape;
     var b: [192]u8 = undefined;
-    const su0 = try src.get(try fmt(&b, "{s}.suh", .{stems[0]}), .f16, &.{K});
-    const ref_bytes = tensorBytes(su0);
+    const su0 = try reader.get(try fmt(&b, "{s}.suh", .{stems[0]}), K);
+    const ref_bytes = reader.bytes(su0);
     for (stems[1..]) |stem| {
-        const su = try src.get(try fmt(&b, "{s}.suh", .{stem}), .f16, &.{K});
-        try validateSuhBytes(ref_bytes, tensorBytes(su));
+        const su = try reader.get(try fmt(&b, "{s}.suh", .{stem}), K);
+        try validateSuhBytes(ref_bytes, reader.bytes(su));
     }
     return su0;
 }
 
 /// Load and verify every routed expert [0, experts) shares an identical FP16 `w1.suh`.
-pub fn loadValidatedExpertSuh(src: store.Source, prefix: []const u8, experts: u32, latent: u32) !store.Tensor {
-    if (experts == 0 or latent == 0) return error.TensorShape;
+pub fn loadExpertSuhChecked(comptime T: type, reader: anytype, prefix: []const u8, experts: u32, latent: u32) !T {
+    if (experts == 0 or latent < 128 or latent % 128 != 0) return error.TensorShape;
     var b: [192]u8 = undefined;
-    const su0 = try src.get(try fmt(&b, "{s}.experts.0.w1.suh", .{prefix}), .f16, &.{latent});
-    const ref_bytes = tensorBytes(su0);
+    const su0 = try reader.get(try fmt(&b, "{s}.experts.0.w1.suh", .{prefix}), latent);
+    const ref_bytes = reader.bytes(su0);
     for (1..experts) |ei| {
-        const su = try src.get(try fmt(&b, "{s}.experts.{d}.w1.suh", .{ prefix, @as(u32, @intCast(ei)) }), .f16, &.{latent});
-        try validateSuhBytes(ref_bytes, tensorBytes(su));
+        const su = try reader.get(try fmt(&b, "{s}.experts.{d}.w1.suh", .{ prefix, @as(u32, @intCast(ei)) }), latent);
+        try validateSuhBytes(ref_bytes, reader.bytes(su));
     }
     return su0;
 }
 
+/// Load and verify every stem in a fused EXL3 projection group shares an identical FP16 `.suh`.
+pub fn loadValidatedSharedSuh(src: store.Source, stems: []const []const u8, K: u32) !store.Tensor {
+    return loadSharedSuhChecked(store.Tensor, StoreSuhReader{ .src = src }, stems, K);
+}
+
+/// Load and verify every routed expert [0, experts) shares an identical FP16 `w1.suh`.
+pub fn loadValidatedExpertSuh(src: store.Source, prefix: []const u8, experts: u32, latent: u32) !store.Tensor {
+    return loadExpertSuhChecked(store.Tensor, StoreSuhReader{ .src = src }, prefix, experts, latent);
+}
+
+/// Commit a weight-upload command buffer, wait for completion, and propagate GPU failure.
+pub fn commitWaitUpload(cb: anytype) error{GpuFailed}!void {
+    cb.commit();
+    cb.wait();
+    if (cb.failure()) |msg| {
+        if (!builtin.is_test) std.log.err("nemochonk: exl3 weight upload failed: {s}", .{msg});
+        return error.GpuFailed;
+    }
+}
+
 fn copyHostToPrivate(device: mtl.Device, queue: mtl.Queue, owned: *pack.Owned, data: []const u8) !mtl.Buffer {
-    const aligned = try checkedAlign16(data.len);
+    const aligned = @max(try checkedAlign16(data.len), 16);
     const staging = try device.buffer(aligned, mtl.ResourceOptions.shared);
     defer staging.deinit();
     @memcpy(staging.contents()[0..data.len], data);
@@ -121,12 +199,7 @@ fn copyHostToPrivate(device: mtl.Device, queue: mtl.Queue, owned: *pack.Owned, d
     const bl = cb.blit();
     bl.copy(staging, 0, dst, 0, data.len);
     bl.end();
-    cb.commit();
-    cb.wait();
-    if (cb.failure()) |msg| {
-        std.log.err("nemochonk: exl3 weight upload failed: {s}", .{msg});
-        return error.GpuFailed;
-    }
+    try commitWaitUpload(cb);
     return dst;
 }
 
@@ -144,13 +217,7 @@ pub fn tryLoadDense(
     var b: [192]u8 = undefined;
     const tr = (try src.getOptional(try fmt(&b, "{s}.trellis", .{stem}), .i16, &.{})) orelse return null;
     try requireTensorUnits(device.tensorUnits());
-    if (N < 128 or N % 128 != 0 or K < 128 or K % 128 != 0) return error.TensorShape;
-    if (tr.rank != 3 or tr.shape[0] != K / 16 or tr.shape[1] != N / 16) return error.TensorShape;
-    const bits: u8 = switch (tr.shape[2]) {
-        64 => 4,
-        48 => 3,
-        else => return error.TensorShape,
-    };
+    const bits = try validateTrellisShape(tr.rank, tr.shape, N, K);
     const su = try src.get(try fmt(&b, "{s}.suh", .{stem}), .f16, &.{K});
     const sv = try src.get(try fmt(&b, "{s}.svh", .{stem}), .f16, &.{N});
     const k_tiles: usize = K / 16;
@@ -193,31 +260,26 @@ pub fn tryLoadFusedDense(
     ns: []const u32,
     K: u32,
 ) !?exl3.DenseWeight {
-    if (stems.len == 0 or stems.len != ns.len) return error.TensorShape;
+    if (stems.len == 0 or stems.len != ns.len or stems.len > 8) return error.TensorShape;
     var b: [192]u8 = undefined;
-    const tr0 = (try src.getOptional(try fmt(&b, "{s}.trellis", .{stems[0]}), .i16, &.{})) orelse {
-        for (stems[1..]) |stem| {
-            if ((try src.getOptional(try fmt(&b, "{s}.trellis", .{stem}), .i16, &.{})) != null) {
-                return error.MixedExl3FusedGroup;
-            }
+    var trs_buf: [8]store.Tensor = undefined;
+    var present: [8]bool = @splat(false);
+    for (stems, 0..) |stem, idx| {
+        if (try src.getOptional(try fmt(&b, "{s}.trellis", .{stem}), .i16, &.{})) |tr| {
+            trs_buf[idx] = tr;
+            present[idx] = true;
         }
-        return null;
-    };
-    try requireTensorUnits(device.tensorUnits());
-    if (K < 128 or K % 128 != 0) return error.TensorShape;
-    var sum_n: u32 = 0;
-    for (ns) |n| {
-        if (n < 16 or n % 16 != 0) return error.TensorShape;
-        sum_n = try std.math.add(u32, sum_n, n);
     }
-    if (sum_n < 128 or sum_n % 128 != 0) return error.TensorShape;
-    if (tr0.rank != 3 or tr0.shape[0] != K / 16 or tr0.shape[1] != ns[0] / 16) return error.TensorShape;
+    if (!try checkFusedTrellisGroup(present[0..stems.len])) return null;
+    try requireTensorUnits(device.tensorUnits());
+    const sum_n = try validateFusedDenseDims(ns, K);
+    const tr0 = trs_buf[0];
+    const bits = try validateTrellisShape(tr0.rank, tr0.shape, ns[0], K);
     const tile_i16: u32 = tr0.shape[2];
-    const bits: u8 = switch (tile_i16) {
-        64 => 4,
-        48 => 3,
-        else => return error.TensorShape,
-    };
+    for (1..stems.len) |idx| {
+        const b_i = try validateTrellisShape(trs_buf[idx].rank, trs_buf[idx].shape, ns[idx], K);
+        if (b_i != bits) return error.TensorShape;
+    }
     const su0 = try loadValidatedSharedSuh(src, stems, K);
 
     const k_tiles: usize = K / 16;
@@ -236,7 +298,7 @@ pub fn tryLoadFusedDense(
 
     var n_off: usize = 0;
     for (stems, ns, 0..) |stem, n_i, idx| {
-        const tr = if (idx == 0) tr0 else try src.get(try fmt(&b, "{s}.trellis", .{stem}), .i16, &.{ K / 16, n_i / 16, tile_i16 });
+        const tr = trs_buf[idx];
         const sv = try src.get(try fmt(&b, "{s}.svh", .{stem}), .f16, &.{n_i});
         const src_tr = tensorBytes(tr);
         const nt_i: usize = n_i / 16;
@@ -289,9 +351,7 @@ pub fn tryLoadMoe(
     if (E == 0) return error.TensorShape;
     const act_t = (try src.getOptional(try fmt(&b, "{s}.experts.active_i", .{prefix}), .i32, &.{c.experts})) orelse return null;
     try requireTensorUnits(device.tensorUnits());
-    if (c.latent < 128 or c.latent % 128 != 0 or c.moe_inter < 128 or c.moe_inter % 128 != 0) {
-        return error.InvalidExl3ActiveInter;
-    }
+    try validateMoeDims(c.experts, c.topk, c.latent, c.moe_inter);
     const act_bytes = act_t.ref.buf.contents()[act_t.ref.off..][0 .. E * 4];
 
     const active_arr = try gpa.alloc(u32, E);
@@ -300,14 +360,9 @@ pub fn tryLoadMoe(
     defer gpa.free(padded_arr);
 
     const e0_v = try validateActiveI(act_bytes[0..4], c.moe_inter);
-    const probe = (try src.getOptional(try fmt(&b, "{s}.experts.0.w1.trellis", .{prefix}), .i16, &.{})) orelse return null;
-    if (probe.rank != 3 or probe.shape[0] != c.latent / 16 or probe.shape[1] != e0_v.padded / 16) return error.TensorShape;
+    const probe = try src.get(try fmt(&b, "{s}.experts.0.w1.trellis", .{prefix}), .i16, &.{});
+    const bits = try validateTrellisShape(probe.rank, probe.shape, e0_v.padded, c.latent);
     const tile_i16: u32 = probe.shape[2];
-    const bits: u8 = switch (tile_i16) {
-        64 => 4,
-        48 => 3,
-        else => return error.TensorShape,
-    };
     const tile_b: usize = @as(usize, tile_i16) * 2;
     const pair_b: usize = tile_b * 2;
 
@@ -344,7 +399,7 @@ pub fn tryLoadMoe(
         const p_pairs: usize = p_tiles / 2;
 
         // 1. Pair-repack w1.trellis [L/16, pad/16, tile_b] -> [pad/32, L/16, pair_b]
-        const w1_tr = try src.get(try fmt(&b, "{s}.experts.{d}.w1.trellis", .{ prefix, e_u32 }), .i16, &.{ c.latent / 16, @intCast(p_tiles), tile_i16 });
+        const w1_tr = if (ei == 0) probe else try src.get(try fmt(&b, "{s}.experts.{d}.w1.trellis", .{ prefix, e_u32 }), .i16, &.{ c.latent / 16, @intCast(p_tiles), tile_i16 });
         const w1_src = tensorBytes(w1_tr);
         const o_w1_tr = off;
         const w1_src_ks = p_tiles * tile_b;
