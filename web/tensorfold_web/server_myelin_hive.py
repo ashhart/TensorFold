@@ -96,7 +96,10 @@ def install(app: FastAPI, s: settings_mod.Settings, eng: Any, peers: Any) -> Mye
         guard(request, hive)
         body = await _body(request)
         gid = str(body.get("genome_id") or "") if isinstance(body, dict) else ""
-        force = bool(body.get("force_if_exact", False)) if isinstance(body, dict) else False
+        force_value = body.get("force_if_exact", False) if isinstance(body, dict) else False
+        if not isinstance(force_value, bool):
+            return {"ok": False, "error": "force_if_exact must be a boolean"}
+        force = force_value
         if not gid:
             return {"ok": False, "error": "missing genome_id"}
         return await asyncio.to_thread(hive.verify_and_activate, gid, force_if_exact=force)

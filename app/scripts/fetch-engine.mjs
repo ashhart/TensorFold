@@ -237,8 +237,16 @@ export function localArchiveCandidates(manifest, env, buildDir) {
 async function download(manifest, buildDir, fetchImpl) {
   const res = await fetchImpl(manifest.url, { redirect: 'follow' })
   if (!res.ok) throw new Error(`Engine download failed: HTTP ${res.status}.`)
-  const bytes = Buffer.from(await res.arrayBuffer())
-  if (bytes.length > MAX_ARCHIVE_BYTES) throw new Error('Engine download is larger than the archive limit.')
+  const chunks = []
+  let total = 0
+  if (!res.body) throw new Error('Engine download returned an empty response body.')
+  for await (const chunk of res.body) {
+    const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+    total += bytes.length
+    if (total > MAX_ARCHIVE_BYTES) throw new Error('Engine download is larger than the archive limit.')
+    chunks.push(bytes)
+  }
+  const bytes = Buffer.concat(chunks, total)
   if (sha256(bytes) !== manifest.sha256) throw new Error('Downloaded engine archive does not match the pinned sha256.')
   const cache = path.join(buildDir, '.engine-cache')
   await mkdir(cache, { recursive: true })

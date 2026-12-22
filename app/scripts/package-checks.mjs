@@ -106,10 +106,14 @@ export async function readFuseWire(app) {
 }
 
 export async function assertFuses(app, expected) {
-  if (!expected || typeof expected !== 'object') throw new Error('package.json build.electronFuses is required.')
+  if (!expected || typeof expected !== 'object' || Array.isArray(expected)) throw new Error('package.json build.electronFuses is required.')
+  const unknown = Object.keys(expected).filter((key) => !FUSE_ORDER.includes(key))
+  if (unknown.length) throw new Error(`Unknown Electron fuse key(s): ${unknown.join(', ')}.`)
+  const missing = FUSE_ORDER.filter((key) => !Object.hasOwn(expected, key))
+  if (missing.length) throw new Error(`Missing Electron fuse key(s): ${missing.join(', ')}.`)
   const wire = await readFuseWire(app)
-  for (const [key, value] of Object.entries(expected)) {
-    if (!FUSE_ORDER.includes(key)) continue
+  for (const key of FUSE_ORDER) {
+    const value = expected[key]
     if (wire[key] !== value) throw new Error(`Electron fuse ${key} reads ${wire[key]} in ${app}; expected ${value}.`)
   }
   return wire

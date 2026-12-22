@@ -20,7 +20,7 @@ export async function resolveWorkspaceCwd(cwd: string | null | undefined, label 
   if (canonical === path.parse(canonical).root) throw new Error('Refusing to use a filesystem root as a workspace. Pick a project folder instead.')
   const home = await fs.realpath(app.getPath('home')).catch(() => path.resolve(app.getPath('home')))
   if (canonical === home) throw new Error('Refusing to use your home folder as a workspace. Pick a project folder instead.')
-  return resolved
+  return canonical
 }
 
 /** Non-throwing check that a path is an existing directory (for graceful cwd fallback). */

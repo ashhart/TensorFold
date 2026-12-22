@@ -177,6 +177,19 @@ try {
   assert.equal(fromUrl.source, 'download')
   assert.deepEqual(fetched, [manifest.url])
   await rm(path.join(repo, 'build', '.engine-staged.json'))
+  await rm(path.join(repo, 'build', '.engine-cache'), { recursive: true, force: true })
+  const streamed = await fetchEngine({
+    root: repo,
+    env: {},
+    fetchImpl: async () => ({
+      ok: true,
+      body: (async function* () { yield good.subarray(0, 17); yield good.subarray(17) })(),
+      arrayBuffer: async () => { throw new Error('arrayBuffer must not be used') },
+    }),
+    log: () => {},
+  })
+  assert.equal(streamed.source, 'download', 'downloads are consumed as a stream')
+  await rm(path.join(repo, 'build', '.engine-staged.json'))
   const badBytes = Buffer.from(good); badBytes[badBytes.length - 1] ^= 1
   await rm(path.join(repo, 'build', '.engine-cache'), { recursive: true, force: true })
   await assert.rejects(() => fetchEngine({ root: repo, env: {}, fetchImpl: async () => new Response(badBytes), log: () => {} }), /does not match the pinned sha256/)

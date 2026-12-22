@@ -157,7 +157,7 @@ handle('provider:readiness', async (_e, input: ModelReadinessRequest) => {
     const auth = await checkCliAuth(provider)
     return { ...modelReadiness({ provider, cliBinaryPresent: auth.binaryPresent, cliLoggedIn: auth.loggedIn }), detail: auth.detail }
   }
-  const presence = modelReadiness({ provider, hasApiKey: !!provider.apiKey?.trim() })
+  const presence = modelReadiness({ provider, hasApiKey: !!provider.apiKey })
   if (input?.checkEndpoint !== true || !presence.ready || !isLiveCheckableLocalProvider(provider)) return presence
   return await liveLocalReadiness(provider) ?? presence
 })
