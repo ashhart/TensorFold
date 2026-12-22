@@ -157,6 +157,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_GEMMA4_FUSE_ROWS` | release, tool, test | other |
 | `TF_GEMMA4_GRAMMAR_HISTORY` | release, tool | other |
 | `TF_GEMMA4_SHARED_GRAMMAR` | release, tool | other |
+| `TF_GEMMA4_V_ONLY` | release, tool, test | other |
 | `TF_GLM_CHUNK_SOLO` | release, tool, test | other |
 | `TF_GLM_CLEAR_THINKING` | release, tool, test | other |
 | `TF_GLM_CONTEXT_CEILING` | release, tool, test | other |
