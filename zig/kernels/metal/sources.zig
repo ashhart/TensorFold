@@ -529,6 +529,7 @@ pub const core_wsp_readout = @embedFile("core/wsp_readout.metal");
 
 pub const core_fitq_dequant = @embedFile("core/fitq_dequant.metal");
 pub const core_fitq_rot_gemv = core_fitq_dequant ++ @embedFile("core/fitq_rot_gemv.metal");
+pub const core_fitq2_kernels = @embedFile("core/fitq2_kernels.metal");
 pub const core_utq_tile = @embedFile("utq/utq_tile.h");
 pub const core_utq_proj = core_utq_tile ++ @embedFile("utq/utq_proj.metal");
 pub const core_utq_moe = core_utq_tile ++ @embedFile("utq/utq_moe.metal");
