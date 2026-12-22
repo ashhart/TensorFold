@@ -66,3 +66,48 @@ test "drafter shared prices: shared_heads gates node chances" {
 test "drafter shared prices: shared_heads gates row allocation" {
     try check(.allocate);
 }
+
+const Taken = struct { heads: [3]u64 = @splat(0), copied: u64 = 0 };
+
+/// Head and copy drafts two streams take over 12 rounds with a third live, 12 with it paused, and 12 with it back.
+fn sharedMost(copies: bool) !Taken {
+    const m: lanes.Model = .{ .exact_width = 8, .hidden_rows = true, .mtp = true, .speculate = true, .speculate_early = false, .drafts = 4, .allocate_shared_drafts = true, .shared_most = 2 };
+    var cfg = try lanes.Config.init(a, m, 8, 7);
+    defer cfg.deinit(a);
+    var target: lanes.fake.Fake = .{ .gpa = a, .cycle_after = 0 }; // replies repeat, so their copies land
+    defer target.deinit();
+    var clock: lanes.fake.FixedClock = .{};
+    var e = lanes.Engine.init(a, &cfg, target.backend(), clock.clock());
+    defer e.deinit();
+    var lookups: [3]lanes.SuffixLookup = undefined;
+    var streams: [3]lanes.Stream = undefined;
+    var opened: usize = 0;
+    defer for (streams[0..opened], lookups[0..opened]) |*s, *l| {
+        s.deinit(a);
+        l.deinit();
+    };
+    for (&streams, &lookups, 0..) |*s, *l, i| {
+        l.* = try lanes.SuffixLookup.init(a, .{ .min_match = 4 });
+        s.* = try lanes.Stream.init(a, .{ .id = "abc"[i..][0..1], .prompt = &.{ 1, 2, @intCast(3 + i) }, .max_new = 400, .proposer = if (copies) l.proposer() else null });
+        opened += 1;
+        try e.addStream(s);
+    }
+    var out: Taken = .{};
+    for ([_]bool{ false, true, false }, &out.heads) |two, *heads| {
+        streams[2].paused = two;
+        for (0..12) |_| {
+            const before = streams[0].drafted + streams[1].drafted;
+            try e.step();
+            for (streams[0..2]) |s| heads.* += s.next.?.count;
+            if (!two) out.copied += streams[0].drafted + streams[1].drafted - before;
+        }
+    }
+    return out;
+}
+
+test "drafter shared prices: shared_most holds heads to rounds of that many streams, and leaves their copies" {
+    const drafted = try sharedMost(false);
+    try t.expect(drafted.heads[0] == 0 and drafted.heads[1] > 0 and drafted.heads[2] == 0);
+    const copied = try sharedMost(true);
+    try t.expect(copied.heads[0] == 0 and copied.heads[2] == 0 and copied.copied > drafted.copied);
+}
