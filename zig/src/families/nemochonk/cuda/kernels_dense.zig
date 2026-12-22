@@ -224,6 +224,7 @@ pub const Ops = struct {
                 args.add(p.e_base);
                 try launch(f, .{ .grid = .{ .x = (da.N + rpb - 1) / rpb }, .block = .{ .x = 128 } }, s, &args);
             },
+            .exl3 => unreachable,
         }
     }
 
@@ -301,6 +302,7 @@ pub const Ops = struct {
                 args.add(p.e_base);
                 try launch(k.lbf11_gate_down[bi], .{ .grid = .{ .x = (total_N + 7) / 8 }, .block = .{ .x = 128 } }, s, &args);
             },
+            .exl3 => unreachable,
         }
     }
 
@@ -474,6 +476,7 @@ pub const Ops = struct {
                 try launch(k.lbf11_lmhead_argmax_join, .{ .grid = .{ .x = 1 }, .block = .{ .x = 256 } }, s, &aj);
                 return true;
             },
+            .exl3 => return false,
         }
         var aj = Args{};
         aj.add(parts.ptr);

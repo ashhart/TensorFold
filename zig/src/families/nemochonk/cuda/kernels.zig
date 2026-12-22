@@ -7,6 +7,7 @@ const cublas_mod = @import("cublas.zig");
 const dense_ops = @import("kernels_dense.zig").Ops;
 const seq_ops = @import("kernels_seq.zig").Ops;
 const df2_k = @import("dflash2_kernels.zig");
+const exl3_k = @import("kernels_exl3.zig");
 
 const Driver = cuda.Driver;
 const Stream = cuda.Stream;
@@ -53,9 +54,10 @@ fn loadAlignedModule(gpa: std.mem.Allocator, d: *const Driver, raw: []const u8) 
 
 pub const Kernels = struct {
     gpa: std.mem.Allocator,
-    mods: [16]Module,
+    mods: [19]Module,
     cublas: ?*cublas_mod.Cublas = null,
     df2: df2_k.Funcs,
+    exl3: exl3_k.Funcs,
 
     embed_wide: Function,
     embed_one: Function,
@@ -150,8 +152,11 @@ pub const Kernels = struct {
             @embedFile("nemochonk_fatbin_lbf11_gemv"),
             @embedFile("nemochonk_fatbin_lbf11_sk"),
             @embedFile("nemochonk_fatbin_dflash2"),
+            @embedFile("nemochonk_fatbin_exl3_dense"),
+            @embedFile("nemochonk_fatbin_exl3_moe_dec"),
+            @embedFile("nemochonk_fatbin_exl3_moe_prefill"),
         };
-        var mods: [16]Module = undefined;
+        var mods: [19]Module = undefined;
         var loaded: usize = 0;
         errdefer for (mods[0..loaded]) |*m| m.unload();
         for (blobs, 0..) |b, i| {
@@ -190,6 +195,7 @@ pub const Kernels = struct {
             .mods = mods,
             .cublas = cb_ptr,
             .df2 = try df2_k.Funcs.load(m_df2, m_route),
+            .exl3 = try exl3_k.Funcs.load(mods[16], mods[17], mods[18]),
             .embed_wide = try m_wide.function("nc_embed_wide"),
             .embed_one = try m_wide.function("nc_embed_one"),
             .wide_read_norm = try m_wide.function("nc_wide_read_norm"),

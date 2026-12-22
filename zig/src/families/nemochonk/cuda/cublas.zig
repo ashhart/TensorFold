@@ -1,4 +1,4 @@
-// Dynamic cuBLAS BF16 Tensor Core GEMM wrapper for prefill with dual stream-isolated handles and fallback.
+// Dynamic cuBLAS BF16/FP16 Tensor Core GEMM wrapper for prefill with dual stream-isolated handles.
 const std = @import("std");
 const cuda = @import("cuda");
 const kt = @import("kernel_types.zig");
@@ -13,15 +13,18 @@ const rtld_lazy: c_int = 1;
 const Handle = *anyopaque;
 
 const CUDA_R_32F: c_int = 0;
+const CUDA_R_16F: c_int = 2;
 const CUDA_R_16BF: c_int = 14;
 const CUBLAS_OP_N: c_int = 0;
 const CUBLAS_OP_T: c_int = 1;
 const CUBLAS_COMPUTE_32F: c_int = 68;
 const CUBLAS_GEMM_DEFAULT_TENSOR_OP: c_int = 99;
+const CUBLAS_ATOMICS_NOT_ALLOWED: c_int = 0;
 
 const FnCreate = *const fn (*?Handle) callconv(.c) c_int;
 const FnDestroy = *const fn (Handle) callconv(.c) c_int;
 const FnSetStream = *const fn (Handle, cuda.abi.Stream) callconv(.c) c_int;
+const FnSetAtomicsMode = *const fn (Handle, c_int) callconv(.c) c_int;
 const FnGemmEx = *const fn (
     Handle,
     c_int,
@@ -94,6 +97,11 @@ pub const Cublas = struct {
             _ = c.dlclose(so);
             return null;
         }
+        if (c.dlsym(so, "cublasSetAtomicsMode")) |sym| {
+            const fn_atomics: FnSetAtomicsMode = @ptrCast(@alignCast(sym));
+            _ = fn_atomics(h0.?, CUBLAS_ATOMICS_NOT_ALLOWED);
+            _ = fn_atomics(h1.?, CUBLAS_ATOMICS_NOT_ALLOWED);
+        }
         return .{
             .lib = so,
             .handles = .{ h0.?, h1.? },
@@ -150,6 +158,64 @@ pub const Cublas = struct {
             @ptrFromInt(y_ptr),
             out_ty,
             @intCast(da.y_stride),
+            CUBLAS_COMPUTE_32F,
+            CUBLAS_GEMM_DEFAULT_TENSOR_OP,
+        );
+        return rc == 0;
+    }
+
+    // Row-major FP32 Y[rows, N] = FP16 X[rows, K] @ FP16 W[N, K]^T for EXL3 prefill GEMM.
+    pub fn gemmF16ToF32(cb: *Cublas, s: cuda.Stream, x_ptr: u64, w_ptr: u64, y_ptr: u64, rows: u32, N: u32, K: u32) bool {
+        const h = cb.pickHandle(s.handle) orelse return false;
+        const alpha: f32 = 1.0;
+        const beta: f32 = 0.0;
+        const rc = cb.fn_gemm_ex(
+            h,
+            CUBLAS_OP_T,
+            CUBLAS_OP_N,
+            @intCast(N),
+            @intCast(rows),
+            @intCast(K),
+            &alpha,
+            @ptrFromInt(w_ptr),
+            CUDA_R_16F,
+            @intCast(K),
+            @ptrFromInt(x_ptr),
+            CUDA_R_16F,
+            @intCast(K),
+            &beta,
+            @ptrFromInt(y_ptr),
+            CUDA_R_32F,
+            @intCast(N),
+            CUBLAS_COMPUTE_32F,
+            CUBLAS_GEMM_DEFAULT_TENSOR_OP,
+        );
+        return rc == 0;
+    }
+
+    // Row-major FP16 Y[rows, N] = FP16 X[rows, K] @ FP16 W[N, K]^T with FP32 Tensor Core accumulate.
+    pub fn gemmF16ToF16(cb: *Cublas, s: cuda.Stream, x_ptr: u64, w_ptr: u64, y_ptr: u64, rows: u32, N: u32, K: u32) bool {
+        const h = cb.pickHandle(s.handle) orelse return false;
+        const alpha: f32 = 1.0;
+        const beta: f32 = 0.0;
+        const rc = cb.fn_gemm_ex(
+            h,
+            CUBLAS_OP_T,
+            CUBLAS_OP_N,
+            @intCast(N),
+            @intCast(rows),
+            @intCast(K),
+            &alpha,
+            @ptrFromInt(w_ptr),
+            CUDA_R_16F,
+            @intCast(K),
+            @ptrFromInt(x_ptr),
+            CUDA_R_16F,
+            @intCast(K),
+            &beta,
+            @ptrFromInt(y_ptr),
+            CUDA_R_16F,
+            @intCast(N),
             CUBLAS_COMPUTE_32F,
             CUBLAS_GEMM_DEFAULT_TENSOR_OP,
         );
