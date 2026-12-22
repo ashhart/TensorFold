@@ -9,6 +9,7 @@ const seq_ops = @import("kernels_seq.zig").Ops;
 const df2_k = @import("dflash2_kernels.zig");
 const exl3_k = @import("kernels_exl3.zig");
 const tp_k = @import("kernels_tp.zig");
+const vis_k = @import("vision_kernels.zig");
 
 const Driver = cuda.Driver;
 const Stream = cuda.Stream;
@@ -55,12 +56,12 @@ fn loadAlignedModule(gpa: std.mem.Allocator, d: *const Driver, raw: []const u8) 
 
 pub const Kernels = struct {
     gpa: std.mem.Allocator,
-    mods: [17]Module,
+    mods: [18]Module,
     cublas: ?*cublas_mod.Cublas = null,
     df2: df2_k.Funcs,
     exl3_loaded: ?exl3_k.Loaded = null,
     tp: tp_k.Funcs,
-
+    vis: vis_k.Funcs,
     embed_wide: Function,
     embed_one: Function,
     wide_read_norm: Function,
@@ -78,12 +79,10 @@ pub const Kernels = struct {
     argmax_part: Function,
     argmax_join: Function,
     dsa_compact_path: Function,
-
     bf16: GemvSet,
     bf16_gate_down: [6]Function,
     bf16_lmhead_argmax_r1: Function,
     clamped_relu2_inplace: Function,
-
     lbf11_hist: Function,
     lbf11_count: Function,
     lbf11_pack: Function,
@@ -94,7 +93,6 @@ pub const Kernels = struct {
     lbf11_lmhead_argmax_r1: Function,
     lbf11_lmhead_argmax_join: Function,
     draft_top4_softmax: Function,
-
     gdp_dec: Function,
     gdp_dec4_commit: Function,
     gdp_onorm_tail: Function,
@@ -104,7 +102,6 @@ pub const Kernels = struct {
     gdp_chunk_qkv: Function,
     gdp_chunk_wy: Function,
     gdp_chunk_recur_mma: Function,
-
     dsa_kv_ix_write: Function,
     dsa_ix_scores: Function,
     dsa_ix_scores_mma: Function,
@@ -115,7 +112,6 @@ pub const Kernels = struct {
     dsa_mqa_direct: Function,
     dsa_mqa_attend: Function,
     dsa_mqa_merge: Function,
-
     xp_w1_r1: Function,
     xp_w2_r1: Function,
     xp_combine_norm_r1: Function,
@@ -144,7 +140,7 @@ pub const Kernels = struct {
         @embedFile("nemochonk_fatbin_dense_bf16"),  @embedFile("nemochonk_fatbin_dense_mma"),
         @embedFile("nemochonk_fatbin_lbf11_pack"),  @embedFile("nemochonk_fatbin_lbf11_gemv"),
         @embedFile("nemochonk_fatbin_lbf11_sk"),    @embedFile("nemochonk_fatbin_dflash2"),
-        @embedFile("nemochonk_fatbin_tp"),
+        @embedFile("nemochonk_fatbin_tp"),          @embedFile("nemochonk_fatbin_vision"),
     };
 
     pub fn embeddedDigest() [32]u8 {
@@ -162,7 +158,7 @@ pub const Kernels = struct {
 
     pub fn load(gpa: std.mem.Allocator, d: *const Driver) !Kernels {
         if (!opts.with_kernels) return error.KernelsNotEmbedded;
-        var mods: [17]Module = undefined;
+        var mods: [18]Module = undefined;
         var loaded: usize = 0;
         errdefer for (mods[0..loaded]) |*m| m.unload();
         for (fatbin_blobs, 0..) |b, i| {
@@ -202,6 +198,7 @@ pub const Kernels = struct {
             .cublas = cb_ptr,
             .df2 = try df2_k.Funcs.load(m_df2, m_route),
             .tp = try tp_k.Funcs.load(mods[16]),
+            .vis = try vis_k.Funcs.load(mods[17]),
             .embed_wide = try m_wide.function("nc_embed_wide"),
             .embed_one = try m_wide.function("nc_embed_one"),
             .wide_read_norm = try m_wide.function("nc_wide_read_norm"),
