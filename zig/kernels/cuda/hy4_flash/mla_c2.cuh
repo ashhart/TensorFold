@@ -8,6 +8,7 @@
 #include "../common/cp_async.cuh"
 #include "../common/glue_math.cuh"
 #include "../common/qmm_frag.cuh"
+#include "parts.cuh"
 
 namespace hy4c2 {
 
@@ -22,8 +23,7 @@ constexpr int QHS = 256;  // q_b columns a head (192 nope + 64 rope)
 constexpr int KVB = 448;  // kv_b_proj rows a head (192 k_nope + 256 v)
 
 __device__ __forceinline__ float bfv(bf16 v) { return __bfloat162float(v); }
-__device__ __forceinline__ float bf_lo(uint32_t w) { return __uint_as_float(w << 16); }
-__device__ __forceinline__ float bf_hi(uint32_t w) { return __uint_as_float(w & 0xFFFF0000u); }
+using hy4s::bf_lo, hy4s::bf_hi;
 __device__ __forceinline__ float rbf(float v) { return __bfloat162float(__float2bfloat16_rn(v)); }
 __device__ __forceinline__ uint32_t pack2(float lo, float hi) {
     return static_cast<uint32_t>(__bfloat16_as_ushort(__float2bfloat16_rn(lo))) |
@@ -256,11 +256,7 @@ __device__ __forceinline__ void stage_tile(float* ep, const float (&acc)[C::MT][
     }
 }
 
-// GPT-J pair rotation `(q * cos) + (rotate_half(q) * sin)` matching `apply_rotary_pos_emb`.
-__device__ __forceinline__ void rope_pair(float x0, float x1, float c, float s, float& y0, float& y1) {
-    y0 = __fadd_rn(__fmul_rn(x0, c), __fmul_rn(-x1, s));
-    y1 = __fadd_rn(__fmul_rn(x1, c), __fmul_rn(x0, s));
-}
+using hy4s::rope_pair;
 
 // Absorb `QB [R, ldq]` through `W_UK_T [Hl, 512, 192]` into `QA [R, Hl, 576]` (plus optional `qlo` lo plane).
 template <class C, bool OUT32, bool CS2 = false>
