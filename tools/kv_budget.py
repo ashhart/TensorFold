@@ -1,6 +1,7 @@
 """Per-class KV cache bytes for hybrid sliding-window/global configs — the accounting kv_window.zig bills against."""
 import argparse
 import json
+import math
 import sys
 from pathlib import Path
 
@@ -8,12 +9,16 @@ DTYPE_BYTES = {"bf16": 2.0, "fp16": 2.0, "int8": 1.0, "fp8": 1.0, "nvfp4": 0.5}
 
 _LAYERS_KEYS = ("num_hidden_layers", "n_layers", "num_layers")
 _KV_HEADS_KEYS = ("num_key_value_heads", "kv_heads", "n_kv_heads")
+_GLOBAL_KV_HEADS_KEYS = ("num_global_key_value_heads",)
 _HEADS_KEYS = ("num_attention_heads", "n_heads", "num_heads")
 _HIDDEN_KEYS = ("hidden_size", "d_model", "n_embd")
+_HEAD_DIM_KEYS = ("head_dim", "qk_head_dim", "kv_head_dim")
+_GLOBAL_HEAD_DIM_KEYS = ("global_head_dim",)
 _WINDOW_KEYS = ("sliding_window", "sliding_window_size", "window_size")
 
 _SLIDING_TYPES = {"sliding_attention", "sliding-window", "sliding"}
 _GLOBAL_TYPES = {"full_attention", "global_attention", "full", "global"}
+_RECURRENT_TYPES = {"linear_attention", "linear-attention", "recurrent", "mamba"}
 
 
 def _int(cfg: dict, *keys: str) -> int | None:
@@ -21,15 +26,23 @@ def _int(cfg: dict, *keys: str) -> int | None:
         value = cfg.get(key)
         if isinstance(value, bool):
             continue
-        if isinstance(value, (int, float)) and int(value) == value and value > 0:
+        if isinstance(value, (int, float)) and math.isfinite(value) and int(value) == value and value > 0:
             return int(value)
     return None
 
 
-def _head_shape(cfg: dict, p: argparse.ArgumentParser) -> tuple[int, int, int]:
-    """(layers, kv_heads, head_dim) from the config's own field names; MHA defaults kv_heads to heads."""
+def _head_shape(cfg: dict, p: argparse.ArgumentParser) -> tuple[int, dict, dict]:
+    """Layer count plus per-class (kv_heads, head_dim) shapes; global layers may carry their own dims."""
     layer_types = cfg.get("layer_types")
-    layers = len(layer_types) if isinstance(layer_types, list) else _int(cfg, *_LAYERS_KEYS)
+    declared = _int(cfg, *_LAYERS_KEYS)
+    if isinstance(layer_types, list):
+        if not layer_types:
+            p.error("layer_types is empty — it cannot stand in for a layer count")
+        if declared is not None and declared != len(layer_types):
+            p.error(f"layer_types has {len(layer_types)} entries but num_hidden_layers is {declared}")
+        layers = len(layer_types)
+    else:
+        layers = declared
     if layers is None:
         p.error("config carries no layer count (num_hidden_layers or layer_types)")
     heads = _int(cfg, *_HEADS_KEYS)
@@ -38,13 +51,17 @@ def _head_shape(cfg: dict, p: argparse.ArgumentParser) -> tuple[int, int, int]:
         if heads is None:
             p.error("config carries no head counts (num_key_value_heads / num_attention_heads)")
         kv_heads = heads  # multi-head attention: every query head owns a KV head
-    head_dim = _int(cfg, "head_dim", "qk_head_dim", "kv_head_dim")
+    head_dim = _int(cfg, *_HEAD_DIM_KEYS)
     if head_dim is None:
         hidden = _int(cfg, *_HIDDEN_KEYS)
         if hidden is None or heads is None or hidden % heads:
             p.error("head_dim is absent and cannot be derived from hidden_size / num_attention_heads")
         head_dim = hidden // heads
-    return layers, kv_heads, head_dim
+    # Global layers may bill a different shape (Gemma 4: global_head_dim,
+    # num_global_key_value_heads); either falls back to the shared dims.
+    global_kv_heads = _int(cfg, *_GLOBAL_KV_HEADS_KEYS) or kv_heads
+    global_head_dim = _int(cfg, *_GLOBAL_HEAD_DIM_KEYS) or head_dim
+    return layers, {"kv_heads": kv_heads, "head_dim": head_dim}, {"kv_heads": global_kv_heads, "head_dim": global_head_dim}
 
 
 def _layer_classes(cfg: dict, layers: int, p: argparse.ArgumentParser) -> tuple[list[str], int | None]:
@@ -58,8 +75,10 @@ def _layer_classes(cfg: dict, layers: int, p: argparse.ArgumentParser) -> tuple[
                 classes.append("swa")
             elif entry in _GLOBAL_TYPES:
                 classes.append("global")
+            elif entry in _RECURRENT_TYPES:
+                classes.append("recurrent")
             else:
-                p.error(f"unsupported layer_types entry {entry!r} — expected a sliding or full class")
+                p.error(f"unsupported layer_types entry {entry!r} — expected sliding, full or linear attention")
         if len(classes) != layers:
             p.error("layer_types length does not match the layer count")
         if "swa" in classes and window is None:
@@ -90,22 +109,29 @@ def load_config(path: Path, p: argparse.ArgumentParser) -> dict:
 
 def budget(cfg: dict, context: int, dtype: str, streams: int, page_tokens: int,
            p: argparse.ArgumentParser) -> dict:
-    layers, kv_heads, head_dim = _head_shape(cfg, p)
+    layers, swa_shape, global_shape = _head_shape(cfg, p)
     classes, window = _layer_classes(cfg, layers, p)
     elem = DTYPE_BYTES[dtype]
-    per_class = {"swa": {"layers": 0, "kept": 0, "bytes": 0},
-                 "global": {"layers": 0, "kept": 0, "bytes": 0}}
+    shapes = {"swa": swa_shape, "global": global_shape, "recurrent": swa_shape}
+    per_class = {cls: {"layers": 0, "kept": 0, "bytes": 0} for cls in shapes}
     for cls in classes:
         kept = min(context, window) if cls == "swa" and window else context
+        if cls == "recurrent":
+            kept = 0  # linear/recurrent layers hold a fixed-size state, not context-scaled KV
         if page_tokens:
             kept = -(-kept // page_tokens) * page_tokens
+        shape = shapes[cls]
         row = per_class[cls]
         row["layers"] += 1
         row["kept"] += kept
-        row["bytes"] += int(2 * kept * kv_heads * head_dim * elem)
+        row["bytes"] += int(2 * kept * shape["kv_heads"] * shape["head_dim"] * elem)
     total = sum(r["bytes"] for r in per_class.values())
-    naive = int(2 * context * kv_heads * head_dim * elem * layers)
+    naive = int(2 * context * global_shape["kv_heads"] * global_shape["head_dim"] * elem * layers)
     warnings = []
+    if per_class["recurrent"]["layers"]:
+        warnings.append(
+            f"{per_class['recurrent']['layers']} recurrent (linear_attention) layers hold a "
+            "fixed-size state, not context-scaled KV — billed as 0 KV tokens")
     if window and context < window:
         warnings.append(
             f"context {context} is under the {window}-token window: sliding layers hold the "
@@ -114,7 +140,8 @@ def budget(cfg: dict, context: int, dtype: str, streams: int, page_tokens: int,
     if max_pos and context > max_pos:
         warnings.append(f"context {context} exceeds max_position_embeddings {max_pos}")
     return {
-        "layers": layers, "kv_heads": kv_heads, "head_dim": head_dim,
+        "layers": layers, "kv_heads": swa_shape["kv_heads"], "head_dim": swa_shape["head_dim"],
+        "global_kv_heads": global_shape["kv_heads"], "global_head_dim": global_shape["head_dim"],
         "sliding_window": window, "context": context, "kv_dtype": dtype,
         "bytes_per_element": elem, "page_tokens": page_tokens or None,
         "classes": per_class,
@@ -150,10 +177,14 @@ def main() -> None:
         print(json.dumps(rep, indent=2, sort_keys=True))
         return
     print(f"layers {rep['layers']} ({rep['classes']['swa']['layers']} sliding, "
-          f"{rep['classes']['global']['layers']} global)  "
+          f"{rep['classes']['global']['layers']} global, "
+          f"{rep['classes']['recurrent']['layers']} recurrent)  "
           f"kv_heads {rep['kv_heads']}  head_dim {rep['head_dim']}  "
           f"kv {rep['kv_dtype']}  context {rep['context']}")
-    for cls in ("swa", "global"):
+    if rep["global_kv_heads"] != rep["kv_heads"] or rep["global_head_dim"] != rep["head_dim"]:
+        print(f"  global layers bill kv_heads {rep['global_kv_heads']}  "
+              f"head_dim {rep['global_head_dim']}")
+    for cls in ("swa", "global", "recurrent"):
         row = rep["classes"][cls]
         if row["layers"]:
             print(f"  {cls:6} {row['layers']:3} layers x {row['kept'] // max(1, row['layers'])} kept tokens"
