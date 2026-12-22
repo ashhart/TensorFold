@@ -1,0 +1,202 @@
+The CUDA test runner of ceca7d924421f89ccbdd8da5f8bcf75008e265c7 on one GB10 (sm_121),
+built by `zig build compile-cuda-tests -Dsm=121 -Dnvcc=<nvcc 13.0.88>`. Each command below ran as
+`tf-cuda-test <command>`. FAIL lines in front of a CONTROL line are planted faults, which must fail.
+`kernel-contract tfq6` exits 1 on one limit record that main has too: tf_tfq6_moe_gu_group is recorded with 128
+registers and nvcc 13.0.88 builds it with 127. That kernel's machine code is the same in main's image and this head's.
+
+ernie-tfq6-a8-tile: exit 0, 1 PASS, 0 FAIL (0 of them planted), 3 CONTROL
+kernel-contract tfq6: exit 1, 58 PASS, 10 FAIL (7 of them planted), 7 CONTROL
+tfq6-a8-staged: exit 0, 1 PASS, 0 FAIL (0 of them planted), 0 CONTROL
+    PASS tfq6-a8-staged: 1728 cells (3 shapes, rates 1 to 12, own su and none, 8 in/out/act forms, 1, 7 and 40 rows), X quantized in the loop at all widths and ahead up to width 2048, matching the former loop's act and ey byte for byte. A changed x and unwritten xq regions both change ey (controls red)
+tfq6-expert-rows: exit 0, 84 PASS, 0 FAIL (0 of them planted), 0 CONTROL
+    SUMMARY tfq6 expert rows 80 cases: 80 equal the one-row launches, 0 differ; 4 controls: 4 red as planted, 0 missed
+ernie5_5-tfq6: exit 0, 9 PASS, 0 FAIL (0 of them planted), 0 CONTROL
+    PASS ernie5_5-tfq6: A16: 256 rows x 10 picks of 512 experts (2048 x 2048, 4 bits): one call, steps of 4 and of 1, and each half of the experts on its own, byte-identical in 5242880 outputs
+    PASS ernie5_5-tfq6: A16: against float64 on 4 rows' 40 slots (|g| up to 9.76), as rms over the reference's: SiTU's activations 1.919e-4 off (SwiGLU's 2.271e-1, the next expert's 1.321e0), down on them 1.813e-7 (the next expert's 1.360e0)
+    PASS ernie5_5-tfq6: A8: 256 rows x 10 picks of 512 experts (2048 x 2048, 4 bits): one call, steps of 4 and of 1, and each half of the experts on its own, byte-identical in 5242880 outputs
+    PASS ernie5_5-tfq6: A8: against float64 on 4 rows' 40 slots (|g| up to 9.75), as rms over the reference's: SiTU's activations 7.059e-4 off (SwiGLU's 2.270e-1, the next expert's 1.321e0), down on them 1.446e-7 (the next expert's 1.359e0)
+    PASS ernie5_5-tfq6: the same codes flagged A8 take the int8 route: 5242863 of 5242880 outputs differ from A16
+    PASS ernie5_5-tfq6: A16: 64 experts for 2560 slots: one call twice, steps of 4 and of 1, byte-identical in 5242880 outputs
+    PASS ernie5_5-tfq6: A8: 64 experts for 2560 slots: one call twice, steps of 4 and of 1, byte-identical in 5242880 outputs
+    PASS ernie5_5-tfq6: A16: a folder with moe_L01 and moe_L02 (512 experts, 4 bits): refused without the module; a 300-token prompt and 8 greedy draws { 728, 727, 726, 725, 724, 723, 722, 721 }, every step's logits byte-identical whole, again, in chunks, on two virtual ranks and on shuffled pool pages
+    PASS ernie5_5-tfq6: A8: a folder with moe_L01 and moe_L02 (512 experts, 4 bits): refused without the module; a 300-token prompt and 8 greedy draws { 728, 727, 726, 725, 724, 723, 722, 721 }, every step's logits byte-identical whole, again, in chunks, on two virtual ranks and on shuffled pool pages
+ernie5_5-model: exit 0, 2 PASS, 0 FAIL (0 of them planted), 0 CONTROL
+    PASS ernie5_5-model: a folder on 64 experts refused (RouteShape: the router reads the release's 512)
+    PASS ernie5_5-model: layers [128, 128, -2], MoE in layers 1 and 2 (layer 2's last chunk on 10 experts, 480 and 480 slots by owner), vocab 2048, decisive: a 2400-token prompt and 16 greedy draws (16 distinct); every step's logits byte-identical whole, in chunks across 128, 2,176 and a block's end, row by row, from the prompt with the first 6 taught, on two virtual ranks whole, in chunks and at ever
+ernie5_5-window: exit 0, 1 PASS, 0 FAIL (0 of them planted), 0 CONTROL
+    PASS ernie5_5-window: layers [128, 128, -2], MoE in layers 1 and 2, vocab 2048, decisive: windows of 1 to 8 rows in one call give each row's logits as fed a row at a time, and a full window rolled back to 3 rows then another window gives the logits of the stream fed without its rejected rows, byte for byte; the rejected rows straddle a block's end and the window's edge, the HCA rings' wrap, a pool
+ernie5_5-decode: exit 0, 1 PASS, 0 FAIL (0 of them planted), 0 CONTROL
+    PASS ernie5_5-decode: the lane core on the ERNIE backend at one rank (layers [128, 128, -2], MoE in layers 1 and 2, vocab 2048): 12 greedy draws equal the model's own, two sampled runs equal, four streams (greedy and sampled, 2,400 and 300 tokens) together equal each alone; two virtual ranks draw the same, greedy and sampled; the four together on a pool just wide enough, its pages shuffled, draw t
+ernie5_5-drafted: exit 0, 1 PASS, 0 FAIL (0 of them planted), 0 CONTROL
+    PASS ernie5_5-drafted: the bundled DSpark draft through lanes.drafted on ernie5_5-model's folder: greedy and sampled, prompts of 600 and 100, each drafted run's 24 tokens equal its plain run's, four together equal each alone; 23 of 103 drafts accepted, and with copies beside it 60 of 188 (windows landing several rows) equal plain too; on two virtual ranks the same
+ernie5_5-dspark: exit 0, 5 PASS, 0 FAIL (0 of them planted), 0 CONTROL
+    PASS ernie5_5-mixcap: split=false draft=false nine mixed prompts match full chunks byte for byte
+    PASS ernie5_5-mixcap: split=false draft=true nine mixed prompts match full chunks byte for byte
+    PASS ernie5_5-mixcap: split=true draft=false nine mixed prompts match full chunks byte for byte
+    PASS ernie5_5-mixcap: split=true draft=true nine mixed prompts match full chunks byte for byte
+    PASS ernie5_5-dspark: the fixture: a 300-token context through the target's taps { 2, 0, 1 } into the draft's window, a 7-row block through 3 draft layers: drafts { 1362, 1023, 1023, 1023, 1023, 1023, 1023 }, the host's replay of the picks the same; drafts, head rows and the confidence head's chances byte-identical in calls across 128, row by row, under two virtual ranks (whole, and on the vocabul
+ernie5_5-taps: exit 0, 1 PASS, 0 FAIL (0 of them planted), 0 CONTROL
+    PASS ernie5_5-taps: layers [2, 0, 1] tapped over a 600-token prompt: the last row's logits byte-identical to the untapped model's; layer 2's taps equal its streams averaged on the host (2320491 of 2457600 values differ from stream 0 alone); every row byte-identical whole, in calls across 128 and a block's end, row by row, on two virtual ranks and on shuffled pool pages; a window's rows fed again a
+ernie5_5-layer-moe: exit 0, 1 PASS, 0 FAIL (0 of them planted), 0 CONTROL
+    PASS ernie5_5-layer-moe: 260 tokens, two passes byte-identical, all finite; split on two virtual ranks (experts by owner, 1313 and 1287 picks; shared expert by columns) byte-identical in out and 17 stages, its controls (no all-reduce, norm before the sum, no router bias) off in 4226491, 4225309, 4247983 outputs; against float64 at the vendor's roundings at 16 rows, 239243 of 262144 bf16 outputs eq
+ernie5_5-layer-hca: exit 0, 1 PASS, 0 FAIL (0 of them planted), 0 CONTROL
+    PASS ernie5_5-layer-hca: 260 tokens, two passes byte-identical, all finite; split on two virtual ranks byte-identical in out and six stages, its control (no all-reduce of z) off in 1062809 outputs; against float64 at the vendor's roundings 370644 of 1064960 bf16 outputs equal, |error| / row RMS mean 3.321e-3 max 3.241e-2
+ernie5_5-layer-dsa: exit 0, 1 PASS, 0 FAIL (0 of them planted), 0 CONTROL
+    PASS ernie5_5-layer-dsa: 2304 tokens, two passes byte-identical, all finite; the indexer's rows in two halves the same lists; split on two virtual ranks byte-identical in out and seven stages, its control (no all-reduce of z) off in 9419757 outputs; the indexer's control (q unturned) moves 128 of 128 choosing rows' lists; against float64 at the vendor's roundings at 24 rows, 38165 of 98304 bf16 ou
+ernie5_5-moe: exit 0, 3 PASS, 2 FAIL (2 of them planted), 2 CONTROL
+    SUMMARY ernie5_5 moe: 1 kernels, 1 pass gates 1-4, 0 fail, 0 known findings; 2 controls: 2 red as planted, 0 missed
+ernie5_5-moe-own: exit 0, 7 PASS, 4 FAIL (4 of them planted), 4 CONTROL
+    SUMMARY ernie5_5 moe_own: 2 kernels, 2 pass gates 1-4, 0 fail, 0 known findings; 4 controls: 4 red as planted, 0 missed
+ernie5_5-hca: exit 0, 4 PASS, 2 FAIL (2 of them planted), 2 CONTROL
+    SUMMARY ernie5_5 hca: 1 kernels, 1 pass gates 1-4, 0 fail, 0 known findings; 2 controls: 2 red as planted, 0 missed
+ernie5_5-head: exit 0, 4 PASS, 2 FAIL (2 of them planted), 2 CONTROL
+    SUMMARY ernie5_5 head: 1 kernels, 1 pass gates 1-4, 0 fail, 0 known findings; 2 controls: 2 red as planted, 0 missed
+ernie5_5-vha: exit 0, 16 PASS, 6 FAIL (6 of them planted), 6 CONTROL
+    SUMMARY ernie5_5 vha: 4 kernels, 4 pass gates 1-4, 0 fail, 0 known findings; 6 controls: 6 red as planted, 0 missed
+
+== ernie-tfq6-a8-tile (exit 0)
+RESOURCE route=x16 part=gu regs=128 shared=42304 local=0 blocks=2
+RESOURCE route=x16 part=down regs=127 shared=34112 local=0 blocks=2
+RESOURCE route=strip part=gu regs=128 shared=34432 local=0 blocks=2
+RESOURCE route=strip part=down regs=128 shared=34432 local=0 blocks=2
+CONTROL ernie-tfq6-a8-tile pair17=red
+CONTROL ernie-tfq6-a8-tile scale=red
+CONTROL ernie-tfq6-a8-tile unrounded=red
+RESULT ernie-tfq6-a8-tile rows=1 picks=spread round=1 plans=6 samples=9 tile=16 live16_sum=33 live32_sum=33 former_ms=0.276112 x16_ms=0.197051 strip_ms=0.196709 strip_saved42_ms=0.014336 x16_range_ms=0.035445 limit_ms=25 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=1 picks=spread round=2 plans=6 samples=9 tile=16 live16_sum=33 live32_sum=33 former_ms=0.275387 x16_ms=0.196213 strip_ms=0.197744 strip_saved42_ms=-0.064288 x16_range_ms=0.007248 limit_ms=25 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=4 picks=spread round=1 plans=6 samples=9 tile=16 live16_sum=123 live32_sum=123 former_ms=0.797221 x16_ms=0.606533 strip_ms=0.606843 strip_saved42_ms=-0.012993 x16_range_ms=0.065680 limit_ms=25 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=4 picks=spread round=2 plans=6 samples=9 tile=16 live16_sum=123 live32_sum=123 former_ms=0.776480 x16_ms=0.604261 strip_ms=0.603611 strip_saved42_ms=0.027327 x16_range_ms=0.016560 limit_ms=25 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=8 picks=spread round=1 plans=6 samples=9 tile=16 live16_sum=217 live32_sum=217 former_ms=1.320928 x16_ms=1.033493 strip_ms=1.033504 strip_saved42_ms=-0.000447 x16_range_ms=0.006677 limit_ms=25 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=8 picks=spread round=2 plans=6 samples=9 tile=16 live16_sum=217 live32_sum=217 former_ms=1.320581 x16_ms=1.033349 strip_ms=1.035888 strip_saved42_ms=-0.106625 x16_range_ms=0.124400 limit_ms=25 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=16 picks=spread round=1 plans=6 samples=9 tile=16 live16_sum=398 live32_sum=398 former_ms=2.310075 x16_ms=1.857813 strip_ms=1.858981 strip_saved42_ms=-0.049053 x16_range_ms=0.005301 limit_ms=25 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=16 picks=spread round=2 plans=6 samples=9 tile=16 live16_sum=398 live32_sum=398 former_ms=2.309424 x16_ms=1.860069 strip_ms=1.860267 strip_saved42_ms=-0.008291 x16_range_ms=0.071547 limit_ms=25 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=32 picks=spread round=1 plans=6 samples=9 tile=16 live16_sum=708 live32_sum=708 former_ms=4.146704 x16_ms=3.298427 strip_ms=3.300581 strip_saved42_ms=-0.090496 x16_range_ms=0.107344 limit_ms=25 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=32 picks=spread round=2 plans=6 samples=9 tile=16 live16_sum=708 live32_sum=708 former_ms=4.145600 x16_ms=3.299947 strip_ms=3.299381 strip_saved42_ms=0.023752 x16_range_ms=0.020224 limit_ms=25 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=256 picks=spread round=1 plans=6 samples=9 tile=16 live16_sum=1526 live32_sum=1526 former_ms=9.529797 x16_ms=7.737776 strip_ms=7.737413 strip_saved42_ms=0.015221 x16_range_ms=0.129509 limit_ms=25 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=256 picks=spread round=2 plans=6 samples=9 tile=16 live16_sum=1526 live32_sum=1526 former_ms=9.531829 x16_ms=7.736437 strip_ms=7.736107 strip_saved42_ms=0.013885 x16_range_ms=0.111088 limit_ms=25 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=832 picks=spread round=1 plans=6 samples=9 tile=16 live16_sum=2249 live32_sum=1536 former_ms=14.280778 x16_ms=9.517669 strip_ms=9.543734 strip_saved42_ms=-1.094711 x16_range_ms=0.238677 limit_ms=25 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=832 picks=spread round=2 plans=6 samples=9 tile=16 live16_sum=2249 live32_sum=1536 former_ms=14.271600 x16_ms=9.523248 strip_ms=9.519323 strip_saved42_ms=0.164864 x16_range_ms=0.102816 limit_ms=25 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=1024 picks=spread round=1 plans=6 samples=9 tile=16 live16_sum=2736 live32_sum=1542 former_ms=16.900171 x16_ms=10.254320 strip_ms=10.247685 strip_saved42_ms=0.278671 x16_range_ms=0.361120 limit_ms=25 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=1024 picks=spread round=2 plans=6 samples=9 tile=16 live16_sum=2736 live32_sum=1542 former_ms=16.805462 x16_ms=10.141781 strip_ms=10.251963 strip_saved42_ms=-4.627609 x16_range_ms=0.119717 limit_ms=25 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=1280 picks=spread round=1 plans=6 samples=9 tile=16 live16_sum=3119 live32_sum=1640 former_ms=19.636917 x16_ms=11.091989 strip_ms=10.991094 strip_saved42_ms=4.237587 x16_range_ms=0.349333 limit_ms=25 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=1280 picks=spread round=2 plans=6 samples=9 tile=16 live16_sum=3119 live32_sum=1640 former_ms=19.634731 x16_ms=10.975840 strip_ms=11.096096 strip_saved42_ms=-5.050743 x16_range_ms=0.267872 limit_ms=25 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=1856 picks=spread round=1 plans=6 samples=9 tile=16 live16_sum=4203 live32_sum=2628 former_ms=26.264239 x16_ms=13.282122 strip_ms=13.165109 strip_saved42_ms=4.914558 x16_range_ms=0.254080 limit_ms=25 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=1856 picks=spread round=2 plans=6 samples=9 tile=16 live16_sum=4203 live32_sum=2628 former_ms=26.213910 x16_ms=13.226874 strip_ms=13.277397 strip_saved42_ms=-2.121971 x16_range_ms=0.248155 limit_ms=25 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=2048 picks=spread round=1 plans=6 samples=9 tile=32 live16_sum=4591 live32_sum=2908 former_ms=28.470464 x16_ms=14.049809 strip_ms=10.251829 strip_saved42_ms=159.515133 x16_range_ms=0.370838 limit_ms=25 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=2048 picks=spread round=2 plans=6 samples=9 tile=32 live16_sum=4591 live32_sum=2908 former_ms=28.484634 x16_ms=13.923968 strip_ms=10.277120 strip_saved42_ms=153.167618 x16_range_ms=0.270800 limit_ms=25 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=1 picks=zipf round=1 plans=6 samples=9 tile=16 live16_sum=37 live32_sum=37 former_ms=0.281291 x16_ms=0.210048 strip_ms=0.211392 strip_saved42_ms=-0.056448 x16_range_ms=0.037397 limit_ms=25 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=1 picks=zipf round=2 plans=6 samples=9 tile=16 live16_sum=37 live32_sum=37 former_ms=0.281147 x16_ms=0.211211 strip_ms=0.211947 strip_saved42_ms=-0.030912 x16_range_ms=0.059861 limit_ms=25 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=4 picks=zipf round=1 plans=6 samples=9 tile=16 live16_sum=100 live32_sum=100 former_ms=0.646939 x16_ms=0.500880 strip_ms=0.501019 strip_saved42_ms=-0.005825 x16_range_ms=0.005648 limit_ms=25 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=4 picks=zipf round=2 plans=6 samples=9 tile=16 live16_sum=100 live32_sum=100 former_ms=0.647968 x16_ms=0.499008 strip_ms=0.501547 strip_saved42_ms=-0.106623 x16_range_ms=0.013147 limit_ms=25 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=8 picks=zipf round=1 plans=6 samples=9 tile=16 live16_sum=164 live32_sum=164 former_ms=1.010304 x16_ms=0.795093 strip_ms=0.794928 strip_saved42_ms=0.006943 x16_range_ms=0.008869 limit_ms=25 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=8 picks=zipf round=2 plans=6 samples=9 tile=16 live16_sum=164 live32_sum=164 former_ms=1.010293 x16_ms=0.797024 strip_ms=0.795973 strip_saved42_ms=0.044130 x16_range_ms=0.007509 limit_ms=25 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=16 picks=zipf round=1 plans=6 samples=9 tile=16 live16_sum=295 live32_sum=295 former_ms=1.763109 x16_ms=1.407461 strip_ms=1.405765 strip_saved42_ms=0.071230 x16_range_ms=0.046549 limit_ms=25 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=16 picks=zipf round=2 plans=6 samples=9 tile=16 live16_sum=295 live32_sum=295 former_ms=1.763429 x16_ms=1.407061 strip_ms=1.407621 strip_saved42_ms=-0.023525 x16_range_ms=0.013056 limit_ms=25 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=32 picks=zipf round=1 plans=6 samples=9 tile=16 live16_sum=439 live32_sum=427 former_ms=2.565232 x16_ms=2.026768 strip_ms=2.030048 strip_saved42_ms=-0.137760 x16_range_ms=0.004795 limit_ms=25 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=32 picks=zipf round=2 plans=6 samples=9 tile=16 live16_sum=439 live32_sum=427 former_ms=2.566624 x16_ms=2.029163 strip_ms=2.029179 strip_saved42_ms=-0.000668 x16_range_ms=0.008048 limit_ms=25 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=256 picks=zipf round=1 plans=6 samples=9 tile=16 live16_sum=1522 live32_sum=1353 former_ms=9.155478 x16_ms=6.529291 strip_ms=6.533568 strip_saved42_ms=-0.179657 x16_range_ms=0.117584 limit_ms=25 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=256 picks=zipf round=2 plans=6 samples=9 tile=16 live16_sum=1522 live32_sum=1353 former_ms=9.157904 x16_ms=6.529765 strip_ms=6.531829 strip_saved42_ms=-0.086678 x16_range_ms=0.011120 limit_ms=25 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=832 picks=zipf round=1 plans=6 samples=9 tile=16 live16_sum=2730 live32_sum=2030 former_ms=16.439648 x16_ms=9.940821 strip_ms=9.936304 strip_saved42_ms=0.189724 x16_range_ms=0.231280 limit_ms=25 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=832 picks=zipf round=2 plans=6 samples=9 tile=16 live16_sum=2730 live32_sum=2030 former_ms=16.447200 x16_ms=9.945173 strip_ms=9.943968 strip_saved42_ms=0.050629 x16_range_ms=0.252934 limit_ms=25 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=1024 picks=zipf round=1 plans=6 samples=9 tile=16 live16_sum=3093 live32_sum=2207 former_ms=18.652358 x16_ms=10.854843 strip_ms=10.853643 strip_saved42_ms=0.050415 x16_range_ms=0.234165 limit_ms=25 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=1024 picks=zipf round=2 plans=6 samples=9 tile=16 live16_sum=3093 live32_sum=2207 former_ms=18.659130 x16_ms=10.859578 strip_ms=10.854080 strip_saved42_ms=0.230927 x16_range_ms=0.180635 limit_ms=25 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=1280 picks=zipf round=1 plans=6 samples=9 tile=16 live16_sum=3561 live32_sum=2424 former_ms=21.613233 x16_ms=11.902869 strip_ms=11.902299 strip_saved42_ms=0.023926 x16_range_ms=0.252571 limit_ms=25 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=1280 picks=zipf round=2 plans=6 samples=9 tile=16 live16_sum=3561 live32_sum=2424 former_ms=21.615306 x16_ms=11.781483 strip_ms=11.902512 strip_saved42_ms=-5.083214 x16_range_ms=0.125622 limit_ms=25 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=1856 picks=zipf round=1 plans=6 samples=9 tile=16 live16_sum=4661 live32_sum=2919 former_ms=28.311727 x16_ms=14.540112 strip_ms=14.520891 strip_saved42_ms=0.807281 x16_range_ms=0.274075 limit_ms=25 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=1856 picks=zipf round=2 plans=6 samples=9 tile=16 live16_sum=4661 live32_sum=2919 former_ms=28.229988 x16_ms=14.417403 strip_ms=14.528010 strip_saved42_ms=-4.645500 x16_range_ms=0.265583 limit_ms=25 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=2048 picks=zipf round=1 plans=6 samples=9 tile=32 live16_sum=5077 live32_sum=3098 former_ms=30.473712 x16_ms=15.441050 strip_ms=12.337925 strip_saved42_ms=130.331261 x16_range_ms=0.478597 limit_ms=25 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=2048 picks=zipf round=2 plans=6 samples=9 tile=32 live16_sum=5077 live32_sum=3098 former_ms=30.458379 x16_ms=15.453419 strip_ms=12.463989 strip_saved42_ms=125.556038 x16_range_ms=0.246245 limit_ms=25 bytes=equal
+SUMMARY ernie-tfq6-a8-tile plans=133 bytes=equal controls=3/3 strip=4/4 short_cases=20 strip_slow=0 ok=true
+PASS ernie-tfq6-a8-tile
+
+== kernel-contract tfq6 (exit 1)
+N/A  cuda affine4 MLP128 replacement bits: cluster path needs sm_90 or newer, this GPU is sm_121
+N/A  cuda affine4 MLP128 FP64: cluster path needs sm_90 or newer, this GPU is sm_121
+PASS nonfinite cuda tfq6 moe tf_tfq6_moe_prep_x_a8_pf gate's and up's X (bf16): the stated rule holds: codes and scales are the host's to the byte: a NaN in a block gives codes 0 and scale 0, an infinity codes 0 and an infinite scale
+PASS repeat cuda tfq6 moe tf_tfq6_moe_prep_x_a8_pf gate's and up's X (bf16): five runs byte-identical (295680 bytes), inputs and guards untouched, no overlap
+PASS shapes cuda tfq6 moe tf_tfq6_moe_prep_x_a8_pf gate's and up's X (bf16): 12 shapes exact by its own check (worst 0.000 of the bound), 0 edges refused by the kernel
+N/A  sums cuda tfq6 moe tf_tfq6_moe_prep_x_a8_pf gate's and up's X (bf16): declares none sums
+PASS nonfinite cuda tfq6 moe tf_tfq6_moe_prep_x_a8_pf gate's and up's X (f32): the stated rule holds: codes and scales are the host's to the byte: a NaN in a block gives codes 0 and scale 0, an infinity codes 0 and an infinite scale
+PASS repeat cuda tfq6 moe tf_tfq6_moe_prep_x_a8_pf gate's and up's X (f32): five runs byte-identical (295680 bytes), inputs and guards untouched, no overlap
+PASS shapes cuda tfq6 moe tf_tfq6_moe_prep_x_a8_pf gate's and up's X (f32): 12 shapes exact by its own check (worst 0.000 of the bound), 0 edges refused by the kernel
+N/A  sums cuda tfq6 moe tf_tfq6_moe_prep_x_a8_pf gate's and up's X (f32): declares none sums
+PASS nonfinite cuda tfq6 moe tf_tfq6_moe_a8_xq down's act (bf16): the stated rule holds: codes and scales are the host's to the byte: a NaN in a block gives codes 0 and scale 0, an infinity codes 0 and an infinite scale
+PASS repeat cuda tfq6 moe tf_tfq6_moe_a8_xq down's act (bf16): five runs byte-identical (147840 bytes), inputs and guards untouched, no overlap
+PASS shapes cuda tfq6 moe tf_tfq6_moe_a8_xq down's act (bf16): 12 shapes exact by its own check (worst 0.000 of the bound), 0 edges refused by the kernel
+N/A  sums cuda tfq6 moe tf_tfq6_moe_a8_xq down's act (bf16): declares none sums
+PASS nonfinite cuda tfq6 moe tf_tfq6_moe_a8_xq down's act (f32): the stated rule holds: codes and scales are the host's to the byte: a NaN in a block gives codes 0 and scale 0, an infinity codes 0 and an infinite scale
+PASS repeat cuda tfq6 moe tf_tfq6_moe_a8_xq down's act (f32): five runs byte-identical (147840 bytes), inputs and guards untouched, no overlap
+PASS shapes cuda tfq6 moe tf_tfq6_moe_a8_xq down's act (f32): 12 shapes exact by its own check (worst 0.000 of the bound), 0 edges refused by the kernel
+N/A  sums cuda tfq6 moe tf_tfq6_moe_a8_xq down's act (f32): declares none sums
+PASS nonfinite cuda tfq6 moe tf_tfq6_moe_gu_swiglu_a8_batched, X ahead (bf16): the stated rule holds: the bytes of the same kernel with X quantized in its loop, an infinity in X making some outputs NaN
+PASS repeat cuda tfq6 moe tf_tfq6_moe_gu_swiglu_a8_batched, X ahead (bf16): five runs byte-identical (286720 bytes), inputs and guards untouched, no overlap
+PASS shapes cuda tfq6 moe tf_tfq6_moe_gu_swiglu_a8_batched, X ahead (bf16): 12 shapes bit-equal to the kernel it replaces (worst 0.000 of the bound), 0 edges refused by the kernel
+N/A  sums cuda tfq6 moe tf_tfq6_moe_gu_swiglu_a8_batched, X ahead (bf16): declares none sums
+PASS nonfinite cuda tfq6 moe tf_tfq6_moe_gu_swiglu_a8_batched, X ahead (f32): the stated rule holds: the bytes of the same kernel with X quantized in its loop, an infinity in X making some outputs NaN
+PASS repeat cuda tfq6 moe tf_tfq6_moe_gu_swiglu_a8_batched, X ahead (f32): five runs byte-identical (573440 bytes), inputs and guards untouched, no overlap
+PASS shapes cuda tfq6 moe tf_tfq6_moe_gu_swiglu_a8_batched, X ahead (f32): 12 shapes bit-equal to the kernel it replaces (worst 0.000 of the bound), 0 edges refused by the kernel
+N/A  sums cuda tfq6 moe tf_tfq6_moe_gu_swiglu_a8_batched, X ahead (f32): declares none sums
+PASS nonfinite cuda tfq6 moe tf_tfq6_moe_down_a8_batched, act ahead (bf16): the stated rule holds: the bytes of the same kernel with X quantized in its loop, an infinity in X making some outputs NaN
+PASS repeat cuda tfq6 moe tf_tfq6_moe_down_a8_batched, act ahead (bf16): five runs byte-identical (286720 bytes), inputs and guards untouched, no overlap
+PASS shapes cuda tfq6 moe tf_tfq6_moe_down_a8_batched, act ahead (bf16): 12 shapes bit-equal to the kernel it replaces (worst 0.000 of the bound), 0 edges refused by the kernel
+N/A  sums cuda tfq6 moe tf_tfq6_moe_down_a8_batched, act ahead (bf16): declares none sums
+PASS nonfinite cuda tfq6 moe tf_tfq6_moe_down_a8_batched, act ahead (f32): the stated rule holds: the bytes of the same kernel with X quantized in its loop, an infinity in X making some outputs NaN
+PASS repeat cuda tfq6 moe tf_tfq6_moe_down_a8_batched, act ahead (f32): five runs byte-identical (573440 bytes), inputs and guards untouched, no overlap
+PASS shapes cuda tfq6 moe tf_tfq6_moe_down_a8_batched, act ahead (f32): 12 shapes bit-equal to the kernel it replaces (worst 0.000 of the bound), 0 edges refused by the kernel
+N/A  sums cuda tfq6 moe tf_tfq6_moe_down_a8_batched, act ahead (f32): declares none sums
+FAIL shapes control: tf_tfq6_moe_prep_x_a8_pf quantizes up's X with gate's su: at 7x2048x2048: up's X: pair 0 code 0 is 0x40, the host gives 0x39
+CONTROL control: tf_tfq6_moe_prep_x_a8_pf quantizes up's X with gate's su: red at shapes, as planted
+FAIL shapes control: tf_tfq6_moe_a8_xq quantizes down's act without its su: at 7x2048x2048: down's act: pair 0 code 0 is 0xf9, the host gives 0x02
+CONTROL control: tf_tfq6_moe_a8_xq quantizes down's act without its su: red at shapes, as planted
+FAIL shapes control: tfq6 moe gate/up reads its X's regions left unwritten: at 7x2048x2048 its bytes differ from tf_tfq6_moe_gu_swiglu_a8_batched with X quantized in its loop's from byte 16384
+CONTROL control: tfq6 moe gate/up reads its X's regions left unwritten: red at shapes, as planted
+FAIL shapes control: tfq6 moe down reads its act's regions left unwritten: at 7x2048x2048 its bytes differ from tf_tfq6_moe_down_a8_batched with act quantized in its loop's from byte 0
+CONTROL control: tfq6 moe down reads its act's regions left unwritten: red at shapes, as planted
+PASS nonfinite cuda tfq6 moe tf_tfq6_moe_gu_a8_strip_32: the stated rule holds: the bytes of the same kernel with X quantized in its loop, an infinity in X making some outputs NaN
+PASS repeat cuda tfq6 moe tf_tfq6_moe_gu_a8_strip_32: five runs byte-identical (286720 bytes), inputs and guards untouched, no overlap
+PASS shapes cuda tfq6 moe tf_tfq6_moe_gu_a8_strip_32: 12 shapes bit-equal to the kernel it replaces (worst 0.000 of the bound), 0 edges refused by the kernel
+N/A  sums cuda tfq6 moe tf_tfq6_moe_gu_a8_strip_32: declares none sums
+PASS nonfinite cuda tfq6 moe tf_tfq6_moe_down_a8_strip_32: the stated rule holds: the bytes of the same kernel with X quantized in its loop, an infinity in X making some outputs NaN
+PASS repeat cuda tfq6 moe tf_tfq6_moe_down_a8_strip_32: five runs byte-identical (573440 bytes), inputs and guards untouched, no overlap
+PASS shapes cuda tfq6 moe tf_tfq6_moe_down_a8_strip_32: 12 shapes bit-equal to the kernel it replaces (worst 0.000 of the bound), 0 edges refused by the kernel
+N/A  sums cuda tfq6 moe tf_tfq6_moe_down_a8_strip_32: declares none sums
+PASS nonfinite cuda tfq6 moe tf_tfq6_moe_down_a8_32: the stated rule holds: the bytes of the same kernel with X quantized in its loop, an infinity in X making some outputs NaN
+PASS repeat cuda tfq6 moe tf_tfq6_moe_down_a8_32: five runs byte-identical (573440 bytes), inputs and guards untouched, no overlap
+PASS shapes cuda tfq6 moe tf_tfq6_moe_down_a8_32: 12 shapes bit-equal to the kernel it replaces (worst 0.000 of the bound), 0 edges refused by the kernel
+N/A  sums cuda tfq6 moe tf_tfq6_moe_down_a8_32: declares none sums
+FAIL shapes control: tfq6 strip GU, no X: at 7x2048x2048 its bytes differ from tf_tfq6_moe_gu_swiglu_a8_batched with X quantized in its loop's from byte 0
+CONTROL control: tfq6 strip GU, no X: red at shapes, as planted
+FAIL shapes control: tfq6 strip down, no act: at 7x2048x2048 its bytes differ from tf_tfq6_moe_down_a8_batched with act quantized in its loop's from byte 0
+CONTROL control: tfq6 strip down, no act: red at shapes, as planted
+FAIL shapes control: tfq6 tile down, no act: at 7x2048x2048 its bytes differ from tf_tfq6_moe_down_a8_batched with act quantized in its loop's from byte 0
+CONTROL control: tfq6 tile down, no act: red at shapes, as planted
+PASS limits live sm_121 most shared bytes a block (opt-in): the driver says 101376, the table 101376
+PASS limits live sm_121 threads a block: the driver says 1024, the table 1024
+INFO limits live: images built by nvcc 13.0, checked against nvcc 13.0's records
+PASS limits live tfq6 tf_tfq6_decode_a16_rows_r3: 256 threads launched, the driver allows 256; 80 registers, 20480 + 0 shared bytes (recorded 80, 20480)
+PASS limits live tfq6 tf_tfq6_decode_a16_rows_r4: 256 threads launched, the driver allows 256; 80 registers, 20480 + 0 shared bytes (recorded 80, 20480)
+PASS limits live tfq6 tf_tfq6_decode_a16_rows_r5: 256 threads launched, the driver allows 256; 80 registers, 20480 + 0 shared bytes (recorded 80, 20480)
+PASS limits live tfq6 tf_tfq6_decode_a16_rows_r6: 256 threads launched, the driver allows 256; 80 registers, 20480 + 0 shared bytes (recorded 80, 20480)
+PASS limits live tfq6 tf_tfq6_decode_a16_rows_r7: 256 threads launched, the driver allows 256; 80 registers, 20480 + 0 shared bytes (recorded 80, 20480)
+PASS limits live tfq6 tf_tfq6_decode_a16_rows_r8: 256 threads launched, the driver allows 256; 80 registers, 20480 + 0 shared bytes (recorded 80, 20480)
+PASS limits live tfq6 tf_tfq6_decode_a16_rows_r9: 256 threads launched, the driver allows 256; 80 registers, 20480 + 0 shared bytes (recorded 80, 20480)
+PASS limits live tfq6 tf_tfq6_decode_a16_rows_r10: 256 threads launched, the driver allows 256; 80 registers, 20480 + 0 shared bytes (recorded 80, 20480)
+PASS limits live tfq6 tf_tfq6_decode_a16_rows_r11: 256 threads launched, the driver allows 256; 80 registers, 20480 + 0 shared bytes (recorded 80, 20480)
+PASS limits live tfq6 tf_tfq6_decode_a16_rows_r12: 256 threads launched, the driver allows 256; 80 registers, 20480 + 0 shared bytes (recorded 80, 20480)
+PASS limits live tfq6 tf_tfq6_moe_gu_half: 256 threads launched, the driver allows 256; 80 registers, 4660 + 0 shared bytes (recorded 80, 4660)
+PASS limits live tfq6 tf_tfq6_moe_gu_finish: 32 threads launched, the driver allows 32; 32 registers, 0 + 0 shared bytes (recorded 32, 0)
+FAIL limits live tfq6 tf_tfq6_moe_gu_group: 256 threads launched, the driver allows 256; 127 registers, 18484 + 0 shared bytes (recorded 128, 18484)
+PASS limits live tfq6 tf_tfq6_moe_down_group: 256 threads launched, the driver allows 256; 128 registers, 18460 + 0 shared bytes (recorded 128, 18460)
+PASS limits live tfq6 tf_tfq6_moe_plan: 512 threads launched, the driver allows 512; 27 registers, 4096 + 0 shared bytes (recorded 27, 4096)
+PASS limits live tfq6 tf_tfq6_moe_gu_plan: 256 threads launched, the driver allows 256; 128 registers, 18484 + 0 shared bytes (recorded 128, 18484)
+PASS limits live tfq6 tf_tfq6_moe_down_plan: 256 threads launched, the driver allows 256; 128 registers, 18460 + 0 shared bytes (recorded 128, 18460)
+PASS limits live tfq6 moe tf_tfq6_moe_prep_x_a8_pf: 256 threads launched, the driver allows 256; 40 registers, 0 + 0 shared bytes (recorded 40, 0)
+PASS limits live tfq6 moe tf_tfq6_moe_a8_xq: 256 threads launched, the driver allows 256; 28 registers, 0 + 0 shared bytes (recorded 28, 0)
+PASS limits live tfq6 moe tf_tfq6_moe_gu_swiglu_a8_batched: 256 threads launched, the driver allows 256; 128 registers, 42304 + 0 shared bytes (recorded 128, 42304)
+PASS limits live tfq6 moe tf_tfq6_moe_down_a8_batched: 256 threads launched, the driver allows 256; 127 registers, 34112 + 0 shared bytes (recorded 127, 34112)
+PASS limits live tfq6 moe tf_tfq6_moe_down_a8_32: 256 threads launched, the driver allows 256; 124 registers, 17792 + 0 shared bytes (recorded 124, 17792)
+PASS limits live tfq6 moe tf_tfq6_moe_gu_a8_strip_32: 256 threads launched, the driver allows 256; 128 registers, 34432 + 0 shared bytes (recorded 128, 34432)
+PASS limits live tfq6 moe tf_tfq6_moe_down_a8_strip_32: 256 threads launched, the driver allows 256; 128 registers, 34432 + 0 shared bytes (recorded 128, 34432)
+(filtered) SUMMARY 11 kernels: 11 pass gates 1-4, 0 fail, 0 known findings; 7 controls: 7 red as planted, 0 missed; 1 limit problems; gates 16336 ms, limits 1857 ms
+FAIL kernel-contract: 0 gate failures, 0 controls missed, 1 limit problems
+FAIL kernel-contract: TestFailed

@@ -13,7 +13,7 @@
     "checkpoint_id": "Bizuayeu/ERNIE-5.5-Flash-Preview-TFQ6-Uniform4-A8@cced8660ebc62149fcdd4fd0edcd78ad8285f9a7",
     "chip": "gb10",
     "draft": false,
-    "head_binary_sha256": "5cc3980b5f627d1d2ff32f92fdd09aab1cc9f80a27c20b847e503f446f9be8e5",
+    "head_binary_sha256": "aa918dfd927686ca66db638a8ee2249fa2df02735d370096e8ae8168e08806b4",
     "os": "linux",
     "rank_groups": [
       "gb10-pair"
@@ -22,10 +22,10 @@
     "world_size": 2
   },
   "exactness_sha256": "99e62b357f288e11f02ded6689f01b675a13e870a41cd8770ab66561eb7a91f3",
-  "generated_at_utc": "2026-12-22T09:24:17Z",
+  "generated_at_utc": "2026-12-22T18:04:08Z",
   "git": {
     "base_sha": "394db708bf030e71e780233c0cd2ddeda26943c4",
-    "head_sha": "374f4f8937deb1fca6278f969f5918b3895675c5"
+    "head_sha": "ceca7d924421f89ccbdd8da5f8bcf75008e265c7"
   },
   "order": [
     "base",
@@ -43,14 +43,14 @@
         "complete": true,
         "output_sha256": "a1d93cb00a0e9a730bcf92f1cd8d54e48ea867c1670718a03d8d587993105792",
         "prompt_tokens": 7973,
-        "tok_s": 18.546,
+        "tok_s": 18.68,
         "token_sha": "e46bf804742b",
         "token_sha256": "e46bf804742bd1cf370b0352176d7e8ba976ee11bb02efcdfe82ba4dfd3eb3cc",
         "tokens": 36,
         "tool_calls": 0,
         "tool_sha256": null,
-        "ttft_s": 8.0086,
-        "wall_s": 9.9497
+        "ttft_s": 8.034,
+        "wall_s": 9.9611
       },
       "head": {
         "cache_state": "cold",
@@ -58,14 +58,14 @@
         "complete": true,
         "output_sha256": "a1d93cb00a0e9a730bcf92f1cd8d54e48ea867c1670718a03d8d587993105792",
         "prompt_tokens": 7973,
-        "tok_s": 18.64,
+        "tok_s": 18.735,
         "token_sha": "e46bf804742b",
         "token_sha256": "e46bf804742bd1cf370b0352176d7e8ba976ee11bb02efcdfe82ba4dfd3eb3cc",
         "tokens": 36,
         "tool_calls": 0,
         "tool_sha256": null,
-        "ttft_s": 7.6099,
-        "wall_s": 9.5412
+        "ttft_s": 7.6413,
+        "wall_s": 9.5628
       },
       "token_equal": true
     },
@@ -76,14 +76,14 @@
         "complete": true,
         "output_sha256": "4a11c536c1d6c44f1fc1e11fd2f950fe95a513320e6b54d5af124bc81b4fe369",
         "prompt_tokens": 7996,
-        "tok_s": 18.472,
+        "tok_s": 18.597,
         "token_sha": "ec25634479b7",
         "token_sha256": "ec25634479b7aaaa6d3f050c920733289d11e684c0bb150d39ed4b87621814c0",
         "tokens": 51,
         "tool_calls": 0,
         "tool_sha256": null,
-        "ttft_s": 7.8598,
-        "wall_s": 10.6207
+        "ttft_s": 7.8899,
+        "wall_s": 10.6322
       },
       "head": {
         "cache_state": "cold",
@@ -91,14 +91,14 @@
         "complete": true,
         "output_sha256": "4a11c536c1d6c44f1fc1e11fd2f950fe95a513320e6b54d5af124bc81b4fe369",
         "prompt_tokens": 7996,
-        "tok_s": 18.564,
+        "tok_s": 18.645,
         "token_sha": "ec25634479b7",
         "token_sha256": "ec25634479b7aaaa6d3f050c920733289d11e684c0bb150d39ed4b87621814c0",
         "tokens": 51,
         "tool_calls": 0,
         "tool_sha256": null,
-        "ttft_s": 7.483,
-        "wall_s": 10.2303
+        "ttft_s": 7.4867,
+        "wall_s": 10.2221
       },
       "token_equal": true
     },
@@ -109,14 +109,14 @@
         "complete": true,
         "output_sha256": "5fc46e2b4dd7ff4bf60d661f626231e2912720b0c9db6b0c23c221e86c95acf1",
         "prompt_tokens": 7978,
-        "tok_s": 17.139,
+        "tok_s": 17.055,
         "token_sha": "9d13a33ac6f5",
         "token_sha256": "9d13a33ac6f5b16818aa76281fcd0bb49d4823bdbbac03588223f763c20fc597",
         "tokens": 64,
         "tool_calls": 0,
         "tool_sha256": null,
-        "ttft_s": 7.8544,
-        "wall_s": 11.5886
+        "ttft_s": 7.8599,
+        "wall_s": 11.6125
       },
       "head": {
         "cache_state": "cold",
@@ -124,59 +124,59 @@
         "complete": true,
         "output_sha256": "5fc46e2b4dd7ff4bf60d661f626231e2912720b0c9db6b0c23c221e86c95acf1",
         "prompt_tokens": 7978,
-        "tok_s": 17.242,
+        "tok_s": 17.116,
         "token_sha": "9d13a33ac6f5",
         "token_sha256": "9d13a33ac6f5b16818aa76281fcd0bb49d4823bdbbac03588223f763c20fc597",
         "tokens": 64,
         "tool_calls": 0,
         "tool_sha256": null,
-        "ttft_s": 7.476,
-        "wall_s": 11.1878
+        "ttft_s": 7.4715,
+        "wall_s": 11.2106
       },
       "token_equal": true
     }
   },
   "rank_group_digests": {
-    "gb10-pair:base": "5d9f1f3bb468ec37e735610db3db12071b275954f12fe3c86a5d45fcb707f0f5",
-    "gb10-pair:head": "d8d2390cbe05aaf20aacef71d5b1e87094d3f0ef89007d40fe4f2d468ad3e003"
+    "gb10-pair:base": "e677e2e0e77212d71d2a0c3a767a0b3ce7d8771896145c827aeb138aba1edcc1",
+    "gb10-pair:head": "1231c37695e28535b32637c3faf0e7509876c53896484576300736a384f85fdc"
   },
-  "receipt_sha256": "9ee4496d70a59ffcb66ad3d79caa03d3b918594978b80d90caf58c32cc6b3018",
+  "receipt_sha256": "d4a72f51c0538d024f3d6638f3370182fca630d9a594b469f0e994db32486a39",
   "rounds": [
     {
-      "agg_tok_s": 4.6952,
+      "agg_tok_s": 4.6883,
       "arm": "base",
       "index": 0
     },
     {
-      "agg_tok_s": 4.8771,
+      "agg_tok_s": 4.8713,
       "arm": "head",
       "index": 1
     },
     {
-      "agg_tok_s": 4.8826,
+      "agg_tok_s": 4.8698,
       "arm": "head",
       "index": 2
     },
     {
-      "agg_tok_s": 4.6985,
+      "agg_tok_s": 4.6831,
       "arm": "base",
       "index": 3
     }
   ],
   "schema": 1,
   "summary": {
-    "base_noise_pct": 0.07,
-    "gain_pct": 3.896,
-    "mean_base_tok_s": 4.697,
-    "mean_head_tok_s": 4.88
+    "base_noise_pct": 0.111,
+    "gain_pct": 3.945,
+    "mean_base_tok_s": 4.686,
+    "mean_head_tok_s": 4.871
   },
   "workload": {
-    "base_median_prefill_tok_s": 744.8672,
-    "base_median_ttft_s": 7.86005,
+    "base_median_prefill_tok_s": 743.1027,
+    "base_median_ttft_s": 7.88495,
     "cold_cache": true,
     "concurrency": 1,
-    "head_median_prefill_tok_s": 773.8931,
-    "head_median_ttft_s": 7.47825,
+    "head_median_prefill_tok_s": 772.42,
+    "head_median_ttft_s": 7.4828,
     "profile": "prefill",
     "prompt_lengths": {
       "cold8k_greedy_a": 7973,
