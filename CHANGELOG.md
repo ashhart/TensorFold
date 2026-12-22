@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- DeepSeek-V4.1 (CUDA and Metal): add opt-in `TF_DS_NON_BOS_GUARD` non-BOS routing guard for DeepSeek-V4.1-Flash-1214 short-prompt stability, default off (#11122, fixes #10967).
+
 - qwen3_5 cuda: the GDN kernels read the state, its rollback copy and the log through a stream's state table (#2444 P3) (#2620). Thanks to @jschmied.
 
 - **HIP paged KV post-map TLB invalidation (#11367):** settle `hipMemMap`/`hipMemSetAccess` batches with a device invalidation flush before async zero-on-map clears in `flashnext/hip/kv_pages.zig` (fixing #10923 on `gfx1151`), with ABI-level VMM call-ordering host regressions.
