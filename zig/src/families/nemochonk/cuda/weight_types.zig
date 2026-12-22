@@ -14,6 +14,7 @@ const DenseWeight = kernels.DenseWeight;
 pub const LoadOptions = struct {
     load_mtp: bool = true,
     build_shortlist: bool = false,
+    load_vision: bool = false,
 };
 
 pub const WideConn = struct {

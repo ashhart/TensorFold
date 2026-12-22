@@ -33,7 +33,7 @@ pub const TensorLoc = struct {
     offset: u64,
     bytes: usize,
     dtype: DType,
-    shape: [3]u32,
+    shape: [4]u32,
     rank: u8,
 
     pub fn expect(t: TensorLoc, dtype: DType, shape: []const u32) !void {
@@ -77,6 +77,10 @@ pub const Shards = struct {
     tensors: std.StringHashMapUnmanaged(TensorLoc) = .empty,
 
     pub fn open(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !Shards {
+        return openWith(gpa, io, dir, false);
+    }
+
+    pub fn openWith(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, load_vision: bool) !Shards {
         var s = Shards{ .gpa = gpa, .arena = std.heap.ArenaAllocator.init(gpa) };
         errdefer s.deinit();
         const a = s.arena.allocator();
@@ -102,7 +106,7 @@ pub const Shards = struct {
 
         var file_of = std.StringHashMapUnmanaged(u32){};
         for (map.keys(), map.values()) |name, value| {
-            if (!isTextTensor(name)) continue;
+            if (!load_vision and !isTextTensor(name)) continue;
             const fname = value.string;
             const gop = try file_of.getOrPut(a, fname);
             if (!gop.found_existing) {
@@ -135,8 +139,8 @@ pub const Shards = struct {
 
             const header = try st.parseHeader(a, hdr_buf, @intCast(f.file_size - data_off));
             for (header.keys(), header.values()) |key, value| {
-                if (!isTextTensor(key)) continue;
-                if (value.rank > 3) continue;
+                if (!load_vision and !isTextTensor(key)) continue;
+                if (value.rank > 4) continue;
                 const dt: DType = switch (value.dtype) {
                     .bf16 => .bf16,
                     .f32 => .f32,
@@ -148,7 +152,7 @@ pub const Shards = struct {
                     .offset = data_off + value.begin,
                     .bytes = value.end - value.begin,
                     .dtype = dt,
-                    .shape = .{ 1, 1, 1 },
+                    .shape = .{ 1, 1, 1, 1 },
                     .rank = value.rank,
                 };
                 for (value.shape[0..value.rank], 0..) |dim, i| {

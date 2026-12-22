@@ -23,6 +23,7 @@ pub const units = [_]Unit{
     .{ .key = "lbf11_gemv", .src = "nc_lbf11_gemv.cu" },
     .{ .key = "lbf11_sk", .src = "nc_lbf11_sk.cu" },
     .{ .key = "dflash2", .src = "nc_dflash2.cu" },
+    .{ .key = "vision", .src = "nc_vision.cu" },
 };
 
 const headers = [_][]const u8{

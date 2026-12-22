@@ -6,6 +6,7 @@ const weights = @import("weights.zig");
 const kernels = @import("kernels.zig");
 const layer = @import("layer.zig");
 const taps_mod = @import("taps.zig");
+const vis_k = @import("vision_kernels.zig");
 const State = @import("state.zig").State;
 const Scratch = @import("round.zig").Scratch;
 
@@ -18,6 +19,7 @@ pub const ForwardOpts = struct {
     argmax_only: bool = false,
     taps: ?taps_mod.TapCtx = null,
     adaptive_topk: bool = false,
+    vis: vis_k.ScatterOpts = .{},
 };
 
 pub fn encodeTarget(
@@ -36,6 +38,9 @@ pub fn encodeTarget(
     const zero3 = [3]f32{ 0, 0, 0 };
 
     try k.embedWide(s, sc.ref("ids"), m.head.tok_emb_lo, m.head.tok_emb_hi, sc.ref("streams"), rows, H, m.head.vocab_half);
+    if (opts.vis.emb) |vemb| {
+        _ = try k.vis.scatterSpans(s, vemb, sc.ref("streams"), opts.vis.spans, opts.vis.chunk_start, rows, H);
+    }
 
     const b0 = &m.blocks[0];
     const b0_has_sc = (b0.ffn == .moe);
