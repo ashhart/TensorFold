@@ -170,6 +170,7 @@ pub fn encodeTarget(
         if (m.head.lm_head_sharded and tp.active()) {
             const w_loc = if (tp.rank == 0) m.head.lm_head_lo else m.head.lm_head_hi;
             const v_loc = m.head.vocab_local;
+            if (v_loc == 0 or @as(u64, v_loc) * tp.world != c.vocab) return error.UnsupportedTpGeometry;
             const da_loc = kernels.DenseArgs{ .K = H, .N = v_loc, .rows = lr, .x_stride = H, .y_stride = v_loc };
             const fused_done = if (opts.argmax_only)
                 try dense_ops.lmheadArgmaxLocalPairs(k, s, h_ref, w_loc, m.head.vocab_off, sc.ref("argmax_part"), sc.ref("lmh_local_pairs"), da_loc)
@@ -180,7 +181,7 @@ pub fn encodeTarget(
             } else {
                 const local_out = if (lr == 1) sc.ref("tp_recv") else sc.ref("logits");
                 try k.dense(s, h_ref, w_loc, local_out, true, da_loc);
-                try tp.allGatherLogits(k, s, local_out, sc.ref("tp_recv"), sc.ref("logits"), lr, v_loc);
+                try tp.allGatherLogits(k, s, local_out, sc.ref("tp_recv"), sc.ref("logits"), lr, v_loc, c.vocab);
                 try k.argmaxF32(s, sc.ref("logits"), sc.ref("argmax_part"), sc.ref("tokens"), lr, c.vocab);
             }
         } else {

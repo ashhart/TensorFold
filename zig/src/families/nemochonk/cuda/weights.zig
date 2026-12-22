@@ -7,6 +7,7 @@ const shards_mod = @import("shards.zig");
 const wt = @import("weight_types.zig");
 const lbf11_mod = @import("weights_lbf11.zig");
 const exl3_load = @import("weights_exl3.zig");
+const tp_mod = @import("tp.zig");
 
 const Driver = cuda.Driver;
 const Stream = cuda.Stream;
@@ -82,90 +83,8 @@ const Builder = struct {
         try b.pack_jobs.append(b.gpa, pj);
     }
 
-    const BatchJob = lbf11_mod.BatchJob;
-
     fn executeRaw(b: *Builder, shards: *const Shards, stream: Stream, h_stage: HostBuffer, cpu_stage: []u8) !void {
-        if (b.jobs.items.len == 0) return;
-        std.sort.block(LoadJob, b.jobs.items, {}, LoadJob.lessThan);
-        const stage_cap = @min(h_stage.bytes.len, cpu_stage.len);
-        var cur_shard: ?u32 = null;
-        var bytes_since_drop: u64 = 0;
-        const drop_interval: u64 = 512 * 1024 * 1024;
-        var batch = std.ArrayList(BatchJob).empty;
-        defer batch.deinit(b.gpa);
-
-        var ji: usize = 0;
-        while (ji < b.jobs.items.len) {
-            const first = b.jobs.items[ji];
-            if (cur_shard) |prev| if (prev != first.loc.shard) {
-                try stream.synchronize();
-                shards.dropShardCache(prev);
-                bytes_since_drop = 0;
-                std.log.info("nemochonk_cuda: finished raw shard {d} (dropped page cache)", .{prev + 1});
-            };
-            cur_shard = first.loc.shard;
-
-            if (first.loc.bytes > stage_cap) {
-                var done: usize = 0;
-                while (done < first.loc.bytes) {
-                    const chunk = @min(stage_cap, first.loc.bytes - done);
-                    try shards.readRange(first.loc.shard, first.loc.offset + done, cpu_stage[0..chunk]);
-                    try stream.synchronize();
-                    @memcpy(h_stage.bytes[0..chunk], cpu_stage[0..chunk]);
-                    try b.d.check(b.d.api.cuMemcpyHtoDAsync_v2(first.dst_ptr + done, h_stage.bytes.ptr, chunk, stream.handle), "cuMemcpyHtoDAsync");
-                    done += chunk;
-                }
-                bytes_since_drop += first.loc.bytes;
-                if (bytes_since_drop >= drop_interval) {
-                    shards.dropShardUpTo(first.loc.shard, first.loc.offset + first.loc.bytes);
-                    bytes_since_drop = 0;
-                }
-                ji += 1;
-                continue;
-            }
-
-            batch.clearRetainingCapacity();
-            var used: usize = 0;
-            var max_end: u64 = first.loc.offset;
-            while (ji < b.jobs.items.len) {
-                const nxt = b.jobs.items[ji];
-                if (nxt.loc.shard != first.loc.shard) break;
-                if (used + nxt.loc.bytes > stage_cap) break;
-                try batch.append(b.gpa, .{ .job = nxt, .buf_off = used });
-                used += nxt.loc.bytes;
-                max_end = @max(max_end, nxt.loc.offset + nxt.loc.bytes);
-                ji += 1;
-            }
-
-            try lbf11_mod.readBatch4(shards, first.loc.shard, batch.items, cpu_stage);
-            try stream.synchronize();
-            @memcpy(h_stage.bytes[0..used], cpu_stage[0..used]);
-
-            var bi: usize = 0;
-            while (bi < batch.items.len) {
-                const bj = batch.items[bi];
-                var run_len = bj.job.loc.bytes;
-                bi += 1;
-                while (bi < batch.items.len) {
-                    const nb = batch.items[bi];
-                    if (nb.job.buf_base != bj.job.buf_base) break;
-                    if (nb.job.dst_ptr != bj.job.dst_ptr + run_len) break;
-                    if (nb.buf_off != bj.buf_off + run_len) break;
-                    run_len += nb.job.loc.bytes;
-                    bi += 1;
-                }
-                try b.d.check(b.d.api.cuMemcpyHtoDAsync_v2(bj.job.dst_ptr, h_stage.bytes.ptr + bj.buf_off, run_len, stream.handle), "cuMemcpyHtoDAsync");
-            }
-
-            bytes_since_drop += used;
-            if (bytes_since_drop >= drop_interval) {
-                shards.dropShardUpTo(first.loc.shard, max_end);
-                bytes_since_drop = 0;
-            }
-        }
-        try stream.synchronize();
-        if (cur_shard) |last| shards.dropShardCache(last);
-        b.jobs.clearRetainingCapacity();
+        try lbf11_mod.executeRaw(b.gpa, b.d, &b.jobs, shards, stream, h_stage, cpu_stage);
     }
 
     fn executeLbf11(b: *Builder, shards: *const Shards, k: *const kernels.Kernels, stream: Stream, h_stage: HostBuffer, cpu_stage: []u8) !void {
@@ -418,6 +337,7 @@ pub const Model = struct {
     pub fn load(gpa: std.mem.Allocator, io: std.Io, d: *const Driver, stream: Stream, k: *const kernels.Kernels, c: Config, shards: *const Shards, opts: LoadOptions) !Model {
         const rank = opts.rank;
         const world = opts.world;
+        try tp_mod.validateGeometry(c, rank, world);
         if (world > 1 and shards.hasExl3()) return error.UnsupportedTpExl3;
         var m = Model{
             .gpa = gpa,
@@ -528,28 +448,27 @@ pub const Model = struct {
         const frl_sc = wt.precomputeReadSc(try wt.readBf16x3(shards, frl));
         const fnorm = try shards.get("norm.weight", .bf16, &.{H});
         const lmh = try shards.get("output.weight", .bf16, &.{ c.vocab, H });
-        const v_half: u32 = c.vocab / 2;
-        const shard_v = (world == 2);
-        const emb_lo_loc = wt.sliceAxis0(emb, 0, v_half);
-        const emb_hi_loc = wt.sliceAxis0(emb, v_half, c.vocab - v_half);
-        const lmh_lo_loc = wt.sliceAxis0(lmh, 0, v_half);
-        const lmh_hi_loc = wt.sliceAxis0(lmh, v_half, c.vocab - v_half);
+        const vp = try tp_mod.vocabPartition(c.vocab, rank, world);
+        const emb_lo_loc = wt.sliceAxis0(emb, 0, vp.half);
+        const emb_hi_loc = wt.sliceAxis0(emb, vp.half, c.vocab - vp.half);
+        const lmh_lo_loc = wt.sliceAxis0(lmh, 0, vp.half);
+        const lmh_hi_loc = wt.sliceAxis0(lmh, vp.half, c.vocab - vp.half);
         m.head = .{
-            .tok_emb_lo = if (!shard_v or rank == 0) try bld.rawTensor(emb_lo_loc) else .{},
-            .tok_emb_hi = if (!shard_v or rank == 1) try bld.rawTensor(emb_hi_loc) else .{},
-            .vocab_half = v_half,
-            .emb_sharded = shard_v,
-            .lm_head_sharded = shard_v,
-            .vocab_off = if (shard_v and rank == 1) v_half else 0,
-            .vocab_local = if (!shard_v) c.vocab else if (rank == 0) v_half else (c.vocab - v_half),
+            .tok_emb_lo = if (!vp.sharded or rank == 0) try bld.rawTensor(emb_lo_loc) else .{},
+            .tok_emb_hi = if (!vp.sharded or rank == 1) try bld.rawTensor(emb_hi_loc) else .{},
+            .vocab_half = vp.half,
+            .emb_sharded = vp.sharded,
+            .lm_head_sharded = vp.sharded,
+            .vocab_off = vp.offset,
+            .vocab_local = vp.local,
             .read_logit = try bld.rawTensor(frl),
             .read_sc = frl_sc,
             .norm = try bld.rawTensor(fnorm),
             .lm_head_lo = undefined,
             .lm_head_hi = undefined,
         };
-        if (!shard_v or rank == 0) try bld.queueLbf11(&.{lmh_lo_loc}, H, &m.head.lm_head_lo);
-        if (!shard_v or rank == 1) try bld.queueLbf11(&.{lmh_hi_loc}, H, &m.head.lm_head_hi);
+        if (!vp.sharded or rank == 0) try bld.queueLbf11(&.{lmh_lo_loc}, H, &m.head.lm_head_lo);
+        if (!vp.sharded or rank == 1) try bld.queueLbf11(&.{lmh_hi_loc}, H, &m.head.lm_head_hi);
 
         if (opts.load_mtp and c.mtp != null) {
             m.mtp = .{

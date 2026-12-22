@@ -192,7 +192,7 @@ const Host = struct {
                 if (o.h.dflash2) |d| saved.df2 = try d.snapSave(o.h.a, o.stream, o.at, if (o.m.taps) |*ts| ts else null, o.slot);
             }
             fn relay(o: @This(), saved: *family.snapshot.Snap) !void {
-                try o.m.sync.notifySnapSave(o.m.k, o.slot, o.at, saved);
+                try o.m.sync.notifySnapSave(o.h.a, o.m.k, o.slot, o.at, saved);
             }
         };
         const saved = try saveSnapWithRelay(family.snapshot.Snap, h.a, SaveOps{ .h = h, .m = m, .stream = stream, .slot = slot, .at = at });
@@ -233,7 +233,7 @@ const Host = struct {
     fn snapDrop(ptr: *anyopaque, saved: api.prompt_cache.Saved) void {
         const h: *Host = @ptrCast(@alignCast(ptr));
         const snap: *const family.snapshot.Snap = @ptrCast(@alignCast(saved));
-        if (h.be_impl) |m| m.sync.notifySnapDrop(h.a, snap);
+        if (h.be_impl) |m| if (!m.sync.notifySnapDrop(h.a, snap)) m.healthy.store(false, .release);
         snap.deinit(h.a);
     }
 
@@ -304,6 +304,9 @@ pub fn follow(a: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !bool
 
 fn inner(_: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opened {
     const c = try family.config.Config.loadFromDir(gpa, io, o.dir);
+    const world: u32 = o.tp;
+    const rank: u32 = o.rank;
+    try family.tp.validateGeometry(c, rank, world);
     const capacity: i64 = o.context orelse 16384;
     if (capacity < 1 or capacity > @as(i64, @intCast(c.max_pos))) {
         problem.* = "NemoChonk CUDA: --context must be between 1 and max_position_embeddings";
@@ -311,8 +314,6 @@ fn inner(_: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
     }
     const streams = requestedLanes(o);
     const cache: u64 = if (o.prompt_cache_gib) |g| @intFromFloat(g * GiB) else GiB;
-    const world: u32 = o.tp;
-    const rank: u32 = o.rank;
     const rt = try RuntimeEnv.read(c.mtp != null);
 
     if (world > 1) {
@@ -525,6 +526,8 @@ pub fn words(_: ?*anyopaque, err: anyerror) ?[]const u8 {
         error.RankNeverReady => "NemoChonk CUDA: not every TP rank reported ready before timeout",
         error.RankNeverSentId => "NemoChonk CUDA: rank 0 did not send its NCCL communicator id before timeout",
         error.NoCommId => "NemoChonk CUDA: --tp 2 requires --master (or NCCL_COMM_ID) on every rank",
+        error.UnsupportedTpGeometry => "NemoChonk CUDA: --tp 2 requires even vocab_size and divisible sharded dimensions",
+        error.SnapshotDropQueueOom => "NemoChonk CUDA: failed to queue TP snapshot drop; peer cache state is unhealthy",
         error.InvalidEnvironment => "NemoChonk CUDA: invalid environment variable value (check stderr for accepted forms)",
         else => null,
     };
