@@ -1,6 +1,7 @@
 // Interactive Log-Log Silicon Roofline scatter plot showing real Baseline -> Myelin ascent toward the hardware ceiling.
 import { useEffect, useRef, useState } from 'react'
 import type { MyelinShape, MyelinStatus } from '../myelinApi'
+import { runtimeView } from '../myelinView'
 
 type Pt = { id: number; x: number; y: number; bx: number; by: number; shape: MyelinShape }
 
@@ -157,11 +158,13 @@ export default function MyelinRoofline({ status, onInspect }: { status: MyelinSt
     return ptsRef.current.find((p) => Math.hypot(x - p.x, y - p.y) <= 11) ?? null
   }
 
+  const runtime = runtimeView(status)
+
   return (
     <div className="my-panel">
       <div className="my-phead">
-        <h2>Live Apple Silicon Log-Log Roofline Model (Memory Wall vs. Tensor Peak)</h2>
-        <span>{status?.chip ?? 'Apple Silicon'} · Amber hollow = Baseline → Neon dot = Myelinated GPU Kernel</span>
+        <h2>Live {runtime.chip} Log-Log Roofline Model (Memory Wall vs. Tensor Peak)</h2>
+        <span>{runtime.chipLabel} · Amber hollow = Baseline → Neon dot = Myelinated GPU Kernel</span>
       </div>
       <div className="my-org-wrap">
         <canvas

@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useState } from 'react'
-import { myelinApi, type FusionProofResult, type HiveStatus, type MyelinBlockGraph, type MyelinStatus } from '../myelinApi'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { myelinApi, type FusionProofResult, type MyelinBlockGraph, type MyelinStatus } from '../myelinApi'
+import { formatEpochMs, normalizeHiveConfig, normalizeHiveStatus, type HiveConfigView } from '../myelinView'
 
 type Props = {
   status: MyelinStatus | null
@@ -9,9 +10,9 @@ type Props = {
 
 export default function MyelinHiveGraph({ status, onRefreshStatus, toast }: Props) {
   const [graph, setGraph] = useState<MyelinBlockGraph | null>(null)
-  const [hive, setHive] = useState<HiveStatus | null>(null)
-  const [inspectDir, setInspectDir] = useState('')
-  const [regUrl, setRegUrl] = useState('')
+  const [hive, setHive] = useState(() => normalizeHiveStatus(null))
+  const [draft, setDraft] = useState<HiveConfigView>(() => normalizeHiveConfig())
+  const configLoaded = useRef(false)
   const [fuseBusy, setFuseBusy] = useState<string | null>(null)
   const [lastFuse, setLastFuse] = useState<FusionProofResult | null>(null)
   const [hiveBusy, setHiveBusy] = useState(false)
@@ -25,10 +26,16 @@ export default function MyelinHiveGraph({ status, onRefreshStatus, toast }: Prop
       ])
       if (g) setGraph(g)
       if (h) {
-        setHive(h)
-        setRegUrl((prev) => prev || h.config.registry_url)
+        const view = normalizeHiveStatus(h)
+        setHive(view)
+        if (!view.enabled) {
+          configLoaded.current = false
+        } else if (!configLoaded.current) {
+          setDraft(view.config)
+          configLoaded.current = true
+        }
       }
-    } catch { /* ignore transient offline polls */ }
+    } catch { /* ignore transient poll failures */ }
   }, [status?.enabled])
 
   useEffect(() => {
@@ -38,12 +45,10 @@ export default function MyelinHiveGraph({ status, onRefreshStatus, toast }: Prop
   }, [refreshAll])
 
   const runInspect = async () => {
-    const dir = inspectDir.trim()
-    if (!dir) return
     try {
-      const g = await myelinApi.inspectGraph(dir)
+      const g = await myelinApi.inspectGraph()
       if (!g.valid) {
-        toast(`Checkpoint inspect failed: ${g.error || 'invalid directory'}`, 'bad')
+        toast(`Checkpoint inspect failed: ${g.error || 'served checkpoint could not be inspected'}`, 'bad')
         return
       }
       setGraph(g)
@@ -74,6 +79,7 @@ export default function MyelinHiveGraph({ status, onRefreshStatus, toast }: Prop
   }
 
   const publishAll = async () => {
+    if (!hive.enabled) return
     setHiveBusy(true)
     try {
       const res = await myelinApi.hivePublish({ all: true })
@@ -91,9 +97,9 @@ export default function MyelinHiveGraph({ status, onRefreshStatus, toast }: Prop
   }
 
   const syncHive = async () => {
+    if (!hive.enabled) return
     setHiveBusy(true)
     try {
-      await myelinApi.hiveConfig({ registry_url: regUrl.trim() })
       const res = await myelinApi.hiveSync(status?.chip)
       toast(`Hive sync: ${res.imported} imported, ${res.rejected_tampered} tampered rejected (${res.sources_checked.length} sources)`)
       refreshAll()
@@ -104,7 +110,55 @@ export default function MyelinHiveGraph({ status, onRefreshStatus, toast }: Prop
     }
   }
 
+  const saveConfig = async () => {
+    if (!hive.enabled) return
+    setHiveBusy(true)
+    try {
+      const res = await myelinApi.hiveConfig({
+        ...draft,
+        registry_url: draft.registry_url.trim().replace(/\/+$/, ''),
+      })
+      if (!('enabled' in res)) {
+        toast(res.error || 'Hive config refused', 'bad')
+        return
+      }
+      const view = normalizeHiveStatus(res)
+      setHive(view)
+      setDraft(view.config)
+      configLoaded.current = true
+      toast('Hive config saved')
+      refreshAll()
+    } catch (e) {
+      toast(`Hive config error: ${e}`, 'bad')
+    } finally {
+      setHiveBusy(false)
+    }
+  }
+
+  const runTick = async () => {
+    if (!hive.enabled) return
+    setHiveBusy(true)
+    try {
+      const res = await myelinApi.hiveTick()
+      if (!res.ok) {
+        toast(res.error || (res.skipped ? `Hive tick skipped: ${res.skipped}` : 'Hive tick failed'), 'bad')
+        return
+      }
+      const detail = res.skipped
+        ? `skipped (${res.skipped})`
+        : `idle=${res.idle ? 'yes' : 'no'} · activated ${res.auto_activated?.length ?? 0} · published ${res.auto_published?.length ?? 0}${res.budget_throttled ? ' · budget throttled' : ''}`
+      toast(`Hive tick: ${detail}`)
+      refreshAll()
+      onRefreshStatus()
+    } catch (e) {
+      toast(`Hive tick error: ${e}`, 'bad')
+    } finally {
+      setHiveBusy(false)
+    }
+  }
+
   const verifyGenome = async (gid: string) => {
+    if (!hive.enabled) return
     setVerifyingId(gid)
     try {
       const res = await myelinApi.hiveVerify(gid, false)
@@ -125,21 +179,30 @@ export default function MyelinHiveGraph({ status, onRefreshStatus, toast }: Prop
     }
   }
 
+  const copyText = (value: string, label: string) => {
+    if (!value) return
+    if (!navigator.clipboard?.writeText) {
+      toast('Clipboard unavailable', 'bad')
+      return
+    }
+    navigator.clipboard.writeText(value)
+      .then(() => toast(`${label} copied`))
+      .catch(() => toast(`Could not copy ${label}`, 'bad'))
+  }
+
+  const daemon = hive.daemon
+
   return (
     <>
       <div className="my-panel">
         <div className="my-phead">
           <h2>Self-Synthesizing Model Compiler · Day-0 Block Graph → Autonomous Turbo</h2>
           <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-            <input
-              className="my-edinput"
-              style={{ width: 250 }}
-              placeholder="Inspect any HF checkpoint dir…"
-              value={inspectDir}
-              onChange={(e) => setInspectDir(e.target.value)}
-            />
-            <button className="my-btn" style={{ padding: '5px 10px', fontSize: 11 }} disabled={!status?.enabled || !inspectDir.trim()} onClick={runInspect}>
-              Build Day-0 Graph
+            <span className="my-gen" title="POST /v1/myelin/graph/inspect describes the served checkpoint only; a request that names a dir is refused with 400.">
+              Served checkpoint only — no directory is sent; a request naming a dir is refused with 400.
+            </span>
+            <button className="my-btn" style={{ padding: '5px 10px', fontSize: 11 }} disabled={!status?.enabled} onClick={runInspect}>
+              Rebuild served Day-0 graph
             </button>
           </div>
         </div>
@@ -240,60 +303,125 @@ export default function MyelinHiveGraph({ status, onRefreshStatus, toast }: Prop
 
       <div className="my-panel">
         <div className="my-phead">
-          <h2>Global Myelin Hive · Crowdsourced Proof-Carrying Kernel Genomes (PCKG v1)</h2>
+          <h2>Global Myelin Hive · Crowdsourced Proof-Carrying Kernel Genomes (PCKG v2)</h2>
           <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-            <input
-              className="my-edinput"
-              style={{ width: 210 }}
-              placeholder="https://hive.tensorfold.dev"
-              value={regUrl}
-              onChange={(e) => setRegUrl(e.target.value)}
-            />
-            <button className="my-btn" style={{ padding: '5px 10px', fontSize: 11 }} disabled={hiveBusy} onClick={syncHive}>
+            <button className="my-btn" style={{ padding: '5px 10px', fontSize: 11 }} disabled={!hive.enabled || hiveBusy} onClick={syncHive}>
               Sync Fleet &amp; Hive
             </button>
-            <button className="my-btn shoot" style={{ padding: '5px 10px', fontSize: 11 }} disabled={!status?.enabled || hiveBusy} onClick={publishAll}>
+            <button className="my-btn shoot" style={{ padding: '5px 10px', fontSize: 11 }} disabled={!hive.enabled || hiveBusy} onClick={publishAll}>
               Publish All 0-ULP Winners
+            </button>
+            <button className="my-btn" style={{ padding: '5px 10px', fontSize: 11 }} disabled={!hive.enabled || hiveBusy} onClick={runTick}>
+              Run one Hive tick now
             </button>
           </div>
         </div>
+
+        {!hive.enabled && (
+          <div className="my-banner">
+            <b>Hive off.</b> {hive.message} {hive.settingsHint} <a href="#settings/engine">Open Settings → Engine</a>
+          </div>
+        )}
+
         <div className="my-hwbar">
-          <span>Node ID: <b>{hive?.node_id ?? '—'}</b></span>
-          {hive?.publisher_pubkey && <span>Ed25519 Key: <b>{hive.publisher_pubkey.slice(0, 12)}…</b></span>}
-          <span>Fleet Peers: <b>{hive?.peers_connected ?? 0}</b></span>
-          <span>Hive Genomes: <b>{hive?.total_genomes ?? 0}</b></span>
-          <span>Matching This Silicon: <b className="good">{hive?.matched_genomes ?? 0}</b></span>
+          <span>Status: <b className={hive.enabled ? 'good' : ''}>{hive.statusLabel}</b></span>
+          <span>
+            Publisher key:{' '}
+            {hive.publisherPubkey
+              ? <>
+                <code style={{ wordBreak: 'break-all' }}>{hive.publisherPubkey}</code>{' '}
+                <button className="my-btn" style={{ padding: '2px 6px', fontSize: 10 }} onClick={() => copyText(hive.publisherPubkey, 'Publisher key')}>Copy</button>
+              </>
+              : <b>—</b>}
+          </span>
+          <span title={hive.pinnedPublishers.join(', ')}>Pinned Publishers: <b>{hive.pinnedPublishers.length}</b></span>
+          <span>Fleet Peers: <b>{hive.peersConnected}</b></span>
+          <span>Hive Genomes: <b>{hive.totalGenomes}</b></span>
+          <span>Matching This Silicon: <b className="good">{hive.matchedGenomes}</b></span>
           <span>Trust Model: <b className="good">PINNED ED25519 PUBLISHERS · ENGINE RE-CHECKS OUTPUT BYTES</b></span>
         </div>
+
+        <div className="my-hwbar" style={{ alignItems: 'center' }}>
+          <span>Hive controls <b>(owner-only, this machine)</b>:</span>
+          <input
+            className="my-edinput"
+            style={{ width: 240 }}
+            placeholder="https://registry.example"
+            aria-label="Hive registry URL"
+            value={draft.registry_url}
+            disabled={!hive.enabled || hiveBusy}
+            onChange={(e) => setDraft({ ...draft, registry_url: e.target.value })}
+          />
+          <label><input type="checkbox" checked={draft.auto_pull} disabled={!hive.enabled || hiveBusy} onChange={(e) => setDraft({ ...draft, auto_pull: e.target.checked })} /> Auto-pull</label>
+          <label><input type="checkbox" checked={draft.auto_publish} disabled={!hive.enabled || hiveBusy} onChange={(e) => setDraft({ ...draft, auto_publish: e.target.checked })} /> Auto-publish</label>
+          <label><input type="checkbox" checked={draft.auto_activate_verified} disabled={!hive.enabled || hiveBusy} onChange={(e) => setDraft({ ...draft, auto_activate_verified: e.target.checked })} /> Auto-activate verified (with auto-pull)</label>
+          <label>
+            Idle cadence (2–600 s){' '}
+            <input className="my-edinput" type="number" min={2} max={600} step={1} style={{ width: 80 }} value={draft.idle_cadence_s} disabled={!hive.enabled || hiveBusy} onChange={(e) => setDraft({ ...draft, idle_cadence_s: Number(e.target.value) })} />
+          </label>
+          <label>
+            Thermal budget (200–60000 ms/min){' '}
+            <input className="my-edinput" type="number" min={200} max={60000} step={100} style={{ width: 100 }} value={draft.thermal_budget_ms_per_min} disabled={!hive.enabled || hiveBusy} onChange={(e) => setDraft({ ...draft, thermal_budget_ms_per_min: Number(e.target.value) })} />
+          </label>
+          <button className="my-btn shoot" style={{ padding: '5px 10px', fontSize: 11 }} disabled={!hive.enabled || hiveBusy} onClick={saveConfig}>
+            Save Hive config
+          </button>
+        </div>
+
+        <div className="my-hwbar">
+          <span>Daemon: <b className={daemon.running ? 'good' : ''}>{daemon.running ? 'running' : 'stopped'}</b></span>
+          <span>Ticks: <b>{daemon.ticks}</b></span>
+          <span>Last sync: <b>{formatEpochMs(daemon.last_sync_ts)}</b></span>
+          <span>Auto-activated: <b>{daemon.auto_activated}</b></span>
+          <span>Auto-published: <b>{daemon.auto_published}</b></span>
+          <span>Thermal budget: <b>{daemon.budget_used_ms_last_60s.toFixed(0)} ms last 60s / {daemon.budget_cap_ms_per_min.toFixed(0)} ms per min cap</b></span>
+          <span>Budget throttled: <b>{daemon.budget_throttled ? 'yes' : 'no'}</b></span>
+          <span>Last error: <b className={daemon.last_error ? 'bad' : ''}>{daemon.last_error || 'none'}</b></span>
+        </div>
+
         <div className="my-twrap">
           <table className="my-table">
             <thead>
               <tr><th>Silicon Partition</th><th>Target &amp; Geometry</th><th>Kernel DNA</th><th>Claimed Gain</th><th>Consensus</th><th>Bundle SHA-256</th><th>Local Re-Verify</th></tr>
             </thead>
             <tbody>
-              {!(hive?.genomes.length) ? (
-                <tr><td colSpan={7} style={{ textAlign: 'center', padding: 18, color: 'var(--my-muted)' }}>No Proof-Carrying Kernel Genomes in local Hive yet. Click <b>Publish All 0-ULP Winners</b> to mint &amp; share your silicon breakthroughs, or <b>Sync Fleet &amp; Hive</b> to pull from peers.</td></tr>
+              {!hive.genomes.length ? (
+                <tr>
+                  <td colSpan={7} style={{ textAlign: 'center', padding: 18, color: 'var(--my-muted)' }}>
+                    {hive.enabled
+                      ? <>No Proof-Carrying Kernel Genomes in local Hive yet. Click <b>Publish All 0-ULP Winners</b> to mint &amp; share your silicon breakthroughs, or <b>Sync Fleet &amp; Hive</b> to pull from peers.</>
+                      : <>Myelin Hive is off; no genomes are listed until it is enabled in Settings.</>}
+                  </td>
+                </tr>
               ) : hive.genomes.map((g) => (
                 <tr key={g.genome_id}>
-                  <td><span className="my-role">{g.hardware?.chip || g.hardware?.chip_norm}</span><span className="my-gen">{g.source_origin} · node:{g.publisher_node}</span></td>
+                  <td>
+                    <span className="my-role">{g.chipLabel}</span>
+                    <span className="my-gen" title={g.publisherPubkey}>
+                      {g.sourceOrigin} · pub:{g.publisherShort || '—'}{g.liveTargetLabel ? ` · live:${g.liveTargetLabel}` : ''}
+                    </span>
+                  </td>
                   <td style={{ fontFamily: 'var(--my-mono)', fontSize: 11.5 }}>
-                    <b>{g.target.role}</b> <span style={{ color: 'var(--my-muted)' }}>{g.target.kind === 'matmul' ? `${g.target.n}×${g.target.k} q${g.target.bits}g${g.target.group} ${g.target.phase}` : `K=${g.target.k}`}</span>
+                    <b>{g.role}</b> <span style={{ color: 'var(--my-muted)' }}>{g.targetLabel}</span>
                   </td>
                   <td style={{ fontFamily: 'var(--my-mono)', fontSize: 11.5 }}>{g.dna}</td>
-                  <td><span className="my-gain pos">+{g.proof.gain_pct.toFixed(1)}%</span><span className="my-gen">{g.proof.baseline_us.toFixed(1)}→{g.proof.active_us.toFixed(1)} µs</span></td>
-                  <td><span className="my-pill ok">✓ {g.verifications} node{g.verifications === 1 ? '' : 's'}</span></td>
-                  <td style={{ fontFamily: 'var(--my-mono)', fontSize: 11, color: 'var(--my-cyan)' }}>
-                    {g.proof.bundle_sha256.slice(0, 12)}
-                    {g.signed && <span className="my-gen" style={{ color: 'var(--my-green)' }}>Ed25519 ✓</span>}
+                  <td>
+                    <span className={`my-gain ${g.gainLabel.startsWith('+') ? 'pos' : ''}`}>{g.gainLabel}</span>
+                    <span className="my-gen">{g.timingLabel}</span>
+                  </td>
+                  <td><span className="my-pill ok">{g.consensusLabel}</span></td>
+                  <td style={{ fontFamily: 'var(--my-mono)', fontSize: 11, color: 'var(--my-cyan)' }} title={g.bundleSha256}>
+                    {g.bundleShort}
+                    {g.signed && <span className="my-gen" style={{ color: 'var(--my-green)' }}>{g.signedLabel}</span>}
                   </td>
                   <td>
                     <button
-                      className={`my-btn ${g.matches_live ? 'shoot' : ''}`}
+                      className={`my-btn ${g.matchesLive ? 'shoot' : ''}`}
                       style={{ padding: '4px 9px', fontSize: 11 }}
-                      disabled={!g.matches_live || verifyingId !== null}
+                      disabled={!hive.enabled || !g.matchesLive || verifyingId !== null}
                       onClick={() => verifyGenome(g.genome_id)}
                     >
-                      {verifyingId === g.genome_id ? 'Verifying 0-ULP…' : g.matches_live ? 'Verify & Activate' : 'Different Chip/Shape'}
+                      {verifyingId === g.genome_id ? 'Verifying 0-ULP…' : g.verifyLabel}
                     </button>
                   </td>
                 </tr>

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { myelinApi, type MyelinReceiptsResponse, type MyelinStatus, type SynthStatus } from '../myelinApi'
+import { runtimeView } from '../myelinView'
 
 const nf = new Intl.NumberFormat()
 const fmtTime = (ms: number) => new Date(ms).toTimeString().slice(0, 8)
@@ -89,6 +90,7 @@ export default function MyelinOpenLab({ status, onInspectOpen, onRefreshStatus, 
   const syOn = synth?.config.enabled ?? false
   const syBusy = (synth?.busy ?? false) || stepBusy
   const recMeta = receipts ?? status?.receipts
+  const runtime = runtimeView(status)
 
   return (
     <>
@@ -182,6 +184,9 @@ export default function MyelinOpenLab({ status, onInspectOpen, onRefreshStatus, 
             </button>
           </div>
         </div>
+        {runtime.synthesizerNote && (
+          <div className="my-banner">{runtime.synthesizerNote}</div>
+        )}
         <div className="my-hwbar">
           <span>Status: <b className={syBusy || syOn ? 'good' : ''}>{syBusy ? synth?.phase.toUpperCase() : syOn ? 'ARMED (WAITING IDLE)' : 'STANDBY'}</b></span>
           <span>Iterations: <b>{synth?.stats.iterations ?? 0}</b></span>

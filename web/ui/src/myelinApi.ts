@@ -1,5 +1,6 @@
 // Client types and /engine + /api calls for TensorFold Myelin Open-Kernel Sandbox & Self-Synthesizer.
 import { authHeaders } from './api'
+import { inspectGraphPayload } from './myelinView'
 
 export type MyelinShape = {
   id: number
@@ -125,6 +126,7 @@ export type MyelinStatus = {
   uptime_ms?: number
   activity?: string
   chip?: string
+  backend?: string
   live?: { shape_id: number; origin: string; dna: string }
   model?: string
   chip_gbs?: number
@@ -429,32 +431,86 @@ export type FusionProofResult = {
   note?: string
 }
 
+export type HiveConfig = {
+  registry_url: string
+  auto_pull: boolean
+  auto_publish: boolean
+  auto_activate_verified: boolean
+  idle_cadence_s: number
+  thermal_budget_ms_per_min: number
+}
+
+export type HiveDaemonStatus = {
+  running: boolean
+  ticks: number
+  last_tick_ts: number
+  last_sync_ts: number
+  auto_activated: number
+  auto_published: number
+  budget_used_ms_last_60s: number
+  budget_cap_ms_per_min: number
+  budget_throttled: boolean
+  last_error: string
+  last_model_key: string
+}
+
 export type HiveGenomeSummary = {
   genome_id: string
   published_at: number
-  publisher_node: string
-  publisher_pubkey?: string
-  signed?: boolean
-  hardware: { chip: string; chip_norm: string; backend: string; bandwidth_gbs: number; tflops: number }
-  target: { kind: string; arch: string; role: string; phase?: string; n?: number; k?: number; bits?: number; group?: number }
-  dna: string
-  code_sha256: string
-  proof: { bit_exact: boolean; baseline_us: number; active_us: number; gain_pct: number; active_tgem: number; active_occ: number; witness_calls: number; receipt_hash: string; bundle_sha256: string }
+  publisher_pubkey: string
+  signed: boolean
+  hardware?: { chip?: string; chip_norm?: string; backend?: string; bandwidth_gbs?: number; tflops?: number } | null
+  target?: { kind?: string; arch?: string; role?: string; phase?: string; n?: number; k?: number; bits?: number; group?: number } | null
+  dna?: string
+  code_sha256?: string
+  proof?: { bit_exact?: boolean; baseline_us?: number; active_us?: number; gain_pct?: number; active_tgem?: number; active_occ?: number; witness_calls?: number; receipt_hash?: string; bundle_sha256?: string } | null
   verifications: number
   source_origin: string
   matches_live: boolean
   live_target?: { kind: string; id: number } | null
 }
 
+export type HiveVerification = {
+  ts?: number
+  genome_id?: string
+  target?: string
+  outcome?: string
+  installed?: boolean
+  bit_exact?: boolean
+  compile_ms?: number
+  total_ms?: number
+  gain_pct?: number
+  tx_id?: number
+}
+
 export type HiveStatus = {
-  node_id: string
+  enabled: boolean
+  message?: string
   publisher_pubkey?: string
-  config: { registry_url: string; auto_publish: boolean; auto_pull: boolean }
-  peers_connected: number
+  pinned_publishers?: string[]
+  config?: HiveConfig
+  daemon?: HiveDaemonStatus
+  peers_connected?: number
   total_genomes: number
-  matched_genomes: number
+  matched_genomes?: number
   genomes: HiveGenomeSummary[]
-  recent_verifications: { ts: number; genome_id: string; target: string; outcome: string; installed: boolean; bit_exact: boolean; compile_ms: number; total_ms: number; gain_pct: number; tx_id: number }[]
+  recent_verifications?: HiveVerification[]
+}
+
+export type HiveConfigResult = HiveStatus | { ok: false; error: string }
+
+export type HiveTickResult = {
+  ok: boolean
+  error?: string
+  skipped?: string
+  idle?: boolean
+  chip?: string
+  backend?: string
+  synced?: unknown
+  auto_activated?: string[]
+  auto_published?: string[]
+  budget_throttled?: boolean
+  budget_used_ms?: number
 }
 
 async function call<T>(url: string, init?: RequestInit, timeoutMs = 25000): Promise<T> {
@@ -486,11 +542,12 @@ export const myelinApi = {
   synthConfig: (patch: Record<string, unknown>) => call<SynthStatus>('/api/myelin/synth/config', { method: 'POST', body: JSON.stringify(patch) }),
   synthStep: (body?: { target_kind?: string; target_id?: number }) => call<{ ok: boolean; attempt?: SynthAttempt; error?: string; status: SynthStatus }>('/api/myelin/synth/step', { method: 'POST', body: JSON.stringify(body ?? {}) }, 120000),
   graph: () => call<MyelinBlockGraph>('/engine/v1/myelin/graph'),
-  inspectGraph: (dir: string) => call<MyelinBlockGraph>('/engine/v1/myelin/graph/inspect', { method: 'POST', body: JSON.stringify({ dir }) }),
+  inspectGraph: () => call<MyelinBlockGraph>('/engine/v1/myelin/graph/inspect', { method: 'POST', body: JSON.stringify(inspectGraphPayload()) }),
   fuseGraph: (pass: string, width = 0) => call<FusionProofResult>('/engine/v1/myelin/graph/fuse', { method: 'POST', body: JSON.stringify({ pass, width }) }, 35000),
   hiveStatus: () => call<HiveStatus>('/api/myelin/hive/status'),
-  hiveConfig: (patch: Record<string, unknown>) => call<HiveStatus>('/api/myelin/hive/config', { method: 'POST', body: JSON.stringify(patch) }),
+  hiveConfig: (patch: Record<string, unknown>) => call<HiveConfigResult>('/api/myelin/hive/config', { method: 'POST', body: JSON.stringify(patch) }),
   hivePublish: (body: { shape_id?: number; open_id?: number; all?: boolean }) => call<{ ok: boolean; published_count?: number; genome_id?: string; error?: string }>('/api/myelin/hive/publish', { method: 'POST', body: JSON.stringify(body) }),
   hiveVerify: (genome_id: string, force_if_exact = false) => call<{ ok: boolean; error?: string; verification?: { outcome: string; installed: boolean; bit_exact: boolean; total_ms: number; gain_pct: number; tx_id: number } }>('/api/myelin/hive/verify', { method: 'POST', body: JSON.stringify({ genome_id, force_if_exact }) }, 35000),
   hiveSync: (chip?: string) => call<{ ok: boolean; imported: number; rejected_tampered: number; sources_checked: string[] }>('/api/myelin/hive/sync', { method: 'POST', body: JSON.stringify({ chip: chip ?? '' }) }),
+  hiveTick: (force_sync = false) => call<HiveTickResult>('/api/myelin/hive/tick', { method: 'POST', body: JSON.stringify({ force_sync }) }),
 }
