@@ -136,5 +136,31 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             y.rows = 33;
             try t.expectError(error.ProposalScoreShape, batch.drawsMany(&h, st, a, 0x4000, &.{ &x, &y }, &.{ null, null }, &.{ &.{}, &.{} }, &.{ &first, &second }));
         }
+
+        test "Flash Next batch draws: a paged draft's rows stay where its verify wrote them, a plain draft's are copied" {
+            var driver = D.driver();
+            defer cuda.download_stage.closeDriver(&driver);
+            var h = try f.head(&driver);
+            defer h.artifact.deinit();
+            h.draw_batch.on = false; // every window takes its own draw, the path that copies a plain draft's rows
+            var host: [1]u16 = undefined;
+            var x = f.draft(&driver, &host);
+            var y = f.draft(&driver, &host);
+            x.logit_paged = true; // TF_FLASHNEXT_STATE_PAGES: no scores of its own
+            x.logits.ptr = 0;
+            x.window_scores = 0x4000;
+            y.logits.ptr = 0x9000;
+            D.reset();
+            D.best = f.reduction(1, 2, 17);
+            var first: [1]u32 = undefined;
+            var second: [1]u32 = undefined;
+            const st: cuda.Stream = .{ .d = &driver, .handle = null };
+            try batch.drawsMany(&h, st, a, 0x4000, &.{ &x, &y }, &.{ null, null }, &.{ &.{}, &.{} }, &.{ &first, &second });
+            try t.expectEqual(@as(usize, 1), D.copies);
+            try t.expectEqual(@as(u64, 0x9000), D.copy_dst[0]);
+            try t.expectEqual(@as(u64, 0x4000 + vocab * 2), D.copy_src[0]);
+            try t.expectEqual(@as(u32, 17), first[0]);
+            try t.expectEqual(@as(u32, 17), second[0]);
+        }
     };
 }
