@@ -202,6 +202,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/dots_mocr.zig").hostTests(b, test_step);
     server_build.webHostTests(b, test_step);
     server_build.ollamaHostTests(b, test_step);
+    @import("zig/build/myelin_hive_client_host.zig").steps(b, optimize, test_step);
     server_build.launchHostTests(b, test_step);
     server_build.confidentialXpuHostTests(b, test_step);
     @import("zig/build/qwen4.zig").steps(b, test_step);
