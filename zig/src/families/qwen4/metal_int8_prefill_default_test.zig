@@ -314,9 +314,9 @@ test "Qwen4 INT8 prefill default-off: zero shaders loaded and bit-exact dispatch
                 .nax = .{
                     .bucket = p(s, 10),
                     .route_bucket = p(s, 11),
-                    .gu = .{ .{ p(s, 20), p(s, 21), p(s, 22), p(s, 23), p(s, 24) }, .{ p(s, 25), p(s, 26), p(s, 27), p(s, 28), p(s, 29) }, .{ p(s, 30), p(s, 31), p(s, 32), p(s, 33), p(s, 34) } },
-                    .down = .{ .{ p(s, 40), p(s, 41), p(s, 42), p(s, 43), p(s, 44) }, .{ p(s, 45), p(s, 46), p(s, 47), p(s, 48), p(s, 49) }, .{ p(s, 50), p(s, 51), p(s, 52), p(s, 53), p(s, 54) } },
-                    .gu_fused = .{ .{ p(s, 60), p(s, 61) }, .{ p(s, 62), p(s, 63) }, .{ p(s, 64), p(s, 65) } },
+                    .gu = .{ .{ p(s, 20), p(s, 21), p(s, 22), p(s, 23), p(s, 24) }, .{ p(s, 25), p(s, 26), p(s, 27), p(s, 28), p(s, 29) }, .{ p(s, 30), p(s, 31), p(s, 32), p(s, 33), p(s, 34) }, .{ p(s, 35), p(s, 36), p(s, 37), p(s, 38), p(s, 39) } },
+                    .down = .{ .{ p(s, 40), p(s, 41), p(s, 42), p(s, 43), p(s, 44) }, .{ p(s, 45), p(s, 46), p(s, 47), p(s, 48), p(s, 49) }, .{ p(s, 50), p(s, 51), p(s, 52), p(s, 53), p(s, 54) }, .{ p(s, 55), p(s, 56), p(s, 57), p(s, 58), p(s, 59) } },
+                    .gu_fused = .{ .{ p(s, 60), p(s, 61) }, .{ p(s, 62), p(s, 63) }, .{ p(s, 64), p(s, 65) }, .{ p(s, 66), p(s, 67) } },
                 },
                 .scratch = buf(s, 0x500),
                 .r1_cnt = buf(s, 0x510),

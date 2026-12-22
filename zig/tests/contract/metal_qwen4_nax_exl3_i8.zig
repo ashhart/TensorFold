@@ -1,4 +1,4 @@
-//! Contract suite for Qwen4 Metal 4 NAX INT8 EXL3 dense & MoE prefill kernels (int8_exl3_prefill.metal) + red controls.
+//! Contract suite for Qwen4 Metal 4 NAX INT8 EXL3 dense & MoE prefill (int8_exl3_prefill.metal) + red controls.
 const std = @import("std");
 const mtl = @import("metal");
 const ct = @import("contract");
