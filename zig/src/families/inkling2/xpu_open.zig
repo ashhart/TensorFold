@@ -26,7 +26,8 @@ pub const Bump = struct {
     gpa: std.mem.Allocator,
 
     pub fn alloc(b: *Bump, bytes: usize) !?*anyopaque {
-        const m = try xpu.DeviceBuffer.alloc(b.ctx, @max(bytes, 256));
+        var m = try xpu.DeviceBuffer.alloc(b.ctx, @max(bytes, 256));
+        errdefer m.free();
         try b.bufs.append(b.gpa, m);
         return m.ptr;
     }
@@ -71,11 +72,13 @@ pub const Opened = struct {
     slots: u32,
     streams: u32, // the slots live streams may take; the others keep prompt states
     made: u8 = 0,
+    stream_ok: bool = false,
 
     /// Opens `dir`: `wanted` stream slots, room for kept prompt states in `cache_bytes`, scratch for `rows`-row calls.
     pub fn open(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, ordinal: ?u32, context: u32, wanted: u32, rows: u32, cache_bytes: u64) !*Opened {
         const o = try gpa.create(Opened);
         o.gpa = gpa;
+        o.stream_ok = false;
         o.made = 0;
         errdefer o.deinit();
         o.drv = try xpu.Driver.open();
@@ -83,6 +86,7 @@ pub const Opened = struct {
         o.ctx = try xpu.Context.init(&o.drv, ordinal);
         o.made = 2;
         o.stream = try xpu.Stream.init(&o.ctx);
+        o.stream_ok = true;
         o.c = try weights.readConfig(gpa, io, dir);
         o.ck = try weights.open(gpa, io, dir, .{});
         o.made = 3;
@@ -144,6 +148,7 @@ pub const Opened = struct {
         if (n >= 5) F.unload(&o.kern);
         if (n >= 4) o.loaded.deinit();
         if (n >= 3) o.ck.close();
+        if (o.stream_ok) o.stream.deinit();
         if (n >= 2) o.ctx.deinit();
         if (n >= 1) o.drv.close();
         o.gpa.destroy(o);
