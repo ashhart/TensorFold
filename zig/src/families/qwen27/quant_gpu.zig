@@ -513,7 +513,7 @@ pub const Kernels = struct {
             var env: ?bool = null;
         };
         comptime @import("sys").environment.registered("TF_Q27_GLU");
-        if (enabled.env == null) enabled.env = try @import("sys").environment.read(bool, "TF_Q27_GLU", true);
+        if (enabled.env == null) enabled.env = try @import("sys").environment.read(bool, "TF_Q27_GLU", false);
         if (!enabled.env.?) return false;
         if (p.runs.len > 0) return false; // a composite down projection would need the fused row stride
         const raw = p.raw orelse return false;
@@ -537,7 +537,7 @@ pub const Kernels = struct {
             var env: ?bool = null;
         };
         comptime @import("sys").environment.registered("TF_Q27_NRM");
-        if (enabled.env == null) enabled.env = try @import("sys").environment.read(bool, "TF_Q27_NRM", true);
+        if (enabled.env == null) enabled.env = try @import("sys").environment.read(bool, "TF_Q27_NRM", false);
         if (!enabled.env.?) return false;
         if (rows == 0 or rows > row.simd.max_scalar_rows) return false;
         // A composite (runs) projection: one tf_sq_nrm per member at fused stride p.n; only the first writes HO.
