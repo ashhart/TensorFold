@@ -134,9 +134,14 @@ pub const SplitScan = struct {
     scanned: usize = 0, // the stripped text to here held no close or call opener start
 };
 
+/// Return true when Mistral v15 starts directly with [TOOL_CALLS] without an opening [THINK].
+pub fn directMistralCall(m: Markers, text: []const u8) bool {
+    return std.mem.eql(u8, m.close, mistral_markers.close) and std.mem.startsWith(u8, text, "[TOOL_CALLS]");
+}
 /// As `splitThinking`, but the close marker is the model's own close token: the reasoning ends at that token's bytes.
 pub fn splitThinkingAt(a: Allocator, full: []const u8, finished: bool, m: Markers, close: Close, scan: ?*SplitScan) Allocator.Error!Split {
     const o = openersOf(m);
+    if (directMistralCall(m, full)) return .{ .reasoning = "", .answer = full };
     var text = full;
     var at: ?usize = switch (close) {
         .spelled, .pending => null,
