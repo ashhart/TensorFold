@@ -197,6 +197,7 @@
         *reinterpret_cast<device float4*>(S_head + (sg * 4u + j) * DK + 4u * lane) = st[j];
       }
     }
+    threadgroup_barrier(mem_flags::mem_device);
   }
 
   const float neg_A = -precise::exp(float(w.A_log[h]));
