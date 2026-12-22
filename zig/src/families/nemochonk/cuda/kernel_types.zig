@@ -131,6 +131,12 @@ pub const RouteArgs = extern struct {
     routed_scale: f32,
 };
 
+pub const AdaptiveArgs = extern struct {
+    topk: u32,
+    min_keep: u32,
+    cover: f32,
+};
+
 pub const DenseArgs = extern struct {
     K: u32,
     N: u32,

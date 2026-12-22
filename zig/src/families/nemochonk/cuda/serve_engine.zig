@@ -175,6 +175,8 @@ fn inner(_: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
     const use_mtp = o.drafts and !use_dflash2 and (env.read(bool, "TF_NEMOCHONK_MTP", c.mtp != null) catch (c.mtp != null));
     const use_shortlist = env.read(bool, "TF_NEMOCHONK_SHORTLIST", true) catch true;
     const use_graphs = env.read(bool, "TF_NEMOCHONK_GRAPHS", true) catch true;
+    // TF_NEMOCHONK_ADAPTIVE_TOPK: 0x666c6f's L8 fold; non-boundary blocks route the fewest covering 90% (min 6).
+    const adaptive_topk = env.read(bool, "TF_NEMOCHONK_ADAPTIVE_TOPK", false) catch false;
     const dev_ord: c_int = @intCast(o.device orelse 0);
 
     const h = try gpa.create(Host);
@@ -207,6 +209,7 @@ fn inner(_: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
         @intCast(capacity),
         use_mtp,
         use_graphs,
+        adaptive_topk,
     );
     const m = h.be_impl.?;
     if (drafter_dir) |ddir| {
