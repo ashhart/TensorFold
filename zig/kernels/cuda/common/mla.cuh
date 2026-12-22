@@ -19,9 +19,7 @@ __device__ __forceinline__ float quad_max(float v) {
   return fmaxf(v, __shfl_xor_sync(0xffffffffu, v, 1));
 }
 
-__device__ __forceinline__ void cp16(void* dst, const void* src, bool ok) {
-  tf_common::cp16z(dst, src, ok);
-}
+using glm_router::cp16;
 __device__ __forceinline__ void commit() { tf_common::cp_commit(); }
 template <int N>
 __device__ __forceinline__ void wait() { tf_common::cp_wait<N>(); }

@@ -10,6 +10,7 @@
 #include "glm_index_rope.cuh"
 #ifndef GLM_INDEX_HOST
 #include "common/qmm_frag.cuh"
+#include "glm_router_mma.cuh"
 #endif
 
 namespace glm_index {
@@ -17,9 +18,7 @@ namespace glm_index {
 constexpr int D = 128, BP = 64, RB = 8, KQ = D / 16;  // key width, pools a tile, rows a CTA (a warp each), k16 steps
 
 #ifndef GLM_INDEX_HOST  // tools/glm_index_emulate supplies these on the host
-__device__ __forceinline__ void cp16(void* dst, const void* src, bool ok) {
-  tf_common::cp16z(dst, src, ok);
-}
+using glm_router::cp16;
 using tf_common::cp_commit;
 using tf_common::cp_wait;
 
@@ -27,9 +26,7 @@ __device__ __forceinline__ void ldm4(uint32_t* r, const void* p) {
   qmm_frag::ldmatrix4(r, tf_common::smem(p));
 }
 
-__device__ __forceinline__ void mma16816(float* c, const uint32_t* a, const uint32_t* b) {
-  qmm_frag::mma_v(c, a, b);
-}
+using glm_router::mma16816;
 #endif
 
 // Element offset of pool p's key: in order (pt null), or row p % pp of page pt[p / pp] (pp: a page's 512 rows' pools).
