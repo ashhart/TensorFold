@@ -97,6 +97,7 @@ pub const Boot = struct {
 
     /// The checkpoint in `dir` loaded and served by a `serve.Metal` (the caller's `serve_lanes.Served` closes it).
     pub fn open(a: Allocator, io: std.Io, dir: []const u8, o: Options) !*serve.Metal {
+        const non_bos_guard = try host.non_bos_guard.parse(environment.rawText("TF_DS_NON_BOS_GUARD"));
         try environment.checkScope(.dsv41, environment.Process{});
         const b = try a.create(Boot);
         errdefer a.destroy(b);
@@ -109,6 +110,7 @@ pub const Boot = struct {
         b.vw = null;
         b.c = try Config.readBound(a, io, dir, o.bound, o.small);
         const c = &b.c;
+        try host.non_bos_guard.geometry(non_bos_guard, c.layers, c.experts);
         const tail = o.stage_link != null;
         if (tail) try host.stage_range.validate(c);
         const first_layer: u32 = if (tail) host.stage_range.ranges[2].first else 0;

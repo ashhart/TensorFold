@@ -176,6 +176,9 @@ struct Args {
     int GE, maxm, group;
     Prune prune;            // the top-p prune rule folded into the selection (on = 0: off)
     float eps;              // the weights' denominator is sum + eps (the release reference's 1e-20; EXL3 0)
+#ifdef TF_DS_NON_BOS_ROUTE
+    const int64_t* positions;
+#endif
 };
 
 constexpr int GE_MAX = 512;         // table entries the folded grouping takes
@@ -250,7 +253,13 @@ __device__ __forceinline__ void tail(const Args& a, int r0, int nr, int tid, int
     if (!last_sh) return;
     __threadfence();
     for (int r = warp; r < nr; r += NW)
-        select_row(a.lg + (size_t)(r0 + r) * a.E, a.bias, a.E, a.K, a.slots, a.scale, a.eps, a.kit,
+        select_row(a.lg + (size_t)(r0 + r) * a.E,
+#ifdef TF_DS_NON_BOS_ROUTE
+                   a.bias + (a.positions[r0 + r] != 0 ? a.E : 0),
+#else
+                   a.bias,
+#endif
+                   a.E, a.K, a.slots, a.scale, a.eps, a.kit,
                    a.pick + (size_t)(r0 + r) * a.slots, a.wts + (size_t)(r0 + r) * a.slots, psh + r * a.slots, lane,
                    a.prune);
     if (a.prune.on && lane == 0)                    // the rule, then the kit rounding (each lane 0: its own rows)
