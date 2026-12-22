@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Scheduler: add deterministic 11-hit + 1-cold-fallback interleaved decode regression test (`Fixes #11060`, thanks jschmied).
+
 - cuda: share the cp.async stage ring with the NVFP4 NZ5 block-32 prompt gate-up (#11139). Thanks to @jschmied.
 
 - Tooling: extend `tools/copy_scan.py` to cover `.comp`/`.glsl`/`.vert`/`.frag`/`.wgsl`/`.hlsl` shaders and pinned-revision provenance headers.
