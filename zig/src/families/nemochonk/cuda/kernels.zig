@@ -341,7 +341,6 @@ pub const Kernels = struct {
     pub fn loadExl3(k: *Kernels, d: *const Driver) !void {
         if (k.exl3_loaded != null) return;
         k.exl3_loaded = try exl3_k.Loaded.load(k.gpa, d);
-        if (k.cublas) |cb| cb.disableAtomics();
     }
     pub fn exl3Funcs(k: *const Kernels) ?*const exl3_k.Funcs {
         return if (k.exl3_loaded) |*l| &l.funcs else null;

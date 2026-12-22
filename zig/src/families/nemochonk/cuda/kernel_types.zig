@@ -93,7 +93,6 @@ pub const Exl3ExpertDesc = extern struct {
 pub const Exl3ScratchRefs = struct {
     x_rot: Ref,
     sums: Ref,
-    deq_w: Ref,
 };
 
 pub const Exl3MoeScratchRefs = struct {

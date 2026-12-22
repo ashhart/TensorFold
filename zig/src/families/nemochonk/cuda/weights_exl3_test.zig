@@ -222,7 +222,6 @@ test "mixed EXL3 and BF16 FFN pairs are rejected at load and layer dispatch with
     const dummy_buf = cuda.DeviceBuffer{ .d = undefined, .ptr = 0x1000, .len = 4096, .borrowed = true };
     sc.exl3_x_rot = dummy_buf;
     sc.exl3_sums = dummy_buf;
-    sc.exl3_deq_w = dummy_buf;
     sc.x_ffn = dummy_buf;
     sc.f_out = dummy_buf;
     sc.s_out = dummy_buf;
@@ -414,7 +413,7 @@ test "tryLoadMoeEp rejects invalid active_i and mixed dense FFN pairs, and parti
             .{ .name = "layers.0.routed_expert_norm.weight", .dtype = "BF16", .shape = &.{128}, .data = &bf16_h },
             .{ .name = "layers.0.routed_expert_up_proj.weight", .dtype = "BF16", .shape = &.{ 128, 128 }, .data = &bf16_128x128 },
             .{ .name = "layers.0.shared_experts.w1.weight", .dtype = "BF16", .shape = &.{ 256, 128 }, .data = &bf16_256x128 },
-            // Intentionally omit layers.0.shared_experts.w2.weight so queueMoe fails AFTER EXL3 MoE slab allocation.
+            // Omit layers.0.shared_experts.w2.weight so queueMoe fails AFTER EXL3 MoE slab allocation.
             .{ .name = "layers.0.experts.active_i", .dtype = "I32", .shape = &.{2}, .data = &act_ok },
             .{ .name = "layers.0.experts.0.w1.suh", .dtype = "F16", .shape = &.{128}, .data = &suh },
             .{ .name = "layers.0.experts.1.w1.suh", .dtype = "F16", .shape = &.{128}, .data = &suh },
