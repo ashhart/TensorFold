@@ -128,6 +128,19 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
             return retained == null;
         }
         pub fn open(a: std.mem.Allocator, io: std.Io, o: Api.Open, p: *cfg.Problem) !Api.Opened {
+            const env = @import("sys").environment;
+            const active = o.drafts and o.drafter != null;
+            const shared_two = active and try env.read(bool, "TF_QWEN4_DFLASH_SHARED_2", false);
+            const raw = if (E.Gpu.kind == .cuda and active) env.rawText("TF_QWEN4_DFLASH_PRICES_MS") else null;
+            return openWithDflash(a, io, o, p, shared_two, raw);
+        }
+
+        pub fn openWithDflash(a: std.mem.Allocator, io: std.Io, o: Api.Open, p: *cfg.Problem, shared_two: bool, raw: ?[]const u8) !Api.Opened {
+            const Prices = @import("dflash2_prices.zig").Prices(L);
+            const prices = if (raw) |input|
+                try Prices.init(input, @import("native_admission.zig").serving_window, shared_two, p)
+            else
+                null;
             if (@import("ssd_sparse_state.zig").liveRefusalStatic()) |why| return p.reject(why);
             if (!recover()) return error.Qwen4RetainedOwner;
             const h = try a.create(Self);
@@ -161,7 +174,10 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
                     ds_dir = dir;
                 } else {
                     // Reader layout the engine uses: packed TFQ shared experts where supported.
-                    h.bound = try @import("dflash2.zig").startup(a, io, o.dir, dir, &c, if (uses_tfp6) .tfp6 else .safetensors, has_draft, p);
+                    h.bound = try @import("dflash2.zig").startup(a, io, o.dir, dir, &c, if (uses_tfp6) .tfp6 else .safetensors, .{
+                        .runs = has_draft,
+                        .priced = prices != null,
+                    }, p);
                 }
             } else if (c.experts > 0 and c.mtp_layers > 0 and (o.mtp_drafts orelse default_mtp_depth) > 0) {
                 try @import("mtp_config.zig").check(&c, p);
@@ -263,12 +279,12 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
                 facts = h.wrap.facts(facts);
                 backend = h.wrap.backend();
             };
-            // Unpriced DFlash2 heads draft lone rounds; explicit shared heads retain the startup price guard.
+            // Lone prices must never qualify shared heads.
             if (has_draft and o.drafts) if (h.bound) |*b| {
                 h.dflash = try Dflash.open(a, platform, e, &h.adapter, &b.graph, b.config.block - 1, 2);
-                const shared_two = try @import("sys").environment.read(bool, "TF_QWEN4_DFLASH_SHARED_2", false);
                 configureDflash(&h.dflash.?.drafter, facts, shared_two);
                 if (comptime @hasField(D, "coupled_verify")) h.dflash.?.drafter.coupled_verify = h.d.coupled_verify;
+                if (prices) |*table| table.install(&facts, &h.dflash.?.drafter);
                 h.wrap = try L.drafted.Drafted.init(a, backend, h.dflash.?.drafter.drafter());
                 h.wrap_ready = true;
                 facts = h.wrap.facts(facts);

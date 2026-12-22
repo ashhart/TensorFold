@@ -165,7 +165,7 @@ fn text(o: std.json.ObjectMap, name: []const u8, wanted: []const u8) !void {
     if (v != .string or !std.mem.eql(u8, v.string, wanted)) return error.BadDraftConfig;
 }
 /// The admitted parent a drafter's config is read against: its layer count is the one the config must name.
-pub const Target = struct { layers: u32 };
+pub const Target = struct { layers: u32, required_block: ?u32 = null };
 /// Match a declared layer count to the target. The causal profile also treats null as unspecified.
 fn targetLayers(o: std.json.ObjectMap, target: ?Target, nullable: bool) !u32 {
     const declared = o.get("num_target_layers");
@@ -196,6 +196,10 @@ fn parseProfile(gpa: std.mem.Allocator, raw: []const u8, target: ?Target, causal
     defer p.deinit();
     const o = try object(p.value);
     const d = try object(o.get("dflash_config") orelse return error.BadDraftConfig);
+    if (causal) if (target.?.required_block) |block| {
+        if (try integer(d, "block_size") != block or try integer(o, "block_size") != block)
+            return error.DraftBlockMismatch;
+    };
     const architectures = o.get("architectures") orelse return error.BadDraftConfig;
     if (!causal and architectures == .array and architectures.array.items.len == 1 and architectures.array.items[0] == .string and std.mem.eql(u8, architectures.array.items[0].string, "DFlashDraftModel")) return parseV1(o, d, target);
     if (architectures != .array or architectures.array.items.len != 1 or architectures.array.items[0] != .string or !std.mem.eql(u8, architectures.array.items[0].string, "DFlash2DraftModel")) return error.BadDraftConfig;

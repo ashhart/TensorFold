@@ -185,7 +185,7 @@ test "Qwen4 DFlash2 Metal startup binding opens the full schema and drops borrow
     try file.writeStreamingAll(t.io, header.written());
     try file.setLength(t.io, 8 + header.written().len + sink.at);
     try drafter(draft_dir, mem, null, "\"target_layer_ids\":[19,23,27,31,35]");
-    var bound = dflash2.startup(a, t.io, try path(mem, target_dir), try path(mem, draft_dir), &c, .safetensors, true, &p) catch |err| {
+    var bound = dflash2.startup(a, t.io, try path(mem, target_dir), try path(mem, draft_dir), &c, .safetensors, .{ .runs = true }, &p) catch |err| {
         std.debug.print("DFlash2 startup: {s}: {s}\n", .{ @errorName(err), p.name() });
         return err;
     };
@@ -194,22 +194,22 @@ test "Qwen4 DFlash2 Metal startup binding opens the full schema and drops borrow
     try t.expectEqual(@as(usize, 0), bound.graph.embed.dense.bytes.len);
 
     try target_dir.dir.writeFile(t.io, .{ .sub_path = "tokenizer.json", .data = "{\"vocab\":{\"a\":0}}" });
-    var borrowed_tok = try dflash2.startup(a, t.io, try path(mem, target_dir), try path(mem, draft_dir), &c, .safetensors, true, &p);
+    var borrowed_tok = try dflash2.startup(a, t.io, try path(mem, target_dir), try path(mem, draft_dir), &c, .safetensors, .{ .runs = true }, &p);
     borrowed_tok.deinit(t.io);
 
     try draft_dir.dir.writeFile(t.io, .{ .sub_path = "tokenizer.json", .data = "{\"vocab\":{\"a\":0,\"b\":1}}" });
-    try t.expectError(error.UnsupportedQwen4, dflash2.startup(a, t.io, try path(mem, target_dir), try path(mem, draft_dir), &c, .safetensors, true, &p));
+    try t.expectError(error.UnsupportedQwen4, dflash2.startup(a, t.io, try path(mem, target_dir), try path(mem, draft_dir), &c, .safetensors, .{ .runs = true }, &p));
     try t.expect(std.mem.indexOf(u8, p.name(), "TokenizerIdentityMismatch") != null);
 
     try draft_dir.dir.deleteFile(t.io, "tokenizer.json");
     try draft_dir.dir.createDirPath(t.io, "tokenizer.json");
-    try t.expectError(error.UnsupportedQwen4, dflash2.startup(a, t.io, try path(mem, target_dir), try path(mem, draft_dir), &c, .safetensors, true, &p));
+    try t.expectError(error.UnsupportedQwen4, dflash2.startup(a, t.io, try path(mem, target_dir), try path(mem, draft_dir), &c, .safetensors, .{ .runs = true }, &p));
     try t.expect(std.mem.indexOf(u8, p.name(), "TokenizerReadFailed") != null);
 
     try draft_dir.dir.deleteDir(t.io, "tokenizer.json");
     try target_dir.dir.deleteFile(t.io, "tokenizer.json");
     try draft_dir.dir.writeFile(t.io, .{ .sub_path = "tokenizer.json", .data = "{\"vocab\":{\"a\":0}}" });
-    try t.expectError(error.UnsupportedQwen4, dflash2.startup(a, t.io, try path(mem, target_dir), try path(mem, draft_dir), &c, .safetensors, true, &p));
+    try t.expectError(error.UnsupportedQwen4, dflash2.startup(a, t.io, try path(mem, target_dir), try path(mem, draft_dir), &c, .safetensors, .{ .runs = true }, &p));
     try t.expect(std.mem.indexOf(u8, p.name(), "TokenizerIdentityMismatch") != null);
 }
 
@@ -246,7 +246,7 @@ test "Qwen4 DFlash2 startup binds target M-RoPE sections and refuses bad or over
     try file.setLength(t.io, 8 + header.written().len + sink.at);
     try drafter(draft_dir, mem, null, "\"target_layer_ids\":[19,23,27,31,35]");
 
-    var ok = try dflash2.startup(a, t.io, try path(mem, target_dir), try path(mem, draft_dir), &c, .safetensors, true, &p);
+    var ok = try dflash2.startup(a, t.io, try path(mem, target_dir), try path(mem, draft_dir), &c, .safetensors, .{ .runs = true }, &p);
     ok.deinit(t.io);
 
     // Delete drafter weights to prove invalid target M-RoPE refuses BEFORE opening model.safetensors.
@@ -267,7 +267,35 @@ test "Qwen4 DFlash2 startup binds target M-RoPE sections and refuses bad or over
         bad_c.ple_count = 0;
         @memset(bad_c.ple[0..bad_c.layers], false);
         @memset(bad_c.kinds[0..bad_c.layers], .indexed_attention);
-        try t.expectError(error.UnsupportedQwen4, dflash2.startup(a, t.io, try path(mem, target_dir), try path(mem, draft_dir), &bad_c, .safetensors, true, &p));
+        try t.expectError(error.UnsupportedQwen4, dflash2.startup(a, t.io, try path(mem, target_dir), try path(mem, draft_dir), &bad_c, .safetensors, .{ .runs = true }, &p));
         try t.expect(std.mem.indexOf(u8, p.name(), case.needle) != null);
+    }
+}
+
+test "Qwen4 DFlash2 startup: priced block admission precedes both weight mappings" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try path(a, tmp);
+    defer a.free(dir);
+    var p: cfg.Problem = .{};
+    var c = try cfg.parse(a, @embedFile("fixtures/tiny-dense.json"), &p);
+    defer c.deinit();
+    c.layers = target.layers;
+    c.hidden = target.hidden;
+    c.vocab = target.vocab;
+    const block = "\"block_size\":8";
+    const text = try std.mem.replaceOwned(u8, a, fixture, block, "\"block_size\" : 16");
+    defer a.free(text);
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "config.json", .data = text });
+    try t.expectError(error.UnsupportedQwen4, dflash2.startup(a, t.io, dir, dir, &c, .safetensors, .{ .runs = true, .priced = true }, &p));
+    try t.expect(std.mem.startsWith(u8, p.name(), "TF_QWEN4_DFLASH_PRICES_MS"));
+    try t.expectError(error.UnsupportedQwen4, dflash2.open(a, t.io, dir, target, .{ .dense = dw.absent }, &p));
+    try t.expectEqualStrings("DFlash2 config.json (UnsupportedQwen4Draft)", p.name());
+
+    const spaced = try std.mem.replaceOwned(u8, a, fixture, block, "\"block_size\" : 8");
+    defer a.free(spaced);
+    for ([_][]const u8{ fixture, spaced }) |valid| {
+        const dc = try dcfg.parseQwen4(a, valid, .{ .layers = 40, .required_block = 8 });
+        try t.expectEqual(8, dc.block);
     }
 }
