@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- feat(lanes): add greedy tail pattern extrapolation with DFlash-2 draft skip (#11401). Thanks to @tjm8874.
+
 - Core cleanup: remove 134 dead orphan sources and 13 unwired `core/*` islands (-33,863 lines) and deduplicate loopback/URL validators (#11393).
 
 - Core architecture: remove all Myelin and Hive source code from core `TensorFold` into the opt-in Pure-Zig `ashhart/tf-myelin` `v0.1.0` lazy package (`-Dmyelin=false` default with zero fetch; opt in via `-Dmyelin=true`) (#11390).
