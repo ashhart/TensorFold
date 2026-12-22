@@ -2,7 +2,8 @@
 const std = @import("std");
 const cuda = @import("cuda");
 const DeviceBuffer = cuda.DeviceBuffer;
-const tables_len = @import("cuda_round.zig").bytes;
+const Round = @import("cuda_round.zig");
+const tables_len = Round.bytes;
 
 /// The FITQ kit's release after a successful load: the field is cleared, so an outer guard cannot free it twice.
 pub fn releaseFitq(e: anytype) void {
@@ -16,7 +17,7 @@ pub fn finish(e: anytype, io: std.Io, started: i96) !void {
     errdefer if (e.kit) |k| k.deinit(e.gpa);
     errdefer if (comptime @hasField(@TypeOf(e.*), "tfq3")) if (e.tfq3) |t| t.deinit(e.gpa);
     errdefer if (comptime @hasField(@TypeOf(e.*), "tfq5")) if (e.tfq5) |t| t.deinit(e.gpa);
-    e.tables = try DeviceBuffer.alloc(e.d, tables_len);
+    e.tables = try DeviceBuffer.alloc(e.d, Round.tableBytes(e.stateEntries()));
     errdefer e.tables.free();
     e.staged = try cuda.HostBuffer.alloc(e.d, tables_len);
     errdefer e.staged.free();
