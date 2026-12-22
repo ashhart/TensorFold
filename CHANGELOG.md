@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- glm cuda: skip MTP layer weights and KV cache with external drafter (#7868). Thanks to @Analyst4m456.
+
 - Enable Metal GPU verify draws for drafted sampled Inkling-2-Mini streams (#7703). Thanks to @lotar.
 
 - contract: NemoChonk Metal DSA decode registers the direct, attend and merge kernels with the five gates (#11102). Thanks to @jishnuvenugopal.
