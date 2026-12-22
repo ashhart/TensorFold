@@ -418,7 +418,7 @@ pub fn expertsFast(
         .input_rows = rows,
         .output_rows = gu_slots,
         .routes = .{ .ids = view(fused_ids), .repeat = 1 },
-    }, .{ .no_epilogue = true });
+    }, .{ .no_epilogue = true, .no_mul1 = t.no_mul1 });
 
     const gu_sums_off = try x3_fast.sumsOffset(hidden, gu_slots);
     const gu_sums_gate = at(scratch, gu_sums_off);
@@ -458,7 +458,7 @@ pub fn expertsFast(
         .input_rows = slots,
         .output_rows = slots,
         .routes = .{ .ids = view(picks), .repeat = 1 },
-    }, .{ .prerotated = true, .no_epilogue = true });
+    }, .{ .prerotated = true, .no_epilogue = true, .no_mul1 = t.no_mul1 });
 
     const dn_sums_off = try x3_fast.sumsOffset(expert_width, slots);
     x3_fast.encode.encodeRotCombine(

@@ -197,6 +197,12 @@ pub fn tableBytes(count: usize) usize {
     return 3 * count * @sizeOf(Descriptor);
 }
 
+/// Whether no expert matrix of the layer is mul1.
+pub fn noMul1(p: Places) bool {
+    for (p.experts) |e| for (e) |g| if (g.book == .mul1) return false;
+    return true;
+}
+
 /// After the fill: the markers checked, the dense views, and the experts' descriptors written into `table`.
 pub fn finish(p: Places, arena: mtl.Buffer, table: mtl.Buffer) !Layer {
     try checkMarkers(p, arena.contents()[0..arena.length()]);
@@ -224,7 +230,7 @@ pub fn finish(p: Places, arena: mtl.Buffer, table: mtl.Buffer) !Layer {
         all[v * count + i] = try x3.descriptor(matrix(g, arena));
     };
     const one = count * @sizeOf(Descriptor);
-    return .{ .m = d, .experts = .{ .gate = .{ .buf = table }, .up = .{ .buf = table, .off = one }, .down = .{ .buf = table, .off = 2 * one }, .count = @intCast(count) } };
+    return .{ .m = d, .experts = .{ .gate = .{ .buf = table }, .up = .{ .buf = table, .off = one }, .down = .{ .buf = table, .off = 2 * one }, .count = @intCast(count), .no_mul1 = noMul1(p) } };
 }
 
 /// Layer `layer`'s trellises into `w`'s arena and table; its FP8 fields stay empty, so no FP8 kernel reads them.
