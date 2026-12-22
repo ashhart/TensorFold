@@ -5,6 +5,7 @@ pub const pack = @import("pack.zig");
 pub const plan = @import("plan.zig");
 pub const ssd_expert_manifest = @import("ssd_expert_manifest.zig");
 pub const ssd_expert_pack = @import("ssd_expert_pack.zig");
+pub const ssd_expert_reader = @import("ssd_expert_reader.zig");
 pub const projection = @import("projection.zig");
 pub const names = @import("names.zig");
 pub const engram_hash = @import("engram_hash.zig");
