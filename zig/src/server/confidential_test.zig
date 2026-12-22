@@ -531,3 +531,23 @@ test "confidential: DeepSeek's start-up inputs given as flags start with no TF_*
     var u: cli.Usage = .{};
     try t.expectError(error.Usage, cli.parse(a, &.{ "m", "--experimental", "glm" }, &u));
 }
+
+test "confidential: the launcher's DeepSeek handoff starts from --experimental alone, and a caller's TF_* variable stays refused" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const sys = @import("sys");
+    const handoff = @import("checkpoint_cli").dsv41_handoff;
+    const saved = if (sys.getenv("TF_EXPERIMENTAL")) |v| try a.dupeSentinel(u8, v, 0) else null;
+    defer _ = if (saved) |v| sys.env.setenv("TF_EXPERIMENTAL", v, 1) else sys.env.unsetenv("TF_EXPERIMENTAL");
+    const on = try parse(a, &.{ "m", "--confidential", "--experimental", "deepseek", "--prompt-cache-gib", "0" });
+    var env: std.process.Environ.Map = .init(a);
+    try env.put("PATH", "/bin");
+    // the child parses the same argv, so what it refuses is what the handoff put in its environment
+    const child = try handoff.buildHandoffEnv(a, &env, on.experimental != null);
+    try t.expectEqual(@as(?[]const u8, null), try confidential.refusal(a, on, &child.environ_map));
+    try env.put("TF_EXPERIMENTAL", "deepseek");
+    const named = try handoff.buildHandoffEnv(a, &env, on.experimental != null);
+    try t.expect(std.mem.indexOf(u8, (try confidential.refusal(a, on, &named.environ_map)).?, "TF_EXPERIMENTAL") != null);
+}
