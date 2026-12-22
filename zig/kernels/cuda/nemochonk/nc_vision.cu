@@ -200,9 +200,9 @@ extern "C" __global__ void __launch_bounds__(128) nc_vis_attn(
     const uint64_t off = hbase + static_cast<uint64_t>(j) * 32u + lane;
     const float4 k = nc_bf16x4(__ldg(kh + off));
     const float sc = nc_warp_sum(nc_dot4(q, k));
-    const float nm = fmaxf(m, sc);
-    const float al = (m == -INFINITY) ? 0.0f : expf(m - nm);
-    const float pv = expf(sc - nm);
+    const float nm = (isnan(m) || isnan(sc)) ? NAN : fmaxf(m, sc);
+    const float al = (m == -INFINITY && !isnan(nm)) ? 0.0f : expf(m - nm);
+    const float pv = (sc == -INFINITY && nm == -INFINITY) ? 0.0f : expf(sc - nm);
     l = fmaf(l, al, pv);
     const float4 v = nc_bf16x4(__ldg(vh + off));
     acc.x = fmaf(pv, v.x, acc.x * al);
@@ -211,7 +211,7 @@ extern "C" __global__ void __launch_bounds__(128) nc_vis_attn(
     acc.w = fmaf(pv, v.w, acc.w * al);
     m = nm;
   }
-  const float inv = (l > 0.0f) ? (1.0f / l) : 0.0f;
+  const float inv = 1.0f / l;
   out[(static_cast<uint64_t>(r) * a.H + h) * 32u + lane] =
       nc_pack_bf4(make_float4(acc.x * inv, acc.y * inv, acc.z * inv, acc.w * inv));
 }
