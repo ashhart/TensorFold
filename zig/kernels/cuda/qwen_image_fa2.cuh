@@ -1,4 +1,5 @@
 #pragma once
+#include "common/image_parts.cuh"
 // Native non-causal rectangular FlashAttention-2 (D=128, BF16, 3-slot pipeline) with optional amax_u32.
 namespace tf_qi_fa2 {
 
@@ -11,6 +12,7 @@ using qmm_frag::mma0;
 using tf_common::cp_wait;
 using tf_common::warp_max;
 using tf_common::warp_sum;
+using tf_image_parts::ex2_approx;
 
 constexpr int D = 128;
 constexpr int C = D / 8;    // 16 uint4s per row
@@ -18,12 +20,6 @@ constexpr int K16 = D / 16; // 8
 constexpr int NB = D / 8;   // 16
 constexpr int BN = 64;      // keys per tile
 constexpr float LOG2E = 1.4426950408889634f;
-
-__device__ __forceinline__ float ex2_approx(float x) {
-    float y;
-    asm("ex2.approx.f32 %0, %1;\n" : "=f"(y) : "f"(x));
-    return y;
-}
 
 __device__ __forceinline__ uint32_t pack2(float lo, float hi) {
     __nv_bfloat162 v = __floats2bfloat162_rn(lo, hi);
