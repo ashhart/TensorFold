@@ -1,0 +1,1 @@
+{"model_type":"fitq2_golden","quantization_config":{"manifest":"fitq_manifest.json","quant_method":"fitq","tile_order":"input_major","version":"2.0-dev"}}

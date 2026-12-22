@@ -92,10 +92,11 @@ pub fn runStart(a: Allocator, io: std.Io, out: *std.Io.Writer, env: ?*const std.
     const title = if (details.is_bolt) "Nemotron 3.5 Bolt" else family.title;
     try out.print("family: {s} ({s})\n", .{ title, family.model_type });
     if (fitq_model) |*fm| {
+        const ver: []const u8 = if (fm.isFitq2()) " 2.0" else "";
         if (fm.default_code) |code|
-            try out.print("format: FITQ ({s})\n", .{code})
+            try out.print("format: FITQ{s} ({s})\n", .{ ver, code })
         else
-            try out.writeAll("format: FITQ\n");
+            try out.print("format: FITQ{s}\n", .{ver});
         var dwhy: core.fitq.Why = .{};
         var bundled = core.fitq.folder.discoverDrafter(a, io, fm, null, .{ .why = &dwhy }) catch |e| {
             if (e == error.OutOfMemory) return e;
