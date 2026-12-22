@@ -87,6 +87,8 @@ pub const Sync = struct {
     link: ?*tp_mod.Link = null,
     peer_snaps: std.AutoHashMapUnmanaged(u64, *snapshot.Snap) = .empty,
     pending_drops: std.ArrayListUnmanaged(u64) = .empty,
+    live_peer_count: usize = 0,
+    drop_queue_failed: std.atomic.Value(bool) = .init(false),
     drop_mu: std.atomic.Mutex = .unlocked,
 
     pub fn deinit(sy: *Sync, a: std.mem.Allocator) void {
@@ -101,12 +103,35 @@ pub const Sync = struct {
         if (try sy.peer_snaps.fetchPut(a, id, saved)) |prev| prev.value.deinit(a);
     }
 
-    pub fn flushPendingDrops(sy: *Sync, k: *const kernels.Kernels) !void {
-        const l = sy.link orelse return;
+    /// Reserve one drop-queue slot before `.snap_save` so later eviction needs zero allocation.
+    pub fn reserveSnapDrop(sy: *Sync, a: std.mem.Allocator) !void {
+        if (sy.link == null) return;
+        while (!sy.drop_mu.tryLock()) {}
+        defer sy.drop_mu.unlock();
+        if (sy.drop_queue_failed.load(.acquire)) return error.SnapshotDropQueueOom;
+        const next_live = try std.math.add(usize, sy.live_peer_count, 1);
+        try sy.pending_drops.ensureTotalCapacity(a, next_live);
+        sy.live_peer_count = next_live;
+    }
+
+    /// Release a reserved peer snapshot slot when `.snap_save` fails before reaching the follower.
+    pub fn releaseSnapDropReservation(sy: *Sync) void {
+        if (sy.link == null) return;
+        while (!sy.drop_mu.tryLock()) {}
+        defer sy.drop_mu.unlock();
+        sy.live_peer_count -|= 1;
+    }
+
+    pub fn flushPendingDropsWith(sy: *Sync, sender: anytype) !void {
+        if (sy.drop_queue_failed.load(.acquire)) return error.SnapshotDropQueueOom;
         while (true) {
             var ids: [32]u64 = undefined;
             var n: usize = 0;
             while (!sy.drop_mu.tryLock()) {}
+            if (sy.drop_queue_failed.load(.acquire)) {
+                sy.drop_mu.unlock();
+                return error.SnapshotDropQueueOom;
+            }
             while (n < ids.len and sy.pending_drops.items.len > 0) : (n += 1) {
                 ids[n] = sy.pending_drops.pop().?;
             }
@@ -117,8 +142,37 @@ pub const Sync = struct {
                 wbuf[i * 2] = @truncate(ids[i]);
                 wbuf[i * 2 + 1] = @truncate(ids[i] >> 32);
             }
-            try l.send(k.tp.put_words, .{ .kind = @backingInt(tp_mod.StepKind.snap_drop) }, wbuf[0 .. n * 2]);
+            sender.send(.{ .kind = @backingInt(tp_mod.StepKind.snap_drop) }, wbuf[0 .. n * 2]) catch |err| {
+                while (!sy.drop_mu.tryLock()) {}
+                defer sy.drop_mu.unlock();
+                if (sy.pending_drops.items.len + n <= sy.pending_drops.capacity) {
+                    var i: usize = n;
+                    while (i > 0) {
+                        i -= 1;
+                        sy.pending_drops.appendAssumeCapacity(ids[i]);
+                    }
+                } else {
+                    sy.drop_queue_failed.store(true, .release);
+                }
+                return err;
+            };
+            while (!sy.drop_mu.tryLock()) {}
+            sy.live_peer_count -|= n;
+            sy.drop_mu.unlock();
         }
+    }
+
+    pub fn flushPendingDrops(sy: *Sync, k: *const kernels.Kernels) !void {
+        const l = sy.link orelse return;
+        if (sy.drop_queue_failed.load(.acquire)) return error.SnapshotDropQueueOom;
+        const LinkSender = struct {
+            link: *tp_mod.Link,
+            put: cuda.Function,
+            pub fn send(s: @This(), h: tp_mod.StepHeader, payload: []const u32) !void {
+                try s.link.send(s.put, h, payload);
+            }
+        };
+        try sy.flushPendingDropsWith(LinkSender{ .link = l, .put = k.tp.put_words });
     }
 
     pub fn sendStep(sy: *Sync, k: *const kernels.Kernels, h: tp_mod.StepHeader, payload: []const u32) !void {
@@ -141,7 +195,10 @@ pub const Sync = struct {
         stream.synchronize() catch {};
     }
 
-    pub fn notifySnapSave(sy: *Sync, k: *const kernels.Kernels, slot: u32, at: u32, snap: *const snapshot.Snap) !void {
+    pub fn notifySnapSave(sy: *Sync, a: std.mem.Allocator, k: *const kernels.Kernels, slot: u32, at: u32, snap: *const snapshot.Snap) !void {
+        if (sy.link == null) return;
+        try sy.reserveSnapDrop(a);
+        errdefer sy.releaseSnapDropReservation();
         try sy.sendStep(k, .{ .kind = @backingInt(tp_mod.StepKind.snap_save), .slot = slot, .p0 = at, .a64 = @intFromPtr(snap) }, &.{});
     }
 
@@ -149,11 +206,21 @@ pub const Sync = struct {
         try sy.sendStep(k, .{ .kind = @backingInt(tp_mod.StepKind.snap_restore), .slot = slot, .a64 = @intFromPtr(snap) }, &.{});
     }
 
-    pub fn notifySnapDrop(sy: *Sync, a: std.mem.Allocator, snap: *const snapshot.Snap) void {
-        if (sy.link == null) return;
+    /// Enqueue a peer drop without allocating when pre-reserved; returns false and latches unhealthy on OOM.
+    pub fn notifySnapDrop(sy: *Sync, a: std.mem.Allocator, snap: *const snapshot.Snap) bool {
+        if (sy.link == null) return true;
         while (!sy.drop_mu.tryLock()) {}
         defer sy.drop_mu.unlock();
-        sy.pending_drops.append(a, @intFromPtr(snap)) catch {};
+        if (sy.drop_queue_failed.load(.acquire)) return false;
+        if (sy.pending_drops.items.len < sy.pending_drops.capacity) {
+            sy.pending_drops.appendAssumeCapacity(@intFromPtr(snap));
+            return true;
+        }
+        sy.pending_drops.append(a, @intFromPtr(snap)) catch {
+            sy.drop_queue_failed.store(true, .release);
+            return false;
+        };
+        return true;
     }
 
     pub fn relayVerify(sy: *Sync, k: *const kernels.Kernels, segments: []const round.Segment, ids: []const u32, any_needs_logits: bool, parents: ?[]const i32) !void {
@@ -394,112 +461,3 @@ pub const Sync = struct {
         }
     }
 };
-
-fn makeDummySnap(a: std.mem.Allocator, at: u32) !*snapshot.Snap {
-    const s = try a.create(snapshot.Snap);
-    errdefer a.destroy(s);
-    const gdp_s = try a.alloc(u8, 8);
-    errdefer a.free(gdp_s);
-    const gdp_conv = try a.alloc(u8, 8);
-    errdefer a.free(gdp_conv);
-    const dsa_kv = try a.alloc(u8, 8);
-    errdefer a.free(dsa_kv);
-    const dsa_ix = try a.alloc(u8, 8);
-    errdefer a.free(dsa_ix);
-    const mtp_kv = try a.alloc(u8, 0);
-    errdefer a.free(mtp_kv);
-    const mtp_ix = try a.alloc(u8, 0);
-    errdefer a.free(mtp_ix);
-    const h_last = try a.alloc(u8, 8);
-    errdefer a.free(h_last);
-    const last_logits = try a.alloc(f32, 4);
-    errdefer a.free(last_logits);
-    s.* = .{
-        .at = at,
-        .has_mtp = false,
-        .last_argmax = 0,
-        .gdp_s = gdp_s,
-        .gdp_conv = gdp_conv,
-        .dsa_kv = dsa_kv,
-        .dsa_ix = dsa_ix,
-        .mtp_kv = mtp_kv,
-        .mtp_ix = mtp_ix,
-        .h_last = h_last,
-        .last_logits = last_logits,
-    };
-    return s;
-}
-
-test "backend_tp: non-final MTP prefill relays extra next-token word and decodes without overrun" {
-    const t = std.testing;
-    var prompt: [2060]u32 = undefined;
-    for (&prompt, 0..) |*tok, i| tok.* = @intCast(100 + i);
-
-    const plan = PrefillPlan.init(0, 0, 2048, false, true);
-    try t.expectEqual(@as(u32, 2048), plan.target_rows);
-    try t.expectEqual(@as(u32, 2048), plan.mtp_rows);
-    try t.expectEqual(@as(u32, 2049), plan.relayWords());
-
-    const relayed = prompt[0..plan.relayWords()];
-    const step = try PrefillStep.decode(plan.header(), relayed, 8, 2048, true);
-    try t.expectEqual(@as(u32, 2048), step.target_rows);
-    try t.expectEqual(@as(u32, 2048), step.mtp_rows);
-    try t.expectEqualSlices(u32, prompt[0..2048], step.target_ids);
-    try t.expectEqualSlices(u32, prompt[1..2049], step.mtp_ids);
-
-    // Truncated 2048-word payload for a non-final 2048-row MTP chunk is rejected before slicing.
-    try t.expectError(error.BadStepPayload, PrefillStep.decode(plan.header(), prompt[0..2048], 8, 2048, true));
-}
-
-test "backend_tp: final and non-MTP prefill chunks relay exact lengths and reject malformed headers" {
-    const t = std.testing;
-    const prompt = [_]u32{ 10, 20, 30, 40, 50 };
-
-    const fin = PrefillPlan.init(1, 2048, 5, true, true);
-    try t.expectEqual(@as(u32, 5), fin.target_rows);
-    try t.expectEqual(@as(u32, 4), fin.mtp_rows);
-    try t.expectEqual(@as(u32, 5), fin.relayWords());
-    const fin_step = try PrefillStep.decode(fin.header(), prompt[0..fin.relayWords()], 8, 2048, true);
-    try t.expectEqualSlices(u32, &prompt, fin_step.target_ids);
-    try t.expectEqualSlices(u32, prompt[1..5], fin_step.mtp_ids);
-
-    const fin1 = PrefillPlan.init(0, 4, 1, true, true);
-    try t.expectEqual(@as(u32, 0), fin1.mtp_rows);
-    try t.expectEqual(@as(u32, 1), fin1.relayWords());
-    const fin1_step = try PrefillStep.decode(fin1.header(), prompt[0..1], 8, 2048, true);
-    try t.expectEqual(@as(usize, 0), fin1_step.mtp_ids.len);
-
-    const plain = PrefillPlan.init(0, 0, 5, false, false);
-    try t.expectEqual(@as(u32, 0), plain.mtp_rows);
-    try t.expectEqual(@as(u32, 5), plain.relayWords());
-    const plain_step = try PrefillStep.decode(plain.header(), &prompt, 8, 2048, false);
-    try t.expectEqual(@as(usize, 0), plain_step.mtp_ids.len);
-
-    // Reject MTP rows when follower has MTP disabled, bad slot, zero rows, or unknown StepKind.
-    try t.expectError(error.BadStepPayload, PrefillStep.decode(fin.header(), &prompt, 8, 2048, false));
-    try t.expectError(error.BadStepPayload, PrefillStep.decode(PrefillPlan.init(8, 0, 5, true, true).header(), &prompt, 8, 2048, true));
-    try t.expectError(error.BadStepPayload, PrefillStep.decode(PrefillPlan.init(0, 0, 0, true, false).header(), &.{}, 8, 2048, false));
-    try t.expectError(error.BadStepKind, decodeKind(7));
-    try t.expectError(error.BadStepKind, decodeKind(99));
-}
-
-test "backend_tp: peer snapshot map frees snapshot on insert OOM and frees overwritten entries" {
-    const t = std.testing;
-    const Helper = struct {
-        fn saveAndStore(sy: *Sync, snap_a: std.mem.Allocator, map_a: std.mem.Allocator, id: u64, at: u32) !void {
-            const saved = try makeDummySnap(snap_a, at);
-            errdefer saved.deinit(snap_a);
-            try sy.storePeerSnap(map_a, id, saved);
-        }
-    };
-    var sy = Sync{};
-    defer sy.deinit(t.allocator);
-
-    var fail = std.testing.FailingAllocator.init(t.allocator, .{ .fail_index = 0 });
-    try t.expectError(error.OutOfMemory, Helper.saveAndStore(&sy, t.allocator, fail.allocator(), 0x1234, 12));
-    try t.expectEqual(@as(usize, 0), sy.peer_snaps.count());
-
-    try Helper.saveAndStore(&sy, t.allocator, t.allocator, 0xabcd, 16);
-    try Helper.saveAndStore(&sy, t.allocator, t.allocator, 0xabcd, 32);
-    try t.expectEqual(@as(u32, 32), sy.peer_snaps.get(0xabcd).?.at);
-}

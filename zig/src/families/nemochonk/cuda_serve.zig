@@ -65,6 +65,76 @@ test "cuda_serve exports follow with server/engines.zig signature and refuses un
     try std.testing.expect(std.mem.indexOf(u8, problem, "--drafter") != null);
 }
 
+test "cuda_serve refuses uneven TP vocab geometry before collective setup" {
+    const t = std.testing;
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+
+    var odd_tmp = t.tmpDir(.{});
+    defer odd_tmp.cleanup();
+    var even_tmp = t.tmpDir(.{});
+    defer even_tmp.cleanup();
+
+    const odd_params =
+        \\{"dim":3072,"n_layers":2,"head_dim":256,"hidden_dim":12288,"n_heads":16,"n_kv_heads":1,
+        \\"vocab_size":262145,"hybrid_layer_pattern":"M-",
+        \\"gdp":{"n_qk_heads":24,"n_v_heads":24,"qk_head_dim":128,"v_head_dim":64,"conv_kernel_size":4,"num_householder":3}}
+    ;
+    const even_params =
+        \\{"dim":3072,"n_layers":2,"head_dim":256,"hidden_dim":12288,"n_heads":16,"n_kv_heads":1,
+        \\"vocab_size":262144,"hybrid_layer_pattern":"M-",
+        \\"gdp":{"n_qk_heads":24,"n_v_heads":24,"qk_head_dim":128,"v_head_dim":64,"conv_kernel_size":4,"num_householder":3}}
+    ;
+    try odd_tmp.dir.writeFile(t.io, .{ .sub_path = "params.json", .data = odd_params });
+    try even_tmp.dir.writeFile(t.io, .{ .sub_path = "params.json", .data = even_params });
+    const odd_dir = try odd_tmp.dir.realPathFileAlloc(t.io, ".", t.allocator);
+    defer t.allocator.free(odd_dir);
+    const even_dir = try even_tmp.dir.realPathFileAlloc(t.io, ".", t.allocator);
+    defer t.allocator.free(even_dir);
+
+    var problem: []const u8 = "";
+    const opened_odd = try open(arena.allocator(), t.allocator, t.io, .{
+        .dir = odd_dir,
+        .model_type = "nemochonk",
+        .tp = 2,
+        .rank = 0,
+    }, &problem);
+    try t.expect(opened_odd == null);
+    try t.expect(std.mem.indexOf(u8, problem, "vocab_size") != null);
+
+    problem = "";
+    const followed_odd = try follow(arena.allocator(), t.allocator, t.io, .{
+        .dir = odd_dir,
+        .model_type = "nemochonk",
+        .tp = 2,
+        .rank = 1,
+    }, &problem);
+    try t.expect(!followed_odd);
+    try t.expect(std.mem.indexOf(u8, problem, "vocab_size") != null);
+
+    if (std.c.getenv("NCCL_COMM_ID") == null) {
+        problem = "";
+        const opened_even = try open(arena.allocator(), t.allocator, t.io, .{
+            .dir = even_dir,
+            .model_type = "nemochonk",
+            .tp = 2,
+            .rank = 0,
+        }, &problem);
+        try t.expect(opened_even == null);
+        try t.expect(std.mem.indexOf(u8, problem, "NCCL_COMM_ID") != null);
+
+        problem = "";
+        const followed_even = try follow(arena.allocator(), t.allocator, t.io, .{
+            .dir = even_dir,
+            .model_type = "nemochonk",
+            .tp = 2,
+            .rank = 1,
+        }, &problem);
+        try t.expect(!followed_even);
+        try t.expect(std.mem.indexOf(u8, problem, "NCCL_COMM_ID") != null);
+    }
+}
+
 test {
     _ = inner;
 }

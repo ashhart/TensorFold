@@ -1,11 +1,55 @@
 // TP=2 collective reductions (RoCE small all-gathers + NCCL fallback) and Rank 0 -> Rank 1 step relay.
 const std = @import("std");
 const cuda = @import("cuda");
+const config = @import("../config.zig");
 const kt = @import("kernel_types.zig");
 const tp_k = @import("kernels_tp.zig");
 
 const Stream = cuda.Stream;
 const Ref = kt.Ref;
+
+pub const VocabPartition = struct {
+    half: u32,
+    offset: u32,
+    local: u32,
+    sharded: bool,
+};
+
+/// Compute per-rank vocabulary slice, rejecting uneven partitions under TP > 1.
+pub fn vocabPartition(vocab: u32, rank: u32, world: u32) !VocabPartition {
+    if (vocab == 0 or (world != 1 and world != 2) or rank >= world) return error.UnsupportedTpGeometry;
+    if (world == 1) {
+        return .{ .half = vocab / 2, .offset = 0, .local = vocab, .sharded = false };
+    }
+    if (vocab % world != 0) return error.UnsupportedTpGeometry;
+    const local = vocab / world;
+    return .{ .half = local, .offset = rank * local, .local = local, .sharded = true };
+}
+
+/// Validate rank, world, vocabulary, and TP-sharded layer dimensions before collective setup or loading.
+pub fn validateGeometry(c: config.Config, rank: u32, world: u32) !void {
+    _ = try vocabPartition(c.vocab, rank, world);
+    if (world == 1) return;
+    if (c.hidden == 0 or c.hidden % 4 != 0) return error.UnsupportedTpGeometry;
+    if (c.num_gdp > 0) {
+        if (c.gdp_heads == 0 or c.gdp_heads % world != 0) return error.UnsupportedTpGeometry;
+        const gdp_out_loc = std.math.mul(u32, c.gdp_heads / world, c.gdp_v_dim) catch return error.UnsupportedTpGeometry;
+        if (gdp_out_loc == 0 or gdp_out_loc % 256 != 0) return error.UnsupportedTpGeometry;
+    }
+    if (c.num_dsa > 0 or c.mtp != null) {
+        if (c.attn_heads == 0 or c.attn_heads % world != 0) return error.UnsupportedTpGeometry;
+        const dsa_q_loc = std.math.mul(u32, c.attn_heads / world, c.head_dim) catch return error.UnsupportedTpGeometry;
+        if (dsa_q_loc == 0 or dsa_q_loc % 256 != 0) return error.UnsupportedTpGeometry;
+    }
+    if (c.num_dense_ffn > 0) {
+        if (c.dense_inter == 0 or c.dense_inter % world != 0) return error.UnsupportedTpGeometry;
+        if ((c.dense_inter / world) % 256 != 0) return error.UnsupportedTpGeometry;
+    }
+    if (c.num_moe > 0 or c.mtp != null) {
+        if (c.moe_inter == 0 or c.moe_inter % world != 0) return error.UnsupportedTpGeometry;
+        if ((c.moe_inter / world) % 256 != 0) return error.UnsupportedTpGeometry;
+    }
+}
 
 fn roceFits(g: *const cuda.tp_group.Group, bytes: usize) bool {
     if (g.fast) |f| return f.fits(bytes);
@@ -109,9 +153,20 @@ pub const TpGroup = struct {
         try tp_k.Ops.argmaxPairsReduce(&k.tp, s, recv_buf, out_tok, rows, pair_stride, tp.world);
     }
 
-    /// Gather vocab-sharded FP32 logits [rows, v_local] -> full FP32 logits [rows, world * v_local].
-    pub fn allGatherLogits(tp: TpGroup, k: anytype, s: Stream, local_logits: Ref, recv_buf: Ref, dst_logits: Ref, rows: u32, v_local: u32) !void {
+    /// Gather vocab-sharded FP32 logits [rows, v_local] -> full FP32 logits [rows, total_vocab].
+    pub fn allGatherLogits(
+        tp: TpGroup,
+        k: anytype,
+        s: Stream,
+        local_logits: Ref,
+        recv_buf: Ref,
+        dst_logits: Ref,
+        rows: u32,
+        v_local: u32,
+        total_vocab: u32,
+    ) !void {
         if (!tp.active()) return;
+        if (v_local == 0 or @as(u64, v_local) * tp.world != total_vocab) return error.UnsupportedTpGeometry;
         const bytes: usize = @as(usize, rows) * v_local * 4;
         if (rows == 1) {
             try tp.group.?.allGather(s, local_logits.ptr, dst_logits.ptr, bytes);
@@ -239,4 +294,85 @@ pub const Link = struct {
 test "TP control ABI struct sizes match nc_tp.cu" {
     try std.testing.expectEqual(@as(usize, 64), @sizeOf(StepHeader));
     try std.testing.expectEqual(@as(usize, 384), @sizeOf(kt.PutWords));
+}
+
+test "tp: vocabPartition and validateGeometry reject uneven TP=2 partitions and allow TP=1" {
+    const t = std.testing;
+    const nano = config.Config{};
+    try validateGeometry(nano, 0, 2);
+    try validateGeometry(nano, 1, 2);
+
+    const vp0 = try vocabPartition(262144, 0, 2);
+    const vp1 = try vocabPartition(262144, 1, 2);
+    try t.expectEqual(@as(u32, 131072), vp0.local);
+    try t.expectEqual(@as(u32, 0), vp0.offset);
+    try t.expectEqual(@as(u32, 131072), vp1.local);
+    try t.expectEqual(@as(u32, 131072), vp1.offset);
+    try t.expect(vp0.sharded and vp1.sharded);
+
+    var flash = nano;
+    flash.hidden = 5632;
+    flash.gdp_heads = 40;
+    flash.attn_heads = 32;
+    flash.dense_inter = 22528;
+    flash.moe_inter = 7168;
+    try validateGeometry(flash, 0, 2);
+    try validateGeometry(flash, 1, 2);
+
+    // Odd vocabulary is refused on TP=2 (both ranks) and still permitted on TP=1.
+    var odd_vocab = nano;
+    odd_vocab.vocab = 262145;
+    try t.expectError(error.UnsupportedTpGeometry, vocabPartition(262145, 0, 2));
+    try t.expectError(error.UnsupportedTpGeometry, vocabPartition(262145, 1, 2));
+    try t.expectError(error.UnsupportedTpGeometry, validateGeometry(odd_vocab, 0, 2));
+    try t.expectError(error.UnsupportedTpGeometry, validateGeometry(odd_vocab, 1, 2));
+    try validateGeometry(odd_vocab, 0, 1);
+    const tp1_odd = try vocabPartition(262145, 0, 1);
+    try t.expectEqual(@as(u32, 262145), tp1_odd.local);
+    try t.expect(!tp1_odd.sharded);
+
+    // Reject zero vocab, invalid rank/world, and non-divisible sharded dimensions on TP=2.
+    try t.expectError(error.UnsupportedTpGeometry, vocabPartition(0, 0, 1));
+    try t.expectError(error.UnsupportedTpGeometry, vocabPartition(262144, 2, 2));
+    try t.expectError(error.UnsupportedTpGeometry, vocabPartition(262144, 0, 3));
+
+    var bad_hidden = nano;
+    bad_hidden.hidden = 3074;
+    try t.expectError(error.UnsupportedTpGeometry, validateGeometry(bad_hidden, 0, 2));
+
+    var bad_gdp = nano;
+    bad_gdp.gdp_heads = 25;
+    try t.expectError(error.UnsupportedTpGeometry, validateGeometry(bad_gdp, 0, 2));
+
+    var bad_gdp_align = nano;
+    bad_gdp_align.gdp_heads = 2;
+    try t.expectError(error.UnsupportedTpGeometry, validateGeometry(bad_gdp_align, 0, 2));
+
+    var bad_dsa = nano;
+    bad_dsa.attn_heads = 15;
+    try t.expectError(error.UnsupportedTpGeometry, validateGeometry(bad_dsa, 0, 2));
+
+    var bad_dense = nano;
+    bad_dense.dense_inter = 768;
+    try t.expectError(error.UnsupportedTpGeometry, validateGeometry(bad_dense, 0, 2));
+
+    var bad_moe = nano;
+    bad_moe.moe_inter = 768;
+    try t.expectError(error.UnsupportedTpGeometry, validateGeometry(bad_moe, 0, 2));
+}
+
+test "tp: allGatherLogits rejects uneven local vocab before collective dispatch" {
+    const t = std.testing;
+    var dummy_group: cuda.tp_group.Group = undefined;
+    const dummy_stream: Stream = undefined;
+    const dummy_k: struct { tp: tp_k.Funcs } = undefined;
+    const tp_grp = TpGroup{ .rank = 0, .world = 2, .group = &dummy_group };
+    try t.expectError(
+        error.UnsupportedTpGeometry,
+        tp_grp.allGatherLogits(&dummy_k, dummy_stream, .{}, .{}, .{}, 1, 131072, 262145),
+    );
+    try t.expectError(
+        error.UnsupportedTpGeometry,
+        tp_grp.allGatherLogits(&dummy_k, dummy_stream, .{}, .{}, .{}, 2, 0, 262144),
+    );
 }

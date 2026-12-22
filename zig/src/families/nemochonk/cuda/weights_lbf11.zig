@@ -277,3 +277,95 @@ pub fn readBatch4(shards: *const Shards, shard: u32, items: []const BatchJob, cp
     for (threads) |mt| if (mt) |t| t.join();
     for (0..n_threads) |i| if (!ws[i].ok) return error.ShardReadFailed;
 }
+
+pub fn executeRaw(
+    gpa: std.mem.Allocator,
+    d: *const Driver,
+    jobs: *std.ArrayList(wt.LoadJob),
+    shards: *const Shards,
+    stream: Stream,
+    h_stage: HostBuffer,
+    cpu_stage: []u8,
+) !void {
+    if (jobs.items.len == 0) return;
+    std.sort.block(wt.LoadJob, jobs.items, {}, wt.LoadJob.lessThan);
+    const stage_cap = @min(h_stage.bytes.len, cpu_stage.len);
+    var cur_shard: ?u32 = null;
+    var bytes_since_drop: u64 = 0;
+    const drop_interval: u64 = 512 * 1024 * 1024;
+    var batch = std.ArrayList(BatchJob).empty;
+    defer batch.deinit(gpa);
+
+    var ji: usize = 0;
+    while (ji < jobs.items.len) {
+        const first = jobs.items[ji];
+        if (cur_shard) |prev| if (prev != first.loc.shard) {
+            try stream.synchronize();
+            shards.dropShardCache(prev);
+            bytes_since_drop = 0;
+            std.log.info("nemochonk_cuda: finished raw shard {d} (dropped page cache)", .{prev + 1});
+        };
+        cur_shard = first.loc.shard;
+
+        if (first.loc.bytes > stage_cap) {
+            var done: usize = 0;
+            while (done < first.loc.bytes) {
+                const chunk = @min(stage_cap, first.loc.bytes - done);
+                try shards.readRange(first.loc.shard, first.loc.offset + done, cpu_stage[0..chunk]);
+                try stream.synchronize();
+                @memcpy(h_stage.bytes[0..chunk], cpu_stage[0..chunk]);
+                try d.check(d.api.cuMemcpyHtoDAsync_v2(first.dst_ptr + done, h_stage.bytes.ptr, chunk, stream.handle), "cuMemcpyHtoDAsync");
+                done += chunk;
+            }
+            bytes_since_drop += first.loc.bytes;
+            if (bytes_since_drop >= drop_interval) {
+                shards.dropShardUpTo(first.loc.shard, first.loc.offset + first.loc.bytes);
+                bytes_since_drop = 0;
+            }
+            ji += 1;
+            continue;
+        }
+
+        batch.clearRetainingCapacity();
+        var used: usize = 0;
+        var max_end: u64 = first.loc.offset;
+        while (ji < jobs.items.len) {
+            const nxt = jobs.items[ji];
+            if (nxt.loc.shard != first.loc.shard) break;
+            if (used + nxt.loc.bytes > stage_cap) break;
+            try batch.append(gpa, .{ .job = nxt, .buf_off = used });
+            used += nxt.loc.bytes;
+            max_end = @max(max_end, nxt.loc.offset + nxt.loc.bytes);
+            ji += 1;
+        }
+
+        try readBatch4(shards, first.loc.shard, batch.items, cpu_stage);
+        try stream.synchronize();
+        @memcpy(h_stage.bytes[0..used], cpu_stage[0..used]);
+
+        var bi: usize = 0;
+        while (bi < batch.items.len) {
+            const bj = batch.items[bi];
+            var run_len = bj.job.loc.bytes;
+            bi += 1;
+            while (bi < batch.items.len) {
+                const nb = batch.items[bi];
+                if (nb.job.buf_base != bj.job.buf_base) break;
+                if (nb.job.dst_ptr != bj.job.dst_ptr + run_len) break;
+                if (nb.buf_off != bj.buf_off + run_len) break;
+                run_len += nb.job.loc.bytes;
+                bi += 1;
+            }
+            try d.check(d.api.cuMemcpyHtoDAsync_v2(bj.job.dst_ptr, h_stage.bytes.ptr + bj.buf_off, run_len, stream.handle), "cuMemcpyHtoDAsync");
+        }
+
+        bytes_since_drop += used;
+        if (bytes_since_drop >= drop_interval) {
+            shards.dropShardUpTo(first.loc.shard, max_end);
+            bytes_since_drop = 0;
+        }
+    }
+    try stream.synchronize();
+    if (cur_shard) |last| shards.dropShardCache(last);
+    jobs.clearRetainingCapacity();
+}
