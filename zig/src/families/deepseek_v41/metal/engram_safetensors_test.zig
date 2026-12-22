@@ -3,6 +3,7 @@ const std = @import("std");
 const host = @import("dsv41");
 const boot = @import("boot.zig");
 const eng_st = @import("engram_safetensors.zig");
+const eng_layers = @import("engram_safetensors_layers.zig");
 const sys = @import("sys");
 
 const t = std.testing;
@@ -18,7 +19,7 @@ test "dsv41 engram safetensors: four named published releases retain exact share
     const fixture = @import("engram_release_fixture.zig");
     const saved = try SavedEnv.save("TF_DSV41_ENGRAM_DIR", environment.Process.get(.{}, "TF_DSV41_ENGRAM_DIR"));
     defer saved.restore();
-    try t.expectEqual(@as(c_int, 0), sys.env.unsetenv("TF_DSV41_ENGRAM_DIR"));
+    try std.testing.expectEqual(@as(c_int, 0), sys.env.unsetenv("TF_DSV41_ENGRAM_DIR"));
     const profiles = [_][]const u8{
         "TensorFold/DeepSeek-V4.1-Flash-1214-TFQ-Micro-1.00bpw",
         "TensorFold/DeepSeek-V4.1-Flash-1214-TFQ-Micro-1.15bpw",
@@ -125,7 +126,7 @@ test "dsv41 engram safetensors: bit-exact parity with packed engram_rows across 
     var p = try pk.Pack.open(a, io, ck_dir);
     defer p.deinit();
     const layers = [_]u32{ 1, 14 };
-    try t.expect(eng_st.hasIndexedEngram(&p, &layers));
+    try std.testing.expect(eng_st.hasIndexedEngram(&p, &layers));
 
     const ref_rows = try er.Rows.open(a, packed_dir, 0, 1, &layers, 4096);
     defer ref_rows.close();
@@ -158,7 +159,7 @@ test "dsv41 engram safetensors: bit-exact parity with packed engram_rows across 
                 for (0..layers.len) |li| {
                     try ref_src.vtable.rows(ref_src.ptr, li, idx, dim, want);
                     try src.vtable.rows(src.ptr, li, idx, dim, got);
-                    try t.expectEqualSlices(u16, want, got);
+                    try std.testing.expectEqualSlices(u16, want, got);
                 }
             }
         }
@@ -170,8 +171,8 @@ test "dsv41 engram safetensors: bit-exact parity with packed engram_rows across 
         const hits_before = st_rows.stats.hits;
         try ref_src.vtable.rows(ref_src.ptr, 0, &hot, 256, &want_hot);
         try src.vtable.rows(src.ptr, 0, &hot, 256, &got_hot);
-        try t.expectEqualSlices(u16, &want_hot, &got_hot);
-        try t.expectEqual(hits_before + hot.len, st_rows.stats.hits);
+        try std.testing.expectEqualSlices(u16, &want_hot, &got_hot);
+        try std.testing.expectEqual(hits_before + hot.len, st_rows.stats.hits);
     }
 
     // Single-layer query directly on layer 14 matches packed layer 14 bit-for-bit.
@@ -182,7 +183,7 @@ test "dsv41 engram safetensors: bit-exact parity with packed engram_rows across 
     var got_s: [ids.len * 256]u16 = undefined;
     try ref_rows.source().vtable.rows(ref_rows, 1, &ids, 256, &want_s);
     try single.source().vtable.rows(single, 0, &ids, 256, &got_s);
-    try t.expectEqualSlices(u16, &want_s, &got_s);
+    try std.testing.expectEqualSlices(u16, &want_s, &got_s);
 }
 
 test "dsv41 engram safetensors: split weight and scale shards match Table.row bit-for-bit" {
@@ -221,7 +222,7 @@ test "dsv41 engram safetensors: split weight and scale shards match Table.row bi
         try p.read(io, p.get("layers.1.engram.embed.scale").?, .{ .offset = r * 8, .len = 8 }, &scales);
         var exp: [256]u16 = undefined;
         try (er.Table{ .weights = &codes, .scales = &scales, .rows = 1 }).row(0, &exp);
-        try t.expectEqualSlices(u16, &exp, got[k * 256 ..][0..256]);
+        try std.testing.expectEqualSlices(u16, &exp, got[k * 256 ..][0..256]);
     }
 }
 
@@ -250,8 +251,8 @@ test "dsv41 engram safetensors: missing, truncated, malformed, and out-of-bounds
         defer a.free(dir);
         var p = try pk.Pack.open(a, io, dir);
         defer p.deinit();
-        try t.expect(eng_st.hasIndexedEngram(&p, &.{ 1, 14 }));
-        try t.expectError(error.MissingTensor, eng_st.SafetensorsRows.open(a, &p, &.{ 1, 14 }, .{ .workers = 0 }));
+        try std.testing.expect(eng_st.hasIndexedEngram(&p, &.{ 1, 14 }));
+        try std.testing.expectError(error.MissingTensor, eng_st.SafetensorsRows.open(a, &p, &.{ 1, 14 }, .{ .workers = 0 }));
     }
 
     // Truncated shard on disk fails closed at open even when headers were already parsed.
@@ -270,7 +271,7 @@ test "dsv41 engram safetensors: missing, truncated, malformed, and out-of-bounds
         defer p.deinit();
         p.dir = try p.arena.allocator().dupe(u8, dir);
         try p.addHeaderDump("trunc.safetensors", hdr);
-        try t.expectError(error.TruncatedEngramShard, eng_st.SafetensorsRows.open(a, &p, &.{1}, .{ .workers = 0 }));
+        try std.testing.expectError(error.TruncatedEngramShard, eng_st.SafetensorsRows.open(a, &p, &.{1}, .{ .workers = 0 }));
     }
 
     // Wrong dtype and bad shapes fail closed at open; out-of-bounds queries and mid-run truncation fail closed.
@@ -287,9 +288,9 @@ test "dsv41 engram safetensors: missing, truncated, malformed, and out-of-bounds
         defer a.free(dir);
         var p = try pk.Pack.open(a, io, dir);
         defer p.deinit();
-        try t.expectError(error.BadEngramShape, eng_st.SafetensorsRows.open(a, &p, &.{1}, .{ .workers = 0 }));
-        try t.expectError(error.BadEngramShape, eng_st.SafetensorsRows.open(a, &p, &.{14}, .{ .workers = 0 }));
-        try t.expectError(error.BadEngramLayers, eng_st.SafetensorsRows.open(a, &p, &.{}, .{ .workers = 0 }));
+        try std.testing.expectError(error.BadEngramShape, eng_st.SafetensorsRows.open(a, &p, &.{1}, .{ .workers = 0 }));
+        try std.testing.expectError(error.BadEngramShape, eng_st.SafetensorsRows.open(a, &p, &.{14}, .{ .workers = 0 }));
+        try std.testing.expectError(error.BadEngramLayers, eng_st.SafetensorsRows.open(a, &p, &.{}, .{ .workers = 0 }));
     }
 
     // Out-of-bounds row IDs, bad dims, and shard truncated after open fail closed cleanly.
@@ -308,20 +309,20 @@ test "dsv41 engram safetensors: missing, truncated, malformed, and out-of-bounds
         defer st_rows.deinit();
 
         var out: [256]u16 = undefined;
-        try t.expectError(error.EngramRowOutsideShard, st_rows.rows(0, &.{-1}, 256, &out));
-        try t.expectError(error.EngramRowOutsideShard, st_rows.rows(0, &.{16}, 256, &out));
-        try t.expectError(error.EngramRowOutsideShard, st_rows.issue(0, &.{-1}));
-        try t.expectError(error.EngramRowOutsideShard, st_rows.issue(0, &.{16}));
-        try t.expectError(error.BadEngramRows, st_rows.rows(1, &.{0}, 256, &out));
-        try t.expectError(error.BadEngramRows, st_rows.rows(0, &.{0}, 0, &.{}));
-        try t.expectError(error.BadEngramRows, st_rows.rows(0, &.{0}, 48, out[0..48]));
-        try t.expectError(error.BadEngramRows, st_rows.rows(0, &.{0}, 256, out[0..128]));
+        try std.testing.expectError(error.EngramRowOutsideShard, st_rows.rows(0, &.{-1}, 256, &out));
+        try std.testing.expectError(error.EngramRowOutsideShard, st_rows.rows(0, &.{16}, 256, &out));
+        try std.testing.expectError(error.EngramRowOutsideShard, st_rows.issue(0, &.{-1}));
+        try std.testing.expectError(error.EngramRowOutsideShard, st_rows.issue(0, &.{16}));
+        try std.testing.expectError(error.BadEngramRows, st_rows.rows(1, &.{0}, 256, &out));
+        try std.testing.expectError(error.BadEngramRows, st_rows.rows(0, &.{0}, 0, &.{}));
+        try std.testing.expectError(error.BadEngramRows, st_rows.rows(0, &.{0}, 48, out[0..48]));
+        try std.testing.expectError(error.BadEngramRows, st_rows.rows(0, &.{0}, 256, out[0..128]));
 
         // Truncate the open shard underneath and confirm an uncached row read fails closed.
         const f = try tmp.dir.openFile(io, "good.safetensors", .{ .mode = .read_write });
         defer f.close(io);
         try f.setLength(io, 0);
-        try t.expectError(error.EngramReadFailed, st_rows.rows(0, &.{3}, 256, &out));
+        try std.testing.expectError(error.EngramReadFailed, st_rows.rows(0, &.{3}, 256, &out));
     }
 }
 
@@ -350,7 +351,7 @@ test "dsv41 engram safetensors: dangling manifest symlink stays packed until its
     const io = t.io;
     const saved = try SavedEnv.save("TF_DSV41_ENGRAM_DIR", environment.Process.get(.{}, "TF_DSV41_ENGRAM_DIR"));
     defer saved.restore();
-    try t.expectEqual(@as(c_int, 0), sys.env.unsetenv("TF_DSV41_ENGRAM_DIR"));
+    try std.testing.expectEqual(@as(c_int, 0), sys.env.unsetenv("TF_DSV41_ENGRAM_DIR"));
 
     var ck = t.tmpDir(.{});
     defer ck.cleanup();
@@ -360,7 +361,7 @@ test "dsv41 engram safetensors: dangling manifest symlink stays packed until its
     var p = try pk.Pack.open(a, io, ck_dir);
     defer p.deinit();
     const layers = [_]u32{ 1, 14 };
-    try t.expect(eng_st.hasIndexedEngram(&p, &layers));
+    try std.testing.expect(eng_st.hasIndexedEngram(&p, &layers));
     var packed_sub = try ck.dir.createDirPathOpen(io, "packed", .{});
     defer packed_sub.close(io);
 
@@ -368,7 +369,7 @@ test "dsv41 engram safetensors: dangling manifest symlink stays packed until its
     {
         const plan = try boot.resolveEngramPlan(a, io, ck_dir, &p, &layers, null, "packed");
         defer plan.deinit(a);
-        try t.expect(plan == .safetensors);
+        try std.testing.expect(plan == .safetensors);
     }
     const bad_manifest =
         \\{"format":"dsv41-engram-manifest","version":99,"row_bytes":264,"values":256,"seed":1,"samples":[0],"sources":[],"tables":[]}
@@ -378,8 +379,8 @@ test "dsv41 engram safetensors: dangling manifest symlink stays packed until its
     {
         const plan = try boot.resolveEngramPlan(a, io, ck_dir, &p, &layers, null, "packed");
         defer plan.deinit(a);
-        try t.expect(plan == .packed_rows);
-        try t.expectError(error.EngramManifestBad, em.check(a, io, ck_dir, plan.packed_rows, false));
+        try std.testing.expect(plan == .packed_rows);
+        try std.testing.expectError(error.EngramManifestBad, em.check(a, io, ck_dir, plan.packed_rows, false));
     }
 
     // Losing the target must preserve packed verification and its missing-manifest refusal.
@@ -387,22 +388,22 @@ test "dsv41 engram safetensors: dangling manifest symlink stays packed until its
     {
         const plan = try boot.resolveEngramPlan(a, io, ck_dir, &p, &layers, null, "packed");
         defer plan.deinit(a);
-        try t.expect(plan == .packed_rows);
-        try t.expectError(error.EngramManifestMissing, em.check(a, io, ck_dir, plan.packed_rows, false));
+        try std.testing.expect(plan == .packed_rows);
+        try std.testing.expectError(error.EngramManifestMissing, em.check(a, io, ck_dir, plan.packed_rows, false));
     }
     try packed_sub.deleteFile(io, em.filename);
     {
         const plan = try boot.resolveEngramPlan(a, io, ck_dir, &p, &layers, null, "packed");
         defer plan.deinit(a);
-        try t.expect(plan == .safetensors);
+        try std.testing.expect(plan == .safetensors);
     }
 
     // A symlink loop is also a present entry and must reach manifest verification.
     try packed_sub.symLink(io, em.filename, em.filename, .{});
     const plan = try boot.resolveEngramPlan(a, io, ck_dir, &p, &layers, null, "packed");
     defer plan.deinit(a);
-    try t.expect(plan == .packed_rows);
-    try t.expectError(error.EngramManifestBad, em.check(a, io, ck_dir, plan.packed_rows, false));
+    try std.testing.expect(plan == .packed_rows);
+    try std.testing.expectError(error.EngramManifestBad, em.check(a, io, ck_dir, plan.packed_rows, false));
 }
 
 test "dsv41 engram safetensors: malformed manifest verification releases its arena exactly once" {
@@ -414,7 +415,7 @@ test "dsv41 engram safetensors: malformed manifest verification releases its are
     defer a.free(dir);
     for ([_][]const u8{ "{", "null", "{}" }) |text| {
         try tmp.dir.writeFile(io, .{ .sub_path = em.filename, .data = text });
-        try t.expectError(error.EngramManifestBad, em.check(a, io, dir, dir, false));
+        try std.testing.expectError(error.EngramManifestBad, em.check(a, io, dir, dir, false));
     }
 }
 
@@ -423,7 +424,7 @@ test "dsv41 engram safetensors: boot fallback policy triggers only when manifest
     const io = t.io;
     const saved = try SavedEnv.save("TF_DSV41_ENGRAM_DIR", environment.Process.get(.{}, "TF_DSV41_ENGRAM_DIR"));
     defer saved.restore();
-    try t.expectEqual(@as(c_int, 0), sys.env.unsetenv("TF_DSV41_ENGRAM_DIR"));
+    try std.testing.expectEqual(@as(c_int, 0), sys.env.unsetenv("TF_DSV41_ENGRAM_DIR"));
 
     var ck = t.tmpDir(.{});
     defer ck.cleanup();
@@ -438,14 +439,14 @@ test "dsv41 engram safetensors: boot fallback policy triggers only when manifest
     {
         const plan = try boot.resolveEngramPlan(a, io, ck_dir, &p, &layers, null, "");
         defer plan.deinit(a);
-        try t.expect(plan == .safetensors);
+        try std.testing.expect(plan == .safetensors);
     }
 
     // 2. Unset env/option + table_dir without manifest + indexed Engram -> safetensors fallback.
     {
         const plan = try boot.resolveEngramPlan(a, io, ck_dir, &p, &layers, null, "packed");
         defer plan.deinit(a);
-        try t.expect(plan == .safetensors);
+        try std.testing.expect(plan == .safetensors);
     }
 
     // 3. Present manifest (even bad version) in table_dir -> stays packed and em.check refuses it.
@@ -458,8 +459,8 @@ test "dsv41 engram safetensors: boot fallback policy triggers only when manifest
         try packed_sub.writeFile(io, .{ .sub_path = em.filename, .data = bad_manifest });
         const plan = try boot.resolveEngramPlan(a, io, ck_dir, &p, &layers, null, "packed");
         defer plan.deinit(a);
-        try t.expect(plan == .packed_rows);
-        try t.expectError(error.EngramManifestBad, em.check(a, io, ck_dir, plan.packed_rows, false));
+        try std.testing.expect(plan == .packed_rows);
+        try std.testing.expectError(error.EngramManifestBad, em.check(a, io, ck_dir, plan.packed_rows, false));
     }
 
     // 4. Explicit broken TF_DSV41_ENGRAM_DIR never falls back to safetensors.
@@ -470,13 +471,13 @@ test "dsv41 engram safetensors: boot fallback policy triggers only when manifest
         defer a.free(broken_dir);
         const broken_z = try a.dupeSentinel(u8, broken_dir, 0);
         defer a.free(broken_z);
-        try t.expectEqual(@as(c_int, 0), sys.env.setenv("TF_DSV41_ENGRAM_DIR", broken_z.ptr, 1));
+        try std.testing.expectEqual(@as(c_int, 0), sys.env.setenv("TF_DSV41_ENGRAM_DIR", broken_z.ptr, 1));
         defer _ = sys.env.unsetenv("TF_DSV41_ENGRAM_DIR");
         const plan = try boot.resolveEngramPlan(a, io, ck_dir, &p, &layers, null, "");
         defer plan.deinit(a);
-        try t.expect(plan == .packed_rows);
-        try t.expectEqualStrings(broken_dir, plan.packed_rows);
-        try t.expectError(error.EngramManifestMissing, em.check(a, io, ck_dir, plan.packed_rows, false));
+        try std.testing.expect(plan == .packed_rows);
+        try std.testing.expectEqualStrings(broken_dir, plan.packed_rows);
+        try std.testing.expectError(error.EngramManifestMissing, em.check(a, io, ck_dir, plan.packed_rows, false));
     }
 
     // 5. Explicit --engram-dir option never falls back to safetensors.
@@ -487,8 +488,8 @@ test "dsv41 engram safetensors: boot fallback policy triggers only when manifest
         defer a.free(broken_dir);
         const plan = try boot.resolveEngramPlan(a, io, ck_dir, &p, &layers, broken_dir, "");
         defer plan.deinit(a);
-        try t.expect(plan == .packed_rows);
-        try t.expectEqualStrings(broken_dir, plan.packed_rows);
+        try std.testing.expect(plan == .packed_rows);
+        try std.testing.expectEqualStrings(broken_dir, plan.packed_rows);
     }
 
     // 6. Checkpoint index without Engram tensors preserves EngramRowsUnset and missing-manifest packed path.
@@ -503,12 +504,12 @@ test "dsv41 engram safetensors: boot fallback policy triggers only when manifest
         defer a.free(no_dir);
         var p_no = try pk.Pack.open(a, io, no_dir);
         defer p_no.deinit();
-        try t.expect(!eng_st.hasIndexedEngram(&p_no, &layers));
-        try t.expectError(error.EngramRowsUnset, boot.resolveEngramPlan(a, io, no_dir, &p_no, &layers, null, ""));
+        try std.testing.expect(!eng_st.hasIndexedEngram(&p_no, &layers));
+        try std.testing.expectError(error.EngramRowsUnset, boot.resolveEngramPlan(a, io, no_dir, &p_no, &layers, null, ""));
         const plan = try boot.resolveEngramPlan(a, io, no_dir, &p_no, &layers, null, "packed");
         defer plan.deinit(a);
-        try t.expect(plan == .packed_rows);
-        try t.expectError(error.EngramManifestMissing, em.check(a, io, no_dir, plan.packed_rows, false));
+        try std.testing.expect(plan == .packed_rows);
+        try std.testing.expectError(error.EngramManifestMissing, em.check(a, io, no_dir, plan.packed_rows, false));
     }
 
     // 7. Unindexed safetensors (no model.safetensors.index.json) does not trigger index-backed fallback.
@@ -523,7 +524,33 @@ test "dsv41 engram safetensors: boot fallback policy triggers only when manifest
         defer a.free(udir);
         var p_unidx = try pk.Pack.open(a, io, udir);
         defer p_unidx.deinit();
-        try t.expect(!eng_st.hasIndexedEngram(&p_unidx, &.{1}));
-        try t.expectError(error.EngramRowsUnset, boot.resolveEngramPlan(a, io, udir, &p_unidx, &.{1}, null, ""));
+        try std.testing.expect(!eng_st.hasIndexedEngram(&p_unidx, &.{1}));
+        try std.testing.expectError(error.EngramRowsUnset, boot.resolveEngramPlan(a, io, udir, &p_unidx, &.{1}, null, ""));
     }
+}
+
+test "dsv41 engram safetensors: the row cache and scale preload fit the RAM they are given" {
+    const rows: u64 = 384_006_168; // the release's Engram table: 2.86 GiB of scales a layer
+    // a layer's slots never exceed its rows, its budget, or the release's ceiling
+    try std.testing.expectEqual(@as(u32, 1 << 24), eng_layers.slotsFor(1 << 24, rows, 64 << 30));
+    try std.testing.expectEqual(@as(u32, 1 << 18), eng_layers.slotsFor(1 << 18, rows, 64 << 30));
+    try std.testing.expectEqual(@as(u32, 1 << 21), eng_layers.slotsFor(1 << 24, rows, 2 << 30)); // 2 GiB / 520 bytes a slot
+    try std.testing.expectEqual(@as(u32, 1 << 14), eng_layers.slotsFor(1 << 24, 1 << 14, 64 << 30)); // the rows bound them
+    try std.testing.expectEqual(@as(u32, 64), eng_layers.slotsFor(0, rows, 0)); // the floor, as before
+    // no RAM cap asked for: the slot count alone bounds them, as the option documents
+    try std.testing.expectEqual(@as(u32, 1 << 18), eng_layers.slotsFor(262_144, rows, null));
+    try std.testing.expectEqual(@as(u32, 1 << 24), eng_layers.slotsFor(1 << 24, rows, null));
+    // ... and an exhausted finite budget is still the floor, not an unbounded cache
+    try std.testing.expectEqual(@as(u32, 64), eng_layers.slotsFor(262_144, rows, 0));
+    try std.testing.expectEqual(@as(u32, 64), eng_layers.slotsFor(262_144, rows, 64 << 10)); // 64 KiB holds 126 slots: under the floor
+    try std.testing.expectEqual(@as(u64, 8 + 2 * 256), eng_layers.slot_bytes);
+    // 8 GiB over 8 layers is 1 GiB each: a 2.86 GiB table does not fit its share, so the first two take it whole
+    try std.testing.expectEqual(@as(u64, 8 * rows), eng_layers.scalePreload(rows, 8 << 30, 8).?);
+    // 2 GiB left over 8 layers covers no whole 2.86 GiB table: those layers pread their scales on demand
+    try std.testing.expectEqual(@as(?u64, null), eng_layers.scalePreload(rows, 2 << 30, 8));
+    // nothing budgeted, or nothing left to count: on demand
+    try std.testing.expectEqual(@as(?u64, null), eng_layers.scalePreload(rows, 0, 8));
+    try std.testing.expectEqual(@as(?u64, null), eng_layers.scalePreload(rows, 8 << 30, 0));
+    // a small table inside its share is preloaded whole
+    try std.testing.expectEqual(@as(u64, 1024 * 8), eng_layers.scalePreload(1024, 8 << 30, 8).?);
 }

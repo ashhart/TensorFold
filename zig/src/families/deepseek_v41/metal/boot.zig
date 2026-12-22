@@ -282,10 +282,12 @@ pub const Boot = struct {
             .safetensors => {
                 const total_ram = mtl.ResidencySet.totalRam() orelse 0;
                 const scale_budget: usize = if (total_ram >= 384 << 30) 8 << 30 else 0;
+                // the row caches hold a 256th of RAM at most, shared by the layers (520 bytes a slot); no RAM: no cap
+                const cache_budget: ?u64 = if (total_ram > 0) total_ram / 256 else null;
                 const default_cap: u32 = if (total_ram >= 384 << 30) 16_777_216 else 4_194_304;
                 const cap = try environment.read(u32, "TF_DSV41_ENGRAM_CACHE", default_cap);
-                b.st_rows = try eng_st.SafetensorsRows.open(b.a, pack, b.eng.layer_ids, .{ .cache_slots = cap, .max_ram_scale_bytes = scale_budget });
-                std.log.info("dsv41 metal: Engram rows streamed directly from safetensors shards ({d} records a layer cached, scale RAM budget {d} GiB)", .{ b.st_rows.?.cacheSlots(), scale_budget >> 30 });
+                b.st_rows = try eng_st.SafetensorsRows.open(b.a, pack, b.eng.layer_ids, .{ .cache_slots = cap, .max_ram_scale_bytes = scale_budget, .max_ram_cache_bytes = cache_budget });
+                std.log.info("dsv41 metal: Engram rows streamed directly from safetensors shards ({d} records a layer cached, cache RAM budget {d} MiB a layer, scale RAM budget {d} GiB)", .{ b.st_rows.?.cacheSlots(), (cache_budget orelse 0) / @as(u64, b.eng.layer_ids.len) >> 20, scale_budget >> 30 });
                 return .{ .a = b.a, .host = &b.eng, .source = b.st_rows.?.source(), .stats = &b.st_rows.?.stats };
             },
             .packed_rows => |rd| {

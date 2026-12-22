@@ -6,6 +6,7 @@ const posix = std.posix;
 const host = @import("dsv41");
 
 const eh = host.engram_host;
+const layers_ = @import("engram_safetensors_layers.zig");
 const er = host.engram_rows;
 const Pack = host.pack.Pack;
 
@@ -14,7 +15,6 @@ pub const default_cache_slots: u32 = 1 << 18;
 pub const max_cache_slots: u32 = 1 << 24;
 pub const max_workers: u32 = 32;
 
-const empty_key: i64 = -1;
 const num_stripes: usize = 512;
 const queue_cap: usize = 131072;
 const queue_mask: usize = queue_cap - 1;
@@ -29,25 +29,14 @@ pub const Options = struct {
     workers: ?u32 = null,
     /// Total RAM budget for preloaded scale tables across layers (0: pread scales on demand).
     max_ram_scale_bytes: usize = 0,
+    /// Total RAM budget for the per-layer row caches; null (the default): `cache_slots` alone bounds them.
+    max_ram_cache_bytes: ?u64 = null,
 };
 
-const OpenedShard = struct {
+pub const OpenedShard = struct {
     fd: posix.fd_t,
     file_size: u64,
     data_start: u64,
-};
-
-const LayerReader = struct {
-    w_fd: posix.fd_t,
-    s_fd: posix.fd_t,
-    owns_s_fd: bool,
-    w_start: u64,
-    s_start: u64,
-    num_rows: u64,
-    cache_bits: u6,
-    scales: []u8,
-    keys: []i64,
-    vals: []u16,
 };
 
 const Job = struct {
@@ -80,7 +69,7 @@ pub fn hasIndexedEngram(pack: *const Pack, layer_ids: []const u32) bool {
     return true;
 }
 
-fn resolveCacheBits(requested: u32, num_rows: u64) u6 {
+pub fn resolveCacheBits(requested: u32, num_rows: u64) u6 {
     const clamped: u32 = std.math.clamp(requested, min_cache_slots, max_cache_slots);
     const bounded: u32 = if (num_rows < clamped) blk: {
         const rows_u32: u32 = @intCast(@max(num_rows, min_cache_slots));
@@ -109,7 +98,7 @@ fn fileSize(fd: posix.fd_t) !u64 {
     return @intCast(st.size);
 }
 
-fn preadExact(fd: posix.fd_t, dst: []u8, off: u64) bool {
+pub fn preadExact(fd: posix.fd_t, dst: []u8, off: u64) bool {
     var done: usize = 0;
     while (done < dst.len) {
         const pos = std.math.add(u64, off, done) catch return false;
@@ -126,7 +115,7 @@ fn preadExact(fd: posix.fd_t, dst: []u8, off: u64) bool {
     return true;
 }
 
-fn openShard(pack: *const Pack, file_idx: u32) !OpenedShard {
+pub fn openShard(pack: *const Pack, file_idx: u32) !OpenedShard {
     if (file_idx >= pack.files.items.len) return error.BadSafetensors;
     const fd: posix.fd_t = if (pack.bound) |bn| blk: {
         if (file_idx >= pack.bound_indices.items.len) return error.BadSafetensors;
@@ -158,7 +147,7 @@ fn openShard(pack: *const Pack, file_idx: u32) !OpenedShard {
     return .{ .fd = fd, .file_size = fsize, .data_start = data_start };
 }
 
-fn validateTensorRange(start: u64, nbytes: u64, shard: OpenedShard) !void {
+pub fn validateTensorRange(start: u64, nbytes: u64, shard: OpenedShard) !void {
     if (start < shard.data_start) return error.BadSafetensors;
     const end = std.math.add(u64, start, nbytes) catch return error.BadSafetensors;
     if (std.math.cast(c.off_t, end) == null) return error.BadSafetensors;
@@ -167,7 +156,7 @@ fn validateTensorRange(start: u64, nbytes: u64, shard: OpenedShard) !void {
 
 pub const SafetensorsRows = struct {
     gpa: std.mem.Allocator,
-    layers: []LayerReader,
+    layers: []layers_.LayerReader,
     lut: *[65536]u16,
     stats: er.Stats = .{},
 
@@ -188,7 +177,7 @@ pub const SafetensorsRows = struct {
         if (pack.dir.len == 0 and pack.bound == null) return error.HeaderOnlyPack;
         const self = try gpa.create(SafetensorsRows);
         errdefer gpa.destroy(self);
-        const layers = try gpa.alloc(LayerReader, layer_ids.len);
+        const layers = try gpa.alloc(layers_.LayerReader, layer_ids.len);
         errdefer gpa.free(layers);
         const lut = try gpa.create([65536]u16);
         errdefer gpa.destroy(lut);
@@ -203,10 +192,12 @@ pub const SafetensorsRows = struct {
         }
 
         var made: usize = 0;
-        errdefer for (layers[0..made]) |*lr| closeLayer(gpa, lr);
-        var scale_budget = opts.max_ram_scale_bytes;
-        for (layer_ids, layers) |lid, *lr| {
-            lr.* = try openLayer(gpa, pack, lid, opts.cache_slots, &scale_budget);
+        errdefer for (layers[0..made]) |*lr| layers_.close(gpa, lr);
+        var scale_budget: u64 = opts.max_ram_scale_bytes;
+        var cache_budget: ?u64 = opts.max_ram_cache_bytes;
+        const layers_left: u64 = @intCast(layer_ids.len);
+        for (layer_ids, layers, 0..) |lid, *lr, i| {
+            lr.* = try layers_.open(gpa, pack, lid, opts.cache_slots, layers_left - i, &scale_budget, &cache_budget);
             made += 1;
         }
 
@@ -226,72 +217,6 @@ pub const SafetensorsRows = struct {
         return self;
     }
 
-    fn openLayer(gpa: std.mem.Allocator, pack: *const Pack, lid: u32, requested_cache: u32, scale_budget: *usize) !LayerReader {
-        var wb: [128]u8 = undefined;
-        var sb: [128]u8 = undefined;
-        const wname = try std.fmt.bufPrint(&wb, "layers.{d}.engram.embed.weight", .{lid});
-        const sname = try std.fmt.bufPrint(&sb, "layers.{d}.engram.embed.scale", .{lid});
-        const wi = try pack.need(wname);
-        const si = try pack.need(sname);
-        if (wi.dtype != .f8_e4m3 or wi.rank != 2 or wi.shape[0] == 0 or wi.shape[1] != er.values) return error.BadEngramShape;
-        if (si.dtype != .f8_e8m0 or si.rank != 2 or si.shape[0] != wi.shape[0] or si.shape[1] != 8) return error.BadEngramShape;
-        const num_rows: u64 = wi.shape[0];
-        const w_bytes = std.math.mul(u64, num_rows, er.values) catch return error.BadEngramShape;
-        const s_bytes = std.math.mul(u64, num_rows, 8) catch return error.BadEngramShape;
-        if (wi.nbytes != w_bytes or si.nbytes != s_bytes) return error.BadEngramShape;
-
-        const w_shard = try openShard(pack, wi.file);
-        errdefer _ = c.close(w_shard.fd);
-        try validateTensorRange(wi.start, wi.nbytes, w_shard);
-
-        const owns_s_fd = si.file != wi.file;
-        const s_shard = if (owns_s_fd) try openShard(pack, si.file) else w_shard;
-        errdefer if (owns_s_fd) {
-            _ = c.close(s_shard.fd);
-        };
-        try validateTensorRange(si.start, si.nbytes, s_shard);
-
-        var scales: []u8 = &.{};
-        if (s_bytes <= scale_budget.*) {
-            const slen: usize = @intCast(s_bytes);
-            const buf = try gpa.alloc(u8, slen);
-            errdefer gpa.free(buf);
-            if (!preadExact(s_shard.fd, buf, si.start)) return error.EngramReadFailed;
-            scales = buf;
-            scale_budget.* -= slen;
-        }
-        errdefer if (scales.len > 0) gpa.free(scales);
-
-        const cache_bits = resolveCacheBits(requested_cache, num_rows);
-        const slots: usize = @as(usize, 1) << cache_bits;
-        const keys = try gpa.alloc(i64, slots);
-        errdefer gpa.free(keys);
-        @memset(keys, empty_key);
-        const vals = try gpa.alloc(u16, slots * er.values);
-        errdefer gpa.free(vals);
-
-        return .{
-            .w_fd = w_shard.fd,
-            .s_fd = s_shard.fd,
-            .owns_s_fd = owns_s_fd,
-            .w_start = wi.start,
-            .s_start = si.start,
-            .num_rows = num_rows,
-            .cache_bits = cache_bits,
-            .scales = scales,
-            .keys = keys,
-            .vals = vals,
-        };
-    }
-
-    fn closeLayer(gpa: std.mem.Allocator, lr: *LayerReader) void {
-        _ = c.close(lr.w_fd);
-        if (lr.owns_s_fd) _ = c.close(lr.s_fd);
-        if (lr.scales.len > 0) gpa.free(lr.scales);
-        gpa.free(lr.keys);
-        gpa.free(lr.vals);
-    }
-
     pub fn cacheSlots(self: *const SafetensorsRows) usize {
         if (self.layers.len == 0) return 0;
         return @as(usize, 1) << self.layers[0].cache_bits;
@@ -308,7 +233,7 @@ pub const SafetensorsRows = struct {
                 w.* = null;
             }
         }
-        for (self.layers) |*lr| closeLayer(self.gpa, lr);
+        for (self.layers) |*lr| layers_.close(self.gpa, lr);
         for (0..self.layers.len) |li| self.gpa.free(self.rings[li].jobs);
         self.gpa.free(self.layers);
         self.gpa.destroy(self.lut);
