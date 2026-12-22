@@ -97,8 +97,9 @@ class InstallShellTests(unittest.TestCase):
                 self.assertEqual(res.returncode, 0, f"{shell} -n failed: {res.stderr}")
         help_res = subprocess.run(["sh", str(INSTALL_SH), "--help"], capture_output=True, text=True)
         self.assertEqual(help_res.returncode, 0, help_res.stderr)
-        for flag in ("--version", "--prefix", "--backend", "--dry-run", "--yes", "--no-modify-path", "--base-url"):
+        for flag in ("--version", "--prefix", "--backend", "--with-myelin", "--no-myelin", "--dry-run", "--yes", "--no-modify-path", "--base-url"):
             self.assertIn(flag, help_res.stdout)
+        self.assertIn("zero-Myelin", help_res.stdout)
 
     def test_happy_path_linux_cuda_install_and_upgrade(self):
         self.build_signed("1.4.4", "linux-x86_64", "libtfgrammar.so")
