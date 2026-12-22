@@ -4,6 +4,7 @@ const cuda = @import("cuda");
 const config = @import("../config.zig");
 const weights = @import("weights.zig");
 const kernels = @import("kernels.zig");
+const exl3_k = @import("kernels_exl3.zig");
 const State = @import("state.zig").State;
 const round = @import("round.zig");
 const Scratch = round.Scratch;
@@ -28,13 +29,26 @@ pub fn runGdp(x: Ctx, s: Stream, gdp_idx: u32, g: *const weights.Gdp) !void {
     const H = c.hidden;
     const stride = c.gdpQkvgDbDim();
 
-    try k.denseMat(s, sc.ref("x_mixer"), g.qkvg_fused, sc.ref("qkvg"), sc.ref("lbf11_tmp_a"), false, .{
-        .K = H,
-        .N = stride,
-        .rows = sc.rows,
-        .x_stride = H,
-        .y_stride = stride,
-    });
+    switch (g.qkvg_fused) {
+        .exl3 => |ew| {
+            try exl3_k.Ops.dense(k, s, sc.ref("x_mixer"), ew, sc.ref("qkvg"), sc.exl3Refs(), sc.rows, H, stride);
+            const db_rows: u32 = if (sc.rows >= 32) ((sc.rows + 7) & ~@as(u32, 7)) else sc.rows;
+            try k.denseMat(s, sc.ref("x_mixer"), g.db_bf16.?, sc.ref("qkvg").at(@as(usize, c.gdpQkvgDim()) * 2), sc.ref("lbf11_tmp_a"), false, .{
+                .K = H,
+                .N = c.gdpDecayBetaDim(),
+                .rows = db_rows,
+                .x_stride = H,
+                .y_stride = stride,
+            });
+        },
+        else => try k.denseMat(s, sc.ref("x_mixer"), g.qkvg_fused, sc.ref("qkvg"), sc.ref("lbf11_tmp_a"), false, .{
+            .K = H,
+            .N = stride,
+            .rows = sc.rows,
+            .x_stride = H,
+            .y_stride = stride,
+        }),
+    }
 
     const gw = kernels.GdpWeights{
         .conv_q = g.conv_q.ptr,
@@ -66,13 +80,16 @@ pub fn runGdp(x: Ctx, s: Stream, gdp_idx: u32, g: *const weights.Gdp) !void {
         });
     }
 
-    try k.denseMat(s, sc.ref("gdp_y"), g.wo, sc.ref("m_out"), sc.ref("lbf11_tmp_a"), false, .{
-        .K = c.gdpOutDim(),
-        .N = H,
-        .rows = sc.rows,
-        .x_stride = c.gdpOutDim(),
-        .y_stride = H,
-    });
+    switch (g.wo) {
+        .exl3 => |ew| try exl3_k.Ops.dense(k, s, sc.ref("gdp_y"), ew, sc.ref("m_out"), sc.exl3Refs(), sc.rows, c.gdpOutDim(), H),
+        else => try k.denseMat(s, sc.ref("gdp_y"), g.wo, sc.ref("m_out"), sc.ref("lbf11_tmp_a"), false, .{
+            .K = c.gdpOutDim(),
+            .N = H,
+            .rows = sc.rows,
+            .x_stride = c.gdpOutDim(),
+            .y_stride = H,
+        }),
+    }
 }
 
 pub fn runDsa(
@@ -95,13 +112,28 @@ pub fn runDsa(
     const stride = if (has_ix) c.dsaQkvIxDim() else qkv_dim;
     const q_dim = c.dsaOutDim();
 
-    try k.denseMat(s, sc.ref("x_mixer"), d.qkv_fused, sc.ref("dsa_qkv"), sc.ref("lbf11_tmp_a"), false, .{
-        .K = H,
-        .N = stride,
-        .rows = rows,
-        .x_stride = H,
-        .y_stride = stride,
-    });
+    switch (d.qkv_fused) {
+        .exl3 => |ew| {
+            try exl3_k.Ops.dense(k, s, sc.ref("x_mixer"), ew, sc.ref("dsa_qkv"), sc.exl3Refs(), rows, H, stride);
+            if (d.ix_wk_bf16) |ixw| {
+                const ix_rows: u32 = if (rows >= 32) ((rows + 7) & ~@as(u32, 7)) else rows;
+                try k.denseMat(s, sc.ref("x_mixer"), ixw, sc.ref("dsa_qkv").at(@as(usize, qkv_dim) * 2), sc.ref("lbf11_tmp_a"), false, .{
+                    .K = H,
+                    .N = c.ix_dim,
+                    .rows = ix_rows,
+                    .x_stride = H,
+                    .y_stride = stride,
+                });
+            }
+        },
+        else => try k.denseMat(s, sc.ref("x_mixer"), d.qkv_fused, sc.ref("dsa_qkv"), sc.ref("lbf11_tmp_a"), false, .{
+            .K = H,
+            .N = stride,
+            .rows = rows,
+            .x_stride = H,
+            .y_stride = stride,
+        }),
+    }
 
     const active_len = if (sc.graph_mode and sc.graph_sparse_len > 0) sc.graph_sparse_len else (max_pos + 1);
     const sparse_active = use_sparse and (if (sc.graph_mode) (sc.graph_sparse_len > c.dsa_topk) else (active_len > c.dsa_topk));
@@ -169,19 +201,26 @@ pub fn runDsa(
         try k.dsaMqaMerge(s, sc.ref("dsa_partial"), sc.ref("dsa_y"), dsa_args);
     }
 
-    try k.denseMat(s, sc.ref("dsa_y"), d.wo, sc.ref("m_out"), sc.ref("lbf11_tmp_a"), false, .{
-        .K = q_dim,
-        .N = H,
-        .rows = rows,
-        .x_stride = q_dim,
-        .y_stride = H,
-    });
+    switch (d.wo) {
+        .exl3 => |ew| try exl3_k.Ops.dense(k, s, sc.ref("dsa_y"), ew, sc.ref("m_out"), sc.exl3Refs(), rows, q_dim, H),
+        else => try k.denseMat(s, sc.ref("dsa_y"), d.wo, sc.ref("m_out"), sc.ref("lbf11_tmp_a"), false, .{
+            .K = q_dim,
+            .N = H,
+            .rows = rows,
+            .x_stride = q_dim,
+            .y_stride = H,
+        }),
+    }
 }
 
 pub fn runDenseFfn(x: Ctx, s: Stream, df: *const weights.DenseFfn, rows: u32) !void {
     const c = x.c;
     const k = x.k;
     const sc = x.sc;
+    if (df.w1 == .exl3 and df.w2 == .exl3) {
+        try exl3_k.Ops.denseFfn(k, s, sc.ref("x_ffn"), df.w1.exl3, df.w2.exl3, sc.ref("f_out"), sc.exl3Refs(), sc.ref("dense_act"), rows, c.clamp_scale);
+        return;
+    }
     try k.denseMat(s, sc.ref("x_ffn"), df.w1, sc.ref("dense_act"), sc.ref("lbf11_tmp_a"), false, .{
         .K = c.hidden,
         .N = c.dense_inter,
@@ -225,17 +264,21 @@ pub fn runMoeRouted(x: Ctx, s: Stream, m: *const weights.Moe, rows: u32, bi: ?u3
         try k.routeTopkAdaptive(s, sc.ref("tids"), sc.ref("tw"), rows, .{ .topk = @intCast(c.topk), .min_keep = adaptive_min_keep, .cover = adaptive_cover });
     };
 
-    if (rows == 1) {
+    if (m.exl3_moe) |*em| {
+        try exl3_k.Ops.routedMoeLocal(k, s, sc.ref("lat_in"), sc.ref("tids"), sc.ref("tw"), em, sc.exl3MoeRefs(), rows, L, c.experts, c.topk, c.clamp_scale);
+        try exl3_k.Ops.rmsNormF32ToBf16(&k.exl3, s, sc.ref("lat_sum"), m.expert_norm, sc.ref("lat_norm"), rows, L, 0, L, c.norm_eps);
+    } else if (rows == 1) {
         const up_args = kernels.XpArgs{ .K = L, .N = I, .topk = c.topk, .rows = 1, .clamp_scale = c.clamp_scale };
         const dn_args = kernels.XpArgs{ .K = I, .N = L, .topk = c.topk, .rows = 1, .clamp_scale = 0.0 };
-        try k.xpW1R1(s, sc.ref("lat_in"), Ref.fromBuf(m.table), sc.ref("tids"), sc.ref("xp_act"), up_args);
-        try k.xpW2R1(s, sc.ref("xp_act"), Ref.fromBuf(m.table), sc.ref("tids"), sc.ref("xp_out"), dn_args);
+        const tbl = Ref.fromBuf(m.table.?);
+        try k.xpW1R1(s, sc.ref("lat_in"), tbl, sc.ref("tids"), sc.ref("xp_act"), up_args);
+        try k.xpW2R1(s, sc.ref("xp_act"), tbl, sc.ref("tids"), sc.ref("xp_out"), dn_args);
         try k.xpCombineNormR1(s, sc.ref("xp_out"), sc.ref("tw"), m.expert_norm, sc.ref("lat_norm"), dn_args);
     } else {
         const pairs = rows * c.topk;
         const up_args = kernels.XpArgs{ .K = L, .N = I, .topk = c.topk, .rows = rows, .clamp_scale = c.clamp_scale };
         const dn_args = kernels.XpArgs{ .K = I, .N = L, .topk = c.topk, .rows = rows, .clamp_scale = 0.0 };
-        const tbl = Ref.fromBuf(m.table);
+        const tbl = Ref.fromBuf(m.table.?);
 
         if (sc.force_rp4_moe or rows <= 16) {
             try k.routePlan(s, sc.ref("tids"), sc.ref("slots"), sc.ref("nslots"), sc.ref("pairs"), sc.ref("where"), sc.ref("xp_tiles"), .{
@@ -296,6 +339,10 @@ pub fn runMoeShared(x: Ctx, s: Stream, m: *const weights.Moe, rows: u32) !void {
     const sc = x.sc;
     const H = c.hidden;
     const I = c.moe_inter;
+    if (m.shared_w1 == .exl3 and m.shared_w2 == .exl3) {
+        try exl3_k.Ops.denseFfn(k, s, sc.ref("x_ffn"), m.shared_w1.exl3, m.shared_w2.exl3, sc.ref("s_out"), sc.exl3Refs(), sc.ref("sh_act"), rows, c.clamp_scale);
+        return;
+    }
     try k.denseMat(s, sc.ref("x_ffn"), m.shared_w1, sc.ref("sh_act"), sc.ref("lbf11_tmp_a"), false, .{
         .K = H,
         .N = I,

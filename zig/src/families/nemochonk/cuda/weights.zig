@@ -6,6 +6,7 @@ const kernels = @import("kernels.zig");
 const shards_mod = @import("shards.zig");
 const wt = @import("weight_types.zig");
 const lbf11_mod = @import("weights_lbf11.zig");
+const exl3_load = @import("weights_exl3.zig");
 
 const Driver = cuda.Driver;
 const Stream = cuda.Stream;
@@ -257,19 +258,15 @@ fn loadWideConn(shards: *const Shards, bld: *Builder, sub: u32, kind: []const u8
     };
 }
 
-fn queueDsa(c: *const Config, prefix: []const u8, has_indexer: bool, shards: *const Shards, bld: *Builder, dst: *Dsa) !void {
+fn queueDsa(gpa: std.mem.Allocator, d: *const Driver, stream: Stream, h_stage: HostBuffer, c: *const Config, prefix: []const u8, has_indexer: bool, shards: *const Shards, bld: *Builder, has_exl3: *bool, dst: *Dsa) !void {
     var b: [160]u8 = undefined;
     const H = c.hidden;
     const q_dim = c.attn_heads * c.head_dim;
     const kv_dim = c.kv_heads * c.head_dim;
 
-    const wq = try shards.get(try fmt(&b, "{s}.attention.wq.weight", .{prefix}), .bf16, &.{ q_dim, H });
-    const wk = try shards.get(try fmt(&b, "{s}.attention.wk.weight", .{prefix}), .bf16, &.{ kv_dim, H });
-    const wv = try shards.get(try fmt(&b, "{s}.attention.wv.weight", .{prefix}), .bf16, &.{ kv_dim, H });
-    const wo = try shards.get(try fmt(&b, "{s}.attention.wo.weight", .{prefix}), .bf16, &.{ H, q_dim });
-
-    dst.* = .{ .qkv_fused = undefined, .wo = undefined, .indexer = null };
-    try bld.queueLbf11(&.{wo}, q_dim, &dst.wo);
+    dst.* = .{ .qkv_fused = undefined, .ix_wk_bf16 = null, .wo = undefined, .indexer = null };
+    const ex = try exl3_load.tryLoadDsa(gpa, d, stream, c, prefix, shards, bld.owned, h_stage, has_exl3);
+    if (ex.b) |ew| dst.wo = .{ .exl3 = ew } else try bld.queueLbf11(&.{try shards.get(try fmt(&b, "{s}.attention.wo.weight", .{prefix}), .bf16, &.{ H, q_dim })}, q_dim, &dst.wo);
     if (has_indexer) {
         const qin_w = try shards.get(try fmt(&b, "{s}.attention.indexer.q_input_norm.weight", .{prefix}), .bf16, &.{H});
         const qin_b = try shards.get(try fmt(&b, "{s}.attention.indexer.q_input_norm.bias", .{prefix}), .bf16, &.{H});
@@ -278,7 +275,16 @@ fn queueDsa(c: *const Config, prefix: []const u8, has_indexer: bool, shards: *co
         const kn_w = try shards.get(try fmt(&b, "{s}.attention.indexer.k_norm.weight", .{prefix}), .bf16, &.{c.ix_dim});
         const kn_b = try shards.get(try fmt(&b, "{s}.attention.indexer.k_norm.bias", .{prefix}), .bf16, &.{c.ix_dim});
         const wp = try shards.get(try fmt(&b, "{s}.attention.indexer.weights_proj.weight", .{prefix}), .bf16, &.{ c.ix_heads, H });
-        try bld.queueLbf11(&.{ wq, wk, wv, ix_wk }, H, &dst.qkv_fused);
+        if (ex.a) |ew| {
+            dst.qkv_fused = .{ .exl3 = ew };
+            dst.ix_wk_bf16 = .{ .bf16 = undefined };
+            try bld.queueLbf11(&.{ix_wk}, H, &dst.ix_wk_bf16.?);
+        } else {
+            const wq = try shards.get(try fmt(&b, "{s}.attention.wq.weight", .{prefix}), .bf16, &.{ q_dim, H });
+            const wk = try shards.get(try fmt(&b, "{s}.attention.wk.weight", .{prefix}), .bf16, &.{ kv_dim, H });
+            const wv = try shards.get(try fmt(&b, "{s}.attention.wv.weight", .{prefix}), .bf16, &.{ kv_dim, H });
+            try bld.queueLbf11(&.{ wq, wk, wv, ix_wk }, H, &dst.qkv_fused);
+        }
         dst.indexer = .{
             .q_input_norm_w = try bld.rawTensor(qin_w),
             .q_input_norm_b = try bld.rawTensor(qin_b),
@@ -289,12 +295,17 @@ fn queueDsa(c: *const Config, prefix: []const u8, has_indexer: bool, shards: *co
         };
         try bld.queueLbf11(&.{wqb}, H, &dst.indexer.?.wq_b);
         try bld.queueLbf11(&.{wp}, H, &dst.indexer.?.weights_proj);
+    } else if (ex.a) |ew| {
+        dst.qkv_fused = .{ .exl3 = ew };
     } else {
+        const wq = try shards.get(try fmt(&b, "{s}.attention.wq.weight", .{prefix}), .bf16, &.{ q_dim, H });
+        const wk = try shards.get(try fmt(&b, "{s}.attention.wk.weight", .{prefix}), .bf16, &.{ kv_dim, H });
+        const wv = try shards.get(try fmt(&b, "{s}.attention.wv.weight", .{prefix}), .bf16, &.{ kv_dim, H });
         try bld.queueLbf11(&.{ wq, wk, wv }, H, &dst.qkv_fused);
     }
 }
 
-fn queueMoe(gpa: std.mem.Allocator, d: *const Driver, c: *const Config, prefix: []const u8, has_wide: bool, shards: *const Shards, bld: *Builder, dst: *Moe) !void {
+fn queueMoe(gpa: std.mem.Allocator, d: *const Driver, stream: Stream, h_stage: HostBuffer, c: *const Config, prefix: []const u8, has_wide: bool, shards: *const Shards, bld: *Builder, has_exl3: *bool, dst: *Moe) !void {
     var b: [160]u8 = undefined;
     const H = c.hidden;
     const L = c.latent;
@@ -314,46 +325,7 @@ fn queueMoe(gpa: std.mem.Allocator, d: *const Driver, c: *const Config, prefix: 
     const dp = try shards.get(try fmt(&b, "{s}.routed_expert_down_proj.weight", .{prefix}), .bf16, &.{ L, H });
     const en = try bld.rawTensor(try shards.get(try fmt(&b, "{s}.routed_expert_norm.weight", .{prefix}), .bf16, &.{L}));
     const up = try shards.get(try fmt(&b, "{s}.routed_expert_up_proj.weight", .{prefix}), .bf16, &.{ H, L });
-    const sw1 = try shards.get(try fmt(&b, "{s}.shared_experts.w1.weight", .{prefix}), .bf16, &.{ I, H });
-    const sw2 = try shards.get(try fmt(&b, "{s}.shared_experts.w2.weight", .{prefix}), .bf16, &.{ H, I });
-
-    const w1p_sz: usize = @as(usize, I) * (L / 2);
-    const w1s_sz: usize = @as(usize, I) * (L / 32);
-    const w2p_sz: usize = @as(usize, L) * (I / 2);
-    const w2s_sz: usize = @as(usize, L) * (I / 32);
-    const exp_stride: usize = (w1p_sz + w1s_sz + w2p_sz + w2s_sz + 255) & ~@as(usize, 255);
-    const e_half: usize = E / 2;
-    var experts_lo = try DeviceBuffer.alloc(d, e_half * exp_stride);
-    errdefer experts_lo.free();
-    var experts_hi = try DeviceBuffer.alloc(d, (@as(usize, E) - e_half) * exp_stride);
-    errdefer experts_hi.free();
-
-    const table_sz = @as(usize, E) * @sizeOf(kernels.ExpertPtrs);
-    const table_sl = try bld.owned.allocSlice(table_sz);
-    var table = DeviceBuffer{ .d = d, .ptr = table_sl.ptr, .len = table_sz, .borrowed = true };
-    const host_rows = try gpa.alloc(kernels.ExpertPtrs, E);
-    defer gpa.free(host_rows);
-
-    for (0..E) |ei| {
-        const e: u32 = @intCast(ei);
-        const w1p = try shards.get(try fmt(&b, "{s}.experts.{d}.w1.weight", .{ prefix, e }), .u8, &.{ I, L / 2 });
-        const w1s = try shards.get(try fmt(&b, "{s}.experts.{d}.w1.weight_scale", .{ prefix, e }), .u8, &.{ I, L / 32 });
-        const w2p = try shards.get(try fmt(&b, "{s}.experts.{d}.w2.weight", .{ prefix, e }), .u8, &.{ L, I / 2 });
-        const w2s = try shards.get(try fmt(&b, "{s}.experts.{d}.w2.weight_scale", .{ prefix, e }), .u8, &.{ L, I / 32 });
-        const buf_base = if (ei < e_half) experts_lo.ptr else experts_hi.ptr;
-        const local_i = if (ei < e_half) ei else (ei - e_half);
-        const base_ptr = buf_base + local_i * exp_stride;
-        const p_w1p = base_ptr;
-        const p_w1s = p_w1p + w1p_sz;
-        const p_w2p = p_w1s + w1s_sz;
-        const p_w2s = p_w2p + w2p_sz;
-        try bld.rawInto(w1p, p_w1p, buf_base);
-        try bld.rawInto(w1s, p_w1s, buf_base);
-        try bld.rawInto(w2p, p_w2p, buf_base);
-        try bld.rawInto(w2s, p_w2s, buf_base);
-        host_rows[ei] = .{ .w1p = p_w1p, .w1s = p_w1s, .w2p = p_w2p, .w2s = p_w2s };
-    }
-    try table.upload(0, std.mem.sliceAsBytes(host_rows));
+    const ex = try exl3_load.tryLoadMoe(gpa, d, stream, c, prefix, shards, bld.owned, h_stage, has_exl3);
 
     dst.* = .{
         .shortcut_read_logit = srl,
@@ -367,19 +339,57 @@ fn queueMoe(gpa: std.mem.Allocator, d: *const Driver, c: *const Config, prefix: 
         .up_proj = undefined,
         .shared_w1 = undefined,
         .shared_w2 = undefined,
-        .table = table,
-        .experts_lo = experts_lo,
-        .experts_hi = experts_hi,
+        .exl3_moe = ex.moe,
     };
     try bld.queueLbf11(&.{ gate, dp }, H, &dst.gate_down_fused);
     try bld.queueLbf11(&.{up}, L, &dst.up_proj);
-    try bld.queueLbf11(&.{sw1}, H, &dst.shared_w1);
-    try bld.queueLbf11(&.{sw2}, I, &dst.shared_w2);
+    if (ex.sw1) |ew| dst.shared_w1 = .{ .exl3 = ew } else try bld.queueLbf11(&.{try shards.get(try fmt(&b, "{s}.shared_experts.w1.weight", .{prefix}), .bf16, &.{ I, H })}, H, &dst.shared_w1);
+    if (ex.sw2) |ew| dst.shared_w2 = .{ .exl3 = ew } else try bld.queueLbf11(&.{try shards.get(try fmt(&b, "{s}.shared_experts.w2.weight", .{prefix}), .bf16, &.{ H, I })}, I, &dst.shared_w2);
+
+    if (ex.moe == null) {
+        const w1p_sz: usize = @as(usize, I) * (L / 2);
+        const w1s_sz: usize = @as(usize, I) * (L / 32);
+        const w2p_sz: usize = @as(usize, L) * (I / 2);
+        const w2s_sz: usize = @as(usize, L) * (I / 32);
+        const exp_stride: usize = (w1p_sz + w1s_sz + w2p_sz + w2s_sz + 255) & ~@as(usize, 255);
+        const e_half: usize = E / 2;
+        var experts_lo = try DeviceBuffer.alloc(d, e_half * exp_stride);
+        errdefer experts_lo.free();
+        var experts_hi = try DeviceBuffer.alloc(d, (@as(usize, E) - e_half) * exp_stride);
+        errdefer experts_hi.free();
+
+        const table_sz = @as(usize, E) * @sizeOf(kernels.ExpertPtrs);
+        const table_sl = try bld.owned.allocSlice(table_sz);
+        var table = DeviceBuffer{ .d = d, .ptr = table_sl.ptr, .len = table_sz, .borrowed = true };
+        const host_rows = try gpa.alloc(kernels.ExpertPtrs, E);
+        defer gpa.free(host_rows);
+
+        for (0..E) |ei| {
+            const e: u32 = @intCast(ei);
+            const w1p = try shards.get(try fmt(&b, "{s}.experts.{d}.w1.weight", .{ prefix, e }), .u8, &.{ I, L / 2 });
+            const w1s = try shards.get(try fmt(&b, "{s}.experts.{d}.w1.weight_scale", .{ prefix, e }), .u8, &.{ I, L / 32 });
+            const w2p = try shards.get(try fmt(&b, "{s}.experts.{d}.w2.weight", .{ prefix, e }), .u8, &.{ L, I / 2 });
+            const w2s = try shards.get(try fmt(&b, "{s}.experts.{d}.w2.weight_scale", .{ prefix, e }), .u8, &.{ L, I / 32 });
+            const buf_base = if (ei < e_half) experts_lo.ptr else experts_hi.ptr;
+            const local_i = if (ei < e_half) ei else (ei - e_half);
+            const base_ptr = buf_base + local_i * exp_stride;
+            try bld.rawInto(w1p, base_ptr, buf_base);
+            try bld.rawInto(w1s, base_ptr + w1p_sz, buf_base);
+            try bld.rawInto(w2p, base_ptr + w1p_sz + w1s_sz, buf_base);
+            try bld.rawInto(w2s, base_ptr + w1p_sz + w1s_sz + w2p_sz, buf_base);
+            host_rows[ei] = .{ .w1p = base_ptr, .w1s = base_ptr + w1p_sz, .w2p = base_ptr + w1p_sz + w1s_sz, .w2s = base_ptr + w1p_sz + w1s_sz + w2p_sz };
+        }
+        try table.upload(0, std.mem.sliceAsBytes(host_rows));
+        dst.table = table;
+        dst.experts_lo = experts_lo;
+        dst.experts_hi = experts_hi;
+    }
 }
 
 pub const Model = struct {
     gpa: std.mem.Allocator,
     c: Config,
+    has_exl3: bool = false,
     blocks: []Block,
     ready: usize = 0,
     head: Head = undefined,
@@ -398,6 +408,10 @@ pub const Model = struct {
 
         var bld = Builder{ .gpa = gpa, .d = d, .owned = &m.owned };
         defer bld.deinit();
+        var h_stage = try HostBuffer.alloc(d, 64 * 1024 * 1024);
+        defer h_stage.free();
+        const cpu_stage = try gpa.alloc(u8, 64 * 1024 * 1024);
+        defer gpa.free(cpu_stage);
 
         const H = c.hidden;
         var b: [160]u8 = undefined;
@@ -424,15 +438,12 @@ pub const Model = struct {
                     const kd = c.gdpKDim();
                     const vd = c.gdpVDim();
                     const od = c.gdpOutDim();
-                    const wq = try shards.get(try fmt(&b, "layers.{d}.attention.wq.weight", .{ms}), .bf16, &.{ qd, H });
-                    const wk = try shards.get(try fmt(&b, "layers.{d}.attention.wk.weight", .{ms}), .bf16, &.{ kd, H });
-                    const wv = try shards.get(try fmt(&b, "layers.{d}.attention.wv.weight", .{ms}), .bf16, &.{ vd, H });
-                    const wg = try shards.get(try fmt(&b, "layers.{d}.attention.wo_gate.weight", .{ms}), .bf16, &.{ od, H });
                     const wd = try shards.get(try fmt(&b, "layers.{d}.attention.w_decay.weight", .{ms}), .bf16, &.{ c.gdp_heads, H });
                     const wb = try shards.get(try fmt(&b, "layers.{d}.attention.w_beta.weight", .{ms}), .bf16, &.{ c.gdp_heads * c.gdp_householder, H });
-                    const wo = try shards.get(try fmt(&b, "layers.{d}.attention.wo.weight", .{ms}), .bf16, &.{ H, od });
+                    const ex = try exl3_load.tryLoadGdp(gpa, d, stream, &c, ms, shards, bld.owned, h_stage, &m.has_exl3);
                     blk.mixer.gdp = .{
                         .qkvg_fused = undefined,
+                        .db_bf16 = null,
                         .wo = undefined,
                         .conv_q = try bld.rawTensor(try shards.get(try fmt(&b, "layers.{d}.attention.q_conv1d.weight", .{ms}), .bf16, &.{ qd, c.gdp_conv })),
                         .conv_k = try bld.rawTensor(try shards.get(try fmt(&b, "layers.{d}.attention.k_conv1d.weight", .{ms}), .bf16, &.{ kd, c.gdp_conv })),
@@ -441,10 +452,20 @@ pub const Model = struct {
                         .dt_bias = try bld.rawTensor(try shards.get(try fmt(&b, "layers.{d}.attention.decay.dt_bias", .{ms}), .bf16, &.{c.gdp_heads})),
                         .o_norm = try bld.rawTensor(try shards.get(try fmt(&b, "layers.{d}.attention.o_norm.weight", .{ms}), .bf16, &.{od})),
                     };
-                    try bld.queueLbf11(&.{ wq, wk, wv, wg, wd, wb }, H, &blk.mixer.gdp.qkvg_fused);
-                    try bld.queueLbf11(&.{wo}, od, &blk.mixer.gdp.wo);
+                    if (ex.a) |ew| {
+                        blk.mixer.gdp.qkvg_fused = .{ .exl3 = ew };
+                        blk.mixer.gdp.db_bf16 = .{ .bf16 = undefined };
+                        try bld.queueLbf11(&.{ wd, wb }, H, &blk.mixer.gdp.db_bf16.?);
+                    } else {
+                        const wq = try shards.get(try fmt(&b, "layers.{d}.attention.wq.weight", .{ms}), .bf16, &.{ qd, H });
+                        const wk = try shards.get(try fmt(&b, "layers.{d}.attention.wk.weight", .{ms}), .bf16, &.{ kd, H });
+                        const wv = try shards.get(try fmt(&b, "layers.{d}.attention.wv.weight", .{ms}), .bf16, &.{ vd, H });
+                        const wg = try shards.get(try fmt(&b, "layers.{d}.attention.wo_gate.weight", .{ms}), .bf16, &.{ od, H });
+                        try bld.queueLbf11(&.{ wq, wk, wv, wg, wd, wb }, H, &blk.mixer.gdp.qkvg_fused);
+                    }
+                    if (ex.b) |ew| blk.mixer.gdp.wo = .{ .exl3 = ew } else try bld.queueLbf11(&.{try shards.get(try fmt(&b, "layers.{d}.attention.wo.weight", .{ms}), .bf16, &.{ H, od })}, od, &blk.mixer.gdp.wo);
                 },
-                .dsa => try queueDsa(&c, try fmt(&b, "layers.{d}", .{ms}), spec.has_indexer, shards, &bld, &blk.mixer.dsa),
+                .dsa => try queueDsa(gpa, d, stream, h_stage, &c, try fmt(&b, "layers.{d}", .{ms}), spec.has_indexer, shards, &bld, &m.has_exl3, &blk.mixer.dsa),
             }
             switch (spec.ffn) {
                 .none => {},
@@ -452,16 +473,15 @@ pub const Model = struct {
                     const fs = spec.ffn_sub;
                     blk.ffn_norm = try bld.rawTensor(try shards.get(try fmt(&b, "layers.{d}.ffn_norm.weight", .{fs}), .bf16, &.{H}));
                     blk.ffn_conn = try loadWideConn(shards, &bld, fs, "ffn", c.max_forget);
-                    const w1 = try shards.get(try fmt(&b, "layers.{d}.ffn.ffn.w1.weight", .{fs}), .bf16, &.{ c.dense_inter, H });
-                    const w2 = try shards.get(try fmt(&b, "layers.{d}.ffn.ffn.w2.weight", .{fs}), .bf16, &.{ H, c.dense_inter });
-                    try bld.queueLbf11(&.{w1}, H, &blk.ffn.dense.w1);
-                    try bld.queueLbf11(&.{w2}, c.dense_inter, &blk.ffn.dense.w2);
+                    const ex = try exl3_load.tryLoadDenseFfn(gpa, d, stream, &c, fs, shards, bld.owned, h_stage, &m.has_exl3);
+                    if (ex.a) |ew| blk.ffn.dense.w1 = .{ .exl3 = ew } else try bld.queueLbf11(&.{try shards.get(try fmt(&b, "layers.{d}.ffn.ffn.w1.weight", .{fs}), .bf16, &.{ c.dense_inter, H })}, H, &blk.ffn.dense.w1);
+                    if (ex.b) |ew| blk.ffn.dense.w2 = .{ .exl3 = ew } else try bld.queueLbf11(&.{try shards.get(try fmt(&b, "layers.{d}.ffn.ffn.w2.weight", .{fs}), .bf16, &.{ H, c.dense_inter })}, c.dense_inter, &blk.ffn.dense.w2);
                 },
                 .moe => {
                     const fs = spec.ffn_sub;
                     blk.ffn_norm = try bld.rawTensor(try shards.get(try fmt(&b, "layers.{d}.ffn_norm.weight", .{fs}), .bf16, &.{H}));
                     blk.ffn_conn = try loadWideConn(shards, &bld, fs, "ffn", c.max_forget);
-                    try queueMoe(gpa, d, &c, try fmt(&b, "layers.{d}", .{fs}), true, shards, &bld, &blk.ffn.moe);
+                    try queueMoe(gpa, d, stream, h_stage, &c, try fmt(&b, "layers.{d}", .{fs}), true, shards, &bld, &m.has_exl3, &blk.ffn.moe);
                 },
             }
             m.ready += 1;
@@ -514,14 +534,10 @@ pub const Model = struct {
             };
             const ml = try shards.get("mtp_linear.weight", .bf16, &.{ H, 2 * H });
             try bld.queueLbf11(&.{ml}, 2 * H, &m.mtp.?.linear);
-            try queueDsa(&c, "mtp_layers.0", true, shards, &bld, &m.mtp.?.dsa);
-            try queueMoe(gpa, d, &c, "mtp_layers.0", false, shards, &bld, &m.mtp.?.moe);
+            try queueDsa(gpa, d, stream, h_stage, &c, "mtp_layers.0", true, shards, &bld, &m.has_exl3, &m.mtp.?.dsa);
+            try queueMoe(gpa, d, stream, h_stage, &c, "mtp_layers.0", false, shards, &bld, &m.has_exl3, &m.mtp.?.moe);
         }
 
-        var h_stage = try HostBuffer.alloc(d, 64 * 1024 * 1024);
-        defer h_stage.free();
-        const cpu_stage = try gpa.alloc(u8, 64 * 1024 * 1024);
-        defer gpa.free(cpu_stage);
         try bld.executeRaw(shards, stream, h_stage, cpu_stage);
         try bld.executeLbf11(shards, k, stream, h_stage, cpu_stage);
 
@@ -547,13 +563,14 @@ pub const Model = struct {
         }
 
         var vram: u64 = m.owned.bytes;
-        for (m.blocks[0..m.ready]) |blk| {
-            if (blk.ffn == .moe) vram += blk.ffn.moe.experts_lo.len + blk.ffn.moe.experts_hi.len;
-        }
-        if (m.mtp) |mtp| vram += mtp.moe.experts_lo.len + mtp.moe.experts_hi.len;
+        for (m.blocks[0..m.ready]) |blk| if (blk.ffn == .moe) {
+            vram += blk.ffn.moe.expertBytes();
+        };
+        if (m.mtp) |mtp| vram += mtp.moe.expertBytes();
         m.total_vram_bytes = vram;
 
-        std.log.info("nemochonk_cuda: loaded bit-exact LBF11 dense/head + UTF8_64K + native MXFP4 into {d:.2} GiB VRAM ({d} dense slabs)", .{
+        std.log.info("nemochonk_cuda: loaded {s} weights into {d:.2} GiB VRAM ({d} dense slabs)", .{
+            if (m.has_exl3) "EXL3 + LBF11" else "LBF11 + MXFP4",
             @as(f64, @floatFromInt(vram)) / @as(f64, 1024 * 1024 * 1024),
             m.owned.bufs.items.len,
         });
@@ -561,18 +578,8 @@ pub const Model = struct {
     }
 
     pub fn deinit(m: *Model) void {
-        if (m.mtp) |*mtp| {
-            mtp.moe.table.free();
-            mtp.moe.experts_hi.free();
-            mtp.moe.experts_lo.free();
-        }
-        for (m.blocks[0..m.ready]) |*blk| {
-            if (blk.ffn == .moe) {
-                blk.ffn.moe.table.free();
-                blk.ffn.moe.experts_hi.free();
-                blk.ffn.moe.experts_lo.free();
-            }
-        }
+        if (m.mtp) |*mtp| mtp.moe.freeExperts();
+        for (m.blocks[0..m.ready]) |*blk| if (blk.ffn == .moe) blk.ffn.moe.freeExperts();
         m.owned.deinit();
         m.gpa.free(m.blocks);
     }

@@ -23,6 +23,9 @@ pub const units = [_]Unit{
     .{ .key = "lbf11_gemv", .src = "nc_lbf11_gemv.cu" },
     .{ .key = "lbf11_sk", .src = "nc_lbf11_sk.cu" },
     .{ .key = "dflash2", .src = "nc_dflash2.cu" },
+    .{ .key = "exl3_dense", .src = "nc_exl3_dense.cu" },
+    .{ .key = "exl3_moe_dec", .src = "nc_exl3_moe_dec.cu" },
+    .{ .key = "exl3_moe_prefill", .src = "nc_exl3_moe_prefill.cu" },
 };
 
 const headers = [_][]const u8{
@@ -31,6 +34,7 @@ const headers = [_][]const u8{
     "nc_gdp_common.cuh",
     "nc_experts_common.cuh",
     "nc_dense_common.cuh",
+    "nc_exl3_moe_common.cuh",
 };
 
 const common_headers = [_][]const u8{
@@ -59,6 +63,7 @@ fn compileFatbin(
     for (common_headers) |hdr| {
         run.addFileInput(b.path(b.fmt("zig/kernels/cuda/common/{s}", .{hdr})));
     }
+    run.addFileInput(b.path("zig/kernels/cuda/exl3_decode.cuh"));
     run.addDirectoryArg2(b.path("zig/kernels/cuda"), .{ .prefix = "-I" });
     run.addDirectoryArg2(b.path("zig/kernels/cuda/nemochonk"), .{ .prefix = "-I" });
     run.addArg(b.fmt("-gencode=arch=compute_{s},code=sm_{s}", .{ sm, sm }));

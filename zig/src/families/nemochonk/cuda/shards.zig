@@ -16,13 +16,16 @@ const POSIX_FADV_DONTNEED: c_int = 4;
 
 pub const DType = enum {
     bf16,
+    f16,
+    i16,
+    i32,
     f32,
     u8,
 
     pub fn size(d: DType) usize {
         return switch (d) {
-            .bf16 => 2,
-            .f32 => 4,
+            .bf16, .f16, .i16 => 2,
+            .f32, .i32 => 4,
             .u8 => 1,
         };
     }
@@ -139,6 +142,9 @@ pub const Shards = struct {
                 if (value.rank > 3) continue;
                 const dt: DType = switch (value.dtype) {
                     .bf16 => .bf16,
+                    .f16 => .f16,
+                    .i16 => .i16,
+                    .i32 => .i32,
                     .f32 => .f32,
                     .u8 => .u8,
                     else => continue,

@@ -10,8 +10,8 @@ const GiB: f64 = 1024.0 * 1024.0 * 1024.0;
 
 pub const backends: []const []const u8 = &.{"cuda"};
 pub const families: []const api.Family = &.{
-    .{ .model_type = "mistral_large5", .formats = &.{ "mxfp4", "mxfp8", "bf16" } },
-    .{ .model_type = "nemochonk", .formats = &.{ "mxfp4", "mxfp8", "bf16" } },
+    .{ .model_type = "mistral_large5", .formats = &.{ "mxfp4", "mxfp8", "bf16", "exl3" } },
+    .{ .model_type = "nemochonk", .formats = &.{ "mxfp4", "mxfp8", "bf16", "exl3" } },
 };
 pub const serves: []const []const u8 = &.{ "--context", "--parallel", "--prompt-cache-gib", "--checkpoint-slots", "--no-drafts", "--drafter" };
 
@@ -225,9 +225,11 @@ fn inner(_: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
     const boot_ms = @as(f64, @floatFromInt(std.Io.Clock.awake.now(io).nanoseconds - t0)) / 1e6;
     const df_vram: u64 = if (h.dflash2) |df| df.fixedBytes() else 0;
     const total_vram = h.model.?.total_vram_bytes + m.state.total_bytes + m.scratch.total_bytes + df_vram;
-    std.log.info("nemochonk_cuda: ready in {d:.0} ms ({d:.2} GiB VRAM, exact bf16+mxfp4, ctx={d}, mtp={}, dflash2={}, graphs={})", .{
+    const has_exl3 = h.model.?.has_exl3;
+    std.log.info("nemochonk_cuda: ready in {d:.0} ms ({d:.2} GiB VRAM, {s}, ctx={d}, mtp={}, dflash2={}, graphs={})", .{
         boot_ms,
         @as(f64, @floatFromInt(total_vram)) / GiB,
+        if (has_exl3) "EXL3+LBF11" else "exact bf16+mxfp4",
         capacity,
         use_mtp,
         use_dflash2,
@@ -241,7 +243,9 @@ fn inner(_: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
     h.clock = .{ .io = io };
     h.core = lanes.Engine.init(gpa, &h.config.?, active_backend, h.clock.clock());
 
-    const policy = if (use_dflash2)
+    const policy = if (has_exl3)
+        "Mistral 5 native CUDA SM12.1 (EXL3 4.0/3.0 bpw dense + pruned MoE + bit-exact LBF11 head + CUDA Graphs)"
+    else if (use_dflash2)
         "Mistral 5 Nano native CUDA SM12.1 (bit-exact LBF11 BF16 dense/head + exact BF16 KV + native MXFP4 experts + DFlash2 + CUDA Graphs)"
     else if (use_mtp)
         "Mistral 5 Nano native CUDA SM12.1 (bit-exact LBF11 BF16 dense/head + exact BF16 KV + native MXFP4 experts + 32K UTF-8 MTP + CUDA Graphs)"
