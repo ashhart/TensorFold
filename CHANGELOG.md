@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Myelin Hive: add Pure-Zig orchestration engine for opt-in sync, local bit-exact verification, thermal budgeting, and latest-receipt publication gating.
+
 - cuda: share the cp.async stage ring with the NVFP4 NZ5 block-32 prompt gate-up (#11139). Thanks to @jschmied.
 
 - Tooling: extend `tools/copy_scan.py` to cover `.comp`/`.glsl`/`.vert`/`.frag`/`.wgsl`/`.hlsl` shaders and pinned-revision provenance headers.
