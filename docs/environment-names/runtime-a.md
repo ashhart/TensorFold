@@ -314,7 +314,6 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_LFM3_METAL_WARM_TURNS` | release, tool, test | other |
 | `TF_LFM3_PARALLEL_REPAIR` | release, tool, test | other |
 | `TF_LILICORR_DEVICE` | release, tool, test | other |
-| `TF_LILICORR_DRAFTER` | release, tool, test | loads |
 | `TF_LILICORR_FIXTURE` | release, tool, test | loads |
 | `TF_LING_AVX2` | tool, test | other |
 | `TF_LING_SME2` | tool, test | other |
