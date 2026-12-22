@@ -35,6 +35,40 @@ pub const Chunk = struct {
         ch.live = false;
     }
 
+    /// The same chunk owning its buffers: Metal 3 hands them out autoreleased, so a record kept past it retains.
+    pub fn keep(ch: *const Chunk) Chunk {
+        var held = ch.*;
+        for (held.cbs[0..held.n]) |*cb| cb.* = cb.retain();
+        return held;
+    }
+
+    /// Lets go the buffers `keep` retained, once they are waited out (never one still running).
+    pub fn drop(ch: *Chunk) void {
+        for (ch.cbs[0..ch.n]) |cb| cb.release();
+        ch.n = 0;
+    }
+
+    /// Waits out the record `sets[i]` holds, then lets it go (a failed buffer releases its `keep`ed refs too).
+    pub fn settle(sets: *[2]?Chunk, i: usize) !void {
+        var saved = sets[i] orelse return;
+        sets[i] = null;
+        defer saved.drop();
+        try saved.wait();
+    }
+
+    /// Every saved record waited out and let go (an encode that failed leaves what it had running).
+    pub fn settleAll(sets: *[2]?Chunk) void {
+        for (0..sets.len) |i| settle(sets, i) catch |err| std.log.debug("dsv41 prompt: set {d}'s saved chunk failed ({t})", .{ i, err });
+    }
+
+    /// Every saved record let go without a wait: only for a prompt that is closing (its queue drained) or restarting.
+    pub fn releaseAll(sets: *[2]?Chunk) void {
+        for (sets) |*saved| {
+            if (saved.*) |*ch| ch.drop();
+            saved.* = null;
+        }
+    }
+
     /// Waits out every committed buffer, banks its seconds, and frees the set for reuse.
     pub fn flush(ch: *Chunk) !void {
         if (ch.n == 0) return;

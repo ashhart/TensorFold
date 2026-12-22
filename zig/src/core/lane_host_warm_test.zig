@@ -1,6 +1,7 @@
 //! A background warm pass and the real request that arrives while it runs, through LaneHost.
 test {
     _ = @import("lane_host_warm_handoff_test.zig");
+    _ = @import("lane_host_cache_info_test.zig");
 }
 const std = @import("std");
 const lanes = @import("lanes");
@@ -438,14 +439,37 @@ test "a kept warm end supersedes its history at either lookahead and regeneratio
     }
 }
 
-test "a host advertises warm turns only beside a kept-state store" {
+test "a host advertises warm turns only beside a kept-state store that runs them" {
     var host: LaneHost = undefined;
     host.info_ = .{};
     host.advertiseCache(null);
     try std.testing.expect(!host.info_.prompt_cache and !host.info_.warm_turns);
+    // Cache availability gates the cut without destroying the family's policy.
+    try std.testing.expect(!host.info_.effectiveRewindCuts());
+    try std.testing.expect(host.info_.rewind_cuts == .enabled);
+    // a store resumes: the cut it resumes at is rendered; a store that warms nothing runs no warm pass
+    host.info_ = .{};
+    var quiet: prompt_cache.Store = undefined;
+    quiet.rules = .{};
+    host.advertiseCache(&quiet);
+    try std.testing.expect(host.info_.prompt_cache and !host.info_.warm_turns);
+    try std.testing.expect(host.info_.rewind_cuts == .enabled);
+    host.info_ = .{};
     var store: prompt_cache.Store = undefined;
+    store.rules = .{ .warm = .on };
     host.advertiseCache(&store);
     try std.testing.expect(host.info_.prompt_cache and host.info_.warm_turns);
+    try std.testing.expect(host.info_.rewind_cuts == .enabled);
+    // a family that clears the flag while building its store is not overruled by the advertisement
+    host.info_ = .{ .rewind_cuts = .disabled };
+    host.advertiseCache(&store);
+    try std.testing.expect(host.info_.rewind_cuts == .disabled);
+}
+
+test "rewind policy defaults on and a family may opt out" {
+    try std.testing.expect(@as(api.Info, .{}).rewind_cuts == .enabled); // every family before this flag keeps its marks
+    try std.testing.expect((api.Info{ .prompt_cache = true }).rewind_cuts == .enabled); // a store is the state a cut resumes from
+    try std.testing.expect((api.Info{ .prompt_cache = true, .rewind_cuts = .disabled }).rewind_cuts == .disabled); // one that clears it
 }
 
 /// At a filling request's first chunk a reply's warm pass is sent, as another client's reply ends; its chunks counted.

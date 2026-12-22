@@ -98,6 +98,11 @@ pub fn forwardRows(c: *const host.config.Config) u32 {
     return if (c.format == .exl3) @min(pipelines.max_rows, exl3_forward_rows) else pipelines.max_rows;
 }
 
+/// Whether `serve` advertises kept states: an EXL3 pack keeps them but runs no speculative warm pass, nor its cut.
+pub fn keptStates(c: *const host.config.Config, on: bool) bool {
+    return on and c.format != .exl3;
+}
+
 pub const Metal = struct {
     a: Allocator,
     parts: Parts,
@@ -184,7 +189,8 @@ pub const Metal = struct {
             .calib = knobs(),
             .steps = m.opt.steps,
             .decode_share = m.opt.decode_share,
-            .prompt_cache = m.t.cache.on(),
+            .prompt_cache = keptStates(m.parts.env.c, m.t.cache.on()),
+            .rewind_cuts = if (keptStates(m.parts.env.c, m.t.cache.on())) .enabled else .disabled,
         };
     }
 
@@ -334,4 +340,19 @@ test "memory peak: high-water mark climbs, a reset restarts at the live value" {
     try std.testing.expectEqual(@as(u64, 120), peak);
     try std.testing.expectEqual(@as(u64, 120), updatePeak(&peak, 90, false));
     try std.testing.expectEqual(@as(u64, 300), updatePeak(&peak, 300, false));
+}
+
+test "dsv41 metal serve: an EXL3 pack keeps its store but advertises no speculative warm pass" {
+    var c: host.config.Config = .{};
+    c.format = .exl3;
+    // the store keeps a state for a resume; the warm pass and the cut it marks are not advertised
+    try std.testing.expect(!keptStates(&c, true));
+    try std.testing.expect(!keptStates(&c, false));
+    c.format = .release_fp8;
+    try std.testing.expect(keptStates(&c, true));
+    try std.testing.expect(!keptStates(&c, false));
+    // the gate is the advertisement alone: the decode window the pack verifies is not it
+    try std.testing.expectEqual(@as(u32, 16), forwardRows(&c));
+    c.format = .exl3;
+    try std.testing.expectEqual(@as(u32, 8), forwardRows(&c));
 }
