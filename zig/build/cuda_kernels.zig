@@ -205,6 +205,7 @@ pub const kernels = [_]Kernel{
     .{ .name = "window_attention", .flags = &.{"-O3"}, .min_sm = 80 }, // ours: sliding-window attention (cuda/window_attention.zig)
     .{ .name = "window_rows", .flags = &.{"-O3"}, .min_sm = 80 }, // ours: window attention at head dims 256 and 512 (cuda/window_attention.zig)
     .{ .name = "window_pages", .flags = &.{"-O3"}, .min_sm = 80 }, // ours: window_rows.cuh over paged caches (Dory, Gemma 4, Spark)
+    .{ .name = "window_vonly", .flags = &.{"-O3"}, .min_sm = 80 }, // ours: Gemma 4 31B V-only global pages
     .{ .name = "moe_glue", .flags = &.{"-O3"}, .min_sm = 80 }, // ours: sigmoid top-k and the weighted combine (cuda/moe_glue.zig)
     .{ .name = "mla", .flags = &.{"-O3"}, .min_sm = 80 }, // ours: MLA, 64 roped columns and 128-wide heads, on GLM's chunk bodies
     .{ .name = "dense_rows", .flags = &.{"-O3"} }, // ours: bf16 rows times weight rows into fp32 (cuda/dense_rows.zig)

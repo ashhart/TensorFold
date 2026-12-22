@@ -25,6 +25,7 @@ pub const cuda_after = @import("registry_media.zig").cuda ++
     @import("flashnext_tile_records.zig").cuda ++
     @import("flashnext_dflash2_cuda_records.zig").cuda ++
     @import("window_rows_records.zig").cuda ++
+    @import("window_vonly_records.zig").cuda ++
     @import("modelopt_lane_records.zig").cuda ++
     @import("nvfp4_fact_records.zig").cuda ++
     @import("nvfp4_thor_records.zig").records ++

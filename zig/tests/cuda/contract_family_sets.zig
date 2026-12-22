@@ -87,6 +87,7 @@ pub const Sets = struct {
     exl3_mul1_rot: *@import("contract_exl3_mul1_rot.zig").Set,
     exl3_mul1_prompt: *@import("contract_exl3_mul1_prompt.zig").Set,
     ling: *@import("contract_ling.zig").Set,
+    vonly: *@import("contract_window_vonly.zig").Set,
 
     pub fn init(gpu: check.Gpu, s: cuda.Stream, controls: cuda.Module, a: std.mem.Allocator, list: *std.ArrayList(g.Kernel), affine4: *cuda.qlinear.Affine4Kernels, cap: u32) !Sets {
         const bf16_experts = try @import("contract_experts_bf16.zig").Set.init(gpu, s, a, list);
@@ -275,8 +276,14 @@ pub const Sets = struct {
         errdefer exl3_mul1_k8.deinit();
         const exl3_mul1_prompt = try @import("contract_exl3_mul1_prompt.zig").Set.init(gpu, s, a, list);
         errdefer exl3_mul1_prompt.deinit();
-        const ling = try @import("contract_ling.zig").Set.init(gpu, s, a, list);
-        errdefer ling.deinit();
+        const ling, const vonly = try initPair(
+            @import("contract_ling.zig").Set,
+            @import("contract_window_vonly.zig").Set,
+            gpu,
+            s,
+            a,
+            list,
+        );
         return .{
             .gpa = gpu.gpa,
             .bf16_experts = bf16_experts,
@@ -322,6 +329,7 @@ pub const Sets = struct {
             .clef = clef,
             .repetition = repetition,
             .idol = idol,
+            .vonly = vonly,
             .muse = muse,
             .a = a,
             .idol_decoder = idol_decoder,
@@ -387,6 +395,7 @@ pub const Sets = struct {
         sets.glm_moe.deinit();
         sets.idol_decoder.deinit();
         sets.idol.deinit();
+        sets.vonly.deinit();
         sets.ripple_draft.deinit();
         sets.ripple.deinit();
         if (sets.clef) |set| set.deinit();
