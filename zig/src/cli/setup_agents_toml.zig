@@ -1,6 +1,7 @@
 //! Ownership-preserving Codex `config.toml` merger, uninstaller, and strict checker.
 const std = @import("std");
 const st = @import("setup_agents_state.zig");
+const bench_args = @import("bench_args.zig");
 const tp = @import("setup_agents_toml_parse.zig");
 const Allocator = std.mem.Allocator;
 
@@ -291,7 +292,7 @@ pub fn checkCodexToml(a: Allocator, existing: ?[]const u8, spec: st.CheckSpec) !
     const url_kv = tp.findKey(tb.entries.items, "base_url") orelse
         return .{ .configured = false, .detail = "missing provider base_url" };
     const got_url = url_kv.str_val orelse return .{ .configured = false, .detail = "invalid provider base_url" };
-    if (!st.isValidHttpUrl(got_url)) return .{ .configured = false, .detail = "invalid provider base_url" };
+    if (!bench_args.isValidHttpUrl(got_url)) return .{ .configured = false, .detail = "invalid provider base_url" };
     const want_url = try std.fmt.allocPrint(a, "{s}/v1", .{spec.url});
     if (spec.url_explicit and !std.mem.eql(u8, got_url, want_url)) {
         return .{ .configured = false, .detail = "base_url does not match --url" };
