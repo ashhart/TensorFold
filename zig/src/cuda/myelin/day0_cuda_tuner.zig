@@ -8,6 +8,7 @@ const sandbox = @import("sandbox.zig");
 const cg = @import("day0_cuda_codegen.zig");
 const ver = @import("day0_cuda_verify.zig");
 const cache_mod = @import("day0_cuda_cache.zig");
+const inst = @import("day0_cuda_install.zig");
 const Allocator = std.mem.Allocator;
 
 pub const max_targets = 64;
@@ -69,6 +70,15 @@ const TargetSlot = struct {
     calls: u64 = 0,
     sweep_done: bool = false,
 
+    /// Mirrors evaluateTarget's journal push so an install's undo restores the prior launch spec too.
+    fn pushSpecJournal(t: *TargetSlot) void {
+        const j_idx = if (t.slot.journal_len == sandbox.max_journal_depth) blk: {
+            for (0..sandbox.max_journal_depth - 1) |i| t.spec_journal[i] = t.spec_journal[i + 1];
+            break :blk sandbox.max_journal_depth - 1;
+        } else t.slot.journal_len;
+        t.spec_journal[j_idx] = t.active_spec;
+    }
+
     fn hasTested(self: *const TargetSlot, g: cg.CudaGenome) bool {
         for (self.tested[0..self.tested_len]) |t| if (t.eql(g)) return true;
         return false;
@@ -98,6 +108,7 @@ pub const Day0CudaTuner = struct {
     rng: u64 = 0x517cc1b727220a95,
     last_infer_ns: i64 = 0,
     last_mutate_ns: i64 = 0,
+    slot_mutex: std.Io.Mutex = .init,
     total_evals: u64 = 0,
     total_promotions: u64 = 0,
     total_rejects: u64 = 0,
@@ -292,13 +303,10 @@ pub const Day0CudaTuner = struct {
             return .{ .target_idx = slot_idx, .key = t.key, .origin = sug.origin, .genome = sug.genome, .promoted = false, .eval = eval };
         }
 
-        const j_idx = if (t.slot.journal_len == sandbox.max_journal_depth) blk: {
-            for (0..sandbox.max_journal_depth - 1) |i| t.spec_journal[i] = t.spec_journal[i + 1];
-            break :blk sandbox.max_journal_depth - 1;
-        } else t.slot.journal_len;
-        t.spec_journal[j_idx] = t.active_spec;
+        self.slot_mutex.lockUncancelable(self.io);
+        TargetSlot.pushSpecJournal(t);
 
-        t.slot.commitVerified(self.gpa, compiled.mod, compiled.func, compiled.launch.base, compiled.source, compiled.sha256, eval);
+        t.slot.commitVerified(self.gpa, compiled.mod, compiled.func, compiled.launch.base, compiled.source, compiled.sha256, eval, .{});
         t.active_spec = compiled.launch;
         t.best_genome = compiled.genome;
         t.best_us = eval.candidate_us;
@@ -307,6 +315,7 @@ pub const Day0CudaTuner = struct {
         self.total_promotions += 1;
         if (sug.origin == .cache) self.cache_hits += 1;
         if (sug.origin == .transfer) self.transfer_hits += 1;
+        self.slot_mutex.unlock(self.io);
 
         if (self.cache_enabled) {
             const changed = self.cache.upsert(.{
@@ -328,6 +337,8 @@ pub const Day0CudaTuner = struct {
 
     /// Instant <1ms rollback of the active kernel slot without recompiling.
     pub fn undo(self: *Day0CudaTuner, slot_idx: usize) bool {
+        self.slot_mutex.lockUncancelable(self.io);
+        defer self.slot_mutex.unlock(self.io);
         if (slot_idx >= self.target_count or !self.targets[slot_idx].active) return false;
         var t = &self.targets[slot_idx];
         if (!t.slot.undo(self.gpa)) return false;
@@ -337,9 +348,169 @@ pub const Day0CudaTuner = struct {
         return true;
     }
 
-    pub fn renderPckgJson(self: *const Day0CudaTuner, a: Allocator, slot_idx: usize) ![]u8 {
-        if (slot_idx >= self.target_count or !self.targets[slot_idx].active) return error.InvalidSlot;
-        return sandbox.renderCudaPckgJson(a, self.chip_name, self.sm, self.arch_name, &self.targets[slot_idx].slot);
+    /// POST /v1/myelin/install on `slot_idx`: NVRTC compile, 0-ULP verify, A-B-B-A bench, hot-swap.
+    pub fn installCustom(
+        self: *Day0CudaTuner,
+        slot_idx: usize,
+        source: []const u8,
+        label: []const u8,
+        force: bool,
+        tx_id: u64,
+        d: *const Driver,
+        nv: *const nvrtc.Nvrtc,
+        stream: Stream,
+        bases: ver.BaselineSet,
+        reps: usize,
+    ) inst.InstallResult {
+        const t0 = std.Io.Clock.awake.now(self.io).toNanoseconds();
+        var res: inst.InstallResult = .{ .open_id = @intCast(slot_idx + 1) };
+        if (slot_idx >= self.target_count or !self.targets[slot_idx].active) {
+            res.outcome = .not_found;
+            res.setLog("open_id not found");
+            return res;
+        }
+        var t = &self.targets[slot_idx];
+        res.setTarget(t.name_buf[0..t.name_len]);
+        res.setLabel(label);
+        self.total_evals += 1;
+
+        const c0 = std.Io.Clock.awake.now(self.io).toNanoseconds();
+        var loaded = sandbox.compileAndLoadCuda(self.gpa, d, nv, self.sm, t.slot.entry, source, self.max_smem_optin, &res.log_buf, &res.log_len) catch |e| {
+            res.outcome = switch (e) {
+                error.ValidationFailed, error.InvalidLaunchSpec => .validation_error,
+                error.OutOfMemory => .gpu_error,
+                else => .compile_error,
+            };
+            res.compile_ms = elapsedMs(self.io, c0);
+            res.total_ms = elapsedMs(self.io, t0);
+            if (res.log_len == 0) res.setLog(@errorName(e));
+            self.total_rejects += 1;
+            return res;
+        };
+        res.compile_ms = elapsedMs(self.io, c0);
+        var committed = false;
+        defer if (!committed) loaded.mod.unload();
+
+        const day0_spec = cg.parseDay0LaunchSpec(source);
+        const eval = ver.verifyOpenCandidate(self.gpa, d, stream, bases, t.key, loaded.func, day0_spec, reps) catch |e| {
+            res.outcome = if (e == error.MissingBaseline) .not_found else .gpu_error;
+            res.total_ms = elapsedMs(self.io, t0);
+            res.setLog(if (e == error.MissingBaseline) "no baseline kernel for this open target" else "GPU faulted during 0-ULP verification; live kernel untouched");
+            self.total_rejects += 1;
+            return res;
+        };
+        res.passed_exact = eval.passed_exact;
+        res.bit_exact = eval.bit_exact;
+        res.max_abs_err = eval.max_abs_err;
+        res.baseline_us = eval.baseline_us;
+        res.candidate_us = eval.candidate_us;
+        res.gain_pct = eval.gain_pct;
+        res.smem_bytes = eval.smem_bytes;
+        res.max_threads = loaded.max_threads;
+        res.code_sha256 = sandbox.sha256Hex(source);
+        res.journal_depth = @intCast(t.slot.journal_len);
+        res.outcome = inst.installOutcome(eval.passed_exact and eval.bit_exact, eval.gain_pct, force);
+        switch (res.outcome) {
+            .installed => {},
+            .exactness_failed => {
+                res.ok = false;
+                res.total_ms = elapsedMs(self.io, t0);
+                res.setLog("0-ULP GPU memcmp failed; live kernel untouched");
+                self.total_rejects += 1;
+                return res;
+            },
+            .slower_than_incumbent => {
+                res.ok = true;
+                res.total_ms = elapsedMs(self.io, t0);
+                res.setLog("0-ULP exact open kernel did not beat incumbent");
+                self.total_rejects += 1;
+                return res;
+            },
+            else => unreachable,
+        }
+
+        const owned_src = self.gpa.dupe(u8, source) catch {
+            res.outcome = .gpu_error;
+            res.total_ms = elapsedMs(self.io, t0);
+            res.setLog("scratch allocation failed");
+            return res;
+        };
+        self.slot_mutex.lockUncancelable(self.io);
+        TargetSlot.pushSpecJournal(t);
+        t.slot.commitVerified(self.gpa, loaded.mod, loaded.func, loaded.launch, owned_src, res.code_sha256, eval, .{ .custom = true, .label = label, .tx_id = tx_id });
+        committed = true;
+        t.active_spec = day0_spec;
+        t.best_us = eval.candidate_us;
+        t.gain_pct = eval.gain_pct;
+        t.promotions += 1;
+        self.total_promotions += 1;
+        res.journal_depth = @intCast(t.slot.journal_len);
+        self.slot_mutex.unlock(self.io);
+
+        res.ok = true;
+        res.installed = true;
+        res.total_ms = elapsedMs(self.io, t0);
+        return res;
+    }
+
+    /// GET /v1/myelin/check?open_id=N snapshot under slot_mutex (server thread safe).
+    pub fn checkOpen(self: *Day0CudaTuner, open_id: u32) ?inst.CheckResult {
+        if (open_id == 0) return null;
+        self.slot_mutex.lockUncancelable(self.io);
+        defer self.slot_mutex.unlock(self.io);
+        const idx = open_id - 1;
+        if (idx >= self.target_count) return null;
+        const t = &self.targets[idx];
+        if (!t.active) return null;
+        var res: inst.CheckResult = .{
+            .found = true,
+            .open_id = open_id,
+            .custom = t.slot.custom,
+            .evolved = t.slot.active_func != null,
+            .witness_calls = t.slot.witness_calls.load(.monotonic),
+            .calls = t.calls,
+            .journal_depth = @intCast(t.slot.journal_len),
+            .baseline_us = t.slot.baseline_us,
+            .active_us = t.slot.active_us,
+            .gain_pct = t.slot.gain_pct,
+            .smem_bytes = t.slot.active_launch.smem_bytes,
+            .tx_id = t.slot.tx_id,
+        };
+        const n = @min(res.target_buf.len, t.name_len);
+        @memcpy(res.target_buf[0..n], t.name_buf[0..n]);
+        res.target_len = @intCast(n);
+        const lbl = t.slot.label();
+        const dl = @min(res.dna_buf.len, lbl.len);
+        @memcpy(res.dna_buf[0..dl], lbl[0..dl]);
+        res.dna_len = @intCast(dl);
+        res.code_sha256 = t.slot.active_sha256;
+        return res;
+    }
+
+    /// GET /v1/myelin/source?open_id=N under slot_mutex (server thread safe).
+    pub fn openSourceJson(self: *Day0CudaTuner, a: Allocator, open_id: u32) !?[]u8 {
+        if (open_id == 0) return null;
+        self.slot_mutex.lockUncancelable(self.io);
+        defer self.slot_mutex.unlock(self.io);
+        const idx = open_id - 1;
+        if (idx >= self.target_count) return null;
+        const t = &self.targets[idx];
+        if (!t.active) return null;
+        const json = try inst.renderOpenSourceJson(a, open_id, t.key, &t.slot, t.calls);
+        return json;
+    }
+
+    pub fn renderPckgJson(self: *Day0CudaTuner, a: Allocator, open_id: u32) ![]u8 {
+        if (open_id == 0) return error.InvalidSlot;
+        self.slot_mutex.lockUncancelable(self.io);
+        defer self.slot_mutex.unlock(self.io);
+        const idx = open_id - 1;
+        if (idx >= self.target_count or !self.targets[idx].active) return error.InvalidSlot;
+        return sandbox.renderCudaPckgJson(a, self.chip_name, self.sm, self.arch_name, &self.targets[idx].slot);
+    }
+
+    fn elapsedMs(io: std.Io, t0: i96) f64 {
+        return @as(f64, @floatFromInt(@max(0, std.Io.Clock.awake.now(io).toNanoseconds() - t0))) / 1e6;
     }
 
     fn writeJsonStr(o: anytype, s: []const u8) !void {
@@ -356,7 +527,9 @@ pub const Day0CudaTuner = struct {
         try o.writeByte('"');
     }
 
-    pub fn renderStatusJson(self: *const Day0CudaTuner, a: Allocator) ![]u8 {
+    pub fn renderStatusJson(self: *Day0CudaTuner, a: Allocator) ![]u8 {
+        self.slot_mutex.lockUncancelable(self.io);
+        defer self.slot_mutex.unlock(self.io);
         var w: std.Io.Writer.Allocating = .init(a);
         errdefer w.deinit();
         const o = &w.writer;
@@ -370,15 +543,18 @@ pub const Day0CudaTuner = struct {
         );
         for (self.targets[0..self.target_count], 0..) |*t, i| {
             if (i > 0) try o.writeByte(',');
-            try o.writeAll("{\"name\":");
+            try o.print("{{\"open_id\":{d},\"name\":", .{i + 1});
             try writeJsonStr(o, t.name_buf[0..t.name_len]);
+            try o.writeAll(",\"label\":");
+            try writeJsonStr(o, t.slot.label());
             try o.print(
-                ",\"kind\":\"{s}\",\"k\":{d},\"n\":{d},\"active\":{},\"base_us\":{d:.2},\"best_us\":{d:.2},\"gain_pct\":{d:.2},\"calls\":{d},\"witness_calls\":{d}}}",
+                ",\"kind\":\"{s}\",\"k\":{d},\"n\":{d},\"active\":{},\"custom\":{},\"base_us\":{d:.2},\"best_us\":{d:.2},\"gain_pct\":{d:.2},\"calls\":{d},\"witness_calls\":{d}}}",
                 .{
                     t.key.kind.name(),
                     t.key.k,
                     t.key.n,
                     t.slot.active_func != null,
+                    t.slot.custom,
                     t.base_us,
                     t.best_us,
                     t.gain_pct,

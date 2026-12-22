@@ -4,13 +4,14 @@ const cuda = @import("cuda");
 const api = @import("engine_api");
 const lanes = @import("lanes");
 const family_memory = @import("cuda_family_memory.zig");
+const cuda_myelin = @import("day0_cuda_myelin.zig");
 const my = cuda.myelin;
 const be = lanes.backend;
 const Allocator = std.mem.Allocator;
 
 threadlocal var day0_bound: ?*const cuda.Context = null;
 
-fn nowNs(io: std.Io) i64 {
+pub fn nowNs(io: std.Io) i64 {
     return @intCast(std.Io.Clock.awake.now(io).nanoseconds);
 }
 
@@ -35,7 +36,7 @@ pub fn flagRefusal(o: api.Open) ?[]const u8 {
     return null;
 }
 
-const Host = struct {
+pub const Host = struct {
     gpa: Allocator,
     io: std.Io,
     driver: cuda.Driver,
@@ -56,12 +57,13 @@ const Host = struct {
     startup: []u8,
     continuous: bool = true,
     baseline_only: bool = false,
+    install_tx: my.day0_install.PendingTx = .{},
 
     fn of(p: *anyopaque) *Host {
         return @ptrCast(@alignCast(p));
     }
 
-    fn bind(h: *Host) void {
+    pub fn bind(h: *Host) void {
         if (day0_bound != &h.ctx) {
             h.ctx.makeCurrent() catch |e| std.log.err("day0_cuda cuCtxSetCurrent: {s}", .{@errorName(e)});
             day0_bound = &h.ctx;
@@ -93,6 +95,7 @@ const Host = struct {
         h.caches.deinit(h.gpa);
         h.gpa.free(h.values);
         h.engine.deinit();
+        h.install_tx.deinit(h.gpa);
         h.tuner.deinit();
         h.model.deinit();
         h.nv.close();
@@ -253,26 +256,19 @@ const Host = struct {
 
     fn hasWorkFn(p: *anyopaque) bool {
         const h = of(p);
+        if (h.install_tx.hasPending()) return true;
         if (h.baseline_only or !h.continuous) return false;
         return h.tuner.shouldStep(nowNs(h.io));
     }
 
     fn stepFn(p: *anyopaque, yctx: ?*anyopaque, yfn: *const fn (?*anyopaque) bool) bool {
         const h = of(p);
-        if (h.baseline_only or !h.continuous or yfn(yctx)) return false;
+        if (yfn(yctx)) return false;
         h.bind();
+        if (h.install_tx.drain(h.io, h.gpa, cuda_myelin.TxRunner{ .h = h })) return true;
+        if (h.baseline_only or !h.continuous) return false;
         const res = h.engine.maybeStepTuner(nowNs(h.io)) catch return false;
         return res != null;
-    }
-
-    fn statusJsonFn(p: *anyopaque, a: Allocator) Allocator.Error![]u8 {
-        return of(p).tuner.renderStatusJson(a) catch return error.OutOfMemory;
-    }
-
-    fn exportPckgJsonFn(p: *anyopaque, a: Allocator, _: u32, oid: u32) Allocator.Error!?[]u8 {
-        const h = of(p);
-        if (oid >= h.tuner.target_count) return null;
-        return h.tuner.renderPckgJson(a, oid) catch return null;
     }
 
     fn emptyJsonFn(_: *anyopaque, a: Allocator) Allocator.Error![]u8 {
@@ -402,6 +398,7 @@ fn openInternal(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, why: *[]c
     h.caches = .empty;
     h.tokens = @splat(0);
     h.next_tok = 0;
+    h.install_tx = .{};
     h.clock = .{ .io = io };
     h.continuous = tuning_on;
     h.baseline_only = !tuning_on;
@@ -415,18 +412,18 @@ fn openInternal(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, why: *[]c
             .api = .{
                 .ctx = h,
                 .vtable = &.{
-                    .status_json = Host.statusJsonFn,
+                    .status_json = cuda_myelin.statusJsonFn,
                     .source_json = Host.nullSourceFn,
-                    .source_open_json = Host.nullSourceFn,
+                    .source_open_json = cuda_myelin.sourceOpenJsonFn,
                     .events_sse = Host.emptySseFn,
-                    .install_json = Host.stubInstallFn,
-                    .uninstall_json = Host.stubTargetFn,
-                    .check_json = Host.stubTargetFn,
+                    .install_json = cuda_myelin.installJsonFn,
+                    .uninstall_json = cuda_myelin.uninstallJsonFn,
+                    .check_json = cuda_myelin.checkJsonFn,
                     .receipts_json = Host.emptyJsonFn,
                     .graph_json = Host.emptyJsonFn,
                     .inspect_graph_json = Host.stubDirFn,
                     .fuse_json = Host.stubFuseFn,
-                    .export_pckg_json = Host.exportPckgJsonFn,
+                    .export_pckg_json = cuda_myelin.exportPckgJsonFn,
                     .request_profile = Host.noopFn,
                     .set_mode = Host.setModeFn,
                     .set_continuous = Host.setContinuousFn,

@@ -226,7 +226,7 @@ test "day0 cuda: tuner priority order (cache -> transfer -> sweep -> mutate), id
     try std.testing.expect(std.mem.indexOf(u8, status, "\"backend\":\"cuda\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, status, "\"arch\":\"muse_glimmer\"") != null);
 
-    const pckg = try tuner.renderPckgJson(a, slot);
+    const pckg = try tuner.renderPckgJson(a, @intCast(slot + 1));
     defer a.free(pckg);
     try std.testing.expect(std.mem.indexOf(u8, pckg, "\"schema\":\"myelin.pckg.v1\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, pckg, "\"backend\":\"cuda\"") != null);
