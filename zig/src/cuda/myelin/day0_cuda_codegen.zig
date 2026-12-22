@@ -354,13 +354,51 @@ pub fn mutateGenome(key: OpenKey, base: CudaGenome, rng: *u64) CudaGenome {
     return normalizeGenome(key, g);
 }
 
+const schedule_tag = "// MYELIN_DAY0: ";
+const Schedule = struct { key: OpenKey, genome: CudaGenome };
+
 /// Synthesizes self-contained headerless CUDA C++ source for `(key, genome)`.
 pub fn emitSource(a: Allocator, key: OpenKey, raw_genome: CudaGenome) ![]u8 {
     const g = normalizeGenome(key, raw_genome);
     var w: std.Io.Writer.Allocating = .init(a);
     errdefer w.deinit();
+    try w.writer.writeAll(schedule_tag);
+    try std.json.Stringify.value(Schedule{ .key = key, .genome = g }, .{}, &w.writer);
+    try w.writer.writeByte('\n');
     try emit.writeVariant(&w.writer, key, g);
     return w.toOwnedSlice();
+}
+
+/// A Hive payload can suggest a local schedule, never supply code to NVRTC.
+pub fn hiveGenome(a: Allocator, key: OpenKey, sm: u32, source: []const u8) Allocator.Error!?CudaGenome {
+    if (!std.mem.startsWith(u8, source, schedule_tag) or source.len > 128 * 1024) return null;
+    const end = std.mem.indexOfScalar(u8, source[0..@min(source.len, 512)], '\n') orelse return null;
+    const parsed = std.json.parseFromSlice(Schedule, a, source[schedule_tag.len..end], .{}) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return null,
+    };
+    defer parsed.deinit();
+    const g = parsed.value.genome;
+    if (!key.eql(parsed.value.key) or g.sm_arch != normalizeSm(sm) or !g.eql(normalizeGenome(key, g))) return null;
+    const local = emitSource(a, key, g) catch return error.OutOfMemory;
+    defer a.free(local);
+    return if (std.mem.eql(u8, local, source)) g else null;
+}
+
+test "day0 cuda: Hive only accepts locally reproducible schedules for this key and SM" {
+    const a = std.testing.allocator;
+    for (OpenKind.all) |kind| {
+        const key: OpenKey = .{ .kind = kind, .k = 128, .n = 32 };
+        const g = normalizeGenome(key, defaultGenome(kind, 120));
+        const src = try emitSource(a, key, g);
+        defer a.free(src);
+        try std.testing.expect(g.eql((try hiveGenome(a, key, 120, src)).?));
+        try std.testing.expect(try hiveGenome(a, key, 121, src) == null);
+        try std.testing.expect(try hiveGenome(a, .{ .kind = kind, .k = 128, .n = 64 }, 120, src) == null);
+        try std.testing.expect(try hiveGenome(a, key, 120, schedule_tag ++ "{}\n") == null);
+        src[src.len - 1] ^= 1;
+        try std.testing.expect(try hiveGenome(a, key, 120, src) == null);
+    }
 }
 
 /// Synthesizes, statically validates, NVRTC-compiles (IEEE, never fast-math), and loads a CUDA candidate module.

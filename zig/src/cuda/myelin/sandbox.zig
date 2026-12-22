@@ -73,6 +73,10 @@ pub const CuKernelSlot = struct {
         self.journal_len = 0;
     }
 
+    pub fn verified(self: *const CuKernelSlot) bool {
+        return self.active_func != null and (self.active_source orelse return false).len != 0;
+    }
+
     pub fn current(self: *CuKernelSlot) struct { func: Function, launch: ls.LaunchSpec } {
         if (self.active_func) |f| {
             self.witness_calls.store(self.witness_calls.load(.monotonic) + 1, .monotonic);
@@ -260,24 +264,38 @@ pub fn renderCudaPckgJson(
     sm: u32,
     arch: []const u8,
     slot: *const CuKernelSlot,
+    target: struct { open_id: usize, role: []const u8, k: u32, n: u32 },
 ) ![]u8 {
-    var w: std.Io.Writer.Allocating = .init(a);
-    errdefer w.deinit();
-    const o = &w.writer;
-    const src = slot.active_source orelse "";
-    var norm_buf: [96]u8 = undefined;
-    const chip_norm = normalizeChip(&norm_buf, chip_name);
-    const gid = slot.active_sha256[0..16];
-    try o.print(
-        "{{\"schema\":\"myelin.pckg.v1\",\"genome_id\":\"{s}\",\"hardware\":{{\"chip\":\"{s}\",\"chip_norm\":\"{s}\",\"backend\":\"cuda\",\"sm\":{d}}},\"target\":{{\"arch\":\"{s}\",\"kind\":\"open\",\"role\":\"{s}\",\"entry\":\"{s}\"}},\"payload\":{{\"dna\":\"CUDA-NVRTC\",\"code_sha256\":\"{s}\",\"source\":",
-        .{ gid, chip_name, chip_norm, sm, arch, slot.name, slot.entry, slot.active_sha256 },
-    );
-    try writeJsonStr(o, src);
-    try o.print(
-        "}},\"proof\":{{\"bit_exact\":true,\"baseline_us\":{d:.2},\"candidate_us\":{d:.2},\"gain_pct\":{d:.2},\"witness_calls\":{d}}}}}",
-        .{ slot.baseline_us, slot.active_us, slot.gain_pct, slot.witness_calls.load(.monotonic) },
-    );
-    return w.toOwnedSlice();
+    var norm_buf: [128]u8 = undefined;
+    const chip = normalizeChip(&norm_buf, chip_name);
+    const sha: []const u8 = &slot.active_sha256;
+    const identity = try std.fmt.allocPrint(a, "{s}|{s}|open|{s}|{d}x{d}|{s}", .{ chip, arch, target.role, target.k, target.n, sha });
+    defer a.free(identity);
+    const gid = sha256Hex(identity);
+    return std.json.Stringify.valueAlloc(a, .{
+        .schema = "myelin.pckg.v1",
+        .genome_id = gid[0..24],
+        .hardware = .{ .chip = chip_name, .chip_norm = chip, .backend = "cuda", .sm = sm },
+        .target = .{
+            .arch = arch,
+            .kind = "open",
+            .open_id = target.open_id,
+            .role = target.role,
+            .entry = slot.entry,
+            .k = target.k,
+            .n = target.n,
+            .xs = false,
+        },
+        .payload = .{ .dna = "CUDA-NVRTC", .code_sha256 = sha, .source = slot.active_source orelse "" },
+        .proof = .{
+            .bit_exact = slot.verified(),
+            .baseline_us = slot.baseline_us,
+            .candidate_us = slot.active_us,
+            .active_us = slot.active_us,
+            .gain_pct = slot.gain_pct,
+            .witness_calls = slot.witness_calls.load(.monotonic),
+        },
+    }, .{});
 }
 
 fn normalizeChip(out: []u8, raw: []const u8) []const u8 {
@@ -297,19 +315,6 @@ fn normalizeChip(out: []u8, raw: []const u8) []const u8 {
     }
     while (n > 0 and out[n - 1] == '-') n -= 1;
     return if (n > 0) out[0..n] else "unknown-chip";
-}
-
-fn writeJsonStr(o: anytype, text: []const u8) !void {
-    try o.writeByte('"');
-    for (text) |ch| switch (ch) {
-        '"' => try o.writeAll("\\\""),
-        '\\' => try o.writeAll("\\\\"),
-        '\n' => try o.writeAll("\\n"),
-        '\r' => try o.writeAll("\\r"),
-        '\t' => try o.writeAll("\\t"),
-        else => try o.writeByte(ch),
-    };
-    try o.writeByte('"');
 }
 
 fn median4(v: [4]f64) f64 {
@@ -396,7 +401,12 @@ test "cuda myelin sandbox: 0-ULP gate, A-B-B-A event timing, <1ms journal undo, 
     slot.commitVerified(std.testing.allocator, .{ .d = &drv, .handle = @ptrFromInt(10) }, cand_f, .{ .has_block = true, .bx = 256 }, src, sha256Hex(src), good);
     _ = slot.current();
     try std.testing.expectEqual(@as(u64, 1), slot.witness_calls.load(.monotonic));
-    const pckg = try renderCudaPckgJson(std.testing.allocator, "NVIDIA GeForce RTX 5090", 120, "qwen3_5", &slot);
+    const pckg = try renderCudaPckgJson(std.testing.allocator, "NVIDIA GeForce RTX 5090", 120, "qwen3_5", &slot, .{
+        .open_id = 1,
+        .role = "cuda_silu_mul",
+        .k = 256,
+        .n = 1,
+    });
     defer std.testing.allocator.free(pckg);
     try std.testing.expect(std.mem.indexOf(u8, pckg, "\"backend\":\"cuda\"") != null);
     try std.testing.expect(slot.undo(std.testing.allocator));
