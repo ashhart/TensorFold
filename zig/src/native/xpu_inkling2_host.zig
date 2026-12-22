@@ -85,6 +85,7 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, window: i64, 
         problem.* = try failure(a, o.dir, context, e);
         return null;
     };
+    errdefer opened.deinit();
     if (o.lanes_fixed and opened.streams < streams) {
         problem.* = try std.fmt.allocPrint(a, "inkling2_loop: the card holds {d} stream(s) at context {d}, --parallel asked {d}", .{ opened.streams, context, streams });
         opened.deinit();
