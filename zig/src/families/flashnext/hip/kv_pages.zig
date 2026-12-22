@@ -7,7 +7,7 @@ const Engine = @import("engine.zig").Engine;
 const config = @import("../config.zig");
 
 const none = std.math.maxInt(u32);
-/// The buffer whose free makes the device forget unmapped translations, held from the pool's creation.
+/// The buffer whose free invalidates device translations, held from the pool's creation.
 const flush_bytes: usize = 2 << 20;
 
 /// What places pages: the device's virtual memory, or a test's record of it.
@@ -22,7 +22,7 @@ pub const Mapper = struct {
     unmap: *const fn (ctx: *anyopaque, at: u64) anyerror!void,
     /// Before mapping or unmapping (prior work done) and after mapping and clearing (the clears done).
     quiesce: *const fn (ctx: *anyopaque) anyerror!void,
-    /// After unmapping: the device forgets the old translations (false: not done, so no page maps again yet).
+    /// After map/access or unmap: invalidate translations; false keeps the affected pages owned and unusable.
     flush: *const fn (ctx: *anyopaque) bool,
 };
 
@@ -85,7 +85,7 @@ pub const Shared = struct {
     handles: []hip.vmm.Handle = &.{},
     /// The runtime whose device-wide wait comes before an unmap (null: a test's mapper).
     runtime: ?*const hip.Runtime = null,
-    /// Pages were unmapped and the device may still hold their translations: nothing maps until a flush succeeds.
+    /// Page-table edits may still be cached: no reuse or device writes until a flush succeeds.
     pending: bool = false,
     /// The next flush's buffer, so a flush needs no allocation when memory is short.
     spare: ?hip.DeviceBuffer = null,
@@ -160,7 +160,7 @@ pub const Shared = struct {
     fn devQuiesce(ctx: *anyopaque) anyerror!void {
         if (dev(ctx).runtime) |r| try hip.runtime.check(r.api.hipDeviceSynchronize());
     }
-    /// gfx12 amdgpu skips a VMM unmap's TLB flush (fixed upstream, 566ed98e48be); a plain free flushes them all.
+    /// amdgpu can leave VMM translations stale; an ordinary free invalidates after the latest page-table edits.
     fn devFlush(ctx: *anyopaque) bool {
         const s = dev(ctx);
         const r = s.runtime orelse return true;
@@ -187,7 +187,7 @@ pub const Shared = struct {
         return b;
     }
 
-    /// Every unmapped page's translation gone from the device before any page maps again.
+    /// Confirm the device has invalidated translations after the latest page-table edits.
     fn settle(s: *Shared) error{KvFlush}!void {
         if (!s.pending) return;
         if (!s.mapper.flush(s.mapper.ctx)) return error.KvFlush;
@@ -394,6 +394,11 @@ pub const Slot = struct {
                 s.rollbackMapped(newly, growing, false);
                 return err;
             };
+            s.shared.pending = true;
+            s.shared.settle() catch |err| {
+                s.shared.failed = true;
+                return err;
+            };
             for (newly, 0..) |p, idx| {
                 m.clear(m.ctx, s.base + p * page) catch |err| {
                     s.rollbackMapped(newly[idx..], growing, true);
@@ -504,4 +509,5 @@ pub fn grow(ptr: *anyopaque, w: @import("lanes").backend.Window) bool {
 test {
     _ = @import("kv_pages_test.zig");
     _ = @import("kv_pages_fault_test.zig");
+    _ = @import("kv_pages_order_test.zig");
 }
