@@ -31,6 +31,7 @@ test {
     _ = native;
     _ = dflash2;
     _ = dflash2_ops;
+    _ = @import("tap_rows.zig");
     _ = @import("native_test.zig");
     _ = @import("put_test.zig");
     _ = @import("device_fail_test.zig");
