@@ -455,7 +455,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             try runPaged(&o, &.{ 1, 1, 1 }, 1, true); // three: the third's scores never reach the first two's draws
             try t.expectEqualSlices(u32, &.{ 10, 11, 12 }, o.log.drawn[0..o.log.draws]);
             // penalized: each window's rows lowered after its own pass, before its draw and the next pass
-            try runWith(&o, &.{ 1, 1 }, 1, &.{ 0, 1 }, true);
+            try runWith(&o, &.{ 1, 1 }, 1, .{ .penalized = &.{ 0, 1 }, .paged = true });
             try t.expectEqualStrings("vpdvpd", o.log.order[0..o.log.order_n]);
             try t.expectEqualSlices(usize, &.{ 1, 1 }, o.log.pens[0..o.log.pens_n]);
             try t.expectEqualSlices(u32, &.{ 10, 11 }, o.log.drawn[0..o.log.draws]);
