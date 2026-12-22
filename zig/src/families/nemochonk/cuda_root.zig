@@ -40,6 +40,7 @@ test {
     _ = @import("cuda/tp_identity.zig");
     _ = @import("cuda/tp_startup.zig");
     _ = @import("cuda/backend_tp.zig");
+    _ = shards;
     _ = vision_geometry;
     _ = vision_kernels;
     _ = vision;
