@@ -47,8 +47,8 @@ pub const Rules = struct {
     splice_min_tail: u32 = 0,
     /// Opt-in 0-length hole parity gate: route exact prefix hits through copy-on-write splice([at/2, at/2)).
     splice_zero_test: bool = false,
-    /// Lossless KV compression for RAM and disk prompt cache (default on; TF_KV_COMPRESS_LOSSLESS=0 opts out).
-    lossless_compress: bool = true,
+    /// Lossless KV compression for RAM and disk prompt cache (default off; TF_KV_COMPRESS_LOSSLESS=1 opts in).
+    lossless_compress: bool = false,
     /// Token IDs that open a reasoning block (e.g. `<think>`, `[THINK]`) for pre-reasoning prefix anchoring.
     reasoning_open_tokens: []const u32 = &.{},
     /// True when the chat template preserves `0..history` as an exact prefix after stripping prior reasoning.

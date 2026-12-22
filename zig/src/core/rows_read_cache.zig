@@ -11,7 +11,7 @@ pub const Cache = struct {
     const Entry = struct { stored: comp.StoredPayload };
     entries: std.AutoHashMapUnmanaged(Key, Entry) = .empty,
     configured: bool = false,
-    compress: bool = true,
+    compress: bool = false,
     floor_bytes: u64 = 0,
     raw_bytes: u64 = 0,
     stored_bytes: u64 = 0,
@@ -199,4 +199,38 @@ test "RAM read cache: owned exact bytes, key isolation, and floor eviction" {
     c.remember(t.allocator, name, .state, &original);
     c.invalidate(t.allocator, name, .state);
     try t.expectEqual(@as(usize, 0), c.entries.count());
+}
+
+test "RAM read cache: compression defaults off, env one opts in, and both verify exact bytes" {
+    const t = std.testing;
+    const env_name = "TF_KV_COMPRESS_LOSSLESS";
+    const old = if (sys.getenv(env_name)) |v| try t.allocator.dupeSentinel(u8, v, 0) else null;
+    defer if (old) |v| {
+        _ = sys.env.setenv(env_name, v, 1);
+        t.allocator.free(v);
+    } else {
+        _ = sys.env.unsetenv(env_name);
+    };
+    const Case = struct { env: ?[:0]const u8, enabled: bool = false };
+    for ([_]Case{ .{ .env = null }, .{ .env = "0" }, .{ .env = "1", .enabled = true } }) |case| {
+        try t.expectEqual(@as(c_int, 0), if (case.env) |v| sys.env.setenv(env_name, v, 1) else sys.env.unsetenv(env_name));
+        var c: Cache = .{ .test_gauge = testAvailable };
+        defer c.deinit(t.allocator);
+        c.configure();
+        try t.expectEqual(case.enabled, c.compress);
+        c.floor_bytes = 64;
+        test_free = 1 << 20;
+        const name: chain.Name = @splat(9);
+        const raw: [4096]u8 = @splat(0);
+        c.remember(t.allocator, name, .block, &raw);
+        try t.expectEqual(@as(u64, raw.len), c.raw_bytes);
+        if (case.enabled) try t.expect(c.stored_bytes < raw.len) else try t.expectEqual(raw.len, c.stored_bytes);
+        const restored = c.readAlloc(t.allocator, name, .block) orelse return error.CacheMiss;
+        defer t.allocator.free(restored);
+        try t.expectEqualSlices(u8, &raw, restored);
+        var entries = c.entries.valueIterator();
+        entries.next().?.stored.data[0] ^= 1;
+        try t.expect(c.readAlloc(t.allocator, name, .block) == null);
+        try t.expectEqual(@as(u64, 1), c.corrupt_evictions);
+    }
 }

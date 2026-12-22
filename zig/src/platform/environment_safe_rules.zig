@@ -2,7 +2,7 @@
 const Rule = @import("environment.zig").Rule;
 
 pub const rules = [_]Rule{
-    .{ .name = "TF_KV_COMPRESS_LOSSLESS", .scope = .common, .kind = .flag, .forms = "0 or 1 (default 1 enables lossless bit-exact KV compression in prompt-cache RAM and disk tiers; 0 keeps raw literals)" },
+    .{ .name = "TF_KV_COMPRESS_LOSSLESS", .scope = .common, .kind = .flag, .forms = "0 or 1 (default 0 keeps raw literals; 1 opts in to lossless bit-exact KV compression in prompt-cache RAM and disk tiers)" },
     .{ .name = "TF_PROMPT_MESSAGE_STARTS_HEAD", .scope = .common, .kind = .u32, .max = 255, .forms = "a whole count from 0 to 255 (unset or blank: 0; earliest eligible starts within the family's message-start cap)" },
     .{ .name = "TF_FLASHNEXT_MESSAGE_STARTS", .scope = .flashnext, .kind = .u32, .max = 255, .forms = "a whole count from 0 to 255 (unset or blank: 4; Flash Next CUDA message-start cap, 0 disables)" },
     .{ .name = "TF_CUDA_PEER_FORCE_HOST", .scope = .cuda, .kind = .flag, .blank_default = false, .trim = "", .forms = "0 or 1 (default 0; 1 disables NCCL P2P and CUDA IPC inboxes; integrity verification remains mandatory)" },
