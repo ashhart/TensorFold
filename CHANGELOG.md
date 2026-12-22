@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **DeepSeek-V4.1 SSD expert pack builder & verifier (#11391):** add the 4 KiB-aligned NVMe expert pack format, builder, verifier, and opt-in `TF_DSV41_SSD_EXPERTS` configuration (refs #11213). Thanks to @lxman.
+
 - **NemoChonk CUDA SM12.1 Pixtral 30-layer ViT vision encoder (#11344):** add the native SM12.1 Pixtral vision encoder, geometry admission/refusal bounds, and CUDA vision contract coverage for NemoChonk. Thanks to @cantkow.
 
 - NVFP4 CUDA experts: avoid unrolling the FACT SwiGLU h loop on Ada and Blackwell to eliminate stack frames and local-memory spills (#10981).
