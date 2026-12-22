@@ -32,14 +32,21 @@ pub const Buffer = struct {
     }
 };
 pub const Device = struct {
+    tensor: bool = true,
     pub fn buffer(_: @This(), n: usize, _: usize) !Buffer {
         std.debug.assert(made < data.len and n <= data[0].len);
         const i = made;
         made += 1;
         return .{ .id = i, .bytes = n };
     }
-    pub fn tensorUnits(_: @This()) bool {
-        return true;
+    pub fn tensorUnits(d: @This()) bool {
+        return d.tensor;
+    }
+    pub fn generation(d: @This()) u32 {
+        return if (d.tensor) 5 else 3;
+    }
+    pub fn name(d: @This()) [*:0]const u8 {
+        return if (d.tensor) "Apple M5" else "Apple M3";
     }
     pub fn queue(_: @This()) !Queue {
         queues += 1;
