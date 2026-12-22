@@ -139,9 +139,15 @@ test "day0 cuda: hardware-keyed atomic persistent cache, monotonic upsert, and c
     const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
     defer a.free(dir);
 
-    try std.testing.expectEqual(@as(?[]u8, null), try cache_mod.defaultCachePath(a, null, 121, "NVIDIA GB10"));
-    const path = (try cache_mod.defaultCachePath(a, dir, 121, "NVIDIA GB10")).?;
-    try std.testing.expect(std.mem.endsWith(u8, path, "day0-cuda-sm121-nvidia-gb10.myelin"));
+    try std.testing.expectEqual(@as(?[]u8, null), try cache_mod.defaultCachePath(a, null, 121, "NVIDIA GB10", "/models/a"));
+    const path = (try cache_mod.defaultCachePath(a, dir, 121, "NVIDIA GB10", "/models/a")).?;
+    const path_b = (try cache_mod.defaultCachePath(a, dir, 121, "NVIDIA GB10", "/models/b")).?;
+    defer a.free(path_b);
+    const hash_a = cache_mod.modelIdentityHash("/models/a");
+    const want_suffix = try std.fmt.allocPrint(a, "day0-cuda-sm121-nvidia-gb10-{s}.myelin", .{hash_a});
+    defer a.free(want_suffix);
+    try std.testing.expect(std.mem.endsWith(u8, path, want_suffix));
+    try std.testing.expect(!std.mem.eql(u8, path, path_b));
 
     var c1: cache_mod.ScheduleCache = .{ .path = path };
     defer c1.deinit(a);
@@ -171,6 +177,19 @@ test "day0 cuda: hardware-keyed atomic persistent cache, monotonic upsert, and c
     try std.testing.expectEqual(@as(usize, 2), nd);
     try std.testing.expect(donors[0].eql(g_fast));
     try std.testing.expect(donors[1].eql(g_slow));
+
+    // Symlink safety: saveAtomic must replace a symlink atomically without writing through it.
+    const victim = try std.fs.path.join(a, &.{ dir, "cuda-victim.txt" });
+    defer a.free(victim);
+    try tmp.dir.writeFile(io, .{ .sub_path = "cuda-victim.txt", .data = "UNTOUCHED" });
+    try tmp.dir.symLink(io, victim, "cuda-sym.myelin", .{});
+    var c3: cache_mod.ScheduleCache = .{ .path = try std.fs.path.join(a, &.{ dir, "cuda-sym.myelin" }) };
+    defer c3.deinit(a);
+    try std.testing.expect(c3.upsert(.{ .kind = .day0_qmv, .k = 2048, .n = 4096, .bits = 4, .group = 64, .genome = g_fast, .base_us = 100.0, .best_us = 70.0, .gain_pct = 30.0, .bit_exact = true }));
+    try std.testing.expect(c3.saveAtomic(a, io));
+    const got = try tmp.dir.readFileAlloc(io, "cuda-victim.txt", a, .limited(64));
+    defer a.free(got);
+    try std.testing.expectEqualStrings("UNTOUCHED", got);
 }
 
 test "day0 cuda: tuner priority order (cache -> transfer -> sweep -> mutate), idle gating, and status JSON" {
@@ -181,7 +200,7 @@ test "day0 cuda: tuner priority order (cache -> transfer -> sweep -> mutate), id
     const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
     defer a.free(dir);
 
-    var tuner = try tuner_mod.Day0CudaTuner.init(a, io, 120, "NVIDIA GeForce RTX 5090", "muse_glimmer", 98304, dir, true);
+    var tuner = try tuner_mod.Day0CudaTuner.init(a, io, 120, "NVIDIA GeForce RTX 5090", "muse_glimmer", "/models/muse", 98304, dir, true);
     defer tuner.deinit();
 
     const g_donor: cg.CudaGenome = .{ .block_x = 256, .warps = 8, .cols_per_warp = 4, .unroll = 2, .vec_width = 4, .tile_m = 1, .tile_n = 4, .tile_k = 16, .smem_stages = 1, .sm_arch = 120 };
@@ -303,7 +322,7 @@ test "day0 cuda: NVRTC compileGenome enforces IEEE flags and rejects fast-math o
 test "day0 cuda: tuner table overflow returns null and never aliases slot 0" {
     const a = std.testing.allocator;
     const io = std.testing.io;
-    var tuner = try tuner_mod.Day0CudaTuner.init(a, io, 120, "GPU \"A\"\\B\nC", "arch\"x", 98304, null, false);
+    var tuner = try tuner_mod.Day0CudaTuner.init(a, io, 120, "GPU \"A\"\\B\nC", "arch\"x", "/models/x", 98304, null, false);
     defer tuner.deinit();
 
     var drv: Driver = .{ .lib = undefined, .api = undefined };

@@ -283,5 +283,7 @@ pub fn verifyDay0Qmm(
 
     // 2. Verify full batch at m = 32 + A-B-B-A benchmark
     const r: Runner = .{ .queue = queue, .x = x_buf, .w = w_buf, .s = s_buf, .b = b_buf, .bias = bias_buf, .args = .{ .m = m_bench, .n = n, .k = k, .bits = qp.bits, .group = qp.group, .has_bias = 1 } };
-    return ov.verifySingleOut(r, exact_ref, bench_base, base_launch, cand, cand_launch, r_out, c_out, out_bytes);
+    var out = try ov.verifySingleOut(r, exact_ref, bench_base, base_launch, cand, cand_launch, r_out, c_out, out_bytes);
+    if (out.passed_exact) out.verified_rows = ok.VerifiedRows.of(&.{ m_tail, m_bench });
+    return out;
 }
