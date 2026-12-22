@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Myelin UI: fix served-model graph inspection payload, prevent Hive-off/missing-field crashes, expose Hive config and daemon telemetry controls, and align chip/backend labels (69/69 UI tests).
+
 - Myelin Hive worker: persist and re-verify Ed25519 signed vote envelopes on read, reject forged/tampered/revoked consensus and canonical edge cases, and document the canonical protocol for native Zig clients (30/30 Node tests).
 
 - DeepSeek-V4.1 CUDA: add opt-in per-block-group timing marks (`TF_DSV41_GRAPH_MARKS`) inside captured and eager-fallback row-window graphs (#11006).
