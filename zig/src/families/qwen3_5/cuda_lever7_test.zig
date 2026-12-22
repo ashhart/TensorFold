@@ -175,7 +175,7 @@ const KeepEngine = struct {
     stream: cuda.Stream,
     g: KeepGeometry = .{},
     geo: c_int = 0,
-    keeps: struct { apply: Fn, conv: Fn } = .{ .apply = .apply, .conv = .conv },
+    keeps: struct { apply: Fn, conv: Fn, apply_table: Fn = .apply, conv_table: Fn = .conv } = .{ .apply = .apply, .conv = .conv },
     kernel_calls: usize = 0,
     last_seg: ?Seg = null,
     last_path: ?Path = null,

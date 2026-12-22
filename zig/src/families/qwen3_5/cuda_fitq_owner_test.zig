@@ -63,6 +63,9 @@ const Engine = struct {
     pub fn finishWarm(_: *@This(), _: std.Io, _: i96) !void {
         return error.InjectedWarmFailure;
     }
+    pub fn stateEntries(_: *const @This()) usize {
+        return 0; // the tables' state entries (#2620): none in this fixture
+    }
 };
 
 /// A loaded kit as Kit.init leaves it: six modules, the packed buffer and the dense kit's work buffer.
