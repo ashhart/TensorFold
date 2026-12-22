@@ -8,6 +8,7 @@ const wt = @import("weight_types.zig");
 const lbf11_mod = @import("weights_lbf11.zig");
 const exl3_load = @import("weights_exl3.zig");
 const tp_mod = @import("tp.zig");
+const vision_mod = @import("vision.zig");
 
 const Driver = cuda.Driver;
 const Stream = cuda.Stream;
@@ -303,6 +304,7 @@ pub const Model = struct {
     ready: usize = 0,
     head: Head = undefined,
     mtp: ?Mtp = null,
+    vision: ?vision_mod.VisionWeights = null,
     owned: Owned,
     total_vram_bytes: u64 = 0,
 
@@ -489,6 +491,9 @@ pub const Model = struct {
 
         try bld.executeRaw(shards, stream, h_stage, cpu_stage);
         try bld.executeLbf11(shards, k, stream, h_stage, cpu_stage);
+        if (opts.load_vision) if (c.vision) |*vc| {
+            m.vision = try vision_mod.loadWeights(gpa, d, stream, &c, vc, shards, &m.owned, h_stage);
+        };
 
         // Slice fused LBF11 gate_down into zero-copy gate and down_proj views for prefill.
         for (m.blocks[0..m.ready]) |*blk| if (blk.ffn == .moe) {
@@ -530,6 +535,7 @@ pub const Model = struct {
     }
 
     pub fn deinit(m: *Model) void {
+        if (m.vision) |*v| v.deinit(m.gpa);
         if (m.mtp) |*mtp| mtp.moe.freeExperts();
         for (m.blocks[0..m.ready]) |*blk| if (blk.ffn == .moe) blk.ffn.moe.freeExperts();
         m.owned.deinit();
