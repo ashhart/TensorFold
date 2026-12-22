@@ -14,6 +14,7 @@ pub const WeightFormat = enum(u8) {
     mxfp8 = 2,
     bf16 = 3,
     tfq = 4,
+    exl3 = 5,
 };
 
 /// Coordinates identifying one expert inside a multi-layer MoE checkpoint.
@@ -195,6 +196,23 @@ pub const RowLayout = struct {
         return row_bytes[start..end];
     }
 
+    /// Extracts a bounded variable-length tensor slice (such as ragged EXL3) and verifies its zero span tail.
+    pub fn tensorSliceLen(
+        self: *const RowLayout,
+        row_bytes: []const u8,
+        tensor_idx: u8,
+        actual_len: u64,
+    ) LayoutError![]const u8 {
+        const full = try self.tensorSlice(row_bytes, tensor_idx);
+        if (actual_len == 0) return error.ZeroTensorLength;
+        const len = std.math.cast(usize, actual_len) orelse return error.Overflow;
+        if (len > full.len) return error.TensorLengthMismatch;
+        for (full[len..]) |b| {
+            if (b != 0) return error.NonZeroPadding;
+        }
+        return full[0..len];
+    }
+
     /// Packs tensor slices verbatim into a zero-padded 4 KiB-aligned row and returns its SHA-256 digest.
     pub fn packRow(
         self: *const RowLayout,
@@ -205,6 +223,27 @@ pub const RowLayout = struct {
         if (tensors.len != self.tensor_count) return error.TensorCountMismatch;
         for (tensors, 0..) |src, i| {
             if (src.len != self.tensor_spans[i].byte_len) return error.TensorLengthMismatch;
+        }
+        @memset(dst_row, 0);
+        for (tensors, 0..) |src, i| {
+            const span = self.tensor_spans[i];
+            const start: usize = @intCast(span.offset);
+            @memcpy(dst_row[start .. start + src.len], src);
+        }
+        return rowDigest(dst_row);
+    }
+
+    /// Packs bounded variable-length tensor slices (e.g. ragged EXL3 trellises) with zero-filled span tails.
+    pub fn packRowPadded(
+        self: *const RowLayout,
+        dst_row: []u8,
+        tensors: []const []const u8,
+    ) LayoutError![32]u8 {
+        if (dst_row.len != self.stride_bytes) return error.RowSizeMismatch;
+        if (tensors.len != self.tensor_count) return error.TensorCountMismatch;
+        for (tensors, 0..) |src, i| {
+            if (src.len == 0) return error.ZeroTensorLength;
+            if (src.len > self.tensor_spans[i].byte_len) return error.TensorLengthMismatch;
         }
         @memset(dst_row, 0);
         for (tensors, 0..) |src, i| {

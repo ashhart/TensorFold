@@ -163,6 +163,7 @@ const linux_fast = [_][]const u8{
     "test-workspace-draft-host",
     "test-moe-expert-prefetch-host",
     "test-espa-expert-stream-host",
+    "test-dsv41-ssd-pack-host",
     "test-turn-branch-ledger-host",
 };
 
