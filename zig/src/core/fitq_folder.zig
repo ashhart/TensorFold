@@ -9,6 +9,7 @@ const json = @import("fitq_json.zig");
 const payload = @import("fitq_payload.zig");
 
 pub const model_filename = "model.fitq";
+pub const manifest_filename = fitq.v2.manifest_filename;
 pub const drafter_filename = "drafter.fitq";
 
 const config_filename = "config.json";
@@ -76,6 +77,11 @@ pub const ModelInfo = struct {
     record_count: usize,
     source_files_verified: usize,
     has_chat_template: bool,
+    format_version: u8 = 1,
+
+    pub fn isFitq2(self: *const ModelInfo) bool {
+        return self.format_version == 2;
+    }
 
     pub fn deinit(self: *ModelInfo) void {
         self.arena.deinit();
@@ -121,12 +127,13 @@ fn refuse(why: ?*fitq.Why, err: Refusal, comptime fmt: []const u8, args: anytype
     return err;
 }
 
-/// True when `dir` contains a regular `model.fitq` file (following symlinks).
+/// True when `dir` contains a regular `model.fitq` (FITQ 1.0) or `fitq_manifest.json` (FITQ 2.0).
 pub fn hasModelFile(io: Io, dir: []const u8) bool {
     var d = Io.Dir.cwd().openDir(io, dir, .{}) catch return false;
     defer d.close(io);
-    const st = d.statFile(io, model_filename, .{}) catch return false;
-    return st.kind == .file;
+    if (d.statFile(io, model_filename, .{})) |st| if (st.kind == .file) return true else {} else |_| {}
+    if (d.statFile(io, manifest_filename, .{})) |st| if (st.kind == .file) return true else {} else |_| {}
+    return false;
 }
 
 /// True when `dir` contains a regular `drafter.fitq` file (following symlinks).
@@ -240,38 +247,39 @@ pub fn checkSourceFiles(io: Io, dir: ?[]const u8, meta: json.Node, why: ?*fitq.W
 const OpenedMeta = struct {
     header_only: ?fitq.Header = null,
     full_file: ?fitq.File = null,
+    v2_header: ?fitq.v2.Header = null,
+    v2_full: ?fitq.v2.Container = null,
     meta: json.Node,
     partial: ?fitq.Partial,
     snapshot: ?[]const u8,
     weights_sha256: [32]u8,
     file_bytes: u64,
     record_count: usize,
+    records: []const fitq.Record = &.{},
+    shards: []const fitq.v2.ShardMeta = &.{},
 
     fn open(gpa: Allocator, io: Io, path: []const u8, mode: Mode, threads: ?usize, why: ?*fitq.Why) !OpenedMeta {
         switch (mode) {
             .header => {
                 const hdr = try fitq.Header.read(gpa, io, path, why);
-                return .{
-                    .header_only = hdr,
-                    .meta = hdr.head.meta,
-                    .partial = hdr.partial,
-                    .snapshot = hdr.head.snapshot,
-                    .weights_sha256 = hdr.weights_sha256,
-                    .file_bytes = hdr.file_bytes,
-                    .record_count = hdr.head.records.len,
-                };
+                return .{ .header_only = hdr, .meta = hdr.head.meta, .partial = hdr.partial, .snapshot = hdr.head.snapshot, .weights_sha256 = hdr.weights_sha256, .file_bytes = hdr.file_bytes, .record_count = hdr.head.records.len, .records = hdr.head.records };
             },
             .full => {
                 const file = try fitq.File.open(gpa, io, path, .{ .threads = threads, .why = why });
-                return .{
-                    .full_file = file,
-                    .meta = file.root.get("meta").?,
-                    .partial = file.partial,
-                    .snapshot = file.snapshot,
-                    .weights_sha256 = file.weights_sha256,
-                    .file_bytes = file.base.map.memory.len,
-                    .record_count = file.records().len,
-                };
+                return .{ .full_file = file, .meta = file.root.get("meta").?, .partial = file.partial, .snapshot = file.snapshot, .weights_sha256 = file.weights_sha256, .file_bytes = file.base.map.memory.len, .record_count = file.records().len, .records = file.records() };
+            },
+        }
+    }
+
+    fn openV2(gpa: Allocator, io: Io, dir: []const u8, mode: Mode, threads: ?usize, why: ?*fitq.Why) !OpenedMeta {
+        switch (mode) {
+            .header => {
+                const hdr = try fitq.v2.readHeader(gpa, io, dir, why);
+                return .{ .v2_header = hdr, .meta = hdr.head.meta, .partial = hdr.head.partial, .snapshot = hdr.head.snapshot, .weights_sha256 = hdr.head.weights_sha256, .file_bytes = hdr.head.total_shard_bytes, .record_count = hdr.head.records.len, .records = hdr.head.records, .shards = hdr.head.shards };
+            },
+            .full => {
+                const c = try fitq.v2.open(gpa, io, dir, .{ .threads = threads, .why = why, .check_config = false });
+                return .{ .v2_full = c, .meta = c.head.meta, .partial = c.head.partial, .snapshot = c.head.snapshot, .weights_sha256 = c.head.weights_sha256, .file_bytes = c.head.total_shard_bytes, .record_count = c.head.records.len, .records = c.head.records, .shards = c.head.shards };
             },
         }
     }
@@ -279,11 +287,13 @@ const OpenedMeta = struct {
     fn close(self: *OpenedMeta, io: Io) void {
         if (self.header_only) |*h| h.deinit();
         if (self.full_file) |*f| f.close(io);
+        if (self.v2_header) |*h| h.deinit();
+        if (self.v2_full) |*c| c.close(io);
         self.* = undefined;
     }
 };
 
-fn readConfigModelType(a: Allocator, io: Io, dir: Io.Dir, why: ?*fitq.Why) !struct { model_type: []const u8, sha256: [32]u8 } {
+fn readConfigModelType(a: Allocator, io: Io, dir: Io.Dir, check_v2: bool, why: ?*fitq.Why) !struct { model_type: []const u8, sha256: [32]u8 } {
     var file = dir.openFile(io, config_filename, .{}) catch |err| switch (err) {
         error.FileNotFound => return refuse(why, error.MissingConfig, "config.json: missing in FITQ model folder", .{}),
         else => return err,
@@ -301,6 +311,7 @@ fn readConfigModelType(a: Allocator, io: Io, dir: Io.Dir, why: ?*fitq.Why) !stru
         return refuse(why, error.MissingConfig, "config.json: invalid JSON", .{});
     defer parsed.deinit();
     if (parsed.value != .object) return refuse(why, error.MissingConfig, "config.json: root is not a JSON object", .{});
+    if (check_v2) try fitq.v2.checkConfigObject(parsed.value.object, why);
     const mt = extractModelType(parsed.value.object) orelse
         return refuse(why, error.MissingConfig, "config.json: missing non-empty model_type", .{});
     return .{ .model_type = try a.dupe(u8, mt), .sha256 = digest };
@@ -330,43 +341,43 @@ fn hasChatTemplate(io: Io, dir: Io.Dir) bool {
     return false;
 }
 
-/// Discovers and validates a FITQ model folder (`model.fitq`); returns `null` if `dir` is not a FITQ folder.
+/// Discovers and validates a FITQ 1.0 or 2.0 model folder; returns `null` if `dir` is not a FITQ folder.
 pub fn detectModel(gpa: Allocator, io: Io, dir_path: []const u8, opts: ModelOptions) !?ModelInfo {
     var d = Io.Dir.cwd().openDir(io, dir_path, .{ .iterate = true }) catch return null;
     defer d.close(io);
-    const model_st = d.statFile(io, model_filename, .{}) catch |err| switch (err) {
-        error.FileNotFound => return null,
-        else => return err,
-    };
-    if (model_st.kind != .file)
-        return refuse(opts.why, error.NotRegularFile, "model.fitq: not a regular file", .{});
-
-    var it = d.iterate();
-    while (try it.next(io)) |e| {
-        if (e.name.len == 0 or e.name[0] == '.') continue;
-        if (e.kind != .file and e.kind != .sym_link) continue;
-        if (isCompetingWeightFile(e.name))
-            return refuse(opts.why, error.AmbiguousFolder, "folder mixes model.fitq with {s}", .{e.name});
-        if (std.mem.endsWith(u8, e.name, fitq.file_extension) and
-            !std.mem.eql(u8, e.name, model_filename) and !std.mem.eql(u8, e.name, drafter_filename))
-            return refuse(opts.why, error.AmbiguousFolder, "folder has extra FITQ file {s} beside model.fitq", .{e.name});
+    const v1_st: ?Io.File.Stat = d.statFile(io, model_filename, .{}) catch |err| if (err == error.FileNotFound) null else return err;
+    const v2_st: ?Io.File.Stat = d.statFile(io, manifest_filename, .{}) catch |err| if (err == error.FileNotFound) null else return err;
+    if (v1_st != null and v2_st != null) return refuse(opts.why, error.AmbiguousFolder, "folder mixes model.fitq with fitq_manifest.json", .{});
+    if (v1_st == null and v2_st == null) return null;
+    const is_v2 = v2_st != null;
+    if (if (is_v2) v2_st.?.kind != .file else v1_st.?.kind != .file)
+        return refuse(opts.why, error.NotRegularFile, "{s}: not a regular file", .{if (is_v2) manifest_filename else model_filename});
+    if (!is_v2) {
+        var it = d.iterate();
+        while (try it.next(io)) |e| {
+            if (e.name.len == 0 or e.name[0] == '.' or (e.kind != .file and e.kind != .sym_link)) continue;
+            if (isCompetingWeightFile(e.name)) return refuse(opts.why, error.AmbiguousFolder, "folder mixes model.fitq with {s}", .{e.name});
+            if (std.mem.endsWith(u8, e.name, fitq.file_extension) and !std.mem.eql(u8, e.name, model_filename) and !std.mem.eql(u8, e.name, drafter_filename))
+                return refuse(opts.why, error.AmbiguousFolder, "folder has extra FITQ file {s} beside model.fitq", .{e.name});
+        }
     }
 
     var arena: std.heap.ArenaAllocator = .init(gpa);
     errdefer arena.deinit();
     const a = arena.allocator();
-    const cfg = try readConfigModelType(a, io, d, opts.why);
+    const cfg = try readConfigModelType(a, io, d, is_v2, opts.why);
     if (!hasTokenizer(io, d))
-        return refuse(opts.why, error.MissingTokenizer, "FITQ model folder missing tokenizer file beside model.fitq", .{});
+        return refuse(opts.why, error.MissingTokenizer, "FITQ model folder missing tokenizer file", .{});
 
-    const weights_path = try std.fs.path.join(a, &.{ dir_path, model_filename });
-    var opened = try OpenedMeta.open(gpa, io, weights_path, opts.mode, opts.threads, opts.why);
+    const weights_path = try std.fs.path.join(a, &.{ dir_path, if (is_v2) manifest_filename else model_filename });
+    var opened = if (is_v2) try OpenedMeta.openV2(gpa, io, dir_path, opts.mode, opts.threads, opts.why) else try OpenedMeta.open(gpa, io, weights_path, opts.mode, opts.threads, opts.why);
     defer opened.close(io);
+    if (is_v2) try fitq.v2.checkNoCompetingFiles(io, d, opened.shards, opts.why);
 
     if (opened.meta.get("drafter")) |dr| if (dr.v != .null)
-        return refuse(opts.why, error.DrafterNotModel, "model.fitq: contains meta.drafter (use --drafter, not model path)", .{});
+        return refuse(opts.why, error.DrafterNotModel, "contains meta.drafter (use --drafter, not model path)", .{});
     if (opened.partial != null and !opts.allow_partial)
-        return refuse(opts.why, error.PartialModel, "model.fitq: meta.partial marks a partial test file, not a complete model", .{});
+        return refuse(opts.why, error.PartialModel, "meta.partial marks a partial test file, not a complete model", .{});
 
     const sf_count = try checkSourceFiles(io, if (opts.check_source_files) dir_path else null, opened.meta, opts.why);
 
@@ -381,17 +392,16 @@ pub fn detectModel(gpa: Allocator, io: Io, dir_path: []const u8, opts: ModelOpti
         };
     };
 
-    const default_code = blk: {
+    const default_code = if (is_v2) try fitq.v2.inferDefaultCode(a, opened.meta, opened.records) else blk: {
         const cnode = opened.meta.get("code") orelse break :blk null;
         const name = (cnode.get("name") orelse break :blk null).string() orelse break :blk null;
         break :blk try a.dupe(u8, name);
     };
     const snapshot = if (opened.snapshot) |s| try a.dupe(u8, s) else null;
 
-    const dir_copy = try a.dupe(u8, dir_path);
     return .{
         .arena = arena,
-        .dir = dir_copy,
+        .dir = try a.dupe(u8, dir_path),
         .weights_path = weights_path,
         .file_bytes = opened.file_bytes,
         .weights_sha256 = opened.weights_sha256,
@@ -402,6 +412,7 @@ pub fn detectModel(gpa: Allocator, io: Io, dir_path: []const u8, opts: ModelOpti
         .record_count = opened.record_count,
         .source_files_verified = sf_count,
         .has_chat_template = hasChatTemplate(io, d),
+        .format_version = if (is_v2) 2 else 1,
     };
 }
 

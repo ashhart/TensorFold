@@ -8,15 +8,20 @@ const check = @import("fitq_check.zig");
 const payload_checks = @import("fitq_payload.zig");
 
 pub const codes = @import("fitq_codes.zig");
+pub const codes2 = @import("fitq2_codes.zig");
+pub const v2 = @import("fitq2.zig");
 pub const decode = @import("fitq_decode.zig");
 pub const folder = @import("fitq_folder.zig");
 pub const fixture = @import("fitq_fixture.zig");
 pub const Code = codes.Code;
+pub const Code2 = codes2.Code;
 pub const Kind = check.Kind;
 pub const Record = check.Record;
 pub const Parts = check.Parts;
 pub const PartRef = check.PartRef;
 pub const Refusal = check.Refusal;
+pub const Partial = check.Partial;
+pub const Index = check.Index;
 pub const expectedParts = check.expectedParts;
 pub const bindParts = check.bindParts;
 pub const Why = check.Why;
@@ -39,55 +44,9 @@ pub const Options = struct {
     every: bool = false,
 };
 
-/// SPEC §4.2.2 `meta.partial` of a layer-set file: its decoder layers and whether it holds the ends.
-pub const Partial = struct {
-    layers: []const usize,
-    ends: bool,
-
-    pub fn has(p: Partial, layer: usize) bool {
-        return std.mem.indexOfScalar(usize, p.layers, layer) != null;
-    }
-};
-
 fn snapshotOf(meta: json.Node, why: ?*Why) !?[]const u8 {
     const s = meta.get("snapshot") orelse return null;
     return s.string() orelse return check.refuse(why, error.BadFieldType, "meta.snapshot: not a string", .{});
-}
-
-/// SPEC §4.2.3: `meta.names` MUST be an object of exactly `embedding`, `experts`, `head`, `layers` (non-empty strings).
-fn checkNames(meta: json.Node, why: ?*Why) Refusal!void {
-    const mn = meta.get("names") orelse
-        return check.refuse(why, error.BadNames, "meta.names: missing (FITQ 1.0 requires embedding, experts, head, layers)", .{});
-    const members = mn.object() orelse
-        return check.refuse(why, error.BadNames, "meta.names: not an object", .{});
-    const keys = [_][]const u8{ "embedding", "experts", "head", "layers" };
-    if (members.len != keys.len)
-        return check.refuse(why, error.BadNames, "meta.names: not exactly embedding, experts, head, layers", .{});
-    for (members, keys) |m, k| {
-        if (!std.mem.eql(u8, m.key, k))
-            return check.refuse(why, error.BadNames, "meta.names: not exactly embedding, experts, head, layers", .{});
-        const v = m.node.string() orelse
-            return check.refuse(why, error.BadNames, "meta.names.{s}: not a non-empty string", .{k});
-        if (v.len == 0)
-            return check.refuse(why, error.BadNames, "meta.names.{s}: empty string", .{k});
-    }
-}
-
-fn layerSet(a: std.mem.Allocator, meta: json.Node, why: ?*Why) !?Partial {
-    const p = meta.get("partial") orelse return null;
-    if (p.v == .null) return null;
-    const fields = p.object() orelse return check.refuse(why, error.BadFieldType, "meta.partial: not null or an object", .{});
-    const list = p.get("layers") orelse return check.refuse(why, error.BadFieldType, "meta.partial.layers: missing", .{});
-    const ends = p.get("ends");
-    if (fields.len != @as(usize, 1) + @intFromBool(ends != null)) return check.refuse(why, error.BadFieldType, "meta.partial: keys other than layers and ends", .{});
-    if (ends != null and ends.?.v != .boolean) return check.refuse(why, error.BadFieldType, "meta.partial.ends: not a boolean", .{});
-    if (list.v != .array or list.v.array.len == 0) return check.refuse(why, error.BadFieldType, "meta.partial.layers: not a non-empty array", .{});
-    const layers = try a.alloc(usize, list.v.array.len);
-    for (list.v.array, layers) |n, *l| {
-        l.* = std.math.cast(usize, n.uint() orelse return check.refuse(why, error.BadFieldType, "meta.partial.layers: not integers", .{})) orelse
-            return check.refuse(why, error.BadFieldType, "meta.partial.layers: not integers", .{});
-    }
-    return .{ .layers = layers, .ends = if (ends) |e| e.v.boolean else false };
 }
 
 /// SPEC §3.1 prefix checks: magic, container version, and H (`len`: whole file bytes); returns H.
@@ -137,7 +96,7 @@ fn headOf(a: std.mem.Allocator, bytes: []const u8, every: bool, why: ?*Why) !Hea
     const meta = root.get("meta").?;
     if (meta.object() == null) return check.refuse(why, error.BadFieldType, "meta: not an object", .{});
     const snap = try snapshotOf(meta, why);
-    try checkNames(meta, why);
+    try check.checkNames(meta, why);
     const tensors = root.get("tensors").?;
     const members = tensors.object() orelse return check.refuse(why, error.BadFieldType, "tensors: not an object", .{});
     if (members.len == 0) return check.refuse(why, error.EmptyTensors, "tensors: empty", .{});
@@ -196,7 +155,7 @@ pub const Header = struct {
         const digests = try a.alloc([32]u8, head.entries.len);
         const w = try payload_checks.integrity(head.text, head.meta, head.tensors, head.entries, digests, why);
         try logSkipped(a, path, head.skipped);
-        const partial = try layerSet(a, head.meta, why);
+        const partial = try check.parsePartial(a, head.meta, why);
         return .{ .arena = arena, .head = head, .file_bytes = len, .partial = partial, .weights_sha256 = w };
     }
 
@@ -207,41 +166,6 @@ pub const Header = struct {
 
     pub fn index(self: *const Header) Index {
         return .{ .records = self.head.records, .skipped = self.head.skipped };
-    }
-};
-
-fn byName(comptime T: type, items: []const T, name: []const u8) ?*const T {
-    var lo: usize = 0;
-    var hi = items.len;
-    while (lo < hi) {
-        const mid = (lo + hi) / 2;
-        switch (std.mem.order(u8, items[mid].name, name)) {
-            .eq => return &items[mid],
-            .lt => lo = mid + 1,
-            .gt => hi = mid,
-        }
-    }
-    return null;
-}
-
-/// A file's records by name (sorted) and skipped unknown records (SPEC §4.3).
-pub const Index = struct {
-    records: []const Record,
-    skipped: []const Skipped = &.{},
-
-    pub fn find(self: Index, name: []const u8) ?*const Record {
-        return byName(Record, self.records, name);
-    }
-
-    pub fn skip(self: Index, name: []const u8) ?*const Skipped {
-        return byName(Skipped, self.skipped, name);
-    }
-
-    /// The record `name` a loader needs: null when absent; a skipped record is refused naming it and why.
-    pub fn lookup(self: Index, name: []const u8, why: ?*Why) Refusal!?*const Record {
-        if (self.find(name)) |r| return r;
-        if (self.skip(name)) |s| return check.needed(why, s);
-        return null;
     }
 };
 
@@ -280,7 +204,7 @@ pub const File = struct {
         const weights_sha256 = try payload_checks.integrity(head.text, head.meta, head.tensors, head.entries, digests, why);
         const threads = @max(options.threads orelse default_threads, 1);
         try payload_checks.contents(gpa, head.entries, pay, digests, threads, why);
-        const partial = try layerSet(a, head.meta, why);
+        const partial = try check.parsePartial(a, head.meta, why);
         try logSkipped(a, weights, head.skipped);
         var names: st.Header = .empty;
         for (recs) |r| {
