@@ -426,4 +426,5 @@ comptime {
     _ = @import("utq_fingerprint_test.zig");
     _ = @import("utq_dir_verify_test.zig");
     _ = @import("utq_hash_test.zig");
+    _ = @import("utq_aux_test.zig");
 }
