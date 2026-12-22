@@ -74,9 +74,16 @@ const Hook = struct {
     refuse_at: u32 = 0, // the restore of a state kept this far fails at the first chunk, as qwen27_slots.opening can
     resumed: u32 = 0, // the first request's pass stands this far already, as slot 0 resumes in place: no mark below
     late: ?Late = null, // a request submitted as the first request's fill starts its chunk `at`
+    host: ?*LaneHost = null, // set by fanout; the ledger probe reads it
+    tree_probe: bool = false, // record the ledger's sequence count at the first prompt chunk
+    tree_seqs: usize = 0,
     const Late = struct { id: Id, request: *const Request, box: *Box };
     fn call(ctx: *anyopaque, s: *lanes.Stream, chunk: usize) void {
         const c: *Hook = @ptrCast(@alignCast(ctx));
+        if (c.tree_probe and chunk == 0) {
+            c.tree_probe = false;
+            if (c.host.?.prefix.tree.stats()) |st| c.tree_seqs = st.sequences;
+        }
         if (c.refuse_at > 0 and chunk == 0 and s.reuse.saved != null and s.reuse.at == c.refuse_at) {
             s.reuse_failed = true; // the pass prefills from 0 with reuse.remote still set, as on the Mac
             s.reuse.saved = null;
@@ -112,7 +119,6 @@ const Exports = struct {
 
 const Setup = struct {
     discover: bool = false,
-    discover_raw_grid: bool = false,
     private: bool = false,
     slots: usize = 64,
     wait_ms: ?u32 = null, // null: the default bound
@@ -128,6 +134,7 @@ const Setup = struct {
     twin_chunks: []const u32 = &.{}, // the twin's own chunk starts
     remote_at: u32 = 0, // TF_PREFILL_KEEP: the system prompt kept this far as a remote state, as a pulled turn leaves it
     late: ?usize = null, // this request is submitted from the hook, at the first request's chunk `hook.at`
+    tree: bool = false, // TENSORFOLD_PREFIX_TREE: book admitted fills on the shared-prefix ledger
 };
 
 const Run = struct {
@@ -139,6 +146,7 @@ const Run = struct {
     timeouts: u64 = 0,
     queued_after: usize = 0,
     exported: ?usize = null, // the tokens the handoff exported
+    tree_seqs: usize = 0, // the ledger's sequences at the first prompt chunk
 
     fn deinit(r: *Run) void {
         for (&r.boxes) |*b| b.tokens.deinit(gpa);
@@ -181,7 +189,7 @@ fn fanout(su: Setup, out: *Run) !void {
     var host = LaneHost.init(gpa, std.testing.io, &core, .{ .lanes = 8, .decode_share = su.decode_share });
     host.cache = &store;
     host.prefix.discover = su.discover;
-    host.prefix.discover_raw_grid = su.discover_raw_grid;
+    host.prefix.tree_enabled = su.tree;
     store.most = su.slots;
     if (su.wait_ms) |ms| host.prefix.ns = @as(i96, ms) * std.time.ns_per_ms;
     var exports: Exports = .{ .target = &target };
@@ -191,6 +199,8 @@ fn fanout(su: Setup, out: *Run) !void {
     const e = host.engine();
     var hook = su.hook;
     hook.engine = e;
+    hook.host = &host;
+    hook.tree_probe = true;
     target.prefill_hook = Hook.call;
     target.prefill_hook_ctx = &hook;
     var bufs: [8][prompt_len]u32 = undefined;
@@ -229,6 +239,7 @@ fn fanout(su: Setup, out: *Run) !void {
     out.waits = host.prefix.waits;
     out.timeouts = host.prefix.timeouts;
     out.exported = exports.tokens;
+    out.tree_seqs = hook.tree_seqs;
 }
 
 test "prefix wait: requests on a system prompt another prompt is filling wait for its cut and resume it" {
@@ -422,23 +433,6 @@ test "prefix fork: respect separate owners, disabled waits and empty slot budget
     }
 }
 
-test "prefix fork: the raw grid shares an existing cut and bypasses explicit chunk starts" {
-    var cold: Run = .{};
-    defer cold.deinit();
-    try fanout(.{ .requests = 2, .shared = 0 }, &cold);
-    var grid: Run = .{};
-    defer grid.deinit();
-    try fanout(.{ .requests = 2, .shared = 0, .discover_raw_grid = true }, &grid);
-    try std.testing.expectEqualSlices(?u32, &.{ 0, cut }, grid.cached[0..2]);
-    try std.testing.expectEqual(1, grid.waits);
-    for (0..2) |i| try std.testing.expectEqualSlices(u32, cold.boxes[i].tokens.items, grid.boxes[i].tokens.items);
-    var starts: Run = .{};
-    defer starts.deinit();
-    try fanout(.{ .requests = 2, .shared = 0, .discover_raw_grid = true, .twin = 1, .twin_chunks = &.{512} }, &starts);
-    try std.testing.expectEqualSlices(?u32, &.{ 0, 0 }, starts.cached[0..2]);
-    try std.testing.expectEqual(0, starts.waits);
-}
-
 test "prefix fork: cancelling a producer does not strand its waiter" {
     var r: Run = .{};
     defer r.deinit();
@@ -448,4 +442,17 @@ test "prefix fork: cancelling a producer does not strand its waiter" {
     try std.testing.expectEqual(@as(?u32, 0), r.cached[1]);
     try std.testing.expectEqual(1, r.waits);
     try std.testing.expectEqual(0, r.queued_after);
+}
+
+test "prefix tree: a solitary fill reaches its first chunk booked on the ledger" {
+    var on: Run = .{};
+    defer on.deinit();
+    try fanout(.{ .requests = 1, .tree = true }, &on);
+    try std.testing.expectEqual(Reason.length, on.reasons[0]);
+    try std.testing.expectEqual(@as(usize, 1), on.tree_seqs); // the fill's own sequence, admitted without any waiter
+    var off: Run = .{};
+    defer off.deinit();
+    try fanout(.{ .requests = 1 }, &off);
+    try std.testing.expectEqual(Reason.length, off.reasons[0]);
+    try std.testing.expectEqual(@as(usize, 0), off.tree_seqs); // flag off: no ledger
 }

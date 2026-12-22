@@ -5,7 +5,7 @@ const ptc = @import("../prefix_tree_cow/root.zig");
 
 const Allocator = std.mem.Allocator;
 
-/// Pool sizing knobs: pages default to room for 64 MiB of prompt tokens at 64-token blocks.
+/// Pool sizing knobs: 4,096 pages x 64 tokens x 4 bytes, 1 MiB of prompt-token storage, plus metadata.
 pub const default_pages: u32 = 4096;
 pub const default_block_tokens: u32 = 64;
 pub const Config = struct {
@@ -24,10 +24,15 @@ pub const Stats = struct {
     dedup_hits: u64 = 0,
 };
 
-/// A request's cache tenant as tree tenant bytes: unsalted requests share one zero tenant.
+/// A request's cache tenant: unsalted shares one zero tenant; salted values mix under the top bit.
 pub fn tenantId(cache_salt: ?u64) [8]u8 {
     var out: [8]u8 = undefined;
-    std.mem.writeInt(u64, &out, cache_salt orelse 0, .little);
+    const v: u64 = if (cache_salt) |s| v: {
+        var key: [8]u8 = undefined;
+        std.mem.writeInt(u64, &key, s, .little);
+        break :v std.hash.Wyhash.hash(0x6a09e667f3bcc909, &key) | (1 << 63);
+    } else 0;
+    std.mem.writeInt(u64, &out, v, .little);
     return out;
 }
 
@@ -62,18 +67,16 @@ pub const Ledger = struct {
         return &self.tree.?;
     }
 
-    /// Registers a fill's whole prompt under `seq`, committing every full block for dedup.
+    /// Registers a fill's whole prompt under `seq`; a waiter's sequence commits the blocks past its prefix.
     pub fn openFill(self: *Ledger, gpa: Allocator, seq: u64, tenant: *const [8]u8, tokens: []const u32) void {
         const tree = self.open(gpa) orelse return;
-        if (tree.sequencePages(seq) != null) return;
-        tree.createSequence(seq, tenant) catch return;
-        var committed = true;
-        defer if (!committed) tree.releaseSequence(seq) catch {};
+        const created = tree.sequencePages(seq) == null;
+        if (created) tree.createSequence(seq, tenant) catch return;
         const full = tokens.len / @as(usize, tree.block_size);
-        for (0..full) |b| {
+        for (tree.sequencePages(seq).?.len..full) |b| {
             const slice = tokens[b * @as(usize, tree.block_size) .. (b + 1) * @as(usize, tree.block_size)];
             _ = tree.commitBlock(seq, slice) catch {
-                committed = false;
+                if (created) tree.releaseSequence(seq) catch {};
                 return;
             };
         }
