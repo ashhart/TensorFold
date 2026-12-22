@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Wire opt-in Inkling-2-Mini Metal zero-RoPE KV splice behind default-off TF_INK2_KV_SPLICE=0 (#7719). Thanks to @lotar.
+
 - Cleanup: prune 109 dead orphan Zig/OpenCL files, obsolete tools, merged changelog fragments, 2 zero-caller env flags (`TF_LILICORR_DRAFTER`, `TENSORFOLD_VIDEO_TOKENS`), and the shadowed duplicate `TF_QWEN4_PROFILE` rule.
 
 - Core/Tests: retry `Credits.obtain` demand-lock acquisition within the wait window and harden `cache_elastic_host_test` against scheduler-contention flakes.
