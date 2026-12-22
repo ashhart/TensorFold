@@ -7,6 +7,7 @@
 #include <cuda_fp8.h>
 
 #include "common/qmm_frag.cuh"
+#include "common/attn_tc.cuh"
 #include "qwen35.cuh"
 #include "qwen35_page_run.h"
 
@@ -16,19 +17,13 @@ using namespace tf_q35;
 
 constexpr int TK = 32;      // keys a tile
 constexpr int CH = HD / 8;  // a bf16 row's 16-byte chunks
-constexpr float LOG2E = 1.4426950408889634f;
 constexpr int GROUP_LEN = 8192;  // a stream this long shares each key tile across a group of its rows
 
 // A tile row's chunk c, swizzled so ldmatrix's eight rows fall on distinct banks.
 __device__ __forceinline__ int swz(int r, int c) { return r * CH + (c ^ (r & 7)); }
 
 using qmm_frag::ldmatrix4t;
-
-__device__ __forceinline__ float texp(float x) {
-    float y;
-    asm("ex2.approx.f32 %0, %1;\n" : "=f"(y) : "f"(__fmul_rn(x, LOG2E)));
-    return y;
-}
+using tf_attn_tc::texp;
 
 // Four e4m3 codes as two bf16 pairs; every code is a bf16 value, so the widening is exact.
 __device__ __forceinline__ uint2 widen4(uint32_t w) {

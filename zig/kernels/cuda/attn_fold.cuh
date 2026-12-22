@@ -9,6 +9,7 @@
 #include "attn_odd.cuh"
 #include "common/qmm_frag.cuh"
 #include "common/cp_async.cuh"
+#include "common/attn_tc.cuh"
 
 namespace attn_fold {
 
@@ -20,20 +21,11 @@ using qmm_frag::mma;
 using qmm_frag::mma0;
 
 constexpr int D = 128, C = D / 8, K16 = D / 16, NB = D / 8, KT = 32;
-constexpr float LOG2E = 1.4426950408889634f;
 
 using tf_common::cp_wait;
 
-__device__ __forceinline__ float texp(float x) {
-    float y;
-    asm("ex2.approx.f32 %0, %1;\n" : "=f"(y) : "f"(__fmul_rn(x, LOG2E)));
-    return y;
-}
-
-__device__ __forceinline__ uint32_t pack(float lo, float hi) {
-    __nv_bfloat162 v = __floats2bfloat162_rn(lo, hi);
-    return *reinterpret_cast<uint32_t*>(&v);
-}
+using tf_attn_tc::pack;
+using tf_attn_tc::texp;
 
 __device__ __forceinline__ int sw(int r, int c) { return r * C + (c ^ (r & 7)); }
 

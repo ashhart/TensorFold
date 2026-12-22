@@ -6,6 +6,7 @@
 #include <stdint.h>
 
 #include "common/qmm_frag.cuh"
+#include "common/attn_tc.cuh"
 
 namespace tf_idol_attn {
 
@@ -13,9 +14,11 @@ using qmm_frag::commit;
 using qmm_frag::cp16z;
 using qmm_frag::ldmatrix4;
 using qmm_frag::ldmatrix4t;
+using tf_attn_tc::rowsum;
+using tf_attn_tc::tdiv;
+using tf_attn_tc::texp;
 
 constexpr int BN = 64;  // keys a tile
-constexpr float LOG2E = 1.4426950408889634f;
 
 __device__ __forceinline__ void mma(float (&d)[4], const uint32_t (&a)[4], uint32_t b0, uint32_t b1) {
   const uint32_t b[2] = {b0, b1};
@@ -27,32 +30,9 @@ __device__ __forceinline__ void mma0(float (&d)[4], const uint32_t (&a)[4], uint
   mma(d, a, b0, b1);
 }
 
-__device__ __forceinline__ float texp(float x) {
-  float y;
-  asm("ex2.approx.f32 %0, %1;\n" : "=f"(y) : "f"(__fmul_rn(x, LOG2E)));
-  return y;
-}
-
-__device__ __forceinline__ float tdiv(float a, float b) {
-  float y;
-  asm("div.full.f32 %0, %1, %2;\n" : "=f"(y) : "f"(a), "f"(b));
-  return y;
-}
-
 __device__ __forceinline__ uint32_t pack(float lo, float hi) {
   __half2 v = __floats2half2_rn(lo, hi);
   return *reinterpret_cast<uint32_t*>(&v);
-}
-
-__device__ __forceinline__ float rowsum(const float (&c)[8]) {
-  float w[8];
-#pragma unroll
-  for (int j = 0; j < 8; ++j) {
-    const float x = __fadd_rn(c[j], __shfl_xor_sync(0xffffffffu, c[j], 2));
-    w[j] = __fadd_rn(x, __shfl_xor_sync(0xffffffffu, x, 1));
-  }
-  return __fadd_rn(__fadd_rn(__fadd_rn(w[0], w[4]), __fadd_rn(w[2], w[6])),
-                   __fadd_rn(__fadd_rn(w[1], w[5]), __fadd_rn(w[3], w[7])));
 }
 
 // Every row over every key, a block a head and 16 WARPS rows: qkv [W, 3 HO D] fp16 -> out [W, HO D] fp16.
