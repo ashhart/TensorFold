@@ -199,8 +199,7 @@ pub const Scratch = struct {
         const local_dense_inter: usize = c.dense_inter / world;
         const local_shared_inter: usize = c.moe_inter / world;
         const logits_rows: u32 = @min(rows_max, 16);
-        const max_ix_raw: u32 = @max(@as(u32, 1), @as(u32, @intCast((32 * 1024 * 1024) / (@as(u64, max_ctx) * 4))));
-        const ix_rows: u32 = @min(rows_max, if (max_ix_raw >= 64) (max_ix_raw & ~@as(u32, 63)) else max_ix_raw);
+        const ix_rows: u32 = ixRowsMax(rows_max, max_ctx);
         const partial_rows: usize = @min(R, 32);
         const tree_min_bytes: usize = 15 * @as(usize, local_gdp_h) * (64 * 128 * 4 + 3 * 704 * 2) + 4096;
         const chunk_bytes: usize = @max(tree_min_bytes, if (rows_max >= 32) @as(usize, @intCast(gdpChunkArgs(rows_max, 0, 1e-5, local_gdp_h).total_bytes)) else 16);
@@ -521,3 +520,20 @@ pub const Scratch = struct {
         for (s.slabs[0..s.n_slabs]) |*b| b.free();
     }
 };
+
+/// Compute DSA indexer score sub-batch rows, keeping >= 16 rows so MMA prefill stays active at 1M context.
+pub fn ixRowsMax(rows_max: u32, max_ctx: u32) u32 {
+    const row_bytes: u64 = @as(u64, max_ctx) * 4;
+    const budget: u64 = @max(@as(u64, 32 * 1024 * 1024), 16 * row_bytes);
+    const max_ix_raw: u32 = @max(@as(u32, 1), @as(u32, @intCast(budget / row_bytes)));
+    return @min(rows_max, if (max_ix_raw >= 64) (max_ix_raw & ~@as(u32, 63)) else max_ix_raw);
+}
+
+test "ixRowsMax keeps MMA minimum at 1M context without growing small contexts" {
+    const t = std.testing;
+    try t.expectEqual(@as(u32, 512), ixRowsMax(2048, 16384));
+    try t.expectEqual(@as(u32, 32), ixRowsMax(2048, 262144));
+    try t.expectEqual(@as(u32, 16), ixRowsMax(2048, 524288));
+    try t.expectEqual(@as(u32, 16), ixRowsMax(2048, 1048576));
+    try t.expectEqual(@as(u32, 8), ixRowsMax(8, 1048576));
+}
