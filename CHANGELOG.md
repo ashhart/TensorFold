@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Metal pipeline helpers (#10902):** add shared `PipelineTable`, `Pipeline.fromSource`, and `mlxPrecise` helpers across Metal families. Thanks to @lxman.
+
 - **NemoChonk CUDA SM12.1 EXL3 dense + MoE runtime (#11352):** add native SM12.1 EXL3 (4.0/3.0 bpw) dense and dead-neuron-pruned MoE runtime with row-invariant arithmetic and real-checkpoint qualification receipts. Thanks to @cantkow.
 
 - exl3(metal): bucket routed experts only for mul1 (#11305). Thanks to @spavlenko.
