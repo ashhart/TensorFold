@@ -30,19 +30,29 @@ const served = [_]c.Shape{
     .{ .rows = 1, .n = 16, .k = 512 },
 };
 
+const nax_served = [_]c.Shape{
+    .{ .rows = 256, .n = 64, .k = 5120 },
+    .{ .rows = 256, .n = 384, .k = 5120 },
+    .{ .rows = 320, .n = 128, .k = 512 },
+    .{ .rows = 256, .n = 64, .k = 96 },
+    .{ .rows = 300, .n = 33, .k = 1024 },
+    .{ .rows = 17, .n = 33, .k = 289 },
+};
+
 fn naxDepth(s: c.Shape) usize {
     return s.k + 1;
 }
 
-// MPP accumulation differs from the exact matvec; the gates use the float64 bound.
+// Non-NAX replaces mv bit-for-bit; NAX MPP matmul2d uses float64 bounds (not bit-equal to 32-chain FMA).
 pub fn spec(v: Variant, name: []const u8) c.Spec {
     return .{
         .name = name,
         .accum = .f32,
         .depth = if (v.nax) naxDepth else ref.depth,
         .out = if (v.out == .f32) .f32 else .bf16,
+        .replaces = if (v.nax) null else "tf_dsv41_mv",
         .tiles = if (v.nax) .{ .{ .size = 64 }, .{ .size = 64 }, .{ .size = 32 } } else .{ .{ .size = 16 }, .{ .size = 16 }, .{ .size = 32 } },
-        .served = &served,
+        .served = if (v.nax) &nax_served else &served,
     };
 }
 
@@ -53,6 +63,7 @@ pub const Proj = struct {
     name: []const u8,
     pipes: mv_mma.Pipelines,
     base: ?mv_mma.Pipelines = null,
+    mv_base: ?mv.Pipelines = null,
     f: ?ref.Mv = null,
     fill: g.Fill = .random,
     x: rig_.Ref = undefined,
@@ -75,10 +86,14 @@ pub const Proj = struct {
             p.base = try mv_mma.Pipelines.load(device);
         } else if (v.ctl == 0) {
             p.pipes = try mv_mma.Pipelines.load(device);
+            errdefer p.pipes.deinit();
+            p.mv_base = try mv.Pipelines.load(device);
         } else {
             const text = try std.fmt.allocPrint(a, "#define TF_CTL {d}\n{s}", .{ v.ctl, sources.dsv41.mv_mma });
             defer a.free(text);
             p.pipes = try mv_mma.Pipelines.loadSource(device, text);
+            errdefer p.pipes.deinit();
+            p.mv_base = try mv.Pipelines.load(device);
         }
         return p;
     }
@@ -86,6 +101,7 @@ pub const Proj = struct {
     pub fn deinit(p: *Proj) void {
         p.drop();
         if (p.base) |*b| b.deinit();
+        if (p.mv_base) |*b| b.deinit();
         p.pipes.deinit();
         p.rig.deinit();
     }
@@ -123,7 +139,7 @@ pub const Proj = struct {
         p.x = try p.rig.input(std.mem.sliceAsBytes(f.x));
         p.w = try p.rig.input(f.wBytes());
         p.y = try p.rig.output(f.outputs() * p.es());
-        if (p.v.nax) p.yb = try p.rig.scratch(f.outputs() * p.es());
+        p.yb = try p.rig.scratch(f.outputs() * p.es());
         return true;
     }
 
@@ -146,13 +162,23 @@ pub const Proj = struct {
         return mv_mma.encode(&p.pipes, e, x, at(p.w, 0), y, invocation);
     }
 
-    /// The exact prompt matvec this NAX kernel replaces, on the prepared rows.
+    /// Baseline bytes: tf_dsv41_mv for exact mv_mma, or tf_dsv41_mv_mma for NAX comparison checks.
     pub fn replaced(p: *Proj) ![]const u8 {
         const f = p.f.?;
         const yb = p.yb orelse return error.NoBaseline;
-        const baseline = if (p.base) |*b| b else return error.NoBaseline;
         const pass = p.rig.begin();
-        try mv_mma.encode(baseline, pass.e, at(p.x, 0), at(p.w, 0), .{ .buf = yb.buf, .off = yb.off }, p.call(f.shape.rows));
+        if (p.v.nax) {
+            const baseline = if (p.base) |*b| b else return error.NoBaseline;
+            try mv_mma.encode(baseline, pass.e, at(p.x, 0), at(p.w, 0), .{ .buf = yb.buf, .off = yb.off }, p.call(f.shape.rows));
+        } else {
+            const baseline = if (p.mv_base) |*b| b else return error.NoBaseline;
+            try mv.encode(baseline, pass.e, .{ .buf = p.x.buf, .off = p.x.off }, .{ .buf = p.w.buf, .off = p.w.off }, .{ .buf = yb.buf, .off = yb.off }, .{
+                .k = @intCast(f.shape.k),
+                .n = @intCast(f.shape.n),
+                .rows = @intCast(f.shape.rows),
+                .out = if (p.v.out == .f32) .f32 else .bf16,
+            });
+        }
         try p.rig.finish(pass);
         return p.rig.bytes(yb, p.count() * p.es());
     }
@@ -199,9 +225,10 @@ pub const Proj = struct {
         }
     }
 
-    fn prefixesEqual(p: *Proj, whole: []const u8, bad: *usize, launches: *usize) !void {
+    fn prefixesAt(p: *Proj, whole: []const u8, rows_list: []const usize, bad: *usize, launches: *usize) !void {
         const f = p.f.?;
-        for (1..@min(f.shape.rows, 32) + 1) |r| {
+        for (rows_list) |r| {
+            if (r > f.shape.rows) continue;
             const len = r * f.shape.n * p.es();
             @memset(p.rig.bytes(p.y, whole.len), 0xff);
             const pass = p.rig.begin();
@@ -266,6 +293,11 @@ pub const Suite = struct {
         return null;
     }
 
+    fn findNax(s: *Suite, out: mv_mma.Out) ?*Proj {
+        for (s.probes.items) |p| if (p.v.ctl == 0 and p.v.nax and p.v.out == out) return p;
+        return null;
+    }
+
     /// Launch splits and row prefixes equal one whole launch, byte for byte.
     pub fn invariance(s: *Suite, seed: u64) !usize {
         var bad: usize = 0;
@@ -277,15 +309,34 @@ pub const Suite = struct {
             .{ .rows = 33, .n = 129, .k = 95 },
             .{ .rows = 33, .n = 35, .k = 289 },
         };
+        const nax_shapes = [_]c.Shape{
+            .{ .rows = 256, .n = 384, .k = 5120 },
+            .{ .rows = 320, .n = 128, .k = 512 },
+            .{ .rows = 256, .n = 64, .k = 1024 },
+        };
+        var prefix_rows: [32]usize = undefined;
+        for (&prefix_rows, 1..) |*r, i| r.* = i;
         for (s.probes.items) |p| {
-            if (p.v.ctl != 0 or p.v.nax) continue;
+            if (p.v.ctl != 0) continue;
+            if (p.v.nax) {
+                for (nax_shapes) |shape| {
+                    if (!try p.prepare(shape, .random, seed)) return error.Refused;
+                    try p.run();
+                    const whole = try s.a.dupe(u8, p.rig.bytes(p.y, p.f.?.outputs() * p.es()));
+                    defer s.a.free(whole);
+                    try p.splitsEqual(whole, &.{ 64, 128, 192, 256 }, "nax tile chunk invariance", &bad, &launches);
+                    try p.prefixesAt(whole, &.{ 64, 128, 192, 256 }, &bad, &launches);
+                    cases += 1;
+                }
+                continue;
+            }
             for (shapes) |shape| {
                 if (!try p.prepare(shape, .random, seed)) return error.Refused;
                 try p.run();
                 const whole = try s.a.dupe(u8, p.rig.bytes(p.y, p.f.?.outputs() * p.es()));
                 defer s.a.free(whole);
                 try p.splitsEqual(whole, &.{ 1, 5, 7, 16, 17, 32 }, "chunk invariance", &bad, &launches);
-                try p.prefixesEqual(whole, &bad, &launches);
+                try p.prefixesAt(whole, &prefix_rows, &bad, &launches);
                 cases += 1;
             }
         }
@@ -336,6 +387,75 @@ pub const Suite = struct {
         }
         const word = if (bad == 0) "PASS" else "FAIL";
         std.debug.print("{s} equality {s}: {d} cases byte-equal to tf_dsv41_mv, {d} differ\n", .{ word, base, cases, bad });
+        bad += try s.naxDispatch(seed);
+        return bad;
+    }
+
+    /// Runtime NAX dispatch routes eligible shapes to mv_nax and falls back to exact mv_mma otherwise.
+    fn naxDispatch(s: *Suite, seed: u64) !usize {
+        var bad: usize = 0;
+        var cases: usize = 0;
+        const eligible = [_]c.Shape{
+            .{ .rows = 256, .n = 64, .k = 5120 },
+            .{ .rows = 256, .n = 384, .k = 5120 },
+            .{ .rows = 320, .n = 128, .k = 512 },
+        };
+        const ineligible = [_]c.Shape{
+            .{ .rows = 128, .n = 64, .k = 512 },
+            .{ .rows = 300, .n = 384, .k = 5120 },
+            .{ .rows = 256, .n = 32, .k = 5120 },
+            .{ .rows = 256, .n = 64, .k = 97 },
+        };
+        for ([_]mv_mma.Out{ .f32, .bf16 }) |out| {
+            const p = s.findNax(out) orelse continue;
+            for (eligible, 0..) |shape, si| {
+                if (!try p.prepare(shape, .random, seed + 100 + si)) return error.Refused;
+                const call = p.call(shape.rows);
+                if (!mv_mma.naxEligible(call)) return error.ExpectedNaxEligible;
+                try p.run();
+                const direct = try s.a.dupe(u8, p.rig.bytes(p.y, p.count() * p.es()));
+                defer s.a.free(direct);
+                @memset(p.rig.bytes(p.y, direct.len), 0xff);
+                const pass = p.rig.begin();
+                try mv_mma.encode(&p.pipes, pass.e, Proj.at(p.x, 0), Proj.at(p.w, 0), Proj.at(p.y, 0), call);
+                try p.rig.finish(pass);
+                const routed = p.rig.bytes(p.y, direct.len);
+                cases += 1;
+                if (!std.mem.eql(u8, direct, routed)) {
+                    bad += 1;
+                    std.debug.print("FAIL nax dispatch {d}x{d}x{d} {t}: encode != encodeNax\n", .{ shape.rows, shape.n, shape.k, out });
+                }
+                const mma_bytes = try p.replaced();
+                var diffs: usize = 0;
+                var max_abs: f64 = 0;
+                for (0..p.count()) |i| {
+                    const a_v = c.read(if (out == .f32) .f32 else .bf16, routed, i);
+                    const b_v = c.read(if (out == .f32) .f32 else .bf16, mma_bytes, i);
+                    if (a_v != b_v) diffs += 1;
+                    max_abs = @max(max_abs, @abs(a_v - b_v));
+                }
+                std.debug.print("INFO nax vs mv_mma {d}x{d}x{d} {t}: diffs={d}/{d} max_abs={e:.6}\n", .{ shape.rows, shape.n, shape.k, out, diffs, p.count(), max_abs });
+            }
+            for (ineligible, 0..) |shape, si| {
+                if (!try p.prepare(shape, .random, seed + 200 + si)) return error.Refused;
+                const call = p.call(shape.rows);
+                if (mv_mma.naxEligible(call)) return error.UnexpectedNaxEligible;
+                const pass = p.rig.begin();
+                try mv_mma.encode(&p.pipes, pass.e, Proj.at(p.x, 0), Proj.at(p.w, 0), Proj.at(p.y, 0), call);
+                try p.rig.finish(pass);
+                const routed = p.rig.bytes(p.y, p.count() * p.es());
+                const mma_bytes = try p.replaced();
+                cases += 1;
+                if (!std.mem.eql(u8, routed, mma_bytes)) {
+                    bad += 1;
+                    std.debug.print("FAIL nax fallback {d}x{d}x{d} {t}: encode != mv_mma\n", .{ shape.rows, shape.n, shape.k, out });
+                }
+            }
+        }
+        if (cases > 0) {
+            const word = if (bad == 0) "PASS" else "FAIL";
+            std.debug.print("{s} nax dispatch/fallback {s}: {d} cases, {d} differ\n", .{ word, base, cases, bad });
+        }
         return bad;
     }
 
