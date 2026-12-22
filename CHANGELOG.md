@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Myelin Hive: add pure-Zig crash-safe atomic state snapshots and hash-chained audit journal with secret redaction.
+
 - Myelin Hive: add pure-Zig Sybil-resistant quorum and anti-poisoning reputation ledger.
 
 - Myelin Hive: add pure-Zig PCKG v1 bundle verifier and phase-2 splice-aware static JIT safety pre-screen.
