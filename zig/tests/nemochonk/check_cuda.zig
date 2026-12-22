@@ -566,7 +566,7 @@ pub fn main(init: std.process.Init) !void {
 
     try prof.checkPrefillMmaParity(gpa, &model, &k, &state, &sc, stream);
     try prof.runPrefillAndVerifySuite(gpa, io, &model, &k, &state, &sc, &graphs, stream);
-    try prof.runComponentProfile(gpa, io, &model, &k, &state, &sc, stream);
+    if (!model.has_exl3) try prof.runComponentProfile(gpa, io, &model, &k, &state, &sc, stream);
 
     if (bench_toks > 2) {
         var df2: ?*nc.dflash2.Drafter = null;

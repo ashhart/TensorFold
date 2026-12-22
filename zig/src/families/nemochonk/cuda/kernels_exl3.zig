@@ -57,11 +57,11 @@ pub const Funcs = struct {
     k4_small_m4: Function,
     k4_small_m8: Function,
     k4_small: Function,
-    k4_deq_f16: Function,
+    k4_p64: Function,
     k3_small_m4: Function,
     k3_small_m8: Function,
     k3_small: Function,
-    k3_deq_f16: Function,
+    k3_p64: Function,
     xp_bucket: Function,
     xp_gather_x: Function,
     xp_act_rot_in: Function,
@@ -94,11 +94,11 @@ pub const Funcs = struct {
             .k4_small_m4 = try m_dense.function("nc_exl3_k4_small_m4"),
             .k4_small_m8 = try m_dense.function("nc_exl3_k4_small_m8"),
             .k4_small = try m_dense.function("nc_exl3_k4_small"),
-            .k4_deq_f16 = try m_dense.function("nc_exl3_k4_deq_f16"),
+            .k4_p64 = try m_dense.function("nc_exl3_k4_p64"),
             .k3_small_m4 = try m_dense.function("nc_exl3_k3_small_m4"),
             .k3_small_m8 = try m_dense.function("nc_exl3_k3_small_m8"),
             .k3_small = try m_dense.function("nc_exl3_k3_small"),
-            .k3_deq_f16 = try m_dense.function("nc_exl3_k3_deq_f16"),
+            .k3_p64 = try m_dense.function("nc_exl3_k3_p64"),
             .xp_bucket = try m_moe_dec.function("nc_xp_exl3_bucket"),
             .xp_gather_x = try m_moe_dec.function("nc_xp_exl3_gather_x"),
             .xp_act_rot_in = try m_moe_dec.function("nc_xp_exl3_act_rot_in"),
@@ -179,13 +179,14 @@ pub const Ops = struct {
         try launch(fn_k, .{ .grid = .{ .x = w.N >> 5, .y = 1, .z = splits }, .block = .{ .x = 128 } }, s, &args);
     }
 
-    fn runDequantF16(f: *const Funcs, s: Stream, w: Exl3DenseWeight, deq_w: Ref) !void {
+    fn runMatmulP64(f: *const Funcs, s: Stream, x_rot: Ref, w: Exl3DenseWeight, sums: Ref, rows: u32, splits: u32) !void {
         var args = Args{};
+        args.add(x_rot.ptr);
         args.add(w.trellis.ptr);
-        args.add(deq_w.ptr);
-        args.add(kt.Exl3DenseArgs{ .rows = 0, .n = w.N, .k = w.K, .splits = 1, .ks = w.ks, .ns = w.ns });
-        const fn_k = if (w.bits == 3) f.k3_deq_f16 else f.k4_deq_f16;
-        try launch(fn_k, .{ .grid = .{ .x = w.N >> 4, .y = ((w.K >> 4) + 3) / 4 }, .block = .{ .x = 128 } }, s, &args);
+        args.add(sums.ptr);
+        args.add(kt.Exl3DenseArgs{ .rows = rows, .n = w.N, .k = w.K, .splits = splits, .ks = w.ks, .ns = w.ns });
+        const fn_k = if (w.bits == 3) f.k3_p64 else f.k4_p64;
+        try launch(fn_k, .{ .grid = .{ .x = w.N >> 7, .y = (rows + 63) / 64, .z = splits }, .block = .{ .x = 256 } }, s, &args);
     }
 
     const prefill_f32_strip: u32 = 1024;
@@ -194,34 +195,25 @@ pub const Ops = struct {
     pub fn dense(k: anytype, s: Stream, x: Ref, w: Exl3DenseWeight, y: Ref, scr: Exl3ScratchRefs, rows: u32, x_stride: u32, y_stride: u32) !void {
         if (rows == 0) return;
         const f = k.exl3Funcs() orelse return error.Exl3KernelsNotLoaded;
+        const splits = chooseSplits(w.N, w.K);
         try rotIn(f, s, x, w.suh, scr.x_rot, rows, w.K, x_stride);
         if (rows <= 16) {
-            const splits = chooseSplits(w.N, w.K);
             try runMatmulSmall(f, s, scr.x_rot, w, scr.sums, rows, splits);
             try rotOut(f, s, scr.sums, w.svh, y, rows, w.N, y_stride, splits);
             return;
         }
-        // Pad M to 8 for 16B-aligned FP16 Tensor Core cuBLAS with FP32 sums (no FP16 overflow).
+        // Bit-exact 64-row EXL3 MMA prefill matching nc_exl3_small_impl K-split and 4-warp reduction order.
         if (rows > 48) {
-            if (k.cublas) |cb| {
-                try runDequantF16(f, s, w, scr.deq_w);
-                var r0: u32 = 0;
-                var ok = true;
-                while (r0 < rows) {
-                    const chunk = @min(prefill_f32_strip, rows - r0);
-                    const m_pad: u32 = (chunk + 7) & ~@as(u32, 7);
-                    const x_ptr = scr.x_rot.at(@as(usize, r0) * w.K * 2).ptr;
-                    if (!cb.gemmF16ToF32(s, x_ptr, scr.deq_w.ptr, scr.sums.ptr, m_pad, w.N, w.K)) {
-                        ok = false;
-                        break;
-                    }
-                    try rotOut(f, s, scr.sums, w.svh, y.at(@as(usize, r0) * y_stride * 2), chunk, w.N, y_stride, 1);
-                    r0 += chunk;
-                }
-                if (ok) return;
+            const strip = prefill_f32_strip / splits;
+            var r0: u32 = 0;
+            while (r0 < rows) {
+                const chunk = @min(strip, rows - r0);
+                try runMatmulP64(f, s, scr.x_rot.at(@as(usize, r0) * w.K * 2), w, scr.sums, chunk, splits);
+                try rotOut(f, s, scr.sums, w.svh, y.at(@as(usize, r0) * y_stride * 2), chunk, w.N, y_stride, splits);
+                r0 += chunk;
             }
+            return;
         }
-        const splits = chooseSplits(w.N, w.K);
         var r0: u32 = 0;
         while (r0 < rows) {
             const chunk = @min(@as(u32, 16), rows - r0);
@@ -246,52 +238,35 @@ pub const Ops = struct {
     ) !void {
         if (rows == 0) return;
         const f = k.exl3Funcs() orelse return error.Exl3KernelsNotLoaded;
+        const sp1 = chooseSplits(w1.N, w1.K);
+        const sp2 = chooseSplits(w2.N, w2.K);
         try rotIn(f, s, x, w1.suh, scr.x_rot, rows, w1.K, w1.K);
         if (rows <= 16) {
-            const sp1 = chooseSplits(w1.N, w1.K);
             try runMatmulSmall(f, s, scr.x_rot, w1, scr.sums, rows, sp1);
             try rotOutRelu2RotIn(f, s, scr.sums, w1.svh, w2.suh, act_rot, rows, w1.N, sp1, clamp_scale);
-            const sp2 = chooseSplits(w2.N, w2.K);
             try runMatmulSmall(f, s, act_rot, w2, scr.sums, rows, sp2);
             try rotOut(f, s, scr.sums, w2.svh, y, rows, w2.N, w2.N, sp2);
             return;
         }
         if (rows > 48) {
-            if (k.cublas) |cb| {
-                try runDequantF16(f, s, w1, scr.deq_w);
-                var ok = true;
-                var r0: u32 = 0;
-                while (r0 < rows) {
-                    const chunk = @min(prefill_f32_strip, rows - r0);
-                    const m_pad: u32 = (chunk + 7) & ~@as(u32, 7);
-                    const x_ptr = scr.x_rot.at(@as(usize, r0) * w1.K * 2).ptr;
-                    if (!cb.gemmF16ToF32(s, x_ptr, scr.deq_w.ptr, scr.sums.ptr, m_pad, w1.N, w1.K)) {
-                        ok = false;
-                        break;
-                    }
-                    try rotOutRelu2RotIn(f, s, scr.sums, w1.svh, w2.suh, act_rot.at(@as(usize, r0) * w1.N * 2), chunk, w1.N, 1, clamp_scale);
-                    r0 += chunk;
-                }
-                if (ok) {
-                    try runDequantF16(f, s, w2, scr.deq_w);
-                    r0 = 0;
-                    while (r0 < rows) {
-                        const chunk = @min(prefill_f32_strip, rows - r0);
-                        const m_pad: u32 = (chunk + 7) & ~@as(u32, 7);
-                        const a_ptr = act_rot.at(@as(usize, r0) * w2.K * 2).ptr;
-                        if (!cb.gemmF16ToF32(s, a_ptr, scr.deq_w.ptr, scr.sums.ptr, m_pad, w2.N, w2.K)) {
-                            ok = false;
-                            break;
-                        }
-                        try rotOut(f, s, scr.sums, w2.svh, y.at(@as(usize, r0) * w2.N * 2), chunk, w2.N, w2.N, 1);
-                        r0 += chunk;
-                    }
-                    if (ok) return;
-                }
+            const strip1 = prefill_f32_strip / sp1;
+            var r0: u32 = 0;
+            while (r0 < rows) {
+                const chunk = @min(strip1, rows - r0);
+                try runMatmulP64(f, s, scr.x_rot.at(@as(usize, r0) * w1.K * 2), w1, scr.sums, chunk, sp1);
+                try rotOutRelu2RotIn(f, s, scr.sums, w1.svh, w2.suh, act_rot.at(@as(usize, r0) * w1.N * 2), chunk, w1.N, sp1, clamp_scale);
+                r0 += chunk;
             }
+            const strip2 = prefill_f32_strip / sp2;
+            r0 = 0;
+            while (r0 < rows) {
+                const chunk = @min(strip2, rows - r0);
+                try runMatmulP64(f, s, act_rot.at(@as(usize, r0) * w2.K * 2), w2, scr.sums, chunk, sp2);
+                try rotOut(f, s, scr.sums, w2.svh, y.at(@as(usize, r0) * w2.N * 2), chunk, w2.N, w2.N, sp2);
+                r0 += chunk;
+            }
+            return;
         }
-        const sp1 = chooseSplits(w1.N, w1.K);
-        const sp2 = chooseSplits(w2.N, w2.K);
         var r0: u32 = 0;
         while (r0 < rows) {
             const chunk = @min(@as(u32, 16), rows - r0);

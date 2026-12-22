@@ -21,6 +21,7 @@ __device__ __forceinline__ void nc_xp_exl3_p64_fused_impl(
     float ep[16][132];
   };
   __shared__ SharedBuf sm;
+  __shared__ float tot[8][32][32];
 
   const uint32_t bi = blockIdx.y;
   if (bi >= bucket_count[0]) return;
@@ -39,6 +40,10 @@ __device__ __forceinline__ void nc_xp_exl3_p64_fused_impl(
   const uint32_t sub_off = (warp & 1u) * TILE_B;
 
   const uint32_t k_tiles = (IS_W1 ? latent : d->padded_i) >> 4;
+  uint32_t kt_b[8];
+#pragma unroll
+  for (uint32_t w = 0u; w < 8u; ++w) kt_b[w] = (k_tiles * (w + 1u)) / 8u;
+
   const uint8_t* base_tr = IS_W1 ? d->w1_trellis : d->w2_trellis;
   const uint64_t n_stride = IS_W1 ? d->w1_n_stride : d->w2_n_stride;
   const uint8_t* r0 = base_tr + static_cast<uint64_t>(tile_pair) * n_stride + sub_off;
@@ -47,26 +52,77 @@ __device__ __forceinline__ void nc_xp_exl3_p64_fused_impl(
   const bool has_m2 = b.count > 32u;
   const bool has_m3 = b.count > 48u;
   float c0[2][4], c1[2][4], c2[2][4], c3[2][4];
+  auto zero_c = [&]() {
 #pragma unroll
-  for (int q = 0; q < 2; ++q) {
+    for (int q = 0; q < 2; ++q) {
 #pragma unroll
-    for (int e = 0; e < 4; ++e) {
-      c0[q][e] = 0.0f; c1[q][e] = 0.0f; c2[q][e] = 0.0f; c3[q][e] = 0.0f;
+      for (int e = 0; e < 4; ++e) {
+        c0[q][e] = 0.0f; c1[q][e] = 0.0f; c2[q][e] = 0.0f; c3[q][e] = 0.0f;
+      }
     }
+  };
+  zero_c();
+
+  // Match nc_xp_exl3_sk8_impl 8-warp K-split reduction order for 0-ULP decode/prefill parity.
+  auto save_tot = [&](bool add) {
+    if (!add) {
+#pragma unroll
+      for (int q = 0; q < 2; ++q) {
+#pragma unroll
+        for (int e = 0; e < 4; ++e) {
+          tot[warp][0 + q * 4 + e][lane] = c0[q][e];
+          tot[warp][8 + q * 4 + e][lane] = c1[q][e];
+          tot[warp][16 + q * 4 + e][lane] = c2[q][e];
+          tot[warp][24 + q * 4 + e][lane] = c3[q][e];
+        }
+      }
+    } else {
+#pragma unroll
+      for (int q = 0; q < 2; ++q) {
+#pragma unroll
+        for (int e = 0; e < 4; ++e) {
+          tot[warp][0 + q * 4 + e][lane] += c0[q][e];
+          tot[warp][8 + q * 4 + e][lane] += c1[q][e];
+          tot[warp][16 + q * 4 + e][lane] += c2[q][e];
+          tot[warp][24 + q * 4 + e][lane] += c3[q][e];
+        }
+      }
+    }
+  };
+  auto finish_tot = [&]() {
+#pragma unroll
+    for (int q = 0; q < 2; ++q) {
+#pragma unroll
+      for (int e = 0; e < 4; ++e) {
+        c0[q][e] = tot[warp][0 + q * 4 + e][lane] + c0[q][e];
+        c1[q][e] = tot[warp][8 + q * 4 + e][lane] + c1[q][e];
+        c2[q][e] = tot[warp][16 + q * 4 + e][lane] + c2[q][e];
+        c3[q][e] = tot[warp][24 + q * 4 + e][lane] + c3[q][e];
+      }
+    }
+  };
+
+  uint32_t w_idx = 0u;
+  while (w_idx < 8u && kt_b[w_idx] == 0u) {
+    if (w_idx == 0u) save_tot(false);
+    else if (w_idx == 7u) finish_tot();
+    ++w_idx;
   }
 
   // 256 threads load 64 rows x 32 halves (1 uint4/thread, 2 k-tiles per barrier).
   const uint32_t lr = tid >> 2;
   const uint32_t lc = (tid & 3u) << 3;
+  const uint32_t lc_tile = lc >> 4;
   const bool l_ok = lr < b.count;
   const half* x_src = X + static_cast<uint64_t>(b.offset + (l_ok ? lr : 0u)) * x_stride + lc;
 
   auto load_tile2 = [&](uint32_t buf, uint32_t kt2) {
+    const bool ok = l_ok && (kt2 + lc_tile < k_tiles);
     *reinterpret_cast<uint4*>(sm.sm_x[buf] + lr * XLD + lc) =
-        l_ok ? __ldg(reinterpret_cast<const uint4*>(x_src + kt2 * 16u)) : make_uint4(0u, 0u, 0u, 0u);
+        ok ? __ldg(reinterpret_cast<const uint4*>(x_src + kt2 * 16u)) : make_uint4(0u, 0u, 0u, 0u);
   };
 
-  if (k_tiles >= 2u) {
+  if (k_tiles >= 1u) {
     load_tile2(0u, 0u);
     uint32_t w[lane_words<K2>()];
     ldg_lane_words<K2>(reinterpret_cast<const uint32_t*>(r0), static_cast<int>(lane), w);
@@ -80,8 +136,10 @@ __device__ __forceinline__ void nc_xp_exl3_p64_fused_impl(
 
 #pragma unroll
       for (uint32_t sub = 0u; sub < 2u; ++sub) {
+        const uint32_t kt = kt2 + sub;
+        if (kt >= k_tiles) break;
         uint32_t nw[lane_words<K2>()];
-        const bool has_next = (kt2 + sub + 1u < k_tiles);
+        const bool has_next = (kt + 1u < k_tiles);
         if (has_next) {
           ldg_lane_words<K2>(reinterpret_cast<const uint32_t*>(r0), static_cast<int>(lane), nw);
           r0 += PAIR_B;
@@ -104,6 +162,19 @@ __device__ __forceinline__ void nc_xp_exl3_p64_fused_impl(
         if (has_m1) run_m(16u, c1);
         if (has_m2) run_m(32u, c2);
         if (has_m3) run_m(48u, c3);
+
+        while (w_idx < 8u && kt + 1u == kt_b[w_idx]) {
+          if (w_idx == 0u) {
+            save_tot(false);
+            zero_c();
+          } else if (w_idx < 7u) {
+            save_tot(true);
+            zero_c();
+          } else {
+            finish_tot();
+          }
+          ++w_idx;
+        }
 
         if (has_next) {
 #pragma unroll

@@ -308,6 +308,7 @@ pub fn steps(
             .link_libc = true,
             .imports = &.{
                 .{ .name = "cuda", .module = stack.cuda },
+                .{ .name = "core", .module = stack.core },
                 .{ .name = "nemochonk_cuda", .module = nc_mod },
             },
         });

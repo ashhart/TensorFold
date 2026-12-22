@@ -32,11 +32,10 @@ pub fn runGdp(x: Ctx, s: Stream, gdp_idx: u32, g: *const weights.Gdp) !void {
     switch (g.qkvg_fused) {
         .exl3 => |ew| {
             try exl3_k.Ops.dense(k, s, sc.ref("x_mixer"), ew, sc.ref("qkvg"), sc.exl3Refs(), sc.rows, H, stride);
-            const db_rows: u32 = if (sc.rows >= 32) ((sc.rows + 7) & ~@as(u32, 7)) else sc.rows;
             try k.denseMat(s, sc.ref("x_mixer"), g.db_bf16.?, sc.ref("qkvg").at(@as(usize, c.gdpQkvgDim()) * 2), sc.ref("lbf11_tmp_a"), false, .{
                 .K = H,
                 .N = c.gdpDecayBetaDim(),
-                .rows = db_rows,
+                .rows = sc.rows,
                 .x_stride = H,
                 .y_stride = stride,
             });
@@ -116,11 +115,10 @@ pub fn runDsa(
         .exl3 => |ew| {
             try exl3_k.Ops.dense(k, s, sc.ref("x_mixer"), ew, sc.ref("dsa_qkv"), sc.exl3Refs(), rows, H, stride);
             if (d.ix_wk_bf16) |ixw| {
-                const ix_rows: u32 = if (rows >= 32) ((rows + 7) & ~@as(u32, 7)) else rows;
                 try k.denseMat(s, sc.ref("x_mixer"), ixw, sc.ref("dsa_qkv").at(@as(usize, qkv_dim) * 2), sc.ref("lbf11_tmp_a"), false, .{
                     .K = H,
                     .N = c.ix_dim,
-                    .rows = ix_rows,
+                    .rows = rows,
                     .x_stride = H,
                     .y_stride = stride,
                 });
