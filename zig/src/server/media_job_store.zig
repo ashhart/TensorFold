@@ -53,9 +53,12 @@ pub const Record = struct {
         r.* = undefined;
     }
 
-    pub fn resultBytes(r: *const Record) usize {
+    pub fn resultBytes(r: *const Record) !usize {
         var total: usize = 0;
-        for (r.artifacts) |artifact| total += @intCast(artifact.bytes);
+        for (r.artifacts) |artifact| {
+            const bytes = std.math.cast(usize, artifact.bytes) orelse return error.CorruptResult;
+            total = std.math.add(usize, total, bytes) catch return error.CorruptResult;
+        }
         return total;
     }
 };
@@ -148,7 +151,9 @@ pub fn encode(a: Allocator, r: *const Record) ![]u8 {
 }
 
 pub fn decode(a: Allocator, bytes: []const u8) !Record {
-    if (bytes.len < fixed_bytes or !std.mem.eql(u8, bytes[0..8], magic)) return error.CorruptRecord;
+    // The fixed header is followed by the id and the trailing checksum. Check the
+    // complete minimum layout before slicing the id at bytes[72..110].
+    if (bytes.len < fixed_bytes + id_len or !std.mem.eql(u8, bytes[0..8], magic)) return error.CorruptRecord;
     var actual: [32]u8 = undefined;
     Sha256.hash(bytes[0 .. bytes.len - 32], &actual, .{});
     if (!std.mem.eql(u8, &actual, bytes[bytes.len - 32 ..])) return error.CorruptRecord;
