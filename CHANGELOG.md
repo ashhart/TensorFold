@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **HIP paged KV post-map TLB invalidation (#11367):** settle `hipMemMap`/`hipMemSetAccess` batches with a device invalidation flush before async zero-on-map clears in `flashnext/hip/kv_pages.zig` (fixing #10923 on `gfx1151`), with ABI-level VMM call-ordering host regressions.
+
 - fix(mac): import libSystem's memcpy again by reading typed JSON without f128 (#11276). Thanks to @karthikodes.
 
 - fix(server): parse leading Mistral [TOOL_CALLS] without [THINK] (#11343). Thanks to @tempeste.
