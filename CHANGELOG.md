@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **NemoChonk CUDA SM12.1 Pixtral 30-layer ViT vision encoder (#11344):** add the native SM12.1 Pixtral vision encoder, geometry admission/refusal bounds, and CUDA vision contract coverage for NemoChonk. Thanks to @cantkow.
+
 - NVFP4 CUDA experts: avoid unrolling the FACT SwiGLU h loop on Ada and Blackwell to eliminate stack frames and local-memory spills (#10981).
 
 - **Metal pipeline helpers (#10902):** add shared `PipelineTable`, `Pipeline.fromSource`, and `mlxPrecise` helpers across Metal families. Thanks to @lxman.
