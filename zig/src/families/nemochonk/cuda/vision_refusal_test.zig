@@ -91,18 +91,21 @@ test "VisScratch.init and VisionRuntime.init refuse invalid geometry with zero G
         .{ .merge = 1 },
         .{ .merge = 4 },
         .{ .intermediate = 6142 },
+        .{ .intermediate = geom.vis_max_inter_dim + 8 },
     };
     for (bad_vcs) |vc| {
         try t.expectError(error.UnsupportedNemochonkVisionGeometry, vision.VisScratch.init(&d, &vc, 3072, 16));
     }
     const ok_vc = config.VisionConfig{};
     try t.expectError(error.UnsupportedNemochonkVisionGeometry, vision.VisScratch.init(&d, &ok_vc, 3074, 16));
+    try t.expectError(error.UnsupportedNemochonkVisionGeometry, vision.VisScratch.init(&d, &ok_vc, geom.vis_max_decoder_hidden + 8, 16));
     try t.expectError(error.BadImagePatches, vision.VisScratch.init(&d, &ok_vc, 3072, vision.max_vis_patches + 1));
 
-    // VisionRuntime.init refusals: 0 streams, >8 streams, misaligned hidden, 0 image_tokens.
+    // VisionRuntime.init refusals: 0 streams, >8 streams, misaligned/oversized hidden, 0 image_tokens.
     try t.expectError(error.UnsupportedNemochonkVisionGeometry, vision.VisionRuntime.init(t.allocator, &d, 0, 3072, 64));
     try t.expectError(error.UnsupportedNemochonkVisionGeometry, vision.VisionRuntime.init(t.allocator, &d, 9, 3072, 64));
     try t.expectError(error.UnsupportedNemochonkVisionGeometry, vision.VisionRuntime.init(t.allocator, &d, 1, 3076, 64));
+    try t.expectError(error.UnsupportedNemochonkVisionGeometry, vision.VisionRuntime.init(t.allocator, &d, 1, geom.vis_max_decoder_hidden + 8, 64));
     try t.expectError(error.UnsupportedNemochonkVisionGeometry, vision.VisionRuntime.init(t.allocator, &d, 1, 3072, 0));
     try t.expectEqual(@as(usize, 0), FakeGpu.total());
 }
