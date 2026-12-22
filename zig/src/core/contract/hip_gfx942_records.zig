@@ -4,13 +4,13 @@ const limits = @import("limits.zig");
 pub const compiler = @embedFile("measurements/gfx942-compiler.txt");
 pub const measured = @embedFile("measurements/gfx942-clang24.tsv");
 pub const compiler_sha256 = "c8afd5470294b9ad1146739d9f9773e390a56dc32a0ef86cf7b5cc689b9f612f";
-pub const source_sha256 = "62c0d9f4a0c3d2a130d99557838fa10966c1a37c85be33475117a6164a61b2c4";
+pub const source_sha256 = "278e0f1eacf869a286ebe1b8106429f69aafcb1abe02dabf58a6874b01d03b46";
 pub const Row = struct { symbol: []const u8, usage: limits.HipUsage, agprs: u32 };
 pub const rows = parse();
 
-fn parse() [884]Row {
+fn parse() [911]Row {
     @setEvalBranchQuota(2_000_000);
-    var result: [884]Row = undefined;
+    var result: [911]Row = undefined;
     var count: usize = 0;
     var lines = std.mem.splitScalar(u8, measured, '\n');
     while (lines.next()) |line| {
@@ -50,7 +50,7 @@ pub fn find(symbol: []const u8) ?*const Row {
 
 pub fn validate() !void {
     const t = std.testing;
-    try t.expectEqual(@as(usize, 884), rows.len);
+    try t.expectEqual(@as(usize, 911), rows.len);
     try t.expect(std.mem.indexOf(u8, compiler, "bdc35841c97ff51400273b91d7bc05c96e19c2d9") != null);
     var hash: [32]u8 = undefined;
     std.crypto.hash.sha2.Sha256.hash(measured, &hash, .{});
@@ -67,7 +67,7 @@ pub fn validate() !void {
             try t.expectEqual(@as(u32, 256), row.usage.vgprs - row.agprs);
         }
     }
-    try t.expectEqual(@as(usize, 143), accumulator_rows);
+    try t.expectEqual(@as(usize, 148), accumulator_rows);
     try t.expectEqual(@as(u32, 256), find("tf_ctl_bounded").?.usage.bound);
     try t.expectEqual(@as(u32, 40960), find("tf_ctl_big_lds").?.usage.lds);
 }
@@ -92,6 +92,10 @@ pub const unserved = [_][]const u8{
     "tf_fn_sparse_vreg1_gate_bf16",
     "tf_fn_sparse_vreg1_gate_batch_f16",
     "tf_fn_sparse_vreg1_gate_batch_bf16",
+    "tf_nc_linear_wmma_k10",
+    "tf_nc_linear_wmma_k14",
+    "tf_nc_plain_wmma",
+    "tf_nc_linear_grouped_wmma_k6",
 };
 
 pub const Architecture = struct { name: []const u8, wave: u32, vector_total: u32, lds: u32, threads: u32 };

@@ -16,6 +16,8 @@ const tp = @import("tp.zig");
 pub const mamba = @import("mamba.zig");
 /// The DFlash2 drafter's ops (tap gathers, key ring, dynamic conv, block attention).
 pub const draft = @import("draft.zig");
+/// EXL3 products by name: a family with its own routed MoE (NemoChonk) calls `routed` itself.
+pub const exl3 = @import("exl3.zig");
 
 pub const Kind = types.Kind;
 pub const Error = types.Error;
