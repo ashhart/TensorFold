@@ -1,6 +1,7 @@
 // Native exact-precision CUDA SM12.1 server engine host for Mistral 5 Nano (NemoChonk-95B-A7B-Preview).
 const std = @import("std");
 const cuda = @import("cuda");
+const core = @import("core");
 const api = @import("engine_api");
 const lanes = @import("lanes");
 const env = @import("sys").environment;
@@ -14,7 +15,7 @@ pub const families: []const api.Family = &.{
     .{ .model_type = "mistral_large5", .formats = &.{ "mxfp4", "mxfp8", "bf16", "exl3" } },
     .{ .model_type = "nemochonk", .formats = &.{ "mxfp4", "mxfp8", "bf16", "exl3" } },
 };
-pub const serves: []const []const u8 = &.{ "--context", "--parallel", "--prompt-cache-gib", "--checkpoint-slots", "--no-drafts", "--drafter", "--tp", "--rank", "--master", "--master-port" };
+pub const serves: []const []const u8 = &.{ "--context", "--parallel", "--prompt-cache-gib", "--checkpoint-slots", "--no-drafts", "--drafter", "--tp", "--rank", "--master", "--master-port", "--vision", "--vision-urls", "--vision-image-tokens", "--vision-max-images" };
 
 pub fn chip(_: A) ?[]const u8 {
     return null;
@@ -115,6 +116,7 @@ const NcclOps = struct {
 
 const Host = struct {
     a: A,
+    io: std.Io,
     driver: ?cuda.Driver = null,
     ctx: ?cuda.Context = null,
     stream: ?cuda.Stream = null,
@@ -127,11 +129,108 @@ const Host = struct {
     drafted: ?lanes.drafted.Drafted = null,
     config: ?lanes.Config = null,
     clock: lanes.backend.WallClock = undefined,
-    core: ?lanes.Engine = null,
+    core_eng: ?lanes.Engine = null,
     cache: ?api.prompt_cache.Store = null,
     host: ?api.LaneHost = null,
     started: bool = false,
     follower_done: bool = false,
+    vis_markers: [3]u32 = .{ 10, 12, 13 },
+    vis_max_size: u32 = 1540,
+    vis_max_tokens: u32 = 4096,
+
+    const vis_patch: u32 = 14;
+    const vis_merge: u32 = 2;
+    const vis_step: u32 = vis_patch * vis_merge;
+    const vis_patch_width: usize = 3 * vis_patch * vis_patch;
+    const clip_mean = [3]f32{ 0.48145466, 0.4578275, 0.40821073 };
+    const clip_std = [3]f32{ 0.26862954, 0.26130258, 0.27577711 };
+
+    fn roundUpStep(n: u32) u32 {
+        return ((n + vis_step - 1) / vis_step) * vis_step;
+    }
+
+    fn pixtralTargetSize(height: u32, width: u32, longest_edge: u32) ![2]u32 {
+        if (longest_edge < vis_step or height == 0 or width == 0) return error.ImageTooSmall;
+        var h: u32 = height;
+        var w: u32 = width;
+        const long = @max(h, w);
+        if (long > longest_edge) {
+            const ratio = @as(f64, @floatFromInt(long)) / @as(f64, @floatFromInt(longest_edge));
+            h = @max(1, @as(u32, @intFromFloat(@floor(@as(f64, @floatFromInt(h)) / ratio))));
+            w = @max(1, @as(u32, @intFromFloat(@floor(@as(f64, @floatFromInt(w)) / ratio))));
+        }
+        return .{ roundUpStep(h), roundUpStep(w) };
+    }
+
+    fn prepareImage(ctx: *anyopaque, a: A, bytes: []const u8, max_tokens: u32) anyerror!api.PreparedImage {
+        const h: *Host = @ptrCast(@alignCast(ctx));
+        const pic = core.picture;
+        const cap = @min(max_tokens, h.vis_max_tokens);
+        if (cap == 0) return error.ImageTokensExceeded;
+        var rgb = try pic.decode(h.io, a, bytes);
+        defer rgb.deinit(a);
+        const limits = pic.effectiveLimits();
+        try limits.fits(rgb.width, rgb.height);
+        if (rgb.pixels.len != rgb.width * rgb.height * 3) return error.Invalid;
+
+        var edge = (h.vis_max_size / vis_step) * vis_step;
+        if (edge < vis_step) return error.ImageTooSmall;
+        var size = try pixtralTargetSize(@intCast(rgb.height), @intCast(rgb.width), edge);
+        var gh = size[0] / vis_patch;
+        var gw = size[1] / vis_patch;
+        var mh = gh / vis_merge;
+        var mw = gw / vis_merge;
+        if (mh * mw > cap) {
+            while (mh * mw > cap and edge > vis_step) {
+                edge -= vis_step;
+                size = try pixtralTargetSize(@intCast(rgb.height), @intCast(rgb.width), edge);
+                gh = size[0] / vis_patch;
+                gw = size[1] / vis_patch;
+                mh = gh / vis_merge;
+                mw = gw / vis_merge;
+            }
+            if (mh * mw > cap) return error.ImageTokensExceeded;
+        }
+        const total_tok = mh * mw;
+        const resized = try pic.resample.resize(a, .torch, .of(rgb.pixels, rgb.width, rgb.height), size[1], size[0]);
+        defer a.free(resized);
+        const lut = pic.normalize.table(.fused, 1.0 / 255.0, clip_mean, clip_std);
+        const pixels = try a.alloc(f32, @as(usize, gh) * gw * vis_patch_width);
+        for (0..gh) |py| for (0..gw) |px| for (0..3) |ch| for (0..vis_patch) |y| for (0..vis_patch) |x| {
+            const v = resized[((py * vis_patch + y) * size[1] + px * vis_patch + x) * 3 + ch];
+            pixels[(py * gw + px) * vis_patch_width + (ch * vis_patch + y) * vis_patch + x] = lut[ch][v];
+        };
+        const pieces = try a.alloc(api.Piece, mh);
+        const brk = try a.dupe(u32, &.{h.vis_markers[1]});
+        const end = try a.dupe(u32, &.{h.vis_markers[2]});
+        for (0..mh) |r| {
+            pieces[r] = .{
+                .pixels = if (r == 0) pixels else &.{},
+                .gh = if (r == 0) gh else 0,
+                .gw = if (r == 0) gw else 0,
+                .tokens = mw,
+                .after = if (r + 1 < mh) brk else end,
+            };
+        }
+        const bhash = pic.identity.ofBytes(0x4d355631, bytes);
+        return .{
+            .pixels = &.{},
+            .gh = gh,
+            .gw = gw,
+            .tokens = total_tok,
+            .hash = pic.identity.withGrid(bhash, .{ gh, gw }),
+            .pieces = pieces,
+        };
+    }
+
+    fn explainImage(err: anyerror) ?[]const u8 {
+        return switch (err) {
+            error.ImageTooSmall => "NemoChonk CUDA vision needs each image side to be at least 1 pixel",
+            error.ImageTokensExceeded => "NemoChonk CUDA vision: image exceeds the per-image token budget (--vision-image-tokens)",
+            else => core.picture.decoderProblem(err),
+        };
+    }
+>>>>>>> 26bc73ab03 (feat(nemochonk/cuda): add SM12.1 Pixtral 30-layer ViT vision encoder)
 
     fn close(ptr: *anyopaque) void {
         const h: *Host = @ptrCast(@alignCast(ptr));
@@ -145,7 +244,7 @@ const Host = struct {
             if (h.group) |*g| g.abort();
         }
         if (h.cache) |*c| c.deinit();
-        if (h.core) |*c| c.deinit();
+        if (h.core_eng) |*c| c.deinit();
         if (h.config) |*cfg| cfg.deinit(h.a);
         if (h.drafted) |*dr| dr.deinit();
         if (h.dflash2) |df| df.deinit();
@@ -253,7 +352,7 @@ pub fn refusal(o: api.Open) ?[]const u8 {
     if (o.tp != 1 and o.tp != 2) return "NemoChonk CUDA: --tp must be 1 or 2";
     if (o.rank >= o.tp) return "NemoChonk CUDA: --rank must be less than --tp";
     if (o.tp > 1 and o.drafts and o.drafter != null) return "NemoChonk CUDA: --drafter is not supported with --tp 2";
-    if (o.vision != null) return "NemoChonk CUDA: image input is deferred to phase 2 on this text adapter";
+    if (o.tp > 1 and o.vision != null) return "NemoChonk CUDA: --vision is not supported with --tp 2";
     if (o.slide or o.learn != null or o.learn_conversations or o.recall or o.record != null or o.spill != .off)
         return "NemoChonk CUDA: learned states and on-disk prompt states are not implemented";
     if (o.loops != null) return "NemoChonk CUDA: --loops is for a looped model, not this fixed-layer graph";
@@ -315,6 +414,8 @@ fn inner(_: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
     const streams = requestedLanes(o);
     const cache: u64 = if (o.prompt_cache_gib) |g| @intFromFloat(g * GiB) else GiB;
     const rt = try RuntimeEnv.read(c.mtp != null);
+    const load_vis = try api.visionGate(o.vision != null, c.vision != null);
+    const vis_tokens: u32 = if (load_vis) o.vision.?.image_tokens else 0;
 
     if (world > 1) {
         const master_opt: ?[]const u8 = if (o.master.len > 0) o.master else null;
@@ -322,15 +423,15 @@ fn inner(_: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
         if (std.c.getenv("NCCL_COMM_ID") == null) return error.NoCommId;
         try cuda.tp_watch.start(io, rank, world);
         std.log.info("[tensorfold] nemochonk_cuda: rank {d} of {d} ({s})", .{ rank, world, o.launch_from });
-        return innerWatched(gpa, io, o, c, capacity, streams, cache, world, rank, rt) catch |err| {
+        return innerWatched(gpa, io, o, c, capacity, streams, cache, world, rank, rt, load_vis, vis_tokens) catch |err| {
             if (err != error.FollowerDone) cuda.tp_watch.fail(@errorName(err));
             return err;
         };
     }
-    return innerWatched(gpa, io, o, c, capacity, streams, cache, world, rank, rt);
+    return innerWatched(gpa, io, o, c, capacity, streams, cache, world, rank, rt, load_vis, vis_tokens);
 }
 
-fn innerWatched(gpa: A, io: std.Io, o: api.Open, c: family.config.Config, capacity: i64, streams: u32, cache: u64, world: u32, rank: u32, rt: RuntimeEnv) !api.Opened {
+fn innerWatched(gpa: A, io: std.Io, o: api.Open, c: family.config.Config, capacity: i64, streams: u32, cache: u64, world: u32, rank: u32, rt: RuntimeEnv, load_vis: bool, vis_tokens: u32) !api.Opened {
     const drafter_dir = if (o.drafts and world == 1) o.drafter else null;
     const use_dflash2 = (drafter_dir != null);
     const use_mtp = o.drafts and !use_dflash2 and rt.use_mtp;
@@ -357,7 +458,7 @@ fn innerWatched(gpa: A, io: std.Io, o: api.Open, c: family.config.Config, capaci
     }
 
     const h = try gpa.create(Host);
-    h.* = .{ .a = gpa };
+    h.* = .{ .a = gpa, .io = io };
     errdefer Host.close(h);
 
     const t0 = std.Io.Clock.awake.now(io).nanoseconds;
@@ -373,7 +474,7 @@ fn innerWatched(gpa: A, io: std.Io, o: api.Open, c: family.config.Config, capaci
         try family.tp_startup.openTransport(h, ops, io, rank, world);
     }
 
-    var sh = try family.shards.Shards.open(gpa, io, o.dir);
+    var sh = try family.shards.Shards.openWith(gpa, io, o.dir, load_vis);
     defer sh.deinit();
 
     h.model = try family.weights.Model.load(gpa, io, d, h.stream.?, &h.k.?, c, &sh, .{
@@ -381,6 +482,7 @@ fn innerWatched(gpa: A, io: std.Io, o: api.Open, c: family.config.Config, capaci
         .build_shortlist = rt.use_shortlist and (use_mtp or use_dflash2),
         .rank = rank,
         .world = world,
+        .load_vision = load_vis,
     });
     if (h.model.?.has_exl3) try h.k.?.loadExl3(d);
 
@@ -390,7 +492,7 @@ fn innerWatched(gpa: A, io: std.Io, o: api.Open, c: family.config.Config, capaci
         .group = if (h.group) |*g| g else null,
     };
 
-    h.be_impl = try family.backend.CudaBackend.initEx(
+    h.be_impl = try family.backend.CudaBackend.initFull(
         gpa,
         d,
         h.ctx.?,
@@ -404,6 +506,7 @@ fn innerWatched(gpa: A, io: std.Io, o: api.Open, c: family.config.Config, capaci
         rt.adaptive_topk,
         tp_grp,
         if (h.link) |*l| l else null,
+        vis_tokens,
     );
     const m = h.be_impl.?;
     m.graphs.allow_tp_graphs = rt.use_tp_graphs;
@@ -452,7 +555,7 @@ fn innerWatched(gpa: A, io: std.Io, o: api.Open, c: family.config.Config, capaci
     const max_drafts: u32 = if (use_dflash2) family.backend.window - 1 else if (use_mtp) 3 else 0;
     h.config = try lanes.Config.init(gpa, model_facts, family.backend.window, max_drafts);
     h.clock = .{ .io = io };
-    h.core = lanes.Engine.init(gpa, &h.config.?, active_backend, h.clock.clock());
+    h.core_eng = lanes.Engine.init(gpa, &h.config.?, active_backend, h.clock.clock());
 
     const policy = if (has_exl3)
         "Mistral 5 native CUDA SM12.1 (EXL3 4.0/3.0 bpw dense + pruned MoE + bit-exact LBF11 head + CUDA Graphs)"
@@ -463,7 +566,7 @@ fn innerWatched(gpa: A, io: std.Io, o: api.Open, c: family.config.Config, capaci
     else
         "Mistral 5 Nano native CUDA SM12.1 (bit-exact LBF11 BF16 dense/head + exact BF16 KV + native MXFP4 experts + CUDA Graphs)";
 
-    h.host = api.LaneHost.init(gpa, io, &h.core.?, .{
+    h.host = api.LaneHost.init(gpa, io, &h.core_eng.?, .{
         .name = "mistral_large5",
         .lanes = streams,
         .context_window = @intCast(capacity),
@@ -480,6 +583,25 @@ fn innerWatched(gpa: A, io: std.Io, o: api.Open, c: family.config.Config, capaci
     });
     h.host.?.explain = .{ .text = words };
     h.host.?.health = .{ .ctx = h, .read = Host.healthy };
+
+    if (load_vis) {
+        const vc = c.vision.?;
+        const vo = o.vision.?;
+        h.vis_markers = .{ vc.img_token, vc.img_break_token, vc.img_end_token };
+        h.vis_max_size = vc.max_size;
+        h.vis_max_tokens = vis_tokens;
+        h.host.?.info_.vision = .{
+            .ctx = h,
+            .prepare = Host.prepareImage,
+            .image_token = vc.img_token,
+            .markers = &h.vis_markers,
+            .part_type = "image_url",
+            .image_tokens = vis_tokens,
+            .max_images = vo.max_images,
+            .image_share = vo.image_share,
+            .explain = Host.explainImage,
+        };
+    }
 
     if (cache > 0) {
         h.cache = api.prompt_cache.Store.init(
@@ -514,6 +636,10 @@ pub fn words(_: ?*anyopaque, err: anyerror) ?[]const u8 {
         error.ContextFull => "NemoChonk CUDA: sequence length exceeds configured --context",
         error.SnapshotIncompatible => "NemoChonk CUDA: cached prompt state is incompatible with current engine settings",
         error.NotNemochonkDFlash2 => "NemoChonk CUDA: --drafter directory is not a valid DFlash2DraftModel checkpoint",
+        error.NemochonkTextOnly => "NemoChonk CUDA: checkpoint has no vision encoder or --vision was not enabled",
+        error.BadImageSpan => "NemoChonk CUDA: malformed image placeholder span in prompt",
+        error.BadImagePatches => "NemoChonk CUDA: image patch dimensions exceed Pixtral limits",
+        error.ImageTokensExceeded => "NemoChonk CUDA: image exceeds the per-image token budget (--vision-image-tokens)",
         error.UnsupportedNemochonkDFlash2 => "NemoChonk CUDA: --drafter geometry does not match NemoChonk-Nano-95B",
         error.MixedExl3FfnPair => "NemoChonk CUDA: mixed EXL3 and non-EXL3 W1/W2 FFN pairs are not supported",
         error.MixedExl3FusedGroup => "NemoChonk CUDA: fused projection group mixes EXL3 and non-EXL3 tensors",

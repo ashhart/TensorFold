@@ -27,6 +27,7 @@ pub const units = [_]Unit{
     .{ .key = "exl3_moe_dec", .src = "nc_exl3_moe_dec.cu" },
     .{ .key = "exl3_moe_prefill", .src = "nc_exl3_moe_prefill.cu" },
     .{ .key = "tp", .src = "nc_tp.cu" },
+    .{ .key = "vision", .src = "nc_vision.cu" },
 };
 
 const headers = [_][]const u8{

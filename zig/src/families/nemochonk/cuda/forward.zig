@@ -9,6 +9,7 @@ const tp_k = @import("kernels_tp.zig");
 const tp_mod = @import("tp.zig");
 const layer = @import("layer.zig");
 const taps_mod = @import("taps.zig");
+const vis_k = @import("vision_kernels.zig");
 const State = @import("state.zig").State;
 const Scratch = @import("round.zig").Scratch;
 
@@ -22,6 +23,7 @@ pub const ForwardOpts = struct {
     taps: ?taps_mod.TapCtx = null,
     adaptive_topk: bool = false,
     tp: tp_mod.TpGroup = .{},
+    vis: vis_k.ScatterOpts = .{},
 };
 
 pub fn encodeTarget(
@@ -49,6 +51,9 @@ pub fn encodeTarget(
         try tp_k.Ops.replicateWide(&k.tp, s, sc.ref("x_mixer"), sc.ref("streams"), rows, H);
     } else {
         try k.embedWide(s, sc.ref("ids"), m.head.tok_emb_lo, m.head.tok_emb_hi, sc.ref("streams"), rows, H, m.head.vocab_half);
+    }
+    if (opts.vis.emb) |vemb| {
+        _ = try k.vis.scatterSpans(s, vemb, sc.ref("streams"), opts.vis.spans, opts.vis.chunk_start, rows, H);
     }
 
     const b0 = &m.blocks[0];
