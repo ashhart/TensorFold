@@ -4,6 +4,7 @@
 #include "glm_pdl.cuh"
 
 #include "common/reduce.cuh"
+#include "common/topk_rows.cuh"
 #include "glm_triton.cuh"
 #include "glm_index_rope.cuh"
 
@@ -86,24 +87,7 @@ __device__ __forceinline__ uint32_t order_key(float s) {
 
 namespace glm_index {
 
-// W warps' exclusive prefix of v in thread order and its total, via slot of `wsum`; its barrier orders slot reuse.
-template <int W>
-__device__ __forceinline__ int block_scan(int v, int (*wsum)[W], int slot, int* total) {
-  const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
-  int inc = v;
-  for (int o = 1; o < 32; o <<= 1) {
-    const int u = __shfl_up_sync(0xffffffffu, inc, o);
-    if (lane >= o) inc += u;
-  }
-  if (lane == 31) wsum[slot][warp] = inc;
-  __syncthreads();
-  int before = inc - v;
-  for (int w = 0; w < warp; ++w) before += wsum[slot][w];
-  int all = 0;
-  for (int w = 0; w < W; ++w) all += wsum[slot][w];
-  *total = all;
-  return before;
-}
+using tf_topk::block_scan;
 
 // sparse._select_rows (VISIBLE), a row per T-thread block: K best visible pools by 8-bit radix select, ties to lower.
 template <int T>
