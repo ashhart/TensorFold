@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- server(recipient_reply): unwrap doubled tool names and parse inline ATEM blocks in answer messages (#11109). Thanks to @davidkinnes.
+
 - DeepSeek-V4.1 CUDA: add opt-in per-block-group timing marks (`TF_DSV41_GRAPH_MARKS`) inside captured and eager-fallback row-window graphs (#11006).
 
 - Web UI: preserve Myelin Hive automation, cadence, and thermal budget settings across store restarts with the same type checks and bounds as live configuration (#11191).
