@@ -197,6 +197,7 @@ pub const Opened = struct {
             const d = try gpa.create(Dsr);
             errdefer gpa.destroy(d);
             d.* = try Dsr.init(gpa, &o.ctx, o.stream, &o.kern, &images.inkling2_dspark, g, target, o.dspark_weights.?.head, context, o.slots, &o.bump);
+            errdefer d.deinit();
             if (o.rows > dspark.win_rows) {
                 d.prompt_taps = try o.bump.alloc(dspark.taps * @as(usize, o.rows) * t.hidden * 2);
                 d.prompt_rows = o.rows;
@@ -217,9 +218,9 @@ pub const Opened = struct {
             return;
         }
         const n = o.made;
-        if (n >= 3) {
+        if (o.stream_ok) {
             o.stream.synchronize() catch {};
-            dev.replay.release();
+            dev.replay.release(o.stream);
         }
         if (o.tower) |t| t.deinit();
         if (o.dspark) |d| {
