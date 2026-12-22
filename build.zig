@@ -541,6 +541,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/template_prefix.zig").add(b, test_step);
     @import("zig/build/cpu.zig").steps(b, target, optimize, build_options, cuda_options.strip, test_step);
     @import("zig/build/peer_fabric.zig").steps(b);
+    @import("zig/build/myelin_hive_cli_host.zig").steps(b, optimize, test_step);
     @import("zig/build/mem_governor_host.zig").wire(b);
     @import("zig/build/ane_cache_host.zig").steps(b, selected_optimize orelse .debug);
     sys_build.wire(b);
