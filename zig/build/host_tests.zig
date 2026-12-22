@@ -1,6 +1,6 @@
 //! Native Linux CI collects named host tests and compile checks after every build module has registered its steps.
 
-// `test-host-a` and `test-host-b` are disjoint; `test-host` depends on both, so a local `zig build test-host` runs all.
+// `test-host-a` and `test-host-b` partition named checks; `test-host` runs their combined coverage.
 
 // Every other named check lands in exactly one shard; a build-time check rejects a name that is missing or doubled.
 
@@ -111,7 +111,11 @@ pub fn wire(b: *std.Build, target: std.Build.ResolvedTarget) void {
         if (includedBoundary(b.allocator, &top.step, &included, &visited))
             reject(b, &rejected, b.fmt("test-host reaches excluded {s}: {s}", .{ entry.name, entry.reason }));
     }
-    if (rejected.items.len != 0) all.dependencies = rejected;
+    if (rejected.items.len != 0) {
+        all.dependencies = rejected;
+    } else {
+        @import("host_test_dedup.zig").wire(b);
+    }
 }
 
 fn reject(b: *std.Build, rejected: *std.ArrayList(*Step), message: []const u8) void {
