@@ -154,7 +154,8 @@ pub fn keepReply(h: *LaneHost, s: *lanes.Stream) void {
     defer if (pin) |e| {
         e.borrowers -= 1;
     };
-    _ = store.keepBornFrame(keyed, born, stands, s, job.request.chunks, spans, job.request.images, job.frame);
+    const kept = store.keepBornFramePoint(keyed, born, stands, s, job.request.chunks, spans, job.request.images, job.frame);
+    if (kept.ok and kept.ticket != null) job.cache_ticket = kept.ticket;
 }
 
 fn findJob(h: *LaneHost, s: *lanes.Stream) ?*LaneHost.Job {
