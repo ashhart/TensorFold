@@ -556,6 +556,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/kv_compress_lossless_host.zig").wire(b);
     @import("zig/build/proxy_lm_head_host.zig").steps(b, test_step, optimize);
     @import("zig/build/tfq3_format.zig").wire(b, test_step);
+    @import("zig/build/utq.zig").wire(b, test_step);
     @import("zig/build/chunked_write.zig").wire(b, test_step);
     @import("zig/build/qwen35_layers.zig").wire(b, test_step);
     @import("zig/build/dev_tools.zig").wire(b, target);

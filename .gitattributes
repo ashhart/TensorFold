@@ -41,3 +41,7 @@ app/mobile/**/androidTest/ export-ignore
 web/**/*_test.go export-ignore
 web/**/*.test.* export-ignore
 web/**/__tests__/ export-ignore
+
+zig/src/core/utq/luts.bin binary
+zig/tests/fixtures/utq_v1/luts.bin binary
+zig/tests/fixtures/utq_v1/**/*.safetensors binary

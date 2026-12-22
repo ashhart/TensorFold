@@ -1,0 +1,64 @@
+{
+  "schema_version": "utq.v1",
+  "min_reader_version": 1,
+  "packaging_mode": "overlay",
+  "required_features": [
+    "lsb_ring",
+    "unknown_mandatory_v9"
+  ],
+  "format": "utq.v1",
+  "format_version": 1,
+  "bit_order": "lsb_ring",
+  "mul_const": "0x6B859E4D",
+  "tile_shape": "32x8",
+  "tail_bite": true,
+  "hadamard_block": 128,
+  "rot_out": false,
+  "signs_dtype": "packed_1bit_u32",
+  "scale_factor": 128.0,
+  "codebooks": {
+    "0": "gauss128_i8",
+    "1": "gauss512_i8",
+    "2": "gauss1024_i8"
+  },
+  "codebook_lut_sha256": {
+    "0": "aa6c06926a77149c7b67b85133a65713c8d2236701877be30701b06b589a43e9",
+    "1": "78d6360ee930903895b2d4951be44af853634b3cb0123cd5ba91257684a27b79",
+    "2": "2dc4ad45759e26f61077cff63e76155ccb91b79e3a8b284a8b5dc4e0c46a6fee"
+  },
+  "base_revision": "sha256:0123456789abcdef",
+  "non_quantized_tensors_note": "packaging_mode='overlay': model.safetensors.index.json indexes UTQ-quantized shards only; unquantized tensors are loaded from the pinned base checkpoint.",
+  "base_manifest_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "tensors": {
+    "proj": {
+      "kind": "dense",
+      "shape": [
+        32,
+        128
+      ],
+      "bpw_x2": 5,
+      "codebook_id": 0,
+      "shard": "model-utq-L000.safetensors"
+    }
+  },
+  "layers": {
+    "0": {
+      "shard": "model-utq-L000.safetensors",
+      "bpw_x2": 5,
+      "codebook_id": 0,
+      "mixed_projection_rates": false,
+      "sha256": "6a6685ce62969aeabbd7d103d1ba39614253bc8e2b8d7023c6df09b14441de02",
+      "file_bytes": 17808,
+      "projection_rates_x2": {
+        "proj": 5
+      },
+      "projection_codebooks": {
+        "proj": 0
+      }
+    }
+  },
+  "shard_sha256": {
+    "model-utq-L000.safetensors": "6a6685ce62969aeabbd7d103d1ba39614253bc8e2b8d7023c6df09b14441de02"
+  },
+  "copied_notices": []
+}
