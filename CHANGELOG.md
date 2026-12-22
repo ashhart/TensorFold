@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- cuda: share the MLX affine factored group update across the lane matmuls (#11140). Thanks to @jschmied.
+
 - cuda: share the cp.async stage ring with the NVFP4 NZ5 block-32 prompt gate-up (#11139). Thanks to @jschmied.
 
 - tools: reject multiple runs in one cache pool receipt (#11180). Thanks to @joshuaswarren.
