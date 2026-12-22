@@ -5,7 +5,6 @@ pub const groups = @import("kv_groups.zig");
 pub const retirement = @import("kv_pool_retire.zig");
 const owners = @import("kv_pool_classes.zig");
 pub const pieces = @import("kv_pieces.zig");
-
 /// A family's stream memory: a fixed part at any length, paged caches a token, and a kept snapshot's slot.
 pub const Layout = struct {
     /// Bytes a stream holds whatever its length: recurrent states, window scratch, its page table.
@@ -455,7 +454,6 @@ pub const Pool = struct {
         l.ids.appendAssumeCapacity(id);
         return id;
     }
-
     pub const takeState = @import("kv_pool_take_state.zig").takeState;
 
     /// Pages a store's resume retained for this stream (its matched path), at the head of its table.
