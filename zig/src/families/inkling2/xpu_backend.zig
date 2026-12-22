@@ -217,6 +217,8 @@ pub fn Backend(comptime Dev: type, comptime Loaded: type) type {
                 return 0;
             };
             if (b.p.drafter) |d| d.copy(k.snap.slot, slot, k.snap.at) catch {
+                b.p.pool.reset(slot) catch {};
+                d.reset(slot);
                 s.reuse_failed = true;
                 return 0;
             };
