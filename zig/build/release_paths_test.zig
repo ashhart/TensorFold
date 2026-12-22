@@ -6,7 +6,6 @@ const walk = @import("release_paths_walk.zig");
 const cubin = @import("contract").cubin;
 const a = std.testing.allocator;
 const root = "/opt/private-build-root";
-
 test "release paths: an unknown entry kind is lstat'd and dispatched, a failed lstat refuses" {
     var dummy: u8 = 0;
     const ctx = @as(*anyopaque, &dummy);
@@ -311,8 +310,9 @@ test "release paths: a bare root has no named build directory text" {
 }
 fn machO(comptime n: usize, sig_off: u32, sig_len: u32) [n]u8 {
     var bytes: [n]u8 = @splat(0);
-    std.mem.writeInt(u32, bytes[0..4], 0xfeedfacf, .little);
+    bytes[0..16].* = [16]u8{ 0xcf, 0xfa, 0xed, 0xfe, 0x0c, 0x00, 0x00, 0x01, 0x03, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00 }; // magic, cputype, cpusubtype, filetype
     std.mem.writeInt(u32, bytes[16..20], 1, .little);
+    std.mem.writeInt(u32, bytes[20..24], 16, .little);
     std.mem.writeInt(u32, bytes[32..36], 0x1d, .little);
     std.mem.writeInt(u32, bytes[36..40], 16, .little);
     std.mem.writeInt(u32, bytes[40..44], sig_off, .little);
@@ -596,4 +596,5 @@ test "release paths: exemptions contain complete raw spans from every wide view"
 
 comptime {
     _ = @import("release_paths_cuda_test.zig");
+    _ = @import("release_paths_macho_test.zig");
 }
