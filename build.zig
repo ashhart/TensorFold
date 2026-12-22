@@ -252,38 +252,37 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/muse_glimmer_rows_host.zig").add(b);
     const compile_kernels = b.step("compile-kernels-all", "Compile all registered CUDA fatbins and Metal runtime libraries without a GPU");
     @import("zig/build/step.zig").steps(b, test_step);
-    const fitq_host = @import("zig/build/metal_fitq_host.zig").steps(b, test_step);
-    if (b.graph.host.result.os.tag == .macos) {
-        const step5_mods = metalEngineModules(b, b.graph.host, .Debug, draft_ids);
+    const fitq_mods = if (b.graph.host.result.os.tag == .macos) blk: {
+        const mods = metalEngineModules(b, b.graph.host, .Debug, draft_ids);
         const empty = b.addWriteFiles().add("step5-compile-only.metallib", "");
-        step5_mods.sources.addImport("nemotron_packed_metallib", embedded(b, empty, "nemotron_packed.metallib"));
-        @import("zig/build/metal_fitq_host.zig").compile(b, step5_mods.metal, step5_mods.engine, step5_mods.sources, fitq_host);
-        @import("zig/build/glm_tfq3_host.zig").compileSteps(b, step5_mods.metal, step5_mods.engine);
-        @import("zig/build/step5_host.zig").steps(b, step5_mods.metal, step5_mods.engine, step5_mods.lanes);
-        @import("zig/build/qwen35_cache_host.zig").compileHost(b, step5_mods.metal, step5_mods.engine, step5_mods.lanes);
-    } else if (target.result.os.tag == .macos) {
-        const cross_mods = metalEngineModules(b, target, .Debug, draft_ids);
-        @import("zig/build/forced_paths.zig").compileMetal(b, target, cross_mods);
+        mods.sources.addImport("nemotron_packed_metallib", embedded(b, empty, "nemotron_packed.metallib"));
+        @import("zig/build/step5_host.zig").steps(b, mods.metal, mods.engine, mods.lanes);
+        @import("zig/build/qwen35_cache_host.zig").compileHost(b, mods.metal, mods.engine, mods.lanes);
+        break :blk mods;
+    } else if (target.result.os.tag == .macos) blk: {
+        const mods = metalEngineModules(b, target, .Debug, draft_ids);
+        @import("zig/build/forced_paths.zig").compileMetal(b, target, mods);
         // Object-only checks need no Apple SDK link inputs.
-        cross_mods.metal.frameworks.clearRetainingCapacity();
-        cross_mods.metal.link_objects.clearRetainingCapacity();
+        mods.metal.frameworks.clearRetainingCapacity();
+        mods.metal.link_objects.clearRetainingCapacity();
         const empty = b.addWriteFiles().add("runtime-cross-no-shaders.metallib", "");
-        cross_mods.sources.addImport("nemotron_packed_metallib", embedded(b, empty, "nemotron_packed.metallib"));
-        @import("zig/build/metal_fitq_host.zig").compile(b, cross_mods.metal, cross_mods.engine, cross_mods.sources, fitq_host);
-        @import("zig/build/glm_tfq3_host.zig").compileSteps(b, cross_mods.metal, cross_mods.engine);
-        @import("zig/build/metal_prompt_sources.zig").steps(b, cross_mods.metal, cross_mods.engine, test_step);
+        mods.sources.addImport("nemotron_packed_metallib", embedded(b, empty, "nemotron_packed.metallib"));
+        @import("zig/build/metal_prompt_sources.zig").steps(b, mods.metal, mods.engine, test_step);
         b.step("test-step5-host", "Step-5 portable geometry and shared verify recordings").dependOn(@import("zig/build/step5_host.zig").recordingTests(b));
-    } else {
-        const runtime_mods = metalEngineModules(b, b.graph.host, .Debug, draft_ids);
+        break :blk mods;
+    } else blk: {
+        const mods = metalEngineModules(b, b.graph.host, .Debug, draft_ids);
         const empty = b.addWriteFiles().add("runtime-coverage-no-shaders.metallib", "");
-        runtime_mods.sources.addImport("nemotron_packed_metallib", embedded(b, empty, "nemotron_packed.metallib"));
-        @import("zig/build/metal_fitq_host.zig").compile(b, runtime_mods.metal, runtime_mods.engine, runtime_mods.sources, fitq_host);
-        glm_checks.drafterPolicyHost(b, runtime_mods.metal, runtime_mods.engine, test_step);
-        @import("zig/build/glm_tfq3_host.zig").compileSteps(b, runtime_mods.metal, runtime_mods.engine);
-        @import("zig/build/metal_prompt_sources.zig").hostSteps(b, runtime_mods.metal, runtime_mods.engine, test_step);
-        @import("zig/build/qwen35_cache_host.zig").compileHost(b, runtime_mods.metal, runtime_mods.engine, runtime_mods.lanes);
+        mods.sources.addImport("nemotron_packed_metallib", embedded(b, empty, "nemotron_packed.metallib"));
+        glm_checks.drafterPolicyHost(b, mods.metal, mods.engine, test_step);
+        @import("zig/build/metal_prompt_sources.zig").hostSteps(b, mods.metal, mods.engine, test_step);
+        @import("zig/build/qwen35_cache_host.zig").compileHost(b, mods.metal, mods.engine, mods.lanes);
         b.step("test-step5-host", "Step-5 portable geometry and shared verify recordings").dependOn(@import("zig/build/step5_host.zig").recordingTests(b));
-    }
+        break :blk mods;
+    };
+    @import("zig/build/metal_fitq_host.zig").compile(b, fitq_mods.metal, fitq_mods.engine, fitq_mods.sources, @import("zig/build/metal_fitq_host.zig").steps(b, test_step));
+    @import("zig/build/metal_fitq2_host.zig").compile(b, fitq_mods.metal, fitq_mods.sources, @import("zig/build/metal_fitq2_host.zig").steps(b, test_step));
+    @import("zig/build/glm_tfq3_host.zig").compileSteps(b, fitq_mods.metal, fitq_mods.engine);
     @import("zig/build/h3_host.zig").tests(b, target, test_step);
     @import("zig/build/mistral_contrastive_host.zig").tests(b, test_step);
     @import("zig/build/h3_image_prompt.zig").tests(b, target, test_step);
