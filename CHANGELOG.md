@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- perf(flashnext/cuda): add opt-in load-time dense MXFP8/NVFP4 quantization and sm_12x wave split-K (#7778). Thanks to @tolewis.
+
 - exl3: reject non-vector scales, packed signs, and bias shapes during checkpoint inspection (#11169). Thanks to @joshuaswarren.
 
 - Wire opt-in Inkling-2-Mini Metal zero-RoPE KV splice behind default-off TF_INK2_KV_SPLICE=0 (#7719). Thanks to @lotar.
