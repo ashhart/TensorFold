@@ -69,9 +69,9 @@ fn resolve(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch, comp
         const text = @import("metal_clef.zig").source(fun);
         return .{ .decl = d, .function = fun, .here = text, .pre_m5 = text, .math_functions = .precise };
     }
-    if (std.mem.startsWith(u8, d.name, "Metal FITQ ")) {
+    if (std.mem.startsWith(u8, d.name, "Metal FITQ ") or std.mem.startsWith(u8, d.name, "Metal FITQ2 ")) {
         if (!assemble) return undefined;
-        return .{ .decl = d, .function = fun, .here = sources.core_fitq_rot_gemv, .pre_m5 = sources.core_fitq_rot_gemv, .language = .{ 3, 2 }, .math_functions = .precise };
+        return .{ .decl = d, .function = fun, .here = if (d.name[10] == '2') sources.core_fitq2_kernels else sources.core_fitq_rot_gemv, .pre_m5 = if (d.name[10] == '2') sources.core_fitq2_kernels else sources.core_fitq_rot_gemv, .language = .{ 3, 2 }, .math_functions = .precise };
     }
     if (std.mem.startsWith(u8, d.name, "core exl3 nax int8 ")) {
         if (!assemble) return undefined;
