@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- server: chat/completions' whole reply withholds a cut call whose arguments do not parse (#8507). Thanks to @laidick.
+
 - lanes: a family row policy's zero-draft runs never fail a shared round (SharedFeedbackLost) (#8505). Thanks to @laidick.
 
 - **Clef-2 exact BF16 decisions:** Speed up exact BF16 decisions with chunked attention, warp mixer RMS, and prefaulted host tables. Thanks to @cswenor.
