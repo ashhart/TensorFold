@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- exl3: reject non-vector scales, packed signs, and bias shapes during checkpoint inspection (#11169). Thanks to @joshuaswarren.
+
 - Wire opt-in Inkling-2-Mini Metal zero-RoPE KV splice behind default-off TF_INK2_KV_SPLICE=0 (#7719). Thanks to @lotar.
 
 - Cleanup: remove 20 unreferenced dead legacy Python and shell scripts from `tools/zig/` and `tools/lfm3/` (`-2,624` lines).
