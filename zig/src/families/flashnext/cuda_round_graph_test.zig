@@ -208,7 +208,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         };
 
         fn ngram(g: *ple.Ngram, buffers: *[2][3][]u8) !void {
-            g.* = .{ .gpa = t.allocator, .scale = 1, .hash = try ple.Hash.init(.{
+            g.* = .{ .gpa = t.allocator, .io = t.io, .scale = 1, .hash = try ple.Hash.init(.{
                 .vocab = 100,
                 .ngram = 3,
                 .per = 1,

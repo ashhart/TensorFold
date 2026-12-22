@@ -1,6 +1,7 @@
 """Served prompt reuse: agent transcripts on a cache server, replayed on a fresh one, replies compared by token SHA."""
 
 import argparse
+from reuse_served_exact import compare_arms, receipts
 import http.client
 import json
 import os
@@ -21,7 +22,10 @@ PROBE = chr(0x2063) + "probe"  # the server's system-prefix probe (prompt.zig sy
 USAGE = """modes:
   record BASE MODEL ROWS.jsonl     every scenario on a server with the prompt cache on; cached tokens checked per reply
   replay BASE MODEL ROWS.jsonl OUT the same bodies, in order, on a server started with --prompt-cache-gib 0
-  compare ROWS.jsonl OUT           full token digests equal, drafted == "draft": false, the cancel held; timing apart
+  compare ROWS.jsonl OUT           ordered token IDs and digests equal, at least one speculative rejection, cancellation held; timing apart
+  compare-arms BASE.jsonl OUT      candidate arm versus the saved baseline across cache restore, concurrent lanes, cancellation and drafting
+  receipts REFERENCE.log OTHER.log... exact ordered GPU PLE, saved/restored state and logits receipts match
+    --require-receipt MARKER (repeat for route-specific receipts that must be present)
   evict BASE MODEL ROWS.jsonl GIB  a budget that holds one conversation: alternating ones evict, a big one is refused
   cold BASE MODEL PROMPTS.json OUT cold prompts 2k-64k (built once through /v1/tokenize): time to first token
   pp OUT...                        cold medians by length, each run against the first
@@ -68,6 +72,8 @@ class Client:
         sha = tf.get("token_sha256")  # the full token digest; a short fingerprint or none is no evidence
         sha = sha if isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{64}", sha) else None
         return {"sha": sha, "cached": (usage.get("prompt_tokens_details") or {}).get("cached_tokens"),
+                "token_ids": tf.get("token_ids") if isinstance(tf.get("token_ids"), list) else None,
+                "speculative": out.get("speculative") if isinstance(out.get("speculative"), dict) else {},
                 "prompt": usage.get("prompt_tokens"), "tokens": usage.get("completion_tokens"),
                 "ttft": tf.get("time_to_first_token"), "prefill": tf.get("prefill_seconds"), "wall": wall,
                 "finish": choice.get("finish_reason"), "content": msg.get("content") or "",
@@ -140,7 +146,8 @@ class Conv:
 
     def body(self, model: str, max_tokens: int, plain: bool) -> dict:
         b = {"model": model, "messages": json.loads(json.dumps(self.messages)), "max_tokens": max_tokens,
-             "temperature": 0, "chat_template_kwargs": {"enable_thinking": self.thinking}}
+             "temperature": 0, "return_token_ids": True,
+             "chat_template_kwargs": {"enable_thinking": self.thinking}}
         if self.tools:
             b["tools"] = self.tools
         if plain:
@@ -274,6 +281,7 @@ def scenarios(rec: Recorder, texts: Texts, turns: int, cancel_after: float) -> N
     # 5: a request cancelled in prefill, resent (resumes only a mark kept whole before cancel), then its next turn
     sys_c = "You audit code for security problems.\n\n" + texts.get(14, 40_000)[1]
     c = Conv("C", sys_c, "Audit the file above and list concrete issues with line references.", TOOLS, True, True)
+    rec.turn(c, [0], tool())  # establish a kept sequence state before cancellation and lane reuse
     body = c.body(rec.c.model, rec.max_tokens, False)
     rec.row(c, "cancel", body, rec.c.cancel(body, cancel_after), None, 0)
     prompt = rec.c.tokens(c.messages, c.tools, c.thinking, True)
@@ -353,6 +361,10 @@ def replay(client: Client, rows_path: str, out_path: str) -> int:
     while k < len(rows):
         r = rows[k]
         if r["arm"] == "cancel":
+            got = client.cancel(r["body"], float((r.get("got") or {}).get("cancelled_after", 1.0)))
+            out.write(json.dumps({"i": r["i"], "got": got}) + "\n")
+            out.flush()
+            print(f"{r['i']:3d} {r['conv']:>4} t{r['turn']} cancel  {'held' if 'error' not in got else 'FAIL ' + got['error']}", flush=True)
             k += 1
             continue
         batch = [r]
@@ -542,7 +554,7 @@ def pp(paths: list[str]) -> int:
 
 def main() -> int:
     ap = argparse.ArgumentParser(epilog=USAGE, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("mode", choices=["record", "replay", "compare", "evict", "cold", "pp", "ids", "warm", "ranks", "split"])
+    ap.add_argument("mode", choices=["record", "replay", "compare", "compare-arms", "receipts", "evict", "cold", "pp", "ids", "warm", "ranks", "split"])
     ap.add_argument("args", nargs="+")
     ap.add_argument("--max-tokens", type=int, default=160)
     ap.add_argument("--turns", type=int, default=9)
@@ -551,9 +563,14 @@ def main() -> int:
     ap.add_argument("--planned", action="store_true", help="the family keeps states only at chunk starts (Nemotron)")
     ap.add_argument("--min-prompt", type=int, default=4096, help="the server keeps nothing for shorter prompts (Rules.min_prompt)")
     ap.add_argument("--new-tokens", type=int, default=200, help="warm: tool output tokens a turn adds")
+    ap.add_argument("--require-receipt", action="append", default=[], help="receipts: require this exact GPU log marker; may be repeated")
     o = ap.parse_args()
     if o.mode == "compare":
         return compare(*o.args)
+    if o.mode == "compare-arms":
+        return compare_arms(*o.args)
+    if o.mode == "receipts":
+        return receipts(o.args[0], *o.args[1:], required_markers=tuple(o.require_receipt))
     if o.mode == "pp":
         return pp(o.args)
     if o.mode == "ranks":

@@ -521,6 +521,8 @@ stops the start with the variable, the supplied text and the accepted forms.
 | `TF_FLASHNEXT_SHARD_HEAD` | Exactly `0` or `1`; default off: each rank keeps its half of the output head |
 | `TF_FLASHNEXT_FUSED_SPLIT` | Exactly `0` or `1`; default `1` on CUDA (0 disables). Runs CUDA split-K lane calls of 2,048 columns or more on the fused form, with the same bits; Metal and HIP refuse explicit `1` |
 | `TF_FLASHNEXT_ATTN_LANES` | Exactly `0` or `1`; default off |
+| `TF_QWEN4_PLE_PREPARED_ROWS` | Experimental, default `0`. For Qwen4's Flash Next shape, the existing lone-pass decoded-row lookahead owns its next window and retains the longest matching suffix, checking the n-gram hash, table owner, starting history and tokens. It gathers only missing rows; the optional file-hint worker uses owned IDs on paths without that lookahead. Shared multi-lane passes keep the existing exact gather. Other Flash Next shapes keep the default path. |
+| `TF_QWEN4_PLE_FUSED_TAIL` | Experimental, default `0`. CUDA Qwen4 may write saved history frames inside its convolution kernel, including the existing last-only layout. The default keeps the original convolution and ordered device copies. |
 | `TF_FLASHNEXT_WARM_AHEAD` | Exactly `0` or `1`; default off |
 | `TF_FLASHNEXT_WARM_ASYNC` | Exactly `0` or `1`; default `1` (on). When `TF_FLASHNEXT_WARM_AHEAD=1`, runs file hints on a scoped helper thread joined before each prompt chunk returns; set `0` to run hints synchronously |
 | `TF_FLASHNEXT_TABLE_WARM` | Exactly `0` or `1`; default off |

@@ -48,6 +48,91 @@ pub fn Snapshot(comptime B: type) type {
             s.a.free(s.tokens);
             s.* = undefined;
         }
+        /// Exact diagnostic digest of the saved recurrent/KV payload without allocating its full size on the host.
+        pub fn report(s: *Self, kind: []const u8) !void {
+            const chunk_size = @min(s.payload_bytes, 64 * 1024);
+            const scratch = try s.a.alloc(u8, @max(@as(usize, 1), chunk_size));
+            defer s.a.free(scratch);
+            var state_sha = std.crypto.hash.sha2.Sha256.init(.{});
+            var offset: usize = 0;
+            while (offset < s.payload_bytes) {
+                const n = @min(scratch.len, s.payload_bytes - offset);
+                try s.backend.read(s.buffer, offset, scratch[0..n]);
+                state_sha.update(scratch[0..n]);
+                offset += n;
+            }
+            var state_digest: [32]u8 = undefined;
+            state_sha.final(&state_digest);
+            var token_digest: [32]u8 = undefined;
+            std.crypto.hash.sha2.Sha256.hash(std.mem.sliceAsBytes(s.tokens), &token_digest, .{});
+            const state_hex = std.fmt.bytesToHex(state_digest, .lower);
+            const token_hex = std.fmt.bytesToHex(token_digest, .lower);
+            std.debug.print("qwen4_snapshot_state_sha256 kind={s} at={d} bytes={d} tokens_sha256={s} sha256={s}\n", .{ kind, s.at, s.payload_bytes, &token_hex, &state_hex });
+            if (s.last_valid) {
+                var logits_sha = std.crypto.hash.sha2.Sha256.init(.{});
+                offset = 0;
+                const logits_bytes = s.bytes - s.payload_bytes;
+                while (offset < logits_bytes) {
+                    const n = @min(scratch.len, logits_bytes - offset);
+                    try s.backend.read(s.buffer, s.payload_bytes + offset, scratch[0..n]);
+                    logits_sha.update(scratch[0..n]);
+                    offset += n;
+                }
+                var logits_digest: [32]u8 = undefined;
+                logits_sha.final(&logits_digest);
+                const logits_hex = std.fmt.bytesToHex(logits_digest, .lower);
+                std.debug.print("qwen4_logits_receipt kind={s} source=snapshot position={d} bytes={d} tokens_sha256={s} sha256={s}\n", .{ kind, s.at, logits_bytes, &token_hex, &logits_hex });
+            }
+        }
+        /// Hash the live restored slot in the same packed field order as the saved snapshot payload.
+        pub fn reportRestored(s: *Self, state: *const State, kind: []const u8) !void {
+            if (!s.ready or state.pos != s.at or !std.mem.eql(u32, s.tokens, state.history())) return error.Qwen4SnapshotPhase;
+            try reportLive(s.a, state, s.at, s.payload_bytes, kind);
+        }
+        pub fn reportRollback(a: std.mem.Allocator, state: *const State) !void {
+            try reportLive(a, state, state.pos, (try deviceBytes(state)) - state.c.vocab * 2, "rollback");
+        }
+        fn reportLive(a: std.mem.Allocator, state: *const State, at: usize, payload: usize, kind: []const u8) !void {
+            const chunk_size = @min(payload, 64 * 1024);
+            const scratch = try a.alloc(u8, @max(@as(usize, 1), chunk_size));
+            defer a.free(scratch);
+            var state_sha = std.crypto.hash.sha2.Sha256.init(.{});
+            var cursor: usize = 0;
+            try Self.hashRange(state, state.layout.kv_bytes, state.layout.state_bytes, scratch, &state_sha);
+            cursor += state.layout.state_bytes;
+            for (state.layout.layers[0..state.layout.count]) |layer| {
+                if (layer.key.bytes == 0) continue;
+                const kv = at * state.c.kv_heads * state.c.head_dim * 2;
+                const index = at * state.c.index_dim * 2;
+                const pooled = at / state.c.index_ratio * state.c.index_dim * 2;
+                for ([4]struct { usize, usize }{
+                    .{ layer.key.offset, kv },
+                    .{ layer.value.offset, kv },
+                    .{ layer.index.offset, index },
+                    .{ layer.pooled.offset, pooled },
+                }) |part| {
+                    try Self.hashRange(state, part[0], part[1], scratch, &state_sha);
+                    cursor += part[1];
+                }
+            }
+            if (cursor != payload) return error.Qwen4SnapshotLayout;
+            var state_digest: [32]u8 = undefined;
+            state_sha.final(&state_digest);
+            var token_digest: [32]u8 = undefined;
+            std.crypto.hash.sha2.Sha256.hash(std.mem.sliceAsBytes(state.history()), &token_digest, .{});
+            const state_hex = std.fmt.bytesToHex(state_digest, .lower);
+            const token_hex = std.fmt.bytesToHex(token_digest, .lower);
+            std.debug.print("{s} kind={s} at={d} bytes={d} tokens_sha256={s} sha256={s}\n", .{ if (std.mem.eql(u8, kind, "rollback")) "qwen4_rollback_state_sha256" else "qwen4_restored_state_sha256", kind, at, payload, &token_hex, &state_hex });
+        }
+        fn hashRange(state: *const State, base: usize, len: usize, scratch: []u8, sha: *std.crypto.hash.sha2.Sha256) !void {
+            var offset: usize = 0;
+            while (offset < len) {
+                const n = @min(scratch.len, len - offset);
+                try state.backend.read(state.buffer, base + offset, scratch[0..n]);
+                sha.update(scratch[0..n]);
+                offset += n;
+            }
+        }
         /// Takes `part` (the head's rows ending at this state's `at`) with its charge.
         pub fn attachHead(s: *Self, part: Head) !void {
             if (s.head != null or !s.ready or part.shift + part.tokens.len != s.at) return error.Qwen4MtpSnapshotPhase;

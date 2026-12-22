@@ -239,7 +239,10 @@ const P = struct {
             var g = try F.ple_bound.loadBounded(G, a, try F.ple_bound.capFromEnv(), G.load, .{ a, b, c, problem, images, .hf });
             // TF_PLE_READAHEAD=0 reads PLE rows unadvised; the startup check refuses text other than 0 or 1
             g.ple_readahead = @import("sys").environment.read(bool, "TF_PLE_READAHEAD", true) catch true;
-            if (F.profile.requested()) |every| g.profile = .{ .every = every };
+            if (F.profile.requested()) |every| {
+                g.profile = .{ .every = every };
+                g.ple_diagnostics = true;
+            }
             return g;
         }
     };

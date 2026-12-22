@@ -192,7 +192,7 @@ decode speed gate.
 | 18. Copy drafts | done M¹ | done X[#1696] | done¹ | yes |
 | 19. Shared drafts | done [#1779] | no (no head) | no (no head) | yes |
 | 20. Solo chunks | yes | yes | yes | yes |
-| 21. Read-ahead | yes | yes | yes | yes |
+| 21. Read-ahead | yes | yes | yes; exact PLE row reuse C [#11141] (opt-in; serving gate pending) | yes |
 | 22. Direct load | yes | yes | yes | yes |
 | 23. Page drop | done M[#1885] | yes | done [#1887] | yes |
 | 24. L2 prefetch | yes | yes | yes | yes |
@@ -201,7 +201,7 @@ decode speed gate.
 | 27. Profiles | yes | yes | yes | yes |
 | 28. Scale index | ? | ? | ? | ? |
 | 29. DSpine | no (no drafter) | no (no drafter) | no (no drafter) | no (no drafter) |
-| 30. Small-kernel fusion | ? | ? | ? | ? |
+| 30. Small-kernel fusion | ? | ? | yes C [#11141] (opt-in; Flash Next serving gate pending) | ? |
 | 31. Stream-tile prefetch | ? | ? | ? | ? |
 | 32. Filled-item prompt grid | ? | ? | ? | ? |
 | 33. Dependent launches | ? | ? | ? | ? |

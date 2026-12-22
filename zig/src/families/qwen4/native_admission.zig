@@ -40,6 +40,7 @@ pub const Options = struct {
     capacity: usize,
     window: usize = serving_window,
     prefill_window: usize = 0,
+    ple_fused_tail: bool = false,
     decision_only: bool = false,
     streams: usize = 1,
     budget: u64,
@@ -93,7 +94,7 @@ pub const Plan = struct {
         const call_rows = @min(@max(o.window, prefillWindow(o)), o.capacity);
         // Wide passes keep last-only state and at most one logit row; all-row heads use the verify window.
         const logit_rows = try verifyRows(o);
-        const scratch = try std.math.add(usize, extra_scratch, try scratchBytes(c, g, backend, .{ .rows = rows, .call_rows = call_rows, .logit_rows = logit_rows, .streams = o.streams, .capacity = o.capacity }));
+        const scratch = try std.math.add(usize, extra_scratch, try scratchBytes(c, g, backend, .{ .rows = rows, .call_rows = call_rows, .logit_rows = logit_rows, .streams = o.streams, .capacity = o.capacity, .ple_fused_tail = o.ple_fused_tail }));
         const layout = layout_opt orelse try @import("state_layout.zig").Layout.of(c, o.capacity);
         const state = try layout.deviceBytes(o.window);
         const logits = try std.math.mul(usize, c.vocab, 2);
@@ -128,7 +129,7 @@ pub fn streamRoom(plan: Plan, o: Options) u64 {
 }
 
 /// Rows of one forward's temporaries, the rows of each attention call, rows given logits, and the streams it serves.
-pub const ScratchShape = struct { rows: usize, call_rows: usize, logit_rows: usize, streams: usize, capacity: usize };
+pub const ScratchShape = struct { rows: usize, call_rows: usize, logit_rows: usize, streams: usize, capacity: usize, ple_fused_tail: bool = false };
 
 /// Scratch for one layer's temporaries over `s.rows` rows (finishLayer reuses them only after its residual write).
 pub fn scratchBytes(c: *const cfg.Config, g: qsa.Geometry, backend: Backend, s: ScratchShape) !usize {

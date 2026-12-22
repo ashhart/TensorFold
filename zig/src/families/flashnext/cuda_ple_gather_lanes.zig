@@ -100,17 +100,28 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     ple.sumGroups(row, q.xs[t * (w / 32) ..][0 .. w / 32]);
                 }
             }
-            for (parts, 0..) |q, k| @memcpy(q.history, hists[k][0..q.history.len]);
+            at = 0;
+            for (parts, 0..) |q, k| {
+                const n = q.tokens.len * heads;
+                if (g.profile_io != null) ple.Ngram.reportExact(ids[at..][0..n], q.tokens, q.out, q.xs, q.history, hists[k][0..q.history.len]);
+                @memcpy(q.history, hists[k][0..q.history.len]);
+                at += n;
+            }
+            if (g.profile_io != null) std.debug.print("ple_ids_planned={d} ple_ids_attempted={d} ple_ids_completed={d} ple_ids_consumed={d} ple_ids_discarded=0\n", .{ items, items, items, items });
         }
 
         const a = std.testing.allocator;
         const io = std.testing.io;
         const base = "layers.1.ple.ple_embedding.ngram_embedding";
-        const config =
-            \\{"text_config":{"num_hidden_layers":2,"hidden_size":32,"vocab_size":100,"ple_layer_ids":[2],
+        // The served checkpoint has four PLE heads, so each table row is a
+        // quarter of the full embedding width.
+        const fixture_ple_dim = dims;
+        const fixture_row_width = fixture_ple_dim / 4;
+        const config = std.fmt.comptimePrint(
+            \\{{"text_config":{{"num_hidden_layers":2,"hidden_size":32,"vocab_size":100,"ple_layer_ids":[2],
             \\ "ngram_size":3,"heads_per_ngram":2,"ngram_vocab_size_base":13,"make_ngram_vocab_size_divisible_by":2,
-            \\ "split_ngram_parts":2,"ple_embed_dim":2560,"eos_token_id":99}}
-        ;
+            \\ "split_ngram_parts":2,"ple_embed_dim":{d},"eos_token_id":99}}}}
+        , .{fixture_ple_dim});
 
         pub const Kind = enum { nvfp4, mlx };
 
@@ -119,7 +130,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         /// A two-shard table of the served shape, NVFP4 or the same as MLX 4-bit.
         fn fixture(dir: std.Io.Dir, kind: Kind) !void {
             try dir.writeFile(io, .{ .sub_path = "config.json", .data = config });
-            const h = try ple.Hash.init(.{ .vocab = 100, .ngram = 3, .per = 2, .base = 13, .divisor = 2, .shards = 2, .seed = 1234, .eos = 99, .ple_dim = dims, .ple_index = 0 });
+            const h = try ple.Hash.init(.{ .vocab = 100, .ngram = 3, .per = 2, .base = 13, .divisor = 2, .shards = 2, .seed = 1234, .eos = 99, .ple_dim = fixture_ple_dim, .ple_index = 0 });
             var header: std.Io.Writer.Allocating = .init(a);
             defer header.deinit();
             var index: std.Io.Writer.Allocating = .init(a);
@@ -134,13 +145,13 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 const start: usize = @intCast(h.starts[shard]);
                 switch (kind) {
                     .nvfp4 => {
-                        try tensor(&header, &index, &data, &first, "model.language_model", shard, "weight", "U8", rows, dims / 8, .{ .nibbles = start });
-                        try tensor(&header, &index, &data, &first, "model.language_model", shard, "weight_scale", "F8_E4M3", rows, dims / 64, .{ .byte = 0x38 });
+                        try tensor(&header, &index, &data, &first, "model.language_model", shard, "weight", "U8", rows, fixture_row_width / 2, .{ .nibbles = start });
+                        try tensor(&header, &index, &data, &first, "model.language_model", shard, "weight_scale", "F8_E4M3", rows, fixture_row_width / 16, .{ .byte = 0x38 });
                     },
                     .mlx => {
-                        try tensor(&header, &index, &data, &first, "language_model.model", shard, "weight", "U32", rows, dims / 32, .{ .words = start });
-                        try tensor(&header, &index, &data, &first, "language_model.model", shard, "scales", "BF16", rows, dims / 128, .{ .bf16 = 0x3f00 });
-                        try tensor(&header, &index, &data, &first, "language_model.model", shard, "biases", "BF16", rows, dims / 128, .{ .bf16 = 0x3d00 });
+                        try tensor(&header, &index, &data, &first, "language_model.model", shard, "weight", "U32", rows, fixture_row_width / 8, .{ .words = start });
+                        try tensor(&header, &index, &data, &first, "language_model.model", shard, "scales", "BF16", rows, fixture_row_width / 32, .{ .bf16 = 0x3f00 });
+                        try tensor(&header, &index, &data, &first, "language_model.model", shard, "biases", "BF16", rows, fixture_row_width / 32, .{ .bf16 = 0x3d00 });
                     },
                 }
             }
@@ -221,7 +232,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 var g = try load(&tmp, kind);
                 defer g.deinit();
                 const w = g.width();
-                try std.testing.expectEqual(dims, w);
+                try std.testing.expectEqual(fixture_ple_dim, w);
                 for (cases) |c| {
                     var total: usize = 0;
                     for (c.rows[0..c.lanes]) |n| total += n;

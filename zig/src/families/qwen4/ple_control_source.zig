@@ -32,32 +32,38 @@ pub fn metal(a: std.mem.Allocator, production: []const u8, control: Control) ![]
     }
     return if (control == .repeat) @import("metal_control.zig").pack(a, text) else a.dupe(u8, text);
 }
+pub const fused_names = [_][:0]const u8{
+    "qwen4_ple_conv_fused_bad_nan",  "qwen4_ple_conv_fused_bad_repeat",
+    "qwen4_ple_conv_fused_bad_tail", "qwen4_ple_conv_fused_bad_sums",
+};
+
 pub fn cuda(a: std.mem.Allocator, production: []const u8) ![]u8 {
     var arena: std.heap.ArenaAllocator = .init(a);
     defer arena.deinit();
     const mem = arena.allocator();
-    var parts: [10][]const u8 = undefined;
+    var parts: [14][]const u8 = undefined;
     parts[0] = production;
     parts[1] = "\n#include <cuda_fp16.h>\nstatic __device__ __forceinline__ float qwen4_ple_control(float x, int r, int nan) {return nan ? (isnan(x) ? 0.0f : x) : x + float(r);}\n";
-    for (names, 0..) |name, i| {
-        const gate = i % 2 == 0;
-        const control = std.enums.values(Control)[i / 2 + 1];
-        const original_name = if (gate) "qwen4_ple_gate(" else "qwen4_ple_conv(";
+    for (names ++ fused_names, 0..) |name, i| {
+        const fused = i >= names.len;
+        const gate = !fused and i % 2 == 0;
+        const control = std.enums.values(Control)[(if (fused) i - names.len else i / 2) + 1];
+        const original_name = if (gate) "qwen4_ple_gate(" else if (fused) "qwen4_ple_conv_fused(" else "qwen4_ple_conv(";
         var text = try edit.once(mem, try edit.function(production, original_name), original_name, try std.mem.concat(mem, u8, &.{ name, "(" }));
         if (control == .sums) {
             if (gate) {
                 for ([_][]const u8{ "kss", "qss", "dot", "gss" }) |v| text = try edit.once(mem, text, try std.fmt.allocPrint(mem, "{s} = block_sum_serial({s}, scratch);", .{ v, v }), try std.fmt.allocPrint(mem, "{s} = __half2float(__float2half_rn(block_sum_serial({s}, scratch)));", .{ v, v }));
             }
         } else {
-            for (if (gate) &[_][]const u8{"GATED[row + d]"} else &[_][]const u8{ "HOUT[at]", "NROW[at]" }) |marker| {
+            for (if (gate) &[_][]const u8{"GATED[row + d]"} else if (fused) &[_][]const u8{ "HOUT[at]", "NROW[at]", "KEPT[dst]", "KEPT[static_cast<long long>(r) * TAIL_STRIDE + frame * w + e]" } else &[_][]const u8{ "HOUT[at]", "NROW[at]" }) |marker| {
                 text = try stores(mem, text, marker, control, true);
             }
             if (control != .tail) {
-                if (std.mem.count(u8, text, ", 0));") != (if (gate) @as(usize, 1) else 2) and control == .nan) return error.HybridGeometrySourceChanged;
+                if (std.mem.count(u8, text, ", 0));") != (if (gate) @as(usize, 1) else if (fused) @as(usize, 4) else 2) and control == .nan) return error.HybridGeometrySourceChanged;
                 text = try std.mem.replaceOwned(u8, mem, text, if (control == .nan) ", 0));" else ", TF_REPEAT));", if (control == .nan) ", 0, 1));" else ", TF_REPEAT, 0));");
             }
         }
-        text = try edit.once(mem, text, if (gate) "int D, int S)" else "int D, int S, int TAPS, int DIL)", if (gate) "int D, int S, int TF_REPEAT)" else "int D, int S, int TAPS, int DIL, int TF_REPEAT)");
+        text = try edit.once(mem, text, if (gate) "int D, int S)" else if (fused) "int D, int S, int TAPS, int DIL, int TAIL_STRIDE)" else "int D, int S, int TAPS, int DIL)", if (gate) "int D, int S, int TF_REPEAT)" else if (fused) "int D, int S, int TAPS, int DIL, int TAIL_STRIDE, int TF_REPEAT)" else "int D, int S, int TAPS, int DIL, int TF_REPEAT)");
         parts[i + 2] = try std.mem.concat(mem, u8, &.{ "\n", text, "\n" });
     }
     return std.mem.concat(a, u8, &parts);

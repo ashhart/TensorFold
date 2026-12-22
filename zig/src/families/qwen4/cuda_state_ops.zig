@@ -9,7 +9,6 @@ pub fn Operations(comptime C: type, comptime Self: type) type {
     const Model = @import("model.zig").Model(B);
     const Attention = @import("cuda_attention.zig").Kernels(C);
     const Pointwise = core.hc_pointwise_cuda_adapter(core.hc_pointwise, C);
-    const Ple = @import("cuda_ple.zig").Kernels(C);
     const DecodeGraph = if (@hasDecl(C, "keyed_graph") and @hasDecl(C, "HostBuffer")) @import("cuda_decode_graph.zig").DecodeGraph(C) else void;
     return struct {
         fn view(comptime V: type, t: *const Tensor) !V {
@@ -86,21 +85,6 @@ pub fn Operations(comptime C: type, comptime Self: type) type {
                 const ao, const xs, const ys = .{ try attn_out.subRows(from, chunk), try x.subRows(from, chunk), try y.subRows(from, chunk) };
                 try g.pointwise.?.encode(g.backend.stream, .{ .rows = @intCast(chunk), .hidden = @intCast(y.width), .streams = 1, .op = .output_gate, .round_mid = g.rounding, .gate_stride = @intCast(x.width), .gate_dim = 256 }, .{ try view(Pointwise.View, &ao), try view(Pointwise.View, &xs), raw(Pointwise.View, &w.qn.buffer), try view(Pointwise.View, &ys) });
             }
-        }
-        pub fn ple(g: *Self, scratch: *Scratch, w: Model.Ple, state: anytype, layer: usize, projections: Tensor, h: Tensor, gated: Tensor, normed: Tensor, cin: Tensor) !void {
-            const l = state.layout.layers[layer];
-            const tail = try state.current(l.ple);
-            const kept = try state.rowSpan(l.ple);
-            const last_only = g.last_state_only and h.rows > 1;
-            const sums = try scratch.take(h.rows, g.c.streams, .f32);
-            const buffers = [_]C.DeviceBuffer{ projections.buffer, h.buffer, w.key_norm.buffer, w.query_norm.buffer, w.conv_norm.buffer, gated.buffer, normed.buffer, sums.buffer, w.conv, tail.buffer, cin.buffer, kept.buffer };
-            var views: [12]Ple.View = undefined;
-            for (&views, &buffers) |*v, *b| v.* = raw(Ple.View, b);
-            for ([_]struct { usize, *const Tensor }{ .{ 0, &projections }, .{ 1, &h }, .{ 5, &gated }, .{ 6, &normed }, .{ 7, &sums }, .{ 10, &cin } }) |it| views[it[0]] = try view(Ple.View, it[1]);
-            views[9] = .{ .buffer = &buffers[9], .offset = tail.offset, .len = tail.len };
-            views[11] = .{ .buffer = &buffers[11], .offset = kept.offset, .len = kept.len };
-            if (g.prompt_active) return g.lexical.?.encodePrompt(g.backend, h.rows, views, state.layout.state_bytes);
-            try g.lexical.?.encodeLastOnly(g.backend, h.rows, views, if (last_only) 0 else state.layout.state_bytes, last_only);
         }
     };
 }

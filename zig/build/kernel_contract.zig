@@ -534,6 +534,15 @@ pub fn cuda(b: *std.Build, runner: *std.Build.Step.Compile, controls: ?std.Build
     @import("muse_glimmer_cuda.zig").addFatbinImports(b, runner.root_module);
     const names = [2][]const u8{ "h3_image_decoder", "h3_image_prompt" };
     for (names, h3_image) |n, file| runner.root_module.addAnonymousImport(b.fmt("fatbin_{s}", .{n}), .{ .root_source_file = file orelse b.addWriteFiles().add(b.fmt("{s}.fatbin", .{n}), "") });
+    const qwen4_ple_root = b.createModule(.{
+        .root_source_file = b.path("zig/tests/cuda/qwen4_ple_qualification.zig"),
+        .target = runner.root_module.resolved_target.?,
+        .optimize = runner.root_module.optimize.?,
+        .link_libc = true,
+    });
+    for ([_][]const u8{ "cuda", "core", "qwen4", "lanes" }) |n| qwen4_ple_root.addImport(n, runner.root_module.import_table.get(n).?);
+    const qwen4_ple = b.addExecutable(.{ .name = "tf-cuda-qwen4-ple", .root_module = qwen4_ple_root });
+    b.step("install-qwen4-ple-contract-runner", "Install the focused Qwen4 CUDA PLE and serving qualification runner").dependOn(&b.addInstallArtifact(qwen4_ple, .{}).step);
     const runner_install = b.addInstallArtifact(runner, .{});
     b.step("install-cuda-contract-runner", "Install the CUDA contract runner without executing it").dependOn(&runner_install.step);
     const install = b.step("kernel-contract-fatbins", "Install all CUDA contract images (fatbin/)");

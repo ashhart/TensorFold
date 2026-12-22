@@ -437,10 +437,13 @@ pub fn Engine(comptime G: type) type {
             if (comptime @hasDecl(G, "profileCut")) if (profile) |q| try q.token(&e.gpu);
             try e.gpu.submit();
             if (comptime (G.kind == .metal and @hasDecl(G, "has_ane") and G.has_ane)) try e.gpu.shareDrain();
+            try @import("ple_logit_receipts.zig").reportWindow(G, B, e, logits, head_rows, items);
             off = 0;
             for (items) |item| {
                 const row = off + item.tokens.len - 1;
-                (try e.own(item.state)).has_logits = row >= head_rows.start and row - head_rows.start < head_rows.count;
+                const slot = try e.own(item.state);
+                slot.has_logits = row >= head_rows.start and row - head_rows.start < head_rows.count;
+                if (slot.has_logits) try e.reportLogits(slot, "forward", item.state.base_pos + item.tokens.len);
                 off += item.tokens.len;
             }
         }
@@ -449,6 +452,9 @@ pub fn Engine(comptime G: type) type {
             if (comptime !@hasDecl(G, "profileCut")) return null;
             if (rows != 1) return null;
             return if (e.gpu.profile) |*q| q else null;
+        }
+        pub fn reportLogits(e: *Self, slot: *Slot, kind: []const u8, position: usize) !void {
+            return @import("ple_logit_receipts.zig").reportLogits(G, B, e, slot, kind, position);
         }
         /// Kept positions per stream: the final residual before readout, or each tapped layer's output.
         pub fn featureRows(e: *const Self) usize {
@@ -578,6 +584,7 @@ pub fn Engine(comptime G: type) type {
             };
             if (!all) slot.has_logits = false;
             slot.phase.commit(count);
+            if (comptime @hasField(G, "ple_diagnostics")) if (!all and e.gpu.ple_diagnostics) try @import("snapshot.zig").Snapshot(B).reportRollback(e.a, &slot.state);
         }
         /// Release keeps storage warm until the drained idle owner or teardown reclaims it.
         pub fn release(e: *Self, slot: *Slot) !void {

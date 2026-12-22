@@ -14,6 +14,7 @@ pub const captured_head_entries = [_][]const u8{ "_rmsnorm", "_add_streams" };
 pub fn Namespace(comptime S: flashnext_geom.Shape, comptime Tri: type) type {
     return struct {
         const prompt = @import("cuda_prompt.zig").NS(S);
+        const PleCache = @import("cuda_lane_ple_cache.zig").NS(S);
         const weights = @import("cuda_prompt_wt.zig").NS(S);
         const mtp = @import("cuda_mtp.zig").NS(S);
         const mtp_ops = @import("cuda_mtp_ops.zig").NS(S);
@@ -161,6 +162,7 @@ pub fn Namespace(comptime S: flashnext_geom.Shape, comptime Tri: type) type {
             part_kv: ?cuda.DeviceBuffer = null,
             part_draft: ?cuda.DeviceBuffer = null,
             prepared: [prompt.batch.max_marks]?*snap.Snap = .{ null, null }, // kept states its chunk fills on the way
+            prepared_ple: PleCache = .{},
             shared: @import("cuda_lanes_share.zig").NS(S).Lane = .{}, // TF_KV_SHARE: its marks, resume, states kept
             first_pick: u32 = 0,
             first: ?LogRow = null, // the first token's pick and its row (none without logprobs)
@@ -332,6 +334,8 @@ pub fn Namespace(comptime S: flashnext_geom.Shape, comptime Tri: type) type {
                 s.cached = 0;
                 // every rank restores first, so a kept state's images skip the tower; peers take the rows past it
                 try snaps.resumeKept(self, s, l, ids.len, &begun);
+                @import("cuda_ple_forward.zig").NS(S).reportLane(self.engine, &l.seq, ids);
+                if (s.cached > 0) try self.engine.reportPleReceipt(&l.seq, "resume", s.cached, false);
                 if (s.images.len != 0) {
                     const v = self.vision orelse return error.VisionNotEnabled;
                     l.seq.media = try v.state(ids, s.images, l.filled.?);
@@ -353,18 +357,30 @@ pub fn Namespace(comptime S: flashnext_geom.Shape, comptime Tri: type) type {
                 defer snaps.dropPrepared(self, l);
                 const cut = snaps.cut(self, s, l, ids, at, @min(ids.len, at + rows), &marks);
                 const last = cut.stop == ids.len;
-                // Borrows immutable ids and post-init ngram readers until defer ahead.join() runs before return.
-                var ahead = self.engine.ngram.warmAsync(ids, cut.stop, @min(ids.len, cut.stop + rows));
-                defer ahead.join();
                 const next = ids[cut.stop..@min(ids.len, cut.stop + rows)];
+                // A regular single-lane pass already has a decoded-row lookahead owner. Only paths
+                // without that cross-step window need the lane's separate exact-ID cache.
+                const decoded_owner = self.engine.ngram.prepared_rows and self.engine.loop == null and self.dflash == null and self.ranks == null;
+                var prepared_step = try l.prepared_ple.beginStep(self.engine.ngram.hash, l.seq.history[0..], ids[at..cut.stop]);
+                var ahead = if (decoded_owner) @as(@import("cuda_ple_ahead.zig").NS(S).Ahead, .{}) else self.engine.ngram.warmAsyncWithPrepared(ids, cut.stop, @min(ids.len, cut.stop + rows), if (self.engine.ngram.prepared_rows) prepared_step.aheadRows() else null);
+                var completed = false;
+                defer l.prepared_ple.finish(&l.seq.prepared_ple, &ahead, completed);
+                l.seq.prepared_ple = prepared_step.gatherRows();
+                var prepared_owner = self.engine.ngram.holdPreparedOwner();
+                defer prepared_owner.deinit();
                 if (self.dflash) |df| try df.prefillLane(Tri, self.tri(), self.engine, self.stream, &l.seq, &l.dflash, ids, at, cut.stop, marks, last) else if (l.draft) |*d| {
                     try self.ops().prefillChunk(&l.seq, d, ids, at, cut.stop, marks, next);
                 } else if (self.ranks) |r| {
                     try r.forward(Tri, self.tri(), &l.seq, ids[at..cut.stop], .{ .logits = if (last) .last else .none, .prompt = true });
                 } else try self.engine.forward(Tri, self.tri(), &l.seq, ids[at..cut.stop], .{ .logits = if (last) .last else .none, .prompt = true, .marks = marks, .next = next });
+                if (self.dflash != null) try self.engine.reportPleReceipt(&l.seq, "draft_prefill", cut.stop, last);
+                const consumed_ids = if (prepared_step.current != null) prepared_step.count * self.engine.ngram.hash.heads else 0;
+                try prepared_step.commit();
+                ahead.consumed_ids = consumed_ids;
                 l.filled = if (last) null else cut.stop;
                 if (cut.kept > 0) try snaps.handOver(self, s, l, marks[0..cut.kept]);
                 try snaps.reached(self, s, l, cut.stop, last);
+                completed = true;
                 return last;
             }
         };
@@ -408,6 +424,7 @@ pub fn Namespace(comptime S: flashnext_geom.Shape, comptime Tri: type) type {
 
         fn dropLane(self: *Cuda, l: *Lane) void {
             cuda.completion.drain(self.engine.driver, self.stream, "flashnext: a failed or closed lane did not drain");
+            l.prepared_ple.deinit();
             snaps.dropPrepared(self, l);
             if (l.dflash) |*dl| dl.deinit();
             l.shared.deinit(self.gpa);
@@ -418,11 +435,9 @@ pub fn Namespace(comptime S: flashnext_geom.Shape, comptime Tri: type) type {
             Parts.giveOpt(&self.parts.kvs, self.gpa, &l.part_kv);
             Parts.giveOpt(&self.parts.seqs, self.gpa, &l.part_seq);
         }
-
         fn of(ptr: *anyopaque) *Cuda {
             return @ptrCast(@alignCast(ptr));
         }
-
         fn prefillFn(ptr: *anyopaque, s: *lanes.Stream) anyerror!void {
             const self = of(ptr);
             const l = try self.open(s);
@@ -430,7 +445,6 @@ pub fn Namespace(comptime S: flashnext_geom.Shape, comptime Tri: type) type {
             s.keepInterruptedPrefill(@intCast(l.filled.?)); // the cache keeps what it filled
             return error.Yielded;
         }
-
         /// One chunk of the stream's prompt between the other streams' rounds; the first call opens its caches.
         fn prefillStepFn(ptr: *anyopaque, s: *lanes.Stream, _: u32) anyerror!bool {
             const self = of(ptr);
@@ -438,7 +452,6 @@ pub fn Namespace(comptime S: flashnext_geom.Shape, comptime Tri: type) type {
             const l = if (self.lanes.getPtr(s)) |x| (if (x.filled != null) x else try self.open(s)) else try self.open(s);
             return self.step(s, l, 0);
         }
-
         fn cancelPrefillFn(ptr: *anyopaque, s: *lanes.Stream) !void {
             if (of(ptr).lanes.getPtr(s)) |l| if (l.filled) |at| s.keepInterruptedPrefill(@intCast(at));
         }
@@ -514,6 +527,7 @@ pub fn Namespace(comptime S: flashnext_geom.Shape, comptime Tri: type) type {
                 for (path, 0..) |r, i| if (r != i) return error.CannotRewind;
                 const l = try self.lane(w.stream);
                 if (l.draft) |*d| try (if (self.dflash) |df| df.keepLane(self.engine, self.stream, &l.seq, d, &l.dflash, path.len) else self.ops().rollback(&l.seq, d, path.len)) else if (path.len != w.rows()) return error.CannotRewind;
+                if (path.len < w.rows()) try self.engine.reportPleReceipt(&l.seq, "rollback", l.seq.fed, false);
             }
         }
 

@@ -75,6 +75,8 @@ pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
         verify_projection: bool = false,
         attention: ?Attention = null,
         lexical: ?Ple = null,
+        ple_fused_tail: bool = false,
+        ple_diagnostics: bool = false,
         /// TF_PLE_READAHEAD: advise PLE row pages before reading them (0 turns it off; default on).
         ple_readahead: bool = true,
         /// TF_QWEN4_PLE_HOST_MIB: the cap on mapped PLE table pages row reads keep resident (null: unbounded).
@@ -126,7 +128,11 @@ pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
                 // CUDA reads INV[i] directly; the three-word Metal prefix is not part of this buffer.
                 out.rope = try b.upload(std.mem.sliceAsBytes(table[if (c.rotary == 0) 2 else 3..]));
             }
-            if (c.ple_count > 0) out.lexical = try Ple.load(b.driver, images.ple, c);
+            if (c.ple_count > 0) {
+                out.lexical = try Ple.load(b.driver, images.ple, c);
+                out.ple_fused_tail = try @import("sys").environment.read(bool, "TF_QWEN4_PLE_FUSED_TAIL", false);
+                if (out.ple_fused_tail) try out.lexical.?.enableFused();
+            }
             return out;
         }
         pub fn tfq5ScratchBytes(c: *const cfg.Config, rows: usize) !usize {
@@ -322,7 +328,9 @@ pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
             return if (g.exl3) |*v| v.projectPair(g.backend.stream, a, b, x, ya, yb) else false;
         }
         pub fn planFor(b: *B, c: *const cfg.Config, weights: u64, o: @import("native_admission.zig").Options, p: *cfg.Problem) !@import("native_admission.zig").Plan {
-            var plan = try @import("native_admission.zig").Plan.make(c, .cuda, weights, o, p);
+            var options = o;
+            options.ple_fused_tail = try @import("sys").environment.read(bool, "TF_QWEN4_PLE_FUSED_TAIL", false);
+            var plan = try @import("native_admission.zig").Plan.make(c, .cuda, weights, options, p);
             const fast = @import("cuda_fast_projection.zig").selected(c, try Projection.Kernels.fastOverride(@import("sys").environment.rawText("TF_QWEN4_FAST_PROJ")));
             const projection = try @import("cuda_projection_memory.zig").Plan.fit(c, fast, o.budget - plan.device - (if (o.shared_pool) o.embedding.pinned else 0));
             plan.auxiliary = try std.math.add(usize, plan.auxiliary, projection.bytes());
@@ -552,7 +560,10 @@ pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
             return @import("cuda_ple_rows.zig").stage(C, g, a, weights, w, tokens, embedding, offset, problem);
         }
         pub fn ple(g: *Self, scratch: *Scratch, w: Model.Ple, state: anytype, layer: usize, projections: Tensor, h: Tensor, gated: Tensor, normed: Tensor, cin: Tensor) !void {
-            return StateOps.ple(g, scratch, w, state, layer, projections, h, gated, normed, cin);
+            return g.pleCuda(scratch, w, state, layer, projections, h, gated, normed, cin);
+        }
+        pub fn pleCuda(g: *Self, scratch: *Scratch, w: Model.Ple, state: anytype, layer: usize, projections: Tensor, h: Tensor, gated: Tensor, normed: Tensor, cin: ?Tensor) !void {
+            return @import("cuda_ple_dispatch.zig").encode(C, Ple, view, raw, g, scratch, w, state, layer, projections, h, gated, normed, cin);
         }
     };
 }
