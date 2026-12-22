@@ -11,6 +11,9 @@ const Args = cuda.Args;
 const launch = cuda.launch.launch;
 const Ref = kt.Ref;
 
+pub const max_norm_dim: u32 = 8192;
+pub const head_dim: u32 = 128;
+
 pub const VisScatterArgs = extern struct {
     count: u32,
     D: u32,
@@ -105,11 +108,28 @@ pub const Funcs = struct {
         rows: u32,
         D: u32,
     ) !bool {
-        const chunk_end = chunk_start + rows;
+        if (rows == 0 or D == 0 or (D % 8) != 0) return error.InvalidVisionLaunch;
+        const chunk_end = std.math.add(u32, chunk_start, rows) catch return error.InvalidVisionLaunch;
+        const row_bytes = std.math.mul(usize, D, 2) catch return error.InvalidVisionLaunch;
         var any = false;
         for (spans) |sp| {
+            const sp_end = std.math.add(u32, sp.at, sp.tokens) catch return error.InvalidVisionLaunch;
             const s_beg = @max(chunk_start, sp.at);
-            const s_end = @min(chunk_end, sp.at + sp.tokens);
+            const s_end = @min(chunk_end, sp_end);
+            if (s_end <= s_beg) continue;
+            if (vemb.ptr == 0 or streams.ptr == 0) return error.InvalidVisionLaunch;
+            const count = s_end - s_beg;
+            const src_off = std.math.add(u32, sp.src_off, s_beg - sp.at) catch return error.InvalidVisionLaunch;
+            const src_end = std.math.add(u32, src_off, count) catch return error.InvalidVisionLaunch;
+            const need_bytes = std.math.mul(usize, src_end, row_bytes) catch return error.InvalidVisionLaunch;
+            if (need_bytes > vemb.len) return error.InvalidVisionLaunch;
+            any = true;
+        }
+        if (!any) return false;
+        for (spans) |sp| {
+            const sp_end = sp.at + sp.tokens;
+            const s_beg = @max(chunk_start, sp.at);
+            const s_end = @min(chunk_end, sp_end);
             if (s_end <= s_beg) continue;
             const count = s_end - s_beg;
             var args = Args{};
@@ -122,12 +142,14 @@ pub const Funcs = struct {
                 .src_off = sp.src_off + (s_beg - sp.at),
             });
             try launch(f.scatter_vis_wide, .{ .grid = .{ .x = ((D >> 3) + 255) / 256, .y = count }, .block = .{ .x = 256 } }, s, &args);
-            any = true;
         }
-        return any;
+        return true;
     }
 
     pub fn rmsNorm(f: *const Funcs, s: Stream, x: Ref, w: Ref, y: Ref, rows: u32, D: u32, eps: f32) !void {
+        if (rows == 0 or D == 0 or (D % 4) != 0 or D > max_norm_dim) return error.InvalidVisionLaunch;
+        if (!std.math.isFinite(eps) or eps <= 0.0) return error.InvalidVisionLaunch;
+        if (x.ptr == 0 or w.ptr == 0 or y.ptr == 0) return error.InvalidVisionLaunch;
         var args = Args{};
         args.add(x.ptr);
         args.add(w.ptr);
@@ -137,6 +159,9 @@ pub const Funcs = struct {
     }
 
     pub fn addRmsNorm(f: *const Funcs, s: Stream, x: Ref, upd: Ref, w: Ref, y: Ref, rows: u32, D: u32, eps: f32) !void {
+        if (rows == 0 or D == 0 or (D % 4) != 0 or D > max_norm_dim) return error.InvalidVisionLaunch;
+        if (!std.math.isFinite(eps) or eps <= 0.0) return error.InvalidVisionLaunch;
+        if (x.ptr == 0 or upd.ptr == 0 or w.ptr == 0 or y.ptr == 0) return error.InvalidVisionLaunch;
         var args = Args{};
         args.add(x.ptr);
         args.add(upd.ptr);
@@ -147,6 +172,8 @@ pub const Funcs = struct {
     }
 
     pub fn addInplace(f: *const Funcs, s: Stream, x: Ref, upd: Ref, rows: u32, D: u32) !void {
+        if (rows == 0 or D == 0 or (D % 4) != 0) return error.InvalidVisionLaunch;
+        if (x.ptr == 0 or upd.ptr == 0) return error.InvalidVisionLaunch;
         var args = Args{};
         args.add(x.ptr);
         args.add(upd.ptr);
@@ -155,6 +182,11 @@ pub const Funcs = struct {
     }
 
     pub fn rope2dPack(f: *const Funcs, s: Stream, qkv: Ref, qh: Ref, kh: Ref, vh: Ref, N: u32, H: u32, gw: u32, theta: f32) !void {
+        if (N == 0 or H == 0 or gw == 0) return error.InvalidVisionLaunch;
+        const hd = std.math.mul(u32, H, head_dim) catch return error.InvalidVisionLaunch;
+        _ = std.math.mul(u32, hd, 3) catch return error.InvalidVisionLaunch;
+        if (!std.math.isFinite(theta) or theta <= 0.0) return error.InvalidVisionLaunch;
+        if (qkv.ptr == 0 or qh.ptr == 0 or kh.ptr == 0 or vh.ptr == 0) return error.InvalidVisionLaunch;
         var args = Args{};
         args.add(qkv.ptr);
         args.add(qh.ptr);
@@ -165,6 +197,10 @@ pub const Funcs = struct {
     }
 
     pub fn attn(f: *const Funcs, s: Stream, qh: Ref, kh: Ref, vh: Ref, out: Ref, N: u32, H: u32, scale: f32) !void {
+        if (N == 0 or H == 0) return error.InvalidVisionLaunch;
+        _ = std.math.mul(u32, H, head_dim) catch return error.InvalidVisionLaunch;
+        if (!std.math.isFinite(scale) or scale <= 0.0) return error.InvalidVisionLaunch;
+        if (qh.ptr == 0 or kh.ptr == 0 or vh.ptr == 0 or out.ptr == 0) return error.InvalidVisionLaunch;
         var args = Args{};
         args.add(qh.ptr);
         args.add(kh.ptr);
@@ -175,6 +211,8 @@ pub const Funcs = struct {
     }
 
     pub fn swiglu(f: *const Funcs, s: Stream, gate_up: Ref, out: Ref, N: u32, I: u32) !void {
+        if (N == 0 or I == 0 or (I % 4) != 0) return error.InvalidVisionLaunch;
+        if (gate_up.ptr == 0 or out.ptr == 0) return error.InvalidVisionLaunch;
         var args = Args{};
         args.add(gate_up.ptr);
         args.add(out.ptr);
@@ -183,18 +221,103 @@ pub const Funcs = struct {
     }
 
     pub fn patchMerge(f: *const Funcs, s: Stream, x: Ref, out: Ref, gh: u32, gw: u32, D: u32) !void {
-        const tokens = (gh / 2) * (gw / 2);
+        if (gh < 2 or gw < 2 or (gh & 1) != 0 or (gw & 1) != 0 or D == 0) return error.InvalidVisionLaunch;
+        const per = std.math.mul(u32, D, 4) catch return error.InvalidVisionLaunch;
+        const tokens = std.math.mul(u32, gh / 2, gw / 2) catch return error.InvalidVisionLaunch;
+        if (x.ptr == 0 or out.ptr == 0) return error.InvalidVisionLaunch;
         var args = Args{};
         args.add(x.ptr);
         args.add(out.ptr);
         args.add(VisMergeArgs{ .gh = gh, .gw = gw, .D = D });
-        try launch(f.patch_merge, .{ .grid = .{ .x = (D * 4 + 255) / 256, .y = tokens }, .block = .{ .x = 256 } }, s, &args);
+        try launch(f.patch_merge, .{ .grid = .{ .x = (per + 255) / 256, .y = tokens }, .block = .{ .x = 256 } }, s, &args);
     }
 
     pub fn geluTanh(f: *const Funcs, s: Stream, x: Ref, total4: u32) !void {
+        if (total4 == 0 or x.ptr == 0) return error.InvalidVisionLaunch;
         var args = Args{};
         args.add(x.ptr);
         args.add(VisGeluArgs{ .total4 = total4 });
         try launch(f.gelu_tanh, .{ .grid = .{ .x = (total4 + 255) / 256 }, .block = .{ .x = 256 } }, s, &args);
     }
 };
+
+test "vision kernel wrappers refuse malformed args with zero GPU dispatches" {
+    const t = std.testing;
+    const Fake = struct {
+        var calls: usize = 0;
+        fn launchFn(
+            _: cuda.abi.Function,
+            _: c_uint,
+            _: c_uint,
+            _: c_uint,
+            _: c_uint,
+            _: c_uint,
+            _: c_uint,
+            _: c_uint,
+            _: cuda.abi.Stream,
+            _: ?[*]?*anyopaque,
+            _: ?[*]?*anyopaque,
+        ) callconv(.c) cuda.abi.Result {
+            calls += 1;
+            return cuda.abi.success;
+        }
+    };
+    var d: cuda.Driver = undefined;
+    d.func_name = null;
+    d.api.cuLaunchKernel = Fake.launchFn;
+    const fn_h: Function = .{ .d = &d, .handle = @ptrFromInt(1) };
+    const funcs: Funcs = .{
+        .scatter_vis_wide = fn_h,
+        .rmsnorm = fn_h,
+        .add_rmsnorm = fn_h,
+        .add_inplace = fn_h,
+        .rope2d_pack = fn_h,
+        .fn_attn = fn_h,
+        .fn_swiglu = fn_h,
+        .patch_merge = fn_h,
+        .gelu_tanh = fn_h,
+    };
+    const s: Stream = .{ .d = &d, .handle = @ptrFromInt(2) };
+    const r = Ref{ .ptr = 0x1000 };
+    const vemb = DeviceBuffer{ .d = &d, .ptr = 0x2000, .len = 4 * 3072 * 2, .borrowed = true };
+
+    Fake.calls = 0;
+    // scatterSpans: misaligned D, zero rows, span overrun beyond vemb.len, second span overrun.
+    try t.expectError(error.InvalidVisionLaunch, funcs.scatterSpans(s, vemb, r, &.{.{ .at = 0, .tokens = 2, .src_off = 0 }}, 0, 4, 3076));
+    try t.expectError(error.InvalidVisionLaunch, funcs.scatterSpans(s, vemb, r, &.{.{ .at = 0, .tokens = 2, .src_off = 0 }}, 0, 0, 3072));
+    try t.expectError(error.InvalidVisionLaunch, funcs.scatterSpans(s, vemb, r, &.{.{ .at = 0, .tokens = 5, .src_off = 0 }}, 0, 8, 3072));
+    try t.expectError(error.InvalidVisionLaunch, funcs.scatterSpans(s, vemb, r, &.{
+        .{ .at = 0, .tokens = 2, .src_off = 0 },
+        .{ .at = 2, .tokens = 4, .src_off = 2 },
+    }, 0, 8, 3072));
+    // rmsNorm & addRmsNorm: D > 8192 (buf[8] overflow), D % 4 != 0, eps <= 0 / NaN, zero rows.
+    try t.expectError(error.InvalidVisionLaunch, funcs.rmsNorm(s, r, r, r, 4, 8196, 1e-5));
+    try t.expectError(error.InvalidVisionLaunch, funcs.rmsNorm(s, r, r, r, 4, 2050, 1e-5));
+    try t.expectError(error.InvalidVisionLaunch, funcs.rmsNorm(s, r, r, r, 4, 2048, 0.0));
+    try t.expectError(error.InvalidVisionLaunch, funcs.addRmsNorm(s, r, r, r, r, 4, 8320, 1e-5));
+    try t.expectError(error.InvalidVisionLaunch, funcs.addRmsNorm(s, r, r, r, r, 0, 2048, 1e-5));
+    // addInplace, rope2dPack, attn, swiglu, patchMerge, geluTanh refusals.
+    try t.expectError(error.InvalidVisionLaunch, funcs.addInplace(s, r, r, 4, 2050));
+    try t.expectError(error.InvalidVisionLaunch, funcs.rope2dPack(s, r, r, r, r, 16, 16, 0, 10000.0));
+    try t.expectError(error.InvalidVisionLaunch, funcs.rope2dPack(s, r, r, r, r, 16, 0, 4, 10000.0));
+    try t.expectError(error.InvalidVisionLaunch, funcs.rope2dPack(s, r, r, r, r, 16, 16, 4, std.math.nan(f32)));
+    try t.expectError(error.InvalidVisionLaunch, funcs.attn(s, r, r, r, r, 16, 0, 0.088));
+    try t.expectError(error.InvalidVisionLaunch, funcs.attn(s, r, r, r, r, 16, 16, 0.0));
+    try t.expectError(error.InvalidVisionLaunch, funcs.swiglu(s, r, r, 16, 6142));
+    try t.expectError(error.InvalidVisionLaunch, funcs.patchMerge(s, r, r, 3, 4, 2048));
+    try t.expectError(error.InvalidVisionLaunch, funcs.patchMerge(s, r, r, 4, 4, 0));
+    try t.expectError(error.InvalidVisionLaunch, funcs.geluTanh(s, r, 0));
+    try t.expectEqual(@as(usize, 0), Fake.calls);
+
+    // Valid calls across all 9 wrappers dispatch cleanly.
+    try t.expect(try funcs.scatterSpans(s, vemb, r, &.{.{ .at = 0, .tokens = 4, .src_off = 0 }}, 0, 4, 3072));
+    try funcs.rmsNorm(s, r, r, r, 4, 8192, 1e-5);
+    try funcs.addRmsNorm(s, r, r, r, r, 4, 2048, 1e-5);
+    try funcs.addInplace(s, r, r, 4, 2048);
+    try funcs.rope2dPack(s, r, r, r, r, 16, 16, 4, 10000.0);
+    try funcs.attn(s, r, r, r, r, 16, 16, 1.0 / @sqrt(@as(f32, 128.0)));
+    try funcs.swiglu(s, r, r, 16, 6144);
+    try funcs.patchMerge(s, r, r, 4, 4, 2048);
+    try funcs.geluTanh(s, r, 3072);
+    try t.expectEqual(@as(usize, 9), Fake.calls);
+}
