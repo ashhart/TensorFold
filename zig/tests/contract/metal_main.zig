@@ -27,8 +27,6 @@ const flash_index = @import("metal_flashnext_index.zig");
 const tfq3_dedup = @import("metal_flashnext_tfq3_dedup.zig");
 const gemma = @import("metal_gemma4.zig");
 const gemma_embed = @import("metal_gemma4_embed.zig");
-const gemma_mixed = @import("metal_gemma4_mixed.zig");
-const llama_k = @import("metal_llama_all.zig");
 const g = contract.gates;
 pub const tf_metal4 = true;
 const opts = @import("metal_opts.zig");
@@ -131,7 +129,7 @@ pub fn main(init: std.process.Init) !u8 {
         embed_made += 1;
     }
     for (embeddings[0..embed_made]) |*p| try kernels.append(a, p.kernel());
-    var mixed = gemma_mixed.Probe.init(a, device, queue);
+    var mixed = @import("metal_gemma4_mixed.zig").Probe.init(a, device, queue);
     defer mixed.deinit();
     if (wanted(o, mixed.kernel().spec.name) and @import("metal_support.zig").tensor(tensor, mixed.kernel().spec.name)) try kernels.append(a, mixed.kernel());
     try @import("metal_q27.zig").collectStack(a, device, queue, o.only, &kernels);
@@ -316,7 +314,7 @@ pub fn main(init: std.process.Init) !u8 {
         ane35_list.deinit(a);
     }
     try @import("metal_qwen35_ane.zig").collect(a, device, queue, o.only, &kernels, &ane35_list);
-    var llama_set = llama_k.Set{};
+    var llama_set = @import("metal_llama_all.zig").Set{};
     defer llama_set.deinit(a);
     try llama_set.collect(a, device, queue, tensor, &kernels, o.only);
     var masked_values = @import("metal_masked_values.zig").Suite{ .a = a, .device = device, .queue = queue, .kernels = &kernels };
@@ -493,6 +491,8 @@ pub fn main(init: std.process.Init) !u8 {
     defer fused_argmax.destroy();
     const weight_wide = try @import("metal_weight_only_wide.zig").Set.create(a, device, queue, &kernels, o.only);
     defer weight_wide.destroy();
+    const mlx4_suite = try @import("metal_weight_only_mlx4.zig").Suite.create(a, device, queue, &kernels, o.only);
+    defer mlx4_suite.destroy();
     const hc = @import("metal_hc_activation.zig");
     const hc_source = try hc.text(a);
     defer a.free(hc_source);
@@ -581,6 +581,7 @@ pub fn main(init: std.process.Init) !u8 {
         t.failed += try @import("metal_inkling2_mma_decode_exact.zig").run(a, device, queue, o.only);
         t.failed += try @import("metal_weight_only_fast.zig").run(a, device, queue, o.only);
         try @import("metal_weight_only_wide_paired.zig").gates(a, device, queue, &weight_wide.kernels, o.only, o.seed, &t);
+        if (wanted(o, "weight-only mlx4")) try mlx4_suite.rowCountInvariant(device, queue);
         if (try sn_mhc.invariance(o.seed) != 0) return 1;
         if (wanted(o, "sensenova")) try sn_lin.rowCountInvariant();
         try inkling2_suites.slidingZeroUlp(o.seed, o.only);
