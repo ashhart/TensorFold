@@ -390,6 +390,9 @@ pub const Model = struct {
     total_vram_bytes: u64 = 0,
 
     pub fn load(gpa: std.mem.Allocator, io: std.Io, d: *const Driver, stream: Stream, k: *const kernels.Kernels, c: Config, shards: *const Shards, opts: LoadOptions) !Model {
+        if (opts.load_vision) if (c.vision) |*vc| {
+            try vision_mod.validateGeometry(&c, vc);
+        };
         var m = Model{
             .gpa = gpa,
             .c = c,

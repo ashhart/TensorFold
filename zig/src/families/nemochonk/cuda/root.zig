@@ -3,6 +3,7 @@ pub const config = @import("../config.zig");
 pub const kernel_types = @import("kernel_types.zig");
 pub const kernels = @import("kernels.zig");
 pub const shards = @import("shards.zig");
+pub const vision_geometry = @import("vision_geometry.zig");
 pub const vision_kernels = @import("vision_kernels.zig");
 pub const vision = @import("vision.zig");
 pub const weight_types = @import("weight_types.zig");
@@ -29,5 +30,8 @@ test {
     _ = dflash2_config;
     _ = dflash2_kernels;
     _ = dflash2_state;
+    _ = vision_geometry;
+    _ = vision_kernels;
     _ = vision;
+    _ = @import("vision_refusal_test.zig");
 }

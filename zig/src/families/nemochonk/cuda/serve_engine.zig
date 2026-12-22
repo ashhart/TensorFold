@@ -266,6 +266,7 @@ fn inner(_: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
     const streams = requestedLanes(o);
     const cache: u64 = if (o.prompt_cache_gib) |g| @intFromFloat(g * GiB) else GiB;
     const load_vis = try api.visionGate(o.vision != null, c.vision != null);
+    if (load_vis) try family.vision.validateGeometry(&c, &c.vision.?);
     const vis_tokens: u32 = if (load_vis) o.vision.?.image_tokens else 0;
 
     const drafter_dir = if (o.drafts) o.drafter else null;
@@ -421,6 +422,7 @@ fn words(_: ?*anyopaque, err: anyerror) ?[]const u8 {
         error.BadImageSpan => "NemoChonk CUDA: malformed image placeholder span in prompt",
         error.BadImagePatches => "NemoChonk CUDA: image patch dimensions exceed Pixtral limits",
         error.ImageTokensExceeded => "NemoChonk CUDA: image exceeds the per-image token budget (--vision-image-tokens)",
+        error.UnsupportedNemochonkVisionGeometry => "NemoChonk CUDA: vision encoder geometry does not match the fixed Pixtral CUDA tower (head_dim=128, patch=14, merge=2, hidden<=8192)",
         error.UnsupportedNemochonkDFlash2 => "NemoChonk CUDA: --drafter geometry does not match NemoChonk-Nano-95B",
         else => null,
     };
