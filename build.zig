@@ -579,6 +579,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/shared_filtered_tests.zig").wire(b);
     @import("zig/build/test_reads.zig").wire(b); // tests declare the files they read
     @import("zig/build/test_allocator.zig").wire(b);
+    @import("zig/build/myelin_hive_reputation_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/env_graph.zig").write(b); // last: every step and import is wired
 }
 
