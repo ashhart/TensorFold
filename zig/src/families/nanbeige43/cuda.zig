@@ -331,7 +331,7 @@ test "Nanbeige4.3-3B: all published BF16 visits match the old physical/pass inde
     try t.expectError(error.VisitMismatch, Ref.compare(order.at(boundary + 1), boundary));
 }
 
-test "Nanbeige only prices shared DFlash2 after the target pool attaches" {
+test "Nanbeige times shared DFlash2 rounds only once the target pool is attached" {
     var b: dense.backend.Dense(R) = undefined;
     b.pool = null;
     var x: Drafter = undefined;
