@@ -57,6 +57,8 @@ pub fn body(e: *E, L: u32, n: i64, x: Arg, comptime bias: []const u8, out: Arg) 
             }) else &.{} },
             .{ .f = route_eps },
         });
+        if (comptime std.mem.eql(u8, bias, "bias"))
+            try @import("cuda_non_bos_guard.zig").route(e, L, if (e.o.image_rows != 0) "w.guard.text_pos" else "w.pos64", c0);
     }
     if (e.o.tfq6_moe and e.cfg.isBackbone(L)) {
         var shared: Arg = try e.empty(.bf16);

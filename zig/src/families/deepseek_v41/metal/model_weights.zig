@@ -65,6 +65,9 @@ pub const Model = struct {
 
     /// Same as `loadRange` using the caller's validated TFQ sidecar decision.
     pub fn loadRangeWith(a: std.mem.Allocator, io: std.Io, device: mtl.Device, queue: mtl.Queue, pack: *const host.pack.Pack, c: *const host.config.Config, first_layer: u32, limit: ?u64, use_tfq6: bool) !*Model {
+        const guard = host.non_bos_guard;
+        const enabled = try guard.parse(@import("sys").environment.rawText("TF_DS_NON_BOS_GUARD"));
+        try guard.geometry(enabled, c.layers, c.experts);
         if (first_layer >= c.layers) return error.LayerOrder;
         const m = try a.create(Model);
         errdefer a.destroy(m);
@@ -77,6 +80,12 @@ pub const Model = struct {
         for (layers, 0..) |*l, i| {
             l.* = try weights.loadFromWith(a, io, device, pack, c, first_layer + @as(u32, @intCast(i)), &map, use_tfq6);
             made += 1;
+            if (enabled and guard.affected(l.layer)) {
+                const b = try device.buffer(guard.experts * 4, mtl.ResourceOptions.shared);
+                l.non_bos_bias = b;
+                const original: []const f32 = @alignCast(std.mem.bytesAsSlice(f32, l.gate_b.buf.contents()[l.gate_b.off..][0 .. guard.experts * 4]));
+                try guard.copy(l.layer, original, @alignCast(std.mem.bytesAsSlice(f32, b.contents()[0 .. guard.experts * 4])));
+            }
         }
         var top = try weights.loadTopFrom(a, io, device, pack, c, &map);
         errdefer top.deinit();
@@ -85,6 +94,7 @@ pub const Model = struct {
         try map.buffers(a, &bufs);
         for (layers) |l| {
             try bufs.appendSlice(a, &.{ l.arena, l.table });
+            if (l.non_bos_bias) |b| try bufs.append(a, b);
             if (l.tfq6) |t| try bufs.appendSlice(a, &.{ t.shard_buf, t.desc_buf });
         }
         try bufs.append(a, top.arena);
@@ -125,6 +135,7 @@ pub const Model = struct {
         var tfq_bytes: u64 = 0;
         for (m.layers) |l| {
             arena += l.arena.length() + l.table.length();
+            if (l.non_bos_bias) |b| arena += b.length();
             if (l.tfq6) |t| {
                 tfq_shards += 1;
                 tfq_bytes += t.shard_bytes;
