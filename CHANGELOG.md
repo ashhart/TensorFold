@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Myelin Hive: add Pure-Zig CLI parser, registry URL host-policy preflight, and redacted human/JSON status formatters.
+
 - metal: roll session command buffers at a 512-encode cap (#10748). Thanks to @joshuaswarren.
 
 - cuda: share the cp.async stage ring with the NVFP4 NZ5 block-32 prompt gate-up (#11139). Thanks to @jschmied.
