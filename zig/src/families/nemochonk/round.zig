@@ -186,8 +186,21 @@ pub const Scratch = struct {
     mtp_held_gpu: mtl.Buffer, // [16] u32 (Shared)
     mtp_alt_ids: mtl.Buffer, // [16, 4] u32 (Shared)
     mtp_alt_probs: mtl.Buffer, // [16, 4] f32 (Shared)
+    exl3_x_rot: mtl.Buffer,
+    exl3_sums: mtl.Buffer,
+    exl3_deq_w: mtl.Buffer,
+    exl3_xp_x_rot: mtl.Buffer,
+    exl3_xp_sums: mtl.Buffer,
+    exl3_buckets: mtl.Buffer,
+    exl3_bpairs: mtl.Buffer,
+    exl3_bcount: mtl.Buffer,
+    exl3_ind: mtl.Buffer,
 
     pub fn init(device: mtl.Device, c: *const Config, rows_max: u32, max_ctx: u32) !Scratch {
+        return initEx(device, c, rows_max, max_ctx, false);
+    }
+
+    pub fn initEx(device: mtl.Device, c: *const Config, rows_max: u32, max_ctx: u32, has_exl3: bool) !Scratch {
         const R: usize = rows_max;
         const H: usize = c.hidden;
         const P: usize = R * c.topk;
@@ -308,6 +321,15 @@ pub const Scratch = struct {
             .{ "mtp_tree_h", 48 * H * 2 },
             .{ "mtp_tree_qkv", 48 * c.dsaQkvIxDim() * 2 },
             .{ "mtp_tree_h_in", 4 * H * 2 },
+            .{ "exl3_x_rot", if (has_exl3) R * @max(@as(usize, c.dense_inter), @max(H, @max(@as(usize, c.moe_inter), @as(usize, c.dsaOutDim())))) * 2 else 16 },
+            .{ "exl3_sums", if (has_exl3) @max(@as(usize, 128) * @max(@as(usize, c.gdpQkvgDim()), @as(usize, c.dense_inter)) * 4, R * @as(usize, c.dense_inter) * 2) else 16 },
+            .{ "exl3_deq_w", if (has_exl3) @max(@as(usize, c.gdpQkvgDim()) * H, @max(@as(usize, c.dense_inter) * H, @as(usize, c.dsaOutDim()) * H)) * 2 else 16 },
+            .{ "exl3_xp_x_rot", if (has_exl3) R * c.latent * 2 else 16 },
+            .{ "exl3_xp_sums", if (has_exl3) @max(@as(usize, 32) * c.topk * c.moe_inter * 4, P * c.latent * 2) else 16 },
+            .{ "exl3_buckets", if (has_exl3) (@as(usize, c.experts) + P / 8 + 64) * 16 else 16 },
+            .{ "exl3_bpairs", if (has_exl3) P * 4 else 16 },
+            .{ "exl3_bcount", 16 },
+            .{ "exl3_ind", 64 },
         };
         inline for (shared_specs) |b| @field(s, b[0]) = try device.buffer(@max(b[1], 16), shared_opts);
         inline for (priv_specs) |b| @field(s, b[0]) = try device.buffer(@max(b[1], 16), priv_opts);
@@ -327,6 +349,24 @@ pub const Scratch = struct {
 
     pub fn dsaTopkScratch(s: *const Scratch) kernels.DsaTopkScratch {
         return .{ .hist = s.ref("dsa_topk_hist"), .state = s.ref("dsa_topk_state"), .blk_cnt = s.ref("dsa_topk_blk_cnt") };
+    }
+
+    pub fn exl3Refs(s: *const Scratch) kernels.Exl3ScratchRefs {
+        return .{
+            .x_rot = s.ref("exl3_x_rot"),
+            .sums = s.ref("exl3_sums"),
+            .deq_w = s.ref("exl3_deq_w"),
+            .xp_x_rot = s.ref("exl3_xp_x_rot"),
+            .xp_x_sorted = s.ref("xp_x_sorted"),
+            .xp_act_rot = s.ref("xp_act"),
+            .xp_out = s.ref("xp_out"),
+            .xp_sums = s.ref("exl3_xp_sums"),
+            .buckets = s.ref("exl3_buckets"),
+            .bpairs = s.ref("exl3_bpairs"),
+            .where = s.ref("where"),
+            .bcount = s.ref("exl3_bcount"),
+            .ind = s.ref("exl3_ind"),
+        };
     }
 
     pub fn buffers(s: *const Scratch, out: *std.ArrayList(mtl.Buffer), a: std.mem.Allocator) !void {

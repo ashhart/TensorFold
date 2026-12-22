@@ -380,7 +380,10 @@ fn inner(_: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
     h.clock = .{ .io = io };
     h.core = lanes.Engine.init(gpa, &h.config.?, active_backend, h.clock.clock());
 
-    const policy = if (compact_experts)
+    const has_exl3 = h.graph.?.model.has_exl3;
+    const policy = if (has_exl3)
+        "Mistral 5 native Metal (4.0/3.0 bpw EXL3 dense+pruned MoE, exact BF16 KV)"
+    else if (compact_experts)
         "Mistral 5 native Metal (experimental compact experts; W2 arithmetic differs)"
     else if (use_dflash2)
         "Mistral 5 native Metal (exact BF16/LBF11 dense+KV, native MXFP4 routed experts, DFlash2 drafter)"

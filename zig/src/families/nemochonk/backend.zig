@@ -117,7 +117,7 @@ pub const Metal = struct {
             .max_ctx = capacity,
         }, mtp_on);
         errdefer state.deinit();
-        var scratch = try round.Scratch.init(device, &c, prefillRows(&c), capacity);
+        var scratch = try round.Scratch.initEx(device, &c, prefillRows(&c), capacity, graph.model.has_exl3);
         errdefer scratch.deinit();
         const slots = try a.alloc(Slot, streams);
         errdefer a.free(slots);

@@ -47,7 +47,7 @@ fn parseShardHeader(a: std.mem.Allocator, bytes: []const u8, size: usize, includ
     for (header.keys(), header.values()) |key, value| {
         if (!isWantedTensor(key, include_vision)) continue;
         if (value.rank > 4) continue;
-        if (value.dtype != .bf16 and value.dtype != .f32 and value.dtype != .u8) continue;
+        if (value.dtype != .bf16 and value.dtype != .f16 and value.dtype != .i16 and value.dtype != .i32 and value.dtype != .f32 and value.dtype != .u8) continue;
         var entry: Entry = .{
             .offset = data + value.begin,
             .bytes = value.end - value.begin,
@@ -194,6 +194,9 @@ pub const Shards = struct {
         };
         const dt: store.DType = switch (e.dtype) {
             .bf16 => .bf16,
+            .f16 => .f16,
+            .i16 => .i16,
+            .i32 => .i32,
             .f32 => .f32,
             .u8 => .u8,
             else => return error.UnsupportedDType,

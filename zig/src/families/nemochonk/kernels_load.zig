@@ -5,6 +5,7 @@ const Kernels = @import("kernels.zig").Kernels;
 const lbf = @import("kernels_lbf11.zig");
 const comp_k = @import("kernels_moe_comp.zig");
 const dsa_k = @import("kernels_dsa.zig");
+const exl3_k = @import("kernels_exl3.zig");
 
 /// Loads a Metal 4 NAX pipeline only on Apple10/M5+ (tensorUnits), avoiding M1-M4 emulated matmul2d.
 pub fn loadOptionalNax(comptime PipelineT: type, device: anytype, lib: anytype, name: []const u8) ?PipelineT {
@@ -98,6 +99,7 @@ pub fn init(device: mtl.Device, lib: mtl.Library) !Kernels {
     }
     k.lbf11 = try lbf.Pipelines.load(device, lib);
     k.comp = try comp_k.Pipelines.load(device, lib);
+    k.exl3 = try exl3_k.Pipelines.load(device, lib);
     k.bf16_nax_tree_bf16 = loadOptionalNax(mtl.Pipeline, device, lib, "nc_bf16_nax_tree_bf16");
     k.bf16_nax_tree_f32 = loadOptionalNax(mtl.Pipeline, device, lib, "nc_bf16_nax_tree_f32");
     k.bf16_nax_64_bf16 = loadOptionalNax(mtl.Pipeline, device, lib, "nc_bf16_nax_64_bf16");
@@ -181,6 +183,7 @@ pub fn deinit(k: *Kernels) void {
     k.lbf11.deinit();
     k.comp.deinit();
     k.dsa_long.deinit();
+    k.exl3.deinit();
     for (0..3) |i| k.bf16_lmhead_tree[i].deinit();
     inline for (@typeInfo(Kernels).@"struct".field_names, @typeInfo(Kernels).@"struct".field_types) |f, T| {
         if (T == mtl.Pipeline) @field(k, f).deinit();
@@ -215,7 +218,7 @@ test "nemochonk NAX loader skips emulated matmul2d pipelines on M1-M4 (tensorUni
     try std.testing.expect(loadOptionalNax(FakePipe, FakeDevice{ .has_nax = true }, &m5_calls, "nc_gdp_chunk_recur_nax") != null);
     try std.testing.expectEqual(@as(usize, 1), m5_calls.calls);
 
-    for ([_][]const u8{ @embedFile("kernels_load.zig"), @embedFile("kernels_lbf11.zig"), @embedFile("kernels_dsa.zig"), @embedFile("dflash2_kernels.zig") }) |src| {
+    for ([_][]const u8{ @embedFile("kernels_load.zig"), @embedFile("kernels_lbf11.zig"), @embedFile("kernels_dsa.zig"), @embedFile("kernels_exl3.zig"), @embedFile("dflash2_kernels.zig") }) |src| {
         var it = std.mem.splitScalar(u8, src, '\n');
         while (it.next()) |line| {
             const trimmed = std.mem.trimStart(u8, line, " \t");
