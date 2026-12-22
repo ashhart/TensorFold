@@ -49,10 +49,20 @@ const heavy_b = [_][]const u8{
 };
 
 pub fn sharedReads(b: *std.Build) void {
-    const reads = b.createModule(.{ .root_source_file = b.path("zig/src/core/shared_kv.zig"), .target = b.graph.host, .optimize = .Debug });
     const reads_step = b.step("test-kv-reads-host", "Shared KV layout and bit-exact sparse reads without a GPU");
-    reads_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = reads })).step);
-    if (b.top_level_steps.get("test")) |tests| tests.step.dependOn(reads_step);
+    reads_step.dependOn(sharedReadsRun(b, .Debug));
+    // A changed `@exp` or FMA lowering shows only in an optimizing mode, so the same pins run as ReleaseSafe too.
+    const safe_step = b.step("test-kv-reads-safe-host", "The shared KV attention pins under ReleaseSafe, without a GPU");
+    safe_step.dependOn(sharedReadsRun(b, .ReleaseSafe));
+    if (b.top_level_steps.get("test")) |tests| {
+        tests.step.dependOn(reads_step);
+        tests.step.dependOn(safe_step);
+    }
+}
+
+fn sharedReadsRun(b: *std.Build, optimize: std.builtin.OptimizeMode) *Step {
+    const reads = b.createModule(.{ .root_source_file = b.path("zig/src/core/shared_kv.zig"), .target = b.graph.host, .optimize = optimize });
+    return &b.addRunArtifact(b.addTest(.{ .root_module = reads })).step;
 }
 
 pub fn wire(b: *std.Build, target: std.Build.ResolvedTarget) void {
