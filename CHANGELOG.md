@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Myelin Hive (pure Zig): add native Hive config persistence, SSRF registry URL guard, sliding 60s thermal budget governor, and idle-time sync/verify/publish daemon controller (zero Python).
+
 - Myelin: enforce Day-0 verified-row dispatch gates, serialize install/uninstall transactions, guard runtime slots with reset epochs, check LaunchSpec thread overflow, fix qwen27 cache_path double-free, isolate atomic O_NOFOLLOW model caches, and wire Day-0 disallowed flags (#11192)
 
 - perf(draft_tree_budget): index candidates by id instead of rescanning the slice (#10871). Thanks to @joshuaswarren.
