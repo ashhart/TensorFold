@@ -41,6 +41,12 @@ try {
 
   await writeTensorFoldStudioStateJson(['state', 'missions.json'], [])
   assert.deepEqual(await read('missions.json'), [], 'an absent file still receives an empty collection')
+
+  const outside = path.join(profile, 'outside')
+  await fs.mkdir(outside)
+  await fs.symlink(outside, path.join(profile, 'linked-state'))
+  const { writeTensorFoldStudioJson } = await import('./write-infra')
+  await assert.rejects(() => writeTensorFoldStudioJson(['linked-state', 'record.json'], { id: 'record' }), /symlinked state directory/)
   console.log('PASS write-infra: an empty boot state write keeps call order and still keeps populated files')
 } finally {
   console.error = originalError

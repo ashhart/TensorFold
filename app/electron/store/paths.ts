@@ -64,7 +64,15 @@ async function readJson<T>(p: string, fallback: T): Promise<T> {
 }
 
 async function ensurePrivateDir(p: string): Promise<void> {
+  const existing = await fs.lstat(p).catch((error: NodeJS.ErrnoException) => {
+    if (error?.code === 'ENOENT') return null
+    throw error
+  })
+  if (existing?.isSymbolicLink()) throw new Error(`Refusing to use symlinked state directory: ${p}`)
+  if (existing && !existing.isDirectory()) throw new Error(`State path is not a directory: ${p}`)
   await fs.mkdir(p, { recursive: true, mode: 0o700 })
+  const stat = await fs.lstat(p)
+  if (stat.isSymbolicLink() || !stat.isDirectory()) throw new Error(`Refusing to use symlinked state directory: ${p}`)
   await fs.chmod(p, 0o700).catch(() => {})
 }
 

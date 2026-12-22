@@ -19,6 +19,7 @@ assert.deepEqual(fuses, {
   enableNodeCliInspectArguments: false,
   enableEmbeddedAsarIntegrityValidation: true,
   onlyLoadAppFromAsar: true,
+  loadBrowserProcessSpecificV8Snapshot: false,
   grantFileProtocolExtraPrivileges: true,
 })
 assert.deepEqual(pkg.build?.extraResources, [
@@ -68,6 +69,9 @@ try {
   assert.equal(read.grantFileProtocolExtraPrivileges, true)
   await assertFuses(app, fuses)
   await assert.rejects(() => assertFuses(app, { ...fuses, runAsNode: true }), /fuse runAsNode reads false/)
+  await assert.rejects(() => assertFuses(app, { ...fuses, unknownFuse: true }), /Unknown Electron fuse key/)
+  const { loadBrowserProcessSpecificV8Snapshot, ...incompleteFuses } = fuses
+  await assert.rejects(() => assertFuses(app, incompleteFuses), /Missing Electron fuse key.*loadBrowserProcessSpecificV8Snapshot/)
   await assert.rejects(() => assertFuses(app, undefined), /electronFuses is required/)
 
   const manifest = { version: '1.0.7', executables: ['bin/tensorfold-native', 'lib/libtfgrammar.dylib'] }

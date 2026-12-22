@@ -1,6 +1,6 @@
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
-import { vontraPath, legacyPath, statePath, settingsPath, readJson, fileExists, safeSegment } from './paths'
+import { vontraPath, legacyPath, statePath, settingsPath, readJson, fileExists, safeSegment, ensurePrivateDir } from './paths'
 import { recoveryBackups, quarantinedProtectedFiles, overwriteAndUnlink, backupExistingFile, backupLegacySecretFile, backupUndecryptableFile, quarantineMalformedProtectedFile } from './recovery-registry'
 import { protectJsonPayload, revealJsonPayload, isProtectedJsonEnvelope, isUndecryptableEnvelope, isLegacyProtectedEnvelope, isProfileFallbackProtectedEnvelope, hasMalformedDecryptedProtectedPayload, matchesProtectedFallbackShape, containsLegacySecret } from './app-crypto'
 import type { Settings } from '../agent/types'
@@ -20,8 +20,7 @@ let writeCounter = 0
 // on the same filesystem, so a crash/full-disk mid-write leaves the OLD file intact instead of a
 // truncated/empty one — replacing the previous truncate-in-place that could zero a whole collection.
 async function atomicWriteJson(p: string, data: unknown, validateCommit?: () => void): Promise<void> {
-  await fs.mkdir(path.dirname(p), { recursive: true, mode: 0o700 })
-  await fs.chmod(path.dirname(p), 0o700).catch(() => {})
+  await ensurePrivateDir(path.dirname(p))
   const tmp = `${p}.tmp-${process.pid}-${++writeCounter}`
   const json = JSON.stringify(data, null, 2)
   let handle: import('node:fs/promises').FileHandle | null = null
