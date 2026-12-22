@@ -15,6 +15,7 @@ const tp_mod = @import("tp.zig");
 const backend_tp = @import("backend_tp.zig");
 const Kernels = @import("kernels.zig").Kernels;
 const kernels = @import("kernels.zig");
+const vision_mod = @import("vision.zig");
 
 const gpu_rows: usize = 2048;
 const helpers = @import("backend_helpers.zig");
@@ -41,6 +42,7 @@ pub const CudaBackend = struct {
     on_release: ?struct { ctx: *anyopaque, func: *const fn (*anyopaque, *lanes.Stream) void } = null,
     on_restore: ?struct { ctx: *anyopaque, func: *const fn (*anyopaque, *lanes.Stream, *const @import("snapshot.zig").Snap) anyerror!void } = null,
     adaptive_topk: bool,
+    vis: ?vision_mod.VisionRuntime = null,
     last: []f32,
     slot_h_last: []u8,
     slot_verify_h: cuda.DeviceBuffer,
@@ -59,10 +61,18 @@ pub const CudaBackend = struct {
     }
 
     pub fn init(a: std.mem.Allocator, d: *const cuda.Driver, ctx: cuda.Context, stream: cuda.Stream, model: *weights.Model, k: *const Kernels, streams: u32, capacity: u32, use_mtp: bool, use_graphs: bool, adaptive_topk: bool) !*CudaBackend {
-        return initEx(a, d, ctx, stream, model, k, streams, capacity, use_mtp, use_graphs, adaptive_topk, .{}, null);
+        return initFull(a, d, ctx, stream, model, k, streams, capacity, use_mtp, use_graphs, adaptive_topk, .{}, null, 0);
+    }
+
+    pub fn initWith(a: std.mem.Allocator, d: *const cuda.Driver, ctx: cuda.Context, stream: cuda.Stream, model: *weights.Model, k: *const Kernels, streams: u32, capacity: u32, use_mtp: bool, use_graphs: bool, adaptive_topk: bool, vis_image_tokens: u32) !*CudaBackend {
+        return initFull(a, d, ctx, stream, model, k, streams, capacity, use_mtp, use_graphs, adaptive_topk, .{}, null, vis_image_tokens);
     }
 
     pub fn initEx(a: std.mem.Allocator, d: *const cuda.Driver, ctx: cuda.Context, stream: cuda.Stream, model: *weights.Model, k: *const Kernels, streams: u32, capacity: u32, use_mtp: bool, use_graphs: bool, adaptive_topk: bool, tp: tp_mod.TpGroup, link: ?*tp_mod.Link) !*CudaBackend {
+        return initFull(a, d, ctx, stream, model, k, streams, capacity, use_mtp, use_graphs, adaptive_topk, tp, link, 0);
+    }
+
+    pub fn initFull(a: std.mem.Allocator, d: *const cuda.Driver, ctx: cuda.Context, stream: cuda.Stream, model: *weights.Model, k: *const Kernels, streams: u32, capacity: u32, use_mtp: bool, use_graphs: bool, adaptive_topk: bool, tp: tp_mod.TpGroup, link: ?*tp_mod.Link, vis_image_tokens: u32) !*CudaBackend {
         if (streams == 0 or streams > 8 or capacity == 0) return error.InvalidNemochonkCapacity;
         const m = try a.create(CudaBackend);
         errdefer a.destroy(m);
@@ -86,6 +96,11 @@ pub const CudaBackend = struct {
         errdefer slot_verify_h.free();
         const values = try a.alloc(f32, c.vocab);
         errdefer a.free(values);
+        var vis: ?vision_mod.VisionRuntime = if (vis_image_tokens > 0 and model.vision != null)
+            try vision_mod.VisionRuntime.init(a, d, streams, c.hidden, vis_image_tokens)
+        else
+            null;
+        errdefer if (vis) |*vr| vr.deinit();
 
         m.* = .{
             .a = a,
@@ -101,6 +116,7 @@ pub const CudaBackend = struct {
             .use_mtp = mtp_on,
             .sync = .{ .tp = tp, .link = link },
             .adaptive_topk = adaptive_topk,
+            .vis = vis,
             .last = last,
             .slot_h_last = slot_h_last,
             .slot_verify_h = slot_verify_h,
@@ -112,6 +128,7 @@ pub const CudaBackend = struct {
     pub fn deinit(m: *CudaBackend) void {
         m.ensureCtx() catch {};
         m.sync.deinit(m.a);
+        if (m.vis) |*vr| vr.deinit();
         if (m.taps) |*ts| ts.deinit();
         m.graphs.deinit();
         m.slot_verify_h.free();
@@ -219,6 +236,7 @@ pub const CudaBackend = struct {
             if (slot.stream == null) {
                 const idx: u32 = @intCast(i);
                 try m.sync.sendStep(m.k, .{ .kind = @backingInt(tp_mod.StepKind.reset), .slot = idx }, &.{});
+                if (m.vis) |*vr| vr.resetSlot(idx);
                 try m.state.reset(idx, m.stream.handle);
                 try m.stream.synchronize();
                 slot.* = .{ .stream = s };
@@ -324,7 +342,12 @@ pub const CudaBackend = struct {
             try m.scratch.uploadMtpMeta(prompt[pos + 1 .. pos + 1 + mtp_rows], pmr, m.stream);
         }
 
-        try forward.encodeTarget(m.model, m.k, &m.state, &m.scratch, m.stream, .{ .logits_rows = if (is_final) 1 else 0, .adaptive_topk = m.adaptive_topk, .taps = m.tapCtx(), .tp = m.sync.tp });
+        if (s.images.len > 0) {
+            const vr = &(m.vis orelse return error.NemochonkTextOnly);
+            const vw = &(m.model.vision orelse return error.NemochonkTextOnly);
+            try vr.prepareSlot(m.stream, m.k, &m.model.c, vw, slot, s.images, s.prompt_len, pos);
+        }
+        try forward.encodeTarget(m.model, m.k, &m.state, &m.scratch, m.stream, .{ .logits_rows = if (is_final) 1 else 0, .adaptive_topk = m.adaptive_topk, .taps = m.tapCtx(), .tp = m.sync.tp, .vis = if (m.vis) |*vr| vr.scatterOpts(slot, pos) else .{} });
         if (mtp_rows > 0) {
             try forward.encodeMtpEx(m.model, m.k, &m.state, &m.scratch, m.stream, m.scratch.ref("mtp_sync_ids"), m.scratch.ref("h_final"), m.scratch.ref("mtp_mrows"), m.scratch.ref("mtp_h_out"), null, mtp_rows, pos + mtp_rows - 1, m.sync.tp);
         }
@@ -586,6 +609,7 @@ pub const CudaBackend = struct {
         defer if (m.on_release) |cb| cb.func(cb.ctx, s);
         m.ensureCtx() catch {};
         const slot = m.find(s) catch return;
+        if (m.vis) |*vr| vr.resetSlot(slot);
         if (m.taps) |*ts| ts.clearSlot(slot);
         m.sync.sendStep(m.k, .{ .kind = @backingInt(tp_mod.StepKind.reset), .slot = slot }, &.{}) catch {};
         m.state.reset(slot, m.stream.handle) catch {};

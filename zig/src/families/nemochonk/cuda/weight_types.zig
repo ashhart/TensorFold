@@ -17,6 +17,7 @@ pub const LoadOptions = struct {
     build_shortlist: bool = false,
     rank: u32 = 0,
     world: u32 = 1,
+    load_vision: bool = false,
 };
 
 pub fn sliceAxis0(loc: TensorLoc, row0: u32, n_rows: u32) TensorLoc {

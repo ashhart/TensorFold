@@ -8,6 +8,8 @@ pub const tp = @import("tp.zig");
 pub const tp_identity = @import("tp_identity.zig");
 pub const tp_startup = @import("tp_startup.zig");
 pub const shards = @import("shards.zig");
+pub const vision_kernels = @import("vision_kernels.zig");
+pub const vision = @import("vision.zig");
 pub const weight_types = @import("weight_types.zig");
 pub const weights_exl3 = @import("weights_exl3.zig");
 pub const weights = @import("weights.zig");
@@ -39,4 +41,6 @@ test {
     _ = taps;
     _ = dflash2_config;
     _ = dflash2_kernels;
+    _ = dflash2_state;
+    _ = vision;
 }
