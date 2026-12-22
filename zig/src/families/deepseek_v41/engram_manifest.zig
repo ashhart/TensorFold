@@ -196,6 +196,7 @@ fn parseTable(al: Allocator, v: std.json.Value) !Table {
     const layer = num(o.get("layer")) orelse return error.EngramManifestBad;
     if (layer > std.math.maxInt(u32)) return error.EngramManifestBad;
     const file = str(o.get("file")) orelse return error.EngramManifestBad;
+    if (!isPlainFilename(file)) return error.EngramManifestBad;
     const hex = str(o.get("sha256")) orelse return error.EngramManifestBad;
     var sha: [32]u8 = undefined;
     _ = std.fmt.hexToBytes(&sha, hex) catch return error.EngramManifestBad;
@@ -346,15 +347,16 @@ fn checkText(a: Allocator, io: Io, release_dir: []const u8, tables_dir: []const 
     if (m.tables.len == 0 or m.sources.len != m.tables.len * 2 or m.samples.len == 0) return error.EngramManifestBad;
     var pack = try Pack.open(a, io, release_dir);
     defer pack.deinit();
+    var tdir = std.Io.Dir.cwd().openDir(io, tables_dir, .{}) catch return error.EngramShardCorrupt;
+    defer tdir.close(io);
     var got: Checked = .{ .samples = 0, .bytes = 0 };
     for (m.tables, 0..) |t, ti| {
         const w = m.sources[ti * 2];
         const s = m.sources[ti * 2 + 1];
         const w_in = try sourceMatches(a, io, &pack, w);
         const s_in = try sourceMatches(a, io, &pack, s);
-        const tpath = try std.fs.path.join(a, &.{ tables_dir, t.file });
-        defer a.free(tpath);
-        const f = std.Io.Dir.cwd().openFile(io, tpath, .{}) catch return error.EngramShardCorrupt;
+        if (!isPlainFilename(t.file)) return error.EngramManifestBad;
+        const f = openTableNoFollow(io, tdir, t.file) catch return error.EngramShardCorrupt;
         defer f.close(io);
         const size = try f.length(io);
         if (size != t.size) return error.EngramShardCorrupt;
@@ -429,6 +431,24 @@ fn sourceMatches(a: Allocator, io: Io, p: *const Pack, s: Source) !bool {
     const len = try f.length(io);
     if (len < i.start + i.nbytes) return error.EngramSourceMismatch;
     return true;
+}
+
+/// Strict plain filename check for manifest tables (no separators, traversal, or absolute paths).
+pub fn isPlainFilename(name: []const u8) bool {
+    if (name.len == 0 or std.fs.path.isAbsolute(name)) return false;
+    if (std.mem.eql(u8, name, ".") or std.mem.indexOf(u8, name, "..") != null) return false;
+    for (name) |ch| {
+        if (ch == '/' or ch == '\\' or ch == ':' or ch < 0x20 or ch == 0x7f) return false;
+    }
+    return true;
+}
+
+fn openTableNoFollow(io: Io, dir: std.Io.Dir, name: []const u8) !Io.File {
+    const f = try dir.openFile(io, name, .{ .follow_symlinks = false, .allow_directory = false });
+    errdefer f.close(io);
+    const st = try f.stat(io);
+    if (st.kind != .file) return error.EngramShardCorrupt;
+    return f;
 }
 
 fn lessName(_: void, x: []const u8, y: []const u8) bool {

@@ -8,6 +8,11 @@ const Status = @import("pull_progress.zig").Status;
 pub const threshold: u64 = 64 << 20;
 /// The bytes one request asks for.
 pub const piece: u64 = 32 << 20;
+/// Maximum file size admitted for ranged piece fetches (256 GiB).
+pub const max_file_size: u64 = 256 << 30;
+/// Upper bound on piece markers per file and across a single fetch call.
+pub const max_pieces_per_file: u64 = 16_384;
+pub const max_total_pieces: usize = 65_536;
 pub const workers = 16;
 const attempts = 5;
 
@@ -16,9 +21,20 @@ pub const File = struct { url: []const u8, path: []const u8, size: u64 };
 
 const Piece = struct { file: usize, first: u64, end: u64, marker: []const u8 };
 
-/// How many pieces of `bytes` each a file of `size` takes.
+/// How many pieces of `bytes` each a file of `size` takes (overflow-safe; 0 when `bytes == 0`).
 pub fn count(size: u64, bytes: u64) u64 {
-    return @max(1, (size + bytes - 1) / bytes);
+    if (bytes == 0) return 0;
+    if (size == 0) return 1;
+    return 1 + (size - 1) / bytes;
+}
+
+/// Validates file size and piece size bounds before creating files or piece markers.
+pub fn checkedCount(size: u64, bytes: u64) !u64 {
+    if (bytes == 0) return error.InvalidPieceSize;
+    if (size > max_file_size) return error.FileTooLarge;
+    const n = count(size, bytes);
+    if (n > max_pieces_per_file) return error.TooManyPieces;
+    return n;
 }
 
 fn marker(a: Allocator, path: []const u8, i: u64) ![]const u8 {
@@ -59,6 +75,12 @@ fn openPartNoFollow(io: std.Io, path: []const u8) !std.Io.File {
 
 /// `files` as `bytes`-sized pieces over up to 16 connections; error.RangeUnsupported when a range gets the whole file.
 pub fn fetch(a: Allocator, io: std.Io, files: []const File, bytes: u64, auth: Auth, progress: ?*Status) !void {
+    var planned_pieces: usize = 0;
+    for (files) |f| {
+        const n_pieces = try checkedCount(f.size, bytes);
+        planned_pieces = std.math.add(usize, planned_pieces, @intCast(n_pieces)) catch return error.TooManyPieces;
+        if (planned_pieces > max_total_pieces) return error.TooManyPieces;
+    }
     const w = std.Io.Dir.cwd();
     const handles = try a.alloc(std.Io.File, files.len);
     defer a.free(handles);
@@ -75,18 +97,22 @@ pub fn fetch(a: Allocator, io: std.Io, files: []const File, bytes: u64, auth: Au
     for (bodies) |*body| body.* = .init(auth);
     defer for (bodies) |*body| body.deinit(std.heap.page_allocator);
     for (files, 0..) |f, k| {
+        const n_pieces = try checkedCount(f.size, bytes);
         handles[k] = try openPartNoFollow(io, f.path);
         opened += 1;
         try handles[k].setLength(io, f.size);
-        for (0..count(f.size, bytes)) |i| {
+        for (0..@intCast(n_pieces)) |i| {
             const m = try marker(a, f.path, i);
             if (auth.bearer == null) if (w.access(io, m, .{})) |_| {
                 a.free(m);
                 continue;
             } else |_| {};
             errdefer a.free(m);
-            try todo.append(a, .{ .file = k, .first = i * bytes, .end = @min(f.size, (i + 1) * bytes), .marker = m });
-            left += todo.getLast().end - todo.getLast().first;
+            const first = std.math.mul(u64, @intCast(i), bytes) catch return error.TooManyPieces;
+            const next_end = std.math.add(u64, first, bytes) catch f.size;
+            const end = @min(f.size, next_end);
+            try todo.append(a, .{ .file = k, .first = first, .end = end, .marker = m });
+            left = std.math.add(u64, left, end - first) catch return error.FileTooLarge;
         }
     }
     var s: Shared = .{ .io = io, .auth = auth, .files = files, .handles = handles, .todo = todo.items, .bodies = bodies };
@@ -138,7 +164,8 @@ pub fn fetch(a: Allocator, io: std.Io, files: []const File, bytes: u64, auth: Au
 pub fn discard(a: Allocator, io: std.Io, f: File, bytes: u64) void {
     const w = std.Io.Dir.cwd();
     w.deleteFile(io, f.path) catch {};
-    for (0..count(f.size, bytes)) |i| {
+    const n_pieces = checkedCount(f.size, bytes) catch return;
+    for (0..@intCast(n_pieces)) |i| {
         const m = marker(a, f.path, i) catch continue;
         defer a.free(m);
         w.deleteFile(io, m) catch {};
@@ -179,7 +206,7 @@ fn get(s: *Shared, client: *std.http.Client, p: Piece) !void {
 }
 
 fn range(s: *Shared, client: *std.http.Client, p: Piece, done: *u64) !void {
-    const from = p.first + done.*;
+    const from = std.math.add(u64, p.first, done.*) catch return error.RangeUnsupported;
     if (from >= p.end) return;
     var range_buf: [64]u8 = undefined;
     const headers = [_]std.http.Header{.{ .name = "Range", .value = try std.fmt.bufPrint(&range_buf, "bytes={d}-{d}", .{ from, p.end - 1 }) }};
@@ -220,6 +247,7 @@ fn finish(s: *Shared) !void {
     if (s.auth.bearer == null) return;
     for (s.files, s.handles, s.bodies) |f, file, *body| {
         const tail = try body.finish(std.heap.page_allocator);
+        if (tail.len > f.size) return error.SizeMismatch;
         if (tail.len > 0) try file.writePositionalAll(s.io, tail, f.size - @as(u64, @intCast(tail.len)));
     }
 }
@@ -261,4 +289,21 @@ test "pieces cover every byte once" {
     try std.testing.expectEqual(@as(u64, 4), count(128 << 20, piece));
     try std.testing.expectEqual(@as(u64, 5), count((128 << 20) + 1, piece));
     try std.testing.expectEqual(@as(u64, 4), count(5000, 1250));
+    try std.testing.expectEqual(@as(u64, 0), count(5000, 0));
+    try std.testing.expectEqual(@as(u64, 1 + (std.math.maxInt(u64) - 1) / piece), count(std.math.maxInt(u64), piece));
+}
+
+test "security: ranged fetch rejects oversize files and excessive piece counts before touching disk" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    const out_path = try std.fs.path.join(a, &.{ root, "huge.ranges" });
+    try std.testing.expectError(error.InvalidPieceSize, checkedCount(1024, 0));
+    try std.testing.expectError(error.FileTooLarge, fetch(a, io, &.{.{ .url = "http://127.0.0.1:1/x", .path = out_path, .size = max_file_size + 1 }}, piece, .{}, null));
+    try std.testing.expectError(error.TooManyPieces, fetch(a, io, &.{.{ .url = "http://127.0.0.1:1/x", .path = out_path, .size = max_pieces_per_file + 1 }}, 1, .{}, null));
+    try std.testing.expectError(error.FileNotFound, std.Io.Dir.cwd().statFile(io, out_path, .{}));
 }
