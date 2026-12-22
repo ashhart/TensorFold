@@ -1,3 +1,4 @@
+# build: check binary built at 8e102c6cf (final head: both row strides, 4608 and 4607)
 
 === NemoChonk Exact BF16 CUDA SM12.1 Synthetic Kernel Self-Test (cuBLAS=true) ===
   BF16 K=256  rows=1 : cos=1.000000, max_abs=0.00000
@@ -28,7 +29,8 @@
   MXFP4 95B-geom MMA vs RP4 (rows=96 vmode=0): cos=1.000000 (max=0.0156)
   DSA Prefill MMA vs Direct (64 tok): cos=0.999998, max_abs=0.00391
   GDP ChunkMMA vs Seq (64 tok): out_cos=0.999989 (max=0.00049), state_cos=0.999995 (max=0.00013)
-  DSA fast top-k, heavy ties (10 rows x 24 runs): runs differing from run 0 = 0, runs off the reference kernel = 0, rows off the oracle = 0
+  DSA fast top-k, heavy ties, row stride 4608 keys (10 rows x 24 runs): runs differing from run 0 = 0, runs off the reference kernel = 0, rows off the oracle = 0
+  DSA fast top-k, heavy ties, row stride 4607 keys (10 rows x 24 runs): runs differing from run 0 = 0, runs off the reference kernel = 0, rows off the oracle = 0
   GDP kept-row replay, decode kernel, 1 row (64 segments x 40 runs): runs differing from run 0 = 0
   GDP kept-row replay, state kernel, 20 rows (64 segments x 40 runs): runs differing from run 0 = 0
 === ALL SYNTHETIC KERNEL SELF-TESTS PASSED! ===
