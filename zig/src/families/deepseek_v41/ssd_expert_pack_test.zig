@@ -367,7 +367,7 @@ test "dsv41 ssd expert pack: failed replacement keeps previous binary/manifest p
     defer src1.cleanup();
     var src2 = t.tmpDir(.{});
     defer src2.cleanup();
-    var out = t.tmpDir(.{});
+    var out = t.tmpDir(.{ .iterate = true });
     defer out.cleanup();
 
     try writeSyntheticMxfp4Checkpoint(a, io, src1.dir, 2);
