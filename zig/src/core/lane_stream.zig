@@ -103,6 +103,10 @@ pub fn open(h: *LaneHost, job: *Job) bool {
         job.patterns.?.* = .init(proposer, patterns);
         proposer = job.patterns.?.proposer();
     };
+    if (r.drafts and lanes.tail_pattern.eligible(r.sampling, r.structure != null or r.call != null)) {
+        job.tail_patterns = .init(proposer);
+        proposer = job.tail_patterns.proposer();
+    }
     const recall = if (memory_active) null else recalls.reader(h, job);
     // Ours until Stream.init succeeds: the stream only borrows it, and a stream that never starts never frees it.
     const reply_grammar = if (r.structure) |st| h.constraint(st) catch |e| {
