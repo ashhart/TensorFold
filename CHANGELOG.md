@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- exl3: reject non-vector scales, packed signs, and bias shapes during checkpoint inspection (#11169). Thanks to @joshuaswarren.
+
 - dsv41(cuda): accelerate prepared-cache weight loads with parallel pread workers and 2-layer readahead (#11149). Thanks to @micachi.
 
 - **Qwen4 TFP6 Metal (#8054):** Reuse the SIMD router for Qwen4 TFP6 expert blocks, with check-mode comparison of the 1024-thread and 32-lane results. Thanks to @hobbesd.
