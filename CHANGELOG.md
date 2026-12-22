@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Core (`kv_read_attention`)**: eliminate `-inf` `exp(-inf)` sentinel on the first attention slot so shared KV attention output bits stay identical across `Debug`, `ReleaseSafe`, and `ReleaseFast`, and add `test-kv-reads-safe-host` to host CI.
+
 - Release checks: fail closed on malformed, aliased, or non-regular Mach-O sections and commands in `release_paths.zig`.
 
 - Tests: synchronize reader startup and final snapshot validation in `oecp_test.zig` to eliminate CI scheduler-contention flakes.
