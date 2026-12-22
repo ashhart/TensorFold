@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Web UI: preserve Myelin Hive automation, cadence, and thermal budget settings across store restarts with the same type checks and bounds as live configuration (#11191).
+
 - DeepSeek-V4.1 Metal: keep NAX CSA2 Split-K and 1-row FP8 decode bit-exact across decode row counts and align multi-token TFQ6 FP16 FMA order with m1, fixing drafted-vs-plain greedy divergence on Apple Silicon (#11198). Thanks to spavlenko and LeoGarcia109.
 
 - Tests: loop fake worker awake-time sleep in prompt_only_wait to eliminate Windows coarse-timer flake (#11195)
