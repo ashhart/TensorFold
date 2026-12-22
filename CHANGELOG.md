@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Vulkan (`vulkan_tf`)**: remove fixed-size stack word staging buffers from variable-length SPIR-V instruction emission (`decorate`, `memberDecorate`, `extInst`, `compositeConstruct`, `constComposite`).
+
 - Scheduler: add deterministic 11-hit + 1-cold-fallback interleaved decode regression test (`Fixes #11060`, thanks jschmied).
 
 - Add native Metal Q4_K GGUF weight admission, packed dequantization kernel, and parity harness for Muse Glimmer 1.5 (#10987).
