@@ -466,7 +466,6 @@ pub const NemochonkText = struct {
                 try appendSeg(&segs, a, "</s>", true, false);
             } else if (std.mem.eql(u8, role, "tool")) {
                 try appendSeg(&segs, a, "[TOOL_RESULTS]", true, false);
-                try appendSeg(&segs, a, "[TOOL_CONTENT]", true, false);
                 try appendContent(&segs, a, m.object.get("content"), options.images, problem);
                 try appendSeg(&segs, a, "[/TOOL_RESULTS]", true, false);
             } else if (std.mem.eql(u8, role, "system") or std.mem.eql(u8, role, "developer")) {
