@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- qwen3_5 cuda: the GDN kernels read the state, its rollback copy and the log through a stream's state table (#2444 P3) (#2620). Thanks to @jschmied.
+
 - **HIP paged KV post-map TLB invalidation (#11367):** settle `hipMemMap`/`hipMemSetAccess` batches with a device invalidation flush before async zero-on-map clears in `flashnext/hip/kv_pages.zig` (fixing #10923 on `gfx1151`), with ABI-level VMM call-ordering host regressions.
 
 - fix(mac): import libSystem's memcpy again by reading typed JSON without f128 (#11276). Thanks to @karthikodes.
