@@ -227,9 +227,9 @@ fn checkDenseAndFfn(gpa: std.mem.Allocator, d: *const cuda.Driver, stream: cuda.
 
 fn checkPrunedMoe(gpa: std.mem.Allocator, d: *const cuda.Driver, stream: cuda.Stream, k: *const nc.kernels.Kernels, rng: *std.Random) !void {
     const E: u32 = 8;
-    const L: u32 = 256;
+    const L: u32 = 768;
     const topk: u32 = 2;
-    const max_r: u32 = 64;
+    const max_r: u32 = 65;
     const max_p: u32 = max_r * topk;
     const active_is = [E]u32{ 0, 1, 127, 128, 129, 255, 256, 384 };
     const padded_is = [E]u32{ 128, 128, 128, 128, 256, 256, 256, 384 };
@@ -252,9 +252,9 @@ fn checkPrunedMoe(gpa: std.mem.Allocator, d: *const cuda.Driver, stream: cuda.St
     const h_tw = try gpa.alloc(f32, max_p);
     defer gpa.free(h_tw);
     for (0..max_r) |r| {
-        // Route row 0..15 across all 8 variable-active_i experts, and replicate heavy buckets for p64 prefill.
-        h_tids[r * topk + 0] = @intCast(r % E);
-        h_tids[r * topk + 1] = @intCast((r + 3) % E);
+        // Slot 0 hits expert 7 across all 65 rows (crossing bmax=64 split); slot 1 spans active_i 0..256.
+        h_tids[r * topk + 0] = E - 1;
+        h_tids[r * topk + 1] = @intCast(r % (E - 1));
         h_tw[r * topk + 0] = 0.6;
         h_tw[r * topk + 1] = 0.4;
     }
@@ -362,19 +362,81 @@ fn checkPrunedMoe(gpa: std.mem.Allocator, d: *const cuda.Driver, stream: cuda.St
 
         const got = try gpa.alloc(f32, max_r * L);
         defer gpa.free(got);
-        for ([_]u32{ 1, 4, 8, 32, 64 }) |rows| {
+        for ([_]u32{ 1, 4, 8, 17, 32, 49, 64, 65 }) |rows| {
             try nc.kernels_exl3.Ops.routedMoeLocal(k, stream, Ref.fromBuf(d_x), Ref.fromBuf(d_tids), Ref.fromBuf(d_tw), &mw, scr, rows, L, E, topk, 16.0);
             try stream.synchronize();
             try d_lat_sum.download(0, std.mem.sliceAsBytes(got[0 .. rows * L]));
             const cmp_r = @min(rows, 16);
             const p = compareF32(got[0 .. cmp_r * L], ref_r16[0 .. cmp_r * L]);
-            std.debug.print("  EXL3 k{d} pruned MoE rows={d:<2} vs rows=16 (active_i=0..384): cos={d:.6}, max_abs={d:.6}\n", .{ bits, rows, p.cos, p.max_abs });
+            std.debug.print("  EXL3 k{d} pruned MoE L={d} rows={d:<2} vs rows=16 (active_i=0..384): cos={d:.6}, max_abs={d:.6}\n", .{ bits, L, rows, p.cos, p.max_abs });
             if (rows <= 16 and p.max_abs != 0.0) {
                 std.debug.print("  FAIL EXL3 k{d} decode MoE rows={d} drifted from rows=16 (max_abs={d})\n", .{ bits, rows, p.max_abs });
                 return error.SelfTestFailed;
             }
             if (p.cos < 0.99999) return error.SelfTestFailed;
         }
+    }
+}
+
+fn checkDenseServedSeam(gpa: std.mem.Allocator, d: *const cuda.Driver, stream: cuda.Stream, k: *const nc.kernels.Kernels, rng: *std.Random) !void {
+    // Served Nano hidden=3072 -> dense_inter=12288 and strip-chunked rows=1025 (1024 + 1 tail) seam check.
+    const K: u32 = 3072;
+    const N: u32 = 3072;
+    const max_r: u32 = 1025;
+    const max_r_pad: u32 = (max_r + 7) & ~@as(u32, 7);
+    const h_x = try gpa.alloc(u16, max_r * K);
+    defer gpa.free(h_x);
+    for (0..64) |r| for (0..K) |ki| {
+        h_x[r * K + ki] = f32ToBf16((rng.float(f32) - 0.5) * 2.0);
+    };
+    for (64..max_r) |r| @memcpy(h_x[r * K ..][0..K], h_x[(r % 64) * K ..][0..K]);
+    var d_x = try cuda.DeviceBuffer.fromHost(d, std.mem.sliceAsBytes(h_x));
+    defer d_x.free();
+    const h_suh = try gpa.alloc(f16, K);
+    defer gpa.free(h_suh);
+    const h_svh = try gpa.alloc(f16, N);
+    defer gpa.free(h_svh);
+    for (h_suh) |*v| v.* = @floatCast(if (rng.boolean()) @as(f32, 1.0) else -1.0);
+    for (h_svh) |*v| v.* = @floatCast(0.5 + rng.float(f32));
+    var d_suh = try cuda.DeviceBuffer.fromHost(d, std.mem.sliceAsBytes(h_suh));
+    defer d_suh.free();
+    var d_svh = try cuda.DeviceBuffer.fromHost(d, std.mem.sliceAsBytes(h_svh));
+    defer d_svh.free();
+    var d_x_rot = try cuda.DeviceBuffer.alloc(d, max_r_pad * K * 2);
+    defer d_x_rot.free();
+    var d_sums = try cuda.DeviceBuffer.alloc(d, 1024 * N * 4);
+    defer d_sums.free();
+    var d_deq = try cuda.DeviceBuffer.alloc(d, N * K * 2);
+    defer d_deq.free();
+    var d_y = try cuda.DeviceBuffer.alloc(d, max_r * N * 2);
+    defer d_y.free();
+    const scr = nc.kernel_types.Exl3ScratchRefs{ .x_rot = Ref.fromBuf(d_x_rot), .sums = Ref.fromBuf(d_sums), .deq_w = Ref.fromBuf(d_deq) };
+    const tr_bytes = (K / 16) * (N / 16) * 128;
+    const h_tr = try gpa.alloc(u8, tr_bytes);
+    defer gpa.free(h_tr);
+    rng.bytes(h_tr);
+    var d_tr = try cuda.DeviceBuffer.fromHost(d, h_tr);
+    defer d_tr.free();
+    const ew = nc.kernel_types.Exl3DenseWeight{ .trellis = Ref.fromBuf(d_tr), .suh = Ref.fromBuf(d_suh), .svh = Ref.fromBuf(d_svh), .N = N, .K = K, .ks = @as(u64, N / 16) * 128, .ns = 128, .bits = 4 };
+    const h_r1 = try gpa.alloc(u16, N);
+    defer gpa.free(h_r1);
+    const h_r1_f = try gpa.alloc(f32, N);
+    defer gpa.free(h_r1_f);
+    try nc.kernels_exl3.Ops.dense(k, stream, Ref.fromBuf(d_x), ew, Ref.fromBuf(d_y), scr, 1, K, N);
+    try stream.synchronize();
+    try d_y.download(0, std.mem.sliceAsBytes(h_r1));
+    for (h_r1, h_r1_f) |b, *fv| fv.* = bf16ToF32(b);
+    const h_y = try gpa.alloc(u16, max_r * N);
+    defer gpa.free(h_y);
+    for ([_]u32{ 48, 49, 1025 }) |rows| {
+        try nc.kernels_exl3.Ops.dense(k, stream, Ref.fromBuf(d_x), ew, Ref.fromBuf(d_y), scr, rows, K, N);
+        try stream.synchronize();
+        try d_y.download(0, std.mem.sliceAsBytes(h_y[0 .. rows * N]));
+        const p0 = compareBf16ToF32(h_y[0..N], h_r1_f);
+        const tail_row = if (rows == 1025) h_y[1024 * N ..][0..N] else h_y[0..N];
+        const pt = compareBf16ToF32(tail_row, h_r1_f);
+        std.debug.print("  EXL3 k4 served {d}x{d} rows={d:<4} vs decode r=1: row0 cos={d:.6} max_abs={d:.5}, tail cos={d:.6}\n", .{ N, K, rows, p0.cos, p0.max_abs, pt.cos });
+        if (p0.cos < 0.99999 or pt.cos < 0.99999) return error.SelfTestFailed;
     }
 }
 
@@ -385,5 +447,6 @@ pub fn run(gpa: std.mem.Allocator, d: *const cuda.Driver, stream: cuda.Stream, k
     if (k.exl3_loaded == null) return error.SelfTestFailed;
     std.debug.print("  EXL3 lazy module init verified (unloaded during BF16/MXFP4, loaded on demand)\n", .{});
     try checkDenseAndFfn(gpa, d, stream, k, rng);
+    try checkDenseServedSeam(gpa, d, stream, k, rng);
     try checkPrunedMoe(gpa, d, stream, k, rng);
 }
