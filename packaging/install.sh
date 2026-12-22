@@ -431,8 +431,8 @@ verify_extracted_tree() {
 }
 
 atomic_install_file() {
-    tf_src=$1; tf_dst=$2; tf_mode=$3
-    TF_STAGE_FILE="$(dirname -- "$tf_dst")/.$(basename -- "$tf_dst").install.$$"
+    tf_src=$1; tf_dst=$2; tf_mode=$3; tf_dir=$(dirname -- "$tf_dst")
+    TF_STAGE_FILE=$(mktemp "${tf_dir}/.tensorfold.install.XXXXXX") || die "Failed to create staging file in ${tf_dir}."
     cp -- "$tf_src" "$TF_STAGE_FILE"
     chmod -- "$tf_mode" "$TF_STAGE_FILE"
     mv -f -- "$TF_STAGE_FILE" "$tf_dst"

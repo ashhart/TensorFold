@@ -253,6 +253,20 @@ class MyelinHive:
         items.sort(key=lambda g: proof_gain(g) or 0.0, reverse=True)
         return items
 
+    def _attach_graph_model_type(self, live: Any, client: httpx.Client | None = None) -> Any:
+        """Best-effort /v1/myelin/graph lookup to attach model_type when status omits arch and model_type."""
+        if not isinstance(live, dict) or not live.get("chip") or live.get("arch") or live.get("model_type"):
+            return live
+        url = f"{self._engine_root().rstrip('/')}/v1/myelin/graph"
+        try:
+            r = (client.get(url, headers=self._engine_headers(), timeout=3.0)
+                 if client is not None else httpx.get(url, headers=self._engine_headers(), timeout=3.0, trust_env=False))
+            graph = r.json() if r.status_code == 200 else None
+        except (httpx.HTTPError, ValueError):
+            return live
+        mtype = graph.get("model_type") if isinstance(graph, dict) and graph.get("valid") is True else None
+        return {**live, "model_type": mtype.strip()} if isinstance(mtype, str) and mtype.strip() else live
+
     def status(self, live_status: dict[str, Any] | None = None) -> dict[str, Any]:
         if not self.enabled():
             return {"enabled": False, "message": OFF, "genomes": [], "total_genomes": 0}
@@ -261,7 +275,7 @@ class MyelinHive:
                 r = httpx.get(f"{self._engine_root().rstrip('/')}/v1/myelin/status", headers=self._engine_headers(),
                               timeout=3.0, trust_env=False)
                 if r.status_code == 200:
-                    live_status = r.json()
+                    live_status = self._attach_graph_model_type(r.json())
             except (httpx.HTTPError, ValueError):         # an engine down, or a status that is not JSON
                 live_status = None
         peers = self._peers_fn()
@@ -372,7 +386,7 @@ class MyelinHive:
         try:
             with httpx.Client(trust_env=False) as client:
                 sr = client.get(f"{root}/v1/myelin/status", headers=self._engine_headers(), timeout=5.0)
-                st = sr.json() if sr.status_code == 200 else None
+                st = self._attach_graph_model_type(sr.json(), client) if sr.status_code == 200 else None
         except (httpx.HTTPError, ValueError):             # an engine down, or a status that is not JSON
             st = None
         if not isinstance(st, dict):
@@ -390,7 +404,9 @@ class MyelinHive:
                     published.append(str(res["genome_id"]))
         return {"ok": True, "published_count": len(published), "genome_ids": published, "hive": self.status(st)}
 
-    def verify_and_activate(self, genome_id: str, *, force_if_exact: bool = False) -> dict[str, Any]:
+    def verify_and_activate(
+        self, genome_id: str, *, force_if_exact: bool = False, require_idle: bool = False
+    ) -> dict[str, Any]:
         """Checks the stored genome again, then asks the engine to install it through its own byte-equality gate."""
         if not self.enabled():
             return {"ok": False, "error": OFF}
@@ -411,6 +427,7 @@ class MyelinHive:
                 live = None
             if not isinstance(live, dict):
                 return {"ok": False, "error": "engine unavailable"}
+            live = self._attach_graph_model_type(live, client)
             matched = target_matches_live(pckg, live)
             if not matched:
                 return {"ok": False, "error": "the genome's chip or geometry matches no active path on this engine"}
@@ -430,6 +447,8 @@ class MyelinHive:
                 inst_body["sg_m"] = int(pay.get("sg_m", 1) or 1)
                 inst_body["compact_m1"] = bool(pay.get("compact_m1", False))
                 inst_body["inline_sums"] = bool(pay.get("inline_sums", False))
+            if require_idle and not self._daemon._is_engine_idle(client, root):
+                return {"ok": False, "skipped": "engine_busy", "error": "engine is busy"}
             try:
                 ir = client.post(f"{root}/v1/myelin/install", json=inst_body, headers=self._engine_headers(),
                                  timeout=30.0)

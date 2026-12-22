@@ -17,6 +17,7 @@ class HiveDaemon:
 
     def __init__(self, hive: MyelinHive) -> None:
         self._hive = hive
+        self._tick_lock = threading.Lock()
         self._stop = threading.Event()
         self._wake = threading.Event()
         self._thread: threading.Thread | None = None
@@ -99,6 +100,10 @@ class HiveDaemon:
 
     def tick(self, *, force_sync: bool = False) -> dict[str, Any]:
         """Executes one startup/idle Hive cycle with strict rolling thermal budget."""
+        with self._tick_lock:
+            return self._tick_serialized(force_sync=force_sync)
+
+    def _tick_serialized(self, *, force_sync: bool = False) -> dict[str, Any]:
         from .myelin_hive import OFF, normalize_backend, normalize_chip, proof_gain, target_matches_live
 
         if not self._hive.enabled():
@@ -116,6 +121,7 @@ class HiveDaemon:
                 live = sr.json()
                 if not isinstance(live, dict):
                     return {"ok": True, "skipped": "engine_unavailable"}
+                live = self._hive._attach_graph_model_type(live, client)
                 idle = self._is_engine_idle(client, root)
         except (httpx.HTTPError, ValueError):     # a status that is not JSON is no engine's answer
             return {"ok": True, "skipped": "engine_unavailable"}
@@ -124,8 +130,9 @@ class HiveDaemon:
         live_backend = normalize_backend(
             str(live.get("backend") or ("metal" if "apple" in live_chip else "cuda" if "nvidia" in live_chip else ""))
         )
+        live_arch = live.get("arch") or live.get("model_type") or live.get("model") or ""
         model_key = (
-            f"{live_chip}|{live_backend}|{live.get('arch', '')}|"
+            f"{live_chip}|{live_backend}|{live_arch}|"
             f"{len(live.get('shapes') or [])}|{len(live.get('open_kernels') or [])}"
         )
         synced = None
@@ -145,15 +152,22 @@ class HiveDaemon:
             candidates.sort(key=lambda g: proof_gain(g) or 0.0, reverse=True)
             for g in candidates:
                 gid = str(g.get("genome_id") or "")
-                if not gid or target_matches_live(g, live) is None or (model_key, gid) in self._attempted:
+                if not gid or target_matches_live(g, live) is None:
                     continue
                 with self._hive._lock:
+                    if (model_key, gid) in self._attempted:
+                        continue
                     used = self._budget_used_ms(time.monotonic())
-                if used >= budget_cap:
-                    throttled = True
+                    if used >= budget_cap:
+                        throttled = True
+                        break
+                    self._attempted.add((model_key, gid))
+                res = self._hive.verify_and_activate(gid, require_idle=True)
+                if res.get("skipped") == "engine_busy":
+                    with self._hive._lock:
+                        self._attempted.discard((model_key, gid))
+                    idle = False
                     break
-                self._attempted.add((model_key, gid))
-                res = self._hive.verify_and_activate(gid)
                 spent = float(((res.get("verification") or {}).get("total_ms")) or 0.0)
                 with self._hive._lock:
                     self._budget_window.append((time.monotonic(), max(spent, 1.0)))
@@ -164,18 +178,24 @@ class HiveDaemon:
             for s in live.get("shapes") or []:
                 if (int(s.get("promotions", 0)) > 0 or s.get("custom")) and s.get("bit_exact"):
                     pk = ("matmul", int(s["id"]), str(s.get("active_dna") or s.get("promotions", 0)))
-                    if pk not in self._published:
+                    with self._hive._lock:
+                        already = pk in self._published
+                    if not already:
                         res = self._hive.publish_from_engine(shape_id=int(s["id"]))
                         if res.get("ok"):
-                            self._published.add(pk)
+                            with self._hive._lock:
+                                self._published.add(pk)
                             published.append(str(res["genome_id"]))
             for o in live.get("open_kernels") or []:
                 if o.get("evolved") and o.get("bit_exact"):
                     pk = ("open", int(o["id"]), str(o.get("active_label") or "evolved"))
-                    if pk not in self._published:
+                    with self._hive._lock:
+                        already = pk in self._published
+                    if not already:
                         res = self._hive.publish_from_engine(open_id=int(o["id"]))
                         if res.get("ok"):
-                            self._published.add(pk)
+                            with self._hive._lock:
+                                self._published.add(pk)
                             published.append(str(res["genome_id"]))
 
         with self._hive._lock:

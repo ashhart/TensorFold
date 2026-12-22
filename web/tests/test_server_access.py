@@ -14,7 +14,12 @@ from tensorfold_web.server import create_app
 def test_settings_are_validated(tmp_path, monkeypatch):
     server, port = _mock()
     try:
-        client, _ = _client(tmp_path, monkeypatch, port)
+        monkeypatch.setattr(settings_mod, "config_dir", lambda: tmp_path)
+        s = settings_mod.Settings(engine_url=f"http://127.0.0.1:{port}", remote=True)
+        cat = Catalog()
+        cat.refresh_sizes_async = lambda: None
+        client = TestClient(create_app(settings=s, engine=Engine(s), catalog=cat),
+                            client=("127.0.0.1", 50000), base_url="http://localhost")
         assert client.put("/api/settings", json={"budget_fraction": -1}).status_code == 400
         assert client.put("/api/settings", json={"remote": "false"}).status_code == 400
         assert client.put("/api/settings", json={"extra_args": "--vision"}).status_code == 400

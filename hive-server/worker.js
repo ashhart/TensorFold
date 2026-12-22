@@ -88,6 +88,19 @@ async function verifyEd25519(pubkeyHex, msgText, sigHex) {
   }
 }
 
+function normalizeChip(raw) {
+  const s = String(raw || "").trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+  return s || "unknown-chip";
+}
+
+function hardwareNamed(p) {
+  const hw = p && typeof p === "object" && p.hardware && typeof p.hardware === "object" && !Array.isArray(p.hardware)
+    ? p.hardware
+    : null;
+  if (!hw || typeof hw.chip_norm !== "string" || typeof hw.backend !== "string") return false;
+  return normalizeChip(hw.chip_norm) !== "unknown-chip" && Boolean(normalizeBackend(hw.backend));
+}
+
 async function verifyPckg(p, pinned) {
   if (!p || typeof p !== "object" || Array.isArray(p) || p.schema !== SCHEMA) return [false, "unsupported schema"];
   if (!GENOME_ID.test(String(p.genome_id || ""))) return [false, "invalid genome_id"];
@@ -99,6 +112,7 @@ async function verifyPckg(p, pinned) {
   if ((await sha256Hex(src)) !== String(pay.code_sha256 || "")) return [false, "code_sha256 mismatch"];
   if (proof.bit_exact !== true) return [false, "only genomes whose output bytes matched their baseline are accepted"];
   if (!isValidGainPct(proof.gain_pct)) return [false, "proof.gain_pct must be a finite number between 0 and 500"];
+  if (!hardwareNamed(p)) return [false, "hardware.chip_norm and hardware.backend are required"];
   const pub = String(p.publisher_pubkey || "").toLowerCase();
   if (!pub || !p.signature) return [false, "unsigned genome: a publisher_pubkey and signature are required"];
   if (!pinned.has(pub)) return [false, "publisher key is not pinned on this registry"];
@@ -235,11 +249,48 @@ function json(data, status = 200) {
 async function readJsonBody(request, maxBytes) {
   const clen = Number(request.headers.get("content-length") || "0");
   if (Number.isFinite(clen) && clen > maxBytes) return { tooLarge: true, data: null };
-  const buf = await request.arrayBuffer().catch(() => null);
-  if (!buf) return { tooLarge: false, data: null };
-  if (buf.byteLength > maxBytes) return { tooLarge: true, data: null };
+  if (!request.body || typeof request.body.getReader !== "function") {
+    const buf = await request.arrayBuffer().catch(() => null);
+    if (!buf) return { tooLarge: false, data: null };
+    if (buf.byteLength > maxBytes) return { tooLarge: true, data: null };
+    try {
+      return { tooLarge: false, data: JSON.parse(new TextDecoder().decode(buf)) };
+    } catch {
+      return { tooLarge: false, data: null };
+    }
+  }
+  const reader = request.body.getReader();
+  const chunks = [];
+  let total = 0;
   try {
-    return { tooLarge: false, data: JSON.parse(new TextDecoder().decode(buf)) };
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        return { tooLarge: true, data: null };
+      }
+      chunks.push(value);
+    }
+  } catch {
+    return { tooLarge: false, data: null };
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      // Already released or canceled.
+    }
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  try {
+    return { tooLarge: false, data: JSON.parse(new TextDecoder().decode(out)) };
   } catch {
     return { tooLarge: false, data: null };
   }

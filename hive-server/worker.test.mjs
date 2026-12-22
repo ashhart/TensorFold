@@ -476,3 +476,79 @@ test("GET /v1/genomes and /v1/genomes/:id exclude invalid, mismatched, or unpinn
   const statsBody = await (await worker.fetch(new Request("https://hive.example/v1/stats"), env)).json();
   assert.equal(statsBody.total_verifications, 2);
 });
+
+test("readJsonBody cancels streaming bodies immediately on overflow with 413", async () => {
+  const kv = memoryKv();
+  const env = { HIVE_KV: kv, PUBLISHER_KEYS: "a".repeat(64) };
+
+  for (const [path, chunkBytes] of [
+    ["/v1/genomes", 100 * 1024],
+    ["/v1/votes", 8 * 1024],
+  ]) {
+    let pulls = 0;
+    let canceled = false;
+    const stream = new ReadableStream({
+      pull(controller) {
+        pulls += 1;
+        if (pulls > 10) {
+          controller.close();
+          return;
+        }
+        controller.enqueue(new Uint8Array(chunkBytes).fill(0x78));
+      },
+      cancel() {
+        canceled = true;
+      },
+    });
+    // Spoof a small Content-Length header to verify the streaming cap itself catches overflow.
+    const req = new Request(`https://hive.example${path}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Content-Length": "16" },
+      body: stream,
+      duplex: "half",
+    });
+    const resp = await worker.fetch(req, env);
+    assert.equal(resp.status, 413, `expected 413 for streaming overflow on ${path}`);
+    assert.equal(canceled, true, `expected stream cancel() on overflow for ${path}`);
+    assert.ok(pulls <= 4, `expected early cancel without draining stream on ${path}, got pulls=${pulls}`);
+  }
+});
+
+test("POST /v1/genomes requires valid hardware.chip_norm and hardware.backend", async () => {
+  const pub = await makeKeypair();
+  const kv = memoryKv();
+  const env = { HIVE_KV: kv, PUBLISHER_KEYS: pub.pubHex };
+
+  const badHardwareCases = [
+    undefined,
+    null,
+    "apple-m4",
+    {},
+    { chip_norm: "", backend: "metal" },
+    { chip_norm: "---", backend: "metal" },
+    { chip_norm: 42, backend: "metal" },
+    { chip_norm: "apple-m4", backend: "" },
+    { chip_norm: "apple-m4", backend: "   " },
+    { chip_norm: "apple-m4", backend: null },
+  ];
+
+  for (const [i, hw] of badHardwareCases.entries()) {
+    const { pckg } = await makeSignedGenome(`bad_hw_${i}`, { gainPct: 4.5, keypair: pub });
+    const mutated = { ...pckg };
+    delete mutated.signature;
+    if (hw === undefined) delete mutated.hardware;
+    else mutated.hardware = hw;
+    const msg = "myelin.pckg.v2\n" + canonical(mutated);
+    const sigHex = bytesToHex(await crypto.subtle.sign("Ed25519", pub.kp.privateKey, new TextEncoder().encode(msg)));
+    const resp = await worker.fetch(
+      new Request("https://hive.example/v1/genomes", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...mutated, signature: sigHex }),
+      }),
+      env,
+    );
+    assert.equal(resp.status, 400, `expected 400 for hardware=${JSON.stringify(hw)}`);
+    assert.match((await resp.json()).error, /hardware\.chip_norm/);
+  }
+});

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import json
 import math
 import threading
@@ -29,14 +30,66 @@ from .myelin_hive import (
 )
 
 _MAX_JSON_DEPTH = 128
+MAX_GENOME_BODY_BYTES = 256 * 1024
+MAX_VOTE_BODY_BYTES = 16 * 1024
 
 NOT_JSON = (400, {"ok": False, "error": "the body is not JSON"})
+TOO_LARGE = (413, {"ok": False, "error": "request body too large"})
 
 
-async def _body(request: Request) -> dict[str, Any] | None:
-    """The JSON object sent ({} for other JSON), or None for an empty body or one that is not JSON or not UTF-8."""
+class _BodyTooLarge(Exception):
+    """Raised while streaming a request body before buffering past its byte cap."""
+
+
+def _reject_non_finite(token: str) -> Any:
+    raise ValueError(f"non-finite JSON constant: {token}")
+
+
+def _parse_finite_float(text: str) -> float:
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError("non-finite JSON number")
+    return value
+
+
+def is_loopback_host(host: str) -> bool:
+    """True when host is localhost or a loopback IP literal (IPv4/IPv6)."""
+    clean = host.strip().lower().strip("[]")
+    if clean == "localhost":
+        return True
     try:
-        raw = await request.body()
+        return ipaddress.ip_address(clean).is_loopback
+    except ValueError:
+        return False
+
+
+def validate_bind_host(host: str, *, allow_non_loopback: bool = False) -> str:
+    """Refuses non-loopback bind hosts unless explicitly opted in."""
+    if not allow_non_loopback and not is_loopback_host(host):
+        raise ValueError("refusing non-loopback --host without --allow-non-loopback")
+    return host
+
+
+async def _body(request: Request, max_bytes: int = MAX_GENOME_BODY_BYTES) -> dict[str, Any] | None:
+    """Stream-reads up to max_bytes and decodes finite JSON within _MAX_JSON_DEPTH; raises _BodyTooLarge on overflow."""
+    clen = request.headers.get("content-length") if "headers" in request.scope else None
+    if clen is not None:
+        try:
+            if int(clen) > max_bytes:
+                raise _BodyTooLarge
+        except ValueError:
+            pass
+    chunks: list[bytes] = []
+    total = 0
+    async for chunk in request.stream():
+        if not chunk:
+            continue
+        if total + len(chunk) > max_bytes:
+            raise _BodyTooLarge
+        total += len(chunk)
+        chunks.append(chunk)
+    raw = b"".join(chunks)
+    try:
         text = raw.decode(json.detect_encoding(raw))
         depth, quoted, escaped = 0, False, False
         for char in text:
@@ -55,8 +108,8 @@ async def _body(request: Request) -> dict[str, Any] | None:
                     return None
             elif char in "]}":
                 depth -= 1
-        body = json.loads(text)
-    except (ValueError, RecursionError):
+        body = json.loads(text, parse_constant=_reject_non_finite, parse_float=_parse_finite_float)
+    except (ValueError, OverflowError, RecursionError):
         return None
     return body if isinstance(body, dict) else {}
 
@@ -187,7 +240,7 @@ class HiveRegistryStore:
             return 403, {"ok": False, "error": "voter key is not pinned on this registry"}
         try:
             good = self._crypto().verify(bytes.fromhex(voter), vote_message(body), bytes.fromhex(sig))
-        except ValueError:
+        except (ValueError, OverflowError, TypeError, RecursionError):
             good = False
         if not good:
             return 400, {"ok": False, "error": "invalid vote Ed25519 signature"}
@@ -238,31 +291,43 @@ def create_registry_app(store_path: Path | None = None, publishers: Iterable[str
 
     @app.post("/v1/genomes")
     async def publish(request: Request) -> JSONResponse:
-        body = await _body(request)
+        try:
+            body = await _body(request, MAX_GENOME_BODY_BYTES)
+        except _BodyTooLarge:
+            return JSONResponse(TOO_LARGE[1], status_code=TOO_LARGE[0])
         code, payload = NOT_JSON if body is None else store.publish(body)
         return JSONResponse(payload, status_code=code)
 
     @app.post("/v1/votes")
     async def vote(request: Request) -> JSONResponse:
-        body = await _body(request)
+        try:
+            body = await _body(request, MAX_VOTE_BODY_BYTES)
+        except _BodyTooLarge:
+            return JSONResponse(TOO_LARGE[1], status_code=TOO_LARGE[0])
         code, payload = NOT_JSON if body is None else store.vote(body)
         return JSONResponse(payload, status_code=code)
 
     return app
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
     import uvicorn
 
     parser = argparse.ArgumentParser(description="Run a self-hosted TensorFold Myelin Hive registry.")
     parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--allow-non-loopback", action="store_true",
+                        help="Explicitly allow binding a non-loopback address (default: loopback only)")
     parser.add_argument("--port", type=int, default=8787)
     parser.add_argument("--store", default="", help="Optional JSON store path")
     parser.add_argument("--publisher-key", action="append", default=[],
                         help="A publisher's Ed25519 public key (64 hex digits); repeat for each. None: refuse all")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+    try:
+        host = validate_bind_host(args.host, allow_non_loopback=args.allow_non_loopback)
+    except ValueError as exc:
+        parser.error(str(exc))
     app = create_registry_app(Path(args.store) if args.store else None, args.publisher_key)
-    uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
+    uvicorn.run(app, host=host, port=args.port, log_level="warning")
 
 
 if __name__ == "__main__":
