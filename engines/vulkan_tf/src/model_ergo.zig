@@ -8,17 +8,83 @@ const kmoe = @import("kernels_moe.zig");
 const kops = @import("kernels_ops.zig");
 const ktfq5 = @import("kernels_tfq5.zig");
 const Model = model.Model;
-const ceilDiv = model.ceilDiv;
 
-pub fn forwardErgoLayers(self: *const Model, enc: *gpu.Encoder, rows: u32, want_logits: bool, all_row_logits: bool) void {
+fn castU32(value: usize) error{IntegerOverflow}!u32 {
+    return std.math.cast(u32, value) orelse error.IntegerOverflow;
+}
+
+fn ceilDivChecked(n: u32, d: u32) error{IntegerOverflow}!u32 {
+    const sum = std.math.add(u32, n, d - 1) catch return error.IntegerOverflow;
+    return sum / d;
+}
+
+pub fn validateForward(self: *const Model, rows: u32, want_logits: bool, all_row_logits: bool) !void {
+    const c = self.c;
+    if (c.num_layers == 0) return error.NoLayers;
+    if (rows == 0) return error.EmptyPrompt;
+
+    const inter = try castU32(c.intermediate_size);
+    const l_kv = try castU32(c.num_kv_heads);
+    const top_k = try castU32(c.num_experts_per_tok);
+    const moe_inter = try castU32(c.moe_intermediate_size);
+    const n_heads = try castU32(c.num_heads);
+    const h = try castU32(c.hidden_size);
+    _ = try castU32(c.head_dim);
+    _ = try castU32(c.n_routed_experts);
+    _ = std.math.add(u32, n_heads, l_kv) catch return error.IntegerOverflow;
+    _ = std.math.add(u32, self.pos, rows) catch return error.IntegerOverflow;
+
+    if (self.w.layers.len == 0) return error.NoLayers;
+    if (self.w.layers.len < c.num_layers or self.w.ergo_layers.len < c.num_layers or c.num_layers > c.layer_is_sliding.len) {
+        return error.LayerCountMismatch;
+    }
+
+    for (0..c.num_layers) |li| {
+        _ = std.math.mul(usize, li, self.kv_layer_stride) catch return error.IntegerOverflow;
+        const lw = self.w.layers[li];
+        const elw = self.w.ergo_layers[li];
+        if (c.layer_is_sliding[li]) _ = try castU32(c.sliding_window);
+        if (!lw.is_moe) {
+            const n_elems = std.math.mul(u32, rows, inter) catch return error.IntegerOverflow;
+            _ = try ceilDivChecked(n_elems, kergo.WG_SIZE);
+        } else {
+            const su = lw.moe.shared_up orelse return error.InvalidErgoLayer;
+            const sh_elems = std.math.mul(u32, rows, su.n) catch return error.IntegerOverflow;
+            _ = try ceilDivChecked(sh_elems, kergo.WG_SIZE);
+            if (elw.tfq5_moe) |ml| {
+                _ = try ceilDivChecked(ml.moe_inter, 128);
+                _ = try ceilDivChecked(ml.hidden_size, 128);
+            } else {
+                const pairs = std.math.mul(u32, rows, top_k) catch return error.IntegerOverflow;
+                const act_elems = std.math.mul(u32, pairs, moe_inter) catch return error.IntegerOverflow;
+                _ = try ceilDivChecked(act_elems, kergo.WG_SIZE);
+            }
+        }
+    }
+    if (want_logits and !all_row_logits) {
+        const row_mul = std.math.mul(usize, @as(usize, rows - 1), @as(usize, h)) catch return error.IntegerOverflow;
+        _ = std.math.mul(usize, row_mul, 4) catch return error.IntegerOverflow;
+    }
+}
+
+pub fn forwardErgoLayers(self: *const Model, enc: *gpu.Encoder, rows: u32, want_logits: bool, all_row_logits: bool) !void {
+    try validateForward(self, rows, want_logits, all_row_logits);
+    return forwardErgoLayersValidated(self, enc, rows, want_logits, all_row_logits);
+}
+
+pub fn forwardErgoLayersValidated(self: *const Model, enc: *gpu.Encoder, rows: u32, want_logits: bool, all_row_logits: bool) !void {
     const c = self.c;
     const ep = &self.p.ergo_pipes.?;
-    const h: u32 = @intCast(c.hidden_size);
-    const inter: u32 = @intCast(c.intermediate_size);
-    const l_hd: u32 = @intCast(c.head_dim);
-    const l_kv: u32 = @intCast(c.num_kv_heads);
-    const top_k: u32 = @intCast(c.num_experts_per_tok);
-    const moe_inter: u32 = @intCast(c.moe_intermediate_size);
+    const h: u32 = try castU32(c.hidden_size);
+    const inter: u32 = try castU32(c.intermediate_size);
+    const l_hd: u32 = try castU32(c.head_dim);
+    const l_kv: u32 = try castU32(c.num_kv_heads);
+    const top_k: u32 = try castU32(c.num_experts_per_tok);
+    const moe_inter: u32 = try castU32(c.moe_intermediate_size);
+    const n_heads: u32 = try castU32(c.num_heads);
+    const n_experts: u32 = try castU32(c.n_routed_experts);
+    const qk_groups = std.math.add(u32, n_heads, l_kv) catch return error.IntegerOverflow;
+    const kv_len = std.math.add(u32, self.pos, rows) catch return error.IntegerOverflow;
 
     // Entry RMSNorm (eps=1e-12, BF16-rounded) leaving h_buf in lossless FP32.
     enc.setPipeline(ep.rms_norm_bf16);
@@ -33,10 +99,11 @@ pub fn forwardErgoLayers(self: *const Model, enc: *gpu.Encoder, rows: u32, want_
     for (0..c.num_layers) |li| {
         const lw = self.w.layers[li];
         const elw = self.w.ergo_layers[li];
-        const k_cache_ref = self.k_cache_buf.view(li * self.kv_layer_stride);
-        const v_cache_ref = self.v_cache_buf.view(li * self.kv_layer_stride);
+        const cache_off = std.math.mul(usize, li, self.kv_layer_stride) catch return error.IntegerOverflow;
+        const k_cache_ref = self.k_cache_buf.view(cache_off);
+        const v_cache_ref = self.v_cache_buf.view(cache_off);
         const is_local = c.layer_is_sliding[li];
-        const l_sw: u32 = if (is_local) @intCast(c.sliding_window) else 0;
+        const l_sw: u32 = if (is_local) try castU32(c.sliding_window) else 0;
 
         // 1. Attention: wqkv -> QK-norm + interleaved RoPE (local) / NoPE (global) -> GQA -> wo
         _ = self.dispatchLinear(enc, self.normed_buf.view(0), elw.wqkv, self.ergo_qkv_buf.view(0), rows, false);
@@ -44,7 +111,7 @@ pub fn forwardErgoLayers(self: *const Model, enc: *gpu.Encoder, rows: u32, want_
 
         const qk_flags: u32 = (if (is_local) kergo.ERGO_QK_FLAG_IS_LOCAL else 0) | kergo.ERGO_QK_FLAG_ROUND_BF16;
         const qkp = kergo.ErgoQkRopeParams{
-            .n_heads = @intCast(c.num_heads),
+            .n_heads = n_heads,
             .n_kv_heads = l_kv,
             .head_dim = l_hd,
             .pos = self.pos,
@@ -65,15 +132,15 @@ pub fn forwardErgoLayers(self: *const Model, enc: *gpu.Encoder, rows: u32, want_
         enc.setRef(elw.k_norm.ref, 5);
         enc.setRef(self.w.inv_freq, 6);
         enc.setValue(qkp, 7);
-        enc.dispatchGroups(@as(u32, @intCast(c.num_heads)) + l_kv, rows, 1);
+        enc.dispatchGroups(qk_groups, rows, 1);
         enc.barrier();
 
         const scale = ergo.attentionScale(c.head_dim, is_local, c.global_attention_scale);
         const ap = kops.AttnParams{
-            .n_heads = @intCast(c.num_heads),
+            .n_heads = n_heads,
             .n_kv_heads = l_kv,
             .head_dim = l_hd,
-            .kv_len = self.pos + rows,
+            .kv_len = kv_len,
             .max_seq = self.max_context,
             .sliding_window = l_sw,
             .scale = scale,
@@ -88,7 +155,7 @@ pub fn forwardErgoLayers(self: *const Model, enc: *gpu.Encoder, rows: u32, want_
             enc.setAddr(0, 4);
             enc.setValue(ap, 5);
             enc.setU32Pair(0, 0, 7);
-            enc.dispatchGroups(@intCast(c.num_heads), 1, 1);
+            enc.dispatchGroups(n_heads, 1, 1);
         } else {
             enc.setPipeline(self.p.gqa_prefill_attn.?);
             enc.setBuffer(self.q_buf, 0, 0);
@@ -99,7 +166,7 @@ pub fn forwardErgoLayers(self: *const Model, enc: *gpu.Encoder, rows: u32, want_
             enc.setValue(ap, 5);
             enc.setU32Pair(self.pos, rows, 6);
             enc.setU32Pair(0, 0, 7);
-            enc.dispatchGroups(@intCast(c.num_heads), rows, 1);
+            enc.dispatchGroups(n_heads, rows, 1);
         }
         enc.barrier();
 
@@ -135,12 +202,12 @@ pub fn forwardErgoLayers(self: *const Model, enc: *gpu.Encoder, rows: u32, want_
             _ = self.dispatchLinear(enc, self.normed_buf.view(0), lw.up_proj.?, self.mlp_up_buf.view(0), rows, false);
             enc.barrier();
 
-            const n_elems = rows * inter;
+            const n_elems = std.math.mul(u32, rows, inter) catch return error.IntegerOverflow;
             enc.setPipeline(ep.relu2);
             enc.setBuffer(self.mlp_up_buf, 0, 0);
             enc.setBuffer(self.mlp_up_buf, 0, 1);
             enc.setU32Pair(n_elems, kergo.ERGO_RELU2_FLAG_ROUND_BF16, 2);
-            enc.dispatchGroups(ceilDiv(n_elems, kergo.WG_SIZE), 1, 1);
+            enc.dispatchGroups(try ceilDivChecked(n_elems, kergo.WG_SIZE), 1, 1);
             enc.barrier();
 
             _ = self.dispatchLinear(enc, self.mlp_up_buf.view(0), lw.down_proj, self.delta_buf.view(0), rows, false);
@@ -158,7 +225,7 @@ pub fn forwardErgoLayers(self: *const Model, enc: *gpu.Encoder, rows: u32, want_
             enc.barrier();
 
             const rtp = kergo.ErgoRouterParams{
-                .num_experts = @intCast(c.n_routed_experts),
+                .num_experts = n_experts,
                 .top_k = top_k,
                 .rows = rows,
                 .bias_dtype = if (mw.gate_bias) |gb| @backingInt(gb.dtype) else 0,
@@ -172,12 +239,12 @@ pub fn forwardErgoLayers(self: *const Model, enc: *gpu.Encoder, rows: u32, want_
             enc.setValue(rtp, 4);
             enc.dispatchGroups(rows, 1, 1);
 
-            const sh_elems = rows * su.n;
+            const sh_elems = std.math.mul(u32, rows, su.n) catch return error.IntegerOverflow;
             enc.setPipeline(ep.relu2);
             enc.setBuffer(self.mlp_up_buf, 0, 0);
             enc.setBuffer(self.mlp_up_buf, 0, 1);
             enc.setU32Pair(sh_elems, kergo.ERGO_RELU2_FLAG_ROUND_BF16, 2);
-            enc.dispatchGroups(ceilDiv(sh_elems, kergo.WG_SIZE), 1, 1);
+            enc.dispatchGroups(try ceilDivChecked(sh_elems, kergo.WG_SIZE), 1, 1);
             enc.barrier();
 
             // 3b. Routed experts overlapped with independent BF16 shared-expert down projection
@@ -207,7 +274,7 @@ pub fn forwardErgoLayers(self: *const Model, enc: *gpu.Encoder, rows: u32, want_
                 enc.setBuffer(self.moe_ids_buf, 0, 6);
                 enc.setBuffer(self.moe_act_buf, 0, 7);
                 enc.setValue(mp, 8);
-                enc.dispatchGroups(ceilDiv(ml.moe_inter, 128), top_k, rows);
+                enc.dispatchGroups(try ceilDivChecked(ml.moe_inter, 128), top_k, rows);
 
                 const sd_used_f16 = self.dispatchLinear(enc, self.mlp_up_buf.view(0), sd, self.moe_shared_out_buf.view(0), rows, false);
                 if (!sd_used_f16) enc.barrier();
@@ -222,19 +289,20 @@ pub fn forwardErgoLayers(self: *const Model, enc: *gpu.Encoder, rows: u32, want_
                 enc.setBuffer(self.moe_ids_buf, 0, 6);
                 enc.setBuffer(self.moe_out_buf, 0, 7);
                 enc.setValue(mp, 8);
-                enc.dispatchGroups(ceilDiv(ml.hidden_size, 128), top_k, rows);
+                enc.dispatchGroups(try ceilDivChecked(ml.hidden_size, 128), top_k, rows);
                 enc.barrier();
             } else {
                 self.dispatchMoeExpert(enc, self.normed_buf.view(0), mw.fc1_or_gate, self.moe_ids_buf.view(0), self.moe_gate_buf.view(0), rows, top_k, 0);
                 const sd_used_f16 = self.dispatchLinear(enc, self.mlp_up_buf.view(0), sd, self.moe_shared_out_buf.view(0), rows, false);
                 if (!sd_used_f16) enc.barrier();
 
-                const act_elems = rows * top_k * moe_inter;
+                const pairs = std.math.mul(u32, rows, top_k) catch return error.IntegerOverflow;
+                const act_elems = std.math.mul(u32, pairs, moe_inter) catch return error.IntegerOverflow;
                 enc.setPipeline(ep.relu2);
                 enc.setBuffer(self.moe_gate_buf, 0, 0);
                 enc.setBuffer(self.moe_act_buf, 0, 1);
                 enc.setU32Pair(act_elems, kergo.ERGO_RELU2_FLAG_ROUND_BF16, 2);
-                enc.dispatchGroups(ceilDiv(act_elems, kergo.WG_SIZE), 1, 1);
+                enc.dispatchGroups(try ceilDivChecked(act_elems, kergo.WG_SIZE), 1, 1);
                 enc.barrier();
 
                 self.dispatchMoeExpert(enc, self.moe_act_buf.view(0), mw.down, self.moe_ids_buf.view(0), self.moe_out_buf.view(0), rows, top_k, kmoe.MOE_GEMV_FLAG_PER_SLOT_X);
@@ -245,7 +313,7 @@ pub fn forwardErgoLayers(self: *const Model, enc: *gpu.Encoder, rows: u32, want_
             const exp_norm = elw.expert_output_norm.?;
             const esp = kergo.ErgoExpertSumParams{
                 .hidden = h,
-                .num_experts = @intCast(c.n_routed_experts),
+                .num_experts = n_experts,
                 .top_k = top_k,
                 .rows = rows,
                 .eps = c.rms_eps,
@@ -296,7 +364,10 @@ pub fn forwardErgoLayers(self: *const Model, enc: *gpu.Encoder, rows: u32, want_
             self.captureTapIfNeeded(enc, li, rows);
         } else if (want_logits) {
             const norm_rows: u32 = if (all_row_logits) rows else 1;
-            const row_off: usize = if (all_row_logits) 0 else @as(usize, rows - 1) * @as(usize, h) * 4;
+            const row_off: usize = if (all_row_logits) 0 else blk: {
+                const row_mul = std.math.mul(usize, @as(usize, rows - 1), @as(usize, h)) catch return error.IntegerOverflow;
+                break :blk std.math.mul(usize, row_mul, 4) catch return error.IntegerOverflow;
+            };
             const ffn_rp = kergo.ErgoResidualNormParams{
                 .hidden = h,
                 .rows = norm_rows,
@@ -322,4 +393,94 @@ pub fn forwardErgoLayers(self: *const Model, enc: *gpu.Encoder, rows: u32, want_
             if (self.taps_buf != null and all_row_logits) self.captureTapIfNeeded(enc, li, rows);
         }
     }
+}
+
+test "forwardErgoLayers: zero layers and missing layer tables refuse" {
+    const weights = @import("weights.zig");
+    var empty_layers = [_]weights.LayerWeights{};
+    var one_layer = [_]weights.LayerWeights{.{}};
+    var empty_ergo = [_]weights.ErgoLayerWeights{};
+    var one_ergo = [_]weights.ErgoLayerWeights{.{}};
+    var m: Model = undefined;
+    var enc: gpu.Encoder = undefined;
+    m.pos = 0;
+    m.c.num_layers = 0;
+    m.c.hidden_size = 128;
+    m.c.intermediate_size = 256;
+    m.c.head_dim = 64;
+    m.c.num_kv_heads = 2;
+    m.c.num_experts_per_tok = 2;
+    m.c.moe_intermediate_size = 64;
+    m.c.num_heads = 4;
+    m.c.n_routed_experts = 8;
+    m.c.sliding_window = 4;
+    m.c.layer_is_sliding = @splat(false);
+    m.w.layers = &empty_layers;
+    m.w.ergo_layers = &empty_ergo;
+    m.kv_layer_stride = 0;
+
+    try std.testing.expectError(error.NoLayers, forwardErgoLayers(&m, &enc, 1, true, false));
+    m.c.num_layers = 1;
+    try std.testing.expectError(error.NoLayers, forwardErgoLayers(&m, &enc, 1, true, false));
+
+    m.w.layers = &one_layer;
+    try std.testing.expectError(error.LayerCountMismatch, forwardErgoLayers(&m, &enc, 1, true, false));
+    m.w.ergo_layers = &one_ergo;
+    m.c.num_layers = 2;
+    try std.testing.expectError(error.LayerCountMismatch, forwardErgoLayers(&m, &enc, 1, true, false));
+}
+
+test "forwardErgoLayers: geometry and activation overflow refuse before encoding" {
+    const weights = @import("weights.zig");
+    var layers = [_]weights.LayerWeights{.{}};
+    var ergo_layers = [_]weights.ErgoLayerWeights{.{}};
+    var m: Model = undefined;
+    var enc: gpu.Encoder = undefined;
+    m.pos = 0;
+    m.c.num_layers = 1;
+    m.c.hidden_size = 128;
+    m.c.intermediate_size = 256;
+    m.c.head_dim = 64;
+    m.c.num_kv_heads = 2;
+    m.c.num_experts_per_tok = 2;
+    m.c.moe_intermediate_size = 64;
+    m.c.num_heads = 4;
+    m.c.n_routed_experts = 8;
+    m.c.sliding_window = 4;
+    m.c.layer_is_sliding = @splat(false);
+    m.w.layers = &layers;
+    m.w.ergo_layers = &ergo_layers;
+    m.kv_layer_stride = 0;
+
+    const over_u32: usize = @as(usize, std.math.maxInt(u32)) + 1;
+    const fields = [_]*usize{
+        &m.c.hidden_size,
+        &m.c.intermediate_size,
+        &m.c.head_dim,
+        &m.c.num_kv_heads,
+        &m.c.num_experts_per_tok,
+        &m.c.moe_intermediate_size,
+        &m.c.num_heads,
+        &m.c.n_routed_experts,
+    };
+    for (fields) |field| {
+        const saved = field.*;
+        field.* = over_u32;
+        try std.testing.expectError(error.IntegerOverflow, forwardErgoLayers(&m, &enc, 1, false, false));
+        field.* = saved;
+    }
+
+    m.c.num_heads = std.math.maxInt(u32);
+    try std.testing.expectError(error.IntegerOverflow, forwardErgoLayers(&m, &enc, 1, false, false));
+    m.c.num_heads = 4;
+
+    m.c.layer_is_sliding[0] = true;
+    m.c.sliding_window = over_u32;
+    try std.testing.expectError(error.IntegerOverflow, forwardErgoLayers(&m, &enc, 1, false, false));
+    m.c.layer_is_sliding[0] = false;
+    m.c.sliding_window = 4;
+
+    try std.testing.expectError(error.IntegerOverflow, forwardErgoLayers(&m, &enc, std.math.maxInt(u32), false, false));
+    m.pos = std.math.maxInt(u32);
+    try std.testing.expectError(error.IntegerOverflow, forwardErgoLayers(&m, &enc, 2, false, false));
 }

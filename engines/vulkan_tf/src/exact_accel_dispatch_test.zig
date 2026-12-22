@@ -492,7 +492,7 @@ test "forwardErgoLayers overlaps shared expert with routed MoE on decode and pre
 
     var rec_dec = DispatchRecorder{};
     var enc_dec = Encoder{ .ctx = &ctx, .cmd = @ptrCast(&rec_dec) };
-    m.forwardErgoLayers(&enc_dec, 1, true, false);
+    try m.forwardErgoLayers(&enc_dec, 1, true, false);
 
     const d_gate = rec_dec.findPipe(P_GEMV_BF16, 2, m.moe_logits_buf.gpu_addr).?;
     const d_su = rec_dec.findPipe(P_GEMV_BF16, 2, m.mlp_up_buf.gpu_addr).?;
@@ -511,7 +511,7 @@ test "forwardErgoLayers overlaps shared expert with routed MoE on decode and pre
 
     var rec_pre = DispatchRecorder{};
     var enc_pre = Encoder{ .ctx = &ctx, .cmd = @ptrCast(&rec_pre) };
-    m.forwardErgoLayers(&enc_pre, 32, true, false);
+    try m.forwardErgoLayers(&enc_pre, 32, true, false);
 
     const p_gate = rec_pre.findPipe(P_WMMA_BF16, 2, m.moe_logits_buf.gpu_addr).?;
     const p_su = rec_pre.findPipe(P_WMMA_BF16, 2, m.mlp_up_buf.gpu_addr).?;
