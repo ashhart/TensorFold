@@ -89,6 +89,8 @@ const reading = [_][]const u8{
     "/v1/myelin/receipts",
     "/v1/myelin/graph",
     "/v1/myelin/export-pckg",
+    "/v1/myelin/hive/status",
+    "/v1/myelin/hive/landscape",
     "/v1/benchmark/manifest",
     "/api/show",
     "/v1/execution/witness",

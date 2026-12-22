@@ -2,6 +2,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const api = @import("engine_api");
+const myelin_opts = @import("myelin_build_options");
 const glp_startup = @import("glp_startup.zig");
 const Allocator = std.mem.Allocator;
 /// The serve flag table and its sub-tables (glp_startup.zig) concatenate, so there is one shape only.
@@ -190,11 +191,11 @@ pub const flags = [_]Flag{
     .{ .name = "--confidential", .kind = .store_true, .native = true },
     // per-request memory-only prompt keeps, bounded by seconds and wiped on every drop (#6460)
     .{ .name = "--confidential-keep-seconds", .native = true },
-    .{ .name = "--myelin", .kind = .store_true, .native = builtin.os.tag == .macos or cuda_build },
-    .{ .name = "--myelin-cache-dir", .path = true, .native = builtin.os.tag == .macos or cuda_build },
-    .{ .name = "--myelin-no-cache", .kind = .store_true, .native = builtin.os.tag == .macos or cuda_build },
-    .{ .name = "--myelin-day0", .kind = .store_true, .native = builtin.os.tag == .macos or cuda_build },
-    .{ .name = "--allow-myelin-install", .kind = .store_true, .native = builtin.os.tag == .macos or cuda_build },
+    .{ .name = "--myelin", .kind = .store_true, .native = myelin_opts.enabled and (builtin.os.tag == .macos or cuda_build) },
+    .{ .name = "--myelin-cache-dir", .path = true, .native = myelin_opts.enabled and (builtin.os.tag == .macos or cuda_build) },
+    .{ .name = "--myelin-no-cache", .kind = .store_true, .native = myelin_opts.enabled and (builtin.os.tag == .macos or cuda_build) },
+    .{ .name = "--myelin-day0", .kind = .store_true, .native = myelin_opts.enabled and (builtin.os.tag == .macos or cuda_build) },
+    .{ .name = "--allow-myelin-install", .kind = .store_true, .native = myelin_opts.enabled and (builtin.os.tag == .macos or cuda_build) },
 } ++ @import("cli_gpu_flags.zig").flags ++ @import("cli_remote.zig").flags(Flag, served("--mcdma-produce"));
 
 /// The variables this binary honours as the Python engine does, then the CUDA build's or the Metal build's.
@@ -300,6 +301,8 @@ pub fn one(a: Allocator, out: *Args, repeated: *Repeated, flag: Flag, value: ?[]
     if (value) |v| if (flag.choices.len > 0 and !std.mem.eql(u8, flag.name, "--profile")) for (flag.choices) |c| {
         if (std.mem.eql(u8, c, v)) break;
     } else return fail(u, a, "argument {s}: invalid choice: '{s}'", .{ flag.name, v });
+    if (!myelin_opts.enabled and isMyelinFlag(flag.name))
+        return fail(u, a, "{s} requires the optional tf-myelin extension; rebuild with `zig build -Dmyelin=true` or install with `install.sh --with-myelin`", .{flag.name});
     if (!flag.native) return fail(u, a, "{s} is not served by the native engine yet; the Python engine 0.6.6 serves it: python -m pip install git+https://github.com/ashhart/TensorFold.git@v0.6.6", .{flag.name});
     if (value) |v| if (std.mem.eql(u8, flag.name, "--backend") and std.mem.eql(u8, v, "cpu") and !served("--backend=cpu")) return fail(u, a, "--backend cpu is served by the CPU engine's own build: zig build native-cpu puts its tensorfold-native in zig-out/native-cpu/bin", .{});
     if (flag.native_values) |allowed| if (value) |v| for (allowed) |x| {
@@ -546,6 +549,14 @@ pub const Test = if (builtin.is_test) struct {
     pub const ranks = cli.ranks;
     pub const spillWith = cli.spillWith;
 } else struct {};
+
+fn isMyelinFlag(name: []const u8) bool {
+    return std.mem.eql(u8, name, "--myelin") or
+        std.mem.eql(u8, name, "--myelin-cache-dir") or
+        std.mem.eql(u8, name, "--myelin-no-cache") or
+        std.mem.eql(u8, name, "--myelin-day0") or
+        std.mem.eql(u8, name, "--allow-myelin-install");
+}
 
 fn stallTimeoutNs(v: []const u8) !u64 {
     const seconds = std.fmt.parseInt(u64, v, 10) catch return error.BadStallTimeout;

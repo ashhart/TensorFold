@@ -189,7 +189,8 @@ pub fn detectInstallMethod(probe: InstallProbe) InstallMethod {
 pub const Os = enum { macos, linux, windows };
 pub const Arch = enum { arm64, x86_64 };
 pub const Backend = enum { metal, cuda, rocm, vulkan, cpu };
-pub const Target = struct { os: Os, arch: Arch, backend: Backend, rocm_gfx: ?[]const u8 = null };
+pub const Edition = enum { standard, myelin };
+pub const Target = struct { os: Os, arch: Arch, backend: Backend, rocm_gfx: ?[]const u8 = null, edition: Edition = .standard };
 pub const ArchiveFormat = enum { tar_gz, zip };
 
 pub const AssetSpec = struct {
@@ -236,11 +237,15 @@ pub fn selectAsset(a: Allocator, target: Target, version: SemVer) !AssetSelectio
         .macos => {
             if (target.arch != .arm64) return .{ .unsupported = .{ .message = "Prebuilt macOS releases require Apple Silicon (arm64); Intel x86_64 is unsupported." } };
             if (target.backend != .metal) return .{ .unsupported = .{ .message = "Prebuilt macOS arm64 archives target Apple Silicon Metal only." } };
-            return try makeAsset(a, ver, "macos-arm64", .tar_gz, "bin/tensorfold-native", "tensorfold", "libtfgrammar.dylib");
+            const slug = if (target.edition == .myelin) "macos-arm64-myelin" else "macos-arm64";
+            return try makeAsset(a, ver, slug, .tar_gz, "bin/tensorfold-native", "tensorfold", "libtfgrammar.dylib");
         },
         .linux => switch (target.backend) {
             .cuda => {
-                const slug = if (target.arch == .arm64) "linux-aarch64" else "linux-x86_64";
+                const slug = if (target.arch == .arm64)
+                    (if (target.edition == .myelin) "linux-aarch64-myelin" else "linux-aarch64")
+                else
+                    (if (target.edition == .myelin) "linux-x86_64-myelin" else "linux-x86_64");
                 return try makeAsset(a, ver, slug, .tar_gz, "bin/tensorfold-native", "tensorfold", "libtfgrammar.so");
             },
             .rocm => .{ .unsupported = .{

@@ -63,6 +63,7 @@ const Walk = struct {
         if (w.cli_opts) |o| return o;
         const o = w.b.addOptions();
         o.addOption([]const u8, "version", @import("../../build.zig.zon").version);
+        o.addOption(bool, "myelin", @import("myelin_opt.zig").isEnabled());
         w.cli_opts = o;
         return o;
     }

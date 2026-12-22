@@ -190,6 +190,8 @@ fn get(srv: *Server, conn: *Conn, a: Allocator) void {
     if (std.mem.eql(u8, route, "/v1/myelin/receipts")) return myelin_routes.receipts(srv, conn, a);
     if (std.mem.eql(u8, route, "/v1/myelin/graph")) return myelin_routes.graph(srv, conn, a);
     if (std.mem.eql(u8, route, "/v1/myelin/export-pckg")) return myelin_routes.exportPckg(srv, conn, a);
+    if (std.mem.eql(u8, route, "/v1/myelin/hive/status")) return myelin_routes.hiveStatus(srv, conn, a);
+    if (std.mem.eql(u8, route, "/v1/myelin/hive/landscape")) return myelin_routes.hiveLandscape(srv, conn, a);
     if (std.mem.eql(u8, route, "/slide")) return slide.view(srv, conn, a);
     if (std.mem.startsWith(u8, route, "/slide/")) return slide.script(srv, conn, a, route["/slide/".len..]);
     if (std.mem.eql(u8, route, "/v1/slide/graph")) {

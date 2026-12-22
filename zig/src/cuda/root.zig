@@ -277,9 +277,3 @@ test {
     _ = @import("prefill_attribution_test.zig");
     _ = volta_affine;
 }
-
-pub const myelin = @import("myelin/root.zig");
-
-test {
-    _ = myelin;
-}

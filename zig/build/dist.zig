@@ -107,7 +107,8 @@ pub fn targets(b: *std.Build, ids: *std.Build.Module, options: *std.Build.Step.O
         const target = b.resolveTargetQuery(p.query);
         const exe = server(b, target, ids, options, sdk, fatbins);
         if (p.query.os_tag == .linux) if (fatbin_check) |check| exe.step.dependOn(check);
-        const label = if (host_only and p.query.os_tag == .linux) b.fmt("{s}-host-only", .{p.label}) else p.label;
+        const base_label = if (host_only and p.query.os_tag == .linux) b.fmt("{s}-host-only", .{p.label}) else p.label;
+        const label = if (@import("myelin_opt.zig").isEnabled()) b.fmt("{s}-myelin", .{base_label}) else base_label;
         const pack = b.addSystemCommand(&.{"sh"});
         pack.addFileArg(b.path("tools/release/package.sh"));
         pack.addArgs(&.{ version.?, label });
