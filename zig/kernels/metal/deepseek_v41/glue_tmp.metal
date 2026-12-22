@@ -103,10 +103,13 @@ kernel void tf_dsv41_g_rope(const device bfloat* X [[buffer(0)]], device bfloat*
   const uint cnt = min(4u, a.pairs - x0);
   const ulong base = ulong(g.z) * a.row_stride + ulong(g.y) * a.head_stride;
 #if TF_CTL == 0
-  if (cnt == 4u && 2u * (x0 + 3u) < a.off && ((base + 2u * x0) & 7ul) == 0ul) {
-    const device uint4* src = reinterpret_cast<const device uint4*>(X + base + 2u * x0);
-    device uint4* dst = reinterpret_cast<device uint4*>(Y + base + 2u * x0);
-    *dst = *src;
+  const ulong xoff = base + 2u * x0;
+  if (cnt == 4u && 2u * (x0 + 3u) < a.off &&
+      ((reinterpret_cast<ulong>(X + xoff) | reinterpret_cast<ulong>(Y + xoff)) & 7ul) == 0ul) {
+    const device bfloat4* src = reinterpret_cast<const device bfloat4*>(X + xoff);
+    device bfloat4* dst = reinterpret_cast<device bfloat4*>(Y + xoff);
+    dst[0] = bfloat4(float4(src[0]));
+    dst[1] = bfloat4(float4(src[1]));
     return;
   }
 #endif

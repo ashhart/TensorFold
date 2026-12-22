@@ -192,7 +192,10 @@ pub const Proj = struct {
                 p.x = try bf16s(a, shape.rows * shape.n * shape.k, rng, -3, 3);
                 p.pos = try a.alloc(i32, shape.rows);
                 for (p.pos) |*o| o.* = @intCast(rng.uintLessThan(u32, table_positions));
-                if (nf) p.plants = ref.plant(p.x, shape.rows, shape.n * shape.k, shape.k - 64, 64);
+                if (nf) {
+                    p.plants = ref.plant(p.x, shape.rows, shape.n * shape.k, shape.k - 64, 64);
+                    p.x[0] = 0x7f81; // a signaling NaN in the copied prefix
+                }
                 p.in[0] = try p.rig.input(std.mem.sliceAsBytes(p.x));
                 p.in[1] = try p.rig.input(std.mem.sliceAsBytes(p.pos));
                 p.in[2] = try p.rig.input(std.mem.sliceAsBytes(p.tab));
@@ -447,12 +450,52 @@ pub const Suite = struct {
                 .rope => {
                     kernels += 1;
                     bad += try s.pastPositions(p, seed);
+                    bad += try s.ropeVector(p, seed);
                 },
                 else => {},
             }
         }
         if (kernels == 0) return 0;
         std.debug.print("{s} table bounds {s}: {d} kernels hold past-table rows to zeros or to no write, {d} differ\n", .{ if (bad == 0) "PASS" else "FAIL", base, kernels, bad });
+        return bad;
+    }
+
+    /// The rope's vector copy matches the scalar conversion on a signaling NaN and agrees across a row slice.
+    fn ropeVector(s: *Suite, p: *Proj, seed: u64) !usize {
+        const shape = c.Shape{ .rows = 8, .n = 1, .k = 74 };
+        if (!try p.prepare(shape, .nonfinite, seed)) return error.Refused;
+        var bad: usize = 0;
+        if ((p.in[0].buf.gpuAddress() + p.in[0].off) % 8 != 0 or (p.out.buf.gpuAddress() + p.out.off) % 8 != 0) {
+            bad += 1;
+            std.debug.print("FAIL rope vector {s}: the aligned launch is not 8-byte aligned\n", .{p.name});
+        }
+        try p.run();
+        const whole = try s.a.dupe(u8, p.rig.bytes(p.out, p.outLen()));
+        defer s.a.free(whole);
+        const first = std.mem.readInt(u16, whole[0..2], .little);
+        if ((first & 0x7f80) != 0x7f80 or (first & 0x007f) == 0) {
+            bad += 1;
+            std.debug.print("FAIL rope vector {s}: the planted sNaN did not reach output 0 as a NaN (0x{x:0>4})\n", .{ p.name, first });
+        }
+        // Shift the destination by one bf16 so the same call takes the scalar path; its first output must match.
+        const pass = p.rig.begin();
+        try gl.rope(&p.pipes, pass.e, at(p.in[0], 0), gl.Ref{ .buf = p.out.buf, .off = p.out.off + 2 }, at(p.in[1], 0), at(p.in[2], 0), 1, 1, shape.k, table_positions);
+        try p.rig.finish(pass);
+        if (!std.mem.eql(u8, whole[0..2], p.out.buf.contents()[p.out.off + 2 ..][0..2])) {
+            bad += 1;
+            std.debug.print("FAIL rope vector {s}: the vector copy differs from the scalar conversion on the sNaN\n", .{p.name});
+        }
+        // Row 1 starts 148 bytes into the buffers, so a one-row slice has only 4-byte alignment.
+        const row = shape.n * shape.k * 2;
+        @memset(p.rig.bytes(p.out, p.outLen()), 0x55);
+        const slice = p.rig.begin();
+        try p.encode(slice.e, 1, 1);
+        try p.rig.finish(slice);
+        const now = p.rig.bytes(p.out, p.outLen());
+        if (!std.mem.eql(u8, whole[row..][0..row], now[row..][0..row])) {
+            bad += 1;
+            std.debug.print("FAIL rope vector {s}: a one-row slice at row 1 differs from the whole launch\n", .{p.name});
+        }
         return bad;
     }
 
