@@ -100,7 +100,7 @@ pub fn run(
         defer d_gseg.free();
 
         try k.gdpRound(stream, nc.kernels.Ref.fromBuf(d_qkvg_seq), nc.kernels.Ref.fromBuf(d_gb), nc.kernels.Ref.fromBuf(d_u), nc.kernels.Ref.fromBuf(d_small), nc.kernels.Ref.fromBuf(d_y_seq), nc.kernels.Ref.fromBuf(d_gseg), 1, rows_g, st_seq.gdpState(0, 0), gw, .{ .log_rows = 4, .eps = 1e-5 });
-        const ca_info = nc.round.gdpChunkArgs(rows_g, 0, 1e-5);
+        const ca_info = nc.round.gdpChunkArgs(rows_g, 0, 1e-5, 24);
         var d_scr = try cuda.DeviceBuffer.alloc(d, @intCast(ca_info.total_bytes));
         defer d_scr.free();
         try k.gdpChunkMma(stream, nc.kernels.Ref.fromBuf(d_qkvg_chk), nc.kernels.Ref.fromBuf(d_scr), nc.kernels.Ref.fromBuf(d_u), nc.kernels.Ref.fromBuf(d_small), nc.kernels.Ref.fromBuf(d_y_chk), st_chk.gdpState(0, 0), gw, ca_info.args);
