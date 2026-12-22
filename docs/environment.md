@@ -32,7 +32,6 @@ Diagnostics quote and escape the supplied text so it cannot create another termi
 | `GLM_WINDOWS` | Presence only. GLM-5.3-Flash on Metal: logs the decode windows' rows and picks. |
 | `GLM_NO_WARMUP` | Presence only. GLM-5.3-Flash on Metal: skips the load-time warmup prefill. |
 | `TF_CACHE_EVICT` | `main` (default) or `decayed_resume`. The opt-in gives recently resumed RAM snapshots bounded recency credit, within the same cache budget. It changes victim choice, not stored state or token arithmetic. Paged stores keep their own policy. Blank keeps `main`; other values are refused at server startup. |
-| `TENSORFOLD_VIDEO_TOKENS` | Nonnegative whole video-token budget; default 16384; stored as an unsigned 64-bit count |
 | `TENSORFOLD_MAX_PDF_PAGES` | Whole count 1 through 4294967295, capped by `--vision-max-images`; default min(16, image limit) |
 | `TENSORFOLD_REQUEST_LOG_REPLIES` | Exactly `0` or `1`; default 0. With `1` each request line becomes `{"type":"request","id":…,"body":…}`, so it pairs with its reply. `1` also appends one reply record (text, reasoning, finish reason, usage, timings, or a refusal's message) after each finished reply, beside its request in the `TENSORFOLD_REQUEST_LOG` file, under the same owner-only rules; records are bounded (8 MiB a record, 4 KiB a refusal's message), a request record past 8 MiB is refused, and its reply is still recorded, writers serialize on a `.lock` file beside the log, the log rotates to a `.1` file at 64 MiB, an archive larger than the limit is cut to the limit, so the two files never hold more than `2 × limit`, and it is POSIX-only because Windows would inherit the file's access (`TENSORFOLD_REQUEST_LOG` alone writes no file there either); background requests write neither, and off keeps the file request lines only |
 | `TENSORFOLD_PARALLEL` | Whole count 1 through 4096, or `auto` (`auto` = 64); default: what `--parallel` says. Read only when `--parallel` is not on the command line, so the flag wins; blank keeps the default; other values are refused at server startup |
@@ -166,7 +165,6 @@ Diagnostics quote and escape the supplied text so it cannot create another termi
 | `TF_WORDS_DUMP` | Exactly `0` or `1`; default off. `1` dumps the target's staged words buffer once |
 | `TF_DRAFT_F32ACC` | Exactly `0` or `1`; default off. `1` runs the drafter module staging's width-mate accumulator face |
 | `TF_LILICORR_DEVICE` | Exactly `0` or `1`; default off. `1` runs the lilicorr hold's score chain on the device |
-| `TF_LILICORR_DRAFTER` | A path without control characters: the live drafter audit's checkpoint directory (unset or blank: the audit is skipped) |
 | `TF_LILICORR_FIXTURE` | A path without control characters: the LiLiCorr golden battery's fixture directory |
 | `TF_BODY_FIXTURE` | A path without control characters: the body fixture gate's fixture directory |
 | `TF_QMMF_HALF_BELOW` | Whole native-size nonnegative block count; zero disables half tiles; default 96, or two blocks per SM with `TF_QMMF_HALF_BN=1` |
