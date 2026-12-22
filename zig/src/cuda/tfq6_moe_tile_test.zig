@@ -29,7 +29,7 @@ const enabled: tile.Request = .{
     .ahead = true,
 };
 
-test "TFQ6 A8 tile: only a complete eligible call after scratch splitting" {
+test "CUDA TFQ v6: A8 tile: only a complete eligible call after scratch splitting" {
     for ([_]usize{ 1, 4, 8, 16, 32, 256, 832, 1024, 1280, 1856, 2047, 2048, 2049 }) |n| {
         var req = enabled;
         req.take = n;
@@ -66,7 +66,7 @@ test "TFQ6 A8 tile: only a complete eligible call after scratch splitting" {
     }
 }
 
-test "TFQ6 A8 tile: disjoint X regions and exact pair and width limits" {
+test "CUDA TFQ v6: A8 tile: disjoint X regions and exact pair and width limits" {
     const xq = @import("tfq6_moe_xq.zig");
     var k: @import("tfq6.zig").Kernels = undefined;
     k.moe_xq_pairs = 20480;
@@ -104,7 +104,7 @@ fn checkCoverage(count: usize, bm: usize, drop: bool) bool {
     return true;
 }
 
-test "TFQ6 A8 tile: boundary pairs, skipped rank bucket, launch bound and a dropped pair" {
+test "CUDA TFQ v6: A8 tile: boundary pairs, skipped rank bucket, launch bound and a dropped pair" {
     for ([_]usize{ 0, 1, 15, 16, 17, 31, 32, 33, 63, 64, 65 }) |n| {
         try t.expect(checkCoverage(n, 16, false));
         try t.expect(checkCoverage(n, 32, false));
