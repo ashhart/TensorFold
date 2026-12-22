@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Repo hygiene: mark `*.bin` fixtures and lookup tables as binary in `.gitattributes` (#11381).
+
 - Repo cleanup: archive historical `docs/receipts/` from `HEAD` (kept in git history), relocate active test fixtures to `tools/tests/fixtures/evidence/`, and remove unused `web/models-preview/`, `app/experiments/`, stale `lines/`, stale `packaging/docker/Dockerfile.cuda`, and dead scripts (#11375).
 
 - NemoChonk Tekken v15 tool-result rendering omits the stray `[TOOL_CONTENT]` marker consistently across server, Vulkan, and MLX chat renderers (#11342).
