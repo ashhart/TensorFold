@@ -1,6 +1,7 @@
 // TensorFold TFQ v6 (TFQ, 1.5..6.0 bpw zero-LUT pure-ALU IH-4 SWAR) shared CUDA device primitives.
 #pragma once
 #include "common/cp_async.cuh"
+#include "common/fclamp.cuh"
 #include <cuda_bf16.h>
 #include <cuda_fp16.h>
 #include <stdint.h>
@@ -436,8 +437,8 @@ __device__ __forceinline__ float tfq6_activate(float g, float u, uint32_t mode, 
     }
     float gv = g, uv = u;
     if (mode == 0u && p0 > 0.0f) {
-        gv = fminf(gv, p0);
-        uv = fminf(fmaxf(uv, -p0), p0);
+        gv = tf_clamp_hi(gv, p0);
+        uv = tf_clamp_lo_hi(uv, -p0, p0);
     }
     return (gv / (1.0f + expf(-gv))) * uv;
 }
