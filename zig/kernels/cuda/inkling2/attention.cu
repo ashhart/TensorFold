@@ -3,6 +3,7 @@
 #include <cuda_bf16.h>
 
 #include "common/qmm_frag.cuh"
+#include "inkling2/parts.cuh"
 #if __CUDA_ARCH__ == 1200
 #include "common/cp_async.cuh"
 #endif
@@ -25,18 +26,7 @@ struct Seg {
     long long off;
 };
 
-__device__ __forceinline__ float bf(uint16_t u) { return __uint_as_float(static_cast<uint32_t>(u) << 16); }
-
-__device__ __forceinline__ uint16_t tobf(float f) { return __bfloat16_as_ushort(__float2bfloat16_rn(f)); }
-
-__device__ __forceinline__ uint32_t pack(uint16_t lo, uint16_t hi) {
-    return static_cast<uint32_t>(lo) | (static_cast<uint32_t>(hi) << 16);
-}
-
-__device__ __forceinline__ float warpSum(float v) {
-    for (int o = 16; o > 0; o >>= 1) v += __shfl_xor_sync(0xffffffffu, v, o);
-    return v;
-}
+using ink2s::bf, ink2s::tobf, ink2s::pack, ink2s::warpSum, ink2s::fold, ink2s::scaled;
 
 // L2 clip of one head vector held 4 values a lane: scale down to `thr` when longer, as Inkling2L2Clip.
 __device__ __forceinline__ void clip(float* x, float thr) {
@@ -128,19 +118,6 @@ namespace ink2 {
 
 // A global chunk's keys fold in sub-chunks of kSub, in a block each (split) or in order in the chunk's: same bits.
 constexpr int kSub = 1024;
-
-// A part (m, l) into a running (mm, ll); a, b scale old and new sums (explicit roundings: both kernels fold alike).
-__device__ __forceinline__ void fold(float& mm, float& ll, float m, float l, float& a, float& b) {
-    const float mn = fmaxf(mm, m);
-    a = exp2f(mm - mn);
-    b = exp2f(m - mn);
-    ll = __fadd_rn(__fmul_rn(ll, a), __fmul_rn(l, b));
-    mm = mn;
-}
-
-__device__ __forceinline__ float scaled(float o, float a, float p, float b) {
-    return __fadd_rn(__fmul_rn(o, a), __fmul_rn(p, b));
-}
 
 // 64 (row, head) pairs of a key head over a block's keys (FOLD: a global chunk, split: a sub-chunk, else a chunk).
 template <bool FOLD>

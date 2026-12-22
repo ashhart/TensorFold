@@ -19,7 +19,7 @@ test "rowdot staging retains the frozen tile baseline and unrelated prompt tail 
     const hex = std.fmt.bytesToHex;
     var digest: [32]u8 = undefined;
     std.crypto.hash.sha2.Sha256.hash(source[0..split], &digest, .{});
-    try std.testing.expectEqualStrings("2add5f8f09309084f77d0f22c6b3016ee410a3c7d8b79f3bc9358984977d29a1", &hex(digest, .lower));
+    try std.testing.expectEqualStrings("91d5c1084e152ffa7e57d3ec15d8b6e2ff6a588cbea558bc86f86a0a7f1634e6", &hex(digest, .lower));
     std.crypto.hash.sha2.Sha256.hash(source[tail..], &digest, .{});
     try std.testing.expectEqualStrings("539e71a10dd484aeb05faacba80beaa123424e4d35c19fb0237611d9844f17de", &hex(digest, .lower));
 }

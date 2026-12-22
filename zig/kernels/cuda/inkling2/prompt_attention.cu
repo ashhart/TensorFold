@@ -3,6 +3,7 @@
 #include <cuda_bf16.h>
 
 #include "common/qmm_frag.cuh"
+#include "inkling2/parts.cuh"
 
 namespace ink2p {
 
@@ -27,25 +28,7 @@ struct Seg {
     long long off;
 };
 
-__device__ __forceinline__ float bf(uint16_t u) { return __uint_as_float(static_cast<uint32_t>(u) << 16); }
-
-__device__ __forceinline__ uint16_t tobf(float f) { return __bfloat16_as_ushort(__float2bfloat16_rn(f)); }
-
-__device__ __forceinline__ uint32_t pack(uint16_t lo, uint16_t hi) {
-    return static_cast<uint32_t>(lo) | (static_cast<uint32_t>(hi) << 16);
-}
-
-__device__ __forceinline__ void fold(float& mm, float& ll, float m, float l, float& a, float& b) {
-    const float mn = fmaxf(mm, m);
-    a = exp2f(mm - mn);
-    b = exp2f(m - mn);
-    ll = __fadd_rn(__fmul_rn(ll, a), __fmul_rn(l, b));
-    mm = mn;
-}
-
-__device__ __forceinline__ float scaled(float o, float a, float p, float b) {
-    return __fadd_rn(__fmul_rn(o, a), __fmul_rn(p, b));
-}
+using ink2s::bf, ink2s::tobf, ink2s::pack, ink2s::fold, ink2s::scaled;
 
 // The half offset of a tile's 16-byte piece `c` (dims 8c..8c+7) of key `key`: pieces XOR-swizzled by key & 7.
 __device__ __forceinline__ int piece(int key, int c) { return key * kDim + ((c ^ (key & 7)) << 3); }
