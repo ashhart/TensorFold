@@ -1,6 +1,9 @@
 """kv_budget with fixture configs: layer mixes, byte math, page rounding and refusals."""
 import argparse
+import subprocess
+import sys
 import unittest
+from pathlib import Path
 
 import kv_budget
 
@@ -132,6 +135,16 @@ class Budget(unittest.TestCase):
         self.assertEqual(rep["classes"]["global"]["bytes"], 2 * 2048 * 4 * 512 * 2)
         self.assertEqual(rep["global_kv_heads"], 4)
         self.assertEqual(rep["global_head_dim"], 512)
+
+    def test_gemma4_short_context_reports_extra_cost_not_equal_cost_or_negative_savings(self):
+        root = Path(__file__).resolve().parents[1]
+        config = root / "zig/src/families/gemma4/fixtures/config.json"
+        result = subprocess.run(
+            [sys.executable, str(root / "tools/kv_budget.py"), str(config), "--context", "512"],
+            check=True, capture_output=True, text=True)
+        self.assertIn("full context", result.stderr)
+        self.assertNotIn("cost the same", result.stderr)
+        self.assertIn("hybrid costs 0.20 GiB more/stream", result.stdout)
 
     def test_global_dims_fall_back_to_shared_shape(self):
         rep = self.report(gpt_oss_style(), context=512)

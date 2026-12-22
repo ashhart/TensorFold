@@ -132,10 +132,9 @@ def budget(cfg: dict, context: int, dtype: str, streams: int, page_tokens: int,
         warnings.append(
             f"{per_class['recurrent']['layers']} recurrent (linear_attention) layers hold a "
             "fixed-size state, not context-scaled KV — billed as 0 KV tokens")
-    if window and context < window:
+    if per_class["swa"]["layers"] and window and context < window:
         warnings.append(
-            f"context {context} is under the {window}-token window: sliding layers hold the "
-            "full context here and cost the same as global layers")
+            f"context {context} is under the {window}-token window: sliding layers hold the full context")
     max_pos = _int(cfg, "max_position_embeddings", "max_seq_len", "n_positions")
     if max_pos and context > max_pos:
         warnings.append(f"context {context} exceeds max_position_embeddings {max_pos}")
@@ -189,10 +188,12 @@ def main() -> None:
         if row["layers"]:
             print(f"  {cls:6} {row['layers']:3} layers x {row['kept'] // max(1, row['layers'])} kept tokens"
                   f" -> {_gib(row['bytes'])}")
+    saved = rep["saved_vs_all_global"]
+    comparison = f"saves {_gib(saved)}" if saved >= 0 else f"costs {_gib(-saved)} more"
     print(f"per stream {_gib(rep['bytes_per_stream'])}; "
           f"x{rep['streams']} stream(s) {_gib(rep['bytes_total'])}; "
           f"all-global would be {_gib(rep['all_global_bytes'])}/stream "
-          f"(hybrid saves {_gib(rep['saved_vs_all_global'])}/stream)")
+          f"(hybrid {comparison}/stream)")
     for warn in rep["warnings"]:
         print(f"warning: {warn}", file=sys.stderr)
 
