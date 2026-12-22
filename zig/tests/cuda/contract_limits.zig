@@ -28,6 +28,10 @@ const clef_image = struct {
     pub const bytes align(16) = @embedFile("fatbin_clef_cuda").*;
 };
 
+const nc_vision_image = struct {
+    pub const bytes align(16) = @embedFile("fatbin_nc_vision").*;
+};
+
 const h3_image_decoder = struct {
     pub const bytes align(16) = @embedFile("fatbin_h3_image_decoder").*;
 };
@@ -75,6 +79,7 @@ pub fn image(name: []const u8) error{UnknownContractImage}![]const u8 {
     if (std.mem.eql(u8, name, "window_rows")) return kk.window_rows;
     if (std.mem.eql(u8, name, "joint_schema")) return kk.joint_schema;
     if (std.mem.eql(u8, name, "clef_cuda")) return &clef_image.bytes;
+    if (std.mem.eql(u8, name, "nc_vision")) return &nc_vision_image.bytes;
     if (std.mem.eql(u8, name, "fp8_experts")) return kk.fp8_experts;
     if (std.mem.eql(u8, name, "q4wide_fp8")) return @import("q4wide_kernels").q4wide_fp8;
     if (std.mem.eql(u8, name, "mla")) return kk.mla;
