@@ -1,6 +1,11 @@
 //! Day-0 admission core config types, JSON helpers, activation, RoPE, and MLX quant parsers.
 const std = @import("std");
+const frontier = @import("day0_frontier.zig");
 const Allocator = std.mem.Allocator;
+
+pub const DsaConfig = frontier.DsaConfig;
+pub const MlaConfig = frontier.MlaConfig;
+pub const SsmConfig = frontier.SsmConfig;
 
 /// day0_kernels' attention keeps a head in q_sh[256] and sg_out[4 * 256] at its 128-thread launch.
 pub const max_head_dim = 256;
@@ -47,6 +52,8 @@ pub const LayerKind = enum(u8) {
     full_attention = 0,
     sliding_attention = 1,
     linear_attention = 2,
+    mla_attention = 3,
+    mamba_ssm = 4,
 };
 
 pub const LinearAttn = struct {
@@ -57,11 +64,13 @@ pub const LinearAttn = struct {
     val_dim: u32,
 };
 
-/// MLX affine quantization: bits in {2, 3, 4, 6, 8}, group in {32, 64, 128}, optional per-module overrides.
+/// MLX affine or block-FP8 quantization descriptor with optional per-module overrides.
 pub const Quant = struct {
     bits: u8,
     group: u16,
     has_overrides: bool = false,
+    is_fp8_block: bool = false,
+    block_rows: u16 = 0,
 };
 
 /// Top-K MoE: softmax/sigmoid router, optional renorm, sparse step/dense prefix, optional shared expert.
@@ -95,6 +104,8 @@ pub const Config = struct {
     quant: ?Quant = null,
     moe: ?Moe = null,
     linear_attn: ?LinearAttn = null,
+    mla: ?MlaConfig = null,
+    ssm: ?SsmConfig = null,
     layer_types: []const LayerKind = &.{},
     no_rope_layers: []const bool = &.{},
     norm_add_one: bool = false,
@@ -112,6 +123,8 @@ pub const Config = struct {
 
     pub fn layerKind(c: Config, i: usize) LayerKind {
         if (i < c.layer_types.len) return c.layer_types[i];
+        if (c.mla != null) return .mla_attention;
+        if (c.ssm != null) return .mamba_ssm;
         return .full_attention;
     }
 
@@ -140,10 +153,22 @@ pub const Config = struct {
         for (0..c.layers) |i| if (c.layerKind(i) == .linear_attention) return true;
         return false;
     }
+
+    pub fn hasMla(c: Config) bool {
+        if (c.mla == null) return false;
+        for (0..c.layers) |i| if (c.layerKind(i) == .mla_attention) return true;
+        return false;
+    }
+
+    pub fn hasSsm(c: Config) bool {
+        if (c.ssm == null) return false;
+        for (0..c.layers) |i| if (c.layerKind(i) == .mamba_ssm) return true;
+        return false;
+    }
 };
 
-/// A tensor's dtype as Day-0 reads it: BF16/F16/F32 floats, or MLX's packed u32 codes.
-pub const Dtype = enum { bf16, f16, f32, u32, other };
+/// A tensor's dtype as Day-0 reads it: BF16/F16/F32 floats, FP8 E4M3 weights, or MLX packed u32 codes.
+pub const Dtype = enum { bf16, f16, f32, u32, f8_e4m3, other };
 
 pub fn dtypeOf(d: anytype) Dtype {
     return switch (d) {
@@ -151,6 +176,7 @@ pub fn dtypeOf(d: anytype) Dtype {
         .f16 => .f16,
         .f32 => .f32,
         .u32 => .u32,
+        .f8_e4m3 => .f8_e4m3,
         else => .other,
     };
 }
@@ -317,12 +343,15 @@ fn parseFloatArray(a: Allocator, v: std.json.Value, want_len: usize, key: []cons
     return out;
 }
 
-/// MLX affine quant: bits {2,3,4,6,8}, group {32,64,128}, mode affine; per-module overrides admitted.
+/// MLX affine or block-FP8 quant parser; fails closed on unsupported methods or block layouts.
 pub fn parseQuant(a: Allocator, key: []const u8, q: std.json.Value, why: *[]const u8) !?Quant {
     if (q != .object) return refuse(Quant, a, key, "an MLX affine object", why);
     if (q.object.get("quant_method")) |qm| {
+        if (qm != .null and qm == .string and std.mem.eql(u8, qm.string, "fp8")) {
+            return parseFp8Quant(a, q.object, why);
+        }
         if (qm != .null and (qm != .string or !std.mem.eql(u8, qm.string, "affine"))) {
-            return refuse(Quant, a, "quantization quant_method", "\"affine\"", why);
+            return refuse(Quant, a, "quantization quant_method", "\"affine\" or \"fp8\"", why);
         }
     }
     if (q.object.get("mode")) |m| {
@@ -365,6 +394,35 @@ pub fn parseQuant(a: Allocator, key: []const u8, q: std.json.Value, why: *[]cons
         return null;
     }
     return .{ .bits = @intCast(bits), .group = @intCast(group), .has_overrides = has_overrides };
+}
+
+fn parseFp8Quant(a: Allocator, o: std.json.ObjectMap, why: *[]const u8) !?Quant {
+    if (o.get("fmt")) |fv| {
+        if (fv != .null and (fv != .string or !oneOf(fv.string, &.{ "e4m3", "float8_e4m3fn" }))) {
+            return refuse(Quant, a, "quantization_config.fmt", "\"e4m3\"", why);
+        }
+    }
+    var br: u16 = 128;
+    var bc: u16 = 128;
+    if (o.get("weight_block_size")) |bv| {
+        if (bv != .null) {
+            if (bv != .array or bv.array.items.len != 2) {
+                return refuse(Quant, a, "weight_block_size", "a [rows, cols] pair", why);
+            }
+            const r = bv.array.items[0];
+            const c = bv.array.items[1];
+            if (r != .integer or c != .integer or !validFp8Block(r.integer) or !validFp8Block(c.integer)) {
+                return refuse(Quant, a, "weight_block_size", "block sizes in {32, 64, 128, 256}", why);
+            }
+            br = @intCast(r.integer);
+            bc = @intCast(c.integer);
+        }
+    }
+    return .{ .bits = 8, .group = bc, .is_fp8_block = true, .block_rows = br };
+}
+
+fn validFp8Block(v: i64) bool {
+    return v == 32 or v == 64 or v == 128 or v == 256;
 }
 
 fn validBits(b: u32) bool {

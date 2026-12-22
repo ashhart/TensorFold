@@ -168,11 +168,22 @@ pub fn parseConfigToGraph(
 
     if (root.get("quantization") orelse root.get("quantization_config")) |qv| {
         if (qv == .object) {
-            const bits = getU32(qv.object, "bits") orelse 4;
-            const group = getU32(qv.object, "group_size") orelse 64;
-            if (bits > std.math.maxInt(u8) or group > std.math.maxInt(u16)) return error.InvalidConfig;
-            g.quant_bits = @intCast(bits);
-            g.quant_group = @intCast(group);
+            if (getStr(qv.object, "quant_method")) |qm| if (std.mem.eql(u8, qm, "fp8")) {
+                g.quant_bits = 8;
+                g.quant_group = 128;
+                if (qv.object.get("weight_block_size")) |bv| if (bv == .array and bv.array.items.len == 2) {
+                    if (bv.array.items[1] == .integer and bv.array.items[1].integer > 0 and bv.array.items[1].integer <= std.math.maxInt(u16)) {
+                        g.quant_group = @intCast(bv.array.items[1].integer);
+                    }
+                };
+            };
+            if (g.quant_bits == 16) {
+                const bits = getU32(qv.object, "bits") orelse 4;
+                const group = getU32(qv.object, "group_size") orelse 64;
+                if (bits > std.math.maxInt(u8) or group > std.math.maxInt(u16)) return error.InvalidConfig;
+                g.quant_bits = @intCast(bits);
+                g.quant_group = @intCast(group);
+            }
         }
     }
 
@@ -192,7 +203,8 @@ pub fn parseConfigToGraph(
         .dense_swiglu;
 
     const has_mla = saw_mla_key or tc.get("kv_lora_rank") != null or tc.get("q_lora_rank") != null;
-    const has_dsa = tc.get("index_n_heads") != null or tc.get("indexer_heads") != null;
+    const has_dsa = tc.get("index_n_heads") != null or tc.get("indexer_heads") != null or tc.get("index_topk") != null;
+    const has_ssm = tc.get("ssm_state_size") != null or tc.get("mamba_num_heads") != null or tc.get("mamba_d_state") != null;
     const primary_attn: MixerKind = if (has_dsa) .dsa else if (has_mla) .mla else .gqa;
 
     var gdn_layers: u32 = 0;
@@ -225,6 +237,8 @@ pub fn parseConfigToGraph(
     } else if (saw_conv_key or std.mem.indexOf(u8, mtype, "lfm") != null) {
         attn_layers = @max(@as(u32, 1), g.layers / 3);
         conv_layers = g.layers -| attn_layers;
+    } else if (has_ssm) {
+        mamba_layers = g.layers;
     } else {
         attn_layers = g.layers;
     }
@@ -367,7 +381,7 @@ pub fn renderGraphJson(g: *const BlockGraph, mp: *const open.ModelProfile, a: Al
         g.layers,  g.hidden,         g.intermediate, g.vocab,       g.heads,                 g.kv_heads,         g.head_dim,
         g.experts, g.active_experts, g.quant_bits,   g.quant_group, g.has_safetensors_index, g.safetensors_keys,
     });
-    try o.writeAll(",\"inherited_capabilities\":[\"paged_kv\",\"continuous_batching\",\"myelin_0ulp_sandbox\",\"witness_proof\",\"living_weights\",\"hive_pckg\"]");
+    try o.writeAll(",\"inherited_capabilities\":[\"paged_kv\",\"multi_stream_paged_kv\",\"speculative_verify_hook\",\"continuous_batching\",\"myelin_0ulp_sandbox\",\"witness_proof\",\"living_weights\",\"hive_pckg\"]");
     try o.writeAll(",\"templates\":[");
     for (g.templates[0..g.template_count], 0..) |*tpl, ti| {
         if (ti > 0) try o.writeByte(',');

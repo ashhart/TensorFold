@@ -14,6 +14,7 @@ pub const block_graph = @import("block_graph.zig");
 pub const fusion = @import("fusion.zig");
 pub const hive = @import("hive.zig");
 pub const day0_admit = @import("day0_admit.zig");
+pub const day0_frontier = @import("day0_frontier.zig");
 pub const day0_kernels = @import("day0_kernels.zig");
 pub const day0_prefill_kernels = @import("day0_prefill_kernels.zig");
 pub const day0_quant_kernels = @import("day0_quant_kernels.zig");

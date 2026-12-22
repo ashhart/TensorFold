@@ -129,9 +129,14 @@ fn parseFloatArray(a: Allocator, v: std.json.Value, want_len: usize, key: []cons
 
 pub fn parseQuant(a: Allocator, key: []const u8, q: std.json.Value, why: *[]const u8) !?admit.Quant {
     if (q != .object) return refuse(admit.Quant, a, key, "an MLX affine object", why);
-    if (q.object.get("quant_method")) |qm| if (qm != .null and (qm != .string or !std.mem.eql(u8, qm.string, "affine"))) {
-        return refuse(admit.Quant, a, "quantization quant_method", "\"affine\"", why);
-    };
+    if (q.object.get("quant_method")) |qm| {
+        if (qm != .null and qm == .string and std.mem.eql(u8, qm.string, "fp8")) {
+            return parseFp8Quant(a, q.object, why);
+        }
+        if (qm != .null and (qm != .string or !std.mem.eql(u8, qm.string, "affine"))) {
+            return refuse(admit.Quant, a, "quantization quant_method", "\"affine\" or \"fp8\"", why);
+        }
+    }
     if (q.object.get("mode")) |m| if (m != .null and (m != .string or !std.mem.eql(u8, m.string, "affine"))) {
         return refuse(admit.Quant, a, "quantization mode", "\"affine\"", why);
     };
@@ -168,6 +173,31 @@ pub fn parseQuant(a: Allocator, key: []const u8, q: std.json.Value, why: *[]cons
         return null;
     }
     return .{ .bits = @intCast(bits), .group = @intCast(group), .has_overrides = has_overrides };
+}
+
+fn parseFp8Quant(a: Allocator, o: std.json.ObjectMap, why: *[]const u8) !?admit.Quant {
+    if (o.get("fmt")) |fv| {
+        if (fv != .null and (fv != .string or !oneOf(fv.string, &.{ "e4m3", "float8_e4m3fn" }))) {
+            return refuse(admit.Quant, a, "quantization_config.fmt", "\"e4m3\"", why);
+        }
+    }
+    var br: u16 = 128;
+    var bc: u16 = 128;
+    if (o.get("weight_block_size")) |bv| if (bv != .null) {
+        if (bv != .array or bv.array.items.len != 2) return refuse(admit.Quant, a, "weight_block_size", "a [rows, cols] pair", why);
+        const r = bv.array.items[0];
+        const c = bv.array.items[1];
+        if (r != .integer or c != .integer or !validFp8Block(r.integer) or !validFp8Block(c.integer)) {
+            return refuse(admit.Quant, a, "weight_block_size", "block sizes in {32, 64, 128, 256}", why);
+        }
+        br = @intCast(r.integer);
+        bc = @intCast(c.integer);
+    };
+    return .{ .bits = 8, .group = bc, .is_fp8_block = true, .block_rows = br };
+}
+
+fn validFp8Block(v: i64) bool {
+    return v == 32 or v == 64 or v == 128 or v == 256;
 }
 
 fn validBits(b: u32) bool {
@@ -265,6 +295,10 @@ pub fn parseLayerTypes(a: Allocator, tc: std.json.ObjectMap, layers: u32, mtype:
                 out[i] = .sliding_attention;
             } else if (std.mem.eql(u8, item.string, "linear_attention")) {
                 out[i] = .linear_attention;
+            } else if (std.mem.eql(u8, item.string, "mla") or std.mem.eql(u8, item.string, "mla_attention") or std.mem.eql(u8, item.string, "dsa_attention")) {
+                out[i] = .mla_attention;
+            } else if (std.mem.eql(u8, item.string, "mamba") or std.mem.eql(u8, item.string, "mamba2") or std.mem.eql(u8, item.string, "ssm") or std.mem.eql(u8, item.string, "mamba_ssm")) {
+                out[i] = .mamba_ssm;
             } else {
                 why.* = try std.fmt.allocPrint(a, "Day-0 CUDA does not implement layer_types entry \"{s}\"", .{item.string});
                 return null;

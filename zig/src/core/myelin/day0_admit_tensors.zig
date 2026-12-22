@@ -1,6 +1,7 @@
 //! Day-0 admission parsers for MoE, layer types, linear attention, and strict tensor verification.
 const std = @import("std");
 const cfg = @import("day0_admit_config.zig");
+const af = @import("day0_admit_frontier.zig");
 const Allocator = std.mem.Allocator;
 
 pub fn parseMoe(a: Allocator, o: std.json.ObjectMap, intermediate: u32, why: *[]const u8) !?cfg.Moe {
@@ -108,6 +109,10 @@ pub fn parseLayerTypes(
                     out[i] = .sliding_attention;
                 } else if (std.mem.eql(u8, item.string, "linear_attention")) {
                     out[i] = .linear_attention;
+                } else if (std.mem.eql(u8, item.string, "mla") or std.mem.eql(u8, item.string, "mla_attention") or std.mem.eql(u8, item.string, "dsa_attention")) {
+                    out[i] = .mla_attention;
+                } else if (std.mem.eql(u8, item.string, "mamba") or std.mem.eql(u8, item.string, "mamba2") or std.mem.eql(u8, item.string, "ssm") or std.mem.eql(u8, item.string, "mamba_ssm")) {
+                    out[i] = .mamba_ssm;
                 } else {
                     why.* = try std.fmt.allocPrint(a, "Day-0 does not implement layer_types entry \"{s}\"", .{item.string});
                     return null;
@@ -267,13 +272,22 @@ fn matchLinear(c: cfg.Config, out: usize, in: usize, stack: usize, part: []const
     if (shape.len != want_rank) return false;
     const base: usize = if (stack > 0) 1 else 0;
     if (stack > 0 and shape[0] != stack) return false;
-    if (shape[base] != out) return false;
     const cols = shape[base + 1];
+
+    if (c.quant) |q| if (q.is_fp8_block and std.mem.eql(u8, part, "weight_scale_inv") and cfg.isFloat(d)) {
+        const br: usize = @max(@as(usize, 1), q.block_rows);
+        const bc: usize = @max(@as(usize, 1), q.group);
+        return shape[base] == (out + br - 1) / br and cols == (in + bc - 1) / bc;
+    };
+    if (shape[base] != out) return false;
 
     if (std.mem.eql(u8, part, "weight") and cfg.isFloat(d)) {
         return cols == in;
     }
     const q = c.quant orelse return false;
+    if (q.is_fp8_block) {
+        return std.mem.eql(u8, part, "weight") and d == .f8_e4m3 and cols == in;
+    }
     if (std.mem.eql(u8, part, "weight") and d == .u32) {
         if (q.has_overrides) {
             for ([_]usize{ 2, 3, 4, 6, 8 }) |bits| {
@@ -359,7 +373,7 @@ fn matchesTensor(c: cfg.Config, name: []const u8, d: cfg.Dtype, shape: []const u
 
     const lin = split(rest) orelse return false;
 
-    // Mixer: GatedDeltaNet linear attention vs standard/sliding GQA attention.
+    // Mixer: GatedDeltaNet, MLA/DSA, Mamba-2/SSM, or standard/sliding GQA attention.
     if (c.layerKind(li) == .linear_attention) {
         const la = c.linear_attn orelse return false;
         const dk_tot: usize = @as(usize, la.key_heads) * la.key_dim;
@@ -385,6 +399,10 @@ fn matchesTensor(c: cfg.Config, name: []const u8, d: cfg.Dtype, shape: []const u
             .{ "linear_attn.out_proj", h, dv_tot },
         };
         for (la_lins) |t| if (std.mem.eql(u8, lin[0], t[0])) return matchLinear(c, t[1], t[2], 0, lin[1], d, shape);
+    } else if (c.layerKind(li) == .mla_attention) {
+        if (af.matchesMla(c, rest, lin[0], lin[1], d, shape, matchLinear, matchVec)) return true;
+    } else if (c.layerKind(li) == .mamba_ssm) {
+        if (af.matchesSsm(c, rest, lin[0], lin[1], d, shape, matchLinear, matchVec)) return true;
     } else {
         // Self-attention biases & QK-norms (head_dim or full q_dim/kv_dim).
         if (std.mem.eql(u8, rest, "self_attn.q_proj.bias")) return matchVec(d, shape, q) or matchVec(d, shape, 2 * q);
@@ -430,7 +448,7 @@ fn matchesTensor(c: cfg.Config, name: []const u8, d: cfg.Dtype, shape: []const u
     const m = c.moe.?;
     const e: usize = m.experts;
     const w: usize = m.width;
-    if (std.mem.eql(u8, rest, "mlp.gate.bias") or std.mem.eql(u8, rest, "block_sparse_moe.gate.bias")) return matchVec(d, shape, e);
+    if (std.mem.eql(u8, rest, "mlp.gate.bias") or std.mem.eql(u8, rest, "block_sparse_moe.gate.bias") or std.mem.eql(u8, rest, "mlp.gate.e_score_correction_bias")) return matchVec(d, shape, e);
     if (std.mem.eql(u8, lin[0], "mlp.gate") or std.mem.eql(u8, lin[0], "block_sparse_moe.gate")) return matchLinear(c, e, h, 0, lin[1], d, shape);
 
     const stacked = [_]struct { []const u8, usize, usize }{

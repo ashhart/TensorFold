@@ -198,15 +198,19 @@ test "Day-0 requires core geometry and refuses unimplemented architectures fail-
         \\ "vocab_size": 16384, "tie_word_embeddings": true, "is_encoder_decoder": true, "decoder_start_token_id": 13764}
     , "\"encoder_config\"");
 
-    // MLA (kv_lora_rank) refused.
-    const mla = try std.mem.replaceOwned(u8, t.allocator, mistral, "\"sliding_window\": null", "\"kv_lora_rank\": 512");
-    defer t.allocator.free(mla);
-    try expectRefused(mla, "kv_lora_rank");
+    // Out-of-spec MLA (kv_lora_rank > 2048 or missing qk dims) refused fail-closed.
+    const bad_mla = try std.mem.replaceOwned(u8, t.allocator, mistral, "\"sliding_window\": null", "\"kv_lora_rank\": 4096, \"qk_nope_head_dim\": 128, \"qk_rope_head_dim\": 64");
+    defer t.allocator.free(bad_mla);
+    try expectRefused(bad_mla, "MLA/DSA");
 
-    // Mamba (ssm_state_size / mamba_num_heads) refused.
-    const mamba = try std.mem.replaceOwned(u8, t.allocator, mistral, "\"sliding_window\": null", "\"ssm_state_size\": 16");
-    defer t.allocator.free(mamba);
-    try expectRefused(mamba, "ssm_state_size");
+    // Out-of-spec Mamba-2 (ssm_state_size > 256) and unimplemented families refused fail-closed.
+    const bad_mamba = try std.mem.replaceOwned(u8, t.allocator, mistral, "\"sliding_window\": null", "\"ssm_state_size\": 512, \"mamba_num_heads\": 32");
+    defer t.allocator.free(bad_mamba);
+    try expectRefused(bad_mamba, "Mamba-2/SSM");
+
+    const loop_cfg = try std.mem.replaceOwned(u8, t.allocator, mistral, "\"sliding_window\": null", "\"loop_settings\": {\"steps\": 4}");
+    defer t.allocator.free(loop_cfg);
+    try expectRefused(loop_cfg, "loop_settings");
 
     // Invalid geometry, unsupported activation, unsupported quant mode.
     const swaps = [_]struct { []const u8, []const u8, []const u8 }{

@@ -4,6 +4,7 @@ pub const launch_spec = @import("launch_spec.zig");
 pub const kernels = @import("kernels.zig");
 pub const sandbox = @import("sandbox.zig");
 pub const day0_admit = @import("day0_cuda_admit.zig");
+pub const day0_frontier = @import("day0_cuda_frontier.zig");
 pub const day0_kernels = @import("day0_cuda_kernels.zig");
 pub const day0_quant_kernels = @import("day0_cuda_quant_kernels.zig");
 pub const day0_prefill_kernels = @import("day0_cuda_prefill_kernels.zig");
@@ -23,4 +24,5 @@ test {
     _ = kernels;
     _ = sandbox;
     _ = @import("day0_cuda_test.zig");
+    _ = @import("day0_cuda_frontier_test.zig");
 }
