@@ -12,14 +12,7 @@ pub fn binOp(self: *Builder, op: u16, ty: u32, a: u32, b: u32) u32 {
 
 pub fn extInst(self: *Builder, res_ty: u32, glsl_op: u32, args: []const u32) u32 {
     const id = self.allocId();
-    var buf: [10]u32 = undefined;
-    std.debug.assert(args.len <= 6);
-    buf[0] = res_ty;
-    buf[1] = id;
-    buf[2] = self.glsl_ext_id;
-    buf[3] = glsl_op;
-    @memcpy(buf[4 .. 4 + args.len], args);
-    self.emitInst(&self.body, Op.ext_inst, buf[0 .. 4 + args.len]);
+    self.emitInstSplit(&self.body, Op.ext_inst, &.{ res_ty, id, self.glsl_ext_id, glsl_op }, args);
     return id;
 }
 
@@ -305,12 +298,7 @@ pub fn compositeExtract(self: *Builder, res_ty: u32, comp: u32, idx: u32) u32 {
 
 pub fn compositeConstruct(self: *Builder, res_ty: u32, elems: []const u32) u32 {
     const id = self.allocId();
-    var buf: [18]u32 = undefined;
-    std.debug.assert(elems.len <= 16);
-    buf[0] = res_ty;
-    buf[1] = id;
-    @memcpy(buf[2 .. 2 + elems.len], elems);
-    self.emitInst(&self.body, Op.composite_construct, buf[0 .. 2 + elems.len]);
+    self.emitInstSplit(&self.body, Op.composite_construct, &.{ res_ty, id }, elems);
     return id;
 }
 
