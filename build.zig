@@ -186,6 +186,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/qsa_tc_index_host.zig").steps(b, optimize, test_step);
     @import("zig/build/wsp_readout.zig").steps(b, test_step);
     @import("zig/build/w4a16_gate_up_host.zig").tests(b, test_step);
+    @import("zig/build/myelin_hive_routes_host.zig").steps(b, optimize, test_step);
     const sioq_host = b.step(
         "test-sioq-host",
         "SiOQ 9.0 indexed wrapper reader: wire refusals, zero-copy views and CRC on the host",
