@@ -7,9 +7,8 @@ This quickstart documents the SoloSpec adapter contract on `main`, its host veri
 ## Status on `main`
 
 - **Core SoloSpec contracts & folder detection are on `main`:** `zig/src/core/solospec/` parses PEFT LoRA adapters (`adapter_config.json` + `adapter_model.safetensors`), optional `litetree/` tree heads (`litetree/config.json` + `litetree/head.safetensors`), PEFT `target_modules` lists and regexes, one-pass self-drafting schedules, and drafter folder auto-detection. `zig/src/server/drafter.zig` detects SoloSpec adapter directories and refuses serving an adapter directly as a model, directing users to pass `--drafter <dir>` beside the base model.
-- **SoloSpec adapter forge planner & publication gate are on `main`:** `zig/src/core/solospec_forge/` sizes `TFQSOLO1` adapters (`tfq.solospec.plan.v1`), verifies bit-exact target logit traces (`tfq.solospec.logits.v1`), and enforces canonical SHA-256 publication receipts (`tfq.solospec.receipt.v2`).
 - **Live bit-exactness seal CLI is on `main`:** `tensorfold verify` runs automated repeat, drafted-vs-plain, resumed-vs-fresh, and concurrent-vs-solo verification against any running TensorFold server, writes a self-digested SHA-256 seal (`--out PATH`), and validates saved seals locally (`--check-seal FILE.json`).
-- **Pending backend execution:** GPU LoRA self-drafting execution for SoloSpec adapters is not yet wired into the Metal/CUDA/HIP/Vulkan serving engines on `main`. Until backend kernels land, use `zig build test-solospec-host` and `zig build test-solospec-forge-host` for SoloSpec contract checks, and use `tensorfold verify` with qualified native drafters (MTP, DFlash2, DSpark) and once SoloSpec backend execution lands.
+- **Pending backend execution:** GPU LoRA self-drafting execution for SoloSpec adapters is not yet wired into the Metal/CUDA/HIP/Vulkan serving engines on `main`. Until backend kernels land, use `zig build test-solospec-host` for SoloSpec contract checks, and use `tensorfold verify` with qualified native drafters (MTP, DFlash2, DSpark) and once SoloSpec backend execution lands.
 
 ## 1. SoloSpec adapter layout
 
@@ -28,7 +27,7 @@ Validated `adapter_config.json` rules (`zig/src/core/solospec/config.zig`):
 
 - `peft_type` must be `"LORA"`.
 - `bias` must be `"none"` (if present); `use_dora`, `fan_in_fan_out`, `lora_bias`, `rank_pattern`, `alpha_pattern`, and `modules_to_save` must be absent or disabled.
-- `r` (rank) must be an integer in `1..4096` (the forge planner bounds forged adapters to `8..128`), and `lora_alpha` must be finite and non-negative. `use_rslora: true` switches scaling from `lora_alpha / r` to `lora_alpha / sqrt(r)`.
+- `r` (rank) must be an integer in `1..4096`, and `lora_alpha` must be finite and non-negative. `use_rslora: true` switches scaling from `lora_alpha / r` to `lora_alpha / sqrt(r)`.
 - `target_modules` must be a non-empty list of projection suffixes or a validated PEFT regex pattern (the wildcard string `"all-linear"` is refused). Supported target slots are `q_proj`, `k_proj`, `v_proj`, `o_proj`, `out_proj`, `gate_proj`, `up_proj`, and `down_proj`.
 
 Passing a SoloSpec adapter directory as the model to `tensorfold serve` is refused before loading weights:
@@ -44,12 +43,9 @@ From the repository root (using the Zig version in `.zig-version`, no GPU requir
 ```sh
 # Adapter schema, PEFT regex matching, one-pass schedule, mask, and LiteTree contracts
 zig build test-solospec-host
-
-# Forge planner (TFQSOLO1 layout, VRAM budget, distillation schedule) and exactness receipt gate
-zig build test-solospec-forge-host
 ```
 
-Both suites run in host CI and validate positive contracts as well as negative controls (malformed adapters, ambiguous drafter folders, 1-ULP or `+0`/`-0` logit divergences, and tampered receipt digests).
+The suite runs in host CI and validates positive contracts as well as negative controls (malformed adapters and ambiguous drafter folders).
 
 ## 3. Serve with `--drafter` and verify bit-exactness
 
@@ -179,14 +175,6 @@ For multi-stream concurrent + drafted parity checks on an active server, run:
 ```sh
 python3 tools/bench_concurrent.py http://127.0.0.1:8080 verify-target --alone --serial
 ```
-
-## 5. SoloSpec forge publication gate (`solospec_forge`)
-
-When forging a self-distilled SoloSpec adapter for publication, `zig/src/core/solospec_forge/` enforces a fail-closed contract before any adapter can receive a `tfq.solospec.receipt.v2` seal:
-
-- **Bound plan (`tfq.solospec.plan.v1`):** Sizes `TFQSOLO1` adapter bytes (128-byte header, 48-byte tensor entries, 256-byte aligned payloads, 32-byte SHA-256 trailer) and training peak VRAM (frozen weights, adapter, 16 B/param FP32 Adam state, activations, 3 chunked FP32 logit buffers, 1 GiB reserve) with checked `u64` arithmetic; refuses overflow, oversized artifacts (> 512 MiB default), or VRAM shortfalls.
-- **Bit-exact target logits (`tfq.solospec.logits.v1`):** Compares baseline and candidate target logits element-for-element (`f32`, `bf16`, or `f16`) with zero NaNs and exact bit patterns (even 1 ULP or `+0`/`-0` fails with `ExactnessDivergence`).
-- **Acceptance & speedup floors:** Requires zero divergent tokens, valid round counts, mean accepted length meeting `min_accept_len_milli` (default `1500`, i.e. 1.50 tokens/round), and strictly positive net wall-clock speedup over the undrafted baseline.
 
 ## Troubleshooting
 
