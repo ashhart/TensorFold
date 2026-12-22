@@ -34,9 +34,11 @@ pub fn bytes(c: *const cfg.Config, g: qsa.Geometry, s: @import("native_admission
         try b.add(s.rows, c.wide(), 2, 1, 2);
         for (0..2) |_| try b.add(s.rows, c.wide(), 2, 1, 2);
         const segments = @min(s.streams, s.rows);
-        const tail = try std.math.mul(usize, c.ple_conv - 1, c.ngram);
-        const cin_rows = try std.math.add(usize, s.rows, try std.math.mul(usize, segments, tail));
-        try b.add(cin_rows, c.wide(), 2, 1, 2);
+        if (!s.ple_fused_tail) {
+            const tail = try std.math.mul(usize, c.ple_conv - 1, c.ngram);
+            const cin_rows = try std.math.add(usize, s.rows, try std.math.mul(usize, segments, tail));
+            try b.add(cin_rows, c.wide(), 2, 1, 2);
+        }
         try b.add(s.rows, c.streams, 4, 1, 2);
         try b.add(segments, 30, 1, 1, 2);
     }

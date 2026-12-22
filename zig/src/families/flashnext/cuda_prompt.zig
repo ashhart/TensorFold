@@ -418,45 +418,36 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 e.batch_s = try batch.Scratch.alloc(e.gpa, e.driver, e.stream.*, cap, z);
                 return &e.batch_s.?;
             }
-            /// The batched pass over `ids` from `seq.fed` in chunks.
+
+            /// Profiling runs can compare the exact CUDA PLE tail, rolling history and output logits across serving arms.
+            pub fn reportPleLogits(e: *Engine, kind: []const u8, seq: *const Seq, position: usize, logits: []const u8) void {
+                if (comptime @import("builtin").is_test) return;
+                if (e.ngram.profile_io == null) return;
+                var digest: [32]u8 = undefined;
+                std.crypto.hash.sha2.Sha256.hash(logits, &digest, .{});
+                const hex = std.fmt.bytesToHex(digest, .lower);
+                std.debug.print("flashnext_logits_receipt kind={s} seq={d} position={d} bytes={d} sha256={s}\n", .{ kind, seq.gen, position, logits.len, &hex });
+            }
+
+            pub fn reportPleReceipt(e: *Engine, seq: *const Seq, kind: []const u8, position: usize, with_logits: bool) !void {
+                if (comptime @import("builtin").is_test) return;
+                if (e.ngram.profile_io == null) return;
+                try e.stream.synchronize();
+                const tail_bytes = try e.gpa.alloc(u8, seq.tail.len);
+                defer e.gpa.free(tail_bytes);
+                try seq.tail.download(0, tail_bytes);
+                var tail_digest: [32]u8 = undefined;
+                var history_digest: [32]u8 = undefined;
+                std.crypto.hash.sha2.Sha256.hash(tail_bytes, &tail_digest, .{});
+                std.crypto.hash.sha2.Sha256.hash(std.mem.sliceAsBytes(seq.history[0 .. e.ngram.hash.n - 1]), &history_digest, .{});
+                const tail_hex = std.fmt.bytesToHex(tail_digest, .lower);
+                const history_hex = std.fmt.bytesToHex(history_digest, .lower);
+                std.debug.print("flashnext_ple_receipt kind={s} seq={d} position={d} tail_bytes={d} tail_sha256={s} history_sha256={s}\n", .{ kind, seq.gen, position, tail_bytes.len, &tail_hex, &history_hex });
+                if (with_logits) e.reportPleLogits(kind, seq, position, seq.logits);
+            }
+
             pub fn forward(e: *Engine, comptime Tri: type, tri: Tri, seq: *Seq, ids: []const u32, hooks: batch.Hooks) !void {
-                if (ids.len == 0 or seq.fed + ids.len > seq.cap) return error.UnexpectedTensor;
-                if ((hooks.keep != null or hooks.logits == .all) and ids.len > e.chunk) return error.UnexpectedTensor;
-                const s = try e.reserve(@min(ids.len, e.chunk));
-                const scores = try e.reserveScores(seq.cap, s.cap);
-                var p: batch.Pass(Tri) = .{
-                    .gpa = e.gpa,
-                    .io = e.io,
-                    .stream = e.stream.*,
-                    .tri = tri,
-                    .k = &e.batch_k,
-                    .s = s,
-                    .m = if (seq.untaught) e.shipped() else e.model(),
-                    .seq = seq.view(scores),
-                    .hooks = hooks,
-                    .ahead = &e.ahead,
-                    .prof = if (e.prof) |*p| p else null,
-                };
-                if (e.prof == null and try @import("cuda_prompt_windows.zig").NS(S).forwardGraph(e, Tri, &p, seq, ids, hooks)) return;
-                if (hooks.tail) |t| try t.first(e.stream.*);
-                var at: usize = 0;
-                while (at < ids.len) {
-                    const n = @min(s.cap, ids.len - at);
-                    const last = at + n == ids.len;
-                    // Borrows immutable ids and post-init ngram readers until defer ahead.join() runs each iteration.
-                    var ahead = e.ngram.warmAsync(ids, at + n, @min(ids.len, at + n + s.cap));
-                    defer ahead.join();
-                    p.hooks.logits = if (last) hooks.logits else .none;
-                    p.hooks.streams = if (hooks.streams != 0 and hooks.stream_rows.bases.len == 0) hooks.streams + at * wide * 2 else hooks.streams;
-                    p.hooks.stream_rows.from = hooks.stream_rows.from + @as(u32, @intCast(at));
-                    p.hooks.next = if (last) hooks.next else ids[at + n ..][0..@min(s.cap, ids.len - at - n)];
-                    p.hooks.taps.dst = if (hooks.taps.dst != 0) hooks.taps.dst + at * @as(usize, hooks.taps.count) * dims * 2 else 0;
-                    try p.chunk(ids[at..][0..n], seq.fed + at, if (last and hooks.logits != .none and hooks.host_logits) seq.logits else null);
-                    at += n;
-                }
-                if (hooks.tail) |t| try t.last(e.stream.*, s.ple_nrow);
-                if (hooks.logits == .none) try e.complete();
-                seq.fed += ids.len;
+                return @import("cuda_ple_forward.zig").NS(S).forward(e, Tri, tri, seq, ids, hooks);
             }
             /// A stream's window in a shared pass and the pass over several (cuda_prompt_windows.zig).
             pub const Window = @import("cuda_prompt_windows.zig").NS(S).Window;
@@ -514,6 +505,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 for (seqs, 0..) |q, r| {
                     try cuda.memory.download(d, out + r * vocab * 2, std.mem.sliceAsBytes(q.logits)[0 .. vocab * 2]);
                     q.fed += 1;
+                    try e.reportPleReceipt(q, "round", q.fed, true);
                 }
             }
         };
@@ -539,6 +531,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             carved: carveout.Carved = .{},
             tail: cuda.DeviceBuffer,
             history: [2]i64,
+            /// Borrowed exact row IDs for this prompt chunk, supplied by its scoped PLE read-ahead.
+            prepared_ple: ?*const ple.PreparedRows = null,
             fed: usize,
             logits: []u8,
             cap: usize,
@@ -547,7 +541,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
             /// The caches a batched pass reads and leaves; `scores` the engine's block scores (Engine.reserveScores).
             pub fn view(s: *Seq, scores: u64) batch.SeqState {
-                return .{ .gen = s.gen, .media = if (s.media) |*m| m.view() else null, .conv = s.conv, .state = s.state, .kc = s.kc, .vc = s.vc, .ikc = s.ikc, .pooled = s.pooled, .tail = s.tail, .history = &s.history, .cap = s.cap, .scores = scores, .pg = s.pg() };
+                return .{ .gen = s.gen, .media = if (s.media) |*m| m.view() else null, .conv = s.conv, .state = s.state, .kc = s.kc, .vc = s.vc, .ikc = s.ikc, .pooled = s.pooled, .tail = s.tail, .history = &s.history, .prepared_ple = s.prepared_ple, .cap = s.cap, .scores = scores, .pg = s.pg() };
             }
 
             /// The attention kernels' page argument (zero: contiguous caches).

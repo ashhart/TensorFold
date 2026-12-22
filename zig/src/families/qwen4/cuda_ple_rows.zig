@@ -60,14 +60,22 @@ pub fn stage(comptime C: type, g: anytype, a: std.mem.Allocator, weights: anytyp
     const heads = (c.ngram - 1) * c.ngram_heads;
     const width = c.ple_dim / heads;
     const early: ?[]const u16 = if (comptime @hasField(@TypeOf(g.*), "prompt_rows")) if (g.prompt_rows) |work| work.take(w.table, tokens, offset) else null else null;
+    // A prepared prompt window owns the ID work; keep this stage's counters local to fallback work.
     const n = if (early != null) 0 else try std.math.mul(usize, tokens.len, heads);
+    const diagnostics = if (comptime @hasField(@TypeOf(g.*), "ple_diagnostics")) g.ple_diagnostics else false;
+    var counts: @import("ple_prefill.zig").IdCounts = .{};
+    var consumed: usize = 0;
+    var looked_up: usize = 0;
+    defer if (diagnostics) std.debug.print("qwen4_ple_stage ids_planned={d} ids_attempted={d} ids_completed={d} ids_lookup_completed={d} ids_consumed={d} ids_discarded={d}\n", .{ n, counts.attempted, counts.completed, looked_up, consumed, counts.completed - consumed });
     var local: [256]usize = undefined;
     const ids = if (n <= local.len) local[0..n] else try a.alloc(usize, n);
     defer if (n > local.len) a.free(ids);
-    if (early == null) try g.ple_history.ids(w.policy, offset, tokens, ids);
+    if (early == null) try g.ple_history.idsCounted(w.policy, offset, tokens, ids, if (diagnostics) &counts else null);
     try g.backend.enter();
     if (embedding.buffer.d != g.backend.driver) return error.Qwen4DeviceContext;
     try C.copy_source.admit(g.backend.driver);
+    var staged_hash: ?std.crypto.hash.sha2.Sha256 = if (diagnostics) std.crypto.hash.sha2.Sha256.init(.{}) else null;
+    var staged_digest: [32]u8 = undefined;
     var first: usize = 0;
     while (first < tokens.len) {
         const count = @min(plan.rows, tokens.len - first);
@@ -85,10 +93,26 @@ pub fn stage(comptime C: type, g: anytype, a: std.mem.Allocator, weights: anytyp
         } else {
             const selection = ids[first * heads ..][0 .. count * heads];
             try fill(a, weights, w.table, selection, count, heads, width, dst, problem, g.ple_bound, if (g.ple_readahead) .{} else null);
+            looked_up += count * heads;
         }
+        if (staged_hash) |*hash| hash.update(std.mem.sliceAsBytes(dst));
         try upload.copyTo(embedding.buffer, to + first * stride, g.backend.stream);
         staging.next = (staging.next + 1) % plan.slots;
         first += count;
+    }
+    if (staged_hash) |*hash| {
+        hash.final(&staged_digest);
+        try g.backend.drain();
+        consumed = n;
+        var id_digest: [32]u8 = undefined;
+        var token_digest: [32]u8 = undefined;
+        std.crypto.hash.sha2.Sha256.hash(std.mem.sliceAsBytes(ids), &id_digest, .{});
+        std.crypto.hash.sha2.Sha256.hash(std.mem.sliceAsBytes(tokens), &token_digest, .{});
+        const id_hex = std.fmt.bytesToHex(id_digest, .lower);
+        const token_hex = std.fmt.bytesToHex(token_digest, .lower);
+        const staged_hex = std.fmt.bytesToHex(staged_digest, .lower);
+        const id_source: []const u8 = if (early != null) "prepared_rows" else "history";
+        std.debug.print("qwen4_ple_stage_sha256 rows={d} offset={d} bytes={d} tokens_sha256={s} id_source={s} id_sha256={s} sha256={s}\n", .{ tokens.len, offset, bytes, &token_hex, id_source, &id_hex, &staged_hex });
     }
 }
 
