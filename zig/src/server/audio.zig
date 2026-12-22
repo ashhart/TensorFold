@@ -78,7 +78,7 @@ fn clipUrl(p: Value) ?[]const u8 {
     return au.strField("url");
 }
 
-/// The messages as the template reads them: a user turn's clips become `locator`-newline prefixes before its text.
+/// Messages for the template: clips become `locator` prefixes while preserving mixed non-text parts.
 pub fn forTemplate(a: std.mem.Allocator, messages: Value, locator: []const u8) !Value {
     if (messages != .array) return messages;
     var out: ?[]Value = null;
@@ -86,14 +86,37 @@ pub fn forTemplate(a: std.mem.Allocator, messages: Value, locator: []const u8) !
         const content = m.get("content") orelse continue;
         if (content != .array) continue;
         var clips: usize = 0;
-        for (content.array) |p| clips += @intFromBool(clipUrl(p) != null);
+        var has_other = false;
+        for (content.array) |p| {
+            if (clipUrl(p) != null) {
+                clips += 1;
+            } else if (!p.typeIs("text")) {
+                has_other = true;
+            }
+        }
         if (clips == 0) continue;
-        // the template moves leading "<locator>\n" prefixes behind the text: "<text> <locator> <locator>"
-        var text: std.ArrayList(u8) = .empty;
-        for (0..clips) |_| try text.print(a, "{s}\n", .{locator});
-        for (content.array) |p| if (p.typeIs("text")) try text.appendSlice(a, p.strField("text") orelse "");
         const item = try json.copyObject(a, m.object);
-        try item.put(a, "content", .{ .string = text.items });
+        if (has_other) {
+            const parts = try a.alloc(Value, content.array.len);
+            const loc_line = try std.fmt.allocPrint(a, "{s}\n", .{locator});
+            for (content.array, parts) |p, *slot| {
+                if (clipUrl(p) != null) {
+                    const tp = try json.newObject(a);
+                    try tp.put(a, "type", .{ .string = "text" });
+                    try tp.put(a, "text", .{ .string = loc_line });
+                    slot.* = .{ .object = tp };
+                } else {
+                    slot.* = p;
+                }
+            }
+            try item.put(a, "content", .{ .array = parts });
+        } else {
+            // the template moves leading "<locator>\n" prefixes behind the text: "<text> <locator> <locator>"
+            var text: std.ArrayList(u8) = .empty;
+            for (0..clips) |_| try text.print(a, "{s}\n", .{locator});
+            for (content.array) |p| if (p.typeIs("text")) try text.appendSlice(a, p.strField("text") orelse "");
+            try item.put(a, "content", .{ .string = text.items });
+        }
         const list = out orelse try a.dupe(Value, messages.array);
         list[i] = .{ .object = item };
         out = list;
@@ -298,4 +321,27 @@ test "input_audio and audio_url parts normalize to one data URL part, twice alik
     for (parts.array[2..], [_][]const u8{ "input_audio", "audio_url", "audio_url", "input_audio" }) |p, kind|
         try std.testing.expectError(error.Refused, part(&cx, p, kind));
     try std.testing.expectEqualStrings("input_audio must contain a base64 data string", cx.message);
+}
+
+test "mixed audio and image user message preserves image parts in content array" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const msgs = try testMessages(a,
+        \\[{"role": "user", "content": [
+        \\  {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="}},
+        \\  {"type": "audio_url", "audio_url": {"url": "data:audio/wav,abcd"}},
+        \\  {"type": "text", "text": "describe both"}
+        \\]}]
+    );
+    const view = try forTemplate(a, msgs, "<|audio|>");
+    const content = view.array[0].get("content").?;
+    try std.testing.expect(content == .array);
+    try std.testing.expectEqual(@as(usize, 3), content.array.len);
+    try std.testing.expect(content.array[0].typeIs("image_url"));
+    try std.testing.expectEqualStrings("data:image/png;base64,iVBORw0KGgo=", content.array[0].get("image_url").?.strField("url").?);
+    try std.testing.expect(content.array[1].typeIs("text"));
+    try std.testing.expectEqualStrings("<|audio|>\n", content.array[1].strField("text").?);
+    try std.testing.expect(content.array[2].typeIs("text"));
+    try std.testing.expectEqualStrings("describe both", content.array[2].strField("text").?);
 }

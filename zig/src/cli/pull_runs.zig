@@ -174,7 +174,7 @@ fn one(s: *Shared, client: *std.http.Client, file: std.Io.File, r: Run, buf: []u
     var wait_ms: u64 = 250;
     for (0..attempts) |_| {
         const link = location(s, client, r.file) catch |e| {
-            if (e == error.HubDenied or e == error.HubCredentialRedirect) return e;
+            if (e == error.HubDenied or e == error.HubCredentialRedirect or e == error.InsecureRedirect) return e;
             last = e;
             std.Io.sleep(s.io, .fromMilliseconds(@intCast(wait_ms)), .awake) catch {};
             wait_ms *= 2;
@@ -290,6 +290,14 @@ fn forget(s: *Shared, file: u32, link: []const u8) void {
     if (l.url != null and l.url.?.ptr == link.ptr) l.at = 0;
 }
 
+/// Validates a redirect target against `from_url`, refusing relative targets and HTTPS-to-HTTP downgrades.
+pub fn validateRedirect(from_url: []const u8, to: []const u8) !void {
+    const to_https = std.ascii.startsWithIgnoreCase(to, "https://");
+    const to_http = std.ascii.startsWithIgnoreCase(to, "http://");
+    if (!to_https and !to_http) return error.RelativeRedirect;
+    if (std.ascii.startsWithIgnoreCase(from_url, "https://") and !to_https) return error.InsecureRedirect;
+}
+
 /// Where `url` lands: the Location of a redirect, else `url` itself.
 pub fn resolve(a: Allocator, client: *std.http.Client, auth: Auth, url: []const u8) ![]u8 {
     var req: std.http.Client.Request = undefined;
@@ -298,7 +306,7 @@ pub fn resolve(a: Allocator, client: *std.http.Client, auth: Auth, url: []const 
     if (response.head.status.class() == .redirect) {
         const to = response.head.location orelse return error.HttpRedirectLocationMissing;
         if (auth.reflects(to)) return error.HubCredentialRedirect;
-        if (!std.mem.startsWith(u8, to, "https://") and !std.mem.startsWith(u8, to, "http://")) return error.RelativeRedirect;
+        try validateRedirect(url, to);
         return a.dupe(u8, to);
     }
     if (response.head.status != .ok) return error.HubStatus;
@@ -344,4 +352,14 @@ test "adjacent pieces join into runs up to the limit, and a gap starts a new run
     try std.testing.expectEqual(Run{ .file = 3, .first = 100, .end = 120, .units = .{ 7, 9 } }, out.items[0]);
     try std.testing.expectEqual(Run{ .file = 3, .first = 120, .end = 130, .units = .{ 9, 10 } }, out.items[1]);
     try std.testing.expectEqual(Run{ .file = 3, .first = 140, .end = 160, .units = .{ 10, 12 } }, out.items[2]);
+}
+
+test "security: redirect validation rejects https to http downgrades and relative locations" {
+    try std.testing.expectError(error.InsecureRedirect, validateRedirect("https://hub.example/a", "http://cdn.example/a"));
+    try std.testing.expectError(error.InsecureRedirect, validateRedirect("HTTPS://hub.example/a", "HTTP://cdn.example/a"));
+    try std.testing.expectError(error.RelativeRedirect, validateRedirect("https://hub.example/a", "/cdn/a"));
+    try std.testing.expectError(error.RelativeRedirect, validateRedirect("https://hub.example/a", "ftp://cdn.example/a"));
+    try validateRedirect("https://hub.example/a", "https://cdn.example/a");
+    try validateRedirect("http://127.0.0.1:8080/a", "http://127.0.0.1:8080/b");
+    try validateRedirect("http://127.0.0.1:8080/a", "https://cdn.example/b");
 }
