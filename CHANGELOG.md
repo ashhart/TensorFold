@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- perf(cuda_dense): skip vision encoding for images covered by restored KV prefix (#11137). Thanks to @mscnio.
+
 - server(recipient_reply): unwrap doubled tool names and parse inline ATEM blocks in answer messages (#11109). Thanks to @davidkinnes.
 
 - Vulkan Day-0 engine: fail closed with `error.UnsupportedDay0Model` on missing GDN states, pipelines, linear slots, or unmapped argmax pointers in `engines/vulkan_tf/src/day0_forward.zig`, with host regression tests.
