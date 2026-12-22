@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- exl3(metal): bucket routed experts only for mul1 (#11305). Thanks to @spavlenko.
+
 - perf(hip): interleave DeltaNet prompt panels across LDS banks (#7883). Thanks to @AbrahamCete.
 
 - **mlx_tf NaN router index safety (#11372):** ensure an all-NaN router row resolves to valid in-range expert indices instead of `4294967295` (fixes #11371). Thanks to @joshuaswarren.
