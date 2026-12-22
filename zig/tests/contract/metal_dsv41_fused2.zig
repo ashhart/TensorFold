@@ -200,7 +200,16 @@ pub const Proj = struct {
         const k: u32 = @intCast(p.shape.k);
         const rows: u32 = @intCast(n);
         switch (p.fam) {
-            .actq, .actq4 => try fu.actq(p.pipes, e, at(p.in_g, r0 * p.shape.k * 2), at(p.out[0], r0 * p.shape.k * 2), .{
+            .actq => {
+                const x = at(p.in_g, r0 * p.shape.k * 2);
+                const y = at(p.out[0], r0 * p.shape.k * 2);
+                e.setPipeline(p.pipes.actq);
+                e.setBuffer(x.buf, x.off, 0);
+                e.setBuffer(y.buf, y.off, 1);
+                e.setValue([7]u32{ k, 1, rows, k, 0, k, 0 }, 2);
+                e.dispatchThreads(mtl.Size.of(k, 1, rows), mtl.Size.of(@min(k, 256), 1, 1));
+            },
+            .actq4 => try fu.actq(p.pipes, e, at(p.in_g, r0 * p.shape.k * 2), at(p.out[0], r0 * p.shape.k * 2), .{
                 .k = k,
                 .nb = 1,
                 .na = rows,
