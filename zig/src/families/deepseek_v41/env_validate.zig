@@ -27,6 +27,10 @@ pub fn refusal(a: std.mem.Allocator, env: anytype) !?[]const u8 {
     return null;
 }
 
+pub fn nonBosGuard() !bool {
+    return @import("non_bos_guard.zig").parse(environment.rawText("TF_DS_NON_BOS_GUARD"));
+}
+
 pub fn startup() !void {
     try check(environment.Process{});
 }
