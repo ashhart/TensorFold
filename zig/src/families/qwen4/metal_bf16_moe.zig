@@ -34,7 +34,7 @@ fn layerPrefix(buf: *[320]u8, r: *const reader_mod.Reader, layer: usize) ![]cons
 }
 
 pub fn matches(r: *const reader_mod.Reader, c: *const cfg.Config) bool {
-    if (c.experts == 0 or c.layers == 0 or c.quant.mode == .exl3) return false;
+    if (c.experts == 0 or c.layers == 0 or c.quant.mode == .exl3 or c.quant.mode == .fitq2) return false;
     var b: [320]u8 = undefined;
     const pre = layerPrefix(&b, r, 0) catch return false;
     return expertLayout(pre, r.header) != null;

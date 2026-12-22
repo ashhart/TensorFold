@@ -79,6 +79,7 @@ fn enabled(g: anytype) bool {
 
 pub fn projectPair(g: anytype, w0: anytype, w1: anytype, x: anytype, y0: anytype, y1: anytype) !bool {
     if (!enabled(g)) return false;
+    if (w0.isFitq() or w1.isFitq()) return false;
     if (w0.exl3_halves != 0 or w1.exl3_halves != 0) return false;
     const fast = if (g.bf16) |*f| f else return false;
     const Bf16 = Bf16Mod.Kernels(@TypeOf(g.*).Metal);
@@ -103,7 +104,7 @@ pub fn projectPacked(g: anytype, matrices: anytype, x: anytype, out: anytype) !b
     if (x.rows == 0 or x.rows > G.projection_rows) return false;
     var total_n: usize = 0;
     for (matrices) |m| {
-        if (m.exl3_halves != 0 or !Bf16.canHandle(m.params, x.offset) or m.params.k != @as(c_int, @intCast(x.width))) return false;
+        if (m.exl3_halves != 0 or m.isFitq() or !Bf16.canHandle(m.params, x.offset) or m.params.k != @as(c_int, @intCast(x.width))) return false;
         total_n += @intCast(m.params.n);
     }
     if (out.rows != x.rows or out.width != total_n) return error.Qwen4ProjectionShape;
@@ -154,7 +155,7 @@ pub fn hcFused(g: anytype, hc: anytype, h: anytype, normed: anytype, low: anytyp
     const Bf16 = Bf16Mod.Kernels(G.Metal);
     if (!hc.norm.prepared or h.rows == 0 or h.rows > G.projection_rows) return false;
     if ((h.offset & 7) != 0 or (normed.offset & 15) != 0 or (low.offset & 15) != 0 or (g.c.hidden & 3) != 0) return false;
-    if (hc.down.exl3_halves != 0 or hc.up.exl3_halves != 0) return false;
+    if (hc.down.exl3_halves != 0 or hc.up.exl3_halves != 0 or hc.down.isFitq() or hc.up.isFitq()) return false;
     var down_p = hc.down.params;
     down_p.rows = @intCast(h.rows);
     var up_p = hc.up.params;
@@ -163,7 +164,7 @@ pub fn hcFused(g: anytype, hc: anytype, h: anytype, normed: anytype, low: anytyp
     var inj_p: core.weight_only.Params = undefined;
     if (inject_out != null) {
         const iw = hc.inject orelse return error.Qwen4InjectionMissing;
-        if (iw.exl3_halves != 0) return false;
+        if (iw.exl3_halves != 0 or iw.isFitq()) return false;
         inj_p = iw.params;
         inj_p.rows = @intCast(h.rows);
         if (!Bf16.canHandle(inj_p, normed.offset)) return false;
@@ -253,7 +254,7 @@ pub fn hcFusedPreNormed(g: anytype, hc: anytype, rows: usize, low: anytype, mixe
     const Bf16 = Bf16Mod.Kernels(G.Metal);
     const pn = g.pre_normed orelse return false;
     if (rows == 0 or rows > g.pre_normed_rows or rows > G.projection_rows or (low.offset & 15) != 0 or (g.c.hidden & 3) != 0) return false;
-    if (hc.down.exl3_halves != 0 or hc.up.exl3_halves != 0) return false;
+    if (hc.down.exl3_halves != 0 or hc.up.exl3_halves != 0 or hc.down.isFitq() or hc.up.isFitq()) return false;
     var down_p = hc.down.params;
     down_p.rows = @intCast(rows);
     var up_p = hc.up.params;
@@ -262,7 +263,7 @@ pub fn hcFusedPreNormed(g: anytype, hc: anytype, rows: usize, low: anytype, mixe
     var inj_p: core.weight_only.Params = undefined;
     if (inject_out != null) {
         const iw = hc.inject orelse return error.Qwen4InjectionMissing;
-        if (iw.exl3_halves != 0) return false;
+        if (iw.exl3_halves != 0 or iw.isFitq()) return false;
         inj_p = iw.params;
         inj_p.rows = @intCast(rows);
         if (!Bf16.canHandle(inj_p, 0)) return false;
@@ -296,6 +297,7 @@ pub fn routedFused(
 ) !bool {
     if (!enabled(g)) return false;
     const G = @TypeOf(g.*);
+    if (comptime @hasField(G, "fitq2") and @TypeOf(g.fitq2) != ?void) if (g.fitq2 != null) return false;
     if (comptime !@hasDecl(core, "exl3_projection")) return false;
     const exw = if (g.exl3) |*v| v else return false;
     if (comptime !@hasField(@TypeOf(exw.*), "nax_moe")) return false;
@@ -376,6 +378,7 @@ pub fn routedFused(
     const Bf16 = Bf16Mod.Kernels(G.Metal);
     if (layer >= ex.layers.items.len or x.rows == 0 or x.rows > ex.max_rows or x.rows > G.projection_rows) return false;
     if (router_w.exl3_halves != 0 or shared_router_w.exl3_halves != 0 or dense.gate.exl3_halves != 0 or dense.up.exl3_halves != 0 or dense.down.exl3_halves != 0) return false;
+    if (router_w.isFitq() or shared_router_w.isFitq() or dense.gate.isFitq() or dense.up.isFitq() or dense.down.isFitq()) return false;
     var rp = router_w.params;
     var srp = shared_router_w.params;
     var gp = dense.gate.params;

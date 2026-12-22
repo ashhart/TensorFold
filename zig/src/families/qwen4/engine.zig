@@ -59,7 +59,8 @@ pub fn Engine(comptime G: type) type {
         pub fn open(a: std.mem.Allocator, io: std.Io, dir: []const u8, b: *B, o: admission.Options, p: *cfg.Problem, loader: anytype) !*Self {
             // A supplied backend may not transfer pending work into a new engine's cold teardown path.
             try b.drain();
-            const fitq_marked = G.kind == .cuda and try @import("cuda_fitq_reader.zig").marked(io, dir);
+            const fitq_marked = (G.kind == .cuda and try @import("cuda_fitq_reader.zig").marked(io, dir)) or
+                (G.kind == .metal and try @import("core").checkpoint.fitq_model.format.v2.isDir(io, dir));
             const e = try a.create(Self);
             e.* = .{ .a = a, .backend = b, .o = o };
             errdefer {
@@ -144,8 +145,8 @@ pub fn Engine(comptime G: type) type {
             defer if (units) |*s| s.deinit();
             if (units) |s| e.expert_identity = s.identity;
             if (o.variant != null and !exlr8) return p.reject("--variant requires a Qwen4 EXLR8 release folder");
-            const use_safetensors_moe = !use_exl3 and packed_expert_bytes == null and units == null and (if (@hasDecl(G, "usesSafetensorsMoe")) G.usesSafetensorsMoe(&e.reader, &e.c) else false);
-            const use_bf16_moe = !use_exl3 and packed_expert_bytes == null and units == null and !use_safetensors_moe and (if (@hasDecl(G, "usesBf16Moe")) G.usesBf16Moe(&e.reader, &e.c) else false);
+            const use_safetensors_moe = !use_fitq and !use_exl3 and packed_expert_bytes == null and units == null and (if (@hasDecl(G, "usesSafetensorsMoe")) G.usesSafetensorsMoe(&e.reader, &e.c) else false);
+            const use_bf16_moe = !use_fitq and !use_exl3 and packed_expert_bytes == null and units == null and !use_safetensors_moe and (if (@hasDecl(G, "usesBf16Moe")) G.usesBf16Moe(&e.reader, &e.c) else false);
             const effective_cache_bytes: u64 = if (!use_fitq and use_exl3) try @import("metal_exl3_lru.zig").resolveCacheBytes(&e.c, G.kind, bytes, o, placement.embedding, p) else 0;
             const expert_bytes = if (use_fitq and @hasDecl(G, "fitqBytes")) try G.fitqBytes(b, a, &e.reader, &e.c, try admission.maxBatchRows(o), p) else if (use_exl3) blk: {
                 const max_rows = try admission.maxBatchRows(o);

@@ -29,6 +29,7 @@ pub const family = struct {
     pub const metal_tfq6_plan = @import("src/families/qwen4/metal_tfq6_plan.zig");
     pub const metal_tfq6_layout = @import("src/families/qwen4/metal_tfq6_layout.zig");
     pub const metal_exl3 = @import("src/families/qwen4/metal_exl3.zig");
+    pub const metal_fitq2 = @import("src/families/qwen4/metal_fitq2.zig");
     pub const metal_exl3_nax = @import("src/families/qwen4/metal_exl3_nax.zig");
     pub const metal_bf16 = @import("src/families/qwen4/metal_bf16.zig");
     pub const metal_q8 = @import("src/families/qwen4/metal_q8.zig");
