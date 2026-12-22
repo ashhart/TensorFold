@@ -20,6 +20,7 @@ pub const Job = struct {
     /// the family's proposer (LaneHost.proposers), in place of `proposer`
     custom: ?lanes.proposer.Proposer = null,
     patterns: ?*lanes.proposer.Pair = null,
+    tail_patterns: lanes.tail_pattern.Wrapper = undefined,
     delivered: usize = 0,
     started: bool = false,
     prefill_sent: bool = false, // a lone driver's prefilled event went out

@@ -187,6 +187,7 @@ fn checkKept(row_off: u32, tree: bool) !void {
     engine.host_pos = &host_pos;
     engine.sc.positions = @intFromPtr(&positions);
     engine.sc.kv_layers = 0;
+    engine.sc.kv_layers = 0;
     engine.tree_ops = .{ .rope_kv_write_tree = undefined, .kv_compact_path = Recorder.function(&d, 5) };
     var mg: backend.MuseGlimmer = .{
         .gpa = t.allocator,
