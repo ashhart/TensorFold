@@ -110,11 +110,37 @@ pub const Moe = struct {
         return n;
     }
 
+    pub fn empty() Moe {
+        return .{
+            .shortcut_norm = .{ .ptr = 0 },
+            .gate_down_fused = undefined,
+            .gate = undefined,
+            .router_biases = .{ .ptr = 0 },
+            .down_proj = undefined,
+            .expert_norm = .{ .ptr = 0 },
+            .up_proj = undefined,
+            .shared_w1 = undefined,
+            .shared_w2 = undefined,
+        };
+    }
+
     pub fn freeExperts(m: *Moe) void {
-        if (m.table) |*t| t.free();
-        if (m.experts_hi) |*b| b.free();
-        if (m.experts_lo) |*b| b.free();
-        if (m.exl3_moe) |*em| em.slab.free();
+        if (m.table) |*t| {
+            t.free();
+            m.table = null;
+        }
+        if (m.experts_hi) |*b| {
+            b.free();
+            m.experts_hi = null;
+        }
+        if (m.experts_lo) |*b| {
+            b.free();
+            m.experts_lo = null;
+        }
+        if (m.exl3_moe) |*em| {
+            em.slab.free();
+            m.exl3_moe = null;
+        }
     }
 };
 

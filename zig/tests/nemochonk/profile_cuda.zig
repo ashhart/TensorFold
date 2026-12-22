@@ -183,8 +183,12 @@ pub fn runComponentProfile(
                 try k.gateDown(stream, sc.ref("x_shortcut"), m.gate_down_fused, sc.ref("rlogits"), sc.ref("lat_in"), sc.ref("lbf11_tmp_b"), .{ .K = H, .N_gate = c.experts, .N_down = c.latent, .rows = rows });
                 try k.routeTopk(stream, sc.ref("rlogits"), m.router_biases, sc.ref("tids"), sc.ref("tw"), rows, .{ .experts = c.experts, .topk = c.topk, .routed_scale = c.routed_scale });
                 try k.dense(stream, sc.ref("lat_norm"), m.up_proj, sc.ref("f_out"), false, .{ .K = c.latent, .N = H, .rows = rows, .x_stride = c.latent, .y_stride = H });
-                try k.dense(stream, sc.ref("x_ffn"), m.shared_w1, sc.ref("sh_act"), false, .{ .K = H, .N = c.moe_inter, .rows = rows, .x_stride = H, .y_stride = c.moe_inter, .clamp_scale = c.clamp_scale });
-                try k.dense(stream, sc.ref("sh_act"), m.shared_w2, sc.ref("s_out"), false, .{ .K = c.moe_inter, .N = H, .rows = rows, .x_stride = c.moe_inter, .y_stride = H });
+                if (m.shared_w1 == .exl3 and m.shared_w2 == .exl3) {
+                    try nc.kernels_exl3.Ops.denseFfn(k, stream, sc.ref("x_ffn"), m.shared_w1.exl3, m.shared_w2.exl3, sc.ref("s_out"), sc.exl3Refs(), sc.ref("sh_act"), rows, c.clamp_scale);
+                } else {
+                    try k.dense(stream, sc.ref("x_ffn"), m.shared_w1, sc.ref("sh_act"), false, .{ .K = H, .N = c.moe_inter, .rows = rows, .x_stride = H, .y_stride = c.moe_inter, .clamp_scale = c.clamp_scale });
+                    try k.dense(stream, sc.ref("sh_act"), m.shared_w2, sc.ref("s_out"), false, .{ .K = c.moe_inter, .N = H, .rows = rows, .x_stride = c.moe_inter, .y_stride = H });
+                }
             };
         }
         try stream.synchronize();
@@ -194,7 +198,12 @@ pub fn runComponentProfile(
         for (0..iters) |_| {
             for (model.blocks) |*blk| if (blk.ffn == .moe) {
                 const m = &blk.ffn.moe;
-                const tbl = nc.kernels.Ref.fromBuf(m.table);
+                if (m.exl3_moe) |*em| {
+                    try nc.kernels_exl3.Ops.routedMoeLocal(k, stream, sc.ref("lat_in"), sc.ref("tids"), sc.ref("tw"), em, sc.exl3MoeRefs(), rows, c.latent, c.experts, c.topk, c.clamp_scale);
+                    try nc.kernels_exl3.Ops.rmsNormF32ToBf16(k.exl3Funcs().?, stream, sc.ref("lat_sum"), m.expert_norm, sc.ref("lat_norm"), rows, c.latent, 0, c.latent, c.norm_eps);
+                    continue;
+                }
+                const tbl = nc.kernels.Ref.fromBuf(m.table.?);
                 const up_a = nc.kernels.XpArgs{ .K = c.latent, .N = c.moe_inter, .topk = c.topk, .rows = rows, .clamp_scale = c.clamp_scale };
                 const dn_a = nc.kernels.XpArgs{ .K = c.moe_inter, .N = c.latent, .topk = c.topk, .rows = rows, .clamp_scale = 0.0 };
                 if (rows == 1) {
@@ -327,8 +336,12 @@ pub fn runComponentProfile(
             try k.gateDown(stream, sc.ref("x_shortcut"), m.gate_down_fused, sc.ref("rlogits"), sc.ref("lat_in"), sc.ref("lbf11_tmp_b"), .{ .K = H, .N_gate = c.experts, .N_down = c.latent, .rows = pf_rows });
             try k.routeTopk(stream, sc.ref("rlogits"), m.router_biases, sc.ref("tids"), sc.ref("tw"), pf_rows, .{ .experts = c.experts, .topk = c.topk, .routed_scale = c.routed_scale });
             try k.denseMat(stream, sc.ref("lat_norm"), m.up_proj, sc.ref("f_out"), sc.ref("lbf11_tmp_b"), false, .{ .K = c.latent, .N = H, .rows = pf_rows, .x_stride = c.latent, .y_stride = H });
-            try k.denseMat(stream, sc.ref("x_ffn"), m.shared_w1, sc.ref("sh_act"), sc.ref("lbf11_tmp_a"), false, .{ .K = H, .N = c.moe_inter, .rows = pf_rows, .x_stride = H, .y_stride = c.moe_inter, .clamp_scale = c.clamp_scale });
-            try k.denseMat(stream, sc.ref("sh_act"), m.shared_w2, sc.ref("s_out"), sc.ref("lbf11_tmp_a"), false, .{ .K = c.moe_inter, .N = H, .rows = pf_rows, .x_stride = c.moe_inter, .y_stride = H });
+            if (m.shared_w1 == .exl3 and m.shared_w2 == .exl3) {
+                try nc.kernels_exl3.Ops.denseFfn(k, stream, sc.ref("x_ffn"), m.shared_w1.exl3, m.shared_w2.exl3, sc.ref("s_out"), sc.exl3Refs(), sc.ref("sh_act"), pf_rows, c.clamp_scale);
+            } else {
+                try k.denseMat(stream, sc.ref("x_ffn"), m.shared_w1, sc.ref("sh_act"), sc.ref("lbf11_tmp_a"), false, .{ .K = H, .N = c.moe_inter, .rows = pf_rows, .x_stride = H, .y_stride = c.moe_inter, .clamp_scale = c.clamp_scale });
+                try k.denseMat(stream, sc.ref("sh_act"), m.shared_w2, sc.ref("s_out"), sc.ref("lbf11_tmp_a"), false, .{ .K = c.moe_inter, .N = H, .rows = pf_rows, .x_stride = c.moe_inter, .y_stride = H });
+            }
         };
         try stream.synchronize();
         const pf_moe_dn = @as(f64, @floatFromInt(nowNs(io) - t0)) / 1e6;
@@ -336,7 +349,12 @@ pub fn runComponentProfile(
         t0 = nowNs(io);
         for (model.blocks) |*blk| if (blk.ffn == .moe) {
             const m = &blk.ffn.moe;
-            const tbl = nc.kernels.Ref.fromBuf(m.table);
+            if (m.exl3_moe) |*em| {
+                try nc.kernels_exl3.Ops.routedMoeLocal(k, stream, sc.ref("lat_in"), sc.ref("tids"), sc.ref("tw"), em, sc.exl3MoeRefs(), pf_rows, c.latent, c.experts, c.topk, c.clamp_scale);
+                try nc.kernels_exl3.Ops.rmsNormF32ToBf16(k.exl3Funcs().?, stream, sc.ref("lat_sum"), m.expert_norm, sc.ref("lat_norm"), pf_rows, c.latent, 0, c.latent, c.norm_eps);
+                continue;
+            }
+            const tbl = nc.kernels.Ref.fromBuf(m.table.?);
             const pairs: u32 = pf_rows * c.topk;
             const up_a = nc.kernels.XpArgs{ .K = c.latent, .N = c.moe_inter, .topk = c.topk, .rows = pf_rows, .clamp_scale = c.clamp_scale };
             const dn_a = nc.kernels.XpArgs{ .K = c.moe_inter, .N = c.latent, .topk = c.topk, .rows = pf_rows, .clamp_scale = 0.0 };

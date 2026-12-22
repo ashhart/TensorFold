@@ -5,6 +5,7 @@ pub const kernels = @import("kernels.zig");
 pub const kernels_exl3 = @import("kernels_exl3.zig");
 pub const shards = @import("shards.zig");
 pub const weight_types = @import("weight_types.zig");
+pub const weights_exl3 = @import("weights_exl3.zig");
 pub const weights = @import("weights.zig");
 pub const state = @import("state.zig");
 pub const round = @import("round.zig");

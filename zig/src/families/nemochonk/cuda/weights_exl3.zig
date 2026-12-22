@@ -22,6 +22,82 @@ fn align256(n: usize) usize {
     return (n + 255) & ~@as(usize, 255);
 }
 
+fn checkedAlign256(n: usize) !usize {
+    const bumped = try std.math.add(usize, n, 255);
+    return bumped & ~@as(usize, 255);
+}
+
+pub const ValidActiveI = struct {
+    active: u32,
+    padded: u32,
+};
+
+// Validate a signed little-endian I32 active_i entry and its 128-wide padded expert width against moe_inter.
+pub fn validateActiveI(raw_le_bytes: *const [4]u8, moe_inter: u32) !ValidActiveI {
+    if (moe_inter < 128 or moe_inter % 128 != 0) return error.InvalidExl3ActiveInter;
+    const signed = std.mem.readInt(i32, raw_le_bytes, .little);
+    if (signed < 0) return error.InvalidExl3ActiveInter;
+    const act: u32 = @intCast(signed);
+    if (act > moe_inter) return error.InvalidExl3ActiveInter;
+    const rounded = try std.math.add(u32, act, 127);
+    const pad: u32 = @max(@as(u32, 128), (rounded / 128) * 128);
+    if (pad > moe_inter) return error.InvalidExl3ActiveInter;
+    return .{ .active = act, .padded = pad };
+}
+
+// Compute checked aligned byte size for one pruned EXL3 expert inside the device slab.
+pub fn checkedExpertSlabBytes(latent: u32, padded: u32, tile_b: usize) !usize {
+    if (latent < 128 or latent % 128 != 0 or padded < 128 or padded % 128 != 0 or tile_b == 0) {
+        return error.InvalidExl3ActiveInter;
+    }
+    const l_tiles: usize = latent / 16;
+    const p_tiles: usize = padded / 16;
+    const tr_tiles = try std.math.mul(usize, l_tiles, p_tiles);
+    const tr_b = try std.math.mul(usize, tr_tiles, tile_b);
+    const tr_aligned = try checkedAlign256(tr_b);
+    const pad_vec = try checkedAlign256(try std.math.mul(usize, padded, 2));
+    const lat_vec = try checkedAlign256(try std.math.mul(usize, latent, 2));
+    var total: usize = 0;
+    total = try std.math.add(usize, total, tr_aligned);
+    total = try std.math.add(usize, total, tr_aligned);
+    total = try std.math.add(usize, total, pad_vec);
+    total = try std.math.add(usize, total, pad_vec);
+    total = try std.math.add(usize, total, lat_vec);
+    return total;
+}
+
+// Reject mixed EXL3 / non-EXL3 FFN pairs (W1/W2 or shared_experts W1/W2) cleanly at load time.
+pub fn validateFfnPair(w1_exl3: bool, w2_exl3: bool) !void {
+    if (w1_exl3 != w2_exl3) return error.MixedExl3FfnPair;
+}
+
+// Verify every stem in a fused EXL3 projection group has an identical FP16 `.suh` input transform.
+pub fn loadValidatedSharedSuh(shards: *const Shards, stems: []const []const u8, K: u32, out_suh: []u8, tmp_suh: []u8) !void {
+    if (stems.len == 0 or out_suh.len != @as(usize, K) * 2 or tmp_suh.len != out_suh.len) return error.TensorShape;
+    var b: [192]u8 = undefined;
+    const su0 = try shards.get(try fmt(&b, "{s}.suh", .{stems[0]}), .f16, &.{K});
+    try shards.readRangeSingle(su0.shard, su0.offset, out_suh);
+    for (stems[1..]) |stem| {
+        const su = try shards.get(try fmt(&b, "{s}.suh", .{stem}), .f16, &.{K});
+        try shards.readRangeSingle(su.shard, su.offset, tmp_suh);
+        if (!std.mem.eql(u8, out_suh, tmp_suh)) return error.Exl3TransformMismatch;
+    }
+}
+
+// Verify every local routed expert [e_lo, e_lo + e_count) shares an identical FP16 `w1.suh` input transform.
+pub fn loadValidatedExpertSuh(shards: *const Shards, prefix: []const u8, e_lo: u32, e_count: u32, latent: u32, out_suh: []u8, tmp_suh: []u8) !void {
+    if (e_count == 0 or out_suh.len != @as(usize, latent) * 2 or tmp_suh.len != out_suh.len) return error.TensorShape;
+    var b: [192]u8 = undefined;
+    const su0 = try shards.get(try fmt(&b, "{s}.experts.{d}.w1.suh", .{ prefix, e_lo }), .f16, &.{latent});
+    try shards.readRangeSingle(su0.shard, su0.offset, out_suh);
+    for (1..e_count) |li| {
+        const ei = e_lo + @as(u32, @intCast(li));
+        const su = try shards.get(try fmt(&b, "{s}.experts.{d}.w1.suh", .{ prefix, ei }), .f16, &.{latent});
+        try shards.readRangeSingle(su.shard, su.offset, tmp_suh);
+        if (!std.mem.eql(u8, out_suh, tmp_suh)) return error.Exl3TransformMismatch;
+    }
+}
+
 fn uploadBytes(d: *const Driver, stream: Stream, dst_ptr: u64, src: []const u8, h_stage: HostBuffer) !void {
     const cap = h_stage.bytes.len;
     var done: usize = 0;
@@ -133,7 +209,14 @@ pub fn tryLoadFusedDenseSlices(
 ) !?ktypes.Exl3DenseWeight {
     var b: [192]u8 = undefined;
     const tr0_name = try fmt(&b, "{s}.trellis", .{stems[0]});
-    const tr0 = (try shards.getOptional(tr0_name, .i16, &.{})) orelse return null;
+    const tr0 = (try shards.getOptional(tr0_name, .i16, &.{})) orelse {
+        for (stems[1..]) |stem| {
+            if ((try shards.getOptional(try fmt(&b, "{s}.trellis", .{stem}), .i16, &.{})) != null) {
+                return error.MixedExl3FusedGroup;
+            }
+        }
+        return null;
+    };
     if (tr0.rank != 3 or tr0.shape[0] != K / 16 or tr0.shape[1] != full_ns[0] / 16) return error.TensorShape;
     const tile_i16: u32 = tr0.shape[2];
     const bits: u8 = switch (tile_i16) {
@@ -142,7 +225,11 @@ pub fn tryLoadFusedDenseSlices(
         else => return error.TensorShape,
     };
     const tile_b: usize = @as(usize, tile_i16) * 2;
-    const su0 = try shards.get(try fmt(&b, "{s}.suh", .{stems[0]}), .f16, &.{K});
+    const host_su = try gpa.alloc(u8, @as(usize, K) * 2);
+    defer gpa.free(host_su);
+    const tmp_su = try gpa.alloc(u8, @as(usize, K) * 2);
+    defer gpa.free(tmp_su);
+    try loadValidatedSharedSuh(shards, stems, K, host_su, tmp_su);
 
     var sum_n: u32 = 0;
     for (n_lens) |n| {
@@ -183,10 +270,6 @@ pub fn tryLoadFusedDenseSlices(
         n_cur += n_len;
     }
 
-    const host_su = try gpa.alloc(u8, @as(usize, K) * 2);
-    defer gpa.free(host_su);
-    try shards.readRangeSingle(su0.shard, su0.offset, host_su);
-
     const tr_sl = try owned.allocSlice(cat_tr.len);
     const su_sl = try owned.allocSlice(host_su.len);
     const sv_sl = try owned.allocSlice(cat_sv.len);
@@ -222,11 +305,16 @@ pub fn tryLoadMoeEp(
     var b: [192]u8 = undefined;
     const E: u32 = c.experts;
     const L: usize = c.latent;
+    if (world == 0 or rank >= world or E == 0) return error.TensorShape;
     const act_loc = (try shards.getOptional(try fmt(&b, "{s}.experts.active_i", .{prefix}), .i32, &.{E})) orelse return null;
+    if (c.latent < 128 or c.latent % 128 != 0 or c.moe_inter < 128 or c.moe_inter % 128 != 0) {
+        return error.InvalidExl3ActiveInter;
+    }
 
     const e_per = E / world;
     const e_lo: u32 = rank * e_per;
     const e_count: u32 = if (rank + 1 == world) (E - e_lo) else e_per;
+    if (e_count == 0) return error.TensorShape;
 
     const act_raw = try gpa.alloc(u8, @as(usize, E) * 4);
     defer gpa.free(act_raw);
@@ -237,11 +325,10 @@ pub fn tryLoadMoeEp(
     const padded_arr = try gpa.alloc(u32, e_count);
     defer gpa.free(padded_arr);
 
-    const e0_act = std.mem.readInt(u32, act_raw[@as(usize, e_lo) * 4 ..][0..4], .little);
-    const e0_pad: u32 = @max(@as(u32, 128), ((e0_act + 127) / 128) * 128);
+    const e0_v = try validateActiveI(act_raw[@as(usize, e_lo) * 4 ..][0..4], c.moe_inter);
     const probe_name = try fmt(&b, "{s}.experts.{d}.w1.trellis", .{ prefix, e_lo });
     const probe_loc = (try shards.getOptional(probe_name, .i16, &.{})) orelse return null;
-    if (probe_loc.rank != 3 or probe_loc.shape[0] != c.latent / 16 or probe_loc.shape[1] != e0_pad / 16) return error.TensorShape;
+    if (probe_loc.rank != 3 or probe_loc.shape[0] != c.latent / 16 or probe_loc.shape[1] != e0_v.padded / 16) return error.TensorShape;
     const tile_i16: u32 = probe_loc.shape[2];
     const bits: u8 = switch (tile_i16) {
         64 => 4,
@@ -255,24 +342,23 @@ pub fn tryLoadMoeEp(
     var slab_bytes: usize = 0;
     for (0..e_count) |li| {
         const ei = e_lo + @as(u32, @intCast(li));
-        const act = std.mem.readInt(u32, act_raw[@as(usize, ei) * 4 ..][0..4], .little);
-        const pad: u32 = @max(@as(u32, 128), ((act + 127) / 128) * 128);
-        active_arr[li] = act;
-        padded_arr[li] = pad;
-        if (pad > max_padded) max_padded = pad;
-        const w1_tr_b = (L / 16) * (@as(usize, pad) / 16) * tile_b;
-        const w2_tr_b = (@as(usize, pad) / 16) * (L / 16) * tile_b;
-        slab_bytes += align256(w1_tr_b) + align256(w2_tr_b) + align256(@as(usize, pad) * 2) + align256(@as(usize, pad) * 2) + align256(L * 2);
+        const v = try validateActiveI(act_raw[@as(usize, ei) * 4 ..][0..4], c.moe_inter);
+        active_arr[li] = v.active;
+        padded_arr[li] = v.padded;
+        if (v.padded > max_padded) max_padded = v.padded;
+        const expert_bytes = try checkedExpertSlabBytes(c.latent, v.padded, tile_b);
+        slab_bytes = try std.math.add(usize, slab_bytes, expert_bytes);
     }
 
-    const w1_su0 = try shards.get(try fmt(&b, "{s}.experts.0.w1.suh", .{prefix}), .f16, &.{c.latent});
     const host_su = try gpa.alloc(u8, L * 2);
     defer gpa.free(host_su);
-    try shards.readRangeSingle(w1_su0.shard, w1_su0.offset, host_su);
+    const tmp_su = try gpa.alloc(u8, L * 2);
+    defer gpa.free(tmp_su);
+    try loadValidatedExpertSuh(shards, prefix, e_lo, e_count, c.latent, host_su, tmp_su);
     const su_sl = try owned.allocSlice(host_su.len);
     try uploadBytes(d, stream, su_sl.ptr, host_su, h_stage);
 
-    var slab = try DeviceBuffer.alloc(d, align256(slab_bytes));
+    var slab = try DeviceBuffer.alloc(d, try checkedAlign256(slab_bytes));
     errdefer slab.free();
 
     const descs = try gpa.alloc(ktypes.Exl3ExpertDesc, e_count);
@@ -430,7 +516,8 @@ pub fn tryLoadDenseFfn(gpa: std.mem.Allocator, d: *const Driver, stream: Stream,
     const di = c.dense_inter;
     const w1 = try tryLoadDenseSlice(gpa, d, stream, shards, owned, h_stage, try fmt(&b0, "layers.{d}.ffn.ffn.w1", .{fs}), di, H, 0, di, 0, H);
     const w2 = try tryLoadDenseSlice(gpa, d, stream, shards, owned, h_stage, try fmt(&b1, "layers.{d}.ffn.ffn.w2", .{fs}), H, di, 0, H, 0, di);
-    if (w1 != null or w2 != null) has_exl3.* = true;
+    try validateFfnPair(w1 != null, w2 != null);
+    if (w1 != null) has_exl3.* = true;
     return .{ .a = w1, .b = w2 };
 }
 
@@ -441,7 +528,8 @@ pub fn tryLoadMoe(gpa: std.mem.Allocator, d: *const Driver, stream: Stream, c: *
     const I = c.moe_inter;
     const sw1 = try tryLoadDenseSlice(gpa, d, stream, shards, owned, h_stage, try fmt(&b0, "{s}.shared_experts.w1", .{prefix}), I, H, 0, I, 0, H);
     const sw2 = try tryLoadDenseSlice(gpa, d, stream, shards, owned, h_stage, try fmt(&b1, "{s}.shared_experts.w2", .{prefix}), H, I, 0, H, 0, I);
+    try validateFfnPair(sw1 != null, sw2 != null);
     const moe = try tryLoadMoeEp(gpa, d, stream, c, prefix, shards, owned, h_stage, 0, 1);
-    if (sw1 != null or sw2 != null or moe != null) has_exl3.* = true;
+    if (sw1 != null or moe != null) has_exl3.* = true;
     return .{ .sw1 = sw1, .sw2 = sw2, .moe = moe };
 }

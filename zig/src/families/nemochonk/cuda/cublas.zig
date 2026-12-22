@@ -53,6 +53,7 @@ pub const Cublas = struct {
     streams: [2]cuda.abi.Stream = .{ null, null },
     fn_destroy: FnDestroy,
     fn_set_stream: FnSetStream,
+    fn_set_atomics: ?FnSetAtomicsMode = null,
     fn_gemm_ex: FnGemmEx,
 
     pub fn open() ?Cublas {
@@ -97,18 +98,23 @@ pub const Cublas = struct {
             _ = c.dlclose(so);
             return null;
         }
-        if (c.dlsym(so, "cublasSetAtomicsMode")) |sym| {
-            const fn_atomics: FnSetAtomicsMode = @ptrCast(@alignCast(sym));
-            _ = fn_atomics(h0.?, CUBLAS_ATOMICS_NOT_ALLOWED);
-            _ = fn_atomics(h1.?, CUBLAS_ATOMICS_NOT_ALLOWED);
-        }
+        const fn_atomics: ?FnSetAtomicsMode = if (c.dlsym(so, "cublasSetAtomicsMode")) |sym| @ptrCast(@alignCast(sym)) else null;
         return .{
             .lib = so,
             .handles = .{ h0.?, h1.? },
             .fn_destroy = fn_destroy,
             .fn_set_stream = fn_set_stream,
+            .fn_set_atomics = fn_atomics,
             .fn_gemm_ex = fn_gemm_ex,
         };
+    }
+
+    // Opt-in deterministic atomics mode for EXL3 FP16 cuBLAS prefill without altering BF16/MXFP4 startup.
+    pub fn disableAtomics(cb: *Cublas) void {
+        if (cb.fn_set_atomics) |fn_atomics| {
+            _ = fn_atomics(cb.handles[0], CUBLAS_ATOMICS_NOT_ALLOWED);
+            _ = fn_atomics(cb.handles[1], CUBLAS_ATOMICS_NOT_ALLOWED);
+        }
     }
 
     pub fn close(cb: *Cublas) void {
@@ -186,35 +192,6 @@ pub const Cublas = struct {
             &beta,
             @ptrFromInt(y_ptr),
             CUDA_R_32F,
-            @intCast(N),
-            CUBLAS_COMPUTE_32F,
-            CUBLAS_GEMM_DEFAULT_TENSOR_OP,
-        );
-        return rc == 0;
-    }
-
-    // Row-major FP16 Y[rows, N] = FP16 X[rows, K] @ FP16 W[N, K]^T with FP32 Tensor Core accumulate.
-    pub fn gemmF16ToF16(cb: *Cublas, s: cuda.Stream, x_ptr: u64, w_ptr: u64, y_ptr: u64, rows: u32, N: u32, K: u32) bool {
-        const h = cb.pickHandle(s.handle) orelse return false;
-        const alpha: f32 = 1.0;
-        const beta: f32 = 0.0;
-        const rc = cb.fn_gemm_ex(
-            h,
-            CUBLAS_OP_T,
-            CUBLAS_OP_N,
-            @intCast(N),
-            @intCast(rows),
-            @intCast(K),
-            &alpha,
-            @ptrFromInt(w_ptr),
-            CUDA_R_16F,
-            @intCast(K),
-            @ptrFromInt(x_ptr),
-            CUDA_R_16F,
-            @intCast(K),
-            &beta,
-            @ptrFromInt(y_ptr),
-            CUDA_R_16F,
             @intCast(N),
             CUBLAS_COMPUTE_32F,
             CUBLAS_GEMM_DEFAULT_TENSOR_OP,

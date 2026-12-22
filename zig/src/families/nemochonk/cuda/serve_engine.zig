@@ -197,6 +197,7 @@ fn inner(_: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
         .load_mtp = use_mtp,
         .build_shortlist = use_shortlist and (use_mtp or use_dflash2),
     });
+    if (h.model.?.has_exl3) try h.k.?.loadExl3(d);
 
     h.be_impl = try family.backend.CudaBackend.init(
         gpa,
@@ -302,6 +303,12 @@ fn words(_: ?*anyopaque, err: anyerror) ?[]const u8 {
         error.SnapshotIncompatible => "NemoChonk CUDA: cached prompt state is incompatible with current engine settings",
         error.NotNemochonkDFlash2 => "NemoChonk CUDA: --drafter directory is not a valid DFlash2DraftModel checkpoint",
         error.UnsupportedNemochonkDFlash2 => "NemoChonk CUDA: --drafter geometry does not match NemoChonk-Nano-95B",
+        error.MixedExl3FfnPair => "NemoChonk CUDA: mixed EXL3 and non-EXL3 W1/W2 FFN pairs are not supported",
+        error.MixedExl3FusedGroup => "NemoChonk CUDA: fused projection group mixes EXL3 and non-EXL3 tensors",
+        error.Exl3TransformMismatch => "NemoChonk CUDA: shared EXL3 .suh input transforms do not match across fused tensors or experts",
+        error.InvalidExl3ActiveInter => "NemoChonk CUDA: invalid EXL3 active_i width or expert intermediate padding",
+        error.Exl3KernelsNotLoaded => "NemoChonk CUDA: EXL3 CUDA modules were not initialized for this checkpoint",
+        error.UnsupportedExl3DenseDispatch => "NemoChonk CUDA: unsupported EXL3 weight routed to non-EXL3 dense dispatch",
         else => null,
     };
 }
