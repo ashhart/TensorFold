@@ -1,0 +1,251 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# Drop-in Gonka Proof-of-Compute worker compose backed by TensorFold.
+#
+# Architecture:
+#   - `gonka-image-preflight` validates that `GONKA_POC_IMAGE` is pinned to an
+#     immutable non-zero `@sha256:<64-lowercase-hex>` digest (refusing mutable
+#     tags such as `:latest`) before `gonka-poc-worker` starts.
+#   - `tensorfold-worker` runs TensorFold (CUDA by default; swap to
+#     deploy/vulkan/Dockerfile for AMD/Intel Vulkan nodes) in a read-only
+#     non-root container on an isolated internal network (`gonka_internal`,
+#     zero internet egress), bound ONLY to an owner-only (0600) Unix socket
+#     inside a shared RAM-only tmpfs volume (`tensorfold_ipc`).
+#   - Because `gonka_internal` has `internal: true`, model weights MUST be
+#     pre-staged on the host and mounted read-only via `TENSORFOLD_WEIGHTS_DIR`
+#     (`HF_HUB_OFFLINE=1`).
+#   - `gonka-poc-worker` is NOT built by this compose file; operators must build
+#     and pin their verified `@tensorfold/adapters` Gonka PoC worker image to an
+#     immutable `@sha256:<64-hex>` digest and supply it via `GONKA_POC_IMAGE`.
+#     It connects exclusively over the Unix socket, enforces `/v1/capabilities`
+#     readiness and `/v1/execution/witness` integrity, and attaches deterministic
+#     P-256 `witness_receipt` signatures to Gonka PoC submissions.
+#
+# Usage:
+#   export TENSORFOLD_SHA256="<verified-64-hex-sha256-of-tensorfold-binary>"
+#   export TENSORFOLD_MODEL="org/repo@<40-char-lowercase-hex-commit-sha>"
+#   export TENSORFOLD_WEIGHTS_DIR="/srv/tensorfold/models"
+#   export GONKA_POC_IMAGE="ghcr.io/your-org/gonka-poc-worker@sha256:<64-hex-digest>"
+#   export GONKA_NODE_URL="https://gonka-node.example.net"
+#   export GONKA_OPERATOR_ACCOUNT="<verified-gonka-operator-account>"
+#   docker compose -f deploy/gonka/docker-compose.yml up -d
+#
+# Security notice:
+#   Read-only rootfs, RAM-only tmpfs, zero-log flags, and deterministic
+#   witness receipts provide software defense-in-depth. Unencrypted host/GPU
+#   RAM is NOT a hardware TEE; hardware-encrypted GPU/host memory requires
+#   NVIDIA Confidential Computing (deploy/cuda/cc-compose.yml).
+
+services:
+  gonka-image-preflight:
+    build:
+      context: ../cuda
+      dockerfile: Dockerfile
+      args:
+        CUDA_BASE_IMAGE: "${CUDA_BASE_IMAGE:-nvidia/cuda:12.8.1-runtime-ubuntu24.04@sha256:ebef3c171eeef0298e4eb2e4be843105edf3b8b0ac45e0b43acee358e8046867}"
+        TENSORFOLD_VERSION: "${TENSORFOLD_VERSION:-0.1.0}"
+        TENSORFOLD_SHA256: "${TENSORFOLD_SHA256:?Set TENSORFOLD_SHA256 to the verified 64-hex release digest}"
+    pull_policy: build
+    image: "localhost/tensorfold-cuda:${TENSORFOLD_VERSION:-0.1.0}"
+    container_name: gonka-image-preflight
+    restart: "no"
+    user: "65532:65532"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    ulimits:
+      core:
+        soft: 0
+        hard: 0
+    logging:
+      driver: "none"
+    environment:
+      GONKA_POC_IMAGE: "${GONKA_POC_IMAGE:?Set GONKA_POC_IMAGE to a digest-pinned image@sha256:<64-hex>}"
+    networks:
+      - gonka_internal
+    entrypoint:
+      - /usr/bin/env
+      - bash
+      - -euo
+      - pipefail
+      - -c
+      - >-
+        img="$${GONKA_POC_IMAGE:-}";
+        if [[ "$${img}" == *$$'\n'* ]] || [[ "$${img}" == *$$'\r'* ]] || [[ "$${img}" == *"{{"* ]] || [[ "$${img}" == *"}}"* ]] || [[ "$${img}" == *":latest"* ]] || [[ ! "$${img}" =~ ^[^[:space:]@]+@sha256:[0-9a-f]{64}$$ ]] || [[ "$${img}" =~ @sha256:0{64}$$ ]]; then
+          echo "FATAL: GONKA_POC_IMAGE must be pinned to a non-zero @sha256:<64-lowercase-hex> digest (mutable tags such as :latest are refused)" >&2;
+          exit 1;
+        fi
+
+  tensorfold-worker:
+    build:
+      context: ../cuda
+      dockerfile: Dockerfile
+      args:
+        CUDA_BASE_IMAGE: "${CUDA_BASE_IMAGE:-nvidia/cuda:12.8.1-runtime-ubuntu24.04@sha256:ebef3c171eeef0298e4eb2e4be843105edf3b8b0ac45e0b43acee358e8046867}"
+        TENSORFOLD_VERSION: "${TENSORFOLD_VERSION:-0.1.0}"
+        TENSORFOLD_SHA256: "${TENSORFOLD_SHA256:?Set TENSORFOLD_SHA256 to the verified 64-hex release digest}"
+    pull_policy: build
+    image: "localhost/tensorfold-cuda:${TENSORFOLD_VERSION:-0.1.0}"
+    container_name: gonka-tensorfold-worker
+    restart: unless-stopped
+    user: "65532:65532"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    ulimits:
+      core:
+        soft: 0
+        hard: 0
+    logging:
+      driver: "none"
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,mode=0700,uid=65532,gid=65532,size=32g
+    volumes:
+      - tensorfold_ipc:/run/tensorfold
+      # Pre-staged read-only model weights required for air-gapped gonka_internal egress.
+      - "${TENSORFOLD_WEIGHTS_DIR:?Set TENSORFOLD_WEIGHTS_DIR to the pre-staged read-only model weights directory}:/models:ro"
+    environment:
+      TF_BACKEND: "cuda"
+      TF_ZERO_LOG: "1"
+      RLIMIT_CORE: "0"
+      DO_NOT_TRACK: "1"
+      TENSORFOLD_MODEL: "${TENSORFOLD_MODEL:?Set TENSORFOLD_MODEL to org/repo@<40-char-commit-sha>}"
+      TENSORFOLD_EXPECTED_BIN_SHA256: "${TENSORFOLD_SHA256:?Set 64-hex SHA-256 of verified tensorfold binary}"
+      TENSORFOLD_WEIGHTS_DIR: "/models"
+      TENSORFOLD_IPC_MODE: "unix"
+      TENSORFOLD_UNIX_SOCKET: "/run/tensorfold/worker.sock"
+      TENSORFOLD_RAM_DIR: "/tmp/scratch"
+      HF_HOME: "/tmp/hf-cache"
+      HF_HUB_OFFLINE: "1"
+      HF_HUB_DISABLE_TELEMETRY: "1"
+      CUDA_CACHE_DISABLE: "1"
+      NVIDIA_VISIBLE_DEVICES: "${NVIDIA_VISIBLE_DEVICES:-0}"
+      NVIDIA_DRIVER_CAPABILITIES: "compute,utility"
+    networks:
+      - gonka_internal
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities:
+                - gpu
+    healthcheck:
+      test:
+        - CMD
+        - /usr/local/bin/healthcheck.sh
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 90s
+
+  gonka-poc-worker:
+    # Operators must build and pin the @tensorfold/adapters Gonka PoC worker image
+    # to an immutable @sha256:<64-hex> digest before starting this compose stack.
+    image: "${GONKA_POC_IMAGE:?Set GONKA_POC_IMAGE to a digest-pinned image@sha256:<64-hex>}"
+    container_name: gonka-poc-worker
+    restart: unless-stopped
+    depends_on:
+      gonka-image-preflight:
+        condition: service_completed_successfully
+      tensorfold-worker:
+        condition: service_healthy
+    user: "65532:65532"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    ulimits:
+      core:
+        soft: 0
+        hard: 0
+    logging:
+      driver: "none"
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,mode=0700,uid=65532,gid=65532,size=64m
+    volumes:
+      - tensorfold_ipc:/run/tensorfold:rw
+    environment:
+      RLIMIT_CORE: "0"
+      DO_NOT_TRACK: "1"
+      HF_HUB_DISABLE_TELEMETRY: "1"
+      TENSORFOLD_ADAPTER: "gonka"
+      TENSORFOLD_UNIX_SOCKET: "/run/tensorfold/worker.sock"
+      TENSORFOLD_MODEL: "${TENSORFOLD_MODEL:?Set TENSORFOLD_MODEL to org/repo@<40-char-commit-sha>}"
+      TENSORFOLD_ZERO_LOG: "1"
+      TENSORFOLD_NO_REQUEST_LOG: "1"
+      TENSORFOLD_NO_JOURNAL: "1"
+      TENSORFOLD_NO_SAVED_CONVERSATIONS: "1"
+      TENSORFOLD_NO_VISION_URLS: "1"
+      TENSORFOLD_REQUIRE_CAPABILITIES_READY: "1"
+      TENSORFOLD_REQUIRE_WITNESS_RECEIPT: "1"
+      TENSORFOLD_WITNESS_RECEIPT_SIGNING: "deterministic-p256"
+      TENSORFOLD_REJECT_FILES_CHANGED_WITNESS: "1"
+      GONKA_POC_IMAGE: "${GONKA_POC_IMAGE:?Set GONKA_POC_IMAGE to a digest-pinned image@sha256:<64-hex>}"
+      GONKA_NETWORK: "${GONKA_NETWORK:-testnet}"
+      GONKA_NODE_URL: "${GONKA_NODE_URL:?Set GONKA_NODE_URL to an https:// Gonka node URL}"
+      GONKA_OPERATOR_ACCOUNT: "${GONKA_OPERATOR_ACCOUNT:?Set GONKA_OPERATOR_ACCOUNT to your operator account}"
+      GONKA_POC_DIFFICULTY_MODE: "${GONKA_POC_DIFFICULTY_MODE:-auto}"
+    networks:
+      - gonka_internal
+      - gonka_egress
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - >-
+          const http = require('node:http');
+          const img = process.env.GONKA_POC_IMAGE || '';
+          const url = process.env.GONKA_NODE_URL || '';
+          const acct = process.env.GONKA_OPERATOR_ACCOUNT || '';
+          if (!/^[^\s@]+@sha256:[0-9a-f]{64}$$/.test(img) || /@sha256:0{64}$$/.test(img) || /:latest(?:@|$$)/.test(img) || /\{\{|\}\}/.test(img)) {
+            process.exit(1);
+          }
+          if (!/^https:\/\/[^\s]+$$/.test(url) || /example\.invalid|placeholder|change-me|REPLACE_WITH_|\{\{|\}\}/i.test(url + ' ' + acct)) {
+            process.exit(1);
+          }
+          const get = (path) => new Promise((resolve, reject) => {
+            const req = http.request({ socketPath: '/run/tensorfold/worker.sock', path, method: 'GET' }, res => {
+              let body = '';
+              res.on('data', c => body += c);
+              res.on('end', () => {
+                if (res.statusCode !== 200) return reject(new Error('HTTP ' + res.statusCode));
+                try { resolve(JSON.parse(body)); } catch (e) { reject(e); }
+              });
+            });
+            req.on('error', reject);
+            req.end();
+          });
+          Promise.all([get('/v1/capabilities'), get('/v1/execution/witness')])
+            .then(([cap, wit]) => {
+              const ok = cap.confidential === true && cap.execution_witness === true && wit.files_changed === false;
+              process.exit(ok ? 0 : 1);
+            })
+            .catch(() => process.exit(1));
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
+volumes:
+  # RAM-backed owner-only tmpfs volume shared solely for 0600 Unix-socket IPC.
+  tensorfold_ipc:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: "size=16m,noexec,nosuid,nodev,mode=0700,uid=65532,gid=65532"
+
+networks:
+  gonka_internal:
+    driver: bridge
+    internal: true
+  gonka_egress:
+    driver: bridge

@@ -1,0 +1,28 @@
+{
+  "name": "@tensorfold/forge",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "type": "module",
+  "main": "./dist/src/index.js",
+  "types": "./dist/src/index.d.ts",
+  "bin": {
+    "antseed-forge": "./dist/src/cli.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "import": "./dist/src/index.js"
+    }
+  },
+  "dependencies": {
+    "@tensorfold/core": "workspace:*",
+    "@tensorfold/privacy": "workspace:*",
+    "@tensorfold/swarm": "workspace:*"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "node --test dist/tests/*.test.js",
+    "clean": "rm -rf dist *.tsbuildinfo"
+  }
+}

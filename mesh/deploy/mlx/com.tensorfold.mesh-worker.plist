@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  SPDX-License-Identifier: Apache-2.0
+
+  Hardened macOS launchd agent/daemon definition for Apple Silicon (mlx_tf)
+  TensorFold worker.
+  - Zero disk logs: StandardOutPath and StandardErrorPath both point to /dev/null.
+  - Zero core dumps: SoftResourceLimits/HardResourceLimits Core = 0.
+  - Owner-only permissions: Umask = 63 (octal 0077 -> 0700 dirs / 0600 socket).
+  - Replace TENSORFOLD_SHA256 and TENSORFOLD_MODEL before loading with launchctl.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.tensorfold.mesh-worker</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/local/libexec/tensorfold/start-mlx-worker.sh</string>
+  </array>
+
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/usr/local/bin:/usr/bin:/bin</string>
+    <key>TENSORFOLD_BIN</key>
+    <string>/usr/local/bin/tensorfold</string>
+    <key>TENSORFOLD_SHA256</key>
+    <string>REPLACE_WITH_VERIFIED_64_HEX_TENSORFOLD_BINARY_SHA256</string>
+    <key>TENSORFOLD_MODEL</key>
+    <string>tensorfold-org/example-70b-tfq4@1111111111111111111111111111111111111111</string>
+    <key>TENSORFOLD_RUNTIME_DIR</key>
+    <string>/Volumes/TensorFoldRAM/run</string>
+    <key>TENSORFOLD_SOCKET_NAME</key>
+    <string>worker.sock</string>
+    <key>HF_HUB_DISABLE_TELEMETRY</key>
+    <string>1</string>
+    <key>DO_NOT_TRACK</key>
+    <string>1</string>
+  </dict>
+
+  <!-- Zero persistent disk logs -->
+  <key>StandardOutPath</key>
+  <string>/dev/null</string>
+  <key>StandardErrorPath</key>
+  <string>/dev/null</string>
+
+  <!-- Octal 0077 (decimal 63) for owner-only 0600 Unix sockets -->
+  <key>Umask</key>
+  <integer>63</integer>
+
+  <!-- Suppress core dumps at the launchd resource-limit layer -->
+  <key>SoftResourceLimits</key>
+  <dict>
+    <key>Core</key>
+    <integer>0</integer>
+  </dict>
+  <key>HardResourceLimits</key>
+  <dict>
+    <key>Core</key>
+    <integer>0</integer>
+  </dict>
+
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
+  <key>ThrottleInterval</key>
+  <integer>10</integer>
+  <key>ProcessType</key>
+  <string>Background</string>
+  <key>LowPriorityIO</key>
+  <true/>
+</dict>
+</plist>

@@ -1,0 +1,113 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# Single-container homelab / Proxmox edge router running @tensorfold/serve.
+# Routes authenticated OpenAI-compatible and E2EE v4 traffic to:
+#   1. Local same-host workers sharing the RAM-backed 0700 `tensorfold_run`
+#      tmpfs volume at `/run/tensorfold` (e.g. `/run/tensorfold/mlx-local.sock`
+#      or `/run/tensorfold/worker.sock`), and
+#   2. Remote private-VLAN TensorFold GPU/Mac backends (cuda, mlx_tf, vulkan_tf)
+#      reached over normal host routing, macvlan, or a WireGuard overlay, where
+#      each remote worker runs with `TENSORFOLD_IPC_MODE=tcp`,
+#      `TENSORFOLD_BIND_HOST=127.0.0.1`, `TENSORFOLD_REQUIRE_API_KEY=1`, and
+#      `TENSORFOLD_API_KEY_FILE=/run/secrets/tensorfold_api_key`, fronted by a
+#      local TLS reverse proxy (Caddy/nginx/Envoy) listening on
+#      `https://<vlan-ip>:8443` and forwarding to `http://127.0.0.1:8000`
+#      (configured with matching per-backend `apiKey` values in `config.json`;
+#      never expecting a host proxy to reach inside a container-private tmpfs
+#      Unix socket or exposing unauthenticated workers on the VLAN).
+#
+# Usage:
+#   cp config.example.json config.json   # set VLAN TLS URLs, per-backend apiKey, & pinned model SHAs
+#   export TENSORFOLD_API_KEY="$(openssl rand -hex 32)"
+#   docker compose -f deploy/serve/docker-compose.yml up -d
+#
+# Security notice:
+#   Read-only rootfs, tmpfs scratch, and zero-log settings are software
+#   defense-in-depth. Unencrypted host RAM is NOT a hardware TEE; for
+#   hardware-encrypted GPU/host memory, deploy CUDA backends in NVIDIA
+#   Confidential Computing mode (deploy/cuda/cc-compose.yml).
+
+services:
+  tensorfold-serve:
+    build:
+      context: ../..
+      dockerfile: deploy/serve/Dockerfile
+      args:
+        NODE_BASE_IMAGE: "${NODE_BASE_IMAGE:-node:24-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f}"
+    pull_policy: build
+    image: localhost/tensorfold-serve:0.1.0
+    container_name: tensorfold-serve
+    restart: unless-stopped
+    user: "65532:65532"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    ulimits:
+      core:
+        soft: 0
+        hard: 0
+    logging:
+      driver: "none"
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,mode=0700,uid=65532,gid=65532,size=64m
+    volumes:
+      # Shared RAM-backed tmpfs volume so co-located worker containers can
+      # expose owner-only 0600 Unix sockets (e.g. /run/tensorfold/mlx-local.sock).
+      - tensorfold_run:/run/tensorfold
+      # Create config.json from config.example.json before starting (mounted :ro);
+      # never embed live placeholder Bearer or Hashcash secrets in config.json.
+      - "${TENSORFOLD_SERVE_CONFIG_FILE:-./config.json}:/etc/tensorfold/config.json:ro"
+    environment:
+      TENSORFOLD_SERVE_CONFIG: /etc/tensorfold/config.json
+      # Bind 0.0.0.0 inside the isolated container namespace so Docker's
+      # host-loopback 127.0.0.1:8080:8080 port mapping can forward requests
+      # without exposing the container on public host interfaces.
+      TENSORFOLD_BIND_HOST: "0.0.0.0"
+      TENSORFOLD_BIND_PORT: "8080"
+      TENSORFOLD_API_KEY: "${TENSORFOLD_API_KEY:?Set TENSORFOLD_API_KEY (e.g. openssl rand -hex 32) before starting tensorfold-serve}"
+      TENSORFOLD_REQUIRE_API_KEY: "1"
+      TENSORFOLD_ZERO_LOG: "1"
+      TENSORFOLD_NO_REQUEST_LOG: "1"
+      TENSORFOLD_NO_JOURNAL: "1"
+      TENSORFOLD_NO_SAVED_CONVERSATIONS: "1"
+      TENSORFOLD_NO_VISION_URLS: "1"
+      TENSORFOLD_E2EE_PASSTHROUGH: "1"
+      TENSORFOLD_HEALTH_URL: "http://127.0.0.1:8080/v1/capabilities"
+      RLIMIT_CORE: "0"
+      DO_NOT_TRACK: "1"
+      HF_HUB_DISABLE_TELEMETRY: "1"
+    # Bind strictly to localhost on the host; place behind your TLS reverse
+    # proxy (Caddy/Traefik/WireGuard) rather than exposing unauthenticated 0.0.0.0.
+    ports:
+      - "127.0.0.1:8080:8080"
+    networks:
+      - edge_ingress
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:8080/v1/capabilities').then(r=>{if(!r.ok)process.exit(1);return r.json()}).then(d=>process.exit(d && d.confidential===true && d.execution_witness===true ? 0 : 1)).catch(()=>process.exit(1))"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+volumes:
+  # RAM-backed owner-only tmpfs volume shared between tensorfold-serve and
+  # co-located worker containers for 0600 Unix-socket IPC.
+  tensorfold_run:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: "size=16m,noexec,nosuid,nodev,mode=0700,uid=65532,gid=65532"
+
+networks:
+  # Standard bridge network (not internal: true, and does not shadow private
+  # LAN/VLAN subnets such as 10.42.10.0/24). Reaches remote VLAN hosts via
+  # host routing, macvlan, or WireGuard fronted by TLS reverse proxies.
+  edge_ingress:
+    driver: bridge

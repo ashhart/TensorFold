@@ -555,7 +555,8 @@ test "antseed engine: POST /v1/forge/execute runs all 4 workloads, binds P-256 w
     const model_sha: [40]u8 = @splat('b');
     const merkle: [64]u8 = @splat('c');
     const zero_sha: [64]u8 = @splat('0');
-    const train_body = try std.fmt.allocPrint(a,
+    const train_body = try std.fmt.allocPrint(
+        a,
         "{{\"version\":1,\"jobHash\":\"{s}\",\"jobId\":\"j1\",\"modelId\":\"m\",\"modelCommitSha\":\"{s}\",\"weightsMerkleRoot\":\"{s}\",\"workloadKind\":\"disagg_train\",\"backend\":\"mlx_tf\",\"slotIndex\":0,\"roundIndex\":0,\"effectiveMemBudgetMib\":1024,\"slotSpec\":{{\"totalParams\":16,\"innerSteps\":2,\"targetQuorum\":1,\"overcommitExtra\":0,\"outerLr\":0.1,\"outerMomentum\":0,\"maxRounds\":2,\"byzantineMode\":\"trimmed_mean\",\"maxByzantineFraction\":0.25}}}}",
         .{ job_hash, model_sha, merkle },
     );
@@ -577,19 +578,23 @@ test "antseed engine: POST /v1/forge/execute runs all 4 workloads, binds P-256 w
     try t.expectEqualStrings("398a44e170343b2af4ffd19475833b39e5332a400624b6d38deed3bd481e1b64", &valid_ckpt);
     const bodies = [_][]const u8{
         train_body,
-        try std.fmt.allocPrint(a,
+        try std.fmt.allocPrint(
+            a,
             "{{\"version\":1,\"jobHash\":\"{s}\",\"jobId\":\"j1c\",\"modelId\":\"m\",\"modelCommitSha\":\"{s}\",\"weightsMerkleRoot\":\"{s}\",\"workloadKind\":\"disagg_train\",\"backend\":\"mlx_tf\",\"slotIndex\":0,\"roundIndex\":2,\"effectiveMemBudgetMib\":1024,\"checkpointSha256\":\"{s}\",\"baseWeightsF32Base64\":\"{s}\",\"slotSpec\":{{\"totalParams\":4,\"innerSteps\":2,\"targetQuorum\":1,\"overcommitExtra\":0,\"outerLr\":0.1,\"outerMomentum\":0,\"maxRounds\":4,\"byzantineMode\":\"trimmed_mean\",\"maxByzantineFraction\":0.25}}}}",
             .{ job_hash, model_sha, merkle, valid_ckpt[0..], w_b64 },
         ),
-        try std.fmt.allocPrint(a,
+        try std.fmt.allocPrint(
+            a,
             "{{\"version\":1,\"jobHash\":\"{s}\",\"jobId\":\"j2\",\"modelId\":\"m\",\"modelCommitSha\":\"{s}\",\"weightsMerkleRoot\":\"{s}\",\"workloadKind\":\"quant_slice\",\"backend\":\"mlx_tf\",\"slotIndex\":1,\"roundIndex\":0,\"effectiveMemBudgetMib\":1024,\"slotSpec\":{{\"layerStart\":0,\"layerEnd\":3,\"expertsPerLayer\":2,\"targetBitWidths\":[4,8]}}}}",
             .{ job_hash, model_sha, merkle },
         ),
-        try std.fmt.allocPrint(a,
+        try std.fmt.allocPrint(
+            a,
             "{{\"version\":1,\"jobHash\":\"{s}\",\"jobId\":\"j3\",\"modelId\":\"m\",\"modelCommitSha\":\"{s}\",\"weightsMerkleRoot\":\"{s}\",\"workloadKind\":\"calib_stats\",\"backend\":\"cuda\",\"slotIndex\":2,\"roundIndex\":0,\"effectiveMemBudgetMib\":1024,\"slotSpec\":{{\"shardCount\":2,\"hiddenDim\":8,\"sampleCount\":8}}}}",
             .{ job_hash, model_sha, merkle },
         ),
-        try std.fmt.allocPrint(a,
+        try std.fmt.allocPrint(
+            a,
             "{{\"version\":1,\"jobHash\":\"{s}\",\"jobId\":\"j4\",\"modelId\":\"m\",\"modelCommitSha\":\"{s}\",\"weightsMerkleRoot\":\"{s}\",\"workloadKind\":\"synthetic_batch\",\"backend\":\"vulkan_tf\",\"slotIndex\":3,\"roundIndex\":0,\"effectiveMemBudgetMib\":1024,\"slotSpec\":{{\"batchCount\":1,\"promptsPerBatch\":1000,\"maxTokensPerPrompt\":8192,\"seedPrefixHex\":\"deadbeef01020304\"}}}}",
             .{ job_hash, model_sha, merkle },
         ),
@@ -614,12 +619,14 @@ test "antseed engine: POST /v1/forge/execute runs all 4 workloads, binds P-256 w
     }
 
     // Mismatched checkpointSha256 or raw-bytes SHA without checkpoint domain/round -> 400; boolean outerLr -> 400.
-    const bad_ckpt = try std.fmt.allocPrint(a,
+    const bad_ckpt = try std.fmt.allocPrint(
+        a,
         "{{\"version\":1,\"jobHash\":\"{s}\",\"jobId\":\"j5\",\"modelId\":\"m\",\"modelCommitSha\":\"{s}\",\"weightsMerkleRoot\":\"{s}\",\"workloadKind\":\"disagg_train\",\"backend\":\"mlx_tf\",\"slotIndex\":0,\"roundIndex\":0,\"effectiveMemBudgetMib\":1024,\"checkpointSha256\":\"{s}\",\"baseWeightsF32Base64\":\"{s}\",\"slotSpec\":{{\"totalParams\":4,\"innerSteps\":2,\"targetQuorum\":1,\"overcommitExtra\":0,\"outerLr\":0.1,\"outerMomentum\":0,\"maxRounds\":2,\"byzantineMode\":\"trimmed_mean\",\"maxByzantineFraction\":0.25}}}}",
         .{ job_hash, model_sha, merkle, zero_sha, w_b64 },
     );
     try fixture.expectStatus(try httpPost(a, h.listener.port(), forge_execute.path, "application/json", "", bad_ckpt), 400);
-    const bool_lr = try std.fmt.allocPrint(a,
+    const bool_lr = try std.fmt.allocPrint(
+        a,
         "{{\"version\":1,\"jobHash\":\"{s}\",\"jobId\":\"j6\",\"modelId\":\"m\",\"modelCommitSha\":\"{s}\",\"weightsMerkleRoot\":\"{s}\",\"workloadKind\":\"disagg_train\",\"backend\":\"mlx_tf\",\"slotIndex\":0,\"roundIndex\":0,\"effectiveMemBudgetMib\":1024,\"slotSpec\":{{\"totalParams\":4,\"innerSteps\":2,\"targetQuorum\":1,\"overcommitExtra\":0,\"outerLr\":true,\"outerMomentum\":0,\"maxRounds\":2,\"byzantineMode\":\"trimmed_mean\",\"maxByzantineFraction\":0.25}}}}",
         .{ job_hash, model_sha, merkle },
     );

@@ -1,0 +1,158 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# NVIDIA Confidential Computing (CC-On) hardened CUDA worker compose.
+#
+# Hardware TEE scope:
+#   ONLY this NVIDIA Confidential Computing deployment (NVIDIA H100 / H200 /
+#   B200 with Confidential Computing enabled, paired with an AMD SEV-SNP or
+#   Intel TDX confidential VM and verified via NVIDIA Attestation / NRAS)
+#   provides hardware-encrypted GPU and host memory.
+#
+#   Standard containers in deploy/cuda/docker-compose.yml, deploy/vulkan/,
+#   deploy/mlx/, and deploy/serve/ run in unencrypted RAM and are software
+#   defense-in-depth only.
+#
+# Mandatory fail-closed prerequisites on the Confidential VM host (enforced by
+# BOTH /usr/local/bin/cc-preflight.sh and /usr/local/bin/entrypoint.sh):
+#   1. GPU CC mode enabled: `nvidia-smi conf-compute -f` reports `CC status: ON`
+#      (OFF and DEVTOOLS are rejected).
+#   2. Confidential VM guest device present: `/dev/sev-guest` (AMD SEV-SNP) or
+#      `/dev/tdx_guest` / `/dev/tdx-guest` (Intel TDX); set
+#      `TENSORFOLD_CVM_GUEST_DEVICE` if using Intel TDX.
+#   3. Verified local attestation verifier binary: BOTH
+#      `TENSORFOLD_CC_ATTESTATION_BIN` (mounted read-only into both services)
+#      and `TENSORFOLD_CC_ATTESTATION_SHA256` (non-zero 64-hex SHA-256) must be
+#      supplied, match direct single-line `sha256sum`, and exit 0 before the
+#      worker starts.
+#
+# Usage:
+#   export TENSORFOLD_SHA256="<verified-64-hex-sha256-of-tensorfold-binary>"
+#   export TENSORFOLD_MODEL="org/repo@<40-char-lowercase-hex-commit-sha>"
+#   export TENSORFOLD_CVM_GUEST_DEVICE="/dev/sev-guest"   # or /dev/tdx_guest
+#   export TENSORFOLD_CC_ATTESTATION_BIN="/usr/local/libexec/nv-cc-attest"
+#   export TENSORFOLD_CC_ATTESTATION_SHA256="<verified-64-hex-sha256-of-verifier>"
+#   docker compose -f deploy/cuda/cc-compose.yml up -d
+
+services:
+  nvidia-cc-preflight:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        CUDA_BASE_IMAGE: "${CUDA_BASE_IMAGE:-nvidia/cuda:12.8.1-runtime-ubuntu24.04@sha256:ebef3c171eeef0298e4eb2e4be843105edf3b8b0ac45e0b43acee358e8046867}"
+        TENSORFOLD_VERSION: "${TENSORFOLD_VERSION:-0.1.0}"
+        TENSORFOLD_SHA256: "${TENSORFOLD_SHA256:?Set TENSORFOLD_SHA256 to the verified 64-hex release digest}"
+    pull_policy: build
+    image: "localhost/tensorfold-cuda:${TENSORFOLD_VERSION:-0.1.0}"
+    container_name: tensorfold-cuda-cc-preflight
+    restart: "no"
+    user: "65532:65532"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    ulimits:
+      core:
+        soft: 0
+        hard: 0
+    logging:
+      driver: "none"
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,mode=0700,uid=65532,gid=65532,size=64m
+    devices:
+      # Expose the Confidential VM guest device (/dev/sev-guest, /dev/tdx_guest,
+      # or /dev/tdx-guest) for fail-closed CVM presence and attestation checks.
+      - "${TENSORFOLD_CVM_GUEST_DEVICE:-/dev/sev-guest}:${TENSORFOLD_CVM_GUEST_DEVICE:-/dev/sev-guest}"
+    volumes:
+      - "${TENSORFOLD_CC_ATTESTATION_BIN:?Set absolute path to verified CC attestation verifier}:${TENSORFOLD_CC_ATTESTATION_BIN:?Set absolute path to verified CC attestation verifier}:ro"
+    environment:
+      NVIDIA_VISIBLE_DEVICES: "${NVIDIA_VISIBLE_DEVICES:-0}"
+      NVIDIA_DRIVER_CAPABILITIES: "compute,utility"
+      TENSORFOLD_HARDWARE_TEE: "nvidia_cc"
+      TENSORFOLD_REQUIRE_CC_ATTESTATION: "1"
+      TENSORFOLD_EXPECTED_BIN_SHA256: "${TENSORFOLD_SHA256:?Set 64-hex SHA-256 of verified tensorfold binary}"
+      TENSORFOLD_CC_ATTESTATION_BIN: "${TENSORFOLD_CC_ATTESTATION_BIN:?Set absolute path to verified CC attestation verifier}"
+      TENSORFOLD_CC_ATTESTATION_SHA256: "${TENSORFOLD_CC_ATTESTATION_SHA256:?Set 64-hex SHA-256 of CC attestation verifier}"
+    entrypoint:
+      - /usr/local/bin/cc-preflight.sh
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities:
+                - gpu
+
+  tensorfold-cuda-cc:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        CUDA_BASE_IMAGE: "${CUDA_BASE_IMAGE:-nvidia/cuda:12.8.1-runtime-ubuntu24.04@sha256:ebef3c171eeef0298e4eb2e4be843105edf3b8b0ac45e0b43acee358e8046867}"
+        TENSORFOLD_VERSION: "${TENSORFOLD_VERSION:-0.1.0}"
+        TENSORFOLD_SHA256: "${TENSORFOLD_SHA256:?Set TENSORFOLD_SHA256 to the verified 64-hex release digest}"
+    pull_policy: build
+    image: "localhost/tensorfold-cuda:${TENSORFOLD_VERSION:-0.1.0}"
+    container_name: tensorfold-cuda-cc
+    restart: unless-stopped
+    depends_on:
+      nvidia-cc-preflight:
+        condition: service_completed_successfully
+    user: "65532:65532"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    ulimits:
+      core:
+        soft: 0
+        hard: 0
+    logging:
+      driver: "none"
+    tmpfs:
+      # Backed by SEV-SNP / TDX encrypted guest RAM inside the Confidential VM.
+      - /tmp:rw,noexec,nosuid,nodev,mode=0700,uid=65532,gid=65532,size=64g
+      - /run/tensorfold:rw,noexec,nosuid,nodev,mode=0700,uid=65532,gid=65532,size=16m
+    devices:
+      - "${TENSORFOLD_CVM_GUEST_DEVICE:-/dev/sev-guest}:${TENSORFOLD_CVM_GUEST_DEVICE:-/dev/sev-guest}"
+    volumes:
+      - "${TENSORFOLD_CC_ATTESTATION_BIN:?Set absolute path to verified CC attestation verifier}:${TENSORFOLD_CC_ATTESTATION_BIN:?Set absolute path to verified CC attestation verifier}:ro"
+    environment:
+      TF_BACKEND: "cuda"
+      TF_ZERO_LOG: "1"
+      RLIMIT_CORE: "0"
+      DO_NOT_TRACK: "1"
+      TENSORFOLD_MODEL: "${TENSORFOLD_MODEL:?Set TENSORFOLD_MODEL to org/repo@<40-char-commit-sha>}"
+      TENSORFOLD_EXPECTED_BIN_SHA256: "${TENSORFOLD_SHA256:?Set 64-hex SHA-256 of verified tensorfold binary}"
+      TENSORFOLD_IPC_MODE: "unix"
+      TENSORFOLD_UNIX_SOCKET: "/run/tensorfold/worker.sock"
+      TENSORFOLD_RAM_DIR: "/tmp/scratch"
+      TENSORFOLD_HARDWARE_TEE: "nvidia_cc"
+      TENSORFOLD_REQUIRE_CC_ATTESTATION: "1"
+      TENSORFOLD_CC_ATTESTATION_BIN: "${TENSORFOLD_CC_ATTESTATION_BIN:?Set absolute path to verified CC attestation verifier}"
+      TENSORFOLD_CC_ATTESTATION_SHA256: "${TENSORFOLD_CC_ATTESTATION_SHA256:?Set 64-hex SHA-256 of CC attestation verifier}"
+      NVIDIA_CONFIDENTIAL_COMPUTE: "on"
+      NVIDIA_VISIBLE_DEVICES: "${NVIDIA_VISIBLE_DEVICES:-0}"
+      NVIDIA_DRIVER_CAPABILITIES: "compute,utility"
+      HF_HOME: "/tmp/hf-cache"
+      HF_HUB_DISABLE_TELEMETRY: "1"
+      CUDA_CACHE_DISABLE: "1"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities:
+                - gpu
+    healthcheck:
+      test:
+        - CMD
+        - /usr/local/bin/cc-healthcheck.sh
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 120s

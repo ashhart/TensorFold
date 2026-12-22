@@ -1,0 +1,16 @@
+[profile.default]
+src = "src"
+out = "out"
+test = "test"
+libs = []
+solc_version = "0.8.24"
+evm_version = "shanghai"
+optimizer = true
+optimizer_runs = 200
+offline = true
+auto_detect_solc = false
+fs_permissions = []
+
+[fuzz]
+runs = 256
+seed = "0x466f726765457363726f77"

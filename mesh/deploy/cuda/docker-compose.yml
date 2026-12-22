@@ -1,0 +1,77 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# Hardened read-only CUDA worker compose (x86_64 or aarch64 DGX Spark).
+#
+# Usage:
+#   export TENSORFOLD_SHA256="<verified-64-hex-sha256-of-tensorfold-binary>"
+#   export TENSORFOLD_MODEL="org/repo@<40-char-lowercase-hex-commit-sha>"
+#   docker compose up -d
+#
+# Security notice:
+#   This standard CUDA recipe uses read-only rootfs, RAM-only tmpfs scratch,
+#   owner-only 0600 Unix-socket IPC, core-dump suppression, and zero-log flags
+#   as software defense-in-depth. Unencrypted host/GPU RAM is NOT a hardware
+#   TEE. For hardware-encrypted GPU and host memory, use NVIDIA Confidential
+#   Computing mode in deploy/cuda/cc-compose.yml.
+
+services:
+  tensorfold-cuda:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        CUDA_BASE_IMAGE: "${CUDA_BASE_IMAGE:-nvidia/cuda:12.8.1-runtime-ubuntu24.04@sha256:ebef3c171eeef0298e4eb2e4be843105edf3b8b0ac45e0b43acee358e8046867}"
+        TENSORFOLD_VERSION: "${TENSORFOLD_VERSION:-0.1.0}"
+        TENSORFOLD_SHA256: "${TENSORFOLD_SHA256:?Set TENSORFOLD_SHA256 to the verified 64-hex release digest}"
+    pull_policy: build
+    image: "localhost/tensorfold-cuda:${TENSORFOLD_VERSION:-0.1.0}"
+    container_name: tensorfold-cuda
+    restart: unless-stopped
+    user: "65532:65532"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    ulimits:
+      core:
+        soft: 0
+        hard: 0
+    logging:
+      driver: "none"
+    tmpfs:
+      # RAM-backed model cache and temporary scratch (unencrypted RAM; not a hardware TEE).
+      - /tmp:rw,noexec,nosuid,nodev,mode=0700,uid=65532,gid=65532,size=32g
+      # Owner-only RAM directory for 0600 Unix-socket IPC (no unauthenticated 0.0.0.0 bind).
+      - /run/tensorfold:rw,noexec,nosuid,nodev,mode=0700,uid=65532,gid=65532,size=16m
+    environment:
+      TF_BACKEND: "cuda"
+      TF_ZERO_LOG: "1"
+      RLIMIT_CORE: "0"
+      DO_NOT_TRACK: "1"
+      TENSORFOLD_MODEL: "${TENSORFOLD_MODEL:?Set TENSORFOLD_MODEL to org/repo@<40-char-commit-sha>}"
+      TENSORFOLD_EXPECTED_BIN_SHA256: "${TENSORFOLD_SHA256:?Set 64-hex SHA-256 of verified tensorfold binary}"
+      TENSORFOLD_IPC_MODE: "unix"
+      TENSORFOLD_UNIX_SOCKET: "/run/tensorfold/worker.sock"
+      TENSORFOLD_RAM_DIR: "/tmp/scratch"
+      HF_HOME: "/tmp/hf-cache"
+      HF_HUB_DISABLE_TELEMETRY: "1"
+      CUDA_CACHE_DISABLE: "1"
+      NVIDIA_VISIBLE_DEVICES: "${NVIDIA_VISIBLE_DEVICES:-0}"
+      NVIDIA_DRIVER_CAPABILITIES: "compute,utility"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities:
+                - gpu
+    healthcheck:
+      test:
+        - CMD
+        - /usr/local/bin/healthcheck.sh
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 90s

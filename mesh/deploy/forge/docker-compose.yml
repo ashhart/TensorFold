@@ -1,0 +1,143 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# Hardened zero-log Docker Compose for Antseed Forge GPU workers (CUDA + Vulkan).
+#
+# Security boundary:
+#   Read-only rootfs, noexec/nosuid/nodev RAM tmpfs scratch, cap_drop ALL, no-new-privileges,
+#   RLIMIT_CORE=0, logging driver=none, and owner-only 0600 Unix-socket IPC provide software
+#   defense-in-depth. Unencrypted host/GPU RAM is NOT a hardware TEE.
+
+services:
+  forge-worker-cuda:
+    profiles:
+      - cuda
+    build:
+      context: ./cuda
+      dockerfile: Dockerfile
+      args:
+        CUDA_BASE_IMAGE: "${CUDA_BASE_IMAGE:-nvidia/cuda:12.8.1-runtime-ubuntu24.04@sha256:ebef3c171eeef0298e4eb2e4be843105edf3b8b0ac45e0b43acee358e8046867}"
+        TENSORFOLD_VERSION: "${TENSORFOLD_VERSION:-0.1.0}"
+        TENSORFOLD_SHA256: "${TENSORFOLD_SHA256:?Set TENSORFOLD_SHA256 to the verified 64-hex release digest}"
+    pull_policy: build
+    image: "localhost/tensorfold-forge-cuda:${TENSORFOLD_VERSION:-0.1.0}"
+    container_name: tensorfold-forge-cuda
+    restart: unless-stopped
+    user: "65532:65532"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    ulimits:
+      core:
+        soft: 0
+        hard: 0
+    logging:
+      driver: "none"
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,uid=65532,gid=65532,mode=0700,size=${FORGE_TMPFS_SIZE:-32g}
+      - /run/tensorfold:rw,noexec,nosuid,nodev,uid=65532,gid=65532,mode=0700,size=16m
+    environment:
+      TF_BACKEND: "cuda"
+      TF_ZERO_LOG: "1"
+      RLIMIT_CORE: "0"
+      TENSORFOLD_MODEL: "${TENSORFOLD_MODEL:?Set TENSORFOLD_MODEL to org/repo@<40-char-commit-sha>}"
+      TENSORFOLD_EXPECTED_BIN_SHA256: "${TENSORFOLD_SHA256:?Set 64-hex SHA-256 of verified tensorfold binary}"
+      TENSORFOLD_UNIX_SOCKET: "/run/tensorfold/forge-worker.sock"
+      HOME: "/tmp/forge-scratch"
+      TMPDIR: "/tmp/forge-scratch"
+      HF_HOME: "/tmp/hf-cache"
+      HF_HUB_DISABLE_TELEMETRY: "1"
+      DO_NOT_TRACK: "1"
+      CUDA_CACHE_DISABLE: "1"
+      NVIDIA_VISIBLE_DEVICES: "${NVIDIA_VISIBLE_DEVICES:-0}"
+      NVIDIA_DRIVER_CAPABILITIES: "compute,utility"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities:
+                - gpu
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          curl -fsS --unix-socket /run/tensorfold/forge-worker.sock http://localhost/v1/capabilities
+          | grep -Eq '"backend"[[:space:]]*:[[:space:]]*"cuda"'
+          && curl -fsS --unix-socket /run/tensorfold/forge-worker.sock http://localhost/v1/capabilities
+          | grep -Eq '"confidential"[[:space:]]*:[[:space:]]*true'
+          && curl -fsS --unix-socket /run/tensorfold/forge-worker.sock http://localhost/v1/capabilities
+          | grep -Eq '"execution_witness"[[:space:]]*:[[:space:]]*true'
+          && curl -fsS --unix-socket /run/tensorfold/forge-worker.sock http://localhost/v1/execution/witness
+          | grep -Eq '"files_changed"[[:space:]]*:[[:space:]]*false'
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 90s
+
+  forge-worker-vulkan:
+    profiles:
+      - vulkan
+    build:
+      context: ./vulkan
+      dockerfile: Dockerfile
+      args:
+        VULKAN_BASE_IMAGE: "${VULKAN_BASE_IMAGE:-ubuntu:24.04@sha256:b70dd3c4c01054b2d52f59986b17a9b070612a0a8eee1bc8a8dde885bd120e18}"
+        TENSORFOLD_VERSION: "${TENSORFOLD_VERSION:-0.1.0}"
+        TENSORFOLD_SHA256: "${TENSORFOLD_SHA256:?Set TENSORFOLD_SHA256 to the verified 64-hex release digest}"
+    pull_policy: build
+    image: "localhost/tensorfold-forge-vulkan:${TENSORFOLD_VERSION:-0.1.0}"
+    container_name: tensorfold-forge-vulkan
+    restart: unless-stopped
+    user: "65532:65532"
+    group_add:
+      - "${DRI_VIDEO_GID:-44}"
+      - "${DRI_RENDER_GID:-109}"
+    devices:
+      - "/dev/dri:/dev/dri"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    ulimits:
+      core:
+        soft: 0
+        hard: 0
+    logging:
+      driver: "none"
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,uid=65532,gid=65532,mode=0700,size=${FORGE_TMPFS_SIZE:-32g}
+      - /run/tensorfold:rw,noexec,nosuid,nodev,uid=65532,gid=65532,mode=0700,size=16m
+    environment:
+      TF_BACKEND: "vulkan_tf"
+      TF_ZERO_LOG: "1"
+      RLIMIT_CORE: "0"
+      TENSORFOLD_MODEL: "${TENSORFOLD_MODEL:?Set TENSORFOLD_MODEL to org/repo@<40-char-commit-sha>}"
+      TENSORFOLD_EXPECTED_BIN_SHA256: "${TENSORFOLD_SHA256:?Set 64-hex SHA-256 of verified tensorfold binary}"
+      TENSORFOLD_UNIX_SOCKET: "/run/tensorfold/forge-worker.sock"
+      HOME: "/tmp/forge-scratch"
+      TMPDIR: "/tmp/forge-scratch"
+      HF_HOME: "/tmp/hf-cache"
+      HF_HUB_DISABLE_TELEMETRY: "1"
+      DO_NOT_TRACK: "1"
+      MESA_SHADER_CACHE_DISABLE: "true"
+      VK_LOADER_DEBUG: "none"
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          curl -fsS --unix-socket /run/tensorfold/forge-worker.sock http://localhost/v1/capabilities
+          | grep -Eq '"backend"[[:space:]]*:[[:space:]]*"vulkan_tf"'
+          && curl -fsS --unix-socket /run/tensorfold/forge-worker.sock http://localhost/v1/capabilities
+          | grep -Eq '"confidential"[[:space:]]*:[[:space:]]*true'
+          && curl -fsS --unix-socket /run/tensorfold/forge-worker.sock http://localhost/v1/capabilities
+          | grep -Eq '"execution_witness"[[:space:]]*:[[:space:]]*true'
+          && curl -fsS --unix-socket /run/tensorfold/forge-worker.sock http://localhost/v1/execution/witness
+          | grep -Eq '"files_changed"[[:space:]]*:[[:space:]]*false'
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 90s

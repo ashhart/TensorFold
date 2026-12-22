@@ -1,0 +1,111 @@
+{
+  "_remoteBackendAuthNote": "Local same-host workers share the RAM-backed 0700 tensorfold_run tmpfs volume (/run/tensorfold/mlx-local.sock). Remote VLAN kind='http' workers must run with TENSORFOLD_IPC_MODE=tcp, TENSORFOLD_BIND_HOST=127.0.0.1, TENSORFOLD_REQUIRE_API_KEY=1, and TENSORFOLD_API_KEY_FILE=/run/secrets/tensorfold_api_key behind a local TLS reverse proxy listening on https://<vlan-ip>:8443 -> http://127.0.0.1:8000. Copy this file to config.json and set \"apiKey\" on every remote kind='http' backend to the matching per-backend secret (omitted here because parseServeConfig and deploy/serve/Dockerfile fail closed on placeholder secrets).",
+  "port": 8080,
+  "unixSocketPath": "/run/tensorfold/serve.sock",
+  "maxRequestBytes": 4194304,
+  "maxResponseBytes": 16777216,
+  "requestTimeoutMs": 60000,
+  "drainTimeoutMs": 30000,
+  "probeIntervalMs": 15000,
+  "e2ePassThrough": true,
+  "zeroLog": true,
+  "preflightAcknowledged": false,
+  "defaultComputeMode": "paused",
+  "auth": {
+    "bearerKeys": [],
+    "allowUnauthenticated": false
+  },
+  "computeWindows": [
+    {
+      "days": [0, 1, 2, 3, 4, 5, 6],
+      "start": "22:00",
+      "end": "07:00",
+      "mode": "full",
+      "timezone": "utc",
+      "drainLeadSeconds": 120
+    },
+    {
+      "days": [1, 2, 3, 4, 5],
+      "start": "07:00",
+      "end": "22:00",
+      "mode": "eco",
+      "timezone": "utc",
+      "drainLeadSeconds": 120
+    }
+  ],
+  "backends": [
+    {
+      "id": "local-mlx-unix",
+      "kind": "unix",
+      "socketPath": "/run/tensorfold/mlx-local.sock",
+      "backendHint": "mlx_tf",
+      "models": [
+        "tensorfold-org/example-32b-tfq5@2222222222222222222222222222222222222222"
+      ],
+      "maxInflight": 4,
+      "requireConfidential": true,
+      "requireWitness": true
+    },
+    {
+      "id": "rtx5090-node-01",
+      "kind": "http",
+      "baseUrl": "https://10.42.10.11:8443",
+      "allowPrivateAddresses": true,
+      "_authNote": "Set \"apiKey\" in config.json to the per-backend secret matching this worker's /run/secrets/tensorfold_api_key (sent as Authorization: Bearer).",
+      "backendHint": "cuda",
+      "models": [
+        "tensorfold-org/example-70b-tfq4@1111111111111111111111111111111111111111"
+      ],
+      "maxInflight": 8,
+      "requireConfidential": true,
+      "requireWitness": true
+    },
+    {
+      "id": "mac-studio-01",
+      "kind": "http",
+      "baseUrl": "https://10.42.10.21:8443",
+      "allowPrivateAddresses": true,
+      "_authNote": "Set \"apiKey\" in config.json to the per-backend secret matching this worker's /run/secrets/tensorfold_api_key (sent as Authorization: Bearer).",
+      "backendHint": "mlx_tf",
+      "models": [
+        "tensorfold-org/example-70b-tfq4@1111111111111111111111111111111111111111",
+        "tensorfold-org/example-32b-tfq5@2222222222222222222222222222222222222222"
+      ],
+      "maxInflight": 4,
+      "computeWindows": [
+        {
+          "days": [0, 1, 2, 3, 4, 5, 6],
+          "start": "22:00",
+          "end": "07:00",
+          "mode": "full",
+          "timezone": "utc",
+          "drainLeadSeconds": 120
+        },
+        {
+          "days": [1, 2, 3, 4, 5],
+          "start": "07:00",
+          "end": "22:00",
+          "mode": "eco",
+          "timezone": "utc",
+          "drainLeadSeconds": 120
+        }
+      ],
+      "requireConfidential": true,
+      "requireWitness": true
+    },
+    {
+      "id": "vulkan-node-01",
+      "kind": "http",
+      "baseUrl": "https://10.42.10.31:8443",
+      "allowPrivateAddresses": true,
+      "_authNote": "Set \"apiKey\" in config.json to the per-backend secret matching this worker's /run/secrets/tensorfold_api_key (sent as Authorization: Bearer).",
+      "backendHint": "vulkan_tf",
+      "models": [
+        "tensorfold-org/example-32b-tfq5@2222222222222222222222222222222222222222"
+      ],
+      "maxInflight": 4,
+      "requireConfidential": true,
+      "requireWitness": true
+    }
+  ]
+}

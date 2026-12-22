@@ -1,0 +1,81 @@
+{
+  "schemaVersion": "1.0",
+  "name": "tensorfold-cuda-zero-log",
+  "isServerless": true,
+  "isPublic": false,
+  "imageName": "ghcr.io/tensorfold/tensorfold-cuda@sha256:REPLACE_WITH_VERIFIED_IMAGE_DIGEST_64_HEX_CHARS_0000000000000000",
+  "dockerArgs": "",
+  "containerDiskInGb": 10,
+  "volumeInGb": 0,
+  "volumeMountPath": "/workspace",
+  "ports": "8000/http",
+  "startJupyter": false,
+  "startSsh": false,
+  "env": [
+    {
+      "key": "TF_BACKEND",
+      "value": "cuda"
+    },
+    {
+      "key": "TF_ZERO_LOG",
+      "value": "1"
+    },
+    {
+      "key": "RLIMIT_CORE",
+      "value": "0"
+    },
+    {
+      "key": "TENSORFOLD_MODEL",
+      "value": "tensorfold-org/example-70b-tfq4@1111111111111111111111111111111111111111"
+    },
+    {
+      "key": "TENSORFOLD_EXPECTED_BIN_SHA256",
+      "value": "REPLACE_WITH_VERIFIED_64_HEX_TENSORFOLD_BINARY_SHA256"
+    },
+    {
+      "key": "TENSORFOLD_IPC_MODE",
+      "value": "tcp"
+    },
+    {
+      "key": "TENSORFOLD_BIND_HOST",
+      "value": "0.0.0.0"
+    },
+    {
+      "key": "TENSORFOLD_PORT",
+      "value": "8000"
+    },
+    {
+      "key": "TENSORFOLD_REQUIRE_API_KEY",
+      "value": "1"
+    },
+    {
+      "key": "TENSORFOLD_API_KEY",
+      "value": "{{ RUNPOD_SECRET_TENSORFOLD_API_KEY }}"
+    },
+    {
+      "key": "TENSORFOLD_RAM_DIR",
+      "value": "/dev/shm/tensorfold-scratch"
+    },
+    {
+      "key": "HF_HOME",
+      "value": "/dev/shm/tensorfold-hf-cache"
+    },
+    {
+      "key": "XDG_CACHE_HOME",
+      "value": "/dev/shm/tensorfold-cache"
+    },
+    {
+      "key": "HF_HUB_DISABLE_TELEMETRY",
+      "value": "1"
+    },
+    {
+      "key": "DO_NOT_TRACK",
+      "value": "1"
+    },
+    {
+      "key": "CUDA_CACHE_DISABLE",
+      "value": "1"
+    }
+  ],
+  "readme": "# TensorFold Hardened CUDA Worker (RunPod)\n\n1. Replace `imageName` digest with the signed GHCR `@sha256:<64-hex>` digest built from `deploy/cuda/Dockerfile` (never use mutable image tags).\n2. Set `TENSORFOLD_MODEL` to an immutable Hugging Face commit pin (`org/repo@<40-char-hex-sha>`).\n3. Set `TENSORFOLD_EXPECTED_BIN_SHA256` to the verified 64-hex binary SHA-256.\n4. Store a high-entropy token in RunPod Secret `TENSORFOLD_API_KEY`; unauthenticated TCP binds and unexpanded `{{ RUNPOD_SECRET_... }}` placeholders are refused fail-closed by `/usr/local/bin/entrypoint.sh`.\n5. `TENSORFOLD_RAM_DIR`, `HF_HOME`, and `XDG_CACHE_HOME` reside on RunPod's RAM-backed `/dev/shm` `tmpfs` (size pod shared memory appropriately for your pinned model cache).\n6. Platform boundary: RunPod manages container rootfs and container logs directly (it does not expose Docker Compose `read_only: true` or `logging.driver: none` controls in pod templates); the image enforces non-root UID `65532`, `ulimit -c 0`, RAM-only `/dev/shm` scratch, and zero-log flags (`--no-request-log --no-journal --no-saved-conversations --no-vision-urls --confidential --execution-witness`). Standard RunPod GPUs use unencrypted RAM and are NOT a hardware TEE.\n7. Verify zero-log operation, P-256 E2EE key signatures, and execution witness integrity with `TENSORFOLD_API_KEY=... bash deploy/smoke/verify_zero_log.sh --url https://<runpod-endpoint>` (or `--api-key-file <0600-path>`)."
+}

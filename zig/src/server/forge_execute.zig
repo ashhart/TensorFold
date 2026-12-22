@@ -851,19 +851,20 @@ pub fn route(srv: *Server, conn: *Conn, a: Allocator) void {
         hook.execute(hook.ctx, a, &req) catch |err| {
             return sendErr(conn, a, 500, @errorName(err), "Forge backend execution failed");
         }
-    else switch (req.workload_kind) {
-        .quant_slice => executeQuantSlice(a, &req),
-        .calib_stats => executeCalibStats(a, &req),
-        .disagg_train => executeDisaggTrain(a, &req),
-        .synthetic_batch => executeSyntheticBatch(a, &req),
-    } catch |err| {
-        const status: u16 = switch (err) {
-            error.FrameTooLarge => 413,
-            error.OutOfMemory => 500,
-            else => 400,
+    else
+        switch (req.workload_kind) {
+            .quant_slice => executeQuantSlice(a, &req),
+            .calib_stats => executeCalibStats(a, &req),
+            .disagg_train => executeDisaggTrain(a, &req),
+            .synthetic_batch => executeSyntheticBatch(a, &req),
+        } catch |err| {
+            const status: u16 = switch (err) {
+                error.FrameTooLarge => 413,
+                error.OutOfMemory => 500,
+                else => 400,
+            };
+            return sendErr(conn, a, status, @errorName(err), "Forge execution failed");
         };
-        return sendErr(conn, a, status, @errorName(err), "Forge execution failed");
-    };
     defer result.zeroizeAndFree(a);
 
     const binding_hex = computeNativeExecutionBindingHex(

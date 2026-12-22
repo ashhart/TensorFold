@@ -1,0 +1,25 @@
+{
+  "name": "tensorfold-mesh",
+  "version": "0.1.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "description": "Network-agnostic heterogeneous distributed inference, zero-log privacy, edge serving, and decentralized marketplace adapter layer for TensorFold (mlx_tf, cuda, vulkan_tf).",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "build": "pnpm -r --workspace-concurrency=1 run build",
+    "typecheck": "pnpm -r run typecheck",
+    "test": "pnpm -r --workspace-concurrency=1 run test",
+    "test:e2e": "node --test tests/e2e/*.test.mjs",
+    "test:contracts": "forge test --root contracts/forge -vv",
+    "test:swift": "swift test --package-path macos-eco",
+    "clean": "pnpm -r run clean"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^5.9.2"
+  },
+  "packageManager": "pnpm@12.26.0+sha512.5b4e5e08e703dcbc8bfe091e747d1cf70b3449d96da39137b050cb4904f3eaa4ce3cf9e45fb09a3290a64f03d8e8b370f95b90ef9a937fd00fb39f83348345a9"
+}

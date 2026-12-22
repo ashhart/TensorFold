@@ -1,0 +1,78 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# Hardened read-only Vulkan (vulkan_tf) worker compose for AMD RDNA/CDNA and
+# Intel Arc/XPU GPUs.
+#
+# Usage:
+#   export TENSORFOLD_SHA256="<verified-64-hex-sha256-of-tensorfold-binary>"
+#   export TENSORFOLD_MODEL="org/repo@<40-char-lowercase-hex-commit-sha>"
+#   export DRI_VIDEO_GID="$(getent group video | cut -d: -f3)"
+#   export DRI_RENDER_GID="$(getent group render | cut -d: -f3)"
+#   docker compose up -d
+#
+# Security notice:
+#   Read-only rootfs, RAM-only tmpfs, Mesa shader-cache disablement, and
+#   zero-log flags provide software defense-in-depth. Unencrypted host/GPU RAM
+#   is NOT a hardware TEE; hardware-encrypted GPU/host memory requires NVIDIA
+#   Confidential Computing (deploy/cuda/cc-compose.yml).
+
+services:
+  tensorfold-vulkan:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        VULKAN_BASE_IMAGE: "${VULKAN_BASE_IMAGE:-ubuntu:24.04@sha256:b70dd3c4c01054b2d52f59986b17a9b070612a0a8eee1bc8a8dde885bd120e18}"
+        TENSORFOLD_VERSION: "${TENSORFOLD_VERSION:-0.1.0}"
+        TENSORFOLD_SHA256: "${TENSORFOLD_SHA256:?Set TENSORFOLD_SHA256 to the verified 64-hex release digest}"
+    pull_policy: build
+    image: "localhost/tensorfold-vulkan:${TENSORFOLD_VERSION:-0.1.0}"
+    container_name: tensorfold-vulkan
+    restart: unless-stopped
+    user: "65532:65532"
+    # Grant /dev/dri render-node access via host video/render GIDs without root.
+    group_add:
+      - "${DRI_VIDEO_GID:-44}"
+      - "${DRI_RENDER_GID:-109}"
+    devices:
+      - "/dev/dri:/dev/dri"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    ulimits:
+      core:
+        soft: 0
+        hard: 0
+    logging:
+      driver: "none"
+    tmpfs:
+      # RAM-backed model cache and scratch (unencrypted RAM; not a hardware TEE).
+      - /tmp:rw,noexec,nosuid,nodev,mode=0700,uid=65532,gid=65532,size=32g
+      # Owner-only RAM directory for 0600 Unix-socket IPC.
+      - /run/tensorfold:rw,noexec,nosuid,nodev,mode=0700,uid=65532,gid=65532,size=16m
+    environment:
+      TF_BACKEND: "vulkan_tf"
+      TF_ZERO_LOG: "1"
+      RLIMIT_CORE: "0"
+      DO_NOT_TRACK: "1"
+      TENSORFOLD_MODEL: "${TENSORFOLD_MODEL:?Set TENSORFOLD_MODEL to org/repo@<40-char-commit-sha>}"
+      TENSORFOLD_EXPECTED_BIN_SHA256: "${TENSORFOLD_SHA256:?Set 64-hex SHA-256 of verified tensorfold binary}"
+      TENSORFOLD_IPC_MODE: "unix"
+      TENSORFOLD_UNIX_SOCKET: "/run/tensorfold/worker.sock"
+      TENSORFOLD_RAM_DIR: "/tmp/scratch"
+      HF_HOME: "/tmp/hf-cache"
+      HF_HUB_DISABLE_TELEMETRY: "1"
+      MESA_SHADER_CACHE_DISABLE: "true"
+      VK_LOADER_DEBUG: "none"
+      # Optional: pin a specific Vulkan ICD JSON (e.g., RADV or Intel ANV).
+      # VK_ICD_FILENAMES: "/usr/share/vulkan/icd.d/radeon_icd.x86_64.json"
+    healthcheck:
+      test:
+        - CMD
+        - /usr/local/bin/healthcheck.sh
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 90s

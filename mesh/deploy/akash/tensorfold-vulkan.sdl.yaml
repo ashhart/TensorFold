@@ -1,0 +1,116 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# Akash Network SDL v2.0 manifest for hardened TensorFold Vulkan (vulkan_tf)
+# AMD GPU providers.
+#
+# Before deploying:
+#   1. Pin `image` to a verified GHCR @sha256:<64-hex> digest built from
+#      deploy/vulkan/Dockerfile (never use mutable image tags).
+#   2. Set TENSORFOLD_MODEL to an immutable Hugging Face commit pin
+#      (`org/repo@<40-char-lowercase-hex-commit-sha>`).
+#   3. Set TENSORFOLD_EXPECTED_BIN_SHA256 to the verified 64-hex binary SHA-256.
+#   4. Replace TENSORFOLD_API_KEY with a fresh high-entropy secret (the image
+#      refuses unauthenticated TCP binds and placeholder / `{{ ... }}` values).
+#   5. Transport TLS: `TENSORFOLD_IPC_MODE=tcp` speaks plain HTTP on container
+#      port 8000 (TensorFold itself does not terminate TLS; `E2EE v4` encrypts
+#      prompt/response payloads end-to-end). This SDL exposes port 8000 `as: 80`
+#      for Akash HTTP/HTTPS ingress — terminate TLS via Akash provider HTTPS
+#      ingress, a TLS reverse proxy sidecar, or a WireGuard tunnel so bearer
+#      tokens are never transmitted over plaintext HTTP.
+#   6. Verify /v1/capabilities (`backend == "vulkan_tf"`), /v1/execution/witness,
+#      and /v1/e2e/key with deploy/smoke/verify_zero_log.sh.
+#
+# Security notice:
+#   Ephemeral RAM scratch, Mesa shader-cache disablement, ulimit -c 0, and
+#   zero-log flags provide software defense-in-depth. Standard AMD/Vulkan
+#   provider RAM is unencrypted and NOT a hardware TEE; hardware-encrypted
+#   GPU/host memory requires verified NVIDIA Confidential Computing.
+
+---
+version: "2.0"
+
+services:
+  tensorfold-vulkan:
+    image: ghcr.io/tensorfold/tensorfold-vulkan@sha256:REPLACE_WITH_VERIFIED_IMAGE_DIGEST_64_HEX_CHARS_0000000000000000
+    env:
+      - TF_BACKEND=vulkan_tf
+      - TF_ZERO_LOG=1
+      - RLIMIT_CORE=0
+      - TENSORFOLD_BACKEND=vulkan_tf
+      - TENSORFOLD_MODEL=tensorfold-org/example-32b-tfq5@2222222222222222222222222222222222222222
+      - TENSORFOLD_EXPECTED_BIN_SHA256=REPLACE_WITH_VERIFIED_64_HEX_TENSORFOLD_BINARY_SHA256
+      - TENSORFOLD_IPC_MODE=tcp
+      - TENSORFOLD_BIND_HOST=0.0.0.0
+      - TENSORFOLD_PORT=8000
+      - TENSORFOLD_REQUIRE_API_KEY=1
+      - TENSORFOLD_API_KEY=REPLACE_WITH_HIGH_ENTROPY_OPERATOR_API_KEY
+      - TENSORFOLD_RAM_DIR=/tmp/scratch
+      - TENSORFOLD_ULIMIT_CORE=0
+      - TENSORFOLD_ZERO_LOG=1
+      - HF_HOME=/tmp/hf-cache
+      - XDG_CACHE_HOME=/tmp/cache
+      - HF_HUB_DISABLE_TELEMETRY=1
+      - DO_NOT_TRACK=1
+      - MESA_SHADER_CACHE_DISABLE=true
+      - VK_LOADER_DEBUG=none
+    params:
+      storage:
+        ram-scratch:
+          mount: /tmp
+          readOnly: false
+        ram-ipc:
+          mount: /run/tensorfold
+          readOnly: false
+    expose:
+      # TENSORFOLD_IPC_MODE=tcp serves plain HTTP on container port 8000
+      # (TensorFold does not terminate TLS; E2EE v4 encrypts prompt/response
+      # payloads end-to-end). `as: 80` uses Akash HTTP/HTTPS ingress; pair with
+      # provider HTTPS ingress, an external TLS reverse proxy, or WireGuard so
+      # Authorization: Bearer headers are never sent over plaintext internet HTTP.
+      - port: 8000
+        as: 80
+        to:
+          - global: true
+
+profiles:
+  compute:
+    tensorfold-vulkan:
+      resources:
+        cpu:
+          units: 8.0
+        memory:
+          size: 48Gi
+        storage:
+          - size: 16Gi
+          - name: ram-scratch
+            size: 32Gi
+            attributes:
+              persistent: false
+              class: ram
+          - name: ram-ipc
+            size: 16Mi
+            attributes:
+              persistent: false
+              class: ram
+        gpu:
+          units: 1
+          attributes:
+            vendor:
+              amd:
+                - model: mi300x
+                - model: mi250
+                - model: mi210
+                - model: rx7900xtx
+                - model: w7900
+  placement:
+    dcloud:
+      pricing:
+        tensorfold-vulkan:
+          denom: uakt
+          amount: 8000
+
+deployment:
+  tensorfold-vulkan:
+    dcloud:
+      profile: tensorfold-vulkan
+      count: 1
