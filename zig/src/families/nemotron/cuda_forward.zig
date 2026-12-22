@@ -326,22 +326,28 @@ pub const Forward = struct {
         try f.glue.route(b.y, m.router, m.bias, b.part, b.pick, b.wts, rows, c.hidden, c.experts, c.top_k, c.slots(), c.routed_scaling, c.norm_topk);
         try f.mark(.route);
         const tile: usize = if (prompt) cuda.experts.promptTile(ex.format) else 16;
-        try o.plan(b.pick, pairs, ex.experts, tile, b.plan);
+        try f.table(ex, b.pick, kern.maxItems(pairs, ex.experts, tile), pairs, tile, prompt);
+        if (m.shared) |sh| try f.table(sh, b.sids, kern.maxItems(2 * rows, 2, tile), pairs, tile, prompt);
+        if (prompt) if (f.dump) |d| for ([_][]const u8{ "pick", "act", "ymoe" }, [_]u64{ b.pick, b.act, b.ymoe }, [_]usize{ 4, ex.width * 2, ex.dims * 2 }) |l, p, w| try d.input(o, l, p, pairs * w);
+        try f.sharedRest(o, m, rows, !prompt);
+    }
+
+    /// One table's part of the pairs: those of `picks` naming its experts, in at most `items` items, up and down.
+    fn table(f: *const Forward, ex: kern.Experts, picks: u64, items: usize, pairs: usize, tile: usize, prompt: bool) !void {
+        const b = f.b;
+        const o = f.ops;
+        try o.plan(picks, pairs, ex.experts, tile, b.plan);
         try f.mark(.plan);
-        const items = kern.maxItems(pairs, ex.experts, tile);
         const g = o.grouped();
         const in = f.rowsIn(ex);
         if (prompt) {
             try g.prompt(o.s, .up, in[0], ex, b.plan, b.act, items, pairs, tile, -1);
-            try g.prompt(o.s, .down_bf16, in[1], ex, b.plan, b.ymoe, items, pairs, tile, -1);
-            if (f.dump) |d| for ([_][]const u8{ "pick", "act", "ymoe" }, [_]u64{ b.pick, b.act, b.ymoe }, [_]usize{ 4, ex.width * 2, ex.dims * 2 }) |l, p, w| try d.input(o, l, p, pairs * w);
-        } else {
-            try g.decode(o.s, .up, in[0], ex, b.plan, b.act, items, pairs, tile, -1);
-            try f.mark(.experts_up);
-            try g.decode(o.s, .down_f32, in[1], ex, b.plan, b.ymoe, items, pairs, tile, -1);
-            try f.mark(.experts_down);
+            return g.prompt(o.s, .down_bf16, in[1], ex, b.plan, b.ymoe, items, pairs, tile, -1);
         }
-        try f.sharedRest(o, m, rows, !prompt);
+        try g.decode(o.s, .up, in[0], ex, b.plan, b.act, items, pairs, tile, -1);
+        try f.mark(.experts_up);
+        try g.decode(o.s, .down_f32, in[1], ex, b.plan, b.ymoe, items, pairs, tile, -1);
+        try f.mark(.experts_down);
     }
 
     /// LatentMoE (Bolt), into b.delta: fc2_latent(sum of the routed experts on fc1_latent(y)) + the shared expert on y.
@@ -454,9 +460,10 @@ pub const Forward = struct {
         try sd.fork.record(o.s);
         try sd.s.wait(sd.fork);
         const sp = b.sharedPlan(rows);
+        const sh = m.shared orelse ex;
         const pairs = rows * c.slots();
-        try g.decode(sd.s, .up, in[0], ex, sp, b.act, if (rows > 16) 4 else 2, pairs, 16, -1);
-        try g.decode(sd.s, .down_f32, in[1], ex, sp, b.ymoe, if (rows > 16) 4 else 2, pairs, 16, -1);
+        try g.decode(sd.s, .up, in[0], sh, sp, b.act, if (rows > 16) 4 else 2, pairs, 16, -1);
+        try g.decode(sd.s, .down_f32, in[1], sh, sp, b.ymoe, if (rows > 16) 4 else 2, pairs, 16, -1);
         try f.sharedRest(so, m, rows, true);
         try sd.join.record(sd.s);
         try f.glue.route(b.y, m.router, m.bias, b.part, b.pick, b.wts, rows, c.hidden, c.experts, c.top_k, c.slots(), c.routed_scaling, c.norm_topk);

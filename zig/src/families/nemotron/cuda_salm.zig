@@ -58,11 +58,7 @@ fn experts(L: *Loader, ck: *core.Checkpoint, label: []const u8, pre: []const u8,
         const s = L.ops.s;
         const one = Bf16.bytes(1, n, kk);
         try k.pack(s, base, .{ .stride = kk * n, .ld = n, .in_out = true }, out, E, n, kk);
-        const sh = base + routed.bytes.len;
-        for (0..2) |h| {
-            const from: Bf16.Source = if (up) .{ .ld = D, .n0 = h * w, .in_out = false } else .{ .ld = 2 * w, .k0 = h * w, .in_out = false };
-            try k.pack(s, sh, from, out + (E + h) * one, 1, n, kk);
-        }
+        try @import("cuda_shared_bf16.zig").pack(k, s, base + routed.bytes.len, up, out + E * one, w, D);
         if (up) layer.up = out else layer.down = out;
     }
     return layer;

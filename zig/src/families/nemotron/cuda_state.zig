@@ -164,7 +164,7 @@ fn scratchSizes(c: Config, nch: usize) [scratch_count]usize {
         pairs * own * 4,                   (pairs * own + 1023) / 1024 * plan_experts * 4, act_rows * ns * c.expert_width * 2,
         ymoe,                              sharedBytes(c),                                 R * kern.pocket_width * 4,
         R * c.latent * 2,                  R * c.latent * 2,                               sact,
-        sout,                              R * own * 4,                                    job,
+        sout,                              R * (if (c.shared_bf16) ns else own) * 4,       job,
         ck8,                               ck4,                                            lanePartBytes(c),
         W * 32,                            W * 4,                                          W * 4,
     };
@@ -314,7 +314,7 @@ pub const Buffers = struct {
     comb: u64, // its routed pairs' latent sum a row (bf16)
     sact: u64, // its shared expert's activations (bf16)
     sout: u64, // a Bolt shared expert's fp32 rows, apart from the routed pairs it runs beside
-    sids: u64, // its shared expert's pair ids, share i % own (cuda_latent.initShareIds)
+    sids: u64, // its shared expert's pair ids, share i % own (cuda_latent.initShareIds); or cuda_shared_bf16.initPicks'
     job: u64, // rank 0's job to the other ranks: a header and the rows their shares read (cuda_worker.zig)
     ck8: u64, // the checkpoint's math: e4m3 rows an FP8 projection reads
     ck4: u64, // and a latent MoE's NVFP4 rows (cuda_latent_ck.zig)
@@ -421,6 +421,7 @@ pub const Buffers = struct {
             for (1..windowRows(c) + 1) |rows| try ops.plan(b.sids, rows * sharedPairs(c), sharedPairs(c), 16, b.latentPlan(c, rows));
             return ops.s.synchronize();
         }
+        if (c.shared_bf16) try @import("cuda_shared_bf16.zig").initPicks(ops, b.sids, c, pass_rows);
         const p = plansOf(b.wide_plans);
         var buf: [planWords(wide_plans)]u32 = undefined;
         const w = buf[0..planWords(p)];
