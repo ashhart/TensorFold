@@ -4,8 +4,10 @@ const std = @import("std");
 const st = @import("safetensors.zig");
 const json = @import("fitq_json.zig");
 const codes = @import("fitq_codes.zig");
+const codes2 = @import("fitq2_codes.zig");
 
 pub const Code = codes.Code;
+pub const Code2 = codes2.Code;
 pub const DType = st.DType;
 pub const max_rank = st.max_rank;
 /// Upper bound on any single tensor dimension (generous for any real tensor; prevents hostile overflow).
@@ -120,6 +122,12 @@ pub const Record = struct {
     shape: [max_rank]usize,
     /// packed, packedrow
     code: ?Code = null,
+    /// FITQ 2.0 packed code (`fq0p5`..`fq6`); null for FITQ 1.0 records and non-packed kinds.
+    code2: ?Code2 = null,
+    /// True when `parts.s_row` stores FP32 scales (FITQ 2.0); false for FITQ 1.0 FP16 scales.
+    s_row_f32: bool = false,
+    /// True when `parts.streams` uses FITQ 2.0 input-major `[K/16, N/16, W]` tile order.
+    input_major: bool = false,
     unit: f64 = 0,
     effort: []const u8 = "",
     /// packed, plain8 (1 = no rotation on that side)
@@ -148,6 +156,11 @@ pub const Record = struct {
     /// The unit as fp32 (SPEC §6.7; exact by the record's check).
     pub fn unit32(r: Record) f32 {
         return @floatCast(r.unit);
+    }
+
+    /// True for FITQ 2.0 records (FP32 row scales, input-major tiles, or a FITQ 2.0 packed code).
+    pub fn isFitq2(r: Record) bool {
+        return r.s_row_f32 or r.input_major or r.code2 != null;
     }
 
     /// An `exact` record as an ordinary tensor (null for every other kind).
@@ -200,7 +213,34 @@ pub fn record(arena: std.mem.Allocator, name: []const u8, node: json.Node, tenso
     var r: Record = .{ .name = name, .kind = kind, .layer = 0, .role = "", .rank = 0, .shape = @splat(1) };
     r.layer = node.get("layer").?.int() orelse return refuse(why, error.BadFieldType, "tensors['{s}'].layer: not an integer", .{name});
     r.role = node.get("role").?.string() orelse return refuse(why, error.BadFieldType, "tensors['{s}'].role: not a string", .{name});
-    const shape = node.get("shape").?;
+    try parseShape(&r, node, why);
+    const parts = node.get("parts").?;
+    if (parts.object() == null) return refuse(why, error.BadFieldType, "tensors['{s}'].parts: not an object", .{name});
+    for (parts.object().?) |p| {
+        const ok = p.node.v == .array and p.node.v.array.len == 2 and p.node.v.array[0].uint() != null and p.node.v.array[1].uint() != null;
+        if (!ok) return refuse(why, error.BadFieldType, "tensors['{s}'].parts['{s}']: not [integer, integer]", .{ name, p.key });
+    }
+
+    switch (kind) {
+        .@"packed", .plain8 => try checkMatrix(&r, node, tensors, why),
+        .int8row, .packedrow => {
+            if (r.rank != 2 or r.shape[0] < 1 or r.shape[1] < 1)
+                return refuse(why, error.BadShape, "tensors['{s}'].shape: not [R, d] with R, d >= 1", .{name});
+            if (kind == .packedrow and r.shape[1] % 32 != 0)
+                return refuse(why, error.BadShape, "tensors['{s}'].shape: d = {d} is not a multiple of 32", .{ name, r.shape[1] });
+        },
+        .exact => try checkExact(&r, node, why),
+        .signs => try checkSigns(&r, node, why),
+    }
+    if (kind == .@"packed" or kind.codedRows()) try code(&r, node, why);
+    try partSizes(arena, &r, parts, why);
+    return r;
+}
+
+/// Parses and bounds-checks a record's `shape` array into `r.rank` and `r.shape`.
+pub fn parseShape(r: *Record, node: json.Node, why: ?*Why) Refusal!void {
+    const name = r.name;
+    const shape = node.get("shape") orelse return refuse(why, error.BadRecordKeys, "tensors['{s}']: key shape missing", .{name});
     if (shape.v != .array) return refuse(why, error.BadFieldType, "tensors['{s}'].shape: not an array", .{name});
     for (shape.v.array) |d| if (d.uint() == null) return refuse(why, error.BadFieldType, "tensors['{s}'].shape: not integers >= 0", .{name});
     if (shape.v.array.len > max_rank) return refuse(why, error.UnsupportedRank, "tensors['{s}'].shape: rank {d} above {d}", .{ name, shape.v.array.len, max_rank });
@@ -211,58 +251,51 @@ pub fn record(arena: std.mem.Allocator, name: []const u8, node: json.Node, tenso
         r.shape[i] = std.math.cast(usize, v) orelse
             return refuse(why, error.BadShape, "tensors['{s}'].shape: a dimension too large", .{name});
     }
-    const parts = node.get("parts").?;
-    if (parts.object() == null) return refuse(why, error.BadFieldType, "tensors['{s}'].parts: not an object", .{name});
-    for (parts.object().?) |p| {
-        const ok = p.node.v == .array and p.node.v.array.len == 2 and p.node.v.array[0].uint() != null and p.node.v.array[1].uint() != null;
-        if (!ok) return refuse(why, error.BadFieldType, "tensors['{s}'].parts['{s}']: not [integer, integer]", .{ name, p.key });
-    }
-
-    switch (kind) {
-        .@"packed", .plain8 => try matrix(&r, node, tensors, why),
-        .int8row, .packedrow => {
-            if (r.rank != 2 or r.shape[0] < 1 or r.shape[1] < 1)
-                return refuse(why, error.BadShape, "tensors['{s}'].shape: not [R, d] with R, d >= 1", .{name});
-            if (kind == .packedrow and r.shape[1] % 32 != 0)
-                return refuse(why, error.BadShape, "tensors['{s}'].shape: d = {d} is not a multiple of 32", .{ name, r.shape[1] });
-        },
-        .exact => {
-            const t = node.get("dtype").?.string() orelse return refuse(why, error.BadFieldType, "tensors['{s}'].dtype: not a string", .{name});
-            r.dtype = exactDType(t) orelse return refuse(why, error.UnknownDType, "tensors['{s}'].dtype: unknown dtype '{s}'", .{ name, t });
-            var elems: u64 = 1;
-            for (r.shape[0..r.rank]) |d| {
-                if (d == 0) return refuse(why, error.BadShape, "tensors['{s}'].shape: no element", .{name});
-                elems = std.math.mul(u64, elems, d) catch
-                    return refuse(why, error.BadShape, "tensors['{s}'].shape: element count overflows", .{name});
-            }
-        },
-        .signs => {
-            const n = node.get("n").?.uint() orelse return refuse(why, error.BadFieldType, "tensors['{s}'].n: not an integer >= 0", .{name});
-            const b = node.get("block").?.uint() orelse return refuse(why, error.BadFieldType, "tensors['{s}'].block: not an integer >= 0", .{name});
-            if (r.rank != 1 or n != r.shape[0] or n < 1) return refuse(why, error.BadSigns, "tensors['{s}'].n: {d} is < 1 or differs from shape[0]", .{ name, n });
-            if (!pow2Dividing(b, n)) return refuse(why, error.BadSigns, "tensors['{s}'].block: {d} is not a power of two dividing {d}", .{ name, b, n });
-            r.n = @intCast(n);
-            r.block = @intCast(b);
-        },
-    }
-    if (kind == .@"packed" or kind.codedRows()) try code(&r, node, why);
-    try partSizes(arena, &r, parts, why);
-    return r;
 }
 
-fn matrix(r: *Record, node: json.Node, tensors: json.Node, why: ?*Why) Refusal!void {
+/// Validates an `exact` record's `dtype` and non-empty overflow-safe shape.
+pub fn checkExact(r: *Record, node: json.Node, why: ?*Why) Refusal!void {
+    const name = r.name;
+    const t = (node.get("dtype") orelse return refuse(why, error.BadRecordKeys, "tensors['{s}']: key dtype missing", .{name})).string() orelse
+        return refuse(why, error.BadFieldType, "tensors['{s}'].dtype: not a string", .{name});
+    r.dtype = exactDType(t) orelse return refuse(why, error.UnknownDType, "tensors['{s}'].dtype: unknown dtype '{s}'", .{ name, t });
+    var elems: u64 = 1;
+    for (r.shape[0..r.rank]) |d| {
+        if (d == 0) return refuse(why, error.BadShape, "tensors['{s}'].shape: no element", .{name});
+        elems = std.math.mul(u64, elems, d) catch
+            return refuse(why, error.BadShape, "tensors['{s}'].shape: element count overflows", .{name});
+    }
+}
+
+/// Validates a `signs` record's `n` and `block` against its 1D shape.
+pub fn checkSigns(r: *Record, node: json.Node, why: ?*Why) Refusal!void {
+    const name = r.name;
+    const n = (node.get("n") orelse return refuse(why, error.BadRecordKeys, "tensors['{s}']: key n missing", .{name})).uint() orelse
+        return refuse(why, error.BadFieldType, "tensors['{s}'].n: not an integer >= 0", .{name});
+    const b = (node.get("block") orelse return refuse(why, error.BadRecordKeys, "tensors['{s}']: key block missing", .{name})).uint() orelse
+        return refuse(why, error.BadFieldType, "tensors['{s}'].block: not an integer >= 0", .{name});
+    if (r.rank != 1 or n != r.shape[0] or n < 1) return refuse(why, error.BadSigns, "tensors['{s}'].n: {d} is < 1 or differs from shape[0]", .{ name, n });
+    if (!pow2Dividing(b, n)) return refuse(why, error.BadSigns, "tensors['{s}'].block: {d} is not a power of two dividing {d}", .{ name, b, n });
+    r.n = @intCast(n);
+    r.block = @intCast(b);
+}
+
+/// Validates a `packed` or `plain8` matrix record's `[N, K]` shape, `rot_in`, `rot_out`, and `sign_in`.
+pub fn checkMatrix(r: *Record, node: json.Node, tensors: json.Node, why: ?*Why) Refusal!void {
     const name = r.name;
     if (r.rank != 2 or r.shape[0] < 16 or r.shape[1] < 16 or r.shape[0] % 16 != 0 or r.shape[1] % 16 != 0)
         return refuse(why, error.BadShape, "tensors['{s}'].shape: not [N, K] with N, K positive multiples of 16", .{name});
     const n = r.shape[0];
     const k = r.shape[1];
-    const rot_in = node.get("rot_in").?.uint() orelse return refuse(why, error.BadFieldType, "tensors['{s}'].rot_in: not an integer >= 0", .{name});
-    const rot_out = node.get("rot_out").?.uint() orelse return refuse(why, error.BadFieldType, "tensors['{s}'].rot_out: not an integer >= 0", .{name});
+    const rot_in = (node.get("rot_in") orelse return refuse(why, error.BadRecordKeys, "tensors['{s}']: key rot_in missing", .{name})).uint() orelse
+        return refuse(why, error.BadFieldType, "tensors['{s}'].rot_in: not an integer >= 0", .{name});
+    const rot_out = (node.get("rot_out") orelse return refuse(why, error.BadRecordKeys, "tensors['{s}']: key rot_out missing", .{name})).uint() orelse
+        return refuse(why, error.BadFieldType, "tensors['{s}'].rot_out: not an integer >= 0", .{name});
     if (!pow2Dividing(rot_in, k)) return refuse(why, error.BadRotation, "tensors['{s}'].rot_in: {d} is not a power of two dividing {d}", .{ name, rot_in, k });
     if (!pow2Dividing(rot_out, n)) return refuse(why, error.BadRotation, "tensors['{s}'].rot_out: {d} is not a power of two dividing {d}", .{ name, rot_out, n });
     r.rot_in = @intCast(rot_in);
     r.rot_out = @intCast(rot_out);
-    const si = node.get("sign_in").?;
+    const si = node.get("sign_in") orelse return refuse(why, error.BadRecordKeys, "tensors['{s}']: key sign_in missing", .{name});
     switch (si.v) {
         .null => if (rot_in != 1) return refuse(why, error.BadSignIn, "tensors['{s}'].sign_in: null with rot_in = {d}", .{ name, rot_in }),
         .string => |s| {
@@ -316,12 +349,14 @@ pub fn expectedParts(r: *const Record, out: *[3]PartRef) ?[]PartRef {
                 list[len] = .{ .name = "out_signs", .offset = 0, .nbytes = signs4 };
                 len += 1;
             }
-            list[len] = .{ .name = "s_row", .offset = 0, .nbytes = m(u64, 2, n) catch return null };
+            const srow_bytes: u64 = if (r.s_row_f32) 4 else 2;
+            list[len] = .{ .name = "s_row", .offset = 0, .nbytes = m(u64, srow_bytes, n) catch return null };
             len += 1;
             list[len] = switch (r.kind) {
                 .@"packed" => blk: {
                     const tiles = m(u64, n / 16, k / 16) catch return null;
-                    break :blk .{ .name = "streams", .offset = 0, .nbytes = m(u64, tiles, @as(u64, r.code.?.spec().W) * 4) catch return null };
+                    const w: u64 = if (r.code2) |c2| c2.spec().W else r.code.?.spec().W;
+                    break :blk .{ .name = "streams", .offset = 0, .nbytes = m(u64, tiles, w * 4) catch return null };
                 },
                 else => .{ .name = "u8", .offset = 0, .nbytes = m(u64, n, k) catch return null },
             };
@@ -433,3 +468,84 @@ pub fn bindParts(r: *Record, payload: []const u8) void {
         };
     }
 }
+
+/// `meta.partial` of a layer-set file: its decoder layers and whether it holds the ends.
+pub const Partial = struct {
+    layers: []const usize,
+    ends: bool,
+
+    pub fn has(p: Partial, layer: usize) bool {
+        return std.mem.indexOfScalar(usize, p.layers, layer) != null;
+    }
+};
+
+/// `meta.names` MUST be an object of exactly `embedding`, `experts`, `head`, `layers` (non-empty strings).
+pub fn checkNames(meta: json.Node, why: ?*Why) Refusal!void {
+    const mn = meta.get("names") orelse
+        return refuse(why, error.BadNames, "meta.names: missing (requires embedding, experts, head, layers)", .{});
+    const members = mn.object() orelse return refuse(why, error.BadNames, "meta.names: not an object", .{});
+    const keys = [_][]const u8{ "embedding", "experts", "head", "layers" };
+    if (members.len != keys.len)
+        return refuse(why, error.BadNames, "meta.names: not exactly embedding, experts, head, layers", .{});
+    for (members, keys) |m, k| {
+        if (!std.mem.eql(u8, m.key, k))
+            return refuse(why, error.BadNames, "meta.names: not exactly embedding, experts, head, layers", .{});
+        const v = m.node.string() orelse return refuse(why, error.BadNames, "meta.names.{s}: not a non-empty string", .{k});
+        if (v.len == 0) return refuse(why, error.BadNames, "meta.names.{s}: empty string", .{k});
+    }
+}
+
+/// Parses optional `meta.partial` (`null` or `{layers: [uint+], ends?: bool}`).
+pub fn parsePartial(a: std.mem.Allocator, meta: json.Node, why: ?*Why) !?Partial {
+    const p = meta.get("partial") orelse return null;
+    if (p.v == .null) return null;
+    const fields = p.object() orelse return refuse(why, error.BadFieldType, "meta.partial: not null or an object", .{});
+    const list = p.get("layers") orelse return refuse(why, error.BadFieldType, "meta.partial.layers: missing", .{});
+    const ends = p.get("ends");
+    if (fields.len != @as(usize, 1) + @intFromBool(ends != null))
+        return refuse(why, error.BadFieldType, "meta.partial: keys other than layers and ends", .{});
+    if (ends != null and ends.?.v != .boolean) return refuse(why, error.BadFieldType, "meta.partial.ends: not a boolean", .{});
+    if (list.v != .array or list.v.array.len == 0)
+        return refuse(why, error.BadFieldType, "meta.partial.layers: not a non-empty array", .{});
+    const layers = try a.alloc(usize, list.v.array.len);
+    for (list.v.array, layers) |n, *l| {
+        l.* = std.math.cast(usize, n.uint() orelse return refuse(why, error.BadFieldType, "meta.partial.layers: not integers", .{})) orelse
+            return refuse(why, error.BadFieldType, "meta.partial.layers: not integers", .{});
+    }
+    return .{ .layers = layers, .ends = if (ends) |e| e.v.boolean else false };
+}
+
+fn byName(comptime T: type, items: []const T, name: []const u8) ?*const T {
+    var lo: usize = 0;
+    var hi = items.len;
+    while (lo < hi) {
+        const mid = (lo + hi) / 2;
+        switch (std.mem.order(u8, items[mid].name, name)) {
+            .eq => return &items[mid],
+            .lt => lo = mid + 1,
+            .gt => hi = mid,
+        }
+    }
+    return null;
+}
+
+/// A container's records by name (sorted) and skipped unknown records (SPEC §4.3).
+pub const Index = struct {
+    records: []const Record,
+    skipped: []const Skipped = &.{},
+
+    pub fn find(self: Index, name: []const u8) ?*const Record {
+        return byName(Record, self.records, name);
+    }
+
+    pub fn skip(self: Index, name: []const u8) ?*const Skipped {
+        return byName(Skipped, self.skipped, name);
+    }
+
+    /// The record `name` a loader needs: null when absent; a skipped record is refused naming it and why.
+    pub fn lookup(self: Index, name: []const u8, why: ?*Why) Refusal!?*const Record {
+        if (self.find(name)) |r| return r;
+        if (self.skip(name)) |s| return needed(why, s);
+        return null;
+    }
+};
