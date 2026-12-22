@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- perf(hip): interleave DeltaNet prompt panels across LDS banks (#7883). Thanks to @AbrahamCete.
+
 - **mlx_tf NaN router index safety (#11372):** ensure an all-NaN router row resolves to valid in-range expert indices instead of `4294967295` (fixes #11371). Thanks to @joshuaswarren.
 
 - CUDA kernels: deduplicate Qwen-Image and Ideogram 4.6 NVFP4 and FA2 exponent helpers into `common/image_parts.cuh` (#11394).
