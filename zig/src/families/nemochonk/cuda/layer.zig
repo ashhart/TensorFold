@@ -217,7 +217,8 @@ pub fn runDenseFfn(x: Ctx, s: Stream, df: *const weights.DenseFfn, rows: u32) !v
     const c = x.c;
     const k = x.k;
     const sc = x.sc;
-    if (df.w1 == .exl3 and df.w2 == .exl3) {
+    if (df.w1 == .exl3 or df.w2 == .exl3) {
+        if (df.w1 != .exl3 or df.w2 != .exl3) return error.MixedExl3FfnPair;
         try exl3_k.Ops.denseFfn(k, s, sc.ref("x_ffn"), df.w1.exl3, df.w2.exl3, sc.ref("f_out"), sc.exl3Refs(), sc.ref("dense_act"), rows, c.clamp_scale);
         return;
     }
@@ -265,8 +266,9 @@ pub fn runMoeRouted(x: Ctx, s: Stream, m: *const weights.Moe, rows: u32, bi: ?u3
     };
 
     if (m.exl3_moe) |*em| {
+        const ef = k.exl3Funcs() orelse return error.Exl3KernelsNotLoaded;
         try exl3_k.Ops.routedMoeLocal(k, s, sc.ref("lat_in"), sc.ref("tids"), sc.ref("tw"), em, sc.exl3MoeRefs(), rows, L, c.experts, c.topk, c.clamp_scale);
-        try exl3_k.Ops.rmsNormF32ToBf16(&k.exl3, s, sc.ref("lat_sum"), m.expert_norm, sc.ref("lat_norm"), rows, L, 0, L, c.norm_eps);
+        try exl3_k.Ops.rmsNormF32ToBf16(ef, s, sc.ref("lat_sum"), m.expert_norm, sc.ref("lat_norm"), rows, L, 0, L, c.norm_eps);
     } else if (rows == 1) {
         const up_args = kernels.XpArgs{ .K = L, .N = I, .topk = c.topk, .rows = 1, .clamp_scale = c.clamp_scale };
         const dn_args = kernels.XpArgs{ .K = I, .N = L, .topk = c.topk, .rows = 1, .clamp_scale = 0.0 };
@@ -339,7 +341,8 @@ pub fn runMoeShared(x: Ctx, s: Stream, m: *const weights.Moe, rows: u32) !void {
     const sc = x.sc;
     const H = c.hidden;
     const I = c.moe_inter;
-    if (m.shared_w1 == .exl3 and m.shared_w2 == .exl3) {
+    if (m.shared_w1 == .exl3 or m.shared_w2 == .exl3) {
+        if (m.shared_w1 != .exl3 or m.shared_w2 != .exl3) return error.MixedExl3FfnPair;
         try exl3_k.Ops.denseFfn(k, s, sc.ref("x_ffn"), m.shared_w1.exl3, m.shared_w2.exl3, sc.ref("s_out"), sc.exl3Refs(), sc.ref("sh_act"), rows, c.clamp_scale);
         return;
     }

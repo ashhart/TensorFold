@@ -318,6 +318,9 @@ pub const kernels = [_]Kernel{
     .{ .name = "fitq_fuse", .flags = &.{"-O3"}, .min_sm = 80 }, // FITQ fused norm/SiLU activation producers
     .{ .name = "fitq_moe", .flags = &.{"-O3"}, .min_sm = 80 }, // FITQ uniform routed-expert kernels and plan split
     .{ .name = "fitq_mix", .flags = &.{"-O3"}, .min_sm = 80 }, // FITQ compact 1D mixed-code routed-expert kernels
+    .{ .name = "nc_exl3_dense", .src = "nemochonk/nc_exl3_dense", .flags = &.{"-O3"}, .min_sm = 80 }, // NemoChonk EXL3 4/3 bpw dense rotations, MMA, dequant
+    .{ .name = "nc_exl3_moe_dec", .src = "nemochonk/nc_exl3_moe_dec", .flags = &.{"-O3"}, .min_sm = 80 }, // NemoChonk EXL3 pruned MoE bucketing, decode MMA, combine
+    .{ .name = "nc_exl3_moe_prefill", .src = "nemochonk/nc_exl3_moe_prefill", .flags = &.{"-O3"}, .min_sm = 80 }, // NemoChonk EXL3 pruned MoE grouped prefill MMA
 };
 
 /// Production CUDA images constructed beside the main catalog by cuda.zig.

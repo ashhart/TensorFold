@@ -224,7 +224,7 @@ pub const Ops = struct {
                 args.add(p.e_base);
                 try launch(f, .{ .grid = .{ .x = (da.N + rpb - 1) / rpb }, .block = .{ .x = 128 } }, s, &args);
             },
-            .exl3 => unreachable,
+            .exl3 => return error.UnsupportedExl3DenseDispatch,
         }
     }
 
@@ -302,7 +302,7 @@ pub const Ops = struct {
                 args.add(p.e_base);
                 try launch(k.lbf11_gate_down[bi], .{ .grid = .{ .x = (total_N + 7) / 8 }, .block = .{ .x = 128 } }, s, &args);
             },
-            .exl3 => unreachable,
+            .exl3 => return error.UnsupportedExl3DenseDispatch,
         }
     }
 

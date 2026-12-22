@@ -326,6 +326,8 @@ fn queueMoe(gpa: std.mem.Allocator, d: *const Driver, stream: Stream, h_stage: H
     const en = try bld.rawTensor(try shards.get(try fmt(&b, "{s}.routed_expert_norm.weight", .{prefix}), .bf16, &.{L}));
     const up = try shards.get(try fmt(&b, "{s}.routed_expert_up_proj.weight", .{prefix}), .bf16, &.{ H, L });
     const ex = try exl3_load.tryLoadMoe(gpa, d, stream, c, prefix, shards, bld.owned, h_stage, has_exl3);
+    var ex_moe = ex.moe;
+    errdefer if (ex_moe) |*em| em.slab.free();
 
     dst.* = .{
         .shortcut_read_logit = srl,
@@ -339,14 +341,17 @@ fn queueMoe(gpa: std.mem.Allocator, d: *const Driver, stream: Stream, h_stage: H
         .up_proj = undefined,
         .shared_w1 = undefined,
         .shared_w2 = undefined,
-        .exl3_moe = ex.moe,
+        .exl3_moe = null,
     };
     try bld.queueLbf11(&.{ gate, dp }, H, &dst.gate_down_fused);
     try bld.queueLbf11(&.{up}, L, &dst.up_proj);
     if (ex.sw1) |ew| dst.shared_w1 = .{ .exl3 = ew } else try bld.queueLbf11(&.{try shards.get(try fmt(&b, "{s}.shared_experts.w1.weight", .{prefix}), .bf16, &.{ I, H })}, H, &dst.shared_w1);
     if (ex.sw2) |ew| dst.shared_w2 = .{ .exl3 = ew } else try bld.queueLbf11(&.{try shards.get(try fmt(&b, "{s}.shared_experts.w2.weight", .{prefix}), .bf16, &.{ H, I })}, I, &dst.shared_w2);
 
-    if (ex.moe == null) {
+    if (ex_moe) |em| {
+        dst.exl3_moe = em;
+        ex_moe = null;
+    } else {
         const w1p_sz: usize = @as(usize, I) * (L / 2);
         const w1s_sz: usize = @as(usize, I) * (L / 32);
         const w2p_sz: usize = @as(usize, L) * (I / 2);
@@ -529,7 +534,7 @@ pub const Model = struct {
                 .attn_norm = try bld.rawTensor(try shards.get("mtp_layers.0.attention_norm.weight", .bf16, &.{H})),
                 .dsa = undefined,
                 .ffn_norm = try bld.rawTensor(try shards.get("mtp_layers.0.ffn_norm.weight", .bf16, &.{H})),
-                .moe = undefined,
+                .moe = Moe.empty(),
                 .final_norm = try bld.rawTensor(try shards.get("mtp_norm.weight", .bf16, &.{H})),
             };
             const ml = try shards.get("mtp_linear.weight", .bf16, &.{ H, 2 * H });
