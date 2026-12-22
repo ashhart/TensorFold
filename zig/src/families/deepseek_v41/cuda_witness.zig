@@ -55,7 +55,7 @@ fn interned(path: []const u8) !?[]const u8 {
     return null; // more distinct paths than one process serves: no path rather than an unbounded table
 }
 
-/// The Engram layers config.json names (`engram_layer_ids` in text_config, else at the top, as config.zig reads it); null: none named.
+/// config.json's `engram_layer_ids` (text_config, else top level, as config.zig reads it); null: none named.
 fn engramLayers(a: Allocator, config_json: []const u8) !?[]const u32 {
     const parsed = try parseConfig(a, config_json);
     if (parsed != .object) return null;
