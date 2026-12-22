@@ -247,7 +247,9 @@ test "inkling2 xpu forward: a prompt of 60 rows takes the prompt projection and 
     const chains = [_]fwd.Chain{.{ .slot = 0, .p0 = 0, .tokens = &tokens }};
     try F.run(&f.k, 0, f.loaded, &f.st, &f.x, ex, &chains, .{});
     try t.expect(count("ink2_proj_p") >= 2 * 48);
-    try t.expectEqual(@as(usize, 48), count("ink2_attn_pq"));
+    try t.expectEqual(@as(usize, 48), count("ink2_attn_pf"));
+    try t.expectEqual(@as(usize, 0), count("ink2_attn_pq"));
+    try t.expectEqual(@as(usize, 0), count("ink2_merge"));
     try t.expectEqual(@as(usize, 0), count("ink2_softcap")); // no head rows: the final mix is not run either
 }
 
