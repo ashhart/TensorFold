@@ -1,3 +1,4 @@
+# build: final head with the coalesced top-k emission (served binary built at 720e0ab82)
 S j=0 R=64 MISMATCH
 S j=3 R=31 MISMATCH
 S j=3 R=33 MISMATCH

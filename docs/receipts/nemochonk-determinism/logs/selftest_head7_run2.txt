@@ -1,3 +1,4 @@
+# build: first seven commits of the branch (check binary built at e27fb914a), before the unaligned-row pass was added to the test
 
 === NemoChonk Exact BF16 CUDA SM12.1 Synthetic Kernel Self-Test (cuBLAS=true) ===
   BF16 K=256  rows=1 : cos=1.000000, max_abs=0.00000
