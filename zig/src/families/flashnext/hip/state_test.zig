@@ -16,6 +16,10 @@ const Host = struct {
     threadlocal var fail_fill = false;
     threadlocal var fail_sync = false;
     threadlocal var frees: usize = 0;
+    threadlocal var async_htod_calls: usize = 0;
+    threadlocal var async_dtoh_calls: usize = 0;
+    threadlocal var event_syncs: usize = 0;
+    threadlocal var events_live: usize = 0;
 
     fn htod(dst: abi.DevicePtr, src: [*]const u8, n: usize) callconv(.c) abi.Result {
         if (copies) |*left| {
@@ -28,6 +32,30 @@ const Host = struct {
     fn dtoh(dst: [*]u8, src: abi.DevicePtr, n: usize) callconv(.c) abi.Result {
         @memcpy(dst[0..n], @as([*]const u8, @ptrCast(src.?))[0..n]);
         return 0;
+    }
+    fn htodAsync(dst: abi.DevicePtr, src: [*]const u8, n: usize, _: abi.Stream) callconv(.c) abi.Result {
+        async_htod_calls += 1;
+        return htod(dst, src, n);
+    }
+    fn dtohAsync(dst: [*]u8, src: abi.DevicePtr, n: usize, _: abi.Stream) callconv(.c) abi.Result {
+        async_dtoh_calls += 1;
+        return dtoh(dst, src, n);
+    }
+    fn eventCreate(ev: *abi.Event, _: c_uint) callconv(.c) abi.Result {
+        events_live += 1;
+        ev.* = @ptrFromInt(0x1000 + events_live * 8);
+        return 0;
+    }
+    fn eventDestroy(_: abi.Event) callconv(.c) abi.Result {
+        events_live -= 1;
+        return 0;
+    }
+    fn eventRecord(_: abi.Event, _: abi.Stream) callconv(.c) abi.Result {
+        return 0;
+    }
+    fn eventSync(_: abi.Event) callconv(.c) abi.Result {
+        event_syncs += 1;
+        return @intFromBool(fail_sync);
     }
     fn set(dst: abi.DevicePtr, value: c_int, n: usize) callconv(.c) abi.Result {
         if (fail_fill) return 1;
@@ -51,6 +79,12 @@ const Host = struct {
         var r: hip.runtime.Runtime = undefined;
         r.api.hipMemcpyHtoD = htod;
         r.api.hipMemcpyDtoH = dtoh;
+        r.api.hipMemcpyHtoDAsync = htodAsync;
+        r.api.hipMemcpyDtoHAsync = dtohAsync;
+        r.api.hipEventCreateWithFlags = eventCreate;
+        r.api.hipEventDestroy = eventDestroy;
+        r.api.hipEventRecord = eventRecord;
+        r.api.hipEventSynchronize = eventSync;
         r.api.hipMemset = set;
         r.api.hipStreamSynchronize = sync;
         r.api.hipMalloc = malloc;
@@ -350,8 +384,14 @@ test "a state copied through a bounce buffer smaller than its spans is the direc
     defer src.deinit();
     var bounce: [1000]u8 = undefined; // no span a whole number of it
     const through: snapshot.Copy = .{ .d = &r, .bounce = &bounce };
+    Host.async_dtoh_calls = 0;
+    Host.async_htod_calls = 0;
+    Host.event_syncs = 0;
+    Host.events_live = 0;
     const copy = try snapshot.save(std.testing.allocator, through, s, &src.main, &src.head, at, ratio);
     defer snapshot.drop(std.testing.allocator, copy);
+    try std.testing.expectEqual(@as(usize, 0), Host.events_live);
+    try std.testing.expect(Host.async_dtoh_calls > 0);
     try std.testing.expectEqualSlices(u8, src.copy.main, copy.main);
     try std.testing.expectEqualSlices(u8, src.copy.head, copy.head);
     var main = try caches(&r);
@@ -359,8 +399,21 @@ test "a state copied through a bounce buffer smaller than its spans is the direc
     var head = try caches(&r);
     defer head.deinit(std.testing.allocator);
     try snapshot.restoreAgreed(std.testing.allocator, through, s, copy, &main, &head, ratio, eos, null);
+    try std.testing.expectEqual(@as(usize, 0), Host.events_live);
+    try std.testing.expect(Host.async_htod_calls > 0);
     try expectRestored(&main, &src.main);
     try expectRestored(&head, &src.head);
+    // Mid-transfer failure on pipelined async bounce drains and leaves zero leaked events and fresh caches.
+    var main_fail = try caches(&r);
+    defer main_fail.deinit(std.testing.allocator);
+    Host.copies = 3;
+    defer Host.copies = null;
+    try std.testing.expectError(
+        error.RestoreRefused,
+        snapshot.restoreAgreed(std.testing.allocator, through, s, copy, &main_fail, null, ratio, eos, null),
+    );
+    try std.testing.expectEqual(@as(usize, 0), Host.events_live);
+    try expectFresh(&main_fail);
 }
 
 test "lazy StreamBuf caps eager anchor VRAM at 8 slots and saves >1 GiB at --parallel 64" {

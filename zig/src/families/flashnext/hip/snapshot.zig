@@ -29,6 +29,140 @@ fn up(x: Copy, dst: u64, src: []const u8) !void {
     }
 }
 
+/// Half of `bounce` for ping-pong staging, 4 KiB-aligned when large enough for optimal SDMA transfers.
+fn halfSlot(bounce_len: usize) usize {
+    const half = bounce_len / 2;
+    return if (half >= 8192) std.mem.alignBackward(usize, half, 4096) else half;
+}
+
+/// Double-buffered async D2H ring over `x.bounce` overlapping host `@memcpy` with GPU DMA.
+const DownPipe = struct {
+    const Span = struct { dst: [*]u8, off: usize, len: usize };
+
+    d: *const hip.Runtime,
+    s: hip.Stream,
+    slots: [2][]u8,
+    ev: [2]hip.abi.Event,
+    busy: [2]bool = .{ false, false },
+    pending: [2]std.ArrayList(Span) = .{ .empty, .empty },
+    cur: usize = 0,
+    used: usize = 0,
+    done: bool = false,
+
+    fn init(x: Copy, s: hip.Stream) !DownPipe {
+        const n = halfSlot(x.bounce.len);
+        var ev: [2]hip.abi.Event = .{ null, null };
+        try hip.runtime.check(x.d.api.hipEventCreateWithFlags(&ev[0], hip.abi.event_disable_timing));
+        errdefer _ = x.d.api.hipEventDestroy(ev[0]);
+        try hip.runtime.check(x.d.api.hipEventCreateWithFlags(&ev[1], hip.abi.event_disable_timing));
+        return .{ .d = x.d, .s = s, .slots = .{ x.bounce[0..n], x.bounce[n..][0..n] }, .ev = ev };
+    }
+
+    fn deinit(p: *DownPipe, gpa: std.mem.Allocator) void {
+        if (!p.done) p.s.synchronize() catch {};
+        _ = p.d.api.hipEventDestroy(p.ev[0]);
+        _ = p.d.api.hipEventDestroy(p.ev[1]);
+        p.pending[0].deinit(gpa);
+        p.pending[1].deinit(gpa);
+    }
+
+    fn flushSlot(p: *DownPipe) !void {
+        if (p.used == 0) return;
+        try hip.runtime.check(p.d.api.hipEventRecord(p.ev[p.cur], p.s.handle));
+        p.busy[p.cur] = true;
+        p.used = 0;
+        p.cur ^= 1;
+    }
+
+    fn drainSlot(p: *DownPipe, k: usize) !void {
+        if (!p.busy[k]) return;
+        try hip.runtime.check(p.d.api.hipEventSynchronize(p.ev[k]));
+        p.busy[k] = false;
+        const base = p.slots[k].ptr;
+        for (p.pending[k].items) |sp| @memcpy(sp.dst[0..sp.len], base[sp.off..][0..sp.len]);
+        p.pending[k].clearRetainingCapacity();
+    }
+
+    fn push(p: *DownPipe, gpa: std.mem.Allocator, dst: []u8, src: u64) !void {
+        const cap = p.slots[0].len;
+        var off: usize = 0;
+        while (off < dst.len) {
+            if (p.used == cap) try p.flushSlot();
+            if (p.used == 0 and p.busy[p.cur]) try p.drainSlot(p.cur);
+            const n = @min(dst.len - off, cap - p.used);
+            try p.pending[p.cur].append(gpa, .{ .dst = dst.ptr + off, .off = p.used, .len = n });
+            try hip.runtime.check(p.d.api.hipMemcpyDtoHAsync(p.slots[p.cur].ptr + p.used, @ptrFromInt(src + off), n, p.s.handle));
+            p.used += n;
+            off += n;
+        }
+    }
+
+    fn finish(p: *DownPipe) !void {
+        try p.flushSlot();
+        try p.drainSlot(p.cur);
+        try p.drainSlot(p.cur ^ 1);
+        p.done = true;
+    }
+};
+
+/// Double-buffered async H2D ring over `x.bounce` overlapping host `@memcpy` with GPU DMA.
+const UpPipe = struct {
+    d: *const hip.Runtime,
+    s: hip.Stream,
+    slots: [2][]u8,
+    ev: [2]hip.abi.Event,
+    busy: [2]bool = .{ false, false },
+    cur: usize = 0,
+    used: usize = 0,
+    done: bool = false,
+
+    fn init(x: Copy, s: hip.Stream) !UpPipe {
+        const n = halfSlot(x.bounce.len);
+        var ev: [2]hip.abi.Event = .{ null, null };
+        try hip.runtime.check(x.d.api.hipEventCreateWithFlags(&ev[0], hip.abi.event_disable_timing));
+        errdefer _ = x.d.api.hipEventDestroy(ev[0]);
+        try hip.runtime.check(x.d.api.hipEventCreateWithFlags(&ev[1], hip.abi.event_disable_timing));
+        return .{ .d = x.d, .s = s, .slots = .{ x.bounce[0..n], x.bounce[n..][0..n] }, .ev = ev };
+    }
+
+    fn deinit(p: *UpPipe) void {
+        if (!p.done) p.s.synchronize() catch {};
+        _ = p.d.api.hipEventDestroy(p.ev[0]);
+        _ = p.d.api.hipEventDestroy(p.ev[1]);
+    }
+
+    fn flushSlot(p: *UpPipe) !void {
+        if (p.used == 0) return;
+        try hip.runtime.check(p.d.api.hipEventRecord(p.ev[p.cur], p.s.handle));
+        p.busy[p.cur] = true;
+        p.used = 0;
+        p.cur ^= 1;
+    }
+
+    fn push(p: *UpPipe, dst: u64, src: []const u8) !void {
+        const cap = p.slots[0].len;
+        var off: usize = 0;
+        while (off < src.len) {
+            if (p.used == cap) try p.flushSlot();
+            if (p.used == 0 and p.busy[p.cur]) {
+                try hip.runtime.check(p.d.api.hipEventSynchronize(p.ev[p.cur]));
+                p.busy[p.cur] = false;
+            }
+            const n = @min(src.len - off, cap - p.used);
+            @memcpy(p.slots[p.cur][p.used..][0..n], src[off..][0..n]);
+            try hip.runtime.check(p.d.api.hipMemcpyHtoDAsync(@ptrFromInt(dst + off), p.slots[p.cur].ptr + p.used, n, p.s.handle));
+            p.used += n;
+            off += n;
+        }
+    }
+
+    fn finish(p: *UpPipe) !void {
+        try p.flushSlot();
+        try p.s.synchronize();
+        p.done = true;
+    }
+};
+
 /// A kept state's bytes on small pages of their own (Linux): a huge-page fault per state compacted under the kernels.
 fn take(n: usize, gpa: std.mem.Allocator) ![]u8 {
     if (comptime builtin.os.tag != .linux) return gpa.alloc(u8, n);
@@ -79,7 +213,7 @@ pub const Saved = struct {
 };
 
 /// `side`: the part past the sparse layers (the last region) from a side buffer instead (forward.Mark).
-fn copyOut(x: Copy, c: *const cache.Caches, at: usize, ratio: usize, side: ?u64, gpa: std.mem.Allocator) ![]u8 {
+fn copyOut(x: Copy, s: hip.Stream, c: *const cache.Caches, at: usize, ratio: usize, side: ?u64, gpa: std.mem.Allocator) ![]u8 {
     var list: std.ArrayList(Region) = .empty;
     defer list.deinit(gpa);
     try regions(c, at, ratio, &list, gpa);
@@ -87,26 +221,35 @@ fn copyOut(x: Copy, c: *const cache.Caches, at: usize, ratio: usize, side: ?u64,
     for (list.items) |r| n += r.len;
     const out = try take(n, gpa);
     errdefer give(out, gpa);
+    var pipe: ?DownPipe = if (x.bounce.len >= 2) try DownPipe.init(x, s) else null;
+    defer if (pipe) |*p| p.deinit(gpa);
     var off: usize = 0;
     const sparse_total = c.layout.sparse * c.layout.sparseBytes();
     for (list.items, 0..) |r, i| {
         if (r.len > 0) {
             if (side != null and i + 1 == list.items.len) {
-                try down(x, out[off..][0..r.len], side.?);
+                if (pipe) |*p| try p.push(gpa, out[off..][0..r.len], side.?) else try down(x, out[off..][0..r.len], side.?);
             } else if (c.host_kv) |h| {
                 if (r.offset < sparse_total)
                     @memcpy(out[off..][0..r.len], h.host.bytes[r.offset..][0..r.len])
+                else if (pipe) |*p|
+                    try p.push(gpa, out[off..][0..r.len], c.restBase() + (r.offset - sparse_total))
                 else
                     try down(x, out[off..][0..r.len], c.restBase() + (r.offset - sparse_total));
-            } else try down(x, out[off..][0..r.len], c.mem.base() + r.offset);
+            } else if (pipe) |*p|
+                try p.push(gpa, out[off..][0..r.len], c.mem.base() + r.offset)
+            else
+                try down(x, out[off..][0..r.len], c.mem.base() + r.offset);
         }
         off += r.len;
     }
+    if (pipe) |*p| try p.finish();
     return out;
 }
 
 fn copyIn(
     x: Copy,
+    s: hip.Stream,
     c: *const cache.Caches,
     at: usize,
     ratio: usize,
@@ -116,6 +259,8 @@ fn copyIn(
     var list: std.ArrayList(Region) = .empty;
     defer list.deinit(gpa);
     try regions(c, at, ratio, &list, gpa);
+    var pipe: ?UpPipe = if (x.bounce.len >= 2) try UpPipe.init(x, s) else null;
+    defer if (pipe) |*p| p.deinit();
     var off: usize = 0;
     const sparse_total = c.layout.sparse * c.layout.sparseBytes();
     for (list.items) |r| {
@@ -124,13 +269,19 @@ fn copyIn(
             if (c.host_kv) |h| {
                 if (r.offset < sparse_total)
                     @memcpy(h.host.bytes[r.offset..][0..r.len], bytes[off..][0..r.len])
+                else if (pipe) |*p|
+                    try p.push(c.restBase() + (r.offset - sparse_total), bytes[off..][0..r.len])
                 else
                     try up(x, c.restBase() + (r.offset - sparse_total), bytes[off..][0..r.len]);
-            } else try up(x, c.mem.base() + r.offset, bytes[off..][0..r.len]);
+            } else if (pipe) |*p|
+                try p.push(c.mem.base() + r.offset, bytes[off..][0..r.len])
+            else
+                try up(x, c.mem.base() + r.offset, bytes[off..][0..r.len]);
         }
         off += r.len;
     }
     if (off != bytes.len) return error.SnapshotMismatch;
+    if (pipe) |*p| try p.finish();
 }
 
 /// The state of `c` (and the head's `head`) after `at` prompt tokens, copied to host memory; the stream is idle.
@@ -145,7 +296,7 @@ pub fn save(
 ) !*Saved {
     try s.synchronize();
     if (c.len != at) return error.SnapshotNotAtMark;
-    return saveFrom(gpa, x, c, head, at, ratio, null, c.pooled, c.history);
+    return saveFrom(gpa, x, s, c, head, at, ratio, null, c.pooled, c.history);
 }
 
 /// The state at `at` inside the last prompt chunk (forward.Mark): rows below it from the caches, the rest from `side`.
@@ -162,12 +313,13 @@ pub fn saveMarked(
 ) !*Saved {
     try s.synchronize();
     if (c.len <= at) return error.SnapshotNotAtMark;
-    return saveFrom(gpa, x, c, head, at, ratio, side, at / ratio, history);
+    return saveFrom(gpa, x, s, c, head, at, ratio, side, at / ratio, history);
 }
 
 fn saveFrom(
     gpa: std.mem.Allocator,
     x: Copy,
+    s: hip.Stream,
     c: *const cache.Caches,
     head: ?*const cache.Caches,
     at: usize,
@@ -178,9 +330,9 @@ fn saveFrom(
 ) !*Saved {
     const out = try gpa.create(Saved);
     errdefer gpa.destroy(out);
-    const main = try copyOut(x, c, at, ratio, side, gpa);
+    const main = try copyOut(x, s, c, at, ratio, side, gpa);
     errdefer give(main, gpa);
-    const h: []u8 = if (head) |hc| try copyOut(x, hc, at, ratio, null, gpa) else &.{};
+    const h: []u8 = if (head) |hc| try copyOut(x, s, hc, at, ratio, null, gpa) else &.{};
     out.* = .{ .at = @intCast(at), .pooled = pooled, .history = history, .main = main, .head = h };
     return out;
 }
@@ -198,8 +350,8 @@ fn restore(
     try s.synchronize();
     if (saved.at + 1 > c.layout.cap) return error.SnapshotTooLong;
     try c.prepareWrite(0, saved.at);
-    try copyIn(x, c, saved.at, ratio, saved.main, gpa);
-    if (head) |h| try copyIn(x, h, saved.at, ratio, saved.head, gpa);
+    try copyIn(x, s, c, saved.at, ratio, saved.main, gpa);
+    if (head) |h| try copyIn(x, s, h, saved.at, ratio, saved.head, gpa);
     c.len = saved.at;
     c.pooled = saved.pooled;
     c.history = saved.history;
