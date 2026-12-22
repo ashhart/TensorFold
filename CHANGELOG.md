@@ -87,6 +87,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - flashnext: opt-in NF4 PLE n-gram table compression behind TF_FLASHNEXT_PLE_NF4 (#10432). Thanks to @joshuaswarren.
 
 - gemma4(cuda): add opt-in TF_GEMMA4_V_ONLY V-only global sliding-window attention pages with fail-fast config refusals (#10253, carries #3389, thanks @jschmied)
+- qwen4: catalog ModelOpt NVFP4 routed experts and read one exactly past the OS file cache, the host half of a bounded expert cache (#11339). Thanks to @ThinkOffApp.
 
 - metal: organize 47 loose root .metal files into family subdirectories (#10911). Thanks to @lxman.
 
