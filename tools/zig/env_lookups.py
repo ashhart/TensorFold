@@ -180,6 +180,7 @@ NOT_READ: dict[str, str] = {
         "FSR_MAP", "Q27_SPECIALIZE", "TF_ATTN_PV_FP32", "TF_REPEAT", "TF_TOPK_LANES", "TF_TOPK_MAX_K", "TF_TOPK_SPANS")},
     **{n: "a checkpoint dtype or quantization name" for n in (
         "F8_E4M3", "F8_E5M2", "F8_E8M0", "FP8_PB_WO", "MIXED_PRECISION", "NVFP4_NZ5", "W4A16_NVFP4")},
+    "MODEL_LICENSE": "a license filename in complete UTQ checkpoints",
     "ATOMIC_NONE": "an RDMA device attribute value", "PORT_ACTIVE": "an RDMA port state",
     "PRETTY_NAME": "an /etc/os-release key", "O_DIRECT": "an open flag named in a message", "RESOLVE_BENEATH": "an open flag checked on std.posix.O",
     **{n: "a name --confidential refuses by presence; its value is never read" for n in (
