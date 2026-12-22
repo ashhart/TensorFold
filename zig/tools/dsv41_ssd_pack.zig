@@ -11,12 +11,17 @@ const usage =
     \\
 ;
 
-fn parseLayerRange(a: std.mem.Allocator, text: []const u8) ![]u32 {
+pub const max_layer_range: u32 = 4096;
+
+pub fn parseLayerRange(a: std.mem.Allocator, text: []const u8) ![]u32 {
     const dash = std.mem.indexOfScalar(u8, text, '-') orelse return error.Usage;
     const lo = try std.fmt.parseInt(u32, text[0..dash], 10);
     const hi = try std.fmt.parseInt(u32, text[dash + 1 ..], 10);
     if (lo > hi) return error.Usage;
-    const out = try a.alloc(u32, hi - lo + 1);
+    const count_u64 = @as(u64, hi) - @as(u64, lo) + 1;
+    if (count_u64 > max_layer_range) return error.Usage;
+    const count: usize = @intCast(count_u64);
+    const out = try a.alloc(u32, count);
     for (out, 0..) |*dst, i| dst.* = lo + @as(u32, @intCast(i));
     return out;
 }
@@ -108,4 +113,14 @@ pub fn main(init: std.process.Init) !void {
     defer pack_dir.close(io);
     const checked = try ssd.verifyAgainstPlan(a, io, &pack, &pl, pack_dir);
     std.debug.print("verified {d} expert rows verbatim against source checkpoint (rank {d}/{d})\n", .{ checked, rank, world });
+}
+
+test "dsv41_ssd_pack: parseLayerRange uses checked bounds and refuses u32 overflow ranges" {
+    const a = std.testing.allocator;
+    const ok = try parseLayerRange(a, "2-4");
+    defer a.free(ok);
+    try std.testing.expectEqualSlices(u32, &.{ 2, 3, 4 }, ok);
+    try std.testing.expectError(error.Usage, parseLayerRange(a, "0-4294967295"));
+    try std.testing.expectError(error.Usage, parseLayerRange(a, "0-4096"));
+    try std.testing.expectError(error.Usage, parseLayerRange(a, "5-3"));
 }
