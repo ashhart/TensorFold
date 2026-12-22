@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Metal `affine_mm`: add opt-in `TF_AFFINE_6BIT_SHIFTED=1` branchless 6-bit bit-OR unpack with `OFF=128` (#10236, carries #4970, thanks @leolaporte)
+
 - Load Flash Next CUDA block-FP8 mixer and shared-expert projections onto the fp8g lane (BadAd84) (#10852)
 
 - **Vulkan (`vulkan_tf`)**: remove fixed-size stack word staging buffers from variable-length SPIR-V instruction emission (`decorate`, `memberDecorate`, `extInst`, `compositeConstruct`, `constComposite`).
