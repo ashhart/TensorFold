@@ -260,7 +260,7 @@ test "a cut GLM value replays from the stream as tool_glm_cut cuts it" {
     }
 }
 
-/// ``reply``'s whole and streamed chat replies: calls, joined arguments, content and finish agree.
+/// ``reply``'s whole and streamed chat replies agree, less a cut unparseable call the whole one withholds.
 fn expectAgree(a: Allocator, reply: []const u8, max_tokens: usize) !void {
     const tokens = try TestText.encode(undefined, a, reply, false);
     const body = try std.fmt.allocPrint(a, "{s},\"max_tokens\":{d}", .{ chat_tools, max_tokens });
@@ -270,8 +270,10 @@ fn expectAgree(a: Allocator, reply: []const u8, max_tokens: usize) !void {
         const stream_reply = try sendWith(backend.engine(), .chat, try std.mem.concat(a, u8, &.{ body, ",\"stream\":true}" }), .{});
         try std.testing.expectEqual(@as(?u16, 200), whole_reply.status);
         try std.testing.expect(stream_reply.opened and stream_reply.status == null);
-        try std.testing.expectEqual(whole_reply.calls, stream_reply.calls);
-        try std.testing.expectEqualStrings(whole_reply.arguments[0..whole_reply.arguments_len], stream_reply.arguments[0..stream_reply.arguments_len]);
+        const last = stream_reply.arguments[stream_reply.last_at..stream_reply.arguments_len];
+        const withheld = stream_reply.finish == .length and stream_reply.calls > 0 and !try std.json.validate(a, last);
+        try std.testing.expectEqual(whole_reply.calls + @intFromBool(withheld), stream_reply.calls);
+        try std.testing.expectEqualStrings(whole_reply.arguments[0..whole_reply.arguments_len], stream_reply.arguments[0 .. stream_reply.arguments_len - if (withheld) last.len else 0]);
         try std.testing.expectEqualStrings(whole_reply.content(), stream_reply.content());
         try std.testing.expectEqual(whole_reply.finish, stream_reply.finish);
         try std.testing.expectEqual(@as(i64, 0), stream_reply.preparing);

@@ -12,12 +12,13 @@ fn chatBody(a: Allocator, tools: []const u8, extra: []const u8) ![]const u8 {
     return std.mem.concat(a, u8, &.{ "{\"model\":\"test-model\",\"messages\":[{\"role\":\"user\",\"content\":\"x\"}],\"tools\":", tools, extra });
 }
 
-/// What a client saw of one reply: its calls, their joined arguments, its content (64 bytes at most) and its finish.
-const Seen = struct { calls: usize, args: []const u8, content: []const u8, finish: []const u8 };
+/// What a client saw of one reply: its calls, joined arguments, content (64 bytes at most), finish and last arguments.
+const Seen = struct { calls: usize, args: []const u8, content: []const u8, finish: []const u8, last: []const u8 };
 
 fn seenOf(a: Allocator, seen: anytype) !Seen {
     const finish = if (seen.finish) |f| @tagName(f) else "";
-    return .{ .calls = seen.calls, .args = try a.dupe(u8, seen.arguments[0..seen.arguments_len]), .content = try a.dupe(u8, seen.content()), .finish = finish };
+    const args = try a.dupe(u8, seen.arguments[0..seen.arguments_len]);
+    return .{ .calls = seen.calls, .args = args, .content = try a.dupe(u8, seen.content()), .finish = finish, .last = args[seen.last_at..] };
 }
 
 /// ``body`` against ``reply`` whole and streamed: what a client sees of each.
@@ -31,17 +32,18 @@ fn both(a: Allocator, reply: []const u8, body: []const u8, batched: bool) ![2]Se
     return .{ try seenOf(a, whole), try seenOf(a, streamed) };
 }
 
-/// ``reply``'s whole and streamed chat replies, one byte a token and batched, agree; what the whole one saw.
+/// ``reply``'s whole and streamed chat replies agree but for a cut unparseable call the whole withholds; the stream's.
 fn agree(a: Allocator, reply: []const u8, body: []const u8) !Seen {
     var seen: [2]Seen = undefined;
     for ([_]bool{ false, true }) |batched| {
         seen = try both(a, reply, body, batched);
-        try std.testing.expectEqual(seen[0].calls, seen[1].calls);
-        try std.testing.expectEqualStrings(seen[0].args, seen[1].args);
+        const withheld = std.mem.eql(u8, seen[1].finish, "length") and seen[1].calls > 0 and !try std.json.validate(a, seen[1].last);
+        try std.testing.expectEqual(seen[0].calls + @intFromBool(withheld), seen[1].calls);
+        try std.testing.expectEqualStrings(seen[0].args, seen[1].args[0 .. seen[1].args.len - if (withheld) seen[1].last.len else 0]);
         try std.testing.expectEqualStrings(seen[0].content, seen[1].content);
         try std.testing.expectEqualStrings(seen[0].finish, seen[1].finish);
     }
-    return seen[0];
+    return seen[1];
 }
 
 test "DSML calls agree whole and streamed in every spelling, with prose, typed values, two invokes and one call" {
@@ -82,7 +84,7 @@ test "a DSML block that breaks before its invoke name fails as it did: no call, 
     };
 }
 
-test "a DSML call max_tokens cuts after its header returns cut whole and streamed; before it, no call as before" {
+test "a DSML call max_tokens cuts after its header streams cut and the whole reply withholds it; before it, no call as before" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -90,7 +92,7 @@ test "a DSML call max_tokens cuts after its header returns cut whole and streame
         const reply = try std.mem.concat(a, u8, &.{ "Writing it.\n", try t.block(a, sp, &.{try t.invoke(a, sp, "write_file", &.{ .{ "path", true, "notes.txt" }, .{ "content", true, "The history of the bicycle" } })}) });
         const cases = [_]struct { usize, usize, []const u8 }{
             .{ std.mem.indexOf(u8, reply, " the bicycle").?, 1, "{\"path\":\"notes.txt\",\"content\":\"The history of" },
-            // cut inside the first parameter: its header is out, so the cut reply returns the call it began
+            // cut inside the first parameter: its header is out, so the cut stream returns the call it began
             .{ std.mem.indexOf(u8, reply, "tes.txt").?, 1, "{\"path\":\"no" },
             // cut inside the invoke name: no header went out, so both replies make no call
             .{ std.mem.indexOf(u8, reply, "write_file").?, 0, "" },
