@@ -20,7 +20,7 @@ The no-GPU workflow generates this index on pull requests and main, including la
 
 The index walks the qualification-evidence sources on the checkout:
 
-- `docs/receipts/`: the index reads `README.md` in each immediate run directory and skips directories without that file. It does not parse or validate JSON sidecars or nested receipt directories. A README whose directory is absent from the coverage map gets unknown family and backend.
+- `docs/receipts/`: the index reads `README.md` in each immediate run directory and skips directories without that file. It does not parse or validate JSON sidecars or nested receipt directories. A README whose directory is absent from the coverage map gets unknown family and backend. Historical receipts (pre-v1.4.9) remain in git history, so the checkout directory holds only `README.md` until a new receipt lands, and the source contributes no records.
 - `docs/optimization-ledger.md`: the family by optimization status table. A cell states a status (done, failed, open,
   yes, no or ?), not a kind of measurement, so its grade is always unknown. The status and the PR, when the cell
   names one, go in the `measured` field.

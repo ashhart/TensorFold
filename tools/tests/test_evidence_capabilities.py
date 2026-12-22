@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import evidence_index as ei
 
 CHECKOUT = Path(__file__).resolve().parents[2]
-CAPTURE = CHECKOUT / "docs/receipts/glm-fp4local-80517fc3/head-d23862ab/capabilities-d23862ab.json"
+CAPTURE = CHECKOUT / "tools/tests/fixtures/evidence/capabilities-d23862ab.json"
 CHIP_CASES = [(None, {}, [], 0), (None, {"lfm3": ["bf16"]}, ["cuda"], 2),
               ("Intel Xe2 (Level Zero)", {"lfm3": ["mlx-q4g64"]}, ["xpu"], 3)]
 

@@ -10,7 +10,7 @@ import urllib.parse
 
 import bench_concurrent as bench
 
-FIXTURE = Path(__file__).resolve().parents[1] / "docs/receipts/qwen4-b70-tfq/ultra-vulkan-greedy.json"
+FIXTURE = Path(__file__).resolve().parent / "tests" / "fixtures" / "evidence" / "ultra-vulkan-greedy.json"
 _MAX_JSON_DEPTH = 128
 _MAX_TOKEN_ID = (1 << 32) - 1
 

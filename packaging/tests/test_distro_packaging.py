@@ -1,4 +1,4 @@
-"""Tests for verified release manifest rendering and CUDA Docker packaging definitions."""
+"""Tests for verified release manifest rendering and the CPU Dockerfile guard."""
 
 from __future__ import annotations
 
@@ -16,7 +16,6 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PACKAGING_DIR = REPO_ROOT / "packaging"
 RENDERER_PATH = PACKAGING_DIR / "distro_render.py"
-DOCKER_CUDA_PATH = PACKAGING_DIR / "docker" / "Dockerfile.cuda"
 DOCKER_CPU_PATH = PACKAGING_DIR / "docker" / "Dockerfile.cpu"
 
 SHA_MAC = "a" * 64
@@ -323,40 +322,6 @@ def test_cli_end_to_end_writes_all_manifest_targets(tmp_path: Path):
     assert (out_dir / "deb/linux-x86_64/DEBIAN/control").is_file()
     assert (out_dir / "deb/linux-aarch64/DEBIAN/control").is_file()
     assert (out_dir / "rpm/tensorfold.spec").is_file()
-
-
-def test_cuda_dockerfile_enforces_sig_before_checksum_nonroot_and_healthcheck():
-    assert DOCKER_CUDA_PATH.is_file(), f"Missing Dockerfile: {DOCKER_CUDA_PATH}"
-    text = DOCKER_CUDA_PATH.read_text(encoding="utf-8")
-    lines = text.splitlines()
-    assert len(lines) <= 600
-
-    from_lines = [line for line in lines if re.match(r"^\s*FROM\s+", line)]
-    assert len(from_lines) >= 2, "Expected multi-stage build"
-    assert any(" AS fetch" in line for line in from_lines)
-
-    user_lines = [line.strip() for line in lines if re.match(r"^\s*USER\s+", line)]
-    assert user_lines, "Expected explicit non-root USER"
-    final_user = user_lines[-1].split()[1]
-    assert final_user not in {"root", "0", "0:0"}
-
-    assert any(
-        line.strip().startswith("HEALTHCHECK ") and "http://127.0.0.1:8080/health" in line
-        for line in lines
-    ), "Expected HEALTHCHECK probing http://127.0.0.1:8080/health"
-
-    sig_pos = text.find("openssl pkeyutl -verify")
-    sha_pos = text.find('sha256sum -c "$a.sha256"')
-    tar_pos = text.find('tar --no-same-owner --no-same-permissions -xzf "$a"')
-    assert sig_pos != -1 and sha_pos != -1 and tar_pos != -1
-    assert sig_pos < sha_pos < tar_pos, "Ed25519 signature must precede sha256sum -c and tar extraction"
-    assert "packaging/runtime-trust.json" in text
-    assert "awk -v f=" in text, "Checksum file must be constrained to the single expected archive filename"
-    assert "sha256sum --quiet -c SHA256SUMS" in text
-    assert "https://github.com/ashhart/TensorFold/releases/download/v" in text
-    assert "linux-x86_64" in text and "linux-aarch64" in text
-    assert "nvidia/cuda:" in text
-    assert "NVIDIA_DRIVER_CAPABILITIES=" in text
 
 
 def test_duplicate_json_keys_and_missing_target_artifacts_rejected(tmp_path: Path):

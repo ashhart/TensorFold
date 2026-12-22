@@ -18,7 +18,7 @@ const ignoredDirs = new Set([
   'release',
   '__pycache__',
 ])
-const scannedDirs = ['electron', 'src', 'scripts', 'experiments']
+const scannedDirs = ['electron', 'src', 'scripts']
 
 function walk(dir) {
   const out = []

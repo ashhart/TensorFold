@@ -9,7 +9,6 @@ full picture. This file captures the non-obvious bits.
 - `npm run typecheck` — typecheck (Vite/esbuild does not typecheck on its own).
 - `npm test` — guarded agent/runtime suite; fails if any `*.test.ts(x)` / `*.test.mjs` file is
   not wired into `test:agent`, or source/docs contain non-placeholder email addresses.
-  Tests under `experiments/` remain covered even though their modules have no production callers.
 - `npm run verify` — non-build preflight: `npm test`, typecheck, and `git diff --check`.
 
 ## Things to know
