@@ -6,6 +6,9 @@ const scope = @import("auth_scope.zig");
 const routes = @import("routes.zig");
 const http = @import("http_conn.zig");
 const Server = @import("server.zig").Server;
+const myelin_opts = @import("myelin_build_options");
+const pkg = if (myelin_opts.enabled) @import("tf_myelin_server") else struct {};
+const Hive = if (myelin_opts.enabled) pkg.HiveRuntime else void;
 const Allocator = std.mem.Allocator;
 const t = std.testing;
 
@@ -79,6 +82,42 @@ const Wire = struct {
     }
 };
 
+/// One dispatcher reply: the status line's code and the body after the head.
+const Reply = struct { status: u16, body: []const u8 };
+
+/// One GET through the dispatcher, as the connection thread hands it over after the key gate.
+fn get(srv: *Server, a: Allocator, path: []const u8, keyed: bool, scopes: scope.Scopes) !Reply {
+    return getAs(srv, a, path, keyed, if (keyed) "k1" else null, scopes);
+}
+
+/// One unkeyed GET on a keyed server: authentication is on and no key arrived, so the caller is anonymous.
+fn getAnonymous(srv: *Server, a: Allocator, path: []const u8) !Reply {
+    return getAs(srv, a, path, true, null, .{});
+}
+
+fn getAs(srv: *Server, a: Allocator, path: []const u8, auth_enabled: bool, key_label: ?[]const u8, scopes: scope.Scopes) !Reply {
+    var wire: Wire = .{ .a = a };
+    var conn: http.Conn = .{
+        .fd = -1,
+        .peer = "127.0.0.1",
+        .buf = &.{},
+        .end = 0,
+        .gpa = a,
+        .version = "HTTP/1.1",
+        .method = "GET",
+        .path = path,
+        .headers = &.{},
+        .write_hooks = .{ .ctx = &wire, .write = Wire.write },
+        .auth_enabled = auth_enabled,
+        .key_label = key_label,
+        .key_scopes = scopes,
+    };
+    routes.dispatch(srv, &conn, a);
+    const out = wire.bytes.items;
+    const at = std.mem.indexOf(u8, out, "\r\n\r\n") orelse return error.MissingHttpHead;
+    return .{ .status = try std.fmt.parseInt(u16, out["HTTP/1.1 ".len..][0..3], 10), .body = out[at + 4 ..] };
+}
+
 /// One POST through the dispatcher, as the connection thread hands it over after the key gate.
 fn post(srv: *Server, a: Allocator, path: []const u8, body: []const u8, keyed: bool, scopes: scope.Scopes) !struct { status: u16, body: []const u8 } {
     var wire: Wire = .{ .a = a };
@@ -103,6 +142,10 @@ test "myelin server: install compiles nothing without --myelin, --allow-myelin-i
     var off: Engine = .{ .myelin = false };
     const plain = try serve(&off);
     defer plain.deinit();
+    if (comptime !myelin_opts.enabled) {
+        try t.expectEqual(@as(u16, 404), (try post(plain, a, "/v1/myelin/install", kernel, true, scope.full)).status);
+        return;
+    }
     try t.expectEqual(@as(u16, 501), (try post(plain, a, "/v1/myelin/install", kernel, true, scope.full)).status);
     var e: Engine = .{};
     const srv = try serve(&e);
@@ -133,6 +176,10 @@ test "myelin server: graph inspect reads the served model only, never a path fro
     var e: Engine = .{};
     const srv = try serve(&e);
     defer srv.deinit();
+    if (comptime !myelin_opts.enabled) {
+        try t.expectEqual(@as(u16, 404), (try post(srv, a, "/v1/myelin/graph/inspect", "{}", true, scope.full)).status);
+        return;
+    }
     const probe = try post(srv, a, "/v1/myelin/graph/inspect", "{\"dir\":\"/etc\"}", true, scope.full);
     try t.expectEqual(@as(u16, 400), probe.status);
     try t.expectEqual(@as(?[]const u8, null), e.inspected);
@@ -196,6 +243,10 @@ test "security: Myelin and Slide mutating handlers enforce admin auth directly" 
         .{ .path = "/v1/myelin/graph/fuse", .body = "{}", .h = myelin_mod.fuseGraph },
     };
     for (myelin_cases) |c| {
+        if (comptime !myelin_opts.enabled) {
+            try t.expectEqual(@as(u16, 404), (try directCall(srv, a, "POST", c.path, c.body, "127.0.0.1", true, scope.full, c.h)).status);
+            continue;
+        }
         const denied_key = try directCall(srv, a, "POST", c.path, c.body, "127.0.0.1", true, non_admin, c.h);
         try t.expectEqual(@as(u16, 403), denied_key.status);
         const denied_net = try directCall(srv, a, "POST", c.path, c.body, "198.51.100.7", false, scope.full, c.h);

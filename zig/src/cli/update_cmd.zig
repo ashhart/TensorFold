@@ -11,6 +11,11 @@ pub fn currentVersion() []const u8 {
     return cli_build_options.version;
 }
 
+/// Returns the sticky release edition baked into this binary (standard zero-Myelin vs opt-in Myelin).
+pub fn currentEdition() update.Edition {
+    return if (cli_build_options.myelin) .myelin else .standard;
+}
+
 /// Maps the host OS, CPU architecture, and probed machine backend to an `update.Target`.
 pub fn detectTarget(a: Allocator, io: std.Io) update.Target {
     const os: update.Os = switch (builtin.os.tag) {
@@ -28,7 +33,7 @@ pub fn detectTarget(a: Allocator, io: std.Io) update.Target {
         .cuda => .cuda,
         .none => .cpu,
     };
-    return .{ .os = os, .arch = arch, .backend = backend };
+    return .{ .os = os, .arch = arch, .backend = backend, .edition = currentEdition() };
 }
 
 /// Inspects the running executable path, symlink resolution, and adjacent archive markers.

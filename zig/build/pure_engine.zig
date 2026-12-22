@@ -41,9 +41,11 @@ pub fn build(b: *std.Build) void {
     if (release_version) |v| if (!dist_build.validVersion(v)) @panic("-Dversion must be exactly MAJOR.MINOR.PATCH");
 
     const build_options = b.addOptions();
+    const myelin_opt = @import("myelin_opt.zig").Config.init(b);
     const manifest = @import("../../build.zig.zon");
     build_options.addOption([]const u8, "version", release_version orelse manifest.version);
     build_options.addOption(bool, "is_release", release_version != null);
+    build_options.addOption(bool, "myelin", myelin_opt.enabled);
     build_options.addOption(u64, "mem_governor_budget", @import("mem_governor_host.zig").configuredBudget(b));
     const slide_test_hooks = b.option(bool, "slide-test-hooks", "Living Weights test hooks, such as TF_SLIDE_FORGET_FAIL (never in a release)") orelse false;
     if (slide_test_hooks and release_version != null) @panic("-Dslide-test-hooks is for test builds: a -Dversion release never carries it");
@@ -99,6 +101,7 @@ pub fn build(b: *std.Build) void {
     @import("tfq3_format.zig").wire(b, null);
     @import("qwen35_layers.zig").wire(b, null);
     @import("profile.zig").walk(b);
+    myelin_opt.wire(b);
     @import("env_graph.zig").write(b);
 }
 

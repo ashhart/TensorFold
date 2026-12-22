@@ -98,6 +98,7 @@ fn refusal(b: *std.Build, name: []const u8, gpu: ?Gpu, o: Options) ?[]const u8 {
 
 /// Every refusal waits for install step (fail step it depends on), so `--help`, `-l` and `uninstall` always work.
 pub fn build(b: *std.Build, name: []const u8) void {
+    const myelin_opt = @import("myelin_opt.zig").Config.init(b);
     const gpu = parseGpu(name);
     const o = Options.declare(b);
     if (refusal(b, name, gpu, o)) |why| return b.getInstallStep().dependOn(&b.addFail(why).step);
@@ -105,6 +106,7 @@ pub fn build(b: *std.Build, name: []const u8) void {
     build_options.addOption([]const u8, "version", o.version orelse @import("../../build.zig.zon").version);
     build_options.addOption(bool, "is_release", o.version != null);
     build_options.addOption(bool, "slide_test_hooks", false);
+    build_options.addOption(bool, "myelin", myelin_opt.enabled);
     build_options.addOption(u64, "mem_governor_budget", o.mem_governor_budget);
     const exe = switch (gpu.?) {
         .cuda => |sm| cudaServer(b, o, build_options, sm),
@@ -124,6 +126,7 @@ pub fn build(b: *std.Build, name: []const u8) void {
     @import("kv_compress_lossless_host.zig").wire(b);
     @import("tfq3_format.zig").wire(b, null);
     @import("qwen35_layers.zig").wire(b, null);
+    myelin_opt.wire(b);
 }
 
 /// The development `native` server for one SM, with every image built for it (nvcc) or checked (prebuilt).
@@ -211,6 +214,7 @@ pub fn windowsCompile(b: *std.Build) *std.Build.Step {
     options.addOption([]const u8, "version", @import("../../build.zig.zon").version);
     options.addOption(bool, "is_release", false);
     options.addOption(bool, "slide_test_hooks", false);
+    options.addOption(bool, "myelin", @import("myelin_opt.zig").isEnabled());
     options.addOption(u64, "mem_governor_budget", @import("mem_governor_host.zig").configuredBudget(b));
     const exe = cudaProduct(b, target, .ReleaseSafe, null, null, options, "120", null);
     const step = b.step("compile-native-cuda-windows", "Type-check the sm_120 Windows CUDA product (x86_64-windows-gnu), with empty kernel images");

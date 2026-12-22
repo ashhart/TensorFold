@@ -357,7 +357,8 @@ test {
     _ = @import("cli_slide_drift_test.zig");
     _ = @import("cli_variant_test.zig");
     _ = @import("myelin_test.zig");
-    _ = @import("myelin_route_test.zig");
+    _ = @import("myelin_hive_route_test.zig");
+    _ = @import("myelin_hive_console_test.zig");
     _ = @import("slide_whom.zig");
     _ = @import("slide_subject.zig");
     _ = @import("slide_span.zig");

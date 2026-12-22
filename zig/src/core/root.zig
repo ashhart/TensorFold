@@ -11,7 +11,11 @@ pub const kv_exponent_pack = @import("kv_exponent_pack/root.zig");
 pub const boot_manifest = @import("boot_manifest/root.zig");
 pub const zero_trust = @import("zero_trust/root.zig");
 pub const edit_copy_drafter = @import("edit_copy_drafter/root.zig");
-pub const day0_admit = @import("myelin/day0_admit.zig");
+pub const myelin_day0_admit = if (@import("myelin_build_options").enabled) @import("tf_myelin_day0_admit") else struct {
+    pub fn config(_: @import("std").mem.Allocator, _: []const u8, _: *[]const u8) !?void {
+        return null;
+    }
+};
 
 pub const startup_receipt = @import("profile").startup_receipt;
 pub const benchmark_group = @import("benchmark_group.zig");
