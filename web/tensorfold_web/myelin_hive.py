@@ -170,8 +170,13 @@ class MyelinHive:
         if isinstance(cfg, dict):
             if isinstance(cfg.get("registry_url"), str) and registry_url_allowed(cfg["registry_url"]):
                 self._config["registry_url"] = cfg["registry_url"]
-            if isinstance(cfg.get("auto_publish"), bool):
-                self._config["auto_publish"] = cfg["auto_publish"]
+            for key in ("auto_publish", "auto_pull", "auto_activate_verified"):
+                if isinstance(cfg.get(key), bool):
+                    self._config[key] = cfg[key]
+            # the same bounds configure() enforces: a hand-edited file cannot widen them
+            for key, lo, hi in (("idle_cadence_s", 2.0, 600.0), ("thermal_budget_ms_per_min", 200.0, 60000.0)):
+                if isinstance(cfg.get(key), (int, float)):
+                    self._config[key] = max(lo, min(hi, float(cfg[key])))
         for g in data.get("genomes") or []:
             if isinstance(g, dict) and g.get("genome_id"):
                 self._genomes[str(g["genome_id"])] = g
@@ -200,16 +205,12 @@ class MyelinHive:
                 if not registry_url_allowed(url):
                     return {"ok": False, "error": "a registry URL is https://, or http:// to this machine's loopback"}
                 self._config["registry_url"] = url
-            if "auto_publish" in patch and isinstance(patch["auto_publish"], bool):
-                self._config["auto_publish"] = patch["auto_publish"]
-            if "auto_pull" in patch and isinstance(patch["auto_pull"], bool):
-                self._config["auto_pull"] = patch["auto_pull"]
-            if "auto_activate_verified" in patch and isinstance(patch["auto_activate_verified"], bool):
-                self._config["auto_activate_verified"] = patch["auto_activate_verified"]
-            if "idle_cadence_s" in patch and isinstance(patch["idle_cadence_s"], (int, float)):
-                self._config["idle_cadence_s"] = max(2.0, min(600.0, float(patch["idle_cadence_s"])))
-            if "thermal_budget_ms_per_min" in patch and isinstance(patch["thermal_budget_ms_per_min"], (int, float)):
-                self._config["thermal_budget_ms_per_min"] = max(200.0, min(60000.0, float(patch["thermal_budget_ms_per_min"])))
+            for key in ("auto_publish", "auto_pull", "auto_activate_verified"):
+                if key in patch and isinstance(patch[key], bool):
+                    self._config[key] = patch[key]
+            for key, lo, hi in (("idle_cadence_s", 2.0, 600.0), ("thermal_budget_ms_per_min", 200.0, 60000.0)):
+                if key in patch and isinstance(patch[key], (int, float)):
+                    self._config[key] = max(lo, min(hi, float(patch[key])))
             self._save_locked()
         self.sync_daemon()
         return self.status()

@@ -360,6 +360,40 @@ def test_daemon_is_off_by_default_and_does_nothing_while_the_hive_is_off(monkeyp
         assert engine.calls == [] and engine.installs == []
 
 
+def test_saved_config_survives_a_restart(monkeypatch) -> None:
+    # every key _save_locked writes comes back on _load
+    engine = _Engine([])
+    with tempfile.TemporaryDirectory() as tmp:
+        hive = _daemon_hive(tmp, engine, monkeypatch)
+        st = hive.configure({"registry_url": "https://hive.test", "auto_publish": True, "auto_pull": True,
+                             "auto_activate_verified": True, "idle_cadence_s": 120.0,
+                             "thermal_budget_ms_per_min": 3000.0})
+        assert st["enabled"] is True
+        hive.stop_daemon()
+        again = _daemon_hive(tmp, engine, monkeypatch)
+        cfg = again._config
+        assert cfg["registry_url"] == "https://hive.test"
+        assert (cfg["auto_publish"], cfg["auto_pull"], cfg["auto_activate_verified"]) == (True, True, True)
+        assert cfg["idle_cadence_s"] == 120.0 and cfg["thermal_budget_ms_per_min"] == 3000.0
+        assert again.daemon_wanted() is True
+        again.stop_daemon()
+
+
+def test_load_ignores_mistyped_values_and_keeps_the_configured_bounds() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "hive.json"
+        path.write_text(json.dumps({"config": {
+            "registry_url": "http://hive.example.org",
+            "auto_pull": "yes", "auto_publish": 1,
+            "auto_activate_verified": True,
+            "idle_cadence_s": 99999.0, "thermal_budget_ms_per_min": -5.0}}))
+        cfg = _hive(tmp)._config
+        assert cfg["registry_url"] == ""
+        assert cfg["auto_pull"] is False and cfg["auto_publish"] is False
+        assert cfg["auto_activate_verified"] is True
+        assert cfg["idle_cadence_s"] == 600.0 and cfg["thermal_budget_ms_per_min"] == 200.0
+
+
 def test_daemon_counts_an_unreadable_or_partial_load_as_busy(monkeypatch) -> None:
     import httpx
 
