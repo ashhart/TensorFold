@@ -289,7 +289,6 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TENSORFOLD_TOOL_GRAMMAR` | release, tool, test | other |
 | `TENSORFOLD_TOOL_ID_KEY_FILE` | release, tool, test | loads |
 | `TENSORFOLD_UNIFIED_HOST_COUNTS` | release, tool, test | other |
-| `TENSORFOLD_VIDEO_TOKENS` | release, tool, test | other |
 | `TENSORFOLD_WEB_NO_PROMPT` | release, tool, test | other |
 | `TENSORFOLD_WIRE` | release, tool, test | other |
 | `TENSORFOLD_XPU_MTP` | tool, test | other |
