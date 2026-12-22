@@ -96,7 +96,12 @@ test "pair failure: quarantine names HTTP 503, lane status, live status and metr
         try t.expectEqualStrings("TpPeerDown", status.failure orelse "");
         const reply = try health(srv, a);
         try t.expect(std.mem.startsWith(u8, reply, "HTTP/1.1 503 "));
-        try t.expect(std.mem.indexOf(u8, reply, "\"error\": \"TpPeerDown\"") != null);
+        if (keyed) {
+            try t.expect(std.mem.indexOf(u8, reply, "{\"status\": \"unavailable\"}") != null);
+            try t.expect(std.mem.indexOf(u8, reply, "TpPeerDown") == null);
+        } else {
+            try t.expect(std.mem.indexOf(u8, reply, "\"error\": \"TpPeerDown\"") != null);
+        }
         try t.expect(std.mem.indexOf(u8, reply, "private-model") == null);
         try t.expect(std.mem.indexOf(u8, try metrics(srv, a), "tensorfold:pair_failed{reason=\"TpPeerDown\"} 1\n") != null);
         const live = @import("live.zig");
