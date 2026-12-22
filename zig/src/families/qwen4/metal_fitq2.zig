@@ -294,7 +294,7 @@ pub fn Weights(comptime M: type) type {
             enc.useResource(s.dense_buf, M.ResourceUsage.read);
             enc.useResource(s.dense_descs, M.ResourceUsage.read);
             const tg = M.Size{ .width = plan.threads, .height = 1, .depth = 1 };
-            const use_prerot = meta.rot_in > 1 and x.rows > 1 and x.rows <= s.max_rows;
+            const use_prerot = meta.rot_in > 1 and x.rows >= 1 and x.rows <= s.max_rows;
             if (use_prerot) {
                 const rc: plan.RotCall = .{ .tokens = @intCast(x.rows), .k = meta.k, .rot_in = meta.rot_in, .x_stride = @intCast(x.width) };
                 const rdisp = try plan.validateRotDispatch(rc, try x.bytes(), s.dense_buf.length() - meta.sign_in_off, s.x_rot_bytes);
