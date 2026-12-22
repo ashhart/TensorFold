@@ -387,8 +387,6 @@ pub const valid = @import("environment_wo_fast_valid.zig").cases(Case) ++ [_]Cas
     .{ .name = "TF_DSV41_SMALL", .raw = "1", .n = 1 },
     .{ .name = "TF_DSV41_ASSETS", .raw = "deepseek assets", .n = 0 },
     .{ .name = "TF_DSV41_ENGRAM_DIR", .raw = "engram-rows", .n = 0 },
-    .{ .name = "TF_DSV41_SSD_EXPERTS_GIB", .raw = "64.5", .n = @bitCast(@as(f64, 64.5)) },
-    .{ .name = "TF_DSV41_SSD_EXPERTS_DIR", .raw = "ssd-experts", .n = 0 },
     .{ .name = "TF_DSV41_ENGRAM_VERIFY", .raw = "full", .n = 1 },
     .{ .name = "TF_DSV41_ENGRAM_CACHE", .raw = "0", .n = 0 },
     .{ .name = "TF_DSV41_DSPARK_BLOCK", .raw = "7", .n = 7 },

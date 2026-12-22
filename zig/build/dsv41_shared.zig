@@ -60,14 +60,18 @@ pub fn steps(b: *std.Build, prepared_optimize: std.builtin.OptimizeMode) void {
         .imports = &.{.{ .name = "dsv41", .module = pack_host }},
     }) });
     b.step("dsv41-engram-pack", "Build and install tf-dsv41-engram-pack (release Engram tables to packed row shards)").dependOn(&b.addInstallArtifact(pack_tool, .{}).step);
-    const ssd_pack_tests = b.addRunArtifact(b.addTest(.{ .root_module = module(b, b.graph.host, "ssd_expert_pack_test.zig") }));
-    b.step("test-dsv41-ssd-pack-host", "DeepSeek-V4.1 4 KiB-aligned SSD expert pack layout, verifier, and opt-in env config tests").dependOn(&ssd_pack_tests.step);
-    const ssd_pack_tool = b.addExecutable(.{ .name = "tf-dsv41-ssd-pack", .root_module = b.createModule(.{
+    const ssd_pack_tool_mod = b.createModule(.{
         .root_source_file = b.path("zig/tools/dsv41_ssd_pack.zig"),
         .target = b.graph.host,
         .optimize = .ReleaseSafe,
         .link_libc = true,
         .imports = &.{.{ .name = "dsv41", .module = pack_host }},
-    }) });
+    });
+    const ssd_pack_tests = b.addRunArtifact(b.addTest(.{ .root_module = module(b, b.graph.host, "ssd_expert_pack_test.zig") }));
+    const ssd_cli_tests = b.addRunArtifact(b.addTest(.{ .root_module = ssd_pack_tool_mod }));
+    const ssd_pack_step = b.step("test-dsv41-ssd-pack-host", "DeepSeek-V4.1 4 KiB-aligned SSD expert pack layout, verifier, and opt-in env config tests");
+    ssd_pack_step.dependOn(&ssd_pack_tests.step);
+    ssd_pack_step.dependOn(&ssd_cli_tests.step);
+    const ssd_pack_tool = b.addExecutable(.{ .name = "tf-dsv41-ssd-pack", .root_module = ssd_pack_tool_mod });
     b.step("dsv41-ssd-pack", "Build and install tf-dsv41-ssd-pack (DeepSeek-V4.1 4 KiB-aligned routed expert SSD pack tool)").dependOn(&b.addInstallArtifact(ssd_pack_tool, .{}).step);
 }

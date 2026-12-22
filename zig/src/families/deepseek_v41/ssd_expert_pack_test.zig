@@ -359,3 +359,61 @@ test "dsv41 ssd expert config: default off, clean fallback when dir unset, and u
         (ssd.SsdConfig{ .gib = std.math.nan(f64), .dir = "ssd-pack" }).resolve(layout, 7),
     );
 }
+
+test "dsv41 ssd expert pack: failed replacement keeps previous binary/manifest pair intact with zero stale temps" {
+    const a = t.allocator;
+    const io = t.io;
+    var src1 = t.tmpDir(.{});
+    defer src1.cleanup();
+    var src2 = t.tmpDir(.{});
+    defer src2.cleanup();
+    var out = t.tmpDir(.{});
+    defer out.cleanup();
+
+    try writeSyntheticMxfp4Checkpoint(a, io, src1.dir, 2);
+    try writeSyntheticMxfp4Checkpoint(a, io, src2.dir, 2);
+    // Flip a weight byte in src2 so replacement digests differ from src1.
+    {
+        var f = try src2.dir.openFile(io, "model.safetensors", .{ .mode = .read_write });
+        defer f.close(io);
+        const st = try f.stat(io);
+        var b: [1]u8 = undefined;
+        _ = try f.readPositionalAll(io, &b, st.size - 1);
+        b[0] ^= 0x5A;
+        try f.writePositionalAll(io, &b, st.size - 1);
+    }
+
+    const s1 = try src1.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(s1);
+    const s2 = try src2.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(s2);
+    var p1 = try pk.Pack.open(a, io, s1);
+    defer p1.deinit();
+    var p2 = try pk.Pack.open(a, io, s2);
+    defer p2.deinit();
+    var pl = try buildMxfp4Plan(a, 0, 1, 2);
+    defer pl.deinit();
+
+    _ = try ssd.packFromPlan(a, io, &p1, &pl, out.dir);
+    var orig = try ssd.verifyPack(a, io, out.dir, 0, 1);
+    defer orig.deinit();
+
+    // Failing during manifest staging or manifest rename must preserve src1's published pair intact.
+    try t.expectError(
+        error.ManifestStageFailed,
+        ssd.packFromPlanWithFault(a, io, &p2, &pl, out.dir, .fail_manifest_stage),
+    );
+    try t.expectEqual(@as(u64, 4), try ssd.verifyAgainstPlan(a, io, &p1, &pl, out.dir));
+
+    try t.expectError(
+        error.ManifestPublishFailed,
+        ssd.packFromPlanWithFault(a, io, &p2, &pl, out.dir, .fail_manifest_rename),
+    );
+    try t.expectEqual(@as(u64, 4), try ssd.verifyAgainstPlan(a, io, &p1, &pl, out.dir));
+
+    // Only the two published files remain in out.dir (no leftover staging or backup files).
+    var count: usize = 0;
+    var it = out.dir.iterate();
+    while (try it.next(io)) |_| count += 1;
+    try t.expectEqual(@as(usize, 2), count);
+}
