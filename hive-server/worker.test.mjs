@@ -1,85 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import worker from "./worker.js";
-
-function bytesToHex(buf) {
-  return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
-}
-
-function canonical(v) {
-  if (v === null) return "n";
-  if (v === true) return "t";
-  if (v === false) return "f";
-  if (typeof v === "number") {
-    const view = new DataView(new ArrayBuffer(8));
-    view.setFloat64(0, v, false);
-    return "d" + bytesToHex(view.buffer);
-  }
-  if (typeof v === "string") return "s" + bytesToHex(new TextEncoder().encode(v));
-  if (Array.isArray(v)) return "[" + v.map(canonical).join(",") + "]";
-  const keys = Object.keys(v).sort();
-  return "{" + keys.map((k) => "s" + bytesToHex(new TextEncoder().encode(k)) + ":" + canonical(v[k])).join(",") + "}";
-}
-
-function memoryKv({ pageSize = 1000, withList = true } = {}) {
-  const map = new Map();
-  const kv = {
-    map,
-    async get(k) {
-      return map.has(k) ? map.get(k) : null;
-    },
-    async put(k, v) {
-      map.set(k, v);
-    },
-  };
-  if (withList) {
-    kv.list = async ({ prefix = "", cursor } = {}) => {
-      const all = [...map.keys()].filter((k) => k.startsWith(prefix)).sort();
-      const start = cursor ? Number(cursor) : 0;
-      const slice = all.slice(start, start + pageSize);
-      const next = start + slice.length;
-      const done = next >= all.length;
-      return {
-        keys: slice.map((name) => ({ name })),
-        list_complete: done,
-        ...(done ? {} : { cursor: String(next) }),
-      };
-    };
-  }
-  return kv;
-}
-
-async function makeKeypair() {
-  const kp = await crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"]);
-  const pubHex = bytesToHex(await crypto.subtle.exportKey("raw", kp.publicKey));
-  return { kp, pubHex };
-}
-
-async function makeSignedGenome(genomeId = "genome_proto_test_01", { gainPct = 4.5, keypair } = {}) {
-  const { kp, pubHex } = keypair || (await makeKeypair());
-  const source = `kernel void tf_test_kernel_${genomeId}() {}\n`;
-  const codeSha = bytesToHex(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(source)));
-  const pckg = {
-    schema: "myelin.pckg.v2",
-    genome_id: genomeId,
-    published_at: "2026-12-16T00:00:00Z",
-    publisher_pubkey: pubHex,
-    hardware: { backend: "metal", chip_norm: "apple-m4" },
-    target: { arch: "qwen", n: 4096, k: 4096, phase: "decode" },
-    payload: { source, code_sha256: codeSha },
-    proof: { bit_exact: true, gain_pct: gainPct },
-  };
-  const msg = "myelin.pckg.v2\n" + canonical(pckg);
-  const sigHex = bytesToHex(await crypto.subtle.sign("Ed25519", kp.privateKey, new TextEncoder().encode(msg)));
-  return { pckg: { ...pckg, signature: sigHex }, pubHex, kp };
-}
-
-async function makeSignedVote({ genomeId, codeSha, chipNorm = "apple-m4", gainPct = 4.5, kp, pubHex }) {
-  const fields = { genome_id: genomeId, code_sha256: codeSha, chip_norm: chipNorm, gain_pct: gainPct };
-  const msg = "myelin.vote.v2\n" + canonical(fields);
-  const sigHex = bytesToHex(await crypto.subtle.sign("Ed25519", kp.privateKey, new TextEncoder().encode(msg)));
-  return { ...fields, voter_pubkey: pubHex, signature: sigHex };
-}
+import { bytesToHex, canonical, makeKeypair, makeSignedGenome, makeSignedVote, memoryKv } from "./test_support.mjs";
 
 test("POST /v1/genomes rejects a signed genome with an added unsigned __proto__ member", async () => {
   const { pckg, pubHex } = await makeSignedGenome();
@@ -408,16 +330,20 @@ test("concurrent votes preserve all distinct voters via disjoint vote:${gid}:${v
   assert.equal(stats.total_verifications, 3);
 });
 
-test("GET /v1/genomes and /v1/genomes/:id exclude invalid, mismatched, or unpinned vote keys and legacy voters", async () => {
+test("GET /v1/genomes and /v1/genomes/:id exclude invalid, mismatched, or unpinned signed votes and legacy voters", async () => {
   const pub = await makeKeypair();
   const validVoter = await makeKeypair();
   const wrongShaVoter = await makeKeypair();
   const badJsonVoter = await makeKeypair();
   const badGainVoter = await makeKeypair();
   const wrongVoterField = await makeKeypair();
+  const tamperedSigVoter = await makeKeypair();
+  const missingSigVoter = await makeKeypair();
   const revokedVoter = await makeKeypair();
   const kv = memoryKv();
-  const pinnedList = [pub, validVoter, wrongShaVoter, badJsonVoter, badGainVoter, wrongVoterField].map((k) => k.pubHex);
+  const pinnedList = [pub, validVoter, wrongShaVoter, badJsonVoter, badGainVoter, wrongVoterField, tamperedSigVoter, missingSigVoter].map(
+    (k) => k.pubHex,
+  );
   const env = { HIVE_KV: kv, PUBLISHER_KEYS: pinnedList.join(",") };
 
   const { pckg } = await makeSignedGenome("vote_filter_01", { gainPct: 5.5, keypair: pub });
@@ -433,32 +359,39 @@ test("GET /v1/genomes and /v1/genomes/:id exclude invalid, mismatched, or unpinn
   const gid = pckg.genome_id;
   const sha = pckg.payload.code_sha256;
 
-  // Inject an unpinned/revoked voter into legacy g.hive.voters.
+  // Unsigned legacy hive.voters entries are metadata only and never count.
   const stored = JSON.parse(kv.map.get(`genome:${gid}`));
-  stored.hive.voters.push(revokedVoter.pubHex, "not-a-hex-key");
+  stored.hive.voters.push(validVoter.pubHex, revokedVoter.pubHex, "not-a-hex-key");
+  stored.hive.verifications = 99;
   await kv.put(`genome:${gid}`, JSON.stringify(stored));
 
-  // Inject valid and invalid per-voter KV records.
-  await kv.put(
-    `vote:${gid}:${validVoter.pubHex}`,
-    JSON.stringify({ voter: validVoter.pubHex, code_sha256: sha, chip_norm: "apple-m4", gain_pct: 6.1, updated_at: 1 }),
-  );
+  const voteFor = (keypair, extra = {}) =>
+    makeSignedVote({ genomeId: gid, codeSha: sha, gainPct: 6.1, kp: keypair.kp, pubHex: keypair.pubHex, ...extra });
+
+  await kv.put(`vote:${gid}:${validVoter.pubHex}`, JSON.stringify(await voteFor(validVoter)));
   await kv.put(
     `vote:${gid}:${wrongShaVoter.pubHex}`,
-    JSON.stringify({ voter: wrongShaVoter.pubHex, code_sha256: "b".repeat(64), chip_norm: "apple-m4", gain_pct: 6.1, updated_at: 1 }),
+    JSON.stringify(await makeSignedVote({
+      genomeId: gid, codeSha: "b".repeat(64), gainPct: 6.1, kp: wrongShaVoter.kp, pubHex: wrongShaVoter.pubHex,
+    })),
   );
   await kv.put(`vote:${gid}:${badJsonVoter.pubHex}`, "{corrupt-json");
-  await kv.put(
-    `vote:${gid}:${badGainVoter.pubHex}`,
-    JSON.stringify({ voter: badGainVoter.pubHex, code_sha256: sha, chip_norm: "apple-m4", gain_pct: 999, updated_at: 1 }),
-  );
+  await kv.put(`vote:${gid}:${badGainVoter.pubHex}`, JSON.stringify(await voteFor(badGainVoter, { gainPct: 999 })));
   await kv.put(
     `vote:${gid}:${wrongVoterField.pubHex}`,
-    JSON.stringify({ voter: validVoter.pubHex, code_sha256: sha, chip_norm: "apple-m4", gain_pct: 6.1, updated_at: 1 }),
+    JSON.stringify({ ...(await voteFor(validVoter)), voter_pubkey: validVoter.pubHex }),
   );
+  const tampered = await voteFor(tamperedSigVoter);
+  tampered.signature = "00".repeat(64);
+  await kv.put(`vote:${gid}:${tamperedSigVoter.pubHex}`, JSON.stringify(tampered));
+  const unsigned = await voteFor(missingSigVoter);
+  delete unsigned.signature;
+  await kv.put(`vote:${gid}:${missingSigVoter.pubHex}`, JSON.stringify(unsigned));
   await kv.put(
     `vote:${gid}:${revokedVoter.pubHex}`,
-    JSON.stringify({ voter: revokedVoter.pubHex, code_sha256: sha, chip_norm: "apple-m4", gain_pct: 6.1, updated_at: 1 }),
+    JSON.stringify({
+      voter: revokedVoter.pubHex, code_sha256: sha, chip_norm: "apple-m4", gain_pct: 6.1, updated_at: 1,
+    }),
   );
 
   const expectedVoters = new Set([pub.pubHex, validVoter.pubHex]);
