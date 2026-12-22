@@ -87,10 +87,15 @@ const Fake = struct {
     }
     fn restore(_: *anyopaque, _: ?*anyopaque, _: radix.Saved) anyerror!void {}
     fn drop(_: *anyopaque, _: radix.Saved) void {}
-    fn hold(_: *anyopaque, _: u32) void {}
-    fn release(_: *anyopaque, _: u32) void {}
+    fn retain(_: *anyopaque, _: u32) void {}
+    fn holders(_: *anyopaque, _: u32) u32 {
+        return 1;
+    }
+    fn available(_: *anyopaque) usize {
+        return 64;
+    }
     const snaps: radix.Snapshots.VTable = .{ .bytes = bytes, .save = save, .restore = restore, .drop = drop };
-    const pages: radix.Pages.VTable = .{ .hold = hold, .release = release };
+    const pages: radix.Pages.VTable = .{ .retain = retain, .release = retain, .holders = holders, .available = available };
 };
 
 test "request starts: a shared pass keeps the latest message starts on page edges, each on the GDN chunk" {
@@ -104,7 +109,7 @@ test "request starts: a shared pass keeps the latest message starts on page edge
     for (prompt, 0..) |*w, i| w.* = @intCast(i);
     for ([_]?[:0]const u8{ null, "1" }) |v| {
         try put("TF_QWEN_REQUEST_STARTS", v);
-        var s = try radix.Store.init(t.allocator, .{ .ptr = &x, .vtable = &Fake.snaps }, .{ .ptr = &x, .vtable = &Fake.pages }, prefix.rules(256));
+        var s = try radix.Store.init(t.allocator, .{ .ptr = &x, .vtable = &Fake.snaps }, .{ .ptr = &x, .vtable = &Fake.pages, .bytes = 1 }, prefix.rules(256));
         defer s.deinit();
         s.limit(.{ .pages = 64, .snaps = 32 });
         var q: radix.Query = .of(prompt);
@@ -112,10 +117,10 @@ test "request starts: a shared pass keeps the latest message starts on page edge
         const marks = try s.marks(t.allocator, q, 0, 9_600, &.{}, &.{});
         defer t.allocator.free(marks);
         if (v == null) {
-            try t.expectEqualSlices(u32, &.{ 9_472, 9_728 }, marks); // main: the history and the tail alone
+            try t.expectEqualSlices(u32, &.{ 9_472, 9_984 }, marks); // main: the history and the tail alone
             continue;
         }
-        try t.expectEqualSlices(u32, &.{ 3_328, 4_864, 6_912, 8_960, 9_472, 9_728 }, marks);
+        try t.expectEqualSlices(u32, &.{ 3_328, 4_864, 6_912, 8_960, 9_472, 9_984 }, marks);
         for (marks) |m| try t.expect(m % 256 == 0 and m % prefix.gdn_chunk == 0);
     }
 }
