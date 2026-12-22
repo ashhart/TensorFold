@@ -473,4 +473,19 @@ test "muse_glimmer launchAttention keeps 16/8 Split-KV across rows <= 128 within
     try t.expectEqual(@as(usize, 1), Rec.call_n);
     try t.expectEqual(Rec.flash_fn, Rec.calls[0].func);
     try t.expectEqual(@as(c_uint, 1), Rec.calls[0].gz);
+
+    Rec.alloc_n = 0;
+    var eng16 = try fwd.Engine.init(t.allocator, &drv, st, &ops, &dummy_w, &kv, &dummy_lin, 16);
+    defer eng16.deinit();
+    try eng16.attachTurbo(&q4_ops, false);
+    const part16_bytes = Rec.sizeOfPtr(eng16.sc.part_o);
+    try t.expectEqual(@as(usize, 16 * cfg.heads * 16 * cfg.head_dim * @sizeOf(f32)), part16_bytes);
+    Rec.call_n = 0;
+    try eng16.launchAttention(32, 0x100, 0x200, 0x300, 0x400, 0x500, 0x600, 256, 0, true);
+    try t.expectEqual(@as(usize, 4), Rec.call_n);
+    for (0..2) |ci| {
+        try t.expectEqual(@as(c_uint, 16), Rec.calls[ci * 2].gz);
+        try t.expectEqual(@as(c_uint, 1), Rec.calls[ci * 2].gy);
+        try t.expectEqual(@as(c_uint, 16), Rec.calls[ci * 2 + 1].gy);
+    }
 }
