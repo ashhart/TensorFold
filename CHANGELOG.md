@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- NemoChonk Metal: register strict environment rule for `TF_NEMOCHONK_MOE_COMPACT` to fix v1.4.8 startup panic (#11222, thanks JimHouston), and enforce strict rule registration in `tools/zig/env_names.py --check`.
+
 - nemochonk(cuda): adaptive top-k routed fold behind TF_NEMOCHONK_ADAPTIVE_TOPK (#10663). Thanks to @joshuaswarren.
 
 - Vulkan CLI: guard `model-bench` context length computation (`prefill_len + decode_tokens + 256`) against `usize`/`u32` overflow and truncation in `engines/vulkan_tf/src/nemochonk_cli.zig`.
