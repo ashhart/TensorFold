@@ -325,8 +325,8 @@ pub fn growDynamicTree(
         const enc = cb.compute(.concurrent);
         var d: u32 = cur_d;
         while (d < end_d and q_off + 2 <= 47) : (d += 1) {
-            const cur_bn: u32 = if (d == cur_d) @min(@min(bw, 2), st_hdr.flen) else if (is_large) 1 else @min(bw, 2);
-            const nxt_bn: u32 = if (is_large) 1 else @min(bw, 2);
+            const cur_bn: u32 = if (d == cur_d) @min(@min(bw, 2), st_hdr.flen) else if (is_large and model.has_exl3) 1 else @min(bw, 2);
+            const nxt_bn: u32 = if (is_large and model.has_exl3) 1 else @min(bw, 2);
             var ba = base_ba;
             ba.d = d;
             ba.bn_prev = cur_bn;
@@ -451,7 +451,7 @@ pub fn draft(ptr: *anyopaque, requests: []const be.DraftRequest) !void {
             cfg.d1_bn = 2;
             cfg.cb2_thresh = 0.18;
             cfg.cb3_thresh = 0.30;
-            cfg.d0_vocab = 65536;
+            if (m.graph.model.has_exl3) cfg.d0_vocab = 65536;
             cfg.deep_vocab = if (m.graph.model.has_exl3) 32768 else 65536;
         }
 

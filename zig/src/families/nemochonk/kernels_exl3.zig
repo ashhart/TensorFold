@@ -124,18 +124,12 @@ pub const Pipelines = struct {
     k3_sk4_m: [6]?mtl.Pipeline = .{ null, null, null, null, null, null },
     k3_deq_f16: ?mtl.Pipeline = null,
     fp16_gemm_out: ?mtl.Pipeline = null,
-    fp16_gemm_out_m128: ?mtl.Pipeline = null,
     fp16_gemm_relu2_rot: ?mtl.Pipeline = null,
 
     xp_bucket: mtl.Pipeline,
     xp_gather_x: mtl.Pipeline,
-    xp_act_rot_in: mtl.Pipeline,
     xp_w2_out: mtl.Pipeline,
-    xp_w2_out_combine_norm: mtl.Pipeline,
     xp_combine_norm_bf16: mtl.Pipeline,
-    xp_w1_m1: ?mtl.Pipeline = null,
-    xp_w1_m8: ?mtl.Pipeline = null,
-    xp_w1_m16: ?mtl.Pipeline = null,
     xp_w1_act_m1: ?mtl.Pipeline = null,
     xp_w1_act_m8: ?mtl.Pipeline = null,
     xp_w1_act_m16: ?mtl.Pipeline = null,
@@ -146,9 +140,6 @@ pub const Pipelines = struct {
     xp_w2_m16: ?mtl.Pipeline = null,
     xp_w2_m32: ?mtl.Pipeline = null,
     xp_w2_p128_out: ?mtl.Pipeline = null,
-    xp_k3_w1_m1: ?mtl.Pipeline = null,
-    xp_k3_w1_m8: ?mtl.Pipeline = null,
-    xp_k3_w1_m16: ?mtl.Pipeline = null,
     xp_k3_w1_act_m1: ?mtl.Pipeline = null,
     xp_k3_w1_act_m8: ?mtl.Pipeline = null,
     xp_k3_w1_act_m16: ?mtl.Pipeline = null,
@@ -167,9 +158,7 @@ pub const Pipelines = struct {
             .rot_out_relu2_rot_in = try mtl.Pipeline.init(device, lib, "nc_exl3_rot_out_relu2_rot_in", false),
             .xp_bucket = try mtl.Pipeline.init(device, lib, "nc_xp_exl3_bucket", false),
             .xp_gather_x = try mtl.Pipeline.init(device, lib, "nc_xp_exl3_gather_x", false),
-            .xp_act_rot_in = try mtl.Pipeline.init(device, lib, "nc_xp_exl3_act_rot_in", false),
             .xp_w2_out = try mtl.Pipeline.init(device, lib, "nc_xp_exl3_w2_out", false),
-            .xp_w2_out_combine_norm = try mtl.Pipeline.init(device, lib, "nc_xp_exl3_w2_out_combine_norm", false),
             .xp_combine_norm_bf16 = try mtl.Pipeline.init(device, lib, "nc_xp_exl3_combine_norm_bf16", false),
         };
         const m_names = [_][]const u8{ "nc_exl3_k4_m1", "nc_exl3_k4_m2", "nc_exl3_k4_m4", "nc_exl3_k4_m8", "nc_exl3_k4_m16", "nc_exl3_k4_m32" };
@@ -185,12 +174,8 @@ pub const Pipelines = struct {
         p.k4_deq_f16 = loader.loadOptionalNax(mtl.Pipeline, device, lib, "nc_exl3_k4_deq_f16");
         p.k3_deq_f16 = loader.loadOptionalNax(mtl.Pipeline, device, lib, "nc_exl3_k3_deq_f16");
         p.fp16_gemm_out = loader.loadOptionalNax(mtl.Pipeline, device, lib, "nc_exl3_fp16_gemm_out");
-        p.fp16_gemm_out_m128 = loader.loadOptionalNax(mtl.Pipeline, device, lib, "nc_exl3_fp16_gemm_out_m128");
         p.fp16_gemm_relu2_rot = loader.loadOptionalNax(mtl.Pipeline, device, lib, "nc_exl3_fp16_gemm_relu2_rot");
 
-        p.xp_w1_m1 = loader.loadOptionalNax(mtl.Pipeline, device, lib, "nc_xp_exl3_w1_m1");
-        p.xp_w1_m8 = loader.loadOptionalNax(mtl.Pipeline, device, lib, "nc_xp_exl3_w1_m8");
-        p.xp_w1_m16 = loader.loadOptionalNax(mtl.Pipeline, device, lib, "nc_xp_exl3_w1_m16");
         p.xp_w1_act_m1 = loader.loadOptionalNax(mtl.Pipeline, device, lib, "nc_xp_exl3_w1_act_m1");
         p.xp_w1_act_m8 = loader.loadOptionalNax(mtl.Pipeline, device, lib, "nc_xp_exl3_w1_act_m8");
         p.xp_w1_act_m16 = loader.loadOptionalNax(mtl.Pipeline, device, lib, "nc_xp_exl3_w1_act_m16");
@@ -202,9 +187,6 @@ pub const Pipelines = struct {
         p.xp_w2_m32 = loader.loadOptionalNax(mtl.Pipeline, device, lib, "nc_xp_exl3_w2_m32");
         p.xp_w2_p128_out = loader.loadOptionalNax(mtl.Pipeline, device, lib, "nc_xp_exl3_w2_p128_out");
 
-        p.xp_k3_w1_m1 = loader.loadOptionalNax(mtl.Pipeline, device, lib, "nc_xp_exl3_k3_w1_m1");
-        p.xp_k3_w1_m8 = loader.loadOptionalNax(mtl.Pipeline, device, lib, "nc_xp_exl3_k3_w1_m8");
-        p.xp_k3_w1_m16 = loader.loadOptionalNax(mtl.Pipeline, device, lib, "nc_xp_exl3_k3_w1_m16");
         p.xp_k3_w1_act_m1 = loader.loadOptionalNax(mtl.Pipeline, device, lib, "nc_xp_exl3_k3_w1_act_m1");
         p.xp_k3_w1_act_m8 = loader.loadOptionalNax(mtl.Pipeline, device, lib, "nc_xp_exl3_k3_w1_act_m8");
         p.xp_k3_w1_act_m16 = loader.loadOptionalNax(mtl.Pipeline, device, lib, "nc_xp_exl3_k3_w1_act_m16");
@@ -216,6 +198,15 @@ pub const Pipelines = struct {
         p.xp_k3_w2_m32 = loader.loadOptionalNax(mtl.Pipeline, device, lib, "nc_xp_exl3_k3_w2_m32");
         p.xp_k3_w2_p128_out = loader.loadOptionalNax(mtl.Pipeline, device, lib, "nc_xp_exl3_k3_w2_p128_out");
         return p;
+    }
+
+    /// True only when every Metal 4 NAX EXL3 dense and routed MoE pipeline compiled cleanly.
+    pub fn hasNax(p: *const Pipelines) bool {
+        inline for (@typeInfo(Pipelines).@"struct".field_names, @typeInfo(Pipelines).@"struct".field_types) |f, T| {
+            if (T == ?mtl.Pipeline) if (@field(p, f) == null) return false;
+            if (T == [6]?mtl.Pipeline) for (@field(p, f)) |opt| if (opt == null) return false;
+        }
+        return true;
     }
 
     pub fn deinit(p: *Pipelines) void {
@@ -235,15 +226,15 @@ pub const Pipelines = struct {
         return 5;
     }
 
-    fn useSk4(rows: u32, n: u32, k: u32) bool {
-        return rows <= 32 and n <= 8192 and (k % 512 == 0) and k >= 2048;
+    pub fn useSk4(n: u32, k: u32) bool {
+        return n <= 8192 and (k % 512 == 0) and k >= 2048;
     }
 
     fn encodeMatmulSmall(p: *const Pipelines, e: mtl.ComputeEncoder, x_rot: Ref, w: DenseWeight, sums: Ref, rows: u32) u32 {
         const rb = rowBucket(rows);
         const da = DenseArgs{ .rows = rows, .n = w.N, .k = w.K, .ks = w.ks, .ns = w.ns };
         const is_k3 = (w.bits == 3);
-        if (useSk4(rows, w.N, w.K)) {
+        if (useSk4(w.N, w.K)) {
             e.setPipeline(if (is_k3) p.k3_sk4_m[rb].? else p.k4_sk4_m[rb].?);
             e.setBuffer(x_rot.buf, x_rot.off, 0);
             e.setBuffer(w.trellis.buf, w.trellis.off, 1);
@@ -279,10 +270,10 @@ pub const Pipelines = struct {
         e.dispatchGroups(mtl.Size.of((n / 128 + 3) / 4, rows, 1), mtl.Size.of(128, 1, 1));
     }
 
-    fn prefillGrid(rows: u32, n: u32, m128: bool) struct { tn: u32, tm: u32, mb_log: u32, nb_log: u32, gx: u32, gy: u32 } {
+    fn prefillGrid(rows: u32, n: u32) struct { tn: u32, tm: u32, mb_log: u32, nb_log: u32, gx: u32, gy: u32 } {
         const tn: u32 = (n + 127) / 128;
-        const tm: u32 = if (m128) (rows + 127) / 128 else (rows + 63) / 64;
-        const mb_log: u32 = if (!m128 and tm >= 16) 4 else if (tm >= 8) 3 else if (tm >= 4) 2 else if (tm >= 2) 1 else 0;
+        const tm: u32 = (rows + 63) / 64;
+        const mb_log: u32 = if (tm >= 16) 4 else if (tm >= 8) 3 else if (tm >= 4) 2 else if (tm >= 2) 1 else 0;
         const nb_log: u32 = if (tn >= 8) 3 else if (tn >= 4) 2 else if (tn >= 2) 1 else 0;
         const mb: u32 = @as(u32, 1) << @intCast(mb_log);
         const nb: u32 = @as(u32, 1) << @intCast(nb_log);
@@ -307,10 +298,19 @@ pub const Pipelines = struct {
     }
 
     fn encodePrefillOut(p: *const Pipelines, e: mtl.ComputeEncoder, x_rot: Ref, w: DenseWeight, y: Ref, rows: u32, y_stride: u32, deq_w: Ref) void {
-        const m128 = (w.K > 8192 and rows >= 128 and p.fp16_gemm_out_m128 != null);
-        const g = prefillGrid(rows, w.N, m128);
-        const ga = Fp16GemmArgs{ .rows = rows, .n = w.N, .k = w.K, .swz = g.mb_log, .tn = g.tn, .tm = g.tm, .y_stride = y_stride, .pad1 = g.nb_log };
-        e.setPipeline(if (m128) p.fp16_gemm_out_m128.? else p.fp16_gemm_out.?);
+        const g = prefillGrid(rows, w.N);
+        const ga = Fp16GemmArgs{
+            .rows = rows,
+            .n = w.N,
+            .k = w.K,
+            .swz = g.mb_log,
+            .tn = g.tn,
+            .tm = g.tm,
+            .y_stride = y_stride,
+            .pad1 = g.nb_log,
+            .pad2 = if (useSk4(w.N, w.K)) 1 else 0,
+        };
+        e.setPipeline(p.fp16_gemm_out.?);
         e.setBuffer(x_rot.buf, x_rot.off, 0);
         e.setBuffer(deq_w.buf, deq_w.off, 1);
         e.setBuffer(w.svh.buf, w.svh.off, 2);
@@ -340,8 +340,18 @@ pub const Pipelines = struct {
     /// Launch W1 matmul body after encodePrep + sync (returns 0 on fused prefill, splits on decode).
     pub fn denseFfnW1Body(p: *const Pipelines, e: mtl.ComputeEncoder, w1: DenseWeight, w2: DenseWeight, rows: u32, clamp_scale: f32, sr: ScratchRefs) u32 {
         if (rows > 32) {
-            const g = prefillGrid(rows, w1.N, false);
-            const ga = Fp16GemmArgs{ .rows = rows, .n = w1.N, .k = w1.K, .swz = g.mb_log, .tn = g.tn, .tm = g.tm, .pad1 = g.nb_log, .clamp_scale = clamp_scale };
+            const g = prefillGrid(rows, w1.N);
+            const ga = Fp16GemmArgs{
+                .rows = rows,
+                .n = w1.N,
+                .k = w1.K,
+                .swz = g.mb_log,
+                .tn = g.tn,
+                .tm = g.tm,
+                .pad1 = g.nb_log,
+                .clamp_scale = clamp_scale,
+                .pad2 = if (useSk4(w1.N, w1.K)) 1 else 0,
+            };
             e.setPipeline(p.fp16_gemm_relu2_rot.?);
             e.setBuffer(sr.x_rot.buf, sr.x_rot.off, 0);
             e.setBuffer(sr.deq_w.buf, sr.deq_w.off, 1);
@@ -407,7 +417,6 @@ pub const Pipelines = struct {
     pub const routedBucket = moe_k.routedBucket;
     pub const routedGather = moe_k.routedGather;
     pub const routedW1 = moe_k.routedW1;
-    pub const routedAct = moe_k.routedAct;
     pub const routedW2 = moe_k.routedW2;
     pub const routedW2Out = moe_k.routedW2Out;
     pub const routedCombineBf16 = moe_k.routedCombineBf16;

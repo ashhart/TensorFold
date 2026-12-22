@@ -81,8 +81,13 @@ inline void nc_xp_exl3_w1_p128_act_impl(
       metal::remove_addrspace_t<decltype(left)>, metal::remove_addrspace_t<decltype(right)>, float>();
   auto acc3 = op.template get_destination_cooperative_tensor<
       metal::remove_addrspace_t<decltype(left)>, metal::remove_addrspace_t<decltype(right)>, float>();
+  float tot0[16], tot1[16], tot2[16], tot3[16];
   TF_UNROLL
-  for (short e = 0; e < 16; ++e) { acc0[e] = 0.0f; acc1[e] = 0.0f; acc2[e] = 0.0f; acc3[e] = 0.0f; }
+  for (short e = 0; e < 16; ++e) {
+    acc0[e] = 0.0f; acc1[e] = 0.0f; acc2[e] = 0.0f; acc3[e] = 0.0f;
+    tot0[e] = 0.0f; tot1[e] = 0.0f; tot2[e] = 0.0f; tot3[e] = 0.0f;
+  }
+  const uint half_blk = nblk >> 1;
   const half4 z = half4(half(0.0));
 
   auto load_x = [&](threadgroup half* Xb, uint step) {
@@ -90,7 +95,7 @@ inline void nc_xp_exl3_w1_p128_act_impl(
     *(threadgroup half4*)(Xb + load_r * XLD + load_c) = load_ok ? *(const device half4*)(x_src + k0) : z;
     *(threadgroup half4*)(Xb + load_r * XLD + load_c + 4u) = load_ok ? *(const device half4*)(x_src + k0 + 4u) : z;
   };
-  auto run_m = [&](threadgroup const half* Xb, uint mb, decltype(acc0)& cc) {
+  auto run_m = [&](threadgroup const half* Xb, uint mb, thread metal::remove_addrspace_t<decltype(acc0)>& cc) {
     const half4 lx0 = *(const threadgroup half4*)(Xb + (mb + hy) * XLD + hx);
     const half4 lx1 = *(const threadgroup half4*)(Xb + (mb + hy + 8u) * XLD + hx);
     left[0] = lx0[0]; left[1] = lx0[1]; left[2] = lx0[2]; left[3] = lx0[3];
@@ -153,8 +158,28 @@ inline void nc_xp_exl3_w1_p128_act_impl(
     if (active_n) {
       if (has_m2) run_m(Xcur, m_base + 32u, acc2);
       if (has_m3) run_m(Xcur, m_base + 48u, acc3);
+      if (step + 1u == half_blk) {
+        TF_UNROLL
+        for (short e = 0; e < 16; ++e) {
+          tot0[e] = acc0[e]; tot1[e] = acc1[e]; tot2[e] = acc2[e]; tot3[e] = acc3[e];
+          acc0[e] = 0.0f; acc1[e] = 0.0f; acc2[e] = 0.0f; acc3[e] = 0.0f;
+        }
+      }
     }
     if (has_next) threadgroup_barrier(mem_flags::mem_threadgroup);
+  }
+  if (active_n) {
+    if (half_blk > 0u) {
+      TF_UNROLL
+      for (short e = 0; e < 16; ++e) {
+        tot0[e] += acc0[e]; tot1[e] += acc1[e]; tot2[e] += acc2[e]; tot3[e] += acc3[e];
+      }
+    } else {
+      TF_UNROLL
+      for (short e = 0; e < 16; ++e) {
+        tot0[e] = acc0[e]; tot1[e] = acc1[e]; tot2[e] = acc2[e]; tot3[e] = acc3[e];
+      }
+    }
   }
 
   // Fused W1 rot_out -> mask(active_i) -> clamped_relu2 -> W2 rot_in -> act_rot (reuses Xs 8KB as 16x128 float).
@@ -163,7 +188,7 @@ inline void nc_xp_exl3_w1_p128_act_impl(
   const uint active_i = d->active_i;
   const device half* w1_svh = d->w1_svh;
   const device half* w2_suh = d->w2_suh;
-  auto epilogue_16 = [&](uint r_off, const decltype(acc0)& cc, short lo_base, short hi_base) {
+  auto epilogue_16 = [&](uint r_off, const thread float (&cc)[16], short lo_base, short hi_base) {
     if (active_n && (m_base + r_off + hy) < count) {
       threadgroup float* sp = stage + (sg_m * 8u + hy) * 128u + sg_n * 32u + hx;
       *(threadgroup float4*)sp = float4(cc[lo_base], cc[lo_base + 1], cc[lo_base + 2], cc[lo_base + 3]);
@@ -183,7 +208,7 @@ inline void nc_xp_exl3_w1_p128_act_impl(
           float act = 0.0f;
           if (col < active_i) {
             const float xv = float(bfloat((v[j] * 0.08838834764831845f) * float(w1_svh[col])));
-            act = float(bfloat(nc_clamped_relu2(xv, a.clamp_scale)));
+            act = float(bfloat(nc_exl3_clamped_relu2(xv, a.clamp_scale)));
           }
           v[j] = act * float(w2_suh[col]);
         }
@@ -195,14 +220,14 @@ inline void nc_xp_exl3_w1_p128_act_impl(
     threadgroup_barrier(mem_flags::mem_threadgroup);
   };
 
-  epilogue_16(0u, acc0, 0, 8);
-  if (count > 8u) epilogue_16(8u, acc0, 4, 12);
-  if (count > 16u) epilogue_16(16u, acc1, 0, 8);
-  if (count > 24u) epilogue_16(24u, acc1, 4, 12);
-  if (count > 32u) epilogue_16(32u, acc2, 0, 8);
-  if (count > 40u) epilogue_16(40u, acc2, 4, 12);
-  if (count > 48u) epilogue_16(48u, acc3, 0, 8);
-  if (count > 56u) epilogue_16(56u, acc3, 4, 12);
+  epilogue_16(0u, tot0, 0, 8);
+  if (count > 8u) epilogue_16(8u, tot0, 4, 12);
+  if (count > 16u) epilogue_16(16u, tot1, 0, 8);
+  if (count > 24u) epilogue_16(24u, tot1, 4, 12);
+  if (count > 32u) epilogue_16(32u, tot2, 0, 8);
+  if (count > 40u) epilogue_16(40u, tot2, 4, 12);
+  if (count > 48u) epilogue_16(48u, tot3, 0, 8);
+  if (count > 56u) epilogue_16(56u, tot3, 4, 12);
 }
 
 [[kernel, max_total_threads_per_threadgroup(256)]] void nc_xp_exl3_w1_p128_act(
@@ -314,8 +339,14 @@ inline void nc_xp_exl3_w2_p128_out_impl(
       metal::remove_addrspace_t<decltype(left)>, metal::remove_addrspace_t<decltype(right)>, float>();
   auto acc3 = op.template get_destination_cooperative_tensor<
       metal::remove_addrspace_t<decltype(left)>, metal::remove_addrspace_t<decltype(right)>, float>();
+  float tot0[16], tot1[16], tot2[16], tot3[16];
   TF_UNROLL
-  for (short e = 0; e < 16; ++e) { acc0[e] = 0.0f; acc1[e] = 0.0f; acc2[e] = 0.0f; acc3[e] = 0.0f; }
+  for (short e = 0; e < 16; ++e) {
+    acc0[e] = 0.0f; acc1[e] = 0.0f; acc2[e] = 0.0f; acc3[e] = 0.0f;
+    tot0[e] = 0.0f; tot1[e] = 0.0f; tot2[e] = 0.0f; tot3[e] = 0.0f;
+  }
+  uint split_idx = 0u;
+  uint next_cut = nblk >> 3;
   const half4 z = half4(half(0.0));
 
   auto load_x = [&](threadgroup half* Xb, uint step) {
@@ -323,7 +354,7 @@ inline void nc_xp_exl3_w2_p128_out_impl(
     *(threadgroup half4*)(Xb + load_r * XLD + load_c) = load_ok ? *(const device half4*)(x_src + k0) : z;
     *(threadgroup half4*)(Xb + load_r * XLD + load_c + 4u) = load_ok ? *(const device half4*)(x_src + k0 + 4u) : z;
   };
-  auto run_m = [&](threadgroup const half* Xb, uint mb, decltype(acc0)& cc) {
+  auto run_m = [&](threadgroup const half* Xb, uint mb, thread metal::remove_addrspace_t<decltype(acc0)>& cc) {
     const half4 lx0 = *(const threadgroup half4*)(Xb + (mb + hy) * XLD + hx);
     const half4 lx1 = *(const threadgroup half4*)(Xb + (mb + hy + 8u) * XLD + hx);
     left[0] = lx0[0]; left[1] = lx0[1]; left[2] = lx0[2]; left[3] = lx0[3];
@@ -386,6 +417,25 @@ inline void nc_xp_exl3_w2_p128_out_impl(
     if (active_n) {
       if (has_m2) run_m(Xcur, m_base + 32u, acc2);
       if (has_m3) run_m(Xcur, m_base + 48u, acc3);
+      if (step + 1u == next_cut) {
+        if (split_idx == 0u) {
+          TF_UNROLL
+          for (short e = 0; e < 16; ++e) {
+            tot0[e] = acc0[e]; tot1[e] = acc1[e]; tot2[e] = acc2[e]; tot3[e] = acc3[e];
+          }
+        } else {
+          TF_UNROLL
+          for (short e = 0; e < 16; ++e) {
+            tot0[e] += acc0[e]; tot1[e] += acc1[e]; tot2[e] += acc2[e]; tot3[e] += acc3[e];
+          }
+        }
+        TF_UNROLL
+        for (short e = 0; e < 16; ++e) {
+          acc0[e] = 0.0f; acc1[e] = 0.0f; acc2[e] = 0.0f; acc3[e] = 0.0f;
+        }
+        ++split_idx;
+        next_cut = (nblk * (split_idx + 1u)) >> 3;
+      }
     }
     if (has_next) threadgroup_barrier(mem_flags::mem_threadgroup);
   }
@@ -393,7 +443,7 @@ inline void nc_xp_exl3_w2_p128_out_impl(
   // Fused FWHT128 * w2_svh -> bfloat xp_out reusing Xs (8192B == 16 rows x 128 floats).
   threadgroup_barrier(mem_flags::mem_threadgroup);
   threadgroup float* stage = reinterpret_cast<threadgroup float*>(Xs);
-  auto epilogue_16 = [&](uint r_off, const decltype(acc0)& cc, short lo_base, short hi_base) {
+  auto epilogue_16 = [&](uint r_off, const thread float (&cc)[16], short lo_base, short hi_base) {
     if (active_n && (m_base + r_off + hy) < count) {
       threadgroup float* sp = stage + (sg_m * 8u + hy) * 128u + sg_n * 32u + hx;
       *(threadgroup float4*)sp = float4(cc[lo_base], cc[lo_base + 1], cc[lo_base + 2], cc[lo_base + 3]);
@@ -418,14 +468,14 @@ inline void nc_xp_exl3_w2_p128_out_impl(
     threadgroup_barrier(mem_flags::mem_threadgroup);
   };
 
-  epilogue_16(0u, acc0, 0, 8);
-  if (count > 8u) epilogue_16(8u, acc0, 4, 12);
-  if (count > 16u) epilogue_16(16u, acc1, 0, 8);
-  if (count > 24u) epilogue_16(24u, acc1, 4, 12);
-  if (count > 32u) epilogue_16(32u, acc2, 0, 8);
-  if (count > 40u) epilogue_16(40u, acc2, 4, 12);
-  if (count > 48u) epilogue_16(48u, acc3, 0, 8);
-  if (count > 56u) epilogue_16(56u, acc3, 4, 12);
+  epilogue_16(0u, tot0, 0, 8);
+  if (count > 8u) epilogue_16(8u, tot0, 4, 12);
+  if (count > 16u) epilogue_16(16u, tot1, 0, 8);
+  if (count > 24u) epilogue_16(24u, tot1, 4, 12);
+  if (count > 32u) epilogue_16(32u, tot2, 0, 8);
+  if (count > 40u) epilogue_16(40u, tot2, 4, 12);
+  if (count > 48u) epilogue_16(48u, tot3, 0, 8);
+  if (count > 56u) epilogue_16(56u, tot3, 4, 12);
 }
 
 [[kernel, max_total_threads_per_threadgroup(256)]] void nc_xp_exl3_w2_p128_out(

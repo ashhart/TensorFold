@@ -463,7 +463,7 @@ pub fn stepRoutedStage(x: Ctx, e: mtl.ComputeEncoder, m: *const weights.Moe, row
             0 => {
                 if (rows == 1) {
                     x.k.exl3.routedW1(e, xm, x.sc.ref("tids"), rows, x.c.latent, x.c.moe_inter, x.c.experts, x.c.topk, x.c.clamp_scale, sr);
-                    stage.* = 3;
+                    stage.* = 4;
                 } else {
                     x.k.exl3.routedBucket(e, x.sc.ref("tids"), rows, x.c.latent, x.c.moe_inter, x.c.experts, x.c.topk, sr);
                     stage.* = 1;
@@ -475,10 +475,6 @@ pub fn stepRoutedStage(x: Ctx, e: mtl.ComputeEncoder, m: *const weights.Moe, row
             },
             2 => {
                 x.k.exl3.routedW1(e, xm, x.sc.ref("tids"), rows, x.c.latent, x.c.moe_inter, x.c.experts, x.c.topk, x.c.clamp_scale, sr);
-                stage.* = if (rows > 16) 4 else 3;
-            },
-            3 => {
-                x.k.exl3.routedAct(e, xm, x.sc.ref("tids"), rows, x.c.latent, x.c.moe_inter, x.c.experts, x.c.topk, x.c.clamp_scale, sr);
                 stage.* = 4;
             },
             4 => {
@@ -564,10 +560,6 @@ pub fn runMoeFrom(x: Ctx, e: mtl.ComputeEncoder, m: *const weights.Moe, routed_i
         }
         x.k.exl3.routedW1(e, xm, x.sc.ref("tids"), rows, x.c.latent, x.c.moe_inter, x.c.experts, x.c.topk, x.c.clamp_scale, sr);
         sync(e);
-        if (rows <= 16) {
-            x.k.exl3.routedAct(e, xm, x.sc.ref("tids"), rows, x.c.latent, x.c.moe_inter, x.c.experts, x.c.topk, x.c.clamp_scale, sr);
-            sync(e);
-        }
         x.k.exl3.routedW2(e, xm, x.sc.ref("tids"), rows, x.c.latent, x.c.moe_inter, x.c.experts, x.c.topk, sr);
         sync(e);
         x.k.exl3.routedOutCombine(e, xm, x.sc.ref("tids"), x.sc.ref("tw"), m.expert_norm, x.sc.ref("lat_norm"), rows, x.c.latent, x.c.moe_inter, x.c.experts, x.c.topk, sr);

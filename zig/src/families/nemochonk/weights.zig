@@ -268,12 +268,14 @@ fn loadMoe(gpa: std.mem.Allocator, c: *const Config, prefix: []const u8, has_wid
     const up = try src.get(try fmt(&b, "{s}.routed_expert_up_proj.weight", .{prefix}), .bf16, &.{ H, L });
     const sw1_exl3 = try exl3_load.tryLoadDense(gpa, device, queue, src, p, try fmt(&bs[0], "{s}.shared_experts.w1", .{prefix}), I, H);
     const sw2_exl3 = try exl3_load.tryLoadDense(gpa, device, queue, src, p, try fmt(&bs[1], "{s}.shared_experts.w2", .{prefix}), H, I);
+    try exl3_load.validateFfnPair(sw1_exl3 != null, sw2_exl3 != null);
     const sw1_w = if (sw1_exl3 == null) try p.one(try src.get(try fmt(&b, "{s}.shared_experts.w1.weight", .{prefix}), .bf16, &.{ I, H })) else dummy_dense;
     const sw2_w = if (sw2_exl3 == null) try p.one(try src.get(try fmt(&b, "{s}.shared_experts.w2.weight", .{prefix}), .bf16, &.{ H, I })) else dummy_dense;
     const moe_exl3 = try exl3_load.tryLoadMoe(gpa, device, queue, c, prefix, src, p);
     if (sw1_exl3 != null or sw2_exl3 != null or moe_exl3 != null) has_exl3.* = true;
 
     var table: ?mtl.Buffer = null;
+    errdefer if (table) |tb| tb.deinit();
     var slab: ?mtl.Buffer = null;
     var slab_w1s_off: usize = 0;
     var slab_w2_off: usize = 0;
@@ -282,7 +284,8 @@ fn loadMoe(gpa: std.mem.Allocator, c: *const Config, prefix: []const u8, has_wid
     if (moe_exl3 == null) {
         const table_bytes = @as(usize, E) * @sizeOf(kernels.ExpertPtrs);
         const staging = try device.buffer(table_bytes, mtl.ResourceOptions.shared);
-        errdefer staging.deinit();
+        var staging_owned = true;
+        errdefer if (staging_owned) staging.deinit();
         const rows = staging.slice(kernels.ExpertPtrs, E);
         if (opts.private_experts) {
             const w1_e: usize = @as(usize, I) * (L / 2);
@@ -331,6 +334,7 @@ fn loadMoe(gpa: std.mem.Allocator, c: *const Config, prefix: []const u8, has_wid
             }
         }
         table = try p.copyPrivateBuf(staging, table_bytes);
+        staging_owned = false;
     }
 
     const gd_fused = try p.fused(&.{ gate, dp }, H);
@@ -467,6 +471,7 @@ pub const Model = struct {
                     var bs: [2][160]u8 = undefined;
                     const w1_exl3 = try exl3_load.tryLoadDense(gpa, device, queue, src, &packer, try fmt(&bs[0], "layers.{d}.ffn.ffn.w1", .{fs}), c.dense_inter, H);
                     const w2_exl3 = try exl3_load.tryLoadDense(gpa, device, queue, src, &packer, try fmt(&bs[1], "layers.{d}.ffn.ffn.w2", .{fs}), H, c.dense_inter);
+                    try exl3_load.validateFfnPair(w1_exl3 != null, w2_exl3 != null);
                     if (w1_exl3 != null or w2_exl3 != null) m.has_exl3 = true;
                     const w1_w = if (w1_exl3 == null) try packer.one(try src.get(try fmt(&b, "layers.{d}.ffn.ffn.w1.weight", .{fs}), .bf16, &.{ c.dense_inter, H })) else dummy_dense;
                     const w2_w = if (w2_exl3 == null) try packer.one(try src.get(try fmt(&b, "layers.{d}.ffn.ffn.w2.weight", .{fs}), .bf16, &.{ H, c.dense_inter })) else dummy_dense;
@@ -552,6 +557,7 @@ pub const Model = struct {
         try packer.flush(queue);
         src.flushed(true);
         if (opts.lbf11_k) |lk| {
+            if (m.has_exl3 and !lk.exl3.hasNax()) return error.Exl3RequiresMetal4Nax;
             try lbf11_pack.packModel(gpa, device, queue, lk, &m);
             if (m.head.lm_head.lbf11 == null or m.head.draft_head.lbf11 == null) return error.MissingPackedHead;
             m.head.lm_head.w = m.head.norm;

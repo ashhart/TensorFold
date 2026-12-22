@@ -21,8 +21,12 @@ const draw32 = @import("draw32.zig");
 
 pub const gpu_rows: usize = 6144;
 pub fn prefillRows(c: *const @import("config.zig").Config) u32 {
+    return prefillRowsEx(c, false);
+}
+
+pub fn prefillRowsEx(c: *const @import("config.zig").Config, has_exl3: bool) u32 {
     if (comptime builtin.os.tag == .macos) {
-        if (c.hidden >= 4096) {
+        if (has_exl3 and c.hidden >= 4096) {
             var ram: u64 = 0;
             var rlen: usize = @sizeOf(u64);
             if (std.c.sysctlbyname("hw.memsize", &ram, &rlen, null, 0) == 0 and ram >= 384 * 1024 * 1024 * 1024) {
@@ -118,6 +122,7 @@ pub const Metal = struct {
         vis_image_tokens: u32,
     ) !*Metal {
         if (streams == 0 or streams > 8 or capacity == 0) return error.InvalidNemochonkCapacity;
+        if (graph.model.has_exl3 and !k.exl3.hasNax()) return error.Exl3RequiresMetal4Nax;
         const m = try a.create(Metal);
         errdefer a.destroy(m);
         const c = graph.c;
@@ -128,7 +133,7 @@ pub const Metal = struct {
             .max_ctx = capacity,
         }, mtp_on);
         errdefer state.deinit();
-        var scratch = try round.Scratch.initEx(device, &c, prefillRows(&c), capacity, graph.model.has_exl3);
+        var scratch = try round.Scratch.initEx(device, &c, prefillRowsEx(&c, graph.model.has_exl3), capacity, graph.model.has_exl3);
         errdefer scratch.deinit();
         const slots = try a.alloc(Slot, streams);
         errdefer a.free(slots);
