@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Cleanup: prune 109 dead orphan Zig/OpenCL files, obsolete tools, merged changelog fragments, 2 zero-caller env flags (`TF_LILICORR_DRAFTER`, `TENSORFOLD_VIDEO_TOKENS`), and the shadowed duplicate `TF_QWEN4_PROFILE` rule.
+
 - Core/Tests: retry `Credits.obtain` demand-lock acquisition within the wait window and harden `cache_elastic_host_test` against scheduler-contention flakes.
 
 - exl3: reject non-vector scales, packed signs, and bias shapes during checkpoint inspection (#11169). Thanks to @joshuaswarren.
