@@ -1,0 +1,5 @@
+b3250a49b3290b5904f3f77495dbe57601ca546e8bad47f712d7b704285efcbc  luts.bin
+# Canonical utq.v1 signed int8 codebooks (little-endian int8_t, 1664 bytes total):
+# cb=0 name=gauss128_i8  offset=   0 bytes= 128 shift=25 sha256=aa6c06926a77149c7b67b85133a65713c8d2236701877be30701b06b589a43e9
+# cb=1 name=gauss512_i8  offset= 128 bytes= 512 shift=23 sha256=78d6360ee930903895b2d4951be44af853634b3cb0123cd5ba91257684a27b79
+# cb=2 name=gauss1024_i8 offset= 640 bytes=1024 shift=22 sha256=2dc4ad45759e26f61077cff63e76155ccb91b79e3a8b284a8b5dc4e0c46a6fee

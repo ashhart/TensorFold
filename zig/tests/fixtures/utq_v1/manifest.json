@@ -1,0 +1,215 @@
+{
+  "schema_version": "utq.conformance.v1",
+  "format_version": "utq.v1",
+  "min_reader_version": 1,
+  "positive_count": 20,
+  "negative_count": 16,
+  "positive": [
+    {
+      "id": "pair_cb0_r03",
+      "json": "positive/pair_cb0_r03.json",
+      "shard": "positive/pair_cb0_r03.safetensors"
+    },
+    {
+      "id": "pair_cb0_r04",
+      "json": "positive/pair_cb0_r04.json",
+      "shard": "positive/pair_cb0_r04.safetensors"
+    },
+    {
+      "id": "pair_cb0_r05",
+      "json": "positive/pair_cb0_r05.json",
+      "shard": "positive/pair_cb0_r05.safetensors"
+    },
+    {
+      "id": "pair_cb0_r06",
+      "json": "positive/pair_cb0_r06.json",
+      "shard": "positive/pair_cb0_r06.safetensors"
+    },
+    {
+      "id": "pair_cb0_r07",
+      "json": "positive/pair_cb0_r07.json",
+      "shard": "positive/pair_cb0_r07.safetensors"
+    },
+    {
+      "id": "pair_cb1_r08",
+      "json": "positive/pair_cb1_r08.json",
+      "shard": "positive/pair_cb1_r08.safetensors"
+    },
+    {
+      "id": "pair_cb1_r09",
+      "json": "positive/pair_cb1_r09.json",
+      "shard": "positive/pair_cb1_r09.safetensors"
+    },
+    {
+      "id": "pair_cb1_r10",
+      "json": "positive/pair_cb1_r10.json",
+      "shard": "positive/pair_cb1_r10.safetensors"
+    },
+    {
+      "id": "pair_cb1_r11",
+      "json": "positive/pair_cb1_r11.json",
+      "shard": "positive/pair_cb1_r11.safetensors"
+    },
+    {
+      "id": "pair_cb1_r12",
+      "json": "positive/pair_cb1_r12.json",
+      "shard": "positive/pair_cb1_r12.safetensors"
+    },
+    {
+      "id": "pair_cb2_r08",
+      "json": "positive/pair_cb2_r08.json",
+      "shard": "positive/pair_cb2_r08.safetensors"
+    },
+    {
+      "id": "pair_cb2_r09",
+      "json": "positive/pair_cb2_r09.json",
+      "shard": "positive/pair_cb2_r09.safetensors"
+    },
+    {
+      "id": "pair_cb2_r10",
+      "json": "positive/pair_cb2_r10.json",
+      "shard": "positive/pair_cb2_r10.safetensors"
+    },
+    {
+      "id": "pair_cb2_r11",
+      "json": "positive/pair_cb2_r11.json",
+      "shard": "positive/pair_cb2_r11.safetensors"
+    },
+    {
+      "id": "pair_cb2_r12",
+      "json": "positive/pair_cb2_r12.json",
+      "shard": "positive/pair_cb2_r12.safetensors"
+    },
+    {
+      "id": "edge_padded_orig_shape",
+      "json": "positive/edge_padded_orig_shape.json",
+      "shard": "positive/edge_padded_orig_shape.safetensors"
+    },
+    {
+      "id": "edge_signs_alias_pair",
+      "json": "positive/edge_signs_alias_pair.json",
+      "shard": "positive/edge_signs_alias_pair.safetensors"
+    },
+    {
+      "id": "edge_moe_e4",
+      "json": "positive/edge_moe_e4.json",
+      "shard": "positive/edge_moe_e4.safetensors"
+    },
+    {
+      "id": "edge_embedding_tied",
+      "json": "positive/edge_embedding_tied.json",
+      "shard": "positive/edge_embedding_tied.safetensors"
+    },
+    {
+      "id": "edge_unaligned_reader",
+      "json": "positive/edge_unaligned_reader.json",
+      "shard": "positive/edge_unaligned_reader.safetensors"
+    }
+  ],
+  "negative": [
+    {
+      "id": "neg_unknown_cb_id",
+      "path": "negative/neg_unknown_cb_id.safetensors",
+      "kind": "shard",
+      "reason": "unknown cb_id=3"
+    },
+    {
+      "id": "neg_bpw_x2_2",
+      "path": "negative/neg_bpw_x2_2.safetensors",
+      "kind": "shard",
+      "reason": "bpw_x2=2 < 3"
+    },
+    {
+      "id": "neg_bpw_x2_13",
+      "path": "negative/neg_bpw_x2_13.safetensors",
+      "kind": "shard",
+      "reason": "bpw_x2=13 > 12"
+    },
+    {
+      "id": "neg_invalid_pair_r5_cb2",
+      "path": "negative/neg_invalid_pair_r5_cb2.safetensors",
+      "kind": "shard",
+      "reason": "invalid (bpw_x2=5, cb=2)"
+    },
+    {
+      "id": "neg_min_reader_version_99",
+      "path": "negative/neg_min_reader_version_99",
+      "shard": "negative/neg_min_reader_version_99/model-utq-L000.safetensors",
+      "kind": "dir",
+      "shard_valid": true,
+      "reason": "manifest-only unsupported min_reader_version=99 (shard valid)"
+    },
+    {
+      "id": "neg_truncated_payload",
+      "path": "negative/neg_truncated_payload.safetensors",
+      "kind": "shard",
+      "reason": "truncated payload (-16 bytes)"
+    },
+    {
+      "id": "neg_broken_signs_alias",
+      "path": "negative/neg_broken_signs_alias.safetensors",
+      "kind": "shard",
+      "reason": "broken signs_alias target"
+    },
+    {
+      "id": "neg_unknown_required_feature",
+      "path": "negative/neg_unknown_required_feature",
+      "shard": "negative/neg_unknown_required_feature/model-utq-L000.safetensors",
+      "kind": "dir",
+      "shard_valid": true,
+      "reason": "manifest-only unknown mandatory required_features entry (shard valid)"
+    },
+    {
+      "id": "neg_shard_min_reader_version_99",
+      "path": "negative/neg_shard_min_reader_version_99.safetensors",
+      "kind": "shard",
+      "reason": "shard-level unsupported min_reader_version=99"
+    },
+    {
+      "id": "neg_shard_unknown_required_feature",
+      "path": "negative/neg_shard_unknown_required_feature.safetensors",
+      "kind": "shard",
+      "reason": "shard-level unknown required_features_json"
+    },
+    {
+      "id": "neg_signs_alias_wrong_dtype",
+      "path": "negative/neg_signs_alias_wrong_dtype.safetensors",
+      "kind": "shard",
+      "reason": "signs_alias points to F32 tensor"
+    },
+    {
+      "id": "neg_orig_shape_oob",
+      "path": "negative/neg_orig_shape_oob.safetensors",
+      "kind": "shard",
+      "reason": "orig_shape [33, 128] exceeds padded [32, 128]"
+    },
+    {
+      "id": "neg_codebook_map_conflict",
+      "path": "negative/neg_codebook_map_conflict.safetensors",
+      "kind": "shard",
+      "reason": "codebook_id=2 conflicts with codebook_map_json={proj:1}"
+    },
+    {
+      "id": "neg_bpw_x2_mismatch",
+      "path": "negative/neg_bpw_x2_mismatch.safetensors",
+      "kind": "shard",
+      "reason": "shard bpw_x2=6 contradicts trellis width bpw_x2=5"
+    },
+    {
+      "id": "neg_path_traversal",
+      "path": "negative/neg_path_traversal",
+      "shard": "negative/neg_path_traversal/model-utq-L000.safetensors",
+      "kind": "dir",
+      "shard_valid": true,
+      "reason": "shard path traversal (../escape.safetensors) in manifest"
+    },
+    {
+      "id": "neg_invalid_abi_flags",
+      "path": "negative/neg_invalid_abi_flags",
+      "shard": "negative/neg_invalid_abi_flags/model-utq-L000.safetensors",
+      "kind": "dir",
+      "shard_valid": true,
+      "reason": "unsupported rot_out=true in utq_config.json"
+    }
+  ]
+}
