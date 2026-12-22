@@ -349,18 +349,68 @@ test "streamed reasoning equals the whole reply's, whitespace at either end stri
     }
 }
 
-test "Mistral direct calls skip thinking but quoted calls stay inside it" {
+test "Mistral direct calls skip thinking with optional leading whitespace, while [THINK] and non-Mistral stay unchanged" {
     const a = std.testing.allocator;
     const calls_text = "[TOOL_CALLS]read[ARGS]{}[TOOL_CALLS]grep[ARGS]{}";
-    for (0..calls_text.len + 1) |n| {
-        const part = try reply_text.splitThinkingAt(a, calls_text[0..n], false, reply_text.mistral_markers, .pending, null);
-        try std.testing.expectEqualStrings("", part.reasoning);
+    const ws_calls = " \n\t" ++ calls_text;
+    for ([_][]const u8{ calls_text, ws_calls }) |sample| {
+        for (0..sample.len + 1) |n| {
+            const part = try reply_text.splitThinkingAt(a, sample[0..n], false, reply_text.mistral_markers, .pending, null);
+            try std.testing.expectEqualStrings("", part.reasoning);
+        }
+        const direct = try reply_text.splitThinkingAt(a, sample, true, reply_text.mistral_markers, .pending, null);
+        try std.testing.expectEqualStrings(calls_text, direct.answer);
+        try std.testing.expectEqualStrings("", direct.reasoning);
+        try std.testing.expect(reply_text.directMistralCall(reply_text.mistral_markers, sample));
+        try std.testing.expect(!reply_text.directMistralCall(reply_text.think_markers, sample));
     }
-    const direct = try reply_text.splitThinkingAt(a, calls_text, true, reply_text.mistral_markers, .pending, null);
-    try std.testing.expectEqualStrings(calls_text, direct.answer);
-    try std.testing.expectEqualStrings("", direct.reasoning);
+    const non_mistral = try reply_text.splitThinkingAt(a, ws_calls, true, reply_text.think_markers, .pending, null);
+    try std.testing.expectEqualStrings("", non_mistral.answer);
+    try std.testing.expectEqualStrings(ws_calls, non_mistral.reasoning);
     const hidden = try reply_text.splitThinkingAt(a, "[THINK]" ++ calls_text, true, reply_text.mistral_markers, .pending, null);
     try std.testing.expectEqualStrings("", hidden.answer);
     const closed = try reply_text.splitThinking(a, "[THINK]" ++ calls_text ++ "[/THINK]ok", true, reply_text.mistral_markers);
     try std.testing.expectEqualStrings("ok", closed.answer);
+
+    // Whole and streamed HTTP replies with leading whitespace emit the tool call and 0 reasoning tokens.
+    const ids = tokensOf(" \n[TOOL_CALLS]read[ARGS]{}") ++ [_]u32{eos};
+    const tools_ask = "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"check\"}],\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"read\",\"parameters\":{\"type\":\"object\"}}}]";
+    var whole = try sendText(&ids, true, tools_ask ++ "}", .{ .markers = reply_text.mistral_markers }, null);
+    defer whole.deinit();
+    const parsed = try message(&whole);
+    defer parsed.deinit();
+    const m = parsed.value.object.get("choices").?.array.items[0].object.get("message").?.object;
+    try std.testing.expect(m.get("reasoning_content") == null);
+    const tcs = m.get("tool_calls").?.array.items;
+    try std.testing.expectEqual(@as(usize, 1), tcs.len);
+    try std.testing.expectEqualStrings("read", tcs[0].object.get("function").?.object.get("name").?.string);
+    if (parsed.value.object.get("usage").?.object.get("completion_tokens_details")) |d| {
+        if (d.object.get("reasoning_tokens")) |rt| try std.testing.expectEqual(@as(i64, 0), rt.integer);
+    }
+    for ([_]?usize{ 1, 3, null }) |stride| {
+        var got = try sendText(&ids, true, tools_ask ++ ",\"stream\":true}", .{ .markers = reply_text.mistral_markers }, stride);
+        defer got.deinit();
+        const r = try joined(&got, "reasoning_content");
+        defer a.free(r);
+        try std.testing.expectEqualStrings("", r);
+        const c = try joined(&got, "content");
+        defer a.free(c);
+        try std.testing.expectEqualStrings("", c);
+        var saw_read = false;
+        for (got.events.items) |ev| {
+            const p = try std.json.parseFromSlice(std.json.Value, a, ev, .{});
+            defer p.deinit();
+            const choices = p.value.object.get("choices") orelse continue;
+            if (choices != .array or choices.array.items.len == 0) continue;
+            const delta = choices.array.items[0].object.get("delta") orelse continue;
+            if (delta != .object) continue;
+            const dtcs = delta.object.get("tool_calls") orelse continue;
+            if (dtcs != .array or dtcs.array.items.len == 0) continue;
+            const fn_obj = dtcs.array.items[0].object.get("function") orelse continue;
+            if (fn_obj == .object) if (fn_obj.object.get("name")) |nv| {
+                if (nv == .string and std.mem.eql(u8, nv.string, "read")) saw_read = true;
+            };
+        }
+        try std.testing.expect(saw_read);
+    }
 }
