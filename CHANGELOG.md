@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Metal `affine_mm`: add opt-in `TF_AFFINE_6BIT_SHIFTED=1` branchless 6-bit bit-OR unpack with `OFF=128` (#10236, carries #4970, thanks @leolaporte)
+
 - core(utq): verify utq.v1 safetensors on CPU (#11331). Thanks to @swbiggart.
 
 - Core architecture: remove all Myelin and Hive source code from core `TensorFold` into the opt-in Pure-Zig `ashhart/tf-myelin` `v0.1.0` lazy package (`-Dmyelin=false` default with zero fetch; opt in via `-Dmyelin=true`) (#11390).
