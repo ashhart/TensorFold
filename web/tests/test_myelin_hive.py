@@ -232,8 +232,9 @@ def test_registry_url_and_publisher_settings() -> None:
 
 def test_target_matching_enforces_exact_chip_and_geometry() -> None:
     g = _genome()
-    shape = {"id": 3, "n": 34816, "k": 5120, "bits": 4, "group": 64, "phase": "decode", "external_sums": True}
-    live = {"chip": "Apple M5 Max", "shapes": [shape]}
+    shape = {"id": 3, "role": "mlp_gate_up", "n": 34816, "k": 5120, "bits": 4, "group": 64, "phase": "decode",
+             "external_sums": True}
+    live = {"chip": "Apple M5 Max", "arch": "qwen3_5", "shapes": [shape]}
     assert target_matches_live(g, live) == ("matmul", 3)
     assert target_matches_live(g, {**live, "chip": "Apple M4 Max"}) is None
 
@@ -319,7 +320,7 @@ class _Engine:
                 engine.calls.append(url)
                 if url.endswith("/v1/myelin/status"):
                     return Resp({"enabled": True, "chip": "Apple M5 Max", "backend": "metal4", "arch": "qwen3_5",
-                                 "shapes": [{"id": 3, "n": 34816, "k": 5120, "bits": 4, "group": 64,
+                                 "shapes": [{"id": 3, "role": "mlp_gate_up", "n": 34816, "k": 5120, "bits": 4, "group": 64,
                                              "phase": "decode", "external_sums": True}]})
                 if url.endswith("/v1/load"):
                     return Resp(engine.load)
@@ -470,8 +471,9 @@ def test_a_signed_genome_that_names_no_chip_or_backend_is_refused_and_matches_no
 
 def test_an_engine_that_names_no_chip_matches_no_genome() -> None:
     g = _genome()
-    shape = {"id": 3, "n": 34816, "k": 5120, "bits": 4, "group": 64, "phase": "decode", "external_sums": True}
-    assert target_matches_live(g, {"chip": "Apple M5 Max", "shapes": [shape]}) == ("matmul", 3)
+    shape = {"id": 3, "role": "mlp_gate_up", "n": 34816, "k": 5120, "bits": 4, "group": 64, "phase": "decode",
+             "external_sums": True}
+    assert target_matches_live(g, {"chip": "Apple M5 Max", "arch": "qwen3_5", "shapes": [shape]}) == ("matmul", 3)
     for chip in ("", None, "  ", 5):
-        assert target_matches_live(g, {"chip": chip, "backend": "metal", "shapes": [shape]}) is None, chip
-    assert target_matches_live(g, {"backend": "metal", "shapes": [shape]}) is None
+        assert target_matches_live(g, {"chip": chip, "backend": "metal", "arch": "qwen3_5", "shapes": [shape]}) is None, chip
+    assert target_matches_live(g, {"backend": "metal", "arch": "qwen3_5", "shapes": [shape]}) is None

@@ -10,6 +10,7 @@ from fastapi import FastAPI, HTTPException, Request
 from . import settings as settings_mod
 from .myelin_hive import OFF, MyelinHive
 from .server_http import owner_request
+from .server_security import probes
 
 NOT_OWNER = "Myelin Hive changes are made from this machine only, not through a share link or a proxy"
 
@@ -51,6 +52,7 @@ def install(app: FastAPI, s: settings_mod.Settings, eng: Any, peers: Any) -> Mye
     hive.sync_daemon()
 
     @app.get("/api/myelin/hive/status")
+    @probes
     async def hive_status():
         return await asyncio.to_thread(hive.status)
 

@@ -296,6 +296,9 @@ class SupplyChainStaticTests(unittest.TestCase):
         self.assertNotIn('pip install -e ".[dev]"', wf_text)
         self.assertIn("uv sync --frozen", wf_text)
         self.assertIn("astral-sh/setup-uv@", wf_text)
+        checkouts = re.findall(r"uses:\s*actions/checkout@", wf_text)
+        self.assertGreaterEqual(len(checkouts), 3)
+        self.assertEqual(wf_text.count("persist-credentials: false"), len(checkouts))
         self.assertIn('name = "cryptography"', WEB_LOCK.read_text(encoding="utf-8"))
         self.assertIn("uv sync --frozen", WEB_README.read_text(encoding="utf-8"))
 

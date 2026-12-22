@@ -72,7 +72,13 @@ def _yaml(value: str) -> str:
     plain = re.fullmatch(r"[A-Za-z][A-Za-z0-9._/:@ ()+-]*", value)
     reserved = value.lower() in {"true", "false", "null", "yes", "no", "on", "off", "y", "n"}
     return value if plain and not reserved and ": " not in value \
-        and not value.endswith(" ") else json.dumps(value)
+        and not value.endswith((" ", ":")) else json.dumps(value)
+
+
+def _env(value: str) -> str:
+    """A single-line .env or UI scalar: plain for safe tokens, JSON-quoted otherwise."""
+
+    return value if re.fullmatch(r"[A-Za-z0-9._/:@+-]+", value) else json.dumps(value)
 
 
 def _key_line(c: Ctx, line: str) -> str:
@@ -99,12 +105,14 @@ SNIPPETS = {
         "      titleConvo: true\n      titleModel: \"current_model\"\n      modelDisplayLabel: \"TensorFold\""),
     "anythingllm": lambda c: (
         "# AnythingLLM: Settings > LLM Preference > Generic OpenAI, or in its .env\nLLM_PROVIDER=generic-openai\n"
-        f"GENERIC_OPEN_AI_BASE_PATH={c.docker_base or c.base}/v1\nGENERIC_OPEN_AI_MODEL_PREF={c.model}\n"
-        f"GENERIC_OPEN_AI_API_KEY={c.key}\nGENERIC_OPEN_AI_MODEL_TOKEN_LIMIT={c.window or 16384}\nGENERIC_OPEN_AI_MAX_TOKENS=4096\n"
+        f"GENERIC_OPEN_AI_BASE_PATH={_env((c.docker_base or c.base) + '/v1')}\n"
+        f"GENERIC_OPEN_AI_MODEL_PREF={_env(c.model)}\n"
+        f"GENERIC_OPEN_AI_API_KEY={_env(c.key)}\nGENERIC_OPEN_AI_MODEL_TOKEN_LIMIT={c.window or 16384}\n"
+        "GENERIC_OPEN_AI_MAX_TOKENS=4096\n"
         "DISABLE_TELEMETRY=true\n# then set the workspace's chat mode to Chat: new workspaces start in agent mode"),
     "jan": lambda c: (
         "Jan: Settings > Model Providers > Add provider (OpenAI-compatible)\n"
-        f"Base URL   {c.base}/v1\nAPI key    {c.key}\nModel      {c.model}  (or Refresh to list it)"),
+        f"Base URL   {_env(c.base + '/v1')}\nAPI key    {_env(c.key)}\nModel      {_env(c.model)}  (or Refresh to list it)"),
     "claude-code": lambda c: (
         f"export ANTHROPIC_BASE_URL={_sh(c.base)}\nexport ANTHROPIC_AUTH_TOKEN={_sh(c.key)}\n"
         f"export ANTHROPIC_MODEL={_sh(c.model)}\n"
@@ -126,7 +134,7 @@ SNIPPETS = {
                                        "its value (it is not written in this file)" if c.key != "local" else "")),
     "cline": lambda c: (
         "Cline (VS Code): Settings > API Provider: OpenAI Compatible\n"
-        f"Base URL         {c.base}/v1\nAPI Key          {c.key}\nModel ID         {c.model}\n"
+        f"Base URL         {_env(c.base + '/v1')}\nAPI Key          {_env(c.key)}\nModel ID         {_env(c.model)}\n"
         f"Context Window   {c.window or 65536}   (Model Configuration)"),
     "pi": lambda c: json.dumps(
         {"$schema": "https://pi.dev/schemas/models.schema.json",
@@ -153,16 +161,17 @@ SNIPPETS = {
         "# For the same work in an editor, take Cline (VS Code), or a coding agent in the terminal."),
     "openclaw": lambda c: (
         "// ~/.openclaw/openclaw.json (JSON5), merged with what is there\n{\n"
-        f"  agents: {{ defaults: {{ model: {{ primary: \"tensorfold/{c.model}\" }} }} }},\n"
+        f"  agents: {{ defaults: {{ model: {{ primary: {json.dumps('tensorfold/' + c.model)} }} }} }},\n"
         "  models: {\n    providers: {\n      tensorfold: {\n"
-        f"        baseUrl: \"{c.base}/v1\",\n        apiKey: \"{c.key}\",\n        api: \"openai-completions\",\n"
-        f"        models: [{{ id: \"{c.model}\", name: \"{c.model} (TensorFold)\", "
+        f"        baseUrl: {json.dumps(c.base + '/v1')},\n        apiKey: {json.dumps(c.key)},\n"
+        "        api: \"openai-completions\",\n"
+        f"        models: [{{ id: {json.dumps(c.model)}, name: {json.dumps(c.model + ' (TensorFold)')}, "
         f"contextWindow: {c.window or 65536}, maxTokens: 8192 }}]\n"
         "      }\n    }\n  }\n}\n// then: openclaw agent --local -m \"Hello\", or its gateway as usual"),
     "hermes": lambda c: (
         "# ~/.hermes/config.yaml\nmodel:\n"
-        f"  default: {c.model}\n  provider: custom\n  base_url: {c.base}/v1\n"
-        f"  api_key: {'' if c.key == 'local' else c.key}\n  context_length: {c.window or 65536}\n"
+        f"  default: {_yaml(c.model)}\n  provider: custom\n  base_url: {_yaml(c.base + '/v1')}\n"
+        f"  api_key: {'' if c.key == 'local' else _yaml(c.key)}\n  context_length: {c.window or 65536}\n"
         "# then: hermes   (or hermes -z \"a one-shot task\")"),
     "python": lambda c: (
         "from openai import OpenAI\n"

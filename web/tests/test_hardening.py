@@ -12,6 +12,7 @@ PROBES = (
     "/api/connect/compose/open-webui", "/api/fleet", "/api/diagnostic", "/api/diagnostic/report",
     "/api/machine", "/api/catalog", "/api/catalog/owner/model/verdicts", "/api/catalog/living:copy/verdicts",
     "/api/living", "/api/living/peer/peer", "/api/living/copies/copy/card", "/api/living/copies/copy/facts",
+    "/api/myelin/hive/status",
     "/living-view", "/living-view/", "/living-view/graph", "/living-view/main.js", "/engine/health",
 )
 

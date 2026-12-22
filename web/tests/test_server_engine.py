@@ -50,7 +50,12 @@ def test_api_against_mock_engine(tmp_path, monkeypatch):
 def test_sharing_generates_a_key_and_the_relay_sends_it(tmp_path, monkeypatch):
     server, port = _mock(api_key="tf-secret")
     try:
-        client, s = _client(tmp_path, monkeypatch, port, api_key="tf-secret")
+        monkeypatch.setattr(settings_mod, "config_dir", lambda: tmp_path)
+        s = settings_mod.Settings(engine_url=f"http://127.0.0.1:{port}", remote=True, api_key="tf-secret")
+        cat = Catalog()
+        cat.refresh_sizes_async = lambda: None
+        client = TestClient(create_app(settings=s, engine=Engine(s), catalog=cat),
+                            client=("127.0.0.1", 50000), base_url="http://localhost")
         assert client.get("/engine/v1/models").status_code == 200       # the relay added the key
         s.api_key = "wrong"
         assert client.get("/engine/v1/models").status_code == 401
@@ -113,7 +118,8 @@ def test_rotation_keeps_the_running_engines_key_until_restart(tmp_path, monkeypa
         eng.active_key, eng.model = "tf-old", "org/model"
         cat = Catalog()
         cat.refresh_sizes_async = lambda: None
-        client = TestClient(create_app(settings=s, engine=eng, catalog=cat))
+        client = TestClient(create_app(settings=s, engine=eng, catalog=cat),
+                            client=("127.0.0.1", 50000), base_url="http://localhost")
         r = client.post("/api/settings/api-key").json()
         assert r["key_pending_restart"] is True and s.api_key != "tf-old"
         assert eng.key_in_use() == "tf-old"
@@ -136,7 +142,8 @@ def test_the_studio_is_not_pointed_elsewhere_while_it_runs_its_own_engine(tmp_pa
         eng.active_key, eng.model = "tf-local", "org/model"
         cat = Catalog()
         cat.refresh_sizes_async = lambda: None
-        client = TestClient(create_app(settings=s, engine=eng, catalog=cat))
+        client = TestClient(create_app(settings=s, engine=eng, catalog=cat),
+                            client=("127.0.0.1", 50000), base_url="http://localhost")
         r = client.put("/api/settings", json={"engine_url": "http://spark.local:8080", "remote": True})
         assert r.status_code == 409 and "stop it" in r.json()["detail"]
         assert s.engine_url == f"http://127.0.0.1:{port}" and s.remote is False   # nothing of the patch applied
@@ -146,7 +153,12 @@ def test_the_studio_is_not_pointed_elsewhere_while_it_runs_its_own_engine(tmp_pa
 def test_a_remote_engines_key_can_be_entered_and_a_wrong_one_is_reported(tmp_path, monkeypatch):
     server, port = _mock(api_key="tf-remote")
     try:
-        client, s = _client(tmp_path, monkeypatch, port)
+        monkeypatch.setattr(settings_mod, "config_dir", lambda: tmp_path)
+        s = settings_mod.Settings(engine_url=f"http://127.0.0.1:{port}", remote=True)
+        cat = Catalog()
+        cat.refresh_sizes_async = lambda: None
+        client = TestClient(create_app(settings=s, engine=Engine(s), catalog=cat),
+                            client=("127.0.0.1", 50000), base_url="http://localhost")
         assert client.get("/api/engine").json()["status"] == "unauthorized"       # answers, refuses: not "running"
         assert client.put("/api/settings", json={"api_key": ""}).status_code == 400
         put = client.put("/api/settings", json={"api_key": " tf-remote "}).json()
@@ -176,7 +188,8 @@ def test_changing_the_engine_address_forgets_the_previous_one(tmp_path, monkeypa
         eng.startup["context_tokens"] = 16384.0             # read from an engine that is no longer the target
         cat = Catalog()
         cat.refresh_sizes_async = lambda: None
-        client = TestClient(create_app(settings=s, engine=eng, catalog=cat))
+        client = TestClient(create_app(settings=s, engine=eng, catalog=cat),
+                            client=("127.0.0.1", 50000), base_url="http://localhost")
         client.put("/api/settings", json={"engine_url": f"http://127.0.0.1:{port}"})
         assert client.get("/api/engine").json()["startup"] == {"context_tokens": 32768.0}   # the new one's own window
     finally:
@@ -222,7 +235,7 @@ def test_one_change_of_the_engine_at_a_time(tmp_path, monkeypatch):
         cat = Catalog()
         cat.refresh_sizes_async = lambda: None
         app = create_app(settings=s, engine=Engine(s), catalog=cat)
-        client = TestClient(app)
+        client = TestClient(app, client=("127.0.0.1", 50000), base_url="http://localhost")
         app.state.gate.take("a comparison of configurations")      # as a comparison holds it for its whole length
         for method, path, body in (("post", "/api/engine/start", {"model": "org/x"}), ("post", "/api/engine/stop", None),
                                    ("put", "/api/settings", {"context": 8192}), ("post", "/api/settings/api-key", None),
