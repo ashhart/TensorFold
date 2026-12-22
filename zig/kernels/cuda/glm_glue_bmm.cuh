@@ -99,9 +99,6 @@ __device__ void bmm(const __nv_bfloat16* x, const __nv_bfloat16* w, void* out, f
       }
 }
 
-__device__ __forceinline__ void cp16(void* dst, const void* src, bool ok) {
-  tf_common::cp16z(dst, src, ok);
-}
 __device__ __forceinline__ void cp16s(unsigned d, const void* src, bool ok) {
   tf_common::cp16z(d, src, ok);
 }
