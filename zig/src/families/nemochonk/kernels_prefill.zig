@@ -198,18 +198,18 @@ pub fn gdpRound(k: *const Kernels, e: mtl.ComputeEncoder, qkvg: Ref, gb: Ref, u_
     e.setValue(st, 3);
     e.setValue(w, 4);
     e.setValue(a, 5);
-    e.dispatchGroups(mtl.Size.of(24, nseg, 1), mtl.Size.of(256, 1, 1));
+    e.dispatchGroups(mtl.Size.of(a.h_num, nseg, 1), mtl.Size.of(256, 1, 1));
     if (e.dispatchType() == .concurrent) e.barrier();
     e.setPipeline(k.gdp_state);
     bind(e, .{ qkvg, gb, u_buf, segs });
     e.setValue(st, 4);
     e.setValue(a, 5);
-    e.dispatchGroups(mtl.Size.of(24, 64, nseg), mtl.Size.of(32, 1, 1));
+    e.dispatchGroups(mtl.Size.of(a.h_num, nseg, 1), mtl.Size.of(512, 1, 1));
     if (e.dispatchType() == .concurrent) e.barrier();
     e.setPipeline(k.gdp_onorm);
     bind(e, .{ u_buf, o_norm, y });
     e.setValue(a.eps, 3);
-    e.dispatchGroups(mtl.Size.of(24, rows, 1), mtl.Size.of(32, 1, 1));
+    e.dispatchGroups(mtl.Size.of(a.h_num, rows, 1), mtl.Size.of(32, 1, 1));
 }
 
 pub fn gdpChunkNax(k: *const Kernels, e: mtl.ComputeEncoder, qkvg: Ref, scr: Ref, u_buf: Ref, o_norm: Ref, y: Ref, st: GdpState, w: GdpWeights, ca: GdpChunkArgs) void {
@@ -218,21 +218,21 @@ pub fn gdpChunkNax(k: *const Kernels, e: mtl.ComputeEncoder, qkvg: Ref, scr: Ref
     e.setValue(st, 2);
     e.setValue(w, 3);
     e.setValue(ca, 4);
-    e.dispatchGroups(mtl.Size.of(24, ca.nc, 1), mtl.Size.of(128, 1, 1));
+    e.dispatchGroups(mtl.Size.of(ca.h_num, ca.nc, 1), mtl.Size.of(128, 1, 1));
     if (e.dispatchType() == .concurrent) e.barrier();
     e.setPipeline(k.gdp_chunk_wy.?);
     e.setBuffer(scr.buf, scr.off, 0);
     e.setValue(ca, 1);
-    e.dispatchGroups(mtl.Size.of(24, ca.nc, 1), mtl.Size.of(128, 1, 1));
+    e.dispatchGroups(mtl.Size.of(ca.h_num, ca.nc, 1), mtl.Size.of(128, 1, 1));
     if (e.dispatchType() == .concurrent) e.barrier();
     e.setPipeline(k.gdp_chunk_recur_nax.?);
     bind(e, .{ qkvg, scr, u_buf });
     e.setValue(st, 3);
     e.setValue(ca, 4);
-    e.dispatchGroups(mtl.Size.of(2, 24, 1), mtl.Size.of(128, 1, 1));
+    e.dispatchGroups(mtl.Size.of(2, ca.h_num, 1), mtl.Size.of(128, 1, 1));
     if (e.dispatchType() == .concurrent) e.barrier();
     e.setPipeline(k.gdp_onorm);
     bind(e, .{ u_buf, o_norm, y });
     e.setValue(ca.eps, 3);
-    e.dispatchGroups(mtl.Size.of(24, ca.rows, 1), mtl.Size.of(32, 1, 1));
+    e.dispatchGroups(mtl.Size.of(ca.h_num, ca.rows, 1), mtl.Size.of(32, 1, 1));
 }

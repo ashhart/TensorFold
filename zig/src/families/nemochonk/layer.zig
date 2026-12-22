@@ -165,7 +165,7 @@ pub fn encodeGdpRoundSync(x: Ctx, e: mtl.ComputeEncoder, gdp_idx: u32, g: *const
     bindRefs(e, .{ sc.ref("qkvg"), sc.ref("gdp_gb"), sc.ref("gdp_u"), sc.ref("gseg") });
     e.setValue(gst, 4);
     e.setValue(a, 5);
-    e.dispatchGroups(mtl.Size.of(a.h_num * 4, sc.nseg, 1), mtl.Size.of(128, 1, 1));
+    e.dispatchGroups(mtl.Size.of(a.h_num, sc.nseg, 1), mtl.Size.of(512, 1, 1));
     sync(e);
 
     e.setPipeline(k.gdp_onorm);
