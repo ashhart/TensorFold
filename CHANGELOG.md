@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- DeepSeek-V4.1, Qwen4 & Qwen3.5: omit padding in negotiated split-KV prefill unions, prioritize Engram demand groups in reader pools, reuse final Metal prompt taps, bypass redundant CUDA top-position radix selection, and add opt-in Qwen4 packed wide barriers (`TF_QWEN4_METAL_PACKED_WIDE`) and Qwen3.5 DFlash2 direct ring absorb (`TF_Q35_DFLASH_DIRECT_ABSORB`).
+
 - Web UI: preserve Myelin Hive automation, cadence, and thermal budget settings across store restarts with the same type checks and bounds as live configuration (#11191).
 
 - DeepSeek-V4.1 Metal: keep NAX CSA2 Split-K and 1-row FP8 decode bit-exact across decode row counts and align multi-token TFQ6 FP16 FMA order with m1, fixing drafted-vs-plain greedy divergence on Apple Silicon (#11198). Thanks to spavlenko and LeoGarcia109.
