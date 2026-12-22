@@ -41,5 +41,7 @@ pub fn cases(comptime Case: type) []const Case {
         .{ .name = "TF_QWEN4_MTP_GPU_CHAIN", .raw = "1", .n = 1 },
         .{ .name = "TF_QWEN4_QSA_SPLITK_ADAPT", .raw = "0", .n = 0 },
         .{ .name = "TF_QWEN4_QSA_SPLITK_ADAPT", .raw = "1", .n = 1 },
+        .{ .name = "TF_WO_SPLIT", .raw = "0", .n = 0 },
+        .{ .name = "TF_WO_SPLIT", .raw = "1", .n = 1 },
     };
 }
