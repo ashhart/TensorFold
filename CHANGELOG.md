@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Security: harden cluster TCP loopback auth and per-peer accept handling, Engram manifest no-follow path checks, pull size/piece/HTTPS-downgrade/range/digest guards, keyed /health redaction, JSON digit and GIF/BMP/TIFF pixel limits, MCP teardown thread joins, router capability model rewrites, and Kimi/drafter bounds (#11193)
+
 - DeepSeek-V4.1 CUDA: add opt-in per-block-group timing marks (`TF_DSV41_GRAPH_MARKS`) inside captured and eager-fallback row-window graphs (#11006).
 
 - DeepSeek-V4.1 Metal: keep NAX CSA2 Split-K and 1-row FP8 decode bit-exact across decode row counts and align multi-token TFQ6 FP16 FMA order with m1, fixing drafted-vs-plain greedy divergence on Apple Silicon (#11198). Thanks to spavlenko and LeoGarcia109.
