@@ -55,6 +55,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_ERNIE55_CONFIDENCE` | release, tool, test | other |
 | `TF_ERNIE55_DRAFT_HALVES` | release, tool, test | other |
 | `TF_ERNIE55_HEAD_HALVES` | release, tool, test | other |
+| `TF_ERNIE55_L2PF` | release, tool, test | other |
 | `TF_ERNIE55_PDL` | release, tool, test | other |
 | `TF_EXL3_DISP` | release, tool, test | logs |
 | `TF_EXL3_FAST` | tool, test | other |

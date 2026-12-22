@@ -12,6 +12,7 @@ test {
     _ = @import("contract_ernie5_5_dsp_tap.zig");
     _ = @import("contract_ernie5_5_dsp_pick.zig");
     _ = @import("contract_ernie5_5_dsp_halves.zig");
+    _ = @import("ernie5_5_l2pf_log.zig");
     _ = @import("contract_ernie5_5_hca_lists.zig");
     _ = @import("contract_ernie5_5_moe_own.zig");
     _ = @import("contract_ernie5_5_draw.zig");
