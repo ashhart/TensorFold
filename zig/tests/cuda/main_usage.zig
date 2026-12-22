@@ -132,6 +132,7 @@ pub const usage =
     \\  ernie5_5-tfq6             TFQ v6 routed experts at ERNIE 5.5's widths through launchMoe with SiTU: one call, steps of 4 and of 1, and each half of the experts alone, byte for byte, at A16 and A8
     \\  tfq6-a8-staged            batched A8 MoE kernels' staged loop, X in it or ahead, byte for byte the former loop: rates 1-12, su or none, fp32/bf16, 1-40 rows
     \\  tfq6-expert-rows          TFQ6 routed experts for a window: grouped, planned, one-launch and split gate/up rows bit-equal to one-row launches, controls red
+    \\  ernie-tfq6-a8-tile        TFQ6 BF16-act prompt tiles: exact stages, three controls and single-rank times
     \\  tfq6-rows-contract        TFQ6 A16 dense decode: each row bit-equal to its single-row launch, gates 1-4, the row-split control red
     \\  ernie5_5-moe              ERNIE 5.5's router (two sigmoid scores, top k by score + bias, scaled weights): contract gates 1-4, controls red
     \\  ernie5_5-dsp-tap          ERNIE 5.5's DSpark tap (a row's 4 mHC streams averaged in fp32, rounded once): contract gates 1-4, controls red
