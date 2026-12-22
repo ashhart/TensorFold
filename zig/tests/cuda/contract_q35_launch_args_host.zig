@@ -415,7 +415,7 @@ test "Qwen3.5 prompt tiles predicate padded rows against the actual forward tota
     // Qwen3.5 row kernels return when their block's row reaches P[2] (the forward's total).
     try std.testing.expect(std.mem.indexOf(u8, common, "return P != nullptr && m >= P[2];") != null);
     try std.testing.expect(std.mem.indexOf(u8, qwen, "if (past_rows(P, blockIdx.x)) return;") != null);
-    try std.testing.expect(std.mem.indexOf(u8, qwen, "if (past_rows(P, w)) return;") != null);
+    try std.testing.expect(try @import("q35_gdn_definitions.zig").has(io, a, "if (past_rows(P, w)) return;"));
     try std.testing.expect(std.mem.indexOf(u8, qwen, "if (past_rows(P, blockIdx.z)) return;") != null);
     try std.testing.expect(std.mem.indexOf(u8, qwen, "if (past_rows(P, blockIdx.x / heads)) return;") != null);
     try std.testing.expect(std.mem.indexOf(u8, qwen, "if (past_rows(P, blockIdx.y)) return;") != null);
@@ -476,6 +476,7 @@ fn qwenDefinitions(a: std.mem.Allocator) ![]kernel.Definition {
         const src = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, path, a, .limited(8 << 20));
         try kernel.definitions(a, src, &table);
     }
+    try @import("q35_gdn_definitions.zig").add(a, &table);
     return table.items;
 }
 
