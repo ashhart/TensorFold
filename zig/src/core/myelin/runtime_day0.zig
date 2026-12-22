@@ -20,6 +20,8 @@ pub fn logCachedOnInit(f: anytype, chip_name: []const u8) void {
 
 pub fn applyRollbackOnEngineThread(f: anytype, shape_id: u32, residency: ?mtl.ResidencySet.Follow) void {
     const idx = shape_id - 1;
+    f.state.mutex.lockUncancelable(f.io);
+    defer f.state.mutex.unlock(f.io);
     if (f.slotByShapeIdx(idx)) |sl| {
         sl.journal.clear(f.gpa, residency);
         if (sl.evolved) |*p| {
@@ -27,9 +29,9 @@ pub fn applyRollbackOnEngineThread(f: anytype, shape_id: u32, residency: ?mtl.Re
             p.deinit();
             sl.evolved = null;
         }
+        sl.widen = .{ .peak_rows = .init(sl.widen.peak_rows.load(.monotonic)) };
         sl.witness_calls.store(0, .monotonic);
     }
-    f.state.mutex.lockUncancelable(f.io);
     if (idx < f.state.shape_count) {
         const s = &f.state.shapes[idx];
         if (s.active_source) |src| f.gpa.free(src);
@@ -57,16 +59,21 @@ pub fn applyRollbackOnEngineThread(f: anytype, shape_id: u32, residency: ?mtl.Re
         f.state.pushEventLocked(.reset, s.id, s.role(), "BASELINE", 0, s.baseline_us, s.baseline_us, 0, true, msg);
         f.state.saveCacheLocked();
     }
-    f.state.mutex.unlock(f.io);
 }
 
 pub fn applyResetOnEngineThread(f: anytype, residency: ?mtl.ResidencySet.Follow) void {
     f.bg_mutex.lockUncancelable(f.io);
+    _ = f.reset_epoch.fetchAdd(1, .acq_rel);
     if (f.ready_slot) |*rc| rc.compiled.deinit(f.gpa);
     f.ready_slot = null;
     if (f.ready_day0) |*rd| rd.deinit(f.gpa);
     f.ready_day0 = null;
     f.bg_mutex.unlock(f.io);
+    f.tx.resetOpenTargets(f.gpa, f.io);
+    f.tuner.reset();
+    const clear_disk = f.reset_clear_disk.swap(false, .acq_rel);
+    f.day0_tuner.reset(f.io, clear_disk);
+    f.state.mutex.lockUncancelable(f.io);
     for (f.slots[0..f.slot_count]) |*sl| {
         sl.journal.clear(f.gpa, residency);
         if (sl.evolved) |*p| {
@@ -74,24 +81,27 @@ pub fn applyResetOnEngineThread(f: anytype, residency: ?mtl.ResidencySet.Follow)
             p.deinit();
             sl.evolved = null;
         }
+        sl.widen = .{ .peak_rows = .init(sl.widen.peak_rows.load(.monotonic)) };
         sl.witness_calls.store(0, .monotonic);
     }
-    f.tx.resetOpenTargets(f.gpa, f.io);
-    f.tuner.reset();
-    const clear_disk = f.reset_clear_disk.swap(false, .acq_rel);
-    f.day0_tuner.reset(f.io, clear_disk);
     if (clear_disk) f.cached_count = 0;
     @memset(&f.cached_tried, false);
-    f.state.mutex.lockUncancelable(f.io);
     f.state.resetLocked(clear_disk);
     f.state.mutex.unlock(f.io);
+    f.bg_mutex.lockUncancelable(f.io);
+    _ = f.reset_epoch.fetchAdd(1, .acq_rel);
+    if (f.ready_slot) |*rc| rc.compiled.deinit(f.gpa);
+    f.ready_slot = null;
+    if (f.ready_day0) |*rd| rd.deinit(f.gpa);
+    f.ready_day0 = null;
+    f.bg_mutex.unlock(f.io);
     f.signalBg();
 }
 
 fn putBackReadyDay0(f: anytype, ready: day0_tuner_mod.ReadyDay0Candidate) void {
     var r = ready;
     f.bg_mutex.lockUncancelable(f.io);
-    if (f.ready_day0 == null) {
+    if (f.ready_day0 == null and r.reset_epoch == f.reset_epoch.load(.acquire)) {
         f.ready_day0 = r;
     } else {
         r.deinit(f.gpa);
@@ -119,6 +129,11 @@ pub fn stepOnEngineThread(f: anytype, yield_hook: ?bench.YieldHook) bool {
     } orelse return false;
     var ready = ready_val;
 
+    if (ready.reset_epoch != f.reset_epoch.load(.acquire)) {
+        ready.deinit(f.gpa);
+        f.signalBg();
+        return true;
+    }
     if (bench.YieldHook.shouldYield(yield_hook)) {
         putBackReadyDay0(f, ready);
         return false;
@@ -172,6 +187,11 @@ pub fn stepOnEngineThread(f: anytype, yield_hook: ?bench.YieldHook) bool {
         return true;
     };
 
+    if (ready.reset_epoch != f.reset_epoch.load(.acquire) or f.reset_pending.load(.acquire)) {
+        ready.deinit(f.gpa);
+        f.signalBg();
+        return true;
+    }
     const min_gain: f64 = if (ready.origin == .cache and !snap.had_active) 0.0 else 0.5;
     const promoted = outcome.passed_exact and outcome.gain_pct >= min_gain;
 
@@ -193,6 +213,7 @@ pub fn stepOnEngineThread(f: anytype, yield_hook: ?bench.YieldHook) bool {
                     .pipe = ot.active_pipe,
                     .source = ot.active_source,
                     .launch = ot.active_launch,
+                    .verified_rows = ot.active_verified_rows,
                     .code_sha256 = ot.active_sha256,
                     .tx_id = ot.tx_id,
                     .us = ot.active_us,
@@ -205,6 +226,7 @@ pub fn stepOnEngineThread(f: anytype, yield_hook: ?bench.YieldHook) bool {
                 });
                 ot.active_pipe = ready.compiled.pipe;
                 ot.active_launch = ready.compiled.launch;
+                ot.active_verified_rows = outcome.verified_rows;
                 ot.active_source = ready.compiled.source_owned;
                 ot.active_sha256 = ready.compiled.code_sha256;
                 ot.witness_calls.store(0, .monotonic);
@@ -289,6 +311,7 @@ pub fn stepOnEngineThread(f: anytype, yield_hook: ?bench.YieldHook) bool {
 
 pub fn pickNextJob(f: anytype) ?day0_tuner_mod.NextDay0Job {
     if (f.tx.hasPending(f.io)) return null;
+    const epoch = f.reset_epoch.load(.acquire);
     var snaps: [open.max_open_kernels]day0_tuner_mod.TargetSnapshot = undefined;
     var snap_len: usize = 0;
     f.tx.open_mutex.lockUncancelable(f.io);
@@ -307,7 +330,7 @@ pub fn pickNextJob(f: anytype) ?day0_tuner_mod.NextDay0Job {
     f.tx.open_mutex.unlock(f.io);
     if (snap_len == 0) return null;
     const now_ns: i64 = @intCast(std.Io.Clock.awake.now(f.io).toNanoseconds());
-    return f.day0_tuner.pickNextJob(
+    var job = f.day0_tuner.pickNextJob(
         f.io,
         snaps[0..snap_len],
         f.has_tensor_units,
@@ -317,7 +340,9 @@ pub fn pickNextJob(f: anytype) ?day0_tuner_mod.NextDay0Job {
         f.force_step.load(.acquire),
         now_ns,
         f.last_infer_ns.load(.acquire),
-    );
+    ) orelse return null;
+    job.reset_epoch = epoch;
+    return job;
 }
 
 pub fn compileJob(f: anytype, job: day0_tuner_mod.NextDay0Job) void {
@@ -355,15 +380,31 @@ pub fn compileJob(f: anytype, job: day0_tuner_mod.NextDay0Job) void {
         return;
     };
 
+    if (job.reset_epoch != f.reset_epoch.load(.acquire)) {
+        var tmp: day0_tuner_mod.ReadyDay0Candidate = .{
+            .target_idx = job.target_idx,
+            .target_id = job.target_id,
+            .key = job.key,
+            .genome = job.genome,
+            .origin = job.origin,
+            .reset_epoch = job.reset_epoch,
+            .compiled = compiled,
+        };
+        tmp.deinit(f.gpa);
+        return;
+    }
+
     var mbuf: [160]u8 = undefined;
     f.state.mutex.lockUncancelable(f.io);
-    f.state.total_compiled += 1;
-    const msg = std.fmt.bufPrint(&mbuf, "Compiled Day-0 {s} ({s}) in {d:.1} ms ({s})", .{ lbl, dna, compiled.compile_ms, @tagName(job.origin) }) catch "Compiled Day-0 candidate";
-    f.state.pushEventLocked(.compiled, 0, lbl, dna, compiled.compile_ms, 0, 0, 0, true, msg);
+    if (job.reset_epoch == f.reset_epoch.load(.acquire)) {
+        f.state.total_compiled += 1;
+        const msg = std.fmt.bufPrint(&mbuf, "Compiled Day-0 {s} ({s}) in {d:.1} ms ({s})", .{ lbl, dna, compiled.compile_ms, @tagName(job.origin) }) catch "Compiled Day-0 candidate";
+        f.state.pushEventLocked(.compiled, 0, lbl, dna, compiled.compile_ms, 0, 0, 0, true, msg);
+    }
     f.state.mutex.unlock(f.io);
 
     f.bg_mutex.lockUncancelable(f.io);
-    if (f.stopping.load(.acquire) or f.ready_day0 != null) {
+    if (f.stopping.load(.acquire) or f.ready_day0 != null or job.reset_epoch != f.reset_epoch.load(.acquire)) {
         f.bg_mutex.unlock(f.io);
         var tmp: day0_tuner_mod.ReadyDay0Candidate = .{
             .target_idx = job.target_idx,
@@ -371,6 +412,7 @@ pub fn compileJob(f: anytype, job: day0_tuner_mod.NextDay0Job) void {
             .key = job.key,
             .genome = job.genome,
             .origin = job.origin,
+            .reset_epoch = job.reset_epoch,
             .compiled = compiled,
         };
         tmp.deinit(f.gpa);
@@ -381,6 +423,7 @@ pub fn compileJob(f: anytype, job: day0_tuner_mod.NextDay0Job) void {
             .key = job.key,
             .genome = job.genome,
             .origin = job.origin,
+            .reset_epoch = job.reset_epoch,
             .compiled = compiled,
         };
         f.bg_mutex.unlock(f.io);

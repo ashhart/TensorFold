@@ -1,5 +1,6 @@
 //! Autonomous Day-0 Metal kernel autotuner: hardware cache, nearest-shape transfer, and evolution.
 const std = @import("std");
+const platform = @import("sys");
 const open = @import("open_kernels.zig");
 const cg = @import("day0_codegen.zig");
 const sweep = @import("day0_tuner_sweep.zig");
@@ -48,6 +49,7 @@ pub const NextDay0Job = struct {
     key: open.OpenKey,
     genome: cg.Day0Genome,
     origin: CandidateOrigin,
+    reset_epoch: u64 = 0,
 };
 
 pub const ReadyDay0Candidate = struct {
@@ -56,6 +58,7 @@ pub const ReadyDay0Candidate = struct {
     key: open.OpenKey,
     genome: cg.Day0Genome,
     origin: CandidateOrigin,
+    reset_epoch: u64 = 0,
     compiled: open.OpenCompileResult,
 
     pub fn deinit(r: *ReadyDay0Candidate, gpa: Allocator) void {
@@ -138,14 +141,25 @@ pub fn chipSlug(chip_name: []const u8, buf: []u8) []const u8 {
     return buf[0..len];
 }
 
-/// Derives `<cache_dir>/day0-<chip_slug>.myelin` from Myelin's `cache_path`, or null when caching is disabled.
-pub fn cachePathFromBase(gpa: Allocator, base_cache_path: ?[]const u8, chip_name: []const u8) !?[]u8 {
+/// Returns a 16-hex-char SHA-256 identity hash for `model_dir` so concurrent models never share one cache file.
+pub fn modelIdentityHash(model_dir: []const u8) [16]u8 {
+    var h = std.crypto.hash.sha2.Sha256.init(.{});
+    h.update("tensorfold-day0-model-v1\n");
+    h.update(std.mem.trimEnd(u8, model_dir, "/\\"));
+    var digest: [32]u8 = undefined;
+    h.final(&digest);
+    return std.fmt.bytesToHex(digest[0..8], .lower);
+}
+
+/// Derives `<cache_dir>/day0-<chip_slug>-<model_hash>.myelin` from Myelin's `cache_path`, or null when disabled.
+pub fn cachePathFromBase(gpa: Allocator, base_cache_path: ?[]const u8, chip_name: []const u8, model_dir: []const u8) !?[]u8 {
     const cp = base_cache_path orelse return null;
     if (cp.len == 0) return null;
     const dir = std.mem.trimEnd(u8, std.fs.path.dirname(cp) orelse ".", "/");
     var slug_buf: [64]u8 = undefined;
     const slug = chipSlug(chip_name, &slug_buf);
-    return try std.fmt.allocPrint(gpa, "{s}/day0-{s}.myelin", .{ dir, slug });
+    const mhash = modelIdentityHash(model_dir);
+    return try std.fmt.allocPrint(gpa, "{s}/day0-{s}-{s}.myelin", .{ dir, slug, mhash });
 }
 
 /// Serializes one Day-0 cache winner in the human-readable `d1` text line format.
@@ -236,9 +250,9 @@ pub const Day0Tuner = struct {
     targets: [open.max_open_kernels]TargetState = @splat(.{}),
     last_mutate_ns: i64 = 0,
 
-    pub fn init(gpa: Allocator, io: std.Io, base_cache_path: ?[]const u8, chip_name: []const u8) Day0Tuner {
+    pub fn init(gpa: Allocator, io: std.Io, base_cache_path: ?[]const u8, chip_name: []const u8, model_dir: []const u8) Day0Tuner {
         var self: Day0Tuner = .{};
-        self.cache_path = cachePathFromBase(gpa, base_cache_path, chip_name) catch null;
+        self.cache_path = cachePathFromBase(gpa, base_cache_path, chip_name, model_dir) catch null;
         _ = self.loadCache(gpa, io);
         return self;
     }
@@ -291,12 +305,7 @@ pub const Day0Tuner = struct {
         for (self.cache[0..self.cache_count]) |entry| {
             writeCacheLine(&out.writer, entry) catch continue;
         }
-        const tmp_path = std.fmt.allocPrint(gpa, "{s}.tmp", .{path}) catch return;
-        defer gpa.free(tmp_path);
-        std.Io.Dir.cwd().writeFile(io, .{ .sub_path = tmp_path, .data = out.written() }) catch return;
-        std.Io.Dir.cwd().rename(tmp_path, std.Io.Dir.cwd(), path, io) catch {
-            std.Io.Dir.cwd().deleteFile(io, tmp_path) catch {};
-        };
+        platform.atomic_file.replace(gpa, path, &.{out.written()}) catch {};
     }
 
     pub fn upsertCache(self: *Day0Tuner, io: std.Io, entry: CacheEntry) void {

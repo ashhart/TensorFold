@@ -110,6 +110,7 @@ pub const Day0CudaTuner = struct {
         sm: u32,
         chip_name: []const u8,
         arch_name: []const u8,
+        model_id: []const u8,
         max_smem_optin: u32,
         cache_dir_override: ?[]const u8,
         cache_enabled: bool,
@@ -128,7 +129,7 @@ pub const Day0CudaTuner = struct {
             gpa.free(self.arch_name);
         }
         if (cache_enabled) {
-            if (try cache_mod.defaultCachePath(gpa, cache_dir_override, sm, chip_name)) |cp| {
+            if (try cache_mod.defaultCachePath(gpa, cache_dir_override, sm, chip_name, model_id)) |cp| {
                 self.cache.path = cp;
                 self.cache.load(gpa, io, cp);
             }

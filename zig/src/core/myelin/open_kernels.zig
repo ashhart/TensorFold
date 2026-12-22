@@ -38,9 +38,31 @@ pub const LaunchSpec = struct {
         return if (s.has_tile and s.tile_n > 0) s.tile_n else def_n;
     }
 
-    pub fn totalThreads(s: LaunchSpec) u64 {
+    pub fn totalThreads(s: LaunchSpec) ?u64 {
         if (!s.has_tg) return 0;
-        return @as(u64, s.tg_x) * @as(u64, @max(s.tg_y, 1)) * @as(u64, @max(s.tg_z, 1));
+        const xy = std.math.mul(u64, s.tg_x, @max(s.tg_y, 1)) catch return null;
+        return std.math.mul(u64, xy, @max(s.tg_z, 1)) catch return null;
+    }
+};
+
+/// Exact bitmask of row counts verified 0-ULP bit-exact for an open kernel (bits 0..127 cover rows 1..128).
+pub const VerifiedRows = struct {
+    mask: u128 = 0,
+
+    pub fn of(rows: []const u32) VerifiedRows {
+        var out: VerifiedRows = .{};
+        for (rows) |r| out.add(r);
+        return out;
+    }
+
+    pub fn add(self: *VerifiedRows, rows: u32) void {
+        if (rows == 0 or rows > 128) return;
+        self.mask |= @as(u128, 1) << @intCast(rows - 1);
+    }
+
+    pub fn contains(self: VerifiedRows, rows: u32) bool {
+        if (rows == 0 or rows > 128) return false;
+        return (self.mask & (@as(u128, 1) << @intCast(rows - 1))) != 0;
     }
 };
 
@@ -116,6 +138,7 @@ pub const OpenJournalEntry = struct {
     pipe: ?mtl.Pipeline = null,
     source: ?[]u8 = null,
     launch: LaunchSpec = .{},
+    verified_rows: VerifiedRows = .{},
     code_sha256: [64]u8 = @splat('0'),
     tx_id: u64 = 0,
     us: f64 = 0,
@@ -145,6 +168,7 @@ pub const OpenTarget = struct {
     has_baseline: bool = false,
     active_pipe: ?mtl.Pipeline = null,
     active_launch: LaunchSpec = .{},
+    active_verified_rows: VerifiedRows = .{},
     journal: [max_open_journal]OpenJournalEntry = @splat(.{}),
     journal_len: usize = 0,
     baseline_source: ?[]u8 = null,
@@ -268,6 +292,7 @@ pub const OpenCompileResult = struct {
 pub const OpenEvalOutcome = struct {
     passed_exact: bool = false,
     bit_exact: bool = false,
+    verified_rows: VerifiedRows = .{},
     max_abs_err: f32 = 0,
     baseline_us: f64 = 0,
     candidate_us: f64 = 0,
@@ -335,9 +360,14 @@ pub fn parseLaunchSpec(src: []const u8) LaunchSpec {
 /// Validates declarative launch geometry fail-closed against pipeline occupancy and Apple Silicon 32 KB TGEM cap.
 pub fn validateLaunchSpec(spec: LaunchSpec, max_threads: usize) ?[]const u8 {
     if (spec.has_tg) {
-        const tot = spec.totalThreads();
+        const cap: u64 = @min(@as(u64, max_threads), 1024);
+        const y: u64 = @max(spec.tg_y, 1);
+        const z: u64 = @max(spec.tg_z, 1);
+        if (spec.tg_x == 0) return "MYELIN_TG must specify positive threadgroup dimensions";
+        if (spec.tg_x > cap or y > cap or z > cap) return "MYELIN_TG exceeds pipeline maxTotalThreadsPerThreadgroup";
+        const tot = spec.totalThreads() orelse return "MYELIN_TG exceeds pipeline maxTotalThreadsPerThreadgroup";
         if (tot == 0) return "MYELIN_TG must specify positive threadgroup dimensions";
-        if (tot > max_threads or tot > 1024) return "MYELIN_TG exceeds pipeline maxTotalThreadsPerThreadgroup";
+        if (tot > cap) return "MYELIN_TG exceeds pipeline maxTotalThreadsPerThreadgroup";
     }
     if (spec.tgem_bytes > 32768) return "MYELIN_TGEM exceeds 32768-byte Apple Silicon threadgroup memory limit";
     if (spec.tgem_bytes % 16 != 0) return "MYELIN_TGEM must be a multiple of 16 bytes";

@@ -117,7 +117,9 @@ pub fn verifyDay0AddNorm(
     if (!eq_adv) return .{ .passed_exact = false, .bit_exact = false, .max_abs_err = @max(ov.maxDiffBf16(ro1.contents()[0..row_bytes], co1.contents()[0..row_bytes]), ov.maxDiffBf16(ro2.contents()[0..row_bytes], co2.contents()[0..row_bytes])) };
     ov.fillBf16(a_buf.contents()[0..row_bytes], 0x1010_2020);
     ov.fillBf16(b_buf.contents()[0..row_bytes], 0x3030_4040);
-    return ov.abbaOpen(r, exact_ref, bench_base, base_launch, cand, cand_launch, ro1, ro2, ro2, co1, co2, co2);
+    var out = try ov.abbaOpen(r, exact_ref, bench_base, base_launch, cand, cand_launch, ro1, ro2, ro2, co1, co2, co2);
+    out.verified_rows = ok.VerifiedRows.of(&.{ 1, check_rows });
+    return out;
 }
 
 pub fn verifyDay0SiluMul(
@@ -363,5 +365,7 @@ pub fn verifyDay0Gemm(
 
     // 2. Verify full prefill chunk at m = 64 + A-B-B-A benchmark
     const r: Runner = .{ .queue = queue, .x = x_buf, .w = w_buf, .b = b_buf, .args = .{ .m = m_bench, .n = n, .k = k, .has_bias = 1 } };
-    return ov.verifySingleOut(r, exact_ref, bench_base, base_launch, cand, cand_launch, r_out, c_out, out_bytes);
+    var out = try ov.verifySingleOut(r, exact_ref, bench_base, base_launch, cand, cand_launch, r_out, c_out, out_bytes);
+    if (out.passed_exact) out.verified_rows = ok.VerifiedRows.of(&.{ m_tail, m_bench });
+    return out;
 }
