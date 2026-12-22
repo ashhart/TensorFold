@@ -354,12 +354,10 @@ pub fn Experts(comptime M: type) type {
         pub fn canFusedRouter(s: *const Self, g: anytype, rows: usize, x_off: usize, rw_off: usize, srw_off: usize) bool {
             return s.fused_router != null and fused_router_mod.canHandle(rows, g.c.hidden, g.c.experts, g.c.top_k, true, x_off, rw_off, srw_off);
         }
-
         pub fn encodeFusedRouterTopk(s: *const Self, enc: M.ComputeEncoder, g: anytype, x: anytype, router_w: anytype, shared_router_w: anytype, picks: anytype, weights: anytype, shared_gate: anytype, with_barrier: bool) void {
             const p = fused_router_mod.plan(x.rows, g.c.hidden, g.c.experts, g.c.top_k, true, x.offset, 0, 0) catch unreachable;
             s.fused_router.?.encode(enc, p, x.buffer, x.offset, router_w.weight, 0, shared_router_w.weight, 0, picks.buffer, picks.offset, weights.buffer, weights.offset, shared_gate.buffer, shared_gate.offset, with_barrier);
         }
-
         fn usesInt8Moe(s: *const Self, g: anytype, layer: usize, rows: usize) bool {
             if (s.nax == null) return false;
             if (comptime !@hasField(@TypeOf(g.*), "int8_prefill")) return false;

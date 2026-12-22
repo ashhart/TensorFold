@@ -321,7 +321,7 @@ inline char4 q4n_quant4(thread const float (&r)[4], float inv) {
     }
 }
 
-// H128-INT8 quantize UP[8192, 256] bfloat -> UQ_US = [UQ[8192, 256] | US[8192]] (0 barriers, cached across chunks).
+// Hadamard-128 INT8 quantize UP[8192, 256] bfloat -> [UQ[8192, 256] | US[8192]] (0 barriers, chunk-cached).
 [[kernel, max_total_threads_per_threadgroup(128)]] void q4n_upscale_i8(
     const device bfloat* UP [[buffer(0)]],
     device uchar* UQ_US [[buffer(1)]],
