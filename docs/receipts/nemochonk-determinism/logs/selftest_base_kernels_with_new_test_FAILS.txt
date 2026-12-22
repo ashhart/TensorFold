@@ -1,4 +1,4 @@
-# build: b8bdf5fa6 plus the two self-test files of 8e102c6cf only (base kernels, final test)
+# build: c4b5fa378b (current main) plus the two self-test files of df956aa433 only (main's kernels, final test)
 
 === NemoChonk Exact BF16 CUDA SM12.1 Synthetic Kernel Self-Test (cuBLAS=true) ===
   BF16 K=256  rows=1 : cos=1.000000, max_abs=0.00000

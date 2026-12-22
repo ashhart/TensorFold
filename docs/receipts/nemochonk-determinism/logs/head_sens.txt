@@ -1,2 +1,1 @@
-# build: final head with the coalesced top-k emission (served binary built at 720e0ab82)
 RESULT head sens 8 long prompts x4 (64 tok): j0(n=900,off=60000):1 j1(n=1100,off=12000):1 j2(n=1500,off=2000):1 j3(n=2100,off=33000):1 j4(n=2600,off=45000):1 j5(n=3000,off=20000):1 j6(n=4000,off=52000):1 j7(n=1900,off=64000):1 unstable_prompts=0/8

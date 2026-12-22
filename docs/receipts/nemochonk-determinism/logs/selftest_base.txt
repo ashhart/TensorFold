@@ -1,3 +1,4 @@
+# build: c4b5fa378b (current main), existing checks only
 
 === NemoChonk Exact BF16 CUDA SM12.1 Synthetic Kernel Self-Test (cuBLAS=true) ===
   BF16 K=256  rows=1 : cos=1.000000, max_abs=0.00000

@@ -1,4 +1,4 @@
-# build: check binary built at 8e102c6cf (final head: both row strides, 4608 and 4607)
+# build: df956aa433 (head of this branch, rebased onto c4b5fa378b)
 
 === NemoChonk Exact BF16 CUDA SM12.1 Synthetic Kernel Self-Test (cuBLAS=true) ===
   BF16 K=256  rows=1 : cos=1.000000, max_abs=0.00000
