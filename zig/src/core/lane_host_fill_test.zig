@@ -3,6 +3,8 @@ const std = @import("std");
 const lanes = @import("lanes");
 const api = @import("engine_api.zig");
 const LaneHost = @import("lane_host.zig").LaneHost;
+const fill = @import("lane_host_fill.zig");
+const pc = @import("prompt_cache.zig");
 const Reason = api.Reason;
 const Id = api.Id;
 const Event = api.Event;
@@ -226,4 +228,121 @@ test {
     _ = @import("lane_host_burst_test.zig");
     _ = @import("lane_host_service_test.zig");
     _ = @import("lane_host_srpt_test.zig");
+}
+
+test "prefill service: concurrent restored hits decode between a cold fallback's chunks" {
+    const gpa = std.testing.allocator;
+    var cfg = try lanes.Config.init(gpa, .{ .exact_width = 8, .gpu_tokens = true, .hidden_rows = true }, 8, 7);
+    defer cfg.deinit(gpa);
+    var target: lanes.fake.Fake = .{ .gpa = gpa, .prefill_chunks = 1 };
+    defer target.deinit();
+    var clock: lanes.fake.FixedClock = .{};
+    var core = lanes.Engine.init(gpa, &cfg, target.stepped(), clock.clock());
+    defer core.deinit();
+
+    const prompt: [8000]u32 = @splat(3);
+    const Snaps = struct {
+        target: *lanes.fake.Fake,
+        seed: []const u32 = &.{},
+        fn of(ptr: *anyopaque) *@This() {
+            return @ptrCast(@alignCast(ptr));
+        }
+        fn bytes(_: *anyopaque, _: u32) u64 {
+            return 1;
+        }
+        fn save(ptr: *anyopaque, _: ?*anyopaque, at: u32) !pc.Saved {
+            const self = of(ptr);
+            const saved = try gpa.create(std.ArrayList(u32));
+            errdefer gpa.destroy(saved);
+            saved.* = .empty;
+            try saved.appendSlice(gpa, self.seed[0..at]);
+            return saved;
+        }
+        fn restore(_: *anyopaque, _: ?*anyopaque, _: pc.Saved) !void {
+            return error.BackendRestores;
+        }
+        fn drop(ptr: *anyopaque, saved: pc.Saved) void {
+            of(ptr).target.drop(saved);
+        }
+    };
+    var snaps: Snaps = .{ .target = &target, .seed = prompt[0 .. prompt.len - 1] };
+    var store = pc.Store.init(gpa, .{ .ptr = &snaps, .vtable = &.{ .bytes = Snaps.bytes, .save = Snaps.save, .restore = Snaps.restore, .drop = Snaps.drop } }, .{ .min_prompt = 0, .min_gap = 0 }, 1 << 20);
+    defer store.deinit();
+    try std.testing.expect(store.keepBorn(prompt[0 .. prompt.len - 1], prompt.len - 1, prompt.len - 1, null, &.{}, &.{}));
+
+    var host = LaneHost.init(gpa, std.testing.io, &core, .{ .lanes = 12 });
+    host.cache = &store;
+    const Trace = struct {
+        mutex: std.Io.Mutex = .init,
+        target: *lanes.fake.Fake,
+        opened: usize = 0,
+        fallback: bool = false,
+        before: [11]usize = @splat(0),
+        after: [11]usize = @splat(0),
+        tokens: [12]usize = @splat(0),
+        cached: [12]?u32 = @splat(null),
+        done: usize = 0,
+        fn hook(ctx: *anyopaque, _: *lanes.Stream, chunk: usize) void {
+            const t: *@This() = @ptrCast(@alignCast(ctx));
+            if (chunk == 0) {
+                t.opened += 1;
+                if (t.opened == 12) {
+                    t.fallback = true;
+                    t.target.refuse_restores = true;
+                    t.target.prefill_chunks = 4;
+                } else {
+                    t.target.refuse_restores = false;
+                    t.target.prefill_chunks = 1;
+                }
+            }
+            if (t.fallback) {
+                t.mutex.lockUncancelable(std.testing.io);
+                if (chunk == 0) t.before = t.tokens[0..11].*;
+                if (chunk == 3) t.after = t.tokens[0..11].*;
+                t.mutex.unlock(std.testing.io);
+            }
+        }
+        fn event(ctx: *anyopaque, id: Id, e: *const Event) void {
+            const t: *@This() = @ptrCast(@alignCast(ctx));
+            t.mutex.lockUncancelable(std.testing.io);
+            defer t.mutex.unlock(std.testing.io);
+            switch (e.*) {
+                .prefilled => |cached| t.cached[@intCast(id - 1)] = cached,
+                .tokens => |tokens| t.tokens[@intCast(id - 1)] += tokens.len,
+                .finished => t.done += 1,
+                else => {},
+            }
+        }
+    };
+    var trace: Trace = .{ .target = &target };
+    target.prefill_hook = Trace.hook;
+    target.prefill_hook_ctx = &trace;
+
+    var cold: Request = .{ .prompt = &prompt, .max_tokens = 4, .drafts = false, .history_len = prompt.len - 1 };
+    var hit: Request = .{ .prompt = &prompt, .max_tokens = 64, .drafts = false, .history_len = prompt.len - 1 };
+    const e = host.engine();
+    for (1..12) |id| try e.submit(@intCast(id), &hit, .{ .ctx = &trace, .event = Trace.event });
+    try e.submit(12, &cold, .{ .ctx = &trace, .event = Trace.event });
+    try host.start();
+    defer host.stop();
+    for (0..5000) |_| {
+        trace.mutex.lockUncancelable(std.testing.io);
+        const done = trace.done;
+        trace.mutex.unlock(std.testing.io);
+        if (done == 12) break;
+        std.Io.sleep(std.testing.io, .fromMilliseconds(1), .awake) catch {};
+    }
+    trace.mutex.lockUncancelable(std.testing.io);
+    defer trace.mutex.unlock(std.testing.io);
+    try std.testing.expectEqual(@as(usize, 12), trace.done);
+    try std.testing.expect(trace.fallback);
+    for (0..11) |i| {
+        try std.testing.expectEqual(@as(?u32, prompt.len - 1), trace.cached[i]);
+        try std.testing.expectEqual(@as(usize, 64), trace.tokens[i]);
+        try std.testing.expect(trace.after[i] > trace.before[i]);
+    }
+    try std.testing.expectEqual(@as(?u32, 0), trace.cached[11]);
+    try std.testing.expectEqual(@as(usize, 4), trace.tokens[11]);
+    try std.testing.expectEqual(@as(u64, 11), store.counts.hits);
+    try std.testing.expectEqual(@as(u64, 1), store.counts.failed);
 }
