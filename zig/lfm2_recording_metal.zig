@@ -12,7 +12,7 @@ pub const CompileOptions = struct {
     }
     pub fn mlxPrecise() CompileOptions {
         var options = CompileOptions.mlx();
-        options.math_mode = .safe;
+        options.math_functions = .precise;
         return options;
     }
 };
