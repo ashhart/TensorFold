@@ -1,6 +1,7 @@
 // TensorFold TFQ5 (1.5..5.0 bpw Gaussian Trellis) fused CUDA MoE kernels with per-projection mixed rates.
 #pragma once
 #include "tfq5_common.cuh"
+#include "common/fclamp.cuh"
 
 struct Tfq5ExpertMeta {
     uint64_t gate_word_off, up_word_off, down_word_off;
@@ -73,8 +74,8 @@ __device__ __forceinline__ float tfq5m_activate(float g, float u, uint32_t mode,
     }
     float gv = g, uv = u;
     if (mode == 0u && p0 > 0.0f) {
-        gv = fminf(gv, p0);
-        uv = fminf(fmaxf(uv, -p0), p0);
+        gv = tf_clamp_hi(gv, p0);
+        uv = tf_clamp_lo_hi(uv, -p0, p0);
     }
     return (gv / (1.0f + expf(-gv))) * uv;
 }
