@@ -19,6 +19,7 @@ pub const Facts = struct {
     zero_streams: bool = false, // absorb() takes a shared round's depth-0 heads in one call (Model.zero_streams)
     one_stream: bool = false, // one stream at a time: the wrapper refuses a second live stream at admission
     shared_heads: bool = true, // false: only a round of one live stream asks for drafts (shared rounds verify copies)
+    shared_most: u32 = 0, // the most streams a shared round holds drafts for, copies aside (0: any)
     stream_bytes: usize = 0, // device bytes each opened stream holds (its caches), for memory admission
     trees: bool = false, // hold() takes a tree of lanes (Hold.lanes), each lane its parent's rank-r token
     window_costs: []const Cost = &.{}, // the target's window ms by rows (timed at load), for the depth rule
