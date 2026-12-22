@@ -64,7 +64,8 @@ test "muse_glimmer cuda e2e: real safetensors loader, 0-ULP prefill/decode/multi
 
         const expected_bytes = try weights.textWeightBytes(t.allocator, io, dir_mm);
         try t.expectEqual(expected_bytes, try weights.textWeightBytes(t.allocator, io, dir_st));
-        try t.expectError(error.VisionNotEnabled, weights.load(t.allocator, io, &gpu.drv, dir_mm, true));
+        try t.expectError(error.VisionNotEnabled, weights.load(t.allocator, io, &gpu.drv, dir_st, true));
+        try t.expectError(error.UnsupportedVisionHeadDim, weights.load(t.allocator, io, &gpu.drv, dir_mm, true));
 
         var w_mm = try weights.load(t.allocator, io, &gpu.drv, dir_mm, false);
         defer w_mm.deinit();

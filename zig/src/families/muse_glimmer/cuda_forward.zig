@@ -15,6 +15,7 @@ const q4_fwd = @import("cuda_q4_forward.zig");
 const tree_mod = @import("cuda_tree.zig");
 const prefill_mod = @import("cuda_prefill.zig");
 const prefill_plan = @import("cuda_prefill_plan.zig");
+const vision_mod = @import("cuda_vision.zig");
 
 const Config = cfg_mod.Config;
 const DeviceBuffer = cuda.DeviceBuffer;
@@ -79,6 +80,7 @@ pub const Engine = struct {
     drafter: ?*df2_mod.Drafter = null,
     graphs: graph_mod.GraphCache = .{},
     use_graphs: bool = false,
+    active_vis: ?vision_mod.VisOverride = null,
     max_batch_rows: usize,
     max_logit_rows: usize,
     host_ids: []u32,
@@ -404,6 +406,7 @@ pub const Engine = struct {
         const h_row_bytes: u64 = @as(u64, h) * elem;
 
         try e.ops.launchEmbed(e.s, rows_u32, e.w.embed_tokens, e.sc.ids, e.sc.residual, h, vocab, rms_eps, dt);
+        try vision_mod.applyOverride(e.s, chains, e.sc.residual, h, dt, e.active_vis);
         try e.ops.launchCenteredRmsNorm(e.s, rows_u32, e.sc.residual, true, e.w.layers[0].input_layernorm, e.sc.normed, h, rms_eps, dt);
 
         layer_loop: for (e.w.layers, 0..) |ly, li| {

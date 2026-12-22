@@ -7,6 +7,7 @@ const snap = @import("cuda_snapshot.zig");
 const topk_mod = @import("cuda_topk.zig");
 const tree_mod = @import("cuda_tree.zig");
 const prefill_mod = @import("cuda_prefill.zig");
+const vision_mod = @import("cuda_vision.zig");
 
 const be = lanes.backend;
 const Stream = lanes.Stream;
@@ -36,12 +37,14 @@ const Lane = struct {
     last_logits: u64,
     last_pick: fwd.Pick = .{ .token = 0, .nonfinite = false },
     has_last_logits: bool = false,
+    vis: vision_mod.SlotVision = .{},
 };
 
 pub const MuseGlimmer = struct {
     gpa: std.mem.Allocator,
     d: *const cuda.Driver,
     engine: *fwd.Engine,
+    vision: ?*vision_mod.VisionTower = null,
     lanes_map: std.AutoHashMapUnmanaged(*const Stream, Lane) = .empty,
     free_slots: []bool,
     slot_logits: []cuda.DeviceBuffer,
@@ -106,7 +109,10 @@ pub const MuseGlimmer = struct {
 
     pub fn deinit(x: *MuseGlimmer) void {
         var it = x.lanes_map.valueIterator();
-        while (it.next()) |l| l.rows.deinit(x.gpa);
+        while (it.next()) |l| {
+            l.vis.clear(x.gpa);
+            l.rows.deinit(x.gpa);
+        }
         x.lanes_map.deinit(x.gpa);
         if (x.snap_stage) |*b| b.free();
         if (x.topk) |*t| t.deinit();
@@ -206,7 +212,7 @@ pub const MuseGlimmer = struct {
     fn openLane(x: *MuseGlimmer, s: *Stream) !*Lane {
         const p = s.prompt();
         if (p.len == 0) return error.EmptyPrompt;
-        if (s.images.len > 0) return error.VisionNotEnabled;
+        if (s.images.len > 0 and x.vision == null) return error.VisionNotEnabled;
         const total_need = std.math.add(u64, @intCast(p.len), @intCast(s.max_new)) catch return error.PastContext;
         const with_win = std.math.add(u64, total_need, x.windowCap()) catch return error.PastContext;
         if (with_win > @as(u64, x.engine.kv.plan.context)) return error.PastContext;
@@ -219,6 +225,7 @@ pub const MuseGlimmer = struct {
             gop.value_ptr.* = .{ .slot = slot, .last_logits = x.slot_logits[slot].ptr };
         }
         const l = gop.value_ptr;
+        l.vis.clear(x.gpa);
         l.fill = 0;
         l.len = 0;
         l.held_count = 0;
@@ -281,6 +288,9 @@ pub const MuseGlimmer = struct {
             end = mk;
         };
         const done = end == p.len;
+        if (s.images.len > 0) try l.vis.encode(x.gpa, x.d, x.vision orelse return error.VisionNotEnabled, s, at, x.engine.w.config.hidden, x.engine.w.config.dtype);
+        x.engine.active_vis = l.vis.asOverride(x.vision, l.slot);
+        defer x.engine.active_vis = null;
         x.invalidateSlot(l.slot);
         try prefill_mod.runChunk(x.engine, l.slot, @intCast(at), p[at..end], .{
             .total_len = @intCast(p.len),
@@ -298,6 +308,7 @@ pub const MuseGlimmer = struct {
             l.len = @intCast(p.len);
             l.fill = null;
             l.has_last_logits = true;
+            l.vis.clear(x.gpa);
         } else {
             l.fill = end;
         }
@@ -317,18 +328,7 @@ pub const MuseGlimmer = struct {
         const s: *const Stream = @ptrCast(@alignCast(owner orelse return error.NoOwner));
         const l = x.lanes_map.getPtr(s) orelse return error.UnknownStream;
         if ((l.fill orelse l.len) != at) return error.NotAtMark;
-        const k = try snap.save(
-            x.gpa,
-            x.engine.kv,
-            x.engine.drafter,
-            x.engine.s,
-            l.slot,
-            at,
-            l.last_logits,
-            l.last_pick,
-            l.has_last_logits and l.fill == null,
-            x.snapStageSlice(),
-        );
+        const k = try snap.save(x.gpa, x.engine.kv, x.engine.drafter, x.engine.s, l.slot, at, l.last_logits, l.last_pick, l.has_last_logits and l.fill == null, x.snapStageSlice());
         k.id = x.next_snap_id;
         x.next_snap_id += 1;
         x.slot_snap_id[l.slot] = k.id;
@@ -587,6 +587,7 @@ pub const MuseGlimmer = struct {
     fn dropLane(x: *MuseGlimmer, s: *const Stream) void {
         if (x.lanes_map.fetchRemove(s)) |entry| {
             var l = entry.value;
+            l.vis.clear(x.gpa);
             x.free_slots[l.slot] = true;
             l.rows.deinit(x.gpa);
         }

@@ -78,6 +78,12 @@ pub fn moduleWithImages(
             .{ .name = "cuda", .module = cuda },
             .{ .name = "core", .module = core },
             .{ .name = "lanes", .module = lanes },
+            .{ .name = "core_bridge", .module = b.createModule(.{
+                .root_source_file = b.path("zig/src/families/muse_glimmer/core_bridge.zig"),
+                .target = target,
+                .optimize = optimize,
+                .imports = &.{.{ .name = "core", .module = core }},
+            }) },
         },
     });
     m.addOptions("mg_kernel_options", opts);
@@ -96,6 +102,12 @@ pub fn module(
     lanes: *std.Build.Module,
 ) *std.Build.Module {
     return moduleWithImages(b, target, optimize, cuda, core, lanes, &.{});
+}
+
+/// Configured `muse_glimmer_vision` fatbin, if built or supplied via `-Dfatbins`.
+pub fn visionFatbin() ?std.Build.LazyPath {
+    const imgs = built_images orelse return null;
+    return imgs[2];
 }
 
 /// Family module for `native/cuda.zig`, embedding configured Muse-Glimmer fatbins when present.

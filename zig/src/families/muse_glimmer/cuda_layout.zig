@@ -30,6 +30,8 @@ pub const ManifestSummary = struct {
     text_tensors: usize,
     ignored_vision_tensors: usize,
     text_bytes: u64,
+    vision_tensors: usize = 0,
+    vision_bytes: u64 = 0,
 };
 
 pub const KvLayerPlan = struct {
@@ -83,7 +85,7 @@ pub fn expectedTextTensorCount(cfg: *const Config) usize {
 /// Validate serve options before loading weights; refuses lossy FP8 KV cache and unsupported vision.
 pub fn admitOptions(cfg: *const Config, opts: ServeOptions) !void {
     if (opts.kv8) return error.UnsupportedOption;
-    if (opts.vision) return error.VisionNotEnabled;
+    if (opts.vision and !cfg.has_vision_config) return error.VisionNotEnabled;
     if (opts.context == 0 or opts.context > cfg.max_position) return error.ContextOverWindow;
     if (opts.lanes == 0 or opts.max_batch_rows == 0) return error.UnsupportedOption;
 }

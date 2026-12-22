@@ -3,9 +3,13 @@ const std = @import("std");
 const cuda = @import("cuda");
 const lanes = @import("lanes");
 const cfg_mod = @import("cuda_config.zig");
+const vis_cfg_mod = @import("vision_config.zig");
+const media = @import("media.zig");
 const layout = @import("cuda_layout.zig");
 const kern = @import("cuda_kernels.zig");
 const q4k = @import("cuda_q4_kernels.zig");
+const vk_mod = @import("cuda_vision_kernels.zig");
+const vision_mod = @import("cuda_vision.zig");
 const linear = @import("cuda_linear.zig");
 const wts = @import("cuda_weights.zig");
 const kv_mod = @import("cuda_kv.zig");
@@ -19,6 +23,7 @@ pub const model_type = cfg_mod.model_type;
 pub const cuda_also_model_types: []const []const u8 = &.{cfg_mod.text_type};
 pub const formats: []const []const u8 = &.{ "bf16", "fp16", "fractional-q4" };
 pub const default_context: i64 = 32768;
+pub const default_image_tokens: u32 = 4096;
 pub const max_segments: u32 = 1;
 pub const prompt_rows: u32 = @intCast(be.prompt_rows);
 pub const window_rows: u32 = @intCast(be.max_window);
@@ -33,6 +38,73 @@ pub const any_endpoint_qualified = true;
 
 pub const Room = struct { ctx: *anyopaque, read: *const fn (*anyopaque) ?u64 };
 
+pub const VisionLimits = struct {
+    image_tokens: u32 = default_image_tokens,
+    max_images: u32 = 4,
+    video_tokens: u32 = 16384,
+    max_videos: u32 = 2,
+    max_frames: u32 = 256,
+};
+
+pub const VisionOffer = struct {
+    pub const part_type = "image_url";
+    pub const video_time_first = true;
+    pub const video = struct {
+        pub const Sink = struct {
+            inner: media.FrameSink,
+            pub fn take(s: *Sink, k: usize, rgb: []const u8, w: u32, h: u32, stride: usize) anyerror!void {
+                return s.inner.take(s.inner.ctx, k, rgb, w, h, stride);
+            }
+        };
+        pub const Source = struct {
+            frames: u64,
+            rate_num: u64,
+            rate_den: u64,
+            width: u32,
+            height: u32,
+            ctx: *anyopaque,
+            decode: *const fn (ctx: *anyopaque, indices: []const u32, sink: *Sink) anyerror!void,
+        };
+    };
+
+    io: std.Io,
+    cfg: vis_cfg_mod.VisionConfig,
+    limits: VisionLimits,
+    marks: struct { open: u32 = 200080, image: u32 = 200092, close: u32 = 200081 } = .{},
+    mark_ids: [3]u32 = .{ 200080, 200092, 200081 },
+    video_ids: ?[4]u32 = .{ 200082, 200091, 200087, 200083 },
+
+    pub fn prepare(self: *const VisionOffer, a: std.mem.Allocator, bytes: []const u8, max_tokens: u32) !media.PreparedImage {
+        return media.prepareImage(self.io, a, &self.cfg, bytes, max_tokens);
+    }
+
+    const VideoBridge = struct {
+        src: video.Source,
+        fn decode(ctx: *anyopaque, indices: []const u32, sink: media.FrameSink) anyerror!void {
+            const vb: *VideoBridge = @ptrCast(@alignCast(ctx));
+            var s: video.Sink = .{ .inner = sink };
+            return vb.src.decode(vb.src.ctx, indices, &s);
+        }
+    };
+
+    pub fn prepareVideo(self: *const VisionOffer, a: std.mem.Allocator, src: video.Source, max_tokens: u32, max_frames: u32) !media.PreparedVideo {
+        var bridge: VideoBridge = .{ .src = src };
+        return media.prepareVideo(a, &self.cfg, .{
+            .frames = src.frames,
+            .rate_num = src.rate_num,
+            .rate_den = src.rate_den,
+            .width = src.width,
+            .height = src.height,
+            .ctx = &bridge,
+            .decode = VideoBridge.decode,
+        }, max_tokens, max_frames);
+    }
+
+    pub fn explain(_: anyerror) ?[]const u8 {
+        return null;
+    }
+};
+
 pub const Options = struct {
     context: usize,
     drafts: bool = false,
@@ -42,6 +114,7 @@ pub const Options = struct {
     lanes: u32 = 1,
     lanes_fixed: bool = false,
     room: ?Room = null,
+    vision: ?VisionLimits = null,
 };
 
 pub const Loaded = struct {
@@ -54,6 +127,7 @@ pub const Loaded = struct {
     ctx: *anyopaque,
     deinit: *const fn (*anyopaque) void,
     target: *be.MuseGlimmer,
+    vision: ?*VisionOffer = null,
 };
 
 const Owned = struct {
@@ -65,6 +139,9 @@ const Owned = struct {
     lin: linear.LinearRunner,
     cvec: cvec_mod.ControlVector,
     drafter: ?*df2_mod.Drafter = null,
+    vis_ops: ?vk_mod.VisionOps = null,
+    vision_tower: ?vision_mod.VisionTower = null,
+    vision_offer: ?VisionOffer = null,
     kv: kv_mod.KvCache,
     engine: fwd.Engine,
     served: be.MuseGlimmer,
@@ -72,6 +149,10 @@ const Owned = struct {
 
 pub fn textWeightBytes(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !u64 {
     return wts.textWeightBytes(gpa, io, dir);
+}
+
+pub fn visionBytes(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, _: u32, _: u32) !u64 {
+    return wts.visionWeightBytes(gpa, io, dir);
 }
 
 pub fn drafterWeightBytes(gpa: std.mem.Allocator, io: std.Io, o: anytype) !u64 {
@@ -101,13 +182,29 @@ pub fn open(
     own.stream = try cuda.Stream.init(ctx.d, false);
     errdefer own.stream.deinit();
     const q4_ptr: ?*const q4k.Q4Ops = if (own.q4_ops) |*q| q else null;
-    own.weights = try wts.loadEx(gpa, io, ctx.d, own.stream, q4_ptr, dir, false);
+    own.weights = try wts.loadEx(gpa, io, ctx.d, own.stream, q4_ptr, dir, o.vision != null);
     errdefer own.weights.deinit();
     own.lin = try linear.LinearRunner.open(gpa, ctx.d, own.weights.config.dtype, layout.default_workspace_bytes);
     errdefer own.lin.deinit();
 
     own.cvec = try loadEnvControlVector(gpa, io, ctx.d, &own.weights.config);
     errdefer own.cvec.deinit();
+    if (o.vision) |vl| {
+        own.vis_ops = try vk_mod.VisionOps.load(ctx.d);
+        const vw = &(own.weights.vision orelse return error.VisionNotEnabled);
+        own.vision_tower = vision_mod.VisionTower.init(ctx.d, own.stream, &own.vis_ops.?, &own.lin, vw);
+        const vc = vw.config;
+        own.vision_offer = .{
+            .io = io,
+            .cfg = vc,
+            .limits = vl,
+            .marks = .{ .open = 200080, .image = vc.image_token_id, .close = 200081 },
+            .mark_ids = .{ 200080, vc.image_token_id, 200081 },
+            .video_ids = .{ 200082, vc.video_token_id, 200087, 200083 },
+        };
+    }
+    errdefer if (own.vision_tower) |*vt| vt.deinit();
+    errdefer if (own.vis_ops) |*vo| vo.unload();
 
     const context = @min(o.context, own.weights.config.max_position);
     if (context == 0) return error.ContextOverWindow;
@@ -117,7 +214,12 @@ pub fn open(
     const per_slot_logits: u64 = be.MuseGlimmer.openBytes(own.weights.config.vocab, 1);
     const df_wts: u64 = if (o.drafts and o.drafter != null) try drafterWeightBytes(gpa, io, o) else 0;
     const df_stream_ring: u64 = if (o.drafts and o.drafter != null) 44 * 1024 * 1024 else 0;
-    const scratch = try std.math.add(u64, try layout.scratchBytes(&own.weights.config, chunk_rows), df_wts);
+    const text_scratch = try layout.scratchBytes(&own.weights.config, chunk_rows);
+    const vis_scratch: u64 = if (o.vision) |vl|
+        try vision_mod.VisionTower.estimateScratchBytes(&own.weights.vision.?.config, vl.image_tokens, own.weights.config.dtype)
+    else
+        0;
+    const scratch = try std.math.add(u64, try std.math.add(u64, text_scratch, df_wts), vis_scratch);
     const kv_plan = try layout.kvPlanForChunk(&own.weights.config, context, chunk_rows);
     const per_stream_total = try std.math.add(u64, try std.math.add(u64, kv_plan.stream_bytes, per_slot_logits), df_stream_ring);
     if (scratch >= room) return if (o.lanes_fixed) error.ParallelPastMemory else error.NoStreamFits;
@@ -128,6 +230,9 @@ pub fn open(
     const streams = @min(asked, max_fit);
 
     own.drafter = null;
+    own.vis_ops = null;
+    own.vision_tower = null;
+    own.vision_offer = null;
     if (o.drafts) if (o.drafter) |ddir| {
         const q4p = q4_ptr orelse return error.BuiltWithoutKernels;
         own.drafter = try df2_mod.Drafter.open(
@@ -157,6 +262,7 @@ pub fn open(
     own.engine.drafter = own.drafter;
 
     own.served = try be.MuseGlimmer.init(gpa, ctx.d, &own.engine);
+    own.served.vision = if (own.vision_tower) |*vt| vt else null;
     errdefer own.served.deinit();
     return .{
         .backend = own.served.backend(),
@@ -168,6 +274,7 @@ pub fn open(
         .ctx = own,
         .deinit = release,
         .target = &own.served,
+        .vision = if (own.vision_offer) |*vo| vo else null,
     };
 }
 
@@ -228,6 +335,8 @@ fn release(ptr: *anyopaque) void {
     own.kv.deinit();
     if (own.drafter) |dr| dr.deinit();
     own.cvec.deinit();
+    if (own.vision_tower) |*vt| vt.deinit();
+    if (own.vis_ops) |*vo| vo.unload();
     own.lin.deinit();
     own.weights.deinit();
     own.stream.deinit();
@@ -240,7 +349,9 @@ pub fn explain(_: ?*anyopaque, err: anyerror) ?[]const u8 {
     return switch (err) {
         error.BuiltWithoutKernels => "Muse-Glimmer-1.5-30B on CUDA requires compiled Muse-Glimmer kernel fatbins (-Dnvcc or -Dfatbins)",
         error.CapturedKernels => "Muse-Glimmer-1.5-30B runs on its own CUDA kernels: unset TENSORFOLD_CUDA_KERNELS",
-        error.VisionNotEnabled => "Muse-Glimmer-1.5-30B on CUDA is text-only: serve without --vision or image inputs",
+        error.VisionNotEnabled => "Muse-Glimmer-1.5-30B vision requires --vision on a checkpoint with vision_config",
+        error.InvalidVisionGrid => "Muse-Glimmer-1.5-30B vision received an image or video grid incompatible with 2x2 pixel shuffle",
+        error.UnsupportedVisionHeadDim => "Muse-Glimmer-1.5-30B vision on CUDA requires head_dim=96",
         error.UnsupportedDtype => "Muse-Glimmer-1.5-30B on CUDA requires verbatim BF16, FP16, or Meta packed fractional_q4 checkpoints",
         error.BadControlVector => "TF_MUSE_GLIMMER_CVEC: invalid GGUF v3 controlvector file, scale, or layer range",
         error.NotDFlash2, error.BadDrafterConfig, error.MissingMaskToken, error.MissingTapIds, error.BadTapIds, error.UnsupportedDrafterGeometry, error.UnsupportedDrafterBlock, error.DrafterTargetMismatch, error.DrafterTapOutOfRange => "--drafter: checkpoint does not match a supported Muse-Glimmer-1.5 DFlash-2 assistant",

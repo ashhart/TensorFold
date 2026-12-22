@@ -17,6 +17,10 @@ pub const backend = @import("cuda_backend.zig");
 pub const native = @import("cuda_native.zig");
 pub const ref = @import("cuda_ref.zig");
 pub const kvqsa = @import("kvqsa.zig");
+pub const vision_kernels = @import("cuda_vision_kernels.zig");
+pub const vision_weights = @import("cuda_vision_weights.zig");
+pub const vision = @import("cuda_vision.zig");
+pub const vision_ref = @import("cuda_vision_ref.zig");
 
 test {
     _ = @import("cuda_prefill_plan.zig");
@@ -29,5 +33,6 @@ test {
     _ = @import("cuda_q4_test.zig");
     _ = @import("cuda_kept_test.zig");
     _ = @import("kvqsa.zig");
+    _ = @import("cuda_vision_test.zig");
 }
 pub const tree = @import("cuda_tree.zig");

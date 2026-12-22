@@ -149,7 +149,10 @@ test "muse_glimmer cuda layout: exact 30B weight bytes, 1M 64-bit KV offsets, an
     const c = try Config.parse(t.allocator, raw, null);
     try t.expectEqual(@as(u64, 55_709_561_856), try layout.textWeightBytes(&c));
     try t.expectError(error.UnsupportedOption, layout.admitOptions(&c, .{ .context = 4096, .kv8 = true }));
-    try t.expectError(error.VisionNotEnabled, layout.admitOptions(&c, .{ .context = 4096, .vision = true }));
+    try layout.admitOptions(&c, .{ .context = 4096, .vision = true });
+    var c_text = c;
+    c_text.has_vision_config = false;
+    try t.expectError(error.VisionNotEnabled, layout.admitOptions(&c_text, .{ .context = 4096, .vision = true }));
     try t.expectError(error.ContextOverWindow, layout.admitOptions(&c, .{ .context = 1_048_577 }));
     const kv_1m = try layout.kvPlan(&c, 1_048_576);
     try t.expectEqual(@as(u64, 39 * 2048 * 1024), kv_1m.sliding_bytes);
