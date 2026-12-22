@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- DeepSeek-V4.1 CUDA and Metal: add opt-in `TF_DS_NON_BOS_GUARD=1` non-BOS router bias guard (#10967)
+
 - perf(cuda_dense): skip vision encoding for images covered by restored KV prefix (#11137). Thanks to @mscnio.
 
 - server(recipient_reply): unwrap doubled tool names and parse inline ATEM blocks in answer messages (#11109). Thanks to @davidkinnes.
