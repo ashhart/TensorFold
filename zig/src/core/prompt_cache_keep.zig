@@ -10,6 +10,7 @@ const index = @import("prompt_cache_index.zig");
 const policy = @import("prompt_cache_policy.zig");
 const others = @import("prompt_cache_others.zig");
 const rows = @import("rows_store.zig");
+const chain = @import("rows_chain.zig");
 const note = pc.note;
 const sharedKey = pc.Store.sharedKey;
 
@@ -27,21 +28,40 @@ fn saveWithTrim(s: *Store, owner: ?*anyopaque, at: u32, bytes: u64) !pc.Saved {
     };
 }
 
+pub const Kept = struct { ok: bool, ticket: ?chain.Name = null };
+
 pub fn keepBorn(s: *Store, prompt: []const u32, born: u32, at: u32, owner: ?*anyopaque, starts: []const u32, spans: []const modes.Span) bool {
-    if (place(s, prompt, born, at, owner, starts, spans)) return true;
+    var ticket: ?chain.Name = null;
+    if (place(s, prompt, born, at, owner, starts, spans, &ticket)) return true;
     pc.why.refused(s, prompt, at, spans); // a later prompt on this path says not_kept, not cold
     return false;
 }
 
+/// Keep and return the exact queued durable point when a disk write was accepted.
+pub fn keepBornPoint(s: *Store, prompt: []const u32, born: u32, at: u32, owner: ?*anyopaque, starts: []const u32, spans: []const modes.Span) Kept {
+    var ticket: ?chain.Name = null;
+    const ok = place(s, prompt, born, at, owner, starts, spans, &ticket);
+    if (!ok) pc.why.refused(s, prompt, at, spans);
+    return .{ .ok = ok, .ticket = ticket };
+}
+
 /// The state at `at` kept, or the same one touched; false when nothing was kept.
-fn place(s: *Store, prompt: []const u32, born: u32, at: u32, owner: ?*anyopaque, starts: []const u32, spans: []const modes.Span) bool {
+fn place(s: *Store, prompt: []const u32, born: u32, at: u32, owner: ?*anyopaque, starts: []const u32, spans: []const modes.Span, ticket: *?chain.Name) bool {
     s.collectExpired();
     const n = @as(usize, at) + s.rules.lookahead;
     if (at == 0 or n > prompt.len or s.hold) return false;
     s.clock += 1;
     const shared = if (s.keep_spliced) false else std.mem.indexOfScalar(u64, s.shared_keys.items, sharedKey(prompt[0..n])) != null;
     for (s.entries.items) |e| if (!e.expired and e.salt == s.salt and (!e.remote or s.keep_remote) and (!e.spliced or s.keep_spliced) and e.at == at and std.mem.eql(u32, e.tokens, prompt[0..n]) and modes.equal(e.decode_spans, spans, at) and images.matches(s, e)) {
-        if (s.disk) |r| if (!e.remote and !e.spliced and r.second_sight.enabledNow()) rows.write.queuedGen(r, e, starts, keepGen(s));
+        if (s.disk) |r| {
+            if (!e.remote and !e.spliced) {
+                if (r.second_sight.enabledNow()) {
+                    rows.write.queuedGenPoint(r, e, starts, keepGen(s), ticket);
+                } else if (rows.write.durableName(r, e, starts)) |name| {
+                    ticket.* = name;
+                }
+            }
+        }
         e.used = e.seen.touch(s.clock); // the same state again: no copy
         e.shared = e.shared or (shared and !e.spliced);
         @import("prompt_cache_decay.zig").kept(s, e, prompt);
@@ -123,7 +143,7 @@ fn place(s: *Store, prompt: []const u32, born: u32, at: u32, owner: ?*anyopaque,
     s.counts.kept += 1;
     if (!e.remote and !e.spliced) @import("prompt_cache_remote.zig").retireTwins(s, e); // the engine's own copy hides remote twins
     if (shared and !e.remote and !e.spliced) learned.learn(s, e, starts);
-    if (s.disk) |r| if (!e.remote and !e.spliced) rows.write.queuedGen(r, e, starts, keepGen(s)); // remote and spliced states never spill to disk
+    if (s.disk) |r| if (!e.remote and !e.spliced) rows.write.queuedGenPoint(r, e, starts, keepGen(s), ticket); // remote and spliced states never spill to disk
     if (s.family.vtable.trim) |f| f(s.family.ptr, s.budget -| s.held); // spare storage only within the budget's room
     return true;
 }

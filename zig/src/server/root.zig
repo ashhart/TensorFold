@@ -27,6 +27,8 @@ test {
     _ = @import("session_park_live_test.zig");
     _ = @import("draft_hint_test.zig");
     _ = @import("cache_flush.zig");
+    _ = @import("cache_handle.zig");
+    _ = @import("cache_touch.zig");
     _ = @import("qwen4_release_assets_test.zig");
     _ = @import("qwen4_release_assets.zig");
     _ = @import("cli_video_test.zig");

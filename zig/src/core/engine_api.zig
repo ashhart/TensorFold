@@ -10,6 +10,8 @@ pub const DraftSources = @import("draft_sources.zig").Sources;
 pub const glp = @import("glp.zig");
 /// The server's name for one request, unique while the process lives.
 pub const Id = u64;
+/// Opaque identity of one exact request cache point; touch it through `ImprintOp.touch` after its reply.
+pub const CacheTicket = @import("rows_chain.zig").Name;
 pub const stall = @import("lane_stall.zig");
 /// One request's sampling (Python's exact_sampling.Sampling); a request without one decodes greedily.
 pub const Sampling = lanes.Sampling;
@@ -116,8 +118,8 @@ pub const Event = union(enum) {
     /// Tokens committed for this request, in order; valid only during the call.
     tokens: []const u32,
     audio: usize,
-    /// The reply ended; nothing follows. ``message`` says why a failed reply failed.
-    finished: struct { reason: Reason, stats: Stats = .{}, message: []const u8 = "", failure_code: ?FailureCode = null },
+    /// Reply end: reason and optional failure; `cache_ticket` names a queued durable write.
+    finished: struct { reason: Reason, stats: Stats = .{}, message: []const u8 = "", failure_code: ?FailureCode = null, cache_ticket: ?CacheTicket = null },
 };
 
 /// Where a request's events go. Called on the engine's thread: it must return at once and not re-enter the engine.
@@ -334,6 +336,8 @@ pub const MemoryOp = memory_api.MemoryOp;
 pub const MemoryResult = memory_api.MemoryResult;
 pub const MemoryController = memory_api.MemoryController;
 pub const MemorySnapHandle = memory_api.SnapHandle;
+pub const ImprintAskResult = enum { accepted, unsupported, refused };
+
 pub const Engine = struct {
     ctx: *anyopaque,
     vtable: *const VTable,
@@ -361,6 +365,8 @@ pub const Engine = struct {
         recall: ?*const fn (ctx: *anyopaque, store: *lanes.recall_store.Store) void = null,
         /// A kept-state question for engine thread (valid until `done`, for good once withdrawn); false: refused.
         imprint: ?*const fn (ctx: *anyopaque, ask: *ImprintAsk) bool = null,
+        /// Withdraws `ask`; true when the engine removed it and released its reference.
+        withdraw_imprint: ?*const fn (ctx: *anyopaque, ask: *ImprintAsk) bool = null,
         /// A planned stop's first half: no more work, disk writes finished under a deadline, engine thread joined.
         drain: ?*const fn (ctx: *anyopaque) void = null,
         /// server's load-ledger producer at attach, null at detach (load_ledger.zig); null entry: no engine group.
@@ -440,10 +446,21 @@ pub const Engine = struct {
         return true;
     }
 
-    /// Queues `ask` for the engine thread; false when the engine answers none (its `done` never comes).
+    /// Queues `ask` for the engine thread; false when unsupported or refused.
     pub fn imprintAsk(e: Engine, ask: *ImprintAsk) bool {
-        const f = e.vtable.imprint orelse return false;
-        return f(e.ctx, ask);
+        return e.imprintAskResult(ask) == .accepted;
+    }
+
+    pub fn imprintAskResult(e: Engine, ask: *ImprintAsk) ImprintAskResult {
+        const f = e.vtable.imprint orelse return .unsupported;
+        return if (f(e.ctx, ask)) .accepted else .refused;
+    }
+
+    /// Withdraws `ask`; false leaves the engine responsible for observing cancellation and releasing its reference.
+    pub fn withdrawImprint(e: Engine, ask: *ImprintAsk) bool {
+        if (e.vtable.withdraw_imprint) |f| return f(e.ctx, ask);
+        _ = ask.withdraw();
+        return false;
     }
 
     /// Finishes the engine's disk writes before the process ends; a no-op where it keeps none.
