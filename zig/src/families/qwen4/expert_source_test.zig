@@ -163,6 +163,33 @@ test "Qwen4 NVFP4 expert source: a request inside a split run reads its part, an
     try t.expectError(error.InvalidTensorSpan, s.readMany(&.{.{ .span = .{ .file = span.file, .offset = cat.splits.len << catalog.split_shift, .length = 2 }, .destination = part[0..2] }}, &stats));
 }
 
+test "Qwen4 NVFP4 expert source: a shard resized after the arena opens is refused for whole and split experts" {
+    if (comptime !builtin.os.tag.isDarwin()) return error.SkipZigTest;
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    // expert 1 is split over both shards; 0 is whole in the first and 2 in the second
+    for ([_]usize{ 0, 1 }, [_]i64{ 1, -1 }, [_]usize{ 0, 2 }) |shard, by, whole| {
+        var o = try Opened.init(arena.allocator(), .{ .cut = 1 });
+        defer o.deinit();
+        var cat = try catalog.open(t.allocator, o.ck.files.items, "model.", layers, experts);
+        defer cat.deinit();
+        var files: [2]fsr.file.File = undefined;
+        for (o.ck.files.items, &files) |*f, *to| to.* = try fsr.file.File.open(f.path);
+        defer for (files) |f| f.close();
+        var slabs: [catalog.components][]u8 = undefined;
+        for (&slabs, cat.strides) |*slab, stride| slab.* = try arena.allocator().alloc(u8, 2 * stride);
+        var pool = try fsr.arena.ArenaOf(Source, catalog.components).init(t.allocator, .{ .files = &files, .splits = cat.splits }, cat.spans, cat.strides, slabs);
+        defer pool.deinit();
+        const file = try o.tmp.dir.openFile(io, std.fs.path.basename(o.ck.files.items[shard].path), .{ .mode = .read_write });
+        defer file.close(io);
+        try file.setLength(io, @intCast(@as(i64, @intCast(files[shard].size)) + by));
+        for ([_]usize{ whole, 1 }) |key| {
+            try t.expectError(error.CheckpointChanged, pool.demand(&.{key}));
+            try t.expectEqual(-1, pool.clock.map[key]);
+        }
+    }
+}
+
 test "Qwen4 NVFP4 expert source: every expert of the checkpoint in TF_QWEN4_NVFP4_REAL equals its tensors' bytes" {
     if (comptime !builtin.os.tag.isDarwin()) return error.SkipZigTest;
     const dir = @import("sys").getenv("TF_QWEN4_NVFP4_REAL") orelse return error.SkipZigTest;
