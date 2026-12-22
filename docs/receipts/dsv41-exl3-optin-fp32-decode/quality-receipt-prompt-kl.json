@@ -1,0 +1,625 @@
+{
+ "schema": "tensorfold.quality-receipt/1",
+ "created_utc": "2026-12-22T17:29:09Z",
+ "pack": {
+  "sha256": "c292c380bcb46731fc679d2fa5ef91e55b20811fa4c2e19ac424fc80312cdf1e",
+  "texts_sha256": "bd6d11d19be98fa57727af0eb0e8044df8f089e936c39fa58c84a38074f656cd",
+  "items": 23
+ },
+ "arms": {
+  "reference": {
+   "provenance": {
+    "head": "290298511250c198cb2aa71d22b252dfc36609ae",
+    "device": "Apple-M5-Ultra-256GB",
+    "switch": "0ulp_default",
+    "checkpoint": "DeepSeek-V4.1-Flash-1214-EXL3-v3-2.9bpw@8aa45ea4118eefed38765e226634c1ea4e34279a",
+    "binary_sha256": "d8c039ad55cc0a1a603a65a676c9373f222521a12f31793a02fee7be36b2ba4e"
+   },
+   "served_model_sha256": "35b6386f890a00aa5280586b31e1c5927368a3321b5212aa61e9fb025a864e35",
+   "top_k": 20,
+   "request": {}
+  },
+  "optin": {
+   "provenance": {
+    "head": "290298511250c198cb2aa71d22b252dfc36609ae",
+    "device": "Apple-M5-Ultra-256GB",
+    "switch": "plain_fp32_decode",
+    "checkpoint": "DeepSeek-V4.1-Flash-1214-EXL3-v3-2.9bpw@8aa45ea4118eefed38765e226634c1ea4e34279a",
+    "binary_sha256": "d8c039ad55cc0a1a603a65a676c9373f222521a12f31793a02fee7be36b2ba4e"
+   },
+   "served_model_sha256": "35b6386f890a00aa5280586b31e1c5927368a3321b5212aa61e9fb025a864e35",
+   "top_k": 20,
+   "request": {}
+  }
+ },
+ "paths": [
+  "prompt"
+ ],
+ "approximations": [
+  "KL(reference || opt-in) in nats per position, over the union of the tokens either arm lists (each its own bucket, with each arm's own value) and one bucket for the rest: a lower bound on the full-vocabulary KL (log-sum inequality). Each arm scores the tokens only the other lists with a prompt pass over the same context (a fill). A rest within 1e-6 of zero is zero (float32 rounding); reference rest against none on the opt-in arm is infinite. A position whose union is not scored on both arms is unresolved: counted for top-1, not for KL.",
+  "prompt path: both arms score the reference arm's greedy continuation in one prompt pass (prompt_logprobs), keyed by token id. A fill is its own prompt pass ending at that position, so an engine whose rows depend on prompt length may round it differently in the last bits. nll_delta_mean: the mean logprob the opt-in arm lost on the forced tokens.",
+  "decode path: the opt-in arm generates greedily and, where it parts from the reference continuation, restarts one forced token on. A restart's first row is its prompt pass, never counted as decoded (skipped as a restart, against coverage). Decode replies list only their own top-k, keyed by decoded text (tokens that decode alike keep only the first), and no request returns a decode value for another token: where the arms list different tokens the position is unresolved for KL. Top-1 agreement compares token ids.",
+  "Replies run greedy with ignore_eos to a fixed length, so late positions may follow an end-of-text token."
+ ],
+ "domains": {
+  "prompt": {
+   "code": {
+    "kl_positions": 192,
+    "kl_mean": 0.0,
+    "kl_p99": 0.0,
+    "kl_max": 0.0,
+    "top1_positions": 192,
+    "top1_agreement": 1.0,
+    "nll_delta_mean": 0.0,
+    "eligible": 192,
+    "restart": 0,
+    "unresolved": 0
+   },
+   "prose": {
+    "kl_positions": 192,
+    "kl_mean": 0.0,
+    "kl_p99": 0.0,
+    "kl_max": 0.0,
+    "top1_positions": 192,
+    "top1_agreement": 1.0,
+    "nll_delta_mean": 0.0,
+    "eligible": 192,
+    "restart": 0,
+    "unresolved": 0
+   },
+   "json": {
+    "kl_positions": 192,
+    "kl_mean": 0.0,
+    "kl_p99": 0.0,
+    "kl_max": 0.0,
+    "top1_positions": 192,
+    "top1_agreement": 1.0,
+    "nll_delta_mean": 0.0,
+    "eligible": 192,
+    "restart": 0,
+    "unresolved": 0
+   },
+   "math": {
+    "kl_positions": 192,
+    "kl_mean": 0.0,
+    "kl_p99": 0.0,
+    "kl_max": 0.0,
+    "top1_positions": 192,
+    "top1_agreement": 1.0,
+    "nll_delta_mean": 0.0,
+    "eligible": 192,
+    "restart": 0,
+    "unresolved": 0
+   },
+   "multilingual": {
+    "kl_positions": 256,
+    "kl_mean": 0.0,
+    "kl_p99": 0.0,
+    "kl_max": 0.0,
+    "top1_positions": 256,
+    "top1_agreement": 1.0,
+    "nll_delta_mean": 0.0,
+    "eligible": 256,
+    "restart": 0,
+    "unresolved": 0
+   }
+  }
+ },
+ "items": [
+  {
+   "name": "code-1",
+   "kind": "domain",
+   "first_divergence": null,
+   "restarts": 0,
+   "prompt": {
+    "eligible": 64,
+    "restart": 0,
+    "unresolved": 0,
+    "kl_positions": 64,
+    "top1_positions": 64
+   }
+  },
+  {
+   "name": "code-2",
+   "kind": "domain",
+   "first_divergence": null,
+   "restarts": 0,
+   "prompt": {
+    "eligible": 64,
+    "restart": 0,
+    "unresolved": 0,
+    "kl_positions": 64,
+    "top1_positions": 64
+   }
+  },
+  {
+   "name": "code-3",
+   "kind": "domain",
+   "first_divergence": null,
+   "restarts": 0,
+   "prompt": {
+    "eligible": 64,
+    "restart": 0,
+    "unresolved": 0,
+    "kl_positions": 64,
+    "top1_positions": 64
+   }
+  },
+  {
+   "name": "prose-1",
+   "kind": "domain",
+   "first_divergence": 28,
+   "restarts": 1,
+   "prompt": {
+    "eligible": 64,
+    "restart": 0,
+    "unresolved": 0,
+    "kl_positions": 64,
+    "top1_positions": 64
+   }
+  },
+  {
+   "name": "prose-2",
+   "kind": "domain",
+   "first_divergence": 8,
+   "restarts": 5,
+   "prompt": {
+    "eligible": 64,
+    "restart": 0,
+    "unresolved": 0,
+    "kl_positions": 64,
+    "top1_positions": 64
+   }
+  },
+  {
+   "name": "prose-3",
+   "kind": "domain",
+   "first_divergence": 17,
+   "restarts": 2,
+   "prompt": {
+    "eligible": 64,
+    "restart": 0,
+    "unresolved": 0,
+    "kl_positions": 64,
+    "top1_positions": 64
+   }
+  },
+  {
+   "name": "json-1",
+   "kind": "domain",
+   "first_divergence": 44,
+   "restarts": 3,
+   "prompt": {
+    "eligible": 64,
+    "restart": 0,
+    "unresolved": 0,
+    "kl_positions": 64,
+    "top1_positions": 64
+   }
+  },
+  {
+   "name": "json-2",
+   "kind": "domain",
+   "first_divergence": 63,
+   "restarts": 0,
+   "prompt": {
+    "eligible": 64,
+    "restart": 0,
+    "unresolved": 0,
+    "kl_positions": 64,
+    "top1_positions": 64
+   }
+  },
+  {
+   "name": "json-3",
+   "kind": "domain",
+   "first_divergence": 58,
+   "restarts": 1,
+   "prompt": {
+    "eligible": 64,
+    "restart": 0,
+    "unresolved": 0,
+    "kl_positions": 64,
+    "top1_positions": 64
+   }
+  },
+  {
+   "name": "math-1",
+   "kind": "domain",
+   "first_divergence": 61,
+   "restarts": 1,
+   "prompt": {
+    "eligible": 64,
+    "restart": 0,
+    "unresolved": 0,
+    "kl_positions": 64,
+    "top1_positions": 64
+   }
+  },
+  {
+   "name": "math-2",
+   "kind": "domain",
+   "first_divergence": null,
+   "restarts": 0,
+   "prompt": {
+    "eligible": 64,
+    "restart": 0,
+    "unresolved": 0,
+    "kl_positions": 64,
+    "top1_positions": 64
+   }
+  },
+  {
+   "name": "math-3",
+   "kind": "domain",
+   "first_divergence": null,
+   "restarts": 0,
+   "prompt": {
+    "eligible": 64,
+    "restart": 0,
+    "unresolved": 0,
+    "kl_positions": 64,
+    "top1_positions": 64
+   }
+  },
+  {
+   "name": "multilingual-1",
+   "kind": "domain",
+   "first_divergence": 34,
+   "restarts": 2,
+   "prompt": {
+    "eligible": 64,
+    "restart": 0,
+    "unresolved": 0,
+    "kl_positions": 64,
+    "top1_positions": 64
+   }
+  },
+  {
+   "name": "multilingual-2",
+   "kind": "domain",
+   "first_divergence": 22,
+   "restarts": 2,
+   "prompt": {
+    "eligible": 64,
+    "restart": 0,
+    "unresolved": 0,
+    "kl_positions": 64,
+    "top1_positions": 64
+   }
+  },
+  {
+   "name": "multilingual-3",
+   "kind": "domain",
+   "first_divergence": null,
+   "restarts": 0,
+   "prompt": {
+    "eligible": 64,
+    "restart": 0,
+    "unresolved": 0,
+    "kl_positions": 64,
+    "top1_positions": 64
+   }
+  },
+  {
+   "name": "multilingual-4",
+   "kind": "domain",
+   "first_divergence": 36,
+   "restarts": 2,
+   "prompt": {
+    "eligible": 64,
+    "restart": 0,
+    "unresolved": 0,
+    "kl_positions": 64,
+    "top1_positions": 64
+   }
+  },
+  {
+   "name": "tool-billing",
+   "kind": "tool",
+   "first_divergence": null,
+   "restarts": 0
+  },
+  {
+   "name": "tool-forecast",
+   "kind": "tool",
+   "first_divergence": null,
+   "restarts": 0
+  },
+  {
+   "name": "tool-currency",
+   "kind": "tool",
+   "first_divergence": null,
+   "restarts": 0
+  },
+  {
+   "name": "tool-timer",
+   "kind": "tool",
+   "first_divergence": null,
+   "restarts": 0
+  },
+  {
+   "name": "needle-4096",
+   "kind": "needle",
+   "first_divergence": 12,
+   "restarts": null
+  },
+  {
+   "name": "needle-16384",
+   "kind": "needle",
+   "first_divergence": 10,
+   "restarts": null
+  },
+  {
+   "name": "needle-32768",
+   "kind": "needle",
+   "first_divergence": 13,
+   "restarts": null
+  }
+ ],
+ "tool_margins": [
+  {
+   "name": "tool-billing",
+   "path": "prompt",
+   "expect": "search_invoices",
+   "position": 11,
+   "token": "_in",
+   "flipped": false,
+   "reference_margin": 4.214996571652591,
+   "optin_margin": 4.214996571652591,
+   "status": "scored"
+  },
+  {
+   "name": "tool-forecast",
+   "path": "prompt",
+   "expect": "get_forecast",
+   "position": 20,
+   "token": "fore",
+   "flipped": false,
+   "reference_margin": 15.303586644888355,
+   "optin_margin": 15.303586644888355,
+   "status": "wide"
+  },
+  {
+   "name": "tool-currency",
+   "path": "prompt",
+   "expect": "CHF",
+   "position": 41,
+   "token": "CH",
+   "flipped": false,
+   "reference_margin": 15.133651889348641,
+   "optin_margin": 15.133651889348641,
+   "status": "wide"
+  },
+  {
+   "name": "tool-timer",
+   "path": "prompt",
+   "expect": "set_timer",
+   "position": 10,
+   "token": "set",
+   "flipped": false,
+   "reference_margin": 4.998947370331734,
+   "optin_margin": 4.998947370331734,
+   "status": "scored"
+  }
+ ],
+ "recall": [
+  {
+   "name": "needle-4096",
+   "length": 4096,
+   "answer": "velvet-thimble-2756",
+   "reference": true,
+   "optin": true
+  },
+  {
+   "name": "needle-16384",
+   "length": 16384,
+   "answer": "cobalt-quarry-3965",
+   "reference": true,
+   "optin": true
+  },
+  {
+   "name": "needle-32768",
+   "length": 32768,
+   "answer": "northern-anchor-9250",
+   "reference": true,
+   "optin": true
+  }
+ ],
+ "thresholds": {
+  "max_kl_mean": 0.0,
+  "max_kl_p99": 0.0,
+  "min_top1": 1.0,
+  "max_tool_flips": 0,
+  "max_recall_losses": 0,
+  "min_coverage": 1.0,
+  "tool_max_margin": 5.0
+ },
+ "ungated": [],
+ "checks": [
+  {
+   "path": "prompt",
+   "domain": "code",
+   "check": "max_kl_mean",
+   "limit": 0.0,
+   "value": 0.0,
+   "measured": 192,
+   "eligible": 192,
+   "coverage": 1.0,
+   "passed": true
+  },
+  {
+   "path": "prompt",
+   "domain": "prose",
+   "check": "max_kl_mean",
+   "limit": 0.0,
+   "value": 0.0,
+   "measured": 192,
+   "eligible": 192,
+   "coverage": 1.0,
+   "passed": true
+  },
+  {
+   "path": "prompt",
+   "domain": "json",
+   "check": "max_kl_mean",
+   "limit": 0.0,
+   "value": 0.0,
+   "measured": 192,
+   "eligible": 192,
+   "coverage": 1.0,
+   "passed": true
+  },
+  {
+   "path": "prompt",
+   "domain": "math",
+   "check": "max_kl_mean",
+   "limit": 0.0,
+   "value": 0.0,
+   "measured": 192,
+   "eligible": 192,
+   "coverage": 1.0,
+   "passed": true
+  },
+  {
+   "path": "prompt",
+   "domain": "multilingual",
+   "check": "max_kl_mean",
+   "limit": 0.0,
+   "value": 0.0,
+   "measured": 256,
+   "eligible": 256,
+   "coverage": 1.0,
+   "passed": true
+  },
+  {
+   "path": "prompt",
+   "domain": "code",
+   "check": "max_kl_p99",
+   "limit": 0.0,
+   "value": 0.0,
+   "measured": 192,
+   "eligible": 192,
+   "coverage": 1.0,
+   "passed": true
+  },
+  {
+   "path": "prompt",
+   "domain": "prose",
+   "check": "max_kl_p99",
+   "limit": 0.0,
+   "value": 0.0,
+   "measured": 192,
+   "eligible": 192,
+   "coverage": 1.0,
+   "passed": true
+  },
+  {
+   "path": "prompt",
+   "domain": "json",
+   "check": "max_kl_p99",
+   "limit": 0.0,
+   "value": 0.0,
+   "measured": 192,
+   "eligible": 192,
+   "coverage": 1.0,
+   "passed": true
+  },
+  {
+   "path": "prompt",
+   "domain": "math",
+   "check": "max_kl_p99",
+   "limit": 0.0,
+   "value": 0.0,
+   "measured": 192,
+   "eligible": 192,
+   "coverage": 1.0,
+   "passed": true
+  },
+  {
+   "path": "prompt",
+   "domain": "multilingual",
+   "check": "max_kl_p99",
+   "limit": 0.0,
+   "value": 0.0,
+   "measured": 256,
+   "eligible": 256,
+   "coverage": 1.0,
+   "passed": true
+  },
+  {
+   "path": "prompt",
+   "domain": "code",
+   "check": "min_top1",
+   "limit": 1.0,
+   "value": 1.0,
+   "measured": 192,
+   "eligible": 192,
+   "coverage": 1.0,
+   "passed": true
+  },
+  {
+   "path": "prompt",
+   "domain": "prose",
+   "check": "min_top1",
+   "limit": 1.0,
+   "value": 1.0,
+   "measured": 192,
+   "eligible": 192,
+   "coverage": 1.0,
+   "passed": true
+  },
+  {
+   "path": "prompt",
+   "domain": "json",
+   "check": "min_top1",
+   "limit": 1.0,
+   "value": 1.0,
+   "measured": 192,
+   "eligible": 192,
+   "coverage": 1.0,
+   "passed": true
+  },
+  {
+   "path": "prompt",
+   "domain": "math",
+   "check": "min_top1",
+   "limit": 1.0,
+   "value": 1.0,
+   "measured": 192,
+   "eligible": 192,
+   "coverage": 1.0,
+   "passed": true
+  },
+  {
+   "path": "prompt",
+   "domain": "multilingual",
+   "check": "min_top1",
+   "limit": 1.0,
+   "value": 1.0,
+   "measured": 256,
+   "eligible": 256,
+   "coverage": 1.0,
+   "passed": true
+  },
+  {
+   "check": "max_tool_flips",
+   "limit": 0,
+   "value": 0,
+   "measured": 2,
+   "eligible": 2,
+   "coverage": 1.0,
+   "passed": true
+  },
+  {
+   "check": "max_recall_losses",
+   "limit": 0,
+   "value": 0,
+   "measured": 3,
+   "eligible": 3,
+   "coverage": 1.0,
+   "passed": true
+  }
+ ],
+ "verdict": "pass"
+}
