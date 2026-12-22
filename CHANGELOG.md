@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- ernie5_5(cuda): finish each rank's HCA prompt row-half locally before BF16 all-gather (+7.1% long-prompt prefill with bit-identical tokens) (#11135)
+
 - core: adopt shared config_fields parsing helpers across 10 model family config parsers (#11166). Thanks to @lxman.
 
 - tools: reject multiple runs in one cache pool receipt (#11180). Thanks to @joshuaswarren.
