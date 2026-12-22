@@ -2,6 +2,7 @@
 #include <cstdint>
 #include <cuda_bf16.h>
 #include "common/cp_async.cuh"
+#include "inkling2/parts.cuh"
 
 namespace ink2l {
 
@@ -9,14 +10,7 @@ constexpr int kRank = 64;
 constexpr int kMaxBlocks = 8;
 constexpr int kMaxQueries = 3;
 
-__device__ __forceinline__ float bf(uint16_t u) { return __uint_as_float(static_cast<uint32_t>(u) << 16); }
-__device__ __forceinline__ uint16_t tobf(float f) { return __bfloat16_as_ushort(__float2bfloat16_rn(f)); }
-__device__ __forceinline__ float bfr(float f) { return bf(tobf(f)); }
-
-__device__ __forceinline__ float warpSum(float v) {
-    for (int o = 16; o > 0; o >>= 1) v += __shfl_xor_sync(0xffffffffu, v, o);
-    return v;
-}
+using ink2s::bf, ink2s::tobf, ink2s::bfr, ink2s::warpSum;
 
 // Every call has the same reduction tree: lanes' strided chains, each warp's butterfly, then warp 0 over partials.
 template <int N>

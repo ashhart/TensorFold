@@ -4,13 +4,13 @@
 #include <cstdint>
 
 #include "exl3_candidate.cuh"
+#include "inkling2/parts.cuh"
 
 namespace ink2r {
 
 constexpr int kRows = 32, kOuts = 16, kCols = 128;
 
-__device__ __forceinline__ float bf(uint16_t u) { return __uint_as_float(static_cast<uint32_t>(u) << 16); }
-__device__ __forceinline__ uint16_t tobf(float f) { return __bfloat16_as_ushort(__float2bfloat16_rn(f)); }
+using ink2s::bf, ink2s::tobf;
 
 }  // namespace ink2r
 

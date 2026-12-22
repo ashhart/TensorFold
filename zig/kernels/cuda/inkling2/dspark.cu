@@ -4,6 +4,7 @@
 
 #include "common/dspark_pick.cuh"
 #include "common/reduce.cuh"
+#include "inkling2/parts.cuh"
 
 namespace ink2d {
 
@@ -13,11 +14,7 @@ constexpr int kKT = 32;
 constexpr int kChunk = 1024;
 constexpr int kMaxRows = 8;
 
-__device__ __forceinline__ float bf(uint16_t u) { return __uint_as_float(static_cast<uint32_t>(u) << 16); }
-
-__device__ __forceinline__ uint16_t tobf(float f) { return __bfloat16_as_ushort(__float2bfloat16_rn(f)); }
-
-__device__ __forceinline__ float bfr(float f) { return bf(tobf(f)); }
+using ink2s::bf, ink2s::tobf, ink2s::bfr;
 
 // One sum over the block in a fixed order: warp shuffles, then warp 0 over the warps' partials.
 __device__ __forceinline__ float blockSum(float v, float* sh) {
