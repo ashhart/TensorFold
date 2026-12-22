@@ -418,7 +418,6 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 e.batch_s = try batch.Scratch.alloc(e.gpa, e.driver, e.stream.*, cap, z);
                 return &e.batch_s.?;
             }
-
             /// The batched pass over `ids` from `seq.fed` in chunks.
             pub fn forward(e: *Engine, comptime Tri: type, tri: Tri, seq: *Seq, ids: []const u32, hooks: batch.Hooks) !void {
                 if (ids.len == 0 or seq.fed + ids.len > seq.cap) return error.UnexpectedTensor;
