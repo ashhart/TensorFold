@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- lanes: a family row policy's zero-draft runs never fail a shared round (SharedFeedbackLost) (#8505). Thanks to @laidick.
+
 - perf(cuda_dense): skip vision encoding for images covered by restored KV prefix (#11137). Thanks to @mscnio.
 
 - server(recipient_reply): unwrap doubled tool names and parse inline ATEM blocks in answer messages (#11109). Thanks to @davidkinnes.
