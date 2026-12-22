@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Cleanup: prune 109 dead orphan Zig/OpenCL files, obsolete tools, merged changelog fragments, 2 zero-caller env flags (`TF_LILICORR_DRAFTER`, `TENSORFOLD_VIDEO_TOKENS`), and the shadowed duplicate `TF_QWEN4_PROFILE` rule.
+
 - Cleanup: deduplicate exact duplicate host tests and wire 4 previously unwired regression test suites (`-346` net lines, zero coverage lost).
 
 - **Qwen4 TFP6 Metal (#8054):** Reuse the SIMD router for Qwen4 TFP6 expert blocks, with check-mode comparison of the 1024-thread and 32-lane results. Thanks to @hobbesd.
