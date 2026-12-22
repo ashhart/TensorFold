@@ -54,75 +54,8 @@ pub fn formatAutoEndpointUrl(a: Allocator, host: []const u8) ![]u8 {
     return std.fmt.allocPrint(a, "http://{s}:<auto>/v1", .{host});
 }
 
-/// Strict canonical loopback host check matching `zig/src/server/loopback_auth.zig`.
-pub fn isLoopbackHost(host: []const u8) bool {
-    if (host.len == 0 or host.len > 253) return false;
-    for (host) |ch| {
-        if (ch < 0x21 or ch >= 0x7f) return false;
-        switch (ch) {
-            '/', '?', '#', '@', '%', '*', ',', ';', '\\' => return false,
-            else => {},
-        }
-    }
-    if (std.ascii.eqlIgnoreCase(host, "localhost")) return true;
-    if (host[0] == '[') {
-        if (host.len < 3 or host[host.len - 1] != ']') return false;
-        const inner = host[1 .. host.len - 1];
-        if (std.mem.indexOfAny(u8, inner, "[]") != null or std.mem.indexOfScalar(u8, inner, ':') == null) return false;
-        return isLoopbackIp6Text(inner);
-    }
-    if (std.mem.indexOfAny(u8, host, "[]") != null) return false;
-    if (std.mem.indexOfScalar(u8, host, ':') != null) return isLoopbackIp6Text(host);
-    const v4 = parseIpv4(host) orelse return false;
-    return v4[0] == 127;
-}
-
-fn parseIpv4(text: []const u8) ?[4]u8 {
-    var out: [4]u8 = undefined;
-    var it = std.mem.splitScalar(u8, text, '.');
-    var idx: usize = 0;
-    while (it.next()) |octet| : (idx += 1) {
-        if (idx >= 4 or octet.len == 0 or octet.len > 3 or (octet.len > 1 and octet[0] == '0')) return null;
-        var val: u16 = 0;
-        for (octet) |ch| {
-            if (!std.ascii.isDigit(ch)) return null;
-            val = val * 10 + (ch - '0');
-        }
-        if (val > 255) return null;
-        out[idx] = @intCast(val);
-    }
-    return if (idx == 4) out else null;
-}
-
-fn isLoopbackIp6Text(inner: []const u8) bool {
-    for (inner) |ch| if (!(std.ascii.isHex(ch) or ch == ':' or ch == '.')) return false;
-    if (std.mem.indexOfScalar(u8, inner, '.') != null) {
-        const last_colon = std.mem.lastIndexOfScalar(u8, inner, ':') orelse return false;
-        const v4 = parseIpv4(inner[last_colon + 1 ..]) orelse return false;
-        if (v4[0] != 127) return false;
-    }
-    if (std.Io.net.IpAddress.parseIp6(inner, 0)) |addr| {
-        const loopback_v6 = [16]u8{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 };
-        if (std.mem.eql(u8, &addr.ip6.bytes, &loopback_v6)) return true;
-        const mapped = [12]u8{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff };
-        return std.mem.eql(u8, addr.ip6.bytes[0..12], &mapped) and addr.ip6.bytes[12] == 127;
-    } else |_| {}
-    const prefix = "::ffff:";
-    if (inner.len <= prefix.len or !std.ascii.eqlIgnoreCase(inner[0..prefix.len], prefix)) return false;
-    const rest = inner[prefix.len..];
-    const colon = std.mem.indexOfScalar(u8, rest, ':') orelse return false;
-    if (std.mem.lastIndexOfScalar(u8, rest, ':') != colon) return false;
-    const hi = parseHex16(rest[0..colon]) orelse return false;
-    _ = parseHex16(rest[colon + 1 ..]) orelse return false;
-    return @as(u8, @truncate(hi >> 8)) == 127;
-}
-
-fn parseHex16(part: []const u8) ?u16 {
-    if (part.len == 0 or part.len > 4) return null;
-    var val: u16 = 0;
-    for (part) |ch| val = (val << 4) | @as(u16, std.fmt.charToDigit(ch, 16) catch return null);
-    return val;
-}
+/// Strict canonical loopback host check, the same parser the server's startup policy uses.
+pub const isLoopbackHost = @import("core").loopback.isLoopbackHost;
 
 /// Parses `[tensorfold] serving <served_name> at http://<host>:<port>/v1` emitted by `serve`.
 pub fn parseServingPort(line: []const u8, served_name: []const u8, expected_host: []const u8) ?u16 {
