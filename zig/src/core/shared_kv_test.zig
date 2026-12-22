@@ -33,6 +33,96 @@ test "unbounded shared kv: 1 to 16 lanes reproduce main's storage, mask, positio
     }
 }
 
+/// One read whose `@exp` arguments sit on every edge: a first slot (peak -inf), a tie, a zero decay and a new max.
+const crafted = struct {
+    const prompt_k: [8]u16 = @splat(0x4000); // +2 keys: dot 8 per query
+    const prompt_v: [8]u16 = .{ 0x3f80, 0x3f80, 0x3f80, 0x3f80, 0x4000, 0x4000, 0x4000, 0x4000 }; // 1.0 then 2.0
+    const ktab: [reads.cap]u16 = .{
+        0x4000, 0x0000, 0xc000, 0xc080, 0x4080, 0xc100, 0x4100, 0x4180, // +2 0 -2 -4 +4 -8 +8 +16
+        0x3f00, 0xbf80, 0xbf00, 0xc180, 0x3f80, 0x4000, 0xc000, 0x0000, // .5 -1 -.5 -16 +1 +2 -2 0
+    };
+    const vtab: [reads.cap]u16 = .{
+        0x4040, 0x4080, 0x7f7f, 0x40a0, 0x40c0, 0x40e0, 0x4100, 0x7f7f, // 3 4 3.4e38 5 6 7 8 3.4e38
+        0x0001, 0x3f80, 0xbf80, 0x4040, 0x4000, 0x4080, 0x3f00, 0xc000,
+    };
+
+    /// Prompt keys are +2 and every query is ones: two prompt scores tie at 8*scale, a lane's own is 4*ktab*scale.
+    fn run(gpa: std.mem.Allocator, scale: f32, out: *[reads.cap * 4]f32) !void {
+        var c = try kv.Cache.init(gpa, .{ .lanes = reads.cap, .prompt_capacity = 2, .round_capacity = 1, .kv_heads = 1, .head_dim = 4 });
+        defer c.deinit();
+        try c.appendPrompt(&.{ 1, 2 }, &prompt_k, &prompt_v);
+        var m = try c.shape.mask(gpa, true);
+        defer m.deinit(gpa);
+        const r = try c.begin(m);
+        for (0..reads.cap) |lane| {
+            const k: [4]u16 = @splat(ktab[lane]);
+            const v: [4]u16 = @splat(vtab[lane]);
+            try c.put(r, lane, @intCast(10 + lane), &k, &v);
+        }
+        const view = try c.current(r);
+        var slots: [reads.cap][3]u32 = undefined;
+        var sel: [reads.cap]reads.Selection = undefined;
+        for (0..reads.cap) |lane| {
+            slots[lane] = .{ 0, 1, @intCast(2 + lane) };
+            sel[lane] = .{ .lane = @intCast(lane), .slots = &slots[lane] };
+        }
+        const q: [reads.cap * 4]f32 = @splat(1);
+        const got = try kv.attendShared(gpa, &c, view, 0, &q, &sel, scale);
+        defer gpa.free(got.output);
+        @memcpy(out, got.output);
+    }
+
+    /// Closed form for the three selected rows: their prompt numerator is exactly 3 and mass exactly 2.
+    fn reference(scale: f32, out: *[reads.cap * 4]f32) void {
+        @setFloatMode(.strict);
+        for (ktab, vtab, 0..) |k, v, lane| {
+            const key: f32 = @bitCast(@as(u32, k) << 16);
+            const value: f32 = @bitCast(@as(u32, v) << 16);
+            const peak: f32 = 8 * scale;
+            const score: f32 = 4 * key * scale;
+            const next = @max(peak, score);
+            var args = [_]f32{ peak - next, score - next };
+            std.mem.doNotOptimizeAway(&args); // use this runtime's expf, rather than a comptime-folded constant
+            const decay = @exp(args[0]);
+            const weight = @exp(args[1]);
+            const mass: f32 = 2 * decay + weight;
+            const numerator: f32 = 3 * decay + value * weight;
+            @memset(out[lane * 4 ..][0..4], numerator / mass);
+        }
+    }
+};
+
+test "unbounded shared kv: first slot, tie and underflowed decay keep exact attention bits" {
+    var out: [reads.cap * 4]f32 = undefined;
+    const scale: f32 = 103.9 / @as(f32, 16); // -16*scale is subnormal; -24*scale underflows
+    try crafted.run(t.allocator, scale, &out);
+    // Lane 0 ties the peak: three weights of exactly 1.0, mass 3.0, so (1+2+3)/3 = 2.0.
+    try t.expectEqual(@as(f32, 2), out[0]);
+    // Lane 1 sits below the peak: a decay of exactly 1 and a weight under half an ulp of 3.0 keep the prompt mean.
+    try t.expectEqual(@as(f32, 1.5), out[4]);
+    // Lane 2 amplifies a subnormal: compare exact bytes with the active runtime's expf result.
+    var expected: [reads.cap * 4]f32 = undefined;
+    crafted.reference(scale, &expected);
+    try t.expectEqualSlices(u8, std.mem.sliceAsBytes(expected[8..12]), std.mem.sliceAsBytes(out[8..12]));
+    // Lane 3 underflows its weight to zero: the prompt pair keeps its exact mean, (1+2)/2 = 1.5.
+    try t.expectEqual(@as(f32, 1.5), out[12]);
+    // Lane 4 becomes the new max: the decayed prompt mass rounds away and its own value survives.
+    try t.expectEqual(@as(f32, 6), out[16]);
+    // Lane 5's weight underflows: lane 3's mean again.
+    try t.expectEqual(@as(f32, 1.5), out[20]);
+    // Lane 6 raises the peak past the decay's range: only its own value is left.
+    try t.expectEqual(@as(f32, 8), out[24]);
+    // Lane 7 lifts the peak to 16*4*scale, discarding all earlier mass: the bf16 widens bit for bit.
+    try t.expectEqual(@as(f32, @bitCast(@as(u32, 0x7f7f0000))), out[28]);
+    for (0..4) |j| try t.expectEqual(out[0], out[j]); // one key per dim: lane 0's four dims agree
+    // Every output byte agrees with an independent closed form, using the same runtime and precision.
+    for ([_]f32{ 103.9 / @as(f32, 16), 87.4 / @as(f32, 16), 1, 0.0625, 1e-3 }) |s| {
+        try crafted.run(t.allocator, s, &out);
+        crafted.reference(s, &expected);
+        try t.expectEqualSlices(u8, std.mem.sliceAsBytes(&expected), std.mem.sliceAsBytes(&out));
+    }
+}
+
 /// What a parity run records for one lane's participation in one round, before the round commits or aborts.
 const Seen = struct { mask: []u8, out: []f32 };
 

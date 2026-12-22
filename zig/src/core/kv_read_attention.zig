@@ -41,8 +41,10 @@ pub fn attend(a: std.mem.Allocator, cache: *const kv.Cache, view: kv.View, head:
             const i = @ctz(pending);
             const score = dot[i] * scale;
             if (!std.math.isFinite(score)) return error.InvalidScore;
+            // A query's first slot takes its -inf peak as zero decay, so that sentinel never reaches `@exp`.
+            const first = !std.math.isFinite(peak[i]);
             const next = @max(score, peak[i]);
-            old[i] = @exp(peak[i] - next);
+            old[i] = if (first) 0 else @exp(peak[i] - next);
             weight[i] = @exp(score - next);
             mass[i] = mass[i] * old[i] + weight[i];
             peak[i] = next;
