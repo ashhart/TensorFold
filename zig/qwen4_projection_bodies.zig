@@ -21,8 +21,12 @@ export fn qwen4CudaProjectionClose(k: *cu.Kernels, stream: *const cuda.Stream) b
 }
 export fn qwen4MetalProjectionLoad(out: *mt.Kernels, device: *const metal.Device) bool {
     const policy = mt.readPolicy() catch return false;
+    const split_on = @import("core").weight_only.split.enabled() catch return false;
     const base_text = (@embedFile("kernels/metal/core/weight_only.metal") ++ @embedFile("kernels/metal/core/weight_only_fast_math.metal") ++ @embedFile("kernels/metal/core/weight_only_fast.metal") ++ @embedFile("kernels/metal/core/weight_only_argmax.metal"));
-    const source = mt.source(std.heap.page_allocator, @embedFile("kernels/metal/core/weight_only.h"), if (policy.any()) base_text ++ @embedFile("kernels/metal/core/weight_only_gemv.metal") ++ @embedFile("kernels/metal/core/weight_only_sg.metal") ++ @embedFile("kernels/metal/core/weight_only_gemv4.metal") ++ @embedFile("kernels/metal/core/weight_only_sg4.metal") else base_text, true) catch return false;
+    const wo_text = @embedFile("kernels/metal/core/weight_only_gemv.metal") ++ @embedFile("kernels/metal/core/weight_only_sg.metal") ++ @embedFile("kernels/metal/core/weight_only_gemv4.metal") ++ @embedFile("kernels/metal/core/weight_only_sg4.metal");
+    const split_text = @embedFile("kernels/metal/core/weight_only_split.metal");
+    const raw_text = if (policy.any() and split_on) base_text ++ wo_text ++ split_text else if (policy.any()) base_text ++ wo_text else if (split_on) base_text ++ split_text else base_text;
+    const source = mt.source(std.heap.page_allocator, @embedFile("kernels/metal/core/weight_only.h"), raw_text, true) catch return false;
     defer std.heap.page_allocator.free(source);
     out.* = mt.Kernels.loadPolicy(device.*, source, true, policy) catch return false;
     return true;
