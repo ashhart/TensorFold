@@ -2,6 +2,7 @@
 inline float bf(ushort v) { return as_float((uint)v << 16); }
 inline ushort to_bf(float f) {
     uint u = as_uint(f);
+    if ((u & 0x7fffffffu) > 0x7f800000u) return (ushort)((u >> 16) | 0x40u);
     u += 0x7fffu + ((u >> 16) & 1u);
     return (ushort)(u >> 16);
 }
@@ -42,6 +43,7 @@ __kernel void router_logits(__global const ushort *x, __global const ushort *gat
 // Per row: sigmoid scores, top-k of score + bias (ties to the lower id), normalised weights; one sub-group per row.
 inline void route_row(__global const ushort *logits, __global const float *bias, __global uint *ids, __global float *wts,
                       uint n_experts, uint top_k, uint scaling_bits, uint row) {
+    if (n_experts == 0) return; // no valid expert exists for this row
     const uint lane = get_sub_group_local_id();
     const uint per = n_experts / SG;
     float sel[MAX_PER_LANE], prob[MAX_PER_LANE], picked[MAX_TOPK];
@@ -58,7 +60,9 @@ inline void route_row(__global const ushort *logits, __global const float *bias,
             if (sel[j] > best) { best = sel[j]; best_e = lane + SG * j; }
         }
         const float top = sub_group_reduce_max(best);
-        const uint winner = sub_group_reduce_min(best == top ? best_e : 0xffffffffu);
+        uint winner = sub_group_reduce_min(best == top ? best_e : 0xffffffffu);
+        // NaN and all -INFINITY rows have no candidate; keep expert ids safe for later reads.
+        if (winner >= n_experts) winner = 0;
         float p = 0.0f;
         for (uint j = 0; j < per; j++) {
             if (lane + SG * j == winner) { p = prob[j]; sel[j] = -INFINITY; }
