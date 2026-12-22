@@ -176,7 +176,8 @@ pub fn drop(s: xpu.Stream) void {
 }
 
 /// Destroys every graph before the card's context goes, and forgets the driver: a later open looks it up again.
-pub fn release() void {
+pub fn release(s: xpu.Stream) void {
+    if (bound != null and bound != s.list) return;
     if (fns) |f| for (entries[0..count]) |*e| destroy(f, e);
     count = 0;
     bound = null;
