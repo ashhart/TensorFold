@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- qwen3_5(cuda): opt-in aligned-tail cut keeps a short prompt tail on the 64-row GDN chain (#10899). Thanks to @joshuaswarren.
+
 - core(draft_tree_budget): price tree cuts on a measured verify-cost staircase (#11030). Thanks to @joshuaswarren.
 
 - dsv41(cuda): accelerate prepared-cache weight loads with parallel pread workers and 2-layer readahead (#11149). Thanks to @micachi.
