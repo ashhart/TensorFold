@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix(zig-families): reject malformed WAV samples (#11312). Thanks to @AgentSparko.
+
 - Maintenance: remove 28 unreferenced legacy Python/shell scripts under `tools/zig`, `tools/lfm3`, and `tools/looped_serial` (-3,014 lines).
 
 - Server/Tests: drain in-flight MCP test calls in `mcp_fixture.exchange` before EOF teardown to eliminate `mcp_serve_test` and `mcp_rpc_test` CI flakes.
