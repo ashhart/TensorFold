@@ -15,6 +15,7 @@ const index_cuda = @import("cuda_index.zig");
 const head_cuda = @import("cuda_head.zig");
 const route = @import("route.zig");
 const halves = @import("halves.zig");
+const l2pf = @import("l2pf.zig");
 const tp = @import("tp");
 
 const DeviceBuffer = cuda.DeviceBuffer;
@@ -87,6 +88,7 @@ pub const Model = struct {
     bulk: ?@import("qmmf_bulk.zig").Bulk = null,
     /// The real rank a split process is, meeting the other over NCCL; none runs both virtual ranks.
     peer: ?Peer = null,
+    l2: ?l2pf.L2pf = null,
     /// The DSA layers' latent rows on a pool's pages (page); none: each stream's own buffer.
     paging: ?Paging = null,
     /// A drafter's taps (tap); none: no call writes them.
@@ -249,6 +251,7 @@ pub const Model = struct {
     }
 
     pub fn deinit(m: *Model) void {
+        if (m.l2) |*p| p.deinit();
         if (m.paging) |*p| p.deinit();
         for (m.buffers.items) |*b| b.free();
         m.buffers.deinit(m.gpa);
@@ -402,6 +405,7 @@ pub const Model = struct {
         try m.k.index.hcaLists(s, m.store, p0, n, m.hb.tok, m.hb.cnt);
         const nch = (width + hca_cuda.hca.chunk - 1) / hca_cuda.hca.chunk;
         var cur: usize = 0;
+        const ahead = if (m.l2 != null and l2pf.rowsPrefetch(n, m.heads())) &m.l2.? else null;
         for (m.w.layers, st.layers, 0..) |*wl, ls, li| {
             if (li == 0) {
                 try forward.mhcBroadcast(k, s, c, wl.hyper[0], m.mix, m.e, m.res[cur], m.h, n);
@@ -428,9 +432,11 @@ pub const Model = struct {
                         }
                         const zc = n * @as(usize, c.hca.head_dim) * hca_cuda.hca.vha_rank;
                         for (m.hr, 0..) |r, i| if (m.mine(i)) try forward.hcaRankFront(k, m.sk, s, c, &wl.attention.hca, b, r, m.sb, i, n, l);
+                        if (ahead) |p| try p.fork(s, li, .a);
                         try m.gather(m.sb.zparts, zc);
                         const z = try m.prepareZ(k, n, zc);
                         for (m.hr, 0..) |r, i| if (m.mine(i)) try forward.hcaRankBack(k, m.sk, s, c, &wl.attention.hca, b, r, m.sb, z, i, n);
+                        if (ahead) |p| try p.fork(s, li, .b);
                         try m.gather(m.sb.halves, n * @as(usize, c.hidden));
                         try forward.addRanks(k, s, c, m.sb, m.x, n);
                     }
@@ -464,9 +470,11 @@ pub const Model = struct {
                         try forward.dsaLists(kx, s, b, n);
                         const zc = n * @as(usize, c.mla.value) * hca_cuda.hca.vha_rank;
                         for (m.dr, 0..) |r, i| if (m.mine(i)) try forward.dsaRankFront(k, m.sk, s, c, &wl.attention.dsa, b, r, m.sb, i, n);
+                        if (ahead) |p| try p.fork(s, li, .a);
                         try m.gather(m.sb.zparts, zc);
                         const z = try m.prepareZ(k, n, zc);
                         for (m.dr, 0..) |r, i| if (m.mine(i)) try forward.dsaRankBack(k, m.sk, s, c, &wl.attention.dsa, b, r, m.sb, z, i, n);
+                        if (ahead) |p| try p.fork(s, li, .b);
                         try m.gather(m.sb.halves, n * @as(usize, c.hidden));
                         try forward.addRanks(k, s, c, m.sb, m.x, n);
                     }
@@ -484,6 +492,7 @@ pub const Model = struct {
                     try hca_local.gather(peer.comm, s.handle, m.x, p);
                 } else {
                     for (m.fr, 0..) |r, i| if (m.mine(i)) try forward.denseRank(k, s, c, f, r, m.sb, m.h, i, n);
+                    if (ahead) |p| try p.fork(s, li, .c);
                     try m.gather(m.sb.halves, n * @as(usize, c.hidden));
                     try forward.addRanks(k, s, c, m.sb, m.x, n);
                 },
@@ -500,6 +509,7 @@ pub const Model = struct {
                 } else {
                     try forward.moeShared(k, m.moeKernels(), s, c, f, m.mb, m.h, n);
                     for (0..2) |i| if (m.mine(i)) try forward.moeRank(k, m.moeKernels(), s, c, f, m.mb, i, n);
+                    if (ahead) |p| try p.fork(s, li, .c);
                     try m.gather(m.mb.halves, n * @as(usize, c.moe.latent));
                     try forward.moeBack(k, s, c, f, m.mb, n);
                     for (0..2) |i| if (m.mine(i)) try forward.moeSharedRank(k, s, c, f, m.mb, m.h, i, n);
@@ -511,6 +521,7 @@ pub const Model = struct {
             cur = 1 - cur;
             if (m.taps) |t| if (t.slot(li)) |j| try m.k.dsp.tap(s, m.res[cur], wide * 2, t.buf + j * hidden * 2, t.rowBytes(), n, hidden, c.hc.streams);
         }
+        if (ahead) |p| try p.join(s);
         if (m.taps) |*t| {
             t.start, t.rows = .{ p0, n };
         }

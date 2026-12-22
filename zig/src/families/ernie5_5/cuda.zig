@@ -13,6 +13,7 @@ pub const weights = @import("weights.zig");
 pub const qmmf_bulk = @import("qmmf_bulk.zig");
 pub const qmmf_bf16 = @import("qmmf_bf16.zig");
 pub const forward = @import("forward.zig");
+pub const l2pf = @import("l2pf.zig");
 pub const model = @import("model.zig");
 pub const backend = @import("backend.zig");
 pub const snap = @import("snap.zig");
@@ -48,5 +49,7 @@ test {
     _ = qmmf_bulk;
     _ = qmmf_bf16;
     _ = @import("forward.zig");
+    _ = @import("l2pf.zig");
+    _ = @import("l2pf_plan_test.zig");
     _ = @import("draft_halves.zig");
 }
