@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Picture decode: move decoded RGB buffers directly into Rgb on identity pixel maps via finishOwned (#10965).
+
 - metal: organize 47 loose root .metal files into family subdirectories (#10911). Thanks to @lxman.
 
 - TensorFold Web: remove Myelin and Hive UI, routes, and settings while preserving relay and `extra_args` security boundaries.
