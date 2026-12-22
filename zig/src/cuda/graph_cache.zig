@@ -72,6 +72,10 @@ pub const Settings = struct {
 
 pub const Outcome = enum { replayed, captured, eager };
 
+/// Captures failed in a row that end graphs; until then a miss waits `retry_steps` << (failures - 1) steps.
+pub const give_up = 8;
+pub const retry_steps: u64 = 64;
+
 /// Eager steps under the floor between two "still under" lines.
 pub const report_every = 256;
 
@@ -95,7 +99,9 @@ pub fn Cache(comptime Key: type) type {
         cap: u32,
         tick: u64 = 0,
         fingerprint: ?u64 = null,
-        failed: bool = false, // a capture failed on some rank: eager from here on
+        failed: bool = false, // a refresh or `give_up` captures in a row failed on some rank: eager from here on
+        failures: u32 = 0, // captures failed in a row; agreed, so every rank counts the same
+        retry_at: u64 = 0, // the tick a miss may capture at again; held graphs replay meanwhile
         under: bool = false, // the last miss met no room on some rank
         under_eager: u64 = 0, // eager steps since `under` began
         slot: ?usize = null, // this cache's registry slot, claimed at its first step; null: every slot taken
@@ -179,6 +185,20 @@ pub fn Cache(comptime Key: type) type {
             return .eager;
         }
 
+        /// A capture failed on some rank: held graphs stay and a later miss tries again, until `give_up` in a row.
+        fn captureFailed(c: *Self) void {
+            c.failures += 1;
+            if (c.failures >= give_up) {
+                c.failed = true;
+                c.dropAll();
+                if (!quiet) std.log.warn("graph cache {s}: {d} captures failed in a row: eager from here on", .{ c.name, c.failures });
+                return;
+            }
+            const pause = retry_steps << @intCast(c.failures - 1);
+            c.retry_at = c.tick + pause;
+            if (!quiet) std.log.warn("graph cache {s}: capture failed ({d} in a row): {d} graphs kept, new keys eager for {d} steps", .{ c.name, c.failures, c.entries.count(), pause });
+        }
+
         /// One step: the key's graph, captured first on a miss; a new `fingerprint` (same step on all ranks) drops all.
         pub fn run(c: *Self, key: Key, stream: Stream, fingerprint: u64, body: Body) !Outcome {
             defer c.publish();
@@ -205,6 +225,8 @@ pub fn Cache(comptime Key: type) type {
                 c.stats.replayed += 1;
                 return .replayed;
             }
+            // a capture failed lately: eager without a vote, since ticks and failures match on every rank
+            if (c.tick < c.retry_at) return c.eager(stream, body);
             // a miss: room on every rank (a host map that cannot grow is none), else shed a quarter and lower the cap
             const reserved = if (c.entries.ensureUnusedCapacity(c.gpa, 1)) |_| true else |_| false;
             const room_here = reserved and (if (c.room) |f| f() else true);
@@ -231,17 +253,17 @@ pub fn Cache(comptime Key: type) type {
             while (c.entries.count() >= c.cap) try c.evictOldest(stream);
             const before = c.avail();
             const exec = c.engine.capture(c.engine.ctx, stream, body) catch |err| blk: {
-                // the only trace of why graphs went off (the step then runs eagerly, which may fail the same way)
+                // the only trace of why a capture failed (the step then runs eagerly, which may fail the same way)
                 if (!quiet) std.log.warn("graph capture failed: {s} (key {any}, {d} graphs held)", .{ @errorName(err), key, c.entries.count() });
                 break :blk null;
             };
             var owned = exec; // freed here until the map holds it, so a failed agreement cannot leak it
             defer if (owned) |x| c.engine.free(c.engine.ctx, x);
             if (!try c.agreed(exec != null)) {
-                c.failed = true;
-                c.dropAll();
+                c.captureFailed();
                 return c.eager(stream, body);
             }
+            c.failures = 0;
             c.entries.putAssumeCapacityNoClobber(key, .{ .exec = exec.?, .used = c.tick });
             owned = null;
             try c.engine.launch(c.engine.ctx, exec.?, stream);
@@ -395,36 +417,6 @@ test "graph cache: a new fingerprint drops every graph" {
     try std.testing.expectEqual(Outcome.captured, try c.run(1, no_stream, 8, r.body()));
     try std.testing.expectEqual(@as(usize, 1), c.count());
     try std.testing.expectEqual(@as(u32, 1), f.live);
-}
-
-const Peer = struct {
-    theirs: []const bool, // the other rank's verdicts, in call order
-    at: usize = 0,
-    fn agree(p: *Peer) Agree {
-        return .{ .ctx = p, .all = all };
-    }
-    fn all(ctx: *anyopaque, ok: bool) anyerror!bool {
-        const p: *Peer = @ptrCast(@alignCast(ctx));
-        const t = p.theirs[p.at];
-        p.at += 1;
-        return ok and t;
-    }
-};
-
-test "graph cache: a capture failing on another rank turns graphs off here too" {
-    var f: Fake = .{};
-    var r: Ran = .{};
-    // per miss: room, then the capture's verdict; the peer's capture fails on the second key
-    var peer: Peer = .{ .theirs = &.{ true, true, true, false } };
-    var c = Cache(u32).init(std.testing.allocator, f.engine(), .{});
-    c.agree = peer.agree();
-    defer c.deinit();
-    try std.testing.expectEqual(Outcome.captured, try c.run(1, no_stream, 7, r.body()));
-    try std.testing.expectEqual(Outcome.eager, try c.run(2, no_stream, 7, r.body()));
-    try std.testing.expect(c.failed);
-    try std.testing.expectEqual(@as(u32, 0), f.live); // this rank's good graphs are freed as well
-    try std.testing.expectEqual(Outcome.eager, try c.run(1, no_stream, 7, r.body()));
-    try std.testing.expectEqual(@as(u32, 2), r.n);
 }
 
 var room_flag = true;

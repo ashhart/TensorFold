@@ -196,7 +196,7 @@ test "graph marks: a refused capture's eager body re-records the span's planned 
     const out = try r.cache.run(.{ .rows = 8, .ctx = 0 }, r.runner.stream, 7, .{ .ctx = &r.b, .run = batch_graph.body });
     // the instantiation refusal sent the step to the eager fallback: the body's second invocation
     try std.testing.expectEqual(graphs.gc.Outcome.eager, out);
-    try std.testing.expect(r.cache.failed);
+    try std.testing.expectEqual(@as(u32, 1), r.cache.failures);
     // the capture recorded its five marks as external nodes, which the refused graph took with it
     try std.testing.expectEqual(@as(usize, 5), r.externalRing());
     // the eager body starts from its span's first mark again: all five planned marks on record
@@ -241,7 +241,7 @@ test "graph marks: a split on a planned mark records it once, as the head's clos
     try std.testing.expectEqual(@as(u32, 4), r.m.p.at[1]); // the split at call 4 is a planned mark
     try r.m.roundStart(r.runner.stream);
     const body: graphs.gc.Body = .{ .ctx = &r.b, .run = batch_graph.body };
-    // the head's capture is refused and runs eagerly; the failed cache sends the tail straight to its eager body
+    // the head's capture is refused and runs eagerly; the pause after it sends the tail straight to its eager body
     r.b.span = .{ 0, 4 };
     try std.testing.expectEqual(graphs.gc.Outcome.eager, try r.cache.run(.{ .rows = 8, .ctx = 0, .part = 1 }, r.runner.stream, 7, body));
     r.b.span = .{ 4, r.cs.len };
