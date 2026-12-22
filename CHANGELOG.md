@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Add opt-in Linux `oom_score_adj` support via `TF_OOM_SCORE_ADJ` and `--oom-score-adj`.
+
 - Metal `affine_mm`: add opt-in `TF_AFFINE_6BIT_SHIFTED=1` branchless 6-bit bit-OR unpack with `OFF=128` (#10236, carries #4970, thanks @leolaporte)
 
 - Release checks: fail closed on malformed, aliased, or non-regular Mach-O sections and commands in `release_paths.zig`.
