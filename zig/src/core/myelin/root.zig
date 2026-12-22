@@ -13,6 +13,7 @@ pub const open_verify = @import("open_verify.zig");
 pub const block_graph = @import("block_graph.zig");
 pub const fusion = @import("fusion.zig");
 pub const hive = @import("hive.zig");
+pub const weight_codec = @import("weight_codec.zig");
 pub const day0_admit = @import("day0_admit.zig");
 pub const day0_kernels = @import("day0_kernels.zig");
 pub const day0_prefill_kernels = @import("day0_prefill_kernels.zig");

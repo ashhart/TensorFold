@@ -66,10 +66,26 @@ pub const LinearAttn = struct {
     val_dim: u32,
 };
 
-/// MLX affine quantization: bits in {2, 3, 4, 6, 8}, group in {32, 64, 128}, with optional per-module overrides.
+/// Unified weight codec kind mirrored between Metal and CUDA Day-0 admission.
+pub const QuantCodec = enum(u8) {
+    bf16 = 0,
+    fp8 = 1,
+    nvfp4 = 2,
+    mxfp4 = 3,
+    mlx_affine = 4,
+    exl3 = 5,
+    exlr8 = 6,
+    fitq = 7,
+};
+
+/// Checkpoint quantization descriptor covering MLX affine, FP8, NVFP4, MXFP4, EXL3, EXLR8, and FITQ.
 pub const Quant = struct {
+    codec: QuantCodec = .mlx_affine,
     bits: u8,
     group: u16,
+    block_rows: u16 = 0,
+    block_cols: u16 = 0,
+    halves: u16 = 0,
     has_overrides: bool = false,
 };
 
@@ -316,8 +332,16 @@ pub fn config(a: Allocator, raw: []const u8, why: *[]const u8) !?Config {
             if (qv == .null) continue;
             const got = try parse.parseQuant(a, key, qv, why) orelse return null;
             if (quant_cfg) |had| {
-                if (had.bits != got.bits or had.group != got.group) return parse.refuse(Config, a, key, "equal to quantization", why);
-                quant_cfg = .{ .bits = had.bits, .group = had.group, .has_overrides = had.has_overrides or got.has_overrides };
+                if (had.codec != got.codec or had.bits != got.bits or had.group != got.group) return parse.refuse(Config, a, key, "equal to quantization", why);
+                quant_cfg = .{
+                    .codec = had.codec,
+                    .bits = had.bits,
+                    .group = had.group,
+                    .block_rows = had.block_rows,
+                    .block_cols = had.block_cols,
+                    .halves = had.halves,
+                    .has_overrides = had.has_overrides or got.has_overrides,
+                };
             } else {
                 quant_cfg = got;
             }

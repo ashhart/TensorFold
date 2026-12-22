@@ -128,20 +128,60 @@ fn parseFloatArray(a: Allocator, v: std.json.Value, want_len: usize, key: []cons
 }
 
 pub fn parseQuant(a: Allocator, key: []const u8, q: std.json.Value, why: *[]const u8) !?admit.Quant {
-    if (q != .object) return refuse(admit.Quant, a, key, "an MLX affine object", why);
-    if (q.object.get("quant_method")) |qm| if (qm != .null and (qm != .string or !std.mem.eql(u8, qm.string, "affine"))) {
-        return refuse(admit.Quant, a, "quantization quant_method", "\"affine\"", why);
-    };
-    if (q.object.get("mode")) |m| if (m != .null and (m != .string or !std.mem.eql(u8, m.string, "affine"))) {
-        return refuse(admit.Quant, a, "quantization mode", "\"affine\"", why);
-    };
-    const bits = try need(a, q.object, "bits", why) orelse return named(admit.Quant, a, key, why);
-    const group = try need(a, q.object, "group_size", why) orelse return named(admit.Quant, a, key, why);
+    if (q != .object) return refuse(admit.Quant, a, key, "a quantization object", why);
+    const obj = q.object;
+    const tag = getStr(obj, "quant_method") orelse getStr(obj, "mode");
+    if (tag) |m| {
+        if (std.mem.eql(u8, m, "fp8")) {
+            var br: u16 = 128;
+            var bc: u16 = 128;
+            if (obj.get("weight_block_size")) |v| if (v != .null) {
+                if (v != .array or v.array.items.len != 2 or v.array.items[0] != .integer or v.array.items[1] != .integer)
+                    return refuse(admit.Quant, a, "FP8 weight_block_size", "a 2-element power-of-two array", why);
+                const r = v.array.items[0].integer;
+                const c = v.array.items[1].integer;
+                if (r < 16 or r > 256 or c < 16 or c > 256 or !std.math.isPowerOfTwo(@as(u16, @intCast(r))) or !std.math.isPowerOfTwo(@as(u16, @intCast(c))))
+                    return refuse(admit.Quant, a, "FP8 weight_block_size", "powers of two in 16..256", why);
+                br = @intCast(r);
+                bc = @intCast(c);
+            };
+            return .{ .codec = .fp8, .bits = 8, .group = bc, .block_rows = br, .block_cols = bc };
+        }
+        if (std.mem.eql(u8, m, "nvfp4") or std.mem.eql(u8, m, "modelopt")) {
+            if (obj.get("bits")) |v| if (v != .integer or v.integer != 4) return refuse(admit.Quant, a, "NVFP4 bits", "4", why);
+            if (obj.get("group_size")) |v| if (v != .integer or v.integer != 16) return refuse(admit.Quant, a, "NVFP4 group_size", "16", why);
+            return .{ .codec = .nvfp4, .bits = 4, .group = 16 };
+        }
+        if (std.mem.eql(u8, m, "mxfp4")) {
+            if (obj.get("bits")) |v| if (v != .integer or v.integer != 4) return refuse(admit.Quant, a, "MXFP4 bits", "4", why);
+            if (obj.get("group_size")) |v| if (v != .integer or v.integer != 32) return refuse(admit.Quant, a, "MXFP4 group_size", "32", why);
+            return .{ .codec = .mxfp4, .bits = 4, .group = 32 };
+        }
+        if (std.mem.eql(u8, m, "exl3")) {
+            var halves: u16 = 8;
+            if (obj.get("bits")) |v| {
+                if (v == .integer and v.integer >= 1 and v.integer <= 8) halves = @intCast(v.integer * 2) else if (v == .float and v.float >= 1.0 and v.float <= 8.0 and @floor(v.float * 2.0) == v.float * 2.0) halves = @intFromFloat(v.float * 2.0) else return refuse(admit.Quant, a, "EXL3 bits", "1.0 to 8.0 in 0.5 steps", why);
+            }
+            return .{ .codec = .exl3, .bits = @intCast(halves / 2), .group = 128, .halves = halves };
+        }
+        if (std.mem.eql(u8, m, "exlr8")) {
+            const b: u32 = if (obj.get("bits")) |v| (if (v == .integer and v.integer >= 1 and v.integer <= 8) @intCast(v.integer) else return refuse(admit.Quant, a, "EXLR8 bits", "1 to 8", why)) else 4;
+            return .{ .codec = .exlr8, .bits = @intCast(b), .group = 128 };
+        }
+        if (std.mem.eql(u8, m, "fitq") or std.mem.eql(u8, m, "tfq")) {
+            return .{ .codec = .fitq, .bits = 4, .group = 16, .halves = 8 };
+        }
+        if (!std.mem.eql(u8, m, "affine")) {
+            return refuse(admit.Quant, a, "quantization quant_method", "\"affine\", \"fp8\", \"nvfp4\", \"mxfp4\", \"exl3\", \"exlr8\" or \"fitq\"", why);
+        }
+    }
+    const bits = try need(a, obj, "bits", why) orelse return named(admit.Quant, a, key, why);
+    const group = try need(a, obj, "group_size", why) orelse return named(admit.Quant, a, key, why);
     if (!validBits(bits)) return refuse(admit.Quant, a, "quantization bits", "2, 3, 4, 6 or 8", why);
     if (!validGroup(group)) return refuse(admit.Quant, a, "quantization group_size", "32, 64 or 128", why);
 
     var has_overrides = false;
-    var it = q.object.iterator();
+    var it = obj.iterator();
     while (it.next()) |e| {
         if (oneOf(e.key_ptr.*, &.{ "bits", "group_size", "mode", "quant_method" })) continue;
         const v = e.value_ptr.*;
@@ -167,7 +207,7 @@ pub fn parseQuant(a: Allocator, key: []const u8, q: std.json.Value, why: *[]cons
         why.* = try std.fmt.allocPrint(a, "Day-0 CUDA does not implement {s} key \"{s}\"", .{ key, e.key_ptr.* });
         return null;
     }
-    return .{ .bits = @intCast(bits), .group = @intCast(group), .has_overrides = has_overrides };
+    return .{ .codec = .mlx_affine, .bits = @intCast(bits), .group = @intCast(group), .has_overrides = has_overrides };
 }
 
 fn validBits(b: u32) bool {
@@ -232,11 +272,20 @@ pub fn parseMoe(a: Allocator, o: std.json.ObjectMap, intermediate: u32, why: *[]
 
     var shared_width: u32 = 0;
     if (o.get("shared_expert_intermediate_size")) |v| {
-        if (v != .null and v == .integer and v.integer > 0) shared_width = @intCast(v.integer);
+        if (v != .null) {
+            if (v != .integer or v.integer < 0 or v.integer > std.math.maxInt(u32)) return refuse(admit.Moe, a, "shared_expert_intermediate_size", "a u32 integer", why);
+            shared_width = @intCast(v.integer);
+        }
     } else if (o.get("shared_experts_intermediate_size")) |v| {
-        if (v != .null and v == .integer and v.integer > 0) shared_width = @intCast(v.integer);
+        if (v != .null) {
+            if (v != .integer or v.integer < 0 or v.integer > std.math.maxInt(u32)) return refuse(admit.Moe, a, "shared_experts_intermediate_size", "a u32 integer", why);
+            shared_width = @intCast(v.integer);
+        }
     } else if (o.get("n_shared_experts") orelse o.get("num_shared_experts")) |v| {
-        if (v != .null and v == .integer and v.integer > 0) shared_width = @as(u32, @intCast(v.integer)) * width;
+        if (v != .null) {
+            if (v != .integer or v.integer < 0 or v.integer > std.math.maxInt(u32)) return refuse(admit.Moe, a, "n_shared_experts", "a u32 integer", why);
+            shared_width = std.math.mul(u32, @intCast(v.integer), width) catch return refuse(admit.Moe, a, "n_shared_experts", "within u32 shared width", why);
+        }
     }
 
     return .{

@@ -2,6 +2,7 @@
 const mtl = @import("metal");
 const st = @import("../safetensors.zig");
 const admit = @import("day0_admit.zig");
+const weight_codec = @import("weight_codec.zig");
 
 pub const Ref = struct { buf: mtl.Buffer, off: usize = 0 };
 
@@ -17,11 +18,23 @@ pub const QuantWeight = struct {
     biases: Ref,
     bits: u8,
     group: u16,
+    codec: weight_codec.CodecKind = .mlx_affine,
+
+    pub fn dispatchMeta(self: QuantWeight) weight_codec.TileDispatchMeta {
+        return (weight_codec.Spec{ .kind = self.codec, .bits = self.bits, .group_size = self.group }).dispatchMeta();
+    }
 };
 
 pub const LinearWeight = union(enum) {
     bf16: Ref,
     quant: QuantWeight,
+
+    pub fn dispatchMeta(self: LinearWeight) weight_codec.TileDispatchMeta {
+        return switch (self) {
+            .bf16 => weight_codec.Spec.bf16.dispatchMeta(),
+            .quant => |q| q.dispatchMeta(),
+        };
+    }
 };
 
 pub const MoeBank = struct {
@@ -126,6 +139,7 @@ pub const Day0Config = struct {
     sigmoid_router: bool = false,
     routed_scaling_factor: f32 = 1.0,
     linear_attn: ?admit.LinearAttn = null,
+    quant_codec: weight_codec.CodecKind = .bf16,
     quant_bits: u8 = 16,
     quant_group: u16 = 64,
 
@@ -216,6 +230,7 @@ pub fn config(c: admit.Config) Day0Config {
         .sigmoid_router = if (c.moe) |e| e.sigmoid_router else false,
         .routed_scaling_factor = if (c.moe) |e| e.routed_scaling_factor else 1.0,
         .linear_attn = c.linear_attn,
+        .quant_codec = if (c.quant) |q| q.codec else .bf16,
         .quant_bits = if (c.quant) |q| q.bits else 16,
         .quant_group = if (c.quant) |q| q.group else 64,
     };

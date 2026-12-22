@@ -7,6 +7,7 @@ const t = std.testing;
 
 test {
     _ = @import("day0_admit_test.zig");
+    _ = @import("weight_codec_test.zig");
     _ = @import("day0_model.zig");
     _ = @import("day0_model_helpers.zig");
     _ = @import("block_graph.zig");
