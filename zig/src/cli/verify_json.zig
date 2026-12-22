@@ -2,6 +2,7 @@
 
 const std = @import("std");
 const seal = @import("verify_seal.zig");
+const json_typed = @import("core").json_typed;
 const Allocator = std.mem.Allocator;
 
 const JsonDiff = struct {
@@ -104,7 +105,7 @@ pub fn encodeJsonAlloc(a: Allocator, r: seal.SealReceipt) ![]u8 {
 
 /// Parses a JSON exactness seal and recomputes its unkeyed SHA-256 self-digest, catching edits that leave it stale.
 pub fn verifySealJson(a: Allocator, raw: []const u8) !seal.VerifySealResult {
-    const parsed = std.json.parseFromSlice(JsonReceipt, a, raw, .{ .ignore_unknown_fields = false }) catch {
+    const parsed = json_typed.parseFromSlice(JsonReceipt, a, raw, .{ .ignore_unknown_fields = false }) catch {
         return .{ .status = .invalid_json, .detail = "failed to parse exactness seal JSON" };
     };
     defer parsed.deinit();

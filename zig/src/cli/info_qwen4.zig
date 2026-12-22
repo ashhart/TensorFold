@@ -29,7 +29,7 @@ fn packedBytes(dir: std.Io.Dir, io: std.Io, name: []const u8, magic: u32) !u64 {
 /// Returns null for checkpoints which belong to the ordinary Flash Next info path.
 pub fn report(a: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, path: []const u8, bytes: []const u8) !?u8 {
     const Config = struct { model_type: []const u8, text_config: ?Text = null };
-    const config = std.json.parseFromSlice(Config, a, bytes, .{ .ignore_unknown_fields = true }) catch |e| return if (e == error.OutOfMemory) e else null;
+    const config = core.json_typed.parseFromSlice(Config, a, bytes, .{ .ignore_unknown_fields = true }) catch |e| return if (e == error.OutOfMemory) e else null;
     defer config.deinit();
     const text = config.value.text_config orelse return null;
     if (!std.mem.eql(u8, config.value.model_type, "qwen4_moe") or text.hidden_size != 2048) return null;
