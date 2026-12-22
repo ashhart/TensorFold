@@ -68,7 +68,7 @@ pub fn spawnChild(
     argv: []const []const u8,
     uses_dsv41: bool,
 ) !u8 {
-    var bridged: ?dsv41_handoff.HandoffEnv = if (uses_dsv41) try dsv41_handoff.buildHandoffEnv(a, env) else null;
+    var bridged: ?dsv41_handoff.HandoffEnv = if (uses_dsv41) try dsv41_handoff.buildHandoffEnv(a, env, false) else null;
     defer if (bridged) |*b| b.deinit();
     const environ_map: ?*const std.process.Environ.Map = if (bridged) |*b| &b.environ_map else env;
     var child = try std.process.spawn(io, .{ .argv = argv, .environ_map = environ_map });

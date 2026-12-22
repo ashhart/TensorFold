@@ -513,7 +513,7 @@ pub fn runWithDeps(a: Allocator, io: std.Io, out: *std.Io.Writer, err_out: *std.
         if (deps.check_fn) |cf| return cf(deps.check_ctx, final_cmd, plan);
         const env_key = hub.envValue(env, "TENSORFOLD_API_KEY") orelse "";
         const bearer = opts.api_key orelse run_check.firstKey(env_key);
-        var bridged: ?dsv41_handoff.HandoffEnv = if (uses_dsv41_exec) try dsv41_handoff.buildHandoffEnv(a, env) else null;
+        var bridged: ?dsv41_handoff.HandoffEnv = if (uses_dsv41_exec) try dsv41_handoff.buildHandoffEnv(a, env, false) else null;
         defer if (bridged) |*b| b.deinit();
         return run_check.runCheckChild(a, io, out, err_out, if (bridged) |*b| &b.environ_map else env, final_cmd, plan.host, plan.port, plan.served_name, bearer, deps.check_timeout_ms);
     }
