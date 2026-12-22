@@ -531,6 +531,7 @@ pub const Generation = struct {
             .finish_reason = reason,
             .prompt_tokens = prompt_len,
             .cached_tokens = cached_tokens.within(m.cached, prompt_len),
+            .cache_ticket = m.cache_ticket,
             .completion_tokens = g.collected.items.len,
             .reasoning_tokens = if (native) |n| n.reasoning_tokens else if (reply_text.directMistralCall(g.srv.markers, visible)) 0 else reply_text.reasoningCount(g.collected.items, think_end),
             .remote_prefix = m.stats.remote_prefix > 0,

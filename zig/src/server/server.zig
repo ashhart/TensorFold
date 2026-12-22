@@ -34,7 +34,6 @@ pub const CompactAt = @import("server_config.zig").CompactAt;
 pub const Identity = @import("identity.zig").Identity;
 /// The most a kept-alive connection's arena keeps between requests; a longer request's memory goes back.
 pub const connection_arena_limit: usize = 1 << 20;
-
 pub const Config = @import("server_config.zig").Config;
 /// --name-priority: background by default when the id the request names is configured (openai.replyModel parity).
 pub fn namedBackground(config: Config, f: Value) bool {
@@ -110,6 +109,7 @@ pub const Server = struct {
     media_jobs: @import("media_job_service.zig").Service = .{},
     workspace: ?*@import("workspace.zig").Service = null,
     tool_ids: @import("ids.zig").Key, // every tool-call id's and cache salt's key: the config's, else this server's own
+    cache_handle_key: @import("ids.zig").Key,
     next_id: std.atomic.Value(u64) = .init(1),
     /// #2349: handover scopes this server made or imported, by id and token digest.
     handovers: @import("handover.zig").Registry = .{},
@@ -133,6 +133,7 @@ pub const Server = struct {
     preparing: std.atomic.Value(i64) = .init(0),
     prompt_memo: @import("prompt_memo.zig").Memo = .{ .gpa = undefined, .enabled = false }, // init turns it on
     speech_inflight: std.atomic.Value(u32) = .init(0),
+    touch_inflight: std.atomic.Value(u32) = .init(0),
     arena: std.heap.ArenaAllocator,
     /// Structured output's compiler, opened by the first structured request (Python's grammar.compiler).
     grammars: ?*api.grammar.Compiler = null,
@@ -182,10 +183,11 @@ pub const Server = struct {
         if (config.handover) try @import("handover.zig").platform(); // before anything is made: Windows refuses it
         try @import("video_jobs.zig").validateLimits(config); // before a key is taken or a server is allocated
         const tool_ids = if (config.tool_id_key) |key| key.take() else try @import("ids.zig").Key.random(io);
+        const cache_handle_key = try @import("ids.zig").Key.random(io);
         var slide = try slide_graph.Graph.open(gpa, io, config.slide_graph);
         errdefer slide.deinit();
         const srv = try gpa.create(Server);
-        srv.* = .{ .tool_ids = tool_ids, .gpa = gpa, .io = io, .engine = engine, .info = engine.info(), .text = text, .config = config, .keys = keys, .metrics = .{ .gpa = gpa, .phases = config.phase_metrics }, .load = .init(io), .store = .{ .gpa = gpa }, .arena = .init(gpa), .slide = slide, .teacher = .init(gpa), .prompt_memo = .{ .gpa = gpa } };
+        srv.* = .{ .tool_ids = tool_ids, .cache_handle_key = cache_handle_key, .gpa = gpa, .io = io, .engine = engine, .info = engine.info(), .text = text, .config = config, .keys = keys, .metrics = .{ .gpa = gpa, .phases = config.phase_metrics }, .load = .init(io), .store = .{ .gpa = gpa }, .arena = .init(gpa), .slide = slide, .teacher = .init(gpa), .prompt_memo = .{ .gpa = gpa } };
         slide = .{ .gpa = gpa, .io = io, .path = null, .arena = .init(gpa), .model_arena = .init(gpa) }; // moved to srv
         errdefer srv.deinit(); // a later step's failure stops the keepalive before the caller closes the engine
         srv.config.tool_id_key = null; // its key is zeroed: `tool_ids` is the one copy

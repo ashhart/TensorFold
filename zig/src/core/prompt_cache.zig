@@ -184,6 +184,7 @@ pub const Store = struct {
     pub const keepBornImages = images.keepBorn;
     pub const lookupUserFrame = images.lookupUserFrame;
     pub const keepBornFrame = images.keepBornFrame;
+    pub const keepBornFramePoint = images.keepBornFramePoint;
 
     pub const enableLosslessRam = @import("prompt_cache_ram_compress.zig").CompressedSnapshots.attach;
 
@@ -538,7 +539,6 @@ pub const Store = struct {
     pub fn keep(s: *Store, prompt: []const u32, at: u32, owner: ?*anyopaque, starts: []const u32, spans: []const modes.Span) bool {
         return s.keepBorn(prompt, @intCast(prompt.len), at, owner, starts, spans);
     }
-
     /// `keep` as a prompt of `born` tokens: its longer reply supersedes older states on the same token path.
     pub const keepBorn = @import("prompt_cache_keep.zig").keepBorn;
 

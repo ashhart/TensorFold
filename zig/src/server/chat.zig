@@ -122,6 +122,7 @@ pub const Reply = struct {
     finish_reason: []const u8,
     prompt_tokens: usize,
     cached_tokens: usize,
+    cache_ticket: ?api.CacheTicket = null,
     completion_tokens: usize,
     reasoning_tokens: usize,
     runtime: Value,

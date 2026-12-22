@@ -206,6 +206,7 @@ pub const LaneHost = struct {
         .learn = learn.submit,
         .recall = recalls.attach,
         .imprint = rows_host.ask,
+        .withdraw_imprint = rows_host.withdraw,
         .drain = rows_host.drain,
         .load = load.attach,
         .memory_op = memory_host.call,
@@ -348,7 +349,7 @@ pub const LaneHost = struct {
         if (job.started and job.delivered > 0 and job.request.max_tokens > 0 and
             !job.request.background and !job.request.untaught and (reason == .stop or reason == .length))
             if (job.request.usage) |u| u.done(u.ctx, job.stream.pocket_usage);
-        emit(job, .{ .finished = .{ .reason = reason, .stats = told, .message = message, .failure_code = if (reason == .failed and job.handover_refused) .handover_not_loaded else null } });
+        emit(job, .{ .finished = .{ .reason = reason, .stats = told, .message = message, .failure_code = if (reason == .failed and job.handover_refused) .handover_not_loaded else null, .cache_ticket = job.cache_ticket } });
         if (job.started) {
             if (s.grammar) |g| g.deinit(h.gpa);
             s.deinit(h.gpa);

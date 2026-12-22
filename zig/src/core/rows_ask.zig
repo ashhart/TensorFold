@@ -16,6 +16,7 @@ pub const Op = enum {
     scope_drop,
     export_state, // the scope's longest state matching the prompt, written into a bundle
     import_state, // a bundle's state read into the scope's store
+    touch, // touch a durable state by its exact request cache ticket
 
     pub fn quiescent(op: Op) bool {
         return op == .flush or op == .forget_one;
@@ -64,6 +65,8 @@ pub const Ask = struct {
     at: u32 = 0, // export: the state's tokens; import: the tokens loaded
     identity: u64 = 0, // export: the bundle's build identity
     detail: [128]u8 = @splat(0), // import: the file a corrupt bundle failed on
+    ticket: [32]u8 = @splat(0), // touch: opaque exact cache point
+    found: bool = false, // touch: the durable point existed and was touched
     proven: bool = false, // import: the bundle was found and the token is its own, so a failure keeps the id
     failed: ?anyerror = error.HandoverUnanswered, // null only when the engine did what was asked
     done: std.atomic.Value(bool) = .init(false),
@@ -74,6 +77,10 @@ pub const Ask = struct {
         if (a.withdrawn()) return;
         defer a.done.store(true, .release);
         if (a.op == .forget_one) a.failed = null;
+        if (a.op == .touch) {
+            a.failed = null;
+            return;
+        }
         const s = store orelse return;
         a.disk = s.disk != null;
         const starts: []const u32 = if (keys.starts) a.starts else &.{};
@@ -98,8 +105,31 @@ pub const Ask = struct {
             },
             .forget_one => return @import("prompt_forget.zig").answer(a, s),
             .flush => return flush(a, s),
+            .touch => return,
         }
         a.out = rows.read.resumable(s, a.prompt, starts, spans);
+    }
+
+    /// Answer one touch on the engine thread; null keeps the ask pending until its write resolves.
+    pub fn answerTouch(a: *Ask, store: ?*pc.Store) ?bool {
+        if (a.canceled()) {
+            a.releaseOwned();
+            return false;
+        }
+        const status: rows.write.Touch = if (store) |s| if (s.disk) |r| rows.write.touchPoint(r, a.ticket) else .missing else .missing;
+        if (status == .pending) {
+            if (a.canceled()) {
+                a.releaseOwned();
+                return false;
+            }
+            return null;
+        }
+        const touched = status == .found;
+        a.found = touched;
+        a.failed = null;
+        a.done.store(true, .release);
+        a.releaseOwned();
+        return touched;
     }
 
     /// The answer from TF_KV_SHARE's store over pool pages: no disk; flush keeps its newest `retain` states.
@@ -139,6 +169,10 @@ pub const Ask = struct {
 
     fn withdrawn(a: *Ask) bool {
         return a.op.quiescent() and a.claim.cmpxchgStrong(.queued, .taken, .acq_rel, .acquire) != null;
+    }
+
+    pub fn canceled(a: *const Ask) bool {
+        return a.claim.load(.acquire) == .withdrawn;
     }
 
     /// A flush's caller stops waiting: true when the engine had not taken it, so nothing is dropped and nothing holds.
@@ -219,17 +253,41 @@ fn flush(a: *Ask, s: *pc.Store) void {
 pub const Disk = struct {
     asks: std.ArrayList(*Ask) = .empty,
     flushes: std.ArrayList(*Ask) = .empty, // while one waits unwithdrawn, the host admits nothing new
+    touches: std.ArrayList(*Ask) = .empty, // durable-point touch queries, FIFO and deferred until resolved
     seen: u64 = 0, // the host's admissions when the writer last looked: a new one restarts the quiet
     since: ?i96 = null,
     shared: ?*radix.Store = null, // TF_KV_SHARE's store (no host cache then): asks, flushes and moved weights reach it
+
+    pub const touch_limit: usize = 64;
 
     /// The quiet after the last admission before the first write: a client's next turn often comes sooner.
     pub const quiet_ns: i96 = 150 * std.time.ns_per_ms;
 
     /// Queue `a` (the host's lock held).
     pub fn push(d: *Disk, gpa: std.mem.Allocator, a: *Ask) bool {
+        if (a.op == .touch) return d.pushTouch(gpa, a);
         (if (a.op.quiescent()) &d.flushes else &d.asks).append(gpa, a) catch return false;
         return true;
+    }
+
+    pub fn pushTouch(d: *Disk, gpa: std.mem.Allocator, a: *Ask) bool {
+        if (d.touches.items.len >= touch_limit or a.canceled()) return false;
+        d.touches.append(gpa, a) catch return false;
+        return true;
+    }
+
+    pub fn removeTouch(d: *Disk, a: *Ask) bool {
+        for (d.touches.items, 0..) |queued, i| if (queued == a) {
+            _ = d.touches.orderedRemove(i);
+            return true;
+        };
+        return false;
+    }
+
+    pub fn takeTouches(d: *Disk) std.ArrayList(*Ask) {
+        const out = d.touches;
+        d.touches = .empty;
+        return out;
     }
 
     /// Whether a flush waits for the requests in flight: admissions hold until it is answered (the host's lock held).
@@ -240,7 +298,7 @@ pub const Disk = struct {
 
     /// Whether any ask waits, a flush or another (the host's lock held).
     pub fn waiting(d: *const Disk) bool {
-        return d.asks.items.len > 0 or d.flushes.items.len > 0;
+        return d.asks.items.len > 0 or d.flushes.items.len > 0 or d.touches.items.len > 0;
     }
 
     /// The waiting flushes, taken whole once no request is in flight (the host's lock held); the caller frees the list.
@@ -274,6 +332,8 @@ pub const Disk = struct {
         d.asks.deinit(gpa);
         for (d.flushes.items) |a| a.answer(null, .{});
         d.flushes.deinit(gpa);
+        for (d.touches.items) |a| a.answer(null, .{});
+        d.touches.deinit(gpa);
     }
 };
 
