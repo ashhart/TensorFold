@@ -144,6 +144,7 @@ pub const Shown = struct {
     content: std.ArrayList(u8) = .empty,
     arguments: std.ArrayList(u8) = .empty,
     calls: usize = 0,
+    last_at: usize = 0, // where the last call's arguments start in ``arguments``
     status: u16 = 0,
     length: bool = false, // finish_reason "length"
     effort: [8]u8 = undefined,
@@ -167,7 +168,10 @@ pub const Shown = struct {
         const list = m.get("tool_calls") orelse return;
         if (list != .array) return;
         for (list.array) |call| {
-            if (call.get("id") != null) s.calls += 1;
+            if (call.get("id") != null) {
+                s.calls += 1;
+                s.last_at = s.arguments.items.len;
+            }
             const f = call.get("function") orelse continue;
             if (f.strField("arguments")) |args| try s.arguments.appendSlice(g, args);
         }
