@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Metal pipeline helpers (#10902):** add shared `PipelineTable`, `Pipeline.fromSource`, and `mlxPrecise` helpers across Metal families. Thanks to @lxman.
+
 - CUDA kernels: deduplicate Qwen-Image and Ideogram 4.6 NVFP4 and FA2 exponent helpers into `common/image_parts.cuh` (#11394).
 
 - CUDA graph cache: retry graph capture with bounded exponential backoff after transient failures instead of permanently disabling graphs (#11378).
