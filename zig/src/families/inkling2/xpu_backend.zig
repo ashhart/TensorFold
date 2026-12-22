@@ -160,6 +160,7 @@ pub fn Backend(comptime Dev: type, comptime Loaded: type) type {
             const d = b.p.drafter orelse return;
             if (!s.drafts or n == 0) return;
             if (n <= dsp.win_rows) return d.absorb(slot, p0, n, @ptrFromInt(d.st.window(slot, 0)), dsp.win_rows);
+            if (d.prompt_rows < n) return error.Inkling2Taps;
             try d.absorbWide(slot, p0, n);
         }
 
