@@ -388,3 +388,45 @@ test "engram manifest: a pack that carries the tensors with a mismatched shape s
     // a tensor that IS present but does not match the manifest is a mismatch, never an external table
     try t.expectError(error.EngramSourceMismatch, em.check(a, io, bdir, odir, false));
 }
+
+test "engram manifest: tables[].file rejects traversal, absolute, nested paths and symlinks" {
+    const a = t.allocator;
+    const io = t.io;
+    var src = t.tmpDir(.{});
+    defer src.cleanup();
+    var out = t.tmpDir(.{});
+    defer out.cleanup();
+    try release(a, io, src.dir, 1, 7, 3);
+    const sdir = try src.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(sdir);
+    try packRelease(a, io, sdir, out.dir, 11);
+    const odir = try out.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(odir);
+    const mpath = try std.fs.path.join(a, &.{ odir, em.filename });
+    defer a.free(mpath);
+    const orig = try std.Io.Dir.cwd().readFileAlloc(io, mpath, a, .limited(1 << 22));
+    defer a.free(orig);
+
+    for ([_][]const u8{ "../secret", "/etc/passwd", "a/b", "a\\\\b", ".", "..", "" }) |bad| {
+        const quoted = try std.fmt.allocPrint(a, "\"{s}\"", .{bad});
+        defer a.free(quoted);
+        const mutated = try std.mem.replaceOwned(u8, a, orig, "\"engram-l1-r0of1.bin\"", quoted);
+        defer a.free(mutated);
+        try t.expectError(error.EngramManifestBad, em.Manifest.parse(a, mutated));
+        try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = mpath, .data = mutated });
+        try t.expectError(error.EngramManifestBad, em.check(a, io, sdir, odir, false));
+    }
+
+    // Restore valid manifest, then replace shard with a symlink to a copy outside tables_dir: must refuse via NOFOLLOW.
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = mpath, .data = orig });
+    var outside = t.tmpDir(.{});
+    defer outside.cleanup();
+    const shard_bytes = try out.dir.readFileAlloc(io, "engram-l1-r0of1.bin", a, .limited(1 << 24));
+    defer a.free(shard_bytes);
+    try outside.dir.writeFile(io, .{ .sub_path = "escaped.bin", .data = shard_bytes });
+    const escaped = try outside.dir.realPathFileAlloc(io, "escaped.bin", a);
+    defer a.free(escaped);
+    try out.dir.deleteFile(io, "engram-l1-r0of1.bin");
+    try out.dir.symLink(io, escaped, "engram-l1-r0of1.bin", .{});
+    try t.expectError(error.EngramShardCorrupt, em.check(a, io, sdir, odir, false));
+}

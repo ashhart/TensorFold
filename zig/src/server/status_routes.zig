@@ -41,13 +41,13 @@ pub fn health(srv: *Server, conn: *Conn, a: Allocator) !void {
             if (!status.healthy) {
                 code = 503;
                 bare = "{\"status\": \"unavailable\"}";
-                if (status.failure) |why| {
+                if (!keyed) if (status.failure) |why| {
                     const o = try json.newObject(a);
                     try o.put(a, "status", .{ .string = "unavailable" });
                     try o.put(a, "error", .{ .string = why });
                     body = .{ .object = o };
                     bare = null;
-                }
+                };
             } else if (keyed) bare = "{\"status\": \"ok\"}" else {
                 body = try openHealth(srv, a, false);
                 code = if (std.mem.eql(u8, body.?.strField("status") orelse "", "ok")) 200 else 503;
@@ -534,4 +534,33 @@ test "model discovery publishes the thinking facts last in its one capabilities 
         try std.testing.expectEqual(info.capability(.thinking_switch), flags.get("thinking_switch").?.bool);
         try std.testing.expectEqual(info.capability(.thinking_applicable), flags.get("thinking_applicable").?.bool);
     };
+}
+
+test "security: keyed unavailable health suppresses status.failure while unkeyed preserves it" {
+    const auth = @import("auth.zig");
+    const ht = @import("health_test.zig");
+    const listener = @import("listener.zig");
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var problem: []const u8 = "";
+    var keys = try auth.Store.init(std.testing.allocator, &.{ht.key}, "", null, false, &problem);
+    defer keys.deinit();
+    for ([_]bool{ true, false }) |keyed| {
+        var engine: ht.Idle = .{ .healthy = false, .failure = "internal backend fault" };
+        var text: ht.Bytes = .{};
+        const srv = try Server.init(std.testing.allocator, std.testing.io, engine.engine(), text.text(), .{ .served_name = "m", .model_ids = &.{"m"} }, if (keyed) &keys else null);
+        defer srv.deinit();
+        const lis = try listener.Listener.open(.{ .ip4 = .loopback(0) });
+        defer lis.close();
+        var stop: std.atomic.Value(bool) = .init(false);
+        const accept = try std.Thread.spawn(.{}, Server.serve, .{ srv, lis, &stop });
+        defer ht.quiesce(srv, &stop, accept);
+        for ([_][]const u8{ ht.health_open, ht.health_keyed }) |req| {
+            const reply = try ht.exchange(a, lis.port(), req);
+            try std.testing.expect(std.mem.startsWith(u8, reply, "HTTP/1.1 503 "));
+            const body = try ht.bodyOf(reply);
+            if (keyed) try std.testing.expectEqualStrings("{\"status\": \"unavailable\"}", body) else try std.testing.expect(std.mem.indexOf(u8, body, "internal backend fault") != null);
+        }
+    }
 }
