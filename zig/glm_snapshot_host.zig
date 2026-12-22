@@ -30,7 +30,7 @@ test "GLM snapshots: a short prefix fits 4 GiB even with a 524288-token configur
     e.local = &.{};
     e.share_pages = false;
     e.c = w.config;
-    e.mtp, e.snap_drafter = .{ true, false }; // the MTP head, no DFlash2 ring (cuda_drafter_snap)
+    e.mtp, e.has_drafter, e.snap_drafter = .{ true, false, false }; // the MTP head, no DFlash2 ring (cuda_drafter_snap)
     e.resident_snaps = false; // this sizing case measures full copies
     e.capacity = seq.st.capacity;
     for ([_]u32{ 2048, 34816, 266240 }) |at| {
@@ -419,7 +419,7 @@ test "GLM snapshots: 0.3 GiB fits the first default TP2 prefix at 256K but not a
     e.cur = &seq;
     e.local = &.{};
     e.c = w.config;
-    e.mtp, e.snap_drafter = .{ true, false }; // the MTP head, no DFlash2 ring (cuda_drafter_snap)
+    e.mtp, e.has_drafter, e.snap_drafter = .{ true, false, false }; // the MTP head, no DFlash2 ring (cuda_drafter_snap)
     e.resident_snaps = false; // this sizing case measures full copies
     e.capacity = seq.st.capacity;
     const minimum = glm.native.snap_min_bytes(&e);

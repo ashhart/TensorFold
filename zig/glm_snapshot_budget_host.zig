@@ -88,6 +88,7 @@ test "GLM budget fallback: actual full-shape CUDA sizes and greatest 300K cold c
         e.local = &.{};
         e.c = w.config;
         e.mtp = true;
+        e.has_drafter = false;
         e.capacity = seq.st.capacity;
         e.share_pages = false;
         const raw0 = try glm.snapshots.layout.Plan.size(&seq.st, &e.c, e.capacity, 65536, 65600, 0);
@@ -108,4 +109,40 @@ test "GLM budget fallback: actual full-shape CUDA sizes and greatest 300K cold c
             std.debug.print("GLM size {s} rank=0/world=2: growth={d} B/token, state300K={d}, budget={d}, cut={d}, cut_bytes={d}\n", .{ name, per_token, glm.native.snap_bytes(&e, 300000), budget, at, glm.native.snap_bytes(&e, at) });
         }
     }
+}
+
+test "GLM snapshots: has_drafter omits the MTP head from bytes, keepAs, restore and seal" {
+    var d = rec.init();
+    var f: Fixture = undefined;
+    try f.init(&d, 0, 2, true);
+    defer f.deinit();
+    try glm.snapshots.prepare(&f.e, 64 << 20);
+    try f.mark(4096, 4096, 0x33);
+    try glm.snapshots.keepAs(&f.e, 10);
+    const len_with_mtp = f.e.snaps.get(10).?.len;
+    glm.snapshots.drop(&f.e, 10);
+    f.e.mtp = false;
+    const without_mtp = glm.snapshots.bytes(&f.e, 4096);
+    f.e.resident_snaps = true;
+    const resident_without_mtp = glm.snapshots.residentBytes(&f.e, 4096);
+    f.e.mtp = true;
+    f.e.has_drafter = true;
+    try t.expectEqual(resident_without_mtp, glm.snapshots.residentBytes(&f.e, 4096));
+    f.e.resident_snaps = false;
+    try t.expectEqual(without_mtp, glm.snapshots.bytes(&f.e, 4096));
+    f.seq.st.deinit();
+    f.seq.st = try glm.forward.State.make(t.allocator, &d, &f.w, 16448, false, null, false);
+    try f.mark(4096, 0, 0x5a);
+    const saved = try t.allocator.dupe(u8, rec.bytes(f.seq.st.arena.buf.ptr, f.seq.st.arena.buf.len));
+    defer t.allocator.free(saved);
+    const exact_plan = try glm.snapshots.layout.Plan.init(&f.seq.st, &f.e.c, 4096, null, 0);
+    try glm.snapshots.keepAs(&f.e, 1);
+    try t.expectEqual(exact_plan.len, f.e.snaps.get(1).?.len);
+    try t.expect(f.e.snaps.get(1).?.len < len_with_mtp);
+    try f.mark(1024, 0, 0xa5);
+    try glm.snapshots.restore(&f.e, 1);
+    try f.expectPrefix(saved, 4096, 0);
+    try glm.snapshots.blankAs(&f.e, 2, 4096);
+    try t.expectError(error.DiskWords, glm.snapshots.seal(&f.e, 2, 1, .{ 4096, 0 }, 0));
+    try glm.snapshots.seal(&f.e, 2, 0, .{ 4096, 0 }, 0);
 }

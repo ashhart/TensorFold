@@ -85,6 +85,7 @@ pub const Fake = struct {
         f.e.images = null;
         f.e.settings = .{ .kv_split = split };
         f.e.mtp = true;
+        f.e.has_drafter = false;
         f.e.w = undefined;
         f.e.w.config = .{};
         f.e.w.share = try shard.Share.of(&f.e.w.config, 0, 2);
