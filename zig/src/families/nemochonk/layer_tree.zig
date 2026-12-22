@@ -9,13 +9,7 @@ const Ctx = layer.Ctx;
 const Ref = kernels.Ref;
 
 pub fn encodeDsaProjTo(x: Ctx, e: mtl.ComputeEncoder, d: *const weights.Dsa, dst: Ref, rows: u32, stride: u32) void {
-    x.k.denseEx(e, x.sc.ref("x_mixer"), x.sc.ref("x_mixer_aux"), x.auxMode(rows), d.qkv_fused, dst, false, false, .{
-        .K = x.c.hidden,
-        .N = stride,
-        .rows = rows,
-        .x_stride = x.c.hidden,
-        .y_stride = stride,
-    }, null);
+    layer.encodeDsaProjTo(x, e, d, dst, rows, stride);
 }
 
 /// Concurrent Speculative Tree GDP + WideWriteRead + Latent Shortcut MoE (rows <= 16, arbitrary parent[i] < i).
@@ -50,9 +44,8 @@ pub fn runGdpMoeTreeConcurrent(
     };
     var stage: u8 = 0;
 
-    // Wave 1: GDP qkvg(x_mixer) || MoE gateDown(x_shortcut)
-    layer.encodeGdpProj(x, e, g);
-    layer.encodeMoeGateDown(x, e, m, rows);
+    // Wave 1: GDP qkvg(x_mixer) || db_bf16 || MoE gateDown(x_shortcut)
+    layer.encodeGdpProjWithGateDown(x, e, g, m, rows);
     layer.sync(e);
 
     // Wave 2: GDP tree_conv || MoE routeTopkPlan
@@ -66,7 +59,7 @@ pub fn runGdpMoeTreeConcurrent(
     layer.sync(e);
 
     // Wave 4: GDP tree_onorm (fused wave-packed gdp_y for r>=6!) || MoE xp_w2_rp5_slab
-    const wv_y = (rows >= 6 and rows <= 16 and g.wo.lbf11 != null);
+    const wv_y = (rows >= 6 and rows <= 16 and g.wo_exl3 == null and g.wo.lbf11 != null);
     var ta_on = ta;
     if (wv_y) ta_on.save_snap |= 2;
     k.gdpTreeOnorm(e, sc.ref("gdp_u"), g.o_norm, sc.ref("gdp_y"), ta_on);
@@ -74,17 +67,10 @@ pub fn runGdpMoeTreeConcurrent(
     layer.sync(e);
 
     // Wave 5: GDP wo || MoE combine_norm
-    k.denseEx(e, sc.ref("gdp_y"), sc.ref("gdp_y"), if (wv_y) .wv else .bf16, g.wo, sc.ref("m_out"), false, false, .{
-        .K = c.gdpOutDim(),
-        .N = H,
-        .rows = rows,
-        .x_stride = c.gdpOutDim(),
-        .y_stride = H,
-    }, sc.ref("lbf11_xp"));
-    layer.stepRoutedStage(x, e, m, rows, &stage);
+    layer.encodeGdpWoWithRouted(x, e, g, wv_y, m, rows, &stage);
     layer.sync(e);
 
-    // Wave 6: WideWriteReadFast (inline scales + fused x_ffn_aux!) || MoE up_proj
+    // Wave 6: WideWriteReadFast (inline scales + fused x_ffn_aux!) || MoE (defer EXL3 xp_w2 to overlap sh_w1!)
     k.wideWriteReadFast(e, sc.ref("streams"), sc.ref("m_out"), null, ffn_norm, sc.ref("x_ffn"), null, null, sc.ref("x_ffn_aux"), null, .{
         .D = H,
         .rows = rows,
@@ -95,15 +81,16 @@ pub fn runGdpMoeTreeConcurrent(
         .f1 = ffn_conn.rd,
         .f2 = .{ 0, 0, 0 },
     });
-    layer.stepRoutedStage(x, e, m, rows, &stage);
+    if (!(m.exl3 != null and stage == 4)) {
+        layer.stepRoutedStage(x, e, m, rows, &stage);
+    }
     layer.sync(e);
 
     // Waves 7-8: Shared expert w1 -> w2 (draining any leftover routed stage if needed).
-    layer.encodeMoeSharedW1(x, e, m, rows);
-    layer.stepRoutedStage(x, e, m, rows, &stage);
+    layer.encodeMoeSharedW1WithRouted(x, e, m, rows, &stage);
     layer.sync(e);
-    layer.encodeMoeSharedW2(x, e, m, rows);
-    while (stage < 6) {
+    layer.encodeMoeSharedW2WithRouted(x, e, m, rows, &stage);
+    while (stage < 8) {
         layer.sync(e);
         layer.stepRoutedStage(x, e, m, rows, &stage);
     }
@@ -134,7 +121,6 @@ pub fn runDsaMoeTreeConcurrent(
     const H = c.hidden;
     const has_ix = (d.indexer != null);
     const stride = if (has_ix) c.dsaQkvIxDim() else c.dsaQkvDim();
-    const q_dim = c.dsaOutDim();
     const sparse_active = use_sparse and prefix_len > c.dsa_topk;
     const max_active_len = prefix_len + q_off + rows;
     const splits: u32 = if (max_active_len <= 64) 1 else if (max_active_len <= 256) 4 else 16;
@@ -156,23 +142,7 @@ pub fn runDsaMoeTreeConcurrent(
     var stage: u8 = 0;
 
     // Wave 1: DSA qkv (directly into qkv_all[q_off..]) (+ indexer norms/weights if sparse) || MoE gateDown
-    encodeDsaProjTo(x, e, d, qkv_dst, rows, stride);
-    if (d.indexer) |*ix| if (sparse_active) {
-        k.layerNorm(e, sc.ref("x_mixer"), ix.q_input_norm_w, ix.q_input_norm_b, sc.ref("ix_qn"), rows, .{
-            .D = H,
-            .x_stride = H,
-            .y_stride = H,
-            .eps = c.ix_norm_eps,
-        });
-        k.dense(e, sc.ref("x_mixer"), ix.weights_proj, sc.ref("ix_w"), false, .{
-            .K = H,
-            .N = c.ix_heads,
-            .rows = rows,
-            .x_stride = H,
-            .y_stride = c.ix_heads,
-        });
-    };
-    layer.encodeMoeGateDown(x, e, m, rows);
+    layer.encodeDsaProjToWithGateDown(x, e, d, qkv_dst, rows, stride, sparse_active, m);
     layer.sync(e);
 
     // Wave 2: MoE routeTopkPlan (+ ix_wq_b if sparse) — ZERO speculative KV cache writes!
@@ -230,14 +200,7 @@ pub fn runDsaMoeTreeConcurrent(
     layer.sync(e);
 
     // Wave 5: DSA wo || routed MoE
-    k.denseWv(e, sc.ref("dsa_y"), d.wo, sc.ref("m_out"), false, .{
-        .K = q_dim,
-        .N = H,
-        .rows = rows,
-        .x_stride = q_dim,
-        .y_stride = H,
-    }, sc.ref("lbf11_xp"));
-    layer.stepRoutedStage(x, e, m, rows, &stage);
+    layer.encodeDsaWoWithRouted(x, e, d, rows, m, &stage);
     layer.sync(e);
 
     // Wave 6: FFN bridge || routed MoE
@@ -258,11 +221,10 @@ pub fn runDsaMoeTreeConcurrent(
     layer.sync(e);
 
     // Waves 7-8: Shared w1/w2 overlapped with any remaining routed MoE stages.
-    layer.encodeMoeSharedW1(x, e, m, rows);
-    layer.stepRoutedStage(x, e, m, rows, &stage);
+    layer.encodeMoeSharedW1WithRouted(x, e, m, rows, &stage);
     layer.sync(e);
-    layer.encodeMoeSharedW2(x, e, m, rows);
-    while (stage < 6) {
+    layer.encodeMoeSharedW2WithRouted(x, e, m, rows, &stage);
+    while (stage < 8) {
         layer.sync(e);
         layer.stepRoutedStage(x, e, m, rows, &stage);
     }
@@ -290,7 +252,6 @@ pub fn runDsaTree(
     const H = c.hidden;
     const has_ix = (d.indexer != null);
     const stride = if (has_ix) c.dsaQkvIxDim() else c.dsaQkvDim();
-    const q_dim = c.dsaOutDim();
     const sparse_active = use_sparse and prefix_len > c.dsa_topk;
     const max_active_len = prefix_len + q_off + rows;
     const splits: u32 = if (max_active_len <= 64) 1 else if (max_active_len <= 256) 4 else 16;
@@ -365,13 +326,7 @@ pub fn runDsaTree(
     layer.sync(e);
     k.dsaTreeMqaMerge(e, sc.ref("dsa_partial"), sc.ref("dsa_y"), ta);
     layer.sync(e);
-    k.denseWv(e, sc.ref("dsa_y"), d.wo, sc.ref("m_out"), false, .{
-        .K = q_dim,
-        .N = H,
-        .rows = rows,
-        .x_stride = q_dim,
-        .y_stride = H,
-    }, sc.ref("lbf11_xp"));
+    layer.encodeDsaWo(x, e, d, rows);
 }
 
 pub fn encodeGdpTreeCore(x: Ctx, e: mtl.ComputeEncoder, gdp_idx: u32, g: *const weights.Gdp) void {

@@ -32,6 +32,7 @@ test {
     _ = backend_tree;
     _ = config;
     _ = @import("kernels_load.zig");
+    _ = @import("kernels_exl3.zig");
     _ = draw32;
     _ = @import("backend_prefill.zig");
     _ = @import("kernels_lbf11_lmh.zig");

@@ -7,9 +7,13 @@ const lbf = @import("kernels_lbf11.zig");
 const dsa_k = @import("kernels_dsa.zig");
 const prefill_k = @import("kernels_prefill.zig");
 const comp_k = @import("kernels_moe_comp.zig");
+const exl3_k = @import("kernels_exl3.zig");
 pub const Lbf11SampleArgs = lbf.Lbf11SampleArgs;
 pub const DsaTopkPartArgs = abi.DsaTopkPartArgs;
 pub const DsaTopkScratch = dsa_k.TopkScratch;
+pub const Exl3DenseWeight = exl3_k.DenseWeight;
+pub const Exl3MoeWeight = exl3_k.MoeWeight;
+pub const Exl3ScratchRefs = exl3_k.ScratchRefs;
 
 pub const Ref = abi.Ref;
 pub const WideArgs = abi.WideArgs;
@@ -69,6 +73,7 @@ pub const Kernels = struct {
     bf16_lmhead_tree: [3]mtl.Pipeline,
     lbf11: lbf.Pipelines,
     comp: comp_k.Pipelines,
+    exl3: exl3_k.Pipelines,
     bf16_shortlist_top4: [4]mtl.Pipeline,
     bf16_shortlist_top4_reduce: mtl.Pipeline,
     bf16_shortlist_top8_r1: mtl.Pipeline,
@@ -557,7 +562,6 @@ pub const Kernels = struct {
         e.setValue(a, 8);
         e.dispatchGroups(mtl.Size.of(a.h_num, 1, 1), mtl.Size.of(256, 1, 1));
     }
-
     pub fn gdpTreeStep(k: *const Kernels, e: mtl.ComputeEncoder, t_qk: Ref, t_v: Ref, t_gb: Ref, qkvg: Ref, parents: Ref, s_comm: Ref, s_tree: Ref, gdp_u: Ref, a: TreeGdpArgs) void {
         e.setPipeline(if (a.rows <= 8) k.gdp_tree_step_r8 else k.gdp_tree_step);
         bind(e, .{ t_qk, t_v, t_gb, qkvg, parents, s_comm, s_tree, gdp_u });
