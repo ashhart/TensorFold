@@ -135,31 +135,35 @@ pub const Kernels = struct {
     xp_combine_norm: Function,
     xp_lut_selftest: Function,
 
+    const fatbin_blobs = [_][]const u8{
+        @embedFile("nemochonk_fatbin_wide_res"),    @embedFile("nemochonk_fatbin_wide_res_fast"),
+        @embedFile("nemochonk_fatbin_route"),       @embedFile("nemochonk_fatbin_dsa"),
+        @embedFile("nemochonk_fatbin_dsa_mma"),     @embedFile("nemochonk_fatbin_gdp_dec"),
+        @embedFile("nemochonk_fatbin_gdp_seq"),     @embedFile("nemochonk_fatbin_gdp_chunk"),
+        @embedFile("nemochonk_fatbin_experts_dec"), @embedFile("nemochonk_fatbin_experts_mma"),
+        @embedFile("nemochonk_fatbin_dense_bf16"),  @embedFile("nemochonk_fatbin_dense_mma"),
+        @embedFile("nemochonk_fatbin_lbf11_pack"),  @embedFile("nemochonk_fatbin_lbf11_gemv"),
+        @embedFile("nemochonk_fatbin_lbf11_sk"),    @embedFile("nemochonk_fatbin_dflash2"),
+        @embedFile("nemochonk_fatbin_tp"),
+    };
+
+    pub fn embeddedDigest() [32]u8 {
+        var h = std.crypto.hash.sha2.Sha256.init(.{});
+        h.update("nc-fatbins-v1");
+        h.update(&.{@intFromBool(opts.with_kernels)});
+        for (fatbin_blobs) |b| {
+            h.update(std.mem.asBytes(&@as(u64, b.len)));
+            h.update(b);
+        }
+        return h.finalResult();
+    }
+
     pub fn load(gpa: std.mem.Allocator, d: *const Driver) !Kernels {
         if (!opts.with_kernels) return error.KernelsNotEmbedded;
-        const blobs = [_][]const u8{
-            @embedFile("nemochonk_fatbin_wide_res"),
-            @embedFile("nemochonk_fatbin_wide_res_fast"),
-            @embedFile("nemochonk_fatbin_route"),
-            @embedFile("nemochonk_fatbin_dsa"),
-            @embedFile("nemochonk_fatbin_dsa_mma"),
-            @embedFile("nemochonk_fatbin_gdp_dec"),
-            @embedFile("nemochonk_fatbin_gdp_seq"),
-            @embedFile("nemochonk_fatbin_gdp_chunk"),
-            @embedFile("nemochonk_fatbin_experts_dec"),
-            @embedFile("nemochonk_fatbin_experts_mma"),
-            @embedFile("nemochonk_fatbin_dense_bf16"),
-            @embedFile("nemochonk_fatbin_dense_mma"),
-            @embedFile("nemochonk_fatbin_lbf11_pack"),
-            @embedFile("nemochonk_fatbin_lbf11_gemv"),
-            @embedFile("nemochonk_fatbin_lbf11_sk"),
-            @embedFile("nemochonk_fatbin_dflash2"),
-            @embedFile("nemochonk_fatbin_tp"),
-        };
         var mods: [17]Module = undefined;
         var loaded: usize = 0;
         errdefer for (mods[0..loaded]) |*m| m.unload();
-        for (blobs, 0..) |b, i| {
+        for (fatbin_blobs, 0..) |b, i| {
             mods[i] = try loadAlignedModule(gpa, d, b);
             loaded += 1;
         }

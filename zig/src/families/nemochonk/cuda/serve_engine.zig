@@ -3,6 +3,7 @@ const std = @import("std");
 const cuda = @import("cuda");
 const api = @import("engine_api");
 const lanes = @import("lanes");
+const env = @import("sys").environment;
 const family = @import("root.zig");
 
 const A = std.mem.Allocator;
@@ -18,6 +19,99 @@ pub const serves: []const []const u8 = &.{ "--context", "--parallel", "--prompt-
 pub fn chip(_: A) ?[]const u8 {
     return null;
 }
+
+pub const RuntimeEnv = struct {
+    use_mtp: bool,
+    use_shortlist: bool,
+    use_graphs: bool,
+    use_tp_graphs: bool,
+    roce_kb: usize,
+    adaptive_topk: bool,
+
+    pub fn read(default_mtp: bool) env.Error!RuntimeEnv {
+        return .{
+            .use_mtp = try env.read(bool, "TF_NEMOCHONK_MTP", default_mtp),
+            .use_shortlist = try env.read(bool, "TF_NEMOCHONK_SHORTLIST", true),
+            .use_graphs = try env.read(bool, "TF_NEMOCHONK_GRAPHS", true),
+            .use_tp_graphs = try env.read(bool, "TF_NEMOCHONK_TP_GRAPHS", true),
+            .roce_kb = try env.read(usize, "TF_ROCE_MAX_KB", 4096),
+            .adaptive_topk = try env.read(bool, "TF_NEMOCHONK_ADAPTIVE_TOPK", false),
+        };
+    }
+
+    pub fn readFrom(getter: anytype, default_mtp: bool) env.Error!RuntimeEnv {
+        return .{
+            .use_mtp = try env.value(bool, "TF_NEMOCHONK_MTP", getter.get("TF_NEMOCHONK_MTP"), default_mtp),
+            .use_shortlist = try env.value(bool, "TF_NEMOCHONK_SHORTLIST", getter.get("TF_NEMOCHONK_SHORTLIST"), true),
+            .use_graphs = try env.value(bool, "TF_NEMOCHONK_GRAPHS", getter.get("TF_NEMOCHONK_GRAPHS"), true),
+            .use_tp_graphs = try env.value(bool, "TF_NEMOCHONK_TP_GRAPHS", getter.get("TF_NEMOCHONK_TP_GRAPHS"), true),
+            .roce_kb = try env.value(usize, "TF_ROCE_MAX_KB", getter.get("TF_ROCE_MAX_KB"), 4096),
+            .adaptive_topk = try env.value(bool, "TF_NEMOCHONK_ADAPTIVE_TOPK", getter.get("TF_NEMOCHONK_ADAPTIVE_TOPK"), false),
+        };
+    }
+};
+
+pub fn saveSnapWithRelay(comptime SnapT: type, a: A, ops: anytype) !*SnapT {
+    const saved: *SnapT = try ops.saveBase();
+    errdefer saved.deinit(a);
+    try ops.attachExtra(saved);
+    try ops.relay(saved);
+    return saved;
+}
+
+const NcclOps = struct {
+    gpa: A,
+    io: std.Io,
+    d: *const cuda.Driver,
+    stream: cuda.Stream,
+    roce_bytes: usize,
+
+    pub fn emptyId(_: NcclOps) cuda.nccl.UniqueId {
+        return undefined;
+    }
+
+    pub fn openLib(_: NcclOps) !cuda.nccl.Library {
+        return cuda.nccl.Library.open();
+    }
+
+    pub fn closeLib(_: NcclOps, lib: *cuda.nccl.Library) void {
+        lib.close();
+    }
+
+    pub fn getUniqueId(_: NcclOps, lib: *cuda.nccl.Library, id: *cuda.nccl.UniqueId) !void {
+        try lib.check(lib.api.ncclGetUniqueId(id), "ncclGetUniqueId");
+    }
+
+    pub fn sendId(_: NcclOps, raw: *const [128]u8) void {
+        cuda.tp_watch.sendId(raw);
+    }
+
+    pub fn takeId(_: NcclOps, io: std.Io) ![128]u8 {
+        return cuda.tp_watch.takeId(io);
+    }
+
+    pub fn commInit(_: NcclOps, lib: *cuda.nccl.Library, world: u32, id: cuda.nccl.UniqueId, rank: u32) !cuda.nccl.Comm {
+        var comm: cuda.nccl.Comm = null;
+        try lib.check(lib.api.ncclCommInitRank(&comm, @intCast(world), id, @intCast(rank)), "ncclCommInitRank");
+        return comm;
+    }
+
+    pub fn makeGroup(_: NcclOps, lib: cuda.nccl.Library, comm: cuda.nccl.Comm, rank: u32, world: u32) cuda.tp_group.Group {
+        return .{ .lib = lib, .comm = comm, .rank = rank, .world = world };
+    }
+
+    pub fn verifyFabric(o: NcclOps, g: *cuda.tp_group.Group) !void {
+        _ = try cuda.peer_fabric_nccl.verify(o.d, &g.lib, g.comm, g.rank, g.world);
+    }
+
+    pub fn openRoce(o: NcclOps, g: *cuda.tp_group.Group) !void {
+        try g.openRoce(o.gpa, o.io, o.d, o.stream, o.roce_bytes);
+    }
+
+    pub fn initLink(o: NcclOps, g: *cuda.tp_group.Group) !family.tp.Link {
+        return family.tp.Link.init(o.gpa, o.d, g, o.stream, 4096);
+    }
+};
 
 const Host = struct {
     a: A,
@@ -37,14 +131,18 @@ const Host = struct {
     cache: ?api.prompt_cache.Store = null,
     host: ?api.LaneHost = null,
     started: bool = false,
+    follower_done: bool = false,
 
     fn close(ptr: *anyopaque) void {
         const h: *Host = @ptrCast(@alignCast(ptr));
         if (h.started) {
             if (h.host) |*lh| lh.stop();
-        }
-        if (h.be_impl) |m| {
-            if (m.model.rank == 0) m.sync.sendEnd(m.k, m.stream);
+            if (h.be_impl) |m| if (m.model.rank == 0) {
+                cuda.tp_watch.ended();
+                m.sync.sendEnd(m.k, m.stream);
+            };
+        } else if (!h.follower_done) {
+            if (h.group) |*g| g.abort();
         }
         if (h.cache) |*c| c.deinit();
         if (h.core) |*c| c.deinit();
@@ -81,14 +179,23 @@ const Host = struct {
         try m.ensureCtx();
         const slot = try m.find(stream);
         if (m.state.streams[slot].pos != at or at > stream.prompt_len) return error.NemochonkSnapshotPosition;
-        const saved = try family.snapshot.save(h.a, &m.state, slot, at, m.hLastBytes(slot), m.logits(slot), m.slots[slot].last_argmax);
-        if (h.dflash2) |d| {
-            saved.df2 = d.snapSave(h.a, stream, at, if (m.taps) |*ts| ts else null, slot) catch |err| {
-                saved.deinit(h.a);
-                return err;
-            };
-        }
-        try m.sync.notifySnapSave(m.k, slot, at, saved);
+        const SaveOps = struct {
+            h: *Host,
+            m: *family.backend.CudaBackend,
+            stream: *lanes.Stream,
+            slot: u32,
+            at: u32,
+            fn saveBase(o: @This()) !*family.snapshot.Snap {
+                return family.snapshot.save(o.h.a, &o.m.state, o.slot, o.at, o.m.hLastBytes(o.slot), o.m.logits(o.slot), o.m.slots[o.slot].last_argmax);
+            }
+            fn attachExtra(o: @This(), saved: *family.snapshot.Snap) !void {
+                if (o.h.dflash2) |d| saved.df2 = try d.snapSave(o.h.a, o.stream, o.at, if (o.m.taps) |*ts| ts else null, o.slot);
+            }
+            fn relay(o: @This(), saved: *family.snapshot.Snap) !void {
+                try o.m.sync.notifySnapSave(o.m.k, o.slot, o.at, saved);
+            }
+        };
+        const saved = try saveSnapWithRelay(family.snapshot.Snap, h.a, SaveOps{ .h = h, .m = m, .stream = stream, .slot = slot, .at = at });
         return @as(api.prompt_cache.Saved, @ptrCast(saved));
     }
 
@@ -101,7 +208,12 @@ const Host = struct {
         try m.ensureCtx();
         const slot = m.find(stream) catch try m.acquire(stream);
         try m.sync.notifySnapRestore(m.k, slot, snap);
-        try family.snapshot.restore(&m.state, slot, snap, m.hLastBytes(slot), m.logits(slot));
+        family.snapshot.restore(&m.state, slot, snap, m.hLastBytes(slot), m.logits(slot)) catch |err| {
+            m.sync.sendStep(m.k, .{ .kind = @backingInt(family.tp.StepKind.reset), .slot = slot }, &.{}) catch {};
+            m.state.reset(slot, m.stream.handle) catch {};
+            m.stream.synchronize() catch {};
+            return err;
+        };
         if (h.dflash2) |d| {
             if (snap.at > 0) {
                 if (snap.df2) |*df2| {
@@ -140,6 +252,7 @@ fn requestedLanes(o: api.Open) u32 {
 pub fn refusal(o: api.Open) ?[]const u8 {
     if (o.tp != 1 and o.tp != 2) return "NemoChonk CUDA: --tp must be 1 or 2";
     if (o.rank >= o.tp) return "NemoChonk CUDA: --rank must be less than --tp";
+    if (o.tp > 1 and o.drafts and o.drafter != null) return "NemoChonk CUDA: --drafter is not supported with --tp 2";
     if (o.vision != null) return "NemoChonk CUDA: image input is deferred to phase 2 on this text adapter";
     if (o.slide or o.learn != null or o.learn_conversations or o.recall or o.record != null or o.spill != .off)
         return "NemoChonk CUDA: learned states and on-disk prompt states are not implemented";
@@ -200,6 +313,7 @@ fn inner(_: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
     const cache: u64 = if (o.prompt_cache_gib) |g| @intFromFloat(g * GiB) else GiB;
     const world: u32 = o.tp;
     const rank: u32 = o.rank;
+    const rt = try RuntimeEnv.read(c.mtp != null);
 
     if (world > 1) {
         const master_opt: ?[]const u8 = if (o.master.len > 0) o.master else null;
@@ -207,19 +321,39 @@ fn inner(_: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
         if (std.c.getenv("NCCL_COMM_ID") == null) return error.NoCommId;
         try cuda.tp_watch.start(io, rank, world);
         std.log.info("[tensorfold] nemochonk_cuda: rank {d} of {d} ({s})", .{ rank, world, o.launch_from });
+        return innerWatched(gpa, io, o, c, capacity, streams, cache, world, rank, rt) catch |err| {
+            if (err != error.FollowerDone) cuda.tp_watch.fail(@errorName(err));
+            return err;
+        };
     }
+    return innerWatched(gpa, io, o, c, capacity, streams, cache, world, rank, rt);
+}
 
+fn innerWatched(gpa: A, io: std.Io, o: api.Open, c: family.config.Config, capacity: i64, streams: u32, cache: u64, world: u32, rank: u32, rt: RuntimeEnv) !api.Opened {
     const drafter_dir = if (o.drafts and world == 1) o.drafter else null;
     const use_dflash2 = (drafter_dir != null);
-    const env = @import("sys").environment;
-    const use_mtp = o.drafts and !use_dflash2 and (env.read(bool, "TF_NEMOCHONK_MTP", c.mtp != null) catch (c.mtp != null));
-    const use_shortlist = env.read(bool, "TF_NEMOCHONK_SHORTLIST", true) catch true;
-    const use_graphs = env.read(bool, "TF_NEMOCHONK_GRAPHS", true) catch true;
-    const use_tp_graphs = env.read(bool, "TF_NEMOCHONK_TP_GRAPHS", true) catch true;
-    const roce_kb: usize = env.read(usize, "TF_ROCE_MAX_KB", 4096) catch 4096;
-    // TF_NEMOCHONK_ADAPTIVE_TOPK: 0x666c6f's L8 fold; non-boundary blocks route the fewest covering 90% (min 6).
-    const adaptive_topk = env.read(bool, "TF_NEMOCHONK_ADAPTIVE_TOPK", false) catch false;
+    const use_mtp = o.drafts and !use_dflash2 and rt.use_mtp;
     const dev_ord: c_int = @intCast(o.device orelse 0);
+
+    // Exchange checkpoint, build, precision, and execution-setting identity before any paired collectives run.
+    if (world > 1) {
+        const identity = try family.tp_identity.compute(gpa, io, o.dir, .{
+            .release = o.release,
+            .kernel_digest = family.kernels.Kernels.embeddedDigest(),
+            .world = world,
+            .capacity = @intCast(capacity),
+            .streams = streams,
+            .use_mtp = use_mtp,
+            .use_shortlist = rt.use_shortlist,
+            .use_graphs = rt.use_graphs,
+            .use_tp_graphs = rt.use_tp_graphs,
+            .adaptive_topk = rt.adaptive_topk,
+            .use_dflash2 = use_dflash2,
+            .roce_wanted = cuda.roce.wanted(world),
+            .roce_kb = rt.roce_kb,
+        });
+        try cuda.tp_watch.ready(io, identity);
+    }
 
     const h = try gpa.create(Host);
     h.* = .{ .a = gpa };
@@ -233,21 +367,9 @@ fn inner(_: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
     h.k = try family.kernels.Kernels.load(gpa, d);
 
     if (world > 1) {
-        var lib = try cuda.nccl.Library.open();
-        errdefer lib.close();
-        var id: cuda.nccl.UniqueId = undefined;
-        if (rank == 0) {
-            try lib.check(lib.api.ncclGetUniqueId(&id), "ncclGetUniqueId");
-            cuda.tp_watch.sendId(&id.internal);
-        } else {
-            id.internal = try cuda.tp_watch.takeId(io);
-        }
-        var comm: cuda.nccl.Comm = null;
-        try lib.check(lib.api.ncclCommInitRank(&comm, @intCast(world), id, @intCast(rank)), "ncclCommInitRank");
-        _ = try cuda.peer_fabric_nccl.verify(d, &lib, comm, rank, world);
-        h.group = .{ .lib = lib, .comm = comm, .rank = rank, .world = world };
-        try h.group.?.openRoce(gpa, io, d, h.stream.?, roce_kb * 1024);
-        h.link = try family.tp.Link.init(gpa, d, &h.group.?, h.stream.?, 4096);
+        const roce_bytes = try std.math.mul(usize, rt.roce_kb, 1024);
+        const ops = NcclOps{ .gpa = gpa, .io = io, .d = d, .stream = h.stream.?, .roce_bytes = roce_bytes };
+        try family.tp_startup.openTransport(h, ops, io, rank, world);
     }
 
     var sh = try family.shards.Shards.open(gpa, io, o.dir);
@@ -255,7 +377,7 @@ fn inner(_: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
 
     h.model = try family.weights.Model.load(gpa, io, d, h.stream.?, &h.k.?, c, &sh, .{
         .load_mtp = use_mtp,
-        .build_shortlist = use_shortlist and (use_mtp or use_dflash2),
+        .build_shortlist = rt.use_shortlist and (use_mtp or use_dflash2),
         .rank = rank,
         .world = world,
     });
@@ -277,16 +399,16 @@ fn inner(_: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
         streams,
         @intCast(capacity),
         use_mtp,
-        use_graphs,
-        adaptive_topk,
+        rt.use_graphs,
+        rt.adaptive_topk,
         tp_grp,
         if (h.link) |*l| l else null,
     );
     const m = h.be_impl.?;
-    m.graphs.allow_tp_graphs = use_tp_graphs;
+    m.graphs.allow_tp_graphs = rt.use_tp_graphs;
     if (drafter_dir) |ddir| {
         h.dflash2 = try family.dflash2.Drafter.init(gpa, io, d, h.ctx.?, h.stream.?, &h.k.?, &h.model.?, ddir, .{
-            .use_shortlist = use_shortlist,
+            .use_shortlist = rt.use_shortlist,
             .shortlist_vocab = 65536,
             .tree_mode = true,
         });
@@ -299,7 +421,7 @@ fn inner(_: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
     const total_vram = h.model.?.total_vram_bytes + m.state.total_bytes + m.scratch.total_bytes + df_vram;
     const has_exl3 = h.model.?.has_exl3;
     const has_roce = if (h.group) |g| (g.fast != null) else false;
-    std.log.info("nemochonk_cuda: rank {d}/{d} ready in {d:.0} ms ({d:.2} GiB VRAM, {s}, roce={}, ctx={d}, mtp={}, dflash2={}, graphs={})", .{
+    std.log.info("nemochonk_cuda: rank {d}/{d} ready in {d:.0} ms ({d:.2} GiB VRAM, {s}, roce={}, ctx={d}, mtp={}, dflash2={}, graphs={}, tp_graphs={})", .{
         rank,
         world,
         boot_ms,
@@ -309,19 +431,17 @@ fn inner(_: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
         capacity,
         use_mtp,
         use_dflash2,
-        use_graphs,
+        rt.use_graphs,
+        rt.use_tp_graphs,
     });
 
-    if (world > 1) {
-        try cuda.tp_watch.ready(io, .{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 });
-    }
     if (rank != 0) {
         m.follow(io, &h.link.?) catch |err| {
             std.log.err("nemochonk_cuda: rank {d} follower stopped ({s})", .{ rank, @errorName(err) });
-            cuda.tp_watch.fail(@errorName(err));
             return err;
         };
         cuda.tp_watch.ended();
+        h.follower_done = true;
         return error.FollowerDone;
     }
     if (h.link) |*l| l.asleep = cuda.tp_watch.open();
@@ -386,7 +506,8 @@ fn inner(_: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
     return .{ .engine = h.host.?.engine(), .close = Host.close, .ctx = h };
 }
 
-fn words(_: ?*anyopaque, err: anyerror) ?[]const u8 {
+pub fn words(_: ?*anyopaque, err: anyerror) ?[]const u8 {
+    if (cuda.tp_watch.explain(err)) |why| return why;
     return switch (err) {
         error.NemochonkContextLimit => "NemoChonk CUDA: prompt plus reply exceeds configured --context",
         error.ContextFull => "NemoChonk CUDA: sequence length exceeds configured --context",
@@ -400,6 +521,15 @@ fn words(_: ?*anyopaque, err: anyerror) ?[]const u8 {
         error.Exl3KernelsNotLoaded => "NemoChonk CUDA: EXL3 CUDA modules were not initialized for this checkpoint",
         error.UnsupportedExl3DenseDispatch => "NemoChonk CUDA: unsupported EXL3 weight routed to non-EXL3 dense dispatch",
         error.UnsupportedTpExl3 => "NemoChonk CUDA: --tp 2 is not supported for EXL3 checkpoints (use --tp 1)",
+        error.CheckpointBytesDiffer => "NemoChonk CUDA: ranks disagree on checkpoint bytes, build, precision, or execution settings",
+        error.RankNeverReady => "NemoChonk CUDA: not every TP rank reported ready before timeout",
+        error.RankNeverSentId => "NemoChonk CUDA: rank 0 did not send its NCCL communicator id before timeout",
+        error.NoCommId => "NemoChonk CUDA: --tp 2 requires --master (or NCCL_COMM_ID) on every rank",
+        error.InvalidEnvironment => "NemoChonk CUDA: invalid environment variable value (check stderr for accepted forms)",
         else => null,
     };
+}
+
+test {
+    _ = @import("serve_engine_test.zig");
 }

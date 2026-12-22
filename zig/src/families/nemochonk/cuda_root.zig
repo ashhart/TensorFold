@@ -33,6 +33,10 @@ test {
     _ = @import("cuda/weights_exl3_test.zig");
     _ = taps;
     _ = dflash2_config;
+    _ = @import("cuda/tp.zig");
+    _ = @import("cuda/tp_identity.zig");
+    _ = @import("cuda/tp_startup.zig");
+    _ = @import("cuda/backend_tp.zig");
     _ = @import("cuda/backend_helpers.zig");
     _ = @import("cuda/kernels_dense.zig");
     std.testing.refAllDecls(layer);

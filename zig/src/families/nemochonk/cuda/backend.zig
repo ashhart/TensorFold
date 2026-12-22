@@ -225,22 +225,22 @@ pub const CudaBackend = struct {
                 errdefer slot.* = .{};
                 if (s.reuse.saved) |ptr| {
                     const snap: *const @import("snapshot.zig").Snap = @ptrCast(@alignCast(ptr));
-                    const df2_ok = if (m.on_restore) |cb| blk: {
-                        if (cb.func(cb.ctx, s, snap)) |_| break :blk true else |_| break :blk false;
-                    } else true;
-                    if (df2_ok) {
-                        m.sync.notifySnapRestore(m.k, idx, snap) catch {};
+                    const df2_ok = if (m.on_restore) |cb| if (cb.func(cb.ctx, s, snap)) |_| true else |_| false else true;
+                    const synced = df2_ok and if (m.sync.notifySnapRestore(m.k, idx, snap)) |_| true else |_| false;
+                    if (synced) {
                         if (@import("snapshot.zig").restore(&m.state, idx, snap, m.hLastBytes(idx), m.logits(idx))) {
                             slot.last_argmax = snap.last_argmax;
                             slot.mtp_pos = if (snap.at > 0) snap.at - 1 else 0;
                             slot.held_count = 0;
                         } else |_| {
                             if (m.on_release) |cb| cb.func(cb.ctx, s);
+                            m.sync.sendStep(m.k, .{ .kind = @backingInt(tp_mod.StepKind.reset), .slot = idx }, &.{}) catch {};
                             m.state.reset(idx, m.stream.handle) catch {};
                             m.stream.synchronize() catch {};
                             s.reuse_failed = true;
                         }
                     } else {
+                        if (df2_ok) if (m.on_release) |cb| cb.func(cb.ctx, s);
                         s.reuse_failed = true;
                     }
                 }
@@ -295,7 +295,10 @@ pub const CudaBackend = struct {
         const rows: u32 = @intCast(end - pos);
         const is_final = (end == s.prompt_len);
         const prompt = s.prompt();
-        for (prompt[pos..end]) |id| if (id >= m.model.c.vocab) return error.NemochonkTokenOutOfRange;
+        const plan = backend_tp.PrefillPlan.init(slot, pos, rows, is_final, m.use_mtp);
+        const relay_end = pos + plan.relayWords();
+        if (relay_end > prompt.len) return error.NemochonkPrefillBounds;
+        for (prompt[pos..relay_end]) |id| if (id >= m.model.c.vocab) return error.NemochonkTokenOutOfRange;
 
         const H: usize = m.model.c.hidden;
         const need_bridge = m.use_mtp and pos > 0 and m.slots[slot].mtp_pos < pos;
@@ -311,8 +314,8 @@ pub const CudaBackend = struct {
             m.slots[slot].mtp_pos = pos;
         }
 
-        const mtp_rows: u32 = if (!m.use_mtp) 0 else if (!is_final) rows else if (rows > 1) rows - 1 else 0;
-        try m.sync.sendStep(m.k, .{ .kind = @backingInt(tp_mod.StepKind.prefill), .slot = slot, .p0 = rows, .p1 = @intFromBool(is_final), .p2 = mtp_rows, .p3 = pos }, prompt[pos..end]);
+        const mtp_rows = plan.mtp_rows;
+        try m.sync.sendStep(m.k, plan.header(), prompt[pos..relay_end]);
         try m.scratch.load(&m.state, &.{.{ .slot = slot, .rows = rows, .commit = true }}, prompt[pos..end], m.stream);
 
         if (mtp_rows > 0) {

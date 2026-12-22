@@ -355,6 +355,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_NEMOCHONK_MTP` | release, tool, test | other |
 | `TF_NEMOCHONK_PRIVATE_EXPERTS` | release, tool, test | other |
 | `TF_NEMOCHONK_SHORTLIST` | test | other |
+| `TF_NEMOCHONK_TP_GRAPHS` | test | other |
 | `TF_NEMOTRON_HEAD_FP8` | release, tool, test | other |
 | `TF_NEMOTRON_METAL_KV_PAGES` | release, tool, test | other |
 | `TF_NEMOTRON_RANK` | release, tool, test | other |

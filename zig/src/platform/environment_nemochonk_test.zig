@@ -14,6 +14,7 @@ const Fixture = struct {
 
 test "NemoChonk env: each flag accepts 0 and 1" {
     for (nc.rules) |r| {
+        if (r.kind != .flag) continue;
         try t.expect(!try e.value(bool, r.name, "0", true));
         try t.expect(try e.value(bool, r.name, "1", false));
         try t.expectError(error.InvalidEnvironment, e.parse(r.name, "2"));
@@ -42,4 +43,46 @@ test "NemoChonk env: MTP is checked on Metal and CUDA; graphs/shortlist CUDA onl
     try e.checkScope(.cuda, Fixture{ .name = "TF_NEMOCHONK_GRAPHS", .raw = "1" });
     try t.expect(try e.refusal(t.allocator, Fixture{ .name = "TF_NEMOCHONK_GRAPHS", .raw = "0" }, .{ .metal = true }) == null);
     try e.checkScope(.metal, Fixture{ .name = "TF_NEMOCHONK_PRIVATE_EXPERTS", .raw = "1" });
+}
+
+test "NemoChonk env: TF_NEMOCHONK_TP_GRAPHS accepts unset/blank/0/1 and refuses invalid values" {
+    const name = "TF_NEMOCHONK_TP_GRAPHS";
+    try t.expect(try e.value(bool, name, null, true));
+    try t.expect(try e.value(bool, name, "", true));
+    try t.expect(try e.value(bool, name, "  ", true));
+    try t.expect(!try e.value(bool, name, "0", true));
+    try t.expect(try e.value(bool, name, "1", false));
+    try t.expect(e.rule(name).matches(.cuda));
+    for ([_]e.Scope{ .metal, .hip, .cpu }) |scope| try t.expect(!e.rule(name).matches(scope));
+    try e.checkScope(.cuda, Fixture{ .name = name, .raw = "0" });
+    try e.checkScope(.cuda, Fixture{ .name = name, .raw = "1" });
+    for ([_][]const u8{ "2", "true", "-1", "yes" }) |bad| {
+        try t.expectError(error.InvalidEnvironment, e.parse(name, bad));
+        try t.expectError(error.InvalidEnvironment, e.value(bool, name, bad, true));
+    }
+    const why = (try e.refusal(t.allocator, Fixture{ .name = name, .raw = "yes" }, .{ .cuda = true })).?;
+    defer t.allocator.free(why);
+    try t.expect(std.mem.indexOf(u8, why, name) != null);
+    try t.expect(std.mem.indexOf(u8, why, "0 or 1") != null);
+}
+
+test "NemoChonk env: TF_ROCE_MAX_KB parses unset/valid KiB bounds and refuses out-of-range or bad text" {
+    const name = "TF_ROCE_MAX_KB";
+    try t.expectEqual(@as(usize, 4096), try e.value(usize, name, null, 4096));
+    try t.expectEqual(@as(usize, 4096), try e.value(usize, name, "", 4096));
+    try t.expectEqual(@as(usize, 4096), try e.value(usize, name, " \t ", 4096));
+    try t.expectEqual(@as(usize, 1), try e.value(usize, name, "1", 4096));
+    try t.expectEqual(@as(usize, 512), try e.value(usize, name, "512", 4096));
+    try t.expectEqual(@as(usize, 4194303), try e.value(usize, name, "4194303", 4096));
+    try t.expect(e.rule(name).matches(.cuda));
+    for ([_]e.Scope{ .metal, .hip, .cpu }) |scope| try t.expect(!e.rule(name).matches(scope));
+    try e.checkScope(.cuda, Fixture{ .name = name, .raw = "4096" });
+    for ([_][]const u8{ "0", "4194304", "-1", "bad", "1024\n" }) |bad| {
+        try t.expectError(error.InvalidEnvironment, e.parse(name, bad));
+        try t.expectError(error.InvalidEnvironment, e.value(usize, name, bad, 4096));
+    }
+    const why = (try e.refusal(t.allocator, Fixture{ .name = name, .raw = "0" }, .{ .cuda = true })).?;
+    defer t.allocator.free(why);
+    try t.expect(std.mem.indexOf(u8, why, name) != null);
+    try t.expect(std.mem.indexOf(u8, why, "4194303") != null);
 }

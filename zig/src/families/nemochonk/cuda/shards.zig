@@ -53,7 +53,7 @@ pub const ShardFile = struct {
     file_size: u64 = 0,
 };
 
-fn isTextTensor(name: []const u8) bool {
+pub fn isTextTensor(name: []const u8) bool {
     if (std.mem.startsWith(u8, name, "vision_encoder.")) return false;
     if (std.mem.startsWith(u8, name, "patch_merger.")) return false;
     if (std.mem.startsWith(u8, name, "pre_mm_projector_norm.")) return false;
