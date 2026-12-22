@@ -463,12 +463,12 @@ pub fn encodeMoeRow(
     // 2. Run each selected Top-K expert on GPU and accumulate weighted outputs
     for (0..c.active_experts) |slot_idx| {
         const slot: u32 = @intCast(slot_idx);
-        encodeMoeLinear(e, &model.quant_kernels, x, x_off, bank.gate, moe_ids, mlp_gate, inter, c.hidden, slot, bank.gate_w_stride, bank.gate_sb_stride);
-        encodeMoeLinear(e, &model.quant_kernels, x, x_off, bank.up, moe_ids, mlp_up, inter, c.hidden, slot, bank.gate_w_stride, bank.gate_sb_stride);
+        encodeMoeLinear(e, myelin, &model.quant_kernels, x, x_off, bank.gate, moe_ids, mlp_gate, inter, c.hidden, slot, bank.gate_w_stride, bank.gate_sb_stride);
+        encodeMoeLinear(e, myelin, &model.quant_kernels, x, x_off, bank.up, moe_ids, mlp_up, inter, c.hidden, slot, bank.gate_w_stride, bank.gate_sb_stride);
         e.barrier();
         encodeActMul(e, model, myelin, mlp_gate, mlp_up, mlp_act, inter, 1);
         e.barrier();
-        encodeMoeLinear(e, &model.quant_kernels, mlp_act, 0, bank.down, moe_ids, exp_out, c.hidden, inter, slot, bank.down_w_stride, bank.down_sb_stride);
+        encodeMoeLinear(e, myelin, &model.quant_kernels, mlp_act, 0, bank.down, moe_ids, exp_out, c.hidden, inter, slot, bank.down_w_stride, bank.down_sb_stride);
         e.barrier();
         e.setPipeline(model.quant_kernels.moe_accum);
         e.setBuffer(res_out, res_off, 0);
@@ -511,6 +511,7 @@ pub fn encodeMoeRow(
 
 fn encodeMoeLinear(
     e: mtl.ComputeEncoder,
+    myelin: *rt.Myelin,
     qk: *const dqk.QuantKernels,
     x: mtl.Buffer,
     x_off: usize,
@@ -525,13 +526,18 @@ fn encodeMoeLinear(
 ) void {
     switch (w) {
         .bf16 => |ref| {
-            e.setPipeline(qk.moe_bf16);
+            const d = myelin.observeAndDispatchDay0(.day0_moe_bf16, k, n, 16, 0, dqk.all_quant_source, qk.moe_bf16, 1);
+            e.setPipeline(d.pipe);
+            if (d.launch.tgem_bytes > 0) e.setThreadgroupMemory(d.launch.tgem_bytes, 0);
+            const tg = d.launch.resolveTg(128, 1, 1);
+            const sgs: u32 = @max(1, @as(u32, @intCast(tg.width / 32)));
+            const cols_per_tg = sgs * @max(1, d.launch.cols_per_sg);
             e.setBuffer(x, x_off, 0);
             e.setBuffer(ref.buf, ref.off, 1);
             e.setBuffer(moe_ids, 0, 2);
             e.setBuffer(y, 0, 3);
             e.setValue(dqk.MoeLinearArgs{ .n = n, .k = k, .bits = 16, .group = 64, .slot = slot, .w_stride_elems = w_stride, .sb_stride_elems = 0 }, 4);
-            e.dispatchGroups(mtl.Size.of((n + 3) / 4, 1, 1), mtl.Size.of(128, 1, 1));
+            e.dispatchGroups(mtl.Size.of((n + cols_per_tg - 1) / cols_per_tg, 1, 1), tg);
         },
         .quant => |q| {
             e.setPipeline(qk.moe_quant);

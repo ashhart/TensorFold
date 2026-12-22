@@ -68,10 +68,24 @@ pub const OpenKind = enum(u8) {
     day0_qmv = 14,
     day0_qmm = 15,
     day0_qmv_gate_up = 16,
+    day0_gemm_gate_up = 17,
+    day0_gqa_prefill = 18,
+    day0_moe_bf16 = 19,
 
     pub fn isDay0(k: OpenKind) bool {
         return switch (k) {
-            .day0_add_norm, .day0_silu_mul, .day0_gemv, .day0_gate_up, .day0_gemm, .day0_qmv, .day0_qmm, .day0_qmv_gate_up => true,
+            .day0_add_norm,
+            .day0_silu_mul,
+            .day0_gemv,
+            .day0_gate_up,
+            .day0_gemm,
+            .day0_qmv,
+            .day0_qmm,
+            .day0_qmv_gate_up,
+            .day0_gemm_gate_up,
+            .day0_gqa_prefill,
+            .day0_moe_bf16,
+            => true,
             else => false,
         };
     }
@@ -99,6 +113,9 @@ pub const OpenKind = enum(u8) {
             .day0_qmv => "day0_qmv_affine",
             .day0_qmm => "day0_qmm_affine",
             .day0_qmv_gate_up => "day0_qmv_gate_up_silu",
+            .day0_gemm_gate_up => "day0_gemm_gate_up_silu",
+            .day0_gqa_prefill => "day0_gqa_prefill",
+            .day0_moe_bf16 => "day0_moe_linear_bf16",
         };
     }
 };

@@ -2,9 +2,17 @@
 const std = @import("std");
 const open = @import("open_kernels.zig");
 const qops = @import("day0_codegen_ops.zig");
+const hw = @import("day0_codegen_hw.zig");
 const Allocator = std.mem.Allocator;
 
 pub const resolveQuant = qops.resolveQuant;
+
+/// Matrix-tile codegen mode: `.nax` (M5+ tensorUnits only), `.sgmm` (M1-M4 fallback), or `.auto`.
+pub const TileMode = enum(u8) {
+    auto = 0,
+    nax = 1,
+    sgmm = 2,
+};
 
 /// Compact, serializable schedule genome for autonomous Day-0 Metal kernel evolution.
 pub const Day0Genome = struct {
@@ -15,18 +23,28 @@ pub const Day0Genome = struct {
     tile_m: u8 = 32, // for GEMM/QMM: 16, 32, 64 (or 4, 8 for QMM)
     tile_n: u8 = 64, // for GEMM/QMM: 32, 64, 128
     vec_load: u8 = 8, // 4 or 8 elements per lane per step (BF16), or 1/2 words per lane (Quant)
+    tile_mode: TileMode = .auto, // .nax (M5+ matmul2d), .sgmm (M1-M4 simdgroup_float8x8), or .auto
 
     pub fn eql(a: Day0Genome, b: Day0Genome) bool {
         return std.meta.eql(a, b);
     }
 
+    pub fn resolveTileMode(g: Day0Genome, has_tensor_units: bool) ?TileMode {
+        return switch (g.tile_mode) {
+            .nax => if (has_tensor_units) .nax else null,
+            .sgmm => .sgmm,
+            .auto => if (has_tensor_units) .nax else if (g.tile_m <= 32 and g.tile_n <= 64 and g.sgs_per_tg == 4) .sgmm else null,
+        };
+    }
+
     pub fn baseline(kind: open.OpenKind) Day0Genome {
         return switch (kind) {
-            .day0_gemv => .{ .sgs_per_tg = 4, .cols_per_sg = 1, .unroll = 1, .tg_x_cache = false, .tile_m = 32, .tile_n = 64, .vec_load = 8 },
+            .day0_gemv, .day0_moe_bf16 => .{ .sgs_per_tg = 4, .cols_per_sg = 1, .unroll = 1, .tg_x_cache = false, .tile_m = 32, .tile_n = 64, .vec_load = 8 },
             .day0_gate_up => .{ .sgs_per_tg = 2, .cols_per_sg = 1, .unroll = 1, .tg_x_cache = false, .tile_m = 32, .tile_n = 64, .vec_load = 8 },
             .day0_qmv => .{ .sgs_per_tg = 4, .cols_per_sg = 1, .unroll = 1, .tg_x_cache = false, .tile_m = 32, .tile_n = 64, .vec_load = 1 },
             .day0_qmv_gate_up => .{ .sgs_per_tg = 2, .cols_per_sg = 1, .unroll = 1, .tg_x_cache = false, .tile_m = 32, .tile_n = 64, .vec_load = 1 },
-            .day0_gemm => .{ .sgs_per_tg = 4, .cols_per_sg = 1, .unroll = 1, .tg_x_cache = false, .tile_m = 32, .tile_n = 64, .vec_load = 8 },
+            .day0_gemm, .day0_gemm_gate_up => .{ .sgs_per_tg = 4, .cols_per_sg = 1, .unroll = 1, .tg_x_cache = false, .tile_m = 32, .tile_n = 64, .vec_load = 8 },
+            .day0_gqa_prefill => .{ .sgs_per_tg = 4, .cols_per_sg = 1, .unroll = 1, .tg_x_cache = true, .tile_m = 1, .tile_n = 1, .vec_load = 4 },
             .day0_qmm => .{ .sgs_per_tg = 4, .cols_per_sg = 1, .unroll = 1, .tg_x_cache = false, .tile_m = 4, .tile_n = 1, .vec_load = 1 },
             .day0_add_norm => .{ .sgs_per_tg = 8, .cols_per_sg = 1, .unroll = 1, .tg_x_cache = false, .tile_m = 32, .tile_n = 64, .vec_load = 4 },
             .day0_silu_mul => .{ .sgs_per_tg = 8, .cols_per_sg = 1, .unroll = 1, .tg_x_cache = false, .tile_m = 32, .tile_n = 64, .vec_load = 1 },
@@ -43,7 +61,7 @@ pub const Day0Genome = struct {
     pub fn isValid(g: Day0Genome, key: open.OpenKey, has_tensor_units: bool) bool {
         if (!key.kind.isDay0()) return false;
         switch (key.kind) {
-            .day0_gemv, .day0_gate_up => {
+            .day0_gemv, .day0_gate_up, .day0_moe_bf16 => {
                 if (g.sgs_per_tg != 2 and g.sgs_per_tg != 4 and g.sgs_per_tg != 8) return false;
                 if (g.cols_per_sg != 1 and g.cols_per_sg != 2 and g.cols_per_sg != 4) return false;
                 if (g.unroll != 1 and g.unroll != 2 and g.unroll != 4) return false;
@@ -67,15 +85,30 @@ pub const Day0Genome = struct {
                 }
                 return key.n >= 1;
             },
-            .day0_gemm => {
-                if (!has_tensor_units) return false;
-                if (g.sgs_per_tg != 4 and g.sgs_per_tg != 8) return false;
-                const valid_tile = (g.tile_m == 32 and g.tile_n == 64) or
-                    (g.tile_m == 64 and g.tile_n == 64) or
-                    (g.tile_m == 32 and g.tile_n == 128) or
-                    (g.tile_m == 64 and g.tile_n == 128);
-                if (!valid_tile) return false;
+            .day0_gemm, .day0_gemm_gate_up => {
+                const mode = g.resolveTileMode(has_tensor_units) orelse return false;
+                if (mode == .nax) {
+                    if (!has_tensor_units) return false;
+                    if (g.sgs_per_tg != 4 and g.sgs_per_tg != 8) return false;
+                    const valid_tile = (g.tile_m == 32 and g.tile_n == 64) or
+                        (g.tile_m == 64 and g.tile_n == 64) or
+                        (g.tile_m == 32 and g.tile_n == 128) or
+                        (g.tile_m == 64 and g.tile_n == 128);
+                    if (!valid_tile) return false;
+                    return key.k >= 16 and key.n >= 16;
+                }
+                if (g.sgs_per_tg != 4) return false;
+                if (g.unroll != 1 and g.unroll != 2) return false;
+                const valid_sgmm = (g.tile_m == 16 and g.tile_n == 32) or
+                    (g.tile_m == 32 and g.tile_n == 32) or
+                    (g.tile_m == 32 and g.tile_n == 64);
+                if (!valid_sgmm) return false;
                 return key.k >= 16 and key.n >= 16;
+            },
+            .day0_gqa_prefill => {
+                if (g.sgs_per_tg != 2 and g.sgs_per_tg != 4 and g.sgs_per_tg != 8) return false;
+                if (g.unroll != 1 and g.unroll != 2) return false;
+                return key.k >= 32 and key.k <= 256 and key.n >= 1;
             },
             .day0_qmm => {
                 const q = resolveQuant(key) orelse return false;
@@ -120,9 +153,25 @@ pub const Day0Genome = struct {
                 g.sgs_per_tg, g.cols_per_sg, g.unroll, g.vec_load,
                 if (g.tg_x_cache) "·SHX" else "",
             }) catch "day0_qgu",
-            .day0_gemm => std.fmt.bufPrint(buf, "M{d}x{d}·SG{d}", .{
-                g.tile_m, g.tile_n, g.sgs_per_tg,
+            .day0_gemm => std.fmt.bufPrint(buf, "{s}M{d}x{d}·SG{d}", .{
+                if (g.tile_mode == .sgmm) "SGMM·" else if (g.tile_mode == .nax) "NAX·" else "",
+                g.tile_m,
+                g.tile_n,
+                g.sgs_per_tg,
             }) catch "day0_gemm",
+            .day0_gemm_gate_up => std.fmt.bufPrint(buf, "{s}GUM{d}x{d}·SG{d}", .{
+                if (g.tile_mode == .sgmm) "SGMM·" else "NAX·",
+                g.tile_m,
+                g.tile_n,
+                g.sgs_per_tg,
+            }) catch "day0_gemm_gu",
+            .day0_gqa_prefill => std.fmt.bufPrint(buf, "ATTNP·SG{d}·U{d}", .{
+                g.sgs_per_tg, g.unroll,
+            }) catch "day0_attnp",
+            .day0_moe_bf16 => std.fmt.bufPrint(buf, "MOE·SG{d}·C{d}·U{d}{s}", .{
+                g.sgs_per_tg, g.cols_per_sg, g.unroll,
+                if (g.tg_x_cache) "·SHX" else "",
+            }) catch "day0_moe",
             .day0_qmm => std.fmt.bufPrint(buf, "QM{d}·SG{d}·C{d}·U{d}", .{
                 g.tile_m, g.sgs_per_tg, g.cols_per_sg, g.unroll,
             }) catch "day0_qmm",
@@ -150,7 +199,16 @@ pub fn emit(a: Allocator, key: open.OpenKey, g: Day0Genome, has_tensor_units: bo
         .day0_gate_up => try emitGateUp(o, key, g),
         .day0_qmv => try qops.emitQmv(o, key, g),
         .day0_qmv_gate_up => try qops.emitQmvGateUp(o, key, g),
-        .day0_gemm => try emitGemm(o, g),
+        .day0_gemm => {
+            const mode = g.resolveTileMode(has_tensor_units) orelse return error.InvalidDay0Genome;
+            if (mode == .nax) try hw.emitGemmNax(o, g) else try hw.emitGemmSgmm(o, g);
+        },
+        .day0_gemm_gate_up => {
+            const mode = g.resolveTileMode(has_tensor_units) orelse return error.InvalidDay0Genome;
+            if (mode == .nax) try hw.emitGemmGateUpNax(o, g) else try hw.emitGemmGateUpSgmm(o, g);
+        },
+        .day0_gqa_prefill => try hw.emitGqaPrefill(o, g),
+        .day0_moe_bf16 => try hw.emitMoeBf16(o, key, g),
         .day0_qmm => try qops.emitQmm(o, key, g),
         .day0_add_norm => try emitAddNorm(o, g),
         .day0_silu_mul => try emitSiluMul(o, g),
@@ -372,52 +430,6 @@ fn emitBf16GemvStep(o: anytype, x_as: []const u8, x_ptr: []const u8, cols: u8, v
         }
     }
     try o.writeAll("      }\n");
-}
-
-fn emitGemm(o: anytype, g: Day0Genome) !void {
-    const tg = @as(u32, g.sgs_per_tg) * 32;
-    try o.print(
-        \\// MYELIN_TG: {d}, 1, 1
-        \\// MYELIN_TILE: {d},{d}
-        \\#include <metal_stdlib>
-        \\#include <MetalPerformancePrimitives/MetalPerformancePrimitives.h>
-        \\using namespace metal;
-        \\using namespace mpp::tensor_ops;
-        \\struct GemmArgs {{ uint m, n, k, has_bias; }};
-        \\kernel void day0_gemm_bf16(
-        \\    const device bfloat* X [[buffer(0)]],
-        \\    const device bfloat* W [[buffer(1)]],
-        \\    const device bfloat* B [[buffer(2)]],
-        \\    device bfloat* Y [[buffer(3)]],
-        \\    constant GemmArgs& a [[buffer(4)]],
-        \\    uint3 tgid [[threadgroup_position_in_grid]]) {{
-        \\  const int r0 = int(tgid.y) * {d};
-        \\  const int c0 = int(tgid.x) * {d};
-        \\  if (r0 >= int(a.m) || c0 >= int(a.n)) return;
-        \\  constexpr auto desc = matmul2d_descriptor({d}, {d}, dynamic_length_v<int>, false, true, false, matmul2d_descriptor::mode::multiply);
-        \\  matmul2d<desc, execution_simdgroups<{d}>> op;
-        \\  tensor<device bfloat, dextents<int32_t, 2>, tensor_inline> tA((device bfloat*)X, dextents<int32_t, 2>(int(a.k), int(a.m)));
-        \\  tensor<device bfloat, dextents<int32_t, 2>, tensor_inline> tB((device bfloat*)W, dextents<int32_t, 2>(int(a.k), int(a.n)));
-        \\  auto sa = tA.slice(0, r0);
-        \\  auto sb = tB.slice(0, c0);
-        \\  auto acc = op.template get_destination_cooperative_tensor<metal::remove_addrspace_t<decltype(sa)>, metal::remove_addrspace_t<decltype(sb)>, float>();
-        \\  op.run(sa, sb, acc);
-        \\  #pragma unroll
-        \\  for (ushort i = 0; i < acc.get_capacity(); ++i) {{
-        \\    if (acc.is_valid_element(i)) {{
-        \\      auto coord = acc.get_multidimensional_index(i);
-        \\      const int col = c0 + int(coord[0]);
-        \\      const int row = r0 + int(coord[1]);
-        \\      if (row < int(a.m) && col < int(a.n)) {{
-        \\        float v = acc[i];
-        \\        if (a.has_bias) v += float(B[col]);
-        \\        Y[size_t(row) * a.n + col] = bfloat(v);
-        \\      }}
-        \\    }}
-        \\  }}
-        \\}}
-        \\
-    , .{ tg, g.tile_m, g.tile_n, g.tile_m, g.tile_n, g.tile_m, g.tile_n, g.sgs_per_tg });
 }
 
 fn emitAddNorm(o: anytype, g: Day0Genome) !void {

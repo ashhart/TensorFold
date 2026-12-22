@@ -64,6 +64,16 @@ pub const TxBridge = struct {
     open_count: usize = 0,
     /// Engine-thread-only mirror of open_count for zero-mutex hot-path dispatch.
     engine_open_count: usize = 0,
+    /// Monotonic hot-swap epoch bumped on every open-kernel install, undo, or reset.
+    open_epoch: std.atomic.Value(u64) = .init(0),
+
+    pub fn currentOpenEpoch(t: *const TxBridge) u64 {
+        return t.open_epoch.load(.acquire);
+    }
+
+    pub fn bumpOpenEpoch(t: *TxBridge) void {
+        _ = t.open_epoch.fetchAdd(1, .acq_rel);
+    }
 
     pub fn deinit(t: *TxBridge, gpa: Allocator) void {
         if (t.pending_install) |*p| p.drop(gpa);
@@ -101,6 +111,7 @@ pub const TxBridge = struct {
             ot.tx_id = 0;
             ot.witness_calls.store(0, .monotonic);
         }
+        t.bumpOpenEpoch();
     }
 };
 

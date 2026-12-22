@@ -34,6 +34,8 @@ pub const BaselineSet = struct {
     attn: Function,
     prefill: Function,
     deltanet: ?Function = null,
+    gate_up: ?Function = null,
+    moe_bf16: ?Function = null,
 
     pub fn forKind(self: BaselineSet, kind: cg.OpenKind) !Function {
         return switch (kind) {
@@ -45,6 +47,8 @@ pub const BaselineSet = struct {
             .day0_attn => self.attn,
             .day0_prefill => self.prefill,
             .day0_deltanet => self.deltanet orelse error.MissingBaseline,
+            .day0_gate_up => self.gate_up orelse error.MissingBaseline,
+            .day0_moe_bf16 => self.moe_bf16 orelse error.MissingBaseline,
         };
     }
 };
@@ -56,6 +60,11 @@ pub fn capNByBudget(key: cg.OpenKey) u32 {
     return switch (key.kind) {
         .day0_gemv, .day0_gemm => blk: {
             const row_bytes: usize = @as(usize, k) * 2;
+            const max_rows: usize = @max(1, max_verify_weight_bytes / row_bytes);
+            break :blk @intCast(@min(@as(usize, n), max_rows));
+        },
+        .day0_gate_up, .day0_moe_bf16 => blk: {
+            const row_bytes: usize = @as(usize, k) * 4;
             const max_rows: usize = @max(1, max_verify_weight_bytes / row_bytes);
             break :blk @intCast(@min(@as(usize, n), max_rows));
         },
@@ -166,6 +175,8 @@ pub fn verifyOpenCandidate(
         .day0_attn => seq.verifyAttn(gpa, d, stream, base_func, cand_func, cand_launch, key, reps),
         .day0_prefill => seq.verifyPrefill(gpa, d, stream, base_func, cand_func, cand_launch, key, reps),
         .day0_deltanet => seq.verifyDeltaNet(gpa, d, stream, base_func, cand_func, cand_launch, key, reps),
+        .day0_gate_up => seq.verifyGateUp(gpa, d, stream, base_func, cand_func, cand_launch, key, reps),
+        .day0_moe_bf16 => seq.verifyMoeBf16(gpa, d, stream, base_func, cand_func, cand_launch, key, reps),
     };
 }
 

@@ -126,6 +126,15 @@ pub fn actMul(m: *const dm.Day0CudaModel, s: Stream, g: u64, u: u64, out: u64, t
     try runKernel(m.core_mod.act_mul, .{ .x = ceilDiv(total, 256) }, .{ .x = 256 }, 0, s, .{ g, u, out, a });
 }
 
+/// Fused BF16 Gate+Up+SwiGLU GEMV epilogue (0-ULP bit-identical to separate gate/up GEMV + SiLU mul).
+pub fn fusedGateUpSilu(m: *const dm.Day0CudaModel, t: *tuner_mod.Day0CudaTuner, s: Stream, x: u64, wg: *const dm.LinearWeight, wu: *const dm.LinearWeight, out: u64) !void {
+    const ch = t.resolveDispatch(.{ .kind = .day0_gate_up, .k = wg.in_dim, .n = wg.out_dim }, m.core_mod.fused_gate_up_silu);
+    const blk = ch.launch.base.resolveBlock(64, 1, 1);
+    const rpb = @max(1, (blk.x / 32) * ch.launch.cols_per_warp);
+    const a: dk.GemvArgs = .{ .n = wg.out_dim, .k = wg.in_dim, .has_bias = 0 };
+    try runKernel(ch.func, .{ .x = ceilDiv(wg.out_dim, rpb) }, blk, ch.launch.base.smem_bytes, s, .{ x, wg.w.ptr, wu.w.ptr, out, a });
+}
+
 pub fn qkNorm(m: *const dm.Day0CudaModel, s: Stream, x: u64, w: u64, heads: u32, head_dim: u32, rows: u32, full: bool) !void {
     const flags: u32 = @intFromBool(m.norm_add_one);
     if (full) {
@@ -183,12 +192,15 @@ pub fn moeRoute(m: *const dm.Day0CudaModel, s: Stream, logits: u64, bias: u64, h
     try runKernel(m.quant_mod.moe_route, .{ .x = 1 }, .{ .x = 32 }, 0, s, .{ logits, bias, ids, weights, a });
 }
 
-pub fn moeLinear(m: *const dm.Day0CudaModel, s: Stream, x: u64, bank: *const dm.ExpertBank, ids: u64, y: u64, slot_idx: u32) !void {
+pub fn moeLinear(m: *const dm.Day0CudaModel, t: *tuner_mod.Day0CudaTuner, s: Stream, x: u64, bank: *const dm.ExpertBank, ids: u64, y: u64, slot_idx: u32) !void {
     const a: dq.MoeLinearArgs = .{ .n = bank.out_dim, .k = bank.in_dim, .bits = bank.bits, .group = bank.group, .slot = slot_idx, .w_stride_elems = bank.w_stride_elems, .sb_stride_elems = bank.sb_stride_elems };
     if (bank.isQuant()) {
         try runKernel(m.quant_mod.moe_quant, .{ .x = ceilDiv(bank.out_dim, 4) }, .{ .x = 128 }, 0, s, .{ x, bank.w.ptr, bank.scales.?.ptr, bank.biases.?.ptr, ids, y, a });
     } else {
-        try runKernel(m.quant_mod.moe_bf16, .{ .x = ceilDiv(bank.out_dim, 4) }, .{ .x = 128 }, 0, s, .{ x, bank.w.ptr, ids, y, a });
+        const ch = t.resolveDispatch(.{ .kind = .day0_moe_bf16, .k = bank.in_dim, .n = bank.out_dim }, m.quant_mod.moe_bf16);
+        const blk = ch.launch.base.resolveBlock(128, 1, 1);
+        const rpb = @max(1, (blk.x / 32) * ch.launch.cols_per_warp);
+        try runKernel(ch.func, .{ .x = ceilDiv(bank.out_dim, rpb) }, blk, ch.launch.base.smem_bytes, s, .{ x, bank.w.ptr, ids, y, a });
     }
 }
 

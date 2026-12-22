@@ -8,6 +8,7 @@ const dpk = @import("day0_prefill_kernels.zig");
 const dp = @import("day0_prefill.zig");
 const ops = @import("day0_ops.zig");
 const step = @import("day0_backend_step.zig");
+const replay_mod = @import("day0_metal_replay.zig");
 const rt = @import("runtime.zig");
 const be = lanes.backend;
 const Allocator = std.mem.Allocator;
@@ -137,6 +138,7 @@ pub const Day0Backend = struct {
     auto_profiled: bool = false,
     profile_trace: profile.Trace,
     prefill_scratch: ?dp.PrefillScratch = null,
+    decode_replay: replay_mod.DecodeBatchReplay = .{},
 
     pub fn init(gpa: Allocator, model: *dm.Day0Model, myelin: *rt.Myelin, capacity: u32) !*Day0Backend {
         const c = model.cfg;
@@ -273,6 +275,7 @@ pub const Day0Backend = struct {
 
     fn prefillFn(ptr: *anyopaque, stream: *lanes.Stream) !void {
         const b = cast(ptr);
+        b.decode_replay.invalidate();
         const ids = stream.prompt();
         if (ids.len == 0 or ids.len + stream.max_new > b.capacity) return error.InvalidDay0Prompt;
         const cap: u32 = @intCast(@min(b.capacity, ids.len + stream.max_new + 2));
@@ -371,6 +374,7 @@ pub const Day0Backend = struct {
 
     fn releaseFn(ptr: *anyopaque, stream: *lanes.Stream) void {
         const b = cast(ptr);
+        b.decode_replay.invalidate();
         if (b.caches.fetchRemove(stream)) |e| {
             e.value.deinit();
             b.gpa.destroy(e.value);

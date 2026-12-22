@@ -21,8 +21,8 @@ pub fn openServes(rows: u32) bool {
 pub fn day0OpenServes(kind: open.OpenKind, rows: u32) bool {
     if (rows == 0) return false;
     return switch (kind) {
-        .day0_gemm, .day0_qmm, .day0_add_norm, .day0_silu_mul => rows >= 1,
-        .day0_gemv, .day0_gate_up, .day0_qmv, .day0_qmv_gate_up => rows == open_rows,
+        .day0_gemm, .day0_gemm_gate_up, .day0_gqa_prefill, .day0_qmm, .day0_add_norm, .day0_silu_mul => rows >= 1,
+        .day0_gemv, .day0_gate_up, .day0_qmv, .day0_qmv_gate_up, .day0_moe_bf16 => rows == open_rows,
         else => openServes(rows),
     };
 }

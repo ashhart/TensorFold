@@ -87,6 +87,14 @@ pub const PrefillKernels = struct {
         return if (k.use_tensor_units) gemm_source else gemm_source_sgmm;
     }
 
+    pub fn activeGemmGateUpSource(k: *const PrefillKernels) []const u8 {
+        return if (k.use_tensor_units) all_prefill_source_m4 else all_prefill_source_sgmm;
+    }
+
+    pub fn activeGqaPrefillSource(_: *const PrefillKernels) []const u8 {
+        return all_prefill_source_sgmm;
+    }
+
     pub fn deinit(k: *PrefillKernels) void {
         inline for (.{ k.embed_rows, k.add_rows, k.gemm_base, k.gemm_turbo, k.gemm_gate_up_silu, k.rope_kv_rows_tbl, k.gqa_prefill }) |p| p.deinit();
         k.lib.deinit();

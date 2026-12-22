@@ -16,6 +16,7 @@ test {
     _ = @import("transfer.zig");
     _ = @import("transfer_dispatch_test.zig");
     _ = @import("observe_rows_test.zig");
+    _ = @import("day0_hw_codegen_test.zig");
 }
 
 test "day0_codegen synthesizes valid Metal kernels with exact directives for every Day-0 kind" {
