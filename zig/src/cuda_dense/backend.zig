@@ -211,7 +211,8 @@ pub fn Dense(comptime R: type) type {
 
         /// The round loop's facts: no draft head; host copies in windows up to 16 rows, streams sharing a forward.
         pub fn facts(_: *const D) lanes.Model {
-            return .{ .exact_width = max_window, .gpu_tokens = false, .mtp = false, .speculate = false, .hidden_rows = true, .batch_rows = round_rows, .max_streams = round_rows };
+            // no forward is timed at load: a shared round has no price for drafts, so only a lone stream takes them
+            return .{ .exact_width = max_window, .gpu_tokens = false, .mtp = false, .speculate = false, .hidden_rows = true, .batch_rows = round_rows, .max_streams = round_rows, .shared_heads = false };
         }
 
         fn self(ptr: *anyopaque) *D {
