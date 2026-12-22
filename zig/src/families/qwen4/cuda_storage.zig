@@ -6,6 +6,8 @@ pub fn Backend(comptime cuda: type) type {
         pub const Buffer = cuda.DeviceBuffer;
         pub const supports_fitq = @hasDecl(cuda, "fitq");
         pub const Mapped = struct { host: cuda.HostBuffer, buffer: Buffer };
+        /// CUDA kernels read the committed frame and write only the new row frames.
+        pub const frames_flip = true;
         driver: *const cuda.Driver,
         stream: cuda.Stream,
         context: ?*const cuda.Context = null,
