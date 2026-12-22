@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { authHeaders } from '../api'
 import type { Ctx } from '../ctx'
 import { myelinApi, type MyelinEvent, type MyelinSource, type MyelinSpeedPoint, type MyelinStatus } from '../myelinApi'
+import { runtimeView } from '../myelinView'
 import { sseEvents } from '../sse'
 import MyelinCanvas from './MyelinCanvas'
 import MyelinEditor from './MyelinEditor'
@@ -125,9 +126,9 @@ type Verdict = { baseTps: number; baseDt: number; myelinTps: number; myelinDt: n
 type FeedFilter = 'all' | 'wins' | 'genetics' | 'forage'
 
 const FUEL_PROMPTS = [
-  { text: 'List 5 hardware limits of unified memory GPU decoding on Apple Silicon in concise bullets.', max: 112 },
+  { text: 'List 5 hardware limits of unified memory GPU decoding in concise bullets.', max: 112 },
   { text: `${'Metal 4 simdgroup matrix operations, register-resident dequantization, L2 cache swizzling, and threadgroup memory compaction on unified memory silicon. '.repeat(20)}\nSummarize the top three optimization levers in 4 bullets.`, max: 80 },
-  { text: 'Explain how split-K reduction trades threadgroup occupancy against barrier synchronization latency.', max: 112 },
+  { text: 'Explain how partial-sum reduction trades threadgroup occupancy against barrier synchronization latency.', max: 112 },
   { text: `${'Autoregressive token decoding is DRAM bandwidth-bound while long-context prefill transitions toward tensor-core compute saturation across wide projections. '.repeat(24)}\nGive a 3-sentence synthesis.`, max: 80 },
 ]
 
@@ -348,6 +349,7 @@ export default function Myelin({ engine, settings, saveSettings, toast }: Ctx) {
   const chipGbs = status?.chip_gbs ?? 614
   const peakBwPct = status?.peak_gbs && chipGbs > 0 ? Math.min(100, (status.peak_gbs / chipGbs) * 100) : 0
   const dnaPct = s?.space_total ? Math.min(100, Math.round(((s.explored ?? 0) / s.space_total) * 100)) : 0
+  const runtime = runtimeView(status)
 
   return (
     <section className="myelin-view">
@@ -355,7 +357,7 @@ export default function Myelin({ engine, settings, saveSettings, toast }: Ctx) {
         <div className="my-brand">
           <span className={`my-beacon ${status?.enabled ? (isMyelin ? 'on' : 'base') : ''}`} />
           <h1>TensorFold · <span>MYELIN</span></h1>
-          <span className="my-chip">{status?.enabled ? `${status.chip} · ${Math.round(chipGbs)} GB/s · ${status.model}` : engine?.status === 'running' ? 'Myelin off on running engine' : 'Engine not running'}</span>
+          <span className="my-chip">{status?.enabled ? `${runtime.chipLabel} · ${Math.round(chipGbs)} GB/s · ${status.model}` : engine?.status === 'running' ? 'Myelin off on running engine' : 'Engine not running'}</span>
         </div>
         <div className="my-controls">
           {status?.enabled && <>
@@ -389,9 +391,13 @@ export default function Myelin({ engine, settings, saveSettings, toast }: Ctx) {
         </div>
       </div>
 
+      {runtime.synthesizerNote && (
+        <div className="my-banner">{runtime.synthesizerNote}</div>
+      )}
+
       {!status?.enabled && (
         <div className="my-banner">
-          Myelin is currently off on the connected engine. Start with <code>--myelin</code> (strict 0-ULP) or <code>--myelin-sk</code> (Split-K), or turn it on for your next launch here:{' '}
+          Myelin is currently off on the connected engine. Start with <code>--myelin</code> (strict 0-ULP), or turn it on for your next launch here:{' '}
           <button className="my-btn" style={{ marginLeft: 8 }} onClick={() => saveSettings({ myelin: true }).then(() => toast('Myelin enabled for next engine start'))} disabled={!!settings?.myelin}>
             {settings?.myelin ? 'Myelin enabled for next start' : 'Enable --myelin in Settings'}
           </button>
@@ -402,7 +408,7 @@ export default function Myelin({ engine, settings, saveSettings, toast }: Ctx) {
         <div className="my-verdict">
           {shootout.note && <div><b>Live A/B Shootout:</b> {shootout.note}</div>}
           {shootout.verdict && <>
-            <div><b>Live A/B Shootout Complete</b> · {shootout.verdict.exact ? <span style={{ color: 'var(--my-accent)' }}>100% BIT-IDENTICAL OUTPUT</span> : <span style={{ color: 'var(--my-warm)' }}>OUTPUT DIFFERED (SK MODE)</span>}</div>
+            <div><b>Live A/B Shootout Complete</b> · {shootout.verdict.exact ? <span style={{ color: 'var(--my-accent)' }}>100% BIT-IDENTICAL OUTPUT</span> : <span style={{ color: 'var(--my-warm)' }}>OUTPUT DIFFERED</span>}</div>
             <div className="my-vgrid">
               <span>Baseline: <b style={{ color: 'var(--my-warm)' }}>{shootout.verdict.baseTps.toFixed(1)} tok/s</b> ({shootout.verdict.baseDt.toFixed(2)}s)</span>
               <span>→</span>
@@ -498,7 +504,7 @@ export default function Myelin({ engine, settings, saveSettings, toast }: Ctx) {
                   const bwPct = Math.max(0, Math.min(100, sh.bw_pct || 0))
                   const bwCls = bwPct >= 75 ? '' : bwPct >= 50 ? 'warm' : 'hot'
                   const stCls = sh.state === 'proven' ? 'proven' : sh.state === 'foraging' ? 'forage' : sh.state === 'evolved' || sh.state === 'optimal' ? 'ok' : (sh.state === 'compiling' || sh.state === 'benchmarking' ? 'busy' : '')
-                  const stLbl = sh.state === 'proven' ? 'PROVEN OPTIMAL' : sh.state === 'foraging' ? 'FORAGING' : sh.state === 'evolved' ? (sh.bit_exact ? 'MYELIN · 0-ULP' : 'MYELIN · SK') : sh.state.toUpperCase()
+                  const stLbl = sh.state === 'proven' ? 'PROVEN OPTIMAL' : sh.state === 'foraging' ? 'FORAGING' : sh.state === 'evolved' ? (sh.bit_exact ? 'MYELIN · 0-ULP' : 'MYELIN · NOT 0-ULP') : sh.state.toUpperCase()
                   return (
                     <tr key={sh.id}>
                       <td><span className="my-role">{sh.role}</span><span className={`my-phase ${sh.phase}`}>{sh.phase}</span></td>
