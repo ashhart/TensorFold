@@ -14,6 +14,7 @@ pub const NextJob = struct {
     genome: fg.Genome,
     origin: pol.JobOrigin,
     donor_id: u32 = 0,
+    reset_epoch: u64 = 0,
 };
 
 pub const FastIdleNs: i64 = 250_000_000;
@@ -33,6 +34,20 @@ pub fn pickNextCandidate(
 ) ?NextJob {
     state.mutex.lockUncancelable(state.io);
     defer state.mutex.unlock(state.io);
+    return pickNextCandidateLocked(state, cached_entries, cached_tried, allow_sk, force_step, now_ns, last_infer_ns, last_forage_ns);
+}
+
+/// Same as `pickNextCandidate` when the caller already holds `state.mutex`.
+pub fn pickNextCandidateLocked(
+    state: *st.State,
+    cached_entries: []const fg.CacheEntry,
+    cached_tried: []bool,
+    allow_sk: bool,
+    force_step: bool,
+    now_ns: i64,
+    last_infer_ns: i64,
+    last_forage_ns: *i64,
+) ?NextJob {
     if (state.paused.load(.acquire) or state.currentMode() == .baseline) return null;
     if (!force_step and last_infer_ns > 0 and now_ns - last_infer_ns < FastIdleNs) return null;
 
@@ -155,6 +170,26 @@ pub fn recordOutcome(
 ) void {
     state.mutex.lockUncancelable(state.io);
     defer state.mutex.unlock(state.io);
+    recordOutcomeLocked(gpa, state, shape_idx, key, genome, origin, donor_id, source_owned, out, bench_rows, journal_depth, promoted, lbl, dna, mbuf);
+}
+
+pub fn recordOutcomeLocked(
+    gpa: Allocator,
+    state: *st.State,
+    shape_idx: usize,
+    key: fg.ShapeKey,
+    genome: fg.Genome,
+    origin: pol.JobOrigin,
+    donor_id: u32,
+    source_owned: ?[]u8,
+    out: bench.EvalOutcome,
+    bench_rows: u32,
+    journal_depth: u32,
+    promoted: bool,
+    lbl: []const u8,
+    dna: []const u8,
+    mbuf: *[160]u8,
+) void {
     state.clearLiveTargetLocked();
     if (shape_idx >= state.shape_count) return;
     const rec = &state.shapes[shape_idx];
