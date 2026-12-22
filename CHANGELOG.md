@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- qwen3_5 cuda: the GDN kernels read the state, its rollback copy and the log through a stream's state table (#2444 P3) (#2620). Thanks to @jschmied.
+
 - Add opt-in Linux `oom_score_adj` support via `TF_OOM_SCORE_ADJ` and `--oom-score-adj`.
 
 - Metal `affine_mm`: add opt-in `TF_AFFINE_6BIT_SHIFTED=1` branchless 6-bit bit-OR unpack with `OFF=128` (#10236, carries #4970, thanks @leolaporte)
