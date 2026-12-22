@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- cuda: share the MLX affine factored group update across the lane matmuls (#11140). Thanks to @jschmied.
+
 - Myelin Hive (pure Zig): add native `/api/myelin/hive/*` and `/v1/myelin/hive/*` HTTP route dispatcher, strict SSRF registry URL classifier, owner-only redaction, and bounded JSON codec matching `web/ui/src/myelinApi.ts` (zero Python).
 
 - Myelin Hive (pure Zig): add native bounded HTTP/HTTPS registry sync client matching `hive-server/worker.js` with pre-connect DNS/SSRF validation, redirect refusal, 512 KiB response cap, and fail-closed Ed25519 verification (zero Python).
