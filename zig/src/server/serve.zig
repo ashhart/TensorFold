@@ -278,6 +278,7 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
         .slide_take_out_check = take_out_check,
         .slide_forget_fail = s.forget_fail,
         .cortheon = args.cortheon,
+        .allow_myelin_install = args.allow_myelin_install,
         .cortheon_search_key = env(s, "BRAVE_SEARCH_API_KEY"),
         .saved_conversations = cli.savedConversations(args),
         .confidential = args.confidential,

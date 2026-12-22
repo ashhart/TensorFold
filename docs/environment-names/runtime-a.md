@@ -114,6 +114,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_FLASHNEXT_PDL` | release, tool, test | other |
 | `TF_FLASHNEXT_PENALTIES` | release, tool, test | other |
 | `TF_FLASHNEXT_PLE_IO` | release, tool, test | other |
+| `TF_FLASHNEXT_PLE_NF4` | release, tool, test | writes |
 | `TF_FLASHNEXT_PREFILL_MTP_LEAN` | release, tool, test | other |
 | `TF_FLASHNEXT_PROFILE` | release, tool, test | logs |
 | `TF_FLASHNEXT_PROMPT` | release, tool, test | other |
@@ -157,6 +158,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_GEMMA4_FUSE_ROWS` | release, tool, test | other |
 | `TF_GEMMA4_GRAMMAR_HISTORY` | release, tool | other |
 | `TF_GEMMA4_SHARED_GRAMMAR` | release, tool | other |
+| `TF_GEMMA4_V_ONLY` | release, tool, test | other |
 | `TF_GLM_CHUNK_SOLO` | release, tool, test | other |
 | `TF_GLM_CLEAR_THINKING` | release, tool, test | other |
 | `TF_GLM_CONTEXT_CEILING` | release, tool, test | other |
@@ -343,6 +345,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_MUSE_GLIMMER_CVEC_LAYERS` | release, tool, test | other |
 | `TF_MUSE_GLIMMER_CVEC_SCALE` | release, tool, test | other |
 | `TF_NCCL_LIB` | release, tool, test | loads |
+| `TF_NEMOCHONK_ADAPTIVE_TOPK` | test | other |
 | `TF_NEMOCHONK_DFLASH2_LBF11_NAX` | release, tool, test | other |
 | `TF_NEMOCHONK_DFLASH2_RAW_TAP` | release, tool, test | other |
 | `TF_NEMOCHONK_DFLASH2_SHORTLIST` | release, tool, test | other |

@@ -9,8 +9,6 @@ const budget = host.budget;
 const plan = host.plan;
 const laneBytes = host.laneBytes;
 const twinBytes = host.sizes.twinBytes;
-const chunkFrames = host.chunkFrames;
-const Layout = host.Layout;
 
 test "need: the weights, then state that grows with the context and with the frame budget" {
     const t = std.testing;
@@ -52,25 +50,6 @@ test "plan: every frame budget a load admits is one the codec opens with, its pa
     const d = try plan(.{});
     try t.expectEqual(@as(usize, 32), d.codec.pass_frames);
     try t.expectEqual(@as(u64, if (@import("zonos_device.zig").on_metal) 3_097_555_712 else 3_092_054_528), d.need);
-}
-
-test "chunkFrames: a streamed reply's chunks double to a second" {
-    const t = std.testing;
-    var spoken: usize = 0;
-    for ([_]usize{ 1, 2, 4, 8, 15, 15 }) |want| {
-        try t.expectEqual(want, chunkFrames(spoken));
-        spoken += want;
-    }
-}
-
-test "Layout: the condition rows sit before the text and the silence rows after it" {
-    const t = std.testing;
-    var p = try z3.prompt.build(t.allocator, &.{ 9, 8 }, .embedding, @splat(1), 3);
-    defer p.deinit(t.allocator);
-    const l = try Layout.of(p.rows);
-    try t.expectEqual(p.condition_row, l.condition_row);
-    try t.expectEqual(@as(usize, 3), l.prefill);
-    try t.expectError(error.BadPromptLayout, Layout.of(p.rows[0..3]));
 }
 
 test "laneBytes: each request at once past the first adds a backbone lane and a decoder lane, no weights" {

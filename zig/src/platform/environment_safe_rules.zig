@@ -2,7 +2,7 @@
 const Rule = @import("environment.zig").Rule;
 
 pub const rules = [_]Rule{
-    .{ .name = "TF_KV_COMPRESS_LOSSLESS", .scope = .common, .kind = .flag, .forms = "0 or 1 (default 1 enables lossless bit-exact KV compression in prompt-cache RAM and disk tiers; 0 keeps raw literals)" },
+    .{ .name = "TF_KV_COMPRESS_LOSSLESS", .scope = .common, .kind = .flag, .forms = "0 or 1 (default 0 keeps raw literals; 1 opts in to lossless bit-exact KV compression in prompt-cache RAM and disk tiers)" },
     .{ .name = "TF_PROMPT_MESSAGE_STARTS_HEAD", .scope = .common, .kind = .u32, .max = 255, .forms = "a whole count from 0 to 255 (unset or blank: 0; earliest eligible starts within the family's message-start cap)" },
     .{ .name = "TF_FLASHNEXT_MESSAGE_STARTS", .scope = .flashnext, .kind = .u32, .max = 255, .forms = "a whole count from 0 to 255 (unset or blank: 4; Flash Next CUDA message-start cap, 0 disables)" },
     .{ .name = "TF_CUDA_PEER_FORCE_HOST", .scope = .cuda, .kind = .flag, .blank_default = false, .trim = "", .forms = "0 or 1 (default 0; 1 disables NCCL P2P and CUDA IPC inboxes; integrity verification remains mandatory)" },
@@ -60,6 +60,7 @@ pub const rules = [_]Rule{
     .{ .name = "TF_HY4_COPIES", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (verified root/context copy drafting on Hy4-flash CUDA; default follows --no-drafts)" },
     .{ .name = "TF_GEMMA4_CHUNK_SOLO", .scope = .gemma4, .kind = .size, .forms = "a solo prompt pass's rows, a multiple of 512 up to 4096" },
     .{ .name = "TF_GEMMA4_ARGMAX_GRAPH", .scope = .gemma4, .kind = .flag, .forms = "0 or 1 (1 puts a greedy round's argmax in the target graph; default 1)" },
+    .{ .name = "TF_GEMMA4_V_ONLY", .scope = .gemma4, .kind = .flag, .forms = "0 or 1 (1: V-only global pages)" },
     .{ .name = "TF_MINIMAX_Q8_GROUPED", .scope = .metal, .kind = .flag, .forms = "0 or 1 (1 groups MiniMax-M3's 8-bit decode experts; default 0)" },
     .{ .name = "TF_THOR_UNION", .scope = .cuda, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0; opt-in Thor sm_110 262K sparse block-union pre-pass)" },
     .{ .name = "XPU_A8_BITS", .scope = .xpu, .kind = .bit_width, .forms = "4 or 8" },
@@ -104,6 +105,7 @@ pub const rules = [_]Rule{
     .{ .name = "TF_SLIDE_AUTO", .scope = .slide, .kind = .toggle, .forms = "0, 1, true or false (0 turns off learning from chat turns; default on)" },
     .{ .name = "TF_SLIDE_FORGET_FAIL", .scope = .hooks, .kind = .u32, .trim = " ", .forms = "a whole fact index from 0 to 4294967295 (0 disables the planted failure)" },
     .{ .name = "TF_MINIMAX_GRAPHS", .scope = .minimax_m3, .kind = .flag, .forms = "0 or 1 (1 records one-stream decode verify windows as CUDA graphs; default 0)" },
+    .{ .name = "TF_QWEN_VISION_TC_ATTN", .scope = .cuda, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0; 1 enables SM80+ head_dim=64 TensorCore vision attention tf_qv_attention64_tc)" },
     .{ .name = "TF_NEMOTRON_WIDE_ROUNDS", .scope = .nemotron, .kind = .flag, .forms = "0 or 1 (default 0)" },
     .{ .name = "TF_NEMOTRON_HEAD_FP8", .scope = .nemotron, .kind = .flag, .forms = "0 or 1 (default 0)" },
     .{ .name = "TF_NEMOTRON_SALM_DRAFT_COVERAGE", .scope = .nemotron, .kind = .flag, .forms = "0 or 1 (default 0)" },
@@ -144,7 +146,7 @@ pub const rules = [_]Rule{
     .{ .name = "TF_GLM_KEPT_SLOT", .scope = .glm, .kind = .flag, .forms = "0 or 1 (default 1)" },
     .{ .name = "TF_Q27_PAIR_TRACE", .scope = .metal, .kind = .toggle, .forms = "0, 1, true, false, on or off (any case); set prints the pair trace counters" },
     .{ .name = "TF_Q27_PAIR_TRACE_EVERY", .scope = .metal, .kind = .u64, .trim = " \t", .first_digit = true, .min = 1, .max = 4294967295, .forms = "a whole number of rounds from 1 to 4294967295 between trace flushes" },
-    .{ .name = "TF_QWEN4_METAL_PROJECTION", .scope = .metal, .kind = .word, .words = &.{"scalar"}, .forms = "scalar (default: aligned wide loads at 1-4 rows; main's tiled body otherwise)" },
+    .{ .name = "TF_QWEN4_METAL_PROJECTION", .scope = .metal, .kind = .word, .words = &.{ "scalar", "wide", "auto" }, .forms = "scalar, wide or auto (default: aligned wide loads at 1-4 rows; auto picks wide on Ultra, main's tiled body elsewhere)" },
     .{ .name = "TF_CPU_AARCH64_SME2", .scope = .cpu, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0; Ling CPU SME2 contract scaffold, exact portable arithmetic, requires aarch64 Linux SME2/F32 support)" },
     .{ .name = "TF_LING_AVX2", .scope = .cpu, .kind = .flag, .blank_default = false, .forms = "0 or 1 (1: approximate Ling CPU F32 GGUF dots on x86_64 Linux with AVX2/FMA and OS YMM state; selected at setup)" },
     .{ .name = "TF_VULKAN_FINITE_LOGITS_SG", .scope = .common, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0 keeps the finite_logits tree scan; 1 lets a device with compute-stage subgroup basic and arithmetic ops run the subgroup fold)" },

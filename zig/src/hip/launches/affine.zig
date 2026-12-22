@@ -135,6 +135,7 @@ pub const Kernels = struct {
     wmma_gemm: [bit_widths.len]Function,
     wmma_skew: [bit_widths.len]Function,
     wmma_pair: [bit_widths.len]?Function,
+    wmma_slim8: ?Function,
     item: @import("matrix_item.zig").Functions,
     /// gfx12 only: the matrix tile on blocks of 64 and 32 rows.
     rows12: @import("matrix_rows.zig").Functions,
@@ -153,6 +154,7 @@ pub const Kernels = struct {
         const wmma = caps.act == .bf16;
         k.caps = caps;
         k.wmma = wmma;
+        k.wmma_slim8 = null;
         // gfx12's tiles sum a group in another order than dot2, so a prompt's bytes change: only when asked
         k.matrix = wmma and (caps.matrix == .wmma11 or (caps.matrix == .wmma12 and choices.gfx12));
         k.matrix_item = wmma and caps.matrix == .wmma11;
@@ -186,6 +188,11 @@ pub const Kernels = struct {
         }
     }
 
+    /// The narrow 16-wave 8-bit tile; gfx1151 only, loaded from its own code object.
+    pub fn loadSlim(k: *Kernels, m: Module) Error!void {
+        k.wmma_slim8 = try m.function("_ZN2tf4rocm16affine_wmma_slimILi8EEEvNS0_6AffineE");
+    }
+
     /// fp16(bf16(code)) for every byte into the module's constant table: the RDNA2 fp16 tiles read it. Once a device.
     pub fn fillByteLut(k: *const Kernels, r: *const runtime.Runtime, dot2_obj: Module) Error!void {
         if (k.wmma) return;
@@ -212,11 +219,7 @@ pub const Kernels = struct {
     }
 
     fn pieceIndex(group: c_int) usize {
-        return switch (group) {
-            32 => 0,
-            64 => 1,
-            else => 2,
-        };
+        return if (group == 32) 0 else if (group == 64) 1 else 2;
     }
 
     fn cdiv(n: c_int, by: c_int) c_uint {
@@ -238,11 +241,7 @@ pub const Kernels = struct {
 
     /// The bytes the GEMM tile's piece loads need the words aligned to, by width.
     pub fn gemmAlign(bits: c_int) u64 {
-        return switch (bits) {
-            4, 8 => 16,
-            2, 6 => 8,
-            else => 4,
-        };
+        return if (bits == 4 or bits == 8) 16 else if (bits == 2 or bits == 6) 8 else 4;
     }
 
     // ---- what the choice sees of this build and of a call ----
@@ -303,16 +302,7 @@ pub const Kernels = struct {
         return k.streamWith(r, a, .{}, a.n, items, s, true);
     }
 
-    fn streamWith(
-        k: *const Kernels,
-        r: *const runtime.Runtime,
-        a: Arg,
-        sides_in: StreamSides,
-        total_n: c_int,
-        items: c_int,
-        s: abi.Stream,
-        relu2: bool,
-    ) Error!void {
+    fn streamWith(k: *const Kernels, r: *const runtime.Runtime, a: Arg, sides_in: StreamSides, total_n: c_int, items: c_int, s: abi.Stream, relu2: bool) Error!void {
         const b = bitIndex(a.bits).?;
         var arg = a;
         var sides = sides_in;
@@ -405,13 +395,22 @@ pub const Kernels = struct {
     /// The 128 x 128 tile of a kind over every item of a plan (or the plain product).
     pub fn blockGo(k: *const Kernels, r: *const runtime.Runtime, a: Arg, s: abi.Stream, items: c_int, kind: BlockKind) Error!void {
         const b = bitIndex(a.bits) orelse return refuse("bits");
+        // The extra waves pay for the narrow dimension only on long plain group-64 projections.
+        if (kind == .skew and k.wmma_slim8 != null and items == 1 and a.route.items == 0 and
+            a.bits == 8 and a.group == 64 and a.out16 == 0 and a.m >= 4096 and
+            ((a.n >= 8192 and a.k == 256) or (a.n >= 256 and a.n <= 384 and a.k == 8192)))
+            return k.slim8Go(r, a, s);
         const f = switch (kind) {
             .matrix => k.wmma_gemm[b],
             .skew => if (pairedRows(a)) k.wmma_pair[b] orelse k.wmma_skew[b] else k.wmma_skew[b],
             .gemm => k.gemm[b],
             .block => k.block[b],
         };
-        try blockLaunch(r, f, a, s, items);
+        try blockLaunch(r, f, a, s, items, 256);
+    }
+
+    pub fn slim8Go(k: *const Kernels, r: *const runtime.Runtime, a: Arg, s: abi.Stream) Error!void {
+        try blockLaunch(r, k.wmma_slim8.?, a, s, 1, 512);
     }
 
     // Keep four rows of weight reuse for deep, wide panels. Routed 8-bit benefits only on short-K down products.
@@ -422,14 +421,14 @@ pub const Kernels = struct {
 
     /// A contract control in place of the matrix tile, on the served tile's own grid and block.
     pub fn blockWith(_: *const Kernels, r: *const runtime.Runtime, f: Function, a: Arg, s: abi.Stream) Error!void {
-        try blockLaunch(r, f, a, s, 1);
+        try blockLaunch(r, f, a, s, 1, 256);
     }
 
-    /// The 128 x 128 tiles' launch: 256 threads, one block a tile, z over a plan's items.
-    fn blockLaunch(r: *const runtime.Runtime, f: Function, a: Arg, s: abi.Stream, items: c_int) Error!void {
+    /// The 128 x 128 tiles' launch: one block a tile, z over a plan's items.
+    fn blockLaunch(r: *const runtime.Runtime, f: Function, a: Arg, s: abi.Stream, items: c_int, threads: c_uint) Error!void {
         var args: hl.Args = .{};
         try args.add(a);
-        try go(r, f, .{ .x = cdiv(a.n, 128), .y = cdiv(a.m, 128), .z = @intCast(items) }, .{ .x = 256 }, s, &args);
+        try go(r, f, .{ .x = cdiv(a.n, 128), .y = cdiv(a.m, 128), .z = @intCast(items) }, .{ .x = threads }, s, &args);
     }
 
     /// K-parallel tile `tier` (an index of kp_tiles) of a short prompt.

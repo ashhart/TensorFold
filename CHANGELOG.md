@@ -4,6 +4,132 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Release checks: fail closed on malformed, aliased, or non-regular Mach-O sections and commands in `release_paths.zig`.
+
+- Tests: synchronize reader startup and final snapshot validation in `oecp_test.zig` to eliminate CI scheduler-contention flakes.
+
+- fix(zig-families): reject malformed WAV samples (#11312). Thanks to @AgentSparko.
+
+- Maintenance: remove 28 unreferenced legacy Python/shell scripts under `tools/zig`, `tools/lfm3`, and `tools/looped_serial` (-3,014 lines).
+
+- Server/Tests: drain in-flight MCP test calls in `mcp_fixture.exchange` before EOF teardown to eliminate `mcp_serve_test` and `mcp_rpc_test` CI flakes.
+
+- muse_glimmer: KVQSA hybrid SWA/Global KV diagnostics and sparse global-layer page routing (#11136). Thanks to @joshuaswarren.
+
+- fix(nemochonk/metal): guard dense-block GDP decode and clamp decay_lower_bound (#11101). Thanks to @haxlys.
+
+- flashnext: opt-in NF4 PLE n-gram table compression behind TF_FLASHNEXT_PLE_NF4 (#10432). Thanks to @joshuaswarren.
+
+- gemma4(cuda): add opt-in TF_GEMMA4_V_ONLY V-only global sliding-window attention pages with fail-fast config refusals (#10253, carries #3389, thanks @jschmied)
+
+- metal: organize 47 loose root .metal files into family subdirectories (#10911). Thanks to @lxman.
+
+- TensorFold Web: remove Myelin and Hive UI, routes, and settings while preserving relay and `extra_args` security boundaries.
+
+- Security: update desktop app, mobile companion, web UI, and Python lockfiles to resolve 108 dependency security advisories.
+
+- Cleanup: remove 20 unreferenced dead legacy Python and shell scripts from `tools/zig/` and `tools/lfm3/` (`-2,624` lines).
+
+- dsv41(cuda): accelerate prepared-cache weight loads with parallel pread workers and 2-layer readahead (#11149). Thanks to @micachi.
+
+- **Qwen4 TFP6 Metal (#8054):** Reuse the SIMD router for Qwen4 TFP6 expert blocks, with check-mode comparison of the 1024-thread and 32-lane results. Thanks to @hobbesd.
+
+- ernie5_5(cuda): opt split ckv and router projections into BF16 and FP8G bulk prompt tiles and share `cp_bulk_tx` in common CUDA helpers (#11158)
+
+- cuda: share the MLX affine factored group update across the lane matmuls (#11140). Thanks to @jschmied.
+
+- Myelin: enforce Day-0 verified-row dispatch gates, serialize install/uninstall transactions, guard runtime slots with reset epochs, check LaunchSpec thread overflow, fix qwen27 cache_path double-free, isolate atomic O_NOFOLLOW model caches, and wire Day-0 disallowed flags (#11192)
+
+- perf(draft_tree_budget): index candidates by id instead of rescanning the slice (#10871). Thanks to @joshuaswarren.
+
+- qwen_vision(cuda): TensorCore FlashAttention-2 kernel for head_dim=64 (tf_qv_attention64_tc) (#9673). Thanks to @sauerlandtreffi.
+
+- server: chat/completions' whole reply withholds a cut call whose arguments do not parse (#8507). Thanks to @laidick.
+
+- lanes: a family row policy's zero-draft runs never fail a shared round (SharedFeedbackLost) (#8505). Thanks to @laidick.
+
+- nemochonk(cuda): adaptive top-k routed fold behind TF_NEMOCHONK_ADAPTIVE_TOPK (#10663). Thanks to @joshuaswarren.
+
+- nemochonk(cuda): greedy output reproducible run to run: barriers in the GDP decode and state replays, index-ordered fast DSA top-k emission equal to the reference kernel (#11285)
+
+- Vulkan CLI: guard `model-bench` context length computation (`prefill_len + decode_tokens + 256`) against `usize`/`u32` overflow and truncation in `engines/vulkan_tf/src/nemochonk_cli.zig`.
+
+- perf(flashnext/hip): pipeline double-buffered async bounce copies in snapshot save/restore (#11212). Thanks to @discochuck.
+
+- glm cuda: skip MTP layer weights and KV cache with external drafter (#7868). Thanks to @Analyst4m456.
+
+- Enable Metal GPU verify draws for drafted sampled Inkling-2-Mini streams (#7703). Thanks to @lotar.
+
+- metal: roll session command buffers at a 512-encode cap (#10748). Thanks to @joshuaswarren.
+
+- cuda: share the cp.async stage ring with the NVFP4 NZ5 block-32 prompt gate-up (#11139). Thanks to @jschmied.
+
+- Tooling: extend `tools/copy_scan.py` to cover `.comp`/`.glsl`/`.vert`/`.frag`/`.wgsl`/`.hlsl` shaders and pinned-revision provenance headers.
+
+- Prompt cache: make lossless KV compression (`TF_KV_COMPRESS_LOSSLESS`) opt-in by default across RAM and disk stores (keeping `=1` opt-in, explicit disk opt-out precedence, and bit-exact reads of previously compressed blocks).
+
+- contract: NemoChonk Metal DSA decode registers the direct, attend and merge kernels with the five gates (#11102). Thanks to @jishnuvenugopal.
+
+- metal: one shared MLX rms row for ops, GLM and Nemotron glue (refs #2251) (#9599). Thanks to @joshuaswarren.
+
+- perf(cuda_dense): skip vision encoding for images covered by restored KV prefix (#11137). Thanks to @mscnio.
+
+- server(recipient_reply): unwrap doubled tool names and parse inline ATEM blocks in answer messages (#11109). Thanks to @davidkinnes.
+
+- Vulkan Day-0 engine: fail closed with `error.UnsupportedDay0Model` on missing GDN states, pipelines, linear slots, or unmapped argmax pointers in `engines/vulkan_tf/src/day0_forward.zig`, with host regression tests.
+
+- Security: harden cluster TCP loopback auth and per-peer accept handling, Engram manifest no-follow path checks, pull size/piece/HTTPS-downgrade/range/digest guards, keyed /health redaction, JSON digit and GIF/BMP/TIFF pixel limits, MCP teardown thread joins, router capability model rewrites, and Kimi/drafter bounds (#11193)
+
+- Myelin UI: fix served-model graph inspection payload, prevent Hive-off/missing-field crashes, expose Hive config and daemon telemetry controls, and align chip/backend labels (69/69 UI tests).
+
+- Myelin Hive worker: persist and re-verify Ed25519 signed vote envelopes on read, reject forged/tampered/revoked consensus and canonical edge cases, and document the canonical protocol for native Zig clients (30/30 Node tests).
+
+- DeepSeek-V4.1 CUDA: add opt-in per-block-group timing marks (`TF_DSV41_GRAPH_MARKS`) inside captured and eager-fallback row-window graphs (#11006).
+
+- Web UI: preserve Myelin Hive automation, cadence, and thermal budget settings across store restarts with the same type checks and bounds as live configuration (#11191).
+
+- DeepSeek-V4.1 Metal: keep NAX CSA2 Split-K and 1-row FP8 decode bit-exact across decode row counts and align multi-token TFQ6 FP16 FMA order with m1, fixing drafted-vs-plain greedy divergence on Apple Silicon (#11198). Thanks to spavlenko and LeoGarcia109.
+
+- Tests: loop fake worker awake-time sleep in prompt_only_wait to eliminate Windows coarse-timer flake (#11195)
+
+- ernie5_5(cuda): finish each rank's HCA prompt row-half locally before BF16 all-gather (+7.1% long-prompt prefill with bit-identical tokens) (#11135)
+
+- dsv41: clear unshared prefill debt when a decoder joins after solo prefill (#11167). Thanks to @ajbmachon.
+
+- cuda: one definition of DeepSeek V4.1's mHC parts for the decode boundary and prefill site (#6939 step 4) (#11181). Thanks to @jschmied.
+
+- core: adopt shared config_fields parsing helpers across 10 model family config parsers (#11166). Thanks to @lxman.
+
+- tools: reject multiple runs in one cache pool receipt (#11180). Thanks to @joshuaswarren.
+
+- **Security (web, Hive, installer, CI)**: enforce unconditional owner-only access on Web engine/API-key settings and probe gating on Hive status, cap and validate Hive registry/worker payloads, harden Hive target matching and serialized idle-checked installs, quote generated client recipes, switch `packaging/install.sh` atomic staging to `mktemp`, and set `persist-credentials: false` in `web.yml`.
+
+- ernie5_5: stream SHA-256 rank identity files without full-file heap allocation (#11168). Thanks to @Bizuayeu.
+
+## 1.4.8
+
+- Build: trim GitHub source archives to pure-engine sources via `.gitattributes` `export-ignore`, omitting test suites, CI configs, and historical receipts (#11148).
+
+- Security: add OOM-proof `LaneHost` cancel fallback, require explicit opt-in `--allow-myelin-install` for `/v1/myelin/install`, and cap redeem payloads before append (#11163).
+
+- Qwen4 Metal: restore idle-reclaimed draft feature rings on slot lease, fixing Apple silicon `Qwen4DeviceContext` startup failures (#11159).
+
+- DeepSeek-V4.1 Metal: add strictly lossless M5+ Metal 4 NAX prefill, MXFP4 decode, and Engram turbo (#11156).
+
+- Security: harden CLI setup/pull, IPv6 SSRF guards, handler authorization, core bounds, and Myelin Hive client/registry/reference scripts (#11153, #11154).
+
+- NemoChonk Metal: add lossless c4x2 MoE compaction, pipelined MoE decode, Metal 4 NAX prefill/decode, and GPU keepalive for Flash-422B (#11147).
+
+- Gemma 4 CUDA: add native 26B-A4B MoE serving, Blackwell `sm_120` fast paths, and fused LM-head argmax (#11145).
+
+- **DeepSeek-V4.1 Metal lossless NAX decode & prefill:** added M5+ Metal 4 NAX split-K CSA2 decode, direct-device `BK=128` NAX indexer, ping-pong `BK=64` MXFP4 MoE with single-dispatch `rows <= 16` GEMV, `128x64x64` FP8 NAX prefill with batched `wo_a`, and vectorized `hcmix` decode projections (#11170).
+
+- cluster(pair): reject peer names colliding with local or coordinator node (#11142). Thanks to @Coinupbtc.
+
+- tools/clef_e2e: load the tokenizer, not the processor, in records (#11160). Thanks to @joshuaswarren.
+
+- Require Ed25519 `.sha256.sig` verification in `install.sh`, `install.ps1`, and Dockerfiles, make Windows installer PATH updates opt-in (`-ModifyPath`), pin `xgrammar`/`dlpack` to immutable commit SHAs with CI coverage, and enforce frozen `web/uv.lock` installs in web CI.
+
 - tools: refuse malformed or out-of-vocabulary --base/--exclude ids in draft_vocab (#11114). Thanks to @joshuaswarren.
 
 - Cluster fabric: add persistent RoCE endpoint state, inline barrier framing, and versioned wire validation
@@ -57,7 +183,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Type streamed XML tool-call parameters according to offered tool schemas on /v1/chat/completions and /v1/messages (Carries #10895, Fixes #10966) (#10976).
 
-- tests: skip the TFQ3 grouped CUDA host oracle on hosts without binary128, so zig build test compiles on a Mac (#10954). Thanks to @karthikodes.
+- tests: skip the TFQ grouped CUDA host oracle on hosts without binary128, so zig build test compiles on a Mac (#10954). Thanks to @karthikodes.
 
 - perf(core/exl3_nax_int8): add opt-in Metal 4 NAX INT8 EXL3 prefill kernels (#10803). Thanks to @mrv777.
 

@@ -38,6 +38,7 @@ one chat request."""
 
 import argparse
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -96,7 +97,15 @@ def pages(out: Path, model: Path) -> None:
         print(p)
 
 
+def require_trust_remote_code():
+    """Opt-in guard before loading checkpoint Python modules via Hugging Face trust_remote_code."""
+    if os.environ.get("TF_TRUST_REMOTE_CODE") != "1":
+        raise RuntimeError("Refusing trust_remote_code: Set TF_TRUST_REMOTE_CODE=1 only for trusted checkpoints.")
+    return True
+
+
 def _load(model: Path, dtype, device: str = "cpu"):
+    trust = require_trust_remote_code()
     import torch
     from transformers import AutoModel, AutoTokenizer
     if device == "cpu":
@@ -105,8 +114,8 @@ def _load(model: Path, dtype, device: str = "cpu"):
     else:
         torch.backends.cuda.matmul.allow_tf32 = False
         torch.backends.cudnn.allow_tf32 = False
-    tok = AutoTokenizer.from_pretrained(model, trust_remote_code=True)
-    m = AutoModel.from_pretrained(model, trust_remote_code=True, use_safetensors=True, torch_dtype=dtype).eval()
+    tok = AutoTokenizer.from_pretrained(model, trust_remote_code=trust)
+    m = AutoModel.from_pretrained(model, trust_remote_code=trust, use_safetensors=True, torch_dtype=dtype).eval()
     return m.to(device), tok
 
 

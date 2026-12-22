@@ -20,6 +20,7 @@ const Status = enum(u8) {
     auth_failed = 1,
     token_used = 2,
     bad_request = 3,
+    name_collision = 4,
 };
 
 pub const ExchangeError = error{
@@ -27,6 +28,7 @@ pub const ExchangeError = error{
     PairTokenUsed,
     PairPeerUnavailable,
     PairBadMessage,
+    PairNameCollision,
     PairTimeout,
 };
 
@@ -332,6 +334,10 @@ pub fn serveStream(
         writeStatus(stream, io, .bad_request, deadline);
         return null;
     }
+    if (std.mem.eql(u8, peer_name, coord.name)) {
+        writeStatus(stream, io, .name_collision, deadline);
+        return null;
+    }
     store.validateHost(peer_host) catch {
         writeStatus(stream, io, .bad_request, deadline);
         return null;
@@ -427,6 +433,7 @@ fn statusToError(code: u8) ExchangeError {
         @backingInt(Status.auth_failed) => error.PairAuthFailed,
         @backingInt(Status.token_used) => error.PairTokenUsed,
         @backingInt(Status.bad_request) => error.PairBadMessage,
+        @backingInt(Status.name_collision) => error.PairNameCollision,
         else => error.PairPeerUnavailable,
     };
 }

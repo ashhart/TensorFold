@@ -323,6 +323,11 @@ fn resolve(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch, comp
         text = tf.flashnext_vision_contract.source(w);
         return .{ .decl = d, .function = fun, .here = text, .pre_m5 = text };
     }
+    if (std.mem.startsWith(u8, d.name, "metal nemochonk dsa ")) {
+        if (!assemble) return undefined;
+        const src = @import("nemochonk_metal").dsa;
+        return .{ .decl = d, .function = fun, .here = src, .pre_m5 = src };
+    }
     if (try @import("metal_dsv41_limits.zig").launchOf(a, device, d, fun, assemble)) |l| return l;
     if (try @import("metal_glm_launch.zig").launchOf(a, device, d, fun, assemble)) |l| return l;
     if (std.mem.startsWith(u8, d.name, "hy4 ")) {

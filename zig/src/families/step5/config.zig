@@ -1,5 +1,7 @@
 //! Step-5's text model shape from config.json's text_config: per-layer attention kind, rotary span, theta and limits.
 const std = @import("std");
+const config_fields = @import("config_fields");
+const cf = config_fields.Family(error.BadStep5Config);
 
 pub const max_layers = 128;
 pub const Kind = enum { sliding, full };
@@ -54,18 +56,11 @@ fn field(o: std.json.ObjectMap, key: []const u8) !std.json.Value {
     };
 }
 
-fn number(v: std.json.Value) !f64 {
-    return switch (v) {
-        .integer => |i| @floatFromInt(i),
-        .float => |f| f,
-        else => error.BadStep5Config,
-    };
-}
+const number = cf.float;
 
 fn int(o: std.json.ObjectMap, key: []const u8) !u32 {
-    const v = try field(o, key);
-    if (v != .integer or v.integer <= 0 or v.integer > std.math.maxInt(u32)) return error.BadStep5Config;
-    return @intCast(v.integer);
+    _ = try field(o, key);
+    return cf.int(u32, o, key, config_fields.positive_u32);
 }
 
 /// Indexer heads: sparse_indexer_num_heads, provider groups being the KV groups.

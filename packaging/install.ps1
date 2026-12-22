@@ -4,10 +4,12 @@ param(
     [string]$Version = "",
     [string]$Prefix = "",
     [string]$BaseUrl = "https://github.com/ashhart/TensorFold/releases/download",
+    [string]$PublicKey = "",
     [ValidateSet("auto", "vulkan")]
     [string]$Backend = "auto",
     [switch]$DryRun,
     [switch]$Yes,
+    [switch]$ModifyPath,
     [switch]$NoModifyPath,
     [switch]$Help
 )
@@ -17,43 +19,31 @@ Set-StrictMode -Version Latest
 
 $DefaultBaseUrl = "https://github.com/ashhart/TensorFold/releases/download"
 $DefaultApiUrl = "https://api.github.com/repos/ashhart/TensorFold/releases/latest"
+$ReleasePublicKeyB64 = "MCowBQYDK2VwAyEA80FFo6a9/NXHNX9zBV3/2tM9AbC//mShbseG74mkkGw="
 $UseColor = ([string]::IsNullOrEmpty($env:NO_COLOR)) -and ($null -ne $Host.UI)
 
-function Write-Step {
-    param([string]$Message)
-    if ($UseColor) { Write-Host "==> $Message" -ForegroundColor Cyan } else { Write-Host "==> $Message" }
-}
-
-function Write-Info {
-    param([string]$Message)
-    Write-Host "[info] $Message"
-}
-
-function Write-Ok {
-    param([string]$Message)
-    if ($UseColor) { Write-Host "[ok] $Message" -ForegroundColor Green } else { Write-Host "[ok] $Message" }
-}
-
-function Write-Warn {
-    param([string]$Message)
-    if ($UseColor) { Write-Host "[warn] $Message" -ForegroundColor Yellow } else { Write-Host "[warn] $Message" }
-}
+function Write-Step { param([string]$Message); if ($UseColor) { Write-Host "==> $Message" -ForegroundColor Cyan } else { Write-Host "==> $Message" } }
+function Write-Info { param([string]$Message); Write-Host "[info] $Message" }
+function Write-Ok { param([string]$Message); if ($UseColor) { Write-Host "[ok] $Message" -ForegroundColor Green } else { Write-Host "[ok] $Message" } }
+function Write-Warn { param([string]$Message); if ($UseColor) { Write-Host "[warn] $Message" -ForegroundColor Yellow } else { Write-Host "[warn] $Message" } }
 
 function Show-Usage {
     @"
 TensorFold Windows installer (PowerShell 5.1+ and 7+)
 
 Usage:
-  .\install.ps1 [-Version <ver>] [-Prefix <dir>] [-Backend auto|vulkan] [-BaseUrl <url>] [-DryRun] [-Yes] [-NoModifyPath]
+  .\install.ps1 [-Version <ver>] [-Prefix <dir>] [-Backend auto|vulkan] [-BaseUrl <url>] [-PublicKey <pem>] [-DryRun] [-Yes] [-ModifyPath]
 
 Options:
   -Version <ver>    Install a specific version (e.g. 1.4.4, v1.4.4, or latest)
   -Prefix <dir>     Install directory (default: %LOCALAPPDATA%\TensorFold\bin)
   -Backend <mode>   Backend selection: auto (default) or vulkan (stage x64 Vulkan archive)
-  -BaseUrl <url>    Override release base URL (HTTPS only, or http://127.0.0.1:... for tests)
+  -BaseUrl <url>    Override release base URL (HTTPS or http://127.0.0.1:...; verified by release key)
+  -PublicKey <pem>  Override embedded Ed25519 release public key PEM (for custom mirrors/tests)
   -DryRun           Show detected hardware, URLs, and install plan without changing anything
   -Yes              Run non-interactively
-  -NoModifyPath     Do not modify User PATH; only print PATH instructions
+  -ModifyPath       Opt-in: append the install directory to User PATH if missing
+  -NoModifyPath     Accepted for backward compatibility (User PATH is untouched by default)
   -Help             Show this help text
 "@ | Write-Host
 }
@@ -72,29 +62,15 @@ function Test-SafeUrl {
         [bool]$ForbidQuery = $false
     )
     $trimmed = $Url.Trim()
-    if ([string]::IsNullOrWhiteSpace($trimmed)) {
-        throw "Refusing empty URL."
-    }
-    if ($trimmed -match "[\s`"'`$;&|<>]" -and $ForbidQuery) {
-        throw "Refusing -BaseUrl containing unsafe characters."
-    }
-    if ($trimmed -match "[\s`"'`$|<>]") {
-        throw "Refusing URL containing unsafe characters."
-    }
+    if ([string]::IsNullOrWhiteSpace($trimmed)) { throw "Refusing empty URL." }
+    if ($trimmed -match "[\s`"'`$;&|<>]" -and $ForbidQuery) { throw "Refusing -BaseUrl containing unsafe characters." }
+    if ($trimmed -match "[\s`"'`$|<>]") { throw "Refusing URL containing unsafe characters." }
     $parsed = $null
-    if (-not [System.Uri]::TryCreate($trimmed, [System.UriKind]::Absolute, [ref]$parsed)) {
-        throw "Refusing malformed URL: $Url"
-    }
-    if (-not [string]::IsNullOrEmpty($parsed.UserInfo)) {
-        throw "Refusing URL with embedded credentials."
-    }
-    if ($ForbidQuery -and -not [string]::IsNullOrEmpty($parsed.Query)) {
-        throw "Refusing -BaseUrl containing query parameters."
-    }
+    if (-not [System.Uri]::TryCreate($trimmed, [System.UriKind]::Absolute, [ref]$parsed)) { throw "Refusing malformed URL: $Url" }
+    if (-not [string]::IsNullOrEmpty($parsed.UserInfo)) { throw "Refusing URL with embedded credentials." }
+    if ($ForbidQuery -and -not [string]::IsNullOrEmpty($parsed.Query)) { throw "Refusing -BaseUrl containing query parameters." }
     if ($parsed.Scheme -eq "https") {
-        if ([string]::IsNullOrEmpty($parsed.Host)) {
-            throw "Refusing HTTPS URL with empty host."
-        }
+        if ([string]::IsNullOrEmpty($parsed.Host)) { throw "Refusing HTTPS URL with empty host." }
         return @{ Url = $trimmed; IsLoopback = $false; Authority = $parsed.Authority }
     }
     if ($AllowLoopback -and $parsed.Scheme -eq "http" -and $parsed.Host -eq "127.0.0.1") {
@@ -260,12 +236,78 @@ function Resolve-TargetVersion {
     return (Resolve-SemVer -Raw $rawTag)
 }
 
+function Test-ChecksumSignature {
+    param([string]$ChecksumPath, [string]$SigPath, [string]$PublicKeyPath, [string]$ExpectedFileName, [string]$WorkDir)
+    $sigBytes = [System.IO.File]::ReadAllBytes($SigPath)
+    if ($sigBytes.Length -ne 64) { throw "Invalid Ed25519 signature size for $ExpectedFileName.sha256." }
+    $keyPem = Join-Path $WorkDir "release.pem"
+    if (-not [string]::IsNullOrWhiteSpace($PublicKeyPath)) {
+        $absKey = Resolve-AbsoluteFileSystemPath -InputPath $PublicKeyPath
+        $keyItem = Get-Item -LiteralPath $absKey -Force
+        if (($keyItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { throw "Refusing symlink -PublicKey: $PublicKeyPath" }
+        Copy-Item -LiteralPath $absKey -Destination $keyPem -Force
+    } else {
+        $pemText = "-----BEGIN PUBLIC KEY-----`n$ReleasePublicKeyB64`n-----END PUBLIC KEY-----`n"
+        [System.IO.File]::WriteAllText($keyPem, $pemText, (New-Object System.Text.UTF8Encoding($false)))
+    }
+    $signedPath = Join-Path $WorkDir "signed.txt"
+    $prefixBytes = [System.Text.Encoding]::UTF8.GetBytes("tensorfold-native-checksum-v1`n")
+    $sumBytes = [System.IO.File]::ReadAllBytes($ChecksumPath)
+    $payload = New-Object byte[] ($prefixBytes.Length + $sumBytes.Length)
+    [System.Buffer]::BlockCopy($prefixBytes, 0, $payload, 0, $prefixBytes.Length)
+    [System.Buffer]::BlockCopy($sumBytes, 0, $payload, $prefixBytes.Length, $sumBytes.Length)
+    [System.IO.File]::WriteAllBytes($signedPath, $payload)
+    $ossl = Get-Command openssl -ErrorAction SilentlyContinue
+    if ($null -ne $ossl) {
+        $ver = (& $ossl.Source version 2>$null | Out-String).Trim()
+        if ($ver -match "^OpenSSL (1\.1\.1|[3-9]\.|[1-9][0-9]\.)") {
+            & $ossl.Source pkeyutl -verify -pubin -inkey $keyPem -rawin -in $signedPath -sigfile $SigPath *> $null
+            if ($LASTEXITCODE -ne 0) { throw "Ed25519 signature verification failed for $ExpectedFileName.sha256." }
+            Write-Ok "Ed25519 signature verified"
+            return
+        }
+    }
+    $py = Get-Command python -ErrorAction SilentlyContinue
+    if ($null -eq $py) { $py = Get-Command python3 -ErrorAction SilentlyContinue }
+    if ($null -ne $py) {
+        $script = @(
+            'import base64,hashlib,sys; p,L=(1<<255)-19,(1<<252)+27742317777372353535851937790883648493; d,I=(-121665*pow(121666,p-2,p))%p,pow(2,(p-1)//4,p)',
+            'def pt(b):',
+            ' y=int.from_bytes(b,"little"); s,y=y>>255,y&((1<<255)-1)',
+            ' if y>=p: raise ValueError',
+            ' u,v=(y*y-1)%p,(d*y*y+1)%p; x=pow(u*pow(v,p-2,p),(p+3)//8,p); x=(x*I)%p if (v*x*x-u)%p else x',
+            ' if (v*x*x-u)%p or (x==0 and s): raise ValueError',
+            ' x=p-x if (x&1)!=s else x; return (x,y,1,(x*y)%p)',
+            'def add(P,Q): A,B,C,D=((P[1]-P[0])*(Q[1]-Q[0]))%p,((P[1]+P[0])*(Q[1]+Q[0]))%p,(2*P[3]*Q[3]*d)%p,(2*P[2]*Q[2])%p; E,F,G,H=(B-A)%p,(D-C)%p,(D+C)%p,(B+A)%p; return ((E*F)%p,(G*H)%p,(F*G)%p,(E*H)%p)',
+            'def mul(P,e):',
+            ' R=(0,1,1,0)',
+            ' while e: R=add(R,P) if e&1 else R; P,e=add(P,P),e>>1',
+            ' return R',
+            'der=base64.b64decode("".join(l.strip() for l in open(sys.argv[1]) if not l.startswith("-----")))',
+            'if len(der)!=44 or der[:12]!=b"\x30\x2a\x30\x05\x06\x03\x2b\x65\x70\x03\x21\x00": sys.exit(1)',
+            'A_b,msg,sig=der[12:],open(sys.argv[2],"rb").read(),open(sys.argv[3],"rb").read()',
+            'if len(sig)!=64 or int.from_bytes(sig[32:],"little")>=L: sys.exit(1)',
+            'R_b,s=sig[:32],int.from_bytes(sig[32:],"little"); B,A,R=pt(((4*pow(5,p-2,p))%p).to_bytes(32,"little")),pt(A_b),pt(R_b)',
+            'k=int.from_bytes(hashlib.sha512(R_b+A_b+msg).digest(),"little")%L; Lp,Rp=mul(B,s),add(R,mul(A,k))',
+            'sys.exit(0 if (Lp[0]*Rp[2]-Rp[0]*Lp[2])%p==0 and (Lp[1]*Rp[2]-Rp[1]*Lp[2])%p==0 else 1)'
+        ) -join "`n"
+        $pyFile = Join-Path $WorkDir "verify_ed25519.py"
+        [System.IO.File]::WriteAllText($pyFile, $script, (New-Object System.Text.UTF8Encoding($false)))
+        & $py.Source $pyFile $keyPem $signedPath $SigPath *> $null
+        if ($LASTEXITCODE -ne 0) { throw "Ed25519 signature verification failed for $ExpectedFileName.sha256." }
+        Write-Ok "Ed25519 signature verified"
+        return
+    }
+    throw "Ed25519 signature verification requires OpenSSL 3+ or Python 3; refusing unverified download."
+}
+
 function Test-ArchiveSha256 {
     param([string]$ArchivePath, [string]$ChecksumPath, [string]$ExpectedFileName)
-    $line = (Get-Content -LiteralPath $ChecksumPath -TotalCount 1)
-    if ([string]::IsNullOrWhiteSpace($line)) {
-        throw "Empty SHA-256 checksum file for $ExpectedFileName."
+    $allLines = @(Get-Content -LiteralPath $ChecksumPath)
+    if ($allLines.Count -ne 1 -or [string]::IsNullOrWhiteSpace($allLines[0])) {
+        throw "Expected single-line SHA-256 checksum file for $ExpectedFileName."
     }
+    $line = $allLines[0]
     $parts = $line.Trim() -split "\s+"
     $expected = $parts[0].ToLowerInvariant()
     if ($expected -notmatch "^[0-9a-f]{64}$") {
@@ -366,7 +408,7 @@ function Format-NormalizedDirPath {
 }
 
 function Update-UserPath {
-    param([string]$TargetDir, [bool]$SkipModify, [bool]$IsDryRun)
+    param([string]$TargetDir, [bool]$EnableModify, [bool]$IsDryRun)
     $normTarget = Format-NormalizedDirPath -DirPath $TargetDir
     $current = [Environment]::GetEnvironmentVariable("Path", "User")
     $entries = @()
@@ -385,8 +427,8 @@ function Update-UserPath {
         Write-Ok "User PATH already includes $normTarget"
         return
     }
-    if ($SkipModify) {
-        Write-Info "Add TensorFold to your PATH manually:"
+    if (-not $EnableModify) {
+        Write-Info "Add TensorFold to your PATH manually (or rerun with -ModifyPath):"
         Write-Host "  `$env:Path = `"$normTarget;`$env:Path`""
         return
     }
@@ -441,14 +483,17 @@ if ($ResolvedVersion -eq "latest") {
     $ArchiveUrl = "$CleanBaseUrl/v$ResolvedVersion/$AssetName"
 }
 $ChecksumUrl = "$ArchiveUrl.sha256"
+$SigUrl = "$ChecksumUrl.sig"
+$DoModifyPath = $ModifyPath.IsPresent -and (-not $NoModifyPath.IsPresent)
 
 Write-Info "Version:  $ResolvedVersion"
 Write-Info "Archive:  $ArchiveUrl"
 Write-Info "Checksum: $ChecksumUrl"
+Write-Info "Sig:      $SigUrl"
 Write-Info "Install:  $(Join-Path $Prefix "vulkan_tf.exe")"
 
 if ($DryRun) {
-    Update-UserPath -TargetDir $Prefix -SkipModify $NoModifyPath.IsPresent -IsDryRun $true
+    Update-UserPath -TargetDir $Prefix -EnableModify $DoModifyPath -IsDryRun $true
     Write-Ok "Dry run complete; no files were downloaded or modified."
     exit 0
 }
@@ -459,8 +504,11 @@ try {
     Write-Step "Downloading and verifying archive"
     $ArchivePath = Join-Path $TempDir $AssetName
     $ChecksumPath = Join-Path $TempDir "$AssetName.sha256"
+    $SigPath = Join-Path $TempDir "$AssetName.sha256.sig"
     $null = Invoke-SafeHttpRequest -Url $ArchiveUrl -AllowLoopback $AllowLoopback -PinnedLoopbackAuthority $PinnedAuth -OutFile $ArchivePath
     $null = Invoke-SafeHttpRequest -Url $ChecksumUrl -AllowLoopback $AllowLoopback -PinnedLoopbackAuthority $PinnedAuth -OutFile $ChecksumPath
+    $null = Invoke-SafeHttpRequest -Url $SigUrl -AllowLoopback $AllowLoopback -PinnedLoopbackAuthority $PinnedAuth -OutFile $SigPath
+    Test-ChecksumSignature -ChecksumPath $ChecksumPath -SigPath $SigPath -PublicKeyPath $PublicKey -ExpectedFileName $AssetName -WorkDir $TempDir
     Test-ArchiveSha256 -ArchivePath $ArchivePath -ChecksumPath $ChecksumPath -ExpectedFileName $AssetName
 
     Write-Step "Extracting and installing binary"
@@ -484,7 +532,7 @@ try {
             Install-AtomicFile -SourcePath $GrammarDll.FullName -DestPath (Join-Path $Prefix "tfgrammar.dll")
             Write-Ok "Preserved $(Join-Path $Prefix "tfgrammar.dll")"
         }
-        Update-UserPath -TargetDir $Prefix -SkipModify $NoModifyPath.IsPresent -IsDryRun $false
+        Update-UserPath -TargetDir $Prefix -EnableModify $DoModifyPath -IsDryRun $false
         Write-Step "Next steps"
         Write-Info "  tensorfold start --check"
         Write-Info "  tensorfold setup claude-code"
@@ -512,7 +560,7 @@ try {
                 Install-AtomicFile -SourcePath $metaSrc -DestPath (Join-Path $InstallRoot $meta)
             }
         }
-        Update-UserPath -TargetDir $Prefix -SkipModify $NoModifyPath.IsPresent -IsDryRun $false
+        Update-UserPath -TargetDir $Prefix -EnableModify $DoModifyPath -IsDryRun $false
         Write-Step "Next steps"
         Write-Info "Open a new terminal if PATH was updated, then verify and serve with vulkan_tf:"
         Write-Info "  vulkan_tf --version"

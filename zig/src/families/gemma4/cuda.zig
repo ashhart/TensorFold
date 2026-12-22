@@ -7,6 +7,7 @@ pub const widths = @import("cuda_widths.zig");
 pub const plan = @import("cuda_plan.zig");
 pub const layer_input = @import("cuda_layer_input.zig");
 pub const ple = @import("cuda_ple.zig");
+pub const moe = @import("cuda_moe.zig");
 pub const weights = @import("cuda_weights.zig");
 pub const kernels = @import("cuda_kernels.zig");
 pub const forward = @import("cuda_forward.zig");
@@ -45,6 +46,8 @@ test {
     _ = @import("cuda_plan.zig");
     _ = @import("cuda_layer_input.zig");
     _ = @import("cuda_ple.zig");
+    _ = @import("cuda_moe.zig");
+    _ = @import("cuda_moe_test.zig");
     _ = @import("cuda_weights.zig");
     _ = @import("cuda_kernels.zig");
     _ = @import("cuda_forward.zig");
@@ -54,6 +57,8 @@ test {
     _ = @import("cuda_argmax_graph.zig");
     _ = @import("cuda_cap_test.zig");
     _ = @import("cuda_solo.zig");
+    _ = @import("cuda_vonly.zig");
+    _ = @import("cuda_vonly_test.zig");
     _ = @import("cuda_shared.zig");
     _ = @import("cuda_assistant.zig");
     _ = @import("cuda_assistant_weights.zig");

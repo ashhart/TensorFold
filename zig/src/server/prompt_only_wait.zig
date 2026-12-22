@@ -124,7 +124,13 @@ const Fake = struct {
         }
     }
     fn later(f: *Fake) void {
-        std.Io.sleep(t.io, .fromMilliseconds(f.finish_after_ms), .awake) catch {};
+        // A coarse system timer can wake a sleep before the requested awake time has elapsed.
+        const start = std.Io.Clock.awake.now(t.io);
+        for (0..1000) |_| {
+            const ms = elapsedMs(start);
+            if (ms >= f.finish_after_ms) break;
+            std.Io.sleep(t.io, .fromMilliseconds(@intCast(f.finish_after_ms - ms)), .awake) catch @panic("sleep failed");
+        } else @panic("awake clock did not reach the requested delay");
         if (f.output) |o| o.* = 42;
         f.last_write_alive = true;
         f.finish(.length);

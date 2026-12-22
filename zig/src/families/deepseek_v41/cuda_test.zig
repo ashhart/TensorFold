@@ -7,6 +7,7 @@ test {
     _ = @import("load_test.zig");
     _ = @import("load_chunk_test.zig");
     _ = @import("named.zig");
+    _ = @import("embed_mmap.zig");
     inline for (.{ @import("cuda_weights.zig"), @import("cuda_weights.zig").Weights, @import("forms.zig"), @import("forms_inplace.zig"), @import("ex_stacks.zig"), @import("triton_capture.zig"), @import("host_stage.zig").Stage }) |m| std.testing.refAllDecls(m);
     _ = @import("block_test.zig");
     _ = @import("release_dense.zig");

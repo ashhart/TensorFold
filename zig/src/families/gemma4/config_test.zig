@@ -8,6 +8,8 @@ pub fn Tests(comptime cfg: type) type {
         const fixture_12b = @embedFile("fixtures/config_12b.json");
         /// The E4B's config as its converter writes it: the text model's part, a quantization table, no towers.
         const fixture_e4b = @embedFile("fixtures/config_e4b.json");
+        /// The 26B-A4B MoE's config: 30 layers, 128 experts top-8, parallel dense MLP, 8-bit router.proj.
+        const fixture_26b = @embedFile("fixtures/config_26b_a4b.json");
 
         fn boundaryFixture(base: []const u8, key: []const u8, value: []const u8, root_eos: bool) ![]u8 {
             const a = std.testing.allocator;
@@ -84,6 +86,10 @@ pub fn Tests(comptime cfg: type) type {
             return std.mem.replaceOwned(u8, gpa, fixture_e4b, from, to);
         }
 
+        fn edited26b(gpa: std.mem.Allocator, from: []const u8, to: []const u8) ![]u8 {
+            return std.mem.replaceOwned(u8, gpa, fixture_26b, from, to);
+        }
+
         test "the 31B 4-bit checkpoint's config is admitted, with its context and end tokens" {
             const c = try cfg.parse(std.testing.allocator, fixture);
             try std.testing.expectEqualStrings("31B", c.geo.name);
@@ -113,6 +119,40 @@ pub fn Tests(comptime cfg: type) type {
             const heads = try editedE4b(std.testing.allocator, "\"num_global_key_value_heads\": null", "\"num_global_key_value_heads\": 2");
             defer std.testing.allocator.free(heads);
             try std.testing.expectEqual(cfg.e4b, (try cfg.parse(std.testing.allocator, heads)).geo);
+        }
+
+        test "the 26B-A4B MoE config is admitted with 128 experts, top-8, 30 layers and 8-bit router" {
+            const c = try cfg.parse(std.testing.allocator, fixture_26b);
+            try std.testing.expectEqualStrings("26B-A4B", c.geo.name);
+            try std.testing.expectEqual(cfg.moe26b, c.geo);
+            try std.testing.expect(c.geo.isMoe());
+            try std.testing.expectEqual(@as(usize, 30), c.geo.layers);
+            try std.testing.expectEqual(@as(usize, 128), c.geo.num_experts);
+            try std.testing.expectEqual(@as(usize, 8), c.geo.top_k_experts);
+            try std.testing.expectEqual(@as(usize, 704), c.geo.moe_intermediate);
+            try std.testing.expectEqual(@as(usize, 262144), c.context);
+            try std.testing.expectEqualSlices(u32, &.{ 1, 106, 50 }, c.eos[0..c.eos_count]);
+            try std.testing.expectEqual(@as(?cfg.widths.Width, .{ .bits = 8, .group = 64 }), c.widths.router[0]);
+            try std.testing.expectEqual(@as(?cfg.widths.Width, .{ .bits = 8, .group = 64 }), c.widths.router[29]);
+            try std.testing.expectEqual(cfg.widths.fast, c.widths.expert_gate[0]);
+            try std.testing.expectError(error.GemmaMoeNotServed, c.requireDense());
+        }
+
+        test "malformed 26B-A4B MoE configs are refused by name" {
+            const gpa = std.testing.allocator;
+            const cases = .{
+                .{ "\"num_experts\": 128", "\"num_experts\": 64", error.UnsupportedGemmaGeometry },
+                .{ "\"top_k_experts\": 8", "\"top_k_experts\": 4", error.UnsupportedGemmaGeometry },
+                .{ "\"moe_intermediate_size\": 704", "\"moe_intermediate_size\": 1024", error.UnsupportedGemmaGeometry },
+                .{ "\"num_experts\": 128", "\"num_experts\": null", error.BadGemmaConfig },
+                .{ "\"hidden_size_per_layer_input\": 0", "\"hidden_size_per_layer_input\": 256", error.BadGemmaConfig },
+                .{ "\"num_hidden_layers\": 30", "\"num_hidden_layers\": 48", error.UnsupportedGemmaGeometry },
+            };
+            inline for (cases) |case| {
+                const bytes = try edited26b(gpa, case[0], case[1]);
+                defer gpa.free(bytes);
+                try std.testing.expectError(case[2], cfg.parse(gpa, bytes));
+            }
         }
 
         test "a backend that serves no E-series refuses each of its three needs by name" {
@@ -209,7 +249,7 @@ pub fn Tests(comptime cfg: type) type {
         test "each other Gemma 4 layout is refused by name" {
             const gpa = std.testing.allocator;
             const cases = .{
-                .{ "\"enable_moe_block\": false", "\"enable_moe_block\": true", error.GemmaMoeNotServed },
+                .{ "\"enable_moe_block\": false", "\"enable_moe_block\": true", error.BadGemmaConfig },
                 .{ "\"model_type\": \"gemma4\"", "\"model_type\": \"gemma4_unified\"", error.GemmaUnifiedNotServed },
                 .{ "\"attention_k_eq_v\": true", "\"attention_k_eq_v\": false", error.BadGemmaConfig },
                 .{ "\"num_kv_shared_layers\": 0", "\"num_kv_shared_layers\": 18", error.BadGemmaConfig },

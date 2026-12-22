@@ -55,7 +55,7 @@ pub fn idleRows(h: anytype, activity: anytype) bool {
 pub fn idle(h: anytype) void {
     const release = h.weight_release orelse return;
     if (h.closing.load(.acquire)) return;
-    const work = h.queued.items.len != 0 or h.admitted.items.len != 0 or h.filling.items.len != 0 or h.cancels.items.len != 0 or h.core.activeCount() != 0;
+    const work = h.queued.items.len != 0 or h.admitted.items.len != 0 or h.filling.items.len != 0 or @import("lane_host_end.zig").hasPendingCancels(h) or h.core.activeCount() != 0;
     const extra = h.scores.asks.items.len != 0 or h.mem_ops.asks.items.len != 0 or h.lesson_open or h.lessons.items.len != 0;
     if (work or extra) return;
     release.idle(release.ctx);

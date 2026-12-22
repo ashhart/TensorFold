@@ -50,6 +50,10 @@ pub const LaneHost = struct {
     admitted: std.ArrayList(*Job) = .empty,
     filling: std.ArrayList(*Job) = .empty, // admitted jobs whose prompt is still going in, a chunk a round, oldest first
     cancels: std.ArrayList(Id) = .empty,
+    cancel_overflow: [16]Id = undefined,
+    cancel_overflow_len: u8 = 0,
+    cancel_all_on_oom: bool = false,
+    oom_cancel_fallbacks: std.atomic.Value(u64) = .init(0),
     closing: std.atomic.Value(bool) = .init(false),
     stale: std.atomic.Value(bool) = .init(false), // the learner's last step: a put-back has not reached the device, so replies are refused
     st: @import("lane_host_status.zig").State = .{},
@@ -261,11 +265,7 @@ pub const LaneHost = struct {
     }
 
     fn cancelFn(ctx: *anyopaque, id: Id) void {
-        const h = self(ctx);
-        h.mutex.lockUncancelable(h.io);
-        defer h.mutex.unlock(h.io);
-        h.cancels.append(h.gpa, id) catch {};
-        h.wake.signal(h.io);
+        ends.queueCancel(self(ctx), id);
     }
 
     fn memoryFn(ctx: *anyopaque, reset_peak: bool) ?api.Memory {
@@ -282,7 +282,7 @@ pub const LaneHost = struct {
         const job: *Job = @ptrCast(@alignCast(ctx));
         job.host.lock();
         defer job.host.unlock();
-        return job.host.closing.load(.acquire) or std.mem.indexOfScalar(Id, job.host.cancels.items, job.id) != null;
+        return job.host.closing.load(.acquire) or ends.cancelPending(job.host, job.id);
     }
 
     /// A background pass's yield hook: a foreground request waits, a prompt fills or a stream decodes (under the lock).
@@ -303,10 +303,10 @@ pub const LaneHost = struct {
         const until: std.Io.Timeout = .{ .deadline = .fromNow(h.io, .{ .raw = .fromNanoseconds(h.warm_quiet), .clock = .awake }) };
         h.lock();
         defer h.unlock();
-        while (!h.closing.load(.acquire) and !@import("lane_host_warm.zig").otherWork(h, job) and std.mem.indexOfScalar(Id, h.cancels.items, job.id) == null) {
+        while (!h.closing.load(.acquire) and !@import("lane_host_warm.zig").otherWork(h, job) and !ends.cancelPending(h, job.id)) {
             h.wake.waitTimeout(h.io, &h.mutex, until) catch |e| return e == error.Timeout;
         }
-        h.load.yields += @intFromBool(!h.closing.load(.acquire) and std.mem.indexOfScalar(Id, h.cancels.items, job.id) == null); // foreground work came
+        h.load.yields += @intFromBool(!h.closing.load(.acquire) and !ends.cancelPending(h, job.id)); // foreground work came
         return false;
     }
 

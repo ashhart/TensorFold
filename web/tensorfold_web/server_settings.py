@@ -14,24 +14,22 @@ from .server_http import (
     owner_request,
 )
 
-# whether Myelin changes kernels at all, and the Hive's trust: who may sign the kernels this machine accepts
-OWNER_SETTINGS = ("myelin", "myelin_hive", "myelin_hive_publishers", "myelin_synth_external", "myelin_synth_endpoint")
-
-
-HIVE_ENGINE_SETTINGS = ("engine_url", "remote", "api_key")
+# Engine target, sharing, and API key settings change from this machine only.
+OWNER_SETTINGS = (
+    "engine_url",
+    "remote",
+    "api_key",
+    "share",
+)
 OWNER_ONLY_DETAIL = (
-    "Myelin's and its Hive's settings change from this machine only, not through a share link or a proxy"
+    "Engine target, sharing, and API key settings change from this machine only, "
+    "not through a share link or a proxy"
 )
 
 
-def _hive_engine_change_blocked(patch: dict[str, Any], s, is_owner: bool, *, held: bool | None = None) -> bool:
+def _share_key_mint_blocked(patch: dict[str, Any], s, is_owner: bool, *, held: bool | None = None) -> bool:
     if is_owner:
         return False
-    hive_on = patch.get("myelin_hive", s.myelin_hive)
-    if not hive_on:
-        return False
-    if any(k in patch for k in HIVE_ENGINE_SETTINGS):
-        return True
     # Sharing with no key auto-mints s.api_key once put_settings holds the engine gate.
     will_mint = any(k in patch for k in ENGINE_SETTINGS) if held is None else held
     return bool(patch.get("share", s.share)) and not s.api_key and will_mint
@@ -56,7 +54,7 @@ def install(app, eng, gate, s, save_settings, user_settings) -> None:
         try:
             patch = settings_mod.validate(body)
             is_owner = owner_request(request.client.host if request.client else None, request.headers)
-            if (any(k in patch for k in OWNER_SETTINGS) or _hive_engine_change_blocked(patch, s, is_owner)) and not is_owner:
+            if not is_owner and (any(k in patch for k in OWNER_SETTINGS) or _share_key_mint_blocked(patch, s, is_owner)):
                 raise HTTPException(403, OWNER_ONLY_DETAIL)
             if patch.get("extra_args"):
                 from . import native
@@ -76,9 +74,9 @@ def install(app, eng, gate, s, save_settings, user_settings) -> None:
                     raise HTTPException(409, f"the engine's settings are not changed now: {exc}") from exc
                 patch = {k: v for k, v in patch.items() if k not in ENGINE_SETTINGS}
         try:
-            # Recheck effective Hive/share/key authorization atomically with target and Hive mutations.
+            # Recheck effective share/key authorization atomically with target mutations.
             with eng.target_lock:
-                if _hive_engine_change_blocked(patch, s, is_owner, held=held):
+                if _share_key_mint_blocked(patch, s, is_owner, held=held):
                     raise HTTPException(403, OWNER_ONLY_DETAIL)
                 target_changed = any(k in patch and patch[k] != getattr(s, k) for k in ("engine_url", "remote"))
                 if target_changed and eng.owned:  # its key and process belong to the address it was given
@@ -94,9 +92,6 @@ def install(app, eng, gate, s, save_settings, user_settings) -> None:
                 if target_changed:
                     eng.reset_target()                       # nothing read from the previous engine applies here
             save_settings()
-            hive = getattr(app.state, "myelin_hive", None)
-            if hive is not None:
-                hive.sync_daemon()
         finally:
             if held:
                 gate.give()
@@ -107,14 +102,12 @@ def install(app, eng, gate, s, save_settings, user_settings) -> None:
         """A new key for the engine's next start; an engine already running keeps the one it was started with."""
 
         is_owner = owner_request(request.client.host if request.client else None, request.headers)
-        if s.myelin_hive and not is_owner:
+        if not is_owner:
             raise HTTPException(403, OWNER_ONLY_DETAIL)
 
         try:
             with gate.hold("a new engine key"):              # a comparison restarting the engine would take it midway
                 with eng.target_lock:
-                    if s.myelin_hive and not is_owner:
-                        raise HTTPException(403, OWNER_ONLY_DETAIL)
                     s.api_key = settings_mod.new_api_key()
                     eng.retargeted()
                 save_settings()

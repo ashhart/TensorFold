@@ -29,12 +29,13 @@ pub fn Keeper(comptime E: type) type {
             var off: usize = 0;
             for (kp.items) |item| {
                 const slot = try e.slotOf(item.state);
+                const rows = slot.rows orelse return error.Qwen4FeatureRows;
                 const base = item.state.base_pos;
                 const n = item.tokens.len;
                 // At most two contiguous pieces: up to the ring's end, then from its start.
                 const first = @min(n, ring - base % ring);
-                try e.backend.copy(slot.rows.?, plane + (base % ring) * width, h.buffer, h.offset + off * width, first * width);
-                if (n > first) try e.backend.copy(slot.rows.?, plane, h.buffer, h.offset + (off + first) * width, (n - first) * width);
+                try e.backend.copy(rows, plane + (base % ring) * width, h.buffer, h.offset + off * width, first * width);
+                if (n > first) try e.backend.copy(rows, plane, h.buffer, h.offset + (off + first) * width, (n - first) * width);
                 off += item.tokens.len;
             }
         }

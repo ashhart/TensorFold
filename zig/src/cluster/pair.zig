@@ -98,6 +98,8 @@ pub fn explainStoreErr(err_w: *W, path: []const u8, err: anyerror) !u8 {
         error.PairAuthFailed => try err_w.writeAll("refused: peer pairing authentication failed (wrong one-time code or tampered proof)\n"),
         error.PairTokenUsed => try err_w.writeAll("refused: one-time pairing token was already consumed\n"),
         error.PairPeerUnavailable => try err_w.writeAll("refused: pairing peer is unreachable\n"),
+        error.PairBadMessage => try err_w.writeAll("refused: invalid pairing handshake message\n"),
+        error.PairNameCollision => try err_w.writeAll("refused: peer node name collides with coordinator; pass a distinct --local-name\n"),
         error.PairTimeout => try err_w.writeAll("refused: pairing handshake timed out\n"),
         else => try err_w.print("refused: {s}: {s}\n", .{ path, @errorName(err) }),
     }
@@ -330,12 +332,17 @@ pub fn pairCmd(env: IoEnv, args: []const []const u8) !u8 {
         }
     }
 
+    const existing = store.loadCluster(env.a, env.io, cfg_path) catch |e| return explainStoreErr(env.err, cfg_path, e);
+    var peers: []store.PairedPeer = if (existing) |c| c.peers else &.{};
     var rank_key = store.deriveStaticRankKey(code);
     defer std.crypto.secureZero(u8, &rank_key);
     var resolved_peer_name = peer_name orelse derivePeerName(target_host);
     var resolved_peer_backend = backend;
     var resolved_peer_transport = transport;
     if (!config.validName(resolved_peer_name)) return explainStoreErr(env.err, cfg_path, error.InvalidName);
+    if (!connect_live or peer_name != null) {
+        if (try checkNameCollision(env.err, peers, local_name, resolved_peer_name)) return 1;
+    }
 
     if (connect_live) {
         var outcome = exchange.connectPair(env.a, env.io, target_host, port, code, .{
@@ -350,10 +357,9 @@ pub fn pairCmd(env: IoEnv, args: []const []const u8) !u8 {
         resolved_peer_backend = outcome.peer_backend;
         resolved_peer_transport = outcome.peer_transport;
     }
+    if (try checkNameCollision(env.err, peers, local_name, resolved_peer_name)) return 1;
 
-    const existing = store.loadCluster(env.a, env.io, cfg_path) catch |e| return explainStoreErr(env.err, cfg_path, e);
-    var peers: []store.PairedPeer = if (existing) |c| c.peers else &.{};
-    if (peers.len == 0 and !std.mem.eql(u8, local_name, resolved_peer_name)) {
+    if (peers.len == 0) {
         peers = try store.upsertPeer(env.a, peers, .{
             .name = local_name,
             .address = local_host,
@@ -486,6 +492,23 @@ fn parseBackend(text: []const u8) ?node.Backend {
 fn parsePort(text: []const u8) ?u16 {
     const p = std.fmt.parseInt(u16, text, 10) catch return null;
     return if (p == 0) null else p;
+}
+
+fn checkNameCollision(err_w: *W, peers: []const store.PairedPeer, local_name: []const u8, peer_name: []const u8) !bool {
+    if (peers.len == 0) {
+        if (std.mem.eql(u8, local_name, peer_name)) {
+            try err_w.print("refused: peer node name '{s}' collides with local node '{s}'; pass distinct --local-name or --name\n", .{ peer_name, local_name });
+            return true;
+        }
+        return false;
+    }
+    for (peers) |p| {
+        if (p.role == .coordinator and std.mem.eql(u8, p.name, peer_name)) {
+            try err_w.print("refused: peer node name '{s}' collides with existing coordinator; pass a distinct --name\n", .{peer_name});
+            return true;
+        }
+    }
+    return false;
 }
 
 fn derivePeerName(host: []const u8) []const u8 {

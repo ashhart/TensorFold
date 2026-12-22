@@ -4,7 +4,8 @@ pub fn module(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
     const graph = b.createModule(.{ .root_source_file = b.path("zig/src/families/flashnext/forward_graph.zig"), .target = target, .optimize = optimize });
     const ngram = b.createModule(.{ .root_source_file = b.path("zig/src/families/flashnext/ngram_geometry.zig"), .target = target, .optimize = optimize });
     const shared = b.createModule(.{ .root_source_file = b.path("zig/qwen4_qwen27_dflash.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{.{ .name = "core", .module = core }} });
-    return b.createModule(.{ .root_source_file = b.path("zig/qwen4_family.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "hybrid_graph", .module = graph }, .{ .name = "hybrid_ngram", .module = ngram }, .{ .name = "qwen27_dflash", .module = shared } } });
+    const root = if (@import("pure_engine.zig").isPure(b)) "zig/qwen4_pure_family.zig" else "zig/qwen4_family.zig";
+    return b.createModule(.{ .root_source_file = b.path(root), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "hybrid_graph", .module = graph }, .{ .name = "hybrid_ngram", .module = ngram }, .{ .name = "qwen27_dflash", .module = shared } } });
 }
 const flags: []const []const u8 = &.{ "-std=c++17", "-fno-fast-math", "-ffp-contract=off" };
 pub fn metalNative(b: *std.Build, target: std.Build.ResolvedTarget, native: *std.Build.Module) void {
@@ -111,6 +112,8 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     refusal.include_dirs.appendSlice(b.allocator, m.include_dirs.items) catch @panic("out of memory");
     const refusal_run = b.addRunArtifact(b.addTest(.{ .root_module = refusal, .filters = &.{"Qwen4 unpriced MTP startup:"}, .test_runner = .{ .path = b.path("zig/lane_start_runner.zig"), .mode = .simple } }));
     b.step("test-qwen4-metal-admission-host", "Qwen4 Metal 3 kernels under TF_METAL4, MTP lane budgets, TFQ admission on 64 GiB").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{ "Qwen4 Metal 4 kernels:", "Qwen4 MTP budget:", "Qwen4 TFQ admission:" } })).step);
+    b.step("test-qwen4-mtp-fp8-host", "Qwen4 MTP checkpoint extents, placement, FP8 packing and one-row routing")
+        .dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{ "Qwen4 MTP", "Qwen4 safetensors MoE:" } })).step);
     const mtp_startup = b.step("test-qwen4-mtp-startup-host", "Default MTP startup and unpriced explicit shared-depth refusal");
     mtp_startup.dependOn(&refusal_run.step);
     mtp_startup.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Qwen4 native host: a pack's MTP head"} })).step);

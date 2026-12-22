@@ -113,7 +113,7 @@ fn reflectedTreeFixture(fake: *FakeHub, conn: std.Io.net.Stream, head: []const u
     const at = target(head);
     if (std.mem.eql(u8, at, "/api/models/Org/Flash/tree/" ++ sha ++ "?recursive=true")) {
         var buf: [4096]u8 = undefined;
-        const tree = std.fmt.bufPrint(&buf, "[{{\"type\":\"file\",\"oid\":\"{s}\",\"path\":\"config.json\",\"size\":{d}}},{{\"type\":\"file\",\"path\":\"weights-{s}\",\"size\":0}}]", .{ &fake.config_git_hex, fake.config.len, attack_payload }) catch return false;
+        const tree = std.fmt.bufPrint(&buf, "[{{\"type\":\"file\",\"oid\":\"{s}\",\"path\":\"config.json\",\"size\":{d}}},{{\"type\":\"file\",\"oid\":\"e69de29bb2d1d6434b8b29ae775ad8c2e48c5391\",\"path\":\"weights-{s}\",\"size\":0}}]", .{ &fake.config_git_hex, fake.config.len, attack_payload }) catch return false;
         fake.respond(conn, tree);
         return true;
     }

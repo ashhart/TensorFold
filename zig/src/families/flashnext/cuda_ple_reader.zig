@@ -2,10 +2,11 @@ const flashnext_geom = @import("cuda_shape.zig");
 
 pub fn NS(comptime S: flashnext_geom.Shape) type {
     return struct {
-        //! Positional NVFP4 and FP8 row reads borrow the mapped shard's open file.
+        //! Positional NVFP4, FP8 and NF4 row reads borrow the mapped shard's open file.
         const std = @import("std");
         const core = @import("core");
         const fp8 = @import("cuda_ple_fp8.zig").NS(S);
+        const nf4 = @import("cuda_ple_nf4.zig").NS(S);
         pub const Mode = enum { mmap, pread };
         /// A row's bytes in the shard file.
         pub const Span = struct { at: u64, len: u64 };
@@ -14,7 +15,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             io: std.Io,
             codes_at: u64,
             scales_at: u64,
-            table: union(enum) { nvfp4: core.nvfp4_rows.Table, fp8: fp8.Table },
+            table: union(enum) { nvfp4: core.nvfp4_rows.Table, fp8: fp8.Table, nf4: nf4.Table },
             pub fn init(file: *const core.safetensors.File, io: std.Io, table: core.nvfp4_rows.Table) Reader {
                 const base = @intFromPtr(file.map.memory.ptr);
                 return .{ .file = file.file, .io = io, .codes_at = @intFromPtr(table.codes.ptr) - base, .scales_at = @intFromPtr(table.scales.ptr) - base, .table = .{ .nvfp4 = table } };
@@ -23,11 +24,16 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             pub fn initFp8(file: *const core.safetensors.File, io: std.Io, table: fp8.Table) Reader {
                 return .{ .file = file.file, .io = io, .codes_at = @intFromPtr(table.codes.ptr) - @intFromPtr(file.map.memory.ptr), .scales_at = 0, .table = .{ .fp8 = table } };
             }
+            /// An NF4 cache file's handle; `codes_at` is its validated header's end.
+            pub fn initNf4(io: std.Io, file: std.Io.File, table: nf4.Table, codes_at: u64) Reader {
+                return .{ .file = file, .io = io, .codes_at = codes_at, .scales_at = 0, .table = .{ .nf4 = table } };
+            }
             /// A row's codes, then its scales (empty for FP8).
             pub fn spans(r: Reader, row: usize) [2]Span {
                 const codes: u64, const scales: u64 = switch (r.table) {
                     .nvfp4 => |t| .{ t.width / 2, t.width / 16 },
                     .fp8 => |t| .{ t.width, 0 },
+                    .nf4 => |t| .{ @intCast(nf4.rowBytes(t.width)), 0 },
                 };
                 return .{ .{ .at = r.codes_at + row * codes, .len = codes }, .{ .at = r.scales_at + row * scales, .len = scales } };
             }
@@ -41,6 +47,10 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     .fp8 => |t| {
                         if (row >= t.rows or out.len != t.width) return error.BadFp8Rows;
                         if (overlap(dest, t.codes) or overlap(dest, std.mem.asBytes(t.lut))) return error.AliasedFp8Rows;
+                    },
+                    .nf4 => |t| {
+                        if (row >= t.rows or out.len != t.width) return error.BadNf4Rows;
+                        if (overlap(dest, t.bytes) or overlap(dest, std.mem.asBytes(&nf4.lut))) return error.AliasedNf4Rows;
                     },
                 }
                 const at = r.spans(row);
@@ -58,6 +68,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                         try local.gather(&.{0}, out);
                     },
                     .fp8 => |t| fp8.decodeRow(t.lut, codes, out),
+                    .nf4 => nf4.decodeRow(codes, out),
                 }
             }
             pub fn hint(r: Reader, row: usize) void {

@@ -130,6 +130,36 @@ def tree(root: Path, files: dict[str, str]) -> list:
 
 
 class Reads(unittest.TestCase):
+    def test_strict_reads_require_linked_rules_even_when_documented(self):
+        parser = "zig/src/platform/environment.zig"
+        files = {
+            parser: 'pub const rules = @import("environment_split.zig").rules;\n',
+            "zig/src/platform/environment_split.zig": '.{ .name = "TF_REGISTERED", .kind = .flag },\n',
+            "zig/src/platform/environment_unlinked.zig": '.{ .name = "TF_MISSING", .kind = .flag },\n',
+            "zig/src/reader.zig": '''const env = @import("platform").environment;
+pub fn start() void {
+    _ = env.read(bool, "TF_REGISTERED", false);
+    _ = env.read(bool, "TF_MISSING", false);
+    _ = env.parse("TF_PARSE_MISSING", "1");
+    // _ = env.read(bool, "TF_COMMENT", false);
+}
+test "test inputs need no row" {
+    _ = env.parse("TF_TEST", "1");
+}
+''',
+            "docs/environment-names.md": '| `TF_MISSING` | release | other |\n',
+        }
+        with tempfile.TemporaryDirectory() as d:
+            srcs = tree(Path(d), files)
+            issues = env_names.strict_problems(srcs)
+            self.assertEqual(len(issues), 2)
+            self.assertTrue(any("TF_MISSING has no strict" in p for p in issues))
+            self.assertTrue(any("TF_PARSE_MISSING has no strict" in p for p in issues))
+            files[parser] += 'pub const extra = @import("environment_unlinked.zig").rules;\n'
+            issues = env_names.strict_problems(tree(Path(d), files))
+            self.assertEqual(len(issues), 1)
+            self.assertIn("TF_PARSE_MISSING", issues[0])
+
     def test_registry_sweep_includes_split_nemotron_rules(self):
         paths = ("environment.zig", "environment_safe_rules.zig", "environment_dsv41_rules.zig", "environment_nemotron_rules.zig")
         names = ("TF_MAIN", "TF_SAFE", "TF_DSV", "TF_TAP_DIAG")

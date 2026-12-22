@@ -32,6 +32,7 @@ pub const fusedRows = base.fusedRows;
 pub const dense31b = base.dense31b;
 pub const unified12b = base.unified12b;
 pub const e4b = base.e4b;
+pub const moe26b = base.moe26b;
 pub const max_layers = base.max_layers;
 
 pub const global = base.global;

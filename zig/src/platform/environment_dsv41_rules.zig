@@ -26,6 +26,7 @@ pub const rules = [_]Rule{
     .{ .name = "TF_DSV41_EX_STACKS", .scope = .dsv41, .kind = .flag, .trim = " ", .forms = "0 or 1" },
     .{ .name = "TF_DSV41_STREAM_LAZY", .scope = .dsv41, .kind = .flag, .trim = " ", .forms = "0 or 1" },
     .{ .name = "TF_DSV41_GRAPH_LOG", .scope = .dsv41, .kind = .flag, .forms = "0 or 1" },
+    .{ .name = "TF_DSV41_GRAPH_MARKS", .scope = .dsv41, .kind = .u32, .max = 16, .forms = "a whole stride from 1 to 16 block groups a mark (0 or blank: no marks)" },
     .{ .name = "TF_DSV41_WIN_PROF", .scope = .dsv41, .kind = .flag, .forms = "0 or 1" },
     .{ .name = "TF_DSV41_BOOT_TRACE", .scope = .dsv41, .kind = .flag, .trim = " ", .forms = "0 or 1" },
     .{ .name = "TF_DSV41_PREFILL_PIECES", .scope = .dsv41, .kind = .flag, .trim = " ", .forms = "0 or 1" },
@@ -111,6 +112,7 @@ pub const rules = [_]Rule{
     .{ .name = "TF_DSV41_CSA2_NAX", .scope = .metal, .kind = .flag, .blank_default = false, .forms = "0 or 1 (1 enables Metal 4 NAX tensor-unit CSA2 prompt attention; default 0)" },
     .{ .name = "TF_DSV41_CSA2_SGMM", .scope = .metal, .kind = .flag, .forms = "0 or 1 (1 enables pure Metal 3.2 simdgroup_matrix sparse CSA2 attention; default 0)" },
     .{ .name = "TF_DSV41_IX_NAX", .scope = .metal, .kind = .flag, .forms = "0 or 1 (1 enables 0-ULP Metal 4 NAX 64x64x32 prefill indexer; default 1 on tensor-unit GPUs)" },
+    .{ .name = "TF_DSV41_NAX_TURBO", .scope = .metal, .kind = .flag, .blank_default = false, .forms = "0 or 1 (1 enables strictly lossless M5+ Metal 4 NAX prefill and MXFP4 decode kernels; default 1 in tensorfold-dsv41 serve, 0 in bit-invariant tests)" },
     .{ .name = "TF_DSV41_LBF11", .scope = .metal, .kind = .flag, .forms = "0 or 1 (1 enables 100% lossless LBF11 BF16 LM head on Metal 4; default 1 on tensor-unit GPUs)" },
     .{ .name = "TF_EXL3_ROW_SPLIT_K", .scope = .metal, .kind = .u32, .max = 32, .forms = "a whole slice count from 0 to 32 (default 16; 0 and 1 keep the single-pass tf_exl3_matmul_row; n > 1 splits the 1-row decode into n K slices with a fixed-order compensated merge)" },
     .{ .name = "TF_EXL3_FAST", .scope = .metal, .kind = .flag, .forms = "0 or 1 (1 enables pure Metal 3.2 EXL3 fast MoE kernels, fused epilogues and gate_fast on EXL3 packs; default 1)" },
@@ -122,4 +124,6 @@ pub const rules = [_]Rule{
     .{ .name = "TF_DSV41_HEAD_FP8", .scope = .dsv41, .kind = .word, .blank_default = false, .words = &.{ "0", "false", "off", "bf16", "1", "true", "on", "fp8", "mxfp4", "fp4", "4" }, .word_values = &.{ 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2 }, .forms = "0, false, off, bf16, 1, true, on, fp8, mxfp4, fp4 or 4 (opt-in release head quantization; default bf16)" },
     .{ .name = "TF_DSV41_CUDA_FUSE_DEC", .scope = .dsv41, .kind = .flag, .blank_default = false, .forms = "0 or 1 (opt-in native CUDA Engram _fuse_dec epilogue; default 0)" },
     .{ .name = "TF_DSV41_HEAD_K4", .scope = .dsv41, .kind = .flag, .blank_default = false, .forms = "0 or 1 (opt-in calibrated 4-bit DSpark Markov head; default 0)" },
+    .{ .name = "TF_DSV41_EMBED_MMAP", .scope = .dsv41, .kind = .flag, .trim = " ", .forms = "0 or 1 (unset: auto on Linux ATS GPUs; 0 keeps device-allocated embed.weight)" },
+    .{ .name = "TF_DSV41_INDEX_TP_SHARD", .scope = .dsv41, .kind = .flag, .trim = " ", .forms = "0 or 1 (unset: 1 when TP world > 1; shards long-context stream top-k rows across ranks)" },
 };

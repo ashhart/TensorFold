@@ -65,9 +65,9 @@ def install(_start_held, app, bind_host, cat, checker, dl, eng, friendly_name, g
 
         raw = b""
         async for part in request.stream():
-            raw += part
-            if len(raw) > REDEEM_BYTES:
+            if len(raw) + len(part) > REDEEM_BYTES:
                 raise HTTPException(413, "a one-time code is a few dozen characters")
+            raw += part
         try:
             body = json.loads(raw or b"{}")
         except ValueError as exc:

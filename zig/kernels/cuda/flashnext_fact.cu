@@ -1,8 +1,10 @@
 // Prompt GEMM on #952's factored arithmetic (qmm_kernel's bits): 2 groups a stage, mma per group then fp32 fmas.
+#include "common/affine_group.cuh"
 #include "common/qmm_frag.cuh"
 
 namespace fact {
 using namespace qmm_frag;
+using tf_common::affine_group;
 
 template <int BM, int BN, int WM, int WN, int STAGES, int GPS>
 struct Tile {
@@ -86,7 +88,8 @@ __global__ void __launch_bounds__(WM * WN * 32, MINB) fact_kernel(
             for (int i = 0; i < T::MT; ++i)
 #pragma unroll
                 for (int e = 0; e < 4; ++e)
-                    acc[i][j][e] = __fmaf_rn(xv[b][i][e >> 1], bv[b][j][e & 1], __fmaf_rn(d[b][i][j][e], sv[b][j][e & 1], acc[i][j][e]));
+                    acc[i][j][e] = affine_group(acc[i][j][e], d[b][i][j][e], sv[b][j][e & 1], bv[b][j][e & 1],
+                                                xv[b][i][e >> 1]);
     };
     // a slice ends after group gl (0-based, in this CTA): fold its total in slice order and restart from zero
     auto slice_end = [&](int gl) {
@@ -165,7 +168,7 @@ __global__ void __launch_bounds__(WM * WN * 32, MINB) fact_kernel(
                         mma(dd, a[1][i], q2, q3);
 #pragma unroll
                         for (int e = 0; e < 4; ++e)
-                            acc[i][j][e] = __fmaf_rn(xi[i][e >> 1], bj[j][e & 1], __fmaf_rn(dd[e], sj[j][e & 1], acc[i][j][e]));
+                            acc[i][j][e] = affine_group(acc[i][j][e], dd[e], sj[j][e & 1], bj[j][e & 1], xi[i][e >> 1]);
                     }
                 }
                 slice_end(it * GPS + gi);

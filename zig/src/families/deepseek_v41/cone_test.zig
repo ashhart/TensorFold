@@ -118,7 +118,7 @@ test "cone: the boot path prices the stash and refuses through the served functi
     try t.expectError(error.BadKnob, fp.refuseUnsupported(&f, false, .verify));
     try t.expectError(error.BadKnob, fp.refuseUnsupported(&f, true, .prefill));
     f.opts.pf4k = true;
-    try t.expectError(error.BadKnob, fp.refuseUnsupported(&f, true, .verify));
+    try fp.refuseUnsupported(&f, true, .verify);
     f.opts.pf4k = false;
     f.opts.pf_tbo = true;
     try t.expectError(error.BadKnob, fp.refuseUnsupported(&f, true, .verify));
@@ -161,15 +161,15 @@ test "cone: the model start calls the priced workspace and the refusal once each
     try t.expectEqual(@as(usize, 1), std.mem.count(u8, model_src, "pf.refuseUnsupported(&m.f, o.own_prefill, m.gt.prompt_tail)"));
 }
 
-test "cone refusals: each combination the first slice leaves out is refused by name" {
+test "cone refusals: PF_4K is supported; remaining unsupported combinations are refused by name" {
     try t.expectEqual(@as(?[]const u8, null), pk.coneRefusal(true, .verify, false, false));
+    try t.expectEqual(@as(?[]const u8, null), pk.coneRefusal(true, .verify, true, false));
     try t.expectEqualStrings("TF_DSV41_OWN_PREFILL=0", pk.coneRefusal(false, .verify, false, false) orelse "none");
     try t.expectEqualStrings("TF_DSV41_PROMPT_TAIL=prefill", pk.coneRefusal(true, .prefill, false, false) orelse "none");
-    try t.expectEqualStrings("TF_DSV41_PF_4K=1", pk.coneRefusal(true, .verify, true, false) orelse "none");
     try t.expectEqualStrings("TF_DSV41_PF_TBO=1", pk.coneRefusal(true, .verify, false, true) orelse "none");
 }
 
-test "cone: the served knobs reach the refusal: PF_4K and PF_TBO through their readers" {
+test "cone: PF_4K passes while PF_TBO is still refused through served readers, and decoder releases k4ws first" {
     const Fake = struct {
         var pairs: []const [2][]const u8 = &.{};
         fn get(name: []const u8) ?[]const u8 {
@@ -178,6 +178,12 @@ test "cone: the served knobs reach the refusal: PF_4K and PF_TBO through their r
         }
     };
     defer Fake.pairs = &.{};
+    Fake.pairs = &.{ .{ "TF_DSV41_PF_4K", "1" }, .{ "TF_DSV41_PF_4K_MEMORY_OK", "1" } };
+    try t.expectEqual(@as(?[]const u8, null), pk.coneRefusal(true, try pk.promptTail(&Fake.get), try pk.pf4k(&Fake.get), try pk.pfTbo(&Fake.get)));
     Fake.pairs = &.{ .{ "TF_DSV41_PF_4K", "1" }, .{ "TF_DSV41_PF_4K_MEMORY_OK", "1" }, .{ "TF_DSV41_PF_TBO", "1" } };
-    try t.expectEqualStrings("TF_DSV41_PF_4K=1", pk.coneRefusal(true, try pk.promptTail(&Fake.get), try pk.pf4k(&Fake.get), try pk.pfTbo(&Fake.get)) orelse "");
+    try t.expectEqualStrings("TF_DSV41_PF_TBO=1", pk.coneRefusal(true, try pk.promptTail(&Fake.get), try pk.pf4k(&Fake.get), try pk.pfTbo(&Fake.get)) orelse "");
+    const cone_src = @embedFile("forward_prefill_cone.zig");
+    const rel = std.mem.indexOf(u8, cone_src, "try pf.k4Release(f);") orelse return error.TestUnexpectedResult;
+    const loop = std.mem.indexOf(u8, cone_src, "while (at < end)") orelse return error.TestUnexpectedResult;
+    try t.expect(rel < loop);
 }

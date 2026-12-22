@@ -10,13 +10,18 @@ pub fn tests(b: *std.Build, cuda: *std.Build.Module, all: *std.Build.Step) void 
         \\const Fake = @import("fake").Fake;
         \\
     ) catch @panic("out of memory");
+    var sources: std.StringHashMapUnmanaged([]const u8) = .empty;
     for (cases.sites) |site| {
+        const gop = sources.getOrPut(b.allocator, site.path) catch @panic("out of memory");
+        if (!gop.found_existing) {
+            gop.value_ptr.* = std.Io.Dir.cwd().readFileAlloc(b.graph.io, site.path, b.allocator, .limited(4 << 20)) catch @panic("readback source unreadable");
+        }
         for ([_]bool{ true, false }) |integrated| {
             var expected: usize = 0;
             for (cases.sites) |other| if (std.mem.eql(u8, other.path, site.path)) {
                 expected += 1;
             };
-            const expression = readback(site.source, site.ordinal, expected);
+            const expression = readback(gop.value_ptr.*, site.ordinal, expected);
             const body = b.fmt(
                 \\test "staged copy: {s}:{d} {s}" {{
                 \\    const integrated = {};

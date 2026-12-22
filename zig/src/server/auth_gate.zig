@@ -13,6 +13,7 @@ pub fn admit(store: ?*auth.Store, conn: *http_conn.Conn, a: Allocator) bool {
 /// Same as ``admit``, knowing whether the host serves ``POST /v1/switch`` so an admin key gets 404 when it is off.
 pub fn admitWithSwitch(store: ?*auth.Store, conn: *http_conn.Conn, a: Allocator, has_switch: bool) bool {
     const keys = store orelse return true;
+    // OPTIONS skips auth only while routes.dispatch handles none (501); any future OPTIONS route must enforce auth.
     if (std.mem.eql(u8, conn.method, "OPTIONS") or !keys.enabled()) return true;
     const matched = keys.matchIdentity(a, single(conn, "Authorization"), single(conn, "x-api-key"));
     if (matched) |m| {

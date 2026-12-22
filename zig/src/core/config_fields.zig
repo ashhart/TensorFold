@@ -27,6 +27,8 @@ pub const At = struct { source: []const u8, key: []const u8 };
 
 /// An integer's inclusive bounds, checked before any narrowing.
 pub const Ints = struct { min: i64 = 0, max: i64 = std.math.maxInt(i64) };
+pub const any_int: Ints = .{ .min = std.math.minInt(i64), .max = std.math.maxInt(i64) };
+pub const positive_u32: Ints = .{ .min = 1, .max = std.math.maxInt(u32) };
 
 /// What a present `null` means for an optional key: refused, or the same as an absent key.
 pub const Nulls = enum { refused, absent };
@@ -65,6 +67,16 @@ pub fn float(v: Value, at: At, p: *Problem) Error!f64 {
 /// A JSON bool; 0 and 1 are not bools here.
 pub fn flag(v: Value, at: At, p: *Problem) Error!bool {
     return if (v == .bool) v.bool else p.refuse(at, "is {s}, not a bool", .{kind(v)});
+}
+
+/// A JSON string.
+pub fn string(v: Value, at: At, p: *Problem) Error![]const u8 {
+    return if (v == .string) v.string else p.refuse(at, "is {s}, not a string", .{kind(v)});
+}
+
+/// A JSON object.
+pub fn object(v: Value, at: At, p: *Problem) Error!Object {
+    return if (v == .object) v.object else p.refuse(at, "is {s}, not an object", .{kind(v)});
 }
 
 /// One object's fields, read under one source name into one Problem.
@@ -107,11 +119,98 @@ pub const Reader = struct {
         return try float(v, r.at(key), r.problem);
     }
 
+    pub fn requiredFlag(r: Reader, key: []const u8) Error!bool {
+        return flag(try r.value(key), r.at(key), r.problem);
+    }
+
+    pub fn requiredString(r: Reader, key: []const u8) Error![]const u8 {
+        return string(try r.value(key), r.at(key), r.problem);
+    }
+
+    pub fn requiredObject(r: Reader, key: []const u8) Error!Object {
+        return object(try r.value(key), r.at(key), r.problem);
+    }
+
     pub fn optionalFlag(r: Reader, key: []const u8, nulls: Nulls) Error!?bool {
         const v = try r.optional(key, nulls) orelse return null;
         return try flag(v, r.at(key), r.problem);
     }
+
+    pub fn optionalString(r: Reader, key: []const u8, nulls: Nulls) Error!?[]const u8 {
+        const v = try r.optional(key, nulls) orelse return null;
+        return try string(v, r.at(key), r.problem);
+    }
+
+    pub fn optionalObject(r: Reader, key: []const u8, nulls: Nulls) Error!?Object {
+        const v = try r.optional(key, nulls) orelse return null;
+        return try object(v, r.at(key), r.problem);
+    }
 };
+
+/// Typed JSON field readers mapping every refusal onto a family's own error tag.
+pub fn Family(comptime bad_err: anytype) type {
+    const E = @TypeOf(bad_err);
+    const root = @This();
+    return struct {
+        pub fn object(v: Value) E!Object {
+            var p: Problem = .{};
+            return root.object(v, .{ .source = "", .key = "" }, &p) catch bad_err;
+        }
+
+        pub fn float(v: Value) E!f64 {
+            var p: Problem = .{};
+            return root.float(v, .{ .source = "", .key = "" }, &p) catch bad_err;
+        }
+
+        pub fn int(comptime T: type, o: Object, key: []const u8, range: Ints) E!T {
+            var p: Problem = .{};
+            const r: Reader = .{ .object = o, .source = "", .problem = &p };
+            return r.requiredInt(T, key, range) catch bad_err;
+        }
+
+        pub fn optInt(comptime T: type, o: Object, key: []const u8, nulls: Nulls, range: Ints, default: T) E!T {
+            var p: Problem = .{};
+            const r: Reader = .{ .object = o, .source = "", .problem = &p };
+            return (r.optionalInt(T, key, nulls, range) catch return bad_err) orelse default;
+        }
+
+        pub fn floatField(o: Object, key: []const u8) E!f64 {
+            var p: Problem = .{};
+            const r: Reader = .{ .object = o, .source = "", .problem = &p };
+            return r.requiredFloat(key) catch bad_err;
+        }
+
+        pub fn optFloat(o: Object, key: []const u8, nulls: Nulls, default: f64) E!f64 {
+            var p: Problem = .{};
+            const r: Reader = .{ .object = o, .source = "", .problem = &p };
+            return (r.optionalFloat(key, nulls) catch return bad_err) orelse default;
+        }
+
+        pub fn flag(o: Object, key: []const u8) E!bool {
+            var p: Problem = .{};
+            const r: Reader = .{ .object = o, .source = "", .problem = &p };
+            return r.requiredFlag(key) catch bad_err;
+        }
+
+        pub fn optFlag(o: Object, key: []const u8, nulls: Nulls, default: bool) E!bool {
+            var p: Problem = .{};
+            const r: Reader = .{ .object = o, .source = "", .problem = &p };
+            return (r.optionalFlag(key, nulls) catch return bad_err) orelse default;
+        }
+
+        pub fn string(o: Object, key: []const u8) E![]const u8 {
+            var p: Problem = .{};
+            const r: Reader = .{ .object = o, .source = "", .problem = &p };
+            return r.requiredString(key) catch bad_err;
+        }
+
+        pub fn optString(o: Object, key: []const u8) ?[]const u8 {
+            var p: Problem = .{};
+            const r: Reader = .{ .object = o, .source = "", .problem = &p };
+            return r.optionalString(key, .absent) catch null;
+        }
+    };
+}
 
 test {
     _ = @import("config_fields_test.zig");

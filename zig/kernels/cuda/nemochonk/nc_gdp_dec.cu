@@ -102,6 +102,8 @@ extern "C" __global__ void __launch_bounds__(512) nc_gdp_dec(
         *reinterpret_cast<float4*>(S_head + (sg * 4u + j) * DK + 4u * lane) = st[j];
       }
     }
+    // Replay reads log rows ri that the main loop rewrites from r = 0 (thread 0, warp 0, lane 0): order them.
+    __syncthreads();
   }
 
   const float neg_A = -expf(__bfloat162float(w.A_log[h]));

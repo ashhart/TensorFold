@@ -6,6 +6,7 @@ pub const usage =
     \\  qwen4                     synthetic native Qwen4: binary64 logits/tokens, state seams, lanes and copied drafts
     \\  qwen4-fast-verify         Compare scalar, auto verify and explicit fast BF16 bytes for M=2..16, including full logits
     \\  qwen4-exl3-contract       Verify the FP16 projection, FP32 expert combine and their CUDA launch records
+    \\  qwen4-mtp-fp8 MODEL       Check Qwen4 35B block-FP8 MTP device bytes, top-8 and proposal logits
     \\  qwen4-exl3-logits MODEL DIR   Capture CUDA logits on fixed reference prefixes for the EXL3 fidelity comparison
     \\  inkling2-serving MODEL IDS_FILE  Mini CUDA host-reference, resume, admission and copy-rollback serving equivalence
     \\  inkling2-dflash2-absorb DRAFTER  Mini DFlash2 absorb: one call a round == one call a stream, K/V bytes and planted control
@@ -115,11 +116,14 @@ pub const usage =
     \\  gigachat4-norm            GigaChat 4's GatedNorm (RMSNorm, the 16-wide sigmoid gate): contract gates 1-4, controls red
     \\  gigachat4-norm-ckpt DIR   GigaChat 4's GatedNorm at every site of a checkpoint, its own weights, inside float64's range
     \\  ernie5_5-head             ERNIE 5.5's MultiMax on the head's fp32 logits: contract gates 1-4, controls red
+    \\  ernie5_5-qmmf            ERNIE 5.5's FP8G bulk prompt projections: contract gates 1-4, controls red
+    \\  ernie-qmmf-bench          ERNIE 5.5 FP8G bulk, lane and dispatch across split prompt lengths
     \\  ernie5_5-index            ERNIE 5.5's DSA indexer keys and key lists: contract gates 1-4, controls red
     \\  ernie5_5-mhc              ERNIE 5.5's mHC: pre side (mixes, Sinkhorn, collapse, norm), post side, hc_head, broadcast: contract gates 1-4, controls red
     \\  ernie5_5-hca              ERNIE 5.5's HCA compressor (a block's softmax pool, RMSNorm, GPT-J RoPE): contract gates 1-4, controls red
     \\  ernie5_5-hca-attn         ERNIE 5.5's HCA attention (window and compressed rows, fp32 sinks): contract gates 1-4, controls red
     \\  ernie5_5-vha              ERNIE 5.5's VHA, including gathered rank sums and inverse RoPE: contract gates 1-4, controls red
+    \\  ernie5_5-hca-rows        HCA prompt on one GPU: virtual head and row splits, exact stages and timings
     \\  ernie5_5-inv-rope         ERNIE 5.5's inverse rope (the attention output's GPT-J pairs turned back): contract gates 1-4, controls red
     \\  ernie5_5-out-gate         ERNIE 5.5's output gate (z bf16(sigmoid(g)) as torch rounds it): contract gates 1-4, controls red
     \\  ernie5_5-long <ckpt> <tokens>  a release cut by layers through a long prompt: greedy draws on the stream's own rows, on shuffled pool pages whole and in chunks, and on two virtual ranks on pages, logits byte for byte
@@ -167,7 +171,7 @@ pub const usage =
     \\  window                    sliding-window attention against float64 references (synthetic)
     \\  window-rows               window attention at head dims 256 and 512 against float64 ranges (synthetic)
     \\  window-pages-512          head dim 512 (and 256 windowed) rows over shuffled pages: the reference bits (synthetic)
-    \\  window-bench WHICH        window attention's GPU time: callers (Kolibri-1's shapes) or gemma (head dims 256, 512)
+    \\  window-bench WHICH        window attention's GPU time: callers (Kolibri-1), gemma (dims 256, 512), vonly
     \\  moe-glue                  sigmoid top-k routing and the weighted combine against float64 references (synthetic)
     \\  dense-rows                bf16 rows times weight rows (routers, heads) against float64 references (synthetic)
     \\  exl3 [dir]                EXL3 decode-row linear: float64 checks, row invariance, the Python engine's fixture (dir none skips it)

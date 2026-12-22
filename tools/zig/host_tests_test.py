@@ -31,6 +31,7 @@ class HostTestGraphTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
         shutil.copyfile(POLICY, self.root / "host_tests.zig")
+        shutil.copyfile(POLICY.with_name("host_test_dedup.zig"), self.root / "host_test_dedup.zig")
 
     def build(self, extra="", omit=None, args=None):
         excluded = "\n".join(
@@ -38,12 +39,29 @@ class HostTestGraphTests(unittest.TestCase):
             for name in EXCLUDED if name != omit
         )
         source = '''const std = @import("std");
+fn forceTests(b: *std.Build, step: *std.Build.Step, seen: *std.AutoHashMapUnmanaged(*std.Build.Step, void)) void {
+    if ((seen.getOrPut(b.allocator, step) catch @panic("OOM")).found_existing) return;
+    if (step.cast(std.Build.Step.Run)) |run| {
+        if (run.producer) |exe| {
+            if (exe.kind == .@"test") run.has_side_effects = true;
+        }
+    }
+    for (step.dependencies.items) |dep| forceTests(b, dep, seen);
+}
 pub fn build(b: *std.Build) void {
+    _ = b.option(bool, "fixed-cpu", "Portable graph fixture");
     const target = b.standardTargetOptions(.{});
-    defer @import("host_tests.zig").wire(b, target);
+    defer {
+        @import("host_tests.zig").wire(b, target);
+        // Count actual executions after rewriting, even when another fixture populated the run cache.
+        var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
+        for (b.top_level_steps.values()) |top| forceTests(b, &top.step, &seen);
+    }
 ''' + excluded + "\n" + extra + "\n}\n"
         (self.root / "build.zig").write_text(source)
-        return subprocess.run([self.zig, "build", *(args or ["test-host", "--summary", "all"])],
+        cache = os.environ.get("ZIG_LOCAL_CACHE_DIR", str(self.root / ".zig-cache"))
+        return subprocess.run([self.zig, "build", "-j1", "-Dfixed-cpu", "--cache-dir", cache,
+                               *(args or ["test-host", "--summary", "all"])],
                               cwd=self.root, capture_output=True, text=True, timeout=300)
 
     def assert_failed_with(self, result, message):
@@ -146,6 +164,125 @@ pub fn build(b: *std.Build) void {
         result = self.build(extra=extra)
         self.assert_failed_with(result, "shard a reached")
         self.assertIn("shard b reached", result.stdout + result.stderr)
+
+    def runtime_fixture(self, actions, failing=False):
+        directory = self.root / "zig/build"
+        directory.mkdir(parents=True)
+        for name in ("shared_filtered_tests.zig", "test_runner_source.zig"):
+            shutil.copyfile(POLICY.with_name(name), directory / name)
+        other = "return error.PlantedFailure;" if failing else ""
+        (self.root / "probe.zig").write_text(
+            'test "keep alpha" {}\ntest "keep beta" {}\ntest "other" {' + other + '}\n')
+        return '''    const m = b.createModule(.{
+        .root_source_file = b.path("probe.zig"), .target = target, .optimize = .debug,
+    });
+''' + actions + '\n    @import("zig/build/shared_filtered_tests.zig").wire(b);'
+
+    def assert_tests(self, result, count):
+        out = result.stdout + result.stderr
+        self.assertEqual(result.returncode, 0, out)
+        self.assertIn(f"{count}/{count} tests passed", out)
+
+    def full_and_filtered(self, adjustment=""):
+        return self.runtime_fixture('''    const full = b.addRunArtifact(b.addTest(.{ .root_module = m }));
+    const filtered = b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"keep alpha"} }));
+''' + adjustment + '''
+    b.step("test-full", "full").dependOn(&full.step);
+    b.step("test-filtered", "filtered").dependOn(&filtered.step);
+''')
+
+    def test_aggregate_omits_covered_filter_but_individual_step_stays_filtered(self):
+        extra = self.full_and_filtered()
+        self.assert_tests(self.build(extra), 3)
+        self.assert_tests(self.build(extra, args=["test-filtered", "--summary", "all"]), 1)
+
+    def test_duplicate_unfiltered_runs_share_one_execution(self):
+        extra = self.runtime_fixture('''    const exe = b.addTest(.{ .root_module = m });
+    b.step("test-one", "one").dependOn(&b.addRunArtifact(exe).step);
+    b.step("test-two", "two").dependOn(&b.addRunArtifact(exe).step);''')
+        self.assert_tests(self.build(extra), 3)
+
+    def test_broader_filter_covers_narrower_filter_in_aggregate_only(self):
+        extra = self.runtime_fixture('''
+    b.step("test-wide", "wide").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"keep"} })).step);
+    b.step("test-narrow", "narrow").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"keep alpha"} })).step);''')
+        self.assert_tests(self.build(extra), 2)
+        self.assert_tests(self.build(extra, args=["test-narrow", "--summary", "all"]), 1)
+
+    def test_complete_unfiltered_partition_covers_filtered_run(self):
+        extra = self.runtime_fixture('''    const full = b.step("test-full", "partition");
+    const exe = b.addTest(.{ .root_module = m });
+    for (0..2) |index| {
+        const part = b.addRunArtifact(exe);
+        part.addArg(b.fmt("--tf-shard={d}/2", .{index}));
+        full.dependOn(&part.step);
+    }
+    b.step("test-filtered", "filtered").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"keep beta"} })).step);''')
+        self.assert_tests(self.build(extra), 3)
+
+    def test_incomplete_partition_keeps_uncovered_filter(self):
+        extra = self.runtime_fixture('''    const part = b.addRunArtifact(b.addTest(.{ .root_module = m }));
+    part.addArg("--tf-shard=0/2");
+    b.step("test-part", "part").dependOn(&part.step);
+    b.step("test-filtered", "filtered").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"keep beta"} })).step);''')
+        self.assert_tests(self.build(extra), 3)
+
+    def test_different_environment_keeps_both_runs(self):
+        extra = self.full_and_filtered('''    full.setEnvironmentVariable("HOST_GRAPH_CASE", "one");
+    filtered.setEnvironmentVariable("HOST_GRAPH_CASE", "two");''')
+        self.assert_tests(self.build(extra), 4)
+
+    def test_different_working_directory_keeps_both_runs(self):
+        for name in ("one", "two"):
+            (self.root / name).mkdir()
+        extra = self.full_and_filtered('''    full.setCwd(b.path("one"));
+    filtered.setCwd(b.path("two"));''')
+        self.assert_tests(self.build(extra), 4)
+
+    def test_explicit_side_effects_preserve_deliberate_repeat(self):
+        extra = self.full_and_filtered('''    full.has_side_effects = true;
+    filtered.has_side_effects = true;''')
+        self.assert_tests(self.build(extra), 4)
+
+    def test_filtered_extra_dependency_is_not_lost(self):
+        extra = self.full_and_filtered('''    filtered.step.dependOn(&b.addFail("kept extra dependency").step);''')
+        self.assert_failed_with(self.build(extra), "kept extra dependency")
+
+    def test_full_run_still_reaches_planted_failure(self):
+        extra = self.runtime_fixture('''
+    b.step("test-full", "full").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m })).step);
+    b.step("test-filtered", "filtered").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"keep alpha"} })).step);''', failing=True)
+        self.assert_failed_with(self.build(extra), "PlantedFailure")
+        self.assert_tests(self.build(extra, args=["test-filtered", "--summary", "all"]), 1)
+
+    def test_optimize_modes_are_distinct_coverage(self):
+        extra = self.runtime_fixture('''
+    const safe = b.createModule(.{ .root_source_file = b.path("probe.zig"), .target = target, .optimize = .safe });
+    b.step("test-debug", "debug").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m })).step);
+    b.step("test-safe", "safe").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = safe, .filters = &.{"keep alpha"} })).step);''')
+        self.assert_tests(self.build(extra), 4)
+
+    def test_unknown_custom_runner_is_preserved(self):
+        extra = self.runtime_fixture('''    const exe = b.addTest(.{
+        .root_module = m, .test_runner = .{ .path = std.Build.LazyPath.zig_lib.path(b, "compiler/test_runner.zig"), .mode = .server },
+    });
+    b.step("test-one", "one").dependOn(&b.addRunArtifact(exe).step);
+    b.step("test-two", "two").dependOn(&b.addRunArtifact(exe).step);''')
+        self.assert_tests(self.build(extra), 6)
+
+    def test_shards_keep_their_own_coverage_while_union_omits_duplicate(self):
+        extra = self.runtime_fixture('''
+    b.step("test-cuda-host", "pinned a").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m })).step);
+    b.step("test-server-cpu", "pinned b").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"keep alpha"} })).step);''')
+        self.assert_tests(self.build(extra, args=["test-host-a", "--summary", "all"]), 3)
+        self.assert_tests(self.build(extra, args=["test-host-b", "--summary", "all"]), 1)
+        self.assert_tests(self.build(extra), 3)
+
+    def test_filter_runner_probes_remain_distinct_invocations(self):
+        extra = self.runtime_fixture('''    const step = b.step("test-shared-filtered-tests-host", "runner probes");
+    step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m })).step);
+    step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"keep alpha"} })).step);''')
+        self.assert_tests(self.build(extra), 4)
 
 
 if __name__ == "__main__":

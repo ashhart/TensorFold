@@ -50,6 +50,9 @@ const Host = struct {
     clock: lanes.backend.WallClock = undefined,
     core: ?lanes.Engine = null,
     host: ?api.LaneHost = null,
+    warm_scratch: ?mtl.Buffer = null,
+    warm_sets: [2]mtl.ResidencySet = undefined,
+    warm: ?mtl.keepalive.Target = null,
     started: bool = false,
     vis_markers: [3]u32 = .{ 10, 12, 13 },
     vis_max_size: u32 = 1540,
@@ -151,6 +154,14 @@ const Host = struct {
     fn close(ptr: *anyopaque) void {
         const h: *Host = @ptrCast(@alignCast(ptr));
         if (h.started) h.host.?.stop();
+        if (h.warm) |*warm| warm.drain() catch {};
+        if (h.warm_scratch) |b| {
+            if (h.metal) |m| if (m.resident) |set| {
+                set.remove(b);
+                set.commit();
+            };
+            b.deinit();
+        }
         if (h.cache) |*store| store.deinit();
         if (h.core) |*core| core.deinit();
         if (h.config) |*config| config.deinit(h.a);
@@ -282,6 +293,7 @@ fn inner(_: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
     const vis_tokens: u32 = if (load_vis) o.vision.?.image_tokens else 0;
 
     const env = @import("sys").environment;
+    const compact_experts = try env.read(bool, "TF_NEMOCHONK_MOE_COMPACT", false);
     const drafter_dir: ?[]const u8 = if (o.drafts) o.drafter else null;
     const use_dflash2 = drafter_dir != null;
     const use_shortlist = use_dflash2 and (env.read(bool, "TF_NEMOCHONK_DFLASH2_SHORTLIST", true) catch true);
@@ -311,6 +323,7 @@ fn inner(_: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
             .build_shortlist = use_shortlist,
             .load_vision = load_vis,
             .private_experts = private_experts,
+            .compact_experts = compact_experts,
             .lbf11_k = &gpu.k,
         });
         if (!h.graph.?.model.usesShards()) {
@@ -367,7 +380,9 @@ fn inner(_: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
     h.clock = .{ .io = io };
     h.core = lanes.Engine.init(gpa, &h.config.?, active_backend, h.clock.clock());
 
-    const policy = if (use_dflash2)
+    const policy = if (compact_experts)
+        "Mistral 5 native Metal (experimental compact experts; W2 arithmetic differs)"
+    else if (use_dflash2)
         "Mistral 5 native Metal (exact BF16/LBF11 dense+KV, native MXFP4 routed experts, DFlash2 drafter)"
     else if (use_mtp)
         "Mistral 5 native Metal (exact BF16 dense+KV, native MXFP4 routed experts, exact MTP)"
@@ -420,7 +435,7 @@ fn inner(_: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
                 .drop = Host.snapDrop,
                 .charged = Host.snapCharge,
             } },
-            .{ .chunk = 2048, .min_prompt = 0, .warm = .on, .repeat_min = 1 },
+            .{ .chunk = family.backend.prefillRows(&c), .min_prompt = 0, .warm = .on, .repeat_min = 1 },
             cache,
         );
         if (o.keep) |n| h.cache.?.most = @intCast(n);
@@ -430,6 +445,28 @@ fn inner(_: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
             .minimum_state_bytes = Host.snapBytes(h, 1),
         };
     }
+
+    h.warm_scratch = gpu.device.buffer(64, mtl.ResourceOptions.shared) catch null;
+    var nsets: usize = 0;
+    if (m.resident) |r| {
+        if (h.warm_scratch) |b| {
+            r.add(b);
+            r.commit();
+        }
+        h.warm_sets[nsets] = r;
+        nsets += 1;
+    }
+    if (h.dflash2) |df| if (df.resident) |r| {
+        h.warm_sets[nsets] = r;
+        nsets += 1;
+    };
+    h.warm = .{
+        .queue = gpu.queue,
+        .sets = h.warm_sets[0..nsets],
+        .scratch = h.warm_scratch,
+    };
+    h.host.?.keepalive_target = .{ .ctx = &h.warm.?, .tick = mtl.keepalive.Target.tick };
+    try h.warm.?.drain();
 
     try h.host.?.start();
     h.started = true;

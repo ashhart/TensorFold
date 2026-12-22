@@ -70,6 +70,7 @@ pub const Kernels = struct {
     layer_norm: Function,
     mtp_prep: Function,
     router_topk: Function,
+    router_topk_adaptive: Function,
     argmax_part: Function,
     argmax_join: Function,
     dsa_compact_path: Function,
@@ -202,6 +203,7 @@ pub const Kernels = struct {
             .layer_norm = try m_wide.function("nc_layer_norm"),
             .mtp_prep = try m_route.function("nc_mtp_prep"),
             .router_topk = try m_route.function("nc_router_topk"),
+            .router_topk_adaptive = try m_route.function("nc_router_topk_adaptive"),
             .argmax_part = try m_route.function("nc_argmax_f32_part"),
             .argmax_join = try m_route.function("nc_argmax_f32_join"),
             .dsa_compact_path = try m_route.function("nc_dsa_compact_path"),
@@ -462,6 +464,16 @@ pub const Kernels = struct {
         args.add(tw.ptr);
         args.add(ra);
         try launch(k.router_topk, .{ .grid = .{ .x = rows }, .block = .{ .x = 32 } }, s, &args);
+    }
+
+    /// Fold the routed tail past `min_keep` covering `cover` onto pick 0 at w 0; dup adds zero, folded bytes unread.
+    pub fn routeTopkAdaptive(k: *const Kernels, s: Stream, tids: Ref, tw: Ref, rows: u32, a: kt.AdaptiveArgs) !void {
+        if (rows == 0 or a.topk <= a.min_keep) return;
+        var args = Args{};
+        args.add(tids.ptr);
+        args.add(tw.ptr);
+        args.add(a);
+        try launch(k.router_topk_adaptive, .{ .grid = .{ .x = rows }, .block = .{ .x = 32 } }, s, &args);
     }
 
     pub fn argmaxF32(k: *const Kernels, s: Stream, logits: Ref, parts: Ref, out: Ref, rows: u32, V: u32) !void {

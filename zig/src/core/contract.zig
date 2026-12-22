@@ -1,8 +1,10 @@
 //! The kernel contract every GPU kernel's test registers with: its spec, the gates and the input families.
 pub const delta_slots_ref = @import("contract/delta_slots_ref.zig");
 pub const inkling2_attn_ref = @import("contract/inkling2_attn_ref.zig");
+pub const nemochonk_dsa_ref = @import("contract/nemochonk_dsa_ref.zig");
 pub const inkling2_attn_xpu = @import("contract/inkling2_attn_xpu.zig");
 pub const delta_slots_records = @import("contract/delta_slots_records.zig");
+pub const gemma_moe = @import("contract/gemma_moe.zig");
 pub const spec = @import("contract/contract.zig");
 pub const gates = @import("contract/gates.zig");
 /// A probe and its kernel published together: see contract/register.zig.
@@ -106,6 +108,7 @@ test {
     _ = hsaco;
     _ = hip_records;
     _ = inkling2_attn_ref;
+    _ = nemochonk_dsa_ref;
     _ = inkling2_attn_xpu;
     _ = @import("contract/hip_records_qwen3.zig");
     _ = @import("contract/hip_records_families.zig");
@@ -127,4 +130,8 @@ test {
     _ = @import("contract/text_pair.zig");
     _ = q27_stack_sums;
     _ = sym_int8_qsa;
+}
+
+test {
+    _ = gemma_moe;
 }

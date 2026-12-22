@@ -179,6 +179,12 @@ pub const Model = struct {
             .full => "",
             inline else => |md| "TF_DSV41_PREFILL=" ++ @tagName(md),
         };
+        if (m.tcfg.world > 1 and !(try pk.indexTpShardFor(&pk.env, m.tcfg.world))) {
+            m.tcfg.family_settings = if (m.tcfg.family_settings.len == 0)
+                "TF_DSV41_INDEX_TP_SHARD=0"
+            else
+                try std.fmt.allocPrint(a, "{s};TF_DSV41_INDEX_TP_SHARD=0", .{m.tcfg.family_settings});
+        }
         try cuda_stage.validateTp(o, m.tcfg.rank, m.tcfg.world);
         m.driver = try cuda.Driver.open();
         errdefer if (!keep_owner) m.driver.close();
@@ -268,6 +274,7 @@ pub const Model = struct {
         // O_DIRECT bypasses page cache, so buffered read-ahead only wastes NVMe bandwidth when direct IO is active.
         const prefetch_readers = if (@import("core").direct_io.enabled()) 0 else readers;
         const stage_readers: usize = if (readers > 0) @min(readers, 8) else 8;
+        if (cache) |*c| @import("prepared_read.zig").warmStart(c, m.pl.layers.len);
         for (m.pl.layers, 0..) |*l, i| {
             var reading: @import("core").checkpoint_read_ahead.Scope = .{};
             defer reading.deinit();
@@ -275,6 +282,7 @@ pub const Model = struct {
             defer b.deinit();
             var tag_buf: [16]u8 = undefined;
             const tag = try std.fmt.bufPrint(&tag_buf, "L{d}", .{i});
+            if (cache) |*c| @import("prepared_read.zig").warmStep(c, i, m.pl.layers.len);
             const t0 = std.Io.Clock.awake.now(io).toNanoseconds();
             var schema: named.Builder = .{ .gpa = gpa, .io = io, .pack = &m.pack, .metadata_only = true };
             defer schema.deinit();
@@ -286,16 +294,14 @@ pub const Model = struct {
                 if (cache) |*c| c.put(&b, tag) catch |e| if (!quiet) std.log.warn("dsv41 prepared: {s} not written ({t})", .{ tag, e });
             }
             const t1 = std.Io.Clock.awake.now(io).toNanoseconds();
-            // the next prepared file read ahead by the kernel while this layer uploads
-            if (cache) |*c| {
-                var next_buf: [16]u8 = undefined;
-                c.willNeed(if (i + 1 < m.pl.layers.len) std.fmt.bufPrint(&next_buf, "L{d}", .{i + 1}) catch "" else "top");
-            }
             try m.weights.upload(&m.driver, &b);
             t_build += t1 - t0;
             t_upload += std.Io.Clock.awake.now(io).toNanoseconds() - t1;
         }
         {
+            const embed_mapped = if (prepared_boot == null) try @import("embed_mmap.zig").tryMap(&m.weights, &m.ctx, &m.pack, &m.pl) else false;
+            var top_buf: [8]plan.NativePlan = undefined;
+            const top_pl = if (embed_mapped and cache == null) @import("embed_mmap.zig").withoutEmbed(&m.pl, &top_buf) else m.pl;
             var b: named.Builder = .{ .gpa = gpa, .io = io, .pack = &m.pack, .readers = stage_readers };
             defer b.deinit();
             const t0 = std.Io.Clock.awake.now(io).toNanoseconds();
@@ -306,10 +312,11 @@ pub const Model = struct {
                 try schema.dspark(&m.pl);
             }
             if (cache == null or !try cache.?.get(&b, "top", schema.out.items)) {
-                try b.top(&m.pl);
+                try b.top(&top_pl);
                 try b.dspark(&m.pl);
                 if (cache) |*c| c.put(&b, "top") catch |e| if (!quiet) std.log.warn("dsv41 prepared: top not written ({t})", .{e});
             }
+            if (embed_mapped) @import("embed_mmap.zig").dropNamed(&b, "embed");
             const t1 = std.Io.Clock.awake.now(io).toNanoseconds();
             try m.weights.upload(&m.driver, &b);
             try m.weights.finish();

@@ -45,9 +45,11 @@ pub fn decoder(f: *Forward, ids: []const u32) !void {
     const R: u64 = try cone.rows(f.cfg);
     const end = f.slot.pos;
     if (ids.len < R or end < ids.len) return error.BadWindow;
+    // Release any wide encoder workspace before decoder passes so peak memory stays bounded and passes stay <= 2K.
+    try pf.k4Release(f);
     const lo = end - R;
     const p0 = end - ids.len;
-    const seg: u64 = pf.segmentRows(f);
+    const seg: u64 = @intCast(f.opts.prefill_rows);
     var sa = std.heap.ArenaAllocator.init(f.gpa);
     defer sa.deinit();
     const layers = try decoderLayers(f, try f.backbone(sa.allocator()));

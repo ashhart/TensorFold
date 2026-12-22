@@ -144,6 +144,7 @@ pub const Shown = struct {
     content: std.ArrayList(u8) = .empty,
     arguments: std.ArrayList(u8) = .empty,
     calls: usize = 0,
+    last_at: usize = 0, // where the last call's arguments start in ``arguments``
     status: u16 = 0,
     length: bool = false, // finish_reason "length"
     effort: [8]u8 = undefined,
@@ -167,7 +168,10 @@ pub const Shown = struct {
         const list = m.get("tool_calls") orelse return;
         if (list != .array) return;
         for (list.array) |call| {
-            if (call.get("id") != null) s.calls += 1;
+            if (call.get("id") != null) {
+                s.calls += 1;
+                s.last_at = s.arguments.items.len;
+            }
             const f = call.get("function") orelse continue;
             if (f.strField("arguments")) |args| try s.arguments.appendSlice(g, args);
         }
@@ -428,4 +432,160 @@ test "recipient replies: a reply with no markup streams as it comes; one that ma
     var h: recipient_reply.Reading = .{ .lead = "assistant" };
     for ([_][]const u8{ " t", " to", " to=se", " <" }) |p| try std.testing.expectEqualStrings("", (try h.split(a, p, .streaming)).answer);
     try std.testing.expectEqualStrings("hi", (try h.split(a, " to=user<|message|>hi", .streaming)).answer);
+}
+
+test "recipient replies: doubled tool names and inline ATEM blocks in answer messages become tool calls" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const tools = (try json.parse(a, weather[",\"tools\":".len..])).ok.array;
+    const doubled_atem = "<atem:function_calls>\n<atem:invoke name=\"get_weather.get_weather\">\n" ++
+        "<atem:parameter name=\"city\">Cape Town</atem:parameter>\n" ++
+        "<atem:parameter name=\"days\">2</atem:parameter>\n</atem:invoke>\n</atem:function_calls>";
+    // doubled name under a call recipient matches the offered tool; distinct prefixes do not
+    const parsed = try tool_parse.parse(a, (try recipient_reply.calls(a, doubled_atem, "get_weather.get_weather", tools, .ended)).?, tools, null);
+    try std.testing.expectEqualStrings("get_weather", parsed.calls.?[0].get("function").?.strField("name").?);
+    try std.testing.expectEqualStrings("{\"city\":\"Cape Town\",\"days\":2}", parsed.calls.?[0].get("function").?.strField("arguments").?);
+    const other_ns = "<atem:function_calls>\n<atem:invoke name=\"other.get_weather\">\n</atem:invoke>\n</atem:function_calls>";
+    try std.testing.expect((try recipient_reply.calls(a, other_ns, "other.get_weather", tools, .ended)) == null);
+    const unoffered = "<atem:function_calls>\n<atem:invoke name=\"get_time.get_time\">\n</atem:invoke>\n</atem:function_calls>";
+    try std.testing.expect((try recipient_reply.calls(a, unoffered, "get_time.get_time", tools, .ended)) == null);
+    // doubled namespaced tool name (a.b.a.b -> a.b) matches at the midpoint; mismatched halves do not
+    const ns_tools = (try json.parse(a, "[{\"type\":\"function\",\"function\":{\"name\":\"a.b\",\"parameters\":{\"type\":\"object\"}}}]")).ok.array;
+    const ns_doubled = "<atem:function_calls>\n<atem:invoke name=\"a.b.a.b\">\n</atem:invoke>\n</atem:function_calls>";
+    const ns_parsed = try tool_parse.parse(a, (try recipient_reply.calls(a, ns_doubled, "a.b.a.b", ns_tools, .ended)).?, ns_tools, null);
+    try std.testing.expectEqualStrings("a.b", ns_parsed.calls.?[0].get("function").?.strField("name").?);
+    const ns_mismatch = "<atem:function_calls>\n<atem:invoke name=\"x.b.a.b\">\n</atem:invoke>\n</atem:function_calls>";
+    try std.testing.expect((try recipient_reply.calls(a, ns_mismatch, "x.b.a.b", ns_tools, .ended)) == null);
+    // inline ATEM inside to=user (both plain and doubled), doubled call recipient, and headerless reply
+    const user_inline = " to=self<|message|>Check weather.<|eom|><|start|>assistant to=user<|message|>Checking now.\n\n" ++ doubled_atem ++ "<|eot|>";
+    const call_doubled = " to=self<|message|>Check weather.<|eom|><|start|>assistant to=commentary<|message|>Checking now." ++
+        "<|eom|><|start|>assistant to=get_weather.get_weather<|message|>" ++ doubled_atem ++ "<|eot|>";
+    const plain_inline = "Checking now.\n\n" ++ doubled_atem;
+    for ([_]struct { reply: []const u8, reasoning: []const u8 }{
+        .{ .reply = user_inline, .reasoning = "Check weather." },
+        .{ .reply = call_doubled, .reasoning = "Check weather." },
+        .{ .reply = plain_inline, .reasoning = "" },
+    }) |c| {
+        const body = ask ++ weather ++ "}";
+        var whole = try send(.{}, c.reply, 4096, body);
+        defer whole.deinit();
+        try std.testing.expectEqual(@as(u16, 200), whole.status);
+        for ([_]usize{ 1, 7, 4096 }) |stride| {
+            var streamed = try send(.{}, c.reply, stride, ask ++ weather ++ ",\"stream\":true}");
+            defer streamed.deinit();
+            for ([_]*const Shown{ &whole, &streamed }) |s| {
+                try std.testing.expectEqualStrings("Checking now.", s.content.items);
+                try std.testing.expectEqualStrings(c.reasoning, s.reasoning.items);
+                try std.testing.expectEqualStrings("{\"city\":\"Cape Town\",\"days\":2}", s.arguments.items);
+                try std.testing.expectEqual(@as(usize, 1), s.calls);
+            }
+        }
+    }
+    // negative control: inline ATEM for an unoffered tool stays verbatim in content
+    const bad_inline = " to=user<|message|>Checking now.\n\n" ++ unoffered ++ "<|eot|>";
+    var bad_whole = try send(.{}, bad_inline, 4096, ask ++ weather ++ "}");
+    defer bad_whole.deinit();
+    var bad_stream = try send(.{}, bad_inline, 1, ask ++ weather ++ ",\"stream\":true}");
+    defer bad_stream.deinit();
+    for ([_]*const Shown{ &bad_whole, &bad_stream }) |s| {
+        try std.testing.expectEqualStrings("Checking now.\n\n" ++ unoffered, s.content.items);
+        try std.testing.expectEqual(@as(usize, 0), s.calls);
+    }
+    // streaming invariant: inline ATEM in to=user never leaks `<atem` mid-stream and equals fresh at every length
+    const trimmed = user_inline[0 .. user_inline.len - "<|eot|>".len];
+    var going: recipient_reply.Reading = .{ .lead = "assistant", .tools = tools };
+    var last_ans: []const u8 = "";
+    for (1..trimmed.len + 1) |n| {
+        var fresh: recipient_reply.Reading = .{ .lead = "assistant", .tools = tools };
+        const want = try fresh.split(a, trimmed[0..n], .streaming);
+        const got = try going.split(a, trimmed[0..n], .streaming);
+        try std.testing.expectEqualStrings(want.reasoning, got.reasoning);
+        try std.testing.expectEqualStrings(want.answer, got.answer);
+        try std.testing.expect(std.mem.startsWith(u8, got.answer, last_ans));
+        try std.testing.expect(std.mem.indexOf(u8, got.answer, "atem") == null);
+        last_ans = got.answer;
+    }
+    // headerless and to=user replies preserve trailing prose after inline ATEM calls
+    const plain_trail = "Checking now.\n\n" ++ doubled_atem ++ "\n\nAfter note.";
+    for ([_][]const u8{ plain_trail, " to=user<|message|>" ++ plain_trail ++ "<|eot|>" }) |trail_reply| {
+        var pt_whole = try send(.{}, trail_reply, 4096, ask ++ weather ++ "}");
+        defer pt_whole.deinit();
+        var pt_stream = try send(.{}, trail_reply, 1, ask ++ weather ++ ",\"stream\":true}");
+        defer pt_stream.deinit();
+        for ([_]*const Shown{ &pt_whole, &pt_stream }) |s| {
+            try std.testing.expectEqualStrings("Checking now.\n\nAfter note.", s.content.items);
+            try std.testing.expectEqualStrings("{\"city\":\"Cape Town\",\"days\":2}", s.arguments.items);
+            try std.testing.expectEqual(@as(usize, 1), s.calls);
+        }
+    }
+    // fenced code examples stay literal prose in both to=user and headerless replies, while a later real call parses
+    const fenced = "Example:\n```xml\n" ++ doubled_atem ++ "\n```\nDone.";
+    for ([_][]const u8{ " to=user<|message|>" ++ fenced ++ "<|eot|>", fenced }) |fenced_reply| {
+        var fw = try send(.{}, fenced_reply, 4096, ask ++ weather ++ "}");
+        defer fw.deinit();
+        var fs = try send(.{}, fenced_reply, 1, ask ++ weather ++ ",\"stream\":true}");
+        defer fs.deinit();
+        for ([_]*const Shown{ &fw, &fs }) |s| {
+            try std.testing.expectEqualStrings(fenced, s.content.items);
+            try std.testing.expectEqual(@as(usize, 0), s.calls);
+        }
+    }
+    const fenced_then_real = " to=user<|message|>" ++ fenced ++ "\n\n" ++ doubled_atem ++ "<|eot|>";
+    var fr_w = try send(.{}, fenced_then_real, 4096, ask ++ weather ++ "}");
+    defer fr_w.deinit();
+    var fr_s = try send(.{}, fenced_then_real, 1, ask ++ weather ++ ",\"stream\":true}");
+    defer fr_s.deinit();
+    for ([_]*const Shown{ &fr_w, &fr_s }) |s| {
+        try std.testing.expectEqualStrings(fenced, s.content.items);
+        try std.testing.expectEqualStrings("{\"city\":\"Cape Town\",\"days\":2}", s.arguments.items);
+        try std.testing.expectEqual(@as(usize, 1), s.calls);
+    }
+    const fenced_trim = fenced_then_real[0 .. fenced_then_real.len - "<|eot|>".len];
+    var fgoing: recipient_reply.Reading = .{ .lead = "assistant", .tools = tools };
+    for (1..fenced_trim.len + 1) |n| {
+        var ffresh: recipient_reply.Reading = .{ .lead = "assistant", .tools = tools };
+        const want = try ffresh.split(a, fenced_trim[0..n], .streaming);
+        const got = try fgoing.split(a, fenced_trim[0..n], .streaming);
+        try std.testing.expectEqualStrings(want.answer, got.answer);
+    }
+    // prose between separate inline blocks and fenced examples after a real call stay intact whole and streamed
+    const two_blocks = comptime "Before.\n\n" ++ atem("Paris", "3") ++ "\n\nBetween.\n\n" ++ atem("Oslo", "1") ++ "\n\nAfter.";
+    const real_fenced_real = comptime atem("Paris", "3") ++ "\n\n" ++ fenced ++ "\n\n" ++ atem("Oslo", "1");
+    const real_then_fenced = comptime atem("Paris", "3") ++ "\n\n" ++ fenced;
+    const unclosed_bt = comptime "Before.\n\n" ++ atem("Paris", "3") ++ "\n\n```xml\n<note>cut";
+    const unclosed_tilde = comptime atem("Paris", "3") ++ "\n\n~~~\n<note>cut";
+    // an unclosed fence inside a first call's string argument is data: the second call still parses
+    const fence_arg_bt = comptime atem("```xml\n<note>hi", "3") ++ "\n\nBetween.\n\n" ++ atem("Oslo", "1");
+    const fence_arg_tilde = comptime atem("~~~\n<note>hi", "3") ++ "\n\nBetween.\n\n" ++ atem("Oslo", "1");
+    const multi_cases = [_]struct { body: []const u8, content: []const u8, args: []const u8, calls: usize }{
+        .{ .body = two_blocks, .content = "Before.\n\nBetween.\n\nAfter.", .args = "{\"city\":\"Paris\",\"days\":3}{\"city\":\"Oslo\",\"days\":1}", .calls = 2 },
+        .{ .body = real_fenced_real, .content = fenced, .args = "{\"city\":\"Paris\",\"days\":3}{\"city\":\"Oslo\",\"days\":1}", .calls = 2 },
+        .{ .body = real_then_fenced, .content = fenced, .args = "{\"city\":\"Paris\",\"days\":3}", .calls = 1 },
+        .{ .body = unclosed_bt, .content = "Before.\n\n```xml\n<note>cut", .args = "{\"city\":\"Paris\",\"days\":3}", .calls = 1 },
+        .{ .body = unclosed_tilde, .content = "~~~\n<note>cut", .args = "{\"city\":\"Paris\",\"days\":3}", .calls = 1 },
+        .{ .body = fence_arg_bt, .content = "Between.", .args = "{\"city\":\"```xml\\n<note>hi\",\"days\":3}{\"city\":\"Oslo\",\"days\":1}", .calls = 2 },
+        .{ .body = fence_arg_tilde, .content = "Between.", .args = "{\"city\":\"~~~\\n<note>hi\",\"days\":3}{\"city\":\"Oslo\",\"days\":1}", .calls = 2 },
+    };
+    for (multi_cases) |mc| {
+        const variants = [_][]const u8{
+            mc.body,
+            try std.mem.concat(a, u8, &.{ " to=user<|message|>", mc.body, "<|eot|>" }),
+            try std.mem.concat(a, u8, &.{ " to=commentary<|message|>", mc.body, "<|eot|>" }),
+        };
+        for (variants) |r| {
+            var mw = try send(.{}, r, 4096, ask ++ weather ++ "}");
+            defer mw.deinit();
+            for ([_]usize{ 1, 7, 4096 }) |stride| {
+                var ms = try send(.{}, r, stride, ask ++ weather ++ ",\"stream\":true}");
+                defer ms.deinit();
+                for ([_]*const Shown{ &mw, &ms }) |s| {
+                    try std.testing.expectEqualStrings(mc.content, s.content.items);
+                    try std.testing.expect(std.mem.indexOf(u8, s.content.items, "<tool_call") == null);
+                    try std.testing.expectEqualStrings(mc.args, s.arguments.items);
+                    try std.testing.expectEqual(mc.calls, s.calls);
+                }
+            }
+        }
+    }
 }

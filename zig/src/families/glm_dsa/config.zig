@@ -1,5 +1,7 @@
 //! GLM-5.3's shape (model_type glm_moe_dsa) from config.json, and one Mac's share of it under tensor parallelism.
 const std = @import("std");
+const fields = @import("config_fields");
+const cf = fields.Family(error.BadConfig);
 
 pub const max_layers = 96;
 const exlr8_manifest = "manifests/exlr8-manifest-home.json";
@@ -123,32 +125,19 @@ pub const Config = struct {
 };
 
 fn int(o: std.json.ObjectMap, key: []const u8) !i64 {
-    const v = o.get(key) orelse return error.BadConfig;
-    return if (v == .integer) v.integer else error.BadConfig;
+    return cf.int(i64, o, key, fields.any_int);
 }
 
 fn u32Field(o: std.json.ObjectMap, key: []const u8) !u32 {
-    return std.math.cast(u32, try int(o, key)) orelse error.BadConfig;
+    return cf.int(u32, o, key, .{});
 }
 
 fn optInt(o: std.json.ObjectMap, key: []const u8, default: i64) !i64 {
-    const v = o.get(key) orelse return default;
-    return if (v == .integer) v.integer else error.BadConfig;
+    return cf.optInt(i64, o, key, .refused, fields.any_int, default);
 }
 
-fn float(o: std.json.ObjectMap, key: []const u8) !f64 {
-    const v = o.get(key) orelse return error.BadConfig;
-    return switch (v) {
-        .float => |f| f,
-        .integer => |i| @floatFromInt(i),
-        else => error.BadConfig,
-    };
-}
-
-fn str(o: std.json.ObjectMap, key: []const u8) ?[]const u8 {
-    const v = o.get(key) orelse return null;
-    return if (v == .string) v.string else null;
-}
+const float = cf.floatField;
+const str = cf.optString;
 
 /// config.json of a glm_moe_dsa checkpoint; a shape the kernels do not take is refused.
 pub fn parse(gpa: std.mem.Allocator, json: []const u8) !Config {

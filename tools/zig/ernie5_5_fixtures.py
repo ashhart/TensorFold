@@ -142,13 +142,21 @@ def cut_tokenizer(full):
     return {**full, "added_tokens": added, "model": {**model, "vocab": vocab, "merges": merges}}
 
 
+def require_trust_remote_code():
+    """Opt-in guard before loading checkpoint Python modules via Hugging Face trust_remote_code."""
+    if os.environ.get("TF_TRUST_REMOTE_CODE") != "1":
+        raise RuntimeError("Refusing trust_remote_code: Set TF_TRUST_REMOTE_CODE=1 only for trusted checkpoints.")
+    return True
+
+
 def load(release, tokenizer_json, tmp):
     """The release's tokenizer over `tokenizer_json`, loaded from a folder with no config.json for AutoTokenizer."""
+    trust = require_trust_remote_code()
     from transformers import AutoTokenizer
     folder = Path(tempfile.mkdtemp(dir=tmp))
     for name in TOKENIZER_FILES:
         (folder / name).write_bytes(pinned(release, name) if name != "tokenizer.json" else tokenizer_json)
-    return AutoTokenizer.from_pretrained(str(folder), trust_remote_code=True, local_files_only=True)
+    return AutoTokenizer.from_pretrained(str(folder), trust_remote_code=trust, local_files_only=True)
 
 
 def chat_cases(tok):

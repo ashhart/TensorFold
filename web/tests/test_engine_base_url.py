@@ -34,7 +34,7 @@ def test_compatible_engine_address_may_end_in_v1(tmp_path, monkeypatch, source, 
         app = FastAPI()
         server_settings.install(app, eng, gate.Gate(), cfg, lambda: settings.save(cfg), cfg.to_dict)
         server_connect.install(app, eng, cfg, None)
-        with TestClient(app) as client:
+        with TestClient(app, client=("127.0.0.1", 50000), base_url="http://localhost") as client:
             if source == "settings-api":
                 saved = client.put("/api/settings", json={"engine_url": address, "remote": True})
                 assert saved.status_code == 200

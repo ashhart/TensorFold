@@ -214,3 +214,46 @@ test "dsv41 tfq A8: zero, ties, signed blocks, and quarter scale match the norma
         }
     }
 }
+
+test "dsv41 tfq source: multi-token FP16 FMA order matches m1 (pk.x before pk.y)" {
+    try t.expect(std.mem.indexOf(u8, source, "fma(w0, as_type<half4>(xv0.x), fma(w1,") == null);
+    try t.expect(std.mem.indexOf(u8, source, "fma(w0, as_type<half4>(xv1.x), fma(w1,") == null);
+    try t.expect(std.mem.indexOf(u8, source, "fma(w0, as_type<half4>(xv2.x), fma(w1,") == null);
+    try t.expect(std.mem.indexOf(u8, source, "fma(w0, as_type<half4>(xv3.x), fma(w1,") == null);
+    try t.expect(std.mem.indexOf(u8, source, "fma(w0, p0[0], fma(w1,") == null);
+    try t.expect(std.mem.indexOf(u8, source, "fma(w0, p1[0], fma(w1,") == null);
+    try t.expect(std.mem.indexOf(u8, source, "fma(w0, p2[0], fma(w1,") == null);
+    try t.expect(std.mem.indexOf(u8, source, "fma(w0, p3[0], fma(w1,") == null);
+    const m2 = try body("inline float2 tfq6_dot_m2_t(", "inline float2 tfq6_dispatch_m2(");
+    try contains(m2, "fma(w1, as_type<half4>(xv0.y), fma(w0, as_type<half4>(xv0.x), h0))");
+    try contains(m2, "fma(w1, as_type<half4>(xv1.y), fma(w0, as_type<half4>(xv1.x), h1))");
+    const m2_low = try body("inline float2 tfq6_dispatch_m2(", "// Templated Multi-Token");
+    try contains(m2_low, "fma(w1, p0[1], fma(w0, p0[0], h0))");
+    try contains(m2_low, "fma(w1, p1[1], fma(w0, p1[0], h1))");
+    const multi = try body("inline float4 tfq6_dot_multi_t(", "inline float4 tfq6_dispatch_multi(");
+    try contains(multi, "fma(w1, as_type<half4>(xv2.y), fma(w0, as_type<half4>(xv2.x), h2))");
+    try contains(multi, "fma(w1, as_type<half4>(xv3.y), fma(w0, as_type<half4>(xv3.x), h3))");
+    const multi_low = try body("inline float4 tfq6_dispatch_multi(", "// KERNEL 1:");
+    try contains(multi_low, "fma(w1, p0[1], fma(w0, p0[0], h0))");
+    try contains(multi_low, "fma(w1, p3[1], fma(w0, p3[0], h3))");
+    const m23 = try body("inline float3 tfq6_dot_m23_t(", "inline float3 tfq6_dispatch_m23(");
+    try contains(m23, "fma(w1, as_type<half4>(xv0.y), fma(w0, as_type<half4>(xv0.x), h0))");
+    try contains(m23, "fma(w1, as_type<half4>(xv2.y), fma(w0, as_type<half4>(xv2.x), h2))");
+
+    // Demonstrate FP16 non-associativity: nested w0-first equals m1 bit-for-bit, while reversed order drifts.
+    const w0 = [_]f16{ 7.0, -5.0, 11.0, -3.0, 9.0, -13.0, 4.0, 6.0 };
+    const w1 = [_]f16{ -9.0, 12.0, -8.0, 15.0, -6.0, 7.0, -11.0, 5.0 };
+    const x0 = [_]f16{ 0.37, -0.19, 0.43, 0.29, -0.31, 0.17, 0.23, -0.41 };
+    const x1 = [_]f16{ 0.27, 0.39, -0.23, -0.17, 0.41, -0.29, 0.13, 0.33 };
+    var h_m1: f16 = 0;
+    var h_nested: f16 = 0;
+    var h_reversed: f16 = 0;
+    for (0..8) |i| {
+        h_m1 = @mulAdd(f16, w0[i], x0[i], h_m1);
+        h_m1 = @mulAdd(f16, w1[i], x1[i], h_m1);
+        h_nested = @mulAdd(f16, w1[i], x1[i], @mulAdd(f16, w0[i], x0[i], h_nested));
+        h_reversed = @mulAdd(f16, w0[i], x0[i], @mulAdd(f16, w1[i], x1[i], h_reversed));
+    }
+    try t.expectEqual(@as(u16, @bitCast(h_m1)), @as(u16, @bitCast(h_nested)));
+    try t.expect(@as(u16, @bitCast(h_m1)) != @as(u16, @bitCast(h_reversed)));
+}

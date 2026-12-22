@@ -176,15 +176,15 @@ extern "C" __global__ void __launch_bounds__(256, 3) nc_dsa_ix_scores_mma(
   }
 }
 
-// 2. Fast exact top-2048 selection: 0-spill 2-pass 11-bit radix + float4 + 1-pass extract.
+// 2. Fast exact top-2048 selection: 0-spill 2-pass 11-bit radix, then index-ordered emission (deterministic).
 extern "C" __global__ void __launch_bounds__(256, 4) nc_dsa_ix_topk_fast(
     const float* __restrict__ scores,
     const DsaRow* __restrict__ mrows,
     uint32_t* __restrict__ topk_idx,
     DsaArgs a) {
   __shared__ uint32_t hist[2048];
-  __shared__ uint32_t sg_tot[8];
-  __shared__ uint32_t out_cnt, eq_cnt, sm_chosen, sm_cnt, sm_target;
+  __shared__ uint32_t sg_tot[8], sg_g[8], sg_e[8];
+  __shared__ uint32_t sm_chosen, sm_cnt, sm_target;
 
   const uint32_t r_loc = blockIdx.x, t = threadIdx.x, sg = t >> 5, lane = t & 31u;
   if (r_loc >= a.rows) return;
@@ -277,32 +277,55 @@ extern "C" __global__ void __launch_bounds__(256, 4) nc_dsa_ix_topk_fast(
     matched_prefix |= sm_chosen; matched_mask = 0xFFFFFFFFu; target = sm_target;
   }
 
-  const bool take_all_eq = (target >= sm_cnt);
-  if (t == 0u) { out_cnt = 0u; eq_cnt = 0u; }
-  __syncthreads();
-  auto emit_one = [&](uint32_t ord, uint32_t j) {
-    const uint32_t key = ord & matched_mask;
-    if (key > matched_prefix || (take_all_eq && key == matched_prefix)) {
-      const uint32_t pos = atomicAdd(&out_cnt, 1u);
-      if (pos < a.topk) dst[pos] = j;
-    } else if (!take_all_eq && key == matched_prefix) {
-      const uint32_t ep = atomicAdd(&eq_cnt, 1u);
-      if (ep < target && ep < 2048u) hist[ep] = j;
+  // Index-ordered emission: a warp owns a run of 128-key tiles, read coalesced; ties by index win up to `target`.
+  const uint32_t ntile = (c_end + 127u) >> 7;
+  const uint32_t t_lo = (sg * ntile) >> 3, t_hi = ((sg + 1u) * ntile) >> 3;
+  auto classify = [&](uint32_t j, uint32_t& gm, uint32_t& em) {  // bit k: key j+k above / equal to the threshold
+    float v[4];
+    if (n4 != 0u && j + 4u <= c_end) {
+      const float4 f = __ldg(reinterpret_cast<const float4*>(sr + j));
+      v[0] = f.x; v[1] = f.y; v[2] = f.z; v[3] = f.w;
+    } else {
+      for (uint32_t k = 0u; k < 4u; ++k) v[k] = (j + k < c_end) ? __ldg(sr + j + k) : 0.0f;
+    }
+    gm = 0u; em = 0u;
+    for (uint32_t k = 0u; k < 4u; ++k) {
+      const uint32_t key = nc_f32_ord(v[k]) & matched_mask;
+      gm |= ((j + k < c_end && key > matched_prefix) ? 1u : 0u) << k;
+      em |= ((j + k < c_end && key == matched_prefix) ? 1u : 0u) << k;
     }
   };
-  for (uint32_t j4 = t; j4 < n4; j4 += 256u) {
-    const float4 fv = __ldg(reinterpret_cast<const float4*>(sr) + j4);
-    const uint32_t j0 = j4 << 2;
-    emit_one(nc_f32_ord(fv.x), j0 + 0u); emit_one(nc_f32_ord(fv.y), j0 + 1u);
-    emit_one(nc_f32_ord(fv.z), j0 + 2u); emit_one(nc_f32_ord(fv.w), j0 + 3u);
+  uint32_t g_cnt = 0u, e_cnt = 0u;
+  for (uint32_t tl = t_lo; tl < t_hi; ++tl) {
+    uint32_t gm, em;
+    classify((tl << 7) + lane * 4u, gm, em);
+    g_cnt += __popc(gm); e_cnt += __popc(em);
   }
-  for (uint32_t j = (n4 << 2) + t; j < c_end; j += 256u) emit_one(nc_f32_ord(__ldg(sr + j)), j);
-  if (!take_all_eq) {
-    __syncthreads();
-    const uint32_t base = out_cnt;
-    const uint32_t rem = (base < a.topk) ? (a.topk - base) : 0u;
-    const uint32_t need = (target < rem) ? target : rem;
-    for (uint32_t i = t; i < need; i += 256u) dst[base + i] = hist[i];
+  for (uint32_t off = 16u; off > 0u; off >>= 1) {
+    g_cnt += __shfl_xor_sync(0xFFFFFFFFu, g_cnt, off); e_cnt += __shfl_xor_sync(0xFFFFFFFFu, e_cnt, off);
+  }
+  if (lane == 0u) { sg_g[sg] = g_cnt; sg_e[sg] = e_cnt; }
+  __syncthreads();
+  uint32_t g_run = 0u, e_run = 0u;
+  for (uint32_t w = 0u; w < sg; ++w) { g_run += sg_g[w]; e_run += sg_e[w]; }
+  for (uint32_t tl = t_lo; tl < t_hi; ++tl) {
+    const uint32_t j0 = (tl << 7) + lane * 4u;
+    uint32_t gm, em;
+    classify(j0, gm, em);
+    const uint32_t pc = (static_cast<uint32_t>(__popc(gm)) << 16) | static_cast<uint32_t>(__popc(em));
+    const uint32_t ex = nc_warp_excl_scan_u32(pc, lane), tot = __shfl_sync(0xFFFFFFFFu, ex + pc, 31);
+    uint32_t gl = g_run + (ex >> 16), el = e_run + (ex & 0xFFFFu);
+    for (uint32_t k = 0u; k < 4u; ++k) {
+      if ((gm >> k) & 1u) {
+        const uint32_t pos = gl + ((el < target) ? el : target);
+        ++gl;
+        if (pos < a.topk) dst[pos] = j0 + k;
+      } else if ((em >> k) & 1u) {
+        const uint32_t rank = el++;
+        if (rank < target && gl + rank < a.topk) dst[gl + rank] = j0 + k;
+      }
+    }
+    g_run += tot >> 16; e_run += tot & 0xFFFFu;
   }
 }
 

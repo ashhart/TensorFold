@@ -143,7 +143,7 @@ pub const FakeHub = struct {
     /// Answers one request; false closes the connection.
     fn respondOne(fake: *FakeHub, conn: std.Io.net.Stream, head: []const u8) bool {
         if (fake.route) |r| if (r(fake, conn, head)) |keep| return keep;
-        var tree_buf: [256]u8 = undefined;
+        var tree_buf: [512]u8 = undefined;
         const line_end = std.mem.indexOf(u8, head, "\r\n") orelse return false;
         var parts = std.mem.tokenizeScalar(u8, head[0..line_end], ' ');
         const method = parts.next() orelse return false;
@@ -177,19 +177,23 @@ pub const FakeHub = struct {
         } else if (std.mem.eql(u8, path, "/api/models/Org/Draft/revision/main")) {
             fake.respond(conn, "{\"sha\": \"ccccccccccccccccccccccccccccccccccccccc3\"}");
         } else if (std.mem.eql(u8, path, "/api/models/Org/Draft/tree/ccccccccccccccccccccccccccccccccccccccc3")) {
-            fake.respond(conn, "[{\"type\": \"file\", \"path\": \"config.json\", \"size\": 27}]");
+            const draft_cfg = "{\"model_type\": \"gemma3n\"}";
+            const draft_oid = gitHex(draft_cfg);
+            fake.respond(conn, std.fmt.bufPrint(&tree_buf, "[{{\"type\": \"file\", \"path\": \"config.json\", \"size\": {d}, \"oid\": \"{s}\"}}]", .{ draft_cfg.len, &draft_oid }) catch return false);
         } else if (std.mem.eql(u8, path, "/Org/Draft/resolve/ccccccccccccccccccccccccccccccccccccccc3/config.json")) {
             fake.respond(conn, "{\"model_type\": \"gemma3n\"}");
         } else if (std.mem.eql(u8, path, "/api/models/Org/DFlash/revision/main")) {
             fake.respond(conn, "{\"sha\": \"ddddddddddddddddddddddddddddddddddddddd4\"}");
         } else if (std.mem.eql(u8, path, "/api/models/Org/DFlash/tree/ddddddddddddddddddddddddddddddddddddddd4")) {
-            fake.respond(conn, std.fmt.bufPrint(&tree_buf, "[{{\"type\": \"file\", \"path\": \"config.json\", \"size\": {d}}}]", .{drafter_config.len}) catch return false);
+            const oid = gitHex(drafter_config);
+            fake.respond(conn, std.fmt.bufPrint(&tree_buf, "[{{\"type\": \"file\", \"path\": \"config.json\", \"size\": {d}, \"oid\": \"{s}\"}}]", .{ drafter_config.len, &oid }) catch return false);
         } else if (std.mem.eql(u8, path, "/Org/DFlash/resolve/ddddddddddddddddddddddddddddddddddddddd4/config.json")) {
             fake.respond(conn, drafter_config);
         } else if (std.mem.eql(u8, path, "/api/models/Org/LiLiCorr/revision/main")) {
             fake.respond(conn, "{\"sha\": \"" ++ lilicorr_sha ++ "\"}");
         } else if (std.mem.eql(u8, path, "/api/models/Org/LiLiCorr/tree/" ++ lilicorr_sha)) {
-            fake.respond(conn, std.fmt.bufPrint(&tree_buf, "[{{\"type\": \"file\", \"path\": \"config.json\", \"size\": {d}}}, {{\"type\": \"file\", \"path\": \"weights.safetensors\", \"size\": {d}, \"lfs\": {{\"oid\": \"{s}\", \"size\": {d}}}}}]", .{ lilicorr_config.len, fake.weights.len, fake.weights_sha_hex, fake.weights.len }) catch return false);
+            const oid = gitHex(lilicorr_config);
+            fake.respond(conn, std.fmt.bufPrint(&tree_buf, "[{{\"type\": \"file\", \"path\": \"config.json\", \"size\": {d}, \"oid\": \"{s}\"}}, {{\"type\": \"file\", \"path\": \"weights.safetensors\", \"size\": {d}, \"lfs\": {{\"oid\": \"{s}\", \"size\": {d}}}}}]", .{ lilicorr_config.len, &oid, fake.weights.len, fake.weights_sha_hex, fake.weights.len }) catch return false);
         } else if (std.mem.eql(u8, path, "/Org/LiLiCorr/resolve/" ++ lilicorr_sha ++ "/config.json")) {
             fake.respond(conn, lilicorr_config);
         } else if (std.mem.eql(u8, path, lilicorr_weights_path)) {
@@ -198,26 +202,27 @@ pub const FakeHub = struct {
         } else if (std.mem.eql(u8, path, "/api/models/Org/TranscribeDraft/revision/main")) {
             fake.respond(conn, "{\"sha\": \"" ++ transcribe_drafter_sha ++ "\"}");
         } else if (std.mem.eql(u8, path, "/api/models/Org/TranscribeDraft/tree/" ++ transcribe_drafter_sha)) {
-            fake.respond(conn, std.fmt.bufPrint(&tree_buf, "[{{\"type\": \"file\", \"path\": \"config.json\", \"size\": {d}}}]", .{transcribe_drafter_config.len}) catch return false);
+            const oid = gitHex(transcribe_drafter_config);
+            fake.respond(conn, std.fmt.bufPrint(&tree_buf, "[{{\"type\": \"file\", \"path\": \"config.json\", \"size\": {d}, \"oid\": \"{s}\"}}]", .{ transcribe_drafter_config.len, &oid }) catch return false);
         } else if (std.mem.eql(u8, path, "/Org/TranscribeDraft/resolve/" ++ transcribe_drafter_sha ++ "/config.json")) {
             fake.respond(conn, transcribe_drafter_config);
         } else if (std.mem.eql(u8, path, "/api/models/Org/Reserved/revision/main")) {
             fake.respond(conn, "{\"sha\": \"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee5\"}");
         } else if (std.mem.eql(u8, path, "/api/models/Org/Reserved/tree/eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee5")) {
             // A planted name that belongs to TensorFold, not to a hub tree.
-            fake.respond(conn, std.fmt.bufPrint(&tree_buf, "[{{\"type\": \"file\", \"path\": \".tensorfold-save-pending\", \"size\": 3}}, {{\"type\": \"file\", \"path\": \"config.json\", \"size\": {d}}}]", .{config_body.len}) catch return false);
+            fake.respond(conn, std.fmt.bufPrint(&tree_buf, "[{{\"type\": \"file\", \"path\": \".tensorfold-save-pending\", \"size\": 3, \"oid\": \"1111111111111111111111111111111111111111\"}}, {{\"type\": \"file\", \"path\": \"config.json\", \"size\": {d}, \"oid\": \"{s}\"}}]", .{ config_body.len, &fake.config_git_hex }) catch return false);
         } else if (std.mem.eql(u8, path, "/Org/Reserved/resolve/eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee5/config.json")) {
             fake.respond(conn, config_body);
         } else if (std.mem.eql(u8, path, "/api/models/Org/ReservedUnicode/revision/main")) {
             fake.respond(conn, "{\"sha\": \"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee6\"}");
         } else if (std.mem.eql(u8, path, "/api/models/Org/ReservedUnicode/tree/eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee6")) {
-            fake.respond(conn, std.fmt.bufPrint(&tree_buf, "[{{\"type\": \"file\", \"path\": \".ten\u{17f}orfold-save-pending\", \"size\": 3}}, {{\"type\": \"file\", \"path\": \"config.json\", \"size\": {d}}}]", .{config_body.len}) catch return false);
+            fake.respond(conn, std.fmt.bufPrint(&tree_buf, "[{{\"type\": \"file\", \"path\": \".ten\u{17f}orfold-save-pending\", \"size\": 3, \"oid\": \"1111111111111111111111111111111111111111\"}}, {{\"type\": \"file\", \"path\": \"config.json\", \"size\": {d}, \"oid\": \"{s}\"}}]", .{ config_body.len, &fake.config_git_hex }) catch return false);
         } else if (std.mem.eql(u8, path, "/Org/ReservedUnicode/resolve/eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee6/config.json")) {
             fake.respond(conn, config_body);
         } else if (std.mem.eql(u8, path, "/api/models/Org/AliasConfig/revision/main")) {
             fake.respond(conn, "{\"sha\": \"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee7\"}");
         } else if (std.mem.eql(u8, path, "/api/models/Org/AliasConfig/tree/eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee7")) {
-            fake.respond(conn, std.fmt.bufPrint(&tree_buf, "[{{\"type\": \"file\", \"path\": \"config.json\", \"size\": {d}}}, {{\"type\": \"file\", \"path\": \"con\u{fb01}g.json\", \"size\": 3}}]", .{config_body.len}) catch return false);
+            fake.respond(conn, std.fmt.bufPrint(&tree_buf, "[{{\"type\": \"file\", \"path\": \"config.json\", \"size\": {d}, \"oid\": \"{s}\"}}, {{\"type\": \"file\", \"path\": \"con\u{fb01}g.json\", \"size\": 3, \"oid\": \"1111111111111111111111111111111111111111\"}}]", .{ config_body.len, &fake.config_git_hex }) catch return false);
         } else if (std.mem.eql(u8, path, "/api/models/Org/Flash/tree/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1") or std.mem.eql(u8, path, "/api/models/Org/Whole/tree/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb2")) {
             // The hub's tree sends LFS oids as bare hex.
             const tree = std.fmt.allocPrint(fake.allocator, "[{{\"type\": \"file\", \"oid\": \"{s}\", \"path\": \"config.json\", \"size\": {d}}}, {{\"type\": \"file\", \"oid\": \"1111111111111111111111111111111111111111\", \"path\": \"weights.safetensors\", \"size\": {d}, \"lfs\": {{\"oid\": \"{s}\", \"size\": {d}}}}}, {{\"type\": \"file\", \"oid\": \"{s}\", \"path\": \"flaky.json\", \"size\": {d}}}, {{\"type\": \"file\", \"oid\": \"3333333333333333333333333333333333333333\", \"path\": \"tensors/model-00001-of-00001.safetensors\", \"size\": {d}, \"lfs\": {{\"oid\": \"{s}\", \"size\": {d}}}}}]", .{ &fake.config_git_hex, fake.config.len, fake.weights.len, fake.weights_sha_hex, fake.weights.len, &fake.flaky_git_hex, flaky_body.len, fake.nested.len, fake.nested_sha_hex, fake.nested.len }) catch return false;

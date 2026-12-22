@@ -45,23 +45,23 @@ MANAGED = {"--host": "TensorFold Web sets it (Settings, Share on the network)", 
            "--context": "Longest conversation in Settings", "--thinking": "Thinking in Settings",
            "--no-thinking": "Thinking in Settings", "--dashboard": "TensorFold Web turns it on",
            "--cortheon": "Web research in Settings, which says what leaves the machine",
-           "--myelin": "Myelin self-evolving kernels in Settings",
+           "--myelin": "optional plugin flags must be configured on the engine CLI, never via extra_args",
+           "--allow-myelin-install": "HTTP kernel install must be enabled on the server CLI, never via extra_args",
            # a config file can hold any serve flag, the ones above and the secret and learning ones among them
            "--config": "a config file could set the flags TensorFold Web keeps to itself; add its flags here one by one"}
 # Living Weights: learning is turned on by TensorFold Web for a copy that learns, bound to loopback; never by hand
 LEARNING = ("--slide",)
-# Myelin: Day-0 loading and kernel-cache switches stay behind owner-only Settings, never extra_args
-MYELIN = ("--myelin-",)
+PLUGIN_FLAGS = ("--myelin-", "--hive-")
 
 
 def managed(flag: str) -> str | None:
-    """Why TensorFold Web keeps ``flag`` to itself, or None: Settings' own flags, learning (--slide*) and Myelin."""
+    """Why TensorFold Web keeps ``flag`` to itself, or None: Settings' own flags and learning (--slide*)."""
 
     if flag in MANAGED:
         return MANAGED[flag]
     if flag.startswith(LEARNING):
         return "Teach turns learning on for a copy, kept on this machine; not an extra flag"
-    if flag.startswith(MYELIN):
+    if flag.startswith(PLUGIN_FLAGS):
         return MANAGED["--myelin"]
     return None
 SECRET = {"--api-key": "the engine key goes in Settings and reaches the engine through its environment",
@@ -364,8 +364,6 @@ def build_command(binary: str, model: str, s: Settings, *, host: str = "127.0.0.
         add("--no-thinking")
     if s.cortheon:                                # searches and page reads leave the machine: Settings says so
         add("--cortheon")
-    if s.myelin:
-        add("--myelin")
     if "--dashboard" in flags:
         cmd.append("--dashboard")                # /stats for TensorFold Web, /dashboard for anyone curious
     try:

@@ -49,6 +49,7 @@ pub const Sets = struct {
     tfq5: *@import("contract_tfq5.zig").Set,
     shared_down: *SharedDown,
     many: *Many,
+    ernie_bulk: ?*@import("contract_ernie5_5_qmmf.zig").Set,
     prompt: *Prompt,
     muse: *@import("contract_muse.zig").Group,
     a: std.mem.Allocator,
@@ -86,6 +87,7 @@ pub const Sets = struct {
     exl3_mul1_rot: *@import("contract_exl3_mul1_rot.zig").Set,
     exl3_mul1_prompt: *@import("contract_exl3_mul1_prompt.zig").Set,
     ling: *@import("contract_ling.zig").Set,
+    vonly: *@import("contract_window_vonly.zig").Set,
 
     pub fn init(gpu: check.Gpu, s: cuda.Stream, controls: cuda.Module, a: std.mem.Allocator, list: *std.ArrayList(g.Kernel), affine4: *cuda.qlinear.Affine4Kernels, cap: u32) !Sets {
         const bf16_experts = try @import("contract_experts_bf16.zig").Set.init(gpu, s, a, list);
@@ -175,6 +177,8 @@ pub const Sets = struct {
         try many.append(list);
         const shared_down = try SharedDown.create(gpu, s, &modelopt.lane, a, list);
         errdefer shared_down.deinit();
+        const ernie_bulk = try @import("contract_ernie5_5_qmmf.zig").Set.init(gpu, s, &modelopt.lane, a, list);
+        errdefer if (ernie_bulk) |set| set.deinit();
         const prompt = try gpu.gpa.create(Prompt);
         errdefer gpu.gpa.destroy(prompt);
         var prompt_lane = modelopt.lane; // the tile in this set's copy only, as Flash Next loads it
@@ -272,8 +276,14 @@ pub const Sets = struct {
         errdefer exl3_mul1_k8.deinit();
         const exl3_mul1_prompt = try @import("contract_exl3_mul1_prompt.zig").Set.init(gpu, s, a, list);
         errdefer exl3_mul1_prompt.deinit();
-        const ling = try @import("contract_ling.zig").Set.init(gpu, s, a, list);
-        errdefer ling.deinit();
+        const ling, const vonly = try initPair(
+            @import("contract_ling.zig").Set,
+            @import("contract_window_vonly.zig").Set,
+            gpu,
+            s,
+            a,
+            list,
+        );
         return .{
             .gpa = gpu.gpa,
             .bf16_experts = bf16_experts,
@@ -313,11 +323,13 @@ pub const Sets = struct {
             .tfq5 = tfq5,
             .shared_down = shared_down,
             .many = many,
+            .ernie_bulk = ernie_bulk,
             .prompt = prompt,
             .joint_schema = joint_schema,
             .clef = clef,
             .repetition = repetition,
             .idol = idol,
+            .vonly = vonly,
             .muse = muse,
             .a = a,
             .idol_decoder = idol_decoder,
@@ -383,6 +395,7 @@ pub const Sets = struct {
         sets.glm_moe.deinit();
         sets.idol_decoder.deinit();
         sets.idol.deinit();
+        sets.vonly.deinit();
         sets.ripple_draft.deinit();
         sets.ripple.deinit();
         if (sets.clef) |set| set.deinit();
@@ -392,6 +405,7 @@ pub const Sets = struct {
         sets.ling.deinit();
         sets.prompt.deinit();
         sets.gpa.destroy(sets.prompt);
+        if (sets.ernie_bulk) |set| set.deinit();
         sets.shared_down.deinit();
         sets.many.deinit();
         sets.gpa.destroy(sets.many);

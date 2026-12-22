@@ -136,6 +136,7 @@ const Seen = struct {
     calls: usize = 0, // the tool calls the stream started, or the whole reply's tool calls
     arguments: [2048]u8 = undefined,
     arguments_len: usize = 0,
+    last_at: usize = 0, // where the last call's arguments start in ``arguments``
     finish: ?enum { stop, length, tool_calls } = null, // the reply's or the stream's last finish_reason
     refusal: [160]u8 = undefined, // a whole reply's error message
     refusal_len: usize = 0,
@@ -145,7 +146,8 @@ const Seen = struct {
         c.finish = std.meta.stringToEnum(@TypeOf(c.finish.?), f);
     }
 
-    fn keepArguments(c: *Seen, call: json.Value) void {
+    fn keepArguments(c: *Seen, call: json.Value, opens: bool) void {
+        if (opens) c.last_at = c.arguments_len;
         const f = call.get("function") orelse return;
         const args = f.strField("arguments") orelse return;
         const n = @min(args.len, c.arguments.len - c.arguments_len);
@@ -188,7 +190,7 @@ const Seen = struct {
             if (d.get("content")) |t| c.keep(t);
             if (d.get("tool_calls")) |t| if (t == .array) for (t.array) |call| {
                 if (call.get("id") != null) c.calls += 1;
-                c.keepArguments(call);
+                c.keepArguments(call, call.get("id") != null);
             };
         };
         if (c.events != 1) return;
@@ -209,7 +211,7 @@ const Seen = struct {
             if (m.get("content")) |t| c.keep(t);
             if (m.get("tool_calls")) |t| if (t == .array) {
                 c.calls += t.array.len;
-                for (t.array) |call| c.keepArguments(call);
+                for (t.array) |call| c.keepArguments(call, true);
             };
         };
         const err = payload.get("error") orelse return;

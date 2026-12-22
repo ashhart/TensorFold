@@ -175,6 +175,20 @@ class GLMGenerationTest(unittest.TestCase):
         self.assertEqual(sum(line.startswith('    gemvScores("gemv_scores') for line in committed_lines), 3)
         self.assertFalse(any('.key = "gemv_' in line for line in committed_lines))
 
+    def test_handwritten_glm_ownership_distinguished_from_generated(self):
+        committed = glm.NAMES.read_text()
+        generated_paths = {glm.OUT / name for name in sorted(p.name for p in glm.OUT.glob("*.metal") if p.name not in glm.HANDWRITTEN)}
+        overlap, missing_hw, extra = glm.check_ownership({p: "" for p in generated_paths}, glm.OUT)
+        self.assertEqual(overlap, [])
+        self.assertEqual(missing_hw, [])
+        self.assertEqual(extra, [])
+        for name in glm.HANDWRITTEN:
+            self.assertNotIn(f'@embedFile("{name}")', committed)
+        # Dropping a generated file from the expected set must still be flagged as extra.
+        dropped = next(iter(sorted(generated_paths)))
+        _, _, extra_after_drop = glm.check_ownership({p: "" for p in generated_paths if p != dropped}, glm.OUT)
+        self.assertEqual(extra_after_drop, [dropped])
+
 
 class PrefillGenerationTest(unittest.TestCase):
     def text(self, header, threads=128):

@@ -283,6 +283,11 @@ pub const Served = struct {
         if (m.gt.rows) |b| {
             const st = b.stats;
             try w.print(", \"rowgraphs\": {{\"windows\": {d}, \"rows\": {d}, \"padded\": {d}, \"builds\": {d}, \"build_ms\": {d:.2}, \"captures\": {d}, \"capture_ms\": {d:.2}, \"eager\": {d}, \"prep_ms\": {d:.2}, \"stage_ms\": {d:.2}, \"launch_ms\": {d:.2}, \"keep_ms\": {d:.2}}}", .{ st.windows, st.rows, st.padded, st.builds, @as(f64, @floatFromInt(st.build_ns)) / 1e6, st.captures, @as(f64, @floatFromInt(st.capture_ns)) / 1e6, st.eager, @as(f64, @floatFromInt(st.prep_ns)) / 1e6, @as(f64, @floatFromInt(st.stage_ns)) / 1e6, @as(f64, @floatFromInt(st.launch_ns)) / 1e6, @as(f64, @floatFromInt(st.keep_ns)) / 1e6 });
+            // TF_DSV41_GRAPH_MARKS: the per-group GPU times of the replays read, beside the counters above
+            if (b.f.runner.marks) |mk| {
+                mk.readPending();
+                try mk.writeJson(w);
+            }
         }
     }
 
@@ -514,60 +519,4 @@ test "draft sources: DeepSeek names the loaded DSpark pass and never calls NoDra
     try t.expectEqualStrings("DSpark", active.drafter.?.kind);
     const plain = draftSources(false, true);
     try t.expect(plain.copies and !plain.mtp and plain.drafter == null);
-}
-
-test "token recorder: stall configuration reaches the inner engine" {
-    const Fixture = struct {
-        timeout_ns: u64 = 0,
-        fn configure(ctx: *anyopaque, config: api.stall.Config) !void {
-            const f: *@This() = @ptrCast(@alignCast(ctx));
-            f.timeout_ns = config.timeout_ns;
-        }
-    };
-    var f: Fixture = .{};
-    const inner: api.Engine = .{ .ctx = &f, .vtable = &.{
-        .info = undefined,
-        .submit = undefined,
-        .cancel = undefined,
-        .status = undefined,
-        .memory = undefined,
-        .configure_stall = Fixture.configure,
-    } };
-    var r: Recorder = .{ .gpa = std.testing.allocator, .io = std.testing.io, .inner = inner, .path = "unused" };
-    defer r.deinit();
-    const engine_ = r.engine();
-    try std.testing.expect(engine_.vtable.configure_stall != null);
-    try engine_.vtable.configure_stall.?(engine_.ctx, .{ .timeout_ns = 17 });
-    try std.testing.expectEqual(@as(u64, 17), f.timeout_ns);
-}
-
-test "token recorder: a refused submission releases its prompt and live entry" {
-    const Fixture = struct {
-        calls: usize = 0,
-        fn info(_: *anyopaque) api.Info {
-            return .{};
-        }
-        fn submit(ctx: *anyopaque, _: api.Id, _: *const api.Request, _: api.Sink) api.SubmitError!void {
-            const f: *@This() = @ptrCast(@alignCast(ctx));
-            f.calls += 1;
-            return error.Closed;
-        }
-        fn event(_: *anyopaque, _: api.Id, _: *const api.Event) void {}
-    };
-    var f: Fixture = .{};
-    const inner: api.Engine = .{ .ctx = &f, .vtable = &.{
-        .info = Fixture.info,
-        .submit = Fixture.submit,
-        .cancel = undefined,
-        .status = undefined,
-        .memory = undefined,
-    } };
-    var r: Recorder = .{ .gpa = std.testing.allocator, .io = std.testing.io, .inner = inner, .path = "unused" };
-    defer r.deinit();
-    const engine_ = r.engine();
-    const request: api.Request = .{ .prompt = &.{ 1, 2, 3 }, .max_tokens = 1 };
-    const sink: api.Sink = .{ .ctx = &f, .event = Fixture.event };
-    for ([_]api.Id{ 41, 42 }) |id| try std.testing.expectError(error.Closed, engine_.submit(id, &request, sink));
-    try std.testing.expectEqual(@as(usize, 2), f.calls);
-    try std.testing.expectEqual(@as(usize, 0), r.live.count());
 }

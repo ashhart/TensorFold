@@ -70,6 +70,11 @@ pub fn copyVerifyRows(
     }
 }
 
+pub fn copyHeldSlots(slots: []const Slot, slot: usize, out: []u32) !void {
+    if (out.len > slots[slot].held_count) return error.TooFewDrafts;
+    @memcpy(out, slots[slot].held[0..out.len]);
+}
+
 pub fn dupeHeldTree(rec: *const Slot, gpa: std.mem.Allocator) !?lanes.stream.Held {
     if (!rec.held_is_tree or rec.held_count == 0) return null;
     const toks = try gpa.dupe(u32, rec.held[0..rec.held_count]);

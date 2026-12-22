@@ -5,11 +5,13 @@
 #include <cuda_bf16.h>
 #include <cuda_runtime.h>
 
+#include "common/affine_group.cuh"
 #include "common/qmm_frag.cuh"
 
 namespace tf_qmm {
 
 using namespace qmm_frag;
+using tf_common::affine_group;
 
 template <int GS, int BM, int BN, int WM, int WN, int STAGES, bool F32, bool CLUSTER, bool PIPE = false>
 __global__ void __launch_bounds__(WM * WN * 32) qmm_kernel(
@@ -67,8 +69,8 @@ __global__ void __launch_bounds__(WM * WN * 32) qmm_kernel(
                 for (int i = 0; i < T::MT; ++i)
 #pragma unroll
                     for (int e = 0; e < 4; ++e)
-                        acc_[i][j][e] = __fmaf_rn(x_[i][e >> 1], b_[j][e & 1], __fmaf_rn(d_[i][j][e], s_[j][e & 1],
-                                                                                       acc_[i][j][e]));
+                        acc_[i][j][e] = affine_group(acc_[i][j][e], d_[i][j][e], s_[j][e & 1], b_[j][e & 1],
+                                                     x_[i][e >> 1]);
         };
         float dp[T::MT][T::NT][4], sp[T::NT][2], bp[T::NT][2], xp[T::MT][2];
 #pragma unroll

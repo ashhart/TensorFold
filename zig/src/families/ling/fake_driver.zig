@@ -194,7 +194,7 @@ const table = struct {
             .compute_capability_major => 12,
             .compute_capability_minor => 1,
             .max_shared_memory_per_multiprocessor, .max_shared_memory_per_block_optin => 101376,
-            .virtual_memory_management_supported, .gpu_direct_rdma_with_cuda_vmm_supported => 0,
+            .pageable_memory_access_uses_host_page_tables, .virtual_memory_management_supported, .gpu_direct_rdma_with_cuda_vmm_supported => 0,
         };
         return step();
     }

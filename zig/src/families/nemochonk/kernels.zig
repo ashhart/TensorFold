@@ -5,6 +5,7 @@ const abi = @import("kernels_abi.zig");
 const loader = @import("kernels_load.zig");
 const lbf = @import("kernels_lbf11.zig");
 const prefill_k = @import("kernels_prefill.zig");
+const comp_k = @import("kernels_moe_comp.zig");
 pub const Lbf11SampleArgs = lbf.Lbf11SampleArgs;
 
 pub const Ref = abi.Ref;
@@ -57,7 +58,6 @@ pub const Kernels = struct {
     argmax_f32_join_n: mtl.Pipeline,
     grammar_mask_f32: mtl.Pipeline,
     sample_full_f32: mtl.Pipeline,
-
     // Exact BF16 uint4 roofline GEMV (r1..r5), gate+down, lmhead+argmax, shortlist top-4, NAX tree & prefill.
     bf16_gemv_bf16: [5]mtl.Pipeline,
     bf16_gemv_f32: [5]mtl.Pipeline,
@@ -65,6 +65,7 @@ pub const Kernels = struct {
     bf16_lmhead_argmax: [5]mtl.Pipeline,
     bf16_lmhead_tree: [3]mtl.Pipeline,
     lbf11: lbf.Pipelines,
+    comp: comp_k.Pipelines,
     bf16_shortlist_top4: [4]mtl.Pipeline,
     bf16_shortlist_top4_reduce: mtl.Pipeline,
     bf16_shortlist_top8_r1: mtl.Pipeline,
@@ -460,7 +461,7 @@ pub const Kernels = struct {
     }
 
     pub fn gdpOnorm2d(k: *const Kernels, e: mtl.ComputeEncoder, gdp_u_wv: Ref, head_ss: Ref, o_norm: Ref, gdp_y: Ref, rows: u32, eps: f32, out_wv: bool) void {
-        const a = GdpArgs{ .log_rows = if (out_wv) 1 else 0, .eps = eps };
+        const a = GdpArgs{ .log_rows = if (out_wv) 1 else 0, .eps = eps, .h_num = 24, .decay_lower_bound = -1e30 };
         e.setPipeline(k.gdp_onorm_2d);
         bind(e, .{ gdp_u_wv, head_ss, o_norm, gdp_y });
         e.setValue(a, 4);

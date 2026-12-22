@@ -28,43 +28,7 @@ inline void tf_dequant_unit(const device uint8_t* table, const device bfloat* sc
 }
 
 // MLX's one-row RMS norm: thread t's squares of 4t..4t+3 in order, simd_sum, a zero-padded 32-slot simd_sum.
-inline void tf_rms_row(const device bfloat* src, const device bfloat* gain, device bfloat* dst, float eps, uint width,
-                       uint row, uint t, uint sg, uint lane, threadgroup float* sg_sums, threadgroup float* inv_rms) {
-  const uint lo = 4 * t;
-  src += size_t(row) * width + lo;
-  dst += size_t(row) * width + lo;
-  gain += lo;
-  const bool whole = lo + 4 <= width;
-  float v[4];
-  float sq = 0.0f;
-  if (whole) {
-    for (int j = 0; j < 4; ++j) {
-      v[j] = src[j];
-      sq += v[j] * v[j];
-    }
-  } else {
-    for (int j = 0; j < 4; ++j) {
-      v[j] = lo + j < width ? float(src[j]) : 0.0f;
-      sq += v[j] * v[j];
-    }
-  }
-  sq = simd_sum(sq);
-  if (sg == 0) sg_sums[lane] = 0.0f;
-  threadgroup_barrier(mem_flags::mem_threadgroup);
-  if (lane == 0) sg_sums[sg] = sq;
-  threadgroup_barrier(mem_flags::mem_threadgroup);
-  if (sg == 0) {
-    const float all = simd_sum(sg_sums[lane]);
-    if (lane == 0) inv_rms[0] = metal::precise::rsqrt(all / float(width) + eps);
-  }
-  threadgroup_barrier(mem_flags::mem_threadgroup);
-  if (whole) {
-    for (int j = 0; j < 4; ++j) dst[j] = gain[j] * static_cast<bfloat>(v[j] * inv_rms[0]);
-  } else {
-    for (int j = 0; j < 4; ++j)
-      if (lo + j < width) dst[j] = gain[j] * static_cast<bfloat>(v[j] * inv_rms[0]);
-  }
-}
+#include "../rms_row.metal"
 
 // tf:kernel tf_embed_b4_g64 inputs=IDS,TABLE,S,B,P outputs=OUT
 [[kernel]] void tf_embed_b4_g64(

@@ -111,7 +111,7 @@ test "attention nonfinite: equal plain bytes pass and the nonfinite control is c
     try t.expectEqual(@as(usize, 0), tally.missed);
 }
 test "attention nonfinite: control edits only the actual output pack and refuses absent or duplicate sites" {
-    const source = @embedFile("kernels/metal/nemotron_glue.metal");
+    const source = @embedFile("kernels/metal/nemotron/glue.metal");
     const changed = try exact.controlSource(t.allocator, source);
     defer t.allocator.free(changed);
     try t.expect(std.mem.indexOf(u8, changed, "if ((bits & 0x7f80u) != 0x7f80u) bits ^= 1u;") != null);

@@ -122,8 +122,8 @@ pub const seg_commit: u32 = 1;
 pub const GdpArgs = extern struct {
     log_rows: u32,
     eps: f32,
-    h_num: u32 = 24,
-    decay_lower_bound: f32 = -1e30,
+    h_num: u32,
+    decay_lower_bound: f32,
 };
 
 pub const GdpState = extern struct {

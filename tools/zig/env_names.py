@@ -189,6 +189,33 @@ def gate_problems(srcs: list[er.Source]) -> list[str]:
     return out
 
 
+def strict_problems(srcs: list[er.Source]) -> list[str]:
+    """Strict reads must have a Rule in the parser's linked tables, even if the name is already documented."""
+    parser = "zig/src/platform/environment.zig"
+    by_rel, registered, visited = {s.rel: s for s in srcs}, set(), set()
+    todo = [parser]
+    while todo:
+        rel = todo.pop()
+        if rel in visited or rel not in by_rel:
+            continue
+        visited.add(rel)
+        src = by_rel[rel]
+        for m in re.finditer(r'\.name\s*=\s*"([A-Z0-9_]+)"(?=[^{}]*?\.kind\s*=)', src.text):
+            if src.code[m.start():].startswith(".name") and src.text.count("\n", 0, m.start()) + 1 not in src.tests:
+                registered.add(m.group(1))
+        todo += ["zig/src/platform/" + name for name in re.findall(r'@import\("(environment[^"]*\.zig)"\)', src.code)]
+    consts, out = er.file_consts(srcs), []
+    for src in srcs:
+        for pattern, index, key in wrapper_patterns(src):
+            if key[0] != parser or key[1] not in ("read", "parse"):
+                continue
+            for r in er.calls(src, pattern, index, consts):
+                for name in r.names:
+                    if not r.test and name.startswith("TF_") and name not in registered:
+                        out.append(f"{r.file}:{r.line}: {name} has no strict environment Rule")
+    return sorted(set(out))
+
+
 def scopes(found: list[er.Read], reached: dict[str, set[str]], srcs: list[er.Source]) -> dict[str, set[str]]:
     """Each name's scopes from its lookups' files, gates and the test runner; a table sweep counts for no other name."""
     mains = {s.rel for s in srcs if re.search(r"^pub fn main\(", s.code, re.M)}
@@ -269,7 +296,7 @@ def collect(root: Path, graph: str | None = None) -> tuple[dict[str, set[str]], 
         found, issues = reads(srcs)
         shaped, gates = spelled(srcs), gate_problems(srcs)
     preloaded = {s.rel: s for s in srcs}
-    return scopes(found, es.reach(root, graph, preloaded), srcs), shaped, issues + gates
+    return scopes(found, es.reach(root, graph, preloaded), srcs), shaped, issues + gates + strict_problems(srcs)
 
 
 def main(argv: list[str], root: Path = ROOT, graph: str | None = None) -> int:

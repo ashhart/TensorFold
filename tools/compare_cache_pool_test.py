@@ -33,6 +33,19 @@ class ReceiptTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Incomplete"):
             self.read()
 
+    def test_appended_shared_run_cannot_supply_a_fixed_baseline(self):
+        fixed = self.read()
+        setup = self.records[0]
+        self.records[0] = dict(setup, shared=True, binary="1" * 64)
+        self.records.insert(1, dict(event="sample", phase="opened", observed_reserved_mib=128, total_mib=192))
+        self.records.append(dict(event="sample", phase="closed", observed_reserved_mib=0, total_mib=192))
+        check.verify(fixed, self.read())
+
+        # A fixed run stopped after setup, then a complete shared run was appended to the same log.
+        self.records.insert(0, setup)
+        with self.assertRaisesRegex(ValueError, "Duplicate setup"):
+            self.read()
+
     def test_reject_changed_response_or_fixture(self):
         base = self.read()
         for key, change in (("request_sha", "c"*64), ("finish", "length"), ("text_sha256", "d"*64),

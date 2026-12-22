@@ -67,7 +67,7 @@ test "pull tree: listTree follows RFC 8288 Link rel=next across >1000 files with
             for (start..stop) |idx| {
                 if (idx > start) body.writer.writeByte(',') catch return false;
                 body.writer.print(
-                    "{{\"type\":\"file\",\"path\":\"shards/f-{d:0>4}.bin\",\"size\":16}}",
+                    "{{\"type\":\"file\",\"path\":\"shards/f-{d:0>4}.bin\",\"size\":16,\"oid\":\"1111111111111111111111111111111111111111\"}}",
                     .{idx},
                 ) catch return false;
             }
@@ -133,10 +133,10 @@ test "pull tree: 64-page ceiling fails closed with TreeTruncated and rejects cro
             const raw = parts.next() orelse return false;
             if (std.mem.startsWith(u8, raw, "/api/models/Org/EndLess/tree/" ++ sha_cap)) {
                 const n = self.pages.fetchAdd(1, .monotonic) + 1;
-                var body_buf: [128]u8 = undefined;
+                var body_buf: [256]u8 = undefined;
                 const body = std.fmt.bufPrint(
                     &body_buf,
-                    "[{{\"type\":\"file\",\"path\":\"p/f-{d}.bin\",\"size\":4}}]",
+                    "[{{\"type\":\"file\",\"path\":\"p/f-{d}.bin\",\"size\":4,\"oid\":\"1111111111111111111111111111111111111111\"}}]",
                     .{n},
                 ) catch return false;
                 var hdr_buf: [512]u8 = undefined;
@@ -152,7 +152,7 @@ test "pull tree: 64-page ceiling fails closed with TreeTruncated and rejects cro
                 return true;
             }
             if (std.mem.startsWith(u8, raw, "/api/models/Org/Cross/tree/" ++ sha_xorg)) {
-                const body = "[{\"type\":\"file\",\"path\":\"config.json\",\"size\":2}]";
+                const body = "[{\"type\":\"file\",\"path\":\"config.json\",\"size\":2,\"oid\":\"1111111111111111111111111111111111111111\"}]";
                 var hdr_buf: [512]u8 = undefined;
                 const hdr = std.fmt.bufPrint(
                     &hdr_buf,
@@ -225,10 +225,10 @@ test "pull range probe: distinguishes HTTP 429 rate limits from 401/403 gated de
             if (std.mem.startsWith(u8, raw, "/api/models/Org/Rate/tree/" ++ sha429)) {
                 const body = std.fmt.allocPrint(
                     fake.allocator,
-                    "[{{\"type\":\"file\",\"path\":\"config.json\",\"size\":{d}}}," ++
+                    "[{{\"type\":\"file\",\"path\":\"config.json\",\"size\":{d},\"oid\":\"{s}\"}}," ++
                         "{{\"type\":\"file\",\"path\":\"weights.safetensors\",\"size\":{d}," ++
                         "\"lfs\":{{\"oid\":\"{s}\",\"size\":{d}}}}}]",
-                    .{ fake.config.len, fake.weights.len, fake.weights_sha_hex, fake.weights.len },
+                    .{ fake.config.len, &fake.config_git_hex, fake.weights.len, fake.weights_sha_hex, fake.weights.len },
                 ) catch return false;
                 defer fake.allocator.free(body);
                 fake.respond(conn, body);
@@ -367,13 +367,14 @@ test "pull range: multi-shard 429 on shard 1 reports HTTP 429 without discarding
                 const s1_hex = shaHex(&s1_body_storage);
                 const body = std.fmt.allocPrint(
                     fake.allocator,
-                    "[{{\"type\":\"file\",\"path\":\"config.json\",\"size\":{d}}}," ++
+                    "[{{\"type\":\"file\",\"path\":\"config.json\",\"size\":{d},\"oid\":\"{s}\"}}," ++
                         "{{\"type\":\"file\",\"path\":\"shard0.safetensors\",\"size\":{d}," ++
                         "\"lfs\":{{\"oid\":\"{s}\",\"size\":{d}}}}}," ++
                         "{{\"type\":\"file\",\"path\":\"shard1.safetensors\",\"size\":{d}," ++
                         "\"lfs\":{{\"oid\":\"{s}\",\"size\":{d}}}}}]",
                     .{
                         fake.config.len,
+                        &fake.config_git_hex,
                         fake.weights.len,
                         fake.weights_sha_hex,
                         fake.weights.len,

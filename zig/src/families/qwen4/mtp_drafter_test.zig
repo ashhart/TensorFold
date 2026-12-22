@@ -127,7 +127,7 @@ test "Qwen4 MTP drafter: a pack without the head, or with another head, names wh
     }
 }
 
-fn cachedReply(cut: u32, stepped: bool, absorb_rows: usize) !void {
+fn cachedReply(cut: u32, stepped: bool, absorb_rows: usize, early: bool) !void {
     var pack = try Pack.open("\"mtp_num_hidden_layers\": 1", true);
     defer pack.close();
     var p: cfg.Problem = .{};
@@ -140,6 +140,7 @@ fn cachedReply(cut: u32, stepped: bool, absorb_rows: usize) !void {
     const head = try M.load(a, e, &adapter, 3, absorb_rows, std.math.maxInt(u64), &p);
     defer head.deinitDrained();
     var wrap = try L.drafted.Drafted.init(a, adapter.backend(), head.drafter());
+    if (early) wrap.defer_prompt_rows = e.o.window;
     defer wrap.deinit();
     var config = try L.Config.init(a, wrap.facts(adapter.facts()), 8, 7);
     defer config.deinit(a);
@@ -170,7 +171,7 @@ fn cachedReply(cut: u32, stepped: bool, absorb_rows: usize) !void {
     const cold_head = try a.dupe(u32, head.lanes[0].state.history()); // a mark inside the prompt keeps these rows
     defer a.free(cold_head);
     for (0..2) |_| {
-        var resumed = try L.Stream.init(a, .{ .id = "resumed", .prompt = &prompt, .max_new = 20, .reuse = .{ .saved = saved, .at = cut } });
+        var resumed = try L.Stream.init(a, .{ .id = "resumed", .prompt = &prompt, .max_new = 20, .reuse = .{ .saved = saved, .at = cut, .marks = if (cut == 7) &.{9} else &.{} } });
         defer resumed.deinit(a);
         if (stepped) {
             var first = true;
@@ -195,16 +196,18 @@ fn cachedReply(cut: u32, stepped: bool, absorb_rows: usize) !void {
 }
 
 test "Qwen4 MTP cache resume: full native snapshot keeps position-keyed tokens" {
-    for ([_]usize{ 8, long_rows }) |rows| for ([_]bool{ false, true }) |stepped| cachedReply(11, stepped, rows) catch |err| {
-        std.debug.print("full snapshot stepped={} absorb_rows={d}: {s}\n", .{ stepped, rows, @errorName(err) });
-        return err;
-    };
+    try checkRestore(11);
 }
 
 test "Qwen4 MTP cache resume: partial native snapshot keeps position-keyed tokens" {
-    for ([_]usize{ 8, long_rows }) |rows| for ([_]bool{ false, true }) |stepped| cachedReply(7, stepped, rows) catch |err| {
-        std.debug.print("partial snapshot stepped={} absorb_rows={d}: {s}\n", .{ stepped, rows, @errorName(err) });
-        return err;
+    try checkRestore(7);
+    try checkRestore(10);
+}
+
+fn checkRestore(cut: u32) !void {
+    for ([_]usize{ 8, long_rows }) |rows| for ([_]bool{ false, true }) |stepped| {
+        try cachedReply(cut, stepped, rows, false);
+        try cachedReply(cut, stepped, rows, true);
     };
 }
 
@@ -572,7 +575,6 @@ test "Qwen4 MTP drafter: after a request fails in a head pass, the next ones on 
     try t.expect(x.replies[0] == null);
     for (prompts[1..], x.replies[1..3]) |prompt, r| try expectPlain(&pack, prompt, r);
 }
-
 test "Qwen4 projection: rows past the kernel's 128 go in row slices; a shape no kernel takes is refused by name" {
     var pack = try Pack.open("\"mtp_num_hidden_layers\": 1", true);
     defer pack.close();

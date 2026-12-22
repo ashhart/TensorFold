@@ -28,14 +28,14 @@ pub fn mlxMetalStd(b: *std.Build) []const u8 {
 }
 
 /// Whether this Mac has a working Metal shader compiler (Xcode's MetalToolchain, not a stub or CLT).
-fn hasMetalCompiler(b: *std.Build) bool {
+pub fn hasMetalCompiler(b: *std.Build) bool {
     b.graph.poisonCache(); // installing Xcode or MetalToolchain changes the answer
     if (b.runFallible(&.{ "xcrun", "-sdk", "macosx", "metal", "--version" }, .{ .stderr_behavior = .ignore }) == .success) return true;
     std.log.warn("skipping precompiled Metal shader checks: xcrun metal unavailable (run xcodebuild -downloadComponent MetalToolchain)", .{});
     return false;
 }
 
-fn mlxFlags(b: *std.Build, metal_std: []const u8) [3][]const u8 {
+pub fn mlxFlags(b: *std.Build, metal_std: []const u8) [3][]const u8 {
     return .{ b.fmt("-std={s}", .{metal_std}), "-fmetal-math-mode=safe", "-fmetal-math-fp32-functions=fast" };
 }
 
@@ -478,7 +478,7 @@ const MetalEngineModules = struct { metal: *std.Build.Module, lanes: *std.Build.
 const AttachedNativeEngines = struct { api: *std.Build.Module, engines: *std.Build.Module, kimi: *std.Build.Module, kimi_bytes: *std.Build.Module, nc_mod: *std.Build.Module, nc_bytes: *std.Build.Module };
 const inkling2_engine_imports = [_][]const u8{ "inkling2_metal", "inkling2_exl3_metal", "inkling2_metal_ref", "inkling2_glue_plan", "inkling2_loop_plan", "inkling2_tree_plan", "inkling2_small_ops_plan" };
 
-fn attachNativeEngines(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, mods: MetalEngineModules, metal_std: []const u8, flags: []const []const u8, shaders: bool, no_shaders: std.Build.LazyPath, test_step: ?*std.Build.Step, no_compiler: ?*std.Build.Step) AttachedNativeEngines {
+pub fn attachNativeEngines(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, mods: MetalEngineModules, metal_std: []const u8, flags: []const []const u8, shaders: bool, no_shaders: std.Build.LazyPath, test_step: ?*std.Build.Step, no_compiler: ?*std.Build.Step) AttachedNativeEngines {
     const packed_lib = nemotronPackedMetallib(b, flags);
     if (test_step != null) b.getInstallStep().dependOn(&b.addInstallFile(packed_lib, "lib/nemotron_packed.metallib").step);
     mods.sources.addImport("nemotron_packed_metallib", embedded(b, if (shaders) packed_lib else no_shaders, "nemotron_packed.metallib"));

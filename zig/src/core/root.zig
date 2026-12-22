@@ -314,6 +314,7 @@ pub const tree_slots = @import("tree_slots.zig");
 pub const exl3_layout = @import("exl3_layout.zig");
 
 pub const exl3_prepare = @import("exl3_prepare.zig");
+pub const exl3_fast_dispatch = @import("exl3_fast_dispatch.zig");
 
 pub const weight_only_contract = @import("contract/weight_only.zig");
 pub const weight_only_cuda_adapter = @import("weight_only_cuda_impl.zig").Adapter;

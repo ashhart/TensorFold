@@ -38,6 +38,14 @@ fn paired(comptime bits: u8, vgprs: u32) Record {
     };
 }
 
+/// The narrow 8-bit projection; only gfx1151 launches the 16-wave tile.
+const slim_tile_8: limits.HipLaunch = .{
+    .name = "wmma slim tile 8-bit",
+    .symbol = "_ZN2tf4rocm16affine_wmma_slimILi8EEEvNS0_6AffineE",
+    .image = "affine_slim",
+    .threads = 512,
+};
+
 pub const records = [_]Record{
     .{
         .launch = skew_tile_4,
@@ -59,4 +67,13 @@ pub const records = [_]Record{
     },
     paired(4, 227),
     paired(8, 235),
+    .{
+        .launch = slim_tile_8,
+        .usage = .{
+            .{ .vgprs = 0, .served = false },
+            .{ .vgprs = 0, .served = false },
+            .{ .vgprs = 147, .sgprs = 46, .lds = 39936, .private = 0, .bound = 512, .wave = 32 },
+            .{ .vgprs = 0, .served = false },
+        },
+    },
 };

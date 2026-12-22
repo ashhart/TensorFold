@@ -14,9 +14,10 @@ pub const LaunchSpec = struct {
         return .{ .x = s.bx, .y = @max(s.by, 1), .z = @max(s.bz, 1) };
     }
 
-    pub fn totalThreads(s: LaunchSpec) u64 {
+    pub fn totalThreads(s: LaunchSpec) ?u64 {
         if (!s.has_block) return 0;
-        return @as(u64, s.bx) * @as(u64, @max(s.by, 1)) * @as(u64, @max(s.bz, 1));
+        const xy = std.math.mul(u64, s.bx, @max(s.by, 1)) catch return null;
+        return std.math.mul(u64, xy, @max(s.bz, 1)) catch return null;
     }
 };
 
@@ -68,9 +69,14 @@ pub fn parseLaunchSpec(src: []const u8) LaunchSpec {
 /// Fail-closed validation against kernel max threads per block and device opt-in shared memory cap.
 pub fn validateLaunchSpec(spec: LaunchSpec, max_threads: u32, max_smem_bytes: u32) ?[]const u8 {
     if (spec.has_block) {
-        const tot = spec.totalThreads();
+        const cap: u64 = @min(@as(u64, max_threads), 1024);
+        const y: u64 = @max(spec.by, 1);
+        const z: u64 = @max(spec.bz, 1);
+        if (spec.bx == 0) return "MYELIN_BLOCK must specify positive dimensions";
+        if (spec.bx > cap or y > cap or z > cap) return "MYELIN_BLOCK exceeds kernel maxThreadsPerBlock";
+        const tot = spec.totalThreads() orelse return "MYELIN_BLOCK exceeds kernel maxThreadsPerBlock";
         if (tot == 0) return "MYELIN_BLOCK must specify positive dimensions";
-        if (tot > max_threads or tot > 1024) return "MYELIN_BLOCK exceeds kernel maxThreadsPerBlock";
+        if (tot > cap) return "MYELIN_BLOCK exceeds kernel maxThreadsPerBlock";
     }
     if (spec.smem_bytes > max_smem_bytes) return "MYELIN_SMEM exceeds device maxSharedMemoryPerBlockOptin";
     if (spec.smem_bytes % 16 != 0) return "MYELIN_SMEM must be a multiple of 16 bytes";
@@ -96,4 +102,8 @@ test "cuda launch spec parser and fail-closed validator" {
     try std.testing.expect(validateLaunchSpec(s, 1024, 4096) != null);
     try std.testing.expectEqual(@as(?[]const u8, null), validateCudaSource("extern \"C\" __global__ void cuda_silu_mul() {}", "cuda_silu_mul"));
     try std.testing.expect(validateCudaSource("#include <stdio.h>\n__global__ void cuda_silu_mul() {}", "cuda_silu_mul") != null);
+    const ovf: LaunchSpec = .{ .has_block = true, .bx = 0xffff_ffff, .by = 0xffff_ffff, .bz = 0xffff_ffff };
+    try std.testing.expectEqual(@as(?u64, null), ovf.totalThreads());
+    try std.testing.expect(validateLaunchSpec(ovf, 1024, 98304) != null);
+    try std.testing.expect(validateLaunchSpec(.{ .has_block = true, .bx = 1, .by = 1025, .bz = 1 }, 1024, 98304) != null);
 }

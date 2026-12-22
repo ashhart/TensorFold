@@ -546,6 +546,12 @@ replaying them, written back or not, and `tf_q35k_apply_pend`, bit-equal to `tf_
 CUDA also checks Dory's paged caches (`window_pages.cu`): `tf_wrows_put` places rows in a shuffled arena bit for bit, and the
 head dim 256 decode and prompt kernels read them through a page table, each output within float64's range (two controls:
 swapped stream tables, a stale page id).
+CUDA also checks Gemma 4 31B's V-only global pages (`window_vonly.cu`, `TF_GEMMA4_V_ONLY`), each a replacement
+bit-equal to the K+V path, NaN, infinities, signed zeros and subnormals included: `tf_vonly_keys` makes keys from values
+equal to the keys `tf_qk_rows_round` wrote and `tf_wrows_put` placed (pages of 256 and 37, positions to 262,163), and
+the V-only decode `tf_wrows_part_512_pg_vo` + `tf_wrows_merge_512_pg_vo` equals `tf_wrows_part_512_pg` +
+`tf_wrows_merge_512_pg` over K+V pages, its float64 replay included; `tf_wrows_put_v` places V as `tf_wrows_put` does
+(three controls: one bit of one made key flipped, keys without the bf16 rounding of w * V, keys from another k norm).
 CUDA also checks Dory's attention inputs (`qk_l2.cuh`): RoPE first, each head's L2 norm, q times its scale vector, v as is, at
 head dim 256 and positions past 199,800 (two controls, each dropping one rounding point).
 CUDA also checks Dory's activation rows (`act_l2.cuh`): the scaled sigmoid output gate over all heads and the scaled SwiGLU,
@@ -1318,6 +1324,16 @@ CUDA also checks GLM-5.3-Flash's image tower on that attention: `vision_kernel` 
 float64 reference (`contract_vit_full.zig`, the MOSS-Image test's type at any head dim), and `glm_vis_qk`, which
 norms and rotates q and k in place in the rows it reads, bit-equal to `glm_vis_qkv` at segments of one row (one
 control: the rotation before a head's bf16 rounding).
+
+On sm_121 with 48 SMs, `ernie5_5-qmmf` checks three FP8G 128x128 bulk-copy kernels.
+The plain bf16 and fused bf16/fp32 outputs must match the 64x64 lane byte for byte
+with the same K slices, including a pinned single slice and a padded 576-column tail.
+Each stage copies two 64-column weight slabs and loads their fp32 scales separately.
+Barrier storage follows the three stages and any shared slice totals. One control
+multiplies the fused bf16 result by 1.5. Only ERNIE split prompts at 1,024 or 2,048
+rows can select these entries. The shape filter in `ernie5_5/qmmf_bulk.zig` also
+checks the input stride, output type and effective slice count.
+
 
 CUDA also checks ERNIE 5.5's MultiMax (`ernie5_5/head.cu`, `tf_ernie55_multimax`), which rewrites the head's fp32
 logits in place as x + t0 relu(r0 - x) + t1 relu(x - r1) + t2 relu(r2 - x)^2 + t3 relu(x - r3)^2, each step rounded

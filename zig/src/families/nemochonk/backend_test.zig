@@ -5,6 +5,8 @@ const backend = @import("backend.zig");
 const backend_prefill = @import("backend_prefill.zig");
 const backend_tree = @import("backend_tree.zig");
 const weights = @import("weights.zig");
+const config = @import("config.zig");
+const layer = @import("layer.zig");
 
 const t = std.testing;
 
@@ -142,4 +144,57 @@ test "nemochonk fast wide-residual Metal scratch fits every admitted width under
             }
         }
     }
+}
+
+test "nemochonk GDP fast decode dispatches forward config args and avoid bounded dec8" {
+    const src = @embedFile("layer.zig");
+    const fn_start = std.mem.indexOf(u8, src, "pub fn runGdp(") orelse return error.MissingRunGdp;
+    const fn_end = std.mem.indexOfPos(u8, src, fn_start, "pub fn encodeDsaProj(") orelse return error.MissingNextFn;
+    const body = src[fn_start..fn_end];
+    try t.expect(std.mem.indexOf(u8, body, "selectGdpDecodePath(") != null);
+    try t.expect(std.mem.indexOf(u8, body, "k.gdpDecFast(e, sc.ref(\"qkvg\"), sc.ref(\"gdp_y\"), sc.ref(\"gseg\"), sc.nseg, x.st.gdpState(gdp_idx), gdpWeightsOf(g), gdpDecArgs(c, x.st.limits.log_rows), false);") != null);
+
+    const conc_src = @embedFile("layer_concurrent.zig");
+    try t.expect(std.mem.indexOf(u8, conc_src, "gdp_decay_lower_bound == -12.0") == null);
+    try t.expect(std.mem.indexOf(u8, conc_src, "layer.gdpDecArgs(c, x.st.limits.log_rows)") != null);
+}
+
+test "nemochonk selectGdpDecodePath disables Nano dec8 for Flash-422B and bounded decay" {
+    const nano = config.Config{};
+    const nano_r1 = layer.selectGdpDecodePath(&nano, false, true, 1, 1, true);
+    try t.expect(nano_r1.use_dec8 and !nano_r1.wv_y);
+    const nano_r6 = layer.selectGdpDecodePath(&nano, false, true, 1, 6, true);
+    try t.expect(nano_r6.use_dec8 and nano_r6.wv_y);
+    const nano_multi = layer.selectGdpDecodePath(&nano, false, true, 2, 8, true);
+    try t.expect(!nano_multi.use_dec8 and !nano_multi.wv_y);
+    const nano_tree = layer.selectGdpDecodePath(&nano, true, true, 1, 6, true);
+    try t.expect(!nano_tree.use_dec8 and !nano_tree.wv_y);
+    const nano_uncommitted = layer.selectGdpDecodePath(&nano, false, false, 1, 6, true);
+    try t.expect(!nano_uncommitted.use_dec8 and !nano_uncommitted.wv_y);
+    const nano_no_lbf11 = layer.selectGdpDecodePath(&nano, false, true, 1, 6, false);
+    try t.expect(!nano_no_lbf11.use_dec8 and !nano_no_lbf11.wv_y);
+    const nano_r17 = layer.selectGdpDecodePath(&nano, false, true, 1, 17, true);
+    try t.expect(!nano_r17.use_dec8 and !nano_r17.wv_y);
+
+    const flash = config.Config{ .gdp_heads = 40, .gdp_decay_lower_bound = -20.0 };
+    for ([_]u32{ 1, 2, 5, 6, 16 }) |rows| {
+        const p = layer.selectGdpDecodePath(&flash, false, true, 1, rows, true);
+        try t.expect(!p.use_dec8 and !p.wv_y);
+    }
+
+    const unbounded_40 = config.Config{ .gdp_heads = 40, .gdp_decay_lower_bound = -1e30 };
+    const unb40 = layer.selectGdpDecodePath(&unbounded_40, false, true, 1, 6, true);
+    try t.expect(!unb40.use_dec8 and !unb40.wv_y);
+
+    for ([_]f32{ -20.0, -12.0 }) |bound| {
+        const bounded_24 = config.Config{ .gdp_heads = 24, .gdp_decay_lower_bound = bound };
+        const bp = layer.selectGdpDecodePath(&bounded_24, false, true, 1, 6, true);
+        try t.expect(!bp.use_dec8 and !bp.wv_y);
+    }
+
+    const ga = layer.gdpDecArgs(&flash, 8);
+    try t.expectEqual(@as(u32, 8), ga.log_rows);
+    try t.expectEqual(flash.norm_eps, ga.eps);
+    try t.expectEqual(@as(u32, 40), ga.h_num);
+    try t.expectEqual(@as(f32, -20.0), ga.decay_lower_bound);
 }
