@@ -17,13 +17,14 @@
 #include "../exl3_decode.cuh"
 #include "common/cp_async.cuh"
 #include "common/qmm_frag.cuh"
+#include "steps.cuh"
 
 using namespace tf_exl3;
 
 namespace dsv41_x3seg {  // program p = (nb, split) of the last segment with p0 <= p: the unfused launch's bits
 
 constexpr int MAXSEG = 8;
-enum DType : int { F16 = 0, BF16 = 1, F32 = 2 };
+using namespace tf_exl3_steps;  // DType, store4, finish, the k-step words
 
 __device__ __forceinline__ void unpack_bf16x4(uint2 u, float (&v)[4]) {
     v[0] = __uint_as_float(u.x << 16);
@@ -36,33 +37,6 @@ __device__ __forceinline__ void unpack_f16x4(uint2 u, float (&v)[4]) {
     const float2 a = __half22float2(*reinterpret_cast<const half2*>(&u.x));
     const float2 b = __half22float2(*reinterpret_cast<const half2*>(&u.y));
     v[0] = a.x; v[1] = a.y; v[2] = b.x; v[3] = b.y;
-}
-
-__device__ __forceinline__ void store4(void* p, int dtype, size_t i, const float (&v)[4]) {
-    if (dtype == F32) {
-        *reinterpret_cast<float4*>(static_cast<float*>(p) + i) = make_float4(v[0], v[1], v[2], v[3]);
-    } else if (dtype == BF16) {
-        __nv_bfloat162 a = __floats2bfloat162_rn(v[0], v[1]), b = __floats2bfloat162_rn(v[2], v[3]);
-        uint2 u;
-        u.x = *reinterpret_cast<uint32_t*>(&a);
-        u.y = *reinterpret_cast<uint32_t*>(&b);
-        *reinterpret_cast<uint2*>(static_cast<__nv_bfloat16*>(p) + i) = u;
-    } else {
-        half2 a = __floats2half2_rn(v[0], v[1]), b = __floats2half2_rn(v[2], v[3]);
-        uint2 u;
-        u.x = *reinterpret_cast<uint32_t*>(&a);
-        u.y = *reinterpret_cast<uint32_t*>(&b);
-        *reinterpret_cast<uint2*>(static_cast<half*>(p) + i) = u;
-    }
-}
-
-__device__ __forceinline__ void finish(float (&v)[4], int lane, const half* svh, const half* bias, int col) {
-    fwht128(v, lane);
-#pragma unroll
-    for (int j = 0; j < 4; ++j) {
-        v[j] = v[j] * HAD_SCALE * __half2float(__ldg(svh + col + j));
-        if (bias) v[j] += __half2float(__ldg(bias + col + j));
-    }
 }
 
 __device__ __forceinline__ void load4_act(const void* p, int dtype, size_t i, float (&v)[4]) {
@@ -93,51 +67,6 @@ __device__ __forceinline__ void store4_xh(half* p, size_t i, const float (&v)[4]
     u.x = *reinterpret_cast<uint32_t*>(&a);
     u.y = *reinterpret_cast<uint32_t*>(&b);
     tf_common::st_u2_evict_last(p + i, u);
-}
-
-template <int K2>
-__host__ __device__ constexpr bool step_shuffled() {
-    return K2 == 2 || K2 == 4;
-}
-
-template <int K2>
-__host__ __device__ constexpr int step_regs() {
-    return step_shuffled<K2>() ? tile_words<K2>() / 4 : 8 * lane_words<K2>();
-}
-
-template <int K2>
-__device__ __forceinline__ void load_step(const uint32_t* step, int lane, uint32_t (&raw)[step_regs<K2>()]) {
-    constexpr int TW = tile_words<K2>(), LW = lane_words<K2>();
-    if constexpr (step_shuffled<K2>()) {
-#pragma unroll
-        for (int c = 0; c < step_regs<K2>(); ++c) raw[c] = tf_common::ld_nc_evict_first32(step + c * 32 + lane);
-    } else {
-        int word, offset;
-        lane_start<K2>(lane, word, offset);
-#pragma unroll
-        for (int j = 0; j < 8; ++j)
-#pragma unroll
-            for (int q = 0; q < LW; ++q) raw[j * LW + q] = tf_common::ld_nc_evict_first32(step + j * TW + (word + q) % TW);
-    }
-}
-
-template <int K2>
-__device__ __forceinline__ void step_lane_words(const uint32_t (&raw)[step_regs<K2>()], int j, int lane, bool prev,
-                                                uint32_t (&w)[lane_words<K2>()]) {
-    constexpr int TW = tile_words<K2>(), LW = lane_words<K2>();
-    if constexpr (step_shuffled<K2>()) {
-        static_assert(LW == 2, "a lane's windows span two words at 1 and 2 bits");
-        constexpr int LPW = 8 / K2;
-        const uint32_t r = raw[j * TW / 32];
-        const int base = (j * TW) % 32;
-        const uint32_t own = __shfl_sync(0xffffffffu, r, base + lane / LPW);
-        const uint32_t before = __shfl_sync(0xffffffffu, r, base + (lane / LPW + TW - 1) % TW);
-        w[0] = prev ? before : own;
-        w[1] = prev ? own : 0u;
-    } else {
-#pragma unroll
-        for (int q = 0; q < LW; ++q) w[q] = raw[j * LW + q];
-    }
 }
 
 __device__ __forceinline__ void pdl_wait() { qmm_frag::grid_wait(); }
