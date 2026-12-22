@@ -1,4 +1,5 @@
 #pragma once
+#include "common/image_parts.cuh"
 // Non-causal BF16 FlashAttention-2 for D=256 (H=18, BN=32, Q staged in SMEM).
 namespace tf_id46_fa2 {
 
@@ -9,6 +10,7 @@ using qmm_frag::ldmatrix4;
 using qmm_frag::ldmatrix4t;
 using qmm_frag::mma;
 using tf_common::cp_wait;
+using tf_image_parts::ex2_approx;
 
 __device__ __forceinline__ uint32_t pack2(float a, float b) {
     const __nv_bfloat162 v = __floats2bfloat162_rn(a, b);
@@ -24,12 +26,6 @@ constexpr int SLOT_U4 = BN * C; // 1024 uint4s = 16 KiB
 constexpr float LOG2E = 1.4426950408889634f;
 
 __device__ __forceinline__ int sw(int r, int c) { return r * C + (c ^ (r & 7)); }
-
-__device__ __forceinline__ float ex2_approx(float x) {
-    float y;
-    asm("ex2.approx.f32 %0, %1;\n" : "=f"(y) : "f"(x));
-    return y;
-}
 
 template <int WARPS>
 __device__ __forceinline__ void fa2_d256_body(const __nv_bfloat16* __restrict__ q,
