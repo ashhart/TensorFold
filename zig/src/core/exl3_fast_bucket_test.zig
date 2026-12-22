@@ -25,11 +25,11 @@ const Table = struct {
     mats: [widths.len]sup.MatrixFixture,
     descs: m.Buffer,
 
-    fn init(device: m.Device, books: [widths.len]Book) !Table {
+    fn init(device: m.Device, book: Book) !Table {
         var s: Table = undefined;
         var made: usize = 0;
         errdefer for (s.mats[0..made]) |w| w.deinit();
-        for (&s.mats, widths, books, 0..) |*w, h, book, i| {
+        for (&s.mats, widths, 0..) |*w, h, i| {
             w.* = try sup.MatrixFixture.init(device, k, n, if (book == .inst3) h + h % 2 else h, book, 0x7000 + i * 13, i == 3, i % 2 == 1);
             made += 1;
         }
@@ -69,7 +69,7 @@ const Table = struct {
     }
 };
 
-test "a routed table without mul1 skips the bucketed plan and keeps its bytes" {
+test "a routed table marked no_mul1 skips the bucketed plan and keeps its bytes" {
     const device = try m.Device.init();
     defer device.deinit();
     const queue = try device.queue();
@@ -77,10 +77,10 @@ test "a routed table without mul1 skips the bucketed plan and keeps its bytes" {
     var p = try fast.Pipelines.load(device);
     defer p.deinit();
     for ([_]Book{ .mcg, .inst3 }) |book| {
-        const table = try Table.init(device, @splat(book));
+        const table = try Table.init(device, book);
         defer table.deinit();
         for ([_]usize{ 14, 15, 24, 96 }) |rows| for ([_]bool{ false, true }) |wide| for ([_]ex.Output{ .f32, .bf16 }) |output| {
-            const direct = try table.launch(device, queue, &p, rows, output, .{ .force_moe128 = wide });
+            const direct = try table.launch(device, queue, &p, rows, output, .{ .force_moe128 = wide, .no_mul1 = true });
             defer direct.deinit();
             const plan = try table.launch(device, queue, &p, rows, output, .{ .force_moe128 = wide, .force_bucketed = true });
             defer plan.deinit();
@@ -91,17 +91,15 @@ test "a routed table without mul1 skips the bucketed plan and keeps its bytes" {
     }
 }
 
-test "one mul1 expert anywhere in a routed table keeps the bucketed plan from 15 rows" {
+test "a routed table not marked no_mul1 keeps the bucketed plan from 15 rows" {
     const device = try m.Device.init();
     defer device.deinit();
     const queue = try device.queue();
     defer queue.deinit();
     var p = try fast.Pipelines.load(device);
     defer p.deinit();
-    for ([_]usize{ 0, widths.len - 1 }) |at| {
-        var books: [widths.len]Book = @splat(.mcg);
-        books[at] = .mul1;
-        const table = try Table.init(device, books);
+    for ([_]Book{ .mul1, .mcg }) |book| {
+        const table = try Table.init(device, book);
         defer table.deinit();
         for ([_]usize{ 14, 15 }) |rows| {
             const got = try table.launch(device, queue, &p, rows, .f32, .{});
