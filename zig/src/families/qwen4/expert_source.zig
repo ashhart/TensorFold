@@ -15,7 +15,11 @@ pub const Source = struct {
     pub const ahead_batch = 4;
 
     pub fn fileSize(s: Source, which: usize) !u64 {
-        if (which == s.files.len) return @as(u64, s.splits.len) << catalog.split_shift;
+        if (which == s.files.len) {
+            // no shard has this size, so the check a whole run's shard gets is made here on every shard
+            for (s.files) |f| _ = try f.fileSize(0);
+            return @as(u64, s.splits.len) << catalog.split_shift;
+        }
         if (which > s.files.len) return error.NoFile;
         return s.files[which].fileSize(0);
     }
