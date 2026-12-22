@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- dsv41(cuda): accelerate prepared-cache weight loads with parallel pread workers and 2-layer readahead (#11149). Thanks to @micachi.
+
 - nemochonk(cuda): adaptive top-k routed fold behind TF_NEMOCHONK_ADAPTIVE_TOPK (#10663). Thanks to @joshuaswarren.
 
 - Vulkan CLI: guard `model-bench` context length computation (`prefill_len + decode_tokens + 256`) against `usize`/`u32` overflow and truncation in `engines/vulkan_tf/src/nemochonk_cli.zig`.
