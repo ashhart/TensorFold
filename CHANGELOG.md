@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Picture decode: move decoded RGB buffers directly into Rgb on identity pixel maps via finishOwned (#10965).
+
 - nemotron(cuda): serve ModelOpt NVFP4 checkpoints whose shared experts are BF16 (#11321). Thanks to @Bizuayeu.
 
 - Load Flash Next CUDA block-FP8 mixer and shared-expert projections onto the fp8g lane (BadAd84) (#10852)
