@@ -123,7 +123,9 @@ pub const Case = struct {
                 .served = &.{
                     .{ .rows = 16, .n = 3072, .k = 1 },
                     .{ .rows = 64, .n = 5632, .k = 1 },
-                    .{ .rows = 256, .n = 3072, .k = 1 },
+                    .{ .rows = 55, .n = 8192, .k = 1 },
+                    .{ .rows = 2048, .n = 5632, .k = 1 },
+                    .{ .rows = 3025, .n = 3072, .k = 1 },
                 },
             },
             .add_inplace => .{
@@ -133,11 +135,13 @@ pub const Case = struct {
                 .ops = 2,
                 .out = .bf16,
                 .in_place = true,
-                .tiles = .{ .{ .size = 16, .step = 1, .min = 1 }, .{ .size = 1024, .step = 4, .min = 4 }, .{} },
+                .tiles = .{ .{ .size = 16, .step = 1, .min = 1 }, .{ .size = 1024, .step = 8, .min = 8 }, .{} },
                 .served = &.{
                     .{ .rows = 16, .n = 2048, .k = 1 },
-                    .{ .rows = 196, .n = 2048, .k = 1 },
-                    .{ .rows = 4, .n = 8192, .k = 1 },
+                    .{ .rows = 220, .n = 2048, .k = 1 },
+                    .{ .rows = 5724, .n = 2048, .k = 1 },
+                    .{ .rows = 12100, .n = 2048, .k = 1 },
+                    .{ .rows = 220, .n = 8192, .k = 1 },
                 },
             },
             .swiglu => .{
@@ -146,10 +150,12 @@ pub const Case = struct {
                 .depth = flatDepth,
                 .ops = 12,
                 .out = .bf16,
-                .tiles = .{ .{ .size = 16, .step = 1, .min = 1 }, .{ .size = 1024, .step = 4, .min = 4 }, .{} },
+                .tiles = .{ .{ .size = 16, .step = 1, .min = 1 }, .{ .size = 1024, .step = 8, .min = 8 }, .{} },
                 .served = &.{
                     .{ .rows = 16, .n = 6144, .k = 1 },
-                    .{ .rows = 196, .n = 6144, .k = 1 },
+                    .{ .rows = 220, .n = 6144, .k = 1 },
+                    .{ .rows = 12100, .n = 6144, .k = 1 },
+                    .{ .rows = 64, .n = 8192, .k = 1 },
                 },
             },
             .patch_merge => .{
@@ -157,11 +163,14 @@ pub const Case = struct {
                 .accum = .none,
                 .depth = flatDepth,
                 .out = .bf16,
-                .tiles = .{ .{ .size = 4, .step = 2, .min = 2 }, .{ .size = 4, .step = 2, .min = 2 }, .{ .size = 64, .step = 1, .min = 1 } },
+                .tiles = .{ .{ .size = 4, .step = 2, .min = 2 }, .{ .size = 4, .step = 2, .min = 2 }, .{ .size = 64, .step = 8, .min = 8 } },
                 .served = &.{
                     .{ .rows = 8, .n = 8, .k = 2048 },
-                    .{ .rows = 14, .n = 14, .k = 2048 },
-                    .{ .rows = 6, .n = 10, .k = 2048 },
+                    .{ .rows = 110, .n = 2, .k = 2048 },
+                    .{ .rows = 2, .n = 110, .k = 2048 },
+                    .{ .rows = 106, .n = 54, .k = 2048 },
+                    .{ .rows = 110, .n = 110, .k = 2048 },
+                    .{ .rows = 14, .n = 14, .k = 8192 },
                 },
             },
             .gelu_tanh => .{
@@ -171,10 +180,13 @@ pub const Case = struct {
                 .ops = 16,
                 .out = .bf16,
                 .in_place = true,
-                .tiles = .{ .{ .size = 16, .step = 1, .min = 1 }, .{ .size = 1024, .step = 4, .min = 4 }, .{} },
+                .tiles = .{ .{ .size = 16, .step = 1, .min = 1 }, .{ .size = 1024, .step = 8, .min = 8 }, .{} },
                 .served = &.{
                     .{ .rows = 16, .n = 3072, .k = 1 },
-                    .{ .rows = 64, .n = 5632, .k = 1 },
+                    .{ .rows = 55, .n = 5632, .k = 1 },
+                    .{ .rows = 3025, .n = 3072, .k = 1 },
+                    .{ .rows = 3025, .n = 5632, .k = 1 },
+                    .{ .rows = 256, .n = 8192, .k = 1 },
                 },
             },
         };
