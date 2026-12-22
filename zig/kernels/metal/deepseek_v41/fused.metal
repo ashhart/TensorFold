@@ -375,7 +375,7 @@ inline uint tf_f_actq4_bad(uint b) {
   b |= simd_shuffle_xor(b, 4);
   return b;
 }
-kernel void tf_dsv41_f_actq4(const device bfloat* X [[buffer(0)]], device bfloat* Y [[buffer(1)]],
+[[kernel, max_total_threads_per_threadgroup(256)]] void tf_dsv41_f_actq4(const device bfloat* X [[buffer(0)]], device bfloat* Y [[buffer(1)]],
                              constant TfFQuantArgs& a [[buffer(2)]], uint3 g [[thread_position_in_grid]]) {
   const uint x0 = g.x * 4u;
   if (x0 >= a.k || g.y >= a.nb || g.z >= a.na) return;
