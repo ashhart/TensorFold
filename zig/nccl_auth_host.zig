@@ -37,6 +37,9 @@ const allowed = [_]Site{
     // serving: tp_watch.start (TF_RANK_SECRET_FILE) at cuda_start.open, then rank 0's id over the proven lines
     .{ .path = "zig/src/families/glm/cuda_native.zig", .func = "openRank", .why = .authenticated },
     .{ .path = "zig/src/families/minimax_m3/cuda_native.zig", .func = "openRank", .why = .authenticated },
+    // NemoChonk TP=2: inner runs tp_watch.start (TF_RANK_SECRET_FILE) + tp_watch.ready before openTransport
+    .{ .path = "zig/src/families/nemochonk/cuda/serve_engine.zig", .func = "getUniqueId", .why = .authenticated },
+    .{ .path = "zig/src/families/nemochonk/cuda/serve_engine.zig", .func = "commInit", .why = .authenticated },
     // serving: tp_watch.start, then tp_group.Group.open
     .{ .path = "zig/src/families/nemotron/cuda_engine.zig", .func = "init", .why = .authenticated },
     .{ .path = "zig/src/families/nemotron/cuda_worker.zig", .func = "serve", .why = .authenticated },
