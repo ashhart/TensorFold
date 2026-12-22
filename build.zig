@@ -235,6 +235,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/kv_canonical_host.zig").steps(b, optimize, test_step);
     @import("zig/build/glp.zig").tests(b, test_step);
     @import("zig/build/myelin_host.zig").tests(b, test_step);
+    @import("zig/build/myelin_hive_daemon.zig").steps(b, optimize, test_step);
     @import("zig/build/glp_steer.zig").tests(b, test_step);
     @import("zig/build/glp_serve.zig").tests(b, test_step);
     @import("zig/build/steer.zig").tests(b, test_step);
