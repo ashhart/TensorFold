@@ -1,1 +1,2 @@
+# build: final head with the coalesced top-k emission (served binary built at 720e0ab82)
 RESULT head p2100 x14 (64 tok, alone, draft off): distinct=1 [14x3e02d]
