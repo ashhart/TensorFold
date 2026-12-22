@@ -83,6 +83,39 @@ test "index scratch: 88 ragged K4 cases with and without sharing, plus regular a
     try exercise(true, true, 64 << 20);
 }
 
+test "index scratch: the sharded stream select's part is planned at every world, whichever rows divide" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const cfg: Config = .{};
+    var w: block.Widths = .{};
+    try check.parseDense(a, &w, @embedFile("fixtures/dense-k2.txt"));
+    try check.parseExperts(a, &w, @embedFile("fixtures/expert-k2.txt"));
+    var layers: [25]u32 = undefined;
+    for (&layers, 0..) |*l, i| l.* = @intCast(i);
+    for ([_]u32{ 2, 3, 4 }) |world| {
+        const o: block.Options = .{ .world = world, .gm_v2 = .one, .limit = 299008, .rope_rows = 301056, .index_budget = 64 << 20, .taps = true, .index_tp_shard = true };
+        var f = @import("forward.zig").Forward.init(a, &cfg, &w, o, undefined, undefined);
+        f.layers = &layers;
+        var state: fp.State = .{ .mode = .replay };
+        f.prefill_state = &state;
+        var p: buffers.Plan = .{ .a = a };
+        try fp.planPrograms(&f, &p, 2048, &layers);
+        const group: i64 = 16 * @as(i64, world);
+        const most = @divFloor(2048, group) * group;
+        var sharded = false;
+        for ([_]i64{ group, 2 * group, most, most - 1, 2048 }) |n| for (starts) |start| {
+            const cs = try bp.emitReplay(a, &cfg, &w, o, layers[0..21], n, start, .encoder);
+            var need: buffers.Plan = .{ .a = a };
+            try need.add(cs);
+            sharded = sharded or need.sizes.contains("L.ix.sel_part");
+            try covered(a, cs, &p, &p);
+        };
+        try t.expect(sharded);
+        try t.expectEqual(@as(u64, @intCast(@divExact(most, world) * cfg.index_topk * 4)), p.sizes.get("L.ix.sel_part").?);
+    }
+}
+
 test "index scratch: minimum materialised row-block budget boundary" {
     const boundary = 16 * 4096 * 12;
     for ([_]i64{ boundary - 1, boundary, boundary + 1 }) |budget| try exercise(true, false, budget);
