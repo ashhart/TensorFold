@@ -185,7 +185,7 @@ pub fn openLanes(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, d
     const share_snaps = try prefix_mod.sharing();
     if (kv_host_mod.onHost()) try kv_host_mod.checkShared(share_snaps);
     // shared save marks are page edges and become cold-pass cuts independent of the compute chunk grid
-    if (share_snaps > 0 and page_tokens == 0) return error.QwenShareNeedsPages;
+    if (share_snaps > 0) try prefix_mod.checkPages(page_tokens); // pages, on the GDN chunk with message starts
     if (kv_host_mod.onHost() and share_snaps == 0) std.log.warn("TF_QWEN_KV_HOST pins the KV pages in host memory; the prompt cache would pin more beside them: set --prompt-cache-gib to bound it", .{});
     const attribution = try round_timing.install(gpa, io, ctx.d);
     errdefer if (attribution) |x| x.deinit();
