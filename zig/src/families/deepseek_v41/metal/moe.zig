@@ -26,6 +26,12 @@ pub fn encode(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer, j: 
 pub fn encodeWith(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer, sh: Shape, j: Join, fin: ?f.Mix) !void {
     const c = x.c;
     if (sh.plan != null) try checkPlanTopk(sh.topk, c.topk);
+    if (w.non_bos_bias != null and sh.plan != null) {
+        var separate = sh;
+        separate.plan = null;
+        separate.plan_256 = null;
+        return encodeWith(x, e, w, separate, j, fin);
+    }
     if (w.x3) |*m| return @import("moe_exl3.zig").encode(x, e, w, m, sh, j, fin);
     if (w.tfq6) |*m| return @import("moe_tfq6.zig").encode(x, e, w, m, sh, j, fin);
     const s = x.s;
@@ -34,7 +40,7 @@ pub fn encodeWith(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer,
     const call: ex.Call = .{ .rows = R, .k = c.hidden, .n = c.expert_width, .experts = sh.experts, .topk = sh.topk };
     try ex.check(call);
     const route: ex.Route = .{ .ids = cv(ex.Ref, s.picks), .weights = cv(ex.Ref, s.wts), .slots = cv(ex.Ref, s.plan[0]), .nslots = cv(ex.Ref, s.plan[1]), .pairs = cv(ex.Ref, s.plan[2]), .where = cv(ex.Ref, s.plan[3]) };
-    const rt: g.Route = .{ .logits = s.logits, .bias = w.gate_b, .bias_vl = w.gate_bvl orelse w.gate_b, .image = s.image, .picks = s.picks, .weights = s.wts };
+    const rt = @import("non_bos_guard.zig").decode(x, w);
     const table: ex.Ref = .{ .buf = w.table };
     if (sh.plan) |pp| {
         // the gate's logits, route and plan in one launch beside the shared FP8 w1 and w3 and act_quant(x)

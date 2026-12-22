@@ -66,6 +66,7 @@ pub const tail_target = @import("tail_target.zig");
 pub const shared_nax_funnel = @import("shared_nax_funnel.zig");
 
 test {
+    _ = @import("non_bos_guard_test.zig");
     _ = fsr;
     _ = @import("ssd_macro_test.zig");
     _ = @import("published_admission_test.zig");

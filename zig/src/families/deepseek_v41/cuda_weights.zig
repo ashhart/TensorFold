@@ -20,6 +20,7 @@ pub const Weights = struct {
     map: std.StringHashMapUnmanaged(Tensor) = .empty,
     bytes: usize = 0,
     digest: bool = true,
+    non_bos_guard: bool = false,
     pair_stacks: ?bool = null,
     driver: ?*const cuda.Driver = null,
     sources: [2]cuda.copy_source.Stage = .{ .{}, .{} },
@@ -79,6 +80,12 @@ pub const Weights = struct {
         }
         for (b.out.items, 0..) |n, i| if (!paired.contains(i)) {
             try w.transfer(d, &.{n});
+        };
+        if (w.non_bos_guard) for (b.out.items) |n| {
+            var image: [2 * @import("non_bos_guard.zig").experts]f32 align(16) = undefined;
+            var key: [96]u8 = undefined;
+            if (try @import("cuda_non_bos_guard.zig").bias(n, &image, &key)) |guarded|
+                try w.transfer(d, &.{guarded});
         };
         if (!w.pipeline) try w.finish();
     }
