@@ -12,4 +12,5 @@ test {
     _ = @import("q4k_metal_test.zig");
     _ = mg.exl3_fuse.prefill_fuse;
     _ = @import("exl3_fallback_test.zig");
+    _ = @import("snapshot_test.zig");
 }
