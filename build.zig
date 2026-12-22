@@ -572,6 +572,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/vocab_shortlist_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/pack_integrity_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/prefix_tree_cow_host.zig").steps(b, selected_optimize orelse .debug);
+    @import("zig/build/myelin_hive_pckg_verify_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/sampled_block_verify_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/formal_rollback_verify_host.zig").steps(b, selected_optimize orelse .debug, test_step);
     @import("zig/build/host_ci.zig").steps(b);
