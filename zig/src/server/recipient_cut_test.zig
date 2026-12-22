@@ -13,7 +13,7 @@ const opened = path ++ "<atem:parameter name=\"content\">The history of";
 const rest = " the bicycle</atem:parameter>\n</atem:invoke>\n</atem:function_calls><|eot|>";
 const args = "{\"path\":\"notes.txt\",\"content\":\"The history of";
 
-/// `cut` then `rest`, max_tokens at `cut`'s end: whole and streamed replies agree at every stride (null: unchecked).
+/// `cut` then `rest`, max_tokens at `cut`'s end: the stream's `calls` and `arguments` at every stride (null: unchecked)
 fn expectCut(cut: []const u8, calls: usize, arguments: []const u8, content: ?[]const u8, extra: []const u8) !void {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -27,9 +27,14 @@ fn expectCut(cut: []const u8, calls: usize, arguments: []const u8, content: ?[]c
     for ([_]usize{ 1, 3, 7, 4096 }) |stride| {
         var streamed = try harness.send(.{}, try std.mem.concat(a, u8, &.{ cut, rest }), stride, try std.mem.concat(a, u8, &.{ body, ",\"stream\":true}" }));
         defer streamed.deinit();
+        // the whole reply withholds the cut (last) call when its streamed arguments do not parse
+        const last = streamed.arguments.items[streamed.last_at..];
+        const withheld = streamed.length and streamed.calls > 0 and !try std.json.validate(a, last);
+        try std.testing.expectEqual(calls, streamed.calls);
+        try std.testing.expectEqualStrings(arguments, streamed.arguments.items);
+        try std.testing.expectEqual(calls - @intFromBool(withheld), whole.calls);
+        try std.testing.expectEqualStrings(arguments[0 .. arguments.len - if (withheld) last.len else 0], whole.arguments.items);
         for ([_]*const harness.Shown{ &whole, &streamed }) |s| {
-            try std.testing.expectEqual(calls, s.calls);
-            try std.testing.expectEqualStrings(arguments, s.arguments.items);
             if (content) |c| try std.testing.expectEqualStrings(c, s.content.items);
             for ([_][]const u8{ "atem", "<tool_call", "<function=", "<|" }) |m|
                 if (std.mem.indexOf(u8, s.content.items, m) != null) return error.CallMarkupInContent;
@@ -39,7 +44,7 @@ fn expectCut(cut: []const u8, calls: usize, arguments: []const u8, content: ?[]c
     }
 }
 
-test "recipient cut: a call max_tokens cuts is the reply's tool call, cut, whole and streamed" {
+test "recipient cut: a call max_tokens cuts is the reply's tool call, cut, streamed, and whole once its arguments parse" {
     try expectCut(thought ++ call ++ opened, 1, args, "", "");
     const said = "<|start|>assistant to=commentary<|message|>Writing it.<|eom|>";
     try expectCut(thought ++ said ++ call ++ opened, 1, args, "Writing it.", "");

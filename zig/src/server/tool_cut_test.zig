@@ -1,4 +1,4 @@
-//! A reply that max_tokens cuts inside a tool call: the whole reply gives what the stream gave (#1238).
+//! A reply max_tokens cuts inside a tool call: the whole reply gives what the stream gave (#1238), less unparseable cut
 const std = @import("std");
 const pre = @import("stream_preflight_test.zig");
 const TestText = pre.TestText;
@@ -36,9 +36,14 @@ fn expectCutBefore(after: []const u8, cut: []const u8, calls: usize, arguments: 
         const streamed = try sendWith(backend.engine(), .chat, try std.mem.concat(a, u8, &.{ body, ",\"stream\":true}" }), .{});
         try std.testing.expectEqual(@as(?u16, 200), whole.status);
         try std.testing.expect(streamed.opened and streamed.status == null);
+        // the whole reply withholds the cut (last) call when its streamed arguments do not parse
+        const last = streamed.arguments[streamed.last_at..streamed.arguments_len];
+        const withheld = streamed.calls > 0 and !try std.json.validate(a, last);
+        try std.testing.expectEqual(calls, streamed.calls);
+        try std.testing.expectEqual(calls - @intFromBool(withheld), whole.calls);
+        try std.testing.expectEqualStrings(arguments, streamed.arguments[0..streamed.arguments_len]);
+        try std.testing.expectEqualStrings(arguments[0 .. arguments.len - if (withheld) last.len else 0], whole.arguments[0..whole.arguments_len]);
         for ([_]@TypeOf(whole){ whole, streamed }) |seen| {
-            try std.testing.expectEqual(calls, seen.calls);
-            try std.testing.expectEqualStrings(arguments, seen.arguments[0..seen.arguments_len]);
             if (content) |c| try std.testing.expectEqualStrings(c, seen.content());
             if (std.mem.indexOf(u8, seen.content(), "<function=") != null) return error.CallMarkupInContent;
             try std.testing.expectEqual(.length, seen.finish.?);
