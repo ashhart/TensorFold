@@ -559,6 +559,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/dev_tools.zig").wire(b, target);
     @import("zig/build/profile.zig").wire(b, test_step);
     @import("zig/build/gpu_preflight_host.zig").steps(b, test_step, optimize);
+    @import("zig/build/myelin_hive_engine_host.zig").steps(b, optimize, test_step);
     @import("zig/build/model_helpers_host.zig").steps(b);
     @import("zig/build/inflight_prefix_host.zig").steps(b, test_step);
     @import("zig/build/draft_tree_budget_host.zig").steps(b, selected_optimize orelse .debug);
