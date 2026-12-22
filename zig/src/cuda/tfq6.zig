@@ -230,6 +230,7 @@ pub const Kernels = struct {
     moe_down_a8_32: Function,
     moe_down_a8_64: Function,
     moe_a8_xq: Function,
+    moe_prompt32: ?moe_rt.tile.Functions = null,
     x_i8: ?DeviceBuffer = null,
     x_i8_elems: usize = 0,
     x_sc: ?DeviceBuffer = null,

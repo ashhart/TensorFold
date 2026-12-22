@@ -41,7 +41,7 @@ pub fn launchBucketTokens(k: *const base.Kernels, stream: Stream, picks: u64, ti
     try launch_.launch(k.moe_bucket, .{ .grid = .{ .x = 1 }, .block = .{ .x = 256 } }, stream, &a);
 }
 
-pub const ActivationWorkspace = struct { ptr: u64, elements: usize, fp32: bool };
+pub const ActivationWorkspace = struct { ptr: u64, elements: usize, fp32: bool, prompt32: ?moe.tile.Functions = null };
 
 const moe_plan = @import("tfq6_moe_plan.zig");
 pub const smem_gu_dedup_u32 = moe_plan.smem_gu_dedup_u32;
@@ -323,15 +323,23 @@ pub fn launchMoe(
                 }
             }
         } else if (dp.kind == .batch_a8 or dp.kind == .batch_a16) {
-            const batch_buf = k.moe_batch.?;
             const run_a8 = dp.kind == .batch_a8;
+            const pairs: u32 = @intCast(take * top_k);
+            const ahead = run_a8 and xqm.fits(k, l, pairs);
+            if (act.prompt32) |f| {
+                const request: moe.tile.Request = .{ .layer = l, .kind = dp.kind, .take = take, .top_k = top_k, .mode = mode, .input_f32 = in_f32, .act_f32 = act.fp32, .output_f32 = out_f32, .ahead = ahead };
+                if (request.use32()) {
+                    try moe.tile.run(k, stream, f, request, x_off, x_stride, p_off, pick_stride, act.ptr, ey_off, out_slot_stride, param0, param1);
+                    done += take;
+                    continue;
+                }
+            }
+            const batch_buf = k.moe_batch.?;
             const tile_bm = dp.tile_bm;
             const mt = try maxTiles(@intCast(take), top_k, l.experts, tile_bm);
             try launchBucketTokens(k, stream, p_off, batch_buf.ptr, batch_buf.ptr + tiles_off, @intCast(take), top_k, pick_stride, l.experts, tile_bm, mt);
             const gu_fn = if (run_a8) k.moe_gu_a8_batched else if (tile_bm == tile_bm_mid) k.moe_gu_mid_m else k.moe_gu_batched;
             const dn_fn = if (run_a8) k.moe_down_a8_batched else if (tile_bm == tile_bm_mid) k.moe_down_mid_m else k.moe_down_batched;
-            const pairs: u32 = @intCast(take * top_k);
-            const ahead = run_a8 and xqm.fits(k, l, pairs);
             const xq = if (ahead) xqm.regions(k) else xqm.Regions{};
             if (ahead) {
                 try launchPrepXA8Pf(k, stream, l, x_off, p_off, xq.gate, xq.gate_sc, xq.up, xq.up_sc, take, top_k, pick_stride, x_stride, in_f32);
