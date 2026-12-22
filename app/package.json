@@ -187,7 +187,7 @@
     "imapflow": "^1.7.8",
     "katex": "0.19.0",
     "kokoro-js": "1.2.1",
-    "nodemailer": "^10.1.0",
+    "nodemailer": "^10.1.4",
     "phonemizer": "file:mobile/vendor/tensorfold-kokoro-phonemizer",
     "qrcode": "^1.5.4",
     "react": "^18.3.1",
@@ -196,7 +196,7 @@
     "remark-gfm": "^4.0.0",
     "sprintf-js": "file:mobile/vendor/sprintf-js",
     "ssh2": "^1.17.0",
-    "undici": "7.30.0",
+    "undici": "7.30.5",
     "zustand": "^5.0.2"
   },
   "devDependencies": {
@@ -209,21 +209,55 @@
     "@types/react-dom": "^18.3.5",
     "@types/ssh2": "^1.15.5",
     "@vitejs/plugin-react": "^4.3.4",
-    "electron": "^42.11.12",
+    "electron": "^42.11.16",
     "electron-builder": "^26.15.3",
     "jiti": "^2.7.0",
     "tailwindcss": "^4.0.0",
     "typescript": "^5.7.2",
-    "vite": "^6.0.5",
+    "vite": "^6.4.6",
     "vite-plugin-electron": "^0.29.0",
     "vite-plugin-electron-renderer": "^0.14.6"
   },
   "overrides": {
     "app-builder-lib": {
-      "@electron/get": "^5.0.0"
+      "@electron/get": "^5.0.0",
+      "minimatch": "^11.0.21",
+      "semver": "^7.8.6"
     },
     "sharp": "0.35.5",
     "sprintf-js": "$sprintf-js",
-    "phonemizer": "$phonemizer"
+    "phonemizer": "$phonemizer",
+    "cross-spawn": "^7.1.2",
+    "fast-uri": "^3.1.9",
+    "plist": "^5.2.2",
+    "ws": "^8.23.4",
+    "zod": "^4.6.7",
+    "tar": "^8.1.12",
+    "@electron/universal": {
+      "minimatch": "^11.0.21"
+    },
+    "@electron/get": {
+      "semver": "^6.3.2"
+    },
+    "node-gyp": {
+      "undici": "^6.29.2",
+      "semver": "^7.8.6"
+    },
+    "simple-update-notifier": {
+      "semver": "^7.8.6"
+    },
+    "semver": "^7.8.6",
+    "@babel/core": {
+      "semver": "^6.3.2"
+    },
+    "@babel/helper-compilation-targets": {
+      "semver": "^6.3.2"
+    },
+    "tiny-async-pool": {
+      "semver": "^5.7.2"
+    },
+    "glob": {
+      "minimatch": "^3.1.5"
+    }
   }
 }
