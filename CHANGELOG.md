@@ -4,8 +4,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
-- qwen4: catalog ModelOpt NVFP4 routed experts and read one exactly past the OS file cache, the host half of a bounded expert cache (#11339). Thanks to @ThinkOffApp.
-
 - metal: organize 47 loose root .metal files into family subdirectories (#10911). Thanks to @lxman.
 
 - TensorFold Web: remove Myelin and Hive UI, routes, and settings while preserving relay and `extra_args` security boundaries.
@@ -65,6 +63,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Security: harden cluster TCP loopback auth and per-peer accept handling, Engram manifest no-follow path checks, pull size/piece/HTTPS-downgrade/range/digest guards, keyed /health redaction, JSON digit and GIF/BMP/TIFF pixel limits, MCP teardown thread joins, router capability model rewrites, and Kimi/drafter bounds (#11193)
 
 - Myelin UI: fix served-model graph inspection payload, prevent Hive-off/missing-field crashes, expose Hive config and daemon telemetry controls, and align chip/backend labels (69/69 UI tests).
+
+- qwen4: catalog ModelOpt NVFP4 routed experts and read one exactly past the OS file cache, the host half of a bounded expert cache (#11339). Thanks to @ThinkOffApp.
 
 - Myelin Hive worker: persist and re-verify Ed25519 signed vote envelopes on read, reject forged/tampered/revoked consensus and canonical edge cases, and document the canonical protocol for native Zig clients (30/30 Node tests).
 
