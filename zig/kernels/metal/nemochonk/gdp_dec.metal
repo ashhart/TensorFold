@@ -186,6 +186,7 @@
         for (uint j = 0; j < 4; ++j) st[j] = fma(float4(up[j]), km, st[j]);
       }
     }
+    threadgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup); // replay reads before the log writes
     if (!commit) {
       for (uint c = 0; c < nch; ++c) {
         conv_head[0u * HEAD_CH + ch_lc[c]] = bfloat(win[c][0]);

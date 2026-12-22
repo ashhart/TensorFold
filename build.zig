@@ -396,6 +396,7 @@ pub fn build(b: *std.Build) void {
     }
     const tp_options = @import("zig/build/options.zig").tp(b);
     const metal_lib = b.option([]const u8, "metal-lib", "Library (.a or .so) exporting the ObjC/Metal C ABI for Linux arm64 Metal builds");
+    test_step.dependOn(metal_build.determinismStep(b, optimize));
     switch (target.result.os.tag) {
         .macos => metalTargets(b, target, optimize, draft_ids, build_options, test_step, null),
         .linux => if (metal_lib != null) metalTargets(b, target, optimize, draft_ids, build_options, test_step, metal_lib) else cuda_build.targets(b, target, optimize, draft_ids, build_options, cuda_options),

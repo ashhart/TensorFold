@@ -35,6 +35,23 @@ pub fn hasMetalCompiler(b: *std.Build) bool {
     return false;
 }
 
+/// The NemoChonk Metal determinism run (no SDK, no device): the kernels and dispatch helpers, checked as source.
+pub fn determinismRun(b: *std.Build, optimize: std.builtin.OptimizeMode) *std.Build.Step.Run {
+    const root = b.createModule(.{ .root_source_file = b.path("zig/tests/metal_nemochonk_det.zig"), .target = b.graph.host, .optimize = if (b.user_input_options.contains("optimize")) optimize else .Debug });
+    const run = b.addRunArtifact(b.addTest(.{ .root_module = root }));
+    run.setCwd(b.path("."));
+    run.has_side_effects = true;
+    return run;
+}
+
+/// The named step, shared with `test` and `test-nemochonk`; it owns the run unless build.zig named it first.
+pub fn determinismStep(b: *std.Build, optimize: std.builtin.OptimizeMode) *std.Build.Step {
+    if (b.top_level_steps.get("test-nemochonk-metal-det-host")) |named| return &named.step;
+    const step = b.step("test-nemochonk-metal-det-host", "NemoChonk Metal determinism: replay/log order, DSA top-k order, every head");
+    step.dependOn(&determinismRun(b, optimize).step);
+    return step;
+}
+
 pub fn mlxFlags(b: *std.Build, metal_std: []const u8) [3][]const u8 {
     return .{ b.fmt("-std={s}", .{metal_std}), "-fmetal-math-mode=safe", "-fmetal-math-fp32-functions=fast" };
 }
@@ -146,9 +163,11 @@ pub fn metalTargets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: s
         const check_step = b.step("tf-nemochonk-check", "NemoChonk-95B live parity check and throughput benchmark");
         check_step.dependOn(&b.addInstallArtifact(check_exe, .{}).step);
         if (no_compiler) |fail| check_step.dependOn(fail);
+        const nc_det = determinismStep(b, optimize);
         const nc_test_step = b.step("test-nemochonk", "NemoChonk host unit tests");
         const nc_run = b.addRunArtifact(b.addTest(.{ .root_module = nc_mod }));
         nc_test_step.dependOn(&nc_run.step);
+        nc_test_step.dependOn(nc_det);
         test_step.dependOn(&nc_run.step);
     }
     const kimi_programs = [_]struct { name: []const u8, path: []const u8, about: []const u8 }{
