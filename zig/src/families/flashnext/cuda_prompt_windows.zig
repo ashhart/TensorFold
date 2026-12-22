@@ -129,6 +129,16 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 at += w.ids.len;
                 if (host) try cuda.memory.download(d, out + (at - 1) * vocab * 2, std.mem.sliceAsBytes(w.seq.logits)[0 .. vocab * 2]);
                 w.seq.fed += w.ids.len;
+                if (e.ngram.profile_io != null) {
+                    try e.reportPleReceipt(w.seq, "verify", w.seq.fed, false);
+                    const width = if (greedy_best != null) @as(usize, 4 * @sizeOf(f32)) else vocab * 2;
+                    const source = if (greedy_best) |best| best.ptr else out;
+                    const bytes = try e.gpa.alloc(u8, w.ids.len * width);
+                    defer e.gpa.free(bytes);
+                    const view: cuda.DeviceBuffer = .{ .d = d, .ptr = source + (at - w.ids.len) * width, .len = bytes.len };
+                    try view.download(0, bytes);
+                    e.reportPleLogits(if (greedy_best != null) "verify_best" else "verify", w.seq, w.seq.fed, bytes);
+                }
             }
         }
 

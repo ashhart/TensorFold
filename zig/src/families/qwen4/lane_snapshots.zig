@@ -54,12 +54,21 @@ pub fn Hooks(comptime A: type, comptime PC: type) type {
             // The cache publishes only completed states; failures leave the destination with this owner.
             try l.e.backend.drain();
             if (l.mtp) |m| try m.capture(m.ptr, stream, slot, snap);
+            if (comptime @hasField(@TypeOf(l.e.gpu), "ple_diagnostics")) if (l.e.gpu.ple_diagnostics) try snap.report("save");
             return snap;
         }
         fn restore(p: *anyopaque, owner: ?*anyopaque, saved: *anyopaque) !void {
             const l = self(p).adapter;
             const stream: *A.Stream = @ptrCast(@alignCast(owner orelse return error.Qwen4SnapshotOwner));
-            try l.restore(try l.find(stream), @ptrCast(@alignCast(saved)));
+            const lane = try l.find(stream);
+            const snap: *Snap = @ptrCast(@alignCast(saved));
+            try l.restore(lane, snap);
+            if (comptime @hasField(@TypeOf(l.e.gpu), "ple_diagnostics")) if (l.e.gpu.ple_diagnostics) {
+                try l.e.backend.drain();
+                try snap.report("restore");
+                try snap.reportRestored(&lane.slot.?.state, "restore");
+                if (lane.slot.?.has_logits) try l.e.reportLogits(lane.slot.?, "restore", lane.slot.?.state.pos);
+            };
         }
         fn charged(_: *anyopaque, saved: *anyopaque) u64 {
             const snap: *Snap = @ptrCast(@alignCast(saved));

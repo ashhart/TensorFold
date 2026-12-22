@@ -27,9 +27,10 @@ pub fn cuda(a: std.mem.Allocator) ![]u8 {
         .{ "int DIL) { flashnext_pdl::enter();", "int DIL) {" },
     }) |r| conv = try edit.once(mem, conv, r[0], r[1]);
     conv = try edit.once(mem, conv, "bf(CW[static_cast<long long>(e) * TAPS + t])", "CW[static_cast<long long>(e) * TAPS + t]");
+    const fused = try edit.function(@embedFile("../../../kernels/cuda/qwen4_ple.cu"), "qwen4_ple_conv_fused(");
     const sigmoid = try edit.once(mem, try edit.function(original, "__device__ __forceinline__ float bsig("), "return rbf(tf_sigmoid(x));", "const float e = tf_exp(-fabsf(x)); return rbf(__fdiv_rn(x < 0 ? e : 1.0f, __fadd_rn(1.0f, e)));");
     const silu = try edit.once(mem, try edit.function(original, "__device__ __forceinline__ float bsilu("), "return rbf(tf_silu(x));", "const float e = tf_exp(-fabsf(x)); return rbf(__fdiv_rn(x < 0 ? __fmul_rn(x, e) : x, __fadd_rn(1.0f, e)));");
     const sum = "using tf_common::block_sum_serial;";
     if (std.mem.count(u8, original, sum) != 1) return error.HybridGeometrySourceChanged;
-    return std.mem.concat(a, u8, &.{ "#include <cuda_bf16.h>\n#include \"common/glue_math.cuh\"\nusing namespace tf_glue;\n", sigmoid, "\n", silu, "\n", sum, "\n", gate, "\n", conv, "\n" });
+    return std.mem.concat(a, u8, &.{ "#include <cuda_bf16.h>\n#include \"common/glue_math.cuh\"\nusing namespace tf_glue;\n", sigmoid, "\n", silu, "\n", sum, "\n", gate, "\n", conv, "\n\n", fused, "\n" });
 }
