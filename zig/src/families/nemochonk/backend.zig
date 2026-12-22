@@ -1,5 +1,6 @@
 //! NemoChonk resident Metal backend implementing `lanes.backend.Backend` with concurrent Metal 4 compute encoding
 const std = @import("std");
+const builtin = @import("builtin");
 const mtl = @import("metal");
 const lanes = @import("lanes");
 const be = lanes.backend;
@@ -12,14 +13,24 @@ const Kernels = @import("kernels.zig").Kernels;
 const kernels = @import("kernels.zig");
 const prefill_mod = @import("backend_prefill.zig");
 const tree_mod = @import("backend_tree.zig");
+const costs = @import("backend_costs.zig");
 const taps_mod = @import("taps.zig");
 const backend_taps = @import("backend_taps.zig");
 const vision = @import("vision.zig");
 const draw32 = @import("draw32.zig");
 
-pub const gpu_rows: usize = 2048;
-pub fn prefillRows(_: *const @import("config.zig").Config) u32 {
-    return @intCast(gpu_rows);
+pub const gpu_rows: usize = 6144;
+pub fn prefillRows(c: *const @import("config.zig").Config) u32 {
+    if (comptime builtin.os.tag == .macos) {
+        if (c.hidden >= 4096) {
+            var ram: u64 = 0;
+            var rlen: usize = @sizeOf(u64);
+            if (std.c.sysctlbyname("hw.memsize", &ram, &rlen, null, 0) == 0 and ram >= 384 * 1024 * 1024 * 1024) {
+                return 6144;
+            }
+        }
+    }
+    return 2048;
 }
 pub const window: u32 = 16;
 
@@ -236,40 +247,6 @@ pub const Metal = struct {
         m.a.destroy(m);
     }
 
-    // Calibrated exact BF16 + native MXFP4 verify costs (ms) for concurrent Mixer||MoE + speculative tree verify.
-    const mtp_window_costs = [_]lanes.config.Cost{
-        .{ .width = 1, .ms = 9.28 },
-        .{ .width = 2, .ms = 10.45 },
-        .{ .width = 3, .ms = 11.13 },
-        .{ .width = 4, .ms = 11.80 },
-        .{ .width = 5, .ms = 12.25 },
-        .{ .width = 6, .ms = 12.71 },
-        .{ .width = 8, .ms = 13.61 },
-        .{ .width = 12, .ms = 16.34 },
-        .{ .width = 16, .ms = 18.69 },
-    };
-    const flash_window_costs = [_]lanes.config.Cost{
-        .{ .width = 1, .ms = 29.70 },
-        .{ .width = 2, .ms = 33.55 },
-        .{ .width = 3, .ms = 36.40 },
-        .{ .width = 4, .ms = 39.00 },
-        .{ .width = 5, .ms = 41.20 },
-        .{ .width = 6, .ms = 43.30 },
-    };
-    const flash_lane_costs = [_]lanes.config.Cost{
-        .{ .width = 1, .ms = 29.70 },
-        .{ .width = 2, .ms = 33.55 },
-        .{ .width = 3, .ms = 36.40 },
-        .{ .width = 4, .ms = 39.00 },
-        .{ .width = 5, .ms = 41.20 },
-        .{ .width = 6, .ms = 43.30 },
-        .{ .width = 8, .ms = 47.20 },
-        .{ .width = 12, .ms = 58.00 },
-        .{ .width = 16, .ms = 70.80 },
-    };
-    const mtp_lane_costs = mtp_window_costs;
-    const mtp_prior = [_]f64{ 0.72, 0.56, 0.42, 0.30, 0.22, 0.16 };
-
     pub fn sharedBatchRows(logits_rows_max: u32) u32 {
         return @min(logits_rows_max, @as(u32, @intCast(window)));
     }
@@ -283,7 +260,12 @@ pub const Metal = struct {
     }
 
     pub fn modelFacts(hidden: u32, streams: u32, logits_rows_max: u32, use_mtp: bool) lanes.Model {
+        return modelFactsEx(hidden, streams, logits_rows_max, use_mtp, false);
+    }
+
+    pub fn modelFactsEx(hidden: u32, streams: u32, logits_rows_max: u32, use_mtp: bool, has_exl3: bool) lanes.Model {
         const is_large = (hidden >= 4096);
+        const is_flash_exl3 = is_large and has_exl3;
         const batch_rows = sharedBatchRows(logits_rows_max);
         if (use_mtp) {
             return .{
@@ -303,10 +285,10 @@ pub const Metal = struct {
                 .head_trees = false,
                 .shared_trees = false,
                 .drafts = 15,
-                .mtp_step_ms = if (is_large) 1.05 else 0.58,
-                .window_costs = if (is_large) &flash_window_costs else &mtp_window_costs,
-                .lane_costs = if (is_large) &flash_lane_costs else &mtp_lane_costs,
-                .draft_prior = &mtp_prior,
+                .mtp_step_ms = if (is_flash_exl3) 1.28 else if (is_large) 1.05 else 0.58,
+                .window_costs = if (is_flash_exl3) &costs.flash_exl3_window_costs else if (is_large) &costs.flash_window_costs else &costs.mtp_window_costs,
+                .lane_costs = if (is_flash_exl3) &costs.flash_exl3_lane_costs else if (is_large) &costs.flash_lane_costs else &costs.mtp_lane_costs,
+                .draft_prior = &costs.mtp_prior,
             };
         }
         return .{
@@ -322,7 +304,7 @@ pub const Metal = struct {
     }
 
     pub fn facts(m: *const Metal) lanes.Model {
-        return modelFacts(m.graph.c.hidden, @intCast(m.slots.len), m.scratch.logits_rows_max, m.use_mtp);
+        return modelFactsEx(m.graph.c.hidden, @intCast(m.slots.len), m.scratch.logits_rows_max, m.use_mtp, m.graph.model.has_exl3);
     }
 
     const vtable: be.Backend.VTable = .{

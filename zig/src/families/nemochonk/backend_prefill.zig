@@ -28,8 +28,14 @@ pub fn step(ptr: *anyopaque, s: *lanes.Stream, max_rows: u32) !bool {
         s.keepInterruptedPrefill(pos);
         return error.Cancelled;
     }
+    if (s.yields()) {
+        s.keepInterruptedPrefill(pos);
+        return error.Yielded;
+    }
     if (pos == s.prompt_len) return true;
-    const chunk_cap = backend.prefillRows(&m.graph.c);
+    const base_cap = backend.prefillRows(&m.graph.c);
+    // Keep background warm-turn passes fine-grained (<=256 rows) so arriving foreground requests yield in <150ms.
+    const chunk_cap = if (s.yield_check != null) @min(base_cap, @as(u32, 256)) else base_cap;
     var end = @min(s.prompt_len, pos + @min(chunk_cap, if (max_rows == 0) chunk_cap else max_rows));
     for (s.chunks) |cut| if (cut > pos) {
         end = @min(end, cut);

@@ -22,6 +22,11 @@ test "nemochonk metal facts cap shared batch_rows to logits_rows_max and disable
     try t.expectEqual(@as(u32, backend.window), flash_mtp.batch_rows);
     try t.expect(!flash_mtp.shared_trees);
 
+    const flash_exl3_mtp = backend.Metal.modelFactsEx(5632, 1, 32, true, true);
+    try t.expectEqual(@as(f64, 1.28), flash_exl3_mtp.mtp_step_ms);
+    try t.expect(flash_exl3_mtp.window_costs[0].ms < flash_mtp.window_costs[0].ms);
+    try t.expect(flash_exl3_mtp.lane_costs[flash_exl3_mtp.lane_costs.len - 1].ms < flash_mtp.lane_costs[flash_mtp.lane_costs.len - 1].ms);
+
     const plain = backend.Metal.modelFacts(3072, 8, 32, false);
     try t.expectEqual(@as(u32, backend.window), plain.batch_rows);
     try t.expect(!plain.shared_trees);
