@@ -156,6 +156,7 @@
     "TF_QWEN35_CHUNK",
     "TF_QWEN35_CHUNK_SOLO",
     "TF_QWEN35_CUDA_ANCHOR",
+    "TF_QWEN35_CUDA_FORK_PREFILL",
     "TF_QWEN35_CUDA_INLINE",
     "TF_QWEN35_CUDA_NVFP4_PREFILL_V2",
     "TF_QWEN35_CUDA_TAIL",
@@ -2569,6 +2570,23 @@
           "TF_QWEN35_CUDA_TAIL": "1"
         }
       },
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_QWEN35_CUDA_FORK_PREFILL",
+      "kind": "environment",
+      "backends": [
+        "cuda"
+      ],
+      "default": "0",
+      "host": "host strict flag plus lane_fork natural-grid in-flight checkpoint discovery on dense Qwen CUDA",
+      "selector": "zig/src/native/cuda.zig:410",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ],
       "family": "qwen35"
     },
     {
