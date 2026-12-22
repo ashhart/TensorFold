@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- perf(draft_tree_budget): index candidates by id instead of rescanning the slice (#10871). Thanks to @joshuaswarren.
+
 - qwen_vision(cuda): TensorCore FlashAttention-2 kernel for head_dim=64 (tf_qv_attention64_tc) (#9673). Thanks to @sauerlandtreffi.
 
 - server: chat/completions' whole reply withholds a cut call whose arguments do not parse (#8507). Thanks to @laidick.
