@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- nemochonk(cuda): adaptive top-k routed fold behind TF_NEMOCHONK_ADAPTIVE_TOPK (#10663). Thanks to @joshuaswarren.
+
 - Prompt cache: make lossless KV compression (`TF_KV_COMPRESS_LOSSLESS`) opt-in by default across RAM and disk stores (keeping `=1` opt-in, explicit disk opt-out precedence, and bit-exact reads of previously compressed blocks).
 
 - contract: NemoChonk Metal DSA decode registers the direct, attend and merge kernels with the five gates (#11102). Thanks to @jishnuvenugopal.
