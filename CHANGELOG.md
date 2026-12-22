@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- core(utq): verify utq.v1 safetensors on CPU (#11331). Thanks to @swbiggart.
+
 - Core architecture: remove all Myelin and Hive source code from core `TensorFold` into the opt-in Pure-Zig `ashhart/tf-myelin` `v0.1.0` lazy package (`-Dmyelin=false` default with zero fetch; opt in via `-Dmyelin=true`) (#11390).
 
 - **mlx_tf NaN router index safety (#11372):** ensure an all-NaN router row resolves to valid in-range expert indices instead of `4294967295` (fixes #11371). Thanks to @joshuaswarren.
