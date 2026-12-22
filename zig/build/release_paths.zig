@@ -93,6 +93,15 @@ fn exemptSpan(ranges: []const [2]usize, start: usize, end: usize) bool {
     }
     return false;
 }
+fn exemptRangeLessThan(_: void, lhs: [2]usize, rhs: [2]usize) bool {
+    if (lhs[0] != rhs[0]) return lhs[0] < rhs[0];
+    return lhs[1] < rhs[1];
+}
+fn sortExemptRanges(list: *std.ArrayList([2]usize)) void {
+    if (list.items.len == 0) return;
+    // Keep each exempt span distinct: merging adjacent ranges would let a candidate cross a section boundary.
+    std.mem.sort([2]usize, list.items, {}, exemptRangeLessThan);
+}
 // Preserve whole-stream context; exempt a heuristic only when its entire raw byte span fits one range.
 fn pathLeak(bytes: []const u8, ranges: []const [2]usize, offset: usize, stride: usize) bool {
     for (0..bytes.len) |i| {
@@ -239,30 +248,129 @@ fn inspectContainer(a: std.mem.Allocator, bytes: []const u8, root: []const u8) !
         if (try rawLeak(a, image.elf, root)) return error.PrivateBuildPath;
     }
 }
-/// A thin Mach-O's code signature (LC_CODE_SIGNATURE) holds the linker's hashes, which can spell a path by chance.
-fn signature(bytes: []const u8) ?[2]usize {
-    if (bytes.len < 32 or read(u32, bytes, 0) != 0xfeedfacf) return null;
-    const count: usize = read(u32, bytes, 16);
-    var at: usize = 32;
-    for (0..count) |_| {
-        if (at + 8 > bytes.len) return null;
-        const size: usize = read(u32, bytes, at + 4);
-        if (size < 8) return null;
-        if (read(u32, bytes, at) == 0x1d) {
-            if (at + 16 > bytes.len) return null;
-            const off: usize = read(u32, bytes, at + 8);
-            const len: usize = read(u32, bytes, at + 12);
-            return if (off <= bytes.len and len <= bytes.len - off) .{ off, off + len } else null;
+const MachOSection = struct { start: usize, end: usize, exempt: bool };
+const MachOSegment = struct { start: usize, end: usize };
+fn machoSectionLessThan(_: void, lhs: MachOSection, rhs: MachOSection) bool {
+    if (lhs.start != rhs.start) return lhs.start < rhs.start;
+    return lhs.end < rhs.end;
+}
+fn machoSegmentLessThan(_: void, lhs: MachOSegment, rhs: MachOSegment) bool {
+    if (lhs.start != rhs.start) return lhs.start < rhs.start;
+    return lhs.end < rhs.end;
+}
+fn machoZerofill(flags: u32) bool {
+    const kind = flags & 0xff;
+    return kind == 0x1 or kind == 0xc or kind == 0x12;
+}
+/// Unknown protection bits, or an initial protection outside the maximum, make the whole image untrustworthy.
+fn machoProtections(maxprot: u32, initprot: u32) bool {
+    return maxprot <= 7 and initprot <= 7 and initprot & maxprot == initprot;
+}
+/// Only S_REGULAR sections with S_ATTR_PURE_INSTRUCTIONS in a non-writable executable segment are code.
+fn machoCode(flags: u32, writable: bool, executable: bool) bool {
+    return flags & 0xff == 0x0 and flags & 0x8000_0000 != 0 and !writable and executable;
+}
+/// Thin Mach-O signatures and pure-instruction sections can spell heuristic paths; malformed metadata never exempts.
+fn inspectMachO(a: std.mem.Allocator, bytes: []const u8, exempt: *std.ArrayList([2]usize)) !void {
+    if (bytes.len < 32 or read(u32, bytes, 0) != 0xfeedfacf) return;
+    var sections: std.ArrayList(MachOSection) = .empty;
+    defer sections.deinit(a);
+    var segments: std.ArrayList(MachOSegment) = .empty;
+    defer segments.deinit(a);
+    var signature: ?[2]usize = null;
+    const valid = blk: {
+        if (read(u32, bytes, 4) == 0 or read(u32, bytes, 12) == 0) break :blk false;
+        const ncmds: usize = read(u32, bytes, 16);
+        const sizeofcmds: usize = read(u32, bytes, 20);
+        const cmds_end = std.math.add(usize, 32, sizeofcmds) catch break :blk false;
+        if (cmds_end > bytes.len) break :blk false;
+        var at: usize = 32;
+        for (0..ncmds) |_| {
+            if (cmds_end - at < 8) break :blk false;
+            const cmd = read(u32, bytes, at);
+            const size: usize = read(u32, bytes, at + 4);
+            // 64-bit load commands are eight-byte aligned, so unaligned sizes desynchronize the table.
+            if (size < 8 or size % 8 != 0) break :blk false;
+            const cmd_end = std.math.add(usize, at, size) catch break :blk false;
+            if (cmd_end > cmds_end) break :blk false;
+            switch (cmd) {
+                0x19 => { // LC_SEGMENT_64
+                    if (size < 72) break :blk false;
+                    const nsects: usize = read(u32, bytes, at + 64);
+                    const segments_len = std.math.add(usize, 72, std.math.mul(usize, nsects, 80) catch break :blk false) catch break :blk false;
+                    if (segments_len != size) break :blk false;
+                    const maxprot = read(u32, bytes, at + 56);
+                    const initprot = read(u32, bytes, at + 60);
+                    if (!machoProtections(maxprot, initprot)) break :blk false;
+                    const seg_off = std.math.cast(usize, read(u64, bytes, at + 40)) orelse break :blk false;
+                    const seg_len = std.math.cast(usize, read(u64, bytes, at + 48)) orelse break :blk false;
+                    const seg_end = std.math.add(usize, seg_off, seg_len) catch break :blk false;
+                    if (seg_end > bytes.len) break :blk false;
+                    // File-backed segment ranges must stay disjoint, whatever their section count claims.
+                    if (seg_len > 0) try segments.append(a, .{ .start = seg_off, .end = seg_end });
+                    const writable = (initprot & 2) != 0 or (maxprot & 2) != 0;
+                    const executable = (initprot & 4) != 0;
+                    for (0..nsects) |section_i| {
+                        const sh = at + 72 + section_i * 80;
+                        const flags: u32 = read(u32, bytes, sh + 64);
+                        if (machoZerofill(flags)) continue;
+                        const section_len = std.math.cast(usize, read(u64, bytes, sh + 40)) orelse break :blk false;
+                        if (section_len == 0) continue;
+                        const section_off = std.math.cast(usize, read(u32, bytes, sh + 48)) orelse break :blk false;
+                        const section_end = std.math.add(usize, section_off, section_len) catch break :blk false;
+                        if (section_end > bytes.len or section_off < cmds_end or section_off < seg_off or section_end > seg_end) break :blk false;
+                        try sections.append(a, .{
+                            .start = section_off,
+                            .end = section_end,
+                            .exempt = machoCode(flags, writable, executable),
+                        });
+                    }
+                },
+                0x1d => { // LC_CODE_SIGNATURE
+                    if (size != 16 or signature != null) break :blk false;
+                    const dataoff = std.math.cast(usize, read(u32, bytes, at + 8)) orelse break :blk false;
+                    const datasize = std.math.cast(usize, read(u32, bytes, at + 12)) orelse break :blk false;
+                    const sig_end = std.math.add(usize, dataoff, datasize) catch break :blk false;
+                    if (sig_end > bytes.len) break :blk false;
+                    signature = .{ dataoff, sig_end };
+                },
+                else => {},
+            }
+            at = cmd_end;
         }
-        at += size;
+        if (at != cmds_end) break :blk false;
+        std.mem.sort(MachOSegment, segments.items, {}, machoSegmentLessThan);
+        for (segments.items, 0..) |segment, i| {
+            if (i > 0 and segments.items[i - 1].end > segment.start) break :blk false;
+        }
+        std.mem.sort(MachOSection, sections.items, {}, machoSectionLessThan);
+        for (sections.items, 0..) |section, i| {
+            if (i > 0 and sections.items[i - 1].end > section.start) break :blk false;
+        }
+        if (signature) |sig| {
+            if (sig[1] > sig[0]) {
+                if (sig[0] < cmds_end) break :blk false;
+                for (sections.items) |section| {
+                    if (sig[0] < section.end and section.start < sig[1]) break :blk false;
+                }
+            }
+        }
+        break :blk true;
+    };
+    if (!valid) return;
+    for (sections.items) |section| {
+        if (section.exempt) try exempt.append(a, .{ section.start, section.end });
     }
-    return null;
+    if (signature) |sig| {
+        if (sig[1] > sig[0]) try exempt.append(a, sig);
+    }
 }
 pub fn check(a: std.mem.Allocator, bytes: []const u8, root: []const u8) !void {
     var exempt_ranges: std.ArrayList([2]usize) = .empty;
     defer exempt_ranges.deinit(a);
     try inspectElf(a, bytes, &exempt_ranges);
-    if (signature(bytes)) |s| try exempt_ranges.append(a, s);
+    try inspectMachO(a, bytes, &exempt_ranges);
+    sortExemptRanges(&exempt_ranges);
     if (try rootLeak(a, bytes, root) or try scanLeak(a, bytes, exempt_ranges.items)) return error.PrivateBuildPath;
     var at: usize = 0;
     while (std.mem.indexOfPos(u8, bytes, at, magic)) |start| {
