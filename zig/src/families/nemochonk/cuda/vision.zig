@@ -116,7 +116,7 @@ pub const VisionRuntime = struct {
     encoded: []bool,
 
     pub fn init(a: std.mem.Allocator, d: *const Driver, streams: u32, hidden: u32, image_tokens: u32) !VisionRuntime {
-        if (streams == 0 or streams > 8 or hidden == 0 or (hidden % 8) != 0 or image_tokens == 0) {
+        if (streams == 0 or streams > 8 or hidden == 0 or (hidden % 8) != 0 or hidden > geom.vis_max_decoder_hidden or image_tokens == 0) {
             return error.UnsupportedNemochonkVisionGeometry;
         }
         const row_bytes = std.math.mul(usize, hidden, 2) catch return error.UnsupportedNemochonkVisionGeometry;

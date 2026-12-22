@@ -4,6 +4,7 @@ const cuda = @import("cuda");
 const core = @import("core");
 const check = @import("check.zig");
 const elem = @import("contract_nemochonk_vision_elem.zig");
+const norm = @import("contract_nemochonk_vision_norm.zig");
 const attn = @import("contract_nemochonk_vision_attn.zig");
 const limits = @import("contract_limits.zig");
 const shard = @import("contract_shard.zig");
@@ -18,8 +19,10 @@ pub const Set = struct {
     gpa: std.mem.Allocator,
     module: cuda.Module,
     elems: [elem.descs.len]elem.Case = undefined,
+    norms: [norm.descs.len]norm.Case = undefined,
     attns: [attn.descs.len]attn.Case = undefined,
     n_elems: usize = 0,
+    n_norms: usize = 0,
     n_attns: usize = 0,
 
     pub fn init(gpu: check.Gpu, s: cuda.Stream, controls: cuda.Module, a: std.mem.Allocator, list: *std.ArrayList(g.Kernel)) !*Set {
@@ -39,6 +42,11 @@ pub const Set = struct {
             set.n_elems += 1;
             try list.append(a, item.kernel());
         }
+        for (norm.descs, &set.norms) |d, *item| {
+            item.* = try norm.Case.init(gpu, s, module, controls, d);
+            set.n_norms += 1;
+            try list.append(a, item.kernel());
+        }
         for (attn.descs, &set.attns) |d, *item| {
             item.* = try attn.Case.init(gpu, s, module, controls, d);
             set.n_attns += 1;
@@ -49,6 +57,7 @@ pub const Set = struct {
 
     fn freeCases(set: *Set) void {
         for (set.attns[0..set.n_attns]) |*item| item.deinit();
+        for (set.norms[0..set.n_norms]) |*item| item.deinit();
         for (set.elems[0..set.n_elems]) |*item| item.deinit();
     }
 

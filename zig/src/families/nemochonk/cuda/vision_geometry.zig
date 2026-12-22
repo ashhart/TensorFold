@@ -7,6 +7,8 @@ const VisionConfig = config.VisionConfig;
 
 pub const vis_head_dim: u32 = 128; // nc_vis_rope2d_pack and nc_vis_attn hardcode head_dim = 128
 pub const vis_max_norm_dim: u32 = 8192; // nc_vis_rmsnorm / nc_vis_add_rmsnorm float4 buf[8] * 256 * 4
+pub const vis_max_inter_dim: u32 = 8192; // max contract-qualified SwiGLU intermediate width
+pub const vis_max_decoder_hidden: u32 = 8192; // max contract-qualified decoder width (Nano 3072, Flash 5632, <= 8192)
 pub const vis_patch: u32 = 14;
 pub const vis_merge: u32 = 2;
 pub const vis_step: u32 = vis_patch * vis_merge;
@@ -56,7 +58,7 @@ pub fn validateTower(vc: *const VisionConfig, decoder_hidden: u32) !void {
         return error.UnsupportedNemochonkVisionGeometry;
     }
     _ = std.math.mul(u32, vc.hidden, 4) catch return error.UnsupportedNemochonkVisionGeometry;
-    if (vc.intermediate == 0 or (vc.intermediate % 8) != 0) {
+    if (vc.intermediate == 0 or (vc.intermediate % 8) != 0 or vc.intermediate > vis_max_inter_dim) {
         return error.UnsupportedNemochonkVisionGeometry;
     }
     _ = std.math.mul(u32, vc.intermediate, 2) catch return error.UnsupportedNemochonkVisionGeometry;
@@ -70,7 +72,7 @@ pub fn validateTower(vc: *const VisionConfig, decoder_hidden: u32) !void {
     if (!std.math.isFinite(vc.rope_theta) or vc.rope_theta <= 0.0) {
         return error.UnsupportedNemochonkVisionGeometry;
     }
-    if (decoder_hidden == 0 or (decoder_hidden % 8) != 0) {
+    if (decoder_hidden == 0 or (decoder_hidden % 8) != 0 or decoder_hidden > vis_max_decoder_hidden) {
         return error.UnsupportedNemochonkVisionGeometry;
     }
 }
@@ -137,11 +139,13 @@ test "vision geometry accepts default Pixtral Nano and Flash configs" {
     try t.expect(l.total > 0 and l.total % 256 == 0);
     c.hidden = 5632;
     try validateGeometry(&c, &vc);
-    // Max legal RMSNorm dimension (8192 = 64 * 128) is accepted.
+    // Max contract-qualified widths (hidden=8192, intermediate=8192, decoder_hidden=8192) are accepted.
     var max_vc = vc;
     max_vc.heads = 64;
     max_vc.hidden = 8192;
     max_vc.head_dim = 128;
+    max_vc.intermediate = vis_max_inter_dim;
+    c.hidden = vis_max_decoder_hidden;
     try validateGeometry(&c, &max_vc);
 }
 
@@ -182,13 +186,13 @@ test "vision geometry refuses RMSNorm buffer overflow, patch/merge mismatch, and
         vc.merge = merge;
         try t.expectError(error.UnsupportedNemochonkVisionGeometry, validateGeometry(&c, &vc));
     }
-    // Vector divisibility for intermediate (SwiGLU / dense K) and decoder hidden (scatter / GELU / dense).
-    for ([_]u32{ 0, 6142, 6148 }) |vi| {
+    // Vector divisibility and upper bounds for intermediate (SwiGLU) and decoder hidden (scatter / GELU).
+    for ([_]u32{ 0, 6142, 6148, vis_max_inter_dim + 8 }) |vi| {
         var vc = VisionConfig{};
         vc.intermediate = vi;
         try t.expectError(error.UnsupportedNemochonkVisionGeometry, validateGeometry(&c, &vc));
     }
-    for ([_]u32{ 0, 3074, 3076 }) |dh| {
+    for ([_]u32{ 0, 3074, 3076, vis_max_decoder_hidden + 8 }) |dh| {
         var bad_c = c;
         bad_c.hidden = dh;
         const vc = VisionConfig{};
