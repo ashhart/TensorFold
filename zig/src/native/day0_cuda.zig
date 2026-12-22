@@ -390,6 +390,7 @@ fn openInternal(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, why: *[]c
     h.caches = .empty;
     h.tokens = @splat(0);
     h.next_tok = 0;
+    h.install_tx = .{};
     h.clock = .{ .io = io };
     h.continuous = tuning_on;
     h.baseline_only = !tuning_on;
