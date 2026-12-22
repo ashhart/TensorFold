@@ -19,7 +19,21 @@ pub const Format = struct {
     exact_nonfinite: bool = false,
     /// Scatter and GLU gathers read this batch's active-to-global expert map.
     mapped_experts: bool = false,
+    /// 6-bit codes as bf16(128 + q); null reads TF_AFFINE_6BIT_SHIFTED (off unless 1). Other widths ignore it.
+    shift6: ?bool = null,
 };
+
+pub const shift6_name = "TF_AFFINE_6BIT_SHIFTED";
+
+/// The flag as every compile reads it: unset, blank and 0 are off, 1 is on, any other text is refused.
+pub fn shift6Setting(raw: ?[]const u8) !bool {
+    return @import("sys").environment.value(bool, shift6_name, raw, false);
+}
+
+/// The define a 6-bit source takes when the shifted unpack is on; off and every other width compile the old text.
+pub fn shift6Define(bits: u8, on: bool) []const u8 {
+    return if (bits == 6 and on) "#define TF_SHIFT6 1\n" else "";
+}
 
 /// The kernel source for `f` (nax.h inlined for this GPU).
 pub fn source(device: mtl.Device, a: std.mem.Allocator, f: Format) ![]u8 {
@@ -38,8 +52,9 @@ pub fn source(device: mtl.Device, a: std.mem.Allocator, f: Format) ![]u8 {
     const map = if (f.mapped_experts) "#define TF_AM_MAPPED_EXPERTS 1\n" else "";
     const nonfinite = if (f.exact_nonfinite) "#define TF_AM_EXACT_NONFINITE 1\n" else "";
     const out = if (f.out_f32) "float" else "bfloat";
-    const head = "#define TF_BITS {d}\n#define TF_GROUP {d}\n#define TF_OUT_T {s}\n{s}{s}{s}{s}{s}";
-    return std.fmt.allocPrint(a, head, .{ f.bits, f.group, out, glu, map, m3, nonfinite, body });
+    const shift = shift6Define(f.bits, f.bits == 6 and (f.shift6 orelse try shift6Setting((@import("sys").environment.Process{}).get(shift6_name))));
+    const head = "#define TF_BITS {d}\n#define TF_GROUP {d}\n#define TF_OUT_T {s}\n{s}{s}{s}{s}{s}{s}";
+    return std.fmt.allocPrint(a, head, .{ f.bits, f.group, out, glu, map, m3, nonfinite, shift, body });
 }
 
 /// Entry points: row sums, dense matmul, tiled and scattering gathers, ordered expert gate/up into SwiGLU.
