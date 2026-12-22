@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Myelin Hive (pure Zig): add native bounded HTTP/HTTPS registry sync client matching `hive-server/worker.js` with pre-connect DNS/SSRF validation, redirect refusal, 512 KiB response cap, and fail-closed Ed25519 verification (zero Python).
+
 - Myelin Hive (pure Zig): add native Ed25519 signed PCKG and vote-envelope canonicalization, quorum re-verification store, and atomic `0o600` persistence matching `hive-server/worker.js` byte-for-byte (zero Python).
 
 - Myelin Hive (pure Zig): add native Hive config persistence, SSRF registry URL guard, sliding 60s thermal budget governor, and idle-time sync/verify/publish daemon controller (zero Python).
