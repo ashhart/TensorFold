@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Load Flash Next CUDA block-FP8 mixer and shared-expert projections onto the fp8g lane (BadAd84) (#10852)
+
 - **Vulkan (`vulkan_tf`)**: remove fixed-size stack word staging buffers from variable-length SPIR-V instruction emission (`decorate`, `memberDecorate`, `extInst`, `compositeConstruct`, `constComposite`).
 
 - Scheduler: add deterministic 11-hit + 1-cold-fallback interleaved decode regression test (`Fixes #11060`, thanks jschmied).
