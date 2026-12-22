@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Core/Tests: retry `Credits.obtain` demand-lock acquisition within the wait window and harden `cache_elastic_host_test` against scheduler-contention flakes.
+
 - exl3: reject non-vector scales, packed signs, and bias shapes during checkpoint inspection (#11169). Thanks to @joshuaswarren.
 
 - Picture decode: move decoded RGB buffers directly into Rgb on identity pixel maps via finishOwned (#10965).
