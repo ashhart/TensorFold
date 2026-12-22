@@ -60,6 +60,7 @@ test "request starts: only explicit 1 keeps message starts on the shared store; 
         try t.expectEqual(@as(usize, 32), try prefix.sharing());
         try t.expect(!native.requestStartsOn());
         try t.expectEqual(@as(u8, 0), prefix.startsKept());
+        try t.expect(!prefix.fewSnapshots(32, 8) and prefix.fewSnapshots(31, 8)); // main's 4 a stream
         try t.expectEqual(@as(u8, 0), prefix.rules(256).message_starts); // main's rules, field for field
         try t.expectEqual(std.mem.asBytes(&radix.Rules{ .page = 256, .min_gap = 256, .min_prompt = 0, .tail = true }).*, std.mem.asBytes(&prefix.rules(256)).*);
         try prefix.checkPages(200); // main never refused a page size with share alone
@@ -71,6 +72,7 @@ test "request starts: only explicit 1 keeps message starts on the shared store; 
         try t.expectEqual(try std.fmt.parseInt(usize, v, 10), try prefix.sharing());
     }
     try t.expectEqual(@as(u8, 4), prefix.rules(256).message_starts);
+    try t.expect(prefix.fewSnapshots(32, 8) and prefix.fewSnapshots(63, 8) and !prefix.fewSnapshots(64, 8)); // 8 a stream
     for ([_]usize{ 64, 128, 256, 512 }) |n| try prefix.checkPages(n);
     for ([_]usize{ 1, 63, 65, 100, 200, 255 }) |n| try t.expectError(error.QwenStartsOffGdnChunk, prefix.checkPages(n));
     try t.expectError(error.QwenShareNeedsPages, prefix.checkPages(0));
