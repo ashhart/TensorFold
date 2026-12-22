@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- exl3(metal): bucket routed experts only for mul1 (#11305). Thanks to @spavlenko.
+
 - perf(hip): interleave DeltaNet prompt panels across LDS banks (#7883). Thanks to @AbrahamCete.
 
 - core(utq): verify utq.v1 safetensors on CPU (#11331). Thanks to @swbiggart.
