@@ -147,6 +147,7 @@ pub fn Backend(comptime Dev: type, comptime Loaded: type) type {
                 return 0;
             }
             b.p.pool.restore(k.snap, slot) catch {
+                b.p.pool.reset(slot) catch {};
                 s.reuse_failed = true;
                 return 0;
             };
