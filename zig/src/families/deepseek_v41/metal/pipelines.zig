@@ -51,6 +51,17 @@ pub fn check(c: *const Config) !void {
     try exl3.check(c);
 }
 
+/// CSA2 NAX attention scope split between prompt prefill and ordinary/segmented decode.
+pub const NaxScope = struct { prefill: bool, decode: bool };
+
+/// Explicit TF_DSV41_CSA2_NAX beats both flags; unset turbo enables prefill only, nax_turbo keeps both.
+pub fn resolveNaxScope(csa2_nax_override: ?bool, nax_turbo: bool, prefill_tensorops: Mode, available: bool) NaxScope {
+    if (!available) return .{ .prefill = false, .decode = false };
+    if (csa2_nax_override) |explicit| return .{ .prefill = explicit, .decode = explicit };
+    if (nax_turbo) return .{ .prefill = true, .decode = true };
+    return .{ .prefill = prefill_tensorops == .turbo, .decode = false };
+}
+
 pub const Pipelines = struct {
     fp8: fp8.Pipelines,
     /// the decode rows' FP8 projections at 2-16 rows
@@ -99,7 +110,7 @@ pub const Pipelines = struct {
         exl3_moe128: ?bool = null,
         /// Split-K Compensated TwoSum slices; 0 keeps tf_exl3_matmul_row (the server passes TF_EXL3_ROW_SPLIT_K).
         split_k: u32 = 0,
-        /// TF_EXL3_PREFILL_TENSOROPS: off, twosum, or turbo; turbo also enables Metal 4 NAX attention and matvecs.
+        /// TF_EXL3_PREFILL_TENSOROPS: off, twosum, or turbo; turbo enables NAX prefill attention and matvecs only.
         prefill_tensorops: Mode = .off,
         /// TF_DSV41_EXL3_REGLEAN: the register-lean exact EXL3 slot kernels on Apple10+ GPUs.
         exl3_reglean: bool = false,
@@ -126,8 +137,9 @@ pub const Pipelines = struct {
         p.attn = if (c.mtp_layers > 0) try attn.Pipelines.loadWithDspark(device) else try attn.Pipelines.load(device);
         errdefer p.attn.deinit();
         if (try @import("sys").environment.read(bool, "TF_DSV41_CSA2_SGMM", false)) try p.attn.enableSgmm(device);
-        const nax_override = try @import("sys").environment.read(bool, "TF_DSV41_CSA2_NAX", nax_turbo and attn.nax.available(device));
-        if (nax_override or opts.prefill_tensorops == .turbo) try p.attn.enableNax(device);
+        const nax_override = try @import("sys").environment.read(?bool, "TF_DSV41_CSA2_NAX", null);
+        const nax_scope = resolveNaxScope(nax_override, nax_turbo, opts.prefill_tensorops, attn.nax.available(device));
+        if (nax_scope.prefill or nax_scope.decode) try p.attn.enableNaxWith(device, nax_scope.decode);
         p.index = if (nax_turbo) try index.Pipelines.loadTurbo(device) else try index.Pipelines.load(device);
         errdefer p.index.deinit();
         p.experts = try experts.Pipelines.load(a, device);
@@ -248,6 +260,35 @@ fn one(device: mtl.Device, text: []const u8, name: []const u8) !mtl.Pipeline {
 /// The exact routing specialization compiled by routeAt.
 pub fn routeSource(a: std.mem.Allocator, e: u32, topk: u32) ![]u8 {
     return try std.fmt.allocPrint(a, "#define TF_DSV41_E {d}\n#define TF_DSV41_TOPK {d}\n{s}", .{ e, topk, sources.dsv41.route });
+}
+
+test "dsv41 pipelines: CSA2 NAX tri-state override and turbo decode isolation" {
+    const overrides = [_]?bool{ null, false, true };
+    const modes = [_]Mode{ .off, .twosum, .turbo };
+    for ([_]bool{ false, true }) |available| {
+        for ([_]bool{ false, true }) |nax_turbo| {
+            for (modes) |mode| {
+                for (overrides) |ov| {
+                    const got = resolveNaxScope(ov, nax_turbo, mode, available);
+                    if (!available) {
+                        try std.testing.expectEqual(NaxScope{ .prefill = false, .decode = false }, got);
+                    } else if (ov) |explicit| {
+                        try std.testing.expectEqual(NaxScope{ .prefill = explicit, .decode = explicit }, got);
+                    } else if (nax_turbo) {
+                        try std.testing.expectEqual(NaxScope{ .prefill = true, .decode = true }, got);
+                    } else {
+                        try std.testing.expectEqual(NaxScope{ .prefill = mode == .turbo, .decode = false }, got);
+                    }
+                }
+            }
+        }
+    }
+    const turbo_prefill = resolveNaxScope(null, false, .turbo, true);
+    try std.testing.expect(turbo_prefill.prefill and !turbo_prefill.decode);
+    const forced_off = resolveNaxScope(false, true, .turbo, true);
+    try std.testing.expect(!forced_off.prefill and !forced_off.decode);
+    const forced_on = resolveNaxScope(true, false, .off, true);
+    try std.testing.expect(forced_on.prefill and forced_on.decode);
 }
 
 test {

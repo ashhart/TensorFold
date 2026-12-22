@@ -3,7 +3,7 @@ const std = @import("std");
 const mtl = @import("metal");
 const sources = @import("kernel_sources");
 
-/// TF_DSV41_CSA2_NAX enables NAX CSA2 prompt and decode attention (follows TF_DSV41_NAX_TURBO on tensor-unit GPUs).
+/// TF_DSV41_CSA2_NAX overrides NAX CSA2 scope; unset follows TF_DSV41_NAX_TURBO or turbo (prefill only).
 pub const env_name = "TF_DSV41_CSA2_NAX";
 pub const head_dim: u32 = 512;
 pub const heads_per_group: u32 = 16;

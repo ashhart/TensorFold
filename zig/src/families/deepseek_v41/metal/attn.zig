@@ -145,7 +145,7 @@ pub fn encode(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer) !vo
             .o = cv(attn.Ref, px.row(s.o, c.heads * D * 2)),
         };
         const call: attn.Call = .{ .rows = px.rows, .heads = c.heads, .out = .bf16 };
-        if (x.p.attn.nax_pipes) |*np| {
+        if (x.p.attn.decodeNax()) |np| {
             const max_keys: u32 = if (ratio == 0) 0 else px.keys(ratio);
             if (attn.nax.eligible(call.heads)) {
                 if (si > 0 and attn.nax.decodeSplits(px.rows, max_keys) > 1) e.barrier();
