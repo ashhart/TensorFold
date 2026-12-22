@@ -1,5 +1,5 @@
 # gpu__time_duration per kernel name, one cold 30000-token prefill (+ the server's startup and warm-up launches), ncu single metric, 17524 launches per run
-# kernel | launches | base ms | head ms | head+coalesced-emission ms
+# kernel | launches | base ms | head7 ms (first seven commits) | head ms (coalesced emission)
 nc_xp_w1_mma64 | 435 | 1448.620 | 1453.781 | 1460.554
 nc_xp_w2_mma64 | 435 | 1377.852 | 1369.928 | 1384.129
 nvjet_sm121_tst_mma_128x208x64_2_32x104x64_tmaAB_alignCD4_bz_TNNN | 480 | 1160.124 | 1160.609 | 1182.468

@@ -1,0 +1,1 @@
+RESULT base p2100 x14 (64 tok, alone, draft off): distinct=7 [1x2327e 1x25fa4 6x3e02d 1xabc46 2xbd38f 2xda40c 1xf7459]
