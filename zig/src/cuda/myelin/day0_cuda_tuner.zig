@@ -43,6 +43,7 @@ pub const StepOutcome = struct {
     origin: CandidateOrigin,
     genome: cg.CudaGenome,
     promoted: bool,
+    compile_failed: bool = false,
     eval: sandbox.EvalOutcome,
 };
 
@@ -273,7 +274,7 @@ pub const Day0CudaTuner = struct {
         var err_len: usize = 0;
         var compiled = cg.compileGenome(self.gpa, d, nv, t.key, sug.genome, self.max_smem_optin, &err_buf, &err_len) catch {
             self.total_rejects += 1;
-            return .{ .target_idx = slot_idx, .key = t.key, .origin = sug.origin, .genome = sug.genome, .promoted = false, .eval = .{} };
+            return .{ .target_idx = slot_idx, .key = t.key, .origin = sug.origin, .genome = sug.genome, .promoted = false, .compile_failed = true, .eval = .{} };
         };
         errdefer compiled.deinit(self.gpa);
 
@@ -336,9 +337,20 @@ pub const Day0CudaTuner = struct {
         return true;
     }
 
+    pub fn openIndex(self: *const Day0CudaTuner, shape_id: u32, open_id: u32) ?usize {
+        if (shape_id != 0 or open_id == 0 or open_id > self.target_count) return null;
+        return if (self.targets[open_id - 1].active) open_id - 1 else null;
+    }
+
     pub fn renderPckgJson(self: *const Day0CudaTuner, a: Allocator, slot_idx: usize) ![]u8 {
         if (slot_idx >= self.target_count or !self.targets[slot_idx].active) return error.InvalidSlot;
-        return sandbox.renderCudaPckgJson(a, self.chip_name, self.sm, self.arch_name, &self.targets[slot_idx].slot);
+        const t = &self.targets[slot_idx];
+        return sandbox.renderCudaPckgJson(a, self.chip_name, self.sm, self.arch_name, &t.slot, .{
+            .open_id = slot_idx + 1,
+            .role = t.key.kind.name(),
+            .k = t.key.k,
+            .n = t.key.n,
+        });
     }
 
     fn writeJsonStr(o: anytype, s: []const u8) !void {
@@ -386,7 +398,96 @@ pub const Day0CudaTuner = struct {
                 },
             );
         }
+        try o.writeAll("],\"open_kernels\":[");
+        for (self.targets[0..self.target_count], 0..) |*t, i| {
+            if (i > 0) try o.writeByte(',');
+            const evolved = t.slot.verified();
+            try std.json.Stringify.value(.{
+                .id = i + 1,
+                .kind = t.key.kind.name(),
+                .entry = t.slot.entry,
+                .k = t.key.k,
+                .n = t.key.n,
+                .xs = false,
+                .evolved = evolved,
+                .bit_exact = evolved,
+                .active_label = if (evolved) @as([]const u8, &t.slot.active_sha256) else "baseline",
+                .gain_pct = t.slot.gain_pct,
+                .witness_calls = t.slot.witness_calls.load(.monotonic),
+                .journal_depth = t.slot.journal_len,
+            }, .{}, o);
+        }
         try o.writeAll("]}");
         return w.toOwnedSlice();
     }
 };
+
+pub fn testTuner() !Day0CudaTuner {
+    const a = std.testing.allocator;
+    const chip = try a.dupe(u8, "NVIDIA GB10");
+    errdefer a.free(chip);
+    return .{
+        .gpa = a,
+        .io = std.testing.io,
+        .sm = 120,
+        .chip_name = chip,
+        .arch_name = try a.dupe(u8, "arch\"x"),
+        .max_smem_optin = 98304,
+        .cache_enabled = false,
+    };
+}
+
+test "day0 cuda: Hive open IDs and proof match the exported live target" {
+    const a = std.testing.allocator;
+    var tuner = try testTuner();
+    defer tuner.deinit();
+    var drv: Driver = undefined;
+    const f: Function = .{ .d = &drv, .handle = @ptrFromInt(1) };
+    const key: cg.OpenKey = .{ .kind = .day0_gemv, .k = 2048, .n = 4096 };
+    const first = tuner.registerTarget(key, f).?;
+    const last = tuner.registerTarget(.{ .kind = .day0_attn, .k = 128, .n = 32 }, f).?;
+    try std.testing.expectEqual(first, tuner.openIndex(0, 1).?);
+    try std.testing.expectEqual(last, tuner.openIndex(0, 2).?);
+    try std.testing.expect(tuner.openIndex(1, 1) == null);
+    try std.testing.expect(tuner.openIndex(0, 0) == null);
+    try std.testing.expect(tuner.openIndex(0, 3) == null);
+
+    const slot = &tuner.targets[first].slot;
+    slot.active_source = try cg.emitSource(a, key, cg.defaultGenome(key.kind, tuner.sm));
+    slot.active_sha256 = sandbox.sha256Hex(slot.active_source.?);
+    slot.active_func = f;
+
+    const status = try tuner.renderStatusJson(a);
+    defer a.free(status);
+    const Row = struct { id: u32, kind: []const u8, k: u32, n: u32, xs: bool, evolved: bool, bit_exact: bool, active_label: []const u8 };
+    const live = try std.json.parseFromSlice(struct { slots: []struct { active: bool }, open_kernels: []Row }, a, status, .{ .ignore_unknown_fields = true });
+    defer live.deinit();
+    const rows = live.value.open_kernels;
+    try std.testing.expectEqual(2, rows.len);
+    try std.testing.expectEqual(1, rows[first].id);
+    try std.testing.expectEqual(2, rows[last].id);
+    try std.testing.expect(live.value.slots[first].active and rows[first].evolved and rows[first].bit_exact);
+    try std.testing.expect(!live.value.slots[last].active and !rows[last].evolved and !rows[last].bit_exact);
+    try std.testing.expectEqualStrings(&slot.active_sha256, rows[first].active_label);
+
+    const pckg = try tuner.renderPckgJson(a, first);
+    defer a.free(pckg);
+    const Package = struct {
+        target: struct { open_id: u32, arch: []const u8, kind: []const u8, role: []const u8, k: u32, n: u32, xs: bool },
+        payload: struct { source: []const u8, code_sha256: []const u8 },
+        proof: struct { bit_exact: bool },
+    };
+    const parsed = try std.json.parseFromSlice(Package, a, pckg, .{ .ignore_unknown_fields = true });
+    defer parsed.deinit();
+    const target = parsed.value.target;
+    try std.testing.expectEqual(rows[first].id, target.open_id);
+    try std.testing.expectEqualStrings("arch\"x", target.arch);
+    try std.testing.expectEqualStrings("open", target.kind);
+    try std.testing.expectEqualStrings(rows[first].kind, target.role);
+    try std.testing.expectEqual(rows[first].k, target.k);
+    try std.testing.expectEqual(rows[first].n, target.n);
+    try std.testing.expectEqual(rows[first].xs, target.xs);
+    try std.testing.expect(parsed.value.proof.bit_exact);
+    try std.testing.expectEqualStrings(slot.active_source.?, parsed.value.payload.source);
+    try std.testing.expectEqualStrings(&slot.active_sha256, parsed.value.payload.code_sha256);
+}

@@ -5,6 +5,7 @@ const api = @import("engine_api");
 const lanes = @import("lanes");
 const family_memory = @import("cuda_family_memory.zig");
 const my = cuda.myelin;
+const hive = @import("day0_cuda_hive.zig");
 const be = lanes.backend;
 const Allocator = std.mem.Allocator;
 
@@ -27,8 +28,9 @@ pub fn flagRefusal(o: api.Open) ?[]const u8 {
     return null;
 }
 
-const Host = struct {
+pub const Host = struct {
     gpa: Allocator,
+    tuner_mutex: std.Io.Mutex,
     io: std.Io,
     driver: cuda.Driver,
     ctx: cuda.Context,
@@ -145,6 +147,8 @@ const Host = struct {
     fn prefillFn(p: *anyopaque, stream: *lanes.Stream) !void {
         const h = of(p);
         h.bind();
+        if (h.host.myelin != null) h.tuner_mutex.lockUncancelable(h.io);
+        defer if (h.host.myelin != null) h.tuner_mutex.unlock(h.io);
         const ids = stream.prompt();
         if (ids.len == 0 or ids.len + stream.max_new > h.capacity) return error.InvalidDay0Prompt;
         const cap: u32 = @intCast(@min(h.capacity, ids.len + stream.max_new + 2));
@@ -183,6 +187,8 @@ const Host = struct {
     fn queueFn(p: *anyopaque, stream: *lanes.Stream, f: be.Feed, position: u64) !u64 {
         const h = of(p);
         h.bind();
+        if (h.host.myelin != null) h.tuner_mutex.lockUncancelable(h.io);
+        defer if (h.host.myelin != null) h.tuner_mutex.unlock(h.io);
         const cache = h.caches.get(stream) orelse return error.UnknownDay0Stream;
         const tok = switch (f) {
             .handle => |id| h.tokens[id % h.tokens.len],
@@ -202,6 +208,8 @@ const Host = struct {
     fn verifyFn(p: *anyopaque, windows: []const be.Window, out: []be.Verified) !void {
         const h = of(p);
         h.bind();
+        if (h.host.myelin != null) h.tuner_mutex.lockUncancelable(h.io);
+        defer if (h.host.myelin != null) h.tuner_mutex.unlock(h.io);
         const words = (h.model.cfg.vocab + 31) / 32;
         for (windows, out) |w, o| {
             const cache = h.caches.get(w.stream) orelse return error.UnknownDay0Stream;
@@ -245,26 +253,21 @@ const Host = struct {
 
     fn hasWorkFn(p: *anyopaque) bool {
         const h = of(p);
+        h.tuner_mutex.lockUncancelable(h.io);
+        defer h.tuner_mutex.unlock(h.io);
         if (h.baseline_only or !h.continuous) return false;
         return h.tuner.shouldStep(nowNs(h.io));
     }
 
     fn stepFn(p: *anyopaque, yctx: ?*anyopaque, yfn: *const fn (?*anyopaque) bool) bool {
         const h = of(p);
-        if (h.baseline_only or !h.continuous or yfn(yctx)) return false;
+        if (yfn(yctx)) return false;
+        h.tuner_mutex.lockUncancelable(h.io);
+        defer h.tuner_mutex.unlock(h.io);
+        if (h.baseline_only or !h.continuous) return false;
         h.bind();
         const res = h.engine.maybeStepTuner(nowNs(h.io)) catch return false;
         return res != null;
-    }
-
-    fn statusJsonFn(p: *anyopaque, a: Allocator) Allocator.Error![]u8 {
-        return of(p).tuner.renderStatusJson(a) catch return error.OutOfMemory;
-    }
-
-    fn exportPckgJsonFn(p: *anyopaque, a: Allocator, _: u32, oid: u32) Allocator.Error!?[]u8 {
-        const h = of(p);
-        if (oid >= h.tuner.target_count) return null;
-        return h.tuner.renderPckgJson(a, oid) catch return null;
     }
 
     fn emptyJsonFn(_: *anyopaque, a: Allocator) Allocator.Error![]u8 {
@@ -280,14 +283,6 @@ const Host = struct {
         return a.dupe(u8, "");
     }
 
-    fn stubInstallFn(_: *anyopaque, a: Allocator, _: api.MyelinInstallSpec) Allocator.Error![]u8 {
-        return a.dupe(u8, "{\"ok\":false,\"error\":\"use Day-0 CUDA autotuner\"}");
-    }
-
-    fn stubTargetFn(_: *anyopaque, a: Allocator, _: u32, _: u32) Allocator.Error![]u8 {
-        return a.dupe(u8, "{\"ok\":true}");
-    }
-
     fn stubDirFn(_: *anyopaque, a: Allocator, _: []const u8) Allocator.Error![]u8 {
         return a.dupe(u8, "{}");
     }
@@ -299,19 +294,28 @@ const Host = struct {
     fn noopFn(_: *anyopaque) void {}
 
     fn setModeFn(p: *anyopaque, m: api.MyelinMode) void {
-        of(p).baseline_only = (m == .baseline);
+        const h = of(p);
+        h.tuner_mutex.lockUncancelable(h.io);
+        defer h.tuner_mutex.unlock(h.io);
+        h.baseline_only = (m == .baseline);
     }
 
     fn setContinuousFn(p: *anyopaque, on: bool) void {
-        of(p).continuous = on;
+        const h = of(p);
+        h.tuner_mutex.lockUncancelable(h.io);
+        defer h.tuner_mutex.unlock(h.io);
+        h.continuous = on;
     }
 
-    fn rollbackFn(p: *anyopaque, sid: u32) void {
-        _ = of(p).tuner.undo(sid);
-    }
+    // Rollback takes a shape ID; CUDA only exposes open targets via uninstall.
+    fn rollbackFn(_: *anyopaque, _: u32) void {}
 
     fn resetFn(_: *anyopaque, _: bool) void {}
 };
+
+test {
+    _ = hive;
+}
 
 fn openInternal(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, why: *[]const u8, silent_missing: bool) !?api.Opened {
     if (flagRefusal(o)) |ref| {
@@ -390,6 +394,7 @@ fn openInternal(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, why: *[]c
 
     h.gpa = gpa;
     h.io = io;
+    h.tuner_mutex = .init;
     h.capacity = ctx_win;
     h.caches = .empty;
     h.tokens = @splat(0);
@@ -407,18 +412,18 @@ fn openInternal(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, why: *[]c
             .api = .{
                 .ctx = h,
                 .vtable = &.{
-                    .status_json = Host.statusJsonFn,
+                    .status_json = hive.statusJson,
                     .source_json = Host.nullSourceFn,
-                    .source_open_json = Host.nullSourceFn,
+                    .source_open_json = hive.sourceOpenJson,
                     .events_sse = Host.emptySseFn,
-                    .install_json = Host.stubInstallFn,
-                    .uninstall_json = Host.stubTargetFn,
-                    .check_json = Host.stubTargetFn,
+                    .install_json = hive.installJson,
+                    .uninstall_json = hive.uninstallJson,
+                    .check_json = hive.checkJson,
                     .receipts_json = Host.emptyJsonFn,
                     .graph_json = Host.emptyJsonFn,
                     .inspect_graph_json = Host.stubDirFn,
                     .fuse_json = Host.stubFuseFn,
-                    .export_pckg_json = Host.exportPckgJsonFn,
+                    .export_pckg_json = hive.exportPckgJson,
                     .request_profile = Host.noopFn,
                     .set_mode = Host.setModeFn,
                     .set_continuous = Host.setContinuousFn,
