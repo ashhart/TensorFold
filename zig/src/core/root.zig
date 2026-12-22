@@ -178,6 +178,8 @@ pub const state_walk = @import("state_walk.zig");
 /// Shared prefix KV pages, prefill coalescing and copy-on-write branches: see cow_prefix_tree/root.zig.
 pub const cow_prefix_tree = @import("cow_prefix_tree/root.zig");
 pub const resource_limits = @import("resource_limits");
+/// Serving startup's OOM score selection, shared by the checkpoint CLI and the server flags.
+pub const oom_score = @import("oom_score.zig");
 pub const scale_pairs = @import("scale_pairs.zig");
 pub const cuda_vmm_sleep = @import("cuda_vmm_sleep.zig");
 pub const cuda_vmm_sleep_cuda = @import("cuda_vmm_sleep_cuda.zig");

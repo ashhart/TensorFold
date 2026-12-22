@@ -1,5 +1,6 @@
 //! The tensorfold checkpoint subcommands (`models`, `info`, `pull`, `rm`, `plan`, `merge`, `tfq3`, `exl3`) and `log`.
 const std = @import("std");
+pub const oom_score = @import("core").oom_score;
 const models = @import("models.zig");
 /// The commands `tensorfold mcp` answers its tools with, and the cache helpers they share.
 pub const info = @import("info.zig");
