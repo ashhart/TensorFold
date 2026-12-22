@@ -14,6 +14,8 @@ pub const Set = struct { ids: Ref = undefined, mask: Ref = undefined, rows: [4]R
 
 pub const Bufs = struct {
     buf: mtl.Buffer = undefined,
+    /// a test's host bytes standing in for the device buffer (null: the real one)
+    host: ?[*]u8 = null,
     /// the set the encoded chunk reads (one of `sets`)
     ids: Ref = undefined,
     /// the ping-pong streams [rows][4][hidden] bf16 and pre mixes [rows][4] fp32
@@ -55,7 +57,14 @@ pub const Bufs = struct {
         b.buf.deinit();
     }
 
-    fn layout(b: *Bufs, c: *const Config, rows: u32, head: u32, taps: u32) usize {
+    /// The size `layout` places (`Bufs.init` allocates it).
+    pub fn layoutOf(c: *const Config, rows: u32, head: u32, taps: u32) usize {
+        var b: Bufs = .{};
+        return b.layout(c, rows, head, taps);
+    }
+
+    /// Places every input the chunk's rows read; `init` allocates the result.
+    pub fn layout(b: *Bufs, c: *const Config, rows: u32, head: u32, taps: u32) usize {
         var off: usize = 0;
         const L = struct {
             fn take(bb: *Bufs, o: *usize, len: usize) Ref {
@@ -86,7 +95,7 @@ pub const Bufs = struct {
     }
 
     pub fn bytes(b: *const Bufs, r: Ref, n: usize) []u8 {
-        return (b.buf.contents() + r.off)[0..n];
+        return ((b.host orelse b.buf.contents()) + r.off)[0..n];
     }
 };
 

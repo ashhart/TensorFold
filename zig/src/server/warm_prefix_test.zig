@@ -37,7 +37,7 @@ const CaptureEngine = struct {
     }
 
     fn infoFn(_: *anyopaque) api.Info {
-        return .{ .lanes = 2, .context_window = 4096, .prompt_cache = true, .warm_turns = true };
+        return .{ .lanes = 2, .context_window = 4096, .prompt_cache = true, .warm_turns = true }; // the default keeps the cut
     }
 
     fn submitFn(ctx: *anyopaque, id: api.Id, request: *const api.Request, sink: api.Sink) api.SubmitError!void {
@@ -105,6 +105,7 @@ fn openServer(a: std.mem.Allocator, gpa: std.mem.Allocator, dir: []const u8, eng
     const srv = try Server.init(gpa, std.testing.io, eng.engine(), text.text(), .{ .served_name = "m", .model_ids = &.{"m"} }, null);
     srv.info.prompt_cache = true;
     srv.info.warm_turns = true;
+    // rewind_cuts stays at its default (on): the fake's store keeps the cut, so the warm pass reuses its probed barrier
     srv.prompt_memo.enabled = false;
     return .{ .text = text, .srv = srv };
 }
