@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **DeepSeek-V4.1 SSD expert pack builder & verifier (#11391):** add the 4 KiB-aligned NVMe expert pack format, builder, verifier, and opt-in `TF_DSV41_SSD_EXPERTS` configuration (refs #11213). Thanks to @lxman.
+
 - **Metal pipeline helpers (#10902):** add shared `PipelineTable`, `Pipeline.fromSource`, and `mlxPrecise` helpers across Metal families. Thanks to @lxman.
 
 - **NemoChonk CUDA SM12.1 EXL3 dense + MoE runtime (#11352):** add native SM12.1 EXL3 (4.0/3.0 bpw) dense and dead-neuron-pruned MoE runtime with row-invariant arithmetic and real-checkpoint qualification receipts. Thanks to @cantkow.
