@@ -48,10 +48,11 @@ static __host__ __device__ constexpr uint32_t fq10_k1(int p) {
     return p == 0 ? 0xCA260199u : p == 1 ? 0xE0A3BAE7u : p == 2 ? 0x30541CA5u : 0x6764AA37u;
 }
 
-// FITQ split-trellis V=4 family (t3p5 Q2; t4, t5, t6 Q3): coarse ring w[0..W_C-1] + planar fine w[W_C..WORDS-1].
+// FITQ split-trellis V=4 family (1.0 t3p5..t6; 2.0 fq1p75..fq6): coarse ring w[0..W_C-1] + optional planar fine.
 template <int L_BITS, int KS_C, int F_BITS, int N_NIBBLES, uint32_t SC, uint32_t DELTA, bool P1 = false, int U4V_NT4 = 0, bool U4V_R2 = true, bool GX_U4 = false>
 struct FQ10Code {
-    static_assert(N_NIBBLES == 2 || N_NIBBLES == 3, "FITQ split-trellis uses Q2 or Q3 only");
+    static_assert(N_NIBBLES == 2 || N_NIBBLES == 3 || N_NIBBLES == 4, "FITQ split-trellis uses Q2, Q3, or Q4");
+    static_assert(F_BITS >= 0 && F_BITS <= 4, "FITQ split-trellis fine bits must be 0..4");
     static constexpr int L = L_BITS, KSC = KS_C, FB = F_BITS, NIB = N_NIBBLES;
     static constexpr uint32_t S = SC, D = DELTA;
     static constexpr int W_C = 2 * KS_C;
@@ -75,7 +76,13 @@ struct FQ10Code {
     }
 
     FQ_DEV static uint32_t fine_raw(const uint32_t (&w)[WORDS], int t) {
-        if constexpr (F_BITS == 2) {
+        if constexpr (F_BITS == 0) {
+            return 0u;
+        } else if constexpr (F_BITS == 1) {
+            const uint32_t wf = w[W_C + (t >> 3)];
+            const int s = t & 7;
+            return s == 0 ? (wf & 0x01010101u) : ((wf >> s) & 0x01010101u);
+        } else if constexpr (F_BITS == 2) {
             const uint32_t wf = w[W_C + (t >> 2)];
             const int s = t & 3;
             return s == 0 ? (wf & 0x03030303u) : ((wf >> (2 * s)) & 0x03030303u);
@@ -120,11 +127,78 @@ struct FQ10Code {
             if constexpr (N_NIBBLES == 3) {
                 const uint32_t B = x * fq10_k1(t & 3);
                 c += B & 0x0F0F0F0Fu;
+            } else if constexpr (N_NIBBLES == 4) {
+                const uint32_t B = x * fq10_k1(t & 3);
+                c += B - 15u * ((B >> 4) & 0x0F0F0F0Fu);
             }
-            const uint32_t fv = fine_raw(w, t);
-            if constexpr (SC == 1) a[i] = c + DELTA * fv;
-            else                   a[i] = SC * c + DELTA * fv;
+            if constexpr (F_BITS == 0) {
+                if constexpr (SC == 1) a[i] = c;
+                else                   a[i] = SC * c;
+            } else {
+                const uint32_t fv = fine_raw(w, t);
+                if constexpr (SC == 1) a[i] = c + DELTA * fv;
+                else                   a[i] = SC * c + DELTA * fv;
+            }
         }
+    }
+};
+
+// FITQ 2.0 V=8 trellis family (fq1 u4_v8; fq1p25 and fq1p5 q2_v8): 32 steps per tile, shared fq10_k0/k1.
+template <int KS, bool Q2>
+struct FQ20V8Code {
+    static_assert(KS >= 2 && (KS & 1) == 0, "FITQ 2.0 V=8 requires even KS >= 2");
+    static constexpr int V = 8, L = 32, KSC = KS, FB = 0, WORDS = KS;
+
+    FQ_DEV static uint32_t win_c(const uint32_t (&w)[WORDS], int e) {
+        const int b = ((e - 32) % (32 * WORDS) + 32 * WORDS) % (32 * WORDS);
+        const int i0 = b >> 5, r = b & 31;
+        if constexpr (KS % 8 == 0) {
+            return (r == 0) ? w[i0] : __byte_perm(w[(i0 + 1) % WORDS], w[i0], r == 8 ? 0x6543 : r == 16 ? 0x5432 : 0x4321);
+        } else {
+            return (r == 0) ? w[i0] : __funnelshift_l(w[(i0 + 1) % WORDS], w[i0], r);
+        }
+    }
+
+    FQ_DEV static void regs(const uint32_t (&w)[WORDS], int f, uint32_t (&a)[4]) {
+#pragma unroll
+        for (int h = 0; h < 2; ++h) {
+            const int t = 2 * f + h;
+            const uint32_t x = win_c(w, (t + 1) * KS);
+            const uint32_t A = x * fq10_k0(t & 3);
+            if constexpr (Q2) {
+                const uint32_t B = x * fq10_k1(t & 3);
+                a[2 * h]     = A - 15u * ((A >> 4) & 0x0F0F0F0Fu);
+                a[2 * h + 1] = B - 15u * ((B >> 4) & 0x0F0F0F0Fu);
+            } else {
+                a[2 * h]     = A & 0x0F0F0F0Fu;
+                a[2 * h + 1] = (A >> 4) & 0x0F0F0F0Fu;
+            }
+        }
+    }
+};
+
+// FITQ 2.0 V=16 trellis family (fq0p5 v16_lin; fq0p75 v16_tern): 16 steps per tile, shared fq10_k0.
+template <int KS, bool TERN>
+struct FQ20V16Code {
+    static_assert(KS >= 4 && (KS & 1) == 0, "FITQ 2.0 V=16 requires even KS >= 4");
+    static constexpr int V = 16, L = 32, KSC = KS, FB = 0, WORDS = KS / 2;
+
+    FQ_DEV static uint32_t win_c(const uint32_t (&w)[WORDS], int e) {
+        const int b = ((e - 32) % (32 * WORDS) + 32 * WORDS) % (32 * WORDS);
+        const int i0 = b >> 5, r = b & 31;
+        if constexpr (KS % 8 == 0) {
+            return (r == 0) ? w[i0] : __byte_perm(w[(i0 + 1) % WORDS], w[i0], r == 8 ? 0x6543 : r == 16 ? 0x5432 : 0x4321);
+        } else {
+            return (r == 0) ? w[i0] : __funnelshift_l(w[(i0 + 1) % WORDS], w[i0], r);
+        }
+    }
+
+    FQ_DEV static void regs(const uint32_t (&w)[WORDS], int f, uint32_t (&a)[4]) {
+        const uint32_t x = win_c(w, (f + 1) * KS);
+        const uint32_t A = x * fq10_k0(f & 3);
+        const uint32_t S = TERN ? (A - ((A >> 1) & 0x55555555u)) : A;
+#pragma unroll
+        for (int q = 0; q < 4; ++q) a[q] = (S >> (2 * q)) & 0x03030303u;
     }
 };
 
@@ -146,6 +220,31 @@ using Fq10T3p5Gx  = FQ10Code<24, 6, 2, 2, 1, 4, false, 0, true, true>;
 using Fq10T4Gx    = FQ10Code<32, 8, 2, 3, 1, 4, false, 0, true, true>;
 using Fq10T5Gx    = FQ10Code<32, 8, 3, 3, 4, 7, false, 0, true, true>;
 using Fq10T6Gx    = FQ10Code<32, 8, 4, 3, 4, 3, false, 0, true, true>;
+
+// Complete 16-code FITQ 2.0 device decoders (fq0p5..fq6 plus plain8).
+using Fq20Fq0p5  = FQ20V16Code<8, false>;          // fq0p5:  0.50 bpw, V=16, L=32, kS=8,  W=4
+using Fq20Fq0p75 = FQ20V16Code<12, true>;          // fq0p75: 0.75 bpw, V=16, L=32, kS=12, W=6
+using Fq20Fq1    = FQ20V8Code<8, false>;           // fq1:    1.00 bpw, V=8,  L=32, kS=8,  W=8
+using Fq20Fq1p25 = FQ20V8Code<10, true>;           // fq1p25: 1.25 bpw, V=8,  L=32, kS=10, W=10
+using Fq20Fq1p5  = FQ20V8Code<12, true>;           // fq1p5:  1.50 bpw, V=8,  L=32, kS=12, W=12
+using Fq20Fq1p75 = FQ10Code<32, 7, 0, 2, 1, 0>;    // fq1p75: 1.75 bpw, V=4,  L=32, kS=7,  W=14
+using Fq20Fq2    = FQ10Code<32, 8, 0, 3, 1, 0>;    // fq2:    2.00 bpw, V=4,  L=32, kS=8,  W=16
+using Fq20Fq2p5  = FQ10Code<32, 10, 0, 3, 1, 0>;   // fq2p5:  2.50 bpw, V=4,  L=32, kS=10, W=20
+using Fq20Fq3    = FQ10Code<32, 8, 1, 2, 1, 8>;    // fq3:    3.00 bpw, V=4,  L=32, kS=12, W=24
+using Fq20Fq3p5  = FQ10Code<24, 6, 2, 2, 1, 4>;    // fq3p5:  3.50 bpw, V=4,  L=24, kS=14, W=28
+using Fq20Fq4    = FQ10Code<32, 8, 2, 3, 1, 4>;    // fq4:    4.00 bpw, V=4,  L=32, kS=16, W=32
+using Fq20Fq4p5  = FQ10Code<32, 10, 2, 3, 1, 4>;   // fq4p5:  4.50 bpw, V=4,  L=32, kS=18, W=36
+using Fq20Fq5    = FQ10Code<32, 8, 3, 3, 4, 7>;    // fq5:    5.00 bpw, V=4,  L=32, kS=20, W=40
+using Fq20Fq5p5  = FQ10Code<24, 6, 4, 3, 3, 4>;    // fq5p5:  5.50 bpw, V=4,  L=24, kS=22, W=44
+using Fq20Fq6    = FQ10Code<32, 8, 4, 4, 3, 4>;    // fq6:    6.00 bpw, V=4,  L=32, kS=24, W=48
+using Fq20Plain8 = T8;                             // plain8: 8.00 bpw, raw u8,            W=64
+
+static_assert(Fq20Fq0p5::WORDS == 4 && Fq20Fq0p75::WORDS == 6 && Fq20Fq1::WORDS == 8, "FITQ 2.0 W mismatch");
+static_assert(Fq20Fq1p25::WORDS == 10 && Fq20Fq1p5::WORDS == 12 && Fq20Fq1p75::WORDS == 14, "FITQ 2.0 W mismatch");
+static_assert(Fq20Fq2::WORDS == 16 && Fq20Fq2p5::WORDS == 20 && Fq20Fq3::WORDS == 24, "FITQ 2.0 W mismatch");
+static_assert(Fq20Fq3p5::WORDS == 28 && Fq20Fq4::WORDS == 32 && Fq20Fq4p5::WORDS == 36, "FITQ 2.0 W mismatch");
+static_assert(Fq20Fq5::WORDS == 40 && Fq20Fq5p5::WORDS == 44 && Fq20Fq6::WORDS == 48, "FITQ 2.0 W mismatch");
+static_assert(Fq20Plain8::WORDS == 64, "FITQ 2.0 W mismatch");
 
 // Stream register r of a tile (compile-time r after unrolling; unused registers of regs() are dead code).
 template <class Dec> FQ_DEV uint32_t sreg(const uint32_t (&w)[Dec::WORDS], int r) { uint32_t a[4]; Dec::regs(w, r >> 2, a); return a[r & 3]; }
