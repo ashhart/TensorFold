@@ -550,10 +550,12 @@ test "residency recording metal: Pipeline and PipelineTable match production sig
     const library = try Library.fromSource(device, "kernel void alpha() {}", CompileOptions.mlx());
     defer library.deinit();
     try exercisePipelineHelpers(Self, device, library);
-    const prod_check = struct {
-        fn run(d: real.Device, l: real.Library) !void {
-            try exercisePipelineHelpers(real, d, l);
-        }
-    }.run;
-    _ = &prod_check;
+    if (comptime @import("builtin").target.os.tag == .macos) {
+        const prod_check = struct {
+            fn run(d: real.Device, l: real.Library) !void {
+                try exercisePipelineHelpers(real, d, l);
+            }
+        }.run;
+        _ = &prod_check;
+    }
 }

@@ -30,3 +30,12 @@ test "LFM2 runtime inventory: library bytes and options match the real loader on
         try std.testing.expectEqual(device.units, loaded.prompt_mask != null);
     }
 }
+
+test "LFM2 runtime inventory: CompileOptions.mlxPrecise sets language, math_mode, and math_functions" {
+    const base = mtl.CompileOptions.mlx();
+    const precise = mtl.CompileOptions.mlxPrecise();
+    try std.testing.expectEqual(base.language, precise.language);
+    try std.testing.expectEqual(base.math_mode, precise.math_mode);
+    try std.testing.expectEqual(@TypeOf(precise.math_mode).safe, precise.math_mode);
+    try std.testing.expectEqual(@TypeOf(precise.math_functions).precise, precise.math_functions);
+}
