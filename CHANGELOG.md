@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- qwen4(cuda): load split block-FP8 MTP experts, hand off token one before tail absorption, and skip warm draft-ring copies (#10200, thanks @jschmied)
+
 - metal: organize 47 loose root .metal files into family subdirectories (#10911). Thanks to @lxman.
 
 - ernie5_5(cuda): opt split ckv and router projections into BF16 and FP8G bulk prompt tiles and share `cp_bulk_tx` in common CUDA helpers (#11158)
