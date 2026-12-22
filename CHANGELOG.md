@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix(nemochonk/metal): guard dense-block GDP decode and clamp decay_lower_bound (#11101). Thanks to @haxlys.
+
 - **Qwen4 TFP6 Metal (#8054):** Reuse the SIMD router for Qwen4 TFP6 expert blocks, with check-mode comparison of the 1024-thread and 32-lane results. Thanks to @hobbesd.
 
 - ernie5_5(cuda): opt split ckv and router projections into BF16 and FP8G bulk prompt tiles and share `cp_bulk_tx` in common CUDA helpers (#11158)
