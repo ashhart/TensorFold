@@ -34,7 +34,12 @@ pub fn checkPages(page_tokens: usize) !void {
 
 /// Below 4 snapshots a stream, live streams evict each other's before a resume (8 at 8 streams resumed none).
 pub fn fewSnapshots(snaps: usize, parallel: usize) bool {
-    return snaps > 0 and snaps < 4 * parallel;
+    return snaps > 0 and snaps < perStream() * parallel;
+}
+
+/// Snapshots a stream needs: 4, and one for each message start a pass keeps beside them.
+pub fn perStream() usize {
+    return 4 + @as(usize, startsKept());
 }
 
 test "TF_QWEN_KV_SHARE below 4 snapshots a stream is too few; off is not" {
