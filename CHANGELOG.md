@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- cuda: share the cp.async stage ring with the NVFP4 NZ5 block-32 prompt gate-up (#11139). Thanks to @jschmied.
+
 - tools: reject multiple runs in one cache pool receipt (#11180). Thanks to @joshuaswarren.
 
 - **Security (web, Hive, installer, CI)**: enforce unconditional owner-only access on Web engine/API-key settings and probe gating on Hive status, cap and validate Hive registry/worker payloads, harden Hive target matching and serialized idle-checked installs, quote generated client recipes, switch `packaging/install.sh` atomic staging to `mktemp`, and set `persist-credentials: false` in `web.yml`.
