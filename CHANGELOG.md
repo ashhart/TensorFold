@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- ernie5_5(cuda): opt split ckv and router projections into BF16 and FP8G bulk prompt tiles and share `cp_bulk_tx` in common CUDA helpers (#11158)
+
 - Prompt cache: make lossless KV compression (`TF_KV_COMPRESS_LOSSLESS`) opt-in by default across RAM and disk stores (keeping `=1` opt-in, explicit disk opt-out precedence, and bit-exact reads of previously compressed blocks).
 
 - contract: NemoChonk Metal DSA decode registers the direct, attend and merge kernels with the five gates (#11102). Thanks to @jishnuvenugopal.
