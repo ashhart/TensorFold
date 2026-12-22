@@ -58,6 +58,25 @@ pub fn steps(b: *std.Build, o: Options) void {
     }), .filters = &.{"index select oracle:"} }));
     o.test_step.dependOn(&index_host.step);
     b.step("test-flashnext-index-contract-hip-host", "The index select contract's oracle on tie and order fixtures without a GPU").dependOn(&index_host.step);
+    const ple_anchor_host = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/tests/hip/contract_ple_anchor.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "hip", .module = o.host }, .{ .name = "core", .module = o.host.import_table.get("core").? } },
+    }), .filters = &.{"PLE anchor contract:"} }));
+    const sparse_batch_host = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/tests/hip/contract_sparse_lanes_batch.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "hip", .module = o.host }, .{ .name = "core", .module = o.host.import_table.get("core").? } },
+    }), .filters = &.{"sparse lanes batch contract:"} }));
+    const fnx_batch_contract = b.step("test-flashnext-batch-contract-hip-host", "Independent PLE anchor and batched sparse-lanes HIP contract references without a GPU");
+    for ([_]*std.Build.Step{ &ple_anchor_host.step, &sparse_batch_host.step }) |st| {
+        fnx_batch_contract.dependOn(st);
+        o.test_step.dependOn(st);
+    }
     const lighton_ref = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/hip/contract_lighton_ref_test.zig"),
         .target = b.graph.host,
