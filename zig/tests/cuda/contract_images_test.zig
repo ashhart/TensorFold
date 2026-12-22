@@ -78,3 +78,15 @@ test "contract image: Gemma MoE selects its embedded image for every new symbol"
     const cat = @import("core").contract.gemma_moe;
     for (cat.records) |r| try std.testing.expectEqualStrings(r.launch.image, try resolve(r.launch.image));
 }
+
+test "contract image: NemoChonk nc_tp selects its embedded image for all 11 symbols" {
+    try std.testing.expectEqualStrings("nc_tp", try resolve("nc_tp"));
+    const registry = @import("core").contract.registry;
+    var count: usize = 0;
+    for (registry.all_cuda) |r| {
+        if (!std.mem.eql(u8, r.launch.image, "nc_tp")) continue;
+        try std.testing.expectEqualStrings("nc_tp", try resolve(r.launch.image));
+        count += 1;
+    }
+    try std.testing.expectEqual(@as(usize, 11), count);
+}
