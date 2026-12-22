@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- qwen3_5(cuda): opt-in aligned-tail cut keeps a short prompt tail on the 64-row GDN chain (#10899). Thanks to @joshuaswarren.
+
 - Myelin Hive: add pure-Zig crash-safe atomic state snapshots and hash-chained audit journal with secret redaction.
 
 - Myelin Hive: add pure-Zig Sybil-resistant quorum and anti-poisoning reputation ledger.
