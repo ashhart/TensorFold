@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Cleanup: deduplicate exact duplicate host tests and wire 4 previously unwired regression test suites (`-346` net lines, zero coverage lost).
+
 - Cleanup: remove 20 unreferenced dead legacy Python and shell scripts from `tools/zig/` and `tools/lfm3/` (`-2,624` lines).
 
 - dsv41(cuda): accelerate prepared-cache weight loads with parallel pread workers and 2-layer readahead (#11149). Thanks to @micachi.
