@@ -464,7 +464,8 @@ fn openWith(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, asked: a
         .lanes = streams,
         .draft_sources = .{ .drafter = served.source },
         .context_window = @intCast(window),
-        .prefill_step = snaps.requestStep(F),
+        .prefill_step = if (kv_pages.ownCache(loaded)) 0 else snaps.requestStep(F), // a family store cuts at its own marks
+        .message_starts = kv_pages.ownCache(loaded) and snaps.requestStep(F) > 0, // qwen3_5's TF_QWEN_KV_SHARE store keeps them
         .prefill_min_chunk = snaps.requestMinimum(F),
         .prefill_anchor = o.vision == null and !o.remote_prefill.on() and o.remote_prefill.produce == null and snaps.suffixAnchor(F, h.store),
         .startup = h.startup,

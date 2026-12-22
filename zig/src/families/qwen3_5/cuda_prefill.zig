@@ -382,7 +382,7 @@ fn opening(comptime traced: bool, self: anytype, stream: *lanes.Stream, stepped:
         const p = self.prefix.?;
         const s = stream;
         if (comptime @hasDecl(PrefixType(@TypeOf(p)), "openImages"))
-            break :blk try p.openImages(cache_key, s.max_new, s.history_len, s.shared_prefixes, s.cache_salt, s.images)
+            break :blk try p.openImages(cache_key, s.max_new, s.history_len, s.shared_prefixes, s.cache_salt, s.images, s.message_starts)
         else
             break :blk try p.open(cache_key, s.max_new, s.history_len, s.shared_prefixes, s.cache_salt);
     } else null;
