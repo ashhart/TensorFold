@@ -54,6 +54,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - server: chat/completions' whole reply withholds a cut call whose arguments do not parse (#8507). Thanks to @laidick.
 
+- fsr: an arena reader may size its read-ahead batch at run time and set up its read-ahead thread (#11350). Thanks to @ThinkOffApp.
+
 - lanes: a family row policy's zero-draft runs never fail a shared round (SharedFeedbackLost) (#8505). Thanks to @laidick.
 
 - nemochonk(cuda): adaptive top-k routed fold behind TF_NEMOCHONK_ADAPTIVE_TOPK (#10663). Thanks to @joshuaswarren.
