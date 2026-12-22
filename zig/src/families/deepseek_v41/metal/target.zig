@@ -305,7 +305,7 @@ pub const Target = struct {
         s.open = false;
         s.rows = 0;
         s.hit_on = false;
-        t.pr.?.forget(&s.tail);
+        t.pr.?.rewind(); // a cleared, restored or other prompt's slot: its input sets hold no row of this one
         t.stats.prompts += 1;
         var hit = if (t.cache.on() and !s.prompt_rows_mode) t.cache.best(ids, t.opt.prompt.isReplay()) else null;
         if (hit) |e| for (images) |im| if (e.ids.len > im.at and e.ids.len < im.at + im.tokens) {

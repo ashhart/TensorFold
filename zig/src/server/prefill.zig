@@ -86,7 +86,7 @@ pub fn prepare(srv: *Server, cx: *Cx, input: chat.Input, thinking: bool, effort:
     if (try images.expandWithLimits(srv.info.vision, fetch, srv.text, cx, input.messages, prompt_ids, history_len, srv.imageLimitsFor(input.image_bytes, input.image_picture), srv.imageCache())) |x|
         return .{ .ids = x.ids, .history_len = x.history_len, .images = x.images, .cache_key = x.cache_key, .frames = x.frames };
     const count = input.messages.array.len;
-    const rewind_len = if (srv.info.prompt_cache) prompt.rewindLen(srv, cx, input.messages, count, input.tools, prompt_ids, thinking, effort) else 0;
+    const rewind_len = if (srv.info.effectiveRewindCuts()) prompt.rewindLen(srv, cx, input.messages, count, input.tools, prompt_ids, thinking, effort) else 0;
     return .{ .ids = prompt_ids, .history_len = history_len, .rewind_len = rewind_len };
 }
 

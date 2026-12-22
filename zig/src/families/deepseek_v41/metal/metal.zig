@@ -72,6 +72,7 @@ test {
     _ = @import("published_admission_test.zig");
     _ = @import("shared_nax_funnel_test.zig");
     _ = @import("engram_safetensors_test.zig");
+    _ = @import("prompt_sets_test.zig");
     _ = @import("engram_fallback_test.zig");
     _ = tail_input;
     std.testing.refAllDecls(@This());
