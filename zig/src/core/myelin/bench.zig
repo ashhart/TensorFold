@@ -156,6 +156,11 @@ pub fn timePair(
         b_samples[round * 2 + 1] = try timeRotating(queue, cand, x, wts, xs, y_cand, rows, inner_reps);
         a_samples[round * 2 + 1] = try timeRotating(queue, base, x, wts, xs, y_ref, rows, inner_reps);
     }
+    return scorePairs(a_samples, b_samples, need_wins);
+}
+
+/// Evaluates 4 paired A-B-B-A samples (seconds): `gain_pct` > 0 only for >= `need_wins` wins passing `stablePairs`.
+pub fn scorePairs(a_samples: [4]f64, b_samples: [4]f64, need_wins: usize) Timing {
     var wins: usize = 0;
     var pair_gains: [4]f64 = undefined;
     for (0..4) |idx| {

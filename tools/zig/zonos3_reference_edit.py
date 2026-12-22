@@ -45,7 +45,7 @@ def edit_cases(args):
     embedding = str(Path(args.release) / f"{VOICE}.embedding.npy")
 
     def clip(name, dump):
-        rows = torch.as_tensor(np.load(Path(dump) / "rows.npy"), dtype=torch.int64)[:, :10]
+        rows = torch.as_tensor(np.load(Path(dump) / "rows.npy", allow_pickle=False), dtype=torch.int64)[:, :10]
         frames = shear_up(rows, 4097)
         codes = frames[: int(((frames >= 0) & (frames < 4096)).all(dim=1).sum())].numpy().astype(np.int32)
         np.save(out / f"{name}.npy", codes)
@@ -123,10 +123,10 @@ def edit(args):
     assets = ReferenceAssets.load(steer_bundle=args.steer_bundle, laci_heads=heads)
     ctx = ReferenceContext(lm, assets, device)
     lora = AccentState.for_model(lm, adapter, 1.0)
-    clip = torch.as_tensor(np.load(case["codes"]), dtype=torch.int64)
+    clip = torch.as_tensor(np.load(case["codes"], allow_pickle=False), dtype=torch.int64)
     embedding = None
     if case.get("embedding"):
-        embedding = torch.as_tensor(np.load(case["embedding"]).astype(np.float32).reshape(-1))
+        embedding = torch.as_tensor(np.load(case["embedding"], allow_pickle=False).astype(np.float32).reshape(-1))
     hop = int(matched_codec.entry(config.audio_codec)["hop"])
     fills = []
 
@@ -239,7 +239,7 @@ def speaker(args):
     entry = registry_entry("ownmect_s2")
     entry["checkpoint"] = args.checkpoint
     model = MECTFbankSpeakerEmbedding(entry, device="cpu")
-    audio = torch.as_tensor(np.load(args.audio), dtype=torch.float32).reshape(1, -1)
+    audio = torch.as_tensor(np.load(args.audio, allow_pickle=False), dtype=torch.float32).reshape(1, -1)
     taps = {}
     net = model.model
     with torch.inference_mode():
@@ -345,7 +345,7 @@ def aligner(args):
     out.mkdir(parents=True, exist_ok=True)
     net, encoder = web_aligner(args.weights)
     hub = FuseAlignAligner(net, encoder, batch_size=1)
-    audio = torch.as_tensor(np.load(args.audio), dtype=torch.float32).reshape(-1)
+    audio = torch.as_tensor(np.load(args.audio, allow_pickle=False), dtype=torch.float32).reshape(-1)
     tokens = json.loads(Path(args.tokens).read_text())
     taps = {}
     hooks = [encoder.register_forward_hook(lambda m, i, o: taps.__setitem__("text_feats", o[0].float().numpy()))]
@@ -402,7 +402,7 @@ def served_cases(args):
     out = Path(args.out)
     voice = str(Path(args.release) / f"{VOICE}.embedding.npy")
     long_text = " ".join([TEXT] * 4)
-    seconds = {name: len(np.load(out / f"{name}_clip" / "codes.npy")) / 15.0 for name in ("short", "long")}
+    seconds = {name: len(np.load(out / f"{name}_clip" / "codes.npy", allow_pickle=False)) / 15.0 for name in ("short", "long")}
     texts = {"short": TEXT, "long": long_text}
 
     def spread(name, lead=0.2):

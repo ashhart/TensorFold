@@ -5,6 +5,7 @@ pub const shards = @import("shards.zig");
 pub const shard_stage = @import("shard_stage.zig");
 pub const kernels = @import("kernels.zig");
 pub const weights = @import("weights.zig");
+pub const moe_compact = @import("weights_moe_compact.zig");
 pub const graph = @import("graph.zig");
 pub const state = @import("state.zig");
 pub const round = @import("round.zig");
@@ -42,4 +43,5 @@ test {
     _ = @import("dflash2_test.zig");
     _ = @import("backend_test.zig");
     _ = shard_stage;
+    _ = moe_compact;
 }

@@ -44,17 +44,27 @@ pub fn encodeWith(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer,
             g.gatePlan(pp, e, rt, s.plan, s.hn2, w.gate_w, s.sync, R, c.hidden, sh.experts, sh.topk, c.routed_scale);
         }
         try sharedUp(x, e, w, s.hq2);
-        ex.quant(&x.p.experts, e, cv(ex.Ref, s.hn2), cv(ex.Ref, s.xq), cv(ex.Ref, s.xqs), call);
+        const use_xdec = x.p.xdec != null and pipelines.xdec.eligible(call);
+        if (!use_xdec) ex.quant(&x.p.experts, e, cv(ex.Ref, s.hn2), cv(ex.Ref, s.xq), cv(ex.Ref, s.xqs), call);
         e.barrier();
         // gate/up (the route weight inside) beside the shared SwiGLU and the hc mixes; then down beside the shared w2
         if (fin) |m| f.mixFinish(&x.p.fused, e, m, R);
         f.swiglu(&x.p.fused, e, cv(f.Ref, s.sg), cv(f.Ref, s.su), cv(f.Ref, s.sact), cv(f.Ref, s.sactq), R * c.expert_width, c.swiglu_limit);
         ex.use(e, w.backing());
-        ex.upCoded(&x.p.experts, e, cv(ex.Ref, s.xq), cv(ex.Ref, s.xqs), table, route, cv(ex.Ref, s.act), call);
-        e.barrier();
-        try x.proj(e, s.sactq, w.shared[1], s.sout, false);
-        ex.down(&x.p.experts, e, cv(ex.Ref, s.act), table, route, cv(ex.Ref, s.eout), call);
-        e.barrier();
+        if (use_xdec) {
+            const xd = &x.p.xdec.?;
+            pipelines.xdec.encodeUp(xd, e, cv(ex.Ref, s.hq2), table, route, cv(ex.Ref, s.act), call, c.swiglu_limit);
+            e.barrier();
+            try x.proj(e, s.sactq, w.shared[1], s.sout, false);
+            pipelines.xdec.encodeDown(xd, e, cv(ex.Ref, s.act), table, route, cv(ex.Ref, s.eout), call);
+            e.barrier();
+        } else {
+            ex.upCoded(&x.p.experts, e, cv(ex.Ref, s.xq), cv(ex.Ref, s.xqs), table, route, cv(ex.Ref, s.act), call);
+            e.barrier();
+            try x.proj(e, s.sactq, w.shared[1], s.sout, false);
+            ex.down(&x.p.experts, e, cv(ex.Ref, s.act), table, route, cv(ex.Ref, s.eout), call);
+            e.barrier();
+        }
         return join(x, e, sh, j, call);
     }
     // the gate's fp32 logits of the bf16 weight beside the shared expert's FP8 w1 and w3 on act_quant(x)

@@ -47,6 +47,20 @@ pub const Layer = struct {
     scalar: u64, // bf16 [1]: the residual's layer scalar
     /// The E-series' per-layer block, null without.
     ple: ?Ple = null,
+    /// The 26B-A4B routed MoE block, null on dense variants.
+    moe: ?Moe = null,
+};
+
+/// A layer's routed MoE block (26B-A4B): router, scales, packed 4-bit g64 experts, and parallel pre/post norms.
+pub const Moe = struct {
+    router: Proj,
+    router_scale: u64,
+    per_expert_scale: u64,
+    experts_up: u64,
+    experts_down: u64,
+    pre_ff_2: u64,
+    post_ff_1: u64,
+    post_ff_2: u64,
 };
 
 /// A layer's per-layer input block: gate [width, hidden], projection [hidden, width], post norm bf16 [hidden].
@@ -195,6 +209,23 @@ const Ctx = struct {
         try x.s.synchronize(); // the next projection's staging overwrites this one's
         return out;
     }
+
+    /// Stage and pack one 3D MLX 4-bit g64 expert projection ([E, n, k/8], [E, n, k/64]) into `out`.
+    fn expertsInto(x: *Ctx, prefix: []const u8, count: usize, n: usize, k: usize, out: u64, m: usize, mi: usize) !void {
+        var buf: [192]u8 = undefined;
+        const specs = [_]struct { []const u8, core.checkpoint.DType, usize }{ .{ "weight", .u32, k / 8 }, .{ "scales", .bf16, k / 64 }, .{ "biases", .bf16, k / 64 } };
+        var raw: [3]u64 = undefined;
+        var at: usize = 0;
+        for (specs, &raw) |sp, *r| {
+            const t = try x.ck.expect(try std.fmt.bufPrint(&buf, "{s}.{s}", .{ prefix, sp[0] }), sp[1], &.{ count, n, sp[2] });
+            if (at + t.bytes.len > x.stage.len) return error.StageTooSmall;
+            try x.stage.upload(at, t.bytes);
+            r.* = x.stage.ptr + at;
+            at += t.bytes.len;
+        }
+        try x.k.moe.packInto(x.s, raw[0], raw[1], raw[2], out, count, n, k, m, mi);
+        try x.s.synchronize();
+    }
 };
 
 const lm = "language_model.model.";
@@ -214,9 +245,19 @@ pub fn loadVariant(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, s:
     }
     if (variant != null) return error.GemmaVariantNeedsExlr8;
     const c = try cfg.Config.read(gpa, io, dir);
-    if (c.geo.layer_input != 0) try requireAffineInputs(c) else try c.requireDense(); // the E-series (#1222)
+    if (c.geo.isMoe()) try requireMoeAffine(c) else if (c.geo.layer_input != 0) try requireAffineInputs(c) else try c.requireDense();
     if (c.geo.layer_input != 0 and images) return error.GemmaESeriesImagesNotServed;
     return loadConfig(gpa, io, d, s, k, dir, c, layers, images);
+}
+
+/// The CUDA 26B-A4B MoE path packs 4-bit g64 experts; router.proj takes any MLX affine width or BF16.
+pub fn requireMoeAffine(c: cfg.Config) !void {
+    if (!c.geo.isMoe()) return;
+    const ws = &c.widths;
+    for (0..c.geo.layers) |i| {
+        if (!std.meta.eql(ws.expert_gate[i], cfg.widths.fast) or !std.meta.eql(ws.expert_up[i], cfg.widths.fast) or !std.meta.eql(ws.expert_down[i], cfg.widths.fast))
+            return error.GemmaMoeExpertWidthNotServed;
+    }
 }
 
 /// The CUDA E-series reads its per-layer linears and table at an MLX affine width only (a BF16 one: dense_rows, next).
@@ -235,8 +276,14 @@ fn loadConfig(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, s: cuda
     var ck = try core.checkpoint.Checkpoint.openModel(gpa, io, dir);
     defer core.checkpoint.cache.close(&ck);
     const h = geo.hidden;
-    // the largest projection as stored: the tied head's table
-    var stage = try DeviceBuffer.alloc(d, cfg.vocab * h * c.widths.embed.bits / 8 + 2 * cfg.vocab * (h / 64) * 2);
+    // the largest projection as stored: the tied head's table, or a 3D MoE expert bank if wider
+    const embed_stage = cfg.vocab * h * c.widths.embed.bits / 8 + 2 * cfg.vocab * (h / 64) * 2;
+    const moe_stage = if (geo.isMoe()) blk: {
+        const up = geo.num_experts * geo.moe_intermediate * (h / 2 + h / 16);
+        const down = geo.num_experts * h * (geo.moe_intermediate / 2 + geo.moe_intermediate / 16);
+        break :blk @max(up, down);
+    } else 0;
+    var stage = try DeviceBuffer.alloc(d, @max(embed_stage, moe_stage));
     defer stage.free();
     var x: Ctx = .{ .w = &w, .d = d, .s = s, .k = k, .ck = &ck, .stage = stage };
     w.embed_bits = c.widths.embed.bits;
@@ -304,6 +351,29 @@ fn loadConfig(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, s: cuda
             .gate = try x.linear(try name(&buf, p, "per_layer_input_gate"), geo.layer_input, h, c.widths.layer_gate[i].?.bits),
             .project = try x.linear(try name(&buf, p, "per_layer_projection"), h, geo.layer_input, c.widths.layer_project[i].?.bits),
             .post_norm = try x.tensor(try name(&buf, p, "post_per_layer_input_norm.weight"), .bf16, &.{h}),
+        };
+        l.moe = if (!geo.isMoe()) null else blk: {
+            const e = geo.num_experts;
+            const ni = geo.moe_intermediate;
+            const router: Proj = if (c.widths.router[i]) |rw|
+                try x.linear(try name(&buf, p, "router.proj"), e, h, rw.bits)
+            else
+                .{ .bf = .{ .n = e, .k = h, .w = try x.tensor(try name(&buf, p, "router.proj.weight"), .bf16, &.{ e, h }) } };
+            const experts_up = try x.w.alloc(x.d, cuda.experts.Affine4Experts.pairBytes(e, ni, h));
+            const experts_down = try x.w.alloc(x.d, cuda.experts.Affine4Experts.bytes(e, h, ni));
+            try x.expertsInto(try name(&buf, p, "experts.switch_glu.gate_proj"), e, ni, h, experts_up, 2, 0);
+            try x.expertsInto(try name(&buf, p, "experts.switch_glu.up_proj"), e, ni, h, experts_up, 2, 1);
+            try x.expertsInto(try name(&buf, p, "experts.switch_glu.down_proj"), e, h, ni, experts_down, 1, 0);
+            break :blk .{
+                .router = router,
+                .router_scale = try x.tensor(try name(&buf, p, "router.scale"), .bf16, &.{h}),
+                .per_expert_scale = try x.tensor(try name(&buf, p, "router.per_expert_scale"), .bf16, &.{e}),
+                .experts_up = experts_up,
+                .experts_down = experts_down,
+                .pre_ff_2 = try x.tensor(try name(&buf, p, "pre_feedforward_layernorm_2.weight"), .bf16, &.{h}),
+                .post_ff_1 = try x.tensor(try name(&buf, p, "post_feedforward_layernorm_1.weight"), .bf16, &.{h}),
+                .post_ff_2 = try x.tensor(try name(&buf, p, "post_feedforward_layernorm_2.weight"), .bf16, &.{h}),
+            };
         };
     }
     if (images) {

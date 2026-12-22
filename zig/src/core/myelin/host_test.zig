@@ -11,7 +11,9 @@ test {
     _ = @import("day0_model_helpers.zig");
     _ = @import("block_graph.zig");
     _ = @import("exact.zig");
+    _ = @import("explore.zig");
     _ = @import("genome.zig");
+    _ = @import("hardening_test.zig");
     _ = @import("open_kernels.zig");
     _ = @import("transfer.zig");
     _ = @import("transfer_dispatch_test.zig");
@@ -149,11 +151,14 @@ test "day0_tuner d1 cache line round-trip and atomic disk persistence" {
     var slug_buf: [64]u8 = undefined;
     try t.expectEqualStrings("apple-m5-max", tuner_mod.chipSlug("Apple M5 Max", &slug_buf));
     try t.expectEqualStrings("unknown", tuner_mod.chipSlug("   ", &slug_buf));
-    try t.expectEqual(@as(?[]u8, null), try tuner_mod.cachePathFromBase(a, null, "Apple M5 Max"));
+    try t.expectEqual(@as(?[]u8, null), try tuner_mod.cachePathFromBase(a, null, "Apple M5 Max", "/models/a"));
 
-    const derived = (try tuner_mod.cachePathFromBase(a, "/tmp/myelin/day0_cache.json", "Apple M5 Max")).?;
+    const derived = (try tuner_mod.cachePathFromBase(a, "/tmp/myelin/day0_cache.json", "Apple M5 Max", "/models/a")).?;
     defer a.free(derived);
-    try t.expectEqualStrings("/tmp/myelin/day0-apple-m5-max.myelin", derived);
+    const want_hash = tuner_mod.modelIdentityHash("/models/a");
+    const want_derived = try std.fmt.allocPrint(a, "/tmp/myelin/day0-apple-m5-max-{s}.myelin", .{want_hash});
+    defer a.free(want_derived);
+    try t.expectEqualStrings(want_derived, derived);
 
     // Format + parse round-trip
     const orig: tuner_mod.CacheEntry = .{
@@ -192,14 +197,14 @@ test "day0_tuner d1 cache line round-trip and atomic disk persistence" {
     const base_path = try std.fs.path.join(a, &.{ root, "day0_cache.json" });
     defer a.free(base_path);
 
-    var t1 = tuner_mod.Day0Tuner.init(a, io, base_path, "Apple M5 Pro");
+    var t1 = tuner_mod.Day0Tuner.init(a, io, base_path, "Apple M5 Pro", "/models/a");
     defer t1.deinit(a);
     try t.expectEqual(@as(usize, 0), t1.cacheCount(io));
     t1.recordPromotion(a, io, 0, .{ .kind = .day0_qmv, .k = 3072, .n = 8192, .xs = true, .bits = 4, .group = 64 }, orig.genome, 128.5, 71.25, 44.55, true);
     try t.expectEqual(@as(usize, 1), t1.cacheCount(io));
 
     // Fresh tuner on a brand-new session loads the saved winner automatically
-    var t2 = tuner_mod.Day0Tuner.init(a, io, base_path, "Apple M5 Pro");
+    var t2 = tuner_mod.Day0Tuner.init(a, io, base_path, "Apple M5 Pro", "/models/a");
     defer t2.deinit(a);
     try t.expectEqual(@as(usize, 1), t2.cacheCount(io));
     var cands: [32]tuner_mod.SuggestedCandidate = undefined;

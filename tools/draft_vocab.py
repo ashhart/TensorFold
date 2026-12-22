@@ -34,8 +34,9 @@ def text_main() -> None:
     p.add_argument("--exclude", help="ids never kept (tokens the privacy gate flags)")
     args = p.parse_args()
     tok = Tokenizer.from_file(args.tokenizer)
-    if args.size > tok.get_vocab_size():
-        p.error(f"--size {args.size} is more than the tokenizer's {tok.get_vocab_size()} ids")
+    vocab = tok.get_vocab_size()
+    if args.size > vocab:
+        p.error(f"--size {args.size} is more than the tokenizer's {vocab} ids")
     counts: collections.Counter = collections.Counter()
     files = sorted({f for pat in args.patterns for f in glob.glob(pat, recursive=True)})
     total = used = 0
@@ -55,15 +56,31 @@ def text_main() -> None:
     if args.added_tokens:
         keep |= {t["id"] for t in json.loads(open(args.tokenizer).read())["added_tokens"]}
     if args.base:
-        keep |= {int(t) for t in open(args.base).read().split()}
-    drop = {int(t) for t in open(args.exclude).read().split()} if args.exclude else set()
+        try:
+            base = {int(t) for t in open(args.base).read().split()}
+        except ValueError:
+            p.error(f"{args.base} is not a draft vocabulary (one id per line)")
+        out_of_range = sorted(i for i in base if not 0 <= i < vocab)
+        if out_of_range:
+            p.error(f"{args.base}: {len(out_of_range)} ids are outside the tokenizer's {vocab} ids")
+        keep |= base
+    if args.exclude:
+        try:
+            drop = {int(t) for t in open(args.exclude).read().split()}
+        except ValueError:
+            p.error(f"{args.exclude} is not an id list (one id per line)")
+        out_of_range = sorted(i for i in drop if not 0 <= i < vocab)
+        if out_of_range:
+            p.error(f"{args.exclude}: {len(out_of_range)} ids are outside the tokenizer's {vocab} ids")
+    else:
+        drop = set()
     keep -= drop
     for tid, count in counts.most_common():
         if len(keep) >= args.size or count < args.min_count:
             break
         if tid not in drop:
             keep.add(tid)
-    fill = iter(range(args.keep_below, tok.get_vocab_size()))
+    fill = iter(range(args.keep_below, vocab))
     while len(keep) < args.size:                       # the id prefix fills a short list
         t = next(fill)
         if t not in drop:

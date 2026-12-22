@@ -16,24 +16,25 @@ pub fn tableLen(capacity: usize) usize {
 
 /// Stream layout on pages: fixed part + table (+ `extra`), and token bytes (13,056 bf16, 6,960 E4M3 with MTP head).
 pub fn layout(gpa: std.mem.Allocator, e: *const Engine, extra: u64) !kv.Layout {
-    const fixed = try state.State.pagedBytesOf(gpa, &e.w, e.capacity, tableLen(e.capacity), e.settings.kv_split, e.mtp);
+    const fixed = try state.State.pagedBytesOf(gpa, &e.w, e.capacity, tableLen(e.capacity), e.settings.kv_split, e.mtpHead());
     // TF_GLM_KV_HOST: a page costs the device only its pooled keys (the pages themselves are in host memory)
     const page = if (kv_host.onHost()) pkPageBytes(e) else pageBytes(e);
+    if (page == 0) return error.NoPagedCaches;
     const classes: u32 = if (e.settings.kv_split) @intCast(e.share.world) else 1; // TF_GLM_KV_SPLIT: an owner class a rank
     return .{ .fixed_bytes = fixed + extra, .token_bytes = page / state.page_rows, .page_tokens = state.page_rows, .snap_bytes = 0, .classes = classes };
 }
 
 /// A page's bytes for engine `e`: its cache format's parts, the target MTP head's only when it is loaded.
 pub fn pageBytes(e: *const Engine) u64 {
-    return state.pageBytesOf(&e.w, e.settings.kv8, e.mtp);
+    return state.pageBytesOf(&e.w, e.settings.kv8, e.mtpHead());
 }
 fn pkPageBytes(e: *const Engine) u64 {
-    return state.shapeOfFormat(&e.w, e.settings.kv8, e.mtp).pkPageBytes();
+    return state.shapeOfFormat(&e.w, e.settings.kv8, e.mtpHead()).pkPageBytes();
 }
 
 /// A paged sequence of engine `e`'s format on the pages at `at`.
 fn pagedState(e: *const Engine, at: state.Paged) !fw.State {
-    return fw.State.initPagedFormat(e.gpa, e.d, &e.w, e.capacity, at, e.settings.kv8, e.mtp);
+    return fw.State.initPagedFormat(e.gpa, e.d, &e.w, e.capacity, at, e.settings.kv8, e.mtpHead());
 }
 
 /// TF_KV_SHARE: a kept state's slot (`e.share_pages`: its prefix's pages left to the store), at the window's last mark.
@@ -77,7 +78,7 @@ fn on(e: *const Engine, base: u64, n: usize) state.Paged {
     const at: state.Paged = .{ .kv = base, .pages = tableLen(e.capacity), .page_bytes = pageBytes(e) };
     if (!e.settings.kv_split) return at;
     const pooled = pkPageBytes(e);
-    return .{ .kv = base + n * pooled, .pages = at.pages, .page_bytes = state.latentPageBytesOf(&e.w, e.settings.kv8, e.mtp), .pk = base, .pk_page = pooled, .split = true };
+    return .{ .kv = base + n * pooled, .pages = at.pages, .page_bytes = state.latentPageBytesOf(&e.w, e.settings.kv8, e.mtpHead()), .pk = base, .pk_page = pooled, .split = true };
 }
 
 pub const Pages = struct {
@@ -403,3 +404,40 @@ pub const Pages = struct {
         }
     };
 };
+
+test "external drafter drops the MTP layer's KV page budget while keeping native MTP unchanged" {
+    const weights = @import("cuda_weights.zig");
+    var layers: [4]weights.Layer = undefined;
+    for (&layers, [_]bool{ false, true, false, true }) |*l, mla| l.mixer = if (mla) .{ .mla = undefined } else .{ .kda = undefined };
+    const c: @import("config.zig").Config = .{};
+    var e: Engine = undefined;
+    e.w = .{ .gpa = std.testing.allocator, .config = c, .share = try @import("cuda_shard.zig").Share.of(&c, 0, 2), .layers = &layers };
+    e.settings = .{};
+    e.mtp = true;
+    e.has_drafter = false;
+    const with_mtp = pageBytes(&e);
+    e.has_drafter = true;
+    const with_drafter = pageBytes(&e);
+    try std.testing.expect(with_drafter < with_mtp);
+    try std.testing.expectEqual(state.pageBytesOf(&e.w, false, false), with_drafter);
+    e.settings.kv8 = true;
+    try std.testing.expectEqual(state.pageBytesOf(&e.w, true, false), pageBytes(&e));
+}
+
+test "external drafter on KDA-only thin layers (no MLA caches) refuses 0-byte paged layout" {
+    const weights = @import("cuda_weights.zig");
+    var layers: [3]weights.Layer = undefined;
+    for (&layers) |*l| l.mixer = .{ .kda = undefined };
+    const c: @import("config.zig").Config = .{};
+    var e: Engine = undefined;
+    e.w = .{ .gpa = std.testing.allocator, .config = c, .share = try @import("cuda_shard.zig").Share.of(&c, 0, 2), .layers = &layers };
+    e.capacity = 4096;
+    e.settings = .{};
+    e.mtp = true;
+    e.has_drafter = false;
+    try std.testing.expect(pageBytes(&e) > 0);
+    e.has_drafter = true;
+    try std.testing.expectEqual(@as(u64, 0), pageBytes(&e));
+    try std.testing.expectEqual(@as(u64, 0), pkPageBytes(&e));
+    try std.testing.expectError(error.NoPagedCaches, layout(std.testing.allocator, &e, 0));
+}

@@ -2,109 +2,52 @@
 
 from __future__ import annotations
 
-import hashlib
 import importlib
-import ipaddress
 import json
 import math
-import re
-import struct
 import threading
 import time
 from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
 
 import httpx
 
+from .myelin_hive_codec import (
+    _GENOME_ID,
+    _KEY_HEX,
+    MAX_GAIN_PCT,
+    MAX_SOURCE_BYTES,
+    MIN_GAIN_PCT,
+    SCHEMA,
+    UNSIGNED,
+    VOTE_SCHEMA,
+    canonical,
+    code_sha256,
+    extract_registry_genome,
+    gain_in_bounds,
+    is_authoritative_genome_404,
+    pinned_keys,
+    proof_gain,
+    registry_url_allowed,
+    signing_message,
+    vote_message,
+)
+from .myelin_hive_codec import (
+    verify_registry_copy as _verify_registry_copy,
+)
 from .myelin_hive_daemon import HiveDaemon
 from .myelin_hive_match import hardware_named, normalize_backend, normalize_chip, target_matches_live
 
-SCHEMA = "myelin.pckg.v2"
-VOTE_SCHEMA = "myelin.vote.v2"
+__all__ = [
+    "DEFAULT_HIVE_URL", "MAX_GAIN_PCT", "MAX_SOURCE_BYTES", "MIN_GAIN_PCT", "OFF", "SCHEMA", "UNSIGNED",
+    "VOTE_SCHEMA", "_GENOME_ID", "_KEY_HEX", "MyelinHive", "canonical", "code_sha256", "gain_in_bounds",
+    "hardware_named", "normalize_backend", "normalize_chip", "pinned_keys", "proof_gain", "registry_url_allowed",
+    "signing_message", "target_matches_live", "verify_pckg", "verify_registry_copy", "vote_message",
+]
+
 DEFAULT_HIVE_URL = ""
-MAX_SOURCE_BYTES = 128 * 1024
-UNSIGNED = ("signature", "hive")                  # what a signature leaves out: itself and this node's own notes
 OFF = "the Myelin Hive is off: turn it on in Settings (Myelin Hive) to publish, pull or activate genomes"
-_GENOME_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
-_KEY_HEX = re.compile(r"^[0-9a-f]{64}$")
-
-
-def canonical(value: Any) -> str:
-    """The signed encoding, the same in hive-server/worker.js: typed, hex strings, float64 bits, sorted ASCII keys."""
-    if value is None:
-        return "n"
-    if value is True:
-        return "t"
-    if value is False:
-        return "f"
-    if isinstance(value, (int, float)):
-        number = float(value)                    # JSON numbers are doubles to the Worker: 48 and 48.0 sign alike
-        if not math.isfinite(number):
-            raise ValueError("a signed number must be finite")
-        return "d" + struct.pack(">d", number).hex()
-    if isinstance(value, str):
-        return "s" + value.encode("utf-8").hex()
-    if isinstance(value, list):
-        return "[" + ",".join(canonical(v) for v in value) + "]"
-    if isinstance(value, dict):
-        keys = sorted(value)
-        if not all(isinstance(k, str) and k.isascii() for k in keys):
-            raise ValueError("signed keys are ASCII strings")
-        return "{" + ",".join("s" + k.encode().hex() + ":" + canonical(value[k]) for k in keys) + "}"
-    raise ValueError(f"a {type(value).__name__} cannot be signed")
-
-
-def signing_message(pckg: dict[str, Any]) -> bytes:
-    """The bytes a publisher signs: the schema line, then every field but the signature and local notes."""
-    return (SCHEMA + "\n" + canonical({k: v for k, v in pckg.items() if k not in UNSIGNED})).encode("ascii")
-
-
-def vote_message(body: dict[str, Any]) -> bytes:
-    """A vote names the genome and the code it ran, so it can never count for other code under the same id."""
-    fields = {k: body.get(k) for k in ("genome_id", "code_sha256", "chip_norm", "gain_pct")}
-    return (VOTE_SCHEMA + "\n" + canonical(fields)).encode("ascii")
-
-
-def pinned_keys(raw: Iterable[Any]) -> frozenset[str]:
-    """The publisher keys Settings pin: 64 hex digits each, any other entry ignored."""
-    return frozenset(k.strip().lower() for k in raw if isinstance(k, str) and _KEY_HEX.match(k.strip().lower()))
-
-
-def registry_url_allowed(url: str) -> bool:
-    """A registry over HTTPS, or plain HTTP to this machine's loopback only; empty means none."""
-    if not url:
-        return True
-    parts = urlsplit(url)
-    if parts.scheme == "https" and parts.hostname:
-        return True
-    if parts.scheme != "http" or not parts.hostname:
-        return False
-    if parts.hostname == "localhost":
-        return True
-    try:
-        return ipaddress.ip_address(parts.hostname).is_loopback
-    except ValueError:
-        return False
-
-
-def code_sha256(pckg: dict[str, Any]) -> str:
-    pay = pckg.get("payload") if isinstance(pckg, dict) else None
-    src = pay.get("source") if isinstance(pay, dict) else None
-    return hashlib.sha256(str(src or "").encode("utf-8")).hexdigest()
-
-
-def proof_gain(g: dict[str, Any]) -> float | None:
-    """A genome's proof gain as a finite number, 0 when it names none; None for null, text, a bool, inf or NaN."""
-    v = (g.get("proof") or {}).get("gain_pct", 0.0)
-    if isinstance(v, bool) or not isinstance(v, (int, float)):
-        return None
-    try:
-        f = float(v)
-    except OverflowError:
-        return None
-    return f if math.isfinite(f) else None
 
 
 def verify_pckg(pckg: dict[str, Any], trusted: frozenset[str], crypto: Any) -> tuple[bool, str]:
@@ -115,15 +58,19 @@ def verify_pckg(pckg: dict[str, Any], trusted: frozenset[str], crypto: Any) -> t
         return False, "invalid genome_id"
     if any(not isinstance(pckg.get(k) or {}, dict) for k in ("hardware", "target", "payload", "proof")):
         return False, "hardware, target, payload and proof must be objects"      # read with .get() below
-    src = str((pckg.get("payload") or {}).get("source") or "")
+    raw_src = (pckg.get("payload") or {}).get("source")
+    src = raw_src if isinstance(raw_src, str) else ""
     if not src or len(src.encode("utf-8")) > MAX_SOURCE_BYTES:
         return False, "missing or oversized kernel source"
     if code_sha256(pckg) != str((pckg.get("payload") or {}).get("code_sha256") or ""):
         return False, "code_sha256 mismatch (payload tampered)"
     if (pckg.get("proof") or {}).get("bit_exact") is not True:
         return False, "only genomes whose output bytes matched their baseline are accepted"
-    if proof_gain(pckg) is None:                          # sorted by it: one such genome failed every Hive listing
+    gain = proof_gain(pckg)
+    if gain is None:                          # sorted by it: one such genome failed every Hive listing
         return False, "proof.gain_pct must be a finite number"
+    if not (MIN_GAIN_PCT <= gain <= MAX_GAIN_PCT):
+        return False, "proof.gain_pct must be between 0 and 500"
     if not hardware_named(pckg):
         return False, "hardware.chip_norm and hardware.backend are required: a genome is for one chip and one backend"
     pub = str(pckg.get("publisher_pubkey") or "").lower()
@@ -138,6 +85,16 @@ def verify_pckg(pckg: dict[str, Any], trusted: frozenset[str], crypto: Any) -> t
     except (ValueError, UnicodeError, TypeError, AttributeError, ArithmeticError, RecursionError):
         return False, "malformed signature or signed fields"
     return (True, "ok") if ok else (False, "Ed25519 signature does not verify")
+
+
+def verify_registry_copy(
+    remote: Any,
+    local_pckg: dict[str, Any],
+    trusted: frozenset[str],
+    crypto: Any,
+) -> tuple[bool, str]:
+    """Cross-checks a registry genome against the verified local store before trusting or re-voting on it."""
+    return _verify_registry_copy(remote, local_pckg, trusted, crypto, verify_pckg)
 
 
 class MyelinHive:
@@ -210,12 +167,13 @@ class MyelinHive:
             data = json.loads(self._path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return
-        cfg = data.get("config") if isinstance(data, dict) else None
+        if not isinstance(data, dict):
+            return
+        cfg = data.get("config")
         if isinstance(cfg, dict):
             if isinstance(cfg.get("registry_url"), str) and registry_url_allowed(cfg["registry_url"]):
                 self._config["registry_url"] = cfg["registry_url"]
-            if isinstance(cfg.get("auto_publish"), bool):
-                self._config["auto_publish"] = cfg["auto_publish"]
+            self._apply_daemon_settings(cfg)
         for g in data.get("genomes") or []:
             if isinstance(g, dict) and g.get("genome_id"):
                 self._genomes[str(g["genome_id"])] = g
@@ -235,6 +193,15 @@ class MyelinHive:
     def auto_publish(self) -> bool:
         return self.enabled() and bool(self._config.get("auto_publish"))
 
+    def _apply_daemon_settings(self, patch: dict[str, Any]) -> None:
+        for key in ("auto_publish", "auto_pull", "auto_activate_verified"):
+            if isinstance(patch.get(key), bool):
+                self._config[key] = patch[key]
+        for key, lo, hi in (("idle_cadence_s", 2.0, 600.0), ("thermal_budget_ms_per_min", 200.0, 60000.0)):
+            value = patch.get(key)
+            if type(value) is int or (isinstance(value, float) and math.isfinite(value)):
+                self._config[key] = float(max(lo, min(hi, value)))
+
     def configure(self, patch: dict[str, Any]) -> dict[str, Any]:
         if not self.enabled():
             return {"ok": False, "error": OFF}
@@ -244,16 +211,7 @@ class MyelinHive:
                 if not registry_url_allowed(url):
                     return {"ok": False, "error": "a registry URL is https://, or http:// to this machine's loopback"}
                 self._config["registry_url"] = url
-            if "auto_publish" in patch and isinstance(patch["auto_publish"], bool):
-                self._config["auto_publish"] = patch["auto_publish"]
-            if "auto_pull" in patch and isinstance(patch["auto_pull"], bool):
-                self._config["auto_pull"] = patch["auto_pull"]
-            if "auto_activate_verified" in patch and isinstance(patch["auto_activate_verified"], bool):
-                self._config["auto_activate_verified"] = patch["auto_activate_verified"]
-            if "idle_cadence_s" in patch and isinstance(patch["idle_cadence_s"], (int, float)):
-                self._config["idle_cadence_s"] = max(2.0, min(600.0, float(patch["idle_cadence_s"])))
-            if "thermal_budget_ms_per_min" in patch and isinstance(patch["thermal_budget_ms_per_min"], (int, float)):
-                self._config["thermal_budget_ms_per_min"] = max(200.0, min(60000.0, float(patch["thermal_budget_ms_per_min"])))
+            self._apply_daemon_settings(patch)
             self._save_locked()
         self.sync_daemon()
         return self.status()
@@ -297,6 +255,20 @@ class MyelinHive:
         items.sort(key=lambda g: proof_gain(g) or 0.0, reverse=True)
         return items
 
+    def _attach_graph_model_type(self, live: Any, client: httpx.Client | None = None) -> Any:
+        """Best-effort /v1/myelin/graph lookup to attach model_type when status omits arch and model_type."""
+        if not isinstance(live, dict) or not live.get("chip") or live.get("arch") or live.get("model_type"):
+            return live
+        url = f"{self._engine_root().rstrip('/')}/v1/myelin/graph"
+        try:
+            r = (client.get(url, headers=self._engine_headers(), timeout=3.0)
+                 if client is not None else httpx.get(url, headers=self._engine_headers(), timeout=3.0, trust_env=False))
+            graph = r.json() if r.status_code == 200 else None
+        except (httpx.HTTPError, ValueError):
+            return live
+        mtype = graph.get("model_type") if isinstance(graph, dict) and graph.get("valid") is True else None
+        return {**live, "model_type": mtype.strip()} if isinstance(mtype, str) and mtype.strip() else live
+
     def status(self, live_status: dict[str, Any] | None = None) -> dict[str, Any]:
         if not self.enabled():
             return {"enabled": False, "message": OFF, "genomes": [], "total_genomes": 0}
@@ -305,7 +277,7 @@ class MyelinHive:
                 r = httpx.get(f"{self._engine_root().rstrip('/')}/v1/myelin/status", headers=self._engine_headers(),
                               timeout=3.0, trust_env=False)
                 if r.status_code == 200:
-                    live_status = r.json()
+                    live_status = self._attach_graph_model_type(r.json())
             except (httpx.HTTPError, ValueError):         # an engine down, or a status that is not JSON
                 live_status = None
         peers = self._peers_fn()
@@ -416,7 +388,7 @@ class MyelinHive:
         try:
             with httpx.Client(trust_env=False) as client:
                 sr = client.get(f"{root}/v1/myelin/status", headers=self._engine_headers(), timeout=5.0)
-                st = sr.json() if sr.status_code == 200 else None
+                st = self._attach_graph_model_type(sr.json(), client) if sr.status_code == 200 else None
         except (httpx.HTTPError, ValueError):             # an engine down, or a status that is not JSON
             st = None
         if not isinstance(st, dict):
@@ -434,7 +406,9 @@ class MyelinHive:
                     published.append(str(res["genome_id"]))
         return {"ok": True, "published_count": len(published), "genome_ids": published, "hive": self.status(st)}
 
-    def verify_and_activate(self, genome_id: str, *, force_if_exact: bool = False) -> dict[str, Any]:
+    def verify_and_activate(
+        self, genome_id: str, *, force_if_exact: bool = False, require_idle: bool = False
+    ) -> dict[str, Any]:
         """Checks the stored genome again, then asks the engine to install it through its own byte-equality gate."""
         if not self.enabled():
             return {"ok": False, "error": OFF}
@@ -455,6 +429,7 @@ class MyelinHive:
                 live = None
             if not isinstance(live, dict):
                 return {"ok": False, "error": "engine unavailable"}
+            live = self._attach_graph_model_type(live, client)
             matched = target_matches_live(pckg, live)
             if not matched:
                 return {"ok": False, "error": "the genome's chip or geometry matches no active path on this engine"}
@@ -474,6 +449,8 @@ class MyelinHive:
                 inst_body["sg_m"] = int(pay.get("sg_m", 1) or 1)
                 inst_body["compact_m1"] = bool(pay.get("compact_m1", False))
                 inst_body["inline_sums"] = bool(pay.get("inline_sums", False))
+            if require_idle and not self._daemon._is_engine_idle(client, root):
+                return {"ok": False, "skipped": "engine_busy", "error": "engine is busy"}
             try:
                 ir = client.post(f"{root}/v1/myelin/install", json=inst_body, headers=self._engine_headers(),
                                  timeout=30.0)
@@ -582,17 +559,40 @@ class MyelinHive:
         except httpx.HTTPError:
             return False
 
+    def _fetch_registry_copy(self, reg_url: str, genome_id: str) -> Any:
+        try:
+            gr = httpx.get(f"{reg_url}/v1/genomes/{genome_id}", timeout=6.0, trust_env=False)
+            if gr.status_code == 200:
+                return extract_registry_genome(gr.json(), genome_id)
+            if gr.status_code not in (404, 405) or is_authoritative_genome_404(gr):
+                return None
+            lr = httpx.get(f"{reg_url}/v1/genomes", timeout=6.0, trust_env=False)
+            if lr.status_code != 200:
+                return None
+            return extract_registry_genome(lr.json(), genome_id)
+        except (httpx.HTTPError, ValueError, RecursionError):
+            return None
+
     def _push_verify_vote(self, genome_id: str, code_sha: str, chip_norm: str, gain_pct: float) -> bool:
+        gain = gain_in_bounds(gain_pct)
+        if not _GENOME_ID.match(str(genome_id or "")) or gain is None:
+            return False
         with self._lock:
             reg_url = str(self._config.get("registry_url") or "")
+            local_pckg = self._genomes.get(genome_id)
         key = self._own_key(create=True)
-        if not reg_url or not registry_url_allowed(reg_url) or key is None:
+        if not reg_url or not registry_url_allowed(reg_url) or key is None or not isinstance(local_pckg, dict):
+            return False
+        trusted, crypto = self.trusted(), self._crypto()
+        if not verify_pckg(local_pckg, trusted, crypto)[0] or code_sha != code_sha256(local_pckg):
+            return False
+        remote = self._fetch_registry_copy(reg_url, genome_id)
+        if not verify_registry_copy(remote, local_pckg, trusted, crypto)[0]:
             return False
         seed, pub = key
         body: dict[str, Any] = {"genome_id": genome_id, "code_sha256": code_sha, "chip_norm": chip_norm,
-                                "gain_pct": round(gain_pct, 2)}
-        body["voter_pubkey"] = pub
-        body["signature"] = self._crypto().sign(seed, vote_message(body)).hex()
+                                "gain_pct": round(gain, 2), "voter_pubkey": pub}
+        body["signature"] = crypto.sign(seed, vote_message(body)).hex()
         try:
             r = httpx.post(f"{reg_url}/v1/votes", json=body, timeout=6.0, trust_env=False)
             return r.status_code < 300

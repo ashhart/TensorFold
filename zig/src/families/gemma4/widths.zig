@@ -26,6 +26,11 @@ pub const Widths = struct {
     layer_project: [cfg.max_layers]?Width = @splat(fast),
     model_project: ?Width = fast,
     layer_table: ?Width = fast,
+    /// MoE router projection (null: BF16) and routed experts' gate, up and down widths.
+    router: [cfg.max_layers]?Width = @splat(fast),
+    expert_gate: [cfg.max_layers]Width = @splat(fast),
+    expert_up: [cfg.max_layers]Width = @splat(fast),
+    expert_down: [cfg.max_layers]Width = @splat(fast),
 
     pub fn of(w: *const Widths, layer: usize, m: Module) Width {
         return w.layers[layer][@backingInt(m)];
@@ -35,6 +40,9 @@ pub const Widths = struct {
     pub fn allFast(w: *const Widths, layers: usize) bool {
         if (!std.meta.eql(w.embed, fast) or !std.meta.eql(w.model_project, fast) or !std.meta.eql(w.layer_table, fast)) return false;
         for (w.layer_gate[0..layers], w.layer_project[0..layers]) |g, p| if (!std.meta.eql(g, fast) or !std.meta.eql(p, fast)) return false;
+        for (w.router[0..layers], w.expert_gate[0..layers], w.expert_up[0..layers], w.expert_down[0..layers]) |r, g, u, d| {
+            if (!std.meta.eql(r, fast) or !std.meta.eql(g, fast) or !std.meta.eql(u, fast) or !std.meta.eql(d, fast)) return false;
+        }
         for (w.layers[0..layers]) |l| for (l) |x| if (!std.meta.eql(x, fast)) return false;
         return true;
     }
@@ -55,7 +63,13 @@ fn perLayerInput(key: []const u8) bool {
     return false;
 }
 
-/// The width of a per-layer input module, null when the table marks it `false` (or `{}`) under any spelling: BF16.
+/// Whether the key names a MoE router projection, which a table may leave BF16.
+fn moeRouter(key: []const u8) bool {
+    const m = "router.proj";
+    return std.mem.eql(u8, key, m) or (std.mem.endsWith(u8, key, m) and key[key.len - m.len - 1] == '.');
+}
+
+/// The width of a per-layer input or router module, null when the table marks it `false` (or `{}`) under any spelling.
 fn optional(q: mlx.Config, quant: std.json.ObjectMap, module: []const u8) Error!?Width {
     var it = quant.iterator();
     while (it.next()) |e| {
@@ -72,6 +86,11 @@ fn optional(q: mlx.Config, quant: std.json.ObjectMap, module: []const u8) Error!
 
 /// Each module's width from `quant`; `global_values`: global layers have a v_proj; `layer_input`: BF16 linears allowed.
 pub fn read(gpa: std.mem.Allocator, quant: std.json.ObjectMap, layers: usize, layer_input: bool, global_values: bool) Error!Widths {
+    return readMoe(gpa, quant, layers, layer_input, global_values, false);
+}
+
+/// `read` with `moe`: admits router.proj (quantized or BF16) and switch_glu expert widths.
+pub fn readMoe(gpa: std.mem.Allocator, quant: std.json.ObjectMap, layers: usize, layer_input: bool, global_values: bool, moe: bool) Error!Widths {
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     const a = arena.allocator();
@@ -79,7 +98,8 @@ pub fn read(gpa: std.mem.Allocator, quant: std.json.ObjectMap, layers: usize, la
     while (it.next()) |e| {
         const k = e.key_ptr.*;
         if (std.mem.eql(u8, k, "bits") or std.mem.eql(u8, k, "group_size") or std.mem.eql(u8, k, "mode")) continue;
-        if ((e.value_ptr.* != .object or e.value_ptr.object.count() == 0) and !(layer_input and perLayerInput(k))) {
+        const ok_bf16 = (layer_input and perLayerInput(k)) or (moe and moeRouter(k));
+        if ((e.value_ptr.* != .object or e.value_ptr.object.count() == 0) and !ok_bf16) {
             std.log.warn("gemma4: {s} is not a width table (false or {{}} marks a module unquantized); every linear is affine", .{k});
             return error.GemmaModuleUnquantized;
         }
@@ -102,6 +122,14 @@ pub fn read(gpa: std.mem.Allocator, quant: std.json.ObjectMap, layers: usize, la
         }
         w.model_project = try optional(q, quant, "per_layer_model_projection");
         w.layer_table = try optional(q, quant, "embed_tokens_per_layer");
+    }
+    if (moe) {
+        for (0..layers) |i| {
+            w.router[i] = try optional(q, quant, std.fmt.bufPrint(&key, "layers.{d}.router.proj", .{i}) catch unreachable);
+            w.expert_gate[i] = try named(q, std.fmt.bufPrint(&key, "layers.{d}.experts.switch_glu.gate_proj", .{i}) catch unreachable);
+            w.expert_up[i] = try named(q, std.fmt.bufPrint(&key, "layers.{d}.experts.switch_glu.up_proj", .{i}) catch unreachable);
+            w.expert_down[i] = try named(q, std.fmt.bufPrint(&key, "layers.{d}.experts.switch_glu.down_proj", .{i}) catch unreachable);
+        }
     }
     w.vision = try named(q, "embed_vision.embedding_projection");
     return w;

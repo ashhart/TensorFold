@@ -16,6 +16,7 @@ Everything here is off by default. Without these flags the server behaves exactl
 | `--myelin-cache-dir DIR` | Qwen3.8-27B: automatic; Day-0: none | Overrides the Qwen3.8-27B schedule directory; Day-0 reads and writes disk schedules only when both `--myelin` and an explicit `--myelin-cache-dir DIR` are passed. It turns nothing on by itself. |
 | `--myelin-no-cache` | off | Starts cold and disables disk cache reads and writes on both Qwen3.8-27B and Day-0, even when `--myelin-cache-dir` is supplied. |
 | `--myelin-day0` | off | Opts into Day-0 automatic onboarding for supported decoder-only checkpoints on Metal and CUDA (admission rules below). Without it, neither Metal nor CUDA falls back to Day-0 automatically. |
+| `--allow-myelin-install` | off | Opts into `POST /v1/myelin/install` (HTTP kernel source compilation/installation). Remains disabled by default even when `--myelin`, API keys, and an admin key are enabled. |
 
 For Qwen3.8-27B, with `--myelin` enabled and no directory override, schedules use
 `$HOME/.cache/tensorfold/myelin/<identity>.myelin`. If `HOME` is absent, no disk cache is used unless a directory
@@ -68,6 +69,7 @@ out a kernel that reads or writes other buffers, or one that behaves differently
 So the route refuses:
 
 - with 501 when the server runs without `--myelin`;
+- with 403 `myelin_install_disabled` unless the server was started with `--allow-myelin-install`;
 - with 403 `keys_required` when the server has no API keys (`--api-key` or `--api-key-file`);
 - with 403 `admin_required` for a key that is not an admin key (a key file entry with `[inference]` or `[read]`).
 

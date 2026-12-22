@@ -13,6 +13,7 @@ const Copies = *const fn (Handle) callconv(.c) u32;
 const Split = *const fn (Handle, c_int, c_int, *const anyopaque, ?*anyopaque) callconv(.c) c_int;
 const Share = *const fn (Handle, c_int, c_int) callconv(.c) c_int;
 const Env = *const fn (Handle, *Environment) callconv(.c) c_int;
+const Finish = *const fn (Handle) callconv(.c) c_int;
 
 /// What decides a rank's arithmetic besides the code and weights (`clef_environment`): library versions and the GPU.
 pub const Environment = extern struct {
@@ -184,7 +185,8 @@ pub const Precision = struct {
                 b.* = .{ .d = d, .ptr = 0, .len = 0 };
             };
         }
-
+        // Optional, so an ABI-3 library without it still loads: it faults the host tables in after binding.
+        if (lib.lookup(Finish, "clef_finish_bind")) |finish| if (finish(ctx) != 0) return error.PrecisionBindFailed;
         return .{ .ctx = ctx, .lib = lib, .forward = forward, .drop = drop, .clear = clear, .fast = fast };
     }
 

@@ -4,6 +4,7 @@ const api = @import("engine_api");
 const json = @import("json");
 const sse = @import("sse.zig");
 const http_body = @import("http_body.zig");
+const keyless_local = @import("keyless_local.zig");
 const routes = @import("routes.zig");
 const Server = @import("server.zig").Server;
 const Conn = @import("http_conn.zig").Conn;
@@ -64,7 +65,9 @@ pub fn install(srv: *Server, conn: *Conn, a: Allocator) void {
     const raw = readBodyOrRefuse(conn, a) orelse return;
     if (srv.draining.load(.seq_cst)) return routes.sendDraining(conn, "{\"status\":\"draining\"}");
     const ma = srv.engine.myelinApi() orelse return conn.sendJson(501, disabled_json);
-    if (installRefusal(conn.auth_enabled, conn.key_scopes)) |body| return conn.sendJson(403, body);
+    const has_store = if (srv.keys) |k| k.enabled() else false;
+    const auth_ok = (conn.auth_enabled or has_store) and (!has_store or conn.key_label != null);
+    if (installRefusal(srv.config.allow_myelin_install, auth_ok, conn.key_scopes)) |body| return conn.sendJson(403, body);
     const val = switch (json.parse(a, if (raw.len == 0) "{}" else raw) catch return conn.sendJson(500, "{\"error\":\"out of memory\"}")) {
         .ok => |v| v,
         .err => return conn.sendJson(400, "{\"error\":\"invalid JSON body\"}"),
@@ -89,6 +92,7 @@ pub fn install(srv: *Server, conn: *Conn, a: Allocator) void {
 
 /// POST /v1/myelin/uninstall: instant <1ms zero-recompile journal undo for a matmul shape or open kernel.
 pub fn uninstall(srv: *Server, conn: *Conn, a: Allocator) void {
+    if (!keyless_local.authorizeAdmin(srv, conn, a, "uninstall a Myelin kernel", true)) return;
     const raw = readBodyOrRefuse(conn, a) orelse return;
     if (srv.draining.load(.seq_cst)) return routes.sendDraining(conn, "{\"status\":\"draining\"}");
     const ma = srv.engine.myelinApi() orelse return conn.sendJson(501, disabled_json);
@@ -105,6 +109,7 @@ pub fn uninstall(srv: *Server, conn: *Conn, a: Allocator) void {
 
 /// POST /v1/myelin/check: returns execution witness proof, SHA-256 identity, and journal depth.
 pub fn check(srv: *Server, conn: *Conn, a: Allocator) void {
+    if (!keyless_local.authorizeAdmin(srv, conn, a, "verify a Myelin kernel", true)) return;
     const raw = readBodyOrRefuse(conn, a) orelse return;
     if (srv.draining.load(.seq_cst)) return routes.sendDraining(conn, "{\"status\":\"draining\"}");
     const ma = srv.engine.myelinApi() orelse return conn.sendJson(501, disabled_json);
@@ -121,6 +126,7 @@ pub fn check(srv: *Server, conn: *Conn, a: Allocator) void {
 
 /// POST /v1/myelin/profile: arms a single-round real GPU hardware profile pass on the next decode token.
 pub fn profile(srv: *Server, conn: *Conn, a: Allocator) void {
+    if (!keyless_local.authorizeAdmin(srv, conn, a, "profile Myelin kernels", true)) return;
     _ = readBodyOrRefuse(conn, a) orelse return;
     if (srv.draining.load(.seq_cst)) return routes.sendDraining(conn, "{\"status\":\"draining\"}");
     const ma = srv.engine.myelinApi() orelse return conn.sendJson(501, disabled_json);
@@ -139,6 +145,7 @@ pub fn graph(srv: *Server, conn: *Conn, a: Allocator) void {
 
 /// POST /v1/myelin/graph/inspect: the served checkpoint's Day-0 Block Graph; a request may not name another path.
 pub fn inspectGraph(srv: *Server, conn: *Conn, a: Allocator) void {
+    if (!keyless_local.authorizeAdmin(srv, conn, a, "inspect the Myelin graph", true)) return;
     const raw = readBodyOrRefuse(conn, a) orelse return;
     if (srv.draining.load(.seq_cst)) return routes.sendDraining(conn, "{\"status\":\"draining\"}");
     const ma = srv.engine.myelinApi() orelse return conn.sendJson(501, disabled_json);
@@ -153,6 +160,7 @@ pub fn inspectGraph(srv: *Server, conn: *Conn, a: Allocator) void {
 
 /// POST /v1/myelin/graph/fuse: compiles and 0-ULP GPU-verifies a fused megakernel against the Day-0 Block Oracle.
 pub fn fuseGraph(srv: *Server, conn: *Conn, a: Allocator) void {
+    if (!keyless_local.authorizeAdmin(srv, conn, a, "fuse a Myelin graph kernel", true)) return;
     const raw = readBodyOrRefuse(conn, a) orelse return;
     if (srv.draining.load(.seq_cst)) return routes.sendDraining(conn, "{\"status\":\"draining\"}");
     const ma = srv.engine.myelinApi() orelse return conn.sendJson(501, disabled_json);
@@ -214,6 +222,7 @@ pub fn events(srv: *Server, conn: *Conn, _: Allocator) void {
 
 /// POST /v1/myelin/mode: switches live dispatch mode ("myelin"|"baseline"), continuous toggle, or full rollback.
 pub fn mode(srv: *Server, conn: *Conn, a: Allocator) void {
+    if (!keyless_local.authorizeAdmin(srv, conn, a, "change Myelin mode", true)) return;
     const raw = readBodyOrRefuse(conn, a) orelse return;
     if (srv.draining.load(.seq_cst)) return routes.sendDraining(conn, "{\"status\":\"draining\"}");
     const ma = srv.engine.myelinApi() orelse return conn.sendJson(501, disabled_json);
@@ -251,6 +260,7 @@ pub fn mode(srv: *Server, conn: *Conn, a: Allocator) void {
 
 /// POST /v1/myelin/step: nudges an immediate background synthesis and verification pass.
 pub fn step(srv: *Server, conn: *Conn, a: Allocator) void {
+    if (!keyless_local.authorizeAdmin(srv, conn, a, "trigger a Myelin synthesis step", true)) return;
     _ = readBodyOrRefuse(conn, a) orelse return;
     if (srv.draining.load(.seq_cst)) return routes.sendDraining(conn, "{\"status\":\"draining\"}");
     const ma = srv.engine.myelinApi() orelse return conn.sendJson(501, disabled_json);
@@ -260,6 +270,7 @@ pub fn step(srv: *Server, conn: *Conn, a: Allocator) void {
 
 /// POST /v1/myelin/reset: clears evolved kernels back to baseline (and removes disk cache if {"clear_cache":true}).
 pub fn reset(srv: *Server, conn: *Conn, a: Allocator) void {
+    if (!keyless_local.authorizeAdmin(srv, conn, a, "reset Myelin kernels", true)) return;
     const raw = readBodyOrRefuse(conn, a) orelse return;
     if (srv.draining.load(.seq_cst)) return routes.sendDraining(conn, "{\"status\":\"draining\"}");
     const ma = srv.engine.myelinApi() orelse return conn.sendJson(501, disabled_json);
@@ -276,8 +287,9 @@ pub fn reset(srv: *Server, conn: *Conn, a: Allocator) void {
     conn.sendJson(200, if (clear_cache) "{\"ok\":true,\"clear_cache\":true}" else "{\"ok\":true,\"clear_cache\":false}");
 }
 
-/// An installed kernel runs inside the serving process with its memory, so only an admin key on a keyed server may.
-pub fn installRefusal(auth_enabled: bool, scopes: @import("auth_scope.zig").Scopes) ?[]const u8 {
+/// An installed kernel runs inside the serving process with its memory, so it requires opt-in and an admin key.
+pub fn installRefusal(allow_install: bool, auth_enabled: bool, scopes: @import("auth_scope.zig").Scopes) ?[]const u8 {
+    if (!allow_install) return "{\"error\":{\"code\":\"myelin_install_disabled\",\"message\":\"installing a kernel via HTTP is disabled by default; start the server with --allow-myelin-install along with API keys and an admin key\"}}";
     if (!auth_enabled) return "{\"error\":{\"code\":\"keys_required\",\"message\":\"installing a kernel needs API keys: it runs inside the serving process\"}}";
     if (!scopes.admin) return "{\"error\":{\"code\":\"admin_required\",\"message\":\"installing a kernel needs an admin key\"}}";
     return null;

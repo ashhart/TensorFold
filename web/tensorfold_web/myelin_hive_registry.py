@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import json
 import math
 import threading
@@ -14,17 +15,81 @@ from typing import Any
 from fastapi import FastAPI, Request  # module level: the routes' annotations are strings, read from here
 from fastapi.responses import JSONResponse
 
-from .myelin_hive import SCHEMA, normalize_backend, normalize_chip, pinned_keys, verify_pckg, vote_message
+from .myelin_hive import (
+    _GENOME_ID,
+    _KEY_HEX,
+    MAX_GAIN_PCT,
+    MIN_GAIN_PCT,
+    SCHEMA,
+    gain_in_bounds,
+    normalize_backend,
+    normalize_chip,
+    pinned_keys,
+    verify_pckg,
+    vote_message,
+)
 
 _MAX_JSON_DEPTH = 128
+MAX_GENOME_BODY_BYTES = 256 * 1024
+MAX_VOTE_BODY_BYTES = 16 * 1024
 
 NOT_JSON = (400, {"ok": False, "error": "the body is not JSON"})
+TOO_LARGE = (413, {"ok": False, "error": "request body too large"})
 
 
-async def _body(request: Request) -> dict[str, Any] | None:
-    """The JSON object sent ({} for other JSON), or None for an empty body or one that is not JSON or not UTF-8."""
+class _BodyTooLarge(Exception):
+    """Raised while streaming a request body before buffering past its byte cap."""
+
+
+def _reject_non_finite(token: str) -> Any:
+    raise ValueError(f"non-finite JSON constant: {token}")
+
+
+def _parse_finite_float(text: str) -> float:
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError("non-finite JSON number")
+    return value
+
+
+def is_loopback_host(host: str) -> bool:
+    """True when host is localhost or a loopback IP literal (IPv4/IPv6)."""
+    clean = host.strip().lower().strip("[]")
+    if clean == "localhost":
+        return True
     try:
-        raw = await request.body()
+        return ipaddress.ip_address(clean).is_loopback
+    except ValueError:
+        return False
+
+
+def validate_bind_host(host: str, *, allow_non_loopback: bool = False) -> str:
+    """Refuses non-loopback bind hosts unless explicitly opted in."""
+    if not allow_non_loopback and not is_loopback_host(host):
+        raise ValueError("refusing non-loopback --host without --allow-non-loopback")
+    return host
+
+
+async def _body(request: Request, max_bytes: int = MAX_GENOME_BODY_BYTES) -> dict[str, Any] | None:
+    """Stream-reads up to max_bytes and decodes finite JSON within _MAX_JSON_DEPTH; raises _BodyTooLarge on overflow."""
+    clen = request.headers.get("content-length") if "headers" in request.scope else None
+    if clen is not None:
+        try:
+            if int(clen) > max_bytes:
+                raise _BodyTooLarge
+        except ValueError:
+            pass
+    chunks: list[bytes] = []
+    total = 0
+    async for chunk in request.stream():
+        if not chunk:
+            continue
+        if total + len(chunk) > max_bytes:
+            raise _BodyTooLarge
+        total += len(chunk)
+        chunks.append(chunk)
+    raw = b"".join(chunks)
+    try:
         text = raw.decode(json.detect_encoding(raw))
         depth, quoted, escaped = 0, False, False
         for char in text:
@@ -43,8 +108,8 @@ async def _body(request: Request) -> dict[str, Any] | None:
                     return None
             elif char in "]}":
                 depth -= 1
-        body = json.loads(text)
-    except (ValueError, RecursionError):
+        body = json.loads(text, parse_constant=_reject_non_finite, parse_float=_parse_finite_float)
+    except (ValueError, OverflowError, RecursionError):
         return None
     return body if isinstance(body, dict) else {}
 
@@ -112,8 +177,17 @@ class HiveRegistryStore:
             items = [g for g in items if str((g.get("target") or {}).get("arch") or "").lower() == al]
         if bn:
             items = [g for g in items if normalize_backend(str((g.get("hardware") or {}).get("backend") or "")) == bn]
-        items.sort(key=lambda g: _gain(g) or 0.0, reverse=True)   # a stored gain that is no number sorts as none
+        items.sort(key=lambda g: gain_in_bounds((g.get("proof") or {}).get("gain_pct", 0.0)) or 0.0, reverse=True)
         return items
+
+    def get_genome(self, genome_id: str) -> tuple[int, dict[str, Any]]:
+        if not _GENOME_ID.match(str(genome_id or "")):
+            return 400, {"ok": False, "error": "invalid genome_id"}
+        with self._lock:
+            g = self._genomes.get(genome_id)
+        if g is None:
+            return 404, {"ok": False, "error": "genome not found"}
+        return 200, {"ok": True, "genome": g}
 
     def stats(self) -> dict[str, Any]:
         items = self.list_genomes()
@@ -130,8 +204,11 @@ class HiveRegistryStore:
         ok, why = verify_pckg(pckg, self._publishers, self._crypto())
         if not ok:
             return 400, {"ok": False, "error": why}
-        if _gain(pckg) is None:
+        gain = _gain(pckg)
+        if gain is None:
             return 400, {"ok": False, "error": "proof.gain_pct must be a finite number"}
+        if not (MIN_GAIN_PCT <= gain <= MAX_GAIN_PCT):
+            return 400, {"ok": False, "error": "proof.gain_pct must be between 0 and 500"}
         gid = str(pckg["genome_id"])
         pub = str(pckg["publisher_pubkey"]).lower()
         with self._lock:
@@ -155,11 +232,15 @@ class HiveRegistryStore:
         sig = str(body.get("signature") or "")
         if not (gid and voter and sig):
             return 400, {"ok": False, "error": "missing vote fields"}
+        if not _GENOME_ID.match(gid):
+            return 400, {"ok": False, "error": "invalid genome_id"}
+        if gain_in_bounds(body.get("gain_pct")) is None:
+            return 400, {"ok": False, "error": "gain_pct must be a finite number between 0 and 500"}
         if voter not in self._publishers:
             return 403, {"ok": False, "error": "voter key is not pinned on this registry"}
         try:
             good = self._crypto().verify(bytes.fromhex(voter), vote_message(body), bytes.fromhex(sig))
-        except ValueError:
+        except (ValueError, OverflowError, TypeError, RecursionError):
             good = False
         if not good:
             return 400, {"ok": False, "error": "invalid vote Ed25519 signature"}
@@ -167,7 +248,8 @@ class HiveRegistryStore:
             g = self._genomes.get(gid)
             if g is None:
                 return 404, {"ok": False, "error": "genome not found"}
-            if str(body.get("code_sha256") or "") != str((g.get("payload") or {}).get("code_sha256") or ""):
+            expected_sha = str((g.get("payload") or {}).get("code_sha256") or "")
+            if not _KEY_HEX.match(expected_sha) or str(body.get("code_sha256") or "") != expected_sha:
                 return 409, {"ok": False, "error": "the vote names other code than this genome's"}
             voters = self._voters.setdefault(gid, set())
             voters.add(voter)
@@ -197,33 +279,55 @@ def create_registry_app(store_path: Path | None = None, publishers: Iterable[str
     def genomes(chip: str | None = None, arch: str | None = None, backend: str | None = None) -> dict[str, Any]:
         return {"genomes": store.list_genomes(chip, arch, backend)}
 
+    @app.get("/v1/genomes/{genome_id:path}")
+    def genome_by_id(genome_id: str, request: Request) -> JSONResponse:
+        raw_path = request.scope.get("raw_path")
+        if isinstance(raw_path, bytes) and raw_path.startswith(b"/v1/genomes/"):
+            raw_id = raw_path[len(b"/v1/genomes/"):].decode("ascii", "ignore")
+            if raw_id != genome_id or not _GENOME_ID.match(raw_id):
+                return JSONResponse({"ok": False, "error": "invalid genome_id"}, status_code=400)
+        code, payload = store.get_genome(genome_id)
+        return JSONResponse(payload, status_code=code)
+
     @app.post("/v1/genomes")
     async def publish(request: Request) -> JSONResponse:
-        body = await _body(request)
+        try:
+            body = await _body(request, MAX_GENOME_BODY_BYTES)
+        except _BodyTooLarge:
+            return JSONResponse(TOO_LARGE[1], status_code=TOO_LARGE[0])
         code, payload = NOT_JSON if body is None else store.publish(body)
         return JSONResponse(payload, status_code=code)
 
     @app.post("/v1/votes")
     async def vote(request: Request) -> JSONResponse:
-        body = await _body(request)
+        try:
+            body = await _body(request, MAX_VOTE_BODY_BYTES)
+        except _BodyTooLarge:
+            return JSONResponse(TOO_LARGE[1], status_code=TOO_LARGE[0])
         code, payload = NOT_JSON if body is None else store.vote(body)
         return JSONResponse(payload, status_code=code)
 
     return app
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
     import uvicorn
 
     parser = argparse.ArgumentParser(description="Run a self-hosted TensorFold Myelin Hive registry.")
     parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--allow-non-loopback", action="store_true",
+                        help="Explicitly allow binding a non-loopback address (default: loopback only)")
     parser.add_argument("--port", type=int, default=8787)
     parser.add_argument("--store", default="", help="Optional JSON store path")
     parser.add_argument("--publisher-key", action="append", default=[],
                         help="A publisher's Ed25519 public key (64 hex digits); repeat for each. None: refuse all")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+    try:
+        host = validate_bind_host(args.host, allow_non_loopback=args.allow_non_loopback)
+    except ValueError as exc:
+        parser.error(str(exc))
     app = create_registry_app(Path(args.store) if args.store else None, args.publisher_key)
-    uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
+    uvicorn.run(app, host=host, port=args.port, log_level="warning")
 
 
 if __name__ == "__main__":

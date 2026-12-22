@@ -7,6 +7,7 @@
 import argparse
 import hashlib
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -61,7 +62,15 @@ def sources(args):
                      indent=2))
 
 
+def require_trust_remote_code():
+    """Opt-in guard before loading checkpoint Python modules via Hugging Face trust_remote_code."""
+    if os.environ.get('TF_TRUST_REMOTE_CODE') != '1':
+        raise RuntimeError('Refusing trust_remote_code: Set TF_TRUST_REMOTE_CODE=1 only for trusted checkpoints.')
+    return True
+
+
 def reference(args):
+    trust = require_trust_remote_code()
     model_dir = args.model.resolve()
     sources_sha256 = pinned(model_dir)
     versions()
@@ -86,9 +95,9 @@ def reference(args):
         manifest['tensors'][name] = dict(file=filename, shape=list(value.shape), dtype=str(value.dtype),
                                          sha256=hashlib.sha256(payload).hexdigest())
 
-    model = AutoModel.from_pretrained(model_dir, trust_remote_code=True, local_files_only=True,
+    model = AutoModel.from_pretrained(model_dir, trust_remote_code=trust, local_files_only=True,
                                       dtype=getattr(torch, args.dtype)).to(args.device).eval()
-    processor = AutoProcessor.from_pretrained(model_dir, trust_remote_code=True, local_files_only=True)
+    processor = AutoProcessor.from_pretrained(model_dir, trust_remote_code=trust, local_files_only=True)
     image = Image.open(args.image).convert('RGB')
     inputs = processor(images=[image], text=args.prompt, return_tensors='pt',
                        add_special_tokens=False).to(args.device)

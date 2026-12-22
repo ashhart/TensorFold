@@ -384,7 +384,7 @@ test "no reply, log line or refusal carries a byte of the key file, in its text 
     try t.expect(std.mem.indexOf(u8, said.items, tool_id_key.name) != null); // the refusals were read
 }
 
-/// One way a reply's calls reach the client, the reply that takes it, and how many calls the client gets.
+/// One way a reply's calls reach the client, the reply that takes it, and how many calls the stream gets.
 const Path = struct {
     name: []const u8,
     reply: []const u8 = "", // bytes as tokens; Kimi's come from its golden reply
@@ -447,10 +447,12 @@ const Scripted = struct {
     }
 };
 
-/// The call ids a chat client read, in order: the whole reply's, or those of the stream's deltas that open a call.
+/// The call ids a chat client read in order (whole reply's, or deltas opening a call); last arguments; cut at cap.
 const Read = struct {
     a: A,
     ids: std.ArrayList([]const u8) = .empty,
+    last: std.ArrayList(u8) = .empty,
+    length: bool = false,
     status: u16 = 0,
 
     fn out(r: *Read) openai.Out {
@@ -459,23 +461,30 @@ const Read = struct {
     fn open(ctx: *anyopaque, _: usize) error{Closed}!void {
         @as(*Read, @ptrCast(@alignCast(ctx))).status = 200;
     }
-    fn keep(r: *Read, calls: ?json.Value) error{Closed}!void {
-        for ((calls orelse return).items() orelse return) |c| if (c.strField("id")) |id| r.ids.append(r.a, r.a.dupe(u8, id) catch return error.Closed) catch return error.Closed;
+    fn keep(r: *Read, choice: json.Value, key: []const u8) error{Closed}!void {
+        if (choice.strField("finish_reason")) |f| r.length = r.length or std.mem.eql(u8, f, "length");
+        for (((choice.get(key) orelse return).get("tool_calls") orelse return).items() orelse return) |c| {
+            if (c.strField("id")) |id| {
+                r.ids.append(r.a, r.a.dupe(u8, id) catch return error.Closed) catch return error.Closed;
+                r.last.clearRetainingCapacity();
+            }
+            if (c.get("function")) |f| if (f.strField("arguments")) |args| r.last.appendSlice(r.a, args) catch return error.Closed;
+        }
     }
     fn event(ctx: *anyopaque, payload: ?json.Value) error{Closed}!void {
         const r: *Read = @ptrCast(@alignCast(ctx));
         const choices = ((payload orelse return).get("choices") orelse return).items() orelse return;
-        if (choices.len > 0) try r.keep((choices[0].get("delta") orelse return).get("tool_calls"));
+        if (choices.len > 0) try r.keep(choices[0], "delta");
     }
     fn whole(ctx: *anyopaque, status: u16, payload: json.Value) void {
         const r: *Read = @ptrCast(@alignCast(ctx));
         r.status = status;
         const choices = (payload.get("choices") orelse return).items() orelse return;
-        if (choices.len > 0) r.keep((choices[0].get("message") orelse return).get("tool_calls")) catch {};
+        if (choices.len > 0) r.keep(choices[0], "message") catch {};
     }
 };
 
-/// ``p``'s request to one server under the shared key, whole and streamed, each twice: all four name the same calls.
+/// ``p``'s request whole and streamed, each twice: all four name the same calls, less a whole cut unparseable one.
 fn expectPath(p: Path, batched: bool) !void {
     var arena = std.heap.ArenaAllocator.init(t.allocator);
     defer arena.deinit();
@@ -500,18 +509,23 @@ fn expectPath(p: Path, batched: bool) !void {
     if (p.kind == .cortheon) srv.cortheon = try @import("cortheon/cortheon.zig").State.initWith(t.allocator, t.io, web.web());
     const head = try std.fmt.allocPrint(a, "{{\"model\":\"test-model\",\"max_tokens\":{d},\"messages\":[{{\"role\":\"user\",\"content\":\"x\"}}]{s}{s},\"stream\":", .{ p.max_tokens, chat_tools, p.fields });
     var got: [4][]const []const u8 = undefined;
-    for (&got, [_][]const u8{ "false}", "false}", "true}", "true}" }) |*ids, stream| {
+    var withheld = false;
+    for (&got, [_][]const u8{ "false}", "false}", "true}", "true}" }, 0..) |*ids, stream, i| {
         var read: Read = .{ .a = a };
         var conn: Conn = .{ .fd = -1, .peer = "", .buf = &.{}, .gpa = a };
         openai.run(srv, a, read.out(), .{ .conn = &conn }, true, (try json.parse(a, try std.mem.concat(a, u8, &.{ head, stream }))).ok);
         try t.expectEqual(@as(u16, 200), read.status);
         ids.* = read.ids.items;
+        // a whole chat reply withholds the cut (last) call whose arguments do not parse; the stream sent it
+        if (i == 2) withheld = read.length and read.ids.items.len > 0 and !try std.json.validate(a, read.last.items);
     }
-    try t.expectEqual(p.calls, got[0].len);
-    for (got[1..]) |again| try expectSame(got[0], again); // a replay, the stream and the stream's replay
+    try t.expectEqual(p.calls, got[2].len);
+    try expectSame(got[0], got[1]); // a replay
+    try expectSame(got[2], got[3]); // the stream's replay
+    try expectSame(got[0], got[2][0 .. got[2].len - @intFromBool(withheld)]); // the stream names the whole reply's calls
     const same = shared();
     var calls: call_ids.Calls = .{ .key = &same, .body = (try json.parse(a, try std.mem.concat(a, u8, &.{ head, "false}" }))).ok };
-    for (got[0], 0..) |id, i| if (p.kind == .kimi) {
+    for (got[2], 0..) |id, i| if (p.kind == .kimi) {
         try t.expect(std.mem.startsWith(u8, id, "call_") and id.len < 8); // the index Kimi wrote, not one of ours
         for (id[5..]) |ch| try t.expect(std.ascii.isDigit(ch));
     } else try t.expectEqualStrings(try calls.id(a, 0, i), id);

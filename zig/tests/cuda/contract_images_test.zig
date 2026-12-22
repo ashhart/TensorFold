@@ -72,3 +72,9 @@ test "contract image: EXLR8 projection and dense launches select distinct matchi
 test "contract image: Thor sparse union selects its own embedded image" {
     try std.testing.expectEqualStrings("thor_union", try resolve("thor_union"));
 }
+
+test "contract image: Gemma MoE selects its embedded image for every new symbol" {
+    try std.testing.expectEqualStrings("gemma4_moe", try resolve("gemma4_moe"));
+    const cat = @import("core").contract.gemma_moe;
+    for (cat.records) |r| try std.testing.expectEqualStrings(r.launch.image, try resolve(r.launch.image));
+}

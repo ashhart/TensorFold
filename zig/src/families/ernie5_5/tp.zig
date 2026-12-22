@@ -81,12 +81,8 @@ pub const Identity = extern struct {
     world: u64,
 };
 
-fn fileHash(a: std.mem.Allocator, io: std.Io, path: []const u8) ![32]u8 {
-    const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(1 << 28));
-    defer a.free(bytes);
-    var out: [32]u8 = undefined;
-    std.crypto.hash.sha2.Sha256.hash(bytes, &out, .{});
-    return out;
+fn fileHash(io: std.Io, path: []const u8) ![32]u8 {
+    return @import("sys").file_identity.hash(io, path, std.math.maxInt(u64));
 }
 
 /// This rank's identity; TENSORFOLD_CHECKPOINT_SHA256 skips hashing the release's 154.5 GiB.
@@ -103,7 +99,15 @@ pub fn identity(a: std.mem.Allocator, io: std.Io, dir: []const u8, context: usiz
     defer a.free(idx);
     const prog = try std.process.executablePathAlloc(io, a);
     defer a.free(prog);
-    return .{ .config = try fileHash(a, io, cfg), .index = try fileHash(a, io, idx), .program = try fileHash(a, io, prog), .checkpoint = checkpoint, .context = context, .chunk = chunk, .world = world };
+    return .{
+        .config = try fileHash(io, cfg),
+        .index = try fileHash(io, idx),
+        .program = try fileHash(io, prog),
+        .checkpoint = checkpoint,
+        .context = context,
+        .chunk = chunk,
+        .world = world,
+    };
 }
 
 pub const OpenOptions = struct { rank: usize, master: ?[]const u8 = null, master_port: u16 = 29550, device: u32 = 0 };
@@ -234,6 +238,23 @@ const LinuxSession = struct {
         return s.inner.plan.recvGrow(s.gpa, buf);
     }
 };
+
+test "rank identity: fileHash streams multi-chunk and empty files matching Sha256" {
+    const t = std.testing;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const payload = try t.allocator.alloc(u8, 100_000);
+    defer t.allocator.free(payload);
+    for (payload, 0..) |*b, i| b.* = @truncate((i *% 131) ^ (i >> 7));
+    for ([_][]const u8{ payload, "" }) |bytes| {
+        try tmp.dir.writeFile(t.io, .{ .sub_path = "rank.bin", .data = bytes });
+        const path = try tmp.dir.realPathFileAlloc(t.io, "rank.bin", t.allocator);
+        defer t.allocator.free(path);
+        var want: [32]u8 = undefined;
+        std.crypto.hash.sha2.Sha256.hash(bytes, &want, .{});
+        try t.expectEqual(want, try fileHash(t.io, path));
+    }
+}
 
 test "every call encodes to words that decode to it" {
     const gpa = std.testing.allocator;

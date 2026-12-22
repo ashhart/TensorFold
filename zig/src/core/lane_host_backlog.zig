@@ -23,7 +23,7 @@ pub fn step(h: *LaneHost) void {
     h.lock();
     defer h.unlock();
     // an arrival or a cancel signals `wake`; a queued request that cannot be admitted no longer spins the loop
-    if (h.cancels.items.len == 0 and !h.closing.load(.acquire)) h.wake.waitTimeout(h.io, &h.mutex, .{ .duration = .{ .raw = .fromMilliseconds(2), .clock = .awake } }) catch {};
+    if (!@import("lane_host_end.zig").hasPendingCancels(h) and !h.closing.load(.acquire)) h.wake.waitTimeout(h.io, &h.mutex, .{ .duration = .{ .raw = .fromMilliseconds(2), .clock = .awake } }) catch {};
 }
 
 /// Holds and releases the admitted jobs' streams by their readers' unread tokens, at `at` (null: the clock's now).
@@ -67,9 +67,8 @@ pub fn watch(h: *LaneHost, at: ?i96) Count {
         }
         if (w.stalled or t - w.since < lim.stall_ns) continue;
         h.lock();
-        const sent = if (h.cancels.append(h.gpa, job.id)) |_| true else |_| false;
+        @import("lane_host_end.zig").queueCancelLocked(h, job.id);
         h.unlock();
-        if (!sent) continue; // no memory for the cancel: the next turn tries again
         w.stalled = true; // takeCancels ends it as a disconnect's cancel does, and frees its lane
         _ = lim.stalls.fetchAdd(1, .monotonic);
     }

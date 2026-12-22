@@ -89,7 +89,7 @@ pub const cuda_sets_after = [_]registry.CudaSet{
     .{ .release = .{ .major = 13, .minor = 4 }, .usage = &@import("mhc_cuda_records.zig").cuda_134 },
     .{ .release = .{ .major = 13, .minor = 5 }, .usage = &(@import("dense_rows_cuda_pending.zig").cuda_135 ++ @import("dsv41_release_records.zig").cuda_135) },
 };
-pub const cuda_pending = @import("nvfp4_prefill_records.zig").records ++
+pub const cuda_pending = @import("gemma_moe.zig").records ++ @import("nvfp4_prefill_records.zig").records ++
     @import("qmmf_sk1_pending.zig").records ++
     @import("gemma_exlr8_records.zig").cuda ++ @import("draft_staged_records.zig").records ++ @import("draft_gather_records.zig").records ++ @import("qwen_exlr8_records.zig").cuda ++ @import("exlr8_records.zig").cuda ++ @import("mhc_cuda_records.zig").cuda ++ @import("loop_cuda_records.zig").cuda ++ @import("glm_decode_records.zig").records ++
     @import("roce_sum_records.zig").records ++
@@ -194,6 +194,7 @@ pub const all_metal = @import("gemma_exlr8_records.zig").metal ++ @import("exlr8
     @import("idol_records.zig").records ++
     @import("h3_image_records.zig").records ++
     @import("dsv41_metal_records.zig").records ++
+    @import("nemochonk_dsa_records.zig").records ++
     @import("minimax_records.zig").records ++
     @import("ling_route_records.zig").records ++
     @import("ling_mla_records.zig").records ++

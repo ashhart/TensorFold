@@ -8,10 +8,11 @@ import sys
 
 SOURCE_SUFFIXES = {
     ".zig", ".py", ".c", ".h", ".cpp", ".hpp", ".cu", ".cuh", ".hip", ".cl", ".metal",
+    ".comp", ".glsl", ".vert", ".frag", ".wgsl", ".hlsl",
     ".sh", ".js", ".jsx", ".ts", ".tsx", ".swift", ".m", ".mm", ".rs", ".go",
 }
 SCANNED_ROOTS = ("zig/", "tools/", "engines/", "web/", "app/", "build.zig")
-SELF_PATHS = {"tools/copy_scan.py", "tools/test_copy_scan.py"}
+SELF_PATHS = {"tools/copy_scan.py", "tools/test_copy_scan.py", "tools/tests/test_copy_scan.py"}
 
 RIVAL_REPOS = (
     r"vllm-project/vllm|sgl-project/sglang|ggml-org/llama\.cpp|ggerganov/llama\.cpp"
@@ -21,6 +22,18 @@ RIVAL_REPOS = (
 RIVAL_ENGINES = r"vllm|sglang|llama\.cpp|ggml|splash|omlx|rexl3|oxil|loopy|tessera|pico-dgx"
 
 RULES = (
+    (
+        "pinned-source-provenance",
+        re.compile(
+            r"^\s*(?://+|/\*+|\*|#)\s*"
+            r"(?:(?:copied|ported|translated|lifted|borrowed|adapted)\s+(?:directly\s+)?from\s+"
+            r"[^\r\n]+?"
+            r"|from\s+[\w./-]+\s+[\w./-]+\.(?:comp|glsl|vert|frag|wgsl|hlsl|metal|cu|cuh|hip|cl)\s+)"
+            r"(?:\b(?:commit|revision|rev|at)\s+|@)[`'\"]?[0-9a-f]{7,40}\b(?![0-9a-f])",
+            re.IGNORECASE,
+        ),
+        "explicit source-copy attribution pinned to a project revision",
+    ),
     (
         "rival-copyright",
         re.compile(

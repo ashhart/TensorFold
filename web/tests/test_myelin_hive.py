@@ -230,10 +230,46 @@ def test_registry_url_and_publisher_settings() -> None:
     assert Settings().myelin_hive is False and Settings().myelin is False
 
 
+def test_hive_reopens_with_saved_daemon_settings(tmp_path, monkeypatch) -> None:
+    hive = _hive(str(tmp_path))
+    monkeypatch.setattr(hive, "sync_daemon", lambda: None)
+    monkeypatch.setattr(hive, "status", dict)
+    saved = {
+        "registry_url": "https://hive.example.org", "auto_publish": True, "auto_pull": True,
+        "auto_activate_verified": True, "idle_cadence_s": 12.5, "thermal_budget_ms_per_min": 850,
+    }
+    hive.configure(saved)
+    reopened = _hive(str(tmp_path))
+    status = reopened.status({})
+    assert status["config"] == saved
+    assert status["daemon"]["budget_cap_ms_per_min"] == 850
+    assert reopened.daemon_wanted() and not status["daemon"]["running"]
+    assert not _hive(str(tmp_path), on=False).daemon_wanted()
+
+
+def test_hive_load_only_restores_valid_settings_and_clamps_limits(tmp_path) -> None:
+    path = tmp_path / "hive.json"
+    defaults = _hive(str(tmp_path)).status({})["config"]
+    for value in (True, "10", None, float("nan"), float("inf")):
+        cfg = {"auto_pull": "false", "auto_activate_verified": 1, "auto_publish": [], "unknown": True,
+               "idle_cadence_s": value, "thermal_budget_ms_per_min": value}
+        path.write_text(json.dumps({"config": cfg}), encoding="utf-8")
+        assert _hive(str(tmp_path)).status({})["config"] == defaults
+    for raw, cadence, budget in ((-1, 2, 200), (100000, 600, 60000)):
+        cfg = {"auto_pull": True, "idle_cadence_s": raw, "thermal_budget_ms_per_min": raw}
+        path.write_text(json.dumps({"config": cfg}), encoding="utf-8")
+        restored = _hive(str(tmp_path))
+        assert restored.daemon_wanted()
+        assert restored.status({})["config"] == {
+            **defaults, "auto_pull": True, "idle_cadence_s": cadence, "thermal_budget_ms_per_min": budget,
+        }
+
+
 def test_target_matching_enforces_exact_chip_and_geometry() -> None:
     g = _genome()
-    shape = {"id": 3, "n": 34816, "k": 5120, "bits": 4, "group": 64, "phase": "decode", "external_sums": True}
-    live = {"chip": "Apple M5 Max", "shapes": [shape]}
+    shape = {"id": 3, "role": "mlp_gate_up", "n": 34816, "k": 5120, "bits": 4, "group": 64, "phase": "decode",
+             "external_sums": True}
+    live = {"chip": "Apple M5 Max", "arch": "qwen3_5", "shapes": [shape]}
     assert target_matches_live(g, live) == ("matmul", 3)
     assert target_matches_live(g, {**live, "chip": "Apple M4 Max"}) is None
 
@@ -319,7 +355,7 @@ class _Engine:
                 engine.calls.append(url)
                 if url.endswith("/v1/myelin/status"):
                     return Resp({"enabled": True, "chip": "Apple M5 Max", "backend": "metal4", "arch": "qwen3_5",
-                                 "shapes": [{"id": 3, "n": 34816, "k": 5120, "bits": 4, "group": 64,
+                                 "shapes": [{"id": 3, "role": "mlp_gate_up", "n": 34816, "k": 5120, "bits": 4, "group": 64,
                                              "phase": "decode", "external_sums": True}]})
                 if url.endswith("/v1/load"):
                     return Resp(engine.load)
@@ -470,8 +506,9 @@ def test_a_signed_genome_that_names_no_chip_or_backend_is_refused_and_matches_no
 
 def test_an_engine_that_names_no_chip_matches_no_genome() -> None:
     g = _genome()
-    shape = {"id": 3, "n": 34816, "k": 5120, "bits": 4, "group": 64, "phase": "decode", "external_sums": True}
-    assert target_matches_live(g, {"chip": "Apple M5 Max", "shapes": [shape]}) == ("matmul", 3)
+    shape = {"id": 3, "role": "mlp_gate_up", "n": 34816, "k": 5120, "bits": 4, "group": 64, "phase": "decode",
+             "external_sums": True}
+    assert target_matches_live(g, {"chip": "Apple M5 Max", "arch": "qwen3_5", "shapes": [shape]}) == ("matmul", 3)
     for chip in ("", None, "  ", 5):
-        assert target_matches_live(g, {"chip": chip, "backend": "metal", "shapes": [shape]}) is None, chip
-    assert target_matches_live(g, {"backend": "metal", "shapes": [shape]}) is None
+        assert target_matches_live(g, {"chip": chip, "backend": "metal", "arch": "qwen3_5", "shapes": [shape]}) is None, chip
+    assert target_matches_live(g, {"backend": "metal", "arch": "qwen3_5", "shapes": [shape]}) is None

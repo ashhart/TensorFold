@@ -20,6 +20,8 @@ fn Cases(comptime Case: type) type {
             .{ .name = "TF_NEMOTRON_SALM_MTP_4BIT", .raw = "1", .n = 1 },
             .{ .name = "TF_LING_RANK", .raw = "1", .n = 1 },
             .{ .name = "TF_LING_WORLD", .raw = "2", .n = 2 },
+            .{ .name = "TF_QWEN_VISION_TC_ATTN", .raw = "0", .n = 0 },
+            .{ .name = "TF_QWEN_VISION_TC_ATTN", .raw = "1", .n = 1 },
         };
     };
 }

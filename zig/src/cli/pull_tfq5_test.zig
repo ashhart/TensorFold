@@ -425,3 +425,145 @@ test "security: TFQ pull refuses malformed repo IDs before any Hub request" {
         try std.testing.expect(std.mem.indexOf(u8, err_out.written(), "not a Hugging Face repo id") != null);
     }
 }
+
+test "security: TFQ5 validates Content-Range start on 206 and checks tfq_profiles.json against Hub tree digest" {
+    try std.testing.expectEqual(@as(?u64, 0), pull_tfq5.parseContentRangeStart("bytes 0-15/100"));
+    try std.testing.expectEqual(@as(?u64, 4096), pull_tfq5.parseContentRangeStart("bytes 4096-8191/16384"));
+    try std.testing.expectEqual(@as(?u64, null), pull_tfq5.parseContentRangeStart("bytes */100"));
+    try std.testing.expectEqual(@as(?u64, null), pull_tfq5.parseContentRangeStart("bytes 20-10/100"));
+    try std.testing.expectEqual(@as(?u64, null), pull_tfq5.parseContentRangeStart("items 0-10/100"));
+
+    const sample = "{\"schema\":\"tfq-profiles-v1\"}";
+    var sha256: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(sample, &sha256, .{});
+    try pull_tfq5.verifyManifestDigest(sample, .{ .path = "tfq_profiles.json", .size = sample.len, .sha256 = sha256 });
+    try std.testing.expectError(error.SizeMismatch, pull_tfq5.verifyManifestDigest(sample, .{ .path = "tfq_profiles.json", .size = sample.len + 1, .sha256 = sha256 }));
+    var bad_sha = sha256;
+    bad_sha[0] ^= 0xff;
+    try std.testing.expectError(error.ChecksumMismatch, pull_tfq5.verifyManifestDigest(sample, .{ .path = "tfq_profiles.json", .size = sample.len, .sha256 = bad_sha }));
+    try std.testing.expectError(error.HubMissingDigest, pull_tfq5.verifyManifestDigest(sample, .{ .path = "tfq_profiles.json", .size = sample.len }));
+
+    const FakeHub = @import("pull_fake_hub.zig").FakeHub;
+    const TestClient = @import("pull_test_client.zig").Client;
+    const pull_route = @import("pull_route.zig");
+    const TfqHub = struct {
+        fake: FakeHub,
+        root: []const u8,
+        manifest_raw: []const u8,
+        manifest_git_hex: [40]u8,
+        bad_range: std.atomic.Value(bool) = .init(false),
+        tamper_manifest: std.atomic.Value(bool) = .init(false),
+        const sha = "6666666666666666666666666666666666666666";
+
+        fn route(fake: *FakeHub, conn: std.Io.net.Stream, head: []const u8) ?bool {
+            const self: *@This() = @fieldParentPtr("fake", fake);
+            const line_end = std.mem.indexOf(u8, head, "\r\n") orelse return false;
+            var parts = std.mem.tokenizeScalar(u8, head[0..line_end], ' ');
+            const method = parts.next() orelse return false;
+            const raw = parts.next() orelse return false;
+            if (std.mem.eql(u8, raw, "/api/models/Org/Tfq/revision/main")) {
+                fake.respond(conn, "{\"sha\":\"" ++ sha ++ "\"}");
+                return true;
+            }
+            if (std.mem.startsWith(u8, raw, "/api/models/Org/Tfq/tree/" ++ sha)) {
+                const body = std.fmt.allocPrint(fake.allocator, "[{{\"type\":\"file\",\"path\":\"tfq_profiles.json\",\"size\":{d},\"oid\":\"{s}\"}}]", .{ self.manifest_raw.len, &self.manifest_git_hex }) catch return false;
+                defer fake.allocator.free(body);
+                fake.respond(conn, body);
+                return true;
+            }
+            const prefix = "/Org/Tfq/resolve/" ++ sha ++ "/";
+            if (!std.mem.startsWith(u8, raw, prefix)) return null;
+            const rel = raw[prefix.len..];
+            if (std.mem.eql(u8, method, "HEAD")) {
+                fake.sendAll(conn, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: keep-alive\r\n\r\n");
+                return true;
+            }
+            const full_path = std.fs.path.join(fake.allocator, &.{ self.root, rel }) catch return false;
+            defer fake.allocator.free(full_path);
+            const data = std.Io.Dir.cwd().readFileAlloc(std.testing.io, full_path, fake.allocator, .limited(16 << 20)) catch return false;
+            defer fake.allocator.free(data);
+            if (std.mem.eql(u8, rel, "tfq_profiles.json") and self.tamper_manifest.load(.acquire)) {
+                const copy = fake.allocator.dupe(u8, data) catch return false;
+                defer fake.allocator.free(copy);
+                copy[copy.len - 1] = ' ';
+                fake.respond(conn, copy);
+                return true;
+            }
+            var from: ?u64 = null;
+            var last: ?u64 = null;
+            var it = std.mem.splitSequence(u8, head[line_end + 2 ..], "\r\n");
+            while (it.next()) |h| {
+                const colon = std.mem.indexOfScalar(u8, h, ':') orelse continue;
+                if (!std.ascii.eqlIgnoreCase(std.mem.trim(u8, h[0..colon], " "), "range")) continue;
+                const val = std.mem.trim(u8, h[colon + 1 ..], " ");
+                if (!std.mem.startsWith(u8, val, "bytes=")) continue;
+                const spec = val[6..];
+                const dash = std.mem.indexOfScalar(u8, spec, '-') orelse spec.len;
+                from = std.fmt.parseInt(u64, spec[0..dash], 10) catch null;
+                if (dash + 1 < spec.len) last = std.fmt.parseInt(u64, spec[dash + 1 ..], 10) catch null;
+            }
+            if (from) |start| {
+                const stop = if (last) |e| @min(e + 1, data.len) else data.len;
+                const chunk = data[start..stop];
+                const reported_start: u64 = if (self.bad_range.load(.acquire) and start > 0) 0 else start;
+                const reported_end: u64 = reported_start + chunk.len - 1;
+                var hbuf: [256]u8 = undefined;
+                const htxt = std.fmt.bufPrint(&hbuf, "HTTP/1.1 206 Partial Content\r\nContent-Length: {d}\r\nContent-Range: bytes {d}-{d}/{d}\r\nConnection: keep-alive\r\n\r\n", .{ chunk.len, reported_start, reported_end, data.len }) catch return false;
+                fake.sendAll(conn, htxt);
+                fake.sendAll(conn, chunk);
+                return true;
+            }
+            fake.respond(conn, data);
+            return true;
+        }
+    };
+
+    var client_io: TestClient = undefined;
+    client_io.init();
+    defer client_io.deinit();
+    var arena = std.heap.ArenaAllocator.init(client_io.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = client_io.io();
+    var fx = try buildFixtureRepo(a, io);
+    defer fx.deinit();
+    const manifest_raw = try std.Io.Dir.cwd().readFileAlloc(io, try std.fs.path.join(a, &.{ fx.root, "tfq_profiles.json" }), a, .limited(4 << 20));
+    var git = std.crypto.hash.Sha1.init(.{});
+    var ghdr: [32]u8 = undefined;
+    git.update(try std.fmt.bufPrint(&ghdr, "blob {d}\x00", .{manifest_raw.len}));
+    git.update(manifest_raw);
+
+    var srv: TfqHub = .{ .fake = FakeHub.open() catch return error.SkipZigTest, .root = fx.root, .manifest_raw = manifest_raw, .manifest_git_hex = std.fmt.bytesToHex(git.finalResult(), .lower) };
+    srv.fake.route = TfqHub.route;
+    srv.fake.start();
+    defer srv.fake.stopServer();
+    pull_route.reset(io);
+    try pull_route.configure(a, null);
+    const ep = try srv.fake.endpoint(a);
+    var env: std.process.Environ.Map = .{ .array_hash_map = .empty, .allocator = a };
+    try env.put("HF_ENDPOINT", ep);
+
+    // 1. Mismatched Content-Range start on HTTP 206 must fail with RangeUnsupported.
+    srv.bad_range.store(true, .release);
+    var out1: std.Io.Writer.Allocating = .init(a);
+    var err1: std.Io.Writer.Allocating = .init(a);
+    const c1 = try pull_tfq5.run(a, io, &out1.writer, &err1.writer, &env, "Org/Tfq", .{ .profile = "2.0b", .dir = try std.fs.path.join(a, &.{ fx.root, "out_range_bad" }) });
+    try std.testing.expectEqual(@as(u8, 1), c1);
+    try std.testing.expect(std.mem.indexOf(u8, err1.written(), "RangeUnsupported") != null);
+
+    // 2. Tampered tfq_profiles.json against Hub tree git_sha1 must fail with ChecksumMismatch.
+    srv.bad_range.store(false, .release);
+    srv.tamper_manifest.store(true, .release);
+    var out2: std.Io.Writer.Allocating = .init(a);
+    var err2: std.Io.Writer.Allocating = .init(a);
+    const c2 = try pull_tfq5.run(a, io, &out2.writer, &err2.writer, &env, "Org/Tfq", .{ .profile = "2.0b", .dir = try std.fs.path.join(a, &.{ fx.root, "out_digest_bad" }) });
+    try std.testing.expectEqual(@as(u8, 1), c2);
+    try std.testing.expect(std.mem.indexOf(u8, err2.written(), "ChecksumMismatch") != null);
+
+    // 3. Matching manifest digest and Content-Range succeed cleanly.
+    srv.tamper_manifest.store(false, .release);
+    var out3: std.Io.Writer.Allocating = .init(a);
+    var err3: std.Io.Writer.Allocating = .init(a);
+    const c3 = try pull_tfq5.run(a, io, &out3.writer, &err3.writer, &env, "Org/Tfq", .{ .profile = "2.0b", .dir = try std.fs.path.join(a, &.{ fx.root, "out_http_ok" }) });
+    try std.testing.expectEqual(@as(u8, 0), c3);
+}

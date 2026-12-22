@@ -1,5 +1,6 @@
 //! Kimi K3's text model shape from config.json's text_config, and which layers are KDA or MLA.
 const std = @import("std");
+const cf = @import("config_fields");
 pub const dsa_config = @import("dsa_config.zig");
 
 pub const Kind = enum { kda, mla };
@@ -93,44 +94,58 @@ pub fn parse(gpa: std.mem.Allocator, json: []const u8) !Config {
     const t = text.object;
     var c = Config{};
     c.dsa = try dsa_config.parse(root, t);
+    var problem: cf.Problem = .{};
+    const r: cf.Reader = .{ .object = t, .source = "config.json text_config", .problem = &problem };
+    const u32_range: cf.Ints = .{ .min = 0, .max = std.math.maxInt(u32) };
+    const pos_u32: cf.Ints = .{ .min = 1, .max = std.math.maxInt(u32) };
     const ints = .{
-        .{ "hidden_size", "hidden" },               .{ "num_hidden_layers", "layers" },
-        .{ "vocab_size", "vocab" },                 .{ "first_k_dense_replace", "dense_layers" },
-        .{ "intermediate_size", "dense_inter" },    .{ "num_experts", "experts" },
-        .{ "num_experts_per_token", "topk" },       .{ "moe_intermediate_size", "moe_inter" },
-        .{ "routed_expert_hidden_size", "latent" }, .{ "num_attention_heads", "mla_heads" },
-        .{ "q_lora_rank", "q_lora" },               .{ "kv_lora_rank", "kv_lora" },
-        .{ "qk_nope_head_dim", "nope" },            .{ "qk_rope_head_dim", "rope" },
-        .{ "v_head_dim", "v_dim" },                 .{ "attn_res_block_size", "block" },
+        .{ "hidden_size", "hidden", u32_range },               .{ "num_hidden_layers", "layers", u32_range },
+        .{ "vocab_size", "vocab", u32_range },                 .{ "first_k_dense_replace", "dense_layers", u32_range },
+        .{ "intermediate_size", "dense_inter", u32_range },    .{ "num_experts", "experts", u32_range },
+        .{ "num_experts_per_token", "topk", u32_range },       .{ "moe_intermediate_size", "moe_inter", u32_range },
+        .{ "routed_expert_hidden_size", "latent", u32_range }, .{ "num_attention_heads", "mla_heads", u32_range },
+        .{ "q_lora_rank", "q_lora", u32_range },               .{ "kv_lora_rank", "kv_lora", u32_range },
+        .{ "qk_nope_head_dim", "nope", u32_range },            .{ "qk_rope_head_dim", "rope", u32_range },
+        .{ "v_head_dim", "v_dim", u32_range },                 .{ "attn_res_block_size", "block", pos_u32 },
     };
-    inline for (ints) |p| if (t.get(p[0])) |v| {
-        @field(c, p[1]) = @intCast(v.integer);
-    };
+    inline for (ints) |p| {
+        if (r.optionalInt(u32, p[0], .refused, p[2]) catch return error.BadConfig) |v| @field(c, p[1]) = v;
+    }
     const floats = .{
         .{ "rms_norm_eps", "eps" },                        .{ "activation_situ_beta", "situ_beta" },
         .{ "activation_situ_linear_beta", "situ_linear" }, .{ "routed_scaling_factor", "routed_scale" },
     };
-    inline for (floats) |p| if (t.get(p[0])) |v| {
-        @field(c, p[1]) = @floatCast(switch (v) {
-            .float => |f| f,
-            .integer => |i| @as(f64, @floatFromInt(i)),
-            else => return error.BadConfig,
-        });
-    };
-    c.shared_inter = c.moe_inter * @as(u32, @intCast(if (t.get("num_shared_experts")) |v| v.integer else 0));
+    inline for (floats) |p| {
+        if (r.optionalFloat(p[0], .refused) catch return error.BadConfig) |f| {
+            const val: f32 = @floatCast(f);
+            if (!std.math.isFinite(val)) return error.BadConfig;
+            @field(c, p[1]) = val;
+        }
+    }
+    const shared_experts = (r.optionalInt(u32, "num_shared_experts", .refused, u32_range) catch return error.BadConfig) orelse 0;
+    c.shared_inter = std.math.mul(u32, c.moe_inter, shared_experts) catch return error.BadConfig;
     if (c.layers > 128) return error.TooManyLayers;
     if (t.get("linear_attn_config")) |la| {
-        const o = la.object;
-        c.kda_heads = @intCast(o.get("num_heads").?.integer);
-        c.kda_dim = @intCast(o.get("head_dim").?.integer);
-        c.conv = @intCast(o.get("short_conv_kernel_size").?.integer);
-        if (o.get("gate_lower_bound")) |v| c.lower_bound = @floatCast(v.float);
+        if (la != .object) return error.BadConfig;
+        const lr: cf.Reader = .{ .object = la.object, .source = "config.json linear_attn_config", .problem = &problem };
+        c.kda_heads = lr.requiredInt(u32, "num_heads", u32_range) catch return error.BadConfig;
+        c.kda_dim = lr.requiredInt(u32, "head_dim", u32_range) catch return error.BadConfig;
+        c.conv = lr.requiredInt(u32, "short_conv_kernel_size", u32_range) catch return error.BadConfig;
+        if (lr.optionalFloat("gate_lower_bound", .refused) catch return error.BadConfig) |f| {
+            const val: f32 = @floatCast(f);
+            if (!std.math.isFinite(val)) return error.BadConfig;
+            c.lower_bound = val;
+        }
+        const layers_v = la.object.get("full_attn_layers") orelse return error.BadConfig;
+        if (layers_v != .array) return error.BadConfig;
         c.full_attn = std.StaticBitSet(128).empty;
-        for (o.get("full_attn_layers").?.array.items) |v| {
+        for (layers_v.array.items) |v| {
             if (v != .integer or v.integer < 1 or v.integer > c.layers) return error.BadConfig;
             c.full_attn.set(@intCast(v.integer - 1));
         }
     }
+    _ = std.math.mul(u32, c.kda_heads, c.kda_dim) catch return error.BadConfig;
+    _ = std.math.add(u32, c.nope, c.rope) catch return error.BadConfig;
     return c;
 }
 

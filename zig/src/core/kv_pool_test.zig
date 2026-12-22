@@ -536,3 +536,23 @@ test "kv safety: Qwen flag-unset plan keeps main's window and run figures at one
         try expectEqual(kv.Plan{ .lanes = lanes, .snaps = 0, .copied = 0, .pages = expected }, p);
     };
 }
+
+test "kv safety: plan clamps kept_ppm, guards zero page_tokens, and avoids u64 overflow in pages and need" {
+    const l: kv.Layout = .{ .fixed_bytes = 32, .token_bytes = 4, .page_tokens = 16, .snap_bytes = 0 };
+    const clamped = try kv.plan(l, .{ .room = 100_000, .engine = 0, .lanes = 2, .cache = 20_000, .kept_ppm = 1_500_000 });
+    try expectEqual(@as(u64, 20_000), clamped.kept);
+    try expectEqual(@as(u64, 0), clamped.copied);
+    const clamped_max = try kv.plan(l, .{ .room = 100_000, .engine = 0, .lanes = 2, .cache = 20_000, .kept_ppm = std.math.maxInt(u32) });
+    try expectEqual(@as(u64, 20_000), clamped_max.kept);
+
+    const zero_page: kv.Layout = .{ .fixed_bytes = 32, .token_bytes = 4, .page_tokens = 0, .snap_bytes = 0, .run_bytes = 64 };
+    try expectEqual(@as(usize, 0), zero_page.pages(100));
+    try expectEqual(@as(usize, 0), zero_page.runPages());
+    try expectEqual(@as(usize, 0), zero_page.need(10, 20, 4));
+    try std.testing.expectError(error.NoStream, kv.plan(zero_page, .{ .room = 100_000, .engine = 0, .lanes = 2 }));
+    try expect(!kv.holds(zero_page, .{ .room = 100_000, .engine = 0, .lanes = 2, .cache = 1024 }));
+
+    const max_u64 = std.math.maxInt(u64);
+    try expectEqual(@as(usize, @intCast((max_u64 - 1) / 16 + 1)), l.pages(max_u64));
+    try expectEqual(@as(usize, @intCast((max_u64 - 1) / 16 + 1)), l.need(max_u64 - 4, 16, 16));
+}

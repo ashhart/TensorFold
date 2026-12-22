@@ -128,6 +128,10 @@ const Host = struct {
 
 /// Opens `o.dir` through the Day-0 auto-engine, leaving the exact Day-0 refusal reason in `why` on refusal.
 pub fn tryOpenWithWhy(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, why: *[]const u8) !?api.Opened {
+    if (day0DisallowedFlag(o)) {
+        why.* = flagRefusal(o).?;
+        return null;
+    }
     const admitted = (try my.day0_model.Day0Model.admitted(a, io, o.dir, why)) orelse return null;
     const pool = mtl.objc.Pool.push();
     defer pool.pop();
@@ -149,7 +153,7 @@ pub fn tryOpenWithWhy(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, why
 
     const chip_name = std.mem.span(model.device.name());
     const tuning_on = tuningEnabled(o);
-    var owned_cache_path = try resolveCachePath(gpa, io, chip_name, tuning_on, o.myelin_cache_dir, o.myelin_no_cache);
+    var owned_cache_path = try resolveCachePath(gpa, io, chip_name, o.dir, tuning_on, o.myelin_cache_dir, o.myelin_no_cache);
     errdefer if (owned_cache_path) |p| gpa.free(p);
 
     const myelin = try my.Myelin.init(gpa, io, model.device, model.queue, .{
@@ -276,21 +280,39 @@ pub fn tryOpen(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *
     return null;
 }
 
-/// Day-0 auto-engine entry point for explicit `--myelin-day0` serves, rejecting `--vision`.
+/// Day-0 auto-engine entry point for explicit `--myelin-day0` serves, enforcing disallowed-flag refusals first.
 pub fn tryOpenExplicit(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]const u8) !?api.Opened {
-    if (o.vision != null) {
-        problem.* = "--vision: Day-0 serves text checkpoints only; serve without --vision";
+    if (day0DisallowedFlag(o)) {
+        problem.* = flagRefusal(o).?;
         return null;
     }
     return tryOpen(a, gpa, io, o, problem);
 }
 
+/// Refusal message for flags Day-0 Metal does not serve, checked before touching checkpoint files or Metal.
+pub fn flagRefusal(o: api.Open) ?[]const u8 {
+    if (o.slide) return "--slide: Day-0 Metal checkpoints do not learn";
+    if (o.loops != null) return "--loops: Day-0 Metal does not serve recurrent-loop checkpoints";
+    if (o.vision != null) return "--vision: Day-0 serves text checkpoints only; serve without --vision";
+    if (o.rope_yarn != null) return "--rope-yarn: Day-0 Metal does not override YaRN scaling";
+    if (o.drafter != null and o.drafts) return "--drafter: Day-0 Metal serves target models without a drafter";
+    if (o.kv8) return "--kv-cache fp8: Day-0 Metal keeps exact BF16 KV caches only";
+    if (o.prompt_int8) return "--prompt-precision int8: Day-0 Metal keeps exact BF16 activations only";
+    if (o.tp != 1) return "--tp: Day-0 Metal serves single-device checkpoints only";
+    if (o.rank != 0) return "--rank: Day-0 Metal serves rank 0 only";
+    if (o.speed_up != null) return "--speed-up: Day-0 Metal does not serve speculative speed-up adapters";
+    if (o.learn != null) return "--learn: Day-0 Metal does not persist learned prompt states";
+    if (o.learn_conversations) return "--learn-conversations: Day-0 Metal does not persist conversation states";
+    if (o.recall) return "--recall: Day-0 Metal does not attach Recall records";
+    if (o.spill != .off) return "--spill-gib: Day-0 Metal does not spill prompt states to disk";
+    if (o.variant != null) return "--variant: Day-0 Metal does not load EXLR8 variant manifests";
+    if (o.record != null) return "--record: Day-0 Metal does not record drafter features";
+    return null;
+}
+
 /// Flags Day-0 does not serve; when set, a handwritten family's refusal stands instead of falling back.
 pub fn day0DisallowedFlag(o: api.Open) bool {
-    return o.slide or o.loops != null or o.vision != null or o.rope_yarn != null or
-        (o.drafter != null and o.drafts) or o.kv8 or o.prompt_int8 or
-        o.tp != 1 or o.rank != 0 or o.speed_up != null or
-        o.learn != null or o.recall or o.spill != .off or o.variant != null;
+    return flagRefusal(o) != null;
 }
 
 /// Day-0 live tuning and `/v1/myelin` HTTP routes activate only when `--myelin` is passed.
@@ -354,16 +376,17 @@ pub fn chipSlug(buf: *[64]u8, chip_name: []const u8) []const u8 {
     return buf[0..n];
 }
 
-/// Resolves `<dir>/myelin-<chip>.myelin` only when `--myelin` and an explicit `--myelin-cache-dir` are set.
-pub fn resolveCachePath(gpa: Allocator, io: std.Io, chip_name: []const u8, myelin_on: bool, dir_override: ?[]const u8, no_cache: bool) !?[]u8 {
+/// Resolves `<dir>/myelin-<chip>-<model_hash>.myelin` only when `--myelin` and `--myelin-cache-dir` are set.
+pub fn resolveCachePath(gpa: Allocator, io: std.Io, chip_name: []const u8, model_dir: []const u8, myelin_on: bool, dir_override: ?[]const u8, no_cache: bool) !?[]u8 {
     if (!myelin_on or no_cache) return null;
     const raw = dir_override orelse return null;
     const dir = std.mem.trimEnd(u8, raw, "/");
     if (dir.len == 0) return null;
     var slug_buf: [64]u8 = undefined;
     const slug = chipSlug(&slug_buf, chip_name);
+    const mhash = my.day0_tuner.modelIdentityHash(model_dir);
     std.Io.Dir.cwd().createDirPath(io, dir) catch {};
-    return try std.fmt.allocPrint(gpa, "{s}/myelin-{s}.myelin", .{ dir, slug });
+    return try std.fmt.allocPrint(gpa, "{s}/myelin-{s}-{s}.myelin", .{ dir, slug, mhash });
 }
 
 fn describeMixers(buf: *[64]u8, graph: *const my.block_graph.BlockGraph, experts: u32, active_experts: u32) []const u8 {
@@ -432,15 +455,21 @@ test "day0 host: cache path and live tuning require explicit --myelin and --myel
     try std.testing.expect(!tuningEnabled(.{ .dir = root, .model_type = "llama", .myelin_day0 = true }));
     try std.testing.expect(tuningEnabled(.{ .dir = root, .model_type = "llama", .myelin_day0 = true, .myelin = true }));
 
-    try std.testing.expectEqual(@as(?[]u8, null), try resolveCachePath(a, io, "Apple M5 Max", false, root, false));
-    try std.testing.expectEqual(@as(?[]u8, null), try resolveCachePath(a, io, "Apple M5 Max", true, root, true));
-    try std.testing.expectEqual(@as(?[]u8, null), try resolveCachePath(a, io, "Apple M5 Max", true, null, false));
+    try std.testing.expectEqual(@as(?[]u8, null), try resolveCachePath(a, io, "Apple M5 Max", "/models/a", false, root, false));
+    try std.testing.expectEqual(@as(?[]u8, null), try resolveCachePath(a, io, "Apple M5 Max", "/models/a", true, root, true));
+    try std.testing.expectEqual(@as(?[]u8, null), try resolveCachePath(a, io, "Apple M5 Max", "/models/a", true, null, false));
 
     const custom_dir = try std.fmt.allocPrint(a, "{s}/custom-myelin", .{root});
     defer a.free(custom_dir);
-    const custom = (try resolveCachePath(a, io, "Apple M5 Max", true, custom_dir, false)).?;
-    defer a.free(custom);
-    try std.testing.expectStringEndsWith(custom, "/custom-myelin/myelin-apple-m5-max.myelin");
+    const custom_a = (try resolveCachePath(a, io, "Apple M5 Max", "/models/a", true, custom_dir, false)).?;
+    defer a.free(custom_a);
+    const custom_b = (try resolveCachePath(a, io, "Apple M5 Max", "/models/b", true, custom_dir, false)).?;
+    defer a.free(custom_b);
+    const hash_a = my.day0_tuner.modelIdentityHash("/models/a");
+    const want_a = try std.fmt.allocPrint(a, "/custom-myelin/myelin-apple-m5-max-{s}.myelin", .{hash_a});
+    defer a.free(want_a);
+    try std.testing.expectStringEndsWith(custom_a, want_a);
+    try std.testing.expect(!std.mem.eql(u8, custom_a, custom_b));
     var d1 = try std.Io.Dir.cwd().openDir(io, custom_dir, .{});
     d1.close(io);
 }
@@ -458,4 +487,40 @@ test "day0 host: startup labels report mixers, MoE and weight quantization accur
     g.templates[1] = .{ .name = "GQA", .mixer = .gqa, .pos = .rope, .ffn = .moe_swiglu, .layer_count = 6 };
     try std.testing.expectEqualStrings("Hybrid DeltaNet+GQA+MoE(64x8)", describeMixers(&mbuf, &g, 64, 8));
     try std.testing.expectEqualStrings("MLX 4-bit g64", describeWeights(&wbuf, 4, 64));
+}
+
+test "day0 host: day0DisallowedFlag and tryOpenExplicit refuse every unsupported serve flag before load" {
+    const d = "/missing-day0-metal-dir";
+    const base: api.Open = .{ .dir = d, .model_type = "llama", .myelin_day0 = true };
+    try std.testing.expect(!day0DisallowedFlag(base));
+    const Case = struct { open: api.Open, flag: []const u8 };
+    const cases = [_]Case{
+        .{ .open = .{ .dir = d, .model_type = "llama", .myelin_day0 = true, .slide = true }, .flag = "--slide" },
+        .{ .open = .{ .dir = d, .model_type = "llama", .myelin_day0 = true, .loops = 2 }, .flag = "--loops" },
+        .{ .open = .{ .dir = d, .model_type = "llama", .myelin_day0 = true, .vision = .{} }, .flag = "--vision" },
+        .{ .open = .{ .dir = d, .model_type = "llama", .myelin_day0 = true, .rope_yarn = 2.0 }, .flag = "--rope-yarn" },
+        .{ .open = .{ .dir = d, .model_type = "llama", .myelin_day0 = true, .drafter = "/d" }, .flag = "--drafter" },
+        .{ .open = .{ .dir = d, .model_type = "llama", .myelin_day0 = true, .kv8 = true }, .flag = "--kv-cache fp8" },
+        .{ .open = .{ .dir = d, .model_type = "llama", .myelin_day0 = true, .prompt_int8 = true }, .flag = "--prompt-precision int8" },
+        .{ .open = .{ .dir = d, .model_type = "llama", .myelin_day0 = true, .tp = 2 }, .flag = "--tp" },
+        .{ .open = .{ .dir = d, .model_type = "llama", .myelin_day0 = true, .rank = 1 }, .flag = "--rank" },
+        .{ .open = .{ .dir = d, .model_type = "llama", .myelin_day0 = true, .speed_up = "mtp" }, .flag = "--speed-up" },
+        .{ .open = .{ .dir = d, .model_type = "llama", .myelin_day0 = true, .learn = "/l" }, .flag = "--learn" },
+        .{ .open = .{ .dir = d, .model_type = "llama", .myelin_day0 = true, .learn_conversations = true }, .flag = "--learn-conversations" },
+        .{ .open = .{ .dir = d, .model_type = "llama", .myelin_day0 = true, .recall = true }, .flag = "--recall" },
+        .{ .open = .{ .dir = d, .model_type = "llama", .myelin_day0 = true, .spill = .evicted }, .flag = "--spill-gib" },
+        .{ .open = .{ .dir = d, .model_type = "llama", .myelin_day0 = true, .variant = "fast" }, .flag = "--variant" },
+        .{ .open = .{ .dir = d, .model_type = "llama", .myelin_day0 = true, .record = "/r" }, .flag = "--record" },
+    };
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    for (cases) |c| {
+        try std.testing.expect(day0DisallowedFlag(c.open));
+        var why: []const u8 = "";
+        try std.testing.expect((try tryOpenExplicit(arena.allocator(), std.testing.allocator, std.testing.io, c.open, &why)) == null);
+        try std.testing.expect(std.mem.startsWith(u8, why, c.flag));
+        var why2: []const u8 = "";
+        try std.testing.expect((try tryOpenWithWhy(arena.allocator(), std.testing.allocator, std.testing.io, c.open, &why2)) == null);
+        try std.testing.expect(std.mem.startsWith(u8, why2, c.flag));
+    }
 }

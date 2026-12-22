@@ -15,6 +15,11 @@ pub const compress = @import("compress.zig");
 pub const engram = @import("engram.zig");
 pub const cand = @import("cand.zig");
 pub const xmma = @import("experts_mma.zig");
+pub const xnax = @import("experts_mxfp4_nax.zig");
+pub const xdec = @import("experts_mxfp4_dec.zig");
+pub const fp8_nax_dec = @import("fp8_nax_dec.zig");
+pub const mv_nax = @import("mv_nax.zig");
+pub const decode_turbo = @import("decode_turbo.zig");
 pub const fused = @import("fused.zig");
 pub const hc = @import("hc.zig");
 pub const glue_k = @import("glue_k.zig");
@@ -73,6 +78,11 @@ pub const Pipelines = struct {
     cand: mtl.Pipeline,
     cand_segs: mtl.Pipeline,
     xmma: xmma.Pipelines,
+    xnax: ?xnax.Pipelines = null,
+    xdec: ?xdec.Pipelines = null,
+    fp8_dec: ?fp8_nax_dec.Pipelines = null,
+    mv_nax: ?mv_nax.Pipelines = null,
+    decode_turbo: ?decode_turbo.Pipelines = null,
     fused: fused.Pipelines,
     hc: hc.Pipelines,
     glue_k: glue_k.Pipelines,
@@ -95,6 +105,7 @@ pub const Pipelines = struct {
         exl3_reglean: bool = false,
         /// TF_EXL3_FAST_DECODE: compensated-TwoSum mul1 SWAR 1-8-row decode; default on; =0 exact.
         fast_decode: bool = true,
+        nax_turbo: ?bool = null,
     };
 
     pub fn load(a: std.mem.Allocator, device: mtl.Device, c: *const Config) !Pipelines {
@@ -109,14 +120,15 @@ pub const Pipelines = struct {
         errdefer p.fp8.deinit();
         p.tile = try fp8_tile.Pipelines.load(device);
         errdefer p.tile.deinit();
-        p.mma = try fp8_mma.Pipelines.load(device);
+        const nax_turbo = (opts.nax_turbo orelse try @import("sys").environment.read(bool, "TF_DSV41_NAX_TURBO", false)) and device.tensorUnits();
+        p.mma = if (nax_turbo) try fp8_mma.Pipelines.loadTurbo(device) else try fp8_mma.Pipelines.load(device);
         errdefer p.mma.deinit();
         p.attn = if (c.mtp_layers > 0) try attn.Pipelines.loadWithDspark(device) else try attn.Pipelines.load(device);
         errdefer p.attn.deinit();
         if (try @import("sys").environment.read(bool, "TF_DSV41_CSA2_SGMM", false)) try p.attn.enableSgmm(device);
-        const nax_override = try attn.nax.chosen();
+        const nax_override = try @import("sys").environment.read(bool, "TF_DSV41_CSA2_NAX", nax_turbo and attn.nax.available(device));
         if (nax_override or opts.prefill_tensorops == .turbo) try p.attn.enableNax(device);
-        p.index = try index.Pipelines.load(device);
+        p.index = if (nax_turbo) try index.Pipelines.loadTurbo(device) else try index.Pipelines.load(device);
         errdefer p.index.deinit();
         p.experts = try experts.Pipelines.load(a, device);
         errdefer p.experts.deinit();
@@ -148,6 +160,16 @@ pub const Pipelines = struct {
         errdefer p.cand_segs.deinit();
         p.xmma = try xmma.Pipelines.load(a, device);
         errdefer p.xmma.deinit();
+        p.xnax = if (nax_turbo) xnax.Pipelines.load(device) catch null else null;
+        errdefer if (p.xnax) |*q| q.deinit();
+        p.xdec = if (nax_turbo) xdec.Pipelines.load(device) catch null else null;
+        errdefer if (p.xdec) |*q| q.deinit();
+        p.fp8_dec = if (nax_turbo) fp8_nax_dec.Pipelines.load(device) catch null else null;
+        errdefer if (p.fp8_dec) |*q| q.deinit();
+        p.mv_nax = if (nax_turbo) mv_nax.Pipelines.load(device) catch null else null;
+        errdefer if (p.mv_nax) |*q| q.deinit();
+        p.decode_turbo = if (nax_turbo) decode_turbo.Pipelines.load(device) catch null else null;
+        errdefer if (p.decode_turbo) |*q| q.deinit();
         p.fused = try fused.Pipelines.load(device);
         errdefer p.fused.deinit();
         p.hc = try hc.Pipelines.load(device);
@@ -158,7 +180,7 @@ pub const Pipelines = struct {
         errdefer p.fold.deinit();
         p.gate_fast = try gate_fast.Pipelines.load(device);
         errdefer p.gate_fast.deinit();
-        p.lbf11 = if (device.tensorUnits() and (@import("sys").environment.read(bool, "TF_DSV41_LBF11", true) catch true))
+        p.lbf11 = if (nax_turbo and (@import("sys").environment.read(bool, "TF_DSV41_LBF11", true) catch true))
             mtl.lbf11.GemvPipelines.load(device, sources.lbf11_gemv) catch null
         else
             null;
@@ -188,6 +210,11 @@ pub const Pipelines = struct {
         p.cand.deinit();
         p.cand_segs.deinit();
         p.xmma.deinit();
+        if (p.xnax) |*q| q.deinit();
+        if (p.xdec) |*q| q.deinit();
+        if (p.fp8_dec) |*q| q.deinit();
+        if (p.mv_nax) |*q| q.deinit();
+        if (p.decode_turbo) |*q| q.deinit();
         p.fused.deinit();
         p.hc.deinit();
         if (p.x3) |*x| x.deinit();
@@ -221,4 +248,12 @@ fn one(device: mtl.Device, text: []const u8, name: []const u8) !mtl.Pipeline {
 /// The exact routing specialization compiled by routeAt.
 pub fn routeSource(a: std.mem.Allocator, e: u32, topk: u32) ![]u8 {
     return try std.fmt.allocPrint(a, "#define TF_DSV41_E {d}\n#define TF_DSV41_TOPK {d}\n{s}", .{ e, topk, sources.dsv41.route });
+}
+
+test {
+    _ = xnax;
+    _ = xdec;
+    _ = fp8_nax_dec;
+    _ = fp8_mma;
+    _ = decode_turbo;
 }

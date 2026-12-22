@@ -104,12 +104,25 @@ test "mcp models and info: the cached checkpoints a family serves, and one check
     }
 }
 
+fn gitBlobHex(data: []const u8) [40]u8 {
+    var h = std.crypto.hash.Sha1.init(.{});
+    var hdr: [32]u8 = undefined;
+    h.update(std.fmt.bufPrint(&hdr, "blob {d}\x00", .{data.len}) catch unreachable);
+    h.update(data);
+    return std.fmt.bytesToHex(h.finalResult(), .lower);
+}
+
 /// A fake hub serving Org/Lightning (a family this build serves) and Org/Draft (one it does not).
 fn hub(a: Allocator, gate: ?*std.Io.Event) !*fake.Fake {
     const weights: [300]u8 = @splat('w');
-    const tree = try std.fmt.allocPrint(a, "[{{\"type\": \"file\", \"path\": \"config.json\", \"size\": {d}}}, {{\"type\": \"file\", \"path\": \"model.safetensors\", \"size\": {d}}}]", .{ fixture.lightning.len, weights.len });
+    var weights_sha: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(&weights, &weights_sha, .{});
+    const config_oid = gitBlobHex(fixture.lightning);
+    const weights_hex = std.fmt.bytesToHex(weights_sha, .lower);
+    const tree = try std.fmt.allocPrint(a, "[{{\"type\": \"file\", \"path\": \"config.json\", \"size\": {d}, \"oid\": \"{s}\"}}, {{\"type\": \"file\", \"path\": \"model.safetensors\", \"size\": {d}, \"lfs\": {{\"oid\": \"{s}\", \"size\": {d}}}}}]", .{ fixture.lightning.len, &config_oid, weights.len, &weights_hex, weights.len });
     const draft = "{\"model_type\": \"gemma3n\"}";
-    const draft_tree = try std.fmt.allocPrint(a, "[{{\"type\": \"file\", \"path\": \"config.json\", \"size\": {d}}}]", .{draft.len});
+    const draft_oid = gitBlobHex(draft);
+    const draft_tree = try std.fmt.allocPrint(a, "[{{\"type\": \"file\", \"path\": \"config.json\", \"size\": {d}, \"oid\": \"{s}\"}}]", .{ draft.len, &draft_oid });
     const revision = "{\"sha\": \"" ++ fixture.sha ++ "\"}";
     const slow: []const fake.Write = if (gate) |g| try a.dupe(fake.Write, &.{
         .{ .bytes = try std.fmt.allocPrint(a, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {d}\r\nConnection: close\r\n\r\n", .{revision.len}), .after = g },
@@ -211,4 +224,60 @@ test "mcp pull: a second pull of a repo already downloading is refused while the
     try std.testing.expect(fixture.find(try live.written(a), 2) == null);
     gate.set(std.testing.io);
     try std.testing.expect(!fixture.isError(try live.answer(a, 2)));
+}
+
+test "mcp teardown: Call.report guards session.ending and finish joins in-flight calls before deinit" {
+    const mcp = @import("mcp.zig");
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var home = try fixture.Home.init(a);
+    defer home.deinit();
+    // 1. Call.report writes notifications before ending and drops them once session.ending is set.
+    var direct_out: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer direct_out.deinit();
+    var wire: @import("mcp_rpc.zig").Wire = .{ .out = &direct_out.writer, .io = std.testing.io };
+    var ctx = home.context();
+    var session: mcp.Session = .init(&ctx, &wire);
+    defer session.deinit();
+    var call_item: mcp.Call = .{
+        .session = &session,
+        .a = a,
+        .id = .{ .int = "1" },
+        .version = .@"2025-11-25",
+        .tool = .pull,
+        .args = .null,
+        .token = .{ .string = "tok-1" },
+        .arena = .init(std.testing.allocator),
+    };
+    defer call_item.arena.deinit();
+    call_item.report("before");
+    const len_before = direct_out.written().len;
+    try std.testing.expect(len_before > 0);
+    session.ending.store(true, .release);
+    call_item.report("after");
+    try std.testing.expectEqual(len_before, direct_out.written().len);
+
+    // 2. Even with drain_s = 0, finish() joins an in-flight pull thread cleanly without detaching or UAF.
+    var gate: std.Io.Event = .unset;
+    const f = try hub(a, &gate);
+    defer f.stop();
+    try home.env.put("HF_ENDPOINT", try f.url(a, ""));
+    var pull_ctx = home.context();
+    pull_ctx.drain_s = 0;
+    var live: fixture.Live = undefined;
+    live.setUp(&pull_ctx);
+    try live.send(initialize);
+    try live.send("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"pull\",\"arguments\":{\"repo\":\"Org/Lightning\"},\"_meta\":{\"progressToken\":\"p-end\"}}}\n");
+    var waited: u32 = 0;
+    while (f.count() == 0 and waited < 10_000) : (waited += 10) fake.nap(10);
+    const releaser = try std.Thread.spawn(.{}, struct {
+        fn go(g: *std.Io.Event) void {
+            fake.nap(60);
+            g.set(std.testing.io);
+        }
+    }.go, .{&gate});
+    live.tearDown();
+    releaser.join();
+    try std.testing.expectEqual(@as(usize, 0), live.session.active_calls.load(.acquire));
 }

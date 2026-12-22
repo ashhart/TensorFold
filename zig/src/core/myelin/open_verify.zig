@@ -491,6 +491,7 @@ pub fn abbaOpen(
     return .{
         .passed_exact = true,
         .bit_exact = true,
+        .verified_rows = ok.VerifiedRows.of(&.{1}),
         .baseline_us = base_us,
         .candidate_us = cand_us,
         .gain_pct = if (wins >= 3) raw_gain else @min(raw_gain, 0),

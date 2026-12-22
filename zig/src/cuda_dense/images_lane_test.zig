@@ -6,6 +6,7 @@ const mdl = @import("model.zig");
 const kern = @import("kernels.zig");
 const backend = @import("backend.zig");
 const recipe = @import("recipe.zig");
+const snapshot = @import("snapshot.zig");
 const fixtures = @import("tiny_test.zig");
 const fail = @import("device_fail_test.zig");
 const Fake = fail.Fake;
@@ -141,6 +142,7 @@ const Quiet = struct {
     pub const formats = Base.formats;
     pub const default_context = Base.default_context;
     pub const reasoning = false;
+    pub const keeps_copied_prefixes = true;
     pub const post_embed: ?fn (*const P) anyerror!void = null;
     pub const Tower: ?type = fixtures.Fake;
     pub const Weights = Base.Weights;
@@ -184,6 +186,71 @@ test "a prompt chunk that cuts an image copies that image's rows from its slot o
     c.after = 0; // the next chunk's check drops the lane
     try t.expectError(error.Cancelled, b.vtable.prefill_step.?(b.ptr, &s, 0));
     try t.expect(x.lanes.count() == 0);
+}
+
+fn noop2d(_: *const cuda.abi.Memcpy2D, _: cuda.abi.Stream) callconv(.c) c_int {
+    Fake.pending = true;
+    return 0;
+}
+
+test "a resumed prefix skips vision encoding for images already inside the restored KV range" {
+    var e: Engine(Quiet) = .{ .d = Fake.driver() };
+    e.d.api.cuMemcpy2DAsync_v2 = noop2d;
+    var tower: fixtures.Fake = .{};
+    var x = try e.dense(&tower);
+    defer {
+        x.deinit();
+        e.m.deinit();
+        cuda.copy_source.dropSpares(&e.d, cuda.copy_source.current());
+    }
+    try x.attach(2, 4);
+    var buf: [40]u32 = @splat(7);
+    @memset(buf[3..11], mark);
+    @memset(buf[20..24], mark);
+    const two = [_]recipe.Image{ image(3, 8), image(20, 4) };
+    const b = x.backend();
+
+    // Resuming at 15 covers the first image [3, 11) completely; only the second image [20, 24) must encode.
+    var saved15: snapshot.Saved = .{ .at = 15, .buf = .{ .d = &e.d, .ptr = 0x500000, .len = 4096 } };
+    var c1: Cancel = .{ .after = 99 };
+    var s1 = try lanes.Stream.init(t.allocator, .{ .id = "img15", .prompt = &buf, .max_new = 4, .images = &two, .reuse = .{ .saved = @ptrCast(&saved15), .at = 15, .marks = &.{30} }, .cancel_check = .{ .ptr = &c1, .check = Cancel.check } });
+    defer s1.deinit(t.allocator);
+    Fake.copied = 0;
+    try t.expect(!try b.vtable.prefill_step.?(b.ptr, &s1, 0));
+    const src1 = x.feats.items[x.lanes.get(&s1).?.slot].ptr;
+    try t.expectEqual(@as(usize, 1), tower.n);
+    try t.expectEqual(fixtures.Fake.Call{ .at = 20, .tokens = 4, .out = src1 }, tower.calls[0]);
+    try t.expectEqual(@as(usize, 1), Fake.copied);
+    try t.expectEqual(fail.Fake.Copy{ .dst = e.m.s.h + 5 * row, .src = src1, .len = 4 * row }, Fake.copies[0]);
+    b.vtable.release(b.ptr, &s1);
+
+    // Resuming at 25 covers both images completely; the tower must not run at all.
+    tower.n = 0;
+    Fake.copied = 0;
+    var saved25: snapshot.Saved = .{ .at = 25, .buf = .{ .d = &e.d, .ptr = 0x510000, .len = 4096 } };
+    var c2: Cancel = .{ .after = 99 };
+    var s2 = try lanes.Stream.init(t.allocator, .{ .id = "img25", .prompt = &buf, .max_new = 4, .images = &two, .reuse = .{ .saved = @ptrCast(&saved25), .at = 25, .marks = &.{30} }, .cancel_check = .{ .ptr = &c2, .check = Cancel.check } });
+    defer s2.deinit(t.allocator);
+    try t.expect(!try b.vtable.prefill_step.?(b.ptr, &s2, 0));
+    try t.expectEqual(@as(usize, 0), tower.n);
+    try t.expectEqual(@as(usize, 0), Fake.copied);
+    b.vtable.release(b.ptr, &s2);
+
+    // Resuming at 7 straddles the first image [3, 11); both images must still encode and the tail [7, 11) splices.
+    tower.n = 0;
+    Fake.copied = 0;
+    var saved7: snapshot.Saved = .{ .at = 7, .buf = .{ .d = &e.d, .ptr = 0x520000, .len = 4096 } };
+    var c3: Cancel = .{ .after = 99 };
+    var s3 = try lanes.Stream.init(t.allocator, .{ .id = "img7", .prompt = &buf, .max_new = 4, .images = &two, .reuse = .{ .saved = @ptrCast(&saved7), .at = 7, .marks = &.{15} }, .cancel_check = .{ .ptr = &c3, .check = Cancel.check } });
+    defer s3.deinit(t.allocator);
+    try t.expect(!try b.vtable.prefill_step.?(b.ptr, &s3, 0));
+    const src3 = x.feats.items[x.lanes.get(&s3).?.slot].ptr;
+    try t.expectEqual(@as(usize, 2), tower.n);
+    try t.expectEqual(fixtures.Fake.Call{ .at = 3, .tokens = 8, .out = src3 }, tower.calls[0]);
+    try t.expectEqual(fixtures.Fake.Call{ .at = 20, .tokens = 4, .out = src3 + 8 * row }, tower.calls[1]);
+    try t.expectEqual(@as(usize, 1), Fake.copied);
+    try t.expectEqual(fail.Fake.Copy{ .dst = e.m.s.h, .src = src3 + 4 * row, .len = 4 * row }, Fake.copies[0]);
+    b.vtable.release(b.ptr, &s3);
 }
 
 test "setTaps and deinit drain pending stream work before clearing graphs or freeing buffers" {

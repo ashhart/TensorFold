@@ -8,6 +8,8 @@ const Entry = single.Entry;
 /// Hard page limit for Hub tree pagination; hitting a next link past this page fails closed with TreeTruncated.
 pub const max_tree_pages: usize = 64;
 pub const tree_json_bytes: usize = 16 << 20;
+/// Maximum untrusted file size admitted from a Hub tree listing (256 GiB).
+pub const max_entry_size: u64 = 256 << 30;
 
 /// Result of a single-byte `Range: bytes=0-0` capability and access probe.
 pub const RangeProbe = union(enum) {
@@ -256,16 +258,22 @@ fn parseTreePageEntries(
         const owned_path = try a.dupe(u8, path_v.string);
         errdefer a.free(folded);
         try seen.put(a, folded, owned_path);
-        const size_v = o.get("size");
-        const size: u64 = if (size_v != null and size_v.? == .integer and size_v.?.integer >= 0)
-            @intCast(size_v.?.integer)
-        else
-            0;
+        const size_v = o.get("size") orelse return error.HubMissingSize;
+        if (size_v != .integer or size_v.integer < 0) return error.HubMissingSize;
+        const size: u64 = @intCast(size_v.integer);
+        if (size > max_entry_size) return error.HubOversizeEntry;
         var sha256: ?[32]u8 = null;
         if (o.get("lfs")) |lfs| {
-            if (lfs == .object) {
-                if (lfs.object.get("oid")) |oid| {
-                    if (oid == .string) sha256 = lfsDigest(oid.string);
+            if (lfs != .null) {
+                if (lfs != .object) return error.HubMissingDigest;
+                const oid = lfs.object.get("oid") orelse return error.HubMissingDigest;
+                if (oid != .string) return error.HubMissingDigest;
+                sha256 = lfsDigest(oid.string) orelse return error.HubMissingDigest;
+                if (lfs.object.get("size")) |lfs_size| {
+                    if (lfs_size != .null) {
+                        if (lfs_size != .integer or lfs_size.integer < 0) return error.HubSizeMismatch;
+                        if (@as(u64, @intCast(lfs_size.integer)) != size) return error.HubSizeMismatch;
+                    }
                 }
             }
         }
@@ -273,6 +281,7 @@ fn parseTreePageEntries(
         if (sha256 == null) if (o.get("oid")) |oid| if (oid == .string) {
             git_sha1 = single.parseHex(20, oid.string);
         };
+        if (sha256 == null and git_sha1 == null) return error.HubMissingDigest;
         try entries.append(a, .{
             .path = owned_path,
             .size = size,
@@ -376,4 +385,37 @@ pub fn ggufQuantSizing(entries: []const Entry, repo_name: []const u8) QuantSizin
         }
     }
     return out;
+}
+
+test "security: tree entries reject oversize files and lfs.size mismatches" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const auth: Auth = .{};
+    const sha_hex = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const cases = [_]struct { body: []const u8, err: anyerror }{
+        .{
+            .body = try std.fmt.allocPrint(a, "[{{\"type\":\"file\",\"path\":\"big.bin\",\"size\":{d},\"lfs\":{{\"oid\":\"{s}\",\"size\":{d}}}}}]", .{ max_entry_size + 1, sha_hex, max_entry_size + 1 }),
+            .err = error.HubOversizeEntry,
+        },
+        .{
+            .body = "[{\"type\":\"file\",\"path\":\"mismatch.bin\",\"size\":1024,\"lfs\":{\"oid\":\"" ++ sha_hex ++ "\",\"size\":2048}}]",
+            .err = error.HubSizeMismatch,
+        },
+        .{
+            .body = "[{\"type\":\"file\",\"path\":\"badtype.bin\",\"size\":1024,\"lfs\":{\"oid\":\"" ++ sha_hex ++ "\",\"size\":\"1024\"}}]",
+            .err = error.HubSizeMismatch,
+        },
+    };
+    for (cases) |tc| {
+        var entries: std.ArrayList(Entry) = .empty;
+        var seen: std.StringHashMapUnmanaged([]const u8) = .empty;
+        try std.testing.expectError(tc.err, parseTreePageEntries(a, auth, tc.body, &entries, &seen));
+    }
+    var ok_entries: std.ArrayList(Entry) = .empty;
+    var ok_seen: std.StringHashMapUnmanaged([]const u8) = .empty;
+    const valid = try std.fmt.allocPrint(a, "[{{\"type\":\"file\",\"path\":\"ok.bin\",\"size\":{d},\"lfs\":{{\"oid\":\"{s}\",\"size\":{d}}}}}]", .{ max_entry_size, sha_hex, max_entry_size });
+    try parseTreePageEntries(a, auth, valid, &ok_entries, &ok_seen);
+    try std.testing.expectEqual(@as(usize, 1), ok_entries.items.len);
+    try std.testing.expectEqual(max_entry_size, ok_entries.items[0].size);
 }

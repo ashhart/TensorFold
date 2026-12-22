@@ -66,8 +66,8 @@ pub fn forwardToken(m: *dm.Day0Model, token_id: u32, pos: u32, compute_logits: b
             const kv_off = @as(u64, lw.kv_slot) * m.kv.layer_stride_bytes;
             const k_layer = m.kv.k_buf.gpu_addr + kv_off;
             const v_layer = m.kv.v_buf.gpu_addr + kv_off;
-            const use_local = lw.kind == .sliding_attention and m.rope_local_inv_freq != null;
-            const rope_addr = if (use_local) m.rope_local_inv_freq.?.gpu_addr else m.rope_inv_freq.gpu_addr;
+            const rope_buf = if (lw.kind == .sliding_attention) (m.rope_local_inv_freq orelse m.rope_inv_freq) else m.rope_inv_freq;
+            const rope_addr = rope_buf.gpu_addr;
 
             enc.setPipeline(m.pipes.rope_kv);
             enc.setAddr(s.q_buf.gpu_addr, 0);
@@ -110,6 +110,12 @@ pub fn forwardToken(m: *dm.Day0Model, token_id: u32, pos: u32, compute_logits: b
             }
         } else if (lw.linear_attn) |la_w| {
             const la = c.linear_attn orelse return error.UnsupportedDay0Model;
+            if (lw.linear_slot >= c.linear_layers) return error.UnsupportedDay0Model;
+            const conv_states = m.kv.conv_states orelse return error.UnsupportedDay0Model;
+            const delta_states = m.kv.delta_states orelse return error.UnsupportedDay0Model;
+            const gdn_conv = m.pipes.gdn_conv orelse return error.UnsupportedDay0Model;
+            const gdn_step = m.pipes.gdn_step orelse return error.UnsupportedDay0Model;
+            const gdn_norm_gate = m.pipes.gdn_norm_gate orelse return error.UnsupportedDay0Model;
             const qkv_d = 2 * la.key_heads * la.key_dim + la.val_heads * la.val_dim;
             const dv_d = la.val_heads * la.val_dim;
             try encodeLinear(&enc, m, attn_in, la_w.in_proj_qkv, zero_addr, s.gdn_qkv.gpu_addr, qkv_d, c.hidden, false);
@@ -118,9 +124,9 @@ pub fn forwardToken(m: *dm.Day0Model, token_id: u32, pos: u32, compute_logits: b
             try encodeLinear(&enc, m, attn_in, la_w.in_proj_b, zero_addr, s.gdn_b.gpu_addr, la.val_heads, c.hidden, false);
             enc.barrier();
 
-            const cs_addr = m.kv.conv_states.?.gpu_addr + @as(u64, lw.linear_slot) * m.kv.conv_stride_bytes;
-            const ds_addr = m.kv.delta_states.?.gpu_addr + @as(u64, lw.linear_slot) * m.kv.delta_stride_bytes;
-            enc.setPipeline(m.pipes.gdn_conv.?);
+            const cs_addr = conv_states.gpu_addr + @as(u64, lw.linear_slot) * m.kv.conv_stride_bytes;
+            const ds_addr = delta_states.gpu_addr + @as(u64, lw.linear_slot) * m.kv.delta_stride_bytes;
+            enc.setPipeline(gdn_conv);
             enc.setAddr(s.gdn_qkv.gpu_addr, 0);
             enc.setAddr(la_w.conv_w.gpu_addr, 1);
             enc.setAddr(optAddr(la_w.conv_b, zero_addr), 2);
@@ -131,7 +137,7 @@ pub fn forwardToken(m: *dm.Day0Model, token_id: u32, pos: u32, compute_logits: b
             enc.dispatchGroups((qkv_d + 127) / 128, 1, 1);
             enc.barrier();
 
-            enc.setPipeline(m.pipes.gdn_step.?);
+            enc.setPipeline(gdn_step);
             enc.setAddr(s.gdn_qkv_act.gpu_addr, 0);
             enc.setAddr(s.gdn_a.gpu_addr, 1);
             enc.setAddr(s.gdn_b.gpu_addr, 2);
@@ -145,7 +151,7 @@ pub fn forwardToken(m: *dm.Day0Model, token_id: u32, pos: u32, compute_logits: b
             enc.dispatchGroups(la.val_heads, la.val_dim, 1);
             enc.barrier();
 
-            enc.setPipeline(m.pipes.gdn_norm_gate.?);
+            enc.setPipeline(gdn_norm_gate);
             enc.setAddr(s.gdn_rec.gpu_addr, 0);
             enc.setAddr(s.gdn_z.gpu_addr, 1);
             enc.setAddr(la_w.norm_w.gpu_addr, 2);
@@ -249,13 +255,13 @@ pub fn prefillFrom(m: *dm.Day0Model, prompt_ids: []const u32, start_pos: u32) !u
     for (prompt_ids[start_pos..], start_pos..) |tid, i| {
         try forwardToken(m, tid, @intCast(i), i + 1 == prompt_ids.len);
     }
-    return readArgmax(m);
+    return try readArgmax(m);
 }
 
 /// Decodes one token at current KV position and returns the next greedy token id.
 pub fn step(m: *dm.Day0Model, tok: u32) !u32 {
     try forwardToken(m, tok, m.kv.pos, true);
-    return readArgmax(m);
+    return try readArgmax(m);
 }
 
 /// Full Day-0 generation loop with greedy GPU argmax or CPU sampling + idle-time 0-ULP kernel evolution.
@@ -320,7 +326,7 @@ pub fn generateWithCache(
             return err;
         };
         if (cache != null) fed_tokens.append(m.a, next_tok) catch {};
-        next_tok = if (is_greedy) readArgmax(m) else try sampleCurrentLogits(m, opts.sampling, &rng);
+        next_tok = if (is_greedy) try readArgmax(m) else try sampleCurrentLogits(m, opts.sampling, &rng);
     }
     const decode_ms = os.nowMs() - td0;
     if (cache) |pc| {
@@ -344,9 +350,10 @@ pub fn generateWithCache(
     };
 }
 
-pub fn readArgmax(m: *dm.Day0Model) u32 {
+pub fn readArgmax(m: *dm.Day0Model) !u32 {
     m.ctx.invalidateMapped(m.scratch.argmax_out, 0, 4);
-    return std.mem.readInt(u32, m.scratch.argmax_out.ptr.?[0..4], .little);
+    const ptr = m.scratch.argmax_out.ptr orelse return error.UnsupportedDay0Model;
+    return std.mem.readInt(u32, ptr[0..4], .little);
 }
 
 fn sampleCurrentLogits(m: *dm.Day0Model, sp: samp_mod.SamplingParams, rng: *samp_mod.Rng) !u32 {

@@ -1,4 +1,4 @@
-//! Production RAM compression wiring: Rules.lossless_compress, TF_KV_COMPRESS_LOSSLESS=0 opt-out, and materialize.
+//! Production compression policy: default raw payloads, explicit rule/environment opt-ins, and verified restores.
 const std = @import("std");
 const sys = @import("sys");
 const pc = @import("prompt_cache.zig");
@@ -148,7 +148,16 @@ const ProdFake = struct {
     }
 };
 
-test "prompt_cache_ram_prod: enableLosslessRam wires Store default-on, forwards capabilities, and honors env opt-out" {
+const CompressionCase = struct { env: ?[:0]const u8, rule: bool = false, enabled: bool = false };
+const compression_cases = [_]CompressionCase{
+    .{ .env = null },
+    .{ .env = "0" },
+    .{ .env = "1", .enabled = true },
+    .{ .env = null, .rule = true, .enabled = true },
+    .{ .env = "0", .rule = true },
+};
+
+test "prompt_cache_ram_prod: default raw RAM, rule/env opt-ins, and env zero overriding rules" {
     const a = t.allocator;
     const env_name = "TF_KV_COMPRESS_LOSSLESS";
     const old = if (sys.getenv(env_name)) |v| try a.dupeSentinel(u8, v, 0) else null;
@@ -161,59 +170,48 @@ test "prompt_cache_ram_prod: enableLosslessRam wires Store default-on, forwards 
 
     var prompt: [300]u32 = undefined;
     for (&prompt, 0..) |*tok, i| tok.* = @intCast(1000 + i);
-    const rules: pc.Rules = .{ .min_prompt = 0, .min_gap = 1 };
+    try t.expect(!(pc.Rules{}).lossless_compress);
+    for (compression_cases) |case| {
+        try t.expectEqual(@as(c_int, 0), if (case.env) |v| sys.env.setenv(env_name, v, 1) else sys.env.unsetenv(env_name));
+        const rules: pc.Rules = .{ .min_prompt = 0, .min_gap = 1, .lossless_compress = case.rule };
+        var fake: ProdFake = .{ .gpa = a, .prompt = &prompt };
+        var store = pc.Store.init(a, fake.snapshots(), rules, 1 << 24);
+        defer store.deinit();
+        try t.expectEqual(case.enabled, store.rules.lossless_compress);
+        try t.expectEqual(case.enabled, try store.enableLosslessRam(.auto));
+        try t.expectEqual(case.enabled, store.family.vtable.compressed_ram);
+        try t.expectEqual(@as(u64, 4096), store.spare());
+        try t.expect(!store.family.vtable.reuses.?(store.family.ptr, 256));
+        try t.expect(store.keep(&prompt, 256, null, &.{}, &.{}));
+        if (!case.enabled) {
+            try t.expect(store.ram_compress == null);
+            try t.expectEqual(@as(u64, ProdFake.imgLen(256)), store.held);
+            try t.expectEqual(@as(usize, 1), fake.live);
+            try store.family.vtable.restore(store.family.ptr, null, store.entries.items[0].saved);
+            try t.expect(fake.restored_ok);
+            continue;
+        }
+        try t.expect(store.family.vtable.spare != null and store.family.vtable.trim != null and store.family.vtable.reuses != null);
+        try t.expectEqual(@as(usize, 0), fake.live);
+        try t.expect(store.held < ProdFake.imgLen(256));
+        try t.expect(fake.trim_calls >= 1);
+        try t.expect(fake.reuse_calls >= 1);
 
-    // Default-on path: Store consumes Rules.lossless_compress=true, compresses RAM, and forwards spare/trim/reuses.
-    _ = sys.env.unsetenv(env_name);
-    var fake_on: ProdFake = .{ .gpa = a, .prompt = &prompt };
-    var store_on = pc.Store.init(a, fake_on.snapshots(), rules, 1 << 24);
-    defer store_on.deinit();
-    try t.expect(store_on.rules.lossless_compress);
-    try t.expect(try store_on.enableLosslessRam(.auto));
-    try t.expect(store_on.family.vtable.compressed_ram);
-    try t.expect(store_on.family.vtable.spare != null and store_on.family.vtable.trim != null and store_on.family.vtable.reuses != null);
-    try t.expectEqual(@as(u64, 4096), store_on.spare());
+        // Async LaneHost materialization produces exact native bytes and fails closed on a bit flip.
+        const rc = store.ram_compress.?;
+        const mat = try rc.materialize(store.entries.items[0].saved);
+        try t.expectEqual(@as(usize, 1), fake.live);
+        try fake.snapshots().vtable.restore(&fake, null, mat);
+        try t.expect(fake.restored_ok);
+        rc.dropMaterialized(mat);
+        try t.expectEqual(@as(usize, 0), fake.live);
 
-    try t.expect(store_on.keep(&prompt, 256, null, &.{}, &.{}));
-    try t.expectEqual(@as(usize, 0), fake_on.live);
-    try t.expect(store_on.held < ProdFake.imgLen(256));
-    try t.expect(fake_on.trim_calls >= 1);
-
-    // Async LaneHost materialization produces a real native ProdFake.Kept and fails closed on bit-flip.
-    const rc = store_on.ram_compress.?;
-    const mat = try rc.materialize(store_on.entries.items[0].saved);
-    try t.expectEqual(@as(usize, 1), fake_on.live);
-    try fake_on.snapshots().vtable.restore(&fake_on, null, mat);
-    try t.expect(fake_on.restored_ok);
-    rc.dropMaterialized(mat);
-    try t.expectEqual(@as(usize, 0), fake_on.live);
-
-    const ent: *ram.CompressedEntry = @ptrCast(@alignCast(store_on.entries.items[0].saved));
-    ent.payload.data[ent.payload.data.len / 2] ^= 0xff;
-    try t.expectError(error.CorruptCompressedSnapshot, rc.materialize(store_on.entries.items[0].saved));
-    try t.expectEqual(@as(usize, 0), fake_on.live);
-
-    // Explicit opt-out via TF_KV_COMPRESS_LOSSLESS=0 leaves RAM uncompressed.
-    try t.expectEqual(@as(c_int, 0), sys.env.setenv(env_name, "0", 1));
-    var fake_off: ProdFake = .{ .gpa = a, .prompt = &prompt };
-    var store_off = pc.Store.init(a, fake_off.snapshots(), rules, 1 << 24);
-    defer store_off.deinit();
-    try t.expect(!store_off.rules.lossless_compress);
-    try t.expect(!try store_off.enableLosslessRam(.auto));
-    try t.expect(!store_off.family.vtable.compressed_ram);
-    try t.expect(store_off.keep(&prompt, 256, null, &.{}, &.{}));
-    try t.expectEqual(@as(u64, ProdFake.imgLen(256)), store_off.held);
-    try t.expectEqual(@as(usize, 1), fake_off.live);
-
-    // Explicit opt-out via Rules.lossless_compress=false when env is unset also stays uncompressed.
-    _ = sys.env.unsetenv(env_name);
-    var rules_off = rules;
-    rules_off.lossless_compress = false;
-    var fake_rule_off: ProdFake = .{ .gpa = a, .prompt = &prompt };
-    var store_rule_off = pc.Store.init(a, fake_rule_off.snapshots(), rules_off, 1 << 24);
-    defer store_rule_off.deinit();
-    try t.expect(!store_rule_off.rules.lossless_compress);
-    try t.expect(!try store_rule_off.enableLosslessRam(.auto));
+        const ent: *ram.CompressedEntry = @ptrCast(@alignCast(store.entries.items[0].saved));
+        try t.expect(ent.payload.compressed);
+        ent.payload.data[ent.payload.data.len / 2] ^= 0xff;
+        try t.expectError(error.CorruptCompressedSnapshot, rc.materialize(store.entries.items[0].saved));
+        try t.expectEqual(@as(usize, 0), fake.live);
+    }
 }
 
 test "prompt_cache_ram_prod: multipart cuda_disk layout preserves part boundaries across save, restore, and materialize" {
@@ -377,7 +375,7 @@ test "prompt_cache_ram_prod: multipart cuda_disk layout preserves part boundarie
     var prompt: [256]u32 = undefined;
     for (&prompt, 0..) |*tok, i| tok.* = @intCast(5000 + i);
     var fake: MultipartFake = .{ .gpa = a };
-    var store = pc.Store.init(a, fake.snapshots(), .{ .min_prompt = 0, .min_gap = 1 }, 1 << 24);
+    var store = pc.Store.init(a, fake.snapshots(), .{ .min_prompt = 0, .min_gap = 1, .lossless_compress = true }, 1 << 24);
     defer store.deinit();
     try t.expect(try store.enableLosslessRam(.auto));
     try t.expect(store.keep(&prompt, 200, null, &.{}, &.{}));
@@ -402,4 +400,176 @@ test "prompt_cache_ram_prod: multipart cuda_disk layout preserves part boundarie
     try t.expect(fake.restored_ok);
     rc.dropMaterialized(mat);
     try t.expectEqual(@as(usize, 0), fake.live);
+}
+
+test "prompt_cache_ram_prod: default raw disk, rule/env opt-ins, and env zero overriding rules" {
+    const rows = pc.rows;
+    const rmTree = @import("prompt_imprint_test.zig").rmTree;
+    const a = t.allocator;
+    const env_name = "TF_KV_COMPRESS_LOSSLESS";
+    const old = if (sys.getenv(env_name)) |v| try a.dupeSentinel(u8, v, 0) else null;
+    defer if (old) |v| {
+        _ = sys.env.setenv(env_name, v, 1);
+        a.free(v);
+    } else {
+        _ = sys.env.unsetenv(env_name);
+    };
+    var prompt: [600]u32 = undefined;
+    for (&prompt, 0..) |*tok, i| tok.* = @intCast(7000 + i);
+    for (compression_cases, 0..) |case, index| {
+        try t.expectEqual(@as(c_int, 0), if (case.env) |v| sys.env.setenv(env_name, v, 1) else sys.env.unsetenv(env_name));
+        for ([_]bool{ true, false }) |sync_writes| {
+            var buf: [160]u8 = undefined;
+            const base = if (sys.getenv("TMPDIR")) |v| v else "/tmp";
+            const root = try std.fmt.bufPrint(&buf, "{s}/tf-compress-policy-{d}-{d}-{d}", .{ base, sys.c.getpid(), index, @intFromBool(sync_writes) });
+            rmTree(root);
+            defer rmTree(root);
+            var fake: ProdFake = .{ .gpa = a, .prompt = &prompt };
+            const rules: pc.Rules = .{ .min_prompt = 0, .min_gap = 1, .lossless_compress = case.rule };
+            var store = pc.Store.init(a, fake.snapshots(), rules, 1 << 24);
+            var disk: ?*rows.Rows = null;
+            defer if (disk) |r| r.deinit();
+            defer store.deinit();
+            const r = try rows.attach(a, &store, .{
+                .root = root,
+                .identity = 101,
+                .cap = 1 << 28,
+                .floor = 0,
+                .daily = 1 << 30,
+                .sync_writes = sync_writes,
+            });
+            disk = r;
+            try t.expectEqual(case.enabled, r.compress);
+            try t.expectEqual(case.enabled, r.read_cache.compress);
+            try t.expect(store.keep(&prompt, 512, null, &.{}, &.{}));
+            try @import("rows_compress_bounds_fixture_test.zig").drainAsync(r);
+            try t.expectEqual(@as(usize, 1), r.states.items.len);
+            try t.expect(r.blocks.count() > 0);
+            var blocks = r.blocks.keyIterator();
+            while (blocks.next()) |stem| {
+                var path_buf: [1200]u8 = undefined;
+                const path = try rows.file.path(&path_buf, r.dir, &rows.chain.hex(stem.*), ".blk", false);
+                var opened = try rows.file.open(path, .block, null);
+                defer opened.close();
+                try t.expectEqual(case.enabled, opened.trailer.flags & rows.file.flag_compressed != 0);
+            }
+            const state = r.states.items[0];
+            var path_buf: [1200]u8 = undefined;
+            const path = try rows.file.path(&path_buf, r.dir, &rows.chain.hex(state.name), ".st", false);
+            var opened = try rows.file.open(path, .state, state.name);
+            defer opened.close();
+            if (!case.enabled) try t.expectEqual(@as(u32, 0), opened.trailer.flags & rows.file.flag_compressed);
+            r.read_cache.configured = true;
+            r.read_cache.floor_bytes = 64;
+            r.read_cache.test_gauge = struct {
+                fn available() ?u64 {
+                    return 1 << 30;
+                }
+            }.available;
+            store.clear();
+            store.disk = r;
+            const plan = try store.begin(a, &prompt, 512, &.{}, &.{}, null, &.{});
+            defer a.free(plan.marks);
+            try t.expectEqual(@as(u32, 512), plan.from);
+            try t.expect(fake.restored_ok);
+            try t.expect(r.read_cache.raw_bytes > 0);
+            if (case.enabled) {
+                try t.expect(r.read_cache.stored_bytes < r.read_cache.raw_bytes);
+            } else {
+                try t.expectEqual(r.read_cache.raw_bytes, r.read_cache.stored_bytes);
+            }
+        }
+    }
+}
+
+test "prompt_cache_ram_prod: rows.attach and Rows.open compress option precedence" {
+    const rows = pc.rows;
+    const rmTree = @import("prompt_imprint_test.zig").rmTree;
+    const a = t.allocator;
+    const env_name = "TF_KV_COMPRESS_LOSSLESS";
+    const old = if (sys.getenv(env_name)) |v| try a.dupeSentinel(u8, v, 0) else null;
+    defer if (old) |v| {
+        _ = sys.env.setenv(env_name, v, 1);
+        a.free(v);
+    } else {
+        _ = sys.env.unsetenv(env_name);
+    };
+    const base = if (sys.getenv("TMPDIR")) |v| v else "/tmp";
+    const AttachCase = struct { env: ?[:0]const u8, rule: bool, opt: ?bool, expected: bool };
+    const attach_cases = [_]AttachCase{
+        .{ .env = null, .rule = true, .opt = false, .expected = false },
+        .{ .env = null, .rule = true, .opt = null, .expected = true },
+        .{ .env = null, .rule = false, .opt = true, .expected = true },
+        .{ .env = null, .rule = false, .opt = null, .expected = false },
+        .{ .env = "0", .rule = true, .opt = true, .expected = false },
+        .{ .env = "1", .rule = false, .opt = false, .expected = true },
+    };
+    var prompt: [600]u32 = undefined;
+    for (&prompt, 0..) |*tok, i| tok.* = @intCast(8000 + i);
+    for (attach_cases, 0..) |case, idx| {
+        try t.expectEqual(@as(c_int, 0), if (case.env) |v| sys.env.setenv(env_name, v, 1) else sys.env.unsetenv(env_name));
+        var buf: [160]u8 = undefined;
+        const root = try std.fmt.bufPrint(&buf, "{s}/tf-compress-prec-{d}-{d}", .{ base, sys.c.getpid(), idx });
+        rmTree(root);
+        defer rmTree(root);
+        var fake: ProdFake = .{ .gpa = a, .prompt = &prompt };
+        var store = pc.Store.init(a, fake.snapshots(), .{ .min_prompt = 0, .min_gap = 1, .lossless_compress = case.rule }, 1 << 24);
+        var disk: ?*rows.Rows = null;
+        defer if (disk) |r| r.deinit();
+        defer store.deinit();
+        const r = try rows.attach(a, &store, .{
+            .root = root,
+            .identity = 202,
+            .cap = 1 << 28,
+            .floor = 0,
+            .daily = 1 << 30,
+            .sync_writes = true,
+            .compress = case.opt,
+        });
+        disk = r;
+        try t.expectEqual(case.expected, r.compress);
+        try t.expectEqual(case.expected, r.read_cache.compress);
+        if (idx == 0) {
+            // Explicit disk opt-out under Rules.lossless_compress = true keeps written blocks raw.
+            try t.expect(store.rules.lossless_compress);
+            try t.expect(store.keep(&prompt, 512, null, &.{}, &.{}));
+            while (rows.write.step(r)) {}
+            try t.expectEqual(@as(usize, 1), r.states.items.len);
+            var blocks = r.blocks.keyIterator();
+            while (blocks.next()) |stem| {
+                var path_buf: [1200]u8 = undefined;
+                const path = try rows.file.path(&path_buf, r.dir, &rows.chain.hex(stem.*), ".blk", false);
+                var opened = try rows.file.open(path, .block, null);
+                defer opened.close();
+                try t.expectEqual(@as(u32, 0), opened.trailer.flags & rows.file.flag_compressed);
+            }
+        }
+    }
+    const OpenCase = struct { env: ?[:0]const u8, opt: ?bool, expected: bool };
+    for ([_]OpenCase{
+        .{ .env = null, .opt = null, .expected = false },
+        .{ .env = null, .opt = false, .expected = false },
+        .{ .env = null, .opt = true, .expected = true },
+        .{ .env = "0", .opt = true, .expected = false },
+        .{ .env = "1", .opt = null, .expected = true },
+        .{ .env = "1", .opt = false, .expected = true },
+    }, 0..) |case, idx| {
+        try t.expectEqual(@as(c_int, 0), if (case.env) |v| sys.env.setenv(env_name, v, 1) else sys.env.unsetenv(env_name));
+        var buf: [160]u8 = undefined;
+        const root = try std.fmt.bufPrint(&buf, "{s}/tf-compress-open-{d}-{d}", .{ base, sys.c.getpid(), idx });
+        rmTree(root);
+        defer rmTree(root);
+        var fake: ProdFake = .{ .gpa = a, .prompt = &prompt };
+        const r = try rows.Rows.open(a, fake.snapshots(), .{
+            .root = root,
+            .identity = 203,
+            .cap = 1 << 28,
+            .floor = 0,
+            .daily = 1 << 30,
+            .compress = case.opt,
+        });
+        defer r.deinit();
+        try t.expectEqual(case.expected, r.compress);
+        try t.expectEqual(case.expected, r.read_cache.compress);
+    }
 }

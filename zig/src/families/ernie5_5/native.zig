@@ -108,6 +108,8 @@ pub fn open(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: [
     own.m = try model.Model.init(gpa, ctx.d, own.s, &own.w, &own.k, prompt_rows, @intCast(o.context + window_rows), o.tp == 2);
     errdefer own.m.deinit();
     if (own.link) |l| own.m.peer = l.peer();
+    if (o.tp == 2) own.m.bf16_prompt = @import("qmmf_bf16.zig").serving(&own.k.lane, ctx.d);
+    if (o.tp == 2) own.m.bulk = @import("qmmf_bulk.zig").Bulk.serving(&own.k.lane, ctx);
     own.b = try backend.Ernie.init(gpa, &own.m, 1);
     errdefer own.b.deinit();
     if (o.rank == 0) own.b.link = own.link;

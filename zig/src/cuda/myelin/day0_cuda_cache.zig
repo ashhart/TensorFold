@@ -61,14 +61,25 @@ pub fn chipSlug(chip_name: []const u8, buf: []u8) []const u8 {
     return buf[0..len];
 }
 
-/// Resolves `<dir>/day0-cuda-sm<sm>-<chip_slug>.myelin` only when an explicit cache directory is given.
-pub fn defaultCachePath(gpa: Allocator, override_dir: ?[]const u8, sm: u32, chip_name: []const u8) !?[]u8 {
+/// Returns a 16-hex-char SHA-256 identity hash for `model_id` so concurrent models never clobber one cache file.
+pub fn modelIdentityHash(model_id: []const u8) [16]u8 {
+    var h = std.crypto.hash.sha2.Sha256.init(.{});
+    h.update("tensorfold-day0-cuda-model-v1\n");
+    h.update(std.mem.trimEnd(u8, model_id, "/\\"));
+    var digest: [32]u8 = undefined;
+    h.final(&digest);
+    return std.fmt.bytesToHex(digest[0..8], .lower);
+}
+
+/// Resolves `<dir>/day0-cuda-sm<sm>-<chip_slug>-<model_hash>.myelin` only when an explicit cache dir is given.
+pub fn defaultCachePath(gpa: Allocator, override_dir: ?[]const u8, sm: u32, chip_name: []const u8, model_id: []const u8) !?[]u8 {
     const d = override_dir orelse return null;
     if (d.len == 0) return null;
     var slug_buf: [64]u8 = undefined;
     const slug = chipSlug(chip_name, &slug_buf);
+    const mhash = modelIdentityHash(model_id);
     const clean = std.mem.trimEnd(u8, d, "/\\");
-    return try std.fmt.allocPrint(gpa, "{s}/day0-cuda-sm{d}-{s}.myelin", .{ clean, sm, slug });
+    return try std.fmt.allocPrint(gpa, "{s}/day0-cuda-sm{d}-{s}-{s}.myelin", .{ clean, sm, slug, mhash });
 }
 
 /// Serializes one CUDA Day-0 winner in the `dc1` human-readable text format.

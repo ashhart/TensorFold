@@ -4,6 +4,7 @@ const api = @import("engine_api");
 const json = @import("json");
 const sse = @import("sse.zig");
 const http_body = @import("http_body.zig");
+const keyless_local = @import("keyless_local.zig");
 const routes = @import("routes.zig");
 const errors = @import("errors.zig");
 const teach = @import("slide_lesson.zig");
@@ -72,6 +73,7 @@ pub fn graph(srv: *Server, conn: *Conn, a: Allocator) void {
 
 /// The graph goes; under Folded Memory Weights v3, clears memory units too.
 pub fn forget(srv: *Server, conn: *Conn, a: Allocator) void {
+    if (!keyless_local.authorizeAdmin(srv, conn, a, "clear the learned facts", true)) return;
     // the bank's files go first: when they cannot, nothing is cleared and the reply says so
     if (srv.info.folded_memory) if (@import("slide_memory.zig").clearAll(srv)) |why| return refuse(conn, a, 500, why);
     srv.slide.clear();
@@ -80,6 +82,7 @@ pub fn forget(srv: *Server, conn: *Conn, a: Allocator) void {
 
 /// The body's facts, each written into a lesson by the model and learned in turn into the live weights.
 pub fn learn(srv: *Server, conn: *Conn, a: Allocator) void {
+    if (!keyless_local.authorizeAdmin(srv, conn, a, "teach new facts into model weights", true)) return;
     const raw = switch (http_body.read(conn, a, http_body.limit) catch return) {
         .ok => |b| b,
         .refused => |message| return refuse(conn, a, 400, message),

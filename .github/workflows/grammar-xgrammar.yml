@@ -1,0 +1,62 @@
+name: Grammar runtime (xgrammar)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - zig/src/grammar/**
+      - zig/build/grammar.zig
+      - zig/src/platform/grammar_library.zig
+      - zig/grammar_budget_host.zig
+      - zig/grammar_install_host.zig
+      - zig/src/server/tool_grammar*
+      - .github/workflows/grammar-xgrammar.yml
+  pull_request:
+    paths:
+      - zig/src/grammar/**
+      - zig/build/grammar.zig
+      - zig/src/platform/grammar_library.zig
+      - zig/grammar_budget_host.zig
+      - zig/grammar_install_host.zig
+      - zig/src/server/tool_grammar*
+      - .github/workflows/grammar-xgrammar.yml
+  schedule:
+    - cron: "17 5 * * 0"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: grammar-xgrammar-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  xgrammar-host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: 0.17.0
+          use-cache: false
+      - name: Checkout pinned xgrammar commit and dlpack submodule
+        env:
+          XGRAMMAR_SHA: 97787376faee5ed8466cfad57c99855e4ce2f6aa
+          DLPACK_SHA: bbd2f4d32427e548797929af08cfe2a9cbb3cf12
+        run: |
+          set -euo pipefail
+          git init "$RUNNER_TEMP/xgrammar"
+          git -C "$RUNNER_TEMP/xgrammar" remote add origin https://github.com/mlc-ai/xgrammar.git
+          git -C "$RUNNER_TEMP/xgrammar" fetch --depth 1 origin "$XGRAMMAR_SHA"
+          git -C "$RUNNER_TEMP/xgrammar" checkout --detach FETCH_HEAD
+          git -C "$RUNNER_TEMP/xgrammar" submodule update --init --depth 1 3rdparty/dlpack
+          test "$(git -C "$RUNNER_TEMP/xgrammar" rev-parse HEAD)" = "$XGRAMMAR_SHA"
+          test "$(git -C "$RUNNER_TEMP/xgrammar/3rdparty/dlpack" rev-parse HEAD)" = "$DLPACK_SHA"
+      - name: Run xgrammar-backed budget and tool grammar tests
+        run: |
+          set -euo pipefail
+          zig build -Dfixed-cpu test-grammar-budget test-grammar-tools -Dxgrammar="$RUNNER_TEMP/xgrammar"

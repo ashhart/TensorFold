@@ -1,5 +1,7 @@
 //! Mistral 5 Nano (NemoChonk) configuration parsed directly from official HF `params.json`.
 const std = @import("std");
+const fields = @import("config_fields");
+const cf = fields.Family(error.BadNemochonkConfig);
 
 pub const MixerKind = enum { gdp, dsa };
 pub const FfnKind = enum { none, dense, moe };
@@ -155,25 +157,15 @@ pub fn isMistralLarge5Params(bytes: []const u8) bool {
 }
 
 fn getInt(obj: std.json.ObjectMap, key: []const u8, default: u32) !u32 {
-    const v = obj.get(key) orelse return default;
-    if (v != .integer or v.integer < 0) return error.BadNemochonkConfig;
-    return std.math.cast(u32, v.integer) orelse return error.BadNemochonkConfig;
+    return cf.optInt(u32, obj, key, .refused, .{}, default);
 }
 
 fn getFloat(obj: std.json.ObjectMap, key: []const u8, default: f32) !f32 {
-    const v = obj.get(key) orelse return default;
-    return switch (v) {
-        .float => |f| @floatCast(f),
-        .integer => |i| @floatFromInt(i),
-        .null => default,
-        else => error.BadNemochonkConfig,
-    };
+    return @floatCast(try cf.optFloat(obj, key, .absent, default));
 }
 
 fn getBool(obj: std.json.ObjectMap, key: []const u8, default: bool) !bool {
-    const v = obj.get(key) orelse return default;
-    if (v != .bool) return error.BadNemochonkConfig;
-    return v.bool;
+    return cf.optFlag(obj, key, .refused, default);
 }
 
 pub fn parse(a: std.mem.Allocator, bytes: []const u8) !Config {

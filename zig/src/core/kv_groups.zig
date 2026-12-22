@@ -34,8 +34,9 @@ pub fn rows(row: u64, page: u64) Fit {
 
 /// Whole pages of `page` bytes that hold `bytes`, and the tail of the last one.
 pub fn state(bytes: u64, page: u64) Fit {
-    const n = (bytes + page - 1) / page;
-    return .{ .rows = 0, .pages = n, .pad = n * page - bytes };
+    if (page == 0 or bytes == 0) return .{ .rows = 0, .pages = 0, .pad = 0 };
+    const n = (bytes - 1) / page + 1;
+    return .{ .rows = 0, .pages = n, .pad = n *| page -| bytes };
 }
 
 /// What the load report reads: the pool's group and page, and the kinds beside it in or outside the pool.

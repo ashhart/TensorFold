@@ -50,11 +50,15 @@ pub const PendingUninstall = struct {
 };
 
 pub const TxBridge = struct {
+    api_mutex: std.Io.Mutex = .init,
     tx_mutex: std.Io.Mutex = .init,
     tx_done: std.Io.Condition = .init,
     next_seq: u64 = 1,
     done_install_seq: u64 = 0,
     done_uninstall_seq: u64 = 0,
+    wait_slice_ms: i64 = 50,
+    install_wait_iters: usize = 300,
+    uninstall_wait_iters: usize = 100,
     pending_install: ?PendingInstall = null,
     pending_uninstall: ?PendingUninstall = null,
     last_install: sb.InstallResult = .{},
@@ -87,6 +91,7 @@ pub const TxBridge = struct {
             if (ot.active_pipe) |p| p.deinit();
             ot.active_pipe = null;
             ot.active_launch = .{};
+            ot.active_verified_rows = .{};
             for (ot.journal[0..ot.journal_len]) |*j| j.deinit(gpa);
             ot.journal_len = 0;
             if (ot.active_source) |s| gpa.free(s);
@@ -154,8 +159,10 @@ fn observeAndDispatchKey(
         ot.calls.store(ot.calls.load(.monotonic) + 1, .monotonic);
         if (m.state.currentMode() == .baseline) return .{ .pipe = baseline };
         if (ot.active_pipe) |p| {
-            ot.witness_calls.store(ot.witness_calls.load(.monotonic) + 1, .monotonic);
-            return .{ .pipe = p, .launch = ot.active_launch };
+            if (ot.active_verified_rows.contains(rows)) {
+                ot.witness_calls.store(ot.witness_calls.load(.monotonic) + 1, .monotonic);
+                return .{ .pipe = p, .launch = ot.active_launch };
+            }
         }
         return .{ .pipe = baseline };
     }
@@ -272,6 +279,8 @@ pub fn installCustom(m: *rt.Myelin, spec: sb.CustomSpec, a: Allocator) ![]u8 {
 
 /// Synchronously pops the multi-step journal stack on the engine thread in <1ms with zero recompilation.
 pub fn uninstallTarget(m: *rt.Myelin, shape_id: u32, open_id: u32, a: Allocator) ![]u8 {
+    m.tx.api_mutex.lockUncancelable(m.io);
+    defer m.tx.api_mutex.unlock(m.io);
     const t0 = std.Io.Clock.awake.now(m.io).toNanoseconds();
     const is_open = open_id > 0;
     const tid = if (is_open) open_id else shape_id;
@@ -289,11 +298,13 @@ pub fn uninstallTarget(m: *rt.Myelin, shape_id: u32, open_id: u32, a: Allocator)
 
     m.tx.tx_mutex.lockUncancelable(m.io);
     var waits: usize = 0;
-    while (m.tx.done_uninstall_seq < seq and waits < 100 and !m.stopping.load(.acquire)) : (waits += 1) {
-        m.tx.tx_done.waitTimeout(m.io, &m.tx.tx_mutex, .{ .duration = .{ .raw = .fromMilliseconds(50), .clock = .awake } }) catch {};
+    while (m.tx.done_uninstall_seq != seq and waits < m.tx.uninstall_wait_iters and !m.stopping.load(.acquire)) : (waits += 1) {
+        m.tx.tx_done.waitTimeout(m.io, &m.tx.tx_mutex, .{ .duration = .{ .raw = .fromMilliseconds(m.tx.wait_slice_ms), .clock = .awake } }) catch {};
     }
-    const res = if (m.tx.done_uninstall_seq >= seq) m.tx.last_uninstall else blk: {
-        m.tx.pending_uninstall = null;
+    const res = if (m.tx.done_uninstall_seq == seq) m.tx.last_uninstall else blk: {
+        if (m.tx.pending_uninstall) |u| if (u.seq == seq) {
+            m.tx.pending_uninstall = null;
+        };
         var fail: sb.UninstallResult = .{ .ok = false, .target_id = tid, .target_kind = if (is_open) .open else .matmul };
         pol.copyTrunc(&fail.msg_buf, &fail.msg_len, "Engine thread busy; journal undo timed out");
         break :blk fail;
@@ -354,7 +365,6 @@ pub fn checkTarget(m: *rt.Myelin, shape_id: u32, open_id: u32, a: Allocator) ![]
         res.active_occ = s.active_max_threads;
         break;
     }
-    m.state.mutex.unlock(m.io);
     if (shape_id > 0) {
         if (m.slotByShapeIdx(shape_id - 1)) |sl| {
             res.witness_calls = sl.witness_calls.load(.monotonic);
@@ -362,6 +372,7 @@ pub fn checkTarget(m: *rt.Myelin, shape_id: u32, open_id: u32, a: Allocator) ![]
             res.evolved = sl.evolved != null;
         }
     }
+    m.state.mutex.unlock(m.io);
     return sb.renderCheckJson(a, &res);
 }
 
@@ -450,7 +461,9 @@ pub fn stepTxOnEngineThread(m: *rt.Myelin, residency: ?mtl.ResidencySet.Follow) 
     return false;
 }
 
-fn dispatchPendingInstall(m: *rt.Myelin, a: Allocator, init_p: PendingInstall, label: []const u8) ![]u8 {
+pub fn dispatchPendingInstall(m: *rt.Myelin, a: Allocator, init_p: PendingInstall, label: []const u8) ![]u8 {
+    m.tx.api_mutex.lockUncancelable(m.io);
+    defer m.tx.api_mutex.unlock(m.io);
     var p = init_p;
     pol.copyTrunc(&p.label_buf, &p.label_len, label);
     m.tx.tx_mutex.lockUncancelable(m.io);
@@ -464,14 +477,14 @@ fn dispatchPendingInstall(m: *rt.Myelin, a: Allocator, init_p: PendingInstall, l
 
     m.tx.tx_mutex.lockUncancelable(m.io);
     var waits: usize = 0;
-    while (m.tx.done_install_seq < seq and waits < 300 and !m.stopping.load(.acquire)) : (waits += 1) {
-        m.tx.tx_done.waitTimeout(m.io, &m.tx.tx_mutex, .{ .duration = .{ .raw = .fromMilliseconds(50), .clock = .awake } }) catch {};
+    while (m.tx.done_install_seq != seq and waits < m.tx.install_wait_iters and !m.stopping.load(.acquire)) : (waits += 1) {
+        m.tx.tx_done.waitTimeout(m.io, &m.tx.tx_mutex, .{ .duration = .{ .raw = .fromMilliseconds(m.tx.wait_slice_ms), .clock = .awake } }) catch {};
     }
-    const res = if (m.tx.done_install_seq >= seq) m.tx.last_install else blk: {
-        if (m.tx.pending_install) |*left| {
+    const res = if (m.tx.done_install_seq == seq) m.tx.last_install else blk: {
+        if (m.tx.pending_install) |*left| if (left.seq == seq) {
             left.drop(m.gpa);
             m.tx.pending_install = null;
-        }
+        };
         var fail: sb.InstallResult = .{ .ok = false, .outcome = .timeout, .target_id = p.target_id, .target_kind = if (p.kind == .open_kernel) .open else .matmul };
         fail.setLog("Engine thread busy; custom kernel verification timed out");
         break :blk fail;
@@ -526,6 +539,10 @@ pub fn elapsedMs(io: std.Io, t0: i96) f64 {
 pub fn pushMatmulJournal(m: *rt.Myelin, sl: *rt.EngineSlot, shape_idx: usize, residency: ?mtl.ResidencySet.Follow) void {
     m.state.mutex.lockUncancelable(m.io);
     defer m.state.mutex.unlock(m.io);
+    pushMatmulJournalLocked(m, sl, shape_idx, residency);
+}
+
+pub fn pushMatmulJournalLocked(m: *rt.Myelin, sl: *rt.EngineSlot, shape_idx: usize, residency: ?mtl.ResidencySet.Follow) void {
     if (shape_idx >= m.state.shape_count) return;
     const rec = &m.state.shapes[shape_idx];
     var dbuf: [48]u8 = undefined;

@@ -145,7 +145,13 @@ pub fn encode(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer) !vo
             .o = cv(attn.Ref, px.row(s.o, c.heads * D * 2)),
         };
         const call: attn.Call = .{ .rows = px.rows, .heads = c.heads, .out = .bf16 };
-        if (x.p.attn.sgmm_pipes) |*sp| {
+        if (x.p.attn.nax_pipes) |*np| {
+            const max_keys: u32 = if (ratio == 0) 0 else px.keys(ratio);
+            if (attn.nax.eligible(call.heads)) {
+                if (si > 0 and attn.nax.decodeSplits(px.rows, max_keys) > 1) e.barrier();
+                try attn.nax.encodeDecode(np, e, attn.naxBind(b), attn.naxCall(call), max_keys);
+            } else if (ratio == 0) try attn.encodeDecodeSwa(&x.p.attn, e, b, call) else try attn.encodeDecodeComp(&x.p.attn, e, b, call, max_keys);
+        } else if (x.p.attn.sgmm_pipes) |*sp| {
             const max_keys: u32 = if (ratio == 0) 0 else px.keys(ratio);
             if (si > 0 and attn.sgmm.splitsOf(px.rows, max_keys) > 1) e.barrier();
             try attn.sgmm.encodeDecode(sp, e, attn.sgmmBind(b), cv(attn.sgmm.Ref, s.sgmm_parts), attn.sgmmCall(call), max_keys);

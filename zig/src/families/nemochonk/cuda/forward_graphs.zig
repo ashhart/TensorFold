@@ -25,6 +25,7 @@ pub const GraphKey = struct {
 pub const GraphCache = struct {
     const max_entries = 64;
     enabled: bool = true,
+    adaptive_topk: bool = false,
     keys: [max_entries]GraphKey = undefined,
     execs: [max_entries]cuda.graph.Exec = undefined,
     len: usize = 0,
@@ -80,7 +81,7 @@ pub const GraphCache = struct {
     ) !void {
         const long_ctx = (sc.max_pos + 1 > m.c.dsa_topk);
         if (!gc.enabled or long_ctx or sc.nseg != 1 or sc.rows != 1 or !sc.gdp_commit_nokept) {
-            try encodeTarget(m, k, st, sc, s, .{ .logits_rows = 1, .argmax_only = argmax_only, .taps = taps });
+            try encodeTarget(m, k, st, sc, s, .{ .logits_rows = 1, .argmax_only = argmax_only, .taps = taps, .adaptive_topk = gc.adaptive_topk });
             return;
         }
         const p2: u8 = @intCast(@as(u32, @intFromBool(argmax_only)) | (@as(u32, @intFromBool(taps != null)) << 1));
@@ -98,7 +99,7 @@ pub const GraphCache = struct {
             sc.graph_sparse_len = prev_sl;
         }
         try cuda.graph.beginCapture(s, .thread_local);
-        encodeTarget(m, k, st, sc, s, .{ .logits_rows = 1, .argmax_only = argmax_only, .taps = taps }) catch |err| {
+        encodeTarget(m, k, st, sc, s, .{ .logits_rows = 1, .argmax_only = argmax_only, .taps = taps, .adaptive_topk = gc.adaptive_topk }) catch |err| {
             var g = cuda.graph.endCapture(s) catch null;
             if (g) |*gr| gr.deinit();
             return err;
@@ -106,7 +107,7 @@ pub const GraphCache = struct {
         if (!try gc.finishCapture(s, key)) {
             sc.graph_mode = prev_gm;
             sc.graph_sparse_len = prev_sl;
-            try encodeTarget(m, k, st, sc, s, .{ .logits_rows = 1, .argmax_only = argmax_only, .taps = taps });
+            try encodeTarget(m, k, st, sc, s, .{ .logits_rows = 1, .argmax_only = argmax_only, .taps = taps, .adaptive_topk = gc.adaptive_topk });
         }
     }
 
@@ -123,7 +124,7 @@ pub const GraphCache = struct {
     ) !void {
         const long_ctx = (sc.max_pos + 1 > m.c.dsa_topk);
         if (!gc.enabled or long_ctx or sc.nseg != 1 or sc.rows > 16 or sc.gdp_commit_nokept) {
-            try encodeTarget(m, k, st, sc, s, .{ .logits_rows = logits_rows, .argmax_only = argmax_only, .taps = taps });
+            try encodeTarget(m, k, st, sc, s, .{ .logits_rows = logits_rows, .argmax_only = argmax_only, .taps = taps, .adaptive_topk = gc.adaptive_topk });
             return;
         }
         const p2: u8 = @intCast((logits_rows & 0x1F) | (@as(u32, @intFromBool(argmax_only)) << 5) | (@as(u32, @intFromBool(taps != null)) << 6));
@@ -141,7 +142,7 @@ pub const GraphCache = struct {
             sc.graph_sparse_len = prev_sl;
         }
         try cuda.graph.beginCapture(s, .thread_local);
-        encodeTarget(m, k, st, sc, s, .{ .logits_rows = logits_rows, .argmax_only = argmax_only, .taps = taps }) catch |err| {
+        encodeTarget(m, k, st, sc, s, .{ .logits_rows = logits_rows, .argmax_only = argmax_only, .taps = taps, .adaptive_topk = gc.adaptive_topk }) catch |err| {
             var g = cuda.graph.endCapture(s) catch null;
             if (g) |*gr| gr.deinit();
             return err;
@@ -149,7 +150,7 @@ pub const GraphCache = struct {
         if (!try gc.finishCapture(s, key)) {
             sc.graph_mode = prev_gm;
             sc.graph_sparse_len = prev_sl;
-            try encodeTarget(m, k, st, sc, s, .{ .logits_rows = logits_rows, .argmax_only = argmax_only, .taps = taps });
+            try encodeTarget(m, k, st, sc, s, .{ .logits_rows = logits_rows, .argmax_only = argmax_only, .taps = taps, .adaptive_topk = gc.adaptive_topk });
         }
     }
 

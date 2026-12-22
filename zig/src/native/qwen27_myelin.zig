@@ -30,16 +30,17 @@ pub const Bridge = struct {
     pub fn attach(gpa: Allocator, io: std.Io, h: *Host, cfg: Config) !*Bridge {
         const chip_name = std.mem.span(h.model.device.name());
         const model_label = prettyModelLabel(cfg.model_dir);
-        const cache_path = try resolveCachePath(gpa, chip_name, cfg.model_dir, cfg.cache_dir, cfg.no_cache);
-        errdefer if (cache_path) |p| gpa.free(p);
+        var owned_cache_path = try resolveCachePath(gpa, chip_name, cfg.model_dir, cfg.cache_dir, cfg.no_cache);
+        errdefer if (owned_cache_path) |p| gpa.free(p);
 
         const myelin = try my.Myelin.init(gpa, io, h.model.device, h.model.queue, .{
             .chip_name = chip_name,
             .model_name = model_label,
             .model_dir = cfg.model_dir,
-            .cache_path = cache_path,
+            .cache_path = owned_cache_path,
             .wake_engine = .{ .ctx = &h.host, .call = api.LaneHost.wakeForMyelin },
         });
+        owned_cache_path = null; // ownership transferred to myelin.state
         errdefer myelin.deinit(null);
 
         registerModelWeights(myelin, &h.model.weights);
@@ -94,7 +95,7 @@ pub const Bridge = struct {
             chip_name,
             model_label,
             "exact only: output bytes equal to main's at every checked row",
-            cache_path orelse "disabled",
+            myelin.state.cache_path orelse "disabled",
         });
         return b;
     }
@@ -365,4 +366,30 @@ fn resolveCachePath(gpa: Allocator, chip: []const u8, model_dir: []const u8, dir
     }
     const home = platform.environment.rawText("HOME") orelse return null;
     return try std.fmt.allocPrint(gpa, "{s}/.cache/tensorfold/myelin/{s}.myelin", .{ std.mem.trimEnd(u8, home, "/"), hash });
+}
+
+test "qwen27 myelin: cache_path ownership transfer frees exactly once on pre- or post-init error" {
+    const a = std.testing.allocator;
+    const Owner = struct {
+        path: ?[]u8,
+        fn deinit(o: *@This(), gpa: Allocator) void {
+            if (o.path) |p| gpa.free(p);
+            o.path = null;
+        }
+    };
+    const Flow = struct {
+        fn run(gpa: Allocator, fail_init: bool, fail_after: bool) !void {
+            var owned_cache_path = try resolveCachePath(gpa, "Apple M5 Max", "/models/qwen27", "/tmp/myelin-test", false);
+            errdefer if (owned_cache_path) |p| gpa.free(p);
+            if (fail_init) return error.InitFailed;
+            var owner: Owner = .{ .path = owned_cache_path };
+            owned_cache_path = null;
+            errdefer owner.deinit(gpa);
+            if (fail_after) return error.BridgeAllocFailed;
+            owner.deinit(gpa);
+        }
+    };
+    try std.testing.expectError(error.InitFailed, Flow.run(a, true, false));
+    try std.testing.expectError(error.BridgeAllocFailed, Flow.run(a, false, true));
+    try Flow.run(a, false, false);
 }

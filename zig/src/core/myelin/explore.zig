@@ -97,7 +97,7 @@ pub fn countReachable(key: fg.ShapeKey, last_rows: u32, allow_sk: bool) u16 {
     var total: u32 = 0;
     const tiles = tilesFor(key, last_rows);
     const swizzles: []const u8 = if (key.phase == .prefill) &swizzle_vals else &.{1};
-    const longs: []const bool = &.{false};
+    const longs = longDispatchVals(key);
     const ixs_opts: []const bool = if (key.phase == .decode and !key.external_sums) &.{ false, true } else &.{false};
     const sk_opts: []const u8 = if (allow_sk) &sk_vals_all else &.{0};
     for (tiles) |t| {
@@ -219,7 +219,7 @@ fn mutateMulti(base: fg.Genome, key: fg.ShapeKey, last_rows: u32, allow_sk: bool
                 g.pf = pf_vals[@intCast(nextRand(rng) % pf_vals.len)];
             },
             5 => if (key.phase == .prefill) {
-                g.unroll = unroll_vals[@intCast(nextRand(rng) % unroll_vals.len)];
+                g.long_dispatch = !g.long_dispatch;
             } else if (last_rows <= 1) {
                 g.compact_m1 = !g.compact_m1;
             } else {
@@ -237,7 +237,7 @@ fn mutateMulti(base: fg.Genome, key: fg.ShapeKey, last_rows: u32, allow_sk: bool
 fn deterministicSweep(key: fg.ShapeKey, last_rows: u32, allow_sk: bool, visited: *const VisitedSet, start_seed: u64) ?ForageProposal {
     const tiles = tilesFor(key, last_rows);
     const swizzles: []const u8 = if (key.phase == .prefill) &swizzle_vals else &.{1};
-    const longs: []const bool = &.{false};
+    const longs = longDispatchVals(key);
     const ixs_opts: []const bool = if (key.phase == .decode and !key.external_sums) &.{ false, true } else &.{false};
     const sk_opts: []const u8 = if (allow_sk) &sk_vals_all else &.{0};
     const t_off = @as(usize, @intCast(start_seed % tiles.len));
@@ -276,6 +276,10 @@ fn deterministicSweep(key: fg.ShapeKey, last_rows: u32, allow_sk: bool, visited:
         }
     }
     return null;
+}
+
+fn longDispatchVals(key: fg.ShapeKey) []const bool {
+    return if (key.phase == .prefill) &.{ false, true } else &.{false};
 }
 
 fn tilesFor(key: fg.ShapeKey, last_rows: u32) []const TileMode {

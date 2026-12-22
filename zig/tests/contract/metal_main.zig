@@ -32,8 +32,6 @@ const llama_k = @import("metal_llama_all.zig");
 const g = contract.gates;
 pub const tf_metal4 = true;
 const opts = @import("metal_opts.zig");
-const Opts = opts.Opts;
-const parse = opts.parse;
 const Reg = affine_k.Reg;
 const common = [_]Reg{
     .{ .v = .{ .kind = .row, .bits = 4, .group = 64 }, .name = "metal row projection q4 g64" },
@@ -53,15 +51,14 @@ const common = [_]Reg{
 } ++ affine_k.half ++ affine_k.glm_m3 ++ affine_k.draft_twins;
 /// The lane kernel takes every format on the M5's tensor units, and 6-bit groups of 32 alone before them.
 const m5_only = @import("metal_lane_variants.zig").m5;
-const Moe = @import("metal_moe.zig").Moe;
-fn wanted(o: Opts, name: []const u8) bool {
+fn wanted(o: opts.Opts, name: []const u8) bool {
     const only = o.only orelse return true;
     return std.mem.indexOf(u8, name, only) != null;
 }
 pub fn main(init: std.process.Init) !u8 {
     const a = std.heap.page_allocator;
     const args = try init.minimal.args.toSlice(init.arena.allocator());
-    const o = parse(args) catch return 2;
+    const o = opts.parse(args) catch return 2;
     if (o.rotary_long) std.debug.print("MODE rotary-long: FP64 references through position 1048639; pooling ends at the allocation limit\n", .{});
     const pool = mtl.objc.Pool.push();
     defer pool.pop();
@@ -349,7 +346,7 @@ pub fn main(init: std.process.Init) !u8 {
         ntiles += 1;
     };
     for (tiles[0..ntiles]) |*x| try kernels.append(a, x.kernel());
-    var moe: Moe = .{};
+    var moe: @import("metal_moe.zig").Moe = .{};
     defer moe.deinit(a);
     try moe.collect(a, device, queue, o.only, &kernels);
     var row_wide: @import("metal_row_wide.zig").Suite = .{ .a = a, .device = device, .queue = queue, .kernels = &kernels };
@@ -524,6 +521,8 @@ pub fn main(init: std.process.Init) !u8 {
     defer h3_image_suites.destroy();
     var dsv41_suites = try @import("metal_dsv41_main.zig").Suites.create(a, device, queue, &kernels, o.only);
     defer dsv41_suites.destroy();
+    var nemochonk_dsa = try @import("metal_nemochonk_dsa.zig").Suite.create(a, device, queue, &kernels, o.only);
+    defer nemochonk_dsa.destroy();
     var steer: @import("metal_qwen27_steer.zig").Suite = .{ .a = a, .device = device, .queue = queue, .kernels = &kernels };
     defer steer.deinit();
     try steer.collect(o.only, o.gates, o.seed);
@@ -581,6 +580,7 @@ pub fn main(init: std.process.Init) !u8 {
         t.failed += try @import("metal_inkling2_decode_exact.zig").run(a, device, queue, o.only);
         t.failed += try @import("metal_inkling2_mma_decode_exact.zig").run(a, device, queue, o.only);
         t.failed += try @import("metal_weight_only_fast.zig").run(a, device, queue, o.only);
+        try @import("metal_weight_only_wide_paired.zig").gates(a, device, queue, &weight_wide.kernels, o.only, o.seed, &t);
         if (try sn_mhc.invariance(o.seed) != 0) return 1;
         if (wanted(o, "sensenova")) try sn_lin.rowCountInvariant();
         try inkling2_suites.slidingZeroUlp(o.seed, o.only);

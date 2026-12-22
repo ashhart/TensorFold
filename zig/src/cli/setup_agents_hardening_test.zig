@@ -243,58 +243,49 @@ test "setup propagates sync failures without clobbering config and preserves 060
 }
 
 test "setup refuses deep ancestor symlink outside home on custom absolute target" {
-    const a = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
     const io = std.testing.io;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     const base = try tmp.dir.realPathFileAlloc(io, ".", a);
-    defer a.free(base);
-
     const home = try std.fs.path.join(a, &.{ base, "home" });
-    defer a.free(home);
     const outside = try std.fs.path.join(a, &.{ base, "outside" });
-    defer a.free(outside);
     const nested = try std.fs.path.join(a, &.{ outside, "nested" });
-    defer a.free(nested);
     try std.Io.Dir.cwd().createDirPath(io, home);
     try std.Io.Dir.cwd().createDirPath(io, nested);
 
     const anc_link = try std.fs.path.join(a, &.{ base, "anc_link" });
-    defer a.free(anc_link);
     std.Io.Dir.cwd().symLink(io, outside, anc_link, .{ .is_directory = true }) catch |e| {
         if (builtin.os.tag == .windows and (e == error.AccessDenied or e == error.PermissionDenied)) return error.SkipZigTest;
         return e;
     };
     const deep_target = try std.fs.path.join(a, &.{ anc_link, "nested", "sub", "config.toml" });
-    defer a.free(deep_target);
     const res = try invoke(io, home, null, .{}, &.{ "codex", "--apply", "--target", deep_target });
-    defer res.deinit(a);
+    defer res.deinit(std.testing.allocator);
     try std.testing.expectEqual(@as(u8, 2), res.code);
     try std.testing.expect(std.mem.indexOf(u8, res.stderr, "symlink") != null);
     const escaped = try std.fs.path.join(a, &.{ nested, "sub", "config.toml" });
-    defer a.free(escaped);
     try std.testing.expectError(error.FileNotFound, std.Io.Dir.cwd().statFile(io, escaped, .{}));
 }
 
 test "setup honors --no-mcp across cursor apply, check, uninstall, and all agent uninstall paths" {
     const a = std.testing.allocator;
     const io = std.testing.io;
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const aa = arena.allocator();
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const home = try tmp.dir.realPathFileAlloc(io, ".", a);
-    defer a.free(home);
-
+    const home = try tmp.dir.realPathFileAlloc(io, ".", aa);
     const cur_nomcp = try invoke(io, home, null, .{}, &.{ "cursor", "--apply", "--no-mcp" });
     defer cur_nomcp.deinit(a);
     try std.testing.expectEqual(@as(u8, 0), cur_nomcp.code);
-    const cur_path = try std.fs.path.join(a, &.{ home, ".cursor", "mcp.json" });
-    defer a.free(cur_path);
-    try std.testing.expectError(error.FileNotFound, std.Io.Dir.cwd().statFile(io, cur_path, .{}));
-
+    try std.testing.expectError(error.FileNotFound, std.Io.Dir.cwd().statFile(io, try std.fs.path.join(aa, &.{ home, ".cursor", "mcp.json" }), .{}));
     const cur_chk_nomcp = try invoke(io, home, null, .{}, &.{ "cursor", "--check", "--no-mcp" });
     defer cur_chk_nomcp.deinit(a);
     try std.testing.expectEqual(@as(u8, 2), cur_chk_nomcp.code);
-
     const cur_full = try invoke(io, home, null, .{}, &.{ "cursor", "--apply" });
     defer cur_full.deinit(a);
     try std.testing.expectEqual(@as(u8, 0), cur_full.code);
@@ -304,37 +295,28 @@ test "setup honors --no-mcp across cursor apply, check, uninstall, and all agent
     const cur_still = try invoke(io, home, null, .{}, &.{ "cursor", "--check" });
     defer cur_still.deinit(a);
     try std.testing.expectEqual(@as(u8, 0), cur_still.code);
-
     const cl_ap = try invoke(io, home, "dev-secret", .{}, &.{ "claude-code", "--apply" });
     defer cl_ap.deinit(a);
     try std.testing.expectEqual(@as(u8, 0), cl_ap.code);
     const cl_un = try invoke(io, home, "dev-secret", .{}, &.{ "claude-code", "--uninstall", "--no-mcp" });
     defer cl_un.deinit(a);
     try std.testing.expectEqual(@as(u8, 0), cl_un.code);
-    const cl_json_path = try std.fs.path.join(a, &.{ home, ".claude.json" });
-    defer a.free(cl_json_path);
-    const cl_json = try readFile(io, cl_json_path);
+    const cl_json = try readFile(io, try std.fs.path.join(aa, &.{ home, ".claude.json" }));
     defer a.free(cl_json);
     try std.testing.expect(std.mem.indexOf(u8, cl_json, "\"tensorfold\"") != null);
-
     const cx_ap = try invoke(io, home, null, .{}, &.{ "codex", "--apply", "--model", "qwen3" });
     defer cx_ap.deinit(a);
     const cx_un = try invoke(io, home, null, .{}, &.{ "codex", "--uninstall", "--no-mcp" });
     defer cx_un.deinit(a);
-    const cx_path = try std.fs.path.join(a, &.{ home, ".codex", "config.toml" });
-    defer a.free(cx_path);
-    const cx_bytes = try readFile(io, cx_path);
+    const cx_bytes = try readFile(io, try std.fs.path.join(aa, &.{ home, ".codex", "config.toml" }));
     defer a.free(cx_bytes);
     try std.testing.expect(std.mem.indexOf(u8, cx_bytes, "[mcp_servers.tensorfold]") != null);
     try std.testing.expect(std.mem.indexOf(u8, cx_bytes, "[model_providers.tensorfold]") == null);
-
     const oc_ap = try invoke(io, home, null, .{}, &.{ "opencode", "--apply", "--model", "qwen3" });
     defer oc_ap.deinit(a);
     const oc_un = try invoke(io, home, null, .{}, &.{ "opencode", "--uninstall", "--no-mcp" });
     defer oc_un.deinit(a);
-    const oc_path = try std.fs.path.join(a, &.{ home, ".config", "opencode", "opencode.json" });
-    defer a.free(oc_path);
-    const oc_bytes = try readFile(io, oc_path);
+    const oc_bytes = try readFile(io, try std.fs.path.join(aa, &.{ home, ".config", "opencode", "opencode.json" }));
     defer a.free(oc_bytes);
     var oc_j = try std.json.parseFromSlice(std.json.Value, a, oc_bytes, .{});
     defer oc_j.deinit();
@@ -359,7 +341,6 @@ test "setup --check rejects unusable wiring and Claude honors persistent-server 
     const bad_oc = try invoke(io, home, null, .{}, &.{ "opencode", "--check" });
     defer bad_oc.deinit(a);
     try std.testing.expectEqual(@as(u8, 1), bad_oc.code);
-
     const ct_dir = try std.fs.path.join(a, &.{ home, ".continue" });
     defer a.free(ct_dir);
     try std.Io.Dir.cwd().createDirPath(io, ct_dir);
@@ -369,7 +350,6 @@ test "setup --check rejects unusable wiring and Claude honors persistent-server 
     const bad_ct = try invoke(io, home, null, .{}, &.{ "continue", "--check" });
     defer bad_ct.deinit(a);
     try std.testing.expectEqual(@as(u8, 1), bad_ct.code);
-
     const cx_dir = try std.fs.path.join(a, &.{ home, ".codex" });
     defer a.free(cx_dir);
     try std.Io.Dir.cwd().createDirPath(io, cx_dir);
@@ -491,7 +471,6 @@ test "ancestor directory creation syncs before state and config across same-loca
     Recorder.alloc = a;
     Recorder.io_inst = io;
     defer Recorder.deinit();
-
     // 1. Fail on home sync #1 after mkdir .tensorfold: config stays intact and empty .tensorfold is undone.
     Recorder.reset(a, io, 1);
     const fail_anc = try invoke(io, home, null, .{ .sync_dir = Recorder.hook }, &.{ "codex", "--apply", "--model", "tf-m" });
@@ -503,7 +482,6 @@ test "ancestor directory creation syncs before state and config across same-loca
     const intact = try readFile(io, cx_path);
     defer a.free(intact);
     try std.testing.expectEqualStrings(orig_cx, intact);
-
     // 2. Retry on the EXACT SAME home: home MUST still be synced before .tensorfold and .codex.
     Recorder.reset(a, io, 0);
     const ok_retry = try invoke(io, home, null, .{ .sync_dir = Recorder.hook }, &.{ "codex", "--apply", "--model", "tf-m" });
@@ -513,7 +491,6 @@ test "ancestor directory creation syncs before state and config across same-loca
     try std.testing.expectEqualStrings(home, Recorder.paths[0]);
     try std.testing.expectEqualStrings(tf_dir, Recorder.paths[1]);
     try std.testing.expectEqualStrings(cx_dir, Recorder.paths[2]);
-
     // 3. Pre-existing empty .tensorfold (e.g. crash before cleanup) still syncs home before state.
     var tmp_pre = std.testing.tmpDir(.{});
     defer tmp_pre.cleanup();
@@ -528,7 +505,6 @@ test "ancestor directory creation syncs before state and config across same-loca
     try std.testing.expectEqual(@as(u8, 0), ok_pre.code);
     try std.testing.expectEqual(@as(usize, 3), Recorder.len);
     try std.testing.expectEqualStrings(h_pre, Recorder.paths[0]);
-
     // 4. Missing-HOME nested sidecar fails lvl1 sync, undoes lvl2, then same-target retry syncs lvl1.
     var tmp_sc = std.testing.tmpDir(.{});
     defer tmp_sc.cleanup();
@@ -540,7 +516,6 @@ test "ancestor directory creation syncs before state and config across same-loca
     defer a.free(lvl2);
     const nested_cfg = try std.fs.path.join(a, &.{ lvl2, "config.toml" });
     defer a.free(nested_cfg);
-
     Recorder.reset(a, io, 2);
     const fail_sc = try invoke(io, null, null, .{ .sync_dir = Recorder.hook }, &.{ "codex", "--apply", "--target", nested_cfg });
     defer fail_sc.deinit(a);
@@ -550,7 +525,6 @@ test "ancestor directory creation syncs before state and config across same-loca
     try std.testing.expectEqualStrings(lvl1, Recorder.paths[1]);
     try std.testing.expectError(error.FileNotFound, std.Io.Dir.cwd().statFile(io, lvl2, .{}));
     try std.testing.expectError(error.FileNotFound, std.Io.Dir.cwd().statFile(io, nested_cfg, .{}));
-
     Recorder.reset(a, io, 0);
     const ok_sc = try invoke(io, null, null, .{ .sync_dir = Recorder.hook }, &.{ "codex", "--apply", "--target", nested_cfg });
     defer ok_sc.deinit(a);
@@ -597,4 +571,26 @@ test "setup classifies Unexpected open_dir on symlink as symlink refusal without
     try std.testing.expectEqual(@as(u8, 2), reg_res.code);
     try std.testing.expect(std.mem.indexOf(u8, reg_res.stderr, "Unexpected") != null);
     try std.testing.expect(std.mem.indexOf(u8, reg_res.stderr, "symlink") == null);
+}
+
+test "security: setup --apply tightens pre-existing 0644 Claude config to 0600 when embedding an API key" {
+    if (comptime builtin.os.tag == .windows) return error.SkipZigTest;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const home = try tmp.dir.realPathFileAlloc(io, ".", a);
+    try tmp.dir.createDirPath(io, ".claude");
+    const cfg = try std.fs.path.join(a, &.{ home, ".claude", "settings.json" });
+    try tmp.dir.writeFile(io, .{ .sub_path = ".claude/settings.json", .data = "{\"theme\":\"dark\"}\n" });
+    const f = try std.Io.Dir.cwd().openFile(io, cfg, .{});
+    try f.setPermissions(io, .fromMode(0o644));
+    f.close(io);
+    const res = try invoke(io, home, "tf-secret-perm-test", .{}, &.{ "claude-code", "--apply", "--no-mcp", "--model", "qwen3" });
+    defer res.deinit(std.testing.allocator);
+    try std.testing.expectEqual(@as(u8, 0), res.code);
+    const st = try std.Io.Dir.cwd().statFile(io, cfg, .{});
+    try std.testing.expectEqual(@as(std.posix.mode_t, 0o600), st.permissions.toMode() & 0o777);
 }

@@ -1,4 +1,5 @@
 //! Overlapped concurrent-encoder fast paths for FP8 prompt layers (`x.stop == .none` and `w.x3 == null`).
+const std = @import("std");
 const mtl = @import("metal");
 const ctx_ = @import("ctx.zig");
 const weights = @import("weights.zig");
@@ -12,8 +13,13 @@ const Rows = pl.Rows;
 const g = pipelines.glue;
 const cl = @import("calls.zig");
 const cp = pipelines.compress;
+const ix = pipelines.index;
+const attn = pipelines.attn;
+const cand = pipelines.cand;
+const mma = pipelines.fp8_mma;
 const ex = pipelines.experts;
 const xm = pipelines.xmma;
+const xnax = pipelines.xnax;
 const cv = ctx_.cv;
 const plus = ctx_.plus;
 const whole = ctx_.whole;
@@ -159,21 +165,156 @@ pub fn moeFast(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Layer, o: 
     const call: xm.Call = .{ .rows = R, .k = H, .n = W, .experts = c.experts };
     try xm.check(call);
     const route: ex.Route = .{ .ids = cv(ex.Ref, x.at(s.picks, o, 4 * K)), .weights = cv(ex.Ref, x.at(s.wts, o, 4 * K)), .slots = cv(ex.Ref, s.plan[0]), .nslots = cv(ex.Ref, s.plan[1]), .pairs = cv(ex.Ref, s.plan[2]), .where = cv(ex.Ref, s.plan[3]) };
-    const dcall: ex.Call = .{ .rows = R, .k = H, .n = W, .experts = c.experts };
+    const dcall: ex.Call = .{ .rows = R, .k = H, .n = W, .experts = c.experts, .topk = K };
     ex.plan(&x.p.experts, e, route, dcall);
-    const xp = &x.p.xmma;
-    xm.quant(xp, e, cv(xm.Ref, hn2), cv(xm.Ref, s.xcodes), cv(xm.Ref, s.xscales), call);
     cl.swiglu(x.p, e, x.at(s.sg, o, 2 * W), x.at(s.su, o, 2 * W), x.at(s.sact, o, 2 * W), x.at(s.sactq, o, 2 * W), R * W, c.swiglu_limit);
-    e.barrier();
-    xm.tiles(xp, e, route, cv(xm.Ref, s.xtiles));
-    e.barrier();
-    xm.up(xp, e, cv(xm.Ref, s.xcodes), cv(xm.Ref, s.xscales), table, route, cv(xm.Ref, s.xtiles), cv(xm.Ref, s.act), call);
-    try x.proj(e, x.at(s.sactq, o, 2 * W), w.shared[1], x.at(s.sout, o, 2 * H), R);
-    e.barrier();
-    xm.down(xp, e, cv(xm.Ref, s.act), cv(xm.Ref, s.xdq), table, cv(xm.Ref, s.xtiles), cv(xm.Ref, s.eout), call);
-    e.barrier();
+    if (R < 256 and x.p.xdec != null and pipelines.xdec.eligible(dcall)) {
+        const xd = &x.p.xdec.?;
+        e.barrier();
+        pipelines.xdec.encodeUp(xd, e, cv(ex.Ref, x.at(s.hq2, o, 2 * H)), table, route, cv(ex.Ref, s.act), dcall, c.swiglu_limit);
+        try x.proj(e, x.at(s.sactq, o, 2 * W), w.shared[1], x.at(s.sout, o, 2 * H), R);
+        e.barrier();
+        pipelines.xdec.encodeDown(xd, e, cv(ex.Ref, s.act), table, route, cv(ex.Ref, s.eout), dcall);
+        e.barrier();
+    } else if (x.p.xnax != null and xnax.eligible(dcall)) {
+        const np = &x.p.xnax.?;
+        e.barrier();
+        xnax.encodeTiles(np, e, route, cv(xnax.Ref, s.xtiles), cv(xnax.Ref, s.xnax_ind), dcall);
+        xnax.encodeGatherX(np, e, cv(xnax.Ref, x.at(s.hq2, o, 2 * H)), route, cv(xnax.Ref, s.eout), dcall);
+        e.barrier();
+        xnax.encodeUp(np, e, cv(xnax.Ref, s.eout), table, route, cv(xnax.Ref, s.xtiles), cv(xnax.Ref, s.xnax_ind), cv(xnax.Ref, s.act), dcall, c.swiglu_limit);
+        try x.proj(e, x.at(s.sactq, o, 2 * W), w.shared[1], x.at(s.sout, o, 2 * H), R);
+        e.barrier();
+        xnax.encodeDown(np, e, cv(xnax.Ref, s.act), table, cv(xnax.Ref, s.xtiles), cv(xnax.Ref, s.xnax_ind), cv(xnax.Ref, s.eout), dcall);
+        e.barrier();
+    } else {
+        const xp = &x.p.xmma;
+        xm.quant(xp, e, cv(xm.Ref, hn2), cv(xm.Ref, s.xcodes), cv(xm.Ref, s.xscales), call);
+        e.barrier();
+        xm.tiles(xp, e, route, cv(xm.Ref, s.xtiles));
+        e.barrier();
+        xm.up(xp, e, cv(xm.Ref, s.xcodes), cv(xm.Ref, s.xscales), table, route, cv(xm.Ref, s.xtiles), cv(xm.Ref, s.act), call);
+        try x.proj(e, x.at(s.sactq, o, 2 * W), w.shared[1], x.at(s.sout, o, 2 * H), R);
+        e.barrier();
+        xm.down(xp, e, cv(xm.Ref, s.act), cv(xm.Ref, s.xdq), table, cv(xm.Ref, s.xtiles), cv(xm.Ref, s.eout), call);
+        e.barrier();
+    }
     ex.combine(&x.p.experts, e, cv(ex.Ref, s.eout), route, cv(ex.Ref, s.ones), cv(ex.Ref, x.at(s.yr, o, 4 * H)), true, dcall);
     e.barrier();
     cl.join(x.p, e, x.at(s.yr, o, 4 * H), x.at(s.sout, o, 2 * H), x.at(s.mout, o, 2 * H), R * H);
     e.barrier();
+}
+
+/// Staged native MXFP4 Metal 4 NAX routed experts (also used by prompt_time stage cuts).
+pub fn expertsXnax(x: *const Px, e: mtl.ComputeEncoder, o: u32, table: ex.Ref) !void {
+    const np = &(x.p.xnax orelse return error.MissingProjection);
+    const c = x.c;
+    const s = x.s;
+    const H = c.hidden;
+    const K = c.topk;
+    const R = x.b - o;
+    const dcall: ex.Call = .{ .rows = R, .k = H, .n = c.expert_width, .experts = c.experts, .topk = K };
+    try xnax.check(dcall);
+    const route: ex.Route = .{ .ids = cv(ex.Ref, x.at(s.picks, o, 4 * K)), .weights = cv(ex.Ref, x.at(s.wts, o, 4 * K)), .slots = cv(ex.Ref, s.plan[0]), .nslots = cv(ex.Ref, s.plan[1]), .pairs = cv(ex.Ref, s.plan[2]), .where = cv(ex.Ref, s.plan[3]) };
+    ex.plan(&x.p.experts, e, route, dcall);
+    try cl.actqRows(x.p, e, x.at(s.hn2, o, 2 * H), x.at(s.hq2, o, 2 * H), R, H);
+    e.barrier();
+    if (R < 256 and x.p.xdec != null and pipelines.xdec.eligible(dcall)) {
+        const xd = &x.p.xdec.?;
+        if (x.stop == .xe_plan) return error.Stopped;
+        pipelines.xdec.encodeUp(xd, e, cv(ex.Ref, x.at(s.hq2, o, 2 * H)), table, route, cv(ex.Ref, s.act), dcall, c.swiglu_limit);
+        e.barrier();
+        if (x.stop == .xe_up) return error.Stopped;
+        pipelines.xdec.encodeDown(xd, e, cv(ex.Ref, s.act), table, route, cv(ex.Ref, s.eout), dcall);
+        e.barrier();
+    } else {
+        xnax.encodeTiles(np, e, route, cv(xnax.Ref, s.xtiles), cv(xnax.Ref, s.xnax_ind), dcall);
+        e.barrier();
+        if (x.stop == .xe_plan) return error.Stopped;
+        xnax.encodeGatherX(np, e, cv(xnax.Ref, x.at(s.hq2, o, 2 * H)), route, cv(xnax.Ref, s.eout), dcall);
+        e.barrier();
+        xnax.encodeUp(np, e, cv(xnax.Ref, s.eout), table, route, cv(xnax.Ref, s.xtiles), cv(xnax.Ref, s.xnax_ind), cv(xnax.Ref, s.act), dcall, c.swiglu_limit);
+        e.barrier();
+        if (x.stop == .xe_up) return error.Stopped;
+        xnax.encodeDown(np, e, cv(xnax.Ref, s.act), table, cv(xnax.Ref, s.xtiles), cv(xnax.Ref, s.xnax_ind), cv(xnax.Ref, s.eout), dcall);
+        e.barrier();
+    }
+    if (x.stop == .xe_down) return error.Stopped;
+    ex.combine(&x.p.experts, e, cv(ex.Ref, s.eout), route, cv(ex.Ref, s.ones), cv(ex.Ref, x.at(s.yr, o, 4 * H)), true, dcall);
+    e.barrier();
+}
+
+/// BF16 prompt matvec: M5+ Metal 4 NAX direct-device GEMM at >= 32 rows, else mv_mma / glue.mv.
+pub fn mvFast(x: *const Px, e: mtl.ComputeEncoder, in: ctx_.Ref, w: ctx_.Ref, out: ctx_.Ref, rows: u32, k: u32, n: u32, f32_out: bool) !void {
+    if (rows == 0) return;
+    if (rows >= 32 and k >= 32) {
+        if (x.p.mv_nax) |*mn| return pipelines.mv_nax.encode(mn, e, .{ .buf = in.buf, .off = in.off }, .{ .buf = w.buf, .off = w.off }, .{ .buf = out.buf, .off = out.off }, .{ .k = k, .n = n, .rows = rows, .out = if (f32_out) .f32 else .bf16 });
+    }
+    if (rows >= 16 and k >= 32) {
+        return pipelines.mv_mma.encode(&x.p.mv_mma, e, .{ .buf = in.buf, .off = in.off }, .{ .buf = w.buf, .off = w.off }, .{ .buf = out.buf, .off = out.off }, .{ .k = k, .n = n, .rows = rows, .out = if (f32_out) .f32 else .bf16 });
+    }
+    return pipelines.glue.mv(&x.p.glue, e, in, w, out, rows, k, n, f32_out);
+}
+
+/// Direct-device pre-unpacked BK=128 NAX indexer select (reuses dead s.ixqr & s.ixq scratch).
+pub fn indexerSelectDirect(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Layer, ratio: u32, o: u32) !bool {
+    const c = x.c;
+    const s = x.s;
+    const total_rows = x.b - o;
+    if (!ix.hasDirect(&x.p.index) or total_rows < 16 or x.b / ratio < 16 or c.index_heads != ix.heads or c.index_dim != ix.dim) return false;
+    const IX = c.index_heads * c.index_dim;
+    const src = x.slot.source(c, w.layer).?;
+    const masked = c.usesCandidates(w.layer);
+    const q_bf = cv(ix.Ref, x.at(s.ixqr, o, 2 * IX));
+    const w_t = cv(ix.Ref, x.at(s.ixq, o, 2 * IX));
+    ix.encodeUnpackQ(&x.p.index, e, cv(ix.Ref, x.at(s.ixqc, o, IX / 2)), cv(ix.Ref, x.at(s.ixqs, o, IX / 32)), cv(ix.Ref, x.at(s.ixw, o, 2 * c.index_heads)), q_bf, w_t, total_rows, c.index_heads, 0x1p-6);
+    e.barrier();
+    const cap_elems = @as(usize, s.ix_rows) * s.keys;
+    var t = o;
+    var rows: u32 = s.ix_rows;
+    while (t < x.b) : (t += rows) {
+        const dyn: usize = if (c.isCandidateSource(w.layer)) s.ix_rows else @max(@as(usize, s.ix_rows), cap_elems / @as(usize, @max(x.b / ratio, 1)));
+        rows = @intCast(@min(dyn, @as(usize, x.b - t)));
+        const keys = (t + rows) / ratio;
+        if (keys > s.keys) return error.PastLimit;
+        const vis = x.byRatio(s.rec.vis, ratio, t);
+        const cmask = x.at(s.cmask, t, s.blocks);
+        if (keys > 0) {
+            if (rows >= 16 and keys >= 16) {
+                try ix.encodeDirect(&x.p.index, e, q_bf, w_t, cv(ix.Ref, kv.keysRef(src)), cv(ix.Ref, s.scores), cv(ix.Ref, if (masked) cmask else s.scores), total_rows, t - o, .{ .rows = rows, .keys = keys, .start = t + 1, .ratio = ratio, .mask_stride = if (masked) s.blocks else 0 });
+            } else {
+                try ix.encode(&x.p.index, e, cv(ix.Ref, x.at(s.ixqc, t, IX / 2)), cv(ix.Ref, x.at(s.ixqs, t, IX / 32)), cv(ix.Ref, x.at(s.ixw, t, 2 * c.index_heads)), cv(ix.Ref, kv.keysRef(src)), cv(ix.Ref, s.scores), cv(ix.Ref, if (masked) cmask else s.scores), .{ .rows = rows, .keys = keys, .start = t + 1, .ratio = ratio, .mask_stride = if (masked) s.blocks else 0 });
+            }
+            e.barrier();
+            if (c.isCandidateSource(w.layer)) cand.encode(x.p.cand, e, s.scores, vis, s.bscore, cmask, rows, keys, s.blocks, c.candidate_blocks);
+        }
+        if (x.stop != .ix_score) g.topk512(x.p.topk512, e, s.scores, vis, x.at(s.sel, t, 4 * attn.max_selected), rows, @max(keys, 1));
+        e.barrier();
+    }
+    return true;
+}
+
+/// Batched wo_a (single 128x64x64 NAX dispatch over all G groups) or per-group fallback.
+pub fn encodeWoA(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Layer, R: u32, G: u32, kg: u32, ol: u32) !void {
+    const s = x.s;
+    if (w.x3 == null and w.wo_a.n != 0) {
+        const xs = std.math.mul(u32, R, kg) catch null;
+        const ws = std.math.mul(u32, ol, kg) catch null;
+        const ss = std.math.mul(u32, ol / 32, kg / 32) catch null;
+        const ys = std.math.mul(u32, R, ol) catch null;
+        if (xs != null and ws != null and ss != null and ys != null) {
+            if (try mma.encodeBatched(&x.p.mma, e, cv(mma.Ref, s.oq), cv(mma.Ref, w.wo_a.w), cv(mma.Ref, w.wo_a.s), cv(mma.Ref, s.oa), .{ .k = kg, .n = ol, .rows = R, .out = .bf16 }, G, xs.?, ws.?, ss.?, ys.?)) return;
+        }
+    }
+    for (0..G) |gi| {
+        const in = plus(s.oq, gi * R * kg * 2);
+        const out = plus(s.oa, gi * R * ol * 2);
+        if (w.x3) |*m| {
+            try x.x3Proj(e, m.m.wo_a[gi] orelse return error.MissingProjection, in, out, R, false);
+            e.barrier();
+            continue;
+        }
+        const wg: weights.Fp8 = .{ .w = plus(w.wo_a.w, gi * ol * kg), .s = plus(w.wo_a.s, gi * ol / 32 * (kg / 32)), .k = kg, .n = ol };
+        try x.proj(e, in, wg, out, R);
+    }
 }

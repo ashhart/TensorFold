@@ -19,7 +19,7 @@ pub fn wake(ctx: *anyopaque) void {
 
 /// Queued work of every kind main's idle checks know: requests, cancels, lessons, scores and memory ops.
 fn waiting(h: *LaneHost) bool {
-    return h.queued.items.len > 0 or h.cancels.items.len > 0 or h.lessons.items.len > 0 or h.scores.asks.items.len > 0 or h.mem_ops.asks.items.len > 0;
+    return h.queued.items.len > 0 or @import("lane_host_end.zig").hasPendingCancels(h) or h.lessons.items.len > 0 or h.scores.asks.items.len > 0 or h.mem_ops.asks.items.len > 0;
 }
 
 fn shouldYield(ctx: ?*anyopaque) bool {

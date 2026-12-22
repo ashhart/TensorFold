@@ -2,7 +2,8 @@
 const std = @import("std");
 pub fn add(b: *std.Build) void {
     const files = b.addWriteFiles();
-    var lines = std.mem.tokenizeScalar(u8, @embedFile("../tests/fixtures/gradient-serving.tsv"), '\n');
+    const manifest = std.Io.Dir.cwd().readFileAlloc(b.graph.io, "zig/tests/fixtures/gradient-serving.tsv", b.allocator, .limited(1 << 20)) catch @panic("gradient-serving.tsv unreadable");
+    var lines = std.mem.tokenizeScalar(u8, manifest, '\n');
     while (lines.next()) |line| {
         const tab = std.mem.indexOfScalar(u8, line, '\t').?;
         const path = line[0..tab];

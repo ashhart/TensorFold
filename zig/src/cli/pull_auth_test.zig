@@ -89,7 +89,7 @@ fn reflectedTree(fake: *FakeHub, conn: std.Io.net.Stream, head: []const u8) ?boo
     const target = requestTarget(head);
     if (std.mem.eql(u8, target, "/api/models/Org/Flash/tree/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1?recursive=true")) {
         var buf: [512]u8 = undefined;
-        const tree = std.fmt.bufPrint(&buf, "[{{\"type\": \"file\", \"oid\": \"{s}\", \"path\": \"config.json\", \"size\": {d}}}, {{\"type\": \"file\", \"path\": \"{s}\", \"size\": 0}}]", .{ &fake.config_git_hex, fake.config.len, token }) catch return false;
+        const tree = std.fmt.bufPrint(&buf, "[{{\"type\": \"file\", \"oid\": \"{s}\", \"path\": \"config.json\", \"size\": {d}}}, {{\"type\": \"file\", \"oid\": \"e69de29bb2d1d6434b8b29ae775ad8c2e48c5391\", \"path\": \"{s}\", \"size\": 0}}]", .{ &fake.config_git_hex, fake.config.len, token }) catch return false;
         fake.respond(conn, tree);
         return true;
     }
@@ -322,7 +322,11 @@ test "security: a gated or private repo is refused by name, and a token without 
     var client = @import("pull_http.zig").client(a, io);
     defer client.deinit();
     const url = try std.fmt.allocPrint(a, "{s}/Org/Gated/resolve/{s}/config.json", .{ public_hub.endpoint, gated_sha });
-    try std.testing.expectError(error.HubDenied, single.downloadRetrying(a, io, &client, public_hub, &out.writer, url, root, .{ .path = "config.json", .size = fake.config.len }));
+    try std.testing.expectError(error.HubDenied, single.downloadRetrying(a, io, &client, public_hub, &out.writer, url, root, .{
+        .path = "config.json",
+        .size = fake.config.len,
+        .git_sha1 = single.parseHex(20, &fake.config_git_hex),
+    }));
     try std.testing.expectEqual(@as(u32, 8), seen.hub_other.load(.monotonic));
 }
 

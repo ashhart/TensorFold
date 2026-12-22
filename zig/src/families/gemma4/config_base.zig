@@ -27,6 +27,15 @@ pub const Geometry = struct {
     shared_layers: usize = 0,
     /// Whether global layers have no v_proj (their values are their keys).
     keys_are_values: bool = true,
+    /// The MoE block's expert width, count and top-k (0: dense-only geometry).
+    moe_intermediate: usize = 0,
+    num_experts: usize = 0,
+    top_k_experts: usize = 0,
+
+    /// Whether every layer has a parallel routed MoE block alongside its dense MLP.
+    pub fn isMoe(g: Geometry) bool {
+        return g.num_experts != 0;
+    }
 
     /// The 12B's unified checkpoint: its image input is the patch embedder, not the 31B's tower.
     pub fn unified(g: Geometry) bool {
@@ -72,11 +81,13 @@ pub const dense31b: Geometry = .{ .name = "31B", .hidden = 5376, .layers = 60, .
 pub const unified12b: Geometry = .{ .name = "12B", .hidden = 3840, .layers = 48, .intermediate = 15360, .query_heads = 16, .sliding_kv_heads = 8, .global_kv_heads = 1 };
 /// Gemma 4 E4B (model_type gemma4, per-layer inputs and 18 layers reading the cache of an earlier one).
 pub const e4b: Geometry = .{ .name = "E4B", .hidden = 2560, .layers = 42, .intermediate = 10240, .query_heads = 8, .sliding_kv_heads = 2, .global_kv_heads = 2, .sliding_window = 512, .layer_input = 256, .shared_layers = 18, .keys_are_values = false };
+/// Gemma 4 26B-A4B MoE (model_type gemma4, enable_moe_block true: 128 experts, top-8, parallel dense MLP).
+pub const moe26b: Geometry = .{ .name = "26B-A4B", .hidden = 2816, .layers = 30, .intermediate = 2112, .query_heads = 16, .sliding_kv_heads = 8, .global_kv_heads = 2, .moe_intermediate = 704, .num_experts = 128, .top_k_experts = 8 };
 /// Layers an admitted geometry has at most: the size of per-layer arrays.
 pub const max_layers = 60;
 
 comptime {
-    for ([_]Geometry{ dense31b, unified12b, e4b }) |g| std.debug.assert(g.layers <= max_layers);
+    for ([_]Geometry{ dense31b, unified12b, e4b, moe26b }) |g| std.debug.assert(g.layers <= max_layers);
 }
 
 const BaseError = error{
@@ -192,6 +203,7 @@ pub fn WithWidths(comptime widths_mod: type) type {
         pub const dense31b = common.dense31b;
         pub const unified12b = common.unified12b;
         pub const e4b = common.e4b;
+        pub const moe26b = common.moe26b;
         pub const max_layers = common.max_layers;
         pub const global = common.global;
         pub const cacheOwner = common.cacheOwner;
@@ -216,8 +228,9 @@ pub fn WithWidths(comptime widths_mod: type) type {
                 return parse(gpa, bytes);
             }
 
-            /// Refusal for a backend without per-layer inputs or shared caches, before loading weights.
+            /// Refusal for a backend without MoE, per-layer inputs or shared caches, before loading weights.
             pub fn requireDense(c: @This()) Error!void {
+                if (c.geo.isMoe()) return error.GemmaMoeNotServed;
                 if (c.geo.layer_input != 0) return error.GemmaPerLayerInputsNotServed;
                 if (c.geo.shared_layers != 0) return error.GemmaSharedKvNotServed;
                 if (!c.geo.keys_are_values) return error.GemmaKeysNotValues;
@@ -228,9 +241,13 @@ pub fn WithWidths(comptime widths_mod: type) type {
         fn quantization(gpa: std.mem.Allocator, root: std.json.ObjectMap, geo: common.Geometry) Error!widths.Widths {
             const layer_input = geo.layer_input != 0;
             const values = !geo.keys_are_values;
-            const w = try widths.read(gpa, try object(root.get("quantization") orelse return error.UnsupportedGemmaQuantization), geo.layers, layer_input, values);
+            const moe = geo.isMoe();
+            const q0 = try object(root.get("quantization") orelse return error.UnsupportedGemmaQuantization);
+            const w = if (@hasDecl(widths, "readMoe")) try widths.readMoe(gpa, q0, geo.layers, layer_input, values, moe) else try widths.read(gpa, q0, geo.layers, layer_input, values);
             if (root.get("quantization_config")) |q| {
-                if (!std.meta.eql(w, try widths.read(gpa, try object(q), geo.layers, layer_input, values))) return error.UnsupportedGemmaQuantization;
+                const q1 = try object(q);
+                const w1 = if (@hasDecl(widths, "readMoe")) try widths.readMoe(gpa, q1, geo.layers, layer_input, values, moe) else try widths.read(gpa, q1, geo.layers, layer_input, values);
+                if (!std.meta.eql(w, w1)) return error.UnsupportedGemmaQuantization;
             }
             return w;
         }
@@ -257,9 +274,16 @@ pub fn WithWidths(comptime widths_mod: type) type {
             if (!unified and !isString(root.get("model_type"), "gemma4")) return error.BadGemmaConfig;
             const text = try object(try field(root, "text_config"));
             if (unified and !isString(text.get("model_type"), "gemma4_unified_text")) return error.GemmaUnifiedNotServed;
+            if (unified and isTrue(text, "enable_moe_block")) return error.GemmaMoeNotServed;
+            const moe = !unified and isTrue(text, "enable_moe_block");
             const e_series = !unified and (optionalInt(text, "hidden_size_per_layer_input") != 0 or optionalInt(text, "num_kv_shared_layers") != 0 or !isTrue(text, "attention_k_eq_v"));
-            const geo = if (unified) common.unified12b else if (e_series) common.e4b else common.dense31b;
-            if (isTrue(text, "enable_moe_block")) return error.GemmaMoeNotServed;
+            if (moe and e_series) return error.BadGemmaConfig;
+            const geo = if (unified) common.unified12b else if (moe) common.moe26b else if (e_series) common.e4b else common.dense31b;
+            if (moe) {
+                if (try integer(text, "num_experts") != @as(i64, @intCast(geo.num_experts))) return error.UnsupportedGemmaGeometry;
+                if (try integer(text, "top_k_experts") != @as(i64, @intCast(geo.top_k_experts))) return error.UnsupportedGemmaGeometry;
+                if (try integer(text, "moe_intermediate_size") != @as(i64, @intCast(geo.moe_intermediate))) return error.UnsupportedGemmaGeometry;
+            }
             if (e_series) try eSeries(text, try integer(text, "num_hidden_layers"));
             if (isTrue(text, "attention_k_eq_v") != geo.keys_are_values) return error.UnsupportedGemmaGeometry;
             if (isTrue(text, "use_double_wide_mlp") or isTrue(text, "attention_bias")) return error.UnsupportedGemmaGeometry;

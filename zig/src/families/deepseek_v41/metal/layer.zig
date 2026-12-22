@@ -38,7 +38,7 @@ pub fn mixNorm(x: *const Ctx, e: mtl.ComputeEncoder, streams: Ref, w_hc: [3]Ref,
     }
     // the sums beside hc_pre, the norm and act_quant in one group a row (no wave between them)
     const o = pipelines.fold;
-    f.mixSums(&x.p.fused, e, m, x.rows);
+    if (x.p.decode_turbo != null and pipelines.decode_turbo.eligible(m)) pipelines.decode_turbo.hcPart(&x.p.decode_turbo.?, e, m, x.rows) else f.mixSums(&x.p.fused, e, m, x.rows);
     try o.prenorm(&x.p.fold, e, cr(o.Ref, streams), cr(o.Ref, pre), cr(o.Ref, w_norm), cr(o.Ref, out[0]), cr(o.Ref, out[1]), cr(o.Ref, out[2]), x.rows, x.c.hidden, x.c.eps);
     return m;
 }
@@ -101,7 +101,7 @@ pub fn ffn(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer, io: Io
         .part = cr(f.Ref, s.hcp),
         .h = .{ .dim = h.dim, .iters = h.iters, .eps = h.eps, .hc_eps = h.hc_eps, .alpha = h.alpha },
     };
-    f.mixSums(&x.p.fused, e, m, R);
+    if (x.p.decode_turbo != null and pipelines.decode_turbo.eligible(m)) pipelines.decode_turbo.hcPart(&x.p.decode_turbo.?, e, m, R) else f.mixSums(&x.p.fused, e, m, R);
     try moe.encodeWith(x, e, w, sh, j, m);
     e.barrier();
 }

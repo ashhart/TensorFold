@@ -15,7 +15,7 @@ pub const max_held = 3;
 const pair_bytes = 16;
 
 /// A share past the process's first: its weights and buffers (each sequence's state for it is in Seq.more).
-pub const Local = struct { w: weights.Weights, bp: fw.Buffers, bd: fw.Buffers, bm: fw.Buffers };
+pub const Local = struct { w: weights.Weights, bp: fw.Buffers, bd: fw.Buffers, bm: ?fw.Buffers = null };
 
 /// Shares [first, first + count) of `total` that rank `rank` of `world` holds.
 pub const Held = struct { first: usize, count: usize, total: usize };
@@ -51,14 +51,14 @@ pub fn load(e: anytype, h: Held, how: anytype) !void {
         errdefer l.bp.deinit();
         l.bd = try fw.Buffers.init(e.d, &l.w, fw.window_rows, false, e.capacity, e.m.mla_ovn);
         errdefer l.bd.deinit();
-        l.bm = try fw.Buffers.init(e.d, &l.w, fw.window_rows, false, e.capacity, e.m.mla_ovn);
+        l.bm = if (e.mtpHead()) try fw.Buffers.init(e.d, &l.w, fw.window_rows, false, e.capacity, e.m.mla_ovn) else null;
         made += 1;
     }
     e.local = out;
 }
 
 fn deinitOne(l: *Local) void {
-    l.bm.deinit();
+    if (l.bm) |*b| b.deinit();
     l.bd.deinit();
     l.bp.deinit();
     l.w.deinit();
@@ -78,8 +78,9 @@ pub fn states(e: anytype) ![]fw.State {
         for (out[0..made]) |*s| s.deinit();
         e.gpa.free(out);
     }
+    const head = if (@hasField(@TypeOf(e.*), "has_drafter")) (e.mtp and !e.has_drafter) else e.mtp;
     for (out, e.local) |*s, *l| {
-        s.* = try fw.State.initFormat(e.gpa, e.d, &l.w, e.capacity, e.settings.kv8);
+        s.* = try fw.State.make(e.gpa, e.d, &l.w, e.capacity, e.settings.kv8, null, head);
         made += 1;
     }
     return out;
@@ -94,7 +95,8 @@ pub fn fill(e: anytype) !void {
 
 /// A new sequence: its state on the engine's own share, and at TP=1 each other share's.
 pub fn seq(e: anytype) !Seq {
-    var st = try fw.State.initFormat(e.gpa, e.d, &e.w, e.capacity, e.settings.kv8);
+    const head = if (@hasField(@TypeOf(e.*), "has_drafter")) (e.mtp and !e.has_drafter) else e.mtp;
+    var st = try fw.State.make(e.gpa, e.d, &e.w, e.capacity, e.settings.kv8, null, head);
     errdefer st.deinit();
     return .{ .st = st, .more = if (e.local.len > 0) try states(e) else &.{} };
 }
@@ -115,7 +117,7 @@ pub fn freeStates(gpa: std.mem.Allocator, more: []fw.State) void {
 fn peer(e: anytype, b: *const fw.Buffers, l: *Local) !*fw.Buffers {
     if (b == &e.bp) return &l.bp;
     if (b == &e.bd) return &l.bd;
-    if (b == &e.bm) return &l.bm;
+    if (e.bm) |*bm| if (b == bm) return if (l.bm) |*o| o else error.SharesOneRankEach;
     return error.SharesOneRankEach; // a paired, shared or prompt-head pass's buffers
 }
 
@@ -143,7 +145,13 @@ fn mine(e: anytype, logits: u64, out: *[max_held]sampler.Local) ![]const sampler
     out[0] = .{ .rank = e.share.rank, .logits = logits };
     const v0 = e.share.vocab.len() * 2;
     for (e.local, 1..) |*l, j| {
-        const own, const other = for ([_]*const fw.Buffers{ &e.bp, &e.bd, &e.bm }, [_]*const fw.Buffers{ &l.bp, &l.bd, &l.bm }) |b, o| {
+        const own, const other = for ([_]struct { ?*const fw.Buffers, ?*const fw.Buffers }{
+            .{ &e.bp, &l.bp },
+            .{ &e.bd, &l.bd },
+            .{ if (e.bm) |*b| b else null, if (l.bm) |*o| o else null },
+        }) |pair| {
+            const b = pair[0] orelse continue;
+            const o = pair[1] orelse continue;
             const rows = if (b == &e.bp) @import("cuda_state.zig").prompt_heads else b.rows; // its logits rows alone
             if (logits >= b.logits and (logits - b.logits) % v0 == 0 and logits - b.logits < rows * v0) break .{ b, o };
         } else return error.SharesOneRankEach;
@@ -183,4 +191,47 @@ test "full GLM-5.3's three shares: all on one rank, one each on three; two ranks
     try std.testing.expectEqual(Held{ .first = 2, .count = 1, .total = 3 }, try held(&dsa, 2, 3));
     try std.testing.expectError(error.SharesNotOnRanks, held(&dsa, 0, 2));
     try std.testing.expectEqual(Held{ .first = 1, .count = 1, .total = 2 }, try held(&config.Config{}, 1, 2));
+}
+
+test "held_shares.seq omits the MTP head cache when has_drafter is true" {
+    const Fake = struct {
+        var next: u64 = 1 << 30;
+        fn alloc(out: *u64, n: usize) callconv(.c) cuda.abi.Result {
+            out.* = next;
+            next += std.mem.alignForward(u64, n + 1, 1 << 20);
+            return 0;
+        }
+        fn free(_: u64) callconv(.c) cuda.abi.Result {
+            return 0;
+        }
+        fn clear(_: u64, _: u8, _: usize) callconv(.c) cuda.abi.Result {
+            return 0;
+        }
+    };
+    var d: cuda.Driver = undefined;
+    d.api.cuMemAlloc_v2 = Fake.alloc;
+    d.api.cuMemFree_v2 = Fake.free;
+    d.api.cuMemsetD8_v2 = Fake.clear;
+    var layers: [3]weights.Layer = undefined;
+    for (&layers, [_]bool{ false, true, false }) |*l, mla| l.mixer = if (mla) .{ .mla = undefined } else .{ .kda = undefined };
+    const c: config.Config = .{};
+    var e: @import("cuda_engine.zig").Engine = undefined;
+    e.gpa = std.testing.allocator;
+    e.d = &d;
+    e.capacity = 4096;
+    e.local = &.{};
+    e.settings = .{ .kv8 = true };
+    e.w = .{ .gpa = std.testing.allocator, .config = c, .share = try shard.Share.of(&c, 0, 2), .layers = &layers };
+    e.mtp = true;
+    e.has_drafter = false;
+    var with_mtp = try seq(&e);
+    defer with_mtp.st.deinit();
+    e.has_drafter = true;
+    var with_drafter = try seq(&e);
+    defer with_drafter.st.deinit();
+    try std.testing.expect(with_mtp.st.head and with_mtp.st.mtp_caches.pk_rows > 0 and with_mtp.st.mtp_caches.ls != 0);
+    try std.testing.expect(!with_drafter.st.head);
+    try std.testing.expectEqual(@as(usize, 0), with_drafter.st.mtp_caches.pk_rows);
+    try std.testing.expectEqual(@as(u64, 0), with_drafter.st.mtp_caches.ls);
+    try std.testing.expect(with_drafter.st.arena.buf.len < with_mtp.st.arena.buf.len);
 }

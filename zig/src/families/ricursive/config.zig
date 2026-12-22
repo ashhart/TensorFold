@@ -1,5 +1,7 @@
 //! Ricursive (model_type ricursive, Ripple-65B) admission: sliding and global attention, gated, with value residuals.
 const std = @import("std");
+const fields = @import("config_fields");
+const cf = fields.Family(error.BadRicursiveConfig);
 
 pub const head_dim = 128;
 pub const max_layers = 128;
@@ -152,21 +154,11 @@ pub const Config = struct {
     }
 };
 
-fn object(v: std.json.Value) Error!std.json.ObjectMap {
-    return if (v == .object) v.object else error.BadRicursiveConfig;
-}
-
-fn number(v: std.json.Value) Error!f64 {
-    return switch (v) {
-        .integer => |i| @floatFromInt(i),
-        .float => |f| f,
-        else => error.BadRicursiveConfig,
-    };
-}
+const object = cf.object;
+const number = cf.float;
 
 fn integer(o: std.json.ObjectMap, key: []const u8) Error!i64 {
-    const v = o.get(key) orelse return error.BadRicursiveConfig;
-    return if (v == .integer) v.integer else error.BadRicursiveConfig;
+    return cf.int(i64, o, key, fields.any_int);
 }
 
 fn isString(v: ?std.json.Value, expected: []const u8) bool {

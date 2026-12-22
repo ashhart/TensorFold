@@ -61,14 +61,17 @@ fn poolChecks(b: *std.Build, target: std.Build.ResolvedTarget, test_step: *std.B
 
 pub fn build(b: *std.Build) void {
     @import("zig/build/fixed_cpu.zig").apply(b); // first: everything below compiles for the host it sets
-    @import("zig/build/table_rows.zig").steps(b);
-    @import("zig/build/test_allocator.zig").checks(b);
-    @import("zig/build/shared_filtered_tests.zig").checks(b);
     // -Dgpu: one server for one GPU, nothing else (zig/build/product.zig)
     if (@import("zig/build/product.zig").requested(b)) |gpu| {
         @import("zig/build/product.zig").build(b, gpu);
         return @import("zig/build/profile.zig").walk(b); // the one server's modules import the registry too
     }
+    if (@import("zig/build/pure_engine.zig").requested(b)) {
+        return @import("zig/build/pure_engine.zig").build(b);
+    }
+    @import("zig/build/table_rows.zig").steps(b);
+    @import("zig/build/test_allocator.zig").checks(b);
+    @import("zig/build/shared_filtered_tests.zig").checks(b);
     const selected_optimize = b.option(std.builtin.OptimizeMode, "optimize", "debug, safe, fast or small (default fast)");
     @import("zig/build/slot_compactor_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/weight_readout_host.zig").steps(b, selected_optimize orelse .debug);
@@ -183,6 +186,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/qsa_tc_index_host.zig").steps(b, optimize, test_step);
     @import("zig/build/wsp_readout.zig").steps(b, test_step);
     @import("zig/build/w4a16_gate_up_host.zig").tests(b, test_step);
+    @import("zig/build/myelin_hive_routes_host.zig").steps(b, optimize, test_step);
     const sioq_host = b.step(
         "test-sioq-host",
         "SiOQ 9.0 indexed wrapper reader: wire refusals, zero-copy views and CRC on the host",
@@ -199,6 +203,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/dots_mocr.zig").hostTests(b, test_step);
     server_build.webHostTests(b, test_step);
     server_build.ollamaHostTests(b, test_step);
+    @import("zig/build/myelin_hive_client_host.zig").steps(b, optimize, test_step);
     server_build.launchHostTests(b, test_step);
     server_build.confidentialXpuHostTests(b, test_step);
     @import("zig/build/qwen4.zig").steps(b, test_step);
@@ -232,6 +237,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/kv_canonical_host.zig").steps(b, optimize, test_step);
     @import("zig/build/glp.zig").tests(b, test_step);
     @import("zig/build/myelin_host.zig").tests(b, test_step);
+    @import("zig/build/myelin_hive_daemon.zig").steps(b, optimize, test_step);
     @import("zig/build/glp_steer.zig").tests(b, test_step);
     @import("zig/build/glp_serve.zig").tests(b, test_step);
     @import("zig/build/steer.zig").tests(b, test_step);
@@ -538,6 +544,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/template_prefix.zig").add(b, test_step);
     @import("zig/build/cpu.zig").steps(b, target, optimize, build_options, cuda_options.strip, test_step);
     @import("zig/build/peer_fabric.zig").steps(b);
+    @import("zig/build/myelin_hive_cli_host.zig").steps(b, optimize, test_step);
     @import("zig/build/mem_governor_host.zig").wire(b);
     @import("zig/build/ane_cache_host.zig").steps(b, selected_optimize orelse .debug);
     sys_build.wire(b);
@@ -556,6 +563,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/dev_tools.zig").wire(b, target);
     @import("zig/build/profile.zig").wire(b, test_step);
     @import("zig/build/gpu_preflight_host.zig").steps(b, test_step, optimize);
+    @import("zig/build/myelin_hive_engine_host.zig").steps(b, optimize, test_step);
     @import("zig/build/model_helpers_host.zig").steps(b);
     @import("zig/build/inflight_prefix_host.zig").steps(b, test_step);
     @import("zig/build/draft_tree_budget_host.zig").steps(b, selected_optimize orelse .debug);

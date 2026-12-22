@@ -5,6 +5,7 @@ const auth = platform.rank_auth;
 const config = @import("config.zig");
 const mcdma_link = @import("mcdma_link.zig");
 const tcp_frame = @import("tcp_frame.zig");
+const pipelined_wire = @import("pipelined_wire.zig");
 const tr = @import("transport.zig");
 
 const Allocator = std.mem.Allocator;
@@ -35,11 +36,17 @@ pub const Spec = struct {
     max_message_bytes: usize = 64 << 10,
     connect_timeout_ms: u64 = 30_000,
     io_timeout_ms: u64 = 10_000,
+    pipelined_offer: pipelined_wire.Offer = .{},
 
     pub fn hasNonLoopback(s: Spec) bool {
         if (!tcp_frame.isLoopbackHost(s.listen_host)) return true;
         for (s.peers) |p| if (!tcp_frame.isLoopbackHost(p.host)) return true;
         return false;
+    }
+
+    /// Negotiate ack-free pipelined TCP and 1..4 multi-wire KV striping against a peer offer.
+    pub fn negotiateWire(s: Spec, remote: pipelined_wire.Offer) pipelined_wire.Error!pipelined_wire.Negotiated {
+        return pipelined_wire.negotiate(s.pipelined_offer, remote);
     }
 };
 
@@ -47,6 +54,7 @@ pub const Options = struct {
     max_message_bytes: usize = 64 << 10,
     connect_timeout_ms: u64 = 30_000,
     io_timeout_ms: u64 = 10_000,
+    pipelined_offer: pipelined_wire.Offer = .{},
 };
 
 pub const SpecError = error{ NotARank, ListedTwice, TooManyRanks, UnknownNode, PortCollision } || Allocator.Error;
@@ -115,6 +123,7 @@ pub fn spec(a: Allocator, c: config.Config, m: config.Model, name: []const u8, o
         .max_message_bytes = opts.max_message_bytes,
         .connect_timeout_ms = opts.connect_timeout_ms,
         .io_timeout_ms = opts.io_timeout_ms,
+        .pipelined_offer = opts.pipelined_offer,
     };
 }
 
@@ -145,7 +154,10 @@ pub fn resolveSecret(a: Allocator, c: config.Config, cli_secret: ?[]const u8, an
         why.* = auth.explain(error.RankAuthKeyRequired).?;
         return error.RankAuthKeyRequired;
     }
-    return auth.Secret.none;
+    return auth.Secret.hostLocal() catch |err| {
+        why.* = auth.explain(err) orelse @errorName(err);
+        return err;
+    };
 }
 
 /// Deterministic plan digest across all nodes in a TCP cluster: model, roles, backends, addresses, and TCP ports.
@@ -195,19 +207,25 @@ const AcceptState = struct {
                 st.err = error.Timeout;
                 return;
             }
-            var got = st.listener.accept(st.secret, &.{.disagg_control}, rem) catch |e| {
-                st.err = e;
-                return;
+            var got = st.listener.accept(st.secret, &.{.disagg_control}, rem) catch |e| switch (e) {
+                error.Timeout, error.Closed, error.NoRandom => {
+                    st.err = e;
+                    return;
+                },
+                else => {
+                    if (!@import("builtin").is_test) std.log.warn("tcp cluster: rejected peer during bring-up: {s}", .{auth.explain(e) orelse @errorName(e)});
+                    continue;
+                },
             };
             if (got.proven.world != st.world or got.proven.rank <= st.rank or got.proven.rank >= st.world) {
                 got.stream.close();
-                st.err = error.RankAuthBadClaim;
-                return;
+                if (!@import("builtin").is_test) std.log.warn("tcp cluster: rejected peer claiming rank {d} of {d} during bring-up", .{ got.proven.rank, got.proven.world });
+                continue;
             }
             if (st.streams[got.proven.rank] != null) {
                 got.stream.close();
-                st.err = error.RankAuthBadClaim;
-                return;
+                if (!@import("builtin").is_test) std.log.warn("tcp cluster: ignored duplicate connection from rank {d} during bring-up", .{got.proven.rank});
+                continue;
             }
             st.streams[got.proven.rank] = got.stream;
             accepted += 1;
@@ -447,4 +465,98 @@ test "tcp live revision: control reader uses the configured deadline across frag
     reading.join();
     try std.testing.expect(got);
     try std.testing.expectEqualSlices(u8, "hello", opened.inbox.items[0].bytes);
+}
+
+test "tcp_link: Spec.negotiateWire intersects ack-free pipelined and multi-wire capabilities" {
+    const s: Spec = .{
+        .names = &.{ "p", "d" },
+        .rank = 0,
+        .model_id = "m",
+        .role = .prefill,
+        .listen_host = "127.0.0.1",
+        .listen_port = 7490,
+        .kv_port = 7495,
+        .peers = &.{},
+        .pipelined_offer = .{ .max_wires = 4, .max_in_flight = 32 },
+    };
+    const fast = try s.negotiateWire(.{ .max_wires = 3, .max_in_flight = 16 });
+    try std.testing.expect(fast.ack_free_pipelined);
+    try std.testing.expectEqual(@as(u8, 3), fast.wires);
+    const lockstep = try s.negotiateWire(.{
+        .caps = .{ .pipelined_ack_free = false, .multi_wire_kv = false },
+        .max_wires = 1,
+        .max_in_flight = 1,
+    });
+    try std.testing.expect(!lockstep.ack_free_pipelined);
+    try std.testing.expectEqual(@as(u8, 1), lockstep.wires);
+}
+
+test "tcp_link: AcceptState tolerates unauthenticated probes and wrong keys until valid peer joins" {
+    if (comptime platform.windows) return error.SkipZigTest;
+    const secret = try auth.Secret.fromBytes("tensorfold-accept-probe-tolerance-key-2026");
+    const wrong = try auth.Secret.fromBytes("tensorfold-accept-probe-wrong-secret-2026");
+    var listener = try tcp_frame.Listener.open(std.testing.io, "127.0.0.1", 0, &secret);
+    defer listener.close();
+    var streams = [_]?tcp_frame.Stream{ null, null };
+    defer for (&streams) |*s| if (s.*) |*st| st.close();
+    var accept_state: AcceptState = .{
+        .listener = &listener,
+        .secret = &secret,
+        .rank = 0,
+        .world = 2,
+        .expected = 1,
+        .timeout_ms = 5_000,
+        .streams = &streams,
+    };
+    const accepting = try std.Thread.spawn(.{}, AcceptState.run, .{&accept_state});
+    // 1. Raw HTTP/garbage probe (RankAuthNotARank)
+    const addr = try tcp_frame.resolveAddress(std.testing.io, "127.0.0.1", listener.port);
+    var storage: std.Io.Threaded.PosixAddress = undefined;
+    const slen = std.Io.Threaded.addressToPosix(&addr, &storage);
+    const probe_rc = platform.posix.system.socket(platform.posix.AF.INET, platform.posix.SOCK.STREAM, 0);
+    try std.testing.expect(platform.posix.errno(probe_rc) == .SUCCESS);
+    const probe_fd: platform.posix.socket_t = @intCast(probe_rc);
+    try std.testing.expect(platform.posix.errno(platform.posix.system.connect(probe_fd, &storage.any, slen)) == .SUCCESS);
+    _ = std.c.send(probe_fd, "GET / HTTP/1.1\r\n\r\n", 18, 0);
+    _ = platform.posix.system.close(probe_fd);
+    // 2. Wrong shared key (RankAuthWrongKey)
+    try std.testing.expectError(error.RankAuthWrongKey, tcp_frame.Stream.connect(std.testing.io, "127.0.0.1", listener.port, &wrong, .disagg_control, 1, 2, 2_000));
+    // 3. Legitimate rank 1 peer succeeds after both rejected probes
+    var peer = try tcp_frame.Stream.connect(std.testing.io, "127.0.0.1", listener.port, &secret, .disagg_control, 1, 2, 2_000);
+    defer peer.close();
+    accepting.join();
+    try std.testing.expectEqual(@as(?anyerror, null), accept_state.err);
+    try std.testing.expect(streams[1] != null);
+}
+
+test "tcp_link: resolveSecret enforces hostLocal account key on loopback and fails closed when unreadable" {
+    if (comptime platform.windows) return error.SkipZigTest;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const home = try tmp.dir.realPathFileAlloc(std.testing.io, ".", a);
+    const home_z = try a.dupeSentinel(u8, home, 0);
+    const saved_home = if (std.c.getenv("HOME")) |v| try a.dupeSentinel(u8, std.mem.span(v), 0) else null;
+    const saved_key = if (std.c.getenv(auth.env_name)) |v| try a.dupeSentinel(u8, std.mem.span(v), 0) else null;
+    defer {
+        _ = if (saved_home) |v| platform.env.setenv("HOME", v, 1) else platform.env.unsetenv("HOME");
+        _ = if (saved_key) |v| platform.env.setenv(auth.env_name, v, 1) else platform.env.unsetenv(auth.env_name);
+    }
+    _ = platform.env.setenv("HOME", home_z, 1);
+    _ = platform.env.unsetenv(auth.env_name);
+    const empty_cfg: config.Config = .{ .name = "local", .ssh = .{ .user = "u", .key = "k" }, .nodes = &.{}, .models = &.{} };
+    var why: []const u8 = "";
+    const local = try resolveSecret(a, empty_cfg, null, false, &why);
+    try std.testing.expect(!local.keyed);
+    try std.testing.expect(!std.mem.eql(u8, &local.key, &auth.Secret.none.key));
+    const expected = try auth.Secret.hostLocal();
+    try std.testing.expectEqualSlices(u8, &expected.key, &local.key);
+    try std.testing.expectError(error.RankAuthKeyRequired, resolveSecret(a, empty_cfg, null, true, &why));
+    // Non-owner-only host key must fail closed with RankAuthNoHostKey rather than falling back to Secret.none.
+    const key_path = try std.fs.path.joinZ(a, &.{ home, auth.host_key.folder, auth.host_key.file });
+    try std.testing.expectEqual(@as(c_int, 0), std.c.chmod(key_path, 0o644));
+    try std.testing.expectError(error.RankAuthNoHostKey, resolveSecret(a, empty_cfg, null, false, &why));
+    try std.testing.expect(why.len > 0);
 }

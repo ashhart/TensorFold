@@ -63,6 +63,7 @@ pub const Options = struct {
     /// TF_DSV41_STAGE_LINK: MCDMA stage link descriptor JSON for 3-node disaggregated EXL3 tail (layers 32..39)
     stage_link: ?[]const u8 = null,
     bound: ?*const @import("core").checkpoint_identity.Bound = null,
+    nax_turbo: ?bool = null,
 };
 
 /// The family's queue: Metal 4 under TF_METAL4=1, or by default when `metal4` holds, else Metal 3; the same kernels.
@@ -139,7 +140,7 @@ pub const Boot = struct {
         const prefill_tensorops: Mode = @fromBackingInt(@intCast(try environment.read(u8, "TF_EXL3_PREFILL_TENSOROPS", 0)));
         const exl3_reglean = try environment.read(bool, "TF_DSV41_EXL3_REGLEAN", false);
         const fast_decode_on = try environment.read(bool, "TF_EXL3_FAST_DECODE", true);
-        b.p = try pipelines.Pipelines.loadWith(a, b.device, c, .{ .exl3_fast = exl3_fast_on, .exl3_moe128 = exl3_moe128, .split_k = row_split_k, .prefill_tensorops = prefill_tensorops, .exl3_reglean = exl3_reglean, .fast_decode = fast_decode_on });
+        b.p = try pipelines.Pipelines.loadWith(a, b.device, c, .{ .exl3_fast = exl3_fast_on, .exl3_moe128 = exl3_moe128, .split_k = row_split_k, .prefill_tensorops = prefill_tensorops, .exl3_reglean = exl3_reglean, .fast_decode = fast_decode_on, .nax_turbo = o.nax_turbo });
         errdefer b.p.deinit();
         var pack = if (o.bound) |bn| try host.pack.Pack.openBound(a, io, bn) else try host.pack.Pack.open(a, io, dir);
         defer pack.deinit();
@@ -178,7 +179,7 @@ pub const Boot = struct {
         const kv_reserve = estimatedKvBytes(c, slots, limit, ps);
         const cache_bytes = resolveCacheBytes(tail, o.cache_bytes, b.device.allocated() +| kv_reserve, b.device.maxWorkingSet());
         if (o.bound) |bn| try bn.referenced();
-        const served = try serve.Metal.open(a, .{ .env = env, .top = &b.w.top, .dspark = if (b.ds) |*w| w else null, .owner = .{ .ctx = b, .close = close }, .resident = if (b.w.resident) |*wr| wr else null, .images = if (b.vw != null) .{ .io = io, .tokens = o.image_tokens, .count = o.max_images } else null, .front = front }, .{ .slots = slots, .limit = limit, .drafts = o.drafts, .cache_bytes = cache_bytes, .prompt = .{ .replay = replay }, .steps = if (tail) false else o.steps, .decode_share = o.decode_share, .gpu_chain = try environment.read(bool, "TF_DSV41_MARKOV_GPU", true), .narrow = blocks.narrow, .round_prof = o.round_prof, .front_timing = front_timing, .pool = ps, .markov_topk = markov_topk, .identity = try identity(a, io, dir, b.device, b.ds != null, o.bound) });
+        const served = try serve.Metal.open(a, .{ .env = env, .top = &b.w.top, .dspark = if (b.ds) |*w| w else null, .owner = .{ .ctx = b, .close = close }, .resident = if (b.w.resident) |*wr| wr else null, .images = if (b.vw != null) .{ .io = io, .tokens = o.image_tokens, .count = o.max_images } else null, .front = front }, .{ .slots = slots, .limit = limit, .drafts = o.drafts, .cache_bytes = cache_bytes, .prompt = .{ .chunk = if (b.p.xnax != null and (mtl.ResidencySet.totalRam() orelse 0) >= 384 << 30 and limit >= 8192) 8192 else 4096, .replay = replay }, .steps = if (tail) false else o.steps, .decode_share = o.decode_share, .gpu_chain = try environment.read(bool, "TF_DSV41_MARKOV_GPU", true), .narrow = blocks.narrow, .round_prof = o.round_prof, .front_timing = front_timing, .pool = ps, .markov_topk = markov_topk, .identity = try identity(a, io, dir, b.device, b.ds != null, o.bound) });
         front_owned = false;
         return served;
     }
@@ -277,9 +278,12 @@ pub const Boot = struct {
         b.eng = try eh.Host.load(b.map_bytes, c.engram_heads, c.engram_pad, c.engram_vocab, &b.lbuf);
         switch (plan) {
             .safetensors => {
-                const cap = try environment.read(u32, "TF_DSV41_ENGRAM_CACHE", 4194304);
-                b.st_rows = try eng_st.SafetensorsRows.open(b.a, pack, b.eng.layer_ids, .{ .cache_slots = cap });
-                std.log.info("dsv41 metal: Engram rows streamed directly from safetensors shards ({d} records a layer cached)", .{b.st_rows.?.cacheSlots()});
+                const total_ram = mtl.ResidencySet.totalRam() orelse 0;
+                const scale_budget: usize = if (total_ram >= 384 << 30) 8 << 30 else 0;
+                const default_cap: u32 = if (total_ram >= 384 << 30) 16_777_216 else 4_194_304;
+                const cap = try environment.read(u32, "TF_DSV41_ENGRAM_CACHE", default_cap);
+                b.st_rows = try eng_st.SafetensorsRows.open(b.a, pack, b.eng.layer_ids, .{ .cache_slots = cap, .max_ram_scale_bytes = scale_budget });
+                std.log.info("dsv41 metal: Engram rows streamed directly from safetensors shards ({d} records a layer cached, scale RAM budget {d} GiB)", .{ b.st_rows.?.cacheSlots(), scale_budget >> 30 });
                 return .{ .a = b.a, .host = &b.eng, .source = b.st_rows.?.source(), .stats = &b.st_rows.?.stats };
             },
             .packed_rows => |rd| {
