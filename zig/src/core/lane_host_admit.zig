@@ -107,7 +107,7 @@ pub fn configureSpf(h: *LaneHost, enabled: bool) !void {
 }
 
 fn spfCancelled(h: *const LaneHost, job: *const Job) bool {
-    return std.mem.indexOfScalar(Id, h.cancels.items, job.id) != null;
+    return @import("lane_host_end.zig").cancelPending(h, job.id);
 }
 
 fn isSpfForeground(h: *const LaneHost, job: *const Job, now: i96) bool {
@@ -457,4 +457,47 @@ test "shortest prefill: repeated small backfills leave room for an aged large pr
     try t.expectEqual(@as(?usize, 0), chooseAt(&h, 0));
     admittedSpf(&h, &large_job);
     try t.expectEqual(@as(u64, 0), large_job.spf_wait_ticks);
+}
+
+test "shortest prefill: OOM cancel_overflow and cancel_all_on_oom skip admission and wait aging" {
+    const t = std.testing;
+    const a = t.allocator;
+    const Request = @import("engine_api.zig").Request;
+    var cfg = try lanes.Config.init(a, .{}, 1, 0);
+    defer cfg.deinit(a);
+    var core: lanes.Engine = undefined;
+    core.cfg = &cfg;
+    core.live = .empty;
+    defer core.live.deinit(a);
+    var h = LaneHost.init(a, t.io, &core, .{ .lanes = 2 });
+    defer h.queued.deinit(a);
+    try h.share.balance.enableSpf(.{});
+
+    const long_tokens: [64]u32 = @splat(1);
+    const short_tokens: [8]u32 = @splat(2);
+    const long_req: Request = .{ .prompt = &long_tokens, .max_tokens = 1 };
+    const short_req: Request = .{ .prompt = &short_tokens, .max_tokens = 1 };
+    var long_job = testJob(&h, &long_req, 0);
+    var short_job = testJob(&h, &short_req, 0);
+    long_job.id = 10;
+    short_job.id = 11;
+    try h.queued.appendSlice(a, &.{ &long_job, &short_job });
+
+    // Without pending cancels, SPF picks the shorter job at index 1.
+    try t.expectEqual(@as(?usize, 1), chooseAt(&h, 0));
+
+    // Inline cancel_overflow (h.cancels empty): SPF skips the short job and does not age it.
+    h.cancel_overflow[0] = short_job.id;
+    h.cancel_overflow_len = 1;
+    try t.expectEqual(@as(?usize, 0), chooseAt(&h, 0));
+    admittedSpf(&h, &long_job);
+    try t.expectEqual(@as(u64, 0), short_job.spf_wait_ticks);
+
+    // Latched cancel_all_on_oom (cancels and overflow empty): SPF admits nothing and ages nothing.
+    h.cancel_overflow_len = 0;
+    h.cancel_all_on_oom = true;
+    try t.expectEqual(@as(?usize, null), chooseAt(&h, 0));
+    admittedSpf(&h, &long_job);
+    try t.expectEqual(@as(u64, 0), short_job.spf_wait_ticks);
+    try t.expectEqual(@as(u64, 0), long_job.spf_wait_ticks);
 }

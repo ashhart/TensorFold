@@ -2009,6 +2009,22 @@
           "TF_QWEN35_CUDA_ANCHOR": "1"
         }
       }
+    },
+    {
+      "name": "TF_QWEN35_CUDA_FORK_PREFILL",
+      "kind": "environment",
+      "backends": [
+        "cuda"
+      ],
+      "default": "0",
+      "host": "host strict flag plus lane_fork natural-grid in-flight checkpoint discovery on dense Qwen CUDA",
+      "selector": "zig/src/native/cuda.zig:410",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ]
     }
   ],
   "non_selectors": [
