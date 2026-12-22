@@ -81,7 +81,7 @@
   for (uint j = 0u; j < 4u; ++j) {
     const uint col = base + lane + 32u * j;
     const float x = float(bfloat((v[j] * 0.08838834764831845f) * float(svh_w1[col])));
-    const float act = float(bfloat(nc_clamped_relu2(x, a.clamp_scale)));
+    const float act = float(bfloat(nc_exl3_clamped_relu2(x, a.clamp_scale)));
     v[j] = act * float(suh_w2[col]);
   }
   nc_exl3_fwht128(v, lane);

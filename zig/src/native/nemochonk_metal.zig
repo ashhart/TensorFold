@@ -396,7 +396,7 @@ fn inner(_: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
         .name = "mistral_large5",
         .lanes = streams,
         .context_window = @intCast(capacity),
-        .prefill_step = family.backend.prefillRows(&c),
+        .prefill_step = family.backend.prefillRowsEx(&c, has_exl3),
         .structures = true,
         .thinking_budget = true,
         .reasoning = true,
@@ -438,7 +438,7 @@ fn inner(_: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
                 .drop = Host.snapDrop,
                 .charged = Host.snapCharge,
             } },
-            .{ .chunk = family.backend.prefillRows(&c), .min_prompt = 0, .warm = .on, .repeat_min = 1 },
+            .{ .chunk = family.backend.prefillRowsEx(&c, has_exl3), .min_prompt = 0, .warm = .on, .repeat_min = 1 },
             cache,
         );
         if (o.keep) |n| h.cache.?.most = @intCast(n);
@@ -485,6 +485,11 @@ fn words(_: ?*anyopaque, err: anyerror) ?[]const u8 {
         error.UnsupportedNemochonkDFlash2 => "NemoChonk: --drafter geometry does not match NemoChonk-Nano-95B",
         error.NoVisionTower => "NemoChonk: this checkpoint has no vision encoder; serve without --vision",
         error.ImageTokensExceeded => "NemoChonk vision: total image tokens exceed --vision-image-tokens",
+        error.Exl3RequiresMetal4Nax => "NemoChonk: EXL3 checkpoints on Metal require Apple10/M5+ Metal 4 tensor units",
+        error.MixedExl3FfnPair => "NemoChonk: mixed EXL3 and BF16 W1/W2 FFN or shared-expert pairs are unsupported",
+        error.MixedExl3FusedGroup => "NemoChonk: mixed EXL3 and BF16 projections in a fused attention group are unsupported",
+        error.Exl3TransformMismatch => "NemoChonk: fused EXL3 projections or routed experts disagree on shared .suh transform",
+        error.InvalidExl3ActiveInter => "NemoChonk: invalid EXL3 routed expert active_i or padded intermediate width",
         else => null,
     };
 }

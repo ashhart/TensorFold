@@ -80,6 +80,7 @@ pub const Packer = struct {
         const priv = try p.device.buffer(@max(bytes, 16), mtl.ResourceOptions.private | mtl.ResourceOptions.untracked);
         errdefer priv.deinit();
         try p.staging.append(p.gpa, staging_buf);
+        errdefer _ = p.staging.pop();
         try p.blits.append(p.gpa, .{
             .src = .{ .buf = staging_buf, .off = 0 },
             .dst = .{ .buf = priv, .off = 0 },

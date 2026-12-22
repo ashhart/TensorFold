@@ -100,47 +100,6 @@
   for (uint d = lane; d < L8; d += 32u) dst[d] = src[d];
 }
 
-// 4-SG (128 thr) fused W1 rot_out -> mask padded cols (>= active_i) -> nc_clamped_relu2 -> W2 rot_in -> FP16 act_rot.
-[[kernel, max_total_threads_per_threadgroup(128)]] void nc_xp_exl3_act_rot_in(
-    const device float* sums_w1 [[buffer(0)]],
-    const device NcExl3Expert* desc [[buffer(1)]],
-    const device uint* tids [[buffer(2)]],
-    const device uint* bucket_pairs [[buffer(3)]],
-    device half* act_rot [[buffer(4)]],
-    constant NcExl3MoeArgs& a [[buffer(5)]],
-    uint sg [[simdgroup_index_in_threadgroup]],
-    uint lane [[thread_index_in_simdgroup]],
-    uint2 tg [[threadgroup_position_in_grid]]) {
-  const uint pos = tg.y;
-  const uint base = (tg.x * 4u + sg) * 128u;
-  if (pos >= a.rows * a.topk) return;
-  const uint pair = a.bucketed ? bucket_pairs[pos] : pos;
-  const uint e = tids[pair];
-  if (e >= a.experts) return;
-  const device NcExl3Expert* d = desc + e;
-  if (base >= d->padded_i) return;
-
-  const ulong row_off = ulong(pos) * a.max_inter;
-  float v[4];
-  for (uint j = 0u; j < 4u; ++j) {
-    v[j] = sums_w1[row_off + base + lane + 32u * j];
-  }
-  nc_exl3_fwht128(v, lane);
-  for (uint j = 0u; j < 4u; ++j) {
-    const uint col = base + lane + 32u * j;
-    float act = 0.0f;
-    if (col < d->active_i) {
-      const float x = float(bfloat((v[j] * 0.08838834764831845f) * float(d->w1_svh[col])));
-      act = float(bfloat(nc_clamped_relu2(x, a.clamp_scale)));
-    }
-    v[j] = act * float(d->w2_suh[col]);
-  }
-  nc_exl3_fwht128(v, lane);
-  for (uint j = 0u; j < 4u; ++j) {
-    act_rot[row_off + base + lane + 32u * j] = half(v[j] * 0.08838834764831845f);
-  }
-}
-
 // W2 rot_out -> * w2_svh -> BF16 xp_out[pos, L].
 [[kernel, max_total_threads_per_threadgroup(32)]] void nc_xp_exl3_w2_out(
     const device float* sums_w2 [[buffer(0)]],
@@ -166,75 +125,6 @@
   for (uint j = 0u; j < 4u; ++j) {
     const uint col = base + lane + 32u * j;
     xp_out[ulong(pos) * a.latent + col] = bfloat((v[j] * 0.08838834764831845f) * float(d->w2_svh[col]));
-  }
-}
-
-// Fused W2 rot_out + * w2_svh + top-k weighted combine + expert_norm RMSNorm -> lat_norm[rows, L].
-[[kernel, max_total_threads_per_threadgroup(128)]] void nc_xp_exl3_w2_out_combine_norm(
-    const device float* sums_w2 [[buffer(0)]],
-    const device NcExl3Expert* desc [[buffer(1)]],
-    const device uint* tids [[buffer(2)]],
-    const device uint* where [[buffer(3)]],
-    const device float* tw [[buffer(4)]],
-    const device bfloat* norm_w [[buffer(5)]],
-    device bfloat* lat_norm [[buffer(6)]],
-    constant NcExl3MoeArgs& a [[buffer(7)]],
-    uint row [[threadgroup_position_in_grid]],
-    uint sg [[simdgroup_index_in_threadgroup]],
-    uint lane [[thread_index_in_simdgroup]]) {
-  if (row >= a.rows) return;
-  threadgroup float part[4];
-  const uint n_blocks = a.latent >> 7;
-  uint e_k[16];
-  uint p_k[16];
-  float w_k[16];
-  for (uint k = 0u; k < a.topk; ++k) {
-    const uint pair = row * a.topk + k;
-    e_k[k] = tids[pair];
-    p_k[k] = a.bucketed ? where[pair] : pair;
-    w_k[k] = tw[pair];
-  }
-  float v_reg[4][4];
-  float ss = 0.0f;
-  uint bi = 0u;
-  for (uint blk = sg; blk < n_blocks; blk += 4u, ++bi) {
-    const uint base = blk * 128u;
-    float acc[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
-    for (uint k = 0u; k < a.topk; ++k) {
-      const uint e = e_k[k];
-      const uint pos = p_k[k];
-      if (e >= a.experts || pos == 0xFFFFFFFFu) continue;
-      const device NcExl3Expert* d = desc + e;
-      const ulong s_off = ulong(pos) * a.latent + base;
-      float v[4];
-      for (uint j = 0u; j < 4u; ++j) v[j] = sums_w2[s_off + lane + 32u * j];
-      nc_exl3_fwht128(v, lane);
-      const float wk = w_k[k];
-      for (uint j = 0u; j < 4u; ++j) {
-        const uint col = base + lane + 32u * j;
-        const float bf = float(bfloat((v[j] * 0.08838834764831845f) * float(d->w2_svh[col])));
-        acc[j] = fma(wk, bf, acc[j]);
-      }
-    }
-    for (uint j = 0u; j < 4u; ++j) {
-      const float vf = float(bfloat(acc[j]));
-      v_reg[bi][j] = vf;
-      ss += vf * vf;
-    }
-  }
-  ss = simd_sum(ss);
-  if (lane == 0u) part[sg] = ss;
-  threadgroup_barrier(mem_flags::mem_threadgroup);
-  const float tot = (part[0] + part[1]) + (part[2] + part[3]);
-  const float rstd = rsqrt(tot / float(a.latent) + 1e-5f);
-  bi = 0u;
-  const ulong out_row = ulong(row) * a.latent;
-  for (uint blk = sg; blk < n_blocks; blk += 4u, ++bi) {
-    const uint base = blk * 128u;
-    for (uint j = 0u; j < 4u; ++j) {
-      const uint col = base + lane + 32u * j;
-      lat_norm[out_row + col] = bfloat(v_reg[bi][j] * rstd * float(norm_w[col]));
-    }
   }
 }
 

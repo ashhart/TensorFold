@@ -7,6 +7,11 @@
 
 using namespace metal;
 
+inline float nc_exl3_clamped_relu2(float x, float clamp_scale) {
+  if (isnan(x)) return x;
+  return nc_clamped_relu2(x, clamp_scale);
+}
+
 struct NcExl3RotInArgs {
   uint rows, k, x_stride, pad;
 };

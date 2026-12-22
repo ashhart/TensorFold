@@ -565,10 +565,8 @@ pub fn main(init: std.process.Init) !u8 {
     defer mlx_tf_tfq5_moe.destroy();
     const mg_exl3 = try @import("metal_muse_glimmer_exl3.zig").Suite.create(a, device, queue, &kernels, o.only);
     defer mg_exl3.destroy();
-    const nc_wide = try @import("metal_nemochonk_wide.zig").Suite.create(a, device, queue, &kernels, o.only);
-    defer nc_wide.destroy();
-    const nc_gdp = try @import("metal_nemochonk_gdp.zig").Suite.create(a, device, queue, &kernels, o.only);
-    defer nc_gdp.destroy();
+    var nc_suites = try @import("metal_nemochonk_suites.zig").Suites.create(a, device, queue, &kernels, o.only);
+    defer nc_suites.destroy();
     try @import("metal_selection.zig").validate(o.only, kernels.items);
     var t: g.Tally = .{};
     const t0 = std.Io.Clock.awake.now(init.io);
@@ -587,7 +585,7 @@ pub fn main(init: std.process.Init) !u8 {
         try inkling2_suites.slidingZeroUlp(o.seed, o.only);
         try @import("metal_tfq5_moe_checks.zig").gates(mlx_tf_tfq5_moe, o.seed);
         try @import("metal_gemma4_fuse_rows.zig").gates(a, device, queue, o.only, o.seed, &t);
-        t.failed += try nc_wide.checkLayouts(o.seed);
+        t.failed += try nc_suites.checkPost(o.seed);
     }
     const t1 = std.Io.Clock.awake.now(init.io);
     var lim: usize = 0;

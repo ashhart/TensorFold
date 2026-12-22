@@ -21,6 +21,29 @@ pub fn launchOf(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch,
         const body = try @import("nemochonk_gdp_sources").standalone(a);
         return .{ .decl = d, .function = fun, .here = body, .pre_m5 = body };
     }
+    if (std.mem.startsWith(u8, d.name, "nemochonk exl3 ")) {
+        if (!assemble) return @as(Launch, undefined);
+        const ex = @import("nemochonk_exl3_sources");
+        const is_nax = std.mem.startsWith(u8, d.name, "nemochonk exl3 nax ");
+        const unit: ex.Unit = if (std.mem.indexOf(u8, d.name, " dense_prefill ") != null)
+            .dense_prefill
+        else if (std.mem.indexOf(u8, d.name, " moe_prefill ") != null)
+            .moe_prefill
+        else if (std.mem.indexOf(u8, d.name, " moe_dec ") != null)
+            .moe_dec
+        else if (std.mem.indexOf(u8, d.name, " moe_plan ") != null)
+            .moe_plan
+        else
+            .dense;
+        const body = try ex.standalone(a, unit, sources.nax);
+        return .{
+            .decl = d,
+            .function = fun,
+            .here = body,
+            .pre_m5 = if (is_nax) "" else body,
+            .language = if (is_nax) .{ 4, 0 } else null,
+        };
+    }
     if (std.mem.startsWith(u8, d.name, "metal inkling2 vision ")) {
         if (!assemble) return @as(Launch, undefined);
         const raw = @import("inkling2_metal").vision;

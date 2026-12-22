@@ -231,7 +231,7 @@ pub fn main(init: std.process.Init) !void {
         .log_rows = 16,
     }, model.mtp != null);
     defer state.deinit();
-    var sc = try nc.round.Scratch.init(device, &cfg, rows_max, max_ctx);
+    var sc = try nc.round.Scratch.initEx(device, &cfg, rows_max, max_ctx, model.has_exl3);
     defer sc.deinit();
 
     var all_bufs: std.ArrayList(mtl.Buffer) = .empty;
