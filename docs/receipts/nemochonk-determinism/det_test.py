@@ -11,6 +11,11 @@ import sys
 import urllib.request
 from collections import Counter
 
+if __name__ != "__main__":  # a command-line client, not a test module: pytest collects it by its name
+    import pytest
+
+    pytest.skip("command-line client, run it with BASE_URL TAG MODE", allow_module_level=True)
+
 BASE, TAG, MODE = sys.argv[1], sys.argv[2], sys.argv[3]
 HERE = os.path.dirname(os.path.abspath(__file__))
 IDS = json.load(open(os.path.join(HERE, "corpus_ids.json")))
