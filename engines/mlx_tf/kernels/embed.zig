@@ -11,7 +11,7 @@ pub const mlp_ops = @embedFile("mlp_ops.metal");
 pub const sample = @embedFile("sample.metal");
 pub const dflash = @embedFile("dflash.metal");
 pub const mamba2 = @embedFile("mamba2.metal");
-pub const moe = @embedFile("moe.metal") ++ @embedFile("moe_batched_swiglu.metal") ++ @embedFile("moe_swiglu_fast.metal");
+pub const moe = @embedFile("router_score.metal") ++ @embedFile("moe.metal") ++ @embedFile("moe_batched_swiglu.metal") ++ @embedFile("moe_swiglu_fast.metal");
 pub const affine_any = @embedFile("affine_any.metal") ++ @embedFile("affine_fast.metal");
 pub const turbo_gemv = @embedFile("affine_any.metal") ++ @embedFile("turbo_gemv.metal");
 pub const nax_affine = @embedFile("nax_affine.metal");
@@ -25,7 +25,7 @@ pub const ergo_max_router_topk = 16;
 pub const ergo = std.fmt.comptimePrint("#define ERGO_MAX_ROUTER_EXPERTS {d}\n#define ERGO_MAX_ROUTER_TOPK {d}\n", .{
     ergo_max_router_experts,
     ergo_max_router_topk,
-}) ++ @embedFile("ergo.metal") ++ @embedFile("ergo_moe.metal");
+}) ++ @embedFile("router_score.metal") ++ @embedFile("ergo.metal") ++ @embedFile("ergo_moe.metal");
 pub const ergo_dspark = @embedFile("ergo_dspark.metal");
 pub const vision = @embedFile("vision.metal");
 pub const lbf11 = @embedFile("lbf11.metal");

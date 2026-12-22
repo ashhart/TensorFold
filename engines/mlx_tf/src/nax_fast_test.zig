@@ -325,6 +325,83 @@ test "affine fast u6/u8 GEMV bit-exact and NAX u8/u6/BF16 GEMM match reference" 
     } else |_| {}
 }
 
+test "a NaN router row picks experts in range and keeps its weights NaN" {
+    var ctx = try mtl.Context.init(32);
+    defer ctx.deinit();
+    ctx.api = if (ctx.has_metal4) .metal4_device else .metal3_serial;
+
+    const n_exp: u32 = 64;
+    const top_k: u32 = 4;
+    const logits = try ctx.allocBuffer(n_exp * 4);
+    defer ctx.freeBuffer(logits);
+    const bias = try ctx.allocBuffer(n_exp * 4);
+    defer ctx.freeBuffer(bias);
+    @memset(bias.slice(f32, n_exp), 0.0);
+    const ids = try ctx.allocBuffer(top_k * 4);
+    defer ctx.freeBuffer(ids);
+    const weights = try ctx.allocBuffer(top_k * 4);
+    defer ctx.freeBuffer(weights);
+    // Ergo makes its logits itself: a one-hot row makes logit e the gate's first weight.
+    const hidden: u32 = 256;
+    const x = try ctx.allocBuffer(hidden * 2);
+    defer ctx.freeBuffer(x);
+    @memset(x.slice(u16, hidden), 0);
+    x.slice(u16, hidden)[0] = 0x3F80;
+    const gate = try ctx.allocBuffer(n_exp * hidden * 2);
+    defer ctx.freeBuffer(gate);
+    @memset(gate.slice(u16, n_exp * hidden), 0);
+    ctx.commitResidency();
+
+    const l_moe = try ctx.compileSource(shaders.moe, .fast);
+    defer l_moe.deinit();
+    const l_ergo = try ctx.compileSource(shaders.ergo, .precise);
+    defer l_ergo.deinit();
+    // The one-simdgroup router goes first: it alone has no threadgroup write through its pick.
+    const Router = struct { lib: mtl.Library, name: []const u8, threads: usize, ergo: bool = false };
+    for ([_]Router{
+        .{ .lib = l_moe, .name = "moe_topk_select_sg", .threads = 32 },
+        .{ .lib = l_moe, .name = "moe_topk_select", .threads = 128 },
+        .{ .lib = l_ergo, .name = "ergo_sigmoid_topk_router", .threads = 256, .ergo = true },
+    }) |router| {
+        const pipe = try ctx.makePipeline(router.lib, router.name);
+        defer pipe.deinit();
+        for ([_]u32{ 0, 1 }) |use_sm| for ([_]u32{ 1, n_exp }) |nans| {
+            for (logits.slice(f32, n_exp), 0..) |*v, e| {
+                v.* = if (e < nans) std.math.nan(f32) else @sin(@as(f32, @floatFromInt(e)) * 1.73) * 3.0;
+                gate.slice(u16, n_exp * hidden)[e * hidden] = @intCast(@as(u32, @bitCast(v.*)) >> 16);
+            }
+            var cb = ctx.beginCommandBuffer();
+            var enc = cb.beginCompute();
+            enc.setPipeline(pipe);
+            if (router.ergo) {
+                enc.setBuffer(x, 0, 0);
+                enc.setBuffer(gate, 0, 1);
+                enc.setBuffer(bias, 0, 2);
+                enc.setBuffer(ids, 0, 3);
+                enc.setBuffer(weights, 0, 4);
+                enc.setValue(params.ErgoRouterParams{ .rows = 1, .hidden = hidden, .n_experts = n_exp, .top_k = top_k, .has_bias = 1, .routed_scaling_factor = 1.0 }, 5);
+            } else {
+                enc.setBuffer(logits, 0, 0);
+                enc.setBuffer(bias, 0, 1);
+                enc.setBuffer(ids, 0, 2);
+                enc.setBuffer(weights, 0, 3);
+                enc.setValue(params.TopkParams{ .rows = 1, .n_experts = n_exp, .top_k = top_k, .norm_topk_prob = 1, .routed_scaling_factor = 1.0, .use_softmax = use_sm, .has_e_bias = 1, .n_group = 1, .topk_group = 1 }, 4);
+            }
+            enc.dispatchGroups(.{ .width = 1, .height = 1, .depth = 1 }, .{ .width = router.threads, .height = 1, .depth = 1 });
+            enc.end();
+            cb.commit();
+            try ctx.waitIdle();
+            // A softmax spreads one NaN over its row; a sigmoid row passes over it.
+            const row_is_nan = nans == n_exp or (use_sm == 1 and !router.ergo);
+            for (ids.slice(u32, top_k), weights.slice(f32, top_k)) |id, w| {
+                try std.testing.expect(id < n_exp);
+                try std.testing.expectEqual(row_is_nan, std.math.isNan(w));
+                if (!row_is_nan) try std.testing.expect(id >= nans);
+            }
+        };
+    }
+}
+
 test "moe_topk_select_sg matches moe_topk_select bit-exactly" {
     var ctx = try mtl.Context.init(32);
     defer ctx.deinit();
@@ -351,6 +428,7 @@ test "moe_topk_select_sg matches moe_topk_select bit-exactly" {
     defer ctx.freeBuffer(i_got);
     const w_got = try ctx.allocBuffer(top_k * 4);
     defer ctx.freeBuffer(w_got);
+    ctx.commitResidency();
 
     for (logits.slice(f32, n_exp), 0..) |*v, idx| {
         v.* = @sin(@as(f32, @floatFromInt(idx)) * 1.73 + 0.3) * 3.0;
@@ -392,6 +470,7 @@ test "moe_topk_select_sg matches moe_topk_select bit-exactly" {
         cb.commit();
         try ctx.waitIdle();
 
+        try std.testing.expect(i_ref.slice(u32, top_k)[0] != i_ref.slice(u32, top_k)[1]); // the kernels ran
         try std.testing.expectEqualSlices(u32, i_ref.slice(u32, top_k), i_got.slice(u32, top_k));
         for (w_ref.slice(f32, top_k), w_got.slice(f32, top_k)) |a, b| {
             try std.testing.expect(@abs(a - b) < 1e-6);

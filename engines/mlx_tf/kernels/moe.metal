@@ -100,13 +100,13 @@ kernel void moe_topk_select(const device float* logits [[buffer(0)]],
     for (uint e = tid; e < p.n_experts; e += 128) {
       const float pr = orig_s[e] * inv_sum;
       orig_s[e] = pr;
-      score_s[e] = (p.has_e_bias != 0) ? (pr + e_bias[e]) : pr;
+      score_s[e] = router_score((p.has_e_bias != 0) ? (pr + e_bias[e]) : pr);
     }
   } else {
     for (uint e = tid; e < p.n_experts; e += 128) {
       const float sig = 1.0f / (1.0f + exp(-lrow[e]));
       orig_s[e] = sig;
-      score_s[e] = (p.has_e_bias != 0) ? (sig + e_bias[e]) : sig;
+      score_s[e] = router_score((p.has_e_bias != 0) ? (sig + e_bias[e]) : sig);
     }
   }
   threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -182,6 +182,7 @@ kernel void moe_topk_select(const device float* logits [[buffer(0)]],
           fi = sg_i[s];
         }
       }
+      fi = min(fi, p.n_experts - 1u);
       sel_idx[k] = fi;
       sel_w[k] = orig_s[fi];
       score_s[fi] = -INFINITY;
