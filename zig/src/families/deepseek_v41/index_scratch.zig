@@ -40,4 +40,14 @@ pub fn plan(p: *buffers.Plan, rows: u32, o: block.Options, cfg: *const Config, c
     for (sizes) |entry| if (p.sizes.getPtr(entry[0])) |size| {
         size.* = @max(size.*, @as(u64, @intCast(entry[1])));
     };
+    // A sharded stream select runs only at multiples of 16 x world: at three ranks no sampled size is one.
+    const share = @divFloor(@as(i64, rows), 16 * @max(1, @as(i64, o.world))) * 16;
+    if (o.index_tp_shard and o.world > 1 and !o.pf_tbo and share > 0 and p.sizes.contains("L." ++ tag ++ "ix.stream")) {
+        const g = try p.sizes.getOrPut(p.a, "L." ++ tag ++ "ix.sel_part");
+        if (!g.found_existing) {
+            g.key_ptr.* = try p.a.dupe(u8, "L." ++ tag ++ "ix.sel_part");
+            g.value_ptr.* = 0;
+        }
+        g.value_ptr.* = @max(g.value_ptr.*, @as(u64, @intCast(share * topk * 4)));
+    }
 }
