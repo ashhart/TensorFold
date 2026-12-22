@@ -65,7 +65,7 @@ pub const CudaBackend = struct {
 
         var state = try State.init(a, d, c, .{ .slots = streams, .log_rows = window, .max_ctx = capacity }, mtp_on);
         errdefer state.deinit();
-        var scratch = try round.Scratch.init(d, &c, gpu_rows, capacity);
+        var scratch = try round.Scratch.initEx(d, &c, gpu_rows, capacity, model.has_exl3);
         errdefer scratch.deinit();
         const slots = try a.alloc(Slot, streams);
         errdefer a.free(slots);
