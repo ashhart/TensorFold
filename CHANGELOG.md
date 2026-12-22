@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- nemotron(cuda): serve ModelOpt NVFP4 checkpoints whose shared experts are BF16 (#11321). Thanks to @Bizuayeu.
+
 - Scheduler: add deterministic 11-hit + 1-cold-fallback interleaved decode regression test (`Fixes #11060`, thanks jschmied).
 
 - Add native Metal Q4_K GGUF weight admission, packed dequantization kernel, and parity harness for Muse Glimmer 1.5 (#10987).
