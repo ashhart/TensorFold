@@ -65,7 +65,10 @@ const Record = struct {
         return r.inner(raw, absorbs, holds);
     }
 };
-fn startup(streams: usize) !void {
+const Prices = @import("dflash2_prices.zig").Prices(L);
+const example = "35,39,44,48,54,59,61,65,10.5";
+
+fn startup(streams: usize, input: ?[]const u8) !void {
     var f = try lt.Fx.open(streams);
     defer f.deinit();
     var unused: lt.Taps = .{ .adapter = undefined };
@@ -83,14 +86,18 @@ fn startup(streams: usize) !void {
     var platform: lt.Platform = .{ .b = f.b };
     const served = try lt.Serve.open(a, &platform, f.e, &adapter, &graph, 7, 0.01);
     defer served.deinit();
-    @import("native_host.zig").configureDflash(&served.drafter, adapter.facts(), false);
+    var target = adapter.facts();
+    @import("native_host.zig").configureDflash(&served.drafter, target, false);
+    var problem: @import("config.zig").Problem = .{};
+    const prices = if (input) |raw| try Prices.init(raw, target.exact_width, false, &problem) else null;
+    if (prices) |*table| table.install(&target, &served.drafter);
     var drafter = served.drafter.drafter();
     var vtable = drafter.vtable.*;
     vtable.draft_round = Record.round;
     drafter.vtable = &vtable;
     var wrapped = try L.drafted.Drafted.init(a, adapter.backend(), drafter);
     defer wrapped.deinit();
-    const facts = wrapped.facts(adapter.facts());
+    const facts = wrapped.facts(target);
     try t.expectEqual(streams > 1, facts.streams_exact);
     try t.expect(!facts.shared_heads);
     var config = try L.Config.init(a, facts, 8, 7);
@@ -101,6 +108,19 @@ fn startup(streams: usize) !void {
     var clock: L.backend.WallClock = .{ .io = t.io };
     var core = L.Engine.init(a, &config, wrapped.backend(), clock.clock());
     defer core.deinit();
+    try config.checkSharedPrices();
+    try t.expect(config.shared_costs.empty() and config.lone_copies and config.max_copy == 7);
+    if (input != null and streams == 1) {
+        try t.expect(facts.window_costs_lone and facts.fixed_draft_block);
+        for ([_]f64{ 35, 39, 44, 48, 54, 59, 61, 65 }, 1..) |ms, w| {
+            const depth: i64 = @intCast(w - 1);
+            try t.expectEqual(ms, config.family_costs.get(depth + 1).?);
+            try t.expectEqual(ms + @as(f64, if (depth == 0) 0 else 10.5), (try core.rule.roundCost(depth, null)).?);
+        }
+    } else {
+        try t.expect(config.family_costs.empty());
+        try t.expectEqual(0.01, config.mtp_step_ms);
+    }
     core.log = &log;
     var record = Record{ .core = &core, .inner = served.drafter.drafter().vtable.draft_round.? };
     Record.active = &record;
@@ -146,6 +166,55 @@ fn startup(streams: usize) !void {
     if (streams == 4) try t.expect(shared_budgets > 0);
 }
 test "Qwen4 DFlash2 startup: actual lane host boots at one and four slots; lone drafts and safe shared replies" {
-    try startup(1);
-    try startup(4);
+    try startup(1, null);
+    try startup(4, null);
+}
+
+test "Qwen4 DFlash2 startup: lone measured prices charge a full block once, multi-slot stays unpriced" {
+    try startup(1, example);
+    try startup(4, example);
+}
+
+test "Qwen4 DFlash2 startup: refuse narrow verification and preserve existing prices" {
+    var p: @import("config.zig").Problem = .{};
+    try t.expectError(error.UnsupportedQwen4, Prices.init(example, 4, false, &p));
+    try t.expect(std.mem.startsWith(u8, p.name(), "TF_QWEN4_DFLASH_PRICES_MS"));
+    const prices = try Prices.init(example, 16, false, &p);
+    var d = struct { lone_only: bool = true, depth: u32 = 7, entries: []const u8 = "a", step_ms: f64 = 2 }{};
+    var m: L.Model = .{ .exact_width = 16 };
+    m.window_costs = &.{.{ .width = 1, .ms = 77 }};
+    prices.install(&m, &d);
+    try t.expect(m.window_costs.len == 1 and d.step_ms == 2);
+}
+
+test "Qwen4 DFlash2 startup: same first acceptance, different suffix yield, copy still competes" {
+    var p: @import("config.zig").Problem = .{};
+    const prices = try Prices.init(example, 16, false, &p);
+    var d = struct { lone_only: bool = true, depth: u32 = 7, entries: []const u8 = "a", step_ms: f64 = 2 }{};
+    var m: L.Model = .{ .exact_width = 16, .mtp = true, .drafts = 7, .speculate = true, .speculate_early = false, .fixed_draft_block = true, .shared_heads = false };
+    prices.install(&m, &d);
+    m.mtp_step_ms = d.step_ms;
+    var config = try L.Config.init(a, m, 16, 15);
+    defer config.deinit(a);
+    var target: L.fake.Fake = .{ .gpa = a };
+    defer target.deinit();
+    var clock: L.fake.FixedClock = .{};
+    var core = L.Engine.init(a, &config, target.backend(), clock.clock());
+    defer core.deinit();
+    var lookup = try L.SuffixLookup.init(a, .{ .min_match = 4 });
+    defer lookup.deinit();
+    var s = try L.Stream.init(a, .{ .id = "test", .prompt = &.{ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 1, 2, 3, 4, 5, 6, 7, 8 }, .max_new = 16, .proposer = lookup.proposer() });
+    defer s.deinit(a);
+    var who = L.windows.who(&s);
+    const rates = try core.rule.rates(who);
+    @memset(rates, 0.0);
+    rates[0] = 0.85;
+    try t.expectEqual(1, try core.rule.depth(who));
+    @memset(rates[1..], 1.0);
+    try t.expectEqual(7, try core.rule.depth(who));
+    who.draft_room = 3;
+    try t.expectEqual(2, try core.rule.depth(who));
+    try t.expectEqual(15, config.max_copy);
+    try t.expect((try L.windows.copyProposal(&core, &s)).tokens.len > 0);
+    try t.expect(try core.rule.headDepth(&who, null, L.windows.probe(&core)) <= 1);
 }
