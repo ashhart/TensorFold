@@ -501,3 +501,53 @@ test "wave_prefill: demand-driven alternating A/B banks, explicit fences, hazard
     try testing.expect(sched.isIdle());
     try testing.expectEqual(@as(u64, 1), sched.stats.aborted_waves);
 }
+
+test "aligned_row: EXL3 format tag, ragged packRowPadded, and zero-tail tensorSliceLen checks" {
+    const spans = [_]mod.TensorSpec{
+        .{ .byte_len = 1024, .align_bytes = 64 },
+        .{ .byte_len = 1024, .align_bytes = 64 },
+        .{ .byte_len = 768, .align_bytes = 64 },
+    };
+    const layout = try RowLayout.init(.{
+        .num_layers = 2,
+        .experts_per_layer = 4,
+        .format = .exl3,
+        .base_offset = mod.page_align,
+        .tensors = &spans,
+    });
+    try testing.expectEqual(mod.WeightFormat.exl3, layout.format);
+    try testing.expectEqual(@as(u64, 4096), layout.stride_bytes);
+
+    var row_uniform: [4096]u8 = @splat(0xEE);
+    var row_padded: [4096]u8 = @splat(0xFF);
+    var full0: [1024]u8 = undefined;
+    var full1: [1024]u8 = undefined;
+    var full2: [768]u8 = undefined;
+    for (&full0, 0..) |*b, i| b.* = @truncate(i * 3 + 1);
+    for (&full1, 0..) |*b, i| b.* = @truncate(i * 5 + 2);
+    for (&full2, 0..) |*b, i| b.* = @truncate(i * 7 + 3);
+
+    // Full-length slices match packRow bit-for-bit.
+    const d_exact = try layout.packRow(&row_uniform, &.{ &full0, &full1, &full2 });
+    const d_pad_full = try layout.packRowPadded(&row_padded, &.{ &full0, &full1, &full2 });
+    try testing.expectEqualSlices(u8, &d_exact, &d_pad_full);
+    try testing.expectEqualSlices(u8, &row_uniform, &row_padded);
+
+    // Ragged shorter slices zero-pad the span tail and verify cleanly.
+    const d_ragged = try layout.packRowPadded(&row_padded, &.{ full0[0..512], full1[0..768], full2[0..384] });
+    try layout.verifyRow(&row_padded, d_ragged);
+    try testing.expectEqualSlices(u8, full0[0..512], try layout.tensorSliceLen(&row_padded, 0, 512));
+    try testing.expectEqualSlices(u8, full1[0..768], try layout.tensorSliceLen(&row_padded, 1, 768));
+    try testing.expectEqualSlices(u8, full2[0..384], try layout.tensorSliceLen(&row_padded, 2, 384));
+
+    // Zero length and over-length slices are refused.
+    try testing.expectError(error.ZeroTensorLength, layout.packRowPadded(&row_padded, &.{ &.{}, &full1, &full2 }));
+    var too_big: [1025]u8 = @splat(1);
+    try testing.expectError(error.TensorLengthMismatch, layout.packRowPadded(&row_padded, &.{ &too_big, &full1, &full2 }));
+    try testing.expectError(error.ZeroTensorLength, layout.tensorSliceLen(&row_padded, 0, 0));
+    try testing.expectError(error.TensorLengthMismatch, layout.tensorSliceLen(&row_padded, 0, 1025));
+
+    // Non-zero byte inside the ragged tail of span 0 is refused.
+    row_padded[512] = 0x01;
+    try testing.expectError(error.NonZeroPadding, layout.tensorSliceLen(&row_padded, 0, 512));
+}
