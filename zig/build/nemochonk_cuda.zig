@@ -380,7 +380,7 @@ pub fn steps(
 fn longGraphSteps(b: *std.Build, all: *std.Build.Step) void {
     const step = b.step("test-nemochonk-long-graphs-host", "NemoChonk long-context CUDA graphs replay the eager launches (no GPU)");
     for ([_]std.builtin.OptimizeMode{ .Debug, .ReleaseSafe }) |mode| {
-        const stack = standaloneCoreStack(b, b.graph.host, mode);
+        const stack = standaloneCoreStack(b, b.graph.host, mode, null, "121");
         const m = b.createModule(.{
             .root_source_file = b.path("zig/src/families/nemochonk/cuda_long_graphs_test.zig"),
             .target = b.graph.host,

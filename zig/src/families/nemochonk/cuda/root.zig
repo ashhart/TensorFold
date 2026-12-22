@@ -35,6 +35,7 @@ test {
     _ = tp_identity;
     _ = tp_startup;
     _ = backend_tp;
+    _ = @import("backend_tp_test.zig");
     _ = taps;
     _ = dflash2_config;
     _ = dflash2_kernels;
