@@ -165,6 +165,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/moe_hetero_host.zig").steps(b, test_step, selected_optimize orelse .Debug);
     @import("zig/build/ue8m0_codec_host.zig").steps(b, test_step, if (b.user_input_options.contains("optimize")) optimize else .Debug);
     @import("zig/build/host_tests.zig").sharedReads(b);
+    @import("zig/build/myelin_hive_metrics_host.zig").steps(b, selected_optimize orelse .debug);
     const uocr_prompt = b.createModule(.{
         .root_source_file = b.path("zig/src/families/uocr/prompt_plan.zig"),
         .target = target,
