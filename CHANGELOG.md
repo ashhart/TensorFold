@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Add pure-Zig native GGUF CPU serving with fail-closed RoPE/metadata admission, native GGUF tokenizer provenance, and explicit GPU refusal (#10996).
+
 - Release checks: fail closed on malformed, aliased, or non-regular Mach-O sections and commands in `release_paths.zig`.
 
 - Tests: synchronize reader startup and final snapshot validation in `oecp_test.zig` to eliminate CI scheduler-contention flakes.
