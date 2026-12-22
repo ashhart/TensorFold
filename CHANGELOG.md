@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- cuda: one definition of DeepSeek V4.1's mHC parts for the decode boundary and prefill site (#6939 step 4) (#11181). Thanks to @jschmied.
+
 - core: adopt shared config_fields parsing helpers across 10 model family config parsers (#11166). Thanks to @lxman.
 
 - tools: reject multiple runs in one cache pool receipt (#11180). Thanks to @joshuaswarren.
