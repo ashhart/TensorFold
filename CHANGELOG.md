@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- DeepSeek-V4.1 Metal: keep NAX CSA2 Split-K and 1-row FP8 decode bit-exact across decode row counts and align multi-token TFQ6 FP16 FMA order with m1, fixing drafted-vs-plain greedy divergence on Apple Silicon (#11198). Thanks to spavlenko and LeoGarcia109.
+
 - Tests: loop fake worker awake-time sleep in prompt_only_wait to eliminate Windows coarse-timer flake (#11195)
 
 - ernie5_5(cuda): finish each rank's HCA prompt row-half locally before BF16 all-gather (+7.1% long-prompt prefill with bit-identical tokens) (#11135)
