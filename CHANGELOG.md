@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- DeepSeek-V4.1 (CUDA and Metal): add opt-in `TF_DS_NON_BOS_GUARD` non-BOS routing guard for DeepSeek-V4.1-Flash-1214 short-prompt stability, default off (#11122, fixes #10967).
+
 - Repo hygiene: mark `*.bin` fixtures and lookup tables as binary in `.gitattributes` (#11381).
 
 - Repo cleanup: archive historical `docs/receipts/` from `HEAD` (kept in git history), relocate active test fixtures to `tools/tests/fixtures/evidence/`, and remove unused `web/models-preview/`, `app/experiments/`, stale `lines/`, stale `packaging/docker/Dockerfile.cuda`, and dead scripts (#11375).
