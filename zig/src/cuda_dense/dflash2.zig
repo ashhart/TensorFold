@@ -190,3 +190,17 @@ test "lanes admission counts a slot's draft caches: keys and values, 5 layers, 8
     try std.testing.expectEqual(@as(usize, 4096), try plain.streamBytes(4096));
     try std.testing.expectEqual(@as(usize, 4096) + slot, try wrapped.streamBytes(4096));
 }
+
+test "a dense recipe with a --drafter starts: only a lone stream drafts, since no shared round is timed" {
+    const a = std.testing.allocator;
+    const D = backend.Dense(@import("tiny_test.zig").Tiny);
+    var target: D = undefined;
+    const m = try lanes.shared_head_cost_check.attached(target.facts(), .{ .fixed_block = true, .depth = 7, .step_ms = step_ms, .plain_guard = false });
+    var cfg = try lanes.Config.init(a, m, m.exact_width, m.exact_width - 1); // the host's, the same at every --parallel
+    defer cfg.deinit(a);
+    try std.testing.expect(cfg.family_mtp and cfg.family_streams and cfg.most_drafts == 7 and cfg.shared_costs.empty());
+    try cfg.checkSharedPrices();
+    try std.testing.expect(!cfg.shared_heads);
+    cfg.shared_heads = true; // and the start check still refuses a recipe that would draft shared rounds unpriced
+    try std.testing.expectError(error.UnpricedSharedDrafts, cfg.checkSharedPrices());
+}
