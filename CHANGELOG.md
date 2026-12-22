@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Myelin Hive: add pure-Zig PCKG v1 bundle verifier and phase-2 splice-aware static JIT safety pre-screen.
+
 - Cleanup: remove 20 unreferenced dead legacy Python and shell scripts from `tools/zig/` and `tools/lfm3/` (`-2,624` lines).
 
 - dsv41(cuda): accelerate prepared-cache weight loads with parallel pread workers and 2-layer readahead (#11149). Thanks to @micachi.
