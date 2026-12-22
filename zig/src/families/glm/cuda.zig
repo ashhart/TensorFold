@@ -151,6 +151,7 @@ test {
     _ = prompt_pieces;
     _ = lanes_fill;
     _ = engine;
+    _ = pages;
     _ = follow;
     _ = lanes;
     _ = lane_costs;

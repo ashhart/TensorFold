@@ -6,12 +6,25 @@ const core = @import("core");
 const prefixes = [_][]const u8{ "model.language_model.", "lm_head." };
 const layer = "model.language_model.layers.";
 
-/// The bytes `weightShare` divides: the files' `total`, or under TF_GLM_LAYERS (`setting`) the tensors `bytes` counts.
+/// Bytes `weightShare` divides: `total` (less MTP safetensors when `!mtp`), or `bytes` under TF_GLM_LAYERS.
 pub fn count(a: std.mem.Allocator, io: std.Io, dir: []const u8, total: u64, setting: ?[]const u8, layers: u32, mtp: bool) u64 {
-    const v = setting orelse return total;
+    const v = setting orelse return if (mtp) total else total -| (mtpBytes(a, io, dir, layers) catch 0);
     const keep = std.fmt.parseInt(u32, v, 10) catch return total; // the open refuses it by name
     if (keep == 0 or keep > layers) return total;
     return bytes(a, io, dir, keep, layers, mtp) catch total;
+}
+
+/// Stored bytes of the MTP layer tensors (index >= `layers`) in safetensors shards.
+pub fn mtpBytes(a: std.mem.Allocator, io: std.Io, dir: []const u8, layers: u32) !u64 {
+    var ck = try core.Checkpoint.openModelPrefixes(a, io, dir, &prefixes);
+    defer ck.close();
+    var total: u64 = 0;
+    for (ck.files.items) |*f| for (f.names.keys()) |name| {
+        if (layerIndex(name)) |i| if (i >= layers) {
+            total += f.get(name).?.bytes.len;
+        };
+    };
+    return total;
 }
 
 /// The stored bytes of every tensor a load of the first `keep` layers reads.
@@ -25,11 +38,15 @@ pub fn bytes(a: std.mem.Allocator, io: std.Io, dir: []const u8, keep: u32, layer
     return total;
 }
 
+fn layerIndex(name: []const u8) ?u32 {
+    if (!std.mem.startsWith(u8, name, layer)) return null;
+    const rest = name[layer.len..];
+    return std.fmt.parseInt(u32, rest[0 .. std.mem.indexOfScalar(u8, rest, '.') orelse rest.len], 10) catch null;
+}
+
 /// Layers below `keep`, the MTP layers from `layers` on when `mtp`, and every tensor outside a layer.
 fn reads(name: []const u8, keep: u32, layers: u32, mtp: bool) bool {
-    if (!std.mem.startsWith(u8, name, layer)) return true;
-    const rest = name[layer.len..];
-    const i = std.fmt.parseInt(u32, rest[0 .. std.mem.indexOfScalar(u8, rest, '.') orelse rest.len], 10) catch return true;
+    const i = layerIndex(name) orelse return true;
     return i < keep or (mtp and i >= layers);
 }
 
@@ -78,6 +95,7 @@ test "GLM thin weights: TF_GLM_LAYERS counts the layers below N, MTP with drafts
     try std.testing.expectEqual(@as(u64, outside + 2 * (100 + 101 + 50 + 7)), try bytes(a, io, dir, 2, 3, true));
     try std.testing.expectEqual(@as(u64, outside + 2 * (100 + 101 + 102)), try bytes(a, io, dir, 3, 3, false));
     try std.testing.expectEqual(@as(u64, outside + 2 * 100), count(a, io, dir, 999, "1", 3, false));
+    try std.testing.expectEqual(@as(u64, 999 - 2 * (50 + 7)), count(a, io, dir, 999, null, 3, false));
     // unset, malformed, 0 or past the config's layers: the files' count, as before
     for ([_]?[]const u8{ null, "x", "0", "4" }) |s| try std.testing.expectEqual(@as(u64, 999), count(a, io, dir, 999, s, 3, true));
 }
