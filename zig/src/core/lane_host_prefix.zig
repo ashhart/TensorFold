@@ -132,6 +132,15 @@ fn room(h: *LaneHost, job: *const Job, l: *const Job) bool {
     return held < cap;
 }
 
+/// Books a newly admitted fill's shared prompt blocks on the ledger, waiter or not (lock held).
+pub fn bookFill(h: *LaneHost, job: *const Job) void {
+    const r = job.request;
+    if (!h.prefix.tree_enabled or r.background or !keyed(r)) return;
+    if (h.prefix.tree.tree == null) h.prefix.tree.model_digest = wiring.modelRevisionHash(h.info_);
+    const lt = ledger.tenantId(r.cacheSalt());
+    h.prefix.tree.openFill(h.gpa, job.id, &lt, exports.resumable(r));
+}
+
 /// A request whose states the cache keys by its tokens alone, as the host's lookup does (no pictures).
 fn keyed(r: *const api.Request) bool {
     return r.scope == 0 and !r.promptOnly() and r.prompt_logprobs == null and !r.untaught and r.images.len == 0 and r.audios.len == 0 and r.cacheKey().len > 0;
