@@ -6,6 +6,7 @@ Zig: 0.17.0
 Checkpoint: mistralai/NemoChonk-Nano-95B-A7B-Preview @ 734979ee6f2e51b194a223139ce58b00f7a6dde2
 Server flags: serve --parallel 8 --context 32768 --no-update-check --prompt-cache-gib 0
 Requests: raw /v1/completions on token ids, temperature 0, draft false (determinism); drafting on and off (speed)
-Builds: base = b8bdf5fa6 (merge base); fix1 = base + both GDP barriers (no DSA change); head = this branch
+Builds: base = b8bdf5fa6 (merge base); fix1 = base + both GDP barriers (no DSA change); head7 = the first seven commits of this branch (built at 52173f084); head = this branch with the coalesced top-k emission (built at 720e0ab82)
 Build command: zig build nemochonk-cuda-serve nemochonk-cuda-check -Dnemochonk-nvcc=<nvcc> (sm_121)
-Note: the served binaries were built at 52173f084; the later commit e27fb914a changes only the self-test, which ran from a check binary built at that commit.
+Note: head7 binaries were built at 52173f084; the later commit e27fb914a changes only the self-test, which ran from a check binary built at that commit.
+Profiler: Nsight Compute 2026.2.1 (kernel times).
