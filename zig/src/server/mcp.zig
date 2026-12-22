@@ -224,6 +224,32 @@ pub const Session = struct {
         for (s.calls.items) |c| if (json.equal(c.id, id)) c.cancelled.store(true, .release);
     }
 
+    /// Feeds messages from ``in`` until it ends or a stop signal arrives.
+    pub fn pump(s: *Session, in: *std.Io.Reader, arena: *std.heap.ArenaAllocator) void {
+        const io = s.ctx.io;
+        while (true) {
+            _ = arena.reset(.retain_capacity);
+            const a = arena.allocator();
+            switch (next(io, in)) {
+                .line => |line| s.handle(a, line) catch |e| std.debug.print("tensorfold mcp: a message could not be answered ({t})\n", .{e}),
+                .too_long => s.wire.send(rpc.failure(a, .{ .code = rpc.invalid_request, .message = "Invalid Request: the message is longer than 4 MiB" }) catch continue),
+                .end, .stopped => return,
+            }
+        }
+    }
+
+    /// Joins every call on its own thread, letting it answer, and frees it.
+    pub fn drain(s: *Session) void {
+        while (s.calls.items.len > 0) {
+            const c = s.calls.items[0];
+            if (c.thread) |t| t.join();
+            c.arena.deinit();
+            s.ctx.gpa.destroy(c);
+            _ = s.calls.swapRemove(0);
+        }
+        while (s.active_calls.load(.acquire) > 0) s.ctx.io.sleep(.fromMilliseconds(5), .awake) catch {};
+    }
+
     /// Joins the calls that finished and frees them.
     fn reap(s: *Session) void {
         var i: usize = 0;
@@ -317,15 +343,7 @@ pub fn run(ctx: *const Context, in: *std.Io.Reader, out: *std.Io.Writer) !u8 {
     defer s.deinit();
     var arena: std.heap.ArenaAllocator = .init(ctx.gpa);
     defer arena.deinit();
-    loop: while (true) {
-        _ = arena.reset(.retain_capacity);
-        const a = arena.allocator();
-        switch (next(ctx.io, in)) {
-            .line => |line| s.handle(a, line) catch |e| std.debug.print("tensorfold mcp: a message could not be answered ({t})\n", .{e}),
-            .too_long => wire.send(rpc.failure(a, .{ .code = rpc.invalid_request, .message = "Invalid Request: the message is longer than 4 MiB" }) catch continue),
-            .end, .stopped => break :loop,
-        }
-    }
+    s.pump(in, &arena);
     s.finish();
     if (comptime posix_only) if (stop.requested()) |sig| return stop.exitCode(sig);
     return 0;
