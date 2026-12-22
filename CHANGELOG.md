@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- ernie5_5(cuda): opt split ckv and router projections into BF16 and FP8G bulk prompt tiles and share `cp_bulk_tx` in common CUDA helpers (#11158)
+
 - ernie5_5(cuda): finish each rank's HCA prompt row-half locally before BF16 all-gather (+7.1% long-prompt prefill with bit-identical tokens) (#11135)
 
 - dsv41: clear unshared prefill debt when a decoder joins after solo prefill (#11167). Thanks to @ajbmachon.
