@@ -108,6 +108,7 @@ test {
     _ = hsaco;
     _ = hip_records;
     _ = inkling2_attn_ref;
+    _ = nemochonk_dsa_ref;
     _ = inkling2_attn_xpu;
     _ = @import("contract/hip_records_qwen3.zig");
     _ = @import("contract/hip_records_families.zig");
