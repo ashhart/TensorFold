@@ -155,6 +155,8 @@ pub const Kernels = struct {
             h.update(std.mem.asBytes(&@as(u64, b.len)));
             h.update(b);
         }
+        h.update(std.mem.asBytes(&@as(u64, cuda.kernels.roce_gather.len)));
+        h.update(cuda.kernels.roce_gather);
         return h.finalResult();
     }
 
