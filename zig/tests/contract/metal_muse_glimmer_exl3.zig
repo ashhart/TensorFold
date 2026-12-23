@@ -23,14 +23,16 @@ const Variant = struct {
     add_one: bool = true,
     n_out: u32 = 1,
     theta: f32 = 500000.0,
+    rope_mode: u32 = 0,
     odd_off: usize = 0,
     ctl: Control = .none,
 };
 
 const variants = [_]Variant{
     .{ .name = base ++ "rot_out_swiglu_rot_in", .kind = .swiglu_rot },
-    .{ .name = base ++ "qkvg_rot_out_rope_kv rope", .kind = .qkvg_rope, .theta = 500000.0 },
-    .{ .name = base ++ "qkvg_rot_out_rope_kv nope", .kind = .qkvg_rope, .theta = 0.0 },
+    .{ .name = base ++ "qkvg_rot_out_rope_kv rope", .kind = .qkvg_rope, .theta = 500000.0, .rope_mode = 0 },
+    .{ .name = base ++ "qkvg_rot_out_rope_kv rope_exp2", .kind = .qkvg_rope, .theta = 500000.0, .rope_mode = 1 },
+    .{ .name = base ++ "qkvg_rot_out_rope_kv nope", .kind = .qkvg_rope, .theta = 0.0, .rope_mode = 0 },
     .{ .name = base ++ "post_norm_rstd", .kind = .post_rstd },
     .{ .name = base ++ "norm_rot_in_blk gemma n4", .kind = .norm_rot, .add_one = true, .n_out = 4 },
     .{ .name = base ++ "norm_rot_in_blk plain n1", .kind = .norm_rot, .add_one = false, .n_out = 1 },
@@ -45,7 +47,7 @@ const variants = [_]Variant{
 };
 
 const SwigluArgs = extern struct { I: u32, rows: u32, gate_sv_signs: u32, up_sv_signs: u32, down_su_signs: u32 };
-const QkvgRopeArgs = extern struct { rows: u32, n_heads: u32, n_kv: u32, kv_stride_slot: u32, ring_mask: u32, sv_signs_mask: u32, eps: f32, qk_scale: f32, theta: f32 };
+const QkvgRopeArgs = extern struct { rows: u32, n_heads: u32, n_kv: u32, kv_stride_slot: u32, ring_mask: u32, sv_signs_mask: u32, rope_mode: u32, eps: f32, qk_scale: f32, theta: f32 };
 const PostRstdArgs = extern struct { D: u32, rows: u32, has_post: u32, has_next: u32, post_eps: f32, next_eps: f32 };
 const NormRotArgs = extern struct { D: u32, rows: u32, add_one: u32, n_out: u32, su_signs_mask: u32 };
 const NormArgs = extern struct { D: u32, rows: u32, x_stride: u32, y_stride: u32, eps: f32 };
@@ -388,6 +390,7 @@ pub const Probe = struct {
                     .kv_stride_slot = rows,
                     .ring_mask = 0,
                     .sv_signs_mask = 0,
+                    .rope_mode = p.v.rope_mode,
                     .eps = p.eps,
                     .qk_scale = p.qk_scale,
                     .theta = p.v.theta,
