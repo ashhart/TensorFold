@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- qwen4: catalog ModelOpt NVFP4 routed experts and read one exactly past the OS file cache, the host half of a bounded expert cache (#11339). Thanks to @ThinkOffApp.
+
 - GLM CUDA: allow request starts with `--learn-conversations`, carry kept-state cut digests through disk images, and support disk snapshots at any admitted position (#11355).
 
 - fix(muse_glimmer): keep 16/8 Split-KV across rows <= 128 in launchAttention (#11400). Thanks to @tjm8874.
@@ -87,7 +89,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - flashnext: opt-in NF4 PLE n-gram table compression behind TF_FLASHNEXT_PLE_NF4 (#10432). Thanks to @joshuaswarren.
 
 - gemma4(cuda): add opt-in TF_GEMMA4_V_ONLY V-only global sliding-window attention pages with fail-fast config refusals (#10253, carries #3389, thanks @jschmied)
-- qwen4: catalog ModelOpt NVFP4 routed experts and read one exactly past the OS file cache, the host half of a bounded expert cache (#11339). Thanks to @ThinkOffApp.
 
 - metal: organize 47 loose root .metal files into family subdirectories (#10911). Thanks to @lxman.
 
@@ -152,8 +153,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Security: harden cluster TCP loopback auth and per-peer accept handling, Engram manifest no-follow path checks, pull size/piece/HTTPS-downgrade/range/digest guards, keyed /health redaction, JSON digit and GIF/BMP/TIFF pixel limits, MCP teardown thread joins, router capability model rewrites, and Kimi/drafter bounds (#11193)
 
 - Myelin UI: fix served-model graph inspection payload, prevent Hive-off/missing-field crashes, expose Hive config and daemon telemetry controls, and align chip/backend labels (69/69 UI tests).
-
-- qwen4: catalog ModelOpt NVFP4 routed experts and read one exactly past the OS file cache, the host half of a bounded expert cache (#11339). Thanks to @ThinkOffApp.
 
 - Myelin Hive worker: persist and re-verify Ed25519 signed vote envelopes on read, reject forged/tampered/revoked consensus and canonical edge cases, and document the canonical protocol for native Zig clients (30/30 Node tests).
 
