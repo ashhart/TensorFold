@@ -61,7 +61,7 @@ pub fn Part(comptime B: type) type {
             state.pos = p.tokens.len;
             state.base_pos = p.tokens.len;
             state.rows = 0;
-            state.base_valid = false;
+            state.clearBase();
             state.phase = .ready;
         }
         fn piece(p: *Self, state: *State, offset: usize, n: usize, cursor: *usize, save: bool) !void {

@@ -83,6 +83,8 @@ pub const ssd_sparse_state = @import("ssd_sparse_state.zig");
 pub const hc_layout = @import("hc_layout.zig");
 pub const hc_native_contract = @import("hc_native_contract.zig");
 pub const cuda_hc = @import("cuda_hc.zig");
+pub const cuda_hc_opt = @import("cuda_hc_opt.zig");
+pub const cuda_decode_graph = @import("cuda_decode_graph.zig");
 pub const metal_control = @import("metal_control.zig");
 pub const metal_hc = @import("metal_hc.zig");
 pub const cuda_attention = @import("cuda_attention.zig");
@@ -218,6 +220,7 @@ test {
     _ = @import("source_test.zig");
     _ = @import("metal_ple_rounding_test.zig");
     _ = cuda_gpu;
+    _ = cuda_decode_graph;
     _ = @import("cuda_packed_copy.zig");
     _ = @import("rounding_bound.zig");
     _ = attention_plan;
