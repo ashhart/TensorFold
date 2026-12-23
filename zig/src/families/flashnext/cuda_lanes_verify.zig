@@ -77,6 +77,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                             .any_masked = any_masked,
                         });
                         if (!shared) {
+                            for (drafted[at..][0..n], ds[0..n]) |wi, d| d.best_ahead = @import("cuda_mtp_draw.zig").NS(S).bestFirst(wins[wi].stream.sampling, wins[wi].masks) and !wins[wi].stream.penalties.active();
                             for (seqs[0..n], ds[0..n], dls[0..n], idss[0..n]) |q, d, dl, ids| try df.verify(@TypeOf(tri), tri, self.engine, self.stream, q, d, dl, ids);
                         } else if (greedy_best != null) {
                             try df.verifyManyBest(@TypeOf(tri), tri, self.engine, self.stream, seqs[0..n], ds[0..n], dls[0..n], idss[0..n], self.logits.ptr, greedy_best);

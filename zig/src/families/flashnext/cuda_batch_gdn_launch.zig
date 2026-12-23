@@ -72,5 +72,18 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             a.add(cuts[1].state);
             try cuda.launch.launch(vs.chain_v8, .{ .pdl = self.k.pdl, .grid = .{ .x = gr[0], .y = gr[1], .z = gr[2] }, .block = .{ .x = vs_mod.threads }, .shared = vs_mod.smem_bytes }, self.stream, &a);
         }
+
+        /// High-occupancy 128-block exact prompt GDN recurrence (used when TF_FLASHNEXT_GDN_FUSED=0).
+        pub fn rowsPrompt(self: anytype, g: *const Gdn, lw: anytype, li: usize, state_out: u64, n: usize) !void {
+            const s = self.s;
+            const h = lw.heads;
+            try front(self, g, lw, s.proj, self.seq.conv[li].ptr, n, s.gq, s.gk, s.gv, s.ggb);
+            var a: cuda.Args = .{};
+            const st = self.seq.state[li].ptr;
+            for ([_]u64{ s.gq, s.gk, s.gv, s.ggb, st, if (state_out != 0) state_out else st }) |v| a.add(v);
+            a.add(cint(n));
+            a.add(s.ys);
+            try cuda.launch.launch(self.k.gdn_prompt.?, .{ .grid = .{ .x = h.nv, .y = 4 }, .block = .{ .x = 512 } }, self.stream, &a);
+        }
     };
 }

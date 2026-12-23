@@ -39,6 +39,8 @@ pub fn sampleParam(sm: ?lanes.sampling.Sampling, position: u64) SampleParam {
     return .{ .seed = s.seed, .position = position, .temp = @max(s.temperature, 1e-6), .active = 1 };
 }
 
+pub const topk_splits: usize = 32;
+
 pub fn chunks(keys: u32) !u32 {
     if (keys == 0 or keys > cfg.window_size + cfg.block_size) return error.DFlash2Shape;
     return (keys + 127) / 128;
@@ -55,7 +57,9 @@ pub const Kernels = struct {
     attend_fn: cuda.Function,
     merge_fn: cuda.Function,
     silu_fn: cuda.Function,
-    topk_fn: cuda.Function,
+    rope_init_fn: cuda.Function,
+    topk_split_fn: cuda.Function,
+    topk_merge_fn: cuda.Function,
     walk_fn: cuda.Function,
     walk_sampled_fn: cuda.Function,
     gather_taps_fn: cuda.Function,
@@ -76,7 +80,9 @@ pub const Kernels = struct {
             .attend_fn = try mod.function("tf_fn_df2_attend"),
             .merge_fn = try mod.function("tf_fn_df2_attend_merge"),
             .silu_fn = try mod.function("tf_fn_df2_silu_mul"),
-            .topk_fn = try mod.function("tf_fn_df2_topk16"),
+            .rope_init_fn = try mod.function("tf_fn_df2_rope_init"),
+            .topk_split_fn = try mod.function("tf_fn_df2_topk16_split"),
+            .topk_merge_fn = try mod.function("tf_fn_df2_topk16_merge"),
             .walk_fn = try mod.function("tf_fn_df2_walk"),
             .walk_sampled_fn = try mod.function("tf_fn_df2_walk_sampled"),
             .gather_taps_fn = try mod.function("tf_fn_df2_gather_taps"),
@@ -136,25 +142,34 @@ pub fn conv(k: *const Kernels, s: cuda.Stream, x: u64, dyn: u64, base: u64, out:
     try go(k.conv_fn, s, .{ .x = (cfg.hidden + 255) / 256, .y = @intCast(rows) }, 256, &a);
 }
 
-pub fn ctxKv(k: *const Kernels, s: cuda.Stream, kr: u64, vr: u64, kw: u64, ring_k: u64, ring_v: u64, rows: usize, pos0: u64, c: *const cfg.Config) !void {
+pub fn ropeInit(k: *const Kernels, s: cuda.Stream, theta: f32, inv_pow: u64) !void {
+    var a: cuda.Args = .{};
+    a.add(theta);
+    a.add(inv_pow);
+    try go(k.rope_init_fn, s, .{ .x = 1 }, 64, &a);
+}
+
+pub fn ctxKv(k: *const Kernels, s: cuda.Stream, kr: u64, vr: u64, kw: u64, inv_pow: u64, ring_k: u64, ring_v: u64, rows: usize, pos0: u64, c: *const cfg.Config) !void {
     if (rows == 0 or rows > 256 or pos0 > std.math.maxInt(u32) - rows) return error.DFlash2Shape;
     var a: cuda.Args = .{};
     a.add(kr);
     a.add(vr);
     a.add(kw);
+    a.add(inv_pow);
     a.add(CtxArgs{ .rows = @intCast(rows), .pos0 = @intCast(pos0), .ring = cfg.ring_size, .eps = c.eps, .theta = c.theta });
     a.add(ring_k);
     a.add(ring_v);
     try go(k.ctx_kv_fn, s, .{ .x = cfg.kv_heads, .y = @intCast(rows) }, 32, &a);
 }
 
-pub fn blockQkv(k: *const Kernels, s: cuda.Stream, qr: u64, kr: u64, vr: u64, qw: u64, kw: u64, meta: u64, q: u64, kb: u64, vb: u64, c: *const cfg.Config) !void {
+pub fn blockQkv(k: *const Kernels, s: cuda.Stream, qr: u64, kr: u64, vr: u64, qw: u64, kw: u64, inv_pow: u64, meta: u64, q: u64, kb: u64, vb: u64, c: *const cfg.Config) !void {
     var a: cuda.Args = .{};
     a.add(qr);
     a.add(kr);
     a.add(vr);
     a.add(qw);
     a.add(kw);
+    a.add(inv_pow);
     a.add(meta);
     a.add(BlockQkvArgs{ .rows = cfg.block_size, .block = cfg.block_size, .eps = c.eps, .theta = c.theta });
     a.add(q);
@@ -174,7 +189,7 @@ pub fn attend(k: *const Kernels, s: cuda.Stream, q: u64, kb: u64, vb: u64, ring_
     a.add(meta);
     a.add(a_in);
     a.add(part);
-    try go(k.attend_fn, s, .{ .x = cfg.kv_heads * 2, .y = a_in.rows, .z = a_in.chunks }, 32, &a);
+    try go(k.attend_fn, s, .{ .x = cfg.kv_heads, .y = a_in.rows, .z = a_in.chunks }, 256, &a);
     var m: cuda.Args = .{};
     m.add(part);
     m.add(a_in);
@@ -192,14 +207,24 @@ pub fn silu(k: *const Kernels, s: cuda.Stream, gate: u64, up: u64, out: u64, cou
     try go(k.silu_fn, s, .{ .x = @intCast((count + 255) / 256) }, 256, &a);
 }
 
-pub fn topk(k: *const Kernels, s: cuda.Stream, logits: u64, vals: u64, ids: u64, rows: usize) !void {
+pub fn topk(k: *const Kernels, s: cuda.Stream, logits: u64, pvals: u64, pids: u64, pnf: u64, vals: u64, ids: u64, rows: usize) !void {
     if (rows == 0 or rows > cfg.draft_rows) return error.DFlash2Shape;
+    const args: TopkArgs = .{ .rows = @intCast(rows), .vocab = cfg.vocab, .k = cfg.top_k, .stride = cfg.vocab };
     var a: cuda.Args = .{};
     a.add(logits);
-    a.add(TopkArgs{ .rows = @intCast(rows), .vocab = cfg.vocab, .k = cfg.top_k, .stride = cfg.vocab });
-    a.add(vals);
-    a.add(ids);
-    try go(k.topk_fn, s, .{ .x = @intCast(rows) }, 256, &a);
+    a.add(args);
+    a.add(pvals);
+    a.add(pids);
+    a.add(pnf);
+    try go(k.topk_split_fn, s, .{ .x = @intCast(rows), .y = topk_splits }, 256, &a);
+    var b: cuda.Args = .{};
+    b.add(pvals);
+    b.add(pids);
+    b.add(pnf);
+    b.add(args);
+    b.add(vals);
+    b.add(ids);
+    try go(k.topk_merge_fn, s, .{ .x = @intCast(rows) }, 32, &b);
 }
 
 pub fn walk(k: *const Kernels, s: cuda.Stream, vals: u64, ids: u64, hid: u64, pred_cb: u64, succ_cb: u64, seq: u64, c: *const cfg.Config) !void {
