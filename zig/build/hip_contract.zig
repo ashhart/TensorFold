@@ -26,9 +26,22 @@ fn prefillHost(b: *std.Build, all: *std.Build.Step, old: bool) void {
     all.dependOn(&run.step);
 }
 
+fn moeSelectHost(b: *std.Build, all: *std.Build.Step) void {
+    const headers = b.addWriteFiles();
+    for ([_][]const u8{ "hip/hip_bfloat16.h", "hip/hip_fp16.h" }) |name| _ = headers.add(name, "");
+    const root = b.createModule(.{ .root_source_file = b.path("zig/tests/hip/moe_select_host.zig"), .target = b.graph.host, .link_libc = true, .link_libcpp = true });
+    root.addIncludePath(headers.getDirectory());
+    root.addIncludePath(b.path("zig/kernels/hip"));
+    root.addCSourceFile(.{ .file = b.path("zig/tests/hip/moe_select_host.cpp"), .flags = &.{ "-std=c++20", "-ffp-contract=off" } });
+    const run = b.addRunArtifact(b.addTest(.{ .root_module = root }));
+    b.step("test-hip-moe-select-host", "The production HIP router selector on NaN, tied and infinite logits without a device").dependOn(&run.step);
+    all.dependOn(&run.step);
+}
+
 /// hip-kernel-contract (gates 1-5 on this GPU), hip-kernel-contract-objects and hip-kernel-contract-limits (no GPU).
 pub fn steps(b: *std.Build, o: Options) void {
     prefillHost(b, o.test_step, o.prefill_negative);
+    moeSelectHost(b, o.test_step);
     const pair_host = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/hip/contract_relu2_pair.zig"),
         .target = b.graph.host,
