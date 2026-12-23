@@ -51,7 +51,7 @@ pub const Probe = struct {
     fn wide(id: Id, i: usize) bool {
         return switch (id) {
             .gemm, .gemm_m64 => i < 4,
-            .qkvg, .qkvg_m64 => i < 4 or (i >= 5 and i <= 7) or (i >= 9 and i <= 11) or (i >= 13 and i <= 15) or (id == .qkvg and i == 17),
+            .qkvg, .qkvg_m64 => i < 4 or (i >= 5 and i <= 7) or (i >= 9 and i <= 11) or (i >= 13 and i <= 15) or i == 17,
             .reduce => i < 3,
             .qkvg_reduce => i < 2 or i == 3 or i == 5 or i == 7,
             .norm => i == 0 or i == 2 or i == 3,
@@ -62,8 +62,7 @@ pub const Probe = struct {
     fn count(id: Id) usize {
         return switch (id) {
             .gemm, .gemm_m64 => 9,
-            .qkvg => 21,
-            .qkvg_m64 => 19,
+            .qkvg, .qkvg_m64 => 21,
             .reduce => 5,
             .qkvg_reduce => 11,
             .norm => 8,
@@ -101,16 +100,15 @@ pub const Probe = struct {
         const a = packet.args;
         const id = packet.id;
         const splits: u32 = @intCast(switch (id) {
-            .gemm => a[8],
-            .qkvg => a[20],
+            .gemm, .gemm_m64 => a[8],
+            .qkvg, .qkvg_m64 => a[20],
             .reduce => a[3],
             .qkvg_reduce => a[10],
             else => 1,
         });
         const rows: u32 = @intCast(switch (id) {
             .gemm, .gemm_m64 => a[4],
-            .qkvg => a[18],
-            .qkvg_m64 => a[17],
+            .qkvg, .qkvg_m64 => a[18],
             .reduce => a[2] / hidden,
             .qkvg_reduce => a[9],
             .norm => packet.rows,

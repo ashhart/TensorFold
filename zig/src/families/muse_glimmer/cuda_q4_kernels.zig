@@ -10,6 +10,7 @@ const Dtype = cfg_mod.Dtype;
 pub const q4_mma_threads: u32 = 128;
 pub const q4_repack_threads: u32 = 256;
 pub const splitkv_max_splits: u32 = 16;
+pub const splitk_max_rows: u32 = @import("cuda_q4_projection.zig").splitk_max_rows;
 
 pub const Q4Ops = struct {
     q4_mod: cuda.Module,
