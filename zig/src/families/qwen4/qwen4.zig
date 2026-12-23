@@ -182,6 +182,7 @@ test {
     _ = @import("device_weights_test.zig");
     _ = @import("lazy_maps_test.zig");
     _ = @import("ple_rows_test.zig");
+    _ = @import("utq_ple_test.zig");
     _ = @import("ple_prefill_test.zig");
     _ = @import("ple_bound_test.zig");
     _ = @import("state_layout_test.zig");
