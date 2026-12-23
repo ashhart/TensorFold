@@ -1,6 +1,7 @@
 //! kernels inkling2 implementation.
 const std = @import("std");
 const module_owner = @import("kernels_inkling2.zig");
+const emitRouterScore = @import("router_score.zig").emitRouterScore;
 const Builder = module_owner.Builder;
 const EPS_F32 = module_owner.EPS_F32;
 const NUM_EXPERTS = module_owner.NUM_EXPERTS;
@@ -101,7 +102,7 @@ pub fn buildInk2RouterTopK(a: std.mem.Allocator) ![]u32 {
     const if_b = b.ifBegin(b.iNotEqual(bias_base, b.constU64(0)));
     b.storeVar(bias_v, b.loadF32(b.addrF32(bias_base, e)));
     b.ifEnd(if_b);
-    const my_key = b.fadd(sig, b.loadVar(bias_v, tf32));
+    const my_key = emitRouterScore(&b, b.fadd(sig, b.loadVar(bias_v, tf32)));
     b.storeWorkgroup(shared_key, e, my_key);
     b.workgroupBarrier();
     // All 128 threads compute exact rank in parallel with deterministic lower-ID tie breaking.

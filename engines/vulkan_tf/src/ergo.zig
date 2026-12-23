@@ -6,6 +6,7 @@ const cfg_mod = @import("config.zig");
 const tfq5 = @import("tfq5.zig");
 const ktfq5 = @import("kernels_tfq5.zig");
 const kergo = @import("kernels_ergo.zig");
+const routerScore = @import("router_score.zig").routerScore;
 
 const BufferRef = gpu.BufferRef;
 const Pipeline = gpu.Pipeline;
@@ -416,7 +417,7 @@ pub fn sigmoidTopkRouterRef(
         const em = @exp(-logits[e]); // inf below about -88.72, where exp(x) / (1 + exp(x)) keeps the representable tail
         const p: f32 = if (std.math.isInf(em)) @exp(logits[e]) / (1.0 + @exp(logits[e])) else 1.0 / (1.0 + em);
         probs[e] = p;
-        sel[e] = p + router_bias[e];
+        sel[e] = routerScore(p + router_bias[e]);
     }
 
     var sum_p: f32 = 0.0;
