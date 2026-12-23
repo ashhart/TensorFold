@@ -79,6 +79,7 @@ fn drafterType(comptime L: type, comptime capacity: ?usize) type {
         shared_costs: []const L.config.Cost = &.{}, // the target's round ms by rows, timed at load (Facts.shared_costs)
         hold_costs: []const L.hold_price.HoldCost = &.{}, // one block's ms (Facts.hold_costs)
         shared_most: u32 = 0, // the most streams a shared round holds blocks for (Facts.shared_most)
+        copy_first: bool = false, // a stream with a copy ahead holds no block (Facts.copy_first)
         preparation: op.Preparation = .{ .mode = .bf16_reference },
         entries: []Entry, // one a target slot: every admitted stream can draft at once
 
@@ -118,6 +119,7 @@ fn drafterType(comptime L: type, comptime capacity: ?usize) type {
                 .shared_costs = d.shared_costs,
                 .hold_costs = d.hold_costs,
                 .shared_most = d.shared_most,
+                .copy_first = d.copy_first,
             };
         }
         fn entry(d: *Self, s: *const L.Stream) !*Entry {
