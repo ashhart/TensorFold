@@ -42,7 +42,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return was;
         }
 
-        test "Flash Next pieces at 256-row pages: streams by row, no logits of its own, the run's pages exactly, nothing outside" {
+        test "Flash Next pieces at 256-row pages: streams by row, no logits of its own, never past the run's pages" {
             const was = withLate(false);
             defer Draft.late_on = was;
             const run = lanes.layout(40960, 256, head, 0);
@@ -55,15 +55,15 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             try t.expectEqual(run.fixed_bytes, l.fixed_bytes);
             try t.expectEqual(run.pageBytes(), l.pageBytes());
             Draft.late_on = true;
-            const late = try lanes.layoutPieces(40960, 256, head, 0);
+            const late = try lanes.piecedLayout(40960, 256, head, 0);
             try t.expectEqual(@as(u32, 255), late.pieces.?.n);
-            try t.expectEqual(@as(u32, 49), late.pieces.?.pages);
-            // with 48-row windows the pending-row logs pack into one page past the run's
-            try t.expectEqual(lanes.layout(40960, 256, head, 0).statePages() + 1, late.statePages());
+            try t.expectEqual(@as(u32, 49), late.pieces.?.pages); // one past the run's 48: the lanes keep the run
+            try t.expectEqual(lanes.layout(40960, 256, head, 0), try lanes.layoutPieces(40960, 256, head, 0));
             try t.expectEqual(@as(u64, 0), late.outside);
-            const plain = try lanes.layoutPieces(40960, 256, null, 0);
+            const plain = try lanes.piecedLayout(40960, 256, null, 0);
             try t.expectEqual(@as(u32, 73), plain.pieces.?.n);
-            try t.expectEqual(@as(u32, 18), plain.pieces.?.pages);
+            try t.expectEqual(@as(u32, 18), plain.pieces.?.pages); // two whole 3 MiB states a page: the run's 16 win
+            try t.expectEqual(lanes.layout(40960, 256, null, 0), try lanes.layoutPieces(40960, 256, null, 0));
             try t.expectEqual(@as(u64, 0), plain.outside);
             try t.expectError(error.PieceOverPage, lanes.layoutPieces(40960, 64, null, 0)); // a 3 MiB state past a page
         }
@@ -123,7 +123,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             var e = engine(&d);
             defer cuda.completion.drain(&d, e.stream.*, "the test driver must drain before it leaves");
             for ([_]bool{ false, true }) |pieced| {
-                const l = if (pieced) try lanes.layoutPieces(1024, 256, null, 0) else lanes.layout(1024, 256, null, 0);
+                const l = if (pieced) try lanes.piecedLayout(1024, 256, null, 0) else lanes.layout(1024, 256, null, 0);
                 const k = l.statePages();
                 const count = 2 * (k + 1) + 2;
                 const p = try lanes.Pool.init(t.allocator, &e, l, 1024, null, 1, count);
@@ -159,7 +159,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             var d = D.driver();
             var e = engine(&d);
             defer cuda.completion.drain(&d, e.stream.*, "the test driver must drain before it leaves");
-            const l = try lanes.layoutPieces(1024, 256, head, 0);
+            const l = try lanes.piecedLayout(1024, 256, head, 0);
             const p = try lanes.Pool.init(t.allocator, &e, l, 1024, head, 2, 2 * (l.statePages() + 6));
             defer p.deinit();
             var seqs: [2]@import("cuda_prompt.zig").NS(S).Seq = undefined;
@@ -203,7 +203,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 D.fail_wait = false;
                 cuda.completion.drain(&d, e.stream.*, "the test driver must drain before it leaves");
             }
-            const l = try lanes.layoutPieces(1024, 256, null, 0);
+            const l = try lanes.piecedLayout(1024, 256, null, 0);
             const p = try lanes.Pool.init(t.allocator, &e, l, 1024, null, 1, l.statePages() + 6);
             defer p.deinit();
             const load = p.pool.census();
@@ -221,6 +221,61 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             var bad = l;
             bad.pieces.?.pages += 1; // a layout from another packing is refused before any lane exists
             try t.expectError(error.FlashNextPiecesMoved, lanes.Pool.init(t.allocator, &e, bad, 1024, null, 1, 8));
+        }
+
+        const served: lanes.Head = .{ .draft_n = 32768, .rows = 3072 };
+
+        fn planOr(l: kv.Layout, b: kv.Budget) ?kv.Plan {
+            return kv.plan(l, b) catch null;
+        }
+
+        test "TF_FLASHNEXT_STATE_PAGES falls back to the run where pieces take more pages: late keep on, or no head" {
+            const was = withLate(false);
+            defer Draft.late_on = was;
+            for ([_]bool{ false, true }) |late| for ([_]?lanes.Head{ served, null }) |h| {
+                Draft.late_on = late;
+                const run = lanes.layout(16384, 256, h, 0);
+                const pieced = try lanes.piecedLayout(16384, 256, h, 0);
+                const got = try lanes.layoutPieces(16384, 256, h, 0);
+                const fits = pieced.statePages() <= run.statePages();
+                try t.expectEqual(fits, got.pieces != null);
+                try t.expectEqual(if (fits) pieced else run, got);
+                try t.expect(got.statePages() <= run.statePages());
+            };
+            Draft.late_on = true; // the served default: 53 pieced pages against the run's 52
+            try t.expectEqual(@as(usize, 52), lanes.layout(16384, 256, served, 0).statePages());
+            try t.expectEqual(@as(usize, 53), (try lanes.piecedLayout(16384, 256, served, 0)).statePages());
+            try t.expectEqual(@as(?kv.groups.Pieces, null), (try lanes.layoutPieces(16384, 256, served, 0)).pieces);
+            Draft.late_on = false; // without the late logs the pieces fit the run's 45 pages and stay
+            try t.expectEqual(@as(usize, 45), (try lanes.layoutPieces(16384, 256, served, 0)).pieces.?.pages);
+        }
+
+        test "admission parity: at every memory limit the switch admits the run's lanes and pool pages, all four cells" {
+            const was = withLate(false);
+            defer Draft.late_on = was;
+            const g: u64 = 1 << 30;
+            var lost: usize = 0; // budgets where pieces past the run's pages would have admitted fewer lanes
+            for ([_]bool{ false, true }) |late| for ([_]?lanes.Head{ served, null }) |h| {
+                Draft.late_on = late;
+                const run = lanes.layout(16384, 256, h, 0);
+                const got = try lanes.layoutPieces(16384, 256, h, 0);
+                const pieced = try lanes.piecedLayout(16384, 256, h, 0);
+                const pb = run.pageBytes();
+                var seen = [2]bool{ false, false }; // the two measured pools: 376 and 533 pages
+                var room = 2 * g;
+                while (room < 2 * g + 700 * pb) : (room += pb / 8) {
+                    const b: kv.Budget = .{ .room = room, .engine = 2 * g, .lanes = 64 };
+                    const want = planOr(run, b);
+                    try t.expectEqual(want, planOr(got, b));
+                    if (want) |w| {
+                        if (w.pages == 376) seen[0] = true;
+                        if (w.pages == 533) seen[1] = true;
+                        if (planOr(pieced, b)) |x| lost += @intFromBool(x.lanes < w.lanes);
+                    }
+                }
+                try t.expect(seen[0] and seen[1]);
+            };
+            try t.expect(lost > 0); // the sweep reaches budgets the old 53-page pieces lost a lane at
         }
     };
 }
