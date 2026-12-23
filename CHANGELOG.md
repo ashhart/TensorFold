@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Add keyed-Gumbel coupled DFlash2 Metal walk kernel and calibrated sampled chances (#7711). Thanks to @lotar.
+
 ## 1.4.9
 
 - hip: a NaN router row picks experts in range (Refs #11377) (#11457). Thanks to @joshuaswarren.
