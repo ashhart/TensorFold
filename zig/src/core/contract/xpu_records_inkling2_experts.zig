@@ -63,9 +63,9 @@ fn gemmRec(comptime name: []const u8, comptime gm: Gemm, comptime image: []const
 }
 
 const prompt_records = blk: {
-    var out: [2 * gemms.len + planted.len]Record = undefined;
+    var out: [3 * gemms.len + planted.len]Record = undefined;
     var n: usize = 0;
-    for ([_][]const u8{ "mini", "tiny" }) |geo| for (gemms) |gm| {
+    for ([_][]const u8{ "mini", "tiny", "ckpt" }) |geo| for (gemms) |gm| {
         out[n] = gemmRec("inkling2 prompt " ++ gm.symbol ++ ", " ++ geo ++ " geometry", gm, "inkling2_exp_p_" ++ geo ++ "_" ++ gm.short);
         n += 1;
     };
