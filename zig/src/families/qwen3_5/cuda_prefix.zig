@@ -18,18 +18,9 @@ pub fn sharing() !usize {
     return std.fmt.parseInt(usize, v, 10) catch error.BadQwenKvShare;
 }
 
-/// Rows of tf_gdn_prefill's chain chunk (gdn_prefill.cu): a pass cut or resumed off it changes the GDN state's bits.
-pub const gdn_chunk = 64;
-
 /// The latest message starts a pass keeps, page-floored (TF_QWEN_REQUEST_STARTS=1; Flash Next's count, #7241).
 pub fn startsKept() u8 {
     return if (@import("cuda_request_starts.zig").on()) 4 else 0;
-}
-
-/// A shared store's pages: some, and with message starts on the GDN chunk, so a cut there keeps a fresh pass's bits.
-pub fn checkPages(page_tokens: usize) !void {
-    if (page_tokens == 0) return error.QwenShareNeedsPages;
-    if (startsKept() > 0 and page_tokens % gdn_chunk != 0) return error.QwenStartsOffGdnChunk;
 }
 
 /// Below 4 snapshots a stream, live streams evict each other's before a resume (8 at 8 streams resumed none).

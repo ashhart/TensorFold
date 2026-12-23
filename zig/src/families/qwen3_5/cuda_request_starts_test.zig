@@ -33,22 +33,22 @@ fn put(name: [:0]const u8, value: ?[:0]const u8) !void {
     try t.expectEqual(@as(c_int, 0), if (value) |v| env.setenv(name, v, 1) else env.unsetenv(name));
 }
 
-test "request starts: shared KV with pages off the GDN chunk refuses at dense and MoE startup before loading" {
+test "request starts: shared KV no longer refuses message starts at dense and MoE startup" {
     var saved = try Saved.take();
     defer saved.restore();
     try put("TF_QWEN_REQUEST_STARTS", "1");
     try put("TF_QWEN_KV_SHARE", "32");
     var d = @import("cuda_sm110_open_test.zig").driver(121);
     const ctx: cuda.Context = .{ .d = &d, .device = 0, .handle = null };
-    inline for (.{ native, moe }) |F| {
-        try put("TF_QWEN_KV_PAGES", "200");
-        try t.expectError(error.QwenStartsOffGdnChunk, F.open(t.allocator, t.io, &ctx, "missing-request-starts-checkpoint", null, .{ .context = 8192, .drafts = false }));
-        const reason = F.explain(null, error.QwenStartsOffGdnChunk) orelse return error.MissingNamedRefusal;
-        try t.expect(std.mem.indexOf(u8, reason, "TF_QWEN_KV_PAGES to a multiple of 64") != null);
-        try put("TF_QWEN_KV_PAGES", "256"); // on the chunk: startup goes on to read the (missing) checkpoint
-        const err = F.open(t.allocator, t.io, &ctx, "missing-request-starts-checkpoint", null, .{ .context = 8192, .drafts = false });
-        try t.expect(err != error.QwenStartsOffGdnChunk and err != error.QwenShareNeedsPages);
-    }
+    inline for (.{ native, moe }) |F| for ([_][:0]const u8{ "256", "200" }) |pages| {
+        try put("TF_QWEN_KV_PAGES", pages); // any page edge: the GDN chain is a row-by-row recurrence
+        _ = F.open(t.allocator, t.io, &ctx, "missing-request-starts-checkpoint", null, .{ .context = 8192, .drafts = false }) catch |err| {
+            for ([_][]const u8{ "QwenShareNeedsPages", "BadQwenKvShare", "BadQwenKvPages" }) |refusal|
+                try t.expect(!std.mem.eql(u8, @errorName(err), refusal)); // startup goes on to read the checkpoint
+            continue;
+        };
+        return error.MissingCheckpointOpened;
+    };
 }
 
 test "request starts: only explicit 1 keeps message starts on the shared store; other values keep main's store" {
@@ -63,8 +63,6 @@ test "request starts: only explicit 1 keeps message starts on the shared store; 
         try t.expect(!prefix.fewSnapshots(32, 8) and prefix.fewSnapshots(31, 8)); // main's 4 a stream
         try t.expectEqual(@as(u8, 0), prefix.rules(256).message_starts); // main's rules, field for field
         try t.expectEqual(std.mem.asBytes(&radix.Rules{ .page = 256, .min_gap = 256, .min_prompt = 0, .tail = true }).*, std.mem.asBytes(&prefix.rules(256)).*);
-        try prefix.checkPages(200); // main never refused a page size with share alone
-        try t.expectError(error.QwenShareNeedsPages, prefix.checkPages(0));
     }
     try put("TF_QWEN_REQUEST_STARTS", "1");
     for ([_][:0]const u8{ "1", "32", "00032" }) |v| {
@@ -73,9 +71,6 @@ test "request starts: only explicit 1 keeps message starts on the shared store; 
     }
     try t.expectEqual(@as(u8, 4), prefix.rules(256).message_starts);
     try t.expect(prefix.fewSnapshots(32, 8) and prefix.fewSnapshots(63, 8) and !prefix.fewSnapshots(64, 8)); // 8 a stream
-    for ([_]usize{ 64, 128, 256, 512 }) |n| try prefix.checkPages(n);
-    for ([_]usize{ 1, 63, 65, 100, 200, 255 }) |n| try t.expectError(error.QwenStartsOffGdnChunk, prefix.checkPages(n));
-    try t.expectError(error.QwenShareNeedsPages, prefix.checkPages(0));
     try put("TF_QWEN_KV_SHARE", "bad");
     try t.expectError(error.BadQwenKvShare, prefix.sharing());
 }
@@ -100,7 +95,7 @@ const Fake = struct {
     const pages: radix.Pages.VTable = .{ .retain = retain, .release = retain, .holders = holders, .available = available };
 };
 
-test "request starts: a shared pass keeps the latest message starts on page edges, each on the GDN chunk" {
+test "request starts: a shared pass keeps the latest message starts on page edges" {
     var saved = try Saved.take();
     defer saved.restore();
     var x: u8 = 0;
@@ -123,6 +118,6 @@ test "request starts: a shared pass keeps the latest message starts on page edge
             continue;
         }
         try t.expectEqualSlices(u32, &.{ 3_328, 4_864, 6_912, 8_960, 9_472, 9_984 }, marks);
-        for (marks) |m| try t.expect(m % 256 == 0 and m % prefix.gdn_chunk == 0);
+        for (marks) |m| try t.expect(m % 256 == 0);
     }
 }
