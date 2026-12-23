@@ -166,11 +166,19 @@ pub fn Gpu(comptime M: type) type {
         pub fn isStreamingExl3(g: *const Self) bool {
             return if (Exl3 != void) (if (g.exl3) |*v| v.isStreaming() else false) else false;
         }
-        pub fn suspendExl3Lru(g: *Self) void {
-            if (Exl3 != void) if (g.exl3) |*v| v.suspendCache(g.backend);
+        pub fn suspendExl3Lru(g: *Self) !void {
+            if (Exl3 == void) return;
+            const v = if (g.exl3) |*x| x else return;
+            if (!v.isStreaming()) return;
+            try g.backend.drain();
+            try v.suspendCache(g.backend);
         }
         pub fn resumeExl3Lru(g: *Self) !void {
-            if (Exl3 != void) if (g.exl3) |*v| try v.resumeCache(g.backend.device, g.backend);
+            if (Exl3 == void) return;
+            const v = if (g.exl3) |*x| x else return;
+            if (!v.isStreaming()) return;
+            try g.backend.drain();
+            try v.resumeCache(g.backend.device, g.backend);
         }
         pub fn usesBf16Moe(reader: *const @import("reader.zig").Reader, c: *const cfg.Config) bool {
             return Bf16Moe != void and bf16_moe.matches(reader, c);

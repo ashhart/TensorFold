@@ -109,6 +109,36 @@ fn buildSynthExl3Shard(a: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, layers
     try dir.writeFile(io, .{ .sub_path = "model.safetensors", .data = file });
 }
 
+const synth_config_json =
+    \\{
+    \\  "architectures": ["Qwen4MoeForConditionalGeneration"],
+    \\  "model_type": "qwen4_moe",
+    \\  "quantization_config": {"quant_method": "exl3", "codebook": "mul1", "out_scales": true},
+    \\  "text_config": {
+    \\    "model_type": "qwen4_moe_text",
+    \\    "hidden_size": 256, "num_hidden_layers": 2, "vocab_size": 64, "max_position_embeddings": 256,
+    \\    "num_attention_heads": 16, "num_key_value_heads": 2, "head_dim": 256,
+    \\    "rope_parameters": {"rope_type": "default", "rope_theta": 1000000.0, "partial_rotary_factor": 0.25},
+    \\    "linear_num_key_heads": 16, "linear_num_value_heads": 32, "linear_key_head_dim": 128, "linear_value_head_dim": 128,
+    \\    "linear_conv_kernel_dim": 4, "num_experts": 256, "num_experts_per_tok": 8, "moe_intermediate_size": 512,
+    \\    "shared_expert_intermediate_size": 512, "hc_count": 4, "hc_lowrank": 64, "rms_norm_eps": 1e-6,
+    \\    "output_gate_type": "sigmoid", "layer_types": ["linear_attention", "full_attention"],
+    \\    "indexer_n_heads": 4, "indexer_kv_heads": 1, "indexer_head_dim": 128, "indexer_budget": 256, "indexer_compress_ratio": 4,
+    \\    "tie_word_embeddings": false
+    \\  }
+    \\}
+;
+
+fn openSynthReader(a: std.mem.Allocator, io: std.Io, dir: []const u8) !Reader {
+    const model = try ckpt.Checkpoint.openModelLazy(a, io, dir);
+    var header: st.Header = .empty;
+    for (model.files.items) |file| {
+        var it = file.names.iterator();
+        while (it.next()) |e| try header.put(a, e.key_ptr.*, e.value_ptr.*);
+    }
+    return .{ .a = a, .checkpoint = model, .header = header, .namespace = .conditional, .stats = .{}, .lazy = true };
+}
+
 fn expectRepackParity(a: std.mem.Allocator, reader: *Reader, name: []const u8, desc: lru_mod.ExpertDesc, hidden: usize, inter: usize) !void {
     try std.testing.expectEqual(@as(u32, 1), desc.reserved);
     const loc = try reader.locate(name);
@@ -145,20 +175,7 @@ test "Qwen4 EXL3 LRU: locate parity, pair_repack, hits, eviction, multi-layer re
     defer a.free(dir);
 
     // 1. Verify checkpoint.locate() matches readAt() byte for byte and returns null on absent tensors.
-    const model = try ckpt.Checkpoint.openModelLazy(a, io, dir);
-    var header: st.Header = .empty;
-    for (model.files.items) |file| {
-        var it = file.names.iterator();
-        while (it.next()) |e| try header.put(a, e.key_ptr.*, e.value_ptr.*);
-    }
-    var reader: Reader = .{
-        .a = a,
-        .checkpoint = model,
-        .header = header,
-        .namespace = .conditional,
-        .stats = .{},
-        .lazy = true,
-    };
+    var reader = try openSynthReader(a, io, dir);
     defer reader.close();
 
     const probe_name = "model.language_model.layers.0.mlp.experts.2.gate_proj.trellis";
@@ -173,27 +190,8 @@ test "Qwen4 EXL3 LRU: locate parity, pair_repack, hits, eviction, multi-layer re
     try std.testing.expect(reader.checkpoint.files.items[0].locate("model.language_model.layers.99.missing") == null);
 
     // 2. Build a synthetic Qwen4 EXL3 config matching routed geometry.
-    const config_json =
-        \\{
-        \\  "architectures": ["Qwen4MoeForConditionalGeneration"],
-        \\  "model_type": "qwen4_moe",
-        \\  "quantization_config": {"quant_method": "exl3", "codebook": "mul1", "out_scales": true},
-        \\  "text_config": {
-        \\    "model_type": "qwen4_moe_text",
-        \\    "hidden_size": 256, "num_hidden_layers": 2, "vocab_size": 64, "max_position_embeddings": 256,
-        \\    "num_attention_heads": 16, "num_key_value_heads": 2, "head_dim": 256,
-        \\    "rope_parameters": {"rope_type": "default", "rope_theta": 1000000.0, "partial_rotary_factor": 0.25},
-        \\    "linear_num_key_heads": 16, "linear_num_value_heads": 32, "linear_key_head_dim": 128, "linear_value_head_dim": 128,
-        \\    "linear_conv_kernel_dim": 4, "num_experts": 256, "num_experts_per_tok": 8, "moe_intermediate_size": 512,
-        \\    "shared_expert_intermediate_size": 512, "hc_count": 4, "hc_lowrank": 64, "rms_norm_eps": 1e-6,
-        \\    "output_gate_type": "sigmoid", "layer_types": ["linear_attention", "full_attention"],
-        \\    "indexer_n_heads": 4, "indexer_kv_heads": 1, "indexer_head_dim": 128, "indexer_budget": 256, "indexer_compress_ratio": 4,
-        \\    "tie_word_embeddings": false
-        \\  }
-        \\}
-    ;
     var prob: cfg.Problem = .{};
-    var c = try cfg.parse(a, config_json, &prob);
+    var c = try cfg.parse(a, synth_config_json, &prob);
     defer c.deinit();
 
     // 3. Verify resolveCacheBytes pass-through/auto-size and bytesBudgeted resident vs budgeted sizing.
@@ -301,11 +299,298 @@ test "Qwen4 EXL3 LRU: locate parity, pair_repack, hits, eviction, multi-layer re
     try std.testing.expectEqual(occupied, cache.used_count);
 
     // 11. Suspend chunks refuses ensureActive, then resume reloads with identical bytes.
-    cache.suspendChunks(&backend);
+    try cache.suspendChunks(&backend);
     try std.testing.expect(cache.suspended);
+    try std.testing.expect(!cache.hasLiveChunks());
+    try std.testing.expect(!cache.hasLiveMaps());
     try std.testing.expectError(error.Qwen4MemoryBudget, cache.ensureActive(0, layer_list.items[0].gate, layer_list.items[0].up, layer_list.items[0].down, picks_buf, 0, 2, experts));
     try cache.resumeChunks(gpu.backend.device, &backend);
     try std.testing.expect(!cache.suspended);
+    try std.testing.expect(cache.hasLiveChunks());
+    try std.testing.expect(cache.hasLiveMaps());
     try cache.ensureActive(0, layer_list.items[0].gate, layer_list.items[0].up, layer_list.items[0].down, picks_buf, 0, 2, experts);
     try expectRepackParity(a, &reader, probe_name, dg0[2], hidden, inter);
+}
+
+test "Qwen4 EXL3 admission: unified planPool and metal_exl3 work buffer satisfy admitted >= actual at every boundary" {
+    if (comptime !st.File.Lazy.supported) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    const layers: usize = 2;
+    const experts: usize = 256;
+    const hidden: usize = 256;
+    const inter: usize = 32;
+
+    // Exact review reproducer: pool=2,417,856 / slot=9,408 rounds chunk to 16 KiB (2,424,832, +6,976 B).
+    const repro = try lru_mod.planPool(256, 9408, 2_417_856);
+    try std.testing.expectEqual(@as(usize, 257), repro.total_slots);
+    try std.testing.expectEqual(@as(usize, 1), repro.num_chunks);
+    try std.testing.expectEqual(@as(usize, 2_424_832), repro.chunk_alloc_bytes);
+    try std.testing.expectEqual(@as(usize, 2_424_832), repro.total_bytes);
+    const repro_desc = try lru_mod.descriptorBytes(2, 256);
+    try std.testing.expectEqual(@as(usize, 2_539_520), repro.total_bytes + repro_desc + 4096);
+
+    // Multi-chunk boundary: 1 slot past 32 MiB chunk rounds up to 2 full page-aligned chunks.
+    const multi = try lru_mod.planPool(256, 9408, lru_mod.target_chunk_bytes + 9408);
+    try std.testing.expectEqual(@as(usize, 2), multi.num_chunks);
+    try std.testing.expectEqual(multi.num_chunks * multi.chunk_alloc_bytes, multi.total_bytes);
+    try std.testing.expect(multi.total_bytes >= multi.total_slots * multi.slot_bytes);
+    try std.testing.expectError(error.Qwen4RouterShape, lru_mod.planPool(0, 9408, 1));
+    try std.testing.expectError(error.Qwen4RouterShape, lru_mod.planPool(256, 0, 1));
+    try std.testing.expectError(error.Overflow, lru_mod.alignUpChecked(std.math.maxInt(usize), lru_mod.page_bytes));
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try buildSynthExl3Shard(a, io, tmp.dir, layers, experts, hidden, inter);
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(dir);
+
+    var reader = try openSynthReader(a, io, dir);
+    defer reader.close();
+
+    var prob: cfg.Problem = .{};
+    var c = try cfg.parse(a, synth_config_json, &prob);
+    defer c.deinit();
+    var c_lru = c;
+    c_lru.intermediate = inter;
+
+    const layout = try lru_mod.measureLayout(&reader, &c_lru, &prob);
+    const min_pool = experts * layout.max_expert_bytes;
+    const scratch_b: usize = 4096;
+    const budgets = [_]u64{
+        0,
+        1,
+        min_pool,
+        min_pool + layout.max_expert_bytes,
+        layout.weight_bytes - 1,
+        layout.weight_bytes,
+        layout.weight_bytes + 1,
+    };
+
+    const LayerState = struct { slab: ?MockMetal.Buffer, gate: MockMetal.Buffer, up: MockMetal.Buffer, down: MockMetal.Buffer, nax_cb: u8 };
+    const Lru = lru_mod.Cache(MockMetal);
+    for (budgets) |budget| {
+        const admitted = try lru_mod.bytesBudgeted(&reader, &c_lru, scratch_b, budget, &prob);
+        if (lru_mod.usesStreaming(layout.weight_bytes, budget)) {
+            var backend: MockMetal.Backend = .{ .device = .{ .a = a } };
+            var gpu: MockMetal.Gpu = .{ .backend = &backend, .c = &c_lru };
+            var layer_list: std.ArrayList(LayerState) = .empty;
+            defer {
+                for (layer_list.items) |l| {
+                    l.gate.deinit();
+                    l.up.deinit();
+                    l.down.deinit();
+                }
+                layer_list.deinit(a);
+            }
+            try layer_list.ensureTotalCapacity(a, c_lru.layers);
+            var cache = try Lru.init(a, &reader, &gpu, layout, budget, &layer_list, &prob);
+            defer cache.deinit(a, &backend);
+            var actual: usize = scratch_b;
+            for (cache.chunks) |cb| actual += cb.?.length();
+            for (layer_list.items) |l| actual += l.gate.length() + l.up.length() + l.down.length();
+            try std.testing.expect(admitted >= actual);
+            try std.testing.expectEqual(@as(u64, cache.total_bytes), @as(u64, actual - scratch_b - (layer_list.items.len * 3 * experts * @sizeOf(lru_mod.ExpertDesc))));
+        } else {
+            const actual_resident = layout.weight_bytes + (layers * 3 * experts * @sizeOf(lru_mod.ExpertDesc)) + scratch_b;
+            try std.testing.expect(admitted >= actual_resident);
+        }
+    }
+
+    // Verify outer metal_exl3.Weights.bytesBudgeted includes the work buffer on top of nax bytesBudgeted.
+    const MockEx = struct {
+        pub const Pipelines = struct {};
+        pub const ExpertDescriptor = extern struct { pad: [8]u64 = @splat(0) };
+        pub const View = struct { buffer: MockMetal.Buffer, offset: usize };
+        pub fn scratchBytes(k: usize, n: usize, r: usize) !usize {
+            return try std.math.mul(usize, try std.math.mul(usize, r, @max(k, n)), 4);
+        }
+    };
+    const Exl3Weights = @import("metal_exl3.zig").Weights(MockMetal, MockEx);
+    const nax_mod = @import("metal_exl3_nax.zig");
+    const rows: usize = 16;
+    const expected_work = try Exl3Weights.workBytes(&c_lru, rows);
+    const outer_stream = try Exl3Weights.bytesBudgeted(&reader, &c_lru, rows, min_pool + layout.max_expert_bytes);
+    const inner_stream = try nax_mod.bytesBudgeted(&reader, &c_lru, rows, min_pool + layout.max_expert_bytes, &prob);
+    try std.testing.expect(expected_work > 0);
+    try std.testing.expectEqual(expected_work + inner_stream, outer_stream);
+    const outer_res = try Exl3Weights.bytesBudgeted(&reader, &c_lru, rows, 0);
+    const inner_res = try nax_mod.bytes(&reader, &c_lru, rows, &prob);
+    try std.testing.expect(outer_res >= expected_work + inner_res);
+}
+
+test "Qwen4 EXL3 LRU suspend/resume enforces idle drain, preserves maps on failed purge, and rolls back failed resume" {
+    if (comptime !st.File.Lazy.supported) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    const layers: usize = 2;
+    const experts: usize = 256;
+    const hidden: usize = 256;
+    const inter: usize = 32;
+
+    const FaultState = struct {
+        var drain_err: ?anyerror = null;
+        var ensure_idle_err: ?anyerror = null;
+        var purge_err: ?anyerror = null;
+        var fail_alloc_at: ?usize = null;
+        var alloc_count: usize = 0;
+        var drain_calls: usize = 0;
+        var ensure_idle_calls: usize = 0;
+        var purge_calls: usize = 0;
+        var released_count: usize = 0;
+
+        fn reset() void {
+            drain_err = null;
+            ensure_idle_err = null;
+            purge_err = null;
+            fail_alloc_at = null;
+            alloc_count = 0;
+            drain_calls = 0;
+            ensure_idle_calls = 0;
+            purge_calls = 0;
+            released_count = 0;
+        }
+    };
+    FaultState.reset();
+    defer FaultState.reset();
+
+    const FaultMetal = struct {
+        pub const metal4 = struct {
+            pub const enabled = true;
+            pub fn ensureIdle() !void {
+                FaultState.ensure_idle_calls += 1;
+                if (FaultState.ensure_idle_err) |err| return err;
+            }
+            pub fn purgeDropped() !void {
+                FaultState.purge_calls += 1;
+                if (FaultState.purge_err) |err| return err;
+            }
+        };
+        pub const ResourceOptions = MockMetal.ResourceOptions;
+        pub const Buffer = MockMetal.Buffer;
+        pub const Device = struct {
+            a: std.mem.Allocator,
+            pub fn bufferNoCopy(_: @This(), ptr: [*]u8, len: usize, _: u32) !Buffer {
+                const idx = FaultState.alloc_count;
+                FaultState.alloc_count += 1;
+                if (FaultState.fail_alloc_at) |at| if (idx == at) return error.OutOfMemory;
+                return .{ .ptr = ptr, .len = len, .owned = false };
+            }
+        };
+        pub const Backend = struct {
+            device: Device,
+            pub fn upload(b: *@This(), bytes: []const u8) !Buffer {
+                const mem = try b.device.a.dupe(u8, bytes);
+                return .{ .ptr = mem.ptr, .len = mem.len, .owned = true, .alloc = b.device.a };
+            }
+            pub fn release(_: *@This(), buf: Buffer) void {
+                FaultState.released_count += 1;
+                buf.deinit();
+            }
+            pub fn drain(_: *@This()) !void {
+                FaultState.drain_calls += 1;
+                if (FaultState.drain_err) |err| return err;
+            }
+        };
+        pub const Gpu = struct { backend: *Backend, c: *const cfg.Config };
+    };
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try buildSynthExl3Shard(a, io, tmp.dir, layers, experts, hidden, inter);
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(dir);
+
+    var reader = try openSynthReader(a, io, dir);
+    defer reader.close();
+
+    var prob: cfg.Problem = .{};
+    var c = try cfg.parse(a, synth_config_json, &prob);
+    defer c.deinit();
+    var c_lru = c;
+    c_lru.intermediate = inter;
+    const layout = try lru_mod.measureLayout(&reader, &c_lru, &prob);
+
+    const LayerState = struct { slab: ?FaultMetal.Buffer, gate: FaultMetal.Buffer, up: FaultMetal.Buffer, down: FaultMetal.Buffer, nax_cb: u8 };
+    const Lru = lru_mod.Cache(FaultMetal);
+    var backend: FaultMetal.Backend = .{ .device = .{ .a = a } };
+    var gpu: FaultMetal.Gpu = .{ .backend = &backend, .c = &c_lru };
+    var layer_list: std.ArrayList(LayerState) = .empty;
+    defer {
+        for (layer_list.items) |l| {
+            l.gate.deinit();
+            l.up.deinit();
+            l.down.deinit();
+        }
+        layer_list.deinit(a);
+    }
+    try layer_list.ensureTotalCapacity(a, c_lru.layers);
+
+    // Request a 2-chunk pool (just past 32 MiB) so we can test partial failure on chunk 1 during resume.
+    var cache = try Lru.init(a, &reader, &gpu, layout, lru_mod.target_chunk_bytes + layout.max_expert_bytes, &layer_list, &prob);
+    defer cache.deinit(a, &backend);
+    try std.testing.expectEqual(@as(usize, 2), cache.chunks.len);
+
+    var picks_data = [_]i32{ 2, 0 };
+    const picks_buf: FaultMetal.Buffer = .{ .ptr = @ptrCast(&picks_data), .len = @sizeOf(@TypeOf(picks_data)) };
+    try cache.ensureActive(0, layer_list.items[0].gate, layer_list.items[0].up, layer_list.items[0].down, picks_buf, 0, 2, experts);
+
+    // A. Unsent work on command session refuses suspend and preserves all buffers/maps.
+    FaultState.drain_err = error.MetalCommandUnsubmitted;
+    try std.testing.expectError(error.MetalCommandUnsubmitted, cache.suspendChunks(&backend));
+    try std.testing.expect(!cache.suspended);
+    try std.testing.expect(cache.hasLiveChunks());
+    try std.testing.expect(cache.hasLiveMaps());
+    try std.testing.expectEqual(@as(usize, 0), FaultState.released_count);
+    FaultState.drain_err = null;
+
+    // B. Metal 4 timeout before release refuses suspend and preserves all buffers/maps.
+    FaultState.ensure_idle_err = error.MetalCommandTimeout;
+    try std.testing.expectError(error.MetalCommandTimeout, cache.suspendChunks(&backend));
+    try std.testing.expect(!cache.suspended);
+    try std.testing.expect(cache.hasLiveChunks());
+    try std.testing.expect(cache.hasLiveMaps());
+    try std.testing.expectEqual(@as(usize, 0), FaultState.released_count);
+    FaultState.ensure_idle_err = null;
+
+    // C. Purge failure after release marks suspended, refuses ensureActive, and keeps maps mapped (no UAF).
+    FaultState.purge_err = error.MetalCommandIncomplete;
+    try std.testing.expectError(error.MetalCommandIncomplete, cache.suspendChunks(&backend));
+    try std.testing.expect(cache.suspended);
+    try std.testing.expect(!cache.hasLiveChunks());
+    try std.testing.expect(cache.hasLiveMaps());
+    try std.testing.expectEqual(@as(usize, 2), FaultState.released_count);
+    try std.testing.expectError(error.Qwen4MemoryBudget, cache.ensureActive(0, layer_list.items[0].gate, layer_list.items[0].up, layer_list.items[0].down, picks_buf, 0, 2, experts));
+    // Resume while purge is still unproved refuses without overwriting retained maps.
+    try std.testing.expectError(error.MetalCommandIncomplete, cache.resumeChunks(gpu.backend.device, &backend));
+    try std.testing.expect(cache.suspended);
+    try std.testing.expect(cache.hasLiveMaps());
+
+    // Once GPU finishes, retry suspendChunks purges and unmaps without double-releasing buffers.
+    FaultState.purge_err = null;
+    try cache.suspendChunks(&backend);
+    try std.testing.expect(cache.suspended);
+    try std.testing.expect(!cache.hasLiveChunks());
+    try std.testing.expect(!cache.hasLiveMaps());
+    try std.testing.expectEqual(@as(usize, 2), FaultState.released_count);
+
+    // D. Failed resume partway through (chunk 0 succeeds, chunk 1 fails) rolls back chunk 0 cleanly.
+    FaultState.alloc_count = 0;
+    FaultState.fail_alloc_at = 1;
+    try std.testing.expectError(error.OutOfMemory, cache.resumeChunks(gpu.backend.device, &backend));
+    try std.testing.expect(cache.suspended);
+    try std.testing.expect(!cache.hasLiveChunks());
+    try std.testing.expect(!cache.hasLiveMaps());
+    try std.testing.expectEqual(@as(usize, 3), FaultState.released_count);
+    try std.testing.expectError(error.Qwen4MemoryBudget, cache.ensureActive(0, layer_list.items[0].gate, layer_list.items[0].up, layer_list.items[0].down, picks_buf, 0, 2, experts));
+
+    // E. Retry resume succeeds cleanly and reloads exact repacked expert weights.
+    FaultState.fail_alloc_at = null;
+    try cache.resumeChunks(gpu.backend.device, &backend);
+    try std.testing.expect(!cache.suspended);
+    try std.testing.expect(cache.hasLiveChunks());
+    try std.testing.expect(cache.hasLiveMaps());
+    try cache.ensureActive(0, layer_list.items[0].gate, layer_list.items[0].up, layer_list.items[0].down, picks_buf, 0, 2, experts);
+    const dg0: [*]const lru_mod.ExpertDesc = @ptrCast(@alignCast(layer_list.items[0].gate.contents()));
+    try expectRepackParity(a, &reader, "model.language_model.layers.0.mlp.experts.2.gate_proj.trellis", dg0[2], hidden, inter);
 }
