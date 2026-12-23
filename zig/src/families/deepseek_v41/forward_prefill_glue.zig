@@ -276,6 +276,7 @@ pub fn glueOne(ctx: *anyopaque, r: *run.Runner, c: *const calls.Call) anyerror!v
         const act = x[2].arg.t;
         return k.swiglu(try r.tensorAddr(g), ld(g), try r.tensorAddr(u), ld(u), try r.tensorAddr(act), ld(act), dim(g, 0), dim(g, 1), @floatCast(x[3].arg.f));
     }
+    if (eql(u8, step, "ssd_ensure_prefill")) return @import("ssd_expert_cuda.zig").gluePrefill(f, r, c);
     if (eql(u8, step, "moe_sum")) {
         // bf16(routed + shared): one RNE of the fp32 sum; no shared expert: the routed partial's cast
         const routed = x[0].arg.t;
