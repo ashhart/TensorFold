@@ -1,16 +1,16 @@
-//! Native Metal EXL3 weight loading and projection dispatch for Qwen3.5 dense checkpoints.
+//! Native Metal EXL3 weight loading, row-invariant BF16 backbone, and Metal 4 NAX EXL3 MoE dispatch for Qwen3.5.
 const std = @import("std");
 const mtl = @import("metal");
 const core = @import("core");
-const cp = core.checkpoint_metal;
 const proj = core.exl3_projection;
 const nax_mod = core.exl3_nax;
-const format = core.exl3_format;
-const markers = core.exl3_load.markers;
 const profile = core.gpu_profile;
+const source = @import("qwen_runtime_sources");
 const cfg = @import("config.zig");
 const wts = @import("gpu_weights.zig");
 const projection = @import("projection.zig");
+const moe_mod = @import("exl3_moe.zig");
+const load_mod = @import("exl3_load.zig");
 
 pub const Bf16Mat = projection.Exl3Bf16Mat;
 pub const NaxRepack = projection.Exl3NaxRepack;
@@ -19,6 +19,20 @@ pub const Exl3Mat = projection.Exl3Mat;
 pub const Exl3Run = projection.Exl3Run;
 pub const Exl3Linear = projection.Exl3Linear;
 
+pub const Exl3Moe = struct {
+    router: Bf16Mat,
+    shared_gate: Bf16Mat,
+    shared_g: ?Bf16Mat = null,
+    shared_u: ?Bf16Mat = null,
+    shared_down: ?Bf16Mat = null,
+    shared_affine: bool = false,
+    slab: mtl.Buffer,
+    gate_desc: mtl.Buffer,
+    up_desc: mtl.Buffer,
+    down_desc: mtl.Buffer,
+    nax_cb: u8,
+};
+
 const Bf16Args = extern struct {
     k: u32,
     n: u32,
@@ -26,6 +40,50 @@ const Bf16Args = extern struct {
     x_stride: u32,
     y_stride: u32,
     y_col: u32,
+};
+
+const Bf16FastArgs = extern struct {
+    rows: u32,
+    n: u32,
+    k: u32,
+    ldy: u32,
+    col_off: u32,
+    act_mode: u32 = 0,
+    streams: u32 = 1,
+    pad0: u32 = 0,
+};
+
+pub const MoeArgs = extern struct {
+    rows: u32,
+    hidden: u32,
+    num_experts: u32,
+    top_k: u32,
+    moe_inter: u32,
+    has_shared: u32,
+};
+
+pub const MoeNaxArgs = extern struct {
+    rows: u32,
+    hidden: u32,
+    num_experts: u32,
+    top_k: u32,
+    moe_inter: u32,
+    use_buckets: u32,
+};
+
+pub const ExpertDesc = extern struct {
+    trellis: u64,
+    su: u64,
+    sv: u64,
+    bias: u64 = 0,
+    tile_k_stride: u64,
+    tile_n_stride: u64,
+    halves: u32,
+    codebook: u32,
+    su_signs: u32,
+    sv_signs: u32,
+    has_bias: u32 = 0,
+    reserved: u32 = 0,
 };
 
 const bf16_proj_source =
@@ -66,13 +124,102 @@ const bf16_proj_source =
 /// 64 MiB shared scratch holds 64 lm_head rows or 1000+ MLP rows without overflowing.
 const scratch_bytes: usize = 64 << 20;
 
+pub fn align16(v: usize) usize {
+    return std.mem.alignForward(usize, v, 16);
+}
+
+pub fn ownBuffer(a: std.mem.Allocator, owned: *std.ArrayList(mtl.Buffer), b: mtl.Buffer) !void {
+    owned.append(a, b) catch |err| {
+        b.deinit();
+        return err;
+    };
+}
+
+/// Validates BF16 projection geometry and overflow-checked buffer bounds before GPU dispatch.
+pub fn checkBf16Mat(n: u32, k: u32, rows: u32, ldy: u32, col_off: u32, x_off: usize, x_len: usize, w_off: usize, w_len: usize, y_off: usize, y_len: usize) !void {
+    if (rows == 0) return error.BadCoreProjectionRows;
+    if (n == 0 or k == 0) return error.BadProjectionShape;
+    const col_end = std.math.add(u32, col_off, n) catch return error.InvalidExl3Stride;
+    if (col_end > ldy) return error.InvalidExl3Stride;
+    const x_elems = std.math.mul(usize, rows, k) catch return error.BufferOutOfBounds;
+    const x_bytes = std.math.mul(usize, x_elems, 2) catch return error.BufferOutOfBounds;
+    const x_end = std.math.add(usize, x_off, x_bytes) catch return error.BufferOutOfBounds;
+    if (x_end > x_len) return error.BufferOutOfBounds;
+    const w_elems = std.math.mul(usize, n, k) catch return error.BufferOutOfBounds;
+    const w_bytes = std.math.mul(usize, w_elems, 2) catch return error.BufferOutOfBounds;
+    const w_end = std.math.add(usize, w_off, w_bytes) catch return error.BufferOutOfBounds;
+    if (w_end > w_len) return error.BufferOutOfBounds;
+    const y_span = std.math.add(usize, std.math.mul(usize, rows - 1, ldy) catch return error.BufferOutOfBounds, col_end) catch return error.BufferOutOfBounds;
+    const y_bytes = std.math.mul(usize, y_span, 2) catch return error.BufferOutOfBounds;
+    const y_end = std.math.add(usize, y_off, y_bytes) catch return error.BufferOutOfBounds;
+    if (y_end > y_len) return error.BufferOutOfBounds;
+}
+
+/// Validates fused BF16 gate+up+SwiGLU geometry, 16-byte alignment, and buffer bounds before GPU dispatch.
+pub fn checkBf16GuSwiglu(gn: u32, gk: u32, un: u32, uk: u32, rows: u32, x_off: usize, x_len: usize, g_off: usize, g_len: usize, u_off: usize, u_len: usize, act_off: usize, act_len: usize) !void {
+    if (rows == 0) return error.BadCoreProjectionRows;
+    if (gn == 0 or gk == 0 or gn != un or gk != uk or (gk & 7) != 0) return error.BadProjectionShape;
+    if ((x_off & 15) != 0 or (g_off & 15) != 0 or (u_off & 15) != 0) return error.BadProjectionShape;
+    try checkBf16Mat(gn, gk, rows, gn, 0, x_off, x_len, g_off, g_len, act_off, act_len);
+    const u_bytes = std.math.mul(usize, std.math.mul(usize, un, uk) catch return error.BufferOutOfBounds, 2) catch return error.BufferOutOfBounds;
+    const u_end = std.math.add(usize, u_off, u_bytes) catch return error.BufferOutOfBounds;
+    if (u_end > u_len) return error.BufferOutOfBounds;
+}
+
+const Bf16FastPipes = struct {
+    gemv: [4]mtl.Pipeline,
+    ksplit: [4]mtl.Pipeline,
+    gu_swiglu: [4]mtl.Pipeline,
+
+    fn load(device: mtl.Device) !Bf16FastPipes {
+        const pool = mtl.objc.Pool.push();
+        defer pool.pop();
+        const bf16_src = source.bf16_proj ++ "\n" ++ source.bf16_proj_fused;
+        const lib = try mtl.Library.fromSource(device, bf16_src, mtl.CompileOptions.mlx());
+        defer lib.deinit();
+        const g_names = [4][:0]const u8{ "qwen4_bf16_gemv_r1", "qwen4_bf16_gemv_r4", "qwen4_bf16_gemv_r8", "qwen4_bf16_gemv_r16" };
+        const k_names = [4][:0]const u8{ "qwen4_bf16_ksplit_r1", "qwen4_bf16_ksplit_r4", "qwen4_bf16_ksplit_r8", "qwen4_bf16_ksplit_r16" };
+        const u_names = [4][:0]const u8{ "qwen4_bf16_gu_swiglu_r1", "qwen4_bf16_gu_swiglu_r4", "qwen4_bf16_gu_swiglu_r8", "qwen4_bf16_gu_swiglu_r16" };
+        var out: Bf16FastPipes = undefined;
+        var g_done: usize = 0;
+        var k_done: usize = 0;
+        var u_done: usize = 0;
+        errdefer {
+            for (0..u_done) |i| out.gu_swiglu[i].deinit();
+            for (0..k_done) |i| out.ksplit[i].deinit();
+            for (0..g_done) |i| out.gemv[i].deinit();
+        }
+        for (g_names, 0..) |name, i| {
+            out.gemv[i] = try mtl.Pipeline.init(device, lib, name, false);
+            g_done += 1;
+        }
+        for (k_names, 0..) |name, i| {
+            out.ksplit[i] = try mtl.Pipeline.init(device, lib, name, false);
+            k_done += 1;
+        }
+        for (u_names, 0..) |name, i| {
+            out.gu_swiglu[i] = try mtl.Pipeline.init(device, lib, name, false);
+            u_done += 1;
+        }
+        return out;
+    }
+
+    fn deinit(p: *Bf16FastPipes) void {
+        for (p.gu_swiglu) |pipe| pipe.deinit();
+        for (p.ksplit) |pipe| pipe.deinit();
+        for (p.gemv) |pipe| pipe.deinit();
+    }
+};
+
 pub const Gpu = struct {
     pipes: proj.Pipelines,
     nax: ?nax_mod.Pipelines,
     bf16_proj: mtl.Pipeline,
+    bf16_fast: Bf16FastPipes,
+    moe: ?moe_mod.MoeGpu = null,
     scratch: mtl.Buffer,
 
-    pub fn init(device: mtl.Device) !Gpu {
+    pub fn init(device: mtl.Device, c: cfg.Config) !Gpu {
         var pipes = try proj.Pipelines.load(device);
         errdefer pipes.deinit();
         pipes.gpu_cores = if (device.tensorUnits()) 80 else 32;
@@ -84,12 +231,18 @@ pub const Gpu = struct {
         defer lib.deinit();
         const bf16_proj = try mtl.Pipeline.init(device, lib, "q27_exl3_bf16_proj", false);
         errdefer bf16_proj.deinit();
+        var bf16_fast = try Bf16FastPipes.load(device);
+        errdefer bf16_fast.deinit();
+        var moe: ?moe_mod.MoeGpu = if (c.moe()) try moe_mod.MoeGpu.init(device, c) else null;
+        errdefer if (moe) |*m| m.deinit();
         const scratch = try device.buffer(scratch_bytes, mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked);
-        return .{ .pipes = pipes, .nax = nax, .bf16_proj = bf16_proj, .scratch = scratch };
+        return .{ .pipes = pipes, .nax = nax, .bf16_proj = bf16_proj, .bf16_fast = bf16_fast, .moe = moe, .scratch = scratch };
     }
 
     pub fn deinit(g: *Gpu) void {
         g.scratch.deinit();
+        if (g.moe) |*m| m.deinit();
+        g.bf16_fast.deinit();
         g.bf16_proj.deinit();
         if (g.nax) |*p| p.deinit();
         g.pipes.deinit();
@@ -97,6 +250,7 @@ pub const Gpu = struct {
 
     pub fn appendBuffers(g: *const Gpu, a: std.mem.Allocator, list: *std.ArrayList(mtl.Buffer)) !void {
         try list.appendSlice(a, &.{ g.pipes.lut, g.scratch });
+        if (g.moe) |m| try list.appendSlice(a, &.{ m.scratch, m.shared_gate });
     }
 
     /// Repacks EXL3 trellis matrices into K-contiguous Metal 4 NAX slabs once at load time.
@@ -157,6 +311,63 @@ pub const Gpu = struct {
         std.log.info("qwen27: repacked {d} EXL3 matrices into {d} Metal 4 NAX slabs", .{ items.items.len, slabs });
     }
 
+    /// Row-invariant BF16 projection (`rows = 1` vs `N` bit-exact across GEMV and K-split variants).
+    pub fn encodeBf16Mat(g: *const Gpu, enc: mtl.ComputeEncoder, mat: Bf16Mat, x: projection.Ref, y: projection.Ref, rows: u32, ldy: u32, col_off: u32, with_barrier: bool) !void {
+        try checkBf16Mat(mat.n, mat.k, rows, ldy, col_off, x.offset, x.buffer.length(), mat.offset, mat.weight.length(), y.offset, y.buffer.length());
+        if ((mat.k & 7) == 0 and (x.offset & 15) == 0 and (mat.offset & 15) == 0) {
+            const args = Bf16FastArgs{
+                .rows = rows,
+                .n = mat.n,
+                .k = mat.k,
+                .ldy = ldy,
+                .col_off = col_off,
+            };
+            // Reduction order depends solely on (n, k), never on row count, preserving 0-ULP parity across rows.
+            const use_ksplit = mat.n <= 640 and mat.k >= 1024;
+            const row_idx: usize = if (rows == 1) 0 else if (rows <= 4) 1 else if (rows <= 8) 2 else 3;
+            const tg: usize = if (use_ksplit or rows == 1) 128 else 64;
+            const grid_x: usize = if (use_ksplit) mat.n else if (rows == 1) (mat.n + 7) / 8 else (mat.n + 1) / 2;
+            const grid_y: usize = if (use_ksplit and row_idx == 3) (rows + 15) / 16 else 1;
+            enc.setPipeline(if (use_ksplit) g.bf16_fast.ksplit[row_idx] else g.bf16_fast.gemv[row_idx]);
+            enc.setBuffer(x.buffer, x.offset, 0);
+            enc.setBuffer(mat.weight, mat.offset, 1);
+            enc.setBuffer(y.buffer, y.offset, 2);
+            enc.setValue(args, 3);
+            enc.dispatchGroups(.{ .width = grid_x, .height = grid_y }, .{ .width = tg });
+            if (with_barrier) enc.barrier();
+            return;
+        }
+        enc.setPipeline(g.bf16_proj);
+        enc.setBuffer(x.buffer, x.offset, 0);
+        enc.setBuffer(mat.weight, mat.offset, 1);
+        enc.setBuffer(y.buffer, y.offset, 2);
+        enc.setValue(Bf16Args{
+            .k = mat.k,
+            .n = mat.n,
+            .rows = rows,
+            .x_stride = mat.k,
+            .y_stride = ldy,
+            .y_col = col_off,
+        }, 3);
+        enc.dispatchGroups(.{ .width = mat.n, .height = rows }, .{ .width = 32 });
+        if (with_barrier) enc.barrier();
+    }
+
+    /// Row-invariant fused BF16 shared gate+up+SwiGLU (`rows = 1` vs `N` bit-exact 4-SG K-split order).
+    pub fn encodeBf16GuSwiglu(g: *const Gpu, enc: mtl.ComputeEncoder, gm: Bf16Mat, um: Bf16Mat, x: projection.Ref, act: projection.Ref, rows: u32, with_barrier: bool) !void {
+        try checkBf16GuSwiglu(gm.n, gm.k, um.n, um.k, rows, x.offset, x.buffer.length(), gm.offset, gm.weight.length(), um.offset, um.weight.length(), act.offset, act.buffer.length());
+        const args = Bf16FastArgs{ .rows = rows, .n = gm.n, .k = gm.k, .ldy = gm.n, .col_off = 0 };
+        const row_idx: usize = if (rows == 1) 0 else if (rows <= 4) 1 else if (rows <= 8) 2 else 3;
+        enc.setPipeline(g.bf16_fast.gu_swiglu[row_idx]);
+        enc.setBuffer(x.buffer, x.offset, 0);
+        enc.setBuffer(gm.weight, gm.offset, 1);
+        enc.setBuffer(um.weight, um.offset, 2);
+        enc.setBuffer(act.buffer, act.offset, 3);
+        enc.setValue(args, 4);
+        enc.dispatchGroups(.{ .width = gm.n }, .{ .width = 128 });
+        if (with_barrier) enc.barrier();
+    }
+
     pub fn encode(g: *const Gpu, profiler: ?*profile.Trace, e: mtl.ComputeEncoder, lin: Exl3Linear, x: projection.Ref, y: projection.Ref, rows: u32) !void {
         if (lin.runs.len == 0 or rows == 0) return error.BadCoreProjectionRows;
         var span = profile.begin(profiler, e, .dense);
@@ -190,309 +401,18 @@ pub const Gpu = struct {
                     }
                 },
                 .bf16 => |mat| {
-                    enc.setPipeline(g.bf16_proj);
-                    enc.setBuffer(x.buffer, x.offset, 0);
-                    enc.setBuffer(mat.weight, mat.offset, 1);
-                    enc.setBuffer(y.buffer, y.offset, 2);
-                    enc.setValue(Bf16Args{
-                        .k = mat.k,
-                        .n = mat.n,
-                        .rows = rows,
-                        .x_stride = lin.k,
-                        .y_stride = lin.n,
-                        .y_col = run.first,
-                    }, 3);
-                    enc.dispatchGroups(.{ .width = mat.n, .height = rows }, .{ .width = 32 });
+                    if (mat.k != lin.k) return error.BadProjectionShape;
+                    try g.encodeBf16Mat(enc, mat, x, y, rows, lin.n, run.first, false);
                 },
             }
         }
         try span.end();
     }
+
+    /// Fused BF16 router + shared expert + row-invariant Metal 4 NAX EXL3 routed experts + combine into `y`.
+    pub const encodeMoe = moe_mod.encodeMoe;
 };
 
-/// Prefixes kept resident when loading a Qwen3.5 EXL3 checkpoint (omits vision tower and MTP).
-pub const prefixes = [_][]const u8{
-    "model.language_model.",
-    "language_model.",
-    "model.layers.",
-    "model.embed_tokens.",
-    "model.norm.",
-    "lm_head.",
-};
-
-/// Only tiny FP16/BF16 projections converted at load are deferred; EXL3 tensors stay zero-copy resident.
-pub fn deferred(name: []const u8, _: usize) bool {
-    return std.mem.endsWith(u8, name, ".linear_attn.in_proj_a.weight") or
-        std.mem.endsWith(u8, name, ".linear_attn.in_proj_b.weight");
-}
-
-fn f32ToBf16(x: f32) u16 {
-    const u: u32 = @bitCast(x);
-    if ((u & 0x7fff_ffff) > 0x7f80_0000) return @truncate((u >> 16) | 0x0040);
-    return @truncate((u +% 0x7fff +% ((u >> 16) & 1)) >> 16);
-}
-
-fn ownBuffer(a: std.mem.Allocator, owned: *std.ArrayList(mtl.Buffer), b: mtl.Buffer) !void {
-    owned.append(a, b) catch |err| {
-        b.deinit();
-        return err;
-    };
-}
-
-fn checked(t: cp.Tensor, dtype: cp.DType, shape: []const usize) !cp.Tensor {
-    if (t.dtype != dtype or t.rank != shape.len or !std.mem.eql(usize, t.shape[0..t.rank], shape)) return error.BadNativeTensor;
-    return t;
-}
-
-fn checkedConv(t: cp.Tensor, n: usize, kernel: usize) !cp.Tensor {
-    if (t.dtype != .bf16) return error.BadNativeTensor;
-    const ok = (t.rank == 2 and t.shape[0] == n and t.shape[1] == kernel) or
-        (t.rank == 3 and t.shape[0] == n and ((t.shape[1] == kernel and t.shape[2] == 1) or (t.shape[1] == 1 and t.shape[2] == kernel)));
-    if (!ok) return error.BadNativeTensor;
-    var out = t;
-    out.rank = 3;
-    out.shape = .{ n, kernel, 1, 1, 1 };
-    return out;
-}
-
-fn decayLog(t: cp.Tensor, n: usize) !cp.Tensor {
-    return checked(t, if (t.dtype == .f32) .f32 else .bf16, &.{n});
-}
-
-fn scalarBf16(a: std.mem.Allocator, device: mtl.Device, owned: *std.ArrayList(mtl.Buffer), t: cp.Tensor, n: usize) !cp.Tensor {
-    if (t.rank != 1 or t.shape[0] != n) return error.BadNativeTensor;
-    if (t.dtype == .bf16) return t;
-    if (t.dtype != .f32 and t.dtype != .f16) return error.BadNativeTensor;
-    const buf = try device.buffer(n * 2, mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked);
-    try ownBuffer(a, owned, buf);
-    const dst = buf.slice(u16, n);
-    if (t.dtype == .f32) {
-        for (t.host(f32)[0..n], dst) |v, *d| d.* = f32ToBf16(v);
-    } else {
-        for (t.host(f16)[0..n], dst) |v, *d| d.* = f32ToBf16(@floatCast(v));
-    }
-    return .{ .buffer = buf, .offset = 0, .bytes = n * 2, .dtype = .bf16, .shape = .{ n, 1, 1, 1, 1 }, .rank = 1 };
-}
-
-fn codebookOf(ta: std.mem.Allocator, ck: *const cp.Checkpoint, module: []const u8) !format.Codebook {
-    var book: format.Codebook = .inst3;
-    var seen = false;
-    for (markers) |m| {
-        const name = try std.mem.concat(ta, u8, &.{ module, ".", m.name });
-        if (!ck.has(name)) continue;
-        if (seen) return error.BadNativeTensor;
-        const t = try ck.get(name);
-        if (t.dtype != .i32 or t.bytes != 4) return error.BadNativeTensor;
-        const val = std.mem.readInt(u32, t.buffer.contents()[t.offset..][0..4], .little);
-        if (val != m.value) return error.BadNativeTensor;
-        book = switch (m.codebook) {
-            .inst3 => .inst3,
-            .mcg => .mcg,
-            .mul1 => .mul1,
-        };
-        seen = true;
-    }
-    return book;
-}
-
-fn loadMat(a: std.mem.Allocator, device: mtl.Device, ck: *const cp.Checkpoint, stage: *cp.Stage, owned: *std.ArrayList(mtl.Buffer), module: []const u8, n: usize, k: usize) !Exl3Mat {
-    var arena = std.heap.ArenaAllocator.init(a);
-    defer arena.deinit();
-    const ta = arena.allocator();
-    const trellis_name = try std.mem.concat(ta, u8, &.{ module, ".trellis" });
-    if (ck.has(trellis_name)) {
-        const trellis = try ck.get(trellis_name);
-        if (trellis.dtype != .i16 or trellis.rank != 3 or trellis.shape[0] != k / 16 or trellis.shape[1] != n / 16 or trellis.shape[2] % 8 != 0)
-            return error.BadNativeTensor;
-        const halves: u8 = std.math.cast(u8, trellis.shape[2] / 8) orelse return error.BadNativeTensor;
-        const codebook = try codebookOf(ta, ck, module);
-        if (halves % 2 == 1 and codebook == .mcg) return error.UnsupportedExl3Width; // mcg half: DSV4.1 only
-        const suh_name = try std.mem.concat(ta, u8, &.{ module, ".suh" });
-        const su_packed = !ck.has(suh_name);
-        const su_t = try ck.get(if (su_packed) try std.mem.concat(ta, u8, &.{ module, ".su" }) else suh_name);
-        const sv_t = try ck.get(try std.mem.concat(ta, u8, &.{ module, if (su_packed) ".sv" else ".svh" }));
-        if (su_packed) {
-            _ = try checked(su_t, .i16, &.{k / 16});
-            _ = try checked(sv_t, .i16, &.{n / 16});
-        } else {
-            _ = try checked(su_t, .f16, &.{k});
-            _ = try checked(sv_t, .f16, &.{n});
-        }
-        const bias_name = try std.mem.concat(ta, u8, &.{ module, ".bias" });
-        const bias: ?proj.View = if (ck.has(bias_name)) blk: {
-            const bt = try checked(try ck.get(bias_name), .f16, &.{n});
-            break :blk .{ .buffer = bt.buffer, .offset = bt.offset };
-        } else null;
-        const mat = proj.Matrix{
-            .trellis = .{ .buffer = trellis.buffer, .offset = trellis.offset },
-            .suh = .{ .buffer = su_t.buffer, .offset = su_t.offset },
-            .svh = .{ .buffer = sv_t.buffer, .offset = sv_t.offset },
-            .bias = bias,
-            .k = k,
-            .n = n,
-            .width = .{ .halves = halves },
-            .codebook = codebook,
-            .suh_format = if (su_packed) .packed_signs else .f16,
-            .svh_format = if (su_packed) .packed_signs else .f16,
-        };
-        try mat.validate();
-        return .{ .exl3 = .{ .mat = mat } };
-    }
-    const wname = try std.mem.concat(ta, u8, &.{ module, ".weight" });
-    const resident = ck.tensors.contains(wname);
-    var t: cp.Tensor = undefined;
-    if (resident) {
-        t = try ck.get(wname);
-    } else {
-        try stage.reserve(ck, &.{wname});
-        t = try stage.read(ck, wname);
-    }
-    defer if (!resident) stage.reset();
-    if (t.rank != 2 or t.shape[0] != n or t.shape[1] != k) return error.BadNativeTensor;
-    if (t.dtype == .bf16 and resident) {
-        return .{ .bf16 = .{ .weight = t.buffer, .offset = t.offset, .n = @intCast(n), .k = @intCast(k) } };
-    }
-    const count = n * k;
-    const buf = try device.buffer(count * 2, mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked);
-    try ownBuffer(a, owned, buf);
-    const dst = buf.slice(u16, count);
-    switch (t.dtype) {
-        .bf16 => @memcpy(dst, t.host(u16)[0..count]),
-        .f16 => for (t.host(f16)[0..count], dst) |v, *d| {
-            d.* = f32ToBf16(@floatCast(v));
-        },
-        .f32 => for (t.host(f32)[0..count], dst) |v, *d| {
-            d.* = f32ToBf16(v);
-        },
-        else => return error.BadNativeTensor,
-    }
-    return .{ .bf16 = .{ .weight = buf, .offset = 0, .n = @intCast(n), .k = @intCast(k) } };
-}
-
-const Part = struct { name: []const u8, n: usize };
-
-fn loadLinear(a: std.mem.Allocator, device: mtl.Device, ck: *const cp.Checkpoint, stage: *cp.Stage, owned: *std.ArrayList(mtl.Buffer), exl3_runs: *std.ArrayList([]Exl3Run), parts: []const Part, k: usize) !projection.Linear {
-    if (parts.len == 0) return error.BadProjectionShape;
-    const runs = try a.alloc(Exl3Run, parts.len);
-    errdefer a.free(runs);
-    var first: u32 = 0;
-    for (parts, runs) |p, *r| {
-        r.* = .{ .mat = try loadMat(a, device, ck, stage, owned, p.name, p.n, k), .first = first };
-        first += @intCast(p.n);
-    }
-    try exl3_runs.append(a, runs);
-    const dummy = projection.Ref{ .buffer = owned.items[0] };
-    return .{
-        .words = dummy,
-        .pairs = dummy,
-        .n = first,
-        .k = @intCast(k),
-        .tile = 32,
-        .slices = 1,
-        .bits = 4,
-        .group = 64,
-        .exl3 = .{ .runs = runs, .n = first, .k = @intCast(k) },
-    };
-}
-
-fn namespace(ck: *const cp.Checkpoint) !struct { text: []const u8, head: []const u8 } {
-    const text: []const u8 = if (ck.has("model.language_model.embed_tokens.weight"))
-        "model.language_model."
-    else if (ck.has("language_model.model.embed_tokens.weight"))
-        "language_model.model."
-    else if (ck.has("model.embed_tokens.weight"))
-        "model."
-    else
-        return error.MissingTextNamespace;
-    const head = if (ck.has("lm_head.trellis") or ck.has("lm_head.weight"))
-        "lm_head"
-    else
-        try std.fmt.allocPrint(ck.allocator, "{s}lm_head", .{text});
-    return .{ .text = text, .head = head };
-}
-
-pub fn loadWeights(a: std.mem.Allocator, device: mtl.Device, ck: *const cp.Checkpoint, s: *const cfg.Shard) !wts.Weights {
-    if (s.ranks != 1 or s.local.moe()) return error.UnqualifiedQwenFormat;
-    const c = s.local;
-    const ns = try namespace(ck);
-    defer if (!std.mem.eql(u8, ns.head, "lm_head")) a.free(ns.head);
-    var owned: std.ArrayList(mtl.Buffer) = .empty;
-    errdefer {
-        for (owned.items) |b| b.deinit();
-        owned.deinit(a);
-    }
-    var exl3_runs: std.ArrayList([]Exl3Run) = .empty;
-    errdefer {
-        for (exl3_runs.items) |r| a.free(r);
-        exl3_runs.deinit(a);
-    }
-    const layers = try a.alloc(wts.Layer, c.layers);
-    errdefer a.free(layers);
-    try ownBuffer(a, &owned, try device.buffer(16, mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked));
-    var stage = cp.Stage{ .device = device };
-    defer stage.deinit();
-    const embed_name = try std.mem.concat(a, u8, &.{ ns.text, "embed_tokens.weight" });
-    defer a.free(embed_name);
-    const embed_bf16 = try checked(try ck.get(embed_name), .bf16, &.{ c.vocab, c.hidden });
-    for (layers, 0..) |*l, i| {
-        var arena = std.heap.ArenaAllocator.init(a);
-        defer arena.deinit();
-        const ta = arena.allocator();
-        const lp = try std.fmt.allocPrint(ta, "{s}layers.{d}.", .{ ns.text, i });
-        const cat = struct {
-            fn f(alloc: std.mem.Allocator, p: []const u8, sub: []const u8) ![]const u8 {
-                return std.mem.concat(alloc, u8, &.{ p, sub });
-            }
-        }.f;
-        const mixer: @FieldType(wts.Layer, "mixer") = switch (c.kind(i)) {
-            .linear => .{ .linear = .{
-                .qkv = try loadLinear(a, device, ck, &stage, &owned, &exl3_runs, &.{.{ .name = try cat(ta, lp, "linear_attn.in_proj_qkv"), .n = c.gdnQkvDim() }}, c.hidden),
-                .zba = try loadLinear(a, device, ck, &stage, &owned, &exl3_runs, &.{
-                    .{ .name = try cat(ta, lp, "linear_attn.in_proj_z"), .n = c.gdnValueDim() },
-                    .{ .name = try cat(ta, lp, "linear_attn.in_proj_b"), .n = c.v_heads },
-                    .{ .name = try cat(ta, lp, "linear_attn.in_proj_a"), .n = c.v_heads },
-                }, c.hidden),
-                .out = try loadLinear(a, device, ck, &stage, &owned, &exl3_runs, &.{.{ .name = try cat(ta, lp, "linear_attn.out_proj"), .n = c.hidden }}, c.gdnValueDim()),
-                .conv = try checkedConv(try ck.get(try cat(ta, lp, "linear_attn.conv1d.weight")), c.gdnQkvDim(), c.conv_kernel),
-                .a_log = try decayLog(try ck.get(try cat(ta, lp, "linear_attn.A_log")), c.v_heads),
-                .dt = try scalarBf16(a, device, &owned, try ck.get(try cat(ta, lp, "linear_attn.dt_bias")), c.v_heads),
-                .norm = try scalarBf16(a, device, &owned, try ck.get(try cat(ta, lp, "linear_attn.norm.weight")), c.dv),
-            } },
-            .attention => .{ .attention = .{
-                .q = try loadLinear(a, device, ck, &stage, &owned, &exl3_runs, &.{.{ .name = try cat(ta, lp, "self_attn.q_proj"), .n = c.qDim() }}, c.hidden),
-                .kv = try loadLinear(a, device, ck, &stage, &owned, &exl3_runs, &.{
-                    .{ .name = try cat(ta, lp, "self_attn.k_proj"), .n = c.kvDim() },
-                    .{ .name = try cat(ta, lp, "self_attn.v_proj"), .n = c.kvDim() },
-                }, c.hidden),
-                .out = try loadLinear(a, device, ck, &stage, &owned, &exl3_runs, &.{.{ .name = try cat(ta, lp, "self_attn.o_proj"), .n = c.hidden }}, c.heads * c.head_dim),
-                .q_norm = try scalarBf16(a, device, &owned, try ck.get(try cat(ta, lp, "self_attn.q_norm.weight")), c.head_dim),
-                .k_norm = try scalarBf16(a, device, &owned, try ck.get(try cat(ta, lp, "self_attn.k_norm.weight")), c.head_dim),
-            } },
-        };
-        l.* = .{
-            .norm = try scalarBf16(a, device, &owned, try ck.get(try cat(ta, lp, "input_layernorm.weight")), c.hidden),
-            .post_norm = try scalarBf16(a, device, &owned, try ck.get(try cat(ta, lp, "post_attention_layernorm.weight")), c.hidden),
-            .gu = try loadLinear(a, device, ck, &stage, &owned, &exl3_runs, &.{
-                .{ .name = try cat(ta, lp, "mlp.gate_proj"), .n = c.intermediate },
-                .{ .name = try cat(ta, lp, "mlp.up_proj"), .n = c.intermediate },
-            }, c.hidden),
-            .down = try loadLinear(a, device, ck, &stage, &owned, &exl3_runs, &.{.{ .name = try cat(ta, lp, "mlp.down_proj"), .n = c.hidden }}, c.intermediate),
-            .mixer = mixer,
-        };
-    }
-    const norm_name = try std.mem.concat(a, u8, &.{ ns.text, "norm.weight" });
-    defer a.free(norm_name);
-    const norm = try scalarBf16(a, device, &owned, try ck.get(norm_name), c.hidden);
-    const head = try loadLinear(a, device, ck, &stage, &owned, &exl3_runs, &.{.{ .name = ns.head, .n = c.vocab }}, c.hidden);
-    const dummy_embed: projection.Triple = .{ .weight = embed_bf16, .scales = embed_bf16, .biases = embed_bf16, .bits = 4, .group = 64 };
-    return .{
-        .allocator = a,
-        .layers = layers,
-        .embed = dummy_embed,
-        .embed_bf16 = embed_bf16,
-        .norm = norm,
-        .head = head,
-        .owned = owned,
-        .exl3_runs = exl3_runs,
-    };
-}
+pub const prefixes = load_mod.prefixes;
+pub const deferred = load_mod.deferred;
+pub const loadWeights = load_mod.loadWeights;
