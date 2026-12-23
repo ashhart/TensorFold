@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- minimax_m3: one forward layer schedule for the CUDA and Metal backends (#11426). Thanks to @joshuaswarren.
+
 - utq: read checkpoint-stored group-64 INT8 and NF4 auxiliary tensors on CPU with validated shapes, inode/size checks, and finite-scale guards (#11412). Thanks to @swbiggart.
 
 - spark25: read config fields and EOS through core and pin refusal diagnostics (#10845). Thanks to @Haki0x.
