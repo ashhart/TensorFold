@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- dsv41: add direct io_uring/O_DIRECT 4 KiB-aligned SSD expert reader and unified slot slab with bounded SQE splitting and safe ring teardown (#11437, refs #11213). Thanks to @lxman.
+
 - docs: name the lenient switches in environment.md and give TENSORFOLD_ROWS_SYNC its strict row (#11455). Thanks to @karthikodes.
 
 - vulkan_tf: sort NaN router scores below every finite expert via bitwise NaN check in Ergo and Inkling 2 routers (#11504, refs #11377). Thanks to @joshuaswarren.
