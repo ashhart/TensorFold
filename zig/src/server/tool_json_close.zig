@@ -1,27 +1,29 @@
-//! A legacy envelope closer outside a JSON-led payload's strings, retained between stream feeds.
+//! A legacy envelope closer outside a JSON-led payload's strings and GLM/XML data spans, retained between feeds.
 const std = @import("std");
+const work = @import("tool_scan_work.zig");
 
 const tag = "</tool_call>";
+/// Data span openers and their closers, matched without case as ``tool_parse_bounds.dataSpan`` matches them.
+const spans = [_][2][]const u8{ .{ "<arg_value>", "</arg_value>" }, .{ "<arg_key>", "</arg_key>" }, .{ "<parameter=", "</parameter>" } };
+const named = 2; // ``<parameter=NAME>``: the span opens past its name's ``>``
 
 pub const Closer = struct {
     at: usize,
     json: ?bool = null, // decided by the payload's first non-blank byte, once one has arrived
     in_string: bool = false,
     escaped: bool = false,
+    span: ?usize = null, // the open data span's index in ``spans``: its value is data
+    stray: ?usize = null, // the open span's first closer: the envelope's end should the span never close
+    name_at: usize = 0, // where a ``<parameter=`` name's scan resumes
 
-    /// The closer's start in `text` (the reply so far), or null until it has arrived whole.
-    pub fn next(c: *Closer, text: []const u8) ?usize {
+    /// The closer's start in `text` (the reply so far), or null until it has arrived whole; `final` once it ends.
+    pub fn next(c: *Closer, text: []const u8, final: bool) ?usize {
         if (c.json == null) {
             while (c.at < text.len and (text[c.at] == ' ' or text[c.at] == '\t' or text[c.at] == '\r' or text[c.at] == '\n')) c.at += 1;
             if (c.at >= text.len) return null; // nothing to decide on yet
             c.json = text[c.at] == '{' or text[c.at] == '[';
         }
-        if (!c.json.?) {
-            // not JSON: the first closer anywhere; a feed resumes where a partial closer may begin
-            if (std.ascii.findIgnoreCasePos(text, c.at, tag)) |at| return at;
-            c.at = @max(c.at, text.len -| (tag.len - 1));
-            return null;
-        }
+        if (!c.json.?) return c.data(text, final);
         while (c.at < text.len) : (c.at += 1) {
             const ch = text[c.at];
             if (c.in_string) {
@@ -44,11 +46,65 @@ pub const Closer = struct {
         }
         return null;
     }
+
+    /// Not JSON: the first closer outside a closed data span; each `<` is read once, a feed resumes at a cut tag.
+    fn data(c: *Closer, text: []const u8, final: bool) ?usize {
+        while (work.scalar(text, c.at, '<')) |p| {
+            const rest = text[p..];
+            c.at = p;
+            if (!final and cut(rest)) return null;
+            c.at = p + 1;
+            if (c.span) |k| {
+                if (std.ascii.startsWithIgnoreCase(rest, spans[k][1])) {
+                    c.span = null;
+                    c.stray = null;
+                    c.at = p + spans[k][1].len;
+                } else if (c.stray == null) {
+                    if (std.ascii.startsWithIgnoreCase(rest, tag)) c.stray = p;
+                } else if (opener(rest) != null) return c.stray; // a closer, then a new span: it never closed
+                continue;
+            }
+            if (std.ascii.startsWithIgnoreCase(rest, tag)) return p;
+            const k = opener(rest) orelse continue;
+            var past = p + spans[k][0].len;
+            if (k == named) {
+                // ``<parameter=NAME>``, NAME without blanks, `<` or `>`: a name cut by the feed's end waits
+                var i = @max(past, c.name_at);
+                while (i < text.len and !std.ascii.isWhitespace(text[i]) and text[i] != '<' and text[i] != '>') i += 1;
+                if (i == text.len and !final) {
+                    c.at = p;
+                    c.name_at = i;
+                    return null;
+                }
+                c.name_at = 0;
+                if (i == past or i == text.len or text[i] != '>') continue;
+                past = i + 1;
+            }
+            c.span = k;
+            c.at = past;
+        }
+        c.at = text.len;
+        return if (final) c.stray else null;
+    }
 };
 
+/// The data span `rest` opens, by its opener's index in ``spans``.
+pub fn opener(rest: []const u8) ?usize {
+    for (spans, 0..) |s, k| if (std.ascii.startsWithIgnoreCase(rest, s[0])) return k;
+    return null;
+}
+
+/// `rest` is the start of a tag the feed's end cut: the closer, or a data span's opener or closer.
+pub fn cut(rest: []const u8) bool {
+    if (rest.len < tag.len and std.ascii.startsWithIgnoreCase(tag, rest)) return true;
+    for (spans) |s| for (s) |t| if (rest.len < t.len and std.ascii.startsWithIgnoreCase(t, rest)) return true;
+    return false;
+}
+
+/// The closer in a whole reply from `at`, the payload's first byte.
 pub fn find(text: []const u8, at: usize) ?usize {
     var closer: Closer = .{ .at = at };
-    return closer.next(text);
+    return closer.next(text, true);
 }
 
 test "the closer: found whole or fed a byte at a time, JSON-led or not, never inside a JSON string" {
@@ -67,7 +123,7 @@ test "the closer: found whole or fed a byte at a time, JSON-led or not, never in
         var c: Closer = .{ .at = 0 };
         var got: ?usize = null;
         for (1..case.text.len + 1) |n| {
-            got = c.next(case.text[0..n]);
+            got = c.next(case.text[0..n], n == case.text.len);
             if (got != null) break;
         }
         try t.expectEqual(case.want, got);

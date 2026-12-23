@@ -256,6 +256,7 @@ test {
     _ = @import("tool_json_cut_routes_test.zig");
     _ = @import("tool_glm_stream_test.zig");
     _ = @import("tool_glm_commit_test.zig");
+    _ = @import("tool_span_close_test.zig");
     _ = @import("tool_glm_messages_test.zig");
     _ = @import("tool_dsml_stream_test.zig");
     _ = @import("tool_dsml_reply_test.zig");
