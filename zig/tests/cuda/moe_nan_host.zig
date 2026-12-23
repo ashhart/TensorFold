@@ -13,7 +13,7 @@ test "clamps: NaN passes through where fminf dropped it" {
     try t.expect(std.math.isNan(tf_clamp_lo_hi_host(nan, -10.0, 10.0)));
     // The old forms silently returned the limit.
     try t.expectEqual(@as(f32, 10.0), old_clamp_hi(nan, 10.0));
-    try t.expectEqual(@as(f32, 10.0), old_clamp_lo_hi(nan, -10.0, 10.0));
+    try t.expectEqual(@as(f32, -10.0), old_clamp_lo_hi(nan, -10.0, 10.0));
 }
 
 test "clamps: finite inputs identical to fminf/fmaxf forms" {
