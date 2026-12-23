@@ -5,8 +5,13 @@ const limits = @import("limits.zig");
 const fast = @import("weight_only_fast_records.zig");
 const tiles = @import("projection_tile_records.zig");
 const hcn = @import("qwen4_hcn_rows.zig");
+const m1_opt = @import("qwen4_m1_opt_records.zig");
 fn fiveSm(name: []const u8) bool {
     for (fast.cuda ++ tiles.cuda ++ hcn.cuda) |r| if (std.mem.eql(u8, r.launch.name, name)) return true;
+    return false;
+}
+fn isM1Opt(name: []const u8) bool {
+    for (m1_opt.cuda) |r| if (std.mem.eql(u8, r.launch.name, name)) return true;
     return false;
 }
 test "Qwen4 CUDA receipts: fresh 13.0 resources fit five SMs without qualifying another compiler" {
@@ -14,6 +19,7 @@ test "Qwen4 CUDA receipts: fresh 13.0 resources fit five SMs without qualifying 
     const a = t.allocator;
     var count: usize = 0;
     var five: usize = 0;
+    var m1_count: usize = 0;
     for (registry.all_cuda) |record| {
         if (!std.mem.startsWith(u8, record.launch.image, "qwen4_")) continue;
         if (std.mem.eql(u8, record.launch.symbol, "q4_exlr8_jobs")) {
@@ -39,6 +45,17 @@ test "Qwen4 CUDA receipts: fresh 13.0 resources fit five SMs without qualifying 
             try t.expectEqual(@as(usize, 0), try registry.checkCuda(a, &.{record}, true));
             for ([_]limits.Nvcc{ .{ .major = 13, .minor = 2 }, .{ .major = 13, .minor = 3 }, .{ .major = 14, .minor = 0 } }) |version|
                 try t.expectEqualDeep(registry.none, registry.usageFor(record, version));
+            continue;
+        }
+        if (isM1Opt(record.launch.name)) {
+            // The M=1 opt launches carry five-SM 13.3 receipts; earlier and later compilers stay pending.
+            m1_count += 1;
+            try t.expect(record.later_pending);
+            for ([_]?limits.Nvcc{ null, .{ .major = 13, .minor = 0 }, .{ .major = 13, .minor = 2 }, .{ .major = 14, .minor = 0 } }) |version|
+                try t.expectEqualDeep(registry.none, registry.usageFor(record, version));
+            var fresh = record;
+            fresh.usage = registry.usageFor(record, .{ .major = 13, .minor = 3 });
+            try t.expectEqual(@as(usize, 0), try registry.checkCuda(a, &.{fresh}, true));
             continue;
         }
         count += 1;
@@ -67,6 +84,7 @@ test "Qwen4 CUDA receipts: fresh 13.0 resources fit five SMs without qualifying 
     }
     try t.expectEqual(@as(usize, 33 + 3 * 5 + 6), count);
     try t.expectEqual(fast.cuda.len + tiles.cuda.len + hcn.cuda.len, five);
+    try t.expectEqual(m1_opt.cuda.len, m1_count);
 }
 
 test "Qwen4 routed FP8 prompt records cover both launches on sm_121 only" {

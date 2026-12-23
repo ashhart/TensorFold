@@ -15,19 +15,24 @@ pub fn HcOpt(comptime C: type) type {
         argmax_final: ?C.Function = null,
         scratch: ?C.DeviceBuffer = null,
 
+        fn optFn(module: *const C.Module, name: [:0]const u8) ?C.Function {
+            if (comptime @hasDecl(C.Module, "optionalFunction")) return module.optionalFunction(name) catch null;
+            return module.function(name) catch null;
+        }
+
         pub fn init(module: *const C.Module) Self {
             var out: Self = .{};
-            if (module.function("tf_qwen4_hc_norm_2048_4") catch null) |f| {
+            if (optFn(module, "tf_qwen4_hc_norm_2048_4")) |f| {
                 if ((f.attribute(.max_threads_per_block) catch 0) >= 256) out.hc_norm = f;
             }
-            if (module.function("tf_qwen4_hc_writeback_norm_2048_4") catch null) |f| {
+            if (optFn(module, "tf_qwen4_hc_writeback_norm_2048_4")) |f| {
                 if ((f.attribute(.max_threads_per_block) catch 0) >= 256) out.hc_wb_norm = f;
             }
-            if (module.function("tf_qwen4_embed_broadcast") catch null) |f| {
+            if (optFn(module, "tf_qwen4_embed_broadcast")) |f| {
                 if ((f.attribute(.max_threads_per_block) catch 0) >= 256) out.embed_bcast = f;
             }
-            if (module.function("tf_qwen4_argmax_bf16_part") catch null) |fp| {
-                if (module.function("tf_qwen4_argmax_bf16_final") catch null) |ff| {
+            if (optFn(module, "tf_qwen4_argmax_bf16_part")) |fp| {
+                if (optFn(module, "tf_qwen4_argmax_bf16_final")) |ff| {
                     if ((fp.attribute(.max_threads_per_block) catch 0) >= 256 and (ff.attribute(.max_threads_per_block) catch 0) >= 128) {
                         out.argmax_part = fp;
                         out.argmax_final = ff;
