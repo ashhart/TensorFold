@@ -12,25 +12,6 @@ test "Clef Metal axial frequencies match the BF16 replay build" {
     try std.testing.expectEqual(@as(u64, 0x948ac42242acb61d), std.hash.Wyhash.hash(0, std.mem.asBytes(&inv_freq)));
 }
 
-// GB10 cuBLASLt 130101. Count patch rows in the tower and merged rows in the final two products.
-fn plan(rows: u32, n: u32, k: u32) [2]u32 {
-    if (n == 1152 and rows >= 20 and rows <= 64) {
-        const alt = (k == 1536 and rows != 28) or (k == 1152 and rows <= 28) or
-            (k == 4304 and rows >= 36 and rows <= 60);
-        return .{ 1, if (alt) 8 else 7 };
-    }
-    if (rows >= 20 and rows <= 32 and (n == 3456 or n == 4304)) return .{ 192, 2 };
-    if (k == 4608) {
-        if (rows == 1) return .{ 16, 10 };
-        if (rows >= 17 and rows <= 32) {
-            if (n == 4608) return .{ 576, 2 };
-            return .{ 1, if (rows <= 20 or rows == 28) 8 else 7 };
-        }
-        if (n == 2048 and rows >= 33 and rows <= 96) return .{ if (rows <= 64) 576 else 960, 2 };
-    }
-    return .{ k, 0 };
-}
-
 pub fn Kernels(comptime M: type, comptime Tower: type, comptime Ref: type) type {
     return struct {
         const Self = @This();
@@ -38,13 +19,13 @@ pub fn Kernels(comptime M: type, comptime Tower: type, comptime Ref: type) type 
         pipes: [std.enums.values(Op).len]M.Pipeline = undefined,
         count: usize = 0,
 
-        pub fn load(device: M.Device, t: *const Tower, gb10: bool) !Self {
+        pub fn load(device: M.Device, t: *const Tower) !Self {
             const c = t.c;
             if (c.depth != 27 or c.hidden != 1152 or c.heads != 16 or c.intermediate != 4304 or
                 c.patch != 16 or c.temporal != 2 or c.merge != 2 or c.out_hidden != 2048 or
                 c.taps().len != 0) return error.Clef2VisionGeometry;
             const src = @import("metal_clef_sources.zig");
-            const lib = try M.Library.fromSource(device, src.select("vision", gb10), src.options(M));
+            const lib = try M.Library.fromSource(device, src.vision, src.options(M));
             defer lib.deinit();
             var self: Self = .{};
             errdefer self.deinit();
@@ -74,9 +55,8 @@ pub fn Kernels(comptime M: type, comptime Tower: type, comptime Ref: type) type 
         }
 
         fn linear(self: *const Self, e: M.ComputeEncoder, x: Ref, w: Ref, b: Ref, y: Ref, rows: u32, n: u32, k: u32) void {
-            const split = plan(rows, n, k);
             self.bind(e, .linear, &.{ x, w, b, y });
-            e.setValue([5]u32{ k, n, 0, split[0], split[1] }, 4);
+            e.setValue([2]u32{ k, n }, 4);
             e.dispatchThreads(M.Size.of(n, rows, 1), M.Size.of(128, 1, 1));
         }
 
@@ -142,17 +122,4 @@ pub fn Kernels(comptime M: type, comptime Tower: type, comptime Ref: type) type 
             }
         }
     };
-}
-
-test "Clef-2 vision projections distinguish patch and merged counts" {
-    const t = std.testing;
-    try t.expectEqual([2]u32{ 1, 8 }, plan(32, 1152, 1536));
-    try t.expectEqual([2]u32{ 1, 7 }, plan(32, 1152, 4304));
-    try t.expectEqual([2]u32{ 1, 8 }, plan(36, 1152, 4304));
-    try t.expectEqual([2]u32{ 192, 2 }, plan(32, 3456, 1152));
-    try t.expectEqual([2]u32{ 1152, 0 }, plan(256, 3456, 1152));
-    try t.expectEqual([2]u32{ 16, 10 }, plan(1, 4608, 4608));
-    try t.expectEqual([2]u32{ 576, 2 }, plan(64, 2048, 4608));
-    try t.expectEqual([2]u32{ 960, 2 }, plan(65, 2048, 4608));
-    try t.expectEqual([2]u32{ 4608, 0 }, plan(97, 2048, 4608));
 }
