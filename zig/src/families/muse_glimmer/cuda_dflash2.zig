@@ -19,7 +19,7 @@ const DeviceBuffer = cuda.DeviceBuffer;
 const Q4Mat = q4_mod.Q4Mat;
 
 pub const default_ring_size: u32 = 4096;
-pub const max_draft_graphs: usize = 16;
+pub const max_draft_graphs: usize = 64;
 pub const max_ctx_graphs: usize = 64;
 
 pub const DConfig = @import("cuda_df2_config.zig").DConfig;
@@ -41,6 +41,7 @@ pub const DraftGraphEntry = struct {
 pub const DraftGraphCache = struct {
     entries: [max_draft_graphs]DraftGraphEntry = @splat(.{}),
     tick: u64 = 0,
+    enabled: bool = true,
     captures: u64 = 0,
     replays: u64 = 0,
 
@@ -93,6 +94,7 @@ pub const CtxGraphCache = struct {
     seen_offset_keys: [16]?CtxGraphKey = @splat(null),
     seen_cursor: usize = 0,
     tick: u64 = 0,
+    enabled: bool = true,
     captures: u64 = 0,
     replays: u64 = 0,
 
@@ -597,7 +599,7 @@ pub const Drafter = struct {
             dr.host_tree_params[0] = tp;
             try dr.d.check(dr.d.api.cuMemcpyHtoDAsync_v2(dr.tree_params_dev, &dr.host_tree_params, @sizeOf(tree_mod.TreeParams), s.handle), "cuMemcpyHtoDAsync");
         }
-        if (!use_graph) return dr.encodeDraftBodyEx(s, target_w, slot, verify_ids_opt, verify_pos_opt, use_tree);
+        if (!use_graph or !dr.draft_graphs.enabled) return dr.encodeDraftBodyEx(s, target_w, slot, verify_ids_opt, verify_pos_opt, use_tree);
         const key: DraftGraphKey = .{
             .slot = slot,
             .verify_ids = verify_ids_opt,
@@ -613,16 +615,27 @@ pub const Drafter = struct {
         }
         try dr.encodeDraftBodyEx(s, target_w, slot, verify_ids_opt, verify_pos_opt, use_tree);
         try s.synchronize();
-        try cuda.graph.beginCapture(s, .relaxed);
-        errdefer {
+        cuda.graph.beginCapture(s, .relaxed) catch |err| {
+            if (err == error.GraphNotPermitted) {
+                dr.draft_graphs.enabled = false;
+                return;
+            }
+            return err;
+        };
+        dr.encodeDraftBodyEx(s, target_w, slot, verify_ids_opt, verify_pos_opt, use_tree) catch |err| {
             var aborted = cuda.graph.endCapture(s) catch null;
             if (aborted) |*g| g.deinit();
-        }
-        try dr.encodeDraftBodyEx(s, target_w, slot, verify_ids_opt, verify_pos_opt, use_tree);
+            return err;
+        };
         var g = try cuda.graph.endCapture(s);
         defer g.deinit();
-        var exec = try g.instantiate();
-        errdefer exec.deinit();
+        const exec = g.instantiate() catch |err| {
+            if (err == error.GraphNotPermitted) {
+                dr.draft_graphs.enabled = false;
+                return;
+            }
+            return err;
+        };
         const victim = dr.draft_graphs.allocVictim();
         victim.* = .{ .valid = true, .key = key, .exec = exec, .used = dr.draft_graphs.tick };
         dr.draft_graphs.captures += 1;
