@@ -29,6 +29,19 @@ fn advBf16(st: *u64) u16 {
     return sign | exp | mant;
 }
 
+/// Full-range BF16 covering subnormals, signed zero, wide (2^-60..2^60), and extreme (2^-126..2^127) values.
+fn wideAdvBf16(st: *u64, mode: usize) u16 {
+    const r = nextRng(st) >> 32;
+    const sign: u16 = @intCast((r & 1) << 15);
+    const mant: u16 = @intCast((r >> 8) & 0x7F);
+    return switch (mode % 4) {
+        0 => sign | (if ((r & 14) == 0) @as(u16, 0) else @max(@as(u16, 1), mant)),
+        1 => sign | @as(u16, @intCast((67 + ((r >> 1) % 121)) << 7)) | mant,
+        2 => sign | @as(u16, @intCast((1 + ((r >> 1) % 254)) << 7)) | mant,
+        else => advBf16(st),
+    };
+}
+
 pub fn runLongDsaCheck(
     gpa: std.mem.Allocator,
     io: std.Io,
@@ -105,6 +118,42 @@ pub fn runLongDsaCheck(
         try runOneCase(io, queue, k, ih, w_scale, 65536, 15, true, "tree", q_ix, w_ix, ix_bf16, mrows, scores_ref, scores_got, topk_ref, topk_got, ts);
         for (0..4) |r| mr_s[r] = .{ .slot = @intCast(r), .pos = 65535 - @as(u32, @intCast(r * 7)) };
         try runOneCase(io, queue, k, ih, w_scale, 65536, 4, false, "mslt", q_ix, w_ix, ix_bf16, mrows, scores_ref, scores_got, topk_ref, topk_got, ts);
+    }
+
+    // Wide-exponent, subnormal, and extreme-scale BF16 vectors across full finite dynamic range.
+    const wide_w_tbl = [_]u16{ 0x0001, 0x007F, 0x0080, 0x0100, 0x3F80, 0xBF80, 0x7E80, 0x7F7F, 0xFF7F, 0x8000 };
+    for (0..max_rows) |r| {
+        const mode = r % 4;
+        for (0..max_ix_heads) |h| {
+            const wi = r * max_ix_heads + h;
+            ws[wi] = if (wi < wide_w_tbl.len) wide_w_tbl[wi] else wideAdvBf16(&rng, wi % 3);
+            const q_row = qs[wi * ix_dim ..][0..ix_dim];
+            for (q_row, 0..) |*dst, d| dst.* = wideAdvBf16(&rng, if ((d & 7) == 0) 0 else mode);
+        }
+    }
+    for (0..4) |slot| {
+        const base = slot * (max_ctx / 4);
+        for (0..65536) |j| {
+            const ki = base + j;
+            const mode = (j + slot) % 4;
+            const k_row = ks[ki * ix_dim ..][0..ix_dim];
+            for (k_row, 0..) |*dst, d| dst.* = wideAdvBf16(&rng, if ((d & 7) == 1) 0 else mode);
+        }
+    }
+    for ([_]u32{ 4, 8 }) |ih| {
+        const scales = [_]struct { tag: []const u8, s: f32 }{
+            .{ .tag = "w-nm", .s = 1.0 / @sqrt(@as(f32, @floatFromInt(ix_dim * ih))) },
+            .{ .tag = "w-lo", .s = 1.0e-30 },
+            .{ .tag = "w-hi", .s = 1.0e30 },
+        };
+        for (scales) |sc_cfg| {
+            for ([_]u32{ 1, 4, 8, 15 }) |m_rows| {
+                for (0..m_rows) |r| mr_s[r] = .{ .slot = 0, .pos = 65536 - m_rows + @as(u32, @intCast(r)) };
+                try runOneCase(io, queue, k, ih, sc_cfg.s, 65536, m_rows, true, sc_cfg.tag, q_ix, w_ix, ix_bf16, mrows, scores_ref, scores_got, topk_ref, topk_got, ts);
+            }
+            for (0..4) |r| mr_s[r] = .{ .slot = @intCast(r), .pos = 65535 - @as(u32, @intCast(r * 7)) };
+            try runOneCase(io, queue, k, ih, sc_cfg.s, 65536, 4, false, sc_cfg.tag, q_ix, w_ix, ix_bf16, mrows, scores_ref, scores_got, topk_ref, topk_got, ts);
+        }
     }
 }
 
