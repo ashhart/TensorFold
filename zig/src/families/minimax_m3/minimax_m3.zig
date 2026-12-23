@@ -5,6 +5,7 @@ pub const Model = @import("model.zig").Model;
 pub const drafterKind = @import("model.zig").drafterKind;
 pub const state = @import("state.zig");
 pub const forward = @import("forward.zig");
+pub const schedule = @import("forward_schedule.zig");
 pub const backend = @import("backend.zig");
 pub const budget = @import("budget.zig");
 pub const residency = @import("residency.zig");

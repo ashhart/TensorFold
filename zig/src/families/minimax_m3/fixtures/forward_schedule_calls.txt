@@ -1,0 +1,79 @@
+embed
+images
+input_norm
+attn_inputs 0
+attend 0 0
+attn_out 0 0
+ffn 0 0
+after 0
+attn_inputs 1
+attend 1 0
+attn_out 1 0
+ffn 1 0
+after 1
+attn_inputs 2
+attend 2 0
+attn_out 2 0
+ffn 2 0
+after 2
+attn_inputs 3
+attend 3 0
+attn_out 3 0
+ffn 3 0
+after 3
+finish
+embed
+images
+input_norm
+attn_inputs 0
+attend 0 0
+attn_out 0 0
+ffn 0 0
+after 0
+attn_inputs 1
+attend 1 0
+attn_out 1 0
+ffn 1 0
+after 1
+attn_inputs 2
+attend 2 0
+attn_out 2 0
+ffn 2 0
+after 2
+attn_inputs 3
+attend 3 5
+attn_out 3 5
+ffn 3 5
+after 3
+finish
+embed
+images
+input_norm
+attn_inputs 0
+attend 0 0
+attn_out 0 0
+ffn 0 0
+after 0
+attn_inputs 1
+attend 1 0
+attn_out 1 0
+ffn 1 0
+after 1
+attn_inputs 2
+attend 2 0
+attn_out 2 0
+ffn 2 0
+after 2
+attn_inputs 3
+attend 3 6
+after 3
+finish
+embed
+images
+input_norm
+attn_inputs 0
+attend 0 2
+attn_out 0 2
+ffn 0 2
+after 0
+finish
