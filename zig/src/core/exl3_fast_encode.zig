@@ -450,3 +450,22 @@ pub fn encodeRotCombine(
     e.dispatchGroups(.{ .width = d.n / 128, .height = d.rows }, .{ .width = warps * 32 });
     e.barrier();
 }
+
+/// The hyper-connection post of rot_combine's output: streams [rows][4][n], post [rows][4], comb [rows][16].
+pub const HcPost = struct { res: View, post: View, comb: View, out: View };
+
+/// encodeRotCombine plus the hc_post of each bf16 it writes to `y`, in one launch; no barrier after, as hc_post.
+pub fn encodeRotCombPost(p: *const Pipelines, e: anytype, sums: View, shared_down: View, route_ids: View, down_desc: View, y: View, hc: HcPost, d: RotCombine) void {
+    e.setPipeline(p.rot_combpost);
+    inline for (.{ sums, shared_down, route_ids, down_desc, y }, 0..) |v, i| e.setBuffer(v.buffer, v.offset, i);
+    e.setValue(d, 5);
+    inline for (.{ hc.res, hc.post, hc.comb, hc.out }, 6..) |v, i| e.setBuffer(v.buffer, v.offset, i);
+    const warps: usize = @max(@as(usize, 1), @min(@as(usize, 8), @as(usize, d.picks)));
+    e.dispatchGroups(.{ .width = d.n / 128, .height = d.rows }, .{ .width = warps * 32 });
+}
+
+/// The combine of a fused MoE: with `hc`, the combine and its hc_post in one launch, else encodeRotCombine.
+pub fn encodeRotCombineTail(p: *const Pipelines, e: mtl.ComputeEncoder, sums: View, shared_down: View, route_ids: View, down_desc: View, y: View, hc: ?HcPost, d: RotCombine) void {
+    if (hc) |h| return encodeRotCombPost(p, e, sums, shared_down, route_ids, down_desc, y, h, d);
+    encodeRotCombine(p, e, sums, shared_down, route_ids, down_desc, y, d);
+}

@@ -322,3 +322,117 @@ static_assert(sizeof(TfExl3RotCombine) == 32, "TfExl3RotCombine ABI mismatch");
     y[ulong(d.rows) * d.y_stride] = tf_fast_round_bf16(1.0f);
   }
 }
+
+// glue_tmp.metal's hc_post of one column, its expression unchanged and, as in that file, never contracted.
+inline void tf_exl3_hc_post_col(float b, const device bfloat* res, const device float* c, const device float* post,
+                                device bfloat* y, uint dim) {
+#pragma clang fp contract(off)
+  for (uint k = 0; k < 4; ++k) {
+    const float mm = ((c[k] * float(res[0]) + c[4 + k] * float(res[dim])) + c[8 + k] * float(res[2u * dim])) +
+                     c[12 + k] * float(res[3u * dim]);
+    y[k * dim] = bfloat(post[k] * b + mm);
+  }
+}
+
+// tf_exl3_rot_combine, then each bf16 it writes through glue_tmp's tf_dsv41_g_hcpost, in one launch.
+[[kernel, max_total_threads_per_threadgroup(256)]] void tf_exl3_rot_combpost(
+    const device float* sums [[buffer(0)]],
+    const device ushort* shared_down [[buffer(1)]],
+    const device uint* route_ids [[buffer(2)]],
+    const device TfExl3FastExpert* down_desc [[buffer(3)]],
+    device ushort* y [[buffer(4)]],
+    constant TfExl3RotCombine& d [[buffer(5)]],
+    const device bfloat* hc_res [[buffer(6)]],
+    const device float* hc_post [[buffer(7)]],
+    const device float* hc_comb [[buffer(8)]],
+    device bfloat* hc_out [[buffer(9)]],
+    uint lane [[thread_index_in_simdgroup]],
+    uint sg [[simdgroup_index_in_threadgroup]],
+    uint3 tg [[threadgroup_position_in_grid]]) {
+  const uint row = tg.y;
+  const uint base = tg.x * 128u;
+  if (row >= d.rows || base >= d.n) return;
+
+  threadgroup float tmp[8u][128u];
+  threadgroup uint slots[8];
+  threadgroup uint bad_flag;
+  const ulong id_base = ulong(row) * d.picks;
+  if (sg == 0u && lane == 0u) {
+    uint exs[8];
+    uint bad = 0u;
+    for (uint a = 0u; a < d.picks; ++a) {
+      slots[a] = a;
+      exs[a] = route_ids[id_base + a];
+      if (exs[a] >= d.experts) bad = 1u;
+    }
+    bad_flag = bad;
+    if (!bad) {
+      for (uint a = 1u; a < d.picks; ++a) {
+        const uint s_cur = slots[a], e_cur = exs[a];
+        uint j = a;
+        while (j > 0u && exs[j - 1u] > e_cur) {
+          slots[j] = slots[j - 1u];
+          exs[j] = exs[j - 1u];
+          --j;
+        }
+        slots[j] = s_cur;
+        exs[j] = e_cur;
+      }
+    }
+  }
+  if (sg < d.picks) {
+    const uint ex = route_ids[id_base + sg];
+    if (ex < d.experts) {
+      const device TfExl3FastExpert* dd = down_desc + ex;
+      const device ushort* sv = dd->sv;
+      const device half* bias = dd->bias;
+      const uint sv_signs = dd->sv_signs, has_bias = dd->has_bias;
+      const ulong s_base = (ulong(row) * d.picks + sg) * d.n + base + lane;
+      float v[4];
+      TF_FAST_UNROLL
+      for (uint j = 0u; j < 4u; ++j) v[j] = sums[s_base + 32u * j];
+      tf_fast_hadamard(v, lane);
+      TF_FAST_UNROLL
+      for (uint j = 0u; j < 4u; ++j) {
+        const uint col = base + lane + 32u * j;
+        float out = (v[j] * 0.08838834764831845f) * tf_fast_scale(sv, col, sv_signs);
+        if (has_bias) out += float(bias[col]);
+        tmp[sg][lane + 32u * j] = float(bfloat(out));
+      }
+    }
+  }
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  if (sg != 0u) return;
+  const ulong y_base = ulong(row) * d.y_stride + base + lane;
+  ushort bits[4];
+  if (bad_flag != 0u) {
+    TF_FAST_UNROLL
+    for (uint j = 0u; j < 4u; ++j) y[y_base + 32u * j] = bits[j] = tf_fast_round_bf16(NAN);
+  } else {
+    float acc[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+    const uint pick_lim = (TF_FAST_CTL == 5 && !d.has_shared && d.picks > 1u) ? (d.picks - 1u) : d.picks;
+    for (uint rank = 0u; rank < pick_lim; ++rank) {
+      const uint slot = slots[rank];
+      TF_FAST_UNROLL
+      for (uint j = 0u; j < 4u; ++j) acc[j] += tmp[slot][lane + 32u * j];
+    }
+    if (d.has_shared && TF_FAST_CTL != 5) {
+      const ulong sh_base = ulong(row) * d.shared_stride + base + lane;
+      TF_FAST_UNROLL
+      for (uint j = 0u; j < 4u; ++j) acc[j] += tf_fast_bf(shared_down[sh_base + 32u * j]);
+    }
+    TF_FAST_UNROLL
+    for (uint j = 0u; j < 4u; ++j) y[y_base + 32u * j] = bits[j] = tf_fast_round_bf16(acc[j]);
+    if (TF_FAST_CTL == 7 && row == 0u && base == 0u && lane == 0u) {
+      y[ulong(d.rows) * d.y_stride] = tf_fast_round_bf16(1.0f);
+    }
+  }
+  const ulong hc_row = ulong(row) * 4u * d.n;
+  TF_FAST_UNROLL
+  for (uint j = 0u; j < 4u; ++j) {
+    const uint col = base + lane + 32u * j;
+    const float b = float(as_type<bfloat>(bits[j]));
+    tf_exl3_hc_post_col(b, hc_res + hc_row + col, hc_comb + row * 16u, hc_post + row * 4u,
+                        hc_out + hc_row + col, d.n);
+  }
+}

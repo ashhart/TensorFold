@@ -356,6 +356,35 @@ pub fn moeFastDecodeRest(
     topk: u32,
     limit: f32,
 ) !void {
+    return moeFastDecodeRestPost(fd, fp, proj, gate_up, e, w1, w3, w2, t, in, picks, wts, sact, sactq, sout, out, scratch, rows, hidden, expert_width, topk, limit, null);
+}
+
+/// moeFastDecodeRest whose combine, given `hc`, also writes the hyper-connection post of its output, one launch.
+pub fn moeFastDecodeRestPost(
+    fd: *const x3_fd.Pipelines,
+    fp: *const x3_fast.Pipelines,
+    proj: *const x3.Pipelines,
+    gate_up: *const x3.gate_up.Pipelines,
+    e: mtl.ComputeEncoder,
+    w1: Matrix,
+    w3: Matrix,
+    w2: Matrix,
+    t: xe.Tables,
+    in: Ref,
+    picks: Ref,
+    wts: Ref,
+    sact: Ref,
+    sactq: Ref,
+    sout: Ref,
+    out: Ref,
+    scratch: Ref,
+    rows: u32,
+    hidden: u32,
+    expert_width: u32,
+    topk: u32,
+    limit: f32,
+    hc: ?x3_fast.encode.HcPost,
+) !void {
     if (!eligible(w1, w3, w2, rows, hidden, expert_width, topk, scratch)) return error.UnsupportedExl3FastDecode;
     const l = try fastLayout(w1, w2, rows, hidden, expert_width, topk, scratch);
     const base = view(scratch);
@@ -460,7 +489,7 @@ pub fn moeFastDecodeRest(
 
     // Wave 7: the routed down, then the combine over both halves.
     if (use_multi) routedPassMulti(fp, e, base, down_desc, dn_plan, dn_sums, a_dn) else routedPass(fp, e, base, down_desc, view(picks), dn_sums, a_dn);
-    x3_fast.encode.encodeRotCombine(fp, e, dn_sums, view(sout), view(picks), down_desc, view(out), .{
+    x3_fast.encode.encodeRotCombineTail(fp, e, dn_sums, view(sout), view(picks), down_desc, view(out), hc, .{
         .rows = rows,
         .n = hidden,
         .picks = topk,

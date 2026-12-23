@@ -74,6 +74,7 @@ const core_records = [_]M{
     .{ .name = "dsv41 exl3 fast tf_exl3_rotate_out_reduce", .threads = 128, .tg_memory = 0, .reserved = 128 },
     .{ .name = "dsv41 exl3 fast tf_exl3_rot_swiglu_prerotate", .threads = 128, .tg_memory = 0, .reserved = 128 },
     .{ .name = "dsv41 exl3 fast tf_exl3_rot_combine", .threads = 256, .tg_memory = 4144, .reserved = 256 },
+    .{ .name = "dsv41 exl3 fast tf_exl3_rot_combpost", .threads = 256, .tg_memory = 4144, .reserved = 256 },
     .{ .name = "dsv41 gate fast dsv41_gate_fast_r1", .threads = 128, .tg_memory = 0, .reserved = 128 },
     .{ .name = "dsv41 gate fast dsv41_gate_fast_r2", .threads = 128, .tg_memory = 0, .reserved = 128 },
     .{ .name = "dsv41 gate fast dsv41_gate_fast_r4", .threads = 128, .tg_memory = 0, .reserved = 128 },
