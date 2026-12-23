@@ -92,7 +92,7 @@ pub const Config = struct {
         const w: usize = tp.world;
         if (c.heads % w != 0 or (c.kv_heads % w != 0 and w % c.kv_heads != 0)) return error.UnsupportedTp;
         if (c.intermediate % (w * nvfp4_lane_inputs) != 0 or (c.heads / w * c.head_dim) % nvfp4_lane_inputs != 0) return error.UnsupportedTp;
-        // the ranks' sums meet in tf_mg_post_norm_residual_fused, whose split-partial path holds a row in registers
+        // tf_mg_post_norm_residual_fused's fast register path holds a row of up to 2048 float4s (hidden <= 8192)
         if (c.hidden % 4 != 0 or c.hidden / 4 > 2048) return error.UnsupportedTp;
         var l = c.*;
         l.heads = c.heads / w;

@@ -224,6 +224,8 @@ pub fn follow(l: *tp.Link, e: *fwd.Engine) !void {
                 const cs = chains[0..wire.len];
                 e.prompt_pass = h.prompt != 0;
                 defer e.prompt_pass = false;
+                e.nv.tap_mask = h.tap_mask;
+                defer e.nv.tap_mask = 0;
                 try e.forwardChainsWithOptions(cs, h.emit_from, h.emit_count, .{
                     .write_taps = h.write_taps != 0,
                     .kv_only_final_layer = h.kv_only != 0,
