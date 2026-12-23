@@ -239,7 +239,7 @@ pub const Probe = struct {
             if (fill != .random or is_expert) return;
             if (p.op == .head and p.plan.mode == 0 and s.rows == 12) {
                 // Keep the large positive tile alongside two 16-wide cancellation and subnormal witnesses.
-                @memset(x[0 .. 8 * s.k], 0);
+                @memset(x[0 .. 10 * s.k], 0);
                 @memset(x[15..32], bits(255.0 / 128.0));
                 w[15] = bits(1);
                 @memset(w[16..32], bits(255.0 / 128.0));
@@ -258,6 +258,9 @@ pub const Probe = struct {
                 x[6 * s.k + 16] = 0x8001;
                 x[7 * s.k] = 0x0001;
                 x[7 * s.k + 16] = 0x8001;
+                // Test the tie below 2^-102 and the first BF16 offset that leaves -2^-126.
+                @memcpy(x[8 * s.k ..][0..3], &[_]u16{ 0x8040, bits(0x1p-102), bits(-0x1p-102) });
+                @memcpy(x[9 * s.k ..][0..3], &[_]u16{ 0x8041, bits(0x1p-102), bits(-0x1p-102) });
             }
             if (p.plan.mode == 1 or p.plan.mode == 3 or p.plan.mode == 4) {
                 // A BF16 store between chunks loses the residual before the second chunk cancels the one.
