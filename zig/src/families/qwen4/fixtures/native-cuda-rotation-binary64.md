@@ -20,12 +20,13 @@ The generated oracle SHA-256 is
 
 The device gate creates its deterministic nonzero synthetic checkpoint at
 runtime from `native-dense.json` using `reader_fixture.writeDir(..., false,
-true, false)`. The checkpoint identity inputs are:
+true, false)`. The checkpoint identity inputs at measured R7 candidate
+`63ceb9cf229bce8c5702381d5a2998a71ad104ed` are:
 
 | Input | SHA-256 |
 | --- | --- |
 | `fixtures/native-dense.json` | `bc5c45008914ee57fb3b2ef865d07996f3cb3b26fb7c2275c84d2f8caf45e35c` |
-| `reader_fixture.zig` | `d0a2a59108ed29dcde7c3b5ad6f1098e1041e76f2fc2980b1c51df2e9d165bdb` |
+| `reader_fixture.zig` | `4782146b6436d0ce25ef32d0403f14444df81f9a0dc47147399c15b2e1f864d4` |
 | `tests/qwen4/math.zig` | `3d55f2d825bbc188c6f32990fc694e84b2d3043f73ad0421427034b933405e01` |
 
 The oracle generator and synthetic checkpoint writer use the same deterministic
