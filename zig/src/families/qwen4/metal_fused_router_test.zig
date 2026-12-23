@@ -176,13 +176,13 @@ fn assertRouterParity(
     }
 }
 
-test "Qwen4 fused router: shader contract, TG SRAM, opt-in gate, and pipeline lifecycle" {
+test "Qwen4 fused router: shader contract, TG SRAM, default-on gate, and pipeline lifecycle" {
     try metal_control.audit(router.source);
     try t.expect(std.mem.indexOf(u8, router.source, "threadgroup uint4 xs[256];") != null);
     try t.expect(std.mem.indexOf(u8, router.source, "q4_fused_router_bitonic32") != null);
     try t.expectEqual(@as(usize, 5120), router.tg_memory_bytes);
 
-    if (@import("sys").getenv(router.switch_name) == null) try t.expect(!try router.requested());
+    if (@import("sys").getenv(router.switch_name) == null) try t.expect(try router.requested());
     try t.expect(!env.rule(router.switch_name).blank_default);
     try t.expectEqual(false, try env.value(bool, router.switch_name, null, false));
     try t.expectEqual(false, try env.value(bool, router.switch_name, "0", false));

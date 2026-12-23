@@ -1,4 +1,4 @@
-//! Opt-in zero-sync GPU-resident MTP7 chain planner, Metal pipeline encoder, and host 0-ULP parity oracles.
+//! Zero-sync GPU-resident MTP chain planner, Metal pipeline encoder, and host 0-ULP parity oracles.
 const std = @import("std");
 const host = @import("mtp_host.zig");
 const coupled = @import("metal_coupled_verify.zig");
@@ -17,7 +17,7 @@ pub const down_combine_threads: u32 = 256;
 pub const down_combine_tg_memory: u32 = 0;
 pub const embed_indirect_threads: u32 = 256;
 pub const embed_indirect_tg_memory: u32 = 64;
-pub const max_draft_steps: u32 = 7;
+pub const max_draft_steps: u32 = 15;
 pub const max_top_k: u32 = 16;
 /// HC residual fanout; the payloads are buffer-backed and the inline argument ABI is unchanged.
 pub const max_streams: u32 = 64;
@@ -39,14 +39,14 @@ comptime {
     if (@offsetOf(EmbedIndirectArgs, "eps") != 24) @compileError("EmbedIndirectArgs.eps offset mismatch");
 }
 
-/// Whether this process opted into the zero-sync GPU MTP7 chain (default off; malformed text refused).
+/// Whether this process keeps the zero-sync GPU MTP chain on (default on; 0 disables; malformed text refused).
 pub fn requested() !bool {
-    return @import("sys").environment.read(bool, env_name, false);
+    return @import("sys").environment.read(bool, env_name, true);
 }
 
 /// Strict parser for TF_QWEN4_MTP_GPU_CHAIN used by unit tests without mutating process environment.
 pub fn parseRequested(raw: ?[]const u8) !bool {
-    return @import("sys").environment.value(bool, env_name, raw, false);
+    return @import("sys").environment.value(bool, env_name, raw, true);
 }
 
 pub const ExpertDesc = extern struct { gate: u64, up: u64, down: u64 };
