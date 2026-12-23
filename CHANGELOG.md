@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- `tools/perf_receipt`: verify the `summary` block (`mean_base_tok_s`, `mean_head_tok_s`, `gain_pct`, `base_noise_pct`) against recomputed `rounds` values and reject booleans or mismatched summaries (#11552, fixes #11550).
+
 - Add comptime struct reflection (`zig/src/core/derive/`, `test-derive-host`) deriving CLI parsing, injectable env lookup, Markdown doc tables, and JSON Schema from a single struct definition (#11546).
 
 - Add injectable `FixedClock`, `MemFs`, and `KeepaliveGate` test seams (`zig/src/core/env_seam/`, `test-env-seam-host`) for deterministic timing and spill testing (#11547).
