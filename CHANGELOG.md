@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **DeepSeek-V4.1 Metal cold-prefill & prompt-cache rewind:** order Metal prompt input staging with exact Engram row-hold invalidation and preserve `Info.effectiveRewindCuts()` across late-attached prompt caches (thanks Kalwaleed; Fixes #11277).
+
 - utq: read checkpoint-stored group-64 INT8 and NF4 auxiliary tensors on CPU with validated shapes, inode/size checks, and finite-scale guards (#11412). Thanks to @swbiggart.
 
 - GLM CUDA: allow request starts with `--learn-conversations`, carry kept-state cut digests through disk images, and support disk snapshots at any admitted position (#11355).
