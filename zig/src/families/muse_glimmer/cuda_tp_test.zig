@@ -111,3 +111,24 @@ test "muse_glimmer tp: rank 1's scratch holds no logits rows" {
     const r1 = try layout.scratchBytes(&(try full.local(.{ .rank = 1, .world = 2 })), 1024);
     try t.expect(r0 - r1 >= layout.max_logit_rows * full.vocab * @sizeOf(f32));
 }
+
+test "muse_glimmer tp: a forward step's header carries the pass options so every rank runs the same pass" {
+    // Both ForwardOptions flags must cross the TP wire so rank 1 never runs last-layer collectives rank 0 skipped.
+    try t.expect(@hasField(tp.Header, "write_taps"));
+    try t.expect(@hasField(tp.Header, "kv_only"));
+    if (@hasField(tp.Header, "write_taps") and @hasField(tp.Header, "kv_only")) {
+        const d: tp.Header = .{ .op = @backingInt(tp.Op.forward) };
+        try t.expectEqual(@as(u32, 0), d.write_taps);
+        try t.expectEqual(@as(u32, 0), d.kv_only);
+        const h: tp.Header = .{ .op = @backingInt(tp.Op.forward), .prompt = 1, .write_taps = 0, .kv_only = 1 };
+        var buf: [@sizeOf(tp.Header)]u8 = undefined;
+        @memcpy(&buf, std.mem.asBytes(&h));
+        var back: tp.Header = undefined;
+        @memcpy(std.mem.asBytes(&back), &buf);
+        try t.expectEqual(@as(u32, 1), back.prompt);
+        try t.expectEqual(@as(u32, 0), back.write_taps);
+        try t.expectEqual(@as(u32, 1), back.kv_only);
+        try t.expectEqual(@as(usize, 56), @sizeOf(tp.Header));
+        try t.expect(@sizeOf(tp.Header) + 1024 * 4 + tp.max_chains * @sizeOf(tp.ChainWire) <= tp.frame_bytes);
+    }
+}
