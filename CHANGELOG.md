@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- qwen4(cuda): add opt-in TF_QWEN4_DFLASH_PRICES_MS lone-slot pricing (#10170, thanks @jschmied)
+
 - GLM CUDA: allow request starts with `--learn-conversations`, carry kept-state cut digests through disk images, and support disk snapshots at any admitted position (#11355).
 
 - fix(muse_glimmer): keep 16/8 Split-KV across rows <= 128 in launchAttention (#11400). Thanks to @tjm8874.
