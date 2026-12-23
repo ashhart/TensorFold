@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- rows: read TENSORFOLD_ROWS_SYNC through platform/environment.zig, as the eviction tier does (#11481). Thanks to @karthikodes.
+
 - cuda: one definition of the qwen35 attention loaders' put and tile reads (#6939, same SASS) (#11474). Thanks to @jschmied.
 
 - cuda: the EXL3 block linears share their parts, checked against float64 (#6939, same SASS) (#11473). Thanks to @jschmied.
