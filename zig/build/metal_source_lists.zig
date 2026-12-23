@@ -61,6 +61,16 @@ pub const nemochonk_kernels = [_][]const u8{
     "vision.metal",
 };
 
+/// GLM-5.4 (glm_loop) kernels: one metallib, sharing gl_common.h.
+pub const glm_loop_dir = "zig/kernels/metal/glm_loop";
+pub const glm_loop_headers = [_][]const u8{"gl_common.h"};
+pub const glm_loop_kernels = [_][]const u8{
+    "gl_ops.metal",
+    "gl_dense.metal",
+    "gl_mla.metal",
+    "gl_vision.metal",
+};
+
 /// Muse Glimmer 1.5 kernels: one metallib, sharing mg_common.h.
 pub const muse_glimmer_dir = "zig/kernels/metal/muse_glimmer";
 pub const muse_glimmer_headers = [_][]const u8{"mg_common.h"};

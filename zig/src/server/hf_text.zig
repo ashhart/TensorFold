@@ -145,10 +145,11 @@ pub const HfText = struct {
             t.positional_with_tools = t.positional_without_tools;
             t.native_deepseek = template_override == null and kind == .string and
                 (std.mem.eql(u8, kind.string, "deepseek_v4") or std.mem.eql(u8, kind.string, "deepseek_v41"));
-            const glm = kind == .string and (std.mem.eql(u8, kind.string, "glm5_next") or std.mem.eql(u8, kind.string, "glm_moe_dsa"));
+            const is_glm_loop = kind == .string and (std.mem.eql(u8, kind.string, "glm_loop") or std.mem.eql(u8, kind.string, "glm_loop_text"));
+            const glm = kind == .string and (std.mem.eql(u8, kind.string, "glm5_next") or std.mem.eql(u8, kind.string, "glm_moe_dsa") or is_glm_loop);
             if (glm) {
-                // Flash keeps its vocabulary in text_config; full GLM's engine reads only the root
-                const nested = if (std.mem.eql(u8, kind.string, "glm5_next")) model_config.object.get("text_config") else null;
+                // Flash and GLM-5.4 keep vocabulary in text_config; full GLM-5.3 reads only the root
+                const nested = if (std.mem.eql(u8, kind.string, "glm5_next") or std.mem.eql(u8, kind.string, "glm_loop")) model_config.object.get("text_config") else null;
                 const target = nested orelse model_config;
                 if (target == .object) if (target.object.get("vocab_size")) |size| if (size == .integer and size.integer > 0) {
                     const vocab: usize = @intCast(size.integer);
@@ -158,7 +159,7 @@ pub const HfText = struct {
                         return error.Load;
                     }
                 };
-                if (std.mem.eql(u8, kind.string, "glm5_next")) {
+                if (std.mem.eql(u8, kind.string, "glm5_next") or is_glm_loop) {
                     const value = if (std.c.getenv(clear_thinking_env)) |v| std.mem.span(v) else null;
                     t.clear_thinking = glmClearThinking(value) orelse {
                         problem.* = try std.fmt.allocPrint(pa, "{s}={s}: expected 0 or 1", .{ clear_thinking_env, value.? });
