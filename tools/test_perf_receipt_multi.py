@@ -1,5 +1,6 @@
 """Unit tests for TP>1 rank-group receipt assembly and workload profiles (#6216)."""
 import argparse
+import hashlib
 import io
 import json
 from pathlib import Path
@@ -155,6 +156,22 @@ class MultiRankReceiptTests(unittest.TestCase):
             self.assertEqual(rc, 0)
             loaded = json.loads(out.read_text(encoding="utf-8"))
             self.assertEqual(prm.verify_assembled(loaded, expect_world_size=2, expect_workload="concurrent"), [])
+
+    def test_assemble_refuses_a_record_file_with_a_non_finite_number(self):
+        rec = make_group_record("g0", "head", 108.0)
+        del rec["record_sha256"]
+        with tempfile.TemporaryDirectory() as td:
+            p0, p1, out = Path(td) / "b.json", Path(td) / "h.json", Path(td) / "receipt.json"
+            p0.write_text(json.dumps(make_group_record("g0", "base", 100.0)), encoding="utf-8")
+            for bad, literal in ((float("nan"), "NaN"), (float("inf"), "Infinity"), (float("inf"), "1e999")):
+                with self.subTest(literal):
+                    rec["rounds"][0]["agg_tok_s"] = bad
+                    body = json.dumps(rec, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+                    forged = dict(rec, record_sha256=hashlib.sha256(body.encode("utf-8")).hexdigest())
+                    p1.write_text(json.dumps(forged).replace("Infinity", literal), encoding="utf-8")
+                    with self.assertRaises(ValueError):
+                        pr.main(["assemble", str(p0), str(p1), "--out", str(out)])
+                    self.assertFalse(out.exists())
 
     def test_record_group_skips_a_refused_logprobs_prompt_on_both_arms(self):
         recs = [record_with_refusals(arm, lambda p: p.get("logprobs")) for arm in ("base", "head", "head", "base")]
