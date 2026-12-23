@@ -253,6 +253,28 @@ class PerfReceiptTests(unittest.TestCase):
                 errors, _ = pr.verify_receipt(rec)
                 self.assertEqual(not any("draft_check failed" in e for e in errors), passes, errors)
 
+    def test_draft_check_needs_two_equal_token_hashes(self):
+        same, other = f"{1:064x}", f"{2:064x}"
+        cases = (
+            ("as generated", {"plain_token_sha256": same, "draft_token_sha256": same, "equal": True}, True),
+            ("no draft run", None, True),
+            ("hashes differ", {"plain_token_sha256": same, "draft_token_sha256": other, "equal": True}, False),
+            ("draft hash missing", {"plain_token_sha256": same, "equal": True}, False),
+            ("both hashes missing", {"equal": True}, False),
+            ("not hashes", {"plain_token_sha256": "x", "draft_token_sha256": "x", "equal": True}, False),
+            ("empty hashes", {"plain_token_sha256": "", "draft_token_sha256": "", "equal": True}, False),
+            ("hashes are numbers", {"plain_token_sha256": 10 ** 63, "draft_token_sha256": 10 ** 63, "equal": True}, False),
+            ("not an object", "yes", False),
+            ("a list", [True], False),
+        )
+        for label, draft_check, passes in cases:
+            with self.subTest(label):
+                rec = make_valid_receipt()
+                rec["draft_check"] = draft_check
+                rec["receipt_sha256"] = pr.receipt_digest(rec)
+                errors, _ = pr.verify_receipt(rec)
+                self.assertEqual(not any("draft_check failed" in e for e in errors), passes, errors)
+
     def test_summary_must_match_the_rounds(self):
         cases = (("as generated", {}, True), ("gain", {"gain_pct": 500.0}, False),
                  ("mean base", {"mean_base_tok_s": 20.0}, False), ("mean head", {"mean_head_tok_s": 999.0}, False),

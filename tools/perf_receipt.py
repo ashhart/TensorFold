@@ -434,8 +434,8 @@ def verify_receipt(receipt, pack_path=DEFAULT_PACK, expect_base=None, expect_hea
     all_prompts_present = all(isinstance(prompts.get(pid), dict) for pid in expected_ids)
     if all_prompts_present and receipt.get("exactness_sha256") != exactness_digest(prompts):
         errors.append("exactness_sha256 does not match prompt token_sha256 entries")
-    draft_check = receipt.get("draft_check")
-    if draft_check is not None and draft_check.get("equal") is not True:
+    dp = dc.get("plain_token_sha256") if isinstance(dc := receipt.get("draft_check"), dict) else None
+    if dc is not None and not (isinstance(dp, str) and SHA64.fullmatch(dp) and dp == dc.get("draft_token_sha256") and dc.get("equal") is True):
         errors.append("draft_check failed: drafted tokens differed from plain")
     order, rounds, s = receipt.get("order") or [], receipt.get("rounds") or [], receipt.get("summary")
     if len(order) < 4 or len(order) % 4 != 0 or order != _abba_order(len(order) // 4):
