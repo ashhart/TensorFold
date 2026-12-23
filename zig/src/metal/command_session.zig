@@ -244,7 +244,9 @@ pub fn Session(comptime M: type) type {
 
         pub fn discard(s: *Self) void {
             s.endCompute();
-            if (s.active) |cb| cb.release();
+            if (s.active) |cb| {
+                if (comptime @hasDecl(M.CommandBuffer, "discard")) cb.discard() else cb.release();
+            }
             s.active = null;
             if (s.pool) |pool| pool.pop();
             s.pool = null;

@@ -88,6 +88,53 @@ pub fn idleBoundary(q: anytype, wait_ms: u64, purge: bool) !void {
     }
 }
 
+/// End an uncommitted Metal 4 slot and clear `unsent` so idle boundaries unblock after discard().
+pub fn abandonSlot(s: anytype, use: u32) void {
+    const q = s.q;
+    q.lock();
+    defer q.unlock();
+    if (s.use == use and s.open) {
+        if (comptime @hasDecl(@TypeOf(s.*), "endUncommitted"))
+            s.endUncommitted()
+        else
+            objc.msg(void, s.cb, "endCommandBuffer", .{});
+        s.open = false;
+        q.unsent -= 1;
+    }
+}
+
+test "metal4 abandonSlot ends an open slot once and unblocks checkIdleBoundary" {
+    const FakeQueue = struct {
+        unsent: usize = 1,
+        tick: u64 = 0,
+        pub fn lock(_: *@This()) void {}
+        pub fn unlock(_: *@This()) void {}
+    };
+    const FakeSlot = struct {
+        q: *FakeQueue,
+        use: u32 = 3,
+        open: bool = true,
+        ended: u32 = 0,
+        pub fn endUncommitted(self: *@This()) void {
+            self.ended += 1;
+        }
+    };
+    var fq = FakeQueue{};
+    var fs = FakeSlot{ .q = &fq };
+    try std.testing.expectError(error.MetalCommandUnsubmitted, checkIdleBoundary(fq.unsent, fq.tick, true, 0, 0, 0));
+    abandonSlot(&fs, 2); // stale use is a no-op
+    try std.testing.expectEqual(@as(usize, 1), fq.unsent);
+    try std.testing.expect(fs.open);
+    abandonSlot(&fs, 3);
+    try std.testing.expectEqual(@as(usize, 0), fq.unsent);
+    try std.testing.expect(!fs.open);
+    try std.testing.expectEqual(@as(u32, 1), fs.ended);
+    try checkIdleBoundary(fq.unsent, fq.tick, true, 0, 0, 0);
+    abandonSlot(&fs, 3); // idempotent second call must not underflow
+    try std.testing.expectEqual(@as(usize, 0), fq.unsent);
+    try std.testing.expectEqual(@as(u32, 1), fs.ended);
+}
+
 test "metal4 checkIdleBoundary refuses unsent, timed out, incomplete, or faulted queues" {
     try checkIdleBoundary(0, 0, true, 0, 0, 0);
     try checkIdleBoundary(0, 7, true, 7, 1, 1);
