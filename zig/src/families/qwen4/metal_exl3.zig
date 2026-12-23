@@ -159,6 +159,9 @@ pub fn Weights(comptime M: type, comptime Ex: type) type {
         pub fn stats(s: *const Self) @import("metal_exl3_lru.zig").LruStats {
             return if (comptime NaxMoe != void) (if (s.nax_moe) |*nax| nax.stats() else .{}) else .{};
         }
+        pub fn reclaimDeferred(b: anytype) !void {
+            if (comptime NaxMoe != void) try NaxMoe.reclaimDeferred(b);
+        }
 
         pub fn deinit(s: *Self, b: anytype) void {
             if (comptime NaxMoe != void) if (s.nax_moe) |*nax| nax.deinit(b);
