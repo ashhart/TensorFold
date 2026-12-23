@@ -129,6 +129,39 @@ fn splitPass(x: Device, f: Fam, dd: anytype, rk: []const Rank, sp: anytype, ctl:
     }
 }
 
+/// Each virtual rank finishing its own rows (moe_local), the exchange a copy; `wrong` sends each the other's rows.
+fn rowPass(x: Device, f: Fam, dd: anytype, rk: []const Rank, sp: anytype, wrong: bool) !void {
+    const s = x.r.s;
+    var b: [2]fam.forward.MoeBufs = undefined;
+    var w: [2]fam.moe_local.Wire = undefined;
+    for (rk, &b, &w, 0..) |r, *bi, *wi, i| {
+        bi.* = moeBufs(r, dd, sp.alone + i * 2 * T * latent * 4, sp.shalves);
+        wi.* = .{ .rank = i, .world = 2, .rows = T / 2, .latent = latent };
+        try x.mhc.pre(s, dd.x, dd.fnw, dd.sc, dd.base, dd.hcw, r.post, r.comb, r.h, .{ .rows = T }, ref.params);
+        try fam.forward.moeShared(f.k, f.x, s, f.c, f.w, bi.*, r.h, T);
+        try fam.moe_local.parts(f.x, s, f.c, f.w, bi.*, wi.*);
+    }
+    const len = w[0].count() * 4;
+    for (0..2) |i| {
+        const o = 1 - i;
+        const from = if (wrong) w[o].own(b[o].halves, o) else w[o].out(b[o].halves, i);
+        try f.k.copy2d(s, from, len, w[i].own(b[i].halves, o), len, len, 1);
+    }
+    for (rk, b, 0..) |r, bi, i| {
+        const p = try fam.hca_rows.plan(T, fam.hca_cuda.hca.window, i);
+        try fam.moe_local.finish(f.k, f.x, s, f.c, f.w, bi, r.h, r.ffn, p);
+    }
+    try s.synchronize();
+}
+
+/// The bf16 of both ranks' own rows after rowPass that differ from the unsplit run's `full`.
+fn rowDiff(x: Device, full: []const u8, rk: []const Rank) !usize {
+    var n: usize = 0;
+    const len = full.len / 2;
+    for (rk, 0..) |r, i| n += diffElems(full[i * len ..][0..len], try x.r.bytes(r.ffn + i * len, len), 2);
+    return n;
+}
+
 /// Elements of `size` bytes that differ between a and b.
 fn diffElems(a: []const u8, b: []const u8, size: usize) usize {
     var n: usize = 0;
@@ -392,6 +425,14 @@ pub fn run(gpu: check.Gpu) !void {
     for (rk) |r| out_diff += util.diffCols(first, try rig.bytes(r.out, T * wide * 2), T, wide, wide, 0);
     std.debug.print("split out: {d} of {d} bf16 (both ranks) differ from the unsplit run\n", .{ out_diff, 2 * T * wide });
     try check.expect(out_diff == 0 and stage_diff == 0, "ernie5_5-layer-moe: the split run differs: out {d}, stages {d}", .{ out_diff, stage_diff });
+    // each rank finishing its own half of the rows from the partials the two trade
+    const ffn = try a.dupe(u8, try rig.bytes(d.ffn, T * hidden * 2));
+    try rowPass(dev, f, d, &rk, sp, false);
+    const row_diff = try rowDiff(dev, ffn, &rk);
+    std.debug.print("rows split: {d} of {d} bf16 differ from the unsplit run\n", .{ row_diff, T * hidden });
+    try check.expect(row_diff == 0, "ernie5_5-layer-moe: the rows' split differs: {d}", .{row_diff});
+    try rowPass(dev, f, d, &rk, sp, true);
+    try check.expect(try rowDiff(dev, ffn, &rk) > 0, "ernie5_5-layer-moe: the control (the other rank's rows sent) matched the unsplit run", .{});
     const names = [_][]const u8{ "", "each rank's routed partial alone (no all-reduce)", "the latent norm and fc2 on each partial, then summed", "the router's top-k without the bias" };
     var ctl: [3]usize = undefined;
     for ([_]Ctl{ .no_reduce, .norm_first, .no_bias }, &ctl) |k, *n| {
