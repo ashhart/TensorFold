@@ -20,6 +20,8 @@ pub fn encode(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer, m: 
     const R = x.rows;
     const p = if (x.p.x3) |*q| q else return error.Exl3PipelinesMissing;
     const rt = @import("non_bos_guard.zig").decode(x, w);
+    // the routed combine writes mout and, in the same launch, glue's hc_post of it into j.out
+    const hc: lane.HcPost = .{ .res = xv(j.res), .post = xv(j.post), .comb = xv(j.comb), .out = xv(j.out) };
 
     if (p.fast) |*fp| {
         if (lane.canFastExperts(m.experts, c.hidden, c.expert_width, sh.topk, R)) {
@@ -44,11 +46,11 @@ pub fn encode(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer, m: 
                 try lane.fastDecodeSums(p, e, m.m.shared[2], s.hq2, sv.su, R);
                 e.barrier();
 
-                lane.moeFastDecodeRest(p, e, m.m.shared[0], m.m.shared[2], m.m.shared[1], m.experts, s.hq2, s.picks, s.wts, s.sact, s.sactq, s.sout, s.mout, s.x3, R, c.hidden, c.expert_width, sh.topk, c.swiglu_limit) catch |err| switch (err) {
+                lane.moeFastDecodeRestPost(p, e, m.m.shared[0], m.m.shared[2], m.m.shared[1], m.experts, s.hq2, s.picks, s.wts, s.sact, s.sactq, s.sout, s.mout, s.x3, R, c.hidden, c.expert_width, sh.topk, c.swiglu_limit, hc) catch |err| switch (err) {
                     error.ScratchTooSmall, error.UnsupportedExl3FastDecode => {
                         try lane.gateUp(p, e, m.m.shared[0], m.m.shared[2], s.hq2, s.sact, s.sactq, R, c.swiglu_limit, s.x3);
                         try x.x3Proj(e, m.m.shared[1], s.sactq, s.sout, false);
-                        try lane.expertsFast(fp, e, s.hq2, m.experts, s.picks, s.wts, s.sout, s.mout, s.x3, R, c.hidden, c.expert_width, sh.topk, c.swiglu_limit, true);
+                        try lane.expertsFastPost(fp, e, s.hq2, m.experts, s.picks, s.wts, s.sout, s.mout, s.x3, R, c.hidden, c.expert_width, sh.topk, c.swiglu_limit, true, hc);
                     },
                     else => return err,
                 };
@@ -60,9 +62,8 @@ pub fn encode(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer, m: 
                 e.barrier();
                 try x.x3Proj(e, m.m.shared[1], s.sactq, s.sout, false);
                 ex.use(e, w.backing());
-                try lane.expertsFast(fp, e, s.hq2, m.experts, s.picks, s.wts, s.sout, s.mout, s.x3, R, c.hidden, c.expert_width, sh.topk, c.swiglu_limit, true);
+                try lane.expertsFastPost(fp, e, s.hq2, m.experts, s.picks, s.wts, s.sout, s.mout, s.x3, R, c.hidden, c.expert_width, sh.topk, c.swiglu_limit, true, hc);
             }
-            g.hcpost(&x.p.glue, e, s.mout, j.res, j.post, j.comb, j.out, R, c.hidden);
             return;
         }
     }
@@ -81,4 +82,8 @@ pub fn encode(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer, m: 
     try lane.experts(p, e, s.hq2, m.experts, route, s.act, s.eout, s.x3, call, c.swiglu_limit);
     try x.x3Proj(e, m.m.shared[1], s.sactq, s.sout, false);
     moe.join(x, e, sh, j, call);
+}
+
+fn xv(r: ctx_.Ref) @FieldType(lane.HcPost, "res") {
+    return .{ .buffer = r.buf, .offset = r.off };
 }
