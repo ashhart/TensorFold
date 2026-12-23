@@ -44,6 +44,7 @@ test {
     _ = @import("nemochonk_flash_test.zig");
     _ = @import("nemochonk_text.zig");
     _ = @import("pack_cache.zig");
+    _ = @import("router_score_test.zig");
     _ = @import("paged_kv.zig");
     _ = @import("prefix_cache.zig");
     _ = @import("prefix_index.zig");
