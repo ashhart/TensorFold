@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Lanes (forced think-close): clamp forced close rows in `windows.plan` to remaining stream budget so drafted streams at the context limit finish cleanly without triggering `PastLimit` across sibling streams (#11470).
+
 - cuda: one definition of the qwen35 attention loaders' put and tile reads (#6939, same SASS) (#11474). Thanks to @jschmied.
 
 - cuda: the EXL3 block linears share their parts, checked against float64 (#6939, same SASS) (#11473). Thanks to @jschmied.
