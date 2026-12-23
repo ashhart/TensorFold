@@ -206,6 +206,7 @@ pub fn bench(
         .link_libc = true,
         .imports = &.{
             .{ .name = "cuda", .module = thin_cuda },
+            .{ .name = "lanes", .module = lanes },
             .{ .name = "muse_glimmer_cuda", .module = mg },
         },
     });

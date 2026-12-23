@@ -1,4 +1,5 @@
 //! Meta fractional_q4 MMA forward pass for Muse-Glimmer-1.5-30B (fused QKVG, SwiGLU, Split-KV, cvec & taps).
+const layout = @import("cuda_layout.zig");
 const fwd = @import("cuda_forward.zig");
 const Engine = fwd.Engine;
 const Chain = fwd.Chain;
@@ -28,7 +29,6 @@ pub fn run(
     const qk_scale: f32 = @floatCast(cfg.qk_scale_factor);
     const q_row_bytes: u64 = @as(u64, q_dim) * elem;
     const kv_row_bytes: u64 = @as(u64, kv_dim) * elem;
-    const h_row_bytes: u64 = @as(u64, h) * elem;
 
     try q4_ops.launchEmbed(e.s, rows_u32, qw.embed.packed_ptr, qw.embed.scale_ptr, qw.embed.offset_ptr, e.sc.ids, e.sc.residual, h, vocab, rms_eps);
     try e.applyVisionOverrides(chains);
@@ -127,10 +127,82 @@ pub fn run(
         );
     }
 
+    try emitLogitsTiled(e, emit_from, emit_count, true);
+}
+
+pub fn projectLogitTileOnly(e: *Engine, row_off: usize, tile_rows: usize) !void {
+    try emitLogitsTiled(e, row_off, tile_rows, false);
+}
+
+pub fn emitLogitsTiled(e: *Engine, emit_from: usize, emit_count: usize, write_picks: bool) !void {
+    const qw = &(e.w.q4 orelse return error.UnsupportedDtype);
+    const q4_ops = e.q4_ops orelse return error.BuiltWithoutKernels;
     if (emit_count == 0) return;
-    const emit_u32: u32 = @intCast(emit_count);
-    const head_in = e.sc.normed + @as(u64, emit_from) * h_row_bytes;
-    try q4_ops.launchGemm(e.s, head_in, qw.lm_head.mma, qw.lm_head.so, e.sc.logits, emit_u32, vocab, h, true);
-    try e.ops.launchLogitSoftcap(e.s, e.sc.logits, @as(u64, emit_count) * vocab, @floatCast(cfg.output_multiplier), @floatCast(cfg.final_logit_softcapping));
-    try e.ops.launchArgmaxF32(e.s, emit_u32, e.sc.logits, e.sc.pick_tokens, e.sc.pick_nonfinite, vocab);
+    const tile_cap = layout.logitBufferRows(&e.w.config, e.max_batch_rows);
+    if (tile_cap == 0 or emit_from > e.max_batch_rows or emit_count > e.max_batch_rows - emit_from) return error.BadWindow;
+    if (write_picks and emit_count > e.max_logit_rows) return error.BadWindow;
+    const cfg = &e.w.config;
+    const h: u32 = @intCast(cfg.hidden);
+    const vocab: u32 = @intCast(cfg.vocab);
+    const h_row_bytes: u64 = @as(u64, h) * cfg.dtype.byteSize();
+    const out_mult: f32 = @floatCast(cfg.output_multiplier);
+    const softcap: f32 = @floatCast(cfg.final_logit_softcapping);
+    var off: usize = 0;
+    while (off < emit_count) {
+        const tile: usize = @min(tile_cap, emit_count - off);
+        const tile_u32: u32 = @intCast(tile);
+        const tile_in = e.sc.normed + @as(u64, emit_from + off) * h_row_bytes;
+        try q4_ops.launchGemm(e.s, tile_in, qw.lm_head.mma, qw.lm_head.so, e.sc.logits, tile_u32, vocab, h, true);
+        try e.ops.launchLogitSoftcap(e.s, e.sc.logits, @as(u64, tile) * vocab, out_mult, softcap);
+        if (write_picks) {
+            const pick_off: u64 = @as(u64, off) * @sizeOf(u32);
+            try e.ops.launchArgmaxF32(e.s, tile_u32, e.sc.logits, e.sc.pick_tokens + pick_off, e.sc.pick_nonfinite + pick_off, vocab);
+        }
+        off += tile;
+    }
+}
+
+pub fn finishVerifyDraws(x: anytype, windows: anytype, out: anytype, picks: []const fwd.Pick, total: usize, prelaunched_w0: bool) !void {
+    const wrote_taps = x.engine.drafter != null and total <= x.engine.drafter.?.max_ctx_rows;
+    const row_bytes: u64 = @as(u64, x.engine.w.config.vocab) * @sizeOf(f32);
+    const tile_cap: usize = @max(@as(usize, 1), layout.logitBufferRows(&x.engine.w.config, x.engine.max_batch_rows));
+    var at: usize = 0;
+    for (windows, out, 0..) |w, o, wi| {
+        const l = x.lanes_map.getPtr(w.stream).?;
+        l.last_wrote_taps = wrote_taps;
+        const n = l.rows.items.len;
+        const is_sampled = if (w.stream.sampling) |smp| smp.temperature > 0.0 else false;
+        if (!is_sampled) {
+            for (0..n) |r| o.sampled[r] = try x.drawToken(w.stream, 0, picks[at + r], w.positions[r]);
+        } else if (total <= tile_cap or x.engine.w.q4 == null) {
+            const win_logits = x.engine.sc.logits + @as(u64, at) * row_bytes;
+            if (x.topk) |*tk| if (tk.canUse(w.stream.sampling.?, n)) {
+                const pre = prelaunched_w0 and wi == 0;
+                if (!pre) try tk.launch(x.engine.s, win_logits, n, w.stream.sampling.?);
+                try tk.finishBatch(x.engine.s, w.stream.sampling.?, n, picks[at..][0..n], w.positions, o.sampled[0..n], !pre);
+                @memcpy(o.drafts[0 .. n - 1], l.rows.items[1..]);
+                l.len = l.base + @as(u64, n);
+                at += n;
+                continue;
+            };
+            for (0..n) |r| o.sampled[r] = try x.drawToken(w.stream, win_logits + @as(u64, r) * row_bytes, picks[at + r], w.positions[r]);
+        } else {
+            var roff: usize = 0;
+            while (roff < n) {
+                const sub: usize = @min(tile_cap, n - roff);
+                try projectLogitTileOnly(x.engine, at + roff, sub);
+                if (x.topk) |*tk| if (tk.canUse(w.stream.sampling.?, sub)) {
+                    try tk.launch(x.engine.s, x.engine.sc.logits, sub, w.stream.sampling.?);
+                    try tk.finishBatch(x.engine.s, w.stream.sampling.?, sub, picks[at + roff ..][0..sub], w.positions[roff..][0..sub], o.sampled[roff..][0..sub], true);
+                    roff += sub;
+                    continue;
+                };
+                for (0..sub) |r| o.sampled[roff + r] = try x.drawToken(w.stream, x.engine.sc.logits + @as(u64, r) * row_bytes, picks[at + roff + r], w.positions[roff + r]);
+                roff += sub;
+            }
+        }
+        @memcpy(o.drafts[0 .. n - 1], l.rows.items[1..]);
+        l.len = l.base + @as(u64, n);
+        at += n;
+    }
 }
