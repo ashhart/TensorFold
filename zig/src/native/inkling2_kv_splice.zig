@@ -112,3 +112,59 @@ test "Inkling native DSpark keeps KV splice off so a spliceable prompt evicts no
         try std.testing.expectEqual(@as(usize, if (is_dspark) 2 else 1), store.entries.items.len);
     }
 }
+
+test "Inkling native attachPromptCacheWithVtable preserves TF_INK2_KV_SPLICE, TF_INK2_KV_SPLICE_ZERO, and DSpark exclusion" {
+    const FakeMetal = struct {
+        room: struct { ctx: ?*anyopaque = null, fit: ?api.cache_room.FitFn = null } = .{},
+        fn used(_: *const @This()) u64 {
+            return 0;
+        }
+    };
+    const FakeHost = struct {
+        metal: *FakeMetal,
+        cache: ?api.prompt_cache.Store = null,
+        cache_cap: u64 = 64 << 20,
+        host: struct {
+            cache: ?*api.prompt_cache.Store = null,
+            info_: struct { prompt_cache: bool = false } = .{},
+        } = .{},
+    };
+
+    const Case = struct {
+        env_splice: bool,
+        env_zero: bool,
+        is_dspark: bool,
+        want_splice: bool,
+        want_zero: bool,
+    };
+    const cases = [_]Case{
+        .{ .env_splice = false, .env_zero = false, .is_dspark = false, .want_splice = false, .want_zero = false },
+        .{ .env_splice = false, .env_zero = true, .is_dspark = false, .want_splice = false, .want_zero = false },
+        .{ .env_splice = true, .env_zero = false, .is_dspark = false, .want_splice = true, .want_zero = false },
+        .{ .env_splice = true, .env_zero = true, .is_dspark = false, .want_splice = true, .want_zero = true },
+        .{ .env_splice = true, .env_zero = true, .is_dspark = true, .want_splice = false, .want_zero = false },
+    };
+
+    for (cases) |c| {
+        const kv_splice = on(c.env_splice, c.is_dspark);
+        const kv_splice_zero = if (kv_splice) c.env_zero else false;
+        var m: FakeMetal = .{};
+        var h: FakeHost = .{ .metal = &m };
+        api.lane_host.attachPromptCacheWithVtable(
+            FakeHost,
+            &h,
+            std.testing.allocator,
+            32 << 20,
+            vtable(kv_splice),
+            rules(256, kv_splice, kv_splice_zero),
+        );
+        defer if (h.cache) |*store| store.deinit();
+        try std.testing.expectEqual(c.want_splice, h.cache.?.family.vtable.splice != null);
+        try std.testing.expectEqual(
+            if (c.want_splice) api.prompt_cache.splice.inkling2_min_tail else @as(u32, 0),
+            h.cache.?.rules.splice_min_tail,
+        );
+        try std.testing.expectEqual(c.want_zero, h.cache.?.rules.splice_zero_test);
+        try std.testing.expectEqual(@as(u64, 32 << 20), h.cache.?.budget);
+    }
+}
