@@ -77,6 +77,7 @@ fn drafterType(comptime L: type, comptime capacity: ?usize) type {
         stream_bytes: usize = 0, // per-slot draft cache device bytes once opened (Facts.stream_bytes)
         lazy_rows: u32 = 0, // rows a round without drafts may owe, where the target keeps them (Facts.lazy_rows)
         shared_costs: []const L.config.Cost = &.{}, // the target's round ms by rows, timed at load (Facts.shared_costs)
+        hold_costs: []const L.hold_price.HoldCost = &.{}, // one block's ms (Facts.hold_costs)
         shared_most: u32 = 0, // the most streams a shared round holds blocks for (Facts.shared_most)
         preparation: op.Preparation = .{ .mode = .bf16_reference },
         entries: []Entry, // one a target slot: every admitted stream can draft at once
@@ -115,6 +116,7 @@ fn drafterType(comptime L: type, comptime capacity: ?usize) type {
                 .prompt_reach = d.graph.config.span() - 1,
                 .lazy_rows = d.lazy_rows,
                 .shared_costs = d.shared_costs,
+                .hold_costs = d.hold_costs,
                 .shared_most = d.shared_most,
             };
         }

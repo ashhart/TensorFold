@@ -141,3 +141,35 @@ test "drafter shared prices: a stream opening ahead of rounds past shared_most a
         }
     }
 }
+
+test "drafter shared prices: a round holds blocks only while its streams' acceptance pays for them, more the wider it is" {
+    // a round takes 58 ms and 0.15 a row, one block 12: each stream of the round costs every block 0.2 tokens
+    const costs = [_]@import("config.zig").Cost{ .{ .width = 1, .ms = 57.8 }, .{ .width = 64, .ms = 67.3 } };
+    const holds = [_]@import("hold_price.zig").HoldCost{.{ .streams = 1, .depth = 7, .ms = 12 }};
+    const m: lanes.Model = .{ .exact_width = 16, .hidden_rows = true, .batch_rows = 64, .mtp = true, .speculate = true, .speculate_early = false, .drafts = 7, .fixed_draft_block = true, .plain_guard = false, .allocate_shared_drafts = true, .shared_costs = &costs, .hold_costs = &holds, .shared_most = 4 };
+    var cfg = try lanes.Config.init(a, m, 16, 7);
+    defer cfg.deinit(a);
+    var target: lanes.fake.Fake = .{ .gpa = a };
+    defer target.deinit();
+    var clock: lanes.fake.FixedClock = .{};
+    var e = lanes.Engine.init(a, &cfg, target.backend(), clock.clock());
+    defer e.deinit();
+    const win = @import("windows.zig");
+    for ([_]struct { kept: i64, drafts: [5]bool }{
+        .{ .kept = 7, .drafts = .{ false, true, true, true, true } }, // whole blocks land
+        .{ .kept = 1, .drafts = .{ false, true, true, true, false } }, // one draft a block
+        .{ .kept = 0, .drafts = .{ false, true, false, false, false } }, // none; a lone round prices its own depth
+    }) |c| for ([_]usize{ 2, 3, 4 }) |n| {
+        var streams: [4]lanes.Stream = undefined;
+        for (streams[0..n], 0..) |*s, i| {
+            s.* = try lanes.Stream.init(a, .{ .id = "abcd"[i..][0..1], .prompt = &.{ 1, 2, @intCast(3 + i) }, .max_new = 64 });
+            for (0..40) |_| try e.rule.observeDepth(win.who(s), 7, c.kept);
+        }
+        defer for (streams[0..n]) |*s| s.deinit(a);
+        var plans: [4]win.Plan = undefined;
+        for (plans[0..n], streams[0..n]) |*p, *s| p.* = .{ .stream = s, .position = 0, .kind = .none };
+        var out: [4]i64 = undefined;
+        try @import("shared_drafts.zig").budgets(&e, plans[0..n], (&[_]usize{ 0, 1, 2, 3 })[0..n], out[0..n]);
+        for (out[0..n]) |d| try t.expectEqual(c.drafts[n], d > 0);
+    };
+}
