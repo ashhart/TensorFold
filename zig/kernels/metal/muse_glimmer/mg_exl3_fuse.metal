@@ -18,6 +18,7 @@ struct Exl3QkvgRopeArgs {
   uint kv_stride_slot;
   uint ring_mask;
   uint sv_signs_mask; // bit 0=Q, 1=K, 2=V, 3=Gate
+  uint rope_mode;     // 0=precise::pow (unchunked fused), 1=exp2(exp*log2) (chunked parity with mg_ops)
   float eps;
   float qk_scale;
   float theta;
@@ -181,7 +182,8 @@ inline void mg_exl3_hadamard(thread float (&v)[4], uint lane) {
   float y1b = float(bfloat(x[3] * scale));
 
   if (a.theta > 0.0f) {
-    const float inv_a = precise::pow(a.theta, -float(2u * lane) / 128.0f);
+    const float exp_a = -float(2u * lane) / 128.0f;
+    const float inv_a = (a.rope_mode != 0u) ? exp2(exp_a * log2(a.theta)) : precise::pow(a.theta, exp_a);
     const float ang_a = float(meta.pos) * inv_a;
     const float ca = precise::cos(ang_a);
     const float sa = precise::sin(ang_a);
@@ -190,7 +192,8 @@ inline void mg_exl3_hadamard(thread float (&v)[4], uint lane) {
     y0a = r0a;
     y1a = r1a;
 
-    const float inv_b = precise::pow(a.theta, -float(2u * (lane + 32u)) / 128.0f);
+    const float exp_b = -float(2u * (lane + 32u)) / 128.0f;
+    const float inv_b = (a.rope_mode != 0u) ? exp2(exp_b * log2(a.theta)) : precise::pow(a.theta, exp_b);
     const float ang_b = float(meta.pos) * inv_b;
     const float cb = precise::cos(ang_b);
     const float sb = precise::sin(ang_b);
