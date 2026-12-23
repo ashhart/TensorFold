@@ -46,7 +46,7 @@ pub const Engine = struct {
     rule: depth.Rule,
     live: std.ArrayList(*Stream) = .empty, // admitted streams in admission order (Python `_live`)
     admitted: u32 = 0, // the streams its host serves at once (LaneHost.init; 0: none known), Config.streamsAtOnce
-    arriving: usize = 0, // prompts its host fills now, one about to open among them: streams the next rounds share
+    arriving: *const usize = &@as(usize, 0), // its host's count of prompts filling: streams the next rounds share
     drafted: u64 = 0,
     accepted: u64 = 0,
     shared_rounds: u64 = 0,
