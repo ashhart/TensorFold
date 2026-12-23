@@ -16,6 +16,7 @@ pub fn Decision(comptime Engine: type, comptime L: type) type {
         head: schema.load.Head,
         engine: *Engine,
         info: L.readout.Info,
+        gb10: bool,
 
         const Request = struct {
             rec: schema.reference.Record,
@@ -54,6 +55,7 @@ pub fn Decision(comptime Engine: type, comptime L: type) type {
                 .a = a,
                 .io = io,
                 .engine = e,
+                .gb10 = gb10,
                 .head = try schema.load.open(a, io, dir, &why),
                 .info = .{ .vision = vision, .max_rows = limit(e.o.capacity), .max_questions = questions, .max_options = options },
             };
@@ -120,8 +122,7 @@ pub fn Decision(comptime Engine: type, comptime L: type) type {
                 const n = @min(block, rows - start);
                 const xs = std.mem.bytesAsSlice(u16, data[x.offset..][0 .. n * width_in * 2]);
                 for (xs, input[start * width_in ..][0..xs.len]) |*v, f| {
-                    const bits: u32 = @bitCast(@as(f32, @floatCast(f)));
-                    v.* = @truncate(bits >> 16);
+                    v.* = @import("tensorfold").bf16_round.bits(@floatCast(f));
                 }
                 {
                     try e.gpu.begin();
@@ -144,7 +145,7 @@ pub fn Decision(comptime Engine: type, comptime L: type) type {
             if (r.filled != r.rec.ids.len or out.len != r.rec.option_spans.len) return error.IncompleteReadout;
             const table = j.engine.model.head.weight;
             if (table.length() < vocab * width * 2) return error.InvalidDecisionTable;
-            try schema.accelerate.projected(j.a, &j.head.weights, r.hidden, r.rec, .{ .bytes = table.contents()[0 .. vocab * width * 2], .rows = vocab }, out, .{ .ptr = ctx, .apply = project });
+            try schema.accelerate.projected(j.a, &j.head.weights, r.hidden, r.rec, .{ .bytes = table.contents()[0 .. vocab * width * 2], .rows = vocab }, out, .{ .ptr = ctx, .apply = project }, j.gb10);
         }
         fn release(ctx: *anyopaque, st: *anyopaque) void {
             const j = from(ctx);
