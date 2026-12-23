@@ -7,6 +7,7 @@ const forward = @import("forward.zig");
 const weights = @import("weights.zig");
 const hca_local = @import("hca_local.zig");
 const moe_local = @import("moe_local.zig");
+const dsa_local = @import("dsa_local.zig");
 const state = @import("state.zig");
 const plan = @import("plan.zig");
 const hca_cuda = @import("cuda_hca.zig");
@@ -449,9 +450,15 @@ pub const Model = struct {
                     const kx: forward.DsaKernels = .{ .qk = &m.k.qk, .si = &m.k.si, .topk = &m.k.topk, .index = &m.k.index };
                     if (!m.split) {
                         try forward.dsaAttention(k, kx, s, c, &wl.attention.dsa, m.store.positions, b, m.h, m.x, p0, n);
-                    } else {
+                    } else split_dsa: {
                         const own = forward.indexRows(n, if (m.peer) |p| p.rank else null, m.heads());
                         try forward.dsaShared(k, kx, s, c, &wl.attention.dsa, m.store.positions, b, m.h, p0, n, own);
+                        if (dsa_local.choose(local, p0)) |p| {
+                            const peer = m.peer.?;
+                            try dsa_local.finish(k, kx, m.sk, s, c, &wl.attention.dsa, b, m.dr[peer.rank], m.sb, m.x, p);
+                            try hca_local.gather(peer.comm, s.handle, m.x, p);
+                            break :split_dsa;
+                        }
                         if (own.count < n) try m.gatherInts(b.picks, (n + 1) / 2 * window.topk);
                         if (own.count < n) try m.gatherInts(b.picked, (n + 1) / 2);
                         try forward.dsaLists(kx, s, b, n);
