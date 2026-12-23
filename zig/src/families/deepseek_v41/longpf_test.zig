@@ -8,6 +8,8 @@ const block_prefill = @import("block_prefill.zig");
 const buffers = @import("buffers.zig");
 const check = @import("calls_check.zig");
 const longpf = @import("longpf.zig");
+const cuda = @import("cuda");
+const run = @import("run.zig");
 const Config = @import("config.zig").Config;
 
 const limit: i64 = 1 << 20;
@@ -209,4 +211,89 @@ test "TF_DSV41_STREAM_LAZY: no graphed program names the stream scratch; a long 
         const short = try block_prefill.emitPrefill(a, &cfg, &w, o, layers[0..cfg.layers], n, 0, true);
         try testing.expect(!longpf.names(short, longpf.lazy_role));
     }
+}
+
+/// The driver's rule for a capture: it may wait only on events its own streams recorded since it began.
+const Capture = struct {
+    var on: bool = false;
+    var member: [4]bool = undefined; // streams the capture reached through its own forks
+    var inside: [8]bool = undefined; // events recorded by a stream while it was one
+    var refused: usize = 0;
+
+    fn begin() void {
+        on = true;
+        member = .{ false, true, false, false }; // the main stream
+        inside = @splat(false);
+    }
+
+    fn at(x: anytype) usize {
+        return @intFromPtr(x.?);
+    }
+
+    fn record(ev: cuda.abi.Event, st: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
+        inside[at(ev)] = on and member[at(st)];
+        return cuda.abi.success;
+    }
+
+    fn wait(st: cuda.abi.Stream, ev: cuda.abi.Event, _: c_uint) callconv(.c) cuda.abi.Result {
+        if (on and member[at(st)] and !inside[at(ev)]) {
+            refused += 1;
+            return 905; // CUDA_ERROR_STREAM_CAPTURE_ISOLATION
+        }
+        if (on and inside[at(ev)]) member[at(st)] = true;
+        return cuda.abi.success;
+    }
+
+    fn name(_: cuda.abi.Result, out: *?[*:0]const u8) callconv(.c) cuda.abi.Result {
+        out.* = "CUDA_ERROR_STREAM_CAPTURE_ISOLATION";
+        return cuda.abi.success;
+    }
+};
+
+fn noStep(_: *anyopaque, _: *run.Runner, _: *const calls.Call) anyerror!void {}
+fn badStep(_: *anyopaque, _: *run.Runner, _: *const calls.Call) anyerror!void {
+    return error.StepFailed;
+}
+
+test "a short segment's prefetches are joined in its own window, so the next wide window captures" {
+    var d = @import("load_mock.zig").init();
+    d.api.cuEventRecord = Capture.record;
+    d.api.cuStreamWaitEvent = Capture.wait;
+    d.api.cuGetErrorName = Capture.name;
+    d.api.cuGetErrorString = Capture.name;
+    Capture.on = false;
+    Capture.refused = 0;
+    var set: cuda.aot.Set = undefined;
+    set.variants = &.{};
+    var side: run.Runner.Side = .{
+        .stream = .{ .d = &d, .handle = @ptrFromInt(2) },
+        .fork = .{ .d = &d, .handle = @ptrFromInt(1) },
+        .join = .{ .d = &d, .handle = @ptrFromInt(2) },
+    };
+    var ctx: u8 = 0;
+    var r: run.Runner = .{ .gpa = testing.allocator, .d = &d, .stream = .{ .d = &d, .handle = @ptrFromInt(1) }, .kernels = undefined, .triton = &set, .weights = undefined };
+    defer r.deinit();
+    r.l2pf = &side;
+    r.glue = .{ .ctx = &ctx, .run = noStep };
+    var state: longpf.State = .{};
+    defer state.deinit(testing.allocator);
+    const none: ?*@import("cuda_kv.zig").Kv = null;
+    const cs = [_]calls.Call{.{ .triton = false, .glue = true, .name = "tf_dsv41_l2pf_v1.segments", .args = &.{} }};
+
+    r.rows = 8; // a prompt's short tail: its prefetch forks the side stream
+    try longpf.window(&state, testing.allocator, &r, none, 0, &cs);
+    try testing.expectEqual(@as(u64, 1), side.launches);
+
+    r.rows = 24; // the next round is past the prefetches' row limit: it forks nothing and must join nothing
+    Capture.begin();
+    try r.window(&cs);
+    try testing.expectEqual(@as(usize, 0), Capture.refused);
+    r.rows = 8; // a round that forks its own prefetch joins it inside the capture
+    try r.window(&cs);
+    try testing.expectEqual(@as(usize, 0), Capture.refused);
+    Capture.on = false;
+
+    r.glue.?.run = badStep; // a segment that fails leaves no fork behind either
+    try testing.expectError(error.StepFailed, longpf.window(&state, testing.allocator, &r, none, 0, &cs));
+    try testing.expect(!side.open);
 }
