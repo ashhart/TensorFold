@@ -194,11 +194,21 @@ inline void ink2_units_t(device const bfloat* X, device const uchar* W, device c
   }
 }
 
+// The turned NVFP4 products' args: `Ink2UnitsArgs`, then the flat band worklist's pairs (0: every band, direct).
+struct Ink2BandUnitsArgs { uint k, n, topk, cap, pairs; };
+
+// Flat mode (a.pairs set): tg.y indexes the worklist; the band's expert and first pair replace it. Direct: band 0.
+inline uint ink2_flat_band(thread uint2& tg, constant Ink2BandUnitsArgs& a, device const ushort2* list) {
+  const uint first = a.pairs ? uint(list[tg.y].y) : 0u;
+  if (a.pairs) tg.y = uint(list[tg.y].x);
+  return first;
+}
+
 // The wide NVFP4 products' turned tiles as ordered packets: simdgroup sg sums tile 4x + sg alone, no fold.
 template <bool FP8, bool GU>
 inline void ink2_units_t(device const bfloat* X, device const uchar* W, device const uchar* S, float phi,
                          device const uint* counts, device const uint* members, device bfloat* Y,
-                         constant Ink2UnitsArgs& a, uint2 tg, uint sg, uint lane) {
+                         constant Ink2BandUnitsArgs& a, uint2 tg, uint sg, uint lane, uint first) {
   static_assert(!FP8, "ordered packets exist for the wide NVFP4 products only");
   const uint x = 4u * tg.x + sg, expert = tg.y;
   // A simdgroup past the weight rows, or of an empty expert, leaves before any other load; nothing waits on it.
@@ -214,7 +224,8 @@ inline void ink2_units_t(device const bfloat* X, device const uchar* W, device c
   device const uchar* w1 = W + ulong(expert) * rows_w * wb + ulong(row1) * wb;
   device const uchar* s0 = S + ulong(expert) * rows_w * sb + ulong(row0) * sb;
   device const uchar* s1 = S + ulong(expert) * rows_w * sb + ulong(row1) * sb;
-  for (uint band = 0u; band < count; band += 32u) {
+  // Direct: every band from 0 to the count; flat: the one band at `first` alone.
+  for (uint band = first; band < (a.pairs ? first + 32u : count); band += 32u) {
     const uint m0 = band + hy, m1 = m0 + 8u, m2 = m0 + 16u, m3 = m0 + 24u;
     const bool live0 = m0 < count, live1 = m1 < count, live2 = m2 < count, live3 = m3 < count;
     const uint p0 = members[expert * a.cap + min(m0, count - 1u)], p1 = members[expert * a.cap + min(m1, count - 1u)];
@@ -268,10 +279,11 @@ inline void ink2_units_t(device const bfloat* X, device const uchar* W, device c
     device const uchar* S [[buffer(2)]], device const float* amax [[buffer(3)]],
     device const float* denominator [[buffer(4)]], device const uint* counts [[buffer(5)]],
     device const uint* members [[buffer(6)]], device bfloat* Y [[buffer(7)]],
-    constant Ink2UnitsArgs& a [[buffer(8)]],
+    constant Ink2BandUnitsArgs& a [[buffer(8)]], device const ushort2* list [[buffer(9)]],
     uint2 tg [[threadgroup_position_in_grid]], uint sg [[simdgroup_index_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]]) {
-  ink2_units_t<false, true>(X, W, S, ink2_phi(amax, denominator, tg.y), counts, members, Y, a, tg, sg, lane);
+  const uint first = ink2_flat_band(tg, a, list);
+  ink2_units_t<false, true>(X, W, S, ink2_phi(amax, denominator, tg.y), counts, members, Y, a, tg, sg, lane, first);
 }
 
 // Threadgroup (x, e), four simdgroups: tile 4x + sg of expert e each, for the wide NVFP4 down.
@@ -280,10 +292,11 @@ inline void ink2_units_t(device const bfloat* X, device const uchar* W, device c
     device const uchar* S [[buffer(2)]], device const float* amax [[buffer(3)]],
     device const float* denominator [[buffer(4)]], device const uint* counts [[buffer(5)]],
     device const uint* members [[buffer(6)]], device bfloat* Y [[buffer(7)]],
-    constant Ink2UnitsArgs& a [[buffer(8)]],
+    constant Ink2BandUnitsArgs& a [[buffer(8)]], device const ushort2* list [[buffer(9)]],
     uint2 tg [[threadgroup_position_in_grid]], uint sg [[simdgroup_index_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]]) {
-  ink2_units_t<false, false>(X, W, S, ink2_phi(amax, denominator, tg.y), counts, members, Y, a, tg, sg, lane);
+  const uint first = ink2_flat_band(tg, a, list);
+  ink2_units_t<false, false>(X, W, S, ink2_phi(amax, denominator, tg.y), counts, members, Y, a, tg, sg, lane, first);
 }
 
 [[kernel, max_total_threads_per_threadgroup(256)]] void tf_ink2_mxfp8_gu_units_t(
@@ -455,4 +468,25 @@ inline void ink2_dense_packets(device const bfloat* X, device const bfloat* W, d
     uint lane [[thread_index_in_simdgroup]]) {
   if (a.k == 2304u) ink2_dense_packets<2304u>(X, W, Y, a, tg, sg, lane);
   else ink2_dense_packets<3072u>(X, W, Y, a, tg, sg, lane);
+}
+
+struct Ink2BandArgs { uint gx; };
+
+// After the grouping launch: lane e lists expert e's bands of 32 pairs at its prefix; thread 127 the dispatch grid.
+[[kernel, max_total_threads_per_threadgroup(128)]] void tf_ink2_band_compact(
+    device const uint* counts [[buffer(0)]], device ushort2* list [[buffer(1)]], device uint* grid [[buffer(2)]],
+    constant Ink2BandArgs& a [[buffer(3)]], uint t [[thread_index_in_threadgroup]],
+    uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) {
+  threadgroup uint totals[4];
+  const uint bands = (counts[t] + 31u) / 32u, own = simd_prefix_exclusive_sum(bands);
+  if (lane == 31u) totals[sg] = own + bands;
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  uint first = own;
+  for (uint s = 0u; s < sg; ++s) first += totals[s];
+  for (uint i = 0u; i < bands; ++i) list[first + i] = ushort2(ushort(t), ushort(32u * i));
+  if (t == 127u) {
+    grid[0] = a.gx;
+    grid[1] = first + bands;
+    grid[2] = 1u;
+  }
 }
