@@ -1,7 +1,7 @@
 // 0-ULP bit-exact HC norm/writeback-norm, 4-stream embed broadcast, and 128-block BF16 M=1 argmax.
 #include "torch_ops/argmax_order.h"
 
-// Fused HC RMSNorm for hidden=2048, streams=4 across any row count (0-ULP vs fn_hc_writeback0 + fn_hc_normalize_cols).
+// Fused HC RMSNorm for hidden=2048, streams=4 (0-ULP vs writeback0 + normalize_cols).
 extern "C" __global__ void __launch_bounds__(256) tf_qwen4_hc_norm_2048_4(
     const __nv_bfloat16* __restrict__ H, const float* __restrict__ SCALE,
     __nv_bfloat16* __restrict__ OUT, float eps) {

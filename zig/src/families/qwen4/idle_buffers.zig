@@ -6,6 +6,7 @@ pub fn reclaim(e: anytype, slots: bool) !void {
     for (e.slots[0..e.created]) |slot| if (slot.leased) return error.Qwen4LiveSlots;
     try e.backend.drain();
     if (comptime @hasDecl(@TypeOf(e.backend.*), "releaseIdleStagesDrained")) e.backend.releaseIdleStagesDrained();
+    if (comptime @hasDecl(@TypeOf(e.gpu), "clearDecodeGraphDrained")) e.gpu.clearDecodeGraphDrained();
     e.scratch.releaseDrained();
     for (e.slots[0..e.created]) |*slot| {
         if (slot.rows) |rows| e.backend.release(rows);

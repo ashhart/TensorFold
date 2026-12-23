@@ -8,9 +8,10 @@ pub const Key = struct {
     slot_buf: u64,
     parity: u8,
     sparse: u8,
-    chunks: u8,
+    chunks: u32,
     greedy: u8,
     score_stride: u32,
+    scratch_buf: u64 = 0,
     last_buf: u64,
     out_buf: u64,
     out_off: u32,
@@ -35,6 +36,7 @@ pub fn keyFor(
     capacity: usize,
     top: usize,
     ratio: usize,
+    scratch_buf: u64,
     last_buf: u64,
     out_buf: u64,
     out_off: usize,
@@ -52,6 +54,7 @@ pub fn keyFor(
         .chunks = @intCast(chunks),
         .greedy = @intFromBool(out_buf != 0),
         .score_stride = @intCast(stride),
+        .scratch_buf = scratch_buf,
         .last_buf = last_buf,
         .out_buf = out_buf,
         .out_off = @intCast(out_off),
@@ -151,6 +154,14 @@ pub fn tryForwardM1(e: anytype, items: anytype, selection: @import("arena.zig").
     return runDecodeM1(e, slot, items[0].tokens[0], @as(?@TypeOf(e.*).Storage.Buffer, null), 0, after, p);
 }
 
+/// Stage raw `slot.last` into scratch so mutating draw callbacks cannot corrupt retained logits.
+pub fn encodeNonGreedyDraw(e: anytype, slot: anytype, items: anytype, after: anytype) !void {
+    try e.scratch.rewind(0);
+    const draw_logits = try e.scratch.take(1, e.c.vocab, .bf16);
+    try e.backend.copy(draw_logits.buffer, draw_logits.offset, slot.last, 0, e.plan.last_logits);
+    try after.encode(&e.gpu, draw_logits, items);
+}
+
 /// Run one M=1 decode token via CUDA graph cache (in-graph argmax when `out_buf != null`).
 pub fn runDecodeM1(
     e: anytype,
@@ -204,6 +215,7 @@ pub fn runDecodeM1(
         slot.state.layout.capacity,
         top,
         @max(@as(usize, 1), e.c.index_ratio),
+        e.scratch.buffer.ptr,
         if (greedy) 0 else slot.last.ptr,
         if (out_buf) |ob| ob.ptr else 0,
         out_off,
@@ -244,10 +256,7 @@ pub fn runDecodeM1(
         }
         try slot.state.advanced(tokens);
     }
-    if (!greedy) {
-        const last_tensor: Ops.Tensor = .{ .buffer = slot.last, .offset = 0, .rows = 1, .width = e.c.vocab, .kind = .bf16 };
-        try after.encode(&e.gpu, last_tensor, &items);
-    }
+    if (!greedy) try encodeNonGreedyDraw(e, slot, &items, after);
     try e.gpu.submit();
     slot.has_logits = !greedy;
     return true;
@@ -262,16 +271,25 @@ test "Qwen4 CUDA: M=1 decode graph bucket keys and zero-copy state ping-pong par
     try t.expectEqual(@as(usize, 4095), bucketStart(3072, 65536, 512, 4));
     try t.expectEqual(@as(usize, 65535), bucketStart(65535, 65536, 512, 4));
 
-    const k0 = keyFor(0x1000, 0, 10, 65536, 512, 4, 0, 0x2000, 16);
-    const k1 = keyFor(0x1000, 0, 500, 65536, 512, 4, 0, 0x2000, 16);
+    const k0 = keyFor(0x1000, 0, 10, 65536, 512, 4, 0x3000, 0, 0x2000, 16);
+    const k1 = keyFor(0x1000, 0, 500, 65536, 512, 4, 0x3000, 0, 0x2000, 16);
     try t.expectEqual(k0, k1);
-    const k_p1 = keyFor(0x1000, 1, 500, 65536, 512, 4, 0, 0x2000, 16);
+    const k_p1 = keyFor(0x1000, 1, 500, 65536, 512, 4, 0x3000, 0, 0x2000, 16);
     try t.expect(!std.meta.eql(k0, k_p1));
-    const ks0 = keyFor(0x1000, 0, 2051, 65536, 512, 4, 0, 0x2000, 16);
-    const ks1 = keyFor(0x1000, 0, 3071, 65536, 512, 4, 0, 0x2000, 16);
+    const k_scr = keyFor(0x1000, 0, 10, 65536, 512, 4, 0x4000, 0, 0x2000, 16);
+    try t.expect(!std.meta.eql(k0, k_scr));
+    const ks0 = keyFor(0x1000, 0, 2051, 65536, 512, 4, 0x3000, 0, 0x2000, 16);
+    const ks1 = keyFor(0x1000, 0, 3071, 65536, 512, 4, 0x3000, 0, 0x2000, 16);
     try t.expectEqual(ks0, ks1);
     try t.expectEqual(@as(u8, 1), ks0.sparse);
     try t.expectEqual(@as(u32, 768), ks0.score_stride);
+
+    // 256K QSA geometry with >= 256 chunks must not overflow GraphKey.chunks.
+    const k256 = keyFor(0x1000, 0, 130560, 262144, 32768, 4, 0x3000, 0, 0x2000, 0);
+    try t.expectEqual(@as(u32, 256), k256.chunks);
+    const k512 = keyFor(0x1000, 0, 262143, 262144, 65536, 4, 0x3000, 0, 0x2000, 0);
+    try t.expectEqual(@as(u32, 512), k512.chunks);
+    try t.expect(!std.meta.eql(k256, k512));
 
     const DummyB = struct {
         pub const Buffer = usize;
@@ -312,4 +330,138 @@ test "Qwen4 CUDA: M=1 decode graph bucket keys and zero-copy state ping-pong par
     try st.begin(2);
     try t.expectEqual(@as(u1, 0), st.parityBit());
     try t.expectEqual(@as(usize, 2), b.copies);
+}
+
+test "Qwen4 CUDA: non-greedy decode graph draw preserves raw slot.last across mutating callback" {
+    const t = std.testing;
+    const MemB = struct {
+        pub const Buffer = []u8;
+        a: std.mem.Allocator,
+        pub fn allocationBytes(n: usize) !u64 {
+            return n;
+        }
+        pub fn allocate(self: *@This(), n: usize) !Buffer {
+            const buf = try self.a.alloc(u8, n);
+            @memset(buf, 0);
+            return buf;
+        }
+        pub fn copy(_: *@This(), dst: Buffer, dst_off: usize, src: Buffer, src_off: usize, n: usize) !void {
+            @memcpy(dst[dst_off..][0..n], src[src_off..][0..n]);
+        }
+        pub fn release(self: *@This(), buf: Buffer) void {
+            self.a.free(buf);
+        }
+    };
+    const Arena = @import("arena.zig").Arena(MemB);
+    var b: MemB = .{ .a = t.allocator };
+    var scratch = try Arena.open(&b, 64, 64);
+    defer scratch.releaseDrained();
+    const last = try b.allocate(16);
+    defer b.release(last);
+    std.mem.writeInt(u16, last[0..2], 0x4000, .little);
+    std.mem.writeInt(u16, last[2..4], 0x3f80, .little);
+
+    const FakeGpu = struct {};
+    const FakeEngine = struct {
+        c: struct { vocab: usize = 8 } = .{},
+        plan: struct { last_logits: usize = 16 } = .{},
+        backend: *MemB,
+        scratch: *Arena,
+        gpu: FakeGpu = .{},
+    };
+    var eng: FakeEngine = .{ .backend = &b, .scratch = &scratch };
+    var slot = .{ .last = last };
+    const MutDraw = struct {
+        saw: u16 = 0,
+        pub fn encode(self: *@This(), _: *FakeGpu, logits: Arena.Tensor, _: []const u8) !void {
+            self.saw = std.mem.readInt(u16, logits.buffer[logits.offset..][0..2], .little);
+            std.mem.writeInt(u16, logits.buffer[logits.offset..][0..2], 0xff80, .little);
+        }
+    };
+    var draw: MutDraw = .{};
+    const items = [_]u8{0};
+    try encodeNonGreedyDraw(&eng, &slot, &items, &draw);
+    try t.expectEqual(@as(u16, 0x4000), draw.saw);
+    try t.expectEqual(@as(u16, 0x4000), std.mem.readInt(u16, slot.last[0..2], .little));
+    try t.expectEqual(@as(u16, 0x3f80), std.mem.readInt(u16, slot.last[2..4], .little));
+}
+
+test "Qwen4 CUDA: idle reclaim clears cached decode graphs before freeing scratch" {
+    const t = std.testing;
+    const FakeBackend = struct {
+        pub const Buffer = u64;
+        next_ptr: u64 = 0x1000,
+        released: usize = 0,
+        pub fn drain(_: *@This()) !void {}
+        pub fn allocate(self: *@This(), _: usize) !Buffer {
+            const p = self.next_ptr;
+            self.next_ptr += 0x1000;
+            return p;
+        }
+        pub fn release(self: *@This(), _: Buffer) void {
+            self.released += 1;
+        }
+    };
+    const FakeState = struct {
+        released: bool = false,
+        pub fn isReleased(self: *const @This()) bool {
+            return self.released;
+        }
+        pub fn releaseIdleDrained(self: *@This()) void {
+            self.released = true;
+        }
+        pub fn restoreIdle(self: *@This()) !void {
+            self.released = false;
+        }
+    };
+    const FakeSlot = struct {
+        leased: bool = false,
+        has_logits: bool = false,
+        rows: ?u64 = null,
+        rows_end: usize = 0,
+        last: u64 = 0x500,
+        state: FakeState = .{},
+    };
+    const FakeGpu = struct {
+        cleared: usize = 0,
+        pub fn clearDecodeGraphDrained(self: *@This()) void {
+            self.cleared += 1;
+        }
+    };
+    const FakeEngine = struct {
+        backend: *FakeBackend,
+        gpu: FakeGpu = .{},
+        scratch: @import("arena.zig").Arena(FakeBackend),
+        slots: []FakeSlot,
+        created: usize,
+        features: bool = false,
+        plan: struct { last_logits: usize = 16 } = .{},
+        pub fn healthy(_: *const @This()) bool {
+            return true;
+        }
+        pub fn featureRows(_: *const @This()) usize {
+            return 0;
+        }
+        pub fn featureRowBytes(_: *const @This()) usize {
+            return 0;
+        }
+    };
+    var b: FakeBackend = .{};
+    var slots = [_]FakeSlot{.{}};
+    var e: FakeEngine = .{
+        .backend = &b,
+        .scratch = .{ .backend = &b, .buffer = try b.allocate(64), .capacity = 64 },
+        .slots = &slots,
+        .created = 1,
+    };
+    const p0 = e.scratch.buffer;
+    try @import("idle_buffers.zig").reclaim(&e, false);
+    try t.expectEqual(@as(usize, 1), e.gpu.cleared);
+    try @import("idle_buffers.zig").restore(&e, &slots[0]);
+    const p1 = e.scratch.buffer;
+    try t.expect(p1 != p0);
+    const k0 = keyFor(0x1000, 0, 10, 65536, 512, 4, p0, 0, 0x2000, 0);
+    const k1 = keyFor(0x1000, 0, 10, 65536, 512, 4, p1, 0, 0x2000, 0);
+    try t.expect(!std.meta.eql(k0, k1));
+    e.scratch.releaseDrained();
 }
