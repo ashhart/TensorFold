@@ -18,7 +18,8 @@ const Bump = struct {
     gpa: std.mem.Allocator,
 
     pub fn alloc(b: *Bump, bytes: usize) !?*anyopaque {
-        const m = try xpu.DeviceBuffer.alloc(b.ctx, @max(bytes, 256));
+        var m = try xpu.DeviceBuffer.alloc(b.ctx, @max(bytes, 256));
+        errdefer m.free();
         try b.bufs.append(b.gpa, m);
         return m.ptr;
     }
@@ -63,7 +64,8 @@ pub fn main(init: std.process.Init) !void {
     defer drv.close();
     var ctx = try xpu.Context.init(&drv, ordinal);
     defer ctx.deinit();
-    const stream = try xpu.Stream.init(&ctx);
+    var stream = try xpu.Stream.init(&ctx);
+    defer stream.deinit();
     std.debug.print("device {s}\n", .{ctx.name()});
     var c = try r.weights.readConfig(gpa, io, dir);
     var ck = try r.weights.open(gpa, io, dir, .{});
