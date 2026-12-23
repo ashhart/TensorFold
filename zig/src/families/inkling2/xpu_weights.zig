@@ -131,6 +131,13 @@ pub fn Xpu(comptime Dev: type) type {
             }
         };
 
+        /// True when nothing queued on the stream can still run; a Dev without `sync` queues nothing.
+        fn drained(place: Place) bool {
+            if (!@hasDecl(Dev, "sync")) return true;
+            Dev.sync(place.ctx, place.stream) catch return false;
+            return true;
+        }
+
         /// Arena: shared loader total with joined parts replaced by joined weights plus tile tables.
         fn arenaBytes(ck: *const core.Checkpoint, c: *const config.Config) !usize {
             var total = try weights.checkpointBytes(ck);
@@ -170,7 +177,8 @@ pub fn Xpu(comptime Dev: type) type {
             const total = try arenaBytes(ck, c);
             var arena = try Buffer.alloc(place, @max(total, 256));
             var out: Loaded = .{ .text = .{ .gpa = gpa, .c = c.*, .p = p }, .gpa = gpa, .arena = arena.len };
-            errdefer out.deinit();
+            // an upload whose wait failed may still be running: the arena is freed only once the stream drains
+            errdefer if (drained(place)) out.deinit();
             const w = &out.text;
             w.buffers.append(gpa, arena) catch |err| {
                 arena.free();

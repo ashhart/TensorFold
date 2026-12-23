@@ -139,7 +139,12 @@ pub const Opened = struct {
         return o.exr.experts();
     }
 
+    /// Drains the stream before the first free; a failed drain keeps everything, since queued work may still read it.
     pub fn deinit(o: *Opened) void {
+        if (o.stream_ok and !o.stream.drained()) {
+            std.log.warn("xpu: inkling2 stream did not drain: device memory, modules and context are kept", .{});
+            return;
+        }
         const n = o.made;
         if (n >= 9) o.view.deinit();
         if (n >= 8) o.pool.deinit();

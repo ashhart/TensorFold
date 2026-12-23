@@ -65,6 +65,10 @@ pub const Card = struct {
     pub fn free(_: *const Card.Context, m: *Memory) void {
         m.free();
     }
+
+    pub fn sync(_: *const Card.Context, s: Card.Stream) !void {
+        try s.synchronize();
+    }
 };
 
 /// The stream state's card (xpu_state.zig).
