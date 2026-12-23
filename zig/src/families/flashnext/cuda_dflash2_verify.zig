@@ -112,6 +112,11 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 try cuda.launch.launch(self.best_fn, .{ .grid = .{ .x = @intCast(rows) }, .block = .{ .x = 1024 } }, stream, &a);
             }
 
+            fn bestHook(ctx: *const anyopaque, stream: cuda.Stream, scores: u64, v: usize, ld: usize, rows: usize, out: u64) anyerror!void {
+                const self: *const Verify = @ptrCast(@alignCast(ctx));
+                return self.best(stream, scores, v, ld, rows, out);
+            }
+
             pub fn draws(self: *const Verify, gpa: std.mem.Allocator, stream: cuda.Stream, d: *mtp.Draft, sm: ?mtp.Sampling, masks: []const u32, out: []u32) !void {
                 return mtp_draw.draws(self, stream, gpa, d, sm, masks, out);
             }
@@ -168,7 +173,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         }
 
         /// Lone target verify pass over `ids` capturing rollback state + target taps.
-        pub fn verify(comptime Tri: type, tri: Tri, e: *prompt.Engine, stream: cuda.Stream, seq: *prompt.Seq, d: *mtp.Draft, taps: batch.Taps, ids: []const u32) !void {
+        pub fn verify(comptime Tri: type, tri: Tri, e: *prompt.Engine, stream: cuda.Stream, seq: *prompt.Seq, d: *mtp.Draft, vops: *const Verify, taps: batch.Taps, ids: []const u32) !void {
             try clearRoundGraph(e, stream);
             const n = ids.len;
             if (!mtp.rowsOk(n)) return error.WindowTooWide;
@@ -180,16 +185,33 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             d.rows = n;
             d.history = seq.history;
             @memcpy(d.ids[0..n], ids);
+            const gtail = @import("cuda_graph_tail.zig").NS(S);
+            const folded = gtail.on() and e.collective == null and !parts.verifyHostLogits();
+            const best_in = folded and d.best_ahead;
+            d.best_ahead = false;
+            d.best_queued = false;
+            const tail: gtail.Tail = .{
+                .before = if (keeps) .{ .dst = d.saved.ptr + d.layout.tail_at, .src = seq.tail.ptr, .n = wt.ple_tail_n * wt.wide * 2 } else .{},
+                .after = if (keeps) .{ .dst = d.saved.ptr + d.layout.nrow_at, .n = n * wt.wide * 2 } else .{},
+                .best_ctx = if (best_in) vops else null,
+                .best_fn = if (best_in) Verify.bestHook else null,
+                .scores = if (best_in) d.logits.ptr else 0,
+                .vocab = if (best_in) wt.vocab else 0,
+                .rows = if (best_in) n else 0,
+                .best = if (best_in) d.best.ptr else 0,
+            };
             const hooks: batch.Hooks = .{
                 .logits = .all,
                 .logits_out = d.logits.ptr,
                 .keep = if (keeps) &d.keep else null,
                 .taps = taps,
+                .tail = if (folded) &tail else null,
                 .host_logits = parts.verifyHostLogits(),
             };
-            if (keeps) try copyAsync(stream, d.saved.ptr + d.layout.tail_at, seq.tail.ptr, wt.ple_tail_n * wt.wide * 2);
+            if (!folded and keeps) try copyAsync(stream, d.saved.ptr + d.layout.tail_at, seq.tail.ptr, wt.ple_tail_n * wt.wide * 2);
             try e.forward(Tri, tri, seq, ids, hooks);
-            if (keeps) try copyAsync(stream, d.saved.ptr + d.layout.nrow_at, e.batch_s.?.ple_nrow, n * wt.wide * 2);
+            if (!folded and keeps) try copyAsync(stream, d.saved.ptr + d.layout.nrow_at, e.batch_s.?.ple_nrow, n * wt.wide * 2);
+            d.best_queued = best_in;
             d.open = keeps;
         }
 

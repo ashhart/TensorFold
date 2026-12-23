@@ -428,4 +428,15 @@ test "bf16 quarter tiles and narrow-N prompt cluster-K unfuse guard half_below =
     try l.matmul(s, 0x100, w_p.k, 256, w_p, 0x200, 0);
     try std.testing.expectEqual(@as(usize, 10), Fake.last_fn);
     try std.testing.expectEqual(@as(u32, 0), Fake.cluster_z);
+
+    // bf16_prompt_k64 yields to cluster-K unfuse only when quarter_below != 0 (not on < 96 SM GPUs)
+    l.bf16_prompt_k64 = Fake.fun(&d, 40);
+    l.half_below = qmmf.half_below_wide;
+    l.quarter_below = qmmf.quarter_below_default;
+    try l.matmul(s, 0x100, w_p.k, 256, w_p, 0x200, 0);
+    try std.testing.expectEqual(@as(usize, 15), Fake.last_fn);
+    l.half_below = qmmf.half_below_default;
+    l.quarter_below = 0;
+    try l.matmul(s, 0x100, w_p.k, 256, w_p, 0x200, 0);
+    try std.testing.expectEqual(@as(usize, 40), Fake.last_fn);
 }

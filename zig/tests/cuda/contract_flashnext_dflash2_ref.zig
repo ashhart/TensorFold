@@ -6,7 +6,7 @@ const c = core.contract.spec;
 const cfg = flash.cuda_dflash2_config;
 const ops = flash.cuda_dflash2_ops;
 
-pub const Kind = enum { embed, norm, norm16, conv, ctx_kv, block_qkv, attend, attend_merge, silu_mul, topk16, walk };
+pub const Kind = enum { rope_init, embed, norm, norm16, conv, ctx_kv, block_qkv, attend, attend_merge, silu_mul, topk16, walk };
 pub const H = cfg.hidden;
 pub const Q = cfg.query_width;
 pub const KV = cfg.kv_width;
@@ -53,6 +53,10 @@ pub fn headNormRope(src: []const f32, w: []const f32, pos: usize, dst: []f64) vo
 pub fn computeReference(kind: Kind, shape: c.Shape, meta: ops.DraftMeta, attend_args: ops.AttendArgs, f: [6][]f32, u: [3][]u32, want: []f64, mag: []f64) void {
     const rows = shape.rows;
     switch (kind) {
+        .rope_init => {
+            const theta: f64 = @as(f64, f[0][0]);
+            for (0..64) |i| want[i] = std.math.pow(f64, theta, @as(f64, @floatFromInt(2 * i)) / 128.0);
+        },
         .embed => for (0..rows) |r| {
             const src = f[0][u[0][r] * H ..][0..H];
             for (0..H) |d| want[r * H + d] = src[d];
@@ -253,6 +257,21 @@ pub fn checkWalk(shape: c.Shape, f: [6][]f32, ui: []const u32, bytes: []const u8
         const got_id = std.mem.readInt(u32, bytes[(1 + e) * 4 ..][0..4], .little);
         if (got_id != want_id) return "walk token differs from guarded greedy selector reference";
         prev = want_id;
+    }
+    return null;
+}
+
+pub fn checkRopeInit(theta: f32, bytes: []const u8) ?[]const u8 {
+    if (bytes.len < 64 * 8) return "rope_init output buffer too short";
+    for (0..64) |i| {
+        const bits = std.mem.readInt(u64, bytes[i * 8 ..][0..8], .little);
+        const got: f64 = @bitCast(bits);
+        const want = std.math.pow(f64, @as(f64, theta), @as(f64, @floatFromInt(2 * i)) / 128.0);
+        if (std.math.isNan(want)) {
+            if (!std.math.isNan(got)) return "rope_init NaN was not propagated";
+        } else if (std.math.isNan(got) or @abs(got - want) > @max(1e-12, 1e-12 * @abs(want))) {
+            return "rope_init FP64 table entry differs from pow(theta, 2i/128)";
+        }
     }
     return null;
 }

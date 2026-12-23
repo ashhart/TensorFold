@@ -192,17 +192,16 @@ pub fn Namespace(comptime S: flashnext_geom.Shape, comptime Tri: type) type {
             parts: Parts = .{},
             /// A round's scores, every row [round_streams, vocab] bf16.
             logits: cuda.DeviceBuffer,
+            greedy_best: ?@import("cuda_greedy_best.zig").NS(S).Best = null,
             drawn: [ring]u32 = undefined,
             next: u64 = 0,
             /// --slide: the pocket's layout, from config.json at load.
             lay: living.Layout = undefined,
             kv: kvl.State = .{},
             pens: pens.Rows = .{}, // presence and frequency penalties' device staging (cuda_penalties.zig)
-
             pub fn tri(self: *Cuda) Tri {
                 return .{ .set = if (self.set) |*x| x else null, .own = &self.glue, .s = self.stream };
             }
-
             pub fn ops(self: *Cuda) Ops {
                 return .{ .e = self.engine, .tri = self.tri(), .h = self.head.?, .main = if (self.ranks != null) .{
                     .ptr = self,
@@ -211,17 +210,14 @@ pub fn Namespace(comptime S: flashnext_geom.Shape, comptime Tri: type) type {
                     .rollback = mainRollback,
                 } else null };
             }
-
             fn mainForward(ptr: *anyopaque, q: *prompt.Seq, ids: []const u32, hooks: prompt.batch.Hooks) anyerror!void {
                 const self = of(ptr);
                 return self.ranks.?.forward(Tri, self.tri(), q, ids, hooks);
             }
-
             fn mainVerify(ptr: *anyopaque, q: *prompt.Seq, d: *mtp.Draft, ids: []const u32) anyerror!void {
                 const self = of(ptr);
                 return self.ranks.?.verify(Tri, self.tri(), q, d, ids);
             }
-
             fn mainRollback(ptr: *anyopaque, q: *prompt.Seq, d: *mtp.Draft, keep: usize) anyerror!void {
                 const self = of(ptr);
                 return self.ranks.?.keep(Tri, self.tri(), q, d, keep);
@@ -269,7 +265,7 @@ pub fn Namespace(comptime S: flashnext_geom.Shape, comptime Tri: type) type {
             }
 
             /// The token after seq.logits' row at `position`, after penalties and `mask` (`w`: a plain round's).
-            fn tokenAt(self: *Cuda, seq: *prompt.Seq, s: *lanes.Stream, position: u64, mask: []const u32, w: ?be.Window) !u32 {
+            pub fn tokenAt(self: *Cuda, seq: *prompt.Seq, s: *lanes.Stream, position: u64, mask: []const u32, w: ?be.Window) !u32 {
                 const penalized = s.penalties.active();
                 if (s.sampling == null and mask.len == 0 and !penalized) return prompt.argmax(seq.logits);
                 const row = try self.gpa.alloc(u16, prompt.vocabulary);
@@ -389,6 +385,7 @@ pub fn Namespace(comptime S: flashnext_geom.Shape, comptime Tri: type) type {
             own.parts.deinit(own.gpa);
             own.engine.round_graph.clear();
             own.pens.deinit(own.gpa);
+            if (own.greedy_best) |*gb| gb.deinit();
             own.logits.free();
             if (own.dflash) |df| df.deinit();
             if (own.head) |h| h.deinit();
@@ -503,6 +500,10 @@ pub fn Namespace(comptime S: flashnext_geom.Shape, comptime Tri: type) type {
             const env_rows = try @import("sys").environment.read(usize, "TF_FLASHNEXT_WINDOW_ROWS", mtp.round_rows);
             const cap = @min(@min(env_rows, mtp.round_rows), self.engine.chunk);
             try @import("cuda_lanes_verify.zig").NS(S).windows(self, windows, out, drafted[0..held], row_ids, cap);
+            if (plain == 1 and self.ranks == null and seqs[0].media == null and self.engine.pockets.mask() == 0) {
+                out[at_window[0]].sampled[0] = try @import("cuda_greedy_best.zig").NS(S).plainOne(Tri, self, seqs[0], ids[0..1], windows[at_window[0]]);
+                return;
+            }
             var at: usize = 0;
             while (at < plain) : (at += round_streams) {
                 const n = @min(round_streams, plain - at);
