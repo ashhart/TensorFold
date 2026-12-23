@@ -95,15 +95,22 @@ def declarations(tokens, types, type_hits=None):
     if type_hits is None:
         type_hits = {}
     for i, word in enumerate(tokens[:-1]):
-        if word not in types:
+        if word == "decltype" and tokens[i + 1] == "(":
+            depth, j = 1, i + 2
+            while j < len(tokens) and depth:
+                depth += (tokens[j] == "(") - (tokens[j] == ")")
+                j += 1
+        elif word not in types:
             hit = type_hits.get(word)
             if hit is None:
                 hit = bool(TYPE.fullmatch(word))
                 type_hits[word] = hit
             if not hit:
                 continue
-        j = i + 1
-        if tokens[j] == "<":
+            j = i + 1
+        else:
+            j = i + 1
+        if j < len(tokens) and tokens[j] == "<":
             j = angle(tokens, j) + 1
         while j < len(tokens) and (tokens[j] in QUALIFIERS or tokens[j] in ("*", "&")):
             j += 1

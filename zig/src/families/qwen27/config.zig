@@ -447,7 +447,7 @@ pub fn parseWithOptionsWhy(gpa: std.mem.Allocator, json: []const u8, generation:
         var full: [max_layers]bool = undefined;
         try layer_pattern.read(full[0..c.layers], t);
         for (c.kinds[0..c.layers], full[0..c.layers]) |*k, f| k.* = if (f) .attention else .linear;
-        if (!routed) if (root.get("quantization_config")) |qv| if (qv == .object) {
+        if (root.get("quantization_config")) |qv| if (qv == .object) {
             if (qv.object.get("quant_method")) |qm| if (qm == .string and std.ascii.eqlIgnoreCase(qm.string, "exl3")) {
                 c.exl3 = true;
                 c.shift_norms = true;
