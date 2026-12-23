@@ -24,9 +24,14 @@ const Trace = struct {
         return 0;
     }
     fn function(out: *cuda.abi.Function, _: cuda.abi.Module, name: [*:0]const u8) callconv(.c) cuda.abi.Result {
-        std.debug.assert(std.mem.eql(u8, std.mem.span(name), "qwen4_gdn_chain"));
-        out.* = @ptrFromInt(0x200);
-        return 0;
+        const span = std.mem.span(name);
+        if (std.mem.eql(u8, span, "qwen4_gdn_chain")) {
+            out.* = @ptrFromInt(0x200);
+            return 0;
+        }
+        if (std.mem.eql(u8, span, "qwen4_gdn_m1_step") or std.mem.eql(u8, span, "qwen4_gdn_m1_norm"))
+            return cuda.abi.error_not_found;
+        unreachable;
     }
     fn attr(out: *c_int, _: cuda.abi.FunctionAttribute, _: cuda.abi.Function) callconv(.c) cuda.abi.Result {
         out.* = max_threads;

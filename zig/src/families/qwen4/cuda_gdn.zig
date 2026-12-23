@@ -134,8 +134,8 @@ pub fn Kernels(comptime cuda: type) type {
             if (try function.attribute(.max_threads_per_block) < 1024) return error.Qwen4GdnThreads;
             var out: Self = .{ .module = module, .function = function };
             if (comptime @hasDecl(cuda.Function, "attribute")) {
-                const ms: ?cuda.Function = module.function("qwen4_gdn_m1_step") catch null;
-                const mn: ?cuda.Function = module.function("qwen4_gdn_m1_norm") catch null;
+                const ms: ?cuda.Function = if (comptime @hasDecl(cuda.Module, "optionalFunction")) (module.optionalFunction("qwen4_gdn_m1_step") catch null) else (module.function("qwen4_gdn_m1_step") catch null);
+                const mn: ?cuda.Function = if (comptime @hasDecl(cuda.Module, "optionalFunction")) (module.optionalFunction("qwen4_gdn_m1_norm") catch null) else (module.function("qwen4_gdn_m1_norm") catch null);
                 if (ms != null and mn != null) {
                     if ((ms.?.attribute(.max_threads_per_block) catch 0) >= 128 and (mn.?.attribute(.max_threads_per_block) catch 0) >= 128) {
                         out.m1 = .{ .step = ms.?, .norm = mn.? };
