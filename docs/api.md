@@ -514,8 +514,8 @@ lists such formats under `decisions` (`"qwen3_5": ["bf16"]`), apart from the `fa
 Cloudflare's Clef-2 BF16 uses the same endpoint on CUDA and Metal. Start with
 `--parallel 1 --context 8192 --no-drafts`. Add `--vision` to accept inline images and videos. The encoder places the images in order,
 then the videos in order, then the state. Only the state can be truncated to fit the 8,192-token record.
-See the setup and checks for [DGX Spark](receipts/clef2-gb10/README.md#images-and-video-with-bf16-cuda)
-and [Apple Silicon](receipts/clef2-gb10/README.md#comparing-metal-decisions-to-gb10).
+See the setup and checks for [DGX Spark](https://github.com/ashhart/TensorFold/blob/7b0a0971abb87116ce26ee764c0b53e48f1358b5/docs/receipts/clef2-gb10/README.md#images-and-video-with-bf16-cuda)
+and [Apple Silicon](clef2/metal.md).
 
 ```json
 {"model": "clef-flash",
