@@ -491,9 +491,11 @@ pub fn Gpu(comptime M: type) type {
                 for (plan.sparse[0..p.rows]) |flag| sparse += @intFromBool(flag != 0);
                 std.debug.print("QWEN4_SELECTION start={d} dense_rows={d} sparse_rows={d}\n", .{ p.start, p.rows - sparse, sparse });
             }
-            if (!fuse_gate) {
-                const pt: core.hc_pointwise.Params = .{ .rows = @intCast(x.rows), .hidden = @intCast(y.width), .streams = 1, .op = .output_gate, .round_mid = g.rounding, .gate_stride = @intCast(x.width), .gate_dim = 256 };
-                try g.pointwise.?.encode(try g.encoder(), pt, .{ .{ .buffer = v[17].buffer, .offset = v[17].offset, .len = v[17].len }, try view(Pointwise.View, x), raw(Pointwise.View, w.qn.buffer), try view(Pointwise.View, y) });
+            var from: usize = 0;
+            while (!fuse_gate and from < x.rows) : (from += 128) {
+                const attn: Tensor = .{ .buffer = v[17].buffer, .offset = v[17].offset, .rows = x.rows, .width = y.width, .kind = .bf16 };
+                const n = @min(@as(usize, 128), x.rows - from);
+                try g.pointwise.?.encode(try g.encoder(), .{ .rows = @intCast(n), .hidden = @intCast(y.width), .streams = 1, .op = .output_gate, .round_mid = g.rounding, .gate_stride = @intCast(x.width), .gate_dim = 256 }, .{ try view(Pointwise.View, try attn.subRows(from, n)), try view(Pointwise.View, try x.subRows(from, n)), raw(Pointwise.View, w.qn.buffer), try view(Pointwise.View, try y.subRows(from, n)) });
             }
         }
         pub fn ple(g: *Self, _: *Scratch, w: Model.Ple, state: anytype, layer: usize, projections: Tensor, h: Tensor, gated: Tensor, normed: Tensor, cin: Tensor) !void {

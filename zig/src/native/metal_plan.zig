@@ -34,7 +34,8 @@ pub fn run(a: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, dir: []const u
     var c = F.config.parse(a, text, &p) catch |err| return refused(out, err, &p);
     defer c.deinit();
     const inventory = plan.inventory(a, io, dir, &c, &p) catch |err| return refused(out, err, &p);
-    return report(out, &c, inventory, .{ .context = o.start.context, .lanes = o.start.lanes, .lanes_fixed = o.start.lanes_fixed, .prompt_cache_gib = o.start.prompt_cache_gib }, working, allocated, reserve, &p);
+    const tfp6_rows: usize = if (inventory.tfp6) try F.tfp6_prefill_rows.read() else 0;
+    return report(out, &c, inventory, .{ .context = o.start.context, .lanes = o.start.lanes, .lanes_fixed = o.start.lanes_fixed, .prompt_cache_gib = o.start.prompt_cache_gib, .tfp6_prefill_rows = tfp6_rows }, working, allocated, reserve, &p);
 }
 pub fn report(out: *std.Io.Writer, c: *const F.Config, inventory: plan.Inventory, o: plan.Options, working: u64, allocated: u64, reserve: u64, p: *F.Problem) !u8 {
     const available = try plan.room(working, allocated, reserve);

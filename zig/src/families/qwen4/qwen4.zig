@@ -9,6 +9,7 @@ pub const graph = @import("graph.zig");
 pub const gpu_ops = @import("gpu_ops.zig");
 pub const batch_state = @import("batch_state.zig");
 pub const metal_plan = @import("metal_plan.zig");
+pub const tfp6_prefill_rows = @import("tfp6_prefill_rows.zig");
 pub const mapped_admission = @import("mapped_admission.zig");
 pub const native_admission = @import("native_admission.zig");
 pub const limits_sources = @import("limits_sources.zig");
