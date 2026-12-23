@@ -344,9 +344,9 @@ test "admitSmallConfig admits Inkling 2 Small EXL3 and refuses ModelOpt, Mini or
     try t.expectError(error.UnsupportedInkling2Constants, pack.admitSmallConfig(&bad_const, &why));
 }
 
-test "refusal rejects --vision, --loops, --precision and CFG on text-only EXL3 packs" {
+test "refusal rejects --loops, --precision and CFG while admitting --vision on EXL3 packs" {
     try t.expect(pack.refusal(.{}) == null);
-    try t.expect(std.mem.indexOf(u8, pack.refusal(.{ .vision = true }).?, "--vision") != null);
+    try t.expect(pack.refusal(.{ .vision = true }) == null);
     try t.expect(std.mem.indexOf(u8, pack.refusal(.{ .loops = 3 }).?, "--loops") != null);
     try t.expect(std.mem.indexOf(u8, pack.refusal(.{ .precision = "fp8" }).?, "--precision") != null);
     try t.expect(pack.refusal(.{ .cfg = true }) != null);
