@@ -431,14 +431,15 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     try self.copy(keep.moe_x, s.mixed, n * dims * 2);
                     const pre_side = if (lw.native_experts) |*native| try moe_native.markShared(self, native, n) else null;
                     try self.tri.routerMany(s.mixed, lw.router.ptr, s.router_l, dims, n);
-                    if (pre_side) |x| try moe_native.launchShared(self, x, &lw.native_experts.?, n);
+                    var side_live = if (pre_side) |x| try moe_native.launchShared(self, x, &lw.native_experts.?, n) else null;
+                    errdefer if (side_live) |x| moe_native.abortShared(self, x);
                     if (self.lora) |at| try loop_pass.router(self, at);
                     try self.tri.topkMany(s.router_l, s.picks, s.wts, n, s.slots);
                     try self.copy(keep.moe_ids, s.picks, pairs * 4);
                     try self.copy(keep.moe_wts, s.wts, pairs * 4);
                     const e = experts_n + 1;
                     const plan: cuda.grouped.Plan = .{ .members = s.members, .items = s.items, .counts = s.counts, .rank = s.rank, .hist = s.hist };
-                    if (lw.native_experts) |*native| return moe_native.run(self, native, n, pairs, plan, pre_side);
+                    if (lw.native_experts) |*native| return moe_native.run(self, native, n, pairs, plan, moe_native.takeSide(&side_live));
                     if (n >= 64) {
                         // prompt rows on 64-pair factored tiles, expert_rows' bits
                         try self.k.router.route(self.stream, s.picks, pairs, e, tk.fexp_tile, plan);
