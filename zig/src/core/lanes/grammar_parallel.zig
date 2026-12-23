@@ -81,8 +81,8 @@ pub fn run(e: anytype, plans: []Plan, calibration: bool) !void {
     };
     const clock_safe = e.clock.vtable.host_ns == null or e.clock.vtable.parallel_host_ns;
     if (runnable < 4 or !clock_safe or !independent(plans)) {
-        for (plans) |*p| try window.constrainBounded(e, p, budget.allow(p.*));
-        return;
+        for (plans) |*p| if (p.stream.grammar != null) try window.constrainBounded(e, p, budget.allow(p.*));
+        return hints(e, plans);
     }
     if (e.grammar_workers.pool == null) e.grammar_workers.pool = try Pool.create(e.gpa);
     const pool = e.grammar_workers.pool.?;
@@ -110,5 +110,16 @@ pub fn run(e: anytype, plans: []Plan, calibration: bool) !void {
         try window.apply(e, p, j.prepared, w);
         at += 1;
     };
-    for (plans) |*p| if (p.stream.grammar == null) try @import("draft_hint.zig").attach(e, p);
+    try hints(e, plans);
+}
+
+/// Draft hints last, in the rows the round has left: the planner may have filled it, and a wider one is refused.
+fn hints(e: anytype, plans: []Plan) !void {
+    var total: usize = 0;
+    for (plans) |p| total += 1 + p.count();
+    for (plans) |*p| if (p.stream.grammar == null) {
+        const others = total - (1 + p.count());
+        try @import("draft_hint.zig").attachWithin(e, p, e.cfg.batch_rows -| others);
+        total = others + 1 + p.count();
+    };
 }
