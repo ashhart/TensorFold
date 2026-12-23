@@ -274,13 +274,15 @@ pub const Vision = struct {
             const mw = img.gw / merge;
             if (img.tokens == 0 or img.tokens != mh * mw) return error.ImageGrid;
             if (@as(usize, img.at) + img.tokens > s.prompt_len or img.at < end) return error.ImageOutOfPrompt;
-            if (row + img.tokens > v.capacity) return error.ImageTooLarge;
-            const out: Ref = .{ .buf = sb.rows, .off = @as(usize, row) * width * 2 };
-            if (v.clef) |*k| {
-                try k.image(v.tower, v.queue, img.pixels, img.gh, img.gw, out);
-            } else try v.tower.image(v.queue, img.pixels, img.gh, img.gw, out);
-            try sb.spans.append(v.gpa, .{ .at = img.at, .n = img.tokens, .row = row });
-            row += img.tokens;
+            if (@as(usize, img.at) + img.tokens > from) {
+                if (row + img.tokens > v.capacity) return error.ImageTooLarge;
+                const out: Ref = .{ .buf = sb.rows, .off = @as(usize, row) * width * 2 };
+                if (v.clef) |*k| {
+                    try k.image(v.tower, v.queue, img.pixels, img.gh, img.gw, out);
+                } else try v.tower.image(v.queue, img.pixels, img.gh, img.gw, out);
+                try sb.spans.append(v.gpa, .{ .at = img.at, .n = img.tokens, .row = row });
+                row += img.tokens;
+            }
             end = @as(usize, img.at) + img.tokens;
         }
         if (end == 0 or end > std.math.maxInt(i32)) return error.ImageOutOfPrompt;

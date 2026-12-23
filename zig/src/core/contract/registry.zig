@@ -296,6 +296,8 @@ pub fn checkCuda(a: std.mem.Allocator, list: []const CudaRecord, quiet: bool) !u
 }
 /// Metal pipelines as the engine launches them; tg_memory is the most any chip reflects, m1 and m2 the compiled limits.
 pub const metal = joins.metal_before ++ [_]M{
+    .{ .name = "nemochonk wide read_norm nc_wide_read_norm_fast", .threads = 256, .tg_memory = 64, .reserved = 256 },
+    .{ .name = "nemochonk wide write_read nc_wide_write_read_fast", .threads = 256, .tg_memory = 64, .reserved = 256 },
     .{ .name = "qwen3 heads q3_head_norm", .threads = 128, .tg_memory = 16, .offline = false },
     .{ .name = "contract masked values tf_masked_control", .threads = 32, .tg_memory = 0, .reserved = 32 },
     .{ .name = "softmax tf_softmax_bf16", .threads = 1024, .tg_memory = 256, .m1 = 1024, .m2 = 1024 },

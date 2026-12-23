@@ -5,6 +5,7 @@ const generation = @import("metal_attention_source.zig");
 const batch_qsa = @import("metal_attention_batch.zig");
 const stage = @import("metal_attention_stage.zig");
 const clef = @import("metal_attention_clef.zig");
+const splitk = @import("metal_qsa_splitk.zig");
 const Plan = @import("attention_plan.zig").Plan;
 const wo = @import("core").weight_only;
 pub const source = generation.source;
@@ -154,6 +155,7 @@ pub fn Kernels(comptime metal: type) type {
         /// The owner drains its inference session before releasing pipelines referenced by earlier encoders.
         pub fn deinit(k: *Self) void {
             if (comptime has_clef) if (k.decision) |*c| c.deinit();
+            if (k.splitk_adapt) |*sp| sp.deinit();
             if (k.stage_pipe) |p| p.deinit();
             if (k.batch_h1) |p| p.deinit();
             if (k.batch_p16) |p| p.deinit();
