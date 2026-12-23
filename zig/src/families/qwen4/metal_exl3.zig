@@ -31,23 +31,30 @@ pub fn Weights(comptime M: type, comptime Ex: type) type {
             return .{ .plane = plane, .scratch_offset = scratch_offset, .bytes = try std.math.add(usize, scratch_offset, projection_bytes) };
         }
 
+        pub fn workBytes(c: *const cfg.Config, rows: usize) !usize {
+            return (try layout(c, rows)).bytes;
+        }
+
         pub fn bytes(r: *Reader, c: *const cfg.Config, rows: usize) !usize {
             return bytesBudgeted(r, c, rows, 0);
         }
 
         pub fn bytesBudgeted(r: *Reader, c: *const cfg.Config, rows: usize, cache_bytes: u64) !usize {
             var prob: cfg.Problem = .{};
+            const work_bytes = (try layout(c, rows)).bytes;
             if (cache_bytes > 0) {
-                return @import("metal_exl3_nax.zig").bytesBudgeted(r, c, rows, cache_bytes, &prob);
+                const nax_bytes = try @import("metal_exl3_nax.zig").bytesBudgeted(r, c, rows, cache_bytes, &prob);
+                return try std.math.add(usize, work_bytes, nax_bytes);
             }
-            var total = (try layout(c, rows)).bytes;
+            var total = work_bytes;
             const prefix = r.namespace.prefix();
             for (r.header.keys(), r.header.values()) |key, t| {
                 if (!std.mem.startsWith(u8, key, prefix) or std.mem.indexOf(u8, key, ".mlp.experts.") == null) continue;
-                total = try std.math.add(usize, total, std.mem.alignForward(usize, t.end - t.begin, 4));
+                total = try std.math.add(usize, total, try @import("metal_exl3_lru.zig").alignUpChecked(t.end - t.begin, 4));
             }
-            const base = try std.math.add(usize, total, c.layers * c.experts * group_count * @sizeOf(Ex.ExpertDescriptor));
-            const nax = @import("metal_exl3_nax.zig").bytes(r, c, rows, &prob) catch 0;
+            const desc_count = try std.math.mul(usize, try std.math.mul(usize, c.layers, c.experts), group_count);
+            const base = try std.math.add(usize, total, try std.math.mul(usize, desc_count, @sizeOf(Ex.ExpertDescriptor)));
+            const nax = if (@import("metal_exl3_nax.zig").bytes(r, c, rows, &prob)) |nb| try std.math.add(usize, work_bytes, nb) else |_| 0;
             return @max(base, nax);
         }
 
@@ -143,8 +150,8 @@ pub fn Weights(comptime M: type, comptime Ex: type) type {
         pub fn isStreaming(s: *const Self) bool {
             return if (comptime NaxMoe != void) (if (s.nax_moe) |*nax| nax.isStreaming() else false) else false;
         }
-        pub fn suspendCache(s: *Self, b: anytype) void {
-            if (comptime NaxMoe != void) if (s.nax_moe) |*nax| nax.suspendCache(b);
+        pub fn suspendCache(s: *Self, b: anytype) !void {
+            if (comptime NaxMoe != void) if (s.nax_moe) |*nax| try nax.suspendCache(b);
         }
         pub fn resumeCache(s: *Self, device: M.Device, b: anytype) !void {
             if (comptime NaxMoe != void) if (s.nax_moe) |*nax| try nax.resumeCache(device, b);

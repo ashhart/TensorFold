@@ -2,7 +2,6 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const cfg = @import("config.zig");
-const moe_quant = @import("moe_quant.zig");
 const st = @import("core").safetensors;
 const Reader = @import("reader.zig").Reader;
 
@@ -15,110 +14,26 @@ extern "c" fn dispatch_apply_f(
     work: *const fn (?*anyopaque, usize) callconv(.c) void,
 ) void;
 
-pub fn align16(v: usize) usize {
-    return std.mem.alignForward(usize, v, 16);
-}
+const layout_mod = @import("metal_exl3_lru_layout.zig");
 
-pub const ExpertDesc = extern struct { trellis: u64, su: u64, sv: u64, bias: u64 = 0, tile_k_stride: u64, tile_n_stride: u64, halves: u32, codebook: u32, su_signs: u32, sv_signs: u32, has_bias: u32 = 0, reserved: u32 = 0 };
-pub const LruStats = struct { slots_used: u64 = 0, slots_total: u64 = 0, cache_bytes: u64 = 0, hits: u64 = 0, misses: u64 = 0, io_ns: u64 = 0, resident_all: bool = true };
-pub const ProjInfo = struct { trellis: st.Entry, su: st.Entry, sv: st.Entry, su_name: []const u8, sv_name: []const u8, halves: u32, codebook: u32, su_signs: u32, sv_signs: u32, tile_k_stride: u64, tile_n_stride: u64 };
-pub const LayoutStats = struct { weight_bytes: usize, max_expert_bytes: usize, max_proj_bytes: usize };
-
-pub fn defaultCb(c: *const cfg.Config) u32 {
-    return switch (c.quant.exl3_codebook) {
-        .inst3 => 0,
-        .mcg => 1,
-        .mul1 => 2,
-    };
-}
-
-pub fn inspectProj(header: st.Header, stem: []const u8, k: usize, n: usize, default_cb: u32, p: *cfg.Problem) !ProjInfo {
-    var b: [256]u8 = undefined;
-    const t_name = try std.fmt.bufPrint(&b, "{s}.trellis", .{stem});
-    const te = header.get(t_name) orelse return p.reject(t_name);
-    if (te.dtype != .i16 or te.rank != 3 or te.shape[0] != k / 16 or te.shape[1] != n / 16 or te.shape[2] == 0 or te.shape[2] % 8 != 0)
-        return p.reject(t_name);
-    const halves: u32 = @intCast(te.shape[2] / 8);
-    if (halves < 2 or halves > 16) return p.reject(t_name);
-    var sb_u: [256]u8 = undefined;
-    const su_h = try std.fmt.bufPrint(&sb_u, "{s}.suh", .{stem});
-    const su_s = try std.fmt.bufPrint(&b, "{s}.su", .{stem});
-    const su_info = if (header.get(su_h)) |e| .{ e, su_h, false } else if (header.get(su_s)) |e| .{ e, su_s, true } else return p.reject(su_h);
-    var sb_v: [256]u8 = undefined;
-    const sv_h = try std.fmt.bufPrint(&sb_v, "{s}.svh", .{stem});
-    const sv_s = try std.fmt.bufPrint(&b, "{s}.sv", .{stem});
-    const sv_info = if (header.get(sv_h)) |e| .{ e, sv_h, false } else if (header.get(sv_s)) |e| .{ e, sv_s, true } else return p.reject(sv_h);
-    const su_ok = if (su_info[2]) (su_info[0].rank == 1 and su_info[0].shape[0] == k / 16) else (su_info[0].dtype == .f16 and su_info[0].rank == 1 and su_info[0].shape[0] == k);
-    const sv_ok = if (sv_info[2]) (sv_info[0].rank == 1 and sv_info[0].shape[0] == n / 16) else (sv_info[0].dtype == .f16 and sv_info[0].rank == 1 and sv_info[0].shape[0] == n);
-    if (!su_ok) return p.reject(su_info[1]);
-    if (!sv_ok) return p.reject(sv_info[1]);
-    var cb_buf: [256]u8 = undefined;
-    const cb: u32 = if (header.contains(try std.fmt.bufPrint(&cb_buf, "{s}.mul1", .{stem})))
-        2
-    else if (header.contains(try std.fmt.bufPrint(&cb_buf, "{s}.mcg", .{stem})))
-        1
-    else
-        default_cb;
-    const tile_n_stride: u64 = @as(u64, te.shape[2]) * 2;
-    const tile_k_stride: u64 = @as(u64, te.shape[1]) * tile_n_stride;
-    return .{ .trellis = te, .su = su_info[0], .sv = sv_info[0], .su_name = if (su_info[2]) "su" else "suh", .sv_name = if (sv_info[2]) "sv" else "svh", .halves = halves, .codebook = cb, .su_signs = @intFromBool(su_info[2]), .sv_signs = @intFromBool(sv_info[2]), .tile_k_stride = tile_k_stride, .tile_n_stride = tile_n_stride };
-}
-
-pub fn measureLayout(reader: *const Reader, c: *const cfg.Config, p: *cfg.Problem) !LayoutStats {
-    try moe_quant.geometry(c);
-    const pre = reader.namespace.prefix();
-    var weight_bytes: usize = 0;
-    var max_expert_bytes: usize = 0;
-    var max_proj_bytes: usize = 0;
-    for (0..c.layers) |l| {
-        var slab: usize = 0;
-        for (0..c.experts) |e| {
-            var exp_b: usize = 0;
-            var stem: [200]u8 = undefined;
-            for ([_]struct { []const u8, usize, usize }{
-                .{ "gate_proj", c.hidden, c.intermediate },
-                .{ "up_proj", c.hidden, c.intermediate },
-                .{ "down_proj", c.intermediate, c.hidden },
-            }) |spec| {
-                const s = try std.fmt.bufPrint(&stem, "{s}layers.{d}.mlp.experts.{d}.{s}", .{ pre, l, e, spec[0] });
-                const info = try inspectProj(reader.header, s, spec[1], spec[2], defaultCb(c), p);
-                const tlen = info.trellis.end - info.trellis.begin;
-                if (tlen > max_proj_bytes) max_proj_bytes = tlen;
-                exp_b += align16(tlen) + align16(info.su.end - info.su.begin) + align16(info.sv.end - info.sv.begin);
-            }
-            exp_b = align16(exp_b);
-            if (exp_b > max_expert_bytes) max_expert_bytes = exp_b;
-            slab += exp_b;
-        }
-        weight_bytes = try std.math.add(usize, weight_bytes, align16(slab));
-    }
-    return .{ .weight_bytes = weight_bytes, .max_expert_bytes = max_expert_bytes, .max_proj_bytes = max_proj_bytes };
-}
-
-pub fn bytesBudgeted(reader: *const Reader, c: *const cfg.Config, scratch_bytes: usize, cache_bytes: u64, p: *cfg.Problem) !usize {
-    if (c.experts == 0) return 0;
-    const m = try measureLayout(reader, c, p);
-    const desc_per_layer = align16(try std.math.mul(usize, c.experts * 3, @sizeOf(ExpertDesc)));
-    const all_desc = try std.math.mul(usize, c.layers, desc_per_layer);
-    if (cache_bytes == 0 or cache_bytes >= m.weight_bytes) {
-        return try std.math.add(usize, try std.math.add(usize, m.weight_bytes, all_desc), scratch_bytes);
-    }
-    const min_pool = try std.math.mul(usize, c.experts, m.max_expert_bytes);
-    const pool_bytes: usize = @max(min_pool, @as(usize, @intCast(cache_bytes)));
-    return try std.math.add(usize, try std.math.add(usize, pool_bytes, all_desc), scratch_bytes);
-}
-
-/// Auto-size streaming EXL3 cache to fill remaining budget slack when `expert_cache_bytes == maxInt(u64)`.
-pub fn resolveCacheBytes(c: *const cfg.Config, kind: @import("native_admission.zig").Backend, base_bytes: u64, o: @import("native_admission.zig").Options, emb: @import("input_embedding.zig").Bytes, p: *cfg.Problem) !u64 {
-    if (o.expert_cache_bytes != std.math.maxInt(u64)) return o.expert_cache_bytes;
-    var probe_opts = o;
-    probe_opts.budget = std.math.maxInt(u64);
-    probe_opts.embedding = emb;
-    const base_plan = try @import("native_admission.zig").Plan.make(c, kind, base_bytes, probe_opts, p);
-    const non_expert = base_plan.device + (if (o.shared_pool) emb.pinned else 0);
-    const avail = o.budget -| non_expert -| (160 * 1024 * 1024);
-    return @max(@as(u64, 256 * 1024 * 1024), avail);
-}
+pub const page_bytes = layout_mod.page_bytes;
+pub const target_chunk_bytes = layout_mod.target_chunk_bytes;
+pub const align16 = layout_mod.align16;
+pub const alignUpChecked = layout_mod.alignUpChecked;
+pub const align16Checked = layout_mod.align16Checked;
+pub const ExpertDesc = layout_mod.ExpertDesc;
+pub const LruStats = layout_mod.LruStats;
+pub const ProjInfo = layout_mod.ProjInfo;
+pub const LayoutStats = layout_mod.LayoutStats;
+pub const PoolPlan = layout_mod.PoolPlan;
+pub const defaultCb = layout_mod.defaultCb;
+pub const inspectProj = layout_mod.inspectProj;
+pub const measureLayout = layout_mod.measureLayout;
+pub const usesStreaming = layout_mod.usesStreaming;
+pub const planPool = layout_mod.planPool;
+pub const descriptorBytes = layout_mod.descriptorBytes;
+pub const bytesBudgeted = layout_mod.bytesBudgeted;
+pub const resolveCacheBytes = layout_mod.resolveCacheBytes;
 
 pub const ProjLoc = struct { trellis: st.Location, su: st.Location, sv: st.Location, halves: u32, codebook: u32, su_signs: u32, sv_signs: u32, tile_k_stride: u64, tile_n_stride: u64, k_tiles: usize, n_tiles: usize, tile_b: usize, pair_repack: bool };
 pub const ExpertEntry = struct { gate: ProjLoc, up: ProjLoc, down: ProjLoc, slot: i32 = -1 };
@@ -133,8 +48,8 @@ pub fn Cache(comptime M: type) type {
         const has_m4 = @hasDecl(M, "metal4") and M.metal4.enabled;
         const has_clock = @hasDecl(M, "clock");
 
-        chunks: []M.Buffer,
-        chunk_maps: []ChunkMap,
+        chunks: []?M.Buffer,
+        chunk_maps: []?ChunkMap,
         slots: []CacheSlot,
         entries: []ExpertEntry,
         tmp_trellis: []u8,
@@ -159,32 +74,51 @@ pub fn Cache(comptime M: type) type {
             return .{ .map = map, .buf = buf };
         }
 
+        fn releasePartialChunks(chunks: []?M.Buffer, chunk_maps: []?ChunkMap, b: anytype) void {
+            for (chunks) |*slot_buf| {
+                if (slot_buf.*) |cb| {
+                    b.release(cb);
+                    slot_buf.* = null;
+                }
+            }
+            const purged = if (comptime has_m4) blk: {
+                M.metal4.purgeDropped() catch break :blk false;
+                break :blk true;
+            } else true;
+            if (purged) {
+                if (comptime st.File.Lazy.supported) {
+                    for (chunk_maps) |*slot_map| {
+                        if (slot_map.*) |cm| {
+                            std.posix.munmap(cm);
+                            slot_map.* = null;
+                        }
+                    }
+                }
+            }
+        }
+
         pub fn init(a: std.mem.Allocator, reader: *Reader, g: anytype, layout: LayoutStats, cache_bytes: u64, layers_out: anytype, p: *cfg.Problem) !Self {
             const device = g.backend.device;
-            const slot_bytes = layout.max_expert_bytes;
-            if (slot_bytes == 0 or g.c.experts == 0 or g.c.layers == 0) return error.Qwen4RouterShape;
-            const want_slots: usize = @max(g.c.experts, @as(usize, @intCast(@min(cache_bytes, std.math.maxInt(usize)))) / slot_bytes);
-            const slots_per_chunk: usize = @min(want_slots, @max(@as(usize, 1), (32 * 1024 * 1024) / slot_bytes));
-            const num_chunks: usize = (want_slots + slots_per_chunk - 1) / slots_per_chunk;
-            const total_slots = num_chunks * slots_per_chunk;
+            if (g.c.layers == 0) return error.Qwen4RouterShape;
+            const pool = try planPool(g.c.experts, layout.max_expert_bytes, cache_bytes);
+            const slot_bytes = pool.slot_bytes;
+            const slots_per_chunk = pool.slots_per_chunk;
+            const num_chunks = pool.num_chunks;
+            const total_slots = pool.total_slots;
+            const chunk_bytes = pool.chunk_bytes;
+            const chunk_alloc_bytes = pool.chunk_alloc_bytes;
 
-            const chunks = try a.alloc(M.Buffer, num_chunks);
+            const chunks = try a.alloc(?M.Buffer, num_chunks);
             errdefer a.free(chunks);
-            const chunk_maps = try a.alloc(ChunkMap, num_chunks);
+            @memset(chunks, null);
+            const chunk_maps = try a.alloc(?ChunkMap, num_chunks);
             errdefer a.free(chunk_maps);
-            var chunks_made: usize = 0;
-            errdefer {
-                for (chunks[0..chunks_made]) |cb| g.backend.release(cb);
-                if (comptime has_m4) M.metal4.purgeDropped();
-                if (comptime st.File.Lazy.supported) for (chunk_maps[0..chunks_made]) |cm| std.posix.munmap(cm);
-            }
-            const chunk_bytes = slots_per_chunk * slot_bytes;
-            const chunk_alloc_bytes = std.mem.alignForward(usize, chunk_bytes, page_bytes);
+            @memset(chunk_maps, null);
+            errdefer releasePartialChunks(chunks, chunk_maps, g.backend);
             for (0..num_chunks) |ci| {
                 const ch = try allocChunk(device, chunk_alloc_bytes);
                 chunk_maps[ci] = ch.map;
                 chunks[ci] = ch.buf;
-                chunks_made += 1;
             }
             const slots = try a.alloc(CacheSlot, total_slots);
             errdefer a.free(slots);
@@ -198,10 +132,10 @@ pub fn Cache(comptime M: type) type {
                     .chunk_off = (si % slots_per_chunk) * slot_bytes,
                 };
             }
-            const entries = try a.alloc(ExpertEntry, g.c.layers * g.c.experts);
+            const entries = try a.alloc(ExpertEntry, try std.math.mul(usize, g.c.layers, g.c.experts));
             errdefer a.free(entries);
-            const tmp_proj_stride = align16(@max(layout.max_proj_bytes, 16));
-            const tmp_trellis = try a.alloc(u8, tmp_proj_stride * max_io_workers);
+            const tmp_proj_stride = try align16Checked(@max(layout.max_proj_bytes, 16));
+            const tmp_trellis = try a.alloc(u8, try std.math.mul(usize, tmp_proj_stride, max_io_workers));
             errdefer a.free(tmp_trellis);
             const zero_desc = try a.alloc(ExpertDesc, g.c.experts);
             defer a.free(zero_desc);
@@ -274,7 +208,7 @@ pub fn Cache(comptime M: type) type {
                 .slot_bytes = slot_bytes,
                 .chunk_bytes = chunk_bytes,
                 .chunk_alloc_bytes = chunk_alloc_bytes,
-                .total_bytes = @as(u64, num_chunks) * chunk_alloc_bytes,
+                .total_bytes = @intCast(pool.total_bytes),
                 .head = 0,
                 .tail = @intCast(total_slots - 1),
             };
@@ -409,10 +343,18 @@ pub fn Cache(comptime M: type) type {
                     }
                     return error.Qwen4MemoryBudget;
                 };
-                c.misses += 1;
                 const victim = &c.slots[@intCast(victim_id)];
+                const chunk = c.chunks[victim.chunk_idx] orelse {
+                    for (jobs[0..job_n]) |j| {
+                        c.entries[j.idx].slot = -1;
+                        c.slots[@intCast(j.slot_id)].owner = -1;
+                        c.slots[@intCast(j.slot_id)].pinned = false;
+                        c.used_count -= 1;
+                    }
+                    return error.Qwen4MemoryBudget;
+                };
+                c.misses += 1;
                 if (victim.owner >= 0) c.entries[@intCast(victim.owner)].slot = -1 else c.used_count += 1;
-                const chunk = c.chunks[victim.chunk_idx];
                 victim.owner = @intCast(idx);
                 victim.pinned = true;
                 c.entries[idx].slot = victim_id;
@@ -506,24 +448,57 @@ pub fn Cache(comptime M: type) type {
             };
         }
 
-        pub fn suspendChunks(c: *Self, b: anytype) void {
-            if (c.suspended) return;
-            for (c.chunks) |buf| b.release(buf);
-            if (comptime has_m4) M.metal4.purgeDropped();
-            if (comptime st.File.Lazy.supported) for (c.chunk_maps) |map| std.posix.munmap(map);
+        pub fn hasLiveChunks(c: *const Self) bool {
+            for (c.chunks) |b| if (b != null) return true;
+            return false;
+        }
+
+        pub fn hasLiveMaps(c: *const Self) bool {
+            for (c.chunk_maps) |m| if (m != null) return true;
+            return false;
+        }
+
+        pub fn suspendChunks(c: *Self, b: anytype) !void {
+            if (c.suspended and !c.hasLiveChunks() and !c.hasLiveMaps()) return;
+            if (comptime @hasDecl(@TypeOf(b.*), "drain")) try b.drain();
+            if (comptime has_m4) try M.metal4.ensureIdle();
+
+            for (c.chunks) |*slot_buf| {
+                if (slot_buf.*) |buf| {
+                    b.release(buf);
+                    slot_buf.* = null;
+                }
+            }
             for (c.entries) |*e| e.slot = -1;
+            for (c.slots, 0..) |*s, si| {
+                s.owner = -1;
+                s.prev = if (si == 0) -1 else @intCast(si - 1);
+                s.next = if (si + 1 == c.slots.len) -1 else @intCast(si + 1);
+                s.pinned = false;
+            }
+            c.head = 0;
+            c.tail = @intCast(c.slots.len - 1);
             c.used_count = 0;
             c.suspended = true;
+
+            if (comptime has_m4) try M.metal4.purgeDropped();
+            if (comptime st.File.Lazy.supported) {
+                for (c.chunk_maps) |*slot_map| {
+                    if (slot_map.*) |map| {
+                        std.posix.munmap(map);
+                        slot_map.* = null;
+                    }
+                }
+            }
         }
 
         pub fn resumeChunks(c: *Self, device: M.Device, b: anytype) !void {
             if (!c.suspended) return;
+            if (c.hasLiveChunks() or c.hasLiveMaps()) try c.suspendChunks(b);
+            if (comptime @hasDecl(@TypeOf(b.*), "drain")) try b.drain();
+            if (comptime has_m4) try M.metal4.ensureIdle();
             var made: usize = 0;
-            errdefer {
-                for (c.chunks[0..made]) |buf| b.release(buf);
-                if (comptime has_m4) M.metal4.purgeDropped();
-                if (comptime st.File.Lazy.supported) for (c.chunk_maps[0..made]) |map| std.posix.munmap(map);
-            }
+            errdefer releasePartialChunks(c.chunks[0..made], c.chunk_maps[0..made], b);
             for (0..c.chunks.len) |ci| {
                 const ch = try allocChunk(device, c.chunk_alloc_bytes);
                 c.chunk_maps[ci] = ch.map;
@@ -543,7 +518,11 @@ pub fn Cache(comptime M: type) type {
         }
 
         pub fn deinit(c: *Self, a: std.mem.Allocator, b: anytype) void {
-            if (!c.suspended) c.suspendChunks(b);
+            if (!c.suspended or c.hasLiveChunks() or c.hasLiveMaps()) {
+                c.suspendChunks(b) catch |err| {
+                    std.log.warn("qwen4 exl3 lru: keeping backing maps on teardown after drain/purge error: {s}", .{@errorName(err)});
+                };
+            }
             a.free(c.chunks);
             a.free(c.chunk_maps);
             a.free(c.slots);
