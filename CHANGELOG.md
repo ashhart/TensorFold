@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- feat(inkling2): lossless Small Metal vision tower, DSpark context budget fix, and M4 concurrent encoding (#11488). Thanks to @cantkow.
+
 - feat(nemochonk/cuda): add multi-node TP=2 over RoCE RDMA + Rank 1 idle sleep (#11354). Thanks to @cantkow.
 
 - cuda: one definition of the qwen35 attention loaders' put and tile reads (#6939, same SASS) (#11474). Thanks to @jschmied.
