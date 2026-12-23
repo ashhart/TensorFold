@@ -151,6 +151,11 @@ pub fn sparseRows(l: Layer, host_pos: usize, rows: usize) bool {
     return host_pos + rows - 1 >= l.dense_limit;
 }
 
+/// Rows of a call at host_pos that attend densely (the dense kernel's row count): those before dense_limit.
+pub fn denseRows(l: Layer, host_pos: usize, rows: usize) usize {
+    return if (host_pos < l.dense_limit) @min(rows, l.dense_limit - host_pos) else 0;
+}
+
 /// The default-off shared-window preparation, source-compatible with the old set-only call.
 pub fn prepare(set: glue.Set, stream: cuda.Stream, l: Layer, s: Scratch, x: u64, x_stride: usize, rows: usize, qi: bool) !void {
     return prepareProfile(set, stream, l, s, x, x_stride, rows, qi, null);
@@ -271,7 +276,7 @@ pub fn attend(k: Kernels, stream: cuda.Stream, l: Layer, c: Caches, s: Scratch, 
     const t, const tk = try tables(l, c);
     const scale = l.scale();
     if (host_pos < l.dense_limit) {
-        const dense_rows = @min(rows, l.dense_limit - host_pos);
+        const dense_rows = denseRows(l, host_pos, rows);
         const stamp = prof.span(k.prof, stream, .mla);
         var dc = c;
         if (c.pks != 0) if (kv_host.active) |*g| { // host rows: the visible ones, in order, into the slots
