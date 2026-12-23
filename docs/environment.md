@@ -38,6 +38,7 @@ Diagnostics quote and escape the supplied text so it cannot create another termi
 | `TENSORFOLD_ADMISSION_SPF` | Exactly `0` or `1`; default `0`. `1` orders eligible queued requests by shortest prefill with aging. After 32 competing admissions, an eligible request gains priority and can let occupied lanes drain until it fits. Requests held for prefixes, reads, or cancellation do not age. This applies to the ordinary lane scheduler on chunk-invariant backends with the optional memory governor disabled. Fill and decode order still use their own settings. |
 | `TENSORFOLD_PREFILL_POLICY` | `fcfs`, `adaptive` or `interactive`; unset or blank keeps the stock order. `fcfs` fills the oldest prompt at the token cap. `adaptive` uses measured decode/prefill time on chunk-invariant backends. `interactive` may defer an indivisible prompt step while short active replies finish, within a 3.2-second decision window and 96 hold visits; an in-flight device operation can exceed that window. Malformed values stop startup |
 | `TENSORFOLD_PRESSURE_CACHE_PERCENT` | Whole percentage 0 through 100; default 50 |
+| `TENSORFOLD_ROWS_SYNC` | Exactly `0` or `1`; default `0`. `1` selects the previous synchronous writer for kept prompt states, for comparisons; refused with `TF_ACTIVE_KV_SSD_SPILL=1` |
 | `TENSORFOLD_PREFIX_WAIT_MS` | Whole milliseconds 0 through 4294967295; zero disables waiting; default 60000 |
 | `TENSORFOLD_PRIORITY_AGE_MS` | Whole milliseconds 0 through 4294967295; default 0. Above 0, a background request queued for at least this long may be admitted before foreground requests. Eligibility, memory and lane limits still apply; 0 keeps foreground-first FIFO |
 | `TENSORFOLD_PULL_CONNECT_SECONDS` | Whole seconds 1 through 4294967295; how long `pull` waits for a connection to the hub, the storage host or the proxy; default 30 |
@@ -607,7 +608,11 @@ These settings retain their existing boolean policies rather than gaining new al
   and `TF_SLIDE_FIT_REDUCE` its exact `tree` reduction selection. These developer switches keep their existing semantics.
 - GLM: `GLM_EHPROJ_NAX` retains its first-character `0` disabling rule, `TF_GLM_DFLASH2_PROF` enables by presence,
   even empty or `0`, and `TF_KV_POISON` (also read by Nemotron) is on only for exact `1`.
-- The existing tool-grammar, rows-sync, log-time, memory-pressure and XPU-MTP boolean policies are unchanged.
+- `TENSORFOLD_LOG_TIME`: `1` or case-insensitive `on` starts each server log line with its UTC time; every other value leaves it off.
+- `TENSORFOLD_TOOL_GRAMMAR`: exact `1`, with spaces around it ignored, holds every auto tools request; every other value leaves it off.
+- `TENSORFOLD_MEMORY_PRESSURE`: on macOS `0` or case-insensitive `off` disables the memory-pressure governor and every other value
+  keeps it; on Linux only `1` or case-insensitive `on` enables it.
+- `TENSORFOLD_XPU_MTP` keeps its row above: only exact `0` leaves the draft head out.
 - `TENSORFOLD_HTTP_STRICT_INPUT_LIMITS`: exact `1` enables the server's strict input limits; unset and every other value leave them off.
 - Flash Next keeps its lenient readers where they are: `TF_FLASHNEXT_TP` and `TF_FLASHNEXT_LOGITS` take a path,
   `TF_FLASHNEXT_OWNED` a list, and `TF_FLASHNEXT_DEPTH_LOG` and `TF_TP_TRACE`/`TF_TP_LOCAL`/`TF_TP_STATS` select by presence.
