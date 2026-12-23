@@ -1,4 +1,4 @@
-//! The Qwen-VL tower on CUDA (transformers' Qwen3_5VisionModel, bf16) that Qwen3.5/3.8 and Flash Next both run.
+//! The Qwen-VL tower on CUDA (Qwen3.5/3.8, Flash Next, and Qwen3-VL with DeepStack taps, bf16).
 const std = @import("std");
 const cuda = @import("cuda");
 const core = @import("core");
@@ -7,8 +7,9 @@ const vl = core.qwen_vl;
 const lt = cuda.cublaslt;
 const DeviceBuffer = cuda.DeviceBuffer;
 const weights = @import("qwen_cuda_weights.zig");
+const deepstack = @import("qwen_cuda_deepstack.zig");
 
-/// What every Qwen3.5/3.8 tower shares (vision_config); its width, heads, depth and MLP are the checkpoint's.
+/// What every Qwen3.5/3.8/Qwen3-VL tower shares (vision_config); width, heads, depth and MLP are the checkpoint's.
 pub const patch = weights.patch;
 pub const temporal = weights.temporal;
 pub const merge = 2;
@@ -33,6 +34,9 @@ pub const Config = struct {
     vision_start: u32,
     vision_end: u32,
     video_token: ?u32 = null, // a prompt holding it is refused where video is not served
+    mrope_section: [3]u32 = .{ 11, 11, 10 },
+    deepstack: [deepstack.max_taps]u32 = @splat(0),
+    deepstack_len: u32 = 0,
 
     pub fn headDim(c: Config) usize {
         return c.hidden / c.heads;
@@ -43,11 +47,33 @@ pub const Config = struct {
         return c.hidden * merge * merge;
     }
 
-    /// `vc` as this tower runs it; config.json's text M-RoPE must be qwen35.cu's (interleaved 11, 11, 10).
+    /// The DeepStack block tap indexes in ascending order.
+    pub fn taps(c: *const Config) []const u32 {
+        return c.deepstack[0..c.deepstack_len];
+    }
+
+    /// `vc` as Qwen3.5/FlashNext runs it; config.json's text M-RoPE must be interleaved [11, 11, 10].
     pub fn of(gpa: std.mem.Allocator, vc: vl.Config, config_json: []const u8) !Config {
+        return ofMode(gpa, vc, config_json, false);
+    }
+
+    /// `vc` with DeepStack taps and `[24, 20, 20]` or `[11, 11, 10]` interleaved M-RoPE (Qwen3-VL).
+    pub fn ofDeepStack(gpa: std.mem.Allocator, vc: vl.Config, config_json: []const u8) !Config {
+        return ofMode(gpa, vc, config_json, true);
+    }
+
+    fn ofMode(gpa: std.mem.Allocator, vc: vl.Config, config_json: []const u8, allow_deep: bool) !Config {
         const geometry = vc.patch == patch and vc.temporal == temporal and vc.merge == merge;
         if (!geometry or vc.positions != grid_side * grid_side) return error.UnsupportedQwenVision;
         if (vc.depth > max_depth or (vc.headDim() != 64 and vc.headDim() != 72)) return error.UnsupportedQwenVision;
+        if (!allow_deep and vc.deepstack_len != 0) return error.UnsupportedQwenVision;
+        if (vc.deepstack_len > deepstack.max_taps) return error.UnsupportedQwenVision;
+        for (vc.deepstack[0..vc.deepstack_len], 0..) |tap_idx, k| {
+            if (tap_idx >= vc.depth) return error.UnsupportedQwenVision;
+            if (k > 0 and tap_idx <= vc.deepstack[k - 1]) return error.UnsupportedQwenVision;
+        }
+        const allowed: []const [3]i64 = if (allow_deep) &.{ .{ 11, 11, 10 }, .{ 24, 20, 20 } } else &.{.{ 11, 11, 10 }};
+        const rope = try deepstack.parseTextRope(gpa, config_json, allowed);
         return .{
             .hidden = vc.hidden,
             .heads = vc.heads,
@@ -57,35 +83,13 @@ pub const Config = struct {
             .image_token = vc.image_token,
             .vision_start = vc.vision_start,
             .vision_end = vc.vision_end,
-            .video_token = try textRope(gpa, config_json),
+            .video_token = rope.video,
+            .mrope_section = rope.section,
+            .deepstack = vc.deepstack,
+            .deepstack_len = vc.deepstack_len,
         };
     }
 };
-
-/// qwen35.cu's rotate takes interleaved M-RoPE over sections 11, 11 and 10 only; the video token's id if given.
-fn textRope(gpa: std.mem.Allocator, config_json: []const u8) !?u32 {
-    const parsed = std.json.parseFromSlice(std.json.Value, gpa, config_json, .{}) catch
-        return error.UnsupportedQwenVision;
-    defer parsed.deinit();
-    if (parsed.value != .object) return error.UnsupportedQwenVision;
-    const root = parsed.value.object;
-    var video: ?u32 = null;
-    if (root.get("video_token_id")) |v| {
-        if (v != .integer or v.integer < 0 or v.integer > std.math.maxInt(u32)) return error.UnsupportedQwenVision;
-        const id: u32 = @intCast(v.integer);
-        video = id;
-    }
-    const tc = root.get("text_config");
-    const text = if (tc != null and tc.? == .object) tc.?.object else root;
-    const rope = text.get("rope_parameters") orelse return error.UnsupportedQwenVision;
-    if (rope != .object) return error.UnsupportedQwenVision;
-    const inter = rope.object.get("mrope_interleaved") orelse return error.UnsupportedQwenVision;
-    const sec = rope.object.get("mrope_section") orelse return error.UnsupportedQwenVision;
-    if (inter != .bool or !inter.bool or sec != .array or sec.array.items.len != 3) return error.UnsupportedQwenVision;
-    for (sec.array.items, [_]i64{ 11, 11, 10 }) |x, want|
-        if (x != .integer or x.integer != want) return error.UnsupportedQwenVision;
-    return video;
-}
 
 /// --vision's limits (native/cuda.zig's): image tokens a request holds in all, and images.
 pub const Limits = struct { image_tokens: u32, max_images: u32 };
@@ -97,18 +101,27 @@ pub const Settings = struct {
 
     /// config.json with its processor files in `dir`; null without config.json or a vision_config.
     pub fn read(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !?Settings {
-        return readWithVideo(gpa, io, dir, false);
+        return readMode(gpa, io, dir, false, false);
+    }
+
+    /// `read` for Qwen3-VL checkpoints with DeepStack taps and `[24, 20, 20]` M-RoPE.
+    pub fn readDeepStack(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !?Settings {
+        return readMode(gpa, io, dir, false, true);
     }
 
     /// `read`, optionally taking the video processor file for callers that select its policy.
     pub fn readWithVideo(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, video_processor: bool) !?Settings {
+        return readMode(gpa, io, dir, video_processor, false);
+    }
+
+    fn readMode(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, video_processor: bool, deep: bool) !?Settings {
         var arena = std.heap.ArenaAllocator.init(gpa);
         defer arena.deinit();
         const a = arena.allocator();
         const config = try readFile(a, io, dir, "config.json") orelse return null;
         const pre = try readFile(a, io, dir, "preprocessor_config.json");
         const proc = try readFile(a, io, dir, "processor_config.json");
-        const parsed = vl.Config.parse(a, config, pre, proc) catch |e|
+        const parsed = (if (deep) vl.Config.parseDeepStack(a, config, pre, proc) else vl.Config.parse(a, config, pre, proc)) catch |e|
             return if (e == error.OutOfMemory) e else error.UnsupportedQwenVision;
         var processor = parsed orelse return null;
         const video = if (video_processor) try readFile(a, io, dir, "video_preprocessor_config.json") else null;
@@ -119,7 +132,8 @@ pub const Settings = struct {
             processor.video_min_pixels orelse processor.min_pixels,
             processor.video_max_pixels orelse processor.max_pixels,
         });
-        return .{ .tower = try Config.of(gpa, processor, config), .processor = processor };
+        const tower = if (deep) try Config.ofDeepStack(gpa, processor, config) else try Config.of(gpa, processor, config);
+        return .{ .tower = tower, .processor = processor };
     }
 
     /// An image's bytes to the tower's patches, at most `max_tokens` and one tower call's tokens.
@@ -138,20 +152,21 @@ pub const Vision = struct {
     markers: [3]u32, // vision_start, image_pad, vision_end: text that spells one stays text
 
     /// The checkpoint's settings and tower for a model `width` wide; error.NoQwenVision without a vision_config.
-    pub fn open(
-        gpa: std.mem.Allocator,
-        io: std.Io,
-        d: *const cuda.Driver,
-        s: cuda.Stream,
-        dir: []const u8,
-        width: usize,
-        limits: Limits,
-    ) !*Vision {
+    pub fn open(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, s: cuda.Stream, dir: []const u8, width: usize, limits: Limits) !*Vision {
         return openWithWeights(gpa, io, d, s, dir, dir, width, limits);
     }
 
     pub fn openWithWeights(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, s: cuda.Stream, dir: []const u8, weights_dir: []const u8, width: usize, limits: Limits) !*Vision {
-        const settings = try Settings.read(gpa, io, dir) orelse return error.NoQwenVision;
+        return openMode(gpa, io, d, s, dir, weights_dir, width, limits, false);
+    }
+
+    /// `open` with DeepStack taps enabled (Qwen3-VL).
+    pub fn openDeepStack(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, s: cuda.Stream, dir: []const u8, width: usize, limits: Limits) !*Vision {
+        return openMode(gpa, io, d, s, dir, dir, width, limits, true);
+    }
+
+    fn openMode(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, s: cuda.Stream, dir: []const u8, weights_dir: []const u8, width: usize, limits: Limits, deep: bool) !*Vision {
+        const settings = (if (deep) try Settings.readDeepStack(gpa, io, dir) else try Settings.read(gpa, io, dir)) orelse return error.NoQwenVision;
         const c = settings.tower;
         if (c.out_hidden != width) return error.UnsupportedQwenVision;
         const v = try gpa.create(Vision);
@@ -180,7 +195,6 @@ pub const Vision = struct {
     pub const explain = vl.geometry.problem;
 };
 
-/// `name` in `dir`, or null when it is not there.
 fn readFile(a: std.mem.Allocator, io: std.Io, dir: []const u8, name: []const u8) !?[]const u8 {
     const path = try std.fs.path.join(a, &.{ dir, name });
     return std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(16 << 20)) catch |e| switch (e) {
@@ -194,7 +208,7 @@ pub const Grid = struct { h: u32, w: u32 };
 
 const Block = struct { norm1_w: u64, norm1_b: u64, qkv_w: u64, qkv_b: u64, proj_w: u64, proj_b: u64, norm2_w: u64, norm2_b: u64, fc1_w: u64, fc1_b: u64, fc2_w: u64, fc2_b: u64 };
 
-const Fns = struct {
+pub const Fns = struct {
     embed: cuda.Function,
     layernorm: cuda.Function,
     qkv_rope: cuda.Function,
@@ -226,6 +240,7 @@ pub const Tower = struct {
     fc1_b: u64 = 0,
     fc2_w: u64 = 0,
     fc2_b: u64 = 0,
+    deep_mergers: [deepstack.max_taps]deepstack.DeepMerger = @splat(.{}),
     inv: u64 = 0,
 
     /// The checkpoint's vision tensors (bf16) on stream `s`; the patch convolution's weight as [C, T, y, x] rows.
@@ -267,6 +282,7 @@ pub const Tower = struct {
         var n: usize = a(hidden * patch_width * 2) + a(hidden * 2) + a(grid_side * grid_side * hidden * 2);
         n += c.depth * (4 * a(hidden * 2) + a(3 * hidden * hidden * 2) + a(3 * hidden * 2) + a(hidden * hidden * 2) + a(hidden * 2) + a(intermediate * hidden * 2) + a(intermediate * 2) + a(hidden * intermediate * 2) + a(hidden * 2));
         n += 2 * a(hidden * 2) + a(merged * merged * 2) + a(merged * 2) + a(out_hidden * merged * 2) + a(out_hidden * 2);
+        n += deepstack.weightBytes(merged, out_hidden, c.deepstack_len);
         return n + a(c.headDim() / 4 * 4);
     }
 
@@ -308,43 +324,60 @@ pub const Tower = struct {
         return t.encodeWith(pixels, grids, out, Gemms);
     }
 
+    /// `encode`, also writing each DeepStack tap's merged output into `deep_outs` (empty or `c.deepstack_len`).
+    pub fn encodeDeep(t: *Tower, pixels: []const f32, grids: []const Grid, out: u64, deep_outs: []const u64) !void {
+        return t.encodeWithDeep(pixels, grids, out, deep_outs, Gemms);
+    }
+
     /// `encode` over images kept apart: one slice a grid, joined only in bf16 on the host (no fp32 copy).
     pub fn encodeSlices(t: *Tower, images: []const []const f32, grids: []const Grid, out: u64) !void {
         return t.encodeSlicesWith(images, grids, out, Gemms);
     }
 
+    /// `encodeSlices`, also writing each DeepStack tap's merged output into `deep_outs`.
+    pub fn encodeSlicesDeep(t: *Tower, images: []const []const f32, grids: []const Grid, out: u64, deep_outs: []const u64) !void {
+        return t.encodeSlicesWithDeep(images, grids, out, deep_outs, Gemms);
+    }
+
     /// `encode` over `Matmuls`, cuBLASLt's or a test's; `pixels` holds every grid's patches in grid order.
     pub fn encodeWith(t: *Tower, pixels: []const f32, grids: []const Grid, out: u64, comptime Matmuls: type) !void {
+        return t.encodeWithDeep(pixels, grids, out, &.{}, Matmuls);
+    }
+
+    pub fn encodeWithDeep(t: *Tower, pixels: []const f32, grids: []const Grid, out: u64, deep_outs: []const u64, comptime Matmuls: type) !void {
         const n = try gridPatches(grids);
         if (pixels.len != n * patch_width) return error.BadImagePatches;
         const one = [_][]const f32{pixels};
-        return t.encodePatches(&one, grids, n, out, Matmuls);
+        return t.encodePatches(&one, grids, n, out, deep_outs, Matmuls);
     }
 
     /// `encodeWith` over images kept apart: one slice a grid, joined into bf16 patches as they are uploaded.
     pub fn encodeSlicesWith(t: *Tower, images: []const []const f32, grids: []const Grid, out: u64, comptime Matmuls: type) !void {
+        return t.encodeSlicesWithDeep(images, grids, out, &.{}, Matmuls);
+    }
+
+    pub fn encodeSlicesWithDeep(t: *Tower, images: []const []const f32, grids: []const Grid, out: u64, deep_outs: []const u64, comptime Matmuls: type) !void {
         const n = try gridPatches(grids);
         if (images.len != grids.len) return error.BadImagePatches;
-        // each grid's own length: bounded by `n` (`gridPatches` admitted it), and checked again for defense
         for (images, grids) |px, g| {
             const count = std.math.mul(usize, g.h, g.w) catch return error.BadImagePatches;
             const len = std.math.mul(usize, count, patch_width) catch return error.BadImagePatches;
             if (px.len != len) return error.BadImagePatches;
         }
-        return t.encodePatches(images, grids, n, out, Matmuls);
+        return t.encodePatches(images, grids, n, out, deep_outs, Matmuls);
     }
 
     /// An admitted call's host rows and uploads; a failure drains the stream before its sources are freed.
-    fn encodePatches(t: *Tower, images: []const []const f32, grids: []const Grid, n: usize, out: u64, comptime Matmuls: type) !void {
+    fn encodePatches(t: *Tower, images: []const []const f32, grids: []const Grid, n: usize, out: u64, deep_outs: []const u64, comptime Matmuls: type) !void {
         const gpa = t.gpa;
         const c = t.c;
+        if (deep_outs.len != 0 and deep_outs.len != c.deepstack_len) return error.DeepStackOutputs;
         const out_hidden = c.out_hidden;
         const hidden = c.hidden;
         const heads = c.heads;
         const head_dim = c.headDim();
         const intermediate = c.intermediate;
         const merged = c.merged();
-        // host side: bf16 patches, each patch's (row, column) and its 4 position-grid taps
         const px16 = try gpa.alloc(u16, n * patch_width);
         defer gpa.free(px16);
         patchesBf16(px16, images);
@@ -385,7 +418,6 @@ pub const Tower = struct {
         const ws_len = end - cur;
         var mm: Matmuls = .{ .lib = &t.lib };
         defer mm.deinit();
-        // runs before the defers above: the GPU may still read px16, hw, idx and wts or run a plan
         errdefer @import("qwen_completion.zig").drain(t.d, t.s);
         try t.upload(d_px, std.mem.sliceAsBytes(px16));
         try t.upload(d_hw, std.mem.sliceAsBytes(hw));
@@ -396,7 +428,8 @@ pub const Tower = struct {
         try mm.run(n, hidden, patch_width, d_px, t.patch_w, acc, ws, ws_len, t.s);
         try t.go(t.f.embed, n, 1, 256, .{ acc, t.patch_b, t.pos, d_idx, d_wts, x, int(hidden) });
         const scale: f32 = 1.0 / @sqrt(@as(f32, @floatFromInt(head_dim)));
-        for (t.blocks[0..c.depth]) |b| {
+        var tap_i: usize = 0;
+        for (t.blocks[0..c.depth], 0..) |b, layer_idx| {
             try t.go(t.f.layernorm, n, 1, 256, .{ x, b.norm1_w, b.norm1_b, h, int(hidden), eps });
             try mm.run(n, 3 * hidden, hidden, h, b.qkv_w, acc, ws, ws_len, t.s);
             try t.go(t.f.qkv_rope, n, heads, 128, .{ acc, b.qkv_b, d_hw, t.inv, q, k, v, int(n), int(heads), int(head_dim) });
@@ -413,17 +446,21 @@ pub const Tower = struct {
             try t.go(t.f.bias_gelu, n, 1, 256, .{ acc, b.fc1_b, mid, int(intermediate), int(1) });
             try mm.run(n, hidden, intermediate, mid, b.fc2_w, acc, ws, ws_len, t.s);
             try t.go(t.f.bias_residual, n, 1, 256, .{ acc, b.fc2_b, x, int(hidden) });
+            if (tap_i < deep_outs.len and c.deepstack[tap_i] == layer_idx) {
+                try deepstack.runMerger(t, &mm, t.deep_mergers[tap_i], x, h, acc, mid, ws, ws_len, m4, merged, out_hidden, eps, deep_outs[tap_i]);
+                tap_i += 1;
+            }
         }
-        // merger: LayerNorm over 1152, four merge-ordered rows read as one of 4608
+        if (deep_outs.len != 0 and tap_i != deep_outs.len) return error.DeepStackOutputs;
         try t.go(t.f.layernorm, n, 1, 256, .{ x, t.merger_norm_w, t.merger_norm_b, h, int(hidden), eps });
         try mm.run(m4, merged, merged, h, t.fc1_w, acc, ws, ws_len, t.s);
         try t.go(t.f.bias_gelu, m4, 1, 256, .{ acc, t.fc1_b, mid, int(merged), int(0) });
         try mm.run(m4, out_hidden, merged, mid, t.fc2_w, acc, ws, ws_len, t.s);
         try t.go(t.f.bias_cast, m4, 1, 256, .{ acc, t.fc2_b, out, int(out_hidden) });
-        try t.s.synchronize(); // the host's patch rows and tables are freed on return
+        try t.s.synchronize();
     }
 
-    fn go(t: *Tower, f: cuda.Function, gx: usize, gy: usize, block: u32, args: anytype) !void {
+    pub fn go(t: *Tower, f: cuda.Function, gx: usize, gy: usize, block: u32, args: anytype) !void {
         var a: cuda.Args = .{};
         inline for (args) |v| a.add(v);
         try cuda.launch.launch(f, .{ .grid = .{ .x = @intCast(gx), .y = @intCast(gy) }, .block = .{ .x = block } }, t.s, &a);
@@ -435,7 +472,7 @@ const Gemms = struct {
     lib: *const lt.Library,
     plans: [8]?struct { m: usize, n: usize, k: usize, lin: lt.Linear } = @splat(null),
 
-    fn run(g: *Gemms, m: usize, n: usize, k: usize, x: u64, w: u64, out: u64, ws: u64, ws_len: usize, s: cuda.Stream) !void {
+    pub fn run(g: *Gemms, m: usize, n: usize, k: usize, x: u64, w: u64, out: u64, ws: u64, ws_len: usize, s: cuda.Stream) !void {
         for (&g.plans) |*p| {
             if (p.*) |*have| {
                 if (have.m == m and have.n == n and have.k == k) return have.lin.run(x, w, out, ws, ws_len, s.handle);
@@ -460,7 +497,6 @@ fn int(x: usize) c_int {
     return @intCast(x);
 }
 
-/// fp32 to bf16, round to nearest even (torch's .to(bfloat16)).
 fn bf16(v: f32) u16 {
     const b: u32 = @bitCast(v);
     if (std.math.isNan(v)) return 0x7fc0;
@@ -476,7 +512,6 @@ pub fn patchesBf16(px16: []u16, images: []const []const f32) void {
     }
 }
 
-/// The patches `grids` cover, each grid whole merge blocks; a zero side, overflow or past-max_patches count is refused.
 fn gridPatches(grids: []const Grid) error{ BadImageGrid, BadImagePatches }!usize {
     var n: usize = 0;
     for (grids) |g| {
@@ -495,51 +530,19 @@ pub fn invFreq(out: []f32, head_dim: usize) void {
 }
 
 /// One image's patches in merge order: each one's (row, column) for the rotary and 4 bilinear taps into the 48x48 grid.
-pub fn positions(g: Grid, hw: []i32, idx: []i32, wts: []f32) void {
-    const bw = g.w / merge;
-    const n = @as(usize, g.h) * g.w;
-    for (0..n) |i| {
-        const in_col: u32 = @intCast(i % merge);
-        const in_row: u32 = @intCast((i / merge) % merge);
-        const block_col: u32 = @intCast((i / (merge * merge)) % bw);
-        const block_row: u32 = @intCast(i / (merge * merge * bw));
-        const r = block_row * merge + in_row;
-        const c = block_col * merge + in_col;
-        hw[i * 2] = @intCast(r);
-        hw[i * 2 + 1] = @intCast(c);
-        const ht = taps(r, g.h);
-        const wt = taps(c, g.w);
-        for (0..2) |a| for (0..2) |b| {
-            idx[i * 4 + a * 2 + b] = ht.i[a] * grid_side + wt.i[b];
-            wts[i * 4 + a * 2 + b] = ht.w[a] * wt.w[b];
-        };
-    }
-}
+pub const positions = deepstack.positions;
 
-const Taps = struct { i: [2]i32, w: [2]f32 };
+/// A Qwen-VL prompt's image rows on the device, shared by every CUDA family that runs this tower.
+pub const media = @import("qwen_cuda_media.zig");
+/// The completion policy the tower's owners follow: drain the stream, then the context, or end the process.
+pub const completion = @import("qwen_completion.zig");
 
-fn taps(index: u32, size: u32) Taps {
-    const side_m1: f32 = grid_side - 1;
-    const denom: f32 = @floatFromInt(@max(size, 2) - 1);
-    const src = @as(f32, @floatFromInt(index)) * side_m1 / denom;
-    const fl = @floor(src);
-    var out: Taps = undefined;
-    for (0..2) |o| {
-        const raw: i32 = @as(i32, @intFromFloat(fl)) + @as(i32, @intCast(o));
-        out.i[o] = std.math.clamp(raw, 0, grid_side - 1);
-        const dist = @abs(src - fl - @as(f32, @floatFromInt(o)));
-        out.w[o] = @max(1.0 - dist, 0.0);
-    }
-    return out;
-}
-
-test "bilinear taps match align_corners resampling at the ends and middle" {
-    const a = taps(0, 10);
-    try std.testing.expectEqual(@as(i32, 0), a.i[0]);
-    try std.testing.expectEqual(@as(f32, 1), a.w[0]);
-    const b = taps(9, 10);
-    try std.testing.expectEqual(@as(i32, 47), b.i[0]);
-    try std.testing.expectEqual(@as(f32, 1), b.w[0]);
+test {
+    _ = media;
+    _ = deepstack;
+    _ = @import("qwen_cuda_test.zig");
+    _ = @import("qwen_cuda_attention.zig");
+    _ = @import("qwen_video_settings_test.zig");
 }
 
 test "a vision_config's tower is taken; other patches, depths, head widths and M-RoPE are refused" {
@@ -578,23 +581,10 @@ test "a vision_config's tower is taken; other patches, depths, head widths and M
     }
     const invalid_video = try std.mem.replaceOwned(u8, a, good, "\"video_token_id\":248057", "\"video_token_id\":-1");
     try std.testing.expectError(error.VisionConfig, parse(a, invalid_video));
-    // the 2B's tower: 24 blocks of 1024, heads of 64
     const big = "\"depth\":27,\"hidden_size\":1152,\"num_heads\":16,\"intermediate_size\":4304";
     const two = "\"depth\":24,\"hidden_size\":1024,\"num_heads\":16,\"intermediate_size\":4096";
     const small = try std.mem.replaceOwned(u8, a, good, big, two);
     const c2 = try parse(a, small);
     try std.testing.expectEqual(@as(usize, 64), c2.headDim());
     try std.testing.expectEqual(@as(usize, 24), c2.depth);
-}
-
-/// A Qwen-VL prompt's image rows on the device, shared by every CUDA family that runs this tower.
-pub const media = @import("qwen_cuda_media.zig");
-/// The completion policy the tower's owners follow: drain the stream, then the context, or end the process.
-pub const completion = @import("qwen_completion.zig");
-
-test {
-    _ = media;
-    _ = @import("qwen_cuda_test.zig");
-    _ = @import("qwen_cuda_attention.zig");
-    _ = @import("qwen_video_settings_test.zig");
 }

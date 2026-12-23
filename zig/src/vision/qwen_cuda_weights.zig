@@ -2,6 +2,7 @@
 const std = @import("std");
 const core = @import("core");
 const dequant = @import("qwen_cuda_dequant.zig");
+const deepstack = @import("qwen_cuda_deepstack.zig");
 const mlx_prefix = "vision_tower.";
 const hf_prefix = "model.visual.";
 pub const patch = 16;
@@ -17,7 +18,7 @@ pub fn load(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, c: anytype, sin
     try reader.copy(gpa, c, sink);
 }
 
-const Reader = struct {
+pub const Reader = struct {
     ck: core.Checkpoint,
     prefix: []const u8,
     hf: bool,
@@ -32,14 +33,14 @@ const Reader = struct {
         return .{ .ck = ck, .prefix = if (hf) hf_prefix else mlx_prefix, .hf = hf };
     }
 
-    fn get(r: *Reader, sink: anytype, name: []const u8, shape: []const usize) !u64 {
+    pub fn get(r: *Reader, sink: anytype, name: []const u8, shape: []const usize) !u64 {
         var buf: [96]u8 = undefined;
         const tn = try r.ck.expect(try std.fmt.bufPrint(&buf, "{s}{s}", .{ r.prefix, name }), .bf16, shape);
         return sink.put(tn.bytes);
     }
 
     /// A linear's weight as bf16: stored so, or ModelOpt's MXFP8 or NVFP4 planes and scales decoded on the host.
-    fn linear(r: *Reader, gpa: std.mem.Allocator, sink: anytype, name: []const u8, shape: [2]usize) !u64 {
+    pub fn linear(r: *Reader, gpa: std.mem.Allocator, sink: anytype, name: []const u8, shape: [2]usize) !u64 {
         const n = shape[0];
         const k = shape[1];
         var buf: [96]u8 = undefined;
@@ -124,6 +125,8 @@ const Reader = struct {
         sink.fc1_b = try r.get(sink, "merger.linear_fc1.bias", &.{merged});
         sink.fc2_w = try r.linear(gpa, sink, "merger.linear_fc2.weight", .{ c.out_hidden, merged });
         sink.fc2_b = try r.get(sink, "merger.linear_fc2.bias", &.{c.out_hidden});
+        const deep_count: usize = if (@hasField(@TypeOf(c), "deepstack_len")) c.deepstack_len else 0;
+        if (deep_count > 0) try deepstack.loadMergers(r, gpa, sink, merged, c.out_hidden, deep_count);
         if (r.ck.unused() != 0) return error.UnusedVisionTensors;
     }
 };

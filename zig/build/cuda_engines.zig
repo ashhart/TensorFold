@@ -160,6 +160,7 @@ pub fn engines(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
     });
     mod.addImport("dspark_options", cuda.import_table.get("dspark_options") orelse b.addOptions().createModule());
     mod.addImport("qwen4", qwen4);
+    @import("qwen3_vl_cuda.zig").addTo(mod, b, target, optimize, cuda, core, lanes, dense, qwen_vision);
     // MOSS-Image's picture host: the family module (denoiser, encoder, decoder, noise, schedule, PNG) and tokenizer
     const tok_mod = core.import_table.get("tokenizer").?;
     const diff_mod = @import("diffusion_cuda.zig").module(b, target, optimize, cuda);

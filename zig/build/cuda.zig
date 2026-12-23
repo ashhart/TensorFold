@@ -158,10 +158,9 @@ pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
     for ([_][]const u8{ "ling_glue", "ling_act", "nc_exl3_dense", "nc_exl3_moe_dec", "nc_exl3_moe_prefill" }) |n| if (cuda.import_table.get(b.fmt("fatbin_{s}", .{n}))) |img| runner.addImport(b.fmt("fatbin_{s}", .{n}), img) else runner.addAnonymousImport(b.fmt("fatbin_{s}", .{n}), .{ .root_source_file = b.addWriteFiles().add(b.fmt("{s}.fatbin", .{n}), "") });
     runner.addImport("gemma4_cuda", @import("gemma4_cuda.zig").module(b, target, optimize, cuda, mods.core, mods.lanes));
     runner.addImport("spark25", @import("spark25.zig").module(b, target, optimize, cuda, mods.core, mods.lanes));
-    // the served family and its engine, for the dots runner
     const dots = native.engines.import_table.get("dots_mocr_cuda").?;
     runner.addImport("nanbeige43_cuda", native.engines.import_table.get("nanbeige43_cuda").?);
-    for ([_]struct { []const u8, *std.Build.Module }{ .{ "dots_mocr_cuda", dots }, .{ "cuda_dense", dots.import_table.get("cuda_dense").? } }) |m| runner.addImport(m[0], m[1]);
+    for ([_]struct { []const u8, *std.Build.Module }{ .{ "dots_mocr_cuda", dots }, .{ "cuda_dense", dots.import_table.get("cuda_dense").? }, .{ "qwen3_vl_cuda", native.engines.import_table.get("qwen3_vl_cuda").? } }) |m| runner.addImport(m[0], m[1]);
     runner.addImport("dflash", dots.import_table.get("cuda_dense").?.import_table.get("dflash").?);
     runner.addImport("dsv41_release", b.createModule(.{ .root_source_file = b.path("zig/src/families/deepseek_v41/kernels_release.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{.{ .name = "cuda", .module = cuda }} })); // contract_release.zig's launches
     const glue_contract = b.createModule(.{ .root_source_file = b.addWriteFiles().add("dsv41_glue_contract.zig", "pub const spec = @import(\"core\").contract.spec;\n"), .imports = &.{.{ .name = "core", .module = mods.core }} });
@@ -339,6 +338,7 @@ pub fn hostTests(b: *std.Build, draft_ids: *std.Build.Module, build_options: *st
     const mods = familyWith(b, host, .ReleaseSafe, .debug, cuda, draft_ids);
     @import("ernie5_5_cuda.zig").host(b, cuda, mods.core, mods.lanes, step);
     @import("muse_glimmer_cuda.zig").host(b, host, cuda, mods.core, mods.lanes, step);
+    @import("qwen3_vl_cuda.zig").host(b, host, cuda, mods.core, mods.lanes, mods.qwen_vision, step);
     exlr8_build.cudaContractHost(b, host, cuda, mods.core);
     const tfq3_loader = b.createModule(.{
         .root_source_file = b.path("zig/src/families/flashnext/cuda_tfq3.zig"),
