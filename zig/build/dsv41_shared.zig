@@ -76,4 +76,6 @@ pub fn steps(b: *std.Build, prepared_optimize: std.builtin.OptimizeMode) void {
     b.step("dsv41-ssd-pack", "Build and install tf-dsv41-ssd-pack (DeepSeek-V4.1 4 KiB-aligned routed expert SSD pack tool)").dependOn(&b.addInstallArtifact(ssd_pack_tool, .{}).step);
     const ssd_reader_tests = b.addRunArtifact(b.addTest(.{ .root_module = module(b, b.graph.host, "ssd_expert_reader_test.zig") }));
     b.step("test-dsv41-ssd-reader-host", "DeepSeek-V4.1 direct io_uring/O_DIRECT SSD expert row reader and slot slab tests").dependOn(&ssd_reader_tests.step);
+    const ssd_runtime_tests = b.addRunArtifact(b.addTest(.{ .root_module = module(b, b.graph.host, "ssd_expert_runtime_test.zig") }));
+    b.step("test-dsv41-ssd-runtime-host", "DeepSeek-V4.1 unified-memory SSD routed-expert runtime, eviction, and loader tests").dependOn(&ssd_runtime_tests.step);
 }

@@ -133,6 +133,8 @@ pub const Options = struct {
     batch_invariant: bool = false,
     /// Preserve solo m<=16 grouped release projections in 16-row-capped multi-slot rounds so solo and batch match.
     preserve_grouped_dense: bool = false,
+    /// Opt-in SSD routed-expert residency (TF_DSV41_SSD_EXPERTS_GIB/DIR): emits per-layer ensure glue when true.
+    ssd_experts: bool = false,
 
     /// TF_DSV41_MHC_DEFER_AT(_ROWS): a program of `rows` rows issues its deferred launches at the next exchange.
     pub fn holdsDeferred(o: Options, rows: i64) bool {

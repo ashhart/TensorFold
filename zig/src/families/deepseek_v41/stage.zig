@@ -77,9 +77,11 @@ fn readOneExpert(
     const at = x.form.exl3.layout.byteOffset(e);
     out.offsets[e] = at;
     out.k2[e] = @intCast(p.group.k2());
-    const t = out.trellis[@intCast(at)..][0..@intCast(p.trellis.bytes())];
-    const tr = try pack.need(try std.fmt.bufPrint(&buf, "{s}.trellis", .{pre}));
-    try pack.readScratch(io, tr, p.trellis, t, scratch, scratch_gpa);
+    if (out.trellis.len != 0) {
+        const t = out.trellis[@intCast(at)..][0..@intCast(p.trellis.bytes())];
+        const tr = try pack.need(try std.fmt.bufPrint(&buf, "{s}.trellis", .{pre}));
+        try pack.readScratch(io, tr, p.trellis, t, scratch, scratch_gpa);
+    }
     const suh = try pack.need(try std.fmt.bufPrint(&buf, "{s}.suh", .{pre}));
     try pack.readScratch(io, suh, p.suh, out.suh[@intCast(e * kpart)..][0..@intCast(kpart)], scratch, scratch_gpa);
     const svh = try pack.need(try std.fmt.bufPrint(&buf, "{s}.svh", .{pre}));
@@ -98,12 +100,34 @@ pub fn expertsWithThreads(
     x: *const plan.ExpertsPlan,
     max_threads: usize,
 ) !ExpertsImage {
+    return expertsWithThreadsMode(gpa, io, pack, x, max_threads, true);
+}
+
+/// Stages only routed-expert scales (`.suh`/`.svh`) and metadata, skipping `.trellis` reads for SSD residency.
+pub fn expertsScalesWithThreads(
+    gpa: std.mem.Allocator,
+    io: Io,
+    pack: *const Pack,
+    x: *const plan.ExpertsPlan,
+    max_threads: usize,
+) !ExpertsImage {
+    return expertsWithThreadsMode(gpa, io, pack, x, max_threads, false);
+}
+
+fn expertsWithThreadsMode(
+    gpa: std.mem.Allocator,
+    io: Io,
+    pack: *const Pack,
+    x: *const plan.ExpertsPlan,
+    max_threads: usize,
+    load_trellis: bool,
+) !ExpertsImage {
     const n = x.form.exl3.layout.count();
     const kpart = 2 * @as(u64, x.form.exl3.layout.k_tiles) * 16;
     const npart = 2 * @as(u64, x.form.exl3.layout.n_tiles) * 16;
     var out: ExpertsImage = .{ .trellis = &.{}, .suh = &.{}, .svh = &.{}, .k2 = &.{}, .offsets = &.{} };
     errdefer out.deinit(gpa);
-    out.trellis = try gpa.alignedAlloc(u8, .@"16", @intCast(x.form.exl3.layout.trellisBytes()));
+    if (load_trellis) out.trellis = try gpa.alignedAlloc(u8, .@"16", @intCast(x.form.exl3.layout.trellisBytes()));
     out.suh = try gpa.alignedAlloc(u8, .@"16", @intCast(n * kpart));
     out.svh = try gpa.alignedAlloc(u8, .@"16", @intCast(n * npart));
     out.k2 = try gpa.alloc(i32, n);
