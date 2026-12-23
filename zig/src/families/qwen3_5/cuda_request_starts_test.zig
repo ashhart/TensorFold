@@ -99,7 +99,7 @@ test "request starts: a shared pass keeps the latest message starts on compute-g
     var saved = try Saved.take();
     defer saved.restore();
     var x: u8 = 0;
-    // starts of a 9-message agent history; the edited turn's start (5000) floors to the page edge below it
+    // starts of a 9-message agent history; the edited turn's start (5000) floors to the 4,096-row grid edge below
     const starts = [_]u32{ 0, 300, 1100, 2047, 2048, 3333, 5000, 7000, 9001 };
     const prompt = try t.allocator.alloc(u32, 10_000);
     defer t.allocator.free(prompt);
