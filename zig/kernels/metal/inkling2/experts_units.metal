@@ -194,22 +194,22 @@ inline void ink2_units_t(device const bfloat* X, device const uchar* W, device c
   }
 }
 
-// The wide NVFP4 gate-up's turned tile as ordered packets: simdgroup sg sums tile 4x + sg alone, no fold.
+// The wide NVFP4 products' turned tiles as ordered packets: simdgroup sg sums tile 4x + sg alone, no fold.
 template <bool FP8, bool GU>
 inline void ink2_units_t(device const bfloat* X, device const uchar* W, device const uchar* S, float phi,
                          device const uint* counts, device const uint* members, device bfloat* Y,
                          constant Ink2UnitsArgs& a, uint2 tg, uint sg, uint lane) {
-  static_assert(!FP8 && GU, "ordered packets exist for the wide NVFP4 gate-up only");
+  static_assert(!FP8, "ordered packets exist for the wide NVFP4 products only");
   const uint x = 4u * tg.x + sg, expert = tg.y;
   // A simdgroup past the weight rows, or of an empty expert, leaves before any other load; nothing waits on it.
-  if (x >= 2u * a.n / 16u) return;
+  if (x >= (GU ? 2u * a.n : a.n) / 16u) return;
   const uint count = counts[expert];
   if (count == 0u) return;
-  const uint K = INK2_GU_K, rows_w = 2u * a.n, steps = K / 128u, wb = K / 2u, sb = K / 16u;
+  const uint K = GU ? INK2_GU_K : INK2_DOWN_K, rows_w = GU ? 2u * a.n : a.n, steps = K / 128u, wb = K / 2u, sb = K / 16u;
   const short2 home = tfp::frag_home(ushort(lane));
   const uint hx = uint(home.x), hy = uint(home.y);
-  // A lane's two weight rows: the gate and up rows of output 8x + hy.
-  const uint row0 = 2u * (8u * x + hy), row1 = row0 + 1u;
+  // A lane's two weight rows: the gate and up rows of output 8x + hy, or rows 16x + hy and 8 on.
+  const uint row0 = GU ? 2u * (8u * x + hy) : 16u * x + hy, row1 = GU ? row0 + 1u : row0 + 8u;
   device const uchar* w0 = W + ulong(expert) * rows_w * wb + ulong(row0) * wb;
   device const uchar* w1 = W + ulong(expert) * rows_w * wb + ulong(row1) * wb;
   device const uchar* s0 = S + ulong(expert) * rows_w * sb + ulong(row0) * sb;
@@ -219,13 +219,13 @@ inline void ink2_units_t(device const bfloat* X, device const uchar* W, device c
     const bool live0 = m0 < count, live1 = m1 < count, live2 = m2 < count, live3 = m3 < count;
     const uint p0 = members[expert * a.cap + min(m0, count - 1u)], p1 = members[expert * a.cap + min(m1, count - 1u)];
     const uint p2 = members[expert * a.cap + min(m2, count - 1u)], p3 = members[expert * a.cap + min(m3, count - 1u)];
-    device const bfloat* x0 = X + ulong(p0 / a.topk) * K + hx;
-    device const bfloat* x1 = X + ulong(p1 / a.topk) * K + hx;
-    device const bfloat* x2 = X + ulong(p2 / a.topk) * K + hx;
-    device const bfloat* x3 = X + ulong(p3 / a.topk) * K + hx;
+    device const bfloat* x0 = X + ulong(GU ? p0 / a.topk : p0) * K + hx;
+    device const bfloat* x1 = X + ulong(GU ? p1 / a.topk : p1) * K + hx;
+    device const bfloat* x2 = X + ulong(GU ? p2 / a.topk : p2) * K + hx;
+    device const bfloat* x3 = X + ulong(GU ? p3 / a.topk : p3) * K + hx;
     tfp::frag<float> lo = tfp::frag<float>(0.0f), hi = tfp::frag<float>(0.0f);
     for (uint j = 0u; j < 8u; ++j) {
-      // Packet j: simdgroup j's 16 ops on its eighth of K, summed from zero.
+      // Packet j: simdgroup j's ops on its eighth of K, summed from zero.
       tfp::frag<float> qlo = tfp::frag<float>(0.0f), qhi = tfp::frag<float>(0.0f);
       for (uint b = j * steps; b < (j + 1u) * steps; ++b) {
         const tfp::frag<bfloat> fa = tfp::frag<bfloat>(ink2_nv_quad(w0, s0, phi, b, hx), ink2_nv_quad(w1, s1, phi, b, hx));
@@ -244,13 +244,20 @@ inline void ink2_units_t(device const bfloat* X, device const uchar* W, device c
         }
       }
     }
-    // Element e of lo is the gate row's dot and hi the up row's, pair band + hx + (e & 3); rows 8 on in e.
     for (uint side = 0u; side < 2u; ++side)
       for (uint j = 0u; j < 4u; ++j) {
         const uint m = band + 16u * side + hx + j;
         if (m >= count) continue;
         const ulong pair = members[expert * a.cap + m];
-        Y[pair * a.n + 8u * x + hy] = ink2_act(side == 0u ? lo[j] : hi[j], side == 0u ? lo[4u + j] : hi[4u + j]);
+        const float v0 = side == 0u ? lo[j] : hi[j], v1 = side == 0u ? lo[4u + j] : hi[4u + j];
+        if (GU) {
+          // Gate-up: lo is the gate row's dot and hi the up row's, element e of pair band + hx + (e & 3), rows 8 on.
+          Y[pair * a.n + 8u * x + hy] = ink2_act(v0, v1);
+        } else {
+          // Down: element e of lo is weight row (e >> 2 ? row1 : row0), pair band + hx + (e & 3); hi is 16 on.
+          Y[pair * a.n + row0] = bfloat(v0);
+          Y[pair * a.n + row1] = bfloat(v1);
+        }
       }
   }
 }
@@ -267,7 +274,8 @@ inline void ink2_units_t(device const bfloat* X, device const uchar* W, device c
   ink2_units_t<false, true>(X, W, S, ink2_phi(amax, denominator, tg.y), counts, members, Y, a, tg, sg, lane);
 }
 
-[[kernel, max_total_threads_per_threadgroup(256)]] void tf_ink2_nvfp4_down_units_t(
+// Threadgroup (x, e), four simdgroups: tile 4x + sg of expert e each, for the wide NVFP4 down.
+[[kernel, max_total_threads_per_threadgroup(128)]] void tf_ink2_nvfp4_down_units_t(
     device const bfloat* X [[buffer(0)]], device const uchar* W [[buffer(1)]],
     device const uchar* S [[buffer(2)]], device const float* amax [[buffer(3)]],
     device const float* denominator [[buffer(4)]], device const uint* counts [[buffer(5)]],
@@ -275,8 +283,7 @@ inline void ink2_units_t(device const bfloat* X, device const uchar* W, device c
     constant Ink2UnitsArgs& a [[buffer(8)]],
     uint2 tg [[threadgroup_position_in_grid]], uint sg [[simdgroup_index_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]]) {
-  threadgroup float part[4096];
-  ink2_units_t<false, false>(X, W, S, ink2_phi(amax, denominator, tg.y), counts, members, Y, a, tg, sg, lane, part);
+  ink2_units_t<false, false>(X, W, S, ink2_phi(amax, denominator, tg.y), counts, members, Y, a, tg, sg, lane);
 }
 
 [[kernel, max_total_threads_per_threadgroup(256)]] void tf_ink2_mxfp8_gu_units_t(

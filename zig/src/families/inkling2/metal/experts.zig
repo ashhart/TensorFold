@@ -53,7 +53,7 @@ const MmaArgs = extern struct { k: u32, n: u32, topk: u32, cap: u32 };
 pub const Globals = struct { amax: Ref, denominator: Ref };
 
 /// The units entries on the ordered packets: 128 threads a threadgroup; the fold's entries run 256.
-const packets_names = [_][]const u8{"tf_ink2_nvfp4_gu_units_t"};
+const packets_names = [_][]const u8{ "tf_ink2_nvfp4_gu_units_t", "tf_ink2_nvfp4_down_units_t" };
 
 /// The columns the units kernels read a row: experts_units.metal's INK2_GU_K and INK2_DOWN_K.
 const units_gu_k = 2304;
@@ -340,8 +340,8 @@ fn launchUnits(p: *const Pipelines, e: mtl.ComputeEncoder, down: bool, turned: b
             e.setPipeline(pipes[(if (turned) @as(usize, 6) else 0) + 2 + @as(usize, @intFromBool(down))]);
         },
     }
-    // The wide NVFP4 gate-up's ordered packets put four 16-row tiles, one a simdgroup, in a threadgroup.
-    const packets = turned and !down and c.format == .nvfp4;
+    // The wide NVFP4 gate-up's and down's ordered packets put four 16-row tiles, one a simdgroup, in a threadgroup.
+    const packets = turned and c.format == .nvfp4;
     const tiles = if (turned) weight_rows / 16 else (weight_rows + 31) / 32;
     e.dispatchGroups(mtl.Size.of(if (packets) (tiles + 3) / 4 else tiles, c.experts, 1), mtl.Size.of(if (packets) 128 else 256, 1, 1));
 }
