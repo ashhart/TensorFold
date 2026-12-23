@@ -391,10 +391,12 @@ test "CUDA sm_110 (Thor): target envelope admits DFlash2 and TFQ5 bounds and rej
     try std.testing.expectEqual(@as(u32, 1536), t.threads_sm);
     try std.testing.expectEqual(@as(u32, 227 * 1024), t.smem_optin);
     try std.testing.expect(t.clusters);
-    const df2_attend: CudaLaunch = .{ .name = "tf_fn_df2_attend", .symbol = "tf_fn_df2_attend", .image = "flashnext_dflash2", .threads = 32, .min_sm = 80 };
-    try std.testing.expectEqual(@as(usize, 0), try cuda(df2_attend, .{ .regs = 80, .static = 0, .bound = 32 }, t, &out, a));
-    const df2_topk: CudaLaunch = .{ .name = "tf_fn_df2_topk16", .symbol = "tf_fn_df2_topk16", .image = "flashnext_dflash2", .threads = 256, .min_sm = 80 };
-    try std.testing.expectEqual(@as(usize, 0), try cuda(df2_topk, .{ .regs = 52, .static = 3076, .bound = 256 }, t, &out, a));
+    const df2_attend: CudaLaunch = .{ .name = "tf_fn_df2_attend", .symbol = "tf_fn_df2_attend", .image = "flashnext_dflash2", .threads = 256, .min_sm = 80 };
+    try std.testing.expectEqual(@as(usize, 0), try cuda(df2_attend, .{ .regs = 56, .static = 19488, .bound = 256 }, t, &out, a));
+    const df2_topk_split: CudaLaunch = .{ .name = "tf_fn_df2_topk16_split", .symbol = "tf_fn_df2_topk16_split", .image = "flashnext_dflash2", .threads = 256, .min_sm = 80 };
+    try std.testing.expectEqual(@as(usize, 0), try cuda(df2_topk_split, .{ .regs = 107, .static = 108, .bound = 256 }, t, &out, a));
+    const df2_topk_merge: CudaLaunch = .{ .name = "tf_fn_df2_topk16_merge", .symbol = "tf_fn_df2_topk16_merge", .image = "flashnext_dflash2", .threads = 32, .min_sm = 80 };
+    try std.testing.expectEqual(@as(usize, 0), try cuda(df2_topk_merge, .{ .regs = 27, .static = 0, .bound = 32 }, t, &out, a));
     const tfq5_gu: CudaLaunch = .{ .name = "tf_tfq5_moe_gu", .symbol = "tf_tfq5_moe_gu", .image = "tfq5", .threads = 256, .min_sm = 80 };
     try std.testing.expectEqual(@as(usize, 0), try cuda(tfq5_gu, .{ .regs = 143, .static = 13312, .bound = 256 }, t, &out, a));
     const over_smem: CudaLaunch = .{ .name = "over_smem", .symbol = "over_smem", .image = "k", .threads = 256, .dynamic = 228 * 1024, .opt_in = true };

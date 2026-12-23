@@ -19,9 +19,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         pub const layer_ring_bytes: usize = cfg.ring_size * cfg.kv_width * 2;
 
         const scratch_fields = [_][]const u8{
-            "ids",  "meta",    "sample",          "resid",            "x",  "xc",  "dyn",    "q_raw", "k_raw", "v_raw", "q",   "kb",  "vb",   "part",
-            "attn", "y",       "yc",              "gate",             "up", "act", "logits", "hid",   "tval",  "tid",   "seq", "fcx", "hctx", "ck",
-            "cv",   "taps_in", "absorb_rows_dev", "absorb_rings_dev",
+            "ids",  "meta",    "sample",          "resid",            "x",   "xc",  "dyn",    "q_raw",   "k_raw", "v_raw", "q",   "kb",  "vb",   "part",
+            "attn", "y",       "yc",              "gate",             "up",  "act", "logits", "hid",     "tval",  "tid",   "seq", "fcx", "hctx", "ck",
+            "cv",   "taps_in", "absorb_rows_dev", "absorb_rings_dev", "tpv", "tpi", "tpnf",   "inv_pow",
         };
 
         pub fn scratchSizes() [scratch_fields.len]usize {
@@ -62,6 +62,10 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 a * tap_row_bytes,
                 a * @sizeOf(ops.AbsorbRow),
                 ops.max_absorb_lanes * @sizeOf(ops.AbsorbRings),
+                d * ops.topk_splits * cfg.top_k * 4,
+                d * ops.topk_splits * cfg.top_k * 4,
+                d * ops.topk_splits * 4,
+                64 * 8,
             };
         }
 
@@ -129,6 +133,10 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             taps_in: cuda.DeviceBuffer,
             absorb_rows_dev: cuda.DeviceBuffer,
             absorb_rings_dev: cuda.DeviceBuffer,
+            tpv: cuda.DeviceBuffer,
+            tpi: cuda.DeviceBuffer,
+            tpnf: cuda.DeviceBuffer,
+            inv_pow: cuda.DeviceBuffer,
             qmm_part: cuda.DeviceBuffer,
 
             pub fn init(d: *const cuda.Driver, need_qmm_part: bool) !Scratch {
@@ -289,6 +297,14 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             }
         };
 
+        /// Launch grouped QMMF projections when eligible, falling back to per-weight linear launches.
+        pub fn linearGroup(drafter: anytype, e: anytype, stream: cuda.Stream, ws: []const cuda.qmmf.Weight, x: u64, outs: []const u64, rows: usize) !void {
+            if (e.batch_k.native_group) |ng| if (cuda.qmmf_group.plan(e.batch_k.native_lane, ws, outs, rows)) |sh| {
+                return ng.launch(stream, x, rows, ws[0].k, sh, e.batch_k.native_lane.pdl);
+            };
+            for (ws, outs) |w, o| try drafter.linear(e, stream, w, x, o, rows);
+        }
+
         /// Execute or graph-replay single-lane (`lane != null`) or batched (`lane == null`) DFlash2 absorb.
         pub fn runAbsorb(drafter: anytype, e: anytype, stream: cuda.Stream, lane: ?*const Lane, taps_ptr: u64, start: u64, rows: usize, graphed: bool) !void {
             const Pass = struct {
@@ -305,10 +321,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     try p.drafter.linear(p.e, p.stream, p.drafter.loaded.fc.native.?, if (p.lane == null) s.taps_in.ptr else p.taps_ptr, s.fcx.ptr, p.rows);
                     try ops.norm16(&p.drafter.kernels, p.stream, s.fcx.ptr, p.drafter.loaded.hidden_norm, s.hctx.ptr, p.rows, &p.drafter.config);
                     for (p.drafter.loaded.layers, 0..) |layer, i| {
-                        try p.drafter.linear(p.e, p.stream, layer.k_proj.native.?, s.hctx.ptr, s.ck.ptr, p.rows);
-                        try p.drafter.linear(p.e, p.stream, layer.v_proj.native.?, s.hctx.ptr, s.cv.ptr, p.rows);
+                        try linearGroup(p.drafter, p.e, p.stream, &.{ layer.k_proj.native.?, layer.v_proj.native.? }, s.hctx.ptr, &.{ s.ck.ptr, s.cv.ptr }, p.rows);
                         if (p.lane) |ln| {
-                            try ops.ctxKv(&p.drafter.kernels, p.stream, s.ck.ptr, s.cv.ptr, layer.k_norm, ln.k[i].ptr, ln.v[i].ptr, p.rows, p.start, &p.drafter.config);
+                            try ops.ctxKv(&p.drafter.kernels, p.stream, s.ck.ptr, s.cv.ptr, layer.k_norm, s.inv_pow.ptr, ln.k[i].ptr, ln.v[i].ptr, p.rows, p.start, &p.drafter.config);
                         } else {
                             try ops.ctxKvBatch(&p.drafter.kernels, p.stream, s.ck.ptr, s.cv.ptr, layer.k_norm, s.absorb_rows_dev.ptr, s.absorb_rings_dev.ptr, p.rows, i, &p.drafter.config);
                         }
