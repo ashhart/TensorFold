@@ -224,6 +224,7 @@ pub fn moe(e: *E, L: u32) !void {
         .{ .i = Et },
     });
     if (group_rot) try e.appendLast(&.{ uids, ucount, members });
+    if (e.o.ssd_experts) try e.glue("ssd_ensure", &.{ .{ .i = L }, uids, ucount });
     const r = e.w.experts.get(L) orelse return error.NoWidth;
     const gu_ld = block.k2Range(r[0][0], r[0][1]) catch null;
     const dn_ld = block.k2Range(r[1][0], r[1][1]) catch null;

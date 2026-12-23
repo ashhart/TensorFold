@@ -118,6 +118,7 @@ pub const Builder = struct {
     pack: *const Pack,
     out: std.ArrayList(Named) = .empty,
     metadata_only: bool = false,
+    skip_routed_trellis: bool = false,
     readers: usize = 0,
 
     pub fn deinit(b: *Builder) void {
@@ -244,17 +245,21 @@ pub const Builder = struct {
     fn experts(b: *Builder, base: []const u8, x: *const plan.ExpertsPlan) !void {
         var img: stage.ExpertsImage = if (b.metadata_only)
             .{ .trellis = &.{}, .suh = &.{}, .svh = &.{}, .k2 = &.{}, .offsets = &.{} }
+        else if (b.skip_routed_trellis)
+            try stage.expertsScalesWithThreads(b.gpa, b.io, b.pack, x, b.readers)
         else
             try stage.expertsWithThreads(b.gpa, b.io, b.pack, x, b.readers);
         defer img.deinit(b.gpa);
         const l = &x.form.exl3.layout;
         const e = l.count();
         var nb: [160]u8 = undefined;
-        const tr = if (b.metadata_only) try b.copy(&.{}) else take(&img.trellis);
-        if (l.kind == .stack) {
-            try b.put(try std.fmt.bufPrint(&nb, "{s}.trellis", .{base}), .i16, &.{ e, l.k_tiles, l.n_tiles, l.words[0] }, tr);
-        } else {
-            try b.put(try std.fmt.bufPrint(&nb, "{s}.data", .{base}), .i16, &.{@intCast(l.elements)}, tr);
+        if (!b.skip_routed_trellis) {
+            const tr = if (b.metadata_only) try b.copy(&.{}) else take(&img.trellis);
+            if (l.kind == .stack) {
+                try b.put(try std.fmt.bufPrint(&nb, "{s}.trellis", .{base}), .i16, &.{ e, l.k_tiles, l.n_tiles, l.words[0] }, tr);
+            } else {
+                try b.put(try std.fmt.bufPrint(&nb, "{s}.data", .{base}), .i16, &.{@intCast(l.elements)}, tr);
+            }
         }
         const suh = if (b.metadata_only) try b.copy(&.{}) else take(&img.suh);
         try b.put(try std.fmt.bufPrint(&nb, "{s}.suh", .{base}), .f16, &.{ e, 16 * @as(usize, l.k_tiles) }, suh);

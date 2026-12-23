@@ -142,6 +142,7 @@ const linux_fast = [_][]const u8{
     "test-espa-expert-stream-host",
     "test-dsv41-ssd-pack-host",
     "test-dsv41-ssd-reader-host",
+    "test-dsv41-ssd-runtime-host",
 };
 
 const linux_hip = [_][]const u8{
