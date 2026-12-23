@@ -44,8 +44,8 @@ pub const Glm = struct {
 };
 
 /// The complete envelope's end, using the final parser's closer rules and no header-length cutoff.
-pub fn complete(g: *Glm, text: []const u8) ?usize {
-    return (g.closer.next(text) orelse return null) + call_close.len;
+pub fn complete(g: *Glm, text: []const u8, final: bool) ?usize {
+    return (g.closer.next(text, final) orelse return null) + call_close.len;
 }
 
 /// JSON-led, Gemma and XML payloads keep their existing streaming and length-cut paths.
