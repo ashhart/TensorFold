@@ -1,11 +1,15 @@
 # Comparing Metal decisions to GB10
 
+The default Metal path uses FP32 fused multiply-adds in logical K order for Clef projections, with one round-to-nearest-even BF16 conversion at output. Metal flushes subnormals on the tested M5 Max, so tiles at risk of underflow use a gradual-underflow implementation. The kernel contract checks cancellation, subnormal inputs and results, halfway ties and precision across projection chunks.
+
+**The default fails the GB10 response and publisher accuracy checks below.** For a comparison against the pinned CUDA responses, set `TF_CLEF_METAL_GB10=1` explicitly at startup. This selects a different shader library with lossy product alignment and intermediate BF16 rounding. The switch applies to the entire decision engine, including attention, recurrent layers and vision. Unset or `0` selects strict arithmetic. The server never switches policies in response to an input or an error.
+
 I used the same BF16 checkpoint at `0fe0dd34811ce7402715d7f37ea48ae3147394df` on an Apple M5 Max with 128 GiB unified memory, macOS 27.2.1 (26B131), Zig 0.17.0 and Apple Metal compiler 32023.922. Set `MODEL` to the existing snapshot path. Build with the Metal toolchain available through `xcrun` and start the server with the video decoder installed beside it.
 
 ```sh
 zig build native -Doptimize=ReleaseFast -j8
 unset TF_QWEN4_Q8_BACKBONE
-TF_METAL4=1 zig-out/native/bin/tensorfold-native serve "$MODEL" \
+TF_CLEF_METAL_GB10=1 TF_METAL4=1 zig-out/native/bin/tensorfold-native serve "$MODEL" \
   --name Cloudflare/clef-2 --host 127.0.0.1 --port 8888 --no-update-check \
   --parallel 1 --context 8192 --no-drafts --vision
 ```
@@ -26,8 +30,35 @@ python3 -I -B tools/clef2_smoke.py --check-reference --check-cuda-vision --prefi
 )
 ```
 
-The optional `--check-cuda-vision` check compares the complete text control and eight visual responses against GB10 using the checksums in `tools/clef2_smoke.py`. Adding `--prefill` checks all five prefill boundaries as well. Either mismatch exits nonzero. Both backends returned SHA-256 `f4d1b769a1b9e730fbca30ff464a0bc8e92f3b2c4cded53b0b11ca52b2f12eea` for the ordered array serialized with `json.dumps(replies, sort_keys=True, allow_nan=False)`. The largest visual shift from the publisher's BF16 probabilities was 0.000222474.
+The optional `--check-cuda-vision` check compares the complete text control and eight visual responses against GB10 using the checksums in `tools/clef2_smoke.py`. Adding `--prefill` checks all five prefill boundaries as well. Either mismatch exits nonzero. The opt-in and the pinned CUDA run returned SHA-256 `f4d1b769a1b9e730fbca30ff464a0bc8e92f3b2c4cded53b0b11ca52b2f12eea` for the ordered array serialized with `json.dumps(replies, sort_keys=True, allow_nan=False)`. The largest visual shift from the publisher's BF16 probabilities was 0.000222474.
 These checks cover the System One responses for the pinned synthetic inputs. Intermediate tensors can differ despite identical replies. This comparison does not establish parity for quantized checkpoints, generation, arbitrary media or other GPU and library versions.
+
+## Decision accuracy and timing
+
+The three text suites contain 96 records, 281 questions and 722 options. Each arm used the same checkpoint, one lane and 8,192 context. The replay compares full response hashes against recorded GB10 results and probabilities against the publisher. It includes three repeat requests per suite. Both arms had stable repeats. The general generation quality harness requires token continuations, which System One does not return.
+
+| Arithmetic | Suite | Mean KL (nats) | Max absolute error | Top changes | Option crossings at 0.5 | GB10 hash |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| FP32 | Original | 0.002536 | 0.167101 | 0 | 2 | Different |
+| FP32 | Holdout | 0.002676 | 0.109755 | 1 | 4 | Different |
+| FP32 | Fresh | 0.006074 | 0.175654 | 3 | 7 | Different |
+| GB10 opt-in | Original | 0.000002896 | 0.002254 | 0 | 0 | Match |
+| GB10 opt-in | Holdout | 0.000004605 | 0.003652 | 0 | 0 | Match |
+| GB10 opt-in | Fresh | 0.000004359 | 0.004192 | 0 | 0 | Match |
+
+The strict visual smoke test stopped at the text control (shift 0.010095). A diagnostic continuation through all eight media requests found a maximum visual shift of 0.000412345. The combined response hash differed. The opt-in passed the unmodified smoke test and the 0.005 bound.
+
+For timing, start a fresh server per arm with the command above, changing the switch to `0` for strict. Run `python3 -IB tools/clef2_smoke.py --prefill` without the CUDA assertion to time both. These are single client wall times in seconds including the decision head, measured consecutively without competing builds.
+
+| Tokens | FP32 | GB10 opt-in |
+| ---: | ---: | ---: |
+| 2,048 | 16.104 | 21.309 |
+| 2,049 | 15.992 | 22.148 |
+| 2,050 | 15.969 | 21.915 |
+| 2,051 | 16.059 | 22.415 |
+| 8,192 | 70.094 | 103.502 |
+
+With the switch unset and with explicit `0`, the prefill digest was `22147c3a49ab753ebae8236934a6156c9a824af59fd6734e44ab1ebe76cc4de5`. The opt-in matched the CUDA digest `1a4ae00e91e652cbc83fde25f33f1006c7c6879c727d265f32aad872514c9cdc`.
 
 ## Reproducing FP32 rounding
 
