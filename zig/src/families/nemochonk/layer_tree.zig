@@ -203,10 +203,18 @@ pub fn runDsaMoeTreeConcurrent(
             .ix_heads = c.ix_heads,
             .ix_w_scale = c.ixWeightScale(),
         };
-        k.dsaIxScores(e, sc.ref("ix_q"), sc.ref("ix_w"), .{ .buf = ix_cache }, ix_mrows, sc.ref("ix_scores"), prefix_len, true, ia);
+        if (sc.force_scalar_dsa) {
+            k.dsaIxScoresScalar(e, sc.ref("ix_q"), sc.ref("ix_w"), .{ .buf = ix_cache }, ix_mrows, sc.ref("ix_scores"), prefix_len, ia);
+        } else {
+            k.dsaIxScores(e, sc.ref("ix_q"), sc.ref("ix_w"), .{ .buf = ix_cache }, ix_mrows, sc.ref("ix_scores"), prefix_len, true, ia);
+        }
         layer.stepRoutedStage(x, e, m, rows, &stage);
         layer.sync(e);
-        k.dsaIxTopk(e, sc.ref("ix_scores"), ix_mrows, sc.ref("topk_idx"), ia);
+        if (sc.force_scalar_dsa) {
+            k.dsaIxTopkSingle(e, sc.ref("ix_scores"), ix_mrows, sc.ref("topk_idx"), ia);
+        } else {
+            k.dsaIxTopk(e, sc.ref("ix_scores"), ix_mrows, sc.ref("topk_idx"), prefix_len, sc.dsaTopkScratch(), ia);
+        }
         layer.stepRoutedStage(x, e, m, rows, &stage);
         layer.sync(e);
     }
@@ -340,9 +348,17 @@ pub fn runDsaTree(
             .ix_heads = c.ix_heads,
             .ix_w_scale = c.ixWeightScale(),
         };
-        k.dsaIxScores(e, sc.ref("ix_q"), sc.ref("ix_w"), .{ .buf = ix_cache }, ix_mrows, sc.ref("ix_scores"), prefix_len, true, ia);
+        if (sc.force_scalar_dsa) {
+            k.dsaIxScoresScalar(e, sc.ref("ix_q"), sc.ref("ix_w"), .{ .buf = ix_cache }, ix_mrows, sc.ref("ix_scores"), prefix_len, ia);
+        } else {
+            k.dsaIxScores(e, sc.ref("ix_q"), sc.ref("ix_w"), .{ .buf = ix_cache }, ix_mrows, sc.ref("ix_scores"), prefix_len, true, ia);
+        }
         layer.sync(e);
-        k.dsaIxTopk(e, sc.ref("ix_scores"), ix_mrows, sc.ref("topk_idx"), ia);
+        if (sc.force_scalar_dsa) {
+            k.dsaIxTopkSingle(e, sc.ref("ix_scores"), ix_mrows, sc.ref("topk_idx"), ia);
+        } else {
+            k.dsaIxTopk(e, sc.ref("ix_scores"), ix_mrows, sc.ref("topk_idx"), prefix_len, sc.dsaTopkScratch(), ia);
+        }
         layer.sync(e);
     };
     k.dsaTreeMqaSplit(e, qkv_all, .{ .buf = kv_cache }, sc.ref("topk_idx"), anc_mask, sc.ref("dsa_partial"), ta);

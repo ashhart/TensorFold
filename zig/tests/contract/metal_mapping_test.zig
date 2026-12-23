@@ -400,3 +400,16 @@ test "Metal launch map: NemoChonk GDP fast decode launch maps and supports M1-M5
     }
     try std.testing.expectEqual(@as(usize, 1), count);
 }
+
+test "Metal launch map: NemoChonk DSA long launches support M1-M5" {
+    var long_count: usize = 0;
+    for (registry.all_metal) |d| {
+        if (!std.mem.startsWith(u8, d.name, "metal nemochonk dsa long ")) continue;
+        try launches.requireMapped(d);
+        try std.testing.expect(d.offline);
+        try std.testing.expect(launches.supported(.{ .units = false }, d));
+        try std.testing.expect(launches.supported(.{ .units = true }, d));
+        long_count += 1;
+    }
+    try std.testing.expectEqual(@as(usize, 8), long_count);
+}
