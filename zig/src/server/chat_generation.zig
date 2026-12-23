@@ -64,6 +64,7 @@ pub const Generation = struct {
     rewrite_close: ?reply_text.Close = null, // the found close token's rewritten offset: the text before it is final
     mini_open: ?usize = null, // where a MiniMax call block first opened in the visible text, if one did
     mini_scanned: usize = 0, // the visible text searched for one, to here
+    mini_rewrite: @import("tool_minimax.zig").Rewriter = .{}, // its blocks as DSML, read on as the text grows
     kimi: ?@import("kimi_reply.zig").Stream = null,
     inkling2: ?@import("inkling2_reply.zig").Stream = null,
     hidden: std.ArrayList(u8) = .empty, // reused for the answer without its call blocks
@@ -175,7 +176,7 @@ pub const Generation = struct {
                 if (g.mini_open == null) g.mini_scanned = raw_visible.len;
             }
             // a reply holding no MiniMax block gets its decode buffer back untouched
-            break :text if (g.mini_open == null) raw_visible else try @import("tool_minimax.zig").dsml(g.a, raw_visible, g.tools);
+            break :text if (g.mini_open == null) raw_visible else try g.mini_rewrite.dsml(g.a, raw_visible, g.tools);
         };
         var answer = text;
         var thought: []const u8 = "";
