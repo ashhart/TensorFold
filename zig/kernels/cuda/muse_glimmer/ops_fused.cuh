@@ -330,7 +330,7 @@ tf_mg_rope_neox_kv_write_tree(uint16_t* __restrict__ q_io, const uint16_t* __res
         float s_ang, c_ang;
         __sincosf(static_cast<float>(red), &s_ang, &c_ang);
         y0 = __fsub_rn(__fmul_rn(x0, c_ang), __fmul_rn(x1, s_ang));
-        y1 = __fmaf_rn(x0, s_ang, __fmul_rn(x1, c_ang));
+        y1 = __fadd_rn(__fmul_rn(x0, s_ang), __fmul_rn(x1, c_ang));
     }
 
     if (is_q) {

@@ -161,7 +161,8 @@ pub const Engine = struct {
         e.sc.part_l = try e.allocBuf(slots * @sizeOf(f32));
         const qkvg_cols = 2 * cfg.heads * cfg.head_dim + 2 * cfg.kv_heads * cfg.head_dim;
         const sk_cols = @max(cfg.hidden, qkvg_cols);
-        e.sc.q4_splitk = try e.allocBuf(8 * 32 * sk_cols * @sizeOf(f32));
+        const sk_rows: usize = @min(e.max_batch_rows, q4k.splitk_max_rows);
+        e.sc.q4_splitk = try e.allocBuf(8 * sk_rows * sk_cols * @sizeOf(f32));
         const half = cfg.head_dim / 2;
         const inv_host = try e.gpa.alloc(f64, half);
         defer e.gpa.free(inv_host);
