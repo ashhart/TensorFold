@@ -37,4 +37,5 @@ test {
     _ = @import("device_fail_test.zig");
     _ = @import("images_test.zig");
     _ = @import("images_lane_test.zig");
+    _ = @import("dflash2_join_test.zig");
 }

@@ -135,20 +135,27 @@ fn drafterType(comptime L: type, comptime capacity: ?usize) type {
             if (cache == 0) return error.DFlash2Cache;
             e.* = .{ .stream = s, .context = .{ .cache = cache, .begin = 0, .end = 0 } };
         }
-        /// Committed rows in order; rows already held are skipped, a gap is refused.
+        /// Committed rows in order, a stream's back-to-back items as one; held rows are skipped, a gap is refused.
         fn absorb(p: *anyopaque, items: []const dr.Absorb) !void {
             const d = of(p);
-            for (items) |item| {
+            var joined: ?u64 = null; // where a run of one stream's back-to-back items began
+            for (items, 1..) |item, after| {
                 const e = try d.entry(item.stream);
                 e.count = 0;
                 if (item.rows != null) return error.DFlash2TreeRows;
+                const start = joined orelse item.start;
+                joined = null;
+                if (after < items.len and items[after].stream == item.stream and items[after].rows == null and items[after].start == item.start + item.features.rows) {
+                    joined = start;
+                    continue;
+                }
                 const end = item.start + item.features.rows;
                 if (end <= e.context.end) continue;
                 const span: u64 = d.graph.config.span();
                 // nothing kept yet (new or resumed stream): start at its first row or last window's if later
-                const first = @max(item.start, end -| (span - 1));
+                const first = @max(start, end -| (span - 1));
                 if (e.context.begin == e.context.end and first > e.context.end) e.context = .{ .cache = e.context.cache, .begin = first, .end = first };
-                if (item.start > e.context.end) return error.DFlash2ContextGap;
+                if (start > e.context.end) return error.DFlash2ContextGap;
                 var positions: [chunk]u64 = undefined;
                 while (e.context.end < end) {
                     const n: u32 = @intCast(@min(chunk, end - e.context.end));
