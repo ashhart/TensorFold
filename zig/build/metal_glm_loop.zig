@@ -42,6 +42,7 @@ pub fn module(
         },
     });
     gl.addImport("lanes", lanes);
+    if (engine.import_table.get("fabric")) |fab| gl.addImport("fabric", fab);
     return gl;
 }
 
@@ -89,6 +90,24 @@ pub fn addTargets(
     const check_step = b.step("tf-glm-loop-check", "GLM-5.4 (glm_loop) live parity check and throughput benchmark");
     check_step.dependOn(&b.addInstallArtifact(check_exe, .{}).step);
     if (no_compiler) |fail| check_step.dependOn(fail);
+
+    const worker_mod = b.createModule(.{
+        .root_source_file = b.path("zig/tests/glm_loop/worker.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{
+            .{ .name = "metal", .module = metal },
+            .{ .name = "glm_loop", .module = gl_mod },
+            .{ .name = "glm_loop_metallib", .module = gl_bytes },
+            .{ .name = "fabric", .module = engine.import_table.get("fabric").? },
+        },
+    });
+    const worker_exe = b.addExecutable(.{ .name = "tf-glm-loop-worker", .root_module = worker_mod });
+    b.installArtifact(worker_exe);
+    const worker_step = b.step("tf-glm-loop-worker", "GLM-5.4 (glm_loop) Rank-1 Thunderbolt 5 RDMA MoE worker");
+    worker_step.dependOn(&b.addInstallArtifact(worker_exe, .{}).step);
+    if (no_compiler) |fail| worker_step.dependOn(fail);
 
     const test_mod = b.createModule(.{
         .root_source_file = b.path("zig/src/families/glm_loop/test_root.zig"),

@@ -66,6 +66,10 @@ pub fn main(init: std.process.Init) !void {
     var decode_n: u32 = 0;
     var chunk_n: u32 = 0;
     var budget_bytes: u64 = 0;
+    var rdma_peer: ?[]const u8 = null;
+    var rdma_dev: []const u8 = "rdma_en3";
+    var rdma_port: u16 = 29540;
+    var split_layer: u32 = 39;
     var vis_pix: ?[]const u8 = null;
     var vis_gh: u32 = 0;
     var vis_gw: u32 = 0;
@@ -90,6 +94,18 @@ pub fn main(init: std.process.Init) !void {
         } else if (std.mem.eql(u8, args[i], "--budget-bytes") and i + 1 < args.len) {
             i += 1;
             budget_bytes = try std.fmt.parseInt(u64, args[i], 10);
+        } else if (std.mem.eql(u8, args[i], "--rdma-peer") and i + 1 < args.len) {
+            i += 1;
+            rdma_peer = args[i];
+        } else if (std.mem.eql(u8, args[i], "--rdma-dev") and i + 1 < args.len) {
+            i += 1;
+            rdma_dev = args[i];
+        } else if (std.mem.eql(u8, args[i], "--rdma-port") and i + 1 < args.len) {
+            i += 1;
+            rdma_port = try std.fmt.parseInt(u16, args[i], 10);
+        } else if (std.mem.eql(u8, args[i], "--split") and i + 1 < args.len) {
+            i += 1;
+            split_layer = try std.fmt.parseInt(u32, args[i], 10);
         } else if (std.mem.eql(u8, args[i], "--vision-check") and i + 4 < args.len) {
             vis_pix = args[i + 1];
             vis_gh = try std.fmt.parseInt(u32, args[i + 2], 10);
@@ -145,13 +161,27 @@ pub fn main(init: std.process.Init) !void {
     const budget: u64 = if (budget_bytes > 0) budget_bytes else @min(ws / 8, @as(u64, 56) << 30);
 
     const t0 = std.Io.Clock.awake.now(io).toNanoseconds();
-    var model = try gl.weights.Model.load(gpa, device, &shards, c, budget, false);
+    var rdma_client: ?*gl.rdma_moe.Client = null;
+    errdefer if (rdma_client) |rc| rc.deinit();
+    var range: gl.expert_cache.ExpertCache.LayerRange = .{};
+    if (rdma_peer) |peer_ip| {
+        rdma_client = try gl.rdma_moe.Client.connect(gpa, .{ .device = rdma_dev, .peer_ip = peer_ip, .port = rdma_port, .split_layer = split_layer }, c.hidden, c.topk);
+        range = .{ .lo = 0, .hi = split_layer };
+    }
+    var model = try gl.weights.Model.loadWithRange(gpa, device, &shards, c, if (rdma_client != null) 0 else budget, false, range);
+    model.remote_moe = rdma_client;
+    rdma_client = null;
     defer model.deinit();
     var res_list: std.ArrayList(mtl.Buffer) = .empty;
     defer res_list.deinit(gpa);
     try model.collectResidentBuffers(gpa, &res_list);
-    var resident = try mtl.resident.Resident.hold(gpa, io, device, queue, res_list.items, "glm_loop");
+    const res_cap: ?u64 = if (model.remote_moe != null) @as(u64, 420) << 30 else null;
+    var resident = try mtl.resident.Resident.holdUnder(gpa, io, device, queue, res_list.items, "glm_loop", res_cap);
     defer if (resident) |*r| r.deinit();
+    if (resident) |*r| {
+        var warm = r.target();
+        try warm.drain();
+    }
     const load_s = @as(f64, @floatFromInt(std.Io.Clock.awake.now(io).toNanoseconds() - t0)) / 1e9;
     std.debug.print("loaded glm_loop ({s}) layers={d} eff={d} pinned={d} lru_slots={d} mmap_gib={d:.2} anon_gib={d:.2} in {d:.2}s\n", .{
         @tagName(c.quant),                             c.layers,                                                                     c.effectiveLayers(),                                                model.experts.pinned_layers_count,

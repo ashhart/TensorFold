@@ -14,3 +14,5 @@ test {
     _ = config;
     _ = expert_cache;
 }
+
+pub const rdma_moe = @import("rdma_moe.zig");
