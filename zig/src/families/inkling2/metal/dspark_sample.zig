@@ -87,6 +87,7 @@ pub const Sampler = struct {
                 e.setPipeline(sp.full);
             }
             e.dispatchGroups(mtl.Size.of(run, 1, 1), mtl.Size.of(1024, 1, 1));
+            if (two and si + run < samps.len) e.barrier();
             si += run;
         }
     }

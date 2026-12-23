@@ -429,3 +429,42 @@ test "inkling2 small: runShared refuses oversized combined segments before writi
     try t.expectEqual(@as(i32, 9), s.segs.slice(ap.Seg, state.max_segments)[0].p0);
     try t.expectEqual(@as(i32, 8), s.segs.slice(ap.Seg, state.max_segments)[1].p0);
 }
+
+test "inkling2 small: runShared refuses malformed image rows before dispatching GPU work" {
+    const device = mtl.Device.init() catch return error.SkipZigTest;
+    defer device.deinit();
+    var p_precs: [6]layer_plan.Precision = @splat(.exl3);
+    var cfg_syn = syntheticConfig();
+    cfg_syn.image_token = 7;
+    const wp = try layer_plan.build(&cfg_syn.text, &p_precs);
+
+    var s = try state.Scratch.initFor(device, 2, 64);
+    defer s.deinit();
+    var c0 = try state.Cache.initFor(device, 16, &wp, 2, 64);
+    defer c0.deinit();
+    const ok_buf = try device.buffer(state.hidden * 2, mtl.ResourceOptions.shared);
+    defer ok_buf.deinit();
+    const tiny_buf = try device.buffer(16, mtl.ResourceOptions.shared);
+    defer tiny_buf.deinit();
+
+    s.pos.slice(i32, 2)[0] = -99;
+    var dummy: model_file.Model = undefined;
+    dummy.config = cfg_syn;
+    const segs = [_]fwd.Segment{.{ .cache = &c0, .rows = 2 }};
+    const ids_ok = [_]u32{ 7, 1 };
+    const ids_bad = [_]u32{ 2, 1 };
+
+    const bad_cases = [_]struct { ids: []const u32, opts: fwd.Options }{
+        .{ .ids = &ids_ok, .opts = .{ .ids = .{ .buf = s.ids, .off = 0 }, .images = &.{.{ .row = 0, .rows = 1, .buf = ok_buf }} } },
+        .{ .ids = &ids_ok, .opts = .{ .images = &.{.{ .row = 0, .rows = 0, .buf = ok_buf }} } },
+        .{ .ids = &ids_ok, .opts = .{ .images = &.{.{ .row = 2, .rows = 1, .buf = ok_buf }} } },
+        .{ .ids = &ids_ok, .opts = .{ .images = &.{.{ .row = std.math.maxInt(u32), .rows = 1, .buf = ok_buf }} } },
+        .{ .ids = &ids_ok, .opts = .{ .images = &.{.{ .row = 0, .rows = 1, .buf = tiny_buf }} } },
+        .{ .ids = &ids_ok, .opts = .{ .images = &.{.{ .row = 0, .rows = 1, .buf = ok_buf, .off = 2 }} } },
+        .{ .ids = &ids_bad, .opts = .{ .images = &.{.{ .row = 0, .rows = 1, .buf = ok_buf }} } },
+    };
+    for (bad_cases) |bc| {
+        try t.expectError(error.Inkling2ImageRows, fwd.runShared(&dummy, &s, &segs, bc.ids, bc.opts));
+        try t.expectEqual(@as(i32, -99), s.pos.slice(i32, 2)[0]);
+    }
+}
