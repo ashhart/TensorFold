@@ -206,6 +206,13 @@ def _abba_order(pairs):
     return order
 
 
+def _summary(base, head):
+    """The summary a receipt states for its rounds: mean rates, gain and base-vs-base noise, to 3 places."""
+    mb, mh, low = sum(base) / len(base), sum(head) / len(head), min(base)
+    vals = (mb, mh, ((mh - mb) / max(mb, 1e-9)) * 100.0, ((max(base) - low) / max(low, 1e-9)) * 100.0)
+    return {k: round(v, 3) for k, v in zip(("mean_base_tok_s", "mean_head_tok_s", "gain_pct", "base_noise_pct"), vals)}
+
+
 def build_receipt(args):
     """Run warm-up, planted negative control, and mirrored ABBA rounds and return a canonical receipt."""
     pack, pack_sha = load_pack(args.pack)
@@ -272,12 +279,6 @@ def build_receipt(args):
                                        "token_sha256", "output_sha256", "tok_s", "ttft_s")},
             "token_equal": bool(b["token_sha256"] and b["token_sha256"] == h["token_sha256"]),
         }
-    base_rates = [r["agg_tok_s"] for r in rounds if r["arm"] == "base"]
-    head_rates = [r["agg_tok_s"] for r in rounds if r["arm"] == "head"]
-    noise_pct = round(((max(base_rates) - min(base_rates)) / max(min(base_rates), 1e-9)) * 100.0, 3)
-    mean_base = sum(base_rates) / len(base_rates)
-    mean_head = sum(head_rates) / len(head_rates)
-    gain_pct = round(((mean_head - mean_base) / max(mean_base, 1e-9)) * 100.0, 3)
     receipt = {
         "schema": SCHEMA,
         "pack_id": pack["pack_id"],
@@ -298,8 +299,7 @@ def build_receipt(args):
         "draft_check": draft_check,
         "order": order,
         "rounds": rounds,
-        "summary": {"mean_base_tok_s": round(mean_base, 3), "mean_head_tok_s": round(mean_head, 3),
-                    "gain_pct": gain_pct, "base_noise_pct": noise_pct},
+        "summary": _summary(*([r["agg_tok_s"] for r in rounds if r["arm"] == arm] for arm in ("base", "head"))),
         "prompts": prompt_pairs,
         "exactness_sha256": exactness_digest(prompt_pairs),
     }
@@ -437,8 +437,7 @@ def verify_receipt(receipt, pack_path=DEFAULT_PACK, expect_base=None, expect_hea
     draft_check = receipt.get("draft_check")
     if draft_check is not None and draft_check.get("equal") is not True:
         errors.append("draft_check failed: drafted tokens differed from plain")
-    order = receipt.get("order") or []
-    rounds = receipt.get("rounds") or []
+    order, rounds, s = receipt.get("order") or [], receipt.get("rounds") or [], receipt.get("summary")
     if len(order) < 4 or len(order) % 4 != 0 or order != _abba_order(len(order) // 4):
         errors.append("round order must be mirrored ABBA (['base', 'head', 'head', 'base'] repeated)")
     elif len(rounds) != len(order) or [r.get("arm") for r in rounds] != order:
@@ -449,6 +448,9 @@ def verify_receipt(receipt, pack_path=DEFAULT_PACK, expect_base=None, expect_hea
         if not all(math.isfinite(x) and x > 0 for x in base_rates + head_rates):
             errors.append("all round agg_tok_s measurements must be finite and positive")
         else:
+            want = _summary(base_rates, head_rates)
+            if not isinstance(s, dict) or any(isinstance(s.get(k), bool) or s.get(k) != v for k, v in want.items()):
+                errors.append("summary does not match the rounds' agg_tok_s measurements")
             noise_pct = ((max(base_rates) - min(base_rates)) / max(min(base_rates), 1e-9)) * 100.0
             gain_pct = ((sum(head_rates) / len(head_rates) - sum(base_rates) / len(base_rates))
                         / (sum(base_rates) / len(base_rates))) * 100.0
