@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- contract: dsv41 tensorops suites end their encoder when a launch fails, so the error returns instead of aborting (#11059). Thanks to @jishnuvenugopal.
+
 - `qwen27`: add strictly lossless, row-invariant Metal 4 NAX EXL3 MoE and BF16 backbone support for `qwen3_5_moe` checkpoints (#11531).
 
 - `tools/perf_receipt`: verify the `summary` block (`mean_base_tok_s`, `mean_head_tok_s`, `gain_pct`, `base_noise_pct`) against recomputed `rounds` values and reject booleans or mismatched summaries (#11552, fixes #11550).
