@@ -173,3 +173,55 @@ test "drafter shared prices: a round holds blocks only while its streams' accept
         for (out[0..n]) |d| try t.expectEqual(c.drafts[n], d > 0);
     };
 }
+
+test "drafter shared prices: long contexts and filling prompts raise what a round's blocks must bring, a lone stream's too" {
+    const costs = [_]@import("config.zig").Cost{ .{ .width = 1, .ms = 57.8 }, .{ .width = 64, .ms = 67.3 } };
+    const holds = [_]@import("hold_price.zig").HoldCost{.{ .streams = 1, .depth = 7, .ms = 12 }};
+    var m: lanes.Model = .{ .exact_width = 16, .hidden_rows = true, .batch_rows = 64, .mtp = true, .speculate = true, .speculate_early = false, .drafts = 7, .fixed_draft_block = true, .plain_guard = false, .allocate_shared_drafts = true, .shared_costs = &costs, .hold_costs = &holds, .hold_row_ms = 0.0005, .verify_row_ms = 0.0005, .shared_most = 4 };
+    var target: lanes.fake.Fake = .{ .gpa = a };
+    defer target.deinit();
+    var clock: lanes.fake.FixedClock = .{};
+    {
+        var cfg = try lanes.Config.init(a, m, 16, 7);
+        defer cfg.deinit(a);
+        var e = lanes.Engine.init(a, &cfg, target.backend(), clock.clock());
+        defer e.deinit();
+        const win = @import("windows.zig");
+        var streams: [4]lanes.Stream = undefined;
+        for (&streams, 0..) |*s, i| {
+            s.* = try lanes.Stream.init(a, .{ .id = "abcd"[i..][0..1], .prompt = &.{ 1, 2, @intCast(3 + i) }, .max_new = 64 });
+            for (0..40) |_| try e.rule.observeDepth(win.who(s), 7, 2); // two drafts a block land
+        }
+        defer for (&streams) |*s| s.deinit(a);
+        for ([_]struct { n: usize, position: u64, filling: usize, drafts: bool }{
+            .{ .n = 4, .position = 0, .filling = 0, .drafts = true },
+            .{ .n = 4, .position = 6000, .filling = 0, .drafts = false },
+            .{ .n = 2, .position = 3000, .filling = 0, .drafts = true },
+            .{ .n = 2, .position = 3000, .filling = 2, .drafts = false },
+        }) |c| {
+            e.arriving = &c.filling;
+            var plans: [4]win.Plan = undefined;
+            for (plans[0..c.n], streams[0..c.n]) |*p, *s| p.* = .{ .stream = s, .position = c.position, .kind = .none };
+            var out: [4]i64 = undefined;
+            try @import("shared_drafts.zig").budgets(&e, plans[0..c.n], (&[_]usize{ 0, 1, 2, 3 })[0..c.n], out[0..c.n]);
+            for (out[0..c.n]) |d| try t.expectEqual(c.drafts, d > 0);
+        }
+    }
+    m.hold_row_ms = 10; // this fake's few positions stand for a long context
+    var cfg = try lanes.Config.init(a, m, 16, 7);
+    defer cfg.deinit(a);
+    var e = lanes.Engine.init(a, &cfg, target.backend(), clock.clock());
+    defer e.deinit();
+    var s = try lanes.Stream.init(a, .{ .id = "lone", .prompt = &.{ 1, 2, 3, 4, 5 }, .max_new = 200 });
+    defer s.deinit(a);
+    e.arriving = &@as(usize, 2); // the stream among them: its block would pay but for its context
+    try e.addStream(&s);
+    try t.expectEqual(@as(u32, 0), s.next.?.count);
+    for ([_]usize{ 1, 0, 1 }) |filling| {
+        e.arriving = &filling;
+        for (0..3) |_| {
+            try e.step();
+            try t.expectEqual(filling == 0, s.next.?.count > 0);
+        }
+    }
+}

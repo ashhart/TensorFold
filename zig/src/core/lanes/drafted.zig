@@ -115,6 +115,7 @@ pub const Drafted = struct {
         m.head_trees = d.trees;
         m.copy_first = d.copy_first;
         m.hold_costs = d.hold_costs;
+        m.hold_row_ms, m.verify_row_ms = .{ d.hold_row_ms, d.verify_row_ms };
         m.absorb_ms = if (d.lazy_rows > 0) d.absorb_ms else 0;
         if (d.chances and x.drafter.vtable.chances != null) {
             // a chain's drafts priced by the drafter's own chances; the next hold as deep as the grant and its slack

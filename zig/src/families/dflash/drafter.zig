@@ -81,6 +81,8 @@ fn drafterType(comptime L: type, comptime capacity: ?usize) type {
         lazy_rows: u32 = 0, // rows a round without drafts may owe, where the target keeps them (Facts.lazy_rows)
         shared_costs: []const L.config.Cost = &.{}, // the target's round ms by rows, timed at load (Facts.shared_costs)
         hold_costs: []const L.hold_price.HoldCost = &.{}, // one block's ms (Facts.hold_costs)
+        hold_row_ms: f64 = 0, // and a context row's (Facts.hold_row_ms)
+        verify_row_ms: f64 = 0, // the target's own, behind each verified row (Facts.verify_row_ms)
         shared_most: u32 = 0, // the most streams a shared round holds blocks for (Facts.shared_most)
         copy_first: bool = false, // a stream with a copy ahead holds no block (Facts.copy_first)
         preparation: op.Preparation = .{ .mode = .bf16_reference },
@@ -121,6 +123,8 @@ fn drafterType(comptime L: type, comptime capacity: ?usize) type {
                 .lazy_rows = d.lazy_rows,
                 .shared_costs = d.shared_costs,
                 .hold_costs = d.hold_costs,
+                .hold_row_ms = d.hold_row_ms,
+                .verify_row_ms = d.verify_row_ms,
                 .shared_most = d.shared_most,
                 .copy_first = d.copy_first,
             };

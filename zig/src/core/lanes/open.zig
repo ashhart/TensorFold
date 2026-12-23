@@ -193,6 +193,7 @@ pub fn firstDepth(e: *Engine, s: *Stream, reach: Reach) !u32 {
         who.first_costs = &e.cfg.opening_costs;
     who.draft_room -= 1; // the first token, committed right after this depth is read, takes one of the room
     const d = if (reach == .head and e.cfg.node_probabilities) try e.rule.headDepth(&who, null, win.probe(e)) else try e.rule.depth(who);
+    if (!try @import("block_pay.zig").payAlone(e, s, d, e.live.items.len + @max(1, e.arriving.*))) return 0;
     return @intCast(if (e.cfg.shared_mtp_cap > 0 and e.live.items.len > 0) @min(d, e.cfg.shared_mtp_cap) else d); // joins a shared round
 }
 

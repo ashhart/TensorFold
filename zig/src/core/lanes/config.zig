@@ -73,6 +73,8 @@ pub const Model = struct {
     plain_streams: u32 = 0, // a shared round with this many streams or more drafts none (0: off)
     copy_first: bool = false, // a copy ahead takes the round: the head holds no drafts for it (a drafter's own pass)
     hold_costs: []const @import("hold_price.zig").HoldCost = &.{}, // a drafter's own hold pass, timed at load
+    hold_row_ms: f64 = 0, // and what each context row its blocks read adds (Facts.hold_row_ms)
+    verify_row_ms: f64 = 0, // what each context row behind a verified row adds to the round (Facts.verify_row_ms)
     absorb_ms: f64 = 0, // a lazy drafter's absorb pass (Facts.absorb_ms): paid by rounds that hold drafts
     head_trees: bool = false, // the head drafts trees of lanes (DraftRequest.lanes) and holds them
     shared_trees: bool = true, // shared forwards accept trees (false: lone trees, shared chains)
@@ -269,6 +271,8 @@ pub const Config = struct {
                 .copy_first = m.copy_first and !m.context_copies,
                 .floor_rates = m.floor_rates,
                 .hold_costs = m.hold_costs,
+                .hold_row_ms = m.hold_row_ms,
+                .verify_row_ms = m.verify_row_ms,
                 .absorb_ms = m.absorb_ms,
             },
             .draft_step_ms = m.draft_step_ms,
