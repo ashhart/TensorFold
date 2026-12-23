@@ -392,7 +392,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             var e = engine(&d);
             e.round_graph = .{};
             defer cuda.completion.drain(&d, e.stream.*, "the test driver must drain before it leaves");
-            const l = try pages.layoutPieces(1024, 256, null, 0);
+            const l = try pages.piecedLayout(1024, 256, null, 0);
             const pb = l.pageBytes();
             const count = 4 * arena.piece_bytes / pb;
             const pool = try pages.Pool.init(gpa, &e, l, 1024, null, 2, count);
