@@ -66,6 +66,23 @@ I checked five records with temporary CPU instrumentation. They were `fresh[2]`,
 
 On the same records I checked 72,960 sampled backbone projection values across layers 0, 5, 10, 15, 20, 25, 30, 35, 39 and readout, plus 75,525 joint-head projection values. The strict outputs matched the CPU calculation. This checks the sampled projections only. It does not establish that the complete default model meets the publisher's accuracy bound.
 
+## Matching the arithmetic on CUDA
+
+I ran the same text replay on a GB10 Spark (SM 121, CUDA 13.0) with the checkpoint and context above. Stock CUDA reproduced the pinned hashes. For a second control I used a temporary CUDA build that accumulated the backbone projections, delta matrix products, attention tiles and joint-head matrix products in logical K order with `__fmaf_rn` and `--ftz=false`. It retained the BF16 storage boundaries and the existing triangular solve. This was a diagnostic build, not a CUDA runtime option.
+
+With only the backbone changed, CUDA reproduced all four top-choice changes relative to the publisher (`holdout[4].urgency`, `fresh[2].action`, `fresh[5].deadline` and `fresh[14].deadline`) and the same 13 option crossings as strict Metal. The full text hashes still differed from strict Metal. With the joint head changed too, CUDA and strict Metal produced the same hashes below. All nine repeated text requests were stable.
+
+| Ordered responses | Shared SHA-256 for strict CUDA and strict Metal |
+| --- | --- |
+| Original | `de58b16d1319a0612d8247fdba4c6a9a3a393dbcd7259d67e7d9652bc26db09a` |
+| Holdout | `3c431c1b7a61c82c5b6062c909fab411e407d777ee336e1d2e4a9e2c18be695d` |
+| Fresh | `f27b87f300c80fa22f468c78bc9ec5ebd1f642eb216bdf9052a5288da50d26aa` |
+| Five prefill lengths | `22147c3a49ab753ebae8236934a6156c9a824af59fd6734e44ab1ebe76cc4de5` |
+
+On `fresh[2]`, the first CUDA projection above differed between stock and strict accumulation at three of 16,384 positions. At row 7, column 152, stock produced `0xc1f9` and strict produced `0xc1fa`, matching the respective Metal paths. In a separate 341 × 8,192 input with unit weights, stock cuBLAS returned zero for `[1, -1, 2^-30]` padded with zeros. Strict CUDA returned `0x3080`. Both preserved the isolated BF16 subnormal `0x0001`.
+
+The text comparison isolates an arithmetic difference that also occurs on CUDA. It does not resolve the gap to the publisher or test strict CUDA vision.
+
 ## Reproducing FP32 rounding
 
 On macOS, a change elsewhere in the executable can switch the implementation of `@exp` between Zig compiler-rt and libSystem. This changed the low bits of raw probabilities and the Qwen-VL rotary frequencies during the rebase. Clef computes the fixed 72-wide vision head's frequencies at compile time. Its macOS answer softmax uses the Zig 0.17 FP32 exponential restricted to nonpositive inputs after subtracting the maximum. The regression tests check the frequency table and a two-option probability that differs by one ULP between the two libraries.
