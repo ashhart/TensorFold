@@ -137,6 +137,29 @@ pub fn modelFacts(streams: u32, logits_rows_max: u32, max_rows: usize, use_mtp: 
     return f;
 }
 
+pub fn restoreSlotSnap(m: anytype, s: *lanes.Stream, slot: *Slot, idx: u32, snap_ptr: *anyopaque) void {
+    const snap: *const @import("snapshot.zig").Snap = @ptrCast(@alignCast(snap_ptr));
+    const tp_mod = @import("tp.zig");
+    const df2_ok = if (m.on_restore) |cb| if (cb.func(cb.ctx, s, snap)) |_| true else |_| false else true;
+    const synced = df2_ok and if (m.sync.notifySnapRestore(m.k, idx, snap)) |_| true else |_| false;
+    if (synced) {
+        if (@import("snapshot.zig").restore(&m.state, idx, snap, m.hLastBytes(idx), m.logits(idx))) {
+            slot.last_argmax = snap.last_argmax;
+            slot.mtp_pos = if (snap.at > 0) snap.at - 1 else 0;
+            slot.held_count = 0;
+        } else |_| {
+            if (m.on_release) |cb| cb.func(cb.ctx, s);
+            m.sync.sendStep(m.k, .{ .kind = @backingInt(tp_mod.StepKind.reset), .slot = idx }, &.{}) catch {};
+            m.state.reset(idx, m.stream.handle) catch {};
+            m.stream.synchronize() catch {};
+            s.reuse_failed = true;
+        }
+    } else {
+        if (df2_ok) if (m.on_release) |cb| cb.func(cb.ctx, s);
+        s.reuse_failed = true;
+    }
+}
+
 test "nemochonk cuda facts bound shared batch rows to logits_rows_max and disable shared trees" {
     const t = std.testing;
     const plain = modelFacts(8, 16, 2048, false);
