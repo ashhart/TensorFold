@@ -1,4 +1,4 @@
-// DeepSeek V4.1 prompt matvecs on simdgroup MMA: bit-equal to scalar mv (32 K%32 chains, then 5-step tree).
+// DeepSeek V4.1 prompt matvecs on simdgroup MMA: S=16 spatial-reuse chain split, 32 KiB shared, exact 5-step tree.
 #include <metal_stdlib>
 using namespace metal;
 #pragma clang fp contract(off)
@@ -22,59 +22,109 @@ inline float tf_dsv41_mv_mma_w(uint bits) {
   return as_type<float>(bits);
 }
 
-// 16x16 tile (4 simdgroups of 8x8) over 256-K chunks (8 steps x 32 K%32 chains), bank-conflict-free.
+inline bfloat tf_dsv41_mv_mma_xb(uint bits) {
+  return (TF_CTL == 1 && !isfinite(as_type<float>(bits << 16u))) ? bfloat(0.0f) : as_type<bfloat>(ushort(bits));
+}
+
+inline bfloat tf_dsv41_mv_mma_wb(uint bits) {
+  return as_type<bfloat>(ushort(bits));
+}
+
 template <typename T>
-[[kernel, max_total_threads_per_threadgroup(128)]] void tf_dsv41_mv_mma(
+[[kernel, max_total_threads_per_threadgroup(512)]] void tf_dsv41_mv_mma(
     const device ushort* X [[buffer(0)]], const device ushort* Wt [[buffer(1)]], device T* Y [[buffer(2)]],
     constant TfDsv41MvMmaArgs& a [[buffer(3)]], uint2 tg [[threadgroup_position_in_grid]],
     uint lane [[thread_index_in_simdgroup]], uint sg [[simdgroup_index_in_threadgroup]],
     uint tid [[thread_index_in_threadgroup]]) {
-  threadgroup ushort tg_x[32][2][8][8];
-  threadgroup ushort tg_w[32][2][8][8];
+  threadgroup ushort tg_x[32][4][8][8];
+  threadgroup ushort tg_w[32][4][8][8];
 
-  const uint n0 = tg.x * 16u;
-  const uint r0 = tg.y * 16u;
-  const uint rt = sg >> 1u;
-  const uint ct = sg & 1u;
+  const uint n0 = tg.x * 32u;
+  const uint r0 = tg.y * 32u;
+  const uint c0 = sg * 2u;
   const uint qid = lane >> 2u;
   const uint fm = (qid & 4u) + ((lane >> 1u) & 3u);
   const uint fn = (qid & 2u) * 2u + (lane & 1u) * 2u;
 
   simdgroup_matrix<float, 8, 8> acc[32];
-  MV_UNR for (uint c = 0; c < 32u; ++c) acc[c] = simdgroup_matrix<float, 8, 8>(0.0f);
+  MV_UNR for (uint i = 0; i < 32u; ++i) acc[i] = simdgroup_matrix<float, 8, 8>(0.0f);
 
   const uint k_lim = (TF_CTL == 2) ? (a.k & ~31u) : a.k;
-  const bool vec4 = ((a.k & 3u) == 0u) && (((ulong(X) | ulong(Wt)) & 7u) == 0u);
+  const bool vec8 = ((a.k & 7u) == 0u) && (((ulong(X) | ulong(Wt)) & 15u) == 0u);
+  const bool st_all = (r0 + 31u < a.rows) && (n0 + 31u < a.n);
+  threadgroup ushort* tg_xp = &tg_x[0][0][0][0];
+  threadgroup ushort* tg_wp = &tg_w[0][0][0][0];
+
+  const uint xt_cg = tid & 3u;
+  const uint xt_pp = (tid >> 2u) & 3u;
+  const uint xt_row = tid >> 4u;
+  const uint xt_cb = xt_cg * 8u;
+  const uint xt_p = xt_pp * 2u;
+  const uint xt_mr = xt_row >> 3u;
+  const uint xt_m = xt_row & 7u;
+  const ulong xt_off = ulong(r0 + xt_row) * a.k + xt_p * 32u + xt_cb;
+  uint xt_sx[8];
+  MV_UNR for (uint j = 0; j < 8u; ++j) {
+    const uint c = xt_cb + j;
+    xt_sx[j] = c * 256u + xt_mr * 64u + ((xt_m ^ (c >> 2u)) * 8u) + xt_p;
+  }
+
+  const uint wt_cg = tid & 3u;
+  const uint wt_p = (tid >> 2u) & 7u;
+  const uint wt_mr = (tid >> 5u) & 3u;
+  const uint wt_mp = (tid >> 7u) & 3u;
+  const uint wt_cb = wt_cg * 8u;
+  const uint wt_m0 = wt_mp * 2u;
+  const uint wt_col = wt_mr * 8u + wt_m0;
+  const ulong wt_off = ulong(n0 + wt_col) * a.k + wt_p * 32u + wt_cb;
+  uint wt_sw[8];
+  MV_UNR for (uint j = 0; j < 8u; ++j) {
+    const uint c = wt_cb + j;
+    wt_sw[j] = c * 256u + wt_mr * 64u + ((wt_p ^ (c >> 2u)) * 8u) + wt_m0;
+  }
 
   uint k0 = 0u;
   for (; k0 + 256u <= k_lim; k0 += 256u) {
-    if (vec4) {
-      for (uint q = 0; q < 8u; ++q) {
-        const uint idx = q * 128u + tid;
-        const uint m_full = idx >> 6u;
-        const uint k_g = (idx & 63u) << 2u;
-        const uint p = k_g >> 5u;
-        const uint c_base = k_g & 31u;
-
-        const uint row = r0 + m_full;
-        const ushort4 xv = (row < a.rows) ? *(const device ushort4*)(X + ulong(row) * a.k + k0 + k_g) : ushort4(0);
-        const uint mr = m_full >> 3u, m = (m_full & 7u) ^ (c_base >> 2u);
-        tg_x[c_base][mr][m][p] = xv.x;
-        tg_x[c_base + 1u][mr][m][p] = xv.y;
-        tg_x[c_base + 2u][mr][m][p] = xv.z;
-        tg_x[c_base + 3u][mr][m][p] = xv.w;
-
-        const uint col = n0 + m_full;
-        const ushort4 wv = (col < a.n) ? *(const device ushort4*)(Wt + ulong(col) * a.k + k0 + k_g) : ushort4(0);
-        const uint p_sw = p ^ (c_base >> 2u);
-        tg_w[c_base][mr][p_sw][m_full & 7u] = wv.x;
-        tg_w[c_base + 1u][mr][p_sw][m_full & 7u] = wv.y;
-        tg_w[c_base + 2u][mr][p_sw][m_full & 7u] = wv.z;
-        tg_w[c_base + 3u][mr][p_sw][m_full & 7u] = wv.w;
+    if (vec8) {
+      const ulong xe = xt_off + ulong(k0);
+      uint4 xv, ov;
+      if (st_all) {
+        xv = *(const device uint4*)(X + xe);
+        ov = *(const device uint4*)(X + xe + 32ul);
+      } else {
+        const bool xok = (r0 + xt_row < a.rows);
+        xv = xok ? *(const device uint4*)(X + xe) : uint4(0);
+        ov = xok ? *(const device uint4*)(X + xe + 32ul) : uint4(0);
       }
+      *(threadgroup uint*)(tg_xp + xt_sx[0]) = (xv.x & 0xFFFFu) | ((ov.x & 0xFFFFu) << 16u);
+      *(threadgroup uint*)(tg_xp + xt_sx[1]) = (xv.x >> 16u) | (ov.x & 0xFFFF0000u);
+      *(threadgroup uint*)(tg_xp + xt_sx[2]) = (xv.y & 0xFFFFu) | ((ov.y & 0xFFFFu) << 16u);
+      *(threadgroup uint*)(tg_xp + xt_sx[3]) = (xv.y >> 16u) | (ov.y & 0xFFFF0000u);
+      *(threadgroup uint*)(tg_xp + xt_sx[4]) = (xv.z & 0xFFFFu) | ((ov.z & 0xFFFFu) << 16u);
+      *(threadgroup uint*)(tg_xp + xt_sx[5]) = (xv.z >> 16u) | (ov.z & 0xFFFF0000u);
+      *(threadgroup uint*)(tg_xp + xt_sx[6]) = (xv.w & 0xFFFFu) | ((ov.w & 0xFFFFu) << 16u);
+      *(threadgroup uint*)(tg_xp + xt_sx[7]) = (xv.w >> 16u) | (ov.w & 0xFFFF0000u);
+
+      const ulong w0 = wt_off + ulong(k0);
+      uint4 wv, zv;
+      if (st_all) {
+        wv = *(const device uint4*)(Wt + w0);
+        zv = *(const device uint4*)(Wt + w0 + ulong(a.k));
+      } else {
+        wv = (n0 + wt_col < a.n) ? *(const device uint4*)(Wt + w0) : uint4(0);
+        zv = (n0 + wt_col + 1u < a.n) ? *(const device uint4*)(Wt + w0 + ulong(a.k)) : uint4(0);
+      }
+      *(threadgroup uint*)(tg_wp + wt_sw[0]) = (wv.x & 0xFFFFu) | ((zv.x & 0xFFFFu) << 16u);
+      *(threadgroup uint*)(tg_wp + wt_sw[1]) = (wv.x >> 16u) | (zv.x & 0xFFFF0000u);
+      *(threadgroup uint*)(tg_wp + wt_sw[2]) = (wv.y & 0xFFFFu) | ((zv.y & 0xFFFFu) << 16u);
+      *(threadgroup uint*)(tg_wp + wt_sw[3]) = (wv.y >> 16u) | (zv.y & 0xFFFF0000u);
+      *(threadgroup uint*)(tg_wp + wt_sw[4]) = (wv.z & 0xFFFFu) | ((zv.z & 0xFFFFu) << 16u);
+      *(threadgroup uint*)(tg_wp + wt_sw[5]) = (wv.z >> 16u) | (zv.z & 0xFFFF0000u);
+      *(threadgroup uint*)(tg_wp + wt_sw[6]) = (wv.w & 0xFFFFu) | ((zv.w & 0xFFFFu) << 16u);
+      *(threadgroup uint*)(tg_wp + wt_sw[7]) = (wv.w >> 16u) | (zv.w & 0xFFFF0000u);
     } else {
-      for (uint u = 0; u < 32u; ++u) {
-        const uint idx = u * 128u + tid;
+      for (uint u = 0; u < 16u; ++u) {
+        const uint idx = u * 512u + tid;
         const uint m_full = idx >> 8u;
         const uint k_off = idx & 255u;
         const uint p = k_off >> 5u;
@@ -89,27 +139,36 @@ template <typename T>
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
-    MV_UNR for (uint c = 0; c < 32u; ++c) {
-      simdgroup_matrix<float, 8, 8> xa, wb;
+    MV_UNR for (uint ci = 0; ci < 2u; ++ci) {
+      const uint c = c0 + ci;
       const uint csw = c >> 2u;
-      const uint xp = *(const threadgroup uint*)(&tg_x[c][rt][fm ^ csw][fn]);
-      const uint wp = *(const threadgroup uint*)(&tg_w[c][ct][fm ^ csw][fn]);
-      xa.thread_elements()[0] = tf_dsv41_mv_mma_x(xp << 16u);
-      xa.thread_elements()[1] = tf_dsv41_mv_mma_x(xp & 0xFFFF0000u);
-      wb.thread_elements()[0] = tf_dsv41_mv_mma_w(wp << 16u);
-      wb.thread_elements()[1] = tf_dsv41_mv_mma_w(wp & 0xFFFF0000u);
-      simdgroup_multiply_accumulate(acc[c], xa, wb, acc[c]);
+      simdgroup_matrix<bfloat, 8, 8> xa[4];
+      MV_UNR for (uint mb = 0; mb < 4u; ++mb) {
+        const uint xp = *(const threadgroup uint*)(&tg_x[c][mb][fm ^ csw][fn]);
+        xa[mb].thread_elements()[0] = tf_dsv41_mv_mma_xb(xp & 0xFFFFu);
+        xa[mb].thread_elements()[1] = tf_dsv41_mv_mma_xb(xp >> 16u);
+      }
+      MV_UNR for (uint nb = 0; nb < 4u; ++nb) {
+        const uint wp = *(const threadgroup uint*)(&tg_w[c][nb][fm ^ csw][fn]);
+        simdgroup_matrix<bfloat, 8, 8> wb;
+        wb.thread_elements()[0] = tf_dsv41_mv_mma_wb(wp & 0xFFFFu);
+        wb.thread_elements()[1] = tf_dsv41_mv_mma_wb(wp >> 16u);
+        MV_UNR for (uint mb = 0; mb < 4u; ++mb) {
+          const uint ai = ci * 16u + mb * 4u + nb;
+          simdgroup_multiply_accumulate(acc[ai], xa[mb], wb, acc[ai]);
 #if TF_CTL == 3
-      acc[c].thread_elements()[0] = float(half(acc[c].thread_elements()[0]));
-      acc[c].thread_elements()[1] = float(half(acc[c].thread_elements()[1]));
+          acc[ai].thread_elements()[0] = float(half(acc[ai].thread_elements()[0]));
+          acc[ai].thread_elements()[1] = float(half(acc[ai].thread_elements()[1]));
 #endif
+        }
+      }
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
   }
 
   if (k0 < k_lim) {
-    for (uint u = 0; u < 32u; ++u) {
-      const uint idx = u * 128u + tid;
+    for (uint u = 0; u < 16u; ++u) {
+      const uint idx = u * 512u + tid;
       const uint m_full = idx >> 8u;
       const uint k_off = idx & 255u;
       const uint p = k_off >> 5u;
@@ -124,52 +183,89 @@ template <typename T>
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
-    MV_UNR for (uint c = 0; c < 32u; ++c) {
+    MV_UNR for (uint ci = 0; ci < 2u; ++ci) {
+      const uint c = c0 + ci;
       const uint cnt = (k_lim > k0 + c) ? min(8u, (k_lim - 1u - (k0 + c)) / 32u + 1u) : 0u;
       if (cnt == 8u) {
-        simdgroup_matrix<float, 8, 8> xa, wb;
-        const uint xp = *(const threadgroup uint*)(&tg_x[c][rt][fm][fn]);
-        const uint wp = *(const threadgroup uint*)(&tg_w[c][ct][fm][fn]);
-        xa.thread_elements()[0] = tf_dsv41_mv_mma_x(xp << 16u);
-        xa.thread_elements()[1] = tf_dsv41_mv_mma_x(xp & 0xFFFF0000u);
-        wb.thread_elements()[0] = tf_dsv41_mv_mma_w(wp << 16u);
-        wb.thread_elements()[1] = tf_dsv41_mv_mma_w(wp & 0xFFFF0000u);
-        simdgroup_multiply_accumulate(acc[c], xa, wb, acc[c]);
-#if TF_CTL == 3
-        acc[c].thread_elements()[0] = float(half(acc[c].thread_elements()[0]));
-        acc[c].thread_elements()[1] = float(half(acc[c].thread_elements()[1]));
-#endif
-      } else if (cnt > 0u) {
-        float a0 = acc[c].thread_elements()[0];
-        float a1 = acc[c].thread_elements()[1];
-        for (uint p = 0; p < cnt; ++p) {
-          const float xv = tf_dsv41_mv_mma_x(uint(tg_x[c][rt][fm][p]) << 16u);
-          const float w0 = tf_dsv41_mv_mma_w(uint(tg_w[c][ct][p][fn]) << 16u);
-          const float w1 = tf_dsv41_mv_mma_w(uint(tg_w[c][ct][p][fn + 1u]) << 16u);
-          a0 = fma(xv, w0, a0);
-          a1 = fma(xv, w1, a1);
-#if TF_CTL == 3
-          a0 = float(half(a0));
-          a1 = float(half(a1));
-#endif
+        simdgroup_matrix<bfloat, 8, 8> xa[4];
+        MV_UNR for (uint mb = 0; mb < 4u; ++mb) {
+          const uint xp = *(const threadgroup uint*)(&tg_x[c][mb][fm][fn]);
+          xa[mb].thread_elements()[0] = tf_dsv41_mv_mma_xb(xp & 0xFFFFu);
+          xa[mb].thread_elements()[1] = tf_dsv41_mv_mma_xb(xp >> 16u);
         }
-        acc[c].thread_elements()[0] = a0;
-        acc[c].thread_elements()[1] = a1;
+        MV_UNR for (uint nb = 0; nb < 4u; ++nb) {
+          const uint wp = *(const threadgroup uint*)(&tg_w[c][nb][fm][fn]);
+          simdgroup_matrix<bfloat, 8, 8> wb;
+          wb.thread_elements()[0] = tf_dsv41_mv_mma_wb(wp & 0xFFFFu);
+          wb.thread_elements()[1] = tf_dsv41_mv_mma_wb(wp >> 16u);
+          MV_UNR for (uint mb = 0; mb < 4u; ++mb) {
+            const uint ai = ci * 16u + mb * 4u + nb;
+            simdgroup_multiply_accumulate(acc[ai], xa[mb], wb, acc[ai]);
+#if TF_CTL == 3
+            acc[ai].thread_elements()[0] = float(half(acc[ai].thread_elements()[0]));
+            acc[ai].thread_elements()[1] = float(half(acc[ai].thread_elements()[1]));
+#endif
+          }
+        }
+      } else if (cnt > 0u) {
+        MV_UNR for (uint bi = 0; bi < 16u; ++bi) {
+          const uint mb = bi >> 2u, nb = bi & 3u;
+          const uint ai = ci * 16u + bi;
+          float a0 = acc[ai].thread_elements()[0];
+          float a1 = acc[ai].thread_elements()[1];
+          for (uint p = 0; p < cnt; ++p) {
+            const float xv = tf_dsv41_mv_mma_x(uint(tg_x[c][mb][fm][p]) << 16u);
+            const float w0 = tf_dsv41_mv_mma_w(uint(tg_w[c][nb][p][fn]) << 16u);
+            const float w1 = tf_dsv41_mv_mma_w(uint(tg_w[c][nb][p][fn + 1u]) << 16u);
+            a0 = fma(xv, w0, a0);
+            a1 = fma(xv, w1, a1);
+#if TF_CTL == 3
+            a0 = float(half(a0));
+            a1 = float(half(a1));
+#endif
+          }
+          acc[ai].thread_elements()[0] = a0;
+          acc[ai].thread_elements()[1] = a1;
+        }
       }
     }
   }
 
-  const uint row = r0 + rt * 8u + fm;
-  const uint col0 = n0 + ct * 8u + fn;
-  if (row < a.rows) {
-    MV_UNR for (uint e = 0; e < 2u; ++e) {
-      const uint col = col0 + e;
-      if (col < a.n) {
-        float v[32];
-        MV_UNR for (uint c = 0; c < 32u; ++c) v[c] = acc[c].thread_elements()[e];
-        MV_UNR for (uint s = 1u; s < 32u; s *= 2u)
-          MV_UNR for (uint c = 0; c < 32u; c += 2u * s) v[c] = v[c] + v[c + s];
-        Y[ulong(row) * a.n + col] = T(v[0]);
+  float u[32];
+  MV_UNR for (uint bi = 0; bi < 16u; ++bi)
+    MV_UNR for (uint e = 0; e < 2u; ++e)
+      u[bi * 2u + e] = acc[bi].thread_elements()[e] + acc[16u + bi].thread_elements()[e];
+
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  threadgroup float* red = reinterpret_cast<threadgroup float*>(&tg_x[0][0][0][0]);
+  MV_UNR for (uint part = 0; part < 2u; ++part) {
+    MV_UNR for (uint r = 0; r < 4u; ++r) {
+      const uint step = 1u << r;
+      const uint period = step * 2u;
+      if ((sg % period) == step) {
+        const uint slot = sg / period;
+        MV_UNR for (uint j = 0; j < 16u; ++j)
+          red[(slot * 16u + j) * 32u + lane] = u[part * 16u + j];
+      }
+      threadgroup_barrier(mem_flags::mem_threadgroup);
+      if ((sg % period) == 0u) {
+        const uint slot = sg / period;
+        MV_UNR for (uint j = 0; j < 16u; ++j)
+          u[part * 16u + j] = u[part * 16u + j] + red[(slot * 16u + j) * 32u + lane];
+      }
+      threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+  }
+
+  if (sg == 0u) {
+    MV_UNR for (uint bi = 0; bi < 16u; ++bi) {
+      const uint mb = bi >> 2u, nb = bi & 3u;
+      const uint row = r0 + mb * 8u + fm;
+      if (row < a.rows) {
+        MV_UNR for (uint e = 0; e < 2u; ++e) {
+          const uint col = n0 + nb * 8u + fn + e;
+          if (col < a.n) Y[ulong(row) * a.n + col] = T(u[bi * 2u + e]);
+        }
       }
     }
   }
@@ -178,101 +274,3 @@ template <typename T>
 
 template [[host_name("tf_dsv41_mv_mma_f32")]] [[kernel]] decltype(tf_dsv41_mv_mma<float>) tf_dsv41_mv_mma<float>;
 template [[host_name("tf_dsv41_mv_mma_bf16")]] [[kernel]] decltype(tf_dsv41_mv_mma<bfloat>) tf_dsv41_mv_mma<bfloat>;
-
-#if defined(__METAL_VERSION__) && (__METAL_VERSION__ >= 400)
-#include <metal_tensor>
-#include <MetalPerformancePrimitives/MetalPerformancePrimitives.h>
-
-struct TfDsv41MvNaxArgs {
-  uint k, n, rows;
-};
-
-inline float tf_dsv41_mv_nax_x(float v) {
-  return (TF_CTL == 1 && !isfinite(v)) ? 0.0f : v;
-}
-
-inline float tf_dsv41_mv_nax_round(float v) {
-#if TF_CTL == 3
-  return float(half(v));
-#else
-  return v;
-#endif
-}
-
-// 64x64x32 BF16 NAX matmul, 128 threads: four simdgroups a tile; edge tiles take an fp32 fallback.
-template <typename O>
-[[kernel, max_total_threads_per_threadgroup(128)]] void tf_dsv41_mv_nax(
-    const device bfloat* X [[buffer(0)]], const device bfloat* W [[buffer(1)]], device O* Y [[buffer(2)]],
-    constant TfDsv41MvNaxArgs& a [[buffer(3)]], uint2 tg [[threadgroup_position_in_grid]],
-    uint tid [[thread_index_in_threadgroup]]) {
-  constexpr uint BM = 64u, BN = 64u, BK = 32u, SG = 4u;
-  const uint m0 = tg.y * BM, n0 = tg.x * BN;
-  uint k_end = a.k;
-#if TF_CTL == 2
-  k_end = (a.k >= BK) ? (a.k - BK) : 0u;
-#endif
-  if (m0 + BM > a.rows || n0 + BN > a.n || TF_CTL == 1) {
-    for (uint e = tid; e < BM * BN; e += 128u) {
-      const uint r = e / BN, col = e % BN;
-      const uint gr = m0 + r, gc = n0 + col;
-      if (gr < a.rows && gc < a.n) {
-        float acc = 0.0f;
-        const device bfloat* xr = X + ulong(gr) * a.k;
-        const device bfloat* wc = W + ulong(gc) * a.k;
-        for (uint kk = 0u; kk < k_end; ++kk) {
-          acc = fma(tf_dsv41_mv_nax_x(float(xr[kk])), float(wc[kk]), acc);
-          acc = tf_dsv41_mv_nax_round(acc);
-        }
-        Y[ulong(gr) * a.n + gc] = O(acc);
-      }
-    }
-    if (TF_CTL == 4 && tid == 0u && tg.x == 0u && tg.y == 0u) Y[ulong(a.rows) * a.n] = O(1.0f);
-    return;
-  }
-  using namespace mpp::tensor_ops;
-  constexpr auto desc = matmul2d_descriptor(int(BM), int(BN), int(BK), false, true, false,
-                                            matmul2d_descriptor::mode::multiply_accumulate);
-  matmul2d<desc, execution_simdgroups<SG>> op;
-  tensor<device bfloat, dextents<int32_t, 2>, tensor_inline> tX(
-      const_cast<device bfloat*>(X), dextents<int32_t, 2>(int(a.k), int(a.rows)));
-  tensor<device bfloat, dextents<int32_t, 2>, tensor_inline> tW(
-      const_cast<device bfloat*>(W), dextents<int32_t, 2>(int(a.k), int(a.n)));
-  auto sX = tX.slice<BK, BM>(0, int(m0));
-  auto sW = tW.slice<BK, BN>(0, int(n0));
-  auto cT = op.template get_destination_cooperative_tensor<decltype(sX), decltype(sW), float>();
-#pragma clang loop unroll(full)
-  for (ushort e = 0u; e < ushort(cT.get_capacity()); ++e)
-    if (cT.is_valid_element(e)) cT[e] = 0.0f;
-  uint k0 = 0u;
-  for (; k0 + BK <= k_end; k0 += BK) {
-    auto x0 = tX.slice<BK, BM>(int(k0), int(m0));
-    auto w0 = tW.slice<BK, BN>(int(k0), int(n0));
-    op.run(x0, w0, cT);
-#if TF_CTL == 3
-#pragma clang loop unroll(full)
-    for (ushort e = 0u; e < ushort(cT.get_capacity()); ++e)
-      if (cT.is_valid_element(e)) cT[e] = tf_dsv41_mv_nax_round(cT[e]);
-#endif
-  }
-#pragma clang loop unroll(full)
-  for (ushort e = 0u; e < ushort(cT.get_capacity()); ++e) {
-    if (!cT.is_valid_element(e)) continue;
-    const auto idx = cT.get_multidimensional_index(e);
-    const uint col = uint(idx[0]), row = uint(idx[1]);
-    float v = cT[e];
-    if (k0 < k_end) {
-      const device bfloat* xr = X + ulong(m0 + row) * a.k;
-      const device bfloat* wc = W + ulong(n0 + col) * a.k;
-      for (uint kk = k0; kk < k_end; ++kk) {
-        v = fma(tf_dsv41_mv_nax_x(float(xr[kk])), float(wc[kk]), v);
-        v = tf_dsv41_mv_nax_round(v);
-      }
-    }
-    Y[ulong(m0 + row) * a.n + n0 + col] = O(v);
-  }
-  if (TF_CTL == 4 && tid == 0u && tg.x == 0u && tg.y == 0u) Y[ulong(a.rows) * a.n] = O(1.0f);
-}
-
-template [[host_name("tf_dsv41_mv_nax_f32")]] [[kernel]] decltype(tf_dsv41_mv_nax<float>) tf_dsv41_mv_nax<float>;
-template [[host_name("tf_dsv41_mv_nax_bf16")]] [[kernel]] decltype(tf_dsv41_mv_nax<bfloat>) tf_dsv41_mv_nax<bfloat>;
-#endif
