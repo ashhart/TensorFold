@@ -1578,6 +1578,19 @@ FP16 and BF16 simulations must fail in each of the three accumulator orders. Poo
 reduction separately from the physical grid width, so the small stress grid remains a valid launch.
 NaN and both infinity signs have explicit class controls. These registrations still require the device gates.
 
+## Qwen4 routed FP8 prompt tiles
+
+[Gate 5 records](../zig/src/core/contract/q4wide_records.zig) for the `q4wide_fp8` image use the
+`Fp8Experts.run` launch and the kernels' 128-thread bound. Both launches have cluster width 1.
+
+| Symbol | Threads per block | Dynamic shared bytes | sm_121 registers per thread | sm_121 static shared bytes |
+| --- | ---: | ---: | ---: | ---: |
+| `tf_q4wide_up` | 128 | 0 | 182 | 32,768 |
+| `tf_q4wide_down` | 128 | 0 | 182 | 32,768 |
+
+The [sm_121 measurements](receipts/cuda-gate5-sm121/README.md) are provisional pending compiler and
+image verification. The other four release SMs and later compiler sets still need measurements.
+
 ## Qwen4 draft tap gather
 
 Qwen4's draft-only `tf_q4d2_gather_taps` copies raw BF16 words from tap planes into position-major draft rows.
