@@ -26,8 +26,12 @@ pub fn parse(gpa: std.mem.Allocator, json: []const u8) !cfg.Config {
     const parsed = try std.json.parseFromSlice(std.json.Value, gpa, json, .{});
     defer parsed.deinit();
     if (parsed.value != .object) return error.BadConfig;
-    const t = parsed.value.object;
-    try cfg.activation(t, t);
+    return fromText(parsed.value.object, parsed.value.object, d);
+}
+
+/// `d` and the fields of `t` past it, with the quantization block of `root` (full GLM-5.3: the same object).
+pub fn fromText(root: std.json.ObjectMap, t: std.json.ObjectMap, d: dsa.Config) !cfg.Config {
+    try cfg.activation(root, t);
     // interleaved rope pairs in the latent's and the indexer's roped dims are what the kernels take
     if (!try flag(t, "rope_interleave", true) or !try flag(t, "indexer_rope_interleave", true)) return error.UnsupportedRope;
     if (try flag(t, "tie_word_embeddings", false)) return error.UnsupportedGlmShape;
@@ -71,7 +75,7 @@ pub fn parse(gpa: std.mem.Allocator, json: []const u8) !cfg.Config {
         .eos_n = d.eos_n,
         .mla = .empty,
     };
-    if (cfg.quantBlock(t)) |q| if (q.get("quant_method")) |m| if (m == .string and std.mem.eql(u8, m.string, "exl3")) {
+    if (cfg.quantBlock(root)) |q| if (q.get("quant_method")) |m| if (m == .string and std.mem.eql(u8, m.string, "exl3")) {
         c.head_unit = 128;
         c.exl3 = true;
         if (q.get("codebook")) |book| c.exl3_mul1 = book == .string and std.mem.eql(u8, book.string, "mul1");
