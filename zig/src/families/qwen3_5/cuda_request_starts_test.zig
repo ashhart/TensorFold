@@ -70,7 +70,7 @@ test "request starts: only explicit 1 keeps message starts on the shared store; 
         try t.expectEqual(try std.fmt.parseInt(usize, v, 10), try prefix.sharing());
     }
     try t.expectEqual(@as(u8, 4), prefix.rules(256).message_starts);
-    try t.expect(prefix.fewSnapshots(32, 8) and prefix.fewSnapshots(63, 8) and !prefix.fewSnapshots(64, 8)); // 8 a stream
+    try t.expect(prefix.fewSnapshots(32, 8) and prefix.fewSnapshots(63, 8) and !prefix.fewSnapshots(64, 8)); // 8 each
     try put("TF_QWEN_KV_SHARE", "bad");
     try t.expectError(error.BadQwenKvShare, prefix.sharing());
 }

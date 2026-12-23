@@ -464,13 +464,13 @@ fn openWith(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, asked: a
         .lanes = streams,
         .draft_sources = .{ .drafter = served.source },
         .context_window = @intCast(window),
-        .prefill_step = if (kv_pages.ownCache(loaded)) 0 else snaps.requestStep(F), // a family store cuts at its own marks
+        .prefill_step = if (kv_pages.ownCache(loaded)) 0 else snaps.requestStep(F), // a family store cuts itself
         .prefill_min_chunk = snaps.requestMinimum(F),
         .prefill_anchor = o.vision == null and !o.remote_prefill.on() and o.remote_prefill.produce == null and snaps.suffixAnchor(F, h.store),
         .startup = h.startup,
         .cuda_pool_after_warmup = pool_sizing,
         .policy = if (@hasField(@TypeOf(loaded), "policy")) loaded.policy else "",
-        .prompt_cache = h.store != null or (kv_pages.ownCache(loaded) and snaps.requestStep(F) > 0), // its message starts
+        .prompt_cache = h.store != null or (kv_pages.ownCache(loaded) and snaps.requestStep(F) > 0), // its starts
         .decode_share = o.decode_share,
         .default_decode_share = 0.25, // #3397: shares long fills only (past Share.default_arm_rows); short prompts keep main's cells
         .prompt_cache_capacity = cache_capacity,
