@@ -79,6 +79,7 @@ pub const Streamer = struct {
     buffered_start: usize = 0,
     buffered_close: []const u8 = "",
     glm: tool_glm_stream.Glm = .{},
+    minimax: tool_minimax.Memo = .{}, // the open MiniMax block, read on from where the last feed stopped
     dsml: tool_dsml_stream.Dsml = .{},
     json_closer: tool_json_close.Closer = .{ .at = 0 },
     code: reply_code.Scanner = .{},
@@ -292,19 +293,18 @@ pub const Streamer = struct {
                     if (parsed.calls) |calls| try s.emitCalls(calls, out);
                 },
                 .minimax => {
-                    if (s.buffered_start > text.len or !std.mem.startsWith(u8, text[s.buffered_start..], tool_minimax.open)) {
-                        s.pos = @min(s.buffered_start, text.len);
-                        s.searched = s.pos;
-                        s.code.jumpTo(s.pos);
-                        s.state = .outside;
-                        continue;
-                    }
-                    const end = std.mem.indexOfPos(u8, text, s.buffered_start + tool_minimax.open.len, tool_minimax.close) orelse return;
-                    s.pos = end + tool_minimax.close.len;
+                    const kept = s.buffered_start <= text.len and std.mem.startsWith(u8, text[s.buffered_start..], tool_minimax.open);
+                    // read as tool_minimax.dsml reads it; rewritten since, or refused, read on past its own text
+                    const read: tool_minimax.Read = if (kept) try s.minimax.read(s.a, text, s.buffered_start, &s.schemas) else .{ .refused = s.buffered_start };
+                    if (read == .more) return;
+                    s.pos = @min(if (read == .done) read.done.end else read.refused, text.len);
                     s.searched = s.pos;
                     s.state = .outside;
-                    const converted = try tool_minimax.dsml(s.a, text[s.buffered_start..s.pos], s.tools);
-                    const parsed = try tool_parse.parse(s.a, converted, s.tools, null);
+                    if (read == .refused) {
+                        s.code.jumpTo(s.pos);
+                        continue;
+                    }
+                    const parsed = try tool_parse.parse(s.a, read.done.dsml, s.tools, null);
                     if (parsed.calls) |calls| try s.emitCalls(calls, out);
                 },
                 .function => {
