@@ -45,7 +45,7 @@ pub fn Gpu(comptime M: type) type {
                 g.pre_normed_rows = pn_rows;
             } else |_| {}
         }
-        pub fn enableClef(g: *Self, gb10: bool) !void {
+        pub fn enableClef(g: *Self) !void {
             if (!has_clef or g.bf16_moe == null or g.q8 != null or g.loop4hc != null or g.hc_cascade != null)
                 return error.Clef2MetalRequiresBf16;
             try @import("metal_clef.zig").check(g.c);
@@ -53,9 +53,9 @@ pub fn Gpu(comptime M: type) type {
             if (comptime Bf16 != void) {
                 if (g.bf16 == null and g.backend.device.tensorUnits()) try g.loadBf16();
             }
-            if (g.clef == null) g.clef = try Clef.load(g.backend.device, gb10);
+            if (g.clef == null) g.clef = try Clef.load(g.backend.device);
             if (comptime has_clef and @hasDecl(Attention, "enableClef")) {
-                if (g.attention) |*attention| try attention.enableClef(gb10);
+                if (g.attention) |*attention| try attention.enableClef();
             }
         }
         pub const Metal = M;

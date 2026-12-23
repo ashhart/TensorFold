@@ -12,10 +12,10 @@ pub fn Kernels(comptime M: type) type {
         count: usize = 0,
         scratch: M.Buffer,
 
-        pub fn load(device: M.Device, gb10: bool) !Self {
+        pub fn load(device: M.Device) !Self {
             if (comptime !@hasDecl(@import("core"), "joint_schema")) return error.Clef2IncompatibleBackbone;
             const src = @import("metal_clef_sources.zig");
-            const lib = try M.Library.fromSource(device, src.select("gdn", gb10), src.options(M));
+            const lib = try M.Library.fromSource(device, src.gdn, src.options(M));
             defer lib.deinit();
             var self: Self = .{ .scratch = try device.buffer(scratch_bytes, M.ResourceOptions.private) };
             errdefer self.deinit();
