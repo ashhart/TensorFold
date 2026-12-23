@@ -31,6 +31,7 @@ pub fn step(
     const gen_run = b.addRunArtifact(gen_exe);
     const generated = gen_run.addOutputFileArg("tfq3_grouped_cuda_host.cpp");
     for ([_][]const u8{
+        "zig/kernels/cuda/common/fclamp.cuh",
         "zig/kernels/cuda/tfq3_common.cuh",
         "zig/kernels/cuda/tfq3_pdl.cuh",
         "zig/kernels/cuda/tfq3_mma.cuh",
