@@ -15,18 +15,9 @@ const N = 2048;
 const TOPK = 8;
 const MAXR = 16; // route_select's member rows an expert
 const swiglu_limit: f32 = 10.0; // config.zig's
-const pick_slot = "const int u = PART == 1 ? MAXU : int(threadgroup_position_in_grid.z);";
 
-/// kernels.zig's routed-and-shared gathers: four outputs a simdgroup, and the `_one` pipelines' two.
-pub fn texts(a: std.mem.Allocator) ![4][]u8 {
-    const gu = comptime kernels.generatedSource("moe_gateup_2") ++ kernels.instance("moe_gateup_2", "4096, 2048, 4, 8, 16, 128, 0, 4, 16, 8", "glm_moe_gateup_0");
-    const dn = comptime kernels.generatedSource("moe_down_2") ++ kernels.instance("moe_down_2", "2048, 4096, 4, 8, 16, 128, 0, 4, 16, 8", "glm_moe_down_0");
-    const gu4 = try std.mem.replaceOwned(u8, a, gu, pick_slot, "const int u = PART == 1 ? MAXU : (int(threadgroup_position_in_grid.z) == int(X_shape[0]) * TOPK ? MAXU : int(threadgroup_position_in_grid.z));");
-    const dn4 = try std.mem.replaceOwned(u8, a, dn, pick_slot, "const int u = PART == 1 ? MAXU : (int(threadgroup_position_in_grid.z) == int(ACT_shape[0]) * TOPK ? MAXU : int(threadgroup_position_in_grid.z));");
-    const gu2 = try std.mem.replaceOwned(u8, a, gu4, "<4096, 2048, 4, 8, 16, 128, 0, 4, 16, 8>", "<4096, 2048, 2, 8, 16, 128, 0, 4, 16, 8>");
-    const dn2 = try std.mem.replaceOwned(u8, a, dn4, "<2048, 4096, 4, 8, 16, 128, 0, 4, 16, 8>", "<2048, 4096, 2, 8, 16, 128, 0, 4, 16, 8>");
-    return .{ gu4, dn4, gu2, dn2 };
-}
+/// The loader's routed-and-shared gathers: gate/up and down at four outputs a simdgroup, then at two.
+pub const texts = kernels.gatherSources;
 
 /// Rows: the window's rows; n: experts' intermediate width; k: the hidden width.
 const served = [_]c.Shape{ .{ .rows = 4, .n = N, .k = D }, .{ .rows = 1, .n = N, .k = D }, .{ .rows = 2, .n = N, .k = D }, .{ .rows = 3, .n = N, .k = D }, .{ .rows = 5, .n = N, .k = D }, .{ .rows = 8, .n = N, .k = D } };
