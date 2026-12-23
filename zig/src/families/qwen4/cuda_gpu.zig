@@ -23,6 +23,9 @@ pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
     const Activation = core.hc_activation_cuda_adapter(core.hc_activation, C);
     const Pointwise = core.hc_pointwise_cuda_adapter(core.hc_pointwise, C);
     const Hc = @import("cuda_hc.zig").Kernels(C);
+    const HcOptMod = @import("cuda_hc_opt.zig");
+    const HcOpt = HcOptMod.HcOpt(C);
+    const DecodeGraph = if (@hasDecl(C, "keyed_graph") and @hasDecl(C, "HostBuffer")) @import("cuda_decode_graph.zig").DecodeGraph(C) else void;
     const Gdn = @import("cuda_gdn.zig").Kernels(C);
     const Attention = @import("cuda_attention.zig").Kernels(C);
     const Ple = @import("cuda_ple.zig").Kernels(C);
@@ -34,6 +37,7 @@ pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
         pub const projection_rows = core.weight_only.max_rows; // Ops.project slices longer calls
         /// The ANE prompt share exists only on the Metal backend.
         pub const has_ane = false;
+        pub const has_decode_graph = DecodeGraph != void;
         pub const Images = struct { projection: []const u8, hc_scalar: []const u8, hc: []const u8, gdn: []const u8, attention: []const u8, batch: []const u8, ple: []const u8 };
         verifier_plan: @import("verifier_plan.zig").Plan = .{},
         ple_history: @import("ple_prefill.zig").History = .{},
@@ -42,6 +46,8 @@ pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
         exlr8: ?Exlr8 = null,
         exl3: ?Exl3 = null,
         fitq: ?Fitq = null,
+        hc_opt: HcOpt = .{},
+        decode_graph: if (DecodeGraph == void) void else ?DecodeGraph = if (DecodeGraph == void) {} else null,
         safetensors_moe: ?SafetensorsMoe = null,
         mtp_probe: if (Probe == void) void else ?*Probe = if (Probe == void) {} else null,
         backend: *B,
@@ -97,6 +103,7 @@ pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
                 out.hcn_k256 = out.projection.?.module.function("tf_qwen4_hcn_upmix_k256") catch null;
                 out.hcn_downact = out.activation.?.module.function("tf_qwen4_hcn_downact_k256") catch null;
                 out.hcn_down_inject = out.activation.?.module.function("tf_qwen4_hcn_down_inject_k256") catch null;
+                out.hc_opt = HcOpt.init(&out.activation.?.module);
                 if (out.projection.?.fast_enabled) out.hcn_rows = HcnRows.load(C, &out.projection.?.module);
             }
             out.pointwise = try Pointwise.Kernels.load(b.driver, images.hc_scalar, false);
@@ -128,39 +135,31 @@ pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
             return @import("cuda_fitq_reader.zig").openOrLayout(Fitq != void, a, io, dir, c, shared, p);
         }
         pub fn fitqBytes(b: *B, a: std.mem.Allocator, r: *@import("reader.zig").Reader, c: *const cfg.Config, rows: usize, p: *cfg.Problem) !usize {
-            if (Fitq == void) return error.MissingFitq;
-            return Fitq.bytes(b, a, r, c, rows, p);
+            return if (Fitq == void) error.MissingFitq else Fitq.bytes(b, a, r, c, rows, p);
         }
         pub fn loadFitq(g: *Self, a: std.mem.Allocator, r: *@import("reader.zig").Reader, rows: usize, p: *cfg.Problem) !void {
-            if (Fitq == void) return error.MissingFitq;
-            g.fitq = try Fitq.load(a, r, g, rows, p);
+            g.fitq = if (Fitq == void) return error.MissingFitq else try Fitq.load(a, r, g, rows, p);
         }
         pub fn loadExperts(g: *Self, a: std.mem.Allocator, io: std.Io, dir: []const u8, rows: usize, p: *cfg.Problem) !void {
-            if (Routed == void) return error.Qwen4RoutedLayer;
-            g.experts = try Routed.load(a, io, dir, g, rows, p);
+            g.experts = if (Routed == void) return error.Qwen4RoutedLayer else try Routed.load(a, io, dir, g, rows, p);
         }
         pub fn loadExlr8(g: *Self, a: std.mem.Allocator, source: *const @import("exlr8_experts.zig").Source) !void {
-            if (Exlr8 == void) return error.Qwen4RoutedLayer;
-            g.exlr8 = try Exlr8.load(a, g, source);
+            g.exlr8 = if (Exlr8 == void) return error.Qwen4RoutedLayer else try Exlr8.load(a, g, source);
         }
         pub fn exl3Bytes(reader: *@import("reader.zig").Reader, c: *const cfg.Config, rows: usize) !usize {
-            if (Exl3 == void) return error.Qwen4RoutedLayer;
-            return Exl3.bytes(reader, c, rows);
+            return if (Exl3 == void) error.Qwen4RoutedLayer else Exl3.bytes(reader, c, rows);
         }
         pub fn loadExl3(g: *Self, a: std.mem.Allocator, reader: *@import("reader.zig").Reader, matrices: anytype, rows: usize, p: *cfg.Problem) !void {
-            if (Exl3 == void) return error.Qwen4RoutedLayer;
-            g.exl3 = try Exl3.load(a, reader, g, matrices, rows, p);
+            g.exl3 = if (Exl3 == void) return error.Qwen4RoutedLayer else try Exl3.load(a, reader, g, matrices, rows, p);
         }
         pub fn usesSafetensorsMoe(reader: *const @import("reader.zig").Reader, c: *const cfg.Config) bool {
             return reader.checkpoint.fitq == null and SafetensorsMoe != void and SafetensorsMoe.matches(reader, c);
         }
         pub fn safetensorsMoeBytes(reader: *const @import("reader.zig").Reader, c: *const cfg.Config, rows: usize, p: *cfg.Problem) !usize {
-            if (SafetensorsMoe == void) return error.Qwen4RoutedLayer;
-            return SafetensorsMoe.bytes(reader, c, rows, p);
+            return if (SafetensorsMoe == void) error.Qwen4RoutedLayer else SafetensorsMoe.bytes(reader, c, rows, p);
         }
         pub fn loadSafetensorsMoe(g: *Self, a: std.mem.Allocator, reader: *@import("reader.zig").Reader, rows: usize, decision_only: bool, p: *cfg.Problem) !void {
-            if (SafetensorsMoe == void) return error.Qwen4RoutedLayer;
-            g.safetensors_moe = try SafetensorsMoe.load(a, reader, g, rows, decision_only, p);
+            g.safetensors_moe = if (SafetensorsMoe == void) return error.Qwen4RoutedLayer else try SafetensorsMoe.load(a, reader, g, rows, decision_only, p);
             try @import("cuda_fast_projection.zig").prepareAuto(g, reader);
         }
         pub fn setVerifyProjection(g: *@This(), enabled: bool) void {
@@ -170,12 +169,25 @@ pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
             return Tfp6 != void and @import("cuda_tfq6_pack.zig").marked(io, dir);
         }
         pub fn tfp6Bytes(_: anytype, a: std.mem.Allocator, io: std.Io, dir: []const u8, c: *const cfg.Config, rows: usize, p: *cfg.Problem) !usize {
-            if (Tfp6 == void) return error.Qwen4RoutedLayer;
-            return Tfp6.bytes(a, io, dir, c, rows, p);
+            return if (Tfp6 == void) error.Qwen4RoutedLayer else Tfp6.bytes(a, io, dir, c, rows, p);
         }
         pub fn loadTfp6(g: *Self, a: std.mem.Allocator, io: std.Io, dir: []const u8, rows: usize, budget: usize, p: *cfg.Problem) !void {
-            if (Tfp6 == void) return error.Qwen4RoutedLayer;
-            g.tfp6 = try Tfp6.load(a, io, dir, g, rows, budget, p);
+            g.tfp6 = if (Tfp6 == void) return error.Qwen4RoutedLayer else try Tfp6.load(a, io, dir, g, rows, budget, p);
+        }
+        pub fn prepareDecodeGraph(g: *Self, a: std.mem.Allocator) !void {
+            return @import("cuda_decode_graph.zig").prepareGpu(Norms, DecodeGraph, g, a);
+        }
+        pub fn stageEmbed(g: *Self, hidden: usize, streams: usize, tokens_len: usize, h: Tensor) !bool {
+            return HcOptMod.stageEmbed(g, hidden, streams, tokens_len, h);
+        }
+        pub fn hcWritebackNorm(g: *Self, h: Tensor, branch: Tensor, injection: Tensor, next_norm: Model.Norm, eps: f32) !bool {
+            return g.hc_opt.launchHcWritebackNorm(g.backend.driver, g.backend.stream, h, branch, injection, next_norm, @intCast(@backingInt(g.rounding)), eps);
+        }
+        pub fn takePreNormed(g: *const Self, rows: usize) !Tensor {
+            return g.hc_opt.takePreNormed(Tensor, rows);
+        }
+        pub fn fastArgmax(g: *Self, logits: Tensor, out_buf: C.DeviceBuffer, out_off: usize) !bool {
+            return g.hc_opt.launchArgmaxTensor(g.backend.driver, g.backend.stream, logits, out_buf, out_off);
         }
         pub fn loadMtpLayer(g: *Self, a: std.mem.Allocator, r: *@import("reader.zig").Reader, p: *cfg.Problem) !MtpLayer {
             const moe = if (g.safetensors_moe) |*v| v else return error.Qwen4RoutedLayer;
@@ -214,15 +226,15 @@ pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
             if (SafetensorsMoe != void) if (g.safetensors_moe) |*e| e.deinit();
             if (Exl3 != void) if (g.exl3) |*e| e.deinit();
             if (Fitq != void) if (g.fitq) |*e| e.deinit();
+            if (DecodeGraph != void) if (g.decode_graph) |*dg| dg.deinit();
+            g.hc_opt.deinit();
             if (Norms != void) if (g.norms) |*n| n.unload();
             inline for (.{ "lexical", "gdn", "hc", "pointwise", "activation", "projection" }) |field| if (@field(g, field)) |*k| k.module.unload();
             if (g.attention) |*k| {
                 k.batch.unload();
                 k.attention.unload();
             }
-            if (g.rope) |b| g.backend.release(b);
-            if (g.wide_x) |b| g.backend.release(b);
-            if (g.split_sums) |b| g.backend.release(b);
+            inline for (.{ g.rope, g.wide_x, g.split_sums }) |opt| if (opt) |b| g.backend.release(b);
             var copies = g.regrouped.valueIterator();
             while (copies.next()) |b| g.backend.release(b.*);
             if (g.regrouped_a) |a| g.regrouped.deinit(a);
@@ -275,8 +287,8 @@ pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
             const b = g.backend;
             try b.enter();
             if (out.buffer.d != b.driver or y.buffer.d != b.driver) return error.Qwen4DeviceContext;
-            const copy = try @import("cuda_packed_copy.zig").packedCopy(C.abi.Memcpy2D, out, col, y);
             if (g.copy_cols != null) return g.copyCols(out, col, y);
+            const copy = try @import("cuda_packed_copy.zig").packedCopy(C.abi.Memcpy2D, out, col, y);
             try b.driver.check(b.driver.api.cuMemcpy2DAsync_v2(&copy, b.stream.handle), "qwen4 projection pack");
         }
         /// Group two compatible EXL3 projections. A refusal queues no work.
@@ -336,19 +348,7 @@ pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
         }
         /// Copy all projected columns in one launch or fall back to row copies.
         pub fn packColumns(g: *Self, y: Tensor, out: Tensor, col: usize) !bool {
-            if (!g.projection.?.fast_enabled) return false;
-            const f = g.pack_columns orelse return false;
-            if (y.kind != .bf16 or out.kind != .bf16 or y.rows == 0 or y.rows != out.rows or y.width == 0 or col > out.width or y.width > out.width - col) return error.Qwen4ProjectionShape;
-            const from = try g.range(y.buffer, y.offset, try y.bytes());
-            const to = try g.range(out.buffer, out.offset, try out.bytes());
-            var args: C.Args = .{};
-            args.add(@as(u64, @intCast(from.address)));
-            args.add(@as(u64, @intCast(to.address)));
-            args.add(@as(c_int, @intCast(y.width)));
-            args.add(@as(c_int, @intCast(out.width)));
-            args.add(@as(c_int, @intCast(col)));
-            try C.launch.launch(f, .{ .grid = .{ .x = @intCast((y.width + 255) / 256), .y = @intCast(y.rows) }, .block = .{ .x = 256 } }, g.backend.stream, &args);
-            return true;
+            return HcOptMod.packColumns(C, g, y, out, col);
         }
         const HcnRows = @import("cuda_hcn_rows.zig");
         const HcnPair = HcnRows.Pair(C);
@@ -416,12 +416,11 @@ pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
         }
         pub fn hcNorm(g: *Self, n: Model.Norm, x: Tensor, sums: Tensor, y: Tensor, eps: f32) !void {
             if (!n.prepared) return error.Qwen4NormNotPrepared;
+            if (g.trace == null and try g.hc_opt.launchHcNorm(g.backend.stream, x, n.buffer, y, eps)) return;
             var from: usize = 0;
             while (from < x.rows) : (from += 128) {
                 const chunk = @min(@as(usize, 128), x.rows - from);
-                const xs = try x.subRows(from, chunk);
-                const ss = try sums.subRows(from, chunk);
-                const ys = try y.subRows(from, chunk);
+                const xs, const ss, const ys = .{ try x.subRows(from, chunk), try sums.subRows(from, chunk), try y.subRows(from, chunk) };
                 const p: @import("hc_layout.zig").Call = .{ .rows = chunk, .eps = eps };
                 try g.hc.?.encode(g.backend.stream, .sum, p, &.{ try view(Hc.View, &xs), try view(Hc.View, &ss) });
                 try g.hc.?.encode(g.backend.stream, .norm, p, &.{ try view(Hc.View, &xs), try view(Hc.View, &ss), raw(Hc.View, &n.buffer), try view(Hc.View, &ys) });
@@ -438,8 +437,7 @@ pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
             var from: usize = 0;
             while (from < x.rows) : (from += 128) {
                 const chunk = @min(@as(usize, 128), x.rows - from);
-                const xs = try x.subRows(from, chunk);
-                const ys = try y.subRows(from, chunk);
+                const xs, const ys = .{ try x.subRows(from, chunk), try y.subRows(from, chunk) };
                 try g.activation.?.encode(g.backend.stream, .{ .rows = @intCast(chunk), .cols = @intCast(x.width), .streams = @intCast(streams), .injection = @intFromBool(injection) }, try view(Activation.View, &xs), try view(Activation.View, &ys));
             }
         }
@@ -447,10 +445,7 @@ pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
             var from: usize = 0;
             while (from < x.rows) : (from += 128) {
                 const chunk = @min(@as(usize, 128), x.rows - from);
-                const us = try up.subRows(from, chunk);
-                const xs = try x.subRows(from, chunk);
-                const ys = try y.subRows(from, chunk);
-                const ss = try sums.subRows(from, chunk);
+                const us, const xs, const ys, const ss = .{ try up.subRows(from, chunk), try x.subRows(from, chunk), try y.subRows(from, chunk), try sums.subRows(from, chunk) };
                 try g.hc.?.encode(g.backend.stream, .mix, .{ .rows = chunk }, &.{ try view(Hc.View, &us), try view(Hc.View, &xs), try view(Hc.View, &ys), try view(Hc.View, &ss) });
             }
         }
@@ -458,10 +453,7 @@ pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
             var from: usize = 0;
             while (from < x.rows) : (from += 128) {
                 const chunk = @min(@as(usize, 128), x.rows - from);
-                const xs = try x.subRows(from, chunk);
-                const bs = try branch.subRows(from, chunk);
-                const is = try injection.subRows(from, chunk);
-                const ys = try y.subRows(from, chunk);
+                const xs, const bs, const is, const ys = .{ try x.subRows(from, chunk), try branch.subRows(from, chunk), try injection.subRows(from, chunk), try y.subRows(from, chunk) };
                 try g.pointwise.?.encode(g.backend.stream, .{ .rows = @intCast(chunk), .hidden = @intCast(g.c.hidden), .streams = @intCast(g.c.streams), .op = .branch, .round_mid = g.rounding }, .{ try view(Pointwise.View, &xs), try view(Pointwise.View, &bs), try view(Pointwise.View, &is), try view(Pointwise.View, &ys) });
             }
         }
@@ -469,13 +461,11 @@ pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
             var from: usize = 0;
             while (from < gate.rows) : (from += 128) {
                 const chunk = @min(@as(usize, 128), gate.rows - from);
-                const gs = try gate.subRows(from, chunk);
-                const us = try up.subRows(from, chunk);
-                const ys = try y.subRows(from, chunk);
+                const gs, const us, const ys = .{ try gate.subRows(from, chunk), try up.subRows(from, chunk), try y.subRows(from, chunk) };
                 try g.hc.?.encode(g.backend.stream, .act, .{ .rows = chunk, .width = gate.width }, &.{ try view(Hc.View, &gs), try view(Hc.View, &us), try view(Hc.View, &ys) });
             }
         }
-        fn range(g: *Self, b: C.DeviceBuffer, offset: usize, len: usize) !core.weight_only.Range {
+        pub fn range(g: *Self, b: C.DeviceBuffer, offset: usize, len: usize) !core.weight_only.Range {
             if (b.d != g.backend.driver) return error.Qwen4DeviceContext;
             if (offset > b.len or len > b.len - offset) return error.Qwen4StateRange;
             return .{ .address = try std.math.add(usize, @intCast(b.ptr), offset), .len = len };
@@ -538,7 +528,9 @@ pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
         fn indexedImpl(g: *Self, scratch: *Scratch, w: Model.Indexed, state: anytype, layer: usize, x: Tensor, output: ?Tensor) !void {
             var problem: cfg.Problem = .{};
             const geometry = try @import("cuda_attention.zig").Geometry.of(g.c, &problem);
-            const p: @import("cuda_attention.zig").Call = .{ .rows = x.rows, .start = state.base_pos, .capacity = state.layout.capacity, .eps = g.c.eps, .gate = false, .cache_only = output == null, .phase_scratch = true, .retain_scratch = g.trace != null };
+            const dg_on = (DecodeGraph != void) and if (g.decode_graph) |*dg| dg.active and x.rows == 1 else false;
+            const plan_start = if (dg_on) @import("cuda_decode_graph.zig").bucketStart(state.base_pos, state.layout.capacity, geometry.top, geometry.ratio) else state.base_pos;
+            const p: @import("cuda_attention.zig").Call = .{ .rows = x.rows, .start = plan_start, .capacity = state.layout.capacity, .eps = g.c.eps, .gate = false, .cache_only = output == null, .phase_scratch = true, .retain_scratch = g.trace != null };
             const z = try @import("cuda_attention.zig").sizes(geometry, p);
             const l = state.layout.layers[layer];
             const mark = scratch.used;
@@ -562,8 +554,13 @@ pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
                 buffers[i] = span.buffer;
                 views[i] = .{ .buffer = &buffers[i], .offset = span.offset, .len = span.len };
             }
-            const start: i32 = @intCast(state.base_pos);
-            try g.backend.write(buffers[1], views[1].offset, std.mem.asBytes(&start));
+            if (dg_on) {
+                buffers[1] = g.decode_graph.?.d_pos;
+                views[1] = .{ .buffer = &buffers[1], .offset = 0, .len = 4 };
+            } else {
+                const start: i32 = @intCast(state.base_pos);
+                try g.backend.write(buffers[1], views[1].offset, std.mem.asBytes(&start));
+            }
             try g.attention.?.encode(g.backend.stream, geometry, p, views);
             const y = output orelse return;
             if (g.trace != null) try @import("cuda_attention.zig").traceIndexed(g, layer, geometry, p, z, state.base_pos, x.rows, y.width, views);

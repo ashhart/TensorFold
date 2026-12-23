@@ -183,7 +183,7 @@ Flash Next Metal DFlash2 is under evaluation in [#1484](https://github.com/ashha
 | 11. Fused proj. | yes | done¹ | done¹ | yes |
 | 12. Add + norm | done M[#822] | done X[#1696] | yes | yes |
 | 13. MoE grouped | done M[#822] | no (dense) | no (dense) | done M[#1836] |
-| 14. CUDA graphs | yes | yes | yes | yes |
+| 14. CUDA graphs | yes | yes | done C (M=1 decode graph, Refs #11417) | yes |
 | 15. MTP | no (no head) | no (no head) | no (no head) | yes |
 | 16. DFlash(2) | yes | yes | yes | yes |
 | 17. DSpark | open [#1394] | yes | [GB10 opt-in](recipes/qwen4-dspark16-cuda.md) | yes |

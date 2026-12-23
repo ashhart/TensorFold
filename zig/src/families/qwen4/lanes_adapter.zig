@@ -329,6 +329,14 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
                 try l.pens.stageOne(l.a, s, lane.slot.?.state.pos, value, 0);
             }
             if (comptime @hasField(D, "output")) {
+                if (comptime E.Gpu.kind == .cuda and @hasDecl(E.Gpu, "has_decode_graph") and E.Gpu.has_decode_graph) {
+                    if (!use_coupled and isGreedy(lane.stream.?.sampling) and l.pens.len() == 0) {
+                        if (try @import("cuda_decode_graph.zig").runDecodeM1(l.e, lane.slot.?, value, @as(?B.Buffer, l.d.output), l.outputOffset(lane), E.NoDraw{}, &problem)) {
+                            try l.e.keep(lane.slot.?, 1);
+                            return handle;
+                        }
+                    }
+                }
                 const segs = [_]E.Segment{.{ .state = &lane.slot.?.state, .tokens = &tokens }};
                 if (!use_coupled and isGreedy(lane.stream.?.sampling) and l.pens.len() == 0 and @import("hc_cascade_forward.zig").allowFusedArgmax(l.e, &segs)) {
                     try @import("draw_inputs.zig").check(l.e.c.vocab, &.{pos}, lane.stream.?.sampling, &.{});

@@ -121,7 +121,9 @@ pub fn Kernels(comptime cuda: type) type {
         const Self = @This();
         module: cuda.Module,
         function: cuda.Function,
+        m1: ?M1 = null,
         controls: ?[4]cuda.Function = null,
+        const M1 = struct { step: cuda.Function, norm: cuda.Function };
         pub fn load(driver: *const cuda.Driver, image: []const u8) !Self {
             return loadControls(driver, image, false);
         }
@@ -131,6 +133,15 @@ pub fn Kernels(comptime cuda: type) type {
             const function = try module.function("qwen4_gdn_chain");
             if (try function.attribute(.max_threads_per_block) < 1024) return error.Qwen4GdnThreads;
             var out: Self = .{ .module = module, .function = function };
+            if (comptime @hasDecl(cuda.Function, "attribute")) {
+                const ms: ?cuda.Function = module.function("qwen4_gdn_m1_step") catch null;
+                const mn: ?cuda.Function = module.function("qwen4_gdn_m1_norm") catch null;
+                if (ms != null and mn != null) {
+                    if ((ms.?.attribute(.max_threads_per_block) catch 0) >= 128 and (mn.?.attribute(.max_threads_per_block) catch 0) >= 128) {
+                        out.m1 = .{ .step = ms.?, .norm = mn.? };
+                    }
+                }
+            }
             if (controls) {
                 var fns: [4]cuda.Function = undefined;
                 for (&fns, @import("gdn_control_source.zig").cuda_names) |*f, name| {
@@ -151,7 +162,27 @@ pub fn Kernels(comptime cuda: type) type {
             return self.testEncodeMode(stream, p, ranges, .production, 0, false);
         }
         pub fn encodeLastOnly(self: *Self, stream: cuda.Stream, p: Params, ranges: [10]wo.Range, last_only: bool) !void {
+            if (p.rows == 1 and self.m1 != null and (ranges[3].address & 15) == 0 and (ranges[9].address & 15) == 0) {
+                return self.encodeM1(stream, p, ranges, false);
+            }
             return self.testEncodeMode(stream, p, ranges, .production, 0, last_only);
+        }
+        pub fn encodeM1(self: *Self, stream: cuda.Stream, p: Params, ranges: [10]wo.Range, drop_block: bool) !void {
+            if (stream.d != self.module.d) return error.Qwen4GdnContext;
+            if (p.rows != 1) return error.Qwen4GdnShape;
+            const m1 = self.m1 orelse return error.Qwen4GdnControls;
+            try validateMode(p, ranges, false);
+            if ((ranges[3].address & 15) != 0 or (ranges[9].address & 15) != 0) return error.Qwen4GdnAlignment;
+            var sa: cuda.Args = .{};
+            inline for (.{ 0, 1, 2, 3, 4, 5, 7, 9 }) |idx| sa.add(@as(u64, @intCast(ranges[idx].address)));
+            inline for (.{ @as(c_int, @intCast(p.keys)), @as(c_int, @intCast(p.values)), @as(c_int, p.weight_flags) }) |v| sa.add(v);
+            try cuda.launch.launch(m1.step, .{ .grid = .{ .x = @intCast(p.values), .y = if (drop_block) 7 else 8 }, .block = .{ .x = 128 } }, stream, &sa);
+            var na: cuda.Args = .{};
+            inline for (.{ 0, 6 }) |idx| na.add(@as(u64, @intCast(ranges[idx].address)));
+            na.add(p.eps);
+            inline for (.{ 7, 8 }) |idx| na.add(@as(u64, @intCast(ranges[idx].address)));
+            inline for (.{ @as(c_int, @intCast(p.keys)), @as(c_int, @intCast(p.values)), @as(c_int, @backingInt(p.gate)), @as(c_int, p.weight_flags) }) |v| na.add(v);
+            try cuda.launch.launch(m1.norm, .{ .grid = .{ .x = @intCast(p.values) }, .block = .{ .x = 128 } }, stream, &na);
         }
         pub fn testEncode(self: *Self, stream: cuda.Stream, p: Params, ranges: [10]wo.Range, control: Control, repeat: u32) !void {
             return self.testEncodeMode(stream, p, ranges, control, repeat, false);
