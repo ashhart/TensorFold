@@ -1,0 +1,156 @@
+[
+ {
+  "label": "head",
+  "prompt": "fibonacci-raw",
+  "temperature": 0.0,
+  "tokens": 256,
+  "thinking": "not applicable",
+  "thinking_off_requested": false,
+  "thinking_switch": null,
+  "thinking_applicable": null,
+  "decode_tps_median": 86.17278133680706,
+  "decode_tps_all": [
+   86.15,
+   86.17,
+   86.18
+  ],
+  "ttft_s_median": 0.03595367498928681,
+  "prompt_ttft_tps_median": 389.39,
+  "prefill_tps_median": 389.39,
+  "itl_mean_ms_median": null,
+  "itl_p50_ms_median": null,
+  "itl_p95_ms_median": null,
+  "tpot_ms_median": null,
+  "chunk_tpot_estimate_ms_median": 11.605,
+  "round_gap_p50_ms_median": 11.594,
+  "round_gap_p95_ms_median": 11.676,
+  "tokens_per_chunk_median": 1.012,
+  "headers_s_median": 0.001,
+  "first_payload_s_median": 0.036,
+  "first_content_s_median": 0.036,
+  "first_reasoning_s_median": null,
+  "first_tool_s_median": null,
+  "first_output_s_median": 0.036,
+  "last_output_s_median": 2.995,
+  "evidence": [
+   {
+    "prompt_tokens": 14,
+    "cached_tokens": 0,
+    "tokens": 256,
+    "cache_state": "cold",
+    "complete": true,
+    "token_sha": "a3393ce747ba",
+    "token_sha256": "a3393ce747ba20274c7fe4d1d86cd538d659e614c02779b3a24bd37e82b3d0bd",
+    "output_sha256": "6855074390639c1452626253dea1ef83f2228b23305e177981b48ac9a0387254",
+    "completion": "truncated",
+    "tool_sha256": null
+   },
+   {
+    "prompt_tokens": 14,
+    "cached_tokens": 0,
+    "tokens": 256,
+    "cache_state": "cold",
+    "complete": true,
+    "token_sha": "a3393ce747ba",
+    "token_sha256": "a3393ce747ba20274c7fe4d1d86cd538d659e614c02779b3a24bd37e82b3d0bd",
+    "output_sha256": "6855074390639c1452626253dea1ef83f2228b23305e177981b48ac9a0387254",
+    "completion": "truncated",
+    "tool_sha256": null
+   },
+   {
+    "prompt_tokens": 14,
+    "cached_tokens": 0,
+    "tokens": 256,
+    "cache_state": "cold",
+    "complete": true,
+    "token_sha": "a3393ce747ba",
+    "token_sha256": "a3393ce747ba20274c7fe4d1d86cd538d659e614c02779b3a24bd37e82b3d0bd",
+    "output_sha256": "6855074390639c1452626253dea1ef83f2228b23305e177981b48ac9a0387254",
+    "completion": "truncated",
+    "tool_sha256": null
+   }
+  ],
+  "sample": "\n\nThe Fibonacci sequence is a series of numbers where each number is the sum of the two preceding ones, usually starting with 0 and 1. The following Python func",
+  "deprecated_keys": {
+   "prefill_tps": "deprecated: same value as prompt_ttft_tps; prompt tokens over client TTFT, not the engine's prefill time",
+   "aggregate_prefill_tps": "deprecated: same value as aggregate_prompt_ttft_tps; prompt tokens over client TTFT, not the engine's prefill time"
+  }
+ },
+ {
+  "label": "head",
+  "prompt": "gpu-chat-no-think",
+  "temperature": 0.0,
+  "tokens": 256,
+  "thinking": "off requested (unverified)",
+  "thinking_off_requested": true,
+  "thinking_switch": null,
+  "thinking_applicable": null,
+  "decode_tps_median": 86.0998676919502,
+  "decode_tps_all": [
+   86.1,
+   86.1,
+   86.1
+  ],
+  "ttft_s_median": 0.08913999097421765,
+  "prompt_ttft_tps_median": 471.169,
+  "prefill_tps_median": 471.169,
+  "itl_mean_ms_median": 11.614,
+  "itl_p50_ms_median": 11.612,
+  "itl_p95_ms_median": 11.695,
+  "tpot_ms_median": 11.614,
+  "chunk_tpot_estimate_ms_median": 11.614,
+  "round_gap_p50_ms_median": 11.612,
+  "round_gap_p95_ms_median": 11.695,
+  "tokens_per_chunk_median": 1.0,
+  "headers_s_median": 0.001,
+  "first_payload_s_median": 0.001,
+  "first_content_s_median": 0.089,
+  "first_reasoning_s_median": null,
+  "first_tool_s_median": null,
+  "first_output_s_median": 0.089,
+  "last_output_s_median": 3.051,
+  "evidence": [
+   {
+    "prompt_tokens": 42,
+    "cached_tokens": 0,
+    "tokens": 256,
+    "cache_state": "cold",
+    "complete": true,
+    "token_sha": "35ce46693358",
+    "token_sha256": "35ce466933585eaaff8230838db176bea0dc86e29730362c2429f49d119aafd9",
+    "output_sha256": "1b6855526f7ed0665d351fef8f9bd763e991d452d5d700bd39891012d7c000a6",
+    "completion": "truncated",
+    "tool_sha256": null
+   },
+   {
+    "prompt_tokens": 42,
+    "cached_tokens": 0,
+    "tokens": 256,
+    "cache_state": "cold",
+    "complete": true,
+    "token_sha": "35ce46693358",
+    "token_sha256": "35ce466933585eaaff8230838db176bea0dc86e29730362c2429f49d119aafd9",
+    "output_sha256": "1b6855526f7ed0665d351fef8f9bd763e991d452d5d700bd39891012d7c000a6",
+    "completion": "truncated",
+    "tool_sha256": null
+   },
+   {
+    "prompt_tokens": 42,
+    "cached_tokens": 0,
+    "tokens": 256,
+    "cache_state": "cold",
+    "complete": true,
+    "token_sha": "35ce46693358",
+    "token_sha256": "35ce466933585eaaff8230838db176bea0dc86e29730362c2429f49d119aafd9",
+    "output_sha256": "1b6855526f7ed0665d351fef8f9bd763e991d452d5d700bd39891012d7c000a6",
+    "completion": "truncated",
+    "tool_sha256": null
+   }
+  ],
+  "sample": "# Matrix Multiplication on a GPU \u2014 Plain English\n\n## The Core Idea\n\nImagine you have two grids of numbers (matrices) and you want to multiply them together. For",
+  "deprecated_keys": {
+   "prefill_tps": "deprecated: same value as prompt_ttft_tps; prompt tokens over client TTFT, not the engine's prefill time",
+   "aggregate_prefill_tps": "deprecated: same value as aggregate_prompt_ttft_tps; prompt tokens over client TTFT, not the engine's prefill time"
+  }
+ }
+]
