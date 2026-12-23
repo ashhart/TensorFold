@@ -334,4 +334,28 @@ pub fn steps(
     const host_step = b.step("test-nemochonk-cuda-host", "NemoChonk CUDA config & host unit tests without GPU");
     host_step.dependOn(&b.addRunArtifact(host_test).step);
     @import("nc_route_adaptive_host.zig").steps(b, host_step, host_stack.cuda);
+    longGraphSteps(b, host_step);
+}
+
+/// Long-context graph replay against eager launches on a recording driver, Debug and ReleaseSafe (no GPU or nvcc).
+fn longGraphSteps(b: *std.Build, all: *std.Build.Step) void {
+    const step = b.step("test-nemochonk-long-graphs-host", "NemoChonk long-context CUDA graphs replay the eager launches (no GPU)");
+    for ([_]std.builtin.OptimizeMode{ .Debug, .ReleaseSafe }) |mode| {
+        const stack = standaloneCoreStack(b, b.graph.host, mode);
+        const m = b.createModule(.{
+            .root_source_file = b.path("zig/src/families/nemochonk/cuda_long_graphs_test.zig"),
+            .target = b.graph.host,
+            .optimize = mode,
+            .link_libc = true,
+            .imports = &.{
+                .{ .name = "cuda", .module = stack.cuda },
+                .{ .name = "core", .module = stack.core },
+                .{ .name = "lanes", .module = stack.lanes },
+            },
+        });
+        attachImages(b, m, null);
+        const run = b.addRunArtifact(b.addTest(.{ .root_module = m }));
+        step.dependOn(&run.step);
+        all.dependOn(&run.step);
+    }
 }
