@@ -54,7 +54,7 @@ pub fn Routed(comptime G: type, comptime Self: type) type {
                 try o.gpu.sharedExpertForward(layer, x, act, out);
                 break :blk out;
             };
-            const y = out_row orelse try o.take(x.rows, x.width);
+            const y = try routedOutput(o, x, out_row);
             const top = o.model.c.top_k;
             const picks = try o.scratch.take(x.rows, top, .i32);
             const weights = try o.take(x.rows, top);
@@ -87,4 +87,49 @@ pub fn Routed(comptime G: type, comptime Self: type) type {
             return y;
         }
     };
+}
+
+// MTP supplies its own destination. Only Clef keeps the combined expert result in FP32 until writeback.
+fn routedOutput(o: anytype, x: anytype, out_row: ?@TypeOf(x)) !@TypeOf(x) {
+    if (out_row) |out| return out;
+    const G = @TypeOf(o.gpu.*);
+    if (comptime @hasDecl(G, "has_clef") and G.has_clef) {
+        if (o.gpu.clef != null) return o.scratch.take(x.rows, x.width, .f32);
+    }
+    return o.take(x.rows, x.width);
+}
+
+test "Clef-2 Metal routed output keeps FP32 only for target decisions and reuses the MTP row" {
+    const t = @import("std").testing;
+    const T = struct { rows: usize, width: usize, kind: enum { bf16, f32 }, offset: usize = 0 };
+    const Scratch = struct {
+        calls: usize = 0,
+        fn take(s: *@This(), rows: usize, width: usize, kind: @FieldType(T, "kind")) !T {
+            s.calls += 1;
+            return .{ .rows = rows, .width = width, .kind = kind };
+        }
+    };
+    const G = struct {
+        pub const has_clef = true;
+        clef: ?void = null,
+    };
+    const Ops = struct {
+        scratch: Scratch = .{},
+        gpu: *G,
+        fn take(o: *@This(), rows: usize, width: usize) !T {
+            return o.scratch.take(rows, width, .bf16);
+        }
+    };
+    var gpu: G = .{};
+    var o: Ops = .{ .gpu = &gpu };
+    const x: T = .{ .rows = 1, .width = 2048, .kind = .bf16 };
+    try t.expectEqual(x, try routedOutput(&o, x, null));
+    gpu.clef = {};
+    var fp = x;
+    fp.kind = .f32;
+    try t.expectEqual(fp, try routedOutput(&o, x, null));
+    var mtp = x;
+    mtp.offset = 4096;
+    try t.expectEqual(mtp, try routedOutput(&o, x, mtp));
+    try t.expectEqual(@as(usize, 2), o.scratch.calls);
 }
