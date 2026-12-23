@@ -4,6 +4,7 @@ pub const forward_state = @import("xpu_forward_state.zig");
 pub const weights = @import("xpu_weights.zig");
 pub const state = @import("xpu_state.zig");
 pub const config = @import("config.zig");
+pub const plan = @import("plan.zig");
 pub const attention = @import("xpu_attention.zig");
 pub const glue = @import("xpu_glue.zig");
 pub const experts = @import("xpu_experts.zig");
