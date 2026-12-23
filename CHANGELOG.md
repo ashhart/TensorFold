@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- qwen3_5 cuda: TF_QWEN_REQUEST_STARTS keeps message starts on the TF_QWEN_KV_SHARE store (#3617, #2444 P3) (#11518). Thanks to @jschmied.
+
 - perf_receipt: refuse NaN and Infinity in receipts and rank-group records (#11520). Thanks to @joshuaswarren.
 
 - contract: GLM's expert cases take their Metal text from the loader (#11511). Thanks to @joshuaswarren.
