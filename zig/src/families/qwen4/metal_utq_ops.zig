@@ -96,7 +96,7 @@ pub fn forward(g: anytype, layer: usize, x: anytype, logits: anytype, shared_gat
     const rg = d.routeGrid(rows);
     const rt = d.routeThreads();
     enc.dispatchThreads(.{ .width = rg.width, .height = rg.height, .depth = rg.depth }, .{ .width = rt.width, .height = rt.height, .depth = rt.depth });
-    enc.barrier();
+    enc.overlap(false);
     try u.moe.encode(enc, u.layers[layer], u.shape, .{
         .x = at(Ref, x),
         .picks = at(Ref, picks),
