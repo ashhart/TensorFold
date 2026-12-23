@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Core cleanup: remove 134 dead orphan sources and 13 unwired `core/*` islands (-33,863 lines) and deduplicate loopback/URL validators (#11393).
+
 - muse_glimmer(cuda): ModelOpt NVFP4 checkpoints and DFlash-2 drafts for BF16/NVFP4 targets (#10478). Thanks to @cswenor.
 
 - minimax_m3: one forward layer schedule for the CUDA and Metal backends (#11426). Thanks to @joshuaswarren.
