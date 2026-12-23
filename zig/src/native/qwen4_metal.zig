@@ -28,6 +28,7 @@ const P = struct {
     a: std.mem.Allocator,
     commands: M.CommandSession,
     clef_decisions: bool,
+    clef_gb10: bool = false,
     storage: B,
     pub fn open(a: std.mem.Allocator, _: std.Io, o: Api.Open) !*Self {
         if (o.device != null and o.device.? != 0) return error.Qwen4Device;
@@ -35,6 +36,7 @@ const P = struct {
         errdefer a.destroy(p);
         p.a = a;
         p.clef_decisions = false;
+        p.clef_gb10 = false;
         const device = try M.Device.init();
         errdefer device.deinit();
         const want_m4 = try @import("sys").environment.read(bool, "TF_METAL4", device.tensorUnits());
@@ -57,7 +59,9 @@ const P = struct {
     const Clef = @import("clef_metal.zig").Decision(Engine, L);
     pub const decisionBytes = Clef.admission;
     pub fn attachDecision(p: *Self, a: std.mem.Allocator, io: std.Io, o: Api.Open, e: *Engine, adapter: anytype, uses_tfp6: bool) !void {
-        try Clef.attach(a, io, o.dir, e, adapter, uses_tfp6, o.vision != null);
+        p.clef_gb10 = try @import("sys").environment.read(bool, "TF_CLEF_METAL_GB10", false);
+        if (p.clef_gb10) std.log.warn("Clef Metal: opt-in GB10 compatibility uses lossy tensor core rounding", .{});
+        try Clef.attach(a, io, o.dir, e, adapter, uses_tfp6, o.vision != null, p.clef_gb10);
         p.clef_decisions = true;
     }
 
@@ -100,7 +104,7 @@ const P = struct {
         return Vision.planBytes(a, io, dir, hidden, slots, vo, prob);
     }
     pub fn openVision(p: *Self, a: std.mem.Allocator, io: std.Io, dir: []const u8, hidden: usize, slots: usize, vo: Api.VisionOpen, prob: *F.Problem) !*Vision {
-        return Vision.open(a, io, p.storage.device, p.storage.queue, dir, hidden, slots, vo, prob, p.clef_decisions);
+        return Vision.open(a, io, p.storage.device, p.storage.queue, dir, hidden, slots, vo, prob, p.clef_decisions, p.clef_gb10);
     }
     pub fn healthy(_: *const Self) bool {
         return true;
