@@ -59,8 +59,9 @@ pub fn Ops(comptime G: type) type {
         pub fn projectTwo(o: *Self, a: Model.Matrix, b: Model.Matrix, x: Tensor) ![2]Tensor {
             if (comptime @hasDecl(G, "projectPair")) {
                 const most: usize = if (@hasDecl(G, "projection_rows")) G.projection_rows else x.rows;
-                const eligible = a.exl3_halves != 0 and b.exl3_halves != 0 and o.trace == null;
-                if (eligible and x.rows != 0 and x.rows <= most and x.rows <= 16 and x.kind == .bf16 and x.width == a.params.k and x.width == b.params.k) {
+                const fitq_pair = a.isFitq() and b.isFitq();
+                const eligible = ((a.exl3_halves != 0 and b.exl3_halves != 0 and x.rows <= 16) or fitq_pair) and o.trace == null;
+                if (eligible and x.rows != 0 and x.rows <= most and x.kind == .bf16 and x.width == a.params.k and x.width == b.params.k) {
                     const mark = o.scratch.used;
                     const ya = try o.take(x.rows, @intCast(a.params.n));
                     const yb = try o.take(x.rows, @intCast(b.params.n));

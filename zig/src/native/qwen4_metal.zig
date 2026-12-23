@@ -47,6 +47,10 @@ const P = struct {
         } else try device.queue();
         p.commands = M.CommandSession.init(a, queue);
         p.storage = .{ .device = device, .queue = queue, .commands = &p.commands };
+        if (try @import("sys").environment.read(bool, "TF_QWEN4_NAX_KERNELS", false)) {
+            p.storage.enableNaxKernels();
+            if (p.storage.metal4_kernels) std.log.info("qwen4 metal: Metal 4 NAX kernels enabled (TF_QWEN4_NAX_KERNELS=1)", .{});
+        }
         return p;
     }
     /// TFQ-expert packs start at the CUDA window without --context; the trained window costs a 26 GB stream state.

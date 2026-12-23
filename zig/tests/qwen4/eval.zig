@@ -16,6 +16,9 @@ const usage = "usage:\n  tf-qwen4-eval logits MODEL TOKENS_JSON OUT_BIN\n  tf-qw
 const Loader = struct {
     pub fn load(_: @This(), a: std.mem.Allocator, b: *B, c: *const F.Config, p: *F.Problem) !G {
         var g = try G.load(a, b, c, p, .hf);
+        if (std.c.getenv("TF_QWEN4_Q8_BACKBONE")) |raw| {
+            if (std.mem.eql(u8, std.mem.span(raw), "1")) g.enableQ8(a);
+        }
         if (std.c.getenv("TF_QWEN4_PROFILE")) |raw| {
             const span = std.mem.span(raw);
             if (std.mem.eql(u8, span, "prefill")) g.profile = .{ .every = 1 } else if (std.fmt.parseInt(u64, span, 10)) |n| {
@@ -80,11 +83,14 @@ pub const Session = struct {
         errdefer a.destroy(s);
         s.device = try M.Device.init();
         errdefer s.device.deinit();
-        s.queue = try s.device.queue();
+        const want_nax = if (std.c.getenv("TF_QWEN4_NAX_KERNELS")) |raw| std.mem.eql(u8, std.mem.span(raw), "1") else false;
+        const want_m4 = if (std.c.getenv("TF_METAL4")) |raw| std.mem.eql(u8, std.mem.span(raw), "1") else (want_nax or s.device.tensorUnits());
+        s.queue = if (want_m4) (s.device.queue4() catch try s.device.queue()) else try s.device.queue();
         errdefer s.queue.deinit();
         s.commands = M.CommandSession.init(a, s.queue);
         errdefer s.commands.deinit() catch {};
         s.storage = .{ .device = s.device, .queue = s.queue, .commands = &s.commands };
+        if (want_nax) s.storage.enableNaxKernels();
         const ceiling = s.device.maxWorkingSet();
         const budget = if (ceiling > 0) ceiling -| s.device.allocated() else std.math.maxInt(u64);
         var p: F.Problem = .{};
@@ -164,6 +170,9 @@ fn runBench(a: std.mem.Allocator, io: std.Io, dir: []const u8, tok_path: []const
             if (std.fmt.parseInt(usize, std.mem.span(raw), 10)) |v| {
                 if (v >= 1 and v <= 8192) break :blk v;
             } else |_| {}
+        }
+        if (std.c.getenv("TF_QWEN4_NAX_KERNELS")) |raw| {
+            if (std.mem.eql(u8, std.mem.span(raw), "1")) break :blk 2048;
         }
         break :blk 128;
     };

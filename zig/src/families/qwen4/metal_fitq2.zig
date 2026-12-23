@@ -6,6 +6,7 @@ const fq = core.checkpoint.fitq_model.format;
 const Reader = @import("reader.zig").Reader;
 const routing = @import("metal_experts.zig");
 const v2r = @import("metal_fitq2_reader.zig");
+const nax_mod = @import("metal_fitq2_nax.zig");
 
 pub const openReader = v2r.openReader;
 pub const measureSizing = v2r.measureSizing;
@@ -15,11 +16,28 @@ const kernel_source = @embedFile("../../../kernels/metal/core/fitq2_kernels.meta
 
 pub fn Weights(comptime M: type) type {
     const plan = M.fitq2_plan;
+    const NaxEngine = if (@hasDecl(M, "Pipeline")) nax_mod.Engine(M) else void;
     comptime {
         if (@sizeOf(plan.Desc) != v2r.desc_size) @compileError("fitq2_plan.Desc ABI size mismatch");
     }
     return struct {
         const Self = @This();
+        const M3Pipes = struct {
+            dequant: M.Pipeline,
+            rot_in: M.Pipeline,
+            dense: M.Pipeline,
+            moe: M.Pipeline,
+            moe_gu_swiglu: M.Pipeline,
+            moe_mix: M.Pipeline,
+            fn deinit(p: *M3Pipes) void {
+                p.moe_mix.deinit();
+                p.moe_gu_swiglu.deinit();
+                p.moe.deinit();
+                p.dense.deinit();
+                p.rot_in.deinit();
+                p.dequant.deinit();
+            }
+        };
         const DenseMeta = struct {
             desc_inline: plan.Desc,
             desc_prerot: plan.Desc,
@@ -38,29 +56,27 @@ pub fn Weights(comptime M: type) type {
         };
 
         a: std.mem.Allocator,
-        dequant_pipe: M.Pipeline,
-        rot_in_pipe: M.Pipeline,
-        dense_pipe: M.Pipeline,
-        moe_pipe: M.Pipeline,
-        moe_gu_swiglu_pipe: M.Pipeline,
-        moe_mix_pipe: M.Pipeline,
+        nax: if (NaxEngine != void) ?NaxEngine else ?void = null,
+        m3: ?M3Pipes = null,
         route_pipe: ?M.Pipeline = null,
-        dense_buf: M.Buffer,
-        dense_descs: M.Buffer,
+        dense_buf: ?M.Buffer = null,
+        dense_descs: ?M.Buffer = null,
         dense_names: std.StringHashMapUnmanaged(u32) = .empty,
         dense_meta: []DenseMeta = &.{},
         layers: []LayerInfo = &.{},
-        scratch: M.Buffer,
+        scratch: ?M.Buffer = null,
         max_rows: usize,
-        x_rot_off: usize,
-        x_rot_bytes: usize,
-        acts_off: usize,
-        down_off: usize,
-        gate_off: usize,
-        up_off: usize,
+        x_rot_off: usize = 0,
+        x_rot_bytes: usize = 0,
+        acts_off: usize = 0,
+        down_off: usize = 0,
+        gate_off: usize = 0,
+        up_off: usize = 0,
 
         pub fn bytes(a: std.mem.Allocator, r: *const Reader, c: *const cfg.Config, rows: usize) !usize {
-            return (try measureSizing(a, r, c, rows)).total;
+            const base = (try measureSizing(a, r, c, rows)).total;
+            const extra = nax_mod.extraBudgetBytes(a, r, c, rows) catch 0;
+            return try std.math.add(usize, base, extra);
         }
 
         fn putAligned(dst: []u8, pos: *usize, src: []const u8) !u64 {
@@ -182,6 +198,18 @@ pub fn Weights(comptime M: type) type {
             const device = g.backend.device;
             const index = r.checkpoint.fitq orelse return error.MissingFitq;
             const sz = try measureSizing(a, r, c, rows);
+            if (comptime NaxEngine != void) {
+                if (NaxEngine.load(a, r, g, rows)) |nax_val| {
+                    var nax = nax_val;
+                    var all_ok = nax.dense_map.count() == sz.dense_count;
+                    for (nax.layers) |l| all_ok = all_ok and l.fused_gu and l.rot_128;
+                    if (all_ok) {
+                        std.log.info("qwen4 metal: FITQ 2.0 Metal 4 NAX active (dense={d}, layers={d}, max_rows={d})", .{ sz.dense_count, nax.layers.len, nax.max_rows });
+                        return .{ .a = a, .nax = nax, .max_rows = @max(rows, 1) };
+                    }
+                    nax.deinit();
+                }
+            }
             const lib = try M.Library.fromSource(device, kernel_source, .{ .language = M.types.languageVersion(3, 2), .math_functions = .precise });
             defer lib.deinit();
             var pipes: [plan.entries.len]M.Pipeline = undefined;
@@ -245,12 +273,14 @@ pub fn Weights(comptime M: type) type {
             }
             return .{
                 .a = a,
-                .dequant_pipe = pipes[0],
-                .rot_in_pipe = pipes[1],
-                .dense_pipe = pipes[2],
-                .moe_pipe = pipes[3],
-                .moe_gu_swiglu_pipe = pipes[4],
-                .moe_mix_pipe = pipes[5],
+                .m3 = .{
+                    .dequant = pipes[0],
+                    .rot_in = pipes[1],
+                    .dense = pipes[2],
+                    .moe = pipes[3],
+                    .moe_gu_swiglu = pipes[4],
+                    .moe_mix = pipes[5],
+                },
                 .route_pipe = route_pipe,
                 .dense_buf = dense_buf,
                 .dense_descs = dense_descs,
@@ -269,49 +299,53 @@ pub fn Weights(comptime M: type) type {
         }
 
         pub fn deinit(s: *Self) void {
+            if (comptime NaxEngine != void) if (s.nax) |*n| n.deinit();
             for (s.layers) |l| l.buf.deinit();
             if (s.layers.len > 0) s.a.free(s.layers);
             if (s.dense_meta.len > 0) s.a.free(s.dense_meta);
             s.dense_names.deinit(s.a);
-            s.scratch.deinit();
-            s.dense_descs.deinit();
-            s.dense_buf.deinit();
+            if (s.scratch) |sc| sc.deinit();
+            if (s.dense_descs) |dd| dd.deinit();
+            if (s.dense_buf) |db| db.deinit();
             if (s.route_pipe) |rp| rp.deinit();
-            s.moe_mix_pipe.deinit();
-            s.moe_gu_swiglu_pipe.deinit();
-            s.moe_pipe.deinit();
-            s.dense_pipe.deinit();
-            s.rot_in_pipe.deinit();
-            s.dequant_pipe.deinit();
+            if (s.m3) |*p| p.deinit();
         }
 
         pub fn project(s: *Self, g: anytype, w: anytype, x: anytype, y: anytype) !void {
             const name = w.fitq_name orelse return error.MissingTensor;
+            if (comptime NaxEngine != void) if (s.nax) |*nax| {
+                const enc = try g.encoder();
+                if (nax.tryProject(enc, name, x, y)) return;
+            };
+            const m3 = s.m3 orelse return error.MissingFitq;
+            const dense_buf = s.dense_buf orelse return error.MissingFitq;
+            const dense_descs = s.dense_descs orelse return error.MissingFitq;
+            const scratch = s.scratch orelse return error.MissingFitq;
             const idx = s.dense_names.get(name) orelse return error.MissingTensor;
             const meta = s.dense_meta[idx];
             if (x.rows == 0 or x.width != meta.k or y.rows != x.rows or y.width != meta.n) return error.Qwen4ProjectionShape;
             const enc = try g.encoder();
-            enc.useResource(s.dense_buf, M.ResourceUsage.read);
-            enc.useResource(s.dense_descs, M.ResourceUsage.read);
+            enc.useResource(dense_buf, M.ResourceUsage.read);
+            enc.useResource(dense_descs, M.ResourceUsage.read);
             const tg = M.Size{ .width = plan.threads, .height = 1, .depth = 1 };
             const use_prerot = meta.rot_in > 1 and x.rows >= 1 and x.rows <= s.max_rows;
             if (use_prerot) {
                 const rc: plan.RotCall = .{ .tokens = @intCast(x.rows), .k = meta.k, .rot_in = meta.rot_in, .x_stride = @intCast(x.width) };
-                const rdisp = try plan.validateRotDispatch(rc, try x.bytes(), s.dense_buf.length() - meta.sign_in_off, s.x_rot_bytes);
-                enc.setPipeline(s.rot_in_pipe);
+                const rdisp = try plan.validateRotDispatch(rc, try x.bytes(), dense_buf.length() - meta.sign_in_off, s.x_rot_bytes);
+                enc.setPipeline(m3.rot_in);
                 enc.setBuffer(x.buffer, x.offset, 0);
-                enc.setBuffer(s.dense_buf, @intCast(meta.sign_in_off), 1);
-                enc.setBuffer(s.scratch, s.x_rot_off, 2);
+                enc.setBuffer(dense_buf, @intCast(meta.sign_in_off), 1);
+                enc.setBuffer(scratch, s.x_rot_off, 2);
                 enc.setBytes(std.mem.asBytes(&rdisp.call), 3);
                 enc.dispatchGroups(.{ .width = rdisp.groups[0], .height = rdisp.groups[1], .depth = rdisp.groups[2] }, tg);
                 enc.barrier();
                 var call: plan.Call = .{ .tokens = @intCast(x.rows), .topk = 1, .num_experts = 1, .desc_base = 0, .desc_stride = 1, .up_desc_base = 0, .x_stride = meta.k, .y_stride = @intCast(y.width) };
-                const ddisp = try plan.validateDenseDispatch(&.{meta.desc_prerot}, call, s.dense_buf.length(), s.x_rot_bytes, try y.bytes());
+                const ddisp = try plan.validateDenseDispatch(&.{meta.desc_prerot}, call, dense_buf.length(), s.x_rot_bytes, try y.bytes());
                 call.desc_base = 2 * idx + 1;
-                enc.setPipeline(s.dense_pipe);
-                enc.setBuffer(s.dense_buf, 0, 0);
-                enc.setBuffer(s.dense_descs, 0, 1);
-                enc.setBuffer(s.scratch, s.x_rot_off, 2);
+                enc.setPipeline(m3.dense);
+                enc.setBuffer(dense_buf, 0, 0);
+                enc.setBuffer(dense_descs, 0, 1);
+                enc.setBuffer(scratch, s.x_rot_off, 2);
                 enc.setBuffer(y.buffer, y.offset, 3);
                 enc.setBytes(std.mem.asBytes(&call), 4);
                 enc.dispatchGroups(.{ .width = ddisp.groups[0], .height = ddisp.groups[1], .depth = ddisp.groups[2] }, tg);
@@ -319,11 +353,11 @@ pub fn Weights(comptime M: type) type {
                 return;
             }
             var call: plan.Call = .{ .tokens = @intCast(x.rows), .topk = 1, .num_experts = 1, .desc_base = 0, .desc_stride = 1, .up_desc_base = 0, .x_stride = @intCast(x.width), .y_stride = @intCast(y.width) };
-            const ddisp = try plan.validateDenseDispatch(&.{meta.desc_inline}, call, s.dense_buf.length(), try x.bytes(), try y.bytes());
+            const ddisp = try plan.validateDenseDispatch(&.{meta.desc_inline}, call, dense_buf.length(), try x.bytes(), try y.bytes());
             call.desc_base = 2 * idx;
-            enc.setPipeline(s.dense_pipe);
-            enc.setBuffer(s.dense_buf, 0, 0);
-            enc.setBuffer(s.dense_descs, 0, 1);
+            enc.setPipeline(m3.dense);
+            enc.setBuffer(dense_buf, 0, 0);
+            enc.setBuffer(dense_descs, 0, 1);
             enc.setBuffer(x.buffer, x.offset, 2);
             enc.setBuffer(y.buffer, y.offset, 3);
             enc.setBytes(std.mem.asBytes(&call), 4);
@@ -333,6 +367,11 @@ pub fn Weights(comptime M: type) type {
 
         pub fn forward(s: *Self, g: anytype, layer: usize, x: anytype, logits: anytype, shared_gate: anytype, shared: anytype, picks: anytype, weights: anytype, acts: anytype, y: anytype) !void {
             _ = acts;
+            if (comptime NaxEngine != void) if (s.nax) |*nax| if (nax.canForward(layer, x.rows)) {
+                return nax.forward(try g.encoder(), g, layer, x, logits, shared_gate, shared, picks, weights, y);
+            };
+            const m3 = s.m3 orelse return error.MissingFitq;
+            const scratch = s.scratch orelse return error.MissingFitq;
             const c = g.c;
             const rows = x.rows;
             if (layer >= s.layers.len or rows == 0 or rows > s.max_rows) return error.Qwen4RouterShape;
@@ -364,19 +403,19 @@ pub fn Weights(comptime M: type) type {
             if (L.fused_gu) {
                 const rc: plan.RotCall = .{ .tokens = @intCast(rows), .k = @intCast(c.hidden), .rot_in = L.gu_rot_in, .x_stride = @intCast(c.hidden) };
                 const rdisp = try plan.validateRotDispatch(rc, try x.bytes(), L.buf.length() - L.gu_sign_in_off, s.x_rot_bytes);
-                enc.setPipeline(s.rot_in_pipe);
+                enc.setPipeline(m3.rot_in);
                 enc.setBuffer(x.buffer, x.offset, 0);
                 enc.setBuffer(L.buf, @intCast(L.gu_sign_in_off), 1);
-                enc.setBuffer(s.scratch, s.x_rot_off, 2);
+                enc.setBuffer(scratch, s.x_rot_off, 2);
                 enc.setBytes(std.mem.asBytes(&rdisp.call), 3);
                 enc.dispatchGroups(.{ .width = rdisp.groups[0], .height = rdisp.groups[1], .depth = rdisp.groups[2] }, tg);
                 enc.barrier();
                 const gu_call: plan.Call = .{ .tokens = @intCast(rows), .topk = @intCast(c.top_k), .num_experts = @intCast(c.experts), .desc_base = 0, .desc_stride = 1, .up_desc_base = @intCast(c.experts), .x_stride = @intCast(c.hidden), .y_stride = @intCast(c.intermediate) };
-                enc.setPipeline(s.moe_gu_swiglu_pipe);
+                enc.setPipeline(m3.moe_gu_swiglu);
                 enc.setBuffer(L.buf, 0, 0);
                 enc.setBuffer(L.buf, 0, 1);
-                enc.setBuffer(s.scratch, s.x_rot_off, 2);
-                enc.setBuffer(s.scratch, s.acts_off, 3);
+                enc.setBuffer(scratch, s.x_rot_off, 2);
+                enc.setBuffer(scratch, s.acts_off, 3);
                 enc.setBuffer(picks.buffer, picks.offset, 4);
                 enc.setBytes(std.mem.asBytes(&gu_call), 5);
                 enc.dispatchGroups(.{ .width = c.intermediate / L.gu_rot_out, .height = rows, .depth = c.top_k }, tg);
@@ -386,19 +425,19 @@ pub fn Weights(comptime M: type) type {
                 const gu_grid = M.Size{ .width = c.intermediate / L.gu_rot_out, .height = rows, .depth = c.top_k };
                 for ([_]struct { base: usize, off: usize }{ .{ .base = 0, .off = s.gate_off }, .{ .base = c.experts, .off = s.up_off } }) |p| {
                     const call: plan.Call = .{ .tokens = @intCast(rows), .topk = @intCast(c.top_k), .num_experts = @intCast(c.experts), .desc_base = @intCast(p.base), .desc_stride = 1, .up_desc_base = 0, .x_stride = @intCast(c.hidden), .y_stride = @intCast(c.intermediate) };
-                    enc.setPipeline(s.moe_pipe);
+                    enc.setPipeline(m3.moe);
                     enc.setBuffer(L.buf, 0, 0);
                     enc.setBuffer(L.buf, 0, 1);
                     enc.setBuffer(x.buffer, x.offset, 2);
-                    enc.setBuffer(s.scratch, p.off, 3);
+                    enc.setBuffer(scratch, p.off, 3);
                     enc.setBuffer(picks.buffer, picks.offset, 4);
                     enc.setBytes(std.mem.asBytes(&call), 5);
                     enc.dispatchGroups(gu_grid, tg);
                     enc.barrier();
                 }
-                const gate_t: @TypeOf(x) = .{ .buffer = s.scratch, .offset = s.gate_off, .rows = pairs, .width = c.intermediate, .kind = .bf16, .allocation_bytes = plane_b };
-                const up_t: @TypeOf(x) = .{ .buffer = s.scratch, .offset = s.up_off, .rows = pairs, .width = c.intermediate, .kind = .bf16, .allocation_bytes = plane_b };
-                const act_t: @TypeOf(x) = .{ .buffer = s.scratch, .offset = s.acts_off, .rows = pairs, .width = c.intermediate, .kind = .bf16, .allocation_bytes = plane_b };
+                const gate_t: @TypeOf(x) = .{ .buffer = scratch, .offset = s.gate_off, .rows = pairs, .width = c.intermediate, .kind = .bf16, .allocation_bytes = plane_b };
+                const up_t: @TypeOf(x) = .{ .buffer = scratch, .offset = s.up_off, .rows = pairs, .width = c.intermediate, .kind = .bf16, .allocation_bytes = plane_b };
+                const act_t: @TypeOf(x) = .{ .buffer = scratch, .offset = s.acts_off, .rows = pairs, .width = c.intermediate, .kind = .bf16, .allocation_bytes = plane_b };
                 var at: usize = 0;
                 while (at < pairs) {
                     const cnt = @min(pairs - at, 128);
@@ -409,19 +448,19 @@ pub fn Weights(comptime M: type) type {
             }
 
             const dn_call: plan.Call = .{ .tokens = @intCast(rows), .topk = @intCast(c.top_k), .num_experts = @intCast(c.experts), .desc_base = @intCast(2 * c.experts), .desc_stride = 1, .up_desc_base = 0, .x_stride = @intCast(c.intermediate), .y_stride = @intCast(c.hidden) };
-            enc.setPipeline(s.moe_pipe);
+            enc.setPipeline(m3.moe);
             enc.setBuffer(L.buf, 0, 0);
             enc.setBuffer(L.buf, 0, 1);
-            enc.setBuffer(s.scratch, s.acts_off, 2);
-            enc.setBuffer(s.scratch, s.down_off, 3);
+            enc.setBuffer(scratch, s.acts_off, 2);
+            enc.setBuffer(scratch, s.down_off, 3);
             enc.setBuffer(picks.buffer, picks.offset, 4);
             enc.setBytes(std.mem.asBytes(&dn_call), 5);
             enc.dispatchGroups(.{ .width = c.hidden / L.down_rot_out, .height = rows, .depth = c.top_k }, tg);
             enc.barrier();
 
             const mix_disp = try plan.validateMixDispatch(.{ .hidden = @intCast(c.hidden), .topk = @intCast(c.top_k), .tokens = @intCast(rows) }, @as(u64, pairs) * c.hidden * @sizeOf(u16), try weights.bytes(), try shared.bytes(), try shared_gate.bytes(), try y.bytes());
-            enc.setPipeline(s.moe_mix_pipe);
-            enc.setBuffer(s.scratch, s.down_off, 0);
+            enc.setPipeline(m3.moe_mix);
+            enc.setBuffer(scratch, s.down_off, 0);
             enc.setBuffer(weights.buffer, weights.offset, 1);
             enc.setBuffer(shared.buffer, shared.offset, 2);
             enc.setBuffer(shared_gate.buffer, shared_gate.offset, 3);

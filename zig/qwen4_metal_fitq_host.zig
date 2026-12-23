@@ -2,4 +2,5 @@
 test {
     _ = @import("src/families/qwen4/metal_fitq_test.zig");
     _ = @import("src/families/qwen4/metal_fitq2_test.zig");
+    _ = @import("src/families/qwen4/metal_fitq2_nax_test.zig");
 }
