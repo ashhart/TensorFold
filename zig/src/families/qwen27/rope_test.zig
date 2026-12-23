@@ -105,4 +105,33 @@ test "q27_rope: t = h = w is plain rope bit for bit, and an image row's pairs tu
             ((ref_b ^ y_gpu[idx]) < 0x8000 and @abs(@as(i32, ref_b) - @as(i32, y_gpu[idx])) <= 1);
         try std.testing.expect(ulp_ok);
     };
+
+    // Static YaRN up to 1M (factor 4 over 262,144): exact frequencies/scale and M-RoPE t=h=w bit parity.
+    const y4_tbl = @import("core").rope_yarn.yarn(1e7, 4.0, 262144);
+    const yarn4_rope: @import("yarn.zig").Rope = .{ .yarn = .{ .factor = 4.0, .trained = 262144, .scale = y4_tbl.scale, .freq = y4_tbl.freq } };
+    const y4_pos = [rows]i32{ 5, 900, 262144, 1048575 };
+    const y4_gpu = try r.run(.{ y4_pos, @splat(0), @splat(0) }, 0, 0, yarn4_rope);
+    const y4_mrope = try r.run(.{ y4_pos, y4_pos, y4_pos }, 33, 30, yarn4_rope);
+    try std.testing.expectEqualSlices(u16, &y4_gpu, &y4_mrope);
+    for (0..rows) |row| for (0..heads) |hd| for (0..width) |x| {
+        const idx = (row * heads + hd) * width + x;
+        if (x >= 64) {
+            try std.testing.expectEqual(x_host[idx], y4_gpu[idx]);
+            continue;
+        }
+        const second = x >= 32;
+        const d = if (second) x - 32 else x;
+        const base_idx = (row * heads + hd) * width;
+        const v: f32 = @bitCast(@as(u32, x_host[idx]) << 16);
+        const partner_u16 = x_host[base_idx + if (second) d else d + 32];
+        const pval: f32 = @bitCast(@as(u32, partner_u16) << 16);
+        const angle = @as(f32, @floatFromInt(y4_pos[row])) * y4_tbl.freq[d];
+        const cs = @cos(angle) * y4_tbl.scale;
+        const sn = @sin(angle) * y4_tbl.scale;
+        const ref_f = if (second) v * cs + pval * sn else v * cs - pval * sn;
+        const ref_b: u16 = @truncate((@as(u32, @bitCast(ref_f)) + 0x7fff + ((@as(u32, @bitCast(ref_f)) >> 16) & 1)) >> 16);
+        const ulp_ok = ((ref_b & 0x7fff) == 0 and (y4_gpu[idx] & 0x7fff) == 0) or
+            ((ref_b ^ y4_gpu[idx]) < 0x8000 and @abs(@as(i32, ref_b) - @as(i32, y4_gpu[idx])) <= 1);
+        try std.testing.expect(ulp_ok);
+    };
 }

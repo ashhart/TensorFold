@@ -38,30 +38,45 @@ pub fn qwen27Context(a: Allocator, context: ?i64, problem: *[]const u8) !?u32 {
     return @intCast(n);
 }
 
-/// Validates and resolves `--context` for Qwen3.8-27B-class (`1..262144`) or `sensenova_loop` (config/YaRN ceiling).
+/// Validates and resolves `--context` for Qwen3.8-27B, Qwen3.5-MoE, or `sensenova_loop` checkpoints.
 pub fn laneContext(a: Allocator, io: std.Io, sn: bool, dir: []const u8, rope_yarn: ?f64, context: ?i64, problem: *[]const u8) !?u32 {
-    if (!sn) return qwen27Context(a, context, problem);
     const n = context orelse 32768;
-    if (n <= 0) {
-        problem.* = try std.fmt.allocPrint(a, "--context {d} is outside this SenseNova checkpoint's context window", .{n});
+    if (!sn and rope_yarn == null) {
+        if (n <= 0) return qwen27Context(a, context, problem);
+        if (n <= 262144) return @intCast(n);
+        const max_ctx = tf.qwen27.config.maxContext(a, io, dir, null) catch return qwen27Context(a, context, problem);
+        const cap: i64 = @intCast(@min(max_ctx, std.math.maxInt(u32)));
+        if (n <= cap) return @intCast(n);
+        problem.* = try std.fmt.allocPrint(a, "--context {d} is outside this Qwen checkpoint's 1 to {d} tokens", .{ n, cap });
         return null;
     }
-    if (!try senseNovaContextOk(a, io, dir, rope_yarn, n, problem)) return null;
+    if (n <= 0) {
+        problem.* = try std.fmt.allocPrint(a, "--context {d} is outside this {s} checkpoint's context window", .{ n, if (sn) "SenseNova" else "Qwen" });
+        return null;
+    }
+    if (!try yarnContextOk(a, io, sn, dir, rope_yarn, n, problem)) return null;
     return @intCast(n);
 }
 
-/// Validates a `sensenova_loop` context request against the checkpoint's resolved base or YaRN ceiling.
-pub fn senseNovaContextOk(a: Allocator, io: std.Io, dir: []const u8, rope_yarn: ?f64, context: i64, problem: *[]const u8) !bool {
-    const max_ctx: i64 = @intCast(tf.qwen27.config.senseNovaMaxContext(a, io, dir, rope_yarn) catch |err| {
+/// Validates a `qwen27` or `sensenova_loop` context against the checkpoint's base or YaRN ceiling.
+pub fn yarnContextOk(a: Allocator, io: std.Io, sn: bool, dir: []const u8, rope_yarn: ?f64, context: i64, problem: *[]const u8) !bool {
+    const name = if (sn) "SenseNova" else "Qwen";
+    const max_ctx = tf.qwen27.config.maxContext(a, io, dir, rope_yarn) catch |err| {
         problem.* = switch (err) {
-            error.UnsupportedRopeScaling, error.RopeYarnFactor, error.RopeYarnConflict => "--rope-yarn / rope_parameters: static YaRN (factor > 1) is supported on looped SenseNova checkpoints without conflicting factors",
-            else => try std.fmt.allocPrint(a, "the native SenseNova engine cannot load {s} ({s})", .{ dir, @errorName(err) }),
+            error.UnsupportedRopeScaling, error.RopeYarnFactor, error.RopeYarnConflict => "--rope-yarn / rope_parameters: static YaRN (factor >= 1) requires 64 rotary dims and matching original_max_position_embeddings",
+            else => try std.fmt.allocPrint(a, "the native {s} engine cannot load {s} ({s})", .{ name, dir, @errorName(err) }),
         };
         return false;
-    });
-    if (context <= max_ctx) return true;
-    problem.* = try std.fmt.allocPrint(a, "--context {d} is outside this SenseNova checkpoint's 1 to {d} tokens", .{ context, max_ctx });
+    };
+    const cap: i64 = @intCast(@min(max_ctx, std.math.maxInt(u32)));
+    if (context <= cap) return true;
+    problem.* = try std.fmt.allocPrint(a, "--context {d} is outside this {s} checkpoint's 1 to {d} tokens", .{ context, name, cap });
     return false;
+}
+
+/// Alias kept for existing callers.
+pub fn senseNovaContextOk(a: Allocator, io: std.Io, dir: []const u8, rope_yarn: ?f64, context: i64, problem: *[]const u8) !bool {
+    return yarnContextOk(a, io, true, dir, rope_yarn, context, problem);
 }
 
 test "a qwen3_5 checkpoint opens the 27B engine unless it has the 2B's geometry or a tied head" {
@@ -90,4 +105,51 @@ test "a qwen3_5 checkpoint opens the 27B engine unless it has the 2B's geometry 
     try std.testing.expect(owns(a, io, dir, true));
     try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = "{\"model_type\":\"qwen3_5\",\"text_config\":{\"tie_word_embeddings\":true,\"hidden_size\":2048}}" });
     try std.testing.expect(!owns(a, io, dir, true));
+    // Verify laneContext and yarnContextOk for base, --rope-yarn, embedded YaRN, and non-64 rope_dims.
+    const moe_cfg =
+        \\{"model_type":"qwen3_5_moe","eos_token_id":1,"tie_word_embeddings":false,"text_config":{"hidden_size":64,
+        \\"shared_expert_intermediate_size":128,"moe_intermediate_size":128,"num_experts":8,"num_experts_per_tok":2,
+        \\"num_hidden_layers":4,"num_attention_heads":4,"num_key_value_heads":2,"head_dim":256,"vocab_size":97,
+        \\"layer_types":["linear_attention","linear_attention","linear_attention","full_attention"],
+        \\"linear_num_key_heads":2,"linear_num_value_heads":4,"linear_key_head_dim":16,
+        \\"linear_value_head_dim":16,"linear_conv_kernel_dim":4,"max_position_embeddings":262144,
+        \\"partial_rotary_factor":0.25,"rope_parameters":{"rope_theta":10000000,"partial_rotary_factor":0.25,
+        \\"mrope_interleaved":true,"mrope_section":[11,11,10]}}}
+    ;
+    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = moe_cfg });
+    var why: []const u8 = "";
+    try std.testing.expectEqual(@as(?u32, null), try laneContext(a, io, false, dir, null, 300000, &why));
+    try std.testing.expectEqualStrings("--context 300000 is outside this Qwen checkpoint's 1 to 262144 tokens", why);
+    try std.testing.expectEqual(@as(?u32, 1048576), try laneContext(a, io, false, dir, 4.0, 1048576, &why));
+    try std.testing.expectEqual(@as(?u32, null), try laneContext(a, io, false, dir, 4.0, 1048577, &why));
+    try std.testing.expectEqualStrings("--context 1048577 is outside this Qwen checkpoint's 1 to 1048576 tokens", why);
+    try std.testing.expectEqual(@as(?u32, null), try laneContext(a, io, false, dir, 0.5, 32768, &why));
+    try std.testing.expect(std.mem.indexOf(u8, why, "64 rotary dims") != null);
+    const emb_cfg =
+        \\{"model_type":"qwen3_5_moe","eos_token_id":1,"tie_word_embeddings":false,"text_config":{"hidden_size":64,
+        \\"shared_expert_intermediate_size":128,"moe_intermediate_size":128,"num_experts":8,"num_experts_per_tok":2,
+        \\"num_hidden_layers":4,"num_attention_heads":4,"num_key_value_heads":2,"head_dim":256,"vocab_size":97,
+        \\"layer_types":["linear_attention","linear_attention","linear_attention","full_attention"],
+        \\"linear_num_key_heads":2,"linear_num_value_heads":4,"linear_key_head_dim":16,
+        \\"linear_value_head_dim":16,"linear_conv_kernel_dim":4,"max_position_embeddings":524288,
+        \\"partial_rotary_factor":0.25,"rope_parameters":{"rope_type":"yarn","factor":2.0,
+        \\"original_max_position_embeddings":262144,"rope_theta":10000000,"partial_rotary_factor":0.25,
+        \\"mrope_interleaved":true,"mrope_section":[11,11,10]}}}
+    ;
+    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = emb_cfg });
+    try std.testing.expectEqual(@as(?u32, 524288), try laneContext(a, io, false, dir, null, 524288, &why));
+    try std.testing.expectEqual(@as(?u32, null), try laneContext(a, io, false, dir, null, 524289, &why));
+    const wide_rope_cfg =
+        \\{"model_type":"qwen3_5_moe","eos_token_id":1,"tie_word_embeddings":false,"text_config":{"hidden_size":64,
+        \\"shared_expert_intermediate_size":128,"moe_intermediate_size":128,"num_experts":8,"num_experts_per_tok":2,
+        \\"num_hidden_layers":4,"num_attention_heads":4,"num_key_value_heads":2,"head_dim":256,"vocab_size":97,
+        \\"layer_types":["linear_attention","linear_attention","linear_attention","full_attention"],
+        \\"linear_num_key_heads":2,"linear_num_value_heads":4,"linear_key_head_dim":16,
+        \\"linear_value_head_dim":16,"linear_conv_kernel_dim":4,"max_position_embeddings":262144,
+        \\"partial_rotary_factor":0.5,"rope_parameters":{"rope_theta":10000000,"partial_rotary_factor":0.5,
+        \\"mrope_interleaved":true,"mrope_section":[22,22,20]}}}
+    ;
+    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = wide_rope_cfg });
+    try std.testing.expectEqual(@as(?u32, null), try laneContext(a, io, false, dir, 2.0, 32768, &why));
+    try std.testing.expect(std.mem.indexOf(u8, why, "64 rotary dims") != null);
 }
