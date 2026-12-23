@@ -1154,6 +1154,26 @@
       "family": "inkling2"
     },
     {
+      "name": "TF_METAL4",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": "1",
+      "host": "metal4-env-parser",
+      "selector": "zig/src/families/inkling2/metal/small_model.zig:471",
+      "alternatives": [
+        {
+          "value": null
+        },
+        {
+          "value": "0",
+          "expect": "equal"
+        }
+      ],
+      "family": "inkling2"
+    },
+    {
       "name": "QWEN27_METAL_ANE_DENSE_SINGLE_RANK",
       "kind": "family",
       "backends": [
