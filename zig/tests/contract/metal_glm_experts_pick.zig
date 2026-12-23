@@ -21,30 +21,13 @@ const MAXR = 16;
 const swiglu_limit: f32 = 10.0;
 const scale: f32 = 2.5; // config.zig's routed_scale
 
-/// kernels.zig's pickSources over the one-row gathers: groups take pick u by the select's routine, no member lists.
+/// The loader's pickSources over the one-row gathers: groups take pick u by the select's routine, no member lists.
 pub fn texts(a: std.mem.Allocator) ![2][]u8 {
     const t = try experts.texts(a);
     defer for (t) |x| a.free(x);
-    const member = "  if (!shared && u >= UCOUNT[0]) return;\n  const int pick = shared ? (m < R ? m * TOPK : -1) : UMEM[u * MAXR + m];";
-    const by_pick = "  const int pick = shared ? (m < R ? m * TOPK : -1) : u;";
-    const edits = [_][2][]const u8{
-        .{ member, by_pick },
-        .{ "  const size_t e = shared ? 0 : size_t(UIDS[u]);", "  const size_t e = shared ? 0 : size_t(tf_route_pick_at(RLOGITS, RBIAS, u, lane, u == TOPK - 1 && threadgroup_position_in_grid.y == 0, RPICK, RWTS, RSCALE));" },
-        .{ "  const device int32_t* UIDS [[buffer(11)]],\n  const device int32_t* UMEM [[buffer(12)]],\n  const device int32_t* UCOUNT [[buffer(13)]],", "  const device float* RLOGITS [[buffer(11)]],\n  const device float* RBIAS [[buffer(12)]],\n  device int32_t* RPICK [[buffer(13)]]," },
-        .{ "  device bfloat16_t* ACT [[buffer(15)]],", "  device bfloat16_t* ACT [[buffer(15)]],\n  device float* RWTS [[buffer(16)]],\n  constant float& RSCALE [[buffer(17)]]," },
-    };
-    var gu = try a.dupe(u8, t[2]);
-    defer a.free(gu);
-    for (edits) |x| {
-        if (std.mem.count(u8, gu, x[0]) != 1) return error.KernelCompile;
-        const next = try std.mem.replaceOwned(u8, a, gu, x[0], x[1]);
-        a.free(gu);
-        gu = next;
-    }
     const core = try route.source(a, shape);
     defer a.free(core);
-    if (std.mem.count(u8, t[3], member) != 1) return error.KernelCompile;
-    return .{ try std.mem.concat(a, u8, &.{ core, gu }), try std.mem.replaceOwned(u8, a, t[3], member, by_pick) };
+    return tf.glm.kernels.pickSources(a, core, t[2], t[3]);
 }
 
 /// Rows: one-row MoE layers launched one after another, each on its own input and logits row; n, k: N and D.

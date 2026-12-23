@@ -304,8 +304,23 @@ fn edit(gpa: std.mem.Allocator, src: []const u8, old: []const u8, new: []const u
     return std.mem.replaceOwned(u8, gpa, src, old, new);
 }
 
+/// The routed experts and the shared one in one gather: gate/up and down at four outputs a simdgroup, then at two.
+pub fn gatherSources(gpa: std.mem.Allocator) ![4][]u8 {
+    const pick_slot = "const int u = PART == 1 ? MAXU : int(threadgroup_position_in_grid.z);"; // the shared expert: grid z rows * topk, past the routed ids
+    const gu = try edit(gpa, comptime kernelOf("moe_gateup_2").source ++ templateInstance("tf_glm5_fused_moe_gateup", "4096, 2048, 4, 8, 16, 128, 0, 4, 16, 8", "glm_moe_gateup_0"), pick_slot, "const int u = PART == 1 ? MAXU : (int(threadgroup_position_in_grid.z) == int(X_shape[0]) * TOPK ? MAXU : int(threadgroup_position_in_grid.z));");
+    errdefer gpa.free(gu);
+    const down = try edit(gpa, comptime kernelOf("moe_down_2").source ++ templateInstance("tf_glm5_fused_moe_down", "2048, 4096, 4, 8, 16, 128, 0, 4, 16, 8, bfloat16_t", "glm_moe_down_0"), pick_slot, "const int u = PART == 1 ? MAXU : (int(threadgroup_position_in_grid.z) == int(ACT_shape[0]) * TOPK ? MAXU : int(threadgroup_position_in_grid.z));");
+    errdefer gpa.free(down);
+    const gu_two = try std.mem.replaceOwned(u8, gpa, gu, "<4096, 2048, 4, 8, 16, 128, 0, 4, 16, 8>", "<4096, 2048, 2, 8, 16, 128, 0, 4, 16, 8>");
+    errdefer gpa.free(gu_two);
+    const down_two = try std.mem.replaceOwned(u8, gpa, down, "<2048, 4096, 4, 8, 16, 128, 0, 4, 16, 8, bfloat16_t>", "<2048, 4096, 2, 8, 16, 128, 0, 4, 16, 8, bfloat16_t>");
+    errdefer gpa.free(down_two);
+    if (std.mem.eql(u8, gu_two, gu) or std.mem.eql(u8, down_two, down)) return error.KernelCompile;
+    return .{ gu, down, gu_two, down_two };
+}
+
 /// One row's experts with no select launch: gate/up groups replay the select's picks, slot u takes pick u (same slots).
-fn pickSources(gpa: std.mem.Allocator, route_core: []const u8, gu: []const u8, down: []const u8) ![2][]u8 {
+pub fn pickSources(gpa: std.mem.Allocator, route_core: []const u8, gu: []const u8, down: []const u8) ![2][]u8 {
     const member = "  if (!shared && u >= UCOUNT[0]) return;\n  const int pick = shared ? (m < R ? m * TOPK : -1) : UMEM[u * MAXR + m];";
     const by_pick = "  const int pick = shared ? (m < R ? m * TOPK : -1) : u;";
     const g1 = try edit(gpa, gu, member, by_pick);
@@ -455,22 +470,13 @@ fn assemble(gpa: std.mem.Allocator, device: mtl.Device, k: *Kernels, visitor: an
     const shared_down_src = comptime kernelOf("moe_down_1").source ++ templateInstance("tf_glm5_fused_moe_down", "2048, 4096, 1, 8, 16, 128, 1, 4, 16, 8, bfloat16_t", "glm_shared_down");
     jobs[generated.len + 16] = .{ .device = device, .source = shared_gu_src, .names = &.{"glm_shared_gateup"}, .out = @as(*[1]mtl.Pipeline, &k.shared_gateup) };
     jobs[generated.len + 17] = .{ .device = device, .source = shared_down_src, .names = &.{"glm_shared_down"}, .out = @as(*[1]mtl.Pipeline, &k.shared_down) };
-    const pick_slot = "const int u = PART == 1 ? MAXU : int(threadgroup_position_in_grid.z);"; // the shared expert: grid z rows * topk, past the routed ids
-    const gu0_src = try std.mem.replaceOwned(u8, gpa, comptime kernelOf("moe_gateup_2").source ++ templateInstance("tf_glm5_fused_moe_gateup", "4096, 2048, 4, 8, 16, 128, 0, 4, 16, 8", "glm_moe_gateup_0"), pick_slot, "const int u = PART == 1 ? MAXU : (int(threadgroup_position_in_grid.z) == int(X_shape[0]) * TOPK ? MAXU : int(threadgroup_position_in_grid.z));");
-    defer gpa.free(gu0_src);
-    const down0_src = try std.mem.replaceOwned(u8, gpa, comptime kernelOf("moe_down_2").source ++ templateInstance("tf_glm5_fused_moe_down", "2048, 4096, 4, 8, 16, 128, 0, 4, 16, 8, bfloat16_t", "glm_moe_down_0"), pick_slot, "const int u = PART == 1 ? MAXU : (int(threadgroup_position_in_grid.z) == int(ACT_shape[0]) * TOPK ? MAXU : int(threadgroup_position_in_grid.z));");
-    defer gpa.free(down0_src);
-    if (std.mem.indexOf(u8, gu0_src, pick_slot) != null or std.mem.indexOf(u8, down0_src, pick_slot) != null) return error.KernelCompile;
-    jobs[generated.len + 18] = .{ .device = device, .source = gu0_src, .names = &.{"glm_moe_gateup_0"}, .out = @as(*[1]mtl.Pipeline, &k.moe_gateup_0) };
-    jobs[generated.len + 19] = .{ .device = device, .source = down0_src, .names = &.{"glm_moe_down_0"}, .out = @as(*[1]mtl.Pipeline, &k.moe_down_0) };
-    const gu0_one = try std.mem.replaceOwned(u8, gpa, gu0_src, "<4096, 2048, 4, 8, 16, 128, 0, 4, 16, 8>", "<4096, 2048, 2, 8, 16, 128, 0, 4, 16, 8>");
-    defer gpa.free(gu0_one);
-    const down0_one = try std.mem.replaceOwned(u8, gpa, down0_src, "<2048, 4096, 4, 8, 16, 128, 0, 4, 16, 8, bfloat16_t>", "<2048, 4096, 2, 8, 16, 128, 0, 4, 16, 8, bfloat16_t>");
-    defer gpa.free(down0_one);
-    if (std.mem.eql(u8, gu0_one, gu0_src) or std.mem.eql(u8, down0_one, down0_src)) return error.KernelCompile;
-    jobs[generated.len + 20] = .{ .device = device, .source = gu0_one, .names = &.{"glm_moe_gateup_0"}, .out = @as(*[1]mtl.Pipeline, &k.moe_gateup_0_one) };
-    jobs[generated.len + 21] = .{ .device = device, .source = down0_one, .names = &.{"glm_moe_down_0"}, .out = @as(*[1]mtl.Pipeline, &k.moe_down_0_one) };
-    const picks = try pickSources(gpa, route_core, gu0_one, down0_one);
+    const gathers = try gatherSources(gpa);
+    defer for (gathers) |x| gpa.free(x);
+    jobs[generated.len + 18] = .{ .device = device, .source = gathers[0], .names = &.{"glm_moe_gateup_0"}, .out = @as(*[1]mtl.Pipeline, &k.moe_gateup_0) };
+    jobs[generated.len + 19] = .{ .device = device, .source = gathers[1], .names = &.{"glm_moe_down_0"}, .out = @as(*[1]mtl.Pipeline, &k.moe_down_0) };
+    jobs[generated.len + 20] = .{ .device = device, .source = gathers[2], .names = &.{"glm_moe_gateup_0"}, .out = @as(*[1]mtl.Pipeline, &k.moe_gateup_0_one) };
+    jobs[generated.len + 21] = .{ .device = device, .source = gathers[3], .names = &.{"glm_moe_down_0"}, .out = @as(*[1]mtl.Pipeline, &k.moe_down_0_one) };
+    const picks = try pickSources(gpa, route_core, gathers[2], gathers[3]);
     defer gpa.free(picks[0]);
     defer gpa.free(picks[1]);
     jobs[generated.len + 25] = .{ .device = device, .source = picks[0], .names = &.{"glm_moe_gateup_0"}, .out = @as(*[1]mtl.Pipeline, &k.moe_gateup_pick) };
