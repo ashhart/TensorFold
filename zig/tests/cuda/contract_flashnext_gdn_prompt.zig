@@ -9,25 +9,32 @@ const c = core.contract.spec;
 const g = core.contract.gates;
 
 const nk = 16;
-const nv = 48;
 const dk = 128;
 const dv = 128;
 const key_n = nk * dk;
-const value_n = nv * dv;
-const state_len = nv * dv * dk * 4;
+const max_rows: usize = 3072;
 
 fn noSums(_: c.Shape) usize {
     return 0;
 }
 
-const served = [_]c.Shape{
-    .{ .rows = 1, .n = value_n, .k = dk },
-    .{ .rows = 15, .n = value_n, .k = dk },
-    .{ .rows = 16, .n = value_n, .k = dk },
-    .{ .rows = 17, .n = value_n, .k = dk },
-    .{ .rows = 64, .n = value_n, .k = dk },
-    .{ .rows = 129, .n = value_n, .k = dk },
-};
+fn servedFor(comptime n_v: usize) [9]c.Shape {
+    const vn = n_v * dv;
+    return .{
+        .{ .rows = 1, .n = vn, .k = dk },
+        .{ .rows = 15, .n = vn, .k = dk },
+        .{ .rows = 16, .n = vn, .k = dk },
+        .{ .rows = 17, .n = vn, .k = dk },
+        .{ .rows = 64, .n = vn, .k = dk },
+        .{ .rows = 129, .n = vn, .k = dk },
+        .{ .rows = 257, .n = vn, .k = dk },
+        .{ .rows = 1024, .n = vn, .k = dk },
+        .{ .rows = max_rows, .n = vn, .k = dk },
+    };
+}
+
+const served_48 = servedFor(48);
+const served_32 = servedFor(32);
 
 pub const Mode = enum { separate, in_place, swapped_keys };
 
@@ -35,6 +42,7 @@ pub const Case = struct {
     rig: rig_.Rig,
     candidate: cuda.Function,
     baseline: cuda.Function,
+    nv: usize,
     mode: Mode,
     rows: usize = 0,
     ins: [5]u64 = @splat(0),
@@ -45,6 +53,14 @@ pub const Case = struct {
     seen: std.ArrayList(u8) = .empty,
     msg: [160]u8 = undefined,
 
+    fn valueN(self: *const Case) usize {
+        return self.nv * dv;
+    }
+
+    fn stateLen(self: *const Case) usize {
+        return self.nv * dv * dk * 4;
+    }
+
     pub fn deinit(self: *Case) void {
         if (self.fresh) |f| self.rig.gpu.gpa.free(f);
         self.seen.deinit(self.rig.gpu.gpa);
@@ -52,15 +68,16 @@ pub const Case = struct {
     }
 
     pub fn kernel(self: *Case) g.Kernel {
+        const is_qwen4 = self.nv == 32;
         return .{
             .ctx = self,
             .vt = &vt,
             .control = if (self.mode == .swapped_keys) .shapes else null,
             .spec = .{
                 .name = switch (self.mode) {
-                    .separate => "cuda flashnext DeltaNet prompt chain fn_gdn_rows_prompt separate-state",
-                    .in_place => "cuda flashnext DeltaNet prompt chain fn_gdn_rows_prompt in-place",
-                    .swapped_keys => "control: cuda flashnext fn_gdn_rows_prompt swaps q and k",
+                    .separate => if (is_qwen4) "cuda flashnext DeltaNet prompt chain fn_gdn_rows_prompt nv32 separate-state" else "cuda flashnext DeltaNet prompt chain fn_gdn_rows_prompt separate-state",
+                    .in_place => if (is_qwen4) "cuda flashnext DeltaNet prompt chain fn_gdn_rows_prompt nv32 in-place" else "cuda flashnext DeltaNet prompt chain fn_gdn_rows_prompt in-place",
+                    .swapped_keys => if (is_qwen4) "control: cuda flashnext fn_gdn_rows_prompt nv32 swaps q and k" else "control: cuda flashnext fn_gdn_rows_prompt swaps q and k",
                 },
                 .accum = .none,
                 .depth = noSums,
@@ -69,7 +86,7 @@ pub const Case = struct {
                 .replaces = "fn_gdn_rows_to",
                 .in_place = self.mode == .in_place,
                 .tiles = .{ .{ .size = 16 }, .{}, .{} },
-                .served = &served,
+                .served = if (is_qwen4) &served_32 else &served_48,
             },
         };
     }
@@ -87,7 +104,8 @@ pub const Case = struct {
         const a = self.rig.gpu.gpa;
         if (self.fresh) |f| a.free(f);
         self.fresh = null;
-        if (shape.rows == 0 or shape.rows > 256 or shape.n != value_n or shape.k != dk) return false;
+        const vn = self.valueN();
+        if (shape.rows == 0 or shape.rows > max_rows or shape.n != vn or shape.k != dk) return false;
         self.rows = shape.rows;
         var prng = std.Random.DefaultPrng.init(seed ^ 0x70726d70);
         const r = prng.random();
@@ -95,11 +113,11 @@ pub const Case = struct {
         defer a.free(qn);
         const kn = try self.f32s(self.rows * key_n, r, -0.1, 0.1);
         defer a.free(kn);
-        const v = try self.f32s(self.rows * value_n, r, -1, 1);
+        const v = try self.f32s(self.rows * vn, r, -1, 1);
         defer a.free(v);
-        const gb = try self.f32s(self.rows * nv * 2, r, 0.5, 1.0);
+        const gb = try self.f32s(self.rows * self.nv * 2, r, 0.5, 1.0);
         defer a.free(gb);
-        const st = try self.f32s(nv * dv * dk, r, -0.5, 0.5);
+        const st = try self.f32s(self.nv * dv * dk, r, -0.5, 0.5);
         defer a.free(st);
         if (fill == .nonfinite) {
             qn[3] = std.math.nan(f32);
@@ -111,7 +129,7 @@ pub const Case = struct {
         for ([_][]const f32{ qn, kn, v, gb, st }, &self.ins) |buf, *dst| {
             dst.* = try self.rig.input(std.mem.sliceAsBytes(buf));
         }
-        self.lens = .{ self.rows * value_n * 4, state_len };
+        self.lens = .{ self.rows * vn * 4, self.stateLen() };
         for (self.lens, &self.outs) |len, *dst| dst.* = try self.rig.output(len);
         self.base = try self.rig.scratch(self.lens[0] + self.lens[1]);
         if (self.mode == .in_place) self.fresh = try a.dupe(u8, std.mem.sliceAsBytes(st));
@@ -132,7 +150,7 @@ pub const Case = struct {
         a.add(self.outs[1]);
         a.add(@as(c_int, @intCast(self.rows)));
         a.add(self.outs[0]);
-        try cuda.launch.launch(self.candidate, .{ .grid = .{ .x = nv, .y = dv / 32 }, .block = .{ .x = 512 } }, self.rig.s, &a);
+        try cuda.launch.launch(self.candidate, .{ .grid = .{ .x = @intCast(self.nv), .y = dv / 32 }, .block = .{ .x = 512 } }, self.rig.s, &a);
         try self.rig.s.synchronize();
     }
 
@@ -142,7 +160,7 @@ pub const Case = struct {
         a.add(self.base + self.lens[0]);
         a.add(@as(c_int, @intCast(self.rows)));
         a.add(self.base);
-        try cuda.launch.launch(self.baseline, .{ .grid = .{ .x = nv, .y = dv / 16 }, .block = .{ .x = 128 } }, self.rig.s, &a);
+        try cuda.launch.launch(self.baseline, .{ .grid = .{ .x = @intCast(self.nv), .y = dv / 16 }, .block = .{ .x = 128 } }, self.rig.s, &a);
         try self.rig.s.synchronize();
         return self.rig.bytes(self.base, self.count());
     }
@@ -166,28 +184,40 @@ pub const Case = struct {
 
 pub const Set = struct {
     a: std.mem.Allocator,
-    cases: [3]Case = undefined,
+    batch_qwen4: cuda.Module,
+    cases: [6]Case = undefined,
     made: usize = 0,
 
     pub fn init(gpu: check_.Gpu, s: cuda.Stream, batch: *const cuda.Module, a: std.mem.Allocator, kernels: *std.ArrayList(g.Kernel)) !*Set {
         const self = try a.create(Set);
         errdefer a.destroy(self);
-        self.* = .{ .a = a };
-        const candidate = try batch.function("fn_gdn_rows_prompt");
-        const baseline = try batch.function("fn_gdn_rows_to");
+        self.a = a;
+        self.made = 0;
+        self.batch_qwen4 = try cuda.Module.load(gpu.d, cuda.kernels.flashnext_batch_qwen4);
+        errdefer self.batch_qwen4.unload();
+        const groups = [_]struct { nv: usize, mod: *const cuda.Module }{
+            .{ .nv = 48, .mod = batch },
+            .{ .nv = 32, .mod = &self.batch_qwen4 },
+        };
         errdefer {
             for (self.cases[0..self.made]) |*item| item.deinit();
         }
-        for (std.enums.values(Mode), &self.cases) |mode, *item| {
-            item.* = .{ .rig = .{ .gpu = gpu, .s = s }, .candidate = candidate, .baseline = baseline, .mode = mode };
-            self.made += 1;
-            try kernels.append(a, item.kernel());
+        for (groups) |grp| {
+            const candidate = try grp.mod.function("fn_gdn_rows_prompt");
+            const baseline = try grp.mod.function("fn_gdn_rows_to");
+            for (std.enums.values(Mode)) |mode| {
+                const item = &self.cases[self.made];
+                item.* = .{ .rig = .{ .gpu = gpu, .s = s }, .candidate = candidate, .baseline = baseline, .nv = grp.nv, .mode = mode };
+                self.made += 1;
+                try kernels.append(a, item.kernel());
+            }
         }
         return self;
     }
 
     pub fn deinit(self: *Set) void {
         for (self.cases[0..self.made]) |*item| item.deinit();
+        self.batch_qwen4.unload();
         self.a.destroy(self);
     }
 };
