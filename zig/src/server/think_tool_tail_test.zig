@@ -86,7 +86,7 @@ fn verify(seen: Seen, count: usize, reasoning: []const u8, answer: []const u8) !
 }
 
 fn check(a: Allocator, c: Case, body: []const u8, after: []const u8, count: usize, reasoning: []const u8, answer: []const u8) !void {
-    const open = if (!c.own_open) "" else if (c.markers.open.len > 0) c.markers.open else if (std.mem.eql(u8, c.markers.close, reply.mm_markers.close)) "<mm:think>" else "<think>";
+    const open = if (!c.own_open) "" else if (c.markers.open.len > 0) c.markers.open else if (std.mem.eql(u8, c.markers.close, reply.mm_markers.close)) "<mm:think>" else if (std.mem.eql(u8, c.markers.close, reply.mistral_markers.close)) "[THINK]" else "<think>";
     const before = try std.mem.concat(a, u8, &.{ open, "\n", body });
     for ([_]bool{ true, false }) |single_close| {
         var tokens: std.ArrayList(u32) = .empty;
@@ -324,4 +324,114 @@ test "thinking tail: accepted and rejected unclosed envelopes own their followin
     try checkUnclosed(a, "before " ++ rejected ++ " retained " ++ accepted ++ " after", 1, "before  after", rejected ++ " retained");
     try checkUnclosed(a, "before " ++ rejected ++ " first " ++ malformed ++ " second", 0, "before", rejected ++ " first " ++ malformed ++ " second");
     try checkUnclosed(a, "before " ++ accepted ++ " between " ++ accepted ++ " after", 2, "before  between  after", "");
+}
+
+test "thinking tail: mistral optional [THINK], close-without-open, direct [TOOL_CALLS], unclosed [THINK], and closed tail" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const m = reply.mistral_markers;
+    const call = "[TOOL_CALLS]lookup[ARGS]{\"q\":\"example\"}";
+    const settings: pre.Text = .{ .markers = m, .close_token = true };
+
+    // 1. Direct [TOOL_CALLS] with no [THINK]...[/THINK] parses as tool_calls (whole & streamed).
+    {
+        var tokens: std.ArrayList(u32) = .empty;
+        for (call) |byte| try tokens.append(a, byte);
+        try tokens.append(a, pre.eos);
+        var whole = try pre.sendText(tokens.items, true, request ++ "}", settings, null);
+        defer whole.deinit();
+        try verify(try observe(a, &whole, false), 1, "", "");
+        for ([_]?usize{ 1, 2, 3, null, 4096 }) |stride| {
+            var stream = try pre.sendText(tokens.items, true, request ++ ",\"stream\":true}", settings, stride);
+            defer stream.deinit();
+            try verify(try observe(a, &stream, true), 1, "", "");
+        }
+    }
+
+    // 2. Direct text reply with no [THINK] streams into content, not reasoning.
+    {
+        var tokens: std.ArrayList(u32) = .empty;
+        for ("Done.") |byte| try tokens.append(a, byte);
+        try tokens.append(a, pre.eos);
+        var whole = try pre.sendText(tokens.items, true, request ++ "}", settings, null);
+        defer whole.deinit();
+        try verify(try observe(a, &whole, false), 0, "", "Done.");
+        for ([_]?usize{ 1, 2, 4096 }) |stride| {
+            var stream = try pre.sendText(tokens.items, true, request ++ ",\"stream\":true}", settings, stride);
+            defer stream.deinit();
+            try verify(try observe(a, &stream, true), 0, "", "Done.");
+        }
+    }
+
+    // 3. Missing-opener replies that still emit [/THINK] split reasoning/content without leaking [/THINK].
+    for ([_]bool{ true, false }) |single_close| {
+        const mode: pre.Text = .{ .markers = m, .close_token = single_close };
+
+        // 3a. Bare close: "[/THINK]Done." -> reasoning = "", content = "Done." (whole and every stream stride).
+        {
+            var tokens: std.ArrayList(u32) = .empty;
+            if (single_close) try tokens.append(a, pre.think_end) else for (m.close) |byte| try tokens.append(a, byte);
+            for ("Done.") |byte| try tokens.append(a, byte);
+            try tokens.append(a, pre.eos);
+            var whole = try pre.sendText(tokens.items, true, request ++ "}", mode, null);
+            defer whole.deinit();
+            try verify(try observe(a, &whole, false), 0, "", "Done.");
+            for ([_]?usize{ 1, 2, 3, 7, 31, null, 4096 }) |stride| {
+                var stream = try pre.sendText(tokens.items, true, request ++ ",\"stream\":true}", mode, stride);
+                defer stream.deinit();
+                try verify(try observe(a, &stream, true), 0, "", "Done.");
+            }
+        }
+
+        // 3b. Missing-opener reasoning + close: "Plan it.\n[/THINK]\n\nDone."
+        {
+            var tokens: std.ArrayList(u32) = .empty;
+            for ("Plan it.\n") |byte| try tokens.append(a, byte);
+            if (single_close) try tokens.append(a, pre.think_end) else for (m.close) |byte| try tokens.append(a, byte);
+            for ("\n\nDone.") |byte| try tokens.append(a, byte);
+            try tokens.append(a, pre.eos);
+            var whole = try pre.sendText(tokens.items, true, request ++ "}", mode, null);
+            defer whole.deinit();
+            try verify(try observe(a, &whole, false), 0, "Plan it.", "Done.");
+            var stream_whole = try pre.sendText(tokens.items, true, request ++ ",\"stream\":true}", mode, 4096);
+            defer stream_whole.deinit();
+            try verify(try observe(a, &stream_whole, true), 0, "Plan it.", "Done.");
+            // Even under fine-grained streaming before [/THINK] arrives, literal [/THINK] never leaks into content.
+            for ([_]usize{ 1, 3 }) |stride| {
+                var stream = try pre.sendText(tokens.items, true, request ++ ",\"stream\":true}", mode, stride);
+                defer stream.deinit();
+                const seen = try observe(a, &stream, true);
+                try std.testing.expect(std.mem.indexOf(u8, seen.content.items, m.close) == null);
+            }
+        }
+    }
+
+    // 4. Unclosed [THINK] followed by [TOOL_CALLS] promotes the call out of reasoning.
+    {
+        const raw = "[THINK]Plan.\n" ++ call;
+        var tokens: std.ArrayList(u32) = .empty;
+        for (raw) |byte| try tokens.append(a, byte);
+        try tokens.append(a, pre.eos);
+        var whole = try pre.sendText(tokens.items, true, request ++ "}", settings, null);
+        defer whole.deinit();
+        try verify(try observe(a, &whole, false), 1, "Plan.", "");
+        for ([_]?usize{ 1, 3, 4096 }) |stride| {
+            var stream = try pre.sendText(tokens.items, true, request ++ ",\"stream\":true}", settings, stride);
+            defer stream.deinit();
+            try verify(try observe(a, &stream, true), 1, "Plan.", "");
+        }
+    }
+
+    // 5. Closed [THINK] containing trailing [TOOL_CALLS] lifts them; trailing prose or incomplete JSON stays reasoning.
+    const mc: Case = .{ .call = call, .markers = m, .own_open = true };
+    try check(a, mc, "Plan.\n" ++ call, "", 1, "Plan.", "");
+    try check(a, mc, "Plan.\n" ++ call ++ "\n" ++ call, "", 2, "Plan.", "");
+    try check(a, mc, "Plan.\n" ++ call ++ "\nMore reasoning.", "", 0, "Plan.\n" ++ call ++ "\nMore reasoning.", "");
+    try check(a, mc, "Plan.\n" ++ call, "\nDone.", 0, "Plan.\n" ++ call, "Done.");
+
+    const partial = "[THINK]Plan.[TOOL_CALLS]lookup[ARGS]{\"q\":\"cut[/THINK]";
+    const split = try reply.splitThinking(a, partial, true, m);
+    try std.testing.expectEqualStrings("Plan.[TOOL_CALLS]lookup[ARGS]{\"q\":\"cut", split.reasoning);
+    try std.testing.expectEqualStrings("", split.answer);
 }

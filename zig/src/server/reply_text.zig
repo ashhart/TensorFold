@@ -9,8 +9,8 @@ pub const Markers = struct { open: []const u8, close: []const u8, optional: bool
 pub const think_markers: Markers = .{ .open = "", .close = "</think>" };
 /// MiniMax-M3's adaptive thinking: the reply writes `<mm:think>...</mm:think>` itself, or `</mm:think>` alone.
 pub const mm_markers: Markers = .{ .open = "", .close = "</mm:think>" };
-/// Mistral 5 Tekken v15 thinking: the reply writes `[THINK]...[/THINK]` itself.
-pub const mistral_markers: Markers = .{ .open = "", .close = "[/THINK]" };
+/// Mistral 5 Tekken v15 thinking: the reply writes `[THINK]...[/THINK]` itself, or answers directly without `[THINK]`.
+pub const mistral_markers: Markers = .{ .open = "", .close = "[/THINK]", .optional = true };
 /// Opener written by a reply when its template leaves thinking open (Kolibri 1, MiniMax-M3, Mistral 5).
 const think_open = "<think>";
 pub fn openMarker(m: Markers) []const u8 {
@@ -166,35 +166,26 @@ pub fn splitThinkingAt(a: Allocator, full: []const u8, finished: bool, m: Marker
         return .{ .reasoning = "", .answer = text };
     }
     var shift: usize = 0;
-    if (m.open.len > 0) {
-        const rest = text[m.open.len..];
-        const trimmed = trimNewlines(rest);
-        shift = m.open.len + (rest.len - trimmed.len);
+    var optional_no_open = false;
+    const opener = if (m.open.len > 0) m.open else openMarker(m);
+    if (m.open.len > 0 or std.mem.startsWith(u8, text, opener)) {
+        const trimmed = trimNewlines(text[opener.len..]);
+        shift = text.len - trimmed.len;
         text = trimmed;
-    } else if (std.mem.startsWith(u8, text, openMarker(m))) {
-        const rest = text[openMarker(m).len..];
-        const trimmed = trimNewlines(rest);
-        shift = openMarker(m).len + (rest.len - trimmed.len);
-        text = trimmed;
-    } else if (!finished and std.mem.startsWith(u8, openMarker(m), text)) {
+    } else if (!finished and std.mem.startsWith(u8, opener, text)) {
         return .{ .reasoning = "", .answer = "" }; // held while the reply may still be writing that opener
-    } else if (m.optional) {
-        var held: usize = 0; // a reply without the opener answers: only a partial call opener is held while it streams
-        for (o.calls) |c| held = @max(held, if (finished) 0 else partialTag(text, c[0]));
-        return .{ .reasoning = "", .answer = text[0 .. text.len - held] };
-    }
+    } else if (m.optional) optional_no_open = true;
     if (at) |v| at = if (v >= shift) v - shift else null;
     // a marker find starts at the last scanned offset less the longest needle: a partial one could begin there
-    var sc = scan;
+    var sc = if (m.close.len == 0) null else scan; // an empty needle's find is 0, not a frontier offset
     var longest: usize = @max(1, m.close.len);
-    for (o.calls) |c| longest = @max(longest, c[0].len);
-    if (m.close.len == 0) sc = null; // an empty needle's find is 0, not a frontier offset
     for (o.calls) |c| {
+        longest = @max(longest, c[0].len);
         if (c[0].len == 0) sc = null;
     }
     const searched: usize = if (sc) |s| @min(s.scanned, text.len) -| (longest - 1) else 0;
     const end: ?usize = switch (close) {
-        .spelled => if (sc) |s| (s.close_at orelse found: {
+        .spelled => if (optional_no_open and m.close.len == 0) null else if (sc) |s| (s.close_at orelse found: {
             const p = findTag(text, searched, m.close);
             if (p) |v| s.close_at = v;
             break :found p;
@@ -206,11 +197,17 @@ pub fn splitThinkingAt(a: Allocator, full: []const u8, finished: bool, m: Marker
         if (at_end + m.close.len <= text.len and std.mem.startsWith(u8, text[at_end..], m.close)) {
             const reasoning = text[0..at_end];
             const answer = trimNewlines(text[at_end + m.close.len ..]);
-            if (pyStrip(answer).len == 0) if (@import("reply_tool_tail.zig").start(reasoning, o)) |call_start|
+            if (pyStrip(answer).len == 0) if (try @import("reply_tool_tail.zig").start(a, reasoning, o)) |call_start|
                 return .{ .reasoning = reasoning[0..call_start], .answer = if (finished) reasoning[call_start..] else "" };
             return .{ .reasoning = reasoning, .answer = answer };
         }
         // the close token's bytes are not where the text says: the whole text is reasoning
+    }
+    if (optional_no_open and close != .token) {
+        if (sc) |s| s.scanned = text.len;
+        var held: usize = if (!finished and close != .pending) partialTag(text, m.close) else 0;
+        for (o.calls) |c| held = @max(held, if (finished) 0 else partialTag(text, c[0]));
+        return .{ .reasoning = "", .answer = text[0 .. text.len - held] };
     }
     var call: ?usize = null;
     if (sc) |s| {
@@ -226,7 +223,7 @@ pub fn splitThinkingAt(a: Allocator, full: []const u8, finished: bool, m: Marker
     if (call) |at_call| {
         // a call written before the block closes: held while the block may still close, the answer if the reply ends
         if (!finished) return .{ .reasoning = text[0..at_call], .answer = "" };
-        for (o.calls) |c| if (std.mem.startsWith(u8, text[at_call..], c[0]) and find(text[at_call..], c[1]) != null)
+        for (o.calls) |c| if (std.mem.startsWith(u8, text[at_call..], c[0]) and (if (std.mem.eql(u8, c[1], "\x00")) (try @import("tool_mistral_scan.zig").envelopeEnd(a, text, at_call + c[0].len)) != null else find(text[at_call..], c[1]) != null))
             return .{ .reasoning = text[0..at_call], .answer = text[at_call..], .unclosed_tools = true };
         return .{ .reasoning = text, .answer = "" };
     }

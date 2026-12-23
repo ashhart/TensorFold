@@ -84,3 +84,47 @@ test "reply text: an optional think block, a reply that opens one splits, a bare
         try std.testing.expectEqualStrings(case[3], got.answer);
     }
 }
+
+test "reply text: Mistral optional [THINK] splits close-without-open while preserving direct answers and calls" {
+    const a = std.testing.allocator;
+    const m = reply_text.mistral_markers;
+    for ([_]bool{ true, false }) |finished| {
+        // Close-without-open splits reasoning and strips [/THINK] for both spelled and token closes.
+        const planned = "Plan it.\n[/THINK]\n\nDone.";
+        const s_plan = try reply_text.splitThinking(a, planned, finished, m);
+        try std.testing.expectEqualStrings("Plan it.\n", s_plan.reasoning);
+        try std.testing.expectEqualStrings("Done.", s_plan.answer);
+        const t_plan = try reply_text.splitThinkingAt(a, planned, finished, m, .{ .token = "Plan it.\n".len }, null);
+        try std.testing.expectEqualStrings("Plan it.\n", t_plan.reasoning);
+        try std.testing.expectEqualStrings("Done.", t_plan.answer);
+
+        const bare_close = "[/THINK]Done.";
+        const s_bare = try reply_text.splitThinking(a, bare_close, finished, m);
+        try std.testing.expectEqualStrings("", s_bare.reasoning);
+        try std.testing.expectEqualStrings("Done.", s_bare.answer);
+        const t_bare = try reply_text.splitThinkingAt(a, bare_close, finished, m, .{ .token = 0 }, null);
+        try std.testing.expectEqualStrings("", t_bare.reasoning);
+        try std.testing.expectEqualStrings("Done.", t_bare.answer);
+
+        // Direct plain text and direct [TOOL_CALLS] stay answer-only with no reasoning.
+        const direct_text = try reply_text.splitThinking(a, "Done.", finished, m);
+        try std.testing.expectEqualStrings("", direct_text.reasoning);
+        try std.testing.expectEqualStrings("Done.", direct_text.answer);
+        const direct_call = try reply_text.splitThinkingAt(a, " \n[TOOL_CALLS]read[ARGS]{}", finished, m, .pending, null);
+        try std.testing.expectEqualStrings("", direct_call.reasoning);
+        try std.testing.expectEqualStrings("[TOOL_CALLS]read[ARGS]{}", direct_call.answer);
+    }
+
+    // Incremental scan holds every partial [/THINK] prefix so [/THINK]Done. never leaks into answer while streaming.
+    const bare_close = "[/THINK]Done.";
+    var scan: reply_text.SplitScan = .{};
+    for (1..bare_close.len + 1) |n| {
+        const part = try reply_text.splitThinkingAt(a, bare_close[0..n], false, m, .spelled, &scan);
+        try std.testing.expectEqualStrings("", part.reasoning);
+        if (n <= m.close.len) {
+            try std.testing.expectEqualStrings("", part.answer);
+        } else {
+            try std.testing.expectEqualStrings(bare_close[m.close.len..n], part.answer);
+        }
+    }
+}
