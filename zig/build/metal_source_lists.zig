@@ -49,6 +49,7 @@ pub const nemochonk_kernels = [_][]const u8{
     "gdp_tree.metal",
     "dsa.metal",
     "dsa_nax.metal",
+    "dsa_long.metal",
     "dsa_tree.metal",
     "dflash2.metal",
     "dflash2_lbf11.metal",
