@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Core cleanup: remove 134 dead orphan sources and 13 unwired `core/*` islands (-33,863 lines) and deduplicate loopback/URL validators (#11393).
+
 - spark25: read config fields and EOS through core and pin refusal diagnostics (#10845). Thanks to @Haki0x.
 
 - GLM CUDA: allow request starts with `--learn-conversations`, carry kept-state cut digests through disk images, and support disk snapshots at any admitted position (#11355).
