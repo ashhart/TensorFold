@@ -17,6 +17,14 @@ class CiLocalTests(unittest.TestCase):
         self.assertIn("<ip>", redacted)
         self.assertIn("127.0.0.1", redacted)
 
+    def test_redact_text_masks_an_ip_with_a_zero_padded_octet(self):
+        for octets in (("192", "168", "001", "7"), ("10", "0", "0", "05")):
+            with self.subTest(octets):
+                redacted = ci_local.redact_text("bound to " + ".".join(octets) + " port 8080")
+                self.assertEqual(redacted, "bound to <ip> port 8080")
+        kept = "zig 999.1.1.1 at 127.0.0.1 with CUDA " + ".".join(("13", "3", "1", "008"))
+        self.assertEqual(ci_local.redact_text(kept), kept)
+
     def test_os_host_plans_match_expected_platform_steps(self):
         linux_names = [s.name for s in ci_local.host_zig_steps("linux", "zig")]
         macos_names = [s.name for s in ci_local.host_zig_steps("macos", "zig")]

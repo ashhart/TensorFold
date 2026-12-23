@@ -14,7 +14,7 @@ from unittest import mock
 TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
 import bench_profile_qualify as qualify
-from bench_profile_guards import Verdict, failure_pairs
+from bench_profile_guards import Verdict, failure_pairs, private_problem
 
 
 class BenchProfileQualifyGuardsTests(unittest.TestCase):
@@ -50,6 +50,14 @@ class BenchProfileQualifyGuardsTests(unittest.TestCase):
         args = SimpleNamespace(profile_json=str(bad_profile), out_dir=str(self.root / "out"))
         with self.assertRaises(SystemExit):
             qualify.run(args)
+
+    def test_private_problem_catches_an_ipv4_with_a_zero_padded_octet(self):
+        cases = ((("192", "168", "001", "7"), True), (("10", "0", "0", "05"), True),
+                 (("13", "3", "1", "008"), False), (("127", "0", "0", "1"), False), (("999", "1", "1", "1"), False))
+        for octets, private in cases:
+            with self.subTest(octets):
+                problem = private_problem([("note", "served from " + ".".join(octets))])
+                self.assertEqual(problem is not None, private)
 
     def test_endpoint_problems_rejects_malformed_urls_and_detects_canonical_duplicates(self):
         for bad_url in (

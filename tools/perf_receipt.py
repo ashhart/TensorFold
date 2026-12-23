@@ -4,7 +4,6 @@ import argparse
 import base64
 from datetime import datetime, timezone
 import hashlib
-import ipaddress
 import json
 import math
 import os
@@ -84,16 +83,19 @@ def receipt_digest(receipt):
     return sha256_bytes(canonical_json(body))
 
 
+def _leaks_ipv4(raw):
+    """True for a non-loopback dotted quad; one with a zero-padded octet counts only in a private range."""
+    o = [int(part) for part in raw.split(".")]
+    private = o[0] == 10 or (o[0] == 172 and 16 <= o[1] <= 31) or o[:2] in ([192, 168], [169, 254])
+    return max(o) <= 255 and o != [127, 0, 0, 1] and (private or ".".join(map(str, o)) == raw)
+
+
 def has_private_text(text):
     """Detect home-directory paths or non-loopback IPv4 literals in serialized receipt text."""
     if HOME_PATH.search(text):
         return "receipt contains a home-directory path"
     for match in IPV4.finditer(text):
-        try:
-            addr = ipaddress.IPv4Address(match.group(0))
-        except ipaddress.AddressValueError:
-            continue
-        if str(addr) != "127.0.0.1":
+        if _leaks_ipv4(match.group(0)):
             return "receipt contains a non-loopback IPv4 address"
     return ""
 
