@@ -132,4 +132,24 @@ pub fn wire(b: *std.Build, parent: *std.Build.Step) void {
         conf_run.setCwd(b.path("."));
         step.dependOn(&conf_run.step);
     }
+
+    const plan_step = b.step("test-utq-plan", "UTQ backend-independent checkpoint tensor plan and budget tests");
+    parent.dependOn(plan_step);
+    for ([_]std.builtin.OptimizeMode{ .Debug, .ReleaseFast }) |mode| {
+        const utq_mod = b.createModule(.{
+            .root_source_file = b.path("zig/src/core/utq/utq.zig"),
+            .target = b.graph.host,
+            .optimize = mode,
+        });
+        const plan_test_mod = b.createModule(.{
+            .root_source_file = b.path("zig/tests/utq_plan_test.zig"),
+            .target = b.graph.host,
+            .optimize = mode,
+            .imports = &.{.{ .name = "utq_format", .module = utq_mod }},
+        });
+        const plan_run = b.addRunArtifact(b.addTest(.{ .root_module = plan_test_mod }));
+        inline for (tracked_fixtures) |f| plan_run.addFileInput(b.path(fixture_dir ++ "/" ++ f));
+        plan_run.setCwd(b.path("."));
+        plan_step.dependOn(&plan_run.step);
+    }
 }
