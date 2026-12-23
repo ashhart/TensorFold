@@ -160,7 +160,6 @@ pub const Kernels = struct {
 
     fn xsGroup(k: *const Kernels, width: u32) u16 {
         if (!k.device.tensorUnits()) return 0;
-        if (comptime @hasDecl(@import("core"), "exl3_projection")) if (k.exl3 != null) return 0;
         if (k.sn_xs128_mode) return if (width % 128 == 0) 128 else 0;
         return 64;
     }
