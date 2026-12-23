@@ -5,6 +5,9 @@ pub fn steps(b: *std.Build, cuda: *std.Build.Module, glm: *std.Build.Module, mod
     const pruned = b.addRunArtifact(b.addTest(.{ .root_module = glm, .filters = &.{"GLM pruned:"} }));
     b.step("test-glm-pruned-host", "Pruned expert admission, router geometry and stored tensor bounds without devices").dependOn(&pruned.step);
     step.dependOn(&pruned.step);
+    const loop = b.addRunArtifact(b.addTest(.{ .root_module = glm, .filters = &.{"GLM-5.4 config:"} }));
+    b.step("test-glm-loop-config-host", "GLM-5.4's released config, its layer runs and every refusal by field, without devices").dependOn(&loop.step);
+    step.dependOn(&loop.step);
     const pack_module = b.createModule(.{
         .root_source_file = b.path("zig/src/families/glm/pack_quantized.zig"),
         .target = b.graph.host,
