@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- `tools/metal_lint`: recognize the Metal 4.1 `unpack` builtin used by DeepSeek-V4.1 FP8 MMA shaders (#11534).
+
 - Add deterministic property-testing and bounded shrinking harness (`zig/src/core/prop/`, `test-prop-host`) covering lossless KV codec round-trips and IEEE-754 numeric edge cases (#11538).
 
 - Add finite-state BFS model checker (`zig/src/core/model_check/`, `test-model-check-host`) covering KV page lifecycle, `cpu_pool` shutdown, and radix eviction state models (#11536).
