@@ -63,7 +63,8 @@ pub const cuda_after = @import("registry_media.zig").cuda ++
     @import("hy4_mla_paged_records.zig").cuda ++
     @import("fitq_cuda_records.zig").cuda ++
     @import("muse_glimmer_nvfp4_records.zig").cuda ++
-    @import("nemochonk_tp_cuda_records.zig").cuda;
+    @import("nemochonk_tp_cuda_records.zig").cuda ++
+    @import("qwen4_m1_opt_records.zig").cuda;
 pub const nvcc_132_after = @import("registry_learning.zig").cuda_132 ++
     @import("paging_pending.zig").cuda_132 ++
     @import("lfm2_moe_cuda_records.zig").cuda_132 ++

@@ -56,7 +56,8 @@ pub fn fatbinGuarded(b: *std.Build, nvcc: []const u8, version: std.Build.LazyPat
     if (std.mem.eql(u8, k.name, "qwen4_gdn")) {
         const text = @import("../src/families/flashnext/hybrid_sources.zig").Gdn.cuda(b.allocator, @embedFile("../kernels/cuda/flashnext_gdn.cu")) catch @panic("Flash Next GDN source changed; a stale CRLF checkout can read as changed; regenerate Qwen4 specialization");
         const controlled = @import("../src/families/qwen4/gdn_control_source.zig").cuda(b.allocator, text) catch @panic("Qwen4 GDN control boundaries changed; a stale CRLF checkout can read as changed");
-        run.addFileArg(b.addWriteFiles().add("qwen4_gdn.cu", controlled));
+        const with_m1 = b.fmt("{s}\n#include \"qwen4_gdn_m1.cuh\"\n", .{controlled});
+        run.addFileArg(b.addWriteFiles().add("qwen4_gdn.cu", with_m1));
     } else if (std.mem.eql(u8, k.name, "qwen4_ple")) {
         const text = @import("../src/families/flashnext/hybrid_ple_source.zig").cuda(b.allocator) catch @panic("Flash Next PLE source changed; a stale CRLF checkout can read as changed; update Qwen4 geometry adapter");
         const controlled = @import("../src/families/qwen4/ple_control_source.zig").cuda(b.allocator, text) catch @panic("Qwen4 PLE controls changed; a stale CRLF checkout can read as changed");

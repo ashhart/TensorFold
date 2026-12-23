@@ -95,7 +95,8 @@ pub fn Ops(comptime G: type) type {
             try o.at(.embed);
             const h = try o.take(tokens.len, hidden * streams);
             const bytes = try std.math.mul(usize, hidden, 2);
-            if (o.model.weights.input.buffer) |table| {
+            const staged = if (comptime @hasDecl(G, "stageEmbed")) try o.gpu.stageEmbed(hidden, streams, tokens.len, h) else false;
+            if (staged) {} else if (o.model.weights.input.buffer) |table| {
                 for (tokens, 0..) |token, r| {
                     if (token >= o.model.c.vocab) return error.TokenOutOfRange;
                     for (0..streams) |s| try o.scratch.backend.copy(h.buffer, h.offset + (r * streams + s) * bytes, table, token * bytes, bytes);
@@ -167,6 +168,14 @@ pub fn Ops(comptime G: type) type {
         pub fn hcNorm(o: *Self, layer: usize, b: graph.Boundary, h: Tensor, hidden: usize, eps: f32) !Tensor {
             if (hidden != o.model.c.hidden or h.width != o.model.c.wide()) return error.Qwen4HcGeometry;
             try o.beginHc(b);
+            if (o.pre_normed) {
+                o.pre_normed = false;
+                if (comptime @hasDecl(G, "takePreNormed")) {
+                    o.trace_layer = if (b == .readout) null else layer;
+                    o.trace_scope = @import("node_trace.zig").hcScope(b);
+                    return o.gpu.takePreNormed(h.rows);
+                }
+            }
             const sums = try o.scratch.take(h.rows, h.width / 256, .f32);
             const out = try o.take(h.rows, h.width);
             try o.gpu.hcNorm(o.hc(layer, b).norm, h, sums, out, eps);
@@ -283,10 +292,11 @@ pub fn Ops(comptime G: type) type {
         }
         pub fn writebackNext(o: *Self, h: Tensor, branch: Tensor, injection: Tensor, next_layer: usize, next_b: graph.Boundary) !Tensor {
             if (comptime @hasDecl(G, "hcWritebackNorm")) {
-                if (o.trace == null) {
+                if (o.trace == null and (o.taps == null or !o.taps.?.readout)) {
                     try o.at(o.part);
                     if (try o.gpu.hcWritebackNorm(h, branch, injection, o.hc(next_layer, next_b).norm, o.model.c.eps)) {
                         o.pre_normed = true;
+                        if (comptime G.kind == .cuda) try o.scratch.rewind(o.layer_mark);
                         return h;
                     }
                 }

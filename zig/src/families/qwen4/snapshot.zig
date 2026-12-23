@@ -66,7 +66,8 @@ pub fn Snapshot(comptime B: type) type {
         }
         fn move(s: *Self, state: *State, save: bool) !void {
             var cursor: usize = 0;
-            try s.piece(state, state.layout.kv_bytes, state.layout.state_bytes, &cursor, save);
+            const state_off = if (save) state.currentOffset() else state.layout.kv_bytes;
+            try s.piece(state, state_off, state.layout.state_bytes, &cursor, save);
             for (state.layout.layers[0..state.layout.count]) |layer| {
                 if (layer.key.bytes == 0) continue;
                 const kv = s.at * s.c.kv_heads * s.c.head_dim * 2;
@@ -106,7 +107,7 @@ pub fn Snapshot(comptime B: type) type {
             state.pos = s.at;
             state.base_pos = s.at;
             state.rows = 0;
-            state.base_valid = false;
+            state.clearBase();
             state.phase = .ready;
         }
         pub fn restoreWithLogits(s: *Self, state: *State, key: [32]u8, last: anytype) !void {
