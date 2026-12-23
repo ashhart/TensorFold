@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- `muse_glimmer`: streaming NAX repack, drafter compaction, lazy KV allocation, and single-owner double-buffered staging cleanup (#10800).
+
 - core(draft_tree_budget): price tree cuts on a measured verify-cost staircase (#11030). Thanks to @joshuaswarren.
 
 - `tools/perf_receipt`: verify `draft_check` is an object with `equal is True` and two matching 64-hex token hashes (#11566, fixes #11558).
