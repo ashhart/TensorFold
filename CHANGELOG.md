@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- ernie5_5: finish each rank's MoE, DSA and dense prompt rows locally before gathering BF16 (#11490). Thanks to @Bizuayeu.
+
 - perf(nemochonk): bit-exact 1M parallel DSA radix top-k and multi-row SIMD scores (#11482). Thanks to @cantkow.
 
 - feat(nemochonk/cuda): add multi-node TP=2 over RoCE RDMA + Rank 1 idle sleep (#11354). Thanks to @cantkow.
