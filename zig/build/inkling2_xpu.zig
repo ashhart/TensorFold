@@ -89,6 +89,32 @@ pub fn hostTests(b: *std.Build, step: *std.Build.Step) void {
     const vision = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/families/inkling2/xpu_vision.zig"), .target = b.graph.host, .optimize = .Debug, .link_libc = true }) }));
     b.step("test-inkling2-xpu-vision-host", "Inkling 2 XPU tower plan: geometry, chunks and refusals, without devices").dependOn(&vision.step);
     step.dependOn(&vision.step);
+    teardownTest(b, step);
+}
+
+/// The open's teardown order, over a Level Zero table that records: the real `Opened` and state pool.
+fn teardownTest(b: *std.Build, step: *std.Build.Step) void {
+    const host = b.graph.host;
+    const core = fullCore(b, host);
+    const ze = b.createModule(.{ .root_source_file = b.path("zig/src/xpu/ze.zig"), .target = host, .optimize = .Debug, .link_libc = true });
+    const options = b.addOptions();
+    options.addOption(bool, "with_kernels", false);
+    options.addOption(bool, "dpas", true);
+    const xpu = b.createModule(.{ .root_source_file = b.path("zig/src/xpu/root.zig"), .target = host, .optimize = .Debug, .link_libc = true });
+    xpu.addOptions("kernel_options", options);
+    xpu.addImport("ze", ze);
+    xpu.addImport("core", core);
+    const images = b.createModule(.{ .root_source_file = b.addWriteFiles().add("xpu_inkling2_images.zig", "") });
+    const lanes = b.createModule(.{ .root_source_file = b.path("zig/src/core/lanes/lanes.zig"), .target = host, .optimize = .Debug, .link_libc = true });
+    const run = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/src/families/inkling2/xpu_teardown_test.zig"),
+        .target = host,
+        .optimize = .Debug,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "xpu", .module = xpu }, .{ .name = "ze", .module = ze }, .{ .name = "lanes", .module = lanes }, .{ .name = "xpu_inkling2_images", .module = images } },
+    }), .filters = &.{"inkling2 xpu teardown:"} }));
+    b.step("test-inkling2-xpu-teardown-host", "Inkling 2 XPU teardown: the stream drains before any release, or all is kept").dependOn(&run.step);
+    step.dependOn(&run.step);
 }
 
 /// The tree's `core` (checkpoint readers and all), as the other XPU runners build it.
