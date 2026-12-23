@@ -5,8 +5,6 @@ const tf = @import("tensorfold");
 const contract = @import("contract");
 const sources = @import("kernel_sources");
 const limit_sources = @import("metal_limits_sources.zig");
-const topk_text = tf.bf16_topk_gpu.source;
-
 const limits = contract.limits;
 const registry = contract.registry;
 
@@ -15,9 +13,6 @@ const launch_helpers = @import("metal_launch_helpers.zig");
 /// A registered pipeline's declaration, function, source here and pre-M5 source (empty: the loader has none).
 pub const Launch = launch_helpers.Launch;
 const preM5 = launch_helpers.preM5;
-const boltSource = launch_helpers.boltSource;
-const attentionLaunch = launch_helpers.attentionLaunch;
-const pagedLaunch = launch_helpers.pagedLaunch;
 pub const onThisGpu = launch_helpers.onThisGpu;
 
 /// Each registration's function is its label's last word; the label's words say which source it compiles.
@@ -72,7 +67,35 @@ fn resolve(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch, comp
     if (std.mem.startsWith(u8, d.name, "metal clef2 ")) {
         if (!assemble) return undefined;
         const text = @import("metal_clef.zig").source(fun);
-        return .{ .decl = d, .function = fun, .here = text, .pre_m5 = text };
+        return .{ .decl = d, .function = fun, .here = text, .pre_m5 = text, .math_functions = .precise };
+    }
+    if (std.mem.startsWith(u8, d.name, "Metal FITQ ")) {
+        if (!assemble) return undefined;
+        return .{ .decl = d, .function = fun, .here = sources.core_fitq_rot_gemv, .pre_m5 = sources.core_fitq_rot_gemv, .language = .{ 3, 2 }, .math_functions = .precise };
+    }
+    if (std.mem.startsWith(u8, d.name, "core exl3 nax int8 ")) {
+        if (!assemble) return undefined;
+        return .{ .decl = d, .function = fun, .here = sources.core_exl3_nax_int8, .pre_m5 = if (d.offline) sources.core_exl3_nax_int8 else "" };
+    }
+    if (std.mem.startsWith(u8, d.name, "core exl3 nax ")) {
+        if (!assemble) return undefined;
+        return .{ .decl = d, .function = fun, .here = sources.core_exl3_nax, .pre_m5 = if (d.offline) sources.core_exl3_nax else "" };
+    }
+    if (std.mem.startsWith(u8, d.name, "core exl3 dequant ")) {
+        if (!assemble) return undefined;
+        return .{ .decl = d, .function = fun, .here = sources.core_exl3_dequant, .pre_m5 = sources.core_exl3_dequant };
+    }
+    if (std.mem.startsWith(u8, d.name, "muse_glimmer exl3 ")) {
+        if (!assemble) return undefined;
+        const src = if (std.mem.startsWith(u8, d.name, "muse_glimmer exl3 fuse "))
+            sources.muse_glimmer_exl3_fuse
+        else if (std.mem.startsWith(u8, d.name, "muse_glimmer exl3 ops "))
+            sources.muse_glimmer_ops
+        else if (std.mem.startsWith(u8, d.name, "muse_glimmer exl3 df "))
+            sources.muse_glimmer_dflash2
+        else
+            return error.UnknownLaunch;
+        return .{ .decl = d, .function = fun, .here = src, .pre_m5 = src };
     }
     if (std.mem.startsWith(u8, d.name, "w4a8 prefill ")) {
         if (!assemble) return undefined;
@@ -470,7 +493,7 @@ fn resolve(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch, comp
         if (!assemble) return undefined;
         // the tree source as kernels.zig compiles it below the M5, where Bolt is refused before load
         if (has(d.name, " mamba ")) head = "#define TF_SIMD_LAYOUT 1\n";
-        text = if (has(d.name, " mamba ")) sources.nemotron_tree else try boltSource(d.name);
+        text = if (has(d.name, " mamba ")) sources.nemotron_tree else try launch_helpers.boltSource(d.name);
     } else if (std.mem.startsWith(u8, d.name, "q27 out sums ")) {
         if (!assemble) return undefined;
         text = if (has(d.name, "tf_delta_gdn_post_sums")) sources.core_deltanet else try tf.qwen27.simd_attention.library(a, true, true);
@@ -499,7 +522,7 @@ fn resolve(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch, comp
         text = sources.ops_embed_norm;
     } else if (has(d.name, "top-k")) {
         if (!assemble) return undefined;
-        text = topk_text;
+        text = tf.bf16_topk_gpu.source;
     } else if (std.mem.startsWith(u8, d.name, "gguf row projection ")) {
         if (!assemble) return undefined;
         text = sources.core_gguf_row_projection;

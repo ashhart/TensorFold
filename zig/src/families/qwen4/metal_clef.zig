@@ -289,3 +289,47 @@ test "Clef-2 Metal commits a 64-row tile and a one-row tail using one recurrent 
     }
     try t.expectEqualSlices(u32, &ids, state.history());
 }
+
+// Clef projections must run before either generic packed implementation, including packed-wide.
+pub fn projectPacked(g: anytype, matrices: anytype, x: anytype, out: anytype) !bool {
+    const k = if (g.clef) |*kernels| kernels else return false;
+    var width: usize = 0;
+    for (matrices) |w| {
+        if (w.params.n <= 0 or w.params.n > out.width - width) return error.Clef2MetalShape;
+        width += @intCast(w.params.n);
+    }
+    if (width != out.width) return error.Clef2MetalShape;
+    var col: usize = 0;
+    for (matrices) |w| {
+        try k.linear(try g.encoder(), w, x, out, col);
+        col += @intCast(w.params.n);
+    }
+    return true;
+}
+
+test "Clef-2 Metal packed projections use contiguous offsets and leave ordinary packed-wide dispatch untouched" {
+    const Matrix = struct { params: struct { n: i32 } };
+    const Probe = struct {
+        offsets: [2]usize = undefined,
+        calls: usize = 0,
+        fn linear(p: *@This(), _: void, _: Matrix, _: void, _: anytype, col: usize) !void {
+            p.offsets[p.calls] = col;
+            p.calls += 1;
+        }
+    };
+    const G = struct {
+        clef: ?Probe = null,
+        fn encoder(_: *@This()) !void {}
+    };
+    var gpu: G = .{};
+    const matrices = [_]Matrix{ .{ .params = .{ .n = 3 } }, .{ .params = .{ .n = 5 } } };
+    const out = .{ .width = @as(usize, 8) };
+    try std.testing.expect(!try projectPacked(&gpu, &matrices, {}, out));
+    gpu.clef = .{};
+    for ([_]usize{ 7, 9 }) |width| {
+        try std.testing.expectError(error.Clef2MetalShape, projectPacked(&gpu, &matrices, {}, .{ .width = width }));
+    }
+    try std.testing.expectEqual(@as(usize, 0), gpu.clef.?.calls);
+    try std.testing.expect(try projectPacked(&gpu, &matrices, {}, out));
+    try std.testing.expectEqualSlices(usize, &.{ 0, 3 }, &gpu.clef.?.offsets);
+}

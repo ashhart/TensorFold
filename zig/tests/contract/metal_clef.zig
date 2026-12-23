@@ -5,10 +5,6 @@ const g = @import("contract").gates;
 const src = @import("qwen4").family.metal_gpu.clef_sources;
 const prefix = "metal clef2 ";
 
-pub fn options(name: []const u8) ?M.CompileOptions {
-    return if (std.mem.startsWith(u8, name, prefix)) src.options(M) else null;
-}
-
 pub fn source(op: []const u8) []const u8 {
     if (std.mem.startsWith(u8, op, "clef_gdn_")) return src.gdn;
     if (std.mem.startsWith(u8, op, "clef_qsa_")) return src.attention;

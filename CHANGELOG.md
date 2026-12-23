@@ -126,6 +126,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Add keyed-Gumbel coupled DFlash2 Metal walk kernel and calibrated sampled chances (#7711). Thanks to @lotar.
 
+- Metal serves single-lane Clef-2 BF16 decisions at `/v1/systemone`, including images and video with `--vision` (#8630).
+
 ## 1.4.9
 
 - hip: a NaN router row picks experts in range (Refs #11377) (#11457). Thanks to @joshuaswarren.
@@ -3365,14 +3367,6 @@ Tools: fail closed on incomplete filtered restart checks in exact_restarts. Than
 - **Standalone engine hardening:** vulkan_tf: guard drafter quantizer finite weights, span.
 
 - **Standalone engine hardening:** vulkan_tf: refuse GGUF tensor counts the file cannot hold.
-
-- Qwen4 CUDA supports Clef-2 BF16 text and JSON decisions on a single DGX Spark with the native joint head (#7944).
-
-- Clef-2 CUDA prefill reads stacked BF16 expert weights directly, avoiding repeated unpacking on each decision (#7947).
-
-- Clef-2 BF16 on a single DGX Spark accepts inline images and videos at `/v1/systemone` when started with `--vision`.
-
-- Metal serves single-lane Clef-2 BF16 decisions at `/v1/systemone`, including images and video with `--vision` (#8630).
 
 ## 1.4.4
 
