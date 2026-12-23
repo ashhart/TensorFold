@@ -127,8 +127,8 @@ kernel void utq_multi_wide(
     const uint rt = tg.x - slot.first;
     const uint n = rt * 32u + lane;
     const uint at = n < slot.n ? n : 0u;
-    const uint first = tg.y * g.rows();
-    const uint live = min(a.rows - first, g.rows());
+    const uint first = tg.y * utq_group_rows(g);
+    const uint live = min(a.rows - first, utq_group_rows(g));
     const uint n_cb = a.k >> 3u;
     const UtqRows rows{x + ulong(first) * a.k, a.k, live};
     if (slot.kind == 0u) {

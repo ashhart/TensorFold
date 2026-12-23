@@ -179,7 +179,7 @@ struct UtqPairs {
     uint div;
     uint live;
 
-    uint at(uint r) const thread { return (order[r < live ? r : 0u] / div) * stride; }
+    uint operator[](uint r) const thread { return (order[r < live ? r : 0u] / div) * stride; }
 };
 
 // Wide rows: a group per tile row and expert chunk writes the same BF16 activations as the narrow kernel.

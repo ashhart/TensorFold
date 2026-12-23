@@ -112,8 +112,12 @@ struct UtqTrellis {
     UtqCode code;
     UtqLane at;
 
-    UtqTrellis(const device uint* row, const device char* luts, UtqCode c, uint lane) thread
-        : tiles(row), lut(luts + c.lut_off), code(c), at(utq_lane(lane, c)) {}
+    UtqTrellis(const device uint* row, const device char* luts, UtqCode c, uint lane) thread {
+        tiles = row;
+        lut = luts + c.lut_off;
+        code = c;
+        at = utq_lane(lane, c);
+    }
 
     void load(uint cb, thread float (&w)[8]) const thread {
         const uint2 win = utq_window(tiles + cb * (code.bpw_x2 * 4u), at);
@@ -220,9 +224,11 @@ struct UtqGroup {
     uint sgs;
     uint sg;
     uint lane;
-
-    uint rows() const thread { return sgs == UTQ_CHUNKS ? 8u : UTQ_WIDE; }
 };
+
+static inline uint utq_group_rows(UtqGroup g) {
+    return g.sgs == UTQ_CHUNKS ? 8u : UTQ_WIDE;
+}
 
 // R rows: each SIMD group folds its chunks into `sum` as [sg][row][lane], decoding each weight once.
 template <uint R, typename W, typename P>
@@ -230,9 +236,9 @@ static inline void utq_fold_rows(
     thread const W& weights, uint n_cb, thread const P& rows, threadgroup float* sum, UtqGroup g
 ) {
     uint from[R];
-    for (uint r = 0u; r < R; ++r) from[r] = rows.at(r);
+    for (uint r = 0u; r < R; ++r) from[r] = rows[r];
     const uint per = utq_chunk(n_cb);
-    threadgroup float* out = sum + g.sg * g.rows() * 32u + g.lane;
+    threadgroup float* out = sum + g.sg * utq_group_rows(g) * 32u + g.lane;
     for (uint c = g.sg; c < UTQ_CHUNKS; c += g.sgs) {
         const uint end = min((c + 1u) * per, n_cb);
         float acc[R];
@@ -263,7 +269,7 @@ static inline void utq_fold_live(
 }
 
 static inline float utq_folded(threadgroup const float* sum, uint row, UtqGroup g) {
-    const uint step = g.rows() * 32u;
+    const uint step = utq_group_rows(g) * 32u;
     threadgroup const float* at = sum + row * 32u + g.lane;
     float4 t = float4(at[0], at[step], at[2u * step], at[3u * step]);
     for (uint c = 4u; c < g.sgs; c += 4u)
@@ -277,5 +283,5 @@ struct UtqRows {
     uint stride;
     uint live;
 
-    uint at(uint r) const thread { return (r < live ? r : 0u) * stride; }
+    uint operator[](uint r) const thread { return (r < live ? r : 0u) * stride; }
 };

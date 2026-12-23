@@ -242,23 +242,30 @@ pub fn gpuBytes(a: std.mem.Allocator, io: std.Io, dir: []const u8, c: *const cfg
 
 /// Rejects unsupported backends and mixed FITQ markers before returning `gpuBytes` for `Engine.open`.
 pub fn openBytes(comptime G: type, a: std.mem.Allocator, io: std.Io, dir: []const u8, c: *const cfg.Config, max_rows: usize, fitq_marked: bool, p: *cfg.Problem) !usize {
-    if (comptime G.kind != .cuda or !@hasDecl(G, "UtqWeights") or G.UtqWeights == void) return p.reject("UTQ CUDA backend unavailable");
+    if (comptime (G.kind != .cuda and G.kind != .metal) or !@hasDecl(G, "UtqWeights") or G.UtqWeights == void) return p.reject("UTQ backend unavailable");
     if (fitq_marked) return p.reject("UTQ mixed FITQ checkpoint");
     return gpuBytes(a, io, dir, c, max_rows, p);
 }
 
-/// Dispatches CUDA UTQ weight loading on `Gpu`.
+/// Dispatches CUDA or Metal UTQ weight loading on `Gpu`.
 pub fn loadGpu(g: anytype, ckpt: anytype, model: anytype, a: std.mem.Allocator, io: std.Io, dir: []const u8, b: anytype, c: *const cfg.Config, rows: usize, p: *cfg.Problem) !void {
     const G = @TypeOf(g.*);
-    if (comptime G.kind != .cuda or !@hasDecl(G, "UtqWeights") or G.UtqWeights == void) return p.reject("UTQ CUDA backend unavailable");
-    g.utq = try G.UtqWeights.load(a, io, dir, b.driver, c, rows, p);
+    if (comptime (G.kind != .cuda and G.kind != .metal) or !@hasDecl(G, "UtqWeights") or G.UtqWeights == void) return p.reject("UTQ backend unavailable");
+    g.utq = if (comptime G.kind == .cuda)
+        try G.UtqWeights.load(a, io, dir, b.driver, c, rows, p)
+    else
+        try G.UtqWeights.load(a, io, dir, b.device, c, rows, p);
     if (@hasDecl(G.UtqWeights, "bindRouting")) try g.utq.?.bindRouting(g);
     @import("load_cache.zig").release(ckpt, model);
 }
 
-test "utq_serve: openBytes refuses non-CUDA and missing UtqWeights fail-closed" {
+test "utq_serve: openBytes refuses unsupported backends and missing UtqWeights fail-closed" {
+    const VulkanStub = struct {
+        pub const kind = @import("native_admission.zig").Backend.vulkan;
+    };
     const MetalStub = struct {
         pub const kind = @import("native_admission.zig").Backend.metal;
+        pub const UtqWeights = void;
     };
     const CudaStub = struct {
         pub const kind = @import("native_admission.zig").Backend.cuda;
@@ -267,10 +274,12 @@ test "utq_serve: openBytes refuses non-CUDA and missing UtqWeights fail-closed" 
     var p: cfg.Problem = .{};
     var c = try cfg.parse(std.testing.allocator, @embedFile("fixtures/native-dense.json"), &p);
     defer c.deinit();
+    try std.testing.expectError(error.UnsupportedQwen4, openBytes(VulkanStub, std.testing.allocator, std.testing.io, ".", &c, 1, false, &p));
+    try std.testing.expectEqualStrings("UTQ backend unavailable", p.name());
     try std.testing.expectError(error.UnsupportedQwen4, openBytes(MetalStub, std.testing.allocator, std.testing.io, ".", &c, 1, false, &p));
-    try std.testing.expectEqualStrings("UTQ CUDA backend unavailable", p.name());
+    try std.testing.expectEqualStrings("UTQ backend unavailable", p.name());
     try std.testing.expectError(error.UnsupportedQwen4, openBytes(CudaStub, std.testing.allocator, std.testing.io, ".", &c, 1, false, &p));
-    try std.testing.expectEqualStrings("UTQ CUDA backend unavailable", p.name());
+    try std.testing.expectEqualStrings("UTQ backend unavailable", p.name());
 }
 
 test "utq_serve: verifyOpen refuses non-BF16 embed_tokens storage fail-closed" {
@@ -336,8 +345,12 @@ test "utq_serve: validatePackedHeader enforces k/8 tiles and native_admission re
     _ = try adm.check(&c, .metal, &p);
     _ = try adm.check(&c, .cuda, &p);
     c.quant.mode = .utq;
-    try std.testing.expectError(error.UnsupportedQwen4, adm.check(&c, .metal, &p));
-    try std.testing.expectEqualStrings("UTQ backend", p.name());
+    if (!adm.metal_utq_enabled) {
+        try std.testing.expectError(error.UnsupportedQwen4, adm.check(&c, .metal, &p));
+        try std.testing.expectEqualStrings("UTQ backend", p.name());
+    } else {
+        _ = try adm.check(&c, .metal, &p);
+    }
     try std.testing.expectError(error.UnsupportedQwen4, adm.check(&c, .vulkan, &p));
     try std.testing.expectEqualStrings("UTQ backend", p.name());
     if (!adm.cuda_utq_enabled) {
