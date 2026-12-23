@@ -7,6 +7,7 @@ pub const moe_hetero = @import("moe_hetero/root.zig");
 pub const weight_readout = @import("weight_readout/root.zig");
 pub const mode_sampling = @import("mode_sampling/root.zig");
 pub const zero_trust = @import("zero_trust/root.zig");
+pub const model_check = @import("model_check/root.zig");
 pub const myelin_day0_admit = if (@import("myelin_build_options").enabled) @import("tf_myelin_day0_admit") else struct {
     pub fn config(_: @import("std").mem.Allocator, _: []const u8, _: *[]const u8) !?void {
         return null;
