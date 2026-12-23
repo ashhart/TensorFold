@@ -16,6 +16,6 @@ pub fn steps(b: *std.Build, all: *std.Build.Step, cuda: *std.Build.Module) void 
     nan_mod.addIncludePath(b.path("zig/kernels/cuda"));
     nan_mod.addCSourceFile(.{ .file = b.path("zig/tests/cuda/moe_nan_host.cpp"), .flags = &.{ "-std=c++17", "-fno-exceptions", "-fno-rtti", "-fno-fast-math", "-ffp-contract=off" } });
     const nan_test = b.addRunArtifact(b.addTest(.{ .root_module = nan_mod }));
-    b.step("test-moe-nan-host", "MoE/route top-k NaN sentinel and NaN-preserving SwiGLU clamps without a GPU").dependOn(&nan_test.step);
+    b.step("test-moe-nan-host", "NaN-preserving SwiGLU clamps without a GPU").dependOn(&nan_test.step);
     all.dependOn(&nan_test.step);
 }
