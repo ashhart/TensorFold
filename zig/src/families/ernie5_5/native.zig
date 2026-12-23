@@ -99,7 +99,7 @@ pub fn open(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: [
     if (!forward.routed_act_fp32 and own.w.tfq6A8() > 0) {
         const m = own.w.config.moe;
         try own.k.tfq.?.reserveMoeXq(prompt_rows * m.topk, @max(m.latent, m.inter));
-        if (sm == 121 and o.tp == 2 and prompt_rows >= 2048) {
+        if (sm == 121) {
             const k = &own.k.tfq.?;
             k.moe_prompt32 = try cuda.tfq6.moe_rt.tile.Functions.load(k);
         }
