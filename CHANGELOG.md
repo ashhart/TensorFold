@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- cuda: Hy4-flash shares its small device parts (#6939, same SASS) (#11463). Thanks to @jschmied.
+
 - info tests: use the effective Metal working set for Qwen27 pricing (#11461). Thanks to @jishnuvenugopal.
 
 - **Qwen4 CUDA (#8307):** Exact routed FP8 prompt tiles (q4wide 1/5). Thanks to @jschmied.
