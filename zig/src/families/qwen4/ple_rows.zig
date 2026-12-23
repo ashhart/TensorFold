@@ -95,6 +95,12 @@ pub fn adviseIds(a: std.mem.Allocator, weights: anytype, table: []const u8, ids:
     if (!@hasDecl(@TypeOf(weights.*), "rowBytes")) return;
     var pages: mapped.Ahead = .{};
     defer pages.deinit(a);
-    for (ids) |id| if (try weights.rowBytes(table, id, width, problem)) |bytes| try pages.add(a, bytes);
+    for (ids) |id| {
+        if (@hasDecl(@TypeOf(weights.*), "rowPair")) if (try weights.rowPair(table, id, width)) |pair| {
+            for (pair) |bytes| try pages.add(a, bytes);
+            continue;
+        };
+        if (try weights.rowBytes(table, id, width, problem)) |bytes| try pages.add(a, bytes);
+    }
     pages.send(to);
 }
