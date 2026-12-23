@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- contract: dsv41 tensorops suites end their encoder when a launch fails, so the error returns instead of aborting (#11059). Thanks to @jishnuvenugopal.
+
 - `tools/perf_receipt`: verify the `summary` block (`mean_base_tok_s`, `mean_head_tok_s`, `gain_pct`, `base_noise_pct`) against recomputed `rounds` values and reject booleans or mismatched summaries (#11552, fixes #11550).
 
 - Add comptime struct reflection (`zig/src/core/derive/`, `test-derive-host`) deriving CLI parsing, injectable env lookup, Markdown doc tables, and JSON Schema from a single struct definition (#11546).
