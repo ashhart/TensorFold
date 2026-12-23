@@ -177,6 +177,7 @@ pub fn encode(
                 .sm_scale = sm_scale,
             });
         } else if (!m.has_exl3 and k.attn_decode_nax_split != null and c.n_heads == c.n_kv * 16 and c.head_dim == 128) {
+            std.debug.assert(rows <= round.logits_rows_max);
             const splits: u32 = if (is_full) round.max_splits else 8;
             var row_off: usize = 0;
             for (sc.segs[0..sc.seg_count]) |seg| {
@@ -217,6 +218,7 @@ pub fn encode(
                 .sm_scale = sm_scale,
             });
         } else {
+            std.debug.assert(rows <= round.logits_rows_max);
             const splits: u32 = if (is_full) round.max_splits else 4;
             k.attnDecode(
                 e,

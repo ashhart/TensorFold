@@ -176,8 +176,13 @@ pub fn loadLinear(
                 .svh_format = if (su_packed) .packed_signs else .f16,
             };
             try mat.validate();
+            const nax_rep: ?NaxRepack = if (trellis.repacked_nax) blk: {
+                const kind = nax.FastKind.from(codebook, halves) orelse return error.UnsupportedExl3Width;
+                break :blk .{ .kind = kind, .buf = trellis.ref.buf, .offset = trellis.ref.off };
+            } else null;
             return .{ .exl3 = .{
                 .mat = mat,
+                .nax = nax_rep,
                 .trellis_host = trellis.host,
                 .trellis_is_mmap = trellis.host_is_mmap,
                 .suh_host = su_t.host,

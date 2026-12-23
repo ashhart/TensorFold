@@ -4,10 +4,12 @@ const mtl = @import("metal");
 const st = @import("core_bridge").safetensors;
 const config = @import("config.zig");
 const store = @import("store.zig");
+const exl3 = @import("exl3.zig");
+const exl3_w = @import("exl3_weights.zig");
 
 const copy_align: usize = 256;
 
-const BufKind = enum(u8) { other, trellis, embed };
+const BufKind = enum(u8) { other, trellis, embed, repacked };
 
 const Entry = struct {
     offset: usize,
@@ -17,6 +19,7 @@ const Entry = struct {
     rank: u8,
     buf_kind: BufKind = .other,
     in_mmap: bool = false,
+    repacked_buf: ?mtl.Buffer = null,
 };
 
 const File = struct {
@@ -80,8 +83,76 @@ pub const Shards = struct {
     dir: []const u8 = "",
     cfg: config.Config = .{},
     include_vision: bool = false,
+    repack_gpu: ?*exl3.Gpu = null,
+    repack_queue: ?mtl.Queue = null,
+    keep_lm_head_raw: bool = false,
     files: std.ArrayList(File) = .empty,
     where: std.StringHashMapUnmanaged(u32) = .empty,
+
+    /// Enables per-shard streaming EXL3 NAX repack into <=1 GiB private slabs inside an inner autorelease pool.
+    pub fn enableStreamingNax(s: *Shards, gpu: *exl3.Gpu, queue: mtl.Queue, keep_lm_head_raw: bool) void {
+        s.repack_gpu = gpu;
+        s.repack_queue = queue;
+        s.keep_lm_head_raw = keep_lm_head_raw;
+    }
+
+    pub fn disableStreamingNax(s: *Shards) void {
+        s.repack_gpu = null;
+        s.repack_queue = null;
+        s.keep_lm_head_raw = false;
+    }
+
+    fn detectShardCodebook(
+        s: *const Shards,
+        header: anytype,
+        data: usize,
+        bytes: []const u8,
+        prefix: []const u8,
+    ) ?exl3_w.format.Codebook {
+        var book: exl3_w.format.Codebook = .inst3;
+        var seen = false;
+        var nb: [256]u8 = undefined;
+        for (exl3_w.exl3_load.markers) |m| {
+            const name = std.fmt.bufPrint(&nb, "{s}.{s}", .{ prefix, m.name }) catch return null;
+            if (header.get(name)) |val| {
+                if (seen or val.dtype != .i32 or (val.end - val.begin) != 4) return null;
+                const raw = bytes[data + val.begin .. data + val.end];
+                if (std.mem.readInt(u32, raw[0..4], .little) != m.value) return null;
+                book = switch (m.codebook) {
+                    .inst3 => .inst3,
+                    .mcg => .mcg,
+                    .mul1 => .mul1,
+                };
+                seen = true;
+            } else if (s.where.contains(name)) {
+                return null;
+            }
+        }
+        return book;
+    }
+
+    fn canStreamRepack(
+        s: *const Shards,
+        header: anytype,
+        data: usize,
+        bytes: []const u8,
+        key: []const u8,
+        val: st.Entry,
+    ) bool {
+        if (!std.mem.endsWith(u8, key, ".trellis") or val.dtype != .i16 or val.rank != 3) return false;
+        if (std.mem.startsWith(u8, key, "model.vision_")) return false;
+        if (s.keep_lm_head_raw and std.mem.eql(u8, key, "lm_head.trellis")) return false;
+        const k = std.math.mul(usize, val.shape[0], 16) catch return false;
+        const n = std.math.mul(usize, val.shape[1], 16) catch return false;
+        if (k == 0 or n == 0 or (k % 128) != 0 or (n % 32) != 0) return false;
+        if (val.shape[2] == 0 or (val.shape[2] % 8) != 0) return false;
+        const halves = std.math.cast(u16, val.shape[2] / 8) orelse return false;
+        const expect_bytes = (k / 16) * (n / 16) * @as(usize, halves) * 16;
+        if ((val.end - val.begin) != expect_bytes) return false;
+        const prefix = key[0 .. key.len - ".trellis".len];
+        const book = s.detectShardCodebook(header, data, bytes, prefix) orelse return false;
+        return exl3_w.nax.FastKind.from(book, halves) != null;
+    }
 
     pub fn open(gpa: std.mem.Allocator, io: std.Io, device: mtl.Device, dir: []const u8) !Shards {
         return openOpts(gpa, io, device, dir, false);
@@ -177,15 +248,23 @@ pub const Shards = struct {
             return f;
         }
 
-        // Unaligned shard (common in ExLlamaV3 save_file): keep embed_tokens zero-copy mmap, split-copy the rest.
+        // Unaligned shard: keep embed zero-copy, stream-repack eligible trellis in <=1 GiB batches.
+        store.adviseSequential(bytes);
+        const do_stream = if (s.repack_gpu) |g| (g.nax != null and s.repack_queue != null) else false;
+        var stream_idx: std.ArrayList(usize) = .empty;
+        defer stream_idx.deinit(s.gpa);
+
         var other_bytes: usize = 0;
         var trellis_bytes: usize = 0;
+        var streamed_bytes: usize = 0;
         var embed_bytes: usize = 0;
         var embed_lo: usize = 0;
         var embed_hi: usize = 0;
         var has_embed = false;
         const page = std.heap.pageSize();
-        for (header.keys(), header.values()) |key, value| {
+        const hkeys = header.keys();
+        const hvals = header.values();
+        for (hkeys, hvals, 0..) |key, value, hi| {
             if (!isWantedTensor(key, s.include_vision) or value.rank > 3 or !wantDType(value.dtype)) continue;
             const len = value.end - value.begin;
             if (isEmbedWeight(key) and value.dtype == .bf16) {
@@ -193,6 +272,9 @@ pub const Shards = struct {
                 embed_bytes += len;
                 embed_lo = std.mem.alignBackward(usize, data + value.begin, page);
                 embed_hi = @min(map.bytes.len, std.mem.alignForward(usize, data + value.end, page));
+            } else if (do_stream and s.canStreamRepack(header, data, bytes, key, value)) {
+                try stream_idx.append(s.gpa, hi);
+                streamed_bytes += len;
             } else if (std.mem.endsWith(u8, key, ".trellis")) {
                 trellis_bytes = std.mem.alignForward(usize, trellis_bytes, copy_align) + len;
             } else {
@@ -208,8 +290,13 @@ pub const Shards = struct {
 
         var o_cur: usize = 0;
         var t_cur: usize = 0;
-        for (header.keys(), header.values()) |key, value| {
+        var stream_cursor: usize = 0;
+        for (hkeys, hvals, 0..) |key, value, hi| {
             if (!isWantedTensor(key, s.include_vision) or value.rank > 3 or !wantDType(value.dtype)) continue;
+            if (stream_cursor < stream_idx.items.len and stream_idx.items[stream_cursor] == hi) {
+                stream_cursor += 1;
+                continue;
+            }
             const len = value.end - value.begin;
             const slot = try out.getOrPut(a, key);
             if (slot.found_existing) return error.DuplicateTensor;
@@ -233,8 +320,53 @@ pub const Shards = struct {
             slot.value_ptr.* = try makeEntry(off, value, if (is_tr) .trellis else .other, false);
         }
 
+        if (stream_idx.items.len > 0) {
+            const gpu = s.repack_gpu.?;
+            const queue = s.repack_queue.?;
+            var batch_items: std.ArrayList(exl3.StreamItem) = .empty;
+            defer batch_items.deinit(s.gpa);
+            var si: usize = 0;
+            while (si < stream_idx.items.len) {
+                batch_items.clearRetainingCapacity();
+                var end = si;
+                var total: usize = 0;
+                while (end < stream_idx.items.len) : (end += 1) {
+                    const v = hvals[stream_idx.items[end]];
+                    const len = v.end - v.begin;
+                    const off = std.mem.alignForward(usize, total, copy_align);
+                    if (end > si and off + len > exl3.slab_cap) break;
+                    try batch_items.append(s.gpa, .{
+                        .src_off = off,
+                        .dst_off = off,
+                        .k = v.shape[0] * 16,
+                        .n = v.shape[1] * 16,
+                        .halves = @intCast(v.shape[2] / 8),
+                    });
+                    total = off + len;
+                }
+                const batch_pool = mtl.objc.Pool.push();
+                defer batch_pool.pop();
+                const tmp_src = try s.device.buffer(total, opts);
+                defer tmp_src.deinit();
+                const dst_ptr = tmp_src.contents();
+                for (stream_idx.items[si..end], batch_items.items) |hi, bi| {
+                    const v = hvals[hi];
+                    @memcpy(dst_ptr[bi.src_off..][0 .. v.end - v.begin], bytes[data + v.begin .. data + v.end]);
+                }
+                const slab = try gpu.repackStreamBatch(s.device, queue, tmp_src, total, batch_items.items);
+                for (stream_idx.items[si..end], batch_items.items) |hi, bi| {
+                    const slot = try out.getOrPut(a, hkeys[hi]);
+                    if (slot.found_existing) return error.DuplicateTensor;
+                    var entry = try makeEntry(bi.dst_off, hvals[hi], .repacked, false);
+                    entry.repacked_buf = slab;
+                    slot.value_ptr.* = entry;
+                }
+                si = end;
+            }
+        }
+
+        store.evictMmapPages(bytes);
         if (has_embed) {
-            store.evictMmapPages(bytes);
             f.map = map;
         } else {
             keep_map = false;
@@ -244,7 +376,7 @@ pub const Shards = struct {
         f.trellis_buf = trellis_buf;
         f.embed_buf = embed_buf;
         f.embed_base = embed_lo;
-        f.loaded_bytes = other_bytes + trellis_bytes + embed_bytes;
+        f.loaded_bytes = other_bytes + trellis_bytes + streamed_bytes + embed_bytes;
         f.loaded = true;
         return f;
     }
@@ -279,8 +411,11 @@ pub const Shards = struct {
             .other => f.buffer,
             .trellis => f.trellis_buf,
             .embed => f.embed_buf,
+            .repacked => e.repacked_buf,
         }) orelse return error.MissingTensor;
-        const host_slice = if (e.in_mmap) blk: {
+        const host_slice: ?[]const u8 = if (e.buf_kind == .repacked)
+            null
+        else if (e.in_mmap) blk: {
             const base = if (e.buf_kind == .embed) f.embed_base else 0;
             break :blk f.map.?.bytes[base + e.offset ..][0..e.bytes];
         } else buf.contents()[e.offset .. e.offset + e.bytes];
@@ -291,6 +426,7 @@ pub const Shards = struct {
             .rank = e.rank,
             .host = host_slice,
             .host_is_mmap = e.in_mmap,
+            .repacked_nax = (e.buf_kind == .repacked),
         };
         if (dtype) |want_dt| {
             if (shape.len > 0) {

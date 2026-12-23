@@ -84,7 +84,7 @@ pub const Scratch = struct {
         const mlp_act = try device.buffer(R * I * 2, opts);
         errdefer mlp_act.deinit();
 
-        const part_rows: usize = @max(R, logits_rows_max);
+        const part_rows: usize = logits_rows_max;
         const part_slots: usize = part_rows * c.n_heads * max_splits;
         const part_o = try device.buffer(part_slots * c.head_dim * 4, opts);
         errdefer part_o.deinit();
@@ -126,6 +126,7 @@ pub const Scratch = struct {
         var total: u32 = 0;
         for (segments) |seg| total += seg.rows;
         if (total == 0 or total > sc.max_rows or ids_in.len != total) return error.InvalidBatch;
+        if (segments.len > 1 and total > logits_rows_max) return error.InvalidBatch;
 
         @memcpy(sc.ids.slice(u32, total), ids_in);
         const mr = sc.mrows.slice(kernels.RowMeta, total);
@@ -179,3 +180,31 @@ pub const Scratch = struct {
         sc.tokens.deinit();
     }
 };
+
+test "Scratch sizes part_o to logits_rows_max and rejects multi-slot batches over 128" {
+    const dev = mtl.Device.init() catch return error.SkipZigTest;
+    defer dev.deinit();
+    const c = config.Config{
+        .layers = 2,
+        .hidden = 128,
+        .intermediate = 128,
+        .n_heads = 4,
+        .n_kv = 2,
+        .head_dim = 128,
+        .vocab = 128,
+        .full_count = 1,
+        .sliding_count = 1,
+    };
+    var sc = try Scratch.init(dev, &c, 2048);
+    defer sc.deinit();
+    const want_part_o: usize = @as(usize, logits_rows_max) * c.n_heads * max_splits * c.head_dim * 4;
+    try std.testing.expectEqual(want_part_o, sc.part_o.length());
+
+    var st = try State.init(std.testing.allocator, dev, c, .{ .slots = 2, .max_ctx = 256, .ring_size = 256 });
+    defer st.deinit();
+    var ids: [logits_rows_max + 1]u32 = @splat(0);
+    try std.testing.expectError(error.InvalidBatch, sc.load(&st, &.{
+        .{ .slot = 0, .rows = 65 },
+        .{ .slot = 1, .rows = 64 },
+    }, &ids));
+}
