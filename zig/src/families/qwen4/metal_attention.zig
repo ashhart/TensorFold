@@ -46,9 +46,9 @@ pub fn Kernels(comptime metal: type) type {
         const Self = @This();
         const has_clef = clef.enabled and @hasDecl(metal, "built");
         const Clef = if (has_clef) clef.Kernels(metal) else void;
-        pub fn enableClef(k: *Self) !void {
+        pub fn enableClef(k: *Self, gb10: bool) !void {
             if (comptime has_clef) {
-                if (k.decision == null) k.decision = try Clef.load(k.device, k.geometry);
+                if (k.decision == null) k.decision = try Clef.load(k.device, k.geometry, gb10);
             }
         }
         pub const View = struct { buffer: metal.Buffer, offset: usize = 0, len: usize };

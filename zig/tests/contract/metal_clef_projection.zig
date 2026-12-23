@@ -17,6 +17,7 @@ fn shape(rows: usize, n: usize, k: usize) c.Shape {
 const Plan = struct { s: c.Shape, record: usize, chunk: usize, mode: u32 };
 const head = [_]Plan{
     .{ .s = shape(5, 1024, 1024), .record = 5, .chunk = 1024, .mode = 0 },
+    .{ .s = shape(12, 1024, 1024), .record = 12, .chunk = 1024, .mode = 0 },
     .{ .s = shape(1, 2048, 4608), .record = 1, .chunk = 16, .mode = 10 },
     .{ .s = shape(3, 1, 1024), .record = 3, .chunk = 14, .mode = 12 },
     .{ .s = shape(2, 1024, 4096), .record = 2, .chunk = 512, .mode = 3 },
@@ -26,6 +27,7 @@ const head = [_]Plan{
     .{ .s = shape(36, 1152, 4304), .record = 36, .chunk = 1, .mode = 8 },
 };
 const linear = [_]Plan{
+    .{ .s = shape(2, 256, 2048), .record = 2, .chunk = 256, .mode = 1 },
     .{ .s = shape(5, 256, 2048), .record = 5, .chunk = 256, .mode = 3 },
     .{ .s = shape(1, 4, 8192), .record = 1, .chunk = 29, .mode = 12 },
     .{ .s = shape(1, 512, 2048), .record = 1, .chunk = 32, .mode = 10 },
@@ -234,12 +236,37 @@ pub const Probe = struct {
             w[0] = 0;
             if (nw > 1) w[s.k] = bits(1);
             if (nw > 2) w[2 * s.k] = bits(-1);
-            if (fill == .random and p.plan.mode == 0 and !is_expert) {
-                // At a common exponent the aligned sum of these 17 positive terms overflowed a signed int.
-                @memset(x[0..s.k], 0);
+            if (fill != .random or is_expert) return;
+            if (p.op == .head and p.plan.mode == 0 and s.rows == 12) {
+                // Keep the large positive tile alongside two 16-wide cancellation and subnormal witnesses.
+                @memset(x[0 .. 8 * s.k], 0);
                 @memset(x[15..32], bits(255.0 / 128.0));
                 w[15] = bits(1);
                 @memset(w[16..32], bits(255.0 / 128.0));
+                @memset(w[s.k .. 2 * s.k], bits(1));
+                slice(u16, p.bias, s.n)[1] = 0;
+                @memcpy(x[s.k..][0..3], &[_]u16{ bits(1), bits(-1), 0x3080 });
+                x[2 * s.k] = 0x0001;
+                // Halfway cases round to the even neighbor in both directions.
+                x[3 * s.k] = 0x3f80;
+                x[4 * s.k] = 0x3f81;
+                x[3 * s.k + 1] = bits(0x1p-8);
+                x[4 * s.k + 1] = bits(0x1p-8);
+                // A normal difference can become subnormal, survive the next tile or cancel back to zero.
+                @memcpy(x[5 * s.k ..][0..2], &[_]u16{ 0x0081, 0x8080 });
+                x[6 * s.k] = 0x8001;
+                x[6 * s.k + 16] = 0x8001;
+                x[7 * s.k] = 0x0001;
+                x[7 * s.k + 16] = 0x8001;
+            }
+            if (p.plan.mode == 1 or p.plan.mode == 3 or p.plan.mode == 4) {
+                // A BF16 store between chunks loses the residual before the second chunk cancels the one.
+                @memset(w[0..s.k], bits(1));
+                if (p.op == .head) slice(u16, p.bias, s.n)[0] = 0;
+                @memset(x[0..s.k], 0);
+                x[0] = bits(1);
+                x[1] = bits(0x1p-9);
+                x[p.plan.chunk] = bits(-1);
             }
         }
     }
@@ -375,17 +402,9 @@ pub const Probe = struct {
         const k = p.s.k;
         const x = slice(u16, p.x, (row + 1) * k)[row * k ..];
         const w = slice(u16, p.w, (col + 1) * k)[col * k ..];
-        var total: f64 = if (p.plan.mode == 4) bias else 0;
-        var part: f64 = 0;
-        for (x, w, 1..) |a, b, i| {
-            part += @as(f64, c.fromBf16(a)) * c.fromBf16(b);
-            if (i == k or (p.plan.mode == 3 or p.plan.mode == 4) and i % p.plan.chunk == 0) {
-                total += if (p.plan.mode == 3) bf(part) else part;
-                if (p.plan.mode == 4) total = bf(total);
-                part = 0;
-            }
-        }
-        return bf(if (p.plan.mode == 4) total else total + bias);
+        var total: f32 = 0;
+        for (x, w) |a, b| total = @mulAdd(f32, c.fromBf16(a), c.fromBf16(b), total);
+        return bf(total + @as(f32, @floatCast(bias)));
     }
 
     fn expert(p: *Probe, i: usize) f64 {

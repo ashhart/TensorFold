@@ -37,10 +37,10 @@ pub fn Kernels(comptime M: type) type {
         // A failed drain retains ownership until the engine can close safely.
         retained: ?M.Buffer = null,
 
-        pub fn load(device: M.Device) !Self {
+        pub fn load(device: M.Device, gb10: bool) !Self {
             if (comptime !@hasDecl(@import("core"), "joint_schema")) return error.Clef2IncompatibleBackbone;
             const src = @import("metal_clef_sources.zig");
-            const lib = try M.Library.fromSource(device, src.text, src.options(M));
+            const lib = try M.Library.fromSource(device, src.select("text", gb10), src.options(M));
             defer lib.deinit();
             var k = Self{};
             errdefer k.deinit();
@@ -50,7 +50,7 @@ pub fn Kernels(comptime M: type) type {
                 k.count += 1;
                 if (pipe.maxThreads() < 128 or pipe.simdWidth() != 32) return error.Clef2MetalThreads;
             }
-            if (Gdn.enabled) k.delta = try Gdn.Kernels(M).load(device);
+            if (Gdn.enabled) k.delta = try Gdn.Kernels(M).load(device, gb10);
             return k;
         }
 
