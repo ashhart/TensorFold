@@ -46,8 +46,7 @@ namespace {
 
 constexpr int MAXC = 8;  // experts a lane holds: up to 256 routed experts
 
-// The larger of two (value, index) picks: a higher value, or the lower index on a tie. A NaN never wins,
-// so the pick starts at NE (the padded sentinel the other selectors publish): a NaN row resolves to NE.
+// The larger of two (value, index) picks: higher value, or lower index on a tie; NaN never wins (starts at NE).
 __device__ __forceinline__ bool beats(float v, int i, float bv, int bi) { return v > bv || (v == bv && i < bi); }
 
 }  // namespace

@@ -1,5 +1,4 @@
-//! NaN-safety gate: production clamps pass NaN through, and the moe/route
-//! top-k selectors resolve a candidate-free row to the padded sentinel NE.
+//! NaN-safety gate: clamps pass NaN through; top-k resolves a candidate-free row to the sentinel.
 const std = @import("std");
 const t = std.testing;
 extern fn tf_clamp_hi_host(f32, f32) f32;
@@ -45,8 +44,7 @@ test "moe top-k: one finite logit in a NaN row wins; exhausted picks repeat the 
     _ = moe_pick_host(&row, 64, 4, &picks, &values);
     try t.expectEqual(@as(i32, 40), picks[0]);
     try t.expectEqual(@as(i32, 17), picks[1]);
-    // Consumed picks sit at -inf and tie below the sentinel: the padded block rule's
-    // existing semantics, so the lowest consumed index repeats (never out of range).
+    // Consumed picks sit at -inf and tie below the sentinel, so the lowest index repeats.
     try t.expectEqual(@as(i32, 17), picks[2]);
     try t.expectEqual(@as(i32, 17), picks[3]);
 }
