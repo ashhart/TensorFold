@@ -9,22 +9,23 @@ const kn = @import("kernels.zig");
 const st = @import("state.zig");
 const rd = @import("round.zig");
 const fwd = @import("forward.zig");
+const mtp = @import("mtp.zig");
 const vis = @import("vision.zig");
-
-pub const gpu_rows: u32 = 256;
+pub const gpu_rows: u32 = 512;
 pub const window: u32 = 16;
-
+pub const max_mtp_drafts: u32 = 5;
 pub const Slot = struct {
     stream: ?*lanes.Stream = null,
     first: usize = 0,
     verified: usize = 0,
     start: u32 = 0,
     last_argmax: u32 = 0,
+    held: [max_mtp_drafts]u32 = @splat(0),
+    held_count: u32 = 0,
     vis_rows: ?mtl.Buffer = null,
     vis_spans: []fwd.VisSpan = &.{},
     vis_encoded: bool = false,
 };
-
 pub const Metal = struct {
     a: std.mem.Allocator,
     model: *wt.Model,
@@ -35,6 +36,7 @@ pub const Metal = struct {
     scratch: rd.Scratch,
     slots: []Slot,
     last: mtl.Buffer,
+    last_h: mtl.Buffer,
     values: []f32,
     answers: [4096]struct { handle: u64 = 0, token: u32 = 0 } = @splat(.{}),
     next: u64 = 0,
@@ -62,6 +64,8 @@ pub const Metal = struct {
 
         const last = try device.buffer(@as(usize, streams) * c.vocab * 4, mtl.ResourceOptions.shared);
         errdefer last.deinit();
+        const last_h = try device.buffer(@as(usize, streams) * c.hidden * 2, mtl.ResourceOptions.shared);
+        errdefer last_h.deinit();
 
         const values = try a.alloc(f32, c.vocab);
         errdefer a.free(values);
@@ -80,13 +84,14 @@ pub const Metal = struct {
             .scratch = scratch,
             .slots = slots,
             .last = last,
+            .last_h = last_h,
             .values = values,
         };
         return m;
     }
-
     pub fn deinit(m: *Metal) void {
         for (0..m.slots.len) |i| m.clearSlotVision(@intCast(i));
+        m.last_h.deinit();
         m.last.deinit();
         m.state.deinit();
         m.scratch.deinit();
@@ -94,8 +99,26 @@ pub const Metal = struct {
         m.a.free(m.slots);
         m.a.destroy(m);
     }
-
-    pub fn facts(_: *const Metal) lanes.Model {
+    pub fn facts(m: *const Metal) lanes.Model {
+        if (m.model.mtp != null) {
+            return .{
+                .exact_width = window,
+                .hidden_rows = true,
+                .batch_rows = window * 4,
+                .max_streams = @intCast(m.slots.len),
+                .streams_exact = true,
+                .copy_drafts = false,
+                .mtp = true,
+                .speculate = true,
+                .speculate_early = false,
+                .plain_guard = false,
+                .draft_streams = true,
+                .drafts = max_mtp_drafts,
+                .mtp_step_ms = 5.5,
+                .window_costs = &mtp.window_costs,
+                .draft_prior = &mtp.prior,
+            };
+        }
         return .{
             .exact_width = window,
             .copy_drafts = false,
@@ -103,7 +126,6 @@ pub const Metal = struct {
             .speculate = false,
         };
     }
-
     const vtable: be.Backend.VTable = .{
         .prefill = prefill,
         .prefill_step = prefillStep,
@@ -119,7 +141,6 @@ pub const Metal = struct {
         .held = heldFn,
         .release = release,
     };
-
     pub fn backend(m: *Metal) be.Backend {
         return .{
             .ptr = m,
@@ -128,21 +149,17 @@ pub const Metal = struct {
             .vtable = &vtable,
         };
     }
-
     fn fromPtr(ptr: *anyopaque) *Metal {
         return @ptrCast(@alignCast(ptr));
     }
-
     pub fn find(m: *Metal, s: *lanes.Stream) !u32 {
         for (m.slots, 0..) |slot, i| if (slot.stream == s) return @intCast(i);
         return error.UnknownGlmLoopStream;
     }
-
     pub fn logits(m: *Metal, slot: u32) []f32 {
         const v: usize = m.model.c.vocab;
         return m.last.slice(f32, m.slots.len * v)[@as(usize, slot) * v ..][0..v];
     }
-
     fn clearSlotVision(m: *Metal, slot: u32) void {
         const sl = &m.slots[slot];
         if (sl.vis_rows) |b| {
@@ -155,7 +172,6 @@ pub const Metal = struct {
         }
         sl.vis_encoded = false;
     }
-
     fn acquire(m: *Metal, s: *lanes.Stream) !u32 {
         if (!m.healthy.load(.acquire)) return error.GlmLoopEngineFailed;
         if (s.prompt_len > m.state.limits.max_ctx) return error.ContextFull;
@@ -171,12 +187,10 @@ pub const Metal = struct {
         }
         return error.NoFreeGlmLoopSlot;
     }
-
     fn encodeSlotVision(m: *Metal, slot: u32, s: *lanes.Stream, from_pos: u32) !void {
         const sl = &m.slots[slot];
         if (sl.vis_encoded or s.images.len == 0) return;
         const vw = if (m.model.vision) |*v| v else return error.VisionNotLoaded;
-
         var total_tokens: u32 = 0;
         var count: usize = 0;
         for (s.images) |img| {
@@ -189,7 +203,6 @@ pub const Metal = struct {
             sl.vis_encoded = true;
             return;
         }
-
         const H: usize = m.model.c.hidden;
         const rows_buf = try m.device.buffer(@as(usize, total_tokens) * H * 2, mtl.ResourceOptions.shared);
         errdefer rows_buf.deinit();
@@ -220,7 +233,6 @@ pub const Metal = struct {
         sl.vis_spans = spans;
         sl.vis_encoded = true;
     }
-
     /// Compute 3D MRoPE positions for a prompt chunk [pos .. pos + rows) matching Glm4v/GlmLoop get_rope_index.
     fn buildPromptMetas(m: *Metal, slot: u32, s: *const lanes.Stream, pos: u32, rows: u32, out: []kn.RowMeta) void {
         if (s.images.len == 0) {
@@ -268,20 +280,17 @@ pub const Metal = struct {
         }
         m.state.streams[slot].rope_delta = @as(i32, @intCast(cur_rope)) - @as(i32, @intCast(s.prompt_len));
     }
-
     fn storeLast(m: *Metal, slot: u32, logit_row: usize) void {
         const v: usize = m.model.c.vocab;
         const src = m.scratch.logits.slice(f32, (logit_row + 1) * v)[logit_row * v ..][0..v];
         @memcpy(m.logits(slot), src);
         m.slots[slot].last_argmax = m.scratch.tokens.slice(u32, logit_row + 1)[logit_row];
     }
-
     fn answer(m: *Metal, token: u32) u64 {
         m.next += 1;
         m.answers[m.next % m.answers.len] = .{ .handle = m.next, .token = token };
         return m.next;
     }
-
     fn greedy(logits_f32: []const f32) u32 {
         var best_i: u32 = 0;
         var best_v: f32 = -std.math.inf(f32);
@@ -293,7 +302,6 @@ pub const Metal = struct {
         }
         return best_i;
     }
-
     fn draw(m: *Metal, s: *lanes.Stream, logits_f32: []const f32, gpu_argmax: ?u32, pos: u64, mask: []const u32) !u32 {
         const is_greedy = (s.sampling == null or s.sampling.?.temperature <= 0);
         if (is_greedy and mask.len == 0) {
@@ -310,11 +318,9 @@ pub const Metal = struct {
             return lanes.gpu_full.sample(m.a, m.values, sample, @intCast(pos), null);
         return greedy(m.values);
     }
-
     fn prefill(ptr: *anyopaque, s: *lanes.Stream) !void {
         while (!try prefillStep(ptr, s, 0)) {}
     }
-
     fn prefillStep(ptr: *anyopaque, s: *lanes.Stream, max_rows: u32) !bool {
         const m = fromPtr(ptr);
         const slot = m.find(s) catch try m.acquire(s);
@@ -342,13 +348,32 @@ pub const Metal = struct {
             .spans = m.slots[slot].vis_spans,
             .chunk_pos = pos,
         } else null;
-
         const prompt = s.prompt();
         fwd.run(m.model, m.k, m.queue, &m.state, &m.scratch, metas[0..rows], prompt[pos..end], if (is_final) .last_row else .none, vis_opt) catch |err| {
             m.healthy.store(false, .release);
             return err;
         };
         lanes.prefill_widths.completed(m.a, s, rows);
+        if (m.model.mtp != null and s.drafts) {
+            const rb: usize = @as(usize, m.model.c.hidden) * 2;
+            const absorb_n: u32 = if (is_final) rows - 1 else rows;
+            if (absorb_n > 0) {
+                const mtp_vis: ?fwd.VisOverride = if (vis_opt) |vo| .{
+                    .rows_buf = vo.rows_buf,
+                    .spans = vo.spans,
+                    .chunk_pos = pos + 1,
+                } else null;
+                mtp.absorb(m.model, m.k, m.queue, &m.state, &m.scratch, m.scratch.x_norm, 0, metas[0..absorb_n], prompt[pos + 1 .. pos + 1 + absorb_n], mtp_vis) catch |err| {
+                    m.healthy.store(false, .release);
+                    return err;
+                };
+                m.state.streams[slot].mtp_pos = pos + absorb_n;
+            }
+            if (is_final) {
+                const src_off = @as(usize, rows - 1) * rb;
+                @memcpy(m.last_h.contents()[@as(usize, slot) * rb ..][0..rb], m.scratch.x_norm.contents()[src_off .. src_off + rb]);
+            }
+        }
         if (is_final) {
             m.storeLast(slot, 0);
             m.clearSlotVision(slot);
@@ -357,24 +382,20 @@ pub const Metal = struct {
         s.fill_at.store(@intCast(end), .release);
         return is_final;
     }
-
     fn cancelPrefill(ptr: *anyopaque, s: *lanes.Stream) !void {
         const m = fromPtr(ptr);
         const slot = try m.find(s);
         s.keepInterruptedPrefill(m.state.streams[slot].pos);
     }
-
     fn first(ptr: *anyopaque, s: *lanes.Stream, pos: u64) !u64 {
         return firstMasked(ptr, s, pos, &.{});
     }
-
     fn firstMasked(ptr: *anyopaque, s: *lanes.Stream, pos: u64, mask: []const u32) !u64 {
         const m = fromPtr(ptr);
         const slot = try m.find(s);
         if (pos != m.state.streams[slot].pos) return error.GlmLoopPosition;
         return m.answer(try m.draw(s, m.logits(slot), m.slots[slot].last_argmax, pos, mask));
     }
-
     fn queueOne(ptr: *anyopaque, s: *lanes.Stream, feed: be.Feed, pos: u64) !u64 {
         const m = fromPtr(ptr);
         const slot = try m.find(s);
@@ -394,14 +415,12 @@ pub const Metal = struct {
         m.state.streams[slot].pos = cur + 1;
         return m.answer(try m.draw(s, m.logits(slot), m.slots[slot].last_argmax, pos, &.{}));
     }
-
     fn read(ptr: *anyopaque, handle: u64) !u32 {
         const m = fromPtr(ptr);
         const value = m.answers[handle % m.answers.len];
         if (handle == 0 or value.handle != handle) return error.GlmLoopStaleDraw;
         return value.token;
     }
-
     fn verify(ptr: *anyopaque, windows: []const be.Window, out: []be.Verified) !void {
         const m = fromPtr(ptr);
         if (windows.len != out.len or windows.len > m.slots.len) return error.GlmLoopWindow;
@@ -413,8 +432,12 @@ pub const Metal = struct {
             const n = w.rows();
             if (n > window or total + n > gpu_rows or o.sampled.len != n or o.drafts.len != n - 1 or w.positions.len != n)
                 return error.GlmLoopWindow;
-            if (w.held > 0) return error.GlmLoopWindow;
             const slot = try m.find(w.stream);
+            if (w.held > m.slots[slot].held_count) return error.GlmLoopWindow;
+            if (w.parents) |parents| {
+                if (parents.len != n) return error.GlmLoopWindow;
+                for (parents, 0..) |pr, row_i| if (pr != @as(i32, @intCast(row_i)) - 1) return error.GlmLoopWindow;
+            }
             const start = m.state.streams[slot].pos;
             const delta = m.state.streams[slot].rope_delta;
             for (w.positions, 0..) |p, r| {
@@ -424,27 +447,30 @@ pub const Metal = struct {
                 metas[total + r] = .{ .slot = slot, .seq_pos = sp, .pos_t = rp, .pos_h = rp, .pos_w = rp };
             }
             ids[total] = w.pending;
-            if (w.tokens.len > 0) @memcpy(ids[total + 1 ..][0..w.tokens.len], w.tokens);
+            if (w.held > 0) @memcpy(ids[total + 1 ..][0..w.held], m.slots[slot].held[0..w.held]);
+            if (w.tokens.len > 0) @memcpy(ids[total + 1 + w.held ..][0..w.tokens.len], w.tokens);
             m.slots[slot].start = start;
             m.slots[slot].first = total;
             m.slots[slot].verified = n;
             total += n;
         }
-
         fwd.run(m.model, m.k, m.queue, &m.state, &m.scratch, metas[0..total], ids[0..total], .all_rows, null) catch |err| {
             m.healthy.store(false, .release);
             return err;
         };
-
+        if (m.model.mtp != null) {
+            const hb = total * @as(usize, m.model.c.hidden) * 2;
+            @memcpy(m.scratch.verify_h.contents()[0..hb], m.scratch.x_norm.contents()[0..hb]);
+        }
         const v: usize = m.model.c.vocab;
         const all_logits = m.scratch.logits.slice(f32, total * v);
         const all_toks = m.scratch.tokens.slice(u32, total);
         const words = (v + 31) / 32;
-
         for (windows, out) |w, o| {
             const slot = try m.find(w.stream);
             const rec = &m.slots[slot];
-            if (w.tokens.len > 0) @memcpy(o.drafts[0..w.tokens.len], w.tokens);
+            if (w.held > 0) @memcpy(o.drafts[0..w.held], rec.held[0..w.held]);
+            if (w.tokens.len > 0) @memcpy(o.drafts[w.held..][0..w.tokens.len], w.tokens);
             for (o.sampled, 0..) |*sampled, r| {
                 const row = rec.first + r;
                 const mask = if (w.masks.len >= (r + 1) * words) w.masks[r * words ..][0..words] else &.{};
@@ -453,7 +479,6 @@ pub const Metal = struct {
             m.state.streams[slot].pos = rec.start + @as(u32, @intCast(o.sampled.len));
         }
     }
-
     fn keep(ptr: *anyopaque, windows: []const be.Window, paths: []const []const u32) !void {
         const m = fromPtr(ptr);
         if (windows.len != paths.len) return error.GlmLoopWindow;
@@ -464,15 +489,68 @@ pub const Metal = struct {
             m.slots[slot].verified = 0;
         }
     }
-
-    fn draftFn(_: *anyopaque, requests: []const be.DraftRequest) !void {
-        for (requests) |req| if (req.depth != 0) return error.NoDrafter;
+    fn draftFn(ptr: *anyopaque, requests: []const be.DraftRequest) !void {
+        const m = fromPtr(ptr);
+        if (m.model.mtp == null) {
+            for (requests) |req| if (req.depth != 0) return error.NoDrafter;
+            return;
+        }
+        const rb: usize = @as(usize, m.model.c.hidden) * 2;
+        for (requests) |req| {
+            const slot = try m.find(req.stream);
+            m.slots[slot].held_count = 0;
+            const want_d: u32 = @min(req.depth, max_mtp_drafts);
+            if (req.rows) |kept_rows| {
+                if (kept_rows.len == 0 or kept_rows.len > gpu_rows or req.follow.len != kept_rows.len) return error.GlmLoopWindow;
+                for (kept_rows, 0..) |kr, idx| if (kr != idx) return error.GlmLoopWindow;
+                m.slots[slot].held_count = mtp.draftFromVerify(
+                    m.model,
+                    m.k,
+                    m.queue,
+                    &m.state,
+                    &m.scratch,
+                    slot,
+                    m.slots[slot].first * rb,
+                    req.follow,
+                    want_d,
+                    &m.slots[slot].held,
+                ) catch |err| {
+                    m.healthy.store(false, .release);
+                    return err;
+                };
+            } else {
+                const tok0: u32 = if (req.follow.len > 0)
+                    req.follow[req.follow.len - 1]
+                else switch (req.first orelse return error.NoFirstToken) {
+                    .value => |id| id,
+                    .handle => |h| try read(ptr, h),
+                };
+                m.slots[slot].held_count = mtp.draftFromPrompt(
+                    m.model,
+                    m.k,
+                    m.queue,
+                    &m.state,
+                    &m.scratch,
+                    slot,
+                    m.last_h,
+                    @as(usize, slot) * rb,
+                    tok0,
+                    want_d,
+                    &m.slots[slot].held,
+                ) catch |err| {
+                    m.healthy.store(false, .release);
+                    return err;
+                };
+            }
+        }
     }
-
-    fn heldFn(_: *anyopaque, _: *lanes.Stream, out: []u32) !void {
-        if (out.len > 0) return error.TooFewDrafts;
+    fn heldFn(ptr: *anyopaque, s: *lanes.Stream, out: []u32) !void {
+        const m = fromPtr(ptr);
+        if (out.len == 0) return;
+        const slot = try m.find(s);
+        if (out.len > m.slots[slot].held_count) return error.TooFewDrafts;
+        @memcpy(out, m.slots[slot].held[0..out.len]);
     }
-
     fn release(ptr: *anyopaque, s: *lanes.Stream) void {
         const m = fromPtr(ptr);
         const slot = m.find(s) catch return;

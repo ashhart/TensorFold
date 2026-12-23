@@ -207,18 +207,24 @@ fn inner(a: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
     var rdma_client: ?*family.rdma_moe.Client = null;
     errdefer if (rdma_client) |rc| rc.deinit();
     var range: family.expert_cache.ExpertCache.LayerRange = .{};
+    var ep_rank0 = false;
     if (o.speed_up) |su_path| {
         const su_bytes = try std.Io.Dir.cwd().readFileAlloc(io, su_path, a, .limited(64 << 10));
         const rcfg = try family.rdma_moe.parseSpeedUpJson(a, su_bytes);
         rdma_client = try family.rdma_moe.Client.connect(gpa, rcfg, c.hidden, c.topk);
-        range = .{ .lo = 0, .hi = rcfg.split_layer };
+        ep_rank0 = rcfg.ep_mode;
+        if (!ep_rank0) range = .{ .lo = 0, .hi = rcfg.split_layer };
     }
-    h.model = try family.weights.Model.loadWithRange(gpa, gpu.device, &h.shards.?, c, if (rdma_client != null) 0 else expert_budget, load_vision, range);
+    h.model = if (ep_rank0)
+        try family.weights.Model.loadEpRank0(gpa, gpu.device, &h.shards.?, c, load_vision)
+    else
+        try family.weights.Model.loadWithRange(gpa, gpu.device, &h.shards.?, c, if (rdma_client != null) 0 else expert_budget, load_vision, range);
     h.model.?.remote_moe = rdma_client;
     rdma_client = null;
     h.metal = try M.init(gpa, &h.model.?, gpu.device, gpu.queue, &gpu.k, streams, @intCast(capacity));
 
-    h.config = try lanes.Config.init(gpa, h.metal.?.facts(), family.backend.window, 0);
+    const has_mtp = h.model.?.mtp != null;
+    h.config = try lanes.Config.init(gpa, h.metal.?.facts(), family.backend.window, if (has_mtp) family.backend.max_mtp_drafts else 0);
     h.clock = .{ .io = io };
     h.core = lanes.Engine.init(gpa, &h.config.?, h.metal.?.backend(), h.clock.clock());
 
@@ -256,7 +262,7 @@ fn inner(a: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
         .reasoning = true,
         .prompt_cache = false,
         .warm_turns = false,
-        .plain_only = true,
+        .plain_only = !has_mtp,
         .vision = vision_offer,
         .policy = policy,
     });

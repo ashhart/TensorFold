@@ -13,9 +13,9 @@ pub const magic_bye: u32 = 0x474C5246;
 const magic_wire: u32 = 0x474C5150;
 const ready_bytes: [4]u8 = .{ 0x52, 0x44, 0x59, 0x21 };
 
-const rx_ring_bytes: usize = 8 << 20;
-const stage_bytes: usize = 4 << 20;
-const tx_bytes: usize = 4 << 20;
+const rx_ring_bytes: usize = 14 << 20;
+const stage_bytes: usize = 7 << 20;
+const tx_bytes: usize = 7 << 20;
 const total_rdma_mem: usize = rx_ring_bytes + stage_bytes + tx_bytes;
 
 pub const RdmaConfig = struct {
@@ -23,6 +23,7 @@ pub const RdmaConfig = struct {
     peer_ip: []const u8 = "127.0.0.1",
     port: u16 = 29540,
     split_layer: u32 = 39,
+    ep_mode: bool = false,
     gid: u8 = 1,
     kind: vqp.Kind = .uc,
 };
@@ -75,6 +76,10 @@ pub fn parseSpeedUpJson(gpa: std.mem.Allocator, bytes: []const u8) !RdmaConfig {
     if (o.get("gid")) |v| {
         if (v != .integer or v.integer < 0 or v.integer >= 256) return error.BadRdmaConfig;
         cfg.gid = @intCast(v.integer);
+    }
+    if (o.get("ep")) |v| {
+        if (v != .bool) return error.BadRdmaConfig;
+        cfg.ep_mode = v.bool;
     }
     return cfg;
 }
@@ -180,6 +185,7 @@ pub const Client = struct {
     send_buf: []u8,
     tcp_fd: posix.fd_t,
     split_layer: u32,
+    ep_mode: bool,
     hidden: u32,
     topk: u32,
     seq: u32 = 0,
@@ -196,6 +202,7 @@ pub const Client = struct {
         c.send_buf = try gpa.alloc(u8, tx_bytes - 64);
         errdefer gpa.free(c.send_buf);
         c.split_layer = cfg.split_layer;
+        c.ep_mode = cfg.ep_mode;
         c.hidden = hidden;
         c.topk = topk;
         c.seq = 0;
