@@ -52,6 +52,13 @@ pub fn images(b: *std.Build, runner: *std.Build.Step.Compile, controls: ?std.Bui
     @import("nemochonk_tp_contract.zig").target(b, runner, prebuilt, nvcc, version, sms, install);
     q4wide(b, runner.root_module, runner.root_module.import_table.get("cuda").?);
     for (kernels, files) |k, file| {
+        // nan_safety_tests.zig's probe of the TFQ headers, built with the shipped tfq5 unit's own flags
+        if (std.mem.eql(u8, k.name, "tfq5")) {
+            var probe = k;
+            probe.name = "contract_tfq_clamps";
+            const image = if (nvcc) |tool| @import("cuda_fatbin.zig").fatbin(b, tool, version.?, probe, sms) else b.addWriteFiles().add("contract_tfq_clamps.fatbin", "");
+            runner.root_module.addAnonymousImport("fatbin_contract_tfq_clamps", .{ .root_source_file = image });
+        }
         if (std.mem.eql(u8, k.name, "moe") or std.mem.eql(u8, k.name, "experts") or std.mem.eql(u8, k.name, "qwen36_mtp") or std.mem.eql(u8, k.name, "sample") or std.mem.eql(u8, k.name, "glm_glue")) {
             if (file) |image| install.dependOn(&b.addInstallFile(image, b.fmt("fatbin/{s}.fatbin", .{k.name})).step);
         }
