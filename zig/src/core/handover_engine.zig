@@ -48,6 +48,7 @@ fn exportState(h: *LaneHost, shared: *pc.Store, a: *Ask) !void {
     const disk = shared.disk orelse return error.HandoverNoDisk;
     const slot = h.scoped.find(a.scope) orelse return error.HandoverNoState;
     const e = slot.store.find(a.prompt, a.starts, spansOf(h, a)) orelse return error.HandoverNoState;
+    if (e.spliced) return error.HandoverNoState; // a KV-spliced state never goes to disk, as every other writer
     const root = try bundlesRoot(h.gpa, disk);
     defer h.gpa.free(root);
     const part = try bundle.partPath(h.gpa, root, a.id_hex);

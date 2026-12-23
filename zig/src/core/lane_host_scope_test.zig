@@ -465,6 +465,52 @@ test "a handover of a prompt holding a decoded reply is keyed as the host's look
     stopped = true;
 }
 
+test "a handover never exports a KV-spliced scoped state, and a scoped keep on a spliced prefix stays spliced" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const io = std.testing.io;
+    const base = try tmp.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(base);
+    var cfg = try lanes.Config.init(a, .{ .exact_width = 8, .gpu_tokens = true, .hidden_rows = true }, 8, 7);
+    defer cfg.deinit(a);
+    var target: lanes.fake.Fake = .{ .gpa = a };
+    defer target.deinit();
+    var clock: lanes.fake.FixedClock = .{};
+    var core = lanes.Engine.init(a, &cfg, target.backend(), clock.clock());
+    defer core.deinit();
+    var snaps: Snaps = .{ .f = &target };
+    const disk = try pc.rows.Rows.open(a, snaps.family(), .{ .root = base, .identity = 7, .cap = 1 << 30, .floor = 0, .daily = 1 << 30 });
+    defer disk.deinit();
+    var store = pc.Store.init(a, snaps.family(), .{ .min_prompt = 0, .min_gap = 1 }, 1000);
+    defer store.deinit();
+    store.most = 16;
+    store.disk = disk;
+    var host = api.LaneHost.init(a, io, &core, .{ .lanes = 1 });
+    host.cache = &store;
+    const scope7 = try host.scoped.open(a, &store, 7);
+    try host.start();
+    var stopped = false;
+    defer if (!stopped) host.stop();
+    const prompt = [_]u32{ 1, 2, 3, 4, 5, 6, 7, 8 };
+    try std.testing.expectEqual(api.Reason.length, (try run(&host, 1, &.{ .prompt = &prompt, .max_tokens = 2, .history_len = 6, .scope = 7 })).reason);
+    try std.testing.expect(scope7.store.entries.items.len > 0);
+    for (scope7.store.entries.items) |e| e.spliced = true; // as a zero-RoPE KV splice leaves them
+    const longer = prompt ++ [_]u32{ 9, 10, 11, 12 };
+    const next = try run(&host, 2, &.{ .prompt = &longer, .max_tokens = 2, .history_len = 10, .scope = 7 });
+    try std.testing.expectEqual(api.Reason.length, next.reason);
+    try std.testing.expect(next.cached > 0); // resumed from the spliced state
+    for (scope7.store.entries.items) |e| try std.testing.expect(e.spliced); // its keeps stand on it: spliced too
+    const id = "00112233445566778899aabbccddeeff";
+    const digest = "aabbccdd00112233445566778899abcdaabbccdd00112233445566778899abcd";
+    var out: api.ImprintAsk = .{ .op = .export_state, .scope = 7, .id_hex = id, .token_sha256 = digest, .model = "t", .prompt = &longer, .now_ms = 1, .expires_ms = 1000 };
+    try std.testing.expect(host.engine().imprintAsk(&out));
+    try std.testing.expect(out.wait(io, 60_000));
+    try std.testing.expectEqual(@as(?anyerror, error.HandoverNoState), out.failed);
+    host.stop();
+    stopped = true;
+    try std.testing.expectError(error.FileNotFound, tmp.dir.statFile(io, "handovers/" ++ id, .{}));
+}
+
 test "an import after a swap of a bundle file never loads the swapped bytes" {
     if (@import("builtin").os.tag == .windows) return error.SkipZigTest; // Windows refuses --handover
     var tmp = std.testing.tmpDir(.{});
