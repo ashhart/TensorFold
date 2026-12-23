@@ -4,10 +4,8 @@ const builtin = @import("builtin");
 const mtl = @import("metal");
 const cfg = @import("config.zig");
 const sh = @import("shards.zig");
-
 pub const max_slabs: usize = 8;
 const slot_align: usize = 64;
-
 fn alignUp(v: usize, a: usize) usize {
     return (v + a - 1) & ~(a - 1);
 }
@@ -205,7 +203,6 @@ pub const LruTable = struct {
         const base = @as(usize, layer) * cfg.max_experts;
         var pinned_slots: [cfg.max_experts]u32 = undefined;
         var n_pinned: usize = 0;
-
         for (unique_experts, 0..) |e, i| {
             const slot = self.map[base + e];
             if (slot >= 0) {
@@ -256,6 +253,7 @@ const PinnedLayer = struct {
     bufs: [max_slabs]?mtl.Buffer = @splat(null),
     count: u8 = 0,
     jobs: []MoeJob = &.{},
+    jobs_buf: ?mtl.Buffer = null,
 };
 
 pub const ExpertCache = struct {
@@ -305,7 +303,6 @@ pub const ExpertCache = struct {
             const sgs: u8 = if (loc.gate_s) |t| (findOrAddShard(&shard_ids, &n_shards, t.file_idx) orelse return failFree(self.gpa, jobs)) else 0;
             const sus: u8 = if (loc.up_s) |t| (findOrAddShard(&shard_ids, &n_shards, t.file_idx) orelse return failFree(self.gpa, jobs)) else 0;
             const sds: u8 = if (loc.down_s) |t| (findOrAddShard(&shard_ids, &n_shards, t.file_idx) orelse return failFree(self.gpa, jobs)) else 0;
-
             jobs[e] = .{
                 .slab_gw_uw = @as(u32, sgw) | (@as(u32, sgs) << 8) | (@as(u32, suw) << 16) | (@as(u32, sus) << 24),
                 .slab_dw = @as(u32, sdw) | (@as(u32, sds) << 8),
@@ -318,10 +315,11 @@ pub const ExpertCache = struct {
             };
         }
 
-        var pl: PinnedLayer = .{ .count = @intCast(n_shards), .jobs = jobs };
-        for (0..n_shards) |i| {
-            pl.bufs[i] = try self.shards.ensureMapped(device, shard_ids[i]);
-        }
+        const jb = try device.buffer(jobs.len * @sizeOf(MoeJob), mtl.ResourceOptions.shared);
+        errdefer jb.deinit();
+        @memcpy(jb.contents()[0 .. jobs.len * @sizeOf(MoeJob)], std.mem.sliceAsBytes(jobs));
+        var pl: PinnedLayer = .{ .count = @intCast(n_shards), .jobs = jobs, .jobs_buf = jb };
+        for (0..n_shards) |i| pl.bufs[i] = try self.shards.ensureMapped(device, shard_ids[i]);
         self.pinned[layer] = pl;
         self.pinned_layers_count += 1;
         return true;
@@ -377,7 +375,6 @@ pub const ExpertCache = struct {
         const tiny_test_mode = (lru_budget_bytes > 0) and (lru_budget_bytes < (@as(u64, 1) << 30)) and (lb * total_moe_layers > lru_budget_bytes);
         const is_split_rank = (range.lo > 0 or range.hi < c.layers);
         const mmap_cap: u64 = if (tiny_test_mode) lru_budget_bytes -| min_lru_bytes else if (is_split_rank) (ram * 80) / 100 else (ram * 55) / 100;
-
         // Zero-copy mmap pin all owned MoE layers if they fit, otherwise pin loop_layers first.
         var pinned_bytes: u64 = 0;
         if (!tiny_test_mode and lb * total_moe_layers <= mmap_cap) {
@@ -406,7 +403,6 @@ pub const ExpertCache = struct {
             const slabs_needed: u32 = @intCast(@min(@as(u64, max_slabs), (total_slots_u64 + per_slab_cap - 1) / per_slab_cap));
             const slots_per_slab: u32 = @intCast(@min(per_slab_cap, (total_slots_u64 + slabs_needed - 1) / slabs_needed));
             const actual_slots: u32 = @intCast(@min(total_slots_u64, @as(u64, slabs_needed) * @as(u64, slots_per_slab)));
-
             var rem_slots = actual_slots;
             var lru_bytes: u64 = 0;
             for (0..slabs_needed) |si| {
@@ -430,6 +426,7 @@ pub const ExpertCache = struct {
             b.* = null;
         };
         for (&self.pinned) |*pl| {
+            if (pl.jobs_buf) |b| b.deinit();
             if (pl.jobs.len > 0) self.gpa.free(pl.jobs);
             pl.* = .{};
         }
@@ -456,6 +453,9 @@ pub const ExpertCache = struct {
     pub fn isPinned(self: *const ExpertCache, layer: u32) bool {
         return self.pinned[layer].count > 0;
     }
+    pub fn pinnedJobsBuf(self: *const ExpertCache, layer: u32) ?mtl.Buffer {
+        return self.pinned[layer].jobs_buf;
+    }
 
     /// Ensure routed experts are GPU-resident and populate grouped jobs + pairs for Metal dispatch.
     pub fn prepareLayerJobs(
@@ -471,7 +471,6 @@ pub const ExpertCache = struct {
         var counts: [cfg.max_experts]u32 = @splat(0);
         var unique_e: [cfg.max_experts]u32 = undefined;
         var nu: usize = 0;
-
         for (pick[0..total_pairs]) |e| {
             if (e >= self.c.experts) return error.InvalidExpertId;
             if (counts[e] == 0) {

@@ -98,7 +98,7 @@ fn encodeIndexFull(
         enc.setBuffer(sc.row_meta, 0, 3);
         enc.setBuffer(sc.idx_scores, 0, 4);
         enc.setValue(iargs, 5);
-        enc.dispatchGroups(.{ .width = ceilDiv(total_keys, 256), .height = rows, .depth = 1 }, .{ .width = 256, .height = 1, .depth = 1 });
+        enc.dispatchGroups(.{ .width = ceilDiv(total_keys, 8), .height = rows, .depth = 1 }, .{ .width = 256, .height = 1, .depth = 1 });
         enc.barrier();
     }
 
@@ -206,7 +206,7 @@ fn encodeAttention(
         enc.setBuffer(sc.q_rope, 0, 6);
         enc.setValue(margs, 7);
     }
-    enc.dispatchGroups(.{ .width = ceilDiv(c.kv_lora, 256), .height = c.heads, .depth = rows }, .{ .width = 256, .height = 1, .depth = 1 });
+    enc.dispatchGroups(.{ .width = ceilDiv(c.kv_lora, 256), .height = c.heads, .depth = ceilDiv(rows, 8) }, .{ .width = 256, .height = 1, .depth = 1 });
     enc.barrier();
 
     // Split-K sparse MLA attend (Bank A splits 0..15 + Bank B SWA split 16 on Cycle 1)
@@ -247,7 +247,7 @@ fn encodeAttention(
         enc.setBuffer(sc.o_v, 0, 2);
         enc.setValue(margs, 3);
     }
-    enc.dispatchGroups(.{ .width = ceilDiv(c.v_dim, 8), .height = c.heads, .depth = rows }, .{ .width = 256, .height = 1, .depth = 1 });
+    enc.dispatchGroups(.{ .width = ceilDiv(c.v_dim, 8), .height = c.heads, .depth = ceilDiv(rows, 8) }, .{ .width = 256, .height = 1, .depth = 1 });
     enc.barrier();
 
     // Output projection -> sc.h
@@ -355,9 +355,23 @@ pub fn run(
             },
             .moe => |mm| {
                 const use_remote = if (model.remote_moe) |rm| phys >= rm.split_layer else false;
+                const pinned_jb = if (!use_remote and c.experts <= 256) model.experts.pinnedJobsBuf(phys) else null;
                 try k.encodeLinearBf16F32(enc, sc.x_norm, 0, mm.router_w, sc.moe_logits, rows, c.hidden, c.experts);
                 enc.barrier();
                 try k.encodeMoeRoute(enc, sc.moe_logits, mm.router_bias, sc.moe_pick, sc.moe_wts, rows, c.experts, c.topk, c.routed_scale);
+                if (pinned_jb) |pjb| {
+                    if (mm.shared) |sh_w| try encodeDenseMlp(k, sc, enc, sh_w, sc.mlp_shared, rows);
+                    enc.barrier();
+                    const max_act: u32 = @min(rows * c.topk, c.experts);
+                    try k.encodeMoePackPinned(enc, sc.moe_pick, pjb, sc.moe_jobs, sc.moe_pairs, rows, c.topk, c.experts, max_act);
+                    enc.barrier();
+                    try k.encodeMoeExperts(enc, &model.experts, phys, sc.x_norm, sc.moe_jobs, sc.moe_pairs, sc.moe_act, sc.moe_routed, max_act);
+                    enc.barrier();
+                    try k.encodeMoeCombine(enc, sc.moe_routed, sc.moe_wts, if (mm.shared != null) sc.mlp_shared else null, sc.h, rows, c.hidden, c.topk);
+                    enc.barrier();
+                    has_res = true;
+                    continue;
+                }
                 if (!use_remote) if (mm.shared) |sh_w| {
                     try encodeDenseMlp(k, sc, enc, sh_w, sc.mlp_shared, rows);
                 };

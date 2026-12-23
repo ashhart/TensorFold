@@ -544,6 +544,7 @@ pub const Model = struct {
         try out.append(gpa, self.inv_freq_buf);
         try out.append(gpa, self.axis_map_buf);
         for (self.experts.slabs) |mb| if (mb) |b| try out.append(gpa, b);
+        for (self.experts.pinned) |pl| if (pl.jobs_buf) |b| try out.append(gpa, b);
         for (self.experts.shards.files.items) |f| if (f.buf) |b| try out.append(gpa, b);
     }
 };

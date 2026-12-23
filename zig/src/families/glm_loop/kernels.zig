@@ -73,6 +73,7 @@ pub const Kernels = struct {
     silu_mul: mtl.Pipeline,
     add_inplace: mtl.Pipeline,
     moe_route: mtl.Pipeline,
+    moe_pack_pinned: mtl.Pipeline,
     moe_combine: mtl.Pipeline,
     grammar_mask: mtl.Pipeline,
     argmax: mtl.Pipeline,
@@ -108,6 +109,7 @@ pub const Kernels = struct {
         .{ "silu_mul", "gl_silu_mul_bf16" },
         .{ "add_inplace", "gl_add_inplace_bf16" },
         .{ "moe_route", "gl_moe_route_f32" },
+        .{ "moe_pack_pinned", "gl_moe_pack_pinned" },
         .{ "moe_combine", "gl_moe_combine_bf16" },
         .{ "grammar_mask", "gl_grammar_mask_f32" },
         .{ "argmax", "gl_argmax_f32" },
@@ -255,7 +257,7 @@ pub const Kernels = struct {
             enc.setBuffer(sref.buf, sref.off, 2);
             enc.setBuffer(y, 0, 3);
             enc.setValue(LinearArgs{ .rows = rows, .K = w.in_dim, .N = w.out_dim, .x_stride = w.in_dim, .y_stride = w.out_dim, .scale_cols = sc }, 4);
-            enc.dispatchGroups(.{ .width = ceilDiv(w.out_dim, 8), .height = ceilDiv(rows, 4), .depth = 1 }, .{ .width = 256, .height = 1, .depth = 1 });
+            enc.dispatchGroups(.{ .width = ceilDiv(w.out_dim, 8), .height = ceilDiv(rows, 8), .depth = 1 }, .{ .width = 256, .height = 1, .depth = 1 });
         } else {
             try checkBuf(w.w.buf, w.w.off, @as(usize, w.out_dim) * w.in_dim * 2);
             enc.setPipeline(k.lin_bf16);
@@ -263,7 +265,7 @@ pub const Kernels = struct {
             enc.setBuffer(w.w.buf, w.w.off, 1);
             enc.setBuffer(y, 0, 2);
             enc.setValue(LinearArgs{ .rows = rows, .K = w.in_dim, .N = w.out_dim, .x_stride = w.in_dim, .y_stride = w.out_dim, .scale_cols = 0 }, 3);
-            enc.dispatchGroups(.{ .width = ceilDiv(w.out_dim, 8), .height = ceilDiv(rows, 4), .depth = 1 }, .{ .width = 256, .height = 1, .depth = 1 });
+            enc.dispatchGroups(.{ .width = ceilDiv(w.out_dim, 8), .height = ceilDiv(rows, 8), .depth = 1 }, .{ .width = 256, .height = 1, .depth = 1 });
         }
     }
 
@@ -277,7 +279,7 @@ pub const Kernels = struct {
         enc.setBuffer(w.buf, w.off, 1);
         enc.setBuffer(y, 0, 2);
         enc.setValue(LinearArgs{ .rows = rows, .K = in_dim, .N = out_dim, .x_stride = in_dim, .y_stride = out_dim, .scale_cols = 0 }, 3);
-        enc.dispatchGroups(.{ .width = ceilDiv(out_dim, 8), .height = ceilDiv(rows, 4), .depth = 1 }, .{ .width = 256, .height = 1, .depth = 1 });
+        enc.dispatchGroups(.{ .width = ceilDiv(out_dim, 8), .height = ceilDiv(rows, 8), .depth = 1 }, .{ .width = 256, .height = 1, .depth = 1 });
     }
 
     pub fn encodeSiluMul(k: *const Kernels, enc: mtl.ComputeEncoder, g: mtl.Buffer, u: mtl.Buffer, out: mtl.Buffer, rows: u32, inter: u32) !void {
@@ -307,6 +309,28 @@ pub const Kernels = struct {
         enc.setBuffer(wts, 0, 3);
         enc.setValue(RouteArgs{ .rows = rows, .experts = experts, .topk = topk, .routed_scale = scale }, 4);
         enc.dispatchGroups(.{ .width = rows, .height = 1, .depth = 1 }, .{ .width = 256, .height = 1, .depth = 1 });
+    }
+
+    pub fn encodeMoePackPinned(
+        k: *const Kernels,
+        enc: mtl.ComputeEncoder,
+        pick: mtl.Buffer,
+        pinned_jobs: mtl.Buffer,
+        out_jobs: mtl.Buffer,
+        out_pairs: mtl.Buffer,
+        rows: u32,
+        topk: u32,
+        experts: u32,
+        max_active: u32,
+    ) !void {
+        if (rows == 0 or experts == 0 or experts > 256 or max_active == 0) return error.InvalidDispatchDims;
+        enc.setPipeline(k.moe_pack_pinned);
+        enc.setBuffer(pick, 0, 0);
+        enc.setBuffer(pinned_jobs, 0, 1);
+        enc.setBuffer(out_jobs, 0, 2);
+        enc.setBuffer(out_pairs, 0, 3);
+        enc.setValue([4]u32{ rows, topk, experts, max_active }, 4);
+        enc.dispatchGroups(.{ .width = 1, .height = 1, .depth = 1 }, .{ .width = 256, .height = 1, .depth = 1 });
     }
 
     pub fn encodeMoeExperts(
