@@ -157,7 +157,7 @@ pub const Rows = struct {
         try r.settle(&dropped);
         r.expire(true);
         r.stamp();
-        r.sync_writes = o.sync_writes or (if (platform.c.getenv("TENSORFOLD_ROWS_SYNC")) |v| std.mem.eql(u8, std.mem.span(v), "1") else false);
+        r.sync_writes = o.sync_writes or try platform.environment.read(bool, "TENSORFOLD_ROWS_SYNC", false);
         r.reclaim_others = o.reclaim_others;
         r.staging_bytes = o.staging_bytes;
         r.next_job = @truncate(@as(u128, @intCast(write.nowNs())));
