@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- GLM CUDA window graphs (`TF_GLM_GRAPHS=1`): key graphs on exact straddle `denseRows`, pooled-keys table `pkt`, and `kv_host` gather descriptors to prevent stale graph replay.
+
 - perf(muse_glimmer): chunked fused EXL3 prefill, rope_mode contract, and Metal 3.2 fallback test (#11443). Thanks to @mrv777.
 
 - cuda: share Inkling 2's small device parts (inkling2/parts.cuh) (#11436). Thanks to @jschmied.
