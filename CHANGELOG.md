@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen3.5 CPU pool (`zig/src/families/qwen3_5/cpu_pool.zig`): fix worker shutdown deadlock, alternating two-sentinel generation wrap barrier, and atomic `count` publication.
+
 - contract: GLM's expert cases take their Metal text from the loader (#11511). Thanks to @joshuaswarren.
 
 - docs: name the lenient switches in environment.md and give TENSORFOLD_ROWS_SYNC its strict row (#11455). Thanks to @karthikodes.
