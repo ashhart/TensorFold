@@ -524,6 +524,7 @@ pub const core_wsp_readout = @embedFile("core/wsp_readout.metal");
 
 pub const core_fitq_dequant = @embedFile("core/fitq_dequant.metal");
 pub const core_fitq_rot_gemv = core_fitq_dequant ++ @embedFile("core/fitq_rot_gemv.metal");
+pub const core_utq_proj = @embedFile("utq/utq_proj.metal");
 
 const mg_common_hdr = blk: {
     const raw = @embedFile("muse_glimmer/mg_common.h");

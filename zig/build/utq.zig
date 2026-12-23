@@ -186,4 +186,11 @@ pub fn wire(b: *std.Build, parent: *std.Build.Step) void {
         const q4_run = b.addRunArtifact(b.addTest(.{ .root_module = q4_test_mod }));
         q4_step.dependOn(&q4_run.step);
     }
+
+    const utq_dbg = b.createModule(.{
+        .root_source_file = b.path("zig/src/core/utq/utq.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+    });
+    @import("utq_metal.zig").wire(b, parent, utq_dbg);
 }
