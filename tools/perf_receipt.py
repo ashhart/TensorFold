@@ -424,7 +424,8 @@ def verify_receipt(receipt, pack_path=DEFAULT_PACK, expect_base=None, expect_hea
             continue
         b, h = entry.get("base") or {}, entry.get("head") or {}
         bsha, hsha = str(b.get("token_sha256", "")), str(h.get("token_sha256", ""))
-        if not (b.get("complete") and h.get("complete") and (b.get("tokens") or 0) > 0 and (h.get("tokens") or 0) > 0):
+        done = b.get("complete") is True and h.get("complete") is True
+        if not (done and (b.get("tokens") or 0) > 0 and (h.get("tokens") or 0) > 0):
             errors.append(f"prompt {pid!r} incomplete or empty")
         if not (SHA64.fullmatch(bsha) and SHA64.fullmatch(hsha) and bsha == hsha):
             errors.append(f"prompt {pid!r} token_sha256 mismatch between base and head")
@@ -432,7 +433,7 @@ def verify_receipt(receipt, pack_path=DEFAULT_PACK, expect_base=None, expect_hea
     if all_prompts_present and receipt.get("exactness_sha256") != exactness_digest(prompts):
         errors.append("exactness_sha256 does not match prompt token_sha256 entries")
     draft_check = receipt.get("draft_check")
-    if draft_check is not None and not draft_check.get("equal"):
+    if draft_check is not None and draft_check.get("equal") is not True:
         errors.append("draft_check failed: drafted tokens differed from plain")
     order = receipt.get("order") or []
     rounds = receipt.get("rounds") or []
