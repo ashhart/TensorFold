@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen4 Metal decode: default-on bit-exact fused MoE router (`TF_QWEN4_FUSED_ROUTER`) and greedy GPU MTP draft chain (`TF_QWEN4_MTP_GPU_CHAIN`, depth 1..15), plus command-buffer flush pacing cleanup.
+
 - spark25: read config fields and EOS through core and pin refusal diagnostics (#10845). Thanks to @Haki0x.
 
 - GLM CUDA: allow request starts with `--learn-conversations`, carry kept-state cut digests through disk images, and support disk snapshots at any admitted position (#11355).
