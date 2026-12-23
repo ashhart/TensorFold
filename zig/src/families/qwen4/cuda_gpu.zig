@@ -177,6 +177,9 @@ pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
         pub fn prepareDecodeGraph(g: *Self, a: std.mem.Allocator) !void {
             return @import("cuda_decode_graph.zig").prepareGpu(Norms, DecodeGraph, g, a);
         }
+        pub fn clearDecodeGraphDrained(g: *Self) void {
+            if (DecodeGraph != void) if (g.decode_graph) |*dg| dg.cache.clear(dg.a);
+        }
         pub fn stageEmbed(g: *Self, hidden: usize, streams: usize, tokens_len: usize, h: Tensor) !bool {
             return HcOptMod.stageEmbed(g, hidden, streams, tokens_len, h);
         }
@@ -287,8 +290,8 @@ pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
             const b = g.backend;
             try b.enter();
             if (out.buffer.d != b.driver or y.buffer.d != b.driver) return error.Qwen4DeviceContext;
-            if (g.copy_cols != null) return g.copyCols(out, col, y);
             const copy = try @import("cuda_packed_copy.zig").packedCopy(C.abi.Memcpy2D, out, col, y);
+            if (g.copy_cols != null) return g.copyCols(out, col, y);
             try b.driver.check(b.driver.api.cuMemcpy2DAsync_v2(&copy, b.stream.handle), "qwen4 projection pack");
         }
         /// Group two compatible EXL3 projections. A refusal queues no work.

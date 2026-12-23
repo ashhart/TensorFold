@@ -47,7 +47,7 @@ pub fn HcOpt(comptime C: type) type {
             self.scratch = null;
         }
 
-        /// Pre-allocate fixed 256 KiB scratch before graph capture (16 rows x 8192 bf16, also covers argmax parts).
+        /// Pre-allocate fixed 256 KiB scratch before graph capture (16x8192 bf16 + argmax parts).
         pub fn ensureScratch(self: *Self, d: *const C.Driver) !C.DeviceBuffer {
             if (self.scratch) |b| return b;
             const need = @max(max_pre_norm_rows * 2048 * 4 * 2, @as(usize, argmax_blocks) * argmax_cand_bytes);
