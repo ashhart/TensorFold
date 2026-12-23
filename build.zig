@@ -57,7 +57,6 @@ fn poolChecks(b: *std.Build, target: std.Build.ResolvedTarget, test_step: *std.B
     step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = checks })).step);
     test_step.dependOn(step);
 }
-
 pub fn build(b: *std.Build) void {
     @import("zig/build/fixed_cpu.zig").apply(b); // first: everything below compiles for the host it sets
     // -Dgpu: one server for one GPU, nothing else (zig/build/product.zig)
