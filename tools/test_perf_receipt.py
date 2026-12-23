@@ -179,6 +179,15 @@ class PerfReceiptTests(unittest.TestCase):
         errors, _ = pr.verify_receipt(rec)
         self.assertTrue(any("home-directory" in e for e in errors))
 
+    def test_ipv4_with_a_zero_padded_octet_is_still_a_private_address(self):
+        cases = ((("192", "168", "1", "7"), True), (("192", "168", "001", "7"), True), (("10", "0", "0", "05"), True),
+                 (("172", "016", "4", "9"), True), (("169", "254", "01", "1"), True), (("8", "8", "8", "8"), True),
+                 (("13", "3", "1", "008"), False), (("127", "0", "0", "1"), False), (("999", "1", "1", "1"), False))
+        for octets, private in cases:
+            with self.subTest(octets):
+                leak = pr.has_private_text("measured against " + ".".join(octets))
+                self.assertEqual("IPv4" in leak, private)
+
     @unittest.skipUnless(shutil.which("openssl"), "openssl required for Ed25519 signing test")
     def test_skipped_logprobs_prompt_verifies(self):
         rec = make_valid_receipt()
