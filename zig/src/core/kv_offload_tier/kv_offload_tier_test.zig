@@ -459,3 +459,70 @@ test "planSpill OOM leaves planner statistics unchanged" {
     try testing.expectEqual(@as(u64, 2), planner.stats.pages_admitted);
     try testing.expectEqual(@as(u64, 1), planner.stats.refused_active_decode);
 }
+
+const Owner = enum { absent, running, paused };
+
+fn expectedSpill(owners: [2]Owner, trigger: api.Trigger) api.AdmissionResult {
+    if (trigger == .none) return .{ .refuse = .trigger_inactive };
+    if (owners[0] == .running or owners[1] == .running) return .{ .refuse = .active_decode_protected };
+    if (owners[0] == .absent and owners[1] == .absent) return .{ .admit = .idle_shared_prefix };
+    if (trigger == .preemption_idle_only) return .{ .refuse = .not_eligible };
+    return .{ .admit = if (owners[0] == .paused) .preempted_interactive else .preempted_batch };
+}
+
+test "bounded cache: shared KV spill decisions follow two owners through preemption, resume and release" {
+    const key = sampleKey(42);
+    var registry = api.EvictionRegistry.init(testing.allocator, .{});
+    defer registry.deinit();
+    const triggers = [_]api.Trigger{ .none, .preemption_idle_only, .preemption };
+    var complete: usize = 0;
+    var admitted: usize = 0;
+    var protected: usize = 0;
+    // Each two-bit choice selects an owner (interactive or batch) and whether to release or toggle it.
+    const depth = 5;
+    for (0..1 << (2 * depth)) |trace| {
+        var bytes: [8192]u8 = undefined;
+        var arena = std.heap.FixedBufferAllocator.init(&bytes);
+        var planner = api.SpillPlanner.init(arena.allocator(), .{});
+        defer planner.deinit();
+        try planner.registerPage(key, .bf16, 1024, .idle_shared_prefix);
+        var owners = [2]Owner{ .running, .running };
+        for (owners) |_| try planner.attachActiveDecode(key);
+        var digits = trace;
+        for (0..depth) |step| {
+            const i = digits & 1;
+            const release = digits & 2 != 0;
+            digits >>= 2;
+            errdefer std.debug.print("trace {b}, step {d}, owners {any}\n", .{ trace, step, owners });
+            switch (owners[i]) {
+                .absent => {
+                    if (release) break;
+                    try planner.attachActiveDecode(key);
+                    owners[i] = .running;
+                },
+                .running => {
+                    if (release) try planner.detachActiveDecode(key, false, false) else try planner.preemptActiveDecode(key, i == 0);
+                    owners[i] = if (release) .absent else .paused;
+                },
+                .paused => {
+                    if (release) try planner.releasePreempted(key, i == 0, false) else try planner.resumePreemptedToActive(key, i == 0);
+                    owners[i] = if (release) .absent else .running;
+                },
+            }
+            for (triggers) |trigger| {
+                const want = expectedSpill(owners, trigger);
+                try testing.expectEqual(want, planner.evaluateAdmission(key, trigger, &registry));
+                var plan = try planner.planSpill(arena.allocator(), trigger, 1024, &registry);
+                defer plan.deinit();
+                try testing.expectEqual(@as(usize, @intFromBool(want == .admit)), plan.actions.items.len);
+                try testing.expectEqual(@as(u64, if (want == .admit) 0 else 1024), plan.shortfall_bytes);
+                if (want == .admit) {
+                    try testing.expectEqual(want.admit, plan.actions.items[0].priority);
+                    admitted += 1;
+                } else if (want.refuse == .active_decode_protected) protected += 1;
+            }
+        } else complete += 1;
+    }
+    try testing.expectEqual(@as(usize, 486), complete);
+    try testing.expect(admitted > 0 and protected > 0);
+}
