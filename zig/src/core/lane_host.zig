@@ -578,6 +578,7 @@ test {
     _ = @import("lane_trace.zig");
     _ = @import("lane_host_decode_share_test.zig");
     _ = @import("lane_host_between_test.zig");
+    _ = @import("lane_host_arriving_test.zig");
     _ = @import("lane_host_srpt.zig");
     _ = @import("lane_host_env.zig");
     _ = @import("lane_host_frame_test.zig");

@@ -165,8 +165,9 @@ fn openedCommitted(e: *Engine, s: *Stream, reach: Reach, hook: ?be.Committed) !v
     try e.live.append(e.gpa, s);
 }
 
-/// The first drafts' depth for `reach`.
+/// The first drafts' depth for `reach`: none ahead of shared rounds too wide to hold drafts (Config.shared_most).
 pub fn firstDepth(e: *Engine, s: *Stream, reach: Reach) !u32 {
+    if (e.cfg.shared_most > 0 and e.live.items.len + @max(1, e.arriving) > e.cfg.shared_most) return 0;
     var who = win.who(s);
     if ((!e.cfg.family_streams or e.live.items.len == 0) and who.ctx_bucket == 0 and
         e.cfg.k.fixed_draft_block and !e.cfg.node_probabilities and !e.cfg.opening_costs.empty())
