@@ -1,40 +1,45 @@
 //! DFlash-2 target context encoding and graph ownership, with explicit prefill projection row policy.
 const cuda = @import("cuda");
 
+const df2 = @import("cuda_dflash2.zig");
+
 /// Project tapped target residuals -> hidden_norm -> 5-layer K/V into DFlash-2 ring cache.
 pub fn encodeContextUpdate(dr: anytype, s: cuda.Stream, slot: u32, rows: u32, pos_dev: u64) !void {
-    if (rows == 0) return;
-    if (rows <= 16) {
-        const idx: usize = rows - 1;
-        const hit = dr.ctx_graphs[idx] != null and dr.ctx_graph_slot[idx] == slot and dr.ctx_graph_pos[idx] == pos_dev;
-        if (!hit) {
-            if (dr.ctx_graphs[idx]) |*old| {
-                old.deinit();
-                dr.ctx_graphs[idx] = null;
-            }
-            try cuda.graph.beginCapture(s, .relaxed);
-            errdefer {
-                var ab = cuda.graph.endCapture(s) catch null;
-                if (ab) |*g| g.deinit();
-            }
-            try encodeContextUpdateBody(dr, s, slot, 0, rows, rows, pos_dev);
-            var g = try cuda.graph.endCapture(s);
-            defer g.deinit();
-            dr.ctx_graphs[idx] = try g.instantiate();
-            dr.ctx_graph_slot[idx] = slot;
-            dr.ctx_graph_pos[idx] = pos_dev;
-        }
-        try dr.ctx_graphs[idx].?.launchOn(s);
-        return;
-    }
-    try encodeContextUpdateBody(dr, s, slot, 0, rows, rows, pos_dev);
+    return encodeContextUpdateAt(dr, s, slot, 0, rows, pos_dev);
 }
 
 /// Both taps and pos_dev start at the full chunk's base; row_off is applied to each exactly once.
 pub fn encodeContextUpdateAt(dr: anytype, s: cuda.Stream, slot: u32, row_off: u32, rows: u32, pos_dev: u64) !void {
     if (rows == 0) return;
-    if (row_off == 0) return dr.encodeContextUpdate(s, slot, rows, pos_dev);
-    try encodeContextUpdateBody(dr, s, slot, row_off, rows, rows, pos_dev + @as(u64, row_off) * @sizeOf(i64));
+    const pos_at = pos_dev + @as(u64, row_off) * @sizeOf(i64);
+    if (rows <= 16) {
+        const key: df2.CtxGraphKey = .{ .slot = slot, .row_off = row_off, .rows = rows, .pos_dev = pos_dev };
+        dr.ctx_graphs.tick += 1;
+        if (dr.ctx_graphs.find(key)) |hit| {
+            hit.used = dr.ctx_graphs.tick;
+            dr.ctx_graphs.replays += 1;
+            try hit.exec.launchOn(s);
+            return;
+        }
+        if (dr.ctx_graphs.shouldCapture(key)) {
+            try cuda.graph.beginCapture(s, .relaxed);
+            errdefer {
+                var ab = cuda.graph.endCapture(s) catch null;
+                if (ab) |*g| g.deinit();
+            }
+            try encodeContextUpdateBody(dr, s, slot, row_off, rows, rows, pos_at);
+            var g = try cuda.graph.endCapture(s);
+            defer g.deinit();
+            var exec = try g.instantiate();
+            errdefer exec.deinit();
+            const victim = dr.ctx_graphs.allocVictim();
+            victim.* = .{ .valid = true, .key = key, .exec = exec, .used = dr.ctx_graphs.tick };
+            dr.ctx_graphs.captures += 1;
+            try victim.exec.launchOn(s);
+            return;
+        }
+    }
+    try encodeContextUpdateBody(dr, s, slot, row_off, rows, rows, pos_at);
 }
 
 /// A trimmed suffix keeps the projection dispatch of the untrimmed prefill chunk; do not cache it as decode.

@@ -150,10 +150,8 @@ fn checkKept(row_off: u32, tree: bool) !void {
     dr.v_tmp = 0;
     dr.splitk_buf = 0;
     dr.ring_size = df2.default_ring_size;
-    dr.ctx_graphs = @splat(null);
-    dr.ctx_graph_slot = @splat(std.math.maxInt(u32));
-    dr.ctx_graph_pos = @splat(0);
-    defer for (&dr.ctx_graphs) |*graph| if (graph.*) |*g| g.deinit();
+    dr.ctx_graphs = .{};
+    defer dr.ctx_graphs.deinit();
 
     var w: @import("cuda_weights.zig").Weights = undefined;
     w.config.layers = 1;
@@ -261,4 +259,153 @@ test "CUDA kept context offsets the second stream by seventeen rows once" {
 }
 test "CUDA kept tree context aligns compacted taps and positions at row zero" {
     try checkKept(17, true);
+}
+
+test "CUDA multi-stream DFlash-2 context graph cache avoids thrashing and promotes steady offsets" {
+    var d: cuda.Driver = undefined;
+    d.func_name = null;
+    d.api.cuLaunchKernel = Recorder.launch;
+    d.api.cuStreamBeginCapture_v2 = Recorder.begin;
+    d.api.cuStreamEndCapture = Recorder.end;
+    d.api.cuGraphInstantiateWithFlags = Recorder.instantiate;
+    d.api.cuGraphDestroy = Recorder.destroyGraph;
+    d.api.cuGraphExecDestroy = Recorder.destroyExec;
+    d.api.cuGraphLaunch = Recorder.replay;
+    d.api.cuMemcpyHtoDAsync_v2 = Recorder.upload;
+    const s: cuda.Stream = .{ .d = &d, .handle = @ptrFromInt(1) };
+
+    var ops: @import("cuda_kernels.zig").Ops = undefined;
+    ops.rmsnorm = Recorder.function(&d, 3);
+    var q4: @import("cuda_q4_kernels.zig").Q4Ops = undefined;
+    q4.gemm_mma_bn64 = Recorder.function(&d, 1);
+    q4.qkvg_mma = Recorder.function(&d, 2);
+    const hidden = 256;
+    const ntaps = 3;
+    var tap_rows: [32 * ntaps * hidden]u16 = @splat(0);
+    var positions: [32]i64 = undefined;
+    for (&positions, 0..) |*v, i| v.* = @intCast(100 + i);
+    var kc: [5]u64 = @splat(0);
+    var vc: [5]u64 = @splat(0);
+    var layers: [5]std.meta.Elem(@FieldType(df2.Drafter, "layers")) = undefined;
+    for (&layers) |*ly| {
+        ly.k_proj = .{ .q4 = .{} };
+        ly.v_proj = .{ .q4 = .{} };
+        ly.q_norm = 0;
+        ly.k_norm = 0;
+    }
+
+    var dr: df2.Drafter = undefined;
+    dr.c = .{ .hidden = hidden, .ntaps = ntaps };
+    dr.base_ops = &ops;
+    dr.q4_ops = &q4;
+    dr.df_ops.qk_norm_rope_kv = Recorder.function(&d, 4);
+    dr.fc = .{ .q4 = .{} };
+    dr.hidden_norm = 0;
+    dr.layers = &layers;
+    dr.kc = &kc;
+    dr.vc = &vc;
+    dr.taps_buf = @intFromPtr(&tap_rows);
+    dr.ctx_raw = 0;
+    dr.ctx = 0;
+    dr.q = 0;
+    dr.k_tmp = 0;
+    dr.v_tmp = 0;
+    dr.splitk_buf = 0;
+    dr.ring_size = df2.default_ring_size;
+    dr.ctx_graphs = .{};
+    defer dr.ctx_graphs.deinit();
+
+    const pos_ptr = @intFromPtr(&positions);
+    // Alternating slots 0 and 1 at row_off=0 capture once each, then replay without thrashing.
+    Recorder.reset();
+    try dr.encodeContextUpdateAt(s, 0, 0, 3, pos_ptr);
+    Recorder.reset();
+    try dr.encodeContextUpdateAt(s, 1, 0, 3, pos_ptr);
+    Recorder.reset();
+    try dr.encodeContextUpdateAt(s, 0, 0, 3, pos_ptr);
+    Recorder.reset();
+    try dr.encodeContextUpdateAt(s, 1, 0, 3, pos_ptr);
+    try t.expectEqual(@as(u64, 2), dr.ctx_graphs.captures);
+    try t.expectEqual(@as(u64, 2), dr.ctx_graphs.replays);
+
+    // Steady multi-stream offset (row_off=16): 1st call runs eager, 2nd promotes, 3rd replays.
+    Recorder.reset();
+    try dr.encodeContextUpdateAt(s, 1, 16, 4, pos_ptr);
+    try t.expectEqual(@as(u64, 2), dr.ctx_graphs.captures);
+    Recorder.reset();
+    try dr.encodeContextUpdateAt(s, 1, 16, 4, pos_ptr);
+    try t.expectEqual(@as(u64, 3), dr.ctx_graphs.captures);
+    Recorder.reset();
+    try dr.encodeContextUpdateAt(s, 1, 16, 4, pos_ptr);
+    try t.expectEqual(@as(u64, 3), dr.ctx_graphs.captures);
+    try t.expectEqual(@as(u64, 3), dr.ctx_graphs.replays);
+}
+
+test "DraftGraphCache holds distinct multi-stream slots and evicts LRU cleanly" {
+    var d: cuda.Driver = undefined;
+    d.func_name = null;
+    d.api.cuGraphExecDestroy = Recorder.destroyExec;
+    var cache: df2.DraftGraphCache = .{};
+    defer cache.deinit();
+
+    // Fill 4 concurrent stream slots; all 4 must hit without eviction.
+    for (0..4) |i| {
+        const key: df2.DraftGraphKey = .{ .slot = @intCast(i), .verify_ids = 0, .verify_pos = 0, .use_tree = false };
+        cache.tick += 1;
+        const v = cache.allocVictim();
+        v.* = .{ .valid = true, .key = key, .exec = .{ .d = &d, .handle = @ptrFromInt(i + 1) }, .used = cache.tick };
+        cache.captures += 1;
+    }
+    for (0..4) |i| {
+        const key: df2.DraftGraphKey = .{ .slot = @intCast(i), .verify_ids = 0, .verify_pos = 0, .use_tree = false };
+        try t.expect(cache.find(key) != null);
+    }
+    // Distinct use_tree mode for same slot is keyed separately.
+    try t.expect(cache.find(.{ .slot = 0, .verify_ids = 0, .verify_pos = 0, .use_tree = true }) == null);
+
+    // Fill remaining entries to capacity, then verify LRU eviction replaces slot 0 (oldest).
+    for (4..df2.max_draft_graphs) |i| {
+        const key: df2.DraftGraphKey = .{ .slot = @intCast(i), .verify_ids = 0, .verify_pos = 0, .use_tree = false };
+        cache.tick += 1;
+        const v = cache.allocVictim();
+        v.* = .{ .valid = true, .key = key, .exec = .{ .d = &d, .handle = @ptrFromInt(i + 1) }, .used = cache.tick };
+    }
+    const extra_key: df2.DraftGraphKey = .{ .slot = 99, .verify_ids = 0, .verify_pos = 0, .use_tree = false };
+    cache.tick += 1;
+    const victim = cache.allocVictim();
+    victim.* = .{ .valid = true, .key = extra_key, .exec = .{ .d = &d, .handle = @ptrFromInt(100) }, .used = cache.tick };
+    try t.expect(cache.find(.{ .slot = 0, .verify_ids = 0, .verify_pos = 0, .use_tree = false }) == null);
+    try t.expect(cache.find(extra_key) != null);
+}
+
+test "MuseGlimmer.facts enables multi-stream chain safety and suffix-first copy cascade" {
+    var d: cuda.Driver = undefined;
+    var kv: @import("cuda_kv.zig").KvCache = undefined;
+    kv.streams = 8;
+    var dr: df2.Drafter = undefined;
+    dr.c = .{ .block_size = 16 };
+    var engine: fwd.Engine = undefined;
+    engine.kv = &kv;
+    engine.max_logit_rows = 128;
+    engine.drafter = &dr;
+    const mg: backend.MuseGlimmer = .{
+        .gpa = t.allocator,
+        .d = &d,
+        .engine = &engine,
+        .free_slots = &.{},
+        .slot_logits = &.{},
+        .slot_snap_id = &.{},
+        .slot_snap_at = &.{},
+        .host_logits = &.{},
+    };
+    const m = mg.facts();
+    try t.expect(m.copy_drafts);
+    try t.expect(m.root_copies);
+    try t.expect(m.copy_first);
+    try t.expect(m.shared_copy_ramp);
+    try t.expect(!m.shared_trees);
+    try t.expect(m.draft_streams);
+    try t.expectEqual(@as(u32, 64), m.first_copy_rows);
+    try t.expectEqual(@as(u32, 128), m.exact_width);
+    try t.expectEqual(@as(u32, 8), m.max_streams);
 }
