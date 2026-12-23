@@ -378,3 +378,76 @@ struct ArgmaxArgs {
     out_tokens[r] = fi;
   }
 }
+
+struct PackJob {
+  uint pair_offset;
+  uint count;
+  uint slab_gw_uw;
+  uint slab_dw;
+  ulong gate_w_off;
+  ulong gate_s_off;
+  ulong up_w_off;
+  ulong up_s_off;
+  ulong down_w_off;
+  ulong down_s_off;
+};
+
+struct PackArgs {
+  uint rows;
+  uint topk;
+  uint experts;
+  uint max_active;
+};
+
+// Pack pinned MoE jobs + pairs on GPU (1 tg of 256 threads) to eliminate CPU/GPU sync on pinned layers.
+[[kernel, max_total_threads_per_threadgroup(256)]] void gl_moe_pack_pinned(
+    device const uint* pick [[buffer(0)]],
+    device const PackJob* pinned_jobs [[buffer(1)]],
+    device PackJob* out_jobs [[buffer(2)]],
+    device uint* out_pairs [[buffer(3)]],
+    constant PackArgs& a [[buffer(4)]],
+    uint t [[thread_index_in_threadgroup]],
+    uint sg [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]) {
+  const uint total = a.rows * a.topk;
+  uint cnt = 0u;
+  if (t < a.experts) {
+    for (uint p = 0u; p < total; ++p) {
+      if (pick[p] == t) cnt += 1u;
+    }
+  }
+  const uint act = (cnt > 0u) ? 1u : 0u;
+  uint sg_cnt_off = simd_prefix_exclusive_sum(cnt);
+  uint sg_act_off = simd_prefix_exclusive_sum(act);
+  threadgroup uint sg_cnt_tot[8];
+  threadgroup uint sg_act_tot[8];
+  if (lane == 31u) {
+    sg_cnt_tot[sg] = sg_cnt_off + cnt;
+    sg_act_tot[sg] = sg_act_off + act;
+  }
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  uint base_cnt = 0u, base_act = 0u, tot_act = 0u;
+  for (uint i = 0u; i < 8u; ++i) {
+    if (i < sg) { base_cnt += sg_cnt_tot[i]; base_act += sg_act_tot[i]; }
+    tot_act += sg_act_tot[i];
+  }
+  const uint pair_off = base_cnt + sg_cnt_off;
+  const uint job_idx = base_act + sg_act_off;
+  if (cnt > 0u) {
+    PackJob jb = pinned_jobs[t];
+    jb.pair_offset = pair_off;
+    jb.count = cnt;
+    out_jobs[job_idx] = jb;
+    uint k = 0u;
+    for (uint p = 0u; p < total; ++p) {
+      if (pick[p] == t) {
+        const uint r = p / a.topk;
+        out_pairs[pair_off + k] = (r << 16) | (p & 0xFFFFu);
+        k += 1u;
+      }
+    }
+  }
+  if (t >= tot_act && t < a.max_active) {
+    out_jobs[t].count = 0u;
+  }
+}
