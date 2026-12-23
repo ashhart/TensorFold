@@ -134,6 +134,7 @@ pub fn resolveSignIn(index: fq.Index, r: *const Record, k: usize) ![]const u8 {
 
 /// Validates a single 2D FITQ matrix against Qwen4 dimensions and Metal 3.2 `fitq_plan.record`.
 pub fn matrix(index: fq.Index, r: *const Record, n: usize, k: usize) !Projection {
+    if (index.isFitq2() or r.isFitq2()) return error.UnsupportedFitqVersion;
     if (!coded(r)) return error.UnsupportedKind;
     if (r.rank != 2 or r.shape[0] != n or r.shape[1] != k) return error.BadShape;
     const si = try resolveSignIn(index, r, k);
@@ -158,6 +159,7 @@ pub fn fuse(index: fq.Index, gate: *const Record, up: *const Record, width: usiz
 
 /// Validates a row-addressable embedding or PLE lookup table stored in FITQ 1.0 format.
 pub fn rows(r: *const Record) !void {
+    if (r.isFitq2()) return error.UnsupportedFitqVersion;
     if (r.rank != 2 or r.shape[0] == 0 or r.shape[1] == 0) return error.BadShape;
     if (r.kind == .int8row) {
         if (r.parts.u8.len != try mul(r.shape[0], r.shape[1])) return error.BadPartSize;
@@ -235,6 +237,7 @@ pub fn batchExperts(list: []const Expert, comptime is_gu: bool) !Plan {
 
 /// Validates every Qwen4 dense, GDN, indexed-attention, MoE, shared-expert and PLE record in `index`.
 pub fn inventory(a: std.mem.Allocator, index: fq.Index, c: *const cfg.Config, ns: schema.Namespace, header: st.Header, p: *cfg.Problem) !Inventory {
+    if (index.isFitq2()) return error.UnsupportedFitqVersion;
     if (c.quant.mode != .bf16) return p.reject("FITQ records require the original unquantized config");
     if (c.experts > 0) {
         if (c.top_k == 0 or c.top_k > c.experts) return error.Qwen4RouterGeometry;
@@ -349,3 +352,15 @@ const Sink = struct {
         try s.mark(r);
     }
 };
+
+test "Qwen4 Metal FITQ 1.0 contract refuses FITQ 2.0 plain8 and packed records" {
+    var ck = try core.checkpoint.fitq_model.open(std.testing.allocator, std.testing.io, "zig/tests/fixtures/fitq2_golden/mixed16");
+    defer ck.close();
+    const index = ck.fitq orelse return error.TestUnexpectedResult;
+    const p8 = index.find("m.plain8") orelse return error.TestUnexpectedResult;
+    const fq4 = index.find("m.fq4") orelse return error.TestUnexpectedResult;
+    try std.testing.expectError(error.UnsupportedFitqVersion, matrix(index, p8, 16, 16));
+    try std.testing.expectError(error.UnsupportedFitqVersion, matrix(index, fq4, 32, 32));
+    try std.testing.expectError(error.UnsupportedFitqVersion, rows(p8));
+    try std.testing.expectError(error.UnsupportedFitqVersion, rows(fq4));
+}

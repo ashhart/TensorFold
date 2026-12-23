@@ -85,6 +85,7 @@ fn signs(bytes: []const u8, n: usize, b: usize) !void {
 
 /// Plans uniform expert matrices without repacking; callers supply signs resolved by the checked file index.
 pub fn record(r: *const fitq.Record, si: []const u8, experts: u32) !Plan {
+    if (r.isFitq2()) return error.UnsupportedFitqVersion;
     if (r.kind != .@"packed" and r.kind != .plain8) return error.UnsupportedKind;
     if (r.rank != 2 or experts == 0) return error.BadShape;
     const n = std.math.cast(u32, r.shape[0]) orelse return error.BadShape;

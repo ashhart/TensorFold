@@ -16,6 +16,7 @@ fn window(p: []const u8, words: usize, end: usize, bits: usize) u32 {
 }
 
 pub fn integer(r: *const fitq.Record, row: usize, col: usize) u8 {
+    std.debug.assert(!r.isFitq2());
     if (r.kind == .plain8) return r.parts.u8[row * r.shape[1] + col];
     const c = @backingInt(r.code.?);
     const words = [_]usize{ 16, 20, 24, 28, 32, 40, 48 };
@@ -69,6 +70,7 @@ pub fn integer(r: *const fitq.Record, row: usize, col: usize) u8 {
 
 pub fn weight(r: *const fitq.Record, row: usize, col: usize) f32 {
     @setFloatMode(.strict);
+    std.debug.assert(!r.isFitq2());
     const centres = [_]f32{ 126.35546875, 126.35546875, 126.35546875, 21, 28.5, 114.5, 112.5, 128 };
     const c: usize = if (r.kind == .plain8) 7 else @backingInt(r.code.?);
     const q: f32 = @as(f32, @floatFromInt(integer(r, row, col))) - centres[c];

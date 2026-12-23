@@ -127,6 +127,14 @@ fn refuse(why: ?*fitq.Why, err: Refusal, comptime fmt: []const u8, args: anytype
     return err;
 }
 
+/// True when `dir` contains a regular FITQ 1.0 `model.fitq` file (following symlinks).
+pub fn hasV1ModelFile(io: Io, dir: []const u8) bool {
+    var d = Io.Dir.cwd().openDir(io, dir, .{}) catch return false;
+    defer d.close(io);
+    const st = d.statFile(io, model_filename, .{}) catch return false;
+    return st.kind == .file;
+}
+
 /// True when `dir` contains a regular `model.fitq` (FITQ 1.0) or `fitq_manifest.json` (FITQ 2.0).
 pub fn hasModelFile(io: Io, dir: []const u8) bool {
     var d = Io.Dir.cwd().openDir(io, dir, .{}) catch return false;

@@ -116,3 +116,49 @@ test "FITQ 2.0 checkpoint: exact records answer get and coded records stay in th
     try t.expect(r.isFitq2() and r.code2 == .fq4 and r.s_row_f32 and r.input_major);
     try t.expectEqualSlices(u8, &streams_bytes, r.parts.streams);
 }
+
+test "FITQ 2.0 checkpoint: fitq.decode.rows and original match fitq2_codes on mixed16 plain8 and packed records" {
+    const t = std.testing;
+    const dir = "zig/tests/fixtures/fitq2_golden/mixed16";
+    var ck = try open(t.allocator, t.io, dir);
+    defer ck.close();
+    const index = ck.fitq orelse return error.TestUnexpectedResult;
+    try t.expect(index.isFitq2());
+    var checked: usize = 0;
+    for (index.records) |*r| {
+        if (r.kind != .@"packed" and r.kind != .plain8) continue;
+        const n = r.shape[0];
+        const k = r.shape[1];
+        const q = try t.allocator.alloc(u8, n * k);
+        defer t.allocator.free(q);
+        const w = try t.allocator.alloc(f32, n * k);
+        defer t.allocator.free(w);
+        const ref_rot = try t.allocator.alloc(f32, n * k);
+        defer t.allocator.free(ref_rot);
+        fitq.decode.rows(r, 0, n, q, w);
+        const src = if (r.kind == .plain8) r.parts.u8 else r.parts.streams;
+        fitq.codes2.decodeMatrixRotated(r.code2, src, r.parts.s_row, n, k, r.unit32(), ref_rot);
+        for (w, ref_rot) |got, want| try t.expectEqual(@as(u32, @bitCast(want)), @as(u32, @bitCast(got)));
+        if (std.mem.eql(u8, r.name, "m.plain8")) try t.expectEqual(@as(f32, -32.0), w[0]);
+        if (n >= 32) {
+            const q2 = try t.allocator.alloc(u8, 16 * k);
+            defer t.allocator.free(q2);
+            const w2 = try t.allocator.alloc(f32, 16 * k);
+            defer t.allocator.free(w2);
+            fitq.decode.rows(r, 16, 32, q2, w2);
+            for (w2, ref_rot[16 * k .. 32 * k]) |got, want| try t.expectEqual(@as(u32, @bitCast(want)), @as(u32, @bitCast(got)));
+        }
+        const si = if (r.sign_in) |sn| index.find(sn).?.parts.bits else &.{};
+        const orig = try t.allocator.alloc(f32, n * k);
+        defer t.allocator.free(orig);
+        const ref_orig = try t.allocator.alloc(f32, n * k);
+        defer t.allocator.free(ref_orig);
+        const scratch = try t.allocator.alloc(f64, n * k);
+        defer t.allocator.free(scratch);
+        fitq.decode.original(r, si, 0, n, w, orig, scratch);
+        fitq.codes2.decodeMatrixOriginal(r.code2, src, r.parts.s_row, si, r.parts.out_signs, n, k, r.rot_in, r.rot_out, r.unit32(), ref_orig, scratch);
+        for (orig, ref_orig) |got, want| try t.expectEqual(@as(u32, @bitCast(want)), @as(u32, @bitCast(got)));
+        checked += 1;
+    }
+    try t.expectEqual(@as(usize, 6), checked);
+}

@@ -2,6 +2,7 @@
 
 const std = @import("std");
 const codes = @import("fitq_codes.zig");
+const codes2 = @import("fitq2_codes.zig");
 const check = @import("fitq_check.zig");
 
 const Record = check.Record;
@@ -19,7 +20,22 @@ pub fn rows(r: *const Record, lo: usize, hi: usize, q: []u8, w: []f32) void {
     const n = hi - lo;
     std.debug.assert(q.len >= n * d and w.len >= n * d);
     switch (r.kind) {
-        .@"packed" => {
+        .@"packed" => if (r.code2) |c2| {
+            const s2 = c2.spec();
+            const tile_bytes = @as(usize, s2.W) * 4;
+            const tn = r.shape[0] / 16;
+            const tk = d / 16;
+            var tile: [256]u8 = undefined;
+            var row = lo;
+            while (row < hi) : (row += 16) {
+                const tni = row / 16;
+                for (0..tk) |tki| {
+                    const off = (if (r.input_major) tki * tn + tni else tni * tk + tki) * tile_bytes;
+                    codes2.decodeTile(c2, r.parts.streams[off..][0..tile_bytes], &tile);
+                    for (0..16) |tr| @memcpy(q[(row - lo + tr) * d + tki * 16 ..][0..16], tile[tr * 16 ..][0..16]);
+                }
+            }
+        } else {
             const c = r.code.?;
             const tile_row = (d / 16) * @as(usize, c.spec().W) * 4;
             var i = lo;
@@ -34,11 +50,18 @@ pub fn rows(r: *const Record, lo: usize, hi: usize, q: []u8, w: []f32) void {
     }
     const scales = if (r.kind == .@"packed" or r.kind == .plain8) r.parts.s_row else r.parts.scale;
     for (0..n) |i| {
-        const s = codes.f16ToF32(std.mem.readInt(u16, scales[2 * (lo + i) ..][0..2], .little));
+        const s: f32 = if (r.s_row_f32)
+            @bitCast(std.mem.readInt(u32, scales[4 * (lo + i) ..][0..4], .little))
+        else
+            codes.f16ToF32(std.mem.readInt(u16, scales[2 * (lo + i) ..][0..2], .little));
         const qr = q[i * d ..][0..d];
         const wr = w[i * d ..][0..d];
         switch (r.kind) {
-            .@"packed", .packedrow => {
+            .@"packed", .packedrow => if (r.code2) |c2| {
+                const s2 = c2.spec();
+                const unit = r.unit32();
+                for (qr, wr) |x, *o| o.* = codes2.weight(s2, x, unit, s);
+            } else {
                 const spec = r.code.?.spec();
                 for (qr, wr) |x, *o| o.* = codes.weight(spec, x, r.unit, s);
             },
