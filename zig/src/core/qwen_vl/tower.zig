@@ -78,7 +78,8 @@ pub const Scratch = struct {
         // Cap attention score scratch to 32 MiB on iOS (256 MiB desktop) to stay inside Jetsam limits.
         const score_budget: usize = if (@import("builtin").os.tag == .ios) (32 << 20) else (256 << 20);
         const chunk: u32 = @intCast(std.math.clamp(score_budget / (c.heads * P * 4) / 64 * 64, 64, 4096));
-        return .{ .chunk = chunk, .parts = .{ P * c.patchWidth() * 2, P * 4 * 4, P * 4 * 4, P * hd * 4, P * hd * 4, P * h * 4, P * h * 2, P * h * 2, P * 3 * h * 2, P * h * 4, P * h * 4, P * h * 4, @as(usize, c.heads) * chunk * P * 4, @as(usize, c.heads) * chunk * hd * 4, P * c.intermediate * 2 } };
+        const att_elems: usize = @max(P * h, (P / (c.merge * c.merge)) * c.mergerMid());
+        return .{ .chunk = chunk, .parts = .{ P * c.patchWidth() * 2, P * 4 * 4, P * 4 * 4, P * hd * 4, P * hd * 4, P * h * 4, P * h * 2, att_elems * 2, P * 3 * h * 2, P * h * 4, P * h * 4, P * h * 4, @as(usize, c.heads) * chunk * P * 4, @as(usize, c.heads) * chunk * hd * 4, P * c.intermediate * 2 } };
     }
 
     pub fn bytes(s: Scratch) usize {
@@ -253,11 +254,12 @@ pub const Tower = struct {
     pub fn merger(t: *Tower, e: mtl.ComputeEncoder, m: wts.Merger, out: Ref, P: u32, post_shuffle: bool) void {
         const c = t.c;
         const T = P / (c.merge * c.merge);
+        const mid = if (post_shuffle) c.merged() else c.mergerMid();
         // the merge: four neighbouring patches' rows, in merge order, are one row of x or xn read as [T, merged]
         if (post_shuffle) t.norm(e, t.x, m.norm_w, m.norm_b, t.xn, T, c.merged()) else t.norm(e, t.x, m.norm_w, m.norm_b, t.xn, P, c.hidden);
-        t.linear(e, t.xn, m.fc1_w, t.att, T, c.merged(), c.merged());
-        t.gelu(e, t.att, m.fc1_b, T, c.merged(), true);
-        t.linear(e, t.att, m.fc2_w, out, T, c.out_hidden, c.merged());
+        t.linear(e, t.xn, m.fc1_w, t.att, T, mid, c.merged());
+        t.gelu(e, t.att, m.fc1_b, T, mid, true);
+        t.linear(e, t.att, m.fc2_w, out, T, c.out_hidden, mid);
         e.setPipeline(t.k.bias);
         e.setBuffer(out.buf, out.off, 0);
         e.setBuffer(m.fc2_b.buf, m.fc2_b.off, 1);
