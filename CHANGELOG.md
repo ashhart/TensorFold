@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Server (MiniMax M3 tool parsing): parse nested `<tool_call>` blocks structurally with whole/stream refusal parity and linear O(N) incremental streaming memo/rewriter.
+
 - dsv41(cuda): a prompt window joins the L2 prefetches it forked (#11472). Thanks to @hackenschere.
 
 - host tests: supply shared draft prices in the GLM and Inkling fixtures (#11460). Thanks to @jishnuvenugopal.
