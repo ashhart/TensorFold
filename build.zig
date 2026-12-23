@@ -95,6 +95,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/cold_start_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/warm_pool_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/auto_serve_tuner_host.zig").steps(b, selected_optimize orelse .debug);
+    @import("zig/build/prop_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/lane_halt_host.zig").steps(b);
     @import("zig/build/verify_sink_host.zig").steps(b);
     @import("zig/build/lane_status_host.zig").steps(b);
