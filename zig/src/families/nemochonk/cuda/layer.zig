@@ -5,6 +5,7 @@ const config = @import("../config.zig");
 const weights = @import("weights.zig");
 const kernels = @import("kernels.zig");
 const exl3_k = @import("kernels_exl3.zig");
+const seq_ops = @import("kernels_seq.zig");
 const State = @import("state.zig").State;
 const round = @import("round.zig");
 const Scratch = round.Scratch;
@@ -174,20 +175,16 @@ pub fn runDsa(
             .x_stride = H,
             .y_stride = c.ix_heads,
         });
-        var rb: u32 = 0;
-        while (rb < rows) {
-            const sub_r = @min(sc.ix_rows_max, rows - rb);
-            var sub_a = dsa_args;
-            sub_a.rows = sub_r;
-            sub_a.row_base = rb;
-            if (sc.nseg == 1 and rows >= 17 and sub_r >= 16 and !sc.graph_mode) {
-                try k.dsaIxScoresMma(s, sc.ref("ix_q"), sc.ref("ix_w"), Ref.fromBuf(ix_cache), mrows, sc.ref("ix_scores"), active_len, sub_a);
-            } else {
-                try k.dsaIxScores(s, sc.ref("ix_q"), sc.ref("ix_w"), Ref.fromBuf(ix_cache), mrows, sc.ref("ix_scores"), active_len, sub_a);
-            }
-            try k.dsaIxTopk(s, sc.ref("ix_scores"), mrows, sc.ref("topk_idx"), sub_a);
-            rb += sub_r;
-        }
+        const refs = seq_ops.IxRefs{
+            .q_ix = sc.ref("ix_q"),
+            .w_ix = sc.ref("ix_w"),
+            .ix_cache = Ref.fromBuf(ix_cache),
+            .mrows = mrows,
+            .scores = sc.ref("ix_scores"),
+            .topk_idx = sc.ref("topk_idx"),
+        };
+        const mma = (sc.nseg == 1 and rows >= 17 and !sc.graph_mode);
+        try seq_ops.Ops.dsaIxSelect(k, s, refs, active_len, rows, sc.ix_rows_max, mma, dsa_args);
     };
 
     if (use_prefill_mma) {
