@@ -306,15 +306,12 @@ pub fn forget(buffer: Id) void {
     if (!any_queue or registered.load(.acquire) == 0) return;
     for (&registry) |*r| if (r.load(.acquire)) |q| q.drop(buffer);
 }
-/// Wait for idle queues and remove dropped allocations from Metal 4 residency sets so OS/Jetsam reclaims pages.
-pub fn purgeDropped() void {
-    if (!any_queue or registered.load(.acquire) == 0) return;
-    const pool = objc.Pool.push();
-    defer pool.pop();
-    for (&registry) |*r| if (r.load(.acquire)) |q| {
-        if (q.tick > 0) _ = q.reach(q.tick, wait_ms);
-        q.drain();
-    };
+/// Prove registered Metal 4 queues are idle; `purgeDropped` also removes dropped residency allocations.
+pub fn ensureIdle() !void {
+    try @import("metal4_wait.zig").syncQueues(any_queue, &registered, &registry, wait_ms, false);
+}
+pub fn purgeDropped() !void {
+    try @import("metal4_wait.zig").syncQueues(any_queue, &registered, &registry, wait_ms, true);
 }
 fn nap(ns: u64) void {
     const t: std.c.timespec = .{ .sec = 0, .nsec = @intCast(ns) };
@@ -386,11 +383,11 @@ pub const State = struct {
         return objc.msg(?Id, device, "newResidencySetWithDescriptor:error:", .{ d, &err }) orelse @panic("metal 4: no residency set");
     }
 
-    fn lock(q: *State) void {
+    pub fn lock(q: *State) void {
         hold(&q.lock_word);
     }
 
-    fn unlock(q: *State) void {
+    pub fn unlock(q: *State) void {
         releaseLock(&q.lock_word);
     }
 
@@ -445,7 +442,7 @@ pub const State = struct {
     }
 
     /// Blocks until the queue's event reaches `v`, or `ms` ran out (false).
-    fn reach(q: *State, v: u64, ms: u64) bool {
+    pub fn reach(q: *State, v: u64, ms: u64) bool {
         if (@import("metal4_wait.zig").spinReach(q.event, v)) return true;
         var seconds: u64 = 0;
         while (!objc.msg(bool, q.event, "waitUntilSignaledValue:timeoutMS:", .{ v, @as(u64, 1000) })) {

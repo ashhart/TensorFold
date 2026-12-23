@@ -51,6 +51,52 @@ pub fn spinReach(event: objc.Id, v: u64) bool {
     return spinReachWith(us, v, Live{ .ev = event });
 }
 
+/// Idle/drained safety check for Metal 4 residency-set purge and no-copy munmap boundaries.
+pub fn checkIdleBoundary(unsent: usize, tick: u64, reached: bool, signaled: u64, failures: u32, reported: u32) !void {
+    if (unsent != 0) return error.MetalCommandUnsubmitted;
+    if (tick > 0 and !reached) return error.MetalCommandTimeout;
+    if (signaled < tick) return error.MetalCommandIncomplete;
+    if (failures != reported) return error.MetalDeviceFailed;
+}
+
+/// Enforce an idle/drained Metal 4 queue boundary across registered queues, optionally purging dropped buffers.
+pub fn syncQueues(any: bool, reg_count: *const std.atomic.Value(u32), registry: anytype, wait_ms: u64, purge: bool) !void {
+    if (!any or reg_count.load(.acquire) == 0) return;
+    const pool = objc.Pool.push();
+    defer pool.pop();
+    for (registry) |*r| if (r.load(.acquire)) |q| try idleBoundary(q, wait_ms, purge);
+}
+
+/// Enforce an idle/drained Metal 4 queue boundary and optionally purge dropped residency-set allocations.
+pub fn idleBoundary(q: anytype, wait_ms: u64, purge: bool) !void {
+    q.lock();
+    const unsent0, const target = .{ q.unsent, q.tick };
+    q.unlock();
+    if (unsent0 != 0) return error.MetalCommandUnsubmitted;
+    if (target > 0 and !q.reach(target, wait_ms)) return error.MetalCommandTimeout;
+    q.lock();
+    defer q.unlock();
+    const signaled = objc.msg(u64, q.event, "signaledValue", .{});
+    try checkIdleBoundary(q.unsent, q.tick, true, signaled, q.failures.load(.acquire), q.reported);
+    if (purge and (q.dropped.items.len > 0 or q.set_dirty)) {
+        for (q.dropped.items) |id| objc.msg(void, q.set, "removeAllocation:", .{id});
+        q.dropped.clearRetainingCapacity();
+        objc.msg(void, q.set, "commit", .{});
+        if (q.set_grew) objc.msg(void, q.set, "requestResidency", .{});
+        q.set_dirty = false;
+        q.set_grew = false;
+    }
+}
+
+test "metal4 checkIdleBoundary refuses unsent, timed out, incomplete, or faulted queues" {
+    try checkIdleBoundary(0, 0, true, 0, 0, 0);
+    try checkIdleBoundary(0, 7, true, 7, 1, 1);
+    try std.testing.expectError(error.MetalCommandUnsubmitted, checkIdleBoundary(1, 0, true, 0, 0, 0));
+    try std.testing.expectError(error.MetalCommandTimeout, checkIdleBoundary(0, 5, false, 4, 0, 0));
+    try std.testing.expectError(error.MetalCommandIncomplete, checkIdleBoundary(0, 5, true, 4, 0, 0));
+    try std.testing.expectError(error.MetalDeviceFailed, checkIdleBoundary(0, 5, true, 5, 2, 1));
+}
+
 test "metal4 spinReachWith respects zero budget, immediate reach, mid-spin reach, and timeout" {
     const Fake = struct {
         polls: u32 = 0,

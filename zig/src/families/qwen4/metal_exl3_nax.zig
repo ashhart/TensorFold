@@ -42,12 +42,15 @@ pub fn matches(a: std.mem.Allocator, io: std.Io, dir: []const u8, tag: []const u
 /// Scratch bytes needed for EXL3 MoE intermediate rotations, FP32 dot sums, and NAX expert buckets at `rows`.
 pub fn scratchBytes(c: *const cfg.Config, rows: usize) !usize {
     const pairs = try std.math.mul(usize, rows, c.top_k);
-    const gu_rot = try std.math.mul(usize, pairs, c.hidden * 2);
-    const gu_sums = try std.math.mul(usize, pairs, c.intermediate * 4);
-    const act_rot = try std.math.mul(usize, pairs, c.intermediate * 2);
-    const dn_sums = try std.math.mul(usize, pairs, c.hidden * 4);
-    const buckets = align16(pairs * 16) + align16(pairs * 4) * 2 + 16;
-    return align16(act_rot) + @max(align16(gu_rot) * 2 + align16(gu_sums) * 2, align16(dn_sums)) + buckets + 256;
+    const gu_rot = try lru_mod.align16Checked(try std.math.mul(usize, pairs, try std.math.mul(usize, c.hidden, 2)));
+    const gu_sums = try lru_mod.align16Checked(try std.math.mul(usize, pairs, try std.math.mul(usize, c.intermediate, 4)));
+    const act_rot = try lru_mod.align16Checked(try std.math.mul(usize, pairs, try std.math.mul(usize, c.intermediate, 2)));
+    const dn_sums = try lru_mod.align16Checked(try std.math.mul(usize, pairs, try std.math.mul(usize, c.hidden, 4)));
+    const stage1 = try std.math.add(usize, try std.math.mul(usize, gu_rot, 2), try std.math.mul(usize, gu_sums, 2));
+    const b_tiles = try lru_mod.align16Checked(try std.math.mul(usize, pairs, 16));
+    const b_idx = try std.math.mul(usize, try lru_mod.align16Checked(try std.math.mul(usize, pairs, 4)), 2);
+    const buckets = try std.math.add(usize, try std.math.add(usize, b_tiles, b_idx), 16);
+    return try std.math.add(usize, try std.math.add(usize, try std.math.add(usize, act_rot, @max(stage1, dn_sums)), buckets), 256);
 }
 
 /// Validates and totals EXL3 expert weight, descriptor, and scratch bytes for admission.
@@ -86,8 +89,8 @@ pub fn Experts(comptime M: type) type {
         pub fn isStreaming(s: *const Self) bool {
             return s.lru != null;
         }
-        pub fn suspendCache(s: *Self, b: anytype) void {
-            if (s.lru) |*c| c.suspendChunks(b);
+        pub fn suspendCache(s: *Self, b: anytype) !void {
+            if (s.lru) |*c| try c.suspendChunks(b);
         }
         pub fn resumeCache(s: *Self, device: M.Device, b: anytype) !void {
             if (s.lru) |*c| try c.resumeChunks(device, b);
@@ -97,7 +100,7 @@ pub fn Experts(comptime M: type) type {
         }
         pub fn useWeightResources(s: *const Self, enc: M.ComputeEncoder, layer: usize) void {
             if (s.lru) |c| {
-                for (c.chunks) |cb| enc.useResource(cb, M.ResourceUsage.read);
+                for (c.chunks) |cb| if (cb) |buf| enc.useResource(buf, M.ResourceUsage.read);
             } else if (s.layers.items[layer].slab) |slab| {
                 enc.useResource(slab, M.ResourceUsage.read);
             }
@@ -169,7 +172,7 @@ pub fn Experts(comptime M: type) type {
             try out.layers.ensureTotalCapacity(a, g.c.layers);
             const pre = reader.namespace.prefix();
             const layout = try lru_mod.measureLayout(reader, g.c, p);
-            if (cache_bytes > 0 and cache_bytes < layout.weight_bytes) {
+            if (lru_mod.usesStreaming(layout.weight_bytes, cache_bytes)) {
                 out.lru = try LruCache.init(a, reader, g, layout, cache_bytes, &out.layers, p);
                 return out;
             }
