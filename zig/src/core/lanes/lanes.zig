@@ -108,6 +108,7 @@ test {
     _ = @import("loop_stop_test.zig");
     _ = @import("handover_test.zig");
     _ = @import("forced_drain_test.zig");
+    _ = @import("forced_room_test.zig");
     _ = @import("open_first_test.zig");
     _ = @import("open_trace_test.zig");
     _ = @import("recorder_test.zig");
