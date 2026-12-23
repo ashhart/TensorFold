@@ -298,3 +298,4 @@ pub const fsr_trace = @import("fsr/trace.zig");
 
 pub const solospec = @import("solospec/root.zig");
 pub const gumbel_verify = @import("gumbel_verify/root.zig");
+pub const env_seam = @import("env_seam/root.zig");
