@@ -1,7 +1,7 @@
 //! Shared host metadata describes causal rows and completed index blocks; it never reads inference tensors.
 const std = @import("std");
 const qsa = @import("cuda_attention.zig");
-pub const max_plan_rows: usize = if (@import("builtin").os.tag == .ios) 512 else 8192;
+pub const max_plan_rows: usize = 8192;
 pub fn BoundedPlan(comptime max_rows: usize) type {
     return struct {
         const Self = @This();
@@ -85,4 +85,16 @@ test "QSA bounded plan: batch plan stays compact on stack and matches full Plan"
     try t.expectEqualSlices(i32, full.keys[0..8], small.keys[0..8]);
     try t.expectEqualSlices(i32, full.sparse[0..8], small.sparse[0..8]);
     try t.expectError(error.Qwen4AttentionRows, BatchPlan.init(g, .{ .rows = 9, .start = 0, .capacity = 64, .eps = 1e-6 }));
+}
+
+test "QSA plan capacity: matches native_admission 8192-row bound and accepts 1024-row dense prefills" {
+    const t = std.testing;
+    const g: qsa.Geometry = .{ .heads = 24, .kv = 4, .index_heads = 4, .index_dim = 128, .rotary = 64, .ratio = 4, .top = 512 };
+    try t.expectEqual(@as(usize, 8192), max_plan_rows);
+    const p1024 = try Plan.init(g, .{ .rows = 1024, .start = 0, .capacity = 2048, .eps = 1e-6 });
+    try t.expectEqual(@as(usize, 1024), p1024.rows);
+    try t.expectEqual(@as(usize, 256), p1024.pool_count);
+    const p8192 = try Plan.init(g, .{ .rows = 8192, .start = 0, .capacity = 8192, .eps = 1e-6 });
+    try t.expectEqual(@as(usize, 8192), p8192.rows);
+    try t.expectError(error.Qwen4AttentionRows, Plan.init(g, .{ .rows = 8193, .start = 0, .capacity = 8193, .eps = 1e-6 }));
 }
