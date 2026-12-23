@@ -70,6 +70,7 @@ pub fn Backend(comptime Dev: type, comptime Loaded: type) type {
         drawn: [token_ring]u32 = undefined,
         next: u64 = 0,
         top_stage: ?[]u32 = null, // the last call's best ids, staged here so a failed wait never strands the copy
+        held: @import("xpu_held_pictures.zig").Held(Picture) = .{},
 
         pub fn init(gpa: std.mem.Allocator, parts: Parts) Self {
             return .{ .gpa = gpa, .p = parts };
@@ -83,6 +84,7 @@ pub fn Backend(comptime Dev: type, comptime Loaded: type) type {
                 x.rows.deinit(b.gpa);
                 if (x.first_raw) |r| b.gpa.free(r);
             };
+            b.held.deinit(b.gpa, b.p.stream, b.p.encoder);
         }
 
         pub fn backend(b: *Self) be.Backend {
@@ -203,7 +205,7 @@ pub fn Backend(comptime Dev: type, comptime Loaded: type) type {
         }
 
         fn dropPictures(b: *Self, l: *Lane) void {
-            if (b.p.encoder) |e| for (l.pics.items) |pic| if (pic) |x| e.free(e.ctx, x);
+            b.held.drop(b.gpa, b.p.stream, b.p.encoder, l.pics.items);
             l.pics.deinit(b.gpa);
             l.pics = .empty;
         }
