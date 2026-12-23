@@ -293,6 +293,9 @@ pub fn loadGpu(g: anytype, ckpt: anytype, model: anytype, a: std.mem.Allocator, 
         try G.UtqWeights.load(a, io, dir, b.driver, c, rows, p)
     else
         try G.UtqWeights.load(a, io, dir, b.device, c, rows, p);
+    if (comptime G.kind == .metal) {
+        if (g.attention) |*k| if (k.stage_pipe == null and try @import("metal_attention_stage.zig").chosenUtq()) try k.loadStage(a, k.geometry);
+    }
     if (@hasDecl(G.UtqWeights, "bindRouting")) try g.utq.?.bindRouting(g);
     @import("load_cache.zig").release(ckpt, model);
 }
