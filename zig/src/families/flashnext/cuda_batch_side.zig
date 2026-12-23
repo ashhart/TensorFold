@@ -105,11 +105,30 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return x;
         }
 
+        /// On an error exit after side-stream work was queued, join it to the main stream or drain it directly.
+        pub fn ensureJoined(pass: anytype, x: Side, join_recorded: bool) void {
+            if (!join_recorded) {
+                if (x.join.record(x.stream)) |_| {
+                    if (pass.stream.wait(x.join)) |_| return else |_| {}
+                } else |_| {}
+            } else {
+                if (pass.stream.wait(x.join)) |_| return else |_| {}
+            }
+            cuda.completion.drain(x.stream.d, x.stream, "flashnext: shared side stream did not drain");
+        }
+
         /// Launch the shared expert on a previously marked side stream and record its join event.
         pub fn launch(pass: anytype, x: Side, native: anytype, n: usize) !void {
+            var launched = false;
+            errdefer if (launched) ensureJoined(pass, x, false);
             try x.stream.wait(x.fork);
+            launched = true;
             try run(pass, x.stream, native, n);
-            try x.join.record(x.stream);
+            x.join.record(x.stream) catch |err| {
+                launched = false;
+                cuda.completion.drain(x.stream.d, x.stream, "flashnext: shared side stream did not drain");
+                return err;
+            };
         }
 
         /// After y is cleared: the shared expert forked onto the side stream on a single GPU, or null.
@@ -121,7 +140,10 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
         /// After the routed experts: the forked shared expert joined, or run here on rank 0 as before.
         pub fn join(pass: anytype, side: ?Side, native: anytype, n: usize) !void {
-            if (side) |x| return pass.stream.wait(x.join);
+            if (side) |x| {
+                errdefer cuda.completion.drain(x.stream.d, x.stream, "flashnext: shared side stream did not drain");
+                return pass.stream.wait(x.join);
+            }
             if (native.rank == 0) try run(pass, pass.stream, native, n);
         }
     };
