@@ -103,6 +103,17 @@ test "an EXL3 layer's groups place at the config's shapes, widths and codebooks,
     const bytes = try a.alloc(u8, l.size);
     try l.fill(testing.io, bytes);
     try x3w.checkMarkers(p, bytes);
+    // the table says it has no mul1 only when every gate, up and down of every expert has none
+    for (p.experts) |*e| for (e) |*g| {
+        g.book = .mcg;
+    };
+    try testing.expect(x3w.noMul1(p));
+    for (0..3) |v| {
+        p.experts[p.experts.len - 1][v].book = .mul1;
+        try testing.expect(!x3w.noMul1(p));
+        p.experts[p.experts.len - 1][v].book = .inst3;
+        try testing.expect(x3w.noMul1(p));
+    }
 }
 
 test "an EXL3 group is the trellis where the pack also keeps a dense sibling" {

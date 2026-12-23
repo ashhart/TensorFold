@@ -8,6 +8,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         const core = @import("core");
         const wt = @import("cuda_prompt_wt.zig").NS(S);
         const projection = @import("cuda_projection.zig");
+        const blockfp8 = @import("cuda_blockfp8_load.zig");
         const Cut = @import("cuda_modelopt_experts.zig").NS(S).Cut;
 
         pub const Micro = struct {
@@ -196,6 +197,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         }
 
         pub fn load(a: std.mem.Allocator, d: *cuda.Driver, store: *wt.Store, prefix: []const u8, n: usize, k: usize) !wt.Q4 {
+            if (blockfp8.isBlock(store, prefix)) return blockfp8.load(a, d, store, prefix, &.{""}, n, k);
             var buf: [512]u8 = undefined;
             const t = try store.tensor(try std.fmt.bufPrint(&buf, "{s}.weight", .{prefix}));
             try projection.recodable(prefix, t.dtype);
@@ -231,6 +233,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
         pub fn loadStitched(a: std.mem.Allocator, d: *cuda.Driver, store: *wt.Store, prefix: []const u8, names: []const []const u8, n: usize, k: usize) !wt.Q4 {
             if (names.len == 0) return error.UnexpectedTensor;
+            if (blockfp8.anyBlock(store, prefix, names)) return blockfp8.load(a, d, store, prefix, names, n, k);
             var buf: [512]u8 = undefined;
             const first = try store.tensor(try std.fmt.bufPrint(&buf, "{s}{s}.weight", .{ prefix, names[0] }));
             try projection.recodable(prefix, first.dtype);
@@ -347,6 +350,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
         /// A BF16, MXFP8 or NVFP4 [n, k] projection's cut on this rank, packed as `load` packs a whole one.
         pub fn loadCut(a: std.mem.Allocator, d: *const cuda.Driver, store: anytype, prefix: []const u8, n: usize, k: usize, cut: Cut, axis: Axis) !wt.Q4 {
+            try blockfp8.refuseCut(store, prefix, &.{""}, null);
             var buf: [512]u8 = undefined;
             const t = try store.tensor(try std.fmt.bufPrint(&buf, "{s}.weight", .{prefix}));
             const rows = if (axis == .rows) cut.width() else n;
@@ -495,6 +499,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         /// `stitchCut` packed as `loadStitched` packs, its K slices pinned to `sk`.
         pub fn loadStitchedCut(a: std.mem.Allocator, d: *const cuda.Driver, store: anytype, prefix: []const u8, parts: []const []const u8, ranges: []const Ranges, n: usize, k: usize, sk: u32) !wt.Q4 {
             if (parts.len == 0 or parts.len != ranges.len) return error.UnexpectedTensor;
+            try blockfp8.refuseCut(store, prefix, parts, null);
             // the pin is checked on the shape before anything is read, so a bad one never reaches the driver
             const view = try cuda.qmmf.pinned(cuda.modelopt.bf16Weight(0, n, k), sk);
             var buf: [512]u8 = undefined;
@@ -566,6 +571,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         }
 
         test {
+            _ = @import("cuda_blockfp8_load_test.zig");
+            _ = @import("cuda_blockfp8_load_refusal_test.zig").NS(S);
             _ = @import("cuda_projection_load_test.zig").NS(S);
         }
     };

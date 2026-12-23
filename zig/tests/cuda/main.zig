@@ -200,6 +200,10 @@ fn run(gpu: check.Gpu, cmd: []const u8, rest: []const [:0]const u8) !void {
         if (rest.len != 0) return error.Qwen4DeviceArguments;
         return @import("contract_weight_only_suite.zig").exl3(gpu);
     }
+    if (std.mem.eql(u8, cmd, "qwen4-mtp-fp8")) {
+        if (rest.len != 1) return error.Qwen4DeviceArguments;
+        return @import("qwen4_mtp_fp8.zig").run(gpu, rest[0]);
+    }
     if (std.mem.eql(u8, cmd, "qwen4-exl3-logits")) {
         if (rest.len != 2) return error.Qwen4DeviceArguments;
         return @import("qwen4_exl3_logits.zig").run(gpu, rest[0], rest[1]);
@@ -306,6 +310,8 @@ fn run(gpu: check.Gpu, cmd: []const u8, rest: []const [:0]const u8) !void {
     if (std.mem.eql(u8, cmd, "mxfp4-experts")) return if (rest.len == 0) @import("mxfp4_experts_tests.zig").experts(gpu) else if (std.mem.eql(u8, rest[0], "contract")) @import("contract_experts_mxfp4.zig").run(gpu) else error.UnknownCommand;
     if (std.mem.eql(u8, cmd, "bf16-experts")) return if (rest.len == 0) @import("bf16_experts_tests.zig").experts(gpu) else if (std.mem.eql(u8, rest[0], "contract")) @import("contract_experts_bf16.zig").run(gpu) else error.UnknownCommand;
     if (std.mem.eql(u8, cmd, "ernie5_5-head")) return @import("contract_ernie5_5_head.zig").run(gpu);
+    if (std.mem.eql(u8, cmd, "ernie5_5-qmmf")) return @import("contract_ernie5_5_qmmf.zig").run(gpu);
+    if (std.mem.eql(u8, cmd, "ernie-qmmf-bench")) return @import("ernie_qmmf_bench.zig").run(gpu);
     if (std.mem.eql(u8, cmd, "ernie5_5-index")) return @import("contract_ernie5_5_index.zig").run(gpu);
     if (std.mem.eql(u8, cmd, "ernie5_5-mhc")) return @import("contract_ernie5_5_mhc.zig").run(gpu);
     if (std.mem.eql(u8, cmd, "ernie5_5-hca")) return @import("contract_ernie5_5_hca.zig").run(gpu);
@@ -314,6 +320,7 @@ fn run(gpu: check.Gpu, cmd: []const u8, rest: []const [:0]const u8) !void {
     if (std.mem.eql(u8, cmd, "ernie5_5-inv-rope")) return @import("contract_ernie5_5_inv_rope.zig").run(gpu);
     if (std.mem.eql(u8, cmd, "ernie5_5-out-gate")) return @import("contract_ernie5_5_out_gate.zig").run(gpu);
     if (std.mem.eql(u8, cmd, "ernie5_5-layer-hca")) return @import("ernie5_5_layer_hca.zig").run(gpu);
+    if (std.mem.eql(u8, cmd, "ernie5_5-hca-rows")) return @import("ernie5_5_hca_rows.zig").run(gpu);
     if (std.mem.eql(u8, cmd, "ernie5_5-layer-moe")) return @import("ernie5_5_layer_moe.zig").run(gpu);
     if (std.mem.eql(u8, cmd, "ernie5_5-layer-dsa")) return @import("ernie5_5_layer_dsa.zig").run(gpu);
     if (std.mem.eql(u8, cmd, "ernie5_5-upload")) return @import("ernie5_5_upload.zig").run(gpu);
@@ -345,6 +352,7 @@ fn run(gpu: check.Gpu, cmd: []const u8, rest: []const [:0]const u8) !void {
     if (std.mem.eql(u8, cmd, "glm-ref-dsa")) return @import("glm_ref_dsa.zig").run(gpu);
     if (std.mem.eql(u8, cmd, "affine8")) return affine8_tests.run(gpu);
     if (std.mem.eql(u8, cmd, "native-fp")) return native_fp_tests.run(gpu);
+    if (std.mem.eql(u8, cmd, "image-nvfp4")) return @import("image_nvfp4_tests.zig").run(gpu);
     if (std.mem.eql(u8, cmd, "affine4-decode")) return affine4_decode_tests.run(gpu);
     if (std.mem.eql(u8, cmd, "absorb-batch")) return absorb_batch_tests.run(gpu);
     if (std.mem.eql(u8, cmd, "wide-rounds")) return wide_rounds_tests.run(gpu);
@@ -479,6 +487,7 @@ fn run(gpu: check.Gpu, cmd: []const u8, rest: []const [:0]const u8) !void {
     if (std.mem.eql(u8, cmd, "clef")) return @import("clef_tests.zig").run(gpu, rest);
     if (std.mem.startsWith(u8, cmd, "dots-")) return @import("dots_tests.zig").run(gpu, cmd, rest);
     if (std.mem.eql(u8, cmd, "qwen-pending")) return @import("contract_qwen_pending.zig").run(gpu);
+    if (std.mem.eql(u8, cmd, "qwen-table")) return @import("contract_qwen_table.zig").run(gpu);
     if (std.mem.eql(u8, cmd, "dspine-table")) return @import("dspine_table_tests.zig").runAll(gpu);
     if (std.mem.eql(u8, cmd, "minimax-contract")) return @import("contract_minimax.zig").run(gpu);
     if (std.mem.eql(u8, cmd, "ricursive-dflash2-attn-contract")) return @import("contract_ricursive_dflash2_attn.zig").run(gpu);

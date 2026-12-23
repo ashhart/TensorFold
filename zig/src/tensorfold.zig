@@ -76,6 +76,7 @@ pub const diffusion = @import("core/diffusion/root.zig");
 pub const audio = @import("core/audio.zig");
 pub const mel = @import("core/mel.zig");
 pub const ids_json = @import("core/ids_json.zig");
+pub const json_typed = @import("core/json_typed.zig");
 pub const resource_limits = @import("resource_limits");
 pub const lanes = @import("lanes");
 pub const explain = @import("core/explain.zig");
@@ -104,6 +105,7 @@ pub const quant = @import("core/quant/quant.zig");
 pub const exl3_format = @import("core/exl3_format.zig");
 pub const exl3_ngram = @import("core/exl3_ngram.zig");
 pub const exl3_load = @import("core/exl3_load.zig");
+pub const exl3_fast_dispatch = @import("core/exl3_fast_dispatch.zig");
 pub const exl3_projection = @import("core/exl3_projection.zig");
 pub const exl3_fast = @import("core/exl3_fast.zig");
 pub const exl3_fast_decode = @import("core/exl3_fast_decode.zig");
@@ -234,7 +236,7 @@ test {
 }
 
 pub const lane_projection = @import("core/lane_projection.zig");
-pub const myelin = @import("core/myelin/root.zig");
+pub const lane_compile = @import("core/lane_compile.zig");
 pub const stream_tool = @import("core/stream_tool/root.zig");
 
 pub const recurrent_forks = @import("core/recurrent_forks.zig");

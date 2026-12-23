@@ -38,6 +38,7 @@ pub const Widths = struct {
 
 /// Run-time sizes fixed at load (scratch and pools), and the L2 prefetch settings.
 pub const Options = struct {
+    non_bos_guard: bool = false,
     /// how the checkpoint stores its projections (config.json): the emitter's projection bodies follow it
     format: @import("config.zig").Format = .exl3,
     /// true when backbone routed experts run on CUDA TFQ shards
@@ -100,6 +101,8 @@ pub const Options = struct {
     stream_rb: i64 = 0,
     /// TF_DSV41_INDEX_BOUND: decode index scores and top-k as row-bounded twins that stop at each row's visible end
     index_bound: bool = false,
+    /// TF_DSV41_INDEX_TP_SHARD: shard streamed prefill index selection across TP ranks, then all-gather (world > 1)
+    index_tp_shard: bool = false,
     /// decode knob set (same bits): ATTN_SPLIT, ATTN_ROPE, MHC_TAIL, MHC_DEFER, RG_PRUNE, PRUNE_KIT, MOE_BF16, RMS_FOLD
     r1: bool = false,
     /// TF_DSV41_ROUTER_GROUP_ROT: wide grouping and expert input rotation in one launch (default off).

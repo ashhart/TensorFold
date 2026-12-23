@@ -11,7 +11,7 @@ pub fn add(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builti
         .target = target,
         .optimize = optimize,
         .link_libc = true,
-        .imports = &.{.{ .name = "native_engines", .module = engines }},
+        .imports = &.{ .{ .name = "native_engines", .module = engines }, .{ .name = "core", .module = core } },
     }) }));
     b.step("test-rm-host", "Checkpoint removal in a temporary cache: shared blobs, refs, dry runs, refusals and links out").dependOn(&rm.step);
     test_step.dependOn(&rm.step);

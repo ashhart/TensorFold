@@ -25,6 +25,7 @@ pub const cuda_after = @import("registry_media.zig").cuda ++
     @import("flashnext_tile_records.zig").cuda ++
     @import("flashnext_dflash2_cuda_records.zig").cuda ++
     @import("window_rows_records.zig").cuda ++
+    @import("window_vonly_records.zig").cuda ++
     @import("modelopt_lane_records.zig").cuda ++
     @import("nvfp4_fact_records.zig").cuda ++
     @import("nvfp4_thor_records.zig").records ++
@@ -194,6 +195,7 @@ pub const all_metal = @import("gemma_exlr8_records.zig").metal ++ @import("exlr8
     @import("idol_records.zig").records ++
     @import("h3_image_records.zig").records ++
     @import("dsv41_metal_records.zig").records ++
+    @import("nemochonk_dsa_records.zig").records ++
     @import("minimax_records.zig").records ++
     @import("ling_route_records.zig").records ++
     @import("ling_mla_records.zig").records ++
@@ -257,7 +259,8 @@ pub const landed_cuda = registry.cuda ++ @import("muse_cuda_records.zig").cuda +
     @import("flashnext_attn_lanes_pending.zig").records ++
     @import("flashnext_loop_records.zig").records ++
     @import("glm_l2pf_pending.zig").records ++
-    @import("ling_cuda_records.zig").records;
+    @import("ling_cuda_records.zig").records ++
+    @import("nemochonk_exl3_cuda_records.zig").records;
 pub const all_cuda = @import("qmmf_prompt_records.zig").records ++
     @import("qmmf_exact_records.zig").records ++
     @import("moetile_records.zig").records ++
@@ -324,4 +327,5 @@ test {
     _ = @import("muse_glimmer_exl3_records.zig");
     _ = @import("mlx_tf_tfq5_records.zig");
     _ = @import("gguf_row_records.zig");
+    _ = @import("nemochonk_exl3_cuda_records.zig");
 }

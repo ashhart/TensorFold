@@ -138,8 +138,12 @@ fn expectAgreesSingle(a: Allocator, single: bool, c: Case) !void {
         try std.testing.expectEqualStrings(c.arguments, whole.arguments.items);
         try std.testing.expectEqualStrings(c.finish, whole.reason());
         try std.testing.expectEqualStrings(whole.content.items, streamed.content.items);
-        try std.testing.expectEqual(whole.calls, streamed.calls);
-        try std.testing.expectEqualStrings(whole.arguments.items, streamed.arguments.items);
+        // a whole chat reply withholds the cut (last) call whose arguments do not parse; the stream sent it
+        const withheld = std.mem.eql(u8, whole.reason(), "length") and streamed.calls == whole.calls + 1 and
+            std.mem.startsWith(u8, streamed.arguments.items, whole.arguments.items) and
+            !try std.json.validate(a, streamed.arguments.items[whole.arguments.items.len..]);
+        try std.testing.expectEqual(whole.calls + @intFromBool(withheld), streamed.calls);
+        if (!withheld) try std.testing.expectEqualStrings(whole.arguments.items, streamed.arguments.items);
         try std.testing.expectEqualStrings(whole.reason(), streamed.reason());
     }
 }
@@ -231,8 +235,8 @@ test "tool visibility HTTP: an unmatched backtick before a real call agrees whol
         .reply = cut_reply ++ " more",
         .cut = cut_reply.len,
         .content = "Prose with `<tool_call>` then",
-        .calls = 1,
-        .arguments = "{\"q\":\"ok",
+        .calls = 0, // the stream's cut call {"q":"ok does not parse: the whole reply withholds it
+        .arguments = "",
         .finish = "length",
     });
     try expectAgreesSingle(a, true, .{

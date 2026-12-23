@@ -80,12 +80,14 @@ pub const Options = struct {
     max_age_s: u64 = 0,
     eviction: ?@import("eviction_spill.zig").Options = null,
     cadence: ?cadence.Policy = null, // null reads TF_IMPRINT_MIN_* strictly at open; set overrides in host tests
-    compress: bool = true,
+    compress: ?bool = null, // null inherits store.rules.lossless_compress on attach, else false
 };
 
 /// The store under `o`, the RAM store's disk: `o.slots` bounds what it keeps in RAM.
 pub fn attach(gpa: Allocator, store: *pc.Store, o: Options) !*Rows {
-    return @import("prompt_cache_eviction_spill.zig").attach(gpa, store, o, Rows.init, Rows.open);
+    var options = o;
+    if (options.compress == null) options.compress = store.rules.lossless_compress;
+    return @import("prompt_cache_eviction_spill.zig").attach(gpa, store, options, Rows.init, Rows.open);
 }
 
 /// Where --spill-gib's states live: $HOME/.cache/tensorfold/spilled, beside the learned states' root.
@@ -139,7 +141,7 @@ pub const Rows = struct {
     second_sight: @import("rows_second_sight.zig").SecondSight = .{},
     cadence: cadence.Cadence = .{},
     read_cache: @import("rows_read_cache.zig").Cache = .{},
-    compress: bool = true,
+    compress: bool = false,
     compress_ratio: @import("rows_compress_io.zig").Ratio = .{},
     forget_pending: @import("rows_forget.zig").Pending = .{},
     pinned_disk: ?Name = null, // disk state being restored: skipped by disk eviction while making RAM room
@@ -160,7 +162,8 @@ pub const Rows = struct {
         r.staging_bytes = o.staging_bytes;
         r.next_job = @truncate(@as(u128, @intCast(write.nowNs())));
         r.verify = if (platform.c.getenv("TF_IMPRINT_VERIFY")) |v| v[0] == '1' else false;
-        r.compress = @import("prompt_cache_compress.zig").enabledFromEnv(o.compress);
+        r.compress = @import("prompt_cache_compress.zig").enabledFromEnv(o.compress orelse false);
+        r.read_cache.compress = r.compress;
         return r;
     }
 

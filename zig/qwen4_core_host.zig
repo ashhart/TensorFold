@@ -10,6 +10,7 @@ pub const quant = @import("src/core/quant/quant.zig");
 pub const exl3_format = @import("src/core/exl3_format.zig");
 pub const exl3_load = @import("src/core/exl3_load.zig");
 pub const exl3_ngram = @import("src/core/exl3_ngram.zig");
+pub const json_typed = @import("src/core/json_typed.zig");
 pub const replay_glue = @import("src/families/flashnext/replay_glue_source.zig").text;
 pub const flashnext_replay = struct {
     pub const glue_source = replay_glue;

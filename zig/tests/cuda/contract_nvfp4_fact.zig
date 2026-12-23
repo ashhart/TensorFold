@@ -13,7 +13,7 @@ const grouped = cuda.grouped;
 const nz5 = @import("contract_nvfp4_nz5.zig");
 
 /// Fact up/down, a control, waves' entries, 1-warp CTAs, two cut controls, block 32's and NVFP4_NZ5's five, controls.
-pub const Kind = enum { up, down, up128, down128, control, up_waves, down_waves, up_half, up_one, down_one, down_bf16_one, relu2_one, up_waves_one, down_waves_one, up_half_one, cut_waves, cut_waves_one, b32_up, b32_down, b32_down_bf16, b32_prompt_up, b32_prompt_down, b32_control, nz5_up, nz5_down, nz5_down_bf16, nz5_prompt_up, nz5_prompt_down, nz5_control, nz5_sums_control };
+pub const Kind = enum { up, down, up128, down128, control, up_waves, down_waves, up_half, up_one, down_one, down_bf16_one, relu2_one, up_waves_one, down_waves_one, up_half_one, cut_waves, cut_waves_one, b32_up, b32_down, b32_down_bf16, b32_prompt_up, b32_prompt_down, b32_control, nz5_up, nz5_down, nz5_down_bf16, nz5_prompt_up, nz5_prompt_down, nz5_control, nz5_sums_control, nz5_prompt_control };
 
 /// experts_waves.zig's entry a kind launches, or null for the prompt-tile and classic kinds.
 fn wavesEntry(kind: Kind) ?usize {
@@ -51,27 +51,27 @@ fn epiOf(kind: Kind) cuda.experts.Epi {
 fn isB32(kind: Kind) bool {
     return switch (kind) {
         .b32_up, .b32_down, .b32_down_bf16, .b32_prompt_up, .b32_prompt_down, .b32_control => true,
-        .nz5_up, .nz5_down, .nz5_down_bf16, .nz5_prompt_up, .nz5_prompt_down, .nz5_control, .nz5_sums_control => true,
+        .nz5_up, .nz5_down, .nz5_down_bf16, .nz5_prompt_up, .nz5_prompt_down, .nz5_control, .nz5_sums_control, .nz5_prompt_control => true,
         else => false,
     };
 }
 
 /// Block 32's prompt entries, whose block 16 is the prompt tile and not the decode form.
 fn isB32Prompt(kind: Kind) bool {
-    return kind == .b32_prompt_up or kind == .b32_prompt_down or kind == .nz5_prompt_up or kind == .nz5_prompt_down;
+    return kind == .b32_prompt_up or kind == .b32_prompt_down or kind == .nz5_prompt_up or kind == .nz5_prompt_down or kind == .nz5_prompt_control;
 }
 
 /// NVFP4_NZ5's kinds: block 32's entries that read 0b1000 as +5, against block 16 on the same values.
 fn isNz5(kind: Kind) bool {
     return switch (kind) {
-        .nz5_up, .nz5_down, .nz5_down_bf16, .nz5_prompt_up, .nz5_prompt_down, .nz5_control, .nz5_sums_control => true,
+        .nz5_up, .nz5_down, .nz5_down_bf16, .nz5_prompt_up, .nz5_prompt_down, .nz5_control, .nz5_sums_control, .nz5_prompt_control => true,
         else => false,
     };
 }
 
-/// NVFP4_NZ5's planted controls: E2M1's entry on its codes, each +5 read as -0.
+/// NVFP4_NZ5's planted controls: E2M1's entry on its codes, each +5 read as -0 (decode, and prompt gate-up).
 fn isNz5Control(kind: Kind) bool {
-    return kind == .nz5_control or kind == .nz5_sums_control;
+    return kind == .nz5_control or kind == .nz5_sums_control or kind == .nz5_prompt_control;
 }
 
 const experts = 4;
@@ -156,6 +156,7 @@ pub fn spec(kind: Kind) c.Spec {
         .nz5_prompt_down => .{ .name = "cuda nvfp4 block 32 NVFP4_NZ5 prompt down tf_nvfp4_nz5_prompt32_down", .accum = .f32, .depth = depth, .ops = 1, .out = .bf16, .replaces = "tf_nvfp4_prompt_down", .nan = .{ .stated = rule }, .tiles = down32_tiles, .served = &b32_down_served, .sums = .{ .bf16 = 30, .why = why } },
         .nz5_control => .{ .name = "control: tf_nvfp4_decode32_swiglu on NVFP4_NZ5's codes, each +5 read as -0, posing as its nz5 entry", .accum = .f32, .depth = depth, .ops = 1, .mids = 3, .out = .bf16, .replaces = "nvfp4_expert_kernel<2, 2, 4>", .nan = .{ .stated = rule }, .tiles = unit32, .served = b32_up_served[1..2] },
         .nz5_sums_control => .{ .name = "control: tf_nvfp4_decode32_swiglu on NVFP4_NZ5's stress codes, each +5 read as -0, posing as its nz5 entry", .accum = .f32, .depth = depth, .ops = 1, .mids = 3, .out = .bf16, .replaces = "nvfp4_expert_kernel<2, 2, 4>", .nan = .{ .stated = rule }, .tiles = unit32, .served = &b32_up_served, .sums = .{ .bf16 = 30, .why = why } },
+        .nz5_prompt_control => .{ .name = "control: tf_nvfp4_prompt32_swiglu on NVFP4_NZ5's codes, each +5 read as -0, posing as its nz5 entry", .accum = .f32, .depth = depth, .ops = 1, .mids = 3, .out = .bf16, .replaces = "tf_nvfp4_prompt_swiglu", .nan = .{ .stated = rule }, .tiles = up32_tiles, .served = b32_up_served[1..2] },
     };
 }
 
@@ -235,7 +236,7 @@ pub const Experts = struct {
             entry.served = &self.served;
         };
         return .{ .spec = entry, .ctx = self, .vt = &vt, .control = switch (self.kind) {
-            .control, .cut_waves, .cut_waves_one, .b32_control, .nz5_control => .shapes,
+            .control, .cut_waves, .cut_waves_one, .b32_control, .nz5_control, .nz5_prompt_control => .shapes,
             .nz5_sums_control => .sums,
             else => null,
         } };

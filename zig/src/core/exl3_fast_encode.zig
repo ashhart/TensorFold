@@ -25,7 +25,9 @@ pub const Options = struct {
     no_epilogue: bool = false,
     /// Override `p.prefer_moe128` for this call (used by tests and contracts to qualify both paths).
     force_moe128: ?bool = null,
-    /// Force the indirect-bucketed MoE plan even when `rows < 15` (used by unit tests and contracts).
+    /// The caller built the table with no mul1 expert: skip the bucketed plan, whose fast buckets decode mul1 only.
+    no_mul1: bool = false,
+    /// Force the indirect-bucketed MoE plan at any row count and codebook (used by unit tests and contracts).
     force_bucketed: bool = false,
     /// Force 16-col narrow dense kernels even when `n > p.narrow_n`.
     force_narrow: bool = false,
@@ -267,7 +269,7 @@ pub fn encodeIndexed(p: *const Pipelines, e: mtl.ComputeEncoder, experts: Expert
     } else {
         const use_moe128 = opts.force_moe128 orelse p.prefer_moe128;
         const can_plan = a.rows <= fast.moe_plan_max_rows and
-            (a.rows >= 15 or opts.force_bucketed) and
+            (opts.force_bucketed or (a.rows >= 15 and !opts.no_mul1)) and
             scratch.buffer.length() >= scratch.offset + partials_off + fast.moe_plan_bytes;
         if (use_moe128 and can_plan) {
             a.splits = 128;

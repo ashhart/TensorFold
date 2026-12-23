@@ -1,6 +1,7 @@
 //! Replies written as messages to recipients: `<|start|>assistant to=R<|message|>body<|eom|>`, the last one `<|eot|>`.
 const std = @import("std");
 const json = @import("json");
+const reply_code = @import("reply_code.zig");
 const reply_text = @import("reply_text.zig");
 const tool_specs = @import("tool_specs.zig");
 const Allocator = std.mem.Allocator;
@@ -63,13 +64,85 @@ fn unescape(a: Allocator, s: []const u8) Allocator.Error![]const u8 {
     return out.items;
 }
 
-/// The offered tool's spelling of `name`, as tool_parse matches a call's name; null: not offered.
+/// The offered tool's spelling of `name`, unwrapping a doubled `x.x` name; null: not offered.
 fn offered(a: Allocator, name: []const u8, tools: []const Value) Allocator.Error!?[]const u8 {
     for (tools) |tool| {
         const spelled = try tool_specs.toolName(a, tool);
         if (spelled.len > 0 and std.ascii.eqlIgnoreCase(spelled, name)) return spelled;
     }
+    if (name.len < 3 or name.len % 2 == 0) return null;
+    const mid = name.len / 2;
+    if (name[mid] != '.' or !std.ascii.eqlIgnoreCase(name[0..mid], name[mid + 1 ..])) return null;
+    for (tools) |tool| {
+        const spelled = try tool_specs.toolName(a, tool);
+        if (spelled.len > 0 and std.ascii.eqlIgnoreCase(spelled, name[mid + 1 ..])) return spelled;
+    }
     return null;
+}
+
+/// The first `<atem:function_calls>` outside Markdown code spans and fences; null: none (or only quoted).
+fn findBlock(text: []const u8, finished: bool) ?usize {
+    var code: reply_code.Scanner = .{};
+    var pos: usize = 0;
+    while (findTag(text, pos, block)) |at| {
+        switch (code.check(text, at, finished)) {
+            .outside, .pending => return at,
+            .skip => |end| pos = @max(end, at + 1),
+        }
+    }
+    return null;
+}
+
+/// Rewrites unfenced offered `<atem:function_calls>` blocks in `tail` in place, keeping prose and code fences intact.
+fn extractInline(a: Allocator, tail: []const u8, has_prose_before: bool, tools: []const Value, as: End) Allocator.Error!?[]const u8 {
+    var code: reply_code.Scanner = .{};
+    var out: std.ArrayList(u8) = .empty;
+    var has_prose = has_prose_before;
+    var found_call = false;
+    var pos: usize = 0;
+    while (pos < tail.len) {
+        const next_at = blk: {
+            var p = pos;
+            while (findTag(tail, p, block)) |s| {
+                switch (code.check(tail, s, true)) {
+                    .outside, .pending => break :blk s,
+                    .skip => |end| p = @max(end, s + 1),
+                }
+            }
+            break :blk null;
+        };
+        const s = next_at orelse {
+            const rest = reply_text.pyStrip(tail[pos..]);
+            if (rest.len > 0) {
+                if (has_prose) try out.appendSlice(a, "\n\n");
+                try out.appendSlice(a, rest);
+            }
+            break;
+        };
+        const between = reply_text.pyStrip(tail[pos..s]);
+        if (between.len > 0) {
+            if (has_prose) try out.appendSlice(a, "\n\n");
+            try out.appendSlice(a, between);
+            has_prose = true;
+        }
+        const close = findTag(tail, s + block.len, block_close);
+        const block_end = if (close) |c| c + block_close.len else tail.len;
+        const slice = tail[s..block_end];
+        if (try calls(a, slice, "", tools, as)) |tc| {
+            try out.appendSlice(a, tc);
+            found_call = true;
+        } else {
+            const raw = reply_text.pyStrip(slice);
+            if (raw.len > 0) {
+                if (has_prose) try out.appendSlice(a, "\n\n");
+                try out.appendSlice(a, raw);
+                has_prose = true;
+            }
+        }
+        pos = block_end;
+        code.jumpTo(pos);
+    }
+    return if (found_call) out.items else null;
 }
 
 /// A call message as the `<tool_call>` markup tool_parse reads, a cut one left open; null: keep the model's text.
@@ -212,11 +285,28 @@ pub const Reading = struct {
         return reply_text.pyStrip(p);
     }
 
+    /// An answer message's text, extracting an inline `<atem:function_calls>` block when tools are offered.
+    fn answerBody(r: *Reading, a: Allocator, o: *Open, text: []const u8, done: bool, as: End) Allocator.Error!void {
+        if (r.tools.len == 0) return grow(a, &r.st.answer, o, text);
+        if (findBlock(text, done)) |at| {
+            try grow(a, &r.st.answer, o, text[0..at]);
+            if (!done) return;
+            if (try extractInline(a, text[at..], r.st.answer.items.len > 0, r.tools, as)) |rewritten| {
+                try keep(a, &r.st.answer, rewritten);
+                o.begun = true;
+                return;
+            }
+            return grow(a, &r.st.answer, o, text);
+        }
+        if (!done) return grow(a, &r.st.answer, o, text[0 .. text.len - reply_text.partialTag(text, block)]);
+        return grow(a, &r.st.answer, o, text);
+    }
+
     /// An open message's text into the split: reasoning and answer as they grow, a call once closed or at the end.
     fn body(r: *Reading, a: Allocator, o: *Open, text: []const u8, done: bool, as: End) Allocator.Error!void {
         switch (o.kind) {
             .reasoning => if (r.reasoning) try grow(a, &r.st.reasoning, o, text),
-            .answer => try grow(a, &r.st.answer, o, text),
+            .answer => try r.answerBody(a, o, text, done, as),
             .call => if (done and !o.begun) try grow(a, &r.st.answer, o, (try calls(a, text, o.recipient, r.tools, as)) orelse text),
         }
     }
@@ -225,7 +315,20 @@ pub const Reading = struct {
     pub fn split(r: *Reading, a: Allocator, reply: []const u8, end: End) Allocator.Error!Split {
         if (!r.grew(reply)) try r.restart(a);
         defer r.mark(reply);
-        if (r.plain(reply, end)) |p| return .{ .reasoning = "", .answer = p };
+        if (r.plain(reply, end)) |p| {
+            if (r.tools.len == 0) return .{ .reasoning = "", .answer = p };
+            if (findBlock(p, end != .streaming)) |at| {
+                const head = reply_text.pyRstrip(p[0..at]);
+                if (end == .streaming) return .{ .reasoning = "", .answer = head };
+                if (try extractInline(a, p[at..], head.len > 0, r.tools, end)) |rewritten| {
+                    const ans = if (head.len > 0) try std.mem.concat(a, u8, &.{ head, rewritten }) else rewritten;
+                    return .{ .reasoning = "", .answer = ans };
+                }
+            } else if (end == .streaming) {
+                return .{ .reasoning = "", .answer = reply_text.pyRstrip(p[0 .. p.len - reply_text.partialTag(p, block)]) };
+            }
+            return .{ .reasoning = "", .answer = p };
+        }
         const st = &r.st;
         while (true) {
             if (st.open == null) { // the next header, the lead before the reply's first

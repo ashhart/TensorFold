@@ -79,3 +79,31 @@ test "K3.1 cap includes prefix and every speculative or prompt row without overf
     const legacy = config.Config{};
     try legacy.checkEnd(65536, 32);
 }
+
+test "K3 rejects malformed tags, negative/u32 bounds, zero attn_res_block_size, and overflow multiplies" {
+    const malformed = [_][]const u8{
+        "{\"hidden_size\":\"7168\"}",
+        "{\"hidden_size\":7168.5}",
+        "{\"hidden_size\":-1}",
+        "{\"hidden_size\":4294967296}",
+        "{\"attn_res_block_size\":0}",
+        "{\"attn_res_block_size\":-1}",
+        "{\"rms_norm_eps\":1e300}",
+        "{\"num_shared_experts\":\"2\"}",
+        "{\"num_shared_experts\":-1}",
+        "{\"moe_intermediate_size\":100000,\"num_shared_experts\":100000}",
+        "{\"linear_attn_config\":[]}",
+        "{\"linear_attn_config\":{\"num_heads\":96,\"head_dim\":128,\"short_conv_kernel_size\":4}}",
+        "{\"linear_attn_config\":{\"num_heads\":-1,\"head_dim\":128,\"short_conv_kernel_size\":4,\"full_attn_layers\":[]}}",
+        "{\"linear_attn_config\":{\"num_heads\":100000,\"head_dim\":100000,\"short_conv_kernel_size\":4,\"full_attn_layers\":[]}}",
+        "{\"linear_attn_config\":{\"num_heads\":96,\"head_dim\":128,\"short_conv_kernel_size\":4,\"gate_lower_bound\":\"bad\",\"full_attn_layers\":[]}}",
+        "{\"linear_attn_config\":{\"num_heads\":96,\"head_dim\":128,\"short_conv_kernel_size\":4,\"full_attn_layers\":\"bad\"}}",
+        "{\"qk_nope_head_dim\":4294967295,\"qk_rope_head_dim\":1}",
+    };
+    for (malformed) |bad| {
+        try std.testing.expectError(error.BadConfig, config.parse(std.testing.allocator, bad));
+    }
+    const int_gate = try config.parse(std.testing.allocator, "{\"linear_attn_config\":{\"num_heads\":8,\"head_dim\":16,\"short_conv_kernel_size\":4,\"gate_lower_bound\":-5,\"full_attn_layers\":[1]}}");
+    try std.testing.expectEqual(@as(f32, -5.0), int_gate.lower_bound);
+    try std.testing.expectEqual(@as(u32, 128), int_gate.kdaWidth());
+}

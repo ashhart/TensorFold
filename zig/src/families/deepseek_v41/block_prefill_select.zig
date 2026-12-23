@@ -187,19 +187,28 @@ pub fn streamSelect(s: *Seg, src: u32, ratio: i64, topk: i64, out: Arg) !void {
     const n = e.n;
     const IH: i64 = e.cfg.index_heads;
     const ID: i64 = e.cfg.index_dim;
-    const st = longpf.plan(n, @max(@divFloor(e.end(), ratio), 1), topk);
+    // QI, W, and IK are identical on every TP rank: shard rows across ranks and all-gather [h, topk] i32 bit-exactly.
+    const shard = e.o.index_tp_shard and e.o.world > 1 and s.multi == null and !e.o.pf_tbo and @rem(n, 16 * @as(i64, e.o.world)) == 0;
+    const world: i64 = if (shard) e.o.world else 1;
+    const rank: i64 = if (shard) e.o.rank else 0;
+    const h = @divExact(n, world);
+    const row_lo = rank * h;
+    const row_hi = row_lo + h;
+    const dst = if (shard) try e.buf("L.ix.sel_part", .{}, .i32, &.{ h, topk }) else out;
+    const st = longpf.plan(h, @max(@divFloor(e.start + row_hi, ratio), 1), topk);
     const spg = try e.paging(ratio, false);
-    var a: i64 = 0;
+    var a: i64 = row_lo;
     var j: usize = 0;
-    while (a < n) : ({
+    while (a < row_hi) : ({
         a += st;
         j += 1;
     }) {
-        const rows = @min(st, n - a);
-        const p = if (st >= n) try pos(e) else try s.blockPos(j, a);
+        const rows = @min(st, row_hi - a);
+        const p = if (a == 0 and st >= row_hi) try pos(e) else try s.blockPos(j, a);
         const nk = @max(@divFloor(e.start + a + rows, ratio), 1);
         const ns = longpf.splits(nk);
         const buf = try e.buf("L.ix.stream", .{}, .i64, &.{ rows, ns, 2 * topk });
+        const out_row = a - row_lo;
         if (e.o.stream_rb == 1 or e.o.stream_rb == 2 or e.o.stream_rb == 4) {
             // TF_DSV41_STREAM_RB: `_stream_pf` (1) or `_stream_rb<N>`, N rows a program (same buffers and merge)
             const rb = e.o.stream_rb;
@@ -229,7 +238,7 @@ pub fn streamSelect(s: *Seg, src: u32, ratio: i64, topk: i64, out: Arg) !void {
                 .{ .name = "PSH", .arg = .{ .i = spg.psh } },
                 .{ .name = "KFP8", .arg = .{ .b = true } },
             });
-            try e.glue("stream_merge", &.{ buf, try rowsOf(e, out, .i32, a, rows, topk), .{ .i = topk }, try e.buf("L.ix.keys", .{}, .i64, &.{ rows, ns * topk }) });
+            try e.glue("stream_merge", &.{ buf, try rowsOf(e, dst, .i32, out_row, rows, topk), .{ .i = topk }, try e.buf("L.ix.keys", .{}, .i64, &.{ rows, ns * topk }) });
             continue;
         }
         try e.triton("_stream", .{ rows, ns, 1 }, &.{
@@ -259,6 +268,7 @@ pub fn streamSelect(s: *Seg, src: u32, ratio: i64, topk: i64, out: Arg) !void {
             .{ .name = "KFP8", .arg = .{ .b = true } },
         });
         // the merge's gathered keys [rows, ns x topk] share the materialised path's sort keys' storage
-        try e.glue("stream_merge", &.{ buf, try rowsOf(e, out, .i32, a, rows, topk), .{ .i = topk }, try e.buf("L.ix.keys", .{}, .i64, &.{ rows, ns * topk }) });
+        try e.glue("stream_merge", &.{ buf, try rowsOf(e, dst, .i32, out_row, rows, topk), .{ .i = topk }, try e.buf("L.ix.keys", .{}, .i64, &.{ rows, ns * topk }) });
     }
+    if (shard) try e.glue("select_gather", &.{ dst, out });
 }

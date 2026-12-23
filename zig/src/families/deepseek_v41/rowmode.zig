@@ -114,6 +114,10 @@ pub const Rewriter = struct {
             return out;
         }
         if (c.triton) return w.triton(out);
+        if (eq(c.name, "tf_dsv41_router_gemv_v2.route_guard")) {
+            args[22].arg = w.col(.pos);
+            return out;
+        }
         if (eq(c.name, "tf_dsv41_kv_glue_v1.norm_store")) {
             if (args.len != 15) return error.BadCall;
             args[5].arg = w.col(.pos);

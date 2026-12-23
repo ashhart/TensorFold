@@ -47,6 +47,8 @@ def read(path):
         raise ValueError("Invalid server setup")
     replies = {}
     for r in records[1:]:
+        if r["event"] == "setup":
+            raise ValueError("Duplicate setup record")
         if r["event"] != "reply":
             continue
         phase = r.get("phase")

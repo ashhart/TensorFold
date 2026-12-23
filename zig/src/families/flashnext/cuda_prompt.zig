@@ -227,6 +227,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 }
                 e.heads = e.layers[0].heads;
                 for (e.layers[0..e.n_layers]) |*l| if (!l.heads.eql(e.heads)) return error.UnexpectedTensor;
+                @import("cuda_blockfp8_load.zig").logBoot();
                 if (learned > 0) std.log.info("flashnext: the folder's Living Weights pockets hold {d} learned neurons beside the shared experts", .{learned});
                 e.store.loaded(); // every layer is on the device: no pinned staging, borrowed plane or open shard while serving
                 e.ngram = try ple.Ngram.init(gpa, io, e.model_dir);
@@ -413,7 +414,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 }
                 // head_local: the draft head's lanes on one GPU, a pass's rows split
                 const parts = @import("cuda_batch_state.zig").NS(S);
-                const z: parts.Sizes = .{ .head_rows = if (e.collective != null) @max(cap, parts.head_rows_one) else parts.head_rows_one, .lane_reduce = !e.batch_k.native_lane.clusters, .slots = e.widths.slots(), .shared = e.widths.shared, .keep_rows = e.keep_rows, .exl3 = e.batch_k.exl3 != null, .tp = if (e.collective) |c| c.world else 1 };
+                const z: parts.Sizes = .{ .head_rows = if (e.collective != null) @max(cap, parts.head_rows_one) else parts.head_rows_one, .lane_reduce = !e.batch_k.native_lane.clusters, .slots = e.widths.slots(), .shared = e.widths.shared, .tail = @import("cuda_blockfp8_load.zig").tailRows(e.layers[0..e.n_layers]), .keep_rows = e.keep_rows, .exl3 = e.batch_k.exl3 != null, .tp = if (e.collective) |c| c.world else 1 };
                 e.batch_s = try batch.Scratch.alloc(e.gpa, e.driver, e.stream.*, cap, z);
                 return &e.batch_s.?;
             }

@@ -94,7 +94,8 @@ test "vulkan_tf: Tekken v15 loader + Mistral 5 chat template (enable_thinking=fa
     const no_think = try tok.formatChatStyleMessages(a, &msgs, true, false);
     defer a.free(no_think);
     try std.testing.expect(std.mem.indexOf(u8, no_think, "[SYSTEM_PROMPT]Be brief.[/SYSTEM_PROMPT]") != null);
-    try std.testing.expect(std.mem.indexOf(u8, no_think, "[TOOL_RESULTS][TOOL_CONTENT]ok[/TOOL_RESULTS]") != null);
+    try std.testing.expect(std.mem.indexOf(u8, no_think, "[TOOL_RESULTS]ok[/TOOL_RESULTS]") != null);
+    try std.testing.expect(std.mem.indexOf(u8, no_think, "[TOOL_CONTENT]") == null);
     try std.testing.expect(std.mem.endsWith(u8, no_think, "[THINK][/THINK]"));
 
     const with_think = try tok.formatChatStyleMessages(a, &msgs, true, true);

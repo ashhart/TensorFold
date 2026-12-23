@@ -271,7 +271,7 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
     h.markers = .{model.config.image_token};
     const reserved = if (drafter) |d| d.reservedBytes(streams, @intCast(window)) else 0;
     if (reserved > budget) return error.DSparkReservationExceeded;
-    h.metal = try backend.Metal.init(gpa, model, .{ .capacity = @intCast(window), .streams = @intCast(streams), .copy_drafts = o.drafts, .budget = budget - reserved, .gpu_tokens = gpu_tokens and drafter == null, .images = if (tower != null) .{ .ctx = h, .encode = Host.encode } else null });
+    h.metal = try backend.Metal.init(gpa, model, .{ .capacity = @intCast(window), .streams = @intCast(streams), .copy_drafts = o.drafts, .budget = budget - reserved, .gpu_tokens = gpu_tokens, .images = if (tower != null) .{ .ctx = h, .encode = Host.encode } else null });
     errdefer h.metal.deinit();
     try h.metal.warm();
     h.drafted = null;
@@ -301,9 +301,10 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
     h.cache = null;
     h.cache_cap = promptCacheCap(o.prompt_cache_gib, budget);
     if (h.cache_cap > 0) {
-        const M = backend.Metal;
-        const rules: api.prompt_cache.Rules = .{ .lookahead = 0, .planned = true, .grid = h.metal.prefill_rows, .min_prompt = 0 };
-        h.cache = api.prompt_cache.Store.init(gpa, .{ .ptr = h.metal, .vtable = &.{ .bytes = M.snapBytes, .save = M.snapSave, .restore = M.snapRestore, .drop = M.snapDrop } }, rules, @min(h.cache_cap, budget - reserved));
+        const is_dspark = if (drafter) |d| d == .dspark else false;
+        const kv_splice = kv.on(try @import("sys").environment.read(bool, "TF_INK2_KV_SPLICE", false), is_dspark);
+        const kv_splice_zero = if (kv_splice) try @import("sys").environment.read(bool, "TF_INK2_KV_SPLICE_ZERO", false) else false;
+        h.cache = api.prompt_cache.Store.init(gpa, .{ .ptr = h.metal, .vtable = kv.vtable(kv_splice) }, kv.rules(h.metal.prefill_rows, kv_splice, kv_splice_zero), @min(h.cache_cap, budget - reserved));
         h.host.cache = &h.cache.?;
         h.host.info_.prompt_cache = true;
         h.metal.room = .{ .ctx = h, .fit = cache_room.fit(Host) };
@@ -333,6 +334,7 @@ pub fn cacheBudget(ram: u64, working_set: u64, text: ?[]const u8, resident: u64)
 }
 
 const admission = @import("inkling2_admission.zig");
+const kv = @import("inkling2_kv_splice.zig");
 const contextStateBytes = admission.contextStateBytes;
 const longest = admission.longest;
 

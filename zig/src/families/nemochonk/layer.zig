@@ -165,13 +165,27 @@ pub fn encodeGdpRoundSync(x: Ctx, e: mtl.ComputeEncoder, gdp_idx: u32, g: *const
     bindRefs(e, .{ sc.ref("qkvg"), sc.ref("gdp_gb"), sc.ref("gdp_u"), sc.ref("gseg") });
     e.setValue(gst, 4);
     e.setValue(a, 5);
-    e.dispatchGroups(mtl.Size.of(a.h_num * 4, sc.nseg, 1), mtl.Size.of(128, 1, 1));
+    e.dispatchGroups(mtl.Size.of(a.h_num, sc.nseg, 1), mtl.Size.of(512, 1, 1));
     sync(e);
 
     e.setPipeline(k.gdp_onorm);
     bindRefs(e, .{ sc.ref("gdp_u"), g.o_norm, sc.ref("gdp_y") });
     e.setValue(a.eps, 3);
     e.dispatchGroups(mtl.Size.of(a.h_num, sc.rows, 1), mtl.Size.of(32, 1, 1));
+}
+
+pub const GdpDecodePath = struct { use_dec8: bool, wv_y: bool };
+
+/// Select Nano-only 24-head dec8/wave-packed GDP decode when head count and unbounded decay match.
+pub fn selectGdpDecodePath(c: *const Config, is_tree: bool, commit_nokept: bool, nseg: u32, rows: u32, has_lbf11: bool) GdpDecodePath {
+    const nano_ok = c.gdp_heads == 24 and c.gdp_decay_lower_bound <= -1e20;
+    const use_dec8 = (!is_tree and commit_nokept and nseg == 1 and rows <= 16 and has_lbf11 and nano_ok);
+    return .{ .use_dec8 = use_dec8, .wv_y = use_dec8 and rows >= 6 };
+}
+
+/// Build GdpArgs carrying head count and decay lower bound for fused decode kernels.
+pub fn gdpDecArgs(c: *const Config, log_rows: u32) kernels.GdpArgs {
+    return .{ .log_rows = log_rows, .eps = c.norm_eps, .h_num = c.gdp_heads, .decay_lower_bound = c.gdp_decay_lower_bound };
 }
 
 pub fn runGdp(x: Ctx, e: mtl.ComputeEncoder, gdp_idx: u32, g: *const weights.Gdp) void {
@@ -183,13 +197,11 @@ pub fn runGdp(x: Ctx, e: mtl.ComputeEncoder, gdp_idx: u32, g: *const weights.Gdp
     encodeGdpProj(x, e, g);
     sync(e);
 
-    const use_dec8 = (!sc.is_tree and sc.gdp_commit_nokept and sc.nseg == 1 and sc.rows <= 16 and g.wo.lbf11 != null);
-    const wv_y = (!sc.is_tree and sc.gdp_commit_nokept and sc.rows >= 6 and sc.rows <= 16 and g.wo.lbf11 != null);
+    const path = selectGdpDecodePath(c, sc.is_tree, sc.gdp_commit_nokept, sc.nseg, sc.rows, g.wo.lbf11 != null);
+    const use_dec8 = path.use_dec8;
+    const wv_y = path.wv_y;
     if (use_dec8) {
-        k.gdpDec8Wv(e, sc.ref("qkvg"), sc.ref("gdp_u"), sc.ref("gdp_head_ss"), sc.ref("gseg"), x.st.gdpState(gdp_idx), gdpWeightsOf(g), .{
-            .log_rows = 0,
-            .eps = c.norm_eps,
-        });
+        k.gdpDec8Wv(e, sc.ref("qkvg"), sc.ref("gdp_u"), sc.ref("gdp_head_ss"), sc.ref("gseg"), x.st.gdpState(gdp_idx), gdpWeightsOf(g), gdpDecArgs(c, 0));
         sync(e);
         if (sc.rows <= 2) {
             k.gwoOnormWv(e, sc.ref("gdp_u"), sc.ref("gdp_head_ss"), g.o_norm, g.wo, sc.ref("m_out"), sc.rows, c.gdpOutDim(), H, c.norm_eps);
@@ -211,23 +223,15 @@ pub fn runGdp(x: Ctx, e: mtl.ComputeEncoder, gdp_idx: u32, g: *const weights.Gdp
     } else if (sc.gdp_chunk_ok and !sc.force_seq_gdp and k.gdp_chunk_recur_nax != null) {
         encodeGdpChunkSync(x, e, gdp_idx, g);
     } else if (sc.gdp_commit_nokept) {
-        k.gdpDecFast(e, sc.ref("qkvg"), sc.ref("gdp_y"), sc.ref("gseg"), sc.nseg, x.st.gdpState(gdp_idx), gdpWeightsOf(g), .{
-            .log_rows = x.st.limits.log_rows,
-            .eps = c.norm_eps,
-        }, wv_y);
+        k.gdpDecFast(e, sc.ref("qkvg"), sc.ref("gdp_y"), sc.ref("gseg"), sc.nseg, x.st.gdpState(gdp_idx), gdpWeightsOf(g), gdpDecArgs(c, x.st.limits.log_rows), false);
     } else if (sc.rows <= 16) {
-        k.gdpDec(e, sc.ref("qkvg"), sc.ref("gdp_y"), sc.ref("gseg"), sc.nseg, x.st.gdpState(gdp_idx), gdpWeightsOf(g), .{
-            .log_rows = x.st.limits.log_rows,
-            .eps = c.norm_eps,
-            .h_num = c.gdp_heads,
-            .decay_lower_bound = c.gdp_decay_lower_bound,
-        });
+        k.gdpDec(e, sc.ref("qkvg"), sc.ref("gdp_y"), sc.ref("gseg"), sc.nseg, x.st.gdpState(gdp_idx), gdpWeightsOf(g), gdpDecArgs(c, x.st.limits.log_rows));
     } else {
         encodeGdpRoundSync(x, e, gdp_idx, g);
     }
     sync(e);
 
-    k.denseEx(e, sc.ref("gdp_y"), sc.ref("gdp_y"), if (wv_y) .wv else .bf16, g.wo, sc.ref("m_out"), false, false, .{
+    k.denseEx(e, sc.ref("gdp_y"), sc.ref("gdp_y"), .bf16, g.wo, sc.ref("m_out"), false, false, .{
         .K = c.gdpOutDim(),
         .N = H,
         .rows = sc.rows,

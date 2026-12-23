@@ -70,6 +70,7 @@ const linux_compile = [_][]const u8{
     "compile-h3-library",
     "compile-modelopt-startup",
     "compile-moss-teacher-cuda",
+    "compile-muse-glimmer-q4k-metal",
     "compile-native-cuda-windows",
     "compile-omni-video-host",
     "compile-proposal-metal-host",
@@ -162,6 +163,7 @@ const linux_fast = [_][]const u8{
     "test-workspace-draft-host",
     "test-moe-expert-prefetch-host",
     "test-espa-expert-stream-host",
+    "test-dsv41-ssd-pack-host",
     "test-turn-branch-ledger-host",
 };
 
@@ -289,6 +291,7 @@ const linux_host = [_][]const u8{
     "test-merge",
     "test-metal-residency-host",
     "test-metal-residency-owners-host",
+    "test-muse-glimmer-q4k-host",
     "test-nemotron-copies-host",
     "test-omni-slide-host",
     "test-omni-video-host",
@@ -477,6 +480,7 @@ const macos_fast = [_][]const u8{
     "test-qwen4-metal-sf-plan-host",
     "test-metal-vm-host",
     "test-metal-fitq-host",
+    "test-muse-glimmer-q4k-host",
     "test-qwen4-metal-fitq-host",
     "test-tokenizer-host",
     "test-moe-expert-prefetch-host",

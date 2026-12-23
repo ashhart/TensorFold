@@ -70,3 +70,36 @@ test "field layer: a long source and key are cut at the Problem's end, never pas
     try t.expectEqual(p.bytes.len, p.len);
     try t.expectEqualStrings(long[0..256], p.text());
 }
+
+test "field layer: string, object, requiredFlag, and Family error mapping" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    var p: f.Problem = .{};
+    const raw =
+        \\{"flag":true,"name":"demo","nested":{"n":7},"none":null,"num":3}
+    ;
+    const obj = try doc(arena.allocator(), raw);
+    const r: f.Reader = .{ .object = obj, .source = "config.json", .problem = &p };
+    try t.expectEqual(true, try r.requiredFlag("flag"));
+    try t.expectEqualStrings("demo", try r.requiredString("name"));
+    try t.expectEqualStrings("demo", (try r.optionalString("name", .refused)).?);
+    try t.expectEqual(@as(?[]const u8, null), try r.optionalString("none", .absent));
+    const sub = try r.requiredObject("nested");
+    try t.expectEqual(@as(usize, 1), sub.count());
+    try t.expect((try r.optionalObject("none", .absent)) == null);
+    try refused("config.json: num is an integer, not a string", r.requiredString("num"), &p);
+    try refused("config.json: num is an integer, not an object", r.requiredObject("num"), &p);
+    try refused("config.json: num is an integer, not a bool", r.requiredFlag("num"), &p);
+
+    const Fam = f.Family(error.BadDemoConfig);
+    try t.expectEqual(@as(u32, 3), try Fam.int(u32, obj, "num", f.positive_u32));
+    try t.expectEqual(@as(i64, -1), try Fam.optInt(i64, obj, "absent", .refused, f.any_int, -1));
+    try t.expectEqual(@as(f64, 3.0), try Fam.floatField(obj, "num"));
+    try t.expectEqual(@as(f64, 1.5), try Fam.optFloat(obj, "none", .absent, 1.5));
+    try t.expectEqual(true, try Fam.flag(obj, "flag"));
+    try t.expectEqualStrings("demo", try Fam.string(obj, "name"));
+    try t.expectEqualStrings("demo", Fam.optString(obj, "name").?);
+    try t.expect(Fam.optString(obj, "none") == null);
+    try t.expectError(error.BadDemoConfig, Fam.int(u32, obj, "name", f.positive_u32));
+    try t.expectError(error.BadDemoConfig, Fam.object(.{ .integer = 1 }));
+}

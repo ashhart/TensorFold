@@ -1,8 +1,10 @@
 //! CUDA device resources adapt the one shared named checkpoint representation.
 const std = @import("std");
+const builtin = @import("builtin");
 const cuda = @import("cuda");
 const named = @import("named.zig");
 const stacks = @import("ex_stacks.zig");
+pub const Mapped = []align(std.heap.page_size_min) u8;
 pub const Tensor = struct {
     ptr: u64,
     len: usize,
@@ -17,9 +19,11 @@ pub const Tensor = struct {
 pub const Weights = struct {
     gpa: std.mem.Allocator,
     bufs: std.ArrayList(cuda.DeviceBuffer) = .empty,
+    mmaps: std.ArrayList(Mapped) = .empty,
     map: std.StringHashMapUnmanaged(Tensor) = .empty,
     bytes: usize = 0,
     digest: bool = true,
+    non_bos_guard: bool = false,
     pair_stacks: ?bool = null,
     driver: ?*const cuda.Driver = null,
     sources: [2]cuda.copy_source.Stage = .{ .{}, .{} },
@@ -42,10 +46,27 @@ pub const Weights = struct {
         try w.finish();
         for (w.bufs.items) |*buf| buf.free();
         w.bufs.deinit(w.gpa);
+        if (comptime builtin.os.tag != .windows) {
+            for (w.mmaps.items) |m| std.posix.munmap(m);
+        }
+        w.mmaps.deinit(w.gpa);
         var keys = w.map.keyIterator();
         while (keys.next()) |key| w.gpa.free(key.*);
         w.map.deinit(w.gpa);
         w.* = undefined;
+    }
+
+    /// Registers an ATS-accessible read-only file mapping (unmapped on close; does not add to device bytes).
+    pub fn addMapped(w: *Weights, name: []const u8, kind: named.Kind, shape: []const usize, ptr: u64, len: usize, mapped: Mapped) !void {
+        if (w.poisoned) return error.UploadPoisoned;
+        if (w.map.contains(name)) return error.DuplicateWeight;
+        try w.map.ensureUnusedCapacity(w.gpa, 1);
+        try w.mmaps.ensureUnusedCapacity(w.gpa, 1);
+        const key = try w.gpa.dupe(u8, name);
+        var dims: [4]usize = @splat(1);
+        @memcpy(dims[0..shape.len], shape);
+        w.mmaps.appendAssumeCapacity(mapped);
+        w.map.putAssumeCapacity(key, .{ .ptr = ptr, .len = len, .kind = kind, .sha256 = @splat(0), .shape = dims, .rank = @intCast(shape.len) });
     }
     /// A failure closes admission. Host copy sources and device buffers remain owned until a successful drain.
     pub fn upload(w: *Weights, d: *const cuda.Driver, b: *const named.Builder) !void {
@@ -79,6 +100,12 @@ pub const Weights = struct {
         }
         for (b.out.items, 0..) |n, i| if (!paired.contains(i)) {
             try w.transfer(d, &.{n});
+        };
+        if (w.non_bos_guard) for (b.out.items) |n| {
+            var image: [2 * @import("non_bos_guard.zig").experts]f32 align(16) = undefined;
+            var key: [96]u8 = undefined;
+            if (try @import("cuda_non_bos_guard.zig").bias(n, &image, &key)) |guarded|
+                try w.transfer(d, &.{guarded});
         };
         if (!w.pipeline) try w.finish();
     }

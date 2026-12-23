@@ -9,6 +9,10 @@ pub const backends: []const []const u8 = &.{"cpu"};
 pub const serves: []const []const u8 = &.{"--backend=cpu"};
 pub const families: []const api.Family = &.{
     .{ .model_type = "qwen3_5", .formats = &.{"mlx-q4g64"} },
+    .{ .model_type = "llama", .formats = &.{"gguf"} },
+    .{ .model_type = "mistral", .formats = &.{"gguf"} },
+    .{ .model_type = "qwen2", .formats = &.{"gguf"} },
+    .{ .model_type = "qwen3", .formats = &.{"gguf"} },
 };
 
 /// The host's processor, for `capabilities --json`.
@@ -67,8 +71,11 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
         problem.* = why;
         return null;
     }
+    if (@import("core").gguf.admit.isGgufPath(o.dir)) {
+        return @import("gguf_cpu.zig").open(a, gpa, io, o, problem);
+    }
     if (!std.mem.eql(u8, o.model_type, "qwen3_5")) {
-        problem.* = try std.fmt.allocPrint(a, "the CPU engine serves qwen3_5 (Qwen3.5-2B, MLX 4-bit) checkpoints; {s} checkpoints need the Metal or CUDA build", .{o.model_type});
+        problem.* = try std.fmt.allocPrint(a, "the CPU engine serves GGUF dense models (llama, mistral, qwen2, qwen3) and qwen3_5 (Qwen3.5-2B, MLX 4-bit) checkpoints; {s} checkpoints need the Metal or CUDA build", .{o.model_type});
         return null;
     }
     if (@import("save_admission.zig").refused(io, o.dir, problem)) return null;
@@ -78,6 +85,7 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
 test {
     _ = @import("cpu_admit.zig");
     _ = @import("qwen35_cpu.zig");
+    _ = @import("gguf_cpu_test.zig");
 }
 
 test "the CPU engine refuses device-only flags before reading a checkpoint" {

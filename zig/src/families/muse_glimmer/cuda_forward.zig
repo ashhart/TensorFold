@@ -321,17 +321,13 @@ pub const Engine = struct {
                 }
                 return;
             }
-            if (e.sc.part_o != 0) {
-                const splits: u32 = if (rows <= 16)
-                    (if (is_full) splitkv_global_splits else splitkv_sliding_splits)
-                else if (rows <= 32)
-                    8
-                else
-                    4;
+            if (e.sc.part_o != 0 and e.max_batch_rows > 0) {
+                const chunk_cap: u32 = @intCast(@min(splitkv_chunk_rows, e.max_batch_rows));
+                const splits: u32 = if (is_full) splitkv_global_splits else splitkv_sliding_splits;
                 const q_row_bytes: u64 = @as(u64, cfg.heads * cfg.head_dim) * dt.byteSize();
                 var off: u32 = 0;
                 while (off < rows) {
-                    const take: u32 = @min(@as(u32, splitkv_chunk_rows), rows - off);
+                    const take: u32 = @min(chunk_cap, rows - off);
                     if (dt == .bf16) {
                         const tm = if (e.active_tree) e.sc.tree_masks else 0;
                         const tb = if (e.active_tree) e.sc.tree_base_dev else 0;

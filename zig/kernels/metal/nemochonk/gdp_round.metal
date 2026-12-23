@@ -94,7 +94,8 @@
   }
 }
 
-[[kernel, max_total_threads_per_threadgroup(128)]] void nc_gdp_state(
+// One threadgroup per (head, segment): four V-tile quads, barrier-ordered replay reads and log writes.
+[[kernel, max_total_threads_per_threadgroup(512)]] void nc_gdp_state(
     device const bfloat* qkvg [[buffer(0)]],
     device const float* gdp_gb [[buffer(1)]],
     device float* gdp_u [[buffer(2)]],
@@ -105,8 +106,9 @@
     uint t [[thread_index_in_threadgroup]],
     uint sg [[simdgroup_index_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]]) {
-  const uint h = tg.x >> 2;
-  const uint tile = tg.x & 3u;
+  const uint h = tg.x;
+  const uint tile = sg >> 2;
+  const uint quad = sg & 3u;
   const uint v_base = tile * 16u;
   const GdpSeg seg = segs[tg.y];
   const ulong slot = ulong(seg.slot);
@@ -121,7 +123,7 @@
   float4 st[4];
   #pragma clang loop unroll(full)
   for (uint j = 0; j < 4; ++j) {
-    st[j] = *reinterpret_cast<device const float4*>(S_head + (v_base + sg * 4u + j) * DK + 4u * lane);
+    st[j] = *reinterpret_cast<device const float4*>(S_head + (v_base + quad * 4u + j) * DK + 4u * lane);
   }
 
   for (uint r = 0; r < seg.kept; ++r) {
@@ -131,15 +133,18 @@
     #pragma clang loop unroll(full)
     for (uint m = 0; m < NH; ++m) {
       const float4 km = *reinterpret_cast<device const float4*>(lk_slot + ((r * H_NUM + h) * NH + m) * DK + 4u * lane);
-      device const float* up = lu_slot + ((r * H_NUM + h) * NH + m) * DV + v_base + sg * 4u;
+      device const float* up = lu_slot + ((r * H_NUM + h) * NH + m) * DV + v_base + quad * 4u;
       #pragma clang loop unroll(full)
       for (uint j = 0; j < 4; ++j) st[j] = fma(float4(up[j]), km, st[j]);
     }
   }
+  // Every tile's replay read of lg/lk/lu row r must finish before tile 0 writes that row below.
+  threadgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup);
+
   if (seg.kept > 0 && !commit) {
     #pragma clang loop unroll(full)
     for (uint j = 0; j < 4; ++j) {
-      *reinterpret_cast<device float4*>(S_head + (v_base + sg * 4u + j) * DK + 4u * lane) = st[j];
+      *reinterpret_cast<device float4*>(S_head + (v_base + quad * 4u + j) * DK + 4u * lane) = st[j];
     }
   }
 
@@ -148,7 +153,7 @@
     device const bfloat* qkvg_row = qkvg + ulong(row) * QKVG_STRIDE;
     device const float* gbr = gdp_gb + (ulong(row) * H_NUM + h) * 4u;
     const float ge = gbr[0];
-    if (!commit && tile == 0u && t == 0u) lg_slot[r * H_NUM + h] = ge;
+    if (!commit && t == 0u) lg_slot[r * H_NUM + h] = ge;
 
     #pragma clang loop unroll(full)
     for (uint j = 0; j < 4; ++j) st[j] *= ge;
@@ -159,13 +164,13 @@
       device const bfloat* k_ptr = qkvg_row + K_OFF + h * (NH * DK) + m * DK + 4u * lane;
       float4 km = nc_bf16x4(*reinterpret_cast<device const uint2*>(k_ptr));
       km *= rsqrt(simd_sum(dot(km, km)) + 1e-6f);
-      if (!commit && tile == 0u && sg == 0u) {
+      if (!commit && tile == 0u && quad == 0u) {
         *reinterpret_cast<device float4*>(lk_slot + ((r * H_NUM + h) * NH + m) * DK + 4u * lane) = km;
       }
-      device const bfloat* v_ptr = qkvg_row + V_OFF + h * (NH * DV) + m * DV + v_base + sg * 4u;
+      device const bfloat* v_ptr = qkvg_row + V_OFF + h * (NH * DV) + m * DV + v_base + quad * 4u;
       const float4 vv = nc_bf16x4(*reinterpret_cast<device const uint2*>(v_ptr));
       const float v_arr[4] = {vv.x, vv.y, vv.z, vv.w};
-      device float* up = lu_slot + ((r * H_NUM + h) * NH + m) * DV + v_base + sg * 4u;
+      device float* up = lu_slot + ((r * H_NUM + h) * NH + m) * DV + v_base + quad * 4u;
       #pragma clang loop unroll(full)
       for (uint j = 0; j < 4; ++j) {
         const float kv_mem = simd_sum(dot(st[j], km));
@@ -179,8 +184,8 @@
     float4 qn = nc_bf16x4(*reinterpret_cast<device const uint2*>(q_ptr));
     qn *= rsqrt(simd_sum(dot(qn, qn)) + 1e-6f) * Q_SCALE;
 
-    device const bfloat* g_ptr = qkvg_row + G_OFF + h * DV + v_base + sg * 4u;
-    device float* u_dst = gdp_u + ulong(row) * (H_NUM * DV) + h * DV + v_base + sg * 4u;
+    device const bfloat* g_ptr = qkvg_row + G_OFF + h * DV + v_base + quad * 4u;
+    device float* u_dst = gdp_u + ulong(row) * (H_NUM * DV) + h * DV + v_base + quad * 4u;
     #pragma clang loop unroll(full)
     for (uint j = 0; j < 4; ++j) {
       const float oj = float(bfloat(simd_sum(dot(st[j], qn))));
@@ -191,7 +196,7 @@
   if (commit) {
     #pragma clang loop unroll(full)
     for (uint j = 0; j < 4; ++j) {
-      *reinterpret_cast<device float4*>(S_head + (v_base + sg * 4u + j) * DK + 4u * lane) = st[j];
+      *reinterpret_cast<device float4*>(S_head + (v_base + quad * 4u + j) * DK + 4u * lane) = st[j];
     }
   }
 }

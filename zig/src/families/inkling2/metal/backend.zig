@@ -213,7 +213,7 @@ pub const Metal = struct {
         warm_draws[1] = .{ .how = .{ .sampled = .{ .sampling = .{ .seed = 1, .temperature = 1.0, .top_k = 0, .top_p = 0.9 }, .position = 1 } }, .out = .{ .buf = self.scratch.picks, .off = 4 } };
         warm_draws[2] = .{ .how = .{ .sampled = .{ .sampling = .{ .seed = 2, .temperature = 1.0, .top_k = 20, .top_p = 0.95 }, .position = 2 } }, .out = .{ .buf = self.scratch.picks, .off = 8 } };
         warm_draws[3] = .{ .how = .{ .sampled = .{ .sampling = .{ .seed = 3, .temperature = 1.0, .top_k = 100, .top_p = 0.95 }, .position = 3 } }, .out = .{ .buf = self.scratch.picks, .off = 12 } };
-        try fwd.run(self.model, &self.scratch, &cache, ids[0..st.window_rows], .{ .all = true, .draws = if (self.options.gpu_tokens) &warm_draws else &.{} });
+        try fwd.run(self.model, &self.scratch, &cache, ids[0..st.window_rows], .{ .all = true, .draws = &warm_draws });
         // A window of each width after that prompt, the second of two runs timed.
         for (1..st.window_rows + 1) |rows| {
             var ms: f64 = 0;
@@ -466,6 +466,36 @@ pub const Metal = struct {
         const snap: *SavedSnap = @ptrCast(@alignCast(saved));
         snap.free();
         cast(ptr).gpa.destroy(snap);
+    }
+
+    pub fn snapSplice(ptr: *anyopaque, saved: *anyopaque, holes: []const [2]u32) anyerror!*anyopaque {
+        const self = cast(ptr);
+        try self.ring.drain();
+        const src: *const SavedSnap = @ptrCast(@alignCast(saved));
+        const df2_splice = @import("dflash2_state_splice.zig");
+        if (self.drafter) |d| switch (d) {
+            .dspark => return error.SpliceUnsupportedDrafter,
+            .dflash2 => {},
+        };
+        const dst = try self.gpa.create(SavedSnap);
+        errdefer self.gpa.destroy(dst);
+        dst.* = .{ .target = try snapshot.splice(self.model.device, self.model.queue, &self.model.weight_plan, &src.target, holes) };
+        errdefer dst.target.free();
+        const total_del = src.target.at - dst.target.at;
+        if (self.drafter) |d| switch (d) {
+            .dflash2 => {
+                if (total_del == 0) {
+                    if (src.drafter) |*dr| switch (dr.*) {
+                        .dflash2 => |*df| dst.drafter = .{ .dflash2 = try df2_splice.clone(self.model.device, self.model.queue, df) },
+                        .dspark => return error.SpliceUnsupportedDrafter,
+                    };
+                } else {
+                    dst.drafter = .{ .dflash2 = df2_splice.emptyAt(dst.target.at) };
+                }
+            },
+            .dspark => return error.SpliceUnsupportedDrafter,
+        };
+        return dst;
     }
 };
 

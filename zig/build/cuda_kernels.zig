@@ -149,7 +149,7 @@ pub const kernels = [_]Kernel{
     .{ .name = "qwen35", .flags = &.{"-O3"} }, // ours: the Qwen3.5 hybrids' glue, the Metal kernels' rounding points
     .{ .name = "qwen35_draft", .flags = &.{"-O3"} }, // ours: the DFlash2 drafter's glue (draft_ops.metal's rounding)
     .{ .name = "qwen35_keep", .flags = &.{"-O3"} }, // ours: a verified window's kept path applied to its stream's state
-    .{ .name = "qwen_vision", .flags = &.{ "-O3", "--fmad=false" } }, // ours: the Qwen3.5 vision tower's glue and attention
+    .{ .name = "qwen_vision", .src = "qwen_vision_tc", .flags = &.{ "-O3", "--fmad=false" } }, // ours: the Qwen3.5 vision tower's glue and attention
     .{ .name = "gdn_prefill", .flags = &.{ "-O3", "--fmad=false" } }, // ours: a prompt chunk's gated delta rule (v0.6.6's chain)
     .{ .name = "qwen35_kv8", .flags = &.{"-O3"}, .min_sm = 80 }, // ours: --kv-cache fp8's e4m3 attention rows for the Qwen3.5 hybrids
     .{ .name = "qwen35_bf16_rows", .flags = &.{"-O3"} }, // ours: bf16 token rows and small bf16 dense projections (qwen3_5/cuda_bf16_rows.zig)
@@ -205,6 +205,7 @@ pub const kernels = [_]Kernel{
     .{ .name = "window_attention", .flags = &.{"-O3"}, .min_sm = 80 }, // ours: sliding-window attention (cuda/window_attention.zig)
     .{ .name = "window_rows", .flags = &.{"-O3"}, .min_sm = 80 }, // ours: window attention at head dims 256 and 512 (cuda/window_attention.zig)
     .{ .name = "window_pages", .flags = &.{"-O3"}, .min_sm = 80 }, // ours: window_rows.cuh over paged caches (Dory, Gemma 4, Spark)
+    .{ .name = "window_vonly", .flags = &.{"-O3"}, .min_sm = 80 }, // ours: Gemma 4 31B V-only global pages
     .{ .name = "moe_glue", .flags = &.{"-O3"}, .min_sm = 80 }, // ours: sigmoid top-k and the weighted combine (cuda/moe_glue.zig)
     .{ .name = "mla", .flags = &.{"-O3"}, .min_sm = 80 }, // ours: MLA, 64 roped columns and 128-wide heads, on GLM's chunk bodies
     .{ .name = "dense_rows", .flags = &.{"-O3"} }, // ours: bf16 rows times weight rows into fp32 (cuda/dense_rows.zig)
@@ -317,6 +318,9 @@ pub const kernels = [_]Kernel{
     .{ .name = "fitq_fuse", .flags = &.{"-O3"}, .min_sm = 80 }, // FITQ fused norm/SiLU activation producers
     .{ .name = "fitq_moe", .flags = &.{"-O3"}, .min_sm = 80 }, // FITQ uniform routed-expert kernels and plan split
     .{ .name = "fitq_mix", .flags = &.{"-O3"}, .min_sm = 80 }, // FITQ compact 1D mixed-code routed-expert kernels
+    .{ .name = "nc_exl3_dense", .src = "nemochonk/nc_exl3_dense", .flags = &.{"-O3"}, .min_sm = 80 }, // NemoChonk EXL3 4/3 bpw dense rotations, MMA, dequant
+    .{ .name = "nc_exl3_moe_dec", .src = "nemochonk/nc_exl3_moe_dec", .flags = &.{"-O3"}, .min_sm = 80 }, // NemoChonk EXL3 pruned MoE bucketing, decode MMA, combine
+    .{ .name = "nc_exl3_moe_prefill", .src = "nemochonk/nc_exl3_moe_prefill", .flags = &.{"-O3"}, .min_sm = 80 }, // NemoChonk EXL3 pruned MoE grouped prefill MMA
 };
 
 /// Production CUDA images constructed beside the main catalog by cuda.zig.

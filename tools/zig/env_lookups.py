@@ -30,7 +30,6 @@ WRAPPERS = (
     ("zig/src/families/deepseek_v41/draft/lanes.zig", "envOn", 0, "file"),
     ("zig/src/families/deepseek_v41/draft/spec.zig", "env", 0, "file"),
     ("zig/src/families/deepseek_v41/draft/tree.zig", "env", 0, "file"),
-    ("zig/src/families/deepseek_v41/engram_gate.zig", "get", 0, "file"),
     ("zig/src/families/deepseek_v41/env_validate.zig", "get", 1, ()),
     ("zig/src/families/deepseek_v41/forward_prefill.zig", "envOn", 0, "file"),
     ("zig/src/families/deepseek_v41/gate_kv.zig", "envOr", 0, "file"),
@@ -39,8 +38,6 @@ WRAPPERS = (
     ("zig/src/families/deepseek_v41/kv/sched.zig", "envInt", 0, "file"),
     ("zig/src/families/deepseek_v41/kv/sched.zig", "envFloat", 0, "file"),
     ("zig/src/families/deepseek_v41/l2pf.zig", "get", 0, "file"),
-    ("zig/src/families/deepseek_v41/prepared.zig", "on", 0, (("zig/src/families/deepseek_v41/prepared.zig",
-                                                              r"(?<![\w.])flag\(", 0),)),
     ("zig/src/families/deepseek_v41/round_graph.zig", "env", 0, "public"),
     ("zig/src/families/deepseek_v41/sched_host.zig", "flag", 0, "file"),
     ("zig/src/families/deepseek_v41/serve_knobs.zig", "env", 0, "public"),
@@ -50,12 +47,10 @@ WRAPPERS = (
     ("zig/src/families/deepseek_v41/sessions_gpu.zig", "flag", 0, "file"),
     ("zig/src/families/dory/cuda_native.zig", "envOff", 0, "file"),
     ("zig/src/families/dory/names.zig", "pinnedMaps", 0, "file"),
-    ("zig/src/families/flashnext/backend.zig", "on", 0, "file"),
     ("zig/src/families/flashnext/cuda_compare_main.zig", "envCount", 0, "file"),
     ("zig/src/families/flashnext/cuda_learn_main.zig", "envList", 1, "file"),
     ("zig/src/families/flashnext/cuda_mtp_check.zig", "envUsize", 0, "file"),
     ("zig/src/families/flashnext/cuda_mtp_check.zig", "envF64", 0, "file"),
-    ("zig/src/families/gemma4/cuda_native.zig", "envOff", 0, "file"),
     ("zig/src/families/spark25/native.zig", "envOff", 0, "file"),
     ("zig/src/families/glm/cuda_ranks.zig", "environment", 0, "public"),
     ("zig/src/families/glm/cuda_ranks.zig", "set", 0, ()),
@@ -128,9 +123,6 @@ NAMED: dict[tuple[str, str], tuple[str, ...] | str] = {
     ("zig/src/families/deepseek_v41/session_slots_cli.zig", ".environment.Process.get(.{},std.mem.span(name))"): (),
     ("zig/src/families/glm/cuda_l2pf.zig", "get(k[0])"): ("TF_GLM_L2PF_MB", "TF_GLM_L2PF_CTAS", "TF_GLM_L2PF_PACE_GBPS"),
     ("zig/src/families/glm/cuda_ranks.zig", "get(e[0])"): ("TF_GLM_DENSE_BITS", "TF_GLM_HEAD_BITS"),
-    ("zig/src/families/qwen3_5/cuda_draft_trace.zig", "platform.environment.path(name,platform.environment.rawText(name))"):
-        ("TF_Q35_DFLASH_TRACE",),
-    ("zig/src/families/qwen3_5/cuda_draft_trace.zig", "platform.environment.rawText(name)"): ("TF_Q35_DFLASH_TRACE",),
     ("zig/src/families/liquid/cuda_native.zig", "@import(\"profile\").lookup(F.pages_env)"):
         ("TENSORFOLD_LFM2_KV_PAGES", "TENSORFOLD_LFM3_KV_PAGES"),
     ("zig/src/native/cuda_host_store.zig", ".environment.read(bool,F.raw_tail_switch,false)"): ("TF_QWEN35_CUDA_TAIL",),
@@ -188,6 +180,7 @@ NOT_READ: dict[str, str] = {
         "FSR_MAP", "Q27_SPECIALIZE", "TF_ATTN_PV_FP32", "TF_REPEAT", "TF_TOPK_LANES", "TF_TOPK_MAX_K", "TF_TOPK_SPANS")},
     **{n: "a checkpoint dtype or quantization name" for n in (
         "F8_E4M3", "F8_E5M2", "F8_E8M0", "FP8_PB_WO", "MIXED_PRECISION", "NVFP4_NZ5", "W4A16_NVFP4")},
+    "MODEL_LICENSE": "a license filename in complete UTQ checkpoints",
     "ATOMIC_NONE": "an RDMA device attribute value", "PORT_ACTIVE": "an RDMA port state",
     "PRETTY_NAME": "an /etc/os-release key", "O_DIRECT": "an open flag named in a message", "RESOLVE_BENEATH": "an open flag checked on std.posix.O",
     **{n: "a name --confidential refuses by presence; its value is never read" for n in (
@@ -212,7 +205,4 @@ NOT_READ: dict[str, str] = {
         "OECP_ERR_UNKNOWN_DTYPE", "OECP_ERR_UNKNOWN_HEAD_ORDER", "OECP_ERR_UNKNOWN_PART_KIND",
         "OECP_ERR_UNKNOWN_ROPE_STYLE", "OECP_ERR_UNKNOWN_STATE_KIND", "OECP_ERR_UNSUPPORTED_VERSION",
         "OECP_ERR_VOCAB_MISMATCH")},
-    **{n: "a prefix --confidential refuses in the environment, not read" for n in (
-        "CUDA_INJECTION", "METAL_CAPTURE", "METAL_DEVICE_WRAPPER_TYPE", "MTL_CAPTURE", "MTL_DEBUG_LAYER",
-        "MTL_SHADER_VALIDATION", "NVTX_INJECTION")},
 }

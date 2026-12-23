@@ -292,6 +292,9 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
                 };
                 configureMtp(h.mtp.?, facts, o.mtp_drafts, E.Gpu.kind);
                 h.wrap = try L.drafted.Drafted.init(a, backend, h.mtp.?.drafter());
+                // ringRows retains a prefill window plus any rows already pending in the head.
+                if (E.Gpu.kind == .cuda and h.mtp.?.fp8 != null)
+                    h.wrap.defer_prompt_rows = @import("native_admission.zig").prefillWindow(e.o);
                 h.wrap_ready = true;
                 facts = h.wrap.facts(facts);
                 backend = h.wrap.backend();

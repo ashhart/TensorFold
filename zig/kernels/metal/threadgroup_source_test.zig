@@ -279,8 +279,8 @@ test "Kimi and DeepSeek-V4.1 MXFP4 experts share core/fp4_e8m0.h and core/mxfp4_
 test "Idol VAE encoder and MOSS-Image decoder share core/flux2_vae.metal kernels" {
     const sources = @import("sources.zig");
     const core = @embedFile("core/flux2_vae.metal");
-    const iv_raw = @embedFile("idol_vae.metal");
-    const md_raw = @embedFile("moss_image_decoder.metal");
+    const iv_raw = @embedFile("idol/vae.metal");
+    const md_raw = @embedFile("moss_image/decoder.metal");
 
     for ([_][]const u8{
         "[[kernel]] void TF_VAE_CONV(",
@@ -371,9 +371,9 @@ test "MiniMax-M3 and Ricursive DFlash2 drafters share core/dflash2.metal kernels
 
 test "GLM KDA window and parts share glm_kda_common.metal helpers" {
     const sources = @import("sources.zig");
-    const common = @embedFile("glm_kda_common.metal");
-    const win_raw = @embedFile("glm_kda_window.metal");
-    const parts_raw = @embedFile("glm_kda_parts.metal");
+    const common = @embedFile("glm/kda_common.metal");
+    const win_raw = @embedFile("glm/kda_window.metal");
+    const parts_raw = @embedFile("glm/kda_parts.metal");
 
     for ([_][]const u8{
         "#define GLM_KDA_LOAD_STATE(",

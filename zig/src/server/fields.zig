@@ -136,6 +136,9 @@ fn pyStrip(s: []const u8) []const u8 {
     return std.mem.trim(u8, s, " \t\n\r\x0b\x0c\x1c\x1d\x1e\x1f");
 }
 
+/// Python's sys.int_max_str_digits default limit for decimal integer strings.
+const max_int_digits: usize = 4300;
+
 /// Digits with single underscores between them, as Python's int() and float() accept.
 fn digitRun(s: []const u8, out: *std.ArrayList(u8), a: Allocator) Allocator.Error!bool {
     if (s.len == 0 or !std.ascii.isDigit(s[0]) or !std.ascii.isDigit(s[s.len - 1])) return false;
@@ -145,6 +148,7 @@ fn digitRun(s: []const u8, out: *std.ArrayList(u8), a: Allocator) Allocator.Erro
             continue;
         }
         if (!std.ascii.isDigit(ch)) return false;
+        if (out.items.len >= max_int_digits) return false;
         try out.append(a, ch);
     }
     return true;
@@ -159,10 +163,21 @@ pub fn pyIntText(a: Allocator, text: []const u8) Allocator.Error!?[]const u8 {
         s = s[1..];
     }
     var digits: std.ArrayList(u8) = .empty;
-    if (!try digitRun(s, &digits, a)) return null;
+    errdefer digits.deinit(a);
+    if (!try digitRun(s, &digits, a)) {
+        digits.deinit(a);
+        return null;
+    }
     const trimmed = std.mem.trimStart(u8, digits.items, "0");
-    if (trimmed.len == 0) return "0";
-    return if (negative) try std.mem.concat(a, u8, &.{ "-", trimmed }) else trimmed;
+    if (trimmed.len == 0) {
+        digits.deinit(a);
+        return "0";
+    }
+    if (negative) {
+        defer digits.deinit(a);
+        return try std.mem.concat(a, u8, &.{ "-", trimmed });
+    }
+    return trimmed;
 }
 
 /// ``float(text)``, or null.
@@ -435,4 +450,24 @@ test "repetition capability checks the effective float32 factor" {
     try std.testing.expectEqual(@as(f32, 1), try repetitionFactor(&cx, 1.00000001, false, "test"));
     try std.testing.expectEqual(@as(f32, 1), try repetitionFactor(&cx, 0.99999999, false, "test"));
     try std.testing.expectError(error.Refused, repetitionFactor(&cx, 1.0000002, false, "test"));
+}
+
+test "security: digitRun enforces the 4300-digit cap before allocating for huge numeric strings" {
+    var exact: [4300]u8 = @splat('0');
+    exact[0] = '1';
+    var over: [4301]u8 = @splat('0');
+    over[0] = '1';
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const huge = try arena.allocator().alloc(u8, 100_000);
+    @memset(huge, '9');
+    try std.testing.expectEqualStrings(&exact, (try pyIntText(arena.allocator(), &exact)).?);
+    try std.testing.expect((try pyIntText(std.testing.allocator, &over)) == null);
+    // 32 KiB fixed buffer fails OOM if digitRun buffers 100,000 digits, but returns null under the 4300 cap.
+    var small_buf: [32 << 10]u8 = undefined;
+    var fba: std.heap.FixedBufferAllocator = .init(&small_buf);
+    try std.testing.expect((try pyIntText(fba.allocator(), huge)) == null);
+    var cx: Cx = .{ .a = arena.allocator() };
+    const body = try std.fmt.allocPrint(arena.allocator(), "{{\"seed\":\"{s}\"}}", .{&over});
+    try std.testing.expectError(error.Refused, parseNumbers(&cx, (try json.parse(arena.allocator(), body)).ok));
 }

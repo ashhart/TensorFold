@@ -28,8 +28,8 @@ pub const Mamba = struct { in_proj: QLinear, out_proj: QLinear, conv_w: u64, con
 pub const Attention = struct { qkv: QLinear, o: QLinear, o_rest: u64 = 0, adapter: ?Adapter = null };
 /// The pocket kernels' neurons (config's pocket): input weights and outputs, [n, D] fp32 each, from the 4-bit codes.
 pub const Pocket = kern.Pocket;
-/// The shared expert's down projection rest in two halves (experts E and E + 1); its learned change reads both.
-pub const MoE = struct { router: u64, bias: u64, experts: Experts, rest: [2]u64 = .{ 0, 0 }, adapter: ?Adapter = null, pocket: ?Pocket = null, latent: ?latent.Latent = null, bolt: ?BoltLatent = null };
+/// rest: the shared expert's down rest in halves (experts E, E + 1). shared: those two where the file has them bf16.
+pub const MoE = struct { router: u64, bias: u64, experts: Experts, shared: ?Experts = null, rest: [2]u64 = .{ 0, 0 }, adapter: ?Adapter = null, pocket: ?Pocket = null, latent: ?latent.Latent = null, bolt: ?BoltLatent = null };
 
 /// LatentMoE's parts (Bolt): latent-width projections around the routed `experts`; `shared` reads full-width rows.
 pub const BoltLatent = struct { fc1: QLinear, fc2: QLinear, shared: Experts };

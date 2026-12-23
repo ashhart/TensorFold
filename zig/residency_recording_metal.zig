@@ -17,6 +17,28 @@ pub const Pipeline = struct {
     pub fn initOptional(_: Device, _: Library, _: []const u8, _: bool) !@This() {
         return .{ .id = @ptrFromInt(1) };
     }
+    pub fn fromSource(device: Device, source: []const u8, options: CompileOptions, name: []const u8) !@This() {
+        const lib = try Library.fromSource(device, source, options);
+        defer lib.deinit();
+        return init(device, lib, name, false);
+    }
+    pub fn loadAll(device: Device, library: Library, names: anytype, out: []@This(), indirect: bool) !void {
+        std.debug.assert(out.len == names.len);
+        var built_count: usize = 0;
+        errdefer deinitAll(out[0..built_count]);
+        for (names, 0..) |name, i| {
+            out[i] = try init(device, library, name, indirect);
+            built_count += 1;
+        }
+    }
+    pub fn fromSourceAll(device: Device, source: []const u8, options: CompileOptions, names: anytype, out: []@This()) !void {
+        const lib = try Library.fromSource(device, source, options);
+        defer lib.deinit();
+        try loadAll(device, lib, names, out, false);
+    }
+    pub fn deinitAll(pipes: []const @This()) void {
+        for (pipes) |item| item.deinit();
+    }
     pub fn deinit(_: @This()) void {}
     pub fn simdWidth(_: @This()) usize {
         return 32;
@@ -42,7 +64,37 @@ pub const CompileOptions = struct {
     pub fn mlx() @This() {
         return .{};
     }
+    pub fn mlxPrecise() @This() {
+        return .{};
+    }
 };
+pub fn PipelineTable(comptime names: anytype) type {
+    return struct {
+        const Table = @This();
+        items: [names.len]Pipeline,
+
+        pub fn init(device: Device, library: Library) !Table {
+            return initIndirect(device, library, false);
+        }
+        pub fn initIndirect(device: Device, library: Library, indirect: bool) !Table {
+            var out: Table = undefined;
+            try Pipeline.loadAll(device, library, names, &out.items, indirect);
+            return out;
+        }
+        pub fn fromSource(device: Device, source: []const u8, options: CompileOptions) !Table {
+            var out: Table = undefined;
+            try Pipeline.fromSourceAll(device, source, options, names, &out.items);
+            return out;
+        }
+        pub fn get(self: *const Table, comptime key: []const u8) Pipeline {
+            inline for (names, 0..) |name, i| if (comptime std.mem.eql(u8, name, key)) return self.items[i];
+            @compileError("unknown Metal pipeline " ++ key);
+        }
+        pub fn deinit(self: *Table) void {
+            Pipeline.deinitAll(&self.items);
+        }
+    };
+}
 pub const Event = real.Event;
 pub const SharedEvent = struct {
     pub fn value(_: @This()) u64 {
@@ -469,3 +521,41 @@ pub const ComputeEncoder = struct {
     }
     pub fn end(_: @This()) void {}
 };
+
+fn exercisePipelineHelpers(comptime M: type, device: M.Device, library: M.Library) !void {
+    const names = [_][:0]const u8{ "alpha", "beta" };
+    const opts = M.CompileOptions.mlxPrecise();
+    const single = try M.Pipeline.fromSource(device, "kernel void alpha() {}", opts, "alpha");
+    single.deinit();
+    var pipes: [names.len]M.Pipeline = undefined;
+    try M.Pipeline.fromSourceAll(device, "kernel void alpha() {}", opts, names, &pipes);
+    M.Pipeline.deinitAll(&pipes);
+    try M.Pipeline.loadAll(device, library, names, &pipes, false);
+    M.Pipeline.deinitAll(&pipes);
+    const Table = M.PipelineTable(names);
+    var t0 = try Table.fromSource(device, "kernel void alpha() {}", opts);
+    defer t0.deinit();
+    _ = t0.get("alpha");
+    _ = t0.get("beta");
+    var t1 = try Table.init(device, library);
+    defer t1.deinit();
+    var t2 = try Table.initIndirect(device, library, true);
+    defer t2.deinit();
+}
+
+test "residency recording metal: Pipeline and PipelineTable match production signatures" {
+    var rec: Record = .{ .gpa = std.testing.allocator };
+    defer rec.deinit();
+    const device: Device = .{ .record = &rec };
+    const library = try Library.fromSource(device, "kernel void alpha() {}", CompileOptions.mlx());
+    defer library.deinit();
+    try exercisePipelineHelpers(Self, device, library);
+    if (comptime @import("builtin").target.os.tag == .macos) {
+        const prod_check = struct {
+            fn run(d: real.Device, l: real.Library) !void {
+                try exercisePipelineHelpers(real, d, l);
+            }
+        }.run;
+        _ = &prod_check;
+    }
+}

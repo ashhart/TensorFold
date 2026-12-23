@@ -142,7 +142,14 @@ pub const Seen = struct {
     tool_grammars: usize = 0, // grammars the required-call compiler compiled (ends: eos and the end of message)
     token_ids: []const u8 = "", // the tensorfold block's token_ids, as JSON, when the request asked for them
     grammar: []const u8 = "", // the shared compiler's last grammar text
+    calls: Calls = .{},
+    withheld: Withheld = .{}, // probeIds: what the streams sent of the cut call the whole reply withholds
 };
+
+/// How many calls opened, and where the last one starts in the joined ids, names and arguments.
+const Calls = struct { n: usize = 0, id: usize = 0, name: usize = 0, args: usize = 0 };
+/// A call max_tokens cut whose arguments do not parse: the stream sent it, the whole chat reply withholds it.
+pub const Withheld = struct { name: []const u8 = "", arguments: []const u8 = "" };
 
 /// Grammars accepted as compiled, with no grammar library: the route attaches them, the script ignores them.
 const Grammars = struct {
@@ -203,7 +210,8 @@ fn rejectedOf(v: json.Value) i64 {
     return if (n == .int) std.fmt.parseInt(i64, n.int, 10) catch 0 else 0;
 }
 
-fn appendCall(a: std.mem.Allocator, call: json.Value, ids: *std.ArrayList(u8), names: *std.ArrayList(u8), arguments: *std.ArrayList(u8)) !void {
+fn appendCall(a: std.mem.Allocator, call: json.Value, ids: *std.ArrayList(u8), names: *std.ArrayList(u8), arguments: *std.ArrayList(u8), calls: *Calls) !void {
+    if (call.strField("id") != null) calls.* = .{ .n = calls.n + 1, .id = ids.items.len, .name = names.items.len, .args = arguments.items.len };
     if (call.get("id")) |v| if (v == .string) try ids.appendSlice(a, v.string);
     const f = call.get("function") orelse return;
     if (f.get("name")) |v| if (v == .string) try names.appendSlice(a, v.string);
@@ -252,6 +260,7 @@ fn runModeBudget(a: std.mem.Allocator, kind: []const u8, reply: []const u32, ext
     var ids: std.ArrayList(u8) = .empty;
     var names: std.ArrayList(u8) = .empty;
     var arguments: std.ArrayList(u8) = .empty;
+    var calls_seen: Calls = .{};
     var rejected: i64 = 0;
     var usage: Usage = .{};
     var kept: []const u8 = "";
@@ -272,7 +281,7 @@ fn runModeBudget(a: std.mem.Allocator, kind: []const u8, reply: []const u32, ext
         if (m.get("reasoning_content")) |r| if (r == .string) try reasoning.appendSlice(a, r.string);
         if (m.get("content")) |c| if (c == .string) try content.appendSlice(a, c.string);
         if (m.get("text")) |c| if (c == .string) try content.appendSlice(a, c.string);
-        if (m.get("tool_calls")) |calls| if (calls == .array) for (calls.array) |call| try appendCall(a, call, &ids, &names, &arguments);
+        if (m.get("tool_calls")) |calls| if (calls == .array) for (calls.array) |call| try appendCall(a, call, &ids, &names, &arguments, &calls_seen);
     } else for (got.events.items) |e| {
         const v = (try json.parseText(a, e)).ok;
         rejected += rejectedOf(v);
@@ -289,9 +298,9 @@ fn runModeBudget(a: std.mem.Allocator, kind: []const u8, reply: []const u32, ext
         if (d.get("reasoning_content")) |r| if (r == .string) try reasoning.appendSlice(a, r.string);
         if (d.get("content")) |c| if (c == .string) try content.appendSlice(a, c.string);
         if (d.get("text")) |c| if (c == .string) try content.appendSlice(a, c.string);
-        if (d.get("tool_calls")) |calls| if (calls == .array) for (calls.array) |call| try appendCall(a, call, &ids, &names, &arguments);
+        if (d.get("tool_calls")) |calls| if (calls == .array) for (calls.array) |call| try appendCall(a, call, &ids, &names, &arguments, &calls_seen);
     }
-    return .{ .reasoning = reasoning.items, .content = content.items, .ids = ids.items, .names = names.items, .arguments = arguments.items, .rejected = rejected, .finish = finish, .usage = usage, .kept = kept, .eos_len = script.eos_len, .grammars = grammars.compiled, .tool_grammars = tool_grammars.compiled, .token_ids = token_ids, .grammar = try a.dupe(u8, grammars.text[0..grammars.len]) };
+    return .{ .reasoning = reasoning.items, .content = content.items, .ids = ids.items, .names = names.items, .arguments = arguments.items, .rejected = rejected, .finish = finish, .usage = usage, .kept = kept, .eos_len = script.eos_len, .grammars = grammars.compiled, .tool_grammars = tool_grammars.compiled, .token_ids = token_ids, .grammar = try a.dupe(u8, grammars.text[0..grammars.len]), .calls = calls_seen };
 }
 
 pub fn ask(a: std.mem.Allocator, kind: []const u8, reply: []const u32, extra: []const u8, stream: bool, stride: usize) !Seen {
@@ -327,15 +336,19 @@ fn probe(a: std.mem.Allocator, raw: []const u8, extra: []const u8) !Seen {
     return probeIds(a, "inkling2", try encodeReply(a, raw), extra);
 }
 
+/// Compare the whole body with streams at several chunk widths; the whole chat reply withholds a cut unparseable call.
 pub fn probeIds(a: std.mem.Allocator, kind: []const u8, reply: []const u32, extra: []const u8) !Seen {
-    const whole = try ask(a, kind, reply, extra, false, 1);
-    for ([_]usize{ 1, 2, 3, 256 }) |stride| {
+    var whole = try ask(a, kind, reply, extra, false, 1);
+    for ([_]usize{ 1, 2, 3, 256 }, 0..) |stride, i| {
         const s = try ask(a, kind, reply, extra, true, stride);
+        const withheld = std.mem.eql(u8, s.finish, "length") and s.calls.n > 0 and !try std.json.validate(a, s.arguments[s.calls.args..]);
+        const cut: Withheld = if (withheld) .{ .name = s.names[s.calls.name..], .arguments = s.arguments[s.calls.args..] } else .{};
+        if (i == 0) whole.withheld = cut else try t.expectEqualDeep(whole.withheld, cut);
         try t.expectEqualStrings(whole.content, s.content);
         try t.expectEqualStrings(whole.reasoning, s.reasoning);
-        try t.expectEqualStrings(whole.ids, s.ids);
-        try t.expectEqualStrings(whole.names, s.names);
-        try t.expectEqualStrings(whole.arguments, s.arguments);
+        try t.expectEqualStrings(whole.ids, s.ids[0..if (withheld) s.calls.id else s.ids.len]);
+        try t.expectEqualStrings(whole.names, s.names[0..if (withheld) s.calls.name else s.names.len]);
+        try t.expectEqualStrings(whole.arguments, s.arguments[0..if (withheld) s.calls.args else s.arguments.len]);
         try t.expectEqualStrings(whole.finish, s.finish);
     }
     return whole;
@@ -506,13 +519,15 @@ pub fn fixture(a: std.mem.Allocator, opener: []const u8, ids: []const u32) ![]co
     return std.mem.concat(a, u32, &.{ &.{ try control(a, "<|message_model|>"), try control(a, opener) }, ids });
 }
 
-test "Inkling 2 reply: a bare grammar reply cut by the token cap returns its call cut, no markup" {
+test "Inkling 2 reply: a bare grammar reply cut by the token cap streams its call cut, no markup, and the whole reply withholds it" {
     var arena = std.heap.ArenaAllocator.init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();
     const got = try probeIds(a, "release", try encodeReply(a, "<tool_call>{\"name\":\"lookup\",\"arguments\":{\"q\":\"x"), lookup);
-    try t.expectEqualStrings("lookup", got.names);
-    try t.expectEqualStrings("{\"q\":\"x", got.arguments);
+    try t.expectEqualStrings("", got.names);
+    try t.expectEqualStrings("", got.arguments);
+    try t.expectEqualStrings("lookup", got.withheld.name);
+    try t.expectEqualStrings("{\"q\":\"x", got.withheld.arguments);
     try t.expectEqualStrings("", got.content);
     try t.expectEqualStrings("length", got.finish);
 }

@@ -64,6 +64,7 @@ pub const Builder = struct {
     pub const addExt = @import("spv_builder_core.zig").addExt;
     pub const addInterface = @import("spv_builder_core.zig").addInterface;
     pub const emitInst = @import("spv_builder_core.zig").emitInst;
+    pub const emitInstSplit = @import("spv_builder_core.zig").emitInstSplit;
     pub const emitInstStr = @import("spv_builder_core.zig").emitInstStr;
     pub const decorate = @import("spv_builder_core.zig").decorate;
     pub const memberDecorate = @import("spv_builder_core.zig").memberDecorate;

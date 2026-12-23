@@ -8,6 +8,7 @@
 #include "common/fp_pairs.cuh"
 #include "common/l2_policy.cuh"
 #include "common/k32_register_ring.cuh"
+#include "common/cp_stage_ring.cuh"
 
 namespace tf_nvfp4_experts {
 
@@ -401,17 +402,11 @@ __device__ __forceinline__ void prompt_tiles(const __nv_bfloat16* __restrict__ X
     for (int r = 0; r < NT; ++r)
 #pragma unroll
       for (int j = 0; j < NTW; ++j) acc[m][r][j][0] = acc[m][r][j][1] = acc[m][r][j][2] = acc[m][r][j][3] = 0.f;
+  using Ring = tf_common::CpStageRing<STAGES, P::SG>;
   const int steps = (KG + P::SG - 1) / P::SG;
-#pragma unroll
-  for (int s = 0; s < STAGES - 1; ++s) {
-    if (s < steps) stage(s, s * P::SG);
-    cp_commit();
-  }
+  Ring::prime(steps, stage);
   for (int k = 0; k < steps; ++k) {
-    cp_wait<STAGES - 2>();
-    __syncthreads();
-    if (k + STAGES - 1 < steps) stage((k + STAGES - 1) % STAGES, (k + STAGES - 1) * P::SG);
-    cp_commit();
+    Ring::next(k, steps, stage);
     if (!active) continue;
     const uint4* xs = sm + (k % STAGES) * P::SU;
 #pragma unroll
@@ -433,7 +428,12 @@ __device__ __forceinline__ void prompt_tiles(const __nv_bfloat16* __restrict__ X
           sc[m][h] = reinterpret_cast<const uint2*>(ws + m * BLOCK4 + 32)[(gq >> 1) * 2 + h];
         }
       }
-#pragma unroll
+#if __CUDA_ARCH__ >= 890
+constexpr int H_UNROLL = (FACT && EPI == 2) ? 1 : 2;
+#else
+constexpr int H_UNROLL = 2;
+#endif
+#pragma unroll(H_UNROLL)
       for (int h = 0; h < 2; ++h) {
         uint2 xa[TA], xb[TA];
         const int u = gi * 8 + h * 4 + t;  // the 8-byte unit holding lane t's inputs 16h + 4t .. + 3 of group gi

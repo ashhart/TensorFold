@@ -158,3 +158,13 @@ test "a v1 release is not a published one" {
     try std.testing.expect(!published.declared("{\"format\": \"tensorfold-drafter\", \"version\": 1}"));
     try std.testing.expect(!published.declared("not json"));
 }
+
+test "a tap layer at maxInt(u32) is refused without integer overflow" {
+    try expectEdited(eagle, "[2, 4, 5]", "[2, 4, 4294967295]", &.{ "4294967295", "overflows" });
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const overflow = try std.mem.replaceOwned(u8, arena.allocator(), eagle, "[2, 4, 5]", "[2, 4, 4294967295]");
+    var why: Why = .{};
+    try std.testing.expectError(error.BadDrafterRelease, published.parse(arena.allocator(), overflow, target, &why));
+    try std.testing.expect(std.mem.indexOf(u8, why.text(), "overflows") != null);
+}

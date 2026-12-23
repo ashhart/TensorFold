@@ -358,7 +358,25 @@ pub const Prompt = struct {
         while (a < n) : (a = @min(n, a + p.o.chunk)) {
             try p.decoderChunk(env, slot, tail, a, @min(n, a + p.o.chunk), wmin);
         }
+        p.publishTaps(c, slot);
         tail.done = n;
+    }
+
+    /// After the decoder waits, copy the final row's rounded taps between the two shared buffers.
+    fn publishTaps(p: *const Prompt, c: *const Config, slot: *const kv.Slot) void {
+        const targets = c.dspark_targets.items();
+        if (p.taps == 0 or targets.len == 0) return;
+        const width = targets.len * c.hidden;
+        const all = p.tapRows(c);
+        const last = all[all.len - width ..];
+        const slot_taps = slot.taps orelse return;
+        const dst = slot_taps.slice(u16, width);
+        for (targets, 0..) |layer, t| {
+            // The decoder writes only the first entry naming each layer it runs.
+            if (layer < p.d or layer >= c.layers or std.mem.indexOfScalar(u32, targets[0..t], layer) != null) continue;
+            const col = t * c.hidden;
+            @memcpy(dst[col..][0..c.hidden], last[col..][0..c.hidden]);
+        }
     }
 
     /// The first position layer L's window keys (k) or whole rows (o) start at, for a prompt ending at n.
@@ -424,10 +442,10 @@ pub const Prompt = struct {
             try ch.room(env.queue);
             const mark = ch.used();
             if (std.mem.indexOfScalar(u32, c.dspark_targets.items(), L)) |t| {
-                // the tap of rows [n - taps, n) of this chunk, and the last row's into the slot (a one-row launch's)
+                // With no tap history, write the last row directly into the slot.
                 const t0 = @max(ka, n - p.taps);
                 if (t0 < b) g.hcmean(&env.p.glue, ch.e, x.at(bb.streams[at], t0, 8 * H), plus(bb.taps, (@as(usize, t0 - (n - p.taps)) * T + t) * H * 2), b - t0, H, T * H);
-                if (b == n) g.hcmean(&env.p.glue, ch.e, x.at(bb.streams[at], n - 1, 8 * H), .{ .buf = slot.taps.?, .off = t * H * 2 }, 1, H, T * H);
+                if (b == n and p.taps == 0) g.hcmean(&env.p.glue, ch.e, x.at(bb.streams[at], n - 1, 8 * H), .{ .buf = slot.taps.?, .off = t * H * 2 }, 1, H, T * H);
             }
             try pl.encode(&x, ch.e, w, p.io(at), .{ .k = ka, .o = oa, .wmin = wmin, .compress = false });
             ch.spent(mark);

@@ -1,12 +1,27 @@
 //! Qwen4's Metal projection: aligned wide loads for small decode batches, main's tiled body for larger batches.
 const std = @import("std");
+const exl3_fast_dispatch = @import("exl3_fast_dispatch.zig");
 /// Qwen4-35B-A3B TFQ Ultra's distinct dense projections, outputs by inputs, from the family's loader geometry.
 pub const ultra = [_][2]usize{
     .{ 248320, 2048 }, .{ 8192, 2048 }, .{ 4096, 2048 }, .{ 2048, 4096 }, .{ 2048, 2048 }, .{ 640, 2048 }, .{ 512, 2048 },
     .{ 256, 2048 },    .{ 32, 2048 },   .{ 1, 2048 },    .{ 2048, 512 },  .{ 256, 8192 },  .{ 8192, 256 }, .{ 4, 8192 },
 };
 pub const Body = enum { wide, scalar };
+pub const Mode = enum(u32) { scalar = 0, wide = 1, auto = 2 };
 pub const max_decode_rows = 4;
+/// Chip-tier projection body for explicit auto: wide loads on Apple Silicon Ultra GPUs, scalar elsewhere.
+pub fn autoForDevice(device_name: []const u8) Body {
+    return if (exl3_fast_dispatch.isUltraDevice(device_name)) .wide else .scalar;
+}
+/// Resolve TF_QWEN4_METAL_PROJECTION (0=scalar, 1=wide, 2=auto, or null for default wide) against device_name.
+pub fn resolveBody(override: ?u32, device_name: []const u8) Body {
+    return switch (override orelse @backingInt(Mode.wide)) {
+        @backingInt(Mode.scalar) => .scalar,
+        @backingInt(Mode.wide) => .wide,
+        @backingInt(Mode.auto) => autoForDevice(device_name),
+        else => .wide,
+    };
+}
 /// Use the whole projection's row count so a short tail of a large prompt keeps main's tiled dispatch.
 pub fn forRows(body: Body, rows: usize) Body {
     return if (rows > 0 and rows <= max_decode_rows) body else .scalar;
@@ -21,6 +36,7 @@ pub fn Adapter(comptime wo: type, comptime mtl: type) type {
         pub const Control = Scalar.Control;
         pub const View = Scalar.View;
         pub const Policy = Scalar.Policy;
+        pub const Product = struct { p: wo.Params, w: View, s: View, b: View };
         pub const readPolicy = Scalar.readPolicy;
         pub const names = [_][]const u8{
             "tf_weight_only_wide",          "tf_weight_only_wide_bad_nan",  "tf_weight_only_wide_bad_repeat",
@@ -89,12 +105,42 @@ pub fn Adapter(comptime wo: type, comptime mtl: type) type {
                 const views = [_]View{ x, w, s, b, out };
                 const d = k.scalar.device;
                 try wo.buffers(p, try x.range(d), try w.range(d), try s.range(d), try b.range(d), try out.range(d));
+                k.dispatchWide(enc, p, views, control, repetition);
+                enc.barrier();
+            }
+            /// Every product writes its own columns of the same row, with one barrier before the consumer.
+            pub fn encodePackedWide(k: *const Kernels, enc: mtl.ComputeEncoder, body: Body, x: View, out: View, products: []const Product) !bool {
+                if (k.scalar.fast_enabled or k.scalar.policy.any() or products.len < 2) return false;
+                for (products) |product| {
+                    if (product.p.rows != 1 or k.pick(body, product.p, x, product.w) != .wide) return false;
+                }
+                const d = k.scalar.device;
+                if (enc.deviceId() != d.id) return error.WeightOnlyContext;
+                if (k.count == 0) return error.WeightOnlyControl;
+                const xr = try x.range(d);
+                const yr = try out.range(d);
+                var total: usize = 0;
+                for (products) |product| {
+                    try wo.buffers(product.p, xr, try product.w.range(d), try product.s.range(d), try product.b.range(d), yr);
+                    const bytes = @as(usize, @intCast(product.p.n)) * 2;
+                    total = try std.math.add(usize, total, bytes);
+                }
+                if (total != out.len) return error.WeightOnlyBuffer;
+                var dest = out;
+                for (products) |product| {
+                    dest.len = @as(usize, @intCast(product.p.n)) * 2;
+                    k.dispatchWide(enc, product.p, .{ x, product.w, product.s, product.b, dest }, .production, 0);
+                    dest.offset += dest.len;
+                }
+                enc.barrier();
+                return true;
+            }
+            fn dispatchWide(k: *const Kernels, enc: mtl.ComputeEncoder, p: wo.Params, views: [5]View, control: Control, repetition: c_int) void {
                 enc.setPipeline(k.pipes[@backingInt(control)]);
                 for (views, 0..) |v, i| enc.setBuffer(v.buffer, v.offset, i);
                 enc.setBytes(std.mem.asBytes(&p), 5);
                 enc.setBytes(std.mem.asBytes(&repetition), 6);
                 enc.dispatchGroups(mtl.Size.of((@as(usize, @intCast(p.n)) + 3) / 4, @intCast(p.rows), 1), mtl.Size.of(128, 1, 1));
-                enc.barrier();
             }
         };
     };

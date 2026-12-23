@@ -142,11 +142,12 @@ inline uint8_t* selection(Ctx& c, const Weights& w, const B* x, const B* cs, int
     return selected;
 }
 
-// Keep the denominator in FP32 when rounding the probabilities for the value product to BF16.
+// FP32 denominator for BF16 value probabilities; positions before `start` have no keys left and are skipped.
 static __global__ void softmax(const float* scores, const uint8_t* selected, B* probs,
                                float4* state, int n, int start) {
-    const int i = blockIdx.x * blockDim.x + threadIdx.x, lane = i % 16, row = i / 16;
-    if (row >= n * 16) return;
+    const int i = blockIdx.x * blockDim.x + threadIdx.x, lane = i % 16, active = n - start, cr = i / 16;
+    if (cr >= active * 16) return;
+    const int row = ((cr / (8 * active)) * n + start) * 8 + cr % (8 * active);
     const int pos = row / 8 % n, complete = (pos + 1) / 4;
     const int base = (lane / 4) * 32 + (lane % 4) * 2;
     const float4 previous = start ? state[row] : make_float4(-INFINITY, 0, 0, 0);
@@ -187,17 +188,25 @@ static __global__ void softmax(const float* scores, const uint8_t* selected, B* 
 
 static __global__ void combine(const float* tile, const float4* state, float* running, const B* qg,
                                B* y, int n, int start) {
-    int row = blockIdx.x, d = threadIdx.x, i = row * 256 + d;
+    const int active = n - start, cr = blockIdx.x, d = threadIdx.x;
+    const int row = ((cr / (8 * active)) * n + start) * 8 + cr % (8 * active), i = row * 256 + d;
     const float4 st = state[row];
-    // Apply the final inverse denominator with a separate source multiply and a fused tile contribution.
+    float x;
+    // Finish rows whose last keys are in this chunk via 1/st.y; on the last chunk keep the separate multiply + fma.
     if (start + 128 < n) {
-        running[i] = start ? __fmaf_rn(st.w, running[i], tile[i]) : tile[i];
+        const float r = start ? __fmaf_rn(st.w, running[i], tile[i]) : tile[i];
+        // A position whose last keys are in this chunk finishes here, as later chunks only scale by one and add zero.
+        if (row / 8 % n >= start + 128) {
+            running[i] = r;
+            return;
+        }
+        x = __fmul_rn(1.0f / st.y, r);
     } else {
-        float x = start ? __fmaf_rn(st.z, tile[i], __fmul_rn(st.w, running[i])) : st.z * tile[i];
-        int target = (row / 8 % n) * 16 + (row / (8*n)) * 8 + row % 8;
-        B gate = B(1.0f / (1.0f + expf(-float(qg[target*512 + 256 + d]))));
-        y[target*256 + d] = B(float(B(x)) * float(gate));
+        x = start ? __fmaf_rn(st.z, tile[i], __fmul_rn(st.w, running[i])) : st.z * tile[i];
     }
+    int target = (row / 8 % n) * 16 + (row / (8*n)) * 8 + row % 8;
+    B gate = B(1.0f / (1.0f + expf(-float(qg[target*512 + 256 + d]))));
+    y[target*256 + d] = B(float(B(x)) * float(gate));
 }
 
 
@@ -208,7 +217,7 @@ static __global__ void tile_mma(const B* left, const B* right, float* out, int n
     constexpr int K = score ? 256 : 128;
     const int warp = blockIdx.x * 4 + threadIdx.x / 32;
     const int lane = threadIdx.x % 32, q = lane / 4, j = (lane % 4) * 2;
-    const int b = blockIdx.y, r = warp / (N / 16), col = warp % (N / 16) * 16;
+    const int b = blockIdx.y, r = start + warp / (N / 16), col = warp % (N / 16) * 16;
     left += (b * n + r) * 8 * K;
     right += (b * n + start) * 256;
     float a0 = 0, a1 = 0, a2 = 0, a3 = 0;
@@ -256,13 +265,14 @@ inline void sdpa(Ctx& c, const B* q, const B* k, const B* v, const B* qg, const 
     q += g*m*256; k += g*n*256; v += g*n*256; qg += g*4096; y += g*2048;  // its heads land in their own columns of y
     state += g*m; running += g*m*256; tile += g*m*256; scores += g*m*128; probs += g*m*128;
     for (int start = 0; start < n; start += 128) {
-        tile_mma<true><<<dim3(n*2, groups), 128>>>(q, k, scores, n, start);
+        const int active = n - start;
+        tile_mma<true><<<dim3(active*2, groups), 128>>>(q, k, scores, n, start);
         CUDA_TRY(cudaGetLastError());
-        softmax<<<n, groups*128>>>(scores, mask, probs, state, n, start);
+        softmax<<<active, groups*128>>>(scores, mask, probs, state, n, start);
         CUDA_TRY(cudaGetLastError());
-        tile_mma<false><<<dim3(n*4, groups), 128>>>(probs, v, tile, n, start);
+        tile_mma<false><<<dim3(active*4, groups), 128>>>(probs, v, tile, n, start);
         CUDA_TRY(cudaGetLastError());
-        combine<<<groups*m, 256>>>(tile, state, running, qg, y, n, start);
+        combine<<<groups*8*active, 256>>>(tile, state, running, qg, y, n, start);
         CUDA_TRY(cudaGetLastError());
     }
 }

@@ -35,6 +35,23 @@ pub fn hasMetalCompiler(b: *std.Build) bool {
     return false;
 }
 
+/// The NemoChonk Metal determinism run (no SDK, no device): the kernels and dispatch helpers, checked as source.
+pub fn determinismRun(b: *std.Build, optimize: std.builtin.OptimizeMode) *std.Build.Step.Run {
+    const root = b.createModule(.{ .root_source_file = b.path("zig/tests/metal_nemochonk_det.zig"), .target = b.graph.host, .optimize = if (b.user_input_options.contains("optimize")) optimize else .Debug });
+    const run = b.addRunArtifact(b.addTest(.{ .root_module = root }));
+    run.setCwd(b.path("."));
+    run.has_side_effects = true;
+    return run;
+}
+
+/// The named step, shared with `test` and `test-nemochonk`; it owns the run unless build.zig named it first.
+pub fn determinismStep(b: *std.Build, optimize: std.builtin.OptimizeMode) *std.Build.Step {
+    if (b.top_level_steps.get("test-nemochonk-metal-det-host")) |named| return &named.step;
+    const step = b.step("test-nemochonk-metal-det-host", "NemoChonk Metal determinism: replay/log order, DSA top-k order, every head");
+    step.dependOn(&determinismRun(b, optimize).step);
+    return step;
+}
+
 pub fn mlxFlags(b: *std.Build, metal_std: []const u8) [3][]const u8 {
     return .{ b.fmt("-std={s}", .{metal_std}), "-fmetal-math-mode=safe", "-fmetal-math-fp32-functions=fast" };
 }
@@ -146,9 +163,11 @@ pub fn metalTargets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: s
         const check_step = b.step("tf-nemochonk-check", "NemoChonk-95B live parity check and throughput benchmark");
         check_step.dependOn(&b.addInstallArtifact(check_exe, .{}).step);
         if (no_compiler) |fail| check_step.dependOn(fail);
+        const nc_det = determinismStep(b, optimize);
         const nc_test_step = b.step("test-nemochonk", "NemoChonk host unit tests");
         const nc_run = b.addRunArtifact(b.addTest(.{ .root_module = nc_mod }));
         nc_test_step.dependOn(&nc_run.step);
+        nc_test_step.dependOn(nc_det);
         test_step.dependOn(&nc_run.step);
     }
     const kimi_programs = [_]struct { name: []const u8, path: []const u8, about: []const u8 }{
@@ -557,7 +576,8 @@ pub fn metalEngineModules(b: *std.Build, target: std.Build.ResolvedTarget, optim
     engine.addImport("engram_hash_core", b.createModule(.{ .root_source_file = b.path("zig/src/families/deepseek_v41/engram_hash.zig"), .target = target, .optimize = optimize }));
     const dsv41_config = b.createModule(.{ .root_source_file = b.path("zig/src/families/deepseek_v41/config.zig"), .target = target, .optimize = optimize });
     engine.addImport("config_number", dsv41_config);
-    engine.addImport("dsv41", b.createModule(.{ .root_source_file = b.addWriteFiles().add("dsv41_contract.zig", "pub const config = @import(\"config\");\n"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "config", .module = dsv41_config }} }));
+    const dsv41_non_bos_guard = b.createModule(.{ .root_source_file = b.path("zig/src/families/deepseek_v41/non_bos_guard.zig"), .target = target, .optimize = optimize });
+    engine.addImport("dsv41", b.createModule(.{ .root_source_file = b.addWriteFiles().add("dsv41_contract.zig", "pub const config = @import(\"config\");\npub const non_bos_guard = @import(\"non_bos_guard\");\n"), .target = target, .optimize = optimize, .imports = &.{ .{ .name = "config", .module = dsv41_config }, .{ .name = "non_bos_guard", .module = dsv41_non_bos_guard } } }));
     engine.addImport("exl3_quant", @import("exl3_quant.zig").engineModule(b, target, optimize, metal, sources, engine));
     @import("lfm3_metal.zig").addImports(b, engine); // the shared LFM3 admission's two imported names
     return .{ .metal = metal, .lanes = lanes, .fabric = fabric, .sources = sources, .engine = engine, .living = living, .qwen27 = qwen27_build.engineModules(b, target, metal, sources, engine) };

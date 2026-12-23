@@ -45,6 +45,36 @@ fn prepare(h: *Host, tokens: usize) void {
     h.elastic.?.prepare(h, tokens);
 }
 
+const Waiter = struct {
+    peer: *Host,
+    tokens: usize,
+    target: u64,
+    done: std.atomic.Value(bool) = .init(false),
+    stop: std.atomic.Value(bool) = .init(false),
+};
+
+fn prepareUntil(w: *Waiter) void {
+    while (!w.stop.load(.acquire) and w.peer.cache.?.budget < w.target) prepare(w.peer, w.tokens);
+    w.done.store(true, .release);
+}
+
+/// Poll the owner while prepare retries until `target` is granted; an expired window must not lose the handshake.
+fn awaitPeerGrant(h: *Host, peer: *Host, tokens: usize, target: u64) !void {
+    var waiter: Waiter = .{ .peer = peer, .tokens = tokens, .target = target };
+    const thread = try std.Thread.spawn(.{}, prepareUntil, .{&waiter});
+    defer {
+        waiter.stop.store(true, .release);
+        thread.join();
+    }
+    const start = std.Io.Clock.awake.now(t.io);
+    while (!waiter.done.load(.acquire)) {
+        h.idle();
+        if (start.durationTo(std.Io.Clock.awake.now(t.io)).toNanoseconds() > 30 * std.time.ns_per_s)
+            return error.PeerDidNotAsk;
+        try std.Io.sleep(t.io, .fromMilliseconds(1), .awake);
+    }
+}
+
 test "cache pool: real borrower guards, disk-backed idle reclamation, a waiting peer and exact recovery" {
     if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     var tmp = t.tmpDir(.{});
@@ -103,19 +133,7 @@ test "cache pool: real borrower guards, disk-backed idle reclamation, a waiting 
     try t.expectEqual(held, first.s.held);
     try t.expectEqual(@as(u64, mib), second.s.budget);
     h.core.active = 0;
-    const thread = try std.Thread.spawn(.{}, prepare, .{ &peer, prompt.len });
-    var joined = false;
-    defer if (!joined) thread.join();
-    const start = std.Io.Clock.awake.now(t.io);
-    while (!try h.elastic.?.credits.wanted()) {
-        if (start.durationTo(std.Io.Clock.awake.now(t.io)).toNanoseconds() > 2 * std.time.ns_per_s) {
-            return error.PeerDidNotAsk;
-        }
-        try std.Io.sleep(t.io, .fromMilliseconds(1), .awake);
-    }
-    h.idle();
-    thread.join();
-    joined = true;
+    try awaitPeerGrant(&h, &peer, prompt.len, 2 * mib);
     try t.expectEqual(@as(u64, 0), first.s.held);
     try t.expectEqual(@as(usize, 0), first.f.live);
     try t.expectEqual(@as(u64, mib), first.s.budget);
@@ -218,18 +236,7 @@ test "cache pool: unbacked first victim cannot hide backed capacity under either
                 try t.expectEqual(@as(u64, mib), second.s.budget);
                 continue;
             }
-            const thread = try std.Thread.spawn(.{}, prepare, .{ &peer, b.len });
-            var joined = false;
-            defer if (!joined) thread.join();
-            const start = std.Io.Clock.awake.now(t.io);
-            while (!try h.elastic.?.credits.wanted()) {
-                if (start.durationTo(std.Io.Clock.awake.now(t.io)).toNanoseconds() > 2 * std.time.ns_per_s)
-                    return error.PeerDidNotAsk;
-                try std.Io.sleep(t.io, .fromMilliseconds(1), .awake);
-            }
-            h.idle();
-            thread.join();
-            joined = true;
+            try awaitPeerGrant(&h, &peer, b.len, 2 * mib);
             try t.expectEqual(@as(usize, 1), first.s.entries.items.len);
             try t.expect(first.s.entries.items[0] == unbacked);
             try t.expectEqual(small, first.s.held);

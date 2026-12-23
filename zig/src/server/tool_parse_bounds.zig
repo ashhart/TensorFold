@@ -54,6 +54,8 @@ pub fn openedBefore(text: []const u8, from: usize, closer: usize, opener: []cons
         if (dataSpan(text, i)) |span| {
             const end = findCI(text, span.close, span.past_open) orelse return null;
             i = end + span.close.len - 1;
+            // The value is data: a fence inside it must not open Markdown state for the next `<`.
+            code.jumpTo(end + span.close.len);
             continue;
         }
         if (if (ci) std.ascii.startsWithIgnoreCase(text[i..], opener) else std.mem.startsWith(u8, text[i..], opener)) return i;
@@ -72,6 +74,8 @@ pub fn nsOpenedBefore(text: []const u8, from: usize, closer: usize, code: *reply
         }
         if (dataSpan(text, s)) |span| {
             at = (findCI(text, span.close, span.past_open) orelse return null) + span.close.len;
+            // The value is data: a fence inside it must not open Markdown state for the next `<`.
+            code.jumpTo(at);
             continue;
         }
         var j = s + 1;

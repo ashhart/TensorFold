@@ -39,6 +39,7 @@ pub const Fixture = struct {
         f.e.share = f.w.share;
         f.e.capacity = f.seq.st.capacity;
         f.e.mtp = mtp;
+        f.e.has_drafter = false;
         f.e.share_pages = false;
         f.e.pages = null;
         f.e.prompt_profs = @splat(null);
@@ -112,7 +113,7 @@ pub const Fixture = struct {
         try same(s, expected, s.save_g, s.kda_layers * 8 * s.heads * 128 * 4);
         try same(s, expected, s.save_b, s.kda_layers * 8 * s.heads * 4);
         for (s.caches, 0..) |c, j| try f.expectCache(expected, c, j, at);
-        if (f.e.mtp) try f.expectCache(expected, s.mtp_caches, s.caches.len, head);
+        if (f.e.mtp and !f.e.has_drafter) try f.expectCache(expected, s.mtp_caches, s.caches.len, head);
         try same(s, expected, s.mtp_pos_dev, 4);
         try same(s, expected, s.prompt_hidden, f.e.c.hidden * 2);
     }

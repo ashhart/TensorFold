@@ -5,19 +5,10 @@ set -eu
 TF_DEFAULT_BASE_URL="https://github.com/ashhart/TensorFold/releases/download"
 TF_DEFAULT_API_URL="https://api.github.com/repos/ashhart/TensorFold/releases/latest"
 TF_RELEASE_PUBKEY_B64="MCowBQYDK2VwAyEA80FFo6a9/NXHNX9zBV3/2tM9AbC//mShbseG74mkkGw="
-TF_VERSION=""
-TF_PREFIX=""
-TF_BASE_URL="$TF_DEFAULT_BASE_URL"
-TF_PUBLIC_KEY_FILE=""
-TF_REQUESTED_BACKEND="auto"
-TF_DRY_RUN=0
-TF_YES=0
-TF_MODIFY_PATH=0
-TF_NO_MODIFY_PATH=0
-TF_ALLOW_LOOPBACK=0
-TF_LOOPBACK_AUTHORITY=""
-TF_TMP_DIR=""
-TF_STAGE_FILE=""
+TF_VERSION=""; TF_PREFIX=""; TF_PUBLIC_KEY_FILE=""; TF_REQUESTED_BACKEND="auto"
+TF_BASE_URL="$TF_DEFAULT_BASE_URL"; TF_DRY_RUN=0; TF_YES=0
+TF_MODIFY_PATH=0; TF_NO_MODIFY_PATH=0; TF_ALLOW_LOOPBACK=0; TF_WITH_MYELIN=0
+TF_LOOPBACK_AUTHORITY=""; TF_TMP_DIR=""; TF_STAGE_FILE=""
 TF_NL='
 '
 
@@ -53,6 +44,8 @@ Options:
   --version <ver>     Install a specific version (e.g. 1.4.4, v1.4.4, or latest)
   --prefix <dir>      Install directory (default: /usr/local/bin if writable, else ~/.local/bin)
   --backend <mode>    Backend selection: auto (default) or cuda (stage Linux CUDA without GPU probe)
+  --with-myelin       Install the opt-in Myelin/Hive archive (default: off, standard zero-Myelin)
+  --no-myelin         Override an earlier --with-myelin; install the standard zero-Myelin archive
   --dry-run           Show detected hardware, URLs, and install plan without changing anything
   --yes, -y           Run non-interactively
   --modify-path       Append the install directory to your shell profile if missing
@@ -83,6 +76,8 @@ parse_args() {
             --public-key=*) TF_PUBLIC_KEY_FILE=${1#--public-key=}; [ -n "$TF_PUBLIC_KEY_FILE" ] || { printf '[error] Missing value for --public-key\n' >&2; exit 2; }; shift ;;
             --backend) require_value "$@"; TF_REQUESTED_BACKEND=$2; shift 2 ;;
             --backend=*) TF_REQUESTED_BACKEND=${1#--backend=}; [ -n "$TF_REQUESTED_BACKEND" ] || { printf '[error] Missing value for --backend\n' >&2; exit 2; }; shift ;;
+            --with-myelin) TF_WITH_MYELIN=1; shift ;;
+            --no-myelin) TF_WITH_MYELIN=0; shift ;;
             --dry-run) TF_DRY_RUN=1; shift ;;
             --yes|-y) TF_YES=1; shift ;;
             --modify-path) TF_MODIFY_PATH=1; TF_NO_MODIFY_PATH=0; shift ;;
@@ -431,8 +426,8 @@ verify_extracted_tree() {
 }
 
 atomic_install_file() {
-    tf_src=$1; tf_dst=$2; tf_mode=$3
-    TF_STAGE_FILE="$(dirname -- "$tf_dst")/.$(basename -- "$tf_dst").install.$$"
+    tf_src=$1; tf_dst=$2; tf_mode=$3; tf_dir=$(dirname -- "$tf_dst")
+    TF_STAGE_FILE=$(mktemp "${tf_dir}/.tensorfold.install.XXXXXX") || die "Failed to create staging file in ${tf_dir}."
     cp -- "$tf_src" "$TF_STAGE_FILE"
     chmod -- "$tf_mode" "$TF_STAGE_FILE"
     mv -f -- "$TF_STAGE_FILE" "$tf_dst"
@@ -441,7 +436,7 @@ atomic_install_file() {
 
 find_extracted_root() {
     tf_ext_dir=$1
-    tf_expected_root="$tf_ext_dir/tensorfold-${TF_VERSION}-${TF_PLATFORM}"
+    tf_expected_root="$tf_ext_dir/tensorfold-${TF_VERSION}-${TF_PLATFORM}${tf_suffix}"
     [ -d "$tf_expected_root" ] && [ ! -L "$tf_expected_root" ] && { printf '%s\n' "$tf_expected_root"; return; }
     tf_found=""; tf_count=0
     for tf_cand in "$tf_ext_dir"/*; do
@@ -507,18 +502,23 @@ main() {
     [ "$TF_DRY_RUN" -eq 0 ] && TF_TMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/tensorfold-install.XXXXXX")
     resolve_version
 
+    tf_edition="standard (zero Myelin)"; tf_suffix=""
+    [ "$TF_WITH_MYELIN" -eq 1 ] && tf_edition="myelin (opt-in)" && tf_suffix="-myelin"
+
     if [ "$TF_VERSION" = "latest" ]; then
-        tf_asset="tensorfold-<version>-${TF_PLATFORM}.tar.gz"
+        tf_asset="tensorfold-<version>-${TF_PLATFORM}${tf_suffix}.tar.gz"
         tf_archive_url="${TF_BASE_URL}/v<version>/${tf_asset}"
     else
-        tf_asset="tensorfold-${TF_VERSION}-${TF_PLATFORM}.tar.gz"
+        tf_asset="tensorfold-${TF_VERSION}-${TF_PLATFORM}${tf_suffix}.tar.gz"
         tf_archive_url="${TF_BASE_URL}/v${TF_VERSION}/${tf_asset}"
     fi
     tf_checksum_url="${tf_archive_url}.sha256"
     tf_sig_url="${tf_checksum_url}.sig"
 
+    say_info "Edition: ${tf_edition}"
     say_info "Version:  ${TF_VERSION}"
-    say_info "Archive:  ${tf_archive_url}"
+    say_info "Archive:  ${tf_asset}"
+    say_info "URL:      ${tf_archive_url}"
     say_info "Checksum: ${tf_checksum_url}"
     say_info "Sig:      ${tf_sig_url}"
     say_info "Install:  ${TF_PREFIX}/tensorfold"

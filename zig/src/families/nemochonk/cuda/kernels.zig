@@ -7,6 +7,7 @@ const cublas_mod = @import("cublas.zig");
 const dense_ops = @import("kernels_dense.zig").Ops;
 const seq_ops = @import("kernels_seq.zig").Ops;
 const df2_k = @import("dflash2_kernels.zig");
+const exl3_k = @import("kernels_exl3.zig");
 
 const Driver = cuda.Driver;
 const Stream = cuda.Stream;
@@ -56,6 +57,7 @@ pub const Kernels = struct {
     mods: [16]Module,
     cublas: ?*cublas_mod.Cublas = null,
     df2: df2_k.Funcs,
+    exl3_loaded: ?exl3_k.Loaded = null,
 
     embed_wide: Function,
     embed_one: Function,
@@ -70,6 +72,7 @@ pub const Kernels = struct {
     layer_norm: Function,
     mtp_prep: Function,
     router_topk: Function,
+    router_topk_adaptive: Function,
     argmax_part: Function,
     argmax_join: Function,
     dsa_compact_path: Function,
@@ -202,6 +205,7 @@ pub const Kernels = struct {
             .layer_norm = try m_wide.function("nc_layer_norm"),
             .mtp_prep = try m_route.function("nc_mtp_prep"),
             .router_topk = try m_route.function("nc_router_topk"),
+            .router_topk_adaptive = try m_route.function("nc_router_topk_adaptive"),
             .argmax_part = try m_route.function("nc_argmax_f32_part"),
             .argmax_join = try m_route.function("nc_argmax_f32_join"),
             .dsa_compact_path = try m_route.function("nc_dsa_compact_path"),
@@ -334,7 +338,18 @@ pub const Kernels = struct {
         };
     }
 
+    pub fn loadExl3(k: *Kernels, d: *const Driver) !void {
+        if (k.exl3_loaded != null) return;
+        k.exl3_loaded = try exl3_k.Loaded.load(k.gpa, d);
+    }
+    pub fn exl3Funcs(k: *const Kernels) ?*const exl3_k.Funcs {
+        return if (k.exl3_loaded) |*l| &l.funcs else null;
+    }
     pub fn deinit(k: *Kernels) void {
+        if (k.exl3_loaded) |*l| {
+            l.deinit();
+            k.exl3_loaded = null;
+        }
         if (k.cublas) |p| {
             p.close();
             k.gpa.destroy(p);
@@ -462,6 +477,16 @@ pub const Kernels = struct {
         args.add(tw.ptr);
         args.add(ra);
         try launch(k.router_topk, .{ .grid = .{ .x = rows }, .block = .{ .x = 32 } }, s, &args);
+    }
+
+    /// Fold the routed tail past `min_keep` covering `cover` onto pick 0 at w 0; dup adds zero, folded bytes unread.
+    pub fn routeTopkAdaptive(k: *const Kernels, s: Stream, tids: Ref, tw: Ref, rows: u32, a: kt.AdaptiveArgs) !void {
+        if (rows == 0 or a.topk <= a.min_keep) return;
+        var args = Args{};
+        args.add(tids.ptr);
+        args.add(tw.ptr);
+        args.add(a);
+        try launch(k.router_topk_adaptive, .{ .grid = .{ .x = rows }, .block = .{ .x = 32 } }, s, &args);
     }
 
     pub fn argmaxF32(k: *const Kernels, s: Stream, logits: Ref, parts: Ref, out: Ref, rows: u32, V: u32) !void {

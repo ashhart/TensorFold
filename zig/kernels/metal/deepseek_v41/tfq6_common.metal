@@ -322,8 +322,8 @@ inline float2 tfq6_dot_m2_t(
             const uint co = xoff + tc8 * 16u;
             const ulong2 xv0 = *reinterpret_cast<const device ulong2*>(X0 + co);
             const ulong2 xv1 = *reinterpret_cast<const device ulong2*>(X1 + co);
-            h0 = fma(w0, as_type<half4>(xv0.x), fma(w1, as_type<half4>(xv0.y), h0));
-            h1 = fma(w0, as_type<half4>(xv1.x), fma(w1, as_type<half4>(xv1.y), h1));
+            h0 = fma(w1, as_type<half4>(xv0.y), fma(w0, as_type<half4>(xv0.x), h0));
+            h1 = fma(w1, as_type<half4>(xv1.y), fma(w0, as_type<half4>(xv1.x), h1));
         }
         const float su_sc = float(sc_row[bc]) * UNIT4;
         acc.x = fma((float(h0.x) + float(h0.y)) + (float(h0.z) + float(h0.w)), su_sc, acc.x);
@@ -366,8 +366,8 @@ inline float2 tfq6_dispatch_m2(
                     const uint co = xoff + tc8 * 16u;
                     const device half4* p0 = reinterpret_cast<const device half4*>(X0 + co);
                     const device half4* p1 = reinterpret_cast<const device half4*>(X1 + co);
-                    h0 = fma(w0, p0[0], fma(w1, p0[1], h0));
-                    h1 = fma(w0, p1[0], fma(w1, p1[1], h1));
+                    h0 = fma(w1, p0[1], fma(w0, p0[0], h0));
+                    h1 = fma(w1, p1[1], fma(w0, p1[0], h1));
                 }
                 const float su_sc = float(sc_row[bc]) * unit4;
                 acc.x = fma((float(h0.x) + float(h0.y)) + (float(h0.z) + float(h0.w)), su_sc, acc.x);
@@ -415,9 +415,9 @@ inline float4 tfq6_dot_multi_t(
                 const ulong2 xv0 = *reinterpret_cast<const device ulong2*>(X0 + co);
                 const ulong2 xv1 = *reinterpret_cast<const device ulong2*>(X1 + co);
                 const ulong2 xv2 = *reinterpret_cast<const device ulong2*>(X2 + co);
-                h0 = fma(w0, as_type<half4>(xv0.x), fma(w1, as_type<half4>(xv0.y), h0));
-                h1 = fma(w0, as_type<half4>(xv1.x), fma(w1, as_type<half4>(xv1.y), h1));
-                h2 = fma(w0, as_type<half4>(xv2.x), fma(w1, as_type<half4>(xv2.y), h2));
+                h0 = fma(w1, as_type<half4>(xv0.y), fma(w0, as_type<half4>(xv0.x), h0));
+                h1 = fma(w1, as_type<half4>(xv1.y), fma(w0, as_type<half4>(xv1.x), h1));
+                h2 = fma(w1, as_type<half4>(xv2.y), fma(w0, as_type<half4>(xv2.x), h2));
             }
             const float su_sc = float(sc_row[bc]) * UNIT4;
             acc.x = fma((float(h0.x) + float(h0.y)) + (float(h0.z) + float(h0.w)), su_sc, acc.x);
@@ -447,10 +447,10 @@ inline float4 tfq6_dot_multi_t(
             const ulong2 xv1 = *reinterpret_cast<const device ulong2*>(X1 + co);
             const ulong2 xv2 = *reinterpret_cast<const device ulong2*>(X2 + co);
             const ulong2 xv3 = *reinterpret_cast<const device ulong2*>(X3 + co);
-            h0 = fma(w0, as_type<half4>(xv0.x), fma(w1, as_type<half4>(xv0.y), h0));
-            h1 = fma(w0, as_type<half4>(xv1.x), fma(w1, as_type<half4>(xv1.y), h1));
-            h2 = fma(w0, as_type<half4>(xv2.x), fma(w1, as_type<half4>(xv2.y), h2));
-            h3 = fma(w0, as_type<half4>(xv3.x), fma(w1, as_type<half4>(xv3.y), h3));
+            h0 = fma(w1, as_type<half4>(xv0.y), fma(w0, as_type<half4>(xv0.x), h0));
+            h1 = fma(w1, as_type<half4>(xv1.y), fma(w0, as_type<half4>(xv1.x), h1));
+            h2 = fma(w1, as_type<half4>(xv2.y), fma(w0, as_type<half4>(xv2.x), h2));
+            h3 = fma(w1, as_type<half4>(xv3.y), fma(w0, as_type<half4>(xv3.x), h3));
         }
         const float su_sc = float(sc_row[bc]) * UNIT4;
         acc.x = fma((float(h0.x) + float(h0.y)) + (float(h0.z) + float(h0.w)), su_sc, acc.x);
@@ -496,10 +496,10 @@ inline float4 tfq6_dispatch_multi(
                     const half4 w1 = half4(as_type<char4>(pk.y));
                     const uint co = xoff + tc8 * 16u;
                     const device half4* p0 = reinterpret_cast<const device half4*>(X0 + co);
-                    h0 = fma(w0, p0[0], fma(w1, p0[1], h0));
-                    if (n_tok > 1u) { const device half4* p1 = reinterpret_cast<const device half4*>(X1 + co); h1 = fma(w0, p1[0], fma(w1, p1[1], h1)); }
-                    if (n_tok > 2u) { const device half4* p2 = reinterpret_cast<const device half4*>(X2 + co); h2 = fma(w0, p2[0], fma(w1, p2[1], h2)); }
-                    if (n_tok > 3u) { const device half4* p3 = reinterpret_cast<const device half4*>(X3 + co); h3 = fma(w0, p3[0], fma(w1, p3[1], h3)); }
+                    h0 = fma(w1, p0[1], fma(w0, p0[0], h0));
+                    if (n_tok > 1u) { const device half4* p1 = reinterpret_cast<const device half4*>(X1 + co); h1 = fma(w1, p1[1], fma(w0, p1[0], h1)); }
+                    if (n_tok > 2u) { const device half4* p2 = reinterpret_cast<const device half4*>(X2 + co); h2 = fma(w1, p2[1], fma(w0, p2[0], h2)); }
+                    if (n_tok > 3u) { const device half4* p3 = reinterpret_cast<const device half4*>(X3 + co); h3 = fma(w1, p3[1], fma(w0, p3[0], h3)); }
                 }
                 const float su_sc = float(sc_row[bc]) * unit4;
                 acc.x = fma((float(h0.x) + float(h0.y)) + (float(h0.z) + float(h0.w)), su_sc, acc.x);

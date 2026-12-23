@@ -1,5 +1,9 @@
 //! Pull-host integration tests and same-revision repair coverage.
 test {
+    _ = @import("pull_tree.zig");
+    _ = @import("pull_parts.zig");
+    _ = @import("pull_runs.zig");
+    _ = @import("hub.zig");
     _ = @import("pull_test.zig");
     _ = @import("pull_repair_test.zig");
     _ = @import("pull_cache_dir_test.zig");

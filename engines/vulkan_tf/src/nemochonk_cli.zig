@@ -198,6 +198,13 @@ pub fn cmdGenerate(a: std.mem.Allocator, model_dir: []const u8, rest: []const [:
     return 0;
 }
 
+fn resolveContextLimit(cf_max_ctx: u32, prefill_len: usize, decode_tokens: usize) !u32 {
+    const total_tokens = std.math.add(usize, prefill_len, decode_tokens) catch return error.ContextTooLarge;
+    const needed = std.math.add(usize, total_tokens, 256) catch return error.ContextTooLarge;
+    const needed_u32 = std.math.cast(u32, needed) orelse return error.ContextTooLarge;
+    return @max(cf_max_ctx, needed_u32);
+}
+
 pub fn cmdModelBench(a: std.mem.Allocator, model_dir: []const u8, rest: []const [:0]const u8) !u8 {
     const cf = try parseCommonFlags(rest);
     var golden_path: ?[]const u8 = null;
@@ -227,7 +234,7 @@ pub fn cmdModelBench(a: std.mem.Allocator, model_dir: []const u8, rest: []const 
     var tok = try NemochonkTokenizer.load(a, model_dir);
     defer tok.deinit();
 
-    const max_ctx = @max(cf.max_ctx, @as(u32, @intCast(prefill_len + decode_tokens + 256)));
+    const max_ctx = try resolveContextLimit(cf.max_ctx, prefill_len, decode_tokens);
     var m = try NemochonkModel.init(a, &ctx, model_dir, max_ctx, .{
         .load_mtp = cf.use_mtp,
         .load_draft_head = cf.use_mtp or cf.draft_dir != null,
@@ -403,6 +410,19 @@ pub fn cmdModelBench(a: std.mem.Allocator, model_dir: []const u8, rest: []const 
         }
     }
     return 0;
+}
+
+test "nemochonk cli: model-bench context length rejects overflow and truncation" {
+    try std.testing.expectError(error.ContextTooLarge, resolveContextLimit(8192, std.math.maxInt(usize), 1));
+    try std.testing.expectError(error.ContextTooLarge, resolveContextLimit(8192, std.math.maxInt(usize) - 16, 32));
+    try std.testing.expectError(error.ContextTooLarge, resolveContextLimit(8192, @as(usize, std.math.maxInt(u32)), 0));
+    try std.testing.expectError(error.ContextTooLarge, resolveContextLimit(8192, 0, @as(usize, std.math.maxInt(u32))));
+    try std.testing.expectEqual(@as(u32, std.math.maxInt(u32)), try resolveContextLimit(0, @as(usize, std.math.maxInt(u32)) - 256, 0));
+    try std.testing.expectError(error.ContextTooLarge, resolveContextLimit(0, @as(usize, std.math.maxInt(u32)) - 255, 0));
+    try std.testing.expectEqual(@as(u32, 8192), try resolveContextLimit(8192, 1024, 128));
+    try std.testing.expectEqual(@as(u32, 1408), try resolveContextLimit(1024, 1024, 128));
+    try std.testing.expectEqual(@as(u32, 1408), try resolveContextLimit(1408, 1024, 128));
+    try std.testing.expectEqual(@as(u32, 1408), try resolveContextLimit(1407, 1024, 128));
 }
 
 // Chat-Completions API HTTP / SSE Server (streaming [THINK] + [TOOL_CALLS] + Prompt Cache)

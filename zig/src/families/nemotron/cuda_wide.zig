@@ -20,7 +20,7 @@ pub fn allowed(c: Config, gb10: bool, slide: bool) bool {
 pub fn refusal(c: Config, gb10: bool, slide: bool) ?[]const u8 {
     if (!gb10) return "only GB10's affine-4 has the 32-row verify";
     if (c.latent > 0) return "a latent checkpoint keeps its own 32-row window";
-    if (c.bolt or c.ck or c.salm) return "Bolt, e4m3 checkpoint rows and bf16 experts are not proved at 17-32 rows";
+    if (c.bolt or c.ck or c.salm or c.shared_bf16) return "Bolt, e4m3 checkpoint rows and bf16 experts are not proved at 17-32 rows";
     if (c.world != 1) return "it runs on one rank only";
     if (slide) return "Sliding Weights route lessons to 8 streams a pass";
     return null;
@@ -93,7 +93,7 @@ test "wide rounds: 16 streams only with the switch, and only where each row's ke
     c = small;
     try std.testing.expect(allowed(c, true, false));
     try std.testing.expect(!allowed(c, false, false)); // off GB10 affine-4 has no 32-row verify
-    inline for (.{ "bolt", "ck", "salm" }) |f| {
+    inline for (.{ "bolt", "ck", "salm", "shared_bf16" }) |f| {
         var x: Config = small;
         @field(x, f) = true;
         try std.testing.expect(!allowed(x, true, false));
@@ -137,7 +137,7 @@ test "wide rounds: the switch set where it cannot apply says why, so it is never
     try std.testing.expect(refusal(small, true, false) == null);
     try std.testing.expect(refusal(small, false, false) != null);
     try std.testing.expect(refusal(small, true, true) != null);
-    inline for (.{ "bolt", "ck", "salm" }) |f| {
+    inline for (.{ "bolt", "ck", "salm", "shared_bf16" }) |f| {
         var x: Config = small;
         @field(x, f) = true;
         try std.testing.expect(refusal(x, true, false) != null);

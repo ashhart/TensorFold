@@ -3,6 +3,7 @@ const std = @import("std");
 const Rule = @import("environment.zig").Rule;
 
 pub const rules = [_]Rule{
+    .{ .name = "TF_DS_NON_BOS_GUARD", .scope = .dsv41, .kind = .flag, .empty_default_only = true, .forms = "0 or 1 (default 0; 1214 position-based routing guard)" },
     .{ .name = "TF_DSV41_PREPARED_ONLY", .scope = .dsv41, .kind = .flag, .forms = "0 or 1 (default 0; 1 requires verified prepared images without a checkpoint)" },
     .{ .name = "TF_DSV41_PREPARED_KEY", .scope = .dsv41, .kind = .path, .blank_default = false, .forms = "a 64-digit hexadecimal prepared folder key" },
     .{ .name = "TF_DSV41_MHC_DEFER", .scope = .dsv41, .kind = .toggle, .trim = " \t", .no_word = false, .forms = "0, 1, true, false, on, off or yes (any case)" },
@@ -26,6 +27,7 @@ pub const rules = [_]Rule{
     .{ .name = "TF_DSV41_EX_STACKS", .scope = .dsv41, .kind = .flag, .trim = " ", .forms = "0 or 1" },
     .{ .name = "TF_DSV41_STREAM_LAZY", .scope = .dsv41, .kind = .flag, .trim = " ", .forms = "0 or 1" },
     .{ .name = "TF_DSV41_GRAPH_LOG", .scope = .dsv41, .kind = .flag, .forms = "0 or 1" },
+    .{ .name = "TF_DSV41_GRAPH_MARKS", .scope = .dsv41, .kind = .u32, .max = 16, .forms = "a whole stride from 1 to 16 block groups a mark (0 or blank: no marks)" },
     .{ .name = "TF_DSV41_WIN_PROF", .scope = .dsv41, .kind = .flag, .forms = "0 or 1" },
     .{ .name = "TF_DSV41_BOOT_TRACE", .scope = .dsv41, .kind = .flag, .trim = " ", .forms = "0 or 1" },
     .{ .name = "TF_DSV41_PREFILL_PIECES", .scope = .dsv41, .kind = .flag, .trim = " ", .forms = "0 or 1" },
@@ -123,4 +125,8 @@ pub const rules = [_]Rule{
     .{ .name = "TF_DSV41_HEAD_FP8", .scope = .dsv41, .kind = .word, .blank_default = false, .words = &.{ "0", "false", "off", "bf16", "1", "true", "on", "fp8", "mxfp4", "fp4", "4" }, .word_values = &.{ 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2 }, .forms = "0, false, off, bf16, 1, true, on, fp8, mxfp4, fp4 or 4 (opt-in release head quantization; default bf16)" },
     .{ .name = "TF_DSV41_CUDA_FUSE_DEC", .scope = .dsv41, .kind = .flag, .blank_default = false, .forms = "0 or 1 (opt-in native CUDA Engram _fuse_dec epilogue; default 0)" },
     .{ .name = "TF_DSV41_HEAD_K4", .scope = .dsv41, .kind = .flag, .blank_default = false, .forms = "0 or 1 (opt-in calibrated 4-bit DSpark Markov head; default 0)" },
+    .{ .name = "TF_DSV41_EMBED_MMAP", .scope = .dsv41, .kind = .flag, .trim = " ", .forms = "0 or 1 (unset: auto on Linux ATS GPUs; 0 keeps device-allocated embed.weight)" },
+    .{ .name = "TF_DSV41_SSD_EXPERTS_GIB", .scope = .dsv41, .kind = .real, .trim = " ", .forms = "a finite GiB amount of at least 0 (default 0; off)" },
+    .{ .name = "TF_DSV41_SSD_EXPERTS_DIR", .scope = .dsv41, .kind = .path, .forms = "a directory path without control characters holding DeepSeek-V4.1's aligned SSD expert pack" },
+    .{ .name = "TF_DSV41_INDEX_TP_SHARD", .scope = .dsv41, .kind = .flag, .trim = " ", .forms = "0 or 1 (unset: 1 when TP world > 1; shards long-context stream top-k rows across ranks)" },
 };

@@ -10,8 +10,8 @@ const GiB: f64 = 1024.0 * 1024.0 * 1024.0;
 
 pub const backends: []const []const u8 = &.{"cuda"};
 pub const families: []const api.Family = &.{
-    .{ .model_type = "mistral_large5", .formats = &.{ "mxfp4", "mxfp8", "bf16" } },
-    .{ .model_type = "nemochonk", .formats = &.{ "mxfp4", "mxfp8", "bf16" } },
+    .{ .model_type = "mistral_large5", .formats = &.{ "mxfp4", "mxfp8", "bf16", "exl3" } },
+    .{ .model_type = "nemochonk", .formats = &.{ "mxfp4", "mxfp8", "bf16", "exl3" } },
 };
 pub const serves: []const []const u8 = &.{ "--context", "--parallel", "--prompt-cache-gib", "--checkpoint-slots", "--no-drafts", "--drafter" };
 
@@ -175,6 +175,8 @@ fn inner(_: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
     const use_mtp = o.drafts and !use_dflash2 and (env.read(bool, "TF_NEMOCHONK_MTP", c.mtp != null) catch (c.mtp != null));
     const use_shortlist = env.read(bool, "TF_NEMOCHONK_SHORTLIST", true) catch true;
     const use_graphs = env.read(bool, "TF_NEMOCHONK_GRAPHS", true) catch true;
+    // TF_NEMOCHONK_ADAPTIVE_TOPK: 0x666c6f's L8 fold; non-boundary blocks route the fewest covering 90% (min 6).
+    const adaptive_topk = env.read(bool, "TF_NEMOCHONK_ADAPTIVE_TOPK", false) catch false;
     const dev_ord: c_int = @intCast(o.device orelse 0);
 
     const h = try gpa.create(Host);
@@ -195,6 +197,7 @@ fn inner(_: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
         .load_mtp = use_mtp,
         .build_shortlist = use_shortlist and (use_mtp or use_dflash2),
     });
+    if (h.model.?.has_exl3) try h.k.?.loadExl3(d);
 
     h.be_impl = try family.backend.CudaBackend.init(
         gpa,
@@ -207,6 +210,7 @@ fn inner(_: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
         @intCast(capacity),
         use_mtp,
         use_graphs,
+        adaptive_topk,
     );
     const m = h.be_impl.?;
     if (drafter_dir) |ddir| {
@@ -222,9 +226,11 @@ fn inner(_: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
     const boot_ms = @as(f64, @floatFromInt(std.Io.Clock.awake.now(io).nanoseconds - t0)) / 1e6;
     const df_vram: u64 = if (h.dflash2) |df| df.fixedBytes() else 0;
     const total_vram = h.model.?.total_vram_bytes + m.state.total_bytes + m.scratch.total_bytes + df_vram;
-    std.log.info("nemochonk_cuda: ready in {d:.0} ms ({d:.2} GiB VRAM, exact bf16+mxfp4, ctx={d}, mtp={}, dflash2={}, graphs={})", .{
+    const has_exl3 = h.model.?.has_exl3;
+    std.log.info("nemochonk_cuda: ready in {d:.0} ms ({d:.2} GiB VRAM, {s}, ctx={d}, mtp={}, dflash2={}, graphs={})", .{
         boot_ms,
         @as(f64, @floatFromInt(total_vram)) / GiB,
+        if (has_exl3) "EXL3+LBF11" else "exact bf16+mxfp4",
         capacity,
         use_mtp,
         use_dflash2,
@@ -238,7 +244,9 @@ fn inner(_: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
     h.clock = .{ .io = io };
     h.core = lanes.Engine.init(gpa, &h.config.?, active_backend, h.clock.clock());
 
-    const policy = if (use_dflash2)
+    const policy = if (has_exl3)
+        "Mistral 5 native CUDA SM12.1 (EXL3 4.0/3.0 bpw dense + pruned MoE + bit-exact LBF11 head + CUDA Graphs)"
+    else if (use_dflash2)
         "Mistral 5 Nano native CUDA SM12.1 (bit-exact LBF11 BF16 dense/head + exact BF16 KV + native MXFP4 experts + DFlash2 + CUDA Graphs)"
     else if (use_mtp)
         "Mistral 5 Nano native CUDA SM12.1 (bit-exact LBF11 BF16 dense/head + exact BF16 KV + native MXFP4 experts + 32K UTF-8 MTP + CUDA Graphs)"
@@ -295,6 +303,12 @@ fn words(_: ?*anyopaque, err: anyerror) ?[]const u8 {
         error.SnapshotIncompatible => "NemoChonk CUDA: cached prompt state is incompatible with current engine settings",
         error.NotNemochonkDFlash2 => "NemoChonk CUDA: --drafter directory is not a valid DFlash2DraftModel checkpoint",
         error.UnsupportedNemochonkDFlash2 => "NemoChonk CUDA: --drafter geometry does not match NemoChonk-Nano-95B",
+        error.MixedExl3FfnPair => "NemoChonk CUDA: mixed EXL3 and non-EXL3 W1/W2 FFN pairs are not supported",
+        error.MixedExl3FusedGroup => "NemoChonk CUDA: fused projection group mixes EXL3 and non-EXL3 tensors",
+        error.Exl3TransformMismatch => "NemoChonk CUDA: shared EXL3 .suh input transforms do not match across fused tensors or experts",
+        error.InvalidExl3ActiveInter => "NemoChonk CUDA: invalid EXL3 active_i width or expert intermediate padding",
+        error.Exl3KernelsNotLoaded => "NemoChonk CUDA: EXL3 CUDA modules were not initialized for this checkpoint",
+        error.UnsupportedExl3DenseDispatch => "NemoChonk CUDA: unsupported EXL3 weight routed to non-EXL3 dense dispatch",
         else => null,
     };
 }

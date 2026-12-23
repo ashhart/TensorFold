@@ -7,6 +7,8 @@ pub fn Session(comptime M: type) type {
         const Self = @This();
         const has_res = @hasDecl(M.ComputeEncoder, "useResources") and @hasField(M.ComputeEncoder, "id") and @hasDecl(M.objc, "Id");
         const res_table_len = 512;
+        /// Kernel encodes a command buffer admits before the session commits and reopens on a fresh one.
+        pub const encode_cap = 512;
         const ResEntry = struct {
             id: usize = 0,
             gen: u32 = 0,
@@ -43,6 +45,7 @@ pub fn Session(comptime M: type) type {
         next_seq: u64 = 0,
         label: []const u8 = "metal-queue",
         encoder_gen: u32 = 0,
+        encodes: usize = 0,
         res_table: if (has_res) [res_table_len]ResEntry else void = if (has_res) @splat(.{}) else {},
 
         pub fn init(a: std.mem.Allocator, queue: M.Queue) Self {
@@ -111,12 +114,17 @@ pub fn Session(comptime M: type) type {
 
         pub fn encoder(s: *Self) !M.ComputeEncoder {
             try s.ensureHealthy();
+            if (s.encodes >= encode_cap) {
+                try s.submit();
+                try s.begin();
+            }
             const cb = s.active orelse return error.MetalCommandMissing;
             try s.checkEpoch(s.active_epoch);
             if (s.encoding == null) {
                 s.encoding = cb.compute(.serial);
                 s.nextEncoderGen();
             }
+            s.encodes += 1;
             return s.encoding.?;
         }
 
@@ -186,6 +194,7 @@ pub fn Session(comptime M: type) type {
             s.active = cb.retain();
             s.encoding = enc;
             s.nextEncoderGen();
+            s.encodes = 0;
         }
 
         /// Transfer the retained command buffer after list admission; failures remain owned.
@@ -200,6 +209,7 @@ pub fn Session(comptime M: type) type {
             s.active = null;
             s.pool.?.pop();
             s.pool = null;
+            s.encodes = 0;
         }
 
         pub fn submitFor(s: *Self, handle: Submission) !void {
@@ -232,6 +242,7 @@ pub fn Session(comptime M: type) type {
             s.active = null;
             if (s.pool) |pool| pool.pop();
             s.pool = null;
+            s.encodes = 0;
         }
 
         pub fn copy(s: *Self, to: M.Buffer, to_offset: usize, from: M.Buffer, from_offset: usize, n: usize) !void {

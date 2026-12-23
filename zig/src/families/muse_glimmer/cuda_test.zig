@@ -323,3 +323,169 @@ test "muse_glimmer cuda kernels: fake driver loads all 8 symbols and packs exact
     try t.expectEqual(@as(c_uint, 4), Rec.calls[9].gy);
     try t.expectEqual(@as(c_uint, 128), Rec.calls[9].bx);
 }
+
+test "muse_glimmer launchAttention keeps 16/8 Split-KV across rows <= 128 within allocated part_o" {
+    const q4k = @import("cuda_q4_kernels.zig");
+    const fwd = @import("cuda_forward.zig");
+    const wts_mod = @import("cuda_weights.zig");
+    const kv_mod = @import("cuda_kv.zig");
+    const lin_mod = @import("cuda_linear.zig");
+    const Rec = struct {
+        const Call = struct { func: usize, gx: c_uint, gy: c_uint, gz: c_uint };
+        var next_ptr: u64 = 0x10_0000;
+        var flash_fn: usize = 0;
+        var reduce_fn: usize = 0;
+        var next_fn: usize = 1;
+        var alloc_sizes: [32]usize = @splat(0);
+        var alloc_ptrs: [32]u64 = @splat(0);
+        var alloc_n: usize = 0;
+        var calls: [32]Call = undefined;
+        var call_n: usize = 0;
+        fn alloc(out: *cuda.abi.DevicePtr, bytes: usize) callconv(.c) cuda.abi.Result {
+            const addr = next_ptr;
+            next_ptr += (bytes + 255) & ~@as(usize, 255);
+            if (alloc_n < alloc_sizes.len) {
+                alloc_ptrs[alloc_n] = addr;
+                alloc_sizes[alloc_n] = bytes;
+                alloc_n += 1;
+            }
+            out.* = addr;
+            return 0;
+        }
+        fn free(_: cuda.abi.DevicePtr) callconv(.c) cuda.abi.Result {
+            return 0;
+        }
+        fn htod(_: cuda.abi.DevicePtr, _: ?*const anyopaque, _: usize) callconv(.c) cuda.abi.Result {
+            return 0;
+        }
+        fn memset(_: cuda.abi.DevicePtr, _: u8, _: usize, _: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
+            return 0;
+        }
+        fn sync(_: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
+            return 0;
+        }
+        fn loadMod(out: *cuda.abi.Module, _: ?*const anyopaque) callconv(.c) cuda.abi.Result {
+            out.* = @ptrFromInt(0x1000);
+            return 0;
+        }
+        fn unloadMod(_: cuda.abi.Module) callconv(.c) cuda.abi.Result {
+            return 0;
+        }
+        fn getFn(out: *cuda.abi.Function, _: cuda.abi.Module, name: [*:0]const u8) callconv(.c) cuda.abi.Result {
+            const id = next_fn;
+            next_fn += 1;
+            const s = std.mem.span(name);
+            if (std.mem.eql(u8, s, "tf_mg_gqa_flash_mma")) flash_fn = id;
+            if (std.mem.eql(u8, s, "tf_mg_gqa_reduce_gated")) reduce_fn = id;
+            out.* = @ptrFromInt(id);
+            return 0;
+        }
+        fn launch(f: cuda.abi.Function, gx: c_uint, gy: c_uint, gz: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: cuda.abi.Stream, _: ?[*]?*anyopaque, _: ?[*]?*anyopaque) callconv(.c) cuda.abi.Result {
+            calls[call_n] = .{ .func = @intFromPtr(f), .gx = gx, .gy = gy, .gz = gz };
+            call_n += 1;
+            return 0;
+        }
+        fn sizeOfPtr(ptr: u64) usize {
+            for (alloc_ptrs[0..alloc_n], alloc_sizes[0..alloc_n]) |ap, sz| if (ap == ptr) return sz;
+            return 0;
+        }
+    };
+    Rec.next_ptr = 0x10_0000;
+    Rec.flash_fn = 0;
+    Rec.reduce_fn = 0;
+    Rec.next_fn = 1;
+    Rec.alloc_n = 0;
+    Rec.call_n = 0;
+    var drv: cuda.Driver = undefined;
+    drv.api.cuMemAlloc_v2 = Rec.alloc;
+    drv.api.cuMemFree_v2 = Rec.free;
+    drv.api.cuMemcpyHtoD_v2 = Rec.htod;
+    drv.api.cuMemsetD8Async = Rec.memset;
+    drv.api.cuStreamSynchronize = Rec.sync;
+    drv.api.cuModuleLoadData = Rec.loadMod;
+    drv.api.cuModuleUnload = Rec.unloadMod;
+    drv.api.cuModuleGetFunction = Rec.getFn;
+    drv.api.cuLaunchKernel = Rec.launch;
+
+    var cfg: Config = .{
+        .layers = 2,
+        .hidden = 256,
+        .heads = 4,
+        .kv_heads = 1,
+        .head_dim = 128,
+        .intermediate = 512,
+        .vocab = 256,
+        .max_position = 4096,
+        .sliding_window = 64,
+        .rms_norm_eps = 1e-5,
+        .post_norm_eps = 1e-8,
+        .qk_scale_factor = 3.87,
+        .output_multiplier = 0.2,
+        .final_logit_softcapping = 20.0,
+    };
+    cfg.layer_kind[0] = .sliding;
+    cfg.layer_kind[1] = .full;
+    cfg.layer_theta[0] = 500000.0;
+
+    const fake_img align(8) = [_]u8{ 1, 2, 3, 4, 5, 6, 7, 8 };
+    var ops = try kernels.Ops.loadImages(&drv, &fake_img, &fake_img);
+    defer ops.unload();
+    var q4_ops = try q4k.Q4Ops.loadImage(&drv, &ops, &fake_img);
+    defer q4_ops.unload();
+    const st: cuda.Stream = .{ .d = &drv, .handle = null };
+    var kv = try kv_mod.KvCache.init(t.allocator, &drv, st, &cfg, 256, 1, 130);
+    defer kv.deinit();
+    var dummy_w: wts_mod.Weights = undefined;
+    dummy_w.config = cfg;
+    dummy_w.q4 = null;
+    var dummy_lin: lin_mod.LinearRunner = undefined;
+    var eng = try fwd.Engine.init(t.allocator, &drv, st, &ops, &dummy_w, &kv, &dummy_lin, 130);
+    defer eng.deinit();
+    try eng.attachTurbo(&q4_ops, false);
+
+    const part_o_bytes = Rec.sizeOfPtr(eng.sc.part_o);
+    try t.expectEqual(@as(usize, 64 * cfg.heads * 16 * cfg.head_dim * @sizeOf(f32)), part_o_bytes);
+
+    for ([_]u32{ 1, 16, 24, 32, 48, 64, 96, 128 }) |rows| {
+        for ([_]bool{ true, false }) |is_full| {
+            const want_splits: c_uint = if (is_full) 16 else 8;
+            const want_chunks: usize = if (rows > 64) 2 else 1;
+            Rec.call_n = 0;
+            try eng.launchAttention(rows, 0x100, 0x200, 0x300, 0x400, 0x500, 0x600, 256, if (is_full) 0 else 64, is_full);
+            try t.expectEqual(want_chunks * 2, Rec.call_n);
+            var rem = rows;
+            for (0..want_chunks) |ci| {
+                const take = @min(@as(u32, 64), rem);
+                rem -= take;
+                const c_flash = Rec.calls[ci * 2];
+                const c_red = Rec.calls[ci * 2 + 1];
+                try t.expectEqual(Rec.flash_fn, c_flash.func);
+                try t.expectEqual(want_splits, c_flash.gz);
+                try t.expectEqual((take + 15) >> 4, c_flash.gy);
+                try t.expect(@as(usize, take) * cfg.heads * want_splits * cfg.head_dim * @sizeOf(f32) <= part_o_bytes);
+                try t.expectEqual(Rec.reduce_fn, c_red.func);
+                try t.expectEqual(take, c_red.gy);
+            }
+        }
+    }
+    Rec.call_n = 0;
+    try eng.launchAttention(129, 0x100, 0x200, 0x300, 0x400, 0x500, 0x600, 256, 0, true);
+    try t.expectEqual(@as(usize, 1), Rec.call_n);
+    try t.expectEqual(Rec.flash_fn, Rec.calls[0].func);
+    try t.expectEqual(@as(c_uint, 1), Rec.calls[0].gz);
+
+    Rec.alloc_n = 0;
+    var eng16 = try fwd.Engine.init(t.allocator, &drv, st, &ops, &dummy_w, &kv, &dummy_lin, 16);
+    defer eng16.deinit();
+    try eng16.attachTurbo(&q4_ops, false);
+    const part16_bytes = Rec.sizeOfPtr(eng16.sc.part_o);
+    try t.expectEqual(@as(usize, 16 * cfg.heads * 16 * cfg.head_dim * @sizeOf(f32)), part16_bytes);
+    Rec.call_n = 0;
+    try eng16.launchAttention(32, 0x100, 0x200, 0x300, 0x400, 0x500, 0x600, 256, 0, true);
+    try t.expectEqual(@as(usize, 4), Rec.call_n);
+    for (0..2) |ci| {
+        try t.expectEqual(@as(c_uint, 16), Rec.calls[ci * 2].gz);
+        try t.expectEqual(@as(c_uint, 1), Rec.calls[ci * 2].gy);
+        try t.expectEqual(@as(c_uint, 16), Rec.calls[ci * 2 + 1].gy);
+    }
+}

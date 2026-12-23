@@ -41,8 +41,12 @@ const valid = @import("environment_peer_fabric_valid.zig").cases(@TypeOf(valid_c
     .{ .name = "TF_GEMMA4_FORK_PREFILL", .raw = "1", .n = 1 },
     .{ .name = "TF_GEMMA4_GRAMMAR_HISTORY", .raw = "1", .n = 1 },
     .{ .name = "TF_GEMMA4_SHARED_GRAMMAR", .raw = "1", .n = 1 },
+    .{ .name = "TF_GEMMA4_V_ONLY", .raw = "0", .n = 0 },
+    .{ .name = "TF_GEMMA4_V_ONLY", .raw = "1", .n = 1 },
     .{ .name = "TF_QWEN35_CUDA_TAIL", .raw = "1", .n = 1 },
     .{ .name = "TF_QWEN4_METAL_PROJECTION", .raw = "scalar", .n = 0 },
+    .{ .name = "TF_QWEN4_METAL_PROJECTION", .raw = "wide", .n = 1 },
+    .{ .name = "TF_QWEN4_METAL_PROJECTION", .raw = "auto", .n = 2 },
     .{ .name = "TENSORFOLD_GEMMA_CACHE_POOL", .raw = "/tmp/tf-cache", .n = 0 },
 };
 
@@ -142,7 +146,7 @@ test "environment: range, enum, whitespace and native prompt geometry refusals a
         .{ "TF_Q27_GEMM", "wide" },                               .{ "TF_Q27_GEMM", "NARROW" },
         .{ "TF_QWEN4_CUDA_EXL3", "2" },                           .{ "TF_QWEN4_CUDA_EXL3", "true" },
         .{ "TF_Q27_TAIL", "on" },                                 .{ "TF_Q27_TAIL", "OFF" },
-        .{ "TF_QWEN4_METAL_PROJECTION", "wide" },                 .{ "TF_QWEN4_METAL_PROJECTION", "SCALAR" },
+        .{ "TF_QWEN4_METAL_PROJECTION", "WIDE" },                 .{ "TF_QWEN4_METAL_PROJECTION", "SCALAR" },
         .{ "TF_Q27_POCKET_OFF", "no\ncontrol" },                  .{ "TF_QWEN_KEEP_LATE", "2" },
         .{ "TF_TIMING", "2" },                                    .{ "TF_NO_TREES", "true" },
         .{ "TF_GEMMA4_ARGMAX_GRAPH", "2" },                       .{ "TF_GEMMA4_ARGMAX_GRAPH", "on" },
@@ -232,11 +236,11 @@ test "environment: inactive carveout size and disabled trees are still ignored" 
     try t.expect(std.mem.indexOf(u8, why, "TF_CUDA_CARVEOUT_MIB=\"bad-size\"") != null);
 }
 
-test "environment: video refusal describes the token budget without advertising a storage maximum" {
-    const why = try e.describe(a, "TENSORFOLD_VIDEO_TOKENS", "bad-value");
+test "environment: unbounded u64 refusal describes the form without advertising a storage maximum" {
+    const why = try e.describe(a, "TF_GLM_DFLASH2_LOG", "bad-value");
     defer a.free(why);
     try t.expectEqualStrings(
-        "TENSORFOLD_VIDEO_TOKENS=\"bad-value\": expected a nonnegative whole video-token budget (default 16384; unsigned 64-bit count)",
+        "TF_GLM_DFLASH2_LOG=\"bad-value\": expected a whole unsigned 64-bit round count (0 logs no drafts)",
         why,
     );
     try t.expect(std.mem.indexOf(u8, why, "18446744073709551615") == null);
@@ -338,7 +342,7 @@ const Alias = struct {
     pub fn get(v: Alias, name: []const u8) ?[]const u8 {
         if (std.mem.eql(u8, name, "TENSORFOLD_TOOL_GRAMMAR")) return v.canonical;
         if (std.mem.eql(u8, name, "TF_DSV41_TOOL_GRAMMAR")) return "bad";
-        return if (std.mem.eql(u8, name, "TENSORFOLD_VIDEO_TOKENS")) v.video else null;
+        return if (std.mem.eql(u8, name, "TENSORFOLD_RESTORE_PREFETCH")) v.video else null;
     }
 };
 

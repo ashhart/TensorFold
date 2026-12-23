@@ -259,6 +259,10 @@ pub fn route(o: ops.Ops, args: []const Arg, kwargs: []const Kw) !bool {
         .prune = try pruneArg(c, 20),
         .eps = if (try c.opt(21)) |_| @floatCast(try c.float(21)) else 0,
     };
+    if (args.len == 23) {
+        try @import("kernels_non_bos_guard.zig").launch(o, a, try c.ptr(22), try c.u(10), try c.u(11), try c.u(12), @intCast(numel(lg)), @intCast(numel(cnt)));
+        return true;
+    }
     try o.route(a, try c.u(10), try c.u(11), try c.u(12), @intCast(numel(lg)), @intCast(numel(cnt)));
     return true;
 }

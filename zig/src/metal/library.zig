@@ -35,6 +35,13 @@ pub const CompileOptions = struct {
     pub fn mlx() CompileOptions {
         return .{ .language = mlxLanguage(objc.osVersion().major) };
     }
+
+    /// Safe math, precise fp32 functions, and MLX's language version for this OS.
+    pub fn mlxPrecise() CompileOptions {
+        var o = mlx();
+        o.math_functions = .precise;
+        return o;
+    }
 };
 
 /// MLX's custom-kernel language version on macOS `major`: 4.1 from 27, 4.0 on 26, 3.2 on 15, else 3.1.
@@ -215,7 +222,81 @@ pub const Pipeline = struct {
         return objc.msg(usize, self.id, "staticThreadgroupMemoryLength", .{});
     }
 
+    /// Compile `source` with `options` and build one non-indirect pipeline `name`, releasing the library on return.
+    pub fn fromSource(device: Device, source: []const u8, options: CompileOptions, name: []const u8) Error!Pipeline {
+        const lib = try Library.fromSource(device, source, options);
+        defer lib.deinit();
+        return init(device, lib, name, false);
+    }
+
+    /// Build `names.len` pipelines from `library` into `out`, rolling back earlier pipelines on failure.
+    pub fn loadAll(device: Device, library: Library, names: anytype, out: []Pipeline, indirect: bool) Error!void {
+        std.debug.assert(out.len == names.len);
+        var built_count: usize = 0;
+        errdefer deinitAll(out[0..built_count]);
+        for (names, 0..) |name, i| {
+            out[i] = try init(device, library, name, indirect);
+            built_count += 1;
+        }
+    }
+
+    /// Compile `source` with `options` and build `names.len` non-indirect pipelines into `out`.
+    pub fn fromSourceAll(device: Device, source: []const u8, options: CompileOptions, names: anytype, out: []Pipeline) Error!void {
+        const lib = try Library.fromSource(device, source, options);
+        defer lib.deinit();
+        try loadAll(device, lib, names, out, false);
+    }
+
+    pub fn deinitAll(pipes: []const Pipeline) void {
+        for (pipes) |p| p.deinit();
+    }
+
     pub fn deinit(self: Pipeline) void {
         objc.release(self.id);
     }
 };
+
+/// Fixed-size table of Metal compute pipelines addressed by comptime kernel name or index.
+pub fn PipelineTable(comptime names: anytype) type {
+    return struct {
+        const Self = @This();
+        items: [names.len]Pipeline,
+
+        pub fn init(device: Device, library: Library) Error!Self {
+            return initIndirect(device, library, false);
+        }
+
+        pub fn initIndirect(device: Device, library: Library, indirect: bool) Error!Self {
+            var out: Self = undefined;
+            try Pipeline.loadAll(device, library, names, &out.items, indirect);
+            return out;
+        }
+
+        pub fn fromSource(device: Device, source: []const u8, options: CompileOptions) Error!Self {
+            var out: Self = undefined;
+            try Pipeline.fromSourceAll(device, source, options, names, &out.items);
+            return out;
+        }
+
+        pub fn get(self: *const Self, comptime key: []const u8) Pipeline {
+            inline for (names, 0..) |name, i| if (comptime std.mem.eql(u8, name, key)) return self.items[i];
+            @compileError("unknown Metal pipeline " ++ key);
+        }
+
+        pub fn deinit(self: *Self) void {
+            Pipeline.deinitAll(&self.items);
+        }
+    };
+}
+
+test "PipelineTable: mlxPrecise preserves mlx language and comptime table resolves names" {
+    const base = CompileOptions.mlx();
+    const precise = CompileOptions.mlxPrecise();
+    try std.testing.expectEqual(base.language, precise.language);
+    try std.testing.expectEqual(types.MathMode.safe, precise.math_mode);
+    try std.testing.expectEqual(types.MathFunctions.precise, precise.math_functions);
+    const Table = PipelineTable([_][:0]const u8{ "alpha", "beta" });
+    var table: Table = .{ .items = .{ .{ .id = @ptrFromInt(16) }, .{ .id = @ptrFromInt(32) } } };
+    try std.testing.expectEqual(@as(usize, 16), @intFromPtr(table.get("alpha").id));
+    try std.testing.expectEqual(@as(usize, 32), @intFromPtr(table.get("beta").id));
+}

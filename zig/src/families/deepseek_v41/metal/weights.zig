@@ -93,6 +93,7 @@ pub const Layer = struct {
     ix_wp: ?Ref = null,
     gate_w: Ref,
     gate_b: Ref,
+    non_bos_bias: ?mtl.Buffer = null,
     /// the image rows' routing bias (`ffn.gate.bias_vl`), set when the vision tower is loaded; null: text only
     gate_bvl: ?Ref = null,
     shared: [3]Fp8,
@@ -109,6 +110,7 @@ pub const Layer = struct {
     /// The arena and table are the layer's own; mapped shards belong to their `Map`.
     pub fn deinit(l: *Layer) void {
         if (l.tfq6) |*t| t.deinit();
+        if (l.non_bos_bias) |b| b.deinit();
         l.arena.deinit();
         l.table.deinit();
     }
@@ -398,6 +400,7 @@ pub fn loadStored(a: std.mem.Allocator, io: std.Io, device: mtl.Device, pack: *c
     var w: Layer = undefined;
     w.layer = layer;
     w.gate_bvl = null;
+    w.non_bos_bias = null;
     w.x3 = null;
     w.tfq6 = null;
     // the block's storage picks the projections: the release's FP8 and MXFP4, or an EXL3 pack's trellises

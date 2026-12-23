@@ -1,6 +1,6 @@
 /// Our Metal sources, compiled into one metallib that executables embed.
 pub const kernels = [_][]const u8{
-    "zig/kernels/metal/runtime_tests.metal",
+    "zig/kernels/metal/core/runtime_tests.metal",
     "zig/kernels/metal/nemotron/expert_rows_aot.metal",
     "zig/kernels/metal/nemotron/add_norm_moe_xs.metal", // for the hand-authored <4096,512,1> (add_norm_moe_xs_bolt) instantiation
 };
@@ -61,6 +61,7 @@ pub const muse_glimmer_headers = [_][]const u8{"mg_common.h"};
 pub const muse_glimmer_kernels = [_][]const u8{
     "mg_dense.metal",
     "mg_dense_fused.metal",
+    "mg_q4k.metal",
     "mg_ops.metal",
     "mg_attn.metal",
     "mg_attn_nax.metal",

@@ -119,10 +119,14 @@ fn sameAt(a: Allocator, text: []const u8, name: []const u8, stride: usize, cap: 
     try t.expect(streamed.opened and !streamed.closed);
     try t.expectEqualStrings(whole.content.items, streamed.content.items);
     try t.expectEqualStrings(whole.finish, streamed.finish);
-    if (whole.calls.items.len != streamed.calls.items.len)
+    // a whole chat reply withholds the cut (last) call whose arguments do not parse; the stream sent it
+    const n = whole.calls.items.len;
+    const withheld = std.mem.eql(u8, whole.finish, "length") and streamed.calls.items.len == n + 1 and
+        !try std.json.validate(a, streamed.calls.items[n].args.items);
+    if (n + @intFromBool(withheld) != streamed.calls.items.len)
         std.debug.print("GLM call-count mismatch: stride={d} cap={?d} chars={d}\n", .{ stride, cap, text.len });
-    try t.expectEqual(whole.calls.items.len, streamed.calls.items.len);
-    for (whole.calls.items, streamed.calls.items) |expected, actual| {
+    try t.expectEqual(n + @intFromBool(withheld), streamed.calls.items.len);
+    for (whole.calls.items, streamed.calls.items[0..n]) |expected, actual| {
         try t.expect(actual.header);
         try t.expectEqualStrings(expected.name, actual.name);
         try t.expectEqualStrings(expected.args.items, actual.args.items);

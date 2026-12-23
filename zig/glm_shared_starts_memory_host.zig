@@ -57,6 +57,7 @@ pub fn main() !void {
     e.capacity = check.capacity;
     e.share_pages = false;
     e.mtp = false;
+    e.has_drafter = false;
     const snapshot_budget = 4 * e.stateBytes(check.capacity - 64);
     const pool_pages = 3 * glm.pages.tableLen(check.capacity) + 8;
     const pool_bytes = pool_pages * per_page;

@@ -11,7 +11,11 @@ pub const kv_exponent_pack = @import("kv_exponent_pack/root.zig");
 pub const boot_manifest = @import("boot_manifest/root.zig");
 pub const zero_trust = @import("zero_trust/root.zig");
 pub const edit_copy_drafter = @import("edit_copy_drafter/root.zig");
-pub const day0_admit = @import("myelin/day0_admit.zig");
+pub const myelin_day0_admit = if (@import("myelin_build_options").enabled) @import("tf_myelin_day0_admit") else struct {
+    pub fn config(_: @import("std").mem.Allocator, _: []const u8, _: *[]const u8) !?void {
+        return null;
+    }
+};
 
 pub const startup_receipt = @import("profile").startup_receipt;
 pub const benchmark_group = @import("benchmark_group.zig");
@@ -89,6 +93,7 @@ pub const y4m = @import("y4m.zig"); // BT.709 YUV4MPEG2 out, beside the decoders
 pub const gpu_preflight = @import("gpu_preflight/root.zig");
 pub const proposal_vocab = @import("proposal_vocab.zig");
 pub const ids_json = @import("ids_json.zig");
+pub const json_typed = @import("json_typed.zig");
 pub const affine4_host = @import("affine4_host.zig");
 pub const affine4_fold = @import("affine4_fold.zig");
 pub const shard_edit = @import("shard_edit.zig");
@@ -281,6 +286,7 @@ test {
     _ = prompt_tail;
     _ = @import("copy_index.zig");
     _ = ids_json;
+    _ = json_typed;
     _ = pipeline_registry;
     _ = proposal_vocab;
     _ = proposal_rows;
@@ -314,6 +320,7 @@ pub const tree_slots = @import("tree_slots.zig");
 pub const exl3_layout = @import("exl3_layout.zig");
 
 pub const exl3_prepare = @import("exl3_prepare.zig");
+pub const exl3_fast_dispatch = @import("exl3_fast_dispatch.zig");
 
 pub const weight_only_contract = @import("contract/weight_only.zig");
 pub const weight_only_cuda_adapter = @import("weight_only_cuda_impl.zig").Adapter;

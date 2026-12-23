@@ -4,6 +4,7 @@ const cuda = @import("cuda");
 const config = @import("../config.zig");
 const shards_mod = @import("shards.zig");
 const kernels = @import("kernels.zig");
+const kt = @import("kernel_types.zig");
 
 const TensorLoc = shards_mod.TensorLoc;
 const Driver = cuda.Driver;
@@ -53,6 +54,7 @@ pub fn precomputeReadSc(v: [3]f32) [3]f32 {
 
 pub const Gdp = struct {
     qkvg_fused: DenseWeight,
+    db_bf16: ?DenseWeight = null,
     wo: DenseWeight,
     conv_q: Ref,
     conv_k: Ref,
@@ -73,6 +75,7 @@ pub const Indexer = struct {
 
 pub const Dsa = struct {
     qkv_fused: DenseWeight,
+    ix_wk_bf16: ?DenseWeight = null,
     wo: DenseWeight,
     indexer: ?Indexer = null,
 };
@@ -94,9 +97,51 @@ pub const Moe = struct {
     up_proj: DenseWeight,
     shared_w1: DenseWeight,
     shared_w2: DenseWeight,
-    table: DeviceBuffer,
-    experts_lo: DeviceBuffer,
-    experts_hi: DeviceBuffer,
+    table: ?DeviceBuffer = null,
+    experts_lo: ?DeviceBuffer = null,
+    experts_hi: ?DeviceBuffer = null,
+    exl3_moe: ?kt.Exl3MoeWeight = null,
+
+    pub fn expertBytes(m: Moe) u64 {
+        var n: u64 = 0;
+        if (m.experts_lo) |b| n += b.len;
+        if (m.experts_hi) |b| n += b.len;
+        if (m.exl3_moe) |em| n += em.slab.len;
+        return n;
+    }
+
+    pub fn empty() Moe {
+        return .{
+            .shortcut_norm = .{ .ptr = 0 },
+            .gate_down_fused = undefined,
+            .gate = undefined,
+            .router_biases = .{ .ptr = 0 },
+            .down_proj = undefined,
+            .expert_norm = .{ .ptr = 0 },
+            .up_proj = undefined,
+            .shared_w1 = undefined,
+            .shared_w2 = undefined,
+        };
+    }
+
+    pub fn freeExperts(m: *Moe) void {
+        if (m.table) |*t| {
+            t.free();
+            m.table = null;
+        }
+        if (m.experts_hi) |*b| {
+            b.free();
+            m.experts_hi = null;
+        }
+        if (m.experts_lo) |*b| {
+            b.free();
+            m.experts_lo = null;
+        }
+        if (m.exl3_moe) |*em| {
+            em.slab.free();
+            m.exl3_moe = null;
+        }
+    }
 };
 
 pub const Block = struct {

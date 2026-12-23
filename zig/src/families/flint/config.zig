@@ -1,5 +1,7 @@
 //! Flint's shape from config.json: per-layer attention kind (sliding with RoPE, full without), dense or routed MLP.
 const std = @import("std");
+const fields = @import("config_fields");
+const cf = fields.Family(error.BadFlintConfig);
 
 pub const max_layers = 128;
 pub const Kind = enum { sliding, full };
@@ -47,18 +49,11 @@ fn field(o: std.json.ObjectMap, key: []const u8) !std.json.Value {
     };
 }
 
-fn number(v: std.json.Value) !f64 {
-    return switch (v) {
-        .integer => |i| @floatFromInt(i),
-        .float => |f| f,
-        else => error.BadFlintConfig,
-    };
-}
+const number = cf.float;
 
 fn int(o: std.json.ObjectMap, key: []const u8) !u32 {
-    const v = try field(o, key);
-    if (v != .integer or v.integer <= 0 or v.integer > std.math.maxInt(u32)) return error.BadFlintConfig;
-    return @intCast(v.integer);
+    _ = try field(o, key);
+    return cf.int(u32, o, key, fields.positive_u32);
 }
 
 /// Layer ids listed under `key`, as a set.

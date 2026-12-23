@@ -355,8 +355,10 @@ test {
     _ = @import("slide_metrics_test.zig");
     _ = @import("slide_metrics_off_test.zig");
     _ = @import("cli_slide_drift_test.zig");
+    _ = @import("cli_variant_test.zig");
     _ = @import("myelin_test.zig");
-    _ = @import("myelin_route_test.zig");
+    _ = @import("myelin_hive_route_test.zig");
+    _ = @import("myelin_hive_console_test.zig");
     _ = @import("slide_whom.zig");
     _ = @import("slide_subject.zig");
     _ = @import("slide_span.zig");
@@ -567,4 +569,5 @@ test {
     _ = @import("images_edits_test.zig");
     _ = @import("oecp_test.zig");
     _ = @import("server_gpa.zig");
+    _ = @import("gguf_serve_test.zig");
 }

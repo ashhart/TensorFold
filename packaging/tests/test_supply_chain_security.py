@@ -33,7 +33,6 @@ INSTALL_SH = REPO_ROOT / "packaging" / "install.sh"
 INSTALL_PS1 = REPO_ROOT / "packaging" / "install.ps1"
 TRUST_JSON = REPO_ROOT / "packaging" / "runtime-trust.json"
 DOCKERFILE = REPO_ROOT / "Dockerfile"
-DOCKERFILE_CUDA = REPO_ROOT / "packaging" / "docker" / "Dockerfile.cuda"
 GRAMMAR_LIB = REPO_ROOT / "zig" / "src" / "platform" / "grammar_library.zig"
 GRAMMAR_BUILD = REPO_ROOT / "zig" / "build" / "grammar.zig"
 GRAMMAR_WF = REPO_ROOT / ".github" / "workflows" / "grammar-xgrammar.yml"
@@ -296,6 +295,9 @@ class SupplyChainStaticTests(unittest.TestCase):
         self.assertNotIn('pip install -e ".[dev]"', wf_text)
         self.assertIn("uv sync --frozen", wf_text)
         self.assertIn("astral-sh/setup-uv@", wf_text)
+        checkouts = re.findall(r"uses:\s*actions/checkout@", wf_text)
+        self.assertGreaterEqual(len(checkouts), 3)
+        self.assertEqual(wf_text.count("persist-credentials: false"), len(checkouts))
         self.assertIn('name = "cryptography"', WEB_LOCK.read_text(encoding="utf-8"))
         self.assertIn("uv sync --frozen", WEB_README.read_text(encoding="utf-8"))
 
@@ -307,8 +309,6 @@ class SupplyChainStaticTests(unittest.TestCase):
         sig_pos = doc.index("openssl pkeyutl -verify")
         sha_pos = doc.index('sha256sum -c "$a.sha256"')
         self.assertLess(sig_pos, sha_pos, "Dockerfile must verify Ed25519 signature BEFORE trusting $a.sha256")
-        cuda_doc = DOCKERFILE_CUDA.read_text(encoding="utf-8")
-        self.assertRegex(cuda_doc, r"(?m)^FROM\s+\S+@sha256:[0-9a-f]{64}\s+AS\s+fetch", "Dockerfile.cuda stage 1 FROM must be digest-pinned")
 
 
 if __name__ == "__main__":

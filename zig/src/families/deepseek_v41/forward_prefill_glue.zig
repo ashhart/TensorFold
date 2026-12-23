@@ -197,6 +197,10 @@ pub fn glueOne(ctx: *anyopaque, r: *run.Runner, c: *const calls.Call) anyerror!v
         return copy(r, buf + bytesOf(carry), try r.tensorAddr(x[1].arg.t), bytesOf(x[1].arg.t));
     }
     if (eql(u8, step, "stream_merge")) return longpf.merge(&st.long, f.gpa, r, c);
+    if (eql(u8, step, "select_gather")) {
+        const part = x[0].arg.t;
+        return f.comm.allGather(try r.tensorAddr(part), try r.tensorAddr(x[1].arg.t), numel(part), .i32, r.stream.handle);
+    }
     // TF_DSV41_PF_TBO: A's ratio-2 carry into the slot at its layer's end; the pair's closing join has nothing to run
     if (eql(u8, step, "copy_rows")) return copy(r, try r.tensorAddr(x[1].arg.t), try r.tensorAddr(x[0].arg.t), bytesOf(x[0].arg.t));
     if (eql(u8, step, "tbo_join")) return;
@@ -205,7 +209,10 @@ pub fn glueOne(ctx: *anyopaque, r: *run.Runner, c: *const calls.Call) anyerror!v
     if (eql(u8, step, "ced_stash") or eql(u8, step, "ced_load")) return stashCopy(f, r, c, eql(u8, step, "ced_stash"));
     if (eql(u8, step, "zeros")) return zero(r, try r.tensorAddr(x[0].arg.t), bytesOf(x[0].arg.t));
     if (eql(u8, step, "image_keep")) return (try hooks.vision()).keep(f, r, c);
-    if (eql(u8, step, "image_split") or eql(u8, step, "image_merge")) return (try hooks.vision()).split(f, r, c, eql(u8, step, "image_merge"));
+    if (eql(u8, step, "image_split") or eql(u8, step, "image_merge")) {
+        if (f.opts.non_bos_guard and eql(u8, step, "image_split") and r.addressOf("w.guard.text_pos") != null) try @import("cuda_non_bos_guard.zig").textPositions(f, r);
+        return (try hooks.vision()).split(f, r, c, eql(u8, step, "image_merge"));
+    }
     if (eql(u8, step, "gm_ticket_again")) return zero(r, try r.tensorAddr(x[0].arg.t), bytesOf(x[0].arg.t)); // vision.moe's text call: the same layer
     if (eql(u8, step, "cand_keys")) {
         const blocks = x[0].arg.t;

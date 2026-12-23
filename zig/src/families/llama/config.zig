@@ -1,5 +1,7 @@
 //! Llama and Mistral admission: dense GQA, 128-wide heads, default or Llama 3 RoPE; `qualified` checkpoints only.
 const std = @import("std");
+const fields = @import("config_fields");
+const cf = fields.Family(error.BadLlamaConfig);
 const quant = @import("quant.zig");
 const rope_llama3 = @import("../../core/rope_llama3.zig");
 const looped = @import("looped.zig");
@@ -185,26 +187,18 @@ pub const Config = struct {
 };
 
 pub fn object(v: std.json.Value) Error!std.json.ObjectMap {
-    return if (v == .object) v.object else error.BadLlamaConfig;
+    return cf.object(v);
 }
 
-fn number(v: std.json.Value) Error!f64 {
-    return switch (v) {
-        .integer => |i| @floatFromInt(i),
-        .float => |f| f,
-        else => error.BadLlamaConfig,
-    };
-}
+const number = cf.float;
 
 pub fn integer(o: std.json.ObjectMap, key: []const u8) Error!i64 {
-    const v = o.get(key) orelse return error.BadLlamaConfig;
-    return if (v == .integer) v.integer else error.BadLlamaConfig;
+    return cf.int(i64, o, key, fields.any_int);
 }
 
 /// `key`'s integer, or `default` when absent.
 fn integerOr(o: std.json.ObjectMap, key: []const u8, default: i64) Error!i64 {
-    if (o.get(key) == null) return default;
-    return integer(o, key);
+    return cf.optInt(i64, o, key, .refused, fields.any_int, default);
 }
 
 pub fn isString(v: ?std.json.Value, expected: []const u8) bool {

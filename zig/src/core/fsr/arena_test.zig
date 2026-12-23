@@ -189,3 +189,59 @@ test "FSR demand finds an expert a forecast displaced, when that forecast's read
     try std.testing.expectEqual(@as(usize, 36), source.bytes.load(.monotonic));
     try std.testing.expectEqual(@as(u64, 1), s.cancelled_forecasts);
 }
+
+const Tuned = struct {
+    gate: *Gate,
+    started: *std.atomic.Value(usize), // the thread that called `aheadStarted`, 0 before
+    starts: *std.atomic.Value(u32),
+    pub const ahead_batch = 2;
+    var size: std.atomic.Value(usize) = .init(1);
+    pub fn fileSize(h: Tuned, which: usize) !u64 {
+        return h.gate.fileSize(which);
+    }
+    pub fn readAt(h: Tuned, which: usize, dst: []u8, at: u64) !usize {
+        return h.gate.readAt(which, dst, at);
+    }
+    pub fn aheadBatch() usize {
+        return size.load(.monotonic);
+    }
+    pub fn aheadStarted(h: Tuned) void {
+        h.started.store(std.Thread.getCurrentId(), .release);
+        _ = h.starts.fetchAdd(1, .acq_rel);
+    }
+};
+
+/// Of a three-expert forecast whose first read is held, how many the worker has taken.
+fn takenAtOnce(batch: usize) !usize {
+    var source: Gate = .{ .enabled = true };
+    var started: std.atomic.Value(usize) = .init(0);
+    var starts: std.atomic.Value(u32) = .init(0);
+    Tuned.size.store(batch, .monotonic);
+    const ex = experts();
+    var memory: [9][6 * 4]u8 = undefined;
+    var slabs: [9][]u8 = undefined;
+    for (&slabs, &memory) |*dst, *src| dst.* = src;
+    var s = try arena.Arena(Tuned).init(std.testing.allocator, .{ .gate = &source, .started = &started, .starts = &starts }, &ex, @splat(4), slabs);
+    defer s.deinit();
+    defer source.release.store(true, .release);
+    try s.forecast(&.{ 1, 2, 3 });
+    while (!source.entered.load(.acquire)) std.Thread.yield() catch {};
+    const taken = @min(s.next.load(.acquire), s.ahead_count);
+    source.release.store(true, .release);
+    while (s.finished.load(.acquire) < 3) std.Thread.yield() catch {};
+    try s.join();
+    try s.forecast(&.{4});
+    while (s.finished.load(.acquire) < 1) std.Thread.yield() catch {};
+    try s.join();
+    try std.testing.expect(started.load(.acquire) != std.Thread.getCurrentId());
+    if (comptime @import("park.zig").supported) try std.testing.expectEqual(@as(u32, 1), starts.load(.acquire));
+    for ([_]usize{ 1, 2, 3, 4 }) |key| try std.testing.expect(s.clock.map[key] >= 0);
+    return taken;
+}
+
+test "FSR read-ahead: a reader sizes the worker's batch at run time and hears of its start once, on that thread" {
+    try std.testing.expectEqual(@as(usize, 1), try takenAtOnce(1));
+    try std.testing.expectEqual(@as(usize, 2), try takenAtOnce(2));
+    try std.testing.expectEqual(@as(usize, 1), try takenAtOnce(0)); // at least one
+    try std.testing.expectEqual(@as(usize, 2), try takenAtOnce(9)); // at most `ahead_batch`
+}

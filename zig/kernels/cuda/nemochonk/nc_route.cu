@@ -375,3 +375,14 @@ extern "C" __global__ void __launch_bounds__(1024) nc_df2_tree_walk(
   }
   if (t == 0u) parents_out[15] = static_cast<int32_t>(emitted);
 }
+
+// Adaptive top-k after nc_router_topk: folded slots ride pick 0 at weight 0 (nc_route_adaptive.cuh).
+#include "nc_route_adaptive.cuh"
+extern "C" __global__ void __launch_bounds__(32) nc_router_topk_adaptive(
+    uint32_t* __restrict__ topk_ids,
+    float* __restrict__ topk_w,
+    nc_adaptive::Args a) {
+  const uint64_t r = blockIdx.x;
+  if (threadIdx.x != 0u) return;
+  nc_adaptive::fold(topk_ids + r * a.topk, topk_w + r * a.topk, a);
+}

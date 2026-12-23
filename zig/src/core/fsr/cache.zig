@@ -2,6 +2,8 @@
 const std = @import("std");
 pub const absent: i32 = -1;
 pub const Ticket = struct { key: usize, slot: usize, generation: u64 };
+/// `now`: 1 for an expert read ahead and not demanded since, 2 once its group's demand has passed.
+const Ahead = packed struct(u4) { now: u2 = 0, before: u2 = 0 };
 pub const Slot = struct {
     key: ?usize = null,
     generation: u64 = 0,
@@ -10,6 +12,7 @@ pub const Slot = struct {
     uses: u2 = 0, // demand hits, less the hand's passes: a new expert starts at none, so one used once leaves first
     leased: bool = false,
     displaced: ?usize = null, // the expert a forecast's reservation pushed out: its bytes stay until the read starts
+    ahead: Ahead = .{},
 };
 
 /// An owner's count of each key's demands (`of[key]`), for keys demanded in turn in `groups` groups of `per`.
@@ -26,6 +29,10 @@ pub const Cache = struct {
     hand: usize = 0,
     hits: u64 = 0, // demand hits: a resident or protected slab
     evictions: u64 = 0, // occupied slabs displaced to make room
+    /// Experts read ahead by what became of them.
+    ahead_used: u64 = 0,
+    ahead_late: u64 = 0,
+    ahead_wasted: u64 = 0,
     owns_map: bool = true,
     /// Set by the owner: a victim is then the coldest unleased key (`coldest`), not the hand's next; null is CLOCK.
     heat: ?Heat = null,
@@ -99,6 +106,16 @@ pub const Cache = struct {
             s.leased = true;
             s.uses +|= 1;
             c.hits += 1;
+            if (s.ahead.now == 1) c.ahead_used += 1 else if (s.ahead.now == 2) c.ahead_late += 1;
+            s.ahead.now = 0;
+        };
+    }
+
+    /// The group of keys `first .. first + count` has just been demanded.
+    pub fn passed(c: *Cache, first: usize, count: usize) void {
+        for (c.slots) |*s| if (s.ahead.now == 1) {
+            const key = s.key orelse continue;
+            if (key >= first and key - first < count) s.ahead.now = 2;
         };
     }
 
@@ -141,7 +158,9 @@ pub const Cache = struct {
         const old = s.key;
         if (old != null) c.evictions += 1;
         if (old) |k| c.map[k] = absent;
-        s.* = .{ .key = key, .generation = s.generation +% 1, .reading = true, .leased = c.demand[key], .displaced = if (forecast) old else null };
+        const was = s.ahead.now;
+        if (was != 0) c.ahead_wasted += 1;
+        s.* = .{ .key = key, .generation = s.generation +% 1, .reading = true, .leased = c.demand[key], .displaced = if (forecast) old else null, .ahead = .{ .now = @intFromBool(forecast), .before = if (forecast) was else 0 } };
         c.inflight[key] = @intCast(i);
         return .{ .key = key, .slot = i, .generation = s.generation };
     }
@@ -212,6 +231,8 @@ pub const Cache = struct {
         s.ready = true;
         s.displaced = null;
         c.map[old] = @intCast(t.slot);
+        if (s.ahead.before != 0) c.ahead_wasted -= 1; // counted when this forecast took the slot, and the expert is back
+        s.ahead = .{ .now = s.ahead.before };
     }
 
     /// Ready slabs held, the resident demand and every slot: occupancy, hits and evictions at a glance.
@@ -231,5 +252,6 @@ pub const Cache = struct {
         s.key = null;
         s.leased = false;
         c.map[t.key] = absent;
+        s.ahead = .{};
     }
 };

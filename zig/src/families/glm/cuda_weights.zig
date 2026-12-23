@@ -32,6 +32,9 @@ pub const Mixer = union(cfg.Kind) { kda: kda_block.Layer, mla: dsa_block.Layer }
 pub const Ffn = union(enum) { dense: mlp.Layer, moe: moe.Layer };
 pub const Layer = struct { index: u32, attn_hc: Hc, ffn_hc: Hc, in_norm: glue.Norm, post_norm: glue.Norm, mixer: Mixer, ffn: Ffn };
 
+/// How much of the checkpoint's MTP head weights.load brings onto the device.
+pub const MtpLoad = enum { none, draft_only, full };
+
 /// The MTP head (weights.MTPW): norms, eh_proj, a DSA + MoE layer (NVFP4 experts), shared_head.norm, draft head.
 pub const Mtp = struct { enorm: u64, hnorm: u64, eh: u64, norm: u64, layer: Layer, draft: @import("cuda_tfq3.zig").DraftHead };
 
@@ -49,6 +52,7 @@ pub const Weights = struct {
     norm: glue.Norm = .{ .bf16 = 0 },
     head: projection.Proj = .{ .bf16 = 0 }, // [share.vocab][dims]: bf16, or MXFP8 for the lane
     mtp: ?Mtp = null,
+    draft_head: ?@import("cuda_tfq3.zig").DraftHead = null, // standalone draft head when MTP layer is skipped
     rope_inv: u64 = 0, // full GLM-5.3's roped dims' fp32 frequencies, every layer's (cuda_dsa_load)
     tfq3: ?*@import("cuda_tfq3.zig").Store = null,
     buffers: std.ArrayList(cuda.DeviceBuffer) = .empty,
@@ -62,6 +66,11 @@ pub const Weights = struct {
         w.named.deinit(w.gpa);
         w.gpa.free(w.layers);
         w.* = undefined;
+    }
+
+    /// The draft vocabulary projection (MTP's draft head or the standalone head loaded for an external drafter).
+    pub fn draftHead(w: *const Weights) ?@import("cuda_tfq3.zig").DraftHead {
+        return w.draft_head orelse if (w.mtp) |m| m.draft else null;
     }
 
     /// The upload named `name` (the Python family's attribute path), or null.
@@ -468,11 +477,11 @@ fn recipeTable(r: *const core.modelopt.Recipes) ?*const core.modelopt.Recipes {
     return if (r.mixed) r else null;
 }
 
-/// weights.load without the MTP head: embedding, layers, final norm, the rank's head rows (bf16, MXFP8); `pack_dense`.
-pub fn load(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, stream: cuda.Stream, tools: Tools, dir: []const u8, c: cfg.Config, share: shard.Share, layers: []const u32, with_mtp: bool) !Weights {
-    if (@import("cuda_tfq3.zig").isTfq3(gpa, io, dir)) return @import("cuda_tfq3.zig").loadWeights(gpa, io, d, stream, tools, dir, c, share, layers, with_mtp);
+/// weights.load: embedding, layers, final norm, head rows (bf16, MXFP8), and optional MTP head (`mtp_load`).
+pub fn load(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, stream: cuda.Stream, tools: Tools, dir: []const u8, c: cfg.Config, share: shard.Share, layers: []const u32, mtp_load: MtpLoad) !Weights {
+    if (@import("cuda_tfq3.zig").isTfq3(gpa, io, dir)) return @import("cuda_tfq3.zig").loadWeights(gpa, io, d, stream, tools, dir, c, share, layers, mtp_load);
     if (c.exl3_mul1 and share.world != 1) return error.Mul1NeedsSingleRank;
-    if (c.exl3_mul1 and with_mtp and c.mtp > 0) return error.Mul1MtpNotLoaded;
+    if (c.exl3_mul1 and (mtp_load == .draft_only or (mtp_load == .full and c.mtp > 0))) return error.Mul1MtpNotLoaded;
     var w: Weights = .{ .gpa = gpa, .config = c, .share = share };
     errdefer w.deinit();
     const prefix = prefixOf(&c);
@@ -503,8 +512,25 @@ pub fn load(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, stream: c
         L.ck = &ck;
         L.prefix = prefix;
     } else w.head = try formats.cut(&L, &head_ck, &.{"lm_head"}, &.{vocab}, &.{ .bf16, .mxfp8 }, "head", .{});
-    if (with_mtp and c.mtp > 0) w.mtp = try @import("cuda_mtp_load.zig").load(&L, &head_ck);
+    switch (mtp_load) {
+        .none => {},
+        .draft_only => w.draft_head = try @import("cuda_mtp_load.zig").draft(&L, &head_ck),
+        .full => if (c.mtp > 0) {
+            w.mtp = try @import("cuda_mtp_load.zig").load(&L, &head_ck);
+        },
+    }
     return w;
+}
+
+test "Weights.draftHead serves standalone draft_head without loading MTP layer weights" {
+    const c: cfg.Config = .{};
+    var w: Weights = .{ .gpa = std.testing.allocator, .config = c, .share = try shard.Share.of(&c, 0, 1) };
+    try std.testing.expect(w.draftHead() == null);
+    w.draft_head = .{ .bf16 = .{ .w = 0x1000, .n = 77440, .k = 4096 } };
+    try std.testing.expectEqual(@as(usize, 77440), w.draftHead().?.outputs());
+    w.draft_head = null;
+    w.mtp = .{ .enorm = 0, .hnorm = 0, .eh = 0, .norm = 0, .layer = undefined, .draft = .{ .bf16 = .{ .w = 0x2000, .n = 154880, .k = 4096 } } };
+    try std.testing.expectEqual(@as(usize, 154880), w.draftHead().?.outputs());
 }
 
 test "bf16 rounding of fp32 is to nearest even" {

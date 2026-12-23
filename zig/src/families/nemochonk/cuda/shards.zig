@@ -16,13 +16,16 @@ const POSIX_FADV_DONTNEED: c_int = 4;
 
 pub const DType = enum {
     bf16,
+    f16,
+    i16,
+    i32,
     f32,
     u8,
 
     pub fn size(d: DType) usize {
         return switch (d) {
-            .bf16 => 2,
-            .f32 => 4,
+            .bf16, .f16, .i16 => 2,
+            .f32, .i32 => 4,
             .u8 => 1,
         };
     }
@@ -38,7 +41,7 @@ pub const TensorLoc = struct {
 
     pub fn expect(t: TensorLoc, dtype: DType, shape: []const u32) !void {
         if (t.dtype != dtype or t.rank != shape.len or !std.mem.eql(u32, t.shape[0..t.rank], shape)) {
-            std.log.err("nemochonk_cuda: tensor is {s} {any}, expected {s} {any}", .{ @tagName(t.dtype), t.shape[0..t.rank], @tagName(dtype), shape });
+            if (!builtin.is_test) std.log.err("nemochonk_cuda: tensor is {s} {any}, expected {s} {any}", .{ @tagName(t.dtype), t.shape[0..t.rank], @tagName(dtype), shape });
             return error.TensorShape;
         }
     }
@@ -139,6 +142,9 @@ pub const Shards = struct {
                 if (value.rank > 3) continue;
                 const dt: DType = switch (value.dtype) {
                     .bf16 => .bf16,
+                    .f16 => .f16,
+                    .i16 => .i16,
+                    .i32 => .i32,
                     .f32 => .f32,
                     .u8 => .u8,
                     else => continue,
@@ -164,7 +170,7 @@ pub const Shards = struct {
 
     pub fn get(s: *const Shards, name: []const u8, dtype: DType, shape: []const u32) !TensorLoc {
         const loc = s.tensors.get(name) orelse {
-            std.log.err("nemochonk_cuda: missing tensor {s}", .{name});
+            if (!builtin.is_test) std.log.err("nemochonk_cuda: missing tensor {s}", .{name});
             return error.MissingTensor;
         };
         if (shape.len > 0) try loc.expect(dtype, shape) else if (loc.dtype != dtype) return error.TensorShape;

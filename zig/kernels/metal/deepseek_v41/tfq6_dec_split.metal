@@ -34,9 +34,9 @@ inline float3 tfq6_dot_m23_t(
             const ulong2 xv0 = *reinterpret_cast<const device ulong2*>(X0 + co);
             const ulong2 xv1 = *reinterpret_cast<const device ulong2*>(X1 + co);
             const ulong2 xv2 = *reinterpret_cast<const device ulong2*>(X2 + co);
-            h0 = fma(w0, as_type<half4>(xv0.x), fma(w1, as_type<half4>(xv0.y), h0));
-            h1 = fma(w0, as_type<half4>(xv1.x), fma(w1, as_type<half4>(xv1.y), h1));
-            h2 = fma(w0, as_type<half4>(xv2.x), fma(w1, as_type<half4>(xv2.y), h2));
+            h0 = fma(w1, as_type<half4>(xv0.y), fma(w0, as_type<half4>(xv0.x), h0));
+            h1 = fma(w1, as_type<half4>(xv1.y), fma(w0, as_type<half4>(xv1.x), h1));
+            h2 = fma(w1, as_type<half4>(xv2.y), fma(w0, as_type<half4>(xv2.x), h2));
         }
         const float su_sc = float(sc_row[bc]) * UNIT4;
         acc.x = fma((float(h0.x) + float(h0.y)) + (float(h0.z) + float(h0.w)), su_sc, acc.x);

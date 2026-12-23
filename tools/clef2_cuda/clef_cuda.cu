@@ -7,6 +7,12 @@
 #include "delta_fused.cuh"
 #include "attention.cuh"
 #include <cstdio>
+#include <cerrno>
+#include <sys/mman.h>
+#include <unistd.h>
+#ifndef MADV_POPULATE_READ
+#define MADV_POPULATE_READ 22
+#endif
 #include <cstdlib>
 #include <dlfcn.h>
 #include <type_traits>
@@ -96,6 +102,7 @@ struct Model {
     Table table;
     Ctx c;
     std::vector<void*> owned;
+    std::vector<std::pair<uintptr_t,uintptr_t>> host;
     size_t bound_bytes=0;
     bool busy=false;
     // Fast tier (clef_configure): bit 0 MXFP8 experts (own copies), 1 flash, 2 fused delta-net, 3 mix_fast, 4 MXFP4.
@@ -300,6 +307,17 @@ extern "C" Model* clef_create() noexcept{
     return p;
 }
 extern "C" void clef_drop(Model* m) noexcept{delete m;}
+// After binding, fault the host tables (embedding, PLE n-grams) in so that no request reads them from disk.
+extern "C" int clef_finish_bind(Model* m) noexcept{
+    return protect([&]{
+        if(!m)throw std::runtime_error("Invalid model");
+        for(const auto& [lo,hi]:m->host){
+            void* p=reinterpret_cast<void*>(lo);
+            if(madvise(p,hi-lo,MADV_WILLNEED)!=0 || madvise(p,hi-lo,MADV_POPULATE_READ)!=0)
+                std::fprintf(stderr,"Clef-2: could not prefault a host table (errno=%d)\n",errno);
+        }
+    });
+}
 // What decides this rank's arithmetic besides the code and weights; split ranks refuse to meet unless theirs agree.
 struct Environment {int runtime, driver, cublas, cublaslt, major, minor, sms, l2; char device[64];};
 // cublasLt comes in with cuBLAS (same release); its version is read from the loaded library, 0 when it is absent.
@@ -429,6 +447,13 @@ extern "C" int clef_bind(Model* m,const char* key,int64_t length,void* ptr,
             CUDA_TRY(cudaMemcpy(m->owned.back(),ptr,bytes,cudaMemcpyHostToDevice));
             ptr=m->owned.back();
             m->bound_bytes+=bytes;
+        }
+        if(loc==0){
+            // Host tables are read row by row at random; clef_finish_bind faults them in.
+            const long ps=sysconf(_SC_PAGESIZE);
+            const uintptr_t page=ps>0?uintptr_t(ps):4096, lo=reinterpret_cast<uintptr_t>(ptr)&~(page-1);
+            const size_t bytes=count*(dtype==0?2:dtype==2?8:4);
+            m->host.push_back({lo,(reinterpret_cast<uintptr_t>(ptr)+bytes+page-1)&~(page-1)});
         }
         const std::string name(key,length);
         const bool up=name.size()>24 && name.compare(name.size()-24,24,"mlp.experts.gate_up_proj")==0;

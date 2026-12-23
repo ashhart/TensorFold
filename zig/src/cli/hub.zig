@@ -93,7 +93,8 @@ pub fn blockedBy(a: Allocator, io: std.Io, path: []const u8) !?[]const u8 {
 
 /// The repo's cache folder name: models--org--name.
 pub fn repoDirName(a: Allocator, repo: []const u8) ![]const u8 {
-    const slash = std.mem.indexOfScalar(u8, repo, '/') orelse return error.BadRepoId;
+    if (!isRepoIdLike(repo)) return error.BadRepoId;
+    const slash = std.mem.indexOfScalar(u8, repo, '/').?;
     return std.fmt.allocPrint(a, "models--{s}--{s}", .{ repo[0..slash], repo[slash + 1 ..] });
 }
 
@@ -180,6 +181,7 @@ pub fn isRepoIdLike(text: []const u8) bool {
     if (slash == 0 or slash == text.len - 1) return false;
     for ([_][]const u8{ text[0..slash], text[slash + 1 ..] }) |part| {
         if (part.len > 96) return false;
+        if (std.mem.eql(u8, part, ".") or std.mem.eql(u8, part, "..")) return false;
         for (part) |ch| if (!(std.ascii.isAlphanumeric(ch) or ch == '-' or ch == '_' or ch == '.')) return false;
     }
     return true;
@@ -197,6 +199,11 @@ pub fn configInt(a: Allocator, io: std.Io, dir: []const u8, key: []const u8) ?u6
 
 /// config.json's model_type in `a`, "unknown" when unreadable.
 pub fn modelType(a: Allocator, io: std.Io, dir: []const u8) []const u8 {
+    if (@import("core").gguf.admit.isGgufPath(dir)) {
+        var ignored: []const u8 = "";
+        const info = @import("core").gguf.admit.inspectFile(a, a, io, dir, &ignored) catch return "unknown";
+        return a.dupe(u8, info.model_type) catch "unknown";
+    }
     const text = @import("checkpoint_config").optional(a, io, dir) orelse
         return if (@import("checkpoint_config").isMistralLarge5Dir(io, dir)) "mistral_large5" else "unknown";
     var parsed = std.json.parseFromSlice(std.json.Value, a, text, .{}) catch return "unknown";
@@ -572,4 +579,12 @@ test "hub: the cache's repos are the ones a Zig family serves, as models lists t
     try std.testing.expectEqualStrings("Org/Flash", got[0]);
     try env.put("HF_HUB_CACHE", try std.fs.path.join(a, &.{ root, "missing" }));
     try std.testing.expectEqual(@as(usize, 0), (try cachedRepos(a, io, &env)).len);
+}
+
+test "security: repo IDs reject dot and parent path components" {
+    for ([_][]const u8{ "./repo", "../repo", "org/.", "org/..", "./.", "../..", "./..", "../." }) |bad| {
+        try std.testing.expect(!isRepoIdLike(bad));
+        try std.testing.expectError(error.BadRepoId, repoDirName(std.testing.allocator, bad));
+    }
+    try std.testing.expect(isRepoIdLike("Org/Model-1.5_v2"));
 }

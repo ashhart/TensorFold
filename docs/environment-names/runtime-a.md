@@ -114,6 +114,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_FLASHNEXT_PDL` | release, tool, test | other |
 | `TF_FLASHNEXT_PENALTIES` | release, tool, test | other |
 | `TF_FLASHNEXT_PLE_IO` | release, tool, test | other |
+| `TF_FLASHNEXT_PLE_NF4` | release, tool, test | writes |
 | `TF_FLASHNEXT_PREFILL_MTP_LEAN` | release, tool, test | other |
 | `TF_FLASHNEXT_PROFILE` | release, tool, test | logs |
 | `TF_FLASHNEXT_PROMPT` | release, tool, test | other |
@@ -157,6 +158,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_GEMMA4_FUSE_ROWS` | release, tool, test | other |
 | `TF_GEMMA4_GRAMMAR_HISTORY` | release, tool | other |
 | `TF_GEMMA4_SHARED_GRAMMAR` | release, tool | other |
+| `TF_GEMMA4_V_ONLY` | release, tool, test | other |
 | `TF_GLM_CHUNK_SOLO` | release, tool, test | other |
 | `TF_GLM_CLEAR_THINKING` | release, tool, test | other |
 | `TF_GLM_CONTEXT_CEILING` | release, tool, test | other |
@@ -269,6 +271,8 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_IMPRINT_MIN_TURNS` | release, tool, test | other |
 | `TF_IMPRINT_VERIFY` | release, tool, test | other |
 | `TF_INK2_GPU_TOKENS` | release, tool, test | other |
+| `TF_INK2_KV_SPLICE` | release, tool, test | other |
+| `TF_INK2_KV_SPLICE_ZERO` | release, tool, test | other |
 | `TF_INK2_PREFILL_1024` | release, tool, test | other |
 | `TF_INK2_PROF` | release, tool, test | logs |
 | `TF_INK2_ROUND_TRACE` | release, tool, test | logs-content |
@@ -314,7 +318,6 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_LFM3_METAL_WARM_TURNS` | release, tool, test | other |
 | `TF_LFM3_PARALLEL_REPAIR` | release, tool, test | other |
 | `TF_LILICORR_DEVICE` | release, tool, test | other |
-| `TF_LILICORR_DRAFTER` | release, tool, test | loads |
 | `TF_LILICORR_FIXTURE` | release, tool, test | loads |
 | `TF_LING_AVX2` | tool, test | other |
 | `TF_LING_SME2` | tool, test | other |
@@ -343,6 +346,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_MUSE_GLIMMER_CVEC_LAYERS` | release, tool, test | other |
 | `TF_MUSE_GLIMMER_CVEC_SCALE` | release, tool, test | other |
 | `TF_NCCL_LIB` | release, tool, test | loads |
+| `TF_NEMOCHONK_ADAPTIVE_TOPK` | test | other |
 | `TF_NEMOCHONK_DFLASH2_LBF11_NAX` | release, tool, test | other |
 | `TF_NEMOCHONK_DFLASH2_RAW_TAP` | release, tool, test | other |
 | `TF_NEMOCHONK_DFLASH2_SHORTLIST` | release, tool, test | other |

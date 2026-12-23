@@ -9,6 +9,7 @@
 #include "common/kv_pages.cuh"
 #include "common/qmm_frag.cuh"
 #include "common/cp_async.cuh"
+#include "common/attn_tc.cuh"
 
 namespace tf_tree {
 
@@ -22,24 +23,12 @@ using qmm_frag::mma0;
 
 constexpr int SPAN = 512;      // keys a group: one partial (4 slices of its tiles)
 constexpr int MAXD = 128;      // a path's most rows
-constexpr float LOG2E = 1.4426950408889634f;
 
 using tf_common::cp_wait;
 
-__device__ __forceinline__ float texp(float x) {
-    float y;
-    asm("ex2.approx.f32 %0, %1;\n" : "=f"(y) : "f"(__fmul_rn(x, LOG2E)));
-    return y;
-}
-
-__device__ __forceinline__ uint32_t pack(float lo, float hi) {
-    __nv_bfloat162 v = __floats2bfloat162_rn(lo, hi);
-    return *reinterpret_cast<uint32_t*>(&v);
-}
-
-template <int D>
-__device__ __forceinline__ int sw(int r, int c) { return r * (D / 8) + (c ^ (r & 7)); }
-
+using tf_attn_tc::pack;
+using tf_attn_tc::sw;
+using tf_attn_tc::texp;
 }  // namespace tf_tree
 
 using namespace tf_tree;

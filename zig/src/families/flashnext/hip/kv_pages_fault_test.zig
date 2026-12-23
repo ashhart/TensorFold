@@ -6,7 +6,9 @@ const abi = hip.abi;
 const vmm = hip.vmm;
 const none = std.math.maxInt(u32);
 
-const Calls = struct {
+pub const Event = struct { kind: u8, at: u64 = 0, bytes: usize = 0 };
+
+pub const Calls = struct {
     mapped: std.AutoHashMapUnmanaged(u64, usize) = .empty,
     next: usize = 1 << 32,
     unmap_fails: bool = false,
@@ -27,8 +29,18 @@ const Calls = struct {
     fail_replenish: bool = false,
     fail_spare_sync: bool = false,
     frees: usize = 0,
+    device: c_int = 0,
+    active_streams: u8 = 0,
+    trace: [4096]Event = undefined,
+    used: usize = 0,
 
-    fn reserve(out: *abi.DevicePtr, bytes: usize, _: usize, _: ?*anyopaque, _: c_ulonglong) callconv(.c) abi.Result {
+    fn log(kind: u8, at: u64, bytes: usize) void {
+        calls.trace[calls.used] = .{ .kind = kind, .at = at, .bytes = bytes };
+        calls.used += 1;
+    }
+
+    fn reserve(out: *abi.DevicePtr, bytes: usize, alignment: usize, hint: ?*anyopaque, flags: c_ulonglong) callconv(.c) abi.Result {
+        if (bytes % 64 != 0 or alignment != 64 or hint != null or flags != 0) return 1;
         out.* = @ptrFromInt(calls.next);
         calls.next += bytes;
         return 0;
@@ -38,7 +50,8 @@ const Calls = struct {
         calls.address_frees += 1;
         return 0;
     }
-    fn create(out: *vmm.Handle, _: usize, _: *const vmm.Prop, _: c_ulonglong) callconv(.c) abi.Result {
+    fn create(out: *vmm.Handle, bytes: usize, prop: *const vmm.Prop, flags: c_ulonglong) callconv(.c) abi.Result {
+        if (bytes != 64 or prop.kind != 1 or prop.where != 1 or prop.id != calls.device or flags != 0) return 1;
         out.* = @ptrFromInt(calls.next);
         calls.next += 64;
         return 0;
@@ -46,17 +59,25 @@ const Calls = struct {
     fn release(_: vmm.Handle) callconv(.c) abi.Result {
         return if (calls.release_fails) 1 else 0;
     }
-    fn map(at: abi.DevicePtr, _: usize, _: usize, h: vmm.Handle, _: c_ulonglong) callconv(.c) abi.Result {
+    fn map(at: abi.DevicePtr, bytes: usize, offset: usize, h: vmm.Handle, flags: c_ulonglong) callconv(.c) abi.Result {
+        log('M', @intFromPtr(at), bytes);
+        if (calls.active_streams != 0 or bytes != 64 or @intFromPtr(at) % 64 != 0 or offset != 0 or flags != 0 or h == null) return 1;
+        if (calls.mapped.contains(@intFromPtr(at))) return 1;
         calls.mapped.put(std.testing.allocator, @intFromPtr(at), @intFromPtr(h)) catch return 1;
         return 0;
     }
-    fn unmap(at: abi.DevicePtr, _: usize) callconv(.c) abi.Result {
+    fn unmap(at: abi.DevicePtr, bytes: usize) callconv(.c) abi.Result {
+        log('U', @intFromPtr(at), bytes);
+        if (calls.active_streams != 0 or bytes != 64) return 1;
         calls.unmaps += 1;
         if (calls.unmap_fails or calls.unmaps == calls.unmap_fail_at) return 1;
         _ = calls.mapped.remove(@intFromPtr(at));
         return 0;
     }
-    fn access(_: abi.DevicePtr, _: usize, _: *const vmm.Access, _: usize) callconv(.c) abi.Result {
+    fn access(at: abi.DevicePtr, bytes: usize, desc: *const vmm.Access, n: usize) callconv(.c) abi.Result {
+        log('A', @intFromPtr(at), bytes);
+        if (bytes != 64 or n != 1 or desc.where != 1 or desc.id != calls.device or desc.flags != 3) return 1;
+        if (!calls.mapped.contains(@intFromPtr(at))) return 1;
         return if (calls.access_fails) 1 else 0;
     }
     fn granularity(out: *usize, _: *const vmm.Prop, _: c_int) callconv(.c) abi.Result {
@@ -71,6 +92,7 @@ const Calls = struct {
         return 0;
     }
     fn free(_: abi.DevicePtr) callconv(.c) abi.Result {
+        log('F', 0, 0);
         if (calls.free_fails) return 1;
         calls.frees += 1;
         if (calls.fail_replenish) calls.malloc_fails = true;
@@ -84,17 +106,22 @@ const Calls = struct {
     fn fill(_: abi.DevicePtr, _: c_int, _: usize) callconv(.c) abi.Result {
         return 0;
     }
-    fn clear(_: abi.DevicePtr, _: c_int, _: usize, _: abi.Stream) callconv(.c) abi.Result {
+    fn clear(at: abi.DevicePtr, value: c_int, words: usize, stream: abi.Stream) callconv(.c) abi.Result {
+        log('C', @intFromPtr(at), words * 4);
+        if (value != 0 or words != 16 or stream != null) return 1;
         return if (calls.clear_fails) 1 else 0;
     }
     fn streamSync(_: abi.Stream) callconv(.c) abi.Result {
         return if (calls.stream_fails) 1 else 0;
     }
     fn sync() callconv(.c) abi.Result {
+        log('S', 0, 0);
         calls.syncs += 1;
-        return if (calls.syncs == calls.sync_fail_at) 1 else 0;
+        if (calls.syncs == calls.sync_fail_at) return 1;
+        calls.active_streams = 0;
+        return 0;
     }
-    fn runtime() hip.Runtime {
+    pub fn runtime() hip.Runtime {
         var r: hip.Runtime = undefined;
         r.api.hipMalloc = malloc;
         r.api.hipFree = free;
@@ -104,8 +131,8 @@ const Calls = struct {
         r.api.hipDeviceSynchronize = sync;
         return r;
     }
-    fn virtual() vmm.Vmm {
-        return .{ .device = 0, .page = 64, .api = .{
+    pub fn virtual() vmm.Vmm {
+        return .{ .device = calls.device, .page = 64, .api = .{
             .hipMemAddressReserve = reserve,
             .hipMemAddressFree = addressFree,
             .hipMemCreate = create,
@@ -117,18 +144,18 @@ const Calls = struct {
         } };
     }
 };
-var calls: Calls = .{};
+pub var calls: Calls = .{};
 
-fn layout() cache.Layout {
+pub fn layout() cache.Layout {
     return .{ .sparse = 1, .linear = 0, .act = 2, .cap = 256, .kv_bytes = 1024, .raw_bytes = 1024, .pooled_bytes = 260, .conv_bytes = 0, .state_bytes = 0, .tail_rows = 2, .tail_bytes = 16, .kv_heads = 2, .head_dim = 1, .index_dim = 2, .ratio = 4 };
 }
-fn start() void {
+pub fn start() void {
     calls = .{};
 }
-fn finish() void {
+pub fn finish() void {
     calls.mapped.deinit(std.testing.allocator);
 }
-fn resetFaults() void {
+pub fn resetFaults() void {
     calls.unmap_fails = false;
     calls.access_fails = false;
     calls.free_fails = false;
@@ -208,13 +235,14 @@ test "HIP KV retirement: real HIP free failure leaves flush pending and the spar
     try slot.admit(256, 16);
     const available = shared.pool.available();
     const bytes = hip.usage(false).device;
+    const allocs = calls.allocs;
     calls.free_fails = true;
     slot.release();
     try std.testing.expect(shared.pending);
     try std.testing.expect(shared.spare != null);
     try std.testing.expectEqual(available, shared.pool.available());
     try std.testing.expectEqual(bytes, hip.usage(false).device);
-    try std.testing.expectEqual(@as(usize, 1), calls.allocs);
+    try std.testing.expectEqual(allocs, calls.allocs);
     resetFaults();
     slot.release();
     try std.testing.expect(!shared.pending);
@@ -350,14 +378,15 @@ test "HIP KV retirement: another slot cannot place new unmaps behind an incomple
     }
     try first.admit(256, 16);
     try second.admit(256, 16);
+    const frees = calls.frees;
     calls.fail_after_free = true;
     first.release();
     try std.testing.expect(shared.pending and shared.flush_freed);
-    try std.testing.expectEqual(@as(usize, 1), calls.frees);
+    try std.testing.expectEqual(frees + 1, calls.frees);
     resetFaults();
     second.release();
     try std.testing.expect(!shared.pending);
-    try std.testing.expectEqual(@as(usize, 2), calls.frees);
+    try std.testing.expectEqual(frees + 2, calls.frees);
 }
 
 test "HIP KV retirement: replacement allocation or completion failure keeps pages leased" {

@@ -17,7 +17,14 @@ __device__ __forceinline__ unsigned long long ukey(long long k) {   // signed or
     return static_cast<unsigned long long>(k) ^ 0x8000000000000000ull;
 }
 
-// One CTA a row: 8-pass radix select of the c-th largest key (c = min(count, n)), bitonic sort ascending, -1 padded.
+constexpr int INVALID_POS = 0x7FFFFFFF;
+
+__device__ __forceinline__ int key_position(long long k) {
+    const long long p = INVALID_POS - (k & 0xFFFFFFFFll);
+    return k == KEY_NONE || p < 0 ? INVALID_POS : (int)p;
+}
+
+// One CTA a row: radix select when needed, bitonic sort of positions ascending, -1 padded.
 __global__ void __launch_bounds__(NT) top_positions_kernel(const long long* __restrict__ keys, long long ld, int n,
                                                            int count, int* __restrict__ out) {
     __shared__ int hist[256];
@@ -27,49 +34,45 @@ __global__ void __launch_bounds__(NT) top_positions_kernel(const long long* __re
     const int tid = threadIdx.x;
     const long long* row = keys + (long long)blockIdx.x * ld;
     const int c = n < count ? n : count;
-    if (tid == 0) { s_prefix = 0; s_mask = 0; s_need = c; }
-    __syncthreads();
-    for (int shift = 56; shift >= 0 && c > 0; shift -= 8) {
-        if (tid < 256) hist[tid] = 0;
+    if (n <= count) {
+        // Every key survives; write by input position instead of reserving slots with atomics.
+        for (int i = tid; i < c; i += NT) pos_sh[i] = key_position(row[i]);
+    } else if (c > 0) {
+        if (tid == 0) { s_prefix = 0; s_mask = 0; s_need = c; }
         __syncthreads();
-        const unsigned long long prefix = s_prefix, mask = s_mask;
-        for (int i = tid; i < n; i += NT) {
-            const unsigned long long u = ukey(row[i]);
-            if ((u & mask) == prefix) atomicAdd(&hist[(u >> shift) & 255], 1);
-        }
-        __syncthreads();
-        if (tid == 0) {
-            int need = s_need, d = 255;
-            for (; d > 0 && hist[d] < need; --d) need -= hist[d];
-            s_need = need;                                   // how many keys equal to the c-th are taken
-            s_prefix = prefix | ((unsigned long long)d << shift);
-            s_mask = mask | (255ull << shift);
-        }
-        __syncthreads();
-    }
-    const unsigned long long kth = s_prefix;
-    if (tid == 0) { s_n = 0; s_eq = 0; }
-    __syncthreads();
-    // winners: every key above the c-th, and `need` keys equal to it (equal keys are one value: any of them)
-    for (int i = tid; i < n && c > 0; i += NT) {
-        const long long k = row[i];
-        const unsigned long long u = ukey(k);
-        bool take = u > kth;
-        if (!take && u == kth) take = atomicAdd(&s_eq, 1) < s_need;
-        if (take) {
-            long long p;
-            if (k == KEY_NONE) p = 0x7FFFFFFF;                                   // -1 after the sort
-            else {
-                p = 0x7FFFFFFFll - (k & 0xFFFFFFFFll);
-                if (p < 0) p = 0x7FFFFFFF;
+        for (int shift = 56; shift >= 0; shift -= 8) {
+            if (tid < 256) hist[tid] = 0;
+            __syncthreads();
+            const unsigned long long prefix = s_prefix, mask = s_mask;
+            for (int i = tid; i < n; i += NT) {
+                const unsigned long long u = ukey(row[i]);
+                if ((u & mask) == prefix) atomicAdd(&hist[(u >> shift) & 255], 1);
             }
-            pos_sh[atomicAdd(&s_n, 1)] = (int)p;
+            __syncthreads();
+            if (tid == 0) {
+                int need = s_need, d = 255;
+                for (; d > 0 && hist[d] < need; --d) need -= hist[d];
+                s_need = need;
+                s_prefix = prefix | ((unsigned long long)d << shift);
+                s_mask = mask | (255ull << shift);
+            }
+            __syncthreads();
+        }
+        const unsigned long long kth = s_prefix;
+        if (tid == 0) { s_n = 0; s_eq = 0; }
+        __syncthreads();
+        // Equal keys decode to the same position, so any of them can fill the final slots.
+        for (int i = tid; i < n; i += NT) {
+            const long long k = row[i];
+            const unsigned long long u = ukey(k);
+            const bool take = u > kth || (u == kth && atomicAdd(&s_eq, 1) < s_need);
+            if (take) pos_sh[atomicAdd(&s_n, 1)] = key_position(k);
         }
     }
     __syncthreads();
     int m = 1;
     while (m < c) m <<= 1;
-    for (int i = c + tid; i < m; i += NT) pos_sh[i] = 0x7FFFFFFF;
+    for (int i = c + tid; i < m; i += NT) pos_sh[i] = INVALID_POS;
     __syncthreads();
     for (int size = 2; size <= m; size <<= 1) {
         for (int stride = size >> 1; stride > 0; stride >>= 1) {
@@ -86,8 +89,8 @@ __global__ void __launch_bounds__(NT) top_positions_kernel(const long long* __re
     }
     int* o = out + (long long)blockIdx.x * count;
     for (int i = tid; i < count; i += NT) {
-        const int p = i < c ? pos_sh[i] : 0x7FFFFFFF;
-        o[i] = p == 0x7FFFFFFF ? -1 : p;
+        const int p = i < c ? pos_sh[i] : INVALID_POS;
+        o[i] = p == INVALID_POS ? -1 : p;
     }
 }
 

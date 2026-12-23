@@ -24,6 +24,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_Q35_CAPTURE` | release, tool, test | other |
 | `TF_Q35_DFLASH_ABSORB_BATCH` | release, tool, test | other |
 | `TF_Q35_DFLASH_CONTEXT_HOLD` | release, tool, test | other |
+| `TF_Q35_DFLASH_DIRECT_ABSORB` | release, tool, test | other |
 | `TF_Q35_DFLASH_TRACE` | release, tool, test | writes-content |
 | `TF_Q35_GROUP_PROJ` | release, tool, test | other |
 | `TF_Q35_SKIP_XS` | release, tool, test | other |
@@ -74,6 +75,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_QWEN4_PLE_HOST_MIB` | release, tool, test | other |
 | `TF_Q4_ROWPAR_QKN` | release, tool, test | other |
 | `TF_QWEN4_METAL_GPU_SAMPLE_VERIFY` | release, tool, test | other |
+| `TF_QWEN4_METAL_PACKED_WIDE` | release, tool, test | other |
 | `TF_QWEN4_METAL_PROJECTION` | release, tool, test | other |
 | `TF_QWEN4_MTP_GPU_CHAIN` | release, tool, test | other |
 | `TF_QWEN4_PREFILL_INVARIANT` | release, tool, test | other |
@@ -110,6 +112,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_QWEN_PROMPT_SPLITK_VERIFY` | release, tool, test | other |
 | `TF_QWEN_REQUEST_STARTS` | release, tool, test | other |
 | `TF_QWEN_STARTS_MERGE` | release, tool, test | other |
+| `TF_QWEN_VISION_TC_ATTN` | release, tool, test | other |
 | `TF_RANK_SECRET_FILE` | release, tool, test | loads |
 | `TF_RECALL_MIN_MATCH` | release, tool, test | other |
 | `TF_RECALL_SHORT_MAX` | release, tool, test | other |

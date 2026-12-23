@@ -150,7 +150,8 @@ pub fn runFrom(e: *E.Engine, layer: usize, from: usize, end: usize) !void {
 pub fn delta(e: *E.Engine, layer: usize, rows: usize) !void {
     const g = e.g;
     const sg = std.mem.bytesToValue(Seg, e.staged.bytes[E.Engine.segs_at..][0..@sizeOf(Seg)]);
-    const state = sg.rec + layer * g.v_heads * geometry.dk * geometry.dk * 4;
+    // a pool lane: its state table's entry; else layer's recurrence in the stream's block, as on main
+    const state = if (e.prompt_states.len > 0) e.prompt_states[layer] else sg.rec + layer * g.v_heads * geometry.dk * geometry.dk * 4;
     const capture = e.checkpoint orelse return chain(e, 0, rows, state, state);
     if (capture.layers != layer or capture.prefix >= rows or layer >= g.deltas()) return error.InvalidCheckpoint;
     const buf = capture.state.ptr;

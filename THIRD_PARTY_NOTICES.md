@@ -16,6 +16,16 @@ Copyright 2026 Maharajahu. The CUDA row codec is adapted from
 [ByteHinge v1.1.0](https://github.com/Maharajahu/ByteHinge/tree/96fe21b8a8fe41d867b4045c5bfa9a59ac96b2ac/integrations/qwen-embedding)
 under the [Apache License, Version 2.0](LICENSES/Apache-2.0.txt).
 
+## UTQ (`utq.v1`) quantization format and conformance vectors
+
+Copyright 2026 Scott Biggart. The `utq.v1` reader (`zig/src/core/utq/`), analytical signed `int8` Gaussian
+codebooks (`zig/src/core/utq/luts.bin`), and conformance fixtures (`zig/tests/fixtures/utq_v1/`) are adapted from
+the [UTQ 0.1.0 specification and conformance suite](https://github.com/swbiggart/utq/tree/ca896e2f2912802fd73637f5db4e0b1b30c72e99)
+under the
+[Apache License, Version 2.0](LICENSES/Apache-2.0.txt). Its tail-biting trellis concepts retain the ExLlamaV3
+attribution below; its `TILE_32x8` layout and FWHT-128 butterfly build on TensorFold's TFQ5 conventions. No model
+weights are bundled.
+
 ## Kimi K3 and K3.1-Pro release fixtures and native text adapter
 
 The configuration fixtures in `zig/src/families/kimi_k3/fixtures/` are Moonshot AI's release files, Copyright (c) 2026
@@ -109,7 +119,7 @@ The native GLM-5.3-Flash engine (`zig/src/families/glm/`) runs the Python `glm5_
 `tools/zig/gen_glm_kernels.py` generates `zig/kernels/metal/glm/` from that family's Metal kernels
 (`src/tensorfold/kernels/glm/flash/v1/` at the `v0.6.6` tag), which @chadhurley25075-png wrote in
 [#9](https://github.com/ashhart/TensorFold/pull/9) ([credits](https://github.com/ashhart/TensorFold/blob/main/docs/credits.md)).
-`zig/kernels/metal/glm_kda_prompt.metal` extends the generated KDA kernel to prompt chunks.
+`zig/kernels/metal/glm/kda_prompt.metal` extends the generated KDA kernel to prompt chunks.
 In the Python engine, frozen at 0.6.6, the MLX engine of `glm5_next`
 (`src/tensorfold/families/glm5_next/`: the forward pass in `model.py`, `kda.py`,
 `mla.py` and `mlp.py`, the draft head in `mtp.py`, `runtime.py`) and its Metal kernels
@@ -347,7 +357,7 @@ These follow a model's release code or a library's model code for their math, ro
 - `zig/src/families/ricursive/tp2_draft*.zig` and `zig/kernels/cuda/ricursive_tp2_draft.cu` (Ripple's DFlash2 drafter on two GPUs): the drafter release ([ricursiveAI/Ripple-65B-Preview-DFlash2](https://huggingface.co/ricursiveAI/Ripple-65B-Preview-DFlash2) at revision `35609b3be3dd08a822b3ba1257c1ea5dd6f87632`, Apache License 2.0) holds only its config and weights. Its maths follow `inference/server/model.py` in [ricursiveAI/Ripple-65B-Preview](https://huggingface.co/ricursiveAI/Ripple-65B-Preview) at revision `240d5966cbe00f0627c699e59ef58560b60303cf` (the taps: post-block, pre-final-norm residuals in the config's order; no RoPE on the config's `no_rope_layers`; a global layer reaching 16,384 positions back; pre-norm blocks), Copyright ricursiveAI, Apache License 2.0, and the draft model that file runs, `DFlashDraftModel` in `python/sglang/srt/models/dflash.py` of [SGLang](https://github.com/sgl-project/sglang) 0.5.19 (its grouped dynamic convolutions, block attention and selector walk), Apache License 2.0, Copyright SGLang Team; see [the license text](LICENSES/Apache-2.0.txt). No SGLang code is included.
 - `zig/src/core/picture/patches_test.zig`: recorded image-processor output data from `Lfm3VlImageProcessor` and `Qwen2VLImageProcessor` in transformers; the processing implementation is described below.
 - `zig/src/families/flashnext/rotary_config.zig`: `_compute_yarn_parameters` in transformers, for the 64 rotary dims.
-- `zig/kernels/metal/idol.metal`, `zig/kernels/cuda/idol.cu` and `zig/kernels/cuda/idol_attention.cuh`: the rounding points of Idol's denoiser in [speridlabs/idol-sdk](https://github.com/speridlabs/idol-sdk) at `4702a7f0`. Copyright speridlabs, Apache License 2.0; see [the license text](LICENSES/Apache-2.0.txt).
+- `zig/kernels/metal/idol/idol.metal`, `zig/kernels/cuda/idol.cu` and `zig/kernels/cuda/idol_attention.cuh`: the rounding points of Idol's denoiser in [speridlabs/idol-sdk](https://github.com/speridlabs/idol-sdk) at `4702a7f0`. Copyright speridlabs, Apache License 2.0; see [the license text](LICENSES/Apache-2.0.txt).
 - `zig/kernels/cuda/ling_glue.cu`: the bf16 rounding points of the residual add and of `moe_infer`'s sum in `modeling_bailing_moe_v3.py` in [inclusionAI/Ling-3.1-flash-1019](https://huggingface.co/inclusionAI/Ling-3.1-flash-1019) at revision `2109a6863fb14361eecc346ef98b3db88b8cdaee`. Copyright Antgroup and The HuggingFace Inc. team, Apache License 2.0; see [the license text](LICENSES/Apache-2.0.txt).
 - `zig/kernels/cuda/ling_pattn.cuh`: the causal attention of `BailingMoeV3MultiLatentAttention` in the same file, over queries and keys that join their no-RoPE and RoPE parts.
 - `zig/kernels/cuda/ling_act.cu`: the SwiGLU clamp order, min(silu(gate), L) * clamp(up, -L, L), of `exllamav3/architecture/bailing_hybrid.py` in [exllamav3](https://github.com/turboderp-org/exllamav3) at `bd1f519172406a9560bd5c90e61000691bb69a07`; the release's modeling file does not apply the clamp. Copyright Turboderp, MIT License; see [the license text](#mit-license-text).
@@ -648,7 +658,7 @@ build [atakans/Hy4-flash-NVFP4](https://huggingface.co/atakans/Hy4-flash-NVFP4) 
 `30f201acf0b4f9ba178817bcbc04ccfa3ec473f9`, made from Tencent's Hy4-flash release
 ([tencent/Hy4-flash](https://huggingface.co/tencent/Hy4-flash) at revision `d88c9dfd96ba4f2e6b92adba0b8e8f1c8696f959`)
 under the Tencent Hy License 1.0 (see [the license text](LICENSES/Tencent-Hy-1.0.txt)); no weights are included.
-`tools/hy4_flash/nvfp4.py` and `tools/hy4_flash/engram_fp8.py` rebuild that checkpoint (`docs/receipts/hy4-flash-nvfp4/`).
+`tools/hy4_flash/nvfp4.py` and `tools/hy4_flash/engram_fp8.py` rebuild that checkpoint (receipt `hy4-flash-nvfp4` in git history under `docs/receipts/`).
 
 ## ERNIE 5.5 pre-tokenizer fixture
 

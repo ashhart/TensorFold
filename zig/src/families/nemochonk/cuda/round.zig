@@ -3,6 +3,7 @@ const std = @import("std");
 const cuda = @import("cuda");
 const Config = @import("../config.zig").Config;
 const kernels = @import("kernels.zig");
+const kt = @import("kernel_types.zig");
 const State = @import("state.zig").State;
 
 const Driver = cuda.Driver;
@@ -149,6 +150,15 @@ pub const Scratch = struct {
     tokens: DeviceBuffer,
     lbf11_tmp_a: DeviceBuffer,
     lbf11_tmp_b: DeviceBuffer,
+    exl3_x_rot: DeviceBuffer,
+    exl3_sums: DeviceBuffer,
+    exl3_xp_x_rot: DeviceBuffer,
+    exl3_xp_x_sorted: DeviceBuffer,
+    exl3_xp_sums: DeviceBuffer,
+    exl3_buckets: DeviceBuffer,
+    exl3_bpairs: DeviceBuffer,
+    exl3_bcount: DeviceBuffer,
+    lat_sum: DeviceBuffer,
 
     s_moe: cuda.Stream = undefined,
     ev_fork: cuda.Event = undefined,
@@ -165,6 +175,10 @@ pub const Scratch = struct {
     h_draft_top4: HostBuffer,
 
     pub fn init(d: *const Driver, c: *const Config, rows_max: u32, max_ctx: u32) !Scratch {
+        return initEx(d, c, rows_max, max_ctx, false);
+    }
+
+    pub fn initEx(d: *const Driver, c: *const Config, rows_max: u32, max_ctx: u32, has_exl3: bool) !Scratch {
         const R: usize = rows_max;
         const H: usize = c.hidden;
         const P: usize = R * c.topk;
@@ -175,6 +189,18 @@ pub const Scratch = struct {
         const tree_min_bytes: usize = 14 * 1024 * 1024;
         const chunk_bytes: usize = @max(tree_min_bytes, if (rows_max >= 32) @as(usize, @intCast(gdpChunkArgs(rows_max, 0, 1e-5).total_bytes)) else 16);
         const tiles_stride: u32 = @intCast(c.experts + P / 16 + 32);
+        const max_exl3_k: usize = @max(H, @max(c.dense_inter, @max(c.dsaOutDim(), c.moe_inter)));
+        const max_exl3_n: usize = @max(c.gdpQkvgDim(), @max(c.dense_inter, @max(c.dsaQkvIxDim(), H)));
+        const lbf11_a_need: usize = if (has_exl3) @max(@as(usize, c.experts + c.latent) * H * 2, 2 * H * H * 2) else @as(usize, c.gdpQkvgDbDim()) * H * 2;
+        const exl3_x_rot_b: usize = if (has_exl3) R * max_exl3_k * 2 else 16;
+        const exl3_sums_rows: usize = @min(@max(R, 16) * 4, 1024);
+        const exl3_sums_b: usize = if (has_exl3) exl3_sums_rows * max_exl3_n * 4 else 16;
+        const exl3_xp_x_rot_b: usize = if (has_exl3) R * c.latent * 2 else 16;
+        const exl3_xp_x_sorted_b: usize = if (has_exl3) P * c.latent * 2 else 16;
+        const exl3_xp_sums_b: usize = if (has_exl3) @as(usize, 16) * c.topk * @max(c.latent, c.moe_inter) * 4 else 16;
+        const exl3_buckets_b: usize = if (has_exl3) (@as(usize, c.experts) + P / 8 + 64) * 16 else 16;
+        const exl3_bpairs_b: usize = if (has_exl3) P * 4 else 16;
+        const lat_sum_b: usize = if (has_exl3) R * c.latent * 4 else 16;
 
         var s: Scratch = undefined;
         s.d = d;
@@ -248,8 +274,17 @@ pub const Scratch = struct {
             .{ "logits", @as(usize, logits_rows) * c.vocab * 4 },
             .{ "argmax_part", @max(@as(usize, logits_rows) * 2048 * 8, 2048 * 8) },
             .{ "tokens", R * 4 },
-            .{ "lbf11_tmp_a", @as(usize, c.gdpQkvgDbDim()) * H * 2 },
-            .{ "lbf11_tmp_b", @as(usize, c.moe_inter) * H * 2 },
+            .{ "lbf11_tmp_a", lbf11_a_need },
+            .{ "lbf11_tmp_b", if (has_exl3) @as(usize, c.experts + c.latent) * H * 2 else @as(usize, c.moe_inter) * H * 2 },
+            .{ "exl3_x_rot", exl3_x_rot_b },
+            .{ "exl3_sums", exl3_sums_b },
+            .{ "exl3_xp_x_rot", exl3_xp_x_rot_b },
+            .{ "exl3_xp_x_sorted", exl3_xp_x_sorted_b },
+            .{ "exl3_xp_sums", exl3_xp_sums_b },
+            .{ "exl3_buckets", exl3_buckets_b },
+            .{ "exl3_bpairs", exl3_bpairs_b },
+            .{ "exl3_bcount", 64 },
+            .{ "lat_sum", lat_sum_b },
         };
         @setEvalBranchQuota(20000);
         const max_slab: usize = 384 * 1024 * 1024;
@@ -303,6 +338,25 @@ pub const Scratch = struct {
 
     pub fn ref(s: *const Scratch, comptime field: []const u8) kernels.Ref {
         return kernels.Ref.fromBuf(@field(s, field));
+    }
+
+    pub fn exl3Refs(s: *const Scratch) kt.Exl3ScratchRefs {
+        return .{ .x_rot = s.ref("exl3_x_rot"), .sums = s.ref("exl3_sums") };
+    }
+
+    pub fn exl3MoeRefs(s: *const Scratch) kt.Exl3MoeScratchRefs {
+        return .{
+            .x_rot = s.ref("exl3_xp_x_rot"),
+            .x_sorted = s.ref("exl3_xp_x_sorted"),
+            .sums = s.ref("exl3_xp_sums"),
+            .act_rot = s.ref("xp_act"),
+            .xp_out = s.ref("xp_out"),
+            .buckets = s.ref("exl3_buckets"),
+            .bpairs = s.ref("exl3_bpairs"),
+            .where = s.ref("where"),
+            .bcount = s.ref("exl3_bcount"),
+            .lat_sum = s.ref("lat_sum"),
+        };
     }
 
     pub fn loadMeta(s: *Scratch, state: *const State, segs: []const Segment, stream: cuda.Stream) !u32 {

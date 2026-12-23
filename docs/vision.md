@@ -95,7 +95,7 @@ part of the `vision` extra on Linux):
 
 Frames are sampled as Qwen3-VL's processor does: two a second spread over the whole video, at least 4 and at most
 256, each pair of frames one block that the prompt prefixes with its time (`<1.5 seconds>`). Frames are sized so a
-video takes at most 768 tokens a block and 16,384 in all (`TENSORFOLD_VIDEO_TOKENS`). The tower encodes a run of
+video takes at most 768 tokens a block and 16,384 in all (`--vision-video-tokens`). The tower encodes a run of
 blocks of at most 16,384 patches at a time, the scratch one full-size image needs, and blocks never attend to one
 another. A request takes up to two videos of 16 MiB each, 20 MiB in all, so the base64 still fits the 32 MiB
 request body, and up to an hour of footage. Videos and images can share a message; the image limits count images

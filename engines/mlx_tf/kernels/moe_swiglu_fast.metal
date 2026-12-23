@@ -213,7 +213,7 @@ kernel void moe_topk_select_sg(const device float* logits [[buffer(0)]],
       if (e < p.n_experts) {
         const float pr = orig[c] * inv_sum;
         orig[c] = pr;
-        score[c] = (p.has_e_bias != 0u) ? (pr + e_bias[e]) : pr;
+        score[c] = router_score((p.has_e_bias != 0u) ? (pr + e_bias[e]) : pr);
       }
     }
   } else {
@@ -222,7 +222,7 @@ kernel void moe_topk_select_sg(const device float* logits [[buffer(0)]],
       if (e < p.n_experts) {
         const float sig = 1.0f / (1.0f + exp(-orig[c]));
         orig[c] = sig;
-        score[c] = (p.has_e_bias != 0u) ? (sig + e_bias[e]) : sig;
+        score[c] = router_score((p.has_e_bias != 0u) ? (sig + e_bias[e]) : sig);
       }
     }
   }
@@ -242,7 +242,7 @@ kernel void moe_topk_select_sg(const device float* logits [[buffer(0)]],
       const uint oi = simd_shuffle_down(bi, off);
       if (ov > bv || (ov == bv && oi < bi)) { bv = ov; bi = oi; }
     }
-    const uint win_i = simd_broadcast(bi, 0);
+    const uint win_i = min(simd_broadcast(bi, 0), p.n_experts - 1u);
     float win_orig = 0.0f;
     UNROLL for (uint c = 0u; c < 4u; ++c) {
       if (c * 32u + uint(lane) == win_i) {

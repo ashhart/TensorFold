@@ -230,6 +230,7 @@ pub const Kernels = struct {
     }
 
     pub fn dense(k: *const Kernels, e: mtl.ComputeEncoder, x: Ref, w: Ref, y: Ref, f32_out: bool, a: DenseArgs) void {
+        if (w.q4k) |q| return q.dense(e, x, w, y, f32_out, a);
         e.setBuffer(x.buf, x.off, 0);
         e.setBuffer(w.buf, w.off, 1);
         e.setBuffer(y.buf, y.off, 2);
@@ -310,6 +311,7 @@ pub const Kernels = struct {
         yg: Ref,
         a: QkvgArgs,
     ) void {
+        if (wq.q4k) |q| return q.qkvg(e, x, wq, wk, wv, wg, yq, yk, yv, yg, a);
         if (a.rows <= 32 and (a.K & 255) == 0 and (a.Q & 15) == 0 and (a.KV & 15) == 0) {
             if (k.nax_ks8_qkvg) |p| {
                 e.setPipeline(p);
@@ -344,6 +346,7 @@ pub const Kernels = struct {
         fallback_up: Ref,
         a: DenseArgs,
     ) void {
+        if (w_gate.q4k) |q| return q.gateUpSwiglu(k, e, x, w_gate, w_up, act, fallback_gate, fallback_up, a);
         // Large prefill (rows >= 128): fused 128x128 NAX (~114 TF/s, 1x X read, 0 DRAM intermediates).
         if (a.rows >= 128) {
             if (k.nax_128x128_gu_swiglu) |p| {

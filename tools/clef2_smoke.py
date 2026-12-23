@@ -35,7 +35,7 @@ def check_reference(url, support):
                  "criteria": {"warehouse": "Stock and packing", "carrier": "Transport and delivery",
                               "payments": "Payments or refunds"}},
     }
-    # Pinned BF16 reference in docs/receipts/clef2-gb10. Preserve state key order.
+    # Pinned BF16 reference from the clef2-gb10 receipt (git history: docs/receipts/clef2-gb10). Preserve state key order.
     cases = [
         ("I think the last charge might be wrong. The app also showed an error, but checkout seems to work now.",
          313, [0.196397960, 0.284055650, 0.519546390]),

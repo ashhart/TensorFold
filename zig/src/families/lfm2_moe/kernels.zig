@@ -72,14 +72,8 @@ pub const Kernels = struct {
 
 pub fn load(device: mtl.Device) !Kernels {
     var out: Kernels = undefined;
-    const lib = try mtl.Library.fromSource(device, sources.lfm2, mtl.CompileOptions.mlx());
-    defer lib.deinit();
-    var loaded: usize = 0;
-    errdefer for (out.pipelines[0..loaded]) |p| p.deinit();
-    for (names, 0..) |name, i| {
-        out.pipelines[i] = try mtl.Pipeline.init(device, lib, name, false);
-        loaded += 1;
-    }
+    try mtl.Pipeline.fromSourceAll(device, sources.lfm2, mtl.CompileOptions.mlx(), names, &out.pipelines);
+    errdefer mtl.Pipeline.deinitAll(&out.pipelines);
     out.tiles = try tile.Pipelines.load(device);
     errdefer out.tiles.deinit();
     out.twin = false;
@@ -101,9 +95,7 @@ fn attnNaxLoad(device: mtl.Device, out: *Kernels) !void {
     const a = std.heap.c_allocator;
     const src = try @import("source.zig").prompt(device, a, false);
     defer a.free(src);
-    const lib = try mtl.Library.fromSource(device, src, mtl.CompileOptions.mlx());
-    defer lib.deinit();
-    out.attn_nax = try mtl.Pipeline.init(device, lib, "lfm2_attn_nax", false);
+    out.attn_nax = try mtl.Pipeline.fromSource(device, src, mtl.CompileOptions.mlx(), "lfm2_attn_nax");
 }
 
 /// core/affine_mm compiled at 4, 6 and 8 bits (group 64) with mlx-lm's SwiGLU, for prompt calls on the tensor units.

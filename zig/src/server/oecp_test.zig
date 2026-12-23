@@ -281,6 +281,7 @@ test "oecp: StepMetricsTap concurrent writers and readers are race-free with zer
     var done: std.atomic.Value(bool) = .init(false);
     var reads_ok: std.atomic.Value(u64) = .init(0);
     var torn: std.atomic.Value(u64) = .init(0);
+    var ready: std.atomic.Value(u32) = .init(0);
 
     const Writer = struct {
         tap: *oecp.StepMetricsTap,
@@ -305,22 +306,27 @@ test "oecp: StepMetricsTap concurrent writers and readers are race-free with zer
         done: *std.atomic.Value(bool),
         reads_ok: *std.atomic.Value(u64),
         torn: *std.atomic.Value(u64),
+        ready: *std.atomic.Value(u32),
         fn run(self: @This()) void {
-            while (!self.done.load(.acquire)) {
+            _ = self.ready.fetchAdd(1, .release);
+            while (true) {
+                const stopping = self.done.load(.acquire);
                 if (self.tap.read()) |snap| {
-                    if (snap.valid_flags == 0) continue;
-                    const tag = snap.valid_flags;
-                    const ok = snap.logit_margin == @as(f32, @floatFromInt(tag)) and
-                        snap.top1_prob == @as(f32, @floatFromInt(tag + 1)) and
-                        snap.entropy_nats == @as(f32, @floatFromInt(tag + 2)) and
-                        snap.kv_bytes_used == @as(u64, tag) * 4096 and
-                        snap.decode_us == @as(u64, tag) * 17;
-                    if (ok) {
-                        _ = self.reads_ok.fetchAdd(1, .monotonic);
-                    } else {
-                        _ = self.torn.fetchAdd(1, .monotonic);
+                    if (snap.valid_flags != 0) {
+                        const tag = snap.valid_flags;
+                        const ok = snap.logit_margin == @as(f32, @floatFromInt(tag)) and
+                            snap.top1_prob == @as(f32, @floatFromInt(tag + 1)) and
+                            snap.entropy_nats == @as(f32, @floatFromInt(tag + 2)) and
+                            snap.kv_bytes_used == @as(u64, tag) * 4096 and
+                            snap.decode_us == @as(u64, tag) * 17;
+                        if (ok) {
+                            _ = self.reads_ok.fetchAdd(1, .monotonic);
+                        } else {
+                            _ = self.torn.fetchAdd(1, .monotonic);
+                        }
                     }
                 }
+                if (stopping) break;
             }
         }
     };
@@ -330,13 +336,18 @@ test "oecp: StepMetricsTap concurrent writers and readers are race-free with zer
         .done = &done,
         .reads_ok = &reads_ok,
         .torn = &torn,
+        .ready = &ready,
     }});
     const r2 = try std.Thread.spawn(.{}, Reader.run, .{Reader{
         .tap = &tap,
         .done = &done,
         .reads_ok = &reads_ok,
         .torn = &torn,
+        .ready = &ready,
     }});
+    while (ready.load(.acquire) < 2) {
+        std.Thread.yield() catch std.atomic.spinLoopHint();
+    }
     const w1 = try std.Thread.spawn(.{}, Writer.run, .{Writer{ .tap = &tap, .base = 100_000 }});
     const w2 = try std.Thread.spawn(.{}, Writer.run, .{Writer{ .tap = &tap, .base = 200_000 }});
     w1.join();
