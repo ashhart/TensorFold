@@ -18,11 +18,11 @@ pub fn Kernels(comptime M: type) type {
         count: usize = 0,
         record_rows: u32 = 0,
 
-        pub fn load(device: M.Device, g: Geometry, gb10: bool) !Self {
+        pub fn load(device: M.Device, g: Geometry) !Self {
             try check(g);
             if (comptime !@hasDecl(@import("core"), "joint_schema")) return error.Clef2IncompatibleBackbone;
             const src = @import("metal_clef_sources.zig");
-            const lib = try M.Library.fromSource(device, src.select("attention", gb10), src.options(M));
+            const lib = try M.Library.fromSource(device, src.attention, src.options(M));
             defer lib.deinit();
             var out = Self{};
             errdefer out.deinit();

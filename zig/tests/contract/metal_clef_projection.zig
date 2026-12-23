@@ -6,43 +6,35 @@ const g = contract.gates;
 const c = contract.spec;
 const rig_ = @import("rig.zig");
 const R = rig_.Ref;
-const Op = enum { head, linear, expert_gate, expert_down, act, ranks, route, experts };
-pub const ops = [_][]const u8{ "clef_head", "clef_linear", "clef_expert_gate", "clef_expert_down", "clef_act", "clef_ranks", "clef_route", "clef_experts" };
+const Op = enum { head, linear, expert_gate, expert_down, act, route, experts };
+pub const ops = [_][]const u8{ "clef_head", "clef_linear", "clef_expert_gate", "clef_expert_down", "clef_act", "clef_route", "clef_experts" };
 
 fn shape(rows: usize, n: usize, k: usize) c.Shape {
     return .{ .rows = rows, .n = n, .k = k };
 }
 
-// A tile may be the suffix of a longer record. Keep the plan independent of the kernel being checked.
-const Plan = struct { s: c.Shape, record: usize, chunk: usize, mode: u32 };
-const head = [_]Plan{
-    .{ .s = shape(5, 1024, 1024), .record = 5, .chunk = 1024, .mode = 0 },
-    .{ .s = shape(12, 1024, 1024), .record = 12, .chunk = 1024, .mode = 0 },
-    .{ .s = shape(1, 2048, 4608), .record = 1, .chunk = 16, .mode = 10 },
-    .{ .s = shape(3, 1, 1024), .record = 3, .chunk = 14, .mode = 12 },
-    .{ .s = shape(2, 1024, 4096), .record = 2, .chunk = 512, .mode = 3 },
-    .{ .s = shape(2, 4096, 1024), .record = 18, .chunk = 128, .mode = 4 },
-    .{ .s = shape(20, 3456, 1152), .record = 20, .chunk = 192, .mode = 2 },
-    .{ .s = shape(20, 1152, 4304), .record = 20, .chunk = 1, .mode = 7 },
-    .{ .s = shape(36, 1152, 4304), .record = 36, .chunk = 1, .mode = 8 },
+const heads = [_]c.Shape{
+    shape(5, 1024, 1024),
+    shape(12, 1024, 1024),
+    shape(1, 2048, 4608),
+    shape(3, 1, 1024),
+    shape(2, 1024, 4096),
+    shape(2, 4096, 1024),
+    shape(20, 3456, 1152),
+    shape(20, 1152, 4304),
+    shape(36, 1152, 4304),
 };
-const linear = [_]Plan{
-    .{ .s = shape(2, 256, 2048), .record = 2, .chunk = 256, .mode = 1 },
-    .{ .s = shape(5, 256, 2048), .record = 5, .chunk = 256, .mode = 3 },
-    .{ .s = shape(1, 4, 8192), .record = 1, .chunk = 29, .mode = 12 },
-    .{ .s = shape(1, 512, 2048), .record = 1, .chunk = 32, .mode = 10 },
-    .{ .s = shape(2, 1, 2048), .record = 1266, .chunk = 256, .mode = 13 },
-    .{ .s = shape(2, 4, 8192), .record = 770, .chunk = 1216, .mode = 4 },
-    .{ .s = shape(3, 256, 8192), .record = 131, .chunk = 4, .mode = 5 },
-    .{ .s = shape(4, 32, 2048), .record = 132, .chunk = 8, .mode = 6 },
-    .{ .s = shape(6, 256, 2048), .record = 326, .chunk = 1, .mode = 9 },
+const linears = [_]c.Shape{
+    shape(2, 256, 2048),
+    shape(5, 256, 2048),
+    shape(1, 4, 8192),
+    shape(1, 512, 2048),
+    shape(2, 1, 2048),
+    shape(2, 4, 8192),
+    shape(3, 256, 8192),
+    shape(4, 32, 2048),
+    shape(6, 256, 2048),
 };
-
-fn planShapes(comptime plans: []const Plan) [plans.len]c.Shape {
-    var shapes: [plans.len]c.Shape = undefined;
-    for (plans, &shapes) |p, *s| s.* = p.s;
-    return shapes;
-}
 
 fn expertShapes(n: usize, k: usize) [7]c.Shape {
     var shapes: [7]c.Shape = undefined;
@@ -50,13 +42,10 @@ fn expertShapes(n: usize, k: usize) [7]c.Shape {
     return shapes;
 }
 
-const heads = planShapes(&head);
-const linears = planShapes(&linear);
 const gates = expertShapes(512, 2048);
 const downs = expertShapes(2048, 512);
 
 const act_shapes = [_]c.Shape{ shape(5, 512, 1), shape(1, 4, 1), shape(64, 256, 1) };
-const ranks_shapes = [_]c.Shape{ shape(5, 8, 0), shape(1, 8, 0), shape(8192, 8, 0) };
 const route_shapes = [_]c.Shape{ shape(5, 8, 256), shape(1, 8, 256), shape(64, 8, 256) };
 const experts_shapes = [_]c.Shape{ shape(5, 2048, 8), shape(1, 2048, 8), shape(64, 2048, 8) };
 fn served(op: Op) []const c.Shape {
@@ -66,7 +55,6 @@ fn served(op: Op) []const c.Shape {
         .expert_gate => &gates,
         .expert_down => &downs,
         .act => &act_shapes,
-        .ranks => &ranks_shapes,
         .route => &route_shapes,
         .experts => &experts_shapes,
     };
@@ -116,13 +104,11 @@ pub const Probe = struct {
     op: Op,
     bad: bool,
     s: c.Shape = undefined,
-    plan: Plan = undefined,
     x: R = undefined,
     w: R = undefined,
     bias: R = undefined,
     gate: R = undefined,
     picks: R = undefined,
-    ranks: R = undefined,
     out: R = undefined,
     start: usize = 0,
     seed: u64 = undefined,
@@ -143,21 +129,20 @@ pub const Probe = struct {
     };
 
     pub fn kernel(p: *Probe) g.Kernel {
-        const ranks = p.op == .ranks;
-        const pointwise = p.op == .act or ranks;
-        return .{ .ctx = p, .vt = if (ranks or p.op == .route) &vt else &numeric, .control = if (p.bad) .shapes else null, .spec = .{
+        const pointwise = p.op == .act;
+        return .{ .ctx = p, .vt = if (p.op == .route) &vt else &numeric, .control = if (p.bad) .shapes else null, .spec = .{
             .name = ops[@backingInt(p.op)],
             .accum = if (pointwise) .none else .f32,
             .depth = depth,
-            .out = if (ranks) .raw else if (p.op == .experts) .f32 else .bf16,
-            .nan = if (ranks) .{ .stated = "integer IDs include both endpoints and repeat in token order" } else if (p.op == .route) .{ .stated = "invalid rows select 0 through 7 with NaN weights, other rows remain valid" } else .propagate,
+            .out = if (p.op == .experts) .f32 else .bf16,
+            .nan = if (p.op == .route) .{ .stated = "invalid rows select 0 through 7 with NaN weights, other rows remain valid" } else .propagate,
             .served = served(p.op),
-            .sums = if (pointwise) .{ .f16 = 0, .bf16 = 0, .why = "integer ranks or pointwise activation" } else .{},
+            .sums = if (pointwise) .{ .f16 = 0, .bf16 = 0, .why = "pointwise activation" } else .{},
         } };
     }
 
     pub fn count(p: *Probe) usize {
-        return if (p.op == .ranks) 256 + 8 * p.s.rows else p.s.rows * p.s.n;
+        return p.s.rows * p.s.n;
     }
 
     fn input(p: *Probe, comptime T: type, n: usize) !R {
@@ -178,19 +163,10 @@ pub const Probe = struct {
         return ref;
     }
 
-    fn assignment(p: *Probe, rows: usize, all: bool) !void {
+    fn assignment(p: *Probe, rows: usize) !void {
         p.picks = try p.input(u32, rows * 8);
-        p.ranks = if (all) try p.rig.scratch(p.count() * 4) else try p.input(u32, 256 + rows * 8);
-        const r = slice(u32, p.ranks, 256 + rows * 8);
-        @memset(r, 0);
         for (slice(u32, p.picks, rows * 8), 0..) |*id, j| {
-            id.* = if (all) switch (j % 8) {
-                0 => 0,
-                1 => 255,
-                else => u(1 + (j * 37 + p.seed % 254) % 254),
-            } else u((j * 3 + j / 8) % 8);
-            r[256 + j] = r[id.*];
-            r[id.*] += 1;
+            id.* = u((j * 3 + j / 8) % 8);
         }
     }
 
@@ -202,16 +178,8 @@ pub const Probe = struct {
         if (is_expert) {
             const record = ([_]usize{ 0, 1, 17, 20, 22, 5, 33, 65 })[s.rows];
             p.start = record - s.rows;
-            try p.assignment(record, false);
-            p.plan = .{ .s = s, .record = record, .chunk = s.k, .mode = 0 };
+            try p.assignment(record);
         } else {
-            const plans: []const Plan = if (p.op == .linear) &linear else &head;
-            for (plans) |plan| {
-                if (plan.s.n == s.n and plan.s.k == s.k and plan.s.rows == s.rows) {
-                    p.plan = plan;
-                    break;
-                }
-            } else return error.NoPlan;
             if (p.op == .head) p.bias = if (fill == .stress) try p.input(u16, s.n) else try p.random(s.n);
         }
         p.x = try p.input(u16, nx * s.k);
@@ -237,7 +205,7 @@ pub const Probe = struct {
             if (nw > 1) w[s.k] = bits(1);
             if (nw > 2) w[2 * s.k] = bits(-1);
             if (fill != .random or is_expert) return;
-            if (p.op == .head and p.plan.mode == 0 and s.rows == 12) {
+            if (p.op == .head and s.rows == 12) {
                 // Keep the large positive tile alongside two 16-wide cancellation and subnormal witnesses.
                 @memset(x[0 .. 10 * s.k], 0);
                 @memset(x[15..32], bits(255.0 / 128.0));
@@ -261,15 +229,14 @@ pub const Probe = struct {
                 // Test the tie below 2^-102 and the first BF16 offset that leaves -2^-126.
                 @memcpy(x[8 * s.k ..][0..3], &[_]u16{ 0x8040, bits(0x1p-102), bits(-0x1p-102) });
                 @memcpy(x[9 * s.k ..][0..3], &[_]u16{ 0x8041, bits(0x1p-102), bits(-0x1p-102) });
-            }
-            if (p.plan.mode == 1 or p.plan.mode == 3 or p.plan.mode == 4) {
-                // A BF16 store between chunks loses the residual before the second chunk cancels the one.
+            } else {
+                // An intermediate BF16 store would lose the residual before the next tile cancels the one.
                 @memset(w[0..s.k], bits(1));
                 if (p.op == .head) slice(u16, p.bias, s.n)[0] = 0;
                 @memset(x[0..s.k], 0);
                 x[0] = bits(1);
                 x[1] = bits(0x1p-9);
-                x[p.plan.chunk] = bits(-1);
+                x[16] = bits(-1);
             }
         }
     }
@@ -326,9 +293,8 @@ pub const Probe = struct {
         p.s = s;
         p.seed = seed;
         const n = p.count();
-        p.out = try p.rig.output(n * @as(usize, if (p.op == .ranks or p.op == .experts) 4 else 2));
+        p.out = try p.rig.output(n * @as(usize, if (p.op == .experts) 4 else 2));
         switch (p.op) {
-            .ranks => try p.assignment(s.rows, true),
             .route => try p.router(fill),
             .experts => try p.mix(fill),
             .act => {
@@ -360,32 +326,26 @@ pub const Probe = struct {
         const views: []const R = switch (p.op) {
             .head => &.{ p.x, p.w, p.bias, p.out },
             .linear, .act => &.{ p.x, p.w, p.out },
-            .expert_gate, .expert_down => &.{ p.x, p.w, p.out, p.picks, p.ranks },
+            .expert_gate, .expert_down => &.{ p.x, p.w, p.out, p.picks },
             .experts => &.{ p.x, p.w, p.bias, p.gate, p.out },
             .route => &.{ p.x, p.picks, p.out },
-            .ranks => &.{ p.picks, p.out },
         };
         for (views, 0..) |r, i| e.setBuffer(r.buf, r.off, i);
         var width = p.count();
         var height: usize = 1;
         switch (p.op) {
             .head, .linear => {
-                const start = u(p.plan.record - s.rows);
                 if (p.op == .head)
-                    e.setValue([5]u32{ u(s.k), u(s.n), start, u(p.plan.chunk), p.plan.mode }, 4)
+                    e.setValue([2]u32{ u(s.k), u(s.n) }, 4)
                 else
-                    e.setValue([6]u32{ u(s.k), u(s.n), 0, u(p.plan.chunk), p.plan.mode, start }, 3);
+                    e.setValue([3]u32{ u(s.k), u(s.n), 0 }, 3);
                 width = s.n;
                 height = s.rows;
             },
             .expert_gate, .expert_down => {
-                e.setValue(u(p.start), 5);
+                e.setValue(u(p.start), 4);
                 width = s.n / 8;
                 height = s.rows * 8;
-            },
-            .ranks => {
-                width = 256;
-                e.setValue(u(s.rows), 2);
             },
             .route => e.setValue([6]u32{ 256, 8, u(s.rows), u(s.rows * 256), u(width), u(width) }, 3),
             .act => e.setValue(p.kind(), 3),
@@ -413,7 +373,7 @@ pub const Probe = struct {
     fn expert(p: *Probe, i: usize) f64 {
         const width = p.s.n / 8;
         const pair = i / width;
-        const id = slice(u32, p.picks, p.plan.record * 8)[p.start * 8 + pair];
+        const id = slice(u32, p.picks, (p.start + p.s.rows) * 8)[p.start * 8 + pair];
         if (p.op == .expert_down) return p.dot(pair, id * 2048 + i % width, 0);
         const col = id * 1024 + i % width;
         return activate(2, p.dot(pair / 8, col, 0), p.dot(pair / 8, col + 512, 0));
@@ -461,10 +421,6 @@ pub const Probe = struct {
     }
 
     pub fn check(p: *Probe, _: c.Gate) !?[]const u8 {
-        if (p.op == .ranks) {
-            const n = p.count() * 4;
-            return if (std.mem.eql(u8, p.rig.bytes(p.ranks, n), p.rig.bytes(p.out, n))) null else "wrong count or expert prefix";
-        }
         const picks = slice(u32, p.picks, p.count());
         for (0..p.s.rows) |row| {
             var weights: [8]f64 = undefined;
@@ -488,7 +444,6 @@ pub const Probe = struct {
                 .expert_gate, .expert_down => p.expert(i),
                 .experts => p.weighted(i, .none, .sequential),
                 .act => activate(p.kind(), val(p.x, i), val(p.w, i)),
-                .ranks => @floatFromInt(slice(u32, p.ranks, p.count())[i]),
                 .route => unreachable,
             };
         }

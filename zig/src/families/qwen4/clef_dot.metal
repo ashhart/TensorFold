@@ -5,10 +5,10 @@ inline float clef_dot(device const ushort *x, device const ushort *w, uint k) {
     return total;
 }
 
-inline float expert_dot(device const ushort *x, device const ushort *w, uint, uint, uint, uint k) {
+inline float expert_dot(device const ushort *x, device const ushort *w, uint k) {
     return float(clef_rne(clef_dot(x,w,k)));
 }
 
-inline bfloat projection(device const ushort *x, device const ushort *w, uint k, uint, uint, uint, uint, float bias) {
+inline bfloat projection(device const ushort *x, device const ushort *w, uint k, float bias) {
     return clef_rne(clef_add(clef_dot(x,w,k), bias));
 }

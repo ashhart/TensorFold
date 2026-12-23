@@ -5,8 +5,8 @@ const tile = @import("metal_clef.zig").tile_rows;
 const arena = @import("arena.zig");
 
 pub fn bytes(n: usize) usize {
-    // Seven views. Allow a page per alignment boundary and space for 256 counts.
-    return 8 * 16384 + n * (8192 * 4 + 2048 * 2 + 4 * 2 + 256 * 2 + 8 * (4 + 2 + 4));
+    // Six views. Allow one page per alignment boundary.
+    return 6 * 16384 + n * (8192 * 4 + 2048 * 2 + 4 * 2 + 256 * 2 + 8 * (4 + 2));
 }
 
 fn copy(b: anytype, dst: anytype, src: anytype) !void {
@@ -28,7 +28,6 @@ pub fn forward(e: anytype, state: anytype, stream: anytype, joint: anytype, req:
         k.retained = work.buffer;
         e.fail();
     };
-    const counts = try work.take(1, 256 + n * 8, .i32);
     const h = try work.take(n, 8192, .f32);
     const x = try work.take(n, 2048, .bf16);
     const inject = try work.take(n, 4, .bf16);
@@ -113,7 +112,6 @@ pub fn forward(e: anytype, state: anytype, stream: anytype, joint: anytype, req:
         }
         try state.captured(layer);
         try k.route(try e.gpu.encoder(), logits, picks, weights);
-        try k.ranks(try e.gpu.encoder(), picks, counts.buffer);
         const shared = l.dense orelse return error.Qwen4RoutedLayer;
         start = 0;
         while (start < n) : (start += tile) {
@@ -131,7 +129,7 @@ pub fn forward(e: anytype, state: anytype, stream: anytype, joint: anytype, req:
             const acts = try e.scratch.take(len, 4096, .bf16);
             const routed = try e.scratch.take(len, 16384, .bf16);
             const out = try e.scratch.take(len, 2048, .f32);
-            try k.routedProducts(try e.gpu.encoder(), e.gpu.bf16_moe.?.layers.items[layer], input, picks, counts.buffer, acts, routed);
+            try k.routedProducts(try e.gpu.encoder(), e.gpu.bf16_moe.?.layers.items[layer], input, picks, acts, routed);
             try k.experts(try e.gpu.encoder(), routed, try weights.subRows(start, len), dense, gate, out);
             try k.inject(try e.gpu.encoder(), try h.subRows(start, len), out, try inject.subRows(start, len), layer == 0);
             if (start / tile % 4 == 3) try e.gpu.flush();

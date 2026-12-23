@@ -12,7 +12,6 @@ pub const records = [_]M{
     .{ .name = "metal clef2 clef_ple_conv", .threads = 128, .tg_memory = 0, .m1 = 928, .m2 = 928 },
     .{ .name = "metal clef2 clef_linear", .threads = 128, .tg_memory = 0, .reserved = 128 },
     .{ .name = "metal clef2 clef_act", .threads = 128, .tg_memory = 0, .m1 = 1024, .m2 = 1024 },
-    .{ .name = "metal clef2 clef_ranks", .threads = 128, .tg_memory = 0, .m1 = 1024, .m2 = 1024 },
     .{ .name = "metal clef2 clef_expert_gate", .threads = 128, .tg_memory = 0, .m1 = 832, .m2 = 832 },
     .{ .name = "metal clef2 clef_expert_down", .threads = 128, .tg_memory = 0, .m1 = 832, .m2 = 832 },
     .{ .name = "metal clef2 clef_head", .threads = 128, .tg_memory = 0, .reserved = 128 },

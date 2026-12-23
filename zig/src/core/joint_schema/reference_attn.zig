@@ -19,8 +19,7 @@ pub fn mha(c: Ctx, m: tensors.Attention, q: []const f64, nq: usize, kv: []const 
         const o = ctx[i * W + hh * dh ..][0..dh];
         // The device reduction order applies to Clef-2's 64-wide heads.
         if (dh == 64) if (c.device_math) |ops| {
-            const queries = @min(64, nq - i / 64 * 64);
-            ops.attention(qi, kp[hh * dh ..], vp[hh * dh ..], W, queries, s, o);
+            ops.attention(qi, kp[hh * dh ..], vp[hh * dh ..], W, s, o);
             continue;
         };
         for (s, 0..) |*x, j| {

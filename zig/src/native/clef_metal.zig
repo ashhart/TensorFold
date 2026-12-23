@@ -16,7 +16,6 @@ pub fn Decision(comptime Engine: type, comptime L: type) type {
         head: schema.load.Head,
         engine: *Engine,
         info: L.readout.Info,
-        gb10: bool,
 
         const Request = struct {
             rec: schema.reference.Record,
@@ -45,9 +44,9 @@ pub fn Decision(comptime Engine: type, comptime L: type) type {
             return head_bytes + Engine.Gpu.decision_workspace;
         }
 
-        pub fn attach(a: Allocator, io: std.Io, dir: []const u8, e: *Engine, adapter: anytype, uses_tfp6: bool, vision: bool, gb10: bool) !void {
+        pub fn attach(a: Allocator, io: std.Io, dir: []const u8, e: *Engine, adapter: anytype, uses_tfp6: bool, vision: bool) !void {
             if (uses_tfp6 or e.model.head.params.format != .bf16 or e.c.hidden != width or e.c.vocab != vocab or !e.reader.stats.routed.isBf16()) return error.Clef2IncompatibleBackbone;
-            try e.gpu.enableClef(gb10);
+            try e.gpu.enableClef();
             var why: schema.Problem = .{};
             const j = try a.create(Self);
             errdefer a.destroy(j);
@@ -55,7 +54,6 @@ pub fn Decision(comptime Engine: type, comptime L: type) type {
                 .a = a,
                 .io = io,
                 .engine = e,
-                .gb10 = gb10,
                 .head = try schema.load.open(a, io, dir, &why),
                 .info = .{ .vision = vision, .max_rows = limit(e.o.capacity), .max_questions = questions, .max_options = options },
             };
@@ -145,7 +143,7 @@ pub fn Decision(comptime Engine: type, comptime L: type) type {
             if (r.filled != r.rec.ids.len or out.len != r.rec.option_spans.len) return error.IncompleteReadout;
             const table = j.engine.model.head.weight;
             if (table.length() < vocab * width * 2) return error.InvalidDecisionTable;
-            try schema.accelerate.projected(j.a, &j.head.weights, r.hidden, r.rec, .{ .bytes = table.contents()[0 .. vocab * width * 2], .rows = vocab }, out, .{ .ptr = ctx, .apply = project }, j.gb10);
+            try schema.accelerate.projected(j.a, &j.head.weights, r.hidden, r.rec, .{ .bytes = table.contents()[0 .. vocab * width * 2], .rows = vocab }, out, .{ .ptr = ctx, .apply = project });
         }
         fn release(ctx: *anyopaque, st: *anyopaque) void {
             const j = from(ctx);
@@ -186,20 +184,11 @@ test "Clef-2 Metal admission checks the joint head before loading weights" {
     try std.testing.expectError(error.Clef2MetalRequiresBf16, D.admission(a, io, o, 8192, true));
 }
 
-test "Clef GB10 replay requires explicit opt-in and leaves the default Metal sources strict" {
-    const env = @import("sys").environment;
-    const name = "TF_CLEF_METAL_GB10";
+test "Clef Metal libraries include strict FP32 arithmetic" {
     const src = @import("qwen4").family.metal_gpu.clef_sources;
     const t = std.testing;
-    try t.expect(!try env.value(bool, name, null, false));
-    try t.expect(!try env.value(bool, name, "0", false));
-    try t.expect(try env.value(bool, name, "1", false));
-    inline for (.{ "", " 1", "true", "2" }) |v| try t.expectError(error.InvalidEnvironment, env.value(bool, name, v, false));
     inline for (.{ "text", "gdn", "attention", "vision" }) |entry| {
-        const strict = src.select(entry, false);
-        try t.expectEqualStrings(@field(src, entry), strict);
+        const strict = @field(src, entry);
         try t.expect(std.mem.indexOf(u8, strict, "clef_fma(") != null);
-        try t.expect(std.mem.indexOf(u8, strict, "aligned_term(") == null);
-        try t.expect(std.mem.indexOf(u8, src.select(entry, true), "aligned_term(") != null);
     }
 }
