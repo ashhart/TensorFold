@@ -8,6 +8,9 @@ const launch = @import("launch.zig");
 const Stream = @import("stream.zig").Stream;
 const Function = @import("module.zig").Function;
 
+/// The fewest rows that take the strip. A decode call, 8 rows at most, stays with the 16-row tiles.
+pub const min_rows = 64;
+
 pub const Request = struct {
     layer: moe.MoeLayer,
     kind: plan.MoeDispatchKind,
@@ -23,8 +26,7 @@ pub const Request = struct {
         const l = r.layer;
         return r.ahead and r.kind == .batch_a8 and l.prefers_a8 and l.has_gate and
             !r.input_f32 and !r.act_f32 and r.output_f32 and r.mode == .swiglu_softcap and
-            r.take == 2048 and r.top_k == 10 and l.dims == 2048 and l.inter == 2048 and
-            l.experts == 256 and l.total_experts == 512 and (l.first_expert == 0 or l.first_expert == 256);
+            r.take >= min_rows and r.top_k == 10 and l.dims == 2048 and l.inter == 2048 and l.total_experts == 512;
     }
 };
 
