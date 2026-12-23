@@ -350,26 +350,32 @@ tf_mg_gqa_flash_mma(const uint16_t* __restrict__ q, const uint16_t* __restrict__
 #pragma unroll
                         for (int di = 0; di < 16; ++di) { O[di][2] = __fmul_rn(O[di][2], rs1); O[di][3] = __fmul_rn(O[di][3], rs1); }
                     }
-                    float l_add0 = 0.0f, l_add1 = 0.0f;
+                    float l_tile0 = 0.0f, l_tile1 = 0.0f;
 #pragma unroll
-                    for (int ni = 0; ni < 4; ++ni) {
-                        const float p00 = (act0 && S[ni][0] != -INFINITY) ? mg_attn::tf_exp(__fsub_rn(S[ni][0], m_new0)) : 0.0f;
-                        const float p01 = (act0 && S[ni][1] != -INFINITY) ? mg_attn::tf_exp(__fsub_rn(S[ni][1], m_new0)) : 0.0f;
-                        const float p10 = (act1 && S[ni][2] != -INFINITY) ? mg_attn::tf_exp(__fsub_rn(S[ni][2], m_new1)) : 0.0f;
-                        const float p11 = (act1 && S[ni][3] != -INFINITY) ? mg_attn::tf_exp(__fsub_rn(S[ni][3], m_new1)) : 0.0f;
-                        l_add0 = __fadd_rn(l_add0, __fadd_rn(p00, p01));
-                        l_add1 = __fadd_rn(l_add1, __fadd_rn(p10, p11));
-                        const int ks = ni >> 1;
-                        const int off = (ni & 1) * 2;
-                        pa[ks][off] = mg_attn::pack_bf16x2(p00, p01);
-                        pa[ks][off + 1] = mg_attn::pack_bf16x2(p10, p11);
+                    for (int ks = 0; ks < 2; ++ks) {
+                        const int n0 = ks * 2;
+                        const int n1 = n0 + 1;
+                        const float p00 = (act0 && isfinite(S[n0][0])) ? mg_attn::tf_exp(__fsub_rn(S[n0][0], m_new0)) : 0.0f;
+                        const float p01 = (act0 && isfinite(S[n0][1])) ? mg_attn::tf_exp(__fsub_rn(S[n0][1], m_new0)) : 0.0f;
+                        const float p02 = (act1 && isfinite(S[n0][2])) ? mg_attn::tf_exp(__fsub_rn(S[n0][2], m_new1)) : 0.0f;
+                        const float p03 = (act1 && isfinite(S[n0][3])) ? mg_attn::tf_exp(__fsub_rn(S[n0][3], m_new1)) : 0.0f;
+                        const float p10 = (act0 && isfinite(S[n1][0])) ? mg_attn::tf_exp(__fsub_rn(S[n1][0], m_new0)) : 0.0f;
+                        const float p11 = (act0 && isfinite(S[n1][1])) ? mg_attn::tf_exp(__fsub_rn(S[n1][1], m_new0)) : 0.0f;
+                        const float p12 = (act1 && isfinite(S[n1][2])) ? mg_attn::tf_exp(__fsub_rn(S[n1][2], m_new1)) : 0.0f;
+                        const float p13 = (act1 && isfinite(S[n1][3])) ? mg_attn::tf_exp(__fsub_rn(S[n1][3], m_new1)) : 0.0f;
+                        l_tile0 = __fadd_rn(l_tile0, __fadd_rn(__fadd_rn(p00, p01), __fadd_rn(p10, p11)));
+                        l_tile1 = __fadd_rn(l_tile1, __fadd_rn(__fadd_rn(p02, p03), __fadd_rn(p12, p13)));
+                        pa[ks][0] = mg_attn::pack_bf16x2(p00, p01);
+                        pa[ks][1] = mg_attn::pack_bf16x2(p02, p03);
+                        pa[ks][2] = mg_attn::pack_bf16x2(p10, p11);
+                        pa[ks][3] = mg_attn::pack_bf16x2(p12, p13);
                     }
-                    l_add0 = __fadd_rn(l_add0, __shfl_xor_sync(0xffffffffu, l_add0, 1));
-                    l_add0 = __fadd_rn(l_add0, __shfl_xor_sync(0xffffffffu, l_add0, 2));
-                    l_add1 = __fadd_rn(l_add1, __shfl_xor_sync(0xffffffffu, l_add1, 1));
-                    l_add1 = __fadd_rn(l_add1, __shfl_xor_sync(0xffffffffu, l_add1, 2));
-                    if (act0) { l0_row = __fadd_rn(__fmul_rn(l0_row, rs0), l_add0); m0_row = m_new0; }
-                    if (act1) { l1_row = __fadd_rn(__fmul_rn(l1_row, rs1), l_add1); m1_row = m_new1; }
+                    l_tile0 = __fadd_rn(l_tile0, __shfl_xor_sync(0xffffffffu, l_tile0, 1));
+                    l_tile0 = __fadd_rn(l_tile0, __shfl_xor_sync(0xffffffffu, l_tile0, 2));
+                    l_tile1 = __fadd_rn(l_tile1, __shfl_xor_sync(0xffffffffu, l_tile1, 1));
+                    l_tile1 = __fadd_rn(l_tile1, __shfl_xor_sync(0xffffffffu, l_tile1, 2));
+                    if (act0) { l0_row = __fmaf_rn(l0_row, rs0, l_tile0); m0_row = m_new0; }
+                    if (act1) { l1_row = __fmaf_rn(l1_row, rs1, l_tile1); m1_row = m_new1; }
                 }
                 __syncthreads();
 

@@ -289,7 +289,8 @@ pub const Drafter = struct {
         dr.out_drafts = try dr.allocZero(s, 256);
         dr.out_parents = try dr.allocZero(s, 256);
         dr.tree_params_dev = try dr.allocZero(s, 256);
-        dr.splitk_buf = try dr.allocBuf(8 * 32 * @max(H, Q + 2 * KV) * 4);
+        const sk_rows: usize = @min(CR, q4k.splitk_max_rows);
+        dr.splitk_buf = try dr.allocBuf(8 * sk_rows * @max(H, Q + 2 * KV) * 4);
         dr.mats.splitk = dr.splitk_buf;
         var nv_mats: std.ArrayList(MatRef) = .empty;
         defer nv_mats.deinit(gpa);
