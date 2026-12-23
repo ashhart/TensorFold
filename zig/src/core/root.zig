@@ -22,6 +22,7 @@ pub const espa_expert_stream = @import("espa_expert_stream/root.zig");
 pub const prefill_sched = @import("prefill_sched/root.zig");
 pub const kv_compress_lossless = @import("kv_compress_lossless");
 pub const prop = @import("prop/root.zig");
+pub const refined = @import("refined/root.zig");
 pub const warm_pool = @import("warm_pool/root.zig");
 pub const chunked_write = @import("chunked_write.zig");
 pub const weight_only = @import("weight_only.zig");
