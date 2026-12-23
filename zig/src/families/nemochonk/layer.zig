@@ -60,6 +60,14 @@ pub fn denseUnpack(k: *const kernels.Kernels, e: mtl.ComputeEncoder, x_ref: Ref,
     k.denseWv(e, x_ref, w, y_ref, out_f32, a, xp_wv);
 }
 
+fn finishExl3Body(k: *const kernels.Kernels, e: mtl.ComputeEncoder, ew: kernels.Exl3DenseWeight, y: kernels.Ref, rows: u32, y_stride: u32, sr: kernels.Exl3ScratchRefs) void {
+    const splits = k.exl3.denseBody(e, ew, y, rows, y_stride, sr);
+    if (splits != 0) {
+        sync(e);
+        k.exl3.encodeRotOut(e, sr.sums, ew.svh, y, rows, ew.N, y_stride, splits);
+    }
+}
+
 pub fn encodeGdpProj(x: Ctx, e: mtl.ComputeEncoder, g: *const weights.Gdp) void {
     const c = x.c;
     const k = x.k;
@@ -71,18 +79,8 @@ pub fn encodeGdpProj(x: Ctx, e: mtl.ComputeEncoder, g: *const weights.Gdp) void 
         const sr = sc.exl3Refs();
         k.exl3.encodePrep(e, sc.ref("x_mixer"), ew, sc.rows, H, sr);
         sync(e);
-        k.denseWv(e, sc.ref("x_mixer"), g.db_bf16.?, sc.ref("qkvg").at(@as(usize, c.gdpQkvgDim()) * 2), false, .{
-            .K = H,
-            .N = c.gdpDecayBetaDim(),
-            .rows = sc.rows,
-            .x_stride = H,
-            .y_stride = stride,
-        }, sc.ref("lbf11_xp"));
-        const splits = k.exl3.denseBody(e, ew, sc.ref("qkvg"), sc.rows, stride, sr);
-        if (splits != 0) {
-            sync(e);
-            k.exl3.encodeRotOut(e, sr.sums, ew.svh, sc.ref("qkvg"), sc.rows, ew.N, stride, splits);
-        }
+        k.denseWv(e, sc.ref("x_mixer"), g.db_bf16.?, sc.ref("qkvg").at(@as(usize, c.gdpQkvgDim()) * 2), false, .{ .K = H, .N = c.gdpDecayBetaDim(), .rows = sc.rows, .x_stride = H, .y_stride = stride }, sc.ref("lbf11_xp"));
+        finishExl3Body(k, e, ew, sc.ref("qkvg"), sc.rows, stride, sr);
         return;
     }
 
@@ -105,19 +103,9 @@ pub fn encodeGdpProjWithGateDown(x: Ctx, e: mtl.ComputeEncoder, g: *const weight
         const sr = sc.exl3Refs();
         k.exl3.encodePrep(e, sc.ref("x_mixer"), ew, rows, H, sr);
         sync(e);
-        k.denseWv(e, sc.ref("x_mixer"), g.db_bf16.?, sc.ref("qkvg").at(@as(usize, c.gdpQkvgDim()) * 2), false, .{
-            .K = H,
-            .N = c.gdpDecayBetaDim(),
-            .rows = rows,
-            .x_stride = H,
-            .y_stride = stride,
-        }, sc.ref("lbf11_xp"));
+        k.denseWv(e, sc.ref("x_mixer"), g.db_bf16.?, sc.ref("qkvg").at(@as(usize, c.gdpQkvgDim()) * 2), false, .{ .K = H, .N = c.gdpDecayBetaDim(), .rows = rows, .x_stride = H, .y_stride = stride }, sc.ref("lbf11_xp"));
         encodeMoeGateDown(x, e, m, rows);
-        const splits = k.exl3.denseBody(e, ew, sc.ref("qkvg"), rows, stride, sr);
-        if (splits != 0) {
-            sync(e);
-            k.exl3.encodeRotOut(e, sr.sums, ew.svh, sc.ref("qkvg"), rows, ew.N, stride, splits);
-        }
+        finishExl3Body(k, e, ew, sc.ref("qkvg"), rows, stride, sr);
         return;
     }
     encodeGdpProj(x, e, g);
@@ -132,13 +120,7 @@ pub fn encodeGdpWo(x: Ctx, e: mtl.ComputeEncoder, g: *const weights.Gdp, wv_y: b
         x.k.exl3.dense(e, sc.ref("gdp_y"), ew, sc.ref("m_out"), sc.rows, c.gdpOutDim(), H, sc.exl3Refs());
         return;
     }
-    x.k.denseEx(e, sc.ref("gdp_y"), sc.ref("gdp_y"), if (wv_y) .wv else .bf16, g.wo, sc.ref("m_out"), false, false, .{
-        .K = c.gdpOutDim(),
-        .N = H,
-        .rows = sc.rows,
-        .x_stride = c.gdpOutDim(),
-        .y_stride = H,
-    }, sc.ref("lbf11_xp"));
+    x.k.denseEx(e, sc.ref("gdp_y"), sc.ref("gdp_y"), if (wv_y) .wv else .bf16, g.wo, sc.ref("m_out"), false, false, .{ .K = c.gdpOutDim(), .N = H, .rows = sc.rows, .x_stride = c.gdpOutDim(), .y_stride = H }, sc.ref("lbf11_xp"));
 }
 
 pub fn encodeGdpWoWithRouted(x: Ctx, e: mtl.ComputeEncoder, g: *const weights.Gdp, wv_y: bool, m: *const weights.Moe, rows: u32, stage: *u8) void {
@@ -148,11 +130,7 @@ pub fn encodeGdpWoWithRouted(x: Ctx, e: mtl.ComputeEncoder, g: *const weights.Gd
         x.k.exl3.encodePrep(e, sc.ref("gdp_y"), ew, rows, x.c.gdpOutDim(), sr);
         sync(e);
         stepRoutedStage(x, e, m, rows, stage);
-        const splits = x.k.exl3.denseBody(e, ew, sc.ref("m_out"), rows, x.c.hidden, sr);
-        if (splits != 0) {
-            sync(e);
-            x.k.exl3.encodeRotOut(e, sr.sums, ew.svh, sc.ref("m_out"), rows, ew.N, x.c.hidden, splits);
-        }
+        finishExl3Body(x.k, e, ew, sc.ref("m_out"), rows, x.c.hidden, sr);
         return;
     }
     encodeGdpWo(x, e, g, wv_y);
