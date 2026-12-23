@@ -371,8 +371,16 @@ pub fn expertsTensorOps(
     });
 }
 
+/// A combine's hyper-connection post, written by the same launch as the combine (see expertsFastPost).
+pub const HcPost = x3_fast.encode.HcPost;
+
 /// Fast Metal 3.2 routed MoE (chip-aware W=8/moe128) with fused rot_swiglu_prerotate and rot_combine.
-pub fn expertsFast(
+pub fn expertsFast(fp: *const x3_fast.Pipelines, e: mtl.ComputeEncoder, in: Ref, t: xe.Tables, picks: Ref, wts: Ref, shared_down: Ref, out: Ref, scratch: Ref, rows: u32, hidden: u32, expert_width: u32, topk: u32, limit: f32, has_shared: bool) !void {
+    return expertsFastPost(fp, e, in, t, picks, wts, shared_down, out, scratch, rows, hidden, expert_width, topk, limit, has_shared, null);
+}
+
+/// expertsFast whose combine, given `hc`, also writes the hyper-connection post of its output in the same launch.
+pub fn expertsFastPost(
     fp: *const x3_fast.Pipelines,
     e: mtl.ComputeEncoder,
     in: Ref,
@@ -388,6 +396,7 @@ pub fn expertsFast(
     topk: u32,
     limit: f32,
     has_shared: bool,
+    hc: ?x3_fast.encode.HcPost,
 ) !void {
     const slots: usize = @as(usize, rows) * topk;
     const gu_slots: usize = slots * 2;
@@ -461,7 +470,7 @@ pub fn expertsFast(
     }, .{ .prerotated = true, .no_epilogue = true, .no_mul1 = t.no_mul1 });
 
     const dn_sums_off = try x3_fast.sumsOffset(expert_width, slots);
-    x3_fast.encode.encodeRotCombine(
+    x3_fast.encode.encodeRotCombineTail(
         fp,
         e,
         view(at(scratch, dn_sums_off)),
@@ -469,6 +478,7 @@ pub fn expertsFast(
         view(picks),
         down_desc,
         view(out),
+        hc,
         .{
             .rows = rows,
             .n = hidden,
@@ -509,6 +519,13 @@ pub fn moeFastDecodeRest(p: *const Pipes, e: mtl.ComputeEncoder, w1: Matrix, w3:
     const fd = if (p.fast_decode) |*q| q else return error.UnsupportedExl3FastDecode;
     const fp = if (p.fast) |*q| q else return error.UnsupportedExl3FastDecode;
     return x3_dec.moeFastDecodeRest(fd, fp, &p.proj, &p.gate_up, e, w1, w3, w2, t, in, picks, wts, sact, sactq, sout, out, scratch, rows, hidden, expert_width, topk, limit);
+}
+
+/// moeFastDecodeRest whose combine, given `hc`, also writes the hyper-connection post of its output.
+pub fn moeFastDecodeRestPost(p: *const Pipes, e: mtl.ComputeEncoder, w1: Matrix, w3: Matrix, w2: Matrix, t: xe.Tables, in: Ref, picks: Ref, wts: Ref, sact: Ref, sactq: Ref, sout: Ref, out: Ref, scratch: Ref, rows: u32, hidden: u32, expert_width: u32, topk: u32, limit: f32, hc: ?x3_fast.encode.HcPost) !void {
+    const fd = if (p.fast_decode) |*q| q else return error.UnsupportedExl3FastDecode;
+    const fp = if (p.fast) |*q| q else return error.UnsupportedExl3FastDecode;
+    return x3_dec.moeFastDecodeRestPost(fd, fp, &p.proj, &p.gate_up, e, w1, w3, w2, t, in, picks, wts, sact, sactq, sout, out, scratch, rows, hidden, expert_width, topk, limit, hc);
 }
 
 fn cast(r: Ref) xe.Ref {
