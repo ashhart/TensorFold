@@ -7,6 +7,20 @@ const Value = json.Value;
 
 pub const Error = error{ OutOfMemory, NonFinite };
 
+fn shiftedExp(x: f32) f32 {
+    @setFloatMode(.strict);
+    if (x <= -0x1.9fe36ap6) return 0;
+    if (x >= -0x1p-14) return 1 + x;
+    const n: i32 = if (x >= -0x1.62e43p-2) 0 else if (x >= -0x1.0a2b24p0) -1 else @intFromFloat(x * 1.4426950216 - 0.5);
+    const k: f32 = @floatFromInt(n);
+    const hi = x - k * 6.9314575195e-1;
+    const lo = k * 1.4286067653e-6;
+    const r = hi - lo;
+    const rr = r * r;
+    const c = r - rr * (1.6666625440e-1 - rr * 2.7667332906e-3);
+    return std.math.scalbn(1 + (r * c / (2 - c) - lo + hi), n);
+}
+
 /// `logits.float().softmax(-1)`: BF16 bits widened to FP32, exp(x - max) / sum in FP32; a non-finite logit refused.
 pub fn probabilities(logits: []const u16, out: []f32) error{NonFinite}!void {
     var m = -std.math.inf(f32);
@@ -17,7 +31,7 @@ pub fn probabilities(logits: []const u16, out: []f32) error{NonFinite}!void {
     }
     var s: f32 = 0;
     for (out) |*o| {
-        o.* = @exp(o.* - m);
+        o.* = if (@import("builtin").os.tag == .macos) shiftedExp(o.* - m) else @exp(o.* - m);
         s += o.*;
     }
     for (out) |*o| o.* /= s;
