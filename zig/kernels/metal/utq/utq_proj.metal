@@ -203,8 +203,8 @@ kernel void utq_dense_wide(
 ) {
     const UtqGroup g{sgs, sg, lane};
     const UtqCode code = utq_code(a.bpw_x2, a.cb_shift, a.lut_off);
-    const uint first = tg.y * g.rows();
-    const uint live = min(a.rows - first, g.rows());
+    const uint first = tg.y * utq_group_rows(g);
+    const uint live = min(a.rows - first, utq_group_rows(g));
     const uint k_pad = a.n_cb * 8u;
     const UtqTrellis w(words + ulong(tg.x) * a.n_cb * (code.bpw_x2 * 4u), lut_i8, code, lane);
     const UtqRows rows{x_rot + ulong(first) * k_pad, k_pad, live};

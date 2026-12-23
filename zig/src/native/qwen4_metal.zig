@@ -118,7 +118,7 @@ const P = struct {
     }
 };
 pub const Native = F.native_host.Host(P, Api, L);
-/// Returns true when `dir` is a Qwen4 MoE (`qwen4_moe`/`qwen4_moe_text`) checkpoint in BF16 or EXL3 format.
+/// Returns true when `dir` is a Qwen4 MoE (`qwen4_moe`/`qwen4_moe_text`) checkpoint in BF16, EXL3, or UTQ format.
 pub fn ownsQwen4Moe(a: std.mem.Allocator, io: std.Io, dir: []const u8) bool {
     const path = std.fs.path.join(a, &.{ dir, "config.json" }) catch return false;
     defer a.free(path);
@@ -127,7 +127,7 @@ pub fn ownsQwen4Moe(a: std.mem.Allocator, io: std.Io, dir: []const u8) bool {
     var p: F.Problem = .{};
     var c = F.config.parse(a, bytes, &p) catch return false;
     defer c.deinit();
-    return c.experts > 0 and (c.quant.mode == .bf16 or c.quant.mode == .exl3);
+    return c.experts > 0 and (c.quant.mode == .bf16 or c.quant.mode == .exl3 or c.quant.mode == .utq);
 }
 /// TF_PLE_READAHEAD: 0 keeps PLE rows' pages unadvised; the startup check refuses any text but 0 or 1.
 fn pleReadahead() bool {
