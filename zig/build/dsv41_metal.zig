@@ -129,6 +129,10 @@ pub fn hostSteps(b: *std.Build) void {
         const host_step = b.step("test-dsv41-metal-host", "DeepSeek-V4.1 Metal package host checks without a device");
         const host_run = b.addRunArtifact(b.addTest(.{ .root_module = p.pkg }));
         host_step.dependOn(&host_run.step);
+        const fp8_dir = "zig/src/families/deepseek_v41/metal/";
+        const fp8_fake = b.createModule(.{ .root_source_file = b.path(fp8_dir ++ "fp8_dispatch_fake_metal.zig"), .target = b.graph.host });
+        const fp8_root = b.createModule(.{ .root_source_file = b.path(fp8_dir ++ "fp8_nax_dec_dispatch_test.zig"), .target = b.graph.host, .imports = &.{ .{ .name = "metal", .module = fp8_fake }, .{ .name = "kernel_sources", .module = sources } } });
+        host_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = fp8_root })).step);
         const lanes_test = b.createModule(.{
             .root_source_file = b.path("zig/src/families/deepseek_v41/serve_lanes_test.zig"),
             .target = b.graph.host,

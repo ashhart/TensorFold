@@ -16,13 +16,15 @@ pub const topk_slices = 16;
 pub const max_topk = 256;
 const simdgroups = 8;
 /// Rows of a launch (the drafter's 16).
-const R = 16;
+pub const max_rows = @import("pipelines.zig").max_rows;
+const R = max_rows;
 
 pub const Ref = struct { buf: mtl.Buffer, off: usize = 0 };
 const Args = extern struct { vocab: u32, rows: u32, step: u32, parts: u32, dim: u32, asks: u32, topk: u32 };
 
 pub const Pipelines = struct {
     z: mtl.Pipeline,
+    z_nax: ?mtl.Pipeline = null,
     pick: mtl.Pipeline,
     hid: mtl.Pipeline,
     topk_part: mtl.Pipeline,
@@ -35,10 +37,16 @@ pub const Pipelines = struct {
         const lib = try mtl.Library.fromSource(device, sources.dsv41.keyed ++ sources.dsv41.markov, mtl.CompileOptions.mlx());
         defer lib.deinit();
         var zb: [32]u8 = undefined;
+        var znb: [40]u8 = undefined;
         var pb: [32]u8 = undefined;
         var cb: [40]u8 = undefined;
         const z = try mtl.Pipeline.init(device, lib, try std.fmt.bufPrint(&zb, "tf_dsv41_markov_z_{d}", .{rank / 32}), false);
         errdefer z.deinit();
+        const z_nax = if (device.tensorUnits() and mtl.objc.osVersion().major >= 26)
+            mtl.Pipeline.initOptional(device, lib, try std.fmt.bufPrint(&znb, "tf_dsv41_markov_z_nax_{d}", .{rank / 32}), false) catch null
+        else
+            null;
+        errdefer if (z_nax) |q| q.deinit();
         const pick = try mtl.Pipeline.init(device, lib, try std.fmt.bufPrint(&pb, "tf_dsv41_markov_pick_{d}", .{rank / 32}), false);
         errdefer pick.deinit();
         const hid = try mtl.Pipeline.init(device, lib, "tf_dsv41_markov_hid", false);
@@ -48,11 +56,12 @@ pub const Pipelines = struct {
         const topk_merge = try mtl.Pipeline.init(device, lib, "tf_dsv41_markov_topk_merge", false);
         errdefer topk_merge.deinit();
         const chain_topk = try mtl.Pipeline.init(device, lib, try std.fmt.bufPrint(&cb, "tf_dsv41_markov_chain_topk_{d}", .{rank / 32}), false);
-        return .{ .z = z, .pick = pick, .hid = hid, .topk_part = topk_part, .topk_merge = topk_merge, .chain_topk = chain_topk };
+        return .{ .z = z, .z_nax = z_nax, .pick = pick, .hid = hid, .topk_part = topk_part, .topk_merge = topk_merge, .chain_topk = chain_topk };
     }
 
     pub fn deinit(p: *Pipelines) void {
         p.z.deinit();
+        if (p.z_nax) |q| q.deinit();
         p.pick.deinit();
         p.hid.deinit();
         p.topk_part.deinit();
@@ -182,7 +191,7 @@ pub const Chain = struct {
     }
 };
 
-/// Full-vocab chain of `asks` asks of `rows` drafts (shared-w2 across up to 4 asks per threadgroup).
+/// Full-vocab chain of `asks` asks of `rows` drafts (shared-w2 across up to 16 asks via NAX).
 pub fn encode(p: *const Pipelines, e: mtl.ComputeEncoder, t: *const Tables, o: *const Out, logits: Ref, hf: Ref, ids: Ref, vocab: u32, dim: u32, asks: u32, rows: u32) void {
     var a: Args = .{ .vocab = vocab, .rows = rows, .step = 0, .parts = parts, .dim = dim, .asks = asks, .topk = 0 };
     e.setPipeline(p.hid);
@@ -191,11 +200,13 @@ pub fn encode(p: *const Pipelines, e: mtl.ComputeEncoder, t: *const Tables, o: *
     e.setBuffer(t.buf, t.cw, 2);
     e.setBuffer(o.buf, Out.hid_at, 3);
     e.dispatchGroups(mtl.Size.of(asks * rows, 1, 1), mtl.Size.of(1024, 1, 1));
-    const y_groups = (asks + 3) / 4;
+    const use_nax = asks >= 2 and p.z_nax != null;
+    const y_groups = if (use_nax) (asks + 15) / 16 else (asks + 3) / 4;
+    const tg_z: usize = if (use_nax) 128 else 32 * simdgroups;
     for (0..rows) |i| {
         a.step = @intCast(i);
-        e.barrier();
-        e.setPipeline(p.z);
+        if (i > 0) e.barrier();
+        e.setPipeline(if (use_nax) p.z_nax.? else p.z);
         e.setValue(a, 0);
         e.setBuffer(logits.buf, logits.off, 1);
         e.setBuffer(t.buf, 0, 2);
@@ -206,7 +217,7 @@ pub fn encode(p: *const Pipelines, e: mtl.ComputeEncoder, t: *const Tables, o: *
         e.setBuffer(o.buf, Out.pz_at, 7);
         e.setBuffer(o.buf, Out.pid_at, 8);
         e.setBuffer(o.buf, Out.asks_at, 9);
-        e.dispatchGroups(mtl.Size.of(parts, y_groups, 1), mtl.Size.of(32 * simdgroups, 1, 1));
+        e.dispatchGroups(mtl.Size.of(parts, y_groups, 1), mtl.Size.of(tg_z, 1, 1));
         e.barrier();
         e.setPipeline(p.pick);
         e.setValue(a, 0);

@@ -15,7 +15,29 @@ const f = pipelines.fused;
 const attn = pipelines.attn;
 const cv = ctx_.cv;
 
-/// The window key of every row (kv_norm, RoPE, act_quant) into both mirror slots of its slot's ring.
+/// Fused q_norm+actq and window key (kv_norm, RoPE, act_quant, mirror scatter) over the slot table at once.
+pub fn normqKv(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer, tab: Ref) void {
+    const s = x.s;
+    const df = pipelines.decode_fused;
+    const nk: df.NormKv = .{
+        .qa = s.qa,
+        .qw = w.q_norm,
+        .qr = s.qr,
+        .qrq = s.qrq,
+        .kv = s.kv,
+        .kvw = w.kv_norm,
+        .kvn = s.kvn,
+        .kvr = s.kvr,
+        .kvq = s.kvq,
+        .win = s.kv,
+        .pos = x.meta(Meta.pos),
+        .table = x.table(w.layer),
+        .dest = x.metaRow(Meta.wdest, 2),
+        .reps = 2,
+    };
+    df.normqKvSegs(&x.p.decode_fused.?, e, nk, tab, segs.rowSlots(x), x.rows, x.c.q_lora, x.c.head_dim, x.c.eps);
+}
+
 pub fn kv(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer, tab: Ref) !void {
     const s = x.s;
     const k: f.Kv = .{
@@ -72,8 +94,8 @@ pub fn attend(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer, rat
         if (ratio > 0) {
             // The indexer sees only completed groups: scratch.writeRow's last visible count is floor(end / ratio).
             const keys = segs.keyCount(sg.p0, sg.n, ratio);
-            const last = Meta.vis + (ratio - 1) * pipelines.max_rows + sg.r0 + sg.n - 1;
-            std.debug.assert(s.i32s(s.metaAt(last), 1)[0] == @as(i32, @intCast(keys)));
+            const vis_ref = ctx_.plus(x.byRatio(Meta.vis, ratio), @as(usize, sg.r0 + sg.n - 1) * 4);
+            std.debug.assert(s.i32s(vis_ref, 1)[0] == @as(i32, @intCast(keys)));
             max_keys = @max(max_keys, keys);
         }
     }

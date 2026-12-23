@@ -106,19 +106,22 @@ pub const Plan = struct {
         return writeBlockTo(p.ints32(), c, j, slot, start, ctx, n);
     }
 
+    /// `writeBlock`; `compact` (DSpark attention reads only the ask records) skips the sel and meta rows.
+    pub fn writeBlockFor(p: *const Plan, c: *const Config, j: u32, slot: u32, start: u64, ctx: Run, n: u32, compact: bool) !void {
+        return writeBlockAt(p.ints32(), c, j, slot, start, ctx, n, compact);
+    }
+
     /// `writeBlock` into `m`, a plan's ints held elsewhere (the plans a launch behind a verify picks from).
     pub fn writeBlockTo(m: []i32, c: *const Config, j: u32, slot: u32, start: u64, ctx: Run, n: u32) !void {
+        return writeBlockAt(m, c, j, slot, start, ctx, n, false);
+    }
+
+    fn writeBlockAt(m: []i32, c: *const Config, j: u32, slot: u32, start: u64, ctx: Run, n: u32, compact: bool) !void {
         if (n == 0 or n > c.dspark_block) return error.BadRows;
         const row0 = j * n;
         if (row0 + n > max_rows or m.len < ints) return error.BadRows;
         const cx = ctx.context(c.window, start);
-        const list = m[sel + row0 * attn.max_selected ..][0..attn.max_selected];
-        @memset(list, -1);
-        // the selected keys: the context ring rows by position, then the block's keys but the first (the window's)
-        for (0..cx.count) |t| list[t] = @intCast((cx.first + t) % c.window);
         if (cx.count + n - 1 > attn.max_selected) return error.ContextWidth;
-        for (1..n) |i| list[cx.count + i - 1] = @intCast(c.window + i);
-        const base: i32 = @intCast(slot * poolRows(c));
         const drec: attn.DsparkAsk = .{
             .base = slot * poolRows(c),
             .first_mod = @intCast(cx.first % c.window),
@@ -126,6 +129,20 @@ pub const Plan = struct {
             .start_pos = @intCast(start),
         };
         @memcpy(m[asks + 4 * j ..][0..4], @as(*const [4]i32, @ptrCast(&drec)));
+        if (compact) {
+            for (0..n) |i| {
+                const r = row0 + i;
+                m[pos + r] = @intCast(start + i);
+                m[bdest + r] = @intCast(blockRow(c, slot, @intCast(i)));
+            }
+            return;
+        }
+        const list = m[sel + row0 * attn.max_selected ..][0..attn.max_selected];
+        @memset(list, -1);
+        // the selected keys: the context ring rows by position, then the block's keys but the first (the window's)
+        for (0..cx.count) |t| list[t] = @intCast((cx.first + t) % c.window);
+        for (1..n) |i| list[cx.count + i - 1] = @intCast(c.window + i);
+        const base: i32 = @intCast(slot * poolRows(c));
         for (0..n) |i| {
             const r = row0 + i;
             m[pos + r] = @intCast(start + i);

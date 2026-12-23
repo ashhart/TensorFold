@@ -20,6 +20,8 @@ pub const xdec = @import("experts_mxfp4_dec.zig");
 pub const fp8_nax_dec = @import("fp8_nax_dec.zig");
 pub const mv_nax = @import("mv_nax.zig");
 pub const decode_turbo = @import("decode_turbo.zig");
+pub const decode_fused = @import("decode_fused.zig");
+pub const prefill_fused = @import("prefill_fused.zig");
 pub const fused = @import("fused.zig");
 pub const hc = @import("hc.zig");
 pub const glue_k = @import("glue_k.zig");
@@ -83,6 +85,8 @@ pub const Pipelines = struct {
     fp8_dec: ?fp8_nax_dec.Pipelines = null,
     mv_nax: ?mv_nax.Pipelines = null,
     decode_turbo: ?decode_turbo.Pipelines = null,
+    decode_fused: ?decode_fused.Pipelines = null,
+    prefill_fused: ?prefill_fused.Pipelines = null,
     fused: fused.Pipelines,
     hc: hc.Pipelines,
     glue_k: glue_k.Pipelines,
@@ -169,6 +173,10 @@ pub const Pipelines = struct {
         errdefer if (p.mv_nax) |*q| q.deinit();
         p.decode_turbo = if (nax_turbo) decode_turbo.Pipelines.load(device) catch null else null;
         errdefer if (p.decode_turbo) |*q| q.deinit();
+        p.decode_fused = if (nax_turbo) decode_fused.Pipelines.load(device) catch null else null;
+        errdefer if (p.decode_fused) |*q| q.deinit();
+        p.prefill_fused = if (nax_turbo) prefill_fused.Pipelines.load(device) catch null else null;
+        errdefer if (p.prefill_fused) |*q| q.deinit();
         p.fused = try fused.Pipelines.load(device);
         errdefer p.fused.deinit();
         p.hc = try hc.Pipelines.load(device);
@@ -214,6 +222,8 @@ pub const Pipelines = struct {
         if (p.fp8_dec) |*q| q.deinit();
         if (p.mv_nax) |*q| q.deinit();
         if (p.decode_turbo) |*q| q.deinit();
+        if (p.decode_fused) |*q| q.deinit();
+        if (p.prefill_fused) |*q| q.deinit();
         p.fused.deinit();
         p.hc.deinit();
         if (p.x3) |*x| x.deinit();
@@ -249,7 +259,16 @@ pub fn routeSource(a: std.mem.Allocator, e: u32, topk: u32) ![]u8 {
     return try std.fmt.allocPrint(a, "#define TF_DSV41_E {d}\n#define TF_DSV41_TOPK {d}\n{s}", .{ e, topk, sources.dsv41.route });
 }
 
+test "decode launches stay inside the 1..16 rows whose bits do not depend on the row count" {
+    // csa2_nax keeps one Split-K count over these rows; the non-BOS guard's row mask holds 64
+    try std.testing.expectEqual(attn_nax_rows, max_rows);
+    try std.testing.expect(max_rows <= 64);
+}
+
+const attn_nax_rows = @import("csa2_nax.zig").max_decode_rows;
+
 test {
+    _ = @import("csa2_nax.zig");
     _ = xnax;
     _ = xdec;
     _ = fp8_nax_dec;

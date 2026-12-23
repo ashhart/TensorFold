@@ -7,7 +7,7 @@ const Pack = host.pack.Pack;
 const st = @import("engram_safetensors.zig");
 
 const OpenedShard = st.OpenedShard;
-const empty_key: i64 = -1;
+const empty_key = st.empty_key;
 
 /// A layer's readers: its weight and scale shards, its preloaded scales (empty: read on demand), its row cache.
 pub const LayerReader = struct {
@@ -18,9 +18,13 @@ pub const LayerReader = struct {
     s_start: u64,
     num_rows: u64,
     cache_bits: u6,
+    seen_bits: u6,
+    seen_cur: u32 = 0,
     scales: []u8,
     keys: []i64,
     vals: []u16,
+    /// The ids one `rows` call has met, by generation: a repeat within the call reads its first copy.
+    seen: []st.SeenEntry,
 };
 
 /// One cached row: its key (8 bytes) and its values (two bytes each).
@@ -91,6 +95,10 @@ pub fn open(gpa: std.mem.Allocator, pack: *const Pack, lid: u32, requested_cache
     const vals = try gpa.alloc(u16, slots * er.values);
     errdefer gpa.free(vals);
     if (cache_budget.*) |left| cache_budget.* = left -| (@as(u64, 1) << cache_bits) * slot_bytes;
+    const seen_cap = st.ringCap(num_rows);
+    const seen = try gpa.alloc(st.SeenEntry, seen_cap);
+    errdefer gpa.free(seen);
+    @memset(seen, .{ .key = empty_key, .gen = 0, .first = 0 });
 
     return .{
         .w_fd = w_shard.fd,
@@ -100,9 +108,11 @@ pub fn open(gpa: std.mem.Allocator, pack: *const Pack, lid: u32, requested_cache
         .s_start = si.start,
         .num_rows = num_rows,
         .cache_bits = cache_bits,
+        .seen_bits = @intCast(@ctz(seen_cap)),
         .scales = scales,
         .keys = keys,
         .vals = vals,
+        .seen = seen,
     };
 }
 
@@ -113,4 +123,5 @@ pub fn close(gpa: std.mem.Allocator, lr: *LayerReader) void {
     if (lr.scales.len > 0) gpa.free(lr.scales);
     gpa.free(lr.keys);
     gpa.free(lr.vals);
+    gpa.free(lr.seen);
 }

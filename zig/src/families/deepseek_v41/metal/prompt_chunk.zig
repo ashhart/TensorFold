@@ -19,6 +19,8 @@ pub const Chunk = struct {
     late_s: f64 = 0,
     /// constants the last encoded group added, the next split's size estimate
     last: usize = 0,
+    prev_end: f64 = 0,
+    has_prev: bool = false,
 
     pub fn open(ch: *Chunk, q: mtl.Queue) void {
         ch.cbs[ch.n] = q.commandBuffer();
@@ -75,6 +77,8 @@ pub const Chunk = struct {
         try ch.wait();
         ch.gpu_s += ch.liveGpu();
         ch.late_s += ch.liveLate();
+        ch.prev_end = ch.cbs[ch.n - 1].gpuEnd();
+        ch.has_prev = true;
         ch.n = 0;
         ch.last = 0;
     }
@@ -84,10 +88,25 @@ pub const Chunk = struct {
         return if (ch.n == 0) 0 else ch.cbs[ch.n - 1].constantsBytes();
     }
 
-    /// Closes the open buffer and opens the next one, waiting the set out when it is full.
+    /// Reaps the oldest committed buffer when full so pipelined handoffs never drain the GPU.
+    fn reapOldest(ch: *Chunk) !void {
+        if (ch.n < cap) return;
+        const cb0 = ch.cbs[0];
+        try submitted(cb0);
+        ch.gpu_s += cb0.gpuSeconds();
+        const ready = if (ch.has_prev) @max(ch.at[0], ch.prev_end) else ch.at[0];
+        ch.late_s += @max(0, cb0.gpuStart() - ready);
+        ch.prev_end = cb0.gpuEnd();
+        ch.has_prev = true;
+        std.mem.copyForwards(mtl.CommandBuffer, ch.cbs[0 .. ch.n - 1], ch.cbs[1..ch.n]);
+        std.mem.copyForwards(f64, ch.at[0 .. ch.n - 1], ch.at[1..ch.n]);
+        ch.n -= 1;
+    }
+
+    /// Closes the open buffer and opens the next one, reaping the oldest when full.
     pub fn reopen(ch: *Chunk, q: mtl.Queue) !void {
         ch.close();
-        if (ch.n == cap) try ch.flush();
+        try ch.reapOldest();
         ch.open(q);
     }
 
@@ -139,12 +158,44 @@ pub const Chunk = struct {
     fn liveLate(ch: *const Chunk) f64 {
         var t: f64 = 0;
         for (ch.cbs[0..ch.n], ch.at[0..ch.n], 0..) |cb, at, k| {
-            const ready = if (k == 0) at else @max(at, ch.cbs[k - 1].gpuEnd());
+            const ready = if (k == 0) (if (ch.has_prev) @max(at, ch.prev_end) else at) else @max(at, ch.cbs[k - 1].gpuEnd());
             t += @max(0, cb.gpuStart() - ready);
         }
         return t;
     }
 };
+
+/// Runs one host prep task on a background thread while Metal command buffers execute.
+pub fn BgJob(comptime Arg: type, comptime work: fn (*Arg) anyerror!void) type {
+    return struct {
+        const Self = @This();
+        arg: Arg,
+        err: anyerror!void = {},
+        thread: ?std.Thread = null,
+        started: bool = false,
+
+        pub fn start(self: *Self) void {
+            if (self.started) return;
+            self.started = true;
+            self.thread = std.Thread.spawn(.{}, run, .{self}) catch {
+                self.err = work(&self.arg);
+                return;
+            };
+        }
+
+        fn run(self: *Self) void {
+            self.err = work(&self.arg);
+        }
+
+        pub fn join(self: *Self) anyerror!void {
+            if (self.thread) |t| {
+                t.join();
+                self.thread = null;
+            }
+            return self.err;
+        }
+    };
+}
 
 comptime {
     std.debug.assert(Chunk.cap >= 2 + host.engram_host.max_layers);
