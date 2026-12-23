@@ -32,6 +32,7 @@ pub const Route = enum {
     kimi,
     nemochonk,
     muse_glimmer,
+    glm_loop,
     // Qwen4 family (paired with dynamic checkpoint matchers)
     qwen4,
     // Post-Qwen4 pre-refusal engines
@@ -110,6 +111,8 @@ pub const entries = [_]Entry{
     .{ .model_type = "nemochonk", .route = .nemochonk, .formats = &.{ "mxfp4", "mxfp8", "bf16", "tfq6", "exl3" } },
     .{ .model_type = "muse_glimmer", .route = .muse_glimmer, .formats = &.{ "bf16", "exl3" }, .vision = true, .drafter = true },
     .{ .model_type = "muse_glimmer_text", .route = .muse_glimmer, .formats = &.{ "bf16", "exl3" }, .vision = true, .drafter = true },
+    .{ .model_type = "glm_loop", .route = .glm_loop, .formats = &.{ "mxfp8", "bf16" }, .vision = true },
+    .{ .model_type = "glm_loop_text", .route = .glm_loop, .formats = &.{ "mxfp8", "bf16" }, .vision = true },
     .{ .model_type = "qwen4", .route = .qwen4, .formats = @import("qwen4").family.native_host.formats, .vision = true },
     .{ .model_type = "qwen4_text", .route = .qwen4, .formats = @import("qwen4").family.native_host.formats, .vision = true },
     .{ .model_type = "qwen4_moe", .route = .qwen4, .formats = @import("qwen4").family.native_host.formats, .vision = true },
@@ -197,7 +200,7 @@ pub fn isGemma4(model_type: []const u8) bool {
 /// Whether `model_type` exits before the Qwen4 gate and therefore refuses `--hc-cascade*` early.
 pub fn refusesEarlyHcCascade(model_type: []const u8) bool {
     return switch (routeOf(model_type) orelse return false) {
-        .drama, .zonos, .kimi, .nemochonk, .muse_glimmer => true,
+        .drama, .zonos, .kimi, .nemochonk, .muse_glimmer, .glm_loop => true,
         else => false,
     };
 }
@@ -312,7 +315,7 @@ test "Metal capabilities: family table matches one-Mac, learn, drafter, vision, 
     try std.testing.expect(!supportsQwenMtp("qwen3_5", false) and !supportsQwenMtp("llama", true));
     try std.testing.expect(refusesRecall("qwen4_exp") and !refusesRecall("glm5_next"));
 
-    for ([_][]const u8{ "fish_omni", "zonos3", "kimi_k3", "kimi_k31", "mistral_large5", "nemochonk", "muse_glimmer", "muse_glimmer_text" }) |t| {
+    for ([_][]const u8{ "fish_omni", "zonos3", "kimi_k3", "kimi_k31", "mistral_large5", "nemochonk", "muse_glimmer", "muse_glimmer_text", "glm_loop", "glm_loop_text" }) |t| {
         try std.testing.expect(refusesEarlyHcCascade(t));
     }
     for ([_][]const u8{ "qwen4", "qwen4_exp", "glm5_next", "nemotron_h", "unknown" }) |t| {
