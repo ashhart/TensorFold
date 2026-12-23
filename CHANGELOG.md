@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- utq: read checkpoint-stored group-64 INT8 and NF4 auxiliary tensors on CPU with validated shapes, inode/size checks, and finite-scale guards (#11412). Thanks to @swbiggart.
+
 - GLM CUDA: allow request starts with `--learn-conversations`, carry kept-state cut digests through disk images, and support disk snapshots at any admitted position (#11355).
 
 - fix(muse_glimmer): keep 16/8 Split-KV across rows <= 128 in launchAttention (#11400). Thanks to @tjm8874.
