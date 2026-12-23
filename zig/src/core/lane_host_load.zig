@@ -88,8 +88,9 @@ pub fn began(h: *LaneHost, job: *Job) void {
     @import("lane_host_status.zig").publish(h); // a reader sees the fill start at once
 }
 
-/// A backend prompt call for `job` starts now (engine thread).
+/// A backend prompt call for `job` starts now (engine thread); the engine learns how many prompts fill with it.
 pub fn calling(h: *LaneHost, job: *Job) void {
+    h.core.arriving = h.filling.items.len;
     job.load.call_ns = clock(h);
 }
 

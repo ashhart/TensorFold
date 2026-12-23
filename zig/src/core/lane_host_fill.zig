@@ -218,7 +218,6 @@ fn fillAt(h: *LaneHost, at: usize) void {
     job.fill_began = true;
     load.calling(h, job);
     const cap = capRows(h, remaining(h, job)); // the engine's default caps only past the threshold rows
-    h.core.arriving = h.filling.items.len;
     const done = h.core.fillStreamCommitted(&job.stream, first, .{ .ptr = job, .call = LaneHost.firstCommitted }, cap) catch |e| {
         if (h.trace != null) line.failed(job.stream.fill_at.load(.monotonic));
         _ = switch (e) {
