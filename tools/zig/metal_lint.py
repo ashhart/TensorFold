@@ -34,6 +34,7 @@ MEMBERS = set("load store run slice get_extents get_rank get_dim_size get_shape 
 MEMBERS |= {"get_capacity", "is_valid_element"}
 STANDARD.add("ilogb")
 STANDARD.add("nextafter")
+STANDARD.add("unpack")
 STANDARD_TYPES = set("tensor tensor_view simdgroup_matrix simdgroup_float8x8 simdgroup_half8x8 simdgroup_bfloat8x8 vec array matmul2d_descriptor dextents extents atomic_uint atomic_int atomic_ulong atomic_long atomic_float atomic_bool vote_t".split())
 KEYWORDS = set("if for while switch return sizeof alignof decltype static_assert static_cast reinterpret_cast const_cast dynamic_cast constexpr else _Pragma __attribute__ coherent alignas".split())
 QUALIFIERS = set("const constexpr static inline volatile device constant thread threadgroup packed signed unsigned typename class struct".split())
