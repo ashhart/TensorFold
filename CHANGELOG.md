@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- perf_receipt: verify requires the boolean true for complete and equal (#11528). Thanks to @joshuaswarren.
+
 - perf_receipt: refuse NaN and Infinity in receipts and rank-group records (#11520). Thanks to @joshuaswarren.
 
 - contract: GLM's expert cases take their Metal text from the loader (#11511). Thanks to @joshuaswarren.
