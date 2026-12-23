@@ -101,8 +101,9 @@ pub const Tower = struct {
         return t;
     }
 
+    /// A stream that does not drain keeps the weights and kernels: queued work may still read them.
     pub fn deinit(t: *Tower) void {
-        t.stream.synchronize() catch {};
+        if (!t.stream.drained()) return;
         for (t.kept.items) |*b| b.free();
         t.kept.deinit(t.gpa);
         t.gpa.free(t.layers);
@@ -124,8 +125,7 @@ pub const Tower = struct {
         if (pixels.len != @as(usize, pn) * g.patch_width) return error.Inkling2ImageRows;
         var scratch: std.ArrayList(Buf) = .empty;
         defer {
-            s.synchronize() catch {};
-            for (scratch.items) |*b| b.free();
+            if (s.drained()) for (scratch.items) |*b| b.free(); // else kept: queued work may still use them
             scratch.deinit(t.gpa);
         }
         const a = t.gpa;
@@ -174,7 +174,7 @@ pub const Tower = struct {
         const d_cs = try tmp.up(&scratch, t, std.mem.sliceAsBytes(cs));
         const d_sn = try tmp.up(&scratch, t, std.mem.sliceAsBytes(sin));
         var out = try Buf.alloc(t.ctx, @max(@as(usize, tokens) * g.text_hidden * 2, 256));
-        errdefer out.free();
+        errdefer if (s.drained()) out.free();
         try V.pack(k, s, px_f.ptr, px_b.ptr, pn * g.patch_width);
         try V.gemm(k, s, px_b.ptr, t.patch_w, pe.ptr, pn, h, g.patch_width, g.patch_width, h, true);
         try V.embed(k, s, pe.ptr, t.table, d_taps.ptr, d_wts.ptr, t.cls, t.cls_pos, res.ptr, pn, h);
