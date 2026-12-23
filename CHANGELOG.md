@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- qwen4(cuda): add 0-ULP M=1 decode graph, ping-pong state, and fused GDN/HC/argmax kernels (#11440). Thanks to @cantkow.
+
 - perf_receipt: verify requires the boolean true for complete and equal (#11528). Thanks to @joshuaswarren.
 
 - perf_receipt: refuse NaN and Infinity in receipts and rank-group records (#11520). Thanks to @joshuaswarren.
