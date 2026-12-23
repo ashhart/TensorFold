@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- qwen27: enable --rope-yarn static YaRN context extension on Metal (#11527). Thanks to @cantkow.
+
 - perf_receipt: refuse NaN and Infinity in receipts and rank-group records (#11520). Thanks to @joshuaswarren.
 
 - contract: GLM's expert cases take their Metal text from the loader (#11511). Thanks to @joshuaswarren.
