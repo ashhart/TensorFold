@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **DeepSeek-V4.1 Metal cold-prefill & prompt-cache rewind:** order Metal prompt input staging with exact Engram row-hold invalidation and preserve `Info.effectiveRewindCuts()` across late-attached prompt caches (thanks Kalwaleed; Fixes #11277).
+
 - perf(muse_glimmer): chunked fused EXL3 prefill, rope_mode contract, and Metal 3.2 fallback test (#11443). Thanks to @mrv777.
 
 - cuda: share Inkling 2's small device parts (inkling2/parts.cuh) (#11436). Thanks to @jschmied.
