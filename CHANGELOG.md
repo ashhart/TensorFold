@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- cuda: resolve all-NaN router rows to the NE sentinel in moe/route top-k and preserve NaN through TFQ3/5/6 SwiGLU clamps (#11380, fixes #11377). Thanks to @joshuaswarren.
+
 - feat(ling,qwen_vl,kimi): add Ling-3.2 VL config, disable_merger_proj, and MLA ulong offset fix (#11493). Thanks to @cantkow.
 
 - ernie5_5: finish each rank's MoE, DSA and dense prompt rows locally before gathering BF16 (#11490). Thanks to @Bizuayeu.
