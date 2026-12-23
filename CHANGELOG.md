@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Metal idle reclaim (`zig/src/core/lane_idle_reclaim.zig`): gate transient scratch buffer reclamation on the idle grace window and avoid `i96` elapsed-time overflow on extreme timestamps (Fixes #11502).
+
 - contract: GLM's expert cases take their Metal text from the loader (#11511). Thanks to @joshuaswarren.
 
 - docs: name the lenient switches in environment.md and give TENSORFOLD_ROWS_SYNC its strict row (#11455). Thanks to @karthikodes.
