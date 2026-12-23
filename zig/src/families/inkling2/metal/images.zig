@@ -20,19 +20,25 @@ pub fn digestHex(rows: []const u8) [64]u8 {
 
 pub const Rows = struct {
     gpa: std.mem.Allocator,
+    hidden: usize = state.hidden,
     whole: []fwd.ImageRows,
     made: usize = 0,
     part: []fwd.ImageRows,
 
     /// Encodes each picture of `stream` at or after row `first` (a restored prefix already holds the earlier ones).
     pub fn init(gpa: std.mem.Allocator, encoder: ?Encoder, stream: *const lanes.Stream, first: usize) !Rows {
+        return initFor(gpa, encoder, stream, first, state.hidden);
+    }
+
+    /// Encodes each picture of `stream` at or after row `first` for a decoder width of `hidden` BF16 values.
+    pub fn initFor(gpa: std.mem.Allocator, encoder: ?Encoder, stream: *const lanes.Stream, first: usize, hidden: usize) !Rows {
         const prompt_len = stream.prompt().len;
         const whole = try gpa.alloc(fwd.ImageRows, stream.images.len);
         const part = gpa.alloc(fwd.ImageRows, stream.images.len) catch |err| {
             gpa.free(whole);
             return err;
         };
-        var self: Rows = .{ .gpa = gpa, .whole = whole, .part = part };
+        var self: Rows = .{ .gpa = gpa, .hidden = hidden, .whole = whole, .part = part };
         errdefer self.deinit();
         for (stream.images) |im| {
             if (im.at > prompt_len or im.tokens > prompt_len - im.at) return error.BadInklingImageRows;
@@ -42,8 +48,8 @@ pub const Rows = struct {
             const buffer = try e.encode(e.ctx, im);
             self.whole[self.made] = .{ .row = im.at, .rows = im.tokens, .buf = buffer };
             self.made += 1;
-            if (buffer.length() < @as(usize, im.tokens) * state.hidden * 2) return error.BadInklingImageRows;
-            const bytes = buffer.slice(u8, @as(usize, im.tokens) * state.hidden * 2);
+            if (buffer.length() < @as(usize, im.tokens) * hidden * 2) return error.BadInklingImageRows;
+            const bytes = buffer.slice(u8, @as(usize, im.tokens) * hidden * 2);
             std.log.info("inkling2 image tower: picture={x:0>16} rows={d} sha256={s}", .{ im.hash, im.tokens, digestHex(bytes) });
         }
         return self;
@@ -56,7 +62,7 @@ pub const Rows = struct {
             const from = @max(start, im.row);
             const to = @min(end, im.row + im.rows);
             if (from >= to) continue;
-            self.part[count] = .{ .row = @intCast(from - start), .rows = @intCast(to - from), .buf = im.buf, .off = im.off + (from - im.row) * state.hidden * 2 };
+            self.part[count] = .{ .row = @intCast(from - start), .rows = @intCast(to - from), .buf = im.buf, .off = im.off + (from - im.row) * self.hidden * 2 };
             count += 1;
         }
         return self.part[0..count];
