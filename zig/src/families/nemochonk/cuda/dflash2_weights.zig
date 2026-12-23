@@ -1,6 +1,7 @@
 //! Streaming safetensors loader + bit-exact LBF11 GPU packer for NemoChonk DFlash2DraftModel on CUDA SM12.1.
 const std = @import("std");
 const builtin = @import("builtin");
+const sys = @import("sys").c;
 const cuda = @import("cuda");
 const st = @import("core").safetensors;
 const nc_cfg = @import("../config.zig");
@@ -14,12 +15,11 @@ const Stream = cuda.Stream;
 const Ref = kernels.Ref;
 const DenseWeight = kernels.DenseWeight;
 
-const c_posix = struct {
-    extern "c" fn open(path: [*:0]const u8, flags: c_int, ...) c_int;
-    extern "c" fn close(fd: c_int) c_int;
-    extern "c" fn pread(fd: c_int, buf: [*]u8, count: usize, offset: i64) isize;
+const linux_fadvise = struct {
     extern "c" fn posix_fadvise(fd: c_int, offset: i64, len: i64, advice: c_int) c_int;
 };
+
+const max_pread: usize = 1 << 30;
 
 const Entry = struct {
     shard: u32,
@@ -73,16 +73,19 @@ pub const Loaded = struct {
     }
 };
 
-fn preadAll(fd: c_int, off: u64, dst: []u8) !void {
+fn preadAll(fd: sys.fd_t, off: u64, dst: []u8) !void {
     var done: usize = 0;
     while (done < dst.len) {
-        const n = c_posix.pread(fd, dst.ptr + done, dst.len - done, @intCast(off + done));
+        const at = std.math.add(u64, off, done) catch return error.UnexpectedEof;
+        const pos = std.math.cast(sys.off_t, at) orelse return error.UnexpectedEof;
+        const n = sys.pread(fd, dst.ptr + done, @min(dst.len - done, max_pread), pos);
+        if (n < 0 and sys.errno(n) == .INTR) continue;
         if (n <= 0) return error.UnexpectedEof;
         done += @intCast(n);
     }
 }
 
-fn openShards(a: std.mem.Allocator, io: std.Io, dir: []const u8) !struct { fds: []c_int, map: std.StringHashMapUnmanaged(Entry) } {
+fn openShards(a: std.mem.Allocator, io: std.Io, dir: []const u8) !struct { fds: []sys.fd_t, map: std.StringHashMapUnmanaged(Entry) } {
     var paths: std.ArrayList([:0]const u8) = .empty;
     const idx_path = try std.fs.path.join(a, &.{ dir, "model.safetensors.index.json" });
     if (std.Io.Dir.cwd().readFileAlloc(io, idx_path, a, .limited(st.index.max_bytes))) |idx_text| {
@@ -98,15 +101,15 @@ fn openShards(a: std.mem.Allocator, io: std.Io, dir: []const u8) !struct { fds: 
         else => return err,
     }
 
-    const fds = try a.alloc(c_int, paths.items.len);
+    const fds = try a.alloc(sys.fd_t, paths.items.len);
     var opened: usize = 0;
     errdefer for (fds[0..opened]) |fd| {
-        _ = c_posix.close(fd);
+        _ = sys.close(fd);
     };
     var map: std.StringHashMapUnmanaged(Entry) = .empty;
 
     for (paths.items, 0..) |path, si| {
-        const fd = c_posix.open(path.ptr, 0);
+        const fd = sys.open(path.ptr, .{ .ACCMODE = .RDONLY });
         if (fd < 0) return error.FileNotFound;
         fds[si] = fd;
         opened += 1;
@@ -157,7 +160,7 @@ fn layerFind(map: *const std.StringHashMapUnmanaged(Entry), i: usize, suffix: []
     return find(map, name, shape);
 }
 
-fn uploadRaw(d: *const Driver, s: Stream, owned: *wt.Owned, fds: []const c_int, e: Entry, stage: []u8) !Ref {
+fn uploadRaw(d: *const Driver, s: Stream, owned: *wt.Owned, fds: []const sys.fd_t, e: Entry, stage: []u8) !Ref {
     const sl = try owned.allocSlice(e.bytes);
     var done: usize = 0;
     while (done < e.bytes) {
@@ -175,7 +178,7 @@ fn packLbf11(
     s: Stream,
     owned: *wt.Owned,
     ps: *lbf11.PackStage,
-    fds: []const c_int,
+    fds: []const sys.fd_t,
     items: []const Entry,
     N: u32,
     K: u32,
@@ -219,8 +222,8 @@ pub fn load(
     const sh = try openShards(arena.allocator(), io, dir);
     defer {
         for (sh.fds) |fd| {
-            if (builtin.os.tag == .linux) _ = c_posix.posix_fadvise(fd, 0, 0, 4);
-            _ = c_posix.close(fd);
+            if (builtin.os.tag == .linux) _ = linux_fadvise.posix_fadvise(fd, 0, 0, 4);
+            _ = sys.close(fd);
         }
     }
 
