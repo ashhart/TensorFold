@@ -6,6 +6,7 @@ const Config = @import("config.zig").Config;
 const forward = @import("forward.zig");
 const weights = @import("weights.zig");
 const hca_local = @import("hca_local.zig");
+const moe_local = @import("moe_local.zig");
 const state = @import("state.zig");
 const plan = @import("plan.zig");
 const hca_cuda = @import("cuda_hca.zig");
@@ -470,6 +471,10 @@ pub const Model = struct {
             switch (wl.ffn) {
                 .dense => |*f| if (!m.split) {
                     try forward.denseFfn(k, s, c, f, m.fb, m.h, m.x, n);
+                } else if (local) |p| {
+                    const peer = m.peer.?;
+                    try moe_local.dense(k, s, c, f, m.fr[peer.rank], m.sb, m.h, m.x, p);
+                    try hca_local.gather(peer.comm, s.handle, m.x, p);
                 } else {
                     for (m.fr, 0..) |r, i| if (m.mine(i)) try forward.denseRank(k, s, c, f, r, m.sb, m.h, i, n);
                     try m.gather(m.sb.halves, n * @as(usize, c.hidden));
@@ -477,6 +482,14 @@ pub const Model = struct {
                 },
                 .moe => |*f| if (!m.split) {
                     try forward.moeFfn(k, m.moeKernels(), s, c, f, m.mb, m.h, m.x, n);
+                } else if (local) |p| {
+                    const comm = m.peer.?.comm;
+                    const wire: moe_local.Wire = .{ .rank = m.peer.?.rank, .world = comm.world(), .rows = p.count, .latent = c.moe.latent };
+                    try forward.moeShared(k, m.moeKernels(), s, c, f, m.mb, m.h, n);
+                    try moe_local.parts(m.moeKernels(), s, c, f, m.mb, wire);
+                    try moe_local.trade(comm, s.handle, m.mb.halves, wire);
+                    try moe_local.finish(k, m.moeKernels(), s, c, f, m.mb, m.h, m.x, p);
+                    try hca_local.gather(comm, s.handle, m.x, p);
                 } else {
                     try forward.moeShared(k, m.moeKernels(), s, c, f, m.mb, m.h, n);
                     for (0..2) |i| if (m.mine(i)) try forward.moeRank(k, m.moeKernels(), s, c, f, m.mb, i, n);
