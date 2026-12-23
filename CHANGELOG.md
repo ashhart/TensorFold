@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- `tools`: catch private/link-local IPv4 literals with zero-padded octets in `perf_receipt.py`, `bench_profile_guards.py`, and `ci_local.py` while keeping version strings publishable (#11533, fixes #11532).
+
 - perf(flashnext cuda): lossless GDN prompt, graphed 1-GPU decode, DFlash2 verify opts, and QMMF small-N unfuse (#11489). Thanks to @cantkow.
 
 - qwen3_5 cuda: TF_QWEN_REQUEST_STARTS keeps message starts on the TF_QWEN_KV_SHARE store (#3617, #2444 P3) (#11518). Thanks to @jschmied.
