@@ -26,10 +26,10 @@ fn prefillHost(b: *std.Build, all: *std.Build.Step, old: bool) void {
     all.dependOn(&run.step);
 }
 
-fn moeSelectHost(b: *std.Build, all: *std.Build.Step) void {
+fn moeSelectHost(b: *std.Build, all: *std.Build.Step, optimize: std.builtin.OptimizeMode) void {
     const headers = b.addWriteFiles();
     for ([_][]const u8{ "hip/hip_bfloat16.h", "hip/hip_fp16.h" }) |name| _ = headers.add(name, "");
-    const root = b.createModule(.{ .root_source_file = b.path("zig/tests/hip/moe_select_host.zig"), .target = b.graph.host, .link_libc = true, .link_libcpp = true });
+    const root = b.createModule(.{ .root_source_file = b.path("zig/tests/hip/moe_select_host.zig"), .target = b.graph.host, .optimize = optimize, .link_libc = true, .link_libcpp = true });
     root.addIncludePath(headers.getDirectory());
     root.addIncludePath(b.path("zig/kernels/hip"));
     root.addCSourceFile(.{ .file = b.path("zig/tests/hip/moe_select_host.cpp"), .flags = &.{ "-std=c++20", "-ffp-contract=off" } });
@@ -41,7 +41,7 @@ fn moeSelectHost(b: *std.Build, all: *std.Build.Step) void {
 /// hip-kernel-contract (gates 1-5 on this GPU), hip-kernel-contract-objects and hip-kernel-contract-limits (no GPU).
 pub fn steps(b: *std.Build, o: Options) void {
     prefillHost(b, o.test_step, o.prefill_negative);
-    moeSelectHost(b, o.test_step);
+    moeSelectHost(b, o.test_step, o.optimize);
     const pair_host = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/hip/contract_relu2_pair.zig"),
         .target = b.graph.host,

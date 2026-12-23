@@ -41,7 +41,8 @@ struct hip_bfloat16 {
         return v;
     }
 };
-static float rsqrtf(float v) { return 1.0f / sqrtf(v); }
+static float tf_host_rsqrtf(float v) { return 1.0f / sqrtf(v); }
+#define rsqrtf tf_host_rsqrtf  // newer glibc declares its own rsqrtf
 template <typename T>
 static T exchange(T v, unsigned from) {
     static T sent[32];
