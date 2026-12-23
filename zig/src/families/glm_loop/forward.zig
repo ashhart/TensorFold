@@ -185,7 +185,8 @@ fn encodeAttention(
 
     // Q absorb + MRoPE -> q_lat, q_rope
     if (lw.kv_b.s) |sref| {
-        enc.setPipeline(k.mla_q_abs_mx);
+        const use_nax_q = k.use_nax and rows >= 4 and (c.nope % 32) == 0 and (c.kv_lora % 32) == 0 and k.nax_mla_q_abs_mx != null;
+        enc.setPipeline(if (use_nax_q) k.nax_mla_q_abs_mx.? else k.mla_q_abs_mx);
         enc.setBuffer(sc.q_b, 0, 0);
         enc.setBuffer(lw.kv_b.w.buf, lw.kv_b.w.off, 1);
         enc.setBuffer(sref.buf, sref.off, 2);
@@ -195,6 +196,11 @@ fn encodeAttention(
         enc.setBuffer(sc.q_lat, 0, 6);
         enc.setBuffer(sc.q_rope, 0, 7);
         enc.setValue(margs, 8);
+        if (use_nax_q) {
+            enc.dispatchGroups(.{ .width = ceilDiv(c.kv_lora, 64), .height = c.heads, .depth = ceilDiv(rows, 64) }, .{ .width = 128, .height = 1, .depth = 1 });
+        } else {
+            enc.dispatchGroups(.{ .width = ceilDiv(c.kv_lora, 256), .height = c.heads, .depth = ceilDiv(rows, 8) }, .{ .width = 256, .height = 1, .depth = 1 });
+        }
     } else {
         enc.setPipeline(k.mla_q_abs_bf);
         enc.setBuffer(sc.q_b, 0, 0);
@@ -205,8 +211,8 @@ fn encodeAttention(
         enc.setBuffer(sc.q_lat, 0, 5);
         enc.setBuffer(sc.q_rope, 0, 6);
         enc.setValue(margs, 7);
+        enc.dispatchGroups(.{ .width = ceilDiv(c.kv_lora, 256), .height = c.heads, .depth = ceilDiv(rows, 8) }, .{ .width = 256, .height = 1, .depth = 1 });
     }
-    enc.dispatchGroups(.{ .width = ceilDiv(c.kv_lora, 256), .height = c.heads, .depth = ceilDiv(rows, 8) }, .{ .width = 256, .height = 1, .depth = 1 });
     enc.barrier();
 
     // Split-K sparse MLA attend (Bank A splits 0..15 + Bank B SWA split 16 on Cycle 1)
@@ -234,20 +240,26 @@ fn encodeAttention(
 
     // V up-projection -> o_v [rows, heads * v_dim]
     if (lw.kv_b.s) |sref| {
-        enc.setPipeline(k.mla_v_up_mx);
+        const use_nax_v = k.use_nax and rows >= 4 and (c.kv_lora % 32) == 0 and (c.v_dim % 32) == 0 and k.nax_mla_v_up_mx != null;
+        enc.setPipeline(if (use_nax_v) k.nax_mla_v_up_mx.? else k.mla_v_up_mx);
         enc.setBuffer(sc.o_lat, 0, 0);
         enc.setBuffer(lw.kv_b.w.buf, lw.kv_b.w.off, 1);
         enc.setBuffer(sref.buf, sref.off, 2);
         enc.setBuffer(sc.o_v, 0, 3);
         enc.setValue(margs, 4);
+        if (use_nax_v) {
+            enc.dispatchGroups(.{ .width = ceilDiv(c.v_dim, 64), .height = c.heads, .depth = ceilDiv(rows, 64) }, .{ .width = 128, .height = 1, .depth = 1 });
+        } else {
+            enc.dispatchGroups(.{ .width = ceilDiv(c.v_dim, 8), .height = c.heads, .depth = ceilDiv(rows, 8) }, .{ .width = 256, .height = 1, .depth = 1 });
+        }
     } else {
         enc.setPipeline(k.mla_v_up_bf);
         enc.setBuffer(sc.o_lat, 0, 0);
         enc.setBuffer(lw.kv_b.w.buf, lw.kv_b.w.off, 1);
         enc.setBuffer(sc.o_v, 0, 2);
         enc.setValue(margs, 3);
+        enc.dispatchGroups(.{ .width = ceilDiv(c.v_dim, 8), .height = c.heads, .depth = ceilDiv(rows, 8) }, .{ .width = 256, .height = 1, .depth = 1 });
     }
-    enc.dispatchGroups(.{ .width = ceilDiv(c.v_dim, 8), .height = c.heads, .depth = ceilDiv(rows, 8) }, .{ .width = 256, .height = 1, .depth = 1 });
     enc.barrier();
 
     // Output projection -> sc.h
@@ -365,7 +377,7 @@ pub fn run(
                     const max_act: u32 = @min(rows * c.topk, c.experts);
                     try k.encodeMoePackPinned(enc, sc.moe_pick, pjb, sc.moe_jobs, sc.moe_pairs, rows, c.topk, c.experts, max_act);
                     enc.barrier();
-                    try k.encodeMoeExperts(enc, &model.experts, phys, sc.x_norm, sc.moe_jobs, sc.moe_pairs, sc.moe_act, sc.moe_routed, max_act);
+                    try k.encodeMoeExperts(enc, &model.experts, phys, sc.x_norm, sc.moe_jobs, sc.moe_pairs, sc.moe_act, sc.moe_routed, max_act, rows);
                     enc.barrier();
                     try k.encodeMoeCombine(enc, sc.moe_routed, sc.moe_wts, if (mm.shared != null) sc.mlp_shared else null, sc.h, rows, c.hidden, c.topk);
                     enc.barrier();
@@ -418,7 +430,7 @@ pub fn run(
 
                     cb = queue.commandBufferUnretained();
                     enc = cb.compute(.serial);
-                    try k.encodeMoeExperts(enc, &model.experts, phys, sc.x_norm, sc.moe_jobs, sc.moe_pairs, sc.moe_act, sc.moe_routed, n_jobs);
+                    try k.encodeMoeExperts(enc, &model.experts, phys, sc.x_norm, sc.moe_jobs, sc.moe_pairs, sc.moe_act, sc.moe_routed, n_jobs, rows);
                     enc.barrier();
                     try k.encodeMoeCombine(enc, sc.moe_routed, sc.moe_wts, if (mm.shared != null) sc.mlp_shared else null, sc.h, rows, c.hidden, c.topk);
                     enc.barrier();
