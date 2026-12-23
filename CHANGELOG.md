@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- qwen4(cuda): add opt-in TF_QWEN4_DFLASH_PRICES_MS lone-slot pricing (#10170, thanks @jschmied)
+
 - host tests: supply shared draft prices in the GLM and Inkling fixtures (#11460). Thanks to @jishnuvenugopal.
 
 - Add keyed-Gumbel coupled DFlash2 Metal walk kernel and calibrated sampled chances (#7711). Thanks to @lotar.
