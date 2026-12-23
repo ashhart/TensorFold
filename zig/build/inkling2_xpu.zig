@@ -14,6 +14,17 @@ pub fn engine(mod: *std.Build.Module, core: *std.Build.Module, xpu: *std.Build.M
     mod.addImport("xpu_inkling2_images", images);
 }
 
+/// The package as the source tests import it, and the lane host's construction test over that module.
+pub fn hostSources(b: *std.Build, sources: *std.Build.Module, step: *std.Build.Step, core: *std.Build.Module, xpu: *std.Build.Module, lanes: *std.Build.Module) void {
+    const mod = module(b, b.graph.host, .Debug);
+    engine(mod, core, xpu, lanes, b.createModule(.{ .root_source_file = b.addWriteFiles().add("xpu_inkling2_images.zig", "") }));
+    sources.addImport("inkling2_xpu", mod);
+    if (b.graph.host.result.os.tag == .windows) return; // the lane host reaches the POSIX loader
+    const run = b.addRunArtifact(b.addTest(.{ .root_module = sources, .filters = &.{"inkling2 host:"} }));
+    b.step("test-inkling2-xpu-lane-host", "Inkling 2 XPU lane host construction under every allocation failure, without devices").dependOn(&run.step);
+    step.dependOn(&run.step);
+}
+
 /// The package's own regressions, with no device and no Level Zero.
 pub fn hostTests(b: *std.Build, step: *std.Build.Step) void {
     const run = b.addRunArtifact(b.addTest(.{ .root_module = module(b, b.graph.host, .Debug) }));
