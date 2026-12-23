@@ -120,6 +120,45 @@ test "device support: a Hopper GPU is refused by name, and serve refuses only wi
     try t.expect(std.mem.indexOf(u8, bare.reason, "no CUDA kernels") != null and !bare.certain);
 }
 
+test "device support: a V100 lists only the dense affine-4 Volta serving path" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const pc: Machine = .{ .os = .linux, .arch = "x86_64", .ram = 64 << 30 };
+    const m = try driver(pc, a, 70, 32 << 30, false, "NVIDIA Tesla V100");
+    const generic = try support.derive(a, m, release);
+    try t.expect(generic.backend == null);
+    try t.expect(std.mem.indexOf(u8, generic.reason, "-Dgpu=sm_70") != null);
+
+    const families = [_]support.Family{
+        .{ .model_type = "qwen3_5", .formats = &.{ "mlx-q4g64", "modelopt-nvfp4", "exl3" } },
+        .{ .model_type = "qwen3_5_moe", .formats = &.{"mlx-q4g64"} },
+        .{ .model_type = "qwen4_moe", .formats = &.{ "bf16", "nvfp4" } },
+    };
+    const volta: support.Offer = .{ .version = "test", .backends = &.{"cuda"}, .families = &families, .kernel_sms = &.{70}, .cuda_reserve = reserve };
+    const s = try support.derive(a, m, volta);
+    try t.expectEqualStrings("cuda", s.backend.?);
+    try t.expectEqual(@as(usize, 1), s.formats.len);
+    try t.expectEqualStrings("mlx-q4g64", s.formats[0]);
+    try t.expect(hasNote(s, "TF_CUDA_VOLTA_FP16=1"));
+    try t.expect(!hasNote(s, "NVFP4"));
+    try t.expectEqual(support.Verdict.fits, support.fit(s, &families, "qwen3_5", 16 << 30));
+    try t.expectEqual(support.Verdict.not_here, support.fit(s, &families, "qwen3_5_moe", 16 << 30));
+    try t.expectEqual(support.Verdict.not_here, support.fit(s, &families, "qwen4_moe", 16 << 30));
+    try t.expect((try support.refusal(a, s, "qwen4_moe")) != null);
+    try t.expect((try support.refusal(a, s, "qwen3_5")) == null);
+
+    var mixed = m;
+    mixed.gpus = &.{ m.gpus[0], (try driver(pc, a, 86, 24 << 30, false, "NVIDIA GeForce RTX 3090")).gpus[0] };
+    var binary = volta;
+    binary.kernel_sms = &.{ 70, 86 };
+    const first = try support.derive(a, mixed, binary);
+    try t.expectEqualStrings("mlx-q4g64", first.formats[0]);
+    try t.expect((try support.refusal(a, first, "qwen4_moe")) == null); // The actual CUDA startup checks the selected GPU.
+    const ampere = try support.derive(a, try driver(pc, a, 86, 24 << 30, false, "NVIDIA GeForce RTX 3090"), binary);
+    try t.expectEqual(support.Verdict.fits, support.fit(ampere, &families, "qwen4_moe", 16 << 30));
+}
+
 test "device support: an M3 Ultra runs Metal under the 70% load limit, Llama left to the M5" {
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
     defer arena.deinit();

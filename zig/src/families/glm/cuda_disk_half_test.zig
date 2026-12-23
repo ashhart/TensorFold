@@ -90,7 +90,7 @@ test "GLM live-half disk: both rank prefixes and windows remove exactly the dead
 
 test "GLM live-half disk: the first header word names the form and wrong forms refuse by name" {
     const old: image.Words = .{ .at = 32, .mtp_len = 31, .base = 0, .mtp_base = 0, .cur = 3, .world = 2 };
-    const original = [_]u64{ 1, 32, 31, 0, 0, 3, 2, 0, std.math.maxInt(u64) };
+    const original = [_]u64{ 1, 32, 31, 0, 0, 3, 2, 0, std.math.maxInt(u64), 0 }; // the tenth word: no cuts digest
     try t.expectEqualSlices(u64, &original, &old.encode());
     var half = old;
     half.form = .live_half;

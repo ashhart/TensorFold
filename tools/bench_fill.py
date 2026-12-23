@@ -210,28 +210,46 @@ def valid_event(event):
 
 
 def phase_mix(events, long_id, reply_id, long_rows):
-    """Owned reply output between two of the long request's fill lines, never a timing inference."""
+    """Separate first output from steady decode in the gaps between owned native fills."""
     fills = [(i, e) for i, e in enumerate(events) if e["kind"] == "fill" and e["id"] == long_id]
     if not fills:
         return "unknown"
     at = 0
+    previous_end = fills[0][1]["t0_ns"]
+    fill_stream = fills[0][1]["stream"]
     for _, fill in fills:
-        if not fill["ok"] or fill["rows_from"] != at or fill["rows_to"] <= at:
+        if (not fill["ok"] or fill["stream"] != fill_stream or fill["t0_ns"] < previous_end
+                or fill["rows_from"] != at or fill["rows_to"] <= at):
             return "invalid"
         at = fill["rows_to"]
+        previous_end = fill["t1_ns"]
     if at != long_rows:
         return "invalid"
     decodes = [(i, e) for i, e in enumerate(events) if e["kind"] == "decode" and e["id"] == reply_id]
     if not decodes:
         return "unknown"
     at = 0
+    previous_end = decodes[0][1]["t0_ns"]
+    reply_stream = decodes[0][1]["stream"]
     for _, decode in decodes:
-        if not decode["ok"] or decode["rows_from"] != at or decode["rows_to"] <= at:
+        if (not decode["ok"] or decode["stream"] != reply_stream or decode["t0_ns"] < previous_end
+                or decode["rows_from"] != at or decode["rows_to"] <= at):
             return "invalid"
         at = decode["rows_to"]
-    for (left_at, _), (right_at, _) in zip(fills, fills[1:]):
-        if any(left_at < decode_at < right_at for decode_at, _ in decodes):
-            return "verified_mixed"
+        previous_end = decode["t1_ns"]
+    first_between = False
+    next_decode = 0
+    for (left_at, left), (right_at, right) in zip(fills, fills[1:]):
+        while next_decode < len(decodes) and decodes[next_decode][0] < right_at:
+            decode_at, decode = decodes[next_decode]
+            next_decode += 1
+            if left_at < decode_at and left["t1_ns"] <= decode["t0_ns"] <= decode["t1_ns"] <= right["t0_ns"]:
+                # LaneHost calls the first token's delivery a decode event too.
+                if decode["rows_from"] > 0:
+                    return "verified_mixed"
+                first_between = True
+    if first_between:
+        return "verified_first_token_only"
     return "verified_serialized"
 
 
@@ -252,6 +270,10 @@ def native_mix(trace, long_rows):
         return dict.fromkeys(unknown, "invalid")
     if any(e["rows_to"] != rows for e, rows in zip(submits, expected) if rows is not None):
         return dict.fromkeys(unknown, "invalid")
+    submitted_at = {e["id"]: e["t0_ns"] for e in submits}
+    if any(e["kind"] in ("fill", "decode") and e["id"] in submitted_at
+           and e["t0_ns"] < submitted_at[e["id"]] for e in trace):
+        return dict.fromkeys(unknown, "invalid")
     return {"reply_first": phase_mix(trace, submits[4]["id"], submits[3]["id"], long_rows),
             "long_first": phase_mix(trace, submits[5]["id"], submits[6]["id"], long_rows)}
 
@@ -260,7 +282,7 @@ def combined_mix(orders):
     """A mixed-load verdict requires owned decode during long prefill in both arrival orders."""
     if all(v == "verified_mixed" for v in orders.values()):
         return "verified_mixed"
-    for state in ("invalid", "unknown", "not_long"):
+    for state in ("invalid", "unknown", "not_long", "verified_first_token_only"):
         if state in orders.values():
             return state
     return "verified_serialized"

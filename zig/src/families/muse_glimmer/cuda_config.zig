@@ -37,8 +37,11 @@ pub const Dtype = enum(u8) {
     }
 };
 
-pub const Quant = enum(u8) { none, fractional_q4 };
+pub const Quant = enum(u8) { none, fractional_q4, modelopt_nvfp4 };
 pub const q4_group_size: usize = 256;
+/// ModelOpt NVFP4 inputs per e4m3 block scale; the lane packs inputs 64 at a time.
+pub const nvfp4_group_size: usize = 16;
+pub const nvfp4_lane_inputs: usize = 64;
 
 pub const LayerKind = enum(u8) { sliding, full };
 
@@ -253,6 +256,11 @@ fn validateGeometry(c: *const Config) !void {
         if (c.hidden % q4_group_size != 0 or c.intermediate % q4_group_size != 0) return error.InvalidConfig;
         if ((c.heads * c.head_dim) % q4_group_size != 0 or (c.kv_heads * c.head_dim) % q4_group_size != 0) return error.InvalidConfig;
     }
+    if (c.quant == .modelopt_nvfp4) {
+        if (c.dtype != .bf16) return error.UnsupportedDtype;
+        if (c.hidden % nvfp4_lane_inputs != 0 or c.intermediate % nvfp4_lane_inputs != 0) return error.InvalidConfig;
+        if ((c.heads * c.head_dim) % nvfp4_lane_inputs != 0) return error.InvalidConfig;
+    }
     if (c.heads == 0 or c.heads > max_heads or c.kv_heads == 0 or c.kv_heads > max_heads) return error.GroupSize;
     if (c.heads % c.kv_heads != 0 or c.heads / c.kv_heads > 32) return error.GroupSize;
     if (!(c.rms_norm_eps > 0.0 and std.math.isFinite(c.rms_norm_eps))) return error.InvalidConfig;
@@ -348,10 +356,21 @@ fn parseQuant(o: std.json.ObjectMap) !Quant {
     if (qv != .object) return error.UnsupportedDtype;
     const qo = qv.object;
     const method = jsonStr(qo, "quant_method") orelse return error.UnsupportedDtype;
+    if (std.mem.eql(u8, method, "modelopt")) return parseModelOpt(qo);
     if (!std.mem.eql(u8, method, "fractional_q4")) return error.UnsupportedDtype;
     const bits = jsonUsize(qo, "bits") orelse return error.UnsupportedDtype;
     const gs = jsonUsize(qo, "group_size") orelse return error.UnsupportedDtype;
     const fmt = jsonStr(qo, "format") orelse "packed";
     if (bits != 4 or gs != q4_group_size or !std.mem.eql(u8, fmt, "packed")) return error.UnsupportedDtype;
     return .fractional_q4;
+}
+
+/// ModelOpt NVFP4 weights (one recipe, or MIXED_PRECISION checked module by module at load) and no KV quantization.
+fn parseModelOpt(qo: std.json.ObjectMap) !Quant {
+    if (hasNonNull(qo, "kv_cache_quant_algo")) return error.UnsupportedDtype;
+    const algo = jsonStr(qo, "quant_algo") orelse return error.UnsupportedDtype;
+    if (std.mem.eql(u8, algo, "MIXED_PRECISION")) return .modelopt_nvfp4;
+    if (!std.mem.eql(u8, algo, "NVFP4") and !std.mem.eql(u8, algo, "W4A16_NVFP4")) return error.UnsupportedDtype;
+    if (qo.get("group_size") != null and jsonUsize(qo, "group_size") != nvfp4_group_size) return error.UnsupportedDtype;
+    return .modelopt_nvfp4;
 }

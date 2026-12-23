@@ -51,6 +51,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_QWEN35_CPU_TRACE` | tool, test | logs |
 | `TF_QWEN35_CPU_WINDOWS` | tool, test | other |
 | `TF_QWEN35_CUDA_ANCHOR` | release, tool, test | other |
+| `TF_QWEN35_CUDA_FORK_PREFILL` | release, tool, test | other |
 | `TF_QWEN35_CUDA_INLINE` | release, tool, test | other |
 | `TF_QWEN35_CUDA_NVFP4_PREFILL_V2` | release, tool, test | other |
 | `TF_QWEN35_CUDA_TAIL` | release, tool, test | other |
@@ -71,6 +72,10 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_QWEN4_FAST_PROJ` | release, tool, test | other |
 | `TF_QWEN4_FUSED_ARGMAX` | release, tool, test | other |
 | `TF_QWEN4_FUSED_ROUTER` | release, tool, test | other |
+| `TF_QWEN4_HC_CACHE` | release, tool, test | other |
+| `TF_QWEN4_HC_INT8` | release, tool, test | other |
+| `TF_QWEN4_INT8_DENSE` | release, tool, test | other |
+| `TF_QWEN4_INT8_MOE` | release, tool, test | other |
 | `TF_QWEN4_LAZY_MAPS` | release, tool, test | other |
 | `TF_QWEN4_PLE_HOST_MIB` | release, tool, test | other |
 | `TF_Q4_ROWPAR_QKN` | release, tool, test | other |
@@ -125,6 +130,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_ROUND_PROFILE` | release, tool, test | logs |
 | `TF_SESSIONS_DISK_URING` | tool, test | other |
 | `TF_SHARED_PRICE_LOG` | release, tool, test | logs |
+| `TF_SHARED_VERIFY_MEASURED_RATE` | release, tool, test | other |
 | `TF_SLIDE_AUTO` | release, tool, test | learns |
 | `TF_SLIDE_AUTO_ALL` | release, tool, test | learns |
 | `TF_SLIDE_EDIT` | release, tool, test | other |

@@ -12,6 +12,7 @@ const cvec_mod = @import("cuda_cvec.zig");
 const df2_mod = @import("cuda_dflash2.zig");
 const graph_mod = @import("cuda_graph.zig");
 const q4_fwd = @import("cuda_q4_forward.zig");
+const nv_fwd = @import("cuda_nvfp4_forward.zig");
 const tree_mod = @import("cuda_tree.zig");
 const prefill_mod = @import("cuda_prefill.zig");
 const prefill_plan = @import("cuda_prefill_plan.zig");
@@ -63,13 +64,15 @@ pub const Scratch = struct {
     kv_layers: u64 = 0,
 };
 
-/// Executes exact BF16/FP16 and native Meta fractional_q4 Muse-Glimmer-1.5-30B prefill, decode, and DFlash-2 verify.
+/// Executes exact BF16/FP16, Meta fractional_q4 and ModelOpt NVFP4 Muse-Glimmer-1.5-30B prefill, decode and verify.
 pub const Engine = struct {
     gpa: std.mem.Allocator,
     d: *const cuda.Driver,
     s: cuda.Stream,
     ops: *const kernels.Ops,
     q4_ops: ?*const q4k.Q4Ops = null,
+    nv: nv_fwd.Nv = .{},
+    prompt_pass: bool = false,
     tree_ops: ?tree_mod.TreeOps = null,
     active_tree: bool = false,
     w: *const weights.Weights,
@@ -195,7 +198,7 @@ pub const Engine = struct {
         e.* = undefined;
     }
 
-    fn allocBuf(e: *Engine, bytes: usize) !u64 {
+    pub fn allocBuf(e: *Engine, bytes: usize) !u64 {
         const len = @max(bytes, 256);
         var b = try DeviceBuffer.alloc(e.d, len);
         errdefer b.free();
@@ -280,6 +283,7 @@ pub const Engine = struct {
                 .has_taps = write_taps,
                 .has_cvec = e.hasActiveCvec(),
                 .kv_only_final_layer = kv_only_final_layer,
+                .prompt = e.prompt_pass and e.nv.ops != null,
             };
             try e.graphs.run(e.s, key, ctx, struct {
                 fn rec(c: Ctx) !void {
@@ -312,8 +316,9 @@ pub const Engine = struct {
         const cfg = &e.w.config;
         const dt = cfg.dtype;
         const sm_scale: f32 = cfg.smScaleF32();
+        // NVFP4: prompt rows take one split so chunk cuts and resumed tails keep the same bits
         if (e.q4_ops) |q4_ops| {
-            if (rows > 128) {
+            if (rows > 128 or (e.prompt_pass and e.nv.ops != null)) {
                 if (dt == .bf16) {
                     try q4_ops.launchGqaFlashMma(e.s, rows, q_ptr, k_cache, v_cache, g_ptr, a_ptr, p_ptr, 0, 0, 0, @intCast(cfg.heads), @intCast(cfg.kv_heads), kv_slots, ring_win, 1, sm_scale);
                 } else {
@@ -371,6 +376,7 @@ pub const Engine = struct {
             try q4_fwd.run(e, chains, total_rows, emit_from, emit_count, write_taps, kv_only_final_layer);
             return;
         }
+        if (e.w.nvfp4 != null) return nv_fwd.run(e, chains, total_rows, emit_from, emit_count, write_taps, kv_only_final_layer);
         try e.runLayersDense(chains, total_rows, emit_from, emit_count, write_taps, kv_only_final_layer);
     }
 
@@ -535,6 +541,8 @@ pub const Engine = struct {
 
     /// Chunked prefill for one stream; updates DFlash-2 context KV if attached, emits final prompt token pick.
     pub fn prefill(e: *Engine, slot: usize, start_pos: u64, tokens: []const u32) !Pick {
+        e.prompt_pass = true;
+        defer e.prompt_pass = false;
         return prefill_mod.prefill(e, slot, start_pos, tokens, Pick);
     }
 

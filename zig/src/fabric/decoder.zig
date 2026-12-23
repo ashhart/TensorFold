@@ -6,13 +6,15 @@ const mailbox = @import("mailbox.zig");
 const words = @import("words.zig");
 const Allocator = std.mem.Allocator;
 
-pub const Error = error{ Refused, Protocol, Mismatch, Corrupt, Expired } || mailbox.Error || manifest.Error;
+pub const Error = error{ Refused, Protocol, Mismatch, Corrupt, Expired, PartialPrefix, DestinationUnavailable } || mailbox.Error || manifest.Error;
 
 /// What the decoder knows the export must be: the same checkpoint, prompt and tensor-parallel rank.
 pub const Expect = struct {
     backend: ?manifest.Backend = null,
     model: []const u8,
     tokens: []const u32,
+    /// Require the full prefix when the receiver has no retained prefix to attach to.
+    require_full_prefix: bool = false,
     tp_rank: u64 = 0,
     tp_size: u64 = 1,
     checksum: bool = true,
@@ -24,6 +26,8 @@ pub const Expect = struct {
 /// Where pulled rows go: rows [row_start, row_start + rows) of `layer`, C-contiguous in the manifest's shape.
 pub const Sink = struct {
     ptr: *anyopaque,
+    /// Validate the whole manifest and reserve private destination storage before any PULL.
+    prepare_fn: ?*const fn (ptr: *anyopaque, export_manifest: manifest.Manifest) Error!void = null,
     put_fn: *const fn (ptr: *anyopaque, layer: *const manifest.Layer, row_start: u64, rows: u64, bytes: []const u8) anyerror!void,
 };
 
@@ -47,9 +51,10 @@ pub const Pulled = struct { manifest: manifest.Manifest, frames: u64, bytes: u64
 /// Pull one handoff over `client`; any failure after OPEN still asks the producer to CLOSE it.
 pub fn pull(arena: Allocator, client: *mailbox.Client, handoff: [16]u8, expect: Expect, sink: Sink, reason: *Reason) Error!Pulled {
     const m = try open(arena, client, handoff, expect, reason);
-    const got = frames(client, handoff, m, expect, sink, reason) catch |err| {
-        if (!client.poisoned) close(client, handoff) catch {};
-        return err;
+    const got = blk: {
+        errdefer if (!client.poisoned) close(client, handoff) catch {};
+        if (sink.prepare_fn) |prepare| try prepare(sink.ptr, m);
+        break :blk try frames(client, handoff, m, expect, sink, reason);
     };
     try close(client, handoff);
     return got;
@@ -86,12 +91,11 @@ fn open(arena: Allocator, client: *mailbox.Client, handoff: [16]u8, expect: Expe
                 return error.Refused;
             },
             .manifest => {
+                // A reply for this id pins its export even when its metadata cannot be parsed.
+                errdefer if (!client.poisoned) close(client, handoff) catch {};
                 const m = try manifest.parseUpTo(arena, try arena.dupe(u8, wire.body(reply, h)), expect.protocol);
                 if (m.protocol != h.version) return error.Protocol;
-                check(m, h, handoff, expect) catch |err| {
-                    close(client, handoff) catch {};
-                    return err;
-                };
+                try check(m, h, handoff, expect);
                 return m;
             },
             else => return error.Protocol,
@@ -111,6 +115,7 @@ fn check(m: manifest.Manifest, h: wire.Header, handoff: [16]u8, expect: Expect) 
     for (m.layers, 0..) |l, i| {
         for (m.layers[0..i]) |o| if (o.index == l.index) return error.Protocol;
     }
+    if (expect.require_full_prefix and m.first_token != 0) return error.PartialPrefix;
 }
 
 fn frames(client: *mailbox.Client, handoff: [16]u8, m: manifest.Manifest, expect: Expect, sink: Sink, reason: *Reason) Error!Pulled {

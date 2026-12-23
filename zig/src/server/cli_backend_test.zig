@@ -5,6 +5,15 @@ const Usage = cli.Usage;
 const parse = cli.parse;
 const servedBy = cli.Test.servedBy;
 
+test "flag deps: --backend xdna2 refuses before model resolution and stays out of advertised routes" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var u: Usage = .{};
+    try std.testing.expectError(error.Usage, parse(arena.allocator(), &.{ "unresolved/model", "--backend", "xdna2" }, &u));
+    try std.testing.expect(std.mem.startsWith(u8, u.message, "--backend xdna2 requires an XDNA2 serving backend."));
+    try std.testing.expect(!servedBy(cli.Test.backend_values, "xdna2"));
+}
+
 test "flag deps: --backend vulkan parses where served and gets the gated refusal elsewhere" {
     const backend_values = cli.Test.backend_values;
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);

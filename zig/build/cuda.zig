@@ -182,7 +182,9 @@ pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
     const runner_exe = b.addExecutable(.{ .name = "tf-cuda-test", .root_module = runner });
     @import("fp8_mma_exact.zig").target(b, runner_exe, nvcc, version, sms);
     @import("qwen_prompt_stages2.zig").consumers(b, runner);
-    b.installArtifact(runner_exe);
+    const install_runner = b.addInstallArtifact(runner_exe, .{});
+    b.getInstallStep().dependOn(&install_runner.step);
+    b.step("cuda-test-runner", "Build tf-cuda-test for manual and two-rank device checks").dependOn(&install_runner.step);
     @import("muse.zig").tool(b, @import("muse.zig").module(b, target, optimize, cuda, mods.core, mods.lanes), strip); // tf-muse: rank 1 and checks
     // tf-tp-watch-check: the ranks' lines with no GPU or NCCL; a failing or dying rank stops every rank
     b.installArtifact(b.addExecutable(.{ .name = "tf-tp-watch-check", .root_module = b.createModule(.{ .root_source_file = b.path("zig/tests/cuda/tp_watch_check.zig"), .target = target, .optimize = optimize, .link_libc = true, .strip = strip, .imports = &.{.{ .name = "cuda", .module = cuda }} }) }));
@@ -576,7 +578,6 @@ pub const fatbin = @import("cuda_fatbin.zig").fatbin;
 pub fn distServer(b: *std.Build, target: std.Build.ResolvedTarget, draft_ids: *std.Build.Module, build_options: *std.Build.Step.Options, prebuilt: ?[]const u8) *std.Build.Step.Compile {
     return distServerAt(b, target, .fast, draft_ids, build_options, prebuilt);
 }
-
 /// Cross-build a dist server at `optimize` so compile-only checks skip release optimization passes.
 pub fn distServerAt(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, draft_ids: *std.Build.Module, build_options: *std.Build.Step.Options, prebuilt: ?[]const u8) *std.Build.Step.Compile {
     var images: [kernels.len]?std.Build.LazyPath = @splat(null);
@@ -589,10 +590,8 @@ pub fn distServerAt(b: *std.Build, target: std.Build.ResolvedTarget, optimize: s
     const mods = family(b, target, optimize, cuda, draft_ids);
     return nativeServer(b, target, optimize, cuda, mods.core, mods.lanes, mods.nemotron, mods.heat, mods.qwen35, mods.qwen_vision, mods.tokenizer, mods.living, build_options, false, null);
 }
-
 /// SASS targets every release fatbin holds: Ampere (sm_80, sm_86), Thor (sm_110), Blackwell (sm_120, sm_121).
 pub const release_sms = "80,86,110,120,121";
-
 /// Validate the complete named input set, including images unused by today's server, and each file's release profiles.
 pub fn checkDistFatbins(b: *std.Build, dir: []const u8, privacy_tool: *std.Build.Step.Compile) *std.Build.Step {
     return @import("cuda_fatbin.zig").checkDistFatbins(b, dir, privacy_tool, release_sms);

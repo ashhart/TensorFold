@@ -13,11 +13,20 @@ pub fn enabled(e: anytype) !bool {
     return on;
 }
 
-/// A timed round as the plain rule observes it: `ms` its time less extra draft steps, `head_ms` its priced head steps.
-pub const Round = struct { trial: bool, sampled: bool, ctx_bucket: u8 = 0, ms: f64, head_ms: f64, heads: []const usize, depths: []const i64 };
+/// The round clock's elapsed time and the plain rule's timings after modeled draft costs.
+pub const Round = struct {
+    trial: bool,
+    sampled: bool,
+    ctx_bucket: u8 = 0,
+    ms: f64,
+    head_ms: f64,
+    round_ms: f64,
+    heads: []const usize,
+    depths: []const i64,
+};
 
-pub fn round(e: anytype, plans: anytype, windows: anytype, r: Round) !void {
-    try emit(e.gpa, line, .{ &e.rule, plans, windows, r });
+pub fn round(e: anytype, plans: anytype, windows: anytype, outcomes: anytype, r: Round) !void {
+    try emit(e.gpa, line, .{ &e.rule, plans, windows, outcomes, r });
 }
 
 fn emit(gpa: std.mem.Allocator, comptime write: anytype, args: anytype) !void {
@@ -38,8 +47,8 @@ pub fn load(w: *Writer, r: anytype) !void {
     try w.print(" step_ms={d:.3} shared_step_ms={d:.3} draft_step_ms={d:.3}", .{ r.mtp_step_ms, r.sharedStepMs(), r.draft_step_ms });
 }
 
-/// A round's trial flag, rows and time, each stream's verified drafts and next depth, the price that chose them.
-pub fn line(w: *Writer, rule: anytype, plans: anytype, windows: anytype, r: Round) !void {
+/// Round work, price, and committed post-stop/budget token outcomes using the decode clock (excluding queueing).
+pub fn line(w: *Writer, rule: anytype, plans: anytype, windows: anytype, outcomes: anytype, r: Round) !void {
     var rows: usize = 0;
     for (windows) |x| rows += x.rows();
     try w.print("shared price: round streams={d} sampled={d} trial={d} rows={d} ms={d:.3} head={d:.3} forward=", .{ plans.len, @intFromBool(r.sampled), @intFromBool(r.trial), rows, r.ms, r.head_ms });
@@ -66,6 +75,8 @@ pub fn line(w: *Writer, rule: anytype, plans: anytype, windows: anytype, r: Roun
         };
         for (st.p, 0..) |v, j| try w.print("{s}{d:.3}", .{ if (j == 0) "" else "/", v });
     }
+    try w.print(" round_ms={d:.3} committed=", .{r.round_ms});
+    for (outcomes, 0..) |o, i| try w.print("{s}{d}", .{ if (i == 0) "" else ",", o.got.len });
 }
 
 test {

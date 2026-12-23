@@ -108,6 +108,51 @@ fn spare(ptr: *anyopaque) u64 {
     return @as(*Fake, @ptrCast(@alignCast(ptr))).spare_bytes;
 }
 
+test "cache budget fallback: spill-pinned room cannot justify evicting a usable snapshot" {
+    const reserve = @import("prompt_cache_reserve.zig");
+    const pin = @import("rows_pin.zig");
+    var f: Fake = .{ .gpa = t.allocator };
+    // Snapshot charges are 100 bytes plus the token position.
+    var s = pc.Store.init(t.allocator, f.snapshots(), .{ .min_prompt = 0 }, 220);
+    defer s.deinit();
+    const pinned_prompt = &[_]u32{ 1, 2, 3, 4, 5, 6, 7, 8 };
+    const hot_prompt = &[_]u32{ 9, 10, 11, 12, 29 };
+    const incoming = &[_]u32{ 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28 };
+    f.at = 8;
+    try t.expect(s.keep(pinned_prompt, 8, null, &.{}, &.{}));
+    f.at = 4;
+    try t.expect(s.keep(hot_prompt, 4, null, &.{}, &.{}));
+    const pinned = s.entries.items[0];
+    const hot = s.entries.items[1];
+    s.most = 2;
+    s.reservation_guard = .{ .ctx = &f, .needed = none };
+
+    {
+        pin.pinEntry(pinned);
+        defer pin.unpinEntry(pinned);
+        try t.expectEqual(reserve.Room{ .bytes = 104, .slots = 1 }, reserve.evictable(&s, null, incoming, .immediate));
+        try t.expectEqual(reserve.Room{ .bytes = 212, .slots = 2 }, reserve.evictable(&s, null, incoming, .after_fence));
+        reserve.reserveFallback(&s, incoming, 16, null, &.{16}, &.{});
+        try t.expectEqual(@as(u64, 0), s.counts.evicted);
+        try t.expectEqual(@as(u64, 212), s.held);
+        try t.expectEqual(@as(?*pc.Entry, hot), s.find(hot_prompt, &.{}, &.{}));
+        // Even if the new request extends the pinned restore, it cannot budget a replacement with that credit.
+        try t.expectEqual(reserve.Room{ .bytes = 112, .slots = 1 }, reserve.fallbackRoom(
+            &s,
+            &.{ 1, 2, 3, 4, 5, 6, 7, 8, 9 },
+            16,
+            pinned,
+            &.{},
+            &.{},
+        ));
+    }
+
+    reserve.reserveFallback(&s, incoming, 16, null, &.{16}, &.{});
+    try t.expectEqual(@as(u64, 1), s.counts.evicted);
+    try t.expectEqual(@as(u64, 104), s.held);
+    try t.expectEqual(@as(?*pc.Entry, hot), s.find(hot_prompt, &.{}, &.{}));
+}
+
 test "cache budget fallback: borrowers, protected states, promises, slots and eviction fund only real room" {
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
     defer arena.deinit();

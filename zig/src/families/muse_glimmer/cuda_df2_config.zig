@@ -65,8 +65,7 @@ pub const DConfig = struct {
             if (qv != .null) {
                 if (qv != .object) return error.UnsupportedDtype;
                 const qm = if (qv.object.get("quant_method")) |m| (if (m == .string) m.string else "") else "";
-                if (!std.mem.eql(u8, qm, "fractional_q4")) return error.UnsupportedDtype;
-                quant = .fractional_q4;
+                quant = if (std.mem.eql(u8, qm, "fractional_q4")) .fractional_q4 else try modelOpt(qv.object);
             }
         }
 
@@ -126,7 +125,12 @@ pub const DConfig = struct {
         // Unquantized BF16 tensors: hidden_norm, norm, sel_proj, pred_cb, succ_cb + per-layer norms & convs.
         total += (H * 2 + R * H + 2 * V * R) * 2;
         total += @as(u64, c.layers) * (2 * H + 2 * c.head_dim + 2 * DYN * H + 4 * c.conv_k * H) * 2;
-        if (c.quant == .fractional_q4) {
+        if (c.quant == .modelopt_nvfp4) {
+            total += try layout.nvfp4MatrixBytes(H, @as(u64, c.ntaps) * H);
+            const per = (try layout.nvfp4MatrixBytes(Q, H)) + 2 * (try layout.nvfp4MatrixBytes(KV, H)) +
+                (try layout.nvfp4MatrixBytes(H, Q)) + 2 * (try layout.nvfp4MatrixBytes(I, H)) + (try layout.nvfp4MatrixBytes(H, I));
+            total += @as(u64, c.layers) * per;
+        } else if (c.quant == .fractional_q4) {
             total += try layout.q4MatrixBytes(H, @as(u64, c.ntaps) * H, true);
             const per = (try layout.q4MatrixBytes(Q, H, true)) +
                 2 * (try layout.q4MatrixBytes(KV, H, true)) +
@@ -142,6 +146,16 @@ pub const DConfig = struct {
         return total;
     }
 };
+
+/// A ModelOpt W4A16_NVFP4 assistant: NVFP4 projections in groups of 16, BF16 activations, no KV quantization.
+fn modelOpt(q: std.json.ObjectMap) !cfg_mod.Quant {
+    const method = if (q.get("quant_method")) |m| (if (m == .string) m.string else "") else "";
+    const algo = if (q.get("quant_algo")) |m| (if (m == .string) m.string else "") else "";
+    if (!std.mem.eql(u8, method, "modelopt") or !std.mem.eql(u8, algo, "W4A16_NVFP4")) return error.UnsupportedDtype;
+    if ((optU32(q, "group_size") orelse 0) != cfg_mod.nvfp4_group_size) return error.UnsupportedDtype;
+    if (q.get("kv_cache_quant_algo")) |v| if (v != .null) return error.UnsupportedDtype;
+    return .modelopt_nvfp4;
+}
 
 fn needU32(o: std.json.ObjectMap, k: []const u8) !u32 {
     return optU32(o, k) orelse error.BadDrafterConfig;

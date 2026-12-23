@@ -32,6 +32,7 @@ pub const usage =
     \\       tensorfold cluster pair [--init | HOST --code ONE_TIME_TOKEN] [--fingerprint SHA256] [--config PATH]
     \\       tensorfold cluster up MODEL [--config PATH] [--tp N] [--probes DIR] [--dry-run] [--json]
     \\       tensorfold cluster check --cluster FILE [--model ID] [--model-config FILE [--model-files FILE]] [--probe | --probes DIR]
+    \\       tensorfold cluster check --cluster FILE --model ID --probe --placement-calibration FILE --placement-driver ID --placement-build ID
     \\       tensorfold cluster status [--cluster FILE | --config PATH] [--model ID] [--probe | --probes DIR]
     \\       tensorfold serve [MODEL] --cluster FILE [--leader NAME] [--dry-run] [--hold SECONDS] [--rank-secret FILE] [--model-config FILE [--model-files FILE]] [--probe | --probes DIR]
     \\       tensorfold node --name NAME --cluster FILE [--leader NAME] [--model ID] [--rank-secret FILE] [--probes DIR]
@@ -212,6 +213,13 @@ fn checkCmd(env: Env, args: []const []const u8, show_nodes: bool, only: ?[]const
     const l = (try load(env, args)) orelse return 1;
     const c = l.config;
     const src = source(env, args);
+    const measured_flags: Flags = .{ .values = &.{ "--cluster", "--model", "--probes", "--placement-calibration", "--placement-driver", "--placement-build" }, .switches = &.{"--probe"} };
+    for (args) |arg| {
+        if (std.mem.startsWith(u8, arg, "--placement-")) {
+            if (show_nodes or !try known(env, "cluster check", args, measured_flags)) return bad(env);
+            return checkMeasured(env, src, c, args);
+        }
+    }
     if (show_nodes) {
         const names = try env.a.alloc([]const u8, c.nodes.len);
         for (c.nodes, names) |n, *x| x.* = n.name;
@@ -244,6 +252,15 @@ fn checkCmd(env: Env, args: []const []const u8, show_nodes: bool, only: ?[]const
     }
     if (show_nodes) try env.out.writeAll("\nload progress: no cluster is running from this host\n");
     return code;
+}
+
+fn checkMeasured(env: Env, src: cli_model.Source, c: config.Config, args: []const []const u8) !u8 {
+    const id = flag(args, "--model") orelse return bad(env);
+    const file = flag(args, "--placement-calibration") orelse return bad(env);
+    const driver = flag(args, "--placement-driver") orelse return bad(env);
+    const build = flag(args, "--placement-build") orelse return bad(env);
+    if (driver.len == 0 or build.len == 0 or !src.live) return bad(env);
+    return cli_model.runMeasured(env, src, c, id, file, driver, build);
 }
 
 fn reportErr(env: Env, err: anyerror) !u8 {

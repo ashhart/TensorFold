@@ -163,8 +163,8 @@ test "Qwen4 shaders: buffer slot audit, fp contract off, TG SRAM budgets, and ze
     try t.expectEqual(@as(usize, 80), @sizeOf(coupled.VerifyResult));
 }
 
-test "Qwen4 env flags: default off, strict 0/1 admission, invalid values refused" {
-    try t.expectEqual(false, try mtp.parseRequested(null));
+test "Qwen4 env flags: MTP chain default on, split-K default off, strict 0/1 admission, invalid values refused" {
+    try t.expectEqual(true, try mtp.parseRequested(null));
     try t.expectEqual(false, try mtp.parseRequested("0"));
     try t.expectEqual(true, try mtp.parseRequested("1"));
     try t.expectEqual(false, try splitk.parseRequested(null));
@@ -185,7 +185,8 @@ test "Qwen4 MTP chain planner and 4-pipeline recording encoder: ABI, barriers, a
     try t.expectEqual(plan.scratch.verify_result_off + 12, plan.scratch.status_off);
     try t.expectEqual(plan.scratch.verify_result_off + 16, plan.scratch.draft_tokens_off);
     try t.expectError(error.MtpInvalidDepth, mtp.ChainPlan.init(.{ .depth = 0, .hidden = 64, .inter = 64, .wide = 256, .streams = 4, .vocab = 64, .num_experts = 8, .top_k = 2 }));
-    try t.expectError(error.MtpInvalidDepth, mtp.ChainPlan.init(.{ .depth = 8, .hidden = 64, .inter = 64, .wide = 256, .streams = 4, .vocab = 64, .num_experts = 8, .top_k = 2 }));
+    try t.expectError(error.MtpInvalidDepth, mtp.ChainPlan.init(.{ .depth = 16, .hidden = 64, .inter = 64, .wide = 256, .streams = 4, .vocab = 64, .num_experts = 8, .top_k = 2 }));
+    _ = try mtp.ChainPlan.init(.{ .depth = 15, .hidden = 64, .inter = 64, .wide = 256, .streams = 4, .vocab = 64, .num_experts = 8, .top_k = 2 });
     try t.expectError(error.MtpStepOutOfBounds, plan.embedArgs(7));
 
     var libs: usize = 0;

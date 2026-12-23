@@ -38,7 +38,7 @@ pub const Config = struct {
     loop_stop: bool = false,
     tool_think_close: bool = false,
     usage_spec: bool = false, // --usage-spec: usage.spec counters when a reply drafted
-    responses_strict: bool = false, // --tool-think-close: a required or named call closes thinking in time
+    responses_strict: bool = false, // --responses-strict: a required or named call closes thinking in time
     keep_warm_s: i64 = 900, // seconds the idle keepalive runs after the last request ends (0: off)
     /// Seconds of idle past the last request before the engine closes; the next request reloads it (0: never).
     idle_unload_s: i64 = 0,

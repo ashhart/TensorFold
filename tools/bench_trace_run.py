@@ -215,7 +215,7 @@ def request(client, index, item, arrival, started):
         if row["error"] is None and receipt["choices"] != 1:
             row["error"] = "unverified_choice_count"
         complete = row["error"] is None and collector.end == "done"
-        observed = collector.evidence.finish(collector.usage, collector.runtime, complete)
+        observed = collector.evidence.finish(collector.usage, collector.runtime, complete, include_tools=True)
         done_s = max(0.0, completed - started) if math.isfinite(completed - started) else None
         e2e_s = max(0.0, completed - started - arrival) if math.isfinite(completed - started - arrival) else None
         row.update(observed, completion=receipt["completion"],

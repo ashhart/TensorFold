@@ -59,6 +59,7 @@ pub fn Gpu(comptime M: type) type {
         packed_wide_logged: bool = false,
         bf16: ?Bf16 = null,
         q8: ?Q8 = null,
+        int8_prefill: fast_ops.Int8Prefill(M) = .{},
         pre_normed: ?M.Buffer = null,
         pre_normed_rows: usize = 0,
         last_state_only: bool = false,
@@ -214,6 +215,7 @@ pub fn Gpu(comptime M: type) type {
             if (Exl3 != void) if (g.exl3) |*e| e.deinit(g.backend);
             if (Bf16Moe != void) if (g.bf16_moe) |*e| e.deinit(g.backend);
             if (Q8 != void) if (g.q8) |*k| k.deinit();
+            g.int8_prefill.deinit();
             if (Bf16 != void) if (g.bf16) |*k| k.deinit();
             inline for (.{ "hc_cascade", "loop4hc", "lexical", "attention", "gdn", "hc", "pointwise", "activation", "projection" }) |field| if (@field(g, field)) |*k| k.deinit();
             if (comptime has_ane) {
@@ -238,14 +240,17 @@ pub fn Gpu(comptime M: type) type {
         pub fn enableQ8(g: *Self, a: std.mem.Allocator) void {
             fast_ops.enableQ8(Bf16, Q8, g, a);
         }
+        pub fn enableInt8Prefill(g: *Self, a: std.mem.Allocator, hc: bool, hc_cache: bool, dense: bool, moe: bool) void {
+            fast_ops.enableInt8Prefill(g, a, hc, hc_cache, dense, moe);
+        }
         pub fn begin(g: *Self) !void {
             try g.backend.commands.?.begin();
         }
         pub fn submit(g: *Self) !void {
             try g.backend.commands.?.submit();
         }
-        /// Layers per committed buffer within one forward; queue order keeps every kernel in sequence.
-        pub const flush_every = 4;
+        /// Whole-pass: one committed buffer per forward; encode_cap commits and reopens if a pass reaches it.
+        pub const flush_every = std.math.maxInt(usize);
         pub fn flush(g: *Self) !void {
             const s = g.backend.commands orelse return error.Qwen4CommandSessionMissing;
             try s.submit();
@@ -274,10 +279,7 @@ pub fn Gpu(comptime M: type) type {
             var p = w.params;
             p.rows = @intCast(x.rows);
             if (y.rows != x.rows or y.width != w.params.n) return error.Qwen4ProjectionShape;
-            if (Exl3 != void and w.exl3_halves != 0) {
-                const exl3 = if (g.exl3) |*v| v else return error.Qwen4RoutedLayer;
-                return exl3.project(try g.encoder(), w, x, y);
-            }
+            if (Exl3 != void and w.exl3_halves != 0) return fast_ops.projectExl3(g, w, x, y);
             if (comptime Bf16 != void) if (g.bf16) |*fast| if (Bf16.canHandle(p, x.offset)) {
                 fast.encode(try g.encoder(), p, x.buffer, x.offset, w.weight, y.buffer, y.offset, y.width, 0, true);
                 return;

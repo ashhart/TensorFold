@@ -1,6 +1,7 @@
 //! One-command coding-agent setup generator and safe config manager (`tensorfold setup <agent>`).
 const std = @import("std");
 const st = @import("setup_agents_state.zig");
+const bench_args = @import("bench_args.zig");
 const fs = @import("setup_agents_fs.zig");
 const Allocator = std.mem.Allocator;
 
@@ -149,7 +150,7 @@ pub fn parseArgs(args: []const []const u8) ?Options {
             i += 1;
             if (i >= args.len or args[i].len == 0 or hasControlChar(args[i])) return null;
             out.url = std.mem.trimEnd(u8, args[i], "/");
-            if (!st.isValidHttpUrl(out.url)) return null;
+            if (!bench_args.isValidHttpUrl(out.url)) return null;
             out.url_explicit = true;
         } else if (std.mem.eql(u8, flag, "--model")) {
             i += 1;

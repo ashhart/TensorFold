@@ -103,7 +103,7 @@ const Job = struct {
     }
 };
 
-const Rank = struct {
+pub const Rank = struct {
     starving: bool,
     effective_remaining: u64,
     ready_since_tick: u64,
@@ -112,7 +112,21 @@ const Rank = struct {
     remaining_tokens: u32,
     request_id: u64,
 
-    fn beats(a: Rank, b: Rank) bool {
+    /// Rank an unstarted admission without constructing a per-request scheduler.
+    pub fn queued(cfg: Config, remaining: u32, wait_ticks: u64, request_id: u64) Rank {
+        const since = std.math.maxInt(u64) - wait_ticks;
+        return .{
+            .starving = wait_ticks >= cfg.max_wait_ticks,
+            .effective_remaining = @as(u64, remaining) -| (wait_ticks *| @as(u64, cfg.aging_tokens_per_tick)),
+            .ready_since_tick = since,
+            .last_service_seq = 0,
+            .enqueued_tick = since,
+            .remaining_tokens = remaining,
+            .request_id = request_id,
+        };
+    }
+
+    pub fn beats(a: Rank, b: Rank) bool {
         if (a.starving != b.starving) return a.starving;
         if (a.starving) {
             if (a.ready_since_tick != b.ready_since_tick) return a.ready_since_tick < b.ready_since_tick;
@@ -442,18 +456,11 @@ pub const Scheduler = struct {
     }
 
     fn rankOf(self: *const Scheduler, job: Job) Rank {
-        const ready_wait = self.current_tick - job.ready_since_tick;
-        const rem = job.remainingTokens();
-        const credit = ready_wait *| @as(u64, self.config.aging_tokens_per_tick);
-        return .{
-            .starving = ready_wait >= self.config.max_wait_ticks,
-            .effective_remaining = @as(u64, rem) -| credit,
-            .ready_since_tick = job.ready_since_tick,
-            .last_service_seq = job.last_service_seq,
-            .enqueued_tick = job.enqueued_tick,
-            .remaining_tokens = rem,
-            .request_id = job.request_id,
-        };
+        var rank = Rank.queued(self.config, job.remainingTokens(), self.current_tick - job.ready_since_tick, job.request_id);
+        rank.ready_since_tick = job.ready_since_tick;
+        rank.enqueued_tick = job.enqueued_tick;
+        rank.last_service_seq = job.last_service_seq;
+        return rank;
     }
 
     fn removeAt(self: *Scheduler, idx: usize) void {

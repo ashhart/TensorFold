@@ -6,6 +6,7 @@ const cfg = @import("config.zig");
 const weights = @import("cuda_weights.zig");
 const state = @import("cuda_state.zig");
 const kern = @import("cuda_kernels.zig");
+const sched = @import("forward_schedule.zig");
 
 pub const State = state.State;
 pub const Buffers = state.Buffers;
@@ -166,58 +167,9 @@ pub const Forward = struct {
 
     /// `run` past its ids' upload: every launch, with no host wait, read or upload (a graph records it whole).
     pub fn launches(f: *const Forward, R: usize, segs: []const Seg) !void {
-        const b = f.b;
-        const co = f.c();
-        try kern.embed(&f.m.k, f.stream, b.ids, f.w.embed, b.resid, R, co.hidden);
-        if (f.images) |im| if (segs.len == 1) try @import("cuda_vision.zig").splice(&f.m.k, f.stream, im.rows, im.spans, segs[0].st.pos, segs[0].st.pos + R, b.resid);
-        try kern.norm(&f.m.k, f.stream, b.resid, f.w.layers[0].in_norm, b.x, R, co.hidden, co.eps);
-        const last = f.w.layers.len - 1;
         const t0: usize = if (f.tail) |x| x else 0;
-        if (t0 > R or (t0 > 0 and (segs.len != 1 or !b.prefill))) return error.BadWindow;
-        for (f.w.layers, 0..) |l, j| {
-            try f.layer(l, j, R, segs, if (j + 1 < f.w.layers.len) f.w.layers[j + 1].in_norm else 0, if (j == last) t0 else 0);
-            if (f.taps) |t| if (j < f.tap_at.len and f.tap_at[j] >= 0) try kern.tap(&f.m.k, f.stream, b.resid, t, R, co.hidden, 5, @intCast(f.tap_at[j]));
-            if (f.watch) |wt| try wt.call(wt.ctx, j, b.resid, R);
-        }
-        for (segs) |g| g.st.pending = g.rows;
-        if (t0 == R) return; // no row of the chunk is read: its head is not either
-        const first: usize = if (b.prefill) R - 1 else 0;
-        const n = R - first;
-        try kern.norm(&f.m.k, f.stream, b.resid + first * co.hidden * 4, f.w.norm, b.fnormed, n, co.hidden, co.eps);
-        try f.x3(f.w.head, b.fnormed, n, b.logits, .bf16);
-    }
-
-    /// Layer `l` on every segment's rows (b.x their normed input), the last add normed by `next`; rows < `t0` stop.
-    fn layer(f: *const Forward, l: weights.Layer, j: usize, R: usize, segs: []const Seg, next: u64, t0: usize) !void {
-        const b = f.b;
-        const co = f.c();
-        const h: usize = co.hidden;
-        const world = f.w.share.world;
-        const in = f.projections(R);
-        try f.x3(l.attn.q, b.x, R, in.q, .bf16);
-        try f.x3(l.attn.k, b.x, R, in.k, .bf16);
-        try f.x3(l.attn.v, b.x, R, in.v, .bf16);
-        try f.mx(l.attn.index, b.x, h, R, in.i, .bf16);
-        for (segs) |g| try f.attention(l.attn, j, g, R, t0);
-        const n = R - t0;
-        if (n == 0) return; // every rank decides the same tail: no gather goes out unpaired
-        const resid = b.resid + t0 * h * 4;
-        const ow: usize = f.w.share.queries(co).len() * @as(usize, co.head_dim); // this rank's query heads' width
-        try f.x3(l.attn.o, b.o + t0 * ow * 2, n, f.slot(n, 1), .f32);
-        try f.gather(n, 1);
-        try kern.addNorm(&f.m.k, f.stream, resid, b.gathered, world, 1, 1.0, l.post_norm, b.x, n, h, co.eps);
-        switch (l.ffn) {
-            .dense => |m| {
-                try f.mlp(m, f.w.share.dense.len(), n, f.slot(n, 1), .f32);
-                try f.gather(n, 1);
-                try kern.addNorm(&f.m.k, f.stream, resid, b.gathered, world, 1, 1.0, next, b.x, n, h, co.eps);
-            },
-            .moe => |m| {
-                try f.moe(m, n);
-                try f.gather(n, 2);
-                try kern.addNorm(&f.m.k, f.stream, resid, b.gathered, world, 2, co.routed_scale, next, b.x, n, h, co.eps);
-            },
-        }
+        if (t0 > R or (t0 > 0 and (segs.len != 1 or !f.b.prefill))) return error.BadWindow;
+        try sched.run(&Bind{ .f = f, .r = R, .segs = segs });
     }
 
     /// Where a window of `rows` keeps its projections in b.qkv: q, k, v and index q | index k, each [rows][width].
@@ -351,5 +303,110 @@ pub const Forward = struct {
             g.st.pos += k;
             g.st.pending = 0;
         }
+    }
+};
+
+/// The shared forward schedule's CUDA binding: a forward, its row window and its segments.
+pub const Bind = struct {
+    f: *const Forward,
+    r: usize,
+    segs: []const Seg,
+
+    pub fn layers(bd: *const Bind) usize {
+        return bd.f.w.layers.len;
+    }
+
+    pub fn rows(bd: *const Bind) usize {
+        return bd.r;
+    }
+
+    pub fn tail(bd: *const Bind) usize {
+        return bd.f.tail orelse 0;
+    }
+
+    pub fn embed(bd: *const Bind) !void {
+        const f = bd.f;
+        try kern.embed(&f.m.k, f.stream, f.b.ids, f.w.embed, f.b.resid, bd.r, f.c().hidden);
+    }
+
+    pub fn images(bd: *const Bind) !void {
+        const f = bd.f;
+        if (f.images) |im| if (bd.segs.len == 1) try @import("cuda_vision.zig").splice(&f.m.k, f.stream, im.rows, im.spans, bd.segs[0].st.pos, bd.segs[0].st.pos + bd.r, f.b.resid);
+    }
+
+    pub fn inputNorm(bd: *const Bind) !void {
+        const f = bd.f;
+        try kern.norm(&f.m.k, f.stream, f.b.resid, f.w.layers[0].in_norm, f.b.x, bd.r, f.c().hidden, f.c().eps);
+    }
+
+    /// q, k, v and the index pair of layer `i` into the window's parts of b.qkv.
+    pub fn attnInputs(bd: *const Bind, i: usize) !void {
+        const f = bd.f;
+        const l = f.w.layers[i];
+        const in = f.projections(bd.r);
+        try f.x3(l.attn.q, f.b.x, bd.r, in.q, .bf16);
+        try f.x3(l.attn.k, f.b.x, bd.r, in.k, .bf16);
+        try f.x3(l.attn.v, f.b.x, bd.r, in.v, .bf16);
+        try f.mx(l.attn.index, f.b.x, f.c().hidden, bd.r, in.i, .bf16);
+    }
+
+    /// Every segment's rows prepared, selected and attended; rows < `from` stop at their cache writes.
+    pub fn attend(bd: *const Bind, i: usize, from: usize) !void {
+        const f = bd.f;
+        for (bd.segs) |g| try f.attention(f.w.layers[i].attn, i, g, bd.r, from);
+    }
+
+    /// The o projection's fp32 partials gathered, then the residual add normed by `l.post_norm`.
+    pub fn attnOut(bd: *const Bind, i: usize, from: usize) !void {
+        const f = bd.f;
+        const co = f.c();
+        const l = f.w.layers[i];
+        const n = bd.r - from;
+        const resid = f.b.resid + from * co.hidden * 4;
+        const ow: usize = f.w.share.queries(co).len() * @as(usize, co.head_dim); // this rank's query heads' width
+        try f.x3(l.attn.o, f.b.o + from * ow * 2, n, f.slot(n, 1), .f32);
+        try f.gather(n, 1);
+        try kern.addNorm(&f.m.k, f.stream, resid, f.b.gathered, f.w.share.world, 1, 1.0, l.post_norm, f.b.x, n, co.hidden, co.eps);
+    }
+
+    /// Dense or routed feed-forward's partials gathered, then the residual add normed by `next`.
+    pub fn feedForward(bd: *const Bind, i: usize, from: usize) !void {
+        const f = bd.f;
+        const co = f.c();
+        const l = f.w.layers[i];
+        const n = bd.r - from;
+        const resid = f.b.resid + from * co.hidden * 4;
+        const next = if (i + 1 < f.w.layers.len) f.w.layers[i + 1].in_norm else 0;
+        switch (l.ffn) {
+            .dense => |m| {
+                try f.mlp(m, f.w.share.dense.len(), n, f.slot(n, 1), .f32);
+                try f.gather(n, 1);
+                try kern.addNorm(&f.m.k, f.stream, resid, f.b.gathered, f.w.share.world, 1, 1.0, next, f.b.x, n, co.hidden, co.eps);
+            },
+            .moe => |m| {
+                try f.moe(m, n);
+                try f.gather(n, 2);
+                try kern.addNorm(&f.m.k, f.stream, resid, f.b.gathered, f.w.share.world, 2, co.routed_scale, next, f.b.x, n, co.hidden, co.eps);
+            },
+        }
+    }
+
+    /// The drafter's feature tap and a reference check's watch on the layer's residual rows.
+    pub fn afterLayer(bd: *const Bind, i: usize) !void {
+        const f = bd.f;
+        if (f.taps) |t| if (i < f.tap_at.len and f.tap_at[i] >= 0) try kern.tap(&f.m.k, f.stream, f.b.resid, t, bd.r, f.c().hidden, 5, @intCast(f.tap_at[i]));
+        if (f.watch) |wt| try wt.call(wt.ctx, i, f.b.resid, bd.r);
+    }
+
+    /// The segments' pending rows, then the final norm and head unless the tail read no rows.
+    pub fn finish(bd: *const Bind) !void {
+        const f = bd.f;
+        const co = f.c();
+        for (bd.segs) |g| g.st.pending = g.rows;
+        if (bd.tail() == bd.r) return; // no row of the chunk is read: its head is not either
+        const first: usize = if (f.b.prefill) bd.r - 1 else 0;
+        const n = bd.r - first;
+        try kern.norm(&f.m.k, f.stream, f.b.resid + first * co.hidden * 4, f.w.norm, f.b.fnormed, n, co.hidden, co.eps);
+        try f.x3(f.w.head, f.b.fnormed, n, f.b.logits, .bf16);
     }
 };

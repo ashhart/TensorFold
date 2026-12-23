@@ -143,6 +143,6 @@ test "GLM snapshots: has_drafter omits the MTP head from bytes, keepAs, restore 
     try glm.snapshots.restore(&f.e, 1);
     try f.expectPrefix(saved, 4096, 0);
     try glm.snapshots.blankAs(&f.e, 2, 4096);
-    try t.expectError(error.DiskWords, glm.snapshots.seal(&f.e, 2, 1, .{ 4096, 0 }, 0));
-    try glm.snapshots.seal(&f.e, 2, 0, .{ 4096, 0 }, 0);
+    try t.expectError(error.DiskWords, glm.snapshots.seal(&f.e, 2, 1, .{ 4096, 0 }, 0, 0));
+    try glm.snapshots.seal(&f.e, 2, 0, .{ 4096, 0 }, 0, 0);
 }

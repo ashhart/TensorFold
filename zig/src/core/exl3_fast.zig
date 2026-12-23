@@ -108,6 +108,7 @@ pub const Pipelines = struct {
     sgmm_prefill_64: mtl.Pipeline,
     rot_swiglu_prerotate: mtl.Pipeline,
     rot_combine: mtl.Pipeline,
+    rot_combpost: mtl.Pipeline,
     codebook_table: mtl.Buffer,
     prefer_moe128: bool,
     narrow_n: u32,
@@ -191,6 +192,7 @@ pub const Pipelines = struct {
         p.sgmm_prefill_64 = try one(device, lib, "tf_exl3_sgmm_prefill_64", &loaded, &count);
         p.rot_swiglu_prerotate = try one(device, lib, "tf_exl3_rot_swiglu_prerotate", &loaded, &count);
         p.rot_combine = try one(device, lib, "tf_exl3_rot_combine", &loaded, &count);
+        p.rot_combpost = try one(device, lib, "tf_exl3_rot_combpost", &loaded, &count);
         p.codebook_table = try populateCodebookTable(device);
         const dev_name = std.mem.span(device.name());
         p.prefer_moe128 = dispatch.preferMoe128(dev_name, device.generation(), opts.moe128);
@@ -223,6 +225,7 @@ pub const Pipelines = struct {
         p.sgmm_prefill_64.deinit();
         p.rot_swiglu_prerotate.deinit();
         p.rot_combine.deinit();
+        p.rot_combpost.deinit();
         p.codebook_table.deinit();
     }
 };

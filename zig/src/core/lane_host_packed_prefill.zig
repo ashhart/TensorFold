@@ -103,13 +103,40 @@ pub const State = struct {
         return true;
     }
 
-    /// Feeds solo B=1 prefill timings into the empirical cost tracker so packed break-even stays calibrated.
-    pub fn notePrefilled(self: *State, job: *const Job, filled_new: usize, elapsed_ns: i96) void {
-        if (!self.enabled or job.packed_pass or filled_new == 0 or elapsed_ns <= 0) return;
+    /// Compare solo backend work with packed backend work without charging idle time to the solo EMA.
+    pub fn notePrefilled(self: *State, job: *const Job, filled_new: usize, elapsed_ns: u64) void {
+        if (!self.enabled or job.packed_pass or filled_new == 0 or elapsed_ns == 0) return;
+        const r = job.request;
+        if (r.scope != 0 or r.images.len > 0 or r.audios.len > 0 or r.promptOnly()) return;
+        if (job.stream.cached > 0 and !self.config.allow_resumed) return;
         const toks: u32 = @intCast(@min(filled_new, std.math.maxInt(u32)));
-        self.cost.observeSolo(toks, @intCast(elapsed_ns));
+        if (self.cost.solo_ema[pp.CostTracker.soloBucket(toks)].samples == 0) {
+            std.log.info("packed prefill: measured solo {d} input tokens in {d} ns", .{ toks, elapsed_ns });
+        }
+        self.cost.observeSolo(toks, elapsed_ns);
     }
 };
+
+/// Expose the existing cohort planner only to hosts that can actually run native batched prefill.
+pub fn configureFromEnv(h: *LaneHost) !void {
+    if (h.packed_prefill.enabled) return;
+    const enabled = try @import("sys").environment.read(bool, "TF_PACKED_PREFILL", false);
+    if (!enabled) return;
+    if (configureNative(h)) {
+        std.log.info("packed prefill: cohort admission enabled", .{});
+    } else {
+        std.log.warn("TF_PACKED_PREFILL=1: native batch admission unavailable, keeping ordinary prefill", .{});
+    }
+}
+
+pub fn configureNative(h: *LaneHost) bool {
+    const vtable = h.core.backend.vtable;
+    if (h.rounds != null or h.info_.lanes < pp.min_batch or !h.core.batchesPrompts()) return false;
+    if (h.core.fills() and vtable.many_rows == 0) return false;
+    if (vtable.many_streams == 1 or vtable.many_max == 1) return false;
+    h.packed_prefill.enable(.{ .allow_resumed = vtable.many_resumed }, pp.CostModel.moeBandwidthBound());
+    return true;
+}
 
 const Pending = struct {
     job: *Job,
@@ -135,7 +162,8 @@ pub fn admitMany(h: *LaneHost) bool {
         };
         took = true;
         const at = h.setup(job) orelse continue;
-        if (h.startsAlone(job)) {
+        // Scoped requests use the ordinary launch path's explicit handover restore check.
+        if (job.request.scope != 0 or h.startsAlone(job)) {
             _ = h.launch(job, at);
             continue;
         }
@@ -297,7 +325,9 @@ fn dispatchCohort(h: *LaneHost, cohort: *const pp.Cohort, pending: []const Pendi
             },
         }
     } else {
-        h.core.addStreams(streams[0..n], errs[0..n], done[0..n]);
+        ran_packed = h.core.addStreamsBatched(streams[0..n], errs[0..n], done[0..n]) == n;
+        // The per-stream elapsed times are measured after this group, so declined groups cannot train solo timings.
+        if (!ran_packed) h.packed_prefill.stats.solo_fallbacks += n;
     }
     const elapsed_ns: i96 = @max(1, load.clock(h) - t0);
     load.creditBatch(h, cohort_jobs[0..n], done[0..n], t0);
@@ -316,12 +346,11 @@ fn dispatchCohort(h: *LaneHost, cohort: *const pp.Cohort, pending: []const Pendi
     }
     batch.commitConsumedTokens(statuses[0..n], commits[0..n]) catch {};
 
-    if (ran_packed and ok_lanes == n) {
-        h.packed_prefill.cost.observePacked(cohort.shape.id, batch.active_tokens, batch.lane_count, @intCast(elapsed_ns));
-        h.packed_prefill.stats.cohorts_dispatched += 1;
-        h.packed_prefill.stats.packed_lanes += n;
-        for (commits[0..n]) |c| h.packed_prefill.stats.packed_tokens += c.consumed_tokens;
-    } else if (ok_lanes >= pp.min_batch) {
+    if (ran_packed and ok_lanes >= pp.min_batch) {
+        if (ok_lanes == n) h.packed_prefill.cost.observePacked(cohort.shape.id, batch.active_tokens, batch.lane_count, @intCast(elapsed_ns));
+        if (h.packed_prefill.stats.cohorts_dispatched == 0 and h.packed_prefill.executor == null) {
+            std.log.info("packed prefill: backend accepted {d} prompts and {d} input tokens in {d} ns", .{ n, batch.active_tokens, elapsed_ns });
+        }
         h.packed_prefill.stats.cohorts_dispatched += 1;
         h.packed_prefill.stats.packed_lanes += ok_lanes;
         for (commits[0..n]) |c| h.packed_prefill.stats.packed_tokens += c.consumed_tokens;

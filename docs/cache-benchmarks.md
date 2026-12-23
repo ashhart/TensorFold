@@ -183,10 +183,12 @@ cues, not proof that prefill and decode mixed.
 
 For a native mixed-load verdict, start the server with `TF_LANE_TRACE=fill-trace.jsonl` and pass `--trace
 fill-trace.jsonl`. The opt-in trace's `decode` lines name the request and its committed output rows. `mixed_load` is
-`verified_mixed` only when owned reply commits fall between the long request's contiguous cold fills in both arrival
-orders. It is `verified_serialized` when complete evidence has commits but none between fills, `not_long` at 512 rows or
-fewer, `invalid` for malformed evidence, and `unknown` when fills or owned decode events are absent. Legacy `round`
-lines and client timings cannot qualify it. With `--trace`, any verdict other than `verified_mixed` exits 1.
+`verified_mixed` only when reply commits after the first delivery fall between the long request's contiguous cold fills
+in both arrival orders. The server timestamps must place those commits between the actual fill calls.
+`verified_first_token_only` records an order that delivered its first output between fills but showed no subsequent decode
+there. The other verdicts are `verified_serialized` for commits outside the fill gaps, `not_long` at 512 rows or fewer,
+`invalid` for malformed evidence, and `unknown` when fills or owned decode events are absent. With `--trace`, only
+`verified_mixed` exits successfully.
 
 ## Sequential agent eviction traces
 

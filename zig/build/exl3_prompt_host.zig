@@ -18,4 +18,5 @@ pub fn add(b: *std.Build) void {
     const object = b.addTest(.{ .root_module = fixture, .emit_object = true });
     _ = object.getEmittedBin();
     b.step("compile-exl3-fast-default-host", "Compile fast routed, planner and fused-chain device fixtures without execution").dependOn(&object.step);
+    @import("exl3_combpost_host.zig").add(b, p.pkg, projection);
 }

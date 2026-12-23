@@ -8,6 +8,8 @@ pub const stale: u64 = 256;
 /// An unpriced round this many times its load-time forward runs on the table's prices well past the clock.
 pub const over_table: f64 = 2;
 const Point = struct { residual: f64, rows: f64, head: f64 = 0, at: u64 };
+const Work = struct { tokens: f64, ms: f64, samples: u8, at: u64 };
+const work_samples = 4;
 const Bucket = struct {
     streams: usize,
     ctx_bucket: u8 = 0,
@@ -17,6 +19,7 @@ const Bucket = struct {
     trials: u64 = 0, // completed all-plain trials, the first a warm-up when no context bucket is calibrated yet
     plain: ?Point = null,
     draft: ?Point = null,
+    work: ?Work = null,
     over: bool = false, // a round with no plain price took `over_table` times its load-time forward
 };
 pub const Price = struct { plain: f64, fixed: f64, row: f64, head: f64 = 0 };
@@ -140,6 +143,33 @@ pub const Prices = struct {
             };
             blend(&b.draft, point);
         }
+    }
+
+    /// The exact cohort's completed greedy token work. The round price must already have been observed.
+    pub fn observeWork(p: *Prices, streams: usize, ctx_bucket: u8, committed: u64, ms: f64) void {
+        if (committed == 0 or !(ms > 0) or !std.math.isFinite(ms)) return;
+        const i = p.find(streams, ctx_bucket, false) orelse return;
+        const b = &p.buckets.items[i];
+        if (b.plain == null) return;
+        const tokens: f64 = @floatFromInt(committed);
+        if (b.work) |*w| if (b.rounds -| w.at < stale) {
+            w.tokens += 0.25 * (tokens - w.tokens);
+            w.ms += 0.25 * (ms - w.ms);
+            w.samples +|= 1;
+            w.at = b.rounds;
+            return;
+        };
+        b.work = .{ .tokens = tokens, .ms = ms, .samples = 1, .at = b.rounds };
+    }
+
+    /// A measured value for one millisecond of shared verification, in committed output tokens.
+    pub fn verifyWorkRate(p: *const Prices, streams: usize, ctx_bucket: u8) ?f64 {
+        const i = p.find(streams, ctx_bucket, false) orelse return null;
+        const b = &p.buckets.items[i];
+        const w = b.work orelse return null;
+        if (w.samples < work_samples or b.rounds -| w.at >= stale) return null;
+        const rate = w.tokens / w.ms;
+        return if (rate > 0 and std.math.isFinite(rate)) rate else null;
     }
 
     /// Until a plain round is measured, leave the existing allocator and its draft ranking in charge.

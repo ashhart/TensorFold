@@ -1,6 +1,7 @@
 //! Ownership-preserving JSON config mergers, uninstallers, and strict verifiers for `tensorfold setup`.
 const std = @import("std");
 const st = @import("setup_agents_state.zig");
+const bench_args = @import("bench_args.zig");
 const jh = @import("setup_agents_json.zig");
 const Allocator = std.mem.Allocator;
 
@@ -99,7 +100,7 @@ pub fn checkClaudeSettings(a: Allocator, existing: ?[]const u8, spec: st.CheckSp
     if (existing == null) return jh.miss("settings.json not found");
     const env_obj = jh.objField(try jh.parseJsonObject(a, existing), "env") orelse return jh.miss("missing env object");
     const got_url = jh.strField(env_obj, "ANTHROPIC_BASE_URL") orelse return jh.miss("missing ANTHROPIC_BASE_URL");
-    if (!st.isValidHttpUrl(got_url)) return jh.miss("invalid ANTHROPIC_BASE_URL");
+    if (!bench_args.isValidHttpUrl(got_url)) return jh.miss("invalid ANTHROPIC_BASE_URL");
     if (spec.url_explicit and !std.mem.eql(u8, got_url, spec.url)) return jh.miss("ANTHROPIC_BASE_URL does not match --url");
     const got_model = jh.strField(env_obj, st.claude_model_key) orelse return jh.miss("missing configured model");
     if (got_model.len == 0) return jh.miss("empty configured model");
@@ -333,7 +334,7 @@ pub fn checkOpencodeJson(a: Allocator, existing: ?[]const u8, spec: st.CheckSpec
     if (npm.len == 0) return jh.miss("empty provider.tensorfold.npm");
     const opts_o = jh.objField(tf, "options") orelse return jh.miss("missing provider.tensorfold.options");
     const base_url = jh.strField(opts_o, "baseURL") orelse return jh.miss("missing baseURL");
-    if (!st.isValidHttpUrl(base_url)) return jh.miss("invalid baseURL");
+    if (!bench_args.isValidHttpUrl(base_url)) return jh.miss("invalid baseURL");
     const want_url = try std.fmt.allocPrint(a, "{s}/v1", .{spec.url});
     if (spec.url_explicit and !std.mem.eql(u8, base_url, want_url)) return jh.miss("baseURL does not match --url");
     const models_o = jh.objField(tf, "models") orelse return jh.miss("missing provider.tensorfold.models");
@@ -515,7 +516,7 @@ pub fn checkContinueJson(a: Allocator, existing: ?[]const u8, spec: st.CheckSpec
     if (got_model.len == 0) return jh.miss("TensorFold entry has empty model");
     if (spec.model_explicit and !std.mem.eql(u8, got_model, spec.model)) return jh.miss("model does not match --model");
     const base = jh.strField(m_obj, "apiBase") orelse return jh.miss("TensorFold entry missing apiBase");
-    if (!st.isValidHttpUrl(base)) return jh.miss("TensorFold entry has invalid apiBase");
+    if (!bench_args.isValidHttpUrl(base)) return jh.miss("TensorFold entry has invalid apiBase");
     const want_base = try std.fmt.allocPrint(a, "{s}/v1", .{spec.url});
     if (spec.url_explicit and !std.mem.eql(u8, base, want_base)) return jh.miss("apiBase does not match --url");
     if (spec.include_mcp) {

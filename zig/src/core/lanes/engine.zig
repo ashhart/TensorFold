@@ -115,6 +115,7 @@ pub const Engine = struct {
     pub const addStream = open.add;
     pub const addStreamCommitted = open.addCommitted;
     pub const addStreams = open.addStreams;
+    pub const addStreamsBatched = open.addStreamsBatched;
     pub const batchable = open.batchable;
 
     /// Whether the backend prefills several prompts in one pass (addStreams batches them).

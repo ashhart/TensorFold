@@ -13,12 +13,19 @@ pub const Policy = struct {
     nested: bool,
     max: ?usize,
     required: bool,
+    /// Repeated ids stay in their slots when false; everything past `max` is validated then dropped when false.
+    dedupe: bool = true,
+    overflow: bool = true,
+    /// A null value or array entry is refused when false.
+    nulls: bool = true,
 };
 
 /// `resolve`'s rule: the served stop set (server/hf_text.zig), dots_mocr, dory and kolibri1.
 pub const served: Policy = .{ .nested = false, .max = null, .required = false };
 /// Qwen 3.5's readers (qwen3_5/config_checks.zig, qwen27/config.zig): nested ids, at most 8, at least one.
 pub const qwen35: Policy = .{ .nested = true, .max = 8, .required = true };
+/// Spark 2.5 (spark25/config.zig): nested ids, first four kept with duplicates, null refused, rest validated.
+pub const spark25: Policy = .{ .nested = true, .max = 4, .required = true, .dedupe = false, .overflow = false, .nulls = false };
 
 /// BadEosValue: not a null, an id or an id array (a family names it); BadEos: an id at or past the vocabulary.
 pub const BufferError = error{ BadEos, BadEosValue, TooManyEos, MissingEos };
@@ -44,14 +51,19 @@ const Ids = struct {
     fn id(s: *Ids, n: i64) Error!void {
         const v = std.math.cast(u32, n) orelse return error.BadEosValue;
         if (v >= s.vocab) return error.BadEos;
-        if (std.mem.indexOfScalar(u32, s.list.items, v) != null) return;
-        if (s.policy.max) |m| if (s.list.items.len == m) return error.TooManyEos;
+        if (s.policy.dedupe and std.mem.indexOfScalar(u32, s.list.items, v) != null) return;
+        if (s.policy.max) |m| if (s.list.items.len == m) {
+            if (s.policy.overflow) return error.TooManyEos;
+            return;
+        };
         if (s.a) |a| try s.list.append(a, v) else s.list.appendBounded(v) catch return error.TooManyEos;
     }
 
     fn add(s: *Ids, v: Value, in_array: bool) Error!void {
         switch (v) {
-            .null => {},
+            .null => {
+                if (!s.policy.nulls) return error.BadEosValue;
+            },
             .integer => |n| try s.id(n),
             .array => |items| {
                 if (in_array and !s.policy.nested) return error.BadEosValue;
@@ -77,7 +89,7 @@ const Ids = struct {
     }
 };
 
-/// `policy`'s ids below `vocab` into `out`, each once; `out` holds at least `policy.max` ids.
+/// `policy`'s ids below `vocab` into `out`; repeats and ids past `policy.max` follow `policy.dedupe`/`policy.overflow`.
 pub fn collect(out: []u32, policy: Policy, root: Value, text: Value, generation: Value, vocab: usize) BufferError![]u32 {
     std.debug.assert(out.len >= policy.max orelse out.len);
     var s: Ids = .{ .list = .initBuffer(out), .a = null, .policy = policy, .vocab = vocab };

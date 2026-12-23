@@ -1,0 +1,337 @@
+//! Muse-Glimmer-1.5-30B ModelOpt NVFP4 (W4A16) text weights: lane-packed projections and a raw NVFP4 embed table.
+const std = @import("std");
+const core = @import("core");
+const cuda = @import("cuda");
+const cfg_mod = @import("cuda_config.zig");
+const layout = @import("cuda_layout.zig");
+
+const Config = cfg_mod.Config;
+const DeviceBuffer = cuda.DeviceBuffer;
+const Proj = cuda.qlinear.Weight;
+const part = core.modelopt.part;
+
+/// Rows packed per staging strip: a whole number of the lane's 128-row blocks.
+pub const strip_rows: usize = 4096;
+
+/// The shared kernels NVFP4 serving takes: the lane (decode rows), the prompt GEMM, the packer and the embed gather.
+pub const Ops = struct {
+    lane: cuda.qmmf.Lane,
+    prompt: cuda.nvfp4.Prompt,
+    pack: cuda.modelopt.Packer,
+    mod: cuda.Module,
+    embed_fn: cuda.Function,
+
+    pub fn load(ctx: *const cuda.Context) !Ops {
+        if (!cuda.kernels.available) return error.BuiltWithoutKernels;
+        var mod = try cuda.Module.load(ctx.d, cuda.kernels.muse_glimmer_nvfp4);
+        errdefer mod.unload();
+        const embed_fn = try mod.function("tf_mg_embed_nvfp4");
+        var lane = try cuda.qmmf.Lane.load(ctx.d, (try ctx.capability()) / 10);
+        errdefer lane.unload();
+        var prompt = try cuda.nvfp4.Prompt.load(ctx.d);
+        errdefer prompt.unload();
+        const pack = try cuda.modelopt.Packer.load(ctx.d);
+        return .{ .lane = lane, .prompt = prompt, .pack = pack, .mod = mod, .embed_fn = embed_fn };
+    }
+
+    pub fn unload(o: *Ops) void {
+        o.pack.unload();
+        o.prompt.unload();
+        o.lane.unload();
+        o.mod.unload();
+        o.* = undefined;
+    }
+
+    pub fn linear(o: *const Ops) cuda.qlinear.Linear {
+        return .{ .lane = &o.lane, .nvfp4_prompt = &o.prompt };
+    }
+
+    /// bf16 rows [rows, d] = the NVFP4 table's rows `ids` (i32 or u32 tokens below vocab), dequantized.
+    pub fn embedRows(o: *const Ops, s: cuda.Stream, ids: u64, e: Embed, out: u64, rows: usize, d: usize) !void {
+        if (d % cfg_mod.nvfp4_group_size != 0) return error.InvalidShape;
+        if (rows == 0) return;
+        var a: cuda.Args = .{};
+        for ([_]u64{ ids, e.codes, e.scales }) |v| a.add(v);
+        a.add(e.scale2);
+        a.add(out);
+        a.add(@as(c_int, @intCast(d)));
+        const groups = d / cfg_mod.nvfp4_group_size;
+        const grid: cuda.Dim3 = .{ .x = @intCast(rows), .y = @intCast((groups + 255) / 256), .z = 1 };
+        try cuda.launch.launch(o.embed_fn, .{ .grid = grid, .block = .{ .x = 256 } }, s, &a);
+    }
+
+    /// Lane slice partials one call over at most `rows` decode rows of `w` needs (0: none).
+    pub fn partBytes(o: *const Ops, rows: usize, w: Proj) usize {
+        const q = switch (w) {
+            .nvfp4 => |q| q,
+            else => return 0,
+        };
+        var most: usize = 0;
+        for (1..rows + 1) |m| most = @max(most, o.lane.partBytes(m, q));
+        return most;
+    }
+};
+
+/// The NVFP4 embedding table as stored: codes [vocab, hidden / 2], e4m3 scales [vocab, hidden / 16], weight_scale_2.
+pub const Embed = struct {
+    codes: u64 = 0,
+    scales: u64 = 0,
+    scale2: f32 = 0,
+};
+
+/// One decoder layer: BF16 norms as stored and eight lane-packed NVFP4 projections.
+pub const Layer = struct {
+    input_layernorm: u64 = 0,
+    post_attention_layernorm: u64 = 0,
+    pre_feedforward_layernorm: u64 = 0,
+    post_feedforward_layernorm: u64 = 0,
+    q_proj: Proj = undefined,
+    k_proj: Proj = undefined,
+    v_proj: Proj = undefined,
+    gate_proj: Proj = undefined,
+    o_proj: Proj = undefined,
+    mlp_gate_proj: Proj = undefined,
+    mlp_up_proj: Proj = undefined,
+    mlp_down_proj: Proj = undefined,
+};
+
+pub const Nvfp4Weights = struct {
+    gpa: std.mem.Allocator,
+    embed: Embed = .{},
+    final_norm: u64 = 0,
+    lm_head: Proj = undefined,
+    layers: []Layer = &.{},
+    buffers: std.ArrayList(DeviceBuffer) = .empty,
+    device_bytes: u64 = 0,
+
+    pub fn deinit(w: *Nvfp4Weights) void {
+        for (w.buffers.items) |*b| b.free();
+        w.buffers.deinit(w.gpa);
+        if (w.layers.len > 0) w.gpa.free(w.layers);
+        w.* = undefined;
+    }
+};
+
+/// Device buffers a load appends to, with their byte count.
+pub const Sink = struct {
+    gpa: std.mem.Allocator,
+    d: *const cuda.Driver,
+    buffers: *std.ArrayList(DeviceBuffer),
+    bytes: *u64,
+
+    pub fn alloc(k: Sink, len: usize) !u64 {
+        var b = try DeviceBuffer.alloc(k.d, @max(len, 256));
+        errdefer b.free();
+        try k.buffers.append(k.gpa, b);
+        k.bytes.* += len;
+        return b.ptr;
+    }
+
+    pub fn upload(k: Sink, bytes: []const u8) !u64 {
+        var b = try DeviceBuffer.fromHost(k.d, bytes);
+        errdefer b.free();
+        try k.buffers.append(k.gpa, b);
+        k.bytes.* += bytes.len;
+        return b.ptr;
+    }
+};
+
+/// Packs NVFP4 projections strip by strip through one reusable staging buffer.
+pub const Stage = struct {
+    ops: *const Ops,
+    s: cuda.Stream,
+    buf: DeviceBuffer,
+    max_k: usize,
+
+    pub fn init(d: *const cuda.Driver, s: cuda.Stream, ops: *const Ops, max_k: usize) !Stage {
+        const buf = try DeviceBuffer.alloc(d, strip_rows * (max_k / 2 + max_k / cfg_mod.nvfp4_group_size));
+        return .{ .ops = ops, .s = s, .buf = buf, .max_k = max_k };
+    }
+
+    pub fn deinit(st: *Stage) void {
+        st.buf.free();
+        st.* = undefined;
+    }
+
+    /// `module` read as NVFP4 [n, k] (input_scale, if stored, read and unused: activations stay BF16) and packed.
+    pub fn load(st: *Stage, sink: Sink, ck: *core.Checkpoint, module: []const u8, n: usize, k: usize) !Proj {
+        if (k == 0 or k > st.max_k or k % cfg_mod.nvfp4_lane_inputs != 0) return error.InvalidShape;
+        const p = try part.read(ck, module, .{ .kind = .nvfp4, .n = n, .k = k, .positive = true });
+        const blocks = p.blocks orelse return error.UnexpectedTensor;
+        const npad = cuda.nvfp4.padded(n);
+        const words = try sink.alloc(npad * (k / 2));
+        const tiles = try sink.alloc(npad * (k / cfg_mod.nvfp4_group_size));
+        const cb = k / 2;
+        const sb = k / cfg_mod.nvfp4_group_size;
+        var r0: usize = 0;
+        while (r0 < n) : (r0 += strip_rows) {
+            const take = @min(strip_rows, n - r0);
+            try st.buf.upload(0, p.weight.bytes[r0 * cb ..][0 .. take * cb]);
+            try st.buf.upload(take * cb, blocks.bytes[r0 * sb ..][0 .. take * sb]);
+            const tile = (r0 / 64) * (k / 64);
+            try st.ops.pack.fp4Lane(st.s, st.buf.ptr, st.buf.ptr + take * cb, words + tile * 2048, tiles + tile * 256, take, k);
+            try st.s.synchronize();
+        }
+        return .{ .nvfp4 = cuda.nvfp4.weight(words, tiles, p.scale, n, k) };
+    }
+};
+
+/// Load the NVFP4 text weights: raw embed table, final norm, packed lm_head, then each layer's norms and projections.
+pub fn load(gpa: std.mem.Allocator, d: *const cuda.Driver, s: cuda.Stream, ops: *const Ops, cfg: *const Config, ck: *core.Checkpoint) !Nvfp4Weights {
+    var w: Nvfp4Weights = .{ .gpa = gpa };
+    errdefer w.deinit();
+    const sink: Sink = .{ .gpa = gpa, .d = d, .buffers = &w.buffers, .bytes = &w.device_bytes };
+    const h = cfg.hidden;
+    var stage = try Stage.init(d, s, ops, @max(@max(h, cfg.intermediate), cfg.heads * cfg.head_dim));
+    defer stage.deinit();
+    var names = ModuleNames.init(cfg);
+    var nb: [256]u8 = undefined;
+    const pfx = cfg.tensorPrefix();
+    const em = names.next().?;
+    const ep = try part.read(ck, em.name(&names.buf), .{ .kind = .nvfp4, .n = em.n, .k = em.k, .positive = true });
+    const blocks = ep.blocks orelse return error.UnexpectedTensor;
+    w.embed = .{ .codes = try sink.upload(ep.weight.bytes), .scales = try sink.upload(blocks.bytes), .scale2 = ep.scale };
+    w.final_norm = try sink.upload((try ck.expect(try std.fmt.bufPrint(&nb, "{s}norm.weight", .{pfx}), .bf16, &.{h})).bytes);
+    const hm = names.next().?;
+    w.lm_head = try stage.load(sink, ck, hm.name(&names.buf), hm.n, hm.k);
+    w.layers = try gpa.alloc(Layer, cfg.layers);
+    @memset(w.layers, .{});
+    for (w.layers, 0..) |*ly, li| {
+        const norms = [_]*u64{ &ly.input_layernorm, &ly.post_attention_layernorm, &ly.pre_feedforward_layernorm, &ly.post_feedforward_layernorm };
+        for (norm_names, norms) |nn, dst| {
+            const t = try ck.expect(try std.fmt.bufPrint(&nb, "{s}layers.{d}.{s}", .{ pfx, li, nn }), .bf16, &.{h});
+            dst.* = try sink.upload(t.bytes);
+        }
+        const projs = [_]*Proj{ &ly.q_proj, &ly.k_proj, &ly.v_proj, &ly.gate_proj, &ly.o_proj, &ly.mlp_gate_proj, &ly.mlp_up_proj, &ly.mlp_down_proj };
+        for (projs) |dst| {
+            const m = names.next().?;
+            dst.* = try stage.load(sink, ck, m.name(&names.buf), m.n, m.k);
+        }
+    }
+    return w;
+}
+
+/// Fail closed unless every text module a MIXED_PRECISION recipe names is NVFP4 or W4A16_NVFP4 in groups of 16.
+pub fn checkRecipes(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, cfg: *const Config) !void {
+    const path = try std.fs.path.join(gpa, &.{ dir, "config.json" });
+    defer gpa.free(path);
+    const text = try std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(1 << 24));
+    defer gpa.free(text);
+    if (!try isMixed(gpa, text)) return;
+    var why: core.modelopt.Why = .{};
+    var r = core.modelopt.admitRecipes(gpa, text, &why) catch |err| switch (err) {
+        error.UnsupportedQuant, error.NotModelOpt => return error.UnsupportedDtype,
+        else => return err,
+    };
+    defer r.deinit();
+    var names = ModuleNames.init(cfg);
+    while (names.next()) |m| {
+        const recipe = r.of(m.name(&names.buf)) orelse return error.UnsupportedDtype;
+        if (recipe != .nvfp4 and recipe != .w4a16_nvfp4) return error.UnsupportedDtype;
+    }
+}
+
+/// Whether config.json's ModelOpt block (top level, else text_config's) is MIXED_PRECISION.
+fn isMixed(gpa: std.mem.Allocator, text: []const u8) !bool {
+    const parsed = try std.json.parseFromSlice(std.json.Value, gpa, text, .{});
+    defer parsed.deinit();
+    const mo = core.modelopt;
+    const top = mo.object(parsed.value) orelse return false;
+    for ([_]?std.json.ObjectMap{ top, mo.object(top.get("text_config")) }) |src| {
+        const q = mo.object((src orelse continue).get("quantization_config")) orelse continue;
+        return std.mem.eql(u8, mo.text(q.get("quant_algo")) orelse "", "MIXED_PRECISION");
+    }
+    return false;
+}
+
+/// The text modules NVFP4 serving reads, in load order, with their [n, k].
+pub const ModuleNames = struct {
+    cfg: *const Config,
+    at: usize = 0,
+    buf: [256]u8 = undefined,
+
+    pub const suffixes = [_][]const u8{
+        "self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "self_attn.gate_proj",
+        "self_attn.o_proj", "mlp.gate_proj",    "mlp.up_proj",      "mlp.down_proj",
+    };
+
+    pub const Module = struct {
+        layer: ?usize,
+        which: usize,
+        n: usize,
+        k: usize,
+        pfx: []const u8,
+
+        pub fn name(m: Module, buf: *[256]u8) []const u8 {
+            const l = m.layer orelse {
+                if (m.which == 0) return std.fmt.bufPrint(buf, "{s}embed_tokens", .{m.pfx}) catch unreachable;
+                return "lm_head";
+            };
+            return std.fmt.bufPrint(buf, "{s}layers.{d}.{s}", .{ m.pfx, l, suffixes[m.which] }) catch unreachable;
+        }
+    };
+
+    pub fn init(cfg: *const Config) ModuleNames {
+        return .{ .cfg = cfg };
+    }
+
+    pub fn next(it: *ModuleNames) ?Module {
+        const c = it.cfg;
+        const h = c.hidden;
+        const q = c.heads * c.head_dim;
+        const kv = c.kv_heads * c.head_dim;
+        const i = c.intermediate;
+        defer it.at += 1;
+        if (it.at < 2) return .{ .layer = null, .which = it.at, .n = c.vocab, .k = h, .pfx = c.tensorPrefix() };
+        const j = it.at - 2;
+        if (j >= c.layers * suffixes.len) return null;
+        const w = j % suffixes.len;
+        const nk = [_][2]usize{ .{ q, h }, .{ kv, h }, .{ kv, h }, .{ q, h }, .{ h, q }, .{ i, h }, .{ i, h }, .{ h, i } };
+        return .{ .layer = j / suffixes.len, .which = w, .n = nk[w][0], .k = nk[w][1], .pfx = c.tensorPrefix() };
+    }
+};
+
+/// Validate NVFP4 text tensors and BF16 norms from safetensors headers; returns the ignored vision tensor count.
+pub fn validate(cfg: *const Config, ck: *const core.Checkpoint) !usize {
+    var ignored: usize = 0;
+    for (ck.files.items) |*f| for (f.names.keys()) |name| {
+        if (layout.isVisionTensor(name)) ignored += 1;
+    };
+    var names = ModuleNames.init(cfg);
+    var nb: [256]u8 = undefined;
+    while (names.next()) |m| {
+        const base = m.name(&names.buf);
+        try expectMeta(ck, try std.fmt.bufPrint(&nb, "{s}.weight", .{base}), .u8, &.{ m.n, m.k / 2 });
+        try expectMeta(ck, try std.fmt.bufPrint(&nb, "{s}.weight_scale", .{base}), .f8_e4m3, &.{ m.n, m.k / cfg_mod.nvfp4_group_size });
+        try expectScalar(ck, try std.fmt.bufPrint(&nb, "{s}.weight_scale_2", .{base}));
+    }
+    const pfx = cfg.tensorPrefix();
+    try expectMeta(ck, try std.fmt.bufPrint(&nb, "{s}norm.weight", .{pfx}), .bf16, &.{cfg.hidden});
+    for (0..cfg.layers) |li| for (norm_names) |nn| {
+        try expectMeta(ck, try std.fmt.bufPrint(&nb, "{s}layers.{d}.{s}", .{ pfx, li, nn }), .bf16, &.{cfg.hidden});
+    };
+    return ignored;
+}
+
+pub const norm_names = [_][]const u8{
+    "input_layernorm.weight",
+    "post_attention_layernorm.weight",
+    "pre_feedforward_layernorm.weight",
+    "post_feedforward_layernorm.weight",
+};
+
+fn findMeta(ck: *const core.Checkpoint, name: []const u8) ?@TypeOf(ck.files.items[0].names.values()[0]) {
+    for (ck.files.items) |*f| if (f.names.get(name)) |m| return m;
+    return null;
+}
+
+fn expectMeta(ck: *const core.Checkpoint, name: []const u8, dt: core.checkpoint.DType, shape: []const usize) !void {
+    const m = findMeta(ck, name) orelse return error.MissingTensor;
+    if (m.dtype != dt or m.rank != shape.len) return error.InvalidShape;
+    for (shape, 0..) |v, i| if (m.shape[i] != v) return error.InvalidShape;
+}
+
+fn expectScalar(ck: *const core.Checkpoint, name: []const u8) !void {
+    const m = findMeta(ck, name) orelse return error.MissingTensor;
+    if (m.dtype != .f32 or m.rank > 1 or (m.rank == 1 and m.shape[0] != 1)) return error.InvalidShape;
+}

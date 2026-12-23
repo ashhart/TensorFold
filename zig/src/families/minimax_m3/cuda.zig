@@ -7,6 +7,7 @@ pub const exl3 = @import("cuda_exl3.zig");
 pub const state = @import("cuda_state.zig");
 pub const kernels = @import("cuda_kernels.zig");
 pub const forward = @import("cuda_forward.zig");
+pub const schedule = @import("forward_schedule.zig");
 pub const engine = @import("cuda_engine.zig");
 pub const follow = @import("cuda_follow.zig");
 pub const lanes = @import("cuda_lanes.zig");

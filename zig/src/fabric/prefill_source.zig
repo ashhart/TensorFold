@@ -35,6 +35,7 @@ pub const Policy = struct {
 /// Where filled state lands: the stream's caches in the backend; nothing is visible to rounds before `commit`.
 pub const StateSink = struct {
     ptr: *anyopaque,
+    prepare_fn: ?*const fn (ptr: *anyopaque, export_manifest: manifest.Manifest) decoder.Error!void = null,
     put_fn: *const fn (ptr: *anyopaque, layer: *const manifest.Layer, row_start: u64, rows: u64, bytes: []const u8) anyerror!void,
     commit_fn: *const fn (ptr: *anyopaque, upto: u64, provenance: Provenance) void,
     abort_fn: *const fn (ptr: *anyopaque) void,
@@ -107,9 +108,14 @@ pub const Remote = struct {
         try r.trigger.start_fn(r.trigger.ptr, id, prompt[0..@intCast(o.upto + 1)]);
         var arena: std.heap.ArenaAllocator = .init(r.gpa);
         defer arena.deinit();
-        const pass: decoder.Sink = .{ .ptr = sink.ptr, .put_fn = sink.put_fn };
-        const got = try decoder.pull(arena.allocator(), r.client, id, .{ .backend = r.backend, .model = r.model, .tokens = tokens, .protocol = r.protocol }, pass, &r.reason);
-        if (got.manifest.first_token != 0) return error.PartialPrefix;
+        const pass: decoder.Sink = .{ .ptr = sink.ptr, .prepare_fn = sink.prepare_fn, .put_fn = sink.put_fn };
+        _ = try decoder.pull(arena.allocator(), r.client, id, .{
+            .backend = r.backend,
+            .model = r.model,
+            .tokens = tokens,
+            .require_full_prefix = true,
+            .protocol = r.protocol,
+        }, pass, &r.reason);
         sink.commit_fn(sink.ptr, o.upto, .remote);
     }
 };

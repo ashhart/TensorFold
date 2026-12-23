@@ -100,6 +100,7 @@ pub const Config = struct {
     shared_price_policy: SharedPricePolicy = .require_table,
     draft_kv: ?DraftKv = null,
     priced_windows: bool = false,
+    measured_shared_verify: bool = false,
     allocate_shared_drafts: bool = false, // reserve useful shared head rows before a proposal pass
     limit_shared_drafts: bool = false, // retain the cost rule's depth cap before reserving shared rows
     shared_heads: bool = true, // Model.shared_heads
@@ -170,6 +171,7 @@ pub const Config = struct {
     pub fn init(gpa: Allocator, m: Model, max_rows: u32, max_draft: u32) !Config {
         if (max_rows < 1) return error.BadMaxRows;
         const adaptive_depth = try @import("sys").environment.read(bool, "TF_ADAPTIVE_DEPTH", false);
+        const measured_shared_verify = try @import("sys").environment.read(bool, "TF_SHARED_VERIFY_MEASURED_RATE", false);
         const edit_cache = try @import("sys").environment.read(bool, "TF_EDIT_CACHE", false);
         const suffix_vote = try @import("sys").environment.read(bool, "TF_SUFFIX_VOTE", false);
         const indexed_suffix = try @import("sys").environment.read(bool, "TF_INDEXED_SUFFIX", false);
@@ -206,6 +208,7 @@ pub const Config = struct {
         return .{
             .draft_kv = m.draft_kv,
             .priced_windows = m.priced_windows,
+            .measured_shared_verify = measured_shared_verify and m.fixed_draft_block and m.plain_guard and m.allocate_shared_drafts,
             .allocate_shared_drafts = m.allocate_shared_drafts,
             .limit_shared_drafts = m.limit_shared_drafts,
             .shared_heads = m.shared_heads,
