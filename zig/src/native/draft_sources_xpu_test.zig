@@ -12,6 +12,7 @@ comptime {
     _ = @import("xpu_dflash2_lone_test.zig");
     _ = @import("xpu_nem.zig"); // the MTP stream-admission host tests
     _ = @import("xpu_verify_sink_test.zig");
+    _ = @import("xpu_inkling2_host.zig"); // its "inkling2 host:" test
 }
 
 test "draft sources: XPU Qwen27 copies and actual DFlash2 attachment" {
