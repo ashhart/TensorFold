@@ -223,6 +223,8 @@ pub const Metal = struct {
         for (m.slots, 0..) |*slot, i| {
             if (slot.stream == null) {
                 const idx: u32 = @intCast(i);
+                try m.state.ensureSlot(m.device, idx, m.resident);
+                if (m.drafter) |dr| try dr.ensureSlot(m.device, idx, m.state.streams, m.resident);
                 m.state.reset(idx);
                 slot.* = .{ .stream = s };
                 errdefer slot.* = .{};
@@ -286,14 +288,12 @@ pub const Metal = struct {
             sl.vis_encoded = true;
             return;
         }
-
         const H: usize = m.model.c.hidden;
         const opts = mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked;
         const rows_buf = try m.device.buffer(@as(usize, total_tokens) * H * 2, opts);
         errdefer rows_buf.deinit();
         const spans = try m.a.alloc(forward.VisSpan, uncached_count);
         errdefer m.a.free(spans);
-
         var row_cursor: u32 = 0;
         var sp_i: usize = 0;
         for (s.images) |img| {
@@ -559,9 +559,7 @@ pub const Metal = struct {
     fn draftFn(ptr: *anyopaque, requests: []const be.DraftRequest) !void {
         const m = fromPtr(ptr);
         const dr = m.drafter orelse {
-            for (requests) |req| {
-                if (req.depth != 0) return error.NoDrafter;
-            }
+            for (requests) |req| if (req.depth != 0) return error.NoDrafter;
             return;
         };
         const max_d = dr.c.block_size - 1;
