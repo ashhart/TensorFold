@@ -189,7 +189,7 @@ test "weights: TP=2 refuses EXL3 checkpoints fail-closed before CUDA access" {
         .dir = "",
     };
     defer sh.deinit();
-    const loc = shards_mod.TensorLoc{ .shard = 0, .offset = 0, .bytes = 128, .dtype = .bf16, .shape = .{ 8, 8, 1 }, .rank = 2 };
+    const loc = shards_mod.TensorLoc{ .shard = 0, .offset = 0, .bytes = 128, .dtype = .bf16, .shape = .{ 8, 8, 1, 1 }, .rank = 2 };
     try sh.tensors.put(sh.arena.allocator(), "layers.0.attention.wq.weight", loc);
     try t.expect(!sh.hasExl3());
 
@@ -198,7 +198,7 @@ test "weights: TP=2 refuses EXL3 checkpoints fail-closed before CUDA access" {
         .offset = 0,
         .bytes = 128,
         .dtype = .i16,
-        .shape = .{ 1, 1, 64 },
+        .shape = .{ 1, 1, 64, 1 },
         .rank = 3,
     });
     try t.expect(sh.hasExl3());

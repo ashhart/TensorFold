@@ -64,14 +64,6 @@ pub const CudaBackend = struct {
         return initFull(a, d, ctx, stream, model, k, streams, capacity, use_mtp, use_graphs, adaptive_topk, .{}, null, 0);
     }
 
-    pub fn initWith(a: std.mem.Allocator, d: *const cuda.Driver, ctx: cuda.Context, stream: cuda.Stream, model: *weights.Model, k: *const Kernels, streams: u32, capacity: u32, use_mtp: bool, use_graphs: bool, adaptive_topk: bool, vis_image_tokens: u32) !*CudaBackend {
-        return initFull(a, d, ctx, stream, model, k, streams, capacity, use_mtp, use_graphs, adaptive_topk, .{}, null, vis_image_tokens);
-    }
-
-    pub fn initEx(a: std.mem.Allocator, d: *const cuda.Driver, ctx: cuda.Context, stream: cuda.Stream, model: *weights.Model, k: *const Kernels, streams: u32, capacity: u32, use_mtp: bool, use_graphs: bool, adaptive_topk: bool, tp: tp_mod.TpGroup, link: ?*tp_mod.Link) !*CudaBackend {
-        return initFull(a, d, ctx, stream, model, k, streams, capacity, use_mtp, use_graphs, adaptive_topk, tp, link, 0);
-    }
-
     pub fn initFull(a: std.mem.Allocator, d: *const cuda.Driver, ctx: cuda.Context, stream: cuda.Stream, model: *weights.Model, k: *const Kernels, streams: u32, capacity: u32, use_mtp: bool, use_graphs: bool, adaptive_topk: bool, tp: tp_mod.TpGroup, link: ?*tp_mod.Link, vis_image_tokens: u32) !*CudaBackend {
         if (streams == 0 or streams > 8 or capacity == 0) return error.InvalidNemochonkCapacity;
         const m = try a.create(CudaBackend);
@@ -241,27 +233,7 @@ pub const CudaBackend = struct {
                 try m.stream.synchronize();
                 slot.* = .{ .stream = s };
                 errdefer slot.* = .{};
-                if (s.reuse.saved) |ptr| {
-                    const snap: *const @import("snapshot.zig").Snap = @ptrCast(@alignCast(ptr));
-                    const df2_ok = if (m.on_restore) |cb| if (cb.func(cb.ctx, s, snap)) |_| true else |_| false else true;
-                    const synced = df2_ok and if (m.sync.notifySnapRestore(m.k, idx, snap)) |_| true else |_| false;
-                    if (synced) {
-                        if (@import("snapshot.zig").restore(&m.state, idx, snap, m.hLastBytes(idx), m.logits(idx))) {
-                            slot.last_argmax = snap.last_argmax;
-                            slot.mtp_pos = if (snap.at > 0) snap.at - 1 else 0;
-                            slot.held_count = 0;
-                        } else |_| {
-                            if (m.on_release) |cb| cb.func(cb.ctx, s);
-                            m.sync.sendStep(m.k, .{ .kind = @backingInt(tp_mod.StepKind.reset), .slot = idx }, &.{}) catch {};
-                            m.state.reset(idx, m.stream.handle) catch {};
-                            m.stream.synchronize() catch {};
-                            s.reuse_failed = true;
-                        }
-                    } else {
-                        if (df2_ok) if (m.on_release) |cb| cb.func(cb.ctx, s);
-                        s.reuse_failed = true;
-                    }
-                }
+                if (s.reuse.saved) |ptr| helpers.restoreSlotSnap(m, s, slot, idx, ptr);
                 s.cached = m.state.streams[idx].pos;
                 s.fill_at.store(m.state.streams[idx].pos, .release);
                 return idx;
