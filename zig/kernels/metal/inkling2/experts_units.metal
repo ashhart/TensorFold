@@ -402,3 +402,57 @@ inline void ink2_dense(device const bfloat* X, device const bfloat* W, device bf
   if (a.k == 2304u) ink2_dense<2304u>(X, W, Y, a, tg, sg, lane, part);
   else ink2_dense<3072u>(X, W, Y, a, tg, sg, lane, part);
 }
+
+// Threadgroup (x, y): outputs 32(4x + sg) .. +31 of rows 32y .. + 31 as ordered packets, two 16-row blocks.
+template <uint KC>
+inline void ink2_dense_packets(device const bfloat* X, device const bfloat* W, device bfloat* Y, constant Ink2DenseArgs& a,
+                               uint2 tg, uint sg, uint lane) {
+  const uint x = 4u * tg.x + sg, n0 = 32u * x, r0 = 32u * tg.y, K = KC, steps = K / 128u;
+  // A simdgroup past the outputs leaves before any other load; nothing waits on it.
+  if (x >= (a.n + 31u) / 32u) return;
+  const short2 home = tfp::frag_home(ushort(lane));
+  const uint hx = uint(home.x), hy = uint(home.y);
+  const bool livea0 = r0 + hy < a.rows, livea1 = r0 + hy + 8u < a.rows, liveb0 = r0 + 16u + hy < a.rows, liveb1 = r0 + 24u + hy < a.rows;
+  device const bfloat* xa = X + ulong(r0 + hy) * K + hx;
+  device const bfloat* xb = X + ulong(r0 + 16u + hy) * K + hx;
+  // An output past the end reads the last one's weights: its sums are not stored.
+  const uint last = a.n - 1u;
+  device const bfloat* w[4];
+  for (uint i = 0u; i < 4u; ++i) w[i] = W + ulong(min(n0 + hy + 8u * i, last)) * K + hx;
+  // Both row blocks take these four weight rows: one load of the weights serves the two blocks of 16 rows.
+  tfp::frag<float> alo = tfp::frag<float>(0.0f), ahi = tfp::frag<float>(0.0f), blo = tfp::frag<float>(0.0f), bhi = tfp::frag<float>(0.0f);
+  for (uint j = 0u; j < 8u; ++j) {
+    // Packet j: simdgroup j's ops on its eighth of K, summed from zero, for both blocks.
+    tfp::frag<float> qalo = tfp::frag<float>(0.0f), qahi = tfp::frag<float>(0.0f), qblo = tfp::frag<float>(0.0f), qbhi = tfp::frag<float>(0.0f);
+    for (uint b = j * steps; b < (j + 1u) * steps; ++b) {
+      const tfp::frag<bfloat> b0 = tfp::frag<bfloat>(*(device const bfloat4*)(w[0] + 16u * b), *(device const bfloat4*)(w[1] + 16u * b));
+      const tfp::frag<bfloat> b1 = tfp::frag<bfloat>(*(device const bfloat4*)(w[2] + 16u * b), *(device const bfloat4*)(w[3] + 16u * b));
+      ink2_mma(qalo, qahi, ink2_units_x(xa, xa + 8u * K, livea0, livea1, 16u * b), b0, b1);
+      ink2_mma(qblo, qbhi, ink2_units_x(xb, xb + 8u * K, liveb0, liveb1, 16u * b), b0, b1);
+    }
+    // Packet 0 is the total; 1 .. 7 join it left to right, as the fold added simdgroups 1 .. 7 to simdgroup 0.
+    for (uint e = 0u; e < 8u; ++e) {
+      alo[e] = j == 0u ? qalo[e] : alo[e] + qalo[e];
+      ahi[e] = j == 0u ? qahi[e] : ahi[e] + qahi[e];
+      blo[e] = j == 0u ? qblo[e] : blo[e] + qblo[e];
+      bhi[e] = j == 0u ? qbhi[e] : bhi[e] + qbhi[e];
+    }
+  }
+  // Element e of lo is row r0 + hy + 8 (e >> 2), output n0 + hx + (e & 3); hi is 16 outputs on; b is 16 rows on.
+  for (uint e = 0u; e < 8u; ++e)
+    for (uint side = 0u; side < 2u; ++side) {
+      const ulong rowa = r0 + hy + 8u * (e >> 2), rowb = rowa + 16u;
+      const uint v = n0 + 16u * side + hx + (e & 3u);
+      if (rowa < a.rows && v < a.n) Y[rowa * a.n + v] = bfloat(side == 0u ? alo[e] : ahi[e]);
+      if (rowb < a.rows && v < a.n) Y[rowb * a.n + v] = bfloat(side == 0u ? blo[e] : bhi[e]);
+    }
+}
+
+[[kernel, max_total_threads_per_threadgroup(128)]] void tf_ink2_dense_units_p(
+    device const bfloat* X [[buffer(0)]], device const bfloat* W [[buffer(1)]],
+    device bfloat* Y [[buffer(2)]], constant Ink2DenseArgs& a [[buffer(3)]],
+    uint2 tg [[threadgroup_position_in_grid]], uint sg [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]) {
+  if (a.k == 2304u) ink2_dense_packets<2304u>(X, W, Y, a, tg, sg, lane);
+  else ink2_dense_packets<3072u>(X, W, Y, a, tg, sg, lane);
+}
