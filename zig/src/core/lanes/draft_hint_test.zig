@@ -113,8 +113,10 @@ const NoMaskSpy = struct {
     inner: be.Backend,
     masked_firsts: usize = 0,
     masked_windows: usize = 0,
+    masked_hints: usize = 0,
     verify_calls: usize = 0,
     hinted_rows: usize = 0,
+    widest_round: usize = 0,
 
     fn backend(s: *NoMaskSpy) be.Backend {
         var b = s.inner;
@@ -161,10 +163,16 @@ const NoMaskSpy = struct {
     fn verify(ptr: *anyopaque, ws: []const be.Window, out: []be.Verified) anyerror!void {
         const x = self(ptr);
         x.verify_calls += 1;
+        var rows: usize = 0;
         for (ws) |w| {
-            if (w.masks.len > 0) x.masked_windows += 1;
+            rows += w.rows();
+            if (w.masks.len > 0) {
+                x.masked_windows += 1;
+                if (w.stream.draft_hint != null) x.masked_hints += 1;
+            }
             if (w.rows() > 1) x.hinted_rows += w.rows() - 1;
         }
+        x.widest_round = @max(x.widest_round, rows);
         return x.inner.verify(ws, out);
     }
     fn keep(ptr: *anyopaque, ws: []const be.Window, paths: []const []const u32) anyerror!void {
@@ -338,4 +346,62 @@ test "draft hint: repeated misses trigger automatic bypass and preserve exact to
     try std.testing.expectEqual(@as(usize, 3), wrong.draft_calls);
     try std.testing.expect(hint.bypassed_rounds > 0);
     try std.testing.expectEqual(@as(usize, 0), spy.masked_windows);
+}
+
+test "draft hint: shared rounds stay within batch_rows on serial and parallel grammar paths" {
+    const prompts = [_][]const u32{
+        &.{ 3, 1, 4, 1, 5, 9 },
+        &.{ 2, 7, 1, 8, 2, 8 },
+        &.{ 5, 4, 3, 2, 1 },
+        &.{ 1, 1, 2, 3, 5, 8 },
+        &.{ 9, 8, 7, 6, 5 },
+        &.{ 4, 2, 4, 2, 4 },
+        &.{ 7, 3, 6, 2, 5 },
+    };
+    var alone: [prompts.len][]u32 = undefined;
+    var made: usize = 0;
+    defer for (alone[0..made]) |tokens| gpa.free(tokens);
+    for (prompts, &alone) |p, *tokens| {
+        var spy: NoMaskSpy = undefined;
+        tokens.* = (try runPlain(p, 24, null, false, null, &spy)).tokens;
+        made += 1;
+    }
+    const words = (fake.vocab + 31) / 32;
+    for ([_]usize{ 0, 4 }) |constrained| {
+        const count = constrained + 3;
+        const most: u32 = @intCast(20 + constrained); // full 16-row hint, partial second, plus constrained peers
+        var target: fake.Fake = .{ .gpa = gpa };
+        defer target.deinit();
+        var spy: NoMaskSpy = .{ .inner = target.backend() };
+        var cfg = try Config.init(gpa, .{ .exact_width = 16, .hidden_rows = true, .batch_rows = most, .copy_drafts = false }, 16, 15);
+        defer cfg.deinit(gpa);
+        var clock: fake.FixedClock = .{};
+        var engine = Engine.init(gpa, &cfg, spy.backend(), clock.clock());
+        defer engine.deinit();
+        var envelopes: [prompts.len]Envelope = undefined;
+        var constraints: [4]grammar.Constraint = undefined;
+        var hints: [3]draft_hint.Hint = undefined;
+        var streams: [prompts.len]sm.Stream = undefined;
+        for (0..count) |i| {
+            envelopes[i] = .{ .want = alone[i] };
+            if (i < constrained) {
+                var rules = envelopes[i].rules();
+                rules.parallel_walk = true;
+                constraints[i] = .init(rules, words, null);
+                streams[i] = try sm.Stream.init(gpa, .{ .id = "g", .prompt = prompts[i], .max_new = 24, .eos = &.{96}, .drafts = false, .grammar = &constraints[i] });
+            } else {
+                hints[i - constrained] = draft_hint.Hint.init(envelopes[i].rules(), null, .{});
+                streams[i] = try sm.Stream.init(gpa, .{ .id = "h", .prompt = prompts[i], .max_new = 24, .eos = &.{96}, .draft_hint = &hints[i - constrained] });
+            }
+        }
+        defer for (streams[0..count]) |*s| s.deinit(gpa);
+        for (streams[0..count]) |*s| try engine.addStream(s);
+        while (engine.activeCount() > 0) try engine.step();
+        try std.testing.expectEqual(constrained >= 4, engine.grammar_workers.pool != null);
+        try std.testing.expect(spy.hinted_rows > 0);
+        try std.testing.expectEqual(@as(usize, most), spy.widest_round);
+        try std.testing.expectEqual(@as(usize, 0), spy.masked_hints);
+        try std.testing.expectEqual(constrained > 0, spy.masked_windows > 0);
+        for (alone[0..count], streams[0..count]) |tokens, *s| try std.testing.expectEqualSlices(u32, tokens, s.emitted());
+    }
 }

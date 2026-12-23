@@ -140,6 +140,11 @@ pub const Hint = struct {
 
 /// Append non-binding hint drafts onto `p` when no binding grammar is active; never populates `p.masks`.
 pub fn attach(e: anytype, p: anytype) !void {
+    return attachWithin(e, p, e.cfg.batch_rows);
+}
+
+/// `attach`, `p`'s whole window in at most `rows`: what a shared round has left beside its other windows.
+pub fn attachWithin(e: anytype, p: anytype, rows: usize) !void {
     const h = p.stream.draft_hint orelse return;
     if (p.stream.grammar != null or !p.stream.drafts) return;
     if (h.bypassed) {
@@ -152,7 +157,7 @@ pub fn attach(e: anytype, p: anytype) !void {
     if (p.kind == .forced or p.parents != null) return;
     if (!h.active and (h.after == null or p.count() == 0)) return;
 
-    const max_rows = @min(e.cfg.family_width, e.cfg.batch_rows);
+    const max_rows = @min(e.cfg.family_width, rows);
     const left = p.stream.draftRoom();
     if (left <= 1 or max_rows <= 1) return;
     const limit = @min(max_rows - 1, @as(usize, @intCast(left - 1)));
