@@ -539,6 +539,10 @@ pub const Kernels = struct {
     }
 
     pub fn attnDecode(k: *const Kernels, e: mtl.ComputeEncoder, q: Ref, k_cache: Ref, v_cache: Ref, mrows: Ref, gate: Ref, out: Ref, part_o: Ref, part_m: Ref, part_l: Ref, a: AttnArgs) void {
+        if (a.splits > 1) {
+            const need_o: usize = @as(usize, a.rows) * a.n_heads * a.splits * a.head_dim * 4;
+            std.debug.assert(need_o <= part_o.buf.length() - part_o.off);
+        }
         e.setPipeline(k.attn_decode_split);
         e.setBuffer(q.buf, q.off, 0);
         e.setBuffer(k_cache.buf, k_cache.off, 1);

@@ -404,6 +404,7 @@ pub fn encodeFused(
                 .sm_scale = sm_scale,
             });
         } else {
+            std.debug.assert(rows <= round.logits_rows_max);
             const splits: u32 = if (is_full) round.max_splits else 4;
             k.attnDecode(e, sc.ref("q"), k_cache, v_cache, sc.ref("mrows"), sc.ref("g"), sc.ref("attn_out"), sc.ref("part_o"), sc.ref("part_m"), sc.ref("part_l"), .{
                 .rows = rows,

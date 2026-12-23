@@ -59,8 +59,8 @@ pub fn save(a: std.mem.Allocator, st: *const State, dr: ?*const dflash2.Drafter,
     const full_slot_bytes: usize = @as(usize, st.limits.max_ctx) * kv_row;
     const full_copy: usize = @as(usize, at) * kv_row;
     for (0..c.full_count) |fi| {
-        const sk = st.full_k[fi].slice(u8, st.limits.slots * full_slot_bytes)[slot * full_slot_bytes ..][0..full_copy];
-        const sv = st.full_v[fi].slice(u8, st.limits.slots * full_slot_bytes)[slot * full_slot_bytes ..][0..full_copy];
+        const sk = st.full_k[fi].slice(u8, st.allocated_slots * full_slot_bytes)[slot * full_slot_bytes ..][0..full_copy];
+        const sv = st.full_v[fi].slice(u8, st.allocated_slots * full_slot_bytes)[slot * full_slot_bytes ..][0..full_copy];
         @memcpy(kv_bytes[off .. off + full_copy], sk);
         off += full_copy;
         @memcpy(kv_bytes[off .. off + full_copy], sv);
@@ -71,8 +71,8 @@ pub fn save(a: std.mem.Allocator, st: *const State, dr: ?*const dflash2.Drafter,
     const ring_mask: u32 = st.limits.ring_size - 1;
     const k_start: u32 = at - slide_kept;
     for (0..c.sliding_count) |si| {
-        const sk_base = st.slide_k[si].slice(u8, st.limits.slots * slide_slot_bytes)[slot * slide_slot_bytes ..];
-        const sv_base = st.slide_v[si].slice(u8, st.limits.slots * slide_slot_bytes)[slot * slide_slot_bytes ..];
+        const sk_base = st.slide_k[si].slice(u8, st.allocated_slots * slide_slot_bytes)[slot * slide_slot_bytes ..];
+        const sv_base = st.slide_v[si].slice(u8, st.allocated_slots * slide_slot_bytes)[slot * slide_slot_bytes ..];
         for (0..slide_kept) |j| {
             const cpos: usize = (k_start + @as(u32, @intCast(j))) & ring_mask;
             @memcpy(kv_bytes[off .. off + kv_row], sk_base[cpos * kv_row ..][0..kv_row]);
@@ -91,8 +91,8 @@ pub fn save(a: std.mem.Allocator, st: *const State, dr: ?*const dflash2.Drafter,
         const df_mask: u32 = d.ring_size - 1;
         const df_start: u32 = at - df_kept;
         for (0..d.c.layers) |li| {
-            const sk_base = d.kc[li].slice(u8, d.slots * df_slot_bytes)[slot * df_slot_bytes ..];
-            const sv_base = d.vc[li].slice(u8, d.slots * df_slot_bytes)[slot * df_slot_bytes ..];
+            const sk_base = d.kc[li].slice(u8, d.allocated_slots * df_slot_bytes)[slot * df_slot_bytes ..];
+            const sv_base = d.vc[li].slice(u8, d.allocated_slots * df_slot_bytes)[slot * df_slot_bytes ..];
             for (0..df_kept) |j| {
                 const cpos: usize = (df_start + @as(u32, @intCast(j))) & df_mask;
                 @memcpy(kv_bytes[off .. off + df_row], sk_base[cpos * df_row ..][0..df_row]);
@@ -126,8 +126,8 @@ pub fn restore(st: *State, dr: ?*dflash2.Drafter, slot: u32, snap: *const Snap, 
     const full_slot_bytes: usize = @as(usize, st.limits.max_ctx) * kv_row;
     const full_copy: usize = @as(usize, snap.at) * kv_row;
     for (0..c.full_count) |fi| {
-        const dk = st.full_k[fi].slice(u8, st.limits.slots * full_slot_bytes)[slot * full_slot_bytes ..][0..full_copy];
-        const dv = st.full_v[fi].slice(u8, st.limits.slots * full_slot_bytes)[slot * full_slot_bytes ..][0..full_copy];
+        const dk = st.full_k[fi].slice(u8, st.allocated_slots * full_slot_bytes)[slot * full_slot_bytes ..][0..full_copy];
+        const dv = st.full_v[fi].slice(u8, st.allocated_slots * full_slot_bytes)[slot * full_slot_bytes ..][0..full_copy];
         @memcpy(dk, snap.kv_bytes[off .. off + full_copy]);
         off += full_copy;
         @memcpy(dv, snap.kv_bytes[off .. off + full_copy]);
@@ -138,8 +138,8 @@ pub fn restore(st: *State, dr: ?*dflash2.Drafter, slot: u32, snap: *const Snap, 
     const ring_mask: u32 = st.limits.ring_size - 1;
     const k_start: u32 = snap.at - snap.slide_kept;
     for (0..c.sliding_count) |si| {
-        const dk_base = st.slide_k[si].slice(u8, st.limits.slots * slide_slot_bytes)[slot * slide_slot_bytes ..];
-        const dv_base = st.slide_v[si].slice(u8, st.limits.slots * slide_slot_bytes)[slot * slide_slot_bytes ..];
+        const dk_base = st.slide_k[si].slice(u8, st.allocated_slots * slide_slot_bytes)[slot * slide_slot_bytes ..];
+        const dv_base = st.slide_v[si].slice(u8, st.allocated_slots * slide_slot_bytes)[slot * slide_slot_bytes ..];
         for (0..snap.slide_kept) |j| {
             const cpos: usize = (k_start + @as(u32, @intCast(j))) & ring_mask;
             @memcpy(dk_base[cpos * kv_row ..][0..kv_row], snap.kv_bytes[off .. off + kv_row]);
@@ -158,8 +158,8 @@ pub fn restore(st: *State, dr: ?*dflash2.Drafter, slot: u32, snap: *const Snap, 
         const df_mask: u32 = d.ring_size - 1;
         const df_start: u32 = snap.at - snap.df_kept;
         for (0..d.c.layers) |li| {
-            const dk_base = d.kc[li].slice(u8, d.slots * df_slot_bytes)[slot * df_slot_bytes ..];
-            const dv_base = d.vc[li].slice(u8, d.slots * df_slot_bytes)[slot * df_slot_bytes ..];
+            const dk_base = d.kc[li].slice(u8, d.allocated_slots * df_slot_bytes)[slot * df_slot_bytes ..];
+            const dv_base = d.vc[li].slice(u8, d.allocated_slots * df_slot_bytes)[slot * df_slot_bytes ..];
             for (0..snap.df_kept) |j| {
                 const cpos: usize = (df_start + @as(u32, @intCast(j))) & df_mask;
                 @memcpy(dk_base[cpos * df_row ..][0..df_row], snap.kv_bytes[off .. off + df_row]);
