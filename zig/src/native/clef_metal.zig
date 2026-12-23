@@ -44,9 +44,9 @@ pub fn Decision(comptime Engine: type, comptime L: type) type {
             return head_bytes + Engine.Gpu.decision_workspace;
         }
 
-        pub fn attach(a: Allocator, io: std.Io, dir: []const u8, e: *Engine, adapter: anytype, uses_tfp6: bool, vision: bool) !void {
+        pub fn attach(a: Allocator, io: std.Io, dir: []const u8, e: *Engine, adapter: anytype, uses_tfp6: bool, vision: bool, gb10: bool) !void {
             if (uses_tfp6 or e.model.head.params.format != .bf16 or e.c.hidden != width or e.c.vocab != vocab or !e.reader.stats.routed.isBf16()) return error.Clef2IncompatibleBackbone;
-            try e.gpu.enableClef();
+            try e.gpu.enableClef(gb10);
             var why: schema.Problem = .{};
             const j = try a.create(Self);
             errdefer a.destroy(j);
@@ -183,4 +183,22 @@ test "Clef-2 Metal admission checks the joint head before loading weights" {
     try std.testing.expectError(error.Clef2NeedsOneLaneWithoutDrafts, D.admission(a, io, o, 8192, false));
     o.lanes = 1;
     try std.testing.expectError(error.Clef2MetalRequiresBf16, D.admission(a, io, o, 8192, true));
+}
+
+test "Clef GB10 replay requires explicit opt-in and leaves the default Metal sources strict" {
+    const env = @import("sys").environment;
+    const name = "TF_CLEF_METAL_GB10";
+    const src = @import("qwen4").family.metal_gpu.clef_sources;
+    const t = std.testing;
+    try t.expect(!try env.value(bool, name, null, false));
+    try t.expect(!try env.value(bool, name, "0", false));
+    try t.expect(try env.value(bool, name, "1", false));
+    inline for (.{ "", " 1", "true", "2" }) |v| try t.expectError(error.InvalidEnvironment, env.value(bool, name, v, false));
+    inline for (.{ "text", "gdn", "attention", "vision" }) |entry| {
+        const strict = src.select(entry, false);
+        try t.expectEqualStrings(@field(src, entry), strict);
+        try t.expect(std.mem.indexOf(u8, strict, "clef_fma(") != null);
+        try t.expect(std.mem.indexOf(u8, strict, "aligned_term(") == null);
+        try t.expect(std.mem.indexOf(u8, src.select(entry, true), "aligned_term(") != null);
+    }
 }

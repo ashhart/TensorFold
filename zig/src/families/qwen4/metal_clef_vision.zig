@@ -38,13 +38,13 @@ pub fn Kernels(comptime M: type, comptime Tower: type, comptime Ref: type) type 
         pipes: [std.enums.values(Op).len]M.Pipeline = undefined,
         count: usize = 0,
 
-        pub fn load(device: M.Device, t: *const Tower) !Self {
+        pub fn load(device: M.Device, t: *const Tower, gb10: bool) !Self {
             const c = t.c;
             if (c.depth != 27 or c.hidden != 1152 or c.heads != 16 or c.intermediate != 4304 or
                 c.patch != 16 or c.temporal != 2 or c.merge != 2 or c.out_hidden != 2048 or
                 c.taps().len != 0) return error.Clef2VisionGeometry;
             const src = @import("metal_clef_sources.zig");
-            const lib = try M.Library.fromSource(device, src.vision, src.options(M));
+            const lib = try M.Library.fromSource(device, src.select("vision", gb10), src.options(M));
             defer lib.deinit();
             var self: Self = .{};
             errdefer self.deinit();
