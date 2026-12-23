@@ -170,7 +170,11 @@ pub fn steps(b: *std.Build, cuda: *std.Build.Module, glm: *std.Build.Module, mod
     regions_step.dependOn(&startup_run.step);
     step.dependOn(&kv8_run.step);
     const graphs_run = b.addRunArtifact(b.addTest(.{ .root_module = glm, .filters = &.{"GLM graphs:"} }));
-    b.step("test-glm-graphs-host", "TF_GLM_GRAPHS keys: what replays, what moves a graph in place, what takes another").dependOn(&graphs_run.step);
+    const graphs_step = b.step("test-glm-graphs-host", "TF_GLM_GRAPHS keys: what replays, what moves a graph in place, what takes another");
+    graphs_step.dependOn(&graphs_run.step);
+    // the keys again in ReleaseSafe, on this step alone (the package's other host tests stay Debug)
+    const glm_safe = @import("cuda_engines.zig").glmCuda(b, b.graph.host, .ReleaseSafe, cuda, mods.core, mods.lanes, mods.heat, mods.api);
+    graphs_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = glm_safe, .filters = &.{"GLM graphs:"} })).step);
     step.dependOn(&graphs_run.step);
     const profile_run = b.addRunArtifact(b.addTest(.{ .root_module = glm, .filters = &.{"GLM prompt profile:"} }));
     b.step("test-glm-prompt-profile-host", "Paired prompt-stage event timing, overlap, failure and disabled controls without devices").dependOn(&profile_run.step);
