@@ -1,0 +1,305 @@
+//! Two-Mac Thunderbolt 5 RDMA remote MoE transport over Apple librdma (fabric.verbs_link).
+const std = @import("std");
+const posix = std.posix;
+const fabric = @import("fabric");
+const Verbs = fabric.verbs.Verbs;
+const vqp = fabric.verbs_qp;
+const vl = fabric.verbs_link;
+const nowNs = fabric.words.nowNs;
+
+pub const magic_req: u32 = 0x474C5230;
+pub const magic_resp: u32 = 0x474C5231;
+pub const magic_bye: u32 = 0x474C5246;
+const magic_wire: u32 = 0x474C5150;
+const ready_bytes: [4]u8 = .{ 0x52, 0x44, 0x59, 0x21 };
+
+const rx_ring_bytes: usize = 8 << 20;
+const stage_bytes: usize = 4 << 20;
+const tx_bytes: usize = 4 << 20;
+const total_rdma_mem: usize = rx_ring_bytes + stage_bytes + tx_bytes;
+
+pub const RdmaConfig = struct {
+    device: []const u8 = "rdma_en3",
+    peer_ip: []const u8 = "127.0.0.1",
+    port: u16 = 29540,
+    split_layer: u32 = 39,
+    gid: u8 = 1,
+    kind: vqp.Kind = .uc,
+};
+
+const WireInfo = extern struct {
+    magic: u32 = magic_wire,
+    qpn: u32 = 0,
+    psn: u32 = 0,
+    lid: u16 = 0,
+    gid_index: u8 = 1,
+    pad: u8 = 0,
+    gid: [16]u8 = @splat(0),
+};
+
+pub const ReqHdr = extern struct {
+    magic: u32,
+    seq: u32,
+    layer: u32,
+    rows: u32,
+    topk: u32,
+    hidden: u32,
+};
+
+pub const RespHdr = extern struct {
+    magic: u32,
+    seq: u32,
+    layer: u32,
+    rows: u32,
+};
+
+pub fn parseSpeedUpJson(gpa: std.mem.Allocator, bytes: []const u8) !RdmaConfig {
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const doc = std.json.parseFromSliceLeaky(std.json.Value, arena_state.allocator(), bytes, .{}) catch return error.BadRdmaConfig;
+    if (doc != .object) return error.BadRdmaConfig;
+    const o = doc.object;
+    var cfg: RdmaConfig = .{};
+    cfg.device = try gpa.dupe(u8, if (o.get("device")) |v| (if (v == .string) v.string else return error.BadRdmaConfig) else cfg.device);
+    errdefer gpa.free(cfg.device);
+    cfg.peer_ip = try gpa.dupe(u8, if (o.get("peer_ip")) |v| (if (v == .string) v.string else return error.BadRdmaConfig) else cfg.peer_ip);
+    errdefer gpa.free(cfg.peer_ip);
+    if (o.get("port")) |v| {
+        if (v != .integer or v.integer <= 0 or v.integer >= 65536) return error.BadRdmaConfig;
+        cfg.port = @intCast(v.integer);
+    }
+    if (o.get("split_layer")) |v| {
+        if (v != .integer or v.integer < 1 or v.integer >= 128) return error.BadRdmaConfig;
+        cfg.split_layer = @intCast(v.integer);
+    }
+    if (o.get("gid")) |v| {
+        if (v != .integer or v.integer < 0 or v.integer >= 256) return error.BadRdmaConfig;
+        cfg.gid = @intCast(v.integer);
+    }
+    return cfg;
+}
+
+fn readExactFd(fd: posix.fd_t, dst: []u8) !void {
+    var off: usize = 0;
+    while (off < dst.len) {
+        const n = std.c.read(fd, dst.ptr + off, dst.len - off);
+        if (n <= 0) return error.TcpClosed;
+        off += @intCast(n);
+    }
+}
+
+fn writeExactFd(fd: posix.fd_t, src: []const u8) !void {
+    var off: usize = 0;
+    while (off < src.len) {
+        const n = std.c.write(fd, src.ptr + off, src.len - off);
+        if (n <= 0) return error.TcpClosed;
+        off += @intCast(n);
+    }
+}
+
+fn parseIpv4(ip: []const u8) ![4]u8 {
+    var out: [4]u8 = undefined;
+    var it = std.mem.splitScalar(u8, ip, '.');
+    for (0..4) |i| {
+        const tok = it.next() orelse return error.BadIp;
+        out[i] = std.fmt.parseInt(u8, tok, 10) catch return error.BadIp;
+    }
+    if (it.next() != null) return error.BadIp;
+    return out;
+}
+
+fn makeSockaddr(ip: [4]u8, port: u16) posix.sockaddr.in {
+    return .{
+        .family = posix.AF.INET,
+        .port = std.mem.nativeToBig(u16, port),
+        .addr = @bitCast(ip),
+    };
+}
+
+fn connectTcp(ip: []const u8, port: u16) !posix.fd_t {
+    const addr_bytes = try parseIpv4(ip);
+    const fd = std.c.socket(posix.AF.INET, posix.SOCK.STREAM, 0);
+    if (fd < 0) return error.SocketFailed;
+    errdefer _ = std.c.close(fd);
+    var sa = makeSockaddr(addr_bytes, port);
+    if (std.c.connect(fd, @ptrCast(&sa), @sizeOf(posix.sockaddr.in)) != 0) return error.ConnectFailed;
+    return fd;
+}
+
+pub fn listenTcp(port: u16) !posix.fd_t {
+    const fd = std.c.socket(posix.AF.INET, posix.SOCK.STREAM, 0);
+    if (fd < 0) return error.SocketFailed;
+    errdefer _ = std.c.close(fd);
+    var one: c_int = 1;
+    _ = std.c.setsockopt(fd, posix.SOL.SOCKET, posix.SO.REUSEADDR, &one, @sizeOf(c_int));
+    var sa = makeSockaddr(.{ 0, 0, 0, 0 }, port);
+    if (std.c.bind(fd, @ptrCast(&sa), @sizeOf(posix.sockaddr.in)) != 0) return error.BindFailed;
+    if (std.c.listen(fd, 4) != 0) return error.ListenFailed;
+    return fd;
+}
+
+fn mappedMem() ![]align(vl.page) u8 {
+    return posix.mmap(null, total_rdma_mem, .{ .READ = true, .WRITE = true }, .{ .TYPE = .PRIVATE, .ANONYMOUS = true }, -1, 0);
+}
+
+fn handshakeRdma(fd: posix.fd_t, v: *const Verbs, dev: []const u8, kind: vqp.Kind, gid: u8, mem: []align(vl.page) u8, peer: *vl.Peer) !void {
+    peer.* = .{ .ep = try vqp.Endpoint.open(v, dev, kind, 4095, gid) };
+    errdefer peer.ep.close();
+
+    const rx_slice: []align(vl.page) u8 = @alignCast(mem[0..rx_ring_bytes]);
+    const stage_slice: []u8 = mem[rx_ring_bytes .. rx_ring_bytes + stage_bytes];
+    const tx_slice: []align(vl.page) u8 = @alignCast(mem[rx_ring_bytes + stage_bytes .. total_rdma_mem]);
+
+    peer.rx = try vl.Region.register(&peer.ep, rx_slice);
+    errdefer peer.rx.deregister(&peer.ep);
+    peer.tx = try vl.Region.register(&peer.ep, tx_slice);
+    errdefer peer.tx.deregister(&peer.ep);
+
+    const mine_i = try peer.ep.info();
+    const mine_w: WireInfo = .{ .qpn = mine_i.qpn, .psn = mine_i.psn, .lid = mine_i.lid, .gid_index = mine_i.gid_index, .gid = mine_i.gid };
+    try writeExactFd(fd, std.mem.asBytes(&mine_w));
+    var peer_w: WireInfo = undefined;
+    try readExactFd(fd, std.mem.asBytes(&peer_w));
+    if (peer_w.magic != magic_wire) return error.BadRdmaHandshake;
+
+    const peer_i: vqp.Info = .{ .qpn = peer_w.qpn, .psn = peer_w.psn, .lid = peer_w.lid, .gid = peer_w.gid, .gid_index = peer_w.gid_index };
+    try peer.ep.connect(peer_i, peer.ep.port.active_mtu, .{ .global = true });
+    peer.ring = try vl.Ring.init(&peer.ep, peer.rx.mem, peer.rx.mr.lkey, stage_slice);
+
+    try writeExactFd(fd, &ready_bytes);
+    var ack: [4]u8 = undefined;
+    try readExactFd(fd, &ack);
+    if (!std.mem.eql(u8, &ack, &ready_bytes)) return error.BadRdmaHandshake;
+}
+
+pub const Client = struct {
+    gpa: std.mem.Allocator,
+    v: Verbs,
+    mem: []align(vl.page) u8,
+    peer: vl.Peer,
+    send_buf: []u8,
+    split_layer: u32,
+    hidden: u32,
+    topk: u32,
+    seq: u32 = 0,
+    calls: u64 = 0,
+
+    pub fn connect(gpa: std.mem.Allocator, cfg: RdmaConfig, hidden: u32, topk: u32) !*Client {
+        const c = try gpa.create(Client);
+        errdefer gpa.destroy(c);
+        c.gpa = gpa;
+        c.v = try Verbs.open(null);
+        errdefer c.v.close();
+        c.mem = try mappedMem();
+        errdefer posix.munmap(c.mem);
+        c.send_buf = try gpa.alloc(u8, tx_bytes - 64);
+        errdefer gpa.free(c.send_buf);
+        c.split_layer = cfg.split_layer;
+        c.hidden = hidden;
+        c.topk = topk;
+        c.seq = 0;
+        c.calls = 0;
+
+        const fd = try connectTcp(cfg.peer_ip, cfg.port);
+        defer _ = std.c.close(fd);
+        try handshakeRdma(fd, &c.v, cfg.device, cfg.kind, cfg.gid, c.mem, &c.peer);
+        return c;
+    }
+
+    pub fn deinit(c: *Client) void {
+        const bye: ReqHdr = .{ .magic = magic_bye, .seq = c.seq, .layer = 0, .rows = 0, .topk = 0, .hidden = 0 };
+        c.peer.send(std.mem.asBytes(&bye)) catch {};
+        c.peer.ep.drain() catch {};
+        c.peer.tx.deregister(&c.peer.ep);
+        c.peer.rx.deregister(&c.peer.ep);
+        c.peer.ep.close();
+        c.gpa.free(c.send_buf);
+        posix.munmap(c.mem);
+        c.v.close();
+        c.gpa.destroy(c);
+    }
+
+    pub fn sendReq(c: *Client, layer: u32, rows: u32, pick: []const u32, wts: []const f32, x_norm_bytes: []const u8) !u32 {
+        c.seq +%= 1;
+        const seq = c.seq;
+        const hdr: ReqHdr = .{ .magic = magic_req, .seq = seq, .layer = layer, .rows = rows, .topk = c.topk, .hidden = c.hidden };
+        const pick_b = std.mem.sliceAsBytes(pick);
+        const wts_b = std.mem.sliceAsBytes(wts);
+        const total = @sizeOf(ReqHdr) + pick_b.len + wts_b.len + x_norm_bytes.len;
+        if (total > c.send_buf.len) return error.RdmaMsgTooLarge;
+
+        var off: usize = 0;
+        @memcpy(c.send_buf[off..][0..@sizeOf(ReqHdr)], std.mem.asBytes(&hdr));
+        off += @sizeOf(ReqHdr);
+        @memcpy(c.send_buf[off..][0..pick_b.len], pick_b);
+        off += pick_b.len;
+        @memcpy(c.send_buf[off..][0..wts_b.len], wts_b);
+        off += wts_b.len;
+        @memcpy(c.send_buf[off..][0..x_norm_bytes.len], x_norm_bytes);
+        try c.peer.send(c.send_buf[0..total]);
+        return seq;
+    }
+
+    pub fn recvResp(c: *Client, want_seq: u32, layer: u32, rows: u32, out_bytes: []u8) !void {
+        const deadline = nowNs() + 60 * std.time.ns_per_s;
+        while (true) {
+            if (try c.peer.ring.next()) |raw| {
+                defer c.peer.ring.release() catch {};
+                if (raw.len < 1 + @sizeOf(RespHdr)) return error.RdmaBadResp;
+                const msg = raw[0 .. raw.len - 1];
+                const hdr: *align(1) const RespHdr = @ptrCast(msg.ptr);
+                if (hdr.magic != magic_resp or hdr.seq != want_seq or hdr.layer != layer or hdr.rows != rows) {
+                    return error.RdmaSeqMismatch;
+                }
+                const payload = msg[@sizeOf(RespHdr)..];
+                if (payload.len != out_bytes.len) return error.RdmaBadResp;
+                @memcpy(out_bytes, payload);
+                c.calls += 1;
+                return;
+            }
+            if (nowNs() > deadline) return error.RdmaTimeout;
+            std.atomic.spinLoopHint();
+        }
+    }
+};
+
+pub const WorkerConn = struct {
+    mem: []align(vl.page) u8,
+    peer: vl.Peer,
+    send_buf: []u8,
+    gpa: std.mem.Allocator,
+
+    pub fn accept(gpa: std.mem.Allocator, listen_fd: posix.fd_t, v: *const Verbs, dev: []const u8, kind: vqp.Kind, gid: u8) !*WorkerConn {
+        const fd = std.c.accept(listen_fd, null, null);
+        if (fd < 0) return error.AcceptFailed;
+        defer _ = std.c.close(fd);
+        const w = try gpa.create(WorkerConn);
+        errdefer gpa.destroy(w);
+        w.gpa = gpa;
+        w.mem = try mappedMem();
+        errdefer posix.munmap(w.mem);
+        w.send_buf = try gpa.alloc(u8, tx_bytes - 64);
+        errdefer gpa.free(w.send_buf);
+        try handshakeRdma(fd, v, dev, kind, gid, w.mem, &w.peer);
+        return w;
+    }
+
+    pub fn deinit(w: *WorkerConn) void {
+        w.peer.ep.drain() catch {};
+        w.peer.tx.deregister(&w.peer.ep);
+        w.peer.rx.deregister(&w.peer.ep);
+        w.peer.ep.close();
+        w.gpa.free(w.send_buf);
+        posix.munmap(w.mem);
+        w.gpa.destroy(w);
+    }
+
+    pub fn sendResp(w: *WorkerConn, seq: u32, layer: u32, rows: u32, out_bytes: []const u8) !void {
+        const hdr: RespHdr = .{ .magic = magic_resp, .seq = seq, .layer = layer, .rows = rows };
+        const total = @sizeOf(RespHdr) + out_bytes.len;
+        if (total > w.send_buf.len) return error.RdmaMsgTooLarge;
+        @memcpy(w.send_buf[0..@sizeOf(RespHdr)], std.mem.asBytes(&hdr));
+        @memcpy(w.send_buf[@sizeOf(RespHdr)..][0..out_bytes.len], out_bytes);
+        try w.peer.send(w.send_buf[0..total]);
+    }
+};

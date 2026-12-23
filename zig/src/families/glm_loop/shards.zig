@@ -52,7 +52,20 @@ pub const Shards = struct {
         }
     }
 
+    fn tensorLayerIndex(name: []const u8) ?u32 {
+        const needle = ".layers.";
+        const pos = std.mem.indexOf(u8, name, needle) orelse return null;
+        const rest = name[pos + needle.len ..];
+        const dot = std.mem.indexOfScalar(u8, rest, '.') orelse return null;
+        return std.fmt.parseInt(u32, rest[0..dot], 10) catch null;
+    }
+
     pub fn open(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !Shards {
+        return openFiltered(gpa, io, dir, null, null);
+    }
+
+    /// Open checkpoint shards; when layer_lo/layer_hi are set, only open shards holding those layers.
+    pub fn openFiltered(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, layer_lo: ?u32, layer_hi: ?u32) !Shards {
         raiseNofileLimit();
         var s: Shards = .{ .arena = std.heap.ArenaAllocator.init(gpa) };
         errdefer s.deinit();
@@ -74,8 +87,13 @@ pub const Shards = struct {
         if (wm != .object) return error.BadIndex;
 
         var seen = std.StringHashMapUnmanaged(void).empty;
-        for (wm.object.values()) |val| {
+        for (wm.object.keys(), wm.object.values()) |key, val| {
             if (val != .string) return error.BadIndex;
+            if (layer_lo != null or layer_hi != null) {
+                const li = tensorLayerIndex(key) orelse continue;
+                if (layer_lo) |lo| if (li < lo) continue;
+                if (layer_hi) |hi| if (li >= hi) continue;
+            }
             const gop = try seen.getOrPut(a, val.string);
             if (!gop.found_existing) {
                 const full = try std.fs.path.joinZ(a, &.{ dir, val.string });

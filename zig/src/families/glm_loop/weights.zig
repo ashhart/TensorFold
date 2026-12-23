@@ -5,6 +5,7 @@ const st = @import("core_bridge").safetensors;
 const cfg = @import("config.zig");
 const sh = @import("shards.zig");
 const ec = @import("expert_cache.zig");
+const rdma = @import("rdma_moe.zig");
 
 pub const Ref = struct {
     buf: mtl.Buffer,
@@ -360,6 +361,7 @@ pub const Model = struct {
     loop_gates: [cfg.max_cycles]LoopGateW = undefined,
     layers: []LayerW,
     experts: ec.ExpertCache,
+    remote_moe: ?*rdma.Client = null,
     vision: ?VisionW = null,
     inv_freq_buf: mtl.Buffer,
     axis_map_buf: mtl.Buffer,
@@ -371,6 +373,18 @@ pub const Model = struct {
         c: cfg.Config,
         expert_budget_bytes: u64,
         include_vision: bool,
+    ) !Model {
+        return loadWithRange(gpa, device, shards, c, expert_budget_bytes, include_vision, .{});
+    }
+
+    pub fn loadWithRange(
+        gpa: std.mem.Allocator,
+        device: mtl.Device,
+        shards: *sh.Shards,
+        c: cfg.Config,
+        expert_budget_bytes: u64,
+        include_vision: bool,
+        range: ec.ExpertCache.LayerRange,
     ) !Model {
         var arena: Arena = .{ .gpa = gpa, .device = device };
         errdefer arena.deinit();
@@ -487,7 +501,7 @@ pub const Model = struct {
         errdefer axis_buf.deinit();
         @memcpy(axis_buf.slice(u32, pairs), axis_map[0..pairs]);
 
-        var experts = try ec.ExpertCache.init(gpa, device, shards, c, expert_budget_bytes);
+        var experts = try ec.ExpertCache.initRange(gpa, device, shards, c, expert_budget_bytes, range);
         errdefer experts.deinit();
 
         if (experts.lru != null) shards.setNoCache(true);
@@ -509,6 +523,7 @@ pub const Model = struct {
     }
 
     pub fn deinit(self: *Model) void {
+        if (self.remote_moe) |rm| rm.deinit();
         self.experts.deinit();
         self.axis_map_buf.deinit();
         self.inv_freq_buf.deinit();

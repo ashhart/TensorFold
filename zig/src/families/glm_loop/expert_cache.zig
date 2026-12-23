@@ -149,10 +149,10 @@ pub const LruTable = struct {
         for (0..num_slots) |i| {
             prev[i] = if (i == 0) -1 else @as(i32, @intCast(i - 1));
             next[i] = if (i + 1 == num_slots) -1 else @as(i32, @intCast(i + 1));
-            ol[i] = -1;
-            oe[i] = -1;
-            iu[i] = false;
         }
+        @memset(ol, -1);
+        @memset(oe, -1);
+        @memset(iu, false);
         @memset(map, -1);
         return .{
             .gpa = gpa,
@@ -272,12 +272,10 @@ pub const ExpertCache = struct {
     mmap_pinned_bytes: u64 = 0,
     pinned_layers_count: u32 = 0,
     bytes_streamed: u64 = 0,
-
     fn failFree(gpa: std.mem.Allocator, jobs: []MoeJob) bool {
         gpa.free(jobs);
         return false;
     }
-
     fn findOrAddShard(list: *[max_slabs]u16, count: *usize, fidx: u16) ?u8 {
         for (0..count.*) |i| if (list[i] == fidx) return @intCast(i);
         if (count.* >= max_slabs) return null;
@@ -329,20 +327,31 @@ pub const ExpertCache = struct {
         return true;
     }
 
-    pub fn init(
+    pub const LayerRange = struct { lo: u32 = 0, hi: u32 = cfg.max_physical_layers };
+
+    pub fn init(gpa: std.mem.Allocator, device: mtl.Device, shards: *sh.Shards, c: cfg.Config, lru_budget_bytes: u64) !ExpertCache {
+        return initRange(gpa, device, shards, c, lru_budget_bytes, .{});
+    }
+
+    pub fn initRange(
         gpa: std.mem.Allocator,
         device: mtl.Device,
         shards: *sh.Shards,
         c: cfg.Config,
         lru_budget_bytes: u64,
+        range: LayerRange,
     ) !ExpertCache {
         const layout = try ExpertLayout.init(&c);
         var ec: ExpertCache = .{ .gpa = gpa, .c = c, .layout = layout, .shards = shards };
         errdefer ec.deinit();
 
+        const lo: u32 = @max(c.dense_layers, range.lo);
+        const hi: u32 = @min(c.layers, range.hi);
+        if (lo >= hi) return ec;
+
         const pfx = if (c.multimodal) "model.language_model.layers" else "model.layers";
         const w_dt: @import("core_bridge").safetensors.DType = if (c.quant == .mxfp8) .f8_e4m3 else .bf16;
-        for (c.dense_layers..c.layers) |l_us| {
+        for (lo..hi) |l_us| {
             const l: u32 = @intCast(l_us);
             const arr = try gpa.alloc(ExpertLoc, c.experts);
             ec.locs[l] = arr;
@@ -362,21 +371,22 @@ pub const ExpertCache = struct {
         }
 
         const lb = layout.layerBytes(c.experts);
-        const total_moe_layers = c.layers - c.dense_layers;
+        const total_moe_layers = hi - lo;
         const ram = hostRamBytes(device.maxWorkingSet());
         const min_lru_bytes: u64 = @as(u64, c.experts) * @as(u64, layout.slot_bytes);
-        const tiny_test_mode = (lru_budget_bytes < (@as(u64, 1) << 30)) and (lb * total_moe_layers > lru_budget_bytes);
-        const mmap_cap: u64 = if (tiny_test_mode) lru_budget_bytes -| min_lru_bytes else (ram * 55) / 100;
+        const tiny_test_mode = (lru_budget_bytes > 0) and (lru_budget_bytes < (@as(u64, 1) << 30)) and (lb * total_moe_layers > lru_budget_bytes);
+        const is_split_rank = (range.lo > 0 or range.hi < c.layers);
+        const mmap_cap: u64 = if (tiny_test_mode) lru_budget_bytes -| min_lru_bytes else if (is_split_rank) (ram * 80) / 100 else (ram * 55) / 100;
 
-        // Zero-copy mmap pin all MoE layers if they fit, otherwise pin loop_layers first.
+        // Zero-copy mmap pin all owned MoE layers if they fit, otherwise pin loop_layers first.
         var pinned_bytes: u64 = 0;
         if (!tiny_test_mode and lb * total_moe_layers <= mmap_cap) {
-            for (c.dense_layers..c.layers) |l| {
+            for (lo..hi) |l| {
                 if (try ec.tryPinMmapLayer(device, @intCast(l))) pinned_bytes += lb;
             }
         } else {
-            const loop_lo = @max(c.dense_layers, c.loop_prelude_layers);
-            const loop_hi = c.firstLoopEnd();
+            const loop_lo = @max(lo, c.loop_prelude_layers);
+            const loop_hi = @min(hi, c.firstLoopEnd());
             for (loop_lo..loop_hi) |l| {
                 if (pinned_bytes + lb > mmap_cap) break;
                 if (try ec.tryPinMmapLayer(device, @intCast(l))) pinned_bytes += lb;
@@ -443,7 +453,6 @@ pub const ExpertCache = struct {
             try self.shards.readExact(loc.down_s.?, dst_base[lay.down_s_off .. lay.down_s_off + sd_len]);
         }
     }
-
     pub fn isPinned(self: *const ExpertCache, layer: u32) bool {
         return self.pinned[layer].count > 0;
     }
