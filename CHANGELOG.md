@@ -2,13 +2,13 @@
 
 Each release's page on GitHub has its notes and measurements. See [the 1.0.0 release notes](docs/release-notes-1.0.0.md) for the native binary's supported models and migration details. For Desktop installers and changes awaiting a Desktop build, see the [Desktop changelog](app/CHANGELOG.md).
 
-## Unreleased
+## 1.4.9
 
 - hip: a NaN router row picks experts in range (Refs #11377) (#11457). Thanks to @joshuaswarren.
 
-- cuda: tf_tfq6_decode_a16_rows_r3-r12 get a stated 2-CTA minimum (#11447). Thanks to @joshuaswarren.
+- cuda: CUDA TFQ 16-row decode kernels (rows 3-12) get a stated 2-CTA minimum (#11447). Thanks to @joshuaswarren.
 
-- cuda: Hy4-flash shares its small device parts (#6939, same SASS) (#11463). Thanks to @jschmied.
+- cuda: Hunyuan-4 Flash shares its small device parts (same SASS) (#11463). Thanks to @jschmied.
 
 - info tests: use the effective Metal working set for Qwen27 pricing (#11461). Thanks to @jishnuvenugopal.
 
@@ -126,7 +126,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - dsv41(cuda): accelerate prepared-cache weight loads with parallel pread workers and 2-layer readahead (#11149). Thanks to @micachi.
 
-- **Qwen4 TFP6 Metal (#8054):** Reuse the SIMD router for Qwen4 TFP6 expert blocks, with check-mode comparison of the 1024-thread and 32-lane results. Thanks to @hobbesd.
+- **Qwen4 TFQ Metal (#8054):** Reuse the SIMD router for Qwen4 TFQ expert blocks, with check-mode comparison of the 1024-thread and 32-lane results. Thanks to @hobbesd.
 
 - ernie5_5(cuda): opt split ckv and router projections into BF16 and FP8G bulk prompt tiles and share `cp_bulk_tx` in common CUDA helpers (#11158)
 
@@ -186,7 +186,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Web UI: preserve Myelin Hive automation, cadence, and thermal budget settings across store restarts with the same type checks and bounds as live configuration (#11191).
 
-- DeepSeek-V4.1 Metal: keep NAX CSA2 Split-K and 1-row FP8 decode bit-exact across decode row counts and align multi-token TFQ6 FP16 FMA order with m1, fixing drafted-vs-plain greedy divergence on Apple Silicon (#11198). Thanks to spavlenko and LeoGarcia109.
+- DeepSeek-V4.1 Metal: keep NAX CSA2 Split-K and 1-row FP8 decode bit-exact across decode row counts and align multi-token TFQ FP16 FMA order with m1, fixing drafted-vs-plain greedy divergence on Apple Silicon (#11198). Thanks to spavlenko and LeoGarcia109.
 
 - Tests: loop fake worker awake-time sleep in prompt_only_wait to eliminate Windows coarse-timer flake (#11195)
 
@@ -194,7 +194,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - dsv41: clear unshared prefill debt when a decoder joins after solo prefill (#11167). Thanks to @ajbmachon.
 
-- cuda: one definition of DeepSeek V4.1's mHC parts for the decode boundary and prefill site (#6939 step 4) (#11181). Thanks to @jschmied.
+- cuda: one definition of DeepSeek V4.1's mHC parts for the decode boundary and prefill site (step 4) (#11181). Thanks to @jschmied.
 
 - core: adopt shared config_fields parsing helpers across 10 model family config parsers (#11166). Thanks to @lxman.
 
