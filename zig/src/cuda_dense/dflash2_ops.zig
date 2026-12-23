@@ -13,22 +13,27 @@ const dcfg = df.config;
 const Weight = cuda.qmmf.Weight;
 const Buffer = cuda.DeviceBuffer;
 
-/// Rows one absorb pass takes (the shared drafter's chunk).
-pub const absorb_rows = df.drafter.chunk;
+/// Rows one absorb pass takes.
+pub const absorb_rows = df.drafter.most_absorb;
 const scratch_bytes: usize = 64 << 20;
 const Conv = extern struct { rows: u32, width: u32, group: u32, block: u32, branch: u32, residual: u32 };
 const Rope = extern struct { rows: u32, heads: u32, dim: u32 };
 const Heads = extern struct { n: u32, heads: u32, dim: u32, cap: u32, begin: u64 };
 const Topk = extern struct { rows: u32, vocab: u32, k: u32, stride: u32 };
-/// The small per-call words: ids and positions [128] i32, the attention table and length, RoPE's table, top-k.
+/// The small per-call words: ids [128] and positions [absorb_rows] i32, the attention table and length, RoPE's table, top-k.
 const at_ids = 0;
-const at_pos = 512;
-const at_table = 1024;
-const at_lens = 1040;
+const at_table = 512;
+const at_lens = 528;
+const at_pos = 1024;
 const at_vals = 3072;
 const at_top = 4096;
 const at_turns = 5120;
 const small_bytes = at_turns + df.rope.max_bytes;
+
+/// Rows a slot's rings hold: a full draft's keep the served context and never wrap, a sliding one's need a pass more.
+pub fn ringRows(c: dcfg.Config) usize {
+    return @as(usize, c.span()) - 1 + @as(usize, if (c.allFull()) df.drafter.chunk else absorb_rows);
+}
 
 /// A view's rows on the device: `stride` columns apart, bf16.
 const Rows = struct { ptr: u64, rows: usize, width: usize, stride: usize };
@@ -65,7 +70,7 @@ pub const Ops = struct {
     caches: []Cache,
     cap: usize,
     /// RoPE's table as last sent.
-    turned: struct { positions: [128]u64 = undefined, rows: usize = 0, dim: u32 = 0, theta: f64 = 0 } = .{},
+    turned: struct { positions: [absorb_rows]u64 = undefined, rows: usize = 0, dim: u32 = 0, theta: f64 = 0 } = .{},
 
     /// The draft's tensors on the device (matrices packed for the lane, norms as f32), its kernels and buffers.
     pub fn init(a: std.mem.Allocator, t: Target, g: *const dw.Graph, streams: usize) !*Self {
@@ -73,7 +78,7 @@ pub const Ops = struct {
         if (c.variant != .dflash2 or c.hidden != t.hidden or c.vocab != t.vocab or t.head.n != c.vocab or streams == 0) return error.DFlash2Target;
         const o = try a.create(Self);
         errdefer a.destroy(o);
-        o.* = .{ .a = a, .t = t, .c = c, .caches = try a.alloc(Cache, streams), .cap = @as(usize, c.span()) - 1 + absorb_rows };
+        o.* = .{ .a = a, .t = t, .c = c, .caches = try a.alloc(Cache, streams), .cap = ringRows(c) };
         @memset(o.caches, .{});
         errdefer o.unwind();
         o.mod = try cuda.Module.load(t.d, cuda.kernels.qwen4_dflash2);
@@ -176,9 +181,9 @@ pub const Ops = struct {
         x.* = .{};
     }
 
-    /// Device bytes one slot's caches take on first use: K and V, every layer, span - 1 + 128 bf16 rows.
+    /// Device bytes one slot's caches take on first use: K and V, every layer, `ringRows` bf16 rows.
     pub fn slotBytes(c: dcfg.Config) usize {
-        return 2 * @as(usize, c.layers) * (@as(usize, c.span()) - 1 + absorb_rows) * c.kvWidth() * 2;
+        return 2 * @as(usize, c.layers) * ringRows(c) * c.kvWidth() * 2;
     }
 
     /// Cache `index` (its handle is index + 1), emptied: a new stream starts from no kept rows.
@@ -350,14 +355,15 @@ pub const Ops = struct {
     fn rope(p: *anyopaque, _: u64, x: op.View, r: op.Rotary) !op.View {
         const o = of(p);
         const in = try o.dense(x);
-        if (r.positions.len != in.rows or in.rows > 128 or in.width != @as(usize, r.heads) * r.dim or r.dim % 2 != 0 or r.dim > 512) return error.DraftOperatorShape;
+        if (r.positions.len != in.rows or in.rows > absorb_rows or in.width != @as(usize, r.heads) * r.dim or r.dim % 2 != 0 or r.dim > 512) return error.DraftOperatorShape;
         // a frame's layers turn their queries and keys at the same positions: one table serves them all
         const sent = &o.turned;
         if (sent.dim != r.dim or sent.theta != r.theta or !std.mem.eql(u64, sent.positions[0..sent.rows], r.positions)) {
             sent.rows = 0;
-            const words = try df.rope.build(o.a, r.positions, r.dim, r.theta);
+            const words = try df.rope.buildRows(o.a, r.positions, r.dim, r.theta, absorb_rows);
             defer o.a.free(words);
-            var pos: [128]i32 = undefined;
+            if (words.len * @sizeOf(f32) > df.rope.max_bytes) return error.DraftOperatorShape;
+            var pos: [absorb_rows]i32 = undefined;
             for (pos[0..in.rows], r.positions) |*q, at| q.* = @intCast(at);
             try o.put(at_pos, std.mem.sliceAsBytes(pos[0..in.rows]));
             try o.put(at_turns, std.mem.sliceAsBytes(words));

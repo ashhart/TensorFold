@@ -37,8 +37,10 @@ fn uniform24(seed: u64, stream_id: u64, abs_pos: u32, vocab_id: u32) f32 {
     return @min(u, @as(f32, @bitCast(@as(u32, 0x3F7F_FFFF))));
 }
 
-/// Rows one append takes (the device absorb pass's limit); longer spans go in pieces.
+/// Rows one append takes unless the target's ops take more (`absorb_rows`); longer spans go in pieces.
 pub const chunk = 128;
+/// The most any target's append takes.
+pub const most_absorb = 512;
 /// Streams batched into one stacked DFlash2 absorb+block frame.
 pub const max_batch = 4;
 /// TF_QWEN4_DFLASH_SHARED_2=1: block rows a reader takes in a shared pass of exactly two (8 rows in all).
@@ -70,6 +72,7 @@ fn drafterType(comptime L: type, comptime capacity: ?usize) type {
         lone_only: bool = false,
         /// Ops supports batched `encodeStacked` + `encodeStreams` + `lattices` in one frame.
         batched: bool = false,
+        absorb_rows: u32 = chunk, // rows one append takes at most
         /// Rows a reader in a round of exactly two drafting readers (0: off, every round keeps the stock block).
         pair_block: u32 = 0,
         pair_rounds: u64 = 0, // rounds drafted in one shared pass of 2 x `pair_block` rows
@@ -156,9 +159,9 @@ fn drafterType(comptime L: type, comptime capacity: ?usize) type {
                 const first = @max(start, end -| (span - 1));
                 if (e.context.begin == e.context.end and first > e.context.end) e.context = .{ .cache = e.context.cache, .begin = first, .end = first };
                 if (start > e.context.end) return error.DFlash2ContextGap;
-                var positions: [chunk]u64 = undefined;
+                var positions: [most_absorb]u64 = undefined;
                 while (e.context.end < end) {
-                    const n: u32 = @intCast(@min(chunk, end - e.context.end));
+                    const n: u32 = @intCast(@min(d.absorb_rows, most_absorb, end - e.context.end));
                     for (positions[0..n], 0..) |*q, i| q.* = e.context.end + i;
                     const view = try d.source.taps(d.source.ptr, item.stream, e.context.end, n);
                     const last = e.context.end + n;

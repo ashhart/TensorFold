@@ -1,7 +1,8 @@
 //! The dense DFlash2 ops' RoPE call run by qwen4_dflash2.cu's own body on the CPU, from the words the ops upload.
 const std = @import("std");
 const cuda = @import("cuda");
-const Ops = @import("cuda_dense").dflash2_ops.Ops;
+const dense = @import("cuda_dense").dflash2_ops;
+const Ops = dense.Ops;
 const t = std.testing;
 
 /// The kernel's source compiled for the CPU (build/qwen4_dflash2_cuda_host.zig).
@@ -119,4 +120,20 @@ test "dense DFlash2 RoPE: the uploaded words turn every pair by its position's a
     }
     try t.expect(per > 0);
     try t.expectEqual(@as(usize, 6), Device.launches);
+    // a pass of prompt rows, the widest the ops take: its last row turns by its own position
+    const most = dense.absorb_rows;
+    const many = try t.allocator.alloc(u16, most * heads * dim);
+    defer t.allocator.free(many);
+    for (many, 0..) |*v, i| v.* = x[i % x.len];
+    var positions: [most]u64 = undefined;
+    for (&positions, 0..) |*p, i| p.* = 4096 + i;
+    const in = try o.tapView(@intFromPtr(many.ptr), most);
+    const got = (try o.ops().vtable.rope(&o, 1, in, .{ .positions = &positions, .heads = heads, .dim = dim, .theta = 1e7 })).handle;
+    const row = (most - 1) * heads * dim;
+    const y = @as([*]const u16, @ptrFromInt(o.views.items[got - 2].ptr))[row .. row + dim];
+    for (0..dim / 2) |i| {
+        const angle = @as(f64, @floatFromInt(positions[most - 1])) / std.math.pow(f64, 1e7, @as(f64, @floatFromInt(2 * i)) / dim);
+        try t.expectApproxEqAbs(wide(many[row + i]) * @cos(angle) - wide(many[row + i + dim / 2]) * @sin(angle), wide(y[i]), 4e-3);
+    }
+    try t.expectError(error.DFlash2AbsorbRows, o.tapView(@intFromPtr(many.ptr), most + 1));
 }
