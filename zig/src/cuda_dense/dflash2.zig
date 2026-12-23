@@ -211,9 +211,10 @@ fn mostDrafting(costs: []const lanes.config.Cost, streams: usize, depth: u32, bl
     return n;
 }
 
-/// The drafter owns the table for the lifetime of the lane rule.
+/// The drafter owns the tables for the lifetime of the lane rule.
 const Prices = struct {
     shared: [4]lanes.config.Cost = undefined,
+    hold: [1]lanes.hold_price.HoldCost = undefined,
 
     /// `timer.time(rows)` runs one round: twice untimed (eager, then its graph's capture), then the faster of two.
     fn measure(p: *Prices, inner: *df.drafter.Drafter(lanes), timer: anytype, streams: usize, block_ms: f64) !void {
@@ -227,6 +228,8 @@ const Prices = struct {
         }
         const most = mostDrafting(p.shared[0..timed.len], streams, inner.depth, block_ms);
         inner.shared_costs = p.shared[0..timed.len];
+        p.hold = .{.{ .streams = 1, .depth = inner.depth, .ms = block_ms }};
+        inner.hold_costs = &p.hold;
         inner.shared_most = most;
         inner.lone_only = most < 2;
     }
