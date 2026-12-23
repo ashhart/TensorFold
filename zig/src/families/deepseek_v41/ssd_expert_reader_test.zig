@@ -439,3 +439,7 @@ test "dsv41 ssd reader: unified InclusiveCache + SlotSlab + Reader end-to-end re
     }
     try t.expect(r.stats.rows_read > 0);
 }
+
+test {
+    _ = @import("ssd_expert_uring.zig");
+}
