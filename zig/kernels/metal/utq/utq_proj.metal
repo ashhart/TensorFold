@@ -1,10 +1,4 @@
 // Clean-room native Metal utq.v1 input rotation and packed trellis projection kernels (BF16 input, FP32 FMA).
-#include <metal_stdlib>
-using namespace metal;
-
-constant uint UTQ_MUL_CONST = 0x6B859E4Du;
-constant float UTQ_INV_128 = 0.0078125f;
-constant float UTQ_INV_SQRT_128 = 0.08838834764831844f;
 
 struct UtqRotArgs {
     uint orig_k;
@@ -129,4 +123,95 @@ kernel void utq_proj_bf16(
         const float sum = (partial[0][lane] + partial[1][lane]) + (partial[2][lane] + partial[3][lane]);
         y_out[row * args.eff_n + r] = sum * scales[r];
     }
+}
+
+struct UtqDenseArgs {
+    uint n_rt;
+    uint n_cb;
+    uint eff_n;
+    uint eff_k;
+    uint rows;
+    uint bpw_x2;
+    uint cb_shift;
+    uint lut_off;
+    uint y_stride;
+    uint pad0;
+    uint pad1;
+    uint pad2;
+};
+
+// Rotates BF16 rows into BF16 scratch, one SIMD group per FWHT-128 block.
+[[max_total_threads_per_threadgroup(32)]]
+kernel void utq_rot_rows(
+    const device bfloat* x [[buffer(0)]],
+    const device uint* signs [[buffer(1)]],
+    device bfloat* x_rot [[buffer(2)]],
+    constant UtqRotArgs& args [[buffer(3)]],
+    uint2 tg [[threadgroup_position_in_grid]],
+    uint lane [[thread_index_in_simdgroup]]
+) {
+    uint4 at;
+    const float4 v = utq_rotate_block(x + ulong(tg.y) * args.orig_k, signs, args.orig_k, tg.x, lane, at);
+    device bfloat* out = x_rot + ulong(tg.y) * args.k_pad;
+    for (uint j = 0u; j < 4u; ++j) out[at[j]] = bfloat(v[j]);
+}
+
+// Narrow rows: one group per tile row and input row rotates its input and projects it to BF16.
+[[max_total_threads_per_threadgroup(512)]]
+kernel void utq_dense_rows(
+    const device uint* words [[buffer(0)]],
+    const device float* scales [[buffer(1)]],
+    const device uint* signs [[buffer(2)]],
+    const device char* lut_i8 [[buffer(3)]],
+    const device bfloat* x [[buffer(4)]],
+    device bfloat* y [[buffer(5)]],
+    constant UtqDenseArgs& a [[buffer(6)]],
+    threadgroup bfloat* xr [[threadgroup(0)]],
+    uint2 tg [[threadgroup_position_in_grid]],
+    uint lane [[thread_index_in_simdgroup]],
+    uint sg [[simdgroup_index_in_threadgroup]]
+) {
+    const UtqCode code = utq_code(a.bpw_x2, a.cb_shift, a.lut_off);
+    utq_rotate_row(x + ulong(tg.y) * a.eff_k, signs, xr, a.eff_k, a.n_cb * 8u, lane, sg);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    const UtqTrellis w(words + ulong(tg.x) * a.n_cb * (code.bpw_x2 * 4u), lut_i8, code, lane);
+    threadgroup float part[16][32];
+    part[sg][lane] = utq_chunk_sum(w, a.n_cb, (threadgroup const bfloat*)xr, sg);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    const uint r = tg.x * 32u + lane;
+    if (sg == 0u && r < a.eff_n) {
+        const float sum = utq_fold(part, lane);
+        y[ulong(tg.y) * a.y_stride + r] = bfloat((sum * scales[r]) * UTQ_INV_128);
+    }
+}
+
+// Wide rows: one group per tile row and up to 16 rotated rows decodes each tile once for all of them.
+[[max_total_threads_per_threadgroup(512)]]
+kernel void utq_dense_wide(
+    const device uint* words [[buffer(0)]],
+    const device float* scales [[buffer(1)]],
+    const device bfloat* x_rot [[buffer(2)]],
+    const device char* lut_i8 [[buffer(3)]],
+    device bfloat* y [[buffer(4)]],
+    constant UtqDenseArgs& a [[buffer(5)]],
+    threadgroup float* sum [[threadgroup(0)]],
+    uint2 tg [[threadgroup_position_in_grid]],
+    uint lane [[thread_index_in_simdgroup]],
+    uint sg [[simdgroup_index_in_threadgroup]],
+    uint sgs [[simdgroups_per_threadgroup]]
+) {
+    const UtqGroup g{sgs, sg, lane};
+    const UtqCode code = utq_code(a.bpw_x2, a.cb_shift, a.lut_off);
+    const uint first = tg.y * g.rows();
+    const uint live = min(a.rows - first, g.rows());
+    const uint k_pad = a.n_cb * 8u;
+    const UtqTrellis w(words + ulong(tg.x) * a.n_cb * (code.bpw_x2 * 4u), lut_i8, code, lane);
+    const UtqRows rows{x_rot + ulong(first) * k_pad, k_pad, live};
+    utq_fold_live(w, a.n_cb, rows, live, sum, g);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    const uint r = tg.x * 32u + lane;
+    if (r >= a.eff_n) return;
+    for (uint i = sg; i < live; i += sgs)
+        y[ulong(first + i) * a.y_stride + r] = bfloat((utq_folded(sum, i, g) * scales[r]) * UTQ_INV_128);
 }

@@ -5,7 +5,7 @@ const mtl = @import("metal");
 const tf = @import("tensorfold");
 const sources = @import("kernel_sources");
 const contract = @import("contract");
-const proj = @import("utq_metal_proj");
+const proj = tf.utq_metal.proj;
 const rig_ = @import("rig.zig");
 
 const c = contract.spec;
