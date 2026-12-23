@@ -43,8 +43,8 @@ kernel void utq_aux_wide(
 ) {
     const UtqGroup g{sgs, sg, lane};
     const uint n = tg.x * 32u + lane;
-    const uint first = tg.y * g.rows();
-    const uint live = min(a.rows - first, g.rows());
+    const uint first = tg.y * utq_group_rows(g);
+    const uint live = min(a.rows - first, utq_group_rows(g));
     const UtqRows rows{x + ulong(first) * a.k, a.k, live};
     // Lanes past the last output repeat output 0 and write nothing.
     utq_fold_live(W(w, s, n < a.n ? n : 0u, a.k), a.k >> 3u, rows, live, sum, g);

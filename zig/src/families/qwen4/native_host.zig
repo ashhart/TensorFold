@@ -238,7 +238,7 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
                 // Clef requires one complete recurrence tile even when a wider prefill would fit.
                 const decision_window = if (@hasDecl(E.Gpu, "decision_window")) E.Gpu.decision_window else 0;
                 const tile: usize = if (decision_bytes != 0) decision_window else 0;
-                const wide_prefill = tile != 0 or ((comptime E.Gpu.kind == .metal) and is_metal4 and c.experts > 0 and (c.quant.mode == .exl3 or (uses_tfp6 and tfp6_rows == 0)));
+                const wide_prefill = tile != 0 or ((comptime E.Gpu.kind == .metal) and c.experts > 0 and (c.quant.mode == .utq or (is_metal4 and (c.quant.mode == .exl3 or (uses_tfp6 and tfp6_rows == 0)))));
                 const cuda_wide = (comptime E.Gpu.kind == .cuda) and @import("prompt_rows.zig").cudaWidePrefill(c.experts, c.quant.mode, uses_tfp6);
                 const metal_pw = [_]usize{ 8192, 4096, 2048, 1024, 512, 256, tile };
                 const pw_memory: usize = if (tile != 0) metal_pw.len - 1 else if (room >= @as(u64, 64) << 30) 0 else if (room >= @as(u64, 32) << 30) 1 else if (room >= @as(u64, 16) << 30) 2 else 6;
