@@ -201,7 +201,10 @@ pub fn Engine(comptime G: type) type {
             if (e.reader.lazy) e.reader.checkpoint.unmapLazy(0);
             e.gpu = try loader.load(a, b, &e.c, p);
             e.stage = .gpu;
-            if (use_fitq and @hasDecl(G, "loadFitq")) try e.gpu.loadFitq(a, &e.reader, e.plan.rows, p) else if (use_utq) try @import("utq_serve.zig").loadGpu(&e.gpu, &e.reader.checkpoint, &e.model, a, io, dir, b, &e.c, e.plan.rows, p) else if (use_exl3) {
+            if (use_fitq and @hasDecl(G, "loadFitq")) {
+                try e.gpu.loadFitq(a, &e.reader, e.plan.rows, p);
+                if (@hasDecl(G, "prepareFitqBf16")) try e.gpu.prepareFitqBf16(a, &e.weights.matrices, e.plan.rows);
+            } else if (use_utq) try @import("utq_serve.zig").loadGpu(&e.gpu, &e.reader.checkpoint, &e.model, a, io, dir, b, &e.c, e.plan.rows, p) else if (use_exl3) {
                 if (effective_cache_bytes > 0 and @hasDecl(G, "loadExl3Budgeted")) try e.gpu.loadExl3Budgeted(a, &e.reader, &e.weights.matrices, e.plan.rows, effective_cache_bytes, p) else if (@hasDecl(G, "loadExl3")) try e.gpu.loadExl3(a, &e.reader, &e.weights.matrices, e.plan.rows, p) else return error.Qwen4RoutedLayer;
                 @import("load_cache.zig").release(&e.reader.checkpoint, &e.model);
             } else if (e.c.experts > 0) {

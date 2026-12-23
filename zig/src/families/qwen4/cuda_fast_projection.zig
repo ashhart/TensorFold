@@ -12,6 +12,11 @@ pub fn qualified(c: anytype, ctx: anytype) !bool {
     return std.mem.eql(u8, try ctx.name(&buf), "NVIDIA GB10");
 }
 
+pub fn planFast(comptime Projection: type, c: anytype) !bool {
+    const fast_override = try Projection.Kernels.fastOverride(@import("sys").environment.rawText("TF_QWEN4_FAST_PROJ"));
+    return fast_override orelse (c.quant.mode == .fitq2);
+}
+
 pub fn loadKernels(comptime C: type, comptime Projection: type, b: anytype, out: anytype, image: []const u8) !void {
     const fast_override = try Projection.Kernels.fastOverride(@import("sys").environment.rawText("TF_QWEN4_FAST_PROJ"));
     out.projection_memory = b.projection orelse .{ .fast = fast_override orelse false };
@@ -40,4 +45,23 @@ pub fn prepareAuto(g: anytype, reader: anytype) !void {
     std.log.info("Qwen4 CUDA FAST_PROJ auto GB10 FP8 BF16 verify M=2..8 {s}", .{if (projection.verifyFastReady()) "enabled" else "scalar (fast image unavailable)"});
     std.log.info("Qwen4 CUDA FAST_PROJ auto GB10 FP8 BF16 verify M=9..16 {s}", .{if (projection.verifyM16Ready()) "enabled" else "scalar (fast image unavailable)"});
     std.log.info("Qwen4 CUDA FAST_PROJ auto GB10 FP8 BF16 M=1 {s}", .{if (ready) "enabled" else "scalar (fast image unavailable)"});
+}
+
+pub fn projectArgmax(comptime C: type, comptime Projection: type, g: anytype, scratch: anytype, w: anytype, x: anytype, out_buffer: C.DeviceBuffer, out_offset: usize) !void {
+    var p = w.params;
+    p.rows = @intCast(x.rows);
+    if (x.width != w.params.k or x.kind != .bf16) return error.Qwen4ProjectionShape;
+    const xv: Projection.View = .{ .buffer = &x.buffer, .offset = x.offset, .len = try x.bytes() };
+    const wv: Projection.View = .{ .buffer = &w.weight, .len = w.weight.len };
+    const rx: core.weight_only.Range = .{ .address = try std.math.add(usize, @intCast(x.buffer.ptr), x.offset), .len = xv.len };
+    const rw: core.weight_only.Range = .{ .address = @intCast(w.weight.ptr), .len = wv.len };
+    const plan = try core.weight_only.argmaxPlan(p, rx, rw);
+    const mark = scratch.used;
+    defer scratch.rewind(mark) catch unreachable;
+    const parts = try scratch.take(1, plan.parts_u32_cuda, .i32);
+    const out_bytes = try std.math.mul(usize, x.rows, 4);
+    const ob = out_buffer;
+    const ov: Projection.View = .{ .buffer = &ob, .offset = out_offset, .len = out_bytes };
+    const pv: Projection.View = .{ .buffer = &parts.buffer, .offset = parts.offset, .len = try parts.bytes() };
+    try g.projection.?.encodeArgmax(g.backend.stream, p, xv, wv, pv, ov);
 }

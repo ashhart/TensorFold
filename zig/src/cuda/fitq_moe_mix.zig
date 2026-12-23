@@ -125,7 +125,7 @@ fn execPreMix(e: *const moe.Experts, k: *const Kernels, s: Stream, side_codes: [
         if (cd == .plain8) {
             tier = 2;
             has_p8 = true;
-        } else if (cd == .t6) {
+        } else if (cd == .t6 or cd == .fq6) {
             tier = @max(tier, 1);
         }
     }

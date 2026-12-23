@@ -105,7 +105,15 @@ struct FQ10Code {
 
     // Single-accumulator fine nibble helper for zero-sum u4v (t3p5 and t4: 4*f2 in high nibble).
     FQ_DEV static uint32_t fine_single_u4(const uint32_t (&w)[WORDS], int t) {
-        if constexpr (F_BITS == 2 && DELTA == 4) {
+        if constexpr (F_BITS == 1 && DELTA == 8) {
+            const uint32_t wf = w[W_C + (t >> 3)];
+            const int s = t & 7;
+            if (s == 0) return (wf << 3) & 0x08080808u;
+            if (s == 1) return (wf << 2) & 0x08080808u;
+            if (s == 2) return (wf << 1) & 0x08080808u;
+            if (s == 3) return wf & 0x08080808u;
+            return (wf >> (s - 3)) & 0x08080808u;
+        } else if constexpr (F_BITS == 2 && DELTA == 4) {
             const uint32_t wf = w[W_C + (t >> 2)];
             const int s = t & 3;
             if (s == 0) return (wf << 6) & 0xC0C0C0C0u;
@@ -238,6 +246,18 @@ using Fq20Fq5    = FQ10Code<32, 8, 3, 3, 4, 7>;    // fq5:    5.00 bpw, V=4,  L=
 using Fq20Fq5p5  = FQ10Code<24, 6, 4, 3, 3, 4>;    // fq5p5:  5.50 bpw, V=4,  L=24, kS=22, W=44
 using Fq20Fq6    = FQ10Code<32, 8, 4, 4, 3, 4>;    // fq6:    6.00 bpw, V=4,  L=32, kS=24, W=48
 using Fq20Plain8 = T8;                             // plain8: 8.00 bpw, raw u8,            W=64
+using Fq20Fq2P    = FQ10Code<32, 8, 0, 3, 1, 0, true>;
+using Fq20Fq2p5P  = FQ10Code<32, 10, 0, 3, 1, 0, true>;
+using Fq20Fq3P    = FQ10Code<32, 8, 1, 2, 1, 8, true>;
+using Fq20Fq6P    = FQ10Code<32, 8, 4, 4, 3, 4, true>;
+using Fq20Fq2U4v   = FQ10Code<32, 8, 0, 3, 1, 0, false, 1, true>;
+using Fq20Fq2p5U4v = FQ10Code<32, 10, 0, 3, 1, 0, false, 1, true>;
+using Fq20Fq3U4v   = FQ10Code<32, 8, 1, 2, 1, 8, false, 1, true>;
+using Fq20Fq6U4v   = FQ10Code<32, 8, 4, 4, 3, 4, false, 1, true>;
+using Fq20Fq2Gx    = FQ10Code<32, 8, 0, 3, 1, 0, false, 0, true, true>;
+using Fq20Fq2p5Gx  = FQ10Code<32, 10, 0, 3, 1, 0, false, 0, true, true>;
+using Fq20Fq3Gx    = FQ10Code<32, 8, 1, 2, 1, 8, false, 0, true, true>;
+using Fq20Fq6Gx    = FQ10Code<32, 8, 4, 4, 3, 4, false, 0, true, true>;
 
 static_assert(Fq20Fq0p5::WORDS == 4 && Fq20Fq0p75::WORDS == 6 && Fq20Fq1::WORDS == 8, "FITQ 2.0 W mismatch");
 static_assert(Fq20Fq1p25::WORDS == 10 && Fq20Fq1p5::WORDS == 12 && Fq20Fq1p75::WORDS == 14, "FITQ 2.0 W mismatch");

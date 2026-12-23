@@ -59,9 +59,10 @@ pub fn Ops(comptime G: type) type {
         pub fn projectTwo(o: *Self, a: Model.Matrix, b: Model.Matrix, x: Tensor) ![2]Tensor {
             if (comptime @hasDecl(G, "projectPair")) {
                 const most: usize = if (@hasDecl(G, "projection_rows")) G.projection_rows else x.rows;
-                const fitq_pair = a.isFitq() and b.isFitq();
-                const eligible = ((a.exl3_halves != 0 and b.exl3_halves != 0 and x.rows <= 16) or fitq_pair) and o.trace == null;
-                if (eligible and x.rows != 0 and x.rows <= most and x.kind == .bf16 and x.width == a.params.k and x.width == b.params.k) {
+                const exl3_ok = a.exl3_halves != 0 and b.exl3_halves != 0 and x.rows <= most and x.rows <= 16;
+                const fitq_ok = a.isFitq() and b.isFitq();
+                const full_ok = (comptime @hasDecl(G, "takesFullRows")) and o.gpu.takesFullRows(a) and o.gpu.takesFullRows(b) and x.rows <= 16;
+                if (o.trace == null and (exl3_ok or fitq_ok or full_ok) and x.rows != 0 and x.kind == .bf16 and x.width == a.params.k and x.width == b.params.k) {
                     const mark = o.scratch.used;
                     const ya = try o.take(x.rows, @intCast(a.params.n));
                     const yb = try o.take(x.rows, @intCast(b.params.n));
@@ -79,7 +80,8 @@ pub fn Ops(comptime G: type) type {
             if (x.rows == 0 or x.width != matrix.params.k or x.kind != .bf16) return o.refuse(matrix, x);
             const y = try o.take(x.rows, @intCast(matrix.params.n));
             const wide_prompt = if (comptime G.kind == .cuda and @hasField(G, "prompt_active")) o.gpu.prompt_active else false;
-            const most: usize = if (wide_prompt) x.rows else if (@hasDecl(G, "projection_rows")) G.projection_rows else x.rows;
+            const full_rows = (comptime @hasDecl(G, "takesFullRows")) and o.gpu.takesFullRows(matrix);
+            const most: usize = if (wide_prompt or matrix.isFitq() or full_rows) x.rows else if (@hasDecl(G, "projection_rows")) G.projection_rows else x.rows;
             if (x.rows <= most) {
                 try o.projectInto(matrix, x, y);
                 return y;
@@ -336,10 +338,18 @@ pub fn Ops(comptime G: type) type {
             if (comptime @hasDecl(G, "projectPacked")) {
                 if (try o.gpu.projectPacked(matrices, x, out)) return out;
             }
+            var start_idx: usize = 0;
+            var start_col: usize = 0;
+            if (comptime @hasDecl(G, "projectPackedPrefix")) {
+                if (o.trace == null) {
+                    start_idx = try o.gpu.projectPackedPrefix(matrices, x, out);
+                    for (matrices[0..start_idx]) |m| start_col += @intCast(m.params.n);
+                }
+            }
             // One row's columns are contiguous, so on Metal and CUDA each product is written into its own slice.
             if (x.rows == 1 and G.kind != .vulkan) {
-                var col: usize = 0;
-                for (matrices) |m| {
+                var col: usize = start_col;
+                for (matrices[start_idx..]) |m| {
                     if (x.width != m.params.k or x.kind != .bf16) return error.Qwen4ProjectionShape;
                     const n: usize = @intCast(m.params.n);
                     try o.projectInto(m, x, .{ .buffer = out.buffer, .offset = out.offset + col * 2, .rows = 1, .width = n, .kind = .bf16 });
@@ -348,8 +358,8 @@ pub fn Ops(comptime G: type) type {
                 return out;
             }
             const mark = o.scratch.used;
-            var col: usize = 0;
-            for (matrices) |m| {
+            var col: usize = start_col;
+            for (matrices[start_idx..]) |m| {
                 const y = try o.project(m, x);
                 const placed = if (comptime @hasDecl(G, "packColumns")) try o.gpu.packColumns(y, out, col) else false;
                 if (!placed) if (@hasDecl(G, "copyPacked") and pitched and o.trace == null) try o.gpu.copyPacked(out, col, y) else if (comptime @hasDecl(G, "copyCols")) try o.gpu.copyCols(out, col, y) else for (0..x.rows) |r| try o.scratch.backend.copy(out.buffer, out.offset + (r * width + col) * 2, y.buffer, y.offset + r * y.width * 2, y.width * 2);

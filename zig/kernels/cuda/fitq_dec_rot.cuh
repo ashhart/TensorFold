@@ -178,7 +178,12 @@ struct DecW3Global<FQ10Code<L_BITS, KS_C, F_BITS, N_NIBBLES, SC, DELTA, P1, U4V_
             if constexpr (L_BITS < 32) x &= ((1u << L_BITS) - 1u);
             const uint32_t A = x * fq10_k0(tl & 3);
             uint32_t c = A - 15u * ((A >> 4) & 0x0F0F0F0Fu);
-            if constexpr (N_NIBBLES == 3) c += (x * fq10_k1(tl & 3)) & 0x0F0F0F0Fu;
+            if constexpr (N_NIBBLES == 3) {
+                c += (x * fq10_k1(tl & 3)) & 0x0F0F0F0Fu;
+            } else if constexpr (N_NIBBLES == 4) {
+                const uint32_t B = x * fq10_k1(tl & 3);
+                c += B - 15u * ((B >> 4) & 0x0F0F0F0Fu);
+            }
             uint32_t fv;
             if constexpr (F_BITS == 2) {
                 const uint32_t wfv = wf[tl >> 2];
@@ -205,15 +210,20 @@ struct DecW3Global<FQ10Code<L_BITS, KS_C, F_BITS, N_NIBBLES, SC, DELTA, P1, U4V_
     }
 };
 
-// Local-SMEM M=1 fused rot_2048 and warp-partitioned-N Stream-K decode for t5/t6.
-template <class Dec, int K_DIM>
+// Local-SMEM M=1 fused rot (2048 or 128) and warp-partitioned-N Stream-K decode for t5/t6/fq6.
+template <class Dec, int K_DIM, int ROT_IN = 2048>
 FQ_DEV void rot_sk_fq10p_m1_body(const SegTab& segs, int nseg, const uint16_t* __restrict__ in, const uint32_t* __restrict__ isign) {
     extern __shared__ int4 dec_sm[];
     int8_t* s_xq = reinterpret_cast<int8_t*>(dec_sm);
     float* tmp = reinterpret_cast<float*>(s_xq + K_DIM);
     __shared__ float s_amax, r_mx[4];
     __shared__ int s_sum, r_sum[4];
-    rot_2048_4w_one<K_DIM>(in, isign, s_xq, &s_amax, &s_sum, tmp, r_mx, r_sum);
+    if constexpr (ROT_IN == 2048) {
+        rot_2048_4w_one<K_DIM>(in, isign, s_xq, &s_amax, &s_sum, tmp, r_mx, r_sum);
+    } else {
+        static_assert(ROT_IN == 128, "rot_sk_fq10p_m1_body requires ROT_IN=2048 or 128");
+        rot_128_4w_one<K_DIM>(in, isign, s_xq, &s_amax, &s_sum, r_mx, r_sum);
+    }
     __syncthreads();
     int* sm = reinterpret_cast<int*>(tmp);
     const int wr = int(threadIdx.x) >> 5, lane = int(threadIdx.x) & 31, g = lane >> 2, t = lane & 3;

@@ -6,7 +6,7 @@ pub fn Functions(comptime C: type) type {
 }
 
 pub fn Pair(comptime C: type) type {
-    return struct { down: C.Function, up: C.Function };
+    return struct { down: C.Function, up: C.Function, qmmf: bool = false };
 }
 
 pub fn load(comptime C: type, m: *const C.Module) ?Functions(C) {

@@ -81,6 +81,15 @@ fn sized(g: Geometry, p: Call, live_context: bool) !Sizes {
         query,                                                try mul(&.{ p.rows, g.heads, 8, 4 }),
     } };
 }
+pub const Media = struct { rope3: u64, n: usize, delta: i32 };
+
+pub fn mediaOf(state: anytype) ?Media {
+    if (comptime !@hasField(@TypeOf(state.*), "vision")) return null;
+    const vis = state.vision orelse return null;
+    const r3 = vis.rope3 orelse return null;
+    return .{ .rope3 = r3.ptr, .n = vis.frame_end, .delta = vis.delta };
+}
+
 pub fn Kernels(comptime cuda: type) type {
     return struct {
         const Self = @This();
@@ -89,6 +98,8 @@ pub fn Kernels(comptime cuda: type) type {
         attention: cuda.Module,
         batch: cuda.Module,
         f: [names.len]cuda.Function = undefined,
+        prep_media: ?cuda.Function = null,
+        pool_media: ?cuda.Function = null,
         pub fn load(d: *const cuda.Driver, attention: []const u8, batch: []const u8) !Self {
             var a = try cuda.Module.load(d, attention);
             errdefer a.unload();
@@ -100,6 +111,12 @@ pub fn Kernels(comptime cuda: type) type {
                 out.f[i] = try (if (i == 3) b else a).function(name);
                 if (try out.f[i].attribute(.max_threads_per_block) < n) return error.Qwen4AttentionThreads;
             }
+            if (a.function("fn_attn_prep_media") catch null) |fm| if ((fm.attribute(.max_threads_per_block) catch 0) >= 256) {
+                out.prep_media = fm;
+            };
+            if (a.function("fn_qsa_pool_media") catch null) |fm| if ((fm.attribute(.max_threads_per_block) catch 0) >= 128) {
+                out.pool_media = fm;
+            };
             try out.f[4].allowDynamicShared(shared);
             return out;
         }
@@ -120,6 +137,9 @@ pub fn Kernels(comptime cuda: type) type {
             for (pointers) |v| a.add(v);
         }
         pub fn encode(k: *const Self, s: cuda.Stream, g: Geometry, p: Call, views: [23]View) !void {
+            return k.encodeMedia(s, g, p, views, null);
+        }
+        pub fn encodeMedia(k: *const Self, s: cuda.Stream, g: Geometry, p: Call, views: [23]View, media: ?Media) !void {
             if (s.d != k.attention.d) return error.Qwen4AttentionContext;
             const z = try sizes(g, p);
             const scratch = @import("cuda_scratch.zig");
@@ -158,12 +178,28 @@ pub fn Kernels(comptime cuda: type) type {
             // With zero query heads, fn_attn_prep reads [K, V, index] and writes the same cache rows.
             const heads = if (p.cache_only) 0 else g.heads;
             ints(&a, &.{ g.inputWidth(p.cache_only), heads, g.kv, g.index_heads, g.index_dim, g.rotary / 2 });
-            try k.go(s, 0, .{ p.rows, heads + g.kv + g.index_heads + 1, 1 }, 256, &a);
+            if (media) |m| {
+                const fm = k.prep_media orelse return error.Qwen4AttentionThreads;
+                a.add(m.rope3);
+                a.add(@as(c_int, @intCast(m.n)));
+                a.add(@as(c_int, m.delta));
+                try cuda.launch.launch(fm, .{ .grid = .{ .x = @intCast(p.rows), .y = @intCast(heads + g.kv + g.index_heads + 1), .z = 1 }, .block = .{ .x = 256 }, .shared = 0 }, s, &a);
+            } else {
+                try k.go(s, 0, .{ p.rows, heads + g.kv + g.index_heads + 1, 1 }, 256, &a);
+            }
             a = .{};
             ptrs(&a, &.{ pointers[11], pointers[12], pointers[1], pointers[5], pointers[6] });
             a.add(p.eps);
             ints(&a, &.{ p.rows, g.index_dim, g.rotary / 2, g.ratio });
-            try k.go(s, 1, .{ p.rows / g.ratio + 2, 1, 1 }, 128, &a);
+            if (media) |m| {
+                const fm = k.pool_media orelse return error.Qwen4AttentionThreads;
+                a.add(m.rope3);
+                a.add(@as(c_int, @intCast(m.n)));
+                a.add(@as(c_int, m.delta));
+                try cuda.launch.launch(fm, .{ .grid = .{ .x = @intCast(p.rows / g.ratio + 2), .y = 1, .z = 1 }, .block = .{ .x = 128 }, .shared = 0 }, s, &a);
+            } else {
+                try k.go(s, 1, .{ p.rows / g.ratio + 2, 1, 1 }, 128, &a);
+            }
             if (p.cache_only) return;
             if (z.sparse) {
                 a = .{};

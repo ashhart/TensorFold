@@ -27,6 +27,7 @@ test "Qwen4 CUDA FITQ: every rate and rot_128 rot_256 rot_512 validate their exa
         const sn = try std.fmt.allocPrint(a, "s.{d}", .{rot});
         try fixture.addSigns(&f, sn, 512, rot);
         for (std.enums.values(C.fitq.Code)) |code| {
+            if (!code.isV1()) continue;
             const name = try std.fmt.allocPrint(a, "w.{s}.{d}", .{ @tagName(code), rot });
             const cd = if (code == .plain8) null else fq.Code.parse(@tagName(code)).?;
             try fixture.addMatrix(&f, name, cd, 128, 512, rot, sn);
@@ -384,7 +385,7 @@ test "Qwen4 CUDA FITQ: admission overflow returns errors before allocation" {
     try t.expectError(error.Overflow, storage.moeWorkBytes(C, 1, 8, max, 512, 2048));
     try t.expectError(error.Overflow, storage.moeWorkBytes(C, 1, 8, 256, max / 16, 2048));
     try t.expectError(error.Overflow, storage.moeWorkBytes(C, 1, 8, 256, 512, max));
-    inline for (.{ "dense_work", "moe_work", "expert_out", "tables", "router" }) |field| {
+    inline for (.{ "dense_work", "dense_once", "moe_work", "expert_out", "tables", "router" }) |field| {
         var plan: storage.Plan = .{ .buf = max };
         @field(plan, field) = 1;
         try t.expectError(error.Overflow, plan.kept());
@@ -496,4 +497,50 @@ test "Qwen4 CUDA FITQ: every call supplies Act and preserves the intermediate BF
     try t.expect(std.mem.indexOf(u8, source, "module.function(\"qwen4_dense_act\")") != null);
     const kernels = @embedFile("../../../kernels/cuda/qwen4_hc.cu");
     try t.expect(std.mem.indexOf(u8, kernels, "tf_wo_round(tf_wo_bf(tf_wo_round(hc_silu(tf_wo_bf(gate[at]))))*tf_wo_bf(up[at]))") != null);
+}
+
+test "Qwen4 CUDA FITQ 2.0: code2 mapping, dense group coalescing, QMMF eligibility, and WY GDN bounds" {
+    const cases = [_]struct { fq.v2.Code, C.fitq.Code }{
+        .{ .fq2, .fq2 }, .{ .fq2p5, .fq2p5 }, .{ .fq3, .fq3 }, .{ .fq3p5, .t3p5 }, .{ .fq4, .t4 }, .{ .fq5, .t5 }, .{ .fq6, .fq6 },
+    };
+    for (cases) |tc| {
+        const r: contract.Record = .{ .name = "w", .kind = .@"packed", .layer = 0, .role = "", .rank = 2, .shape = .{ 128, 512, 1, 1, 1 }, .code2 = tc[0] };
+        try t.expectEqual(tc[1], try storage.code(C, &r));
+    }
+    const unsupported: contract.Record = .{ .name = "w", .kind = .@"packed", .layer = 0, .role = "", .rank = 2, .shape = .{ 128, 512, 1, 1, 1 }, .code2 = .fq1 };
+    try t.expectError(error.UnsupportedFitqCode, storage.code(C, &unsupported));
+    try t.expectEqual(@as(u32, 2048), storage.cap(2048));
+    try t.expectEqual(@as(u32, 2048), storage.cap(4096));
+
+    const r_q: contract.Record = .{ .name = "model.layers.0.self_attn.q_proj.weight", .kind = .@"packed", .layer = 0, .role = "", .rank = 2, .shape = .{ 8192, 2048, 1, 1, 1 }, .code2 = .fq6, .rot_in = 128, .sign_in = "s" };
+    const r_k: contract.Record = .{ .name = "model.layers.0.self_attn.k_proj.weight", .kind = .@"packed", .layer = 0, .role = "", .rank = 2, .shape = .{ 512, 2048, 1, 1, 1 }, .code2 = .fq6, .rot_in = 128, .sign_in = "s" };
+    const r_v: contract.Record = .{ .name = "model.layers.0.self_attn.v_proj.weight", .kind = .@"packed", .layer = 0, .role = "", .rank = 2, .shape = .{ 512, 2048, 1, 1, 1 }, .code2 = .fq6, .rot_in = 128, .sign_in = "s" };
+    const grp = [_]contract.Projection{ .{ .first = &r_q }, .{ .first = &r_k }, .{ .first = &r_v } };
+    try t.expectEqual(@as(usize, 3), storage.denseGroupLen(&grp, 0));
+
+    const qmmf_bf16 = @import("cuda_qmmf_bf16.zig");
+    try t.expect(qmmf_bf16.eligibleShape(256, 8192, 0x1000, 256 * 8192 * 2));
+    try t.expect(!qmmf_bf16.eligibleShape(248320, 2048, 0x1000, 248320 * 2048 * 2));
+    try t.expect(!qmmf_bf16.eligibleShape(64, 2048, 0x1000, 64 * 2048 * 2));
+    try t.expect(!qmmf_bf16.eligibleShape(256, 8192, 0x1004, 256 * 8192 * 2));
+    try t.expect(!qmmf_bf16.eligibleShape(256, 8192, 0x1000, 256 * 8192 * 2 - 1));
+    try t.expect(qmmf_bf16.narrowShape(4, 8192, 0x1000, 4 * 8192 * 2));
+    try t.expect(qmmf_bf16.narrowShape(32, 2048, 0x1000, 32 * 2048 * 2));
+    try t.expect(!qmmf_bf16.narrowShape(0, 2048, 0x1000, 4096));
+    try t.expect(!qmmf_bf16.narrowShape(65, 2048, 0x1000, 65 * 2048 * 2));
+    try t.expect(!qmmf_bf16.narrowShape(32, 2048, 0x1008, 32 * 2048 * 2));
+
+    const gdn = @import("cuda_gdn.zig");
+    const gp: gdn.Params = .{ .rows = 2048, .keys = 16, .values = 32, .eps = 1e-6 };
+    const lay = try gdn.wyLayout(gp);
+    try t.expectEqual(@as(usize, 128 << 20), lay.main_bytes);
+    try t.expectEqual(@as(usize, 786432), lay.aux_bytes);
+    try t.expect(gdn.wyScratchFits(gp, .{ .main = 0x10000, .main_len = lay.main_bytes, .aux = 0x20000, .aux_len = lay.aux_bytes }));
+    try t.expect(!gdn.wyScratchFits(gp, .{ .main = 0x10000, .main_len = lay.main_bytes - 1, .aux = 0x20000, .aux_len = lay.aux_bytes }));
+    try t.expect(!gdn.wyScratchFits(gp, .{ .main = 0x10008, .main_len = lay.main_bytes, .aux = 0x20000, .aux_len = lay.aux_bytes }));
+    try t.expect(!gdn.wyScratchFits(gp, .{ .main = 0x10000, .main_len = lay.main_bytes, .aux = 0, .aux_len = lay.aux_bytes }));
+}
+
+test {
+    _ = @import("cuda_decode_graph.zig");
 }

@@ -7,10 +7,12 @@ pub fn State(comptime B: type) type {
         const Self = @This();
         pub const View = struct { buffer: B.Buffer, offset: usize, len: usize };
         pub const VisionSpan = struct { at: u32, n: u32, row: u32 };
+        const has_cuda_rope3 = @typeInfo(B.Buffer) == .@"struct" and @hasField(B.Buffer, "ptr") and @hasField(B.Buffer, "len");
         pub const Vision = struct {
             rows: B.Buffer,
             spans: []const VisionSpan,
             pos3: []const i32,
+            rope3: if (has_cuda_rope3) ?B.Buffer else void = if (has_cuda_rope3) null else {},
             frame_end: u32,
             delta: i32,
             pub fn atPos(v: *const Vision, pos: usize) [3]i32 {
@@ -67,6 +69,7 @@ pub fn State(comptime B: type) type {
             s.rows = 0;
             s.phase = .released;
             s.base_flags = .{};
+            s.last_only_run = false;
             s.vision = null;
         }
         pub fn isReleased(s: *const Self) bool {

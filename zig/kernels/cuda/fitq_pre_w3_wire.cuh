@@ -46,11 +46,15 @@ extern "C" __global__ void __launch_bounds__(256, 2) tf_fitq_pre_plain8_sk_w3(
     TF_W3_PRE4_CASE(2, SyAvT3,   SC, tf_fitq::Pre4W3::W_MAX_T6) \
     TF_W3_PRE4_CASE(3, Fq10T3p5, SC, tf_fitq::Pre4W3::W_MAX_T6) \
     TF_W3_PRE4_CASE(4, Fq10T4,   SC, tf_fitq::Pre4W3::W_MAX_T6) \
-    TF_W3_PRE4_CASE(5, Fq10T5,   SC, tf_fitq::Pre4W3::W_MAX_T6)
+    TF_W3_PRE4_CASE(5, Fq10T5,   SC, tf_fitq::Pre4W3::W_MAX_T6) \
+    TF_W3_PRE4_CASE(8, Fq20Fq2,  SC, tf_fitq::Pre4W3::W_MAX_T6) \
+    TF_W3_PRE4_CASE(9, Fq20Fq2p5, SC, tf_fitq::Pre4W3::W_MAX_T6) \
+    TF_W3_PRE4_CASE(10, Fq20Fq3, SC, tf_fitq::Pre4W3::W_MAX_T6)
 
 #define TF_W3_PRE4_SW_T6(SC) \
     TF_W3_PRE4_SW_L3(SC) \
-    TF_W3_PRE4_CASE(6, Fq10T6,   SC, tf_fitq::Pre4W3::W_MAX_T6)
+    TF_W3_PRE4_CASE(6, Fq10T6,   SC, tf_fitq::Pre4W3::W_MAX_T6) \
+    TF_W3_PRE4_CASE(11, Fq20Fq6, SC, tf_fitq::Pre4W3::W_MAX_T6)
 
 #define TF_W3_PRE4_SW_ALL(SC) \
     TF_W3_PRE4_CASE(0, SyAv4f4,  SC, tf_fitq::Pre4W3::W_MAX_ALL) \
@@ -60,7 +64,11 @@ extern "C" __global__ void __launch_bounds__(256, 2) tf_fitq_pre_plain8_sk_w3(
     TF_W3_PRE4_CASE(4, Fq10T4,   SC, tf_fitq::Pre4W3::W_MAX_ALL) \
     TF_W3_PRE4_CASE(5, Fq10T5,   SC, tf_fitq::Pre4W3::W_MAX_ALL) \
     TF_W3_PRE4_CASE(6, Fq10T6,   SC, tf_fitq::Pre4W3::W_MAX_ALL) \
-    TF_W3_PRE4_CASE(7, T8,       SC, tf_fitq::Pre4W3::W_MAX_ALL)
+    TF_W3_PRE4_CASE(7, T8,       SC, tf_fitq::Pre4W3::W_MAX_ALL) \
+    TF_W3_PRE4_CASE(8, Fq20Fq2,  SC, tf_fitq::Pre4W3::W_MAX_ALL) \
+    TF_W3_PRE4_CASE(9, Fq20Fq2p5, SC, tf_fitq::Pre4W3::W_MAX_ALL) \
+    TF_W3_PRE4_CASE(10, Fq20Fq3, SC, tf_fitq::Pre4W3::W_MAX_ALL) \
+    TF_W3_PRE4_CASE(11, Fq20Fq6, SC, tf_fitq::Pre4W3::W_MAX_ALL)
 
 #define TF_W3_PRE4_KERN(NAME, MB, SW) \
     extern "C" __global__ void __launch_bounds__(128, MB) NAME##_rf( \
@@ -101,7 +109,11 @@ TF_W3_PRE4_KERN(tf_fitq_pre4_mix_w3,    4, TF_W3_PRE4_SW_ALL)
     TF_W3_PRE8_CASE(3, Fq10T3p5, SC, tf_fitq::Pre8W3::W_MAX_T6) \
     TF_W3_PRE8_CASE(4, Fq10T4,   SC, tf_fitq::Pre8W3::W_MAX_T6) \
     TF_W3_PRE8_CASE(5, Fq10T5,   SC, tf_fitq::Pre8W3::W_MAX_T6) \
-    TF_W3_PRE8_CASE(6, Fq10T6,   SC, tf_fitq::Pre8W3::W_MAX_T6)
+    TF_W3_PRE8_CASE(6, Fq10T6,   SC, tf_fitq::Pre8W3::W_MAX_T6) \
+    TF_W3_PRE8_CASE(8, Fq20Fq2,  SC, tf_fitq::Pre8W3::W_MAX_T6) \
+    TF_W3_PRE8_CASE(9, Fq20Fq2p5, SC, tf_fitq::Pre8W3::W_MAX_T6) \
+    TF_W3_PRE8_CASE(10, Fq20Fq3, SC, tf_fitq::Pre8W3::W_MAX_T6) \
+    TF_W3_PRE8_CASE(11, Fq20Fq6, SC, tf_fitq::Pre8W3::W_MAX_T6)
 
 #define TF_W3_PRE8_SW_ALL(SC) \
     TF_W3_PRE8_CASE(0, SyAv4f4,  SC, tf_fitq::Pre8W3::W_MAX_ALL) \
@@ -111,7 +123,11 @@ TF_W3_PRE4_KERN(tf_fitq_pre4_mix_w3,    4, TF_W3_PRE4_SW_ALL)
     TF_W3_PRE8_CASE(4, Fq10T4,   SC, tf_fitq::Pre8W3::W_MAX_ALL) \
     TF_W3_PRE8_CASE(5, Fq10T5,   SC, tf_fitq::Pre8W3::W_MAX_ALL) \
     TF_W3_PRE8_CASE(6, Fq10T6,   SC, tf_fitq::Pre8W3::W_MAX_ALL) \
-    TF_W3_PRE8_CASE(7, T8,       SC, tf_fitq::Pre8W3::W_MAX_ALL)
+    TF_W3_PRE8_CASE(7, T8,       SC, tf_fitq::Pre8W3::W_MAX_ALL) \
+    TF_W3_PRE8_CASE(8, Fq20Fq2,  SC, tf_fitq::Pre8W3::W_MAX_ALL) \
+    TF_W3_PRE8_CASE(9, Fq20Fq2p5, SC, tf_fitq::Pre8W3::W_MAX_ALL) \
+    TF_W3_PRE8_CASE(10, Fq20Fq3, SC, tf_fitq::Pre8W3::W_MAX_ALL) \
+    TF_W3_PRE8_CASE(11, Fq20Fq6, SC, tf_fitq::Pre8W3::W_MAX_ALL)
 
 #define TF_W3_PRE8_KERN(NAME, SW) \
     extern "C" __global__ void __launch_bounds__(256, 2) NAME##_rf( \
@@ -166,6 +182,10 @@ TF_W3_DENSE_DIRECT(t4, Fq10T4)
 TF_W3_DENSE_DIRECT(t5, Fq10T5)
 TF_W3_DENSE_DIRECT(t6, Fq10T6)
 TF_W3_DENSE_DIRECT(plain8, T8)
+TF_W3_DENSE_DIRECT(fq2, Fq20Fq2)
+TF_W3_DENSE_DIRECT(fq2p5, Fq20Fq2p5)
+TF_W3_DENSE_DIRECT(fq3, Fq20Fq3)
+TF_W3_DENSE_DIRECT(fq6, Fq20Fq6)
 
 // ===== Uniform-code MoE Prefill: 4-warp 4x1 direct-from-sW (30.5 KiB t2..t6 / 36.5 KiB all8, fused scatter) =====
 #define TF_W3_PRE4_UNI_KERN(NAME, MB, SW) \
@@ -211,6 +231,10 @@ TF_W3_DENSE_4W64(t4, Fq10T4)
 TF_W3_DENSE_4W64(t5, Fq10T5)
 TF_W3_DENSE_4W64(t6, Fq10T6)
 TF_W3_DENSE_4W64(plain8, T8)
+TF_W3_DENSE_4W64(fq2, Fq20Fq2)
+TF_W3_DENSE_4W64(fq2p5, Fq20Fq2p5)
+TF_W3_DENSE_4W64(fq3, Fq20Fq3)
+TF_W3_DENSE_4W64(fq6, Fq20Fq6)
 
 extern "C" __global__ void __launch_bounds__(128, 3) tf_fitq_pre_w3_4w16_t5(
     const __grid_constant__ tf_fitq::SegTab segs, int nseg, int rows,
@@ -222,6 +246,11 @@ extern "C" __global__ void __launch_bounds__(128, 3) tf_fitq_pre_w3_4w16_t6(
     int nsplits, int* sk_buf, unsigned* sk_cnt) {
     tf_fitq::gpre_dense_w3_4w_dyn_body<tf_fitq::Fq10T6, 2>(segs, nseg, rows, nsplits, sk_buf, sk_cnt);
 }
+extern "C" __global__ void __launch_bounds__(128, 3) tf_fitq_pre_w3_4w16_fq6(
+    const __grid_constant__ tf_fitq::SegTab segs, int nseg, int rows,
+    int nsplits, int* sk_buf, unsigned* sk_cnt) {
+    tf_fitq::gpre_dense_w3_4w_dyn_body<tf_fitq::Fq20Fq6, 2>(segs, nseg, rows, nsplits, sk_buf, sk_cnt);
+}
 extern "C" __global__ void __launch_bounds__(128, 3) tf_fitq_pre_w3_4w32_t5(
     const __grid_constant__ tf_fitq::SegTab segs, int nseg, int rows,
     int nsplits, int* sk_buf, unsigned* sk_cnt) {
@@ -231,6 +260,11 @@ extern "C" __global__ void __launch_bounds__(128, 3) tf_fitq_pre_w3_4w32_t6(
     const __grid_constant__ tf_fitq::SegTab segs, int nseg, int rows,
     int nsplits, int* sk_buf, unsigned* sk_cnt) {
     tf_fitq::gpre_dense_w3_4w_dyn_body<tf_fitq::Fq10T6, 4>(segs, nseg, rows, nsplits, sk_buf, sk_cnt);
+}
+extern "C" __global__ void __launch_bounds__(128, 3) tf_fitq_pre_w3_4w32_fq6(
+    const __grid_constant__ tf_fitq::SegTab segs, int nseg, int rows,
+    int nsplits, int* sk_buf, unsigned* sk_cnt) {
+    tf_fitq::gpre_dense_w3_4w_dyn_body<tf_fitq::Fq20Fq6, 4>(segs, nseg, rows, nsplits, sk_buf, sk_cnt);
 }
 extern "C" __global__ void __launch_bounds__(128, 3) tf_fitq_pre_w3_4w32_plain8(
     const __grid_constant__ tf_fitq::SegTab segs, int nseg, int rows,

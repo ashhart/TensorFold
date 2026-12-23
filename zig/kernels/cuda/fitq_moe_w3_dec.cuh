@@ -93,7 +93,7 @@ template <> struct W3SplitDec<T8> {
 template <int L_BITS, int KS_C, int F_BITS, int N_NIBBLES, uint32_t SC, uint32_t DELTA, bool P1, int U4V_NT4, bool U4V_R2, bool GX_U4>
 struct W3SplitDec<FQ10Code<L_BITS, KS_C, F_BITS, N_NIBBLES, SC, DELTA, P1, U4V_NT4, U4V_R2, GX_U4>> {
     using Dec = FQ10Code<L_BITS, KS_C, F_BITS, N_NIBBLES, SC, DELTA, P1, U4V_NT4, U4V_R2, GX_U4>;
-    static constexpr int NC = (KS_C == 6) ? 4 : 5;
+    static constexpr int NC = (KS_C == 6) ? 4 : (KS_C == 8) ? 5 : 6;
     static constexpr int C_CH = Dec::W_C / 4;
 
     FQ_DEV static void load_c(const uint4* __restrict__ sw4, int wr, int lane, uint32_t (&wc)[NC]) {
@@ -111,10 +111,24 @@ struct W3SplitDec<FQ10Code<L_BITS, KS_C, F_BITS, N_NIBBLES, SC, DELTA, P1, U4V_N
                 const uint4 c = sw4[2 * 32 + lane];
                 wc[0] = c.x; wc[1] = c.y; wc[2] = c.z; wc[3] = c.w;
             }
-        } else {
+        } else if constexpr (KS_C == 8) {
             const uint4 p = sw4[((wr + 3) & 3) * 32 + lane];
             const uint4 c = sw4[wr * 32 + lane];
             wc[0] = p.w; wc[1] = c.x; wc[2] = c.y; wc[3] = c.z; wc[4] = c.w;
+        } else {
+            if (wr == 0) {
+                const uint4 p = sw4[4 * 32 + lane], c0 = sw4[0 * 32 + lane], c1 = sw4[1 * 32 + lane];
+                wc[0] = p.w; wc[1] = c0.x; wc[2] = c0.y; wc[3] = c0.z; wc[4] = c0.w; wc[5] = c1.x;
+            } else if (wr == 1) {
+                const uint4 c0 = sw4[1 * 32 + lane], c1 = sw4[2 * 32 + lane];
+                wc[0] = c0.x; wc[1] = c0.y; wc[2] = c0.z; wc[3] = c0.w; wc[4] = c1.x; wc[5] = c1.y;
+            } else if (wr == 2) {
+                const uint4 c0 = sw4[2 * 32 + lane], c1 = sw4[3 * 32 + lane];
+                wc[0] = c0.y; wc[1] = c0.z; wc[2] = c0.w; wc[3] = c1.x; wc[4] = c1.y; wc[5] = c1.z;
+            } else {
+                const uint4 c0 = sw4[3 * 32 + lane], c1 = sw4[4 * 32 + lane];
+                wc[0] = c0.z; wc[1] = c0.w; wc[2] = c1.x; wc[3] = c1.y; wc[4] = c1.z; wc[5] = c1.w;
+            }
         }
     }
 
@@ -136,8 +150,16 @@ struct W3SplitDec<FQ10Code<L_BITS, KS_C, F_BITS, N_NIBBLES, SC, DELTA, P1, U4V_N
             if constexpr (L_BITS < 32) x &= ((1u << L_BITS) - 1u);
             const uint32_t A = x * fq10_k0(tl & 3);
             uint32_t c = A - 15u * ((A >> 4) & 0x0F0F0F0Fu);
-            if constexpr (N_NIBBLES == 3) c += (x * fq10_k1(tl & 3)) & 0x0F0F0F0Fu;
-            if constexpr (F_BITS == 2 && DELTA == 4 && SC == 1) {
+            if constexpr (N_NIBBLES == 3) {
+                c += (x * fq10_k1(tl & 3)) & 0x0F0F0F0Fu;
+            } else if constexpr (N_NIBBLES == 4) {
+                const uint32_t B = x * fq10_k1(tl & 3);
+                c += B - 15u * ((B >> 4) & 0x0F0F0F0Fu);
+            }
+            if constexpr (F_BITS == 0) {
+                if constexpr (SC == 1) a[i] = c;
+                else a[i] = SC * c;
+            } else if constexpr (F_BITS == 2 && DELTA == 4 && SC == 1) {
                 const uint32_t wfv = wf[(tl - 8 * DJ) >> 2];
                 const int sh = tl & 3;
                 uint32_t dfv;
@@ -148,7 +170,10 @@ struct W3SplitDec<FQ10Code<L_BITS, KS_C, F_BITS, N_NIBBLES, SC, DELTA, P1, U4V_N
                 a[i] = c + dfv;
             } else {
                 uint32_t fv;
-                if constexpr (F_BITS == 2) {
+                if constexpr (F_BITS == 1) {
+                    const int sh = tl & 7;
+                    fv = (sh == 0) ? (wf[0] & 0x01010101u) : ((wf[0] >> sh) & 0x01010101u);
+                } else if constexpr (F_BITS == 2) {
                     const uint32_t wfv = wf[(tl - 8 * DJ) >> 2];
                     const int sh = tl & 3;
                     fv = (sh == 0) ? (wfv & 0x03030303u) : ((wfv >> (2 * sh)) & 0x03030303u);
@@ -201,7 +226,17 @@ struct W3SplitDec<FQ10Code<L_BITS, KS_C, F_BITS, N_NIBBLES, SC, DELTA, P1, U4V_N
         }
         uint32_t wc[NC];
         load_c(sw4, wr, lane, wc);
-        if constexpr (F_BITS == 3) {
+        if constexpr (F_BITS == 0) {
+            dec_one<0, 0>(wc, nullptr, a00); dec_one<0, 1>(wc, nullptr, a01);
+            dec_one<1, 0>(wc, nullptr, a10); dec_one<1, 1>(wc, nullptr, a11);
+        } else if constexpr (F_BITS == 1) {
+            const uint4 f0 = sw4[(C_CH + (wr >> 1)) * 32 + lane];
+            uint32_t wf[1];
+            wf[0] = ((wr & 1) == 0) ? f0.x : f0.z;
+            dec_one<0, 0>(wc, wf, a00); dec_one<0, 1>(wc, wf, a01);
+            wf[0] = ((wr & 1) == 0) ? f0.y : f0.w;
+            dec_one<1, 0>(wc, wf, a10); dec_one<1, 1>(wc, wf, a11);
+        } else if constexpr (F_BITS == 3) {
             const int bch = C_CH + ((3 * wr) >> 1);
             const uint4 f0 = sw4[bch * 32 + lane], f1 = sw4[(bch + 1) * 32 + lane];
             uint32_t wf[3];

@@ -18,7 +18,16 @@ pub const ResidencyBudget = budget_mod.ResidencyBudget;
 
 const base_addr: u64 = 0x10000;
 
-fn checkScales(bytes: []const u8) !void {
+fn checkScales(bytes: []const u8, is_f32: bool) !void {
+    if (is_f32) {
+        if (bytes.len % 4 != 0) return error.FitqMissingPart;
+        var i: usize = 0;
+        while (i < bytes.len) : (i += 4) {
+            const bits = std.mem.readInt(u32, bytes[i..][0..4], .little);
+            if (bits < 0x0080_0000 or bits >= 0x7F80_0000) return error.BadRowScale;
+        }
+        return;
+    }
     if (bytes.len % 2 != 0) return error.FitqMissingPart;
     var i: usize = 0;
     while (i < bytes.len) : (i += 2) {
@@ -165,9 +174,9 @@ pub fn Planner(comptime C: type) type {
         pub fn verifyRowsForCode(code: host.Code, dims: u32) u32 {
             if (dims >= 4096) return 128;
             return switch (code) {
-                .t3, .t3p5, .t4, .t5 => 448,
-                .t2, .t2p5 => 512,
-                .t6 => 256,
+                .t3, .t3p5, .t4, .t5, .fq3 => 448,
+                .t2, .t2p5, .fq2, .fq2p5 => 512,
+                .t6, .fq6 => 256,
                 .plain8 => 128,
             };
         }
@@ -197,7 +206,7 @@ pub fn Planner(comptime C: type) type {
                 if (!(r.unit > 0) or !std.math.isFinite(r.unit)) return error.BadUnit;
                 if (@as(f64, @as(f32, @floatCast(r.unit))) != r.unit) return error.BadUnit;
             }
-            try checkScales(r.parts.s_row);
+            try checkScales(r.parts.s_row, r.s_row_f32);
             if (r.rot_out == 1) {
                 if (r.parts.out_signs.len != 0) return error.FitqShape;
             } else {

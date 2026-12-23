@@ -44,9 +44,9 @@ const pre_threads = 256;
 pub const prompt_shared = host.prompt_shared;
 
 /// Split-trellis V=4 codes with zero-sum u4v (_4v) and 2-stage PIPE1 (_p_1, _p_2) instances.
-const fq10s = [_]Code{ .t3p5, .t4, .t5, .t6 };
+const fq10s = [_]Code{ .t3p5, .t4, .t5, .t6, .fq2, .fq2p5, .fq3, .fq6 };
 /// KS_C=8 split-trellis codes served by the warp-partitioned-N 1..8 row kernel (fitq_dec_wn.cuh).
-pub const wn_codes = [_]Code{ .t4, .t5, .t6 };
+pub const wn_codes = [_]Code{ .t4, .t5, .t6, .fq6 };
 fn fq10Index(c: Code) ?usize {
     inline for (fq10s, 0..) |n, i| if (c == n) return i;
     return null;
@@ -96,7 +96,9 @@ pub const Kernels = struct {
     pre_mod: Module,
     fused: fuse.Fused,
     repack_fn: Function,
+    repack_v2_fn: Function,
     repack_u8_fn: Function,
+    srow_f32_to_f16_fn: Function,
     rows_fn: Function,
     f32_to_bf16_fn: Function,
     qplane_fns: [codes.len]Function,
@@ -169,6 +171,31 @@ pub const Kernels = struct {
         }
         inline for (.{ @as(i32, @intCast(code.words())), dst }) |v| a.add(v);
         try launch.launch(k.repack_fn, .{ .grid = .{ .x = grid, .y = 1, .z = 1 }, .block = .{ .x = 256 } }, s, &a);
+    }
+
+    /// Repack FITQ 2.0 input-major `streams` (or plain8 `u8`) at `src` into kernel layout at `dst`.
+    pub fn repackV2(k: *const Kernels, s: Stream, code: Code, src: u64, n: u32, kk: u32, dst: u64) !void {
+        const bytes = try host.layout(code, n, kk);
+        if (src % 16 != 0 or dst % 16 != 0) return error.FitqShape;
+        const grid: u32 = @intCast(@min((bytes / 16 + 255) / 256, 4096));
+        var a: launch.Args = .{};
+        inline for (.{ src, @as(i32, @intCast(n)), @as(i32, @intCast(kk)) }) |v| a.add(v);
+        if (code == .plain8) {
+            a.add(dst);
+            return launch.launch(k.repack_u8_fn, .{ .grid = .{ .x = grid, .y = 1, .z = 1 }, .block = .{ .x = 256 } }, s, &a);
+        }
+        inline for (.{ @as(i32, @intCast(code.words())), dst }) |v| a.add(v);
+        try launch.launch(k.repack_v2_fn, .{ .grid = .{ .x = grid, .y = 1, .z = 1 }, .block = .{ .x = 256 } }, s, &a);
+    }
+
+    /// Convert FITQ 2.0 fp32 `s_row` to fp16 bits on device, incrementing `*bad_count` on any invalid entry.
+    pub fn srowF32ToF16(k: *const Kernels, s: Stream, src: u64, dst: u64, count: u32, bad_count: u64) !void {
+        if (count == 0) return;
+        if (src % 4 != 0 or dst % 2 != 0 or bad_count % 4 != 0) return error.FitqShape;
+        const grid: u32 = @min((count + 255) / 256, 4096);
+        var a: launch.Args = .{};
+        inline for (.{ src, dst, @as(i32, @intCast(count)), bad_count }) |v| a.add(v);
+        try launch.launch(k.srow_f32_to_f16_fn, .{ .grid = .{ .x = grid, .y = 1, .z = 1 }, .block = .{ .x = 256 } }, s, &a);
     }
 
     /// Produce int8 activation rows `x` from bf16 `in[rows][ldi]` with optional Hadamard sign rotation.

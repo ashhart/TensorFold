@@ -109,6 +109,10 @@ fn sk16Index(c: Code) ?usize {
         .t5 => 2,
         .t6 => 3,
         .plain8 => 4,
+        .fq2 => 5,
+        .fq2p5 => 6,
+        .fq3 => 7,
+        .fq6 => 8,
         else => null,
     };
 }
@@ -119,6 +123,10 @@ fn fq10Index(c: Code) ?usize {
         .t4 => 1,
         .t5 => 2,
         .t6 => 3,
+        .fq2 => 4,
+        .fq2p5 => 5,
+        .fq3 => 6,
+        .fq6 => 7,
         else => null,
     };
 }
@@ -129,12 +137,12 @@ pub const Kernels = struct {
     t3p5_4v_mb3_grid: [2]u32,
     plain8_hp2_fns: [2]Function,
     plain8_hp2_grid: [2]u32,
-    sk4v_fns: [4]Function,
-    sk4v_grid: [4]u32,
-    sk8_fns: [4]Function,
-    sk8_grid: [4]u32,
-    sk16_fns: [5]Function,
-    sk16_grid: [5]u32,
+    sk4v_fns: [8]Function,
+    sk4v_grid: [8]u32,
+    sk8_fns: [8]Function,
+    sk8_grid: [8]u32,
+    sk16_fns: [9]Function,
+    sk16_grid: [9]u32,
     plain8_4c_fns: [2]Function,
     plain8_4c_grid: [2]u32,
     plain8_u1_fns: [2]Function,
@@ -222,17 +230,17 @@ pub const Kernels = struct {
             r.plain8_hp2_fns[v] = hp2;
             r.plain8_hp2_grid[v] = sms * @max(try hp2.occupancy(dec_threads, decShared(2)), 1);
         }
-        inline for (.{ "t3p5", "t4", "t5", "t6" }, 0..) |nm, i| {
+        inline for (.{ "t3p5", "t4", "t5", "t6", "fq2", "fq2p5", "fq3", "fq6" }, 0..) |nm, i| {
             const f = try dec_mod.function("tf_fitq_dec_sk_" ++ nm ++ "_4v");
             r.sk4v_fns[i] = f;
             r.sk4v_grid[i] = sms * @max(try f.occupancy(dec_threads, decShared(1)), 1);
         }
-        inline for (.{ "t3p5_p3_1", "t4_p3_1", "t5_p3_1", "t6_p_1" }, 0..) |nm, i| {
+        inline for (.{ "t3p5_p3_1", "t4_p3_1", "t5_p3_1", "t6_p_1", "fq2_p_1", "fq2p5_p_1", "fq3_p_1", "fq6_p_1" }, 0..) |nm, i| {
             const f = try dec_mod.function("tf_fitq_dec_sk_" ++ nm);
             r.sk8_fns[i] = f;
             r.sk8_grid[i] = sms * @max(try f.occupancy(dec_threads, decShared(1)), 1);
         }
-        inline for (.{ "t3p5_p_2", "t4_p_2", "t5_p_2", "t6_p_2", "plain8_p3_2" }, 0..) |nm, i| {
+        inline for (.{ "t3p5_p_2", "t4_p_2", "t5_p_2", "t6_p_2", "plain8_p3_2", "fq2_p_2", "fq2p5_p_2", "fq3_p_2", "fq6_p_2" }, 0..) |nm, i| {
             const f = try dec_mod.function("tf_fitq_dec_sk_" ++ nm);
             r.sk16_fns[i] = f;
             r.sk16_grid[i] = sms * @max(try f.occupancy(dec_threads, decShared(2)), 1);

@@ -1,10 +1,10 @@
 //! FITQ A8 kernels' host side without a device: code types, kernel-order sizes, segment table, and split plans.
 const std = @import("std");
 
-const words_v1 = [_]u32{ 16, 20, 24, 28, 32, 40, 48, 64 };
-const centre_v1 = [_]i32{ 32347, 32347, 32347, 5376, 7296, 29312, 28800, 32768 };
+const words_v1 = [_]u32{ 16, 20, 24, 28, 32, 40, 48, 64, 16, 20, 24, 48 };
+const centre_v1 = [_]i32{ 32347, 32347, 32347, 5376, 7296, 29312, 28800, 32768, 5760, 5760, 4864, 30720 };
 
-/// The eight FITQ matrix encodings decoded by the CUDA kernels (SPEC §6.1, §6.4-6.6, plus plain8).
+/// FITQ matrix encodings decoded by the CUDA kernels (v1 t2..t6, plain8, plus v2 fq2, fq2p5, fq3, fq6).
 pub const Code = enum(u8) {
     t2,
     t2p5,
@@ -14,6 +14,10 @@ pub const Code = enum(u8) {
     t5,
     t6,
     plain8,
+    fq2,
+    fq2p5,
+    fq3,
+    fq6,
     /// u32 words per 16 x 16 tile (SPEC §6.1; plain8: 256 bytes = 64 words).
     pub fn words(c: Code) u32 {
         return words_v1[@backingInt(c)];
@@ -26,9 +30,13 @@ pub const Code = enum(u8) {
     pub fn centre(c: Code) f32 {
         return @as(f32, @floatFromInt(c.centre256())) / 256.0;
     }
-    /// Split-trellis V=4 codes (t3p5..t6): fast u4v path (Matrix.vsum, Kernels.decode4) and 2-stage PIPE1.
+    /// Split-trellis V=4 codes (t3p5..t6, fq2..fq6): fast u4v path (Matrix.vsum, Kernels.decode4) and PIPE1.
     pub fn fq10(c: Code) bool {
-        return c == .t3p5 or c == .t4 or c == .t5 or c == .t6;
+        return @backingInt(c) >= 3 and c != .plain8;
+    }
+    /// Whether this code is one of the eight FITQ 1.0 codes (0..7).
+    pub fn isV1(c: Code) bool {
+        return @backingInt(c) < 8;
     }
     /// Whether this code's fast u4v decode path reads per-row value sums (Matrix.vsum).
     pub fn hasVsum(c: Code) bool {
@@ -144,7 +152,7 @@ pub fn narrowAccBytes(n: u32, nks: u32) usize {
 pub const wn_max_splits: u32 = 32;
 /// Whether `code` is served by the warp-partitioned-N 1..8 row decode kernel (fitq_dec_wn.cuh).
 pub fn wnCode(code: Code) bool {
-    return code == .t4 or code == .t5 or code == .t6;
+    return code == .t4 or code == .t5 or code == .t6 or code == .fq6;
 }
 /// Split-K count for narrow_wn (128t, MB=4 -> up to 4*sms CTAs) on `blocks` 128-row blocks.
 pub fn wnSplits(kt: u32, blocks: u32, sms: u32) u32 {
@@ -321,8 +329,8 @@ pub const narrow_cta_kts = 16;
 const narrow_half_kts = 4;
 const narrow_card_bpns = 1330;
 const narrow_merge_ns = 2300;
-const narrow_from = [_]u32{ 1, 1, 4, 9, 9, 5, 5, 1 };
-const narrow_kt_ns = [_]u64{ 71, 84, 91, 135, 145, 165, 185, 163 };
+const narrow_from = [_]u32{ 1, 1, 4, 9, 9, 5, 5, 1, 9, 9, 9, 5 };
+const narrow_kt_ns = [_]u64{ 71, 84, 91, 135, 145, 165, 185, 163, 120, 125, 130, 185 };
 
 /// Whether a decode launch of `blocks` 128-row blocks in `nseg` segments takes the narrow driver.
 pub fn narrowFits(blocks: u32, nseg: usize, sms: u32) bool {
@@ -513,50 +521,41 @@ pub const Code2 = enum(u8) {
 /// One repacked FITQ 2.0 matrix on device (with fp32 row scales `srow`).
 pub const MatrixV2 = struct { code: Code2, w: u64, n: u32, k: u32, srow: u64, osign: u64 = 0, rot_in: u32, rot_out: u32 = 1, unit: f64 };
 
-fn mulU64(a: u64, b: u64) ErrorV2!u64 {
-    return std.math.mul(u64, a, b) catch error.FitqOverflow;
-}
-fn addU64(a: u64, b: u64) ErrorV2!u64 {
-    return std.math.add(u64, a, b) catch error.FitqOverflow;
-}
-fn castUsize(v: u64) ErrorV2!usize {
-    return std.math.cast(usize, v) orelse error.FitqOverflow;
-}
 /// Overflow-checked FITQ 2.0 kernel-order bytes: [nb][kt] warp tiles, even-W uint4 + optional uint2 tail.
 pub fn layoutV2(code: Code2, n: u32, k: u32) ErrorV2!usize {
     if (n == 0 or k == 0 or n % 16 != 0 or k % 16 != 0 or k > max_k) return error.FitqShape;
-    const nb = (try addU64(n, 127)) / 128;
-    const kt = (@as(u64, k) + 63) / 64;
-    const tiles = try mulU64(nb, kt);
-    return castUsize(try mulU64(tiles, @as(u64, code.words()) * 32 * 4));
+    const nb = (std.math.add(u64, n, 127) catch return error.FitqOverflow) / 128;
+    const tiles = std.math.mul(u64, nb, (@as(u64, k) + 63) / 64) catch return error.FitqOverflow;
+    return std.math.cast(usize, std.math.mul(u64, tiles, @as(u64, code.words()) * 32 * 4) catch return error.FitqOverflow) orelse error.FitqOverflow;
 }
 /// Overflow-checked FITQ 2.0 kernel-order bytes for `experts` uniform matrices.
 pub fn batchLayoutV2(code: Code2, n: u32, k: u32, experts: u32) ErrorV2!usize {
     if (experts == 0) return error.FitqShape;
-    return castUsize(try mulU64(@as(u64, try layoutV2(code, n, k)), @as(u64, experts)));
+    return std.math.cast(usize, std.math.mul(u64, @as(u64, try layoutV2(code, n, k)), @as(u64, experts)) catch return error.FitqOverflow) orelse error.FitqOverflow;
 }
 /// Overflow-checked FITQ 2.0 file bytes (`streams` [K/16, N/16, W] or `plain8` [N, K]).
 pub fn fileBytesV2(code: Code2, n: u32, k: u32) ErrorV2!usize {
     if (n == 0 or k == 0 or n % 16 != 0 or k % 16 != 0) return error.FitqShape;
-    const tiles = try mulU64(@as(u64, n / 16), @as(u64, k / 16));
-    return castUsize(try mulU64(tiles, @as(u64, code.words()) * 4));
+    const tiles = std.math.mul(u64, @as(u64, n / 16), @as(u64, k / 16)) catch return error.FitqOverflow;
+    return std.math.cast(usize, std.math.mul(u64, tiles, @as(u64, code.words()) * 4) catch return error.FitqOverflow) orelse error.FitqOverflow;
 }
 /// FITQ 2.0 fp32 `s_row` byte length (`4 * n`), overflow-checked.
 pub fn sRowBytesV2(n: u32) ErrorV2!usize {
     if (n == 0) return error.FitqShape;
-    return castUsize(try mulU64(@as(u64, n), 4));
+    return std.math.cast(usize, std.math.mul(u64, @as(u64, n), 4) catch return error.FitqOverflow) orelse error.FitqOverflow;
 }
 /// FITQ 2.0 input-major `[K/16, N/16, W]` tile index for `(row_tile, col_tile)`.
 pub fn tileIndexV2(n: u32, k: u32, row_tile: u32, col_tile: u32) ErrorV2!usize {
     if (n == 0 or k == 0 or n % 16 != 0 or k % 16 != 0) return error.FitqShape;
     const nt = n / 16;
     if (row_tile >= nt or col_tile >= k / 16) return error.FitqShape;
-    return castUsize(try addU64(try mulU64(@as(u64, col_tile), @as(u64, nt)), @as(u64, row_tile)));
+    const prod = std.math.mul(u64, @as(u64, col_tile), @as(u64, nt)) catch return error.FitqOverflow;
+    return std.math.cast(usize, std.math.add(u64, prod, @as(u64, row_tile)) catch return error.FitqOverflow) orelse error.FitqOverflow;
 }
 /// FITQ 2.0 input-major u32 word offset into `streams` for packed `(row_tile, col_tile)` (refuses plain8).
 pub fn tileWordOffsetV2(code: Code2, n: u32, k: u32, row_tile: u32, col_tile: u32) ErrorV2!usize {
     if (code == .plain8) return error.FitqCode;
-    return castUsize(try mulU64(@as(u64, try tileIndexV2(n, k, row_tile, col_tile)), @as(u64, code.words())));
+    return std.math.cast(usize, std.math.mul(u64, @as(u64, try tileIndexV2(n, k, row_tile, col_tile)), @as(u64, code.words())) catch return error.FitqOverflow) orelse error.FitqOverflow;
 }
 /// True iff `bits` is an IEEE-754 binary32 finite normal positive value (>= 2^-126).
 pub fn isNormalPositiveF32(bits: u32) bool {

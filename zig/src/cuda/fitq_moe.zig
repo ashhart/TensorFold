@@ -92,6 +92,8 @@ pub const Experts = struct {
     u1_dn_kt8_act_r256_fn: Function,
     u1_2phase_128_fn: Function,
     u1_2phase_occ: u32,
+    u1_2phase_128_r128_fn: Function,
+    u1_2phase_r128_occ: u32,
     pre_tables_t16_fn: Function,
     selfplan_t16_fn: Function,
     selfplan_t16_fast_fn: Function,
@@ -158,6 +160,8 @@ pub const Experts = struct {
             .u1_dn_kt8_act_r256_fn = try mod.function("tf_fitq_moe_u1_dn_kt8_act_r256"),
             .u1_2phase_128_fn = try mod.function("tf_fitq_moe_u1_2phase_128"),
             .u1_2phase_occ = 1,
+            .u1_2phase_128_r128_fn = try mod.function("tf_fitq_moe_u1_2phase_128_r128"),
+            .u1_2phase_r128_occ = 1,
             .pre_tables_t16_fn = try mod.function("tf_fitq_moe_pre_tables_t16"),
             .selfplan_t16_fn = try mod.function("tf_fitq_moe_selfplan_t16"),
             .selfplan_t16_fast_fn = try mod.function("tf_fitq_moe_selfplan_t16_fast"),
@@ -211,6 +215,7 @@ pub const Experts = struct {
         };
         e.vp_occ = .{ @max(try e.vp_fns[0].occupancy(gx_threads, gx_shared), 1), @max(try e.vp_fns[1].occupancy(gx_threads, gx_shared), 1) };
         e.u1_2phase_occ = @max(try e.u1_2phase_128_fn.occupancy(128, 0), 1);
+        e.u1_2phase_r128_occ = @max(try e.u1_2phase_128_r128_fn.occupancy(128, 0), 1);
         for (&e.mix10_occ, e.mix10_fns) |*o, f| o.* = @max(try f.occupancy(gx_threads, gx_shared), 1);
         e.mix10_p_occ = @max(try e.mix10_p_fn.occupancy(gx_threads, gx_shared), 1);
         for (&e.mix10f_occ, e.mix10f_fns, [2]u32{ gx_threads, gx_wide_threads }) |*o, f, t| o.* = @max(try f.occupancy(t, mixFedShared(t / 32, 8 * 512)), 1);

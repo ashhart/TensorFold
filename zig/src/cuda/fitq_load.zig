@@ -12,7 +12,7 @@ const fitq = @import("fitq.zig");
 const Kernels = fitq.Kernels;
 const Code = host.Code;
 const codes = std.enums.values(Code);
-const fq10s = [_]Code{ .t3p5, .t4, .t5, .t6 };
+const fq10s = [_]Code{ .t3p5, .t4, .t5, .t6, .fq2, .fq2p5, .fq3, .fq6 };
 
 /// Loads the five embedded FITQ images (owned: call unload), resolves all kernels, and configures opt-in smem.
 pub fn load(d: *const Driver) !Kernels {
@@ -38,7 +38,9 @@ pub fn load(d: *const Driver) !Kernels {
     k.fused = try fuse.Fused.load(d, k.smem_optin);
     errdefer k.fused.unload();
     k.repack_fn = try k.load_mod.function("tf_fitq_repack");
+    k.repack_v2_fn = try k.load_mod.function("tf_fitq_repack_v2");
     k.repack_u8_fn = try k.load_mod.function("tf_fitq_repack_u8");
+    k.srow_f32_to_f16_fn = try k.load_mod.function("tf_fitq_srow_f32_to_f16");
     k.rows_fn = try k.load_mod.function("tf_fitq_rows");
     k.f32_to_bf16_fn = try k.load_mod.function("tf_fitq_f32_to_bf16");
     inline for (codes, 0..) |c, ci| {

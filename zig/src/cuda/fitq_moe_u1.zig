@@ -37,7 +37,7 @@ pub const U1Fns = struct {
 };
 
 fn hasWideT56(cs: []const Code) bool {
-    for (cs) |cd| if (cd == .t5 or cd == .t6) return true;
+    for (cs) |cd| if (cd == .t5 or cd == .t6 or cd == .fq6) return true;
     return false;
 }
 
@@ -119,15 +119,16 @@ pub fn runU1(e: *const moe.Experts, k: *const Kernels, s: Stream, l: moe.Layer, 
     const mx_dn: moe.MixArgs = if (m_opt) |m| mix.mixArgs(m.dn[0..m.ndn], m.dn_of) else std.mem.zeroes(moe.MixArgs);
     const gu_sc: i32 = if (m_opt) |m| (if (m.ngu == 1) @backingInt(m.gu[0]) else -1) else @backingInt(l.gu.code);
     const dn_sc: i32 = if (m_opt) |m| (if (m.ndn == 1) @backingInt(m.dn[0]) else -1) else @backingInt(l.dn.code);
-    const gu_wide = if (m_opt) |m| hasWideT56(m.gu[0..m.ngu]) else (l.gu.code == .t5 or l.gu.code == .t6);
-    const dn_wide = if (m_opt) |m| hasWideT56(m.dn[0..m.ndn]) else (l.dn.code == .t5 or l.dn.code == .t6);
+    const gu_wide = if (m_opt) |m| hasWideT56(m.gu[0..m.ngu]) else (l.gu.code == .t5 or l.gu.code == .t6 or l.gu.code == .fq6);
+    const dn_wide = if (m_opt) |m| hasWideT56(m.dn[0..m.ndn]) else (l.dn.code == .t5 or l.dn.code == .t6 or l.dn.code == .fq6);
     const gu_has_p8 = if (m_opt) |m| rules.sideHasPlain8(m.gu[0..m.ngu]) else (l.gu.code == .plain8);
     const dn_has_p8 = if (m_opt) |m| rules.sideHasPlain8(m.dn[0..m.ndn]) else (l.dn.code == .plain8);
+    const p2_r2048 = l.gu.rot_in == 2048 and l.dn.rot_in == 256 and @as(u64, k.sms) * e.u1_2phase_occ >= 128;
+    const p2_r128 = l.gu.rot_in == 128 and l.dn.rot_in == 128 and @as(u64, k.sms) * e.u1_2phase_r128_occ >= 128;
     if (!fd and !c.xin_ready and !gu_has_p8 and !dn_has_p8 and c.act == null and c.act_rot == null and c.softcap == null and
-        c.topk == 8 and l.dims == 2048 and l.width == 512 and l.gu.rot_in == 2048 and l.dn.rot_in == 256 and
+        c.topk == 8 and l.dims == 2048 and l.width == 512 and (p2_r2048 or p2_r128) and
         gu.n128 == 1024 and dn.n128 == 2048 and gu.kt == 32 and dn.kt == 8 and
-        c.x % 16 == 0 and c.ldx % 4 == 0 and (l.gu.signs == 0 or l.gu.signs % 4 == 0) and
-        @as(u64, k.sms) * e.u1_2phase_occ >= 128)
+        c.x % 16 == 0 and c.ldx % 4 == 0 and (l.gu.signs == 0 or l.gu.signs % 4 == 0))
     {
         var a2p: launch.Args = .{};
         a2p.add(pg);
@@ -144,7 +145,8 @@ pub fn runU1(e: *const moe.Experts, k: *const Kernels, s: Stream, l: moe.Layer, 
         a2p.add(@as(i32, @intCast(c.topk)));
         a2p.add(gu_sc);
         a2p.add(dn_sc);
-        return launch.launch(e.u1_2phase_128_fn, .{ .grid = .{ .x = 128, .y = 1, .z = 1 }, .block = .{ .x = 128 } }, s, &a2p);
+        const fn_2p = if (p2_r2048) e.u1_2phase_128_fn else e.u1_2phase_128_r128_fn;
+        return launch.launch(fn_2p, .{ .grid = .{ .x = 128, .y = 1, .z = 1 }, .block = .{ .x = 128 } }, s, &a2p);
     }
     if (fd) {
         const fgu: moe.Feed = .{ .x = c.x, .ldx = @intCast(c.ldx), .d = @intCast(l.dims), .rows = 1, .isign = l.gu.signs, .sstride = 0 };
@@ -165,7 +167,9 @@ pub fn runU1(e: *const moe.Experts, k: *const Kernels, s: Stream, l: moe.Layer, 
         try u1Direct(e, k, s, false, pg, gu, mx_gu, c.topk, l.ranks, 0, 0, gu_wide, gu_sc);
     }
     const fdn: moe.Feed = .{ .x = w.at(.hgu), .ldx = @intCast(2 * l.width), .d = @intCast(l.width), .rows = 1, .isign = l.dn.signs, .sstride = @intCast(l.dn.sstride) };
-    if (fd and c.act == null) return u1FedDn(e, k, s, pg, dn, mx_dn, c.y, c.ldy, fdn, c.topk, dn_sc);
+    if (c.act == null and c.act_rot == null and c.softcap == null and (fd or (l.dn.rot_in == 128 and l.width % 128 == 0 and l.width / 128 <= moe.gf_blocks))) {
+        return u1FedDn(e, k, s, pg, dn, mx_dn, c.y, c.ldy, fdn, c.topk, dn_sc);
+    }
     if (rules.p5On() and c.softcap != null and l.dn.rot_in == 128 and l.width % 128 == 0 and l.width / 128 <= moe.gf_blocks) {
         return u1FedDnSc(e, s, pg, dn, mx_dn, c.y, c.ldy, fdn, c.softcap.?, c.topk, dn_sc);
     }

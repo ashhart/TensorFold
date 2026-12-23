@@ -42,8 +42,14 @@ pub fn matrix(index: fq.Index, r: *const Record, n: usize, k: usize) !void {
     const ro = r.rot_out;
     if (ri == 0 or ri > 8192 or !std.math.isPowerOfTwo(ri) or k % ri != 0 or
         ro == 0 or ro > 128 or !std.math.isPowerOfTwo(ro) or n % ro != 0) return error.FitqShape;
-    const words: usize = if (r.kind == .plain8) 64 else 4 * (r.code orelse return error.UnsupportedFitqCode).spec().half_bits;
-    if (rawBytes(r).len != n / 16 * (k / 16) * words * 4 or r.parts.s_row.len != n * 2)
+    const words: usize = if (r.kind == .plain8)
+        64
+    else if (r.isFitq2()) blk: {
+        if (!r.input_major) return error.UnsupportedFitqCode;
+        break :blk (r.code2 orelse return error.UnsupportedFitqCode).spec().W;
+    } else 4 * (r.code orelse return error.UnsupportedFitqCode).spec().half_bits;
+    const srow_bytes: usize = if (r.s_row_f32) n * 4 else n * 2;
+    if (rawBytes(r).len != n / 16 * (k / 16) * words * 4 or r.parts.s_row.len != srow_bytes)
         return error.FitqMissingPart;
     if (ro > 1 and r.parts.out_signs.len != (n + 31) / 32 * 4) return error.FitqMissingPart;
     if (ri > 1) {
@@ -76,8 +82,9 @@ fn sameSign(a: ?[]const u8, b: ?[]const u8) bool {
 pub fn fuse(index: fq.Index, gate: *const Record, up: *const Record, width: usize, dims: usize) !Projection {
     try matrix(index, gate, width, dims);
     try matrix(index, up, width, dims);
-    if (width % 128 != 0 or gate.kind != up.kind or gate.code != up.code or gate.unit != up.unit or
-        gate.rot_in != up.rot_in or gate.rot_out != up.rot_out or !sameSign(gate.sign_in, up.sign_in))
+    if (width % 128 != 0 or gate.kind != up.kind or gate.code != up.code or gate.code2 != up.code2 or
+        gate.isFitq2() != up.isFitq2() or gate.s_row_f32 != up.s_row_f32 or gate.input_major != up.input_major or
+        gate.unit != up.unit or gate.rot_in != up.rot_in or gate.rot_out != up.rot_out or !sameSign(gate.sign_in, up.sign_in))
         return error.FitqIncompatibleGateUp;
     return .{ .first = gate, .second = up };
 }
@@ -107,8 +114,7 @@ pub fn expert(index: fq.Index, pre: []const u8, layer: usize, id: usize, width: 
 }
 
 pub fn inventory(a: std.mem.Allocator, index: fq.Index, c: *const cfg.Config, ns: schema.Namespace, header: st.Header, p: *cfg.Problem) !Inventory {
-    if (index.isFitq2()) return error.UnsupportedFitqVersion;
-    if (c.quant.mode != .bf16) return p.reject("FITQ records require the original unquantized config");
+    if (c.quant.mode != .bf16 and c.quant.mode != .fitq2) return p.reject("FITQ records require the original unquantized config");
     if (c.experts > 0) {
         try @import("moe_quant.zig").geometry(c);
         if (c.intermediate % 128 != 0) return error.FitqShape;

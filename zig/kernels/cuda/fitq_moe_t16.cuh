@@ -29,6 +29,10 @@ extern "C" __global__ void __launch_bounds__(256, 1) tf_fitq_moe_u1_gu_r2048(
         case 4: mix10::u1_body<tf_fitq::Fq10T4Gx, false, 8, true, true>(gu, pair, blk, mw, fx, &famax, &fsum, nullptr, 0, sm); break;
         case 5: mix10::u1_body<tf_fitq::Fq10T5Gx, false, 8, true, true>(gu, pair, blk, mw, fx, &famax, &fsum, nullptr, 0, sm); break;
         case 6: mix10::u1_body<tf_fitq::Fq10T6Gx, false, 8, true, true>(gu, pair, blk, mw, fx, &famax, &fsum, nullptr, 0, sm); break;
+        case 8: mix10::u1_body<tf_fitq::Fq20Fq2Gx, false, 8, true, true>(gu, pair, blk, mw, fx, &famax, &fsum, nullptr, 0, sm); break;
+        case 9: mix10::u1_body<tf_fitq::Fq20Fq2p5Gx, false, 8, true, true>(gu, pair, blk, mw, fx, &famax, &fsum, nullptr, 0, sm); break;
+        case 10: mix10::u1_body<tf_fitq::Fq20Fq3Gx, false, 8, true, true>(gu, pair, blk, mw, fx, &famax, &fsum, nullptr, 0, sm); break;
+        case 11: mix10::u1_body<tf_fitq::Fq20Fq6Gx, false, 8, true, true>(gu, pair, blk, mw, fx, &famax, &fsum, nullptr, 0, sm); break;
         default: break;
     }
 }
@@ -56,7 +60,7 @@ extern "C" __global__ void __launch_bounds__(256, 2) tf_fitq_moe_u1_dn_kt8_act_r
         const uint32_t* sg = isign ? (isign + size_t(e) * sstride) : nullptr;
         w5_act_rot256_2w(hgu + size_t(pair) * ldh, sg, fx, &famax, &fsum, r_mx, r_sum);
     } else {
-        const int wch = (code == 6) ? 12 : (code == 5) ? 10 : (code == 4) ? 8 : (code == 3) ? 7 : (code == 2) ? 6 : (code == 1) ? 5 : 4;
+        const int wch = (code == 6 || code == 11) ? 12 : (code == 5) ? 10 : (code == 4) ? 8 : (code == 3) ? 7 : (code == 2 || code == 10) ? 6 : (code == 1 || code == 9) ? 5 : 4;
         const uint4* wp = reinterpret_cast<const uint4*>(mw.w) + (size_t(blk) * 8 + w) * wch * 32 + lane;
         uint4* dst = w_smem + ((w - 2) * 12) * 32 + lane;
         for (int c = 0; c < wch; ++c) cp_async16(dst + c * 32, wp + c * 32, 16);
@@ -96,6 +100,10 @@ extern "C" __global__ void __launch_bounds__(256, 2) tf_fitq_moe_u1_dn_kt8_act_r
     struct Tag4 { using type = Fq10T4Gx; };
     struct Tag5 { using type = Fq10T5Gx; };
     struct Tag6 { using type = Fq10T6Gx; };
+    struct Tag8 { using type = Fq20Fq2Gx; };
+    struct Tag9 { using type = Fq20Fq2p5Gx; };
+    struct Tag10 { using type = Fq20Fq3Gx; };
+    struct Tag11 { using type = Fq20Fq6Gx; };
     switch (code) {
         case 0: run_code(Tag0{}); break;
         case 1: run_code(Tag1{}); break;
@@ -104,6 +112,10 @@ extern "C" __global__ void __launch_bounds__(256, 2) tf_fitq_moe_u1_dn_kt8_act_r
         case 4: run_code(Tag4{}); break;
         case 5: run_code(Tag5{}); break;
         case 6: run_code(Tag6{}); break;
+        case 8: run_code(Tag8{}); break;
+        case 9: run_code(Tag9{}); break;
+        case 10: run_code(Tag10{}); break;
+        case 11: run_code(Tag11{}); break;
         default: break;
     }
 }
@@ -214,6 +226,10 @@ extern "C" __global__ void __launch_bounds__(128, 6) tf_fitq_moe_pre4_t16_rf(
         case 4: tf_fitq::gpre4_tok16_seg<tf_fitq::Fq10T4, false>(segs, per_u, nth, nullptr, 0, nullptr, nullptr); break;
         case 5: tf_fitq::gpre4_tok16_seg<tf_fitq::Fq10T5, false>(segs, per_u, nth, nullptr, 0, nullptr, nullptr); break;
         case 6: tf_fitq::gpre4_tok16_seg<tf_fitq::Fq10T6, false>(segs, per_u, nth, nullptr, 0, nullptr, nullptr); break;
+        case 8: tf_fitq::gpre4_tok16_seg<tf_fitq::Fq20Fq2, false>(segs, per_u, nth, nullptr, 0, nullptr, nullptr); break;
+        case 9: tf_fitq::gpre4_tok16_seg<tf_fitq::Fq20Fq2p5, false>(segs, per_u, nth, nullptr, 0, nullptr, nullptr); break;
+        case 10: tf_fitq::gpre4_tok16_seg<tf_fitq::Fq20Fq3, false>(segs, per_u, nth, nullptr, 0, nullptr, nullptr); break;
+        case 11: tf_fitq::gpre4_tok16_seg<tf_fitq::Fq20Fq6, false>(segs, per_u, nth, nullptr, 0, nullptr, nullptr); break;
         default: break;
     }
 }
@@ -233,6 +249,10 @@ extern "C" __global__ void __launch_bounds__(128, 6) tf_fitq_moe_pre4_t16_out(
         case 4: tf_fitq::gpre4_tok16_seg<tf_fitq::Fq10T4, true>(segs, per_u, nth, y_f32, ldy, members, hdn_base); break;
         case 5: tf_fitq::gpre4_tok16_seg<tf_fitq::Fq10T5, true>(segs, per_u, nth, y_f32, ldy, members, hdn_base); break;
         case 6: tf_fitq::gpre4_tok16_seg<tf_fitq::Fq10T6, true>(segs, per_u, nth, y_f32, ldy, members, hdn_base); break;
+        case 8: tf_fitq::gpre4_tok16_seg<tf_fitq::Fq20Fq2, true>(segs, per_u, nth, y_f32, ldy, members, hdn_base); break;
+        case 9: tf_fitq::gpre4_tok16_seg<tf_fitq::Fq20Fq2p5, true>(segs, per_u, nth, y_f32, ldy, members, hdn_base); break;
+        case 10: tf_fitq::gpre4_tok16_seg<tf_fitq::Fq20Fq3, true>(segs, per_u, nth, y_f32, ldy, members, hdn_base); break;
+        case 11: tf_fitq::gpre4_tok16_seg<tf_fitq::Fq20Fq6, true>(segs, per_u, nth, y_f32, ldy, members, hdn_base); break;
         default: break;
     }
 }
@@ -267,14 +287,15 @@ extern "C" __global__ void __launch_bounds__(128, 3) tf_fitq_moe_gu_dir_t6(
     }
 }
 
-// Single-launch 128-CTA 2-phase M=1 MoE (rot2048, gu, act+rot256, dn; topk=8, dims=2048, width=512).
-extern "C" __global__ void __launch_bounds__(128, 2) tf_fitq_moe_u1_2phase_128(
+// Single-launch 128-CTA 2-phase M=1 MoE body (gu_rot/dn_rot in {2048/256, 128/128}; topk=8, dims=2048, width=512).
+template <int GU_ROT, int DN_ROT>
+__device__ __forceinline__ void moe_u1_2phase_128_body(
     MoePlan p, MoeSide gu, MoeSide dn, float* __restrict__ y, int ldy,
     MoeMix gu_mx, MoeMix dn_mx, const uint16_t* __restrict__ x_in,
     const uint32_t* __restrict__ gu_isign, const uint32_t* __restrict__ dn_isign, int dn_sstride,
     int topk, int gu_sc, int dn_sc) {
     using namespace tf_fitq;
-    __shared__ float sm_f[2048];
+    __shared__ float sm_f[GU_ROT == 2048 ? 2048 : 512];
     __shared__ float r_mx[4];
     __shared__ int r_sum[4];
     __shared__ unsigned s_done;
@@ -294,8 +315,13 @@ extern "C" __global__ void __launch_bounds__(128, 2) tf_fitq_moe_u1_2phase_128(
 
     if (bid == 0) {
         mix10::u1_init_pairs(p, topk);
-        w5_rot2048_4w(x_in, gu_isign, sm_f, const_cast<int8_t*>(gu.xq),
-                      const_cast<float*>(gu.xamax), const_cast<int*>(gu.xsum), r_mx, r_sum);
+        if constexpr (GU_ROT == 2048) {
+            w5_rot2048_4w(x_in, gu_isign, sm_f, const_cast<int8_t*>(gu.xq),
+                          const_cast<float*>(gu.xamax), const_cast<int*>(gu.xsum), r_mx, r_sum);
+        } else {
+            w5_rot128_4w(x_in, gu_isign, const_cast<int8_t*>(gu.xq),
+                         const_cast<float*>(gu.xamax), const_cast<int*>(gu.xsum), r_mx, r_sum);
+        }
         __syncthreads();
         if (tid == 0) w6_st_rel_u32(rot_rdy, 1u);
     }
@@ -352,9 +378,9 @@ extern "C" __global__ void __launch_bounds__(128, 2) tf_fitq_moe_u1_2phase_128(
             if (s_do_act) {
                 if (tid < 64) {
                     const uint32_t* sg = dn_isign ? (dn_isign + size_t(e) * dn_sstride) : nullptr;
-                    w5_act_rot256_2w(gu.out + size_t(pair) * gu.ldo, sg,
-                                     const_cast<int8_t*>(dn.xq) + size_t(pair) * dn.ldx,
-                                     const_cast<float*>(dn.xamax) + pair, const_cast<int*>(dn.xsum) + pair, r_mx, r_sum);
+                    w5_act_rot_2w<DN_ROT>(gu.out + size_t(pair) * gu.ldo, sg,
+                                          const_cast<int8_t*>(dn.xq) + size_t(pair) * dn.ldx,
+                                          const_cast<float*>(dn.xamax) + pair, const_cast<int*>(dn.xsum) + pair, r_mx, r_sum);
                 }
                 __syncthreads();
                 if (tid == 0) w6_st_rel_u32(dn_rdy + pair * 32, 1u);
@@ -404,4 +430,20 @@ extern "C" __global__ void __launch_bounds__(128, 2) tf_fitq_moe_u1_2phase_128(
             }
         }
     }
+}
+
+extern "C" __global__ void __launch_bounds__(128, 2) tf_fitq_moe_u1_2phase_128(
+    MoePlan p, MoeSide gu, MoeSide dn, float* __restrict__ y, int ldy,
+    MoeMix gu_mx, MoeMix dn_mx, const uint16_t* __restrict__ x_in,
+    const uint32_t* __restrict__ gu_isign, const uint32_t* __restrict__ dn_isign, int dn_sstride,
+    int topk, int gu_sc, int dn_sc) {
+    moe_u1_2phase_128_body<2048, 256>(p, gu, dn, y, ldy, gu_mx, dn_mx, x_in, gu_isign, dn_isign, dn_sstride, topk, gu_sc, dn_sc);
+}
+
+extern "C" __global__ void __launch_bounds__(128, 2) tf_fitq_moe_u1_2phase_128_r128(
+    MoePlan p, MoeSide gu, MoeSide dn, float* __restrict__ y, int ldy,
+    MoeMix gu_mx, MoeMix dn_mx, const uint16_t* __restrict__ x_in,
+    const uint32_t* __restrict__ gu_isign, const uint32_t* __restrict__ dn_isign, int dn_sstride,
+    int topk, int gu_sc, int dn_sc) {
+    moe_u1_2phase_128_body<128, 128>(p, gu, dn, y, ldy, gu_mx, dn_mx, x_in, gu_isign, dn_isign, dn_sstride, topk, gu_sc, dn_sc);
 }

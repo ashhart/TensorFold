@@ -16,13 +16,16 @@ const narrow_threads: u32 = 32 * host.narrow_warps;
 const rot_narrow_m1_smem: u32 = 20480; // 4096B s_xq + max(16384B WHT tmp, 8*132*4+16 = 4240B red+flag)
 const rot_sk_2k_smem: u32 = 10240; // 2048B s_xq + 8192B WHT tmp
 const rot_sk_4k_smem: u32 = 12288; // 4096B s_xq + 8192B WHT tmp
+const rot_sk_r128_512_smem: u32 = 1024; // 512B s_xq + 512B red
+const rot_sk_r128_2k_smem: u32 = 2560; // 2048B s_xq + 512B red
+const rot_sk_r128_4k_smem: u32 = 4608; // 4096B s_xq + 512B red
 const pre_4w64_smem_t8: u32 = 37392; // 32 KiB sW + 4 KiB sX + 1 KiB sS/flags (TT=64 plain8)
 const pre_4w64_smem_pk: u32 = 34304; // 24 KiB sW + 4 KiB sX + 3 KiB sS/flags (TT=64 packed)
 const pre_4w32_smem_t8: u32 = 3 * (8192 + 32 * 64); // 30720 B (occ=3 sm_86, 5 sm_80)
 const pre_4w32_smem_pk: u32 = 3 * (6144 + 32 * 64); // 24576 B (occ=3 sm_86, 5 sm_80)
 const pre_4w16_smem_pk: u32 = 3 * (6144 + 16 * 64); // 21504 B (occ=3-4 sm_86, 5 sm_80)
 
-const codes = [_]Code{ .t2, .t2p5, .t3, .t3p5, .t4, .t5, .t6, .plain8 };
+const codes = std.enums.values(Code);
 
 fn decShared(ntx: u32) u32 {
     return host.decode_warps * 8 * @as(u32, @min(ntx, 4)) * 128 * 4 + 16;
@@ -59,12 +62,16 @@ pub const Kernels = struct {
     rot_sk_t6_m1_2k_grid: u32 = 0,
     rot_sk_t6_m1_4k_fn: Function = undefined,
     rot_sk_t6_m1_4k_grid: u32 = 0,
-    pre_4w64_fns: [8]Function = undefined,
+    rot_sk_fq6_r128_fns: [3]Function = undefined,
+    rot_sk_fq6_r128_grids: [3]u32 = .{ 0, 0, 0 },
+    pre_4w64_fns: [codes.len]Function = undefined,
     pre_4w32_t5_fn: Function = undefined,
     pre_4w32_t6_fn: Function = undefined,
+    pre_4w32_fq6_fn: Function = undefined,
     pre_4w32_plain8_fn: Function = undefined,
     pre_4w16_t5_fn: Function = undefined,
     pre_4w16_t6_fn: Function = undefined,
+    pre_4w16_fq6_fn: Function = undefined,
     rfk: rf.Kernels = undefined,
 
     pub fn load(d: *const Driver, dec_mod: Module, pre_mod: Module, rot_mod: Module, sms: u32, smem_optin: u32) !Kernels {
@@ -94,6 +101,13 @@ pub const Kernels = struct {
         p.rot_sk_t6_m1_4k_fn = try dec_mod.function("tf_fitq_dec_rot_sk_t6_m1_4k");
         p.rot_sk_t6_m1_4k_grid = sms * @max(try p.rot_sk_t6_m1_4k_fn.occupancy(dec_threads, rot_sk_4k_smem), 1);
 
+        const r128_names = [3][:0]const u8{ "tf_fitq_dec_rot_sk_fq6_m1_r128_512", "tf_fitq_dec_rot_sk_fq6_m1_r128_2k", "tf_fitq_dec_rot_sk_fq6_m1_r128_4k" };
+        const r128_smems = [3]u32{ rot_sk_r128_512_smem, rot_sk_r128_2k_smem, rot_sk_r128_4k_smem };
+        inline for (r128_names, r128_smems, 0..) |nm, sh, idx| {
+            p.rot_sk_fq6_r128_fns[idx] = try dec_mod.function(nm);
+            p.rot_sk_fq6_r128_grids[idx] = sms * @max(try p.rot_sk_fq6_r128_fns[idx].occupancy(dec_threads, sh), 1);
+        }
+
         inline for (codes) |c| {
             const ci = @backingInt(c);
             const f = try pre_mod.function("tf_fitq_pre_w3_4w64_" ++ @tagName(c));
@@ -104,9 +118,11 @@ pub const Kernels = struct {
 
         p.pre_4w32_t5_fn = try pre_mod.function("tf_fitq_pre_w3_4w32_t5");
         p.pre_4w32_t6_fn = try pre_mod.function("tf_fitq_pre_w3_4w32_t6");
+        p.pre_4w32_fq6_fn = try pre_mod.function("tf_fitq_pre_w3_4w32_fq6");
         p.pre_4w32_plain8_fn = try pre_mod.function("tf_fitq_pre_w3_4w32_plain8");
         p.pre_4w16_t5_fn = try pre_mod.function("tf_fitq_pre_w3_4w16_t5");
         p.pre_4w16_t6_fn = try pre_mod.function("tf_fitq_pre_w3_4w16_t6");
+        p.pre_4w16_fq6_fn = try pre_mod.function("tf_fitq_pre_w3_4w16_fq6");
         p.rfk = try rf.Kernels.load(d, dec_mod, pre_mod, sms, smem_optin);
         return p;
     }
@@ -181,6 +197,27 @@ pub const Kernels = struct {
         return true;
     }
 
+    /// Local-SMEM M=1 fused rot_128 + Stream-K fq6 (K in {512, 2048, 4096}, nb <= 2*sms).
+    pub fn tryLaunchRotSkFq6M1R128(p: *const Kernels, s: Stream, segs: []const Seg, in: u64, isign: u64) !bool {
+        if (segs.len == 0 or in % 16 != 0 or segs[0].tok_in != 0) return false;
+        const kt = segs[0].kt;
+        for (segs[1..]) |sg| if (sg.kt != kt or sg.tok_in != 0) return false;
+        const nb = segBlocks(segs);
+        if (nb == 0 or nb > 2 * p.sms) return false;
+        const idx: usize, const sh: u32 = switch (kt) {
+            8 => .{ 0, rot_sk_r128_512_smem },
+            32 => .{ 1, rot_sk_r128_2k_smem },
+            64 => .{ 2, rot_sk_r128_4k_smem },
+            else => return false,
+        };
+        const div: u32 = if (kt <= 8) 2 else 4;
+        const grid = @min(p.rot_sk_fq6_r128_grids[idx], @max(nb * (@as(u32, @intCast(kt)) / div), 1));
+        var a: launch.Args = .{};
+        inline for (.{ try host.SegTab.of(segs), @as(i32, @intCast(segs.len)), in, isign }) |v| a.add(v);
+        try launch.launch(p.rot_sk_fq6_r128_fns[idx], .{ .grid = .{ .x = grid, .y = 1, .z = 1 }, .block = .{ .x = dec_threads }, .shared = sh }, s, &a);
+        return true;
+    }
+
     /// 4-warp 128x16 Direct/Split-K W3Slice for small/medium-N t5/t6 at M=2..16.
     pub fn tryLaunchPre4w16(p: *const Kernels, s: Stream, code: Code, segs: []const Seg, blocks: u32, k_most: u32, rows: u32) !bool {
         if (segs.len == 0 or blocks == 0 or rows < 2 or rows > 16 or blocks > 2 * p.sms) return false;
@@ -189,6 +226,7 @@ pub const Kernels = struct {
         const fn_ = switch (code) {
             .t5 => p.pre_4w16_t5_fn,
             .t6 => p.pre_4w16_t6_fn,
+            .fq6 => p.pre_4w16_fq6_fn,
             else => return false,
         };
         if (pre_4w16_smem_pk > p.smem_optin) return false;
@@ -217,6 +255,7 @@ pub const Kernels = struct {
         const fn_, const sh: u32 = switch (code) {
             .t5 => .{ p.pre_4w32_t5_fn, pre_4w32_smem_pk },
             .t6 => .{ p.pre_4w32_t6_fn, pre_4w32_smem_pk },
+            .fq6 => .{ p.pre_4w32_fq6_fn, pre_4w32_smem_pk },
             .plain8 => .{ p.pre_4w32_plain8_fn, pre_4w32_smem_t8 },
             else => return false,
         };

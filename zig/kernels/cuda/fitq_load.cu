@@ -27,6 +27,10 @@ TF_FITQ_QPLANE(t4, Fq10T4)
 TF_FITQ_QPLANE(t5, Fq10T5)
 TF_FITQ_QPLANE(t6, Fq10T6)
 TF_FITQ_QPLANE(plain8, T8)
+TF_FITQ_QPLANE(fq2, Fq20Fq2)
+TF_FITQ_QPLANE(fq2p5, Fq20Fq2p5)
+TF_FITQ_QPLANE(fq3, Fq20Fq3)
+TF_FITQ_QPLANE(fq6, Fq20Fq6)
 
 // FITQ 2.0 load-time kernels: input-major repack, fp32 s_row validation/conversion, and 16-code q-plane checks.
 extern "C" __global__ void __launch_bounds__(256) tf_fitq_repack_v2(const uint32_t* src, int n, int k, int words, uint32_t* dst) {

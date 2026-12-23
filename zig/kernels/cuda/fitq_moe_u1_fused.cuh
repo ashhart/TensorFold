@@ -94,9 +94,87 @@ __device__ __forceinline__ void w5_rot2048_4w(const uint16_t* __restrict__ src, 
     }
 }
 
-__device__ __forceinline__ void w5_act_rot256_2w(const uint16_t* __restrict__ hgu_row, const uint32_t* __restrict__ sg,
-                                                 int8_t* __restrict__ fx, float* __restrict__ famax, int* __restrict__ fsum,
-                                                 float* __restrict__ r_mx, int* __restrict__ r_sum) {
+__device__ __forceinline__ void w5_rot128_4w(const uint16_t* __restrict__ src, const uint32_t* __restrict__ isign,
+                                              int8_t* __restrict__ fx, float* __restrict__ famax, int* __restrict__ fsum,
+                                              float* __restrict__ r_mx, int* __restrict__ r_sum) {
+    using namespace tf_fitq;
+    const int tid = threadIdx.x, lane = tid & 31, w = tid >> 5, base = tid * 16;
+    float x[16];
+    {
+        const uint4* p4 = reinterpret_cast<const uint4*>(src + base);
+#pragma unroll
+        for (int k = 0; k < 2; ++k) {
+            const uint4 u = __ldg(p4 + k);
+            const uint32_t ww[4] = {u.x, u.y, u.z, u.w};
+#pragma unroll
+            for (int i = 0; i < 4; ++i) {
+                x[8 * k + 2 * i] = bf2f_bits(uint16_t(ww[i]));
+                x[8 * k + 2 * i + 1] = u2f(ww[i] & 0xFFFF0000u);
+            }
+        }
+    }
+    if (isign) {
+        const uint32_t sw = __ldg(isign + (base >> 5)) >> (base & 31);
+#pragma unroll
+        for (int j = 0; j < 16; ++j) x[j] = fneg_if(x[j], (sw >> j) & 1u);
+    }
+#pragma unroll
+    for (int h = 1; h < 16; h <<= 1)
+#pragma unroll
+        for (int j = 0; j < 16; ++j)
+            if (!(j & h)) {
+                const float a = x[j], b = x[j + h];
+                x[j] = fadd(a, b);
+                x[j + h] = fsub(a, b);
+            }
+#pragma unroll
+    for (int dl = 1; dl < 8; dl <<= 1) {
+        const uint32_t up = (lane & dl) ? 1u : 0u;
+#pragma unroll
+        for (int j = 0; j < 16; ++j) {
+            const float y = __shfl_xor_sync(0xffffffffu, x[j], dl);
+            x[j] = fadd(y, fneg_if(x[j], up));
+        }
+    }
+    float m = 0.f;
+#pragma unroll
+    for (int j = 0; j < 16; ++j) {
+        const float a = fabsf(x[j]);
+        m = fmaxf(m, a == a ? a : __int_as_float(0x7F800000));
+    }
+    m = warp_max(m);
+    if (lane == 0) r_mx[w] = m;
+    rbar(128);
+    const float amax = fmaxf(fmaxf(r_mx[0], r_mx[1]), fmaxf(r_mx[2], r_mx[3]));
+    const bool bad = amax == __int_as_float(0x7F800000);
+    const float s = amax > 0.f && !bad ? fdiv(127.f, amax) : 0.f;
+    int sum = 0;
+    uint32_t pk[4];
+#pragma unroll
+    for (int k = 0; k < 4; ++k) {
+        uint32_t r[4];
+#pragma unroll
+        for (int q = 0; q < 4; ++q) {
+            r[q] = f2u(fadd(fmul(bad ? 0.f : x[4 * k + q], s), 12582912.f));
+            sum += int(int8_t(r[q] & 255u));
+        }
+        pk[k] = __byte_perm(__byte_perm(r[0], r[1], 0x0040), __byte_perm(r[2], r[3], 0x0040), 0x5410);
+    }
+    *reinterpret_cast<uint4*>(fx + base) = make_uint4(pk[0], pk[1], pk[2], pk[3]);
+    sum = warp_isum(sum);
+    if (lane == 0) r_sum[w] = sum;
+    rbar(128);
+    if (tid == 0) {
+        *famax = bad ? __int_as_float(0x7FFFFFFF) : amax;
+        *fsum = r_sum[0] + r_sum[1] + r_sum[2] + r_sum[3];
+    }
+}
+
+template <int BS>
+__device__ __forceinline__ void w5_act_rot_2w(const uint16_t* __restrict__ hgu_row, const uint32_t* __restrict__ sg,
+                                              int8_t* __restrict__ fx, float* __restrict__ famax, int* __restrict__ fsum,
+                                              float* __restrict__ r_mx, int* __restrict__ r_sum) {
+    static_assert(BS == 128 || BS == 256, "w5_act_rot_2w requires BS=128 or 256");
     using namespace tf_fitq;
     const int tid = threadIdx.x, lane = tid & 31, w = tid >> 5, base = tid * 8;
     const __nv_bfloat16* g = reinterpret_cast<const __nv_bfloat16*>(hgu_row);
@@ -123,7 +201,7 @@ __device__ __forceinline__ void w5_act_rot256_2w(const uint16_t* __restrict__ hg
                 x[j + h] = fsub(a, b);
             }
 #pragma unroll
-    for (int dl = 1; dl < 32; dl <<= 1) {
+    for (int dl = 1; dl < (BS / 8); dl <<= 1) {
         const uint32_t up = (lane & dl) ? 1u : 0u;
 #pragma unroll
         for (int j = 0; j < 8; ++j) {
@@ -162,6 +240,12 @@ __device__ __forceinline__ void w5_act_rot256_2w(const uint16_t* __restrict__ hg
         *famax = bad ? __int_as_float(0x7FFFFFFF) : amax;
         *fsum = r_sum[0] + r_sum[1];
     }
+}
+
+__device__ __forceinline__ void w5_act_rot256_2w(const uint16_t* __restrict__ hgu_row, const uint32_t* __restrict__ sg,
+                                                 int8_t* __restrict__ fx, float* __restrict__ famax, int* __restrict__ fsum,
+                                                 float* __restrict__ r_mx, int* __restrict__ r_sum) {
+    w5_act_rot_2w<256>(hgu_row, sg, fx, famax, fsum, r_mx, r_sum);
 }
 
 template <class Dec>
@@ -386,6 +470,10 @@ __device__ __forceinline__ void w6_burst_switch_4w(
         case 4: w6_burst_kloop_4w<Fq10T4Gx>(wptr, blk, kt_tot, k0, k1, xrow, ready_ptr, w, lane, sm); break;
         case 5: w6_burst_kloop_4w<Fq10T5Gx>(wptr, blk, kt_tot, k0, k1, xrow, ready_ptr, w, lane, sm); break;
         case 6: w6_burst_kloop_4w<Fq10T6Gx>(wptr, blk, kt_tot, k0, k1, xrow, ready_ptr, w, lane, sm); break;
+        case 8: w6_burst_kloop_4w<Fq20Fq2Gx>(wptr, blk, kt_tot, k0, k1, xrow, ready_ptr, w, lane, sm); break;
+        case 9: w6_burst_kloop_4w<Fq20Fq2p5Gx>(wptr, blk, kt_tot, k0, k1, xrow, ready_ptr, w, lane, sm); break;
+        case 10: w6_burst_kloop_4w<Fq20Fq3Gx>(wptr, blk, kt_tot, k0, k1, xrow, ready_ptr, w, lane, sm); break;
+        case 11: w6_burst_kloop_4w<Fq20Fq6Gx>(wptr, blk, kt_tot, k0, k1, xrow, ready_ptr, w, lane, sm); break;
         default: break;
     }
 }

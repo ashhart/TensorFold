@@ -377,6 +377,7 @@ test "Qwen4 CUDA FITQ: oracle bit-exact parity across all eight codes, rotations
     try addRichSigns(&f, "s.in128", 128, 128, 41);
     try addRichSigns(&f, "s.in256", 256, 256, 43);
     for (std.enums.values(C.fitq.Code), 0..) |code, ci| {
+        if (!code.isV1()) continue;
         const name = try std.fmt.allocPrint(a, "u.{s}", .{@tagName(code)});
         const cd = if (code == .plain8) null else fq.Code.parse(@tagName(code)).?;
         try addRichMatrix(&f, name, cd, 32, 128, 1, 1, null, 200 + ci);
@@ -413,6 +414,7 @@ test "Qwen4 CUDA FITQ: oracle bit-exact parity across all eight codes, rotations
     var out32: [32]u16 = undefined;
     var ref32: [32]f64 = undefined;
     for (std.enums.values(C.fitq.Code)) |code| {
+        if (!code.isV1()) continue;
         const name = try std.fmt.allocPrint(a, "u.{s}", .{@tagName(code)});
         const rec = index.find(name).?;
         try O.evalRecord(t.allocator, index, rec, &x128, 1, &out32);

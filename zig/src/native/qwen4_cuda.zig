@@ -53,7 +53,8 @@ const P = struct {
     pub fn decisionBytes(a: std.mem.Allocator, io: std.Io, o: Api.Open, cap: usize, uses_tfp6: bool) !u64 {
         const path = try std.fs.path.join(a, &.{ o.dir, "joint_head_config.json" });
         defer a.free(path);
-        std.Io.Dir.cwd().access(io, path, .{}) catch |err| return if (err == error.FileNotFound and o.vision == null) 0 else err;
+        const fitq2 = @import("core").checkpoint.fitq_model.format.v2.isDir(io, o.dir) catch false;
+        std.Io.Dir.cwd().access(io, path, .{}) catch |err| return if (err == error.FileNotFound and (o.vision == null or fitq2)) 0 else err;
         if (o.drafts or o.lanes != 1) return error.Clef2NeedsOneLaneWithoutDrafts;
         if (o.vision != null and uses_tfp6) return error.Clef2VisionRequiresBf16;
         var why: schema.Problem = .{};
@@ -206,6 +207,7 @@ const P = struct {
     pub fn defaultContext(a: std.mem.Allocator, io: std.Io, dir: []const u8, c: *const F.Config) usize {
         if (c.experts > 0) {
             if (@hasDecl(G, "usesTfp6") and G.usesTfp6(a, io, dir)) return F.serve_context.tfp6_cuda_default;
+            if (c.quant.mode == .fitq2) return F.serve_context.tfp6_cuda_default;
             if (F.safetensors_moe.matches(a, io, dir, "qwen4_moe")) return F.serve_context.tfp6_cuda_default;
         }
         return c.context;
@@ -282,12 +284,15 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: Api.Ope
     }
     var base = o;
     if (o.vision != null and P.Vision != void) {
-        const config = try std.fs.path.join(gpa, &.{ o.dir, "joint_head_config.json" });
-        defer gpa.free(config);
-        std.Io.Dir.cwd().access(io, config, .{}) catch {
-            problem.* = "Qwen4 CUDA: --vision requires a Clef-2 BF16 decision checkpoint";
-            return null;
-        };
+        const fitq2 = @import("core").checkpoint.fitq_model.format.v2.isDir(io, o.dir) catch false;
+        if (!fitq2) {
+            const config = try std.fs.path.join(gpa, &.{ o.dir, "joint_head_config.json" });
+            defer gpa.free(config);
+            std.Io.Dir.cwd().access(io, config, .{}) catch {
+                problem.* = "Qwen4 CUDA: --vision requires a Clef-2 BF16 decision or FITQ 2.0 checkpoint";
+                return null;
+            };
+        }
         base.vision = null;
     }
     if (F.native_host.refusal(base)) |why| {

@@ -185,6 +185,10 @@ extern "C" __global__ void __launch_bounds__(128, 4) tf_fitq_moe_pre4_mix_t6_o4_
         case 4: tf_fitq::gpre4_w3_seg<tf_fitq::Fq10T4, false>(segs, per_u, nth, nullptr, 0, nullptr, nullptr); break;
         case 5: tf_fitq::gpre4_w3_seg<tf_fitq::Fq10T5, false>(segs, per_u, nth, nullptr, 0, nullptr, nullptr); break;
         case 6: tf_fitq::gpre4_w3_seg<tf_fitq::Fq10T6, false>(segs, per_u, nth, nullptr, 0, nullptr, nullptr); break;
+        case 8: tf_fitq::gpre4_w3_seg<tf_fitq::Fq20Fq2, false>(segs, per_u, nth, nullptr, 0, nullptr, nullptr); break;
+        case 9: tf_fitq::gpre4_w3_seg<tf_fitq::Fq20Fq2p5, false>(segs, per_u, nth, nullptr, 0, nullptr, nullptr); break;
+        case 10: tf_fitq::gpre4_w3_seg<tf_fitq::Fq20Fq3, false>(segs, per_u, nth, nullptr, 0, nullptr, nullptr); break;
+        case 11: tf_fitq::gpre4_w3_seg<tf_fitq::Fq20Fq6, false>(segs, per_u, nth, nullptr, 0, nullptr, nullptr); break;
         default: break;
     }
 }
@@ -204,6 +208,10 @@ extern "C" __global__ void __launch_bounds__(128, 4) tf_fitq_moe_pre4_mix_t6_o4_
         case 4: tf_fitq::gpre4_w3_seg<tf_fitq::Fq10T4, true>(segs, per_u, nth, y_f32, ldy, members, hdn_base); break;
         case 5: tf_fitq::gpre4_w3_seg<tf_fitq::Fq10T5, true>(segs, per_u, nth, y_f32, ldy, members, hdn_base); break;
         case 6: tf_fitq::gpre4_w3_seg<tf_fitq::Fq10T6, true>(segs, per_u, nth, y_f32, ldy, members, hdn_base); break;
+        case 8: tf_fitq::gpre4_w3_seg<tf_fitq::Fq20Fq2, true>(segs, per_u, nth, y_f32, ldy, members, hdn_base); break;
+        case 9: tf_fitq::gpre4_w3_seg<tf_fitq::Fq20Fq2p5, true>(segs, per_u, nth, y_f32, ldy, members, hdn_base); break;
+        case 10: tf_fitq::gpre4_w3_seg<tf_fitq::Fq20Fq3, true>(segs, per_u, nth, y_f32, ldy, members, hdn_base); break;
+        case 11: tf_fitq::gpre4_w3_seg<tf_fitq::Fq20Fq6, true>(segs, per_u, nth, y_f32, ldy, members, hdn_base); break;
         default: break;
     }
 }

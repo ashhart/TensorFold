@@ -56,13 +56,13 @@ template <class D> struct Fq10U4Of<D, decltype(void(D::FQ10_U4))> { static const
 template <class Dec> __host__ __device__ constexpr bool dec_fq10_u4() { return Fq10U4Of<Dec>::v; }
 template <class Dec> __host__ __device__ constexpr bool dec_fq10_u4_twoacc() {
     if constexpr (!dec_fq10_u4<Dec>()) return false;
-    else return !(Dec::S == 1 && Dec::FB == 2 && Dec::D == 4);
+    else return !(Dec::S == 1 && (Dec::FB == 0 || (Dec::FB == 1 && Dec::D == 8) || (Dec::FB == 2 && Dec::D == 4)));
 }
 
 template <class Dec, class Accs>
 FQ_DEV void u4_fq10_tile_x(int (&acc)[FJ][4], Accs& accs, const uint32_t (&w)[Dec::WORDS], const U4Lane& l, const uint4 x) {
     constexpr bool PACK_Q3 = (Dec::NIB == 3) && (Dec::FB == 2 && Dec::S == 1 && Dec::D == 4);
-    constexpr bool SINGLE_ACC = (Dec::S == 1 && Dec::FB == 2 && Dec::D == 4);
+    constexpr bool SINGLE_ACC = (Dec::S == 1 && (Dec::FB == 0 || (Dec::FB == 1 && Dec::D == 8) || (Dec::FB == 2 && Dec::D == 4)));
     const uint32_t xs[4] = {x.x, x.y, x.z, x.w};
     uint32_t bd[4];
 #pragma unroll
@@ -95,6 +95,10 @@ FQ_DEV void u4_fq10_tile_x(int (&acc)[FJ][4], Accs& accs, const uint32_t (&w)[De
 #pragma unroll
                     for (int q = 0; q < 4; ++q) aB[q] &= 0x0F0F0F0Fu;
                 }
+                mma_u4(acc[j], aB, bd[2 * f], bd[2 * f + 1]);
+            } else if constexpr (Dec::NIB == 4) {
+                const uint32_t aB[4] = {x00 * fq10_k1(t00 & 3), x10 * fq10_k1(t10 & 3),
+                                        x01 * fq10_k1(t01 & 3), x11 * fq10_k1(t11 & 3)};
                 mma_u4(acc[j], aB, bd[2 * f], bd[2 * f + 1]);
             }
             if constexpr (Dec::FB > 0 && !PACK_Q3) {
@@ -130,7 +134,7 @@ FQ_DEV void row_warp_fq10_u4v(const Seg& s, int nt, int blk, int kt0, int kt1, i
                               const int* vsum, int r0 = 0) {
     constexpr int W = Dec::WORDS, WCH = W / 4;
     constexpr bool PACK_Q3 = (Dec::NIB == 3) && (Dec::FB == 2 && Dec::S == 1 && Dec::D == 4);
-    constexpr bool SINGLE_ACC = (Dec::S == 1 && Dec::FB == 2 && Dec::D == 4);
+    constexpr bool SINGLE_ACC = (Dec::S == 1 && (Dec::FB == 0 || (Dec::FB == 1 && Dec::D == 8) || (Dec::FB == 2 && Dec::D == 4)));
 
     const int g = lane >> 2, t = lane & 3;
     const uint32_t sh = (g & 1) ? 4u : 0u;
@@ -204,6 +208,11 @@ FQ_DEV void row_warp_fq10_u4v(const Seg& s, int nt, int blk, int kt0, int kt1, i
 #pragma unroll
                         for (int q = 0; q < 4; ++q) aB[q] &= 0x0F0F0F0Fu;
                     }
+#pragma unroll
+                    for (int m = 0; m < NT4; ++m) mma_u4(acc_c[j][m], aB, bd[m][2 * f], bd[m][2 * f + 1]);
+                } else if constexpr (Dec::NIB == 4) {
+                    const uint32_t aB[4] = {x00 * fq10_k1(t00 & 3), x10 * fq10_k1(t10 & 3),
+                                            x01 * fq10_k1(t01 & 3), x11 * fq10_k1(t11 & 3)};
 #pragma unroll
                     for (int m = 0; m < NT4; ++m) mma_u4(acc_c[j][m], aB, bd[m][2 * f], bd[m][2 * f + 1]);
                 }

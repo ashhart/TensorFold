@@ -12,10 +12,16 @@ pub fn marked(io: std.Io, dir: []const u8) !bool {
         else => return err,
     };
     defer d.close(io);
-    _ = d.statFile(io, fq.folder.model_filename, .{}) catch |err| switch (err) {
-        error.FileNotFound => return false,
+    const has_v1 = if (d.statFile(io, fq.folder.model_filename, .{})) |_| true else |err| switch (err) {
+        error.FileNotFound => false,
         else => return err,
     };
+    const has_v2 = if (d.statFile(io, fq.folder.manifest_filename, .{})) |_| true else |err| switch (err) {
+        error.FileNotFound => false,
+        else => return err,
+    };
+    if (has_v1 and has_v2) return error.AmbiguousFolder;
+    if (!has_v1 and !has_v2) return false;
     try rejectCompeting(io, d);
     return true;
 }

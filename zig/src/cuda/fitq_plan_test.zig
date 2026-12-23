@@ -34,8 +34,8 @@ fn blankSeg(n: u32, k: u32) Seg {
     };
 }
 
-test "fitq plan: only the eight FITQ codes exist, with canonical ids 0..7" {
-    try std.testing.expectEqual(@as(usize, 8), std.enums.values(Code).len);
+test "fitq plan: twelve FITQ codes exist, with canonical ids 0..11" {
+    try std.testing.expectEqual(@as(usize, 12), std.enums.values(Code).len);
     try std.testing.expectEqual(@as(u8, 0), @backingInt(Code.t2));
     try std.testing.expectEqual(@as(u8, 1), @backingInt(Code.t2p5));
     try std.testing.expectEqual(@as(u8, 2), @backingInt(Code.t3));
@@ -44,7 +44,12 @@ test "fitq plan: only the eight FITQ codes exist, with canonical ids 0..7" {
     try std.testing.expectEqual(@as(u8, 5), @backingInt(Code.t5));
     try std.testing.expectEqual(@as(u8, 6), @backingInt(Code.t6));
     try std.testing.expectEqual(@as(u8, 7), @backingInt(Code.plain8));
+    try std.testing.expectEqual(@as(u8, 8), @backingInt(Code.fq2));
+    try std.testing.expectEqual(@as(u8, 9), @backingInt(Code.fq2p5));
+    try std.testing.expectEqual(@as(u8, 10), @backingInt(Code.fq3));
+    try std.testing.expectEqual(@as(u8, 11), @backingInt(Code.fq6));
     try std.testing.expectEqual(@as(?Code, .t4), Code.parse("t4"));
+    try std.testing.expectEqual(@as(?Code, .fq6), Code.parse("fq6"));
     try std.testing.expectEqual(@as(?Code, null), Code.parse("plain8"));
     try std.testing.expectEqual(@as(?Code, null), Code.parse("v2_pd0102"));
     try std.testing.expectEqual(@as(?Code, null), Code.parse("plain6"));
@@ -139,10 +144,10 @@ test "fitq plan: segment validates vsum against code capability and checks align
     try std.testing.expectError(error.FitqShape, host.VsTab.of(&.{0}));
 }
 
-test "fitq plan: narrow_wn supports t4/t5/t6 only, scales splits across SMs, and bounds scratch" {
+test "fitq plan: narrow_wn supports t4/t5/t6/fq6 only, scales splits across SMs, and bounds scratch" {
     const t = std.testing;
     for (std.enums.values(Code)) |c| {
-        const ok = (c == .t4 or c == .t5 or c == .t6);
+        const ok = (c == .t4 or c == .t5 or c == .t6 or c == .fq6);
         try t.expectEqual(ok, host.wnCode(c));
         if (!ok) try t.expectEqual(@as(usize, 0), host.wnAccBytes(c, 4096, 12288, 170));
     }
