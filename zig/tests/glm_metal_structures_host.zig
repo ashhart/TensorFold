@@ -22,6 +22,7 @@ const glm_facts: lanes.Model = .{
     .batch_rows = 16,
     .max_streams = 4,
     .draft_streams = true,
+    .shared_costs = &tf.glm.backend.one_mac_shared_costs,
 };
 
 const Box = struct {
