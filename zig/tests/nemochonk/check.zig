@@ -7,6 +7,7 @@ const nc_lib = @import("nemochonk_metallib");
 const check_bench = @import("check_bench.zig");
 const check_profile = @import("check_profile.zig");
 const check_sample = @import("check_sample.zig");
+const check_long = @import("check_long.zig");
 
 fn bf16ToF32(bits: u16) f32 {
     return @bitCast(@as(u32, bits) << 16);
@@ -112,6 +113,7 @@ pub fn main(init: std.process.Init) !void {
     var do_profile: bool = false;
     var do_nax_parity: bool = false;
     var do_sample_parity: bool = false;
+    var do_long: bool = false;
     var use_metal4: bool = true;
     var prefill_len: u32 = 1024;
     var chunk_size: u32 = 1024;
@@ -141,6 +143,8 @@ pub fn main(init: std.process.Init) !void {
             do_nax_parity = true;
         } else if (std.mem.eql(u8, args[i], "--sample-parity")) {
             do_sample_parity = true;
+        } else if (std.mem.eql(u8, args[i], "--long")) {
+            do_long = true;
         } else if (std.mem.eql(u8, args[i], "--prefill") and i + 1 < args.len) {
             i += 1;
             prefill_len = try std.fmt.parseInt(u32, args[i], 10);
@@ -166,14 +170,19 @@ pub fn main(init: std.process.Init) !void {
 
     if (do_sample_parity) {
         try check_sample.runSampleParity(gpa, device, queue, &k);
-        if (model_dir_opt == null) {
+        if (model_dir_opt == null and !do_long) {
             pool0.pop();
             return;
         }
     }
+    if (do_long and model_dir_opt == null) {
+        try check_long.runLongDsaCheck(gpa, io, device, queue, &k);
+        pool0.pop();
+        return;
+    }
 
     const model_dir = model_dir_opt orelse {
-        std.debug.print("usage: tf-nemochonk-check --model <dir> (or set TF_NEMOCHONK_MODEL)\n", .{});
+        std.debug.print("usage: tf-nemochonk-check --model <dir> (or --long, or set TF_NEMOCHONK_MODEL)\n", .{});
         return error.MissingModelDir;
     };
     const cfg = try nc.config.Config.loadFromDir(gpa, io, model_dir);
@@ -213,7 +222,8 @@ pub fn main(init: std.process.Init) !void {
         queue.isMetal4(),
     });
 
-    const max_ctx: u32 = @max(4096, prefill_len + decode_tokens + 64);
+    const eff_prefill: u32 = if (do_long) @max(prefill_len, 33000) else prefill_len;
+    const max_ctx: u32 = @max(4096, eff_prefill + decode_tokens + 64);
     const rows_max: u32 = chunk_size;
     var state = try nc.state.State.init(gpa, device, cfg, .{
         .slots = 1,
@@ -243,6 +253,7 @@ pub fn main(init: std.process.Init) !void {
     }
 
     if (verify_parity) try @import("check_verify_parity.zig").run(gpa, &model, &k, &state, &sc, queue);
+    if (do_long) try check_long.runModelLongParity(gpa, &model, &k, &state, &sc, queue, eff_prefill);
 
     // --- 1. Exact Golden Parity Verification ---
     if (golden_path) |gp| {
