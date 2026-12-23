@@ -52,6 +52,9 @@ const MmaGroupArgs = extern struct { pairs: u32, experts: u32, cap: u32 };
 const MmaArgs = extern struct { k: u32, n: u32, topk: u32, cap: u32 };
 pub const Globals = struct { amax: Ref, denominator: Ref };
 
+/// The units entries on the ordered packets: 128 threads a threadgroup; the fold's entries run 256.
+const packets_names = [_][]const u8{"tf_ink2_nvfp4_gu_units_t"};
+
 /// The columns the units kernels read a row: experts_units.metal's INK2_GU_K and INK2_DOWN_K.
 const units_gu_k = 2304;
 const units_down_k = 1152;
@@ -110,7 +113,10 @@ pub const Pipelines = struct {
         for (units_names, &pipes) |name, *pipe| {
             pipe.* = try mtl.Pipeline.init(device, lib, name, false);
             made += 1;
-            if (pipe.maxThreads() < 256) return error.ExpertThreads;
+            const need: usize = for (packets_names) |packet| {
+                if (std.mem.eql(u8, packet, name)) break 128;
+            } else 256;
+            if (pipe.maxThreads() < need) return error.ExpertThreads;
         }
         if (p.units) |old| for (old) |pipe| pipe.deinit();
         p.units = pipes;
@@ -334,7 +340,10 @@ fn launchUnits(p: *const Pipelines, e: mtl.ComputeEncoder, down: bool, turned: b
             e.setPipeline(pipes[(if (turned) @as(usize, 6) else 0) + 2 + @as(usize, @intFromBool(down))]);
         },
     }
-    e.dispatchGroups(mtl.Size.of(if (turned) weight_rows / 16 else (weight_rows + 31) / 32, c.experts, 1), mtl.Size.of(256, 1, 1));
+    // The wide NVFP4 gate-up's ordered packets put four 16-row tiles, one a simdgroup, in a threadgroup.
+    const packets = turned and !down and c.format == .nvfp4;
+    const tiles = if (turned) weight_rows / 16 else (weight_rows + 31) / 32;
+    e.dispatchGroups(mtl.Size.of(if (packets) (tiles + 3) / 4 else tiles, c.experts, 1), mtl.Size.of(if (packets) 128 else 256, 1, 1));
 }
 
 /// Bucket route pairs by expert ID into <= 8-pair work items on GPU without host readback.
