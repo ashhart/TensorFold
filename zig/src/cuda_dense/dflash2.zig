@@ -255,6 +255,7 @@ pub fn priced(d: df.drafter.Drafter(lanes), c: dcfg.Config) df.drafter.Drafter(l
     var p = d;
     p.stream_bytes = draft_ops.Ops.slotBytes(c) + tap_rows.cap * @as(usize, c.tapWidth()) * 2;
     p.lazy_rows = lanes.drafter.owed_max;
+    p.copy_first = true;
     p.lone_only = true; // until `reserve` times its shared rounds
     return p;
 }
