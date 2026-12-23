@@ -259,7 +259,8 @@ extern "C" __global__ void __launch_bounds__(32) tf_moe_select(const float* __re
     const int row = blockIdx.x;
     const int slots = top_k + 1;
     const float* l = logits + static_cast<long long>(row) * (experts + 1);
-    for (int i = lane; i < experts; i += 32) v[i] = l[i];
+    // NaN loses every compare, so it ranks as -INFINITY (as in tf_nemo_select) and each pick stays an expert's id.
+    for (int i = lane; i < experts; i += 32) v[i] = l[i] != l[i] ? -INFINITY : l[i];
     __syncthreads();
     float top = 0.f, total = 0.f;
     for (int k = 0; k < top_k; ++k) {
