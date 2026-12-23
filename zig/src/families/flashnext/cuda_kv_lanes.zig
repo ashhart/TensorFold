@@ -87,8 +87,19 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return out;
         }
 
-        /// `layout` with the run as pieces (TF_FLASHNEXT_STATE_PAGES): their pages, the head's streams by row.
+        /// TF_FLASHNEXT_STATE_PAGES's layout: pieces when they take no more pages than the run, else the run itself.
         pub fn layoutPieces(capacity: usize, tokens: usize, head: ?Head, extra: usize) !kv.Layout {
+            const run = layout(capacity, tokens, head, extra);
+            const l = try piecedLayout(capacity, tokens, head, extra);
+            if (l.statePages() <= run.statePages()) return l;
+            // more pages a lane than the run would admit fewer lanes at the same memory: the lanes keep the run
+            const why = "TF_FLASHNEXT_STATE_PAGES=1: a lane's {d} pieces take {d} pages, its run {d}: the lanes keep the run";
+            if (!@import("builtin").is_test) std.log.info(why, .{ l.pieces.?.n, l.statePages(), run.statePages() });
+            return run;
+        }
+
+        /// `layout` with the run as pieces: their pages, the head's streams by row (also past the run's pages).
+        pub fn piecedLayout(capacity: usize, tokens: usize, head: ?Head, extra: usize) !kv.Layout {
             var l = layout(capacity, tokens, head, extra);
             var buf: [64 << 10]u8 = undefined;
             var fba = std.heap.FixedBufferAllocator.init(&buf);
