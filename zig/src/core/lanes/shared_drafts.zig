@@ -78,11 +78,42 @@ pub fn budgets(e: *Engine, plans: []const win.Plan, heads: []const usize, out: [
     for (heads, out) |i, *budget| {
         budget.* = if (neural[i]) counts[i] else 0;
     }
+    if (e.cfg.shared_most > 0 and limits == null and !blocksPay(e, fixed, probs, neural, counts)) @memset(out, 0);
     if (limits) |l| {
         if (e.cfg.granted_depth) {
             try payReserved(e, l.who, probs, heads, sampled, bucket, out);
         } else if (e.rule.k.hold_costs.len > 0) try payPass(e, l.who, probs, heads, sampled, out);
     }
+}
+
+/// Whether `counts` heads' serial blocks pay, by half their streams' number over: the round's slowest gains the least.
+fn blocksPay(e: *const Engine, fixed: []const u32, probs: []const []const f64, neural: []const bool, counts: []const u32) bool {
+    var rows: u32 = 0; // a round without the heads: each live stream's row, and copies
+    var tokens: f64 = 0;
+    var live: f64 = 0;
+    var gain: f64 = 0;
+    var blocks: usize = 0;
+    var drafts: u32 = 0;
+    for (fixed, probs, neural, counts) |fx, p, head, n| {
+        live += @floatFromInt(@intFromBool(fx > 0));
+        rows += fx;
+        tokens += @floatFromInt(fx);
+        var landed: f64 = 0;
+        for (p[0..@min(n, p.len)]) |chance| landed += chance;
+        if (head) {
+            gain += landed;
+            drafts += n;
+            blocks += @intFromBool(n > 0);
+        } else {
+            tokens += landed;
+            rows += n;
+        }
+    }
+    if (blocks == 0 or e.rule.k.hold_costs.len == 0) return true;
+    const plain = e.cfg.shared_costs.get(rows) orelse return true;
+    const drafted = e.cfg.shared_costs.get(rows + drafts) orelse return true;
+    const held = @import("hold_price.zig").holdMs(e.rule.k.hold_costs, blocks, e.cfg.most_drafts);
+    return gain > ((drafted + held) / plain - 1) * tokens * live / 2;
 }
 
 // Copy lookups may advance a proposer's backoff; the reservation loop, not this depth cap, asks it once.
