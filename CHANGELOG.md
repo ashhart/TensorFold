@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- perf(flashnext cuda): lossless GDN prompt, graphed 1-GPU decode, DFlash2 verify opts, and QMMF small-N unfuse (#11489). Thanks to @cantkow.
+
 - contract: GLM's expert cases take their Metal text from the loader (#11511). Thanks to @joshuaswarren.
 
 - docs: name the lenient switches in environment.md and give TENSORFOLD_ROWS_SYNC its strict row (#11455). Thanks to @karthikodes.
