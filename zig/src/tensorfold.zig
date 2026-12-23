@@ -10,6 +10,7 @@ pub const bf16_round = @import("bf16_round");
 pub const tokenizer = struct {
     pub const eos = @import("checkpoint_eos");
 };
+pub const unserved = @import("core/unserved.zig");
 pub const benchmark_group = @import("core/benchmark_group.zig");
 pub const mode_sampling = @import("core/mode_sampling/root.zig");
 pub const ue8m0_codec = @import("core/ue8m0_codec/root.zig");
