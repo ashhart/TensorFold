@@ -93,7 +93,6 @@ pub const Vision = struct {
         o: Api.VisionOpen,
         p: *F.Problem,
         clef: bool,
-        gb10: bool,
     ) !*Vision {
         var arena: std.heap.ArenaAllocator = .init(gpa);
         defer arena.deinit();
@@ -122,7 +121,7 @@ pub const Vision = struct {
             .queue = queue,
             .c = c,
             .tower = tower,
-            .clef = if (clef) try ClefVision.load(device, tower, gb10) else null,
+            .clef = if (clef) try ClefVision.load(device, tower) else null,
             .slots = slots,
             .capacity = parsed.capacity,
             .limits = o,
