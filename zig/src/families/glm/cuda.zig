@@ -29,6 +29,7 @@ pub const forward = @import("cuda_forward.zig");
 pub const relay = @import("cuda_relay.zig");
 pub const config = @import("config.zig");
 pub const config_dsa = @import("config_dsa.zig");
+pub const config_loop = @import("config_loop.zig"); // GLM-5.4 (glm_loop): config only, nothing serves it yet
 pub const quant = @import("cuda_quant.zig");
 pub const q4 = @import("cuda_q4.zig");
 pub const ranks = @import("cuda_ranks.zig");
@@ -72,6 +73,7 @@ test {
     _ = @import("cuda_formats_csf0_test.zig");
     _ = @import("cuda_tile.zig");
     _ = @import("config_dsa.zig");
+    _ = config_loop;
     _ = @import("cuda_kv8_test.zig");
     _ = @import("cuda_latent_test.zig");
     _ = @import("cuda_forward_head_test.zig");

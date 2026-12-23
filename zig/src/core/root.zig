@@ -27,6 +27,7 @@ pub const warm_pool = @import("warm_pool/root.zig");
 pub const chunked_write = @import("chunked_write.zig");
 pub const weight_only = @import("weight_only.zig");
 pub const profile = @import("profile");
+pub const unserved = @import("unserved.zig");
 pub const safetensors = @import("safetensors.zig");
 pub const jacobian_lens = @import("jacobian_lens.zig");
 pub const gguf = @import("gguf.zig");
@@ -269,6 +270,7 @@ test {
     _ = @import("nvfp4_fixture_test.zig");
     _ = @import("drafter_release_test.zig");
     _ = @import("drafter_published.zig");
+    _ = unserved;
     _ = kv_pool;
     _ = kv_prompts;
     _ = state_walk;

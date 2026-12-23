@@ -150,7 +150,7 @@ pub fn run(a: Allocator, io: std.Io, out: *std.Io.Writer, env: ?*const std.proce
     if (bytes) |read| a.free(read);
     const model_type = hub.modelType(a, io, dir);
     const family = hub.family(model_type) orelse {
-        try out.print("{s}: no registered Zig family serves model_type {s}; the 0.6 line may: tensorfold@0.6\n", .{ model, model_type });
+        try @import("core").unserved.print(out, model, model_type);
         return 1;
     };
     if (comptime @hasDecl(engines, "planMetal")) {

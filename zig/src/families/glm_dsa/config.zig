@@ -146,6 +146,11 @@ pub fn parse(gpa: std.mem.Allocator, json: []const u8) !Config {
     if (parsed.value != .object) return error.BadConfig;
     const t = parsed.value.object;
     if (!std.mem.eql(u8, str(t, "model_type") orelse "", "glm_moe_dsa")) return error.NotGlmMoeDsa;
+    return fromText(t);
+}
+
+/// The layer fields of `t`, whichever model_type holds them (GLM-5.4 nests them in text_config).
+pub fn fromText(t: std.json.ObjectMap) !Config {
     var c: Config = .{};
     c.hidden = try u32Field(t, "hidden_size");
     c.layers = try u32Field(t, "num_hidden_layers");
