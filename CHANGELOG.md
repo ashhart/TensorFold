@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- `tools/perf_receipt`: verify `draft_check` is an object with `equal is True` and two matching 64-hex token hashes (#11566, fixes #11558).
+
 - `muse_glimmer` CUDA: add LRU `DraftGraphCache` and `CtxGraphCache` for multi-stream DFlash-2 serving with exact Q4 Split-K (`rows <= 128`) and `__fmaf_rn` parity (#11429).
 
 - contract: dsv41 tensorops suites end their encoder when a launch fails, so the error returns instead of aborting (#11059). Thanks to @jishnuvenugopal.
