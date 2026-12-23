@@ -218,15 +218,34 @@ pub const Kernels = struct {
     }
 
     pub fn encodeRms(k: *const Kernels, enc: mtl.ComputeEncoder, x: mtl.Buffer, w: wt.Ref, y: mtl.Buffer, rows: u32, d: u32, eps: f32) !void {
-        if (rows == 0 or d == 0) return error.InvalidDispatchDims;
-        try checkBuf(x, 0, @as(usize, rows) * d * 2);
+        return k.encodeRmsStrided(enc, x, 0, w, y, 0, rows, d, d, d, eps);
+    }
+
+    pub fn encodeRmsStrided(
+        k: *const Kernels,
+        enc: mtl.ComputeEncoder,
+        x: mtl.Buffer,
+        x_off: usize,
+        w: wt.Ref,
+        y: mtl.Buffer,
+        y_off: usize,
+        rows: u32,
+        d: u32,
+        x_stride: u32,
+        y_stride: u32,
+        eps: f32,
+    ) !void {
+        if (rows == 0 or d == 0 or x_stride < d or y_stride < d) return error.InvalidDispatchDims;
+        const x_need = (@as(usize, rows - 1) * x_stride + d) * 2;
+        const y_need = (@as(usize, rows - 1) * y_stride + d) * 2;
+        try checkBuf(x, x_off, x_need);
         try checkBuf(w.buf, w.off, @as(usize, d) * 2);
-        try checkBuf(y, 0, @as(usize, rows) * d * 2);
+        try checkBuf(y, y_off, y_need);
         enc.setPipeline(k.rms);
-        enc.setBuffer(x, 0, 0);
+        enc.setBuffer(x, x_off, 0);
         enc.setBuffer(w.buf, w.off, 1);
-        enc.setBuffer(y, 0, 2);
-        enc.setValue(NormArgs{ .rows = rows, .D = d, .x_stride = d, .y_stride = d, .eps = eps, .has_residual = 0 }, 3);
+        enc.setBuffer(y, y_off, 2);
+        enc.setValue(NormArgs{ .rows = rows, .D = d, .x_stride = x_stride, .y_stride = y_stride, .eps = eps, .has_residual = 0 }, 3);
         enc.dispatchGroups(.{ .width = rows, .height = 1, .depth = 1 }, .{ .width = 256, .height = 1, .depth = 1 });
     }
 
@@ -283,7 +302,7 @@ pub const Kernels = struct {
             const sc = w.in_dim / 32;
             try checkBuf(w.w.buf, w.w.off, @as(usize, w.out_dim) * w.in_dim);
             try checkBuf(sref.buf, sref.off, @as(usize, w.out_dim) * sc);
-            const use_nax = k.use_nax and rows >= 4 and k.nax_lin_mx != null;
+            const use_nax = k.use_nax and rows > 16 and k.nax_lin_mx != null;
             enc.setPipeline(if (use_nax) k.nax_lin_mx.? else k.lin_mxfp8);
             enc.setBuffer(x, 0, 0);
             enc.setBuffer(w.w.buf, w.w.off, 1);
@@ -297,7 +316,7 @@ pub const Kernels = struct {
             }
         } else {
             try checkBuf(w.w.buf, w.w.off, @as(usize, w.out_dim) * w.in_dim * 2);
-            const use_nax = k.use_nax and rows >= 4 and (w.in_dim % 32) == 0 and k.nax_lin_bf != null;
+            const use_nax = k.use_nax and rows > 16 and (w.in_dim % 32) == 0 and k.nax_lin_bf != null;
             enc.setPipeline(if (use_nax) k.nax_lin_bf.? else k.lin_bf16);
             enc.setBuffer(x, 0, 0);
             enc.setBuffer(w.w.buf, w.w.off, 1);
@@ -316,7 +335,7 @@ pub const Kernels = struct {
         try checkBuf(x, x_off, @as(usize, rows) * in_dim * 2);
         try checkBuf(w.buf, w.off, @as(usize, out_dim) * in_dim * 2);
         try checkBuf(y, 0, @as(usize, rows) * out_dim * 4);
-        const use_nax = k.use_nax and rows >= 4 and (in_dim % 32) == 0 and k.nax_lin_bf_f32 != null;
+        const use_nax = k.use_nax and rows > 16 and (in_dim % 32) == 0 and k.nax_lin_bf_f32 != null;
         enc.setPipeline(if (use_nax) k.nax_lin_bf_f32.? else k.lin_bf16_f32);
         enc.setBuffer(x, x_off, 0);
         enc.setBuffer(w.buf, w.off, 1);
@@ -401,7 +420,7 @@ pub const Kernels = struct {
             .inter = lay.inter,
             .topk = experts.c.topk,
         };
-        const use_nax = k.use_nax and lay.quant == .mxfp8 and rows >= 8 and (lay.hidden % 32) == 0 and (lay.inter % 32) == 0 and k.nax_moe_mx_gu != null and k.nax_moe_mx_dn != null;
+        const use_nax = k.use_nax and lay.quant == .mxfp8 and rows > 16 and (lay.hidden % 32) == 0 and (lay.inter % 32) == 0 and k.nax_moe_mx_gu != null and k.nax_moe_mx_dn != null;
         enc.setPipeline(if (use_nax) k.nax_moe_mx_gu.? else if (lay.quant == .mxfp8) k.moe_mxfp8_gu else k.moe_bf16_gu);
         enc.setBuffer(x, 0, 0);
         enc.setBuffer(jobs, 0, 1);

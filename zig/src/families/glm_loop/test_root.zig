@@ -64,3 +64,32 @@ test "glm_loop expert_cache: LRU evicts oldest unpinned slot without clobbering 
     try t.expectEqual(@as(i32, -1), lru.map[3 * gl.config.max_experts + 1]);
     try t.expectEqual(@as(i32, -1), lru.map[3 * gl.config.max_experts + 2]);
 }
+
+test "glm_loop: encodeRmsStrided refuses invalid stride and shardNumber partitions deterministically" {
+    const t = std.testing;
+    try t.expectEqual(@as(?u32, 1), gl.shards.shardNumber("model-00001-of-00282.safetensors"));
+    try t.expectEqual(@as(?u32, 274), gl.shards.shardNumber("/dir/model-00274-of-00282.safetensors"));
+    try t.expectEqual(@as(?u32, null), gl.shards.shardNumber("model.safetensors"));
+    try t.expect(!gl.shards.isRank0EpShard("model-00001-of-00282.safetensors"));
+    try t.expect(!gl.shards.isRank0EpShard("model-00002-of-00282.safetensors"));
+    try t.expect(gl.shards.isRank0EpShard("model-00004-of-00282.safetensors"));
+    try t.expect(gl.shards.isRank0EpShard("model-00005-of-00282.safetensors"));
+
+    const pool = mtl.objc.Pool.push();
+    defer pool.pop();
+    const device = mtl.Device.init() catch return error.SkipZigTest;
+    defer device.deinit();
+    const lib = try mtl.Library.fromBytes(device, metallib_mod.bytes);
+    defer lib.deinit();
+    var k = try gl.kernels.Kernels.init(device, lib);
+    defer k.deinit();
+    const queue = try device.queue();
+    defer queue.deinit();
+    const buf = try device.buffer(256, mtl.ResourceOptions.shared);
+    defer buf.deinit();
+    const cb = queue.commandBufferUnretained();
+    const enc = cb.compute(.serial);
+    try t.expectError(error.InvalidDispatchDims, k.encodeRmsStrided(enc, buf, 0, .{ .buf = buf }, buf, 0, 1, 32, 16, 32, 1e-5));
+    try t.expectError(error.BufferOutOfBounds, k.encodeRmsStrided(enc, buf, 0, .{ .buf = buf }, buf, 0, 4, 64, 64, 128, 1e-5));
+    enc.end();
+}

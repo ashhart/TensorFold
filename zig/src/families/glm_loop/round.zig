@@ -54,6 +54,14 @@ pub const Scratch = struct {
     logits: mtl.Buffer,
     grammar_bits: mtl.Buffer,
     tokens: mtl.Buffer,
+    mtp_emb: mtl.Buffer,
+    mtp_eh: mtl.Buffer,
+    mtp_h: mtl.Buffer,
+    mtp_res: mtl.Buffer,
+    mtp_xn: mtl.Buffer,
+    verify_h: mtl.Buffer,
+    ep_wts: mtl.Buffer,
+    ep_remote: mtl.Buffer,
 
     pub fn init(gpa: std.mem.Allocator, device: mtl.Device, c: *const cfg.Config, max_rows: u32, max_ctx: u32) !Scratch {
         const mr: usize = max_rows;
@@ -140,12 +148,28 @@ pub const Scratch = struct {
             .logits = try device.buffer(@max(mr * c.vocab * 4, 256), opt),
             .grammar_bits = try device.buffer(@max(mr * words * 4, 256), opt),
             .tokens = try device.buffer(@max(mr * 4, 256), opt),
+            .mtp_emb = try device.buffer(@max(mr * c.hidden * 2, 256), opt),
+            .mtp_eh = try device.buffer(@max(mr * c.hidden * 4, 256), opt),
+            .mtp_h = try device.buffer(@max(mr * c.hidden * 2, 256), opt),
+            .mtp_res = try device.buffer(@max(mr * c.hidden * 2, 256), opt),
+            .mtp_xn = try device.buffer(@max(mr * c.hidden * 2, 256), opt),
+            .verify_h = try device.buffer(@max(mr * c.hidden * 2, 256), opt),
+            .ep_wts = try device.buffer(@max(mr * c.topk * 4, 256), opt),
+            .ep_remote = try device.buffer(@max(mr * c.hidden * 2, 256), opt),
         };
         _ = &s;
         return s;
     }
 
     pub fn deinit(self: *Scratch) void {
+        self.ep_remote.deinit();
+        self.ep_wts.deinit();
+        self.verify_h.deinit();
+        self.mtp_xn.deinit();
+        self.mtp_res.deinit();
+        self.mtp_h.deinit();
+        self.mtp_eh.deinit();
+        self.mtp_emb.deinit();
         self.tokens.deinit();
         self.grammar_bits.deinit();
         self.logits.deinit();

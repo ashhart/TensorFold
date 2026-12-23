@@ -9,7 +9,6 @@ const slot_align: usize = 64;
 fn alignUp(v: usize, a: usize) usize {
     return (v + a - 1) & ~(a - 1);
 }
-
 fn hostRamBytes(fallback: u64) u64 {
     if (builtin.os.tag == .macos) {
         var ram: u64 = 0;
@@ -18,7 +17,6 @@ fn hostRamBytes(fallback: u64) u64 {
     }
     return fallback;
 }
-
 pub const ExpertLayout = struct {
     quant: cfg.QuantKind,
     hidden: u32,
@@ -30,7 +28,6 @@ pub const ExpertLayout = struct {
     down_w_off: u32,
     down_s_off: u32,
     slot_bytes: u32,
-
     pub fn init(c: *const cfg.Config) !ExpertLayout {
         const h: usize = c.hidden;
         const inter: usize = c.moe_inter;
@@ -85,12 +82,10 @@ pub const ExpertLayout = struct {
             .slot_bytes = std.math.cast(u32, cur) orelse return error.Overflow,
         };
     }
-
     pub fn layerBytes(self: ExpertLayout, experts: u32) u64 {
         return @as(u64, self.slot_bytes) * @as(u64, experts);
     }
 };
-
 pub const ExpertLoc = struct {
     gate_w: sh.TensorLoc,
     gate_s: ?sh.TensorLoc = null,
@@ -99,7 +94,6 @@ pub const ExpertLoc = struct {
     down_w: sh.TensorLoc,
     down_s: ?sh.TensorLoc = null,
 };
-
 pub const MoeJob = extern struct {
     pair_offset: u32 = 0,
     count: u32 = 0,
@@ -112,7 +106,6 @@ pub const MoeJob = extern struct {
     down_w_off: u64 = 0,
     down_s_off: u64 = 0,
 };
-
 /// Pure host LRU planner (tested without Metal device).
 pub const LruTable = struct {
     gpa: std.mem.Allocator,
@@ -166,7 +159,6 @@ pub const LruTable = struct {
             .map = map,
         };
     }
-
     pub fn deinit(self: *LruTable) void {
         self.gpa.free(self.map);
         self.gpa.free(self.in_use);
@@ -175,7 +167,6 @@ pub const LruTable = struct {
         self.gpa.free(self.next);
         self.gpa.free(self.prev);
     }
-
     fn moveToHead(self: *LruTable, slot: i32) void {
         if (self.head == slot) return;
         const s: usize = @intCast(slot);
@@ -189,9 +180,7 @@ pub const LruTable = struct {
         self.head = slot;
         if (self.tail < 0) self.tail = slot;
     }
-
     pub const Miss = struct { expert: u32, slot: u32 };
-
     pub fn prepareBatch(
         self: *LruTable,
         layer: u32,
@@ -220,7 +209,6 @@ pub const LruTable = struct {
         defer for (pinned_slots[0..n_pinned]) |su| {
             self.in_use[su] = false;
         };
-
         var n_misses: usize = 0;
         for (unique_experts, 0..) |e, i| {
             if (out_slots[i] != std.math.maxInt(u32)) continue;
@@ -248,14 +236,12 @@ pub const LruTable = struct {
         return n_misses;
     }
 };
-
-const PinnedLayer = struct {
+pub const PinnedLayer = struct {
     bufs: [max_slabs]?mtl.Buffer = @splat(null),
     count: u8 = 0,
     jobs: []MoeJob = &.{},
     jobs_buf: ?mtl.Buffer = null,
 };
-
 pub const ExpertCache = struct {
     gpa: std.mem.Allocator,
     c: cfg.Config,
@@ -270,11 +256,13 @@ pub const ExpertCache = struct {
     mmap_pinned_bytes: u64 = 0,
     pinned_layers_count: u32 = 0,
     bytes_streamed: u64 = 0,
+    ep_owned: [cfg.max_physical_layers]std.StaticBitSet(cfg.max_experts) = @splat(.empty),
+    cross_buf: ?mtl.Buffer = null,
     fn failFree(gpa: std.mem.Allocator, jobs: []MoeJob) bool {
         gpa.free(jobs);
         return false;
     }
-    fn findOrAddShard(list: *[max_slabs]u16, count: *usize, fidx: u16) ?u8 {
+    pub fn findOrAddShard(list: *[max_slabs]u16, count: *usize, fidx: u16) ?u8 {
         for (0..count.*) |i| if (list[i] == fidx) return @intCast(i);
         if (count.* >= max_slabs) return null;
         const idx: u8 = @intCast(count.*);
@@ -282,7 +270,6 @@ pub const ExpertCache = struct {
         count.* += 1;
         return idx;
     }
-
     fn tryPinMmapLayer(self: *ExpertCache, device: mtl.Device, layer: u32) !bool {
         const arr = self.locs[layer];
         var shard_ids: [max_slabs]u16 = undefined;
@@ -314,7 +301,6 @@ pub const ExpertCache = struct {
                 .down_s_off = if (loc.down_s) |t| t.file_offset else 0,
             };
         }
-
         const jb = try device.buffer(jobs.len * @sizeOf(MoeJob), mtl.ResourceOptions.shared);
         errdefer jb.deinit();
         @memcpy(jb.contents()[0 .. jobs.len * @sizeOf(MoeJob)], std.mem.sliceAsBytes(jobs));
@@ -324,13 +310,10 @@ pub const ExpertCache = struct {
         self.pinned_layers_count += 1;
         return true;
     }
-
     pub const LayerRange = struct { lo: u32 = 0, hi: u32 = cfg.max_physical_layers };
-
     pub fn init(gpa: std.mem.Allocator, device: mtl.Device, shards: *sh.Shards, c: cfg.Config, lru_budget_bytes: u64) !ExpertCache {
         return initRange(gpa, device, shards, c, lru_budget_bytes, .{});
     }
-
     pub fn initRange(
         gpa: std.mem.Allocator,
         device: mtl.Device,
@@ -343,11 +326,16 @@ pub const ExpertCache = struct {
         var ec: ExpertCache = .{ .gpa = gpa, .c = c, .layout = layout, .shards = shards };
         errdefer ec.deinit();
 
-        const lo: u32 = @max(c.dense_layers, range.lo);
-        const hi: u32 = @min(c.layers, range.hi);
-        if (lo >= hi) return ec;
-
         const pfx = if (c.multimodal) "model.language_model.layers" else "model.layers";
+        var max_l: u32 = c.layers;
+        if (c.mtp > 0 and range.hi > c.layers) {
+            var pb: [256]u8 = undefined;
+            const probe = try std.fmt.bufPrint(&pb, "{s}.{d}.mlp.experts.0.gate_proj.weight", .{ pfx, c.layers });
+            if (shards.lookup(probe) != null) max_l = c.layers + 1;
+        }
+        const lo: u32 = @max(c.dense_layers, range.lo);
+        const hi: u32 = @min(max_l, range.hi);
+        if (lo >= hi) return ec;
         const w_dt: @import("core_bridge").safetensors.DType = if (c.quant == .mxfp8) .f8_e4m3 else .bf16;
         for (lo..hi) |l_us| {
             const l: u32 = @intCast(l_us);
@@ -367,7 +355,6 @@ pub const ExpertCache = struct {
                 arr[e] = loc;
             }
         }
-
         const lb = layout.layerBytes(c.experts);
         const total_moe_layers = hi - lo;
         const ram = hostRamBytes(device.maxWorkingSet());
@@ -418,8 +405,8 @@ pub const ExpertCache = struct {
         }
         return ec;
     }
-
     pub fn deinit(self: *ExpertCache) void {
+        if (self.cross_buf) |b| b.deinit();
         if (self.lru) |*l| l.deinit();
         for (&self.slabs) |*b| if (b.*) |buf| {
             buf.deinit();
@@ -435,8 +422,7 @@ pub const ExpertCache = struct {
             arr.* = &.{};
         };
     }
-
-    fn loadExpertInto(self: *const ExpertCache, loc: ExpertLoc, dst_base: [*]u8) !void {
+    pub fn loadExpertInto(self: *const ExpertCache, loc: ExpertLoc, dst_base: [*]u8) !void {
         const lay = self.layout;
         const w_len: usize = @intCast(loc.gate_w.byte_len);
         try self.shards.readExact(loc.gate_w, dst_base[lay.gate_w_off .. lay.gate_w_off + w_len]);
@@ -456,7 +442,6 @@ pub const ExpertCache = struct {
     pub fn pinnedJobsBuf(self: *const ExpertCache, layer: u32) ?mtl.Buffer {
         return self.pinned[layer].jobs_buf;
     }
-
     /// Ensure routed experts are GPU-resident and populate grouped jobs + pairs for Metal dispatch.
     pub fn prepareLayerJobs(
         self: *ExpertCache,
@@ -479,7 +464,6 @@ pub const ExpertCache = struct {
             }
             counts[e] += 1;
         }
-
         var offsets: [cfg.max_experts]u32 = undefined;
         var cur: u32 = 0;
         if (self.pinned[layer].count > 0) {
@@ -522,7 +506,6 @@ pub const ExpertCache = struct {
                 cur += counts[e];
             }
         }
-
         for (0..rows) |r| {
             for (0..topk) |k| {
                 const pair_idx: u32 = @intCast(r * topk + k);
@@ -534,7 +517,6 @@ pub const ExpertCache = struct {
         }
         return @intCast(nu);
     }
-
     fn loadMissesParallel(self: *ExpertCache, layer: u32, misses: []const LruTable.Miss) !void {
         const lru = &self.lru.?;
         if (misses.len <= 1) {
@@ -583,7 +565,6 @@ pub const ExpertCache = struct {
         for (threads[0..nw]) |mt| if (mt) |thr| thr.join();
         if (failed.load(.acquire)) return error.ColdExpertLoadFailed;
     }
-
     pub fn bindSlabs(self: *const ExpertCache, enc: mtl.ComputeEncoder, layer: u32) void {
         const pl = &self.pinned[layer];
         if (pl.count > 0) {

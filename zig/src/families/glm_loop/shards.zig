@@ -36,6 +36,22 @@ const ShardFile = struct {
     buf: ?mtl.Buffer = null,
 };
 
+/// Parse 1-based shard index from `model-NNNNN-of-MMMMM.safetensors`.
+pub fn shardNumber(path: []const u8) ?u32 {
+    const base = std.fs.path.basename(path);
+    const pfx = "model-";
+    if (!std.mem.startsWith(u8, base, pfx)) return null;
+    const rest = base[pfx.len..];
+    const dash = std.mem.indexOfScalar(u8, rest, '-') orelse return null;
+    return std.fmt.parseInt(u32, rest[0..dash], 10) catch null;
+}
+
+/// Deterministic zero-overlap 2-rank shard partition for EP=2 (~47% Rank 0, ~53% Rank 1).
+pub fn isRank0EpShard(path: []const u8) bool {
+    const n = shardNumber(path) orelse return true;
+    return ((n % 4) < 2) and ((n % 32) != 1);
+}
+
 pub const Shards = struct {
     arena: std.heap.ArenaAllocator,
     files: std.ArrayListUnmanaged(ShardFile) = .empty,
@@ -65,7 +81,15 @@ pub const Shards = struct {
     }
 
     /// Open checkpoint shards; when layer_lo/layer_hi are set, only open shards holding those layers.
+    pub fn openEpRank1(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, layer_lo: u32, layer_hi: u32) !Shards {
+        return openFilteredEx(gpa, io, dir, layer_lo, layer_hi, true);
+    }
+
     pub fn openFiltered(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, layer_lo: ?u32, layer_hi: ?u32) !Shards {
+        return openFilteredEx(gpa, io, dir, layer_lo, layer_hi, false);
+    }
+
+    fn openFilteredEx(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, layer_lo: ?u32, layer_hi: ?u32, ep_rank1_only: bool) !Shards {
         raiseNofileLimit();
         var s: Shards = .{ .arena = std.heap.ArenaAllocator.init(gpa) };
         errdefer s.deinit();
@@ -94,6 +118,7 @@ pub const Shards = struct {
                 if (layer_lo) |lo| if (li < lo) continue;
                 if (layer_hi) |hi| if (li >= hi) continue;
             }
+            if (ep_rank1_only and (std.mem.indexOf(u8, key, ".mlp.experts.") == null or isRank0EpShard(val.string))) continue;
             const gop = try seen.getOrPut(a, val.string);
             if (!gop.found_existing) {
                 const full = try std.fs.path.joinZ(a, &.{ dir, val.string });
