@@ -491,7 +491,6 @@ pub const Kernels = struct {
         e.setValue(ga, 5);
         e.dispatchGroups(mtl.Size.of(ga.h_num, nseg, 1), mtl.Size.of(512, 1, 1));
     }
-
     pub fn gdpDec4Commit(k: *const Kernels, e: mtl.ComputeEncoder, qkvg: Ref, u_buf: Ref, o_norm: Ref, y: Ref, segs: Ref, st: GdpState, w: GdpWeights, a: GdpArgs) void {
         e.setPipeline(k.gdp_dec4_commit);
         bind(e, .{ qkvg, u_buf, segs });
@@ -506,14 +505,12 @@ pub const Kernels = struct {
         e.setValue(a, 6);
         e.dispatchGroups(mtl.Size.of(a.h_num * 4, 1, 1), mtl.Size.of(64, 1, 1));
     }
-
     pub fn dsaKvIxWrite(k: *const Kernels, e: mtl.ComputeEncoder, qkv: Ref, kv: Ref, ln_w: Ref, ln_b: Ref, ix: Ref, mrows: Ref, a: DsaArgs) void {
         e.setPipeline(k.dsa_kv_ix_write);
         bind(e, .{ qkv, kv, ln_w, ln_b, ix, mrows });
         e.setValue(a, 6);
         e.dispatchGroups(mtl.Size.of(a.rows, 1, 1), mtl.Size.of(256, 1, 1));
     }
-
     pub fn dsaIxScores(k: *const Kernels, e: mtl.ComputeEncoder, q_ix: Ref, w_ix: Ref, ix: Ref, mrows: Ref, scores: Ref, active_len: u32, single_slot: bool, a: DsaArgs) void {
         dsa_k.ixScores(&k.dsa_long, k.dsa_ix_scores, k.dsa_ix_scores_nax, e, q_ix, w_ix, ix, mrows, scores, active_len, single_slot, a);
     }
@@ -526,7 +523,6 @@ pub const Kernels = struct {
     pub fn dsaIxTopkSingle(k: *const Kernels, e: mtl.ComputeEncoder, scores: Ref, mrows: Ref, topk_idx: Ref, a: DsaArgs) void {
         dsa_k.ixTopkSingle(k.dsa_ix_topk, e, scores, mrows, topk_idx, a);
     }
-
     pub fn dsaMqaDirect(k: *const Kernels, e: mtl.ComputeEncoder, qkv: Ref, kv: Ref, mrows: Ref, topk_idx: Ref, out: Ref, a: DsaArgs) void {
         prefill_k.dsaMqaDirect(k, e, qkv, kv, mrows, topk_idx, out, a);
     }
