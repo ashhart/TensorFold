@@ -59,3 +59,9 @@ pub fn steps(b: *std.Build) void {
     const confirm_tests = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/cache_confirm_test.zig"), .target = target, .optimize = .ReleaseSafe, .link_libc = true, .imports = imports }), .filters = &.{"cache confirm:"} });
     b.step("test-cache-confirm-host", "Native replay equivalence on fresh confirmation seeds").dependOn(&b.addRunArtifact(confirm_tests).step);
 }
+
+pub fn replyPoint(b: *std.Build, api_mod: *std.Build.Module) *std.Build.Step {
+    const step = b.step("test-lane-reply-point-host", "Finished replies carry a durable point ticket only after publish, and touch without inference");
+    step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = api_mod, .filters = &.{"prompt_cache durable point:"} })).step);
+    return step;
+}
