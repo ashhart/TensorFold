@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- server: skip literal `</tool_call>` closers inside GLM `<arg_value>` and XML `<parameter>` tool-call data spans and keep chunked XML streaming recovery linear (fixes #11480).
+
 - feat(inkling2): lossless Small Metal vision tower, DSpark context budget fix, and M4 concurrent encoding (#11488). Thanks to @cantkow.
 
 - rows: read TENSORFOLD_ROWS_SYNC through platform/environment.zig, as the eviction tier does (#11481). Thanks to @karthikodes.
