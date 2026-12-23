@@ -6,7 +6,7 @@ const gl = @import("glm_loop");
 const metallib_mod = @import("glm_loop_metallib");
 
 const GiB: u64 = 1 << 30;
-const max_rows: u32 = 128;
+const max_rows: u32 = gl.backend.gpu_rows;
 
 pub fn main(init: std.process.Init) !void {
     const gpa = init.gpa;
