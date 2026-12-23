@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 import hashlib
 import ipaddress
 import json
+import math
 import os
 from pathlib import Path
 import platform
@@ -37,7 +38,17 @@ IPV4 = re.compile(r"(?<![\d.])(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?![\d.])")
 
 def canonical_json(obj):
     """Serialize obj deterministically with sorted keys and compact separators."""
-    return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False).encode("utf-8")
+
+
+def _refuse_constant(name):
+    """parse_constant hook: standard JSON has no NaN or Infinity, so a file holding one is refused."""
+    raise ValueError(f"non-finite JSON constant {name}")
+
+
+def load_json(path):
+    """Read a JSON file, refusing the NaN, Infinity and -Infinity constants."""
+    return json.loads(Path(path).read_text(encoding="utf-8"), parse_constant=_refuse_constant)
 
 
 def sha256_bytes(data):
@@ -376,7 +387,10 @@ def verify_receipt(receipt, pack_path=DEFAULT_PACK, expect_base=None, expect_hea
     errors = []
     if receipt.get("schema") != SCHEMA:
         errors.append(f"unsupported schema {receipt.get('schema')!r}; expected {SCHEMA}")
-    raw_text = json.dumps(receipt, sort_keys=True)
+    try:
+        raw_text = json.dumps(receipt, sort_keys=True, allow_nan=False)
+    except ValueError:
+        return ["receipt holds a non-finite number (NaN or Infinity)"], {"golden_checked": False, "signed": False}
     if leak := has_private_text(raw_text):
         errors.append(leak)
     pack, expected_pack_sha = load_pack(pack_path)
@@ -429,8 +443,8 @@ def verify_receipt(receipt, pack_path=DEFAULT_PACK, expect_base=None, expect_hea
     else:
         base_rates = [float(r["agg_tok_s"]) for r in rounds if r["arm"] == "base"]
         head_rates = [float(r["agg_tok_s"]) for r in rounds if r["arm"] == "head"]
-        if any(x <= 0 for x in base_rates + head_rates):
-            errors.append("all round agg_tok_s measurements must be positive")
+        if not all(math.isfinite(x) and x > 0 for x in base_rates + head_rates):
+            errors.append("all round agg_tok_s measurements must be finite and positive")
         else:
             noise_pct = ((max(base_rates) - min(base_rates)) / max(min(base_rates), 1e-9)) * 100.0
             gain_pct = ((sum(head_rates) / len(head_rates) - sum(base_rates) / len(base_rates))
@@ -542,8 +556,12 @@ def main(argv=None):
         Path(args.out).write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
         print(format_markdown(receipt))
         return 0
+    try:
+        receipt = load_json(args.receipt)
+    except ValueError as err:
+        print(f"ERROR: {args.receipt}: {err}", file=sys.stderr)
+        return 1
     if args.cmd == "verify":
-        receipt = json.loads(Path(args.receipt).read_text(encoding="utf-8"))
         golden = None
         if args.golden_json:
             golden = json.loads(Path(args.golden_json).read_text(encoding="utf-8"))
@@ -562,7 +580,6 @@ def main(argv=None):
         print(f"PASS perf-receipt {receipt['receipt_sha256'][:16]} "
               f"(golden={'yes' if meta['golden_checked'] else 'no'}, signed={'yes' if meta['signed'] else 'no'})")
         return 0
-    receipt = json.loads(Path(args.receipt).read_text(encoding="utf-8"))
     errors, _ = verify_receipt(receipt, require_speedup=False)
     if errors:
         for err in errors:

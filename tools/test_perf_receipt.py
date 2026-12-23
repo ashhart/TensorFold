@@ -1,9 +1,11 @@
 """Unit tests and planted negative controls for tools/perf_receipt.py."""
 from pathlib import Path
+import hashlib
 import io
 import json
 import shutil
 import subprocess
+import sys
 import tempfile
 import os
 import unittest
@@ -135,6 +137,40 @@ class PerfReceiptTests(unittest.TestCase):
         rec2["receipt_sha256"] = pr.receipt_digest(rec2)
         errors2, _ = pr.verify_receipt(rec2)
         self.assertTrue(any("mirrored ABBA" in e for e in errors2))
+
+    def test_non_finite_round_rate_fails(self):
+        for bad in (float("nan"), float("inf"), float("-inf")):
+            with self.subTest(repr(bad)):
+                rec = make_valid_receipt()
+                rec["rounds"][1]["agg_tok_s"] = bad
+                errors, _ = pr.verify_receipt(rec)
+                self.assertTrue(any("non-finite" in e for e in errors), errors)
+                self.assertRaises(ValueError, pr.receipt_digest, rec)
+        for text in ("nan", "inf"):
+            with self.subTest(text):
+                rec = make_valid_receipt()
+                rec["rounds"][1]["agg_tok_s"] = text
+                rec["receipt_sha256"] = pr.receipt_digest(rec)
+                errors, _ = pr.verify_receipt(rec)
+                self.assertTrue(any("finite and positive" in e for e in errors), errors)
+
+    def test_receipt_file_with_a_non_finite_number_fails_verify(self):
+        rec = make_valid_receipt()
+        del rec["receipt_sha256"]
+        nan, inf = float("nan"), float("inf")
+        cases = ((106.5, "106.5", 0), (nan, "NaN", 1), (inf, "Infinity", 1), (inf, "1e999", 1))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "receipt.json"
+            for rate, literal, want in cases:
+                with self.subTest(literal):
+                    rec["rounds"][2]["agg_tok_s"] = rate
+                    body = json.dumps(rec, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+                    forged = dict(rec, receipt_sha256=hashlib.sha256(body.encode("utf-8")).hexdigest())
+                    path.write_text(json.dumps(forged).replace("Infinity", literal), encoding="utf-8")
+                    run = subprocess.run([sys.executable, str(Path(pr.__file__)), "verify", str(path)],
+                                         capture_output=True, text=True, check=False)
+                    self.assertEqual(run.returncode, want, run.stdout + run.stderr)
+                    self.assertNotIn("Traceback", run.stderr)
 
     def test_private_home_path_and_non_loopback_ip_rejected(self):
         rec = make_valid_receipt()

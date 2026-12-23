@@ -337,7 +337,7 @@ def dispatch(args):
         Path(args.out).write_text(json.dumps(rec, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         return 0
     if args.cmd == "assemble":
-        recs = [json.loads(Path(p).read_text(encoding="utf-8")) for p in args.records]
+        recs = [pr.load_json(p) for p in args.records]
         receipt = assemble_rank_groups(recs, pairs=args.pairs)
         Path(args.out).write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         print(pr.format_markdown(receipt))
