@@ -60,7 +60,8 @@ inline float clef_fma(ushort a, ushort b, float acc) {
         return fma(copysign(ax, as_type<float>(x)), copysign(by, as_type<float>(y)), acc);
     }
     if (ez == 255) return acc;
-    if (min(ex,ey) > 0 && ex + ey > 151)
+    // Just below 2^-102 the spacing is 2^-126, so a subnormal can round the product down one FP32 step.
+    if (min(ex,ey) > 0 && ex + ey > 152)
         return fma(as_type<float>(x), as_type<float>(y), acc);
     if (!(a & 0x7fff) || !(b & 0x7fff)) return (z & 0x7fffffffu) ? acc : as_type<float>((x ^ y) & z);
     uint product = (clef_sig(x) >> 16) * (clef_sig(y) >> 16);
