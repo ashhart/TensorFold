@@ -277,8 +277,18 @@ fn nemochonkExl3Sources(b: *std.Build) *std.Build.Module {
     return b.createModule(.{ .root_source_file = b.path("zig/kernels/metal/nemochonk/exl3_sources.zig") });
 }
 
+fn utqMetalProjMod(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, engine: *std.Build.Module, sources: *std.Build.Module) *std.Build.Module {
+    return b.createModule(.{
+        .root_source_file = b.path("zig/src/metal/utq/proj.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{ .{ .name = "core", .module = engine }, .{ .name = "kernel_sources", .module = sources } },
+    });
+}
+
 /// A compile-only root of metal_main.zig gets tf-kernel-contract's Inkling 2 and H3 image modules, the engine's shared.
 pub fn metalRootImports(b: *std.Build, engine: *std.Build.Module, root: *std.Build.Module) void {
+    root.addImport("utq_metal_proj", utqMetalProjMod(b, root.resolved_target orelse b.graph.host, .Debug, engine, root.import_table.get("kernel_sources").?));
     root.addImport("fitq_plan", @import("metal_fitq_host.zig").module(b, root.resolved_target orelse b.graph.host, .debug, engine));
     root.addImport("w4a8_nax", w4Module(b, root.resolved_target orelse b.graph.host, .Debug, root.import_table.get("metal").?, root.import_table.get("kernel_sources").?));
     inline for (.{ "inkling2_metal", "inkling2_exl3_metal", "inkling2_glue_plan", "inkling2_loop_plan", "inkling2_small_ops_plan" }) |name| root.addImport(name, engine.import_table.get(name).?);
@@ -337,6 +347,7 @@ pub fn metal(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
             .{ .name = "nemochonk_wide_sources", .module = nemochonkWideSources(b) },
             .{ .name = "nemochonk_gdp_sources", .module = nemochonkGdpSources(b) },
             .{ .name = "nemochonk_exl3_sources", .module = nemochonkExl3Sources(b) },
+            .{ .name = "utq_metal_proj", .module = utqMetalProjMod(b, target, optimize, engine, sources) },
         },
     }) });
     const mixed_check = b.addExecutable(.{ .name = "tf-q27-mixed", .root_module = b.createModule(.{
