@@ -20,7 +20,7 @@ const Conv = extern struct { rows: u32, width: u32, group: u32, block: u32, bran
 const Rope = extern struct { rows: u32, heads: u32, dim: u32 };
 const Heads = extern struct { n: u32, heads: u32, dim: u32, cap: u32, begin: u64 };
 const Topk = extern struct { rows: u32, vocab: u32, k: u32, stride: u32 };
-/// The small per-call words: ids [128] and positions [absorb_rows] i32, the attention table and length, RoPE's table, top-k.
+/// The small per-call words: ids and positions i32, the attention table and length, RoPE's table, top-k.
 const at_ids = 0;
 const at_table = 512;
 const at_lens = 528;

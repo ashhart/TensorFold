@@ -6,6 +6,7 @@ const df = @import("dflash");
 const backend = @import("backend.zig");
 const Chain = @import("pass.zig").Chain;
 const draft_ops = @import("dflash2_ops.zig");
+const pages = @import("pages.zig");
 const tap_rows = @import("tap_rows.zig");
 
 const op = df.operators;
@@ -14,6 +15,9 @@ const dcfg = df.config;
 
 /// The drafter's own cost a draft, for the lane rule's pricing before the first measured rounds.
 const step_ms: f64 = 1.0;
+
+/// The context a block and a window are timed behind again, for what its rows cost.
+const long_rows = 2048;
 
 /// Recipe `R`'s drafter: `R.layer` copies each tapped step's post-block residual (Pass.tapLayer).
 pub fn Drafter(comptime R: type) type {
@@ -29,6 +33,7 @@ pub fn Drafter(comptime R: type) type {
         ops: *draft_ops.Ops,
         inner: Inner,
         prices: Prices = .{},
+        lent: ?*lanes.Stream = null, // timing: the prefilled stream whose first tapped rows every absorb reads
 
         /// The draft at `dir`, bound to the open target `b` and refused by name before any stream runs.
         pub fn init(gpa: std.mem.Allocator, io: std.Io, b: *Dense, dir: []const u8) !*Self {
@@ -77,15 +82,17 @@ pub fn Drafter(comptime R: type) type {
                 return error.DFlash2TimingSlots;
             var ids: [backend.round_rows]u32 = undefined;
             for (&ids, 0..) |*id, i| id.* = @intCast((i * 7919 + 13) % m.g.vocab);
-            const block_ms = try x.holdMs(&ids);
+            const block = try x.holdMs(&ids);
             // Each chain fits one fresh page. The next lease rewrites its table before a forward can use it.
             defer for (0..streams) |slot| m.unmapPages(slot);
             for (0..streams) |slot| try m.mapPages(x.b.e.s, slot, &.{@intCast(slot)}, 0);
             try x.b.e.s.synchronize();
             const timer: Timer = .{ .x = x, .streams = streams, .ids = &ids };
-            try x.prices.measure(&x.inner, timer, streams, block_ms);
+            try x.prices.measure(&x.inner, timer, streams, block.ms);
+            x.inner.hold_row_ms = block.row_ms;
+            x.inner.verify_row_ms = try x.verifyRowMs(ids[0..backend.max_window]);
             for (x.inner.shared_costs) |c| std.log.info("dense CUDA DFlash2: a round of {d} rows takes {d:.2} ms", .{ c.width, c.ms });
-            std.log.info("dense CUDA DFlash2: a block takes {d:.2} ms, so rounds of up to {d} streams draft", .{ block_ms, if (x.inner.lone_only) 1 else x.inner.shared_most });
+            std.log.info("dense CUDA DFlash2: a block takes {d:.2} ms, so rounds of up to {d} streams draft; a context row adds {d:.2} us a block and {d:.2} us a verified row", .{ block.ms, if (x.inner.lone_only) 1 else x.inner.shared_most, x.inner.hold_row_ms * 1e3, x.inner.verify_row_ms * 1e3 });
         }
 
         const Timer = struct {
@@ -103,8 +110,27 @@ pub fn Drafter(comptime R: type) type {
             }
         };
 
-        /// Holds run serially. Time the real block, lattice readback and selection over a committed prefix.
-        fn holdMs(x: *Self, ids: []const u32) !f64 {
+        /// What a context row adds behind each row of one window: timed far into a slot whose table repeats page 0.
+        fn verifyRowMs(x: *Self, ids: []const u32) !f64 {
+            const m = x.b.m;
+            const end = @min(long_rows, m.context);
+            if (end <= 2 * ids.len) return 0;
+            const far = end - ids.len;
+            const pages0: [pages.pagesOf(long_rows)]u32 = @splat(0);
+            try m.mapPages(x.b.e.s, 0, pages0[0..pages.pagesOf(end)], 0);
+            try x.b.e.s.synchronize();
+            var best = std.math.inf(f64);
+            for (0..4) |run| {
+                const start = std.Io.Clock.awake.now(x.io);
+                try x.b.runForward(&.{.{ .slot = 0, .p0 = far, .tokens = ids }}, false, 0, ids.len);
+                try x.b.e.s.synchronize();
+                if (run > 1) best = @min(best, elapsed(x.io, start));
+            }
+            return @max(0, best - msAt(x.inner.shared_costs, ids.len)) / @as(f64, @floatFromInt(ids.len * far));
+        }
+
+        /// Holds run serially. Time the real block, lattice readback and selection, behind a short prefix and a long.
+        fn holdMs(x: *Self, ids: []const u32) !struct { ms: f64, row_ms: f64 } {
             const n = @min(ids.len - 1, x.b.m.context -| 1);
             if (n == 0) return error.PastContext;
             var stream = try lanes.Stream.init(x.gpa, .{ .id = "hold", .prompt = ids[0..n], .max_new = 1 });
@@ -113,20 +139,27 @@ pub fn Drafter(comptime R: type) type {
             defer x.b.tap_chunk_stream = null;
             try target.prefill(&stream);
             defer target.release(&stream);
+            x.lent = &stream;
+            defer x.lent = null;
             const dr = x.drafter();
             try dr.open(&stream);
             defer dr.release(&stream);
             const features = try target.features(&stream, dr.taps(), 0, @intCast(n));
-            try dr.absorb(&.{.{ .stream = &stream, .features = features, .start = 0, .follow = ids[1..][0..n] }});
-            try x.b.e.s.synchronize();
-            const item: lanes.drafter.Hold = .{ .stream = &stream, .pending = ids[n], .position = n + 1, .depth = x.inner.depth };
-            var best = std.math.inf(f64);
-            for (0..4) |run| {
-                const start = std.Io.Clock.awake.now(x.io);
-                try dr.hold(&.{item});
-                if (run != 0) best = @min(best, elapsed(x.io, start));
+            var item: lanes.drafter.Hold = .{ .stream = &stream, .pending = ids[n], .position = 1, .depth = x.inner.depth };
+            var ms: [2]f64 = @splat(0);
+            const spans = @max(1, @min(long_rows, x.b.m.context - 1) / n); // the prefix repeated
+            for ([_]usize{ 1, spans }, &ms) |to, *best| {
+                while (item.position <= to * n) : (item.position += n)
+                    try dr.absorb(&.{.{ .stream = &stream, .features = features, .start = item.position - 1, .follow = ids[1..][0..n] }});
+                try x.b.e.s.synchronize();
+                best.* = std.math.inf(f64);
+                for (0..4) |run| {
+                    const start = std.Io.Clock.awake.now(x.io);
+                    try dr.hold(&.{item});
+                    if (run != 0) best.* = @min(best.*, elapsed(x.io, start));
+                }
             }
-            return best;
+            return .{ .ms = ms[0], .row_ms = if (spans > 1) @max(0, ms[1] - ms[0]) / @as(f64, @floatFromInt((spans - 1) * n)) else 0 };
         }
 
         fn tensor(p: *anyopaque, name: []const u8) anyerror!@import("core").dflash_checkpoint.Tensor {
@@ -141,7 +174,7 @@ pub fn Drafter(comptime R: type) type {
         /// The target's tapped rows [start, start + count), as the engine keeps them (no copy).
         fn taps(p: *anyopaque, s: *lanes.Stream, start: u64, count: u32) anyerror!op.View {
             const x = of(p);
-            const f = try x.b.backend().features(s, x.graph.config.tapIds(), start, count);
+            const f = try x.b.backend().features(x.lent orelse s, x.graph.config.tapIds(), if (x.lent == null) start else 0, count);
             if (f.space != .device or f.dtype != .bf16 or f.rows != count or f.row_bytes != x.graph.config.tapWidth() * 2) return error.DFlash2TapWidth;
             return x.ops.tapView(f.buffer + f.offset, count);
         }
@@ -374,12 +407,14 @@ test "a dense recipe with a --drafter starts: a lone stream drafts untimed, shar
     try x.open();
     for ([_]bool{ false, true }) |timed| {
         if (timed) try x.prices.measure(&x.inner, Timed.Line{ .base = 57.6, .row = 0.15 }, 8, 11.7);
+        x.inner.hold_row_ms, x.inner.verify_row_ms = .{ 0.0005, 0.0004 };
         const m = try attached(&x);
         var cfg = try lanes.Config.init(a, m, m.exact_width, m.exact_width - 1);
         defer cfg.deinit(a);
         try std.testing.expect(cfg.family_mtp and cfg.family_streams and cfg.most_drafts == 7);
         try cfg.checkSharedPrices();
         try std.testing.expectEqual([3]bool{ timed, timed, false }, .{ cfg.headsAt(2), cfg.headsAt(4), cfg.headsAt(5) });
+        try std.testing.expectEqual([2]f64{ 0.0005, 0.0004 }, .{ cfg.k.hold_row_ms, cfg.k.verify_row_ms });
         cfg.shared_heads = true; // and the start check still refuses a recipe that would draft shared rounds unpriced
         if (!timed) try std.testing.expectError(error.UnpricedSharedDrafts, cfg.checkSharedPrices());
     }

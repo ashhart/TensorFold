@@ -77,6 +77,8 @@ pub const Model = struct {
     lane_depth: u32 = 0, // every drafting lane drafts this deep each round, whatever its cohort (0: priced)
     copy_first: bool = false, // a copy ahead takes the round: the head holds no drafts for it (a drafter's own pass)
     hold_costs: []const @import("hold_price.zig").HoldCost = &.{}, // a drafter's own hold pass, timed at load
+    hold_row_ms: f64 = 0, // and what each context row its blocks read adds (Facts.hold_row_ms)
+    verify_row_ms: f64 = 0, // what each context row behind a verified row adds to the round (Facts.verify_row_ms)
     absorb_ms: f64 = 0, // a lazy drafter's absorb pass (Facts.absorb_ms): paid by rounds that hold drafts
     head_trees: bool = false, // the head drafts trees of lanes (DraftRequest.lanes) and holds them
     shared_trees: bool = true, // shared forwards accept trees (false: lone trees, shared chains)
@@ -221,7 +223,7 @@ pub const Config = struct {
             .allocate_shared_drafts = m.allocate_shared_drafts,
             .limit_shared_drafts = m.limit_shared_drafts,
             .shared_heads = m.shared_heads,
-            .shared_most = m.shared_most,
+            .shared_most = if (m.lane_depth > 0) 0 else m.shared_most, // a fixed lane depth drafts whatever the count
             .shared_price_policy = m.shared_price_policy,
             .root_copies = (m.root_copies or indexed_suffix or edit_copy_draft) and m.copy_drafts,
             .indexed_suffix = indexed_suffix and m.copy_drafts,
@@ -284,6 +286,8 @@ pub const Config = struct {
                 .copy_first = m.copy_first and !m.context_copies and copy_cap != 0,
                 .floor_rates = m.floor_rates,
                 .hold_costs = m.hold_costs,
+                .hold_row_ms = m.hold_row_ms,
+                .verify_row_ms = m.verify_row_ms,
                 .absorb_ms = m.absorb_ms,
                 .lane_depth = if (m.mtp and m.speculate and m.shared_heads and !m.head_trees) @min(m.lane_depth, m.drafts, width - 1, max_draft) else 0,
             },
