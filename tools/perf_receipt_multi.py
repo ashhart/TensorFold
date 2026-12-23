@@ -65,10 +65,12 @@ def record_rank_group(args):
     if args.workload == "warm-cache":
         _run_concurrent_round(args.url, args.served_model, prompts, args.draft, args.api_key, 1)
     for idx in range(args.rounds):
+        started = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
         r = _run_concurrent_round(args.url, args.served_model, prompts, args.draft, args.api_key, args.concurrency)
         rounds.append({
             "index": idx,
             "arm": args.arm,
+            "started_at_utc": started,
             "agg_tok_s": round(r["agg_tok_s"], 4),
             "prefill_tok_s": round(r["prefill_tok_s"], 4),
             "median_ttft_s": round(r["median_ttft_s"], 6),
@@ -115,8 +117,21 @@ def record_rank_group(args):
     return record
 
 
+def _rounds_as_run(group, base_recs, head_recs, order):
+    """A rank group's rounds by start time; ValueError unless their arms alternated as `order` does."""
+    ran = [dict(r, arm="base") for rec in base_recs for r in rec["rounds"]]
+    ran += [dict(r, arm="head") for rec in head_recs for r in rec["rounds"]]
+    if not all(r.get("started_at_utc") for r in ran):
+        raise ValueError(f"rank group {group!r} has a round without started_at_utc; record it again with this tool")
+    ran.sort(key=lambda r: r["started_at_utc"])
+    arms = [r["arm"] for r in ran]
+    if arms != order:
+        raise ValueError(f"rank group {group!r} ran {', '.join(arms)}; an ABBA receipt needs {', '.join(order)}")
+    return ran
+
+
 def assemble_rank_groups(records, pairs=1):
-    """Assemble base + head rank-group records into one canonical mirrored ABBA tf-receipt-v1 JSON."""
+    """Assemble base + head rank-group records, whose rounds ran as mirrored ABBA, into one tf-receipt-v1 JSON."""
     if not records:
         raise ValueError("at least one base and one head rank-group record is required")
     for rec in records:
@@ -147,35 +162,34 @@ def assemble_rank_groups(records, pairs=1):
             raise ValueError("rank-group record missing prompts")
         if not isinstance(rec.get("rounds"), list) or not rec["rounds"]:
             raise ValueError("rank-group record missing rounds")
-        key = (rec["rank_group"], rec["arm"])
-        if key in by_group:
-            raise ValueError(f"duplicate rank-group arm record: {key}")
-        by_group[key] = rec
+        by_group.setdefault((rec["rank_group"], rec["arm"]), []).append(rec)
     groups = sorted({g for g, _ in by_group})
     for g in groups:
         if (g, "base") not in by_group or (g, "head") not in by_group:
             raise ValueError(f"incomplete base/head pair for rank group {g!r}")
-    base_rec = by_group[(groups[0], "base")]
-    head_rec = by_group[(groups[0], "head")]
+    order = pr._abba_order(pairs)
+    ran = [r for g in groups for r in _rounds_as_run(g, by_group[(g, "base")], by_group[(g, "head")], order)]
+    for recs in by_group.values():
+        recs.sort(key=lambda rec: rec["rounds"][0]["started_at_utc"])
+    base_rec = by_group[(groups[0], "base")][0]
+    head_rec = by_group[(groups[0], "head")][0]
     expected_prompts = set(base_rec["prompts"])
-    for g in groups:
-        for arm in ("base", "head"):
-            if set(by_group[(g, arm)]["prompts"]) != expected_prompts:
-                raise ValueError(f"mismatched prompt set for rank group {g!r} arm {arm!r}")
+    for (g, arm), recs in by_group.items():
+        if any(set(rec["prompts"]) != expected_prompts for rec in recs):
+            raise ValueError(f"mismatched prompt set for rank group {g!r} arm {arm!r}")
     prompt_pairs = {}
     for pid, bdata in sorted(base_rec["prompts"].items()):
         hdata = head_rec["prompts"].get(pid)
         if not isinstance(bdata, dict) or not isinstance(hdata, dict):
             raise ValueError(f"missing or malformed prompt entry {pid}")
-        for g in groups[1:]:
-            gb = by_group[(g, "base")]["prompts"][pid]
-            gh = by_group[(g, "head")]["prompts"][pid]
-            if not isinstance(gb, dict) or not isinstance(gh, dict):
-                raise ValueError(f"malformed cross-group prompt entry {pid}")
-            if bool(gb.get("skipped")) != bool(bdata.get("skipped")) or gb.get("token_sha256") != bdata.get("token_sha256"):
-                raise ValueError(f"cross-group base token_sha256 divergence on {pid}")
-            if bool(gh.get("skipped")) != bool(hdata.get("skipped")) or gh.get("token_sha256") != hdata.get("token_sha256"):
-                raise ValueError(f"cross-group head token_sha256 divergence on {pid}")
+        for (g, arm), recs in by_group.items():
+            first = bdata if arm == "base" else hdata
+            for data in (rec["prompts"][pid] for rec in recs):
+                if not isinstance(data, dict):
+                    raise ValueError(f"malformed prompt entry {pid} in rank group {g!r}")
+                same_skip = bool(data.get("skipped")) == bool(first.get("skipped"))
+                if not same_skip or data.get("token_sha256") != first.get("token_sha256"):
+                    raise ValueError(f"{arm} token_sha256 divergence on {pid} in rank group {g!r}")
         if bdata.get("skipped") or hdata.get("skipped"):
             if not (bdata.get("skipped") and hdata.get("skipped")):
                 raise ValueError(f"prompt {pid!r} was skipped on one arm only")
@@ -186,23 +200,14 @@ def assemble_rank_groups(records, pairs=1):
             "head": hdata,
             "token_equal": bool(bdata.get("token_sha256") and bdata["token_sha256"] == hdata.get("token_sha256")),
         }
-    order = pr._abba_order(pairs)
-    base_rates = [r["agg_tok_s"] for g in groups for r in by_group[(g, "base")]["rounds"]]
-    head_rates = [r["agg_tok_s"] for g in groups for r in by_group[(g, "head")]["rounds"]]
-    base_ttfts = [r.get("median_ttft_s", 0.0) for g in groups for r in by_group[(g, "base")]["rounds"]]
-    head_ttfts = [r.get("median_ttft_s", 0.0) for g in groups for r in by_group[(g, "head")]["rounds"]]
-    base_prefills = [r.get("prefill_tok_s", 0.0) for g in groups for r in by_group[(g, "base")]["rounds"]]
-    head_prefills = [r.get("prefill_tok_s", 0.0) for g in groups for r in by_group[(g, "head")]["rounds"]]
-    rounds = []
-    bi = hi = 0
-    for idx, arm in enumerate(order):
-        if arm == "base":
-            rate = base_rates[bi % len(base_rates)]
-            bi += 1
-        else:
-            rate = head_rates[hi % len(head_rates)]
-            hi += 1
-        rounds.append({"index": idx, "arm": arm, "agg_tok_s": round(rate, 4)})
+    base_runs, head_runs = ([r for r in ran if r["arm"] == arm] for arm in ("base", "head"))
+    base_rates = [r["agg_tok_s"] for r in base_runs]
+    head_rates = [r["agg_tok_s"] for r in head_runs]
+    base_ttfts = [r.get("median_ttft_s", 0.0) for r in base_runs]
+    head_ttfts = [r.get("median_ttft_s", 0.0) for r in head_runs]
+    base_prefills = [r.get("prefill_tok_s", 0.0) for r in base_runs]
+    head_prefills = [r.get("prefill_tok_s", 0.0) for r in head_runs]
+    rounds = [{"index": idx, **{k: r[k] for k in ("arm", "started_at_utc", "agg_tok_s")}} for idx, r in enumerate(ran)]
     mean_base = sum(base_rates) / len(base_rates)
     mean_head = sum(head_rates) / len(head_rates)
     noise_pct = round(((max(base_rates) - min(base_rates)) / max(min(base_rates), 1e-9)) * 100.0, 3)
@@ -228,7 +233,7 @@ def assemble_rank_groups(records, pairs=1):
         },
         "control": base_rec.get("control") or {},
         "draft_check": None,
-        "order": order,
+        "order": [r["arm"] for r in ran],
         "rounds": rounds,
         "summary": {
             "mean_base_tok_s": round(mean_base, 3),
@@ -246,7 +251,8 @@ def assemble_rank_groups(records, pairs=1):
             "base_median_prefill_tok_s": round(statistics.median(base_prefills), 4),
             "head_median_prefill_tok_s": round(statistics.median(head_prefills), 4),
         },
-        "rank_group_digests": {f"{g}:{arm}": by_group[(g, arm)]["record_sha256"] for g in groups for arm in ("base", "head")},
+        "rank_group_digests": {f"{g}:{arm}" + (f":{i + 1}" if i else ""): rec["record_sha256"]
+                               for (g, arm), recs in sorted(by_group.items()) for i, rec in enumerate(recs)},
         "prompts": prompt_pairs,
         "exactness_sha256": pr.exactness_digest(prompt_pairs),
     }
@@ -313,13 +319,13 @@ def add_subparsers(sub):
     rec.add_argument("--binary-sha256", default="")
     rec.add_argument("--workload", default="default", choices=WORKLOADS)
     rec.add_argument("--concurrency", type=int, default=1)
-    rec.add_argument("--rounds", type=int, default=2)
+    rec.add_argument("--rounds", type=int, default=1, help="rounds in a row; an ABBA pair is base 1, head 2, base 1")
     rec.add_argument("--draft", action="store_true")
     rec.add_argument("--api-key", default="")
     rec.add_argument("--pack", default=str(pr.DEFAULT_PACK))
     rec.add_argument("--out", required=True)
-    asm = sub.add_parser("assemble", help="assemble TP>1 rank-group arm records into a mirrored ABBA receipt")
-    asm.add_argument("records", nargs="+", help="rank-group JSON files")
+    asm = sub.add_parser("assemble", help="assemble TP>1 rank-group records that ran as ABBA into a receipt")
+    asm.add_argument("records", nargs="+", help="rank-group JSON files, one or more an arm")
     asm.add_argument("--pairs", type=int, default=1)
     asm.add_argument("--out", required=True)
 
