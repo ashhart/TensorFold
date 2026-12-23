@@ -33,13 +33,40 @@ fn nextRng(st: *u64) u64 {
     return st.*;
 }
 
-/// Adversarial BF16 covering wide exponents (2^-8..2^8), full 7-bit mantissas, and both signs.
+/// Adversarial BF16 covering normal exponents (2^-8..2^8), full 7-bit mantissas, and both signs.
 fn advBf16(st: *u64) u16 {
     const r = nextRng(st) >> 32;
     const sign: u16 = @intCast((r & 1) << 15);
     const exp: u16 = @intCast((119 + ((r >> 1) % 17)) << 7);
     const mant: u16 = @intCast((r >> 8) & 0x7F);
     return sign | exp | mant;
+}
+
+/// Wide-exponent, subnormal, and signed-zero BF16 spanning the full finite dynamic range.
+fn wideAdvBf16(st: *u64, mode: usize) u16 {
+    const r = nextRng(st) >> 32;
+    const sign: u16 = @intCast((r & 1) << 15);
+    const mant: u16 = @intCast((r >> 8) & 0x7F);
+    return switch (mode % 4) {
+        // Subnormals (0x0001..0x007F) and signed zero.
+        0 => sign | (if ((r & 14) == 0) @as(u16, 0) else @max(@as(u16, 1), mant)),
+        // Wide finite exponents 2^-60..2^60 (products reach 2^-120..2^120 without constant overflow).
+        1 => sign | @as(u16, @intCast((67 + ((r >> 1) % 121)) << 7)) | mant,
+        // Extreme finite exponents 2^-126..2^127 (exercises overflow, underflow, and cancellation).
+        2 => sign | @as(u16, @intCast((1 + ((r >> 1) % 254)) << 7)) | mant,
+        else => advBf16(st),
+    };
+}
+
+/// Extreme and normal BF16 head weights covering subnormals, tiny/huge scales, and negative values.
+fn wideWeightBf16(st: *u64, idx: usize) u16 {
+    const table = [_]u16{ 0x0001, 0x007F, 0x0080, 0x0100, 0x3F80, 0xBF80, 0x7E80, 0x7F7F, 0xFF7F, 0x8000 };
+    if (idx < table.len) return table[idx];
+    return switch (idx % 3) {
+        0 => wideAdvBf16(st, 0),
+        1 => wideAdvBf16(st, 1),
+        else => c.toBf16(0.5 + @as(f32, @floatFromInt(nextRng(st) % 17)) / 16.0),
+    };
 }
 
 fn replaceOnce(a: std.mem.Allocator, text: []const u8, sym: []const u8, old: []const u8, new: []const u8) ![]u8 {
@@ -74,6 +101,7 @@ const ScoreProbe = struct {
     ih: usize = 4,
     keys: usize = 1,
     slots: usize = 1,
+    ix_w_scale: f32 = 0.04419417382415922,
     q: []f32 = &.{},
     w: []f32 = &.{},
     k: []f32 = &.{},
@@ -238,6 +266,13 @@ const ScoreProbe = struct {
         self.ih = shape.k / ix_dim;
         self.keys = shape.n;
         self.slots = if (self.kind == .m1 and shape.rows > 1) @min(shape.rows, 3) else 1;
+        self.ix_w_scale = if (fill != .random)
+            wScale(self.ih)
+        else switch (shape.n % 3) {
+            1 => 1.0e-30,
+            2 => 1.0e30,
+            else => wScale(self.ih),
+        };
         const a = self.arena.allocator();
         const q_bits = try a.alloc(u16, shape.rows * self.ih * ix_dim);
         const w_bits = try a.alloc(u16, shape.rows * self.ih);
@@ -253,6 +288,29 @@ const ScoreProbe = struct {
                 const d = idx % ix_dim;
                 dst.* = c.toBf16(if (d == 0) 128.0 else if (d == 127) -128.0 else if (d == 1) 0.0625 else 0.0);
             }
+        } else if (fill == .random) {
+            for (0..shape.rows) |r| {
+                const mode = (r + shape.n) % 4;
+                for (0..self.ih) |h| {
+                    w_bits[r * self.ih + h] = wideWeightBf16(&st, r * self.ih + h);
+                    const q_row = q_bits[(r * self.ih + h) * ix_dim ..][0..ix_dim];
+                    for (q_row, 0..) |*dst, d| {
+                        dst.* = wideAdvBf16(&st, if ((d & 7) == 0) 0 else mode);
+                    }
+                }
+            }
+            for (0..self.slots * self.keys) |ki| {
+                const mode = (ki + shape.rows) % 4;
+                const k_row = k_bits[ki * ix_dim ..][0..ix_dim];
+                for (k_row, 0..) |*dst, d| {
+                    dst.* = wideAdvBf16(&st, if ((d & 7) == 1) 0 else mode);
+                }
+            }
+            // Keep the final key strongly positive so planted drop_last controls remain observable.
+            const last_k = k_bits[(self.keys - 1) * ix_dim ..][0..ix_dim];
+            for (last_k) |*dst| dst.* = c.toBf16(1.0);
+            for (0..ix_dim) |d| q_bits[d] = c.toBf16(1.0);
+            w_bits[0] = c.toBf16(1.0);
         } else {
             for (q_bits) |*dst| dst.* = advBf16(&st);
             for (w_bits) |*dst| dst.* = c.toBf16(0.5 + @as(f32, @floatFromInt(nextRng(&st) % 17)) / 16.0);
@@ -315,7 +373,7 @@ const ScoreProbe = struct {
             .topk = 0,
             .scores_stride = @intCast(self.keys),
             .ix_heads = @intCast(self.ih),
-            .ix_w_scale = wScale(self.ih),
+            .ix_w_scale = self.ix_w_scale,
         };
     }
 
@@ -371,7 +429,7 @@ const ScoreProbe = struct {
     }
 
     fn eval(self: *const ScoreProbe, acc: c.Accum, order: g.Order, out: []f64, mag: ?[]f64) void {
-        const ws: f64 = wScale(self.ih);
+        const ws: f64 = self.ix_w_scale;
         var terms: [ix_dim]f64 = undefined;
         @memset(out, 0);
         if (mag) |m| @memset(m, 0);

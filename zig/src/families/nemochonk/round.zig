@@ -193,7 +193,8 @@ pub const Scratch = struct {
         const P: usize = R * c.topk;
         const b_stride: u32 = @intCast(c.experts + P / 128 + 32);
         const logits_rows: u32 = @min(rows_max, 32);
-        const ix_floats: usize = @max(@as(usize, 32) * 1024 * 1024, @as(usize, 16) * max_ctx);
+        const stride_max: usize = (@as(usize, max_ctx) + 15) & ~@as(usize, 15);
+        const ix_floats: usize = @max(@as(usize, 32) * 1024 * 1024, @as(usize, 16) * stride_max);
         const partial_rows: usize = @min(R, 64);
         const chunk_bytes: usize = if (rows_max >= 32) @intCast(gdpChunkArgs(rows_max, 0, c.norm_eps, c.gdp_heads, c.gdp_decay_lower_bound).total_bytes) else 16;
         const tiles_max: usize = c.experts + P / 32 + 32;
