@@ -16,6 +16,35 @@ const PlanArgs = kt.PlanArgs;
 const PlanBucketArgs = kt.PlanBucketArgs;
 const XpArgs = kt.XpArgs;
 
+/// Launch geometry of `nc_dsa_ix_scores`: four keys a block across `active_len`, one grid row per query row.
+pub fn ixScoresConfig(active_len: u32, rows: u32) cuda.Config {
+    return .{ .grid = .{ .x = (active_len + 3) / 4, .y = rows }, .block = .{ .x = 128 } };
+}
+
+/// The argument values of one `nc_dsa_ix_scores` launch, in kernel order.
+pub const IxScores = struct {
+    q_ix: u64,
+    w_ix: u64,
+    ix_cache: u64,
+    mrows: u64,
+    scores: u64,
+    da: DsaArgs,
+
+    pub fn args(v: IxScores) Args {
+        var a = Args{};
+        a.add(v.q_ix);
+        a.add(v.w_ix);
+        a.add(v.ix_cache);
+        a.add(v.mrows);
+        a.add(v.scores);
+        a.add(v.da);
+        return a;
+    }
+};
+
+/// Device buffers of one DSA layer's indexer selection.
+pub const IxRefs = struct { q_ix: Ref, w_ix: Ref, ix_cache: Ref, mrows: Ref, scores: Ref, topk_idx: Ref };
+
 pub const Ops = struct {
     pub fn wideReadNormFast(k: anytype, s: Stream, streams: Ref, nw1: Ref, o1: Ref, nw2: ?Ref, o2: ?Ref, wa: WideFastArgs) !void {
         var args = Args{};
@@ -154,14 +183,9 @@ pub const Ops = struct {
     }
 
     pub fn dsaIxScores(k: anytype, s: Stream, q_ix: Ref, w_ix: Ref, ix_cache: Ref, mrows: Ref, scores: Ref, active_len: u32, da: DsaArgs) !void {
-        var args = Args{};
-        args.add(q_ix.ptr);
-        args.add(w_ix.ptr);
-        args.add(ix_cache.ptr);
-        args.add(mrows.ptr);
-        args.add(scores.ptr);
-        args.add(da);
-        try launch(k.dsa_ix_scores, .{ .grid = .{ .x = (active_len + 3) / 4, .y = da.rows }, .block = .{ .x = 128 } }, s, &args);
+        const v = IxScores{ .q_ix = q_ix.ptr, .w_ix = w_ix.ptr, .ix_cache = ix_cache.ptr, .mrows = mrows.ptr, .scores = scores.ptr, .da = da };
+        var args = v.args();
+        try launch(k.dsa_ix_scores, ixScoresConfig(active_len, da.rows), s, &args);
     }
 
     pub fn dsaIxScoresMma(k: anytype, s: Stream, q_ix: Ref, w_ix: Ref, ix_cache: Ref, mrows: Ref, scores: Ref, active_len: u32, da: DsaArgs) !void {
@@ -173,6 +197,24 @@ pub const Ops = struct {
         args.add(scores.ptr);
         args.add(da);
         try launch(k.dsa_ix_scores_mma, .{ .grid = .{ .x = (active_len + 63) / 64, .y = (da.rows + 63) / 64 }, .block = .{ .x = 256 } }, s, &args);
+    }
+
+    /// The indexer's scores then top-k, `ix_rows_max` rows a chunk; `mma` admits the 16+ row tensor-core scores.
+    pub fn dsaIxSelect(k: anytype, s: Stream, r: IxRefs, active_len: u32, rows: u32, ix_rows_max: u32, mma: bool, da: DsaArgs) !void {
+        var rb: u32 = 0;
+        while (rb < rows) {
+            const sub_r = @min(ix_rows_max, rows - rb);
+            var sub_a = da;
+            sub_a.rows = sub_r;
+            sub_a.row_base = rb;
+            if (mma and sub_r >= 16) {
+                try Ops.dsaIxScoresMma(k, s, r.q_ix, r.w_ix, r.ix_cache, r.mrows, r.scores, active_len, sub_a);
+            } else {
+                try Ops.dsaIxScores(k, s, r.q_ix, r.w_ix, r.ix_cache, r.mrows, r.scores, active_len, sub_a);
+            }
+            try Ops.dsaIxTopk(k, s, r.scores, r.mrows, r.topk_idx, sub_a);
+            rb += sub_r;
+        }
     }
 
     pub fn dsaIxTopk(k: anytype, s: Stream, scores: Ref, mrows: Ref, topk_idx: Ref, da: DsaArgs) !void {
