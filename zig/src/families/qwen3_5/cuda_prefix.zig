@@ -18,7 +18,7 @@ pub fn sharing() !usize {
     return std.fmt.parseInt(usize, v, 10) catch error.BadQwenKvShare;
 }
 
-/// The latest message starts a pass keeps, page-floored (TF_QWEN_REQUEST_STARTS=1; Flash Next's count, #7241).
+/// The latest message starts a pass keeps, floored to the 4,096-row compute grid (TF_QWEN_REQUEST_STARTS=1, #7241).
 pub fn startsKept() u8 {
     return if (@import("cuda_request_starts.zig").on()) 4 else 0;
 }
@@ -90,7 +90,7 @@ pub fn gridStarts(gpa: std.mem.Allocator, starts: []const u32) ![]u32 {
     return out.toOwnedSlice(gpa);
 }
 
-/// The store's rules: a state at the history, page-floored message starts (startsKept) and the tail, 256 rows apart.
+/// The store's rules: a state at the history, grid-floored message starts (startsKept) and the tail, 256 rows apart.
 pub fn rules(page_tokens: u32) radix.Rules {
     return .{ .page = page_tokens, .min_gap = 256, .min_prompt = 0, .tail = true, .message_starts = startsKept() };
 }
