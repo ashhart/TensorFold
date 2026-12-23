@@ -151,15 +151,37 @@ pub const Pipelines = struct {
     xp_k3_w2_m32: ?mtl.Pipeline = null,
     xp_k3_w2_p128_out: ?mtl.Pipeline = null,
 
+    const required_specs = .{
+        .{ "rot_in", "nc_exl3_rot_in" },
+        .{ "rot_out", "nc_exl3_rot_out" },
+        .{ "rot_out_relu2_rot_in", "nc_exl3_rot_out_relu2_rot_in" },
+        .{ "xp_bucket", "nc_xp_exl3_bucket" },
+        .{ "xp_gather_x", "nc_xp_exl3_gather_x" },
+        .{ "xp_w2_out", "nc_xp_exl3_w2_out" },
+        .{ "xp_combine_norm_bf16", "nc_xp_exl3_combine_norm_bf16" },
+    };
+
+    pub fn loadRequired(comptime PipelineT: type, device: anytype, lib: anytype) ![required_specs.len]PipelineT {
+        var out: [required_specs.len]PipelineT = undefined;
+        var built: usize = 0;
+        errdefer for (out[0..built]) |pl| pl.deinit();
+        inline for (required_specs, 0..) |spec, i| {
+            out[i] = try PipelineT.init(device, lib, spec[1], false);
+            built += 1;
+        }
+        return out;
+    }
+
     pub fn load(device: mtl.Device, lib: mtl.Library) !Pipelines {
+        const req = try loadRequired(mtl.Pipeline, device, lib);
         var p = Pipelines{
-            .rot_in = try mtl.Pipeline.init(device, lib, "nc_exl3_rot_in", false),
-            .rot_out = try mtl.Pipeline.init(device, lib, "nc_exl3_rot_out", false),
-            .rot_out_relu2_rot_in = try mtl.Pipeline.init(device, lib, "nc_exl3_rot_out_relu2_rot_in", false),
-            .xp_bucket = try mtl.Pipeline.init(device, lib, "nc_xp_exl3_bucket", false),
-            .xp_gather_x = try mtl.Pipeline.init(device, lib, "nc_xp_exl3_gather_x", false),
-            .xp_w2_out = try mtl.Pipeline.init(device, lib, "nc_xp_exl3_w2_out", false),
-            .xp_combine_norm_bf16 = try mtl.Pipeline.init(device, lib, "nc_xp_exl3_combine_norm_bf16", false),
+            .rot_in = req[0],
+            .rot_out = req[1],
+            .rot_out_relu2_rot_in = req[2],
+            .xp_bucket = req[3],
+            .xp_gather_x = req[4],
+            .xp_w2_out = req[5],
+            .xp_combine_norm_bf16 = req[6],
         };
         const m_names = [_][]const u8{ "nc_exl3_k4_m1", "nc_exl3_k4_m2", "nc_exl3_k4_m4", "nc_exl3_k4_m8", "nc_exl3_k4_m16", "nc_exl3_k4_m32" };
         const sk_names = [_][]const u8{ "nc_exl3_k4_sk4_m1", "nc_exl3_k4_sk4_m2", "nc_exl3_k4_sk4_m4", "nc_exl3_k4_sk4_m8", "nc_exl3_k4_sk4_m16", "nc_exl3_k4_sk4_m32" };

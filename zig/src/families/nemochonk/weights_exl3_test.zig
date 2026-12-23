@@ -3,6 +3,7 @@ const std = @import("std");
 const config = @import("config.zig");
 const backend = @import("backend.zig");
 const kernels_exl3 = @import("kernels_exl3.zig");
+const round = @import("round.zig");
 const weights_exl3 = @import("weights_exl3.zig");
 
 const t = std.testing;
@@ -256,4 +257,193 @@ test "nemochonk metal EXL3 loader wiring preserves upload error check and MXFP4 
     try t.expect(std.mem.indexOf(u8, w_src, "errdefer if (mmoe_table_owned) if (mmoe.table) |tb| tb.deinit();") != null);
     try t.expect(std.mem.indexOf(u8, w_src, "validateFfnPair(w1_exl3 != null, w2_exl3 != null)") != null);
     try t.expect(std.mem.indexOf(u8, w_src, "validateFfnPair(sw1_exl3 != null, sw2_exl3 != null)") != null);
+}
+
+const FakeMetalRec = struct {
+    fail_at: ?usize = null,
+    created: usize = 0,
+    destroyed: usize = 0,
+    live: usize = 0,
+    double_free: usize = 0,
+    alive: [128]bool = @splat(false),
+    sizes: [128]usize = @splat(0),
+
+    const Buf = struct {
+        rec: *FakeMetalRec,
+        id: usize,
+        bytes: usize,
+
+        pub fn deinit(self: Buf) void {
+            if (!self.rec.alive[self.id]) {
+                self.rec.double_free += 1;
+                return;
+            }
+            self.rec.alive[self.id] = false;
+            self.rec.destroyed += 1;
+            self.rec.live -= 1;
+        }
+    };
+
+    const Pipe = struct {
+        rec: *FakeMetalRec,
+        id: usize,
+
+        pub fn init(_: void, rec: *FakeMetalRec, _: []const u8, _: bool) !Pipe {
+            if (rec.fail_at) |at| if (rec.created == at) return error.PipelineInitFailed;
+            const id = rec.created;
+            rec.alive[id] = true;
+            rec.created += 1;
+            rec.live += 1;
+            return .{ .rec = rec, .id = id };
+        }
+
+        pub fn deinit(self: Pipe) void {
+            if (!self.rec.alive[self.id]) {
+                self.rec.double_free += 1;
+                return;
+            }
+            self.rec.alive[self.id] = false;
+            self.rec.destroyed += 1;
+            self.rec.live -= 1;
+        }
+    };
+
+    pub fn buffer(self: *FakeMetalRec, bytes: usize, _: usize) !Buf {
+        if (self.fail_at) |at| if (self.created == at) return error.InjectedBufferFailure;
+        const id = self.created;
+        self.alive[id] = true;
+        self.sizes[id] = bytes;
+        self.created += 1;
+        self.live += 1;
+        return .{ .rec = self, .id = id, .bytes = bytes };
+    }
+};
+
+const FakeScratchSink = struct {
+    const Entry = struct { name: []const u8, buf: FakeMetalRec.Buf };
+    entries: [128]Entry = undefined,
+    count: usize = 0,
+
+    pub fn setField(self: *FakeScratchSink, comptime name: []const u8, buf: FakeMetalRec.Buf) void {
+        self.entries[self.count] = .{ .name = name, .buf = buf };
+        self.count += 1;
+    }
+
+    pub fn deinitAll(self: *FakeScratchSink) void {
+        for (self.entries[0..self.count]) |entry| entry.buf.deinit();
+    }
+
+    pub fn bytesOf(self: *const FakeScratchSink, name: []const u8) ?usize {
+        for (self.entries[0..self.count]) |entry| {
+            if (std.mem.eql(u8, entry.name, name)) return entry.buf.bytes;
+        }
+        return null;
+    }
+};
+
+test "nemochonk metal EXL3 dense scratch sizes cover shared-expert moe_inter, DSA, and GDP projections" {
+    // Repro 1: dense_inter=128 < default moe_inter=4096 -> shared W1 prefill needs rows * moe_inter * 2 bytes.
+    const cfg_small_dense = try config.parse(t.allocator, "{\"hidden_dim\":128,\"n_layers\":2,\"hybrid_layer_pattern\":\"ME\",\"gdp\":{}}");
+    try t.expectEqual(@as(u32, 128), cfg_small_dense.dense_inter);
+    try t.expectEqual(@as(u32, 4096), cfg_small_dense.moe_inter);
+    {
+        var rec = FakeMetalRec{};
+        var sink = FakeScratchSink{};
+        try round.Scratch.allocAll(FakeMetalRec.Buf, &rec, &cfg_small_dense, 2048, 4096, true, &sink);
+        defer sink.deinitAll();
+        try t.expect(sink.bytesOf("exl3_sums").? >= @as(usize, 2048) * 4096 * 2);
+        try t.expect(sink.bytesOf("exl3_x_rot").? >= @as(usize, 2048) * 4096 * 2);
+        try t.expect(sink.bytesOf("exl3_deq_w").? >= @as(usize, cfg_small_dense.gdpQkvgDim()) * cfg_small_dense.hidden * 2);
+    }
+
+    // Repro 2: admitted moe_inter=32768 -> shared W1/W2 prefill deq_w and sums must both cover moe_inter.
+    const cfg_wide_moe = try config.parse(
+        t.allocator,
+        "{\"hidden_dim\":128,\"n_layers\":2,\"hybrid_layer_pattern\":\"ME\",\"gdp\":{},\"moe\":{\"expert_hidden_dim\":32768}}",
+    );
+    try weights_exl3.validateMoeDims(cfg_wide_moe.experts, cfg_wide_moe.topk, cfg_wide_moe.latent, cfg_wide_moe.moe_inter);
+    {
+        var rec = FakeMetalRec{};
+        var sink = FakeScratchSink{};
+        try round.Scratch.allocAll(FakeMetalRec.Buf, &rec, &cfg_wide_moe, 2048, 4096, true, &sink);
+        defer sink.deinitAll();
+        try t.expect(sink.bytesOf("exl3_deq_w").? >= @as(usize, 32768) * cfg_wide_moe.hidden * 2);
+        try t.expect(sink.bytesOf("exl3_sums").? >= @as(usize, 2048) * 32768 * 2);
+        try t.expect(sink.bytesOf("exl3_x_rot").? >= @as(usize, 2048) * 32768 * 2);
+    }
+    // Decode-only rows_max=1 still sizes exl3_sums for 4-split * 32 rows * moe_inter fp32.
+    {
+        var rec = FakeMetalRec{};
+        var sink = FakeScratchSink{};
+        try round.Scratch.allocAll(FakeMetalRec.Buf, &rec, &cfg_wide_moe, 1, 4096, true, &sink);
+        defer sink.deinitAll();
+        try t.expect(sink.bytesOf("exl3_sums").? >= @as(usize, 128) * 32768 * 4);
+    }
+
+    // Wide DSA QKV and wide GDP output projections stay bounded across all 8 dense EXL3 projections.
+    const cfg_wide_attn = try config.parse(
+        t.allocator,
+        "{\"dim\":512,\"hidden_dim\":128,\"n_layers\":2,\"hybrid_layer_pattern\":\"ME\",\"n_heads\":64,\"n_kv_heads\":4,\"head_dim\":256,\"gdp\":{\"n_qk_heads\":32,\"n_v_heads\":32,\"qk_head_dim\":128,\"v_head_dim\":256,\"num_householder\":1},\"moe\":{\"expert_hidden_dim\":128}}",
+    );
+    {
+        var rec = FakeMetalRec{};
+        var sink = FakeScratchSink{};
+        try round.Scratch.allocAll(FakeMetalRec.Buf, &rec, &cfg_wide_attn, 64, 4096, true, &sink);
+        defer sink.deinitAll();
+        try t.expect(sink.bytesOf("exl3_deq_w").? >= @as(usize, cfg_wide_attn.dsaQkvDim()) * cfg_wide_attn.hidden * 2);
+        try t.expect(sink.bytesOf("exl3_sums").? >= @as(usize, 128) * cfg_wide_attn.dsaQkvDim() * 4);
+        try t.expect(sink.bytesOf("exl3_x_rot").? >= @as(usize, 64) * cfg_wide_attn.gdpOutDim() * 2);
+    }
+
+    // Non-EXL3 checkpoints keep minimal 16-byte placeholders.
+    {
+        var rec = FakeMetalRec{};
+        var sink = FakeScratchSink{};
+        try round.Scratch.allocAll(FakeMetalRec.Buf, &rec, &cfg_wide_moe, 2048, 4096, false, &sink);
+        defer sink.deinitAll();
+        try t.expectEqual(@as(usize, 16), sink.bytesOf("exl3_x_rot").?);
+        try t.expectEqual(@as(usize, 16), sink.bytesOf("exl3_sums").?);
+        try t.expectEqual(@as(usize, 16), sink.bytesOf("exl3_deq_w").?);
+    }
+}
+
+test "nemochonk metal EXL3 Pipelines.loadRequired cleans up partial prefix on failure" {
+    for (0..7) |fail_at| {
+        var rec = FakeMetalRec{ .fail_at = fail_at };
+        try t.expectError(error.PipelineInitFailed, kernels_exl3.Pipelines.loadRequired(FakeMetalRec.Pipe, {}, &rec));
+        try t.expectEqual(fail_at, rec.created);
+        try t.expectEqual(fail_at, rec.destroyed);
+        try t.expectEqual(@as(usize, 0), rec.live);
+        try t.expectEqual(@as(usize, 0), rec.double_free);
+    }
+    var ok_rec = FakeMetalRec{};
+    const pipes = try kernels_exl3.Pipelines.loadRequired(FakeMetalRec.Pipe, {}, &ok_rec);
+    try t.expectEqual(@as(usize, 7), ok_rec.created);
+    try t.expectEqual(@as(usize, 7), ok_rec.live);
+    for (pipes) |pl| pl.deinit();
+    try t.expectEqual(@as(usize, 0), ok_rec.live);
+    try t.expectEqual(@as(usize, 7), ok_rec.destroyed);
+    try t.expectEqual(@as(usize, 0), ok_rec.double_free);
+}
+
+test "nemochonk metal EXL3 Scratch.allocAll cleans up all earlier buffers on every partial failure" {
+    const c = config.Config{};
+    var probe_rec = FakeMetalRec{};
+    var probe_sink = FakeScratchSink{};
+    try round.Scratch.allocAll(FakeMetalRec.Buf, &probe_rec, &c, 64, 4096, true, &probe_sink);
+    const total = probe_rec.created;
+    try t.expect(total > 80);
+    probe_sink.deinitAll();
+    try t.expectEqual(@as(usize, 0), probe_rec.live);
+    try t.expectEqual(@as(usize, 0), probe_rec.double_free);
+
+    for (0..total) |fail_at| {
+        var rec = FakeMetalRec{ .fail_at = fail_at };
+        var sink = FakeScratchSink{};
+        try t.expectError(error.InjectedBufferFailure, round.Scratch.allocAll(FakeMetalRec.Buf, &rec, &c, 64, 4096, true, &sink));
+        try t.expectEqual(fail_at, rec.created);
+        try t.expectEqual(fail_at, rec.destroyed);
+        try t.expectEqual(@as(usize, 0), rec.live);
+        try t.expectEqual(@as(usize, 0), rec.double_free);
+    }
 }
