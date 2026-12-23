@@ -2,7 +2,7 @@
 const std = @import("std");
 const Diagnostic = struct { selector: []const u8, real: usize, controls: usize };
 pub const diagnostics = [_]Diagnostic{
-    .{ .selector = "clef2", .real = 31, .controls = 31 },
+    .{ .selector = "clef2", .real = 30, .controls = 30 },
     .{ .selector = "nemotron verify attention legacy-window bits", .real = 2, .controls = 3 },
     .{ .selector = "nemotron verify attention one-row bits", .real = 2, .controls = 3 },
     .{ .selector = "nemotron experts verify plain bits", .real = 8, .controls = 2 },

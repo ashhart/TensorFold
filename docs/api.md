@@ -515,8 +515,8 @@ Cloudflare's Clef-2 BF16 uses the same endpoint on CUDA and Metal. Start with
 `--parallel 1 --context 8192 --no-drafts`. Add `--vision` to accept inline images and videos. The encoder places the images in order,
 then the videos in order, then the state. Only the state can be truncated to fit the 8,192-token record.
 See the setup and checks for [DGX Spark](https://github.com/ashhart/TensorFold/blob/7b0a0971abb87116ce26ee764c0b53e48f1358b5/docs/receipts/clef2-gb10/README.md#images-and-video-with-bf16-cuda)
-and [Apple Silicon](clef2/metal.md). On Metal, default FP32 accumulation changed four top choices in the pinned comparison.
-Only the opt-in `TF_CLEF_METAL_GB10=1` replay mode reproduced the recorded CUDA responses. It uses lossy tensor-core rounding.
+and [Apple Silicon](clef2/metal.md). Metal matched strict FP32 CUDA. Standard cuBLAS tensor-core rounding
+changed four of 281 top choices in the pinned comparison.
 
 ```json
 {"model": "clef-flash",

@@ -26,7 +26,7 @@ pub const Table = struct { bytes: []const u8, rows: usize };
 pub const DeviceMath = struct {
     layer_norm: *const fn ([]const f64, tensors.Norm, []f64) void,
     gelu: *const fn ([]f64) void,
-    attention: *const fn ([]const f64, []const f64, []const f64, usize, usize, []f64, []f64) void,
+    attention: *const fn ([]const f64, []const f64, []const f64, usize, []f64, []f64) void,
     summary: *const fn ([]const f64, []const f64, []f64, []f64) void,
     prior: *const fn ([]const f64, []const f64, []const f64, f32) f32,
     cosine: *const fn ([]const f64, []const f64) f32,
