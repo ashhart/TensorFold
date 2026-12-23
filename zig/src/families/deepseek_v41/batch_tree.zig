@@ -536,6 +536,7 @@ pub fn keepTreePath(b: *Batch, slot: u32, path: []const u32) !void {
         b.tree.stats.sib_wins += 1;
         try takeShadow(b, slot, win_slot, st.start, @intCast(path.len - 1));
     }
+    @memset(st.map[0..st.tree_n], branches.unrun);
     if (was_stashed) {
         st.stashed_slot = win_slot;
         st.taps_rows = st.branch_lens[wi];

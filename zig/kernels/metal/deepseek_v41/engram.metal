@@ -1,4 +1,4 @@
-// DeepSeek V4.1 Engram (model.py Engram.forward, engram.py rows): dequantize, act_quant, gate, add; wkv is fp8_rows.
+// DeepSeek V4.1 Engram: coalesced 256-thread embed, act_quant, gate, and 4-stream add; wkv uses fp8_rows/fp8_mma.
 #include <metal_stdlib>
 using namespace metal;
 #pragma clang fp contract(off)
@@ -16,7 +16,7 @@ struct TfEngramArgs {
   float eps, dscale;
 };
 
-// Exact: the seven magnitude bits of E4M3 placed as a half's exponent and mantissa, then scaled by 2^8.
+// Exact: the seven magnitude bits of E4M3 placed as a half exponent and mantissa, then scaled by 2^8.
 inline float tf_engram_e4m3(uint code) {
   const float v = float(as_type<half>(ushort((code & 0x7Fu) << 7))) * 256.0f;
   const float s = (code & 0x80u) ? -v : v;
@@ -28,17 +28,25 @@ inline float tf_engram_e8m0(uint code) {
   return as_type<float>(code == 0u ? 0x00400000u : code << 23);
 }
 
-// values = (e4m3 * e8m0).to(bfloat16); codes [R][cols][256], one scale per 32 codes; emb [R][cols * 256].
-[[kernel, max_total_threads_per_threadgroup(32)]] void tf_dsv41_engram_embed(
+// Vectorized 16-wide E4M3*E8M0 -> bf16 dequant: codes [R][cols][256], scales [R][cols][8], emb [R][cols * 256].
+[[kernel, max_total_threads_per_threadgroup(256)]] void tf_dsv41_engram_embed(
     const device uchar* C [[buffer(0)]], const device uchar* S [[buffer(1)]], device bfloat* E [[buffer(2)]],
     constant TfEngramArgs& a [[buffer(3)]], uint2 at [[thread_position_in_grid]]) {
-  const uint width = a.cols * TF_ENGRAM_HEAD;
-  if (at.x >= width || at.y >= a.R) return;
-  const ulong i = ulong(at.y) * width + at.x;
-  E[i] = bfloat(tf_engram_e4m3(C[i]) * tf_engram_e8m0(S[i / (TF_CTL == 1 ? 64 : 32)]));
+  const uint width16 = a.cols * (TF_ENGRAM_HEAD / 16u);
+  if (at.x >= width16 || at.y >= a.R) return;
+  const ulong i0 = ulong(at.y) * (a.cols * TF_ENGRAM_HEAD) + ulong(at.x) * 16u;
+  const float sc = tf_engram_e8m0(S[i0 / (TF_CTL == 1 ? 64u : 32u)]);
+  const uint4 raw = *(const device uint4*)(C + i0);
+  device bfloat4* dst = (device bfloat4*)(E + i0);
+  _Pragma("clang loop unroll(full)") for (uint w = 0u; w < 4u; ++w) {
+    const uint word = raw[w];
+    dst[w] = bfloat4(
+        bfloat(tf_engram_e4m3(word & 0xFFu) * sc), bfloat(tf_engram_e4m3((word >> 8u) & 0xFFu) * sc),
+        bfloat(tf_engram_e4m3((word >> 16u) & 0xFFu) * sc), bfloat(tf_engram_e4m3((word >> 24u) & 0xFFu) * sc));
+  }
 }
 
-// The reference's act_quant scale exponent for a block's amax: ceil(log2(max(amax, 1e-4) / 448)) from the float's bits.
+// Reference act_quant scale exponent for a block amax: ceil(log2(max(amax, 1e-4) / 448)) from the float bits.
 inline int tf_engram_exp(float amax) {
   const uint b = as_type<uint>(max(amax, 1e-4f) * (1.0f / 448.0f));
   return int((b >> 23) & 0xFFu) - 127 + ((b & 0x7FFFFFu) != 0u ? 1 : 0);
@@ -52,29 +60,42 @@ inline uint tf_engram_code(float a, bool neg) {
   return neg ? (c | 0x80u) : c;
 }
 
-// emb as linear() leaves it for an FP8 weight: act_quant per 32 values to bf16; a thread a block, NaN if non-finite.
-[[kernel, max_total_threads_per_threadgroup(32)]] void tf_dsv41_engram_aq(
-    const device bfloat* E [[buffer(0)]], device bfloat* Y [[buffer(1)]], constant TfEngramArgs& a [[buffer(2)]],
-    uint2 at [[thread_position_in_grid]]) {
-  if (at.x >= a.cols * 8 || at.y >= a.R) return;
-  const ulong base = ulong(at.y) * a.cols * TF_ENGRAM_HEAD + at.x * 32;
-  float v[32], amax = 0.0f;
-  bool bad = false;
-  for (uint j = 0; j < 32; ++j) {
-    v[j] = float(E[base + j]);
-    bad |= !isfinite(v[j]);
-    amax = max(amax, fabs(v[j]));
-  }
-  const int e = tf_engram_exp(amax);
-  const float up = as_type<float>(uint(127 - e) << 23), down = as_type<float>(uint(e + 127) << 23);
-  for (uint j = 0; j < 32; ++j) {
-    const uint c = tf_engram_code(min(fabs(v[j]) * up, 448.0f), signbit(v[j]));
-    const float val = float(as_type<half>(ushort(((c & 0x7Fu) << 7) | ((c & 0x80u) << 8)))) * 256.0f * down;
-    Y[base + j] = bad ? bfloat(NAN) : bfloat(val);
-  }
+inline bfloat tf_engram_q1(float v, float up, float down, bool bad) {
+  const uint c = tf_engram_code(min(fabs(v) * up, 448.0f), signbit(v));
+  const float val = float(as_type<half>(ushort(((c & 0x7Fu) << 7) | ((c & 0x80u) << 8)))) * 256.0f * down;
+  return bad ? bfloat(NAN) : bfloat(val);
 }
 
-// Fixed order: the gate's lane chains (i = 32 t + lane, ascending) are met by the xor tree 16, 8, 4, 2, 1.
+// Coalesced 4-lane x 8-elem (32-elem block) exact E4M3 act_quant to bf16 (0-ULP bit-exact, safe in-place).
+[[kernel, max_total_threads_per_threadgroup(256)]] void tf_dsv41_engram_aq(
+    const device bfloat* E [[buffer(0)]], device bfloat* Y [[buffer(1)]], constant TfEngramArgs& a [[buffer(2)]],
+    uint2 at [[thread_position_in_grid]]) {
+  const uint k8 = a.cols * (TF_ENGRAM_HEAD / 8u);
+  if (at.x >= k8 || at.y >= a.R) return;
+  const ulong off = ulong(at.y) * (a.cols * TF_ENGRAM_HEAD) + ulong(at.x) * 8u;
+  const float4 v0 = float4(*(const device bfloat4*)(E + off));
+  const float4 v1 = float4(*(const device bfloat4*)(E + off + 4u));
+  bool bad = !isfinite(v0.x) || !isfinite(v0.y) || !isfinite(v0.z) || !isfinite(v0.w) ||
+             !isfinite(v1.x) || !isfinite(v1.y) || !isfinite(v1.z) || !isfinite(v1.w);
+  float amax = max(max(max(fabs(v0.x), fabs(v0.y)), max(fabs(v0.z), fabs(v0.w))),
+                   max(max(fabs(v1.x), fabs(v1.y)), max(fabs(v1.z), fabs(v1.w))));
+  amax = max(amax, simd_shuffle_xor(amax, ushort(1)));
+  amax = max(amax, simd_shuffle_xor(amax, ushort(2)));
+  uint bu = bad ? 1u : 0u;
+  bu |= simd_shuffle_xor(bu, ushort(1));
+  bu |= simd_shuffle_xor(bu, ushort(2));
+  bad = (bu != 0u);
+  const int e = tf_engram_exp(amax);
+  const float up = as_type<float>(uint(127 - e) << 23), down = as_type<float>(uint(e + 127) << 23);
+  *(device bfloat4*)(Y + off) = bfloat4(
+      tf_engram_q1(v0.x, up, down, bad), tf_engram_q1(v0.y, up, down, bad),
+      tf_engram_q1(v0.z, up, down, bad), tf_engram_q1(v0.w, up, down, bad));
+  *(device bfloat4*)(Y + off + 4u) = bfloat4(
+      tf_engram_q1(v1.x, up, down, bad), tf_engram_q1(v1.y, up, down, bad),
+      tf_engram_q1(v1.z, up, down, bad), tf_engram_q1(v1.w, up, down, bad));
+}
+
+// Fixed order: the gate lane chains (i = 32 t + lane, ascending) are met by the xor tree 16, 8, 4, 2, 1.
 inline float tf_engram_tree(float v) {
   for (uint m = 16; m > 0; m /= 2) v += simd_shuffle_xor(v, m);
   return v;
@@ -85,23 +106,37 @@ inline float tf_engram_add(float acc, float t) {
   return TF_CTL == 5 ? float(half(r)) : r;
 }
 
-// gate [R][hc] from x, kv [R][hc + 1][dim] (keys, value), w = q * k from bf16 q, k (exact in fp32); mask 0: gate 0.
-[[kernel, max_total_threads_per_threadgroup(32)]] void tf_dsv41_engram_gate(
+// 8-simdgroup gate [R][hc] from x, kv [R][hc + 1][dim], w = q * k; exact 32-lane chain order preserved.
+[[kernel, max_total_threads_per_threadgroup(256)]] void tf_dsv41_engram_gate(
     const device bfloat* X [[buffer(0)]], const device bfloat* KV [[buffer(1)]], const device bfloat* Qw [[buffer(2)]],
     const device bfloat* Kw [[buffer(3)]], const device uchar* M [[buffer(4)]], device float* G [[buffer(5)]],
     constant TfEngramArgs& a [[buffer(6)]],
-    uint tg [[threadgroup_position_in_grid]], uint lane [[thread_index_in_simdgroup]]) {
-  const uint r = tg / TF_ENGRAM_HC, hc = tg % TF_ENGRAM_HC;
-  const device bfloat* h = X + ulong(tg) * a.dim;
-  const device bfloat* key = KV + ulong(r) * (TF_ENGRAM_HC + 1) * a.dim + ulong(hc) * a.dim;
-  const ulong wat = ulong(hc) * a.dim;
+    uint tg [[threadgroup_position_in_grid]], uint sg [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]) {
+  const uint pair = tg * 8u + sg;
+  if (pair >= a.R * TF_ENGRAM_HC) return;
+  const uint r = pair / TF_ENGRAM_HC, hc = pair % TF_ENGRAM_HC;
+  const device bfloat* h = X + ulong(pair) * a.dim;
+  const device bfloat* key = KV + ulong(r) * (TF_ENGRAM_HC + 1u) * a.dim + ulong(hc) * a.dim;
+  const device bfloat* qwp = Qw + ulong(hc) * a.dim;
+  const device bfloat* kwp = Kw + ulong(hc) * a.dim;
   float sh = 0.0f, sk = 0.0f, sd = 0.0f;
-  for (uint i = lane; i < a.dim; i += 32) {
+  uint i = lane;
+  for (; i + 96u < a.dim; i += 128u) {
+    const float x0 = float(h[i]), k0 = float(key[i]), w0 = float(qwp[i]) * float(kwp[i]);
+    const float x1 = float(h[i + 32u]), k1 = float(key[i + 32u]), w1 = float(qwp[i + 32u]) * float(kwp[i + 32u]);
+    const float x2 = float(h[i + 64u]), k2 = float(key[i + 64u]), w2 = float(qwp[i + 64u]) * float(kwp[i + 64u]);
+    const float x3 = float(h[i + 96u]), k3 = float(key[i + 96u]), w3 = float(qwp[i + 96u]) * float(kwp[i + 96u]);
+    sh = tf_engram_add(tf_engram_add(tf_engram_add(tf_engram_add(sh, x0 * x0), x1 * x1), x2 * x2), x3 * x3);
+    sk = tf_engram_add(tf_engram_add(tf_engram_add(tf_engram_add(sk, k0 * k0), k1 * k1), k2 * k2), k3 * k3);
+    sd = tf_engram_add(tf_engram_add(tf_engram_add(tf_engram_add(sd, (x0 * w0) * k0), (x1 * w1) * k1), (x2 * w2) * k2),
+                       (x3 * w3) * k3);
+  }
+  for (; i < a.dim; i += 32u) {
     const float x = float(h[i]), k = float(key[i]);
-    const float xx = x * x, kk = k * k, xwk = (x * (float(Qw[wat + i]) * float(Kw[wat + i]))) * k;
-    sh = tf_engram_add(sh, xx);
-    sk = tf_engram_add(sk, kk);
-    sd = tf_engram_add(sd, xwk);
+    sh = tf_engram_add(sh, x * x);
+    sk = tf_engram_add(sk, k * k);
+    sd = tf_engram_add(sd, (x * (float(qwp[i]) * float(kwp[i]))) * k);
   }
   sh = tf_engram_tree(sh);
   sk = tf_engram_tree(sk);
@@ -112,18 +147,25 @@ inline float tf_engram_add(float acc, float t) {
   if (mag < 1e-6f) mag = 1e-6f;
   const float z = copysign(precise::sqrt(mag), dot);
   const float g = 1.0f / (1.0f + precise::exp(-z));
-  if (lane == 0) G[tg] = M[r] != 0 ? g : 0.0f;
+  if (lane == 0u) G[pair] = M[r] != 0 ? g : 0.0f;
 }
 
-// y [R][hc][dim] = bfloat16(x + gate * value) in two roundings; y may be x. One thread an element.
-[[kernel, max_total_threads_per_threadgroup(32)]] void tf_dsv41_engram_add(
+// Vectorized 4-wide add over all 4 hc streams per thread (reads KV value once instead of 4x; 0-ULP bit-exact).
+[[kernel, max_total_threads_per_threadgroup(256)]] void tf_dsv41_engram_add(
     const device bfloat* X [[buffer(0)]], const device bfloat* KV [[buffer(1)]], const device float* G [[buffer(2)]],
     device bfloat* Y [[buffer(3)]], constant TfEngramArgs& a [[buffer(4)]], uint2 at [[thread_position_in_grid]]) {
-  const uint width = TF_ENGRAM_HC * a.dim;
-  if (at.x >= width || at.y >= a.R) return;
-  const float v = float(KV[ulong(at.y) * (TF_ENGRAM_HC + 1) * a.dim + width + at.x % a.dim]);
-  const float p = G[at.y * TF_ENGRAM_HC + at.x / a.dim] * v;
-  const ulong i = ulong(at.y) * width + at.x;
-  Y[i] = bfloat(float(X[i]) + p);
-  if (TF_CTL == 6 && at.x == 0 && at.y == 0) Y[ulong(a.R) * width] = bfloat(1.0f);
+  const uint d4 = a.dim >> 2u;
+  if (at.x >= d4 || at.y >= a.R) return;
+  const uint r = at.y;
+  const uint col = at.x << 2u;
+  const ulong width = ulong(TF_ENGRAM_HC) * a.dim;
+  const float4 v = float4(*(const device bfloat4*)(KV + ulong(r) * (TF_ENGRAM_HC + 1u) * a.dim + width + col));
+  const float4 gv = *(const device float4*)(G + ulong(r) * TF_ENGRAM_HC);
+  const ulong row_base = ulong(r) * width + col;
+  _Pragma("clang loop unroll(full)") for (uint k = 0u; k < TF_ENGRAM_HC; ++k) {
+    const ulong off = row_base + ulong(k) * a.dim;
+    const float4 x = float4(*(const device bfloat4*)(X + off));
+    *(device bfloat4*)(Y + off) = bfloat4(x + gv[k] * v);
+  }
+  if (TF_CTL == 6 && at.x == 0u && r == 0u) Y[ulong(a.R) * width] = bfloat(1.0f);
 }

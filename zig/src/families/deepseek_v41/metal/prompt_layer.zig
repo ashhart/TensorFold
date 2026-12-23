@@ -66,7 +66,7 @@ pub const Px = struct {
     }
 
     /// A layer's dense linear `f` of `rows` rows: its EXL3 group on an EXL3 pack, else its FP8 projection.
-    fn lin(x: *const Px, e: mtl.ComputeEncoder, in: Ref, w: *const weights.Layer, comptime f: ctx_.Lin, out: Ref, rows: u32) !void {
+    pub fn lin(x: *const Px, e: mtl.ComputeEncoder, in: Ref, w: *const weights.Layer, comptime f: ctx_.Lin, out: Ref, rows: u32) !void {
         if (w.x3) |*m| return x.x3Proj(e, ctx_.exl3Of(m, f) orelse return error.MissingProjection, in, out, rows, false);
         return x.proj(e, in, ctx_.fp8Of(w, f) orelse return error.MissingProjection, out, rows);
     }
@@ -102,6 +102,7 @@ fn hc(c: *const Config) cl.Hc {
 
 /// The attention input of rows [from, b): the layer's mixes, hc pre and the norm into hn.
 fn attnInput(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Layer, io: Io, from: u32) void {
+    if (fast.attnInputFast(x, e, w, io, from)) return;
     const c = x.c;
     const s = x.s;
     const H = c.hidden;
@@ -128,6 +129,7 @@ pub fn encode(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Layer, io: 
     const o = rows.o;
     const n = x.b - o;
     if (n == 0) return;
+    if (fast.hasFusedNorm(x)) return fast.ffnAndPostFast(x, e, w, io, o);
     cl.hcpost(x.p, e, x.at(s.aout, o, 2 * H), x.at(io.x, o, 8 * H), x.at(s.mix_a[1], o, 16), x.at(s.mix_a[2], o, 64), x.at(s.x1, o, 8 * H), n, H);
     e.barrier();
     const mix = [3]Ref{ x.at(io.pre_out, o, 16), x.at(s.mix_f[1], o, 16), x.at(s.mix_f[2], o, 64) };
@@ -137,7 +139,7 @@ pub fn encode(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Layer, io: 
     g.rmsnorm(gp, e, x.at(s.h2, o, 2 * H), w.ffn_norm, x.at(s.hn2, o, 2 * H), n, H, c.eps);
     e.barrier();
     try cut(x, .ffn_in);
-    try moe(x, e, w, o);
+    try moeSeq(x, e, w, o);
     cl.hcpost(x.p, e, x.at(s.mout, o, 2 * H), x.at(s.x1, o, 8 * H), x.at(s.mix_f[1], o, 16), x.at(s.mix_f[2], o, 64), x.at(io.x_out, o, 8 * H), n, H);
     e.barrier();
 }
@@ -165,7 +167,7 @@ fn attention(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Layer, rows:
     const no = x.b - o;
     const table = x.table(l);
     const pos = x.s.rec.pos;
-    try cl.actqRows(x.p, e, x.at(s.hn, k, 2 * H), x.at(s.hq, k, 2 * H), nk, H);
+    if (!fast.hasFusedNorm(x)) try cl.actqRows(x.p, e, x.at(s.hn, k, 2 * H), x.at(s.hq, k, 2 * H), nk, H);
     // the window: the ring's positions before k, then the keys of [k, b), all at row back + t - a
     const region = &x.slot.regions[l];
     const nw = kv.windowSlots(c);
@@ -174,12 +176,12 @@ fn attention(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Layer, rows:
     e.barrier();
     try x.lin(e, x.at(s.hq, k, 2 * H), w, .wkv, x.at(s.kv, k, 2 * D), nk);
     e.barrier();
-    g.rmsnorm(gp, e, x.at(s.kv, k, 2 * D), w.kv_norm, x.at(s.kvn, k, 2 * D), nk, D, c.eps);
+    g.rmsnorm(gp, e, x.at(s.kv, k, 2 * D), w.kv_norm, if (fast.hasFusedNorm(x)) x.at(s.kvr, k, 2 * D) else x.at(s.kvn, k, 2 * D), nk, D, c.eps);
     e.barrier();
-    try g.rope(gp, e, x.at(s.kvn, k, 2 * D), x.at(s.kvr, k, 2 * D), x.rec(pos, k), table, nk, 1, D, @intCast(x.tables.positions));
+    try fast.ropeDirectFast(x, e, x.at(s.kvn, k, 2 * D), x.at(s.kvr, k, 2 * D), x.rec(pos, k), table, nk, 1, D);
     e.barrier();
     const lin = plus(s.lin, @as(usize, back) * D * 2);
-    try cl.actqRows(x.p, e, x.at(s.kvr, k, 2 * D), x.at(lin, k, 2 * D), nk, D);
+    try fast.actqFast(x, e, x.at(s.kvr, k, 2 * D), x.at(lin, k, 2 * D), .{ .k = D, .nb = nk, .sb = D, .tb = D });
     e.barrier();
     // the last window slots' worth of keys into both mirror slots of the ring
     const m = @min(nk, nw);
@@ -196,9 +198,9 @@ fn attention(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Layer, rows:
     try cl.normq(x.p, e, x.at(s.qa, o, 2 * c.q_lora), w.q_norm, x.at(s.qr, o, 2 * c.q_lora), x.at(s.qrq, o, 2 * c.q_lora), no, c.q_lora, c.eps);
     e.barrier();
     const QH = c.heads * D;
-    try x.lin(e, x.at(s.qrq, o, 2 * c.q_lora), w, .wq_b, x.at(s.q, o, 2 * QH), no);
+    try x.lin(e, x.at(s.qrq, o, 2 * c.q_lora), w, .wq_b, if (fast.hasFusedNorm(x)) x.at(s.qrope, o, 2 * QH) else x.at(s.q, o, 2 * QH), no);
     e.barrier();
-    try g.rope(gp, e, x.at(s.q, o, 2 * QH), x.at(s.qrope, o, 2 * QH), x.rec(pos, o), table, no, c.heads, D, @intCast(x.tables.positions));
+    try fast.ropeDirectFast(x, e, x.at(s.q, o, 2 * QH), x.at(s.qrope, o, 2 * QH), x.rec(pos, o), table, no, c.heads, D);
     e.barrier();
     try cut(x, .q);
     if (ratio > 0 and c.isIndexSource(l)) try indexer(x, e, w, ratio, o);
@@ -223,7 +225,8 @@ pub fn attnCoreAndOut(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Lay
     } else try attn.encodePrompt(&x.p.attn, e, b, call);
     e.barrier();
     try cut(x, .core);
-    try output(x, e, w, o);
+    try fast.encodeOutput(x, e, w, o);
+    try cut(x, .out);
 }
 
 /// The release's bf16 linear `f` (comp_wkv, comp_wgate, ix_wk) of `rows` rows, or an EXL3 pack's trellis group of it.
@@ -278,13 +281,12 @@ fn compress(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Layer, ratio:
 fn indexer(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Layer, ratio: u32, o: u32) !void {
     const c = x.c;
     const s = x.s;
-    const gp = &x.p.glue;
     const n = x.b - o;
     const IX = c.index_heads * c.index_dim;
-    try x.lin(e, x.at(s.qrq, o, 2 * c.q_lora), w, .ix_wq_b, x.at(s.ixq, o, 2 * IX), n);
+    try x.lin(e, x.at(s.qrq, o, 2 * c.q_lora), w, .ix_wq_b, if (fast.hasFusedNorm(x)) x.at(s.ixqr, o, 2 * IX) else x.at(s.ixq, o, 2 * IX), n);
     try x.mv(e, x.at(s.hn, o, 2 * c.hidden), w.ix_wp.?, x.at(s.ixw, o, 2 * c.index_heads), n, c.hidden, c.index_heads, false);
     e.barrier();
-    try g.rope(gp, e, x.at(s.ixq, o, 2 * IX), x.at(s.ixqr, o, 2 * IX), x.rec(s.rec.pos, o), x.table(w.layer), n, c.index_heads, c.index_dim, @intCast(x.tables.positions));
+    try fast.ropeDirectFast(x, e, x.at(s.ixq, o, 2 * IX), x.at(s.ixqr, o, 2 * IX), x.rec(s.rec.pos, o), x.table(w.layer), n, c.index_heads, c.index_dim);
     e.barrier();
     cp.fp4pack(&x.p.compress, e, x.at(s.ixqr, o, 2 * IX), x.at(s.ixqc, o, IX / 2), x.at(s.ixqs, o, IX / 32), n, .{ .blocks = IX / 32, .in_stride = IX, .code_row = IX / 2, .scale_row = IX / 32 });
     e.barrier();
@@ -326,27 +328,8 @@ pub fn indexerSelect(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Laye
     try cut(x, .ix_select);
 }
 
-/// o [rows][heads][512] of rows [o, b) to aout: act_quant per group, wo_a group by group, act_quant, then wo_b.
-fn output(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Layer, o: u32) !void {
-    const c = x.c;
-    const s = x.s;
-    const R = x.b - o;
-    const G = c.o_groups;
-    const kg = c.heads / G * c.head_dim;
-    const ol = c.o_lora;
-    try cl.actq(x.p, e, x.at(s.o, o, 2 * c.heads * c.head_dim), s.oq, .{ .k = kg, .nb = R, .na = G, .sa = kg, .sb = c.heads * c.head_dim, .ta = R * kg, .tb = kg });
-    e.barrier();
-    try fast.encodeWoA(x, e, w, R, G, kg, ol);
-    if (w.x3 == null) e.barrier();
-    try cl.actq(x.p, e, s.oa, s.ob, .{ .k = ol, .nb = R, .na = G, .sa = R * ol, .sb = ol, .ta = ol, .tb = G * ol });
-    e.barrier();
-    try x.lin(e, s.ob, w, .wo_b, x.at(s.aout, o, 2 * c.hidden), R);
-    e.barrier();
-    try cut(x, .out);
-}
-
 /// The MoE of rows [o, b): the route, the routed experts, the shared expert, the join.
-fn moe(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Layer, o: u32) !void {
+pub fn moeSeq(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Layer, o: u32) !void {
     const c = x.c;
     const s = x.s;
     const R = x.b - o;
@@ -368,7 +351,7 @@ fn moe(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Layer, o: u32) !vo
         try expertsTfq6(x, e, o, m);
     } else {
         const table: ex.Ref = .{ .buf = w.table };
-        if (!x.expert_loop and x.p.xnax != null and pipelines.xnax.eligible(.{ .rows = R, .k = H, .n = W, .experts = c.experts, .topk = K })) {
+        if (!x.expert_loop and x.p.xnax != null and pipelines.xnax.eligible(.{ .rows = R, .k = H, .n = W, .experts = c.experts, .topk = K }) and (R * K >= 128 or (R < 256 and x.p.xdec != null))) {
             try fast.expertsXnax(x, e, o, table);
         } else {
             if (x.expert_loop) try expertsLoop(x, e, o, table) else try expertsMma(x, e, o, table);

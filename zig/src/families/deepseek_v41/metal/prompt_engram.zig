@@ -53,3 +53,41 @@ pub fn firstEngram(c: *const Config) usize {
 pub fn hostIndex(l: forward.Lookup, c: *const Config, li: usize) ?usize {
     return std.mem.indexOfScalar(u32, l.host.layer_ids, c.engram_layers.items()[li]);
 }
+
+/// Host layer index `hl`'s ids of set `set`'s first `n` rows.
+pub fn ixOf(ix: []i64, chunk: u32, c: *const Config, set: usize, hl: usize, n: u32) []i64 {
+    const per = @as(usize, chunk) * c.hashCols();
+    return ix[(set * c.engram_layers.len + hl) * per ..][0 .. @as(usize, n) * c.hashCols()];
+}
+
+/// Set `set`'s Engram rows' ids of every layer for the chunk [a, b), one hash pass.
+pub fn hashRows(ix: []i64, chunk: u32, c: *const Config, lookup: ?forward.Lookup, hist: []const u32, a: u32, b: u32, set: usize) !void {
+    const l = lookup orelse return error.EngramLookupMissing;
+    const L = c.engram_layers.len;
+    if (l.host.layer_ids.len != L) return error.EngramLayers;
+    var outs: [host.engram_host.max_layers][]i64 = undefined;
+    for (outs[0..L], 0..) |*o, hl| o.* = ixOf(ix, chunk, c, set, hl, b - a);
+    const hs = ix[(2 + set) * @as(usize, chunk) * L * c.hashCols() ..][0 .. @as(usize, b - a) * L * c.hashCols()];
+    try l.host.shardIndexAll(hist[a..b], hist[a -| (c.engram_max_ngram - 1)..a], 0, 1, hs, outs[0..L]);
+}
+
+/// Starts reading Engram layer index `li`'s rows of set `set`'s rows [r0, r1); a failure is only logged.
+pub fn issue(ix: []i64, chunk: u32, c: *const Config, lookup: ?forward.Lookup, set: usize, li: usize, r0: u32, r1: u32) void {
+    const l = lookup orelse return;
+    const s = l.source orelse return;
+    const hl = hostIndex(l, c, li) orelse return;
+    const C = c.hashCols();
+    s.vtable.issue(s.ptr, hl, ixOf(ix, chunk, c, set, hl, r1)[r0 * C ..]) catch |e| if (!@import("builtin").is_test) std.log.scoped(.dsv41).warn("engram: prefetch of layer {d} failed ({t})", .{ c.engram_layers.items()[li], e });
+}
+
+/// Engram layer index `li`'s rows of set `set`'s rows [r0, r1) (their ids from `hashRows`) into the set.
+pub fn engramRows(b: *const pb.Bufs, ix: []i64, chunk: u32, c: *const Config, lookup: ?forward.Lookup, set: usize, li: usize, r0: u32, r1: u32) !void {
+    const l = lookup orelse return error.EngramLookupMissing;
+    const K = c.hashCols() * c.engram_head_dim;
+    const all: []u16 = @alignCast(std.mem.bytesAsSlice(u16, b.bytes(b.sets[set].rows[li], 2 * @as(usize, r1) * K)));
+    const out = all[r0 * K ..];
+    const hl = hostIndex(l, c, li) orelse return error.NotEngram;
+    const idx = ixOf(ix, chunk, c, set, hl, r1)[r0 * c.hashCols() ..];
+    const s = l.source orelse return host.engram_host.indexRows(idx, c.engram_head_dim, out);
+    try s.vtable.rows(s.ptr, hl, idx, c.engram_head_dim, out);
+}

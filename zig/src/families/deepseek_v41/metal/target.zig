@@ -12,7 +12,6 @@ const pipelines = @import("pipelines.zig");
 const snapshots = @import("snapshots.zig");
 const tree_ = @import("tree.zig");
 const steps = @import("prompt_steps.zig");
-const picks = @import("picks.zig");
 const logprob = @import("target_logprob.zig");
 const Row = lanes.logprob.Row;
 const vision = @import("vision.zig");
@@ -90,7 +89,7 @@ pub const Target = struct {
     tree: tree_.Tree = .{},
     /// the ViT and aligner, when the environment has a tower
     tower: ?vt.Tower = null,
-    /// sampled picks' float64 logits (picks.rows rows) and the ids 0 .. vocab - 1, kept between picks
+    /// sampled picks' float64 logits (launch_.pick_rows rows) and the ids 0 .. vocab - 1, kept between picks
     pick_vals: []f64 = &.{},
     pick_ids: []u64 = &.{},
     /// the drafter's work behind a window (null: none)
@@ -117,7 +116,7 @@ pub const Target = struct {
         }
         errdefer if (t.pr) |*p| p.deinit();
         errdefer if (t.front) |fs| fs.deinit();
-        t.pick_vals = try a.alloc(f64, picks.rows * @as(usize, c.vocab));
+        t.pick_vals = try a.alloc(f64, launch_.pick_rows * @as(usize, c.vocab));
         errdefer a.free(t.pick_vals);
         t.pick_ids = try a.alloc(u64, c.vocab);
         errdefer a.free(t.pick_ids);
@@ -479,10 +478,7 @@ pub const Target = struct {
         for (group, choices) |g, out| {
             const s = &t.slots[g.slot];
             const n = g.tokens.len;
-            const keyed = if (g.sampling) |smp| smp.temperature > 0 and n > 1 else false;
-            if (keyed) try picks.keyed(lg[r0 * V ..][0 .. n * V], g.draws, g.sampling.?, t.pick_vals, t.pick_ids, out[0..n]) else {
-                for (0..n) |r| out[r] = try pick.choose(t, lg[(r0 + r) * V ..][0..V], g.draws[r], g.sampling);
-            }
+            try launch_.chooseSegment(t, lg, r0, n, V, g, out[0..n]);
             s.base = g.start;
             s.rows = @intCast(n);
             s.open = true;

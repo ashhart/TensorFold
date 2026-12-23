@@ -393,7 +393,7 @@ pub const Pass = struct {
             x.runs[a.slot].cut(a.start);
             for (asks[0..j]) |o| if (o.slot == a.slot) return error.DuplicateSlot;
             if (!fitsTables(a.start, n, x.tables.positions) or a.anchor >= x.c.vocab) return error.PastLimit;
-            try x.plan.writeBlock(x.c, @intCast(j), a.slot, a.start, x.runs[a.slot], n);
+            try x.plan.writeBlockFor(x.c, @intCast(j), a.slot, a.start, x.runs[a.slot], n, x.p.attn.dspark != null);
             host.dspark.blockIds(.{ .block = n, .noise = x.c.dspark_noise_token }, a.anchor, ids[j * n ..][0..n]);
             for (0..n) |i| l.at[j * n + i] = @intCast(a.start + i);
         }
@@ -430,17 +430,31 @@ pub const Pass = struct {
     pub fn encodeAll(x: *const Pass, e: mtl.ComputeEncoder, l: *const Launch) !void {
         try x.encodeEmbed(e, l);
         e.barrier();
-        for (0..x.w.stages.len) |i| try x.encodeStage(e, l, i);
-        try x.encodeHead(e, l);
+        const can_fuse = x.p.decode_fused != null and x.c.hidden > 2048 and x.c.hidden <= 5120 and x.c.hidden % 32 == 0;
+        const cx = x.ctx(l.rows);
+        const rows_of = x.rowsOf(l);
+        var pre_done = false;
+        var head_norm_done = false;
+        for (0..x.w.stages.len) |i| {
+            const w = &x.w.stages[i];
+            const can_stage = can_fuse and w.x3 == null and w.tfq6 == null;
+            const fuse_next = can_stage and i + 1 < x.w.stages.len;
+            const fuse_head = can_stage and i + 1 == x.w.stages.len;
+            const next: ?@import("moe.zig").NextPre = if (fuse_next)
+                .{ .pre = x.b.pres[1 - (i % 2)], .norm = x.w.stages[i + 1].attn_norm }
+            else if (fuse_head)
+                .{ .pre = x.b.pres[1 - (i % 2)], .norm = x.w.norm, .h = x.b.hf, .hn = x.b.hfn }
+            else
+                null;
+            try st.stageStep(&cx, e, w, x.io(i), x.rings[i], rows_of, pre_done, next);
+            pre_done = fuse_next;
+            if (fuse_head) head_norm_done = true;
+        }
+        if (head_norm_done) try st.headProj(&cx, e, x.top, x.w, &x.b) else try x.encodeHead(e, l);
         if (!l.gpu) return;
         const m = &(x.mk orelse return error.NoGpuChain);
-        const n = l.n;
         e.barrier();
-        if (l.use_topk and m.topk > 0) {
-            mkv.encodeTopK(&m.p, e, &m.t, &m.o, ctx_.cv(mkv.Ref, x.b.logits), ctx_.cv(mkv.Ref, x.b.hf), ctx_.cv(mkv.Ref, x.b.ids), x.c.vocab, x.c.hidden, l.rows / n, n, m.topk);
-        } else {
-            mkv.encode(&m.p, e, &m.t, &m.o, ctx_.cv(mkv.Ref, x.b.logits), ctx_.cv(mkv.Ref, x.b.hf), ctx_.cv(mkv.Ref, x.b.ids), x.c.vocab, x.c.hidden, l.rows / n, n);
-        }
+        st.encodeMarkov(e, m, &x.b, x.c, 0, l.rows / l.n, l.n, l.use_topk);
     }
 
     /// Candidates and the Markov chain over a launch's head outputs, each ask's results into `out` (its order).

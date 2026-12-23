@@ -1,4 +1,4 @@
-//! DeepSeek V4.1 release FP8 dense prompt rows: M5+ NAX 64x64 tiles or M1-M4 32x32 simdgroup MMA tiles.
+//! DeepSeek V4.1 release FP8 dense prompt rows: M5+ NAX 64x64/128x64 tiles or M1-M4 32x32 simdgroup MMA tiles.
 const std = @import("std");
 const mtl = @import("metal");
 const sources = @import("kernel_sources");
@@ -10,8 +10,9 @@ pub const Call = struct { k: u32, n: u32, rows: u32, out: Out = .f32 };
 
 const Args = extern struct { K: u32, N: u32, R: u32 };
 const Args128 = extern struct { K: u32, N: u32, R: u32, x_stride: u32, w_stride: u32, s_stride: u32, y_stride: u32 };
+const ArgsDual = extern struct { K: u32, N0: u32, N1: u32, R: u32, gx0: u32 };
 
-/// Legacy M1-M4 row tile (32) and M5+ NAX row/col tile (64); threadgroups always launch 128 threads.
+/// Legacy M1-M4 row tile (32) and M5+ NAX row/col tile (64); threadgroups launch 128 threads.
 pub const row_tile = 32;
 pub const nax_tile = 64;
 pub const threads = 128;
@@ -26,16 +27,17 @@ pub const Pipelines = struct {
     bf16: mtl.Pipeline,
     f32_128: ?mtl.Pipeline = null,
     bf16_128: ?mtl.Pipeline = null,
+    dual_bf16: ?mtl.Pipeline = null,
     units: bool = false,
 
     pub fn load(device: mtl.Device) !Pipelines {
         return loadSource(device, sources.dsv41.fp8_mma);
     }
 
-    /// Production loader: enables Metal 4 NAX 64x64x32 BF16xBF16->FP32 on M5+ tensor-unit GPUs.
+    /// Production loader: enables Metal 4 NAX 128x64x64 (4-SG) and dual-output FP8 MMA on M5+ GPUs.
     pub fn loadTurbo(device: mtl.Device) !Pipelines {
         if (!useUnits(device)) return load(device);
-        const text = "#define TF_DSV41_NAX_QUALIFIED 1\n" ++ sources.dsv41.fp8_mma;
+        const text = "#define TF_DSV41_NAX_QUALIFIED 1\n" ++ sources.dsv41.fp8_mma ++ "\n" ++ sources.dsv41.fp8_mma_dual;
         return loadSource(device, text);
     }
 
@@ -65,11 +67,14 @@ pub const Pipelines = struct {
         const f32_128 = if (units) mtl.Pipeline.initOptional(device, lib, "tf_dsv41_fp8_mma_nax128_f32", false) catch null else null;
         errdefer if (f32_128) |q| q.deinit();
         const bf16_128 = if (units) mtl.Pipeline.initOptional(device, lib, "tf_dsv41_fp8_mma_nax128_bf16", false) catch null else null;
+        errdefer if (bf16_128) |q| q.deinit();
+        const dual_bf16 = if (units) mtl.Pipeline.initOptional(device, lib, "tf_dsv41_fp8_mma_nax128_dual_bf16", false) catch null else null;
         return .{
             .f32 = f32_pipe,
             .bf16 = bf16_pipe,
             .f32_128 = f32_128,
             .bf16_128 = bf16_128,
+            .dual_bf16 = dual_bf16,
             .units = units,
         };
     }
@@ -79,6 +84,7 @@ pub const Pipelines = struct {
         p.bf16.deinit();
         if (p.f32_128) |q| q.deinit();
         if (p.bf16_128) |q| q.deinit();
+        if (p.dual_bf16) |q| q.deinit();
     }
 };
 
@@ -105,7 +111,7 @@ pub fn encode(p: *const Pipelines, e: mtl.ComputeEncoder, x: Ref, w: Ref, s: Ref
             e.setBuffer(s.buf, s.off, 2);
             e.setBuffer(y.buf, y.off, 3);
             e.setValue(args128, 4);
-            e.dispatchGroups(mtl.Size.of((c.n + 63) / 64, (c.rows + 127) / 128, 1), mtl.Size.of(256, 1, 1));
+            e.dispatchGroups(mtl.Size.of((c.n + 63) / 64, (c.rows + 127) / 128, 1), mtl.Size.of(threads, 1, 1));
             return;
         }
     }
@@ -144,7 +150,57 @@ pub fn encodeBatched(p: *const Pipelines, e: mtl.ComputeEncoder, x: Ref, w: Ref,
     e.setBuffer(s.buf, s.off, 2);
     e.setBuffer(y.buf, y.off, 3);
     e.setValue(args128, 4);
-    e.dispatchGroups(mtl.Size.of((c.n + 63) / 64, (c.rows + 127) / 128, batch), mtl.Size.of(256, 1, 1));
+    e.dispatchGroups(mtl.Size.of((c.n + 63) / 64, (c.rows + 127) / 128, batch), mtl.Size.of(threads, 1, 1));
+    return true;
+}
+
+/// Dual-output 128x64x64 NAX BF16 projection sharing X across two same-K weights; false if ineligible.
+pub fn encodeDual(
+    p: *const Pipelines,
+    e: mtl.ComputeEncoder,
+    x: Ref,
+    w0: Ref,
+    s0: Ref,
+    y0: Ref,
+    n0: u32,
+    w1: Ref,
+    s1: Ref,
+    y1: Ref,
+    n1: u32,
+    k: u32,
+    rows: u32,
+) !bool {
+    if (!p.units or rows < 128 or k % 64 != 0 or n0 == 0 or n1 == 0) return false;
+    const pipe = p.dual_bf16 orelse return false;
+    const l0 = try shape.Layout.init(k, n0, rows, true, true);
+    const l1 = try shape.Layout.init(k, n1, rows, true, true);
+    try shape.span(x.off, x.buf.length(), l0.x, 16);
+    try shape.span(w0.off, w0.buf.length(), l0.w, 16);
+    try shape.span(s0.off, s0.buf.length(), l0.s, 1);
+    try shape.span(y0.off, y0.buf.length(), l0.y, 2);
+    try shape.span(w1.off, w1.buf.length(), l1.w, 16);
+    try shape.span(s1.off, s1.buf.length(), l1.s, 1);
+    try shape.span(y1.off, y1.buf.length(), l1.y, 2);
+    try disjoint(y0, l0.y, x, l0.x);
+    try disjoint(y0, l0.y, w0, l0.w);
+    try disjoint(y0, l0.y, s0, l0.s);
+    try disjoint(y1, l1.y, x, l1.x);
+    try disjoint(y1, l1.y, w1, l1.w);
+    try disjoint(y1, l1.y, s1, l1.s);
+    try disjoint(y0, l0.y, y1, l1.y);
+    const gx0 = (n0 + 63) / 64;
+    const gx1 = (n1 + 63) / 64;
+    const ad = ArgsDual{ .K = k, .N0 = n0, .N1 = n1, .R = rows, .gx0 = gx0 };
+    e.setPipeline(pipe);
+    e.setBuffer(x.buf, x.off, 0);
+    e.setBuffer(w0.buf, w0.off, 1);
+    e.setBuffer(s0.buf, s0.off, 2);
+    e.setBuffer(y0.buf, y0.off, 3);
+    e.setBuffer(w1.buf, w1.off, 4);
+    e.setBuffer(s1.buf, s1.off, 5);
+    e.setBuffer(y1.buf, y1.off, 6);
+    e.setValue(ad, 7);
+    e.dispatchGroups(mtl.Size.of(gx0 + gx1, (rows + 127) / 128, 1), mtl.Size.of(threads, 1, 1));
     return true;
 }
 
