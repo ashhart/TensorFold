@@ -12,7 +12,7 @@ pub fn encodeContextUpdate(dr: anytype, s: cuda.Stream, slot: u32, rows: u32, po
 pub fn encodeContextUpdateAt(dr: anytype, s: cuda.Stream, slot: u32, row_off: u32, rows: u32, pos_dev: u64) !void {
     if (rows == 0) return;
     const pos_at = pos_dev + @as(u64, row_off) * @sizeOf(i64);
-    if (rows <= 16) {
+    if (rows <= 16 and dr.ctx_graphs.enabled) {
         const key: df2.CtxGraphKey = .{ .slot = slot, .row_off = row_off, .rows = rows, .pos_dev = pos_dev };
         dr.ctx_graphs.tick += 1;
         if (dr.ctx_graphs.find(key)) |hit| {
@@ -22,21 +22,39 @@ pub fn encodeContextUpdateAt(dr: anytype, s: cuda.Stream, slot: u32, row_off: u3
             return;
         }
         if (dr.ctx_graphs.shouldCapture(key)) {
-            try cuda.graph.beginCapture(s, .relaxed);
-            errdefer {
-                var ab = cuda.graph.endCapture(s) catch null;
-                if (ab) |*g| g.deinit();
+            const captured: ?*df2.CtxGraphEntry = blk: {
+                cuda.graph.beginCapture(s, .relaxed) catch |err| {
+                    if (err == error.GraphNotPermitted) {
+                        dr.ctx_graphs.enabled = false;
+                        break :blk null;
+                    }
+                    return err;
+                };
+                encodeContextUpdateBody(dr, s, slot, row_off, rows, rows, pos_at) catch |err| {
+                    var ab = cuda.graph.endCapture(s) catch null;
+                    if (ab) |*g| g.deinit();
+                    return err;
+                };
+                var g = try cuda.graph.endCapture(s);
+                defer g.deinit();
+                const exec = g.instantiate() catch |err| {
+                    if (err == error.GraphNotPermitted) {
+                        dr.ctx_graphs.enabled = false;
+                        break :blk null;
+                    }
+                    return err;
+                };
+                const victim = dr.ctx_graphs.allocVictim();
+                victim.* = .{ .valid = true, .key = key, .exec = exec, .used = dr.ctx_graphs.tick };
+                dr.ctx_graphs.captures += 1;
+                break :blk victim;
+            };
+            // Launch outside capture ownership transfer so a launch failure never
+            // destroys an already-stored exec handle while leaving `valid == true`.
+            if (captured) |entry| {
+                try entry.exec.launchOn(s);
+                return;
             }
-            try encodeContextUpdateBody(dr, s, slot, row_off, rows, rows, pos_at);
-            var g = try cuda.graph.endCapture(s);
-            defer g.deinit();
-            var exec = try g.instantiate();
-            errdefer exec.deinit();
-            const victim = dr.ctx_graphs.allocVictim();
-            victim.* = .{ .valid = true, .key = key, .exec = exec, .used = dr.ctx_graphs.tick };
-            dr.ctx_graphs.captures += 1;
-            try victim.exec.launchOn(s);
-            return;
         }
     }
     try encodeContextUpdateBody(dr, s, slot, row_off, rows, rows, pos_at);
