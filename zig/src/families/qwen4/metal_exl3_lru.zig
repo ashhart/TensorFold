@@ -15,7 +15,9 @@ extern "c" fn dispatch_apply_f(
 ) void;
 
 const layout_mod = @import("metal_exl3_lru_layout.zig");
+const owner_mod = @import("metal_exl3_lru_owner.zig");
 
+pub const DeferredStats = owner_mod.DeferredStats;
 pub const page_bytes = layout_mod.page_bytes;
 pub const target_chunk_bytes = layout_mod.target_chunk_bytes;
 pub const align16 = layout_mod.align16;
@@ -32,6 +34,7 @@ pub const measureLayout = layout_mod.measureLayout;
 pub const usesStreaming = layout_mod.usesStreaming;
 pub const planPool = layout_mod.planPool;
 pub const descriptorBytes = layout_mod.descriptorBytes;
+pub const scratchBytes = layout_mod.scratchBytes;
 pub const bytesBudgeted = layout_mod.bytesBudgeted;
 pub const resolveCacheBytes = layout_mod.resolveCacheBytes;
 
@@ -42,12 +45,15 @@ pub const CacheSlot = struct { owner: i32 = -1, prev: i32 = -1, next: i32 = -1, 
 pub fn Cache(comptime M: type) type {
     return struct {
         const Self = @This();
+        const ChunkStore = owner_mod.Store(M);
+        pub const ChunkOwner = ChunkStore.Owner;
         pub const page_bytes: usize = 16384;
         pub const max_io_workers: usize = 10;
-        pub const ChunkMap = []align(std.heap.page_size_min) u8;
+        pub const ChunkMap = owner_mod.ChunkMap;
         const has_m4 = @hasDecl(M, "metal4") and M.metal4.enabled;
         const has_clock = @hasDecl(M, "clock");
 
+        owner: ?*ChunkOwner,
         chunks: []?M.Buffer,
         chunk_maps: []?ChunkMap,
         slots: []CacheSlot,
@@ -74,30 +80,16 @@ pub fn Cache(comptime M: type) type {
             return .{ .map = map, .buf = buf };
         }
 
-        fn releasePartialChunks(chunks: []?M.Buffer, chunk_maps: []?ChunkMap, b: anytype) void {
-            for (chunks) |*slot_buf| {
-                if (slot_buf.*) |cb| {
-                    b.release(cb);
-                    slot_buf.* = null;
-                }
-            }
-            const purged = if (comptime has_m4) blk: {
-                M.metal4.purgeDropped() catch break :blk false;
-                break :blk true;
-            } else true;
-            if (purged) {
-                if (comptime st.File.Lazy.supported) {
-                    for (chunk_maps) |*slot_map| {
-                        if (slot_map.*) |cm| {
-                            std.posix.munmap(cm);
-                            slot_map.* = null;
-                        }
-                    }
-                }
-            }
+        pub fn deferredStats() DeferredStats {
+            return ChunkStore.deferredStats();
+        }
+
+        pub fn reclaimDeferred(b: anytype) !void {
+            try ChunkStore.reclaimDeferred(b);
         }
 
         pub fn init(a: std.mem.Allocator, reader: *Reader, g: anytype, layout: LayoutStats, cache_bytes: u64, layers_out: anytype, p: *cfg.Problem) !Self {
+            ChunkStore.reclaimDeferred(g.backend) catch {};
             const device = g.backend.device;
             if (g.c.layers == 0) return error.Qwen4RouterShape;
             const pool = try planPool(g.c.experts, layout.max_expert_bytes, cache_bytes);
@@ -108,13 +100,11 @@ pub fn Cache(comptime M: type) type {
             const chunk_bytes = pool.chunk_bytes;
             const chunk_alloc_bytes = pool.chunk_alloc_bytes;
 
-            const chunks = try a.alloc(?M.Buffer, num_chunks);
-            errdefer a.free(chunks);
-            @memset(chunks, null);
-            const chunk_maps = try a.alloc(?ChunkMap, num_chunks);
-            errdefer a.free(chunk_maps);
-            @memset(chunk_maps, null);
-            errdefer releasePartialChunks(chunks, chunk_maps, g.backend);
+            const owner = try ChunkOwner.create(a, num_chunks);
+            var committed = false;
+            errdefer if (!committed) ChunkStore.finishPartial(owner, g.backend);
+            const chunks = owner.chunks;
+            const chunk_maps = owner.chunk_maps;
             for (0..num_chunks) |ci| {
                 const ch = try allocChunk(device, chunk_alloc_bytes);
                 chunk_maps[ci] = ch.map;
@@ -198,7 +188,9 @@ pub fn Cache(comptime M: type) type {
                 const db = try g.backend.upload(std.mem.sliceAsBytes(zero_desc));
                 layers_out.appendAssumeCapacity(.{ .slab = null, .gate = gb, .up = ub, .down = db, .nax_cb = if (nax_ok) nax_cb else 0 });
             }
+            committed = true;
             return .{
+                .owner = owner,
                 .chunks = chunks,
                 .chunk_maps = chunk_maps,
                 .slots = slots,
@@ -490,6 +482,7 @@ pub fn Cache(comptime M: type) type {
                     }
                 }
             }
+            ChunkStore.reclaimDeferred(b) catch {};
         }
 
         pub fn resumeChunks(c: *Self, device: M.Device, b: anytype) !void {
@@ -497,8 +490,9 @@ pub fn Cache(comptime M: type) type {
             if (c.hasLiveChunks() or c.hasLiveMaps()) try c.suspendChunks(b);
             if (comptime @hasDecl(@TypeOf(b.*), "drain")) try b.drain();
             if (comptime has_m4) try M.metal4.ensureIdle();
+            try ChunkStore.reclaimDeferred(b);
             var made: usize = 0;
-            errdefer releasePartialChunks(c.chunks[0..made], c.chunk_maps[0..made], b);
+            errdefer ChunkStore.releasePartialSlice(c.chunks[0..made], c.chunk_maps[0..made], b);
             for (0..c.chunks.len) |ci| {
                 const ch = try allocChunk(device, c.chunk_alloc_bytes);
                 c.chunk_maps[ci] = ch.map;
@@ -520,11 +514,20 @@ pub fn Cache(comptime M: type) type {
         pub fn deinit(c: *Self, a: std.mem.Allocator, b: anytype) void {
             if (!c.suspended or c.hasLiveChunks() or c.hasLiveMaps()) {
                 c.suspendChunks(b) catch |err| {
-                    std.log.warn("qwen4 exl3 lru: keeping backing maps on teardown after drain/purge error: {s}", .{@errorName(err)});
+                    std.log.warn("qwen4 exl3 lru: deferring live chunks/maps after teardown error: {s}", .{@errorName(err)});
                 };
             }
-            a.free(c.chunks);
-            a.free(c.chunk_maps);
+            if (c.owner) |owner| {
+                c.owner = null;
+                if (owner.hasLiveChunks() or owner.hasLiveMaps()) {
+                    ChunkStore.deferOwner(owner);
+                } else {
+                    owner.destroy();
+                    ChunkStore.reclaimDeferred(b) catch {};
+                }
+            }
+            c.chunks = &.{};
+            c.chunk_maps = &.{};
             a.free(c.slots);
             a.free(c.entries);
             a.free(c.tmp_trellis);
