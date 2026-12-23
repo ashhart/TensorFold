@@ -252,7 +252,7 @@ pub fn runner(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
         .root_source_file = b.path("zig/tests/xpu/contract_images_inventory.zig"),
         .target = target,
         .optimize = optimize,
-        .imports = &.{.{ .name = "xpu_contract_inventory_options", .module = inventory_options.createModule() }},
+        .imports = &.{ .{ .name = "xpu_contract_inventory_options", .module = inventory_options.createModule() }, .{ .name = "core", .module = core } },
     }) });
     b.step("test-xpu-contract-inventory-host", "The XPU contract image inventory matches its generation, prebuilt copy and embedding").dependOn(&b.addRunArtifact(inventory_test).step);
     const vrun = b.addExecutable(.{ .name = "tf-xpu-vision-run", .root_module = b.createModule(.{

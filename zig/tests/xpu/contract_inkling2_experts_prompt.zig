@@ -13,40 +13,12 @@ const E = X.Experts(shim);
 const PX = X.prompt.Prompt(shim);
 const Fmt = model.Fmt;
 
-/// The geometries the nGEN images are built for (zig/build/xpu_contract.zig): hidden and expert width.
-pub const Geo = enum {
-    mini,
-    tiny,
-
-    fn dims(geo: Geo) [2]u32 {
-        return if (geo == .mini) .{ 2304, 1152 } else .{ 512, 256 };
-    }
-};
-
-/// What the rows are checked against: the host model of the card's arithmetic, or the decode path row by row.
-pub const Mode = enum { reference, decode };
-/// Planted build of one GEMM (ink2_exp_prompt.hpp ctl): kernel slot in images and its fault.
-pub const Plant = enum { none, gu_p_c1, gu_p_c2, gu_p_c3, gu_s_c1, gu_s_c2, dn_p_c2, gu_m_c1, dn_m_c1 };
-pub const Options = struct { fmt: Fmt, geo: Geo, mode: Mode, plant: Plant = .none };
-
-pub const registrations = [_]Options{
-    .{ .fmt = .nvfp4, .geo = .tiny, .mode = .reference },
-    .{ .fmt = .mxfp8, .geo = .tiny, .mode = .reference },
-    .{ .fmt = .nvfp4, .geo = .mini, .mode = .reference },
-    .{ .fmt = .mxfp8, .geo = .mini, .mode = .reference },
-    .{ .fmt = .nvfp4, .geo = .tiny, .mode = .decode },
-    .{ .fmt = .mxfp8, .geo = .tiny, .mode = .decode },
-    .{ .fmt = .nvfp4, .geo = .mini, .mode = .decode },
-    .{ .fmt = .mxfp8, .geo = .mini, .mode = .decode },
-    .{ .fmt = .nvfp4, .geo = .tiny, .mode = .reference, .plant = .gu_p_c1 },
-    .{ .fmt = .nvfp4, .geo = .tiny, .mode = .reference, .plant = .gu_p_c2 },
-    .{ .fmt = .nvfp4, .geo = .tiny, .mode = .reference, .plant = .gu_p_c3 },
-    .{ .fmt = .nvfp4, .geo = .tiny, .mode = .reference, .plant = .gu_s_c1 },
-    .{ .fmt = .nvfp4, .geo = .tiny, .mode = .reference, .plant = .gu_s_c2 },
-    .{ .fmt = .nvfp4, .geo = .tiny, .mode = .reference, .plant = .dn_p_c2 },
-    .{ .fmt = .mxfp8, .geo = .tiny, .mode = .reference, .plant = .gu_m_c1 },
-    .{ .fmt = .mxfp8, .geo = .tiny, .mode = .reference, .plant = .dn_m_c1 },
-};
+const cases = @import("contract_inkling2_experts_prompt_cases.zig");
+pub const Geo = cases.Geo;
+pub const Mode = cases.Mode;
+pub const Plant = cases.Plant;
+pub const Options = cases.Options;
+pub const registrations = cases.registrations;
 
 fn sh(rows: usize, geo: Geo) c.Shape {
     const d = geo.dims();
@@ -55,9 +27,12 @@ fn sh(rows: usize, geo: Geo) c.Shape {
 
 const tiny_served = [_]c.Shape{ sh(200, .tiny), sh(130, .tiny), sh(70, .tiny), sh(9, .tiny), sh(1, .tiny) };
 const mini_served = [_]c.Shape{ sh(200, .mini), sh(12, .mini), sh(5, .mini), sh(1, .mini) };
+/// The checkpoint's 4 of 12 experts a row: 400 and 600 rows reach the shared GEMMs' 128 rows an expert.
+const ckpt_served = [_]c.Shape{ sh(600, .ckpt), sh(400, .ckpt), sh(200, .ckpt), sh(9, .ckpt), sh(1, .ckpt) };
 /// The decode path takes at most 8 rows at once: the windows it is compared on.
 const tiny_decode = [_]c.Shape{ sh(8, .tiny), sh(3, .tiny), sh(1, .tiny) };
 const mini_decode = [_]c.Shape{ sh(8, .mini), sh(2, .mini) };
+const ckpt_decode = [_]c.Shape{ sh(8, .ckpt), sh(3, .ckpt), sh(1, .ckpt) };
 
 fn depth(s: c.Shape) usize {
     return s.k / 16 + 32;
@@ -126,6 +101,7 @@ pub const Prompt = struct {
         const served: []const c.Shape = switch (self.o.geo) {
             .tiny => if (self.o.mode == .decode) &tiny_decode else &tiny_served,
             .mini => if (self.o.mode == .decode) &mini_decode else &mini_served,
+            .ckpt => if (self.o.mode == .decode) &ckpt_decode else &ckpt_served,
         };
         var s: c.Spec = .{ .name = "", .accum = .none, .depth = depth, .ops = 8, .out = .bf16, .served = served };
         s.tiles = .{ .{ .size = 8 }, .{}, .{} };
