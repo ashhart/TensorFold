@@ -10,6 +10,7 @@ const Fake = struct {
         return @ptrFromInt(0x1000);
     }
     fn ctl(_: ?*anyopaque, request: c_int, ...) callconv(.c) c_int {
+        if (comptime @import("builtin").cpu.arch == .aarch64) return 0; // Zig 0.17: VaList is disabled on aarch64+LLVM
         var ap = @cVaStart();
         defer @cVaEnd(&ap);
         if (request == 4027) @cVaArg(&ap, ?*i32).?.* = 312; // get_lookahead
@@ -59,6 +60,7 @@ fn walk(got: []const u8, packets: *std.ArrayList([]const u8), a: std.mem.Allocat
 }
 
 test "opus pages of 1275-byte packets split before 255 lacing values and keep every packet and sample" {
+    if (comptime @import("builtin").cpu.arch == .aarch64) return error.SkipZigTest; // Zig 0.17: VaList is disabled on aarch64+LLVM
     if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest; // Zig 0.17 cannot read Win64 C varargs
     const a = std.testing.allocator;
     // 60 packets of 6 lacing values each: a 50-packet page would need 300, so a page ends at 42 packets
@@ -88,6 +90,7 @@ test "opus pages of 1275-byte packets split before 255 lacing values and keep ev
 }
 
 test "opus pages of small packets keep 50 packets a page" {
+    if (comptime @import("builtin").cpu.arch == .aarch64) return error.SkipZigTest; // Zig 0.17: VaList is disabled on aarch64+LLVM
     if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest; // Zig 0.17 cannot read Win64 C varargs
     const a = std.testing.allocator;
     const pcm = try a.alloc(i16, 60 * 960 - 312);
