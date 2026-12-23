@@ -1,6 +1,6 @@
 # Comparing Metal decisions to GB10
 
-The default Metal path uses FP32 fused multiply-adds in logical K order for Clef projections, with one round-to-nearest-even BF16 conversion at output. Metal flushes subnormals on the tested M5 Max, so tiles at risk of underflow use a gradual-underflow implementation. The kernel contract checks cancellation, subnormal inputs and results, halfway ties and precision across projection chunks.
+The host joint head uses FP32 fused multiply-adds for query-key scores and attention-weighted values unless GB10 replay is selected. The default Metal path uses FP32 fused multiply-adds in logical K order for Clef projections, with one round-to-nearest-even BF16 conversion at output. Metal flushes subnormals on the tested M5 Max, so tiles at risk of underflow use a gradual-underflow implementation. The kernel contract checks cancellation, subnormal inputs and results, halfway ties and precision across projection chunks.
 
 **The default fails the GB10 response and publisher accuracy checks below.** For a comparison against the pinned CUDA responses, set `TF_CLEF_METAL_GB10=1` explicitly at startup. This selects a different shader library with lossy product alignment and intermediate BF16 rounding. The switch applies to the entire decision engine, including attention, recurrent layers and vision. Unset or `0` selects strict arithmetic. The server never switches policies in response to an input or an error.
 
@@ -39,9 +39,9 @@ The three text suites contain 96 records, 281 questions and 722 options. Each ar
 
 | Arithmetic | Suite | Mean KL (nats) | Max absolute error | Top changes | Option crossings at 0.5 | GB10 hash |
 | --- | --- | ---: | ---: | ---: | ---: | --- |
-| FP32 | Original | 0.002536 | 0.167101 | 0 | 2 | Different |
-| FP32 | Holdout | 0.002676 | 0.109755 | 1 | 4 | Different |
-| FP32 | Fresh | 0.006074 | 0.175654 | 3 | 7 | Different |
+| FP32 | Original | 0.002538 | 0.167101 | 0 | 2 | Different |
+| FP32 | Holdout | 0.002681 | 0.109755 | 1 | 4 | Different |
+| FP32 | Fresh | 0.006073 | 0.175654 | 3 | 7 | Different |
 | GB10 opt-in | Original | 0.000002896 | 0.002254 | 0 | 0 | Match |
 | GB10 opt-in | Holdout | 0.000004605 | 0.003652 | 0 | 0 | Match |
 | GB10 opt-in | Fresh | 0.000004359 | 0.004192 | 0 | 0 | Match |
@@ -52,13 +52,19 @@ For timing, start a fresh server per arm with the command above, changing the sw
 
 | Tokens | FP32 | GB10 opt-in |
 | ---: | ---: | ---: |
-| 2,048 | 16.104 | 21.309 |
-| 2,049 | 15.992 | 22.148 |
-| 2,050 | 15.969 | 21.915 |
-| 2,051 | 16.059 | 22.415 |
-| 8,192 | 70.094 | 103.502 |
+| 2,048 | 14.807 | 21.881 |
+| 2,049 | 14.760 | 22.455 |
+| 2,050 | 16.170 | 22.990 |
+| 2,051 | 17.283 | 23.879 |
+| 8,192 | 78.634 | 105.461 |
 
 With the switch unset and with explicit `0`, the prefill digest was `22147c3a49ab753ebae8236934a6156c9a824af59fd6734e44ab1ebe76cc4de5`. The opt-in matched the CUDA digest `1a4ae00e91e652cbc83fde25f33f1006c7c6879c727d265f32aad872514c9cdc`.
+
+## Locating the first difference
+
+I checked five records with temporary CPU instrumentation. They were `fresh[2]`, `original[11]`, `holdout[4]`, `fresh[14]` and `fresh[5]`, using zero-based indices in the pinned replay. At the first attention hyper-connection down projection, both Metal paths received identical BF16 inputs and weights. For the first 64 rows and all 256 outputs, I accumulated each 8,192-term dot product in order with CPU FP32 fused multiply-adds and rounded once to BF16. Strict Metal matched all 81,920 outputs. The GB10 emulation differed on 21. For example, on `fresh[2]` at row 7, column 152, the CPU sum was `0xc1f98009`, rounded to `0xc1fa` by strict Metal and `0xc1f9` by the emulation.
+
+On the same records I checked 72,960 sampled backbone projection values across layers 0, 5, 10, 15, 20, 25, 30, 35, 39 and readout, plus 75,525 joint-head projection values. The strict outputs matched the CPU calculation. This checks the sampled projections only. It does not establish that the complete default model meets the publisher's accuracy bound.
 
 ## Reproducing FP32 rounding
 
