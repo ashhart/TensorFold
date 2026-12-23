@@ -197,3 +197,39 @@ test "nemochonk metal determinism: no kernel sums across threadgroups with a flo
     try std.testing.expect(!overlaps(dense, "nc_bf16_u4_gemv_r1_normed"));
     try std.testing.expect(!overlaps(dense, "atomic_compare_exchange"));
 }
+
+test "nemochonk metal determinism: parallel DSA radix top-k uses disjoint per-pass state with device barrier" {
+    const dsa = read(root ++ "kernels/metal/nemochonk/dsa.metal");
+    const long = read(root ++ "kernels/metal/nemochonk/dsa_long.metal");
+    const nax = read(root ++ "kernels/metal/nemochonk/dsa_nax.metal");
+    // Both single-TG and parallel top-k map NaN below -Inf consistently.
+    try std.testing.expect(overlaps(dsa, "if (isnan(v)) return 0u;"));
+    try std.testing.expect(overlaps(long, "if (isnan(v)) return 0u;"));
+    // nc_dsa_topk_pick stages state[pass] before a device|threadgroup barrier and writes disjoint state[pass + 1].
+    const pick = body(long, "void nc_dsa_topk_pick(");
+    const read0 = at(pick, "sh_state[0] = state[r_loc * LONG_TOPK_STATE_WORDS + a.pass * 2u + 0u];");
+    const read1 = at(pick, "sh_state[1] = state[r_loc * LONG_TOPK_STATE_WORDS + a.pass * 2u + 1u];");
+    const barrier = at(pick, device_barrier);
+    const write0 = at(pick, "state[r_loc * LONG_TOPK_STATE_WORDS + (a.pass + 1u) * 2u + 0u] =");
+    const write1 = at(pick, "state[r_loc * LONG_TOPK_STATE_WORDS + (a.pass + 1u) * 2u + 1u] =");
+    try std.testing.expect(read0 < barrier and read1 < barrier);
+    try std.testing.expect(barrier < write0 and barrier < write1);
+    try std.testing.expect(overlaps(pick, "if (a.topk == 0u || a.pass >= 4u) return;"));
+    // Parallel hist/count/emit read disjoint pass/final slots and guard a.topk == 0u.
+    const hist = body(long, "void nc_dsa_topk_hist(");
+    try std.testing.expect(overlaps(hist, "state[r_loc * LONG_TOPK_STATE_WORDS + a.pass * 2u + 0u]"));
+    try std.testing.expect(overlaps(hist, "a.topk == 0u"));
+    const cnt = body(long, "void nc_dsa_topk_count(");
+    try std.testing.expect(overlaps(cnt, "state[r_loc * LONG_TOPK_STATE_WORDS + 8u]"));
+    try std.testing.expect(overlaps(cnt, "a.topk == 0u"));
+    const emit = body(long, "void nc_dsa_topk_emit(");
+    try std.testing.expect(overlaps(emit, "state[r_loc * LONG_TOPK_STATE_WORDS + 8u]"));
+    try std.testing.expect(overlaps(emit, "state[r_loc * LONG_TOPK_STATE_WORDS + 9u]"));
+    try std.testing.expect(overlaps(emit, "a.topk == 0u"));
+    // NAX prefill scorer uses dynamic a.ix_heads and a.ix_w_scale rather than hardcoded 4 heads.
+    const nax_ix = body(nax, "void nc_dsa_ix_scores_nax(");
+    try std.testing.expect(overlaps(nax_ix, "const uint ih = a.ix_heads;"));
+    try std.testing.expect(overlaps(nax_ix, "for (uint h = 0u; h < ih; ++h)"));
+    try std.testing.expect(!overlaps(nax_ix, "IDX_HEADS = 4"));
+    try std.testing.expect(!overlaps(nax_ix, "IDX_W_SCALE"));
+}

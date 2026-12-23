@@ -281,11 +281,10 @@ inline void nc_dsa_load_kv32(
   }
 }
 
-constant constexpr uint IDX_HEADS = 4;
+constant constexpr uint IDX_HEADS_MAX = 8;
 constant constexpr uint IDX_DIM = 128;
-constant constexpr float IDX_W_SCALE = 0.04419417382415922f;
 
-// Metal 4 NAX 64x64x64 indexer scoring (4 heads, zero sm_k, causal upper-triangle & non-sparse tile skip).
+// Metal 4 NAX 64x64x128 indexer scoring (dynamic ix_heads/ix_w_scale, causal and non-sparse tile skip).
 [[kernel, max_total_threads_per_threadgroup(128)]] void nc_dsa_ix_scores_nax(
     device const bfloat* q_ix [[buffer(0)]],
     device const bfloat* w_ix [[buffer(1)]],
@@ -299,21 +298,19 @@ constant constexpr float IDX_W_SCALE = 0.04419417382415922f;
     uint lane [[thread_index_in_simdgroup]]) {
   using namespace mpp::tensor_ops;
   const uint r0 = tg.y * 64u;
-  if (r0 >= a.rows) return;
+  const uint ih = a.ix_heads;
+  if (r0 >= a.rows || ih == 0u || ih > IDX_HEADS_MAX) return;
   const uint j0 = tg.x * 64u;
   const uint q_rem = min(64u, a.rows - r0);
 
   threadgroup uint sm_cend[64];
-  threadgroup float sm_w[64][4];
+  threadgroup float sm_w[64][IDX_HEADS_MAX];
   threadgroup uint sm_minmax[8];
   if (tid < q_rem) {
     const uint r = a.row_base + r0 + tid;
     sm_cend[tid] = mrows[r].pos + 1u;
-    device const bfloat* wr = w_ix + ulong(r) * IDX_HEADS;
-    sm_w[tid][0] = float(wr[0]) * IDX_W_SCALE;
-    sm_w[tid][1] = float(wr[1]) * IDX_W_SCALE;
-    sm_w[tid][2] = float(wr[2]) * IDX_W_SCALE;
-    sm_w[tid][3] = float(wr[3]) * IDX_W_SCALE;
+    device const bfloat* wr = w_ix + ulong(r) * ih;
+    for (uint h = 0u; h < ih; ++h) sm_w[tid][h] = float(wr[h]) * a.ix_w_scale;
   }
   const uint c_val = (tid < q_rem) ? (mrows[a.row_base + r0 + tid].pos + 1u) : 0u;
   const uint c_min_v = (tid < q_rem) ? c_val : 0xFFFFFFFFu;
@@ -337,11 +334,11 @@ constant constexpr float IDX_W_SCALE = 0.04419417382415922f;
       64, 64, 128, false, true, false, matmul2d_descriptor::mode::multiply);
   matmul2d<desc, execution_simdgroups<4>> op;
 
-  device bfloat* q_base = const_cast<device bfloat*>(q_ix + ulong(a.row_base + r0) * (IDX_HEADS * IDX_DIM));
+  device bfloat* q_base = const_cast<device bfloat*>(q_ix + ulong(a.row_base + r0) * (ih * IDX_DIM));
   device bfloat* k_base = const_cast<device bfloat*>(
       reinterpret_cast<device const bfloat*>(ix_cache) + (slot_off + j0) * IDX_DIM);
   tensor<device bfloat, dextents<int32_t, 2>, tensor_inline> tq(
-      q_base, dextents<int32_t, 2>(IDX_HEADS * IDX_DIM, int(q_rem)));
+      q_base, dextents<int32_t, 2>(int(ih * IDX_DIM), int(q_rem)));
   tensor<device bfloat, dextents<int32_t, 2>, tensor_inline> tk(
       k_base, dextents<int32_t, 2>(IDX_DIM, int(k_rem)));
 
@@ -354,8 +351,7 @@ constant constexpr float IDX_W_SCALE = 0.04419417382415922f;
   #pragma clang loop unroll(full)
   for (ushort i = 0; i < acc.get_capacity(); ++i) acc[i] = 0.0f;
 
-  #pragma clang loop unroll(full)
-  for (uint h = 0u; h < IDX_HEADS; ++h) {
+  for (uint h = 0u; h < ih; ++h) {
     auto qh = tq.slice(int(h * IDX_DIM), 0);
     op.run(qh, k0s, dh);
     #pragma clang loop unroll(full)

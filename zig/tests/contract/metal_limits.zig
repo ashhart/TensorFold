@@ -64,7 +64,7 @@ pub fn supported(device: mtl.Device, d: limits.MetalLaunch) bool {
     if (std.mem.startsWith(u8, d.name, "lane projection ") and std.mem.indexOf(u8, d.name, " reg ") != null)
         return @import("metal_support.zig").tensor(device.tensorUnits(), d.name);
     if (std.mem.startsWith(u8, d.name, "qwen27 bytes ")) return @import("metal_support.zig").tensor(device.tensorUnits(), d.name);
-    return !std.mem.startsWith(u8, d.name, "qwen27 q8 ") or @import("metal_support.zig").tensor(device.tensorUnits(), d.name);
+    return !(std.mem.startsWith(u8, d.name, "qwen27 q8 ") or std.mem.startsWith(u8, d.name, "metal nemochonk dsa nax ")) or @import("metal_support.zig").tensor(device.tensorUnits(), d.name);
 }
 
 fn resolve(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch, comptime assemble: bool) !Launch {
@@ -325,8 +325,8 @@ fn resolve(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch, comp
     }
     if (std.mem.startsWith(u8, d.name, "metal nemochonk dsa ")) {
         if (!assemble) return undefined;
-        const src = @import("nemochonk_metal").dsa;
-        return .{ .decl = d, .function = fun, .here = src, .pre_m5 = src };
+        const src = @import("nemochonk_metal").limitsSource(d.name);
+        return .{ .decl = d, .function = fun, .here = src.here, .pre_m5 = src.pre_m5, .language = src.language };
     }
     if (try @import("metal_dsv41_limits.zig").launchOf(a, device, d, fun, assemble)) |l| return l;
     if (try @import("metal_glm_launch.zig").launchOf(a, device, d, fun, assemble)) |l| return l;

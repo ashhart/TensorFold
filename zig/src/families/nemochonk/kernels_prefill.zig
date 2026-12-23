@@ -69,31 +69,6 @@ pub fn denseRaw(k: *const Kernels, e: mtl.ComputeEncoder, x: Ref, w: DenseWeight
     e.dispatchGroups(mtl.Size.of((a.N + 7) / 8, 1, 1), mtl.Size.of(128, 1, 1));
 }
 
-pub fn dsaIxScores(
-    k: *const Kernels,
-    e: mtl.ComputeEncoder,
-    q_ix: Ref,
-    w_ix: Ref,
-    ix: Ref,
-    mrows: Ref,
-    scores: Ref,
-    active_len: u32,
-    single_slot: bool,
-    a: DsaArgs,
-) void {
-    if (single_slot and a.rows >= 16) if (k.dsa_ix_scores_nax) |p| {
-        e.setPipeline(p);
-        bind(e, .{ q_ix, w_ix, ix, mrows, scores });
-        e.setValue(a, 5);
-        e.dispatchGroups(mtl.Size.of((active_len + 63) / 64, (a.rows + 63) / 64, 1), mtl.Size.of(128, 1, 1));
-        return;
-    };
-    e.setPipeline(k.dsa_ix_scores);
-    bind(e, .{ q_ix, w_ix, ix, mrows, scores });
-    e.setValue(a, 5);
-    e.dispatchGroups(mtl.Size.of((active_len + 31) / 32, a.rows, 1), mtl.Size.of(128, 1, 1));
-}
-
 pub fn dsaMqaDirect(
     k: *const Kernels,
     e: mtl.ComputeEncoder,

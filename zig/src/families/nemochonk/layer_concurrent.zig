@@ -282,10 +282,18 @@ pub fn runDsaMoeConcurrent(
             sub_a.rows = sub_r;
             sub_a.row_base = rb;
             sub_a.scores_stride = s_stride;
-            k.dsaIxScores(e, sc.ref("ix_q"), sc.ref("ix_w"), .{ .buf = ix_cache }, mrows, sc.ref("ix_scores"), active_len, sc.nseg == 1, sub_a);
+            if (sc.force_scalar_dsa) {
+                k.dsaIxScoresScalar(e, sc.ref("ix_q"), sc.ref("ix_w"), .{ .buf = ix_cache }, mrows, sc.ref("ix_scores"), active_len, sub_a);
+            } else {
+                k.dsaIxScores(e, sc.ref("ix_q"), sc.ref("ix_w"), .{ .buf = ix_cache }, mrows, sc.ref("ix_scores"), active_len, sc.nseg == 1, rows >= 17, sub_a);
+            }
             layer.stepRoutedStage(x, e, m, rows, &stage);
             layer.sync(e);
-            k.dsaIxTopk(e, sc.ref("ix_scores"), mrows, sc.ref("topk_idx"), sub_a);
+            if (sc.force_scalar_dsa) {
+                k.dsaIxTopkSingle(e, sc.ref("ix_scores"), mrows, sc.ref("topk_idx"), sub_a);
+            } else {
+                k.dsaIxTopk(e, sc.ref("ix_scores"), mrows, sc.ref("topk_idx"), active_len, sc.dsaTopkScratch(), sub_a);
+            }
             layer.stepRoutedStage(x, e, m, rows, &stage);
             layer.sync(e);
             rb += sub_r;

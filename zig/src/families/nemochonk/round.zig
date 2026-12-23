@@ -76,6 +76,7 @@ pub const Scratch = struct {
     gdp_chunk_slot: u32 = 0,
     force_seq_gdp: bool = false,
     force_rp4_moe: bool = false,
+    force_scalar_dsa: bool = false,
     is_tree: bool = false,
     tree_slot: u32 = 0,
     tree_prefix_len: u32 = 0,
@@ -113,6 +114,9 @@ pub const Scratch = struct {
     ix_q: mtl.Buffer, // [R, 512] bf16
     ix_w: mtl.Buffer, // [R, 4] bf16
     ix_scores: mtl.Buffer, // [ix_rows_max, max_ctx] f32
+    dsa_topk_hist: mtl.Buffer, // [R, 256] u32
+    dsa_topk_state: mtl.Buffer, // [R, 5, 2] u32 (disjoint per-pass slots)
+    dsa_topk_blk_cnt: mtl.Buffer, // [R, 80, 2] u32
     topk_idx: mtl.Buffer, // [R, 2048] u32
     dsa_partial: mtl.Buffer, // [min(R, 64), 16, 16, 258] f32
 
@@ -207,6 +211,7 @@ pub const Scratch = struct {
         s.gdp_chunk_slot = 0;
         s.force_seq_gdp = false;
         s.force_rp4_moe = false;
+        s.force_scalar_dsa = false;
         s.bucket_stride = b_stride;
         s.is_tree = false;
         s.tree_slot = 0;
@@ -258,6 +263,9 @@ pub const Scratch = struct {
             .{ "ix_q", R * c.ix_heads * c.ix_dim * 2 },
             .{ "ix_w", R * c.ix_heads * 2 },
             .{ "ix_scores", ix_floats * 4 },
+            .{ "dsa_topk_hist", R * 256 * 4 },
+            .{ "dsa_topk_state", R * @import("kernels_dsa.zig").topk_state_words_per_row * 4 },
+            .{ "dsa_topk_blk_cnt", R * @as(usize, @import("kernels_dsa.zig").max_topk_parts) * 8 },
             .{ "topk_idx", R * c.dsa_topk * 4 },
             .{ "dsa_partial", partial_rows * c.attn_heads * 16 * (c.head_dim + 2) * 4 },
             .{ "dense_act", R * c.dense_inter * 2 },
@@ -314,6 +322,10 @@ pub const Scratch = struct {
 
     pub fn ref(s: *const Scratch, comptime field: []const u8) kernels.Ref {
         return .{ .buf = @field(s, field) };
+    }
+
+    pub fn dsaTopkScratch(s: *const Scratch) kernels.DsaTopkScratch {
+        return .{ .hist = s.ref("dsa_topk_hist"), .state = s.ref("dsa_topk_state"), .blk_cnt = s.ref("dsa_topk_blk_cnt") };
     }
 
     pub fn buffers(s: *const Scratch, out: *std.ArrayList(mtl.Buffer), a: std.mem.Allocator) !void {
