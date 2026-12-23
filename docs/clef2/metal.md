@@ -29,6 +29,10 @@ python3 -I -B tools/clef2_smoke.py --check-reference --check-cuda-vision --prefi
 The optional `--check-cuda-vision` check compares the complete text control and eight visual responses against GB10 using the checksums in `tools/clef2_smoke.py`. Adding `--prefill` checks all five prefill boundaries as well. Either mismatch exits nonzero. Both backends returned SHA-256 `f4d1b769a1b9e730fbca30ff464a0bc8e92f3b2c4cded53b0b11ca52b2f12eea` for the ordered array serialized with `json.dumps(replies, sort_keys=True, allow_nan=False)`. The largest visual shift from the publisher's BF16 probabilities was 0.000222474.
 These checks cover the System One responses for the pinned synthetic inputs. Intermediate tensors can differ despite identical replies. This comparison does not establish parity for quantized checkpoints, generation, arbitrary media or other GPU and library versions.
 
+## Reproducing FP32 rounding
+
+On macOS, a change elsewhere in the executable can switch the implementation of `@exp` between Zig compiler-rt and libSystem. This changed the low bits of raw probabilities and the Qwen-VL rotary frequencies during the rebase. Clef computes the fixed 72-wide vision head's frequencies at compile time. Its macOS answer softmax uses the Zig 0.17 FP32 exponential restricted to nonpositive inputs after subtracting the maximum. The regression tests check the frequency table and a two-option probability that differs by one ULP between the two libraries.
+
 ## Focused Metal checks
 
 Stop the server before running these checks. The offline compiler checks the launch limits for three M1 and three M2 targets. Only the M5 Max ran the kernels.
