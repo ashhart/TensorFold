@@ -61,6 +61,7 @@ pub const Slot = struct {
     value: u64 = 0,
     open: bool = false,
     serial: bool = false,
+    held: bool = false, // barriers wait: the dispatches being encoded are independent
     blit: bool = false,
     dirty: bool = false,
     pages: [max_pages]?Page = @splat(null),
@@ -82,8 +83,7 @@ pub const Slot = struct {
         objc.msg(void, e, "setArgumentTable:", .{s.table});
         objc.msg(void, e, "barrierAfterQueueStages:beforeStages:visibilityOptions:", .{ queue_stages, queue_stages, flush_device });
         s.serial = serial;
-        s.blit = false;
-        s.dirty = false;
+        s.held, s.blit, s.dirty = .{ false, false, false };
         if (s.q.timeline) |t| t.started(e);
         return e;
     }
@@ -140,7 +140,7 @@ pub const Slot = struct {
 
     /// Later commands of this encoder see every write before it; with nothing since the last one it does nothing.
     pub fn barrier(s: *Slot, e: Id) void {
-        if (!s.dirty) return;
+        if (!s.dirty or s.held) return;
         s.dirty = false;
         const st = if (s.blit) stage_blit else stage_dispatch;
         objc.msg(void, e, "barrierAfterEncoderStages:beforeEncoderStages:visibilityOptions:", .{ st, st, flush_device });
