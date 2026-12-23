@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- spark25: read config fields and EOS through core and pin refusal diagnostics (#10845). Thanks to @Haki0x.
+
 - NVFP4 CUDA experts: avoid unrolling the FACT SwiGLU h loop on Ada and Blackwell to eliminate stack frames and local-memory spills (#10981).
 
 - **DeepSeek-V4.1 SSD expert pack builder & verifier (#11391):** add the 4 KiB-aligned NVMe expert pack format, builder, verifier, and opt-in `TF_DSV41_SSD_EXPERTS` configuration (refs #11213). Thanks to @lxman.
