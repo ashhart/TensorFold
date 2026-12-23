@@ -354,30 +354,61 @@ pub fn run(
                 try encodeDenseMlp(k, sc, enc, dm, sc.h, rows);
             },
             .moe => |mm| {
-                // Compute router top-k and optional shared expert before tiny host sync for expert grouping/LRU.
+                const use_remote = if (model.remote_moe) |rm| phys >= rm.split_layer else false;
                 try k.encodeLinearBf16F32(enc, sc.x_norm, 0, mm.router_w, sc.moe_logits, rows, c.hidden, c.experts);
                 enc.barrier();
                 try k.encodeMoeRoute(enc, sc.moe_logits, mm.router_bias, sc.moe_pick, sc.moe_wts, rows, c.experts, c.topk, c.routed_scale);
-                if (mm.shared) |sh_w| {
+                if (!use_remote) if (mm.shared) |sh_w| {
                     try encodeDenseMlp(k, sc, enc, sh_w, sc.mlp_shared, rows);
-                }
+                };
                 enc.end();
                 cb.commit();
                 cb.wait();
                 if (cb.failure() != null) return error.GlmLoopGpuFailed;
 
-                // Group picked experts and stream any cold LRU misses via parallel pread.
                 const pick = sc.moe_pick.slice(u32, @as(usize, rows) * c.topk);
-                const jobs = sc.moe_jobs.slice(ec.MoeJob, c.experts);
-                const pairs = sc.moe_pairs.slice(u32, @as(usize, rows) * c.topk);
-                const n_jobs = try model.experts.prepareLayerJobs(phys, pick, rows, jobs, pairs);
+                if (use_remote) {
+                    const rm = model.remote_moe.?;
+                    const wts = sc.moe_wts.slice(f32, @as(usize, rows) * c.topk);
+                    const x_bytes = sc.x_norm.contents()[0 .. @as(usize, rows) * c.hidden * 2];
+                    const seq = try rm.sendReq(phys, rows, pick, wts, x_bytes);
 
-                cb = queue.commandBufferUnretained();
-                enc = cb.compute(.serial);
-                try k.encodeMoeExperts(enc, &model.experts, phys, sc.x_norm, sc.moe_jobs, sc.moe_pairs, sc.moe_act, sc.moe_routed, n_jobs);
-                enc.barrier();
-                try k.encodeMoeCombine(enc, sc.moe_routed, sc.moe_wts, if (mm.shared != null) sc.mlp_shared else null, sc.h, rows, c.hidden, c.topk);
-                enc.barrier();
+                    if (mm.shared) |sh_w| {
+                        cb = queue.commandBufferUnretained();
+                        enc = cb.compute(.serial);
+                        try encodeDenseMlp(k, sc, enc, sh_w, sc.mlp_shared, rows);
+                        enc.end();
+                        cb.commit();
+                    }
+                    const h_bytes = sc.h.contents()[0 .. @as(usize, rows) * c.hidden * 2];
+                    try rm.recvResp(seq, phys, rows, h_bytes);
+                    if (mm.shared != null) {
+                        cb.wait();
+                        if (cb.failure() != null) return error.GlmLoopGpuFailed;
+                        cb = queue.commandBufferUnretained();
+                        enc = cb.compute(.serial);
+                        enc.setPipeline(k.add_inplace);
+                        enc.setBuffer(sc.h, 0, 0);
+                        enc.setBuffer(sc.mlp_shared, 0, 1);
+                        enc.setValue(rows * c.hidden, 2);
+                        enc.dispatchGroups(.{ .width = ceilDiv(rows * c.hidden, 256), .height = 1, .depth = 1 }, .{ .width = 256, .height = 1, .depth = 1 });
+                        enc.barrier();
+                    } else {
+                        cb = queue.commandBufferUnretained();
+                        enc = cb.compute(.serial);
+                    }
+                } else {
+                    const jobs = sc.moe_jobs.slice(ec.MoeJob, c.experts);
+                    const pairs = sc.moe_pairs.slice(u32, @as(usize, rows) * c.topk);
+                    const n_jobs = try model.experts.prepareLayerJobs(phys, pick, rows, jobs, pairs);
+
+                    cb = queue.commandBufferUnretained();
+                    enc = cb.compute(.serial);
+                    try k.encodeMoeExperts(enc, &model.experts, phys, sc.x_norm, sc.moe_jobs, sc.moe_pairs, sc.moe_act, sc.moe_routed, n_jobs);
+                    enc.barrier();
+                    try k.encodeMoeCombine(enc, sc.moe_routed, sc.moe_wts, if (mm.shared != null) sc.mlp_shared else null, sc.h, rows, c.hidden, c.topk);
+                    enc.barrier();
+                }
             },
         }
         has_res = true;

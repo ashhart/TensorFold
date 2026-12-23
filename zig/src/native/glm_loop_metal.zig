@@ -151,7 +151,7 @@ pub fn refusal(o: api.Open) ?[]const u8 {
     if (o.keep) |n| if (n < 0) return "GLM-5.4: --checkpoint-slots must be nonnegative";
     if (o.kv8) return "GLM-5.4: --kv8 is unsupported; Metal serving uses exact BF16 KV only";
     if (o.precision != null) return "GLM-5.4: --precision is unsupported; Metal serving uses checkpoint precision";
-    if (o.speed_up != null) return "GLM-5.4: --speed-up is unsupported on this native Metal adapter";
+    // --speed-up <json> enables 2-Mac Thunderbolt 5 RDMA layer-sharded MoE (Rank 0).
     if (o.drafter != null) return "GLM-5.4: external --drafter is unsupported on this native Metal adapter";
     return null;
 }
@@ -204,7 +204,18 @@ fn inner(a: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
     const overhead: u64 = kv_bytes + (26 * GiB);
     const expert_budget: u64 = if (anon_cap > overhead) anon_cap - overhead else @min(ram / 8, 32 * GiB);
 
-    h.model = try family.weights.Model.load(gpa, gpu.device, &h.shards.?, c, expert_budget, load_vision);
+    var rdma_client: ?*family.rdma_moe.Client = null;
+    errdefer if (rdma_client) |rc| rc.deinit();
+    var range: family.expert_cache.ExpertCache.LayerRange = .{};
+    if (o.speed_up) |su_path| {
+        const su_bytes = try std.Io.Dir.cwd().readFileAlloc(io, su_path, a, .limited(64 << 10));
+        const rcfg = try family.rdma_moe.parseSpeedUpJson(a, su_bytes);
+        rdma_client = try family.rdma_moe.Client.connect(gpa, rcfg, c.hidden, c.topk);
+        range = .{ .lo = 0, .hi = rcfg.split_layer };
+    }
+    h.model = try family.weights.Model.loadWithRange(gpa, gpu.device, &h.shards.?, c, if (rdma_client != null) 0 else expert_budget, load_vision, range);
+    h.model.?.remote_moe = rdma_client;
+    rdma_client = null;
     h.metal = try M.init(gpa, &h.model.?, gpu.device, gpu.queue, &gpu.k, streams, @intCast(capacity));
 
     h.config = try lanes.Config.init(gpa, h.metal.?.facts(), family.backend.window, 0);
@@ -228,7 +239,9 @@ fn inner(a: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
         };
     };
 
-    const policy = if (h.model.?.experts.lru != null)
+    const policy = if (h.model.?.remote_moe != null)
+        "GLM-5.4 native Metal 2x M5 Ultra TB5 RDMA (official MXFP8 1x32 UE8M0, LoopLM 106-slot, 100% RAM-resident)"
+    else if (h.model.?.experts.lru != null)
         "GLM-5.4 native Metal (official MXFP8 1x32 UE8M0, LoopLM 106-slot dual-bank SWA MLA, pinned loop + LRU SSD expert cache)"
     else
         "GLM-5.4 native Metal (official MXFP8/BF16, LoopLM 106-slot dual-bank SWA MLA, 100% resident)";
@@ -253,9 +266,11 @@ fn inner(a: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
     var res_list: std.ArrayList(mtl.Buffer) = .empty;
     defer res_list.deinit(gpa);
     try h.model.?.collectResidentBuffers(gpa, &res_list);
-    h.resident = try mtl.resident.Resident.hold(gpa, io, gpu.device, gpu.queue, res_list.items, "glm_loop");
+    const res_cap: ?u64 = if (h.model.?.remote_moe != null) 420 * GiB else null;
+    h.resident = try mtl.resident.Resident.holdUnder(gpa, io, gpu.device, gpu.queue, res_list.items, "glm_loop", res_cap);
     if (h.resident) |*r| {
         h.warm = r.target();
+        try h.warm.drain();
     } else h.warm = .{ .queue = gpu.queue };
     h.host.?.keepalive_target = .{ .ctx = &h.warm, .tick = mtl.keepalive.Target.tick };
     try h.host.?.start();
