@@ -364,7 +364,7 @@ pub fn State(comptime B: type) type {
             r.rollback_projections = try s.ensureReservedSidecar(bytes);
             // Refresh allocation metrics after the resident sidecar becomes visible.
             @import("frame_rotation_metrics.zig").noteStorage(B, s);
-            if (r.metrics) |m| m.peak_rollback_allocation_bytes = @max(m.peak_rollback_allocation_bytes, try B.allocationBytes(bytes));
+            if (r.metrics) |m| m.peak_rollback_projection_allocated_bytes = @max(m.peak_rollback_projection_allocated_bytes, try B.allocationBytes(bytes));
         }
         /// Diagnostic trace storage is admitted separately and can never spend the rollback reservation.
         pub fn ensureTraceRecurrent(s: *Self, rows: usize, stride: usize, diagnostic_budget: u64) !void {

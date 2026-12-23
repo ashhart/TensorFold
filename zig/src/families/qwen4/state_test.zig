@@ -242,7 +242,7 @@ test "Qwen4 split frames: reservations, lazy rollback storage and commit contrac
     try std.testing.expect(s.frameRotation().?.rollback_projections != null);
     try std.testing.expectEqual(s.frameRotation().?.reserved_device_bytes, s.frameRotation().?.allocated_device_bytes);
     try std.testing.expectEqual(s.frameRotation().?.reserved_device_bytes, b.resident_device_bytes);
-    try std.testing.expectEqual(try Backend.allocationBytes(projection_bytes), s.rotationMetrics().peak_rollback_allocation_bytes);
+    try std.testing.expectEqual(try Backend.allocationBytes(projection_bytes), s.rotationMetrics().peak_rollback_projection_allocated_bytes);
     try saveProjections(&s, 4, null);
     var copied_projection_bytes: usize = 0;
     for (layout.layers[0..layout.count]) |layer| if (layer.recurrent.bytes != 0) {
