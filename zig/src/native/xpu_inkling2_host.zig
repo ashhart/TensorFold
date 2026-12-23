@@ -225,6 +225,7 @@ fn stubModel(gpa: Allocator, c: run.config.Config, spare: u32) !*Opened {
     o.made = 0;
     o.stream_ok = false;
     o.tower = null;
+    o.dspark_weights = null;
     o.dspark = null;
     o.c = c;
     o.ctx.gpu.props = .{};

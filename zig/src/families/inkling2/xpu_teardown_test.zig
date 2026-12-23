@@ -174,6 +174,8 @@ const Fixture = struct {
         o.stream = .{ .ctx = &o.ctx, .list = handle() };
         o.stream_ok = true;
         o.tower = null;
+        o.dspark = null;
+        o.dspark_weights = null;
         o.c = c;
         o.ck = .{ .gpa = gpa, .io = t.io };
         o.loaded = .{ .text = .{ .gpa = gpa, .c = c, .p = f.plan }, .gpa = gpa, .attn = &.{} };
