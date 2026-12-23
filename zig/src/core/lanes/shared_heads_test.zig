@@ -94,7 +94,7 @@ fn sharedMost(copies: bool) !Taken {
     }
     var out: Taken = .{};
     for ([_]bool{ false, true, false, true }, [_]usize{ 0, 0, 0, 1 }, &out.heads) |two, filling, *heads| {
-        e.arriving = filling;
+        e.arriving = &filling;
         streams[2].paused = two;
         for (0..12) |_| {
             const before = streams[0].drafted + streams[1].drafted;
@@ -131,11 +131,11 @@ test "drafter shared prices: a stream opening ahead of rounds past shared_most a
             s.* = try lanes.Stream.init(a, .{ .id = "abc"[i..][0..1], .prompt = &.{ 1, 2, @intCast(3 + i) }, .max_new = 40 });
             opened += 1;
             for ([_]usize{ 0, 1, 2, 3 }) |n| {
-                e.arriving = n; // the host fills `n` prompts, this one among them
+                e.arriving = &n; // the host fills `n` prompts, this one among them
                 const wide = most > 0 and i + @max(1, n) > most;
                 try t.expectEqual(!wide, try first(&e, s, .rule) > 0);
             }
-            e.arriving = 0;
+            e.arriving = &@as(usize, 0);
             try e.addStream(s);
             try t.expectEqual(most == 0 or i < most, s.next.?.count > 0);
         }
