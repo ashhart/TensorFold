@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- docs: name the lenient switches in environment.md and give TENSORFOLD_ROWS_SYNC its strict row (#11455). Thanks to @karthikodes.
+
 - vulkan_tf: sort NaN router scores below every finite expert via bitwise NaN check in Ergo and Inkling 2 routers (#11504, refs #11377). Thanks to @joshuaswarren.
 
 - feat(inkling2): lossless Small Metal vision tower, DSpark context budget fix, and M4 concurrent encoding (#11488). Thanks to @cantkow.
