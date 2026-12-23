@@ -88,6 +88,7 @@ fn loop(comptime memory: bool, h: *LaneHost) void {
         const r0 = if (timed) std.Io.Clock.awake.now(h.io) else std.Io.Timestamp.zero;
         const before = if (h.srpt.on) @import("lane_host_srpt.zig").emittedTotal(h.core.live.items) else 0;
         var round = if (h.trace) |t| lane_trace.Event.round(t, h.core.live.items.len) else undefined;
+        h.core.arriving = h.filling.items.len;
         h.core.step() catch |e| {
             if (h.trace) |t| t.endFailed(&round);
             ends.failRound(h, e);
