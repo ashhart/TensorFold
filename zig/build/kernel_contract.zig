@@ -294,6 +294,7 @@ pub fn metalRootImports(b: *std.Build, engine: *std.Build.Module, root: *std.Bui
 
 /// macOS: tf-kernel-contract over the engine's Metal kernels; `kernel-contract` runs it on this Mac's GPU.
 pub fn metal(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, metal_mod: *std.Build.Module, engine: *std.Build.Module, sources: *std.Build.Module, kimi_metallib: *std.Build.Module, nemochonk_metallib: *std.Build.Module, test_step: *std.Build.Step) void {
+    @import("qwen4.zig").utqFusedGpu(b, target, engine);
     @import("rotary_sweep.zig").steps(b, target, metal_mod);
     @import("ling_forward.zig").steps(b, target, optimize, metal_mod, sources, kimi_metallib);
     const inkling2_metal = engine.import_table.get("inkling2_metal").?;

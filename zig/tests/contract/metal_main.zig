@@ -30,7 +30,8 @@ const llama_k = @import("metal_llama_all.zig");
 const g = contract.gates;
 pub const tf_metal4 = true;
 const opts = @import("metal_opts.zig");
-const common = [_]affine_k.Reg{
+const Reg = affine_k.Reg;
+const common = [_]Reg{
     .{ .v = .{ .kind = .row, .bits = 4, .group = 64 }, .name = "metal row projection q4 g64" },
     .{ .v = .{ .kind = .row, .bits = 6, .group = 32 }, .name = "metal row projection q6 g32" },
     .{ .v = .{ .kind = .row, .bits = 8, .group = 64 }, .name = "metal row projection q8 g64" },
@@ -592,8 +593,7 @@ pub fn main(init: std.process.Init) !u8 {
         t.failed += try @import("metal_utq_fixtures.zig").run(a, init.io, device, queue, o.only);
     }
     const t1 = std.Io.Clock.awake.now(init.io);
-    var lim: usize = 0;
-    if (o.limits) lim = try @import("metal_limits_all.zig").gate(a, init.io, device, o.offline, o.only);
+    const lim: usize = if (o.limits) try @import("metal_limits_all.zig").gate(a, init.io, device, o.offline, o.only) else 0;
     const t2 = std.Io.Clock.awake.now(init.io);
     std.debug.print("SUMMARY {d} kernels: {d} pass gates 1-4, {d} fail, {d} known findings; {d} controls: {d} red as planted, {d} missed; {d} limit problems; gates {d} ms, limits {d} ms\n", .{ t.kernels, t.passed, t.failed, t.known, t.controls, t.caught, t.missed, lim, @divTrunc(t0.durationTo(t1).toNanoseconds(), std.time.ns_per_ms), @divTrunc(t1.durationTo(t2).toNanoseconds(), std.time.ns_per_ms) });
     return if (t.problems() + lim == 0) 0 else 1;

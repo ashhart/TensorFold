@@ -47,6 +47,10 @@ pub fn add(s: *Set, device: mtl.Device) !void {
     try s.raw("core", "tree-round", @import("tree_round_sources").text);
     try s.raw("core", "tree-commit", @import("tree_commit_sources").text);
     try s.raw("core", "draft-ops", @import("draft_ops_sources").text);
+    try s.rawFrom("core", "utq-proj", &.{ ks.core_utq_tile, ks.core_utq_proj }, ks.core_utq_proj);
+    try s.rawFrom("core", "utq-moe", &.{ ks.core_utq_tile, ks.core_utq_moe }, ks.core_utq_moe);
+    try s.rawFrom("core", "utq-aux", &.{ ks.core_utq_tile, ks.core_utq_aux }, ks.core_utq_aux);
+    try s.rawFrom("core", "utq-fused", &.{ ks.core_utq_tile, ks.core_weight_only_body, ks.core_hc_activation_body, ks.core_utq_fused }, ks.core_utq_fused);
 }
 
 fn projections(s: *Set) !void {

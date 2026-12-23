@@ -147,6 +147,7 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
     const qwen4 = @import("qwen4").family;
     if (!o.myelin_day0 and (route == .qwen4 or
         qwen4.exl3_checkpoint.matches(gpa, io, o.dir, o.model_type) or
+        qwen4.utq_serve.matches(gpa, io, o.dir, o.model_type) or
         qwen4.metal_tfq6.matches(gpa, io, o.dir, o.model_type) or qwen4.moe_quant.matches(gpa, io, o.dir, o.model_type) or qwen4.exlr8_release.matches(io, o.dir, o.model_type) or
         (route == .flashnext and @import("qwen4_metal.zig").ownsQwen4Moe(a, io, o.dir))))
         return openOrDay0(a, gpa, io, o, problem, try @import("qwen4_metal.zig").open(a, gpa, io, o, problem));
