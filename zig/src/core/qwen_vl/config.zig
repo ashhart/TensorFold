@@ -299,9 +299,10 @@ test "disable_merger_proj enables external_proj, derives out_hidden from text_co
         u8,
         a,
         sample_config,
-        "\"out_hidden_size\": 2048,",
-        "\"out_hidden_size\": 2048, \"disable_merger_proj\": true,",
+        "\"out_hidden_size\": 5120,",
+        "\"out_hidden_size\": 5120, \"disable_merger_proj\": true,",
     );
+    try std.testing.expect(!std.mem.eql(u8, with_ext, sample_config));
     const with_tc = try std.mem.replaceOwned(
         u8,
         a,
@@ -309,10 +310,16 @@ test "disable_merger_proj enables external_proj, derives out_hidden from text_co
         "\"vision_end_token_id\": 248054",
         "\"vision_end_token_id\": 248054, \"text_config\": {\"hidden_size\": 4096}",
     );
+    try std.testing.expect(!std.mem.eql(u8, with_tc, with_ext));
     const c = (try Config.parse(a, with_tc, null, null)).?;
     try std.testing.expect(c.external_proj);
     try std.testing.expectEqual(@as(u32, 4096), c.out_hidden);
     try std.testing.expectEqual(@as(u32, 4096), c.mergerMid());
+    const disabled = try std.mem.replaceOwned(u8, a, with_tc, "\"disable_merger_proj\": true", "\"disable_merger_proj\": false");
+    const c_off = (try Config.parse(a, disabled, null, null)).?;
+    try std.testing.expect(!c_off.external_proj);
+    try std.testing.expectEqual(@as(u32, 5120), c_off.out_hidden);
+    try std.testing.expectEqual(@as(u32, 4608), c_off.mergerMid());
     const bad_flag = try std.mem.replaceOwned(u8, a, with_tc, "\"disable_merger_proj\": true", "\"disable_merger_proj\": 1");
     try std.testing.expectError(error.VisionConfig, Config.parse(a, bad_flag, null, null));
     const bad_tc = try std.mem.replaceOwned(u8, a, with_tc, "\"hidden_size\": 4096", "\"hidden_size\": 0");
