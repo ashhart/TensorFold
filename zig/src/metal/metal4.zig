@@ -180,6 +180,9 @@ pub const Slot = struct {
     pub fn commit(s: *Slot) void {
         s.q.commit(s);
     }
+    pub fn abandon(s: *Slot, use: u32) void {
+        @import("metal4_wait.zig").abandonSlot(s, use);
+    }
 
     /// Blocks until use `use` of this slot completed, or `ms` ran out (false); at once for a later or uncommitted use.
     pub fn waitWithin(s: *Slot, use: u32, ms: u64) bool {
