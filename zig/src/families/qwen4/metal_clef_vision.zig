@@ -1,6 +1,17 @@
 //! Use shared Qwen-VL weights and scratch, add bias in FP32 and carry BF16 residuals.
 const std = @import("std");
 
+const inv_freq = blk: {
+    @setEvalBranchQuota(50000);
+    var inv: [18]f32 = undefined;
+    for (&inv, 0..) |*v, i| v.* = 1 / std.math.pow(f32, 10000, @as(f32, @floatFromInt(i)) / 18);
+    break :blk inv;
+};
+
+test "Clef Metal axial frequencies match the BF16 replay build" {
+    try std.testing.expectEqual(@as(u64, 0x948ac42242acb61d), std.hash.Wyhash.hash(0, std.mem.asBytes(&inv_freq)));
+}
+
 // GB10 cuBLASLt 130101. Count patch rows in the tower and merged rows in the final two products.
 fn plan(rows: u32, n: u32, k: u32) [2]u32 {
     if (n == 1152 and rows >= 20 and rows <= 64) {
@@ -101,7 +112,7 @@ pub fn Kernels(comptime M: type, comptime Tower: type, comptime Ref: type) type 
                 self.norm(e, t, b.norm1_w, b.norm1_b, p);
                 self.linear(e, t.xn, b.qkv_w, b.qkv_b, t.qkv, p, 3456, 1152);
                 self.bind(e, .qkv, &.{ t.qkv, t.q, t.k_, t.v });
-                e.setBytes(std.mem.sliceAsBytes(t.inv), 4);
+                e.setBytes(std.mem.asBytes(&inv_freq), 4);
                 e.setValue(gw, 5);
                 e.setValue(p, 6);
                 e.dispatchThreads(M.Size.of(72, 16, p), M.Size.of(72, 1, 1));

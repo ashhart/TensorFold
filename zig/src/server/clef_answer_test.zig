@@ -98,3 +98,13 @@ test "Clef answer: a strict maximum wins over request order, and a non-finite lo
     try std.testing.expect(std.mem.indexOf(u8, text, "\"choice\":\"alpha\",\"confidence\":0.7311,\"probabilities\":{\"zeta\":0.2689,\"alpha\":0.7311}") != null);
     try std.testing.expectError(error.NonFinite, reply(a, questions, &.{ 0x7fc0, 0x0000 }, false));
 }
+
+test "Clef Metal raw probabilities retain compiler-rt rounding and handle extreme BF16 gaps" {
+    if (@import("builtin").os.tag != .macos) return error.SkipZigTest;
+    var p: [2]f32 = undefined;
+    // (-2.375, 0): libSystem expf gives 0x3dae4868 after normalization.
+    try answer.probabilities(&.{ 0xc018, 0 }, &p);
+    try std.testing.expectEqual(@as(u32, 0x3dae4869), @as(u32, @bitCast(p[0])));
+    try answer.probabilities(&.{ 0xff7f, 0x7f7f }, &p);
+    try std.testing.expectEqualSlices(f32, &.{ 0, 1 }, &p);
+}
