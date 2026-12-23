@@ -140,6 +140,24 @@ test "one stream's back-to-back rows take one pass, 128 at most, and leave its c
     }
 }
 
+test "a target's wider append takes more rows a pass and leaves the same caches; the others keep passes of 128" {
+    const a = std.testing.allocator;
+    var store = try df.fixtures.Store.init(a);
+    defer store.deinit();
+    var g = try store.graph(a);
+    defer g.deinit();
+    var cases: [2]Case = undefined;
+    for (&cases, [_]u32{ df.drafter.chunk, 512 }, [_][]const u32{ &.{ 128, 128, 128, 128, 88 }, &.{ 512, 88 } }) |*x, rows, want| {
+        try x.open(&g);
+        if (rows != df.drafter.chunk) x.drafter.absorb_rows = rows;
+        try std.testing.expectEqual(rows, x.drafter.absorb_rows);
+        try x.absorb(&.{x.item(0, 0, 4)});
+        try x.expect(want, &.{x.item(0, 4, 600)});
+    }
+    defer for (&cases) |*x| x.close();
+    try cases[0].same(&cases[1]);
+}
+
 test "rows that overlap, skip ahead, belong to another stream or name a tree keep their own passes and errors" {
     const a = std.testing.allocator;
     var store = try df.fixtures.Store.init(a);
