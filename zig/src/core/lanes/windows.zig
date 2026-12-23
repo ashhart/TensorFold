@@ -72,7 +72,9 @@ pub fn plan(e: *Engine, s: *Stream, copied: ?Copy) !Plan {
     };
     if (s.force.items.len > 0) {
         const width: usize = if (s.drafts) @min(e.cfg.base_width, e.cfg.batch_rows) else 1;
-        const take = @min(width - 1, s.force.items.len);
+        // forced rows stay within the reply's room as copies do: past it the window overruns the KV limit (#11470)
+        const room: usize = @intCast(@max(0, s.draftRoom() - 1));
+        const take = @min(width - 1, s.force.items.len, room);
         const forced = try a.dupe(u32, s.force.items[0..take]);
         s.force.replaceRangeAssumeCapacity(0, take, &.{});
         p.kind = .forced;
