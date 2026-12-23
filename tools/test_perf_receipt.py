@@ -216,6 +216,26 @@ class PerfReceiptTests(unittest.TestCase):
         errors, _ = pr.verify_receipt(rec)
         self.assertTrue(any("skipped on the" in e and "arm only" in e for e in errors))
 
+    def test_prompt_complete_flag_must_be_the_boolean_true(self):
+        for arm in ("base", "head"):
+            for value, passes in ((True, True), (False, False), ("false", False), ("no", False), (1, False)):
+                with self.subTest(arm=arm, value=value):
+                    rec = make_valid_receipt()
+                    rec["prompts"]["prose_greedy"][arm]["complete"] = value
+                    rec["exactness_sha256"] = pr.exactness_digest(rec["prompts"])
+                    rec["receipt_sha256"] = pr.receipt_digest(rec)
+                    errors, _ = pr.verify_receipt(rec)
+                    self.assertEqual(not any("incomplete or empty" in e for e in errors), passes, errors)
+
+    def test_draft_check_equal_flag_must_be_the_boolean_true(self):
+        for value, passes in ((True, True), (False, False), ("false", False), ("no", False), (1, False)):
+            with self.subTest(value=value):
+                rec = make_valid_receipt()
+                rec["draft_check"]["equal"] = value
+                rec["receipt_sha256"] = pr.receipt_digest(rec)
+                errors, _ = pr.verify_receipt(rec)
+                self.assertEqual(not any("draft_check failed" in e for e in errors), passes, errors)
+
     def test_unchanged_full_receipt_still_verifies(self):
         rec = make_valid_receipt()
         errors, _ = pr.verify_receipt(rec)
