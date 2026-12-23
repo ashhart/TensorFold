@@ -7,8 +7,13 @@ pub fn inverse(theta: f64, dim: u32, i: usize) f32 {
 }
 
 pub fn build(a: std.mem.Allocator, positions: []const u64, dim: u32, theta: f64) ![]f32 {
+    return buildRows(a, positions, dim, theta, 128);
+}
+
+/// `build` for a target whose passes take up to `most` rows.
+pub fn buildRows(a: std.mem.Allocator, positions: []const u64, dim: u32, theta: f64, most: usize) ![]f32 {
     @setFloatMode(.strict);
-    if (positions.len == 0 or positions.len > 128 or dim == 0 or dim > 512 or dim % 2 != 0 or !std.math.isFinite(theta) or theta <= 0) return error.DraftOperatorShape;
+    if (positions.len == 0 or positions.len > most or dim == 0 or dim > 512 or dim % 2 != 0 or !std.math.isFinite(theta) or theta <= 0) return error.DraftOperatorShape;
     for (positions) |p| if (p > std.math.maxInt(i32)) return error.DraftOperatorShape;
     const half = dim / 2;
     const words = try a.alloc(f32, half + positions.len * dim);
