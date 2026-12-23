@@ -18,6 +18,7 @@ pub const Device = struct {
     }
 };
 pub const CompileOptions = struct {
+    math_functions: enum { fast, precise } = .fast,
     pub fn mlx() CompileOptions {
         return .{};
     }
@@ -30,7 +31,7 @@ pub const Library = struct {
 };
 pub const Pipeline = struct {
     id: usize,
-    pub fn init(_: Device, _: Library, _: [:0]const u8, _: bool) !Pipeline {
+    pub fn init(_: Device, _: Library, _: []const u8, _: bool) !Pipeline {
         const id = created.fetchAdd(1, .monotonic);
         std.debug.assert(id < ended.len);
         return .{ .id = id };
