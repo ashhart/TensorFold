@@ -192,6 +192,20 @@ pub fn descriptorBytes(layers: usize, experts: usize) !usize {
     return std.math.mul(usize, layers, per_layer);
 }
 
+/// Scratch bytes needed for EXL3 MoE intermediate rotations, FP32 dot sums, and NAX expert buckets at `rows`.
+pub fn scratchBytes(c: *const cfg.Config, rows: usize) !usize {
+    const pairs = try std.math.mul(usize, rows, c.top_k);
+    const gu_rot = try align16Checked(try std.math.mul(usize, pairs, try std.math.mul(usize, c.hidden, 2)));
+    const gu_sums = try align16Checked(try std.math.mul(usize, pairs, try std.math.mul(usize, c.intermediate, 4)));
+    const act_rot = try align16Checked(try std.math.mul(usize, pairs, try std.math.mul(usize, c.intermediate, 2)));
+    const dn_sums = try align16Checked(try std.math.mul(usize, pairs, try std.math.mul(usize, c.hidden, 4)));
+    const stage1 = try std.math.add(usize, try std.math.mul(usize, gu_rot, 2), try std.math.mul(usize, gu_sums, 2));
+    const b_tiles = try align16Checked(try std.math.mul(usize, pairs, 16));
+    const b_idx = try std.math.mul(usize, try align16Checked(try std.math.mul(usize, pairs, 4)), 2);
+    const buckets = try std.math.add(usize, try std.math.add(usize, b_tiles, b_idx), 16);
+    return try std.math.add(usize, try std.math.add(usize, try std.math.add(usize, act_rot, @max(stage1, dn_sums)), buckets), 256);
+}
+
 pub fn bytesBudgeted(reader: *const Reader, c: *const cfg.Config, scratch_bytes: usize, cache_bytes: u64, p: *cfg.Problem) !usize {
     if (c.experts == 0) return 0;
     const m = try measureLayout(reader, c, p);

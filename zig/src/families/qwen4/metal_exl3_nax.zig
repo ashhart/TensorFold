@@ -10,6 +10,7 @@ const Reader = @import("reader.zig").Reader;
 const lru_mod = @import("metal_exl3_lru.zig");
 
 pub const LruStats = lru_mod.LruStats;
+pub const DeferredStats = lru_mod.DeferredStats;
 pub const source: []const u8 = @embedFile("../../../kernels/metal/qwen4/moe_exl3.metal");
 pub const nax_source: []const u8 = @embedFile("../../../kernels/metal/qwen4/moe_exl3_nax.metal") ++
     @embedFile("../../../kernels/metal/qwen4/moe_exl3_nax_fused.metal");
@@ -40,18 +41,7 @@ pub fn matches(a: std.mem.Allocator, io: std.Io, dir: []const u8, tag: []const u
 }
 
 /// Scratch bytes needed for EXL3 MoE intermediate rotations, FP32 dot sums, and NAX expert buckets at `rows`.
-pub fn scratchBytes(c: *const cfg.Config, rows: usize) !usize {
-    const pairs = try std.math.mul(usize, rows, c.top_k);
-    const gu_rot = try lru_mod.align16Checked(try std.math.mul(usize, pairs, try std.math.mul(usize, c.hidden, 2)));
-    const gu_sums = try lru_mod.align16Checked(try std.math.mul(usize, pairs, try std.math.mul(usize, c.intermediate, 4)));
-    const act_rot = try lru_mod.align16Checked(try std.math.mul(usize, pairs, try std.math.mul(usize, c.intermediate, 2)));
-    const dn_sums = try lru_mod.align16Checked(try std.math.mul(usize, pairs, try std.math.mul(usize, c.hidden, 4)));
-    const stage1 = try std.math.add(usize, try std.math.mul(usize, gu_rot, 2), try std.math.mul(usize, gu_sums, 2));
-    const b_tiles = try lru_mod.align16Checked(try std.math.mul(usize, pairs, 16));
-    const b_idx = try std.math.mul(usize, try lru_mod.align16Checked(try std.math.mul(usize, pairs, 4)), 2);
-    const buckets = try std.math.add(usize, try std.math.add(usize, b_tiles, b_idx), 16);
-    return try std.math.add(usize, try std.math.add(usize, try std.math.add(usize, act_rot, @max(stage1, dn_sums)), buckets), 256);
-}
+pub const scratchBytes = lru_mod.scratchBytes;
 
 /// Validates and totals EXL3 expert weight, descriptor, and scratch bytes for admission.
 pub fn bytes(reader: *const Reader, c: *const cfg.Config, rows: usize, p: *cfg.Problem) !usize {
@@ -97,6 +87,12 @@ pub fn Experts(comptime M: type) type {
         }
         pub fn stats(s: *const Self) LruStats {
             return if (s.lru) |*c| c.stats() else .{ .resident_all = true };
+        }
+        pub fn deferredStats() DeferredStats {
+            return LruCache.deferredStats();
+        }
+        pub fn reclaimDeferred(b: anytype) !void {
+            try LruCache.reclaimDeferred(b);
         }
         pub fn useWeightResources(s: *const Self, enc: M.ComputeEncoder, layer: usize) void {
             if (s.lru) |c| {
