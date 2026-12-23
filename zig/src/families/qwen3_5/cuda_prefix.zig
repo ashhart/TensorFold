@@ -79,6 +79,17 @@ fn deviceSnapshots() bool {
     return std.mem.eql(u8, v, "1");
 }
 
+/// Message starts floored to the cold pass's grid, where it cuts anyway: a kept start adds a save, not a forward.
+pub fn gridStarts(gpa: std.mem.Allocator, starts: []const u32) ![]u32 {
+    var out: std.ArrayList(u32) = .empty;
+    errdefer out.deinit(gpa);
+    for (starts) |at| {
+        const g = at - at % engine.grid_rows;
+        if (g > 0 and (out.items.len == 0 or out.items[out.items.len - 1] != g)) try out.append(gpa, g);
+    }
+    return out.toOwnedSlice(gpa);
+}
+
 /// The store's rules: a state at the history, page-floored message starts (startsKept) and the tail, 256 rows apart.
 pub fn rules(page_tokens: u32) radix.Rules {
     return .{ .page = page_tokens, .min_gap = 256, .min_prompt = 0, .tail = true, .message_starts = startsKept() };
@@ -216,7 +227,9 @@ pub const Prefix = struct {
         defer adopt.deinit(x.gpa);
         const img_ids = try kv_prompts.imagesAs(radix.Identity, x.gpa, images);
         defer x.gpa.free(img_ids);
-        var plan = try x.store.begin(x.gpa, queryStarts(ids, salt, img_ids, message_starts), history_len, shared, &owner, &adopt);
+        const starts = try gridStarts(x.gpa, message_starts);
+        defer x.gpa.free(starts);
+        var plan = try x.store.begin(x.gpa, queryStarts(ids, salt, img_ids, starts), history_len, shared, &owner, &adopt);
         // the adopted pages are held for this call until openWith takes them
         plan.marks = x.onGrid(plan) catch |err| {
             for (adopt.items) |id| x.pages.pool.release(id);

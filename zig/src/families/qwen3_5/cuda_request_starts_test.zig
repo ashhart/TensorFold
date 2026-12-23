@@ -95,7 +95,7 @@ const Fake = struct {
     const pages: radix.Pages.VTable = .{ .retain = retain, .release = retain, .holders = holders, .available = available };
 };
 
-test "request starts: a shared pass keeps the latest message starts on page edges" {
+test "request starts: a shared pass keeps the latest message starts on compute-grid edges" {
     var saved = try Saved.take();
     defer saved.restore();
     var x: u8 = 0;
@@ -109,15 +109,18 @@ test "request starts: a shared pass keeps the latest message starts on page edge
         var s = try radix.Store.init(t.allocator, .{ .ptr = &x, .vtable = &Fake.snaps }, .{ .ptr = &x, .vtable = &Fake.pages, .bytes = 1 }, prefix.rules(256));
         defer s.deinit();
         s.limit(.{ .pages = 64, .snaps = 32 });
+        const grid = try prefix.gridStarts(t.allocator, &starts);
+        defer t.allocator.free(grid);
+        try t.expectEqualSlices(u32, &.{ 4096, 8192 }, grid); // on the 4096-row compute grid, where cold passes cut
         var q: radix.Query = .of(prompt);
-        q.message_starts = &starts;
+        q.message_starts = grid;
         const marks = try s.marks(t.allocator, q, 0, 9_600, &.{}, &.{});
         defer t.allocator.free(marks);
         if (v == null) {
             try t.expectEqualSlices(u32, &.{ 9_472, 9_984 }, marks); // main: the history and the tail alone
             continue;
         }
-        try t.expectEqualSlices(u32, &.{ 3_328, 4_864, 6_912, 8_960, 9_472, 9_984 }, marks);
-        for (marks) |m| try t.expect(m % 256 == 0);
+        try t.expectEqualSlices(u32, &.{ 4_096, 8_192, 9_472, 9_984 }, marks);
+        for (marks[0..2]) |m| try t.expect(m % 4096 == 0);
     }
 }
