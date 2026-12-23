@@ -79,6 +79,7 @@ pub const y4m = @import("y4m.zig"); // BT.709 YUV4MPEG2 out, beside the decoders
 pub const proposal_vocab = @import("proposal_vocab.zig");
 pub const ids_json = @import("ids_json.zig");
 pub const json_typed = @import("json_typed.zig");
+pub const derive = @import("derive/root.zig");
 pub const affine4_host = @import("affine4_host.zig");
 pub const affine4_fold = @import("affine4_fold.zig");
 pub const shard_edit = @import("shard_edit.zig");
