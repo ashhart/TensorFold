@@ -365,7 +365,7 @@ pub fn parse(gpa: std.mem.Allocator, json_bytes: []const u8, proc_json: ?[]const
         }
     }
 
-    if (c.layers == 0 or c.layers > max_physical_layers) return error.TooManyLayers;
+    if (c.layers == 0 or c.layers + c.mtp > max_physical_layers) return error.TooManyLayers;
     if (c.loop_layers == 0 or c.loop_cycles == 0 or c.loop_cycles > max_cycles) return error.UnsupportedGlmLoopShape;
     if (c.loop_prelude_layers + c.loop_layers + c.loop_coda_layers != c.layers) return error.UnsupportedGlmLoopShape;
     if (c.effectiveLayers() > max_effective_layers) return error.TooManyLayers;

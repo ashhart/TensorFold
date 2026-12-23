@@ -64,12 +64,16 @@ pub fn main(init: std.process.Init) !void {
     var ids_arg: []const u8 = "1,2,3,4";
     var ref_path: ?[]const u8 = null;
     var decode_n: u32 = 0;
+    var mtp_depth: u32 = 0;
+    var mtp_chain_post = false;
+    var mtp_pre_final = false;
     var chunk_n: u32 = 0;
     var budget_bytes: u64 = 0;
     var rdma_peer: ?[]const u8 = null;
     var rdma_dev: []const u8 = "rdma_en3";
     var rdma_port: u16 = 29540;
     var split_layer: u32 = 39;
+    var ep_mode = false;
     var vis_pix: ?[]const u8 = null;
     var vis_gh: u32 = 0;
     var vis_gw: u32 = 0;
@@ -85,6 +89,15 @@ pub fn main(init: std.process.Init) !void {
         } else if (std.mem.eql(u8, args[i], "--decode") and i + 1 < args.len) {
             i += 1;
             decode_n = try std.fmt.parseInt(u32, args[i], 10);
+        } else if (std.mem.eql(u8, args[i], "--mtp-depth") and i + 1 < args.len) {
+            i += 1;
+            mtp_depth = try std.fmt.parseInt(u32, args[i], 10);
+        } else if (std.mem.eql(u8, args[i], "--mtp-chain-post")) {
+            mtp_chain_post = true;
+        } else if (std.mem.eql(u8, args[i], "--mtp-pre-final")) {
+            mtp_pre_final = true;
+        } else if (std.mem.eql(u8, args[i], "--ep")) {
+            ep_mode = true;
         } else if (std.mem.eql(u8, args[i], "--chunk") and i + 1 < args.len) {
             i += 1;
             chunk_n = try std.fmt.parseInt(u32, args[i], 10);
@@ -165,10 +178,13 @@ pub fn main(init: std.process.Init) !void {
     errdefer if (rdma_client) |rc| rc.deinit();
     var range: gl.expert_cache.ExpertCache.LayerRange = .{};
     if (rdma_peer) |peer_ip| {
-        rdma_client = try gl.rdma_moe.Client.connect(gpa, .{ .device = rdma_dev, .peer_ip = peer_ip, .port = rdma_port, .split_layer = split_layer }, c.hidden, c.topk);
-        range = .{ .lo = 0, .hi = split_layer };
+        rdma_client = try gl.rdma_moe.Client.connect(gpa, .{ .device = rdma_dev, .peer_ip = peer_ip, .port = rdma_port, .split_layer = split_layer, .ep_mode = ep_mode }, c.hidden, c.topk);
+        if (!ep_mode) range = .{ .lo = 0, .hi = split_layer };
     }
-    var model = try gl.weights.Model.loadWithRange(gpa, device, &shards, c, if (rdma_client != null) 0 else budget, false, range);
+    var model = if (ep_mode and rdma_client != null)
+        try gl.weights.Model.loadEpRank0(gpa, device, &shards, c, false)
+    else
+        try gl.weights.Model.loadWithRange(gpa, device, &shards, c, if (rdma_client != null) 0 else budget, false, range);
     model.remote_moe = rdma_client;
     rdma_client = null;
     defer model.deinit();
@@ -215,6 +231,18 @@ pub fn main(init: std.process.Init) !void {
         const part = sc.logits.slice(f32, take * c.vocab);
         @memcpy(all_logits[pos_i * c.vocab .. (pos_i + take) * c.vocab], part);
         last_tok = sc.tokens.slice(u32, take)[take - 1];
+        if (mtp_depth > 0 and model.mtp != null) {
+            const h_src = if (mtp_pre_final) sc.residual else sc.x_norm;
+            const absorb_n: usize = if (pos_i + take < ids.len) take else take - 1;
+            if (absorb_n > 0) {
+                try gl.mtp.absorb(&model, &k, queue, &state, &sc, h_src, 0, metas[0..absorb_n], ids[pos_i + 1 .. pos_i + 1 + absorb_n], null);
+                state.streams[0].mtp_pos = @intCast(pos_i + absorb_n);
+            }
+            if (pos_i + take == ids.len) {
+                const rb: usize = @as(usize, c.hidden) * 2;
+                @memcpy(sc.verify_h.contents()[0..rb], h_src.contents()[(take - 1) * rb .. take * rb]);
+            }
+        }
         pos_i += take;
     }
     const pref_s = @as(f64, @floatFromInt(std.Io.Clock.awake.now(io).toNanoseconds() - tp0)) / 1e9;
@@ -228,7 +256,102 @@ pub fn main(init: std.process.Init) !void {
         compareF32(all_logits, ref_f32, ids.len, c.vocab, true);
     }
 
-    if (decode_n > 0) {
+    if (decode_n > 0 and mtp_depth > 0 and model.mtp != null) {
+        const rb: usize = @as(usize, c.hidden) * 2;
+        const d: u32 = @min(mtp_depth, 8);
+        var cur_tok = last_tok;
+        var pos: u32 = @intCast(ids.len);
+        var produced: u32 = 0;
+        var rounds: u32 = 0;
+        var total_drafted: u64 = 0;
+        var total_acc: u64 = 0;
+        var depth_acc: [8]u64 = @splat(0);
+        var depth_try: [8]u64 = @splat(0);
+        var draft_ns: i128 = 0;
+        var verify_ns: i128 = 0;
+        var drafts: [8]u32 = undefined;
+        var v_ids: [9]u32 = undefined;
+        var v_metas: [9]gl.kernels.RowMeta = undefined;
+        var a_metas: [9]gl.kernels.RowMeta = undefined;
+        var a_ids: [9]u32 = undefined;
+
+        const td0 = std.Io.Clock.awake.now(io).toNanoseconds();
+        std.debug.print("decode tokens: {d}", .{cur_tok});
+
+        // Initial draft from prompt tail (saved in sc.verify_h[0])
+        var t_d0 = std.Io.Clock.awake.now(io).toNanoseconds();
+        const m0: gl.kernels.RowMeta = .{ .slot = 0, .seq_pos = pos - 1, .pos_t = pos - 1, .pos_h = pos - 1, .pos_w = pos - 1 };
+        drafts[0] = try gl.mtp.stepOne(&model, &k, queue, &state, &sc, m0, sc.verify_h, 0, cur_tok, sc.mtp_h, 0, mtp_chain_post);
+        state.streams[0].mtp_pos = pos;
+        for (1..d) |lv| {
+            const p_l = pos + @as(u32, @intCast(lv)) - 1;
+            const ml: gl.kernels.RowMeta = .{ .slot = 0, .seq_pos = p_l, .pos_t = p_l, .pos_h = p_l, .pos_w = p_l };
+            drafts[lv] = try gl.mtp.stepOne(&model, &k, queue, &state, &sc, ml, sc.mtp_h, 0, drafts[lv - 1], sc.mtp_h, 0, mtp_chain_post);
+        }
+        draft_ns += std.Io.Clock.awake.now(io).toNanoseconds() - t_d0;
+
+        while (produced < decode_n) {
+            const rem = decode_n - produced;
+            const use_d: u32 = @min(d, if (rem > 1) rem - 1 else 0);
+            const n_ver: u32 = 1 + use_d;
+            v_ids[0] = cur_tok;
+            for (0..use_d) |j| v_ids[1 + j] = drafts[j];
+            for (0..n_ver) |j| {
+                const pj = pos + @as(u32, @intCast(j));
+                v_metas[j] = .{ .slot = 0, .seq_pos = pj, .pos_t = pj, .pos_h = pj, .pos_w = pj };
+            }
+            const t_v0 = std.Io.Clock.awake.now(io).toNanoseconds();
+            try gl.forward.run(&model, &k, queue, &state, &sc, v_metas[0..n_ver], v_ids[0..n_ver], .all_rows, null);
+            verify_ns += std.Io.Clock.awake.now(io).toNanoseconds() - t_v0;
+            rounds += 1;
+
+            const h_src = if (mtp_pre_final) sc.residual else sc.x_norm;
+            @memcpy(sc.verify_h.contents()[0 .. @as(usize, n_ver) * rb], h_src.contents()[0 .. @as(usize, n_ver) * rb]);
+            const sampled = sc.tokens.slice(u32, n_ver);
+
+            var acc: u32 = 0;
+            while (acc < use_d) : (acc += 1) {
+                depth_try[acc] += 1;
+                total_drafted += 1;
+                if (sampled[acc] == drafts[acc]) {
+                    depth_acc[acc] += 1;
+                    total_acc += 1;
+                } else break;
+            }
+            const kept: u32 = acc + 1;
+            for (0..kept) |j| {
+                a_metas[j] = v_metas[j];
+                a_ids[j] = sampled[j];
+                std.debug.print(" {d}", .{sampled[j]});
+            }
+            cur_tok = sampled[kept - 1];
+            pos += kept;
+            produced += kept;
+            if (produced >= decode_n) break;
+
+            t_d0 = std.Io.Clock.awake.now(io).toNanoseconds();
+            try gl.mtp.absorb(&model, &k, queue, &state, &sc, sc.verify_h, 0, a_metas[0..kept], a_ids[0..kept], null);
+            state.streams[0].mtp_pos = pos;
+            drafts[0] = try gl.mtp.finishOne(&model, &k, queue, &state, &sc, a_metas[kept - 1], kept - 1, sc.mtp_h, 0, mtp_chain_post);
+            for (1..d) |lv| {
+                const p_l = pos + @as(u32, @intCast(lv)) - 1;
+                const ml: gl.kernels.RowMeta = .{ .slot = 0, .seq_pos = p_l, .pos_t = p_l, .pos_h = p_l, .pos_w = p_l };
+                drafts[lv] = try gl.mtp.stepOne(&model, &k, queue, &state, &sc, ml, sc.mtp_h, 0, drafts[lv - 1], sc.mtp_h, 0, mtp_chain_post);
+            }
+            draft_ns += std.Io.Clock.awake.now(io).toNanoseconds() - t_d0;
+        }
+        const dec_s = @as(f64, @floatFromInt(std.Io.Clock.awake.now(io).toNanoseconds() - td0)) / 1e9;
+        const avg_kept = @as(f64, @floatFromInt(produced)) / @as(f64, @floatFromInt(@max(rounds, 1)));
+        const acc_pct = if (total_drafted > 0) 100.0 * @as(f64, @floatFromInt(total_acc)) / @as(f64, @floatFromInt(total_drafted)) else 0.0;
+        std.debug.print("\ndecode={d} mtp_depth={d} rounds={d} kept/round={d:.2} acc={d}/{d} ({d:.1}%) verify_ms={d:.1} draft_ms={d:.1} time={d:.3}s tok/s={d:.2}\n", .{
+            produced,                                                                            d,                                                                                  rounds, avg_kept,                                  total_acc, total_drafted, acc_pct,
+            @as(f64, @floatFromInt(verify_ns)) / @as(f64, @floatFromInt(@max(rounds, 1))) / 1e6, @as(f64, @floatFromInt(draft_ns)) / @as(f64, @floatFromInt(@max(rounds, 1))) / 1e6, dec_s,  @as(f64, @floatFromInt(produced)) / dec_s,
+        });
+        for (0..d) |lv| {
+            const p_lv = if (depth_try[lv] > 0) 100.0 * @as(f64, @floatFromInt(depth_acc[lv])) / @as(f64, @floatFromInt(depth_try[lv])) else 0.0;
+            std.debug.print("  depth[{d}]: {d}/{d} ({d:.1}%)\n", .{ lv + 1, depth_acc[lv], depth_try[lv], p_lv });
+        }
+    } else if (decode_n > 0) {
         var cur_tok = last_tok;
         var pos: u32 = @intCast(ids.len);
         const td0 = std.Io.Clock.awake.now(io).toNanoseconds();

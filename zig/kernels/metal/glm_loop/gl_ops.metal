@@ -302,8 +302,10 @@ struct ArgmaxArgs {
   float acc = 0.0f;
   for (uint k = 0u; k < a.topk; ++k) {
     const float w = wts[ulong(r) * a.topk + k];
-    const float v = float(routed[(ulong(r) * a.topk + k) * a.hidden + d]);
-    acc = fma(v, w, acc);
+    if (w != 0.0f) {
+      const float v = float(routed[(ulong(r) * a.topk + k) * a.hidden + d]);
+      acc = fma(v, w, acc);
+    }
   }
   float res = float(bfloat(acc));
   if (a.has_shared) {

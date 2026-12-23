@@ -5,20 +5,18 @@ const st = @import("core_bridge").safetensors;
 const cfg = @import("config.zig");
 const sh = @import("shards.zig");
 const ec = @import("expert_cache.zig");
+const ep_split = @import("ep_split.zig");
 const rdma = @import("rdma_moe.zig");
-
 pub const Ref = struct {
     buf: mtl.Buffer,
     off: usize = 0,
 };
-
 pub const LinearW = struct {
     w: Ref,
     s: ?Ref = null, // non-null for MXFP8 (1x32 UE8M0)
     out_dim: u32,
     in_dim: u32,
 };
-
 pub const IndexerW = struct {
     wq_b: LinearW,
     wk: LinearW,
@@ -26,24 +24,20 @@ pub const IndexerW = struct {
     k_norm_b: Ref,
     weights_proj: Ref,
 };
-
 pub const DenseMlpW = struct {
     gate: LinearW,
     up: LinearW,
     down: LinearW,
 };
-
 pub const MoeMlpW = struct {
     router_w: Ref,
     router_bias: Ref, // F32 [experts]
     shared: ?DenseMlpW = null,
 };
-
 pub const MlpW = union(enum) {
     dense: DenseMlpW,
     moe: MoeMlpW,
 };
-
 pub const LayerW = struct {
     in_norm: Ref,
     post_norm: Ref,
@@ -57,12 +51,17 @@ pub const LayerW = struct {
     indexer: ?IndexerW = null,
     mlp: MlpW,
 };
-
+pub const MtpW = struct {
+    enorm: Ref,
+    hnorm: Ref,
+    eh_proj: LinearW,
+    shared_head_norm: Ref,
+    layer: LayerW,
+};
 pub const LoopGateW = struct {
     weight: Ref, // BF16 [1, hidden]
     bias: Ref, // BF16 [1]
 };
-
 pub const VisBlockW = struct {
     norm1: Ref,
     norm2: Ref,
@@ -79,7 +78,6 @@ pub const VisBlockW = struct {
     down_w: Ref,
     down_b: Ref,
 };
-
 pub const VisionW = struct {
     vc: cfg.VisionConfig,
     buf: mtl.Buffer,
@@ -101,7 +99,6 @@ pub const VisionW = struct {
         self.buf.deinit();
     }
 };
-
 const Arena = struct {
     gpa: std.mem.Allocator,
     device: mtl.Device,
@@ -112,11 +109,9 @@ const Arena = struct {
 
     const align_bytes: usize = 256;
     const default_slab_bytes: usize = 1 << 30; // 1 GiB slabs, well under any maxBufferLength
-
     fn alignUp(v: usize) usize {
         return (v + align_bytes - 1) & ~(align_bytes - 1);
     }
-
     fn allocRef(self: *Arena, byte_len: usize) !Ref {
         const need = alignUp(@max(byte_len, 16));
         if (self.slabs.items.len == 0 or self.cur_off + need > self.cur_cap) {
@@ -132,14 +127,12 @@ const Arena = struct {
         self.cur_off += need;
         return ref;
     }
-
     fn loadRaw(self: *Arena, shards: *const sh.Shards, loc: sh.TensorLoc) !Ref {
         const len: usize = @intCast(loc.byte_len);
         const ref = try self.allocRef(len);
         try shards.readExact(loc, ref.buf.contents()[ref.off .. ref.off + len]);
         return ref;
     }
-
     fn loadAsF32(self: *Arena, shards: *const sh.Shards, loc: sh.TensorLoc, count: usize) !Ref {
         const ref = try self.allocRef(count * 4);
         const dst = @as([*]f32, @ptrCast(@alignCast(ref.buf.contents() + ref.off)))[0..count];
@@ -156,13 +149,11 @@ const Arena = struct {
         }
         return error.TensorShape;
     }
-
     fn deinit(self: *Arena) void {
         for (self.slabs.items) |b| b.deinit();
         self.slabs.deinit(self.gpa);
     }
 };
-
 fn loadLinear(
     arena: *Arena,
     shards: *const sh.Shards,
@@ -193,12 +184,10 @@ fn loadLinear(
         .in_dim = in_dim,
     };
 }
-
 fn loadBf16(arena: *Arena, shards: *const sh.Shards, name: []const u8, shape: []const u32) !Ref {
     const loc = try shards.get(name, .bf16, shape);
     return try arena.loadRaw(shards, loc);
 }
-
 pub fn loadVision(gpa: std.mem.Allocator, device: mtl.Device, shards: *const sh.Shards, vc: cfg.VisionConfig) !VisionW {
     var total: usize = 0;
     const addAligned = struct {
@@ -208,7 +197,6 @@ pub fn loadVision(gpa: std.mem.Allocator, device: mtl.Device, shards: *const sh.
             return off;
         }
     }.f;
-
     const pw_loc = try shards.get("model.visual.patch_embed.proj.weight", .bf16, &.{
         vc.hidden_size, vc.in_channels, vc.temporal_patch_size, vc.patch_size, vc.patch_size,
     });
@@ -224,7 +212,6 @@ pub fn loadVision(gpa: std.mem.Allocator, device: mtl.Device, shards: *const sh.
     const mg_loc = try shards.get("model.visual.merger.gate_proj.weight", .bf16, &.{ vc.projection_intermediate_size, vc.out_hidden_size });
     const mu_loc = try shards.get("model.visual.merger.up_proj.weight", .bf16, &.{ vc.projection_intermediate_size, vc.out_hidden_size });
     const md_loc = try shards.get("model.visual.merger.down_proj.weight", .bf16, &.{ vc.out_hidden_size, vc.projection_intermediate_size });
-
     const BlockLocs = struct {
         n1: sh.TensorLoc,
         n2: sh.TensorLoc,
@@ -265,7 +252,6 @@ pub fn loadVision(gpa: std.mem.Allocator, device: mtl.Device, shards: *const sh.
             .db = try shards.get(try std.fmt.bufPrint(&nb, "model.visual.blocks.{d}.mlp.down_proj.bias", .{b}), .bf16, &.{H}),
         };
     }
-
     const pw_off = addAligned(&total, @intCast(pw_loc.byte_len));
     const pb_off = addAligned(&total, @intCast(pb_loc.byte_len));
     const pn_off = addAligned(&total, @intCast(pn_loc.byte_len));
@@ -277,7 +263,6 @@ pub fn loadVision(gpa: std.mem.Allocator, device: mtl.Device, shards: *const sh.
     const mg_off = addAligned(&total, @intCast(mg_loc.byte_len));
     const mu_off = addAligned(&total, @intCast(mu_loc.byte_len));
     const md_off = addAligned(&total, @intCast(md_loc.byte_len));
-
     const blocks = try gpa.alloc(VisBlockW, vc.depth);
     errdefer gpa.free(blocks);
     for (bl, 0..) |loc, b| {
@@ -298,7 +283,6 @@ pub fn loadVision(gpa: std.mem.Allocator, device: mtl.Device, shards: *const sh.
             .down_b = .{ .buf = undefined, .off = addAligned(&total, @intCast(loc.db.byte_len)) },
         };
     }
-
     const buf = try device.buffer(@max(total, 256), mtl.ResourceOptions.shared);
     errdefer buf.deinit();
     const base = buf.contents();
@@ -308,7 +292,6 @@ pub fn loadVision(gpa: std.mem.Allocator, device: mtl.Device, shards: *const sh.
             try s.readExact(l, dst[off .. off + len]);
         }
     }.copy;
-
     try rd(shards, pw_loc, base, pw_off);
     try rd(shards, pb_loc, base, pb_off);
     try rd(shards, pn_loc, base, pn_off);
@@ -332,7 +315,6 @@ pub fn loadVision(gpa: std.mem.Allocator, device: mtl.Device, shards: *const sh.
             try rd(shards, @field(loc, pair[1]), base, @field(dst.*, pair[0]).off);
         }
     }
-
     return .{
         .vc = vc,
         .buf = buf,
@@ -350,7 +332,64 @@ pub fn loadVision(gpa: std.mem.Allocator, device: mtl.Device, shards: *const sh.
         .merger_down = .{ .buf = buf, .off = md_off },
     };
 }
-
+fn loadLayer(
+    arena: *Arena,
+    shards: *const sh.Shards,
+    c: cfg.Config,
+    root_pfx: []const u8,
+    l: u32,
+    has_indexer: bool,
+    is_moe: bool,
+) !LayerW {
+    var nb: [256]u8 = undefined;
+    var bp: [256]u8 = undefined;
+    const lpfx = try std.fmt.bufPrint(&nb, "{s}.layers.{d}", .{ root_pfx, l });
+    const qk_dim = c.nope + c.rope;
+    const kvb_out = c.heads * (c.nope + c.v_dim);
+    var indexer: ?IndexerW = null;
+    if (has_indexer) {
+        indexer = .{
+            .wq_b = try loadLinear(arena, shards, c.quant, try std.fmt.bufPrint(&bp, "{s}.self_attn.indexer.wq_b", .{lpfx}), c.i_heads * c.i_dim, c.q_lora),
+            .wk = try loadLinear(arena, shards, c.quant, try std.fmt.bufPrint(&bp, "{s}.self_attn.indexer.wk", .{lpfx}), c.i_dim, c.hidden),
+            .k_norm_w = try loadBf16(arena, shards, try std.fmt.bufPrint(&bp, "{s}.self_attn.indexer.k_norm.weight", .{lpfx}), &.{c.i_dim}),
+            .k_norm_b = try loadBf16(arena, shards, try std.fmt.bufPrint(&bp, "{s}.self_attn.indexer.k_norm.bias", .{lpfx}), &.{c.i_dim}),
+            .weights_proj = try loadBf16(arena, shards, try std.fmt.bufPrint(&bp, "{s}.self_attn.indexer.weights_proj.weight", .{lpfx}), &.{ c.i_heads, c.hidden }),
+        };
+    }
+    const mlp: MlpW = if (!is_moe) .{ .dense = .{
+        .gate = try loadLinear(arena, shards, c.quant, try std.fmt.bufPrint(&bp, "{s}.mlp.gate_proj", .{lpfx}), c.dense_inter, c.hidden),
+        .up = try loadLinear(arena, shards, c.quant, try std.fmt.bufPrint(&bp, "{s}.mlp.up_proj", .{lpfx}), c.dense_inter, c.hidden),
+        .down = try loadLinear(arena, shards, c.quant, try std.fmt.bufPrint(&bp, "{s}.mlp.down_proj", .{lpfx}), c.hidden, c.dense_inter),
+    } } else blk: {
+        const rw = try loadBf16(arena, shards, try std.fmt.bufPrint(&bp, "{s}.mlp.gate.weight", .{lpfx}), &.{ c.experts, c.hidden });
+        const rb_loc = shards.lookup(try std.fmt.bufPrint(&bp, "{s}.mlp.gate.e_score_correction_bias", .{lpfx})) orelse return error.MissingTensor;
+        try rb_loc.expectAny(&.{c.experts});
+        const rb = try arena.loadAsF32(shards, rb_loc, c.experts);
+        var sh_w: ?DenseMlpW = null;
+        if (c.shared_experts > 0) {
+            const sinter = c.moe_inter * c.shared_experts;
+            sh_w = .{
+                .gate = try loadLinear(arena, shards, c.quant, try std.fmt.bufPrint(&bp, "{s}.mlp.shared_experts.gate_proj", .{lpfx}), sinter, c.hidden),
+                .up = try loadLinear(arena, shards, c.quant, try std.fmt.bufPrint(&bp, "{s}.mlp.shared_experts.up_proj", .{lpfx}), sinter, c.hidden),
+                .down = try loadLinear(arena, shards, c.quant, try std.fmt.bufPrint(&bp, "{s}.mlp.shared_experts.down_proj", .{lpfx}), c.hidden, sinter),
+            };
+        }
+        break :blk .{ .moe = .{ .router_w = rw, .router_bias = rb, .shared = sh_w } };
+    };
+    return .{
+        .in_norm = try loadBf16(arena, shards, try std.fmt.bufPrint(&bp, "{s}.input_layernorm.weight", .{lpfx}), &.{c.hidden}),
+        .post_norm = try loadBf16(arena, shards, try std.fmt.bufPrint(&bp, "{s}.post_attention_layernorm.weight", .{lpfx}), &.{c.hidden}),
+        .q_a = try loadLinear(arena, shards, c.quant, try std.fmt.bufPrint(&bp, "{s}.self_attn.q_a_proj", .{lpfx}), c.q_lora, c.hidden),
+        .q_a_norm = try loadBf16(arena, shards, try std.fmt.bufPrint(&bp, "{s}.self_attn.q_a_layernorm.weight", .{lpfx}), &.{c.q_lora}),
+        .q_b = try loadLinear(arena, shards, c.quant, try std.fmt.bufPrint(&bp, "{s}.self_attn.q_b_proj", .{lpfx}), c.heads * qk_dim, c.q_lora),
+        .kv_a = try loadLinear(arena, shards, c.quant, try std.fmt.bufPrint(&bp, "{s}.self_attn.kv_a_proj_with_mqa", .{lpfx}), c.kv_lora + c.rope, c.hidden),
+        .kv_a_norm = try loadBf16(arena, shards, try std.fmt.bufPrint(&bp, "{s}.self_attn.kv_a_layernorm.weight", .{lpfx}), &.{c.kv_lora}),
+        .kv_b = try loadLinear(arena, shards, c.quant, try std.fmt.bufPrint(&bp, "{s}.self_attn.kv_b_proj", .{lpfx}), kvb_out, c.kv_lora),
+        .o_proj = try loadLinear(arena, shards, c.quant, try std.fmt.bufPrint(&bp, "{s}.self_attn.o_proj", .{lpfx}), c.hidden, c.heads * c.v_dim),
+        .indexer = indexer,
+        .mlp = mlp,
+    };
+}
 pub const Model = struct {
     gpa: std.mem.Allocator,
     c: cfg.Config,
@@ -360,6 +399,7 @@ pub const Model = struct {
     norm: Ref,
     loop_gates: [cfg.max_cycles]LoopGateW = undefined,
     layers: []LayerW,
+    mtp: ?MtpW = null,
     experts: ec.ExpertCache,
     remote_moe: ?*rdma.Client = null,
     vision: ?VisionW = null,
@@ -376,7 +416,15 @@ pub const Model = struct {
     ) !Model {
         return loadWithRange(gpa, device, shards, c, expert_budget_bytes, include_vision, .{});
     }
-
+    pub fn loadEpRank0(
+        gpa: std.mem.Allocator,
+        device: mtl.Device,
+        shards: *sh.Shards,
+        c: cfg.Config,
+        include_vision: bool,
+    ) !Model {
+        return loadEx(gpa, device, shards, c, 0, include_vision, .{}, true);
+    }
     pub fn loadWithRange(
         gpa: std.mem.Allocator,
         device: mtl.Device,
@@ -385,6 +433,18 @@ pub const Model = struct {
         expert_budget_bytes: u64,
         include_vision: bool,
         range: ec.ExpertCache.LayerRange,
+    ) !Model {
+        return loadEx(gpa, device, shards, c, expert_budget_bytes, include_vision, range, false);
+    }
+    fn loadEx(
+        gpa: std.mem.Allocator,
+        device: mtl.Device,
+        shards: *sh.Shards,
+        c: cfg.Config,
+        expert_budget_bytes: u64,
+        include_vision: bool,
+        range: ec.ExpertCache.LayerRange,
+        ep_rank0: bool,
     ) !Model {
         var arena: Arena = .{ .gpa = gpa, .device = device };
         errdefer arena.deinit();
@@ -395,7 +455,6 @@ pub const Model = struct {
         const embed = try loadBf16(&arena, shards, try std.fmt.bufPrint(&nb, "{s}.embed_tokens.weight", .{root_pfx}), &.{ c.vocab, c.hidden });
         const lm_head = try loadBf16(&arena, shards, "lm_head.weight", &.{ c.vocab, c.hidden });
         const norm = try loadBf16(&arena, shards, try std.fmt.bufPrint(&nb, "{s}.norm.weight", .{root_pfx}), &.{c.hidden});
-
         var loop_gates: [cfg.max_cycles]LoopGateW = undefined;
         for (0..c.loop_cycles) |r| {
             const wn_root = try std.fmt.bufPrint(&nb, "loop_region_gate_1_{d}.weight", .{r});
@@ -413,74 +472,29 @@ pub const Model = struct {
                 .bias = try arena.loadRaw(shards, bloc),
             };
         }
-
         const layers = try gpa.alloc(LayerW, c.layers);
         errdefer gpa.free(layers);
 
-        const qk_dim = c.nope + c.rope;
-        const kvb_out = c.heads * (c.nope + c.v_dim);
         for (0..c.layers) |l_us| {
             const l: u32 = @intCast(l_us);
-            const lpfx = try std.fmt.bufPrint(&nb, "{s}.layers.{d}", .{ root_pfx, l });
-            var bp: [256]u8 = undefined;
-
-            const in_norm = try loadBf16(&arena, shards, try std.fmt.bufPrint(&bp, "{s}.input_layernorm.weight", .{lpfx}), &.{c.hidden});
-            const post_norm = try loadBf16(&arena, shards, try std.fmt.bufPrint(&bp, "{s}.post_attention_layernorm.weight", .{lpfx}), &.{c.hidden});
-            const q_a = try loadLinear(&arena, shards, c.quant, try std.fmt.bufPrint(&bp, "{s}.self_attn.q_a_proj", .{lpfx}), c.q_lora, c.hidden);
-            const q_a_norm = try loadBf16(&arena, shards, try std.fmt.bufPrint(&bp, "{s}.self_attn.q_a_layernorm.weight", .{lpfx}), &.{c.q_lora});
-            const q_b = try loadLinear(&arena, shards, c.quant, try std.fmt.bufPrint(&bp, "{s}.self_attn.q_b_proj", .{lpfx}), c.heads * qk_dim, c.q_lora);
-            const kv_a = try loadLinear(&arena, shards, c.quant, try std.fmt.bufPrint(&bp, "{s}.self_attn.kv_a_proj_with_mqa", .{lpfx}), c.kv_lora + c.rope, c.hidden);
-            const kv_a_norm = try loadBf16(&arena, shards, try std.fmt.bufPrint(&bp, "{s}.self_attn.kv_a_layernorm.weight", .{lpfx}), &.{c.kv_lora});
-            const kv_b = try loadLinear(&arena, shards, c.quant, try std.fmt.bufPrint(&bp, "{s}.self_attn.kv_b_proj", .{lpfx}), kvb_out, c.kv_lora);
-            const o_proj = try loadLinear(&arena, shards, c.quant, try std.fmt.bufPrint(&bp, "{s}.self_attn.o_proj", .{lpfx}), c.hidden, c.heads * c.v_dim);
-
-            var indexer: ?IndexerW = null;
-            if (c.full_indexer.isSet(l)) {
-                indexer = .{
-                    .wq_b = try loadLinear(&arena, shards, c.quant, try std.fmt.bufPrint(&bp, "{s}.self_attn.indexer.wq_b", .{lpfx}), c.i_heads * c.i_dim, c.q_lora),
-                    .wk = try loadLinear(&arena, shards, c.quant, try std.fmt.bufPrint(&bp, "{s}.self_attn.indexer.wk", .{lpfx}), c.i_dim, c.hidden),
-                    .k_norm_w = try loadBf16(&arena, shards, try std.fmt.bufPrint(&bp, "{s}.self_attn.indexer.k_norm.weight", .{lpfx}), &.{c.i_dim}),
-                    .k_norm_b = try loadBf16(&arena, shards, try std.fmt.bufPrint(&bp, "{s}.self_attn.indexer.k_norm.bias", .{lpfx}), &.{c.i_dim}),
-                    .weights_proj = try loadBf16(&arena, shards, try std.fmt.bufPrint(&bp, "{s}.self_attn.indexer.weights_proj.weight", .{lpfx}), &.{ c.i_heads, c.hidden }),
+            layers[l] = try loadLayer(&arena, shards, c, root_pfx, l, c.full_indexer.isSet(l), c.isMoe(l));
+        }
+        var mtp_w: ?MtpW = null;
+        if (c.mtp > 0) {
+            const mtp_l = c.layers;
+            const probe = try std.fmt.bufPrint(&nb, "{s}.layers.{d}.eh_proj.weight", .{ root_pfx, mtp_l });
+            if (shards.lookup(probe) != null) {
+                var bp: [256]u8 = undefined;
+                const lpfx = try std.fmt.bufPrint(&nb, "{s}.layers.{d}", .{ root_pfx, mtp_l });
+                mtp_w = .{
+                    .enorm = try loadBf16(&arena, shards, try std.fmt.bufPrint(&bp, "{s}.enorm.weight", .{lpfx}), &.{c.hidden}),
+                    .hnorm = try loadBf16(&arena, shards, try std.fmt.bufPrint(&bp, "{s}.hnorm.weight", .{lpfx}), &.{c.hidden}),
+                    .eh_proj = try loadLinear(&arena, shards, .bf16, try std.fmt.bufPrint(&bp, "{s}.eh_proj", .{lpfx}), c.hidden, c.hidden * 2),
+                    .shared_head_norm = try loadBf16(&arena, shards, try std.fmt.bufPrint(&bp, "{s}.shared_head.norm.weight", .{lpfx}), &.{c.hidden}),
+                    .layer = try loadLayer(&arena, shards, c, root_pfx, mtp_l, true, true),
                 };
             }
-
-            const mlp: MlpW = if (!c.isMoe(l)) .{ .dense = .{
-                .gate = try loadLinear(&arena, shards, c.quant, try std.fmt.bufPrint(&bp, "{s}.mlp.gate_proj", .{lpfx}), c.dense_inter, c.hidden),
-                .up = try loadLinear(&arena, shards, c.quant, try std.fmt.bufPrint(&bp, "{s}.mlp.up_proj", .{lpfx}), c.dense_inter, c.hidden),
-                .down = try loadLinear(&arena, shards, c.quant, try std.fmt.bufPrint(&bp, "{s}.mlp.down_proj", .{lpfx}), c.hidden, c.dense_inter),
-            } } else blk: {
-                const rw = try loadBf16(&arena, shards, try std.fmt.bufPrint(&bp, "{s}.mlp.gate.weight", .{lpfx}), &.{ c.experts, c.hidden });
-                const rb_loc = shards.lookup(try std.fmt.bufPrint(&bp, "{s}.mlp.gate.e_score_correction_bias", .{lpfx})) orelse return error.MissingTensor;
-                try rb_loc.expectAny(&.{c.experts});
-                const rb = try arena.loadAsF32(shards, rb_loc, c.experts);
-                var sh_w: ?DenseMlpW = null;
-                if (c.shared_experts > 0) {
-                    const sinter = c.moe_inter * c.shared_experts;
-                    sh_w = .{
-                        .gate = try loadLinear(&arena, shards, c.quant, try std.fmt.bufPrint(&bp, "{s}.mlp.shared_experts.gate_proj", .{lpfx}), sinter, c.hidden),
-                        .up = try loadLinear(&arena, shards, c.quant, try std.fmt.bufPrint(&bp, "{s}.mlp.shared_experts.up_proj", .{lpfx}), sinter, c.hidden),
-                        .down = try loadLinear(&arena, shards, c.quant, try std.fmt.bufPrint(&bp, "{s}.mlp.shared_experts.down_proj", .{lpfx}), c.hidden, sinter),
-                    };
-                }
-                break :blk .{ .moe = .{ .router_w = rw, .router_bias = rb, .shared = sh_w } };
-            };
-
-            layers[l] = .{
-                .in_norm = in_norm,
-                .post_norm = post_norm,
-                .q_a = q_a,
-                .q_a_norm = q_a_norm,
-                .q_b = q_b,
-                .kv_a = kv_a,
-                .kv_a_norm = kv_a_norm,
-                .kv_b = kv_b,
-                .o_proj = o_proj,
-                .indexer = indexer,
-                .mlp = mlp,
-            };
         }
-
         var vis: ?VisionW = null;
         if (include_vision) if (c.vision) |vc| {
             vis = try loadVision(gpa, device, shards, vc);
@@ -495,13 +509,12 @@ pub const Model = struct {
             const exp = @as(f64, @floatFromInt(2 * i)) / @as(f64, @floatFromInt(c.rope));
             inv_slice[i] = @floatCast(1.0 / std.math.pow(f64, c.rope_theta, exp));
         }
-
         const axis_map = try c.buildMropeAxisMap();
         const axis_buf = try device.buffer(@as(usize, pairs) * 4, mtl.ResourceOptions.shared);
         errdefer axis_buf.deinit();
         @memcpy(axis_buf.slice(u32, pairs), axis_map[0..pairs]);
 
-        var experts = try ec.ExpertCache.initRange(gpa, device, shards, c, expert_budget_bytes, range);
+        var experts = if (ep_rank0) try ep_split.initRank0(gpa, device, shards, c) else try ec.ExpertCache.initRange(gpa, device, shards, c, expert_budget_bytes, range);
         errdefer experts.deinit();
 
         if (experts.lru != null) shards.setNoCache(true);
@@ -515,13 +528,13 @@ pub const Model = struct {
             .norm = norm,
             .loop_gates = loop_gates,
             .layers = layers,
+            .mtp = mtp_w,
             .experts = experts,
             .vision = vis,
             .inv_freq_buf = inv_buf,
             .axis_map_buf = axis_buf,
         };
     }
-
     pub fn deinit(self: *Model) void {
         if (self.remote_moe) |rm| rm.deinit();
         self.experts.deinit();
@@ -531,18 +544,17 @@ pub const Model = struct {
         self.gpa.free(self.layers);
         self.arena.deinit();
     }
-
     pub fn residentBytes(self: *const Model) u64 {
         var tot = self.arena.total_bytes + self.experts.total_gpu_bytes;
         if (self.vision) |v| tot += v.buf.length();
         return tot;
     }
-
     pub fn collectResidentBuffers(self: *const Model, gpa: std.mem.Allocator, out: *std.ArrayList(mtl.Buffer)) !void {
         for (self.arena.slabs.items) |b| try out.append(gpa, b);
         if (self.vision) |v| try out.append(gpa, v.buf);
         try out.append(gpa, self.inv_freq_buf);
         try out.append(gpa, self.axis_map_buf);
+        if (self.experts.cross_buf) |b| try out.append(gpa, b);
         for (self.experts.slabs) |mb| if (mb) |b| try out.append(gpa, b);
         for (self.experts.pinned) |pl| if (pl.jobs_buf) |b| try out.append(gpa, b);
         for (self.experts.shards.files.items) |f| if (f.buf) |b| try out.append(gpa, b);

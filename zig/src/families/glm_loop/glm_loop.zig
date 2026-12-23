@@ -2,11 +2,13 @@
 pub const config = @import("config.zig");
 pub const shards = @import("shards.zig");
 pub const expert_cache = @import("expert_cache.zig");
+pub const ep_split = @import("ep_split.zig");
 pub const weights = @import("weights.zig");
 pub const kernels = @import("kernels.zig");
 pub const state = @import("state.zig");
 pub const round = @import("round.zig");
 pub const forward = @import("forward.zig");
+pub const mtp = @import("mtp.zig");
 pub const vision = @import("vision.zig");
 pub const backend = @import("backend.zig");
 

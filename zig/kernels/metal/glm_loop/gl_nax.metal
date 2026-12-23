@@ -187,19 +187,19 @@ inline void gl_nax_linear_bf16_impl(
   device const uchar* uw = gl_nax_slab((job.slab_gw_uw >> 16) & 0xFFu, slab0, slab1, slab2, slab3, slab4, slab5, slab6, slab7) + job.up_w_off + ulong(wn) * a.hidden + wcol;
   device const uchar* us = gl_nax_slab((job.slab_gw_uw >> 24) & 0xFFu, slab0, slab1, slab2, slab3, slab4, slab5, slab6, slab7) + job.up_s_off + ulong(wn) * groups;
 
-  alignas(16) threadgroup bfloat sm_x[16 * 32];
+  alignas(16) threadgroup bfloat sm_x[32 * 32];
   alignas(16) threadgroup bfloat sm_g[64 * 32];
   alignas(16) threadgroup bfloat sm_u[64 * 32];
-  threadgroup uint tg_r[16], tg_p[16];
+  threadgroup uint tg_r[32], tg_p[32];
 
-  constexpr auto desc = matmul2d_descriptor(16, 64, 32, false, true, false, matmul2d_descriptor::mode::multiply_accumulate);
+  constexpr auto desc = matmul2d_descriptor(32, 64, 32, false, true, false, matmul2d_descriptor::mode::multiply_accumulate);
   matmul2d<desc, execution_simdgroups<4>> op;
-  tensor<threadgroup bfloat, dextents<int32_t, 2>, tensor_inline> tx(sm_x, dextents<int32_t, 2>(32, 16));
+  tensor<threadgroup bfloat, dextents<int32_t, 2>, tensor_inline> tx(sm_x, dextents<int32_t, 2>(32, 32));
   tensor<threadgroup bfloat, dextents<int32_t, 2>, tensor_inline> tg_t(sm_g, dextents<int32_t, 2>(32, 64));
   tensor<threadgroup bfloat, dextents<int32_t, 2>, tensor_inline> tu_t(sm_u, dextents<int32_t, 2>(32, 64));
 
-  for (uint m = 0u; m < job.count; m += 16u) {
-    const uint nm = min(16u, job.count - m);
+  for (uint m = 0u; m < job.count; m += 32u) {
+    const uint nm = min(32u, job.count - m);
     if (tid < nm) {
       const uint pk = pairs[job.pair_offset + m + tid];
       tg_r[tid] = pk >> 16;
@@ -211,13 +211,13 @@ inline void gl_nax_linear_bf16_impl(
     _Pragma("clang loop unroll(full)") for (ushort i = 0; i < acc_g.get_capacity(); ++i) { acc_g[i] = 0.0f; acc_u[i] = 0.0f; }
 
     for (uint g = 0u; g < groups; ++g) {
-      // Load 16x32 X: 128 threads * 4 bfloats = 512 bfloats = 16*32 exact!
-      const uint xr = tid >> 3, xc = (tid & 7u) << 2;
+      // Load 32x32 X: 128 threads * 8 bfloats = 1024 bfloats = 32*32 exact!
+      const uint xr = tid >> 2, xc = (tid & 3u) << 3;
       if (xr < nm) {
-        *reinterpret_cast<threadgroup uint2*>(sm_x + xr * 32u + xc) =
-            *reinterpret_cast<device const uint2*>(x + ulong(tg_r[xr]) * a.hidden + g * 32u + xc);
+        *reinterpret_cast<threadgroup uint4*>(sm_x + xr * 32u + xc) =
+            *reinterpret_cast<device const uint4*>(x + ulong(tg_r[xr]) * a.hidden + g * 32u + xc);
       } else {
-        *reinterpret_cast<threadgroup uint2*>(sm_x + xr * 32u + xc) = uint2(0u);
+        *reinterpret_cast<threadgroup uint4*>(sm_x + xr * 32u + xc) = uint4(0u);
       }
       if (wlive) {
         gl_stage16_mxfp8(sm_g + e0, gl_load_u32x4(gw + g * 32u), gs[g]);
@@ -237,7 +237,7 @@ inline void gl_nax_linear_bf16_impl(
         }
       }
     }
-    if (m + 16u < job.count) threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (m + 32u < job.count) threadgroup_barrier(mem_flags::mem_threadgroup);
   }
 }
 
@@ -262,29 +262,29 @@ inline void gl_nax_linear_bf16_impl(
   device const uchar* dw = gl_nax_slab(job.slab_dw & 0xFFu, slab0, slab1, slab2, slab3, slab4, slab5, slab6, slab7) + job.down_w_off + ulong(wn) * a.inter + wcol;
   device const uchar* ds = gl_nax_slab((job.slab_dw >> 8) & 0xFFu, slab0, slab1, slab2, slab3, slab4, slab5, slab6, slab7) + job.down_s_off + ulong(wn) * groups;
 
-  alignas(16) threadgroup bfloat sm_x[16 * 32];
+  alignas(16) threadgroup bfloat sm_x[32 * 32];
   alignas(16) threadgroup bfloat sm_w[64 * 32];
-  threadgroup uint tg_p[16];
+  threadgroup uint tg_p[32];
 
-  constexpr auto desc = matmul2d_descriptor(16, 64, 32, false, true, false, matmul2d_descriptor::mode::multiply_accumulate);
+  constexpr auto desc = matmul2d_descriptor(32, 64, 32, false, true, false, matmul2d_descriptor::mode::multiply_accumulate);
   matmul2d<desc, execution_simdgroups<4>> op;
-  tensor<threadgroup bfloat, dextents<int32_t, 2>, tensor_inline> tx(sm_x, dextents<int32_t, 2>(32, 16));
+  tensor<threadgroup bfloat, dextents<int32_t, 2>, tensor_inline> tx(sm_x, dextents<int32_t, 2>(32, 32));
   tensor<threadgroup bfloat, dextents<int32_t, 2>, tensor_inline> tw(sm_w, dextents<int32_t, 2>(32, 64));
 
-  for (uint m = 0u; m < job.count; m += 16u) {
-    const uint nm = min(16u, job.count - m);
+  for (uint m = 0u; m < job.count; m += 32u) {
+    const uint nm = min(32u, job.count - m);
     if (tid < nm) tg_p[tid] = pairs[job.pair_offset + m + tid] & 0xFFFFu;
     threadgroup_barrier(mem_flags::mem_threadgroup);
     auto acc = op.template get_destination_cooperative_tensor<decltype(tx), decltype(tw), float>();
     _Pragma("clang loop unroll(full)") for (ushort i = 0; i < acc.get_capacity(); ++i) acc[i] = 0.0f;
 
     for (uint g = 0u; g < groups; ++g) {
-      const uint xr = tid >> 3, xc = (tid & 7u) << 2;
+      const uint xr = tid >> 2, xc = (tid & 3u) << 3;
       if (xr < nm) {
-        *reinterpret_cast<threadgroup uint2*>(sm_x + xr * 32u + xc) =
-            *reinterpret_cast<device const uint2*>(act + ulong(tg_p[xr]) * a.inter + g * 32u + xc);
+        *reinterpret_cast<threadgroup uint4*>(sm_x + xr * 32u + xc) =
+            *reinterpret_cast<device const uint4*>(act + ulong(tg_p[xr]) * a.inter + g * 32u + xc);
       } else {
-        *reinterpret_cast<threadgroup uint2*>(sm_x + xr * 32u + xc) = uint2(0u);
+        *reinterpret_cast<threadgroup uint4*>(sm_x + xr * 32u + xc) = uint4(0u);
       }
       if (wlive) gl_stage16_mxfp8(sm_w + e0, gl_load_u32x4(dw + g * 32u), ds[g]); else gl_nax_zero16(sm_w + e0);
       threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -298,7 +298,7 @@ inline void gl_nax_linear_bf16_impl(
         if (r < nm && cc < a.hidden) routed[ulong(tg_p[r]) * a.hidden + cc] = bfloat(acc[i]);
       }
     }
-    if (m + 16u < job.count) threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (m + 32u < job.count) threadgroup_barrier(mem_flags::mem_threadgroup);
   }
 }
 

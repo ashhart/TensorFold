@@ -403,45 +403,54 @@ inline uint2 gl_split_span(uint n, uint s) {
   uint k_begin = 0u, k_end = 0u;
   if (is_bank_b) { if (!a.is_dual) return; k_end = min(rm.seq_pos + 1u, a.swa_window); } else { const uint2 sp = gl_split_span(nkeys_a[r], s); k_begin = sp.x; k_end = sp.y; }
   if (k_begin >= k_end) { if (lane == 0u) { out[0] = -INFINITY; out[1] = 0.0f; } return; }
-  float qv[16], qr[2], ov[16];
-  for (uint i = 0u; i < 16u; ++i) {
-    const uint c = lane + 32u * i;
-    qv[i] = (c < a.kv_lora) ? q_lat[(ulong(r) * a.heads + h) * a.kv_lora + c] : 0.0f;
-    ov[i] = 0.0f;
-  }
-  for (uint i = 0u; i < 2u; ++i) { const uint c = lane + 32u * i; qr[i] = (c < a.rope) ? q_rope[(ulong(r) * a.heads + h) * a.rope + c] : 0.0f; }
-  float m = -INFINITY;
-  float l = 0.0f;
+  float m = -INFINITY, l = 0.0f;
   const uint start_b = (rm.seq_pos + 1u > a.swa_window) ? (rm.seq_pos + 1u - a.swa_window) : 0u;
   device const bfloat* base_a = cache_a + ulong(rm.slot) * a.max_ctx * a.kv_width;
   device const bfloat* base_b = cache_b + ulong(rm.slot) * a.swa_cap * a.kv_width;
+  if (a.kv_lora == 512u && a.rope == 64u) {
+    device const float* qp = q_lat + (ulong(r) * a.heads + h) * 512u + lane * 4u;
+    device const float* qrp = q_rope + (ulong(r) * a.heads + h) * 64u;
+    const float4 q0 = *reinterpret_cast<device const packed_float4*>(qp);
+    const float4 q1 = *reinterpret_cast<device const packed_float4*>(qp + 128u);
+    const float4 q2 = *reinterpret_cast<device const packed_float4*>(qp + 256u);
+    const float4 q3 = *reinterpret_cast<device const packed_float4*>(qp + 384u);
+    const float qr0 = qrp[lane], qr1 = qrp[32u + lane];
+    float4 o0 = float4(0.0f), o1 = float4(0.0f), o2 = float4(0.0f), o3 = float4(0.0f);
+    for (uint idx = k_begin; idx < k_end; ++idx) {
+      device const bfloat* kv = is_bank_b ? (base_b + ulong((start_b + idx) % a.swa_cap) * a.kv_width)
+                                          : (base_a + ulong(keys_a[ulong(r) * a.topk + idx]) * a.kv_width);
+      const float4 k0 = gl_load_bf4(kv + lane * 4u), k1 = gl_load_bf4(kv + 128u + lane * 4u);
+      const float4 k2 = gl_load_bf4(kv + 256u + lane * 4u), k3 = gl_load_bf4(kv + 384u + lane * 4u);
+      float4 dp = fma(q3, k3, fma(q2, k2, fma(q1, k1, q0 * k0)));
+      float p = (dp.x + dp.y) + (dp.z + dp.w);
+      p = fma(qr0, float(kv[512u + lane]), p);
+      p = fma(qr1, float(kv[544u + lane]), p);
+      const float sc = gl_simd_sum(p) * a.scale;
+      const float mn = max(m, sc);
+      const float corr = precise::exp(m - mn), e = precise::exp(sc - mn);
+      l = fma(l, corr, e);
+      o0 = fma(float4(e), k0, o0 * corr); o1 = fma(float4(e), k1, o1 * corr);
+      o2 = fma(float4(e), k2, o2 * corr); o3 = fma(float4(e), k3, o3 * corr);
+      m = mn;
+    }
+    if (lane == 0u) { out[0] = m; out[1] = l; }
+    *reinterpret_cast<device packed_float4*>(out + 2u + lane * 4u) = o0;
+    *reinterpret_cast<device packed_float4*>(out + 130u + lane * 4u) = o1;
+    *reinterpret_cast<device packed_float4*>(out + 258u + lane * 4u) = o2;
+    *reinterpret_cast<device packed_float4*>(out + 386u + lane * 4u) = o3;
+    return;
+  }
+  float qv[16], qr[2], ov[16];
+  for (uint i = 0u; i < 16u; ++i) { const uint c = lane + 32u * i; qv[i] = (c < a.kv_lora) ? q_lat[(ulong(r) * a.heads + h) * a.kv_lora + c] : 0.0f; ov[i] = 0.0f; }
+  for (uint i = 0u; i < 2u; ++i) { const uint c = lane + 32u * i; qr[i] = (c < a.rope) ? q_rope[(ulong(r) * a.heads + h) * a.rope + c] : 0.0f; }
   for (uint idx = k_begin; idx < k_end; ++idx) {
     device const bfloat* kv = is_bank_b ? (base_b + ulong((start_b + idx) % a.swa_cap) * a.kv_width)
                                         : (base_a + ulong(keys_a[ulong(r) * a.topk + idx]) * a.kv_width);
-    float kc[16];
-    float p = 0.0f;
-    if (a.kv_lora == 512u) {
-      for (uint i = 0u; i < 16u; ++i) {
-        kc[i] = float(kv[lane + 32u * i]);
-        p = fma(qv[i], kc[i], p);
-      }
-      p = fma(qr[0], float(kv[512u + lane]), p);
-      p = fma(qr[1], float(kv[544u + lane]), p);
-    } else {
-      for (uint i = 0u; i < 16u; ++i) {
-        const uint c = lane + 32u * i;
-        kc[i] = (c < a.kv_lora) ? float(kv[c]) : 0.0f;
-        p = fma(qv[i], kc[i], p);
-      }
-      for (uint i = 0u; i < 2u; ++i) {
-        const uint c = lane + 32u * i;
-        if (c < a.rope) p = fma(qr[i], float(kv[a.kv_lora + c]), p);
-      }
-    }
+    float kc[16]; float p = 0.0f;
+    for (uint i = 0u; i < 16u; ++i) { const uint c = lane + 32u * i; kc[i] = (c < a.kv_lora) ? float(kv[c]) : 0.0f; p = fma(qv[i], kc[i], p); }
+    for (uint i = 0u; i < 2u; ++i) { const uint c = lane + 32u * i; if (c < a.rope) p = fma(qr[i], float(kv[a.kv_lora + c]), p); }
     const float sc = gl_simd_sum(p) * a.scale;
-    const float mn = max(m, sc);
-    const float corr = precise::exp(m - mn);
-    const float e = precise::exp(sc - mn);
+    const float mn = max(m, sc); const float corr = precise::exp(m - mn), e = precise::exp(sc - mn);
     l = fma(l, corr, e);
     for (uint i = 0u; i < 16u; ++i) ov[i] = fma(e, kc[i], ov[i] * corr);
     m = mn;

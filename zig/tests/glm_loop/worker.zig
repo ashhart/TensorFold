@@ -22,9 +22,26 @@ pub fn main(init: std.process.Init) !void {
     var port: u16 = 29540;
     var split_layer: u32 = 39;
     var gid: u8 = 1;
+    var ep_mode = false;
     var i: usize = 2;
-    while (i + 1 < args.len) : (i += 2) {
-        if (std.mem.eql(u8, args[i], "--dev")) dev = args[i + 1] else if (std.mem.eql(u8, args[i], "--port")) port = try std.fmt.parseInt(u16, args[i + 1], 10) else if (std.mem.eql(u8, args[i], "--split")) split_layer = try std.fmt.parseInt(u32, args[i + 1], 10) else if (std.mem.eql(u8, args[i], "--gid")) gid = try std.fmt.parseInt(u8, args[i + 1], 10);
+    while (i < args.len) : (i += 1) {
+        if (std.mem.eql(u8, args[i], "--ep")) {
+            ep_mode = true;
+        } else if (i + 1 < args.len) {
+            if (std.mem.eql(u8, args[i], "--dev")) {
+                i += 1;
+                dev = args[i];
+            } else if (std.mem.eql(u8, args[i], "--port")) {
+                i += 1;
+                port = try std.fmt.parseInt(u16, args[i], 10);
+            } else if (std.mem.eql(u8, args[i], "--split")) {
+                i += 1;
+                split_layer = try std.fmt.parseInt(u32, args[i], 10);
+            } else if (std.mem.eql(u8, args[i], "--gid")) {
+                i += 1;
+                gid = try std.fmt.parseInt(u8, args[i], 10);
+            }
+        }
     }
 
     const cfg_path = try std.fs.path.join(gpa, &.{ dir, "config.json" });
@@ -45,9 +62,18 @@ pub fn main(init: std.process.Init) !void {
     defer k.deinit();
 
     const t0 = std.Io.Clock.awake.now(io).toNanoseconds();
-    var shards = try gl.shards.Shards.openFiltered(gpa, io, dir, split_layer, c.layers);
+    const hi_layer = c.layers + c.mtp;
+    const min_layer: u32 = if (ep_mode) c.dense_layers else split_layer;
+    var shards = if (ep_mode)
+        try gl.shards.Shards.openEpRank1(gpa, io, dir, c.dense_layers, hi_layer)
+    else
+        try gl.shards.Shards.openFiltered(gpa, io, dir, split_layer, hi_layer);
     defer shards.deinit();
-    var experts = try gl.expert_cache.ExpertCache.initRange(gpa, device, &shards, c, 0, .{ .lo = split_layer, .hi = c.layers });
+    var experts = if (ep_mode)
+        try gl.ep_split.initRank1(gpa, device, &shards, c)
+    else
+        try gl.expert_cache.ExpertCache.initRange(gpa, device, &shards, c, 0, .{ .lo = split_layer, .hi = hi_layer });
+    const loaded_hi: u32 = if (c.mtp > 0 and experts.pinned[c.layers].count > 0) c.layers + 1 else if (c.mtp > 0 and experts.locs[c.layers].len > 0) c.layers + 1 else c.layers;
     defer experts.deinit();
 
     var res_list: std.ArrayList(mtl.Buffer) = .empty;
@@ -59,8 +85,8 @@ pub fn main(init: std.process.Init) !void {
     try warm.drain();
     const load_s = @as(f64, @floatFromInt(std.Io.Clock.awake.now(io).toNanoseconds() - t0)) / 1e9;
     std.debug.print("glm_loop worker ready: layers={d}..{d} pinned={d} mmap_gib={d:.2} dev={s} port={d} in {d:.2}s\n", .{
-        split_layer,                                                            c.layers - 1, experts.pinned_layers_count,
-        @as(f64, @floatFromInt(experts.mmap_pinned_bytes)) / @as(f64, 1 << 30), dev,          port,
+        min_layer,                                                              loaded_hi - 1, experts.pinned_layers_count,
+        @as(f64, @floatFromInt(experts.mmap_pinned_bytes)) / @as(f64, 1 << 30), dev,           port,
         load_s,
     });
 
@@ -128,7 +154,7 @@ pub fn main(init: std.process.Init) !void {
                 std.debug.print("glm_loop worker: Rank 0 disconnected cleanly after {d} remote MoE passes\n", .{served});
                 break;
             }
-            if (hdr.magic != gl.rdma_moe.magic_req or hdr.rows == 0 or hdr.rows > max_rows or hdr.layer < split_layer or hdr.layer >= c.layers) {
+            if (hdr.magic != gl.rdma_moe.magic_req or hdr.rows == 0 or hdr.rows > max_rows or hdr.layer < min_layer or hdr.layer >= loaded_hi) {
                 std.debug.print("glm_loop worker: bad header magic=0x{x} layer={d} rows={d}\n", .{ hdr.magic, hdr.layer, hdr.rows });
                 break;
             }
@@ -145,19 +171,27 @@ pub fn main(init: std.process.Init) !void {
 
             const jobs = jobs_buf.slice(gl.expert_cache.MoeJob, c.experts);
             const pairs = pairs_buf.slice(u32, pick_n);
-            const n_jobs = try experts.prepareLayerJobs(hdr.layer, pick_host[0..pick_n], hdr.rows, jobs, pairs);
+            const wts_slice = wts_buf.slice(f32, pick_n);
+            const n_jobs: u32 = if (ep_mode)
+                gl.ep_split.prepareOwnedJobs(&experts, hdr.layer, pick_host[0..pick_n], wts_slice, wts_slice, hdr.rows, jobs, pairs)
+            else
+                try experts.prepareLayerJobs(hdr.layer, pick_host[0..pick_n], hdr.rows, jobs, pairs);
 
-            const step_pool = mtl.objc.Pool.push();
-            defer step_pool.pop();
-            const cb = queue.commandBufferUnretained();
-            const enc = cb.compute(.serial);
-            try k.encodeMoeExperts(enc, &experts, hdr.layer, x_buf, jobs_buf, pairs_buf, act_buf, routed_buf, n_jobs, hdr.rows);
-            enc.barrier();
-            try k.encodeMoeCombine(enc, routed_buf, wts_buf, null, out_buf, hdr.rows, c.hidden, c.topk);
-            enc.end();
-            cb.commit();
-            cb.wait();
-            if (cb.failure() != null) return error.GlmLoopWorkerGpuFailed;
+            if (n_jobs == 0) {
+                @memset(out_buf.contents()[0..x_bytes], 0);
+            } else {
+                const step_pool = mtl.objc.Pool.push();
+                defer step_pool.pop();
+                const cb = queue.commandBufferUnretained();
+                const enc = cb.compute(.serial);
+                try k.encodeMoeExperts(enc, &experts, hdr.layer, x_buf, jobs_buf, pairs_buf, act_buf, routed_buf, n_jobs, hdr.rows);
+                enc.barrier();
+                try k.encodeMoeCombine(enc, routed_buf, wts_buf, null, out_buf, hdr.rows, c.hidden, c.topk);
+                enc.end();
+                cb.commit();
+                cb.wait();
+                if (cb.failure() != null) return error.GlmLoopWorkerGpuFailed;
+            }
 
             try conn.sendResp(hdr.seq, hdr.layer, hdr.rows, out_buf.contents()[0..x_bytes]);
             served += 1;
