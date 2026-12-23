@@ -67,7 +67,7 @@ pub fn Cache(comptime M: type) type {
         io_ns: u64 = 0,
 
         fn allocChunk(device: M.Device, alloc_bytes: usize) !struct { map: ChunkMap, buf: M.Buffer } {
-            if (comptime !st.File.Lazy.supported) return error.LazyMapsUnsupported;
+            if (comptime !st.File.Lazy.supported or !@hasDecl(M.Device, "bufferNoCopy") or !@hasDecl(M.ResourceOptions, "shared")) return error.LazyMapsUnsupported;
             const map = try std.posix.mmap(null, alloc_bytes, .{ .READ = true, .WRITE = true }, .{ .TYPE = .PRIVATE, .ANONYMOUS = true }, -1, 0);
             errdefer std.posix.munmap(map);
             const buf = try device.bufferNoCopy(map.ptr, map.len, M.ResourceOptions.shared);
