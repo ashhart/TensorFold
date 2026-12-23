@@ -91,16 +91,26 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, window: i64, 
         opened.deinit();
         return null;
     }
+    return try assemble(gpa, io, opened, context, window);
+}
+
+/// The lane host over an open model: on failure everything made here is released and the model stays the caller's.
+fn assemble(gpa: Allocator, io: std.Io, opened: *Opened, context: u32, window: i64) !api.Opened {
     const h = try gpa.create(Host);
+    errdefer gpa.destroy(h);
     h.* = .{ .gpa = gpa, .opened = opened, .b = undefined, .cfg = undefined, .clock = undefined, .core = undefined, .host = undefined };
     const g = try run.glue.Geometry.fromText(opened.c.text);
     h.b = B.init(gpa, .{ .stream = opened.stream, .k = &opened.kern, .loaded = &opened.loaded, .x = &opened.x, .ex = opened.experts(), .pool = &opened.pool, .state = &opened.view.state, .context = context, .vocab = g.vocab, .unpadded = g.unpadded_vocab, .streams = opened.streams });
+    errdefer h.b.deinit();
     const facts = h.b.facts();
     h.cfg = try lanes.Config.init(gpa, facts, facts.exact_width, facts.exact_width - 1);
+    errdefer h.cfg.deinit(gpa);
     h.clock = .{ .io = io };
     h.core = lanes.Engine.init(gpa, &h.cfg, h.b.backend(), h.clock.clock());
+    errdefer h.core.deinit();
     const kept = opened.slots - opened.streams;
     h.startup = try std.fmt.allocPrint(gpa, "Intel GPU engine: {s}, {d:.2} GB on the device, context {d}; {d} stream(s) a round on the lane core, {d} kept prompt state(s), sampling on the host", .{ opened.ctx.name(), @as(f64, @floatFromInt(opened.loaded.arena)) / 1e9, window, opened.streams, kept });
+    errdefer gpa.free(h.startup);
     h.host = api.LaneHost.init(gpa, io, &h.core, .{ .name = "xpu-inkling2", .lanes = opened.streams, .context_window = @intCast(window), .context_fitted = true, .startup = h.startup, .prefill_step = prompt_rows, .logprobs = h.b.backend().vtable.first_row != null, .structures = h.b.backend().vtable.first_masked != null });
     h.cache = null;
     if (kept > 0) {
@@ -108,9 +118,42 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, window: i64, 
         h.host.cache = &h.cache.?;
         h.host.info_.prompt_cache = true;
     }
+    errdefer if (h.cache) |*store| store.deinit();
     std.log.info("xpu: inkling2 {d} stream slot(s), {d} kept prompt state(s) of {d} MiB", .{ opened.streams, kept, opened.pool.shape.slotBytes() >> 20 });
     h.host.memory = .{ .read = readMemory };
     h.host.explain = .{ .text = lane.explain };
     try h.host.start();
     return .{ .engine = h.host.engine(), .close = Host.close, .ctx = h };
+}
+
+/// An open model with no card behind it: what `assemble` reads, and nothing for `Opened.deinit` to release.
+fn stubModel(gpa: Allocator, c: run.config.Config) !*Opened {
+    const o = try gpa.create(Opened);
+    o.gpa = gpa;
+    o.made = 0;
+    o.stream_ok = false;
+    o.c = c;
+    o.ctx.gpu.props = .{};
+    o.loaded.arena = 1 << 20;
+    o.streams = 1;
+    o.slots = 2;
+    var prec: [run.config.max_layers]run.plan.Precision = @splat(.nvfp4);
+    const plan = try run.plan.build(&o.c.text, prec[0..o.c.text.layers]);
+    o.pool.shape = try run.state.Shape.init(&o.c.text, &plan, 4096);
+    return o;
+}
+
+fn assembleStub(gpa: Allocator, c: run.config.Config) !void {
+    const model = try stubModel(std.testing.allocator, c);
+    errdefer std.testing.allocator.destroy(model); // a failed assemble leaves the model to its caller
+    const made = try assemble(gpa, std.testing.io, model, 4096, 4096);
+    made.close(made.ctx);
+}
+
+test "inkling2 host: every failed allocation of the lane host's construction releases what was made before it" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var why: run.config.Why = .{};
+    const c = try run.config.parse(arena.allocator(), @import("inkling2_xpu").fixtures.tiny_mini, &why);
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, assembleStub, .{c});
 }
