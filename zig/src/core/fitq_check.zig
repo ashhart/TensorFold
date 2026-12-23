@@ -533,6 +533,11 @@ fn byName(comptime T: type, items: []const T, name: []const u8) ?*const T {
 pub const Index = struct {
     records: []const Record,
     skipped: []const Skipped = &.{},
+    version: u8 = 1,
+
+    pub fn isFitq2(self: Index) bool {
+        return self.version == 2;
+    }
 
     pub fn find(self: Index, name: []const u8) ?*const Record {
         return byName(Record, self.records, name);

@@ -37,7 +37,7 @@ pub const Head = struct {
     total_shard_bytes: u64,
 
     pub fn index(h: Head) check.Index {
-        return .{ .records = h.records, .skipped = h.skipped };
+        return .{ .records = h.records, .skipped = h.skipped, .version = 2 };
     }
 };
 
