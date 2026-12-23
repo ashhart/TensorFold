@@ -38,8 +38,18 @@ const Mock = struct {
     var allocs: usize = 0;
     var fail_at: usize = std.math.maxInt(usize);
     var copies: usize = 0;
+    var zeros_left: usize = std.math.maxInt(usize);
+    var drains = true;
+    var freed_before_sync = false;
+    var synced = false;
+    var device: std.mem.Allocator = t.allocator;
 
     fn reset() void {
+        zeros_left = std.math.maxInt(usize);
+        drains = true;
+        freed_before_sync = false;
+        synced = false;
+        device = t.allocator;
         live = 0;
         peak = 0;
         allocs = 0;
@@ -50,7 +60,7 @@ const Mock = struct {
     pub fn alloc(_: *const Context, len: usize) !Memory {
         if (allocs == fail_at) return error.OutOfMemory;
         allocs += 1;
-        const b = try t.allocator.alloc(u8, len);
+        const b = try device.alloc(u8, len);
         @memset(b, 0xee);
         live += len;
         peak = @max(peak, live);
@@ -62,8 +72,9 @@ const Mock = struct {
     }
 
     pub fn free(_: *const Context, m: *Memory) void {
+        if (!synced) freed_before_sync = true;
         live -= m.bytes.len;
-        t.allocator.free(m.bytes);
+        device.free(m.bytes);
     }
 
     fn at(a: u64) [*]u8 {
@@ -76,10 +87,15 @@ const Mock = struct {
     }
 
     pub fn zero(_: *const Context, _: Stream, dst: u64, n: u64) !void {
+        if (zeros_left == 0) return error.LaunchFailed;
+        zeros_left -= 1;
         @memset(at(dst)[0..n], 0);
     }
 
-    pub fn sync(_: *const Context, _: Stream) !void {}
+    pub fn sync(_: *const Context, _: Stream) !void {
+        if (!drains) return error.DeviceLost;
+        synced = true;
+    }
 };
 
 const S = st.State(Mock);
@@ -303,4 +319,27 @@ test "inkling2 xpu state: the pool hands slots out, resets conv states and refus
     // a prompt longer than a global ring cannot be kept
     state.pos[a] = 1025;
     try t.expectError(error.Inkling2StateShort, state.copyKept(a, 1, 1025));
+}
+
+test "a state pool whose zeroing fails drains the stream before it frees, and keeps its buffers when it cannot" {
+    var f: Fixture = undefined;
+    try f.init(fixtures.tiny_mini);
+    defer f.arena.deinit();
+    const shape = try f.shape(1024);
+    Mock.reset();
+    Mock.zeros_left = 1;
+    try t.expectError(error.LaunchFailed, S.init(t.allocator, place, shape, 2));
+    try t.expect(!Mock.freed_before_sync);
+    try t.expectEqual(@as(usize, 0), Mock.live);
+    // a stream that does not drain: nothing is freed, so this pool's buffers are still allocated
+    var arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
+    defer arena.deinit();
+    Mock.reset();
+    Mock.zeros_left = 1;
+    Mock.drains = false;
+    Mock.device = arena.allocator(); // the kept buffers go with the arena
+    const before = Mock.allocs;
+    try t.expectError(error.LaunchFailed, S.init(arena.allocator(), place, shape, 2));
+    try t.expect(Mock.allocs > before);
+    try t.expect(Mock.live > 0);
 }

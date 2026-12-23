@@ -49,7 +49,8 @@ pub fn State(comptime Dev: type) type {
             if (nslots == 0 or nslots > max_slots) return error.Inkling2StateSlots;
             const mem = try gpa.alloc(Dev.Memory, 2 * @as(usize, shape.n) + convs + 1);
             var s: Self = .{ .gpa = gpa, .place = place, .shape = shape, .nslots = nslots, .mem = mem };
-            errdefer s.deinit();
+            // zeroing is queued below: a stream that does not drain may still write the buffers, so they are kept
+            errdefer if (Dev.sync(place.ctx, place.stream)) |_| s.deinit() else |_| {};
             for (0..shape.n) |v| for (0..2) |side| try s.take(kIndex(@intCast(v)) + side, nslots * shape.ringBytes(@intCast(v)));
             for (0..convs) |kind| try s.take(s.convIndex(@intCast(kind)), @as(u64, nslots) * shape.n * conv_inputs * shape.convWidth(@intCast(kind)) * 2);
             try s.take(s.logIndex(), @as(u64, nslots) * shape.logBytes());
