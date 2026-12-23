@@ -1,4 +1,4 @@
-//! Opt-in fused single-TG Qwen4 MoE router, bitonic Top-K, FP32 softmax, and shared-gate Metal contract.
+//! Fused single-TG Qwen4 MoE router, bitonic Top-K, FP32 softmax, and shared-gate Metal contract.
 const std = @import("std");
 
 pub const switch_name = "TF_QWEN4_FUSED_ROUTER";
@@ -28,9 +28,9 @@ comptime {
     }
 }
 
-/// Whether this process opted into the fused single-TG router kernel; malformed values are refused.
+/// Whether the fused single-TG router kernel is on (default on; 0 disables); malformed values are refused.
 pub fn requested() !bool {
-    return @import("sys").environment.read(bool, switch_name, false);
+    return @import("sys").environment.read(bool, switch_name, true);
 }
 
 pub const Plan = struct {

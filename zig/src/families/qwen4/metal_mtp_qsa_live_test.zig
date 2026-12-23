@@ -460,8 +460,7 @@ test "Qwen4 live Metal mtp_drafter chain: 1-CB 0-sync 80-B drain, fault rejectio
     try t.expectEqual(held_before, b.held);
     b.device.fail_pipe = null;
 
-    try head.enableGpuChain(std.math.maxInt(u64));
-    try t.expectEqual(@as(usize, 4), pipes_live);
+    try t.expectEqual(@as(usize, 0), pipes_live);
     const target = adapter.backend();
     const dv = head.drafter();
     try target.vtable.prepare_features.?(target.ptr, dv.vtable.taps(dv.ptr));
@@ -485,6 +484,7 @@ test "Qwen4 live Metal mtp_drafter chain: 1-CB 0-sync 80-B drain, fault rejectio
         b.writes = 0;
         try dv.vtable.hold(dv.ptr, &.{.{ .stream = &stream, .pending = 1, .position = 6, .depth = depth }});
         // Recorded live-caller session counters: 1 CB, 0 intermediate syncs/uploads, 1 80-byte VerifyResult drain.
+        try t.expectEqual(@as(usize, 4), pipes_live);
         try t.expectEqual(@as(usize, 1), e.gpu.begins);
         try t.expectEqual(@as(usize, 1), e.gpu.submits);
         try t.expectEqual(@as(usize, 1), b.reads);
