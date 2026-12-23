@@ -170,22 +170,60 @@ pub fn markExperts(s: anytype, c: *const cfg.Config, prefix: []const u8) !void {
     }
 }
 
+/// The stored codes and scales of row `id`, both inside the mapped shards.
+pub fn rowParts(cached: CachedUtqPle, id: usize) ![2][]const u8 {
+    const shard = id / cached.rows_per_shard;
+    if (shard >= cached.code_shards.len) return error.Qwen4LookupShape;
+    const row = id % cached.rows_per_shard;
+    const codes = cached.cols / 2;
+    const scales = cached.cols / 64 * 2;
+    return .{ cached.code_shards[shard][row * codes ..][0..codes], cached.scale_shards[shard][row * scales ..][0..scales] };
+}
+
 /// Decodes one row from mmap'd sharded `nf4_ple_gs64` tables directly into BF16 using `core.utq.auxiliary`.
 pub fn lookupUtqNf4Row(cached: CachedUtqPle, id: usize, out: []u16) !void {
     if (cached.cols != out.len or (out.len & 63) != 0) return error.Qwen4MoeTableShardShape;
-    const shard_id = id / cached.rows_per_shard;
-    if (shard_id >= cached.code_shards.len) return error.Qwen4LookupShape;
-    const local_row = id % cached.rows_per_shard;
-    const groups = out.len / 64;
-    const code_stride = out.len / 2;
-    const scale_stride = groups * 2;
-    const codes = cached.code_shards[shard_id][local_row * code_stride ..][0..code_stride];
-    const scales = cached.scale_shards[shard_id][local_row * scale_stride ..][0..scale_stride];
+    const codes, const scales = try rowParts(cached, id);
     var f32_grp: [64]f32 = undefined;
-    for (0..groups) |g| {
+    for (0..out.len / 64) |g| {
         try utq.auxiliary.decodeGroup(.nf4_ple_gs64, codes[g * 32 ..][0..32], scales[g * 2 ..][0..2], &f32_grp);
         for (0..64) |j| out[g * 64 + j] = quant.convert.bf16(f32_grp[j]);
     }
+}
+
+/// Rows below this decode on the caller: a decode step's few rows cost less than starting a thread.
+const parallel_ids = 512;
+
+/// Decodes `ids` into consecutive rows of `out`. Prefill splits them over threads so cold page reads overlap.
+pub fn lookupUtqNf4Batch(cached: CachedUtqPle, ids: []const usize, out: []u16) !void {
+    if (out.len != try std.math.mul(usize, ids.len, cached.cols)) return error.Qwen4LookupShape;
+    const Part = struct {
+        cached: CachedUtqPle,
+        ids: []const usize,
+        out: []u16,
+        failed: ?anyerror = null,
+        fn run(q: *@This()) void {
+            for (q.ids, 0..) |id, i| lookupUtqNf4Row(q.cached, id, q.out[i * q.cached.cols ..][0..q.cached.cols]) catch |err| {
+                q.failed = err;
+                return;
+            };
+        }
+    };
+    var parts: [24]Part = undefined;
+    var threads: [24]?std.Thread = @splat(null);
+    const want: usize = if (ids.len < parallel_ids) 1 else @min(parts.len, std.Thread.getCpuCount() catch 8);
+    const each = try std.math.divCeil(usize, @max(ids.len, 1), want);
+    var used: usize = 0;
+    var at: usize = 0;
+    while (at < ids.len) : (used += 1) {
+        const n = @min(each, ids.len - at);
+        parts[used] = .{ .cached = cached, .ids = ids[at..][0..n], .out = out[at * cached.cols ..][0 .. n * cached.cols] };
+        at += n;
+    }
+    for (1..@max(used, 1)) |i| threads[i] = std.Thread.spawn(.{}, Part.run, .{&parts[i]}) catch null;
+    for (parts[0..used], threads[0..used]) |*q, t| if (t == null) q.run();
+    for (threads[0..used]) |t| if (t) |live| live.join();
+    for (parts[0..used]) |q| if (q.failed) |err| return err;
 }
 
 /// Checked-overflow scratch sizing for Qwen4 UTQ dense, MoE, and full-vocab head execution.
