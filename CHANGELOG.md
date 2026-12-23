@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Add comptime struct reflection (`zig/src/core/derive/`, `test-derive-host`) deriving CLI parsing, injectable env lookup, Markdown doc tables, and JSON Schema from a single struct definition (#11546).
+
 - Add deterministic property-testing and bounded shrinking harness (`zig/src/core/prop/`, `test-prop-host`) covering lossless KV codec round-trips and IEEE-754 numeric edge cases (#11538).
 
 - Add finite-state BFS model checker (`zig/src/core/model_check/`, `test-model-check-host`) covering KV page lifecycle, `cpu_pool` shutdown, and radix eviction state models (#11536).
