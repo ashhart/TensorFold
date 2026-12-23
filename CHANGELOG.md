@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Add zero-cost comptime refinement types (`Bounded`, `PowerOfTwo`, `MultipleOf`, `FiniteFloat`, `NonEmpty`) and serving boundary validators (`zig/src/core/refined/`, `test-refined-host`) (#11539).
+
 - Add finite-state BFS model checker (`zig/src/core/model_check/`, `test-model-check-host`) covering KV page lifecycle, `cpu_pool` shutdown, and radix eviction state models (#11536).
 
 - `tools`: catch private/link-local IPv4 literals with zero-padded octets in `perf_receipt.py`, `bench_profile_guards.py`, and `ci_local.py` while keeping version strings publishable (#11533, fixes #11532).
