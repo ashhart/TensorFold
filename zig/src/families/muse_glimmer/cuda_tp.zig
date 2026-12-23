@@ -25,6 +25,7 @@ pub const Header = extern struct {
     payload: u32 = 0,
     write_taps: u32 = 0,
     kv_only: u32 = 0,
+    tap_mask: u64 = 0,
 };
 
 /// A chain on the wire: its KV slot, start position and token count (its ids follow every chain, in order).
@@ -137,7 +138,7 @@ pub const Link = struct {
     }
 
     /// Rank 0, before its forward: the chains, their ids and the pass's kind and emitted rows.
-    pub fn forward(l: *Link, chains: anytype, emit_from: usize, emit_count: usize, prompt: bool, write_taps: bool, kv_only: bool) !void {
+    pub fn forward(l: *Link, chains: anytype, emit_from: usize, emit_count: usize, prompt: bool, write_taps: bool, kv_only: bool, tap_mask: u64) !void {
         if (l.rank() != 0) return;
         var wire: [max_chains]ChainWire = undefined;
         if (chains.len > max_chains) return error.TpStepTooLarge;
@@ -158,6 +159,7 @@ pub const Link = struct {
             .rows = @intCast(rows),
             .write_taps = @intFromBool(write_taps),
             .kv_only = @intFromBool(kv_only),
+            .tap_mask = tap_mask,
         };
         try l.send(h, parts[0 .. 1 + chains.len]);
     }
@@ -226,7 +228,7 @@ pub fn served(asked: usize, fewest: u64, fixed: bool) !usize {
 pub const max_chains: usize = 128;
 
 test "tp wire: header and chain layouts, and the step bound holds a full prompt chunk" {
-    try std.testing.expectEqual(@as(usize, 56), @sizeOf(Header));
+    try std.testing.expectEqual(@as(usize, 64), @sizeOf(Header));
     try std.testing.expectEqual(@as(usize, 16), @sizeOf(ChainWire));
     try std.testing.expect(@sizeOf(Header) + 1024 * 4 + max_chains * @sizeOf(ChainWire) <= frame_bytes);
 }

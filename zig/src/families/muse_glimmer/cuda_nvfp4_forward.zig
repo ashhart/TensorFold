@@ -13,7 +13,7 @@ const Chain = fwd.Chain;
 const Proj = cuda.qlinear.Weight;
 
 /// The engine's NVFP4 state: kernels, lane partials (decode rounds up to `rows`), row ids, and at --tp the ranks' sums.
-pub const Nv = struct { ops: ?*const nv.Ops = null, part: u64 = 0, rows: usize = 0, iota: u64 = 0, tp: ?*tp.Link = null, gather: u64 = 0 };
+pub const Nv = struct { ops: ?*const nv.Ops = null, part: u64 = 0, rows: usize = 0, iota: u64 = 0, tp: ?*tp.Link = null, gather: u64 = 0, tap_mask: u64 = 0 };
 
 /// Lane slice partials the widest decode round (at most `rows`, capped at the logit rows) takes over every projection.
 fn partBytes(ops: *const nv.Ops, nw: *const nv.Nvfp4Weights, head: bool, rows: usize) usize {
@@ -57,19 +57,62 @@ fn proj(e: *const Engine, ops: *const nv.Ops, w: Proj, x: u64, out: u64, rows: u
     return ops.linear().decode(e.s, w, in, out, rows);
 }
 
-/// At --tp: this rank's FP32 sums of `w`, every rank's gathered, added in rank order, then post-normed (fused kernel).
-fn ranked(e: *const Engine, ops: *const nv.Ops, t: *tp.Link, w: Proj, x: u64, rows: u32, post: Post) !void {
-    const q4_ops = e.q4_ops orelse return error.BuiltWithoutKernels;
-    const cfg = &e.w.config;
-    const n: u64 = @as(u64, rows) * cfg.hidden;
-    const mine = e.nv.gather + t.rank() * n * @sizeOf(f32);
-    const in: cuda.qlinear.Rows = .{ .x = x, .part = e.nv.part };
-    if (e.prompt_pass) try ops.linear().promptF32(e.s, w, in, mine, rows) else try ops.linear().decodeF32(e.s, w, in, mine, rows);
-    try t.group.allGather(e.s, mine, e.nv.gather, n * @sizeOf(f32));
-    try q4_ops.launchPostNormResidualFusedEx(e.s, rows, e.sc.residual, e.sc.sublayer, post.w, post.cv, post.cv_scale, post.tap, post.ntaps, post.tap_idx, post.next, e.sc.normed, @intCast(cfg.hidden), @floatCast(cfg.post_norm_eps), @floatCast(cfg.rms_norm_eps), post.centered, cfg.dtype, e.nv.gather, @intCast(t.world()));
+/// This rank's unscaled FP32 partial for `w` (scale 1.0); returns the global scale to apply once after gather.
+pub fn rankPartial(s: cuda.Stream, ops: *const nv.Ops, w: Proj, x: u64, part: u64, out: u64, rows: u32, prompt_pass: bool) !f32 {
+    const q = switch (w) {
+        .nvfp4 => |q| q,
+        else => return error.UnsupportedDtype,
+    };
+    if (rows == 0) return q.scale;
+    var unscaled = q;
+    unscaled.scale = 1.0;
+    const in: cuda.qlinear.Rows = .{ .x = x, .part = part };
+    if (prompt_pass) try ops.linear().promptF32(s, .{ .nvfp4 = unscaled }, in, out, rows) else try ops.linear().decodeF32(s, .{ .nvfp4 = unscaled }, in, out, rows);
+    return q.scale;
 }
 
-const Post = struct { w: u64, next: u64, centered: bool, cv: u64 = 0, cv_scale: f32 = 0, tap: u64 = 0, ntaps: u32 = 0, tap_idx: i32 = -1 };
+/// Sum `world` gathered unscaled FP32 partials in rank order, multiply once by `scale`, and round to BF16.
+pub fn reduceRanks(s: cuda.Stream, ops: *const nv.Ops, gathered: u64, out: u64, total: u64, world: u32, scale: f32) !void {
+    if (total == 0) return;
+    if (world == 0) return error.UnsupportedTp;
+    var a: cuda.Args = .{};
+    a.add(gathered);
+    a.add(out);
+    a.add(@as(i64, @intCast(total)));
+    a.add(@as(i32, @intCast(world)));
+    a.add(scale);
+    try cuda.launch.launch(ops.lane.reduce[@backingInt(cuda.qmmf.Out.bf16)], .{
+        .grid = .{ .x = @intCast((total + 255) / 256), .y = 1, .z = 1 },
+        .block = .{ .x = 256, .y = 1, .z = 1 },
+        .pdl = false,
+    }, s, &a);
+}
+
+/// At --tp: this rank's unscaled FP32 partial of `w`, all-gathered, then summed and scaled once into BF16 `out`.
+fn rankedProj(e: *const Engine, ops: *const nv.Ops, t: *tp.Link, w: Proj, x: u64, out: u64, rows: u32) !void {
+    if (rows == 0) return;
+    const n: u64 = @as(u64, rows) * e.w.config.hidden;
+    const mine = e.nv.gather + t.rank() * n * @sizeOf(f32);
+    const scale = try rankPartial(e.s, ops, w, x, e.nv.part, mine, rows, e.prompt_pass);
+    try t.group.allGather(e.s, mine, e.nv.gather, n * @sizeOf(f32));
+    try reduceRanks(e.s, ops, e.nv.gather, out, n, @intCast(t.world()), scale);
+}
+
+/// Bitmask of layers where rank 0's drafter taps fire at `total_rows`, so every rank picks the same post-norm path.
+pub fn drafterTapMask(e: *const Engine, total_rows: usize) u64 {
+    const dr = e.drafter orelse return 0;
+    if (total_rows > dr.max_ctx_rows) return 0;
+    var mask: u64 = 0;
+    for (0..@min(e.w.config.layers, 64)) |li| {
+        if (dr.c.tapIndexOf(li) != null) mask |= @as(u64, 1) << @intCast(li);
+    }
+    return mask;
+}
+
+/// Whether layer `li` uses the fused post-norm residual kernel (cvec, local drafter tap, or rank 0's tap mask).
+pub fn useFusedPostNorm(cv_ptr: u64, tap_idx: i32, tap_mask: u64, li: usize) bool {
+    return cv_ptr != 0 or tap_idx >= 0 or (li < 64 and (tap_mask & (@as(u64, 1) << @intCast(li))) != 0);
+}
 
 fn projMany(e: *const Engine, ops: *const nv.Ops, ws: []const Proj, x: u64, outs: []const u64, rows: u32) !void {
     if (e.prompt_pass) {
@@ -81,7 +124,7 @@ fn projMany(e: *const Engine, ops: *const nv.Ops, ws: []const Proj, x: u64, outs
 
 /// Rank 0's step to the others, then the pass; a failure past the step stops every rank, as the others wait in it.
 pub fn stepped(e: *Engine, t: *tp.Link, chains: []const Chain, total_rows: usize, emit_from: usize, emit_count: usize, options: prefill_plan.ForwardOptions) !void {
-    try t.forward(chains, emit_from, emit_count, e.prompt_pass, options.write_taps, options.kv_only_final_layer);
+    try t.forward(chains, emit_from, emit_count, e.prompt_pass, options.write_taps, options.kv_only_final_layer, drafterTapMask(e, total_rows));
     return e.pass(chains, total_rows, emit_from, emit_count, options) catch |err| {
         cuda.tp_watch.fatal(@errorName(err));
         return err;
@@ -142,38 +185,28 @@ pub fn run(e: *Engine, chains: []const Chain, total_rows: usize, emit_from: usiz
             off += c_rows;
         }
 
-        if (e.nv.tp) |t| {
-            try ranked(e, ops, t, ly.o_proj, e.sc.attn_out, rows, .{ .w = ly.post_attention_layernorm, .next = ly.pre_feedforward_layernorm, .centered = true });
-        } else {
-            try proj(e, ops, ly.o_proj, e.sc.attn_out, e.sc.sublayer, rows);
-            try e.ops.launchPostNormResidual(e.s, rows, e.sc.residual, e.sc.sublayer, ly.post_attention_layernorm, ly.pre_feedforward_layernorm, e.sc.normed, h, post_eps, rms_eps, true, dt);
-        }
+        if (e.nv.tp) |t| try rankedProj(e, ops, t, ly.o_proj, e.sc.attn_out, e.sc.sublayer, rows) else try proj(e, ops, ly.o_proj, e.sc.attn_out, e.sc.sublayer, rows);
+        try e.ops.launchPostNormResidual(e.s, rows, e.sc.residual, e.sc.sublayer, ly.post_attention_layernorm, ly.pre_feedforward_layernorm, e.sc.normed, h, post_eps, rms_eps, true, dt);
         const gu = [_]Proj{ ly.mlp_gate_proj, ly.mlp_up_proj };
         try projMany(e, ops, &gu, e.sc.normed, &.{ e.sc.mlp_gate, e.sc.mlp_up }, rows);
         try e.ops.launchSwiglu(e.s, e.sc.mlp_gate, e.sc.mlp_up, e.sc.mlp_act, @as(u64, total_rows) * inter, dt);
         const next_w = if (is_last) nw.final_norm else nw.layers[li + 1].input_layernorm;
-        if (e.q4_ops) |q4_ops| {
-            const cv_ptr: u64 = if (e.cvec) |cv| cv.dirPtr(li) else 0;
-            const cv_scale: f32 = if (e.cvec) |cv| cv.scale else 0.0;
-            var tap_ptr: u64 = 0;
-            var ntaps: u32 = 0;
-            var tap_idx: i32 = -1;
-            if (e.drafter) |dr| if (total_rows <= dr.max_ctx_rows) if (dr.c.tapIndexOf(li)) |ti| {
-                if (write_taps) tap_ptr = dr.taps_buf;
-                ntaps = dr.c.ntaps;
-                tap_idx = ti;
-            };
-            if (e.nv.tp) |t| {
-                const post: Post = .{ .w = ly.post_feedforward_layernorm, .next = next_w, .centered = !is_last, .cv = cv_ptr, .cv_scale = cv_scale, .tap = tap_ptr, .ntaps = ntaps, .tap_idx = tap_idx };
-                try ranked(e, ops, t, ly.mlp_down_proj, e.sc.mlp_act, rows, post);
-                continue;
-            }
-            try proj(e, ops, ly.mlp_down_proj, e.sc.mlp_act, e.sc.sublayer, rows);
-            if (cv_ptr != 0 or tap_idx >= 0) {
-                try q4_ops.launchPostNormResidualFused(e.s, rows, e.sc.residual, e.sc.sublayer, ly.post_feedforward_layernorm, cv_ptr, cv_scale, tap_ptr, ntaps, tap_idx, next_w, e.sc.normed, h, post_eps, rms_eps, !is_last, dt);
-                continue;
-            }
-        } else try proj(e, ops, ly.mlp_down_proj, e.sc.mlp_act, e.sc.sublayer, rows);
+        if (e.nv.tp) |t| try rankedProj(e, ops, t, ly.mlp_down_proj, e.sc.mlp_act, e.sc.sublayer, rows) else try proj(e, ops, ly.mlp_down_proj, e.sc.mlp_act, e.sc.sublayer, rows);
+        const cv_ptr: u64 = if (e.cvec) |cv| cv.dirPtr(li) else 0;
+        const cv_scale: f32 = if (e.cvec) |cv| cv.scale else 0.0;
+        var tap_ptr: u64 = 0;
+        var ntaps: u32 = 0;
+        var tap_idx: i32 = -1;
+        if (e.drafter) |dr| if (total_rows <= dr.max_ctx_rows) if (dr.c.tapIndexOf(li)) |ti| {
+            if (write_taps) tap_ptr = dr.taps_buf;
+            ntaps = dr.c.ntaps;
+            tap_idx = ti;
+        };
+        if (useFusedPostNorm(cv_ptr, tap_idx, e.nv.tap_mask, li)) {
+            const q4_ops = e.q4_ops orelse return error.BuiltWithoutKernels;
+            try q4_ops.launchPostNormResidualFused(e.s, rows, e.sc.residual, e.sc.sublayer, ly.post_feedforward_layernorm, cv_ptr, cv_scale, tap_ptr, ntaps, tap_idx, next_w, e.sc.normed, h, post_eps, rms_eps, !is_last, dt);
+            continue;
+        }
         try e.ops.launchPostNormResidual(e.s, rows, e.sc.residual, e.sc.sublayer, ly.post_feedforward_layernorm, next_w, e.sc.normed, h, post_eps, rms_eps, !is_last, dt);
     }
 

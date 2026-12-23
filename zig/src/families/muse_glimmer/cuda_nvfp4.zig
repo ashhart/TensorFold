@@ -157,6 +157,16 @@ pub fn cutOf(full: *const Config, tp: cfg_mod.Tp, which: usize) Cut {
     };
 }
 
+/// K slices a TP shard pins so decode sums match single-rank (null: unsharded).
+pub fn shardSplitK(full_n: usize, full_k: usize, rows: usize, cols: usize) ?u32 {
+    if (rows == full_n and cols == full_k) return null;
+    const full_sk = cuda.qmmf.splitK(full_n, full_k);
+    if (cols == full_k) return full_sk;
+    if (cols == 0 or cols > full_k or full_k % cols != 0) return null;
+    const world: u32 = @intCast(full_k / cols);
+    return if (full_sk >= world and full_sk % world == 0) full_sk / world else 1;
+}
+
 /// Packs NVFP4 projections strip by strip through one reusable staging buffer.
 pub const Stage = struct {
     gpa: std.mem.Allocator,
@@ -197,7 +207,9 @@ pub const Stage = struct {
             try st.ops.pack.fp4Lane(st.s, st.buf.ptr, st.buf.ptr + take * cb, words + tile * 2048, tiles + tile * 256, take, cols);
             try st.s.synchronize();
         }
-        return .{ .nvfp4 = cuda.nvfp4.weight(words, tiles, p.scale, rows, cols) };
+        var w = cuda.nvfp4.weight(words, tiles, p.scale, rows, cols);
+        if (shardSplitK(n, k, rows, cols)) |sk| w = try cuda.qmmf.pinned(w, sk);
+        return .{ .nvfp4 = w };
     }
 
     /// Rows [row0, row0 + rows) of a [*, pitch]-byte tensor, bytes [col0, col0 + width) of each, to the stage at `at`.
