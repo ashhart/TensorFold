@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- hip: a NaN router row picks experts in range (Refs #11377) (#11457). Thanks to @joshuaswarren.
+
 - cuda: tf_tfq6_decode_a16_rows_r3-r12 get a stated 2-CTA minimum (#11447). Thanks to @joshuaswarren.
 
 - cuda: Hy4-flash shares its small device parts (#6939, same SASS) (#11463). Thanks to @jschmied.
