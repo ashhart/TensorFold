@@ -129,7 +129,12 @@ pub const Config = config.Config;
 pub const Problem = config.Problem;
 test {
     _ = @import("metal_clef.zig");
+    _ = @import("gpu_routed.zig");
     _ = @import("metal_clef_vision.zig");
+    _ = @import("metal_stream_capacity_test.zig");
+    _ = @import("scratch_lifetime_test.zig");
+    _ = @import("cuda_scratch_test.zig");
+    _ = @import("cuda_scratch_graph_test.zig");
     _ = @import("frames_constructor_test.zig");
     _ = @import("metal_stages_test.zig");
     _ = @import("cuda_exl3_lane.zig");
