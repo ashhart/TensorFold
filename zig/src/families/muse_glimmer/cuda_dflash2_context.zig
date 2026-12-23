@@ -49,8 +49,7 @@ pub fn encodeContextUpdateAt(dr: anytype, s: cuda.Stream, slot: u32, row_off: u3
                 dr.ctx_graphs.captures += 1;
                 break :blk victim;
             };
-            // Launch outside capture ownership transfer so a launch failure never
-            // destroys an already-stored exec handle while leaving `valid == true`.
+            // Launch after ownership transfer so a launch failure leaves the stored handle valid until deinit.
             if (captured) |entry| {
                 try entry.exec.launchOn(s);
                 return;
