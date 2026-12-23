@@ -39,10 +39,12 @@ pub const Workspace = struct {
         _ = try ensureDev(d, &self.trel_dev, trel_words * @sizeOf(i16));
         if (self.in_host.len < f32_elems) {
             if (self.in_host.len > 0) gpa.free(self.in_host);
+            self.in_host = &.{};
             self.in_host = try gpa.alloc(f32, f32_elems);
         }
         if (self.out_host.len < f32_elems) {
             if (self.out_host.len > 0) gpa.free(self.out_host);
+            self.out_host = &.{};
             self.out_host = try gpa.alloc(f32, f32_elems);
         }
     }

@@ -249,6 +249,7 @@ pub fn quantizeStackedExperts(
     snr_sum: *f64,
 ) !void {
     const num_experts = if (o.max_experts) |m| @min(t.shape[0], m) else t.shape[0];
+    if (num_experts == 0) return;
     if (info.split_gate_up) {
         const k_orig = t.shape[2];
         const inter = t.shape[1] / 2;
@@ -274,9 +275,10 @@ pub fn quantizeStackedExperts(
             var p0: usize = 0;
             while (p0 < total_projs) : (p0 += bsize) {
                 const cnt = @min(bsize, total_projs - p0);
-                const w_owned = try a.alloc([]f32, cnt);
+                const w_owned = try a.alloc(?[]f32, cnt);
+                @memset(w_owned, null);
                 defer {
-                    for (w_owned) |w| a.free(w);
+                    for (w_owned) |wo| if (wo) |w| a.free(w);
                     a.free(w_owned);
                 }
                 const w_views = try a.alloc([]const f32, cnt);
@@ -285,8 +287,9 @@ pub fn quantizeStackedExperts(
                     const idx = p0 + j;
                     const e = idx / 2;
                     const part = idx & 1;
-                    w_owned[j] = try cli.loadSliceTransposedF32(a, t.dtype, t.bytes, (e * t.shape[1] + part * inter) * k_orig, inter, k_orig);
-                    w_views[j] = w_owned[j];
+                    const w_kn = try cli.loadSliceTransposedF32(a, t.dtype, t.bytes, (e * t.shape[1] + part * inter) * k_orig, inter, k_orig);
+                    w_owned[j] = w_kn;
+                    w_views[j] = w_kn;
                 }
                 const layers = try eq.metal_batch.quantizeBatchWithPrepared(quantizer, a, &prep, w_views, inter, makeEngineOpts(eq, o, exp_halves, @as(u64, q_count.*)), null);
                 defer {
@@ -311,25 +314,29 @@ pub fn quantizeStackedExperts(
         var e0: usize = 0;
         while (e0 < num_experts) : (e0 += o.batch_experts) {
             const cnt = @min(o.batch_experts, num_experts - e0);
-            const w_owned = try a.alloc([]f32, cnt);
+            const w_owned = try a.alloc(?[]f32, cnt);
+            @memset(w_owned, null);
+            defer {
+                for (w_owned) |wo| if (wo) |w| a.free(w);
+                a.free(w_owned);
+            }
             const w_views = try a.alloc([]const f32, cnt);
+            defer a.free(w_views);
             const h_owned = try a.alloc(?[]f32, cnt);
             @memset(h_owned, null);
             defer {
-                for (w_owned) |w| a.free(w);
-                a.free(w_owned);
-                a.free(w_views);
                 for (h_owned) |ho| if (ho) |h| a.free(h);
                 a.free(h_owned);
             }
             var all_h = hess_dir != null;
             for (0..cnt) |j| {
                 const e = e0 + j;
-                w_owned[j] = if (info.transpose_nk)
+                const w_kn = if (info.transpose_nk)
                     try cli.loadSliceTransposedF32(a, t.dtype, t.bytes, e * n_orig * k_orig, n_orig, k_orig)
                 else
                     try cli.loadSliceDirectF32(a, t.dtype, t.bytes, e * k_orig * n_orig, k_orig * n_orig);
-                w_views[j] = w_owned[j];
+                w_owned[j] = w_kn;
+                w_views[j] = w_kn;
                 if (hess_dir) |hd| {
                     const pfx = if (info.proj.len > 0) try std.fmt.allocPrint(a, "{s}.{d}.{s}", .{ info.base, e, info.proj }) else try std.fmt.allocPrint(a, "{s}.{d}", .{ info.base, e });
                     defer a.free(pfx);
