@@ -81,7 +81,7 @@ fn projMany(e: *const Engine, ops: *const nv.Ops, ws: []const Proj, x: u64, outs
 
 /// Rank 0's step to the others, then the pass; a failure past the step stops every rank, as the others wait in it.
 pub fn stepped(e: *Engine, t: *tp.Link, chains: []const Chain, total_rows: usize, emit_from: usize, emit_count: usize, options: prefill_plan.ForwardOptions) !void {
-    try t.forward(chains, emit_from, emit_count, e.prompt_pass);
+    try t.forward(chains, emit_from, emit_count, e.prompt_pass, options.write_taps, options.kv_only_final_layer);
     return e.pass(chains, total_rows, emit_from, emit_count, options) catch |err| {
         cuda.tp_watch.fatal(@errorName(err));
         return err;

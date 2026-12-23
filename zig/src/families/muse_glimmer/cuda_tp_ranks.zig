@@ -222,7 +222,12 @@ pub fn follow(l: *tp.Link, e: *fwd.Engine) !void {
                     at += w.len;
                 }
                 const cs = chains[0..wire.len];
-                if (h.prompt != 0) try e.forwardPrompt(cs, h.emit_from, h.emit_count) else try e.forwardChains(cs, h.emit_from, h.emit_count);
+                e.prompt_pass = h.prompt != 0;
+                defer e.prompt_pass = false;
+                try e.forwardChainsWithOptions(cs, h.emit_from, h.emit_count, .{
+                    .write_taps = h.write_taps != 0,
+                    .kv_only_final_layer = h.kv_only != 0,
+                });
             },
             .snap_save => {
                 const k = try snap.save(gpa, e.kv, null, e.s, h.slot, h.at, 0, .{ .token = 0, .nonfinite = false }, false, null);
