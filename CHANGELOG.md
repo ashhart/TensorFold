@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- perf(muse_glimmer): chunked fused EXL3 prefill, rope_mode contract, and Metal 3.2 fallback test (#11443). Thanks to @mrv777.
+
 - cuda: share Inkling 2's small device parts (inkling2/parts.cuh) (#11436). Thanks to @jschmied.
 
 - **HIP Flash Next (#8061):** Make multi-stream decode graphs slot-agnostic across QSA, GDN, PLE, and draft taps, add power-of-two anchored slot bucketing, fuse the PLE anchor conv, and fix the >8-stream VRAM OOM. Thanks to @jayleaton.
