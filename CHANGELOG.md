@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+DeepSeek-V4.1 Metal: lossless M5+ Waves 7-11 prefill, decode (1..16 rows), and DSpark drafting optimizations with exact BF16 CSA2 probability accumulation
+
 - perf_receipt: refuse NaN and Infinity in receipts and rank-group records (#11520). Thanks to @joshuaswarren.
 
 - contract: GLM's expert cases take their Metal text from the loader (#11511). Thanks to @joshuaswarren.
