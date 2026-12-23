@@ -141,6 +141,7 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
         .kimi => return openOrDay0(a, gpa, io, o, problem, try @import("kimi_metal.zig").open(a, gpa, io, o, problem)),
         .nemochonk => return openOrDay0(a, gpa, io, o, problem, try @import("nemochonk_metal.zig").open(a, gpa, io, o, problem)),
         .muse_glimmer => return openOrDay0(a, gpa, io, o, problem, try @import("muse_glimmer_metal.zig").open(a, gpa, io, o, problem)),
+        .glm_loop => return openOrDay0(a, gpa, io, o, problem, try @import("glm_loop_metal.zig").open(a, gpa, io, o, problem)),
         else => {},
     };
     const qwen4 = @import("qwen4").family;
@@ -400,7 +401,7 @@ fn openQwen27(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[
 pub const openFlashNext = @import("flashnext_open.zig").openFlashNext;
 
 test {
-    _ = .{ @import("kimi_metal.zig"), @import("nemochonk_metal.zig"), @import("muse_glimmer_metal.zig"), @import("lfm3.zig"), metal_slide, @import("metal_slide_test.zig"), @import("draft_sources_metal_test.zig"), @import("dory_metal.zig"), day0_metal, @import("metal_test.zig"), metal_families };
+    _ = .{ @import("kimi_metal.zig"), @import("nemochonk_metal.zig"), @import("muse_glimmer_metal.zig"), @import("glm_loop_metal.zig"), @import("lfm3.zig"), metal_slide, @import("metal_slide_test.zig"), @import("draft_sources_metal_test.zig"), @import("dory_metal.zig"), day0_metal, @import("metal_test.zig"), metal_families };
     _ = .{ flashnext, glm, glm_dsa, qwen27, @import("cache_fit.zig"), metal_admit, @import("resident.zig"), @import("metal_identity.zig"), @import("qwen27_landing.zig"), spill, @import("metal_link.zig"), metal_shared, @import("uocr.zig") };
 }
 

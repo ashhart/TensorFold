@@ -522,6 +522,7 @@ pub fn attachNativeEngines(b: *std.Build, target: std.Build.ResolvedTarget, opti
     engines.addImport("nemochonk", nc_mod);
     engines.addImport("nemochonk_metallib", nc_bytes);
     if (test_step) |ts| @import("metal_muse_glimmer.zig").addTargets(b, target, optimize, mods.metal, mods.engine, mods.lanes, engines, ts, flags, shaders, no_shaders, no_compiler) else @import("metal_muse_glimmer.zig").addDist(b, target, mods.metal, mods.engine, mods.lanes, engines, flags);
+    if (test_step) |ts| @import("metal_glm_loop.zig").addTargets(b, target, optimize, mods.metal, mods.engine, mods.lanes, engines, ts, flags, shaders, no_shaders, no_compiler) else @import("metal_glm_loop.zig").addDist(b, target, mods.metal, mods.engine, mods.lanes, engines, flags);
     return .{ .api = api, .engines = engines, .kimi = kimi, .kimi_bytes = kimi_bytes, .nc_mod = nc_mod, .nc_bytes = nc_bytes };
 }
 
