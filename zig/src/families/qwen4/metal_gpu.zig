@@ -111,7 +111,6 @@ pub fn Gpu(comptime M: type) type {
             return if (has_m4) b.metal4_kernels and b.device.tensorUnits() else false;
         }
         pub fn supportsLastStateOnly(g: *const Self) bool {
-            if (!isMetal4(g.backend)) return false;
             if (g.gdn) |*k| return k.supportsLastOnly();
             return true;
         }
@@ -130,7 +129,10 @@ pub fn Gpu(comptime M: type) type {
             defer a.free(projection_text);
             const wide_text = try Projection.source(a, body, @embedFile("../../../kernels/metal/core/weight_only_wide.h"), @embedFile("../../../kernels/metal/core/weight_only_wide.metal"), false);
             defer a.free(wide_text);
-            out.projection = try Projection.Kernels.load(b.device, projection_text, wide_text, false);
+            out.projection = try Projection.Kernels.loadPolicy(b.device, projection_text, wide_text, false, wo_policy);
+            if (comptime @hasDecl(M.Device, "tensorUnits")) {
+                out.packed_wide = try @import("sys").environment.read(bool, "TF_QWEN4_METAL_PACKED_WIDE", false) and !b.device.tensorUnits();
+            }
             if (comptime Bf16 != void) if (metal4) try out.loadBf16();
             const activation_text = try Activation.source(a, body, hc_body, @embedFile("../../../kernels/metal/core/hc_activation.metal"), false);
             defer a.free(activation_text);
@@ -345,16 +347,25 @@ pub fn Gpu(comptime M: type) type {
             return if (comptime Bf16 != void) fast_ops.projectPair(g, w0, w1, x, y0, y1) else false;
         }
         pub fn projectPacked(g: *Self, matrices: []const Model.Matrix, x: Tensor, out: Tensor) !bool {
-            if (comptime has_clef) if (g.clef) |*k| {
-                var col: usize = 0;
-                for (matrices) |w| {
-                    try k.linear(try g.encoder(), w, x, out, col);
-                    col += @intCast(w.params.n);
-                }
-                if (col != out.width) return error.Clef2MetalShape;
-                return true;
-            };
-            return if (comptime Bf16 != void) fast_ops.projectPacked(g, matrices, x, out) else false;
+            if (comptime has_clef) if (try decision.projectPacked(g, matrices, x, out)) return true;
+            if (comptime Bf16 == void) return false;
+            if (try fast_ops.projectPacked(g, matrices, x, out)) return true;
+            if (!g.packed_wide or g.trace != null or g.bf16 != null or g.q8 != null or x.rows != 1 or out.rows != 1) return false;
+            if (x.kind != .bf16 or out.kind != .bf16 or matrices.len < 2 or matrices.len > 4) return false;
+            var products: [4]Projection.Product = undefined;
+            for (matrices, products[0..matrices.len]) |m, *product| {
+                if (m.exl3_halves != 0 or m.params.k <= 0 or x.width != m.params.k) return false;
+                var p = m.params;
+                p.rows = 1;
+                product.* = .{ .p = p, .w = raw(Projection.View, m.weight), .s = raw(Projection.View, m.scales), .b = raw(Projection.View, m.biases) };
+            }
+            const proj = g.projection orelse return false;
+            if (!try proj.encodePackedWide(try g.encoder(), g.projection_body, try view(Projection.View, x), try view(Projection.View, out), products[0..matrices.len])) return false;
+            if (!g.packed_wide_logged) {
+                g.packed_wide_logged = true;
+                std.log.info("qwen4 metal: packed wide projections (one row, {d} products)", .{matrices.len});
+            }
+            return true;
         }
         pub fn hcFused(g: *Self, hc: Model.Hc, h: Tensor, normed: Tensor, low: Tensor, mixed: Tensor, inject_out: ?Tensor, eps: f32) !bool {
             return if (comptime Bf16 != void) fast_ops.hcFused(g, hc, h, normed, low, mixed, inject_out, eps) else false;
@@ -440,71 +451,12 @@ pub fn Gpu(comptime M: type) type {
                 try g.hc.?.encode(try g.encoder(), .act, .{ .rows = n, .width = gate.width }, &.{ try view(Hc.View, try gate.subRows(from, n)), try view(Hc.View, try up.subRows(from, n)), try view(Hc.View, try y.subRows(from, n)) });
             }
         }
-        /// The handoff's borrowed view of the session's buffer and encoder; signal/wait swap both in place.
-        const Lane = if (has_ane) struct {
-            cb: M.CommandBuffer,
-            enc: M.ComputeEncoder,
-            fence: LaneFence,
-        } else void;
-        /// The share's MTLFence token, exposing the pair of encoder calls the handoff needs.
-        const LaneFence = if (has_ane) struct {
-            id: M.objc.Id,
-            pub fn update(f: @This(), e: M.ComputeEncoder) void {
-                e.updateFence(f.id);
-            }
-            pub fn wait(f: @This(), e: M.ComputeEncoder) void {
-                e.waitForFence(f.id);
-            }
-        } else void;
-        /// The opt-in ANE prompt share joins the session: its programs, kernels and fp16 planes.
-        pub fn loadShare(g: *Self, a: std.mem.Allocator, reader: *@import("reader.zig").Reader, columns: u32) !void {
-            if (comptime has_ane) {
-                if (g.share != null or columns == 0 or columns >= g.c.intermediate) return error.BadAneShare;
-                if (!M.ane.available()) return error.NoAneShare;
-                const lib = try M.Library.fromSource(g.backend.device, @embedFile("../../../kernels/metal/qwen4/ane_share.metal"), M.CompileOptions.mlx());
-                errdefer lib.deinit();
-                const pack = try M.Pipeline.init(g.backend.device, lib, "qwen4_ane_pack", false);
-                errdefer pack.deinit();
-                const merge = try M.Pipeline.init(g.backend.device, lib, "qwen4_ane_merge", false);
-                errdefer merge.deinit();
-                g.share = try @import("ane_share.zig").Worker(M).init(a, g.backend.device, g.backend.queue, reader, g.c, columns);
-                g.ane_pipes = .{ .lib = lib, .pack = pack, .merge = merge };
-            } else return error.NoAneShare;
-        }
-        const Ane = @import("metal_gpu_ane.zig").Handoff(Self, Tensor, Lane);
-        pub const shareStart = Ane.shareStart;
-        pub const shareMerge = Ane.shareMerge;
-        pub const shareDrain = Ane.shareDrain;
-        /// A projection's stored rows [skip, n): the GPU computes what the share does not own.
-        pub fn projectTail(g: *Self, w: Model.Matrix, skip: usize, x: Tensor, y: Tensor) !void {
-            const n: usize = @intCast(w.params.n);
-            const k: usize = @intCast(w.params.k);
-            if (skip == 0 or skip >= n or x.width != k or x.kind != .bf16 or y.rows != x.rows or y.width != n - skip) return error.Qwen4ProjectionShape;
-            var p = w.params;
-            p.rows = @intCast(x.rows);
-            p.n = @intCast(n - skip);
-            const elem: usize = if (w.params.scale_kind == .f32) 4 else 2;
-            const w_row: usize = switch (w.params.format) {
-                .bf16, .f16 => k * 2,
-                .mlx4, .nvfp4 => k / 2,
-                .mlx8, .fp8 => k,
-            };
-            const s_row: usize = switch (w.params.format) {
-                .mlx4, .mlx8 => (k / @as(usize, @intCast(w.params.group))) * elem,
-                // nvfp4 weight_scale is one fp8 byte per 16 stored elements.
-                .nvfp4 => k / 16,
-                else => 0,
-            };
-            // Only the MLX quants carry biases; every other format's buffer is the dummy.
-            const b_row: usize = switch (w.params.format) {
-                .mlx4, .mlx8 => s_row,
-                else => 0,
-            };
-            try g.projection.?.encode(try g.encoder(), g.projection_body, p, try view(Projection.View, x), tail(Projection.View, w.weight, skip * w_row), tail(Projection.View, w.scales, skip * s_row), tail(Projection.View, w.biases, skip * b_row), try view(Projection.View, y));
-        }
-        fn tail(comptime V: type, b: M.Buffer, off: usize) V {
-            return .{ .buffer = b, .offset = off, .len = b.length() - off };
-        }
+        const share_ops = @import("metal_gpu_share.zig");
+        pub const loadShare = share_ops.loadShare;
+        pub const projectTail = share_ops.projectTail;
+        pub const shareStart = share_ops.shareStart;
+        pub const shareMerge = share_ops.shareMerge;
+        pub const shareDrain = share_ops.shareDrain;
         fn stateView(comptime V: type, v: anytype) V {
             return .{ .buffer = v.buffer, .offset = v.offset, .len = v.len };
         }
