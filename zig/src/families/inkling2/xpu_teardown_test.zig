@@ -9,16 +9,21 @@ const glue = @import("xpu_glue.zig");
 const fixtures = @import("config_test.zig");
 const open_ = @import("xpu_open.zig");
 const forward_state = @import("xpu_forward_state.zig");
+const forward = @import("xpu_forward.zig");
+const attention = @import("xpu_attention.zig");
+const lanes = @import("lanes");
 const state = @import("xpu_state.zig");
 const t = std.testing;
 
 const Opened = open_.Opened;
 
 /// What the driver was asked, in order.
-const Event = enum { sync, free, module_destroy, kernel_destroy, list_destroy, context_destroy };
+const Event = enum { sync, free, splice, picture_free, module_destroy, kernel_destroy, list_destroy, context_destroy };
 var events: std.ArrayList(Event) = .empty;
 var sync_fails = false;
 var next_handle: usize = 0x1000;
+var picture: usize = 0; // the encoder's last picture rows
+var drain_fails_after_splice = false;
 var live: usize = 0;
 
 fn note(e: Event) void {
@@ -55,13 +60,25 @@ fn allocDevice(_: ze.H, _: *const ze.DeviceAllocDesc, size: usize, _: usize, _: 
 }
 
 fn memFree(_: ze.H, p: ?*anyopaque) callconv(.c) u32 {
-    note(.free);
+    note(if (@intFromPtr(p) == picture) .picture_free else .free);
     live -= 1;
     std.c.free(p);
     return 0;
 }
 
-fn appendCopy(_: ze.H, _: ?*anyopaque, _: ?*const anyopaque, _: usize, _: ze.H, _: u32, _: ?[*]ze.H) callconv(.c) u32 {
+fn appendCopy(_: ze.H, _: ?*anyopaque, src: ?*const anyopaque, _: usize, _: ze.H, _: u32, _: ?[*]ze.H) callconv(.c) u32 {
+    if (picture != 0 and @intFromPtr(src) == picture) {
+        note(.splice);
+        sync_fails = drain_fails_after_splice;
+    }
+    return 0;
+}
+
+fn setArgument(_: ze.H, _: u32, _: usize, _: ?*const anyopaque) callconv(.c) u32 {
+    return 0;
+}
+
+fn appendLaunch(_: ze.H, _: ze.H, _: *const ze.GroupCount, _: ze.H, _: u32, _: ?[*]ze.H) callconv(.c) u32 {
     return 0;
 }
 
@@ -105,6 +122,8 @@ fn driver() xpu.Driver {
     d.api.zeMemFree = memFree;
     d.api.zeCommandListAppendMemoryCopy = appendCopy;
     d.api.zeCommandListHostSynchronize = hostSync;
+    d.api.zeKernelSetArgumentValue = setArgument;
+    d.api.zeCommandListAppendLaunchKernel = appendLaunch;
     d.x.zeCommandListAppendMemoryFill = appendFill;
     d.x.zeModuleDestroy = moduleDestroy;
     d.x.zeKernelDestroy = kernelDestroy;
@@ -117,6 +136,21 @@ fn driver() xpu.Driver {
 fn reset() void {
     events.clearRetainingCapacity();
     sync_fails = false;
+    drain_fails_after_splice = false;
+    picture = 0;
+}
+
+/// Gives every weight under `v` a non-null address nothing reads, and the tile count the dispatchers check.
+fn fakeWeights(v: anytype, tiles: u32) void {
+    const T = @TypeOf(v.*);
+    if (T == u64) v.* = 1 << 32 else switch (@typeInfo(T)) {
+        .@"struct" => |s| inline for (s.field_names) |name| {
+            if (comptime std.mem.eql(u8, name, "n_tiles")) v.n_tiles = tiles else fakeWeights(&@field(v.*, name), tiles);
+        },
+        .array => for (v) |*e| fakeWeights(e, tiles),
+        .pointer => |ptr| if (ptr.size == .slice) for (v.*) |*e| fakeWeights(e, tiles),
+        else => {},
+    }
 }
 
 /// An open of the tiny Mini up to `made` = 6 (kernels and bump) or 9 (experts, state pool and view as well).
@@ -125,7 +159,7 @@ const Fixture = struct {
     o: *Opened,
     plan: plan_.Plan,
 
-    fn init(f: *Fixture, made: u8) !void {
+    fn init(f: *Fixture, made: u8, prompt_path: bool) !void {
         const gpa = t.allocator;
         f.arena = .init(gpa);
         var why: config.Why = .{};
@@ -139,15 +173,22 @@ const Fixture = struct {
         o.ctx = .{ .d = &o.drv, .gpu = .{ .lib = o.drv.lib, .api = o.drv.api, .driver = null, .device = null, .context = null, .props = .{} } };
         o.stream = .{ .ctx = &o.ctx, .list = handle() };
         o.stream_ok = true;
+        o.tower = null;
         o.c = c;
         o.ck = .{ .gpa = gpa, .io = t.io };
         o.loaded = .{ .text = .{ .gpa = gpa, .c = c, .p = f.plan }, .gpa = gpa, .attn = &.{} };
         const layers = try gpa.alloc(@TypeOf(o.loaded.text.layers[0]), c.text.layers);
         @memset(std.mem.sliceAsBytes(layers), 0);
         o.loaded.text.layers = layers;
+        o.loaded.text.attn_queries = try gpa.alloc(u64, c.text.layers);
+        @memset(o.loaded.text.attn_queries, 0x1000);
+        o.loaded.text.mlp_queries = try gpa.alloc(u64, c.text.layers);
+        @memset(o.loaded.text.mlp_queries, 0x1000);
+        o.loaded.attn = try gpa.alloc(@TypeOf(o.loaded.attn[0]), c.text.layers);
+        @memset(std.mem.sliceAsBytes(o.loaded.attn), 0);
         const arena = try open_.X.Buffer.alloc(.{ .ctx = &o.ctx, .stream = o.stream }, 4096);
         try o.loaded.text.buffers.append(gpa, arena);
-        o.kern = try open_.F.load(&o.ctx, .{ .glue = "g", .loop = "l", .attention = .{ "a", "a" }, .proj_p = "p" }, c.text, true);
+        o.kern = try open_.F.load(&o.ctx, .{ .glue = "g", .loop = "l", .attention = .{ "a", "a" }, .proj_p = "p" }, c.text, prompt_path);
         o.bump = .{ .ctx = &o.ctx, .gpa = gpa };
         _ = try o.bump.alloc(4096);
         _ = try o.bump.alloc(64);
@@ -181,7 +222,7 @@ fn expectDrainedBeforeAnyRelease() !void {
 test "inkling2 xpu teardown: a close and every unwind depth drain the stream before the first release" {
     for ([_]u8{ 6, 9 }) |made| {
         var f: Fixture = undefined;
-        try f.init(made);
+        try f.init(made, true);
         defer f.deinit();
         reset();
         f.o.deinit();
@@ -192,7 +233,7 @@ test "inkling2 xpu teardown: a close and every unwind depth drain the stream bef
 
 test "inkling2 xpu teardown: a stream that does not drain keeps every allocation, module and the context" {
     var f: Fixture = undefined;
-    try f.init(9);
+    try f.init(9, true);
     defer f.deinit();
     const held = live;
     reset();
@@ -205,4 +246,113 @@ test "inkling2 xpu teardown: a stream that does not drain keeps every allocation
     f.o.deinit();
     try expectDrainedBeforeAnyRelease();
     try t.expectEqual(@as(usize, 0), live);
+}
+
+const B = open_.Backend;
+
+fn encodePicture(ctx: *anyopaque, _: lanes.stream.Image) anyerror!@import("xpu_backend.zig").Picture {
+    const o: *Opened = @ptrCast(@alignCast(ctx));
+    const rows = try xpu.DeviceBuffer.alloc(&o.ctx, 4096);
+    picture = @intFromPtr(rows.ptr);
+    return .{ .ptr = rows.ptr, .handle = rows.len };
+}
+
+fn freePicture(ctx: *anyopaque, p: @import("xpu_backend.zig").Picture) void {
+    const o: *Opened = @ptrCast(@alignCast(ctx));
+    var buf: xpu.DeviceBuffer = .{ .ctx = &o.ctx, .ptr = p.ptr, .len = p.handle };
+    buf.free();
+}
+
+/// The routed experts stand outside what these tests check.
+fn noExperts(_: *anyopaque, _: u32, _: forward.Ptr, _: forward.Ptr, _: u32, _: forward.Ptr) anyerror!void {}
+
+/// The lane backend over the fixture's open, with a prompt of up to 64 rows whose first 6 are a picture's.
+const Served = struct {
+    f: Fixture,
+    b: B,
+    s: lanes.Stream,
+    prompt: [64]u32,
+    images: [1]lanes.stream.Image,
+
+    fn init(x: *Served, rows: usize) !void {
+        try x.f.init(9, false);
+        const o = x.f.o;
+        const t_ = o.c.text;
+        const stride = @max(attention.slotsFor(o.view.state.global, 1024), attention.slotsFor(o.view.state.sliding, 1024));
+        o.x = try forward.Scratch.init(&o.bump, t_, .{ .rows = 64, .entries = 64 * t_.local.q * stride });
+        try open_.F.stackNorms(o.stream, o.loaded, &o.x, &o.bump);
+        const g = try glue.Geometry.fromText(t_);
+        const tiles: u32 = @intCast(g.vocab / 16);
+        const w = &o.loaded.text;
+        fakeWeights(&w.layers, tiles);
+        fakeWeights(&o.loaded.attn, tiles);
+        inline for (.{ &w.embed, &w.embed_norm, &w.norm, &w.output_query, &w.unembed, &o.loaded.head_tiles }) |a| fakeWeights(a, tiles);
+        x.b = B.init(t.allocator, .{ .stream = o.stream, .k = &o.kern, .loaded = &o.loaded, .x = &o.x, .ex = .{ .ctx = o, .run = noExperts }, .pool = &o.pool, .state = &o.view.state, .context = 1024, .vocab = g.vocab, .unpadded = g.unpadded_vocab, .streams = 1, .encoder = .{ .ctx = o, .encode = encodePicture, .free = freePicture } });
+        x.prompt = @splat(1);
+        x.images = .{.{ .pixels = &.{}, .gh = 2, .gw = 3, .at = 0, .tokens = 6 }};
+        x.s = try lanes.Stream.init(t.allocator, .{ .id = "p", .prompt = x.prompt[0..rows], .max_new = 4, .eos = &.{}, .images = &x.images });
+    }
+
+    fn prefill(x: *Served) !void {
+        return x.b.backend().vtable.prefill(&x.b, &x.s);
+    }
+
+    fn deinit(x: *Served) void {
+        x.s.deinit(t.allocator);
+        x.b.deinit();
+        x.f.o.deinit();
+        x.f.deinit();
+    }
+};
+
+/// The picture is freed once, after a drain that follows the queued splice.
+fn expectDrainedBeforePictureFree() !void {
+    const splice = first(.splice) orelse return error.NoSplice;
+    const freed = first(.picture_free) orelse return error.PictureNotFreed;
+    try t.expect(splice < freed);
+    try t.expect(std.mem.indexOfScalar(Event, events.items[splice..freed], .sync) != null);
+    try t.expectEqual(@as(usize, 1), std.mem.count(Event, events.items, &.{.picture_free}));
+}
+
+test "inkling2 xpu teardown: a pictured prefill that fails after its splice drains before the picture is freed" {
+    var x: Served = undefined;
+    reset();
+    try x.init(64); // no prompt projections: 64 rows fail at the first one, the splice already queued
+    defer x.deinit();
+    try t.expectError(error.Inkling2PromptKernels, x.prefill());
+    try expectDrainedBeforePictureFree();
+}
+
+test "inkling2 xpu teardown: a picture whose drain fails is held until a later drain succeeds" {
+    var x: Served = undefined;
+    reset();
+    try x.init(64);
+    defer x.deinit();
+    drain_fails_after_splice = true;
+    try t.expectError(error.Inkling2PromptKernels, x.prefill());
+    try t.expect(first(.picture_free) == null);
+    try t.expectEqual(@as(usize, 1), x.b.held.list.items.len);
+    sync_fails = false;
+    x.b.deinit(); // the shutdown frees what was held
+    x.b.held = .{};
+    try expectDrainedBeforePictureFree();
+}
+
+test "inkling2 xpu teardown: a release and a shutdown drain before they free a served picture" {
+    for ([_]bool{ false, true }) |shutdown| {
+        var x: Served = undefined;
+        reset();
+        try x.init(16); // up to 32 rows take the decode projections, so this prefill succeeds
+        defer x.deinit();
+        try x.prefill();
+        try t.expect(first(.picture_free) == null);
+        const before = events.items.len;
+        if (shutdown) {
+            x.b.deinit();
+            x.b.lane = @splat(null);
+            x.b.held = .{};
+        } else x.b.backend().vtable.release(&x.b, &x.s);
+        try expectDrainedBeforePictureFree();
+        try t.expectEqual(Event.sync, events.items[before]);
+    }
 }
