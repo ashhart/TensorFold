@@ -5,13 +5,16 @@ const core = @import("core");
 const espa = core.espa_expert_stream;
 const pack = @import("ssd_expert_pack.zig");
 const manifest = @import("ssd_expert_manifest.zig");
+pub const uring = @import("ssd_expert_uring.zig");
 
 const Io = std.Io;
 const is_linux = builtin.os.tag == .linux;
 const linux = if (is_linux) std.os.linux else struct {};
 
-pub const page_align: usize = @intCast(espa.page_align);
-pub const max_batch_depth: usize = 32;
+pub const page_align = uring.page_align;
+pub const max_batch_depth = uring.max_batch_depth;
+pub const max_sqe_bytes = uring.max_sqe_bytes;
+pub const sqeChunkLen = uring.sqeChunkLen;
 
 pub const ReaderError = error{
     UnalignedOffset,
@@ -35,10 +38,8 @@ pub const OpenOptions = struct {
     prefer_uring: bool = true,
 };
 
-pub const RawSpan = struct {
-    offset: u64,
-    buf: []u8,
-};
+pub const RawSpan = uring.RawSpan;
+pub const ReadStats = uring.ReadStats;
 
 pub const ReadRequest = struct {
     expert: espa.ExpertId,
@@ -48,14 +49,6 @@ pub const ReadRequest = struct {
 pub const SlotRead = struct {
     expert: espa.ExpertId,
     slot: u32,
-};
-
-pub const ReadStats = struct {
-    rows_read: u64 = 0,
-    bytes_read: u64 = 0,
-    batches: u64 = 0,
-    short_read_retries: u64 = 0,
-    verifications: u64 = 0,
 };
 
 /// Contiguous 4 KiB-aligned slot slab (owned host memory or external CUDA unified/managed memory).
@@ -304,117 +297,44 @@ pub const Reader = struct {
         for (chunk) |sp| {
             var done: usize = 0;
             while (done < sp.buf.len) {
+                const ask = sqeChunkLen(sp.buf.len - done);
                 const off_i64 = std.math.cast(i64, sp.offset + done) orelse return error.OutOfBounds;
-                const rc = sysPread(self.fd, sp.buf.ptr + done, sp.buf.len - done, off_i64);
+                const rc = sysPread(self.fd, sp.buf.ptr + done, ask, off_i64);
                 switch (linux.errno(rc)) {
                     .SUCCESS => {},
                     .INTR => continue,
                     else => return error.ReadFailed,
                 }
                 if (rc == 0) return error.ShortRead;
-                if (rc > sp.buf.len - done) return error.ReadFailed;
-                if (self.direct_io and rc < sp.buf.len - done and (rc & (page_align - 1)) != 0) {
+                if (rc > ask) return error.ReadFailed;
+                if (self.direct_io and rc < ask and (rc & (page_align - 1)) != 0) {
                     return error.ShortRead;
                 }
                 done += rc;
-                if (done < sp.buf.len) self.stats.short_read_retries += 1;
+                if (rc < ask) self.stats.short_read_retries += 1;
             }
         }
     }
 
     fn readChunkUring(self: *Reader, ring: *linux.IoUring, chunk: []const RawSpan) !void {
         if (comptime !is_linux) unreachable;
-        const State = enum { pending, inflight, done };
-        var states: [max_batch_depth]State = @splat(.pending);
-        var remaining: [max_batch_depth]usize = @splat(0);
-        for (chunk, 0..) |sp, i| remaining[i] = sp.buf.len;
-
-        var done_count: usize = 0;
-        var in_flight: usize = 0;
-        var first_err: ?anyerror = null;
-        var cqes: [max_batch_depth]linux.io_uring_cqe = undefined;
-
-        while ((first_err == null and done_count < chunk.len) or in_flight > 0) {
-            if (first_err == null) {
-                var submitted: usize = 0;
-                for (0..chunk.len) |i| {
-                    if (in_flight + submitted >= max_batch_depth) break;
-                    if (states[i] != .pending) continue;
-                    const sp = chunk[i];
-                    const done = sp.buf.len - remaining[i];
-                    const slice = sp.buf[done..];
-                    const off = sp.offset + done;
-                    _ = ring.read(@intCast(i), self.fd, .{ .buffer = slice }, off) catch {
-                        first_err = error.ReadFailed;
-                        break;
-                    };
-                    states[i] = .inflight;
-                    submitted += 1;
-                }
-                if (submitted > 0) {
-                    const taken = ring.submit() catch {
-                        first_err = first_err orelse error.ReadFailed;
-                        break;
-                    };
-                    in_flight += taken;
-                    if (taken < submitted) first_err = first_err orelse error.ReadFailed;
-                } else if (in_flight == 0 and first_err == null) {
-                    return error.ReadFailed;
-                }
-            }
-            if (in_flight == 0) break;
-
-            const n = ring.copy_cqes(cqes[0..], 1) catch {
-                first_err = first_err orelse error.ReadFailed;
-                break;
-            };
-            for (cqes[0..n]) |c| {
-                if (in_flight == 0) {
-                    first_err = first_err orelse error.ReadFailed;
-                    break;
-                }
-                in_flight -= 1;
-                if (c.user_data >= chunk.len) {
-                    first_err = first_err orelse error.ReadFailed;
-                    continue;
-                }
-                const idx: usize = @intCast(c.user_data);
-                if (c.res < 0) {
-                    if (c.res == -@as(i32, @backingInt(linux.E.INTR))) {
-                        states[idx] = .pending;
-                        continue;
-                    }
-                    first_err = first_err orelse error.ReadFailed;
-                    states[idx] = .done;
-                    continue;
-                }
-                if (c.res == 0) {
-                    first_err = first_err orelse error.ShortRead;
-                    states[idx] = .done;
-                    continue;
-                }
-                const got: usize = @intCast(c.res);
-                if (got > remaining[idx]) {
-                    first_err = first_err orelse error.ReadFailed;
-                    states[idx] = .done;
-                    continue;
-                }
-                if (self.direct_io and got < remaining[idx] and (got & (page_align - 1)) != 0) {
-                    first_err = first_err orelse error.ShortRead;
-                    states[idx] = .done;
-                    continue;
-                }
-                remaining[idx] -= got;
-                if (remaining[idx] == 0) {
-                    states[idx] = .done;
-                    done_count += 1;
-                } else {
-                    states[idx] = .pending;
-                    self.stats.short_read_retries += 1;
-                }
-            }
+        var retired = false;
+        const res = uring.runUringChunk(
+            linux.IoUring,
+            linux.io_uring_cqe,
+            -@as(i32, @backingInt(linux.E.INTR)),
+            ring,
+            self.fd,
+            chunk,
+            self.direct_io,
+            &self.stats,
+            &retired,
+        );
+        if (retired) {
+            self.ring = null;
+            self.backend = .pread;
         }
-        if (first_err) |err| return err;
+        return res;
     }
 };
 
