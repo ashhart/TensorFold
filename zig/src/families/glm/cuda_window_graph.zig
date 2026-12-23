@@ -5,6 +5,7 @@ const fw = @import("cuda_forward.zig");
 const latent = @import("cuda_latent.zig");
 const sparse = @import("cuda_sparse.zig");
 const dsa_block = @import("cuda_dsa_block.zig");
+const kv_host = @import("cuda_kv_host.zig");
 
 const kg = cuda.keyed_graph;
 
@@ -65,7 +66,16 @@ fn pass(f: *const fw.Forward) kg.Hash {
     h.fixed(@intFromBool(f.ring));
     h.fixed(@backingInt(std.meta.activeTag(f.exchange)));
     h.values(&[_]u64{@intFromPtr(f.ranks[0].b)});
+    gather(&h);
     return h;
+}
+
+/// TF_GLM_KV_HOST's gather (made once, never freed): the buffers its launches take, so another never replays.
+fn gather(h: *kg.Hash) void {
+    const g = if (kv_host.active) |*x| x else return h.values(&[_]u64{0});
+    h.values(&[_]u64{ g.slot_of.ptr, g.list.ptr, g.slots.ptr, g.n.ptr, g.prev_of.ptr, g.prev_rows.ptr, g.prev_n.ptr, g.cache.ptr, g.over_dev });
+    h.fixed(g.cap);
+    h.fixed(g.row_bytes);
 }
 
 /// A sequence's host values for `rows` rows: buffers, KDA state halves, 512-key chunks, each latent layer's branches.
@@ -79,8 +89,8 @@ fn sequence(h: *kg.Hash, r: fw.Rank, st: anytype, rows: usize) void {
         .mla => |a| {
             const c = st.caches[di];
             di += 1;
-            h.values(&[_]u64{ c.lc, c.ls, c.ik, c.ig, c.pk, c.pk_rows, c.pt, c.ps, c.pks });
-            h.fixed(@intFromBool(st.pos < a.dense_limit));
+            h.values(&[_]u64{ c.lc, c.ls, c.ik, c.ig, c.pk, c.pk_rows, c.pt, c.ps, c.pks, c.pkt });
+            h.fixed(dsa_block.denseRows(a, st.pos, rows)); // rows the dense kernel takes, not only if it runs
             const scored = dsa_block.sparseRows(a, st.pos, rows);
             h.fixed(@intFromBool(scored));
             if (!scored) continue;
