@@ -151,7 +151,7 @@ fn alignTerm(magnitude: u32, shift: i32, negative: bool) i32 {
     return if (negative) -t else t;
 }
 
-// Match clef_mma.metal. Each BF16 product and the incoming FP32 accumulator share two guard bits.
+// Opt-in clef_gb10_mma.metal only. Each BF16 product and the incoming FP32 accumulator share two guard bits.
 fn mma(comptime width: usize, acc: f32, a: *const [width]f64, b: *const [width]f64) f32 {
     const bits: u32 = @bitCast(acc);
     const ea: i32 = @as(i32, @intCast((bits >> 23) & 255)) - 127;
@@ -333,12 +333,20 @@ fn contextValue(p: []const f64, v: []const f64, stride: usize, queries: usize) f
     return sum;
 }
 
-fn attention(q: []const f64, k: []const f64, v: []const f64, stride: usize, queries: usize, p: []f64, out: []f64) void {
+fn strictDot(a: []const f64, b: []const f64, stride: usize) f32 {
+    @setFloatMode(.strict);
+    var acc: f32 = 0;
+    for (a, 0..) |x, i| acc = @mulAdd(f32, narrow(x), narrow(b[i * stride]), acc);
+    return acc;
+}
+
+fn attention(comptime gb10: bool, q: []const f64, k: []const f64, v: []const f64, stride: usize, queries: usize, p: []f64, out: []f64) void {
     @setFloatMode(.strict);
     const scale = narrow(1 / @sqrt(@as(f64, @floatFromInt(q.len))));
     var high = -std.math.inf(f32);
     for (p, 0..) |*x, j| {
-        const s = queryKey(q, k[j * stride ..][0..q.len], queries, p.len) * scale;
+        const key = k[j * stride ..][0..q.len];
+        const s = (if (gb10) queryKey(q, key, queries, p.len) else strictDot(q, key, 1)) * scale;
         high = @max(high, s);
         x.* = s;
     }
@@ -350,17 +358,56 @@ fn attention(q: []const f64, k: []const f64, v: []const f64, stride: usize, quer
     }
     const denom = sum.total();
     for (p) |*x| x.* = narrow(x.*) / denom;
-    for (out, 0..) |*x, d| x.* = bf16.round32(contextValue(p, v[d..], stride, queries));
+    for (out, 0..) |*x, d| x.* = bf16.round32(if (gb10) contextValue(p, v[d..], stride, queries) else strictDot(p, v[d..], stride));
 }
 
-const device_math: ref.DeviceMath = .{
-    .layer_norm = layerNorm,
-    .gelu = gelu,
-    .attention = attention,
-    .summary = summary,
-    .prior = prior,
-    .cosine = cosine,
-};
+fn mathFor(comptime gb10: bool) ref.DeviceMath {
+    const Impl = struct {
+        fn apply(q: []const f64, k: []const f64, v: []const f64, stride: usize, queries: usize, p: []f64, out: []f64) void {
+            attention(gb10, q, k, v, stride, queries, p, out);
+        }
+    };
+    return .{
+        .layer_norm = layerNorm,
+        .gelu = gelu,
+        .attention = Impl.apply,
+        .summary = summary,
+        .prior = prior,
+        .cosine = cosine,
+    };
+}
+const strict_math = mathFor(false);
+const gb10_math = mathFor(true);
+
+test "Clef-2 strict head preserves a cancellation residual and the smallest BF16 subnormal" {
+    const ones: [16]f64 = @splat(1);
+    var x: [16]f64 = @splat(0);
+    @memcpy(x[0..3], &[_]f64{ 1, -1, 0x1p-30 });
+    try std.testing.expectEqual(@as(u32, 0x30800000), @as(u32, @bitCast(strictDot(&x, &ones, 1))));
+    try std.testing.expectEqual(@as(f32, 0), queryKey(&x, &ones, 3, 300));
+    x = @splat(0);
+    x[0] = 0x1p-133;
+    try std.testing.expectEqual(@as(u16, 1), bf16.bits(strictDot(&x, &ones, 1)));
+    try std.testing.expectEqual(@as(f32, 0), queryKey(&x, &ones, 3, 300));
+    const interleaved = [_]f64{ 1, 5, -1, 5, 0x1p-30, 5 };
+    try std.testing.expectEqual(@as(f32, 0x1p-30), strictDot(ones[0..3], &interleaved, 2));
+}
+
+test "Clef-2 joint attention selects strict query-key arithmetic unless GB10 replay is requested" {
+    const q: [64]f64 = @splat(1);
+    var keys: [128]f64 = @splat(0);
+    @memcpy(keys[0..3], &[_]f64{ 0x1p20, -0x1p20, 0x1p-6 });
+
+    var p: [2]f64 = undefined;
+    var out: [1]f64 = undefined;
+    var v: [128]f64 = @splat(0);
+    v[0] = 1;
+    v[64] = -1;
+    strict_math.attention(&q, &keys, &v, 64, 3, &p, &out);
+    try std.testing.expect(out[0] > 0);
+    gb10_math.attention(&q, &keys, &v, 64, 3, &p, &out);
+    try std.testing.expectEqual(@as(f64, 0), out[0]);
+}
 
 test "Clef-2 device sums preserve lane, warp and block cancellation" {
     var sum: Sum = .{};
@@ -490,10 +537,10 @@ pub fn scratchBytes(rows: usize, questions: usize, options: usize) usize {
 
 /// One validated lane record, with row-major BF16 final-norm activations and lexical table.
 pub fn forward(a: Allocator, w: *const tensors.Weights, hidden: []const u16, rec: ref.Record, table: ref.Table, out: []u16) !void {
-    return projected(a, w, hidden, rec, table, out, null);
+    return projected(a, w, hidden, rec, table, out, null, false);
 }
 
-pub fn projected(a: Allocator, w: *const tensors.Weights, hidden: []const u16, rec: ref.Record, table: ref.Table, out: []u16, projector: ?ref.Projector) !void {
+pub fn projected(a: Allocator, w: *const tensors.Weights, hidden: []const u16, rec: ref.Record, table: ref.Table, out: []u16, projector: ?ref.Projector, gb10: bool) !void {
     const h: usize = w.cfg.hidden_size;
     const width: usize = w.cfg.width;
     const rows = rec.ids.len;
@@ -520,7 +567,7 @@ pub fn projected(a: Allocator, w: *const tensors.Weights, hidden: []const u16, r
     const bytes = std.mem.sliceAsBytes(buf);
     var record = std.heap.FixedBufferAllocator.init(bytes[0..size.record]);
     var layer = std.heap.FixedBufferAllocator.init(bytes[size.record..]);
-    const c: ref.Ctx = .{ .a = record.allocator(), .mode = .bf16, .projection = project, .projector = projector, .layer_scratch = &layer, .device_math = &device_math };
+    const c: ref.Ctx = .{ .a = record.allocator(), .mode = .bf16, .projection = project, .projector = projector, .layer_scratch = &layer, .device_math = if (gb10) &gb10_math else &strict_math };
     const x = try c.a.alloc(f64, hidden.len);
     for (x, hidden) |*dst, src| dst.* = bf16.value(src);
     const scores = try ref.logits(c, w, x, rec, table);
