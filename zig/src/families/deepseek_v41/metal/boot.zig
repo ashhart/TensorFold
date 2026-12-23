@@ -181,7 +181,10 @@ pub const Boot = struct {
         const kv_reserve = estimatedKvBytes(c, slots, limit, ps);
         const cache_bytes = resolveCacheBytes(tail, o.cache_bytes, b.device.allocated() +| kv_reserve, b.device.maxWorkingSet());
         if (o.bound) |bn| try bn.referenced();
-        const served = try serve.Metal.open(a, .{ .env = env, .top = &b.w.top, .dspark = if (b.ds) |*w| w else null, .owner = .{ .ctx = b, .close = close }, .resident = if (b.w.resident) |*wr| wr else null, .images = if (b.vw != null) .{ .io = io, .tokens = o.image_tokens, .count = o.max_images } else null, .front = front }, .{ .slots = slots, .limit = limit, .drafts = o.drafts, .cache_bytes = cache_bytes, .prompt = .{ .chunk = if (b.p.xnax != null and (mtl.ResidencySet.totalRam() orelse 0) >= 384 << 30 and limit >= 8192) 8192 else 4096, .replay = replay }, .steps = if (tail) false else o.steps, .decode_share = o.decode_share, .gpu_chain = try environment.read(bool, "TF_DSV41_MARKOV_GPU", true), .narrow = blocks.narrow, .round_prof = o.round_prof, .front_timing = front_timing, .pool = ps, .markov_topk = markov_topk, .identity = try identity(a, io, dir, b.device, b.ds != null, o.bound) });
+        const served = try serve.Metal.open(a, .{ .env = env, .top = &b.w.top, .dspark = if (b.ds) |*w| w else null, .owner = .{ .ctx = b, .close = close }, .resident = if (b.w.resident) |*wr| wr else null, .images = if (b.vw != null) .{ .io = io, .tokens = o.image_tokens, .count = o.max_images } else null, .front = front }, .{ .slots = slots, .limit = limit, .drafts = o.drafts, .cache_bytes = cache_bytes, .prompt = blk: {
+            const pc = defaultPromptChunk(b.p.xnax != null, mtl.ResidencySet.totalRam() orelse 0, limit);
+            break :blk .{ .chunk = pc.chunk, .seg = pc.seg, .replay = replay };
+        }, .steps = if (tail) false else o.steps, .decode_share = o.decode_share, .gpu_chain = try environment.read(bool, "TF_DSV41_MARKOV_GPU", true), .narrow = blocks.narrow, .round_prof = o.round_prof, .front_timing = front_timing, .pool = ps, .markov_topk = markov_topk, .identity = try identity(a, io, dir, b.device, b.ds != null, o.bound) });
         front_owned = false;
         return served;
     }
@@ -520,4 +523,24 @@ test "dsv41 metal prompt cache: default auto-sizes safely from working set, 0 an
     try std.testing.expectEqual(24 * gib, resolveCacheBytes(false, 24 * gib, 210 * gib, 384 * gib));
     try std.testing.expectEqual(@as(u64, 0), resolveCacheBytes(true, null, 50 * gib, 384 * gib));
     try std.testing.expectEqual(@as(u64, 0), resolveCacheBytes(true, 8 * gib, 50 * gib, 384 * gib));
+}
+
+/// Prompt chunk size and Engram segment policy: 16384 on 384+ GiB M5+ Macs, 8192 if limit allows, else 4096.
+pub fn defaultPromptChunk(has_xnax: bool, total_ram: u64, limit: u32) struct { chunk: u32, seg: u32 } {
+    if (has_xnax and total_ram >= 384 << 30) {
+        if (limit >= 16384) return .{ .chunk = 16384, .seg = 25 };
+        if (limit >= 8192) return .{ .chunk = 8192, .seg = 50 };
+    }
+    return .{ .chunk = 4096, .seg = 30 };
+}
+
+test "dsv41 metal prompt chunk: 16384 on 384+ GiB NAX Macs, clean fallback for smaller limits and RAM" {
+    const gib: u64 = 1 << 30;
+    try std.testing.expectEqual(@as(u32, 16384), defaultPromptChunk(true, 512 * gib, 262144).chunk);
+    try std.testing.expectEqual(@as(u32, 25), defaultPromptChunk(true, 512 * gib, 16384).seg);
+    try std.testing.expectEqual(@as(u32, 8192), defaultPromptChunk(true, 384 * gib, 8192).chunk);
+    try std.testing.expectEqual(@as(u32, 50), defaultPromptChunk(true, 384 * gib, 8192).seg);
+    try std.testing.expectEqual(@as(u32, 4096), defaultPromptChunk(true, 384 * gib, 4096).chunk);
+    try std.testing.expectEqual(@as(u32, 30), defaultPromptChunk(true, 256 * gib, 262144).seg);
+    try std.testing.expectEqual(@as(u32, 4096), defaultPromptChunk(false, 512 * gib, 262144).chunk);
 }

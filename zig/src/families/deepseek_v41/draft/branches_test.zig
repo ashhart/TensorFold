@@ -229,3 +229,158 @@ fn nativeWindow(t: *twin.Twin, start: u64, tokens: []const u32, parents: []const
     try t.target().window(&.{.{ .slot = 0, .start = start, .tokens = tokens, .parents = parents, .draws = draws, .sampling = null }}, &outs);
     t.drop(0);
 }
+
+/// Metal `tree.zig` taps lifecycle: `window` maps only chain 0 (`unrun` on siblings) until `keep` promotes.
+const DeferredShadowTwin = struct {
+    t: *twin.Twin,
+    live: [4]bool = @splat(false),
+    rows: [4]u8 = @splat(0),
+    parents: [4][branches.max_rows]i32 = undefined,
+    rowmap: [4][branches.max_rows]u32 = undefined,
+    keeps: u64 = 0,
+
+    fn target(d: *DeferredShadowTwin) iface.Target {
+        return .{ .ptr = d, .vtable = &vtable };
+    }
+    const vtable: iface.Target.VTable = .{ .prefill = prefill, .window = window, .keep = keep, .taps = taps, .release = release };
+    fn self(p: *anyopaque) *DeferredShadowTwin {
+        return @ptrCast(@alignCast(p));
+    }
+    fn prefill(p: *anyopaque, slot: u32, tokens: []const u32, smp: ?@import("lanes").Sampling, draw: u64) anyerror!u32 {
+        const d = self(p);
+        d.live[slot] = false;
+        return d.t.target().prefill(slot, tokens, smp, draw);
+    }
+    fn window(p: *anyopaque, segs: []const iface.Segment, choices: [][]u32) anyerror!void {
+        const d = self(p);
+        try d.t.target().window(segs, choices);
+        for (segs) |g| {
+            const ps = g.parents orelse {
+                d.live[g.slot] = false;
+                continue;
+            };
+            d.rows[g.slot] = @intCast(ps.len);
+            @memcpy(d.parents[g.slot][0..ps.len], ps);
+            @memset(d.rowmap[g.slot][0..ps.len], branches.unrun);
+            // Chain 0: row 0 followed by each parent's first child; sibling rows stay unrun until `keep`.
+            var at: usize = 0;
+            var ci: u32 = 0;
+            while (true) {
+                d.rowmap[g.slot][at] = ci;
+                ci += 1;
+                var next_row: ?usize = null;
+                for (at + 1..ps.len) |r| if (ps[r] == @as(i32, @intCast(at))) {
+                    next_row = r;
+                    break;
+                };
+                at = next_row orelse break;
+            }
+            d.live[g.slot] = true;
+        }
+    }
+    fn keep(p: *anyopaque, slot: u32, path: []const u32) anyerror!void {
+        const d = self(p);
+        try d.t.target().keep(slot, path);
+        d.keeps += 1;
+        if (d.live[slot]) {
+            @memset(d.rowmap[slot][0..d.rows[slot]], branches.unrun);
+            for (path, 0..) |r, i| d.rowmap[slot][r] = @intCast(i);
+        }
+    }
+    fn taps(p: *anyopaque, slot: u32) iface.Taps {
+        const d = self(p);
+        var tp = d.t.target().taps(slot);
+        tp.map = if (d.live[slot]) d.rowmap[slot][0..d.rows[slot]] else null;
+        return tp;
+    }
+    fn release(p: *anyopaque, slot: u32) void {
+        const d = self(p);
+        d.live[slot] = false;
+        d.t.target().release(slot);
+    }
+};
+
+test "deferred shadow tree taps: spec + TREE=2 survives sibling wins and max_tokens=8 without TreeTaps" {
+    const dims: twin.Dims = .{ .vocab = 16, .dim = 6, .block = 5, .window = 12 };
+    const prompt = [_]u32{ 3, 1, 4, 1, 5, 9, 2 };
+    const lanes_mod = @import("lanes");
+    for ([_]u32{ 8, 90 }) |max_new| {
+        const want = blk: {
+            const t = try twin.Twin.init(gpa, dims, 2);
+            defer t.deinit();
+            break :blk try t.serial(0, &prompt, max_new, null, null);
+        };
+        defer gpa.free(want);
+        const shape: @import("dspark.zig").Shape = .{ .block = dims.block, .window = dims.window, .hidden = dims.dim, .candidates = 8 };
+        const t = try twin.Twin.init(gpa, dims, 2);
+        defer t.deinit();
+        var dt: DeferredShadowTwin = .{ .t = t };
+        var o = try oracle.TreeOracle.init(gpa, want, prompt.len, dims.vocab);
+        defer o.deinit(gpa);
+        var c = try costs_mod.defaults(gpa, 64);
+        defer c.deinit(gpa);
+        const x = try ln.Lanes.init(gpa, dt.target(), o.pass(), c, .{
+            .shape = shape,
+            .slots = 1,
+            .siblings = 1,
+            .spec = .{ .on = true },
+        });
+        defer x.deinit();
+        var arena = std.heap.ArenaAllocator.init(gpa);
+        defer arena.deinit();
+        var cfg = try lanes_mod.Config.init(gpa, try x.model(arena.allocator(), 64), 16, 15);
+        defer cfg.deinit(gpa);
+        var clock: lanes_mod.fake.FixedClock = .{};
+        var e = lanes_mod.Engine.init(gpa, &cfg, x.backend(), clock.clock());
+        defer e.deinit();
+        x.attach(&e);
+        var s = try lanes_mod.Stream.init(gpa, .{ .id = "tree-spec-reg", .prompt = &prompt, .max_new = max_new, .drafts = true });
+        defer s.deinit(gpa);
+        try e.addStream(&s);
+        while (e.activeCount() > 0) try e.step();
+        try std.testing.expectEqualSlices(u32, want, s.emitted());
+        try std.testing.expectEqual(@as(u64, 0), o.off_anchor);
+        if (max_new == 90) try std.testing.expect(x.policy.trees > 0 and x.policy.sib_wins > 0);
+    }
+}
+
+test "deferred shadow tree taps: draft-before-keep promotes winning sibling taps and keeps keep() idempotent" {
+    const dims: twin.Dims = .{ .vocab = 16, .dim = 6, .block = 5, .window = 12 };
+    const prompt = [_]u32{ 3, 1, 4, 1, 5, 9, 2 };
+    const lanes_mod = @import("lanes");
+    const want = blk: {
+        const t = try twin.Twin.init(gpa, dims, 2);
+        defer t.deinit();
+        break :blk try t.serial(0, &prompt, 12, null, null);
+    };
+    defer gpa.free(want);
+    const shape: @import("dspark.zig").Shape = .{ .block = dims.block, .window = dims.window, .hidden = dims.dim, .candidates = 8 };
+    const t = try twin.Twin.init(gpa, dims, 2);
+    defer t.deinit();
+    var dt: DeferredShadowTwin = .{ .t = t };
+    var o = try oracle.TreeOracle.init(gpa, want, prompt.len, dims.vocab);
+    defer o.deinit(gpa);
+    var c = try costs_mod.defaults(gpa, 64);
+    defer c.deinit(gpa);
+    const x = try ln.Lanes.init(gpa, dt.target(), o.pass(), c, .{ .shape = shape, .slots = 1, .siblings = 1, .spec = .{ .on = true } });
+    defer x.deinit();
+    var s = try lanes_mod.Stream.init(gpa, .{ .id = "shared-tree", .prompt = &prompt, .max_new = 12, .drafts = true });
+    defer s.deinit(gpa);
+    const b = x.backend();
+    try b.prefill(&s);
+    const wrong = (want[1] + 1) % dims.vocab;
+    const wtoks = [_]u32{ wrong, want[1] };
+    const wparents = [_]i32{ -1, 0, 0 };
+    const wpos = [_]u64{ prompt.len + 1, prompt.len + 2, prompt.len + 2 };
+    var sampled: [3]u32 = undefined;
+    var drafted: [2]u32 = undefined;
+    const wins = [_]lanes_mod.backend.Window{.{ .stream = &s, .pending = want[0], .held = 0, .tokens = &wtoks, .parents = &wparents, .positions = &wpos }};
+    var outs = [_]lanes_mod.backend.Verified{.{ .sampled = &sampled, .drafts = &drafted }};
+    try b.verify(&wins, &outs);
+    // Sibling row 2 won: `draft` runs before `keep` (shared-round order) and must promote taps without TreeTaps.
+    const path = [_]u32{ 0, 2 };
+    try b.draft(&.{.{ .stream = &s, .follow = &.{ want[1], want[2] }, .rows = &path, .start = prompt.len, .position = prompt.len + 3, .depth = 5 }});
+    try std.testing.expectEqual(@as(u64, 1), dt.keeps);
+    try b.keep(&wins, &.{&path});
+    try std.testing.expectEqual(@as(u64, 1), dt.keeps);
+}

@@ -33,14 +33,19 @@ pub const Held = struct {
 };
 
 pub fn rowsTimed(pr: *Prompt, env: Env, held: *[2]Held, set: usize, li: usize, r0: u32, r1: u32) !void {
+    return rowsTimedInto(pr, env, held, set, li, r0, r1, &pr.prof);
+}
+
+/// `rowsTimed` into `prof`: the prep thread fills the other set on its own profile, merged after the join.
+pub fn rowsTimedInto(pr: *Prompt, env: Env, held: *[2]Held, set: usize, li: usize, r0: u32, r1: u32, prof: *pp.Prof) !void {
     // a set holding these rows reads nothing: the check is their digest from `ix`, never a count another chunk left
     if (r0 == 0 and held[set].holds(li, r1, rowDigest(pr, env, set, li, r1))) return;
     const t0 = pp.now();
     const s0 = pp.statsOf(env.lookup);
     defer {
         const dt = pp.now() - t0;
-        pr.prof.prep_ns += dt;
-        pr.prof.eng[li].add(dt, s0, pp.statsOf(env.lookup), @as(u64, r1 - r0) * env.c.hashCols());
+        prof.prep_ns += dt;
+        prof.eng[li].add(dt, s0, pp.statsOf(env.lookup), @as(u64, r1 - r0) * env.c.hashCols());
     }
     return engramRows(pr, env, held, set, li, r0, r1);
 }

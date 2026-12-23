@@ -161,7 +161,7 @@ pub const Early = struct {
             if (!matched or g.slot >= x.runs.len) return;
             for (group[0..j]) |prev| if (prev.slot == g.slot) return;
             if (!picks_.supported(g.sampling, c.vocab)) return;
-            if (g.draws.len != n or n == 0 or n > c.dspark_block + 1 or total_rows + n > R) return;
+            if (g.draws.len != n or n == 0 or total_rows + n > R) return;
             B = @min(B, x.blockOf(g.slot));
             const keyed = if (g.sampling) |s| s.temperature > 0 else false;
             any_keyed = any_keyed or keyed;
@@ -216,7 +216,7 @@ pub const Early = struct {
                 const m = all_plans[(j * R + acc) * slot_plan_ints ..][0..slot_plan_ints];
                 for (0..n) |r| {
                     m[r] = @intCast(g.start + r);
-                    const dest = if (r <= acc) plan_.ringRow(c, g.slot, g.start + r) else plan_.blockRow(c, g.slot, @intCast(r - acc - 1));
+                    const dest = if (r <= acc) plan_.ringRow(c, g.slot, g.start + r) else plan_.blockRow(c, g.slot, @intCast((r - acc - 1) % c.dspark_block));
                     m[R + r] = @intCast(dest);
                 }
                 const start_next = g.start + acc + 1;

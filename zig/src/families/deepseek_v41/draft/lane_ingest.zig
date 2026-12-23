@@ -29,6 +29,37 @@ pub fn ingest(x: *ln.Lanes, st: *ln.St, start: u64, rows: []const u32) !void {
     try x.pass.ingest(st.slot, start + span.skip, taps, mapped[0..span.count]);
 }
 
+/// Whether `target.taps(slot)` maps every row of `rows` (none waits on `keep` to promote a shadow branch).
+pub fn tapsReady(x: *const ln.Lanes, slot: u32, rows: []const u32) bool {
+    const span = iface.ingestSpan(rows.len, x.opts.shape.window);
+    if (span.count == 0) return true;
+    const taps = x.target.taps(slot);
+    const m = taps.map orelse return true;
+    for (rows[span.skip..]) |r| {
+        if (r >= m.len or m[r] == branches.unrun) return false;
+    }
+    return true;
+}
+
+/// Commit an open tree window before ingesting when `draft` runs ahead of `keep` and a shadow branch won.
+pub fn ensureTaps(x: *ln.Lanes, st: *ln.St, path: []const u32) !void {
+    if (!st.window_open or tapsReady(x, st.slot, path)) return;
+    try x.target.keep(st.slot, path);
+    st.len = st.base + path.len;
+    st.window_open = false;
+}
+
+/// Commit the open target window on `keep`, skipping slots already promoted by `ensureTaps`.
+pub fn keepWindow(x: *ln.Lanes, st: *ln.St, path: []const u32) !void {
+    if (st.window_open) {
+        try x.target.keep(st.slot, path);
+        st.len = st.base + path.len;
+        st.window_open = false;
+    } else if (st.len != st.base + path.len) {
+        return error.PositionMismatch;
+    }
+}
+
 /// Absorb skipped: the rows stay in the target's history, and the next ingest takes them from there.
 pub fn deferred(x: *const ln.Lanes) bool {
     return x.target.keepsHistory();

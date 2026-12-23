@@ -180,6 +180,7 @@ pub const Metal = struct {
             .calibrate = calibrate,
             .spec_default = m.early != null,
             .spec_nucleus_default = m.early != null,
+            .hybrid_default = m.dp != null and m.parts.env.c.format != .exl3 and m.parts.front == null,
             .memory = .{ .ctx = m, .read = memory },
             .health = .{ .ctx = m, .read = healthy },
             .keepalive = m.keepalive(),

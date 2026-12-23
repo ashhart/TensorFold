@@ -112,6 +112,13 @@ pub const Ctx = struct {
         try fp8.encodeWhole(&x.p.fp8, e, cv(fp8.Ref, in), cv(fp8.Ref, w.w), cv(fp8.Ref, w.s), cv(fp8.Ref, out), call, b);
     }
 
+    /// Two same-K FP8 projections on one input, each by `proj`: dual kernels' trees vary by row count (#11182).
+    pub fn projDual(x: *const Ctx, e: mtl.ComputeEncoder, in: Ref, w1: weights.Fp8, out1: Ref, w2: weights.Fp8, out2: Ref) !void {
+        if (w1.n == 0 or w1.k == 0 or w2.n == 0 or w2.k == 0) return error.UnwiredExl3Projection;
+        try x.proj(e, in, w1, out1, false);
+        try x.proj(e, in, w2, out2, false);
+    }
+
     /// The row records of a compress ratio (1 or 2) at Meta index `base`.
     pub fn byRatio(x: *const Ctx, base: usize, ratio: u32) Ref {
         return x.s.metaAt(base + (ratio - 1) * pipelines.max_rows + x.r0);

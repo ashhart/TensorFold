@@ -31,6 +31,20 @@ pub const Prof = struct {
     pub fn report(f: *const Prof, c: *const Config, rows: usize, total_ns: u64) void {
         logLines(f, c, rows, total_ns);
     }
+
+    pub fn mergePrep(f: *Prof, o: *const Prof) void {
+        f.prep_ns += o.prep_ns;
+        for (&f.eng, o.eng) |*d, s| {
+            d.ns += s.ns;
+            d.wait_ns += s.wait_ns;
+            d.lookups += s.lookups;
+            d.hits += s.hits;
+            d.waited += s.waited;
+            d.misses += s.misses;
+            d.decode_ns += s.decode_ns;
+            d.settle_ns += s.settle_ns;
+        }
+    }
 };
 
 const Stats = host.engram_rows.Stats;
