@@ -368,6 +368,105 @@ fn pictureAcross(rg: *const Rig, ids: []const u32, at: u32) !void {
     std.debug.print("SERVING picture rows {d}..{d}: served = driver, resumed at {d} and {d} = fresh: PASS\n", .{ at, at + tokens, at + 2, at + tokens + 4 });
 }
 
+/// The backend's encoder with its rows counted, failing from the `fail_at`th picture on.
+const Counted = struct {
+    o: *open.Opened,
+    fail_at: u32,
+    encoded: u32 = 0,
+    freed: u32 = 0,
+
+    fn encode(ctx: *anyopaque, image: lanes.stream.Image) anyerror!r.backend.Picture {
+        const c: *Counted = @ptrCast(@alignCast(ctx));
+        if (c.encoded + 1 >= c.fail_at) return error.PictureInjected;
+        const rows = try encodeRows(c.o, image);
+        c.encoded += 1;
+        return rows;
+    }
+
+    fn free(ctx: *anyopaque, p: r.backend.Picture) void {
+        const c: *Counted = @ptrCast(@alignCast(ctx));
+        c.freed += 1;
+        freeRows(c.o, p);
+    }
+};
+
+const Stop = struct {
+    cancelled: bool = false,
+
+    fn check(ptr: *anyopaque) bool {
+        const c: *Stop = @ptrCast(@alignCast(ptr));
+        return c.cancelled;
+    }
+};
+
+/// Two pictures in one prompt = the driver; a failed or cancelled prefill after the first frees it, and retries match.
+fn pictureFaults(rg: *const Rig, ids: []const u32) !void {
+    const g = try generated(rg, ids, 20);
+    defer rg.gpa.free(g.pixels);
+    defer rg.gpa.free(g.prompt);
+    const tokens = g.gh * g.gw;
+    const second: u32 = 20 + tokens + 60; // past the first 64-row step
+    const prompt = try rg.gpa.alloc(u32, second + tokens + 30);
+    defer rg.gpa.free(prompt);
+    @memcpy(prompt[0 .. 20 + tokens], g.prompt[0 .. 20 + tokens]);
+    @memcpy(prompt[20 + tokens .. second], ids[20..80]);
+    @memset(prompt[second..][0..tokens], rg.o.c.image_token);
+    @memcpy(prompt[second + tokens ..], ids[80..110]);
+    const images = [2]lanes.stream.Image{
+        .{ .pixels = g.pixels, .gh = g.gh, .gw = g.gw, .at = 20, .tokens = tokens, .hash = 0x2a },
+        .{ .pixels = g.pixels, .gh = g.gh, .gw = g.gw, .at = second, .tokens = tokens, .hash = 0x2b },
+    };
+    var rows = try rg.o.tower.?.encode(g.pixels, g.gh, g.gw);
+    defer rows.free();
+    const want = try rg.gpa.alloc(u32, 12);
+    defer rg.gpa.free(want);
+    const pics = [2]Pic{ .{ .at = 20, .rows = tokens, .ptr = rows.buf.ptr }, .{ .at = second, .rows = tokens, .ptr = rows.buf.ptr } };
+    try referenceRows(rg, prompt, want, &pics, null);
+    const got = try serveImages(rg, prompt, 12, null, .{}, null, &images);
+    defer rg.gpa.free(got);
+    try same("two pictures in one prompt = driver", want, got);
+    pass("two pictures in one prompt = driver");
+
+    const real = rg.b.p.encoder;
+    defer rg.b.p.encoder = real;
+    const back = rg.b.backend();
+    for ([_]bool{ false, true }) |cancel| {
+        var count: Counted = .{ .o = rg.o, .fail_at = if (cancel) 3 else 2 };
+        rg.b.p.encoder = .{ .ctx = &count, .encode = Counted.encode, .free = Counted.free };
+        var stop: Stop = .{};
+        var s = try lanes.Stream.init(rg.gpa, .{ .id = "fault", .prompt = prompt, .max_new = 1, .images = &images, .cancel_check = .{ .ptr = &stop, .check = Stop.check } });
+        defer s.deinit(rg.gpa);
+        if (try back.vtable.prefill_step.?(back.ptr, &s, 64)) return error.PrefillEndedEarly;
+        if (count.encoded != 1 or count.freed != 0) return error.PictureNotHeld;
+        stop.cancelled = cancel;
+        const expected = if (cancel) error.Cancelled else error.PictureInjected;
+        if (back.vtable.prefill_step.?(back.ptr, &s, 0)) |_| return error.PrefillDidNotFail else |e| if (e != expected) return e;
+        if (count.freed != 1) return error.PictureNotFreed;
+        rg.b.p.encoder = real;
+        const again = try serveImages(rg, prompt, 12, null, .{}, null, &images);
+        defer rg.gpa.free(again);
+        try same("pictured retry = driver", want, again);
+        pass(if (cancel) "pictured prefill cancelled after its first picture, rows freed, retry = driver" else "pictured prefill failed after its first picture, rows freed, retry = driver");
+    }
+
+    // a shutdown with a pictured lane still filling
+    var count: Counted = .{ .o = rg.o, .fail_at = 3 };
+    var parts = rg.b.p;
+    parts.encoder = .{ .ctx = &count, .encode = Counted.encode, .free = Counted.free };
+    var other = B.init(rg.gpa, parts);
+    var s = try lanes.Stream.init(rg.gpa, .{ .id = "close", .prompt = prompt, .max_new = 1, .images = &images });
+    defer s.deinit(rg.gpa);
+    const closing = other.backend();
+    if (try closing.vtable.prefill_step.?(closing.ptr, &s, 64)) return error.PrefillEndedEarly;
+    const slot = for (other.streams, 0..) |x, i| {
+        if (x == &s) break @as(u32, @intCast(i));
+    } else return error.UnknownStream;
+    other.deinit();
+    rg.o.pool.release(slot);
+    if (count.encoded != 1 or count.freed != 1) return error.PictureNotFreed;
+    pass("backend shutdown with a pictured lane filling frees its rows");
+}
+
 /// Priced copies that alternate whole matches, a first-row rejection and a prefix match.
 const Copier = struct {
     prompt_len: usize,
@@ -455,6 +554,7 @@ pub fn main(init: std.process.Init) !void {
     try pictured(&rg, ids);
     for ([_]u32{ 61, 1021 }) |at| if (ids.len >= at + 40) try pictureAcross(&rg, ids, at);
     if (pic_dir) |d| try towerMatchesRunner(&rg, io, d);
+    try pictureFaults(&rg, ids);
     try concurrent(&rg, ids);
     for ([_]u32{ 17, 64, 300 }) |cut| try resumed(&rg, ids[0..@min(ids.len, 600)], cut, null);
     pass("resumed = fresh (greedy, cuts 17, 64, 300)");
