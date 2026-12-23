@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- qwen4(cuda): add opt-in TF_QWEN4_DFLASH_PRICES_MS lone-slot pricing (#10170, thanks @jschmied)
+
 - cuda: Hy4-flash shares its small device parts (#6939, same SASS) (#11463). Thanks to @jschmied.
 
 - info tests: use the effective Metal working set for Qwen27 pricing (#11461). Thanks to @jishnuvenugopal.
