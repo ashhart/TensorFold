@@ -524,7 +524,11 @@ pub const core_wsp_readout = @embedFile("core/wsp_readout.metal");
 
 pub const core_fitq_dequant = @embedFile("core/fitq_dequant.metal");
 pub const core_fitq_rot_gemv = core_fitq_dequant ++ @embedFile("core/fitq_rot_gemv.metal");
-pub const core_utq_proj = @embedFile("utq/utq_proj.metal");
+pub const core_utq_tile = @embedFile("utq/utq_tile.h");
+pub const core_utq_proj = core_utq_tile ++ @embedFile("utq/utq_proj.metal");
+pub const core_utq_moe = core_utq_tile ++ @embedFile("utq/utq_moe.metal");
+pub const core_utq_aux = core_utq_tile ++ @embedFile("utq/utq_aux.metal");
+pub const core_utq_fused = core_utq_tile ++ @embedFile("utq/utq_seam.h") ++ core_weight_only_body ++ core_hc_activation_body ++ @embedFile("utq/utq_fused.metal");
 
 const mg_common_hdr = blk: {
     const raw = @embedFile("muse_glimmer/mg_common.h");

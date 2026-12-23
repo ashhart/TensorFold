@@ -3,7 +3,7 @@
 const std = @import("std");
 const mtl = @import("metal");
 const tf = @import("tensorfold");
-const proj = @import("utq_metal_proj");
+const proj = tf.utq_metal.proj;
 const rig_ = @import("rig.zig");
 
 const utq = tf.utq;
