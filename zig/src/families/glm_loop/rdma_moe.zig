@@ -178,6 +178,7 @@ pub const Client = struct {
     mem: []align(vl.page) u8,
     peer: vl.Peer,
     send_buf: []u8,
+    tcp_fd: posix.fd_t,
     split_layer: u32,
     hidden: u32,
     topk: u32,
@@ -201,8 +202,9 @@ pub const Client = struct {
         c.calls = 0;
 
         const fd = try connectTcp(cfg.peer_ip, cfg.port);
-        defer _ = std.c.close(fd);
+        errdefer _ = std.c.close(fd);
         try handshakeRdma(fd, &c.v, cfg.device, cfg.kind, cfg.gid, c.mem, &c.peer);
+        c.tcp_fd = fd;
         return c;
     }
 
@@ -213,6 +215,7 @@ pub const Client = struct {
         c.peer.tx.deregister(&c.peer.ep);
         c.peer.rx.deregister(&c.peer.ep);
         c.peer.ep.close();
+        _ = std.c.close(c.tcp_fd);
         c.gpa.free(c.send_buf);
         posix.munmap(c.mem);
         c.v.close();
@@ -267,12 +270,13 @@ pub const WorkerConn = struct {
     mem: []align(vl.page) u8,
     peer: vl.Peer,
     send_buf: []u8,
+    tcp_fd: posix.fd_t,
     gpa: std.mem.Allocator,
 
     pub fn accept(gpa: std.mem.Allocator, listen_fd: posix.fd_t, v: *const Verbs, dev: []const u8, kind: vqp.Kind, gid: u8) !*WorkerConn {
         const fd = std.c.accept(listen_fd, null, null);
         if (fd < 0) return error.AcceptFailed;
-        defer _ = std.c.close(fd);
+        errdefer _ = std.c.close(fd);
         const w = try gpa.create(WorkerConn);
         errdefer gpa.destroy(w);
         w.gpa = gpa;
@@ -281,6 +285,7 @@ pub const WorkerConn = struct {
         w.send_buf = try gpa.alloc(u8, tx_bytes - 64);
         errdefer gpa.free(w.send_buf);
         try handshakeRdma(fd, v, dev, kind, gid, w.mem, &w.peer);
+        w.tcp_fd = fd;
         return w;
     }
 
@@ -289,9 +294,15 @@ pub const WorkerConn = struct {
         w.peer.tx.deregister(&w.peer.ep);
         w.peer.rx.deregister(&w.peer.ep);
         w.peer.ep.close();
+        _ = std.c.close(w.tcp_fd);
         w.gpa.free(w.send_buf);
         posix.munmap(w.mem);
         w.gpa.destroy(w);
+    }
+
+    pub fn peerClosed(w: *const WorkerConn) bool {
+        var pfd = [1]posix.pollfd{.{ .fd = w.tcp_fd, .events = posix.POLL.IN | posix.POLL.HUP | posix.POLL.ERR, .revents = 0 }};
+        return std.c.poll(&pfd, 1, 0) > 0;
     }
 
     pub fn sendResp(w: *WorkerConn, seq: u32, layer: u32, rows: u32, out_bytes: []const u8) !void {

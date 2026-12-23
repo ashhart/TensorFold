@@ -100,6 +100,14 @@ pub const Kernels = struct {
     vis_qkv: mtl.Pipeline,
     vis_attn: mtl.Pipeline,
     vis_reorder: mtl.Pipeline,
+    use_nax: bool = false,
+    nax_lin_mx: ?mtl.Pipeline = null,
+    nax_lin_bf: ?mtl.Pipeline = null,
+    nax_lin_bf_f32: ?mtl.Pipeline = null,
+    nax_moe_mx_gu: ?mtl.Pipeline = null,
+    nax_moe_mx_dn: ?mtl.Pipeline = null,
+    nax_mla_q_abs_mx: ?mtl.Pipeline = null,
+    nax_mla_v_up_mx: ?mtl.Pipeline = null,
 
     const table = .{
         .{ "embed", "gl_embed_bf16" },
@@ -149,10 +157,34 @@ pub const Kernels = struct {
             @field(k, item[0]) = try mtl.Pipeline.init(device, lib, item[1], false);
             loaded = i + 1;
         }
+        k.use_nax = device.tensorUnits();
+        k.nax_lin_mx = null;
+        k.nax_lin_bf = null;
+        k.nax_lin_bf_f32 = null;
+        k.nax_moe_mx_gu = null;
+        k.nax_moe_mx_dn = null;
+        k.nax_mla_q_abs_mx = null;
+        k.nax_mla_v_up_mx = null;
+        if (k.use_nax) {
+            k.nax_lin_mx = mtl.Pipeline.init(device, lib, "gl_nax_linear_mxfp8_bf16", false) catch null;
+            k.nax_lin_bf = mtl.Pipeline.init(device, lib, "gl_nax_linear_bf16_bf16", false) catch null;
+            k.nax_lin_bf_f32 = mtl.Pipeline.init(device, lib, "gl_nax_linear_bf16_f32", false) catch null;
+            k.nax_moe_mx_gu = mtl.Pipeline.init(device, lib, "gl_nax_moe_mxfp8_gu_silu", false) catch null;
+            k.nax_moe_mx_dn = mtl.Pipeline.init(device, lib, "gl_nax_moe_mxfp8_down", false) catch null;
+            k.nax_mla_q_abs_mx = mtl.Pipeline.init(device, lib, "gl_nax_mla_q_absorb_mxfp8", false) catch null;
+            k.nax_mla_v_up_mx = mtl.Pipeline.init(device, lib, "gl_nax_mla_v_up_mxfp8", false) catch null;
+        }
         return k;
     }
 
     pub fn deinit(k: *Kernels) void {
+        if (k.nax_lin_mx) |p| p.deinit();
+        if (k.nax_lin_bf) |p| p.deinit();
+        if (k.nax_lin_bf_f32) |p| p.deinit();
+        if (k.nax_moe_mx_gu) |p| p.deinit();
+        if (k.nax_moe_mx_dn) |p| p.deinit();
+        if (k.nax_mla_q_abs_mx) |p| p.deinit();
+        if (k.nax_mla_v_up_mx) |p| p.deinit();
         inline for (table) |item| @field(k.*, item[0]).deinit();
     }
 
@@ -251,21 +283,31 @@ pub const Kernels = struct {
             const sc = w.in_dim / 32;
             try checkBuf(w.w.buf, w.w.off, @as(usize, w.out_dim) * w.in_dim);
             try checkBuf(sref.buf, sref.off, @as(usize, w.out_dim) * sc);
-            enc.setPipeline(k.lin_mxfp8);
+            const use_nax = k.use_nax and rows >= 4 and k.nax_lin_mx != null;
+            enc.setPipeline(if (use_nax) k.nax_lin_mx.? else k.lin_mxfp8);
             enc.setBuffer(x, 0, 0);
             enc.setBuffer(w.w.buf, w.w.off, 1);
             enc.setBuffer(sref.buf, sref.off, 2);
             enc.setBuffer(y, 0, 3);
             enc.setValue(LinearArgs{ .rows = rows, .K = w.in_dim, .N = w.out_dim, .x_stride = w.in_dim, .y_stride = w.out_dim, .scale_cols = sc }, 4);
-            enc.dispatchGroups(.{ .width = ceilDiv(w.out_dim, 8), .height = ceilDiv(rows, 8), .depth = 1 }, .{ .width = 256, .height = 1, .depth = 1 });
+            if (use_nax) {
+                enc.dispatchGroups(.{ .width = ceilDiv(w.out_dim, 64), .height = ceilDiv(rows, 64), .depth = 1 }, .{ .width = 128, .height = 1, .depth = 1 });
+            } else {
+                enc.dispatchGroups(.{ .width = ceilDiv(w.out_dim, 4), .height = ceilDiv(rows, 4), .depth = 1 }, .{ .width = 128, .height = 1, .depth = 1 });
+            }
         } else {
             try checkBuf(w.w.buf, w.w.off, @as(usize, w.out_dim) * w.in_dim * 2);
-            enc.setPipeline(k.lin_bf16);
+            const use_nax = k.use_nax and rows >= 4 and (w.in_dim % 32) == 0 and k.nax_lin_bf != null;
+            enc.setPipeline(if (use_nax) k.nax_lin_bf.? else k.lin_bf16);
             enc.setBuffer(x, 0, 0);
             enc.setBuffer(w.w.buf, w.w.off, 1);
             enc.setBuffer(y, 0, 2);
             enc.setValue(LinearArgs{ .rows = rows, .K = w.in_dim, .N = w.out_dim, .x_stride = w.in_dim, .y_stride = w.out_dim, .scale_cols = 0 }, 3);
-            enc.dispatchGroups(.{ .width = ceilDiv(w.out_dim, 8), .height = ceilDiv(rows, 8), .depth = 1 }, .{ .width = 256, .height = 1, .depth = 1 });
+            if (use_nax) {
+                enc.dispatchGroups(.{ .width = ceilDiv(w.out_dim, 64), .height = ceilDiv(rows, 64), .depth = 1 }, .{ .width = 128, .height = 1, .depth = 1 });
+            } else {
+                enc.dispatchGroups(.{ .width = ceilDiv(w.out_dim, 4), .height = ceilDiv(rows, 4), .depth = 1 }, .{ .width = 128, .height = 1, .depth = 1 });
+            }
         }
     }
 
@@ -274,12 +316,17 @@ pub const Kernels = struct {
         try checkBuf(x, x_off, @as(usize, rows) * in_dim * 2);
         try checkBuf(w.buf, w.off, @as(usize, out_dim) * in_dim * 2);
         try checkBuf(y, 0, @as(usize, rows) * out_dim * 4);
-        enc.setPipeline(k.lin_bf16_f32);
+        const use_nax = k.use_nax and rows >= 4 and (in_dim % 32) == 0 and k.nax_lin_bf_f32 != null;
+        enc.setPipeline(if (use_nax) k.nax_lin_bf_f32.? else k.lin_bf16_f32);
         enc.setBuffer(x, x_off, 0);
         enc.setBuffer(w.buf, w.off, 1);
         enc.setBuffer(y, 0, 2);
         enc.setValue(LinearArgs{ .rows = rows, .K = in_dim, .N = out_dim, .x_stride = in_dim, .y_stride = out_dim, .scale_cols = 0 }, 3);
-        enc.dispatchGroups(.{ .width = ceilDiv(out_dim, 8), .height = ceilDiv(rows, 8), .depth = 1 }, .{ .width = 256, .height = 1, .depth = 1 });
+        if (use_nax) {
+            enc.dispatchGroups(.{ .width = ceilDiv(out_dim, 64), .height = ceilDiv(rows, 64), .depth = 1 }, .{ .width = 128, .height = 1, .depth = 1 });
+        } else {
+            enc.dispatchGroups(.{ .width = ceilDiv(out_dim, 4), .height = ceilDiv(rows, 4), .depth = 1 }, .{ .width = 128, .height = 1, .depth = 1 });
+        }
     }
 
     pub fn encodeSiluMul(k: *const Kernels, enc: mtl.ComputeEncoder, g: mtl.Buffer, u: mtl.Buffer, out: mtl.Buffer, rows: u32, inter: u32) !void {
@@ -344,6 +391,7 @@ pub const Kernels = struct {
         act: mtl.Buffer,
         routed: mtl.Buffer,
         num_jobs: u32,
+        rows: u32,
     ) !void {
         if (num_jobs == 0) return error.InvalidDispatchDims;
         const lay = experts.layout;
@@ -353,25 +401,26 @@ pub const Kernels = struct {
             .inter = lay.inter,
             .topk = experts.c.topk,
         };
-        enc.setPipeline(if (lay.quant == .mxfp8) k.moe_mxfp8_gu else k.moe_bf16_gu);
+        const use_nax = k.use_nax and lay.quant == .mxfp8 and rows >= 8 and (lay.hidden % 32) == 0 and (lay.inter % 32) == 0 and k.nax_moe_mx_gu != null and k.nax_moe_mx_dn != null;
+        enc.setPipeline(if (use_nax) k.nax_moe_mx_gu.? else if (lay.quant == .mxfp8) k.moe_mxfp8_gu else k.moe_bf16_gu);
         enc.setBuffer(x, 0, 0);
         enc.setBuffer(jobs, 0, 1);
         enc.setBuffer(pairs, 0, 2);
         enc.setBuffer(act, 0, 3);
         enc.setValue(args, 4);
         experts.bindSlabs(enc, layer);
-        enc.dispatchGroups(.{ .width = ceilDiv(lay.inter, 8), .height = num_jobs, .depth = 1 }, .{ .width = 256, .height = 1, .depth = 1 });
+        enc.dispatchGroups(.{ .width = ceilDiv(lay.inter, if (use_nax) 64 else 4), .height = num_jobs, .depth = 1 }, .{ .width = 128, .height = 1, .depth = 1 });
 
         enc.barrier();
 
-        enc.setPipeline(if (lay.quant == .mxfp8) k.moe_mxfp8_dn else k.moe_bf16_dn);
+        enc.setPipeline(if (use_nax) k.nax_moe_mx_dn.? else if (lay.quant == .mxfp8) k.moe_mxfp8_dn else k.moe_bf16_dn);
         enc.setBuffer(act, 0, 0);
         enc.setBuffer(jobs, 0, 1);
         enc.setBuffer(pairs, 0, 2);
         enc.setBuffer(routed, 0, 3);
         enc.setValue(args, 4);
         experts.bindSlabs(enc, layer);
-        enc.dispatchGroups(.{ .width = ceilDiv(lay.hidden, 8), .height = num_jobs, .depth = 1 }, .{ .width = 256, .height = 1, .depth = 1 });
+        enc.dispatchGroups(.{ .width = ceilDiv(lay.hidden, if (use_nax) 64 else 4), .height = num_jobs, .depth = 1 }, .{ .width = 128, .height = 1, .depth = 1 });
     }
 
     pub fn encodeMoeCombine(k: *const Kernels, enc: mtl.ComputeEncoder, routed: mtl.Buffer, wts: mtl.Buffer, shared: ?mtl.Buffer, out: mtl.Buffer, rows: u32, hidden: u32, topk: u32) !void {

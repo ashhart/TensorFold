@@ -69,6 +69,7 @@ pub const glm_loop_kernels = [_][]const u8{
     "gl_dense.metal",
     "gl_mla.metal",
     "gl_vision.metal",
+    "gl_nax.metal",
 };
 
 /// Muse Glimmer 1.5 kernels: one metallib, sharing mg_common.h.

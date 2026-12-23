@@ -106,6 +106,10 @@ pub fn main(init: std.process.Init) !void {
             }) orelse {
                 const now = fabric.words.nowNs();
                 if (now - last_tick >= 500 * std.time.ns_per_ms) {
+                    if (conn.peerClosed()) {
+                        std.debug.print("glm_loop worker: Rank 0 peer closed after {d} passes\n", .{served});
+                        break;
+                    }
                     mtl.keepalive.Target.tick(&warm);
                     last_tick = now;
                 }
@@ -147,7 +151,7 @@ pub fn main(init: std.process.Init) !void {
             defer step_pool.pop();
             const cb = queue.commandBufferUnretained();
             const enc = cb.compute(.serial);
-            try k.encodeMoeExperts(enc, &experts, hdr.layer, x_buf, jobs_buf, pairs_buf, act_buf, routed_buf, n_jobs);
+            try k.encodeMoeExperts(enc, &experts, hdr.layer, x_buf, jobs_buf, pairs_buf, act_buf, routed_buf, n_jobs, hdr.rows);
             enc.barrier();
             try k.encodeMoeCombine(enc, routed_buf, wts_buf, null, out_buf, hdr.rows, c.hidden, c.topk);
             enc.end();
