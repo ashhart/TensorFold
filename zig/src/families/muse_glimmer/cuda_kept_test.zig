@@ -16,6 +16,8 @@ const Recorder = struct {
     var kv_calls: usize = 0;
     var compact_calls: usize = 0;
     var graph_launches: usize = 0;
+    var graph_destroys: usize = 0;
+    var fail_launch: bool = false;
 
     fn reset() void {
         taps = 0;
@@ -26,6 +28,8 @@ const Recorder = struct {
         kv_calls = 0;
         compact_calls = 0;
         graph_launches = 0;
+        graph_destroys = 0;
+        fail_launch = false;
     }
 
     fn arg(comptime T: type, params: [*]?*anyopaque, i: usize) T {
@@ -78,10 +82,21 @@ const Recorder = struct {
         return cuda.abi.success;
     }
     fn destroyExec(_: cuda.abi.GraphExec) callconv(.c) cuda.abi.Result {
+        graph_destroys += 1;
         return cuda.abi.success;
     }
     fn replay(_: cuda.abi.GraphExec, _: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
         graph_launches += 1;
+        // 600 = CUDA_ERROR_NOT_READY: fails launchOn without triggering an error log.
+        if (fail_launch) return 600;
+        return cuda.abi.success;
+    }
+    fn errName(_: cuda.abi.Result, out: *?[*:0]const u8) callconv(.c) cuda.abi.Result {
+        out.* = "CUDA_ERROR_INVALID_VALUE";
+        return cuda.abi.success;
+    }
+    fn errStr(_: cuda.abi.Result, out: *?[*:0]const u8) callconv(.c) cuda.abi.Result {
+        out.* = "injected failure";
         return cuda.abi.success;
     }
     fn upload(dst: cuda.abi.DevicePtr, src: ?*const anyopaque, n: usize, _: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
@@ -104,6 +119,8 @@ fn checkKept(row_off: u32, tree: bool) !void {
     d.api.cuGraphDestroy = Recorder.destroyGraph;
     d.api.cuGraphExecDestroy = Recorder.destroyExec;
     d.api.cuGraphLaunch = Recorder.replay;
+    d.api.cuGetErrorName = Recorder.errName;
+    d.api.cuGetErrorString = Recorder.errStr;
     d.api.cuMemcpyHtoDAsync_v2 = Recorder.upload;
     const s: cuda.Stream = .{ .d = &d, .handle = @ptrFromInt(1) };
 
@@ -271,6 +288,8 @@ test "CUDA multi-stream DFlash-2 context graph cache avoids thrashing and promot
     d.api.cuGraphDestroy = Recorder.destroyGraph;
     d.api.cuGraphExecDestroy = Recorder.destroyExec;
     d.api.cuGraphLaunch = Recorder.replay;
+    d.api.cuGetErrorName = Recorder.errName;
+    d.api.cuGetErrorString = Recorder.errStr;
     d.api.cuMemcpyHtoDAsync_v2 = Recorder.upload;
     const s: cuda.Stream = .{ .d = &d, .handle = @ptrFromInt(1) };
 
@@ -376,6 +395,70 @@ test "DraftGraphCache holds distinct multi-stream slots and evicts LRU cleanly" 
     victim.* = .{ .valid = true, .key = extra_key, .exec = .{ .d = &d, .handle = @ptrFromInt(100) }, .used = cache.tick };
     try t.expect(cache.find(.{ .slot = 0, .verify_ids = 0, .verify_pos = 0, .use_tree = false }) == null);
     try t.expect(cache.find(extra_key) != null);
+}
+
+test "CtxGraphCache does not double-destroy when cuGraphLaunch fails after capture" {
+    var d: cuda.Driver = undefined;
+    d.func_name = null;
+    d.api.cuLaunchKernel = Recorder.launch;
+    d.api.cuStreamBeginCapture_v2 = Recorder.begin;
+    d.api.cuStreamEndCapture = Recorder.end;
+    d.api.cuGraphInstantiateWithFlags = Recorder.instantiate;
+    d.api.cuGraphDestroy = Recorder.destroyGraph;
+    d.api.cuGraphExecDestroy = Recorder.destroyExec;
+    d.api.cuGraphLaunch = Recorder.replay;
+    d.api.cuGetErrorName = Recorder.errName;
+    d.api.cuGetErrorString = Recorder.errStr;
+    const s: cuda.Stream = .{ .d = &d, .handle = @ptrFromInt(1) };
+
+    var ops: @import("cuda_kernels.zig").Ops = undefined;
+    ops.rmsnorm = Recorder.function(&d, 3);
+    var q4: @import("cuda_q4_kernels.zig").Q4Ops = undefined;
+    q4.gemm_mma_bn64 = Recorder.function(&d, 1);
+    q4.qkvg_mma = Recorder.function(&d, 2);
+    const hidden = 256;
+    const ntaps = 3;
+    var tap_rows: [16 * ntaps * hidden]u16 = @splat(0);
+    var positions: [16]i64 = @splat(100);
+    var kc: [5]u64 = @splat(0);
+    var vc: [5]u64 = @splat(0);
+    var layers: [5]std.meta.Elem(@FieldType(df2.Drafter, "layers")) = undefined;
+    for (&layers) |*ly| {
+        ly.k_proj = .{ .q4 = .{} };
+        ly.v_proj = .{ .q4 = .{} };
+        ly.q_norm = 0;
+        ly.k_norm = 0;
+    }
+
+    var dr: df2.Drafter = undefined;
+    dr.c = .{ .hidden = hidden, .ntaps = ntaps };
+    dr.base_ops = &ops;
+    dr.q4_ops = &q4;
+    dr.df_ops.qk_norm_rope_kv = Recorder.function(&d, 4);
+    dr.fc = .{ .q4 = .{} };
+    dr.hidden_norm = 0;
+    dr.layers = &layers;
+    dr.kc = &kc;
+    dr.vc = &vc;
+    dr.taps_buf = @intFromPtr(&tap_rows);
+    dr.ctx_raw = 0;
+    dr.ctx = 0;
+    dr.q = 0;
+    dr.k_tmp = 0;
+    dr.v_tmp = 0;
+    dr.splitk_buf = 0;
+    dr.ring_size = df2.default_ring_size;
+    dr.ctx_graphs = .{};
+
+    Recorder.reset();
+    Recorder.fail_launch = true;
+    try t.expectError(error.NotReady, dr.encodeContextUpdateAt(s, 0, 0, 2, @intFromPtr(&positions)));
+    // Ownership was already transferred to the cache entry, so launch failure must not destroy it yet.
+    try t.expectEqual(@as(usize, 0), Recorder.graph_destroys);
+    try t.expectEqual(@as(u64, 1), dr.ctx_graphs.captures);
+    dr.ctx_graphs.deinit();
+    // Exactly one destroy on deinit (no double-destroy).
+    try t.expectEqual(@as(usize, 1), Recorder.graph_destroys);
 }
 
 test "MuseGlimmer.facts enables multi-stream chain safety and suffix-first copy cascade" {

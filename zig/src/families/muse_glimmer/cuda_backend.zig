@@ -562,7 +562,7 @@ pub const MuseGlimmer = struct {
             x.invalidateSlot(l.slot);
             l.held_is_tree = false;
             const pos0: u64 = req.position - 1;
-            const allow_tree = requests.len == 1 and x.engine.tree_ops != null and x.engine.w.q4 != null;
+            const allow_tree = x.lanes_map.count() == 1 and requests.len == 1 and x.engine.tree_ops != null and x.engine.w.q4 != null;
             if (allow_tree) {
                 const pr = tree_mod.makeParams(pos0, req.stream.sampling, d);
                 try dr.runDraftTree(x.engine.s, x.engine.w, @intCast(l.slot), anchor_tok, pos0, pr, x.engine.use_graphs);
