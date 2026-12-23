@@ -46,7 +46,7 @@ The three text suites contain 96 records, 281 questions and 722 options. Each ar
 | GB10 opt-in | Holdout | 0.000004605 | 0.003652 | 0 | 0 | Match |
 | GB10 opt-in | Fresh | 0.000004359 | 0.004192 | 0 | 0 | Match |
 
-The strict visual smoke test stopped at the text control (shift 0.010095). A diagnostic continuation through all eight media requests found a maximum visual shift of 0.000412345. The combined response hash differed. The opt-in passed the unmodified smoke test and the 0.005 bound.
+With strict accumulation the text-only color control shifted by 0.010095, exceeding the 0.005 publisher bound. Across the eight media requests the largest shift was 0.000412345. The GB10 opt-in passed the original smoke test and the 0.005 bound.
 
 For timing, start a fresh server per arm with the command above, changing the switch to `0` for strict. Run `python3 -IB tools/clef2_smoke.py --prefill` without the CUDA assertion to time both. These are single client wall times in seconds including the decision head, measured consecutively without competing builds.
 
@@ -78,10 +78,34 @@ With only the backbone changed, CUDA reproduced all four top-choice changes rela
 | Holdout | `3c431c1b7a61c82c5b6062c909fab411e407d777ee336e1d2e4a9e2c18be695d` |
 | Fresh | `f27b87f300c80fa22f468c78bc9ec5ebd1f642eb216bdf9052a5288da50d26aa` |
 | Five prefill lengths | `22147c3a49ab753ebae8236934a6156c9a824af59fd6734e44ab1ebe76cc4de5` |
+| Text control and eight visual replies | `5a3a77b3f97dee333574956a082d3cade40e7dd90b404377e5b3ae47f99d15f0` |
 
 On `fresh[2]`, the first CUDA projection above differed between stock and strict accumulation at three of 16,384 positions. At row 7, column 152, stock produced `0xc1f9` and strict produced `0xc1fa`, matching the respective Metal paths. In a separate 341 × 8,192 input with unit weights, stock cuBLAS returned zero for `[1, -1, 2^-30]` padded with zeros. Strict CUDA returned `0x3080`. Both preserved the isolated BF16 subnormal `0x0001`.
 
-The text comparison isolates an arithmetic difference that also occurs on CUDA. It does not resolve the gap to the publisher or test strict CUDA vision.
+For vision I used the CUDA source at `2c8737f78` with the same diagnostic changes plus ordered FP32 dot products for the Qwen-VL tower's linear operations. The decoder reported FFmpeg 9.0.2. Both CUDA runs checked PNG images, VP8 WebM clips in both frame orders, mixed requests, invalid inputs and repeats. With the diagnostic switches off, CUDA reproduced the pinned GB10 visual hash.
+
+To compare a default Metal server against the strict CUDA controls, start the server above with `TF_CLEF_METAL_GB10=0` and run
+
+```sh
+python3 -IB tools/clef2_smoke.py --check-strict-cuda-vision --prefill
+```
+
+This requires both strict hashes and reports the text control's shift from publisher BF16. It retains the eight media bounds. Use the original `--check-cuda-vision` for stock GB10 parity. The 96-record replay above always evaluates against stock GB10 and the publisher. Compare its three printed hashes to the table for strict parity, even when it exits nonzero on those original criteria.
+
+## Four decisions in the publisher model
+
+I replayed just the four affected records on the same Spark using the checkpoint's `joint_schema_model.py`, PyTorch 2.14.1+cu130 and Transformers 5.27.0. The original BF16 run reproduced the pinned probabilities exactly. The table shows the highest-probability option, using the fixture's labels.
+
+| Question | Publisher BF16 | Eager BF16 | FP32 linear | FP32 model | Strict TensorFold on both GPUs |
+| --- | --- | --- | --- | --- | --- |
+| `holdout[4].urgency` | 0 | 0 | 2 | 0 | 1 |
+| `fresh[2].action` | move | move | cancel | cancel | cancel |
+| `fresh[5].deadline` | 0 | 0 | 2 | 0 | 2 |
+| `fresh[14].deadline` | 1 | 1 | 2 | 2 | 2 |
+
+Each run used one record at a time, no KV cache and the same encoded token counts. For the three diagnostic publisher runs I selected eager experts and the highest PyTorch float32 matmul precision. Eager BF16 retained all four winners despite changes in probabilities. For FP32 linear I disabled autocast inside BF16 linear operations, converted both operands and any bias to FP32, then rounded each result to BF16. For the FP32 model I kept weights and activations in FP32, widening selected expert weights and embedding rows on demand, and used the math attention backend.
+
+All four decisions changed under at least one arithmetic change in the publisher model. Only two changed in the FP32 model. In particular, none of the publisher runs chose urgency 1. These controls show precision sensitivity and do not establish a new ground truth. The strict TensorFold comparison uses BF16 activations with ordered FP32 accumulation.
 
 ## Reproducing FP32 rounding
 

@@ -137,7 +137,7 @@ def color_clip(reverse):
     return "data:video/webm;base64," + base64.b64encode(clip).decode("ascii")
 
 
-def check_vision(url, route, model, video, cuda_parity=False):
+def check_vision(url, route, model, video, cuda_parity=False, strict_cuda=False):
     """Hold text constant while changing the visual evidence. Compare to BF16 at 0fe0dd34."""
     replies = []
 
@@ -169,12 +169,16 @@ def check_vision(url, route, model, video, cuda_parity=False):
     colors = ("blue", "red")
     plain = record("image", colors)
     one = dict(plain, images=[red])
-    text_reply = check(plain, 129, "blue", 0.695689678)
+    # Ordered FP32 accumulation changes the text control. Keep the stock
+    # reference and all eight media bounds independent of the strict digest.
+    text_reply = check(plain, 129, "blue", 0.7057850360870361 if strict_cuda else 0.695689678)
+    if strict_cuda:
+        print("Text control shift from publisher BF16:", abs(text_reply["raw"]["color"]["probs"][0] - 0.695689678))
     red_reply = check(one, 196, "red", 0.998266935)
     check(dict(plain, images=[blue]), 196, "blue", 0.997674048)
     check(record("images", colors, images=[red, blue]), 263, "blue", 0.998034298)
     check(record("images", colors, images=[blue, red]), 263, "red", 0.998055220)
-    if video or cuda_parity:
+    if video or cuda_parity or strict_cuda:
         for reverse, answer, alone, mixed in [(False, "white", 0.995027363, 0.996442378),
                                                (True, "black", 0.997088253, 0.996443212)]:
             body = record("video", ("black", "white"), videos=[color_clip(reverse)])
@@ -187,17 +191,19 @@ def check_vision(url, route, model, video, cuda_parity=False):
         post(url, route, dict(plain, **extra), 400)
     if post(url, route, one, 200) != red_reply or post(url, route, plain, 200) != text_reply:
         raise ValueError("Color response changed after switching inputs")
-    if cuda_parity:
+    if cuda_parity or strict_cuda:
         # GB10 BF16 at 0a2500466, 8192 tokens, one lane, no drafts.
         # Include the text control followed by all eight visual replies in request order.
         checksum = hashlib.sha256(json.dumps(replies, sort_keys=True, allow_nan=False).encode()).hexdigest()
         print(f"Clef-2 text and visual response SHA-256 {checksum}")
-        if checksum != "f4d1b769a1b9e730fbca30ff464a0bc8e92f3b2c4cded53b0b11ca52b2f12eea":
+        if strict_cuda and checksum != "5a3a77b3f97dee333574956a082d3cade40e7dd90b404377e5b3ae47f99d15f0":
+            raise ValueError("Responses differ from the ordered FP32 CUDA controls")
+        if cuda_parity and checksum != "f4d1b769a1b9e730fbca30ff464a0bc8e92f3b2c4cded53b0b11ca52b2f12eea":
             raise ValueError("Responses differ from the BF16 CUDA text and visual controls")
     print("Clef-2 visual controls, refusals and exact replay passed.")
 
 
-def run(url, reference=False, prefill=False, vision=False, video=False, cuda_parity=False):
+def run(url, reference=False, prefill=False, vision=False, video=False, cuda_parity=False, strict_cuda=False):
     model = "Cloudflare/clef-2"
     route = "/v1/systemone"
     invoice = {
@@ -247,10 +253,12 @@ def run(url, reference=False, prefill=False, vision=False, video=False, cuda_par
     if post(url, route, invoice, 200) != response:
         raise ValueError("Invoice changed after a different request and three refusals")
     print("Clef-2 text smoke passed with five decisions, three refusals and exact replay.")
-    if vision or video or cuda_parity:
-        check_vision(url, route, model, video, cuda_parity)
+    if vision or video or cuda_parity or strict_cuda:
+        check_vision(url, route, model, video, cuda_parity, strict_cuda)
     if prefill:
         checksum = prefill_check(url, route, invoice)
+        if strict_cuda and checksum != "22147c3a49ab753ebae8236934a6156c9a824af59fd6734e44ab1ebe76cc4de5":
+            raise ValueError("Chunk boundary responses differ from the ordered FP32 CUDA controls")
         if cuda_parity and checksum != "1a4ae00e91e652cbc83fde25f33f1006c7c6879c727d265f32aad872514c9cdc":
             raise ValueError("Chunk boundary responses differ from the BF16 CUDA controls")
     return check_reference(url, outage["questions"]) if reference else 0
@@ -267,8 +275,11 @@ if __name__ == "__main__":
                         help="check two synthetic images and a text control on a BF16 --vision service")
     parser.add_argument("--check-video", action="store_true",
                         help="also test reversed and mixed VP8 WebM clips using GStreamer or FFmpeg")
-    parser.add_argument("--check-cuda-vision", action="store_true",
+    parity = parser.add_mutually_exclusive_group()
+    parity.add_argument("--check-cuda-vision", action="store_true",
                         help="require exact GB10 BF16 text, image and video hashes, plus boundaries with --prefill")
+    parity.add_argument("--check-strict-cuda-vision", action="store_true",
+                        help="compare to the ordered FP32 CUDA diagnostic in docs/clef2/metal.md, including --prefill if set")
     args = parser.parse_args()
     raise SystemExit(run(args.url, args.check_reference, args.prefill, args.check_vision, args.check_video,
-                         args.check_cuda_vision))
+                         args.check_cuda_vision, args.check_strict_cuda_vision))
