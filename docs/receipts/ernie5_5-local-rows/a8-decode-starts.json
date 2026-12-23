@@ -1,0 +1,299 @@
+{
+ "schema": 1,
+ "what": "TP=2 on two GB10s, TFQ6 A8 routed experts: one-stream decode on 24 server starts in the order they ran, tools/bench_openai.py --tokens 256 --reps 3 --temperatures 0, the median of three; four streams (tools/bench_concurrent.py --levels 4 --tokens 128 --reps 3 --temperatures 0) on the first eight",
+ "checkpoint": "Bizuayeu/ERNIE-5.5-Flash-Preview-TFQ6-Uniform4-A8@cced8660ebc62149fcdd4fd0edcd78ad8285f9a7 routed experts, the rest baidu/ERNIE-5.5-Flash-Preview@ace1100dcde7bf4eb06add6ae11ce4f43a11ddfe",
+ "base_sha": "c9ac008f8272eeb1171d795117dc93f6d8f60d18",
+ "head_sha": "84865af9f79a14c3010b2d9600a8af96c38c6c69",
+ "base_binary_sha256": "245ccb4146868f407160c77048642c57f1ea5d603b3f36e1b434579cda6f72b1",
+ "head_binary_sha256": "9bf6455cb42b9845c9ab41f46db81b3133629904299ae074503882a837f5460d",
+ "token_sha": {
+  "fibonacci-raw": "c847d95cb451",
+  "gpu-chat-no-think": "bc9a36abc568"
+ },
+ "rows": [
+  {
+   "start": 1,
+   "arm": "base",
+   "fibonacci_raw_tok_s": 18.664,
+   "gpu_chat_no_think_tok_s": 18.661,
+   "startup_verify_window_ms": [
+    58.77,
+    82.15
+   ],
+   "four_stream_itl_mean_ms": {
+    "code": 214.6,
+    "chat": 215.5
+   }
+  },
+  {
+   "start": 2,
+   "arm": "head",
+   "fibonacci_raw_tok_s": 18.566,
+   "gpu_chat_no_think_tok_s": 18.616,
+   "startup_verify_window_ms": [
+    59.66,
+    82.28
+   ],
+   "four_stream_itl_mean_ms": {
+    "code": 215.7,
+    "chat": 216.5
+   }
+  },
+  {
+   "start": 3,
+   "arm": "head",
+   "fibonacci_raw_tok_s": 18.516,
+   "gpu_chat_no_think_tok_s": 18.51,
+   "startup_verify_window_ms": [
+    59.02,
+    83.88
+   ],
+   "four_stream_itl_mean_ms": {
+    "code": 216.3,
+    "chat": 217.1
+   }
+  },
+  {
+   "start": 4,
+   "arm": "base",
+   "fibonacci_raw_tok_s": 18.715,
+   "gpu_chat_no_think_tok_s": 18.708,
+   "startup_verify_window_ms": [
+    58.79,
+    82.05
+   ],
+   "four_stream_itl_mean_ms": {
+    "code": 214.0,
+    "chat": 214.7
+   }
+  },
+  {
+   "start": 5,
+   "arm": "head",
+   "fibonacci_raw_tok_s": 18.67,
+   "gpu_chat_no_think_tok_s": 18.67,
+   "startup_verify_window_ms": [
+    58.62,
+    82.47
+   ],
+   "four_stream_itl_mean_ms": {
+    "code": 214.3,
+    "chat": 215.1
+   }
+  },
+  {
+   "start": 6,
+   "arm": "base",
+   "fibonacci_raw_tok_s": 18.672,
+   "gpu_chat_no_think_tok_s": 18.667,
+   "startup_verify_window_ms": [
+    58.71,
+    82.64
+   ],
+   "four_stream_itl_mean_ms": {
+    "code": 214.5,
+    "chat": 215.2
+   }
+  },
+  {
+   "start": 7,
+   "arm": "base",
+   "fibonacci_raw_tok_s": 18.635,
+   "gpu_chat_no_think_tok_s": 18.636,
+   "startup_verify_window_ms": [
+    58.71,
+    82.24
+   ],
+   "four_stream_itl_mean_ms": {
+    "code": 214.9,
+    "chat": 215.9
+   }
+  },
+  {
+   "start": 8,
+   "arm": "head",
+   "fibonacci_raw_tok_s": 18.489,
+   "gpu_chat_no_think_tok_s": 18.484,
+   "startup_verify_window_ms": [
+    59.09,
+    81.67
+   ],
+   "four_stream_itl_mean_ms": {
+    "code": 216.7,
+    "chat": 217.4
+   }
+  },
+  {
+   "start": 9,
+   "arm": "base",
+   "fibonacci_raw_tok_s": 18.581,
+   "gpu_chat_no_think_tok_s": 18.577,
+   "startup_verify_window_ms": [
+    58.18,
+    82.72
+   ]
+  },
+  {
+   "start": 10,
+   "arm": "head",
+   "fibonacci_raw_tok_s": 18.672,
+   "gpu_chat_no_think_tok_s": 18.673,
+   "startup_verify_window_ms": [
+    58.64,
+    82.86
+   ]
+  },
+  {
+   "start": 11,
+   "arm": "head",
+   "fibonacci_raw_tok_s": 18.719,
+   "gpu_chat_no_think_tok_s": 18.736,
+   "startup_verify_window_ms": [
+    58.36,
+    81.87
+   ]
+  },
+  {
+   "start": 12,
+   "arm": "base",
+   "fibonacci_raw_tok_s": 18.684,
+   "gpu_chat_no_think_tok_s": 18.695,
+   "startup_verify_window_ms": [
+    58.67,
+    82.09
+   ]
+  },
+  {
+   "start": 13,
+   "arm": "head",
+   "fibonacci_raw_tok_s": 18.769,
+   "gpu_chat_no_think_tok_s": 18.769,
+   "startup_verify_window_ms": [
+    58.34,
+    81.81
+   ]
+  },
+  {
+   "start": 14,
+   "arm": "base",
+   "fibonacci_raw_tok_s": 18.652,
+   "gpu_chat_no_think_tok_s": 18.658,
+   "startup_verify_window_ms": [
+    58.21,
+    81.57
+   ]
+  },
+  {
+   "start": 15,
+   "arm": "base",
+   "fibonacci_raw_tok_s": 18.782,
+   "gpu_chat_no_think_tok_s": 18.774,
+   "startup_verify_window_ms": [
+    58.36,
+    81.34
+   ]
+  },
+  {
+   "start": 16,
+   "arm": "head",
+   "fibonacci_raw_tok_s": 18.757,
+   "gpu_chat_no_think_tok_s": 18.758,
+   "startup_verify_window_ms": [
+    60.07,
+    82.21
+   ]
+  },
+  {
+   "start": 17,
+   "arm": "base",
+   "fibonacci_raw_tok_s": 18.662,
+   "gpu_chat_no_think_tok_s": 18.671,
+   "startup_verify_window_ms": [
+    58.53,
+    82.71
+   ]
+  },
+  {
+   "start": 18,
+   "arm": "head",
+   "fibonacci_raw_tok_s": 18.777,
+   "gpu_chat_no_think_tok_s": 18.783,
+   "startup_verify_window_ms": [
+    57.78,
+    81.4
+   ]
+  },
+  {
+   "start": 19,
+   "arm": "head",
+   "fibonacci_raw_tok_s": 18.571,
+   "gpu_chat_no_think_tok_s": 18.571,
+   "startup_verify_window_ms": [
+    58.08,
+    81.51
+   ]
+  },
+  {
+   "start": 20,
+   "arm": "base",
+   "fibonacci_raw_tok_s": 18.757,
+   "gpu_chat_no_think_tok_s": 18.644,
+   "startup_verify_window_ms": [
+    58.45,
+    81.78
+   ]
+  },
+  {
+   "start": 21,
+   "arm": "head",
+   "fibonacci_raw_tok_s": 18.65,
+   "gpu_chat_no_think_tok_s": 18.639,
+   "startup_verify_window_ms": [
+    58.4,
+    85.06
+   ]
+  },
+  {
+   "start": 22,
+   "arm": "base",
+   "fibonacci_raw_tok_s": 18.536,
+   "gpu_chat_no_think_tok_s": 18.543,
+   "startup_verify_window_ms": [
+    58.33,
+    81.9
+   ]
+  },
+  {
+   "start": 23,
+   "arm": "base",
+   "fibonacci_raw_tok_s": 18.533,
+   "gpu_chat_no_think_tok_s": 18.524,
+   "startup_verify_window_ms": [
+    58.33,
+    81.49
+   ]
+  },
+  {
+   "start": 24,
+   "arm": "head",
+   "fibonacci_raw_tok_s": 18.723,
+   "gpu_chat_no_think_tok_s": 18.732,
+   "startup_verify_window_ms": [
+    58.2,
+    82.65
+   ]
+  }
+ ],
+ "head_over_base": {
+  "fibonacci_raw": {
+   "starts_1_to_8": 0.994,
+   "starts_9_to_24": 1.003,
+   "all": 1.0
+  },
+  "gpu_chat_no_think": {
+   "starts_1_to_8": 0.9948,
+   "starts_9_to_24": 1.0039,
+   "all": 1.0008
+  }
+ }
+}

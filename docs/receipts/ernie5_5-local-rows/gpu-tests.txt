@@ -1,0 +1,164 @@
+The CUDA test runner of 84865af9f79a14c3010b2d9600a8af96c38c6c69 on one GB10 (sm_121),
+built by `zig build compile-cuda-tests -Dsm=121 -Dnvcc=<nvcc 13.0.88>`. Each test ran as `tf-cuda-test <name>`.
+Exit status, the PASS and FAIL counts, then the test's own result lines, cut at 400 characters.
+FAIL lines in front of a CONTROL line are planted faults, which must fail.
+
+== ernie5_5-moe-rows, run 1 (exit 0)
+RESULT ernie5_5-moe-rows rows=512 round=1 reps=12 old0_ms=0.7310 old1_ms=0.7368 new0_ms=0.6008 new1_ms=0.5727 extra_ms=-0.1361 bytes=equal controls=3/3
+RESULT ernie5_5-moe-rows rows=512 round=2 reps=12 old0_ms=0.7508 old1_ms=0.7251 new0_ms=0.5973 new1_ms=0.5720 extra_ms=-0.1535 bytes=equal controls=3/3
+RESULT ernie5_5-moe-rows rows=512 round=3 reps=12 old0_ms=0.7265 old1_ms=0.7721 new0_ms=0.5724 new1_ms=0.5719 extra_ms=-0.1997 bytes=equal controls=3/3
+RESULT ernie5_5-moe-rows rows=512 round=4 reps=12 old0_ms=0.7208 old1_ms=0.7781 new0_ms=0.5727 new1_ms=0.5714 extra_ms=-0.2054 bytes=equal controls=3/3
+RESULT ernie5_5-moe-rows rows=1024 round=1 reps=12 old0_ms=1.3593 old1_ms=1.3557 new0_ms=1.0964 new1_ms=1.1485 extra_ms=-0.2108 bytes=equal controls=3/3
+RESULT ernie5_5-moe-rows rows=1024 round=2 reps=12 old0_ms=1.3139 old1_ms=1.3378 new0_ms=1.0947 new1_ms=1.0949 extra_ms=-0.2430 bytes=equal controls=3/3
+RESULT ernie5_5-moe-rows rows=1024 round=3 reps=12 old0_ms=1.3036 old1_ms=1.3006 new0_ms=1.1167 new1_ms=1.0956 extra_ms=-0.1869 bytes=equal controls=3/3
+RESULT ernie5_5-moe-rows rows=1024 round=4 reps=12 old0_ms=1.3023 old1_ms=1.3216 new0_ms=1.0961 new1_ms=1.1258 extra_ms=-0.1958 bytes=equal controls=3/3
+RESULT ernie5_5-moe-rows rows=1280 round=1 reps=12 old0_ms=1.6727 old1_ms=1.6752 new0_ms=1.2936 new1_ms=1.2503 extra_ms=-0.3815 bytes=equal controls=3/3
+RESULT ernie5_5-moe-rows rows=1280 round=2 reps=12 old0_ms=1.7212 old1_ms=1.6714 new0_ms=1.2427 new1_ms=1.2949 extra_ms=-0.4263 bytes=equal controls=3/3
+RESULT ernie5_5-moe-rows rows=1280 round=3 reps=12 old0_ms=1.7499 old1_ms=1.6983 new0_ms=1.2595 new1_ms=1.2401 extra_ms=-0.4904 bytes=equal controls=3/3
+RESULT ernie5_5-moe-rows rows=1280 round=4 reps=12 old0_ms=1.6756 old1_ms=1.6744 new0_ms=1.2424 new1_ms=1.2408 extra_ms=-0.4331 bytes=equal controls=3/3
+RESULT ernie5_5-moe-rows rows=1856 round=1 reps=12 old0_ms=2.4254 old1_ms=2.3664 new0_ms=1.8140 new1_ms=1.8681 extra_ms=-0.5573 bytes=equal controls=3/3
+RESULT ernie5_5-moe-rows rows=1856 round=2 reps=12 old0_ms=2.3660 old1_ms=2.3659 new0_ms=1.8144 new1_ms=1.8136 extra_ms=-0.5516 bytes=equal controls=3/3
+RESULT ernie5_5-moe-rows rows=1856 round=3 reps=12 old0_ms=2.3672 old1_ms=2.4702 new0_ms=1.8602 new1_ms=1.8682 extra_ms=-0.6020 bytes=equal controls=3/3
+RESULT ernie5_5-moe-rows rows=1856 round=4 reps=12 old0_ms=2.3652 old1_ms=2.3655 new0_ms=1.8136 new1_ms=1.8139 extra_ms=-0.5516 bytes=equal controls=3/3
+RESULT ernie5_5-moe-rows rows=2048 round=1 reps=12 old0_ms=2.5968 old1_ms=2.5032 new0_ms=1.9072 new1_ms=1.9581 extra_ms=-0.6387 bytes=equal controls=3/3
+RESULT ernie5_5-moe-rows rows=2048 round=2 reps=12 old0_ms=2.4995 old1_ms=2.5010 new0_ms=1.9068 new1_ms=1.9573 extra_ms=-0.5437 bytes=equal controls=3/3
+RESULT ernie5_5-moe-rows rows=2048 round=3 reps=12 old0_ms=2.4941 old1_ms=2.4983 new0_ms=1.9559 new1_ms=1.9093 extra_ms=-0.5424 bytes=equal controls=3/3
+RESULT ernie5_5-moe-rows rows=2048 round=4 reps=12 old0_ms=2.6011 old1_ms=2.5566 new0_ms=1.9564 new1_ms=1.9099 extra_ms=-0.6448 bytes=equal controls=3/3
+PASS ernie5_5-moe-rows: MoE and dense, 5 row counts byte-identical, 3 controls red at each
+
+== ernie5_5-moe-rows, run 2 (exit 0)
+RESULT ernie5_5-moe-rows rows=512 round=1 reps=12 old0_ms=0.8017 old1_ms=0.7237 new0_ms=0.6073 new1_ms=0.5780 extra_ms=-0.1944 bytes=equal controls=3/3
+RESULT ernie5_5-moe-rows rows=512 round=2 reps=12 old0_ms=0.7744 old1_ms=0.7228 new0_ms=0.5736 new1_ms=0.5709 extra_ms=-0.2008 bytes=equal controls=3/3
+RESULT ernie5_5-moe-rows rows=512 round=3 reps=12 old0_ms=0.7751 old1_ms=0.7226 new0_ms=0.5740 new1_ms=0.5733 extra_ms=-0.2010 bytes=equal controls=3/3
+RESULT ernie5_5-moe-rows rows=512 round=4 reps=12 old0_ms=0.7237 old1_ms=0.7230 new0_ms=0.5726 new1_ms=0.6198 extra_ms=-0.1038 bytes=equal controls=3/3
+RESULT ernie5_5-moe-rows rows=1024 round=1 reps=12 old0_ms=1.3021 old1_ms=1.3539 new0_ms=1.0992 new1_ms=1.1445 extra_ms=-0.2094 bytes=equal controls=3/3
+RESULT ernie5_5-moe-rows rows=1024 round=2 reps=12 old0_ms=1.3018 old1_ms=1.3074 new0_ms=1.1053 new1_ms=1.0953 extra_ms=-0.2021 bytes=equal controls=3/3
+RESULT ernie5_5-moe-rows rows=1024 round=3 reps=12 old0_ms=1.3012 old1_ms=1.3553 new0_ms=1.0987 new1_ms=1.0946 extra_ms=-0.2566 bytes=equal controls=3/3
+RESULT ernie5_5-moe-rows rows=1024 round=4 reps=12 old0_ms=1.3034 old1_ms=1.3239 new0_ms=1.1006 new1_ms=1.0961 extra_ms=-0.2233 bytes=equal controls=3/3
+RESULT ernie5_5-moe-rows rows=1280 round=1 reps=12 old0_ms=1.7409 old1_ms=1.6827 new0_ms=1.2697 new1_ms=1.2457 extra_ms=-0.4712 bytes=equal controls=3/3
+RESULT ernie5_5-moe-rows rows=1280 round=2 reps=12 old0_ms=1.7229 old1_ms=1.7264 new0_ms=1.2430 new1_ms=1.2883 extra_ms=-0.4382 bytes=equal controls=3/3
+RESULT ernie5_5-moe-rows rows=1280 round=3 reps=12 old0_ms=1.6810 old1_ms=1.6746 new0_ms=1.2406 new1_ms=1.2424 extra_ms=-0.4386 bytes=equal controls=3/3
+RESULT ernie5_5-moe-rows rows=1280 round=4 reps=12 old0_ms=1.6790 old1_ms=1.6716 new0_ms=1.2412 new1_ms=1.2400 extra_ms=-0.4379 bytes=equal controls=3/3
+RESULT ernie5_5-moe-rows rows=1856 round=1 reps=12 old0_ms=2.4579 old1_ms=2.3745 new0_ms=1.8150 new1_ms=1.8199 extra_ms=-0.6381 bytes=equal controls=3/3
+RESULT ernie5_5-moe-rows rows=1856 round=2 reps=12 old0_ms=2.3787 old1_ms=2.3694 new0_ms=1.8619 new1_ms=1.8181 extra_ms=-0.5168 bytes=equal controls=3/3
+RESULT ernie5_5-moe-rows rows=1856 round=3 reps=12 old0_ms=2.3720 old1_ms=2.3676 new0_ms=1.8145 new1_ms=1.8173 extra_ms=-0.5547 bytes=equal controls=3/3
+RESULT ernie5_5-moe-rows rows=1856 round=4 reps=12 old0_ms=2.3707 old1_ms=2.3682 new0_ms=1.8141 new1_ms=1.8594 extra_ms=-0.5113 bytes=equal controls=3/3
+RESULT ernie5_5-moe-rows rows=2048 round=1 reps=12 old0_ms=2.5520 old1_ms=2.6039 new0_ms=1.9158 new1_ms=1.9569 extra_ms=-0.6471 bytes=equal controls=3/3
+RESULT ernie5_5-moe-rows rows=2048 round=2 reps=12 old0_ms=2.5029 old1_ms=2.5074 new0_ms=1.9108 new1_ms=1.9548 extra_ms=-0.5526 bytes=equal controls=3/3
+RESULT ernie5_5-moe-rows rows=2048 round=3 reps=12 old0_ms=2.5148 old1_ms=2.5084 new0_ms=1.9080 new1_ms=1.9091 extra_ms=-0.6057 bytes=equal controls=3/3
+RESULT ernie5_5-moe-rows rows=2048 round=4 reps=12 old0_ms=2.5616 old1_ms=2.5901 new0_ms=1.9519 new1_ms=1.9103 extra_ms=-0.6381 bytes=equal controls=3/3
+PASS ernie5_5-moe-rows: MoE and dense, 5 row counts byte-identical, 3 controls red at each
+
+== ernie5_5-layer-moe: exit 0, 1 PASS, 0 FAIL (0 of them planted), 0 CONTROL
+split post: 0 of 2080 values (both ranks) differ from the unsplit run
+split comb: 0 of 8320 values (both ranks) differ from the unsplit run
+split logits: 0 of 532480 values (both ranks) differ from the unsplit run
+split picks: 0 of 5200 values (both ranks) differ from the unsplit run
+split weights: 0 of 5200 values (both ranks) differ from the unsplit run
+split h: 0 of 2129920 values (both ranks) differ from the unsplit run
+split fc1: 0 of 1064960 values (both ranks) differ from the unsplit run
+split routed sum: 0 of 1064960 values (both ranks) differ from the unsplit run
+split latent norm: 0 of 1064960 values (both ranks) differ from the unsplit run
+split fc2 and shared: 0 of 4259840 values (both ranks) differ from the unsplit run
+split sum: 0 of 2129920 values (both ranks) differ from the unsplit run
+split mHC post: 0 of 8519680 values (both ranks) differ from the unsplit run
+split experts' up: 0 of 5324800 values of the owned pairs differ from the unsplit run
+split experts' down: 0 of 5324800 values of the owned pairs differ from the unsplit run
+split shared gate: 0 of 532480 bf16 differ from the unsplit run
+split shared up: 0 of 532480 bf16 differ from the unsplit run
+split shared SiTU: 0 of 532480 bf16 differ from the unsplit run
+split out: 0 of 8519680 bf16 (both ranks) differ from the unsplit run
+rows split: 0 of 1064960 bf16 differ from the unsplit run
+control, each rank's routed partial alone (no all-reduce): 4226491 of 4259840 bf16 outputs of rank 0 differ
+control, the latent norm and fc2 on each partial, then summed: 4225309 of 4259840 bf16 outputs of rank 0 differ
+control, the router's top-k without the bias: 4247983 of 4259840 bf16 outputs of rank 0 differ
+PASS ernie5_5-layer-moe: 260 tokens, two passes byte-identical, all finite; split on two virtual ranks (experts by owner, 1313 and 1287 picks; shared expert by columns) byte-identical in out and 17 stages, its controls (no all-reduce, norm before the sum, no router bias) off in 4226491, 4225309, 4247983 outputs; against float64 at the vendor's roundings at 16 rows, 239243 of 262144 bf16 outputs eq
+
+== ernie5_5-layer-dsa: exit 0, 1 PASS, 0 FAIL (0 of them planted), 0 CONTROL
+split q: 0 of 37748736 bf16 differ from the unsplit run
+split qa: 0 of 84934656 bf16 differ from the unsplit run
+split latent out: 0 of 75497472 bf16 differ from the unsplit run
+split attention: 0 of 37748736 bf16 differ from the unsplit run
+split VHA: 0 of 37748736 bf16 differ from the unsplit run
+split gate: 0 of 37748736 bf16 differ from the unsplit run
+split y: 0 of 37748736 bf16 differ from the unsplit run
+split out: 0 of 9437184 bf16 differ from the unsplit run
+control, each rank's outputs from its own z (no all-reduce): 9419757 of 9437184 bf16 outputs differ
+rows split: 0 of 9437184 bf16 differ from the unsplit run
+control, the indexer's q unturned: lists differ in 128 of 128 choosing rows, 0 of the rest
+PASS ernie5_5-layer-dsa: 2304 tokens, two passes byte-identical, all finite; the indexer's rows in two halves the same lists; split on two virtual ranks byte-identical in out and seven stages, its control (no all-reduce of z) off in 9419757 outputs; the indexer's control (q unturned) moves 128 of 128 choosing rows' lists; against float64 at the vendor's roundings at 24 rows, 38165 of 98304 bf16 ou
+
+== ernie5_5-layer-hca: exit 0, 1 PASS, 0 FAIL (0 of them planted), 0 CONTROL
+split q: 0 of 8519680 bf16 differ from the unsplit run
+split attention: 0 of 8519680 bf16 differ from the unsplit run
+split VHA: 0 of 8519680 bf16 differ from the unsplit run
+split turn back: 0 of 8519680 bf16 differ from the unsplit run
+split z: 0 of 2129920 bf16 differ from the unsplit run
+split y: 0 of 2129920 bf16 differ from the unsplit run
+split out: 0 of 1064960 bf16 differ from the unsplit run
+control, each rank's outputs from its own z (no all-reduce): 1062809 of 1064960 bf16 outputs differ
+PASS ernie5_5-layer-hca: 260 tokens, two passes byte-identical, all finite; split on two virtual ranks byte-identical in out and six stages, its control (no all-reduce of z) off in 1062809 outputs; against float64 at the vendor's roundings 370644 of 1064960 bf16 outputs equal, |error| / row RMS mean 3.321e-3 max 3.241e-2
+
+== ernie5_5-hca-rows: exit 0, 1 PASS, 0 FAIL (0 of them planted), 8 CONTROL
+CONTROL ernie5_5-hca-rows stale_position=red
+CONTROL ernie5_5-hca-rows overwrite_o=red
+CONTROL ernie5_5-hca-rows stale_position=red
+CONTROL ernie5_5-hca-rows overwrite_o=red
+CONTROL ernie5_5-hca-rows stale_position=red
+CONTROL ernie5_5-hca-rows overwrite_o=red
+CONTROL ernie5_5-hca-rows stale_position=red
+CONTROL ernie5_5-hca-rows overwrite_o=red
+SUMMARY ernie5_5-hca-rows bytes=4/4 controls=8/8 timing=4/4 ok=true
+PASS ernie5_5-hca-rows
+
+== ernie5_5-model: exit 0, 2 PASS, 0 FAIL (0 of them planted), 0 CONTROL
+PASS ernie5_5-model: a folder on 64 experts refused (RouteShape: the router reads the release's 512)
+PASS ernie5_5-model: layers [128, 128, -2], MoE in layers 1 and 2 (layer 2's last chunk on 10 experts, 480 and 480 slots by owner), vocab 2048, decisive: a 2400-token prompt and 16 greedy draws (16 distinct); every step's logits byte-identical whole, in chunks across 128, 2,176 and a block's end, row by row, from the prompt with the first 6 taught, on two virtual ranks whole, in chunks and at ever
+
+== ernie5_5-window: exit 0, 1 PASS, 0 FAIL (0 of them planted), 0 CONTROL
+PASS ernie5_5-window: layers [128, 128, -2], MoE in layers 1 and 2, vocab 2048, decisive: windows of 1 to 8 rows in one call give each row's logits as fed a row at a time, and a full window rolled back to 3 rows then another window gives the logits of the stream fed without its rejected rows, byte for byte; the rejected rows straddle a block's end and the window's edge, the HCA rings' wrap, a pool
+
+== ernie5_5-decode: exit 0, 1 PASS, 0 FAIL (0 of them planted), 0 CONTROL
+PASS ernie5_5-decode: the lane core on the ERNIE backend at one rank (layers [128, 128, -2], MoE in layers 1 and 2, vocab 2048): 12 greedy draws equal the model's own, two sampled runs equal, four streams (greedy and sampled, 2,400 and 300 tokens) together equal each alone; two virtual ranks draw the same, greedy and sampled; the four together on a pool just wide enough, its pages shuffled, draw t
+
+== ernie5_5-drafted: exit 0, 1 PASS, 0 FAIL (0 of them planted), 0 CONTROL
+PASS ernie5_5-drafted: the bundled DSpark draft through lanes.drafted on ernie5_5-model's folder: greedy and sampled, prompts of 600 and 100, each drafted run's 24 tokens equal its plain run's, four together equal each alone; 23 of 103 drafts accepted, and with copies beside it 60 of 188 (windows landing several rows) equal plain too; on two virtual ranks the same
+
+== ernie5_5-dspark: exit 0, 5 PASS, 0 FAIL (0 of them planted), 0 CONTROL
+PASS ernie5_5-mixcap: split=false draft=false nine mixed prompts match full chunks byte for byte
+PASS ernie5_5-mixcap: split=false draft=true nine mixed prompts match full chunks byte for byte
+PASS ernie5_5-mixcap: split=true draft=false nine mixed prompts match full chunks byte for byte
+PASS ernie5_5-mixcap: split=true draft=true nine mixed prompts match full chunks byte for byte
+PASS ernie5_5-dspark: the fixture: a 300-token context through the target's taps { 2, 0, 1 } into the draft's window, a 7-row block through 3 draft layers: drafts { 1362, 1023, 1023, 1023, 1023, 1023, 1023 }, the host's replay of the picks the same; drafts, head rows and the confidence head's chances byte-identical in calls across 128, row by row, under two virtual ranks (whole, and on the vocabul
+
+== ernie5_5-taps: exit 0, 1 PASS, 0 FAIL (0 of them planted), 0 CONTROL
+PASS ernie5_5-taps: layers [2, 0, 1] tapped over a 600-token prompt: the last row's logits byte-identical to the untapped model's; layer 2's taps equal its streams averaged on the host (2320491 of 2457600 values differ from stream 0 alone); every row byte-identical whole, in calls across 128 and a block's end, row by row, on two virtual ranks and on shuffled pool pages; a window's rows fed again a
+
+== ernie5_5-tfq6: exit 0, 9 PASS, 0 FAIL (0 of them planted), 0 CONTROL
+PASS ernie5_5-tfq6: A16: 256 rows x 10 picks of 512 experts (2048 x 2048, 4 bits): one call, steps of 4 and of 1, and each half of the experts on its own, byte-identical in 5242880 outputs
+PASS ernie5_5-tfq6: A16: against float64 on 4 rows' 40 slots (|g| up to 9.76), as rms over the reference's: SiTU's activations 1.919e-4 off (SwiGLU's 2.271e-1, the next expert's 1.321e0), down on them 1.813e-7 (the next expert's 1.360e0)
+PASS ernie5_5-tfq6: A8: 256 rows x 10 picks of 512 experts (2048 x 2048, 4 bits): one call, steps of 4 and of 1, and each half of the experts on its own, byte-identical in 5242880 outputs
+PASS ernie5_5-tfq6: A8: against float64 on 4 rows' 40 slots (|g| up to 9.75), as rms over the reference's: SiTU's activations 7.059e-4 off (SwiGLU's 2.270e-1, the next expert's 1.321e0), down on them 1.446e-7 (the next expert's 1.359e0)
+PASS ernie5_5-tfq6: the same codes flagged A8 take the int8 route: 5242863 of 5242880 outputs differ from A16
+PASS ernie5_5-tfq6: A16: 64 experts for 2560 slots: one call twice, steps of 4 and of 1, byte-identical in 5242880 outputs
+PASS ernie5_5-tfq6: A8: 64 experts for 2560 slots: one call twice, steps of 4 and of 1, byte-identical in 5242880 outputs
+PASS ernie5_5-tfq6: A16: a folder with moe_L01 and moe_L02 (512 experts, 4 bits): refused without the module; a 300-token prompt and 8 greedy draws { 728, 727, 726, 725, 724, 723, 722, 721 }, every step's logits byte-identical whole, again, in chunks, on two virtual ranks and on shuffled pool pages
+PASS ernie5_5-tfq6: A8: a folder with moe_L01 and moe_L02 (512 experts, 4 bits): refused without the module; a 300-token prompt and 8 greedy draws { 728, 727, 726, 725, 724, 723, 722, 721 }, every step's logits byte-identical whole, again, in chunks, on two virtual ranks and on shuffled pool pages
+
+== ernie5_5-moe-own: exit 0, 7 PASS, 4 FAIL (4 of them planted), 4 CONTROL
+PASS nonfinite cuda ernie5_5 moe tf_ernie55_moe_own (a range's experts as ids from 0, else -1; their weights, else 0): the stated rule holds: the host's slots: an expert in [first, first + count) as its id minus first and its weight's bits, else -1 and 0
+PASS repeat cuda ernie5_5 moe tf_ernie55_moe_own (a range's experts as ids from 0, else -1; their weights, else 0): five runs byte-identical (512 bytes), inputs and guards untouched, no overlap
+PASS shapes cuda ernie5_5 moe tf_ernie55_moe_own (a range's experts as ids from 0, else -1; their weights, else 0): 9 shapes exact by its own check (worst 0.000 of the bound), 0 edges refused by the kernel
+FAIL shapes control: ernie5_5 range slots taking the range's end in: at 80x512x0: pair 3 (expert 256) is 256, the host's -1
+CONTROL control: ernie5_5 range slots taking the range's end in: red at shapes, as planted
+FAIL shapes control: ernie5_5 range slots keeping the experts' own ids: at 80x512x256: pair 1 (expert 256) is 256, the host's 0
+CONTROL control: ernie5_5 range slots keeping the experts' own ids: red at shapes, as planted
+PASS nonfinite cuda ernie5_5 moe tf_ernie55_moe_combine (a rank's fp32 partial, y read at its slots only): the stated rule holds: moe_glue tf_moe_combine's bytes over y zeroed at the others' slots: NaN and infinities in y and weights
+PASS repeat cuda ernie5_5 moe tf_ernie55_moe_combine (a rank's fp32 partial, y read at its slots only): five runs byte-identical (8192 bytes), inputs and guards untouched, no overlap
+PASS shapes cuda ernie5_5 moe tf_ernie55_moe_combine (a rank's fp32 partial, y read at its slots only): 11 shapes bit-equal to the kernel it replaces (worst 0.000 of the bound), 0 edges refused by the kernel
+PASS sums cuda ernie5_5 moe tf_ernie55_moe_combine (a rank's fp32 partial, y read at its slots only): exact sums at k 10, where fp16 sums would miss by infx and bf16 by 83886080x
+FAIL shapes control: ernie5_5 rank partial reading y at every slot: at 1x2048x10 its bytes differ from tf_moe_combine's from byte 0
+CONTROL control: ernie5_5 rank partial reading y at every slot: red at shapes, as planted
+FAIL shapes control: ernie5_5 rank partial leaving the others' slots' fma out: at 1x2048x10 its bytes differ from tf_moe_combine's from byte 3
+CONTROL control: ernie5_5 rank partial leaving the others' slots' fma out: red at shapes, as planted
+SUMMARY ernie5_5 moe_own: 2 kernels, 2 pass gates 1-4, 0 fail, 0 known findings; 4 controls: 4 red as planted, 0 missed
