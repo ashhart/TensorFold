@@ -166,7 +166,6 @@ pub const MuseGlimmer = struct {
         }
         return m;
     }
-
     const vtable: be.Backend.VTable = .{
         .prefill = prefill,
         .prefill_step = prefillStep,
@@ -562,8 +561,7 @@ pub const MuseGlimmer = struct {
             x.invalidateSlot(l.slot);
             l.held_is_tree = false;
             const pos0: u64 = req.position - 1;
-            const allow_tree = x.lanes_map.count() == 1 and requests.len == 1 and x.engine.tree_ops != null and x.engine.w.q4 != null;
-            if (allow_tree) {
+            if (x.lanes_map.count() == 1 and requests.len == 1 and x.engine.tree_ops != null and x.engine.w.q4 != null) {
                 const pr = tree_mod.makeParams(pos0, req.stream.sampling, d);
                 try dr.runDraftTree(x.engine.s, x.engine.w, @intCast(l.slot), anchor_tok, pos0, pr, x.engine.use_graphs);
                 const got = try dr.readDraftTree(x.engine.s, l.held[0..d], l.held_parents[0..d]);
@@ -581,7 +579,6 @@ pub const MuseGlimmer = struct {
         const l = self(ptr).lanes_map.getPtr(s) orelse return null;
         return tree_mod.dupeHeldTree(gpa, l.held_is_tree, l.held[0..l.held_count], l.held_parents[0..l.held_count]);
     }
-
     fn heldFn(ptr: *anyopaque, s: *Stream, out: []u32) anyerror!void {
         const x = self(ptr);
         if (out.len == 0) return;
@@ -597,7 +594,6 @@ pub const MuseGlimmer = struct {
             l.rows.deinit(x.gpa);
         }
     }
-
     fn release(ptr: *anyopaque, s: *Stream) void {
         self(ptr).dropLane(s);
     }
