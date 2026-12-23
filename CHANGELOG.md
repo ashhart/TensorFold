@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- `qwen27`: add strictly lossless, row-invariant Metal 4 NAX EXL3 MoE and BF16 backbone support for `qwen3_5_moe` checkpoints (#11531).
+
 - qwen3_5 cuda: TF_QWEN_REQUEST_STARTS keeps message starts on the TF_QWEN_KV_SHARE store (#3617, #2444 P3) (#11518). Thanks to @jschmied.
 
 - qwen27: enable --rope-yarn static YaRN context extension on Metal (#11527). Thanks to @cantkow.
