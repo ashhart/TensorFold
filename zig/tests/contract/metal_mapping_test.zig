@@ -336,22 +336,6 @@ test "Metal launch map: the opt-in EXL3 TensorOps prefill launches are M5-only a
     try std.testing.expectEqual(@as(usize, 49), count);
 }
 
-test "Metal launch map: DeepSeek-V4.1 NAX matvec launches are M5-only and mapped" {
-    var count: usize = 0;
-    for (registry.all_metal) |d| {
-        if (!std.mem.startsWith(u8, d.name, "dsv41 mv mma tf_dsv41_mv_nax_")) continue;
-        count += 1;
-        try launches.requireMapped(d);
-        try std.testing.expectEqual(@as(u32, 128), d.threads);
-        try std.testing.expectEqual(@as(u32, 128), d.reserved);
-        try std.testing.expectEqual(@as(u32, 0), d.tg_memory);
-        try std.testing.expect(!d.offline);
-        try std.testing.expect(!launches.supported(.{ .units = false }, d));
-        try std.testing.expect(launches.supported(.{ .units = true }, d));
-    }
-    try std.testing.expectEqual(@as(usize, 2), count);
-}
-
 test "Metal launch map: DeepSeek-V4.1 NAX attention launches are M5-only and mapped" {
     var count: usize = 0;
     for (registry.all_metal) |d| {

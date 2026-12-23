@@ -114,7 +114,7 @@ pub const Pipelines = struct {
         exl3_moe128: ?bool = null,
         /// Split-K Compensated TwoSum slices; 0 keeps tf_exl3_matmul_row (the server passes TF_EXL3_ROW_SPLIT_K).
         split_k: u32 = 0,
-        /// TF_EXL3_PREFILL_TENSOROPS: off, twosum, or turbo; turbo enables NAX prefill attention and matvecs only.
+        /// TF_EXL3_PREFILL_TENSOROPS: off, twosum, or turbo; turbo enables NAX prefill attention only.
         prefill_tensorops: Mode = .off,
         /// TF_DSV41_EXL3_REGLEAN: the register-lean exact EXL3 slot kernels on Apple10+ GPUs.
         exl3_reglean: bool = false,
@@ -150,7 +150,7 @@ pub const Pipelines = struct {
         errdefer p.experts.deinit();
         p.glue = try glue.Pipelines.load(device, sources.dsv41.glue_tmp);
         errdefer p.glue.deinit();
-        p.mv_mma = try mv_mma.Pipelines.loadWith(device, opts.prefill_tensorops == .turbo);
+        p.mv_mma = try mv_mma.Pipelines.load(device);
         errdefer p.mv_mma.deinit();
         p.compress = try compress.Pipelines.load(device);
         errdefer p.compress.deinit();

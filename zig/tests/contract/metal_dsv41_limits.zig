@@ -10,7 +10,6 @@ const Launch = @import("metal_limits.zig").Launch;
 pub fn tensorOnly(name: []const u8) bool {
     return std.mem.startsWith(u8, name, "dsv41 xmma units ") or
         std.mem.startsWith(u8, name, "dsv41 exl3 tensorops ") or
-        std.mem.startsWith(u8, name, "dsv41 mv mma tf_dsv41_mv_nax_") or
         std.mem.startsWith(u8, name, "dsv41 attn nax ");
 }
 
@@ -114,8 +113,7 @@ pub fn launchOf(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch,
     }
     if (std.mem.startsWith(u8, d.name, "dsv41 mv mma ")) {
         if (!assemble) return @as(Launch, undefined);
-        const nax = std.mem.startsWith(u8, d.name, "dsv41 mv mma tf_dsv41_mv_nax_");
-        return .{ .decl = d, .function = fun, .here = sources.dsv41.mv_mma, .pre_m5 = if (nax) "" else sources.dsv41.mv_mma };
+        return .{ .decl = d, .function = fun, .here = sources.dsv41.mv_mma, .pre_m5 = sources.dsv41.mv_mma };
     }
     if (std.mem.startsWith(u8, d.name, "dsv41 mv ")) {
         if (!assemble) return @as(Launch, undefined);
