@@ -77,7 +77,7 @@ pub fn runStart(a: Allocator, io: std.Io, out: *std.Io.Writer, env: ?*const std.
         if (bytes) |b| if (try info_qwen4.report(a, io, out, dir, b)) |code| return code;
     }
     const family = hub.family(model_type) orelse {
-        try out.print("{s}: no registered Zig family serves model_type {s}; the 0.6 line may: tensorfold@0.6\n", .{ model, model_type });
+        try core.unserved.print(out, model, model_type);
         return 1;
     };
     const flash_metal = fitq_model == null and flashMetal(model_type);
