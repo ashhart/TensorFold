@@ -143,6 +143,8 @@ pub const MuseGlimmer = struct {
             .context_copies = false,
             .copy_match = 6,
             .first_copy_rows = first_copy,
+            .shared_copy_ramp = true,
+            .shared_trees = false,
             .exact_width = @intCast(win_cap),
             .gpu_tokens = false,
             .hidden_rows = true,
@@ -155,6 +157,7 @@ pub const MuseGlimmer = struct {
             m.speculate = true;
             m.speculate_early = false;
             m.plain_guard = false;
+            m.copy_first = true;
             m.draft_streams = true;
             m.drafts = B - 1;
             m.mtp_step_ms = 0.02;
@@ -559,7 +562,8 @@ pub const MuseGlimmer = struct {
             x.invalidateSlot(l.slot);
             l.held_is_tree = false;
             const pos0: u64 = req.position - 1;
-            if (x.engine.tree_ops != null and x.engine.w.q4 != null) {
+            const allow_tree = requests.len == 1 and x.engine.tree_ops != null and x.engine.w.q4 != null;
+            if (allow_tree) {
                 const pr = tree_mod.makeParams(pos0, req.stream.sampling, d);
                 try dr.runDraftTree(x.engine.s, x.engine.w, @intCast(l.slot), anchor_tok, pos0, pr, x.engine.use_graphs);
                 const got = try dr.readDraftTree(x.engine.s, l.held[0..d], l.held_parents[0..d]);

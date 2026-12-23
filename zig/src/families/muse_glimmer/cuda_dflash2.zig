@@ -19,8 +19,124 @@ const DeviceBuffer = cuda.DeviceBuffer;
 const Q4Mat = q4_mod.Q4Mat;
 
 pub const default_ring_size: u32 = 4096;
+pub const max_draft_graphs: usize = 16;
+pub const max_ctx_graphs: usize = 64;
 
 pub const DConfig = @import("cuda_df2_config.zig").DConfig;
+
+pub const DraftGraphKey = struct {
+    slot: u32,
+    verify_ids: u64,
+    verify_pos: u64,
+    use_tree: bool,
+};
+
+pub const DraftGraphEntry = struct {
+    valid: bool = false,
+    key: DraftGraphKey = undefined,
+    exec: cuda.graph.Exec = undefined,
+    used: u64 = 0,
+};
+
+pub const DraftGraphCache = struct {
+    entries: [max_draft_graphs]DraftGraphEntry = @splat(.{}),
+    tick: u64 = 0,
+    captures: u64 = 0,
+    replays: u64 = 0,
+
+    pub fn deinit(c: *DraftGraphCache) void {
+        for (&c.entries) |*e| {
+            if (e.valid) {
+                e.exec.deinit();
+                e.valid = false;
+            }
+        }
+    }
+
+    pub fn find(c: *DraftGraphCache, key: DraftGraphKey) ?*DraftGraphEntry {
+        for (&c.entries) |*e| {
+            if (e.valid and std.meta.eql(e.key, key)) return e;
+        }
+        return null;
+    }
+
+    pub fn allocVictim(c: *DraftGraphCache) *DraftGraphEntry {
+        var victim: *DraftGraphEntry = &c.entries[0];
+        for (&c.entries) |*e| {
+            if (!e.valid) return e;
+            if (e.used < victim.used) victim = e;
+        }
+        if (victim.valid) {
+            victim.exec.deinit();
+            victim.valid = false;
+        }
+        return victim;
+    }
+};
+
+pub const CtxGraphKey = struct {
+    slot: u32,
+    row_off: u32,
+    rows: u32,
+    pos_dev: u64,
+};
+
+pub const CtxGraphEntry = struct {
+    valid: bool = false,
+    key: CtxGraphKey = undefined,
+    exec: cuda.graph.Exec = undefined,
+    used: u64 = 0,
+};
+
+pub const CtxGraphCache = struct {
+    entries: [max_ctx_graphs]CtxGraphEntry = @splat(.{}),
+    seen_offset_keys: [16]?CtxGraphKey = @splat(null),
+    seen_cursor: usize = 0,
+    tick: u64 = 0,
+    captures: u64 = 0,
+    replays: u64 = 0,
+
+    pub fn deinit(c: *CtxGraphCache) void {
+        for (&c.entries) |*e| {
+            if (e.valid) {
+                e.exec.deinit();
+                e.valid = false;
+            }
+        }
+    }
+
+    pub fn find(c: *CtxGraphCache, key: CtxGraphKey) ?*CtxGraphEntry {
+        for (&c.entries) |*e| {
+            if (e.valid and std.meta.eql(e.key, key)) return e;
+        }
+        return null;
+    }
+
+    /// Two-hit promotion for non-zero `row_off`: one-off offsets run eagerly,
+    /// while steady-state multi-stream offsets promote to the LRU graph cache.
+    pub fn shouldCapture(c: *CtxGraphCache, key: CtxGraphKey) bool {
+        if (key.row_off == 0) return true;
+        for (c.seen_offset_keys) |maybe| {
+            if (maybe) |k| if (std.meta.eql(k, key)) return true;
+        }
+        c.seen_offset_keys[c.seen_cursor] = key;
+        c.seen_cursor = (c.seen_cursor + 1) % c.seen_offset_keys.len;
+        return false;
+    }
+
+    pub fn allocVictim(c: *CtxGraphCache) *CtxGraphEntry {
+        var victim: *CtxGraphEntry = &c.entries[0];
+        for (&c.entries) |*e| {
+            if (!e.valid) return e;
+            if (e.used < victim.used) victim = e;
+        }
+        if (victim.valid) {
+            victim.exec.deinit();
+            victim.valid = false;
+        }
+        return victim;
+    }
+};
 
 const MatRef = mat.MatRef;
 
@@ -101,18 +217,12 @@ pub const Drafter = struct {
     buffers: std.ArrayList(DeviceBuffer) = .empty,
     device_bytes: u64 = 0,
 
-    // Per-slot captured draft graph (replays full 5-layer draft + topk + walk + prep_verify).
-    draft_graph: ?cuda.graph.Exec = null,
-    draft_graph_slot: u32 = std.math.maxInt(u32),
-    draft_graph_verify_ids: u64 = 0,
-    draft_graph_verify_pos: u64 = 0,
-    draft_graph_tree: bool = false,
+    // Bounded LRU CUDA Graph caches across active stream slots (prevents C>=2 thrashing).
+    draft_graphs: DraftGraphCache = .{},
     host_anchor: [1]u32 = .{0},
     host_tree_params: [1]tree_mod.TreeParams = .{.{}},
     host_pos0: [1]i64 = .{0},
-    ctx_graphs: [16]?cuda.graph.Exec = @splat(null),
-    ctx_graph_slot: [16]u32 = @splat(std.math.maxInt(u32)),
-    ctx_graph_pos: [16]u64 = @splat(0),
+    ctx_graphs: CtxGraphCache = .{},
 
     pub fn open(
         gpa: std.mem.Allocator,
@@ -302,8 +412,8 @@ pub const Drafter = struct {
     }
 
     pub fn deinit(dr: *Drafter) void {
-        if (dr.draft_graph) |*g| g.deinit();
-        for (&dr.ctx_graphs) |*cg| if (cg.*) |*g| g.deinit();
+        dr.draft_graphs.deinit();
+        dr.ctx_graphs.deinit();
         for (dr.buffers.items) |*b| b.free();
         dr.buffers.deinit(dr.gpa);
         if (dr.vc.len > 0) dr.gpa.free(dr.vc);
@@ -488,33 +598,34 @@ pub const Drafter = struct {
             try dr.d.check(dr.d.api.cuMemcpyHtoDAsync_v2(dr.tree_params_dev, &dr.host_tree_params, @sizeOf(tree_mod.TreeParams), s.handle), "cuMemcpyHtoDAsync");
         }
         if (!use_graph) return dr.encodeDraftBodyEx(s, target_w, slot, verify_ids_opt, verify_pos_opt, use_tree);
-        const hit = dr.draft_graph != null and dr.draft_graph_slot == slot and
-            dr.draft_graph_verify_ids == verify_ids_opt and dr.draft_graph_verify_pos == verify_pos_opt and dr.draft_graph_tree == use_tree;
-        if (!hit) {
-            if (dr.draft_graph) |*old| {
-                old.deinit();
-                dr.draft_graph = null;
-            }
-            try dr.encodeDraftBodyEx(s, target_w, slot, verify_ids_opt, verify_pos_opt, use_tree);
-            try s.synchronize();
-            try cuda.graph.beginCapture(s, .relaxed);
-            errdefer {
-                var aborted = cuda.graph.endCapture(s) catch null;
-                if (aborted) |*g| g.deinit();
-            }
-            try dr.encodeDraftBodyEx(s, target_w, slot, verify_ids_opt, verify_pos_opt, use_tree);
-            var g = try cuda.graph.endCapture(s);
-            defer g.deinit();
-            var exec = try g.instantiate();
-            errdefer exec.deinit();
-            dr.draft_graph = exec;
-            dr.draft_graph_slot = slot;
-            dr.draft_graph_verify_ids = verify_ids_opt;
-            dr.draft_graph_verify_pos = verify_pos_opt;
-            dr.draft_graph_tree = use_tree;
+        const key: DraftGraphKey = .{
+            .slot = slot,
+            .verify_ids = verify_ids_opt,
+            .verify_pos = verify_pos_opt,
+            .use_tree = use_tree,
+        };
+        dr.draft_graphs.tick += 1;
+        if (dr.draft_graphs.find(key)) |hit| {
+            hit.used = dr.draft_graphs.tick;
+            dr.draft_graphs.replays += 1;
+            try hit.exec.launchOn(s);
             return;
         }
-        try dr.draft_graph.?.launchOn(s);
+        try dr.encodeDraftBodyEx(s, target_w, slot, verify_ids_opt, verify_pos_opt, use_tree);
+        try s.synchronize();
+        try cuda.graph.beginCapture(s, .relaxed);
+        errdefer {
+            var aborted = cuda.graph.endCapture(s) catch null;
+            if (aborted) |*g| g.deinit();
+        }
+        try dr.encodeDraftBodyEx(s, target_w, slot, verify_ids_opt, verify_pos_opt, use_tree);
+        var g = try cuda.graph.endCapture(s);
+        defer g.deinit();
+        var exec = try g.instantiate();
+        errdefer exec.deinit();
+        const victim = dr.draft_graphs.allocVictim();
+        victim.* = .{ .valid = true, .key = key, .exec = exec, .used = dr.draft_graphs.tick };
+        dr.draft_graphs.captures += 1;
     }
     pub fn readDrafts(dr: *const Drafter, s: cuda.Stream, out: []u32) !void {
         try s.synchronize();
