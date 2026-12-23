@@ -14,6 +14,11 @@ pub fn chosen() !bool {
     return @import("sys").environment.read(bool, env_name, false);
 }
 
+/// `chosen` for a UTQ session, which has no cache-write pipeline: on unless set to 0.
+pub fn chosenUtq() !bool {
+    return @import("sys").environment.read(bool, env_name, true);
+}
+
 /// Threadgroups of a row past the prep's heads: one copies each value head, the last the index key.
 pub fn extraGroups(g: qsa.Geometry) usize {
     return g.kv + 1;
