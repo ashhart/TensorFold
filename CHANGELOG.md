@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- perf(muse_glimmer): chunked fused EXL3 prefill, rope_mode contract, and Metal 3.2 fallback test (#11443). Thanks to @mrv777.
+
 - Core cleanup: remove 134 dead orphan sources and 13 unwired `core/*` islands (-33,863 lines) and deduplicate loopback/URL validators (#11393).
 
 - muse_glimmer(cuda): ModelOpt NVFP4 checkpoints and DFlash-2 drafts for BF16/NVFP4 targets (#10478). Thanks to @cswenor.
