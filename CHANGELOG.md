@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- cuda: tf_tfq6_decode_a16_rows_r3-r12 get a stated 2-CTA minimum (#11447). Thanks to @joshuaswarren.
+
 - **HIP Flash Next (#8061):** Make multi-stream decode graphs slot-agnostic across QSA, GDN, PLE, and draft taps, add power-of-two anchored slot bucketing, fuse the PLE anchor conv, and fix the >8-stream VRAM OOM. Thanks to @jayleaton.
 
 - Core cleanup: remove 134 dead orphan sources and 13 unwired `core/*` islands (-33,863 lines) and deduplicate loopback/URL validators (#11393).
