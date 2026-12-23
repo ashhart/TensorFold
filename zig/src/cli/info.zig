@@ -1,6 +1,7 @@
 //! The `info` command: one checkpoint's family, format, context, weights size and memory floor or startup budget.
 const std = @import("std");
 const info_qwen4 = @import("info_qwen4.zig");
+const info_utq = @import("info_utq.zig");
 const Allocator = std.mem.Allocator;
 const hub = @import("hub.zig");
 const core = @import("core");
@@ -57,6 +58,7 @@ pub fn runStart(a: Allocator, io: std.Io, out: *std.Io.Writer, env: ?*const std.
         return 1;
     };
     if (try pipelineInfo(a, io, out, model, dir)) |code| return code;
+    if (try info_utq.report(a, io, out, model, dir)) |code| return code;
     var fitq_why: core.fitq.Why = .{};
     var fitq_model = core.fitq.folder.detectModel(a, io, dir, .{ .why = &fitq_why }) catch |e| {
         if (e == error.OutOfMemory) return e;

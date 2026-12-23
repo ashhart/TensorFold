@@ -32,6 +32,7 @@ pub const safetensors = @import("safetensors.zig");
 pub const jacobian_lens = @import("jacobian_lens.zig");
 pub const gguf = @import("gguf.zig");
 pub const fitq = @import("fitq.zig");
+pub const utq = @import("utq/utq.zig");
 pub const npy = @import("npy.zig");
 pub const exl3_format = @import("exl3_format.zig");
 pub const exl3_ngram = @import("exl3_ngram.zig");
