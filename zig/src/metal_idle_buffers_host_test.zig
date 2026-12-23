@@ -160,3 +160,44 @@ test "Metal idle release: native inventory allocation failure retains buffers an
     b.deinit();
     try t.expectEqual(@as(usize, 0), state.held);
 }
+test "Metal idle release: native requests spaced under the grace keep scratch and slots resident" {
+    const reclaim = @import("core/lane_idle_reclaim.zig");
+    const activity = @import("core/lane_activity.zig");
+    var state: M.State = .{};
+    var m: Model = .{ .device = .{ .owner = &state } };
+    var b = try Backend.init(&m, &state);
+    defer b.deinit();
+    const Hooks = struct {
+        fn release(ctx: *anyopaque, slots: bool) !void {
+            try idle.reclaim(@as(*Backend, @ptrCast(@alignCast(ctx))), slots);
+        }
+        fn restore(ctx: *anyopaque) !void {
+            try idle.restore(@as(*Backend, @ptrCast(@alignCast(ctx))));
+        }
+    };
+    const H = struct { idle_reclaim: ?reclaim.Owner, weight_release: ?activity.WeightRelease = null };
+    var h: H = .{ .idle_reclaim = .{ .ctx = &b, .reclaim = Hooks.release, .restore = Hooks.restore } };
+    const o = &h.idle_reclaim.?;
+    const full = state.held;
+    const allocations = state.calls;
+    var now: i96 = 0;
+    for (0..8) |_| {
+        try activity.restoreWork(&h);
+        o.poll(now, true);
+        now += 50 * std.time.ns_per_ms;
+        const idle_at = now;
+        o.poll(idle_at, false);
+        now = idle_at + reclaim.grace_ns - 1;
+        o.poll(now, false);
+    }
+    try t.expectEqual(@as(usize, 0), state.leaves);
+    try t.expectEqual(@as(usize, 0), state.joins);
+    try t.expectEqual(allocations, state.calls);
+    try t.expectEqual(full, state.held);
+    o.poll(now + 1, false);
+    try t.expectEqual(@as(usize, 12), state.leaves);
+    try t.expectEqual(@as(usize, 2 * 64), state.held);
+    try activity.restoreWork(&h);
+    try t.expectEqual(@as(usize, 12), state.joins);
+    try t.expectEqual(full, state.held);
+}

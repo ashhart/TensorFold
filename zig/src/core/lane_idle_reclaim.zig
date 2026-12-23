@@ -16,15 +16,17 @@ pub const Owner = struct {
         o.slots_done = false;
     }
 
-    /// Only successful drains advance a phase; a failed completion retains the owner for another idle poll.
+    /// Both phases wait out grace_ns of continuous idle; only a successful drain advances one, a failure retries.
     pub fn poll(o: *Owner, now: i96, busy: bool) void {
         if (busy) return o.reset();
+        if (o.transient_done and o.slots_done) return;
         if (o.since == null or now < o.since.?) o.since = now;
+        if (@as(i128, now) - o.since.? < grace_ns) return;
         if (!o.transient_done) {
             o.reclaim(o.ctx, false) catch return;
             o.transient_done = true;
         }
-        if (!o.slots_done and now - o.since.? >= grace_ns) {
+        if (!o.slots_done) {
             o.reclaim(o.ctx, true) catch return;
             o.slots_done = true;
         }
@@ -74,6 +76,79 @@ test "Metal idle release: even a request that finishes within one worker turn re
     try std.testing.expect(h.idle_reclaim.?.since == null);
     try std.testing.expect(!h.idle_reclaim.?.transient_done);
     try std.testing.expectEqual(@as(usize, 0), counter.calls);
+}
+
+test "Metal idle release: extreme clock readings never overflow the elapsed idle time" {
+    const Calls = struct {
+        log: [16]bool = undefined,
+        n: usize = 0,
+        fn reclaim(ctx: *anyopaque, slots: bool) !void {
+            const c: *@This() = @ptrCast(@alignCast(ctx));
+            c.log[c.n] = slots;
+            c.n += 1;
+        }
+    };
+    const lo = std.math.minInt(i96);
+    const hi = std.math.maxInt(i96);
+    var calls: Calls = .{};
+    var o: Owner = .{ .ctx = &calls, .reclaim = Calls.reclaim };
+    o.poll(lo, false);
+    o.poll(lo + grace_ns, false);
+    try std.testing.expectEqualSlices(bool, &.{ false, true }, calls.log[0..calls.n]);
+    o.poll(hi, false);
+    try std.testing.expectEqual(@as(usize, 2), calls.n);
+    o.poll(hi, true);
+    o.poll(lo, false);
+    o.poll(hi, false);
+    try std.testing.expectEqualSlices(bool, &.{ false, true, false, true }, calls.log[0..calls.n]);
+    o.reset();
+    o.poll(hi, false);
+    o.poll(lo, false);
+    try std.testing.expectEqual(@as(?i96, lo), o.since);
+    o.poll(lo + grace_ns - 1, false);
+    try std.testing.expectEqual(@as(usize, 4), calls.n);
+}
+
+test "Metal idle release: requests spaced under the grace never reclaim or restore Metal scratch" {
+    const activity = @import("lane_activity.zig");
+    const Ledger = struct {
+        transient: usize = 0,
+        slots: usize = 0,
+        restores: usize = 0,
+        parked: bool = false,
+        fn reclaim(ctx: *anyopaque, slots: bool) !void {
+            const l: *@This() = @ptrCast(@alignCast(ctx));
+            if (slots) l.slots += 1 else l.transient += 1;
+            l.parked = true;
+        }
+        fn restore(ctx: *anyopaque) !void {
+            const l: *@This() = @ptrCast(@alignCast(ctx));
+            if (!l.parked) return;
+            l.restores += 1;
+            l.parked = false;
+        }
+    };
+    const H = struct { idle_reclaim: ?Owner, weight_release: ?activity.WeightRelease = null };
+    var ledger: Ledger = .{};
+    var h: H = .{ .idle_reclaim = .{ .ctx = &ledger, .reclaim = Ledger.reclaim, .restore = Ledger.restore } };
+    const o = &h.idle_reclaim.?;
+    const poll_ns: i96 = 100 * std.time.ns_per_ms;
+    var now: i96 = 0;
+    for (0..32) |_| {
+        try activity.restoreWork(&h);
+        o.poll(now, true);
+        now += poll_ns;
+        const idle_at = now;
+        while (now < idle_at + grace_ns - 1) : (now += poll_ns) o.poll(now, false);
+        now = idle_at + grace_ns - 1;
+        o.poll(now, false);
+    }
+    try std.testing.expectEqual(Ledger{}, ledger);
+    o.poll(now + 1, false);
+    try std.testing.expectEqual(@as(usize, 1), ledger.transient);
+    try std.testing.expectEqual(@as(usize, 1), ledger.slots);
+    try activity.restoreWork(&h);
+    try std.testing.expectEqual(@as(usize, 1), ledger.restores);
 }
 
 test "Metal idle release: every host work category prevents reclamation and resets the episode" {
