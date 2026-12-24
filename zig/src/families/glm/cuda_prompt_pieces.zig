@@ -92,6 +92,11 @@ pub fn absorbsMtp(mtp: bool, drafter: bool, next_ids: usize) bool {
     return mtp and !drafter and next_ids > 0;
 }
 
+/// The pass's shared forward: the engine's prefill settings (split, ring, bi, kda_wide) as `cuda_prompts` sets them.
+pub fn forward(e: anytype, ranks: []const fw.Rank, taps: @FieldType(fw.Forward, "taps")) fw.Forward {
+    return .{ .d = e.d, .m = &e.m, .stream = e.stream, .ranks = ranks, .exchange = e.exchange(), .pieces = &e.pieces, .split = e.settings.split, .ring = e.settings.ring, .bi = e.settings.bi, .kda_wide = e.settings.kda_wide, .taps = taps };
+}
+
 /// The pass on every rank: restores, marks, the gate, the shared forward, then drafter rows and first tokens.
 pub fn run(e: *Engine, pieces: []const Piece, marks: ?[]const ?engine.Marks, firsts: []?u32) !void {
     if (!fits(pieces, e.capacity) or firsts.len < pieces.len) return error.BadPrompts;
@@ -121,7 +126,7 @@ pub fn run(e: *Engine, pieces: []const Piece, marks: ?[]const ?engine.Marks, fir
     }
     try e.gate(null);
     var one: [1]fw.Rank = .{.{ .w = &e.w, .st = segs[0].st, .b = &e.bp, .segs = segs[0..pieces.len] }};
-    var f: fw.Forward = .{ .d = e.d, .m = &e.m, .stream = e.stream, .ranks = &one, .exchange = e.exchange(), .pieces = &e.pieces, .split = e.settings.split, .ring = e.settings.ring, .bi = e.settings.bi, .kda_wide = e.settings.kda_wide, .taps = if (e.drafter) |dr| dr.taps(true) else null };
+    var f = forward(e, &one, if (e.drafter) |dr| dr.taps(true) else null);
     try f.run(@ptrCast(ids[0..rows]));
     if (e.drafter) |dr| for (pieces, segs[0..pieces.len]) |p, g|
         try dr.promptSegment(e, p.slot, p.start, p.rows, p.len, g.row0);
@@ -230,4 +235,26 @@ test "multifill mark: a marked piece keeps its state over the whole prompt pass,
     const q: Piece = .{ .slot = 0, .start = 500, .rows = 500, .len = 1000, .part = ids[500..1001] };
     markPiece(&f, q, .{ .at = &.{500}, .ctx = &f, .call = MarkFake.keep });
     try std.testing.expectEqual(@as(?i64, 0), f.origin);
+}
+
+const ForwardFake = struct {
+    d: *const @import("cuda").Driver = undefined,
+    m: fw.Modules = undefined,
+    stream: @import("cuda").Stream = undefined,
+    pieces: fw.Pieces = undefined,
+    settings: struct { split: bool = true, ring: bool = false, bi: bool = false, kda_wide: bool = true } = .{},
+    fn exchange(_: *const @This()) fw.Exchange {
+        return .local;
+    }
+};
+
+test "multifill forward: the shared forward carries the engine's bidirectional ring setting" {
+    var e: ForwardFake = .{ .settings = .{ .bi = true } };
+    try std.testing.expect(forward(&e, &.{}, null).bi);
+    e.settings.bi = false;
+    try std.testing.expect(!forward(&e, &.{}, null).bi);
+    // the other settings still ride along
+    e.settings = .{ .split = false, .ring = true, .bi = true, .kda_wide = false };
+    const f = forward(&e, &.{}, null);
+    try std.testing.expect(!f.split and f.ring and f.bi and !f.kda_wide);
 }
