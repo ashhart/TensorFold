@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- dsv41 metal: TF_DSV41_CHUNK_SOLO solo prompt chunk widening (stacked on #2950) (#3671). Thanks to @gilby.
+
 - Defer drafted prefillStep reuse marks until drafter sync and pre-open restored drafter lanes (#7701). Thanks to @lotar.
 
 - **dsv41(cuda) (#11619):** Add native MXFP4 routed-expert SSD indirection on sm_121 ATS hosts. Thanks to @lxman.
