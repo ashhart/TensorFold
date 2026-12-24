@@ -5,15 +5,13 @@ const Config = @import("config.zig").Config;
 const Weights = @import("weights.zig").Weights;
 const kern = @import("kernels.zig");
 const rope = @import("rope.zig");
-const Linear = cuda.cublaslt.Linear;
+const Projector = @import("project.zig").Projector;
 const Allocator = std.mem.Allocator;
 
-const workspace_bytes = 32 << 20;
 /// FFN rows a step: gate|up for this many rows at once bounds the widest scratch.
 pub const ffn_rows = 8192;
 pub const readouts_most = 4096;
 pub const candidates_most = 8192;
-const plans_most = 512;
 
 /// A trunk every branch of the group reads (empty: each branch is a read of its own), and its branches.
 pub const Group = struct { trunk: []const u32, branches: []const []const u32 };
@@ -24,14 +22,12 @@ pub const Model = struct {
     w: *const Weights,
     k: kern.Kernels,
     embed: cuda.embed_rows.EmbedRows,
-    lt: cuda.cublaslt.Library,
+    proj: Projector,
     stream: cuda.Stream,
     rows_most: usize,
     scratch: cuda.DeviceBuffer,
     tables: cuda.DeviceBuffer, // cos, sin [rows_most, dim] and the query scale [rows_most], bf16
-    workspace: cuda.DeviceBuffer,
     host: cuda.HostBuffer, // pinned: the pass's index rows in, the candidate logits out
-    linears: std.AutoHashMapUnmanaged([3]u64, Linear) = .empty,
     b: Buffers,
     cos: u64,
     sin: u64,
@@ -41,24 +37,22 @@ pub const Model = struct {
 
     /// Scratch for passes of up to `rows_most` rows (a read's longest).
     pub fn init(gpa: Allocator, d: *const cuda.Driver, cfg: *const Config, w: *const Weights, rows_most: usize) !Model {
-        var m: Model = .{ .gpa = gpa, .cfg = cfg, .w = w, .rows_most = rows_most, .k = try kern.Kernels.load(d), .embed = undefined, .lt = undefined, .stream = undefined, .scratch = undefined, .tables = undefined, .workspace = undefined, .host = undefined, .b = undefined, .cos = 0, .sin = 0, .qscale = 0 };
+        var m: Model = .{ .gpa = gpa, .cfg = cfg, .w = w, .rows_most = rows_most, .k = try kern.Kernels.load(d), .embed = undefined, .proj = undefined, .stream = undefined, .scratch = undefined, .tables = undefined, .host = undefined, .b = undefined, .cos = 0, .sin = 0, .qscale = 0 };
         errdefer m.k.unload();
         m.embed = try cuda.embed_rows.EmbedRows.load(d);
         errdefer m.embed.unload();
-        m.lt = try cuda.cublaslt.Library.open();
-        errdefer m.lt.close();
         m.stream = try cuda.Stream.init(d, true);
         errdefer m.stream.deinit();
         const r = rows_most;
         const h = cfg.hidden;
         const c: usize = @min(r, ffn_rows);
+        m.proj = try Projector.init(gpa, d, .{ .{ r, @max(h, cfg.heads * cfg.dim) }, .{ c, cfg.ffn } }, cfg.quant.quantized(cfg.layers));
+        errdefer m.proj.deinit();
         const sizes = [_]usize{ indexBytes(r), 2 * r * h, 2 * r * h, 2 * r * cfg.qkv(), 2 * r * cfg.heads * cfg.dim, 2 * r * cfg.kv_heads * cfg.dim, 2 * r * cfg.kv_heads * cfg.dim, 2 * r * h, 2 * c * 2 * cfg.ffn, 2 * c * cfg.ffn, 2 * readouts_most * h, 4 * candidates_most };
         var at: [sizes.len]u64 = undefined;
         m.scratch = try alloc(d, &sizes, &at);
         errdefer m.scratch.free();
         m.b = .{ .index = at[0], .h = at[1], .x = at[2], .qkv = at[3], .q = at[4], .kk = at[5], .v = at[6], .y = at[7], .gu = at[8], .g = at[9], .xr = at[10], .logits = at[11] };
-        m.workspace = try cuda.DeviceBuffer.alloc(d, workspace_bytes);
-        errdefer m.workspace.free();
         m.host = try cuda.HostBuffer.alloc(d, indexBytes(r) + 4 * candidates_most);
         errdefer m.host.free();
         try m.buildTables(d, r);
@@ -83,15 +77,11 @@ pub const Model = struct {
     }
 
     pub fn deinit(m: *Model) void {
-        var it = m.linears.valueIterator();
-        while (it.next()) |l| l.deinit();
-        m.linears.deinit(m.gpa);
         m.host.free();
-        m.workspace.free();
+        m.proj.deinit();
         m.tables.free();
         m.scratch.free();
         m.stream.deinit();
-        m.lt.close();
         m.embed.unload();
         m.k.unload();
     }
@@ -104,6 +94,14 @@ pub const Model = struct {
         try m.scratch.downloadAsync(m.b.logits - m.scratch.ptr, std.mem.sliceAsBytes(out), m.stream.handle);
         try m.stream.synchronize();
         @memcpy(logits, out);
+    }
+
+    /// A short read through every kernel and product plan, so a GPU that cannot run them fails at open.
+    pub fn probe(m: *Model) !void {
+        const toks = [_]u32{ 1, 1 };
+        const br = [_][]const u32{toks[0..@min(2, m.rows_most)]};
+        var logit: [1]f32 = undefined;
+        try m.decide(&.{.{ .trunk = &.{}, .branches = &br }}, &.{1}, &.{1}, &logit);
     }
 
     /// What `upload` placed: row count, segments, tiles, readouts, candidates, and their device addresses.
@@ -124,44 +122,42 @@ pub const Model = struct {
         const s = m.stream;
         const b = m.b;
         const h = c.hidden;
-        const hd = c.heads * c.dim;
         const scale: f32 = 1.0 / @sqrt(@as(f32, @floatFromInt(c.dim)));
         const n = p.rows;
         try m.embed.bf16(s, p.ids, m.w.embed, b.h, n, h);
         for (m.w.layers, 0..) |l, i| {
-            // h += the previous layer's MLP (none before the first), x = its attention norm
-            try m.k.addRms(s, b.h, if (i == 0) null else b.y, l.attn_norm, b.x, null, n, h, c.eps);
-            try m.linear(b.x, l.qkv, b.qkv, n, c.qkv(), h);
+            // h += previous layer's MLP (none at layer 0), then attention norm (quantized when q|k|v is)
+            const prev: ?u64 = if (i == 0) null else b.y;
+            if (l.qkv.algo == .bf16) {
+                try m.k.addRms(s, b.h, prev, l.attn_norm, b.x, null, n, h, c.eps);
+                try m.proj.run(&m.k, s, l.qkv, b.x, b.qkv, n);
+            } else {
+                try m.k.addRmsQuant(s, b.h, prev, l.attn_norm, m.proj.input(.norm, l.qkv), n, h, c.eps);
+                try m.proj.fromQuantized(s, l.qkv, .norm, 0, b.qkv, n);
+            }
             try m.k.rope(s, b.qkv, p.pos, m.cos, m.sin, m.qscale, b.q, b.kk, b.v, n, c.heads, c.kv_heads);
             try m.k.attention(s, b.q, b.kk, b.v, b.x, p.seg, p.tile, p.tiles, c.heads, c.kv_heads, scale);
-            try m.linear(b.x, l.o, b.y, n, h, hd);
-            try m.k.addRms(s, b.h, b.y, l.mlp_norm, b.x, null, n, h, c.eps);
+            try m.proj.run(&m.k, s, l.o, b.x, b.y, n);
+            if (l.gate_up.algo == .bf16) {
+                try m.k.addRms(s, b.h, b.y, l.mlp_norm, b.x, null, n, h, c.eps);
+            } else try m.k.addRmsQuant(s, b.h, b.y, l.mlp_norm, m.proj.input(.norm, l.gate_up), n, h, c.eps);
             var r: usize = 0;
             while (r < n) : (r += ffn_rows) {
                 const k: usize = @min(ffn_rows, n - r);
-                try m.linear(b.x + 2 * r * h, l.gate_up, b.gu, k, 2 * c.ffn, h);
-                try m.k.siluMul(s, b.gu, b.g, k, c.ffn);
-                try m.linear(b.g, l.down, b.y + 2 * r * h, k, h, c.ffn);
+                if (l.gate_up.algo == .bf16) {
+                    try m.proj.run(&m.k, s, l.gate_up, b.x + 2 * r * h, b.gu, k);
+                } else try m.proj.fromQuantized(s, l.gate_up, .norm, r, b.gu, k);
+                if (l.down.algo == .bf16) {
+                    try m.k.siluMul(s, b.gu, b.g, k, c.ffn);
+                    try m.proj.run(&m.k, s, l.down, b.g, b.y + 2 * r * h, k);
+                } else {
+                    try m.k.siluQuant(s, b.gu, m.proj.input(.mid, l.down), k, c.ffn);
+                    try m.proj.fromQuantized(s, l.down, .mid, 0, b.y + 2 * r * h, k);
+                }
             }
         }
         try m.k.addRms(s, b.h, b.y, m.w.norm, b.xr, p.rrows, p.readouts, h, c.eps);
         try m.k.readout(s, b.xr, m.w.head, p.cand, p.crow, b.logits, p.cands, h);
-    }
-
-    /// y [rows, n] = x [rows, k] . w [n, k]^T, a cuBLASLt plan kept a shape.
-    fn linear(m: *Model, x: u64, w: u64, y: u64, rows: usize, n: usize, k: usize) !void {
-        const key = [3]u64{ rows, n, k };
-        if (m.linears.count() >= plans_most and !m.linears.contains(key)) {
-            var it = m.linears.valueIterator();
-            while (it.next()) |l| l.deinit();
-            m.linears.clearRetainingCapacity();
-        }
-        const got = try m.linears.getOrPut(m.gpa, key);
-        if (!got.found_existing) got.value_ptr.* = Linear.init(&m.lt, rows, n, k, .bf16, workspace_bytes) catch |e| {
-            m.linears.removeByPtr(got.key_ptr);
-            return e;
-        };
-        try got.value_ptr.run(x, w, y, m.workspace.ptr, workspace_bytes, m.stream.handle);
     }
 };
 
