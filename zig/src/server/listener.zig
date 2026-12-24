@@ -6,6 +6,7 @@ const posix = platform.posix;
 const net = std.Io.net;
 const log = @import("log.zig");
 const file_meta = @import("file_meta.zig").meta;
+const boot = @import("profile").boot_profile;
 const Threaded = std.Io.Threaded;
 
 /// The run has said once that accepts ran out of descriptors; a successful accept arms it again.
@@ -22,6 +23,8 @@ pub const Listener = struct {
     parent: i32 = 0,
 
     pub fn open(address: net.IpAddress) !Listener {
+        const binding = boot.span(.server_bind);
+        defer binding.end();
         var storage: Threaded.PosixAddress = undefined;
         const len = Threaded.addressToPosix(&address, &storage);
         const family: u32 = if (address == .ip4) posix.AF.INET else posix.AF.INET6;
@@ -46,6 +49,8 @@ pub const Listener = struct {
     /// An owner-only Unix socket; refuses an existing path and a parent others can write to unless sticky.
     pub fn openUnix(path: [:0]const u8) UnixError!Listener {
         if (comptime platform.windows) return error.Unsupported;
+        const binding = boot.span(.server_bind);
+        defer binding.end();
         const c = platform.c;
         var addr: c.sockaddr.un = .{ .path = undefined };
         if (path.len == 0 or path.len >= addr.path.len) return error.NameTooLong;

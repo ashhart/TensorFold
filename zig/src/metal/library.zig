@@ -111,6 +111,8 @@ pub const Library = struct {
         if (capture) |c| c.len.* = 0;
         const timing = @import("profile").startup_receipt.span(.metal_source_build);
         defer timing.end();
+        const compiling = @import("profile").boot_profile.span(.gpu_pipeline_compile);
+        defer compiling.end();
         built.report(source, .{ @intCast(@backingInt(options.math_mode)), @intCast(@backingInt(options.math_functions)), options.language });
         const str = objc.string(source);
         defer objc.release(str);
@@ -202,6 +204,8 @@ pub const Pipeline = struct {
         err_len.* = 0;
         const timing = @import("profile").startup_receipt.span(.metal_pipeline_build);
         defer timing.end();
+        const compiling = @import("profile").boot_profile.span(.gpu_pipeline_compile);
+        defer compiling.end();
         const func = library.functionImpl(name, capture) catch |e| {
             if (capture) {
                 const msg = std.fmt.bufPrint(err_buf, "missing kernel entry point: {s}", .{name}) catch err_buf[0..0];

@@ -7,6 +7,7 @@ const log = @import("log.zig");
 var mutex: std.Io.Mutex = .init;
 
 pub fn ready(port: u16) void {
+    @import("boot_trace.zig").ready(port); // --trace-boot, on any deployment
     if (timing.offset() == null) return;
     mutex.lockUncancelable(log.io());
     defer mutex.unlock(log.io());
