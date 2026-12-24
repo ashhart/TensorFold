@@ -26,6 +26,7 @@ pub fn shape(comptime refusals: type, comptime registry: anytype, o: api.Open) S
 
 /// The flags the default writes for a Shape once `root` resolves: what --spill-gib/--learn give today.
 pub fn flags(o: *api.Open, root: []const u8, s: Shape) void {
+    o.automatic_spill = true;
     o.learn = root;
     o.learn_conversations = true;
     if (s == .spilled) o.spill = .evicted;
