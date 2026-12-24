@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- `qwen4/metal4`: add streaming GPU LRU EXL3 expert cache, 3-CB overlap, checked pool admission, and deferred teardown reclamation (#10417).
+
 - dsv41: start-up inputs and ranks as serve flags, admitted by --confidential (Refs #10687) (#10931). Thanks to @kotevcode.
 
 - hip(exl3): opt-in certified-lossless LM-head screen (head_screen) (#7874). Thanks to @jayleaton.
