@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- `qwen4/metal`: add Clef-2 BF16 text, image, and video decision support using ordered FP32 FMA accumulation throughout (#8630).
+
 - metal: extract shared kv_snapshot helpers for private-buffer KV snapshots (#10903). Thanks to @lxman.
 
 - dsv41(metal): exact S=16 mv_mma tiling and prefill-isolated turbo CSA2 NAX (#11134)
@@ -96,7 +98,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Add keyed-Gumbel coupled DFlash2 Metal walk kernel and calibrated sampled chances (#7711). Thanks to @lotar.
 
-- Metal serves single-lane Clef-2 BF16 decisions at `/v1/systemone`, including images and video with `--vision` (#8630).
 
 ## 1.4.9
 
