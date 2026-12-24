@@ -525,3 +525,22 @@ test "Metal launch map: NemoChonk EXL3 launches map (7 Metal 3 M1-M5 + 48 Metal 
     try std.testing.expectEqual(@as(usize, 7), m3_count);
     try std.testing.expectEqual(@as(usize, 48), nax_count);
 }
+
+test "Metal launch map: Muse Glimmer NAX prefill attention launches are M5-only and resolve" {
+    var count: usize = 0;
+    var full_tg: u32 = 0;
+    var slide_tg: u32 = 0;
+    for (registry.all_metal) |d| {
+        if (!std.mem.startsWith(u8, d.name, "muse_glimmer attn nax ")) continue;
+        try launches.requireMapped(d);
+        try std.testing.expectEqual(@as(u32, 128), d.threads);
+        try std.testing.expectEqual(@as(u32, 128), d.reserved);
+        try std.testing.expect(!d.offline);
+        try std.testing.expect(!launches.supported(.{ .units = false }, d));
+        try std.testing.expect(launches.supported(.{ .units = true }, d));
+        if (std.mem.endsWith(u8, d.name, "_full")) full_tg = d.tg_memory else slide_tg = d.tg_memory;
+        count += 1;
+    }
+    try std.testing.expectEqual(@as(usize, 2), count);
+    try std.testing.expectEqual(@as(u32, 8192), slide_tg - full_tg);
+}

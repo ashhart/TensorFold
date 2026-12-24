@@ -280,21 +280,33 @@ inline void mg_nax_load_kv32(
   }
 }
 
-[[kernel, max_total_threads_per_threadgroup(128)]] void mg_attn_prefill_nax(
-    device const bfloat* q [[buffer(0)]],
-    device const bfloat* k_cache [[buffer(1)]],
-    device const bfloat* v_cache [[buffer(2)]],
-    device const RowMeta* mrows [[buffer(3)]],
-    device const bfloat* gate [[buffer(4)]],
-    device bfloat* out [[buffer(5)]],
-    constant AttnArgs& a [[buffer(6)]],
-    uint2 tg [[threadgroup_position_in_grid]],
-    uint tid [[thread_index_in_threadgroup]],
-    uint sg [[simdgroup_index_in_threadgroup]],
-    uint lane [[thread_index_in_simdgroup]]) {
+template <bool IS_FULL>
+static inline void mg_attn_prefill_nax_core(
+    device const bfloat* q,
+    device const bfloat* k_cache,
+    device const bfloat* v_cache,
+    device const RowMeta* mrows,
+    device const bfloat* gate,
+    device bfloat* out,
+    constant AttnArgs& a,
+    threadgroup bfloat* sm_kv,
+    threadgroup float* sm_s0,
+    threadgroup float* sm_s1,
+    threadgroup bfloat* sm_p0,
+    threadgroup bfloat* sm_p1,
+    threadgroup float* sm_a0,
+    threadgroup float* sm_a1,
+    threadgroup uint* sm_rs0,
+    threadgroup uint* sm_rs1,
+    uint2 tg,
+    uint2 grid,
+    uint tid,
+    uint sg,
+    uint lane) {
   using namespace mpp::tensor_ops;
   const uint kvh = tg.x;
-  const uint r0 = tg.y * 2u;
+  const uint blk = grid.y - 1u - tg.y;
+  const uint r0 = blk * 2u;
   if (kvh >= a.n_kv || r0 >= a.rows) return;
   const uint r1 = min(r0 + 1u, a.rows - 1u);
   const bool has_r1 = (r0 + 1u) < a.rows;
@@ -304,17 +316,9 @@ inline void mg_nax_load_kv32(
   const uint slot = mr0.slot;
   const uint q0_pos = mr0.pos;
   const uint q1_pos = mr1.pos;
-  const bool is_sliding = (a.ring_mask != 0u);
+  const bool is_sliding = !IS_FULL && (a.ring_mask != 0u);
   const uint k_min = (is_sliding && (q0_pos + 1u) > a.window) ? (q0_pos + 1u - a.window) : 0u;
   const uint k_max = max(q0_pos, q1_pos) + 1u;
-
-  threadgroup bfloat sm_kv[32u * 128u];
-  threadgroup float sm_s0[16u * 32u];
-  threadgroup float sm_s1[16u * 32u];
-  threadgroup bfloat sm_p0[16u * 32u];
-  threadgroup bfloat sm_p1[16u * 32u];
-  threadgroup float sm_a0[16u];
-  threadgroup float sm_a1[16u];
 
   constexpr auto desc_qk = matmul2d_descriptor(
       16, 32, 64, false, true, false, matmul2d_descriptor::mode::multiply_accumulate);
@@ -323,8 +327,6 @@ inline void mg_nax_load_kv32(
       16, 64, 32, false, false, false, matmul2d_descriptor::mode::multiply_accumulate);
   matmul2d<desc_pv, execution_simdgroups<4>> op_pv;
 
-  tensor<threadgroup bfloat, extents<int32_t, 128, 32>, tensor_inline> tkv(
-      sm_kv, extents<int32_t, 128, 32>());
   tensor<threadgroup float, extents<int32_t, 32, 16>, tensor_inline> ts0(
       sm_s0, extents<int32_t, 32, 16>());
   tensor<threadgroup float, extents<int32_t, 32, 16>, tensor_inline> ts1(
@@ -334,16 +336,23 @@ inline void mg_nax_load_kv32(
   tensor<threadgroup bfloat, extents<int32_t, 32, 16>, tensor_inline> tp1(
       sm_p1, extents<int32_t, 32, 16>());
 
+  const ulong slot_base = ulong(slot) * a.kv_stride_slot * a.n_kv * 128u;
+  const ulong kvh_off = ulong(kvh) * 128u;
+  const ulong step_stride = ulong(a.n_kv) * 128u;
+  const array<int32_t, 2> kv_strides = { 1, int32_t(step_stride) };
+
   const ulong q0_off = (ulong(r0) * a.n_heads + ulong(kvh) * 16u) * 128u;
   const ulong q1_off = (ulong(r1) * a.n_heads + ulong(kvh) * 16u) * 128u;
   tensor<device bfloat, dextents<int32_t, 2>, tensor_inline> tq0(
       const_cast<device bfloat*>(q + q0_off), dextents<int32_t, 2>(128, 16));
   tensor<device bfloat, dextents<int32_t, 2>, tensor_inline> tq1(
       const_cast<device bfloat*>(q + q1_off), dextents<int32_t, 2>(128, 16));
+  tensor<device bfloat, dextents<int32_t, 2>, tensor_inline> tv_decl(
+      const_cast<device bfloat*>(v_cache), dextents<int32_t, 2>(128, 32), kv_strides);
 
   auto p0s = tp0.slice(0, 0);
   auto p1s = tp1.slice(0, 0);
-  auto v0s = tkv.slice(0, 0);
+  auto v0s = tv_decl.slice(0, 0);
   auto a0_lo = op_pv.template get_destination_cooperative_tensor<
       metal::remove_addrspace_t<decltype(p0s)>, metal::remove_addrspace_t<decltype(v0s)>, float>();
   auto a0_hi = op_pv.template get_destination_cooperative_tensor<
@@ -364,47 +373,94 @@ inline void mg_nax_load_kv32(
   float m1[4] = { -INFINITY, -INFINITY, -INFINITY, -INFINITY };
   float l1[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
 
-  const ulong slot_base = ulong(slot) * a.kv_stride_slot * a.n_kv * 128u;
-  const ulong kvh_off = ulong(kvh) * 128u;
-  const ulong step_stride = ulong(a.n_kv) * 128u;
+  auto run_qk = [&](thread auto& tK) {
+    auto q0a = tq0.slice(0, 0);
+    auto q0b = tq0.slice(64, 0);
+    auto ka = tK.slice(0, 0);
+    auto kb_s = tK.slice(64, 0);
+    auto s0 = op_qk.template get_destination_cooperative_tensor<
+        metal::remove_addrspace_t<decltype(q0a)>, metal::remove_addrspace_t<decltype(ka)>, float>();
+    #pragma clang loop unroll(full)
+    for (ushort i = 0; i < s0.get_capacity(); ++i) s0[i] = 0.0f;
+    op_qk.run(q0a, ka, s0);
+    op_qk.run(q0b, kb_s, s0);
+    s0.store(ts0);
+    if (has_r1) {
+      auto q1a = tq1.slice(0, 0);
+      auto q1b = tq1.slice(64, 0);
+      auto s1 = op_qk.template get_destination_cooperative_tensor<
+          metal::remove_addrspace_t<decltype(q1a)>, metal::remove_addrspace_t<decltype(ka)>, float>();
+      #pragma clang loop unroll(full)
+      for (ushort i = 0; i < s1.get_capacity(); ++i) s1[i] = 0.0f;
+      op_qk.run(q1a, ka, s1);
+      op_qk.run(q1b, kb_s, s1);
+      s1.store(ts1);
+    }
+  };
+  auto run_pv = [&](thread auto& tV) {
+    auto p0 = tp0.slice(0, 0);
+    auto va = tV.slice(0, 0);
+    auto vb = tV.slice(64, 0);
+    op_pv.run(p0, va, a0_lo);
+    op_pv.run(p0, vb, a0_hi);
+    if (has_r1) {
+      auto p1 = tp1.slice(0, 0);
+      op_pv.run(p1, va, a1_lo);
+      op_pv.run(p1, vb, a1_hi);
+    }
+  };
+
+  auto rescale = [&](thread auto& alo, thread auto& ahi, threadgroup const float* sm_a) {
+    #pragma clang loop unroll(full)
+    for (ushort i = 0; i < alo.get_capacity(); ++i) {
+      if (alo.is_valid_element(i)) {
+        const float al = sm_a[uint(alo.get_multidimensional_index(i)[1])];
+        alo[i] *= al;
+        ahi[i] *= al;
+      }
+    }
+  };
+  auto store_out = [&](ulong q_off, thread auto& alo, thread auto& ahi, threadgroup const float* sm_a) {
+    device bfloat* o = out + q_off;
+    device const bfloat* g = gate + q_off;
+    #pragma clang loop unroll(full)
+    for (ushort i = 0; i < alo.get_capacity(); ++i) {
+      if (alo.is_valid_element(i)) {
+        const auto idx = alo.get_multidimensional_index(i);
+        const float inv = sm_a[uint(idx[1])];
+        const ulong off_lo = ulong(idx[1]) * 128u + uint(idx[0]);
+        o[off_lo] = bfloat(mg_sigmoid(float(g[off_lo])) * float(bfloat(alo[i] * inv)));
+        o[off_lo + 64u] = bfloat(mg_sigmoid(float(g[off_lo + 64u])) * float(bfloat(ahi[i] * inv)));
+      }
+    }
+  };
 
   for (uint kb = k_min; kb < k_max; kb += 32u) {
     const uint bk = min(32u, k_max - kb);
+    const uint cpos0 = is_sliding ? (kb & a.ring_mask) : kb;
+    const bool wraps = !IS_FULL && is_sliding && ((cpos0 + bk) > (a.ring_mask + 1u));
+    const ulong tile_off = slot_base + ulong(cpos0) * step_stride + kvh_off;
 
-    // 1. Load K tile [bk, 128] into sm_kv.
-    mg_nax_load_kv32(k_cache, slot_base, kvh_off, step_stride, kb, bk, is_sliding, a.ring_mask, sm_kv, tid);
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-
-    // 2. Q0 @ K^T -> sm_s0 and Q1 @ K^T -> sm_s1 back-to-back (1 barrier instead of 2!).
-    {
-      auto q0a = tq0.slice(0, 0);
-      auto q0b = tq0.slice(64, 0);
-      auto ka = tkv.slice(0, 0);
-      auto kb_s = tkv.slice(64, 0);
-      auto s0 = op_qk.template get_destination_cooperative_tensor<
-          metal::remove_addrspace_t<decltype(q0a)>, metal::remove_addrspace_t<decltype(ka)>, float>();
-      #pragma clang loop unroll(full)
-      for (ushort i = 0; i < s0.get_capacity(); ++i) s0[i] = 0.0f;
-      op_qk.run(q0a, ka, s0);
-      op_qk.run(q0b, kb_s, s0);
-      s0.store(ts0);
-      if (has_r1) {
-        auto q1a = tq1.slice(0, 0);
-        auto q1b = tq1.slice(64, 0);
-        auto s1 = op_qk.template get_destination_cooperative_tensor<
-            metal::remove_addrspace_t<decltype(q1a)>, metal::remove_addrspace_t<decltype(ka)>, float>();
-        #pragma clang loop unroll(full)
-        for (ushort i = 0; i < s1.get_capacity(); ++i) s1[i] = 0.0f;
-        op_qk.run(q1a, ka, s1);
-        op_qk.run(q1b, kb_s, s1);
-        s1.store(ts1);
+    // 1. Q0 @ K^T -> sm_s0 and Q1 @ K^T -> sm_s1 (direct device K unless ring wraps mid-tile).
+    if constexpr (!IS_FULL) {
+      if (wraps) {
+        mg_nax_load_kv32(k_cache, slot_base, kvh_off, step_stride, kb, bk, true, a.ring_mask, sm_kv, tid);
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        tensor<threadgroup bfloat, dextents<int32_t, 2>, tensor_inline> tkv(sm_kv, dextents<int32_t, 2>(128, 32));
+        run_qk(tkv);
       }
+    }
+    if (!wraps) {
+      tensor<device bfloat, dextents<int32_t, 2>, tensor_inline> tK(
+          const_cast<device bfloat*>(k_cache + tile_off), dextents<int32_t, 2>(128, int32_t(bk)), kv_strides);
+      run_qk(tK);
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
-    // 3. Fused online softmax for Q0 & Q1 + load V tile into sm_kv (1 barrier instead of 3!).
+    // 2. Fused online softmax for Q0 & Q1 (+ load V into sm_kv only when ring wraps mid-tile).
     const uint k_pos = kb + lane;
     const bool ok0_k = (lane < bk) && (k_pos <= q0_pos) && (!is_sliding || (q0_pos - k_pos) < a.window);
+    uint sg_rs0 = 0u;
     #pragma clang loop unroll(full)
     for (uint i = 0u; i < 4u; ++i) {
       const uint h = sg * 4u + i;
@@ -416,10 +472,15 @@ inline void mg_nax_load_kv32(
       l0[i] = l0[i] * alpha + simd_sum(p);
       m0[i] = nm;
       sm_p0[h * 32u + lane] = bfloat(p);
-      if (lane == 0u) sm_a0[h] = alpha;
+      if (lane == 0u) {
+        sm_a0[h] = alpha;
+        if (alpha != 1.0f) sg_rs0 = 1u;
+      }
     }
+    if (lane == 0u) sm_rs0[sg] = sg_rs0;
     if (has_r1) {
       const bool ok1_k = (lane < bk) && (k_pos <= q1_pos) && (!is_sliding || (q1_pos - k_pos) < a.window);
+      uint sg_rs1 = 0u;
       #pragma clang loop unroll(full)
       for (uint i = 0u; i < 4u; ++i) {
         const uint h = sg * 4u + i;
@@ -431,42 +492,41 @@ inline void mg_nax_load_kv32(
         l1[i] = l1[i] * alpha + simd_sum(p);
         m1[i] = nm;
         sm_p1[h * 32u + lane] = bfloat(p);
-        if (lane == 0u) sm_a1[h] = alpha;
+        if (lane == 0u) {
+          sm_a1[h] = alpha;
+          if (alpha != 1.0f) sg_rs1 = 1u;
+        }
+      }
+      if (lane == 0u) sm_rs1[sg] = sg_rs1;
+    }
+    if constexpr (!IS_FULL) {
+      if (wraps) {
+        mg_nax_load_kv32(v_cache, slot_base, kvh_off, step_stride, kb, bk, true, a.ring_mask, sm_kv, tid);
       }
     }
-    mg_nax_load_kv32(v_cache, slot_base, kvh_off, step_stride, kb, bk, is_sliding, a.ring_mask, sm_kv, tid);
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
-    // 4. Rescale running accumulators + P @ V via Metal 4 NAX tensor cores.
-    #pragma clang loop unroll(full)
-    for (ushort i = 0; i < a0_lo.get_capacity(); ++i) {
-      if (a0_lo.is_valid_element(i)) {
-        const uint h = uint(a0_lo.get_multidimensional_index(i)[1]);
-        a0_lo[i] *= sm_a0[h];
-        a0_hi[i] *= sm_a0[h];
-      }
-      if (has_r1 && a1_lo.is_valid_element(i)) {
-        const uint h = uint(a1_lo.get_multidimensional_index(i)[1]);
-        a1_lo[i] *= sm_a1[h];
-        a1_hi[i] *= sm_a1[h];
+    // 3. Rescale accumulators when any head has alpha != 1.0f + P @ V via Metal 4 NAX tensor cores.
+    const bool need_rs0 = (sm_rs0[0] | sm_rs0[1] | sm_rs0[2] | sm_rs0[3]) != 0u;
+    const bool need_rs1 = has_r1 && ((sm_rs1[0] | sm_rs1[1] | sm_rs1[2] | sm_rs1[3]) != 0u);
+    if (need_rs0) rescale(a0_lo, a0_hi, sm_a0);
+    if (need_rs1) rescale(a1_lo, a1_hi, sm_a1);
+    if constexpr (!IS_FULL) {
+      if (wraps) {
+        tensor<threadgroup bfloat, dextents<int32_t, 2>, tensor_inline> tkv(sm_kv, dextents<int32_t, 2>(128, 32));
+        run_pv(tkv);
+        threadgroup_barrier(mem_flags::mem_threadgroup);
       }
     }
-    {
-      auto p0 = tp0.slice(0, 0);
-      auto va = tkv.slice(0, 0);
-      auto vb = tkv.slice(64, 0);
-      op_pv.run(p0, va, a0_lo);
-      op_pv.run(p0, vb, a0_hi);
-      if (has_r1) {
-        auto p1 = tp1.slice(0, 0);
-        op_pv.run(p1, va, a1_lo);
-        op_pv.run(p1, vb, a1_hi);
-      }
+    if (!wraps) {
+      tensor<device bfloat, dextents<int32_t, 2>, tensor_inline> tV(
+          const_cast<device bfloat*>(v_cache + tile_off), dextents<int32_t, 2>(128, int32_t(bk)), kv_strides);
+      run_pv(tV);
     }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
   }
 
-  // Finalize: store 1/l into sm_a0/sm_a1, normalize + fused sigmoid(gate), write out.
+  // Finalize: barrier separates last tile's sm_a read before writing 1/l, then fuse sigmoid(gate).
+  threadgroup_barrier(mem_flags::mem_threadgroup);
   if (lane == 0u) {
     #pragma clang loop unroll(full)
     for (uint i = 0u; i < 4u; ++i) {
@@ -477,35 +537,62 @@ inline void mg_nax_load_kv32(
   }
   threadgroup_barrier(mem_flags::mem_threadgroup);
 
-  device bfloat* o0 = out + q0_off;
-  device const bfloat* g0 = gate + q0_off;
-  #pragma clang loop unroll(full)
-  for (ushort i = 0; i < a0_lo.get_capacity(); ++i) {
-    if (a0_lo.is_valid_element(i)) {
-      const auto idx = a0_lo.get_multidimensional_index(i);
-      const uint h = uint(idx[1]), d = uint(idx[0]);
-      const float inv = sm_a0[h];
-      const ulong off_lo = ulong(h) * 128u + d;
-      const ulong off_hi = off_lo + 64u;
-      o0[off_lo] = bfloat(mg_sigmoid(float(g0[off_lo])) * float(bfloat(a0_lo[i] * inv)));
-      o0[off_hi] = bfloat(mg_sigmoid(float(g0[off_hi])) * float(bfloat(a0_hi[i] * inv)));
-    }
-  }
-  if (has_r1) {
-    device bfloat* o1 = out + q1_off;
-    device const bfloat* g1 = gate + q1_off;
-    #pragma clang loop unroll(full)
-    for (ushort i = 0; i < a1_lo.get_capacity(); ++i) {
-      if (a1_lo.is_valid_element(i)) {
-        const auto idx = a1_lo.get_multidimensional_index(i);
-        const uint h = uint(idx[1]), d = uint(idx[0]);
-        const float inv = sm_a1[h];
-        const ulong off_lo = ulong(h) * 128u + d;
-        const ulong off_hi = off_lo + 64u;
-        o1[off_lo] = bfloat(mg_sigmoid(float(g1[off_lo])) * float(bfloat(a1_lo[i] * inv)));
-        o1[off_hi] = bfloat(mg_sigmoid(float(g1[off_hi])) * float(bfloat(a1_hi[i] * inv)));
-      }
-    }
-  }
+  store_out(q0_off, a0_lo, a0_hi, sm_a0);
+  if (has_r1) store_out(q1_off, a1_lo, a1_hi, sm_a1);
+}
+
+[[kernel, max_total_threads_per_threadgroup(128)]] void mg_attn_prefill_nax_full(
+    device const bfloat* q [[buffer(0)]],
+    device const bfloat* k_cache [[buffer(1)]],
+    device const bfloat* v_cache [[buffer(2)]],
+    device const RowMeta* mrows [[buffer(3)]],
+    device const bfloat* gate [[buffer(4)]],
+    device bfloat* out [[buffer(5)]],
+    constant AttnArgs& a [[buffer(6)]],
+    uint2 tg [[threadgroup_position_in_grid]],
+    uint2 grid [[threadgroups_per_grid]],
+    uint tid [[thread_index_in_threadgroup]],
+    uint sg [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]) {
+  threadgroup float sm_s0[16u * 32u];
+  threadgroup float sm_s1[16u * 32u];
+  threadgroup bfloat sm_p0[16u * 32u];
+  threadgroup bfloat sm_p1[16u * 32u];
+  threadgroup float sm_a0[16u];
+  threadgroup float sm_a1[16u];
+  threadgroup uint sm_rs0[4u];
+  threadgroup uint sm_rs1[4u];
+  mg_attn_prefill_nax_core<true>(
+      q, k_cache, v_cache, mrows, gate, out, a, nullptr,
+      sm_s0, sm_s1, sm_p0, sm_p1, sm_a0, sm_a1, sm_rs0, sm_rs1,
+      tg, grid, tid, sg, lane);
+}
+
+[[kernel, max_total_threads_per_threadgroup(128)]] void mg_attn_prefill_nax(
+    device const bfloat* q [[buffer(0)]],
+    device const bfloat* k_cache [[buffer(1)]],
+    device const bfloat* v_cache [[buffer(2)]],
+    device const RowMeta* mrows [[buffer(3)]],
+    device const bfloat* gate [[buffer(4)]],
+    device bfloat* out [[buffer(5)]],
+    constant AttnArgs& a [[buffer(6)]],
+    uint2 tg [[threadgroup_position_in_grid]],
+    uint2 grid [[threadgroups_per_grid]],
+    uint tid [[thread_index_in_threadgroup]],
+    uint sg [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]) {
+  threadgroup bfloat sm_kv[32u * 128u];
+  threadgroup float sm_s0[16u * 32u];
+  threadgroup float sm_s1[16u * 32u];
+  threadgroup bfloat sm_p0[16u * 32u];
+  threadgroup bfloat sm_p1[16u * 32u];
+  threadgroup float sm_a0[16u];
+  threadgroup float sm_a1[16u];
+  threadgroup uint sm_rs0[4u];
+  threadgroup uint sm_rs1[4u];
+  mg_attn_prefill_nax_core<false>(
+      q, k_cache, v_cache, mrows, gate, out, a, sm_kv,
+      sm_s0, sm_s1, sm_p0, sm_p1, sm_a0, sm_a1, sm_rs0, sm_rs1,
+      tg, grid, tid, sg, lane);
 }
 #endif

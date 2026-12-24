@@ -48,6 +48,8 @@ pub fn supported(device: mtl.Device, d: limits.MetalLaunch) bool {
         return @import("metal_support.zig").tensor(device.tensorUnits(), d.name);
     if (@import("metal_dsv41_limits.zig").tensorOnly(d.name))
         return @import("metal_support.zig").tensor(device.tensorUnits(), d.name);
+    if (@import("metal_muse_glimmer_limits.zig").tensorOnly(d.name))
+        return @import("metal_support.zig").tensor(device.tensorUnits(), d.name);
     if (@import("metal_limits_inkling2_exl3.zig").tensorOnly(d.name))
         return @import("metal_support.zig").tensor(device.tensorUnits(), d.name);
     if (std.mem.startsWith(u8, d.name, "dory nax "))
@@ -85,11 +87,7 @@ fn resolve(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch, comp
         if (!assemble) return undefined;
         return .{ .decl = d, .function = fun, .here = sources.core_exl3_dequant, .pre_m5 = sources.core_exl3_dequant };
     }
-    if (std.mem.startsWith(u8, d.name, "muse_glimmer exl3 ")) {
-        if (!assemble) return undefined;
-        const src = try @import("metal_muse_glimmer_limits.zig").resolveSource(d.name);
-        return .{ .decl = d, .function = fun, .here = src, .pre_m5 = if (d.offline) src else "" };
-    }
+    if (std.mem.startsWith(u8, d.name, "muse_glimmer ")) return @import("metal_muse_glimmer_limits.zig").resolve(d, fun, assemble);
     if (std.mem.startsWith(u8, d.name, "w4a8 prefill ")) {
         if (!assemble) return undefined;
         const raw = sources.core_w4a8_nax;
