@@ -22,9 +22,7 @@ pub fn metallib(b: *std.Build, metal_std: []const u8) std.Build.LazyPath {
 
 /// The family over Metal, the core and the lane core (its keyed sampler), with the metallib embedded.
 pub fn module(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, metal: *std.Build.Module, core: *std.Build.Module, lanes: *std.Build.Module, lib: std.Build.LazyPath) *std.Build.Module {
-    const wf = b.addWriteFiles();
-    _ = wf.addCopyFile(lib, "zonos3.metallib");
-    const bytes = b.createModule(.{ .root_source_file = wf.add("metallib.zig", "pub const bytes = @embedFile(\"zonos3.metallib\");\n") });
+    const bytes = @import("metal_targets.zig").embedded(b, lib, "zonos3.metallib");
     return b.createModule(.{ .root_source_file = b.path("zig/src/families/zonos3/zonos3_metal.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{ .{ .name = "metal", .module = metal }, .{ .name = "core", .module = core }, .{ .name = "lanes", .module = lanes }, .{ .name = "zonos3_metallib", .module = bytes } } });
 }
 

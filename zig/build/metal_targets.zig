@@ -84,11 +84,11 @@ pub fn nemotronPackedMetallib(b: *std.Build, flags: []const []const u8) std.Buil
     return compileMetallib(b, "nemotron_packed", &nemotron_packed, null, &metal_lists.nemotron_packed_deps, "", flags);
 }
 
+/// `lib` packed as a module's `bytes`: `Library.fromBytes` unpacks it at first use, and an empty file stays empty.
 pub fn embedded(b: *std.Build, lib: std.Build.LazyPath, file: []const u8) *std.Build.Module {
     const wf = b.addWriteFiles();
-    _ = wf.addCopyFile(lib, file);
-    const src = wf.add("metallib.zig", b.fmt("pub const bytes = @embedFile(\"{s}\");\n", .{file}));
-    return b.createModule(.{ .root_source_file = src });
+    _ = wf.addCopyFile(@import("boot_diet.zig").pack(b, lib), file);
+    return b.createModule(.{ .root_source_file = wf.add("metallib.zig", b.fmt("pub const bytes = @embedFile(\"{s}\");\n", .{file})) });
 }
 
 pub fn metalTargets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, draft_ids: *std.Build.Module, build_options: *std.Build.Step.Options, test_step: *std.Build.Step, metal_lib: ?[]const u8) void {
