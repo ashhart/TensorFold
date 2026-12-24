@@ -176,7 +176,7 @@ pub fn renderOptions(srv: *const Server, cx: *const Cx, tools: []const Value, th
         .tools = if (tools.len > 0) Value{ .array = @constCast(tools) } else null,
         .add_generation_prompt = generation,
         .enable_thinking = thinking,
-        .reasoning_effort = if (thinking) effort else cx.named_effort orelse srv.off_effort,
+        .reasoning_effort = if (thinking) effort else if (srv.text.hy4_no_think) "no_think" else cx.named_effort orelse srv.off_effort,
         .clear_thinking = cx.clear_thinking,
         .tool_choice = cx.template_fields.get("tool_choice"),
         .response_format = cx.template_fields.get("response_format"),
