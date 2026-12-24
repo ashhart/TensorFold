@@ -105,6 +105,7 @@ const linux_fast = [_][]const u8{
     "test-draft-tree-budget-host",
     "test-prefill-sched-host",
     "test-packed-prefill-host",
+    "test-boot-profile-host",
     "test-moe-hetero-host",
     "test-weight-readout-host",
     "test-kv-compress-lossless-host",

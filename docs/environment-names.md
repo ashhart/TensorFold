@@ -302,6 +302,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_BF16_MATVEC_OUTPUTS` | release, tool, test | other |
 | `TF_BODY_FIXTURE` | release, tool, test | loads |
 | `TF_BODY_GATE_DUMP` | release, tool, test | logs-content |
+| `TF_BOOT_TRACE` | release, tool | logs |
 | `TF_CACHE_EVICT` | release, tool, test | other |
 | `TF_CACHE_WHY` | release, tool, test | other |
 | `TF_CANONICAL_ROPE` | release, tool, test | other |

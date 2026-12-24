@@ -99,6 +99,7 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
     const startup_spans = b.createModule(.{ .root_source_file = b.path("zig/src/core/startup_receipt.zig"), .target = host, .link_libc = true });
     startup_receipt.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = startup_spans, .filters = &.{"startup receipt:"} })).step);
     startup_receipt.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{"startup receipt:"} })).step);
+    if (b.top_level_steps.get("test-boot-profile-host")) |top| top.step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{"boot profile:"} })).step);
     @import("q27_profile_host.zig").steps(b, server_tests);
     b.step("test-myelin-server-host", "Myelin's flags off by default, Day-0 on its own flag and install for admin keys only").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{"myelin server:"} })).step);
     b.step("test-share-served-host", "TF_KV_SHARE's store as the server sees it: a prompt cache, message starts, salts").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{"share served:"} })).step);

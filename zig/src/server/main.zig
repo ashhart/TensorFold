@@ -27,7 +27,7 @@ const device_cli = @import("device_cli.zig");
 const mcp = @import("mcp.zig");
 
 const usage_line = "usage: tensorfold serve [-h] [--config FILE.toml] [--host HOST] [--port PORT] [--unix-socket PATH] [--listen-fd N] [--name NAME] [--chat-template FILE]" ++
-    " [--alias ALIAS] [--allowed-host NAME] [--allowed-origin ORIGIN] [--cors-origin ORIGIN] [--stall-seconds N] [--stall-exit] [--api-key API_KEY] [--api-key-file API_KEY_FILE] [--require-api-key] [--metrics-open] [--dashboard] [--log-json]" ++
+    " [--alias ALIAS] [--allowed-host NAME] [--allowed-origin ORIGIN] [--cors-origin ORIGIN] [--stall-seconds N] [--stall-exit] [--api-key API_KEY] [--api-key-file API_KEY_FILE] [--require-api-key] [--metrics-open] [--dashboard] [--log-json] [--trace-boot]" ++
     " [--max-inflight N] [--max-inflight-per-key N] [--requests-per-second N] [--request-burst N] [--auto-fit]" ++
     " [--max-connections N] [--max-connections-per-address N] [--trusted-proxy ADDRESS]" ++
     " [--vision] [--vision-urls] [--vision-pdf] [--vision-max-images N] [--vision-max-videos N] [--vision-image-tokens N] [--vision-image-share {request,fixed}] [--vision-video-tokens N] [--vision-image-cache-mib N] [--vision-max-side PX] [--vision-max-pixels PX] [--vision-max-image-bytes BYTES]" ++
@@ -171,6 +171,10 @@ pub fn main(init: std.process.Init) !u8 {
     defer if (comptime myelin_contributions != void) myelin_contributions.stop();
     // TENSORFOLD_PARALLEL names the default lanes once the environment check passed; the flag wins.
     if (try @import("sys").environment.parallel(if (args.parallel_named) args.parallel else null, @import("sys").environment.Process.get(.{}, "TENSORFOLD_PARALLEL"))) |text| args.parallel = text;
+    const boot_trace = @import("boot_trace.zig");
+    boot_trace.start(io, entry, args.trace_boot, try @import("sys").environment.read(u32, "TF_BOOT_TRACE", 0));
+    defer boot_trace.stop();
+    const probing = @import("profile").boot_profile.span(.model_probe);
     const receipt = @import("core").startup_receipt;
     receipt.enable(io, entry, try @import("sys").environment.read(bool, "TF_STARTUP_RECEIPT", false));
     defer receipt.disable();
@@ -262,6 +266,7 @@ pub fn main(init: std.process.Init) !u8 {
         return 0;
     }
     discovery.end();
+    probing.end();
     const tool_id_key = @import("tool_id_key.zig");
     var tool_ids = tool_id_key.load(a, init.environ_map.get(tool_id_key.name), &problem) catch |e| switch (e) {
         error.OutOfMemory => |x| return x,
@@ -377,6 +382,8 @@ fn forgetFail(env: *const std.process.Environ.Map) !u32 {
 fn loadText(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, template: ?[]const u8, pa: std.mem.Allocator, problem: *[]const u8) !*hf_text.HfText {
     const timing = @import("core").startup_receipt.span(.tokenizer);
     defer timing.end();
+    const reading = @import("profile").boot_profile.span(.tokenizer_init);
+    defer reading.end();
     return hf_text.HfText.load(gpa, io, dir, template, pa, problem) catch |e| {
         if (problem.len == 0) problem.* = @errorName(e);
         return e;

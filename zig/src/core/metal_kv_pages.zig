@@ -2,6 +2,7 @@
 const std = @import("std");
 const mtl = @import("metal");
 const kv = @import("kv_pool.zig");
+const boot = @import("profile").boot_profile;
 const Allocator = std.mem.Allocator;
 
 /// Positions a page holds: a multiple of every Metal attention key tile (4 to 256), so no tile spans two pages.
@@ -114,6 +115,8 @@ pub const Pages = struct {
 
     /// `lanes` streams over `pages` pages, each at most `most_tokens` rows; `device` null: host memory, no arena.
     pub fn init(gpa: Allocator, device: ?mtl.Device, l: kv.Layout, lanes: usize, pages: usize, most_tokens: u64, options: usize) !*Pages {
+        const pooling = boot.span(.kv_pool_alloc);
+        defer pooling.end();
         if (l.page_tokens != page_tokens) return error.PageTokens; // the kernels' tables index 256 rows a page
         const p = try gpa.create(Pages);
         errdefer gpa.destroy(p);
@@ -136,6 +139,8 @@ pub const Pages = struct {
 
     /// As init, over a family's own buffers (sized by `bytes`, in its residency set): it keeps and releases them.
     pub fn initIn(gpa: Allocator, l: kv.Layout, lanes: usize, pages: usize, most_tokens: u64, arena: ?mtl.Buffer, tables: mtl.Buffer) !*Pages {
+        const pooling = boot.span(.kv_pool_alloc);
+        defer pooling.end();
         if (l.page_tokens != page_tokens) return error.PageTokens;
         const sized = bytes(l, lanes, pages, most_tokens);
         if (pages > 0 and (arena == null or arena.?.length() < sized.arena)) return error.ArenaTooSmall;

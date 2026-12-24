@@ -197,6 +197,8 @@ pub fn plan(comptime F: type, a: Allocator, l: kv_pool.Layout, room: u64, o: api
 pub fn attach(comptime F: type, a: Allocator, ctx: *anyopaque, paged: ?Plan, planned: ?kv_pool.Budget, problem: *[]const u8) !bool {
     if (comptime !@hasDecl(F, "attach")) return true;
     const p = paged orelse return true;
+    const pooling = @import("profile").boot_profile.span(.kv_pool_alloc);
+    defer pooling.end();
     F.attach(ctx, p.lanes - 1, p.pages) catch |e| {
         if (comptime @hasDecl(F, "kvHostRefusal")) if (F.explain(null, e)) |why| {
             problem.* = why;

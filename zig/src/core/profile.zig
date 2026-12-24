@@ -1,5 +1,6 @@
 //! Reviewed switch metadata and environment-first lookup; stable leaves every existing family default intact.
 pub const startup_receipt = @import("startup_receipt.zig");
+pub const boot_profile = @import("boot_profile.zig");
 pub const round_attribution = @import("round_attribution_options");
 pub const attribution_model = @import("round_attribution.zig");
 const std = @import("std");
@@ -412,4 +413,5 @@ pub fn lookup(name: [:0]const u8) ?[:0]const u8 {
 
 test {
     _ = @import("profile_test.zig");
+    _ = boot_profile;
 }
