@@ -1,5 +1,6 @@
 //! GLM-5.4 (glm_loop) Metal module, metallib, parity check CLI, and test wiring.
 const std = @import("std");
+const embedded = @import("metal_targets.zig").embedded;
 const lists = @import("metal_source_lists.zig");
 
 pub fn metallib(b: *std.Build, flags: []const []const u8) std.Build.LazyPath {
@@ -46,13 +47,6 @@ pub fn module(
     return gl;
 }
 
-fn embedded(b: *std.Build, lib: std.Build.LazyPath) *std.Build.Module {
-    const wf = b.addWriteFiles();
-    _ = wf.addCopyFile(lib, "glm_loop.metallib");
-    const src = wf.add("metallib.zig", "pub const bytes = @embedFile(\"glm_loop.metallib\");\n");
-    return b.createModule(.{ .root_source_file = src });
-}
-
 pub fn addTargets(
     b: *std.Build,
     target: std.Build.ResolvedTarget,
@@ -70,7 +64,7 @@ pub fn addTargets(
     const gl_lib = metallib(b, flags);
     b.getInstallStep().dependOn(&b.addInstallFile(gl_lib, "lib/glm_loop.metallib").step);
     const gl_mod = module(b, target, optimize, metal, engine, lanes);
-    const gl_bytes = embedded(b, if (shaders) gl_lib else no_shaders);
+    const gl_bytes = embedded(b, if (shaders) gl_lib else no_shaders, "glm_loop.metallib");
     engines.addImport("glm_loop", gl_mod);
     engines.addImport("glm_loop_metallib", gl_bytes);
 
@@ -137,5 +131,5 @@ pub fn addDist(
     flags: []const []const u8,
 ) void {
     engines.addImport("glm_loop", module(b, target, .ReleaseFast, metal, engine, lanes));
-    engines.addImport("glm_loop_metallib", embedded(b, metallib(b, flags)));
+    engines.addImport("glm_loop_metallib", embedded(b, metallib(b, flags), "glm_loop.metallib"));
 }
