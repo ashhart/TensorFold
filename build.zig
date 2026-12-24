@@ -89,6 +89,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/kv_compress_lossless_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/agent_hibernate_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/workspace_draft_host.zig").steps(b, selected_optimize orelse .debug);
+    @import("zig/build/suffix_drafter_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/bos_sink_guard_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/zero_trust_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/derive_host.zig").steps(b, selected_optimize orelse .debug);
