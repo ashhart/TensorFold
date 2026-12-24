@@ -51,11 +51,11 @@ pub const TrellisEntry = struct {
     tied_weights: ?bool,
 
     pub fn nPad(self: TrellisEntry) usize {
-        return self.n_rt * fmt.tile_rows;
+        return std.math.mul(usize, self.n_rt, fmt.tile_rows) catch std.math.maxInt(usize);
     }
 
     pub fn kPad(self: TrellisEntry) usize {
-        return self.n_cb * fmt.tile_cols;
+        return std.math.mul(usize, self.n_cb, fmt.tile_cols) catch std.math.maxInt(usize);
     }
 
     /// Returns `(bpw_x2, codebook)` for `expert_idx` after validating expert bounds.
@@ -312,8 +312,10 @@ pub fn buildCheckpointPlan(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, 
             const t = tkv.value_ptr.*;
             const cb = t.codebook orelse sinfo.meta_cb orelse return error.MissingCodebookMetadata;
             const kind = fmt.inferKind(t.prefix, t.is_moe, t.kind);
-            const orig_n: usize = if (t.orig_rank == 3) t.orig_shape[1] else if (t.orig_rank == 2) t.orig_shape[0] else t.n_rt * fmt.tile_rows;
-            const orig_k: usize = if (t.orig_rank == 3) t.orig_shape[2] else if (t.orig_rank == 2) t.orig_shape[1] else t.n_cb * fmt.tile_cols;
+            const pad_n = try std.math.mul(usize, t.n_rt, fmt.tile_rows);
+            const pad_k = try std.math.mul(usize, t.n_cb, fmt.tile_cols);
+            const orig_n: usize = if (t.orig_rank == 3) t.orig_shape[1] else if (t.orig_rank == 2) t.orig_shape[0] else pad_n;
+            const orig_k: usize = if (t.orig_rank == 3) t.orig_shape[2] else if (t.orig_rank == 2) t.orig_shape[1] else pad_k;
             const key = try a.dupe(u8, canonicalPrefix(t.prefix));
             const tied = t.tied_weights orelse tied_map.get(t.prefix);
             const entry: TrellisEntry = .{

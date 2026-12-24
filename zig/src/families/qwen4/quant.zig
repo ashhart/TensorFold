@@ -7,12 +7,12 @@ pub const Exl3Codebook = enum { inst3, mcg, mul1 };
 pub const Recipe = struct { format: Format = .bf16, group: usize = 0 };
 pub const Config = struct {
     block: f.Object = .empty,
-    mode: enum { bf16, mlx, modelopt, fp8_block, exl3 } = .bf16,
+    mode: enum { bf16, mlx, modelopt, fp8_block, exl3, utq } = .bf16,
     exl3_codebook: Exl3Codebook = .mul1,
     default: Recipe = .{},
 
     pub fn validateUsed(c: Config, projections: std.StringHashMapUnmanaged(void), p: *f.Problem) !void {
-        if (c.mode == .bf16 or c.mode == .exl3 or c.mode == .fp8_block) return;
+        if (c.mode == .bf16 or c.mode == .exl3 or c.mode == .fp8_block or c.mode == .utq) return;
         const block = if (c.mode == .modelopt) blk: {
             const v = c.block.get("quantized_layers") orelse return;
             break :blk try f.object(v, "quantized_layers", p);
@@ -24,7 +24,7 @@ pub const Config = struct {
     }
 
     pub fn of(c: Config, name: []const u8, p: *f.Problem) !Recipe {
-        if (c.mode == .bf16 or c.mode == .exl3) return .{};
+        if (c.mode == .bf16 or c.mode == .exl3 or c.mode == .utq) return .{};
         const wanted = keys.canonical(name);
         if (c.mode == .fp8_block) {
             return if (try isExcluded(c.block, &.{ "modules_to_not_convert", "ignore", "exclude_modules" }, wanted, p)) .{} else c.default;
@@ -108,6 +108,10 @@ pub fn parse(root: f.Object, text: f.Object, p: *f.Problem) !Config {
         if (v != .null) return p.reject(key);
     };
     const method = o.get("quant_method");
+    if (method != null and f.word(method.?, "utq")) {
+        if (o.get("format")) |v| if (v != .null and !f.word(v, "utq.v1")) return p.reject("quantization_config.format");
+        return .{ .mode = .utq };
+    }
     if (method != null and f.word(method.?, "exl3")) {
         const cb = o.get("codebook") orelse return p.reject("quantization_config.codebook");
         const codebook: Exl3Codebook = if (f.word(cb, "mul1"))

@@ -4,9 +4,9 @@ const admission = @import("native_admission.zig");
 /// Widest-first CUDA wide-prefill candidates before falling back to the 16-row serving window.
 pub const cuda_wide_windows = [_]usize{ 2048, 1024, 512, 256, 128, 64, 32, 0 };
 
-/// Whether a CUDA open selects wide prefill candidates: ModelOpt NVFP4 MoE, never TFP6 or dense.
+/// Whether a CUDA open selects wide prefill candidates: ModelOpt NVFP4 or UTQ MoE, never TFP6 or dense.
 pub fn cudaWidePrefill(experts: usize, mode: anytype, uses_tfp6: bool) bool {
-    return experts > 0 and mode == .modelopt and !uses_tfp6;
+    return experts > 0 and (mode == .modelopt or mode == .utq) and !uses_tfp6;
 }
 
 /// Whether a one-item pass keeps only its last state: untraced Metal/CUDA, no loop or ungated cascade.

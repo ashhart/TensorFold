@@ -118,7 +118,7 @@ pub fn parse(a: std.mem.Allocator, bytes: []const u8, p: *Problem) !Config {
         "bos_token_id",                    "pad_token_id",                 "tie_word_embeddings",   "initializer_range",                  "num_experts",             "num_experts_per_tok",   "moe_intermediate_size",
         "shared_expert_intermediate_size", "decoder_sparse_step",          "mlp_only_layers",       "mlp_layer_types",                    "mtp_num_hidden_layers",   "mtp",                   "quantization",
         "norm_topk_prob",                  "mtp_use_dedicated_embeddings", "partial_rotary_factor", "router_aux_loss_coef",               "output_router_logits",    "quantization_config",   "vision_config",
-        "norm_weight_mode",                "loop4hc",                      "hc_cascade",            "mtp_layer_types",                    "num_mtp_layers",          "number_of_conv_states",
+        "norm_weight_mode",                "loop4hc",                      "hc_cascade",            "mtp_layer_types",                    "num_mtp_layers",          "number_of_conv_states", "ple_embedding_dtype",
     }, p);
     if (root.get("loop4hc")) |v| if (v != .null and v != .object) return p.reject("loop4hc");
     if (wrapped) if (text.get("loop4hc")) |v| if (v != .null) return p.reject("loop4hc");
@@ -232,6 +232,8 @@ pub fn parse(a: std.mem.Allocator, bytes: []const u8, p: *Problem) !Config {
         .tie_embeddings = tied,
         .quant = try q.parse(root, text, p),
     };
+    // Only UTQ names its n-gram table format here; its CheckpointPlan checks the tables against it.
+    if (text.get("ple_embedding_dtype")) |v| if (v != .null and (c.quant.mode != .utq or !f.word(v, "nf4_gs64"))) return p.reject("ple_embedding_dtype");
     if (c.layers > max_layers) return p.reject("num_hidden_layers");
     if (nh % nkv != 0) return p.reject("num_key_value_heads");
     if (c.value_heads % c.key_heads != 0) return p.reject("linear_num_value_heads");
