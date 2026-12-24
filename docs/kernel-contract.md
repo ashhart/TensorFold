@@ -1642,6 +1642,30 @@ requested rows and the repeat check compares the entire result.
 [Gate 5 measurements and reproduction](receipts/cuda-gate5-sm121/README.md#bf16-prompt-projections)
 cover nvcc 13.0.88 only. All three specializations have zero stack and spill bytes.
 
+## Qwen4 CUDA final-only prompt GDN
+
+The generated `qwen4_prompt_state` image holds `qwen4_gdn_prompt` and three strip kernels that replace it on
+sm_121 for 16 key heads, 32 value heads and row counts divisible by eight: `qwen4_gdn_prepare` (convolution,
+normalized Q/K, gates), `qwen4_gdn_recur` (the FP32 recurrence over strips of up to 1,024 rows, carrying the final
+state between strips) and `qwen4_gdn_finish` (gated norm and group sums). The contract runner loads them only on
+sm_121. Gate 3 runs the three in order and compares every byte of the BF16 output, the FP32 group sums and the FP32
+final state with `qwen4_gdn_prompt` on the same buffers. The cases cover the four production weight masks (3, 7, 11,
+15) under both gates, 8 to 8,192 rows, and the strip edges 1,016, 1,024 and 1,032. Gate 1 plants NaN and both
+infinities in the projection and the prior state and requires the same bytes. One control per kernel must go red at
+Gate 3: copying key head 1 over key head 0 after preparation, restarting each strip's recurrence from the prior
+state, and gating every strip's norm with the first strip's rows.
+
+[Gate 5 measurements](receipts/cuda-gate5-sm121/README.md#prompt-gdn) cover nvcc 13.0.88 on sm_121 only.
+
+| Symbol | Threads | Registers per thread | Static shared bytes |
+| --- | ---: | ---: | ---: |
+| `qwen4_gdn_prompt` | 1,024 | 61 | 2,060 |
+| `qwen4_gdn_prepare` | 128 | 53 | 0 |
+| `qwen4_gdn_recur` | 64 | 80 | 0 |
+| `qwen4_gdn_finish` | 128 | 19 | 516 |
+
+All four have zero stack, spill and dynamic shared memory. Other SMs and later compilers remain pending.
+
 ## Qwen4 draft tap gather
 
 Qwen4's draft-only `tf_q4d2_gather_taps` copies raw BF16 words from tap planes into position-major draft rows.

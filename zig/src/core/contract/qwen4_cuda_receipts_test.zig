@@ -32,6 +32,8 @@ test "Qwen4 CUDA receipts: fresh 13.0 resources fit five SMs without qualifying 
             try t.expectEqual(@as(u32, 32), record.launch.threads);
             continue;
         }
+        // The prompt GDN image carries sm_121 records only; its own test below checks them.
+        if (std.mem.eql(u8, record.launch.image, "qwen4_prompt_state")) continue;
         if (std.mem.eql(u8, record.launch.image, "qwen4_paged_attn")) {
             // The opt-in paged score twin is unmeasured until its first device receipt; no compiler qualifies it.
             for ([_]?limits.Nvcc{ null, .{ .major = 13, .minor = 0 }, .{ .major = 13, .minor = 2 } }) |version|
@@ -144,6 +146,33 @@ test "Qwen4 BF16 prompt launches apply only on GB10 and fit the measured image" 
                 } else try t.expectEqual(0, u.regs);
             }
             try t.expectEqual(0, try registry.checkCuda(t.allocator, &.{record}, true));
+            try t.expectEqualDeep(registry.none, registry.usageFor(record, .{ .major = 13, .minor = 2 }));
+        }
+        try t.expectEqual(1, found);
+    }
+}
+
+test "Qwen4 prompt GDN records keep the strip kernels on sm_121 beside the generic prompt" {
+    const t = std.testing;
+    const want = [_]struct { []const u8, u32, limits.Usage }{
+        .{ "qwen4_gdn_prompt", 80, .{ .regs = 61, .static = 2060, .bound = 1024 } },
+        .{ "qwen4_gdn_prepare", 121, .{ .regs = 53, .static = 0, .bound = 128 } },
+        .{ "qwen4_gdn_recur", 121, .{ .regs = 80, .static = 0, .bound = 64 } },
+        .{ "qwen4_gdn_finish", 121, .{ .regs = 19, .static = 516, .bound = 128 } },
+    };
+    for (want) |w| {
+        var found: usize = 0;
+        for (registry.all_cuda) |record| {
+            if (!std.mem.eql(u8, record.launch.symbol, w[0])) continue;
+            found += 1;
+            try t.expectEqualStrings("qwen4_prompt_state", record.launch.image);
+            try t.expectEqual(w[1], record.launch.min_sm);
+            try t.expectEqual(w[2].bound, record.launch.threads);
+            const measured = registry.usageFor(record, .{ .major = 13, .minor = 0 });
+            for (limits.sms, measured) |sm, u| {
+                if (sm.sm == 121) try t.expectEqualDeep(w[2], u) else try t.expectEqual(0, u.regs);
+                if (w[1] == 121) try t.expectEqual(sm.sm == 121, registry.targetDecision(record, sm, u) == .applicable);
+            }
             try t.expectEqualDeep(registry.none, registry.usageFor(record, .{ .major = 13, .minor = 2 }));
         }
         try t.expectEqual(1, found);
