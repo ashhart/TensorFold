@@ -1,4 +1,4 @@
-//! A ModelOpt NVFP4 build's MLP tensors for the served path: dense FFN, shared and routed experts NVFP4.
+//! A ModelOpt NVFP4 build's MLP tensors for the served path: all MLPs or just the routed experts in NVFP4.
 const std = @import("std");
 const core = @import("core");
 const config = @import("config.zig");
@@ -13,6 +13,7 @@ const slice = core.nvfp4_slice;
 pub const Stored = enum {
     fp8,
     nvfp4,
+    radix41,
 
     /// An NVFP4 build carries hf_quant_config.json (ModelOpt NVFP4, groups of 16); the FP8 release does not.
     pub fn read(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !Stored {
@@ -23,7 +24,19 @@ pub const Stored = enum {
             else => return e,
         };
         defer gpa.free(bytes);
-        try nvfp4_weights.checkQuant(gpa, bytes);
+        return classify(gpa, bytes);
+    }
+
+    fn classify(gpa: std.mem.Allocator, bytes: []const u8) !Stored {
+        const meta = std.json.parseFromSlice(std.json.Value, gpa, bytes, .{}) catch return error.UnsupportedHy4Quant;
+        defer meta.deinit();
+        const q = try nvfp4_weights.checkedObject(meta.value);
+        if (q.get("exclude_modules")) |excluded| {
+            if (excluded == .array) for (excluded.array.items) |entry| {
+                if (entry == .string and std.mem.eql(u8, entry.string, "model.layers.*.mlp.shared_experts*"))
+                    return .radix41;
+            };
+        }
         return .nvfp4;
     }
 };
@@ -40,7 +53,10 @@ pub const Moe = struct {
     bias: Tensor,
     latent_down: Tensor,
     latent_up: Tensor,
-    shared: Ffn,
+    shared: union(enum) {
+        quant: Ffn,
+        bf16: @import("fp8_weights.zig").Dense,
+    },
     /// The routed experts are read one at a time by `expert` while the checkpoint is open (512 a layer).
     ck: *Checkpoint,
     layer: usize,
@@ -87,6 +103,10 @@ pub fn dense(ck: *Checkpoint, text: Text, i: usize) !Ffn {
 
 /// Zero-based layer `i`'s MoE: every routed expert's three projections checked here, so the map marks them used.
 pub fn moe(ck: *Checkpoint, text: Text, i: usize) !Moe {
+    return moeAs(ck, text, i, false);
+}
+
+pub fn moeAs(ck: *Checkpoint, text: Text, i: usize, mixed: bool) !Moe {
     const e: usize = text.n_routed_experts;
     const w: usize = text.moe_intermediate_size;
     const l: usize = text.routed_expert_hidden_size;
@@ -100,7 +120,12 @@ pub fn moe(ck: *Checkpoint, text: Text, i: usize) !Moe {
         .bias = try ck.expect(try std.fmt.bufPrint(&buf, p ++ "gate.e_score_correction_bias", .{i}), .f32, &.{e}),
         .latent_down = try ck.expect(try std.fmt.bufPrint(&buf, p ++ "routed_expert_down_proj.weight", .{i}), .bf16, &.{ l, d }),
         .latent_up = try ck.expect(try std.fmt.bufPrint(&buf, p ++ "routed_expert_up_proj.weight", .{i}), .bf16, &.{ d, l }),
-        .shared = try ffn(ck, try std.fmt.bufPrint(&pre, p ++ "shared_experts.", .{i}), d, w * text.n_shared_experts, norm),
+        .shared = if (mixed) .{ .bf16 = .{
+            .gate = try ck.expect(try std.fmt.bufPrint(&buf, p ++ "shared_experts.gate_proj.weight", .{i}), .bf16, &.{ w * text.n_shared_experts, d }),
+            .up = try ck.expect(try std.fmt.bufPrint(&buf, p ++ "shared_experts.up_proj.weight", .{i}), .bf16, &.{ w * text.n_shared_experts, d }),
+            .down = try ck.expect(try std.fmt.bufPrint(&buf, p ++ "shared_experts.down_proj.weight", .{i}), .bf16, &.{ d, w * text.n_shared_experts }),
+            .post_norm = norm,
+        } } else .{ .quant = try ffn(ck, try std.fmt.bufPrint(&pre, p ++ "shared_experts.", .{i}), d, w * text.n_shared_experts, norm) },
         .ck = ck,
         .layer = i,
         .experts = e,
@@ -113,4 +138,17 @@ pub fn moe(ck: *Checkpoint, text: Text, i: usize) !Moe {
         _ = try m.expert(x, "down_proj");
     }
     return m;
+}
+
+test "the shared expert exclusion distinguishes the two NVFP4 layouts" {
+    const a = std.testing.allocator;
+    const mixed =
+        \\{"quantization":{"quant_algo":"NVFP4","group_size":16,"exclude_modules":["model.layers.*.mlp.shared_experts*"]}}
+    ;
+    try std.testing.expectEqual(Stored.radix41, try Stored.classify(a, mixed));
+    const full =
+        \\{"quantization":{"quant_algo":"NVFP4","group_size":16}}
+    ;
+    try std.testing.expectEqual(Stored.nvfp4, try Stored.classify(a, full));
+    try std.testing.expectError(error.UnsupportedHy4Quant, Stored.classify(a, "{}"));
 }
