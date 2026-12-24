@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Kimi-K3.1:** Add DFlash2 tap-plane contract and opt-in Metal tap-buffer plumbing (#11685).
+
 - **App (Git Hygiene):** Flag zero-padded first/second-octet private IPv4 forms in git hygiene checks (#11586).
 
 - feat(spark25,cuda): default Spark2.5 prompt retention to shared pool pages when budgeted (#11658). Thanks to @jschmied.
