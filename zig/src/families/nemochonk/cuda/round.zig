@@ -118,6 +118,7 @@ pub const Scratch = struct {
     ix_q: DeviceBuffer,
     ix_w: DeviceBuffer,
     ix_scores: DeviceBuffer,
+    ix_topk_scr: DeviceBuffer,
     topk_idx: DeviceBuffer,
     dsa_partial: DeviceBuffer,
 
@@ -268,6 +269,7 @@ pub const Scratch = struct {
             .{ "ix_q", R * c.ix_heads * c.ix_dim * 2 },
             .{ "ix_w", R * c.ix_heads * 2 },
             .{ "ix_scores", @as(usize, ix_rows) * max_ctx * 4 },
+            .{ "ix_topk_scr", @as(usize, ix_rows) * kernels.dsa_topk_par_row_bytes },
             .{ "topk_idx", R * c.dsa_topk * 4 },
             .{ "dsa_partial", partial_rows * local_attn_h * 16 * (c.head_dim + 2) * 4 },
             .{ "dense_act", R * local_dense_inter * 2 },

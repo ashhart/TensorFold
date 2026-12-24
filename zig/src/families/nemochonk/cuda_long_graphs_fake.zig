@@ -31,6 +31,10 @@ pub const Launch = struct {
 pub const h_scores: usize = 0x101;
 pub const h_mma: usize = 0x102;
 pub const h_topk: usize = 0x103;
+pub const h_topk_init: usize = 0x106;
+pub const h_topk_hist: usize = 0x107;
+pub const h_topk_count: usize = 0x108;
+pub const h_topk_scatter: usize = 0x109;
 pub const h_attend: usize = 0x104;
 pub const h_merge: usize = 0x105;
 
@@ -39,6 +43,9 @@ pub fn arity(f: abi.Function) []const usize {
     return switch (@intFromPtr(f)) {
         h_scores, h_mma, h_attend => &.{ 8, 8, 8, 8, 8, 32 },
         h_topk => &.{ 8, 8, 8, 32 },
+        h_topk_init, h_topk_scatter => &.{ 8, 8, 8, 8, @sizeOf(kt.DsaArgs) },
+        h_topk_hist => &.{ 8, 8, 8, @sizeOf(kt.DsaArgs), 4 },
+        h_topk_count => &.{ 8, 8, 8, @sizeOf(kt.DsaArgs) },
         h_merge => &.{ 8, 8, 32 },
         else => @panic("unknown fake kernel"),
     };
@@ -295,6 +302,10 @@ pub const K = struct {
     dsa_ix_scores: cuda.Function,
     dsa_ix_scores_mma: cuda.Function,
     dsa_ix_topk_fast: cuda.Function,
+    dsa_ix_topk_par_init: cuda.Function,
+    dsa_ix_topk_par_hist: cuda.Function,
+    dsa_ix_topk_par_count: cuda.Function,
+    dsa_ix_topk_par_scatter: cuda.Function,
     dsa_mqa_attend: cuda.Function,
     dsa_mqa_merge: cuda.Function,
 };
@@ -305,7 +316,17 @@ pub fn fakeK() K {
             return .{ .d = &Fake.drv, .handle = @ptrFromInt(h) };
         }
     }.at;
-    return .{ .dsa_ix_scores = f(h_scores), .dsa_ix_scores_mma = f(h_mma), .dsa_ix_topk_fast = f(h_topk), .dsa_mqa_attend = f(h_attend), .dsa_mqa_merge = f(h_merge) };
+    return .{
+        .dsa_ix_scores = f(h_scores),
+        .dsa_ix_scores_mma = f(h_mma),
+        .dsa_ix_topk_fast = f(h_topk),
+        .dsa_ix_topk_par_init = f(h_topk_init),
+        .dsa_ix_topk_par_hist = f(h_topk_hist),
+        .dsa_ix_topk_par_count = f(h_topk_count),
+        .dsa_ix_topk_par_scatter = f(h_topk_scatter),
+        .dsa_mqa_attend = f(h_attend),
+        .dsa_mqa_merge = f(h_merge),
+    };
 }
 
 pub fn stream() cuda.Stream {
@@ -352,7 +373,7 @@ pub const Pass = struct {
         const da = kt.DsaArgs{ .rows = rows, .slot_keys = slot_keys, .topk = topk, .use_sparse = @intFromBool(sparse), .splits = splits, .qkv_stride = 4864, .has_ix = @intFromBool(has_ix) };
         const cache = kt.Ref{ .ptr = 0xC000_0000 + @as(u64, arena) * 0x100_0000 };
         if (has_ix and sparse) {
-            const refs = seq.IxRefs{ .q_ix = .{ .ptr = 0xD100 }, .w_ix = .{ .ptr = 0xD200 }, .ix_cache = cache, .mrows = .{ .ptr = mrows }, .scores = .{ .ptr = 0xD300 }, .topk_idx = .{ .ptr = 0xD400 } };
+            const refs = seq.IxRefs{ .q_ix = .{ .ptr = 0xD100 }, .w_ix = .{ .ptr = 0xD200 }, .ix_cache = cache, .mrows = .{ .ptr = mrows }, .scores = .{ .ptr = 0xD300 }, .topk_idx = .{ .ptr = 0xD400 }, .topk_scr = .{ .ptr = 0xD480 } };
             const plant: u32 = if (li != null and li == p.plant) 4 else 0;
             try seq.Ops.dsaIxSelect(p.k, s, refs, active_len + plant, rows, p.ix_rows_max, false, da);
         }

@@ -52,6 +52,7 @@ pub fn images(b: *std.Build, runner: *std.Build.Step.Compile, controls: ?std.Bui
     const install = @import("kernel_contract.zig").cuda(b, runner, controls, volta_controls, h3, h3_image);
     @import("thor_union.zig").target(b, runner, nvcc, version, sms, install);
     @import("nemochonk_tp_contract.zig").target(b, runner, prebuilt, nvcc, version, sms, install);
+    @import("nemochonk_dsa_topk_contract.zig").target(b, runner, prebuilt, nvcc, version, sms, install);
     const family = runner.root_module.import_table.get("qwen4").?;
     runner.root_module.addImport("q4wide_kernels", family.import_table.get("q4wide_kernels").?);
     for (kernels, files) |k, file| {
@@ -109,7 +110,7 @@ fn imageTests(b: *std.Build, core: *std.Build.Module, all: *std.Build.Step) void
     tests.addAnonymousImport("fatbin_contract_volta_controls", .{ .root_source_file = files.add("contract_volta_controls.fatbin", "contract_volta_controls") });
     tests.addAnonymousImport("fatbin_h3", .{ .root_source_file = files.add("h3.fatbin", "h3") });
     tests.addAnonymousImport("fatbin_clef_cuda", .{ .root_source_file = files.add("clef_cuda.fatbin", "clef_cuda") });
-    for ([_][]const u8{ "h3_image_decoder", "h3_image_prompt", "thor_union", "ling_glue", "ling_act", "nc_exl3_dense", "nc_exl3_moe_dec", "nc_exl3_moe_prefill", "nc_tp", "nc_vision", "muse_glimmer_vision", "muse_glimmer_dflash2" }) |n| tests.addAnonymousImport(b.fmt("fatbin_{s}", .{n}), .{ .root_source_file = files.add(b.fmt("{s}.fatbin", .{n}), n) });
+    for ([_][]const u8{ "h3_image_decoder", "h3_image_prompt", "thor_union", "ling_glue", "ling_act", "nc_exl3_dense", "nc_exl3_moe_dec", "nc_exl3_moe_prefill", "nc_tp", "nc_dsa_topk_par", "nc_vision", "muse_glimmer_vision", "muse_glimmer_dflash2" }) |n| tests.addAnonymousImport(b.fmt("fatbin_{s}", .{n}), .{ .root_source_file = files.add(b.fmt("{s}.fatbin", .{n}), n) });
     const run = b.addRunArtifact(b.addTest(.{ .root_module = tests, .filters = &.{"contract image:"} }));
     b.step("test-contract-images-host", "Live contract image routing and unknown-name refusal with inert bytes").dependOn(&run.step);
     all.dependOn(&run.step);
