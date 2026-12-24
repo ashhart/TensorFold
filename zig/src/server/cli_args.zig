@@ -29,6 +29,7 @@ pub const Args = struct {
     metrics_open: bool = false,
     dashboard: bool = false,
     log_json: bool = false, // --log-json: access, ended and refused lines as one JSON object each
+    trace_boot: bool = false, // --trace-boot: a line of startup phase times once serving (boot_trace.zig)
     stall_ns: u64 = 0,
     stall_exit: bool = false,
     context: ?i64 = null,

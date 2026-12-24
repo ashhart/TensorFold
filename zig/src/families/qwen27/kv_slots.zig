@@ -151,6 +151,8 @@ pub fn readyBuffers(r: *const Runner, a: std.mem.Allocator, out: *std.ArrayList(
 }
 
 pub fn slotCache(a: std.mem.Allocator, m: *Model, owned: *std.ArrayList(mtl.Buffer), capacity: u32) !attn.Cache {
+    const pooling = @import("profile").boot_profile.span(.kv_pool_alloc);
+    defer pooling.end();
     const bytes = @as(usize, capacity) * m.config.kvDim() * 2;
     const key = try allocation(a, m.device, owned, bytes);
     const value = try allocation(a, m.device, owned, bytes);
