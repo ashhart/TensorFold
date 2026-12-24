@@ -2,6 +2,7 @@
 const Rule = @import("environment.zig").Rule;
 
 pub const rules = [_]Rule{
+    .{ .name = "TF_QMMF_SKINNY_NA128", .scope = .cuda, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0; 1 enables SM120 LDG.E.NA.128 warp-GEMV for skinny BF16 projections M<=16, N<=1024)" },
     .{ .name = "TF_KV_COMPRESS_LOSSLESS", .scope = .common, .kind = .flag, .forms = "0 or 1 (default 0 keeps raw literals; 1 opts in to lossless bit-exact KV compression in prompt-cache RAM and disk tiers)" },
     .{ .name = "TF_PROMPT_MESSAGE_STARTS_HEAD", .scope = .common, .kind = .u32, .max = 255, .forms = "a whole count from 0 to 255 (unset or blank: 0; earliest eligible starts within the family's message-start cap)" },
     .{ .name = "TF_FLASHNEXT_MESSAGE_STARTS", .scope = .flashnext, .kind = .u32, .max = 255, .forms = "a whole count from 0 to 255 (unset or blank: 4; Flash Next CUDA message-start cap, 0 disables)" },

@@ -116,6 +116,7 @@ pub const cuda_pending = @import("gemma_moe.zig").records ++ @import("nvfp4_pref
     @import("cuda_lane_pending.zig").records ++
     @import("glm_index_nan_pending.zig").records ++
     @import("qmmf_quarter_records.zig").cuda ++
+    @import("qmmf_skinny_records.zig").records ++
     @import("moss_image_encoder_records.zig").records ++
     @import("moss_image_decoder_records.zig").records ++
     @import("weight_only_records.zig").cuda ++
@@ -329,6 +330,7 @@ test {
     _ = @import("dsv41_release_records.zig");
     _ = @import("fitq_cuda_records.zig");
     _ = @import("qmmf_quarter_records.zig");
+    _ = @import("qmmf_skinny_records.zig");
     _ = @import("exl3_items_records.zig");
     _ = @import("exl3_mul1_prompt_records.zig");
     _ = @import("exl3_nax_records.zig");

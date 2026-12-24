@@ -32,6 +32,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_QMMF_HALF_BELOW` | release, tool, test | other |
 | `TF_QMMF_HALF_BN` | release, tool, test | other |
 | `TF_QMMF_PROMPT16_SMALLM` | release, tool, test | other |
+| `TF_QMMF_SKINNY_NA128` | release, tool, test | other |
 | `TF_QWEN27_COPIES` | release, tool, test | other |
 | `TF_QWEN27_FIT_FOOTPRINT_BYTES` | release, tool, test | other |
 | `TF_QWEN27_FIT_RAM_BYTES` | release, tool, test | other |

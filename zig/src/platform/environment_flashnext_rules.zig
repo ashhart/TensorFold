@@ -8,4 +8,5 @@ pub const rules = [_]Rule{
     .{ .name = "TF_FLASHNEXT_HEAD_SCREEN", .scope = .flashnext, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0; certified-lossless 4-bit shadow screen on unmasked greedy Flash Next BF16 verify; set blank is invalid)" },
     .{ .name = "TF_FLASHNEXT_PLE_NF4", .scope = .flashnext, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0; 1 caches FP8 n-gram shards as packed NF4 rows; lossy, set blank is invalid)" },
     .{ .name = "TF_FLASHNEXT_STATE_PAGES", .scope = .flashnext, .kind = .flag, .forms = "0 or 1 (default 0; 1 needs TF_FLASHNEXT_KV_PAGES)" },
+    .{ .name = "TF_FLASHNEXT_SHARED_FUSE", .scope = .flashnext, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0; 1 fuses Flash Next shared-expert gate+up+SwiGLU into one BF16 launch)" },
 };
