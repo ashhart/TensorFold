@@ -223,6 +223,10 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     parent.dependOn(step);
     const cu = @import("cuda_runtime.zig").runtime(b, b.graph.host, .debug, &.{});
     @import("qwen4_cuda_fitq_host.zig").steps(b, core, parent);
+    const utq_host = b.createModule(.{ .root_source_file = b.path("zig/qwen4_cuda_utq_host.zig"), .target = b.graph.host, .optimize = .ReleaseSafe, .link_libc = true, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "cuda", .module = cu }, .{ .name = "qwen4", .module = family } } });
+    const utq_tests = b.addRunArtifact(b.addTest(.{ .root_module = utq_host }));
+    b.step("test-qwen4-cuda-utq-host", "CUDA UTQ weight indexing and projection geometry without a GPU").dependOn(&utq_tests.step);
+    parent.dependOn(&utq_tests.step);
     const admission_host = b.createModule(.{ .root_source_file = b.path("zig/qwen4_cuda_admission_host.zig"), .target = b.graph.host, .optimize = .ReleaseSafe, .link_libc = true, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "cuda", .module = cu }, .{ .name = "qwen4", .module = family } } });
     b.step("test-qwen4-cuda-admission-host", "Real TFQ release headers and named CUDA preflight refusals")
         .dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = admission_host, .filters = &.{"Qwen4 CUDA TFQ admission:"} })).step);

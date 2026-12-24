@@ -3,6 +3,8 @@ const admission = @import("native_admission.zig");
 
 /// Widest-first CUDA wide-prefill candidates before falling back to the 16-row serving window.
 pub const cuda_wide_windows = [_]usize{ 2048, 1024, 512, 256, 128, 64, 32, 0 };
+/// Widest-first CUDA UTQ wide-prefill candidates (starts at 4096 when VRAM admits it).
+pub const utq_cuda_wide_windows = [_]usize{ 4096, 2048, 1024, 512, 256, 128, 64, 32, 0 };
 
 /// Whether a CUDA open selects wide prefill candidates: ModelOpt NVFP4 or UTQ MoE, never TFP6 or dense.
 pub fn cudaWidePrefill(experts: usize, mode: anytype, uses_tfp6: bool) bool {

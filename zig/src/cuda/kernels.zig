@@ -270,6 +270,7 @@ pub const drama3: []const u8 = if (available) &Blob("fatbin_drama3").bytes else 
 pub const drama3_fp8: []const u8 = if (available) &Blob("fatbin_drama3_fp8").bytes else &.{};
 pub const drama3_codec: []const u8 = if (available) &Blob("fatbin_drama3_codec").bytes else &.{};
 pub const fn_int4: []const u8 = if (available) &Blob("fatbin_fn_int4").bytes else &.{};
+pub const utq: []const u8 = if (available) &Blob("fatbin_utq").bytes else &.{};
 pub const fitq_load: []const u8 = if (available) &Blob("fatbin_fitq_load").bytes else &.{};
 pub const fitq_rot: []const u8 = if (available) &Blob("fatbin_fitq_rot").bytes else &.{};
 pub const fitq_dec: []const u8 = if (available) &Blob("fatbin_fitq_dec").bytes else &.{};
