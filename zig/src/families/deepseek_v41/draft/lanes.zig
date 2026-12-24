@@ -82,6 +82,8 @@ pub const Lanes = struct {
     /// each slot's stream state (null: free)
     by_slot: []?*St,
     retired: [16]bool = @splat(false),
+    /// each slot's hand-off export point while its prompt runs in pieces (armed at `begin`, run by the target)
+    cuts: [16]Cut = undefined,
     release_requested: [16]bool = @splat(false),
     warm_stats: @import("warm_turns.zig").Accounting = .{},
     autoskip: u8 = 0,
@@ -172,6 +174,8 @@ pub const Lanes = struct {
     }
 
     const ingest = @import("lane_ingest.zig").ingest;
+    pub const Cut = @import("lane_cut.zig").Cut;
+    const armCut = @import("lane_cut.zig").arm;
     fn prefill(ptr: *anyopaque, s: *Stream) anyerror!void {
         const x = self(ptr);
         if (x.streams.get(s) != null) return error.StreamLive;
@@ -196,6 +200,8 @@ pub const Lanes = struct {
         x.target.admit(slot, s.max_new);
         if (s.images.len > 0) try x.target.setImages(slot, s.images);
         try x.target.firstMask(slot, try first_mask.take(x, st, s));
+        const exporting = x.armCut(slot, s);
+        defer if (exporting) x.target.arm(slot, null);
         if (s.prompt_logprobs) |k| {
             try s.prompt_rows.ensureTotalCapacity(x.gpa, ids.len -| 1);
             st.first = try x.target.promptRows(slot, ids, s.sampling, ids.len, k, &s.prompt_rows, if (s.logprobs != null) &st.first_row else null, s.logprobs orelse 0);
@@ -236,6 +242,7 @@ pub const Lanes = struct {
         x.target.admit(slot, s.max_new);
         if (s.images.len > 0) try x.target.setImages(slot, s.images);
         const b = try x.target.begin(slot, s.prompt());
+        _ = x.armCut(slot, s); // the target runs it in `finish` / `tail`, once the replay is in and the last token is not
         try x.streams.put(x.gpa, s, st);
         x.by_slot[slot] = st;
         return .{ .cached = b.at, .damaged = b.damaged, .why = if (b.miss) |m| iface.Target.missWhy(m) else null };
@@ -576,14 +583,7 @@ pub const Lanes = struct {
 
     /// Each held draft's chance of landing from the raw confidences (the engine's own allocation, without the policy).
     fn probabilities(ptr: *anyopaque, s: *Stream, out: []f64) anyerror!bool {
-        const x = self(ptr);
-        const st = try x.get(s);
-        var run: f64 = 1.0;
-        for (out, 0..) |*o, i| {
-            run *= if (i < st.n) st.conf[i] else 0.0;
-            o.* = run;
-        }
-        return st.n > 0;
+        return @import("lanes_siblings.zig").probabilities(try self(ptr).get(s), out);
     }
 
     pub fn release(ptr: *anyopaque, s: *Stream) void {

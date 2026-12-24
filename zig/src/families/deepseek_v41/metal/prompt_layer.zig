@@ -273,7 +273,11 @@ fn compress(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Layer, ratio:
     e.barrier();
     try g.rope(gp, e, x.at(s.ikn, from, 2 * IXD), x.at(s.ikr, from, 2 * IXD), cpos, table, n, 1, IXD, @intCast(x.tables.positions));
     e.barrier();
-    cp.fp4pack(&x.p.compress, e, x.at(s.ikr, from, 2 * IXD), keys, keys, n, .{ .blocks = IXD / 32, .in_stride = IXD, .code_row = 68, .scale_row = 68, .scale_off = IXD / 2, .dest = dest });
+    if (region.key_bytes == kv.index_key_bf16_bytes) {
+        cp.copyBf16(x.slot.exactKeys() orelse return error.MissingExactKeys, e, x.at(s.ikr, from, 2 * IXD), keys, dest, n, IXD);
+    } else {
+        cp.fp4pack(&x.p.compress, e, x.at(s.ikr, from, 2 * IXD), keys, keys, n, .{ .blocks = IXD / 32, .in_stride = IXD, .code_row = 68, .scale_row = 68, .scale_off = IXD / 2, .dest = dest });
+    }
     e.barrier();
 }
 
@@ -317,7 +321,15 @@ pub fn indexerSelect(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Laye
         // Layer 20 writes every row's candidate mask; layers 24/28/32/36 read it, so cmask is not a ring.
         const cmask = x.at(s.cmask, t, s.blocks);
         if (keys > 0) {
-            try ix.encode(&x.p.index, e, cv(ix.Ref, x.at(s.ixqc, t, IX / 2)), cv(ix.Ref, x.at(s.ixqs, t, IX / 32)), cv(ix.Ref, x.at(s.ixw, t, 2 * c.index_heads)), cv(ix.Ref, kv.keysRef(src)), cv(ix.Ref, s.scores), cv(ix.Ref, if (masked) cmask else s.scores), .{ .rows = rows, .keys = keys, .start = t + 1, .ratio = ratio, .mask_stride = if (masked) s.blocks else 0 });
+            try ix.encode(&x.p.index, e, cv(ix.Ref, x.at(s.ixqc, t, IX / 2)), cv(ix.Ref, x.at(s.ixqs, t, IX / 32)), cv(ix.Ref, x.at(s.ixw, t, 2 * c.index_heads)), cv(ix.Ref, kv.keysRef(src)), cv(ix.Ref, s.scores), cv(ix.Ref, if (masked) cmask else s.scores), .{
+                .rows = rows,
+                .keys = keys,
+                .start = t + 1,
+                .ratio = ratio,
+                .ik_stride = src.key_bytes,
+                .exact = x.slot.exactKeys(),
+                .mask_stride = if (masked) s.blocks else 0,
+            });
             e.barrier();
             if (c.isCandidateSource(w.layer)) cand.encode(x.p.cand, e, s.scores, vis, s.bscore, cmask, rows, keys, s.blocks, c.candidate_blocks);
         }

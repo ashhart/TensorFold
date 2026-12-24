@@ -103,3 +103,6 @@ pub const tfq6 = @embedFile("tfq6_common.metal") ++ "\n" ++
     @embedFile("tfq6_dec_merged.metal") ++ "\n" ++
     @embedFile("tfq6_dec_split.metal") ++ "\n" ++
     @embedFile("tfq6_pf_nax.metal");
+/// Exact BF16 handoff keys, compiled only by Slot.initExactKeys.
+pub const index_exact = segs_h ++ @embedFile("index_exact.metal");
+pub const compress_exact = segs_h ++ @embedFile("compress_exact.metal");

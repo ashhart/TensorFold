@@ -30,6 +30,7 @@ test {
     _ = @import("vision_test.zig");
     _ = @import("select_test.zig");
     _ = @import("index_longctx_test.zig");
+    _ = @import("handoff_bf16_test.zig");
 }
 
 test "dsv41 metal: every stage of every layer kind within its float64 bound" {

@@ -21,6 +21,7 @@ const Allocator = std.mem.Allocator;
 const sched_host = @import("sched_host.zig");
 const serve_line = @import("serve_line.zig");
 const round_graph = @import("round_graph.zig");
+const xl = @import("cuda_export_lane.zig");
 
 /// The accepted settings of this rank; logging does not change the model or session.
 pub fn logStartup(m: *model.Model, pieces_floor: bool) void {
@@ -41,6 +42,9 @@ fn startupLine(text: []const u8) void {
 
 pub const backends: []const []const u8 = &.{"cuda"};
 pub const families: []const api.Family = &.{.{ .model_type = "deepseek_v41", .formats = &.{ "exl3", "fp8" }, .raw_text = false }};
+
+/// The flags past the common ones this engine serves: hand-offs exported over MKVH (cuda_export_lane.zig).
+pub const serves: []const []const u8 = &.{"--mcdma-produce"};
 
 pub fn chip(_: Allocator) ?[]const u8 {
     return null;
@@ -71,18 +75,8 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
         problem.* = model.asset_names.unset;
         return null;
     };
-    const s = Served.openWithLanes(
-        gpa,
-        io,
-        o.dir,
-        assets,
-        o.drafts,
-        o.context,
-        o.prompt_cache_gib,
-        o.lanes,
-        o.lanes_fixed,
-        null,
-    ) catch |e| {
+    const s = Served.openExportingWith(a, gpa, io, o.dir, assets, o.drafts, o.context, o.prompt_cache_gib, o.lanes, o.lanes_fixed, o.remote_prefill.produce, problem, null) catch |e| {
+        if (e == error.ExportRefused) return null; // `problem` says what to change
         problem.* = try std.fmt.allocPrint(a, "the DeepSeek-V4.1 CUDA engine cannot load {s} ({s})", .{ o.dir, @errorName(e) });
         return null;
     };
@@ -110,47 +104,40 @@ pub const Served = struct {
     sched: ?*sched_host.SchedHost = null,
     /// TF_DSV41_LOOKUP_PLAN=1 (draft/lookup.zig): priced lookup drafts for each request's copies
     lookup: ?*lookup.Planner = null,
+    /// `--mcdma-produce LINK` / TF_DSV41_HANDOFF_DUMP (cuda_export_lane.zig): handoff requests' states exported
+    exporting: ?*xl.Export = null,
 
     /// Rank 0's engine over a loaded model (`drafts`: DSpark's pass, else serial windows through the same lanes).
     pub fn open(gpa: Allocator, io: std.Io, dir: []const u8, assets: []const u8, drafts: bool, context: ?i64, prompt_cache_gib: ?f64) !*Served {
         return openBound(gpa, io, dir, assets, drafts, context, prompt_cache_gib, null);
     }
 
-    pub fn openBound(
-        gpa: Allocator,
-        io: std.Io,
-        dir: []const u8,
-        assets: []const u8,
-        drafts: bool,
-        context: ?i64,
-        prompt_cache_gib: ?f64,
-        bound: ?*const @import("core").checkpoint_identity.Bound,
-    ) !*Served {
-        return openWithLanes(gpa, io, dir, assets, drafts, context, prompt_cache_gib, 1, false, bound);
+    pub fn openBound(gpa: Allocator, io: std.Io, dir: []const u8, assets: []const u8, drafts: bool, context: ?i64, prompt_cache_gib: ?f64, bound: ?*const @import("core").checkpoint_identity.Bound) !*Served {
+        var refused: []const u8 = "";
+        return openExporting(gpa, io, dir, assets, drafts, context, prompt_cache_gib, null, &refused, bound);
     }
 
-    pub fn openWithLanes(
-        gpa: Allocator,
-        io: std.Io,
-        dir: []const u8,
-        assets: []const u8,
-        drafts: bool,
-        context: ?i64,
-        prompt_cache_gib: ?f64,
-        lanes_n: u32,
-        lanes_fixed: bool,
-        bound: ?*const @import("core").checkpoint_identity.Bound,
-    ) !*Served {
-        const m = try model.Model.open(gpa, io, dir, assets, .{
-            .drafts = drafts,
-            .own_prefill = (try model.ownPrefillEnv()),
-            .layers = try model.layersEnv(gpa),
-            .context = context,
-            .lanes = lanes_n,
-            .lanes_fixed = lanes_fixed,
-            .prompt_cache_gib = prompt_cache_gib,
-            .bound = bound,
-        });
+    pub fn openWithLanes(gpa: Allocator, io: std.Io, dir: []const u8, assets: []const u8, drafts: bool, context: ?i64, prompt_cache_gib: ?f64, lanes_n: u32, lanes_fixed: bool, bound: ?*const @import("core").checkpoint_identity.Bound) !*Served {
+        var refused: []const u8 = "";
+        return openExportingWith(gpa, gpa, io, dir, assets, drafts, context, prompt_cache_gib, lanes_n, lanes_fixed, null, &refused, bound);
+    }
+
+    /// `open` that also exports hand-offs (over `produce`'s link or TF_DSV41_HANDOFF_DUMP); else `ExportRefused`.
+    pub fn openExporting(gpa: Allocator, io: std.Io, dir: []const u8, assets: []const u8, drafts: bool, context: ?i64, prompt_cache_gib: ?f64, produce: ?[]const u8, problem: *[]const u8, bound: ?*const @import("core").checkpoint_identity.Bound) !*Served {
+        return openExportingWith(gpa, gpa, io, dir, assets, drafts, context, prompt_cache_gib, 1, false, produce, problem, bound);
+    }
+
+    fn openExportingWith(err_alloc: Allocator, gpa: Allocator, io: std.Io, dir: []const u8, assets: []const u8, drafts: bool, context: ?i64, prompt_cache_gib: ?f64, lanes_n: u32, lanes_fixed: bool, produce: ?[]const u8, problem: *[]const u8, bound: ?*const @import("core").checkpoint_identity.Bound) !*Served {
+        const dump = try xl.dumpDir(problem);
+        const exporting = produce != null or dump != null;
+        // a hand-off's checkpoint stamped before the load reads a byte: Model reads those descriptors
+        var stamps = if (exporting and bound == null) (@import("core").checkpoint_identity.Bound.stamp(gpa, io, dir) catch |err| {
+            problem.* = try std.fmt.allocPrint(err_alloc, "the hand-off export: cannot inspect {s} before loading ({s})", .{ dir, @errorName(err) });
+            return error.ExportRefused;
+        }) else null;
+        defer if (stamps) |*b| b.deinit();
+        const binds: ?*const @import("core").checkpoint_identity.Bound = bound orelse if (stamps) |*b| b else null;
+        const m = try model.Model.open(gpa, io, dir, assets, .{ .drafts = drafts, .own_prefill = (try model.ownPrefillEnv()), .layers = try model.layersEnv(gpa), .context = context, .lanes = lanes_n, .lanes_fixed = lanes_fixed, .prompt_cache_gib = prompt_cache_gib, .bound = binds });
         errdefer m.close();
         if (m.rank() != 0) return error.NotRankZero; // the other ranks run `tf-dsv41 follow`
         const s = try gpa.create(Served);
@@ -245,9 +232,26 @@ pub const Served = struct {
             s.host.proposers = .{ .ctx = pl, .make = makeLookup, .free = freeLookup };
             std.log.info("dsv41 lookup: Python's priced plan (min match {d}, up to {d} rows{s}{s})", .{ ls.min_match, ls.max_rows, if (ls.copy_drafter) ", copy drafter" else "", if (ls.lookup) "" else ", lookup off" });
         }
+        // the export before the host starts: a handoff request finds its exporter at admission
+        s.exporting = null;
+        if (try s.exportOpen(err_alloc, if (exporting) binds else null, produce, problem)) |x| {
+            s.exporting = x;
+            s.host.handoff.exporter = x.exporter();
+        }
+        errdefer if (s.exporting) |x| x.stop();
         try s.host.start();
         s.rec = Recorder.init(gpa, io, s.host.engine());
         return s;
+    }
+
+    /// The hand-off exporter when `--mcdma-produce` or TF_DSV41_HANDOFF_DUMP stamped the checkpoint; else null.
+    fn exportOpen(s: *Served, err_alloc: Allocator, stamps: ?*const @import("core").checkpoint_identity.Bound, link: ?[]const u8, problem: *[]const u8) !?*xl.Export {
+        const b = stamps orelse return null;
+        const checkpoint = b.name(s.arena.allocator()) catch |err| {
+            problem.* = try std.fmt.allocPrint(err_alloc, "the hand-off export: no name binds the checkpoint this server loaded ({s}): a file changed since the load began, or a shard cannot be read or checked", .{@errorName(err)});
+            return error.ExportRefused;
+        };
+        return (try xl.Export.open(s.gpa, s.io, s.m, link, checkpoint, problem)) orelse error.ExportRefused;
     }
 
     fn syncStream(ctx: *anyopaque) anyerror!void {
@@ -316,6 +320,7 @@ pub const Served = struct {
         const s: *Served = @ptrCast(@alignCast(ctx));
         const gpa = s.gpa;
         s.host.stop();
+        if (s.exporting) |x| x.stop();
         if (s.lookup) |pl| gpa.destroy(pl);
         if (s.sched) |sh| {
             s.m.gt.settleReleases();
@@ -374,8 +379,8 @@ pub const Recorder = struct {
         r.gpa.destroy(x);
     }
 
-    const plain_vtable: api.Engine.VTable = .{ .info = info, .submit = submit, .cancel = cancel, .status = status, .memory = memory };
-    const stall_vtable: api.Engine.VTable = .{ .info = info, .submit = submit, .cancel = cancel, .status = status, .memory = memory, .configure_stall = configureStall };
+    const plain_vtable: api.Engine.VTable = .{ .info = info, .submit = submit, .cancel = cancel, .status = status, .memory = memory, .handoff = handoff };
+    const stall_vtable: api.Engine.VTable = .{ .info = info, .submit = submit, .cancel = cancel, .status = status, .memory = memory, .configure_stall = configureStall, .handoff = handoff };
 
     pub fn engine(r: *Recorder) api.Engine {
         if (r.path == null) return r.inner;
@@ -396,6 +401,10 @@ pub const Recorder = struct {
     }
     fn memory(ctx: *anyopaque, reset_peak: bool) ?api.Memory {
         return self(ctx).inner.memory(reset_peak);
+    }
+    /// The wrapped engine's held exports, so `GET /v1/handoff/<id>` still reaches them while tokens are traced.
+    fn handoff(ctx: *anyopaque) ?api.LaneHost.Export.Serve {
+        return api.LaneHost.Export.serving(self(ctx).inner);
     }
 
     fn configureStall(ctx: *anyopaque, config: api.stall.Config) !void {
@@ -519,4 +528,8 @@ test "draft sources: DeepSeek names the loaded DSpark pass and never calls NoDra
     try t.expectEqualStrings("DSpark", active.drafter.?.kind);
     const plain = draftSources(false, true);
     try t.expect(plain.copies and !plain.mtp and plain.drafter == null);
+}
+
+test {
+    _ = @import("serve_recorder_test.zig");
 }

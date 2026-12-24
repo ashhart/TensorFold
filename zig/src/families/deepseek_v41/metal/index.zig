@@ -25,6 +25,7 @@ pub const Call = struct {
     ik_stride: u32 = 68, // 64 FP4 bytes then 4 e8m0 scales
     mask_stride: u32 = 0, // 0: no candidate mask; else one byte a block a row
     w_scale: f32 = 0x1p-6, // softmax_scale * heads^-0.5 for 128 dims, 32 heads: exactly 2^-6, applied in the kernel
+    exact: ?*const @import("exact_keys.zig").Pipelines = null,
 };
 
 const Args = extern struct {
@@ -153,6 +154,7 @@ pub fn check(c: Call) !void {
     if (c.keys == 0 or c.keys > max_keys) return error.BadIxKeys;
     if (c.ratio == 0 or c.chunk > c.keys) return error.BadIxChunk;
     if (c.mask_stride != 0 and c.mask_stride * 8 < c.keys) return error.BadIxMask;
+    if (c.ik_stride != 68 and c.ik_stride != 256) return error.BadIxStride;
 }
 
 /// Threadgroups a launch aims for, so a launch of few rows still fills the GPU.
@@ -168,6 +170,7 @@ pub fn chunkOf(c: Call) u32 {
 
 /// Q [rows][2048] FP4, QS [rows][128] e8m0, W bf16, IK [keys][ik_stride], S [rows][keys] fp32; CM if mask_stride != 0.
 pub fn encode(p: *const Pipelines, e: mtl.ComputeEncoder, q: Ref, qs: Ref, w: Ref, ik: Ref, s: Ref, cm: Ref, c: Call) !void {
+    if (c.ik_stride == 256) return encodeDecode(p, e, q, qs, w, ik, s, cm, c);
     try check(c);
     const args = Args{
         .rows = c.rows,
@@ -292,10 +295,10 @@ const dec_r1_min_keys = 16384;
 /// `encode` for decode's rows (a launch of one slot): multi-row long context uses MMA, else dynamic chunks.
 pub fn encodeDecode(p: *const Pipelines, e: mtl.ComputeEncoder, q: Ref, qs: Ref, w: Ref, ik: Ref, s: Ref, cm: Ref, c: Call) !void {
     try check(c);
-    if (c.chunk == 0 and c.keys >= 16384 and c.rows >= 2) return encode(p, e, q, qs, w, ik, s, cm, c);
+    if (c.ik_stride != 256 and c.chunk == 0 and c.keys >= 16384 and c.rows >= 2) return encode(p, e, q, qs, w, ik, s, cm, c);
     const chunk = if (c.chunk != 0) c.chunk else decChunkOf(c.rows, c.keys);
     const args = Args{ .rows = c.rows, .keys = c.keys, .start = c.start, .ratio = c.ratio, .chunk = chunk, .out_stride = c.keys, .w_stride = c.w_stride, .ik_stride = c.ik_stride, .mask_stride = c.mask_stride, .w_scale = c.w_scale };
-    e.setPipeline(if (c.rows == 1 and c.keys >= dec_r1_min_keys) p.dec_r1 else p.dec);
+    e.setPipeline(if (c.ik_stride == 256) (c.exact orelse return error.MissingExactKeys).dec_bf16 else if (c.rows == 1 and c.keys >= dec_r1_min_keys) p.dec_r1 else p.dec);
     for ([_]Ref{ q, qs, w, ik, s, cm }, 0..) |r, i| e.setBuffer(r.buf, r.off, i);
     e.setValue(args, 6);
     e.dispatchGroups(mtl.Size.of((c.keys + chunk - 1) / chunk, c.rows, 1), mtl.Size.of(dec_threads, 1, 1));
@@ -307,7 +310,7 @@ pub fn encodeDecodeSegs(p: *const Pipelines, e: mtl.ComputeEncoder, q: Ref, qs: 
     if (stride < c.keys) return error.BadIxKeys;
     const chunk = if (c.chunk != 0) c.chunk else decChunkOf(c.rows, c.keys);
     const args = Args{ .rows = c.rows, .keys = c.keys, .start = c.start, .ratio = c.ratio, .chunk = chunk, .out_stride = stride, .w_stride = c.w_stride, .ik_stride = c.ik_stride, .mask_stride = c.mask_stride, .w_scale = c.w_scale };
-    e.setPipeline(p.dec_segs);
+    e.setPipeline(if (c.ik_stride == 256) (c.exact orelse return error.MissingExactKeys).dec_segs_bf16 else p.dec_segs);
     for ([_]Ref{ q, qs, w, q, s, cm }, 0..) |r, i| e.setBuffer(r.buf, r.off, i);
     e.setValue(args, 6);
     e.setBuffer(segs.buf, segs.off, 7);

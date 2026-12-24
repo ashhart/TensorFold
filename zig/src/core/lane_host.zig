@@ -212,6 +212,7 @@ pub const LaneHost = struct {
         .myelin = @import("lane_host_myelin.zig").apiFn,
         .configure_stall = @import("lane_host_stall.zig").configure,
         .configure_auto_serve = @import("lane_host_auto_serve.zig").configure,
+        .handoff = @import("lane_export.zig").serveHook,
     };
 
     const scored_vtable = @import("lane_host_vtable.zig").scoring(plain_vtable, scoring.score, null);
@@ -330,6 +331,7 @@ pub const LaneHost = struct {
         load.ended(job);
         h.unlock();
         if (h.rounds) |rd| rd.vtable.left(rd.ctx, @intFromPtr(job));
+        @import("lane_export.zig").ended(job, reason); // first: `reported` would wait on a pass that ended unfinished
         job.reported();
         job.cache_promise = .{};
         const adaptive = if (job.started) job.adaptiveStats() else null;

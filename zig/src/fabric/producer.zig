@@ -17,15 +17,48 @@ pub const Export = struct {
     layers: []const manifest.Layer,
     sources: []const frames.Source,
     frames: []frames.Frame = &.{},
+    /// a streamed export, whose parts are converted while its prompt still prefills (null: whole from the start)
+    progress: ?*Progress = null,
+    recurrent: bool = false,
 
-    /// Protocol 2 when a layer is recurrent, so a protocol 1 decoder refuses it; else protocol 1, byte for byte.
+    /// Protocol 2 when recurrent or any layer is recurrent, so an empty follower shard stays protocol 2.
     pub fn protocol(e: *const Export) u16 {
+        if (e.recurrent) return wire.recurrent_version;
         for (e.layers) |l| if (l.kind == .recurrent) return wire.recurrent_version;
         return wire.version;
     }
 
     pub fn toManifest(e: *const Export, model: []const u8, tp_rank: u64, tp_size: u64) manifest.Manifest {
         return .{ .backend = e.backend, .protocol = e.protocol(), .handoff = e.handoff, .model = model, .prompt_tokens = e.tokens.len, .first_token = e.first_token, .token_sha256 = wire.tokenSha256(e.tokens), .block_size = e.tokens_per_row, .tp_rank = tp_rank, .tp_size = tp_size, .layers = e.layers, .frames = e.frames.len };
+    }
+};
+
+/// Which frames of a streamed export are ready to serve, and whether it is whole or failed (the converter sets it).
+pub const Progress = struct {
+    ready: []std.atomic.Value(u8),
+    whole: std.atomic.Value(bool) = .init(false),
+    broken: std.atomic.Value(bool) = .init(false),
+    why: [96]u8 = undefined,
+    why_len: usize = 0,
+
+    pub fn isReady(p: *const Progress, frame: usize) bool {
+        return p.ready[frame].load(.acquire) != 0;
+    }
+
+    pub fn mark(p: *Progress, frame: usize) void {
+        p.ready[frame].store(1, .release);
+    }
+
+    /// No more frames will come: the decoder is told `text` at its next PULL.
+    pub fn fail(p: *Progress, text: []const u8) void {
+        if (p.broken.load(.acquire)) return;
+        p.why_len = @min(text.len, p.why.len);
+        @memcpy(p.why[0..p.why_len], text[0..p.why_len]);
+        p.broken.store(true, .release);
+    }
+
+    pub fn reason(p: *const Progress) []const u8 {
+        return p.why[0..p.why_len];
     }
 };
 
@@ -85,11 +118,47 @@ pub const Table = struct {
         if (t.held.getPtr(handoff)) |h| h.last_active = @max(h.last_active, t.clock());
     }
 
+    /// Marks streamed `handoff` whole and renews its TTL atomically under `t.lock`.
+    pub fn completeStream(t: *Table, handoff: [16]u8) void {
+        t.hold();
+        defer t.lock.unlock();
+        const h = t.held.getPtr(handoff) orelse return;
+        if (h.entry == .ready) {
+            if (h.entry.ready.progress) |pg| pg.whole.store(true, .release);
+        }
+        h.last_active = @max(h.last_active, t.clock());
+    }
+
+    /// Marks `pg` broken, installs `why` as the failed entry, and renews TTL atomically under `t.lock`.
+    pub fn failStream(t: *Table, handoff: [16]u8, pg: ?*Progress, why: []const u8) !void {
+        t.hold();
+        defer t.lock.unlock();
+        if (pg) |p| p.fail(why);
+        const h = t.held.getPtr(handoff) orelse return;
+        if (h.entry == .failed) return;
+        try t.finished.append(t.gpa, h.request);
+        t.held_bytes -= h.bytes;
+        const now = t.clock();
+        h.* = .{ .entry = .{ .failed = why }, .request = "failed", .added = now, .last_active = now };
+    }
+
     /// Release a handoff; its request is reported finished so its pages can be freed.
     pub fn finish(t: *Table, handoff: [16]u8) !void {
         t.hold();
         defer t.lock.unlock();
         try t.finishHeld(handoff);
+    }
+
+    /// A held export failed in one step: its bytes leave the cap, its request is finished, the decoder is told `why`.
+    pub fn fail(t: *Table, handoff: [16]u8, why: []const u8) !void {
+        t.hold();
+        defer t.lock.unlock();
+        const h = t.held.getPtr(handoff) orelse return;
+        if (h.entry == .failed) return;
+        try t.finished.append(t.gpa, h.request);
+        t.held_bytes -= h.bytes;
+        const now = t.clock();
+        h.* = .{ .entry = .{ .failed = why }, .request = "failed", .added = now, .last_active = now };
     }
 
     fn finishHeld(t: *Table, handoff: [16]u8) !void {
@@ -98,13 +167,21 @@ pub const Table = struct {
         try t.finished.append(t.gpa, h.value.request);
     }
 
+    fn activeStream(entry: Entry) bool {
+        return switch (entry) {
+            .ready => |e| if (e.progress) |pg| !pg.whole.load(.acquire) and !pg.broken.load(.acquire) else false,
+            .failed => false,
+        };
+    }
+
     pub fn expire(t: *Table) !void {
         t.hold();
         defer t.lock.unlock();
         const now = t.clock();
         var i: usize = 0;
         while (i < t.held.count()) {
-            if (now -| t.held.values()[i].last_active > t.ttl_ns) {
+            const v = t.held.values()[i];
+            if (!activeStream(v.entry) and now -| v.last_active > t.ttl_ns) {
                 try t.finishHeld(t.held.keys()[i]);
             } else i += 1;
         }
@@ -196,7 +273,10 @@ pub const Responder = struct {
     fn open(r: *Responder, seq: u32, h: wire.Header, msg: []const u8, exp: ?*Export) !void {
         const e = exp orelse return r.reply(seq, .wait, h.handoff, "", 0);
         r.table.touch(h.handoff);
-        try r.checksums.put(r.gpa, h.handoff, try checksumOption(r.gpa, wire.body(msg, h)));
+        const body = wire.body(msg, h);
+        // a streamed export not whole yet is offered to a decoder that asked ("stream"); the rest wait for it
+        if (e.progress) |pg| if (!pg.whole.load(.acquire) and !pg.broken.load(.acquire) and !try flagOption(r.gpa, body, "stream", false)) return r.reply(seq, .wait, h.handoff, "", 0);
+        try r.checksums.put(r.gpa, h.handoff, try checksumOption(r.gpa, body));
         if (e.frames.len == 0) {
             const rows = try r.gpa.alloc(frames.LayerRows, e.layers.len);
             defer r.gpa.free(rows);
@@ -219,6 +299,13 @@ pub const Responder = struct {
     fn pull(r: *Responder, seq: u32, h: wire.Header, exp: ?*Export) !void {
         const e = exp orelse return r.noFrame(seq, h);
         if (h.frame >= e.frames.len) return r.noFrame(seq, h);
+        if (e.progress) |pg| {
+            if (pg.broken.load(.acquire)) return r.reply(seq, .@"error", h.handoff, pg.reason(), 0);
+            if (!pg.isReady(h.frame)) {
+                r.table.touch(h.handoff);
+                return r.reply(seq, .wait, h.handoff, "", 0);
+            }
+        }
         r.table.touch(h.handoff);
         const f = e.frames[h.frame];
         const expected = e.layers[f.position].frameBytes(f.row_start, f.rows) orelse return error.FrameSizeMismatch;
@@ -272,11 +359,16 @@ pub const Serving = struct {
 
 /// bool(json.loads(body or "{}").get("checksum", True)), with unparsable options read as {} as responder.py does.
 fn checksumOption(gpa: Allocator, body: []const u8) !bool {
+    return flagOption(gpa, body, "checksum", true);
+}
+
+/// `checksumOption` for any key; `default` when the options do not name it.
+fn flagOption(gpa: Allocator, body: []const u8, key: []const u8, default: bool) !bool {
     const text = if (body.len == 0) "{}" else body;
-    const parsed = std.json.parseFromSlice(std.json.Value, gpa, text, .{}) catch return true;
+    const parsed = std.json.parseFromSlice(std.json.Value, gpa, text, .{}) catch return default;
     defer parsed.deinit();
     if (parsed.value != .object) return error.OptionsNotObject;
-    const v = parsed.value.object.get("checksum") orelse return true;
+    const v = parsed.value.object.get(key) orelse return default;
     return switch (v) {
         .null => false,
         .bool => |b| b,
@@ -333,4 +425,9 @@ test "checksum options follow Python truthiness" {
 
 test {
     _ = @import("producer_safety_test.zig");
+}
+
+test "a recurrent Export with zero layers keeps protocol 2" {
+    const e: Export = .{ .handoff = @splat(1), .tokens = &.{42}, .first_token = 0, .tokens_per_row = 1, .layers = &.{}, .sources = &.{}, .recurrent = true };
+    try std.testing.expectEqual(@as(u16, 2), e.protocol());
 }
