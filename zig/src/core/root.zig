@@ -125,6 +125,8 @@ pub const nvfp4_round = @import("nvfp4_round.zig");
 /// The NVFP4 W4A16 gate/up prefill contract: exact decode, packed tiles and K16 step sums on the host.
 pub const w4a16_gate_up = @import("w4a16_gate_up.zig");
 pub const index_rows = @import("index_rows.zig");
+/// Lossless entropy coding of MXFP4 and FP8 weights: 32 lanes a stream, decoded in the registers that multiply.
+pub const entropy_weight = @import("entropy_weight.zig");
 pub const nvfp4_csf32 = @import("nvfp4_csf32.zig");
 pub const modelopt = @import("modelopt.zig");
 /// Pictures as 0.6.6 loaded them: PNG, JPEG through the pinned libjpeg-turbo, orientation, the shared bicubic resizes.
@@ -184,6 +186,7 @@ test {
     _ = nvfp4_round;
     _ = w4a16_gate_up;
     _ = index_rows;
+    _ = entropy_weight;
     _ = torch_pth;
     _ = wav;
     _ = y4m;

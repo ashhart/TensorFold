@@ -362,6 +362,8 @@ pub fn main(init: std.process.Init) !u8 {
     defer glm_tap.destroy();
     var core_rows = try @import("metal_core_rows.zig").Suite.create(a, device, queue, &kernels, o.only);
     defer core_rows.destroy();
+    const core_ewd = try @import("metal_core_entropy.zig").Suite.create(a, device, queue, &kernels, o.only);
+    defer core_ewd.destroy();
     var core_glue = try @import("metal_core_glue.zig").Suite.create(a, device, queue, &kernels, o.only);
     defer core_glue.destroy();
     var core_fp4 = try @import("metal_core_fp4.zig").Suite.create(a, device, queue, &kernels, o.only);

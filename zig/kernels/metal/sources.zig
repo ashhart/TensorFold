@@ -325,6 +325,8 @@ pub const core_row_glue = @embedFile("core/row_glue.metal");
 pub const core_nvfp4_round = @embedFile("core/nvfp4_round.metal");
 /// Kolibri 1.1's selection: index scores, an exact row top-k, lists and masks (core/sparse_rows_metal.zig).
 pub const core_sparse_rows = @embedFile("core/sparse_rows.metal");
+/// Row products on entropy-coded MXFP4 and FP8 weights, and the bytes back (core/entropy_weight_metal.zig).
+pub const core_entropy_weight_decode = @embedFile("core/entropy_weight_decode.metal");
 /// The core DeltaNet kernels (core/deltanet_kernels.zig).
 pub const core_deltanet = @embedFile("core/deltanet.metal") ++ "\n" ++ @embedFile("core/deltanet_slots.metal") ++ "\n" ++ @embedFile("core/deltanet_sums.metal");
 /// SenseNova-Loop two-stream mHC routing, stream enter/leave collapse, and norm kernels.
