@@ -5,8 +5,6 @@ pub const segs_h = @embedFile("segs.h");
 
 /// DeepSeek V4.1's release FP8 dense prompt rows, decoded exactly into fp32 MMA groups.
 pub const fp8_mma = @embedFile("fp8_mma.metal");
-/// DeepSeek V4.1 M5+ fused dual-output FP8 NAX 128x64x64 companion.
-pub const fp8_mma_dual = @embedFile("fp8_mma_dual.metal");
 /// DeepSeek V4.1 release FP8 dense projections: 32x32 blocks and split-invariant row sums.
 pub const fp8_rows = @embedFile("fp8_rows.metal");
 /// DeepSeek V4.1 release FP8 dense projections of 2-16 rows on simdgroup MMA, bit-equal to fp8_rows.

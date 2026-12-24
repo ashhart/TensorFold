@@ -38,7 +38,7 @@ fn encodeHcMix(x: *const Px, e: mtl.ComputeEncoder, x_in: Ref, w: [3]Ref, out: [
 }
 
 fn projDual(x: *const Px, e: mtl.ComputeEncoder, in: Ref, w0: weights.Fp8, out0: Ref, w1: weights.Fp8, out1: Ref, rows: u32) !void {
-    if (w0.n != 0 and w1.n != 0 and w0.k == w1.k and try mma.encodeDual(&x.p.mma, e, cv(mma.Ref, in), cv(mma.Ref, w0.w), cv(mma.Ref, w0.s), cv(mma.Ref, out0), w0.n, cv(mma.Ref, w1.w), cv(mma.Ref, w1.s), cv(mma.Ref, out1), w1.n, w0.k, rows)) return;
+    // #11577: two `proj`s as before the fused dual NAX tile, whose bits nothing pins
     try x.proj(e, in, w0, out0, rows);
     try x.proj(e, in, w1, out1, rows);
 }
@@ -278,7 +278,7 @@ fn encodeRoutedAndSh2(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Lay
         try x.proj(e, sh_in, w.shared[1], sout, R);
         e.barrier();
         pipelines.xdec.encodeDown(&x.p.xdec.?, e, cv(ex.Ref, s.act), table, route, cv(ex.Ref, s.eout), dcall);
-    } else if (R * x.c.topk >= 128 and x.p.xnax != null and xnax.eligible(dcall)) {
+    } else if (x.p.xnax != null and xnax.eligible(dcall)) {
         e.barrier();
         xnax.encodeTiles(&x.p.xnax.?, e, route, cv(xnax.Ref, s.xtiles), cv(xnax.Ref, s.xnax_ind), dcall);
         xnax.encodeGatherX(&x.p.xnax.?, e, cv(xnax.Ref, hq2), route, cv(xnax.Ref, s.eout), dcall);
@@ -424,39 +424,24 @@ pub fn mvFast(x: *const Px, e: mtl.ComputeEncoder, in: ctx_.Ref, w: ctx_.Ref, ou
     };
 }
 
-/// Direct-device pre-unpacked INT8xINT8->INT32 32x32x32 NAX indexer select (reuses dead s.ixqr & s.ixq scratch).
+/// Direct-device pre-unpacked BK=128 NAX indexer select (reuses dead s.ixqr & s.ixq scratch).
 pub fn indexerSelectDirect(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Layer, ratio: u32, o: u32) !bool {
     const c = x.c;
     const s = x.s;
     const total_rows = x.b - o;
-    if (!ix.hasDirect(&x.p.index) or total_rows < 16 or x.b / ratio < 16 or c.index_heads != ix.heads or c.index_dim != ix.dim or (s.ix_rows % 32 != 0 and total_rows > s.ix_rows)) return false;
+    if (!ix.hasDirect(&x.p.index) or total_rows < 16 or x.b / ratio < 16 or c.index_heads != ix.heads or c.index_dim != ix.dim) return false;
     const IX = c.index_heads * c.index_dim;
     const src = x.slot.source(c, w.layer).?;
     const masked = c.usesCandidates(w.layer);
-    const q_i8 = cv(ix.Ref, x.at(s.ixqr, o, 2 * IX));
-    const qsc_f = cv(ix.Ref, x.at(s.ixq, o, 2 * IX));
-    const pad_rows = std.mem.alignForward(usize, total_rows, 32);
-    const w_off = std.mem.alignForward(usize, pad_rows * c.index_heads * 4 * 4, 256);
-    const w_t = cv(ix.Ref, plus(x.at(s.ixq, o, 2 * IX), w_off));
-    ix.encodeUnpackQ(&x.p.index, e, cv(ix.Ref, x.at(s.ixqc, o, IX / 2)), cv(ix.Ref, x.at(s.ixqs, o, IX / 32)), cv(ix.Ref, x.at(s.ixw, o, 2 * c.index_heads)), q_i8, qsc_f, w_t, total_rows, c.index_heads, 0x1p-6);
+    const q_bf = cv(ix.Ref, x.at(s.ixqr, o, 2 * IX));
+    const w_t = cv(ix.Ref, x.at(s.ixq, o, 2 * IX));
+    ix.encodeUnpackQ(&x.p.index, e, cv(ix.Ref, x.at(s.ixqc, o, IX / 2)), cv(ix.Ref, x.at(s.ixqs, o, IX / 32)), cv(ix.Ref, x.at(s.ixw, o, 2 * c.index_heads)), q_bf, w_t, total_rows, c.index_heads, 0x1p-6);
     e.barrier();
     const cap_elems = @as(usize, s.ix_rows) * s.keys;
-    const o_elems = @as(usize, s.rows) * c.heads * c.head_dim / 2;
-    const use_big = (x.stop != .ix_score) and (o_elems > cap_elems);
-    const sc_buf = if (use_big) s.o else s.scores;
-    const bs_buf = if (use_big) s.oq else s.bscore;
-    const max_keys = @max(x.b / ratio, 1);
-    const big_cap = if (use_big) blk: {
-        var r_cap = o_elems / max_keys;
-        if (c.isCandidateSource(w.layer)) r_cap = @min(r_cap, o_elems / @max(@as(usize, s.blocks), 1));
-        const aligned = (r_cap / 32) * 32;
-        break :blk @as(u32, @intCast(@min(@max(aligned, s.ix_rows), ix.max_rows)));
-    } else s.ix_rows;
     var t = o;
     var rows: u32 = s.ix_rows;
     while (t < x.b) : (t += rows) {
-        const raw_dyn: usize = if (use_big) big_cap else if (c.isCandidateSource(w.layer)) s.ix_rows else @max(@as(usize, s.ix_rows), cap_elems / @as(usize, max_keys));
-        const dyn: usize = if (raw_dyn >= 32) (raw_dyn / 32) * 32 else raw_dyn;
+        const dyn: usize = if (c.isCandidateSource(w.layer)) s.ix_rows else @max(@as(usize, s.ix_rows), cap_elems / @as(usize, @max(x.b / ratio, 1)));
         rows = @intCast(@min(dyn, @as(usize, x.b - t)));
         const keys = (t + rows) / ratio;
         if (keys > s.keys) return error.PastLimit;
@@ -464,16 +449,14 @@ pub fn indexerSelectDirect(x: *const Px, e: mtl.ComputeEncoder, w: *const weight
         const cmask = x.at(s.cmask, t, s.blocks);
         if (keys > 0) {
             if (rows >= 16 and keys >= 16) {
-                try ix.encodeDirect(&x.p.index, e, q_i8, qsc_f, w_t, cv(ix.Ref, kv.keysRef(src)), cv(ix.Ref, sc_buf), cv(ix.Ref, if (masked) cmask else sc_buf), total_rows, t - o, .{ .rows = rows, .keys = keys, .start = t + 1, .ratio = ratio, .mask_stride = if (masked) s.blocks else 0 });
+                try ix.encodeDirect(&x.p.index, e, q_bf, w_t, cv(ix.Ref, kv.keysRef(src)), cv(ix.Ref, s.scores), cv(ix.Ref, if (masked) cmask else s.scores), total_rows, t - o, .{ .rows = rows, .keys = keys, .start = t + 1, .ratio = ratio, .mask_stride = if (masked) s.blocks else 0 });
             } else {
-                try ix.encode(&x.p.index, e, cv(ix.Ref, x.at(s.ixqc, t, IX / 2)), cv(ix.Ref, x.at(s.ixqs, t, IX / 32)), cv(ix.Ref, x.at(s.ixw, t, 2 * c.index_heads)), cv(ix.Ref, kv.keysRef(src)), cv(ix.Ref, sc_buf), cv(ix.Ref, if (masked) cmask else sc_buf), .{ .rows = rows, .keys = keys, .start = t + 1, .ratio = ratio, .mask_stride = if (masked) s.blocks else 0 });
+                try ix.encode(&x.p.index, e, cv(ix.Ref, x.at(s.ixqc, t, IX / 2)), cv(ix.Ref, x.at(s.ixqs, t, IX / 32)), cv(ix.Ref, x.at(s.ixw, t, 2 * c.index_heads)), cv(ix.Ref, kv.keysRef(src)), cv(ix.Ref, s.scores), cv(ix.Ref, if (masked) cmask else s.scores), .{ .rows = rows, .keys = keys, .start = t + 1, .ratio = ratio, .mask_stride = if (masked) s.blocks else 0 });
             }
             e.barrier();
-            if (c.isCandidateSource(w.layer)) cand.encode(x.p.cand, e, sc_buf, vis, bs_buf, cmask, rows, keys, s.blocks, c.candidate_blocks);
+            if (c.isCandidateSource(w.layer)) cand.encode(x.p.cand, e, s.scores, vis, s.bscore, cmask, rows, keys, s.blocks, c.candidate_blocks);
         }
-        if (x.stop != .ix_score) {
-            g.topk512(x.p.topk512, e, sc_buf, vis, x.at(s.sel, t, 4 * attn.max_selected), rows, @max(keys, 1));
-        }
+        if (x.stop != .ix_score) g.topk512(x.p.topk512, e, s.scores, vis, x.at(s.sel, t, 4 * attn.max_selected), rows, @max(keys, 1));
         e.barrier();
     }
     return true;
