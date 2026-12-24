@@ -35,6 +35,31 @@ pub fn hint(comptime F: type, loaded: anytype) []const u8 {
     return if (could(F, loaded)) "; TF_KV_SHARE=n keeps a prompt's rows as the pool's pages instead of copying them" else "";
 }
 
+/// The admitted pages pay for a worst-case blob per requested state and at least one prefix page.
+pub const TailMode = union(enum) {
+    existing,
+    budget,
+    exact: usize, // prefix pages after the blobs
+
+    pub fn choose(comptime F: type, loaded: anytype, plan: ?kv.Plan, limit: ?usize) TailMode {
+        if (comptime !@hasDecl(F, "share_tail_pages")) return .existing;
+        const n = limit orelse return .existing;
+        const per = F.share_tail_pages(loaded.target) orelse return .existing;
+        const pages = (plan orelse return .existing).kept / loaded.layout.?.pageBytes();
+        if (n == 0 or pages == 0 or per > (pages - 1) / n) return .budget;
+        return .{ .exact = pages - n * per };
+    }
+
+    /// The load line's cache clause, shaped like `cuda_share.Choice.text`.
+    pub fn text(mode: TailMode, a: Allocator, cache: []const u8) ![]const u8 {
+        return switch (mode) {
+            .existing => cache,
+            .budget => std.fmt.allocPrint(a, "{s}, TF_KV_SHARE whole pages (cache budget too small for exact tails)", .{cache}),
+            .exact => std.fmt.allocPrint(a, "{s}, TF_KV_SHARE exact tails", .{cache}),
+        };
+    }
+};
+
 /// The store over the family's pool: its pages in the tree, the rest of a state from the family's `snap_*` decls.
 pub const Adapter = struct {
     gpa: Allocator,
@@ -49,6 +74,10 @@ pub const Adapter = struct {
 
     /// The family's store, its pool's reclaim evicting the tree's idle pages; null: the family has no pool.
     pub fn open(comptime F: type, gpa: Allocator, target: anytype, page_tokens: u32, snap_limit: usize) !?*Adapter {
+        return openWithMode(F, gpa, target, page_tokens, snap_limit, .existing);
+    }
+
+    pub fn openWithMode(comptime F: type, gpa: Allocator, target: anytype, page_tokens: u32, snap_limit: usize, mode: TailMode) !?*Adapter {
         const pool = F.share_pool(target) orelse return null;
         const x = try gpa.create(Adapter);
         errdefer gpa.destroy(x);
@@ -61,10 +90,10 @@ pub const Adapter = struct {
         rules.min_gap = 256;
         rules.tail = true;
         const copies: radix.Snapshots = .{ .ptr = target, .vtable = &snaps.Snaps(F, null).vtable };
-        const tails = @hasDecl(F, "share_snapshot_tails") and F.share_snapshot_tails and snaps.requestStep(F) > 0;
+        const tails = mode == .exact or (@hasDecl(F, "share_snapshot_tails") and F.share_snapshot_tails and snaps.requestStep(F) > 0);
         x.* = .{ .gpa = gpa, .pool = pool, .store = try radix.Store.initGroups(gpa, copies, radix.pagesOf(kv.Pool, pool, pool.page_bytes), rules, .{ .snapshot_tails = tails }, null), .detach = Detach(F).call, .target = target, .salted = @hasDecl(F, "share_salted") and F.share_salted };
         errdefer x.store.deinit();
-        x.store.limit(.{ .pages = pool.total(), .snaps = snap_limit });
+        x.store.limit(.{ .pages = if (mode == .exact) mode.exact else pool.total(), .snaps = snap_limit });
         try pool.joinReclaim(.{ .ctx = x, .call = reclaim }); // a promise or a hold evicts the tree's idle pages first
         F.share_attach(target, .{ .ctx = x, .vtable = &vtable });
         return x;
@@ -399,4 +428,67 @@ pub fn prepare(h: anytype, s: *@import("lanes").Stream) void {
 }
 pub fn flush(h: anytype) void {
     if (h.prompts) |p| p.flush();
+}
+
+test "TF_KV_SHARE's adapter: Kolibri resumes 8535 with 16 whole pages" {
+    const a = testing.allocator;
+    var f: Fake = .{ .pool = try kv.Pool.init(a, 32, 1) };
+    defer f.pool.deinit();
+    const x = (try Adapter.openWithMode(Fake, a, &f, 512, 2, .{ .exact = 16 })).?;
+    defer x.close();
+    const p = f.prompts.?;
+    var prompt: [8588]u32 = undefined;
+    for (&prompt, 0..) |*w, i| w.* = @intCast(i);
+    var owner: u8 = 0;
+    var adopt: std.ArrayList(u32) = .empty;
+    defer adopt.deinit(a);
+    const cold = try p.begin(.of(&prompt), 8535, &.{}, &owner, &adopt);
+    defer p.free(cold.marks);
+    try testing.expectEqualSlices(u32, &.{8535}, cold.marks);
+    var lease: kv.Lease = .{};
+    defer f.pool.finish(&lease);
+    try f.pool.promise(&lease, 17);
+    try f.pool.cover(&lease, 17, null);
+    var path: [16]u32 = undefined;
+    try testing.expectEqual(@as(usize, 16), p.keep(.of(&prompt), 8535, &owner, lease.ids.items[0..16], &path));
+    prompt[8535] += 1;
+    const hit = try p.begin(.of(&prompt), 8535, &.{}, &owner, &adopt);
+    defer p.free(hit.marks);
+    defer for (adopt.items) |id| f.pool.release(id);
+    try testing.expectEqual(@as(u32, 8535), hit.from);
+    try testing.expectEqualSlices(u32, lease.ids.items[0..16], adopt.items);
+    try testing.expectEqual(@as(u32, 1), f.pool.holders(lease.ids.items[16]));
+    try testing.expectEqual(@as(usize, 16), x.store.tree.heldPages());
+}
+
+test "TF_KV_SHARE's adapter: differing tails cannot cross-hit" {
+    const a = testing.allocator;
+    var f: Fake = .{ .pool = try kv.Pool.init(a, 8, 1) };
+    defer f.pool.deinit();
+    const x = (try Adapter.openWithMode(Fake, a, &f, 512, 2, .{ .exact = 2 })).?;
+    defer x.close();
+    const p = f.prompts.?;
+    var prompt: [520]u32 = @splat(1);
+    var owner: u8 = 0;
+    var lease: kv.Lease = .{};
+    defer f.pool.finish(&lease);
+    try f.pool.promise(&lease, 2);
+    try f.pool.cover(&lease, 2, null);
+    var path: [1]u32 = undefined;
+    for ([_]u32{ 512, 515 }) |at| _ = p.keep(.of(&prompt), at, &owner, lease.ids.items[0..1], &path);
+    var peers: [2]kv.Lease = @splat(.{});
+    defer for (&peers) |*peer| f.pool.finish(peer);
+    for (&peers, 0..) |*peer, i| {
+        prompt[514] = @intCast(i + 1);
+        var adopt: std.ArrayList(u32) = .empty;
+        defer adopt.deinit(a);
+        const hit = try p.begin(.of(&prompt), 515, &.{}, &owner, &adopt);
+        defer p.free(hit.marks);
+        try f.pool.adopt(peer, adopt.items);
+        try testing.expectEqual(@as(u32, if (i == 0) 515 else 512), hit.from);
+        try f.pool.promise(peer, 1);
+        try f.pool.cover(peer, 2, null);
+    }
+    try testing.expect(peers[0].ids.items[0] == peers[1].ids.items[0]);
+    try testing.expect(peers[0].ids.items[1] != peers[1].ids.items[1]);
 }
