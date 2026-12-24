@@ -224,6 +224,11 @@ pub const SafetensorsRows = struct {
         return if (s) |src| src.vtable == &source_vtable else false;
     }
 
+    pub fn isLayerPinned(s: ?eh.Source, li: usize) bool {
+        const src = s orelse return false;
+        return src.vtable == &source_vtable and @as(*const SafetensorsRows, @ptrCast(@alignCast(src.ptr))).isPinned(li);
+    }
+
     pub fn source(self: *SafetensorsRows) eh.Source {
         return .{ .ptr = self, .vtable = &source_vtable };
     }
