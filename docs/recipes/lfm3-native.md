@@ -103,7 +103,8 @@ The header inspections used these revisions:
 
 ## Qualification and remaining gate
 
-Detailed counts, hashes, numerical evidence and reproducible requests are in the [receipts](../receipts/lfm3/README.md).
+Detailed counts, hashes, numerical evidence and reproducible requests are in the archived
+[receipts](../receipts/README.md) under `lfm3`.
 
 Recorded receipts do not qualify a different source revision; each candidate needs its own exact-head gate.
 
@@ -152,8 +153,7 @@ tier until long-context fidelity against the reference is measured and judged. T
 
 ### Evidence ledger
 
-The [receipts README](../receipts/lfm3/README.md#qualification-ledger) links here. Each row says what ran,
-on what, and what it showed; links locate files, not necessarily the measured commit. Rows for
+Each row says what ran, on what, and what it showed; links locate files, not necessarily the measured commit. Rows for
 [#1502](https://github.com/ashhart/TensorFold/pull/1502) are added once that PR lands and its files are on main.
 
 | Cell / evidence | What ran, on what | What it showed |

@@ -48,6 +48,9 @@ jobs:
           fi
           python3 tools/pr_check.py --base "$base" "${pr_flag[@]}"
           python3 tools/copy_scan.py --base "$base"
+      # On every PR: a docs-only change skips pytest, and moving a file or a heading can break a link in any page.
+      - name: Documentation links
+        run: python3 tools/doc_links.py
       - name: Whitespace and conflict-marker check
         env:
           BASE_REF: ${{ github.base_ref }}
@@ -77,6 +80,7 @@ jobs:
           "$RUNNER_TEMP/ci-tests/bin/python" -m unittest discover -s tools -p "test_copy_scan.py" -v
           "$RUNNER_TEMP/ci-tests/bin/python" -m unittest discover -s tools -p "test_release_versions.py" -v
           "$RUNNER_TEMP/ci-tests/bin/python" -m unittest discover -s tools -p "test_ci_*.py" -v
+          "$RUNNER_TEMP/ci-tests/bin/python" -m unittest discover -s tools -p "test_doc_links.py" -v
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: 0.17.0

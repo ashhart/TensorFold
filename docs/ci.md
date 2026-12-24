@@ -19,12 +19,15 @@ All PR workflows run on GitHub-hosted ephemeral runners with `permissions: conte
 - **Scoped workflows:** `app.yml`, `web.yml`, `pack-compare.yml`, and `runtime-feed-checks.yml` run on matching paths
   and all expose `workflow_dispatch` so fork owners can run them manually on their own fork before opening a PR.
 
+The fast checks also run `python3 tools/doc_links.py`, which fails on any broken local link or heading anchor in the
+repository's Markdown. It reads every page except `CHANGELOG.md`, whose old entries keep the links they shipped with.
+
 ## 2. One-command local CI for contributors
 
 Run the same checks locally before pushing with `tools/ci_local.py`:
 
 ```sh
-python3 tools/ci_local.py --mode fast                # static, lean, fmt, env_names, fixtures
+python3 tools/ci_local.py --mode fast                # static, lean, doc links, fmt, env_names, fixtures
 python3 tools/ci_local.py --mode changed --markdown  # fast + only suites touched vs origin/main
 python3 tools/ci_local.py --mode full                # full OS No-GPU host suite
 python3 tools/ci_local.py --mode gpu --backend metal # local Metal/CUDA/HIP kernel contract

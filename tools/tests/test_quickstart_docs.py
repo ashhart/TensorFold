@@ -6,14 +6,16 @@ from pathlib import Path
 import re
 import shlex
 import subprocess
-from urllib.parse import unquote
+import sys
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools"))
+import doc_links  # noqa: E402
+
 DOC_FILES = (ROOT / "README.md", ROOT / "docs/quickstart.md")
 FORBIDDEN_BRANDING = re.compile(r"\b(?:tfq3|tfq5|tfq6|tfp6)\b", re.IGNORECASE)
 LINK_PATTERN = re.compile(r"!?\[[^\]]*\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
 HTML_LINK_PATTERN = re.compile(r'\b(?:href|src)="([^"]+)"')
-HEADING_PATTERN = re.compile(r"^(#{1,6})\s+(.+?)\s*$", re.MULTILINE)
 FENCED_BLOCK = re.compile(r"```([^\n]*)\n(.*?)```", re.DOTALL)
 INLINE_CODE = re.compile(r"`([^`\n]+)`")
 HOME_PATH_LEAK = re.compile(r"(?:/(?:Users|home)/[^\s/]+|[A-Za-z]:[\\/]Users[\\/][^\s\\/]+)")
@@ -40,24 +42,6 @@ class CliGrammar:
     serve_value_flags: frozenset[str]
     launch_agents: frozenset[str]
     device_flags: frozenset[str]
-
-
-def _github_slug(heading: str) -> str:
-    """Convert a Markdown heading into its GitHub anchor slug."""
-    plain = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", re.sub(r"`([^`]*)`", r"\1", heading)).strip().lower()
-    return re.sub(r"[^\w\s-]", "", plain).replace(" ", "-")
-
-
-def _heading_slugs(path: Path) -> set[str]:
-    """Return all GitHub-style heading anchor slugs in a Markdown file."""
-    counts: dict[str, int] = {}
-    slugs: set[str] = set()
-    for match in HEADING_PATTERN.finditer(path.read_text(encoding="utf-8")):
-        base = _github_slug(match.group(2))
-        seen = counts.get(base, 0)
-        counts[base] = seen + 1
-        slugs.add(base if seen == 0 else f"{base}-{seen}")
-    return slugs
 
 
 def _strip_code_blocks(text: str) -> str:
@@ -423,21 +407,11 @@ def _extract_terminal_block(text: str, label: str) -> str:
 
 
 def test_docs_exist_and_local_markdown_links_resolve() -> None:
-    """Verify README.md and docs/quickstart.md exist and every local link and anchor resolves."""
+    """Verify README.md and docs/quickstart.md exist and every local link in the repository's Markdown resolves."""
     for doc in DOC_FILES:
         assert doc.is_file(), f"missing required doc: {doc.relative_to(ROOT)}"
-        cleaned = _strip_code_blocks(doc.read_text(encoding="utf-8"))
-        targets = [m.group(1) for m in LINK_PATTERN.finditer(cleaned)]
-        targets.extend(m.group(1) for m in HTML_LINK_PATTERN.finditer(cleaned))
-        for raw_target in targets:
-            if raw_target.startswith(("http://", "https://", "mailto:")):
-                continue
-            path_part, _, fragment = raw_target.partition("#")
-            target_path = doc if not path_part else (doc.parent / unquote(path_part)).resolve()
-            assert target_path.exists(), f"{doc.relative_to(ROOT)}: broken local link {raw_target!r}"
-            assert ROOT in target_path.parents or target_path == ROOT, f"link escapes repo: {raw_target!r}"
-            if fragment and target_path.is_file() and target_path.suffix.lower() == ".md":
-                assert fragment.lower() in _heading_slugs(target_path), f"{doc.relative_to(ROOT)}: missing #{fragment}"
+    problems, checked, _ = doc_links.check(ROOT)
+    assert checked and not problems, "\n".join(problems)
 
 
 def test_no_forbidden_branding_or_home_path_leaks() -> None:

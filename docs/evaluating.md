@@ -22,7 +22,7 @@ to get the native binary.
 
 On a Mac, `brew install ashhart/tensorfold/tensorfold` checks the archive against the checksum in the formula.
 
-On Linux, the [Quick start](../README.md#linux-with-an-nvidia-gpu) downloads the archive and checks its `.sha256`.
+On Linux, the [Quick start](quickstart.md#linux-with-an-nvidia-gpu) downloads the archive and checks its `.sha256`.
 The `.sha256` file is itself signed with the release key. To check that signature too (OpenSSL 3.0 or later):
 
 ```sh
