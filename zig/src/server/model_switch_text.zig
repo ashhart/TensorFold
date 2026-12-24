@@ -9,6 +9,7 @@ const eosFor = @import("hf_text.zig").eosIdsFor;
 const KimiText = @import("kimi_text.zig").KimiText;
 const NemochonkText = @import("nemochonk_text.zig").NemochonkText;
 const zonos = @import("zonos_request");
+const gguf = @import("core").gguf;
 const Allocator = std.mem.Allocator;
 
 /// How a checkpoint's text is produced: a Jinja template, DeepSeek's encoder, or Kimi's release XTML.
@@ -55,6 +56,10 @@ pub fn capture(a: Allocator, io: std.Io, startup: Startup) Identity {
 fn structure(io: std.Io, a: Allocator, dir: []const u8) [32]u8 {
     var h = std.crypto.hash.sha2.Sha256.init(.{});
     h.update("tensorfold tokenizer structure 1");
+    if (@import("gguf_refusal.zig").isGguf(dir)) {
+        hashGguf(&h, io, a, dir) catch h.update(dir); // an unreadable file matches no other
+        return h.finalResult();
+    }
     // the same file `openTokenizer` reads: the folder's own tokenizer.json, else the pipeline's tokenizer/ one
     var tokenizer_json = files.readJson(io, a, dir, "tokenizer.json");
     if (tokenizer_json == .null) {
@@ -64,6 +69,20 @@ fn structure(io: std.Io, a: Allocator, dir: []const u8) [32]u8 {
     const config = files.readJson(io, a, dir, "tokenizer_config.json");
     hashSections(&h, a, "tokenizer_config.json", config, &.{ "added_tokens_decoder", "special_tokens_map", "specials", "post_processor" }) catch h.update("!oom");
     return h.finalResult();
+}
+
+/// A GGUF's own structure: the tokenizer.json its text is parsed from, its BOS/EOS rule and its special token ids.
+fn hashGguf(h: anytype, io: std.Io, a: Allocator, path: []const u8) !void {
+    var file = try gguf.File.open(a, io, path, .{});
+    defer file.close(io);
+    const meta = try gguf.tokenizer_codec.readMetadata(&file.document);
+    // none for a score-ranked SPM, whose parsed digest already covers its scores, token types and flags
+    if (try gguf.tokenizer_codec.toHfTokenizerJson(a, &file.document)) |tokenizer_json| h.update(tokenizer_json);
+    h.update(&.{ @intFromBool(meta.add_bos), @intFromBool(meta.add_eos) });
+    for ([_]?u32{ meta.bos_id, meta.eos_id, meta.eot_id, meta.unk_id, meta.pad_id }) |id| {
+        const held: u32 = id orelse std.math.maxInt(u32); // past any vocabulary, so an absent id stays absent
+        h.update(std.mem.asBytes(&held));
+    }
 }
 
 /// Hashes `keys` of `doc` by name: an absent key hashes as absent, so the files' structure decides, not their order.
@@ -157,7 +176,7 @@ pub fn resolve(a: Allocator, gpa: Allocator, io: std.Io, dir: []const u8, model_
         };
         defer gg.deinit();
         const text = gg.text();
-        return .{ .kind = .template, .tokenizer = try gg.identity(a), .eos = try a.dupe(u32, text.eosIds()), .template = try a.dupe(u8, text.templateSource()), .structure = try gg.identity(a) };
+        return .{ .kind = .template, .tokenizer = try gg.identity(a), .eos = try a.dupe(u32, text.eosIds()), .template = try a.dupe(u8, text.templateSource()), .extra = override(io, a, dir), .structure = structure(io, a, dir) };
     }
     const own = kindOfModel(model_type);
     const kind: Kind = if (template_fixed and own == .native_deepseek) .template else own;
