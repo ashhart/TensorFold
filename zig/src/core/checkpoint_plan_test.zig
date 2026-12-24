@@ -4,6 +4,7 @@ const Io = std.Io;
 const t = std.testing;
 const fixture = @import("checkpoint_fixture.zig");
 const identity = @import("checkpoint_identity.zig");
+const disk = @import("disk_checkpoint_identity.zig");
 const fit = @import("fit_checkpoint.zig");
 const st = @import("safetensors.zig");
 const Checkpoint = @import("checkpoint.zig").Checkpoint;
@@ -203,4 +204,42 @@ test "checkpoint admission: a fit prices each file and names the checkpoint from
     try c.shardTwo();
     try t.expect((try fit.read(a, t.io, c.dir, &problem)) == null);
     try t.expectEqualStrings("its identity cannot be read", problem.detail);
+}
+
+/// Takes a hasher's place and keeps what it is fed.
+const Fed = struct {
+    a: std.mem.Allocator,
+    bytes: std.ArrayList(u8) = .empty,
+
+    pub fn update(f: *Fed, bytes: []const u8) void {
+        f.bytes.appendSlice(f.a, bytes) catch @panic("out of memory");
+    }
+};
+
+test "checkpoint admission: a loader identity stamps the shards of the one index it hashed" {
+    var c = try Case.init();
+    defer c.deinit();
+    const a = c.arena.allocator();
+    for ([_]bool{ true, false }) |has_index| {
+        if (!has_index) try c.tmp.dir.deleteFile(t.io, index_name);
+        var count: Count = .{};
+        const io = count.start();
+        defer counting = null;
+        var fed: Fed = .{ .a = a };
+        try disk.forLoader(&fed, t.allocator, io, c.dir);
+        try t.expectEqual(@as(usize, 1), count.index);
+        var want: Fed = .{ .a = a };
+        for ([_][]const u8{ "config.json", config }) |bytes| want.update(bytes);
+        if (has_index) for ([_][]const u8{ index_name, index }) |bytes| want.update(bytes);
+        for ([_][]const u8{ one, two }) |name| {
+            const info = try c.tmp.dir.statFile(t.io, name, .{});
+            const stamp = [4]i128{ info.size, info.inode, info.mtime.nanoseconds, info.ctime.nanoseconds };
+            want.update(name);
+            want.update(std.mem.sliceAsBytes(&stamp));
+        }
+        try t.expectEqualSlices(u8, want.bytes.items, fed.bytes.items);
+    }
+    try c.write(index_name, "{\"weight_map\":{}}");
+    var none: Fed = .{ .a = a };
+    try t.expectError(error.NoSafetensors, disk.forLoader(&none, t.allocator, t.io, c.dir));
 }
