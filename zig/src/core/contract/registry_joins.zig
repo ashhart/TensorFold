@@ -129,6 +129,8 @@ pub const cuda_pending = @import("gemma_moe.zig").records ++ @import("nvfp4_pref
     @import("q4wide_records.zig").cuda ++
     @import("qwen4_moe_records.zig").cuda ++ @import("qwen4_paged_attn_pending.zig").records ++
     @import("qwen4_m1_opt_records.zig").cuda ++
+    @import("utq_cuda_records.zig").cuda ++
+    @import("utq_cuda_records.zig").qwen4_hcn_gs64 ++
     @import("ricursive_cuda_records.zig").cuda ++
     @import("ricursive_prep_records.zig").cuda ++
     @import("ricursive_attn_records.zig").cuda ++
@@ -332,6 +334,7 @@ test {
     _ = @import("dory_metal_records.zig");
     _ = @import("dsv41_release_records.zig");
     _ = @import("fitq_cuda_records.zig");
+    _ = @import("utq_cuda_records.zig");
     _ = @import("qmmf_quarter_records.zig");
     _ = @import("exl3_items_records.zig");
     _ = @import("exl3_mul1_prompt_records.zig");
