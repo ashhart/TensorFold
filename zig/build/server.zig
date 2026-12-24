@@ -44,6 +44,18 @@ pub fn launchHostTests(b: *std.Build, all: *std.Build.Step) void {
     all.dependOn(&run.step);
 }
 
+/// Boot work a plain serve leaves out, without a GPU, a checkpoint or the server's other modules.
+pub fn bootHostTests(b: *std.Build, all: *std.Build.Step) void {
+    const tests = b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/src/server/boot_host_test.zig"),
+        .target = b.graph.host,
+        .link_libc = true,
+    }) });
+    const run = b.addRunArtifact(tests);
+    b.step("test-server-boot-host", "Boot work a plain serve leaves out, without a GPU or a checkpoint").dependOn(&run.step);
+    all.dependOn(&run.step);
+}
+
 /// --confidential's loader policy over Level Zero: XPU discovery and initialization ask it before any open.
 pub fn confidentialXpuHostTests(b: *std.Build, all: *std.Build.Step) void {
     if (b.graph.host.result.os.tag == .windows) return; // Level Zero and std.DynLib: Linux and macOS only
