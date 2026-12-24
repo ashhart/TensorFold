@@ -291,3 +291,13 @@ test "DeepSeek SSD expert tier: registry defaults, valid values, and named start
     const bad_dir: Fixture = .{ .name = "TF_DSV41_SSD_EXPERTS_DIR", .raw = "bad\npath" };
     try t.expectError(error.InvalidEnvironment, e.checkScope(.dsv41, bad_dir));
 }
+
+test "DeepSeek runtime: solo chunks accept only documented widening sizes" {
+    for ([_]u64{ 0, 4096, 8192 }) |n| {
+        var buf: [20]u8 = undefined;
+        const raw = try std.fmt.bufPrint(&buf, "{d}", .{n});
+        try t.expectEqual(@as(?u64, n), try e.parse("TF_DSV41_CHUNK_SOLO", raw));
+    }
+    for ([_][]const u8{ "1", "16384" }) |raw|
+        try t.expectError(error.InvalidEnvironment, e.parse("TF_DSV41_CHUNK_SOLO", raw));
+}
