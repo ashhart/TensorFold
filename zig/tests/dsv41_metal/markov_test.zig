@@ -138,6 +138,49 @@ test "dsv41 metal markov: top-K single-TG GPU chain matches host candidateRows a
     try testing.expectEqual(@as(usize, 0), bad);
 }
 
+test "dsv41 metal markov: a one-ask full-vocab chain selects candidates on the GPU only with trees on, == host" {
+    const a = testing.allocator;
+    var c = fixture.dsparkConfig();
+    c.dspark_markov_rank = 256;
+    const K: usize = 64;
+    const n: usize = c.dspark_block;
+    const V: usize = c.vocab;
+    const keyed: host.dspark.Params = .{ .seed = 202, .pos0 = 301, .sampled = true, .temperature = 0.8 };
+    for ([_]bool{ true, false }) |trees| {
+        const ds = try fds.Ds.initWith(a, testing.io, c, limit, 87, 1, .{ .gpu_chain = true, .markov_topk = K, .trees = trees, .candidates = K });
+        defer ds.deinit();
+        try testing.expectEqual(@as(u32, if (trees) K else 0), ds.pass.mk.?.o.topk);
+        for ([_]?host.dspark.Params{ null, keyed }, 0..) |params, round| {
+            ds.pass.reset(0);
+            try ds.ingest(0, 150, 150, 72 + round);
+            const asks = [_]pkg.dspark.Ask{fds.Ds.ask(0, @intCast((13 + 29 * round) % V), 300, params)};
+            const l = try ds.pass.prepare(&asks);
+            try testing.expect(l.gpu and !l.use_topk);
+            // only this pass's select can overwrite the poisoned GPU lists
+            @memset(@constCast(ds.pass.mk.?.o.cand(n, K)), -7);
+            var out = try fds.Out.init(a, &c);
+            defer out.deinit(a);
+            const cand = try a.alloc(i32, n * K);
+            defer a.free(cand);
+            const base = try a.alloc(f32, n * K);
+            defer a.free(base);
+            var props = [_]pkg.dspark.Proposal{.{ .drafts = out.drafts, .conf = out.conf, .cand = cand, .base = base }};
+            try ds.pass.propose(&asks, &props);
+            const want = try a.alloc(i32, n * K);
+            defer a.free(want);
+            const wbase = try a.alloc(f32, n * K);
+            defer a.free(wbase);
+            try host.dspark.candidateRows(ds.pass.b.logitsOf(&c, n), V, K, want, wbase);
+            // trees off: no select ran (the lists stay poisoned) and the host's lists were the ones copied
+            if (trees) {
+                try testing.expectEqualSlices(i32, want, ds.pass.mk.?.o.cand(n, K));
+            } else for (ds.pass.mk.?.o.cand(n, K)) |v| try testing.expectEqual(@as(i32, -7), v);
+            try testing.expectEqualSlices(i32, want, cand);
+            for (wbase, base) |w, g| try testing.expectEqual(@as(u32, @bitCast(w)), @as(u32, @bitCast(g)));
+        }
+    }
+}
+
 test "dsv41 metal markov: radix top-K tie order matches host candidateRows across K=1/64/256 and full vocab" {
     const a = testing.allocator;
     const device = try mtl.Device.init();

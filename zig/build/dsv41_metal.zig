@@ -125,10 +125,16 @@ pub fn hostSteps(b: *std.Build) void {
         prompt_sets.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = pkg.pkg, .filters = &.{"prompt_sets_test"} })).step);
     }
     b.top_level_steps.get("test-dsv41-non-bos-guard-host").?.step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = p.pkg, .filters = &.{"non-BOS Metal:"} })).step);
+    const mk_dir = "zig/src/families/deepseek_v41/metal/";
+    const mk_fake = b.createModule(.{ .root_source_file = b.path(mk_dir ++ "markov_fake_metal.zig"), .target = b.graph.host });
+    const mk_root = b.createModule(.{ .root_source_file = b.path(mk_dir ++ "markov_overlap_test.zig"), .target = b.graph.host, .imports = &.{ .{ .name = "metal", .module = mk_fake }, .{ .name = "kernel_sources", .module = sources }, .{ .name = "dsv41", .module = p.host } } });
+    const mk_step = b.step("test-dsv41-markov-overlap-host", "DeepSeek-V4.1 Metal: one ask's GPU top-K select beside the full-vocab Markov chain");
+    mk_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = mk_root })).step);
     if (b.graph.host.result.os.tag != .macos) {
         const host_step = b.step("test-dsv41-metal-host", "DeepSeek-V4.1 Metal package host checks without a device");
         const host_run = b.addRunArtifact(b.addTest(.{ .root_module = p.pkg }));
         host_step.dependOn(&host_run.step);
+        host_step.dependOn(mk_step);
         const fp8_dir = "zig/src/families/deepseek_v41/metal/";
         const fp8_fake = b.createModule(.{ .root_source_file = b.path(fp8_dir ++ "fp8_dispatch_fake_metal.zig"), .target = b.graph.host });
         const fp8_root = b.createModule(.{ .root_source_file = b.path(fp8_dir ++ "fp8_nax_dec_dispatch_test.zig"), .target = b.graph.host, .imports = &.{ .{ .name = "metal", .module = fp8_fake }, .{ .name = "kernel_sources", .module = sources } } });
