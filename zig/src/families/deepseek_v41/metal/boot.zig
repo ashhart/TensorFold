@@ -525,21 +525,19 @@ test "dsv41 metal prompt cache: default auto-sizes safely from working set, 0 an
     try std.testing.expectEqual(@as(u64, 0), resolveCacheBytes(true, 8 * gib, 50 * gib, 384 * gib));
 }
 
-/// Prompt chunk size and Engram segment policy: 16384 on 384+ GiB M5+ Macs, 8192 if limit allows, else 4096.
+/// Prompt chunk and Engram segment policy: 8192 rows on 384+ GiB NAX Macs if the limit allows, else 4096; seg 30.
 pub fn defaultPromptChunk(has_xnax: bool, total_ram: u64, limit: u32) struct { chunk: u32, seg: u32 } {
-    if (has_xnax and total_ram >= 384 << 30) {
-        if (limit >= 16384) return .{ .chunk = 16384, .seg = 25 };
-        if (limit >= 8192) return .{ .chunk = 8192, .seg = 50 };
-    }
+    // #11577: 805796615's chunks and first runs, since the prompt kernels pick their tiles by row count
+    if (has_xnax and total_ram >= 384 << 30 and limit >= 8192) return .{ .chunk = 8192, .seg = 30 };
     return .{ .chunk = 4096, .seg = 30 };
 }
 
-test "dsv41 metal prompt chunk: 16384 on 384+ GiB NAX Macs, clean fallback for smaller limits and RAM" {
+test "dsv41 metal prompt chunk: 805796615's 8192 on 384+ GiB NAX Macs, 4096 otherwise, seg 30 always" {
     const gib: u64 = 1 << 30;
-    try std.testing.expectEqual(@as(u32, 16384), defaultPromptChunk(true, 512 * gib, 262144).chunk);
-    try std.testing.expectEqual(@as(u32, 25), defaultPromptChunk(true, 512 * gib, 16384).seg);
+    try std.testing.expectEqual(@as(u32, 8192), defaultPromptChunk(true, 512 * gib, 262144).chunk);
+    try std.testing.expectEqual(@as(u32, 30), defaultPromptChunk(true, 512 * gib, 16384).seg);
     try std.testing.expectEqual(@as(u32, 8192), defaultPromptChunk(true, 384 * gib, 8192).chunk);
-    try std.testing.expectEqual(@as(u32, 50), defaultPromptChunk(true, 384 * gib, 8192).seg);
+    try std.testing.expectEqual(@as(u32, 30), defaultPromptChunk(true, 384 * gib, 8192).seg);
     try std.testing.expectEqual(@as(u32, 4096), defaultPromptChunk(true, 384 * gib, 4096).chunk);
     try std.testing.expectEqual(@as(u32, 30), defaultPromptChunk(true, 256 * gib, 262144).seg);
     try std.testing.expectEqual(@as(u32, 4096), defaultPromptChunk(false, 512 * gib, 262144).chunk);

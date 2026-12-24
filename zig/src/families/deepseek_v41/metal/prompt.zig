@@ -248,8 +248,7 @@ pub const Prompt = struct {
     /// A cold chunk's first run of rows: `seg` percent of them (0: the chunk runs whole).
     fn segRows(p: *const Prompt, rows: u32) u32 {
         if (p.o.seg == 0 or rows < p.o.seg_min) return 0;
-        var m: u32 = @intCast(@as(u64, rows) * p.o.seg / 100);
-        if (rows >= 8192 and m < 4096) m = 4096;
+        const m: u32 = @intCast(@as(u64, rows) * p.o.seg / 100);
         return if (m == 0 or m >= rows) 0 else m;
     }
 
