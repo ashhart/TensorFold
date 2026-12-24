@@ -51,6 +51,8 @@ pub const cuda_tfq6_pack = @import("cuda_tfq6_pack.zig");
 pub const exl3_ngram_gate = @import("exl3_ngram_gate.zig");
 pub const exl3_ngram_fixture = @import("exl3_ngram_fixture.zig");
 pub const exl3_checkpoint = @import("exl3_checkpoint.zig");
+pub const utq_plan = @import("utq_plan.zig");
+pub const utq_serve = @import("utq_serve.zig");
 pub const safetensors_moe = @import("safetensors_moe.zig");
 pub const metal_safetensors_moe_plan = @import("metal_safetensors_moe_plan.zig");
 pub const metal_safetensors_moe_kernels = @import("metal_safetensors_moe_kernels.zig");
@@ -283,6 +285,7 @@ test {
     _ = metal_int8_prefill;
     _ = @import("metal_int8_prefill_default_test.zig");
     _ = @import("metal_int8_prefill_gate_test.zig");
+    _ = @import("utq_serve.zig");
     _ = @import("hybrid_ngram");
 }
 pub const moe_quant = @import("moe_quant.zig");

@@ -54,7 +54,7 @@ pub fn detectLayer(prefix: []const u8, map: st.Header) Format {
 
 /// Uniform safetensors routed-expert layout across every layer, cross-checked against config quantization.
 pub fn detect(c: *const cfg.Config, ns_prefix: []const u8, map: st.Header, p: *cfg.Problem) !Format {
-    if (c.experts == 0 or c.layers == 0 or c.quant.mode == .exl3) return .none;
+    if (c.experts == 0 or c.layers == 0 or c.quant.mode == .exl3 or c.quant.mode == .utq) return .none;
     var found: ?Format = null;
     var lb: [256]u8 = undefined;
     for (0..c.layers) |layer| {
