@@ -16,4 +16,5 @@ test {
     _ = mg.exl3_fuse.prefill_fuse;
     _ = @import("exl3_fallback_test.zig");
     _ = @import("snapshot_test.zig");
+    _ = @import("dflash2_tree_test.zig");
 }

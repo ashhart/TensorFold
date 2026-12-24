@@ -303,7 +303,7 @@ pub fn encodeChunked(
     }
 
     if (opt.drafter) |dr| {
-        dr.encodeContextUpdate(k, e, sc.ref("mrows"), rows);
+        dr.encodeContextUpdate(k, e, sc.ref("mrows"), rows, false);
     }
 
     exl3_fuse.encodeTailLogits(m, k, fp, ex, sc, e, opt.logits_rows, false);
