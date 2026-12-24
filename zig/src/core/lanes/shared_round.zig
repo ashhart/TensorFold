@@ -66,7 +66,7 @@ pub fn open(e: *Engine, entries: []*Stream, comptime independent: bool, comptime
     var plans = try a.alloc(Plan, entries.len);
     for (entries, plans) |s, *p| p.* = try win.plan(e, s, null);
     const sampled = win.anySampled(plans);
-    const calibration = independent and try @import("shared_price.zig").calibrate(e, plans);
+    const calibration = independent and e.cfg.k.lane_depth == 0 and try @import("shared_price.zig").calibrate(e, plans);
     if (calibration) {
         for (plans) |*p| try @import("window_cut.zig").prefix(a, p, 0);
     } else try win.allocate(e, plans);
@@ -118,16 +118,19 @@ pub fn close(e: *Engine, round: *const Open, comptime independent: bool, comptim
     const budgets = try a.alloc(i64, heads.items.len);
     const next_ctx = ctx.ofPlans(plans);
     // A zero-depth request still absorbs verified rows for a stream that later runs alone.
+    const lanes = e.cfg.k.lane_depth > 0;
     if (calibration or !e.cfg.shared_heads)
         @memset(budgets, 0)
+    else if (lanes)
+        try @import("lane_depth.zig").budgets(e, plans, heads.items, budgets)
     else if (e.cfg.allocate_shared_drafts)
         try @import("shared_drafts.zig").budgets(e, plans, heads.items, budgets)
     else if (independent)
         try e.rule.budgetsForAt(whos, win.probe(e), sampled, budgets, plans.len, next_ctx)
     else
         try e.rule.budgetsForAt(whos, win.probe(e), sampled, budgets, whos.len, next_ctx);
-    if (!calibration) try @import("shared_reprobe.zig").apply(e, plans, heads.items, budgets);
-    if (!calibration) @import("shared_drafts.zig").pairCap(e.cfg.pair_drafts, budgets);
+    if (!calibration and !lanes) try @import("shared_reprobe.zig").apply(e, plans, heads.items, budgets);
+    if (!calibration and !lanes) @import("shared_drafts.zig").pairCap(e.cfg.pair_drafts, budgets);
     const ids = try a.alloc(ev.Value, heads.items.len);
     for (ids, heads.items) |*id, i| id.* = str(plans[i].stream.id);
     try trail.event(e, &.{ f("ev", str("budgets")), f("streams", .{ .list = ids }), f("depths", .{ .i64s = budgets }) });

@@ -262,6 +262,7 @@ pub fn anySampled(plans: []const Plan) bool {
 
 /// Trim draft prefixes by landing probability to the shared width with the most expected tokens a ms.
 pub fn allocate(e: *Engine, plans: []Plan) !void {
+    if (e.cfg.k.lane_depth > 0) return @import("lane_depth.zig").allocate(e, plans);
     @import("shared_copy.zig").admit(e.cfg.plain_streams, plans);
     if (e.trim) |t| return trimmed(e, plans, t);
     const a = e.arena.allocator();

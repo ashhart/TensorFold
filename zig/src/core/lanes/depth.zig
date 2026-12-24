@@ -227,7 +227,7 @@ pub const Rule = struct {
     /// The most expected tokens a ms, probing one depth farther every `depth_probe_every` rounds.
     pub fn depth(r: *Rule, who: Who) !i64 {
         const most = @min(@as(i64, r.most_drafts), who.draft_room - 1);
-        if (most <= 0) return 0;
+        if (most <= 0 or r.k.lane_depth > 0) return @max(0, @min(most, r.k.lane_depth));
         if (r.confidence_floor != null and !who.sampled and !r.k.floor_rates) return most;
         const p = try r.rates(who);
         if (r.family_costs.empty()) {
@@ -330,7 +330,7 @@ pub const Rule = struct {
     /// Python `_head_depth`: the next round's head drafts for a stream (0 when forced, 1 or none with a copy ahead).
     pub fn headDepth(r: *Rule, who: *const Who, budget: ?i64, probe: Probe) !i64 {
         // one token left: a verify of the pending row alone gives it
-        const d: i64 = if (who.finished or who.draft_room <= 1) 0 else if (budget) |b| b else if (r.granted_depth)
+        const d: i64 = if (who.finished or who.draft_room <= 1) 0 else if (r.k.lane_depth > 0) @min(r.k.lane_depth, who.draft_room - 1) else if (budget) |b| b else if (r.granted_depth)
             try r.grantDepth(who.*)
         else if (r.node_probabilities and !(r.k.floor_rates or (who.sampled and r.confidence_floor != null)))
             @min(@as(i64, r.most_drafts), @max(1, who.draft_room - 1))
