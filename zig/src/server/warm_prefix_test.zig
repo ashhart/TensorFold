@@ -393,19 +393,32 @@ test "Hy4 chat: thinking off sends no_think while thinking on keeps high" {
     defer opened.srv.deinit();
     try t.expect(opened.srv.info.thinking_switch);
     const base = "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"Hi\"}],";
-    const cases = [_]struct { field: []const u8, want: []const u8 }{
+    const reasoning = (try @import("status_models.zig").modelReasoning(a, opened.srv)).?;
+    const levels = reasoning.get("supported_efforts").?.array;
+    try t.expectEqual(@as(usize, 2), levels.len);
+    try t.expectEqualStrings("high", levels[0].string);
+    try t.expectEqualStrings("none", levels[1].string);
+    const cases = [_]struct { field: []const u8, want: []const u8, effort: []const u8 = "no_think" }{
         .{ .field = "\"reasoning_effort\":\"none\"}", .want = "no_think<think></think>" },
         .{ .field = "\"chat_template_kwargs\":{\"enable_thinking\":false}}", .want = "no_think<think></think>" },
         .{ .field = "\"reasoning_effort\":\"high\",\"chat_template_kwargs\":{\"enable_thinking\":false}}", .want = "no_think<think></think>" },
-        .{ .field = "\"reasoning_effort\":\"high\"}", .want = "high<think>" },
+        .{ .field = "\"reasoning_effort\":\"high\"}", .want = "high<think>", .effort = "high" },
     };
     for (cases) |c| {
         var cx: errors.Cx = .{ .a = a };
-        const body = (try json.parse(a, try std.mem.concat(a, u8, &.{ base, c.field }))).ok;
+        const raw = try std.mem.concat(a, u8, &.{ base, c.field });
+        const body = (try json.parse(a, raw)).ok;
         const input = try @import("openai.zig").chatInput(opened.srv, &cx, body);
-        const prepared = try chat.prepare(opened.srv, &cx, input, NeverGone{});
-        defer opened.srv.release(prepared.preparing, prepared.request);
-        try t.expectEqualStrings(c.want, try opened.srv.text.decode(a, prepared.request.prompt));
+        {
+            const prepared = try chat.prepare(opened.srv, &cx, input, NeverGone{});
+            defer opened.srv.release(prepared.preparing, prepared.request);
+            try t.expectEqualStrings(c.want, try opened.srv.text.decode(a, prepared.request.prompt));
+        }
+        const reply = try @import("late_system_test.zig").exchange(opened.srv, "/v1/chat/completions", raw);
+        defer t.allocator.free(reply.body);
+        try t.expectEqual(@as(u16, 200), reply.status);
+        const whole = (try json.parse(a, reply.body)).ok;
+        try t.expectEqualStrings(c.effort, whole.get("tensorfold").?.strField("reasoning_effort").?);
     }
 }
 
