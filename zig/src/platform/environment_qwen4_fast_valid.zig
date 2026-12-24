@@ -1,4 +1,4 @@
-//! Valid-value rows for the Qwen4 settings, kept outside environment_valid_cases.zig.
+//! Valid-value rows for the Qwen4 settings and TF_WO_SPLIT, kept outside environment_valid_cases.zig.
 pub fn cases(comptime Case: type) []const Case {
     return &.{
         .{ .name = "TF_QWEN4_AGG_PREFILL", .raw = "0", .n = 0 },
