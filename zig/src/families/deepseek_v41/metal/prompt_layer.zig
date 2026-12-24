@@ -77,7 +77,7 @@ pub const Px = struct {
         try pipelines.exl3.proj(p, e, m, in, out, rows, f32_out, x.s.x3);
     }
 
-    /// A bf16-weight prompt matvec: MMA tiles at >= 16 rows and K >= 32 (bit-equal to glue.mv), else glue.mv.
+    /// A bf16-weight prompt matvec: mv_mma tiles at >= 16 rows and K >= 32 (bit-equal to glue.mv), else glue.mv.
     pub fn mv(x: *const Px, e: mtl.ComputeEncoder, in: Ref, w: Ref, out: Ref, rows: u32, k: u32, n: u32, f32_out: bool) !void {
         return fast.mvFast(x, e, in, w, out, rows, k, n, f32_out);
     }
@@ -569,4 +569,16 @@ fn expertsMma(x: *const Px, e: mtl.ComputeEncoder, o: u32, table: ex.Ref) !void 
     try cut(x, .xe_down);
     ex.combine(&x.p.experts, e, cv(ex.Ref, s.eout), route, cv(ex.Ref, s.ones), cv(ex.Ref, x.at(s.yr, o, 4 * H)), true, dcall);
     e.barrier();
+}
+
+test "dsv41 mvFast: prompt matvecs pick exact mv_mma or glue.mv by shape and never a NAX kernel (A4)" {
+    try std.testing.expectEqual(@as(usize, 2), @typeInfo(fast.MvKernel).@"enum".field_names.len);
+    try std.testing.expect(!@hasDecl(pipelines, "mv_nax"));
+    try std.testing.expect(!@hasField(pipelines.Pipelines, "mv_nax"));
+    for ([_]u32{ 1, 15, 16, 31, 32, 33, 64, 4096, 16384 }) |rows| {
+        for ([_]u32{ 1, 16, 31, 32, 33, 4096, 7168 }) |k| {
+            const want: fast.MvKernel = if (rows >= 16 and k >= 32) .mv_mma else .glue;
+            try std.testing.expectEqual(want, fast.mvKernel(rows, k));
+        }
+    }
 }

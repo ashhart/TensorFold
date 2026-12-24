@@ -409,16 +409,21 @@ pub fn expertsXnax(x: *const Px, e: mtl.ComputeEncoder, o: u32, table: ex.Ref) !
     e.barrier();
 }
 
-/// BF16 prompt matvec: M5+ Metal 4 NAX direct-device GEMM at >= 32 rows, else mv_mma / glue.mv.
+/// The kernels a BF16 prompt matvec may run: both give glue.mv's bits, whatever NAX turbo is.
+pub const MvKernel = enum { mv_mma, glue };
+
+/// mv_mma tiles at >= 16 rows and K >= 32, else glue.mv; the choice reads the shape alone.
+pub fn mvKernel(rows: u32, k: u32) MvKernel {
+    return if (rows >= 16 and k >= 32) .mv_mma else .glue;
+}
+
+/// BF16 prompt matvec (router gate_w, indexer ix_wp, compressor): exact mv_mma or glue.mv, never NAX.
 pub fn mvFast(x: *const Px, e: mtl.ComputeEncoder, in: ctx_.Ref, w: ctx_.Ref, out: ctx_.Ref, rows: u32, k: u32, n: u32, f32_out: bool) !void {
     if (rows == 0) return;
-    if (rows >= 32 and k >= 32) {
-        if (x.p.mv_nax) |*mn| return pipelines.mv_nax.encode(mn, e, .{ .buf = in.buf, .off = in.off }, .{ .buf = w.buf, .off = w.off }, .{ .buf = out.buf, .off = out.off }, .{ .k = k, .n = n, .rows = rows, .out = if (f32_out) .f32 else .bf16 });
-    }
-    if (rows >= 16 and k >= 32) {
-        return pipelines.mv_mma.encode(&x.p.mv_mma, e, .{ .buf = in.buf, .off = in.off }, .{ .buf = w.buf, .off = w.off }, .{ .buf = out.buf, .off = out.off }, .{ .k = k, .n = n, .rows = rows, .out = if (f32_out) .f32 else .bf16 });
-    }
-    return pipelines.glue.mv(&x.p.glue, e, in, w, out, rows, k, n, f32_out);
+    return switch (mvKernel(rows, k)) {
+        .mv_mma => pipelines.mv_mma.encode(&x.p.mv_mma, e, .{ .buf = in.buf, .off = in.off }, .{ .buf = w.buf, .off = w.off }, .{ .buf = out.buf, .off = out.off }, .{ .k = k, .n = n, .rows = rows, .out = if (f32_out) .f32 else .bf16 }),
+        .glue => pipelines.glue.mv(&x.p.glue, e, in, w, out, rows, k, n, f32_out),
+    };
 }
 
 /// Direct-device pre-unpacked INT8xINT8->INT32 32x32x32 NAX indexer select (reuses dead s.ixqr & s.ixq scratch).
