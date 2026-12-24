@@ -52,9 +52,11 @@ Coverage includes:
   can hold a page and a state. The startup line gives the prefix page and state limits or the reason for using
   copies. Both limits come from the copy budget left after stream admission, including any `--prompt-cache-gib`
   setting. The page store keeps sliding windows in that same budget and holds at most 64 states by default.
-  A smaller `--checkpoint-slots` caps the count. Kolibri 1.1 keeps its existing behavior.
+  A smaller `--checkpoint-slots` caps the count. Kolibri 1.1 (`kolibri1_1`) keeps sharing opt-in because its
+  variable-size index blocks need a separate budget calculation.
 
-  Spark2.5 keeps automatic SSD spill where available so conversations can resume after a restart. Shared pages
+  Spark2.5 keeps automatic SSD spill where available so conversations can resume after a restart. The startup
+  line reports `automatic SSD spill (#3619)` when the server chooses that path. Shared pages
   live only until the engine closes. Explicit disk use, per-key cache salts, confidential retention and disabled
   paging keep the copy path where supported. CUDA still refuses standalone `--learn`. A positive `TF_KV_SHARE=n`
   requests the existing page store with up to `n` states and retains its mode restrictions. Set `TF_KV_SHARE=0`

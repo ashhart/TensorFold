@@ -561,6 +561,7 @@ test {
     _ = @import("cuda_open.zig");
     _ = @import("cuda_vision_offer.zig");
     _ = @import("clef_precision.zig");
+    _ = prompt_sharing;
     _ = @import("qwen4_cuda_vision.zig");
     _ = @import("cuda_ledger.zig");
     _ = kv_pages;
@@ -573,7 +574,6 @@ test {
     _ = record;
     _ = @import("cuda_pool_after_warmup.zig");
     _ = @import("clef_ranks.zig"); // the Clef-2 split's handshake, refusal and weight-digest tests
-    _ = prompt_sharing;
     _ = @import("copy_drafts_cuda_test.zig");
     _ = @import("glm_mtp_depth_cuda_test.zig");
     _ = cuda_families;

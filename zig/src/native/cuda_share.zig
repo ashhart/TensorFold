@@ -57,6 +57,7 @@ pub fn admit(comptime F: type, loaded: anytype, o: api.Open, window: u32, paged:
 
 fn decide(comptime F: type, target: *anyopaque, o: api.Open, count: ?usize, layout: ?kv.Layout, window: u32, paged: *?kv.Plan) Choice {
     if (count != null or !eligible(o.model_type)) return .{};
+    if (o.automatic_spill) return .{ .reason = "automatic SSD spill (#3619)" };
     if (o.learn_conversations) return .{ .reason = "--learn-conversations" };
     if (o.learn != null) return .{ .reason = "--learn" };
     if (o.spill != .off) return .{ .reason = "--spill-gib" };
@@ -95,6 +96,13 @@ test "CUDA cache default: Spark2.5 yields to automatic spill and shares where th
     const refusal = @import("cuda_refusal.zig");
     var o: api.Open = .{ .dir = "d", .model_type = spark.model_type, .learn = "spill", .learn_conversations = true, .spill = .evicted };
     try testing.expect(refusal.family(spark, o) == null);
+    var p: ?kv.Plan = null;
+    try testing.expectEqualStrings("--learn-conversations", Fixture.choose(o, null, &p).reason.?);
+    o.automatic_spill = true;
+    const line = try Fixture.choose(o, null, &p).text(testing.allocator, "base");
+    defer testing.allocator.free(line);
+    try testing.expectEqualStrings("base, TF_KV_SHARE copies: automatic SSD spill (#3619)", line);
+    o.automatic_spill = false;
     o.model_type = kolibri.model_type;
     try testing.expect(refusal.family(kolibri, o) != null);
     o.spill = .off;
