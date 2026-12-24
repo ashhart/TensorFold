@@ -182,6 +182,7 @@ pub fn runDsa(
             .mrows = mrows,
             .scores = sc.ref("ix_scores"),
             .topk_idx = sc.ref("topk_idx"),
+            .topk_scr = sc.ref("ix_topk_scr"),
         };
         const mma = (sc.nseg == 1 and rows >= 17 and !sc.graph_mode);
         try seq_ops.Ops.dsaIxSelect(k, s, refs, active_len, rows, sc.ix_rows_max, mma, dsa_args);
