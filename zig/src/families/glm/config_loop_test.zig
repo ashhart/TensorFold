@@ -24,8 +24,9 @@ test "GLM-5.4 config: the released file parses to full GLM-5.3's layers in 106 r
     want.eos = .{ 154820, 154827, 154829 }; // dsaConfig writes one id of its own
     want.eos_n = 3;
     want.exl3 = false; // and an EXL3 block, where the release stores bf16
-    want.head_unit = c.text.head_unit;
-    try t.expectEqualDeep(want, c.text);
+    want.head_unit = c.head_unit;
+    want.loop = c.loop;
+    try t.expectEqualDeep(want, c);
 }
 
 test "GLM-5.4 config: the runs visit the prelude once, the loop twice and the coda once, in order" {
@@ -148,7 +149,7 @@ test "GLM-5.4 config: the loop and the coda open on layers with their own indexe
         try t.expectEqualStrings(try std.fmt.allocPrint(a, "config.json text_config: indexer_types entry {d} is \"shared\", not \"full\"", .{i}), problem.text());
     }
     const c = try loop.parse(t.allocator, try relisted(a, "indexer_types", 30, "shared"), &problem);
-    try t.expectEqual(@as(u32, 26), c.text.indexFrom(33));
+    try t.expectEqual(@as(u32, 26), c.indexFrom(33));
     for ([_]struct { []const u8, usize, []const u8 }{ .{ "indexer_types", 7, "none" }, .{ "layer_types", 40, "full_attention" }, .{ "mlp_layer_types", 2, "sparse" }, .{ "mlp_layer_types", 3, "dense" } }) |x| {
         try t.expectError(error.BadConfigField, loop.parse(t.allocator, try relisted(a, x[0], x[1], x[2]), &problem));
         try t.expect(std.mem.indexOf(u8, problem.text(), x[0]) != null);
