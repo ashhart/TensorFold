@@ -250,6 +250,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_HEAT_HIGH` | release, tool, test | other |
 | `TF_HEAT_LOW` | release, tool, test | other |
 | `TF_HEAT_ROOT` | release, tool, test | loads |
+| `TF_HIP_ASYNC_PLE` | tool, test | other |
 | `TF_HIP_GFX12_WMMA` | tool, test | other |
 | `TF_HIP_HEAD_SCREEN` | tool, test | other |
 | `TF_HIP_IDX_WMMA` | tool, test | other |

@@ -158,6 +158,7 @@ pub const rules = [_]Rule{
     .{ .name = "TF_VULKAN_GDN_SPLIT_SG", .scope = .common, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0 keeps the gdn_split two-phase tree; 1 lets a device whose 32-lane workgroup runs in one subgroup run the shuffle fold)" },
     .{ .name = "TF_VULKAN_NORM_SUBGROUP", .scope = .common, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0 keeps the ordered tree norms; 1 admits the two-level subgroup fold where the device qualifies)" },
     .{ .name = "TF_FLASHNEXT_HIP_EXL3", .scope = .hip, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0 refuses unqualified EXL3 HIP serving)" },
+    .{ .name = "TF_HIP_ASYNC_PLE", .scope = .hip, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0 keeps inline Flash Next HIP PLE staging; 1 opts into bit-exact double-buffered async PLE gather and H2D upload)" },
     .{ .name = "TF_VERIFY_SINK_AUDIT", .scope = .common, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0; 1 fills each verify pool's sink with NaN canaries and hashes live pages around every verify step)" },
     .{ .name = "TF_DFLASH2_PRUNED_VOCAB", .scope = .metal, .kind = .u32, .blank_default = false, .zero_ok = true, .forms = "0 or a positive vocabulary cap (default 0 preserves the legacy draft head)" },
     .{ .name = "TF_X_DECODE_FEEDBACK", .scope = .cuda, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0; 1 is refused until a CUDA family decodes through the token feedback ring)" },
