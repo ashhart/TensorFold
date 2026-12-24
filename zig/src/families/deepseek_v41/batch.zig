@@ -95,8 +95,7 @@ pub const Batch = struct {
         errdefer if (assembled) b.deinit() else gpa.destroy(b);
         const r = f.runner;
         // graphs as the one-slot forward's default (served: on unless TF_DSV41_GRAPHS=0; the gates' drivers: off)
-        var s = try graphs.Settings.fromEnvOr(f.graphs_default);
-        if (f.layer_hash != null) s.on = false;
+        const s = try resolveGraphSettings(f);
         var tab = try Table.init(r.d, cap);
         errdefer if (!assembled) tab.deinit();
         const pend = try gpa.alloc(?Pend, ss.n);
@@ -552,6 +551,13 @@ pub const Batch = struct {
 
     const fingerprint = batch_graph.fingerprint;
 };
+
+/// Multi-slot graph settings: disabled whenever layer-hash diagnostics or SSD expert residency are active.
+pub fn resolveGraphSettings(f: *const fwd.Forward) !graphs.Settings {
+    var s = try graphs.Settings.fromEnvOr(f.graphs_default);
+    if (f.layer_hash != null or f.ssd_experts != null) s.on = false;
+    return s;
+}
 
 /// Row-mode options for multi-slot batches: pin batch-invariant dispatch so peers cannot alter reductions.
 pub fn rowOptions(f: *const fwd.Forward) block.Options {

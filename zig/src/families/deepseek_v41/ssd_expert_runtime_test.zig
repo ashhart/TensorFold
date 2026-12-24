@@ -364,3 +364,88 @@ test "dsv41 ssd runtime: named.Builder skip_routed_trellis omits trellises and p
         }
     }
 }
+
+test "dsv41 ssd runtime: open refuses budgets below experts_per_layer active slots" {
+    const a = t.allocator;
+    const io = t.io;
+    var tmp_ckpt = t.tmpDir(.{ .iterate = true });
+    defer tmp_ckpt.cleanup();
+    var tmp_ssd = t.tmpDir(.{ .iterate = true });
+    defer tmp_ssd.cleanup();
+
+    const words = [_][3]u32{
+        .{ 32, 32, 32 },
+        .{ 48, 32, 48 },
+        .{ 32, 48, 32 },
+        .{ 48, 48, 32 },
+        .{ 32, 32, 48 },
+        .{ 48, 32, 32 },
+    };
+    try writeSyntheticExl3Checkpoint(a, io, tmp_ckpt.dir, &words);
+    const ckpt_dir = try tmp_ckpt.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(ckpt_dir);
+
+    var pack = try pk.Pack.open(a, io, ckpt_dir);
+    defer pack.deinit();
+    var pl = try buildExl3Plan(a, 0, 2, &words);
+    defer pl.deinit();
+    const res = try ssd_pack.packFromPlan(a, io, &pack, &pl, tmp_ssd.dir);
+
+    const epl: u32 = @intCast(words.len);
+    const min_bytes = ssd_rt.minBudgetBytes(epl, res.stride_bytes);
+    try t.expectError(
+        error.InsufficientTierCapacity,
+        ssd_rt.Runtime.open(a, io, tmp_ssd.dir, 0, 2, min_bytes - 1, epl, .{}),
+    );
+    try t.expectError(
+        error.InsufficientTierCapacity,
+        ssd_rt.Runtime.open(a, io, tmp_ssd.dir, 0, 2, res.stride_bytes * 2, epl, .{}),
+    );
+
+    var rt = try ssd_rt.Runtime.open(a, io, tmp_ssd.dir, 0, 2, min_bytes, epl, .{});
+    defer rt.deinit();
+    try t.expectEqual(epl, rt.slotCount());
+    try rt.validateAgainstPlan(&pl);
+    try rt.verifyCheckpointAnchors(io, &pack, &pl);
+}
+
+test "dsv41 ssd runtime: verifyCheckpointAnchors rejects modified checkpoint bytes of identical geometry" {
+    const a = t.allocator;
+    const io = t.io;
+    var tmp_ckpt = t.tmpDir(.{ .iterate = true });
+    defer tmp_ckpt.cleanup();
+    var tmp_ssd = t.tmpDir(.{ .iterate = true });
+    defer tmp_ssd.cleanup();
+
+    const words = [_][3]u32{
+        .{ 32, 32, 32 },
+        .{ 48, 32, 48 },
+    };
+    try writeSyntheticExl3Checkpoint(a, io, tmp_ckpt.dir, &words);
+    const ckpt_dir = try tmp_ckpt.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(ckpt_dir);
+
+    var pl = try buildExl3Plan(a, 0, 1, &words);
+    defer pl.deinit();
+    const stride = blk: {
+        var pack = try pk.Pack.open(a, io, ckpt_dir);
+        defer pack.deinit();
+        const res = try ssd_pack.packFromPlan(a, io, &pack, &pl, tmp_ssd.dir);
+        break :blk res.stride_bytes;
+    };
+
+    var rt = try ssd_rt.Runtime.open(a, io, tmp_ssd.dir, 0, 1, stride * 2, 2, .{});
+    defer rt.deinit();
+    try rt.validateAgainstPlan(&pl);
+
+    // Flip one byte in the checkpoint safetensors payload without changing geometry or header metadata.
+    const raw = try tmp_ckpt.dir.readFileAlloc(io, "model.safetensors", a, .limited(64 * 1024 * 1024));
+    defer a.free(raw);
+    const hdr_len: usize = @intCast(std.mem.readInt(u64, raw[0..8], .little));
+    raw[8 + hdr_len] ^= 0x5A;
+    try tmp_ckpt.dir.writeFile(io, .{ .sub_path = "model.safetensors", .data = raw });
+
+    var mutated = try pk.Pack.open(a, io, ckpt_dir);
+    defer mutated.deinit();
+    try t.expectError(error.PackPlanMismatch, rt.verifyCheckpointAnchors(io, &mutated, &pl));
+}

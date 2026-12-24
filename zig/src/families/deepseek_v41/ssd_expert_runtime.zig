@@ -1,13 +1,17 @@
 //! Unified-memory SSD routed-expert runtime: InclusiveCache, SlotSlab, io_uring reader, and indirect pointer tables.
 const std = @import("std");
+const quiet = @import("builtin").is_test;
 const core = @import("core");
 const espa = core.espa_expert_stream;
 const config = @import("config.zig");
+const pk = @import("pack.zig");
+const reads = @import("pack_read.zig");
 const plan = @import("plan.zig");
 const ssd_pack = @import("ssd_expert_pack.zig");
 const ssd_reader = @import("ssd_expert_reader.zig");
 
 const Io = std.Io;
+const log = std.log.scoped(.dsv41);
 
 /// Canonical projection order inside a packed EXL3 row: gate (`w1`), up (`w3`), down (`w2`).
 pub const proj_order = [_]usize{ 0, 2, 1 };
@@ -27,6 +31,11 @@ pub const RuntimeError = error{
 pub fn admitDevice(sm: u32, ats_supported: bool, format: config.Format) RuntimeError!void {
     if (sm != 121 or !ats_supported) return error.UnsupportedDevice;
     if (format != .exl3) return error.UnsupportedFormat;
+}
+
+/// Minimum slab budget in bytes required to hold `slots` full routed-expert rows.
+pub fn minBudgetBytes(slots: u32, stride_bytes: u64) u64 {
+    return @as(u64, slots) *| stride_bytes;
 }
 
 pub const EnsureStats = struct {
@@ -97,6 +106,18 @@ pub const Runtime = struct {
         const lay = reader.layout();
         if (lay.format != .exl3 or lay.tensor_count != 3) return error.UnsupportedFormat;
 
+        const need_slots: u32 = if (min_active_slots > 0) min_active_slots else 1;
+        const min_bytes = minBudgetBytes(need_slots, lay.stride_bytes);
+        if (budget_bytes < min_bytes) {
+            if (!quiet) {
+                const gib: f64 = @as(f64, @floatFromInt(min_bytes)) / (1024.0 * 1024.0 * 1024.0);
+                log.err(
+                    "dsv41 ssd_experts: budget {d} B is below minimum {d} B ({d:.2} GiB for {d} active slots)",
+                    .{ budget_bytes, min_bytes, gib, need_slots },
+                );
+            }
+            return error.InsufficientTierCapacity;
+        }
         const cache_cfg = try espa.CacheConfig.fromBudgets(
             lay.num_layers,
             lay.experts_per_layer,
@@ -241,6 +262,33 @@ pub const Runtime = struct {
                     if (want_len > lay.tensor_spans[slot].byte_len) return error.PackPlanMismatch;
                 }
             }
+        }
+    }
+
+    /// Spot-checks first and last packed rows against source checkpoint bytes via manifest SHA-256 digests.
+    pub fn verifyCheckpointAnchors(self: *const Runtime, io: Io, pack: *const pk.Pack, pl: *const plan.Plan) !void {
+        const lay = self.reader.layout();
+        if (lay.num_layers == 0 or lay.experts_per_layer == 0) return error.PackPlanMismatch;
+        const row_buf = try self.allocator.alloc(u8, @intCast(lay.stride_bytes));
+        defer self.allocator.free(row_buf);
+        var bufs: [3][]u8 = @splat(&.{});
+        defer for (bufs) |b| if (b.len != 0) self.allocator.free(b);
+        for (0..3) |i| bufs[i] = try self.allocator.alloc(u8, @intCast(lay.tensor_spans[i].byte_len));
+        var scratch: reads.Scratch = .{};
+        defer scratch.deinit(self.allocator);
+
+        const first: espa.ExpertId = .{ .layer = 0, .expert = 0 };
+        const last: espa.ExpertId = .{ .layer = lay.num_layers - 1, .expert = lay.experts_per_layer - 1 };
+        const anchors = [_]espa.ExpertId{ first, last };
+        const count: usize = if (first.layer == last.layer and first.expert == last.expert) 1 else 2;
+        for (anchors[0..count]) |id| {
+            const ckpt_layer = self.reader.loaded.layer_indices[id.layer];
+            const lp = for (pl.layers) |*l| {
+                if (l.index == ckpt_layer) break l;
+            } else return error.PackPlanMismatch;
+            const slices = try ssd_pack.readExl3Expert(self.allocator, io, pack, lp, id.expert, &bufs, &scratch);
+            _ = try lay.packRowPadded(row_buf, &slices);
+            self.reader.loaded.pack_manifest.verifyExpertRow(id, row_buf) catch return error.PackPlanMismatch;
         }
     }
 

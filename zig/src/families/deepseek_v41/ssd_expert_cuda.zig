@@ -3,6 +3,7 @@ const std = @import("std");
 const quiet = @import("builtin").is_test;
 const cuda = @import("cuda");
 const Config = @import("config.zig").Config;
+const ckpt_pack = @import("pack.zig");
 const plan = @import("plan.zig");
 const calls = @import("block_calls.zig");
 const run = @import("run.zig");
@@ -42,6 +43,7 @@ pub fn openFromEnv(
     io: std.Io,
     ctx: *const cuda.Context,
     cfg: *const Config,
+    pack: *const ckpt_pack.Pack,
     pl: *const plan.Plan,
     prepared_boot: bool,
 ) !?*State {
@@ -75,14 +77,20 @@ pub fn openFromEnv(
         return error.InvalidSsdBudget;
     }
     const budget_bytes: u64 = @intFromFloat(@floor(raw_bytes));
-    const min_active_slots: u32 = @intCast(cfg.topk);
+    const min_active_slots: u32 = @intCast(cfg.experts);
 
     var rt = try ssd_rt.Runtime.openPath(gpa, io, dir, pl.rank, pl.world, budget_bytes, min_active_slots, .{});
     errdefer rt.deinit();
     try rt.validateAgainstPlan(pl);
+    try rt.verifyCheckpointAnchors(io, pack, pl);
+
+    var ids_host: std.ArrayList(i32) = .empty;
+    errdefer ids_host.deinit(gpa);
+    const prealloc_ids: usize = @max(@as(usize, cfg.experts), 2048 * @as(usize, cfg.topk));
+    try ids_host.ensureTotalCapacity(gpa, prealloc_ids);
 
     const st = try gpa.create(State);
-    st.* = .{ .runtime = rt };
+    st.* = .{ .runtime = rt, .ids_host = ids_host };
     if (!quiet) log.info(
         "dsv41 ssd_experts: active (dir={s}, budget={d:.2} GiB, slots={d}, layers={d}, backend={t}, direct_io={})",
         .{ dir, ssd_cfg.gib, st.runtime.slotCount(), st.runtime.reader.layout().num_layers, st.runtime.reader.backend, st.runtime.reader.direct_io },
