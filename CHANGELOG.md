@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- `cuda/experts`: preserve NaN through routed-expert SwiGLU clamps using `tf_clamp_hi`/`tf_clamp_lo_hi` (#11633, fixes #11620, thanks @joshuaswarren).
+
 - **Qwen4 CUDA (#8309):** One prompt recurrence frame with spliced GDN and PLE history tails (q4wide 3/5). Thanks to @jschmied.
 
 - **ERNIE 5.5 CUDA:** Enable per-rank L2 prefetch by default on GB10 (`TF_ERNIE55_L2PF`), +3.5-5% tok/s. Thanks to @Bizuayeu.
