@@ -6,7 +6,7 @@ revision `93760be4f1f69842a46bc13dbdc0f19e291392a3`.
 Build from `main` with Zig **0.17.0** and Xcode's Metal toolchain, as described in
 [the native preview](../zig-preview.md#build). Keep weights outside the source checkout.
 On Linux with an NVIDIA GPU, the release archive serves it without a build: follow the
-[quick start](../../README.md#linux-with-an-nvidia-gpu).
+[quick start](../quickstart.md#linux-with-an-nvidia-gpu).
 
 ```bash
 hf download mlx-community/Qwen3.5-2B-MLX-4bit \

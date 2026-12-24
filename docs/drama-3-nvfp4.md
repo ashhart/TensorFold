@@ -57,7 +57,7 @@ fixed `seed` gives the same audio on a repeat and beside a concurrent request; s
 
 ## Measured limits
 
-From [the receipt](receipts/drama3-pruned-main/README.md): two-lane servers with guidance, a 5.5 s synthetic
+From the archived [receipt](receipts/README.md) `drama3-pruned-main`: two-lane servers with guidance, a 5.5 s synthetic
 reference voice and about 4.5 s replies, timed by the client.
 
 | Machine | Checkpoint | Load | Peak memory | First audio | RTF |
@@ -93,7 +93,7 @@ python3 -m unittest discover -s tools/zig -p 'test_drama*.py'
 On a GPU, [`tools/zig/drama3_checkpoints_check.py`](../tools/zig/drama3_checkpoints_check.py) serves each checkpoint
 it is given (`--fp8`, `--pruned`, `--pruned-5900`) and fails unless each holds its experts and its fixed-seed whole and
 streamed replies equal their repeats and their concurrent lanes; it records load, peak memory, first audio, total time
-and RTF. The receipt's Spark run scripted it end to end: [`run-script.sh`](receipts/drama3-pruned-main/run-script.sh)
+and RTF. The receipt's Spark run scripted it end to end with two scripts archived beside it: `run-script.sh`
 builds the server and runs the check over all three checkpoints from a fixed data folder, and
-[`prebuild-fatbins.sh`](receipts/drama3-pruned-main/prebuild-fatbins.sh) prepares the kernel images it embeds for a
-machine with the CUDA toolkit but no C++ compiler for nvcc.
+`prebuild-fatbins.sh` prepares the kernel images it embeds for a machine with the CUDA toolkit but no C++ compiler
+for nvcc.

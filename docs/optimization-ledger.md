@@ -114,11 +114,13 @@ last two hold the families with only a Metal, HIP or scoring backend.
 | 42. Small-row FP8 prompt tile | done [#5244] (opt-in) | no (no NVFP4 prompt) | done [#5244] (opt-in) | no (no NVFP4 prompt) | done [#5244] (opt-in) |
 
 Flash Next Metal's SSD expert forecast, rolling reads and reply-level draft-depth selection are under review
-([#5879], Refs [#3667]); the matched one-stream M6 comparison is in [the draft receipt](receipts/flashnext-ssd-3667/README.md).
+([#5879], Refs [#3667]); the matched one-stream M6 comparison is in the archived draft
+[receipt](receipts/README.md) `flashnext-ssd-3667`.
 This is inference-time SSD read-ahead, separate from row 21's checkpoint load read-ahead.
 
 Flash Next Metal DFlash2 is under evaluation in [#1484](https://github.com/ashhart/TensorFold/issues/1484). The
-[one-stream M6 receipt](receipts/flashnext-metal-dflash2/README.md) has exact greedy output and a missed decode speed gate.
+archived one-stream M6 [receipt](receipts/README.md) `flashnext-metal-dflash2` has exact greedy output and a missed
+decode speed gate.
 
 | 42. Parallel routing | ? | done M[#5506] | ? | ? | ? |
 
@@ -221,19 +223,16 @@ dory `dory` (C), mm3 `minimax_m3` (C, M), dsv41 `deepseek_v41` (its own CUDA bin
 M), lfm2m `lfm2_moe` (C, M), lfm3 `lfm3` (X; C on [#1508]), qwen4 `qwen4` (C, M),
 ling `ling` (host package only, no engine yet; CUDA plan in [#850]).
 
-The [Clef-2 BF16 decision benchmark](receipts/clef2-gb10/README.md#cuda-bf16-decision-prefill)
-covers the CUDA Qwen4 MoE readout with stacked experts kept in checkpoint order. Ordinary generation
-continues to use its existing packed layout. Its attention chunks launch only the positions with keys left, the
-mixer RMS runs a warp per item, and the host tables are prefaulted after binding, all bit for bit
-([receipt](receipts/clef2-gb10/README.md#exact-attention-chunks-warp-mixer-rms-and-resident-host-tables)). The residual inject now runs inside the next mix's
-normalization, and a decision's slot lease skips zeroing the state it never reads, both bit for bit
-([receipt](receipts/clef2-gb10/README.md#inject-folded-into-the-next-mix-and-decision-slots-leased-without-zeroing)). An opt-in fast tier, outside the exact receipts, runs the routed
-experts as MXFP8 or MXFP4 and full attention as one flash kernel
-([receipt](receipts/clef2-gb10/README.md#the-opt-in-fast-tier-mxfp8-or-mxfp4-experts-and-flash-attention)). `TF_CLEF_FAST_DELTA=1` runs the gated delta-net in one launch a layer and `TF_CLEF_FAST_MIX=1` each
-hyper-connection mix in two fused passes
-([receipt](receipts/clef2-gb10/README.md#the-fast-tier-one-launch-gated-delta-net-and-fused-hyper-connection-mixes)). At `--tp 2|4` one record runs on two or four GB10s, bit for bit, the fast tier included
-([receipt](receipts/clef2-gb10/README.md#two-and-four-ranks-one-record-split-across-dgx-sparks-bit-for-bit)). With the opt-in `TF_CLEF_FAST_TOKEN_SPLIT=1` the fast tier splits by tokens instead, 1.50× on two GB10s and 1.97× on four at 3,357 tokens
-([receipt](receipts/clef2-gb10/README.md#the-fast-tier-split-by-tokens)).
+The Clef-2 BF16 decision benchmark covers the CUDA Qwen4 MoE readout with stacked experts kept in checkpoint
+order; its archived [receipt](receipts/README.md) `clef2-gb10` has a section for each change below. Ordinary
+generation continues to use its existing packed layout. Its attention chunks launch only the positions with keys
+left, the mixer RMS runs a warp per item, and the host tables are prefaulted after binding, all bit for bit. The
+residual inject now runs inside the next mix's normalization, and a decision's slot lease skips zeroing the state it
+never reads, both bit for bit. An opt-in fast tier, outside the exact receipts, runs the routed experts as MXFP8 or
+MXFP4 and full attention as one flash kernel. `TF_CLEF_FAST_DELTA=1` runs the gated delta-net in one launch a layer
+and `TF_CLEF_FAST_MIX=1` each hyper-connection mix in two fused passes. At `--tp 2|4` one record runs on two or four
+GB10s, bit for bit, the fast tier included. With the opt-in `TF_CLEF_FAST_TOKEN_SPLIT=1` the fast tier splits by
+tokens instead, 1.50× on two GB10s and 1.97× on four at 3,357 tokens.
 
 | Optimization | q27 | lfm2 | llama | step5 |
 | --- | --- | --- | --- | --- |
@@ -472,7 +471,8 @@ below; these are estimates for planning a port, not results.
    the BF16 cache, so it is not qualified. A diagnostic receipt on FP4-Local at TP=2 measures 6,960 cache bytes a
    token on each rank against 13,056 (−47%, beside 231 MiB fixed a stream either way), the mean NLL within 0.06%
    teacher-forced and cold prompts 3 to 5% slower
-   ([receipt](receipts/glm-kv-fp8-3a56d4eb/README.md)). DeepSeek-V4.1's compressed attention is FP8 by design.
+   (archived [receipt](receipts/README.md) `glm-kv-fp8-3a56d4eb`). DeepSeek-V4.1's compressed attention is FP8 by
+   design.
 
 10. **Native FP4/FP8 pair decode.** nvcc 13.2 (PTX ISA 9.2) decodes an FP4 or FP8 pair to a bf16 pair in one
     instruction on `sm_120a`/`sm_121a`, where TF decodes in software today (`fp4pair`, `fp8pair` in `fp_pairs.cuh`,
