@@ -39,6 +39,12 @@ test "dsv41 engram safetensors: RAM-pinned Layer-1, coalesced sorted reads, comp
     defer st.deinit();
     try t.expect(st.isPinned(0));
     try t.expect(!st.isPinned(1));
+    const Rows = eng_st.SafetensorsRows;
+    try t.expect(Rows.isLayerPinned(st.source(), 0));
+    try t.expect(!Rows.isLayerPinned(st.source(), 1));
+    try t.expect(!Rows.isLayerPinned(st.source(), 2));
+    try t.expect(!Rows.isLayerPinned(null, 0));
+    try t.expect(!Rows.isLayerPinned(ref_rows.source(), 0));
     const unsorted = [_]i64{ 45, 12, 33, 5, 60, 1, 20, 45, 50, 2 };
     var want: [unsorted.len * 256]u16 = undefined;
     var got: [unsorted.len * 256]u16 = undefined;
