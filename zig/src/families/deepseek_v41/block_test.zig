@@ -224,12 +224,12 @@ fn plainLaunches(a: std.mem.Allocator, cs: []const calls.Call) !std.StringArrayH
     return out;
 }
 
-/// Fails when an argument reads an EXL3 part of an L2 float projection: its trellis, scales or a repacked form.
-fn expectNoExl3(arg: calls.Arg) anyerror!void {
+/// Fails when an argument reads an EXL3 part of a projection in `floats`: its trellis, scales or a repacked form.
+fn expectNoExl3(floats: []const []const u8, arg: calls.Arg) anyerror!void {
     const tensor = switch (arg) {
         .t, .opaque_table => |x| x,
         .list => |items| {
-            for (items) |item| try expectNoExl3(item);
+            for (items) |item| try expectNoExl3(floats, item);
             return;
         },
         else => return,
@@ -239,10 +239,8 @@ fn expectNoExl3(arg: calls.Arg) anyerror!void {
         .buf => |n| if (std.mem.startsWith(u8, n, "s.")) n[2..] else n,
         .empty => return,
     };
-    var nb: [64]u8 = undefined;
-    for (@import("float_linear.zig").projections) |proj|
-        if (std.mem.startsWith(u8, name, try std.fmt.bufPrint(&nb, "L2.attn.{s}.", .{proj})))
-            try t.expect(std.mem.endsWith(u8, name, ".plain"));
+    for (floats) |w| if (std.mem.startsWith(u8, name, w) and name.len > w.len and name[w.len] == '.')
+        try t.expect(std.mem.endsWith(u8, name, ".plain"));
 }
 
 test "a float projection runs on `_plain` into its own columns, in a decode window and in a prompt segment" {
@@ -252,8 +250,13 @@ test "a float projection runs on `_plain` into its own columns, in a decode wind
     var w = try widths(a);
     const c: Config = .{};
     const hd: i64 = c.head_dim;
-    // layer 2 is a ratio-2 KV and index source, so its block holds all five projections names.plainOf covers
-    for (@import("float_linear.zig").projections) |proj| try w.dense.put(a, try std.fmt.allocPrint(a, "L2.attn.{s}", .{proj}), 0);
+    // layer 2 is a ratio-2 KV and index source: it holds the five attention projections names.plainOf covers
+    const projections = @import("float_linear.zig").projections;
+    var floats: [projections.len][]const u8 = undefined;
+    for (projections, &floats) |proj, *f| {
+        f.* = try std.fmt.allocPrint(a, "L2.{s}", .{proj});
+        try w.dense.put(a, f.*, 0);
+    }
     const window_calls = try block.emit(a, &c, &w, .{}, &.{2}, 8, 0, false);
     const window = try plainLaunches(a, window_calls);
     try t.expectEqual(@as(usize, 5), window.count());
@@ -269,10 +272,38 @@ test "a float projection runs on `_plain` into its own columns, in a decode wind
     const segment = try plainLaunches(a, segment_calls);
     for ([_][]const u8{ "L2.attn.wq_a.plain", "L2.attn.comp_wkv.plain", "L2.attn.comp_wgate.plain", "L2.attn.ix_wq_b.plain" }) |name|
         try t.expect(segment.get(name) != null);
-    for ([_][]const calls.Call{ window_calls, segment_calls }) |program| for (program) |call| for (call.args) |named| try expectNoExl3(named.arg);
+    for ([_][]const calls.Call{ window_calls, segment_calls }) |program| for (program) |call| for (call.args) |named| try expectNoExl3(&floats, named.arg);
     // the widths the fixture holds: every projection keeps its EXL3 group and no float launch is emitted
     const kept = try plainLaunches(a, try block.emit(a, &c, &try widths(a), .{}, &.{2}, 8, 0, false));
     try t.expectEqual(@as(usize, 0), kept.count());
+}
+
+test "a float Engram wkv runs on `_plain` over the hashed rows, in a decode window and in a prompt segment" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var w = try widths(a);
+    const c: Config = .{};
+    const K: i64 = @as(i64, c.hashCols()) * c.engram_head_dim;
+    const N: i64 = (@as(i64, c.engram_max_ngram) + 1) * c.hidden;
+    try w.gm.put(a, 14, .{ (1 << 4) | (1 << 6) | (1 << 8), (1 << 4) | (1 << 10) });
+    // the fixture keeps layer 14's EXL3 wkv: no float launch until the width table records 0
+    try t.expectEqual(@as(?u32, 10), w.dense.get("L14.engram.wkv"));
+    try t.expectEqual(@as(usize, 0), (try plainLaunches(a, try block.emit(a, &c, &w, .{}, &.{14}, 8, 0, false))).count());
+    try w.dense.put(a, "L14.engram.wkv", 0);
+    const window = try block.emit(a, &c, &w, .{}, &.{14}, 8, 0, false);
+    const segment = try @import("block_prefill.zig").emitPrefill(a, &c, &w, .{}, &.{14}, 64, 0, false);
+    for ([_][]const calls.Call{ window, segment }) |program| {
+        const launches = try plainLaunches(a, program);
+        try t.expectEqual(@as(usize, 1), launches.count());
+        const wkv = launches.get("L14.engram.wkv.plain") orelse return error.TestUnexpectedResult;
+        try t.expectEqualStrings("L.engram.rows", wkv.args[0].arg.t.role.buf);
+        try t.expectEqualStrings("L.engram.kv", wkv.args[4].arg.t.role.buf);
+        try t.expectEqual(K, wkv.args[5].arg.i);
+        try t.expectEqual(N, wkv.args[6].arg.i);
+        try t.expectEqual(@as(i64, 0), wkv.args[4].arg.t.offset);
+        for (program) |call| for (call.args) |named| try expectNoExl3(&.{"L14.engram.wkv"}, named.arg);
+    }
 }
 
 test "a float projection's L2 prefetch source is its fp32 matrix whole, never its EXL3 parts" {
@@ -281,7 +312,7 @@ test "a float projection's L2 prefetch source is its fp32 matrix whole, never it
     const a = arena.allocator();
     var w = try widths(a);
     const c: Config = .{};
-    for (@import("float_linear.zig").projections) |proj| try w.dense.put(a, try std.fmt.allocPrint(a, "L2.attn.{s}", .{proj}), 0);
+    for (@import("float_linear.zig").projections) |proj| try w.dense.put(a, try std.fmt.allocPrint(a, "L2.{s}", .{proj}), 0);
     var e: block.Emitter = .{ .a = a, .cfg = &c, .w = &w, .o = .{}, .n = 1, .start = 0 };
     const srcs = try e.l2pfSources(2, .x);
     // the x and q groups' float members; ix_wk has no prefetch site
@@ -308,7 +339,7 @@ test "with `r1` a float ix_wq_b reads the q rows its own `_rms` launch normed" {
     const a = arena.allocator();
     var w = try widths(a);
     const c: Config = .{};
-    for (@import("float_linear.zig").projections) |proj| try w.dense.put(a, try std.fmt.allocPrint(a, "L2.attn.{s}", .{proj}), 0);
+    for (@import("float_linear.zig").projections) |proj| try w.dense.put(a, try std.fmt.allocPrint(a, "L2.{s}", .{proj}), 0);
     // RMS_FOLD hands the indexer unnormed rows, and no rot_in is in a float projection's path to norm them
     var normed: ?[]const u8 = null;
     var plain_x: ?[]const u8 = null;
