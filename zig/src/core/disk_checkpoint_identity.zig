@@ -48,6 +48,7 @@ fn checkpointMode(h: anytype, a: Allocator, io: std.Io, dir: []const u8, root: ?
     const digest_cache: digests.Cache = .{ .root = root };
     if (selection == .serving) try promptFiles(h, a, io, dir);
     var indexed: std.StringArrayHashMapUnmanaged(void) = .empty;
+    var has_index = false;
     for ([_][]const u8{ "config.json", "model.safetensors.index.json" }) |name| {
         const path = try std.fs.path.join(scratch, &.{ dir, name });
         const bytes = std.Io.Dir.cwd().readFileAlloc(io, path, scratch, .limited(1 << 26)) catch |e| switch (e) {
@@ -60,6 +61,7 @@ fn checkpointMode(h: anytype, a: Allocator, io: std.Io, dir: []const u8, root: ?
             const parsed = try std.json.parseFromSliceLeaky(std.json.Value, scratch, bytes, .{});
             const map = try @import("checkpoint_index.zig").weightMap(parsed);
             for (map.values()) |value| try indexed.put(scratch, value.string, {});
+            has_index = true;
         }
     }
     var names: std.ArrayList([]const u8) = .empty;
@@ -67,12 +69,9 @@ fn checkpointMode(h: anytype, a: Allocator, io: std.Io, dir: []const u8, root: ?
     defer d.close(io);
     var tfq3_records = false;
     if (selection == .loader) {
-        const paths = try @import("checkpoint.zig").shardFiles(scratch, io, dir);
-        // each shard's path below `dir` as the index names it: a nested shard keeps its directories, not a root twin's
-        for (paths) |path| {
-            if (path.len <= dir.len or !std.mem.startsWith(u8, path, dir) or path[dir.len] != '/') return error.ShardOutsideCheckpoint;
-            try names.append(scratch, path[dir.len + 1 ..]);
-        }
+        // Checkpoint.openModel's shards: those the index just hashed names, nested ones by their whole path
+        try names.appendSlice(scratch, if (has_index) indexed.keys() else try @import("checkpoint_plan.zig").listed(scratch, io, dir));
+        if (names.items.len == 0) return error.NoSafetensors;
     } else {
         try names.appendSlice(scratch, indexed.keys());
         var it = d.iterate();
