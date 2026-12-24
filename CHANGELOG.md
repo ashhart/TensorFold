@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Core:** Add SM-count-aware M/N tile planner and weight-stationary L2-swizzled CTA rasterization module (cta_raster) (#11688).
+
 - **Core Lanes:** Add opt-in fixed draft depth per lane (Model.lane_depth) for batch-invariant speculative decode up to 32 concurrent lanes (#11687).
 
 - **Kimi-K3.1:** Add DFlash2 tap-plane contract and opt-in Metal tap-buffer plumbing (#11685).
