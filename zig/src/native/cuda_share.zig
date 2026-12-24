@@ -9,24 +9,12 @@ const Limits = api.prompt_radix.Limits;
 const kolibri = @import("kolibri1").native;
 const spark = @import("spark25").native;
 
-fn eligible(model: []const u8) bool {
-    return std.mem.eql(u8, model, kolibri.model_type) or std.mem.eql(u8, model, spark.model_type);
-}
+const preflight = @import("cuda_share_refusal.zig");
+const eligible = preflight.eligible;
 
 /// Only consulted for automatic spill. Keep Spark2.5's restartable SSD store wherever #3619 can open it.
 pub fn beforeSpill(model: []const u8) bool {
     return eligible(model) and !std.mem.eql(u8, model, spark.model_type);
-}
-
-/// Refuse an explicit conflict at backend admission, before opening a device or queueing work.
-pub fn explicitRefusal(o: api.Open) ?[]const u8 {
-    if (!eligible(o.model_type) or (o.learn == null and !o.learn_conversations)) return null;
-    const count = hooks.sharing() catch return "TF_KV_SHARE needs a nonnegative state count";
-    return conflict(o, count);
-}
-
-fn conflict(o: api.Open, count: usize) ?[]const u8 {
-    return if (count > 0) hooks.learnRefusal(o.learn != null, o.learn_conversations) else null;
 }
 
 pub const Choice = struct {
@@ -138,13 +126,11 @@ test "CUDA cache default: sharing only on Kolibri-1 and Spark2.5, explicit zero 
     }
 }
 
-test "CUDA cache default: implicit learning falls back and explicit sharing refuses by name" {
+test "CUDA cache default: implicit learning falls back and names the conflicting option" {
     var p: ?kv.Plan = null;
     var o: api.Open = .{ .dir = "d", .model_type = "spark2_5", .learn = "disk" };
     for ([_][]const u8{ "--learn", "--learn-conversations" }, 0..) |flag, i| {
         o.learn_conversations = i == 1;
-        try testing.expectStringStartsWith(conflict(o, 4).?, flag);
-        try testing.expect(conflict(o, 0) == null);
         const line = try Fixture.choose(o, null, &p).text(testing.allocator, "base");
         defer testing.allocator.free(line);
         try testing.expectStringStartsWith(line, "base, TF_KV_SHARE copies: ");
@@ -257,6 +243,16 @@ test "CUDA cache default: real layouts, explicit rollback and the backend learni
         try testing.expectStringStartsWith(@import("cuda_refusal.zig").backend(o).?, "--learn ");
         o.learn_conversations = true;
         try testing.expectStringStartsWith(@import("cuda_refusal.zig").backend(o).?, "--learn-conversations ");
+        for ([_][:0]const u8{ "0", "000", "", "  " }) |v| {
+            try testing.expectEqual(0, env.setenv(name, v, 1));
+            try testing.expect(preflight.explicitRefusal(o) == null);
+        }
+        try testing.expectEqual(0, env.unsetenv(name));
+        try testing.expect(preflight.explicitRefusal(o) == null);
+        try testing.expectEqual(0, env.setenv(name, "bad", 1));
+        try testing.expectStringStartsWith(preflight.explicitRefusal(o).?, "TF_KV_SHARE");
+        o.model_type = "kolibri1_1";
+        try testing.expect(preflight.explicitRefusal(o) == null);
         try testing.expect(limits.snaps > 0 and limits.pages > 0);
     }
 }
