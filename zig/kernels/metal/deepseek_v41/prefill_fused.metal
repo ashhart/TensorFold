@@ -1,16 +1,9 @@
-// DeepSeek-V4.1 M5+ lossless fused prefill kernels: NAX hcmix, prenorm/post+actq, actq_v8, inplace RoPE, joinpost.
+// DeepSeek-V4.1 M5+ lossless fused prefill kernels: prenorm/post+actq, actq_v8, inplace RoPE, joinpost.
 #include <metal_stdlib>
 using namespace metal;
 #pragma clang fp contract(off)
 
-#if defined(__METAL_VERSION__) && (__METAL_VERSION__ >= 400)
-#include <metal_tensor>
-#include <MetalPerformancePrimitives/MetalPerformancePrimitives.h>
-#endif
-
 #define TF_PF_TG 256u
-#define TF_PF_MULT 4u
-#define TF_PF_MIX 24u
 
 inline float tf_pf_pow2(int e) { return as_type<float>(uint(e + 127) << 23); }
 
@@ -70,133 +63,23 @@ inline void tf_pf_actq8(float4 v0, float4 v1, thread bfloat4& o0, thread bfloat4
                tf_pf_q1(v1.z, inv_s, s, bad), tf_pf_q1(v1.w, inv_s, s, bad));
 }
 
-struct TfPfHcMixArgs {
-  uint dim, rows, iters;
-  float eps, hc_eps, alpha;
-};
-
-#if defined(__METAL_VERSION__) && (__METAL_VERSION__ >= 400)
-// Multi-row Metal 4 NAX hcmix (BM=32, BN=32, BK=64, 4-SG, 16 KiB TGSM): shares FN [24][dim] across 32 rows.
-[[kernel, max_total_threads_per_threadgroup(128)]] void tf_dsv41_pf_hcmix_nax(
-    const device bfloat* X [[buffer(0)]], const device float* FN [[buffer(1)]],
-    const device float* SCALE [[buffer(2)]], const device float* BASE [[buffer(3)]],
-    device float* PRE [[buffer(4)]], device float* POST [[buffer(5)]],
-    device float* COMB [[buffer(6)]], constant TfPfHcMixArgs& a [[buffer(7)]],
-    uint tg [[threadgroup_position_in_grid]], uint tid [[thread_index_in_threadgroup]]) {
-  constexpr uint BM = 32u, BN = 32u, BK = 64u;
-  const uint r0 = tg * BM;
-  if (r0 >= a.rows) return;
-  const uint r_lim = min(BM, a.rows - r0);
-
-  // 8 KiB Xtg (float) + 8 KiB Ftg (float) = 16.0 KiB TGSM (2 TGs/core); rows 24..31 of Ftg stay zero.
-  alignas(16) threadgroup float Xtg[BM * BK];
-  alignas(16) threadgroup float Ftg[BN * BK];
-
-  {
-    const uint m = 24u + (tid >> 4u);
-    const uint k4 = tid & 15u;
-    *(threadgroup float4*)(Ftg + m * BK + k4 * 4u) = float4(0.0f);
-  }
-
-  constexpr auto desc = mpp::tensor_ops::matmul2d_descriptor(
-      int(BM), int(BN), int(BK), false, true, false,
-      mpp::tensor_ops::matmul2d_descriptor::mode::multiply_accumulate);
-  mpp::tensor_ops::matmul2d<desc, metal::execution_simdgroups<4>> op;
-  auto tX = metal::tensor<threadgroup float, metal::extents<int, int(BK), int(BM)>, metal::tensor_inline>(
-      Xtg, metal::extents<int, int(BK), int(BM)>{});
-  auto tF = metal::tensor<threadgroup float, metal::extents<int, int(BK), int(BN)>, metal::tensor_inline>(
-      Ftg, metal::extents<int, int(BK), int(BN)>{});
-  auto acc = op.template get_destination_cooperative_tensor<decltype(tX), decltype(tF), float>();
-  _Pragma("clang loop unroll(full)") for (ushort i = 0; i < acc.get_capacity(); ++i) acc[i] = 0.0f;
-
-  // 128 threads = 32 rows x 4 quarters (16 bf16 = 2 uint4 per thread per K-step).
-  const uint rl = tid >> 2u;
-  const uint q4 = tid & 3u;
-  const bool row_ok = rl < r_lim;
-  const device bfloat* xrow = X + ulong(r0 + min(rl, r_lim - 1u)) * a.dim;
-  float ss_q = 0.0f;
-
-  for (uint k = 0u; k < a.dim; k += BK) {
-    threadgroup float4* xd = (threadgroup float4*)(Xtg + rl * BK + q4 * 16u);
-    if (row_ok) {
-      const device uint4* xs = (const device uint4*)(xrow + k + q4 * 16u);
-      _Pragma("clang loop unroll(full)") for (uint u = 0u; u < 2u; ++u) {
-        const uint4 v = xs[u];
-        const float4 f0 = float4(float2(as_type<bfloat2>(v[0])), float2(as_type<bfloat2>(v[1])));
-        const float4 f1 = float4(float2(as_type<bfloat2>(v[2])), float2(as_type<bfloat2>(v[3])));
-        xd[2u * u] = f0;
-        xd[2u * u + 1u] = f1;
-        ss_q += (f0.x * f0.x + f0.y * f0.y) + (f0.z * f0.z + f0.w * f0.w) +
-                (f1.x * f1.x + f1.y * f1.y) + (f1.z * f1.z + f1.w * f1.w);
-      }
-    } else {
-      _Pragma("clang loop unroll(full)") for (uint u = 0u; u < 4u; ++u) xd[u] = float4(0.0f);
-    }
-
-    _Pragma("clang loop unroll(full)") for (uint j = 0u; j < 3u; ++j) {
-      const uint idx = j * 128u + tid;
-      *(threadgroup float4*)(Ftg + (idx >> 4u) * BK + (idx & 15u) * 4u) =
-          *(const device float4*)(FN + ulong(idx >> 4u) * a.dim + k + (idx & 15u) * 4u);
-    }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    op.run(tX, tF, acc);
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-  }
-
-  // Fold the 4 quarters of each row's ss (all 4 lanes are in the same simdgroup).
-  float ss_row = ss_q + simd_shuffle_xor(ss_q, ushort(1));
-  ss_row += simd_shuffle_xor(ss_row, ushort(2));
-  threadgroup float* dot_tg = Ftg; // 32*24 = 768 floats + 32 ss = 800 <= 2048 floats.
-  threadgroup float* ss_tg = Ftg + BM * TF_PF_MIX;
-  if (q4 == 0u) ss_tg[rl] = ss_row;
-  _Pragma("clang loop unroll(full)") for (ushort i = 0; i < acc.get_capacity(); ++i) {
-    if (!acc.is_valid_element(i)) continue;
-    auto idx = acc.get_multidimensional_index(i);
-    const uint m = uint(idx[0]), rloc = uint(idx[1]);
-    if (m < TF_PF_MIX) dot_tg[rloc * TF_PF_MIX + m] = acc[i];
-  }
-  threadgroup_barrier(mem_flags::mem_threadgroup);
-
-  if (tid >= r_lim) return;
-  const uint r = r0 + tid;
-  const float inv = precise::rsqrt(ss_tg[tid] / float(a.dim) + a.eps);
-  float mix[TF_PF_MIX];
-  for (uint m = 0u; m < TF_PF_MIX; ++m) mix[m] = dot_tg[tid * TF_PF_MIX + m] * inv;
-
-  float c[TF_PF_MULT][TF_PF_MULT];
-  for (uint j = 0u; j < TF_PF_MULT; ++j) {
-    PRE[r * TF_PF_MULT + j] = precise::divide(1.0f, 1.0f + precise::exp(-(mix[j] * SCALE[0] + BASE[j]))) + a.hc_eps;
-    const uint wj = 4u + j;
-    POST[r * TF_PF_MULT + j] = a.alpha * precise::divide(1.0f, 1.0f + precise::exp(-(mix[wj] * SCALE[1] + BASE[wj])));
-    for (uint k = 0u; k < TF_PF_MULT; ++k) c[j][k] = mix[8u + 4u * j + k] * SCALE[2] + BASE[8u + 4u * j + k];
-  }
-  for (uint j = 0u; j < TF_PF_MULT; ++j) {
-    const float mx = max(max(c[j][0], c[j][1]), max(c[j][2], c[j][3]));
-    float s = 0.0f;
-    for (uint k = 0u; k < TF_PF_MULT; ++k) c[j][k] = precise::exp(c[j][k] - mx), s += c[j][k];
-    for (uint k = 0u; k < TF_PF_MULT; ++k) c[j][k] = precise::divide(c[j][k], s) + a.hc_eps;
-  }
-  for (uint it = 0u; it < a.iters; ++it) {
-    if (it > 0u) {
-      for (uint j = 0u; j < TF_PF_MULT; ++j) {
-        const float s = ((c[j][0] + c[j][1]) + c[j][2]) + c[j][3];
-        for (uint k = 0u; k < TF_PF_MULT; ++k) c[j][k] = precise::divide(c[j][k], s + a.hc_eps);
-      }
-    }
-    for (uint k = 0u; k < TF_PF_MULT; ++k) {
-      const float s = ((c[0][k] + c[1][k]) + c[2][k]) + c[3][k];
-      for (uint j = 0u; j < TF_PF_MULT; ++j) c[j][k] = precise::divide(c[j][k], s + a.hc_eps);
-    }
-  }
-  for (uint j = 0u; j < TF_PF_MULT; ++j)
-    for (uint k = 0u; k < TF_PF_MULT; ++k) COMB[r * 16u + 4u * j + k] = c[j][k];
-}
-#endif
-
 struct TfPfNormArgs {
   uint dim, rows;
   float eps;
 };
+
+// The rmsnorm launch's sum of squares: 256 chains (every 256th value), the adjacent-lane tree, eight parts in order.
+inline float tf_pf_sumsq(const threadgroup bfloat4* hs, threadgroup float* part, uint dim, uint t, uint lane, uint sg) {
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  float s = 0.0f;
+  for (uint i = t; i < dim; i += TF_PF_TG) { const float y = float(hs[i >> 2u][i & 3u]); s = s + y * y; }
+  for (ushort m = 1; m < 32; m *= 2) s += simd_shuffle_xor(s, m);
+  if (lane == 0u) part[sg] = s;
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  float tot = part[0];
+  for (uint k = 1u; k < 8u; ++k) tot += part[k];
+  return tot;
+}
 
 // Vectorized bfloat4 fused hc_pre + rmsnorm + act_quant (dim % 32 == 0, dim <= 256*4*NV4).
 template <uint NV4>
@@ -206,14 +89,13 @@ template <uint NV4>
     device bfloat* HQ [[buffer(4)]], constant TfPfNormArgs& a [[buffer(5)]],
     uint r [[threadgroup_position_in_grid]], uint t [[thread_index_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]], uint sg [[simdgroup_index_in_threadgroup]]) {
-  threadgroup float part[8];
+  threadgroup bfloat4 hs[256u * NV4]; threadgroup float part[8];
   const uint d4 = a.dim >> 2u;
   const device bfloat4* x = (const device bfloat4*)(X + ulong(r) * 4u * a.dim);
   const device float4* wt4 = (const device float4*)Wt;
   const device float* p = PRE + r * 4u;
   const float p0 = p[0], p1 = p[1], p2 = p[2], p3 = p[3];
   bfloat4 y[NV4];
-  float s = 0.0f;
   _Pragma("clang loop unroll(full)") for (uint j = 0u; j < NV4; ++j) {
     const uint i4 = t + 256u * j;
     if (i4 < d4) {
@@ -221,16 +103,10 @@ template <uint NV4>
                        p3 * float4(x[3u * d4 + i4]);
       const bfloat4 hb = bfloat4(h);
       y[j] = hb;
-      const float4 hf = float4(hb);
-      s += (hf.x * hf.x + hf.y * hf.y) + (hf.z * hf.z + hf.w * hf.w);
+      hs[i4] = hb;
     }
   }
-  s = simd_sum(s);
-  if (lane == 0u) part[sg] = s;
-  threadgroup_barrier(mem_flags::mem_threadgroup);
-  float tot = part[0];
-  for (uint k = 1u; k < 8u; ++k) tot += part[k];
-  const float inv = precise::rsqrt(tot / float(a.dim) + a.eps);
+  const float inv = precise::rsqrt(tf_pf_sumsq(hs, part, a.dim, t, lane, sg) / float(a.dim) + a.eps);
   device bfloat4* hn_row = (device bfloat4*)(HN + ulong(r) * a.dim);
   device bfloat4* hq_row = (device bfloat4*)(HQ + ulong(r) * a.dim);
   _Pragma("clang loop unroll(full)") for (uint j = 0u; j < NV4; ++j) {
@@ -258,7 +134,7 @@ template <uint NV4>
     device bfloat* HQ2 [[buffer(8)]], constant TfPfNormArgs& a [[buffer(9)]],
     uint r [[threadgroup_position_in_grid]], uint t [[thread_index_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]], uint sg [[simdgroup_index_in_threadgroup]]) {
-  threadgroup float part[8];
+  threadgroup bfloat4 hs[256u * NV4]; threadgroup float part[8];
   const uint d4 = a.dim >> 2u;
   const device bfloat4* br = (const device bfloat4*)(B + ulong(r) * a.dim);
   const device bfloat4* res = (const device bfloat4*)(RES + ulong(r) * 4u * a.dim);
@@ -275,7 +151,6 @@ template <uint NV4>
   const float c30 = c[12], c31 = c[13], c32 = c[14], c33 = c[15];
 
   bfloat4 y[NV4];
-  float s = 0.0f;
   _Pragma("clang loop unroll(full)") for (uint j = 0u; j < NV4; ++j) {
     const uint i4 = t + 256u * j;
     if (i4 < d4) {
@@ -294,16 +169,10 @@ template <uint NV4>
       x1[3u * d4 + i4] = v3;
       const bfloat4 hb = bfloat4(((p0 * float4(v0) + p1 * float4(v1)) + p2 * float4(v2)) + p3 * float4(v3));
       y[j] = hb;
-      const float4 hf = float4(hb);
-      s += (hf.x * hf.x + hf.y * hf.y) + (hf.z * hf.z + hf.w * hf.w);
+      hs[i4] = hb;
     }
   }
-  s = simd_sum(s);
-  if (lane == 0u) part[sg] = s;
-  threadgroup_barrier(mem_flags::mem_threadgroup);
-  float tot = part[0];
-  for (uint k = 1u; k < 8u; ++k) tot += part[k];
-  const float inv = precise::rsqrt(tot / float(a.dim) + a.eps);
+  const float inv = precise::rsqrt(tf_pf_sumsq(hs, part, a.dim, t, lane, sg) / float(a.dim) + a.eps);
   device bfloat4* hn_row = (device bfloat4*)(HN2 + ulong(r) * a.dim);
   device bfloat4* hq_row = (device bfloat4*)(HQ2 + ulong(r) * a.dim);
   _Pragma("clang loop unroll(full)") for (uint j = 0u; j < NV4; ++j) {

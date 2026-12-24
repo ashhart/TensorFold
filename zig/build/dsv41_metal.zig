@@ -417,4 +417,14 @@ pub fn steps(b: *std.Build, metal: *std.Build.Module, sources: *std.Build.Module
     const sgmm_run = b.addRunArtifact(b.addTest(.{ .root_module = sgmm_mod }));
     sgmm_run.has_side_effects = true;
     b.step("test-dsv41-csa2-sgmm", "DeepSeek-V4.1 Metal: pure Metal 3.2 simdgroup_matrix sparse CSA2 GPU parity and benchmark").dependOn(&sgmm_run.step);
+    const bytes_mod = b.createModule(.{
+        .root_source_file = b.path("zig/tests/dsv41_metal/turbo_bytes_test.zig"),
+        .target = b.graph.host,
+        .optimize = .ReleaseSafe,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "dsv41_metal", .module = quick.pkg }, .{ .name = "metal", .module = metal }, .{ .name = "dsv41", .module = quick.host }, .{ .name = "kernel_sources", .module = sources } },
+    });
+    const bytes_run = b.addRunArtifact(b.addTest(.{ .root_module = bytes_mod }));
+    bytes_run.has_side_effects = true;
+    b.step("test-dsv41-turbo-bytes", "DeepSeek-V4.1 Metal: each M5+ turbo decode launch writes the bytes of the launches it replaces").dependOn(&bytes_run.step);
 }

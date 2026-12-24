@@ -50,12 +50,9 @@ pub fn encodeFused(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer
     const route: ex.Route = .{ .ids = cv(ex.Ref, s.picks), .weights = cv(ex.Ref, s.wts), .slots = cv(ex.Ref, s.plan[0]), .nslots = cv(ex.Ref, s.plan[1]), .pairs = cv(ex.Ref, s.plan[2]), .where = cv(ex.Ref, s.plan[3]) };
     const rt = @import("non_bos_guard.zig").decode(x, w);
     const table: ex.Ref = .{ .buf = w.table };
-    const turbo_gate = sh.plan != null and x.p.decode_turbo != null and R >= 1 and R <= pipelines.max_rows and R * sh.topk <= 256 and sh.experts <= 384 and sh.topk <= 6 and c.hidden % 8 == 0;
     if (sh.plan) |pp| {
         // the gate's logits, route and plan in one launch beside the shared FP8 w1 and w3 and act_quant(x)
-        if (turbo_gate) {
-            pipelines.decode_turbo.gatePlan(&x.p.decode_turbo.?, e, rt, s.plan, s.hn2, w.gate_w, s.sync, R, c.hidden, sh.experts, sh.topk, c.routed_scale);
-        } else if (sh.plan_256 != null and sh.experts <= 512 and R <= 64) {
+        if (sh.plan_256 != null and sh.experts <= 512 and R <= 64) {
             g.gatePlan256(sh.plan_256.?, e, rt, s.plan, s.hn2, w.gate_w, s.sync, R, c.hidden, sh.experts, sh.topk, c.routed_scale);
         } else {
             g.gatePlan(pp, e, rt, s.plan, s.hn2, w.gate_w, s.sync, R, c.hidden, sh.experts, sh.topk, c.routed_scale);
