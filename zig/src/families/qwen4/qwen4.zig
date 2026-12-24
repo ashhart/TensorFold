@@ -268,6 +268,7 @@ test {
     _ = @import("hc_cascade_runtime_test.zig");
     _ = @import("exl3_checkpoint_test.zig");
     _ = @import("metal_hc_slice_test.zig");
+    _ = @import("metal_outgate_slice_test.zig");
     _ = @import("metal_exl3_lru_test.zig");
     _ = @import("metal_exl3_lru_reclaim_test.zig");
     _ = @import("safetensors_moe_test.zig");
