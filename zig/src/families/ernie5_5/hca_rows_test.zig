@@ -14,7 +14,7 @@ fn checkChunk(store: state.Store, p0: usize, n: usize) !void {
     const a = try rows.plan(n, width, 0);
     const b = try rows.plan(n, width, 1);
     try t.expectEqualSlices(rows.Transfer, a.transfers(), b.transfers());
-    if (n <= 8 or n % 2 != 0) {
+    if (n <= 8) {
         for ([_]rows.Plan{ a, b }) |p| {
             try t.expect(!p.local);
             try t.expectEqual(n, p.count);
@@ -27,21 +27,23 @@ fn checkChunk(store: state.Store, p0: usize, n: usize) !void {
         return;
     }
     try t.expect(a.local and b.local);
-    try t.expectEqual(b.first, a.count);
+    const slot = (n + 1) / 2; // an odd chunk's first rank finishes one row more
+    try t.expectEqual(slot, a.count);
+    try t.expectEqual(slot, b.first);
     try t.expectEqual(n, b.first + b.count);
-    try t.expectEqualSlices(rows.Transfer, &.{.{ .kind = .hidden_bf16, .bytes = n * 4096 }}, a.transfers());
+    try t.expectEqualSlices(rows.Transfer, &.{.{ .kind = .hidden_bf16, .bytes = slot * 8192 }}, a.transfers());
     for ([_]rows.Plan{ a, b }, 0..) |p, rank| {
         try p.validate(n, width, rank);
-        const m = n / 2;
-        try t.expectEqual(rank * m, p.first);
-        try t.expectEqual(rank * m * 4096 * 2, p.x);
-        try t.expectEqual(rank * m * 1024 * 2, p.qrn);
+        const m = p.count;
+        try t.expectEqual(slot, p.slot);
+        try t.expectEqual(rank * slot, p.first);
+        try t.expectEqual(rank * slot * 4096 * 2, p.x);
+        try t.expectEqual(rank * slot * 1024 * 2, p.qrn);
         try t.expectEqual(m * 32 * 512 * 2, p.o[1]);
-        try t.expectEqual(n * 32 * 512 * 2, p.o[1] * 2);
         try t.expectEqual(m * 512 * 16 * 4, p.z_stride);
         try t.expectEqual(m * 4096 * 4, p.wb_stride);
         for (0..m) |r| {
-            const absolute = p0 + rank * m + r;
+            const absolute = p0 + rank * slot + r;
             try t.expectEqual(absolute, p0 + p.pos / 4 + r);
             const at = p.tok / 4 + r * width;
             const used: usize = @intCast(cnt[p.cnt / 4 + r]);
@@ -59,7 +61,7 @@ fn checkChunk(store: state.Store, p0: usize, n: usize) !void {
 test "HCA rows: sequential chunks, wrapped windows, compression and page boundaries" {
     const store: state.Store = .{ .positions = 40960, .chunk = 2048 };
     var pos: usize = 0;
-    for ([_]usize{ 2048, 2048, 2048, 1856, 1280, 1024, 832, 256, 10, 1023, 9, 1 }) |n| {
+    for ([_]usize{ 2048, 2047, 2048, 1857, 1280, 1024, 832, 256, 10, 1023, 9, 1 }) |n| {
         try checkChunk(store, pos, n);
         pos += n;
     }
@@ -100,6 +102,12 @@ test "HCA rows: reject shifted row, alias, whole-batch stride and mismatched exc
         var p = good;
         @field(p, name) *= 2;
         try t.expectError(error.InvalidRows, p.validate(2048, 448, 1));
+    }
+    const odd = try rows.plan(2001, 448, 1);
+    inline for (.{ "first", "count", "slot" }) |name| {
+        var p = odd;
+        @field(p, name) = if (@field(odd, name) == 1000) 1001 else 1000;
+        try t.expectError(error.InvalidRows, p.validate(2001, 448, 1));
     }
     var mismatch = good;
     mismatch.ops[0].bytes *= 2;

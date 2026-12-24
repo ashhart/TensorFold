@@ -136,7 +136,7 @@ fn rowPass(x: Device, f: Fam, dd: anytype, rk: []const Rank, sp: anytype, wrong:
     var w: [2]fam.moe_local.Wire = undefined;
     for (rk, &b, &w, 0..) |r, *bi, *wi, i| {
         bi.* = moeBufs(r, dd, sp.alone + i * 2 * T * latent * 4, sp.shalves);
-        wi.* = .{ .rank = i, .world = 2, .rows = T / 2, .latent = latent };
+        wi.* = .{ .rank = i, .world = 2, .rows = T / 2, .total = T, .latent = latent };
         try x.mhc.pre(s, dd.x, dd.fnw, dd.sc, dd.base, dd.hcw, r.post, r.comb, r.h, .{ .rows = T }, ref.params);
         try fam.forward.moeShared(f.k, f.x, s, f.c, f.w, bi.*, r.h, T);
         try fam.moe_local.parts(f.x, s, f.c, f.w, bi.*, wi.*);
