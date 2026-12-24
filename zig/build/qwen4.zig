@@ -272,6 +272,7 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     b.step("test-qwen4-projection-prefill-host", "CUDA prefill symbols, default constructor transcript and budgeted copies")
         .dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = gdn_host, .filters = &.{"Qwen4 projection"} })).step);
     const actual_metal = b.createModule(.{ .root_source_file = b.path("zig/src/metal/metal.zig"), .target = b.graph.host });
+    family.addImport("metal", actual_metal);
     const contract_shim = b.addWriteFiles().add("qwen4_contract_shim.zig", "const c = @import(\"owner\").contract;\npub const gates = c.gates;\npub const spec = c.spec;\npub const rows = c.rows;\n");
     const contract_mod = b.createModule(.{ .root_source_file = contract_shim, .target = b.graph.host, .optimize = .Debug, .imports = &.{.{ .name = "owner", .module = core }} });
     const nax_contract_mod = b.createModule(.{ .root_source_file = b.path("zig/tests/contract/metal_qwen4_nax_compile.zig"), .target = b.graph.host, .optimize = .Debug, .link_libc = true, .imports = &.{ .{ .name = "metal", .module = actual_metal }, .{ .name = "contract", .module = contract_mod }, .{ .name = "qwen4", .module = m } } });

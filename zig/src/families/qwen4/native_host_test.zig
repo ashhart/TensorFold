@@ -13,7 +13,7 @@ const P = struct {
     a: std.mem.Allocator,
     storage: support.B = .{},
     var opens: usize = 0;
-    var freed: usize = 0;
+    pub var freed: usize = 0;
     var live: ?*Self = null;
     var pinned_room: u64 = std.math.maxInt(u64);
     pub fn pinnedRoom(_: *Self, _: std.mem.Allocator, _: std.Io) !u64 {
@@ -101,6 +101,10 @@ test "Qwen4 native host: advertised capabilities, real shared host startup and f
     try t.expect(H.recover());
     try t.expectEqual(@as(usize, 1), P.freed);
     try t.expect(P.live == null);
+}
+
+test "Qwen4 native host: advertised cache closes and reopens after a retired Metal fault" {
+    try @import("native_host_retire_test.zig").run(P);
 }
 
 const PV = struct {
