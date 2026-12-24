@@ -196,6 +196,17 @@ fn trail(gpu: Gpu, e: *glm.engine.Engine, ids: []const u32, out: [][]u16) !void 
     }
 }
 
+/// Every rank runs this check, so each keeps and drops its own state: rank 0 has nothing to tell the others.
+fn keepHere(e: *glm.engine.Engine) !u64 {
+    defer e.announce = 0;
+    return e.keepState();
+}
+
+fn dropHere(e: *glm.engine.Engine, id: u64) void {
+    e.dropState(id);
+    e.dropped.clearRetainingCapacity();
+}
+
 /// Resumed equals fresh, byte for byte, for 140 steps: past the 128-token window's wrap, and past the key rows' move.
 fn resumed(gpu: Gpu, a: std.mem.Allocator, e: *glm.engine.Engine, ids: []const u32) !void {
     const D = e.c.hidden;
@@ -217,7 +228,7 @@ fn resumed(gpu: Gpu, a: std.mem.Allocator, e: *glm.engine.Engine, ids: []const u
         try e.begin(null);
         _ = try e.prefill(ids[0..c[0]], null, null, null);
         try trail(gpu, e, ids[c[0]..], again[0..c[1]]);
-        const id = try e.keepState();
+        const id = try keepHere(e);
         try trail(gpu, e, ids[at..], fresh);
         try e.restoreState(id); // from the slot it was kept in
         try trail(gpu, e, ids[at..], again);
@@ -228,7 +239,7 @@ fn resumed(gpu: Gpu, a: std.mem.Allocator, e: *glm.engine.Engine, ids: []const u
         try e.restoreState(id);
         try trail(gpu, e, ids[at..], again);
         try same.rows(fresh, again, "after another prompt", at);
-        e.dropState(id);
+        dropHere(e, id);
     }
     // a prompt resumed at its first cut, against the whole prompt at once
     const cut = glm.engine.prompt_rows;
@@ -238,17 +249,43 @@ fn resumed(gpu: Gpu, a: std.mem.Allocator, e: *glm.engine.Engine, ids: []const u
     try trail(gpu, e, ids[len..], fresh);
     try e.begin(null);
     _ = try e.prefill(ids[0..cut], null, null, null);
-    const id = try e.keepState();
+    const id = try keepHere(e);
     try e.begin(null);
     _ = try e.prefill(ids[150..400], null, null, null);
     try e.begin(null);
     _ = try e.prefill(ids[0..len], .{ .id = id, .at = cut }, null, null);
     try trail(gpu, e, ids[len..], again);
     try same.rows(fresh, again, "as a prompt", cut);
-    e.dropState(id);
+    dropHere(e, id);
 }
 
-/// `glm-loop-check <ckpt> <refs> <layers>`: a prompt after `layers` runs; with every layer, 140 steps and resumes.
+/// `glm-loop-resume <ckpt> <refs> <rank> <world> <id file>`: `resumed` on every rank of two or more, one a GPU.
+pub fn resumeRun(gpu: Gpu, checkpoint: []const u8, refs: []const u8, rank: c_int, world: c_int, id_path: []const u8) !void {
+    var arena = std.heap.ArenaAllocator.init(gpu.gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var lib = try cuda.nccl.Library.open();
+    defer lib.close();
+    const comm = try @import("glm_lanes_tests.zig").openComm(gpu, &lib, rank, world, id_path);
+    defer _ = lib.api.ncclCommDestroy(comm);
+    var problem: []const u8 = "";
+    var set = glm.ranks.Settings.read(&glm.ranks.environment, &problem) catch |err| {
+        std.debug.print("REFUSE {s}\n", .{problem});
+        return err;
+    };
+    set.pair = false;
+    const e = try glm.engine.Engine.init(gpu.gpa, gpu.io, gpu.d, gpu.ctx, checkpoint, &lib, comm, @intCast(rank), @intCast(world), .{ .capacity = 4096, .mtp = false, .settings = set });
+    defer e.deinit();
+    try check.expect(e.c.loop.body > 0, "glm-loop-resume takes a glm_loop checkpoint", .{});
+    var fp32 = try core.Checkpoint.openModelPrefix(gpu.gpa, gpu.io, try std.fs.path.join(a, &.{ refs, "fp32" }), "ids");
+    defer core.checkpoint.cache.close(&fp32);
+    const x = try fp32.get("ids");
+    const ids = try a.alloc(u32, x.bytes.len / 4);
+    @memcpy(std.mem.sliceAsBytes(ids), x.bytes);
+    try resumed(gpu, a, e, ids);
+}
+
+/// `glm-loop-check <ckpt> <refs> <layers>`: a prompt after `layers` runs; with every layer, 140 steps too.
 pub fn run(gpu: Gpu, checkpoint: []const u8, refs: []const u8, layers_text: []const u8) !void {
     var arena = std.heap.ArenaAllocator.init(gpu.gpa);
     defer arena.deinit();
@@ -279,7 +316,6 @@ pub fn run(gpu: Gpu, checkpoint: []const u8, refs: []const u8, layers_text: []co
     @memcpy(std.mem.sliceAsBytes(ids), ids_t.bytes);
     const both: Refs = .{ .fp32 = &fp32, .bf16 = &bf16 };
     const whole = layers == e.c.layers;
-    if (whole) try resumed(gpu, a, e, ids);
     for ([_]usize{ 0, 3 }) |drafts| for (prompts) |p| {
         if (drafts > 0 and !whole) continue;
         try e.begin(null);
