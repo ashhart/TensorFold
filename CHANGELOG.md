@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- feat(hy4_flash,cuda): load RadixArk Hy4.1-flash-NVFP4 checkpoints with BF16 dense and shared experts (#11622). Thanks to @aakaash9.
+
 - tools: add a zero-lossy static CI gate to pr_check (#11693).
 
 - **Core:** Add SM-count-aware M/N tile planner and weight-stationary L2-swizzled CTA rasterization module (cta_raster) (#11688).
