@@ -52,7 +52,8 @@ pub fn images(b: *std.Build, runner: *std.Build.Step.Compile, controls: ?std.Bui
     const install = @import("kernel_contract.zig").cuda(b, runner, controls, volta_controls, h3, h3_image);
     @import("thor_union.zig").target(b, runner, nvcc, version, sms, install);
     @import("nemochonk_tp_contract.zig").target(b, runner, prebuilt, nvcc, version, sms, install);
-    q4wide(b, runner.root_module, runner.root_module.import_table.get("cuda").?);
+    const family = runner.root_module.import_table.get("qwen4").?;
+    runner.root_module.addImport("q4wide_kernels", family.import_table.get("q4wide_kernels").?);
     for (kernels, files) |k, file| {
         // nan_safety_tests.zig's probe of the TFQ headers, built with the shipped tfq5 unit's own flags
         if (std.mem.eql(u8, k.name, "tfq5")) {

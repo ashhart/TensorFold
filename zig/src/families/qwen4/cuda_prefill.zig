@@ -26,6 +26,7 @@ pub fn check(c: *const cfg.Config, p: *cfg.Problem) !void {
 pub fn supported(gpu: anytype) bool {
     const G = @TypeOf(gpu.*);
     if (comptime !@hasDecl(G, "supportsLastStateOnly") or !@hasField(G, "last_state_only")) return false;
+    if (comptime @hasField(G, "prompt")) if (gpu.prompt == null) return false;
     return gpu.supportsLastStateOnly();
 }
 
@@ -36,9 +37,17 @@ pub fn require(gpu: anytype, safetensors: bool, p: *cfg.Problem) !void {
 
 pub fn lastOnly(e: anytype, items: anytype, selection: HeadRows, prefill: bool, p: *cfg.Problem) !bool {
     if (!prefill or e.o.prefill_window == 0) return false;
+    if (comptime @hasField(@TypeOf(e.*), "c")) if (e.c.quant.mode != .fp8_block) return false;
     if (items.len != 1 or (selection != .none and selection != .last) or e.trace != null or
         e.loop4hc != null or e.hc_cascade != null or !supported(&e.gpu))
         return p.reject(name ++ " requires one untraced prompt segment, final or no logits and CUDA prompt kernels");
     if (items[0].tokens.len > admission.prefillWindow(e.o)) return error.Qwen4BatchWindow;
     return true;
+}
+
+/// Keep the opt-in prompt dispatch scoped to its forward call, independently of final-state decode.
+pub fn activate(gpu: anytype, last_only: bool, prompt: bool) void {
+    const G = @TypeOf(gpu.*);
+    if (comptime @hasField(G, "last_state_only")) gpu.last_state_only = last_only;
+    if (comptime @hasField(G, "prompt_active")) gpu.prompt_active = prompt;
 }
