@@ -265,6 +265,9 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
             if (e.mapped_selection) |selection| cache = selection.cache;
             h.d = try platform.drawer(a, e.c.vocab, try @import("native_admission.zig").verifyRows(e.o), e.o.streams);
             h.drawer_ready = true;
+            if (comptime @hasDecl(D, "attachFastArgmax") and @hasField(@TypeOf(e.gpu), "hc_opt")) {
+                h.d.attachFastArgmax(e.gpu.hc_opt.argmax_part, e.gpu.hc_opt.argmax_final);
+            }
             h.adapter = try A.init(a, e, &h.d);
             h.hooks = .{ .adapter = &h.adapter };
             h.adapter_ready = true;

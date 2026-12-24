@@ -253,6 +253,8 @@ jobs:
       - name: zig build test-host-a
         if: ${{ github.event_name != 'pull_request' }}
         run: zig build -Dfixed-cpu test-host-a fuzz-cortheon native-cpu --test-timeout 20m
+      - name: Qwen4 wide GDN 0-ULP host replay
+        run: python3 tools/tests/test_qwen4_gdn_wide.py
       - name: Served Flash Next gate regressions
         run: python3 -m unittest discover -s tools/zig -p flashnext_batch_serve_test.py
       # The generated Engram tables: committing a table that its generator no longer reproduces is a silent drift.

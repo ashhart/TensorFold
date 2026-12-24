@@ -98,6 +98,7 @@ pub const metal_attention_stage = @import("metal_attention_stage.zig");
 pub const metal_mtp_chain = @import("metal_mtp_chain.zig");
 pub const metal_qsa_splitk = @import("metal_qsa_splitk.zig");
 pub const cuda_gdn = @import("cuda_gdn.zig");
+pub const cuda_gdn_wide = @import("cuda_gdn_wide.zig");
 pub const gdn_reference = @import("gdn_reference.zig");
 pub const gdn_contract = @import("gdn_contract.zig");
 pub const exlr8_jobs_contract = @import("exlr8_jobs_contract.zig");

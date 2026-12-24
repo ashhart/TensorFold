@@ -19,6 +19,10 @@ fn isHcnGs64Pending(name: []const u8) bool {
     for (utq_cuda.qwen4_hcn_gs64) |r| if (std.mem.eql(u8, r.launch.name, name)) return true;
     return false;
 }
+fn isM1OptPending(name: []const u8) bool {
+    for (m1_opt.pending) |r| if (std.mem.eql(u8, r.launch.name, name)) return true;
+    return false;
+}
 test "Qwen4 CUDA receipts: fresh 13.0 resources fit five SMs without qualifying another compiler" {
     const t = std.testing;
     const a = t.allocator;
@@ -49,6 +53,12 @@ test "Qwen4 CUDA receipts: fresh 13.0 resources fit five SMs without qualifying 
             try t.expect(record.later_pending);
             try t.expectEqual(@as(usize, 0), try registry.checkCuda(a, &.{record}, true));
             for ([_]limits.Nvcc{ .{ .major = 13, .minor = 2 }, .{ .major = 13, .minor = 3 }, .{ .major = 14, .minor = 0 } }) |version|
+                try t.expectEqualDeep(registry.none, registry.usageFor(record, version));
+            continue;
+        }
+        if (isM1OptPending(record.launch.name)) {
+            // Post-#11440 0-ULP Qwen4 GDN/HC launches stay unmeasured until their first device receipt.
+            for ([_]?limits.Nvcc{ null, .{ .major = 13, .minor = 0 }, .{ .major = 13, .minor = 2 }, .{ .major = 13, .minor = 3 } }) |version|
                 try t.expectEqualDeep(registry.none, registry.usageFor(record, version));
             continue;
         }

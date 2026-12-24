@@ -408,29 +408,79 @@ test "Qwen4 CUDA wide prefill: GPU slices HC/pointwise ops past 128 rows and lau
     try t.expectEqual(@as(u32, 4), drv.launches[4].grid_x);
     try t.expectEqual(@as(u64, 0x10000000 + 256 * wide * 2), drv.launches[4].u64_args[0]);
 
+    // Wide rows > 128 take single-launch HcOpt paths when trace is off and preconditions hold.
     drv.launch_count = 0;
     try g.hcActivation(x, y, c.streams, false);
-    try t.expectEqual(@as(usize, 3), drv.launch_count);
-    try t.expectEqual(@as(c_int, 128), drv.launches[0].i32_args[0]);
-    try t.expectEqual(@as(c_int, 128), drv.launches[1].i32_args[0]);
-    try t.expectEqual(@as(c_int, 4), drv.launches[2].i32_args[0]);
+    try t.expectEqual(@as(usize, 1), drv.launch_count);
+    try t.expectEqual(@as(u32, @intCast((rows * wide + 255) / 256)), drv.launches[0].grid_x);
+    try t.expectEqual(@as(c_int, @intCast(rows)), drv.launches[0].i32_args[0]);
 
     drv.launch_count = 0;
     try g.hcMix(up, x, mixed, mix_sums);
-    try t.expectEqual(@as(usize, 3), drv.launch_count);
-    try t.expectEqual(@as(u32, 128), drv.launches[0].grid_x);
-    try t.expectEqual(@as(u32, 128), drv.launches[1].grid_x);
-    try t.expectEqual(@as(u32, 4), drv.launches[2].grid_x);
+    try t.expectEqual(@as(usize, 1), drv.launch_count);
+    try t.expectEqual(@as(u32, @intCast(rows)), drv.launches[0].grid_x);
 
     drv.launch_count = 0;
     try g.writeback(x, mixed, inj, y);
-    try t.expectEqual(@as(usize, 3), drv.launch_count);
-    try t.expectEqual(@as(c_int, 4), drv.launches[2].i32_args[0]);
+    try t.expectEqual(@as(usize, 1), drv.launch_count);
+    try t.expectEqual(@as(c_int, @intCast(rows)), drv.launches[0].i32_args[0]);
 
+    // Vectorized pointwise launches when hc_pw_vec is loaded and pointers are 16-byte aligned; unaligned falls back.
+    g.hc_opt.hc_pw_vec = .{ .d = &drv, .id = 0x6666 };
+    drv.launch_count = 0;
+    try g.writeback(x, mixed, inj, y);
+    try t.expectEqual(@as(usize, 1), drv.launch_count);
+    try t.expectEqual(@as(usize, 0x6666), drv.launches[0].func);
+    try t.expectEqual(@as(u32, @intCast(((c.hidden >> 3) + 255) / 256)), drv.launches[0].grid_x);
+    try t.expectEqual(@as(u32, @intCast(rows * c.streams)), drv.launches[0].grid_y);
+    var x_unaligned = x;
+    x_unaligned.buffer.ptr += 2;
+    drv.launch_count = 0;
+    try g.writeback(x_unaligned, mixed, inj, y);
+    try t.expectEqual(@as(usize, 1), drv.launch_count);
+    try t.expect(drv.launches[0].func != 0x6666);
+
+    // Wide SwiGLU takes 1 launch when dense_bound is true and falls back to 128-row slicing when false.
+    g.hc.?.dense_bound = true;
+    drv.launch_count = 0;
+    try g.swiglu(x, up, y);
+    try t.expectEqual(@as(usize, 1), drv.launch_count);
+    try t.expectEqual(@as(u32, @intCast(rows)), drv.launches[0].grid_x);
+    g.hc.?.dense_bound = false;
     drv.launch_count = 0;
     try g.swiglu(x, up, y);
     try t.expectEqual(@as(usize, 3), drv.launch_count);
     try t.expectEqual(@as(u32, 4), drv.launches[2].grid_x);
+
+    // rows <= 128 stays on the standard 128-row path rather than HcOpt wide vectorized launch.
+    drv.launch_count = 0;
+    try g.writeback(try x.subRows(0, 128), try mixed.subRows(0, 128), try inj.subRows(0, 128), try y.subRows(0, 128));
+    try t.expectEqual(@as(usize, 1), drv.launch_count);
+    try t.expect(drv.launches[0].func != 0x6666);
+
+    // Enabling node trace forces all four wide HC/pointwise ops back to 128-row slicing.
+    const trace_sink: @import("node_trace.zig").Sink(Gpu.Storage) = undefined;
+    g.trace = trace_sink;
+    g.hc.?.dense_bound = true;
+    drv.launch_count = 0;
+    try g.hcActivation(x, y, c.streams, false);
+    try t.expectEqual(@as(usize, 3), drv.launch_count);
+    try t.expectEqual(@as(c_int, 128), drv.launches[0].i32_args[0]);
+    try t.expectEqual(@as(c_int, 4), drv.launches[2].i32_args[0]);
+    drv.launch_count = 0;
+    try g.hcMix(up, x, mixed, mix_sums);
+    try t.expectEqual(@as(usize, 3), drv.launch_count);
+    try t.expectEqual(@as(u32, 4), drv.launches[2].grid_x);
+    drv.launch_count = 0;
+    try g.writeback(x, mixed, inj, y);
+    try t.expectEqual(@as(usize, 3), drv.launch_count);
+    try t.expectEqual(@as(c_int, 4), drv.launches[2].i32_args[0]);
+    drv.launch_count = 0;
+    try g.swiglu(x, up, y);
+    try t.expectEqual(@as(usize, 3), drv.launch_count);
+    try t.expectEqual(@as(u32, 4), drv.launches[2].grid_x);
+    g.trace = null;
+    g.hc_opt.hc_pw_vec = null;
 
     drv.launch_count = 0;
     const packed_out: Tensor = .{ .buffer = .{ .d = &drv, .ptr = 0x80000000, .len = rows * 512 * 2 }, .offset = 0, .rows = rows, .width = 512, .kind = .bf16 };
