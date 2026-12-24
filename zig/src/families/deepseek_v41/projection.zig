@@ -94,12 +94,13 @@ pub fn releaseOf(p: *const pk.Pack, prefix: []const u8) !Release {
     };
 }
 
-/// Kept dense weights take precedence, matching the Metal matrixAny contract. They still require rotation scales.
+/// Kept dense BF16/F16 weights take precedence (the Metal matrixAny contract); they still need rotation scales.
 pub fn read(p: *const pk.Pack, prefix: []const u8) !Projection {
     var buf: [256]u8 = undefined;
     if (p.get(try std.fmt.bufPrint(&buf, "{s}.weight", .{prefix}))) |w| {
         if (w.dtype == .f8_e4m3 or w.dtype == .i8) return release(p, prefix, w);
-        if (w.dtype != .bf16 or w.rank != 2 or w.shape[0] == 0 or w.shape[1] == 0) return error.UnsupportedProjection;
+        const half = w.dtype == .bf16 or w.dtype == .f16;
+        if (!half or w.rank != 2 or w.shape[0] == 0 or w.shape[1] == 0) return error.UnsupportedProjection;
         return .{ .dense = .{ .weight = w, .k = w.shape[1], .n = w.shape[0], .scales = try scales(p, prefix, w.shape[1], w.shape[0], false) } };
     }
     return readTrellis(p, prefix);
