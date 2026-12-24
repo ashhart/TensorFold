@@ -34,6 +34,7 @@ test {
     _ = @import("cuda_q4_test.zig");
     _ = @import("cuda_q4_e2e_test.zig");
     _ = @import("cuda_kept_test.zig");
+    _ = @import("cuda_kept_skip_test.zig");
     _ = @import("kvqsa.zig");
     _ = @import("cuda_nvfp4_test.zig");
 }

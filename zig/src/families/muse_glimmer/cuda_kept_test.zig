@@ -7,19 +7,19 @@ const fwd = @import("cuda_forward.zig");
 const df2 = @import("cuda_dflash2.zig");
 const t = std.testing;
 
-const Recorder = struct {
+pub const Recorder = struct {
     var taps: u64 = 0;
     var positions: [5]u64 = @splat(0);
     var slots: [5]u32 = @splat(0);
-    var rows: [5]u32 = @splat(0);
-    var fc_calls: usize = 0;
-    var kv_calls: usize = 0;
+    pub var rows: [5]u32 = @splat(0);
+    pub var fc_calls: usize = 0;
+    pub var kv_calls: usize = 0;
     var compact_calls: usize = 0;
     var graph_launches: usize = 0;
     var graph_destroys: usize = 0;
     var fail_launch: bool = false;
 
-    fn reset() void {
+    pub fn reset() void {
         taps = 0;
         positions = @splat(0);
         slots = @splat(0);
@@ -36,7 +36,7 @@ const Recorder = struct {
         return @as(*const T, @ptrCast(@alignCast(params[i].?))).*;
     }
 
-    fn launch(f: cuda.abi.Function, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: cuda.abi.Stream, params: ?[*]?*anyopaque, _: ?[*]?*anyopaque) callconv(.c) cuda.abi.Result {
+    pub fn launch(f: cuda.abi.Function, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: cuda.abi.Stream, params: ?[*]?*anyopaque, _: ?[*]?*anyopaque) callconv(.c) cuda.abi.Result {
         const a = params.?;
         switch (@intFromPtr(f.?)) {
             1 => {
@@ -67,44 +67,44 @@ const Recorder = struct {
         return cuda.abi.success;
     }
 
-    fn begin(_: cuda.abi.Stream, _: cuda.abi.CaptureMode) callconv(.c) cuda.abi.Result {
+    pub fn begin(_: cuda.abi.Stream, _: cuda.abi.CaptureMode) callconv(.c) cuda.abi.Result {
         return cuda.abi.success;
     }
-    fn end(_: cuda.abi.Stream, out: *cuda.abi.Graph) callconv(.c) cuda.abi.Result {
+    pub fn end(_: cuda.abi.Stream, out: *cuda.abi.Graph) callconv(.c) cuda.abi.Result {
         out.* = @ptrFromInt(1);
         return cuda.abi.success;
     }
-    fn instantiate(out: *cuda.abi.GraphExec, _: cuda.abi.Graph, _: c_ulonglong) callconv(.c) cuda.abi.Result {
+    pub fn instantiate(out: *cuda.abi.GraphExec, _: cuda.abi.Graph, _: c_ulonglong) callconv(.c) cuda.abi.Result {
         out.* = @ptrFromInt(1);
         return cuda.abi.success;
     }
-    fn destroyGraph(_: cuda.abi.Graph) callconv(.c) cuda.abi.Result {
+    pub fn destroyGraph(_: cuda.abi.Graph) callconv(.c) cuda.abi.Result {
         return cuda.abi.success;
     }
-    fn destroyExec(_: cuda.abi.GraphExec) callconv(.c) cuda.abi.Result {
+    pub fn destroyExec(_: cuda.abi.GraphExec) callconv(.c) cuda.abi.Result {
         graph_destroys += 1;
         return cuda.abi.success;
     }
-    fn replay(_: cuda.abi.GraphExec, _: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
+    pub fn replay(_: cuda.abi.GraphExec, _: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
         graph_launches += 1;
         // 600 = CUDA_ERROR_NOT_READY: fails launchOn without triggering an error log.
         if (fail_launch) return 600;
         return cuda.abi.success;
     }
-    fn errName(_: cuda.abi.Result, out: *?[*:0]const u8) callconv(.c) cuda.abi.Result {
+    pub fn errName(_: cuda.abi.Result, out: *?[*:0]const u8) callconv(.c) cuda.abi.Result {
         out.* = "CUDA_ERROR_INVALID_VALUE";
         return cuda.abi.success;
     }
-    fn errStr(_: cuda.abi.Result, out: *?[*:0]const u8) callconv(.c) cuda.abi.Result {
+    pub fn errStr(_: cuda.abi.Result, out: *?[*:0]const u8) callconv(.c) cuda.abi.Result {
         out.* = "injected failure";
         return cuda.abi.success;
     }
-    fn upload(dst: cuda.abi.DevicePtr, src: ?*const anyopaque, n: usize, _: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
+    pub fn upload(dst: cuda.abi.DevicePtr, src: ?*const anyopaque, n: usize, _: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
         const bytes: [*]u8 = @ptrFromInt(dst);
         @memcpy(bytes[0..n], @as([*]const u8, @ptrCast(src.?))[0..n]);
         return cuda.abi.success;
     }
-    fn function(d: *const cuda.Driver, id: usize) cuda.Function {
+    pub fn function(d: *const cuda.Driver, id: usize) cuda.Function {
         return .{ .d = d, .handle = @ptrFromInt(id) };
     }
 };
