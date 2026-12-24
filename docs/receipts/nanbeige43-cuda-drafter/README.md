@@ -1,6 +1,6 @@
 # Nanbeige4.3-3B with its DFlash2 drafter on CUDA
 
-Grades: `served_speed`, `served_exactness`. Date: 2026-12-23. Source commit: `f68bf6f8dc7653c8e8587174cc8bda6350a1c54c`, against main
+Grades: `served_speed`, `served_exactness`. Date: 2026-12-24. Source commit: `5961a59cc53a4d11176e5d56406905c626eb1f98`, against main
 `5a54d745a3fb0d7838aa3b314b17a6fdcb9e393d` without `--drafter` (main does not start with this drafter).
 
 One GB10, CUDA 13.3, Zig 0.17.0. `Nanbeige/Nanbeige4.3-3B` at `2840e39d4ab71e0b7fc34c9ee2b3acfcae134a12` (BF16) with
@@ -11,8 +11,8 @@ arms in the order base, head, head, base, twice.
 
 | | tok/s |
 |---|---|
-| main, no `--drafter` | 19.524 |
-| this commit, `--drafter` | 36.111 (+84.96 %) |
-| base against base | 0.05 % |
+| main, no `--drafter` | 19.926 |
+| this commit, `--drafter` | 37.198 (+86.68 %) |
+| base against base | 0.30 % |
 
 Every prompt gives the same tokens in both arms. The log-probability prompt is skipped on both: this family does not serve them.
