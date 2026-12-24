@@ -149,6 +149,7 @@ const Host = struct {
         const stream: *lanes.Stream = @ptrCast(@alignCast(owner orelse return error.MuseGlimmerSnapshotOwner));
         const m = h.metal.?;
         const slot = try m.find(stream);
+        try m.flushPendingCommit();
         if (m.state.streams[slot].pos != at or at > stream.prompt_len) return error.MuseGlimmerSnapshotPosition;
         const saved = try family.snapshot.save(h.a, &m.state, h.drafter, slot, at, m.logits(slot), m.slots[slot].last_argmax);
         return @as(api.prompt_cache.Saved, @ptrCast(saved));
@@ -160,9 +161,15 @@ const Host = struct {
         const snap: *const family.snapshot.Snap = @ptrCast(@alignCast(saved));
         const m = h.metal.?;
         const slot = m.find(stream) catch try m.acquire(stream);
+        if (m.pending_commit) |pc| if (pc.slot == slot) {
+            m.pending_commit = null;
+        };
         try family.snapshot.restore(&m.state, h.drafter, slot, snap, m.logits(slot));
         m.slots[slot].last_argmax = snap.last_argmax;
         m.slots[slot].held_count = 0;
+        m.slots[slot].verified = 0;
+        m.slots[slot].tree_verified = false;
+        m.slots[slot].has_tree_probs = false;
     }
 
     fn snapDrop(ptr: *anyopaque, saved: api.prompt_cache.Saved) void {
@@ -335,8 +342,7 @@ fn inner(a: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
     const m = h.metal.?;
 
     const model_facts = m.facts();
-    const max_drafts: u32 = if (h.drafter) |dr| dr.c.block_size - 1 else 0;
-    h.config = try lanes.Config.init(gpa, model_facts, family.backend.window, max_drafts);
+    h.config = try lanes.Config.init(gpa, model_facts, model_facts.exact_width, model_facts.drafts);
     h.clock = .{ .io = io };
     h.core = lanes.Engine.init(gpa, &h.config.?, m.backend(), h.clock.clock());
 

@@ -176,11 +176,13 @@ pub const DfAttnArgs = extern struct {
 pub const DfTopkP1Args = extern struct { vocab: u32, rows: u32, chunks: u32, out_mult: f32, softcap: f32 };
 pub const DfTopkP2Args = extern struct { rows: u32, n: u32, k: u32 };
 pub const DfWalkArgs = extern struct { slots: u32, rank: u32, top: u32, vocab: u32, anchor_tok: u32 };
+pub const DfTreeEdgesArgs = extern struct { slots: u32, rank: u32, top: u32, vocab: u32, anchor_tok: u32 };
 
 pub const DfPipelines = struct {
     tap: mtl.Pipeline,
     block_embed: mtl.Pipeline,
     qk_norm_rope_kv: mtl.Pipeline,
+    tree_qk_norm_rope_kv: mtl.Pipeline,
     conv_prep: mtl.Pipeline,
     conv_finish_add: mtl.Pipeline,
     attn: mtl.Pipeline,
@@ -189,6 +191,7 @@ pub const DfPipelines = struct {
     softcap_topk_p1: mtl.Pipeline,
     topk_p2: mtl.Pipeline,
     walk: mtl.Pipeline,
+    tree_edges: mtl.Pipeline,
     q8_quant: ?mtl.Pipeline = null,
     q8_nax_bf16: ?mtl.Pipeline = null,
     q8_nax_f32: ?mtl.Pipeline = null,
@@ -206,6 +209,7 @@ pub const DfPipelines = struct {
             .tap = try mtl.Pipeline.init(dev, lib, "mg_df_tap", false),
             .block_embed = try mtl.Pipeline.init(dev, lib, "mg_df_block_embed", false),
             .qk_norm_rope_kv = try mtl.Pipeline.init(dev, lib, "mg_df_qk_norm_rope_kv", false),
+            .tree_qk_norm_rope_kv = try mtl.Pipeline.init(dev, lib, "mg_tree_df_qk_norm_rope_kv", false),
             .conv_prep = try mtl.Pipeline.init(dev, lib, "mg_df_conv_prep", false),
             .conv_finish_add = try mtl.Pipeline.init(dev, lib, "mg_df_conv_finish_add", false),
             .attn = try mtl.Pipeline.init(dev, lib, "mg_df_attn", false),
@@ -214,6 +218,7 @@ pub const DfPipelines = struct {
             .softcap_topk_p1 = try mtl.Pipeline.init(dev, lib, "mg_df_softcap_topk_p1", false),
             .topk_p2 = try mtl.Pipeline.init(dev, lib, "mg_df_topk_p2", false),
             .walk = try mtl.Pipeline.init(dev, lib, "mg_df_walk", false),
+            .tree_edges = try mtl.Pipeline.init(dev, lib, "mg_df_tree_edges", false),
             .q8_quant = if (use_nax) optPipe(dev, lib, "mg_q8g64_quant_packed") else null,
             .q8_nax_bf16 = if (use_nax) optPipe(dev, lib, "mg_q8g64_nax_ks8_bf16") else null,
             .q8_nax_f32 = if (use_nax) optPipe(dev, lib, "mg_q8g64_nax_ks8_f32") else null,
@@ -227,6 +232,7 @@ pub const DfPipelines = struct {
         p.tap.deinit();
         p.block_embed.deinit();
         p.qk_norm_rope_kv.deinit();
+        p.tree_qk_norm_rope_kv.deinit();
         p.conv_prep.deinit();
         p.conv_finish_add.deinit();
         p.attn.deinit();
@@ -235,6 +241,7 @@ pub const DfPipelines = struct {
         p.softcap_topk_p1.deinit();
         p.topk_p2.deinit();
         p.walk.deinit();
+        p.tree_edges.deinit();
         if (p.q8_quant) |q| q.deinit();
         if (p.q8_nax_bf16) |q| q.deinit();
         if (p.q8_nax_f32) |q| q.deinit();
