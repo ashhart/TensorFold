@@ -1708,3 +1708,35 @@ Inkling 2 Mini's Metal DFlash 2 selector adds `tf_ink2_df2_walk_sample` (`zig/ke
 registered in `inkling2_dflash2_metal_records.zig` with 256 threads and 528 bytes of threadgroup memory, tested by
 `metal_inkling2_dflash2*.zig`) for keyed-Gumbel coupled sampled walks matching `lanes.gpu_full`'s SplitMix64 uniform,
 with planted controls for dropping Gumbel noise (`walk_sample`) and unguarded invalid predecessors (`walk_sample_nonfinite`).
+
+## GLM-5.4 looped-layer MLA
+
+GLM-5.4 (`glm_loop`) runs its 28 loop layers twice. `cuda_loop_plan.zig` maps each of the release's 106 runs to
+its stored layer and to that layer's full key bank. Each later pass also gets a ring of its own newest keys. A
+later pass reads the top-k picks of its first pass and runs no indexer. Every other run reads the newest indexer
+at or before it. `check` refuses a plan that breaks any of these rules, and six planted routing faults must fail it.
+
+`glm_loop_mla` runs one warp per (row, head, split) with 128-thread blocks of four heads. No block reads another
+row, so a row's bytes are the same alone or in any batch. Bank A takes the row's own top-k count in whole
+128-key units over 16 splits, cut as the Metal family cuts them. On a later pass, split 16 holds the newest 128
+keys of the pass's ring. Every operation is an IEEE add, multiply, FMA or division (`--fmad=false`). Each lane
+accumulates latent columns `lane + 32 i` and roped columns `lane`, `lane + 32` in that order, then the XOR
+butterfly (16, 8, 4, 2, 1) gives the score. `tf_exp` comes from `common/glue_math.cuh`. The softmax weights
+stay FP32. The merge takes the largest live maximum and one factor per split, accumulates FP32 FMAs in split
+order, and rounds once to BF16 as the latent's format. A ring holds the window plus a launch's rows, so a prompt
+chunk stores every row before attending without lapping a key one of its rows still reads.
+
+`test-glm-loop-cuda-mla-host` runs the kernel source itself on the host, with its warps as coroutines and its
+shuffles as the same butterfly. Its bytes equal `cuda_loop_mla.zig`'s lane model on cycle 0 and on a later
+pass, and a batch equals each row launched alone (M=1). A later pass's 16-row prompt chunk equals its rows
+decoded one by one, both while the window fills and across the ring's wrap. Over 2^20 arguments, `tf_exp` gives
+the model's bits. The two control kernels (keys visited backwards, each weight rounded through BF16) differ from
+the served bytes and equal the model's faults of the same kind. Three more faults must also fail:
+- splits cut from the batch's largest count, which breaks batch equality;
+- a later pass run without its window;
+- a stale pick bank.
+
+A ring without room for the chunk breaks prompt-decode equality, and the shape check refuses it.
+
+`tf-cuda-test glm-loop-mla` repeats these comparisons on the device with 64 heads. Gate registration, the
+records and every device run remain pending; nothing serves `glm_loop` on CUDA yet.
