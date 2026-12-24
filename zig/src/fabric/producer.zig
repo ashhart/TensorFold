@@ -65,7 +65,7 @@ pub const Progress = struct {
 /// An export, or the reason one could not be made, which the decoder is told.
 pub const Entry = union(enum) { ready: *Export, failed: []const u8 };
 
-const Held = struct { entry: Entry, request: []const u8, added: u64, bytes: u64 = 0 };
+const Held = struct { entry: Entry, request: []const u8, added: u64, last_active: u64, bytes: u64 = 0 };
 
 /// Exports by handoff id, released when the decoder closes them or after `ttl_ns`.
 pub const Table = struct {
@@ -95,11 +95,13 @@ pub const Table = struct {
     pub fn addSized(t: *Table, handoff: [16]u8, request: []const u8, entry: Entry, bytes: u64) !void {
         t.hold();
         defer t.lock.unlock();
-        if (t.cap_bytes > 0 and t.held_bytes + bytes > t.cap_bytes) return error.HeldExportsFull;
+        if (t.cap_bytes > 0 and (bytes > t.cap_bytes or t.held_bytes > t.cap_bytes - bytes)) return error.HeldExportsFull;
+        const next_held = std.math.add(u64, t.held_bytes, bytes) catch return error.HeldExportsFull;
         const slot = try t.held.getOrPut(t.gpa, handoff);
         if (slot.found_existing) return error.HandoffHeld; // the export it holds stays reachable by CLOSE and its TTL
-        slot.value_ptr.* = .{ .entry = entry, .request = request, .added = t.clock(), .bytes = bytes };
-        t.held_bytes += bytes;
+        const now = t.clock();
+        slot.value_ptr.* = .{ .entry = entry, .request = request, .added = now, .last_active = now, .bytes = bytes };
+        t.held_bytes = next_held;
     }
 
     /// An entry stays valid until the serving thread itself releases it (only it finishes and expires them).
@@ -109,11 +111,11 @@ pub const Table = struct {
         return if (t.held.get(handoff)) |h| h.entry else null;
     }
 
-    /// Renews `handoff`'s lease timestamp so active pulls reset the TTL window.
+    /// Refresh a live handoff's activity timestamp so active frame pulls cannot expire before CLOSE.
     pub fn touch(t: *Table, handoff: [16]u8) void {
         t.hold();
         defer t.lock.unlock();
-        if (t.held.getPtr(handoff)) |h| h.added = t.clock();
+        if (t.held.getPtr(handoff)) |h| h.last_active = @max(h.last_active, t.clock());
     }
 
     /// Marks streamed `handoff` whole and renews its TTL atomically under `t.lock`.
@@ -124,7 +126,7 @@ pub const Table = struct {
         if (h.entry == .ready) {
             if (h.entry.ready.progress) |pg| pg.whole.store(true, .release);
         }
-        h.added = t.clock();
+        h.last_active = @max(h.last_active, t.clock());
     }
 
     /// Marks `pg` broken, installs `why` as the failed entry, and renews TTL atomically under `t.lock`.
@@ -136,7 +138,8 @@ pub const Table = struct {
         if (h.entry == .failed) return;
         try t.finished.append(t.gpa, h.request);
         t.held_bytes -= h.bytes;
-        h.* = .{ .entry = .{ .failed = why }, .request = "failed", .added = t.clock() };
+        const now = t.clock();
+        h.* = .{ .entry = .{ .failed = why }, .request = "failed", .added = now, .last_active = now };
     }
 
     /// Release a handoff; its request is reported finished so its pages can be freed.
@@ -154,7 +157,8 @@ pub const Table = struct {
         if (h.entry == .failed) return;
         try t.finished.append(t.gpa, h.request);
         t.held_bytes -= h.bytes;
-        h.* = .{ .entry = .{ .failed = why }, .request = "failed", .added = t.clock() };
+        const now = t.clock();
+        h.* = .{ .entry = .{ .failed = why }, .request = "failed", .added = now, .last_active = now };
     }
 
     fn finishHeld(t: *Table, handoff: [16]u8) !void {
@@ -177,7 +181,7 @@ pub const Table = struct {
         var i: usize = 0;
         while (i < t.held.count()) {
             const v = t.held.values()[i];
-            if (!activeStream(v.entry) and now >= v.added and now - v.added > t.ttl_ns) {
+            if (!activeStream(v.entry) and now -| v.last_active > t.ttl_ns) {
                 try t.finishHeld(t.held.keys()[i]);
             } else i += 1;
         }
@@ -268,6 +272,7 @@ pub const Responder = struct {
 
     fn open(r: *Responder, seq: u32, h: wire.Header, msg: []const u8, exp: ?*Export) !void {
         const e = exp orelse return r.reply(seq, .wait, h.handoff, "", 0);
+        r.table.touch(h.handoff);
         const body = wire.body(msg, h);
         // a streamed export not whole yet is offered to a decoder that asked ("stream"); the rest wait for it
         if (e.progress) |pg| if (!pg.whole.load(.acquire) and !pg.broken.load(.acquire) and !try flagOption(r.gpa, body, "stream", false)) return r.reply(seq, .wait, h.handoff, "", 0);
@@ -303,8 +308,12 @@ pub const Responder = struct {
         }
         r.table.touch(h.handoff);
         const f = e.frames[h.frame];
+        const expected = e.layers[f.position].frameBytes(f.row_start, f.rows) orelse return error.FrameSizeMismatch;
         const area = r.out.area[wire.header_bytes..];
+        if (expected > area.len) return error.ReplyTooLarge;
         const nbytes = try e.sources[f.position].gather(f.row_start, f.rows, area);
+        if (nbytes > area.len) return error.ReplyTooLarge;
+        if (nbytes != expected) return error.FrameSizeMismatch;
         const checked = r.checksums.get(h.handoff) orelse true;
         const crc = if (checked) wire.crc32(area[0..@intCast(nbytes)]) else 0;
         const head = wire.pack(.{ .version = e.protocol(), .kind = .data, .handoff = h.handoff, .frame = h.frame, .frames = @intCast(e.frames.len), .layer = e.layers[f.position].index, .flags = if (checked) wire.checked else 0, .row_start = f.row_start, .rows = f.rows, .nbytes = nbytes, .crc = crc });
@@ -412,6 +421,10 @@ test "checksum options follow Python truthiness" {
     try std.testing.expect(!try checksumOption(gpa, "{\"checksum\": 0}"));
     try std.testing.expect(try checksumOption(gpa, "not json"));
     try std.testing.expectError(error.OptionsNotObject, checksumOption(gpa, "[1]"));
+}
+
+test {
+    _ = @import("producer_safety_test.zig");
 }
 
 test "a recurrent Export with zero layers keeps protocol 2" {

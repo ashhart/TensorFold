@@ -1,4 +1,4 @@
-//! DeepSeek-V4.1's Metal layer on this GPU: float64 stage by stage, rows at once == one at a time, a stack's steps.
+//! DeepSeek-V4.1 Metal layers: float64 stage checks, batched rows equal solo rows, and stacked steps.
 const std = @import("std");
 const mtl = @import("metal");
 const pkg = @import("dsv41_metal");
@@ -26,7 +26,10 @@ test {
     _ = @import("tile_test.zig");
     _ = @import("exl3_test.zig");
     _ = @import("exl3_fast_test.zig");
+    _ = @import("exl3_fast_multi_test.zig");
     _ = @import("vision_test.zig");
+    _ = @import("select_test.zig");
+    _ = @import("index_longctx_test.zig");
     _ = @import("handoff_bf16_test.zig");
 }
 
@@ -129,7 +132,7 @@ fn stateDiff(a: *const pkg.kv.Slot, b: *const pkg.kv.Slot) usize {
     return n;
 }
 
-/// One stream's `n` steps decoded in launches of `chunk` rows and one row at a time: outputs and state bit for bit.
+/// One stream's `n` steps, in `chunk` rows and one row at a time: output and state bytes must match.
 fn compareChunks(a: std.mem.Allocator, r: *fixture.Rig, pristine: *const pkg.kv.Slot, p0: u32, n: usize, chunk: usize, seed: u64) !usize {
     var one = try pkg.kv.Slot.init(a, r.device, &r.c, limit);
     defer one.deinit();

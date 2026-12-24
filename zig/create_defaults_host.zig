@@ -35,6 +35,7 @@ const sites = [_]Site{
     site("src/native/gemma4.zig", "fn start(a: std.mem.Allocator", "h", "src/native/gemma4.zig", "Host"),
     site("src/native/qwen27_served.zig", "pub fn attach(parent: Allocator", "h", "src/native/qwen27_served.zig", "Host"),
     site("src/families/lfm3/xpu_engine.zig", "pub fn init(gpa: std.mem.Allocator", "e", "src/families/lfm3/xpu_engine.zig", "Engine"),
+    site("src/families/nanbeige43/xpu_engine.zig", "pub fn init(gpa: std.mem.Allocator", "e", "src/families/nanbeige43/xpu_engine.zig", "Engine"),
     site("src/families/lfm3/model.zig", "pub fn loadWithResidency(gpa: std.mem.Allocator", "m", "src/families/lfm3/model.zig", "Model"),
     site("src/families/drama3/cuda/tts.zig", "fn allocate(gpa: std.mem.Allocator", "t", "src/families/drama3/cuda/tts.zig", "Tts"),
     site("src/families/qwen3_5/backend/hip/engine/engine.zig", "pub fn load(gpa: std.mem.Allocator", "e", "src/families/qwen3_5/backend/hip/engine/engine.zig", "Engine"),

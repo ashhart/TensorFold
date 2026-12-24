@@ -13,6 +13,7 @@ const image_opts = @import("image_opts.zig");
 const fwd = @import("forward.zig");
 const eh = @import("engram_host.zig");
 const ced = @import("ced.zig");
+const cone_rules = @import("cone.zig");
 const ft = @import("forward_types.zig");
 const graphs = @import("graphs.zig");
 const serve_knobs = @import("serve_knobs.zig");
@@ -44,8 +45,11 @@ pub const State = struct {
     /// TF_DSV41_PF_TBO: micro-batch B's own long-prompt buffers, and the pair in flight
     long_b: longpf.State = .{},
     tbo: ?*Pair = null,
-    /// TF_DSV41_PF_4K: 4,096-row segments in the prefill's own workspace (`K4`); the forward's plan stays 2,048 rows
+    /// TF_DSV41_PF_4K / auto-wide: wide encoder segments in transient workspace (`K4`); forward plan stays 2,048 rows
     k4: bool = false,
+    /// true when auto-3840 wide workspace is active (dynamic wsAgreed only; never priced as mandatory at boot)
+    k4_opportunistic: bool = false,
+    k4_rows: u32 = serve_knobs.pf4k_rows,
     k4ws: K4 = .{},
     /// the prompt call may use the workspace (every rank's MemAvailable above the floor); false: 2,048-row segments
     ws_ok: bool = true,
@@ -80,6 +84,24 @@ pub const State = struct {
 /// The prefill's state on `f` (`Forward.prefill_state`, made by `attach` at engine open).
 pub fn state(f: *const Forward) *State {
     return @ptrCast(@alignCast(f.prefill_state.?));
+}
+
+/// Refuses what a prefill mode leaves out: replay needs own prefill and a verify tail; the cone's list is coneRefusal.
+pub fn refuseUnsupported(f: *const Forward, own_prefill: bool, tail: serve_knobs.PromptTail) error{BadKnob}!void {
+    const mode = state(f).mode;
+    if (mode == .cone) {
+        // a front stage is headless and the cone's decoder runs the head, so the cone is refused on one
+        if (f.front_stage) {
+            if (!quiet) std.log.scoped(.dsv41).err("TF_DSV41_PREFILL=cone does not support a front stage (headless: the cone's decoder runs the head)", .{});
+            return error.BadKnob;
+        }
+        const why = serve_knobs.coneRefusal(own_prefill, tail, f.opts.pf4k, f.opts.pf_tbo) orelse return;
+        if (!quiet) std.log.scoped(.dsv41).err("TF_DSV41_PREFILL=cone does not support {s} (needs own prefill, a verify prompt tail, no PF_TBO)", .{why});
+        return error.BadKnob;
+    }
+    if (mode == .full or (own_prefill and tail == .verify)) return;
+    std.log.scoped(.dsv41).err("TF_DSV41_PREFILL=replay needs TF_DSV41_OWN_PREFILL=1 and TF_DSV41_PROMPT_TAIL=verify, as Python's server (own prefill {}, prompt tail {t})", .{ own_prefill, tail });
+    return error.BadKnob;
 }
 
 /// Engine open: the forward's prefill state, released by Forward.deinit (forward_hooks.Prefill.deinit).
@@ -166,6 +188,7 @@ pub fn planPrograms(f: *Forward, p: *buffers.Plan, rows: u32, layers: []const u3
         }
     }
     if (state(f).mode == .replay) try planReplay(f, p, rows, layers);
+    if (state(f).mode == .cone) try @import("forward_prefill_cone.zig").plan(f, p, rows, layers);
     // the multi-segment runs (TF_DSV41_PIECE_RUNS / _REPLAY_RUNS): their own roles and their rows' at `rows`
     var ra = std.heap.ArenaAllocator.init(f.gpa);
     defer ra.deinit();
@@ -175,13 +198,9 @@ pub fn planPrograms(f: *Forward, p: *buffers.Plan, rows: u32, layers: []const u3
     try @import("index_scratch.zig").plan(p, rows, image_opts.planOptions(f), f.cfg, "");
 }
 
-/// TF_DSV41_PF_WS_SHARE=1 with TF_DSV41_PF_4K alone: a 4K segment reuses forward roles that are already large enough.
+/// TF_DSV41_PF_WS_SHARE (default on when not TBO): wide segment reuses forward roles already large enough.
 pub fn keepsShared(f: *const Forward) !bool {
-    return state(f).k4 and !f.opts.pf_tbo and try envOn("TF_DSV41_PF_WS_SHARE");
-}
-
-fn envOn(name: [:0]const u8) !bool {
-    return @import("sys").environment.read(bool, name, false);
+    return state(f).k4 and !f.opts.pf_tbo and try @import("sys").environment.read(bool, "TF_DSV41_PF_WS_SHARE", true);
 }
 
 pub const k4Trim = pf_k4.k4Trim;
@@ -237,7 +256,7 @@ pub fn emits(f: *Forward, o: block.Options, layers: []const u32, n: u32, start: 
 }
 
 /// The last start an `n`-row segment emits at; the decoder pass's is one lower.
-fn lastStart(f: *Forward, layers: []const u32, n: u32, part: block_prefill.Part) !i64 {
+pub fn lastStart(f: *Forward, layers: []const u32, n: u32, part: block_prefill.Part) !i64 {
     return lastStartWith(f, f.opts, layers, n, part);
 }
 
@@ -263,13 +282,14 @@ pub const K4 = pf_k4.K4;
 pub const segmentRows = pf_k4.segmentRows;
 const wsAgreed = pf_k4.wsAgreed;
 pub const k4Options = pf_k4.k4Options;
+pub const k4OptionsFor = pf_k4.k4OptionsFor;
 pub const wsPair = pf_k4.wsPair;
 const wsArg = pf_k4.wsArg;
 const k4Acquire = pf_k4.k4Acquire;
 const nowMs = pf_k4.nowMs;
 const wsFloorGiB = pf_k4.wsFloorGiB;
 const hardFloorGiB = pf_k4.hardFloorGiB;
-const k4Release = pf_k4.k4Release;
+pub const k4Release = pf_k4.k4Release;
 
 /// TF_DSV41_PF_TBO: one micro-batch's host side of a pair in flight: ids, window, Engram tail, MoE calls seen.
 pub const Micro = struct {
@@ -295,11 +315,15 @@ pub fn prompt(f: *Forward, ids_in: []const u32) !void {
     const ids = st.ids.items;
     st.taps_rows = 0;
     try ready(f);
-    // TF_DSV41_PF_4K / _PF_TBO: the workspace for this call, decided on every rank alike (else 2,048-row segments)
-    st.ws_ok = true;
-    if (st.k4 or (st.mode == .replay and f.opts.pf_tbo)) st.ws_ok = try wsAgreed(f);
-    const seg: usize = segmentRows(f);
+    // TF_DSV41_PREFILL=cone: a call of at least cone.rows runs encoder passes then the cone; never on a front stage
+    const cone = st.mode == .cone and !f.front_stage and ids.len >= try cone_rules.rows(f.cfg);
+    const enc = st.mode == .replay or cone;
+    // TF_DSV41_PF_4K / _PF_TBO / auto-wide: workspace agreed only on encoder passes (else 2,048-row segments)
+    st.ws_ok = false;
+    if (enc and (st.k4 or (st.mode == .replay and f.opts.pf_tbo))) st.ws_ok = try wsAgreed(f);
+    const seg: usize = if (enc) segmentRows(f) else @intCast(f.opts.prefill_rows);
     defer st.next.clearRetainingCapacity();
+    errdefer if (cone) k4Release(f) catch {};
     var at: usize = 0;
     while (at < ids.len) {
         // TF_DSV41_PF_TBO: two segments at a time (the second at least tbo_min rows), else one
@@ -313,9 +337,10 @@ pub fn prompt(f: *Forward, ids_in: []const u32) !void {
         }
         const n = @min(seg, ids.len - at);
         if (st.ahead) ahead(f, ids, at, n, seg);
-        try segment(f, ids[at .. at + n], at + n == ids.len and st.mode == .full and !f.front_stage);
+        try segment(f, ids[at .. at + n], at + n == ids.len and !enc and !f.front_stage, enc);
         at += n;
     }
+    if (cone) try @import("forward_prefill_cone.zig").decoder(f, ids);
 }
 
 /// TF_DSV41_PF_TBO's split of the `left` rows ahead into two segments; null when off, full mode, or under tbo_min.
@@ -347,7 +372,7 @@ fn segmentPair(f: *Forward, ia: []const u32, ib: []const u32) !bool {
     // under TF_DSV41_PF_4K a micro-batch past the forward's rows is a 4K one (both in the workspace: wsPair)
     const big = st.k4 and @max(na, nb) > f.opts.prefill_rows;
     const o0 = image_opts.segmentOptions(f, ia.ptr[0 .. na + nb]);
-    const o = if (big) k4Options(o0) else o0;
+    const o = if (big) k4OptionsFor(o0, st.k4_rows) else o0;
     const plain = block_prefill.emitTbo(a, f.cfg, f.widths, o, layers, na, nb, @intCast(start)) catch |e| switch (e) {
         error.Unsupported => return false,
         else => return e,
@@ -418,22 +443,21 @@ fn readAhead(f: *Forward, ids: []const u32, at: usize, n: usize, next: []const u
     h.prefetch(f.gpa, src, next, lb, f.comm.rank(), f.comm.world());
 }
 
-/// One segment at the slot's position, run eagerly, then committed.
-fn segment(f: *Forward, ids: []const u32, head: bool) !void {
+/// One segment at the slot's position, run eagerly, then committed; `enc`: CED's encoder pass (replay, a cone call).
+fn segment(f: *Forward, ids: []const u32, head: bool, enc: bool) !void {
     const st = state(f);
     const n: u32 = @intCast(ids.len);
     var sa = std.heap.ArenaAllocator.init(f.gpa);
     defer sa.deinit();
     const a = sa.allocator();
-    // CED replay: the encoder pass (layers up to the decoder's first, its site and compressor, the stash; no head)
-    const replay = st.mode == .replay;
-    const layers = if (replay) try encoderLayers(f, try f.backbone(a)) else try f.backbone(a);
+    // CED's encoder pass (layers up to the decoder's first, its site and compressor, the stash; no head)
+    const layers = if (enc) try encoderLayers(f, try f.backbone(a)) else try f.backbone(a);
     const start = f.slot.pos;
     try reserve(f, start + n);
     // TF_DSV41_PF_4K: a segment past the forward's rows runs in the workspace (its own roles: block_prefill.ownCalls)
     const big = st.k4 and st.ws_ok and n > f.opts.prefill_rows;
-    const o = if (big) k4Options(image_opts.segmentOptions(f, ids)) else image_opts.segmentOptions(f, ids);
-    const emitted = if (replay) block_prefill.emitReplay(a, f.cfg, f.widths, o, layers, n, @intCast(start), .encoder) else block_prefill.emitPrefill(a, f.cfg, f.widths, o, layers, n, @intCast(start), head);
+    const o = if (big) k4OptionsFor(image_opts.segmentOptions(f, ids), st.k4_rows) else image_opts.segmentOptions(f, ids);
+    const emitted = if (enc) block_prefill.emitReplay(a, f.cfg, f.widths, o, layers, n, @intCast(start), .encoder) else block_prefill.emitPrefill(a, f.cfg, f.widths, o, layers, n, @intCast(start), head);
     const plain = emitted catch |e| {
         if (e == error.Unsupported) if (!quiet) log.warn("prefill: the {d}-row segment at {d} is not on the prefill path (block_prefill: Unsupported)", .{ n, start });
         return e;
@@ -460,10 +484,10 @@ fn segment(f: *Forward, ids: []const u32, head: bool) !void {
     if (f.runner.prof) |pr| pr.prefillRows(@intCast(n), false);
     if (big) try commitRoles(f, n, 0, K4.tag, n) else try commit(f, n);
     // replay.encode: the stash's ids follow its rows (a segment that does not continue it starts it over)
-    if (replay) f.slot.ced.extend(start, ids);
-    f.last_rows = if (replay) 0 else n;
+    if (st.mode == .replay) f.slot.ced.extend(start, ids);
+    f.last_rows = if (enc) 0 else n;
     st.taps_at = start;
-    st.taps_rows = if (replay) 0 else n;
+    st.taps_rows = if (enc) 0 else n;
     if (f.segment_done) |d| d.run(d.ptr, f.slot.pos);
 }
 

@@ -45,7 +45,7 @@ different scopes, or scopes a key the flags or environment already give, is refu
 
 | Scope | Routes |
 | --- | --- |
-| `inference` | POST `/v1/chat/completions`, `/v1/completions`, `/v1/responses`, `/v1/responses/input_tokens`, `/v1/messages`, `/v1/messages/count_tokens`, `/v1/tokenize`, `/v1/detokenize`, `/v1/apply-template`, `/v1/audio/speech`, `/v1/images/generations`, `/v1/images/jobs`, `/v1/images/jobs/{id}/cancel`, `/v1/embeddings`, `/v1/decisions`, `/v1/systemone`, `/score`, `/v1/score`, `/v2/rerank`, `/v1/rerank` (also by PUT), `/v1/ocr`, `/ocr`, and the same paths without `/v1` where the server has them; GET `/v1/models`, `/models`, `/v1/models/{id}`, `/models/{id}`, `/v1/voices`, `/v1/images/jobs/{id}`, `/v1/images/jobs/{id}/output`; GET and DELETE `/v1/handoff/<32 hex digits>`; a WebSocket upgrade on GET `/v1/responses` or `/responses` |
+| `inference` | POST `/v1/chat/completions`, `/v1/chat/completions/render`, `/v1/completions`, `/v1/responses`, `/v1/responses/input_tokens`, `/v1/messages`, `/v1/messages/count_tokens`, `/v1/tokenize`, `/v1/detokenize`, `/v1/apply-template`, `/v1/audio/speech`, `/v1/images/generations`, `/v1/images/jobs`, `/v1/images/jobs/{id}/cancel`, `/v1/embeddings`, `/v1/decisions`, `/v1/systemone`, `/score`, `/v1/score`, `/v2/rerank`, `/v1/rerank` (also by PUT), `/v1/ocr`, `/ocr`, and the same paths without `/v1` where the server has them; GET `/v1/models`, `/models`, `/v1/models/{id}`, `/models/{id}`, `/v1/voices`, `/v1/images/jobs/{id}`, `/v1/images/jobs/{id}/output`; GET and DELETE `/v1/handoff/<32 hex digits>`; a WebSocket upgrade on GET `/v1/responses` or `/responses` |
 | `read` | GET `/metrics`, `/v1/metrics`, `/v1/load`, `/memory`, `/v1/memory`, `/stats`, `/dashboard`, `/v1/benchmark/manifest`, `/v1/execution/witness`, `/v1/models`, `/models`, `/v1/models/{id}`, `/models/{id}`, `/v1/voices`, `/v1/images/jobs/{id}`, `/v1/images/jobs/{id}/output` |
 
 A scoped key reaches nothing else: not the stored Responses (GET or DELETE `/v1/responses/ID`), Recall, Sliding Weights,
@@ -127,6 +127,7 @@ routes still require when keys are on. Without the flag no reply carries a CORS 
 | `GET /dashboard` | Native live dashboard page when `--dashboard` is enabled |
 | `GET /stats` | Native JSON dashboard snapshot when `--dashboard` is enabled |
 | `POST /v1/chat/completions` | Text chat, optional image input, tools and reasoning; streamed or non-streamed |
+| `POST /v1/chat/completions/render` | The prompt text, token IDs and count the same `/v1/chat/completions` body would prefill; nothing is generated ([render](#chat-prompt-render)) |
 | `POST /v1/completions` | Raw text without a chat template, or token IDs |
 | `POST /v1/messages` | Anthropic Messages: text, supported images, function tools and thinking; JSON or SSE |
 | `POST /v1/messages/count_tokens` | Count the rendered text prompt; media placeholders are not expanded |
@@ -144,6 +145,7 @@ routes still require when keys are on. Without the flag no reply carries a CORS 
 | `POST /v1/decisions` | Choice, score, and yes/no probabilities from the next-token logits; no text is generated |
 | `POST /v1/imprint/resume` | How much of a chat body's conversation resumes, and from where ([on disk](#conversations-on-disk)) |
 | `POST /v1/imprint/load` | A chat body's conversation state read from disk into RAM now |
+| `POST /v1/imprint/forget` | Forget one token prefix in RAM and on disk, preserving other conversations |
 | `DELETE /v1/imprint` | This model's conversation states on disk forgotten |
 | `/v1/imprint/handover`, `/export`, `/import` | Hand a conversation's prompt state to another server ([handover](handover.md)) |
 
@@ -509,6 +511,11 @@ model card's reference `systemone` does. The native server serves it on one HIP 
 engine serves no chat, and `--tp` is refused. On every other engine the route keeps llama-server's System One request. `capabilities --json`
 lists such formats under `decisions` (`"qwen3_5": ["bf16"]`), apart from the `families` formats that serve chat.
 
+Cloudflare's Clef-2 BF16 uses the same endpoint on a single DGX Spark. Start with one CUDA lane and
+`--no-drafts`. Add `--vision` to accept inline images and videos. The encoder places the images in order,
+then the videos in order, then the state. Only the state can be truncated to fit the 8,192-token record.
+See the [Clef-2 setup and checks](receipts/clef2-gb10/README.md#images-and-video-with-bf16-cuda).
+
 ```json
 {"model": "clef-flash",
  "state": "Ticket #4521: refund of $129.99 requested.",
@@ -523,6 +530,8 @@ lists such formats under `decisions` (`"qwen3_5": ["bf16"]`), apart from the `fa
 | --- | --- |
 | `model` | A string, echoed in the reply |
 | `state` | Any JSON value: the record the questions are about; a string as given, other values as compact JSON with sorted keys |
+| `images` | Optional on Clef-2 with `--vision`. Array of inline image data URLs, up to four images by default. |
+| `videos` | Optional on Clef-2 with `--vision` and the video decoder. Array of inline video data URLs, up to two clips by default. |
 | `questions` | An object keyed by question id, answered in request order |
 | `type` | `noul` (a yes or no question), `choice` (one of the options) or `score` (an ordered level) |
 | `instructions` | Optional; any JSON value. Missing, null or `""` uses the question id |
@@ -548,7 +557,7 @@ more than that before the state returns 400. The route answers:
 | Status | When |
 | --- | --- |
 | 422 | A field is missing or has the wrong JSON type. The body is FastAPI's: `{"detail": [{"type": ..., "loc": ["body", "questions", id, "type"], "msg": ...}]}`, one entry per problem |
-| 400 | An unknown `type`, empty `criteria`, no questions, a bound passed, `images` or `videos`, or a record that cannot be encoded or does not fit the engine's readouts |
+| 400 | An unknown `type`, empty `criteria`, no questions, a limit exceeded, unsupported or invalid media, or a record that cannot be encoded or does not fit the engine's readouts |
 | 503 | The engine is closing, cannot take the request now, or is short of memory |
 | 500 | The head failed or gave a non-finite logit |
 
@@ -624,7 +633,7 @@ delete runs gets 503, an id that is not a number 400, and an id the graph does n
 | `messages` | Text messages, including system, developer, assistant tool calls and tool results | Both |
 | `tools` | OpenAI function tools | Both |
 | `tool_choice` | `none` hides tools from the template; `required` or a named function makes the reply call a tool | Both |
-| `parallel_tool_calls` | False returns at most one completed call | Both |
+| `parallel_tool_calls` | False returns at most one completed call; on the native server, omitting it with a named function `tool_choice` also defaults to one call unless `parallel_tool_calls: true` is sent (matches `function` only, not `custom`; `/v1/responses` still echoes `parallel_tool_calls: true` when omitted) | Both |
 | `max_tokens`, `max_completion_tokens` | Explicit reply limit; rejected if prompt plus reply exceeds the window | Both |
 | `temperature`, `top_p`, `top_k`, `min_p` | Sampling overrides; zero temperature is greedy | Both |
 | `presence_penalty`, `frequency_penalty` | OpenAI's, from -2 to 2: before each draw, greedy or sampled, a token the reply already holds loses `presence_penalty` from its logit and `frequency_penalty` once for each time it holds it; the prompt's tokens do not count. Drafted replies equal undrafted ones with them. Applied by Qwen3.8-27B and Qwen3.5-MoE on CUDA, and Qwen3.8-27B and Qwen3.8-Flash-Next on Metal; other engines refuse nonzero values with 400; zero, null and omitted values keep working | Native |
@@ -643,7 +652,8 @@ delete runs gets 503, an id that is not a number 400, and an id the graph does n
 | `grammar_budget` | Boolean, default false. Under a grammar (the fields above, or a required tool call), never draw a token after which the reply could no longer complete within `max_tokens`; see [Structured output](#structured-output) | Native |
 | `ignore_eos` | Disable model end-of-sequence stopping; the reply limit still applies | Both |
 | `stop` | Stop at a string or any string in a list; omit the matched text from the response | Both |
-| `reasoning_effort` | `none`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max` | Both |
+| `reasoning_effort` | `none`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`; on the native server also `auto`, which names no effort: the request is served as one without the field, so `--reasoning-effort` or the template's default applies | Both |
+| `reasoning` | OpenRouter/Hermes-style object `{"enabled": bool, "effort": ...}` on native chat and token-counting routes: `reasoning.enabled` applies when `chat_template_kwargs` and top-level `thinking` are absent (enabling it also clears `reasoning_effort` of `none`); `reasoning.effort` applies when top-level and `chat_template_kwargs.reasoning_effort` are absent or `auto`, with the same values as `reasoning_effort` (invalid values return HTTP 400). Non-object `reasoning` and non-boolean `reasoning.enabled` are ignored; `/v1/responses` validates `reasoning` as an object and forwards only `reasoning.effort` | Native |
 | `thinking_budget` | Token-count limit inside reasoning | Both |
 | `priority` | `background` yields to foreground requests | Both |
 | `deadline_s` | Seconds, more than 0 and at most 1,000,000, on chat and legacy completions: at that time the server cancels the engine itself and the reply ends with `finish_reason: "deadline"`, keeping every token the engine gave, usage and token ids. A reply that ends first, or a [cancel](#cancel-a-request) that came first, keeps its own ending; without the field nothing changes | Native |
@@ -709,8 +719,16 @@ values (including none), a grammar, or a nonzero `presence_penalty` or `frequenc
 The kept set is computed from the rows' 32-bit values, so a token whose cumulative `top_p` sum or `min_p` floor falls
 within about 1e-6 of its cut can be listed on the other side of it, and a GPU sampler may skip a kept token more than
 24 below the best in logit over temperature, whose listed probability is under 4e-11.
-Nonstreamed `/v1/completions` also takes vLLM's `prompt_logprobs`, an integer from 0 through 20, on the same engine
-and on GLM-5.3-Flash's CUDA engine.
+`"wsp"` is the opt-in weight-space probe request (`readout_only`): an object with `readout_only` (a boolean),
+`layer` (an integer from 0 to 1023) and `probes` (1 to 8 objects, each `weights`, 1 to 16384 finite numbers of one
+shared width, and an optional finite `bias`). Each probe would score a layer's hidden row as `bias + sum(w[i] * x[i])`
+with exact f32 products summed in f64 in channel order (`zig/src/core/lanes/wsp.zig`); it only reads rows and never
+steers generation. Absent, `null` or `{"readout_only": false}` is the default request, which reaches the engine
+unchanged. No backend taps hidden rows yet, so `readout_only: true` returns HTTP 400 naming the backend, as does any
+other shape, unknown key or out-of-range value; `/v1/messages` and `/v1/responses` pass the field on to the same check.
+
+Nonstreamed `/v1/completions` also takes vLLM's `prompt_logprobs`, an integer from 0 through 20, on the same engine,
+on GLM-5.3-Flash's CUDA engine and on ERNIE 5.5's when it serves without `--drafter`.
 `choices[0].prompt_logprobs` has one entry per prompt token: `null` for the first, then an object keyed by token id
 (a string) whose first key is the prompt token itself, followed by the requested best tokens; each value has
 `logprob`, `rank` and `decoded_token`. The prompt token's `rank` counts every vocabulary token at or above it,
@@ -890,6 +908,15 @@ suppressed.
 foreground work. Prefix, disk-read, lane and memory admission checks are unchanged.
 Session-title requests are also treated as background work.
 
+`--decode-gap MS` (0 to 60000; 0, the default, is off) paces a filling long prompt by time on the engines that take
+it, Qwen4 for now; the others refuse the flag at startup. While replies decode, the prompt's chunks run back to back,
+each at the engine's own cut, as long as one more chunk at this visit's mean chunk time still ends within the gap.
+Then the replies take their round. The first chunk always runs, so a prompt whose single chunk outlasts the gap still
+moves. A long prompt so finishes in fewer visits, and replies wait about the gap at most between rounds. Only where
+rounds fall between chunks changes: every chunk, token and logit is the one the engine computes without the flag.
+`TENSORFOLD_PREFILL_BETWEEN` and `TENSORFOLD_PREFILL_BUDGET`, when set, still end the visit first, and a
+`--decode-share` debt still ends it after the first chunk.
+
 The serve flags `--top-p`, `--top-k` and `--min-p` set the server's defaults for the request fields of the same
 names, as `--temperature` does. Under them sit two layers: a family's built-in sampling (DeepSeek-V4 and V4.1
 serve their model cards' temperature 1 and top_p 1), then the checkpoint's `generation_config.json`
@@ -965,6 +992,11 @@ into one leading system message. Later system and developer messages stay in pla
 render a later system message, the server renders it as a user message. Text content parts concatenate
 in order. Caller messages are not mutated.
 Changing earlier rendered tokens can reduce prefix reuse.
+
+Flash Next's template renders tool results by position, without call IDs, so on every backend the server puts
+the results that answer one assistant turn in the order of its calls, on `/v1/chat/completions` and `/v1/responses`.
+Other templates keep the order the client sent, and so does a `--chat-template` file whose output ties each result
+to its call: the server renders a probe with two results' `tool_call_id` swapped, and only a changed render counts.
 
 On both backends, Qwen XML tool parameters use the offered schema's explicit type for arrays, objects, booleans,
 integers, numbers and nulls, streamed or not. Strings preserve text and whitespace. Malformed or mismatched values
@@ -1095,7 +1127,7 @@ parameter schema. GLM uses `<arg_key>` and `<arg_value>` tags after the function
 Qwen XML and JSON call templates keep their envelopes. Gemma 4 uses
 `<|tool_call>call:NAME{...}<tool_call|>` with JSON arguments, which the tool parser accepts. An unrecognized template
 uses the canonical `<tool_call>{"name":"NAME","arguments":{...}}</tool_call>` form. The native grammar limits
-whitespace between calls; `parallel_tool_calls: false` allows exactly one. With thinking enabled, the constraint
+whitespace between calls; `parallel_tool_calls: false` allows exactly one, and a named function `tool_choice` also defaults to one call when `parallel_tool_calls` is omitted (pass `parallel_tool_calls: true` to allow multiple calls; `tool_choice: "required"` is unchanged). With thinking enabled, the constraint
 starts after the think-end token. A reply cut short by `max_tokens` can remain incomplete and ends as `length`.
 With `--tool-think-close` (off by default), a required or named call on an engine that takes `thinking_budget` gets a
 think budget of `max_tokens - max(256, max_tokens / 4)`, or the request's own `thinking_budget` when that is smaller,
@@ -1207,7 +1239,7 @@ On both backends, `reasoning_effort: none` asks the chat template to disable thi
 returns HTTP 400 when the template cannot honor it. Only an off field the client sends is explicit: `--no-thinking`,
 the template's own default and the Messages route's default off never are. Other effort values enable thinking
 and reach the chat template. The server also reads it from `chat_template_kwargs.reasoning_effort`, where vLLM's
-clients send it; the top-level field wins. An unnamed level maps to the nearest level the template names, and a tie takes
+clients send it, and on the native server from `reasoning.effort` as a final fallback (with `reasoning.enabled` as a fallback thinking switch after `chat_template_kwargs` and top-level `thinking`); the top-level field wins. An unnamed level maps to the nearest level the template names, and a tie takes
 the higher one. GLM-5.3 lists `low`, `high` and `max`, so `max` stays `max`, `medium` is heard as `high`
 and `minimal` as `low`. Qwen3.8 lists `low`, `medium` and `xhigh`, so `high` and `max` are heard as `xhigh`.
 `xhigh` stays `xhigh`. GLM-5.3 renders `xhigh` and `max` as Max. A template that names no level hears `max` as
@@ -1222,6 +1254,9 @@ token budget. With thinking off, native passes the template only an effort the r
 effort it passes none, as before. So a GLM-5.3 request can send `reasoning_effort: "high"` beside
 `chat_template_kwargs.enable_thinking: false` (or `thinking: false`) to render `Reasoning Effort: High` instead of the
 template's Max head; Qwen3.8's template reads the effort only while thinking, so its thinking-off prompt is unchanged.
+On the native server `auto` as `reasoning_effort`, as `chat_template_kwargs.reasoning_effort` or as `reasoning.effort`
+(on chat or Responses requests) names no effort: the request is served exactly as one without it, so a top-level `auto` lets the
+kwargs' effort (and then `reasoning.effort`) apply and otherwise `--reasoning-effort` or the template's default does.
 The reply's `tensorfold.reasoning_effort` names the effort the template heard (`none` when it heard none).
 If the template's generation prefix ends
 in a single `<think>` token, native appends the single `</think>` token, leaving an empty think block. This handles
@@ -1322,6 +1357,12 @@ carries OpenAI's `context_length_exceeded` code, the field it is about in `param
 `prompt` for a completion), and a message that starts "This server's maximum context length is N tokens", so clients
 that compact a conversation on that error do so. An image prompt that expands past the window is refused the same
 way, and so are GLM-5.3's own context refusals on CUDA.
+A streamed `/v1/chat/completions` or `/v1/completions` request refused this way before its stream opens gets the
+same HTTP 400 JSON body, with no event-stream head, so clients that compact on that error see it. Messages, Responses
+and `/api/*` streams, and `--cortheon` turns, report it as an error event after the head. `TF_CONTEXT_LENGTH_HTTP=1`
+gives the HTTP 400 to a streamed route that refuses before its head; `/api/*` streams have already sent their HTTP
+200 NDJSON head, so they keep the error line under any setting. `TF_CONTEXT_LENGTH_HTTP=0` gives every route the error
+event.
 When the request omits the reply limit, the server still caps its configured default to the remaining context.
 CUDA returns HTTP 400 before generation when the chat template rejects the request or
 `chat_template_kwargs` is neither an object nor null. A generation error returns HTTP 500 for a
@@ -1545,7 +1586,9 @@ When a reply keeps tool-call envelopes as text instead of returning them as call
 kept unoffered calls, in order, without duplicates, at most 8 names of 64 bytes each. The whole reply and the
 streamed finish event carry the same object; a reply that kept none has no `kept_tool_calls` field.
 When `max_tokens` ends a reply with tool calls, the block also carries `complete_tool_calls`: the zero-based indices
-of calls whose envelopes closed. Any other returned call was cut, even if its arguments already form complete JSON.
+of calls whose envelopes closed. Any other returned call was cut, even if its arguments already form complete JSON; a
+whole (non-streamed) chat/completions reply withholds a cut call whose arguments do not parse (a stream has already sent
+its deltas; Messages and Responses report it as far as written).
 The whole reply and streamed finish event carry the same array; a reply the token limit did not end omits the field.
 A request that sends `return_token_ids` adds `token_ids`, the reply's tokens, to the block — the tokens `token_sha` and
 `token_sha256` hash — on the whole reply and on the streamed finish event alike. A loop-guarded reply adds
@@ -1726,6 +1769,11 @@ spent rate; with more than 128 keys starting requests within one refill, a furth
 `admission_inflight`, `admission_inflight_peak`, `admission_principals`, `admission_rate_buckets`,
 `admission_accepted_total` and `admission_rejected_total` with a fixed `reason` label (`global_limit`, `key_limit`,
 `principal_capacity`, `rate_limit`). With none set, nothing is counted and the replies and metrics are as before.
+
+`--queue-depth N` (0 to 65536; unset by default) caps the requests that wait past the engine's lanes. When the engine
+has loaded and `--max-inflight` is not given, it sets that cap to the lanes plus N, with the same 429 refusals; a
+given `--max-inflight` wins in either order, `--max-inflight 0` (no cap) included. Unset, nothing is capped. The startup `capacity:` line and `/health` advise a depth of
+max(32, 2 x lanes) either way.
 
 ### Waits
 
@@ -1999,8 +2047,8 @@ engine closes, at a planned stop (SIGTERM or SIGINT) or an idle unload, it saves
 within the same disk cap and 20-second stop budget. While other streams run, a queued request whose state is on disk has
 it read ahead on an I/O thread, as described above.
 
-Three routes let a client such as the Mac app ask about a conversation. Each takes the body of a chat completion
-(`messages`, `tools`, `chat_template_kwargs`), renders it as that request would be rendered, and answers on the engine's
+The imprint routes let a client such as the Mac app ask about a conversation. The POST routes take a chat completion body
+(`messages`, `tools`, `chat_template_kwargs`), render it as that request would be rendered, and answer on the engine's
 thread between rounds. A server started without `--prompt-cache-disk DIR` or `--learn-conversations` answers each
 with 404 and the error message
 "saved conversations are off: start the server with --prompt-cache-disk DIR (or --learn-conversations)";
@@ -2014,6 +2062,20 @@ an engine that keeps no prompt states answers 501.
 - `POST /v1/imprint/load` reads the conversation's disk state into RAM now, so opening an old chat makes its next send
   fast. It answers as `/v1/imprint/resume` does after the read, with `loaded_tokens` and `load_seconds` added (0 when
   RAM already held as much, or a prompt pass would be quicker than the read).
+- `POST /v1/imprint/forget` forgets saved states whose keys begin with the selected conversation prefix, in RAM and
+  in the conversation row store on disk. Send a chat body, rendered through the same preparation as inference, or
+  `{"prefix":[101,202,303]}` with a nonempty array of token IDs from the beginning of the rendered prompt. Do not
+  combine `prefix` and `messages`. Use the same `cache_salt` and API key as the conversation when salting is enabled;
+  explicit token IDs are unsalted input, and the server applies the salt. Choose a prefix before the saved marks
+  you want removed and after the conversation diverges from its siblings. Shorter shared ancestors and different
+  branches remain available, so those shared ancestors may still resume. A prefix matching no state succeeds with
+  zero counts; an empty or invalid token prefix receives 400. The reply has `object: "imprint.forget"`, `states`
+  (RAM states invalidated), `ram_bytes` (their budgeted bytes), `disk_states` and `freed_bytes` (state and orphaned
+  block bytes removed), and `disk`. Blocks referenced by surviving states stay. Queued matching saves are cancelled;
+  already staged writes settle before their states and unreferenced blocks are removed. The operation waits for
+  requests in flight to finish, holding new admissions meanwhile, so active replies finish unchanged. With keys,
+  this route needs an admin or unscoped key; without keys, only a direct loopback caller without proxy headers may
+  use it. Engines whose disk tier cannot identify token prefixes answer 501 without dropping RAM states.
 - `DELETE /v1/imprint` forgets every conversation state this server's model and build keep on disk: it deletes the
   store's state and row files and answers `freed_bytes`. What stays holds no conversation data: the store's folder with
   its `used` stamp, and the `written` and `clock` files at the top of the `--learn-dir` folder (the bytes written today,
@@ -2042,12 +2104,17 @@ configured the body is only `{"status": "ok"}`. An engine that reports unhealthy
 | `warming` | boolean | Always `false` on the native engines |
 | `memory` | object | `active`, `cache` and `peak` in bytes (`cache` is 0), plus `limit` when the engine reports one: CUDA's allocator counts; on Metal the process footprint, from Nemotron, Qwen3.5-2B, Qwen3.8-27B, Qwen3.5-MoE, Flash Next, GLM-5.3-Flash and GLM-5.3 (EXLR8); Flash Next and both GLMs add `limit`, their load limit. `{}` from the other Metal families |
 | `live` | object | `connections`, `waiting`, `decode_tokens_per_second`, `prefill_tokens_per_second` |
+| `capacity` | object | `lanes`; `estimated_streams`, keyed `"4096"`, `"16384"` and `"32768"`, when the engine estimates them; `queue_depth` (`null` unless `--queue-depth`), `queue_depth_advised` and `decode_gap_ms`. Absent unless the engine estimates streams (Qwen4) or `--queue-depth` or `--decode-gap` is set |
 | `version` | string | The release this server was built from |
 | `backend` | string | The backend built in: `metal`, `cuda`, `hip` or `xpu`; absent from a build without one |
 | `device` | string | The GPU the server opened, by the driver's name; absent when it cannot read one |
 | `switch` | object | With `--allow-switch` only: the switch object ([Model switch](#model-switch)); absent otherwise, and from the keyed `{"status": "ok"}` body |
 
 `live.connections` counts running and waiting requests, and `live.waiting` the waiting ones.
+`capacity.estimated_streams` is how many streams of that context each the loaded memory budget would hold beside the
+weights and scratch, at most the engine's lane limit, and 0 past the model's context. It is an estimate for choosing
+`--parallel` and `--context`, not the lanes this server opened. The startup log prints the same figures on its
+`capacity:` line.
 `decode_tokens_per_second` is the tokens decoded in the last 2 s, divided by 2. `prefill_tokens_per_second` is the
 last prompt pass's uncached tokens over its time, shown for 2 s after the pass ends and 0 otherwise. Both rates are
 rounded to one decimal. Public health never resets the peak, with or without keys. Reset queries on `/health` and `/`
@@ -2115,7 +2182,8 @@ snapshot never mixes two engines. The snapshot alone does not qualify a response
 
 The supported paths so far are `qwen3_5-2b/cuda/tp1/mlx-q4g64/text`, `qwen3_5-2b/metal/tp1/mlx-q4g64/text`,
 `qwen3_5-9b/metal/tp1/mlx-q4g64/text`, `qwen3_5-27b/metal/tp1/mlx-q4g64/text`,
-`qwen3_5-27b/metal/tp1/mlx-q4g64/text+dflash2` and `glm5_3-flash/cuda/tp{2,4,8}/exl3-4bpw/text`. An engine at more
+`qwen3_5-122b-moe/metal/tp1/mlx-q4g64/text`, `qwen3_5-27b/metal/tp1/mlx-q4g64/text+dflash2` and
+`glm5_3-flash/cuda/tp{2,4,8}/exl3-4bpw/text`. An engine at more
 than one rank reads `unsupported_path` unless its path names its world. The first is native Qwen3.5-2B
 on a CUDA build at one rank,
 every module MLX affine 4-bit, text only, with none of the excluded flags. Any other checkpoint, format, backend or
@@ -2138,19 +2206,21 @@ and the chip as kept Metal states key them (the OS's compiler builds the GPU cod
 resolved profile values, then the context window, the stream count, the prompt step, the lane rows the load's exactness
 check left and whether the streams' caches are paged.
 
-The 9B and 27B paths are the Qwen3.8-27B-class engine on a Mac (dense `qwen3_5` with its own output head), every
+The 9B, 27B and 122B MoE paths are the Qwen3.8-27B-class engine on a Mac (dense `qwen3_5` with its own output head, and
+122B `qwen3_5_moe` with 256 routed experts of 1,024 and top-8 routing), every
 module MLX affine 4-bit in groups of 64 including the embedding and head, text only, under the same conditions,
-stamps, read and reasons as the 2B. A SenseNova-Loop checkpoint, a tied head, another geometry such as `qwen3_5_moe`
-(Qwen3.5-122B-A10B, Qwen3.6-35B-A3B), the Neural Engine prompt share (`TF_ANE_COLUMNS`) or idle weight release
-(`TF_Q27_IDLE_RELEASE`) reads `unsupported_path`. This engine builds its
+stamps, read and reasons as the 2B. A SenseNova-Loop checkpoint, a tied head, EXL3 or mixed-width weights, another
+routed geometry such as `Qwen3.6-35B-A3B`, a drafted MoE load, the Neural Engine prompt share (`TF_ANE_COLUMNS`) or idle
+weight release (`TF_Q27_IDLE_RELEASE`) reads `unsupported_path`. This engine builds its
 Metal libraries from source text it specializes at load, so its `components.engine` binds the SHA-256 of every library
 the load builds, each with its compile options, as one digest that does not depend on build order. Only the loading
 thread's builds count: a build on another thread during the load, a metallib read from a file, or a second load
 watched at the same time takes the engine off the path. A specialization
 built later on demand is made from source text in the binary (`components.binary`). It also binds the OS build, the
 chip, whether it has tensor units and the resolved profile values, then the context window, the stream count, a
-pass's prompt rows, the verify window, whether K/V is paged, the K/V growth step, whether lane copies are on and
-whether the lone path serves a single request, plus every compiled pipeline selection (`name` and indirect flag).
+pass's prompt rows, the verify window, whether K/V is paged, the K/V growth step, whether lane copies are on,
+whether the lone path serves a single request and the routing geometry (`experts`, `top_k`, `moe_intermediate`), plus
+every compiled pipeline selection (`name` and indirect flag).
 
 The drafted `qwen3_5-27b/metal/tp1/mlx-q4g64/text+dflash2` path admits Qwen3.8-27B on Metal with an attached stock
 `DFlash2` `--drafter` (`--drafter-bits 0` BF16 or `--drafter-bits 4` Q4), while `--drafter` remains `feature_excluded`
@@ -2312,7 +2382,7 @@ request loads it).
 Who may flush is decided as for [cancelling a request](#cancel-a-request). With API keys it is an admin route: a full
 or `[admin]` key may flush from any address, a scoped key gets 403 `insufficient_scope` and a missing key 401. Without
 keys only a caller whose socket is on the loopback address (127.0.0.0/8 or ::1) may flush, and only when the request
-carries none of the proxy headers listed there; anyone else gets 403 `loopback_only`. Without keys the routes that wipe or rewrite stored state follow the same rule: DELETE `/v1/imprint`, DELETE `/v1/slide/graph`, `/v1/slide/facts` and `/v1/slide/fact/ID`, POST `/v1/slide/consolidate`, DELETE `/v1/recall`, and DELETE `/v1/voices/NAME` under `--manage-voices`; with keys they keep their scope rules. DELETE `/v1/responses/ID` deletes a client's own stored response and is not one of them.
+carries none of the proxy headers listed there; anyone else gets 403 `loopback_only`. Without keys the routes that wipe or rewrite stored state follow the same rule: POST `/v1/imprint/forget`, DELETE `/v1/imprint`, DELETE `/v1/slide/graph`, `/v1/slide/facts` and `/v1/slide/fact/ID`, POST `/v1/slide/consolidate`, DELETE `/v1/recall`, and DELETE `/v1/voices/NAME` under `--manage-voices`; with keys they keep their scope rules. DELETE `/v1/responses/ID` deletes a client's own stored response and is not one of them.
 
 ## The Responses API
 
@@ -2443,6 +2513,24 @@ and status, as a JSON reply even when the body asks for a stream, and API keys a
 they do there. A request whose prompt the run itself rewrites answers 400 naming the flag: one `--compact-at` would
 compact first, whose prompt holds a note the model has not written yet, and one [Cortheon](cortheon.md) would run as
 its turn under `--cortheon`, whose prompt adds Cortheon's program, tools and research.
+
+### Chat prompt render
+
+`POST /v1/chat/completions/render` (or `/chat/completions/render`) takes the body `POST /v1/chat/completions` takes
+(`messages`, `tools`, `tool_choice`, `chat_template_kwargs`, `enable_thinking`, `reasoning_effort` and the rest),
+checks and renders it through the same steps that route runs before its engine request, and generates nothing:
+
+```json
+{"object": "chat.completion.render", "model": "m", "prompt": "<rendered text>", "prompt_token_ids": [1, 2, 3], "prompt_tokens": 3}
+```
+
+`prompt_token_ids` are the exact IDs the chat request would submit, media expanded, and `prompt_tokens` is their count,
+which the chat reply's `usage.prompt_tokens` repeats. `prompt` is those IDs decoded with their special tokens, as
+`/v1/apply-template` prints them. `stream` changes nothing, and the body is not written to `TENSORFOLD_REQUEST_LOG`.
+The route reads its body under the chat route's size limit and passes the same key gate, [key scopes](#key-scopes)
+(`inference`) and admission; a body the chat route refuses gets that route's error and status. As with
+[input token counts](#input-token-counts), a request whose prompt the run itself rewrites answers 400 naming the flag:
+one `--compact-at` would compact first, and one `--cortheon` would run as a Cortheon turn.
 
 ### WebSocket mode
 
