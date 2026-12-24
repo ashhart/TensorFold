@@ -107,6 +107,13 @@ test "muse_glimmer tp: the ranks serve the fewest streams; a --parallel some ran
     try t.expectError(error.ParallelPastMemory, tp.served(4, 0, true));
 }
 
+test "muse_glimmer tp: --vision at --tp is refused by name; one GPU keeps it" {
+    try tp.textOnly(1, true);
+    try tp.textOnly(2, false);
+    try t.expectError(error.TpNeedsTextOnly, tp.textOnly(2, true));
+    try t.expectError(error.TpNeedsTextOnly, tp.textOnly(4, true));
+}
+
 test "muse_glimmer tp: rank 1's scratch holds no logits rows" {
     const full = glimmer(.modelopt_nvfp4);
     const r0 = try layout.scratchBytes(&(try full.local(.{ .rank = 0, .world = 2 })), 1024);

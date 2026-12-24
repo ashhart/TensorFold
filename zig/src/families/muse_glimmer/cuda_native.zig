@@ -118,6 +118,7 @@ pub fn open(
     const place: cfg_mod.Tp = .{ .rank = o.rank, .world = o.tp };
     const full = try cfg_mod.Config.read(gpa, io, dir);
     _ = try full.local(place); // a world this checkpoint cannot split is refused before any rank meets another
+    try tp.textOnly(place.world, o.vision != null);
     if (place.world > 1) {
         try cuda.rendezvous.fromMaster(o, cuda.rendezvous.Process{}, cuda.rendezvous.Process{});
         try cuda.tp_watch.start(io, place.rank, place.world);
@@ -352,6 +353,7 @@ pub fn explain(_: ?*anyopaque, err: anyerror) ?[]const u8 {
         error.ParallelPastMemory => "--parallel: CUDA memory fits fewer Muse-Glimmer streams than asked (at --tp, any rank's memory or --parallel); lower --parallel or --context",
         error.NoStreamFits => "CUDA memory fits no Muse-Glimmer-1.5-30B stream after weights; lower --context or free device memory",
         error.UnsupportedTp, error.TpNeedsNvfp4 => worlds.refusal,
+        error.TpNeedsTextOnly => "--tp serves text alone: drop --vision or serve images on one GPU (rank 0 alone would place the image rows)",
         error.RanksDisagree => "--tp: the ranks' checkpoint, program, TF_* settings or serving shape differ (the log names the field): every rank stops",
         error.TooManyTfSettings => "--tp: more than 256 TF_* settings are set; the ranks compare at most 256: unset some",
         error.TpBadStep, error.TpStepTooLarge, error.TpUnknownSnapshot => "--tp: rank 0's step did not reach the other ranks whole: every rank stops",

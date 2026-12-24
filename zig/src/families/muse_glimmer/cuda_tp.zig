@@ -224,6 +224,11 @@ pub fn served(asked: usize, fewest: u64, fixed: bool) !usize {
     return @intCast(@min(asked, fewest));
 }
 
+/// --vision at --tp is refused: rank 0 alone encodes images and places their rows; the other ranks would run text.
+pub fn textOnly(world: u32, vision: bool) error{TpNeedsTextOnly}!void {
+    if (world > 1 and vision) return error.TpNeedsTextOnly;
+}
+
 /// The most chains one forward carries (the backend's widest round).
 pub const max_chains: usize = 128;
 
