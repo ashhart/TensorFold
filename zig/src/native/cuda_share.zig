@@ -12,11 +12,6 @@ const spark = @import("spark25").native;
 const preflight = @import("cuda_share_refusal.zig");
 const eligible = preflight.eligible;
 
-/// Only consulted for automatic spill. Keep Spark2.5's restartable SSD store wherever #3619 can open it.
-pub fn beforeSpill(model: []const u8) bool {
-    return eligible(model) and !std.mem.eql(u8, model, spark.model_type);
-}
-
 pub const Choice = struct {
     limits: ?Limits = null,
     reason: ?[]const u8 = null,
@@ -38,20 +33,20 @@ pub const Choice = struct {
 
 /// Explicit counts (including zero) already went through the existing stream planner.
 pub fn admit(comptime F: type, loaded: anytype, o: api.Open, window: u32, paged: *?kv.Plan) !Choice {
-    if (comptime F != kolibri and F != spark) return .{};
+    if (comptime F != spark) return .{};
     if (!eligible(o.model_type)) return .{};
     return decide(F, loaded.target, o, try hooks.shareCount(), loaded.layout, window, paged);
 }
 
 fn decide(comptime F: type, target: *anyopaque, o: api.Open, count: ?usize, layout: ?kv.Layout, window: u32, paged: *?kv.Plan) Choice {
     if (count != null or !eligible(o.model_type)) return .{};
+    if (preflight.plainConfidential(o) or o.prompt_cache_gib == 0) return .{};
     if (o.automatic_spill) return .{ .reason = "automatic SSD spill (#3619)" };
     if (o.learn_conversations) return .{ .reason = "--learn-conversations" };
     if (o.learn != null) return .{ .reason = "--learn" };
     if (o.spill != .off) return .{ .reason = "--spill-gib" };
     if (o.cache_salt_per_key) return .{ .reason = "--cache-salt-per-key" };
     if (o.confidential_keep_seconds > 0) return .{ .reason = "--confidential-keep-seconds" };
-    if (o.prompt_cache_gib == 0) return .{ .reason = "cache disabled" };
     if (o.keep == 0) return .{ .reason = "--checkpoint-slots 0" };
     const l = layout orelse return .{ .reason = "pages unavailable" };
     if (paged.* == null or l.pageBytes() == 0 or window < l.page_tokens) return .{ .reason = "pages unavailable" };
@@ -59,7 +54,7 @@ fn decide(comptime F: type, target: *anyopaque, o: api.Open, count: ?usize, layo
     const pages = p.copied / l.pageBytes();
     if (pages == 0) return .{ .reason = "budget below one page" };
 
-    // Both families keep monotone sliding rings. Kolibri 1.1's variable index blocks are outside this default.
+    // Spark2.5 keeps monotone sliding rings, largest at the last page boundary.
     const at = window - window % l.page_tokens;
     const bytes = F.snap_bytes(target, at) - at * l.token_bytes;
     const rings = std.math.divCeil(u64, bytes, l.pageBytes()) catch unreachable;
@@ -78,9 +73,6 @@ fn decide(comptime F: type, target: *anyopaque, o: api.Open, count: ?usize, layo
 const testing = std.testing;
 
 test "CUDA cache default: Spark2.5 yields to automatic spill and shares where there is no disk" {
-    try testing.expect(!beforeSpill("spark2_5"));
-    try testing.expect(beforeSpill("kolibri1"));
-    try testing.expect(!beforeSpill("kolibri1_1"));
     const refusal = @import("cuda_refusal.zig");
     var o: api.Open = .{ .dir = "d", .model_type = spark.model_type, .learn = "spill", .learn_conversations = true, .spill = .evicted };
     try testing.expect(refusal.family(spark, o) == null);
@@ -90,7 +82,12 @@ test "CUDA cache default: Spark2.5 yields to automatic spill and shares where th
     const line = try Fixture.choose(o, null, &p).text(testing.allocator, "base");
     defer testing.allocator.free(line);
     try testing.expectEqualStrings("base, TF_KV_SHARE copies: automatic SSD spill (#3619)", line);
-    o.automatic_spill = false;
+    o = .{ .dir = "d", .model_type = spark.model_type };
+    p = .{ .lanes = 1, .snaps = 0, .pages = 8, .copied = 256 };
+    try testing.expect(Fixture.choose(o, null, &p).limits != null);
+    o.learn = "spill";
+    o.learn_conversations = true;
+    o.spill = .evicted;
     o.model_type = kolibri.model_type;
     try testing.expect(refusal.family(kolibri, o) != null);
     o.spill = .off;
@@ -110,9 +107,9 @@ const Fixture = struct {
     }
 };
 
-test "CUDA cache default: sharing only on Kolibri-1 and Spark2.5, explicit zero preserves the copy plan" {
+test "CUDA cache default: Spark2.5 alone shares by default, Kolibri-1 and 1.1 stay opt-in" {
     const copy = try kv.plan(Fixture.layout, .{ .room = 1024, .engine = 0, .lanes = 2, .window = 32, .engine_paged = true, .cache = 257 });
-    for ([_][]const u8{ "kolibri1", "spark2_5", "kolibri1_1", "gemma4", "gemma4_unified", "glm5_next", "glm_moe_dsa", "dory", "hy_v4_flash", "qwen4_exp" }, 0..) |name, i| {
+    for ([_][]const u8{ "spark2_5", "kolibri1", "kolibri1_1", "gemma4", "gemma4_unified", "glm5_next", "glm_moe_dsa", "dory", "hy_v4_flash", "qwen4_exp" }, 0..) |name, i| {
         const o: api.Open = .{ .dir = "d", .model_type = name };
         var p: ?kv.Plan = copy;
         for ([_]usize{ 0, 7 }) |count| {
@@ -121,8 +118,8 @@ test "CUDA cache default: sharing only on Kolibri-1 and Spark2.5, explicit zero 
             try testing.expectEqualStrings("original", try explicit.text(testing.allocator, "original"));
         }
         const c = Fixture.choose(o, null, &p);
-        try testing.expectEqual(i < 2, c.limits != null);
-        if (i >= 2) try testing.expectEqualDeep(copy, p.?);
+        try testing.expectEqual(i == 0, c.limits != null);
+        if (i != 0) try testing.expectEqualDeep(copy, p.?);
     }
 }
 
@@ -136,13 +133,48 @@ test "CUDA cache default: implicit learning falls back and names the conflicting
         try testing.expectStringStartsWith(line, "base, TF_KV_SHARE copies: ");
         try testing.expect(std.mem.endsWith(u8, line, flag));
     }
-    o = .{ .dir = "d", .model_type = "kolibri1" };
+    o = .{ .dir = "d", .model_type = "spark2_5" };
     try testing.expectEqualStrings("pages unavailable", Fixture.choose(o, null, &p).reason.?);
     o.cache_salt_per_key = true;
     try testing.expectEqualStrings("--cache-salt-per-key", Fixture.choose(o, null, &p).reason.?);
     o.cache_salt_per_key = false;
     o.confidential_keep_seconds = 3;
     try testing.expectEqualStrings("--confidential-keep-seconds", Fixture.choose(o, null, &p).reason.?);
+}
+
+test "CUDA cache default: Spark2.5 plain confidential and zero cache retain nothing, bounded retention keeps copies" {
+    const familyOpen = @import("cuda_family_memory.zig").familyOpen;
+    const pool = @import("cuda_kv_pool.zig");
+    const enabled: api.Open = .{ .dir = "d", .model_type = spark.model_type, .prompt_cache_gib = 0.125 };
+    const copy: kv.Plan = .{ .lanes = 1, .snaps = 0, .pages = 8, .copied = 256 };
+    var p: ?kv.Plan = copy;
+    try testing.expect(Fixture.choose(enabled, null, &p).limits != null);
+    for ([_]api.Open{
+        .{ .dir = "d", .model_type = spark.model_type, .prompt_cache_gib = 0 },
+        .{ .dir = "d", .model_type = spark.model_type, .confidential = true },
+        .{ .dir = "d", .model_type = spark.model_type, .confidential = true, .prompt_cache_gib = 0, .keep = 3 },
+        .{ .dir = "d", .model_type = spark.model_type, .confidential = true, .prompt_cache_gib = 0.125, .keep = 3 },
+    }) |o| {
+        p = copy;
+        // Even a caller presenting an already funded plan must not convert those bytes to shared pages.
+        try testing.expectEqualDeep(Choice{}, Fixture.choose(o, null, &p));
+        try testing.expectEqualDeep(copy, p.?);
+        const opened = familyOpen(spark, o);
+        try testing.expectEqual(@as(?f64, 0), opened.prompt_cache_gib);
+        try testing.expect(opened.keep == null);
+        const plan = try kv.plan(Fixture.layout, pool.budgetOf(spark, Fixture.layout, 1 << 30, opened, 32, false, true, 0, null));
+        try testing.expectEqual(0, plan.copied + plan.kept);
+        try testing.expectEqual(0, plan.snaps);
+        try testing.expect(!@import("cuda_streams.zig").opensStore(spark, true, plan.copied + plan.kept, 7));
+    }
+    var bounded = enabled;
+    bounded.confidential = true;
+    bounded.confidential_keep_seconds = 3;
+    try testing.expectEqualDeep(bounded, familyOpen(spark, bounded));
+    const choice = Fixture.choose(bounded, null, &p);
+    try testing.expect(choice.limits == null);
+    try testing.expectEqualStrings("--confidential-keep-seconds", choice.reason.?);
+    try testing.expectEqualDeep(copy, p.?);
 }
 
 fn fits(copy: kv.Plan, shared: kv.Plan, l: Limits) bool {
@@ -153,7 +185,7 @@ fn fits(copy: kv.Plan, shared: kv.Plan, l: Limits) bool {
 }
 
 test "CUDA cache default: shared states and pages fit the admitted copy budget" {
-    var o: api.Open = .{ .dir = "d", .model_type = "kolibri1" };
+    var o: api.Open = .{ .dir = "d", .model_type = "spark2_5" };
     for ([_]u64{ 0, 7, 31, 32, 63, 64, 257, 2048 }) |cache| {
         const copy = try kv.plan(Fixture.layout, .{ .room = 1024, .engine = 0, .lanes = 2, .window = 32, .engine_paged = true, .cache = cache });
         var p: ?kv.Plan = copy;
@@ -221,6 +253,15 @@ test "CUDA cache default: real layouts, explicit rollback and the backend learni
         try testing.expectEqualDeep(copies, p.?);
         try testing.expectEqual(0, env.unsetenv(name));
         const choice = try admit(F, loaded, o, 8192, &p);
+        if (comptime F == kolibri) {
+            try testing.expectEqualDeep(Choice{}, choice);
+            try testing.expectEqualDeep(copies, p.?);
+            try testing.expectEqual(0, env.setenv(name, "7", 1));
+            try testing.expect(try @import("prompt_pages.zig").wanted(F, loaded));
+            o.learn = "disk";
+            try testing.expect(preflight.explicitRefusal(o) == null);
+            continue;
+        }
         const limits = choice.limits.?;
         target.pool = try kv.Pool.init(testing.allocator, p.?.pages, l.pageBytes());
         defer target.pool.?.deinit();

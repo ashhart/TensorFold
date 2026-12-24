@@ -159,6 +159,14 @@ pub fn room(comptime F: type, ptr: *anyopaque, local: u64) !u64 {
 
 /// `o` with the family's own prompt-cache budget (`prompt_cache_gib`) when --prompt-cache-gib is not given.
 pub fn familyOpen(comptime F: type, o: api.Open) api.Open {
+    // A direct Open can bypass the CLI's zero budget. Disable copies as well as implicit pages before sizing.
+    const sharing = @import("cuda_share_refusal.zig");
+    if (sharing.plainConfidential(o) and sharing.eligible(o.model_type)) {
+        var disabled = o;
+        disabled.prompt_cache_gib = 0;
+        disabled.keep = null;
+        return disabled;
+    }
     if (comptime !@hasDecl(F, "prompt_cache_gib")) return o;
     if (o.prompt_cache_gib != null) return o;
     var q = o;
