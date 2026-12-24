@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- `muse_glimmer`: add bit-exact 0-ULP BF16 ExpPack compression for target-KV prompt-cache snapshots with pure-CPU unit coverage (#10963).
+
 - `ernie5_5`: run full A8 prompt chunks in 32-row expert tiles at TP=2 (+3.6% cold 8K prompt throughput with identical tokens) (#11360).
 
 - `native`: extract shared `lane_host_setup` and `vision_bridge` helpers in `engine_api` while preserving Inkling prompt-cache splice hooks (#10906).
