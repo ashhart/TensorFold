@@ -39,7 +39,7 @@ def main():
     sys.path.insert(0, str(Path.cwd() / "tools"))
     import perf_receipt as perf
 
-    receipt = json.loads((here / "perf-receipt.json").read_text())
+    receipt = json.loads((here / "author-perf-receipt.json").read_text())
     pack, digest = perf.load_pack()
     if digest != receipt["pack_sha256"]:
         raise ValueError("unexpected challenge pack")

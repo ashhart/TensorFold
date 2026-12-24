@@ -72,7 +72,7 @@ the paired projection nor the head skip runs for those callers. Only intermediat
 row-prompt chunks omit final normalization and the vocabulary head. The last
 prompt chunk computes the logits as before.
 
-The original unsigned `perf-receipt.json` has matching token hashes on all
+The original unsigned `author-perf-receipt.json` has matching token hashes on all
 four supported challenges. Both arms refused the logprobs case. The planted
 seed change diverged. The receipt passes verification with `--allow-no-speedup`.
 Default speed verification failed at 9.866 → 9.837 tokens/s (−0.29%, 2/2 slower,
@@ -122,5 +122,5 @@ python3 "$r/compare.py" "$A/zig-out/bin/tf-llama-run" "$B/zig-out/bin/tf-llama-r
 python3 "$r/compare.py" "$A/zig-out/bin/tf-llama-run" "$B/zig-out/bin/tf-llama-run" "$MODEL" "$IDS8"
 python3 "$r/decode.py" "$A/zig-out/native/bin/tensorfold-native" "$B/zig-out/native/bin/tensorfold-native" "$MODEL"
 python3 "$r/decode.py" "$A/zig-out/native/bin/tensorfold-native" "$B/zig-out/native/bin/tensorfold-native" "$MODEL" --alternate
-python3 tools/perf_receipt.py verify "$r/perf-receipt.json" --allow-no-speedup
+python3 tools/perf_receipt.py verify "$r/author-perf-receipt.json" --allow-no-speedup
 ```
