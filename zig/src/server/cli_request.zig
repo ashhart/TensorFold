@@ -64,7 +64,6 @@ pub fn request(a: Allocator, dir: []const u8, model_type: []const u8, args: Args
         .tp = args.tp,
         .execution_witness = args.execution_witness,
         .rank = args.rank,
-        .cache_salt_per_key = args.cache_salt_per_key,
         .confidential = args.confidential,
         .given = .{ .tp = args.tp_given, .rank = args.rank_given },
         .master = args.master,
