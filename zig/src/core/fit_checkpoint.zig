@@ -29,9 +29,12 @@ pub fn read(a: std.mem.Allocator, io: Io, dir: []const u8, problem: *Problem) !?
         .string => |s| s,
         else => return fail(problem, .invalid_checkpoint, "config.json names no model_type"),
     };
-    const names = checkpoint_identity.shardNames(a, io, dir) catch |e| switch (e) {
+    // the identity hashes the bytes priced here; a config it cannot walk is refused after any shard's fault
+    var h = std.crypto.hash.sha2.Sha256.init(.{});
+    const unhashable = std.meta.isError(checkpoint_identity.hashJsonValue(&h, root, false));
+    const names = checkpoint_identity.shards(a, io, dir, &h) catch |e| switch (e) {
         error.OutOfMemory => |x| return x,
-        error.FileNotFound => return fail(problem, if (try hasGguf(io, dir)) .unsupported_format else .invalid_checkpoint, if (try hasGguf(io, dir)) "GGUF without safetensors" else "no safetensors shards"),
+        error.FileNotFound => return if (try hasGguf(io, dir)) fail(problem, .unsupported_format, "GGUF without safetensors") else fail(problem, .invalid_checkpoint, "no safetensors shards"),
         else => return fail(problem, .invalid_checkpoint, "the safetensors index is unreadable"),
     };
     var meta: Metadata = .{ .identity = undefined, .model_type = model_type, .format = "safetensors", .trained_context = trainedContext(root), .weight_bytes = 0, .shards = @intCast(names.len), .read_bytes = config.len };
@@ -46,10 +49,12 @@ pub fn read(a: std.mem.Allocator, io: Io, dir: []const u8, problem: *Problem) !?
         const text = try a.alloc(u8, length);
         if (try file.readPositionalAll(io, text, 8) != text.len) return fail(problem, .invalid_checkpoint, name);
         meta.read_bytes += 8 + text.len;
+        checkpoint_identity.hashShard(&h, name, size, text);
         const header = safetensors.parseHeader(a, text, @intCast(size - 8 - text.len)) catch return fail(problem, .invalid_checkpoint, name);
         for (header.values()) |entry| meta.weight_bytes = std.math.add(u64, meta.weight_bytes, entry.end - entry.begin) catch return fail(problem, .invalid_checkpoint, name);
     }
-    meta.identity = checkpoint_identity.identity(a, io, dir) catch return fail(problem, .invalid_checkpoint, "its identity cannot be read");
+    if (unhashable) return fail(problem, .invalid_checkpoint, "its identity cannot be read");
+    meta.identity = h.finalResult();
     return meta;
 }
 
