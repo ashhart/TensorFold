@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- feat(nemotron_parse): add v1.2/2.0 cross-attention config, schema, and float64 host reference contract (#11664).
+
 - fix(deepseek_v41,cuda): support dense F16 projections and float-linear engram.wkv (#11662, fixes #11574).
 
 - Hy4-flash Metal: raise recall group cap from `65536` to `65664` via `cache_slots` so `--context 262144` serves without `BadHy4Capacity` (#11659, Fixes #11639)
