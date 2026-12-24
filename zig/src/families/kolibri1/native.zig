@@ -264,7 +264,20 @@ fn kolibri(ptr: *anyopaque) *be.Kolibri {
 pub fn snap_bytes(ptr: *anyopaque, at: u32) u64 {
     const x = kolibri(ptr);
     if (x.prompts == null) return snap.bytes(x.m, at, 0);
-    return snap.blobPages(x.m, at, at) * x.m.pageBytes();
+    return snap.blobPages(x.m, at, snap.edge(at)) * x.m.pageBytes();
+}
+
+/// Maximum pages for the sliding rings and a partial full-layer page. 1.1's variable index blocks stay out.
+pub fn share_tail_pages(ptr: *anyopaque) ?usize {
+    const m = kolibri(ptr).m;
+    if (m.c.v11) return null;
+    return snap.blobPages(m, m.context, m.context -| (fwd.page_tokens - 1));
+}
+
+/// A pending root tail can be abandoned safely because it has no adopted pages.
+pub fn snap_reclaimable(ptr: *anyopaque, saved: *anyopaque) bool {
+    const k: *const snap.Saved = @ptrCast(@alignCast(saved));
+    return k.blob.len != 0 and (kolibri(ptr).pending != k or k.from == 0);
 }
 
 /// TF_KV_SHARE: the pool the store keeps prompts in (null: linear caches, no pool).
