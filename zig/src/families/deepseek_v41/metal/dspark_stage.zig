@@ -477,7 +477,7 @@ pub fn headProj(x: *const Ctx, e: mtl.ComputeEncoder, top: *const weights.Top, d
     if (top.head_x3) |m| return x.x3Proj(e, m, b.hfn, b.logits, true);
     if (c.format == .exl3) return error.MissingProjection;
     if (top.head_lbf11) |hl| {
-        if (x.p.lbf11 != null and x.p.decode_turbo != null and hl.k % 256 == 0 and hl.n >= 4096) {
+        if (x.p.lbf11 != null and x.p.decode_turbo != null and hl.k % 256 == 0 and hl.n > 4096) {
             pipelines.decode_turbo.lbf11Head(&x.p.decode_turbo.?, e, b.hfn, hl, b.logits, x.rows);
             return;
         }
