@@ -189,6 +189,10 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
             };
             h.p = try P.open(a, io, o);
             const platform = h.p.?;
+            if (comptime E.Gpu.kind == .metal) {
+                const has_m4 = (if (@hasDecl(P, "isMetal4")) platform.isMetal4() else false) or (if (@hasDecl(P, "hasTensorUnits")) platform.hasTensorUnits() else false);
+                try @import("native_admission.zig").checkMetal4Exl3(&c, has_m4, p);
+            }
             const decision_bytes = if (@hasDecl(P, "decisionBytes")) try P.decisionBytes(a, io, o, cap, uses_tfp6) else 0;
             if (o.tp > 1 and (decision_bytes == 0 or uses_tfp6 or !@hasDecl(P, "followDecisions"))) return p.reject("Qwen4: --tp 2|4 splits Clef-2 decisions with BF16 experts only");
             const room = (try platform.room(a, io)) -| decision_bytes;
@@ -235,7 +239,9 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
                 const wide_prefill = tile != 0 or ((comptime E.Gpu.kind == .metal) and is_metal4 and c.experts > 0 and (c.quant.mode == .exl3 or (uses_tfp6 and tfp6_rows == 0)));
                 const cuda_wide = (comptime E.Gpu.kind == .cuda) and @import("prompt_rows.zig").cudaWidePrefill(c.experts, c.quant.mode, uses_tfp6);
                 const metal_pw = [_]usize{ 8192, 4096, 2048, 1024, 512, 256, tile };
-                const pw_memory: usize = if (tile != 0) metal_pw.len - 1 else if (room >= @as(u64, 64) << 30) 0 else if (room >= @as(u64, 32) << 30) 1 else if (room >= @as(u64, 16) << 30) 2 else 6;
+                const cap_floor: usize = if (cap > 262144) 2 else 0;
+                const room_floor: usize = if (room >= @as(u64, 64) << 30) 0 else if (room >= @as(u64, 32) << 30) 1 else if (room >= @as(u64, 16) << 30) 2 else 6;
+                const pw_memory: usize = if (tile != 0) metal_pw.len - 1 else @max(cap_floor, room_floor);
                 const pw_start = if (wide_prefill) @max(pw_memory, try @import("prefill_invariant.zig").windowStart(a, io, &metal_pw)) else pw_memory;
                 const wide_slice: ?[]const usize = if (wide_prefill) metal_pw[pw_start..] else if (cuda_window > 0) &.{cuda_window} else if (cuda_wide) &@import("prompt_rows.zig").cuda_wide_windows else null;
                 const prefill_candidates = @import("tfp6_prefill_rows.zig").candidates(wide_slice, if (is_metal4) tfp6_rows else 0);

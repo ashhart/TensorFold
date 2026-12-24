@@ -15,8 +15,12 @@ fn depthK(s: spec.Shape) usize {
 }
 
 const route_shapes = [_]spec.Shape{
+    .{ .rows = 8, .n = 8, .k = 256 },
     .{ .rows = 32, .n = 8, .k = 256 },
     .{ .rows = 64, .n = 8, .k = 256 },
+    .{ .rows = 8, .n = 10, .k = 512 },
+    .{ .rows = 32, .n = 10, .k = 512 },
+    .{ .rows = 51, .n = 10, .k = 512 },
 };
 
 const RouteBucketCase = struct {

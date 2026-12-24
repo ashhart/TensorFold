@@ -1,10 +1,28 @@
 //! Native geometry and a conservative whole-path budget are proved before a device allocation or kernel load.
 const std = @import("std");
 const cfg = @import("config.zig");
+const moe_geometry = @import("moe_geometry.zig");
 const qsa = @import("cuda_attention.zig");
 pub const Backend = enum { metal, cuda, vulkan };
 /// The most serving lanes (--parallel) one engine opens.
 pub const max_streams = 128;
+pub const metal4_moe_refusal = "num_experts: routed MoE outside the fixed 256/8 path requires Metal 4 EXL3 kernels with tensor units";
+/// True when routed MoE is outside the fixed 256-expert/top-8 path and requires Metal 4 EXL3 kernels.
+pub fn requiresMetal4Exl3(c: *const cfg.Config) bool {
+    return c.experts != 0 and (c.experts != moe_geometry.experts or c.top_k != moe_geometry.top);
+}
+/// Refuse routed MoE outside the fixed 256/8 path before load unless Metal 4 EXL3 kernels are active.
+pub fn checkMetal4Exl3(c: *const cfg.Config, metal4_kernels: bool, p: *cfg.Problem) error{UnsupportedQwen4}!void {
+    if (requiresMetal4Exl3(c) and (!metal4_kernels or c.quant.mode != .exl3)) return p.reject(metal4_moe_refusal);
+}
+/// Refuse routed MoE outside 256/8 when a Metal backend has neither Metal 4 kernels nor tensor units.
+pub fn checkBackendExl3(comptime backend: Backend, b: anytype, c: *const cfg.Config, p: *cfg.Problem) error{UnsupportedQwen4}!void {
+    const B = @TypeOf(b.*);
+    if (comptime backend == .metal and @hasField(B, "metal4_kernels")) {
+        const has_tu = if (comptime @hasField(B, "device") and @hasDecl(@FieldType(B, "device"), "tensorUnits")) b.device.tensorUnits() else false;
+        try checkMetal4Exl3(c, b.metal4_kernels or has_tu, p);
+    }
+}
 pub fn check(c: *const cfg.Config, backend: Backend, p: *cfg.Problem) !qsa.Geometry {
     if (c.quant.mode == .exl3 and backend != .cuda and backend != .metal) return p.reject("EXL3 backend");
     if (c.streams < 2 or c.streams > 8) return p.reject("hc_count");
@@ -12,7 +30,10 @@ pub fn check(c: *const cfg.Config, backend: Backend, p: *cfg.Problem) !qsa.Geome
     if (c.key_dim != 128) return p.reject("linear_key_head_dim");
     if (c.value_dim != 128) return p.reject("linear_value_head_dim");
     if (c.conv != 4) return p.reject("linear_conv_kernel_dim");
-    if (c.experts != 0) try @import("moe_quant.zig").geometry(c);
+    if (c.experts != 0) {
+        try @import("moe_quant.zig").geometry(c);
+        if (requiresMetal4Exl3(c) and (backend != .metal or c.quant.mode != .exl3)) return p.reject(metal4_moe_refusal);
+    }
     const g = try qsa.Geometry.of(c, p);
     if (backend != .cuda and g.top > 512) return p.reject("indexer_budget");
     if (backend == .vulkan) {
@@ -290,4 +311,43 @@ test "Qwen4 stream capacity: a budget of exactly the plan holds its own streams;
     try t.expectEqual(@as(u64, 0), try streamBytes(&c, options.window, c.context + 1));
     try t.expectEqual(@as(u64, 0), try streamBytes(&c, options.window, 0));
     try t.expectEqual(@as(u64, 0), streamRoom(plan, .{ .capacity = 32, .streams = 3, .budget = 0 }));
+}
+
+test "Qwen4 Metal 4 kernels: 512-expert top-10 MoE requires Metal 4 EXL3 before load" {
+    const t = std.testing;
+    var p: cfg.Problem = .{};
+    var c = try cfg.parse(t.allocator, @embedFile("fixtures/native-dense.json"), &p);
+    defer c.deinit();
+    c.experts = 512;
+    c.top_k = 10;
+    c.intermediate = 640;
+    c.quant.mode = .bf16;
+    for ([_]Backend{ .metal, .cuda, .vulkan }) |backend| {
+        try t.expectError(error.UnsupportedQwen4, check(&c, backend, &p));
+        try t.expectEqualStrings(metal4_moe_refusal, p.name());
+    }
+    try t.expectError(error.UnsupportedQwen4, checkMetal4Exl3(&c, true, &p));
+    try t.expectEqualStrings(metal4_moe_refusal, p.name());
+    c.quant.mode = .exl3;
+    try t.expectError(error.UnsupportedQwen4, check(&c, .cuda, &p));
+    try t.expectEqualStrings(metal4_moe_refusal, p.name());
+    _ = try check(&c, .metal, &p);
+    try t.expectError(error.UnsupportedQwen4, checkMetal4Exl3(&c, false, &p));
+    try t.expectEqualStrings(metal4_moe_refusal, p.name());
+    try t.expect(std.mem.indexOf(u8, p.name(), "256/8") != null);
+    try t.expect(std.mem.indexOf(u8, p.name(), "512") == null);
+    try checkMetal4Exl3(&c, true, &p);
+    c.experts = 128;
+    c.top_k = 4;
+    try t.expectError(error.UnsupportedQwen4, checkMetal4Exl3(&c, false, &p));
+    try t.expectEqualStrings(metal4_moe_refusal, p.name());
+    c.experts = 512;
+    c.top_k = 8;
+    try t.expectError(error.Qwen4RouterGeometry, check(&c, .metal, &p));
+    c.experts = 256;
+    c.intermediate = 512;
+    try checkMetal4Exl3(&c, false, &p);
+    c.quant.mode = .bf16;
+    try checkMetal4Exl3(&c, false, &p);
+    for ([_]Backend{ .metal, .cuda }) |backend| _ = try check(&c, backend, &p);
 }
