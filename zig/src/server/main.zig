@@ -332,7 +332,7 @@ pub fn main(init: std.process.Init) !u8 {
         .plan_make = engines.plan,
         .owned = engines.owned,
         .released_open = engines.released,
-        .text_identity = up.text.identity(a) catch null,
+        .text_identity = startup.switchIdentity(args.switching(), up.text, a),
     });
 }
 
