@@ -64,6 +64,8 @@ pub const Options = struct {
     /// DSpark's pass when the checkpoint has one (false: serial windows through the same lanes)
     drafts: bool = true,
     cache_bytes: u64 = 0,
+    /// host RAM the Engram reader holds (caches, scales, a pinned table); null: estimated from the cache setting
+    engram_ram_bytes: ?u64 = null,
     prompt: prompt.Opts = .{},
     /// prompts a chunk at a time between the other streams' rounds (serve_lanes.stepsFromEnv); false: whole prompts
     steps: bool = false,
@@ -274,7 +276,7 @@ pub const Metal = struct {
         const pool_bytes: u64 = if (m.opt.pool) |p| @as(u64, p.blocks) * pool_bufs.bytesPerBlock(c) else 0;
         const default_engram: u32 = if ((mtl.ResidencySet.totalRam() orelse 0) >= 384 << 30) 16_777_216 else 4_194_304;
         const engram_cap = @min(try environment.read(u32, "TF_DSV41_ENGRAM_CACHE", default_engram), 16_777_216);
-        const engram_bytes = @as(u64, engram_cap) * 280 * @as(u64, c.engram_layers.len);
+        const engram_bytes = m.opt.engram_ram_bytes orelse @as(u64, engram_cap) * 280 * @as(u64, c.engram_layers.len);
         const wired = if (m.parts.resident) |r| r.held.bytes else 0;
         const scratch: u64 = if (m.t.pr) |p| @as(u64, p.s.buf.length()) + @as(u64, p.b.buf.length()) else 0;
         const rope: u64 = @as(u64, m.parts.env.tables.window.length()) + @as(u64, m.parts.env.tables.compressed.length());

@@ -160,7 +160,8 @@ pub const Boot = struct {
         b.s = try scratch.Scratch.init(b.device, c, limit);
         errdefer b.s.deinit();
         if (has_tfq6) try b.s.initTfq6(b.device, c);
-        const lookup = if (tail) null else try b.engram(io, dir, &pack, o);
+        const kv_reserve = estimatedKvBytes(c, slots, limit, ps);
+        const lookup = if (tail) null else try b.engram(io, dir, &pack, o, kv_reserve);
         errdefer b.closeEngram();
         const front: ?*host.front_rpc.Client = if (o.stage_link) |link_path| blk: {
             std.log.info("dsv41 metal: connecting disaggregated MCDMA RoCE front stage via {s}", .{link_path});
@@ -179,10 +180,9 @@ pub const Boot = struct {
         const markov_topk = try environment.read(u32, "TF_DSV41_MARKOV_TOPK", 64);
         const solo_chunk = try environment.read(u32, "TF_DSV41_CHUNK_SOLO", 0);
         const front_timing = try environment.read(bool, "TF_DSV41_3NODE_TIMING", false);
-        const kv_reserve = estimatedKvBytes(c, slots, limit, ps);
         const cache_bytes = resolveCacheBytes(tail, o.cache_bytes, b.device.allocated() +| kv_reserve, b.device.maxWorkingSet());
         if (o.bound) |bn| try bn.referenced();
-        const served = try serve.Metal.open(a, .{ .env = env, .top = &b.w.top, .dspark = if (b.ds) |*w| w else null, .owner = .{ .ctx = b, .close = close }, .resident = if (b.w.resident) |*wr| wr else null, .images = if (b.vw != null) .{ .io = io, .tokens = o.image_tokens, .count = o.max_images } else null, .front = front }, .{ .slots = slots, .limit = limit, .drafts = o.drafts, .cache_bytes = cache_bytes, .prompt = blk: {
+        const served = try serve.Metal.open(a, .{ .env = env, .top = &b.w.top, .dspark = if (b.ds) |*w| w else null, .owner = .{ .ctx = b, .close = close }, .resident = if (b.w.resident) |*wr| wr else null, .images = if (b.vw != null) .{ .io = io, .tokens = o.image_tokens, .count = o.max_images } else null, .front = front }, .{ .slots = slots, .limit = limit, .drafts = o.drafts, .cache_bytes = cache_bytes, .engram_ram_bytes = if (b.st_rows) |sr| sr.totalRamBytes() else null, .prompt = blk: {
             const pc = defaultPromptChunk(b.p.xnax != null, mtl.ResidencySet.totalRam() orelse 0, limit);
             break :blk .{ .chunk = pc.chunk, .seg = pc.seg, .solo_chunk = solo_chunk, .replay = replay };
         }, .steps = if (tail) false else o.steps, .decode_share = o.decode_share, .gpu_chain = try environment.read(bool, "TF_DSV41_MARKOV_GPU", true), .narrow = blocks.narrow, .round_prof = o.round_prof, .front_timing = front_timing, .pool = ps, .markov_topk = markov_topk, .identity = try identity(a, io, dir, b.device, b.ds != null, o.bound) });
@@ -269,7 +269,7 @@ pub const Boot = struct {
     }
 
     /// Engram hashes and packed or direct safetensors row shards; null without Engram layers.
-    fn engram(b: *Boot, io: std.Io, dir: []const u8, pack: *const host.pack.Pack, o: Options) !?forward.Lookup {
+    fn engram(b: *Boot, io: std.Io, dir: []const u8, pack: *const host.pack.Pack, o: Options, kv_reserve: u64) !?forward.Lookup {
         const c = &b.c;
         if (c.engram_layers.len == 0) return null;
         const plan = try selectEngramSource(b.a, io, dir, pack, c.engram_layers.items(), o.engram_dir, c.engram_table_dir.items());
@@ -288,10 +288,12 @@ pub const Boot = struct {
                 const scale_budget: usize = if (total_ram >= 384 << 30) 8 << 30 else 0;
                 // the row caches hold a 256th of RAM at most, shared by the layers (520 bytes a slot); no RAM: no cap
                 const cache_budget: ?u64 = if (total_ram > 0) total_ram / 256 else null;
+                // the first Engram layer's whole table mapped and paged in, only on Macs with the RAM to spare
+                const pin_budget = eng_st.resolvePinBudget(total_ram, b.device.allocated(), kv_reserve);
                 const default_cap: u32 = if (total_ram >= 384 << 30) 16_777_216 else 4_194_304;
                 const cap = try environment.read(u32, "TF_DSV41_ENGRAM_CACHE", default_cap);
-                b.st_rows = try eng_st.SafetensorsRows.open(b.a, pack, b.eng.layer_ids, .{ .cache_slots = cap, .max_ram_scale_bytes = scale_budget, .max_ram_cache_bytes = cache_budget });
-                std.log.info("dsv41 metal: Engram rows streamed directly from safetensors shards ({d} records a layer cached, cache RAM budget {d} MiB a layer, scale RAM budget {d} GiB)", .{ b.st_rows.?.cacheSlots(), (cache_budget orelse 0) / @as(u64, b.eng.layer_ids.len) >> 20, scale_budget >> 30 });
+                b.st_rows = try eng_st.SafetensorsRows.open(b.a, pack, b.eng.layer_ids, .{ .cache_slots = cap, .max_ram_scale_bytes = scale_budget, .max_ram_cache_bytes = cache_budget, .max_ram_pin_bytes = pin_budget });
+                std.log.info("dsv41 metal: Engram rows streamed directly from safetensors shards ({d} records a layer cached, cache RAM budget {d} MiB a layer, scale RAM budget {d} GiB, first layer pinned: {s})", .{ b.st_rows.?.cacheSlots(), (cache_budget orelse 0) / @as(u64, b.eng.layer_ids.len) >> 20, scale_budget >> 30, if (b.st_rows.?.isPinned(0)) "yes" else "no" });
                 return .{ .a = b.a, .host = &b.eng, .source = b.st_rows.?.source(), .stats = &b.st_rows.?.stats };
             },
             .packed_rows => |rd| {
