@@ -71,6 +71,7 @@ pub const Opened = struct {
     rows: u32,
     slots: u32,
     streams: u32, // the slots live streams may take; the others keep prompt states
+    spare: u32, // the slots kept for prompt states: slots = streams + spare + 1 (one slot stays free for scoring)
     made: u8 = 0,
     stream_ok: bool = false,
 
@@ -124,6 +125,7 @@ pub const Opened = struct {
         o.streams = @min(wanted, cap - 1);
         if (o.streams == 0) return error.NoRoomForASlot;
         const spare: u32 = @intCast(@min(cache_bytes / shape.slotBytes(), cap - 1 - o.streams));
+        o.spare = spare;
         o.slots = o.streams + spare + 1;
         o.pool = try S.init(gpa, .{ .ctx = &o.ctx, .stream = o.stream }, shape, o.slots);
         o.made = 8;
