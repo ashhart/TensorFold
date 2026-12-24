@@ -5,7 +5,11 @@ const wo = @import("core").weight_only;
 const Control = @import("ple_control_source.zig").Control;
 
 pub fn sizes(c: *const cfg.Config, rows: usize, tail_stride: usize, final_only: bool) ![12]usize {
-    const limit: usize = if (final_only) @import("cuda_prompt_state.zig").max_rows else 128;
+    return sizesMode(c, rows, tail_stride, final_only, false);
+}
+
+fn sizesMode(c: *const cfg.Config, rows: usize, tail_stride: usize, final_only: bool, last_only: bool) ![12]usize {
+    const limit: usize = if (final_only or last_only) @import("cuda_prompt_state.zig").max_rows else 128;
     if (rows == 0 or rows > limit or c.hidden == 0 or c.streams == 0 or c.ple_conv < 2 or c.ngram < 2 or
         !std.math.isFinite(c.eps) or c.eps <= 0) return error.Qwen4PleGeometry;
     const wide = try std.math.mul(usize, c.hidden, c.streams);
@@ -13,8 +17,8 @@ pub fn sizes(c: *const cfg.Config, rows: usize, tail_stride: usize, final_only: 
     const max = std.math.maxInt(c_int);
     if (wide > 65535 * 512 or wide > max / rows or tail_rows > max - rows) return error.Qwen4PleGeometry;
     const tail = try std.math.mul(usize, tail_rows, wide * 2);
-    if (tail_stride < tail or tail_stride % 16 != 0) return error.Qwen4PleGeometry;
-    const kept = if (final_only) tail else try std.math.add(usize, try std.math.mul(usize, rows - 1, tail_stride), tail);
+    if ((!last_only and tail_stride < tail) or tail_stride % 16 != 0) return error.Qwen4PleGeometry;
+    const kept = if (final_only or last_only) tail else try std.math.add(usize, try std.math.mul(usize, rows - 1, tail_stride), tail);
     const data = rows * wide * 2;
     const scratch = if (final_only) 0 else try std.math.add(usize, tail, data);
     return .{ rows * (wide + c.hidden) * 2, data, wide * 4, wide * 4, wide * 4, data, data, rows * c.streams * 4, try std.math.mul(usize, c.ple_conv, wide * 4), tail, scratch, kept };
@@ -65,20 +69,20 @@ pub fn Kernels(comptime cuda: type) type {
             k.* = undefined;
         }
         pub fn encode(k: *const Self, b: anytype, rows: usize, v: [12]View, tail_stride: usize) !void {
-            return k.testEncodeMode(b, rows, v, tail_stride, .production, 0, false);
+            return k.encodeMode(b, rows, v, tail_stride, .production, 0, false, false);
         }
         pub fn encodeLastOnly(k: *const Self, b: anytype, rows: usize, v: [12]View, tail_stride: usize, last_only: bool) !void {
-            return k.testEncodeMode(b, rows, v, tail_stride, .production, 0, last_only);
+            return k.encodeMode(b, rows, v, tail_stride, .production, 0, false, last_only);
         }
         pub fn encodePrompt(k: *const Self, b: anytype, rows: usize, v: [12]View, tail_stride: usize) !void {
-            return k.encodeMode(b, rows, v, tail_stride, .production, 0, true);
+            return k.encodeMode(b, rows, v, tail_stride, .production, 0, true, false);
         }
         pub fn testEncode(k: *const Self, b: anytype, rows: usize, v: [12]View, tail_stride: usize, control: Control, repeat: u32) !void {
-            return k.encodeMode(b, rows, v, tail_stride, control, repeat, false);
+            return k.encodeMode(b, rows, v, tail_stride, control, repeat, false, false);
         }
-        fn encodeMode(k: *const Self, b: anytype, rows: usize, v: [12]View, tail_stride: usize, control: Control, repeat: u32, final_only: bool) !void {
+        fn encodeMode(k: *const Self, b: anytype, rows: usize, v: [12]View, tail_stride: usize, control: Control, repeat: u32, final_only: bool, last_only: bool) !void {
             const c = k.c;
-            const needs = try sizes(c, rows, tail_stride, final_only);
+            const needs = try sizesMode(c, rows, tail_stride, final_only, last_only);
             const wide = c.wide();
             const functions = if (control == .production) k.f else (k.controls orelse return error.Qwen4PleControls)[(@backingInt(control) - 1) * 2 ..][0..2].*;
             const tail = needs[9];

@@ -106,25 +106,6 @@ test "Qwen4 routed FP8 prompt records cover both launches on sm_121 only" {
     }
 }
 
-test "Qwen4 routed FP8 prompt records cover both launches on sm_121 only" {
-    const t = std.testing;
-    for ([_][]const u8{ "tf_q4wide_up", "tf_q4wide_down" }) |symbol| {
-        var found: usize = 0;
-        for (registry.all_cuda) |r| {
-            if (!std.mem.eql(u8, r.launch.symbol, symbol)) continue;
-            found += 1;
-            try t.expectEqualStrings("q4wide_fp8", r.launch.image);
-            try t.expectEqual(@as(u32, 128), r.launch.threads);
-            try t.expectEqual(@as(u32, 0), r.launch.dynamic);
-            try t.expectEqual(@as(u32, 1), r.launch.cluster);
-            try t.expectEqual(@as(usize, 4), try registry.checkCuda(t.allocator, &.{r}, true));
-            try t.expectEqualDeep(limits.Usage{ .regs = 182, .static = 32768, .bound = 128 }, r.usage[4]);
-            try t.expectEqualDeep(registry.none, registry.usageFor(r, .{ .major = 13, .minor = 2 }));
-        }
-        try t.expectEqual(@as(usize, 1), found);
-    }
-}
-
 test "q4wide dense keeps the sm_121 compile separate from missing targets and later compilers" {
     var count: usize = 0;
     for (registry.all_cuda) |record| {
