@@ -182,10 +182,10 @@ pub const Scratch = struct {
     h_draft_top4: HostBuffer,
 
     pub fn init(d: *const Driver, c: *const Config, rows_max: u32, max_ctx: u32) !Scratch {
-        return initEx(d, c, rows_max, max_ctx, 1, false);
+        return initEx(d, c, rows_max, max_ctx, 1, false, false);
     }
 
-    pub fn initEx(d: *const Driver, c: *const Config, rows_max: u32, max_ctx: u32, world: u32, has_exl3: bool) !Scratch {
+    pub fn initEx(d: *const Driver, c: *const Config, rows_max: u32, max_ctx: u32, world: u32, has_exl3: bool, ix_mma_long_ctx: bool) !Scratch {
         const R: usize = rows_max;
         const H: usize = c.hidden;
         const P: usize = R * c.topk;

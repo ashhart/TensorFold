@@ -28,6 +28,8 @@ pub const RuntimeEnv = struct {
     use_tp_graphs: bool,
     roce_kb: usize,
     adaptive_topk: bool,
+    // TF_NEMOCHONK_IX_MMA_LONG_CTX: opt-in >=16 DSA indexer rows above 512K context so MMA stays active.
+    ix_mma_long_ctx: bool,
 
     pub fn read(default_mtp: bool) env.Error!RuntimeEnv {
         return .{
@@ -37,6 +39,7 @@ pub const RuntimeEnv = struct {
             .use_tp_graphs = try env.read(bool, "TF_NEMOCHONK_TP_GRAPHS", true),
             .roce_kb = try env.read(usize, "TF_ROCE_MAX_KB", 4096),
             .adaptive_topk = try env.read(bool, "TF_NEMOCHONK_ADAPTIVE_TOPK", false),
+            .ix_mma_long_ctx = try env.read(bool, "TF_NEMOCHONK_IX_MMA_LONG_CTX", false),
         };
     }
 
@@ -48,6 +51,7 @@ pub const RuntimeEnv = struct {
             .use_tp_graphs = try env.value(bool, "TF_NEMOCHONK_TP_GRAPHS", getter.get("TF_NEMOCHONK_TP_GRAPHS"), true),
             .roce_kb = try env.value(usize, "TF_ROCE_MAX_KB", getter.get("TF_ROCE_MAX_KB"), 4096),
             .adaptive_topk = try env.value(bool, "TF_NEMOCHONK_ADAPTIVE_TOPK", getter.get("TF_NEMOCHONK_ADAPTIVE_TOPK"), false),
+            .ix_mma_long_ctx = try env.value(bool, "TF_NEMOCHONK_IX_MMA_LONG_CTX", getter.get("TF_NEMOCHONK_IX_MMA_LONG_CTX"), false),
         };
     }
 };
@@ -368,6 +372,7 @@ fn innerWatched(gpa: A, io: std.Io, o: api.Open, c: family.config.Config, capaci
             .use_graphs = rt.use_graphs,
             .use_tp_graphs = rt.use_tp_graphs,
             .adaptive_topk = rt.adaptive_topk,
+            .ix_mma_long_ctx = rt.ix_mma_long_ctx,
             .use_dflash2 = use_dflash2,
             .roce_wanted = cuda.roce.wanted(world),
             .roce_kb = rt.roce_kb,
@@ -422,6 +427,7 @@ fn innerWatched(gpa: A, io: std.Io, o: api.Open, c: family.config.Config, capaci
         use_mtp,
         rt.use_graphs,
         rt.adaptive_topk,
+        rt.ix_mma_long_ctx,
         tp_grp,
         if (h.link) |*l| l else null,
         vis_tokens,
