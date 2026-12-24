@@ -314,6 +314,25 @@ test "warm prefix: Turn-1 explicit clear_thinking false and Anthropic keep all e
     try t.expect(std.mem.indexOf(u8, stripped_text, "<think>") == null);
 }
 
+const MarkerSet = struct { extra_vocab: []const u8, extra_added: []const u8 };
+const ernie_markers = MarkerSet{
+    .extra_vocab = ",\"<ernie:think>\":1004,\"</ernie:think>\":1005,\"<ernie:tool_call>\":1006",
+    .extra_added = ",{\"id\":1004,\"content\":\"<ernie:think>\",\"special\":true,\"lstrip\":false,\"rstrip\":false,\"normalized\":false},{\"id\":1005,\"content\":\"</ernie:think>\",\"special\":true,\"lstrip\":false,\"rstrip\":false,\"normalized\":false},{\"id\":1006,\"content\":\"<ernie:tool_call>\",\"special\":true,\"lstrip\":false,\"rstrip\":false,\"normalized\":false}",
+};
+const hy4_markers = MarkerSet{
+    .extra_vocab = ",\"<think:opensource>\":1004,\"</think:opensource>\":1005,\"<tool_call:opensource>\":1006",
+    .extra_added = ",{\"id\":1004,\"content\":\"<think:opensource>\",\"special\":true,\"lstrip\":false,\"rstrip\":false,\"normalized\":false},{\"id\":1005,\"content\":\"</think:opensource>\",\"special\":true,\"lstrip\":false,\"rstrip\":false,\"normalized\":false},{\"id\":1006,\"content\":\"<tool_call:opensource>\",\"special\":true,\"lstrip\":false,\"rstrip\":false,\"normalized\":false}",
+};
+
+fn markerTokenizer(a: std.mem.Allocator, c: MarkerSet) ![]const u8 {
+    const base_tok = try chatmlTokenizerJson(a, "[]");
+    const v_anchor = "\"</think>\":1003";
+    const a_anchor = "{\"id\":1003,\"content\":\"</think>\",\"special\":true,\"lstrip\":false,\"rstrip\":false,\"normalized\":false}";
+    const vi = std.mem.indexOf(u8, base_tok, v_anchor).? + v_anchor.len;
+    const ai = std.mem.indexOf(u8, base_tok, a_anchor).? + a_anchor.len;
+    return std.mem.concat(a, u8, &.{ base_tok[0..vi], c.extra_vocab, base_tok[vi..ai], c.extra_added, base_tok[ai..] });
+}
+
 test "warm prefix: ERNIE and Hy4 spanless-to-masked marker transition declines suffix reuse and matches cold render" {
     const t = std.testing;
     var arena = std.heap.ArenaAllocator.init(t.allocator);
@@ -324,23 +343,8 @@ test "warm prefix: ERNIE and Hy4 spanless-to-masked marker transition declines s
     const reply = (try json.parse(a, "{\"role\":\"assistant\",\"content\":\"ok\"}")).ok;
     const empty_fields = (try json.parse(a, "{}")).ok;
 
-    const cases = [_]struct { extra_vocab: []const u8, extra_added: []const u8 }{
-        .{
-            .extra_vocab = ",\"<ernie:think>\":1004,\"</ernie:think>\":1005,\"<ernie:tool_call>\":1006",
-            .extra_added = ",{\"id\":1004,\"content\":\"<ernie:think>\",\"special\":true,\"lstrip\":false,\"rstrip\":false,\"normalized\":false},{\"id\":1005,\"content\":\"</ernie:think>\",\"special\":true,\"lstrip\":false,\"rstrip\":false,\"normalized\":false},{\"id\":1006,\"content\":\"<ernie:tool_call>\",\"special\":true,\"lstrip\":false,\"rstrip\":false,\"normalized\":false}",
-        },
-        .{
-            .extra_vocab = ",\"<think:opensource>\":1004,\"</think:opensource>\":1005,\"<tool_call:opensource>\":1006",
-            .extra_added = ",{\"id\":1004,\"content\":\"<think:opensource>\",\"special\":true,\"lstrip\":false,\"rstrip\":false,\"normalized\":false},{\"id\":1005,\"content\":\"</think:opensource>\",\"special\":true,\"lstrip\":false,\"rstrip\":false,\"normalized\":false},{\"id\":1006,\"content\":\"<tool_call:opensource>\",\"special\":true,\"lstrip\":false,\"rstrip\":false,\"normalized\":false}",
-        },
-    };
-    for (cases) |c| {
-        const base_tok = try chatmlTokenizerJson(a, "[]");
-        const v_anchor = "\"</think>\":1003";
-        const a_anchor = "{\"id\":1003,\"content\":\"</think>\",\"special\":true,\"lstrip\":false,\"rstrip\":false,\"normalized\":false}";
-        const vi = std.mem.indexOf(u8, base_tok, v_anchor).? + v_anchor.len;
-        const ai = std.mem.indexOf(u8, base_tok, a_anchor).? + a_anchor.len;
-        const tok_json = try std.mem.concat(a, u8, &.{ base_tok[0..vi], c.extra_vocab, base_tok[vi..ai], c.extra_added, base_tok[ai..] });
+    for ([_]MarkerSet{ ernie_markers, hy4_markers }) |c| {
+        const tok_json = try markerTokenizer(a, c);
         var tmp = t.tmpDir(.{});
         defer tmp.cleanup();
         const dir = try writeCustomHfDir(t.io, &tmp, a, tok_json, tmpl);
