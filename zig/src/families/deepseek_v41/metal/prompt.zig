@@ -17,6 +17,8 @@ const pp = @import("prompt_prof.zig");
 const pc = @import("prompt_chunk.zig");
 const pe = @import("prompt_engram.zig");
 const psets = @import("prompt_sets.zig");
+const pre_mod = @import("w12a_engram_preissue.zig");
+const eng_st = @import("engram_safetensors.zig");
 pub const Chunk = pc.Chunk;
 
 const Config = host.config.Config;
@@ -196,6 +198,10 @@ pub const Prompt = struct {
         p.stage = null;
         const from = tail.end;
         errdefer Chunk.settleAll(&p.last); // a failed call leaves no set this call wrote with a chunk still running
+        // Engram prefetches of the chunks after the first, hashed and issued ahead on their own thread
+        var pre = pre_mod.PreIssuer.init(env.c, env.lookup, hist, p.images, p.o.chunk, from, upto);
+        defer pre.deinit();
+        var chunk_idx: u32 = 0;
         while (tail.end < upto) {
             const a = tail.end;
             const b = try p.chunkEnd(a, upto);
@@ -207,11 +213,15 @@ pub const Prompt = struct {
             // the set the next chunk fills ahead (maybe on the prep thread) is waited out before it is written
             try Chunk.settle(&p.last, 1 - cur);
             if (late) |l| try p.prepIds(env, hist, a, b, l);
+            if (chunk_idx == 0 and b < upto) {
+                if (env.lookup) |lk| if (eng_st.SafetensorsRows.isAsyncSafe(lk.source)) pre.start(env.lookup, b);
+            } else pre.allowMore(chunk_idx + pre_mod.lookahead_chunks);
+            chunk_idx += 1;
             var ahead: anyerror!void = {};
             // the next chunk of this call, else the next call's first, that call taking as many rows as this one
             const lim: u32 = if (b < upto) upto else @intCast(@min(hist.len, b + (upto - from)));
             var nb: u32 = b;
-            var bg: PrepBg = .{ .arg = .{ .p = p, .env = env, .hist = hist, .a = b, .b = b, .set = 1 - cur, .tail = tail } };
+            var bg: PrepBg = .{ .arg = .{ .p = p, .env = env, .hist = hist, .a = b, .b = b, .set = 1 - cur, .tail = tail, .pre = if (pre.thread != null and b < upto) &pre else null } };
             var use_bg = false;
             if (b < lim) {
                 if (p.chunkEnd(b, lim)) |e| {
@@ -229,7 +239,7 @@ pub const Prompt = struct {
             const filled = p.prof.prep_ns;
             var ch = try p.encoderChunk(env, slot, tail, a, b, cur, late, if (use_bg) &bg else null);
             p.prof.enc_ns += (now() - te) - (p.prof.prep_ns - filled);
-            if (b < lim and !use_bg and nb > b) ahead = p.prepTimedInto(env, hist, b, nb, 1 - cur, tail, &p.prof);
+            if (b < lim and !use_bg and nb > b) ahead = p.prepTimedInto(env, hist, b, nb, 1 - cur, tail, &p.prof, if (pre.thread != null and nb <= upto) &pre else null);
             const t0 = now();
             const ran = ch.wait();
             p.prof.stall_ns += now() - t0;
@@ -282,13 +292,14 @@ pub const Prompt = struct {
     }
 
     /// The chunk's ids (image positions embed the image token, the Engram gate shuts there) and Engram rows.
-    fn prepTimedInto(p: *Prompt, env: Env, hist: []const u32, a: u32, b: u32, set: usize, tail: *const Tail, prof: *Prof) !void {
+    fn prepTimedInto(p: *Prompt, env: Env, hist: []const u32, a: u32, b: u32, set: usize, tail: *const Tail, prof: *Prof, pre: ?*pre_mod.PreIssuer) !void {
         try psets.writeIds(p, env, &p.held, hist, a, b, .{ .tail = tail, .a = a, .n = b - a }, set);
         if (env.c.engram_layers.len == 0) return;
         const t0 = now();
         try p.hashRows(env, hist, a, b, set);
         prof.prep_ns += now() - t0;
-        for (1..env.c.engram_layers.len) |li| p.issue(env, set, li, 0, b - a);
+        const already = if (pre) |pr| (b <= pr.upto and pr.waitIssued(b)) else false;
+        if (!already) for (1..env.c.engram_layers.len) |li| p.issue(env, set, li, 0, b - a);
         for (0..env.c.engram_layers.len) |li| try psets.rowsTimedInto(p, env, &p.held, set, li, 0, b - a, prof);
     }
 
@@ -318,7 +329,7 @@ pub const Prompt = struct {
                     if (next_bg) |bg| {
                         if (eng_done == c.engram_layers.len) {
                             bg.start();
-                        } else if (eng_done == 1) {
+                        } else if (eng_done == 1 and bg.arg.pre == null) {
                             p.hashRows(env, bg.arg.hist, bg.arg.a, bg.arg.b, bg.arg.set) catch {};
                             p.issue(env, bg.arg.set, li, 0, bg.arg.b - bg.arg.a);
                         }
@@ -354,12 +365,8 @@ pub const Prompt = struct {
         if (ch.n == Chunk.cap) try ch.flush();
         if (p.prof.first_ns == 0) p.prof.first_ns = now() - p.prof.t0;
         const first0 = li == pe.firstEngram(c) and r0 == 0;
-        if (first0 and l.m == 0) for (0..c.engram_layers.len) |lj| if (lj != li) p.issue(env, l.set, lj, 0, l.n);
         try psets.rowsTimed(p, env, &p.held, l.set, li, r0, r1);
-        if (first0 and l.m > 0) {
-            p.issue(env, l.set, li, l.m, l.n);
-            for (0..c.engram_layers.len) |lj| if (lj != li) p.issue(env, l.set, lj, 0, l.n);
-        }
+        if (first0 and l.m > 0) p.issue(env, l.set, li, l.m, l.n);
 
         ch.open(env.queue);
     }
@@ -558,6 +565,7 @@ pub const Prompt = struct {
         // a set that already carries this layer's rows of this chunk prefetches none
         const held = l.m == 0 and p.held[l.set].isChunk(l.key) and p.held[l.set].holds(pe.firstEngram(c), b - a, psets.rowDigest(p, env, l.set, pe.firstEngram(c), b - a));
         p.issue(env, l.set, pe.firstEngram(c), 0, if (l.m > 0) l.m else if (held) 0 else b - a);
+        for (0..c.engram_layers.len) |lj| if (lj != pe.firstEngram(c)) p.issue(env, l.set, lj, 0, b - a);
         if (p.prof.issue_ns == 0) p.prof.issue_ns = now() - t0;
     }
 
@@ -578,9 +586,9 @@ pub const Prompt = struct {
 
 /// A cold chunk of `n` rows in input set `set`: its Engram rows fill late; `m` > 0: its first Engram span in two runs.
 const Late = struct { key: psets.Key, set: usize, m: u32, n: u32 };
-const PrepArg = struct { p: *Prompt, env: Env, hist: []const u32, a: u32, b: u32, set: usize, tail: *const Tail, prof: Prof = .{} };
+const PrepArg = struct { p: *Prompt, env: Env, hist: []const u32, a: u32, b: u32, set: usize, tail: *const Tail, pre: ?*pre_mod.PreIssuer = null, prof: Prof = .{} };
 fn prepRun(arg: *PrepArg) anyerror!void {
-    return arg.p.prepTimedInto(arg.env, arg.hist, arg.a, arg.b, arg.set, arg.tail, &arg.prof);
+    return arg.p.prepTimedInto(arg.env, arg.hist, arg.a, arg.b, arg.set, arg.tail, &arg.prof, arg.pre);
 }
 const PrepBg = pc.BgJob(PrepArg, prepRun);
 

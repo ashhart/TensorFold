@@ -48,7 +48,7 @@ fn writeRandomShard(a: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, filename:
     try dir.writeFile(io, .{ .sub_path = filename, .data = img });
 }
 
-fn writeTwoLayerCheckpoint(a: std.mem.Allocator, io: std.Io, dir: std.Io.Dir) !void {
+pub fn writeTwoLayerCheckpoint(a: std.mem.Allocator, io: std.Io, dir: std.Io.Dir) !void {
     try writeRandomShard(a, io, dir, "model-00047-of-00048.safetensors", &.{
         .{ .name = "norm1.weight", .dtype = "BF16", .shape = &.{5}, .fill = 0 },
         .{ .name = "layers.1.engram.embed.weight", .dtype = "F8_E4M3", .shape = &.{ test_rows, 256 }, .fill = 0 },
@@ -72,7 +72,7 @@ fn writeTwoLayerCheckpoint(a: std.mem.Allocator, io: std.Io, dir: std.Io.Dir) !v
     try dir.writeFile(io, .{ .sub_path = "model.safetensors.index.json", .data = index_json });
 }
 
-fn packCheckpoint(a: std.mem.Allocator, io: std.Io, src_dir: []const u8, out_dir: std.Io.Dir) !void {
+pub fn packCheckpoint(a: std.mem.Allocator, io: std.Io, src_dir: []const u8, out_dir: std.Io.Dir) !void {
     var p = try pk.Pack.open(a, io, src_dir);
     defer p.deinit();
     const layers = try ep.layersOf(a, &p);
@@ -534,7 +534,8 @@ test "dsv41 engram safetensors: the row cache and scale preload fit the RAM they
     // a layer's slots never exceed its rows, its budget, or the release's ceiling
     try std.testing.expectEqual(@as(u32, 1 << 24), eng_layers.slotsFor(1 << 24, rows, 64 << 30));
     try std.testing.expectEqual(@as(u32, 1 << 18), eng_layers.slotsFor(1 << 18, rows, 64 << 30));
-    try std.testing.expectEqual(@as(u32, 1 << 21), eng_layers.slotsFor(1 << 24, rows, 2 << 30)); // 2 GiB / 520 bytes a slot
+    // 2 GiB over 272 bytes a slot
+    try std.testing.expectEqual(@as(u32, 1 << 22), eng_layers.slotsFor(1 << 24, rows, 2 << 30));
     try std.testing.expectEqual(@as(u32, 1 << 14), eng_layers.slotsFor(1 << 24, 1 << 14, 64 << 30)); // the rows bound them
     try std.testing.expectEqual(@as(u32, 64), eng_layers.slotsFor(0, rows, 0)); // the floor, as before
     // no RAM cap asked for: the slot count alone bounds them, as the option documents
@@ -542,8 +543,10 @@ test "dsv41 engram safetensors: the row cache and scale preload fit the RAM they
     try std.testing.expectEqual(@as(u32, 1 << 24), eng_layers.slotsFor(1 << 24, rows, null));
     // ... and an exhausted finite budget is still the floor, not an unbounded cache
     try std.testing.expectEqual(@as(u32, 64), eng_layers.slotsFor(262_144, rows, 0));
-    try std.testing.expectEqual(@as(u32, 64), eng_layers.slotsFor(262_144, rows, 64 << 10)); // 64 KiB holds 126 slots: under the floor
-    try std.testing.expectEqual(@as(u64, 8 + 2 * 256), eng_layers.slot_bytes);
+    // 16 KiB holds 60 slots: under the floor
+    try std.testing.expectEqual(@as(u32, 64), eng_layers.slotsFor(262_144, rows, 16 << 10));
+    // a key, then the row's FP8 codes and scales
+    try std.testing.expectEqual(@as(u64, 8 + 256 + 8), eng_layers.slot_bytes);
     // 8 GiB over 8 layers is 1 GiB each: a 2.86 GiB table does not fit its share, so the first two take it whole
     try std.testing.expectEqual(@as(u64, 8 * rows), eng_layers.scalePreload(rows, 8 << 30, 8).?);
     // 2 GiB left over 8 layers covers no whole 2.86 GiB table: those layers pread their scales on demand

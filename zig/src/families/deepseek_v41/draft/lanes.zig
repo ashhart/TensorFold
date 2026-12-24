@@ -92,6 +92,7 @@ pub const Lanes = struct {
     pub fn drop(x: *Lanes, st: *St) void {
         st.shown.deinit(x.gpa);
         st.first_bits.deinit(x.gpa);
+        st.hybrid.deinit(x.gpa);
         x.gpa.destroy(st);
     }
     pub fn backend(x: *Lanes) be.Backend {
@@ -557,7 +558,7 @@ pub const Lanes = struct {
             @memcpy(st.held[0..st.n], p.drafts[0..st.n]);
             for (st.conf[0..st.n], p.conf[0..st.n]) |*q, f| q.* = f;
             st.conf_ema = dspark.updateConfEma(st.conf_ema, p.conf[0..st.n]);
-            st.hybrid.extend(x.policy.depth.set.hybrid, stream.context.items, ask.anchor, &st.held, &st.conf, &st.n, d, x.policy.depth.calForConst(if (stream.sampling) |sm| sm.temperature > 0.0 else false));
+            st.hybrid.extendIndexed(x.gpa, x.policy.depth.set.hybrid, stream.context.items, ask.anchor, &st.held, &st.conf, &st.n, d, x.policy.depth.calForConst(if (stream.sampling) |sm| sm.temperature > 0.0 else false));
             if (markov) |m| if (!st.hybrid.last_from_ctx) try @import("lanes_siblings.zig").siblings(x.opts, a, st, m, p, ask);
         }
         try @import("lanes_siblings.zig").warmDraftEnd(x.target, a, whose[0..n], asks[0..n]);

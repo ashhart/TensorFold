@@ -3,6 +3,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const lookup = @import("lookup.zig");
 const calib = @import("calib.zig");
+const suffix_idx = @import("w12b_suffix_index.zig");
 pub const max_linear: usize = hybrid_wide_max_rows;
 
 pub const default_max_rows: usize = 16;
@@ -251,8 +252,7 @@ test "hybrid spark settings default off, enable cleanly, and reject invalid valu
 /// Per-stream post-MTP copy-tail tracker (non-displacing append, plus strong-match prefix graft fallback).
 pub const State = struct {
     const scan_window: usize = 16384;
-    const Vec = @Vector(8, u32);
-    const Hit = struct { mlen: usize = 0, idx: usize = 0, prefix: u32 = 0, runner_mlen: usize = 0, runner_next: u32 = 0 };
+    const Hit = suffix_idx.Hit;
 
     last_len: u32 = 0,
     last_mtp: u32 = 0,
@@ -260,6 +260,11 @@ pub const State = struct {
     last_from_ctx: bool = false,
     ctx_kept: f64 = 0.0,
     ctx_tried: f64 = 0.0,
+    index: suffix_idx.SuffixIndex = .{},
+
+    pub fn deinit(s: *State, gpa: Allocator) void {
+        s.index.deinit(gpa);
+    }
 
     pub fn recordWindow(s: *State, tokens_len: usize, parents: ?[]const i32, mtp_n: u32) void {
         if (parents == null and tokens_len <= max_linear) {
@@ -289,99 +294,6 @@ pub const State = struct {
         return @min(0.95, (s.ctx_kept + 2.0 * 0.78) / (s.ctx_tried + 2.0));
     }
 
-    fn recordHit(h: *Hit, mlen: usize, idx: usize, prefix: u32, tok: u32) void {
-        if (mlen > h.mlen) {
-            if (h.mlen > 0) {
-                h.runner_mlen = h.mlen;
-                h.runner_next = tok;
-            }
-            h.mlen = mlen;
-            h.idx = idx;
-            h.prefix = prefix;
-        } else if (mlen > h.runner_mlen) {
-            h.runner_mlen = mlen;
-            h.runner_next = tok;
-        }
-    }
-
-    fn scanFull(ctx: []const u32, query: []const u32, scan_start: usize, base_n: u32) Hit {
-        var h: Hit = .{};
-        const qlen = query.len;
-        const last0 = query[qlen - 1];
-        const last1 = query[qlen - 2];
-        const last2 = query[qlen - 3];
-        const v0: Vec = @splat(last0);
-        const check = struct {
-            inline fn at(c: []const u32, q: []const u32, pos: usize, l1: u32, l2: u32, bn: u32, out: *Hit) void {
-                if (c[pos - 1] != l1 or c[pos - 2] != l2) return;
-                var mlen: usize = 3;
-                const max_m = @min(@as(usize, 15), @min(q.len, pos + 1));
-                while (mlen < max_m and c[pos - mlen] == q[q.len - 1 - mlen]) : (mlen += 1) {}
-                const nxt = pos + 1;
-                if (nxt < c.len) recordHit(out, mlen, nxt, bn, if (out.mlen > 0 and mlen > out.mlen) c[out.idx] else c[nxt]);
-            }
-        }.at;
-        var i: usize = ctx.len - 1;
-        while (i >= scan_start + 10) {
-            const base = i - 8;
-            const mask: u8 = @bitCast(@as(Vec, ctx[base..][0..8].*) == v0);
-            if (mask != 0) {
-                var k: usize = 8;
-                while (k > 0) {
-                    k -= 1;
-                    if ((mask & (@as(u8, 1) << @intCast(k))) != 0) check(ctx, query, base + k, last1, last2, base_n, &h);
-                }
-            }
-            i = base;
-        }
-        while (i > scan_start + 2) {
-            i -= 1;
-            if (ctx[i] == last0) check(ctx, query, i, last1, last2, base_n, &h);
-        }
-        return h;
-    }
-
-    fn scanPrefix(ctx: []const u32, anchor: u32, held: []const u32, scan_start: usize) Hit {
-        var h: Hit = .{};
-        if (ctx.len < 4) return h;
-        const last1 = ctx[ctx.len - 1];
-        const last2 = ctx[ctx.len - 2];
-        const v0: Vec = @splat(anchor);
-        const check = struct {
-            inline fn at(c: []const u32, hd: []const u32, pos: usize, l1: u32, l2: u32, out: *Hit) void {
-                if (c[pos - 1] != l1 or c[pos - 2] != l2) return;
-                var bm: usize = 3;
-                const max_b = @min(@as(usize, 15), @min(c.len + 1, pos + 1));
-                while (bm < max_b and c[pos - bm] == c[c.len - bm]) : (bm += 1) {}
-                var fp: usize = 0;
-                while (fp < hd.len and pos + 1 + fp < c.len and c[pos + 1 + fp] == hd[fp]) : (fp += 1) {}
-                const nxt = pos + 1 + fp;
-                if (fp < hd.len and nxt < c.len) {
-                    const tot = @min(@as(usize, 15), bm + fp);
-                    recordHit(out, tot, nxt, @intCast(fp), if (out.mlen > 0 and tot > out.mlen) c[out.idx] else c[nxt]);
-                }
-            }
-        }.at;
-        var i: usize = ctx.len - 1;
-        while (i >= scan_start + 10) {
-            const base = i - 8;
-            const mask: u8 = @bitCast(@as(Vec, ctx[base..][0..8].*) == v0);
-            if (mask != 0) {
-                var k: usize = 8;
-                while (k > 0) {
-                    k -= 1;
-                    if ((mask & (@as(u8, 1) << @intCast(k))) != 0) check(ctx, held, base + k, last1, last2, &h);
-                }
-            }
-            i = base;
-        }
-        while (i > scan_start + 2) {
-            i -= 1;
-            if (ctx[i] == anchor) check(ctx, held, i, last1, last2, &h);
-        }
-        return h;
-    }
-
     fn validSpan(ctx: []const u32, start: usize, limit: usize) usize {
         const cap = @min(limit, ctx.len -| start);
         var n: usize = 0;
@@ -392,6 +304,22 @@ pub const State = struct {
     /// Append matched context suffix tokens after DSpark MTP rows with logistic + Bayes shrunk confidences.
     pub fn extend(
         s: *State,
+        hybrid: Settings,
+        ctx_all: []const u32,
+        anchor: u32,
+        held: *[max_linear]u32,
+        conf: *[max_linear]f64,
+        n_held: *u32,
+        depth_cap: u32,
+        cal: *const calib.Calibration,
+    ) void {
+        s.extendIndexed(null, hybrid, ctx_all, anchor, held, conf, n_held, depth_cap, cal);
+    }
+
+    /// Full-context (up to 1M tokens) O(1) hash-indexed suffix extension when `gpa` is supplied.
+    pub fn extendIndexed(
+        s: *State,
+        gpa: ?Allocator,
         hybrid: Settings,
         ctx_all: []const u32,
         anchor: u32,
@@ -425,11 +353,12 @@ pub const State = struct {
         const query = qbuf[0..qlen];
         if (ctx.len < 4 or qlen < 3) return;
 
+        const use_idx = if (gpa) |al| (ctx.len >= suffix_idx.small_scan_limit and s.index.sync(al, ctx)) else false;
         const scan_start: usize = if (ctx.len > scan_window) ctx.len - scan_window else 0;
-        var hit = scanFull(ctx, query, scan_start, base_n);
+        var hit = if (use_idx) s.index.matchFull(ctx, query, base_n) else suffix_idx.scanFullLinear(ctx, query, scan_start, base_n);
         var grafted = false;
         if (hit.mlen < 3 or hit.idx >= ctx.len or ctx[hit.idx] >= lookup.vbase) {
-            hit = scanPrefix(ctx, anchor, held[0..base_n], scan_start);
+            hit = if (use_idx) s.index.matchPrefix(ctx, anchor, held[0..base_n]) else suffix_idx.scanPrefixLinear(ctx, anchor, held[0..base_n], scan_start);
             const agree = hit.runner_mlen >= 3 and hit.idx < ctx.len and hit.runner_next == ctx[hit.idx];
             if (hit.mlen < 5 and !(hit.mlen >= 4 and agree)) return;
             grafted = true;
@@ -543,4 +472,44 @@ test "State.extend stops at vbase virtual tokens, preserves calibration under fa
     st_g.extend(.{ .enabled = true, .max_rows = 16, .copy_logistic = true, .contains = true }, &ctx_g, 5, &held, &conf, &n, 15, &cal);
     try std.testing.expect(st_g.last_from_ctx and st_g.graft_at == 2 and n == 11);
     try std.testing.expectEqualSlices(u32, &.{ 6, 7, 8, 9, 10, 11, 12, 1, 2, 3, 4 }, held[0..n]);
+}
+
+test "State.extendIndexed finds >32K and >500K-old snippets in O(1) with exact token verification" {
+    const gpa = std.testing.allocator;
+    var cal = try calib.Calibration.init(gpa, 5);
+    defer cal.deinit(gpa);
+    const total: usize = 600_000;
+    const ctx = try gpa.alloc(u32, total);
+    defer gpa.free(ctx);
+    for (ctx, 0..) |*tok, i| tok.* = @intCast((i *% 2654435761) % 100_000 + 10);
+    const snippet = [_]u32{ 120001, 120002, 120003, 120004, 120005, 120006, 120007, 120008, 120009, 120010, 120011, 120012 };
+    @memcpy(ctx[50_000..][0..snippet.len], &snippet);
+    // Repeat common 3-gram suffix near the end so a pure 3-gram-only walk would overflow without the 5-gram table.
+    for (0..100) |r| {
+        const at = total - 500 + r * 4;
+        ctx[at] = snippet[2];
+        ctx[at + 1] = snippet[3];
+        ctx[at + 2] = snippet[4];
+        ctx[at + 3] = 77777;
+    }
+    var held: [max_linear]u32 = @splat(0);
+    var conf: [max_linear]f64 = @splat(0.0);
+    held[0] = snippet[3];
+    held[1] = snippet[4];
+    conf[0] = 0.9;
+    conf[1] = 0.9;
+    ctx[total - 2] = snippet[0];
+    ctx[total - 1] = snippet[1];
+    var n: u32 = 2;
+    var st: State = .{};
+    defer st.deinit(gpa);
+    const set: Settings = .{ .enabled = true, .max_rows = 32, .concave_copy = true, .copy_logistic = true, .contains = true };
+    st.extendIndexed(gpa, set, ctx, snippet[2], &held, &conf, &n, 31, &cal);
+    try std.testing.expect(st.last_from_ctx);
+    try std.testing.expectEqual(@as(u32, 31), n);
+    try std.testing.expectEqualSlices(u32, snippet[3..12], held[0..9]);
+    // Incremental O(1) append + second lookup
+    n = 2;
+    st.extendIndexed(gpa, set, ctx, snippet[2], &held, &conf, &n, 31, &cal);
+    try std.testing.expect(st.last_from_ctx and n == 31);
 }
