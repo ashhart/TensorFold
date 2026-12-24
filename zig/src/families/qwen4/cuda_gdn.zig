@@ -122,8 +122,10 @@ pub fn Kernels(comptime cuda: type) type {
         module: cuda.Module,
         function: cuda.Function,
         m1: ?M1 = null,
+        fused: ?cuda.Function = null,
         controls: ?[4]cuda.Function = null,
         const M1 = struct { step: cuda.Function, norm: cuda.Function };
+        const fused_smem: u32 = 82496;
         pub fn load(driver: *const cuda.Driver, image: []const u8) !Self {
             return loadControls(driver, image, false);
         }
@@ -141,6 +143,14 @@ pub fn Kernels(comptime cuda: type) type {
                         out.m1 = .{ .step = ms.?, .norm = mn.? };
                     }
                 }
+                const ff: ?cuda.Function = if (comptime @hasDecl(cuda.Module, "optionalFunction")) (module.optionalFunction("qwen4_gdn_fused") catch null) else (module.function("qwen4_gdn_fused") catch null);
+                if (ff) |f| if ((f.attribute(.max_threads_per_block) catch 0) >= 384) {
+                    if (comptime @hasDecl(cuda.Function, "allowDynamicShared")) {
+                        if (f.allowDynamicShared(fused_smem)) |_| {
+                            out.fused = f;
+                        } else |_| {}
+                    }
+                };
             }
             if (controls) {
                 var fns: [4]cuda.Function = undefined;
@@ -165,7 +175,24 @@ pub fn Kernels(comptime cuda: type) type {
             if (p.rows == 1 and self.m1 != null and (ranges[3].address & 15) == 0 and (ranges[9].address & 15) == 0) {
                 return self.encodeM1(stream, p, ranges, false);
             }
+            if (last_only and p.rows >= 16) {
+                if (self.fused) |f| return self.encodeFused(stream, f, p, ranges);
+            }
             return self.testEncodeMode(stream, p, ranges, .production, 0, last_only);
+        }
+        fn encodeFused(self: *Self, stream: cuda.Stream, f: cuda.Function, p: Params, ranges: [10]wo.Range) !void {
+            if (stream.d != self.module.d) return error.Qwen4GdnContext;
+            try validateMode(p, ranges, true);
+            var args: cuda.Args = .{};
+            for (ranges[0..7]) |range| args.add(@as(u64, @intCast(range.address)));
+            args.add(p.eps);
+            args.add(@as(c_int, @intCast(p.rows)));
+            for (ranges[7..]) |range| args.add(@as(u64, @intCast(range.address)));
+            args.add(@as(c_int, @intCast(p.keys)));
+            args.add(@as(c_int, @intCast(p.values)));
+            args.add(@as(c_int, @backingInt(p.gate)));
+            args.add(@as(c_int, p.weight_flags));
+            try cuda.launch.launch(f, .{ .grid = .{ .x = @intCast(p.values) }, .block = .{ .x = 384 }, .shared = fused_smem }, stream, &args);
         }
         pub fn encodeM1(self: *Self, stream: cuda.Stream, p: Params, ranges: [10]wo.Range, drop_block: bool) !void {
             if (stream.d != self.module.d) return error.Qwen4GdnContext;

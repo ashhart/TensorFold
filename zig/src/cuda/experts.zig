@@ -352,7 +352,7 @@ pub const Nvfp4Experts = struct {
     resident: [7]usize, // blocks the grid may hold: per SM times SMs
     prompt_fns: [3]Function, // relu^2 up, SwiGLU gate-up, bf16 sums down
     pair_fns: [2]Function, // paired prompt SwiGLU gate-up and bf16 down, 128 pairs an item
-    fact_fns: [2]Function, // the decode form's sums on prompt tiles: SwiGLU gate-up, fp32 down
+    fact_fns: [3]Function, // the decode form's sums on prompt tiles: SwiGLU gate-up, fp32 down, bf16 down
     fact128_fns: [2]Function, // optional WM=2 twins with unchanged per-row FACT arithmetic
     warps: usize, // resident decode warp count
     pub const cols = 32; // output columns a block
@@ -364,13 +364,13 @@ pub const Nvfp4Experts = struct {
         pub const down_bf16 = "_ZN16tf_nvfp4_experts19nvfp4_expert_kernelILi1ELi3ELi4EEEvPK13__nv_bfloat16iiPK5uint4PKfiiPKiSA_SA_Pvifi";
         pub const up_relu2 = "_ZN16tf_nvfp4_experts19nvfp4_expert_kernelILi1ELi1ELi4EEEvPK13__nv_bfloat16iiPK5uint4PKfiiPKiSA_SA_Pvifi";
         pub const prompt = [3][:0]const u8{ "tf_nvfp4_prompt_relu2", "tf_nvfp4_prompt_swiglu", "tf_nvfp4_prompt_down" };
-        pub const fact = [2][:0]const u8{ "tf_nvfp4_fact_swiglu", "tf_nvfp4_fact_down_f32" };
+        pub const fact = [3][:0]const u8{ "tf_nvfp4_fact_swiglu", "tf_nvfp4_fact_down_f32", "tf_nvfp4_fact_down_bf16" };
         pub const pair_prompt = [2][:0]const u8{ "tf_nvfp4_pair_prompt_swiglu", "tf_nvfp4_pair_prompt_down" };
         pub const fact128 = @import("experts_fact128.zig").symbols;
     };
 
     /// The fact entries' WN warps a CTA (32-column blocks): SwiGLU gate-up, fp32 down; their parts, 2 and 1.
-    pub const fact_wn = [2]usize{ 4, 8 };
+    pub const fact_wn = [3]usize{ 4, 8, 8 };
     pub const fact128_wn = @import("experts_fact128.zig").wn;
 
     /// The prompt entries' warps (32-column blocks) a CTA: relu^2 up, SwiGLU gate-up, down (GB10's fastest tiles).
@@ -417,7 +417,7 @@ pub const Nvfp4Experts = struct {
             f.* = try mod.function(name);
             try f.allowDynamicShared(prompt_layout.pairPromptSmem(parts, wn));
         }
-        for (symbols.fact, &e.fact_fns, [2]usize{ 2, 1 }, fact_wn) |name, *f, parts, wn| {
+        for (symbols.fact, &e.fact_fns, [3]usize{ 2, 1, 1 }, fact_wn) |name, *f, parts, wn| {
             f.* = try mod.function(name);
             try f.allowDynamicShared(prompt_layout.promptSmem(parts, wn));
         }

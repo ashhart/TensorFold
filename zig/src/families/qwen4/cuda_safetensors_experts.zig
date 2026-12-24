@@ -585,7 +585,7 @@ pub fn Experts(comptime C: type) type {
             try self.router.route(stream, ids.addr, pairs, self.experts, route_tile, self.plan);
             const has_prompt = comptime @hasDecl(C.experts.Grouped, "prompt");
             if (has_prompt and use_prompt) try self.grouped().prompt(stream, .up, up_in, view, self.plan, scratch.addr, items, pairs, route_tile, -1) else if (has_fact and fact_up) try self.kernels.nvfp4.runFact(stream, .up, up_in, view, self.plan, scratch.addr, items, -1) else try self.grouped().decode(stream, .up, up_in, view, self.plan, scratch.addr, items, pairs, route_tile, -1);
-            if (has_prompt and use_prompt) try self.grouped().prompt(stream, .down_bf16, dn_in, view, self.plan, out_experts.addr, items, pairs, route_tile, -1) else try self.grouped().decode(stream, .down_bf16, dn_in, view, self.plan, out_experts.addr, items, pairs, route_tile, -1);
+            if (has_prompt and use_prompt) try self.grouped().prompt(stream, .down_bf16, dn_in, view, self.plan, out_experts.addr, items, pairs, route_tile, -1) else if (has_fact and fact_up) try self.kernels.nvfp4.runFact(stream, .down_bf16, dn_in, view, self.plan, out_experts.addr, items, -1) else try self.grouped().decode(stream, .down_bf16, dn_in, view, self.plan, out_experts.addr, items, pairs, route_tile, -1);
             try routing.dispatchMix(C, self.mix_fn, stream, out_experts, w, residual, gate, out, rows, width);
         }
     };

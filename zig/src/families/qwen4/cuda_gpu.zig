@@ -328,19 +328,23 @@ pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
         fn regroupedFor(g: *Self, w: *const Model.Matrix, p: core.weight_only.Params) !?*const C.DeviceBuffer {
             return @import("cuda_projection_memory.zig").regroupedFor(C, Projection.View, g, &w.weight, p);
         }
+        pub fn projectRows(g: *const Self, w: Model.Matrix) usize {
+            return @import("cuda_fast_projection.zig").projectRows(g, w, projection_rows);
+        }
         pub fn project(g: *Self, w: Model.Matrix, x: Tensor, y: Tensor) !void {
             var p = w.params;
             p.rows = @intCast(x.rows);
             if (y.rows != x.rows or y.width != w.params.n) return error.Qwen4ProjectionShape;
             if (Fitq != void and w.isFitq()) return (if (g.fitq) |*v| v else return error.MissingFitq).project(g.backend.stream, w, x, y);
             if (Exl3 != void and w.exl3_halves != 0) return (if (g.exl3) |*v| v else return error.Qwen4RoutedLayer).project(g.backend.stream, w, x, y);
-            if (x.rows > projection_rows) return error.Qwen4ProjectionShape;
             const input = try view(Projection.View, &x);
             const weight = raw(Projection.View, &w.weight);
             const scales = raw(Projection.View, &w.scales);
             const biases = raw(Projection.View, &w.biases);
             const out = try view(Projection.View, &y);
             const proj = &g.projection.?;
+            if (try proj.encodeTcPrefill(g.backend.stream, p, input, weight, scales, biases, out)) return;
+            if (x.rows > projection_rows) return error.Qwen4ProjectionShape;
             if (g.wide_x) |*scratch| {
                 if (g.split_sums) |*sums| if (try proj.encodeSplit(g.backend.stream, p, input, weight, scales, biases, out, raw(Projection.View, scratch), raw(Projection.View, sums))) return;
                 const copy = try g.regroupedFor(&w, p);

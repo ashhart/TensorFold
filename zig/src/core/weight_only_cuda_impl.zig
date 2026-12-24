@@ -3,7 +3,7 @@ const std = @import("std");
 pub fn Adapter(comptime wo: type, comptime cuda: type) type {
     return struct {
         pub const Control = enum(u3) { production, nan, repeat, tail, sums };
-        pub const Options = struct { fast: ?bool = false, fused_argmax: bool = false };
+        pub const Options = struct { fast: ?bool = false, fused_argmax: bool = false, tc_prefill: bool = false };
         pub const names = [_][:0]const u8{
             "tf_qwen4_projection",          "tf_qwen4_projection_bad_nan",  "tf_qwen4_projection_bad_repeat",
             "tf_qwen4_projection_bad_tail", "tf_qwen4_projection_bad_sums",
@@ -67,6 +67,7 @@ pub fn Adapter(comptime wo: type, comptime cuda: type) type {
             auto_bf16: enum { off, pending, ready } = .off,
             argmax_fns: [argmax_names.len]cuda.Function = undefined,
             argmax_count: usize = 0,
+            tc_fn: ?cuda.Function = null,
             /// Older projection images may lack individual tile kernels.
             pub fn optionalFunction(self: *const Kernels, name: [:0]const u8) !?cuda.Function {
                 return self.module.optionalFunction(name);
@@ -131,6 +132,11 @@ pub fn Adapter(comptime wo: type, comptime cuda: type) type {
                         const threads = try out.split_fns[i].attribute(.max_threads_per_block);
                         if (threads < 128 or (i == 2 and threads < wo.split_finish_threads)) return error.WeightOnlyThreads;
                         out.split_count = i + 1;
+                    }
+                }
+                if (opts.tc_prefill) {
+                    if (try out.optionalFunction("tf_qwen4_tc_bf16_gemm")) |f| {
+                        if (try f.attribute(.max_threads_per_block) >= 256) out.tc_fn = f;
                     }
                 }
                 if (opts.fused_argmax) {
@@ -198,6 +204,31 @@ pub fn Adapter(comptime wo: type, comptime cuda: type) type {
                 var resident: usize = std.math.maxInt(usize);
                 for (tiles) |f| resident = @min(resident, try f.occupancy(128, 0));
                 return .{ .sms = @intCast(@max(sms, 0)), .resident = resident };
+            }
+            pub fn hasTcPrefill(k: *const Kernels) bool {
+                return k.tc_fn != null;
+            }
+            /// Opt-in native BF16 Tensor Core GEMM (m16n8k16) for prompt rows >= 16 and K % 32 == 0.
+            pub fn encodeTcPrefill(k: *const Kernels, stream: cuda.Stream, p: wo.Params, x: View, w: View, s: View, b: View, out: View) !bool {
+                const f = k.tc_fn orelse return false;
+                if (p.format != .bf16 or p.rows < wo.tc_min_rows or p.rows > wo.tc_max_rows or @mod(p.k, 32) != 0) return false;
+                if (stream.d != k.module.d) return error.WeightOnlyContext;
+                const d = stream.d;
+                const ranges = [_]wo.Range{ try x.range(d), try w.range(d), try s.range(d), try b.range(d), try out.range(d) };
+                if (((ranges[0].address | ranges[1].address) & 15) != 0) return false;
+                try wo.buffersRows(p, wo.tc_max_rows, ranges[0], ranges[1], ranges[2], ranges[3], ranges[4]);
+                const m: usize = @intCast(p.rows);
+                const n: usize = @intCast(p.n);
+                const tiles = ((m + 63) / 64) * ((n + 127) / 128);
+                var args: cuda.Args = .{};
+                args.add(@as(u64, @intCast(ranges[0].address)));
+                args.add(@as(u64, @intCast(ranges[1].address)));
+                args.add(@as(u64, @intCast(ranges[4].address)));
+                args.add(p.rows);
+                args.add(p.n);
+                args.add(p.k);
+                try cuda.launch.launch(f, .{ .grid = .{ .x = @intCast(tiles) }, .block = .{ .x = 256 } }, stream, &args);
+                return true;
             }
             pub fn hasWide(k: *const Kernels) bool {
                 return k.fast_enabled and k.wide_count == wide_names.len;

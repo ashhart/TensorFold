@@ -125,3 +125,5 @@ extern "C" __global__ void __launch_bounds__(128) qwen4_gdn_m1_norm(
     const float gs = warp_sum(o);
     if (lane == 0) xs[hv * (DV / 32) + warp] = gs;
 }
+
+#include "qwen4_gdn_fused.cuh"

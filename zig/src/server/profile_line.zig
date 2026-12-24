@@ -77,6 +77,7 @@ const TestEnv = struct {
     xpu_mtp: ?[]const u8 = null,
     nemo_xpu_mtp: ?[]const u8 = null,
     qwen4_fast_proj: ?[]const u8 = null,
+    qwen4_tc_prefill: ?[]const u8 = null,
     qwen4_fused_argmax: ?[]const u8 = null,
     qwen4_lazy_maps: ?[]const u8 = null,
     mtp_trees: ?[]const u8 = null,
@@ -115,6 +116,7 @@ const TestEnv = struct {
         if (std.mem.eql(u8, name, "XPU_MTP")) return e.xpu_mtp;
         if (std.mem.eql(u8, name, "TENSORFOLD_XPU_MTP")) return e.nemo_xpu_mtp;
         if (std.mem.eql(u8, name, "TF_QWEN4_FAST_PROJ")) return e.qwen4_fast_proj;
+        if (std.mem.eql(u8, name, "TF_QWEN4_TC_PREFILL")) return e.qwen4_tc_prefill;
         if (std.mem.eql(u8, name, "TF_QWEN4_FUSED_ARGMAX")) return e.qwen4_fused_argmax;
         if (std.mem.eql(u8, name, "TF_QWEN4_LAZY_MAPS")) return e.qwen4_lazy_maps;
         if (std.mem.eql(u8, name, "TF_MTP_TREES")) return e.mtp_trees;

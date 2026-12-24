@@ -109,3 +109,4 @@ extern "C" __global__ void tf_qwen4_pack_columns(const unsigned short* y, unsign
 #include "qwen4_projection_tiles.cuh"
 #include "qwen4_projection_argmax.cuh"
 #include "qwen4_hcn_rows.cuh"
+#include "qwen4_projection_tc.cuh"

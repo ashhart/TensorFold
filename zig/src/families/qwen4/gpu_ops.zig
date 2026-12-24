@@ -72,7 +72,7 @@ pub fn Ops(comptime G: type) type {
         pub fn project(o: *Self, matrix: Model.Matrix, x: Tensor) !Tensor {
             if (x.rows == 0 or x.width != matrix.params.k or x.kind != .bf16) return o.refuse(matrix, x);
             const y = try o.take(x.rows, @intCast(matrix.params.n));
-            const most: usize = if (@hasDecl(G, "projection_rows")) G.projection_rows else x.rows;
+            const most: usize = if (@hasDecl(G, "projectRows")) o.gpu.projectRows(matrix) else if (@hasDecl(G, "projection_rows")) G.projection_rows else x.rows;
             if (x.rows <= most) {
                 try o.gpu.project(matrix, x, y);
                 return y;

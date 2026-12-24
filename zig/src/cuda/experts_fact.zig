@@ -10,7 +10,7 @@ const Epi = experts.Epi;
 const Rows = experts.Rows;
 const Layer = experts.Layer;
 
-/// SwiGLU gate-up (.up) or fp32 down (.down_f32) on 64-pair items: run's bits at every row, weights read once.
+/// SwiGLU gate-up, fp32 down, or bf16 down on 64-pair items: run's bits at every row, weights read once.
 pub fn runFact(e: *const Nvfp4Experts, s: Stream, epi: Epi, in: Rows, l: Layer, p: Plan, out: u64, items: usize, skip: i32) !void {
     return run(e, s, epi, in, l, p, out, items, skip, false);
 }
@@ -22,7 +22,7 @@ pub fn runFact128(e: *const Nvfp4Experts, s: Stream, epi: Epi, in: Rows, l: Laye
 
 fn run(e: *const Nvfp4Experts, s: Stream, epi: Epi, in: Rows, l: Layer, p: Plan, out: u64, items: usize, skip: i32, wide: bool) !void {
     const gate = epi == .up;
-    if (epi == .down_bf16 or (gate and l.relu2)) return error.EpilogueNotBuilt;
+    if ((wide and epi == .down_bf16) or (gate and l.relu2)) return error.EpilogueNotBuilt;
     const nb = (if (gate) l.width else l.dims) / Nvfp4Experts.cols;
     if (items < 1) return;
     var a: launch_.Args = .{};
@@ -37,17 +37,21 @@ fn run(e: *const Nvfp4Experts, s: Stream, epi: Epi, in: Rows, l: Layer, p: Plan,
     a.add(@as(i32, @intCast(if (gate) l.width else l.dims)));
     a.add(if (gate) l.limit else @as(f32, 0.0));
     a.add(skip);
-    const fi: usize = if (gate) 0 else 1;
-    const wn = (if (wide) Nvfp4Experts.fact128_wn else Nvfp4Experts.fact_wn)[fi];
+    const fi: usize = switch (epi) {
+        .up => 0,
+        .down_f32 => 1,
+        .down_bf16 => 2,
+    };
+    const wn = if (wide) Nvfp4Experts.fact128_wn[fi] else Nvfp4Experts.fact_wn[fi];
     const sh = shape(gate, wide);
     const cfg: launch_.Config = .{ .grid = .{ .x = grid(items, nb, wn), .y = 1, .z = 1 }, .block = .{ .x = sh.threads, .y = 1, .z = 1 }, .shared = sh.shared };
-    try launch_.launch((if (wide) e.fact128_fns else e.fact_fns)[fi], cfg, s, &a);
+    try launch_.launch(if (wide) e.fact128_fns[fi] else e.fact_fns[fi], cfg, s, &a);
 }
 
 /// A FACT launch's block threads and dynamic shared bytes: what `run` passes, and what its contract records must say.
 pub fn shape(gate: bool, wide: bool) struct { threads: u32, shared: u32 } {
     const fi: usize = if (gate) 0 else 1;
-    const wn = (if (wide) Nvfp4Experts.fact128_wn else Nvfp4Experts.fact_wn)[fi];
+    const wn = if (wide) Nvfp4Experts.fact128_wn[fi] else Nvfp4Experts.fact_wn[fi];
     const wm: usize = if (wide) 2 else 1;
     return .{ .threads = @intCast(wm * wn * 32), .shared = prompt_layout.promptSmemWM(if (gate) 2 else 1, wm, wn) };
 }

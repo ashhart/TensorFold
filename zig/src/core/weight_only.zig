@@ -17,6 +17,9 @@ pub const Params = extern struct {
 pub const max_rows = 128;
 /// Maximum rows per CUDA wide or split pass.
 pub const prompt_rows = 1024;
+/// Row bounds for opt-in CUDA Tensor Core BF16 prompt projections (TF_QWEN4_TC_PREFILL=1).
+pub const tc_min_rows = 16;
+pub const tc_max_rows = 2048;
 pub const Sizes = struct { x: usize, weight: usize, scales: usize, biases: usize, out: usize };
 pub fn validate(p: Params) !Sizes {
     return validateRows(p, max_rows);
@@ -283,6 +286,10 @@ pub fn fastProjEnabled() !bool {
     return @import("sys").environment.read(bool, "TF_QWEN4_FAST_PROJ", false);
 }
 
+pub fn tcPrefillEnabled() !bool {
+    return @import("sys").environment.read(bool, "TF_QWEN4_TC_PREFILL", false);
+}
+
 pub fn fusedArgmaxEnabled() !bool {
     return @import("sys").environment.read(bool, "TF_QWEN4_FUSED_ARGMAX", false);
 }
@@ -509,4 +516,15 @@ test "weight-only wide tiles: twenty-four rows a tile where that grid's waves en
         try std.testing.expectEqual((c[0] + c[2] - 1) / c[2], plan.grid_x);
         try std.testing.expectEqual((c[1] + 63) / 64, plan.grid_y);
     }
+}
+
+test "weight-only TC prefill: default-off opt-in and 2048-row slice validation" {
+    try std.testing.expect(!(try tcPrefillEnabled()));
+    const ok: Params = .{ .rows = tc_max_rows, .n = 4096, .k = 2048, .format = .bf16, .group = 64, .scale_kind = .bf16 };
+    const sizes = try validateRows(ok, tc_max_rows);
+    try std.testing.expectEqual(@as(usize, tc_max_rows) * 2048 * 2, sizes.x);
+    try std.testing.expectEqual(@as(usize, tc_max_rows) * 4096 * 2, sizes.out);
+    var too_many = ok;
+    too_many.rows = tc_max_rows + 1;
+    try std.testing.expectError(error.WeightOnlyRows, validateRows(too_many, tc_max_rows));
 }

@@ -35,6 +35,7 @@ TF_NVFP4_PAIR_PROMPT(tf_nvfp4_pair_prompt_down, 1, 3, 8)
   }
 TF_NVFP4_FACT(tf_nvfp4_fact_swiglu, 2, 2, 4)
 TF_NVFP4_FACT(tf_nvfp4_fact_down_f32, 1, 0, 8)
+TF_NVFP4_FACT(tf_nvfp4_fact_down_bf16, 1, 3, 8)
 
 // Optional 128-row FACT items: two M-warps share each staged W tile; per-row FACT arithmetic is unchanged.
 #define TF_NVFP4_FACT128(NAME, M, EPI, WN)                                                                             \
