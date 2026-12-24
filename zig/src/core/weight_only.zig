@@ -17,6 +17,8 @@ pub const Params = extern struct {
 pub const max_rows = 128;
 /// Maximum rows per CUDA wide or split pass.
 pub const prompt_rows = 1024;
+/// The split one-to-eight-row launch plan (weight_only_split.zig).
+pub const split = @import("weight_only_split.zig");
 pub const Sizes = struct { x: usize, weight: usize, scales: usize, biases: usize, out: usize };
 pub fn validate(p: Params) !Sizes {
     return validateRows(p, max_rows);

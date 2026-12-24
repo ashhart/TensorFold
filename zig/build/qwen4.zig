@@ -20,6 +20,15 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     @import("qwen4_cuda_prefill_host.zig").steps(b, parent);
     const fixture_compile = @import("qwen4_ngram_fixture.zig").steps(b); // checks device EXL3 support
     @import("qwen4_projection_order.zig").steps(b);
+    const split_step = b.step("test-weight-only-split-host", "Small-row split planner dimensions and bounds in Debug and ReleaseSafe");
+    const qualification_step = b.step("test-qwen4-small-row-host", "Production NAX loader and block byte qualification in Debug and ReleaseSafe");
+    for ([_]std.builtin.OptimizeMode{ .Debug, .ReleaseSafe }) |opt| {
+        const split = b.createModule(.{ .root_source_file = b.path("zig/src/core/weight_only_split.zig"), .target = b.graph.host, .optimize = opt });
+        split_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = split })).step);
+        const qualification_core = b.createModule(.{ .root_source_file = b.path("zig/qwen4_core_host.zig"), .target = b.graph.host, .optimize = opt });
+        const qualification = b.createModule(.{ .root_source_file = b.path("zig/qwen4_small_row_host.zig"), .target = b.graph.host, .optimize = opt, .link_libc = true, .imports = &.{.{ .name = "core", .module = qualification_core }} });
+        qualification_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = qualification })).step);
+    }
     // The Vulkan QSA PARTS loop's barrier-batching contract, pinned to the shader source.
     const qsa_parts_files = b.addWriteFiles();
     _ = qsa_parts_files.addCopyFile(b.path("zig/kernels/vulkan/qwen4_qsa.comp"), "qwen4_qsa.comp");
