@@ -27,6 +27,11 @@ pub fn both(io: std.Io, load: anytype, load_args: std.meta.ArgsTuple(@TypeOf(loa
     return .{ .text = text, .engine = engine };
 }
 
+/// The tokenizer identity only --allow-switch compares: every other boot leaves the vocabulary unhashed.
+pub fn switchIdentity(switching: bool, text: anytype, a: std.mem.Allocator) ?[32]u8 {
+    return if (switching) text.identity(a) catch null else null;
+}
+
 const Fake = struct {
     var closed: u32 = 0;
     var freed: u32 = 0;
@@ -89,4 +94,26 @@ test "both failing reports the text's error, as when it loaded first; both up ha
     const up = (try both(io, Fake.load, .{ io, 10, false }, Fake.open, .{ io, 0, .ok })).?;
     try std.testing.expectEqual(&Fake.text, up.text);
     try std.testing.expectEqual(@as(u32, 0), Fake.closed + Fake.freed);
+}
+
+test "the tokenizer is hashed for a server that can switch models and for no other" {
+    const Text = struct {
+        const digest: [32]u8 = @splat(7);
+        hashed: u32 = 0,
+        fails: bool = false,
+
+        fn identity(t: *@This(), _: std.mem.Allocator) error{OutOfMemory}![32]u8 {
+            t.hashed += 1;
+            if (t.fails) return error.OutOfMemory;
+            return digest;
+        }
+    };
+    const a = std.testing.allocator;
+    var text: Text = .{};
+    try std.testing.expect(switchIdentity(false, &text, a) == null);
+    try std.testing.expectEqual(@as(u32, 0), text.hashed);
+    try std.testing.expectEqual(@as(?[32]u8, Text.digest), switchIdentity(true, &text, a));
+    try std.testing.expectEqual(@as(u32, 1), text.hashed);
+    text.fails = true; // a hash that fails reads as none, never as a failed start
+    try std.testing.expect(switchIdentity(true, &text, a) == null);
 }
