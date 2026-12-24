@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix(deepseek_v41,cuda): support dense F16 projections and float-linear engram.wkv (#11662, fixes #11574).
+
 - Hy4-flash Metal: raise recall group cap from `65536` to `65664` via `cache_slots` so `--context 262144` serves without `BadHy4Capacity` (#11659, Fixes #11639)
 
 - **muse_glimmer (#11411):** Reuse 16-row Q4 logits and keep 0-ULP Split-K across wide verify. Thanks to @tjm8874.
