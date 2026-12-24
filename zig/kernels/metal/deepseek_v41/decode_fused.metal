@@ -31,12 +31,31 @@ inline bfloat4 df_actq4(float4 v) {
   return bfloat4(float4(signbit(v.x) ? -q0 : q0, signbit(v.y) ? -q1 : q1, signbit(v.z) ? -q2 : q2, signbit(v.w) ? -q3 : q3));
 }
 
+// Every sum below keeps the order of the launches it replaces, one rounding a step.
+#pragma clang fp contract(off)
+// The replaced launches' sum of squares: 256 chains (every 256th value), the adjacent-lane tree, eight parts in order.
+inline float df_tree(float v) { for (ushort m = 1; m < 32; m *= 2) v += simd_shuffle_xor(v, m); return v; }
+inline float df_parts(float v, threadgroup float* part, uint lane, uint sg) {
+  v = df_tree(v);
+  if (lane == 0u && sg < 8u) part[sg] = v;
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  float tot = part[0];
+  for (uint k = 1u; k < 8u; ++k) tot += part[k];
+  return tot;
+}
+inline float df_sumsq(const threadgroup float4* hs, threadgroup float* part, uint dim, uint t, uint lane, uint sg) {
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  float s = 0.0f;
+  if (sg < 8u) for (uint i = t; i < dim; i += 256u) { const float y = hs[i >> 2u][i & 3u]; s = s + y * y; }
+  return df_parts(s, part, lane, sg);
+}
+
 struct TfDfNormArgs { uint dim, rows; float eps; };
-struct TfDfCombPreArgs { uint dim, rows, topk; float eps; };
+struct TfDfCombPreArgs { uint dim, rows, topk, per_group; float eps; };
 struct TfDfNormKvArgs { uint qdim, kdim, rows, reps; float eps; };
 struct TfDfWqbArgs { uint K, N, R, hd, positions; };
 
-// 1024T bfloat4-vectorized hc_post + hc_pre + rmsnorm + actq (128B TGSM, 1 barrier, dim <= 8192).
+// 1024T bfloat4-vectorized hc_post + hc_pre + rmsnorm + actq (dim <= 5120).
 [[kernel, max_total_threads_per_threadgroup(1024)]] void tf_dsv41_postnorm_turbo(
     const device bfloat* X [[buffer(0)]], const device float* PRE [[buffer(1)]], const device float* Wt [[buffer(2)]],
     device bfloat* H [[buffer(3)]], device bfloat* HN [[buffer(4)]], device bfloat* HQ [[buffer(5)]],
@@ -44,11 +63,11 @@ struct TfDfWqbArgs { uint K, N, R, hd, positions; };
     device bfloat* X1 [[buffer(9)]], constant TfDfNormArgs& a [[buffer(10)]], uint r [[threadgroup_position_in_grid]],
     uint t [[thread_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]], uint sg [[simdgroup_index_in_threadgroup]]) {
   if (r >= a.rows) return;
-  threadgroup float part[32];
+  threadgroup float4 hs[1280]; threadgroup float part[8];
   const device bfloat* x = X + ulong(r) * 4u * a.dim;
   const device float* p = PRE + r * 4u, *po = PO + r * 4u, *c = CB + r * 16u;
   const float p0 = p[0], p1 = p[1], p2 = p[2], p3 = p[3], po0 = po[0], po1 = po[1], po2 = po[2], po3 = po[3];
-  float4 ys[2]; float ss = 0.0f;
+  float4 ys[2];
   _Pragma("clang loop unroll(full)") for (uint j = 0u; j < 2u; ++j) {
     const uint i = (j * 1024u + t) * 4u;
     if (i < a.dim) {
@@ -62,12 +81,10 @@ struct TfDfWqbArgs { uint K, N, R, hd, positions; };
       device bfloat* x1 = X1 + ulong(r) * 4u * a.dim + i;
       *(device bfloat4*)(x1) = o0; *(device bfloat4*)(x1 + a.dim) = o1; *(device bfloat4*)(x1 + 2u * a.dim) = o2; *(device bfloat4*)(x1 + 3u * a.dim) = o3;
       const bfloat4 hb = bfloat4(((p0 * float4(o0) + p1 * float4(o1)) + p2 * float4(o2)) + p3 * float4(o3));
-      const float4 y = float4(hb); ys[j] = y; *(device bfloat4*)(H + ulong(r) * a.dim + i) = hb; ss += dot(y, y);
+      const float4 y = float4(hb); ys[j] = y; *(device bfloat4*)(H + ulong(r) * a.dim + i) = hb; hs[i >> 2u] = y;
     } else ys[j] = float4(0.0f);
   }
-  ss = simd_sum(ss); if (lane == 0u) part[sg] = ss;
-  threadgroup_barrier(mem_flags::mem_threadgroup);
-  const float inv = precise::rsqrt(simd_sum(part[lane]) / float(a.dim) + a.eps);
+  const float inv = precise::rsqrt(df_sumsq(hs, part, a.dim, t, lane, sg) / float(a.dim) + a.eps);
   _Pragma("clang loop unroll(full)") for (uint j = 0u; j < 2u; ++j) {
     const uint i = (j * 1024u + t) * 4u;
     if (i < a.dim) {
@@ -77,28 +94,32 @@ struct TfDfWqbArgs { uint K, N, R, hd, positions; };
   }
 }
 
-// 1024T bfloat4-vectorized cross-layer combpost(layer i) + prenorm(layer i+1), dim <= 8192.
+// 1024T bfloat4-vectorized cross-layer combpost(layer i) + prenorm(layer i+1), dim <= 5120.
 [[kernel, max_total_threads_per_threadgroup(1024)]] void tf_dsv41_combpost_prenorm_turbo(
     const device bfloat* OUT [[buffer(0)]], const device uint* WHERE [[buffer(1)]], const device float* WTS [[buffer(2)]],
     const device bfloat* SH [[buffer(3)]], device bfloat* B [[buffer(4)]], const device bfloat* RES [[buffer(5)]],
     const device float* POST [[buffer(6)]], const device float* COMB [[buffer(7)]], device bfloat* Y [[buffer(8)]],
     device float* YR [[buffer(9)]], const device float* NPRE [[buffer(10)]], const device float* NWt [[buffer(11)]],
     device bfloat* H [[buffer(12)]], device bfloat* HN [[buffer(13)]], device bfloat* HQ [[buffer(14)]],
-    constant TfDfCombPreArgs& a [[buffer(15)]], uint r [[threadgroup_position_in_grid]],
+    constant TfDfCombPreArgs& a [[buffer(15)]], const device uint* IDS [[buffer(16)]], uint r [[threadgroup_position_in_grid]],
     uint t [[thread_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]], uint sg [[simdgroup_index_in_threadgroup]]) {
   if (r >= a.rows) return;
-  threadgroup float part[32];
+  threadgroup float4 hs[1280]; threadgroup float part[8];
   const device float* po = POST + r * 4u, *c = COMB + r * 16u, *np = NPRE + r * 4u;
   const float po0 = po[0], po1 = po[1], po2 = po[2], po3 = po[3], np0 = np[0], np1 = np[1], np2 = np[2], np3 = np[3];
-  uint wh[6]; float wt[6];
-  for (uint k = 0u; k < a.topk; ++k) { wh[k] = WHERE[r * a.topk + k]; wt[k] = WTS[r * a.topk + k]; }
-  float4 ys[2]; float ss = 0.0f;
+  uint wh[6], gr[6]; float wt[6];
+  for (uint k = 0u; k < a.topk; ++k) {
+    const uint p = r * a.topk + k;
+    wh[k] = WHERE[p]; wt[k] = WTS[p]; gr[k] = wh[k] == 0xFFFFFFFFu ? 0u : IDS[p] / a.per_group;
+  }
+  float4 ys[2];
   _Pragma("clang loop unroll(full)") for (uint j = 0u; j < 2u; ++j) {
     const uint i = (j * 1024u + t) * 4u;
     if (i < a.dim) {
-      float4 acc = float4(0.0f);
+      float4 q[8] = {};
       for (uint k = 0u; k < a.topk; ++k)
-        if (wh[k] != 0xFFFFFFFFu) acc = fma(float4(wt[k]), float4(*(const device bfloat4*)(OUT + ulong(wh[k]) * a.dim + i)), acc);
+        if (wh[k] != 0xFFFFFFFFu) q[gr[k]] = fma(float4(wt[k]), float4(*(const device bfloat4*)(OUT + ulong(wh[k]) * a.dim + i)), q[gr[k]]);
+      const float4 acc = ((q[0] + q[1]) + (q[2] + q[3])) + ((q[4] + q[5]) + (q[6] + q[7]));
       const ulong at = ulong(r) * a.dim + i; *(device float4*)(YR + at) = acc;
       const bfloat4 bv = bfloat4(acc + float4(*(const device bfloat4*)(SH + at))); *(device bfloat4*)(B + at) = bv;
       const float4 b = float4(bv);
@@ -112,12 +133,10 @@ struct TfDfWqbArgs { uint K, N, R, hd, positions; };
       device bfloat* y = Y + ulong(r) * 4u * a.dim + i;
       *(device bfloat4*)(y) = o0; *(device bfloat4*)(y + a.dim) = o1; *(device bfloat4*)(y + 2u * a.dim) = o2; *(device bfloat4*)(y + 3u * a.dim) = o3;
       const bfloat4 hb = bfloat4(((np0 * float4(o0) + np1 * float4(o1)) + np2 * float4(o2)) + np3 * float4(o3));
-      const float4 hy = float4(hb); ys[j] = hy; *(device bfloat4*)(H + at) = hb; ss += dot(hy, hy);
+      const float4 hy = float4(hb); ys[j] = hy; *(device bfloat4*)(H + at) = hb; hs[i >> 2u] = hy;
     } else ys[j] = float4(0.0f);
   }
-  ss = simd_sum(ss); if (lane == 0u) part[sg] = ss;
-  threadgroup_barrier(mem_flags::mem_threadgroup);
-  const float inv = precise::rsqrt(simd_sum(part[lane]) / float(a.dim) + a.eps);
+  const float inv = precise::rsqrt(df_sumsq(hs, part, a.dim, t, lane, sg) / float(a.dim) + a.eps);
   _Pragma("clang loop unroll(full)") for (uint j = 0u; j < 2u; ++j) {
     const uint i = (j * 1024u + t) * 4u;
     if (i < a.dim) {
@@ -127,28 +146,26 @@ struct TfDfWqbArgs { uint K, N, R, hd, positions; };
   }
 }
 
-// 1024T bfloat4-vectorized fused hc_pre + final rmsnorm for target head and DSpark head (128B TGSM, 1 barrier).
+// 1024T bfloat4-vectorized fused hc_pre + final rmsnorm for target head and DSpark head (dim <= 5120).
 [[kernel, max_total_threads_per_threadgroup(1024)]] void tf_dsv41_hcpre_rmsnorm_turbo(
     const device bfloat* X [[buffer(0)]], const device float* PRE [[buffer(1)]], const device float* Wt [[buffer(2)]],
     device bfloat* HF [[buffer(3)]], device bfloat* HFN [[buffer(4)]], constant TfDfNormArgs& a [[buffer(5)]],
     uint r [[threadgroup_position_in_grid]], uint t [[thread_index_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]], uint sg [[simdgroup_index_in_threadgroup]]) {
   if (r >= a.rows) return;
-  threadgroup float part[32];
+  threadgroup float4 hs[1280]; threadgroup float part[8];
   const device bfloat* x = X + ulong(r) * 4u * a.dim; const device float* p = PRE + r * 4u;
   const float p0 = p[0], p1 = p[1], p2 = p[2], p3 = p[3];
-  float4 ys[2]; float ss = 0.0f;
+  float4 ys[2];
   _Pragma("clang loop unroll(full)") for (uint j = 0u; j < 2u; ++j) {
     const uint i = (j * 1024u + t) * 4u;
     if (i < a.dim) {
       const bfloat4 hb = bfloat4(((p0 * float4(*(const device bfloat4*)(x + i)) + p1 * float4(*(const device bfloat4*)(x + a.dim + i))) +
                                     p2 * float4(*(const device bfloat4*)(x + 2u * a.dim + i))) + p3 * float4(*(const device bfloat4*)(x + 3u * a.dim + i)));
-      const float4 y = float4(hb); ys[j] = y; *(device bfloat4*)(HF + ulong(r) * a.dim + i) = hb; ss += dot(y, y);
+      const float4 y = float4(hb); ys[j] = y; *(device bfloat4*)(HF + ulong(r) * a.dim + i) = hb; hs[i >> 2u] = y;
     } else ys[j] = float4(0.0f);
   }
-  ss = simd_sum(ss); if (lane == 0u) part[sg] = ss;
-  threadgroup_barrier(mem_flags::mem_threadgroup);
-  const float inv = precise::rsqrt(simd_sum(part[lane]) / float(a.dim) + a.eps);
+  const float inv = precise::rsqrt(df_sumsq(hs, part, a.dim, t, lane, sg) / float(a.dim) + a.eps);
   _Pragma("clang loop unroll(full)") for (uint j = 0u; j < 2u; ++j) {
     const uint i = (j * 1024u + t) * 4u;
     if (i < a.dim) *(device bfloat4*)(HFN + ulong(r) * a.dim + i) = bfloat4(*(const device float4*)(Wt + i) * (ys[j] * inv));
@@ -162,10 +179,7 @@ inline void df_kv_body(const device bfloat* KV, const device float* KVW, device 
   const int pos = P[r]; if (pos < 0) return;
   const device bfloat* x = KV + ulong(r) * kdim;
   const float y0 = float(x[t]), y1 = float(x[t + 256u]);
-  const float s = simd_sum(fma(y0, y0, y1 * y1));
-  if (lane == 0u) part[sg] = s;
-  threadgroup_barrier(mem_flags::mem_threadgroup);
-  const float inv = precise::rsqrt(simd_sum(lane < 8u ? part[lane] : 0.0f) / float(kdim) + eps);
+  const float inv = precise::rsqrt(df_parts(y0 * y0 + y1 * y1, part, lane, sg) / float(kdim) + eps);
   _Pragma("clang loop unroll(full)") for (uint j = 0u; j < 2u; ++j) {
     const uint i = t + 256u * j;
     const float kn = float(bfloat(KVW[i] * ((j == 0u ? y0 : y1) * inv)));
@@ -188,11 +202,9 @@ inline void df_normq_body(const device bfloat* QA, const device float* QW, devic
   float y[5], wv[5], s = 0.0f;
   _Pragma("clang loop unroll(full)") for (uint j = 0u; j < 5u; ++j) {
     const uint i = t + 256u * j, ii = min(i, qdim - 1u);
-    y[j] = float(x[ii]); wv[j] = QW[ii]; if (i < qdim) s = fma(y[j], y[j], s);
+    y[j] = float(x[ii]); wv[j] = QW[ii]; if (i < qdim) s = s + y[j] * y[j];
   }
-  s = simd_sum(s); if (lane == 0u) part[sg] = s;
-  threadgroup_barrier(mem_flags::mem_threadgroup);
-  const float inv = precise::rsqrt(simd_sum(lane < 8u ? part[lane] : 0.0f) / float(qdim) + eps);
+  const float inv = precise::rsqrt(df_parts(s, part, lane, sg) / float(qdim) + eps);
   _Pragma("clang loop unroll(full)") for (uint j = 0u; j < 5u; ++j) {
     const uint i = t + 256u * j;
     if (i - lane < qdim) {

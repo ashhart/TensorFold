@@ -1,11 +1,9 @@
-//! DeepSeek-V4.1 M5+ lossless fused prefill kernels (NAX hcmix, prenorm, actq, RoPE, joinpost).
+//! DeepSeek-V4.1 M5+ lossless fused prefill kernels (prenorm, actq, RoPE, joinpost).
 const mtl = @import("metal");
 const sources = @import("kernel_sources");
-const hc = @import("hc.zig");
 
 pub const Ref = struct { buf: mtl.Buffer, off: usize = 0 };
 
-const HcMixArgs = extern struct { dim: u32, rows: u32, iters: u32, eps: f32, hc_eps: f32, alpha: f32 };
 const NormArgs = extern struct { dim: u32, rows: u32, eps: f32 };
 const QuantArgs = extern struct { k: u32, nb: u32, na: u32, sa: u32, sb: u32, ta: u32, tb: u32 };
 const RopeArgs = extern struct { heads: u32, head_stride: u32, row_stride: u32, off: u32, positions: u32, rows: u32 };
@@ -13,7 +11,6 @@ const PostArgs = extern struct { dim: u32, rows: u32 };
 const CombPostArgs = extern struct { dim: u32, rows: u32, topk: u32, per_group: u32 };
 
 pub const Pipelines = struct {
-    hcmix_nax: ?mtl.Pipeline = null,
     prenorm_actq: [2]mtl.Pipeline,
     post_prenorm_actq: [2]mtl.Pipeline,
     actq_v8: mtl.Pipeline,
@@ -25,8 +22,6 @@ pub const Pipelines = struct {
         if (!device.tensorUnits()) return null;
         const lib = try mtl.Library.fromSource(device, sources.dsv41.prefill_fused, mtl.CompileOptions.mlx());
         defer lib.deinit();
-        const hcmix_nax = mtl.Pipeline.initOptional(device, lib, "tf_dsv41_pf_hcmix_nax", false) catch null;
-        errdefer if (hcmix_nax) |p| p.deinit();
         const pre5 = try mtl.Pipeline.init(device, lib, "tf_dsv41_pf_prenorm_actq_v5", false);
         errdefer pre5.deinit();
         const pre8 = try mtl.Pipeline.init(device, lib, "tf_dsv41_pf_prenorm_actq_v8", false);
@@ -43,7 +38,6 @@ pub const Pipelines = struct {
         errdefer jp.deinit();
         const cjp = try mtl.Pipeline.init(device, lib, "tf_dsv41_pf_combine_joinpost_v4", false);
         return .{
-            .hcmix_nax = hcmix_nax,
             .prenorm_actq = .{ pre5, pre8 },
             .post_prenorm_actq = .{ post5, post8 },
             .actq_v8 = actq8,
@@ -54,7 +48,6 @@ pub const Pipelines = struct {
     }
 
     pub fn deinit(p: *Pipelines) void {
-        if (p.hcmix_nax) |q| q.deinit();
         for (p.prenorm_actq) |q| q.deinit();
         for (p.post_prenorm_actq) |q| q.deinit();
         p.actq_v8.deinit();
@@ -72,21 +65,9 @@ pub fn canNorm(dim: u32) bool {
     return dim > 0 and dim % 32 == 0 and dim <= 256 * 4 * 8;
 }
 
-pub fn canHcMixNax(p: *const Pipelines, rows: u32, dim: u32) bool {
-    return p.hcmix_nax != null and rows >= 32 and dim > 0 and dim % 64 == 0;
-}
-
 pub fn canActqV8(x: Ref, y: Ref, s: anytype) bool {
     return s.k > 0 and s.k % 32 == 0 and s.sa % 8 == 0 and s.sb % 8 == 0 and s.ta % 8 == 0 and s.tb % 8 == 0 and
         x.off % 16 == 0 and y.off % 16 == 0;
-}
-
-/// Multi-row Metal 4 NAX hcmix: shares FN [24][dim] across 32 rows (16 KiB TGSM).
-pub fn hcmixNax(p: *const Pipelines, e: mtl.ComputeEncoder, x: Ref, w: [3]Ref, out: [3]Ref, rows: u32, h: hc.Hc) void {
-    e.setPipeline(p.hcmix_nax.?);
-    bind(e, &.{ x, w[0], w[1], w[2], out[0], out[1], out[2] });
-    e.setValue(HcMixArgs{ .dim = h.dim, .rows = rows, .iters = h.iters, .eps = h.eps, .hc_eps = h.hc_eps, .alpha = h.alpha }, 7);
-    e.dispatchGroups(mtl.Size.of((rows + 31) / 32, 1, 1), mtl.Size.of(128, 1, 1));
 }
 
 /// Vectorized bfloat4 fused hc_pre + rmsnorm + act_quant: writes hn and hq directly.

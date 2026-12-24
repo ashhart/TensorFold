@@ -80,11 +80,7 @@ pub fn encodeWithFin(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Lay
         }
         if (kv_src) try compressIn(x, e, w, ratio);
     }
-    if (ix_src) {
-        if (x.p.decode_turbo) |*dt| if (c.hidden % 8 == 0 and R <= pipelines.max_rows) {
-            pipelines.decode_turbo.bf16Mv(dt, e, s.hn, w.ix_wp.?, s.ixw, R, c.hidden, c.index_heads, false);
-        } else try g.mv(gp, e, s.hn, w.ix_wp.?, s.ixw, R, c.hidden, c.index_heads, false) else try g.mv(gp, e, s.hn, w.ix_wp.?, s.ixw, R, c.hidden, c.index_heads, false);
-    }
+    if (ix_src) try g.mv(gp, e, s.hn, w.ix_wp.?, s.ixw, R, c.hidden, c.index_heads, false);
     e.barrier();
     // q_norm; the window key (kv_norm, RoPE, act_quant) into both mirror slots of the ring; the ratio-2 pool
     if (x.p.decode_fused != null and c.q_lora <= 1280 and c.q_lora % 32 == 0 and D == 512 and (tab != null or segs.len == 1)) {
@@ -148,7 +144,7 @@ pub fn encodeWithFin(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Lay
         const wk: ?weights.X3Matrix = if (w.x3) |*m| m.m.ix_wk else null;
         if (wk) |v| try x.x3Proj(e, v, s.latn, s.ik, false) else {
             const iwk = w.ix_wk orelse return error.MissingProjection;
-            if (x.p.decode_turbo != null and D % 8 == 0 and R <= pipelines.max_rows) pipelines.decode_turbo.bf16Mv(&x.p.decode_turbo.?, e, s.latn, iwk, s.ik, R, D, c.index_dim, false) else try g.mv(gp, e, s.latn, iwk, s.ik, R, D, c.index_dim, false);
+            try g.mv(gp, e, s.latn, iwk, s.ik, R, D, c.index_dim, false);
         }
         try g.rope(gp, e, s.latn, s.latr, cpos, table, R, 1, D, @intCast(x.tables.positions));
     }
@@ -217,10 +213,6 @@ fn batchable(x: *const Ctx) bool {
 fn halfProj(x: *const Ctx, e: mtl.ComputeEncoder, x3: ?weights.X3Matrix, w: ?Ref, in: Ref, out: Ref, k: u32, n: u32, f32_out: bool) !void {
     if (x3) |v| return x.x3ProjWave(e, v, in, out, f32_out);
     const wr = w orelse return error.MissingProjection;
-    if (x.p.decode_turbo) |*dt| if (k % 8 == 0 and x.rows <= pipelines.max_rows) {
-        pipelines.decode_turbo.bf16Mv(dt, e, in, wr, out, x.rows, k, n, f32_out);
-        return;
-    };
     return g.mv(&x.p.glue, e, in, wr, out, x.rows, k, n, f32_out);
 }
 
