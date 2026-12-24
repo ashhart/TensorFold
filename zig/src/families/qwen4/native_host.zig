@@ -262,6 +262,7 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
                 if (o.lanes_fixed) return error.Qwen4PathDoesNotFit;
             }
             const e = h.e orelse return error.Qwen4PathDoesNotFit;
+            if (@hasDecl(P, "pinnedRoom")) _ = try @import("cuda_ple_populate.zig").afterOpen(a, io, platform, e, p);
             if (e.mapped_selection) |selection| cache = selection.cache;
             h.d = try platform.drawer(a, e.c.vocab, try @import("native_admission.zig").verifyRows(e.o), e.o.streams);
             h.drawer_ready = true;

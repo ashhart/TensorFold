@@ -3,8 +3,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const linux = std.os.linux;
 
-/// MADV_POPULATE_READ (Linux 5.14+): map the pages read now; Zig's table stops at COLD.
-pub const populate_read: u32 = 22;
+pub const populate_read = @import("core").safetensors.mapped_rows.populate_read;
 
 /// The advice a warm makes: the kernel's madvise by default, a test's replace to count calls and plant failures.
 const Advise = struct {
