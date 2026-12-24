@@ -26,6 +26,31 @@ pub fn checkedObject(value: std.json.Value) !std.json.ObjectMap {
     return q.object;
 }
 
+const shared_pattern = "model.layers.*.mlp.shared_experts*";
+
+fn matches(v: ?std.json.Value, want: []const u8) bool {
+    const value = v orelse return false;
+    return value == .string and std.mem.eql(u8, value.string, want);
+}
+
+fn excluded(q: std.json.ObjectMap, field: []const u8, pattern: []const u8) bool {
+    const list = q.get(field) orelse return false;
+    if (list != .array) return false;
+    for (list.array.items) |entry| if (matches(entry, pattern)) return true;
+    return false;
+}
+
+/// Check the same BF16 exclusions and scale policies in both ModelOpt documents.
+pub fn expertsOnly(q: std.json.ObjectMap, field: []const u8) !bool {
+    if (!excluded(q, field, shared_pattern)) return false;
+    const six = q.get("four_over_six") orelse return error.UnsupportedHy4Quant;
+    if (six != .bool or six.bool or !matches(q.get("input_scale_policy"), "calibrated") or
+        !matches(q.get("kv_scale_policy"), "forbidden") or
+        !excluded(q, field, "model.layers.0.mlp*") or !excluded(q, field, "lm_head") or
+        !excluded(q, field, "model.layers.*.engram_layer*")) return error.UnsupportedHy4Quant;
+    return true;
+}
+
 fn expect(weights: anytype, prefix: []const u8, name: []const u8, suffix: []const u8, dtype: DType, shape: []const usize) !void {
     var name_buffer: [200]u8 = undefined;
     const full = try std.fmt.bufPrint(&name_buffer, "{s}{s}{s}", .{ prefix, name, suffix });
