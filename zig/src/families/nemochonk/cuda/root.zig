@@ -1,4 +1,5 @@
 // Native TensorFold CUDA SM12.1 backend for Mistral 5 Nano (NemoChonk).
+pub const sioq = @import("cuda_sioq.zig");
 pub const config = @import("../config.zig");
 pub const kernel_types = @import("kernel_types.zig");
 pub const kernels = @import("kernels.zig");
@@ -13,6 +14,7 @@ pub const vision_kernels = @import("vision_kernels.zig");
 pub const vision = @import("vision.zig");
 pub const weight_types = @import("weight_types.zig");
 pub const weights_exl3 = @import("weights_exl3.zig");
+pub const weights_sioq = @import("weights_sioq.zig");
 pub const weights = @import("weights.zig");
 pub const state = @import("state.zig");
 pub const round = @import("round.zig");
@@ -33,6 +35,8 @@ pub const backend = @import("backend.zig");
 
 test {
     _ = config;
+    _ = sioq;
+    _ = weights_sioq;
     _ = kernels_exl3;
     _ = tp;
     _ = tp_identity;
@@ -47,4 +51,11 @@ test {
     _ = vision_kernels;
     _ = vision;
     _ = @import("vision_refusal_test.zig");
+    _ = &weights.Model.loadSioq;
+    _ = &weights_sioq.loadVisionFromSioq;
+    _ = &vision.encodeSlotImages;
+    _ = &dflash2.Drafter.init;
+    _ = &layer.runGdp;
+    _ = &layer.runDsa;
+    _ = &layer.runMoeRouted;
 }

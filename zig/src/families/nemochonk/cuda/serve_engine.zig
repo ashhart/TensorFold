@@ -1,7 +1,6 @@
-// Native exact-precision CUDA SM12.1 server engine host for Mistral 5 Nano (NemoChonk-95B-A7B-Preview).
+// Native CUDA server engine host for Mistral 5 Nano (NemoChonk-95B-A7B-Preview).
 const std = @import("std");
 const cuda = @import("cuda");
-const core = @import("core");
 const api = @import("engine_api");
 const lanes = @import("lanes");
 const env = @import("sys").environment;
@@ -12,8 +11,8 @@ const GiB: f64 = 1024.0 * 1024.0 * 1024.0;
 
 pub const backends: []const []const u8 = &.{"cuda"};
 pub const families: []const api.Family = &.{
-    .{ .model_type = "mistral_large5", .formats = &.{ "mxfp4", "mxfp8", "bf16", "exl3" } },
-    .{ .model_type = "nemochonk", .formats = &.{ "mxfp4", "mxfp8", "bf16", "exl3" } },
+    .{ .model_type = "mistral_large5", .formats = &.{ "mxfp4", "mxfp8", "bf16", "exl3", "sioq" } },
+    .{ .model_type = "nemochonk", .formats = &.{ "mxfp4", "mxfp8", "bf16", "exl3", "sioq" } },
 };
 pub const serves: []const []const u8 = &.{ "--context", "--parallel", "--prompt-cache-gib", "--checkpoint-slots", "--no-drafts", "--drafter", "--tp", "--rank", "--master", "--master-port", "--vision", "--vision-urls", "--vision-image-tokens", "--vision-max-images" };
 
@@ -123,6 +122,7 @@ const Host = struct {
     group: ?cuda.tp_group.Group = null,
     link: ?family.tp.Link = null,
     k: ?family.kernels.Kernels = null,
+    sioq_runner: ?family.sioq.Runner = null,
     model: ?family.weights.Model = null,
     be_impl: ?*family.backend.CudaBackend = null,
     dflash2: ?*family.dflash2.Drafter = null,
@@ -169,6 +169,7 @@ const Host = struct {
         if (h.link) |*l| l.deinit();
         if (h.group) |*g| g.close();
         if (h.model) |*m| m.deinit();
+        if (h.sioq_runner) |*sr| sr.deinit();
         if (h.k) |*k| k.deinit();
         if (h.stream) |*s| s.deinit();
         if (h.ctx) |*ctx| ctx.deinit();
@@ -392,17 +393,22 @@ fn innerWatched(gpa: A, io: std.Io, o: api.Open, c: family.config.Config, capaci
         try family.tp_startup.openTransport(h, ops, io, rank, world);
     }
 
-    var sh = try family.shards.Shards.openWith(gpa, io, o.dir, load_vis);
-    defer sh.deinit();
-
-    h.model = try family.weights.Model.load(gpa, io, d, h.stream.?, &h.k.?, c, &sh, .{
-        .load_mtp = use_mtp,
-        .build_shortlist = rt.use_shortlist and (use_mtp or use_dflash2),
-        .rank = rank,
-        .world = world,
-        .load_vision = load_vis,
-    });
+    const is_sioq = family.sioq.dirHasSioq(io, gpa, o.dir);
+    if (is_sioq) {
+        h.model = try family.weights_sioq.loadWithRunner(gpa, d, c, o.dir, world, load_vis, use_mtp, &h.sioq_runner, &h.k.?);
+    } else {
+        var sh = try family.shards.Shards.openWith(gpa, io, o.dir, load_vis);
+        defer sh.deinit();
+        h.model = try family.weights.Model.load(gpa, io, d, h.stream.?, &h.k.?, c, &sh, .{
+            .load_mtp = use_mtp,
+            .build_shortlist = rt.use_shortlist and (use_mtp or use_dflash2),
+            .rank = rank,
+            .world = world,
+            .load_vision = load_vis,
+        });
+    }
     if (h.model.?.has_exl3) try h.k.?.loadExl3(d);
+    const use_mtp_actual = use_mtp and h.model.?.mtp != null;
 
     const tp_grp = family.tp.TpGroup{
         .rank = rank,
@@ -419,7 +425,7 @@ fn innerWatched(gpa: A, io: std.Io, o: api.Open, c: family.config.Config, capaci
         &h.k.?,
         streams,
         @intCast(capacity),
-        use_mtp,
+        use_mtp_actual,
         rt.use_graphs,
         rt.adaptive_topk,
         tp_grp,
@@ -448,10 +454,10 @@ fn innerWatched(gpa: A, io: std.Io, o: api.Open, c: family.config.Config, capaci
         world,
         boot_ms,
         @as(f64, @floatFromInt(total_vram)) / GiB,
-        if (has_exl3) "EXL3+LBF11" else "exact bf16+mxfp4",
+        if (is_sioq) "SiOQ v0.9.8" else if (has_exl3) "EXL3+LBF11" else "exact bf16+mxfp4",
         has_roce,
         capacity,
-        use_mtp,
+        use_mtp_actual,
         use_dflash2,
         rt.use_graphs,
         rt.use_tp_graphs,
@@ -470,19 +476,25 @@ fn innerWatched(gpa: A, io: std.Io, o: api.Open, c: family.config.Config, capaci
 
     const active_backend = if (h.drafted) |*dr| dr.backend() else m.backend();
     const model_facts = if (h.drafted) |*dr| dr.facts(m.facts()) else m.facts();
-    const max_drafts: u32 = if (use_dflash2) family.backend.window - 1 else if (use_mtp) 3 else 0;
+    const max_drafts: u32 = if (use_dflash2) family.backend.window - 1 else if (use_mtp_actual) 3 else 0;
     h.config = try lanes.Config.init(gpa, model_facts, family.backend.window, max_drafts);
     h.clock = .{ .io = io };
     h.core_eng = lanes.Engine.init(gpa, &h.config.?, active_backend, h.clock.clock());
 
-    const policy = if (has_exl3)
+    const policy = if (is_sioq and use_dflash2)
+        "Mistral 5 Nano native CUDA (SiOQ v0.9.8 HI6_LUT64/HI6_G128 + lossless MXFP4 + DFlash2 + CUDA Graphs)"
+    else if (is_sioq and use_mtp_actual)
+        "Mistral 5 Nano native CUDA (SiOQ v0.9.8 HI6_LUT64/HI6_G128 + lossless MXFP4 + MTP-3 + CUDA Graphs)"
+    else if (is_sioq)
+        "Mistral 5 Nano native CUDA (SiOQ v0.9.8 HI6_LUT64/HI6_G128 + lossless MXFP4 + CUDA Graphs)"
+    else if (has_exl3)
         "Mistral 5 native CUDA SM12.1 (EXL3 4.0/3.0 bpw dense + pruned MoE + bit-exact LBF11 head + CUDA Graphs)"
     else if (use_dflash2)
         "Mistral 5 Nano native CUDA SM12.1 (bit-exact LBF11 BF16 dense/head + exact BF16 KV + native MXFP4 experts + DFlash2 + CUDA Graphs)"
-    else if (use_mtp)
+    else if (use_mtp_actual)
         "Mistral 5 Nano native CUDA SM12.1 (bit-exact LBF11 BF16 dense/head + exact BF16 KV + native MXFP4 experts + 32K UTF-8 MTP + CUDA Graphs)"
     else
-        "Mistral 5 Nano native CUDA SM12.1 (bit-exact LBF11 BF16 dense/head + exact BF16 KV + native MXFP4 experts + CUDA Graphs)";
+        "Mistral 5 Nano native CUDA (bit-exact LBF11 BF16 dense/head + exact BF16 KV + native MXFP4 experts + CUDA Graphs)";
 
     h.host = api.LaneHost.init(gpa, io, &h.core_eng.?, .{
         .name = "mistral_large5",
@@ -567,6 +579,7 @@ pub fn words(_: ?*anyopaque, err: anyerror) ?[]const u8 {
         error.Exl3KernelsNotLoaded => "NemoChonk CUDA: EXL3 CUDA modules were not initialized for this checkpoint",
         error.UnsupportedExl3DenseDispatch => "NemoChonk CUDA: unsupported EXL3 weight routed to non-EXL3 dense dispatch",
         error.UnsupportedTpExl3 => "NemoChonk CUDA: --tp 2 is not supported for EXL3 checkpoints (use --tp 1)",
+        error.UnsupportedTpSioq => "NemoChonk CUDA: --tp 2 is not supported for SiOQ checkpoints (use --tp 1)",
         error.CheckpointBytesDiffer => "NemoChonk CUDA: ranks disagree on checkpoint bytes, build, precision, or execution settings",
         error.RankNeverReady => "NemoChonk CUDA: not every TP rank reported ready before timeout",
         error.RankNeverSentId => "NemoChonk CUDA: rank 0 did not send its NCCL communicator id before timeout",

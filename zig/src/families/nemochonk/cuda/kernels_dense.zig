@@ -148,7 +148,23 @@ pub const Ops = struct {
     }
 
     pub fn denseMat(k: anytype, s: Stream, x: Ref, w: DenseWeight, y: Ref, tmp_bf16: ?Ref, out_f32: bool, da: DenseArgs) !void {
+        if (da.rows == 0 or da.N == 0) return;
         switch (w) {
+            .sioq => |p| {
+                const sq = k.sioq orelse return error.BuiltWithoutKernels;
+                try sq.project(s, p, x.ptr, y.ptr, da.rows, da.x_stride, da.y_stride, out_f32);
+                if (da.clamp_scale > 0.0 and !out_f32 and da.N == da.y_stride and (da.rows * da.N) % 8 == 0) {
+                    const elems = da.rows * da.N;
+                    var ca = Args{};
+                    ca.add(y.ptr);
+                    ca.add(elems);
+                    ca.add(da.clamp_scale);
+                    try launch(k.clamped_relu2_inplace, .{
+                        .grid = .{ .x = ((elems >> 3) + 255) / 256 },
+                        .block = .{ .x = 256 },
+                    }, s, &ca);
+                }
+            },
             .bf16 => |p| {
                 if (da.rows >= 17 and (da.K % 64 == 0 or (da.N < 64 and da.K % 8 == 0))) {
                     try runBf16Prefill(k, s, x, p.w.ptr, y, out_f32, da);
@@ -232,6 +248,7 @@ pub const Ops = struct {
     pub fn gateDown(k: anytype, s: Stream, x: Ref, w: DenseWeight, y_gate: Ref, y_down: Ref, tmp_bf16: ?Ref, ga: GateDownArgs) !void {
         const total_N = ga.N_gate + ga.N_down;
         switch (w) {
+            .sioq => return error.UnsupportedSioqGateDown,
             .bf16 => |p| {
                 if (ga.rows >= 17 and ga.K % 32 == 0) {
                     var args = Args{};
@@ -391,6 +408,7 @@ pub const Ops = struct {
         if (da.rows != 1 or da.K > 4096) return false;
         const lut_ptr: u64 = if (row_lut) |r| r.ptr else 0;
         switch (w_lo) {
+            .sioq => return false,
             .bf16 => |p0| {
                 if (w_hi) |wh| {
                     const p1 = wh.bf16;
@@ -554,7 +572,7 @@ pub const Ops = struct {
                 try tp_k.Ops.argmaxPartsToPairs(&k.tp, s, parts, local_pairs, 1, 128);
                 return true;
             },
-            .exl3 => return false,
+            .exl3, .sioq => return false,
         }
     }
 };

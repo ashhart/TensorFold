@@ -78,6 +78,7 @@ test "nemochonk metal backend entry points analyze cleanly" {
     _ = &backend_prefill.flushKept;
     _ = &backend.Metal.backend;
     _ = &backend_tree.draft;
+    _ = &backend_tree.growSioqLinearChain;
     _ = &backend_tree.verifyTree;
 }
 
@@ -202,4 +203,58 @@ test "nemochonk selectGdpDecodePath disables Nano dec8 for Flash-422B and bounde
     try t.expectEqual(flash.norm_eps, ga.eps);
     try t.expectEqual(@as(u32, 40), ga.h_num);
     try t.expectEqual(@as(f32, -20.0), ga.decay_lower_bound);
+}
+
+test "nemochonk metal sioq MTP supports linear MTP-3 default and opt-in parallel Tree-MTP" {
+    const sioq_tree = backend.Metal.modelFactsFull(3072, 4, 32, true, true, true);
+    try t.expect(sioq_tree.mtp);
+    try t.expect(sioq_tree.speculate);
+    try t.expect(sioq_tree.plain_guard);
+    try t.expect(!sioq_tree.head_trees);
+    try t.expect(!sioq_tree.shared_trees);
+    try t.expectEqual(@as(u32, 15), sioq_tree.drafts);
+
+    const sioq_lin = backend.Metal.modelFactsFull(3072, 4, 32, true, true, false);
+    try t.expect(sioq_lin.mtp);
+    try t.expect(sioq_lin.speculate);
+    try t.expect(sioq_lin.plain_guard);
+    try t.expect(!sioq_lin.head_trees);
+    try t.expect(!sioq_lin.shared_trees);
+    try t.expectEqual(@as(u32, backend_tree.sioq_max_drafts), sioq_lin.drafts);
+    try t.expectEqual(@as(u32, 3), sioq_lin.drafts);
+
+    const flash_sioq_tree = backend.Metal.modelFactsFull(4096, 4, 32, true, true, true);
+    try t.expectEqual(@as(u32, 15), flash_sioq_tree.drafts);
+    try t.expect(flash_sioq_tree.plain_guard);
+
+    const sioq_default = backend.Metal.modelFactsFull(3072, 4, 32, true, true, false);
+    try t.expect(sioq_default.plain_guard);
+    try t.expectEqual(@as(u32, 3), sioq_default.drafts);
+
+    const bf16_mtp = backend.Metal.modelFactsEx(3072, 4, 32, true, false);
+    try t.expect(!bf16_mtp.plain_guard);
+    try t.expectEqual(@as(u32, 15), bf16_mtp.drafts);
+
+    try t.expect(!backend_tree.usesLinearMtp(true, true));
+    try t.expect(backend_tree.usesLinearMtp(true, false));
+    try t.expect(!backend_tree.usesLinearMtp(false, true));
+    try t.expect(!backend_tree.usesLinearMtp(false, false));
+    try t.expectEqual(@as(u32, 3), backend_tree.sioqDraftDepth(15, 100));
+    try t.expectEqual(@as(u32, 3), backend_tree.sioqDraftDepth(3, 100));
+    try t.expectEqual(@as(u32, 2), backend_tree.sioqDraftDepth(3, 2));
+    try t.expectEqual(@as(u32, 0), backend_tree.sioqDraftDepth(3, 0));
+    try t.expectEqual(@as(u32, 0), backend_tree.sioqDraftDepth(0, 100));
+
+    const sioq_k = @import("sioq.zig");
+    const dummy_mat = sioq_k.SioqMat{
+        .kind = .hi6_lut64,
+        .use_rot = true,
+        .rot_seed_right = 1,
+        .n = 262144,
+        .k = 3072,
+        .codes = undefined,
+        .scales = undefined,
+    };
+    try t.expectEqual(@as(u32, 49152), sioq_k.sliceRows(dummy_mat, 49152).n);
+    try t.expectEqual(@as(u32, 262144), sioq_k.sliceRows(dummy_mat, 300000).n);
 }

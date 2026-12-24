@@ -3,6 +3,8 @@ pub const config = @import("config.zig");
 pub const store = @import("store.zig");
 pub const shards = @import("shards.zig");
 pub const shard_stage = @import("shard_stage.zig");
+pub const sioq_weights = @import("sioq_weights.zig");
+pub const sioq = @import("sioq.zig");
 pub const kernels = @import("kernels.zig");
 pub const weights = @import("weights.zig");
 pub const moe_compact = @import("weights_moe_compact.zig");
@@ -47,4 +49,5 @@ test {
     _ = @import("backend_test.zig");
     _ = shard_stage;
     _ = moe_compact;
+    _ = sioq_weights;
 }

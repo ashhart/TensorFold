@@ -147,7 +147,7 @@ pub fn runDsaMoeTreeConcurrent(
 
     // Wave 2: MoE routeTopkPlan (+ ix_wq_b if sparse) — ZERO speculative KV cache writes!
     if (d.indexer) |*ix| if (sparse_active) {
-        k.dense(e, sc.ref("ix_qn"), ix.wq_b, sc.ref("ix_q"), false, .{
+        layer.denseMatWv(x, e, sc.ref("ix_qn"), ix.wq_b, sc.ref("ix_q"), false, .{
             .K = H,
             .N = c.ix_heads * c.ix_dim,
             .rows = rows,
@@ -278,7 +278,7 @@ pub fn runDsaTree(
             .y_stride = H,
             .eps = c.ix_norm_eps,
         });
-        k.dense(e, sc.ref("x_mixer"), ix.weights_proj, sc.ref("ix_w"), false, .{
+        layer.denseMatWv(x, e, sc.ref("x_mixer"), ix.weights_proj, sc.ref("ix_w"), false, .{
             .K = H,
             .N = c.ix_heads,
             .rows = rows,
@@ -288,7 +288,7 @@ pub fn runDsaTree(
     };
     layer.sync(e);
     if (d.indexer) |*ix| if (sparse_active) {
-        k.dense(e, sc.ref("ix_qn"), ix.wq_b, sc.ref("ix_q"), false, .{
+        layer.denseMatWv(x, e, sc.ref("ix_qn"), ix.wq_b, sc.ref("ix_q"), false, .{
             .K = H,
             .N = c.ix_heads * c.ix_dim,
             .rows = rows,

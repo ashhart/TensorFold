@@ -46,7 +46,21 @@ pub fn runGdp(x: Ctx, s: Stream, gdp_idx: u32, g: *const weights.Gdp) !void {
                 .y_stride = stride,
             });
         },
-        else => try k.denseMat(s, sc.ref("x_mixer"), g.qkvg_fused, sc.ref("qkvg"), sc.ref("lbf11_tmp_a"), false, .{
+        else => if (g.qkvg_sioq) |sp| {
+            const parts = [_]struct { w: kernels.DenseWeight, n: u32 }{
+                .{ .w = sp.wq, .n = c.gdpQDim() },
+                .{ .w = sp.wk, .n = c.gdpKDim() },
+                .{ .w = sp.wv, .n = c.gdpVDim() },
+                .{ .w = sp.wg, .n = c.gdpOutDim() },
+                .{ .w = sp.wd, .n = c.gdp_heads },
+                .{ .w = sp.wb, .n = c.gdp_heads * c.gdp_householder },
+            };
+            var off: usize = 0;
+            for (parts) |pt| {
+                try k.denseMat(s, sc.ref("x_mixer"), pt.w, sc.ref("qkvg").at(off * 2), null, false, .{ .K = H, .N = pt.n, .rows = sc.rows, .x_stride = H, .y_stride = stride });
+                off += pt.n;
+            }
+        } else try k.denseMat(s, sc.ref("x_mixer"), g.qkvg_fused, sc.ref("qkvg"), sc.ref("lbf11_tmp_a"), false, .{
             .K = H,
             .N = stride,
             .rows = sc.rows,
@@ -124,7 +138,18 @@ pub fn runDsa(
                 });
             }
         },
-        else => try k.denseMat(s, sc.ref("x_mixer"), d.qkv_fused, sc.ref("dsa_qkv"), sc.ref("lbf11_tmp_a"), false, .{
+        else => if (d.qkv_sioq) |sp| {
+            const qd = c.attn_heads * c.head_dim;
+            const kvd = c.kv_heads * c.head_dim;
+            const xin = sc.ref("x_mixer");
+            const dst = sc.ref("dsa_qkv");
+            try k.denseMat(s, xin, sp.wq, dst, null, false, .{ .K = H, .N = qd, .rows = rows, .x_stride = H, .y_stride = stride });
+            try k.denseMat(s, xin, sp.wk, dst.at(@as(usize, qd) * 2), null, false, .{ .K = H, .N = kvd, .rows = rows, .x_stride = H, .y_stride = stride });
+            try k.denseMat(s, xin, sp.wv, dst.at(@as(usize, qd + kvd) * 2), null, false, .{ .K = H, .N = kvd, .rows = rows, .x_stride = H, .y_stride = stride });
+            if (sp.ix_wk) |iw| {
+                try k.denseMat(s, xin, iw, dst.at(@as(usize, qd + 2 * kvd) * 2), null, false, .{ .K = H, .N = c.ix_dim, .rows = rows, .x_stride = H, .y_stride = stride });
+            }
+        } else try k.denseMat(s, sc.ref("x_mixer"), d.qkv_fused, sc.ref("dsa_qkv"), sc.ref("lbf11_tmp_a"), false, .{
             .K = H,
             .N = stride,
             .rows = rows,
@@ -246,12 +271,17 @@ pub fn runMoeRouted(x: Ctx, s: Stream, m: *const weights.Moe, rows: u32, bi: ?u3
     const L = c.latent;
     const I = c.moe_inter;
 
-    try k.gateDown(s, sc.ref("x_shortcut"), m.gate_down_fused, sc.ref("rlogits"), sc.ref("lat_in"), sc.ref("lbf11_tmp_b"), .{
-        .K = H,
-        .N_gate = c.experts,
-        .N_down = L,
-        .rows = rows,
-    });
+    if (m.gate_sioq) {
+        try k.denseMat(s, sc.ref("x_shortcut"), m.gate, sc.ref("rlogits"), null, true, .{ .K = H, .N = c.experts, .rows = rows, .x_stride = H, .y_stride = c.experts });
+        try k.denseMat(s, sc.ref("x_shortcut"), m.down_proj, sc.ref("lat_in"), null, false, .{ .K = H, .N = L, .rows = rows, .x_stride = H, .y_stride = L });
+    } else {
+        try k.gateDown(s, sc.ref("x_shortcut"), m.gate_down_fused, sc.ref("rlogits"), sc.ref("lat_in"), sc.ref("lbf11_tmp_b"), .{
+            .K = H,
+            .N_gate = c.experts,
+            .N_down = L,
+            .rows = rows,
+        });
+    }
 
     try k.routeTopk(s, sc.ref("rlogits"), m.router_biases, sc.ref("tids"), sc.ref("tw"), rows, .{
         .experts = c.experts,

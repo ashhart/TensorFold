@@ -4,6 +4,7 @@ const mtl = @import("metal");
 const lanes = @import("lanes");
 const weights = @import("weights.zig");
 const kernels = @import("kernels.zig");
+const sioq_k = @import("sioq.zig");
 const dw = @import("dflash2_weights.zig");
 const dk = @import("dflash2_kernels.zig");
 const dfwd = @import("dflash2_forward.zig");
@@ -17,6 +18,7 @@ const Ref = kernels.Ref;
 
 const dprobs = @import("dflash2_probs.zig");
 const verify_window_costs = dprobs.verify_window_costs;
+const sioq_verify_window_costs = dprobs.sioq_verify_window_costs;
 const flash_verify_window_costs = dprobs.flash_verify_window_costs;
 const draft_prior = dprobs.draft_prior;
 const nowMs = dprobs.nowMs;
@@ -42,6 +44,7 @@ pub const Drafter = struct {
     loaded: dw.Loaded,
     pipes: dk.Pipelines,
     scratch: st.Scratch,
+    sioq_sc: ?sioq_k.Scratch = null,
     snap_stage: ?mtl.Buffer = null,
     resident: ?mtl.ResidencySet = null,
     lanes: std.AutoHashMapUnmanaged(*Stream, *st.Lane) = .empty,
@@ -52,6 +55,9 @@ pub const Drafter = struct {
     tree_mode: bool = true,
     step_ms: f64 = 0.12,
     block_ms: f64 = 0,
+
+    pub const ShortlistChoice = @import("backend_sioq.zig").ShortlistChoice;
+    pub const resolveShortlist = @import("backend_sioq.zig").resolveDflash2Shortlist;
 
     pub fn init(gpa: std.mem.Allocator, io: std.Io, device: mtl.Device, queue: mtl.Queue, lib: mtl.Library, k: *const kernels.Kernels, target: *const weights.Model, dir: []const u8, opts: Options) !*Drafter {
         const pool = mtl.objc.Pool.push();
@@ -69,19 +75,27 @@ pub const Drafter = struct {
             tmp.deinit();
         }
         try dw.buildWaveEsc(&loaded, device, load_q, pipes.lbf11_wave_esc);
-        const use_short = opts.use_shortlist and target.head.draft_head.N < target.c.vocab;
+        const is_sioq_head = (target.head.draft_head.sioq != null or target.head.lm_head.sioq != null);
+        const sc_choice = resolveShortlist(opts.use_shortlist, opts.shortlist_vocab, target.c.vocab, target.head.draft_head.N, is_sioq_head);
+        const use_short = sc_choice.use;
         const short_v: u32 = @min(opts.shortlist_vocab, target.head.draft_head.N);
-        const head_vocab: u32 = if (use_short) short_v else target.c.vocab;
+        const head_vocab: u32 = sc_choice.vocab;
         const scratch = try st.Scratch.init(device, &loaded.config, head_vocab);
         errdefer {
             var tmp = scratch;
             tmp.deinit();
         }
+        var sioq_sc: ?sioq_k.Scratch = if (is_sioq_head)
+            try sioq_k.Scratch.init(device, loaded.config.block - 1, target.c.hidden, head_vocab, loaded.config.block - 1, head_vocab)
+        else
+            null;
+        errdefer if (sioq_sc) |*sq| sq.deinit();
 
         var bufs: std.ArrayList(mtl.Buffer) = .empty;
         defer bufs.deinit(gpa);
         try loaded.buffers(&bufs, gpa);
         try scratch.buffers(&bufs, gpa);
+        if (sioq_sc) |*sq| try sq.appendBuffers(&bufs, gpa);
         if (target.head.short_to_vocab) |lut| try bufs.append(gpa, lut);
 
         const resident = device.residencySet(bufs.items.len + 64) catch null;
@@ -102,6 +116,7 @@ pub const Drafter = struct {
             .loaded = loaded,
             .pipes = pipes,
             .scratch = scratch,
+            .sioq_sc = sioq_sc,
             .resident = resident,
             .use_shortlist = use_short,
             .shortlist_vocab = short_v,
@@ -128,6 +143,7 @@ pub const Drafter = struct {
             r.deinit();
         }
         if (d.snap_stage) |b| b.deinit();
+        if (d.sioq_sc) |*sq| sq.deinit();
         d.scratch.deinit();
         d.pipes.deinit();
         d.loaded.deinit();
@@ -171,21 +187,8 @@ pub const Drafter = struct {
     fn factsFn(ptr: *anyopaque) dr.Facts {
         const d = cast(ptr);
         const depth = d.loaded.config.block - 1;
-        return .{
-            .fixed_block = true,
-            .depth = depth,
-            .step_ms = d.step_ms,
-            .prior = draft_prior[0..@min(depth, draft_prior.len)],
-            .plain_guard = false,
-            .tree_nodes = if (d.tree_mode) depth else 0,
-            .chances = true,
-            .slack = depth,
-            .copy_first = false,
-            .stream_bytes = @intCast(st.Lane.streamBytes(&d.loaded.config)),
-            .window_costs = if (d.loaded.config.hidden >= 4096) &flash_verify_window_costs else &verify_window_costs,
-            .lane_costs = if (d.loaded.config.hidden >= 4096) &flash_verify_window_costs else &verify_window_costs,
-            .prefill_warm_last_row = true,
-        };
+        const costs: []const lanes.config.Cost = if (d.loaded.config.hidden >= 4096) &flash_verify_window_costs else if (d.sioq_sc != null) &sioq_verify_window_costs else &verify_window_costs;
+        return .{ .fixed_block = true, .depth = depth, .step_ms = d.step_ms, .prior = draft_prior[0..@min(depth, draft_prior.len)], .plain_guard = (d.sioq_sc != null), .tree_nodes = if (d.tree_mode) depth else 0, .chances = true, .slack = depth, .copy_first = false, .stream_bytes = @intCast(st.Lane.streamBytes(&d.loaded.config)), .window_costs = costs, .lane_costs = costs, .prefill_warm_last_row = true };
     }
 
     fn ensureRings(d: *Drafter, l: *st.Lane) !void {
@@ -372,6 +375,7 @@ pub const Drafter = struct {
             .weights = &d.loaded.weights,
             .pipes = &d.pipes,
             .scratch = &d.scratch,
+            .sioq_sc = if (d.sioq_sc) |*sq| sq else null,
             .use_shortlist = d.use_shortlist,
             .prefer_lbf11_nax = d.prefer_lbf11_nax,
             .shortlist_vocab = d.shortlist_vocab,

@@ -203,11 +203,28 @@ pub const Lbf11Weight = struct {
     base_pair: u32,
 };
 
+pub const SioqKind = enum(u8) {
+    hi6_lut64 = 1,
+    hi6_g128 = 2,
+};
+
+pub const SioqMat = struct {
+    kind: SioqKind,
+    use_rot: bool,
+    rot_seed_right: u64,
+    n: u32,
+    k: u32,
+    codes: Ref,
+    scales: Ref,
+    rot_signs: ?Ref = null,
+};
+
 pub const DenseWeight = struct {
     w: Ref,
     N: u32,
     K: u32,
     lbf11: ?Lbf11Weight = null,
+    sioq: ?SioqMat = null,
     raw_freed: bool = false,
 
     pub fn rowsN(self: DenseWeight) u32 {

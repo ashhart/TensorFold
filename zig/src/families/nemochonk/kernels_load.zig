@@ -175,10 +175,12 @@ pub fn init(device: mtl.Device, lib: mtl.Library) !Kernels {
 
     k.vis = try VisionPipelines.init(device, lib);
     k.dsa_long = try dsa_k.Pipelines.load(device, lib);
+    k.sioq = try @import("sioq.zig").Pipelines.init(device, lib);
     return k;
 }
 
 pub fn deinit(k: *Kernels) void {
+    k.sioq.deinit();
     k.vis.deinit();
     k.lbf11.deinit();
     k.comp.deinit();

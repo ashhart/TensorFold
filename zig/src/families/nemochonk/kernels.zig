@@ -8,6 +8,7 @@ const dsa_k = @import("kernels_dsa.zig");
 const prefill_k = @import("kernels_prefill.zig");
 const comp_k = @import("kernels_moe_comp.zig");
 const exl3_k = @import("kernels_exl3.zig");
+const sioq_k = @import("sioq.zig");
 pub const Lbf11SampleArgs = lbf.Lbf11SampleArgs;
 pub const DsaTopkPartArgs = abi.DsaTopkPartArgs;
 pub const DsaTopkScratch = dsa_k.TopkScratch;
@@ -152,11 +153,11 @@ pub const Kernels = struct {
     dsa_tree_commit_kv: mtl.Pipeline,
     vis: loader.VisionPipelines,
     dsa_long: dsa_k.Pipelines,
+    sioq: sioq_k.Pipelines,
 
     pub fn init(device: mtl.Device, lib: mtl.Library) !Kernels {
         return loader.init(device, lib);
     }
-
     pub fn deinit(k: *Kernels) void {
         loader.deinit(k);
     }

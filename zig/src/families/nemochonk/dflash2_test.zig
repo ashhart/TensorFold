@@ -42,3 +42,29 @@ test "NemoChonk DFlash2 Drafter facts expose fixed 15-token block, resumable cac
     try t.expectError(error.DraftStreamOpen, iface.vtable.open(&d, &fake_stream));
     try t.expectEqual(@as(u64, 43 * 5 * 2048 * 2), d.snapBytes(43));
 }
+
+test "NemoChonk DFlash2 resolveShortlist supports SiOQ Nano-95B and Flash-422B row-prefix shortlists" {
+    const t = std.testing;
+    // SiOQ target exposes full lm_head (N=262144); shortlist slices [0..65536) when enabled.
+    const sioq_on = Drafter.resolveShortlist(true, 65536, 262144, 262144, true);
+    try t.expect(sioq_on.use);
+    try t.expectEqual(@as(u32, 65536), sioq_on.vocab);
+
+    const sioq_off = Drafter.resolveShortlist(false, 65536, 262144, 262144, true);
+    try t.expect(!sioq_off.use);
+    try t.expectEqual(@as(u32, 262144), sioq_off.vocab);
+
+    // Full vocab shortlist request falls back cleanly to non-shortlist mode.
+    const sioq_full = Drafter.resolveShortlist(true, 262144, 262144, 262144, true);
+    try t.expect(!sioq_full.use);
+    try t.expectEqual(@as(u32, 262144), sioq_full.vocab);
+
+    // BF16/LBF11 target requires draft_head.N < vocab (built from tekken.json LUT).
+    const bf16_on = Drafter.resolveShortlist(true, 65536, 262144, 65536, false);
+    try t.expect(bf16_on.use);
+    try t.expectEqual(@as(u32, 65536), bf16_on.vocab);
+
+    const bf16_miss = Drafter.resolveShortlist(true, 65536, 262144, 262144, false);
+    try t.expect(!bf16_miss.use);
+    try t.expectEqual(@as(u32, 262144), bf16_miss.vocab);
+}

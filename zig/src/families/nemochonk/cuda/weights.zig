@@ -9,6 +9,8 @@ const lbf11_mod = @import("weights_lbf11.zig");
 const exl3_load = @import("weights_exl3.zig");
 const tp_mod = @import("tp.zig");
 const vision_mod = @import("vision.zig");
+const sioq_mod = @import("cuda_sioq.zig");
+const weights_sioq = @import("weights_sioq.zig");
 
 const Driver = cuda.Driver;
 const Stream = cuda.Stream;
@@ -306,6 +308,10 @@ pub const Model = struct {
     mtp: ?Mtp = null,
     vision: ?vision_mod.VisionWeights = null,
     owned: Owned,
+    sioq_pack: ?sioq_mod.StagedPack = null,
+    has_sioq: bool = false,
+    sioq_max_k: u32 = 0,
+    sioq_max_n: u32 = 0,
     total_vram_bytes: u64 = 0,
 
     pub fn localGdpHeads(m: *const Model) u32 {
@@ -335,6 +341,7 @@ pub const Model = struct {
     pub fn localSharedInter(m: *const Model) u32 {
         return m.c.moe_inter / m.world;
     }
+    pub const loadSioq = weights_sioq.load;
 
     pub fn load(gpa: std.mem.Allocator, io: std.Io, d: *const Driver, stream: Stream, k: *const kernels.Kernels, c: Config, shards: *const Shards, opts: LoadOptions) !Model {
         const rank = opts.rank;
@@ -541,6 +548,7 @@ pub const Model = struct {
         if (m.vision) |*v| v.deinit(m.gpa);
         if (m.mtp) |*mtp| mtp.moe.freeExperts();
         for (m.blocks[0..m.ready]) |*blk| if (blk.ffn == .moe) blk.ffn.moe.freeExperts();
+        if (m.sioq_pack) |*sp| sp.deinit();
         m.owned.deinit();
         m.gpa.free(m.blocks);
     }

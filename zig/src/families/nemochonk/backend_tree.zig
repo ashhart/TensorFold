@@ -11,9 +11,17 @@ const forward = @import("forward.zig");
 const layer = @import("layer.zig");
 const prefill_mod = @import("backend_prefill.zig");
 const draw32 = @import("draw32.zig");
+const bsioq = @import("backend_tree_sioq.zig");
 const Metal = @import("backend.zig").Metal;
 const window = @import("backend.zig").window;
 const costs = @import("backend_costs.zig");
+
+pub const sioq_max_drafts = bsioq.sioq_max_drafts;
+pub const usesLinearMtp = bsioq.usesLinearMtp;
+pub const sioqDraftDepth = bsioq.sioqDraftDepth;
+pub fn growSioqLinearChain(model: *const weights.Model, k: *const kernels.Kernels, state: *const State, sc: *Scratch, queue: mtl.Queue, slot: u32, sync_rows: u32, mtp_start: u32, n_draft: u32, pending_commit: ?PendingCommit) !TreeOut {
+    return bsioq.growSioqLinearChain(TreeOut, PendingCommit, model, k, state, sc, queue, slot, sync_rows, mtp_start, n_draft, pending_commit);
+}
 
 pub const TreeCfg = struct {
     max_nodes: u32 = 15,
@@ -105,72 +113,10 @@ fn runCb(cb: mtl.CommandBuffer) !void {
     if (cb.failure() != null) return error.NemochonkGpuFailed;
 }
 
-/// Throughput-optimal CPU tree selection (<2us); any prefix of (cum_p desc, depth asc) is parent-closed.
-fn selectOptimalTree(st: *const TreeStateFull, max_nodes: u32, cal: f32, t_draft_ms: f32, is_flash: bool, has_exl3: bool) TreeOut {
-    const vms: []const f32 = if (is_flash and has_exl3) &costs.flash_exl3_verify_ms_table else &costs.verify_ms_table;
-    const nc: usize = @min(st.hdr.ncands, 160);
-    if (nc == 0 or max_nodes == 0) return .{ .levels = st.hdr.levels_used };
-    const max_m: usize = @min(@min(max_nodes, 15), nc);
+const sioq_verify_ms_table = @import("backend_sioq.zig").verify_ms_table;
 
-    var ord: [160]u32 = undefined;
-    for (0..nc) |i| ord[i] = @intCast(i);
-    for (0..max_m) |i| {
-        var best = i;
-        for (i + 1..nc) |j| {
-            const ca = st.cands[ord[j]];
-            const cb = st.cands[ord[best]];
-            if (ca.cum_p > cb.cum_p or (ca.cum_p == cb.cum_p and ca.depth < cb.depth)) best = j;
-        }
-        const tmp = ord[i];
-        ord[i] = ord[best];
-        ord[best] = tmp;
-    }
-
-    var best_m: usize = 1;
-    var best_tps: f32 = -1.0;
-    var ev: f32 = 0.0;
-    for (0..max_m) |i| {
-        ev += cal * st.cands[ord[i]].cum_p;
-        const m = i + 1;
-        const tps = (1.0 + ev) / (t_draft_ms + vms[m + 1]);
-        if (tps > best_tps) {
-            best_tps = tps;
-            best_m = m;
-        }
-    }
-    var ch: [16]u32 = undefined;
-    for (0..best_m) |i| ch[i] = ord[i];
-    // Topological sort: depth asc, then cum_p desc.
-    for (1..best_m) |i| {
-        const key = ch[i];
-        const ck = st.cands[key];
-        var j: usize = i;
-        while (j > 0) : (j -= 1) {
-            const cj = st.cands[ch[j - 1]];
-            if (cj.depth > ck.depth or (cj.depth == ck.depth and cj.cum_p < ck.cum_p)) {
-                ch[j] = ch[j - 1];
-            } else break;
-        }
-        ch[j] = key;
-    }
-
-    var res = TreeOut{ .count = @intCast(best_m), .levels = st.hdr.levels_used };
-    for (0..best_m) |i| {
-        const ci = st.cands[ch[i]];
-        res.tokens[i] = ci.token;
-        var np: i32 = -1;
-        if (ci.parent >= 0) {
-            const up: u32 = @intCast(ci.parent);
-            for (0..i) |k_idx| {
-                if (ch[k_idx] == up) {
-                    np = @intCast(k_idx);
-                    break;
-                }
-            }
-        }
-        res.parents[i] = np;
-    }
-    return res;
+fn selectOptimalTree(st: *const TreeStateFull, max_nodes: u32, cal: f32, t_draft_ms: f32, v_table: *const [17]f32) TreeOut {
+    return bsioq.selectOptimalTree(TreeOut, st, max_nodes, cal, t_draft_ms, v_table);
 }
 
 fn encodeLevel(
@@ -209,7 +155,7 @@ fn encodeLevel(
         prefix_after_sync,
     );
     layer.sync(enc);
-    k.shortlistTop6(enc, out_h_ref, model.head.draft_head, sc.ref("short_vals"), sc.ref("short_ids"), sc.ref("short_lse"), sc.ref("short_out_ids"), sc.ref("short_out_probs"), bn, H, v_deep);
+    bsioq.encodeShortlistTop6(k, sc, enc, out_h_ref, model.head.draft_head, bn, H, v_deep);
     layer.sync(enc);
     k.lbf11.treeBeamStep(enc, sc.ref("short_out_ids"), sc.ref("short_out_probs"), lut_ref, sc.ref("mtp_tree_state"), sc.ref("mtp_draft_ids"), sc.ref("mtp_tree_h_idx"), sc.ref("mtp_tree_anc"), ba);
 }
@@ -235,7 +181,7 @@ pub fn growDynamicTree(
     const v_deep: u32 = @min(cfg.deep_vocab, v_full);
     const max_nodes: u32 = @min(cfg.max_nodes, 15);
     const bw: u32 = @min(cfg.beam_w, 4);
-    const stride_k: u32 = if (head.draft_head.lbf11 != null) 6 else 4;
+    const stride_k: u32 = if (head.draft_head.lbf11 != null or head.draft_head.sioq != null) 6 else 4;
     const has_lut: u32 = @intFromBool(head.short_to_vocab != null);
     const lut_ref: kernels.Ref = if (head.short_to_vocab) |b| .{ .buf = b } else sc.ref("mtp_draft_ids");
 
@@ -249,6 +195,7 @@ pub fn growDynamicTree(
     for (0..4) |j| ix_mr[j] = .{ .slot = slot, .pos = pref_last };
 
     const is_large = (c.hidden >= 4096);
+    const is_sioq_head = (head.draft_head.sioq != null);
     const base_ba = lbf.TreeBeamArgs{
         .d = 0,
         .bn_prev = bw,
@@ -261,8 +208,8 @@ pub fn growDynamicTree(
         .has_lut = has_lut,
         .node_prune = cfg.node_prune,
         .stop_thresh = cfg.stop_thresh,
-        .verify_base_ms = if (is_large and model.has_exl3) 20.5 else if (is_large) 33.5 else 0.0,
-        .verify_slope_ms = if (is_large and model.has_exl3) 0.96 else if (is_large) 2.25 else 0.0,
+        .verify_base_ms = if (is_large and model.has_exl3) 20.5 else if (is_large) 33.5 else if (is_sioq_head) 11.0 else 0.0,
+        .verify_slope_ms = if (is_large and model.has_exl3) 0.96 else if (is_large) 2.25 else if (is_sioq_head) 1.95 else 0.0,
     };
 
     const cb1_levels: u32 = if (max_nodes == 0) 0 else @min(@as(u32, cfg.max_depth), @max(@min(cfg.cb1_levels, 4), 1));
@@ -280,7 +227,7 @@ pub fn growDynamicTree(
             layer.sync(enc);
             const root_h = sc.ref("mtp_h_out").at(@as(usize, sync_rows - 1) * H * 2);
             k.gatherBf16Rows(enc, sc.ref("mtp_h_out"), sc.ref("mtp_tree_h_idx").at(63 * 4), sc.ref("mtp_tree_h"), 1, @intCast(H));
-            k.shortlistTop6(enc, root_h, head.draft_head, sc.ref("short_vals"), sc.ref("short_ids"), sc.ref("short_lse"), sc.ref("short_out_ids"), sc.ref("short_out_probs"), 1, @intCast(H), v_d0);
+            bsioq.encodeShortlistTop6(k, sc, enc, root_h, head.draft_head, 1, @intCast(H), v_d0);
             layer.sync(enc);
             var ba0 = base_ba;
             ba0.beam_w = cb1_bns[1];
@@ -376,7 +323,8 @@ pub fn growDynamicTree(
         return selectChain(st_full.cands[0..@min(st_hdr.ncands, 160)], cfg.max_depth);
     }
     if (cfg.use_cost_prune) {
-        return selectOptimalTree(st_full, max_nodes, cfg.cal, draft_ms, model.c.hidden >= 4096, model.has_exl3);
+        const v_table: *const [17]f32 = if (model.c.hidden >= 4096 and model.has_exl3) &costs.flash_exl3_verify_ms_table else if (is_sioq_head) &sioq_verify_ms_table else &costs.verify_ms_table;
+        return selectOptimalTree(st_full, max_nodes, cfg.cal, draft_ms, v_table);
     }
     var res = TreeOut{ .count = @min(st_hdr.out_count, 15), .levels = st_hdr.levels_used };
     for (0..res.count) |i| {
@@ -446,13 +394,15 @@ pub fn draft(ptr: *anyopaque, requests: []const be.DraftRequest) !void {
         const shared = (requests.len > 1) or other_tree;
         const is_large = (m.graph.c.hidden >= 4096);
         var cfg = draftPlan(r.depth, room, shared);
-        if (!shared and is_large) {
+        if (!shared and is_large and m.graph.model.has_exl3) {
             cfg.cb1_levels = 2;
             cfg.d1_bn = 2;
             cfg.cb2_thresh = 0.18;
             cfg.cb3_thresh = 0.30;
-            if (m.graph.model.has_exl3) cfg.d0_vocab = 65536;
-            cfg.deep_vocab = if (m.graph.model.has_exl3) 32768 else 65536;
+            cfg.d0_vocab = 65536;
+            cfg.deep_vocab = 32768;
+        } else {
+            bsioq.applyDraftPlanOverrides(&cfg, shared, is_large, m.graph.model.head.draft_head.sioq != null);
         }
 
         const pc: ?PendingCommit = if (m.pending_commit) |c0| blk: {
@@ -463,7 +413,10 @@ pub fn draft(ptr: *anyopaque, requests: []const be.DraftRequest) !void {
             try m.flushPendingCommit();
             break :blk null;
         } else null;
-        const out = try growDynamicTree(&m.graph.model, m.k, &m.state, &m.scratch, m.queue, slot, sync_rows, mtp_start, cfg, pc);
+        const out = if (usesLinearMtp(m.graph.model.head.draft_head.sioq != null, m.sioq_tree_mtp))
+            try growSioqLinearChain(&m.graph.model, m.k, &m.state, &m.scratch, m.queue, slot, sync_rows, mtp_start, sioqDraftDepth(r.depth, room), pc)
+        else
+            try growDynamicTree(&m.graph.model, m.k, &m.state, &m.scratch, m.queue, slot, sync_rows, mtp_start, cfg, pc);
         rec.mtp_pos = mtp_start + sync_rows;
         rec.held_count = out.count;
         rec.held_is_tree = !shared and prefill_mod.isTreeParents(out.parents[0..out.count]);

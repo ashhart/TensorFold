@@ -15,6 +15,12 @@ pub fn encodeMoeGateDownFrom(x: Ctx, e: mtl.ComputeEncoder, m: *const weights.Mo
     const sc = x.sc;
     const H = c.hidden;
     const L = c.latent;
+    if (m.gate.sioq != null or m.down_proj.sioq != null) {
+        layer.denseMatWv(x, e, x_in, m.gate, sc.ref("rlogits"), true, .{ .K = H, .N = c.experts, .rows = rows, .x_stride = H, .y_stride = c.experts });
+        sync(e);
+        layer.denseMatWv(x, e, x_in, m.down_proj, sc.ref("lat_in"), false, .{ .K = H, .N = L, .rows = rows, .x_stride = H, .y_stride = L });
+        return;
+    }
     if (rows <= 16) {
         const x_aux: ?kernels.Ref = if (x_in.buf.id == sc.ref("x_shortcut").buf.id and x_in.off == sc.ref("x_shortcut").off) sc.ref("x_shortcut_aux") else null;
         k.gateDownEx(e, x_in, x_aux, x.auxMode(rows), m.gate_down_fused, sc.ref("rlogits"), sc.ref("lat_in"), .{
@@ -34,8 +40,8 @@ pub fn encodeMoeGateDownFrom(x: Ctx, e: mtl.ComputeEncoder, m: *const weights.Mo
         });
         return;
     }
-    k.denseWv(e, x_in, m.gate, sc.ref("rlogits"), true, .{ .K = H, .N = c.experts, .rows = rows, .x_stride = H, .y_stride = c.experts }, null);
-    k.denseWv(e, x_in, m.down_proj, sc.ref("lat_in"), false, .{ .K = H, .N = L, .rows = rows, .x_stride = H, .y_stride = L }, null);
+    layer.denseMatWv(x, e, x_in, m.gate, sc.ref("rlogits"), true, .{ .K = H, .N = c.experts, .rows = rows, .x_stride = H, .y_stride = c.experts });
+    layer.denseMatWv(x, e, x_in, m.down_proj, sc.ref("lat_in"), false, .{ .K = H, .N = L, .rows = rows, .x_stride = H, .y_stride = L });
 }
 
 pub fn encodeMoeGateDown(x: Ctx, e: mtl.ComputeEncoder, m: *const weights.Moe, rows: u32) void {
@@ -375,13 +381,13 @@ pub fn encodeMoeCombineNorm(x: Ctx, e: mtl.ComputeEncoder, m: *const weights.Moe
 }
 
 pub fn encodeMoeUp(x: Ctx, e: mtl.ComputeEncoder, m: *const weights.Moe, rows: u32) void {
-    x.k.denseWv(e, x.sc.ref("lat_norm"), m.up_proj, x.sc.ref("f_out"), false, .{
+    layer.denseMatWv(x, e, x.sc.ref("lat_norm"), m.up_proj, x.sc.ref("f_out"), false, .{
         .K = x.c.latent,
         .N = x.c.hidden,
         .rows = rows,
         .x_stride = x.c.latent,
         .y_stride = x.c.hidden,
-    }, null);
+    });
 }
 
 pub fn encodeMoeSharedW1(x: Ctx, e: mtl.ComputeEncoder, m: *const weights.Moe, rows: u32) void {
@@ -391,14 +397,14 @@ pub fn encodeMoeSharedW1(x: Ctx, e: mtl.ComputeEncoder, m: *const weights.Moe, r
     };
     const wv_act = (rows >= 6 and rows <= 16 and m.shared_w1.lbf11 != null and m.shared_w2.lbf11 != null and
         x.k.lbf11ChainWv(x.c.hidden, x.c.moe_inter, x.c.hidden, rows));
-    x.k.denseEx(e, x.sc.ref("x_ffn"), x.sc.ref("x_ffn_aux"), x.auxMode(rows), m.shared_w1, x.sc.ref("sh_act"), false, wv_act, .{
+    layer.denseMat(x, e, x.sc.ref("x_ffn"), x.sc.ref("x_ffn_aux"), x.auxMode(rows), m.shared_w1, x.sc.ref("sh_act"), false, wv_act, .{
         .K = x.c.hidden,
         .N = x.c.moe_inter,
         .rows = rows,
         .x_stride = x.c.hidden,
         .y_stride = x.c.moe_inter,
         .clamp_scale = x.c.clamp_scale,
-    }, x.sc.ref("lbf11_xp"));
+    });
 }
 
 pub fn encodeMoeSharedW1WithRouted(x: Ctx, e: mtl.ComputeEncoder, m: *const weights.Moe, rows: u32, stage: *u8) void {
@@ -426,13 +432,13 @@ pub fn encodeMoeSharedW2(x: Ctx, e: mtl.ComputeEncoder, m: *const weights.Moe, r
     };
     const wv_act = (rows >= 6 and rows <= 16 and m.shared_w1.lbf11 != null and m.shared_w2.lbf11 != null and
         x.k.lbf11ChainWv(x.c.hidden, x.c.moe_inter, x.c.hidden, rows));
-    x.k.denseEx(e, x.sc.ref("sh_act"), x.sc.ref("sh_act"), if (wv_act) .wv else .bf16, m.shared_w2, x.sc.ref("s_out"), false, false, .{
+    layer.denseMat(x, e, x.sc.ref("sh_act"), x.sc.ref("sh_act"), if (wv_act) .wv else .bf16, m.shared_w2, x.sc.ref("s_out"), false, false, .{
         .K = x.c.moe_inter,
         .N = x.c.hidden,
         .rows = rows,
         .x_stride = x.c.moe_inter,
         .y_stride = x.c.hidden,
-    }, x.sc.ref("lbf11_xp"));
+    });
 }
 
 pub fn encodeMoeSharedW2WithRouted(x: Ctx, e: mtl.ComputeEncoder, m: *const weights.Moe, rows: u32, stage: *u8) void {

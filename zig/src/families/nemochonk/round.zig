@@ -196,6 +196,9 @@ pub const Scratch = struct {
     exl3_bcount: mtl.Buffer,
     exl3_ind: mtl.Buffer,
 
+    /// Optional SiOQ v0.9.8 activation/output scratch (allocated only for SIOQ0001 packs).
+    sioq_sc: ?@import("sioq.zig").Scratch = null,
+
     pub fn init(device: mtl.Device, c: *const Config, rows_max: u32, max_ctx: u32) !Scratch {
         return initEx(device, c, rows_max, max_ctx, false);
     }
@@ -422,10 +425,19 @@ pub const Scratch = struct {
         };
     }
 
+    pub fn initSioq(s: *Scratch, device: mtl.Device, c: *const Config, max_k_override: u32, max_n_override: u32) !void {
+        if (s.sioq_sc != null) return;
+        const max_dim = @max(c.dense_inter, @max(c.hidden, @max(c.moe_inter, @max(c.dsaOutDim(), c.gdpOutDim()))));
+        const max_k = @max(max_dim, max_k_override);
+        const max_n = @max(max_dim, max_n_override);
+        s.sioq_sc = try @import("sioq.zig").Scratch.init(device, s.rows_max, max_k, max_n, s.logits_rows_max, c.vocab);
+    }
+
     pub fn buffers(s: *const Scratch, out: *std.ArrayList(mtl.Buffer), a: std.mem.Allocator) !void {
         inline for (@typeInfo(Scratch).@"struct".field_names, @typeInfo(Scratch).@"struct".field_types) |f, T| {
             if (T == mtl.Buffer) try out.append(a, @field(s, f));
         }
+        if (s.sioq_sc) |*sq| try sq.appendBuffers(out, a);
     }
 
     pub fn loadMeta(s: *Scratch, state: *const State, segs: []const Segment) !u32 {
@@ -519,6 +531,7 @@ pub const Scratch = struct {
     }
 
     pub fn deinit(s: *Scratch) void {
+        if (s.sioq_sc) |*sq| sq.deinit();
         inline for (@typeInfo(Scratch).@"struct".field_names, @typeInfo(Scratch).@"struct".field_types) |f, T| {
             if (T == mtl.Buffer) @field(s, f).deinit();
         }
