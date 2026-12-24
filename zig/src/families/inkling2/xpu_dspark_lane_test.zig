@@ -126,3 +126,53 @@ test "dspark lane: a hold needs the rows up to its anchor, gives its depth, fill
     try t.expectEqual(@as(usize, 99), facts.stream_bytes);
     try t.expectEqualSlices(u32, &.{ 5, 23, 41, 48 }, d.taps());
 }
+
+// A target whose stepped prefill is cancelled on its second chunk, the backend freeing the stream's slot as it fails.
+var step_calls: usize = 0;
+var step_bk: *Bk = undefined;
+var step_inner: *const fn (*anyopaque, *lanes.Stream, u32) anyerror!bool = undefined;
+
+fn cancelOnSecond(ptr: *anyopaque, s: *lanes.Stream, max_rows: u32) anyerror!bool {
+    step_calls += 1;
+    if (step_calls == 2) {
+        step_bk.s = null;
+        return error.Cancelled;
+    }
+    return step_inner(ptr, s, max_rows);
+}
+
+fn windowRows(_: *anyopaque, _: *lanes.Stream, _: []const u32, _: u64, count: u32) anyerror!lanes.backend.Features {
+    const w = (Fake.State{}).window(3, 0);
+    return .{ .buffer = w, .rows = count, .row_bytes = row_bytes, .space = .device, .dtype = .bf16 };
+}
+
+test "dspark lane: a stepped drafted prefill cancelled on its second chunk frees the drafter slot for the next stream" {
+    var bk: Bk = .{};
+    step_bk = &bk;
+    step_calls = 0;
+    var e: Fake = .{};
+    var l = lane.Lane(Bk, Fake).init(&bk, &e);
+    var target: lanes.fake.Fake = .{ .gpa = t.allocator, .prefill_chunks = 3 };
+    defer target.deinit();
+    var backend = target.stepped();
+    var table = backend.vtable.*;
+    step_inner = table.prefill_step.?;
+    table.prefill_step = cancelOnSecond;
+    table.features = windowRows;
+    backend.vtable = &table;
+    var wrapped = try lanes.drafted.Drafted.init(t.allocator, backend, l.drafter());
+    defer wrapped.deinit();
+    const drafted = wrapped.backend();
+    const prompt = [_]u32{ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 };
+    var a = try lanes.Stream.init(t.allocator, .{ .id = "a", .prompt = &prompt, .max_new = 4 });
+    defer a.deinit(t.allocator);
+    bk.s = &a;
+    try t.expect(!try drafted.vtable.prefill_step.?(drafted.ptr, &a, 0));
+    try t.expectError(error.Cancelled, drafted.vtable.prefill_step.?(drafted.ptr, &a, 0));
+    var b = try lanes.Stream.init(t.allocator, .{ .id = "b", .prompt = &prompt, .max_new = 4 });
+    defer b.deinit(t.allocator);
+    defer drafted.release(&b);
+    bk.s = &b;
+    while (!try drafted.vtable.prefill_step.?(drafted.ptr, &b, 0)) {}
+    try t.expectEqual(&b, l.who_[3].?);
+}
