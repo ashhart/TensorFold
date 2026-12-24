@@ -8,10 +8,10 @@ Which checkpoints run on which machines is in [supported models](supported-model
 Follow your platform's one-command quick start; it installs or builds TensorFold, chooses a fitting pinned checkpoint,
 asks before downloading, enters managed `start --check`, serves the model and checks one reply:
 
-- [Mac with Apple Silicon](../README.md#mac-with-apple-silicon)
-- [Linux with an NVIDIA GPU](../README.md#linux-with-an-nvidia-gpu)
-- [Linux with an AMD GPU (ROCm / HIP)](../README.md#linux-with-an-amd-gpu-rocm--hip)
-- [Windows with an NVIDIA GPU](../README.md#windows-with-an-nvidia-gpu)
+- [Mac with Apple Silicon](quickstart.md#macos-apple-silicon)
+- [Linux with an NVIDIA GPU](quickstart.md#linux-with-an-nvidia-gpu)
+- [Linux with an AMD GPU (ROCm / HIP)](quickstart.md#linux-with-an-amd-gpu-rocm--hip)
+- [Windows with an NVIDIA GPU](quickstart.md#windows-powershell)
 
 Model weights have their own licenses. Reviewing or benchmarking TensorFold? [Evaluating TensorFold](evaluating.md)
 covers pinning, signature checks, a container and the tests that need no GPU.
@@ -80,7 +80,8 @@ Flash Next on Metal uses shared target rounds with an explicit `--parallel N` ab
 A lone greedy request there uses GPU-side rounds and hands over when a second request arrives.
 `--parallel auto` (the default) and `--parallel 1`, learning and two-Mac serving use the single-reply driver.
 `FZ_BATCH_MTP_SERIAL=1` restores serial MTP drafting on the shared host.
-The [earlier MTP chain receipt](receipts/flashnext-mtp-chain-2026-10-10/README.md) records its own pinned commits.
+The earlier MTP chain [receipt](receipts/README.md), archived as `flashnext-mtp-chain-2026-10-10`, records its own
+pinned commits.
 Nemotron, GLM, the 2B model and Qwen3.8-27B use shared lane rounds.
 On Metal, each of up to 128 streams in the 27B's shared rounds drafts its own DFlash2 tree.
 
@@ -254,7 +255,7 @@ instead; see [the API's request journal section](api.md#request-journal-and-repl
 ### Mac app
 
 The [TensorFold desktop workspace](../app/README.md) bundles the local engine, model downloads, hardware recommendations, live generation metrics, coding workers and document editing.
-Download the Apple-silicon [beta 9 DMG](https://github.com/ashhart/TensorFold/releases/tag/v1.0.0-beta.9), or build from [`app/`](../app/README.md).
+Download [TensorFold for Mac 1.0.2](https://github.com/ashhart/TensorFold/releases/tag/app-v1.0.2) for Apple silicon, or build from [`app/`](../app/README.md).
 The desktop app launches the bundled `tensorfold-native` executable directly.
 Mobile clients in `app/mobile/` remain preview software.
 

@@ -49,9 +49,9 @@ left after a 12.2 GiB reserve` and a 5.8 GiB prompt cache
 
 FP4-Local takes the same commands with its own name: `tensorfold pull
 nvidia/GLM-5.3-Flash-FP4-Local@76348ddb2be2e35e39ecfc00e75dc07703f4f3d5`, then `nvidia/GLM-5.3-Flash-FP4-Local` on every
-rank. Its [receipt on `main`](../receipts/glm-fp4local-3a56d4eb/README.md) (`3a56d4eb92`, two GB10 at TP=2) has drafted
-replies equal to plain, concurrent to alone and resumed to cold, 90.2 GiB of model a rank, 23.9 tok/s plain and 34 to 42
-drafted at one stream, and about 1,430 prompt tokens a second from 2,048 to 65,536 tokens.
+rank. Its archived [receipt](../receipts/README.md) `glm-fp4local-3a56d4eb` (`main` at `3a56d4eb92`, two GB10 at TP=2)
+has drafted replies equal to plain, concurrent to alone and resumed to cold, 90.2 GiB of model a rank, 23.9 tok/s plain
+and 34 to 42 drafted at one stream, and about 1,430 prompt tokens a second from 2,048 to 65,536 tokens.
 
 ## Requests
 
@@ -72,7 +72,7 @@ drafted at one stream, and about 1,430 prompt tokens a second from 2,048 to 65,5
 - `--kv-cache fp8` is an opt-in FP8 latent cache ([1.1.2](../../CHANGELOG.md#112)); BF16 remains the default and the
   only qualified cache. FP8 is lossy, so its replies differ from the BF16 cache's, and a mode that changes tokens is
   not qualified. A diagnostic receipt on FP4-Local at TP=2 on two GB10
-  ([receipt](../receipts/glm-kv-fp8-3a56d4eb/README.md)) measures how far it moves: teacher-forced over 360,418
+  ([archived](../receipts/README.md) as `glm-kv-fp8-3a56d4eb`) measures how far it moves: teacher-forced over 360,418
   positions, the mean NLL within 0.06% and the best token the same at 95.5% of positions, a KL over the top 20 of
   0.016 where NVFP4 against FP4-Local is 0.043; a token's cache 6,960 bytes a rank against 13,056 (−47%), beside the
   231 MiB each stream holds either way; cold prompts 3 to 5% slower.
