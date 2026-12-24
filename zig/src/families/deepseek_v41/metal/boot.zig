@@ -182,7 +182,10 @@ pub const Boot = struct {
         const kv_reserve = estimatedKvBytes(c, slots, limit, ps);
         const cache_bytes = resolveCacheBytes(tail, o.cache_bytes, b.device.allocated() +| kv_reserve, b.device.maxWorkingSet());
         if (o.bound) |bn| try bn.referenced();
-        const served = try serve.Metal.open(a, .{ .env = env, .top = &b.w.top, .dspark = if (b.ds) |*w| w else null, .owner = .{ .ctx = b, .close = close }, .resident = if (b.w.resident) |*wr| wr else null, .images = if (b.vw != null) .{ .io = io, .tokens = o.image_tokens, .count = o.max_images } else null, .front = front }, .{ .slots = slots, .limit = limit, .drafts = o.drafts, .cache_bytes = if (tail) 0 else o.cache_bytes, .prompt = .{ .solo_chunk = solo_chunk }, .steps = if (tail) false else o.steps, .decode_share = o.decode_share, .gpu_chain = try environment.read(bool, "TF_DSV41_MARKOV_GPU", true), .narrow = blocks.narrow, .round_prof = o.round_prof, .front_timing = front_timing, .pool = ps, .markov_topk = markov_topk, .identity = try identity(a, io, dir, b.device, b.ds != null, o.bound) });
+        const served = try serve.Metal.open(a, .{ .env = env, .top = &b.w.top, .dspark = if (b.ds) |*w| w else null, .owner = .{ .ctx = b, .close = close }, .resident = if (b.w.resident) |*wr| wr else null, .images = if (b.vw != null) .{ .io = io, .tokens = o.image_tokens, .count = o.max_images } else null, .front = front }, .{ .slots = slots, .limit = limit, .drafts = o.drafts, .cache_bytes = cache_bytes, .prompt = blk: {
+            const pc = defaultPromptChunk(b.p.xnax != null, mtl.ResidencySet.totalRam() orelse 0, limit);
+            break :blk .{ .chunk = pc.chunk, .seg = pc.seg, .solo_chunk = solo_chunk, .replay = replay };
+        }, .steps = if (tail) false else o.steps, .decode_share = o.decode_share, .gpu_chain = try environment.read(bool, "TF_DSV41_MARKOV_GPU", true), .narrow = blocks.narrow, .round_prof = o.round_prof, .front_timing = front_timing, .pool = ps, .markov_topk = markov_topk, .identity = try identity(a, io, dir, b.device, b.ds != null, o.bound) });
         front_owned = false;
         return served;
     }

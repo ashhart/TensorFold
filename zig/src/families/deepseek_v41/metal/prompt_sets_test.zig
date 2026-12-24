@@ -30,7 +30,7 @@ fn placeSets(b: *Bufs, cfg: *const Config, chunk: u32, bytes: []u8) void {
 
 /// A prompt whose indices live in `ix` (two sets of `chunk` rows times every Engram layer's columns).
 fn build(chunk: u32, ix: []i64) Prompt {
-    return .{ .o = .{ .chunk = chunk }, .d = 0, .s = undefined, .b = undefined, .ix = ix };
+    return .{ .o = .{ .chunk = chunk }, .max_chunk = chunk, .active_chunk = chunk, .d = 0, .s = undefined, .b = undefined, .ix = ix };
 }
 
 /// A row source that records every call and fills each row with the first id it was asked for, plus a tag.
