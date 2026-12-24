@@ -249,12 +249,10 @@ fn encodeHeadProj(x: *const Ctx, e: mtl.ComputeEncoder, m: Model, b: *const Bufs
     // each head below picks its kernel by shape, never row count: a row's logits match at any rows (#11182)
     if (m.top.head_x3) |h| {
         try x.x3Proj(e, h, b.hfn, b.logits, true);
-    } else if (m.top.head_lbf11 != null and x.p.lbf11 != null and x.p.decode_turbo != null and m.top.head_lbf11.?.k % 256 == 0 and m.top.head_lbf11.?.n >= 4096) {
+    } else if (m.top.head_lbf11 != null and x.p.lbf11 != null and x.p.decode_turbo != null and m.top.head_lbf11.?.k % 256 == 0 and m.top.head_lbf11.?.n > 4096) {
         pipelines.decode_turbo.lbf11Head(&x.p.decode_turbo.?, e, b.hfn, m.top.head_lbf11.?, b.logits, x.rows);
     } else if (m.top.head_lbf11 != null and x.p.lbf11 != null and x.rows <= R) {
         x.p.lbf11.?.encode(e, b.hfn.buf, b.hfn.off, m.top.head_lbf11.?, b.logits.buf, b.logits.off, x.rows, c.hidden, c.vocab, 0, 0, 1, true, false);
-    } else if (x.p.decode_turbo != null and x.rows <= R and c.hidden % 8 == 0) {
-        pipelines.decode_turbo.bf16Mv(&x.p.decode_turbo.?, e, b.hfn, m.top.head, b.logits, x.rows, c.hidden, c.vocab, true);
     } else {
         try g.mv(gp, e, b.hfn, m.top.head, b.logits, x.rows, c.hidden, c.vocab, true);
     }

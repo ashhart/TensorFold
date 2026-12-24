@@ -1,4 +1,4 @@
-// DeepSeek V4.1 M5+ lossless decode turbo: hcPart, LBF11 head, KS4 gatePlan, prenorm, combpost, BF16 mv.
+// DeepSeek V4.1 M5+ lossless decode turbo: hcPart, LBF11 head, prenorm, combpost.
 #include <metal_stdlib>
 using namespace metal;
 
@@ -130,191 +130,28 @@ template [[host_name("tf_dsv41_lbf11_head_r6")]] [[kernel]] decltype(tf_dsv41_lb
 template [[host_name("tf_dsv41_lbf11_head_r7")]] [[kernel]] decltype(tf_dsv41_lbf11_head_8sg<7>) tf_dsv41_lbf11_head_8sg<7>;
 template [[host_name("tf_dsv41_lbf11_head_r8")]] [[kernel]] decltype(tf_dsv41_lbf11_head_8sg<8>) tf_dsv41_lbf11_head_8sg<8>;
 
-struct TfDtGateArgs { uint rows, k, experts, topk, rows_group; float scale, eps; };
+// Below, every sum keeps the order of the launch it replaces, one rounding a step.
+#pragma clang fp contract(off)
 
-inline void dt_route_row(const device atomic_uint* lr, const device float* b, uint experts, uint topk, uint lane,
-                         thread int (&pk)[6], thread float (&pw)[6], thread float& sum) {
-  float sc[12], scr[12];
-  _Pragma("clang loop unroll(full)") for (uint j = 0u; j < 12u; ++j) {
-    const uint e = j * 32u + lane;
-    if (e < experts) {
-      const float x = as_type<float>(atomic_load_explicit(lr + e, memory_order_relaxed));
-      const float sp = x > 20.0f ? x : (x < -20.0f ? precise::exp(x) : precise::log(1.0f + precise::exp(x)));
-      const float s = precise::sqrt(sp);
-      sc[j] = s; scr[j] = s + b[e];
-    } else { sc[j] = 0.0f; scr[j] = -INFINITY; }
-  }
-  sum = 0.0f;
-  for (uint k = 0u; k < topk; ++k) {
-    float best = -INFINITY; int bi = 0; uint bj = 0u;
-    _Pragma("clang loop unroll(full)") for (uint j = 0u; j < 12u; ++j) {
-      const float v = scr[j]; const int idx = int(j * 32u + lane);
-      if (v > best || (v == best && idx < bi)) { best = v; bi = idx; bj = j; }
-    }
-    float wb = best, ws = sc[bj]; int wi = bi;
-    _Pragma("clang loop unroll(full)") for (ushort sh = 16u; sh > 0u; sh >>= 1u) {
-      const float ov = simd_shuffle_xor(wb, sh), os = simd_shuffle_xor(ws, sh);
-      const int oi = simd_shuffle_xor(wi, sh);
-      if (ov > wb || (ov == wb && oi < wi)) { wb = ov; wi = oi; ws = os; }
-    }
-    pk[k] = wi; pw[k] = ws; sum += ws;
-    if ((wi & 31) == int(lane)) scr[uint(wi) >> 5u] = -INFINITY;
-  }
+// The replaced launches' sum of squares: 256 chains (every 256th value), the adjacent-lane tree, eight parts in order.
+inline float dt_tree(float v) { for (ushort m = 1; m < 32; m *= 2) v += simd_shuffle_xor(v, m); return v; }
+inline float dt_parts(float v, threadgroup float* part, uint lane, uint sg) {
+  v = dt_tree(v);
+  if (lane == 0u && sg < 8u) part[sg] = v;
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  float tot = part[0];
+  for (uint k = 1u; k < 8u; ++k) tot += part[k];
+  return tot;
 }
-
-template <uint NSG>
-inline void dt_gate_route_plan(device float* LOGITS, const device float* BIAS, const device float* BIAS_VL,
-                               const device uchar* IMAGE, device int* PICK, device float* WTS, device uint* slots,
-                               device uint* nslots, device uint* pairs, device uint* where, device atomic_uint* SYNC,
-                               constant TfDtGateArgs& a, uint ng, uint tid, uint sg, uint lane,
-                               threadgroup uint* tg_cnt, threadgroup uint* tg_off, threadgroup uint* tg_pick,
-                               threadgroup uint& is_last) {
-  threadgroup_barrier(mem_flags::mem_device);
-  if (tid == 0u) {
-    atomic_thread_fence(mem_flags::mem_device, memory_order_seq_cst, thread_scope_device);
-    const uint done = atomic_fetch_add_explicit(SYNC, 1u, memory_order_relaxed);
-    is_last = (done == ng - 1u) ? 1u : 0u;
-    if (is_last != 0u) atomic_store_explicit(SYNC, 0u, memory_order_relaxed);
-  }
+inline float dt_sumsq(const threadgroup float4* hs, threadgroup float* part, uint dim, uint t, uint lane, uint sg) {
   threadgroup_barrier(mem_flags::mem_threadgroup);
-  if (is_last == 0u) return;
-  atomic_thread_fence(mem_flags::mem_device, memory_order_seq_cst, thread_scope_device);
-  for (uint e = tid; e < a.experts; e += NSG * 32u) tg_cnt[e] = 0u;
-  threadgroup_barrier(mem_flags::mem_threadgroup);
-  for (uint r = sg; r < a.rows; r += NSG) {
-    const device float* b = (IMAGE[r] != 0u) ? BIAS_VL : BIAS;
-    int pk[6]; float pw[6], sum;
-    dt_route_row((const device atomic_uint*)(LOGITS + ulong(r) * a.experts), b, a.experts, a.topk, lane, pk, pw, sum);
-    if (lane == 0u) {
-      const float inv = a.scale / (sum + a.eps);
-      for (uint k = 0u; k < a.topk; ++k) {
-        const uint p = r * a.topk + k;
-        PICK[p] = pk[k]; WTS[p] = pw[k] * inv;
-        if (p < 384u) tg_pick[p] = uint(pk[k]);
-        atomic_fetch_add_explicit((threadgroup atomic_uint*)(tg_cnt + uint(pk[k])), 1u, memory_order_relaxed);
-      }
-    }
-  }
-  threadgroup_barrier(mem_flags::mem_threadgroup);
-  if (sg == 0u) {
-    uint lc[12], lnz[12], sc = 0u, snz = 0u;
-    _Pragma("clang loop unroll(full)") for (uint j = 0u; j < 12u; ++j) {
-      const uint e = lane * 12u + j; const uint c = (e < a.experts) ? tg_cnt[e] : 0u;
-      lc[j] = c; lnz[j] = c > 0u ? 1u : 0u; sc += c; snz += lnz[j];
-    }
-    uint oc = simd_prefix_exclusive_sum(sc), onz = simd_prefix_exclusive_sum(snz);
-    if (lane == 31u) nslots[0] = onz + snz;
-    _Pragma("clang loop unroll(full)") for (uint j = 0u; j < 12u; ++j) {
-      const uint e = lane * 12u + j;
-      if (e < a.experts && lc[j] > 0u) {
-        tg_off[e] = oc; slots[3u * onz] = e; slots[3u * onz + 1u] = oc; slots[3u * onz + 2u] = lc[j];
-        oc += lc[j]; onz += 1u;
-      }
-    }
-  }
-  threadgroup_barrier(mem_flags::mem_threadgroup);
-  if (tid == 0u) {
-    const uint np = a.rows * a.topk;
-    for (uint p = 0u; p < np; ++p) {
-      const uint at = tg_off[p < 384u ? tg_pick[p] : uint(PICK[p])]++;
-      pairs[at] = p; where[p] = at;
-    }
-  }
-}
-
-// 4-SG K-split (1 col/TG, 128T) single-dispatch gatePlan for R=2..6 (and E<=128 up to R=16).
-template <uint RB>
-[[kernel, max_total_threads_per_threadgroup(128)]] void tf_dsv41_gate_plan_turbo(
-    device float* LOGITS [[buffer(0)]], const device float* BIAS [[buffer(1)]], const device float* BIAS_VL [[buffer(2)]],
-    const device uchar* IMAGE [[buffer(3)]], device int* PICK [[buffer(4)]], device float* WTS [[buffer(5)]],
-    device uint* slots [[buffer(6)]], device uint* nslots [[buffer(7)]], device uint* pairs [[buffer(8)]],
-    device uint* where [[buffer(9)]], const device uint4* X4 [[buffer(10)]], const device uint4* GW4 [[buffer(11)]],
-    device atomic_uint* SYNC [[buffer(12)]], constant TfDtGateArgs& a [[buffer(13)]], uint tg [[threadgroup_position_in_grid]],
-    uint ng [[threadgroups_per_grid]], uint tid [[thread_index_in_threadgroup]], uint sg [[simdgroup_index_in_threadgroup]],
-    uint lane [[thread_index_in_simdgroup]]) {
-  threadgroup float red[RB][4];
-  threadgroup uint tg_cnt[384], tg_off[384], tg_pick[384], is_last;
-  const uint col = tg % a.experts, rlo = (tg / a.experts) * a.rows_group, rhi = min(a.rows, rlo + a.rows_group), k8 = a.k >> 3u;
-  if (rlo < rhi) {
-    const uint nr = rhi - rlo; const device uint4* Wn = GW4 + ulong(col) * k8;
-    float acc[RB]; _Pragma("clang loop unroll(full)") for (uint r = 0u; r < RB; ++r) acc[r] = 0.0f;
-    for (uint i = sg * 32u + lane; i < k8; i += 128u) {
-      const uint4 wv = Wn[i]; const float4 w0 = float4(as_type<bfloat4>(wv.xy)), w1 = float4(as_type<bfloat4>(wv.zw));
-      _Pragma("clang loop unroll(full)") for (uint r = 0u; r < RB; ++r) {
-        const uint4 xv = X4[ulong(rlo + min(r, nr - 1u)) * k8 + i];
-        acc[r] += dot(float4(as_type<bfloat4>(xv.xy)), w0) + dot(float4(as_type<bfloat4>(xv.zw)), w1);
-      }
-    }
-    _Pragma("clang loop unroll(full)") for (uint r = 0u; r < RB; ++r) { const float v = simd_sum(acc[r]); if (lane == 0u) red[r][sg] = v; }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    if (sg == 0u && lane < nr)
-      atomic_store_explicit((device atomic_uint*)(LOGITS + ulong(rlo + lane) * a.experts + col),
-                            as_type<uint>((red[lane][0] + red[lane][1]) + (red[lane][2] + red[lane][3])), memory_order_relaxed);
-  }
-  dt_gate_route_plan<4>(LOGITS, BIAS, BIAS_VL, IMAGE, PICK, WTS, slots, nslots, pairs, where, SYNC, a, ng, tid, sg, lane,
-                        tg_cnt, tg_off, tg_pick, is_last);
-}
-
-template [[host_name("tf_dsv41_gate_plan_turbo_r2")]] [[kernel]] decltype(tf_dsv41_gate_plan_turbo<2>) tf_dsv41_gate_plan_turbo<2>;
-template [[host_name("tf_dsv41_gate_plan_turbo_r4")]] [[kernel]] decltype(tf_dsv41_gate_plan_turbo<4>) tf_dsv41_gate_plan_turbo<4>;
-template [[host_name("tf_dsv41_gate_plan_turbo_r6")]] [[kernel]] decltype(tf_dsv41_gate_plan_turbo<6>) tf_dsv41_gate_plan_turbo<6>;
-template [[host_name("tf_dsv41_gate_plan_turbo_r8")]] [[kernel]] decltype(tf_dsv41_gate_plan_turbo<8>) tf_dsv41_gate_plan_turbo<8>;
-
-// 4-SG K-split R=1 gate_plan (1 col/TG, 128T -> 384/128 TGs fill all cores, 6-elem register sort for slots).
-[[kernel, max_total_threads_per_threadgroup(128)]] void tf_dsv41_gate_plan_turbo_r1(
-    device float* LOGITS [[buffer(0)]], const device float* BIAS [[buffer(1)]], const device float* BIAS_VL [[buffer(2)]],
-    const device uchar* IMAGE [[buffer(3)]], device int* PICK [[buffer(4)]], device float* WTS [[buffer(5)]],
-    device uint* slots [[buffer(6)]], device uint* nslots [[buffer(7)]], device uint* pairs [[buffer(8)]],
-    device uint* where [[buffer(9)]], const device uint4* X4 [[buffer(10)]], const device uint4* GW4 [[buffer(11)]],
-    device atomic_uint* SYNC [[buffer(12)]], constant TfDtGateArgs& a [[buffer(13)]], uint tg [[threadgroup_position_in_grid]],
-    uint ng [[threadgroups_per_grid]], uint tid [[thread_index_in_threadgroup]], uint sg [[simdgroup_index_in_threadgroup]],
-    uint lane [[thread_index_in_simdgroup]]) {
-  threadgroup float red[4]; threadgroup uint is_last;
-  const uint col = tg, k8 = a.k >> 3u;
-  if (col < a.experts) {
-    const device uint4* Wn = GW4 + ulong(col) * k8; float acc = 0.0f;
-    for (uint i = sg * 32u + lane; i < k8; i += 128u) {
-      const uint4 wv = Wn[i], xv = X4[i];
-      acc += dot(float4(as_type<bfloat4>(xv.xy)), float4(as_type<bfloat4>(wv.xy))) +
-             dot(float4(as_type<bfloat4>(xv.zw)), float4(as_type<bfloat4>(wv.zw)));
-    }
-    const float sv = simd_sum(acc); if (lane == 0u) red[sg] = sv;
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    if (tid == 0u) atomic_store_explicit((device atomic_uint*)(LOGITS + col), as_type<uint>((red[0] + red[1]) + (red[2] + red[3])), memory_order_relaxed);
-  }
-  threadgroup_barrier(mem_flags::mem_device);
-  if (tid == 0u) {
-    atomic_thread_fence(mem_flags::mem_device, memory_order_seq_cst, thread_scope_device);
-    const uint done = atomic_fetch_add_explicit(SYNC, 1u, memory_order_relaxed);
-    is_last = (done == ng - 1u) ? 1u : 0u;
-    if (is_last != 0u) atomic_store_explicit(SYNC, 0u, memory_order_relaxed);
-  }
-  threadgroup_barrier(mem_flags::mem_threadgroup);
-  if (is_last == 0u || sg != 0u) return;
-  atomic_thread_fence(mem_flags::mem_device, memory_order_seq_cst, thread_scope_device);
-  int pk[6]; float pw[6], sum;
-  dt_route_row((const device atomic_uint*)LOGITS, (IMAGE[0] != 0u) ? BIAS_VL : BIAS, a.experts, a.topk, lane, pk, pw, sum);
-  if (lane == 0u) {
-    const float inv = a.scale / (sum + a.eps); uint ek[6], op[6];
-    for (uint k = 0u; k < a.topk; ++k) { PICK[k] = pk[k]; WTS[k] = pw[k] * inv; ek[k] = uint(pk[k]); op[k] = k; }
-    for (uint i = 1u; i < a.topk; ++i) {
-      const uint ke = ek[i], kp = op[i]; uint j = i;
-      while (j > 0u && ek[j - 1u] > ke) { ek[j] = ek[j - 1u]; op[j] = op[j - 1u]; --j; }
-      ek[j] = ke; op[j] = kp;
-    }
-    uint ns = 0u;
-    for (uint i = 0u; i < a.topk; ) {
-      uint j = i + 1u; while (j < a.topk && ek[j] == ek[i]) ++j;
-      slots[3u * ns] = ek[i]; slots[3u * ns + 1u] = i; slots[3u * ns + 2u] = j - i;
-      for (uint t = i; t < j; ++t) { pairs[t] = op[t]; where[op[t]] = t; }
-      ++ns; i = j;
-    }
-    nslots[0] = ns;
-  }
+  float s = 0.0f;
+  if (sg < 8u) for (uint i = t; i < dim; i += 256u) { const float y = hs[i >> 2u][i & 3u]; s = s + y * y; }
+  return dt_parts(s, part, lane, sg);
 }
 
 struct TfDtNormArgs { uint dim, rows; float eps; };
-struct TfDtPostArgs { uint dim, rows, topk; };
+struct TfDtPostArgs { uint dim, rows, topk, per_group; };
 
 inline float dt_pow2(int e) { return as_type<float>(uint(e + 127) << 23); }
 inline int dt_log2c(float v) { const uint b = as_type<uint>(v); return int((b >> 23) & 0xFFu) - 127 + ((b & 0x7FFFFFu) != 0u ? 1 : 0); }
@@ -338,17 +175,17 @@ inline bfloat4 dt_actq4(float4 v) {
   return bfloat4(r);
 }
 
-// 1024T bfloat4-vectorized register-only prenorm (128B TGSM, 1 barrier, 2 iters for dim<=8192).
+// 1024T bfloat4-vectorized prenorm (the row in threadgroup memory for the ordered sum, dim <= 5120).
 [[kernel, max_total_threads_per_threadgroup(1024)]] void tf_dsv41_prenorm_turbo(
     const device bfloat* X [[buffer(0)]], const device float* PRE [[buffer(1)]], const device float* Wt [[buffer(2)]],
     device bfloat* H [[buffer(3)]], device bfloat* HN [[buffer(4)]], device bfloat* HQ [[buffer(5)]],
     constant TfDtNormArgs& a [[buffer(6)]], uint r [[threadgroup_position_in_grid]],
     uint t [[thread_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]], uint sg [[simdgroup_index_in_threadgroup]]) {
   if (r >= a.rows) return;
-  threadgroup float part[32];
+  threadgroup float4 hs[1280]; threadgroup float part[8];
   const device bfloat* x = X + ulong(r) * 4u * a.dim; const device float* p = PRE + r * 4u;
   const float p0 = p[0], p1 = p[1], p2 = p[2], p3 = p[3];
-  float4 ys[2]; float ss = 0.0f;
+  float4 ys[2];
   _Pragma("clang loop unroll(full)") for (uint j = 0u; j < 2u; ++j) {
     const uint d4 = (j * 1024u + t) * 4u;
     if (d4 < a.dim) {
@@ -356,12 +193,10 @@ inline bfloat4 dt_actq4(float4 v) {
       const float4 x2 = float4(*(const device bfloat4*)(x + 2u * a.dim + d4)), x3 = float4(*(const device bfloat4*)(x + 3u * a.dim + d4));
       const bfloat4 yb = bfloat4(((p0 * x0 + p1 * x1) + p2 * x2) + p3 * x3);
       *(device bfloat4*)(H + ulong(r) * a.dim + d4) = yb;
-      const float4 y = float4(yb); ys[j] = y; ss += dot(y, y);
+      const float4 y = float4(yb); ys[j] = y; hs[d4 >> 2u] = y;
     } else ys[j] = float4(0.0f);
   }
-  ss = simd_sum(ss); if (lane == 0u) part[sg] = ss;
-  threadgroup_barrier(mem_flags::mem_threadgroup);
-  const float inv = precise::rsqrt(simd_sum(part[lane]) / float(a.dim) + a.eps);
+  const float inv = precise::rsqrt(dt_sumsq(hs, part, a.dim, t, lane, sg) / float(a.dim) + a.eps);
   _Pragma("clang loop unroll(full)") for (uint j = 0u; j < 2u; ++j) {
     const uint d4 = (j * 1024u + t) * 4u;
     if (d4 < a.dim) {
@@ -371,19 +206,23 @@ inline bfloat4 dt_actq4(float4 v) {
   }
 }
 
-// Vectorized bfloat4 combpost (routed sum + shared + hc_post, 4 elements/thread).
+// Vectorized bfloat4 combpost: the routed sum by expert group then the group tree, plus shared, then hc_post.
 [[kernel, max_total_threads_per_threadgroup(64)]] void tf_dsv41_combpost_turbo(
     const device bfloat* OUT [[buffer(0)]], const device uint* WHERE [[buffer(1)]], const device float* WTS [[buffer(2)]],
     const device bfloat* SH [[buffer(3)]], device bfloat* B [[buffer(4)]], const device bfloat* RES [[buffer(5)]],
     const device float* POST [[buffer(6)]], const device float* COMB [[buffer(7)]], device bfloat* Y [[buffer(8)]],
-    device float* YR [[buffer(9)]], constant TfDtPostArgs& a [[buffer(10)]], uint2 g [[thread_position_in_grid]]) {
+    device float* YR [[buffer(9)]], constant TfDtPostArgs& a [[buffer(10)]],
+    const device uint* IDS [[buffer(11)]], uint2 g [[thread_position_in_grid]]) {
   const uint d4 = g.x * 4u, r = g.y;
   if (d4 >= a.dim || r >= a.rows) return;
-  float4 acc = float4(0.0f);
+  float4 q[8] = {};
   for (uint k = 0u; k < a.topk; ++k) {
     const uint p = WHERE[r * a.topk + k];
-    if (p != 0xFFFFFFFFu) acc = fma(float4(WTS[r * a.topk + k]), float4(*(const device bfloat4*)(OUT + ulong(p) * a.dim + d4)), acc);
+    if (p == 0xFFFFFFFFu) continue;
+    const uint w = IDS[r * a.topk + k] / a.per_group;
+    q[w] = fma(float4(WTS[r * a.topk + k]), float4(*(const device bfloat4*)(OUT + ulong(p) * a.dim + d4)), q[w]);
   }
+  const float4 acc = ((q[0] + q[1]) + (q[2] + q[3])) + ((q[4] + q[5]) + (q[6] + q[7]));
   const ulong at = ulong(r) * a.dim + d4; *(device float4*)(YR + at) = acc;
   const bfloat4 bv = bfloat4(acc + float4(*(const device bfloat4*)(SH + at))); *(device bfloat4*)(B + at) = bv;
   const float4 b = float4(bv);
@@ -396,58 +235,3 @@ inline bfloat4 dt_actq4(float4 v) {
     *(device bfloat4*)(Y + ulong(r) * 4u * a.dim + k * a.dim + d4) = bfloat4(POST[r * 4u + k] * b + mm);
   }
 }
-
-struct TfDtMvArgs { uint k, n, rows; };
-
-// Coalesced uint4 BF16 decode matvec: 4 cols/TG (large N) and 4-SG K-split 1 col/TG (small N <= 1024).
-template <typename T, uint RB>
-[[kernel, max_total_threads_per_threadgroup(128)]] void tf_dsv41_bf16_mv_turbo(
-    const device uint4* X [[buffer(0)]], const device uint4* W [[buffer(1)]], device T* Y [[buffer(2)]],
-    constant TfDtMvArgs& a [[buffer(3)]], uint2 tg [[threadgroup_position_in_grid]],
-    uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) {
-  const uint n = tg.x * 4u + sg, r0 = tg.y * RB;
-  if (n >= a.n || r0 >= a.rows) return;
-  const uint nr = min(RB, a.rows - r0), k8 = a.k >> 3u;
-  const device uint4* Wn = W + ulong(n) * k8;
-  float acc[RB]; _Pragma("clang loop unroll(full)") for (uint r = 0u; r < RB; ++r) acc[r] = 0.0f;
-  for (uint i = lane; i < k8; i += 32u) {
-    const uint4 wv = Wn[i]; const float4 w0 = float4(as_type<bfloat4>(wv.xy)), w1 = float4(as_type<bfloat4>(wv.zw));
-    _Pragma("clang loop unroll(full)") for (uint r = 0u; r < RB; ++r) {
-      const uint4 xv = X[ulong(r0 + min(r, nr - 1u)) * k8 + i];
-      acc[r] += dot(float4(as_type<bfloat4>(xv.xy)), w0) + dot(float4(as_type<bfloat4>(xv.zw)), w1);
-    }
-  }
-  _Pragma("clang loop unroll(full)") for (uint r = 0u; r < RB; ++r) {
-    const float v = simd_sum(acc[r]);
-    if (lane == 0u && r < nr) Y[ulong(r0 + r) * a.n + n] = T(v);
-  }
-}
-
-template <typename T, uint RB>
-[[kernel, max_total_threads_per_threadgroup(128)]] void tf_dsv41_bf16_mv_ks4(
-    const device uint4* X [[buffer(0)]], const device uint4* W [[buffer(1)]], device T* Y [[buffer(2)]],
-    constant TfDtMvArgs& a [[buffer(3)]], uint2 tg [[threadgroup_position_in_grid]],
-    uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) {
-  const uint n = tg.x, r0 = tg.y * RB;
-  if (n >= a.n || r0 >= a.rows) return;
-  const uint nr = min(RB, a.rows - r0), k8 = a.k >> 3u;
-  const device uint4* Wn = W + ulong(n) * k8;
-  float acc[RB]; _Pragma("clang loop unroll(full)") for (uint r = 0u; r < RB; ++r) acc[r] = 0.0f;
-  for (uint i = sg * 32u + lane; i < k8; i += 128u) {
-    const uint4 wv = Wn[i]; const float4 w0 = float4(as_type<bfloat4>(wv.xy)), w1 = float4(as_type<bfloat4>(wv.zw));
-    _Pragma("clang loop unroll(full)") for (uint r = 0u; r < RB; ++r) {
-      const uint4 xv = X[ulong(r0 + min(r, nr - 1u)) * k8 + i];
-      acc[r] += dot(float4(as_type<bfloat4>(xv.xy)), w0) + dot(float4(as_type<bfloat4>(xv.zw)), w1);
-    }
-  }
-  threadgroup float red[RB][4];
-  _Pragma("clang loop unroll(full)") for (uint r = 0u; r < RB; ++r) { const float v = simd_sum(acc[r]); if (lane == 0u) red[r][sg] = v; }
-  threadgroup_barrier(mem_flags::mem_threadgroup);
-  if (sg == 0u && lane < nr) Y[ulong(r0 + lane) * a.n + n] = T((red[lane][0] + red[lane][1]) + (red[lane][2] + red[lane][3]));
-}
-
-#define TF_DT_MV(T, TN, RB) \
-  template [[host_name("tf_dsv41_bf16_mv_" TN "_r" #RB)]] [[kernel]] decltype(tf_dsv41_bf16_mv_turbo<T, RB>) tf_dsv41_bf16_mv_turbo<T, RB>; \
-  template [[host_name("tf_dsv41_bf16_mv_ks4_" TN "_r" #RB)]] [[kernel]] decltype(tf_dsv41_bf16_mv_ks4<T, RB>) tf_dsv41_bf16_mv_ks4<T, RB>;
-TF_DT_MV(float, "f32", 1) TF_DT_MV(float, "f32", 2) TF_DT_MV(float, "f32", 4) TF_DT_MV(float, "f32", 8)
-TF_DT_MV(bfloat, "bf16", 1) TF_DT_MV(bfloat, "bf16", 2) TF_DT_MV(bfloat, "bf16", 4) TF_DT_MV(bfloat, "bf16", 8)

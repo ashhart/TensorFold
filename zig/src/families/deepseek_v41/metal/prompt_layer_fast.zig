@@ -34,9 +34,7 @@ fn hcArgs(x: *const Px) cl.Hc {
 }
 
 fn encodeHcMix(x: *const Px, e: mtl.ComputeEncoder, x_in: Ref, w: [3]Ref, out: [3]Ref, rows: u32) void {
-    const h = hcArgs(x);
-    if (x.p.prefill_fused) |*p| if (pf.canHcMixNax(p, rows, h.dim)) return pf.hcmixNax(p, e, cv(pf.Ref, x_in), .{ cv(pf.Ref, w[0]), cv(pf.Ref, w[1]), cv(pf.Ref, w[2]) }, .{ cv(pf.Ref, out[0]), cv(pf.Ref, out[1]), cv(pf.Ref, out[2]) }, rows, h);
-    cl.hcmix(x.p, e, x_in, w, out, rows, h);
+    cl.hcmix(x.p, e, x_in, w, out, rows, hcArgs(x));
 }
 
 fn projDual(x: *const Px, e: mtl.ComputeEncoder, in: Ref, w0: weights.Fp8, out0: Ref, w1: weights.Fp8, out1: Ref, rows: u32) !void {
@@ -45,7 +43,7 @@ fn projDual(x: *const Px, e: mtl.ComputeEncoder, in: Ref, w0: weights.Fp8, out0:
     try x.proj(e, in, w1, out1, rows);
 }
 
-/// Fused attention input: NAX hcmix + fused hcpre+rmsnorm+actq (writes both s.hn and s.hq in one pass).
+/// Fused attention input: hcmix + fused hcpre+rmsnorm+actq (writes both s.hn and s.hq in one pass).
 pub fn attnInputFast(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Layer, io: Io, from: u32) bool {
     const p = if (x.p.prefill_fused) |*q| q else return false;
     const c = x.c;
@@ -77,7 +75,7 @@ pub fn hasFusedNorm(x: *const Px) bool {
     return x.p.prefill_fused != null and pf.canNorm(x.c.hidden);
 }
 
-/// Fused ffn_in (hcpost+hcpre+rmsnorm+actq + NAX hcmix) + MoE + vectorized joinpost.
+/// Fused ffn_in (hcpost+hcpre+rmsnorm+actq + hcmix) + MoE + vectorized joinpost.
 pub fn ffnAndPostFast(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Layer, io: Io, o: u32) !void {
     const p = &(x.p.prefill_fused.?);
     const c = x.c;
@@ -302,7 +300,7 @@ fn encodeRoutedAndSh2(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Lay
     e.barrier();
 }
 
-/// Overlapped FP8 MoE + deferred NAX hcmix + fused vectorized joinpost.
+/// Overlapped FP8 MoE + deferred hcmix + fused vectorized joinpost.
 fn moeAndPostFast(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Layer, io: Io, mix_f: [3]Ref, o: u32) !void {
     const c = x.c;
     const s = x.s;

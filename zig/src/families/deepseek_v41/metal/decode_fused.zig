@@ -7,7 +7,7 @@ const glue = @import("glue.zig");
 
 pub const Ref = glue.Ref;
 const NormArgs = extern struct { dim: u32, rows: u32, eps: f32 };
-const CombPreArgs = extern struct { dim: u32, rows: u32, topk: u32, eps: f32 };
+const CombPreArgs = extern struct { dim: u32, rows: u32, topk: u32, per_group: u32, eps: f32 };
 const NormKvArgs = extern struct { qdim: u32, kdim: u32, rows: u32, reps: u32, eps: f32 };
 const WqbArgs = extern struct { K: u32, N: u32, R: u32, hd: u32, positions: u32 };
 
@@ -96,7 +96,8 @@ pub fn combpostPrenorm(p: *const Pipelines, e: mtl.ComputeEncoder, r: fold.Route
         hn,
         hq,
     }, 0..) |rf, i| e.setBuffer(rf.buf, rf.off, i);
-    e.setValue(CombPreArgs{ .dim = dim, .rows = rows, .topk = r.topk, .eps = eps }, 15);
+    e.setValue(CombPreArgs{ .dim = dim, .rows = rows, .topk = r.topk, .per_group = r.per_group, .eps = eps }, 15);
+    e.setBuffer(r.ids.buf, r.ids.off, 16);
     e.dispatchGroups(mtl.Size.of(rows, 1, 1), mtl.Size.of(1024, 1, 1));
 }
 

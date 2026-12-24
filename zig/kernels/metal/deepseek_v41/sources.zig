@@ -48,11 +48,11 @@ pub const xdec = @embedFile("experts_mxfp4_dec.metal");
 pub const fp8_nax_dec = @embedFile("fp8_nax_dec.metal");
 /// DeepSeek V4.1 M5+ dense FP8 NAX32 wq_b of the DSpark drafter (1..16 rows), a library apart from fast1.
 pub const fp8_dec_turbo = @embedFile("fp8_dec_turbo.metal");
-/// DeepSeek V4.1 M5+ lossless decode turbo: hcmix_part, LBF11 head, gate plans, prenorm, combpost, BF16 mv.
+/// DeepSeek V4.1 M5+ lossless decode turbo: hcmix_part, LBF11 head, prenorm, combpost.
 pub const decode_turbo = @embedFile("decode_turbo.metal");
 /// DeepSeek V4.1 M5+ fused decode kernels (postnorm, combpost+prenorm, hcpre+norm, normq+kv, argmax, DSpark wq_b).
 pub const decode_fused = segs_h ++ @embedFile("decode_fused.metal");
-/// DeepSeek V4.1 M5+ lossless fused prefill kernels (NAX hcmix, prenorm+actq, post+prenorm+actq, joinpost).
+/// DeepSeek V4.1 M5+ lossless fused prefill kernels (prenorm+actq, post+prenorm+actq, joinpost).
 pub const prefill_fused = @embedFile("prefill_fused.metal");
 /// DeepSeek-V4.1 sparse-attention indexer top-512 over fp32 score rows.
 pub const topk512 = @embedFile("topk512.metal");
