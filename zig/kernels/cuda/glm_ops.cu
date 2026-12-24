@@ -2,6 +2,7 @@
 
 #include <cuda_bf16.h>
 #include <stdint.h>
+#include "glm_loop.cuh"
 #include "glm_pdl.cuh"
 
 constexpr long long PAGE = 512;  // rows a KV page holds

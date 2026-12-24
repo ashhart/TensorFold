@@ -8,18 +8,30 @@ const Gpu = check.Gpu;
 
 const tail = 8; // the reference keeps each pass's last rows
 const Prompt = struct { name: []const u8, len: usize };
-const prompts = [_]Prompt{ .{ .name = "short", .len = 100 }, .{ .name = "window", .len = 128 }, .{ .name = "long", .len = 2300 } };
+const prompts = [_]Prompt{ .{ .name = "short", .len = 100 }, .{ .name = "window", .len = 128 }, .{ .name = "long", .len = 2300 }, .{ .name = "wrap", .len = 2500 } };
 
-/// Root mean square distance of `x` from `want`, over `want`'s own.
-fn distance(x: []const f32, want: []const f32) f64 {
-    var d: f64 = 0;
-    var n: f64 = 0;
-    for (x, want) |a, b| {
-        d += (@as(f64, a) - b) * (@as(f64, a) - b);
-        n += @as(f64, b) * b;
+/// Squared distances from the fp32 reference, summed over rows: this engine's, its bf16 run's, and fp32's own size.
+const Sums = struct {
+    ours: f64 = 0,
+    theirs: f64 = 0,
+    size: f64 = 0,
+
+    fn add(s: *Sums, got: []const f32, near: []const f32, want: []const f32) void {
+        for (got, near, want) |g, n, w| {
+            s.ours += (@as(f64, g) - w) * (@as(f64, g) - w);
+            s.theirs += (@as(f64, n) - w) * (@as(f64, n) - w);
+            s.size += @as(f64, w) * w;
+        }
     }
-    return @sqrt(d / n);
-}
+
+    /// Our distance is at most `most` times the bf16 reference's: the same arithmetic in another order.
+    fn within(s: Sums, most: f64, name: []const u8) !void {
+        const ours = @sqrt(s.ours / s.size);
+        const theirs = @sqrt(s.theirs / s.size);
+        try check.expect(ours <= most * theirs, "{s}: {e:.3} from fp32, the bf16 reference {e:.3}", .{ name, ours, theirs });
+        check.pass("{s}: {e:.3} from fp32, the bf16 reference {e:.3}", .{ name, ours, theirs });
+    }
+};
 
 fn floats(a: std.mem.Allocator, ck: *core.Checkpoint, name: []const u8) ![]f32 {
     const x = try ck.get(name);
@@ -31,10 +43,11 @@ fn floats(a: std.mem.Allocator, ck: *core.Checkpoint, name: []const u8) ![]f32 {
 /// The last row's picked tokens, as the last layer attended them, against the fp32 reference's.
 fn picks(gpu: Gpu, a: std.mem.Allocator, e: *glm.engine.Engine, fp32: *core.Checkpoint, name: []const u8, layer: u32, rows: usize) !void {
     const w = e.c.i_topk;
+    const lists = if (layer < e.c.loop.prelude) e.bp.dsa else e.bp.loop.?.lists(&e.c, e.bp.dsa, layer);
     var count: i32 = 0;
-    try gpu.d.check(gpu.d.api.cuMemcpyDtoH_v2(&count, e.bp.dsa.counts + (rows - 1) * 4, 4), "cuMemcpyDtoH");
+    try gpu.d.check(gpu.d.api.cuMemcpyDtoH_v2(&count, lists.counts + (rows - 1) * 4, 4), "cuMemcpyDtoH");
     const got = try a.alloc(i32, w);
-    try gpu.d.check(gpu.d.api.cuMemcpyDtoH_v2(got.ptr, e.bp.dsa.tokens + (rows - 1) * w * 4, w * 4), "cuMemcpyDtoH");
+    try gpu.d.check(gpu.d.api.cuMemcpyDtoH_v2(got.ptr, lists.tokens + (rows - 1) * w * 4, w * 4), "cuMemcpyDtoH");
     const x = try fp32.get(try std.fmt.allocPrint(a, "{s}.step0.picks{d}", .{ name, layer }));
     const want = try a.alloc(i32, x.bytes.len / 4);
     @memcpy(std.mem.sliceAsBytes(want), x.bytes);
@@ -45,7 +58,79 @@ fn picks(gpu: Gpu, a: std.mem.Allocator, e: *glm.engine.Engine, fp32: *core.Chec
     std.debug.print("{s} after run {d}: {d} picks, {d} of them not the reference's\n", .{ name, layer, count, other });
 }
 
-/// `glm-loop-check <ckpt> <refs> <layers>`: prompt rows after the first `layers` runs; refs holds fp32/ and bf16/.
+const Refs = struct { fp32: *core.Checkpoint, bf16: *core.Checkpoint };
+
+/// The last `n` of `rows` rows at `hidden` against the reference's `name`: at most twice its bf16 run's distance.
+fn compare(gpu: Gpu, a: std.mem.Allocator, e: *glm.engine.Engine, refs: Refs, hidden: u64, rows: usize, n: usize, name: []const u8, pooled: *Sums) !void {
+    const D = e.c.hidden;
+    const half = try a.alloc(u16, n * D);
+    const got = try a.alloc(f32, n * D);
+    try e.stream.synchronize();
+    try gpu.d.check(gpu.d.api.cuMemcpyDtoH_v2(half.ptr, hidden + (rows - n) * D * 2, half.len * 2), "cuMemcpyDtoH");
+    for (got, half) |*f, h| f.* = @bitCast(@as(u32, h) << 16);
+    const all = try floats(a, refs.fp32, name);
+    const want = all[all.len - got.len ..];
+    const near = try floats(a, refs.bf16, name);
+    var one: Sums = .{};
+    one.add(got, near[near.len - got.len ..], want);
+    pooled.add(got, near[near.len - got.len ..], want);
+    try one.within(2, name);
+}
+
+/// The second key set of one looped layer, row by row as each was first listed: later lists must reach the same bytes.
+const Shadow = struct {
+    layer: u32,
+    rows: std.AutoHashMapUnmanaged(usize, []const u8) = .empty,
+
+    /// The last row's list at position `q`: the first cycle's keys, then the last 128 positions' own rows, unchanged.
+    fn verify(x: *Shadow, gpu: Gpu, a: std.mem.Allocator, f: *const glm.forward.Forward, e: *glm.engine.Engine, rows: usize) !void {
+        const c = &e.c;
+        const r = f.ranks[0];
+        const k: glm.dsa_block.Kernels = .{ .set = f.set(), .ops = f.m.ops() };
+        try glm.loop.keyLists(k, f.stream, r, x.layer, rows);
+        try f.stream.synchronize();
+        const q = r.st.pos + rows - 1;
+        const w = c.keyWidth() + c.loop.window;
+        const list = try a.alloc(i32, w);
+        var count: i32 = 0;
+        try gpu.d.check(gpu.d.api.cuMemcpyDtoH_v2(&count, r.b.dsa.counts + (rows - 1) * 4, 4), "cuMemcpyDtoH");
+        try gpu.d.check(gpu.d.api.cuMemcpyDtoH_v2(list.ptr, r.b.dsa.tokens + (rows - 1) * w * 4, w * 4), "cuMemcpyDtoH");
+        const own = @min(q + 1, c.loop.window);
+        const first = @min(q + 1, c.keyWidth());
+        try check.expect(count == first + own, "layer {d} at {d}: {d} keys, not {d} and {d}", .{ x.layer, q, count, first, own });
+        for (list[0..first], 0..) |t, i| try check.expect(t >= 0 and t <= q and (q >= c.keyWidth() or t == i), "layer {d} at {d}: key {d} is row {d}", .{ x.layer, q, i, t });
+        for (list[first..][0..own], 0..) |t, i| {
+            const p = q + 1 - own + i;
+            const row = try a.alloc(u8, c.latentRow() * 2);
+            const at = @as(i64, @intCast(r.st.caches[x.layer].lc)) + @as(i64, t) * @as(i64, @intCast(row.len));
+            try gpu.d.check(gpu.d.api.cuMemcpyDtoH_v2(row.ptr, @intCast(at), row.len), "cuMemcpyDtoH");
+            const had = try x.rows.getOrPut(a, p);
+            if (!had.found_existing) {
+                try check.expect(!std.mem.allEqual(u8, row, 0), "layer {d} at {d}: position {d}'s own key was never written", .{ x.layer, q, p });
+                had.value_ptr.* = row;
+            } else try check.expect(std.mem.eql(u8, had.value_ptr.*, row), "layer {d} at {d}: position {d}'s own key is not the row written for it", .{ x.layer, q, p });
+        }
+    }
+};
+
+/// One-token steps on the reference's ids from the prompt's end; with `drafts`, wrong rows follow each and are dropped.
+fn steps(gpu: Gpu, a: std.mem.Allocator, e: *glm.engine.Engine, refs: Refs, p: Prompt, ids: []const u32, drafts: usize, shadows: []Shadow) !void {
+    var one: [1]glm.forward.Rank = undefined;
+    const f = e.view(&e.bd, &one);
+    var pooled: Sums = .{};
+    for (1..141) |step| {
+        var window: [8]i32 = @splat(7);
+        window[0] = @intCast(ids[p.len + step - 1]);
+        try f.run(window[0 .. 1 + drafts]);
+        for ([_]usize{ 1, 27, 28, 29, 60, 61, 62, 140 }) |s| if (s == step)
+            try compare(gpu, a, e, refs, e.bd.hidden, 1, 1, try std.fmt.allocPrint(a, "{s}.step{d}.final", .{ p.name, step }), &pooled);
+        if (drafts == 0) for (shadows) |*x| try x.verify(gpu, a, &f, e, 1);
+        try f.commit(1);
+    }
+    try pooled.within(1.25, try std.fmt.allocPrint(a, "{s}: the steps together", .{p.name})); // one row's near-tied picks average out
+}
+
+/// `glm-loop-check <ckpt> <refs> <layers>`: a prompt after `layers` runs; with every layer, 140 steps too.
 pub fn run(gpu: Gpu, checkpoint: []const u8, refs: []const u8, layers_text: []const u8) !void {
     var arena = std.heap.ArenaAllocator.init(gpu.gpa);
     defer arena.deinit();
@@ -66,7 +151,6 @@ pub fn run(gpu: Gpu, checkpoint: []const u8, refs: []const u8, layers_text: []co
     defer e.deinit();
     const loop = e.c.loop;
     try check.expect(loop.body > 0, "glm-loop-check takes a glm_loop checkpoint", .{});
-    try check.expect(layers <= loop.prelude + loop.body, "{d} layers go past the loop's first cycle", .{layers});
     var fp32 = try core.Checkpoint.openModelPrefix(gpu.gpa, gpu.io, try std.fs.path.join(a, &.{ refs, "fp32" }), "");
     defer core.checkpoint.cache.close(&fp32);
     var bf16 = try core.Checkpoint.openModelPrefix(gpu.gpa, gpu.io, try std.fs.path.join(a, &.{ refs, "bf16" }), "");
@@ -74,23 +158,20 @@ pub fn run(gpu: Gpu, checkpoint: []const u8, refs: []const u8, layers_text: []co
     const ids_t = try fp32.get("ids");
     const ids = try a.alloc(u32, ids_t.bytes.len / 4);
     @memcpy(std.mem.sliceAsBytes(ids), ids_t.bytes);
-    const D = e.c.hidden;
-    const half = try a.alloc(u16, tail * D);
-    const got = try a.alloc(f32, tail * D);
-    for (prompts) |p| {
+    const both: Refs = .{ .fp32 = &fp32, .bf16 = &bf16 };
+    const whole = layers == e.c.layers;
+    for ([_]usize{ 0, 3 }) |drafts| for (prompts) |p| {
+        if (drafts > 0 and !whole) continue;
         try e.begin(null);
         _ = try e.prefill(ids[0..p.len], null, null, null);
         const rows = if (p.len % glm.engine.prompt_rows == 0) glm.engine.prompt_rows else p.len % glm.engine.prompt_rows;
-        try e.stream.synchronize();
-        try gpu.d.check(gpu.d.api.cuMemcpyDtoH_v2(half.ptr, e.bp.hidden + (rows - tail) * D * 2, half.len * 2), "cuMemcpyDtoH");
-        for (got, half) |*f, h| f.* = @bitCast(@as(u32, h) << 16);
-        if (p.len > e.c.i_topk) try picks(gpu, a, e, &fp32, p.name, layers - 1, rows);
-        const name = try std.fmt.allocPrint(a, "{s}.step0.run{d}", .{ p.name, layers - 1 });
-        const want = try floats(a, &fp32, name);
-        const ours = distance(got, want);
-        const theirs = distance(try floats(a, &bf16, name), want);
-        // twice the bf16 reference's own distance from fp32: the same arithmetic in another order, not another function
-        try check.expect(ours <= 2 * theirs, "{s} after run {d}: {e:.3} from fp32, the bf16 reference {e:.3}", .{ p.name, layers - 1, ours, theirs });
-        check.pass("{s} after run {d}: {e:.3} from fp32, the bf16 reference {e:.3}", .{ p.name, layers - 1, ours, theirs });
-    }
+        if (p.len > e.c.i_topk and !whole) try picks(gpu, a, e, &fp32, p.name, layers - 1, rows);
+        const name = if (whole) try std.fmt.allocPrint(a, "{s}.step0.final", .{p.name}) else try std.fmt.allocPrint(a, "{s}.step0.run{d}", .{ p.name, layers - 1 });
+        var pass: Sums = .{};
+        try compare(gpu, a, e, both, e.bp.hidden, rows, tail, name, &pass);
+        if (!whole) continue;
+        var shadows = [_]Shadow{ .{ .layer = loop.prelude }, .{ .layer = loop.prelude + loop.body - 1 } };
+        try steps(gpu, a, e, both, p, ids, drafts, &shadows);
+        if (drafts == 0) check.pass("{s}: every key list of 140 steps reaches the rows written for it, layers {d} and {d}", .{ p.name, shadows[0].layer, shadows[1].layer });
+    };
 }

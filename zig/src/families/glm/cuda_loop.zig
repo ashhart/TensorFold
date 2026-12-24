@@ -1,0 +1,246 @@
+//! GLM-5.4's loop on CUDA: its middle layers run twice, the second cycle on the first's keys plus a window of its own.
+const std = @import("std");
+const cuda = @import("cuda");
+const core = @import("core");
+const cuda_pdl = @import("cuda_pdl.zig");
+const cfg = @import("config.zig");
+const dsa_block = @import("cuda_dsa_block.zig");
+const fw = @import("cuda_forward.zig");
+const glue = @import("cuda_glue.zig");
+const latent = @import("cuda_latent.zig");
+const weights = @import("cuda_weights.zig");
+
+/// Rows each second key set holds: a prompt chunk's, the window before it and a verify window's rollback, and room.
+pub const key_rows = 2560;
+/// The rows before a pass a rebase keeps: the window its first row reads, and a verify window's rolled back rows.
+const keep_rows = 128 + fw.window_rows;
+/// torch.nn.functional.rms_norm's default epsilon on a bf16 tensor, which the gate's norm takes.
+const gate_eps: f32 = 0.0078125;
+
+fn has(c: *const cfg.Config) bool {
+    return c.loop.body > 0;
+}
+
+/// The settings whose paths do not carry the second key set yet, refused before anything loads.
+pub fn refused(c: *const cfg.Config, layers: usize, o: anytype) !void {
+    if (!has(c)) return;
+    const s = &o.settings;
+    if (s.pages or s.kv8 or s.solo or s.pair or s.graphs or s.kv_host != 0 or s.kv_split or o.mtp or o.drafter) return error.LoopSetting;
+    if (layers != c.layers and layers > c.loop.prelude + c.loop.body) return error.LoopCutShort; // a cut inside the coda
+}
+
+/// The two cycles' gates, each uploaded as [hidden weights | bias] bf16; zeros without a loop.
+pub fn loadGates(L: anytype, io: std.Io, dir: []const u8) !void {
+    const c = &L.w.config;
+    if (!has(c)) return;
+    var ck = try core.Checkpoint.openModelPrefix(L.gpa, io, dir, "loop_region_gate_1_");
+    defer core.checkpoint.cache.close(&ck);
+    for (&L.w.loop_gates, 0..) |*g, i| {
+        var name: [40]u8 = undefined;
+        const w = try ck.get(try std.fmt.bufPrint(&name, "loop_region_gate_1_{d}.weight", .{i}));
+        if (w.numel() != c.hidden) return error.UnexpectedTensor;
+        try L.whole(w, .bf16);
+        const b = try ck.get(try std.fmt.bufPrint(&name, "loop_region_gate_1_{d}.bias", .{i}));
+        if (b.numel() != 1) return error.UnexpectedTensor;
+        try L.whole(b, .bf16);
+        g.* = try L.put("loop_gate.{d}", .{i});
+    }
+}
+
+/// A sequence's second key sets, one a looped layer: rows [base, base + key_rows) of each.
+pub const Keys = struct {
+    buf: cuda.DeviceBuffer,
+    row: usize,
+    base: usize = 0,
+    end: usize = 0, // rows written: a pass starts at or before it
+
+    fn stride(row: usize) usize {
+        return (key_rows + 1) * row; // a spare row, to start a whole number of rows from the layer's first cache
+    }
+
+    pub fn init(d: *const cuda.Driver, c: *const cfg.Config) !?Keys {
+        if (!has(c)) return null;
+        const row = c.latentRow() * 2;
+        return .{ .buf = try cuda.DeviceBuffer.alloc(d, c.loop.body * stride(row)), .row = row };
+    }
+
+    /// Bytes from `lc` to `p`: the driver may place either first.
+    fn apart(p: u64, lc: u64) !i64 {
+        return (std.math.cast(i64, p) orelse return error.LoopKeysTooFar) - (std.math.cast(i64, lc) orelse return error.LoopKeysTooFar);
+    }
+
+    /// Looped layer `i`'s set, a whole number of rows from `lc`, so one token list reaches both.
+    fn at(k: *const Keys, i: usize, lc: u64) !u64 {
+        const p = k.buf.ptr + i * stride(k.row);
+        const past = @mod(try apart(p, lc), @as(i64, @intCast(k.row)));
+        const set = if (past == 0) p else p + (k.row - @as(u64, @intCast(past)));
+        const rows = @divExact(try apart(set, lc), @as(i64, @intCast(k.row)));
+        if (@abs(rows) > std.math.maxInt(i32) - key_rows) return error.LoopKeysTooFar; // a list's entries are i32
+        return set;
+    }
+
+    /// Room for `rows` rows at `pos`; when they run past the end, the rows a pass still reads move to the front.
+    fn ready(k: *Keys, stream: cuda.Stream, caches: []const dsa_block.Caches, pos: usize, rows: usize) !void {
+        if (pos == 0) {
+            k.base = 0;
+            k.end = 0;
+        }
+        if (pos > k.end or pos < k.base or (k.base > 0 and pos - k.base < 127)) return error.LoopKeysMissing;
+        if (rows > key_rows - keep_rows) return error.BadWindow;
+        if (pos + rows > k.base + key_rows) {
+            const nb = pos - keep_rows; // past key_rows, so past keep_rows
+            const d = k.buf.d;
+            for (caches, 0..) |c, i| {
+                const p = try k.at(i, c.lc);
+                try d.check(d.api.cuMemcpyDtoDAsync_v2(p, p + (nb - k.base) * k.row, keep_rows * k.row, stream.handle), "cuMemcpyDtoDAsync");
+            }
+            k.base = nb;
+        }
+        k.end = pos + rows;
+    }
+};
+
+/// The loop's scratch beside a Buffers: each indexed looped layer's picks until the second cycle, a cycle's input rows.
+pub const Scratch = struct {
+    buf: cuda.DeviceBuffer,
+    picks: u64, // i32 [indexed looped layers][rows][index_topk]
+    picked: u64, // i32 [indexed looped layers][rows]
+    input: u64, // bf16 [rows][hidden]
+    rows: usize,
+
+    pub fn init(d: *const cuda.Driver, c: *const cfg.Config, rows: usize) !?Scratch {
+        if (!has(c)) return null;
+        const n = group(c, c.loop.prelude + c.loop.body - 1) + 1;
+        const bytes = n * rows * c.keyWidth() * 4;
+        const buf = try cuda.DeviceBuffer.alloc(d, bytes + n * rows * 4 + rows * c.hidden * 2);
+        return .{ .buf = buf, .picks = buf.ptr, .picked = buf.ptr + bytes, .input = buf.ptr + bytes + n * rows * 4, .rows = rows };
+    }
+
+    /// `s` with its token lists at looped layer `j`'s own place, where its second cycle finds them.
+    pub fn lists(x: *const Scratch, c: *const cfg.Config, s: dsa_block.Scratch, j: u32) dsa_block.Scratch {
+        var out = s;
+        out.tokens = x.picks + group(c, j) * x.rows * c.keyWidth() * 4;
+        out.counts = x.picked + group(c, j) * x.rows * 4;
+        return out;
+    }
+};
+
+/// Looped layer `j`'s place among the looped layers that pick for themselves: its indexed layer's.
+fn group(c: *const cfg.Config, j: u32) usize {
+    var n: usize = 0;
+    for (c.loop.prelude + 1..j + 1) |i| n += @intFromBool(!c.shared.isSet(i));
+    return n;
+}
+
+/// The unpieced walk over the layer runs, each site as Forward.whole's; GLM-5.3's walks stay as they are.
+pub fn whole(f: *const fw.Forward, R: usize) !void {
+    const c = &f.ranks[0].w.config;
+    const loop = c.loop;
+    const layers: u32 = @intCast(f.ranks[0].w.layers.len);
+    const runs = if (layers == c.layers) loop.runs() else layers;
+    for (f.ranks) |r| {
+        if (r.segs.len > 0) return error.LoopSetting;
+        try r.st.loop.?.ready(f.stream, r.st.caches[@min(loop.prelude, layers)..@min(loop.prelude + loop.body, layers)], r.st.pos, R);
+    }
+    for (0..runs) |i| {
+        const run: u32 = @intCast(i);
+        const j = loop.layerOf(run);
+        const looped = run >= loop.prelude and run < loop.prelude + loop.body * loop.cycles;
+        const cycle = if (looped) (run - loop.prelude) / loop.body else 0;
+        if (looped and j == loop.prelude) for (f.ranks) |r|
+            try f.d.check(f.d.api.cuMemcpyDtoDAsync_v2(r.b.loop.?.input, r.b.x, R * c.hidden * 2, f.stream.handle), "cuMemcpyDtoDAsync");
+        for (f.ranks) |r| {
+            const l = r.w.layers[j];
+            try f.pre(r, l.attn_hc, l.in_norm, R);
+            const k: dsa_block.Kernels = .{ .set = f.set(), .ops = f.m.ops(), .prof = f.prof, .split = f.indexSplit(r), .columns = f.dsaColumns(r) };
+            const s = if (looped) r.b.loop.?.lists(c, r.b.dsa, j) else r.b.dsa;
+            const a = l.mixer.mla;
+            if (cycle == 0) {
+                const nch = @min(latent.chunksFor(r.st.pos + R), r.b.nch);
+                try dsa_block.body(k, f.stream, a, r.st.caches[j], s, r.b.normed, c.hidden, R, r.st.pos_dev, r.st.pos, nch, r.b.part_rows);
+            } else try second(k, f.stream, a, r, j, R);
+            try dsa_block.fill(f.set(), f.stream, a, r.b.dsa, 0, R, fw.Forward.slot(r, R));
+        }
+        try resolve(f, R);
+        for (f.ranks) |r| {
+            const l = r.w.layers[j];
+            try f.pre(r, l.ffn_hc, l.post_norm, R);
+            try f.ffn(r, l, R, fw.Forward.slot(r, R));
+        }
+        try resolve(f, R);
+        if (looped and j + 1 == loop.prelude + loop.body) if (layers == c.layers) for (f.ranks) |r|
+            try gate(f, r, cycle, R);
+    }
+    for (f.ranks) |r| try glue.streamMean(f.set(), f.stream, r.b.x, r.b.hidden, R, c.hidden, c.hc);
+}
+
+fn resolve(f: *const fw.Forward, R: usize) !void {
+    if (!try @import("cuda_boundary.zig").resolvePost(f, R)) for (f.ranks) |r| try f.post(r, R);
+}
+
+/// The attention of a looped layer's second cycle up to its out_proj.
+fn second(k: dsa_block.Kernels, stream: cuda.Stream, layer: dsa_block.Layer, r: fw.Rank, j: u32, rows: usize) !void {
+    const c = &r.w.config;
+    const st = r.st;
+    const s = r.b.dsa;
+    var l = layer;
+    l.index.own = false; // it reads the first cycle's picks, and keeps no index keys
+    try dsa_block.prepareKernels(k, stream, l, s, r.b.normed, c.hidden, rows, false);
+    const first = st.caches[j].lc;
+    const keys = &st.loop.?;
+    const set = try keys.at(j - c.loop.prelude, first);
+    const own: dsa_block.Caches = .{ .lc = set -% keys.base * keys.row, .ik = 0, .ig = 0, .pk = 0, .pk_rows = 0 };
+    try dsa_block.writeLatent(k.set, stream, l, own, s, .{}, st.pos_dev, rows);
+    try dsa_block.ropeQueries(k.set, stream, l, s, rows, st.pos_dev);
+    try keyLists(k, stream, r, j, rows);
+    try latent.sparseAttentionFormat(k.set, stream, s.qa, first, 0, .{}, s.tokens, s.counts, c.keyWidth() + c.loop.window, s.partials, s.ol, rows, l.heads, l.row(), l.scale());
+    try latent.expandV(k.set, stream, s.ol, l.wv, s.vn, rows, l.heads, l.dv, l.lw);
+}
+
+/// Looped layer `j`'s second cycle's key lists for the pass's rows into the scratch's token lists (tf_glm_loop_tokens).
+pub fn keyLists(k: dsa_block.Kernels, stream: cuda.Stream, r: fw.Rank, j: u32, rows: usize) !void {
+    const c = &r.w.config;
+    const st = r.st;
+    const s = r.b.dsa;
+    const picked = r.b.loop.?.lists(c, s, j);
+    const first = st.caches[j].lc;
+    const keys = &st.loop.?;
+    const set = try keys.at(j - c.loop.prelude, first);
+    const w = c.keyWidth();
+    // without a chosen list the first cycle attended every key
+    const chosen = dsa_block.sparseRows(r.w.layers[j].mixer.mla, st.pos, rows);
+    const shift = @divExact(try Keys.apart(set, first), @as(i64, @intCast(keys.row))) - @as(i64, @intCast(keys.base));
+    var a: cuda.Args = .{};
+    inline for (.{ if (chosen) picked.tokens else 0, if (chosen) picked.counts else 0, @as(c_int, @intCast(w)), st.pos_dev, @as(c_longlong, shift), @as(c_int, @intCast(c.loop.window)), s.tokens, s.counts }) |v| a.add(v);
+    try cuda_pdl.launch(try k.ops.function("tf_glm_loop_tokens"), .{ .grid = .{ .x = @intCast(rows) }, .block = .{ .x = 128 } }, stream, &a);
+}
+
+/// A cycle's end: its rows blended with the rows it started from (tf_glm_loop_gate).
+fn gate(f: *const fw.Forward, r: fw.Rank, cycle: u32, rows: usize) !void {
+    const c = &r.w.config;
+    const g = r.w.loop_gates[cycle];
+    if (g == 0) return error.NoLoopGates;
+    var a: cuda.Args = .{};
+    inline for (.{ r.b.loop.?.input, r.b.x, g, g + c.hidden * 2, @as(c_int, @intCast(c.hidden)), gate_eps }) |v| a.add(v);
+    try cuda_pdl.launch(try f.m.ops().function("tf_glm_loop_gate"), .{ .grid = .{ .x = @intCast(rows) }, .block = .{ .x = 256 } }, f.stream, &a);
+}
+
+test "GLM-5.4 config: each looped layer finds its indexed layer's picks, seven lists for the release" {
+    var c: cfg.Config = .{ .layers = 78, .loop = .{ .prelude = 26, .body = 28, .coda = 24 } };
+    for (0..78) |i| if (i > 2 and (i < 6 or (i - 6) % 4 != 0)) c.shared.set(i);
+    try std.testing.expectEqual(@as(usize, 0), group(&c, 26));
+    try std.testing.expectEqual(@as(usize, 0), group(&c, 29));
+    try std.testing.expectEqual(@as(usize, 1), group(&c, 30));
+    try std.testing.expectEqual(@as(usize, 6), group(&c, 53));
+}
+
+test "GLM-5.4 config: a second key set lies whole rows from its first cache, either side, and inside its own bytes" {
+    const row = 1152;
+    const k: Keys = .{ .buf = .{ .ptr = 0x7000000, .len = 28 * Keys.stride(row), .d = undefined }, .row = row };
+    for ([_]u64{ 0x100, 0x500100, 0x6ffff00, 0x8000000, 0x9000100 }) |lc| for (0..28) |i| {
+        const p = try k.at(i, lc);
+        try std.testing.expectEqual(@as(i64, 0), @rem(try Keys.apart(p, lc), row));
+        try std.testing.expect(p >= k.buf.ptr + i * Keys.stride(row) and p + key_rows * row <= k.buf.ptr + (i + 1) * Keys.stride(row));
+    };
+    try std.testing.expectError(error.LoopKeysTooFar, k.at(0, 0x4000_0000_0000));
+}
