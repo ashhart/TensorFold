@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Defer drafted prefillStep reuse marks until drafter sync and pre-open restored drafter lanes (#7701). Thanks to @lotar.
+
 - core(fitq): add FITQ 2.0 container reader, 16-code decoder, golden fixtures, and CLI info (Refs #11417) (#11425). Thanks to @cantkow.
 
 - hip(flashnext): opt-in bit-exact async PLE n-gram pipe (#7890). Thanks to @jayleaton.
