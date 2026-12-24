@@ -117,15 +117,25 @@ fn teardownTest(b: *std.Build, step: *std.Build.Step) void {
     xpu.addImport("core", core);
     const images = b.createModule(.{ .root_source_file = b.addWriteFiles().add("xpu_inkling2_images.zig", "") });
     const lanes = b.createModule(.{ .root_source_file = b.path("zig/src/core/lanes/lanes.zig"), .target = host, .optimize = .Debug, .link_libc = true });
+    const imports: []const std.Build.Module.Import = &.{ .{ .name = "core", .module = core }, .{ .name = "xpu", .module = xpu }, .{ .name = "ze", .module = ze }, .{ .name = "lanes", .module = lanes }, .{ .name = "xpu_inkling2_images", .module = images } };
     const run = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("zig/src/families/inkling2/xpu_teardown_test.zig"),
         .target = host,
         .optimize = .Debug,
         .link_libc = true,
-        .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "xpu", .module = xpu }, .{ .name = "ze", .module = ze }, .{ .name = "lanes", .module = lanes }, .{ .name = "xpu_inkling2_images", .module = images } },
+        .imports = imports,
     }), .filters = &.{"inkling2 xpu teardown:"} }));
     b.step("test-inkling2-xpu-teardown-host", "Inkling 2 XPU teardown: the stream drains before any release, or all is kept").dependOn(&run.step);
     step.dependOn(&run.step);
+    const staging = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/src/families/inkling2/xpu_staging_test.zig"),
+        .target = host,
+        .optimize = .Debug,
+        .link_libc = true,
+        .imports = imports,
+    }), .filters = &.{"inkling2 xpu staging:"} }));
+    b.step("test-inkling2-xpu-staging-host", "Inkling 2 XPU host staging: a copy's host memory is kept until its wait is known").dependOn(&staging.step);
+    step.dependOn(&staging.step);
 }
 
 /// The tree's `core` (checkpoint readers and all), as the other XPU runners build it.
