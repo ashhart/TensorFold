@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- metal: extract shared vision_ops GEMM set and compute dispatch helpers (#10910). Thanks to @lxman.
+
 - dsv41(cuda): wire opt-in unified-memory SSD routed-expert residency (Slice 3) (#11571). Thanks to @lxman.
 
 - flashnext: the MTP head's streams by row through the lease's pages, no per-lane block outside the pool (#2444 P3, F2 part c) (#11406). Thanks to @jschmied.
