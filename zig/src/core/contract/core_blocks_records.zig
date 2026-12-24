@@ -1,4 +1,4 @@
-//! The core Metal blocks' launches (block_rows, moe_sigmoid, row_glue, nvfp4_round, sparse_rows): threads, tg bytes.
+//! The core Metal blocks' launches (block_rows, moe_sigmoid, row_glue, nvfp4_round, sparse_rows, page_skip).
 const std = @import("std");
 const M = @import("limits.zig").MetalLaunch;
 
@@ -17,6 +17,13 @@ pub const records = [_]M{
     .{ .name = "core sel tf_index_scores_rows", .threads = 64, .tg_memory = 4096, .reserved = 64 },
     .{ .name = "core sel tf_topk_rows", .threads = 256, .tg_memory = 1072, .reserved = 256 },
     .{ .name = "core sel tf_index_lists", .threads = 256, .tg_memory = 0, .reserved = 256 },
+    .{ .name = "core skip tf_page_skip_seal", .threads = 32, .tg_memory = 0, .reserved = 32 },
+    .{ .name = "core skip tf_page_skip_bound", .threads = 32, .tg_memory = 0, .reserved = 32 },
+    .{ .name = "core skip tf_page_skip_first", .threads = 32, .tg_memory = 0, .reserved = 32 },
+    .{ .name = "core skip tf_page_skip_near", .threads = 32, .tg_memory = 0, .reserved = 32 },
+    .{ .name = "core skip tf_page_skip_split", .threads = 32, .tg_memory = 0, .reserved = 32 },
+    .{ .name = "core skip tf_page_skip_merge", .threads = 32, .tg_memory = 0, .reserved = 32 },
+    .{ .name = "core skip tf_page_skip_rest", .threads = 32, .tg_memory = 0, .reserved = 32 },
 };
 
 test "the core Metal blocks' launches fit every Apple family" {

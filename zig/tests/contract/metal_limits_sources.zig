@@ -4,7 +4,7 @@ const tf = @import("tensorfold");
 const sources = @import("kernel_sources");
 const limits = @import("contract").limits;
 
-/// Core block rows, sigmoid MoE, row glue, the NVFP4 round, selection; null lets unrelated core launches continue.
+/// Core block rows, sigmoid MoE, row glue, NVFP4, selection, page skipping; null lets other launches continue.
 pub fn core(a: std.mem.Allocator, d: limits.MetalLaunch, comptime assemble: bool) !?[]const u8 {
     if (std.mem.startsWith(u8, d.name, "core rows ")) {
         if (!assemble) return "";
@@ -21,6 +21,10 @@ pub fn core(a: std.mem.Allocator, d: limits.MetalLaunch, comptime assemble: bool
     if (std.mem.startsWith(u8, d.name, "core sel ")) {
         if (!assemble) return "";
         return try tf.sparse_rows_metal.source(a, 0);
+    }
+    if (std.mem.startsWith(u8, d.name, "core skip ")) {
+        if (!assemble) return "";
+        return try tf.page_skip_metal.source(a, .{ .query_heads = 8, .kv_heads = 2, .head_dim = 128, .capacity = 4096, .output = .bf16 });
     }
     if (std.mem.startsWith(u8, d.name, "core glue ")) {
         if (!assemble) return "";

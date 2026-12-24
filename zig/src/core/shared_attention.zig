@@ -20,15 +20,20 @@ pub const Shape = struct {
 };
 pub const Ref = struct { buf: mtl.Buffer, off: usize = 0 };
 /// 256-key chunks covering `keys` (tf_shared_lane_attention_split's TF_CHUNK).
-fn chunksOf(keys: usize) usize {
+pub fn chunksOf(keys: usize) usize {
     return (keys + 255) / 256;
 }
-const Args = extern struct { rows: u32, keys: u32 = 0, mask_stride: u32 = 0, heads: u32 = 0, scale_bits: u32 = 0 };
+pub const Args = extern struct { rows: u32, keys: u32 = 0, mask_stride: u32 = 0, heads: u32 = 0, scale_bits: u32 = 0 };
 
 pub fn source(a: std.mem.Allocator, s: Shape) ![]u8 {
+    return sourceOf(a, s, sources.core_shared_attention);
+}
+
+/// `text` compiled for a shape: this file's kernels, or page_skip_metal.zig's beside them.
+pub fn sourceOf(a: std.mem.Allocator, s: Shape, text: []const u8) ![]u8 {
     try s.validate();
     return std.fmt.allocPrint(a, "#define TF_QH {d}\n#define TF_KVH {d}\n#define TF_D {d}\n#define TF_OUT {s}\n{s}", .{
-        s.query_heads, s.kv_heads, s.head_dim, if (s.output == .f32) "float" else "bfloat", sources.core_shared_attention,
+        s.query_heads, s.kv_heads, s.head_dim, if (s.output == .f32) "float" else "bfloat", text,
     });
 }
 
@@ -70,8 +75,8 @@ pub const Attention = struct {
         p.part.deinit();
     }
 
-    /// Encode 256-key chunks and merge their fp32 partials in chunk order.
-    pub fn encodeSplit(p: Attention, e: mtl.ComputeEncoder, rows: usize, keys: usize, stride: usize, scale: f32, q: Ref, k: Ref, v: Ref, mask: Ref, out: Ref) !void {
+    /// Refuses a view the masked kernels cannot take, or gives their arguments.
+    pub fn view(p: Attention, rows: usize, keys: usize, stride: usize, scale: f32, q: Ref, k: Ref, v: Ref, mask: Ref, out: Ref) !Args {
         if (rows == 0 or rows > 16 or keys == 0 or keys > p.shape.capacity or stride < keys or stride > std.math.maxInt(u32) or
             !std.math.isFinite(scale)) return error.InvalidAttentionView;
         try check(q, rows * p.shape.query_heads * p.shape.head_dim * 2, 2);
@@ -83,7 +88,12 @@ pub const Attention = struct {
         try disjoint(out, k);
         try disjoint(out, v);
         try disjoint(out, mask);
-        const args = Args{ .rows = @intCast(rows), .keys = @intCast(keys), .mask_stride = @intCast(stride), .scale_bits = @bitCast(scale) };
+        return .{ .rows = @intCast(rows), .keys = @intCast(keys), .mask_stride = @intCast(stride), .scale_bits = @bitCast(scale) };
+    }
+
+    /// Encode 256-key chunks and merge their fp32 partials in chunk order.
+    pub fn encodeSplit(p: Attention, e: mtl.ComputeEncoder, rows: usize, keys: usize, stride: usize, scale: f32, q: Ref, k: Ref, v: Ref, mask: Ref, out: Ref) !void {
+        const args = try p.view(rows, keys, stride, scale, q, k, v, mask, out);
         e.setPipeline(p.split);
         for ([_]Ref{ q, k, v, mask }, 0..) |r, i| e.setBuffer(r.buf, r.off, i);
         e.setValue(args, 4);
@@ -99,20 +109,10 @@ pub const Attention = struct {
 
     /// Q is rotated, cached K was rotated at append; no causal mask is inferred: mask[row*stride+key] decides.
     pub fn encode(p: Attention, e: mtl.ComputeEncoder, rows: usize, keys: usize, stride: usize, scale: f32, q: Ref, k: Ref, v: Ref, mask: Ref, out: Ref) !void {
-        if (rows == 0 or rows > 16 or keys == 0 or keys > p.shape.capacity or stride < keys or stride > std.math.maxInt(u32) or
-            !std.math.isFinite(scale)) return error.InvalidAttentionView;
-        try check(q, rows * p.shape.query_heads * p.shape.head_dim * 2, 2);
-        try check(out, rows * p.shape.query_heads * p.shape.head_dim * p.outputBytes(), p.outputBytes());
-        try check(k, keys * p.shape.kv_heads * p.shape.head_dim * 2, 2);
-        try check(v, keys * p.shape.kv_heads * p.shape.head_dim * 2, 2);
-        try check(mask, try std.math.mul(usize, rows, stride), 1);
-        try disjoint(out, q);
-        try disjoint(out, k);
-        try disjoint(out, v);
-        try disjoint(out, mask);
+        const args = try p.view(rows, keys, stride, scale, q, k, v, mask, out);
         e.setPipeline(p.attend);
         for ([_]Ref{ q, k, v, mask }, 0..) |r, i| e.setBuffer(r.buf, r.off, i);
-        e.setValue(Args{ .rows = @intCast(rows), .keys = @intCast(keys), .mask_stride = @intCast(stride), .scale_bits = @bitCast(scale) }, 4);
+        e.setValue(args, 4);
         e.setBuffer(out.buf, out.off, 5);
         e.dispatchGroups(mtl.Size.of(p.shape.query_heads, rows, 1), mtl.Size.of(32, 1, 1));
     }
@@ -166,7 +166,8 @@ pub const Attention = struct {
     }
 };
 
-fn check(r: Ref, need: usize, alignment: usize) !void {
+/// Refuses a misaligned offset, or a buffer with under `need` bytes past it.
+pub fn check(r: Ref, need: usize, alignment: usize) !void {
     if (r.off % alignment != 0) return error.MisalignedAttentionBuffer;
     const len = r.buf.length();
     if (r.off > len or need > len - r.off) return error.AttentionBufferTooSmall;

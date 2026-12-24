@@ -68,8 +68,10 @@ fn projections(s: *Set) !void {
     };
     const attention = @import("../src/core/shared_attention.zig");
     for (std.enums.values(attention.Output)) |out| {
-        const text = try attention.source(s.a, .{ .query_heads = 8, .kv_heads = 2, .head_dim = 128, .capacity = 4096, .output = out });
-        try s.addFrom("core", "shared-attention", &.{ks.core_shared_attention}, text, .{ .language = mtl.mlx().language, .math_functions = .precise });
+        const shape: attention.Shape = .{ .query_heads = 8, .kv_heads = 2, .head_dim = 128, .capacity = 4096, .output = out };
+        const precise: mtl.CompileOptions = .{ .language = mtl.mlx().language, .math_functions = .precise };
+        try s.addFrom("core", "shared-attention", &.{ks.core_shared_attention}, try attention.source(s.a, shape), precise);
+        try s.addFrom("core", "page-skip", &.{ks.core_page_skip}, try @import("../src/core/page_skip_metal.zig").source(s.a, shape), precise);
     }
     const route = @import("../src/core/moe_route.zig");
     for ([_]route.Shape{ .{ .hidden = 4096, .experts = 288, .topk = 8 }, .{ .hidden = 4096, .experts = 128, .topk = 8, .out_bf16 = true }, .{ .hidden = 6144, .experts = 128, .topk = 4 } }) |shape|
