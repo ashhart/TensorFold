@@ -1,4 +1,4 @@
-# Boot trace
+# Boot trace and startup ceilings
 
 `tensorfold serve MODEL --trace-boot` prints where the start's time went: one line once the server accepts connections, and one when the first token of any reply lands.
 It is off by default.
@@ -53,10 +53,64 @@ Times are nanoseconds.
 A phase has `start_ns`, `end_ns`, `busy_ns` (its time as described above), `calls` (its spans) and `open` (spans still running at ready).
 The `first_token` record repeats the ready record's numbers with `phases.first_token` filled in.
 
+## Startup ceilings
+
+`tools/bench_startup_gate.py` fails when a build gets larger or slower to start than the ceilings in `tools/bench_startup_budgets.json`.
+It needs macOS or Linux and Python 3.9 or newer.
+
+```sh
+python3 tools/bench_startup_gate.py zig-out/native/bin/tensorfold-native
+python3 tools/bench_startup_gate.py zig-out/native/bin/tensorfold-native --model "$MODEL"
+```
+
+The first checks the size of the binary, `--version` and `--help`.
+The second also starts a server on a local checkpoint, asks it for one token and stops it.
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | Every number is within its ceiling |
+| 1 | At least one is over |
+| 2 | Something could not be measured or has no ceiling |
+
+Each case runs once uncounted, then five times (`--runs`); times are medians, memory is the largest.
+Every run is a new process with an empty home folder.
+Of the caller's environment it gets only `PATH`, `TMPDIR`, library paths, the choice of GPU and `WSL_DISTRO_NAME`, so no other setting of yours changes a result.
+The uncounted run leaves the binary, and weights that fit in memory, in the page cache, so this is not a first start after a reboot.
+
+A server start reports these besides each phase as `<phase>_ms`:
+
+| Metric | Meaning |
+| --- | --- |
+| `launch_ms` | From launching the process to seeing its ready record |
+| `ready_ms` | `ready_ns` from that record |
+| `before_main_ms` | The difference: loading the process, and up to a few milliseconds of the gate noticing the record |
+| `other_ms` | `unattributed_ns` from that record |
+| `ready_rss_mb`, `peak_rss_mb` | Resident memory at ready, and the most before it stopped |
+
+MB is 1,000,000 bytes.
+On Linux the kernel counts the gate's own memory in a child's peak, so a peak below that cannot be seen there.
+
+### Setting them
+
+A ceiling has a `max`, a `note` saying where the number is from, and a `basis`: `measured`, or `target` for one chosen before any run.
+Profiles are named for the platform, such as `darwin-arm64` or `linux-x86_64`; `--profile` picks another.
+A server's ceilings fit one checkpoint on one kind of machine, so give each its own profile.
+They must include `ready_ms`, `ready_rss_mb` and `peak_rss_mb`.
+
+`--propose` prints ceilings that far above the run, and at least 2 ms or 2 MB, instead of judging it:
+
+```sh
+python3 tools/bench_startup_gate.py zig-out/native/bin/tensorfold-native --model "$MODEL" --propose 20
+```
+
+Review them and commit them to the file.
+The gate never changes the file itself.
+
 ## Host checks
 
-This needs no GPU and no model:
+Neither needs a GPU or a model:
 
 ```sh
 zig build test-boot-profile-host
+python3 -m unittest discover -s tools/tests -p "test_bench_startup_gate.py"
 ```
