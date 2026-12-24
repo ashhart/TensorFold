@@ -285,13 +285,13 @@ pub const Boot = struct {
         switch (plan) {
             .safetensors => {
                 const total_ram = mtl.ResidencySet.totalRam() orelse 0;
-                const scale_budget: usize = if (total_ram >= 384 << 30) 8 << 30 else 0;
+                const ram = engramRamDefaults(total_ram);
+                const scale_budget: usize = ram.scale_budget;
                 // the row caches hold a 256th of RAM at most, shared by the layers (520 bytes a slot); no RAM: no cap
                 const cache_budget: ?u64 = if (total_ram > 0) total_ram / 256 else null;
                 // the first Engram layer's whole table mapped and paged in, only on Macs with the RAM to spare
                 const pin_budget = eng_st.resolvePinBudget(total_ram, b.device.allocated(), kv_reserve);
-                const default_cap: u32 = if (total_ram >= 384 << 30) 16_777_216 else 4_194_304;
-                const cap = try environment.read(u32, "TF_DSV41_ENGRAM_CACHE", default_cap);
+                const cap = try environment.read(u32, "TF_DSV41_ENGRAM_CACHE", ram.cache_slots);
                 b.st_rows = try eng_st.SafetensorsRows.open(b.a, pack, b.eng.layer_ids, .{ .cache_slots = cap, .max_ram_scale_bytes = scale_budget, .max_ram_cache_bytes = cache_budget, .max_ram_pin_bytes = pin_budget });
                 std.log.info("dsv41 metal: Engram rows streamed directly from safetensors shards ({d} records a layer cached, cache RAM budget {d} MiB a layer, scale RAM budget {d} GiB, first layer pinned: {s})", .{ b.st_rows.?.cacheSlots(), (cache_budget orelse 0) / @as(u64, b.eng.layer_ids.len) >> 20, scale_budget >> 30, if (b.st_rows.?.isPinned(0)) "yes" else "no" });
                 return .{ .a = b.a, .host = &b.eng, .source = b.st_rows.?.source(), .stats = &b.st_rows.?.stats };
@@ -495,8 +495,30 @@ test "engram map (TF_DSV41_ENGRAM_DIR) alone resolves the map and restores both 
     };
 }
 
+/// Engram safetensors defaults by RAM: 8 GiB of scales preloaded from 192 GiB, and each layer's row cache slots.
+pub fn engramRamDefaults(total_ram: u64) struct { scale_budget: usize, cache_slots: u32 } {
+    const gib: u64 = 1 << 30;
+    if (total_ram >= 384 * gib) return .{ .scale_budget = 8 << 30, .cache_slots = 16_777_216 };
+    if (total_ram >= 192 * gib) return .{ .scale_budget = 8 << 30, .cache_slots = 8_388_608 };
+    return .{ .scale_budget = 0, .cache_slots = 4_194_304 };
+}
+
+test "dsv41 metal Engram RAM defaults: scales preload from 192 GiB, row slots by RAM within the cache's clamp" {
+    const gib: u64 = 1 << 30;
+    for ([_]u64{ 0, 64 * gib, 191 * gib, 192 * gib, 256 * gib, 383 * gib, 384 * gib, 512 * gib }, [_]u64{ 0, 0, 0, 8, 8, 8, 8, 8 }, [_]u32{
+        4_194_304, 4_194_304, 4_194_304, 8_388_608, 8_388_608, 8_388_608, 16_777_216, 16_777_216,
+    }) |ram, scales_gib, slots| {
+        const d = engramRamDefaults(ram);
+        try std.testing.expectEqual(scales_gib * gib, d.scale_budget);
+        try std.testing.expectEqual(slots, d.cache_slots);
+        try std.testing.expect(d.cache_slots <= eng_st.max_cache_slots and std.math.isPowerOfTwo(d.cache_slots));
+    }
+}
+
 pub const default_cache_min: u64 = 4 << 30;
 pub const default_cache_max: u64 = 16 << 30;
+/// From a 440 GiB working set the auto-sized prompt cache may reach 32 GiB.
+pub const large_cache_max: u64 = 32 << 30;
 pub const cache_margin: u64 = 2 << 30;
 
 /// Prompt-cache budget: tails hold 0, explicit values pass through, null auto-sizes safely.
@@ -506,13 +528,19 @@ pub fn resolveCacheBytes(tail: bool, asked: ?u64, used: u64, working_set: u64) u
     if (working_set == 0) return default_cache_min;
     const room = working_set -| used -| cache_margin;
     if (room == 0) return 0;
-    return @min(room, @min(default_cache_max, @max(default_cache_min, room / 2)));
+    const cap_max: u64 = if (working_set >= 440 << 30) large_cache_max else default_cache_max;
+    return @min(room, @min(cap_max, @max(default_cache_min, room / 2)));
 }
 
 test "dsv41 metal prompt cache: default auto-sizes safely from working set, 0 and tails opt out" {
     const gib: u64 = 1 << 30;
     // Large Mac (384 GiB working set, 210 GiB used): auto-sized cap reaches 16 GiB.
     try std.testing.expectEqual(16 * gib, resolveCacheBytes(false, null, 210 * gib, 384 * gib));
+    // 440 GiB working set and up: 32 GiB at most (half the room below it); 439 GiB keeps 16 GiB.
+    try std.testing.expectEqual(32 * gib, resolveCacheBytes(false, null, 210 * gib, 440 * gib));
+    try std.testing.expectEqual(16 * gib, resolveCacheBytes(false, null, 210 * gib, 439 * gib));
+    try std.testing.expectEqual(20 * gib, resolveCacheBytes(false, null, 398 * gib, 440 * gib));
+    try std.testing.expectEqual(32 * gib, resolveCacheBytes(false, null, 210 * gib, 512 * gib));
     // Mid Mac (230 GiB working set, 210 GiB used -> 18 GiB room): half room = 9 GiB.
     try std.testing.expectEqual(9 * gib, resolveCacheBytes(false, null, 210 * gib, 230 * gib));
     // Tight Mac (230 GiB working set, 226 GiB used -> 2 GiB room): clamps to 2 GiB instead of hardcoding 4 GiB.
