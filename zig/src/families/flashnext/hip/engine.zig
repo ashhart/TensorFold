@@ -8,6 +8,7 @@ const model = @import("model.zig");
 const loader = @import("load.zig");
 const tables = @import("tables.zig");
 const tables_bf16 = @import("tables_bf16.zig");
+const ple_pipe = @import("ple_pipe.zig");
 const cache = @import("cache.zig");
 const forward = @import("forward.zig");
 const head_mod = @import("head.zig");
@@ -66,6 +67,7 @@ pub const Engine = struct {
     keep: std.heap.ArenaAllocator,
     weights: loader.Weights,
     tables: tables.Tables,
+    ple_pipe: ?*ple_pipe.Pipe = null,
     host: forward.Host,
     /// Where the last forward's staged span starts (its end is `host.used`): the next prompt stages past it.
     stage_from: usize = 0,
@@ -108,6 +110,7 @@ pub const Engine = struct {
         var own: hip.Startup = .{ .link = if (o.world > 1) (o.group orelse return error.NoGroup).link() else null };
         const steps = o.startup orelse &own;
         const tail_on = try @import("sys").environment.read(bool, "TF_FLASHNEXT_HIP_TAIL_GRAPH", false);
+        const async_ple_on = try @import("sys").environment.read(bool, "TF_HIP_ASYNC_PLE", false);
         const e = try gpa.create(Engine);
         e.stage_from = 0;
         errdefer gpa.destroy(e);
@@ -168,12 +171,9 @@ pub const Engine = struct {
         e.qk = w;
         errdefer for (&e.qk) |*b| b.free();
         e.weights.model.qk = .{ .q = e.qk[0].base(), .k = e.qk[1].base(), .eps = c.eps };
-        e.host = .{
-            .gpa = gpa,
-            .d = &e.driver,
-            .staging = try hip.HostBuffer.alloc(&e.driver, try forward.hostStagingBytes(&e.weights.model, &e.tables, @max(e.o.chunk, forward.max_segs * cache.max_window), staging_bytes)),
-            .tables = &e.tables,
-        };
+        e.ple_pipe = if (async_ple_on and e.weights.model.ple.layer > 0) try ple_pipe.Pipe.init(gpa, io, &e.driver, &e.tables, e.o.chunk) else null;
+        errdefer if (e.ple_pipe) |pp| pp.deinit();
+        e.host = .{ .gpa = gpa, .d = &e.driver, .staging = try hip.HostBuffer.alloc(&e.driver, try forward.hostStagingBytes(&e.weights.model, &e.tables, @max(e.o.chunk, forward.max_segs * cache.max_window), staging_bytes)), .tables = &e.tables, .ple_pipe = e.ple_pipe };
         errdefer e.host.staging.free();
         e.eos = e.tables.hasher.ref.eos;
         e.narrowed = null;
@@ -231,6 +231,7 @@ pub const Engine = struct {
         if (e.votes) |*v| v.deinit();
         e.drawer.deinit();
         e.arena.deinit();
+        if (e.ple_pipe) |pp| pp.deinit();
         e.host.staging.free();
         e.tables.deinit(e.keep.allocator());
         for (&e.qk) |*b| b.free();
@@ -419,15 +420,17 @@ pub const Engine = struct {
         errdefer held.drop(); // a stage's deferred ids are this call's until the forward takes them
         // with the GPU idle no forward hides the gather: it waits for the layers before the n-gram layer instead
         const idle = try e.stream.done();
+        const later = idle or e.host.asyncPleEligible(&e.weights.model, &segs, false);
         if (e.host.used <= half) {
             e.host.used = half; // the last forward's span is in [stage_from, used): below half
             e.host.limit = len;
-            held.stage = forward.stageWith(&e.weights.model, &e.host, &segs, false, idle) catch |err| if (err == error.StagingTooSmall) null else return err;
+            held.stage = forward.stageWith(&e.weights.model, &e.host, &segs, false, later) catch |err| if (err == error.StagingTooSmall) null else return err;
         } else if (e.stage_from >= half) {
             e.host.used = 0;
             e.host.limit = e.stage_from;
-            held.stage = forward.stageWith(&e.weights.model, &e.host, &segs, false, idle) catch |err| if (err == error.StagingTooSmall) null else return err;
+            held.stage = forward.stageWith(&e.weights.model, &e.host, &segs, false, later) catch |err| if (err == error.StagingTooSmall) null else return err;
         }
+        if (held.stage) |st| if (st.async_ple) try e.ple_pipe.?.prefetch(c.id, c.len, c.history, tokens);
         try e.stream.synchronize();
         e.host.limit = len;
         e.arena.reset();

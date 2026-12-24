@@ -12,6 +12,7 @@ pub const cache = @import("hip/cache.zig");
 pub const kv_host = @import("hip/kv_host.zig");
 pub const kv_pages = @import("hip/kv_pages.zig");
 pub const tables = @import("hip/tables.zig");
+pub const ple_pipe = @import("hip/ple_pipe.zig");
 pub const forward = @import("hip/forward.zig");
 pub const mixers = @import("hip/mixers.zig");
 pub const engine = @import("hip/engine.zig");
@@ -70,4 +71,6 @@ test {
     _ = @import("hip/gdn_batch.zig");
     _ = @import("hip/qsa_batch.zig");
     _ = @import("hip/ple_layer.zig");
+    _ = ple_pipe;
+    _ = @import("hip/ple_pipe_test.zig");
 }
