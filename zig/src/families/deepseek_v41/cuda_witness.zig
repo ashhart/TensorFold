@@ -7,7 +7,7 @@ const Allocator = std.mem.Allocator;
 const field = weights_witness.field;
 const quiet = @import("builtin").is_test; // a test's stderr is the build runner's channel
 
-/// Before the load: the flag, one rank and text, nothing learned or steered (DSpark is checked once loaded).
+/// Before the load: the flag, one rank and text, nothing learned or steered (`Excluded` is checked once loaded).
 pub fn wanted(o: api.Open) bool {
     return weights_witness.wanted(o);
 }
@@ -117,17 +117,35 @@ pub const Device = struct { name: []const u8 = "", capability: u64 = 0, driver: 
 
 pub const Witness = weights_witness.Witness(Backend);
 
-/// After the load: the path, or feature_excluded when DSpark loaded; false: no path (unsupported_path).
-pub fn bind(w: *Witness, config_json: []const u8, world: u32, drafting: bool, device: Device, words: [4]u64) !bool {
+/// What a loaded engine runs that its witness does not bind: DSpark, or prepared images (TF_DSV41_PREPARED*).
+pub const Excluded = enum {
+    dspark,
+    prepared,
+
+    /// Prepared images first: their weights, and under _ONLY their config, are not the checkpoint files hashed.
+    pub fn of(prepared: bool, drafting: bool) ?Excluded {
+        return if (prepared) .prepared else if (drafting) .dspark else null;
+    }
+
+    fn why(e: Excluded) []const u8 {
+        return switch (e) {
+            .dspark => "this engine loaded DSpark; the witness reads feature_excluded (serve with --no-drafts)",
+            .prepared => "this engine loaded prepared images; the witness reads feature_excluded (unset TF_DSV41_PREPARED and TF_DSV41_PREPARED_ONLY)",
+        };
+    }
+};
+
+/// After the load: the path, or feature_excluded when `excluded` names a part; false: no path (unsupported_path).
+pub fn bind(w: *Witness, config_json: []const u8, world: u32, excluded: ?Excluded, device: Device, words: [4]u64) !bool {
     if (w.backend.engram == null) { // synthetic Engram rows are not the model's table
         if (!quiet) std.log.warn("execution witness: no Engram tables (--dsv41-engram-dir); the witness reads unsupported_path", .{});
         return false;
     }
     w.path = try pathOf(w.arena.allocator(), config_json, world) orelse return false;
-    if (drafting) { // the loaded engine drafts with DSpark: on the path, never hashed
+    if (excluded) |e| { // on the path, never hashed
         w.state = .{ .unknown = .feature_excluded };
         w.begun = true;
-        if (!quiet) std.log.warn("execution witness: this engine loaded DSpark; the witness reads feature_excluded (serve with --no-drafts)", .{});
+        if (!quiet) std.log.warn("execution witness: {s}", .{e.why()});
         return true;
     }
     w.backend.device = .{ .name = try w.arena.allocator().dupe(u8, device.name), .capability = device.capability, .driver = device.driver };
@@ -175,7 +193,7 @@ fn bindLoaded(w: *Witness, m: anytype, io: std.Io, dir: []const u8) !bool {
     const device: Device = .{ .name = m.ctx.name(&name) catch "GPU", .capability = try m.ctx.capability(), .driver = @intCast(try m.ctx.d.version()) };
     const sms: u64 = @intCast(try m.ctx.attribute(.multiprocessor_count));
     const world: u32 = @intCast(m.f.comm.world());
-    return bind(w, config, world, m.draftPass() != null, device, .{ sms, @intCast(m.f.opts.limit), m.slots, world });
+    return bind(w, config, world, .of(m.prepared, m.draftPass() != null), device, .{ sms, @intCast(m.f.opts.limit), m.slots, world });
 }
 
 /// A captured set's manifest and each cubin it names, as the native CUDA witness reads them.
@@ -284,28 +302,42 @@ test "DeepSeek execution witness: binds the assets, kernels and the config's Eng
     try std.testing.expectError(error.FileNotFound, digest(&b, a, io));
 }
 
-test "DeepSeek execution witness: bind takes the path, DSpark reads feature_excluded, no Engram or another world none" {
+test "DeepSeek execution witness: bind takes the path, DSpark or prepared images read feature_excluded, no Engram or another world none" {
     const exl3 =
         \\{"model_type":"deepseek_v41","quantization_config":{"quant_method":"exl3","avg_bits":2.92}}
     ;
     const device: Device = .{ .name = "GB10", .capability = 121, .driver = 13000 };
-    const Case = struct { engram: ?[]const u8, world: u32, drafting: bool, bound: bool, excluded: bool };
+    const Case = struct { engram: ?[]const u8, world: u32, prepared: bool = false, drafting: bool = false, bound: bool };
     for ([_]Case{
-        .{ .engram = "/e", .world = 1, .drafting = false, .bound = true, .excluded = false },
-        .{ .engram = "/e", .world = 1, .drafting = true, .bound = true, .excluded = true },
-        .{ .engram = null, .world = 1, .drafting = false, .bound = false, .excluded = false },
-        .{ .engram = "/e", .world = 2, .drafting = false, .bound = false, .excluded = false },
+        .{ .engram = "/e", .world = 1, .bound = true },
+        .{ .engram = "/e", .world = 1, .drafting = true, .bound = true },
+        .{ .engram = "/e", .world = 1, .prepared = true, .bound = true },
+        .{ .engram = "/e", .world = 1, .prepared = true, .drafting = true, .bound = true },
+        .{ .engram = null, .world = 1, .bound = false },
+        .{ .engram = "/e", .world = 2, .bound = false },
     }) |c| {
         var w: Witness = .{ .gpa = std.testing.allocator, .io = std.testing.io, .arena = .init(std.testing.allocator), .dir = "", .stamps = &.{}, .backend = .{ .engram = c.engram } };
         defer w.arena.deinit();
-        try std.testing.expectEqual(c.bound, try bind(&w, exl3, c.world, c.drafting, device, .{ 48, 32768, 1, c.world }));
+        try std.testing.expectEqual(c.bound, try bind(&w, exl3, c.world, .of(c.prepared, c.drafting), device, .{ 48, 32768, 1, c.world }));
         if (!c.bound) continue;
         try std.testing.expectEqualStrings("deepseek_v41-flash/cuda/tp1/exl3-2.92bpw/text", w.path.?);
-        if (c.excluded) {
+        if (c.prepared or c.drafting) {
             try std.testing.expectEqual(api.execution_witness.Reason.feature_excluded, w.state.unknown);
         } else {
             try std.testing.expect(w.state == .pending);
             try std.testing.expectEqualStrings("GB10", w.backend.device.name);
         }
     }
+}
+
+test "DeepSeek execution witness: boot marks prepared-only and any image read back, and the served engine's bind reads it" {
+    const model = @embedFile("cuda_model.zig");
+    try std.testing.expect(std.mem.indexOf(u8, model, "m.prepared = prepared_boot != null or (cache != null and cache.?.stats.hits > 0);") != null);
+    const Loaded = struct { prepared: bool, drafting: bool, want: ?Excluded };
+    for ([_]Loaded{
+        .{ .prepared = false, .drafting = false, .want = null },
+        .{ .prepared = false, .drafting = true, .want = .dspark },
+        .{ .prepared = true, .drafting = false, .want = .prepared },
+        .{ .prepared = true, .drafting = true, .want = .prepared },
+    }) |l| try std.testing.expectEqual(l.want, Excluded.of(l.prepared, l.drafting));
 }
