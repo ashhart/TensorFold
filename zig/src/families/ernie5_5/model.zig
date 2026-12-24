@@ -401,7 +401,9 @@ pub const Model = struct {
         // the HCA lists (one for every HCA layer) on the stream, after the last call's kernels read theirs
         try m.checkPeer();
         const width = m.store.width();
-        const local = try hca_local.choose(c, n, width, call, m.split, if (m.peer) |peer| peer.rank else null);
+        // an odd call's padding row must fit too
+        const rank = if (m.peer != null and n + n % 2 <= m.rows) m.peer.?.rank else null;
+        const local = try hca_local.choose(c, n, width, call, m.split, rank);
         try m.k.index.hcaLists(s, m.store, p0, n, m.hb.tok, m.hb.cnt);
         const nch = (width + hca_cuda.hca.chunk - 1) / hca_cuda.hca.chunk;
         var cur: usize = 0;
@@ -500,7 +502,7 @@ pub const Model = struct {
                     try forward.moeFfn(k, m.moeKernels(), s, c, f, m.mb, m.h, m.x, n);
                 } else if (local) |p| {
                     const comm = m.peer.?.comm;
-                    const wire: moe_local.Wire = .{ .rank = m.peer.?.rank, .world = comm.world(), .rows = p.count, .latent = c.moe.latent };
+                    const wire: moe_local.Wire = .{ .rank = m.peer.?.rank, .world = comm.world(), .rows = p.slot, .total = n, .latent = c.moe.latent };
                     try forward.moeShared(k, m.moeKernels(), s, c, f, m.mb, m.h, n);
                     try moe_local.parts(m.moeKernels(), s, c, f, m.mb, wire);
                     try moe_local.trade(comm, s.handle, m.mb.halves, wire);

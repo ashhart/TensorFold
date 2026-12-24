@@ -16,6 +16,8 @@ pub const Plan = struct {
     local: bool,
     first: usize,
     count: usize,
+    /// The rows of a rank's slot, alike on both: an odd call leaves the second's last one as padding past the call.
+    slot: usize,
     qrn: usize,
     pos: usize,
     cnt: usize,
@@ -37,12 +39,13 @@ pub const Plan = struct {
             if (!std.meta.eql(p, try plan(n, width, rank))) return error.InvalidRows;
             return;
         }
-        if (n <= 8 or p.count != n / 2 or n % 2 != 0 or p.first != rank * p.count) return error.InvalidRows;
+        if (n <= 8 or p.slot != (n + 1) / 2 or p.first != rank * p.slot) return error.InvalidRows;
+        if (p.count != @min(p.slot, n - p.first)) return error.InvalidRows;
         if (p.pos != 4 * p.first or p.cnt != p.pos or p.tok != width * p.pos) return error.InvalidRows;
         if (p.qrn != 2048 * p.first or p.x != 8192 * p.first) return error.InvalidRows;
-        if (p.o[0] != 0 or p.o[1] != n * head_bytes / 2) return error.InvalidRows;
-        if (p.z_stride != n * z_bytes / 2 or p.wb_stride != n * hidden * 2) return error.InvalidRows;
-        if (p.ops[0].kind != .hidden_bf16 or p.ops[0].bytes != n * hidden) return error.InvalidRows;
+        if (p.o[0] != 0 or p.o[1] != p.count * head_bytes) return error.InvalidRows;
+        if (p.z_stride != p.count * z_bytes or p.wb_stride != p.count * hidden * 4) return error.InvalidRows;
+        if (p.ops[0].kind != .hidden_bf16 or p.ops[0].bytes != p.slot * hidden * 2) return error.InvalidRows;
     }
 };
 
@@ -51,16 +54,18 @@ fn checkShape(n: usize, width: usize, rank: usize) Error!void {
         return error.InvalidRows;
 }
 
-/// Real TP=2 only. Odd batches and verify windows keep the two original gathers.
+/// Real TP=2 only. Verify windows keep the two original gathers.
 pub fn plan(n: usize, width: usize, rank: usize) Error!Plan {
     try checkShape(n, width, rank);
-    const local = n > 8 and n % 2 == 0;
-    const count = if (local) n / 2 else n;
-    const first = if (local) rank * count else 0;
+    const local = n > 8;
+    const slot = if (local) (n + 1) / 2 else n;
+    const first = if (local) rank * slot else 0;
+    const count = @min(slot, n - first);
     return .{
         .local = local,
         .first = first,
         .count = count,
+        .slot = slot,
         .qrn = first * 1024 * 2,
         .pos = first * 4,
         .cnt = first * 4,
@@ -70,7 +75,7 @@ pub fn plan(n: usize, width: usize, rank: usize) Error!Plan {
         .z_stride = count * z_bytes,
         .wb_stride = count * hidden * 4,
         .ops = .{
-            if (local) .{ .kind = .hidden_bf16, .bytes = count * hidden * 2 } else .{ .kind = .z_f32, .bytes = n * z_bytes },
+            if (local) .{ .kind = .hidden_bf16, .bytes = slot * hidden * 2 } else .{ .kind = .z_f32, .bytes = n * z_bytes },
             .{ .kind = .projection_f32, .bytes = n * hidden * 4 },
         },
     };

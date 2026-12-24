@@ -93,11 +93,12 @@ const Bench = struct {
     fn stages(b: *Bench, rank: usize) !void {
         const p = b.plans[rank];
         const len = p.count * row;
+        const slot = p.slot * row;
         try b.compare("fc2", b.new.pair, b.old.pair + p.x, len);
-        try b.compare("shared", b.new.pair + len, b.old.pair + b.n * row + p.x, len);
+        try b.compare("shared", b.new.pair + slot, b.old.pair + b.n * row + p.x, len);
         for (0..2) |i| {
             const want = b.old.shalves + (i * b.n + p.first) * hidden * 4;
-            try b.compare("shared half", b.new.shalves + i * len * 2, want, len * 2);
+            try b.compare("shared half", b.new.shalves + i * slot * 2, want, len * 2);
         }
     }
 
@@ -189,11 +190,12 @@ const Bench = struct {
 
 const Inputs = struct { h: u64, halves: u64, own: [2]u64 };
 
-/// The hidden rows and the routed partials: unit variance, signed zeros, large pairs that cancel.
+/// The hidden rows and the routed partials: unit variance, signed zeros, large pairs that cancel; NaN in the padding.
 fn inputs(r: *Rig, a: std.mem.Allocator, n: usize) !Inputs {
     var rng = std.Random.DefaultPrng.init(0x4d6f_4552);
-    const h = try a.alloc(u16, n * hidden);
-    for (h) |*v| v.* = bf((rng.random().float(f32) * 2 - 1) * 1.73);
+    const h = try a.alloc(u16, (n + n % 2) * hidden);
+    @memset(h, 0x7fff);
+    for (h[0 .. n * hidden]) |*v| v.* = bf((rng.random().float(f32) * 2 - 1) * 1.73);
     const parts = try a.alloc(f32, 2 * n * latent);
     for (parts) |*v| v.* = rng.random().floatNorm(f32);
     for (0..n) |i| {
@@ -208,10 +210,12 @@ fn inputs(r: *Rig, a: std.mem.Allocator, n: usize) !Inputs {
         if (i % 251 == 1) @memset(z, 0);
     }
     var own: [2]u64 = undefined;
-    const len = n / 2 * latent;
-    const two = try a.alloc(f32, 2 * len);
+    const slot = (n + 1) / 2;
+    const two = try a.alloc(f32, 2 * slot * latent);
     for (&own, 0..) |*o, rank| {
-        for (0..2) |i| @memcpy(two[i * len ..][0..len], parts[(2 * i + rank) * len ..][0..len]);
+        @memset(two, std.math.nan(f32));
+        const len = (if (rank == 0) slot else n - slot) * latent;
+        for (0..2) |i| @memcpy(two[i * slot * latent ..][0..len], parts[(i * n + rank * slot) * latent ..][0..len]);
         o.* = try r.input(std.mem.sliceAsBytes(two));
     }
     return .{ .h = try r.input(std.mem.sliceAsBytes(h)), .halves = try r.input(std.mem.sliceAsBytes(parts)), .own = own };
@@ -242,9 +246,9 @@ fn runShape(gpu: check.Gpu, s: cuda.Stream, kernels: fw.Kernels, x: fw.MoeKernel
         .h = in.h,
         .n = n,
         .old = try work(&rig, n, n, in.halves, ones),
-        .new = try work(&rig, n / 2, n / 2, in.own[0], ones),
+        .new = try work(&rig, plans[0].slot, plans[0].slot, in.own[0], ones),
         .baseline = try rig.output(n * row),
-        .joined = try rig.output(n * row),
+        .joined = try rig.output(2 * plans[0].slot * row),
         .plans = plans,
         .own = in.own,
     };
@@ -289,7 +293,7 @@ pub fn run(gpu: check.Gpu) !void {
     };
     // the routed kernels are not launched here: the partials are inputs
     const x: fw.MoeKernels = .{ .moe = undefined, .glue = &glue, .ex = undefined, .plan = undefined };
-    const shapes = [_]usize{ 512, 1024, 1280, 1856, 2048 };
+    const shapes = [_]usize{ 512, 513, 1024, 1280, 1856, 2001, 2048 };
     for (shapes) |n| try runShape(gpu, s, k, x, &cfg, &w, n);
     try check.expect(try weights.intact(), "MoE weight guards", .{});
     check.pass("ernie5_5-moe-rows: MoE and dense, {d} row counts byte-identical, 3 controls red at each", .{shapes.len});
