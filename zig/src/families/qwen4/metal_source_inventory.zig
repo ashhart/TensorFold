@@ -36,12 +36,12 @@ pub fn generate(a: std.mem.Allocator) ![]const Entry {
     const weight = @embedFile("../../../kernels/metal/core/weight_only.h");
     const act = @embedFile("../../../kernels/metal/core/hc_activation.h");
     for ([_]bool{ false, true }) |controls| {
-        try add(a, &list, try std.fmt.allocPrint(a, "projection-{d}", .{@intFromBool(controls)}), try projection.source(a, weight, (@embedFile("../../../kernels/metal/core/weight_only.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_fast_math.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_fast.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_argmax.metal")), controls));
+        try add(a, &list, try std.fmt.allocPrint(a, "projection-{d}", .{@intFromBool(controls)}), try projection.source(a, weight, projection_text.default, controls));
         // The TF_WO_* opt-in library, compiled only when a FAST parent is set.
-        try add(a, &list, try std.fmt.allocPrint(a, "projection-wo-{d}", .{@intFromBool(controls)}), try projection.source(a, weight, (@embedFile("../../../kernels/metal/core/weight_only.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_fast_math.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_fast.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_argmax.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_gemv.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_sg.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_gemv4.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_sg4.metal")), controls));
+        try add(a, &list, try std.fmt.allocPrint(a, "projection-wo-{d}", .{@intFromBool(controls)}), try projection.source(a, weight, projection_text.default ++ projection_text.fast, controls));
         // TF_WO_SPLIT appends its own source to either library.
-        try add(a, &list, try std.fmt.allocPrint(a, "projection-split-{d}", .{@intFromBool(controls)}), try projection.source(a, weight, (@embedFile("../../../kernels/metal/core/weight_only.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_fast_math.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_fast.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_argmax.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_split.metal")), controls));
-        try add(a, &list, try std.fmt.allocPrint(a, "projection-wo-split-{d}", .{@intFromBool(controls)}), try projection.source(a, weight, (@embedFile("../../../kernels/metal/core/weight_only.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_fast_math.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_fast.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_argmax.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_gemv.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_sg.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_gemv4.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_sg4.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_split.metal")), controls));
+        try add(a, &list, try std.fmt.allocPrint(a, "projection-split-{d}", .{@intFromBool(controls)}), try projection.source(a, weight, projection_text.default ++ projection_text.split, controls));
+        try add(a, &list, try std.fmt.allocPrint(a, "projection-wo-split-{d}", .{@intFromBool(controls)}), try projection.source(a, weight, projection_text.default ++ projection_text.fast ++ projection_text.split, controls));
         try add(a, &list, try std.fmt.allocPrint(a, "projection-wide-{d}", .{@intFromBool(controls)}), try wide.source(a, weight, @embedFile("../../../kernels/metal/core/weight_only_wide.h"), @embedFile("../../../kernels/metal/core/weight_only_wide.metal"), controls));
         try add(a, &list, try std.fmt.allocPrint(a, "activation-{d}", .{@intFromBool(controls)}), try activation.source(a, weight, act, @embedFile("../../../kernels/metal/core/hc_activation.metal"), controls));
         try add(a, &list, try std.fmt.allocPrint(a, "pointwise-{d}", .{@intFromBool(controls)}), try pointwise.source(a, weight, act, @embedFile("../../../kernels/metal/core/hc_pointwise.metal"), controls));
@@ -186,5 +186,31 @@ test "Qwen4 Metal inventory: default scalar and wide source bytes retain the req
             found += 1;
         }
         try std.testing.expectEqual(@as(usize, 1), found);
+    }
+}
+
+const projection_text = @import("metal_projection_text.zig");
+const Policy = @import("../../core/weight_only_wo_route.zig").Policy;
+const split_symbols = [_][]const u8{ "tf_weight_only_split", "tf_weight_only_tile", "tf_weight_only_tile_parts", "tf_weight_only_parts_sum" };
+
+test "Qwen4 Metal inventory: projection text: the default and child-only policies compile main's sources with no opt-in kernel" {
+    const t = std.testing;
+    for ([_]Policy{ .{}, .{ .bf16_tiled = false, .bf16_sg = true, .affine_sg = true, .affine_sg64 = true } }) |policy|
+        try t.expectEqualStrings(projection_text.default, projection_text.wrapper(policy));
+    for (split_symbols ++ [_][]const u8{ "tf_wo_split", "tf_wo_tile" }) |name| {
+        try t.expect(std.mem.indexOf(u8, projection_text.default, name) == null);
+        try t.expect(std.mem.indexOf(u8, projection_text.fast, name) == null);
+        try t.expect(std.mem.indexOf(u8, projection_text.split, name) != null);
+    }
+}
+
+test "Qwen4 Metal inventory: projection text: each opt-in only appends its own source after main's bytes" {
+    const t = std.testing;
+    try t.expectEqualStrings(projection_text.default ++ projection_text.split, projection_text.wrapper(Policy{ .split = true }));
+    for ([_]Policy{ .{ .bf16_fast = true }, .{ .affine_fast = true } }) |policy| {
+        try t.expectEqualStrings(projection_text.default ++ projection_text.fast, projection_text.wrapper(policy));
+        var both = policy;
+        both.split = true;
+        try t.expectEqualStrings(projection_text.default ++ projection_text.fast ++ projection_text.split, projection_text.wrapper(both));
     }
 }
