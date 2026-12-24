@@ -9,9 +9,9 @@ pub const Place = struct {
     master: ?[]const u8 = null,
     port: u16,
 
-    /// The place serve's flags name (--tp or --rank given); null: TF_TP_WORLD, TF_TP_RANK and TF_TP_MASTER as before.
+    /// The place serve's flags name (--tp, --rank or --confidential, one rank); null: the TF_TP_* settings as before.
     pub fn of(o: api.Open) ?Place {
-        if (!o.given.tp and !o.given.rank) return null;
+        if (!o.given.tp and !o.given.rank and !o.confidential) return null; // the transport's own default is two ranks
         return .{ .world = o.tp, .rank = o.rank, .master = if (o.master.len > 0) o.master else null, .port = o.master_port };
     }
 
@@ -51,6 +51,10 @@ test "DeepSeek rank place: serve's rank flags name it, and without them the TF_T
     const one = Place.of(.{ .dir = "d", .model_type = "deepseek_v41", .given = .{ .tp = true } }).?;
     try std.testing.expectEqual(@as(u32, 1), (try one.config()).world);
     try std.testing.expectEqual(@as(?[]const u8, null), one.master);
+    // --confidential admits one rank, so with neither flag it opens one, not the transport's default of two
+    const confidential = Place.of(.{ .dir = "d", .model_type = "deepseek_v41", .confidential = true }).?;
+    try std.testing.expectEqual(@as(u32, 1), (try confidential.config()).world);
+    try std.testing.expectEqual(@as(u32, 0), (try confidential.config()).rank);
     // a rank outside the world is refused by the transport's own check
     try std.testing.expectError(error.BadSetting, (Place{ .world = 1, .rank = 1, .port = 29551 }).config());
     // --master alone would be dropped for the TF_TP_* place: refused by name, and taken with --tp
