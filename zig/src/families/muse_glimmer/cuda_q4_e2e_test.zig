@@ -495,6 +495,41 @@ test "muse_glimmer Q4 backend verify: plain, B=16..64, tails, grouped windows, g
         try t.expectEqualSlices(u8, plain_kv_grp[si], got_kv);
         b.vtable.release(b.ptr, &sts[si]);
     }
+
+    // Masked draws must project each tile even for greedy streams, using the window's absolute mask row.
+    const mask_words = SynthQ4.vocab / 32;
+    for (samplings, 0..) |sampling, si| {
+        for ([_]usize{ 16, 37 }) |width| {
+            for (0..4) |slot| try kv.resetSlot(stream, slot);
+            var st = try lanes.Stream.init(t.allocator, .{ .id = "masked", .prompt = &prompts[si], .max_new = 128, .sampling = sampling });
+            defer st.deinit(t.allocator);
+            try b.vtable.prefill(b.ptr, &st);
+            var masks: [64 * mask_words]u32 = @splat(0);
+            var expected: [64]u32 = undefined;
+            for (0..width) |r| {
+                pos_buf[r] = prompts[si].len + 1 + r;
+                const token = (plain_draws[si][r] + 1) % SynthQ4.vocab;
+                expected[r] = token;
+                masks[r * mask_words + token / 32] = @as(u32, 1) << @intCast(token % 32);
+            }
+            var sampled: [64]u32 = undefined;
+            var drafts: [63]u32 = undefined;
+            const wins = [_]lanes.backend.Window{.{
+                .stream = &st,
+                .pending = feeds[si][0],
+                .held = 0,
+                .tokens = feeds[si][1..width],
+                .parents = null,
+                .positions = pos_buf[0..width],
+                .masks = masks[0 .. width * mask_words],
+            }};
+            var verified = [_]lanes.backend.Verified{.{ .sampled = sampled[0..width], .drafts = drafts[0 .. width - 1] }};
+            try b.vtable.verify(b.ptr, &wins, &verified);
+            try t.expectEqualSlices(u32, expected[0..width], sampled[0..width]);
+            try t.expectEqualSlices(u32, feeds[si][1..width], drafts[0 .. width - 1]);
+            b.vtable.release(b.ptr, &st);
+        }
+    }
 }
 
 test "muse_glimmer dense BF16/FP16 keeps full untiled 128-row logits while Q4 caps at 16 rows" {
