@@ -33,6 +33,8 @@ pub const Group = enum {
     dsv41_route,
     affine_pair,
     affine_slim,
+    exl3_hc,
+    exl3_mul24,
 };
 pub const group_count = @typeInfo(Group).@"enum".field_names.len;
 
