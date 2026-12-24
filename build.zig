@@ -123,6 +123,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/checkpoint_io_host.zig").steps(b, target);
     @import("zig/build/auto_fit_host.zig").steps(b, target);
     @import("zig/build/artifact_identity.zig").steps(b, target);
+    @import("zig/build/tfimage_host.zig").steps(b, selected_optimize orelse .debug);
     if (target.result.os.tag == .macos) @import("zig/build/masked_values.zig").steps(b, target, .ReleaseSafe);
     const release_version = b.option([]const u8, "version", "Release version, exactly MAJOR.MINOR.PATCH");
     if (release_version) |v| if (!dist_build.validVersion(v)) @panic("-Dversion must be exactly MAJOR.MINOR.PATCH");
