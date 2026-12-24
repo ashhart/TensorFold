@@ -1,15 +1,13 @@
 const std = @import("std");
 const prefill = @import("cuda_prefill.zig");
 
-const c_env = struct {
-    extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
-    extern "c" fn unsetenv(name: [*:0]const u8) c_int;
-};
+const sys = @import("sys");
+const c_env = sys.env;
 
 test "qwen3_5 prompt tail: the aligned-tail opt-in gives a delta-rule block back to a short tail (yasakani#119)" {
     const t = std.testing;
     const sw = prefill.align_tail_switch;
-    const before = if (std.c.getenv(sw)) |v| try t.allocator.dupeSentinel(u8, std.mem.span(v), 0) else null;
+    const before = if (sys.getenv(sw)) |v| try t.allocator.dupeSentinel(u8, v, 0) else null;
     defer {
         _ = if (before) |v| c_env.setenv(sw, v, 1) else c_env.unsetenv(sw);
         if (before) |v| t.allocator.free(v);
