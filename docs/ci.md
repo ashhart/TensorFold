@@ -8,7 +8,7 @@ contributors get quick results on ephemeral GitHub-hosted runners without exposi
 All PR workflows run on GitHub-hosted ephemeral runners with `permissions: contents: read` and no secrets:
 
 - **`PR fast checks` (`.github/workflows/pr-fast.yml`):** runs in ~1 minute on every PR (including forks):
-  `tools/pr_check.py` (600-line cap, lean diff, import cycles, hygiene warnings), `git diff --check`, CUDA primitive
+  `tools/pr_check.py` (600-line cap, lean diff, import cycles, zero-lossy gate, hygiene warnings), `git diff --check`, CUDA primitive
   and PDL SASS fixture checks, CI tool tests, `zig fmt --check`, and Windows portable-name checks.
 - **`No GPU` (`.github/workflows/no-gpu.yml`):** classifies changed paths with `tools/ci_scope.py` so docs-, app-, or
   web-only PRs skip irrelevant Linux jobs, runs parallel `pytest -n auto`, and runs the fast Linux Zig host suite

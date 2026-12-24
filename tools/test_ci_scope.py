@@ -58,12 +58,17 @@ class CiScopeTests(unittest.TestCase):
             "tools/ci_local.py",
             "tools/perf_receipt.py",
             "tools/pr_check.py",
+            "tools/pr_check_exact.py",
+            "tools/pr_check_lexer.py",
+            "tools/pr_check_pins.py",
             "tools/receipt_prompts.json",
             "tools/test_ci_local.py",
             "tools/test_ci_scope.py",
             "tools/test_ci_workflow_conditions.py",
             "tools/test_perf_receipt.py",
             "tools/test_pr_check.py",
+            "tools/test_zero_lossy_bypasses.py",
+            "tools/test_zero_lossy_gate.py",
         )
         for path in paths:
             with self.subTest(path=path):

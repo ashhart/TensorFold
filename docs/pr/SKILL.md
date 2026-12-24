@@ -71,7 +71,7 @@ Never leave a line blank or claim a check you did not run.
 - A changed reduction order or precision, and model fidelity, follow [exactness and precision](../../CONTRIBUTING.md#exactness-and-precision).
 - Keep same-engine equality separate from independent fidelity. An FP64 receipt does not waive a bit-identity gate.
 - Do not loosen a tolerance, add a known exemption or change a tie policy after seeing results.
-- The default path must stay token-equal to the serial reference. A mode that changes output tokens or uses a lossy format may land only as an explicit, default-off opt-in under CONTRIBUTING's opt-in rule: a regression test that the default path is bit-exact and untouched, documentation that the opt-in is not exact, and measured quality and speed receipts against the exact default.
+- Every served path must stay token-equal to the serial reference. Zero lossy, everywhere: a mode that changes output tokens or uses a lossy format does not land, not even as an explicit, default-off opt-in, CLI option or `TF_*` switch ([exactness and precision](../../CONTRIBUTING.md#exactness-and-precision)); `tools/pr_check.py` refuses added lines that introduce one.
 - State which platforms you ran and which you could not: Metal by chip (M1 to M5), CUDA by SM, HIP by gfx target, Windows, desktop or mobile app. A result on one chip does not qualify another; unrun is not passed.
 
 ## 5. Tests and checks

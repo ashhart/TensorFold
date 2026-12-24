@@ -128,9 +128,9 @@ Verify these contracts at the same checkpoint, backend, runtime and settings:
 
 A new or changed GPU kernel registers with the [kernel contract](docs/kernel-contract.md), and its pull request posts each backend's `SUMMARY` line. How to bound, profile and measure a speed change is in [docs/optimizing.md](docs/optimizing.md).
 Keep the checkpoint's activation precision and the required accumulation precision.
-By default, every served path remains bit-exact with main: the same token ids and the same logits bits, with no silent fallback or precision drop.
-A change to reduction order, accumulation order, rounding point, or a lower-precision / lossy mode (for example FP8 KV cache, reduced-precision transport, or non-bit-exact fast accumulation) may be adopted only behind an explicit, default-off opt-in flag (CLI option or `TF_*` environment switch).
-Every opt-in lossy or approximate mode must include: (1) a regression test verifying that the default-off path is bit-exact and untouched, and (2) measured quality ([quality receipts](docs/quality-receipts.md)) and speed receipts for the opt-in arm against the exact default.
+Every served path remains bit-exact with main: the same token ids and the same logits bits, with no silent fallback or precision drop.
+Zero lossy, everywhere: a change may not add a lossy, approximate or output-altering path, not even behind an opt-in, default-off flag, CLI option or `TF_*` switch. That rules out a changed reduction order, accumulation order or rounding point, lower-precision storage or transport (for example an FP8 KV cache), and fast-math or relaxed-math compiler settings.
+`tools/pr_check.py` refuses added lines that introduce such a mode, switch or flag, and removals of the pins that keep FMA contraction and fast math off (`--fmad=false`, `-ffp-contract=off`, `#pragma ... contract(off)`, `-fmetal-math-mode=safe`; `tools/pr_check_exact.py`); naming one in order to forbid or reject it, as here, is fine.
 A checkpoint's own trained format (for example a KV cache format the checkpoint was trained and published in) remains checked bit for bit against the serial reference.
 Compare prompt and decode separately on identical input rows.
 
@@ -160,7 +160,7 @@ Record 64k, 128k and the native window separately where the model/platform admit
 Compare against the previous release and the applicable standard server, such as `mlx_lm` or `vLLM`.
 When a difference is only a few percent, alternate before/after runs to separate it from temperature and load changes.
 
-Before asking us for a run on our machines, please post main-against-your-branch numbers if your change can reach inference (model and kernel code, the server's prompt and sampling code, build flags): same machine, checkpoint and settings, with token hashes equal on the default path. An opt-in that changes tokens says so and shows its proof.
+Before asking us for a run on our machines, please post main-against-your-branch numbers if your change can reach inference (model and kernel code, the server's prompt and sampling code, build flags): same machine, checkpoint and settings, with token hashes equal to main on every path. No path may change tokens, opt-in or not (zero lossy, everywhere, above).
 Once your numbers are in and there are no requested changes left, we repeat what your files can reach, where we have the hardware and checkpoint to do it. If your numbers show a loss, please fix it or show it's noise first.
 No machine to run on? Say so in the description: we review every PR either way, and we'll work out what we can do. If you have a chip we don't, your numbers are the evidence, so please post them.
 
@@ -201,7 +201,7 @@ The lean checker must add zero problems over the branch's pinned baseline:
 python3 tools/zig/lean_check.py
 ```
 
-Before pushing, run `python3 tools/pr_check.py --base origin/main --pr NUMBER` to check tracked and untracked local changes against the merge base; new lean and source-length findings are errors, and added-text and documentation findings are advisory warnings.
+Before pushing, run `python3 tools/pr_check.py --base origin/main --pr NUMBER` to check tracked and untracked local changes against the merge base; new lean, source-length and zero-lossy findings are errors, and added-text and documentation findings are advisory warnings.
 For one-command local CI parity (`--mode fast|changed|full|gpu`) and PR `/ci` commands, see [docs/ci.md](docs/ci.md).
 
 Attach the baseline count and identify inherited findings instead of claiming a nonzero checker exit is clean.

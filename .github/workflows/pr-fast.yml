@@ -73,6 +73,7 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/ci-tests"
           "$RUNNER_TEMP/ci-tests/bin/pip" install --quiet pyyaml
           "$RUNNER_TEMP/ci-tests/bin/python" -m unittest discover -s tools -p "test_pr_check.py" -v
+          "$RUNNER_TEMP/ci-tests/bin/python" -m unittest discover -s tools -p "test_zero_lossy_*.py" -v
           "$RUNNER_TEMP/ci-tests/bin/python" -m unittest discover -s tools -p "test_copy_scan.py" -v
           "$RUNNER_TEMP/ci-tests/bin/python" -m unittest discover -s tools -p "test_release_versions.py" -v
           "$RUNNER_TEMP/ci-tests/bin/python" -m unittest discover -s tools -p "test_ci_*.py" -v

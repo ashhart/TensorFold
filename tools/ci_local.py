@@ -128,6 +128,7 @@ def fast_steps(root, zig_bin, base=None, pr=None):
              optional_reason="" if (Path("/bin/true").exists() and Path("/bin/false").exists())
              else "requires Linux /bin/true and /bin/false"),
         Step("pr-check-tests", (py, "-m", "unittest", "discover", "-s", "tools", "-p", "test_pr_check.py", "-v")),
+        Step("zero-lossy-tests", (py, "-m", "unittest", "discover", "-s", "tools", "-p", "test_zero_lossy_*.py", "-v")),
         Step("ci-tool-tests", (py, "-m", "unittest", "discover", "-s", "tools", "-p", "test_ci_*.py", "-v")),
         Step("zig-fmt", (zig_bin or "zig", "fmt", "--check", "build.zig", "zig"), needs_zig=True),
         Step("portable-names", (zig_bin or "zig", "test", "zig/tests/portable_names.zig"), needs_zig=True),
