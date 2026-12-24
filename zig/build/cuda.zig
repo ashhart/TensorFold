@@ -495,6 +495,7 @@ pub fn hostTests(b: *std.Build, draft_ids: *std.Build.Module, build_options: *st
     const adapter_tests = b.createModule(.{ .root_source_file = b.path("zig/src/native/slide_adapter_test.zig"), .target = host, .link_libc = true, .imports = &.{.{ .name = "engine_api", .module = native_modules.api }} });
     b.step("test-slide-cuda-host", "Unsupported CUDA learning refuses before device or checkpoint access").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = native, .filters = &.{"slide admission:"} })).step);
     @import("uocr_cuda.zig").hostTests(b, native);
+    @import("qwen4_ple_populate_host.zig").steps(b, native);
     const produce_tests = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/native/cuda_produce.zig"), .target = host, .optimize = .debug, .link_libc = true, .imports = &.{
         .{ .name = "engine_api", .module = native_modules.api },
         .{ .name = "fabric", .module = native_modules.fabric },
