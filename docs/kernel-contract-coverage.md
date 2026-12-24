@@ -304,6 +304,10 @@ Full GLM-5.3's indexer values run on the same kernels (`contract_glm_full.zig`):
 64 roped query dims against float64 (allowing the roped queries' bf16 rounding), `tf_glm_index_scores` bit-equal to
 it, `tf_glm_dsa_tokens` at pools of 1, and `tf_glm_index_write`'s LayerNormed keys roped on 64 dims, with four
 controls: queries or keys left unroped, keys read as pools of 4, and token lists one position late.
+CUDA also checks GLM-5.4's loop (`contract_glm_loop.zig`): the second cycle's key lists (`tf_glm_loop_tokens`), after
+the first cycle's picks and after every key, exact against the host's, and the gate (`tf_glm_loop_gate`) against
+float64 through its sigmoid. A row launched alone gives the bytes it gives in its batch. Two controls: the second key
+set read one row late, and bf16's epsilon in the gate's norm.
 CUDA also checks `TF_GLM_KV_HOST`'s gather (`tf_glm_kvh_*` in `glm_ops.cu`, launched by `cuda_kv_host.zig`): the
 marks (a slot for each distinct pick; past its slots, the call flagged and no row left marked), the picked rows into
 their slots from host pages or the layer's row cache, the token lists' slots, the marks cleared, the dense rows through

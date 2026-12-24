@@ -233,10 +233,27 @@ pub fn keyLists(k: dsa_block.Kernels, stream: cuda.Stream, r: fw.Rank, j: u32, r
     // without a chosen list the first cycle attended every key
     const chosen = dsa_block.sparseRows(r.w.layers[j].mixer.mla, st.pos, rows);
     const shift = @divExact(try Keys.apart(set, first), @as(i64, @intCast(keys.row))) - @as(i64, @intCast(keys.base));
-    var a: cuda.Args = .{};
-    inline for (.{ if (chosen) picked.tokens else 0, if (chosen) picked.counts else 0, @as(c_int, @intCast(w)), st.pos_dev, @as(c_longlong, shift), @as(c_int, @intCast(c.loop.window)), s.tokens, s.counts }) |v| a.add(v);
-    try cuda_pdl.launch(try k.ops.function("tf_glm_loop_tokens"), .{ .grid = .{ .x = @intCast(rows) }, .block = .{ .x = 128 } }, stream, &a);
+    const lists: Lists = .{ .picks = if (chosen) picked.tokens else 0, .picked = if (chosen) picked.counts else 0, .w = w, .pos = st.pos_dev, .shift = shift, .window = c.loop.window, .tokens = s.tokens, .counts = s.counts };
+    try lists.write(k.ops, stream, rows);
 }
+
+/// One launch of the second cycle's key lists: `picks` and `picked` are zero where the first cycle attended every key.
+pub const Lists = struct {
+    picks: u64, // i32 [rows][w]
+    picked: u64, // i32 [rows]
+    w: usize,
+    pos: u64, // i32: the first row's position
+    shift: i64, // the second key set's position 0, in rows from the first's
+    window: usize,
+    tokens: u64, // i32 [rows][w + window]
+    counts: u64, // i32 [rows]
+
+    pub fn write(l: Lists, ops: cuda.Module, stream: cuda.Stream, rows: usize) !void {
+        var a: cuda.Args = .{};
+        inline for (.{ l.picks, l.picked, @as(c_int, @intCast(l.w)), l.pos, @as(c_longlong, l.shift), @as(c_int, @intCast(l.window)), l.tokens, l.counts }) |v| a.add(v);
+        try cuda_pdl.launch(try ops.function("tf_glm_loop_tokens"), .{ .grid = .{ .x = @intCast(rows) }, .block = .{ .x = 128 } }, stream, &a);
+    }
+};
 
 /// A cycle's end: its rows blended with the rows it started from (tf_glm_loop_gate).
 fn gate(f: *const fw.Forward, r: fw.Rank, cycle: u32, rows: usize) !void {
@@ -248,8 +265,13 @@ fn gate(f: *const fw.Forward, r: fw.Rank, cycle: u32, rows: usize) !void {
 
 /// `rows` bf16 rows of `x` in place: each blended with its row of `input` by the gate at `g` ([d weights | bias]).
 pub fn gateRows(ops: cuda.Module, stream: cuda.Stream, input: u64, x: u64, g: u64, d: usize, rows: usize) !void {
+    return gateRowsEps(ops, stream, input, x, g, d, rows, gate_eps);
+}
+
+/// gateRows at an epsilon of the caller's (the kernel contract plants a wrong one).
+pub fn gateRowsEps(ops: cuda.Module, stream: cuda.Stream, input: u64, x: u64, g: u64, d: usize, rows: usize, eps: f32) !void {
     var a: cuda.Args = .{};
-    inline for (.{ input, x, g, g + d * 2, @as(c_int, @intCast(d)), gate_eps }) |v| a.add(v);
+    inline for (.{ input, x, g, g + d * 2, @as(c_int, @intCast(d)), eps }) |v| a.add(v);
     try cuda_pdl.launch(try ops.function("tf_glm_loop_gate"), .{ .grid = .{ .x = @intCast(rows) }, .block = .{ .x = 256 } }, stream, &a);
 }
 
