@@ -5,6 +5,7 @@ const sources = @import("kernel_sources");
 const contract = @import("contract");
 const rig_ = @import("rig.zig");
 const ref = @import("metal_muse_glimmer_exl3_ref.zig");
+const mg_tree = @import("metal_muse_glimmer_tree.zig");
 
 const c = contract.spec;
 const g = contract.gates;
@@ -507,6 +508,7 @@ pub const Probe = struct {
 pub const Suite = struct {
     a: std.mem.Allocator,
     probes: std.ArrayList(*Probe) = .empty,
+    tree: ?*mg_tree.Suite = null,
 
     pub fn create(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, kernels: *std.ArrayList(g.Kernel), only: ?[]const u8) !*Suite {
         const s = try a.create(Suite);
@@ -520,10 +522,12 @@ pub const Suite = struct {
             errdefer p.deinit();
             try contract.register(a, &s.probes, kernels, p, p.kernel());
         }
+        s.tree = try mg_tree.Suite.create(a, device, queue, kernels, only);
         return s;
     }
 
     pub fn destroy(s: *Suite) void {
+        if (s.tree) |t| t.destroy();
         for (s.probes.items) |p| {
             p.deinit();
             s.a.destroy(p);

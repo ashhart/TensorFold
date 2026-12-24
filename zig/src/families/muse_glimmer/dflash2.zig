@@ -299,7 +299,7 @@ pub const Drafter = struct {
     }
 
     /// Stage 2 of DFlash-2 context update: hidden_norm -> concurrent 5-layer K/V + QK-norm/RoPE/KV store.
-    pub fn encodeContextKv(dr: *const Drafter, k: *const kernels.Kernels, e: mtl.ComputeEncoder, mrows: Ref, rows: u32) void {
+    pub fn encodeContextKv(dr: *const Drafter, k: *const kernels.Kernels, e: mtl.ComputeEncoder, mrows: Ref, rows: u32, is_tree: bool) void {
         const c = dr.c;
         const H = c.hidden;
         const KV = c.kvDim();
@@ -324,39 +324,39 @@ pub const Drafter = struct {
         sync(e);
 
         // Launch all 5 layers' QK-norm + RoPE + KV cache store concurrently.
+        const qk_args = DfQkRopeArgs{ .rows = rows, .n_heads = c.n_heads, .n_kv = c.n_kv, .head_dim = c.head_dim, .ring_size = dr.ring_size, .ring_mask = ring_mask, .slot = 0, .pos0 = 0, .mode = 0, .eps = c.rms_norm_eps, .theta = c.rope_theta };
         for (dr.layers, 0..) |*lay, li| {
             const off = li * layer_kv_bytes;
-            e.setPipeline(dr.pipes.qk_norm_rope_kv);
-            e.setBuffer(dr.sc.q, 0, 0);
-            e.setBuffer(dr.sc.k_tmp, off, 1);
-            e.setBuffer(dr.sc.v_tmp, off, 2);
-            e.setBuffer(lay.q_norm.buf, lay.q_norm.off, 3);
-            e.setBuffer(lay.k_norm.buf, lay.k_norm.off, 4);
-            e.setBuffer(dr.kc[li], 0, 5);
-            e.setBuffer(dr.vc[li], 0, 6);
-            e.setBuffer(mrows.buf, mrows.off, 7);
-            e.setValue(DfQkRopeArgs{
-                .rows = rows,
-                .n_heads = c.n_heads,
-                .n_kv = c.n_kv,
-                .head_dim = c.head_dim,
-                .ring_size = dr.ring_size,
-                .ring_mask = ring_mask,
-                .slot = 0,
-                .pos0 = 0,
-                .mode = 0,
-                .eps = c.rms_norm_eps,
-                .theta = c.rope_theta,
-            }, 8);
+            if (is_tree) {
+                e.setPipeline(dr.pipes.tree_qk_norm_rope_kv);
+                e.setBuffer(dr.sc.k_tmp, off, 0);
+                e.setBuffer(dr.sc.v_tmp, off, 1);
+                e.setBuffer(lay.k_norm.buf, lay.k_norm.off, 2);
+                e.setBuffer(dr.kc[li], 0, 3);
+                e.setBuffer(dr.vc[li], 0, 4);
+                e.setBuffer(mrows.buf, mrows.off, 5);
+                e.setValue(qk_args, 6);
+            } else {
+                e.setPipeline(dr.pipes.qk_norm_rope_kv);
+                e.setBuffer(dr.sc.q, 0, 0);
+                e.setBuffer(dr.sc.k_tmp, off, 1);
+                e.setBuffer(dr.sc.v_tmp, off, 2);
+                e.setBuffer(lay.q_norm.buf, lay.q_norm.off, 3);
+                e.setBuffer(lay.k_norm.buf, lay.k_norm.off, 4);
+                e.setBuffer(dr.kc[li], 0, 5);
+                e.setBuffer(dr.vc[li], 0, 6);
+                e.setBuffer(mrows.buf, mrows.off, 7);
+                e.setValue(qk_args, 8);
+            }
             e.dispatchGroups(mtl.Size.of(c.n_kv, rows, 1), mtl.Size.of(64, 1, 1));
         }
     }
 
     /// Project tapped target residuals -> hidden_norm -> 5 layers' context K/V into ring cache.
-    pub fn encodeContextUpdate(dr: *const Drafter, k: *const kernels.Kernels, e: mtl.ComputeEncoder, mrows: Ref, rows: u32) void {
+    pub fn encodeContextUpdate(dr: *const Drafter, k: *const kernels.Kernels, e: mtl.ComputeEncoder, mrows: Ref, rows: u32, is_tree: bool) void {
         dr.encodeContextFc(k, e, rows);
         sync(e);
-        dr.encodeContextKv(k, e, mrows, rows);
+        dr.encodeContextKv(k, e, mrows, rows, is_tree);
         sync(e);
     }
 
@@ -567,7 +567,7 @@ pub const Drafter = struct {
         e.dispatchGroups(mtl.Size.of(B1, 1, 1), mtl.Size.of(256, 1, 1));
         sync(e);
 
-        // 6. CandidateSelector greedy walk -> dr.sc.out_drafts[0..B1]
+        // 6. CandidateSelector greedy walk + conditional tree edge probabilities concurrently.
         e.setPipeline(dr.pipes.walk);
         e.setBuffer(dr.sc.uv, 0, 0);
         e.setBuffer(dr.sc.ui, 0, 1);
@@ -577,5 +577,12 @@ pub const Drafter = struct {
         e.setBuffer(dr.sc.out_drafts, 0, 5);
         e.setValue(DfWalkArgs{ .slots = B1, .rank = c.sel_rank, .top = c.sel_top_k, .vocab = c.vocab, .anchor_tok = anchor_tok }, 6);
         e.dispatchGroups(mtl.Size.of(1, 1, 1), mtl.Size.of(256, 1, 1));
+        exl3_dflash.encodeDraftTreeEdges(&dr.pipes, e, dr.sc.uv, dr.sc.ui, dr.sc.sg_h, dr.pred_cb, dr.succ_cb, dr.sc.edge_probs, .{
+            .slots = B1,
+            .rank = c.sel_rank,
+            .top = c.sel_top_k,
+            .vocab = c.vocab,
+            .anchor_tok = anchor_tok,
+        });
     }
 };
