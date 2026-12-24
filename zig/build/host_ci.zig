@@ -143,6 +143,7 @@ const linux_fast = [_][]const u8{
     "test-qwen4-metal-fitq-host",
     "test-tokenizer-host",
     "test-workspace-draft-host",
+    "test-suffix-drafter-host",
     "test-espa-expert-stream-host",
     "test-dsv41-ssd-pack-host",
     "test-dsv41-ssd-reader-host",
