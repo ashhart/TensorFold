@@ -109,7 +109,7 @@ pub fn HcOpt(comptime C: type) type {
         pub fn takePreNormed(self: *const Self, comptime Tensor: type, rows: usize) !Tensor {
             const dst = self.scratch orelse return error.Qwen4HcGeometry;
             if (rows == 0 or rows > max_pre_norm_rows) return error.Qwen4HcGeometry;
-            return .{ .buffer = dst, .offset = 0, .rows = rows, .width = 8192, .kind = .bf16 };
+            return .{ .buffer = dst, .offset = 0, .rows = rows, .width = 8192, .kind = .bf16, .allocation_bytes = rows * 8192 * 2 };
         }
 
         pub fn launchEmbedBroadcast(self: *const Self, stream: C.Stream, src_ptr: u64, dst_ptr: u64, rows: usize) !bool {

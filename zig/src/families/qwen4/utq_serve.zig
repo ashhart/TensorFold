@@ -202,7 +202,8 @@ pub fn servingLayout(max_rows: usize, top_k: usize, hidden: usize, intermediate:
 
     const x_rot_bytes = try std.math.mul(usize, try std.math.mul(usize, pairs, k_pad), 2);
     const part_bytes = try std.math.mul(usize, try std.math.mul(usize, try std.math.mul(usize, split_pairs, max_split_k), n_max), @sizeOf(f32));
-    const gate_up_bytes = try std.math.mul(usize, try std.math.mul(usize, pairs, intermediate), @sizeOf(f32));
+    const gate_pairs = @max(pairs, try std.math.mul(usize, try std.math.mul(usize, @min(max_rows, 16), 4), top_k));
+    const gate_up_bytes = try std.math.mul(usize, try std.math.mul(usize, gate_pairs, intermediate), @sizeOf(f32));
     const inter_bytes = gate_up_bytes;
     const moe_slot = try std.math.mul(usize, try std.math.mul(usize, pairs, hidden), @sizeOf(f32));
     const head_slot = try std.math.mul(usize, @min(max_rows, 4), try std.math.mul(usize, vocab, @sizeOf(f32)));
