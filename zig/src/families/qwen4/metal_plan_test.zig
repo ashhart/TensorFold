@@ -28,7 +28,7 @@ const P = struct {
     pub const fitHint = plan.fitHint;
     pub fn open(a: std.mem.Allocator, _: std.Io, _: core.api.Open) !*P {
         const p = try a.create(P);
-        p.* = .{ .a = a };
+        p.* = .{ .a = a, .storage = .{ .last_only_supported = true } };
         return p;
     }
     pub fn room(_: *P, _: std.mem.Allocator, _: std.Io) !u64 {
@@ -199,7 +199,7 @@ test {
     _ = @import("tfp6_prefill_rows.zig");
 }
 
-test "plan: TF_QWEN4_TFP6_PREFILL_ROWS widens only TFP6 prompt passes, on Metal 4 alone; 0 keeps 16 rows" {
+test "plan: TF_QWEN4_TFP6_PREFILL_ROWS widens only TFP6 prompt passes on Metal 3 and Metal 4; 0 keeps 16 rows" {
     const a = t.allocator;
     var p: cfg.Problem = .{};
     var c = try cfg.parse(a, @import("device_fixture.zig").config, &p);
@@ -212,11 +212,36 @@ test "plan: TF_QWEN4_TFP6_PREFILL_ROWS widens only TFP6 prompt passes, on Metal 
         try t.expectEqual(@as(usize, if (metal4) 8192 else 16), (try plan.fit(&c, tfp6, o, available, &p)).plan.rows);
         for ([_]usize{ 32, 64, 128, 256 }) |rows| {
             o.tfp6_prefill_rows = rows;
-            try t.expectEqual(if (metal4) rows else 16, (try plan.fit(&c, tfp6, o, available, &p)).plan.rows); // 975-M1
+            try t.expectEqual(rows, (try plan.fit(&c, tfp6, o, available, &p)).plan.rows);
             // EXL3 and the other formats keep their own windows
             try t.expectEqual(@as(usize, if (metal4) 8192 else 16), (try plan.fit(&c, .{ .weights = 20 << 30, .exl3 = true }, o, available, &p)).plan.rows);
             try t.expectEqual(@as(usize, 16), (try plan.fit(&c, .{ .weights = 20 << 30 }, o, available, &p)).plan.rows);
         }
+    }
+}
+
+test "plan: a Metal 3 host opens the prompt window TF_QWEN4_TFP6_PREFILL_ROWS asks for; unset and 0 keep 16 rows" {
+    const env = @import("sys").env;
+    const name = @import("tfp6_prefill_rows.zig").name;
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const text = try @import("mtp_fixture.zig").native(arena.allocator(), "\"mtp_num_hidden_layers\": 1");
+    var p: cfg.Problem = .{};
+    var c = try cfg.parse(t.allocator, text, &p);
+    defer c.deinit();
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "config.json", .data = text });
+    try @import("reader_fixture.zig").writeRouted(tmp.dir, t.io, arena.allocator(), &c, false);
+    const path = try std.fmt.allocPrint(arena.allocator(), ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    const H = @import("native_host.zig").Host(P, core.api, core.lanes);
+    P.available = 1 << 30;
+    defer _ = env.unsetenv(name);
+    for ([_]?[:0]const u8{ null, "0", "32", "64" }, [_]u32{ 16, 16, 32, 64 }) |raw, rows| {
+        if (raw) |v| try t.expectEqual(@as(c_int, 0), env.setenv(name, v, 1)) else _ = env.unsetenv(name);
+        const opened = try H.open(t.allocator, t.io, .{ .dir = path, .model_type = "qwen4_moe", .context = @intCast(c.context), .lanes = 1, .lanes_fixed = true, .prompt_cache_gib = 0 }, &p);
+        defer opened.close(opened.ctx);
+        try t.expectEqual(rows, opened.engine.info().prefill_step);
     }
 }
 
@@ -245,7 +270,7 @@ test "plan: a wider TFQ pass charges its scratch, and a budget short of 256 rows
     defer c.deinit();
     moeShape(&c);
     const tfp6: plan.Inventory = .{ .weights = 20 << 30, .tfp6 = true };
-    var o: plan.Options = .{ .context = 32768, .lanes = 1, .lanes_fixed = true, .prompt_cache_gib = 0, .metal4 = true };
+    var o: plan.Options = .{ .context = 32768, .lanes = 1, .lanes_fixed = true, .prompt_cache_gib = 0, .metal4 = false };
     var need: [5]u64 = undefined;
     var m3 = o;
     m3.metal4 = false;
