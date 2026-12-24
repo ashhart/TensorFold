@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- feat(server): expose metadata-only prompt-cache touch (`/v1/cache/touch`) (#11274). Thanks to @anagnorisis2peripeteia.
+
 - feat(exl3_quant): Metal 4 NAX & CUDA SRAM Viterbi quantizer, Hessian Sinkhorn, GPU clip stats, QEP, and CLI (#10427). Thanks to @cantkow.
 
 - `muse_glimmer/cuda`: add EXL3 CUDA support with 1M context, ViT vision encoder, DFlash-2 drafting, and ATEM tool grammar (#11056).
