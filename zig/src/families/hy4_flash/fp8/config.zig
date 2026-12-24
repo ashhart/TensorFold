@@ -283,12 +283,7 @@ fn engram(c: *Config, text: Obj, why: *Why) !void {
 
 /// config.json's text of the block-FP8 release; a refusal's reason goes to `why`.
 pub fn parse(allocator: std.mem.Allocator, json_text: []const u8, why: *Why) !Config {
-    return parseAs(allocator, json_text, false, why);
-}
-
-/// Parse the original block-FP8 or all-MLP NVFP4 export.
-pub fn parseAs(allocator: std.mem.Allocator, json_text: []const u8, nvfp4: bool, why: *Why) !Config {
-    return parseStored(allocator, json_text, if (nvfp4) .nvfp4 else .fp8, why);
+    return parseStored(allocator, json_text, .fp8, why);
 }
 
 fn parseStored(allocator: std.mem.Allocator, json_text: []const u8, stored: Stored, why: *Why) !Config {
@@ -526,9 +521,9 @@ test "an NVFP4 build parses without quantization_config; the FP8 release still n
     const idx = std.mem.indexOf(u8, raw, needle) orelse return error.TestUnexpectedResult;
     const bare = try std.mem.concat(testing.allocator, u8, &.{ raw[0..idx], "\"quantization_config_absent\"", raw[idx + needle.len ..] });
     defer testing.allocator.free(bare);
-    _ = try parseAs(testing.allocator, bare, true, &why);
+    _ = try parseStored(testing.allocator, bare, .nvfp4, &why);
     try testing.expectError(error.UnsupportedQuantization, parse(testing.allocator, bare, &why));
-    try testing.expectError(error.UnsupportedQuantization, parseAs(testing.allocator, raw, true, &why));
+    try testing.expectError(error.UnsupportedQuantization, parseStored(testing.allocator, raw, .nvfp4, &why));
 }
 
 test "engram_pad_id past the Engram lookup map or the vocabulary is refused; the release's 120002 parses" {
