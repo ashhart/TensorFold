@@ -23,6 +23,7 @@ pub const branches_oracle = @import("branches_oracle.zig");
 pub const spec = @import("spec.zig");
 pub const headk4 = @import("headk4.zig");
 pub const autoskip = @import("autoskip.zig");
+pub const tree_cal = @import("w13b_tree_cal.zig");
 
 test {
     _ = @import("ownership_test.zig");
@@ -63,4 +64,5 @@ test {
     _ = @import("headk4_lanes_test.zig");
     _ = autoskip;
     _ = @import("autoskip_lanes_test.zig");
+    _ = tree_cal;
 }
