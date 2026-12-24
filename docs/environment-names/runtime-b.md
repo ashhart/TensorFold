@@ -93,6 +93,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_QWEN4_SSD_SPARSE_STATE` | release, tool, test | other |
 | `TF_QWEN4_TFP6_PREFILL_ROWS` | release, tool, test | other |
 | `TF_QWEN4_TFP6_TIGHT_TILES` | release, tool, test | other |
+| `TF_QWEN4_WIDE_PREFILL` | release, tool, test | other |
 | `TF_QWEN_BYTEHINGE_EMBED` | release, tool, test | other |
 | `TF_QWEN_DECODE_W2` | release, tool, test | other |
 | `TF_QWEN_DRAFT_FULL_HEAD` | release, tool, test | other |
