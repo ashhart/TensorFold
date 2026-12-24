@@ -20,12 +20,8 @@ pub fn storedHead(h: hip.quant.exl3.Matrix, k: usize, n: usize) exl3.Trellis {
 pub const hot: usize = 32;
 pub const exact_hot: usize = 16;
 pub const exact_hot_greedy: usize = 2;
-pub const draft_hot: usize = 4;
 
-/// Optional fast 2-bit plane attached for drafter heads (drafter tokens are verified by exact target).
-pub const Draft2b = struct { codes: u64, scales: u64, bmax: u64, list: u64 };
-
-/// Persistent 4b+4b planes, exact L2 residual norms, fixed per-round scratch, and optional drafter 2-bit plane.
+/// Persistent 4b+4b planes, certified L2 residual bounds, and fixed per-round scratch.
 pub const Screen = struct {
     codes4: u64,
     scales4: u64,
@@ -42,7 +38,6 @@ pub const Screen = struct {
     surv_list: u64,
     k_req: u64,
     flags: u64,
-    draft2b: ?Draft2b = null,
 };
 
 /// Build the exact 4b+4b screen of a mul1 EXL3 trellis `head` (null where unsupported); buffers join `buffers`.
@@ -97,9 +92,14 @@ pub fn build(
     for (0..k) |i| eye[i * k + i] = 0x3c00;
     var x = try hip.DeviceBuffer.fromHost(d, std.mem.sliceAsBytes(eye));
     defer x.free();
+    const ones = try gpa.alloc(u16, n);
+    defer gpa.free(ones);
+    @memset(ones, 0x3c00);
+    var ones_svh = try hip.DeviceBuffer.fromHost(d, std.mem.sliceAsBytes(ones));
+    defer ones_svh.free();
     var w = try hip.DeviceBuffer.alloc(d, 128 * n * 4);
     defer w.free();
-    var wsq = try hip.DeviceBuffer.alloc(d, n * 4);
+    var wsq = try hip.DeviceBuffer.alloc(d, sl.wsqBytes(n));
     defer wsq.free();
     const one: sl.Head = .{ .t = storedHead(h, k, n), .svh = h.svh, .y = 0, .n = n };
     const planes: sl.Planes = .{
@@ -110,55 +110,9 @@ pub fn build(
         .enorm4 = sc.enorm4,
         .enorm6 = sc.enorm6,
     };
-    try sl.build(l, x.base(), w.base(), wsq.base(), one, planes, k, stream.handle);
+    try sl.build(l, x.base(), w.base(), wsq.base(), ones_svh.base(), one, planes, k, stream.handle);
     try stream.synchronize();
-    sc.draft2b = null;
     return sc;
-}
-
-/// Build the fast 2-bit drafter-only plane on an existing screen (no-op if screen absent or already built).
-pub fn attachDraft2b(
-    gpa: std.mem.Allocator,
-    d: *const hip.Runtime,
-    l: *const hip.Launcher,
-    stream: hip.Stream,
-    m: *model.Model,
-    buffers: *std.ArrayList(hip.DeviceBuffer),
-) !void {
-    const sc = &(m.head_screen orelse return);
-    if (sc.draft2b != null) return;
-    const h = m.head.exl3 orelse return;
-    const k: usize = m.head.k;
-    const n: usize = m.head.n;
-    var codes = try hip.DeviceBuffer.alloc(d, sl.code2Bytes(k, n));
-    errdefer codes.free();
-    try codes.fill8(0);
-    var scales = try hip.DeviceBuffer.alloc(d, sl.scaleBytes(k, n));
-    errdefer scales.free();
-    try scales.fill8(0);
-    const eye = try gpa.alloc(u16, k * k);
-    defer gpa.free(eye);
-    @memset(eye, 0);
-    for (0..k) |i| eye[i * k + i] = 0x3c00;
-    var x = try hip.DeviceBuffer.fromHost(d, std.mem.sliceAsBytes(eye));
-    defer x.free();
-    var w = try hip.DeviceBuffer.alloc(d, 128 * n * 4);
-    defer w.free();
-    const one: sl.Head = .{ .t = storedHead(h, k, n), .svh = h.svh, .y = 0, .n = n };
-    try sl.build2b(l, x.base(), w.base(), one, codes.base(), scales.base(), k, stream.handle);
-    try stream.synchronize();
-    try buffers.append(gpa, codes);
-    errdefer _ = buffers.pop();
-    try buffers.append(gpa, scales);
-    errdefer _ = buffers.pop();
-    var bmax = try hip.DeviceBuffer.alloc(d, sl.most_rows_2b * (n / 128) * 4);
-    errdefer bmax.free();
-    var list = try hip.DeviceBuffer.alloc(d, sl.most_rows_2b * hot * 4);
-    errdefer list.free();
-    try buffers.append(gpa, bmax);
-    errdefer _ = buffers.pop();
-    try buffers.append(gpa, list);
-    sc.draft2b = .{ .codes = codes.base(), .scales = scales.base(), .bmax = bmax.base(), .list = list.base() };
 }
 
 /// Whether `screened` can run for a non-prefill decode round of `rows` rows on `m`.
@@ -326,47 +280,6 @@ fn screenedInto(o: Ops, m: *const model.Model, mixed: Tensor, y: Tensor, rows: u
         .n = @intCast(n),
     }, o.stream);
     try sl.project(o.l, xh, head, 2, rows, k, sc.surv_list, nb, o.stream);
-}
-
-/// Fast 2-bit top-hot screen for drafter logits only (never used for target draws; falls back to `screened`).
-pub fn screenedDraft(o: Ops, m: *const model.Model, mixed: Tensor, rows: usize) !?Tensor {
-    const sc = m.head_screen orelse return null;
-    const d2 = sc.draft2b orelse return screened(o, m, mixed, rows);
-    if (m.tp != null or !sl.takes2b(rows, m.head.k, m.head.n) or mixed.kind != .bf16 or !o.fused() or o.prefill) return null;
-    const h = m.head.exl3 orelse return null;
-    const k: usize = m.head.k;
-    const n: usize = m.head.n;
-    const y: Tensor = .{ .ptr = try o.arena.take(rows * n * 2), .kind = .bf16 };
-    const mark_at = o.arena.mark();
-    defer o.arena.release(mark_at);
-    const xh = try o.arena.take(rows * k * 2);
-    try exl3.rotIn(o.l, mixed.ptr, @backingInt(mixed.kind), h.suh, xh, rows, k, o.stream);
-    try sl.screen2b(o.l, .{ .xh = xh, .codes = d2.codes, .scales = d2.scales, .y = y.ptr, .bmax = d2.bmax, .y_kind = 2, .m = @intCast(rows), .k = @intCast(k), .n = @intCast(n) }, o.stream);
-    try sl.pick(o.l, d2.bmax, d2.list, rows, n / 128, hot, o.stream);
-    const head: sl.Head = .{ .t = storedHead(h, k, n), .svh = h.svh, .y = y.ptr, .n = n };
-    try sl.project(o.l, xh, head, 2, rows, k, d2.list, rows * hot, o.stream);
-    return y;
-}
-
-/// Screened drafter head + 1-launch top-k over the `draft_hot` exact-rescored blocks.
-pub fn screenedDraftTopk(o: Ops, m: *const model.Model, mixed: Tensor, rows: usize, topk: usize, out_ids: u64, out_vals: u64) !bool {
-    const sc = m.head_screen orelse return false;
-    const d2 = sc.draft2b orelse return false;
-    if (m.tp != null or !sl.takes2b(rows, m.head.k, m.head.n) or mixed.kind != .bf16 or !o.fused() or o.prefill or topk == 0 or topk > 32) return false;
-    const h = m.head.exl3 orelse return false;
-    const k: usize = m.head.k;
-    const n: usize = m.head.n;
-    const mark_at = o.arena.mark();
-    defer o.arena.release(mark_at);
-    const y_ptr = try o.arena.take(rows * n * 2);
-    const xh = try o.arena.take(rows * k * 2);
-    try exl3.rotIn(o.l, mixed.ptr, @backingInt(mixed.kind), h.suh, xh, rows, k, o.stream);
-    try sl.screen2b(o.l, .{ .xh = xh, .codes = d2.codes, .scales = d2.scales, .y = 0, .bmax = d2.bmax, .y_kind = 2, .m = @intCast(rows), .k = @intCast(k), .n = @intCast(n) }, o.stream);
-    try sl.pick(o.l, d2.bmax, d2.list, rows, n / 128, draft_hot, o.stream);
-    const head: sl.Head = .{ .t = storedHead(h, k, n), .svh = h.svh, .y = y_ptr, .n = n };
-    try sl.project(o.l, xh, head, 2, rows, k, d2.list, rows * draft_hot, o.stream);
-    try sl.draftTopk(o.l, y_ptr, d2.list, rows, n, draft_hot, topk, out_ids, out_vals, o.stream);
-    return true;
 }
 
 test "head_screen: storedHead layout strides and takes eligibility checks" {

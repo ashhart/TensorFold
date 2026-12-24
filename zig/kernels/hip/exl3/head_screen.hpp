@@ -52,7 +52,6 @@ __device__ __forceinline__ float screen_unord(uint32_t k) {
 }  // namespace tf_exl3
 
 #include "exl3/head_screen_exact.hpp"
-#include "exl3/head_screen_draft2b.hpp"
 
 namespace tf_exl3 {
 

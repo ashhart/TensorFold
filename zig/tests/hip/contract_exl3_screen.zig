@@ -89,7 +89,10 @@ pub const Case = struct {
         @memset(eye, 0);
         for (0..k) |i| eye[i * k + i] = 0x3c00;
         const deye = try self.rig.input(std.mem.sliceAsBytes(eye));
-        try sl.build(self.base.l, deye, try self.scratch(128 * n * 4), try self.scratch(n * 4), self.head(0), self.planes, k, self.rig.s.handle);
+        const ones = try self.arena.allocator().alloc(u16, n);
+        @memset(ones, 0x3c00);
+        const dones = try self.rig.input(std.mem.sliceAsBytes(ones));
+        try sl.build(self.base.l, deye, try self.scratch(128 * n * 4), try self.scratch(sl.wsqBytes(n)), dones, self.head(0), self.planes, k, self.rig.s.handle);
         self.exact = try self.scratch(rows * n * 2);
         self.yf = try self.scratch(rows * n * 4);
         self.bmax = try self.scratch(rows * (n / 128) * 4);
