@@ -70,6 +70,7 @@ pub const Model = struct {
     draft_streams: bool = false, // the head drafts every stream of a shared round in one batch
     zero_streams: bool = false, // draft() takes a shared round's heads granted no drafts in one call
     plain_streams: u32 = 0, // a shared round with this many streams or more drafts none (0: off)
+    lane_depth: u32 = 0, // every drafting lane drafts this deep each round, whatever its cohort (0: priced)
     copy_first: bool = false, // a copy ahead takes the round: the head holds no drafts for it (a drafter's own pass)
     hold_costs: []const @import("hold_price.zig").HoldCost = &.{}, // a drafter's own hold pass, timed at load
     absorb_ms: f64 = 0, // a lazy drafter's absorb pass (Facts.absorb_ms): paid by rounds that hold drafts
@@ -267,6 +268,7 @@ pub const Config = struct {
                 .floor_rates = m.floor_rates,
                 .hold_costs = m.hold_costs,
                 .absorb_ms = m.absorb_ms,
+                .lane_depth = if (m.mtp and m.speculate and m.shared_heads and !m.head_trees) @min(m.lane_depth, m.drafts, width - 1, max_draft) else 0,
             },
             .draft_step_ms = m.draft_step_ms,
             .shared_drafts = m.shared_drafts,

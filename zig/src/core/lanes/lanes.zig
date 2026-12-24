@@ -99,6 +99,7 @@ test {
     _ = @import("stage_rounds_test.zig");
     _ = @import("round_receipt.zig");
     _ = @import("plain_streams_test.zig");
+    _ = @import("multilane_spec_test.zig");
     _ = @import("deep_chain_test.zig");
     _ = @import("shared_heads_test.zig");
     _ = @import("shared_verify.zig");
