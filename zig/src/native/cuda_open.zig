@@ -71,6 +71,10 @@ pub fn ranked(comptime F: type, o: api.Open) bool {
     return !@hasDecl(F, "ranks") or o.tp == F.ranks;
 }
 
+test {
+    _ = @import("nemotron_decision.zig");
+}
+
 test "a family that names its ranks opens only at them; one that names none at any" {
     const Two = struct {
         pub const ranks: u32 = 2;
