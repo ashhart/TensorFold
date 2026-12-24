@@ -24,7 +24,7 @@ const kv_k = @import("contract_kv_write.zig");
 const tap_k = @import("contract_tap.zig");
 const draft_k = @import("contract_draft.zig");
 const exl3_k = @import("contract_exl3.zig");
-// The image entry in contract_families also runs the listed and screened EXL3 operator bridge.
+// The image entries in contract_families also run EXL3 list/screen, exl3_hc, and exl3_mul24.
 const exl3_routed_k = @import("contract_exl3_routed.zig");
 const topk512_k = @import("contract_dsv41_topk512.zig");
 const dsv41_route_k = @import("contract_dsv41_route.zig");
@@ -121,6 +121,13 @@ fn image(a: std.mem.Allocator, io: std.Io, group_name: []const u8, profile_name:
         const say = "FAIL image {s}: this GPU is {s}, the kernels are built for {s}\n";
         std.debug.print(say, .{ group_name, arch, hip.kernels.arch });
         return 1;
+    }
+    if (sel.entry.wmma12_only) {
+        const wmma12 = if (hip.Caps.of(arch)) |v| v.matrix == .wmma12 else false;
+        if (!wmma12) {
+            std.debug.print("FAIL image {s}: served on gfx12 only (this GPU is {s})\n", .{ group_name, arch });
+            return 1;
+        }
     }
     const t0 = ms(io);
     const t = try sel.entry.run(a, io, profile);
@@ -497,7 +504,17 @@ fn run(a: std.mem.Allocator, io: std.Io) !usize {
     const t0 = ms(io);
     try g.runAll(a, kernels.items, 0x6b63, &t);
     const own = t.problems();
-    const fam = try select.runEntries(a, io, &families.entries, .full); // each family's own gates 1-4
+    var active_entries: [families.entries.len]families.Entry = undefined;
+    var active_count: usize = 0;
+    for (families.entries) |e| {
+        if (e.wmma12_only and !wmma12) {
+            std.debug.print("N/A  ENTRY {t}: not served off gfx12\n", .{e.group});
+            continue;
+        }
+        active_entries[active_count] = e;
+        active_count += 1;
+    }
+    const fam = try select.runEntries(a, io, active_entries[0..active_count], .full); // each family's own gates 1-4
     t = select.merge(t, fam.tally);
     const t1 = ms(io);
     const lim = try gate5.table(a) + try gate5.live(a, &r, ctx, arch);

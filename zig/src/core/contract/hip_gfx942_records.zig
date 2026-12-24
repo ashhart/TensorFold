@@ -4,13 +4,13 @@ const limits = @import("limits.zig");
 pub const compiler = @embedFile("measurements/gfx942-compiler.txt");
 pub const measured = @embedFile("measurements/gfx942-clang24.tsv");
 pub const compiler_sha256 = "c8afd5470294b9ad1146739d9f9773e390a56dc32a0ef86cf7b5cc689b9f612f";
-pub const source_sha256 = "476ca3e2c5ea22aeeab0eca3cdde8f08f9eb45341d9f0812b965fc3d064e68d6";
+pub const source_sha256 = "3ef9062c7f5b5543c668f0e51f2f5fd5abbbf83f20c98fa066e892fa50199269";
 pub const Row = struct { symbol: []const u8, usage: limits.HipUsage, agprs: u32 };
 pub const rows = parse();
 
-fn parse() [912]Row {
+fn parse() [955]Row {
     @setEvalBranchQuota(2_000_000);
-    var result: [912]Row = undefined;
+    var result: [955]Row = undefined;
     var count: usize = 0;
     var lines = std.mem.splitScalar(u8, measured, '\n');
     while (lines.next()) |line| {
@@ -51,7 +51,7 @@ pub fn find(symbol: []const u8) ?*const Row {
 
 pub fn validate() !void {
     const t = std.testing;
-    try t.expectEqual(@as(usize, 912), rows.len);
+    try t.expectEqual(@as(usize, 955), rows.len);
     try t.expect(std.mem.indexOf(u8, compiler, "bdc35841c97ff51400273b91d7bc05c96e19c2d9") != null);
     var hash: [32]u8 = undefined;
     std.crypto.hash.sha2.Sha256.hash(measured, &hash, .{});
@@ -108,6 +108,33 @@ pub const unserved = [_][]const u8{
     "tf_exl3_head_screen_refine_m16",
     "tf_exl3_head_screen_refine_m32",
     "tf_exl3_head_screen_argmax",
+    "tf_exl3_hc_down_gates_w12f_bf16",
+    "tf_exl3_hc_down_gates_w12f_f16",
+    "tf_exl3_hc_down_gates_w12p_f16",
+    "tf_exl3_hc_up_mix_rot_w12p_f16",
+    "tf_exl3_m24_dense_f16_k12",
+    "tf_exl3_m24_dense_f16_k8",
+    "tf_exl3_m24_mm16_f16_group",
+    "tf_exl3_m24_mm16_f16_group_m32",
+    "tf_exl3_m24_mm16_f16_k12",
+    "tf_exl3_m24_mm16_f16_k8",
+    "tf_exl3_m24_mm16_f16_m32_k12",
+    "tf_exl3_m24_mm16_f16_m32_k8",
+    "tf_exl3_m24_mm16_f16_pr_group_m32",
+    "tf_exl3_m24_mm16_f16_pr_group_m64",
+    "tf_exl3_m24_mm16_f16_pr_m32_k12",
+    "tf_exl3_m24_mm16_f16_pr_m32_k8",
+    "tf_exl3_m24_mm16_f16_pr_m64_k12",
+    "tf_exl3_m24_mm16_f16_pr_m64_k8",
+    "tf_exl3_m24_mm16_list_k12",
+    "tf_exl3_m24_mm16_list_k8",
+    "tf_exl3_m24_moe_dn_f16_k12",
+    "tf_exl3_m24_moe_dn_f16_k8",
+    "tf_exl3_m24_moe_gu_f16_k12",
+    "tf_exl3_m24_moe_gu_f16_k8",
+    "tf_exl3_m24_prepack_f16_nb_group_k12",
+    "tf_exl3_m24_prepack_f16_nb_group_k8",
+    "tf_exl3_m24_rot_f16_group",
 };
 
 pub const Architecture = struct { name: []const u8, wave: u32, vector_total: u32, lds: u32, threads: u32 };

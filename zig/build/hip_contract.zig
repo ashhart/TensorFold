@@ -90,6 +90,25 @@ pub fn steps(b: *std.Build, o: Options) void {
         fnx_batch_contract.dependOn(st);
         o.test_step.dependOn(st);
     }
+    const exl3_hc_host = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/tests/hip/contract_exl3_hc.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "hip", .module = o.host }, .{ .name = "core", .module = o.host.import_table.get("core").? } },
+    }) }));
+    const exl3_m24_host = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/tests/hip/contract_exl3_mul24.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "hip", .module = o.host }, .{ .name = "core", .module = o.host.import_table.get("core").? } },
+    }) }));
+    o.test_step.dependOn(&exl3_hc_host.step);
+    o.test_step.dependOn(&exl3_m24_host.step);
+    const exl3_m24_step = b.step("test-exl3-mul24-contract-host", "EXL3 HC and mul24 contract references and negative-control checks without a GPU");
+    exl3_m24_step.dependOn(&exl3_hc_host.step);
+    exl3_m24_step.dependOn(&exl3_m24_host.step);
     const lighton_ref = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/hip/contract_lighton_ref_test.zig"),
         .target = b.graph.host,

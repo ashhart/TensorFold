@@ -6,7 +6,8 @@ test "table rows: HIP base records retain all original values and order" {
     try std.testing.expectEqual(@as(usize, 447), hip.base_records.len);
     const fnd = @import("hip_records_flashnext_decode.zig").records;
     const hs = @import("hip_records_head_screen.zig").records;
-    try std.testing.expectEqual(@as(usize, 455 + fnd.len + hs.len), hip.records.len);
+    const m24 = @import("hip_records_exl3_mul24.zig").records;
+    try std.testing.expectEqual(@as(usize, 455 + fnd.len + hs.len + m24.len), hip.records.len);
     const bytes = try std.json.Stringify.valueAlloc(std.testing.allocator, hip.records[0..hip.base_records.len], .{});
     defer std.testing.allocator.free(bytes);
     var digest: [32]u8 = undefined;
@@ -24,7 +25,8 @@ test "table rows: EXL3 extensions follow the frozen base exactly once in symbol 
     try std.testing.expectEqual(symbols.len, extensions.len);
     const fnd = @import("hip_records_flashnext_decode.zig").records;
     const hs = @import("hip_records_head_screen.zig").records;
-    try std.testing.expectEqual(hip.base_records.len + extensions.len + fnd.len + hs.len, hip.records.len);
+    const m24 = @import("hip_records_exl3_mul24.zig").records;
+    try std.testing.expectEqual(hip.base_records.len + extensions.len + fnd.len + hs.len + m24.len, hip.records.len);
     for (symbols, extensions, hip.records[hip.base_records.len..][0..extensions.len]) |symbol, expected, actual| {
         try std.testing.expectEqualStrings(symbol, actual.launch.symbol);
         try std.testing.expect(std.meta.eql(expected, actual));
@@ -50,13 +52,23 @@ test "table rows: flashnext decode fusion extensions follow EXL3 routed records 
     }
 }
 
-test "table rows: head screen extensions follow flashnext decode fusion records uniquely" {
+test "table rows: head screen and exl3_mul24/exl3_hc extensions follow flashnext decode fusion records uniquely" {
     const routed = @import("hip_records_exl3.zig").routed_records;
     const fnd = @import("hip_records_flashnext_decode.zig").records;
     const hs = @import("hip_records_head_screen.zig").records;
-    const start = hip.base_records.len + routed.len + fnd.len;
-    try std.testing.expectEqual(start + hs.len, hip.records.len);
-    for (hs, hip.records[start..]) |expected, actual| {
+    const m24 = @import("hip_records_exl3_mul24.zig").records;
+    const hs_start = hip.base_records.len + routed.len + fnd.len;
+    const m24_start = hs_start + hs.len;
+    try std.testing.expectEqual(m24_start + m24.len, hip.records.len);
+    for (hs, hip.records[hs_start..m24_start]) |expected, actual| {
+        try std.testing.expect(std.meta.eql(expected, actual));
+        var count: usize = 0;
+        for (hip.records) |r| if (std.mem.eql(u8, r.launch.symbol, expected.launch.symbol)) {
+            count += 1;
+        };
+        try std.testing.expectEqual(@as(usize, 1), count);
+    }
+    for (m24, hip.records[m24_start..]) |expected, actual| {
         try std.testing.expect(std.meta.eql(expected, actual));
         var count: usize = 0;
         for (hip.records) |r| if (std.mem.eql(u8, r.launch.symbol, expected.launch.symbol)) {
