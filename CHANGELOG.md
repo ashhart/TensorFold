@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- feat(exl3_quant): Metal 4 NAX & CUDA SRAM Viterbi quantizer, Hessian Sinkhorn, GPU clip stats, QEP, and CLI (#10427). Thanks to @cantkow.
+
 - core(fitq): add FITQ 2.0 container reader, 16-code decoder, golden fixtures, and CLI info (Refs #11417) (#11425). Thanks to @cantkow.
 
 - hip(flashnext): opt-in bit-exact async PLE n-gram pipe (#7890). Thanks to @jayleaton.
