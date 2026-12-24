@@ -198,3 +198,100 @@ test "queued cache: interrupted retention abandons only its own promise and prot
     try exercise(.cancelled_protect);
     try exercise(.cancelled_no_fit);
 }
+
+fn replyRoom(mode: enum { bytes, slots, fits, lent, oom, scoped }) !void {
+    var cfg = try lanes.Config.init(a, .{ .exact_width = 8 }, 8, 7);
+    defer cfg.deinit(a);
+    var target: lanes.fake.Fake = .{ .gpa = a };
+    defer target.deinit();
+    var clock: lanes.fake.FixedClock = .{};
+    var core = lanes.Engine.init(a, &cfg, target.stepped(), clock.clock());
+    defer core.deinit();
+    var family: Fake = .{ .gpa = a };
+    var store = pc.Store.init(a, family.snapshots(), .{ .min_prompt = 0 }, if (mode == .scoped) 1000 else 220);
+    defer store.deinit();
+    store.most = switch (mode) {
+        .slots, .lent, .oom => 1,
+        .scoped => 4,
+        else => 2,
+    };
+    var host = api.LaneHost.init(a, std.testing.io, &core, .{ .lanes = 2 });
+    host.cache = &store;
+    host.keep_reply = true;
+    defer host.admitted.deinit(a);
+    defer host.scoped.deinit(a, &store);
+    const request: api.Request = .{ .prompt = &.{ 1, 2, 3, 4, 5, 6, 7, 8 }, .max_tokens = 2, .scope = if (mode == .scoped) 7 else 0 };
+    const next: api.Request = .{ .prompt = &.{ 21, 22, 23, 24, 25, 26 }, .max_tokens = 2 };
+    const sink: api.Sink = .{ .ctx = &family, .event = event };
+    var job: api.LaneHost.Job = .{ .host = &host, .id = 1, .request = &request, .sink = sink, .started = true };
+    var later: api.LaneHost.Job = .{ .host = &host, .id = 2, .request = &next, .sink = sink, .started = true };
+    if (mode == .scoped) job.scoped = try host.scoped.open(a, &store, request.scope);
+    try host.admitted.appendSlice(a, &.{ &job, &later });
+    if (mode == .lent or mode == .oom) {
+        _ = family.pass(&store, next.prompt[0..4], .{});
+        try std.testing.expect(store.keepBorn(next.prompt, 4, 4, null, &.{}, &.{}));
+        later.entry = store.reborrow(store.entries.items[0].serial).?;
+        _ = later.lending();
+    } else {
+        // The reply needs 109 bytes and one slot. Only this job's own promise can be ignored.
+        job.cache_promise = .{ .bytes = 1, .slots = 1 };
+        later.cache_promise = .{ .bytes = if (mode == .bytes) 112 else 111, .slots = 1 };
+    }
+    const promised = later.cache_promise;
+    const lent = later.lent;
+    job.stream = try lanes.Stream.init(a, .{ .id = "reply", .prompt = request.prompt, .max_new = 2, .eos = &.{10} });
+    defer job.stream.deinit(a);
+    _ = try job.stream.commit(a, &.{ 9, 10 }, &.{});
+    job.stream.cache_len = 9;
+    const dest = job.promptStore().?;
+    _ = family.pass(dest, job.stream.context.items[0..9], .{});
+    const Outer = struct {
+        fn needed(_: *anyopaque, _: *const pc.Entry) bool {
+            return false;
+        }
+    };
+    store.reservation_guard = .{ .ctx = &family, .needed = Outer.needed };
+    defer store.reservation_guard = null;
+    if (mode == .oom or mode == .scoped) queue.fail_snapshots = 1;
+    defer queue.fail_snapshots = 0;
+    @import("lane_host_reply_keep.zig").keepReply(&host, &job.stream);
+    try std.testing.expectEqual(lanes.stream.Reason.stop, job.stream.reason);
+    try std.testing.expectEqualSlices(u32, &.{ 9, 10 }, job.stream.emitted());
+    try std.testing.expectEqual(promised, later.cache_promise);
+    try std.testing.expectEqual(lent, later.lent);
+    try std.testing.expect(store.reservation_guard.?.ctx == @as(*anyopaque, &family));
+    try std.testing.expect(store.held + promised.bytes <= store.budget);
+    try std.testing.expect(store.entries.items.len + promised.slots <= store.most);
+    if (lent) |serial| {
+        const entry = store.find(next.prompt, &.{}, &.{}) orelse return error.LostLentPrefix;
+        try std.testing.expectEqual(serial, entry.serial);
+        try std.testing.expectEqual(@as(u32, 0), entry.borrowers);
+    }
+    const saved = dest.find(job.stream.context.items, &.{}, &.{});
+    if (mode == .fits or mode == .scoped) {
+        try std.testing.expectEqual(@as(u32, 9), saved.?.at);
+    } else try std.testing.expect(saved == null);
+    if (mode == .oom) try std.testing.expectEqual(@as(u64, 1), store.counts.failed);
+    if (mode == .scoped) try std.testing.expectEqual(@as(u64, 0), store.held);
+}
+
+test "queued cache: spares: reply keeps respect the last promised byte and still use an exact fit" {
+    try replyRoom(.fits);
+    try replyRoom(.bytes);
+}
+
+test "queued cache: spares: a reply cannot take the last promised slot" {
+    try replyRoom(.slots);
+}
+
+test "queued cache: spares: a reply cannot evict a prefix lent to an admitted job" {
+    try replyRoom(.lent);
+}
+
+test "queued cache: spares: a failed reply guard skips the save without losing the lent state" {
+    try replyRoom(.oom);
+}
+
+test "queued cache: spares: a scoped reply saves without the shared queue guard" {
+    try replyRoom(.scoped);
+}

@@ -190,6 +190,92 @@ fn coldBefore(protected: bool, history: bool) !void {
     try std.testing.expectEqual(@as(u64, 100), store.held);
 }
 
+const ReplyArrival = struct {
+    const x = [_]u32{ 1, 2, 3, 4, 5, 6, 7, 8, 9 };
+    const y = [_]u32{ 21, 22, 23, 24, 25, 26, 27, 28 };
+    host: *api.LaneHost,
+    next: ?*const api.Request,
+    first: Reply = .{},
+    follow: Reply = .{},
+    unpinned: bool = false,
+    kept: ?u32 = null,
+
+    fn event(ptr: *anyopaque, id: api.Id, e: *const api.Event) void {
+        const self: *ReplyArrival = @ptrCast(@alignCast(ptr));
+        const store = self.host.cache.?;
+        // The only lane is inside Y's prefilled callback. X cannot start until Y releases it.
+        if (e.* == .prefilled) {
+            if (self.next) |r| self.host.engine().submit(2, r, .{ .ctx = &self.follow, .event = Reply.event }) catch unreachable;
+            if (store.find(&x, &.{}, &.{})) |entry| self.unpinned = entry.borrowers == 0 and entry.spill_pins == 0;
+        }
+        if (e.* == .finished and self.first.count == 4) {
+            const key = y ++ self.first.tokens ++ [_]u32{99}; // the pipelined cache includes the last draw
+            if (store.find(&key, &.{}, &.{})) |entry| self.kept = entry.at;
+        }
+        Reply.event(&self.first, id, e);
+    }
+};
+
+fn replyArrival(mode: enum { queued, idle, other_salt, idle_victim, history }) !void {
+    var cfg = try lanes.Config.init(a, .{ .exact_width = 8, .gpu_tokens = true, .hidden_rows = true }, 8, 7);
+    defer cfg.deinit(a);
+    var target: lanes.fake.Fake = .{ .gpa = a };
+    defer target.deinit();
+    var clock: lanes.fake.FixedClock = .{};
+    var core = lanes.Engine.init(a, &cfg, target.stepped(), clock.clock());
+    defer core.deinit();
+    const slots: usize = if (mode == .idle_victim or mode == .history) 2 else 1;
+    var snapshots: Snapshots = .{ .target = &target, .seed = &ReplyArrival.x };
+    var store = pc.Store.init(a, .{ .ptr = &snapshots, .vtable = &.{ .bytes = Snapshots.bytes, .save = Snapshots.save, .restore = Snapshots.restore, .drop = Snapshots.drop } }, .{ .min_prompt = 0 }, slots * 100);
+    defer store.deinit();
+    store.most = slots;
+    try std.testing.expect(store.keepBorn(snapshots.seed, 6, 6, null, &.{}, &.{}));
+    if (mode == .idle_victim) {
+        snapshots.seed = &.{ 41, 42, 43, 44 };
+        try std.testing.expect(store.keepBorn(snapshots.seed, 4, 4, null, &.{}, &.{}));
+    }
+    var host = api.LaneHost.init(a, std.testing.io, &core, .{ .lanes = 1 });
+    host.cache = &store;
+    host.keep_reply = true;
+    const first: api.Request = .{ .prompt = &ReplyArrival.y, .max_tokens = 4, .history_len = if (mode == .history) 4 else 0 };
+    const next: api.Request = .{ .prompt = &ReplyArrival.x, .max_tokens = 4, .salted = mode == .other_salt, .cache_salt = 9 };
+    var arrival: ReplyArrival = .{ .host = &host, .next = if (mode == .idle) null else &next };
+    try host.engine().submit(1, &first, .{ .ctx = &arrival, .event = ReplyArrival.event });
+    try host.start();
+    defer host.stop();
+    try arrival.first.wait();
+    try std.testing.expect(arrival.unpinned);
+    try std.testing.expectEqual(@as(usize, 4), arrival.first.count);
+    if (arrival.next != null) {
+        try arrival.follow.wait();
+        try std.testing.expectEqual(@as(?u32, if (mode == .other_salt) 0 else 6), arrival.follow.cached);
+        try std.testing.expectEqual(@as(usize, 4), arrival.follow.count);
+        var cold: [ReplyArrival.x.len + 4]u32 = undefined;
+        @memcpy(cold[0..next.prompt.len], next.prompt);
+        for (next.prompt.len..cold.len) |at| cold[at] = lanes.fake.next(cold[0..at], null, at);
+        try std.testing.expectEqualSlices(u32, cold[next.prompt.len..], &arrival.follow.tokens);
+    }
+    try std.testing.expectEqual(@as(?u32, if (mode == .queued) null else 12), arrival.kept);
+    try std.testing.expect(store.reservation_guard == null);
+}
+
+test "queued cache: a clean reply cannot evict the only prefix of a waiting conversation" {
+    try replyArrival(.queued);
+}
+
+test "queued cache: a reply can still replace an idle prefix or one in another namespace" {
+    try replyArrival(.idle);
+    try replyArrival(.other_salt);
+}
+
+test "queued cache: a reply evicts an idle state instead of the older waiting prefix" {
+    try replyArrival(.idle_victim);
+}
+
+test "queued cache: a reply may replace its own history when a waiting prefix needs the other slot" {
+    try replyArrival(.history);
+}
+
 test "queued cache: mark-only families advance with warm, lookahead and planned histories" {
     const rules = [_]pc.Rules{
         .{ .min_prompt = 0, .min_gap = 0, .warm = .on },

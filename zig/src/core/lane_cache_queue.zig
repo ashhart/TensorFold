@@ -1,4 +1,4 @@
-//! Reservation-time protection for queued and admitted prompt resumptions, scoped to the host's serial lookup.
+//! Protect queued and admitted prompt resumptions during the host's cache lookups and saves.
 const std = @import("std");
 const pc = @import("prompt_cache.zig");
 const LaneHost = @import("lane_host.zig").LaneHost;
@@ -31,11 +31,10 @@ const Snapshot = struct {
         errdefer out.entries.deinit(h.gpa);
         for (h.queued.items) |job| try out.protect(h, current, job);
         for (h.admitted.items) |job| {
+            if (job == current) continue;
             try out.protect(h, current, job);
-            if (job != current) {
-                out.promised.bytes +|= job.cache_promise.bytes;
-                out.promised.slots +|= job.cache_promise.slots;
-            }
+            out.promised.bytes +|= job.cache_promise.bytes;
+            out.promised.slots +|= job.cache_promise.slots;
         }
         return out;
     }
@@ -120,6 +119,25 @@ pub fn lookup(h: *LaneHost, job: *Job) !pc.Lookup {
     if (job.request_gen == 0) job.request_gen = store.next_request | (if (r.isWarmContinuation()) pc.Store.continuation_bit else 0);
     return out;
 }
+
+/// A shared reply save has no handoff credit. Install in place: the guard points into this snapshot.
+pub const ReplyGuard = struct {
+    snapshot: Snapshot,
+    before: ?reserve.Guard,
+
+    pub fn install(self: *ReplyGuard, job: *Job, stands: u32) !void {
+        const h = job.host;
+        const store = h.cache.?;
+        self.snapshot = try Snapshot.init(h, job, null, stands);
+        self.before = store.reservation_guard;
+        store.reservation_guard = self.snapshot.guard();
+    }
+
+    pub fn deinit(self: *ReplyGuard, h: *LaneHost) void {
+        h.cache.?.reservation_guard = self.before;
+        self.snapshot.entries.deinit(h.gpa);
+    }
+};
 
 /// Complete a promised keep without spending room another admitted pass has already claimed.
 pub fn keep(h: *LaneHost, job: *Job, stream: *anyopaque, at: u32) void {
