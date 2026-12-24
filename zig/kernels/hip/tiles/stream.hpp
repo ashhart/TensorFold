@@ -338,8 +338,7 @@ __device__ inline void stream_tile(typename Dec::Args& a, const Sides& sides, in
     }
     if (!Dec::take_item(a, blockIdx.z) || by * R >= a.m) return;
 #if defined(__gfx1151__)
-    // One row block, whole K rounds: every lane has a chunk. A fixed fold width and unrolled rows keep
-    // the accumulators directly addressable without changing the chunk rotation or the reduction order.
+    // Full K rounds use fixed folds and unrolled rows with the same chunk rotation and reduction order.
     if constexpr ((Dec::kBits == 4 || Dec::kBits == 8) && (R == 4 || R == 8) && CB == 2 &&
                   std::is_same_v<T, DotBF16> && std::is_same_v<Epi, StreamRound<T>>) {
         if (!a.route.items && a.m <= R && Dec::wide_aligned(a)) {
