@@ -118,6 +118,8 @@ pub const core_exlr8_prompt = @embedFile("core/exlr8_prompt.metal");
 pub const core_exlr8_dense_prompt = @embedFile("core/exlr8_dense_prompt.metal");
 pub const core_tfq5 = @embedFile("core/tfq5.metal");
 pub const core_tfq5_moe = @embedFile("core/tfq5_moe.metal");
+/// The TFQ5 MoE kernels grouped by expert, compiled after the per-pair kernels whose helpers they call.
+pub const core_tfq5_moe_grouped = core_tfq5_moe ++ @embedFile("core/tfq5_moe_grouped.metal");
 pub const core_pair = @embedFile("core/pair.metal");
 /// The row-split seam's kernels (see `pair_rows.zig`): `pair.metal` above stays as it is for glm_dsa.
 pub const core_pair_rows = @embedFile("core/pair_rows.metal");
