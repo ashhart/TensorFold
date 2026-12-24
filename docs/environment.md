@@ -657,6 +657,70 @@ is invalid where the registry row does not admit it (same as other strict family
 
 See [NemoChonk 95B recipe](recipes/nemochonk-95b.md) for architecture context; CUDA kernels landed in #10647.
 
+### SiOQ-DynaMoE core settings
+
+Strict default-off registry rows for the host-only SiOQ-DynaMoE primitives (`SIQPROF2`, dual-clock Soft-LRU eviction,
+and optional `SIQKVMN1` KV channel-mean centering). Blank text is refused on every row.
+
+| Setting | Accepted value | Default | Effect |
+| --- | --- | --- | --- |
+| `TF_SIOQ_DYNAMOE_MODE` | `off`, `0`, `static`, `pinned`, or `adaptive` | `off` | Selects DynaMoE hot-pool residency mode; unset or `off`/`0` keeps default serving unchanged. |
+| `TF_SIOQ_DYNAMOE_HOT_GIB` | Whole integer `0..512` | `0` | Fixed hot-pool budget in GiB. |
+| `TF_SIOQ_DYNAMOE_HOT_SPLIT` | `auto`, `triple`, `hybrid21`, or `down` | `auto` | Slab layout split between 3-slab full experts and 1-slab down projections. |
+| `TF_SIOQ_DYNAMOE_SLOTS` | Whole integer `0..65535` | `0` | Explicit hot-pool slot count cap (`0` derives from budget). |
+| `TF_SIOQ_DYNAMOE_STAGING` | Whole integer `0..4096` | `0` | Staging slot count reserved for adaptive promotion. |
+| `TF_SIOQ_DYNAMOE_PIN_PCT` | Whole integer `0..100` | `70` | Percentage of highest-scored active hot slots pinned eviction-immune. |
+| `TF_SIOQ_DYNAMOE_LRU_STEPS` | Positive finite real | `256.0` | Step-clock exponential decay constant `tau_steps` for Soft-LRU scoring. |
+| `TF_SIOQ_DYNAMOE_LRU_SEC` | Finite real `0..86400` | `180.0` | Wall-clock exponential decay constant `tau_sec` in seconds for Soft-LRU scoring. |
+| `TF_SIOQ_DYNAMOE_STALE_STEPS` | Whole unsigned 64-bit integer | `512` | Idle step count threshold before a slot is classified as stale. |
+| `TF_SIOQ_DYNAMOE_STALE_SEC` | Finite real `0..86400` | `300.0` | Idle wall-clock threshold in seconds before a slot is classified as stale. |
+| `TF_SIOQ_DYNAMOE_STEP_CLOCK_ONLY` | Exactly `0` or `1` | `0` | `1` ignores wall-clock time for deterministic step-only eviction decisions. |
+| `TF_SIOQ_DYNAMOE_PROFILE` | Path without control characters | Unset | Optional `SIQPROF2` CRC32C-verified domain prototype bank file. |
+| `TF_SIOQ_DYNAMOE_COMMIT` | `async` or `prefill_sync` | `async` | Commit synchronization mode for hot-pool updates. |
+| `TF_SIOQ_DYNAMOE_FREEZE` | Exactly `0` or `1` | `0` | `1` freezes hot-pool residency updates. |
+| `TF_SIOQ_DYNAMOE_STATS` | Exactly `0` or `1` | `0` | `1` enables DynaMoE residency statistics reporting. |
+| `TF_SIOQ_DYNAMOE_LANE_LEASE` | Exactly `0` or `1` | `0` | `1` prevents eviction of slots holding active lane leases. |
+| `TF_SIOQ_DYNAMOE_LEASE_HORIZON` | Whole integer `0..65535` | `64` | Lease horizon in decode steps. |
+| `TF_SIOQ_KV_MEAN` | Exactly `0` or `1` | `0` | `1` enables optional `SIQKVMN1` KV channel-mean centering; `0` is a bit-exact no-op. |
+
+### DeepSeek-V4.1 SiOQ v0.9.8 and DynaMoE settings
+
+Settings read via `environment.read` by the DeepSeek-V4.1 SiOQ `v0.9.8` cold expert runtime,
+DynaMoE hot MXFP4 pool, Metal E8M0 LUT compression, and `SIQKV002` KV transfer codec.
+
+| Setting | Accepted value | Default | Effect |
+| --- | --- | --- | --- |
+| `TF_DSV41_CPT_NAX` | `0` or `1` | `1` | Enables Metal 4 NAX CPT prefill kernels. |
+| `TF_DSV41_CPT_NAX_I8` | `0` or `1` | `1` | Enables Metal 4 NAX INT8 tiled CPT prefill. |
+| `TF_DSV41_CPT_NAX_BF64` | `0` or `1` | `1` | Enables Metal 4 NAX BF64 CPT prefill. |
+| `TF_DSV41_CPT_S32` | `0` or `1` | `1` | Enables CPT s32 decode path. |
+| `TF_DSV41_CPT_SCALE_MULT` | Scalar float or `w1,w3,w2` | `1.0,1.0,1.0` | Forward-only CPT scale multiplier diagnostic. |
+| `TF_DSV41_DYNAMOE_MODE` | `adaptive`, `static`, `hot`, `pinned`, `off`, `cold`, or `0` | `adaptive` | Selects DynaMoE hot-pool residency mode. |
+| `TF_DSV41_DYNAMOE_HOT_GIB` | `auto` or whole integer GiB | `auto` | Fixed hot-pool memory budget in GiB. |
+| `TF_DSV41_DYNAMOE_HOT_SPLIT` | `hybrid21`, `triple`, `full`, `down`, or `w2` | `hybrid21` | Slab layout split between full experts and down projections. |
+| `TF_DSV41_DYNAMOE_COMMIT` | `async` or `prefill_sync` | `async` | Hot-pool commit synchronization mode. |
+| `TF_DSV41_DYNAMOE_PIN_PCT` | Whole integer `0..100` | `70` | Percentage of active hot slots pinned. |
+| `TF_DSV41_DYNAMOE_FREEZE` | `0` or `1` | `0` | Freezes hot-pool residency updates. |
+| `TF_DSV41_DYNAMOE_MAX_PROM` | Whole integer `0..1024` | `8` | Maximum promotions per commit. |
+| `TF_DSV41_DYNAMOE_WORKERS` | Whole integer `1..16` | `2` | Background promotion reader threads. |
+| `TF_DSV41_DYNAMOE_STATS` | `0` or `1` | `0` | Enables verbose DynaMoE statistics logging. |
+| `TF_DSV41_DYNAMOE_ASYNC_TALLY` | `0` or `1` | `0` | Enables double-buffered async routing tallies on CUDA. |
+| `TF_DSV41_DYNAMOE_PREFILL_TALLY` | `0` or `1` | `0` | Counts prefill tokens in CUDA routing tallies. |
+| `TF_DSV41_DYNAMOE_ELIDE_PINNED_W2` | `0` or `1` | `0` | Elides cold W2 for pinned experts in `MODE=pinned`. |
+| `TF_DSV41_DYNAMOE_PREFILL_PROMOTE` | `0` or `1` | `0` | Allows prefill promotions/evictions on Metal. |
+| `TF_DSV41_DYNAMOE_DUMP_TALLY` | Path | Unset | Writes Metal expert routing tallies to a file. |
+| `TF_DSV41_E8M0_LUT` | `0` or `1` | `0` | Enables lossless 2-bit Top-3 E8M0 LUT scale compression on Metal. |
+| `TF_DSV41_PROMPT_CHUNK` | Whole integer `1..65536` | Unset | Optional Metal prompt chunk size override. |
+| `TF_DSV41_W2_AMORT` | `0` or `1` | `1` | Amortizes W2 inverse FWHT across combined outputs on Metal. |
+| `TF_DS_HOT_CPASYNC` | `0` or `1` | `1` | Enables 4-stage `cp.async` hot MXFP4 decode kernels. |
+| `TF_DS_HOT_PF_CPASYNC` | `0` or `1` | `1` | Enables `cp.async` hot MXFP4 prefill kernels. |
+| `TF_DS_CPT_DOWN_DEC1` | `0` or `1` | `0` | Enables 4-way K-split `cpt_down_dec1` for single-row decode. |
+| `TF_DS_CPT_PF_CTA` | `0` or `1` | `1` | Enables persistent CTA-tiled CPT prefill kernels. |
+| `TF_DS_CPT_FP8_CTA` | `0` or `1` | `1` | Enables persistent FP8 TC CTA prefill kernels. |
+| `TF_DS_CPT_FP8_DEC` | `0` or `1` | `1` | Enables dedicated 0-spill CPT-FP8 decode kernels. |
+| `TF_DS_PROMPT_WINDOW_ROWS` | Whole integer `16..128` | `64` | Prompt window row size for CUDA SiOQ expert dispatch. |
+| `TF_SIOQ_KV_XFER` | `0` or `1` | `0` | Enables `SIQKV002` cross-backend KV transfer format. |
+
 ### Qwen mapped-host KV capacity mode
 
 `TF_QWEN_KV_HOST=1` opts the dense and MoE CUDA hybrids into mapped pinned-host KV pages (#2637).

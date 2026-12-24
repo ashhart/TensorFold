@@ -64,7 +64,8 @@ pub const cuda_after = @import("registry_media.zig").cuda ++
     @import("fitq_cuda_records.zig").cuda ++
     @import("muse_glimmer_nvfp4_records.zig").cuda ++
     @import("nemochonk_tp_cuda_records.zig").cuda ++
-    @import("nemochonk_vision_cuda_records.zig").cuda;
+    @import("nemochonk_vision_cuda_records.zig").cuda ++
+    @import("sioq_cuda_records.zig").cuda;
 pub const nvcc_132_after = @import("registry_learning.zig").cuda_132 ++
     @import("paging_pending.zig").cuda_132 ++
     @import("lfm2_moe_cuda_records.zig").cuda_132 ++
@@ -145,6 +146,7 @@ pub const cuda_pending = @import("gemma_moe.zig").records ++ @import("nvfp4_pref
     @import("tfq3_grouped_pending.zig").records ++
     @import("muse_glimmer_cuda_records.zig").pending;
 pub const metal_before = @import("fitq_metal_records.zig").metal ++
+    @import("sioq_metal_records.zig").metal ++
     @import("w4a8_metal_records.zig").records ++ @import("fsr_records.zig").metal ++
     @import("tfq3_records.zig").metal ++
     @import("scale_index_records.zig").metal ++
@@ -282,6 +284,7 @@ pub const all_cuda = @import("qmmf_prompt_records.zig").records ++
     landed_cuda ++
     dsv41_pending ++
     @import("dsv41_release_records.zig").cuda ++
+    @import("dsv41_sioq_records.zig").cuda ++
     @import("inc4_pending.zig").trees ++
     @import("inc4_pending.zig").rows ++
     @import("affine_verify_records.zig").records;
@@ -328,7 +331,9 @@ test {
     _ = @import("flashnext_dflash2_cuda_records.zig");
     _ = @import("dory_metal_records.zig");
     _ = @import("dsv41_release_records.zig");
+    _ = @import("dsv41_sioq_records.zig");
     _ = @import("fitq_cuda_records.zig");
+    _ = @import("sioq_cuda_records.zig");
     _ = @import("qmmf_quarter_records.zig");
     _ = @import("exl3_items_records.zig");
     _ = @import("exl3_mul1_prompt_records.zig");

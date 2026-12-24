@@ -101,3 +101,14 @@ pub const tfq6 = @embedFile("tfq6_common.metal") ++ "\n" ++
     @embedFile("tfq6_dec_merged.metal") ++ "\n" ++
     @embedFile("tfq6_dec_split.metal") ++ "\n" ++
     @embedFile("tfq6_pf_nax.metal");
+/// DeepSeek V4.1 SiOQ v0.9.8 cold expert and DynaMoE kernels.
+pub const sioq_dynamoe = @embedFile("sioq_dynamoe_common.metal") ++ "\n" ++
+    @embedFile("sioq_dynamoe_mma_helpers.metal") ++ "\n" ++
+    @embedFile("sioq_dynamoe_vec.metal") ++ "\n" ++
+    @embedFile("sioq_dynamoe_mma.metal") ++ "\n" ++
+    @embedFile("sioq_dynamoe_nax_a.metal") ++ "\n" ++
+    @embedFile("sioq_dynamoe_nax_b.metal") ++ "\n" ++
+    @embedFile("sioq_dynamoe_nax_i8.metal") ++ "\n" ++
+    @embedFile("sioq_dynamoe_nax_bf.metal") ++ "\n" ++
+    @embedFile("sioq_dynamoe_s32_a.metal") ++ "\n" ++
+    @embedFile("sioq_dynamoe_s32_b.metal");

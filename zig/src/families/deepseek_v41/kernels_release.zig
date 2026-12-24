@@ -4,6 +4,8 @@ const cuda = @import("cuda");
 pub const split = @import("release_split.zig").split;
 /// The experts' launches (release_experts.cu).
 pub const ex = @import("kernels_release_ex.zig");
+/// The SiOQ CPT-I8/FP8 + DynaMoE hot MXFP4 launches (dsv41_sioq_cpt.cu).
+pub const sioq = @import("kernels_release_sioq.zig");
 
 /// Mirrors RelActq: x bf16 rows at byte offset x_off and row stride x_ld (elements); rt optional (0: none).
 pub const Actq = extern struct {

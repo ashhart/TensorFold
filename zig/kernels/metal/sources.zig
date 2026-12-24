@@ -510,3 +510,4 @@ const mg_common_hdr = blk: {
 pub const muse_glimmer_exl3_fuse = inlined(@embedFile("muse_glimmer/mg_exl3_fuse.metal"), "mg_common.h", mg_common_hdr);
 pub const muse_glimmer_ops = inlined(@embedFile("muse_glimmer/mg_ops.metal"), "mg_common.h", mg_common_hdr);
 pub const muse_glimmer_dflash2 = inlined(@embedFile("muse_glimmer/mg_dflash2.metal"), "mg_common.h", mg_common_hdr);
+pub const core_sioq_hi6_lut64 = @embedFile("core/sioq_hi6_lut64.metal");

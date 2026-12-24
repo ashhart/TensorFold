@@ -1,0 +1,13 @@
+// DeepSeek-V4.1 SiOQ CPT-I8/FP8 + DynaMoE hot MXFP4 CUDA kernels (sm_121a). Split into cohesive headers under 500
+#include "dsv41_sioq_cpt_defs.cuh"
+#include "dsv41_sioq_cpt_dot.cuh"
+#include "dsv41_sioq_cpt_mma_i8.cuh"
+#include "dsv41_sioq_cpt_mma_fp8.cuh"
+#include "dsv41_sioq_cpt_dec.cuh"
+#include "dsv41_sioq_cpt_pf.cuh"
+#include "dsv41_sioq_cpt_pf_cta.cuh"
+#include "dsv41_sioq_cpt_fp8_pf.cuh"
+#include "dsv41_sioq_cpt_fp8_tc.cuh"
+#include "dsv41_sioq_cpt_fp8_cta_dec.cuh"
+#include "dsv41_sioq_hot_l2.cuh"
+#include "dsv41_sioq_hot_cta.cuh"
