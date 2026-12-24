@@ -25,4 +25,7 @@ pub fn host(b: *std.Build, core: *std.Build.Module, qwen_vision: *std.Build.Modu
     const video_settings = b.addRunArtifact(b.addTest(.{ .root_module = qwen_vision, .filters = &.{"Qwen video settings:"} }));
     b.step("test-qwen-video-settings-host", "Optional video processor reads preserve default callers").dependOn(&video_settings.step);
     all.dependOn(&video_settings.step);
+    const attention = b.addRunArtifact(b.addTest(.{ .root_module = qwen_vision, .filters = &.{"Qwen vision attention:"} }));
+    b.step("test-qwen-vision-attention-host", "Vision attention selects only the exact scalar kernels").dependOn(&attention.step);
+    all.dependOn(&attention.step);
 }

@@ -30,7 +30,6 @@
 #include "contract_inkling2_controls.cuh"
 #include "contract_wrows_controls.cuh"
 #include "contract_inkling2_conv_old.cuh"
-#include "contract_qwen_vision_controls.cuh"
 #include "contract_diffusion_controls.cuh"
 #include "contract_vonly_controls.cuh"
 #include "contract_muse_glimmer_nvfp4_controls.cuh"
