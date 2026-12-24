@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- dsv41(metal): exact S=16 mv_mma tiling and prefill-isolated turbo CSA2 NAX (#11134)
+
 - `native`: extract shared `lane_host_setup` and `vision_bridge` helpers in `engine_api` while preserving Inkling prompt-cache splice hooks (#10906).
 
 - lanes: keep draft hints within a shared round's batch_rows (#11568). Thanks to @kelchm.
