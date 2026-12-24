@@ -163,6 +163,8 @@ pub const Text = struct {
     native_deepseek: bool = false,
     /// ERNIE 5.5's tool-call markup is read as calls; set only from a tokenizer that holds its marker tokens.
     native_ernie: bool = false,
+    /// Hy4 templates whose thinking switch is the no_think effort.
+    hy4_no_think: bool = false,
     /// The chat template renders ``defer_loading`` and ``tool_reference`` itself (deferred_tools.zig).
     deferred_native: bool = false,
     /// A request without tools renders results without their call ids (Flash Next): the server sorts them by call.

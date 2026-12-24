@@ -25,6 +25,12 @@ pub fn active(tok: anytype) bool {
     return tok.specialTokenId("</think:opensource>") != null and tok.specialTokenId("<tool_call:opensource>") != null;
 }
 
+/// The released template accepts high and no_think instead of an enable_thinking flag.
+pub fn supportsNoThink(tok: anytype, source: []const u8) bool {
+    return active(tok) and std.mem.indexOf(u8, source, "reasoning_effort") != null and
+        (std.mem.indexOf(u8, source, "'no_think'") != null or std.mem.indexOf(u8, source, "\"no_think\"") != null);
+}
+
 /// `raw` decoded text, with each Hy4-flash marker token in its GLM spelling when `tok` is Hy4-flash's.
 pub fn mapped(tok: anytype, a: std.mem.Allocator, raw: []u8) std.mem.Allocator.Error![]u8 {
     return if (active(tok)) decode(a, raw) else raw;

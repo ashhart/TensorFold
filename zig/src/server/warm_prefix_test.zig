@@ -375,3 +375,55 @@ test "warm prefix: shadow_prefill export defaults off and maps reasoning echo to
 test {
     _ = @import("shadow_prefill_test.zig");
 }
+
+test "Hy4 chat: thinking off sends no_think while thinking on keeps high" {
+    const t = std.testing;
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const tmpl = "{% if reasoning_effort is not defined %}{% set reasoning_effort = 'high' %}{% endif %}" ++
+        "{{ reasoning_effort }}<think:opensource>{% if reasoning_effort == 'no_think' %}</think:opensource>{% endif %}";
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try writeCustomHfDir(t.io, &tmp, a, try markerTokenizer(a, hy4_markers), tmpl);
+    var eng: CaptureEngine = .{ .gpa = t.allocator };
+    defer eng.deinit();
+    const opened = try openServer(a, t.allocator, dir, &eng);
+    defer opened.text.deinit();
+    defer opened.srv.deinit();
+    try t.expect(opened.srv.info.thinking_switch);
+    const base = "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"Hi\"}],";
+    const cases = [_]struct { field: []const u8, want: []const u8 }{
+        .{ .field = "\"reasoning_effort\":\"none\"}", .want = "no_think<think></think>" },
+        .{ .field = "\"chat_template_kwargs\":{\"enable_thinking\":false}}", .want = "no_think<think></think>" },
+        .{ .field = "\"reasoning_effort\":\"high\",\"chat_template_kwargs\":{\"enable_thinking\":false}}", .want = "no_think<think></think>" },
+        .{ .field = "\"reasoning_effort\":\"high\"}", .want = "high<think>" },
+    };
+    for (cases) |c| {
+        var cx: errors.Cx = .{ .a = a };
+        const body = (try json.parse(a, try std.mem.concat(a, u8, &.{ base, c.field }))).ok;
+        const input = try @import("openai.zig").chatInput(opened.srv, &cx, body);
+        const prepared = try chat.prepare(opened.srv, &cx, input, NeverGone{});
+        defer opened.srv.release(prepared.preparing, prepared.request);
+        try t.expectEqualStrings(c.want, try opened.srv.text.decode(a, prepared.request.prompt));
+    }
+}
+
+test "Hy4 chat: no_think requires both the marker tokens and the template effort" {
+    const t = std.testing;
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_]MarkerSet{ ernie_markers, hy4_markers }, 0..) |markers, i| {
+        var tmp = t.tmpDir(.{});
+        defer tmp.cleanup();
+        const template = if (i == 0) "{{ reasoning_effort == 'no_think' }}" else "{{ enable_thinking }}";
+        const dir = try writeCustomHfDir(t.io, &tmp, a, try markerTokenizer(a, markers), template);
+        var eng: CaptureEngine = .{ .gpa = t.allocator };
+        defer eng.deinit();
+        const opened = try openServer(a, t.allocator, dir, &eng);
+        defer opened.text.deinit();
+        defer opened.srv.deinit();
+        try t.expect(!opened.srv.text.hy4_no_think);
+    }
+}
