@@ -3,6 +3,8 @@ const std = @import("std");
 const Io = std.Io;
 const t = std.testing;
 const fixture = @import("checkpoint_fixture.zig");
+const identity = @import("checkpoint_identity.zig");
+const fit = @import("fit_checkpoint.zig");
 const st = @import("safetensors.zig");
 const Checkpoint = @import("checkpoint.zig").Checkpoint;
 
@@ -172,4 +174,33 @@ test "checkpoint admission: each failed allocation of an indexed open gives back
             if (!failing.has_induced_failure) break;
         }
     }
+}
+
+test "checkpoint admission: a fit prices each file and names the checkpoint from one read of it" {
+    var c = try Case.init();
+    defer c.deinit();
+    const a = c.arena.allocator();
+    var count: Count = .{};
+    const io = count.start();
+    defer counting = null;
+    var problem: fit.Problem = undefined;
+    const meta = (try fit.read(a, io, c.dir, &problem)).?;
+    try t.expectEqual(@as(usize, 1), count.config);
+    try t.expectEqual(@as(usize, 1), count.index);
+    try t.expectEqual(@as(usize, 2), count.shards);
+    try t.expectEqual(@as(usize, 2), count.lengths);
+    try t.expectEqual(@as(usize, 0), count.maps);
+    try t.expectEqual(@as(u64, 12), meta.weight_bytes);
+    const want = try identity.identity(t.allocator, t.io, c.dir);
+    try t.expectEqualSlices(u8, &want, &meta.identity);
+    // a config nested past the digest's depth is refused last: a damaged shard is still named before it
+    const opening: [65]u8 = @splat('[');
+    const closing: [65]u8 = @splat(']');
+    try c.write("config.json", try std.mem.concat(a, u8, &.{ "{\"model_type\":\"mock\",\"deep\":", &opening, &closing, "}" }));
+    try c.write(two, "short");
+    try t.expect((try fit.read(a, t.io, c.dir, &problem)) == null);
+    try t.expectEqualStrings(two, problem.detail);
+    try c.shardTwo();
+    try t.expect((try fit.read(a, t.io, c.dir, &problem)) == null);
+    try t.expectEqualStrings("its identity cannot be read", problem.detail);
 }
