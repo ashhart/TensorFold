@@ -69,6 +69,8 @@ pub const Options = struct {
     gpu_chain: bool = false,
     /// top-K candidates per row for the resident single-TG GPU Markov chain (0: full-vocab only; 1..256: top-K)
     markov_topk: u32 = 0,
+    /// draft trees are on (TF_DSV41_TREE): a one-ask full-vocab chain also selects the candidates they read
+    trees: bool = false,
 };
 
 /// The drafter's state and working buffers; the config, kernels, scratch, rope tables and heads are borrowed.
@@ -144,7 +146,7 @@ pub const Pass = struct {
         errdefer x.undo.deinit();
         if (opt.gpu_chain and w.conf != null and mkv.takes(c.dspark_markov_rank)) {
             const mk_topk: u32 = if (opt.markov_topk > 0) @min(@min(opt.markov_topk, mkv.max_topk), c.vocab) else 0;
-            x.mk = try mkv.Chain.init(device, w.markov(c), mk_topk);
+            x.mk = try mkv.Chain.init(device, w.markov(c), mk_topk, opt.trees);
         }
         x.resident = x.holdResident();
         return x;

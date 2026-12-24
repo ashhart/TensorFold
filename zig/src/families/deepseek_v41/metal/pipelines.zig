@@ -32,7 +32,7 @@ pub const tfq6 = @import("moe_tfq6.zig");
 pub const topk_bounded = @import("topk_bounded.zig");
 
 /// Rows a decode launch carries at most (the row kernels' widest tier).
-pub const max_rows = 16;
+pub const max_rows = @import("launch_rows.zig").max_rows;
 
 /// The shapes the kernels fix at compile time: a config that differs is refused before anything is built.
 pub fn check(c: *const Config) !void {

@@ -185,6 +185,8 @@ pub const Boot = struct {
         const replay = try @import("prefill_mode.zig").read();
         const env: target_.Env = .{ .device = b.device, .queue = b.queue, .c = c, .p = &b.p, .tables = &b.tables, .s = &b.s, .model = b.w.view(), .lookup = lookup, .vision = if (b.vw) |*w| .{ .kit = &b.kit.?, .w = w } else null };
         const markov_topk = try environment.read(u32, "TF_DSV41_MARKOV_TOPK", 64);
+        // as serve_lanes reads them for a pass with DSpark (the only one with a chain to select beside)
+        const trees = o.drafts and b.ds != null and (try host.tree.Settings.fromEnv()).siblings > 0;
         const solo_chunk = try environment.read(u32, "TF_DSV41_CHUNK_SOLO", 0);
         const front_timing = try environment.read(bool, "TF_DSV41_3NODE_TIMING", false);
         const cache_bytes = resolveCacheBytes(tail, o.cache_bytes, b.device.allocated() +| kv_reserve, b.device.maxWorkingSet());
@@ -192,7 +194,7 @@ pub const Boot = struct {
         const served = try serve.Metal.open(a, .{ .env = env, .top = &b.w.top, .dspark = if (b.ds) |*w| w else null, .owner = .{ .ctx = b, .close = close }, .resident = if (b.w.resident) |*wr| wr else null, .images = if (b.vw != null) .{ .io = io, .tokens = o.image_tokens, .count = o.max_images } else null, .front = front }, .{ .slots = slots, .limit = limit, .drafts = o.drafts, .cache_bytes = cache_bytes, .engram_ram_bytes = if (b.st_rows) |sr| sr.totalRamBytes() else null, .prompt = blk: {
             const pc = defaultPromptChunk(b.p.xnax != null, mtl.ResidencySet.totalRam() orelse 0, limit);
             break :blk .{ .chunk = pc.chunk, .seg = pc.seg, .solo_chunk = solo_chunk, .replay = replay };
-        }, .steps = if (tail) false else o.steps, .decode_share = o.decode_share, .gpu_chain = try environment.read(bool, "TF_DSV41_MARKOV_GPU", true), .narrow = blocks.narrow, .round_prof = o.round_prof, .front_timing = front_timing, .pool = ps, .markov_topk = markov_topk, .identity = try identity(a, io, dir, b.device, b.ds != null, o.bound) });
+        }, .steps = if (tail) false else o.steps, .decode_share = o.decode_share, .gpu_chain = try environment.read(bool, "TF_DSV41_MARKOV_GPU", true), .narrow = blocks.narrow, .round_prof = o.round_prof, .front_timing = front_timing, .pool = ps, .markov_topk = markov_topk, .trees = trees, .identity = try identity(a, io, dir, b.device, b.ds != null, o.bound) });
         front_owned = false;
         return served;
     }
