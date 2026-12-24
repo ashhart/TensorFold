@@ -139,3 +139,29 @@ this does not compare TensorFold's keyed sampler with HF's random draws.
 PNG is tested. JPEG uses the repository's pinned libjpeg-turbo decoder
 and has no qualification receipt yet. Structured output needs the
 existing grammar library and has no real-model receipt yet.
+
+## Nemotron-Parse v1.2 and 2.0: recognized, not served
+
+`nvidia/NVIDIA-Nemotron-Parse-v1.2` and `nvidia/NVIDIA-Nemotron-Parse-2.0`
+(transformers #51220) share the `nemotron_parse` model type but are a
+different graph: a C-RADIOv2-H tower, a convolution projector, and an
+mBART decoder that reads the page only through cross-attention. The
+loader names such a checkpoint (`NemotronParseEncDecPending`) instead of
+reporting a generic config error. No backend serves it yet.
+
+`zig build test-nemotron-parse-encdec-host` checks this contract on the
+host without weights:
+
+- config admission of both published configs and transformers' own
+  `text_config`/`vision_config` layout, refusing fields that would change
+  the arithmetic;
+- the processor's shrink-only thumbnail, centred white padding and CLIP
+  normalization settings;
+- the tensor map, which holds exactly the published float32 parameter
+  counts (936,275,968 and 903,049,216, plus RADIO's six conditioner values);
+- a float64 reference forward that reads every mapped tensor. On a tiny
+  synthetic model it is deterministic and causal, and agrees within 1e-12
+  with an independent float64 pass written from the transformers source.
+
+The forward has not been run against real weights or Torch outputs. No
+speed or quality result is claimed.
