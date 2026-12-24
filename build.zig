@@ -101,6 +101,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/cold_start_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/stream_load_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/warm_pool_host.zig").steps(b, selected_optimize orelse .debug);
+    @import("zig/build/fluid_bootcard_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/auto_serve_tuner_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/model_check_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/prop_host.zig").steps(b, selected_optimize orelse .debug);

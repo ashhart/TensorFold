@@ -26,6 +26,7 @@ pub const refined = @import("refined/root.zig");
 pub const warm_pool = @import("warm_pool/root.zig");
 pub const stream_load = @import("stream_load/root.zig");
 pub const stream_load_files = @import("stream_load_files.zig");
+pub const boot_card = @import("fluid/boot_card.zig");
 pub const chunked_write = @import("chunked_write.zig");
 pub const weight_only = @import("weight_only.zig");
 pub const profile = @import("profile");
@@ -175,6 +176,7 @@ test {
     _ = bos_sink_guard;
     _ = warm_pool;
     _ = stream_load_files;
+    _ = boot_card;
     _ = ue8m0_codec;
     _ = espa_expert_stream;
     _ = prefill_sched;
