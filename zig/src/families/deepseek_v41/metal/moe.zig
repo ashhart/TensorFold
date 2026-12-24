@@ -69,13 +69,13 @@ pub fn encodeFused(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer
             const xd = &x.p.xdec.?;
             pipelines.xdec.encodeUp(xd, e, cv(ex.Ref, s.hq2), table, route, cv(ex.Ref, s.act), call, c.swiglu_limit);
             e.barrier();
-            try x.proj(e, s.sactq, w.shared[1], s.sout, false);
+            try sharedDown(x, e, w, s.sactq);
             pipelines.xdec.encodeDown(xd, e, cv(ex.Ref, s.act), table, route, cv(ex.Ref, s.eout), call);
             e.barrier();
         } else {
             ex.upCoded(&x.p.experts, e, cv(ex.Ref, s.xq), cv(ex.Ref, s.xqs), table, route, cv(ex.Ref, s.act), call);
             e.barrier();
-            try x.proj(e, s.sactq, w.shared[1], s.sout, false);
+            try sharedDown(x, e, w, s.sactq);
             ex.down(&x.p.experts, e, cv(ex.Ref, s.act), table, route, cv(ex.Ref, s.eout), call);
             e.barrier();
         }
@@ -90,14 +90,14 @@ pub fn encodeFused(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer
     g.route(sh.route, e, rt, R, sh.topk, c.routed_scale);
     f.swiglu(&x.p.fused, e, cv(f.Ref, s.sg), cv(f.Ref, s.su), cv(f.Ref, s.sact), cv(f.Ref, s.sactq), R * c.expert_width, c.swiglu_limit);
     e.barrier();
-    // #11577: 805796615's plan and act_quant beside the shared w2, then upCoded and down (no xdec here)
+    // #11577: 805796615's plan and act_quant, then upCoded, then down beside the shared w2 (no xdec here)
     ex.use(e, w.backing());
     ex.plan(&x.p.experts, e, route, call);
     ex.quant(&x.p.experts, e, cv(ex.Ref, s.hn2), cv(ex.Ref, s.xq), cv(ex.Ref, s.xqs), call);
-    try x.proj(e, s.sactq, w.shared[1], s.sout, false);
     e.barrier();
     ex.upCoded(&x.p.experts, e, cv(ex.Ref, s.xq), cv(ex.Ref, s.xqs), table, route, cv(ex.Ref, s.act), call);
     e.barrier();
+    try sharedDown(x, e, w, s.sactq);
     ex.down(&x.p.experts, e, cv(ex.Ref, s.act), table, route, cv(ex.Ref, s.eout), call);
     e.barrier();
     joinWith(x, e, sh, j, call, next);
@@ -121,6 +121,11 @@ fn joinWith(x: *const Ctx, e: mtl.ComputeEncoder, sh: Shape, j: Join, call: ex.C
         return;
     };
     o.combpost(&x.p.fold, e, r, cv(o.Ref, s.sout), cv(o.Ref, s.mout), cv(o.Ref, j.res), cv(o.Ref, j.post), cv(o.Ref, j.comb), cv(o.Ref, j.out), x.rows, x.c.hidden);
+}
+
+/// The shared expert's w2 of its SwiGLU `in` into sout, in the wave of the routed down (join reads sout after it).
+fn sharedDown(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer, in: ctx_.Ref) !void {
+    try x.proj(e, in, w.shared[1], x.s.sout, false);
 }
 
 /// The shared expert's w1 and w3 on one input: one dispatch of two launches when both live in the same buffers.
