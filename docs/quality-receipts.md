@@ -1,33 +1,34 @@
 # Quality receipts
 
-By default every served path stays token-exact with main.
-A path that changes output (a lower-precision kernel, a reordered reduction, a lossy format) may land only behind a default-off opt-in, with a quality receipt measured on the opt-in arm ([CONTRIBUTING](../CONTRIBUTING.md#exactness-and-precision)).
+Every served path stays token-exact with main: no lossy, approximate or output-altering path lands, not even behind a default-off opt-in ([CONTRIBUTING](../CONTRIBUTING.md#exactness-and-precision)).
+A quality receipt compares published checkpoints instead, for example a quantized checkpoint against the higher-precision checkpoint it was made from, each served bit-exactly by its own path.
 `tools/quality_receipt` is the shared tool for that receipt, so each pull request measures the same things the same way.
-The receipt does not replace the opt-in's other evidence: default-off exactness, drafted and plain runs, supported shapes and speed.
+Its `--opt-*` options name the candidate checkpoint's arm; they do not admit a lossy mode.
+The receipt does not replace the checkpoint's other evidence: bit-exactness against its serial reference, drafted and plain runs, supported shapes and speed.
 
 ## What it measures
 
-The receipt compares two arms on one pinned prompt pack: the reference arm (the same checkpoint with the opt-in off, or a higher-precision checkpoint) and the opt-in arm.
+The receipt compares two arms on one pinned prompt pack: the reference arm (the higher-precision checkpoint) and the candidate arm (the checkpoint under review).
 
 1. **KL divergence and top-1 agreement**, per domain (code, prose, JSON, math, multilingual).
    The reference arm writes a greedy continuation for each prompt, and both arms are scored on those same tokens, position by position (teacher forcing).
-   The receipt gives the mean, p99 and largest per-position KL(reference || opt-in), top-1 agreement, and on the prompt path the mean logprob the opt-in arm lost on the reference's tokens.
+   The receipt gives the mean, p99 and largest per-position KL(reference || candidate), top-1 agreement, and on the prompt path the mean logprob the candidate arm lost on the reference's tokens.
 2. **Tool-call margins.**
    Four probes offer two similar tools (or one call with a close argument) and ask in words that lean a little towards the wrong one.
-   At the token where the right name or value first differs from its rival, the receipt gives the margin (its logprob less the best other listed token's) with the opt-in off and on, and whether the two arms' choices on that path differ (a flip).
+   At the token where the right name or value first differs from its rival, the receipt gives the margin (its logprob less the best other listed token's) on the reference and candidate arms, and whether the two arms' choices on that path differ (a flip).
    The wording does not make a margin tight on every model: the receipt records the reference margin it observed, and only a bound the reviewers agree, `--tool-max-margin`, makes a probe tight-margin evidence.
    A probe is `scored` when both margins were measured on its own path and the reference margin is within that bound, and `wide` past it.
    Without a bound every measured probe is `unbounded`: its margins and flip are a diagnostic, and `--max-tool-flips` fails.
    A probe whose reference reply never writes the expected text, or whose reference row on that path prefers another token, is `reference_missed`; one without both margins, or whose decode row was a prompt pass, is `unqualified`.
 3. **Long-context recall.**
    A needle (a cabinet number and its access phrase) sits 40% into generated filler, fitted to 4K, 16K and 32K tokens by default, and each arm answers greedily.
-   A loss is a needle the reference recalls and the opt-in arm does not.
+   A loss is a needle the reference recalls and the candidate arm does not.
 
-Each check runs on two paths, since an opt-in can change one and not the other:
+Each check runs on two paths, since two checkpoints can differ on one and not the other:
 
 - **prompt**: both arms score prompt and continuation in one prompt pass (`prompt_logprobs`, rows keyed by token id).
 - **decode**: each arm's own decoding rows (`/v1/completions` `logprobs`).
-  The opt-in arm generates greedily; where its token parts from the reference's, it restarts one reference token further on, so every row has the reference's context.
+  The candidate arm generates greedily; where its token parts from the reference's, it restarts one reference token further on, so every row has the reference's context.
   A request's first row is its prompt's last row, computed by the prompt pass: after a restart that position is counted as a restart, never as decoded.
 
 ## KL over the union of listed tokens
@@ -40,7 +41,7 @@ Grouping tokens never raises KL, so the value is a lower bound on the full-vocab
   On the prompt path every position is then complete.
   A fill's best token must match its row's, so a fill from another server is refused.
 - No request returns a decode-path value for a token a decode row does not list, so on the decode path a position where the arms list different tokens is unresolved: it counts for top-1, not for KL.
-- A rest within 1e-6 of zero counts as zero (float32 rounding); reference rest mass against none on the opt-in arm is an infinite KL, never clipped.
+- A rest within 1e-6 of zero counts as zero (float32 rounding); reference rest mass against none on the candidate arm is an infinite KL, never clipped.
 - Decode alternatives are keyed by their decoded text, as the legacy completions form gives them; two tokens that decode alike keep only the first.
   Top-1 agreement compares token ids.
 - Replies run with `ignore_eos` to a fixed length (64 tokens, 24 for needles), so late positions may follow an end-of-text token.
@@ -64,17 +65,17 @@ Each launch serves a Unix socket the tool binds in a private folder and passes w
 
 ```sh
 python3 tools/quality_receipt run --out receipts/nax \
-  --bin zig-out/native/bin/tensorfold-native --model ~/models/Qwen4-27B --ref-args "--context 40960" --opt-args "--context 40960" \
-  --ref-switch context-40960 --opt-switch TF_EXAMPLE_OPT_IN=1,context-40960 --opt-env TF_EXAMPLE_OPT_IN=1 \
-  --engine-src . --device m5-max-128g --checkpoint Qwen4-27B@0123abcd \
+  --bin zig-out/native/bin/tensorfold-native --model ~/models/Qwen4-27B-TFQ4 --ref-model ~/models/Qwen4-27B \
+  --ref-args "--context 40960" --opt-args "--context 40960" --ref-switch context-40960 --opt-switch context-40960 \
+  --engine-src . --device m5-max-128g --checkpoint Qwen4-27B-TFQ4@4567cdef --ref-checkpoint Qwen4-27B@0123abcd \
   --max-kl-mean A --max-kl-p99 B --min-top1 C --tool-max-margin D --max-tool-flips 0 --max-recall-losses 0
 ```
 
-`A`, `B`, `C` and the tight-margin bound `D` (nats) are the numbers the pull request's reviewers agreed for that opt-in; the tool holds no defaults.
-`run` launches the reference again for its fills when the opt-in arm lists tokens it did not.
+`A`, `B`, `C` and the tight-margin bound `D` (nats) are the numbers the pull request's reviewers agreed for that checkpoint; the tool holds no defaults.
+`run` launches the reference again for its fills when the candidate arm lists tokens it did not.
 
-The reference arm never inherits a variable the opt-in arm sets, even from the calling shell.
-A higher-precision reference serves another checkpoint: `--ref-model DIR --ref-checkpoint NAME@REV`.
+The reference arm never inherits a variable the candidate arm sets, even from the calling shell.
+The reference arm serves its own checkpoint: `--ref-model DIR --ref-checkpoint NAME@REV`.
 For servers that are already running, give `--ref-url` and `--opt-url`, each binary's sha256 (`--ref-binary-sha256`, `--opt-binary-sha256`) and each switch label (`--ref-switch`, `--opt-switch`).
 Such a server runs as it was started: `--ARM-env`, `--ARM-args` and `--ARM-model` are refused with a URL (by `fill` too, even with nothing to score), and the operator checks that each server runs the settings its label names.
 When the arms run on different machines, pin once, collect each arm where it runs, fill the reference, and compare anywhere:
