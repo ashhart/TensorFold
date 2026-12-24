@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- core: add SiOQ v0.9.8 direct multi-shard reader, validators, SIOQHI01, and C12 codec (#10995). Thanks to @gilby.
+
 - metal: extract shared kv_snapshot helpers for private-buffer KV snapshots (#10903). Thanks to @lxman.
 
 - dsv41(metal): exact S=16 mv_mma tiling and prefill-isolated turbo CSA2 NAX (#11134)
