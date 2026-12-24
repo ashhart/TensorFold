@@ -315,13 +315,12 @@ fn parseStored(allocator: std.mem.Allocator, json_text: []const u8, stored: Stor
     // The experts-only export must agree with the layout selected by hf_quant_config.json.
     if (stored == .radix41) {
         const quant = q orelse return error.UnsupportedQuantization;
+        const mixed = @import("../nvfp4_weights.zig").expertsOnly(quant, "ignore") catch return error.UnsupportedQuantization;
         if (!string(quant.get("quant_method"), "modelopt") or
             !string(quant.get("quant_algo"), "NVFP4") or
             !string(top.get("dfly_mtp_fusion"), "fuse012") or
             try int(quant, "group_size", why) != 16 or
-            try flag(quant, "four_over_six", true) or
-            !string(quant.get("input_scale_policy"), "calibrated") or
-            !string(quant.get("kv_scale_policy"), "forbidden") or
+            !mixed or
             (quant.get("kv_cache_quant_algo") orelse .null) != .null or
             try flag(text, "engram_fp8_embedding", true) or
             try int(top, "dfly_num_hidden_layers", why) != 5 or
@@ -581,7 +580,8 @@ test "Hy4.1 requires matching experts-only metadata and leaves DFly2.1 unloaded"
     var why: Why = .{};
     const q = try std.mem.replaceOwned(u8, a, raw, "\"quant_method\": \"fp8\"",
         \\"quant_method":"modelopt","quant_algo":"NVFP4","group_size":16,"four_over_six":false,
-        \\"kv_scale_policy":"forbidden","input_scale_policy":"calibrated"
+        \\"kv_scale_policy":"forbidden","input_scale_policy":"calibrated",
+        \\"ignore":["model.layers.0.mlp*","model.layers.*.mlp.shared_experts*","model.layers.*.engram_layer*","lm_head"]
     );
     defer a.free(q);
     const target = try std.mem.replaceOwned(u8, a, q, "\"dfly_mtp_fusion\": \"slot0\"",
@@ -594,6 +594,9 @@ test "Hy4.1 requires matching experts-only metadata and leaves DFly2.1 unloaded"
     const c = try parseStored(a, mixed, .radix41, &why);
     try std.testing.expectEqual(0, c.dfly_layers);
     try checkShapes(c, &why);
+    const missing = try std.mem.replaceOwned(u8, a, mixed, "mlp.shared_experts*", "other");
+    defer a.free(missing);
+    try std.testing.expectError(error.UnsupportedQuantization, parseStored(a, missing, .radix41, &why));
     try std.testing.expectError(error.UnsupportedQuantization, parseStored(a, mixed, .nvfp4, &why));
     try std.testing.expectError(error.UnsupportedQuantization, parseStored(a, mixed, .fp8, &why));
     try std.testing.expectError(error.UnsupportedQuantization, parseStored(a, raw, .radix41, &why));
