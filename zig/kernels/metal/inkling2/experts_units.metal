@@ -224,6 +224,17 @@ inline void ink2_units_t(device const bfloat* X, device const uchar* W, device c
   device const uchar* w1 = W + ulong(expert) * rows_w * wb + ulong(row1) * wb;
   device const uchar* s0 = S + ulong(expert) * rows_w * sb + ulong(row0) * sb;
   device const uchar* s1 = S + ulong(expert) * rows_w * sb + ulong(row1) * sb;
+  // Each M5 lane starts on a multiple of four: two bytes, low nibble first, with one shared E4M3 scale.
+  auto quad = [&](device const uchar* w, device const uchar* scales, uint b) {
+    const uint i = 8u * b + hx / 2u;
+    const uint a0 = w[i], a1 = w[i + 1u];
+    const uint4 code = uint4(a0 & 15u, a0 >> 4u, a1 & 15u, a1 >> 4u);
+    const uint4 m = code & 7u;
+    // From 1 through 6 the E2M1 magnitude advances by half an FP32 exponent field per code.
+    const uint4 bits = select(0x3f000000u + (m << 22u), m * 0x3f000000u, m < 2u);
+    const float4 value = as_type<float4>(bits | ((code & 8u) << 28u));
+    return bfloat4((value * ink2_e4m3(scales[b])) * phi);
+  };
   // Direct: every band from 0 to the count; flat: the one band at `first` alone.
   for (uint band = first; band < (a.pairs ? first + 32u : count); band += 32u) {
     const uint m0 = band + hy, m1 = m0 + 8u, m2 = m0 + 16u, m3 = m0 + 24u;
@@ -239,7 +250,7 @@ inline void ink2_units_t(device const bfloat* X, device const uchar* W, device c
       // Packet j: simdgroup j's ops on its eighth of K, summed from zero.
       tfp::frag<float> qlo = tfp::frag<float>(0.0f), qhi = tfp::frag<float>(0.0f);
       for (uint b = j * steps; b < (j + 1u) * steps; ++b) {
-        const tfp::frag<bfloat> fa = tfp::frag<bfloat>(ink2_nv_quad(w0, s0, phi, b, hx), ink2_nv_quad(w1, s1, phi, b, hx));
+        const tfp::frag<bfloat> fa = tfp::frag<bfloat>(quad(w0, s0, b), quad(w1, s1, b));
         const tfp::frag<bfloat> b0 = ink2_units_x(x0, x1, live0, live1, 16u * b);
         const tfp::frag<bfloat> b1 = ink2_units_x(x2, x3, live2, live3, 16u * b);
         ink2_mma(qlo, qhi, fa, b0, b1);
