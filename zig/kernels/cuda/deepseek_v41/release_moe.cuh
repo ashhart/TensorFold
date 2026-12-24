@@ -44,6 +44,7 @@ struct RelGateUp {
     int k;
     int topk;
     int pad;
+    const uint64_t* row_ptrs;  // optional [nslots] SSD row bases; null: contiguous resident weights
 };
 
 // w2 [slot][n][k/2] with [slot][n][k/32] scales on the grouped pairs' codes [pairs, k]: bf16 partials [pairs, n].
@@ -58,6 +59,7 @@ struct RelDown {
     __nv_bfloat16* part;
     int n;
     int k;
+    const uint64_t* row_ptrs;  // optional [nslots] SSD row bases; null: contiguous resident weights
 };
 
 namespace rel {
@@ -216,13 +218,45 @@ __device__ __forceinline__ void down_row(const RelDown& p, int first, int i, con
     s = p.xs + (long long)(first + i) * (p.k >> 5);
 }
 
+__device__ __forceinline__ void gateup_weights(const RelGateUp& p, int slot, int col0, int kb, int groups,
+                                               const uint8_t* (&W)[2], const uint8_t* (&WS)[2]) {
+    if (p.row_ptrs) {
+        const uint64_t rb = p.row_ptrs[slot];
+        W[0] = (const uint8_t*)(rb + (uintptr_t)p.w1) + (long long)col0 * kb;
+        W[1] = (const uint8_t*)(rb + (uintptr_t)p.w3) + (long long)col0 * kb;
+        WS[0] = (const uint8_t*)(rb + (uintptr_t)p.s1) + (long long)col0 * groups;
+        WS[1] = (const uint8_t*)(rb + (uintptr_t)p.s3) + (long long)col0 * groups;
+    } else {
+        const long long w0 = (long long)slot * p.n + col0;
+        W[0] = p.w1 + w0 * kb;
+        W[1] = p.w3 + w0 * kb;
+        WS[0] = p.s1 + w0 * groups;
+        WS[1] = p.s3 + w0 * groups;
+    }
+}
+
+__device__ __forceinline__ void down_weights(const RelDown& p, int slot, int col0, int kb, int groups,
+                                             const uint8_t* (&W)[1], const uint8_t* (&WS)[1]) {
+    if (p.row_ptrs) {
+        const uint64_t rb = p.row_ptrs[slot];
+        W[0] = (const uint8_t*)(rb + (uintptr_t)p.w2) + (long long)col0 * kb;
+        WS[0] = (const uint8_t*)(rb + (uintptr_t)p.s2) + (long long)col0 * groups;
+    } else {
+        const long long w0 = (long long)slot * p.n + col0;
+        W[0] = p.w2 + w0 * kb;
+        WS[0] = p.s2 + w0 * groups;
+    }
+}
+
 // The routed gate/up of 16 grouped pairs (first, n of them) of one slot at columns col0..col0+31, from global memory.
 __device__ __forceinline__ void gateup_tile(const RelGateUp& p, int slot, int first, int npairs, int col0, Lane l) {
     const int groups = p.k >> 5, kb = p.k >> 1;
     ExRows r[1];
     ex_rows<1>(r, npairs, l, [&](int i, const uint8_t*& c, const uint8_t*& s) { gateup_row(p, first, i, c, s); });
-    const long long w0 = (long long)slot * p.n + col0;
-    const ExW w[2] = {{p.w1 + w0 * kb, p.s1 + w0 * groups}, {p.w3 + w0 * kb, p.s3 + w0 * groups}};
+    const uint8_t* W[2];
+    const uint8_t* WS[2];
+    gateup_weights(p, slot, col0, kb, groups, W, WS);
+    const ExW w[2] = {{W[0], WS[0]}, {W[1], WS[1]}};
     float acc[2][1][4][4] = {};
     ex_kloop<1, 2>(acc, r, w, kb, groups, 0, groups, l);
     gateup_store<1>(p, acc, first, npairs, 0, col0, l);
@@ -233,8 +267,10 @@ __device__ __forceinline__ void down_tile(const RelDown& p, int slot, int first,
     const int groups = p.k >> 5, kb = p.k >> 1;
     ExRows r[1];
     ex_rows<1>(r, npairs, l, [&](int i, const uint8_t*& c, const uint8_t*& s) { down_row(p, first, i, c, s); });
-    const long long w0 = (long long)slot * p.n + col0;
-    const ExW w[1] = {{p.w2 + w0 * kb, p.s2 + w0 * groups}};
+    const uint8_t* W[1];
+    const uint8_t* WS[1];
+    down_weights(p, slot, col0, kb, groups, W, WS);
+    const ExW w[1] = {{W[0], WS[0]}};
     float acc[1][1][4][4] = {};
     ex_kloop<1, 1>(acc, r, w, kb, groups, 0, groups, l);
     down_store<1>(p, acc, first, npairs, 0, col0, l);

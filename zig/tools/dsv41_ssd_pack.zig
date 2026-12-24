@@ -95,6 +95,7 @@ pub fn main(init: std.process.Init) !void {
         .rank = rank,
         .world = world,
         .blocks = blocks,
+        .float_linear = true,
     });
     defer pl.deinit();
 

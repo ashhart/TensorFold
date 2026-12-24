@@ -232,6 +232,7 @@ pub const Builder = struct {
 
     /// Release experts, the rank's ids in slot order: `<base>.w` [E][rows][cols/2] E2M1, `<base>.s` [E][rows][cols/32].
     fn releaseExperts(b: *Builder, base: []const u8, block: []const u8, x: *const plan.ExpertsPlan) !void {
+        if (b.skip_routed_trellis) return;
         const sr = @import("stage_release.zig");
         const f = x.form.mxfp4;
         var img: sr.GroupImage = if (b.metadata_only) .{ .w = &.{}, .s = &.{} } else try sr.experts(b.gpa, b.io, b.pack, block, x);

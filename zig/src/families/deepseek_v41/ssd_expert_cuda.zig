@@ -23,6 +23,10 @@ pub const State = struct {
         return self.runtime.hasLayer(checkpoint_layer);
     }
 
+    pub fn layerIndices(self: *const State) []const u32 {
+        return self.runtime.reader.loaded.layer_indices;
+    }
+
     pub fn releaseAfterSync(self: *State) void {
         self.runtime.releasePinned() catch |err| {
             if (!quiet) log.warn("dsv41 ssd_experts: unpin after sync failed ({t})", .{err});
@@ -62,11 +66,15 @@ pub fn openFromEnv(
         return error.UnsupportedMode;
     }
 
+    if (cfg.tfq6_moe) {
+        if (!quiet) log.err("dsv41 ssd_experts: TFQ6 MoE checkpoints are unsupported with SSD routed-expert residency", .{});
+        return error.UnsupportedFormat;
+    }
     const sm = try ctx.capability();
     const ats = embed_mmap.supported(ctx);
     ssd_rt.admitDevice(sm, ats, cfg.format) catch |err| {
         if (!quiet) log.err(
-            "dsv41 ssd_experts: refused ({t}) on sm_{d} ats={} format={t} (requires sm_121 ATS + EXL3)",
+            "dsv41 ssd_experts: refused ({t}) on sm_{d} ats={} format={t} (requires sm_121 ATS + EXL3 or MXFP4)",
             .{ err, sm, ats, cfg.format },
         );
         return err;
@@ -106,17 +114,29 @@ pub fn attach(f: *fwd.Forward, ssd_state: *?*State) !void {
         return error.UnsupportedMode;
     }
     f.graphs_default = false;
+    f.opts.ssd_layers = st.layerIndices();
     f.ssd_experts = st;
     ssd_state.* = null;
 }
 
 const CudaTableWriter = struct {
     r: *run.Runner,
+    mxfp4: bool = false,
 
     pub fn uploadLayer(self: CudaTableWriter, checkpoint_layer: u32, tables: [3][]const u64) !void {
+        var nb: [64]u8 = undefined;
+        if (self.mxfp4) {
+            const bytes = std.mem.sliceAsBytes(tables[0]);
+            const role = try std.fmt.bufPrint(&nb, "s.L{d}.rel.row_ptrs", .{checkpoint_layer});
+            const dst = self.r.addressOf(role) orelse return error.PointerTableMissing;
+            try self.r.d.check(
+                self.r.d.api.cuMemcpyHtoDAsync_v2(dst, bytes.ptr, bytes.len, self.r.stream.handle),
+                "cuMemcpyHtoDAsync",
+            );
+            return;
+        }
         const ex_roles = [_][]const u8{ "tp_g", "tp_u", "tp_d" };
         const gm_roles = [_][]const u8{ "tg", "tu", "td" };
-        var nb: [64]u8 = undefined;
         for (0..3) |p| {
             const bytes = std.mem.sliceAsBytes(tables[p]);
             const ex_name = try std.fmt.bufPrint(&nb, "s.L{d}.ex.{s}", .{ checkpoint_layer, ex_roles[p] });
@@ -163,7 +183,12 @@ pub fn glueDecode(f: *fwd.Forward, r: *run.Runner, c: *const calls.Call) !void {
             std.mem.sliceAsBytes(st.ids_host.items[0..count]),
         );
     }
-    _ = try st.runtime.ensureLayer(L, st.ids_host.items[0..count], CudaTableWriter{ .r = r });
+    _ = try st.runtime.ensureLayer(L, st.ids_host.items[0..count], CudaTableWriter{ .r = r, .mxfp4 = st.runtime.weightFormat() == .mxfp4 });
+}
+
+/// Release MXFP4 glue step `glue.ssd_ensure_release(layer, active, nactive)`.
+pub fn glueRelease(f: *fwd.Forward, r: *run.Runner, c: *const calls.Call) !void {
+    return glueDecode(f, r, c);
 }
 
 /// Prefill glue step `glue.ssd_ensure_prefill(layer, pk)`.

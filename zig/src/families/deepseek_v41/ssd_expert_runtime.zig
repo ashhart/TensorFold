@@ -27,10 +27,12 @@ pub const RuntimeError = error{
     UnexpectedReaderFormat,
 };
 
-/// Admission gate for Slice 3 unified-memory SSD routed-expert dispatch (GB10 `sm_121` ATS + EXL3).
+/// Admission gate for unified-memory SSD routed-expert dispatch (GB10 `sm_121` ATS + EXL3 or release MXFP4).
 pub fn admitDevice(sm: u32, ats_supported: bool, format: config.Format) RuntimeError!void {
     if (sm != 121 or !ats_supported) return error.UnsupportedDevice;
-    if (format != .exl3) return error.UnsupportedFormat;
+    switch (format) {
+        .exl3, .release_fp8 => {},
+    }
 }
 
 /// Minimum slab budget in bytes required to hold `slots` full routed-expert rows.
@@ -104,7 +106,11 @@ pub const Runtime = struct {
         errdefer reader.deinit();
 
         const lay = reader.layout();
-        if (lay.format != .exl3 or lay.tensor_count != 3) return error.UnsupportedFormat;
+        const table_count: usize = switch (lay.format) {
+            .exl3 => if (lay.tensor_count == 3) 3 else return error.UnsupportedFormat,
+            .mxfp4 => if (lay.tensor_count == 6) 1 else return error.UnsupportedFormat,
+            else => return error.UnsupportedFormat,
+        };
 
         const need_slots: u32 = if (min_active_slots > 0) min_active_slots else 1;
         const min_bytes = minBudgetBytes(need_slots, lay.stride_bytes);
@@ -158,9 +164,10 @@ pub const Runtime = struct {
             allocator.free(tables);
         }
         for (tables) |*row| {
+            row.* = .{ &.{}, &.{}, &.{} };
             var built_proj: usize = 0;
             errdefer for (row[0..built_proj]) |slice| allocator.free(slice);
-            for (0..3) |p| {
+            for (0..table_count) |p| {
                 row[p] = try allocator.alloc(u64, epl);
                 @memset(row[p], 0);
                 built_proj += 1;
@@ -232,34 +239,55 @@ pub const Runtime = struct {
         return self.cache.config.gpu_slots;
     }
 
-    /// Validates that the open SSD pack matches `pl`'s rank, world, EXL3 geometry, k2 widths, and byte lengths.
+    pub fn weightFormat(self: *const Runtime) espa.WeightFormat {
+        return self.reader.layout().format;
+    }
+
+    pub fn tableCount(self: *const Runtime) usize {
+        return if (self.weightFormat() == .mxfp4) 1 else 3;
+    }
+
+    /// Validates that the open SSD pack matches `pl`'s rank, world, layer geometry, and per-tensor byte lengths.
     pub fn validateAgainstPlan(self: *const Runtime, pl: *const plan.Plan) RuntimeError!void {
         if (pl.rank != self.reader.loaded.rank or pl.world != self.reader.loaded.world) {
             return error.PackPlanMismatch;
         }
         const lay = self.reader.layout();
-        const meta = self.reader.loaded.exl3_meta orelse return error.PackPlanMismatch;
         const epl: usize = lay.experts_per_layer;
 
         for (self.reader.loaded.layer_indices, 0..) |ckpt_layer, li| {
             const lp = for (pl.layers) |*l| {
                 if (l.index == ckpt_layer) break l;
             } else return error.PackPlanMismatch;
-            for (proj_order, 0..) |pi, slot| {
-                const ex = switch (lp.experts[pi].form) {
-                    .exl3 => |x| x,
-                    else => return error.UnsupportedFormat,
-                };
-                if (ex.parts.len != epl) return error.PackPlanMismatch;
-                for (ex.parts, 0..) |part, e| {
-                    const flat = lay.flatIndex(.{ .layer = @intCast(li), .expert = @intCast(e) }) catch {
-                        return error.PackPlanMismatch;
+            if (lay.format == .exl3) {
+                const meta = self.reader.loaded.exl3_meta orelse return error.PackPlanMismatch;
+                for (proj_order, 0..) |pi, slot| {
+                    const ex = switch (lp.experts[pi].form) {
+                        .exl3 => |x| x,
+                        else => return error.UnsupportedFormat,
                     };
-                    const m = meta[flat][slot];
-                    const want_k2: u16 = @intCast(part.group.k2());
-                    const want_len: u64 = part.trellis.bytes();
-                    if (m.k2 != want_k2 or m.byte_len != want_len) return error.PackPlanMismatch;
-                    if (want_len > lay.tensor_spans[slot].byte_len) return error.PackPlanMismatch;
+                    if (ex.parts.len != epl) return error.PackPlanMismatch;
+                    for (ex.parts, 0..) |part, e| {
+                        const flat = lay.flatIndex(.{ .layer = @intCast(li), .expert = @intCast(e) }) catch {
+                            return error.PackPlanMismatch;
+                        };
+                        const m = meta[flat][slot];
+                        const want_k2: u16 = @intCast(part.group.k2());
+                        const want_len: u64 = part.trellis.bytes();
+                        if (m.k2 != want_k2 or m.byte_len != want_len) return error.PackPlanMismatch;
+                        if (want_len > lay.tensor_spans[slot].byte_len) return error.PackPlanMismatch;
+                    }
+                }
+            } else {
+                for (proj_order, 0..) |pi, slot| {
+                    const m = switch (lp.experts[pi].form) {
+                        .mxfp4 => |x| x,
+                        else => return error.UnsupportedFormat,
+                    };
+                    if (m.ids.len != epl) return error.PackPlanMismatch;
+                    const one = @as(u64, m.rows.len) * m.cols.len;
+                    if (lay.tensor_spans[slot * 2].byte_len != one / 2) return error.PackPlanMismatch;
+                    if (lay.tensor_spans[slot * 2 + 1].byte_len != one / 32) return error.PackPlanMismatch;
                 }
             }
         }
@@ -271,9 +299,9 @@ pub const Runtime = struct {
         if (lay.num_layers == 0 or lay.experts_per_layer == 0) return error.PackPlanMismatch;
         const row_buf = try self.allocator.alloc(u8, @intCast(lay.stride_bytes));
         defer self.allocator.free(row_buf);
-        var bufs: [3][]u8 = @splat(&.{});
+        var bufs: [6][]u8 = @splat(&.{});
         defer for (bufs) |b| if (b.len != 0) self.allocator.free(b);
-        for (0..3) |i| bufs[i] = try self.allocator.alloc(u8, @intCast(lay.tensor_spans[i].byte_len));
+        for (0..lay.tensor_count) |i| bufs[i] = try self.allocator.alloc(u8, @intCast(lay.tensor_spans[i].byte_len));
         var scratch: reads.Scratch = .{};
         defer scratch.deinit(self.allocator);
 
@@ -286,8 +314,13 @@ pub const Runtime = struct {
             const lp = for (pl.layers) |*l| {
                 if (l.index == ckpt_layer) break l;
             } else return error.PackPlanMismatch;
-            const slices = try ssd_pack.readExl3Expert(self.allocator, io, pack, lp, id.expert, &bufs, &scratch);
-            _ = try lay.packRowPadded(row_buf, &slices);
+            if (lay.format == .exl3) {
+                const slices = try ssd_pack.readExl3Expert(self.allocator, io, pack, lp, id.expert, bufs[0..3], &scratch);
+                _ = try lay.packRowPadded(row_buf, &slices);
+            } else {
+                const slices = try ssd_pack.readMxfp4Expert(self.allocator, io, pack, lp, id.expert, &bufs);
+                _ = try lay.packRow(row_buf, &slices);
+            }
             self.reader.loaded.pack_manifest.verifyExpertRow(id, row_buf) catch return error.PackPlanMismatch;
         }
     }
@@ -300,10 +333,11 @@ pub const Runtime = struct {
         self.pinned_len = 0;
     }
 
-    /// Computes the 3 ATS pointers (`w1`, `w3`, `w2`) inside `slab` for `slot`.
+    /// Computes ATS pointers inside `slab` for `slot`: 3 trellis ptrs (EXL3) or row base in `[0]` (MXFP4).
     pub fn slotPointers(self: *const Runtime, slot: u32) [3]u64 {
         const lay = self.reader.layout();
         const base_addr = @intFromPtr(self.slab.base) + @as(u64, slot) * @as(u64, self.slab.stride_bytes);
+        if (lay.format == .mxfp4) return .{ base_addr, 0, 0 };
         return .{
             base_addr + lay.tensor_spans[0].offset,
             base_addr + lay.tensor_spans[1].offset,
@@ -368,7 +402,7 @@ pub const Runtime = struct {
             if ((try self.cache.gpuSlotOf(id)) != null) continue;
             const ticket = try self.cache.beginSsdLoad(id);
             if (self.slot_owner[ticket.gpu_slot]) |old_id| {
-                for (0..3) |p| self.tables[old_id.layer][p][old_id.expert] = 0;
+                for (0..self.tableCount()) |p| self.tables[old_id.layer][p][old_id.expert] = 0;
                 self.dirty_layers[old_id.layer] = true;
                 self.slot_owner[ticket.gpu_slot] = null;
                 stats.evictions += 1;
@@ -394,7 +428,7 @@ pub const Runtime = struct {
                 self.pinned_len += 1;
                 self.slot_owner[ticket.gpu_slot] = ticket.id;
                 const ptrs = self.slotPointers(ticket.gpu_slot);
-                for (0..3) |p| self.tables[pack_layer][p][ticket.id.expert] = ptrs[p];
+                for (0..self.tableCount()) |p| self.tables[pack_layer][p][ticket.id.expert] = ptrs[p];
                 self.dirty_layers[pack_layer] = true;
             }
         }
