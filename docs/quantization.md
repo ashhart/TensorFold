@@ -119,8 +119,9 @@ chooses the math the native engine runs:
 - `full`: bf16 activations into every layer, with the weights as stored (W4A16 and W8A16).
 
 Nemotron 3.5 Super VL runs `checkpoint` by default on Blackwell. Nemotron 3.5 Lightning's NVFP4 checkpoint runs `full`
-and refuses `checkpoint` for now. Both modes keep the KV cache in bf16, and the layers the checkpoint stores in bf16
-stay bf16.
+and refuses `checkpoint` for now. Nemotron 3.5 Decision's ModelOpt NVFP4/FP8 checkpoint runs `checkpoint` by default
+and refuses `--precision full` (its BF16 checkpoint refuses `--precision`). Both modes keep the KV cache in bf16, and
+the layers the checkpoint stores in bf16 stay bf16.
 
 Each mode is exact on its own terms: drafted replies equal `"draft": false`, resumed requests equal fresh ones,
 concurrent streams equal their solo runs, and two GPUs give one GPU's tokens. The two modes give different tokens from
