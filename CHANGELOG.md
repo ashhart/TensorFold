@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **dsv41(cuda) (#11619):** Add native MXFP4 routed-expert SSD indirection on sm_121 ATS hosts. Thanks to @lxman.
+
 - flashnext cuda: serve logprobs, the first row and one a token through MTP verify (#10926). Thanks to @BadAd84.
 
 - Add opt-in CUDA boot/reserve VRAM packer (TF_INKLING2_PACK_VRAM=1, default off) for Inkling 2 Mini (#7945). Thanks to @lotar.
