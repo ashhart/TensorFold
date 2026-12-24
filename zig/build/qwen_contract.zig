@@ -62,6 +62,13 @@ pub fn images(b: *std.Build, runner: *std.Build.Step.Compile, controls: ?std.Bui
             const image = if (nvcc) |tool| @import("cuda_fatbin.zig").fatbin(b, tool, version.?, probe, sms) else b.addWriteFiles().add("contract_tfq_clamps.fatbin", "");
             runner.root_module.addAnonymousImport("fatbin_contract_tfq_clamps", .{ .root_source_file = image });
         }
+        // glm_swiglu_nan_tests.zig's probe of GLM's and Ling's SwiGLU, with the shipped glm_glue unit's flags
+        if (std.mem.eql(u8, k.name, "glm_glue")) {
+            var probe = k;
+            probe.name = "contract_glm_swiglu";
+            const image = if (nvcc) |tool| @import("cuda_fatbin.zig").fatbin(b, tool, version.?, probe, sms) else b.addWriteFiles().add("contract_glm_swiglu.fatbin", "");
+            runner.root_module.addAnonymousImport("fatbin_contract_glm_swiglu", .{ .root_source_file = image });
+        }
         if (std.mem.eql(u8, k.name, "moe") or std.mem.eql(u8, k.name, "experts") or std.mem.eql(u8, k.name, "qwen36_mtp") or std.mem.eql(u8, k.name, "sample") or std.mem.eql(u8, k.name, "glm_glue")) {
             if (file) |image| install.dependOn(&b.addInstallFile(image, b.fmt("fatbin/{s}.fatbin", .{k.name})).step);
         }
