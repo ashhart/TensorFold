@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Defer drafted prefillStep reuse marks until drafter sync and pre-open restored drafter lanes (#7701). Thanks to @lotar.
+
 - dsv41(metal): exact S=16 mv_mma tiling and prefill-isolated turbo CSA2 NAX (#11134)
 
 - `ernie5_5`: run full A8 prompt chunks in 32-row expert tiles at TP=2 (+3.6% cold 8K prompt throughput with identical tokens) (#11360).
