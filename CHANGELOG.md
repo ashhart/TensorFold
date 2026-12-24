@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen vision CUDA: retire approximate `TF_QWEN_VISION_TC_ATTN` TensorCore attention path and restore direct raw-pinned `qwen_vision.cu` build (#11657)
+
 - perf(llama,metal): skip unused intermediate prompt heads and share full-window K/V/down loads for faster Nanbeige4.3-3B cold prefill (#7820). Thanks to @jschmied.
 
 - feat(nemotron_parse): add v1.2/2.0 cross-attention config, schema, and float64 host reference contract (#11664).
