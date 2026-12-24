@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- DeepSeek V4.1: Run TFQ models on three DGX Sparks (#11421). Thanks to @ajensenwaud.
+
 - `nemochonk/cuda`: add SM12.1 Pixtral 30-layer ViT vision encoder with portable `sys.c.pread` shard I/O and fail-closed `--vision` + `--tp 2` refusal (#11344).
 
 - `muse_glimmer`: streaming NAX repack, drafter compaction, lazy KV allocation, and single-owner double-buffered staging cleanup (#10800).
