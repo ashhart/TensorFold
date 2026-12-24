@@ -31,13 +31,7 @@ pub const Stored = enum {
         const meta = std.json.parseFromSlice(std.json.Value, gpa, bytes, .{}) catch return error.UnsupportedHy4Quant;
         defer meta.deinit();
         const q = try nvfp4_weights.checkedObject(meta.value);
-        if (q.get("exclude_modules")) |excluded| {
-            if (excluded == .array) for (excluded.array.items) |entry| {
-                if (entry == .string and std.mem.eql(u8, entry.string, "model.layers.*.mlp.shared_experts*"))
-                    return .radix41;
-            };
-        }
-        return .nvfp4;
+        return if (try nvfp4_weights.expertsOnly(q, "exclude_modules")) .radix41 else .nvfp4;
     }
 };
 
@@ -140,15 +134,34 @@ pub fn moeAs(ck: *Checkpoint, text: Text, i: usize, mixed: bool) !Moe {
     return m;
 }
 
-test "the shared expert exclusion distinguishes the two NVFP4 layouts" {
+test "the original all-MLP NVFP4 layout needs no experts-only metadata" {
     const a = std.testing.allocator;
-    const mixed =
-        \\{"quantization":{"quant_algo":"NVFP4","group_size":16,"exclude_modules":["model.layers.*.mlp.shared_experts*"]}}
-    ;
-    try std.testing.expectEqual(Stored.radix41, try Stored.classify(a, mixed));
     const full =
         \\{"quantization":{"quant_algo":"NVFP4","group_size":16}}
     ;
     try std.testing.expectEqual(Stored.nvfp4, try Stored.classify(a, full));
     try std.testing.expectError(error.UnsupportedHy4Quant, Stored.classify(a, "{}"));
+}
+
+test "Hy4.1 refuses a sidecar that contradicts the target precision" {
+    const a = std.testing.allocator;
+    const valid =
+        \\{"quantization":{"quant_algo":"NVFP4","group_size":16,"four_over_six":false,
+        \\"input_scale_policy":"calibrated","kv_scale_policy":"forbidden","kv_cache_quant_algo":null,
+        \\"exclude_modules":["model.layers.0.mlp*","model.layers.*.mlp.shared_experts*","model.layers.*.engram_layer*","lm_head"]}}
+    ;
+    try std.testing.expectEqual(Stored.radix41, try Stored.classify(a, valid));
+    for ([_][2][]const u8{
+        .{ "false", "true" },
+        .{ "calibrated", "dynamic" },
+        .{ "forbidden", "calibrated" },
+        .{ "null", "\"FP8\"" },
+        .{ "model.layers.0.mlp*", "other" },
+        .{ "lm_head", "other" },
+        .{ "engram_layer", "other" },
+    }) |pair| {
+        const changed = try std.mem.replaceOwned(u8, a, valid, pair[0], pair[1]);
+        defer a.free(changed);
+        try std.testing.expectError(error.UnsupportedHy4Quant, Stored.classify(a, changed));
+    }
 }
