@@ -13,7 +13,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - dsv41 metal: restore the pre-#11525 bytes of the M5 fused launches, with a device byte test (#11582). Thanks to @spavlenko.
 
 - `qwen4/metal4`: add streaming GPU LRU EXL3 expert cache, 3-CB overlap, checked pool admission, and deferred teardown reclamation (#10417).
-- Add opt-in CUDA boot/reserve VRAM packer (TF_INKLING2_PACK_VRAM=1, default off) for Inkling 2 Mini (#7945). Thanks to @lotar.
 
 - dsv41: start-up inputs and ranks as serve flags, admitted by --confidential (Refs #10687) (#10931). Thanks to @kotevcode.
 
