@@ -48,17 +48,20 @@ Coverage includes:
   `TF_GLM_PROMPT_STEPS`, `TF_GLM_SHARED` (on unless `0`).
 - Nemotron and Nemotron Omni on CUDA: `TF_KV_PAGES`, with their existing default-on parser.
 - Gemma 4, Bienenelfe-1, Spark2.5, Dory and GLM on the core CUDA page adapter: `TF_KV_SHARE`, where the adapter is served.
-  On CUDA, Kolibri-1 (`kolibri1`) and Spark2.5 (`spark2_5`) share whole prompt pages by default when the cache
-  can hold a page and a state. The startup line gives the prefix page and state limits or the reason for using
-  copies. Both limits come from the copy budget left after stream admission, including any `--prompt-cache-gib`
+  On CUDA, only Spark2.5 (`spark2_5`) shares whole prompt pages by default, provided there is no usable
+  automatic SSD store and the cache can hold a page and a state. For an enabled cache the startup line gives
+  the prefix page and state limits or the reason for using copies.
+  Both limits come from the copy budget left after stream admission, including any `--prompt-cache-gib`
   setting. The page store keeps sliding windows in that same budget and holds at most 64 states by default.
-  A smaller `--checkpoint-slots` caps the count. Kolibri 1.1 (`kolibri1_1`) keeps sharing opt-in because its
-  variable-size index blocks need a separate budget calculation.
+  A smaller `--checkpoint-slots` caps the count. Sharing remains opt-in for Kolibri-1 (`kolibri1`) and
+  Kolibri 1.1 (`kolibri1_1`), whose variable-size index blocks need a separate budget calculation.
 
   Spark2.5 keeps automatic SSD spill where available so conversations can resume after a restart. The startup
   line reports `automatic SSD spill (#3619)` when the server chooses that path. Shared pages
-  live only until the engine closes. Explicit disk use, per-key cache salts, confidential retention and disabled
-  paging keep the copy path where supported. CUDA still refuses standalone `--learn`. A positive `TF_KV_SHARE=n`
+  live only until the engine closes. With `--prompt-cache-gib 0` or plain `--confidential`, no prompts are
+  retained even when disk is unavailable. Bounded confidential retention keeps its existing rules. Explicit disk
+  use, per-key cache salts and disabled paging keep the copy path where supported.
+  CUDA still refuses standalone `--learn`. A positive `TF_KV_SHARE=n`
   requests the existing page store with up to `n` states and retains its mode restrictions. Set `TF_KV_SHARE=0`
   for copies. As before, setting this variable also bypasses automatic spill.
 

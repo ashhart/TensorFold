@@ -3,7 +3,11 @@ const std = @import("std");
 const api = @import("engine_api");
 
 pub fn eligible(model: []const u8) bool {
-    return std.mem.eql(u8, model, "kolibri1") or std.mem.eql(u8, model, "spark2_5");
+    return std.mem.eql(u8, model, "spark2_5");
+}
+
+pub fn plainConfidential(o: api.Open) bool {
+    return o.confidential and o.confidential_keep_seconds == 0;
 }
 
 /// Only an explicit positive count conflicts with learning. Missing counts leave admission to the load policy.
