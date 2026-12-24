@@ -199,6 +199,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/fsr.zig").steps(b, test_step);
     @import("zig/build/kernel_symbols.zig").tests(b, test_step);
     @import("zig/build/checkpoint_security.zig").tests(b, test_step);
+    @import("zig/build/kimi_dflash_host.zig").tests(b, test_step);
     @import("zig/build/stream_tool_host.zig").steps(b, optimize, test_step);
     const pipeline_registry_host = b.step("test-pipeline-registry-host", "Diffusers model_index.json admission, subcomponent trees and registry refusals on the host");
     pipeline_registry_host.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/core/pipeline_registry.zig"), .target = b.graph.host, .optimize = .debug, .link_libc = true }) })).step);
