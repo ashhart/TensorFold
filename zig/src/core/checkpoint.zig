@@ -4,6 +4,7 @@ const std = @import("std");
 const Io = std.Io;
 const st = @import("safetensors.zig");
 const index_format = @import("checkpoint_index.zig");
+const Plan = @import("checkpoint_plan.zig").Plan;
 const prefetching = @import("checkpoint_prefetch.zig");
 const fitq = @import("fitq.zig");
 
@@ -19,45 +20,19 @@ pub const loadReaders = prefetching.configured;
 
 /// The checkpoint's shard paths by name: model.safetensors.index.json's weight map, else every model*.safetensors.
 pub fn shardFiles(gpa: std.mem.Allocator, io: Io, dir: []const u8) ![][:0]u8 {
-    var names: std.ArrayList([:0]u8) = .empty;
+    var plan = try Plan.read(gpa, io, dir);
+    defer plan.deinit();
+    const files = try gpa.alloc([:0]u8, plan.paths.len);
+    var made: usize = 0;
     errdefer {
-        for (names.items) |n| gpa.free(n);
-        names.deinit(gpa);
+        for (files[0..made]) |f| gpa.free(f);
+        gpa.free(files);
     }
-    const index = try std.fs.path.join(gpa, &.{ dir, "model.safetensors.index.json" });
-    defer gpa.free(index);
-    if (Io.Dir.cwd().readFileAlloc(io, index, gpa, .limited(1 << 26))) |text| {
-        defer gpa.free(text);
-        const parsed = try std.json.parseFromSlice(std.json.Value, gpa, text, .{});
-        defer parsed.deinit();
-        var seen: std.StringHashMapUnmanaged(void) = .empty;
-        defer seen.deinit(gpa);
-        var it = (try index_format.weightMap(parsed.value)).iterator();
-        while (it.next()) |e| {
-            const file = e.value_ptr.string;
-            if ((try seen.getOrPut(gpa, file)).found_existing) continue;
-            try names.ensureUnusedCapacity(gpa, 1);
-            names.appendAssumeCapacity(try std.fmt.allocPrintSentinel(gpa, "{s}/{s}", .{ dir, file }, 0));
-        }
-    } else |err| {
-        if (err != error.FileNotFound) return err;
-        var d = try Io.Dir.cwd().openDir(io, dir, .{ .iterate = true });
-        defer d.close(io);
-        var it = d.iterate();
-        while (try it.next(io)) |e| {
-            if (e.kind != .file and e.kind != .sym_link) continue;
-            if (!std.mem.startsWith(u8, e.name, "model") or !std.mem.endsWith(u8, e.name, ".safetensors")) continue;
-            try names.ensureUnusedCapacity(gpa, 1);
-            names.appendAssumeCapacity(try std.fmt.allocPrintSentinel(gpa, "{s}/{s}", .{ dir, e.name }, 0));
-        }
+    for (plan.paths, files) |path, *file| {
+        file.* = try gpa.dupeSentinel(u8, path, 0);
+        made += 1;
     }
-    if (names.items.len == 0) return error.NoSafetensors;
-    std.mem.sort([:0]u8, names.items, {}, struct {
-        fn lt(_: void, a: [:0]u8, b: [:0]u8) bool {
-            return std.mem.order(u8, a, b) == .lt;
-        }
-    }.lt);
-    return names.toOwnedSlice(gpa);
+    return files;
 }
 
 pub fn freeShardFiles(gpa: std.mem.Allocator, files: [][:0]u8) void {
@@ -119,30 +94,30 @@ pub const Checkpoint = struct {
     /// Every shard of `dir`, mapped, with only names under `prefixes` indexed (an empty list: every name).
     pub fn openModelPrefixes(gpa: std.mem.Allocator, io: Io, dir: []const u8, prefixes: []const []const u8) !Checkpoint {
         try @import("save_guard").check(io, dir);
-        const paths = try shardFiles(gpa, io, dir);
-        defer freeShardFiles(gpa, paths);
+        var plan = try Plan.read(gpa, io, dir);
+        defer plan.deinit();
         var ck: Checkpoint = .{ .gpa = gpa, .io = io };
         errdefer ck.close();
-        try ck.files.ensureTotalCapacityPrecise(gpa, paths.len);
-        for (paths) |p| ck.files.appendAssumeCapacity(try st.File.openPrefixes(gpa, io, p, prefixes));
-        try @import("checkpoint_bindings.zig").validate(gpa, io, dir, paths, ck.files.items, prefixes);
+        try ck.files.ensureTotalCapacityPrecise(gpa, plan.paths.len);
+        for (plan.paths) |p| ck.files.appendAssumeCapacity(try st.File.openPrefixes(gpa, io, p, prefixes));
+        try plan.bind(ck.files.items, prefixes);
         return ck;
     }
 
     /// `openModel` with no shard mapped whole: `get` maps one tensor at a time (safetensors.File.openLazy).
     pub fn openModelLazy(gpa: std.mem.Allocator, io: Io, dir: []const u8) !Checkpoint {
         try @import("save_guard").check(io, dir);
-        const paths = try shardFiles(gpa, io, dir);
-        defer freeShardFiles(gpa, paths);
+        var plan = try Plan.read(gpa, io, dir);
+        defer plan.deinit();
         var ck: Checkpoint = .{ .gpa = gpa, .io = io };
         errdefer ck.close();
-        try ck.files.ensureTotalCapacityPrecise(gpa, paths.len);
-        for (paths) |p| {
+        try ck.files.ensureTotalCapacityPrecise(gpa, plan.paths.len);
+        for (plan.paths) |p| {
             ck.files.appendAssumeCapacity(try st.File.openLazy(gpa, io, p));
             // one count of mappings for the whole checkpoint, kept by its first file
             ck.files.items[ck.files.items.len - 1].lazy.?.clock = ck.files.items[0].lazy.?.clock;
         }
-        try @import("checkpoint_bindings.zig").validate(gpa, io, dir, paths, ck.files.items, &.{});
+        try plan.bind(ck.files.items, &.{});
         return ck;
     }
 
