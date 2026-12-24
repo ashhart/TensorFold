@@ -11,6 +11,8 @@ pub const ornith_tap_ids = [max_taps]u32{ 1, 7, 14, 20, 26, 32, 39, 45 };
 pub const flashnext_tap_ids = [max_taps]u32{ 5, 15, 25, 35, 45, 0, 0, 0 };
 /// Nanbeige/Nanbeige4.3-3B-Dflash2: five full-attention layers over 44 logical steps (22 layers, two passes).
 pub const nanbeige_tap_ids = [max_taps]u32{ 1, 10, 22, 32, 40, 0, 0, 0 };
+/// The Kimi K3.1 drafter's five layer outputs over the target's 93 (families/kimi_k3/taps.zig `dflash2`).
+pub const kimi_k31_tap_ids = [max_taps]u32{ 19, 37, 66, 78, 90, 0, 0, 0 };
 /// Its config.json as published at revision 0cf2149218bd.
 pub const nanbeige_fixture = @embedFile("nanbeige_fixture.json");
 /// DFlash2 (conv kernels and a candidate selector) or z-lab's DFlash v1 (a plain qwen3 body, taps fused by fc).
