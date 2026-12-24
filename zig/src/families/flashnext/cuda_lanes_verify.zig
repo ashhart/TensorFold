@@ -132,9 +132,16 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     for (drafted[at..][0..n], ds[0..n]) |wi, d| d.best_ahead = @import("cuda_mtp_draw.zig").NS(S).bestFirst(wins[wi].stream.sampling, wins[wi].masks) and !wins[wi].stream.penalties.active();
                     // each lone window lowered and drawn before the next verifies: paged drafts score into one buffer
                     for (seqs[0..n], ds[0..n], idss[0..n], drafted[at..][0..n], 0..) |q, d, ids, wi, i| {
-                        if (d.logit_paged and self.ranks == null) try self.ops().verifyIn(q, d, ids, self.logits.ptr) else try self.ops().verify(q, d, ids);
+                        const in_lanes = d.logit_paged and self.ranks == null;
+                        if (in_lanes) try self.ops().verifyIn(q, d, ids, self.logits.ptr) else try self.ops().verify(q, d, ids);
+                        // an asking window's rows where its verify wrote them, copied raw before `penalize` lowers them
+                        const asks = rows_hook != null and out[wi].rows.len > 0;
+                        const src = if (in_lanes) self.logits.ptr else d.logits.ptr;
+                        const raw = if (asks and wins[wi].stream.penalties.active()) try rows_hook.?.keep_raw(rows_hook.?.ctx, src, wins[wi].rows(), wi) else src;
                         if (wins[wi].stream.penalties.active()) try self.penalize(wins, drafted[at + i ..][0..1], ds[i..][0..1], false);
                         try self.ops().draws(d, wins[wi].stream.sampling, wins[wi].masks, out[wi].sampled[0..wins[wi].rows()]);
+                        // read on the stream before the next lone verify overwrites the lanes' buffer
+                        if (asks) try rows_hook.?.launch(rows_hook.?.ctx, raw, out[wi].sampled[0..wins[wi].rows()], wins[wi].stream.logprobs.?, wi);
                     }
                     at += n;
                     continue;
