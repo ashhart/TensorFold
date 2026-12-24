@@ -379,6 +379,15 @@ pub fn Ops(comptime G: type) type {
         pub fn delta(o: *Self, layer: usize, state: anytype, x: Tensor) !Tensor {
             return o.deltaAt(layer, layer, state, x);
         }
+        /// Final-state prompts borrow free scratch for the wide recurrence; queued work ends before its reuse.
+        fn runDelta(o: *Self, w: anytype, state: anytype, slot: usize, x: Tensor, out: Tensor, sums: Tensor) !void {
+            if (comptime !@hasDecl(G, "deltaStrip")) return o.gpu.delta(w, state, slot, x, out, sums);
+            const mark = o.scratch.used;
+            defer o.scratch.rewind(mark) catch {};
+            const c = o.model.c;
+            const strip = try @import("cuda_gdn_wide.zig").takeStrip(o.scratch, o.gpu.last_state_only, c.key_heads, c.value_heads, x.rows);
+            return o.gpu.deltaStrip(w, state, slot, x, out, sums, strip);
+        }
         pub fn deltaAt(o: *Self, phys_layer: usize, state_slot: usize, state: anytype, x: Tensor) !Tensor {
             const w = switch (o.model.layers[phys_layer].mixer) {
                 .linear => |w| w,
@@ -396,11 +405,11 @@ pub fn Ops(comptime G: type) type {
                     var off: usize = 0;
                     for (segs) |seg| {
                         const n = seg.tokens.len;
-                        try o.gpu.delta(w, seg.state, state_slot, try input.subRows(off, n), try out.subRows(off, n), try sums.subRows(off, n));
+                        try o.runDelta(w, seg.state, state_slot, try input.subRows(off, n), try out.subRows(off, n), try sums.subRows(off, n));
                         off += n;
                     }
                 }
-            } else try o.gpu.delta(w, state, state_slot, input, out, sums);
+            } else try o.runDelta(w, state, state_slot, input, out, sums);
             try state.captured(state_slot);
             try o.note(phys_layer, "linear_attn", "gated", out);
             const y = try o.project(w.out, out);
