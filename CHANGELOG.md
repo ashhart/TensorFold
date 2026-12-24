@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- flashnext cuda: serve logprobs, the first row and one a token through MTP verify (#10926). Thanks to @BadAd84.
+
 - Add opt-in CUDA boot/reserve VRAM packer (TF_INKLING2_PACK_VRAM=1, default off) for Inkling 2 Mini (#7945). Thanks to @lotar.
 
 - core(fitq): add FITQ 2.0 container reader, 16-code decoder, golden fixtures, and CLI info (Refs #11417) (#11425). Thanks to @cantkow.
