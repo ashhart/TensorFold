@@ -12,6 +12,7 @@ pub const units = [_]Unit{
     .{ .key = "route", .src = "nc_route.cu" },
     .{ .key = "dsa", .src = "nc_dsa.cu" },
     .{ .key = "dsa_mma", .src = "nc_dsa_mma.cu" },
+    .{ .key = "dsa_topk_par", .src = "nc_dsa_topk_par.cu" },
     .{ .key = "gdp_dec", .src = "nc_gdp_dec.cu" },
     .{ .key = "gdp_seq", .src = "nc_gdp_seq.cu" },
     .{ .key = "gdp_chunk", .src = "nc_gdp_chunk.cu" },

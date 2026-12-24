@@ -34,4 +34,5 @@
 #include "contract_vonly_controls.cuh"
 #include "contract_muse_glimmer_nvfp4_controls.cuh"
 #include "contract_nemochonk_tp_controls.cuh"
+#include "contract_nemochonk_dsa_topk_controls.cuh"
 #include "contract_nemochonk_vision_controls.cuh"

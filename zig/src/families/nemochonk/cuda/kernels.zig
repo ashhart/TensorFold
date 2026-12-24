@@ -39,6 +39,7 @@ pub const GdpChunkArgs = kt.GdpChunkArgs;
 pub const DsaRow = kt.DsaRow;
 pub const DraftTop4Out = kt.DraftTop4Out;
 pub const DsaArgs = kt.DsaArgs;
+pub const dsa_topk_par_row_bytes = @import("kernels_seq.zig").dsa_topk_par_row_bytes;
 pub const ExpertPtrs = kt.ExpertPtrs;
 pub const PlanArgs = kt.PlanArgs;
 pub const PlanBucketArgs = kt.PlanBucketArgs;
@@ -56,7 +57,7 @@ fn loadAlignedModule(gpa: std.mem.Allocator, d: *const Driver, raw: []const u8) 
 
 pub const Kernels = struct {
     gpa: std.mem.Allocator,
-    mods: [18]Module,
+    mods: [fatbin_blobs.len]Module,
     cublas: ?*cublas_mod.Cublas = null,
     df2: df2_k.Funcs,
     exl3_loaded: ?exl3_k.Loaded = null,
@@ -107,6 +108,10 @@ pub const Kernels = struct {
     dsa_ix_scores_mma: Function,
     dsa_ix_topk: Function,
     dsa_ix_topk_fast: Function,
+    dsa_ix_topk_par_init: Function,
+    dsa_ix_topk_par_hist: Function,
+    dsa_ix_topk_par_count: Function,
+    dsa_ix_topk_par_scatter: Function,
     dsa_mqa_prefill_mma: Function,
     dsa_mqa_prefill_sparse: Function,
     dsa_mqa_direct: Function,
@@ -141,6 +146,7 @@ pub const Kernels = struct {
         @embedFile("nemochonk_fatbin_lbf11_pack"),  @embedFile("nemochonk_fatbin_lbf11_gemv"),
         @embedFile("nemochonk_fatbin_lbf11_sk"),    @embedFile("nemochonk_fatbin_dflash2"),
         @embedFile("nemochonk_fatbin_tp"),          @embedFile("nemochonk_fatbin_vision"),
+        @embedFile("nemochonk_fatbin_dsa_topk_par"),
     };
 
     pub fn embeddedDigest() [32]u8 {
@@ -158,7 +164,7 @@ pub const Kernels = struct {
 
     pub fn load(gpa: std.mem.Allocator, d: *const Driver) !Kernels {
         if (!opts.with_kernels) return error.KernelsNotEmbedded;
-        var mods: [18]Module = undefined;
+        var mods: [fatbin_blobs.len]Module = undefined;
         var loaded: usize = 0;
         errdefer for (mods[0..loaded]) |*m| m.unload();
         for (fatbin_blobs, 0..) |b, i| {
@@ -192,6 +198,7 @@ pub const Kernels = struct {
         const m_lg = mods[13];
         const m_sk = mods[14];
         const m_df2 = mods[15];
+        const m_topk_par = mods[18];
         return .{
             .gpa = gpa,
             .mods = mods,
@@ -319,6 +326,10 @@ pub const Kernels = struct {
             .dsa_ix_scores_mma = try m_dm.function("nc_dsa_ix_scores_mma"),
             .dsa_ix_topk = try m_dsa.function("nc_dsa_ix_topk"),
             .dsa_ix_topk_fast = try m_dm.function("nc_dsa_ix_topk_fast"),
+            .dsa_ix_topk_par_init = try m_topk_par.function("nc_dsa_ix_topk_par_init"),
+            .dsa_ix_topk_par_hist = try m_topk_par.function("nc_dsa_ix_topk_par_hist"),
+            .dsa_ix_topk_par_count = try m_topk_par.function("nc_dsa_ix_topk_par_count"),
+            .dsa_ix_topk_par_scatter = try m_topk_par.function("nc_dsa_ix_topk_par_scatter"),
             .dsa_mqa_prefill_mma = try m_dsa.function("nc_dsa_mqa_prefill_mma"),
             .dsa_mqa_prefill_sparse = try m_dm.function("nc_dsa_mqa_prefill_sparse"),
             .dsa_mqa_direct = try m_dsa.function("nc_dsa_mqa_direct"),
@@ -486,6 +497,9 @@ pub const Kernels = struct {
     }
     pub fn dsaIxTopk(k: *const Kernels, s: Stream, scores: Ref, mrows: Ref, topk_idx: Ref, da: DsaArgs) !void {
         return seq_ops.dsaIxTopk(k, s, scores, mrows, topk_idx, da);
+    }
+    pub fn dsaIxTopkPar(k: *const Kernels, s: Stream, scores: Ref, mrows: Ref, topk_idx: Ref, topk_scr: Ref, da: DsaArgs) !void {
+        return seq_ops.dsaIxTopkPar(k, s, scores, mrows, topk_idx, topk_scr, da);
     }
     pub fn dsaMqaPrefillMma(k: *const Kernels, s: Stream, qkv: Ref, kv_cache: Ref, mrows: Ref, topk_idx: Ref, out: Ref, da: DsaArgs) !void {
         return seq_ops.dsaMqaPrefillMma(k, s, qkv, kv_cache, mrows, topk_idx, out, da);
