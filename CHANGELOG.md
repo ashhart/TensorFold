@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- lanes: keep draft hints within a shared round's batch_rows (#11568). Thanks to @kelchm.
+
 - `exl3(metal)`: decode `mcg` in registers in routed expert decode (+19.0% on DeepSeek-V4.1 EXL3 with bit-identical greedy tokens) (#11014).
 
 - core(draft_tree_budget): price tree cuts on a measured verify-cost staircase (#11030). Thanks to @joshuaswarren.
