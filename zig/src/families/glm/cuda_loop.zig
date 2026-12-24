@@ -14,8 +14,8 @@ const weights = @import("cuda_weights.zig");
 pub const key_rows = 2560;
 /// The rows before a pass a rebase keeps: the window its first row reads, and a verify window's rolled back rows.
 const keep_rows = 128 + fw.window_rows;
-/// torch.nn.functional.rms_norm's default epsilon on a bf16 tensor, which the gate's norm takes.
-const gate_eps: f32 = 0.0078125;
+/// torch.nn.functional.rms_norm's default epsilon, fp32's own on a bf16 tensor too, which the gate's norm takes.
+pub const gate_eps: f32 = std.math.floatEps(f32);
 
 fn has(c: *const cfg.Config) bool {
     return c.loop.body > 0;
@@ -220,9 +220,14 @@ fn gate(f: *const fw.Forward, r: fw.Rank, cycle: u32, rows: usize) !void {
     const c = &r.w.config;
     const g = r.w.loop_gates[cycle];
     if (g == 0) return error.NoLoopGates;
+    try gateRows(f.m.ops(), f.stream, r.b.loop.?.input, r.b.x, g, c.hidden, rows);
+}
+
+/// `rows` bf16 rows of `x` in place: each blended with its row of `input` by the gate at `g` ([d weights | bias]).
+pub fn gateRows(ops: cuda.Module, stream: cuda.Stream, input: u64, x: u64, g: u64, d: usize, rows: usize) !void {
     var a: cuda.Args = .{};
-    inline for (.{ r.b.loop.?.input, r.b.x, g, g + c.hidden * 2, @as(c_int, @intCast(c.hidden)), gate_eps }) |v| a.add(v);
-    try cuda_pdl.launch(try f.m.ops().function("tf_glm_loop_gate"), .{ .grid = .{ .x = @intCast(rows) }, .block = .{ .x = 256 } }, f.stream, &a);
+    inline for (.{ input, x, g, g + d * 2, @as(c_int, @intCast(d)), gate_eps }) |v| a.add(v);
+    try cuda_pdl.launch(try ops.function("tf_glm_loop_gate"), .{ .grid = .{ .x = @intCast(rows) }, .block = .{ .x = 256 } }, stream, &a);
 }
 
 test "GLM-5.4 config: each looped layer finds its indexed layer's picks, seven lists for the release" {
