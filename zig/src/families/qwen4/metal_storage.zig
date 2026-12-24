@@ -8,6 +8,7 @@ pub fn Backend(comptime metal: type) type {
         device: metal.Device,
         queue: metal.Queue,
         commands: ?*metal.CommandSession = null,
+        stopped: bool = false,
         /// Qwen4's Metal 4 kernel set, never selected (metal4_kernels.zig): Metal 3's kernels run on either queue.
         metal4_kernels: bool = false,
         /// Staging for host uploads, reused once each stage's blit completed (metal_stages.zig).
@@ -16,6 +17,10 @@ pub fn Backend(comptime metal: type) type {
             return n;
         }
         fn check(self: *Self) !void {
+            if (self.stopped) return error.Qwen4StorageStopped;
+            try self.checkContext();
+        }
+        fn checkContext(self: *Self) !void {
             if (self.commands) |commands| if (commands.queue.id != self.queue.id) return error.Qwen4DeviceContext;
             if (metal.objc.msg(metal.objc.Id, self.queue.id, "device", .{}) != self.device.id)
                 return error.Qwen4DeviceContext;
@@ -113,9 +118,18 @@ pub fn Backend(comptime metal: type) type {
         pub fn releaseIdleStagesDrained(self: *Self) void {
             self.stages.deinit();
         }
+        /// The joined owner cannot encode again. Nested snapshot and engine closes need the same retirement proof.
+        pub fn drainForTeardown(self: *Self) !void {
+            self.stopped = true;
+            return self.drain();
+        }
         pub fn drain(self: *Self) !void {
-            try self.check();
-            if (self.commands) |commands| return commands.drain();
+            try self.checkContext();
+            if (self.commands) |commands| {
+                if (@hasDecl(metal.CommandSession, "drainForTeardown") and self.stopped)
+                    return commands.drainForTeardown();
+                return commands.drain();
+            }
             const pool = metal.objc.Pool.push();
             defer pool.pop();
             const cb = self.queue.commandBuffer();

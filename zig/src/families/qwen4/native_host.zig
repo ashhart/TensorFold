@@ -435,7 +435,12 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
                 h.host.stop();
                 h.started = false;
             }
-            if (h.p) |p| try p.storage.drain();
+            if (h.p) |p| {
+                if (comptime @hasDecl(@TypeOf(p.storage), "drainForTeardown"))
+                    try p.storage.drainForTeardown()
+                else
+                    try p.storage.drain();
+            }
             if (h.core_ready) {
                 h.core.deinit();
                 h.core_ready = false;
