@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- feat(exl3_quant): Metal 4 NAX & CUDA SRAM Viterbi quantizer, Hessian Sinkhorn, GPU clip stats, QEP, and CLI (#10427). Thanks to @cantkow.
+
 - dsv41 metal: TF_DSV41_CHUNK_SOLO solo prompt chunk widening (stacked on #2950) (#3671). Thanks to @gilby.
 
 - **rows (#11607):** Free an eviction save's handoff chunks. Thanks to @kelchm.
