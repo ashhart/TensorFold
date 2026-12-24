@@ -1,6 +1,6 @@
 # DeepSeek-V4.1 SSD routed-expert residency
 
-These opt-in settings enable unified-memory NVMe SSD routed-expert residency for DeepSeek-V4.1 EXL3 checkpoints on Grace-Blackwell (`sm_121`) ATS hosts using `zig/src/core/espa_expert_stream/`.
+These opt-in settings enable unified-memory NVMe SSD routed-expert residency for DeepSeek-V4.1 EXL3 and native MXFP4 checkpoints on Grace-Blackwell (`sm_121`) ATS hosts using `zig/src/core/espa_expert_stream/`.
 
 `TF_DSV41_SSD_EXPERTS_GIB` sets the opt-in unified-memory expert cache budget in GiB for DeepSeek-V4.1 routed experts. Unset or `0` keeps the default resident path unchanged. Negative or non-finite values are refused.
 

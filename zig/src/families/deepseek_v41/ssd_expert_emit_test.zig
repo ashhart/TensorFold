@@ -110,6 +110,8 @@ test "dsv41 ssd emit: multi-slot batch row graphs stay off under SSD residency e
     try t.expect(resident_s.on);
 
     var dummy_state: ssd_cuda.State = undefined;
+    var dummy_layers = [_]u32{3};
+    dummy_state.runtime.reader.loaded.layer_indices = &dummy_layers;
     var state_ptr: ?*ssd_cuda.State = &dummy_state;
     f.opts.pf_tbo = true;
     try t.expectError(error.UnsupportedMode, ssd_cuda.attach(&f, &state_ptr));
@@ -120,7 +122,79 @@ test "dsv41 ssd emit: multi-slot batch row graphs stay off under SSD residency e
     try t.expect(state_ptr == null);
     try t.expect(!f.graphs_default);
     try t.expect(f.ssd_experts != null);
+    f.opts.ssd_experts = true;
+    try t.expect(f.opts.hasSsdLayer(3));
+    try t.expect(!f.opts.hasSsdLayer(4));
 
     const ssd_s = try batch.resolveGraphSettings(&f);
     try t.expect(!ssd_s.on);
+}
+
+test "dsv41 ssd emit: release MXFP4 ssd_experts=false is unchanged and true emits ssd_ensure_release + gateup_ssd/down_ssd" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const rel_moe = @import("release_moe.zig");
+    const rd = @import("release_dense.zig");
+    const espa = @import("core").espa_expert_stream;
+    const c: Config = .{ .format = .release_fp8 };
+    var w: block.Widths = .{};
+    inline for (.{ "w1", "w2", "w3" }) |p| try w.release.put(a, "L3.moe.shared.0." ++ p, .fp8);
+
+    var e_off: block.Emitter = .{ .a = a, .cfg = &c, .w = &w, .o = .{ .format = .release_fp8, .world = 2, .ssd_experts = false }, .n = 4, .start = 0 };
+    try rel_moe.body(&e_off, 3, 4, try e_off.buf("w.out", .{}, .bf16, &.{ 4, c.hidden }), "bias", try e_off.buf("L.moe", .{}, .f32, &.{ 4, c.hidden }));
+    for (e_off.out.items) |call| {
+        try t.expect(!std.mem.eql(u8, call.name, "glue.ssd_ensure_release"));
+        try t.expect(!std.mem.eql(u8, call.name, rd.ext ++ ".gateup_ssd"));
+        try t.expect(!std.mem.eql(u8, call.name, rd.ext ++ ".down_ssd"));
+    }
+
+    var e_on: block.Emitter = .{ .a = a, .cfg = &c, .w = &w, .o = .{ .format = .release_fp8, .world = 2, .ssd_experts = true }, .n = 4, .start = 0 };
+    try rel_moe.body(&e_on, 3, 4, try e_on.buf("w.out", .{}, .bf16, &.{ 4, c.hidden }), "bias", try e_on.buf("L.moe", .{}, .f32, &.{ 4, c.hidden }));
+    try t.expectEqual(e_off.out.items.len + 1, e_on.out.items.len);
+
+    var saw_ensure = false;
+    var saw_gu = false;
+    var saw_dn = false;
+    for (e_on.out.items) |call| {
+        if (std.mem.eql(u8, call.name, "glue.ssd_ensure_release")) saw_ensure = true;
+        if (std.mem.eql(u8, call.name, rd.ext ++ ".gateup_ssd")) saw_gu = true;
+        if (std.mem.eql(u8, call.name, rd.ext ++ ".down_ssd")) saw_dn = true;
+    }
+    try t.expect(saw_ensure and saw_gu and saw_dn);
+
+    // ssdMxfp4Offsets matches espa.RowLayout tensor_spans exactly.
+    const I: u64 = 1152;
+    const D: u64 = 5120;
+    const one = I * D;
+    const lay = try espa.RowLayout.init(.{
+        .num_layers = 1,
+        .experts_per_layer = 4,
+        .format = .mxfp4,
+        .base_offset = espa.page_align,
+        .tensors = &.{
+            .{ .byte_len = one / 2, .align_bytes = 64 },
+            .{ .byte_len = one / 32, .align_bytes = 64 },
+            .{ .byte_len = one / 2, .align_bytes = 64 },
+            .{ .byte_len = one / 32, .align_bytes = 64 },
+            .{ .byte_len = one / 2, .align_bytes = 64 },
+            .{ .byte_len = one / 32, .align_bytes = 64 },
+        },
+    });
+    const offs = rel_moe.ssdMxfp4Offsets(I, D);
+    for (0..6) |i| try t.expectEqual(@as(i64, @intCast(lay.tensor_spans[i].offset)), offs[i]);
+
+    // Partial SSD pack: when only layer 99 is packed, unpacked layer 3 stays on resident gateup/down.
+    var e_part: block.Emitter = .{ .a = a, .cfg = &c, .w = &w, .o = .{ .format = .release_fp8, .world = 2, .rank = 0, .ssd_experts = true, .ssd_layers = &.{99} }, .n = 4, .start = 0 };
+    const x_p = try e_part.buf("w.out", .{}, .bf16, &.{ 4, c.hidden });
+    const y_p = try e_part.buf("L.moe", .{}, .f32, &.{ 4, c.hidden });
+    try rel_moe.body(&e_part, 3, 4, x_p, "bias", y_p);
+    var seen_res_gu = false;
+    for (e_part.out.items) |call| {
+        try t.expect(!std.mem.eql(u8, call.name, "glue.ssd_ensure_release"));
+        try t.expect(!std.mem.endsWith(u8, call.name, ".gateup_ssd"));
+        try t.expect(!std.mem.endsWith(u8, call.name, ".down_ssd"));
+        if (std.mem.endsWith(u8, call.name, ".gateup")) seen_res_gu = true;
+    }
+    try t.expect(seen_res_gu);
 }
