@@ -179,12 +179,13 @@ inline uint gl_f32_to_ord(float v) {
   return (u & 0x80000000u) ? ~u : (u ^ 0x80000000u);
 }
 
-// Deterministic causal Top-K via 4-pass 8-bit radix selection (grid (rows, 1, 1), tg 256).
+// Deterministic causal Top-K via 4-pass radix select + ordered ascending compaction (tg 256).
 [[kernel, max_total_threads_per_threadgroup(256)]] void gl_index_topk(
     device const float* scores [[buffer(0)]], device const RowMeta* rows [[buffer(1)]],
     device uint* topk_out [[buffer(2)]], device uint* nkeys_out [[buffer(3)]],
     constant IndexArgs& a [[buffer(4)]], uint r [[threadgroup_position_in_grid]],
-    uint t [[thread_index_in_threadgroup]]) {
+    uint t [[thread_index_in_threadgroup]], uint sg [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]) {
   if (r >= a.rows) return;
   const RowMeta rm = rows[r];
   const uint total = rm.seq_pos + 1u;
@@ -196,10 +197,8 @@ inline uint gl_f32_to_ord(float v) {
   }
   device const float* sr = scores + ulong(r) * a.score_stride;
   threadgroup atomic_uint hist[256];
-  threadgroup uint prefix_val;
-  threadgroup uint rem_k;
-  threadgroup atomic_uint out_gt;
-  if (t == 0u) { prefix_val = 0u; rem_k = a.topk; atomic_store_explicit(&out_gt, 0u, memory_order_relaxed); }
+  threadgroup uint prefix_val, rem_k, sg_eq[8], sg_sel[8];
+  if (t == 0u) { prefix_val = 0u; rem_k = a.topk; }
   threadgroup_barrier(mem_flags::mem_threadgroup);
   uint mask = 0u;
   for (int shift = 24; shift >= 0; shift -= 8) {
@@ -209,8 +208,7 @@ inline uint gl_f32_to_ord(float v) {
     for (uint j = t; j < total; j += 256u) {
       const uint ord = gl_f32_to_ord(sr[j]);
       if ((ord & mask) == pref) {
-        const uint b = (ord >> uint(shift)) & 0xFFu;
-        atomic_fetch_add_explicit(&hist[b], 1u, memory_order_relaxed);
+        atomic_fetch_add_explicit(&hist[(ord >> uint(shift)) & 0xFFu], 1u, memory_order_relaxed);
       }
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -218,33 +216,38 @@ inline uint gl_f32_to_ord(float v) {
       uint need = rem_k;
       for (int b = 255; b >= 0; --b) {
         const uint cnt = atomic_load_explicit(&hist[b], memory_order_relaxed);
-        if (cnt >= need) {
-          prefix_val = pref | (uint(b) << uint(shift));
-          rem_k = need;
-          break;
-        }
+        if (cnt >= need) { prefix_val = pref | (uint(b) << uint(shift)); rem_k = need; break; }
         need -= cnt;
       }
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
     mask |= (0xFFu << uint(shift));
   }
-  const uint thresh = prefix_val;
-  for (uint j = t; j < total; j += 256u) {
-    const uint ord = gl_f32_to_ord(sr[j]);
-    if (ord > thresh) {
-      const uint pos = atomic_fetch_add_explicit(&out_gt, 1u, memory_order_relaxed);
-      if (pos < a.topk) dst[pos] = j;
-    }
+  const uint thresh = prefix_val, eq_need = rem_k;
+  uint eq_taken = 0u, out_cur = 0u;
+  for (uint base = 0u; base < total && out_cur < a.topk; base += 256u) {
+    const uint j = base + t;
+    const bool ok = (j < total);
+    const uint ord = ok ? gl_f32_to_ord(sr[j]) : 0u;
+    const uint is_gt = (ok && ord > thresh) ? 1u : 0u;
+    const uint is_eq = (ok && ord == thresh) ? 1u : 0u;
+    const uint eq_l = simd_prefix_exclusive_sum(is_eq);
+    if (lane == 31u) sg_eq[sg] = eq_l + is_eq;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    uint eq_o = 0u, eq_t = 0u;
+    for (uint s = 0u; s < 8u; ++s) { if (s < sg) eq_o += sg_eq[s]; eq_t += sg_eq[s]; }
+    const uint sel = is_gt | ((is_eq != 0u && (eq_taken + eq_o + eq_l) < eq_need) ? 1u : 0u);
+    const uint sel_l = simd_prefix_exclusive_sum(sel);
+    if (lane == 31u) sg_sel[sg] = sel_l + sel;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    uint sel_o = 0u, sel_t = 0u;
+    for (uint s = 0u; s < 8u; ++s) { if (s < sg) sel_o += sg_sel[s]; sel_t += sg_sel[s]; }
+    if (sel != 0u && (out_cur + sel_o + sel_l) < a.topk) dst[out_cur + sel_o + sel_l] = j;
+    eq_taken += eq_t;
+    out_cur += sel_t;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
   }
-  threadgroup_barrier(mem_flags::mem_threadgroup);
-  if (t == 0u) {
-    uint pos = atomic_load_explicit(&out_gt, memory_order_relaxed);
-    for (uint j = 0u; j < total && pos < a.topk; ++j) {
-      if (gl_f32_to_ord(sr[j]) == thresh) dst[pos++] = j;
-    }
-    nkeys_out[r] = a.topk;
-  }
+  if (t == 0u) nkeys_out[r] = a.topk;
 }
 
 // Store KV latent (kv_a_layernorm) + roped k_pe into full bank or Cycle-1 SWA ring bank.

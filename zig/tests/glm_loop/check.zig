@@ -227,7 +227,7 @@ pub fn main(init: std.process.Init) !void {
             const p: u32 = @intCast(pos_i + k_i);
             metas[k_i] = .{ .slot = 0, .seq_pos = p, .pos_t = p, .pos_h = p, .pos_w = p };
         }
-        try gl.forward.run(&model, &k, queue, &state, &sc, metas, ids[pos_i .. pos_i + take], .all_rows, null);
+        try gl.forward.run(&model, &k, queue, &state, &sc, metas, ids[pos_i .. pos_i + take], .all_rows, null, .prefill);
         const part = sc.logits.slice(f32, take * c.vocab);
         @memcpy(all_logits[pos_i * c.vocab .. (pos_i + take) * c.vocab], part);
         last_tok = sc.tokens.slice(u32, take)[take - 1];
@@ -301,7 +301,7 @@ pub fn main(init: std.process.Init) !void {
                 v_metas[j] = .{ .slot = 0, .seq_pos = pj, .pos_t = pj, .pos_h = pj, .pos_w = pj };
             }
             const t_v0 = std.Io.Clock.awake.now(io).toNanoseconds();
-            try gl.forward.run(&model, &k, queue, &state, &sc, v_metas[0..n_ver], v_ids[0..n_ver], .all_rows, null);
+            try gl.forward.run(&model, &k, queue, &state, &sc, v_metas[0..n_ver], v_ids[0..n_ver], .all_rows, null, .decode);
             verify_ns += std.Io.Clock.awake.now(io).toNanoseconds() - t_v0;
             rounds += 1;
 
@@ -358,7 +358,7 @@ pub fn main(init: std.process.Init) !void {
         std.debug.print("decode tokens: {d}", .{cur_tok});
         for (0..decode_n) |_| {
             const meta = [1]gl.kernels.RowMeta{.{ .slot = 0, .seq_pos = pos, .pos_t = pos, .pos_h = pos, .pos_w = pos }};
-            try gl.forward.run(&model, &k, queue, &state, &sc, &meta, &.{cur_tok}, .last_row, null);
+            try gl.forward.run(&model, &k, queue, &state, &sc, &meta, &.{cur_tok}, .last_row, null, .decode);
             cur_tok = sc.tokens.slice(u32, 1)[0];
             pos += 1;
             std.debug.print(" {d}", .{cur_tok});

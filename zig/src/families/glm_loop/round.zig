@@ -60,8 +60,7 @@ pub const Scratch = struct {
     mtp_res: mtl.Buffer,
     mtp_xn: mtl.Buffer,
     verify_h: mtl.Buffer,
-    ep_wts: mtl.Buffer,
-    ep_remote: mtl.Buffer,
+    ep_remote: []u8,
 
     pub fn init(gpa: std.mem.Allocator, device: mtl.Device, c: *const cfg.Config, max_rows: u32, max_ctx: u32) !Scratch {
         const mr: usize = max_rows;
@@ -107,63 +106,145 @@ pub const Scratch = struct {
         const score_stride: usize = @max(max_ctx, 256);
         const pstride: usize = c.kv_lora + 2;
 
-        var s: Scratch = .{
+        const ids = try device.buffer(@max(mr * 4, 256), opt);
+        errdefer ids.deinit();
+        const row_meta = try device.buffer(@max(mr * @sizeOf(kn.RowMeta), 256), opt);
+        errdefer row_meta.deinit();
+        const h = try device.buffer(@max(mr * c.hidden * 2, 256), opt);
+        errdefer h.deinit();
+        const residual = try device.buffer(@max(mr * c.hidden * 2, 256), opt);
+        errdefer residual.deinit();
+        const x_norm = try device.buffer(@max(mr * c.hidden * 2, 256), opt);
+        errdefer x_norm.deinit();
+        const cycle_input = try device.buffer(@max(mr * c.hidden * 2, 256), opt);
+        errdefer cycle_input.deinit();
+        const beta = try device.buffer(@max(mr * 4, 256), opt);
+        errdefer beta.deinit();
+        const q_a = try device.buffer(@max(mr * c.q_lora * 2, 256), opt);
+        errdefer q_a.deinit();
+        const q_a_norm = try device.buffer(@max(mr * c.q_lora * 2, 256), opt);
+        errdefer q_a_norm.deinit();
+        const q_b = try device.buffer(@max(mr * c.heads * qk_dim * 2, 256), opt);
+        errdefer q_b.deinit();
+        const kv_a = try device.buffer(@max(mr * (c.kv_lora + c.rope) * 2, 256), opt);
+        errdefer kv_a.deinit();
+        const q_lat = try device.buffer(@max(mr * c.heads * c.kv_lora * 4, 256), opt);
+        errdefer q_lat.deinit();
+        const q_rope = try device.buffer(@max(mr * c.heads * c.rope * 4, 256), opt);
+        errdefer q_rope.deinit();
+        const mla_partial = try device.buffer(@max(mr * c.heads * 17 * pstride * 4, 256), opt);
+        errdefer mla_partial.deinit();
+        const o_lat = try device.buffer(@max(mr * c.heads * c.kv_lora * 4, 256), opt);
+        errdefer o_lat.deinit();
+        const o_v = try device.buffer(@max(mr * c.heads * c.v_dim * 2, 256), opt);
+        errdefer o_v.deinit();
+        const idx_wqb = try device.buffer(@max(mr * c.i_heads * c.i_dim * 2, 256), opt);
+        errdefer idx_wqb.deinit();
+        const idx_q = try device.buffer(@max(mr * c.i_heads * c.i_dim * 2, 256), opt);
+        errdefer idx_q.deinit();
+        const idx_wk = try device.buffer(@max(mr * c.i_dim * 2, 256), opt);
+        errdefer idx_wk.deinit();
+        const idx_wts = try device.buffer(@max(mr * c.i_heads * 4, 256), opt);
+        errdefer idx_wts.deinit();
+        const idx_scores = try device.buffer(@max(mr * score_stride * 4, 256), opt);
+        errdefer idx_scores.deinit();
+        const moe_logits = try device.buffer(@max(mr * c.experts * 4, 256), opt);
+        errdefer moe_logits.deinit();
+        const moe_pick = try device.buffer(@max(mr * c.topk * 4, 256), opt);
+        errdefer moe_pick.deinit();
+        const moe_wts = try device.buffer(@max(mr * c.topk * 4, 256), opt);
+        errdefer moe_wts.deinit();
+        const moe_jobs = try device.buffer(@max(@as(usize, c.experts) * @sizeOf(ec.MoeJob), 256), opt);
+        errdefer moe_jobs.deinit();
+        const moe_pairs = try device.buffer(@max(mr * c.topk * 4, 256), opt);
+        errdefer moe_pairs.deinit();
+        const moe_act = try device.buffer(@max(mr * c.topk * c.moe_inter * 2, 256), opt);
+        errdefer moe_act.deinit();
+        const moe_routed = try device.buffer(@max(mr * c.topk * c.hidden * 2, 256), opt);
+        errdefer moe_routed.deinit();
+        const mlp_g = try device.buffer(@max(mr * max_inter * 2, 256), opt);
+        errdefer mlp_g.deinit();
+        const mlp_u = try device.buffer(@max(mr * max_inter * 2, 256), opt);
+        errdefer mlp_u.deinit();
+        const mlp_act = try device.buffer(@max(mr * max_inter * 2, 256), opt);
+        errdefer mlp_act.deinit();
+        const mlp_shared = try device.buffer(@max(mr * c.hidden * 2, 256), opt);
+        errdefer mlp_shared.deinit();
+        const logits = try device.buffer(@max(mr * c.vocab * 4, 256), opt);
+        errdefer logits.deinit();
+        const grammar_bits = try device.buffer(@max(mr * words * 4, 256), opt);
+        errdefer grammar_bits.deinit();
+        const tokens = try device.buffer(@max(mr * 4, 256), opt);
+        errdefer tokens.deinit();
+        const mtp_emb = try device.buffer(@max(mr * c.hidden * 2, 256), opt);
+        errdefer mtp_emb.deinit();
+        const mtp_eh = try device.buffer(@max(mr * c.hidden * 4, 256), opt);
+        errdefer mtp_eh.deinit();
+        const mtp_h = try device.buffer(@max(mr * c.hidden * 2, 256), opt);
+        errdefer mtp_h.deinit();
+        const mtp_res = try device.buffer(@max(mr * c.hidden * 2, 256), opt);
+        errdefer mtp_res.deinit();
+        const mtp_xn = try device.buffer(@max(mr * c.hidden * 2, 256), opt);
+        errdefer mtp_xn.deinit();
+        const verify_h = try device.buffer(@max(mr * c.hidden * 2, 256), opt);
+        errdefer verify_h.deinit();
+        const ep_chunk: usize = @min(mr, 64);
+        const ep_remote = try gpa.alloc(u8, @max(ep_chunk * c.topk * c.hidden * 2, 256));
+        errdefer gpa.free(ep_remote);
+
+        return .{
             .gpa = gpa,
             .max_rows = max_rows,
             .max_ctx = max_ctx,
-            .ids = try device.buffer(@max(mr * 4, 256), opt),
-            .row_meta = try device.buffer(@max(mr * @sizeOf(kn.RowMeta), 256), opt),
-            .h = try device.buffer(@max(mr * c.hidden * 2, 256), opt),
-            .residual = try device.buffer(@max(mr * c.hidden * 2, 256), opt),
-            .x_norm = try device.buffer(@max(mr * c.hidden * 2, 256), opt),
-            .cycle_input = try device.buffer(@max(mr * c.hidden * 2, 256), opt),
-            .beta = try device.buffer(@max(mr * 4, 256), opt),
-            .q_a = try device.buffer(@max(mr * c.q_lora * 2, 256), opt),
-            .q_a_norm = try device.buffer(@max(mr * c.q_lora * 2, 256), opt),
-            .q_b = try device.buffer(@max(mr * c.heads * qk_dim * 2, 256), opt),
-            .kv_a = try device.buffer(@max(mr * (c.kv_lora + c.rope) * 2, 256), opt),
-            .q_lat = try device.buffer(@max(mr * c.heads * c.kv_lora * 4, 256), opt),
-            .q_rope = try device.buffer(@max(mr * c.heads * c.rope * 4, 256), opt),
-            .mla_partial = try device.buffer(@max(mr * c.heads * 17 * pstride * 4, 256), opt),
-            .o_lat = try device.buffer(@max(mr * c.heads * c.kv_lora * 4, 256), opt),
-            .o_v = try device.buffer(@max(mr * c.heads * c.v_dim * 2, 256), opt),
-            .idx_wqb = try device.buffer(@max(mr * c.i_heads * c.i_dim * 2, 256), opt),
-            .idx_q = try device.buffer(@max(mr * c.i_heads * c.i_dim * 2, 256), opt),
-            .idx_wk = try device.buffer(@max(mr * c.i_dim * 2, 256), opt),
-            .idx_wts = try device.buffer(@max(mr * c.i_heads * 4, 256), opt),
-            .idx_scores = try device.buffer(@max(mr * score_stride * 4, 256), opt),
+            .ids = ids,
+            .row_meta = row_meta,
+            .h = h,
+            .residual = residual,
+            .x_norm = x_norm,
+            .cycle_input = cycle_input,
+            .beta = beta,
+            .q_a = q_a,
+            .q_a_norm = q_a_norm,
+            .q_b = q_b,
+            .kv_a = kv_a,
+            .q_lat = q_lat,
+            .q_rope = q_rope,
+            .mla_partial = mla_partial,
+            .o_lat = o_lat,
+            .o_v = o_v,
+            .idx_wqb = idx_wqb,
+            .idx_q = idx_q,
+            .idx_wk = idx_wk,
+            .idx_wts = idx_wts,
+            .idx_scores = idx_scores,
             .topk_banks = banks,
             .anchor_bank = anchor_bank,
-            .moe_logits = try device.buffer(@max(mr * c.experts * 4, 256), opt),
-            .moe_pick = try device.buffer(@max(mr * c.topk * 4, 256), opt),
-            .moe_wts = try device.buffer(@max(mr * c.topk * 4, 256), opt),
-            .moe_jobs = try device.buffer(@max(@as(usize, c.experts) * @sizeOf(ec.MoeJob), 256), opt),
-            .moe_pairs = try device.buffer(@max(mr * c.topk * 4, 256), opt),
-            .moe_act = try device.buffer(@max(mr * c.topk * c.moe_inter * 2, 256), opt),
-            .moe_routed = try device.buffer(@max(mr * c.topk * c.hidden * 2, 256), opt),
-            .mlp_g = try device.buffer(@max(mr * max_inter * 2, 256), opt),
-            .mlp_u = try device.buffer(@max(mr * max_inter * 2, 256), opt),
-            .mlp_act = try device.buffer(@max(mr * max_inter * 2, 256), opt),
-            .mlp_shared = try device.buffer(@max(mr * c.hidden * 2, 256), opt),
-            .logits = try device.buffer(@max(mr * c.vocab * 4, 256), opt),
-            .grammar_bits = try device.buffer(@max(mr * words * 4, 256), opt),
-            .tokens = try device.buffer(@max(mr * 4, 256), opt),
-            .mtp_emb = try device.buffer(@max(mr * c.hidden * 2, 256), opt),
-            .mtp_eh = try device.buffer(@max(mr * c.hidden * 4, 256), opt),
-            .mtp_h = try device.buffer(@max(mr * c.hidden * 2, 256), opt),
-            .mtp_res = try device.buffer(@max(mr * c.hidden * 2, 256), opt),
-            .mtp_xn = try device.buffer(@max(mr * c.hidden * 2, 256), opt),
-            .verify_h = try device.buffer(@max(mr * c.hidden * 2, 256), opt),
-            .ep_wts = try device.buffer(@max(mr * c.topk * 4, 256), opt),
-            .ep_remote = try device.buffer(@max(mr * c.hidden * 2, 256), opt),
+            .moe_logits = moe_logits,
+            .moe_pick = moe_pick,
+            .moe_wts = moe_wts,
+            .moe_jobs = moe_jobs,
+            .moe_pairs = moe_pairs,
+            .moe_act = moe_act,
+            .moe_routed = moe_routed,
+            .mlp_g = mlp_g,
+            .mlp_u = mlp_u,
+            .mlp_act = mlp_act,
+            .mlp_shared = mlp_shared,
+            .logits = logits,
+            .grammar_bits = grammar_bits,
+            .tokens = tokens,
+            .mtp_emb = mtp_emb,
+            .mtp_eh = mtp_eh,
+            .mtp_h = mtp_h,
+            .mtp_res = mtp_res,
+            .mtp_xn = mtp_xn,
+            .verify_h = verify_h,
+            .ep_remote = ep_remote,
         };
-        _ = &s;
-        return s;
     }
 
     pub fn deinit(self: *Scratch) void {
-        self.ep_remote.deinit();
-        self.ep_wts.deinit();
+        self.gpa.free(self.ep_remote);
         self.verify_h.deinit();
         self.mtp_xn.deinit();
         self.mtp_res.deinit();

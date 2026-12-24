@@ -293,7 +293,7 @@ pub const Kernels = struct {
         enc.dispatchGroups(.{ .width = rows, .height = 1, .depth = 1 }, .{ .width = 256, .height = 1, .depth = 1 });
     }
 
-    pub fn encodeLinear(k: *const Kernels, enc: mtl.ComputeEncoder, x: mtl.Buffer, w: wt.LinearW, y: mtl.Buffer, rows: u32) !void {
+    pub fn encodeLinear(k: *const Kernels, enc: mtl.ComputeEncoder, x: mtl.Buffer, w: wt.LinearW, y: mtl.Buffer, rows: u32, allow_nax: bool) !void {
         if (rows == 0 or w.in_dim == 0 or w.out_dim == 0) return error.InvalidDispatchDims;
         try checkBuf(x, 0, @as(usize, rows) * w.in_dim * 2);
         try checkBuf(y, 0, @as(usize, rows) * w.out_dim * 2);
@@ -302,7 +302,7 @@ pub const Kernels = struct {
             const sc = w.in_dim / 32;
             try checkBuf(w.w.buf, w.w.off, @as(usize, w.out_dim) * w.in_dim);
             try checkBuf(sref.buf, sref.off, @as(usize, w.out_dim) * sc);
-            const use_nax = k.use_nax and rows > 16 and k.nax_lin_mx != null;
+            const use_nax = k.use_nax and allow_nax and k.nax_lin_mx != null;
             enc.setPipeline(if (use_nax) k.nax_lin_mx.? else k.lin_mxfp8);
             enc.setBuffer(x, 0, 0);
             enc.setBuffer(w.w.buf, w.w.off, 1);
@@ -316,7 +316,7 @@ pub const Kernels = struct {
             }
         } else {
             try checkBuf(w.w.buf, w.w.off, @as(usize, w.out_dim) * w.in_dim * 2);
-            const use_nax = k.use_nax and rows > 16 and (w.in_dim % 32) == 0 and k.nax_lin_bf != null;
+            const use_nax = k.use_nax and allow_nax and (w.in_dim % 32) == 0 and k.nax_lin_bf != null;
             enc.setPipeline(if (use_nax) k.nax_lin_bf.? else k.lin_bf16);
             enc.setBuffer(x, 0, 0);
             enc.setBuffer(w.w.buf, w.w.off, 1);
@@ -330,12 +330,12 @@ pub const Kernels = struct {
         }
     }
 
-    pub fn encodeLinearBf16F32(k: *const Kernels, enc: mtl.ComputeEncoder, x: mtl.Buffer, x_off: usize, w: wt.Ref, y: mtl.Buffer, rows: u32, in_dim: u32, out_dim: u32) !void {
+    pub fn encodeLinearBf16F32(k: *const Kernels, enc: mtl.ComputeEncoder, x: mtl.Buffer, x_off: usize, w: wt.Ref, y: mtl.Buffer, rows: u32, in_dim: u32, out_dim: u32, allow_nax: bool) !void {
         if (rows == 0 or in_dim == 0 or out_dim == 0) return error.InvalidDispatchDims;
         try checkBuf(x, x_off, @as(usize, rows) * in_dim * 2);
         try checkBuf(w.buf, w.off, @as(usize, out_dim) * in_dim * 2);
         try checkBuf(y, 0, @as(usize, rows) * out_dim * 4);
-        const use_nax = k.use_nax and rows > 16 and (in_dim % 32) == 0 and k.nax_lin_bf_f32 != null;
+        const use_nax = k.use_nax and allow_nax and (in_dim % 32) == 0 and k.nax_lin_bf_f32 != null;
         enc.setPipeline(if (use_nax) k.nax_lin_bf_f32.? else k.lin_bf16_f32);
         enc.setBuffer(x, x_off, 0);
         enc.setBuffer(w.buf, w.off, 1);
@@ -389,7 +389,9 @@ pub const Kernels = struct {
         experts: u32,
         max_active: u32,
     ) !void {
-        if (rows == 0 or experts == 0 or experts > 256 or max_active == 0) return error.InvalidDispatchDims;
+        if (rows == 0 or experts == 0 or experts > 256 or max_active == 0 or @as(u64, rows) * topk > 65535) {
+            return error.InvalidDispatchDims;
+        }
         enc.setPipeline(k.moe_pack_pinned);
         enc.setBuffer(pick, 0, 0);
         enc.setBuffer(pinned_jobs, 0, 1);
@@ -410,7 +412,7 @@ pub const Kernels = struct {
         act: mtl.Buffer,
         routed: mtl.Buffer,
         num_jobs: u32,
-        rows: u32,
+        allow_nax: bool,
     ) !void {
         if (num_jobs == 0) return error.InvalidDispatchDims;
         const lay = experts.layout;
@@ -420,7 +422,7 @@ pub const Kernels = struct {
             .inter = lay.inter,
             .topk = experts.c.topk,
         };
-        const use_nax = k.use_nax and lay.quant == .mxfp8 and rows > 16 and (lay.hidden % 32) == 0 and (lay.inter % 32) == 0 and k.nax_moe_mx_gu != null and k.nax_moe_mx_dn != null;
+        const use_nax = k.use_nax and allow_nax and lay.quant == .mxfp8 and (lay.hidden % 32) == 0 and (lay.inter % 32) == 0 and k.nax_moe_mx_gu != null and k.nax_moe_mx_dn != null;
         enc.setPipeline(if (use_nax) k.nax_moe_mx_gu.? else if (lay.quant == .mxfp8) k.moe_mxfp8_gu else k.moe_bf16_gu);
         enc.setBuffer(x, 0, 0);
         enc.setBuffer(jobs, 0, 1);

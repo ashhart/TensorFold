@@ -106,13 +106,13 @@ fn encodeAbsorbBody(
     try k.encodeRmsStrided(enc_ptr.*, h_src, h_src_off, m.hnorm, sc.mtp_eh, @as(usize, c.hidden) * 2, rows, c.hidden, c.hidden, c.hidden * 2, c.eps);
     enc_ptr.barrier();
 
-    try k.encodeLinear(enc_ptr.*, sc.mtp_eh, m.eh_proj, res_out, rows);
+    try k.encodeLinear(enc_ptr.*, sc.mtp_eh, m.eh_proj, res_out, rows, false);
     enc_ptr.barrier();
     try k.encodeRms(enc_ptr.*, res_out, m.layer.in_norm, xn_out, rows, c.hidden, c.eps);
     enc_ptr.barrier();
 
-    try k.encodeLinear(enc_ptr.*, xn_out, m.layer.kv_a, sc.kv_a, rows);
-    try k.encodeLinear(enc_ptr.*, xn_out, ix.wk, sc.idx_wk, rows);
+    try k.encodeLinear(enc_ptr.*, xn_out, m.layer.kv_a, sc.kv_a, rows, false);
+    try k.encodeLinear(enc_ptr.*, xn_out, ix.wk, sc.idx_wk, rows, false);
     enc_ptr.barrier();
 
     const margs = buildMlaArgs(model, state, rows);
@@ -166,8 +166,11 @@ pub fn absorb(
     defer pool.pop();
     const cb = queue.commandBufferUnretained();
     var enc = cb.compute(.serial);
+    var enc_open = true;
+    errdefer if (enc_open) enc.end();
     try encodeAbsorbBody(model, k, state, sc, cb, &enc, m, h_src, h_src_off, sc.mtp_res, sc.mtp_xn, rows, vis);
     enc.end();
+    enc_open = false;
     cb.commit();
     cb.wait();
     if (cb.failure() != null) return error.GlmLoopGpuFailed;
@@ -181,6 +184,7 @@ fn encodeFinishAndDraft(
     sc: *const rd.Scratch,
     cb_ptr: *mtl.CommandBuffer,
     enc_ptr: *mtl.ComputeEncoder,
+    enc_open: *bool,
     m: wt.MtpW,
     seq_pos: u32,
 ) !void {
@@ -193,15 +197,15 @@ fn encodeFinishAndDraft(
     const margs = buildMlaArgs(model, state, 1);
     const iargs = buildIndexArgs(model, state, sc, 1);
 
-    try k.encodeLinear(enc_ptr.*, sc.x_norm, lw.q_a, sc.q_a, 1);
-    try k.encodeLinearBf16F32(enc_ptr.*, sc.x_norm, 0, ix.weights_proj, sc.idx_wts, 1, c.hidden, c.i_heads);
+    try k.encodeLinear(enc_ptr.*, sc.x_norm, lw.q_a, sc.q_a, 1, false);
+    try k.encodeLinearBf16F32(enc_ptr.*, sc.x_norm, 0, ix.weights_proj, sc.idx_wts, 1, c.hidden, c.i_heads, false);
     enc_ptr.barrier();
 
     try k.encodeRms(enc_ptr.*, sc.q_a, lw.q_a_norm, sc.q_a_norm, 1, c.q_lora, c.eps);
     enc_ptr.barrier();
 
-    try k.encodeLinear(enc_ptr.*, sc.q_a_norm, ix.wq_b, sc.idx_wqb, 1);
-    try k.encodeLinear(enc_ptr.*, sc.q_a_norm, lw.q_b, sc.q_b, 1);
+    try k.encodeLinear(enc_ptr.*, sc.q_a_norm, ix.wq_b, sc.idx_wqb, 1, false);
+    try k.encodeLinear(enc_ptr.*, sc.q_a_norm, lw.q_b, sc.q_b, 1, false);
     enc_ptr.barrier();
 
     enc_ptr.setPipeline(k.index_q_prep);
@@ -297,20 +301,20 @@ fn encodeFinishAndDraft(
     enc_ptr.dispatchGroups(.{ .width = ceilDiv(c.v_dim, 8), .height = c.heads, .depth = 1 }, .{ .width = 256, .height = 1, .depth = 1 });
     enc_ptr.barrier();
 
-    try k.encodeLinear(enc_ptr.*, sc.o_v, lw.o_proj, sc.h, 1);
+    try k.encodeLinear(enc_ptr.*, sc.o_v, lw.o_proj, sc.h, 1, false);
     enc_ptr.barrier();
 
     try k.encodeAddRms(enc_ptr.*, sc.h, sc.residual, lw.post_norm, sc.x_norm, 1, c.hidden, c.eps, true);
     enc_ptr.barrier();
 
     switch (lw.mlp) {
-        .moe => |mm| try fwd.runMoe(model, k, queue, sc, cb_ptr, enc_ptr, mm, c.layers, 1),
+        .moe => |mm| try fwd.runMoe(model, k, queue, sc, cb_ptr, enc_ptr, enc_open, mm, c.layers, 1, false),
         .dense => return error.MissingMtpMoe,
     }
 
     try k.encodeAddRms(enc_ptr.*, sc.h, sc.residual, m.shared_head_norm, sc.x_norm, 1, c.hidden, c.eps, true);
     enc_ptr.barrier();
-    try k.encodeLinearBf16F32(enc_ptr.*, sc.x_norm, 0, model.lm_head, sc.logits, 1, c.hidden, c.vocab);
+    try k.encodeLinearBf16F32(enc_ptr.*, sc.x_norm, 0, model.lm_head, sc.logits, 1, c.hidden, c.vocab, false);
     enc_ptr.barrier();
     try k.encodeArgmax(enc_ptr.*, sc.logits, sc.tokens, c.vocab, 1);
 }
@@ -340,8 +344,11 @@ pub fn finishOne(
     defer pool.pop();
     var cb = queue.commandBufferUnretained();
     var enc = cb.compute(.serial);
-    try encodeFinishAndDraft(model, k, queue, state, sc, &cb, &enc, m, meta.seq_pos);
+    var enc_open = true;
+    errdefer if (enc_open) enc.end();
+    try encodeFinishAndDraft(model, k, queue, state, sc, &cb, &enc, &enc_open, m, meta.seq_pos);
     enc.end();
+    enc_open = false;
     cb.commit();
     cb.wait();
     if (cb.failure() != null) return error.GlmLoopGpuFailed;
@@ -375,9 +382,12 @@ pub fn stepOne(
     defer pool.pop();
     var cb = queue.commandBufferUnretained();
     var enc = cb.compute(.serial);
+    var enc_open = true;
+    errdefer if (enc_open) enc.end();
     try encodeAbsorbBody(model, k, state, sc, cb, &enc, m, h_src, h_src_off, sc.residual, sc.x_norm, 1, null);
-    try encodeFinishAndDraft(model, k, queue, state, sc, &cb, &enc, m, meta.seq_pos);
+    try encodeFinishAndDraft(model, k, queue, state, sc, &cb, &enc, &enc_open, m, meta.seq_pos);
     enc.end();
+    enc_open = false;
     cb.commit();
     cb.wait();
     if (cb.failure() != null) return error.GlmLoopGpuFailed;

@@ -2,6 +2,7 @@
 const std = @import("std");
 const posix = std.posix;
 const fabric = @import("fabric");
+const auth = @import("sys").rank_auth;
 const Verbs = fabric.verbs.Verbs;
 const vqp = fabric.verbs_qp;
 const vl = fabric.verbs_link;
@@ -13,6 +14,9 @@ pub const magic_bye: u32 = 0x474C5246;
 const magic_wire: u32 = 0x474C5150;
 const ready_bytes: [4]u8 = .{ 0x52, 0x44, 0x59, 0x21 };
 
+pub const flag_ep: u32 = 1 << 0;
+pub const flag_nax: u32 = 1 << 1;
+
 const rx_ring_bytes: usize = 14 << 20;
 const stage_bytes: usize = 7 << 20;
 const tx_bytes: usize = 7 << 20;
@@ -21,6 +25,7 @@ const total_rdma_mem: usize = rx_ring_bytes + stage_bytes + tx_bytes;
 pub const RdmaConfig = struct {
     device: []const u8 = "rdma_en3",
     peer_ip: []const u8 = "127.0.0.1",
+    secret_file: ?[]const u8 = null,
     port: u16 = 29540,
     split_layer: u32 = 39,
     ep_mode: bool = false,
@@ -45,6 +50,8 @@ pub const ReqHdr = extern struct {
     rows: u32,
     topk: u32,
     hidden: u32,
+    flags: u32 = 0,
+    pad: u32 = 0,
 };
 
 pub const RespHdr = extern struct {
@@ -65,6 +72,11 @@ pub fn parseSpeedUpJson(gpa: std.mem.Allocator, bytes: []const u8) !RdmaConfig {
     errdefer gpa.free(cfg.device);
     cfg.peer_ip = try gpa.dupe(u8, if (o.get("peer_ip")) |v| (if (v == .string) v.string else return error.BadRdmaConfig) else cfg.peer_ip);
     errdefer gpa.free(cfg.peer_ip);
+    if (o.get("secret_file")) |v| {
+        if (v != .string) return error.BadRdmaConfig;
+        cfg.secret_file = try gpa.dupe(u8, v.string);
+    }
+    errdefer if (cfg.secret_file) |sf| gpa.free(sf);
     if (o.get("port")) |v| {
         if (v != .integer or v.integer <= 0 or v.integer >= 65536) return error.BadRdmaConfig;
         cfg.port = @intCast(v.integer);
@@ -82,6 +94,45 @@ pub fn parseSpeedUpJson(gpa: std.mem.Allocator, bytes: []const u8) !RdmaConfig {
         cfg.ep_mode = v.bool;
     }
     return cfg;
+}
+
+/// Load rank-auth secret from an explicit file path or TF_RANK_SECRET_FILE / host-local key.
+pub fn loadSecret(path: ?[]const u8) !auth.Secret {
+    if (path) |p| {
+        var buf: [std.fs.max_path_bytes]u8 = undefined;
+        const z = std.fmt.bufPrintSentinel(&buf, "{s}", .{p}, 0) catch return error.SecretUnreadable;
+        return auth.Secret.fromFile(z);
+    }
+    return auth.Secret.fromEnv();
+}
+
+/// Authenticate Rank-0 connector to Rank-1 worker via repository rank_auth key proof.
+pub fn authClient(fd: posix.socket_t, secret: *const auth.Secret) auth.Error!auth.Key {
+    return auth.connect(fd, secret, .tp_control, 1, 2, auth.budget_ms);
+}
+
+/// Authenticate incoming Rank-0 peer on Rank-1 worker before exposing RDMA handshake.
+pub fn authServer(fd: posix.socket_t, secret: *const auth.Secret) auth.Error!auth.Key {
+    const proven = try auth.accept(fd, secret, &.{.tp_control}, auth.budget_ms);
+    if (proven.rank != 1 or proven.world != 2) return error.RankAuthBadClaim;
+    return proven.session;
+}
+
+pub fn sendSealed(fd: posix.fd_t, seal: *auth.seal.Seal, src: []const u8) !void {
+    var wire: [auth.seal.max_record]u8 = undefined;
+    const n = seal.seal(src, &wire);
+    try writeExactFd(fd, wire[0..n]);
+}
+
+pub fn recvSealed(fd: posix.fd_t, seal: *auth.seal.Seal, dst: []u8) !void {
+    var head: [auth.seal.head_len]u8 = undefined;
+    try readExactFd(fd, &head);
+    const body_len = try auth.seal.Seal.bodyLen(&head);
+    var body: [auth.seal.max_record]u8 = undefined;
+    try readExactFd(fd, body[0..body_len]);
+    try seal.open(&head, body[0..body_len]);
+    if (seal.waiting() != dst.len) return error.RankSealBroken;
+    _ = seal.take(dst);
 }
 
 fn readExactFd(fd: posix.fd_t, dst: []u8) !void {
@@ -121,7 +172,7 @@ fn makeSockaddr(ip: [4]u8, port: u16) posix.sockaddr.in {
     };
 }
 
-fn connectTcp(ip: []const u8, port: u16) !posix.fd_t {
+pub fn connectTcp(ip: []const u8, port: u16) !posix.fd_t {
     const addr_bytes = try parseIpv4(ip);
     const fd = std.c.socket(posix.AF.INET, posix.SOCK.STREAM, 0);
     if (fd < 0) return error.SocketFailed;
@@ -131,13 +182,14 @@ fn connectTcp(ip: []const u8, port: u16) !posix.fd_t {
     return fd;
 }
 
-pub fn listenTcp(port: u16) !posix.fd_t {
+pub fn listenTcp(bind_ip: []const u8, port: u16) !posix.fd_t {
+    const addr_bytes = try parseIpv4(bind_ip);
     const fd = std.c.socket(posix.AF.INET, posix.SOCK.STREAM, 0);
     if (fd < 0) return error.SocketFailed;
     errdefer _ = std.c.close(fd);
     var one: c_int = 1;
     _ = std.c.setsockopt(fd, posix.SOL.SOCKET, posix.SO.REUSEADDR, &one, @sizeOf(c_int));
-    var sa = makeSockaddr(.{ 0, 0, 0, 0 }, port);
+    var sa = makeSockaddr(addr_bytes, port);
     if (std.c.bind(fd, @ptrCast(&sa), @sizeOf(posix.sockaddr.in)) != 0) return error.BindFailed;
     if (std.c.listen(fd, 4) != 0) return error.ListenFailed;
     return fd;
@@ -147,7 +199,7 @@ fn mappedMem() ![]align(vl.page) u8 {
     return posix.mmap(null, total_rdma_mem, .{ .READ = true, .WRITE = true }, .{ .TYPE = .PRIVATE, .ANONYMOUS = true }, -1, 0);
 }
 
-fn handshakeRdma(fd: posix.fd_t, v: *const Verbs, dev: []const u8, kind: vqp.Kind, gid: u8, mem: []align(vl.page) u8, peer: *vl.Peer) !void {
+fn handshakeRdma(fd: posix.fd_t, seal: *auth.seal.Seal, v: *const Verbs, dev: []const u8, kind: vqp.Kind, gid: u8, mem: []align(vl.page) u8, peer: *vl.Peer) !void {
     peer.* = .{ .ep = try vqp.Endpoint.open(v, dev, kind, 4095, gid) };
     errdefer peer.ep.close();
 
@@ -162,18 +214,18 @@ fn handshakeRdma(fd: posix.fd_t, v: *const Verbs, dev: []const u8, kind: vqp.Kin
 
     const mine_i = try peer.ep.info();
     const mine_w: WireInfo = .{ .qpn = mine_i.qpn, .psn = mine_i.psn, .lid = mine_i.lid, .gid_index = mine_i.gid_index, .gid = mine_i.gid };
-    try writeExactFd(fd, std.mem.asBytes(&mine_w));
+    try sendSealed(fd, seal, std.mem.asBytes(&mine_w));
     var peer_w: WireInfo = undefined;
-    try readExactFd(fd, std.mem.asBytes(&peer_w));
+    try recvSealed(fd, seal, std.mem.asBytes(&peer_w));
     if (peer_w.magic != magic_wire) return error.BadRdmaHandshake;
 
     const peer_i: vqp.Info = .{ .qpn = peer_w.qpn, .psn = peer_w.psn, .lid = peer_w.lid, .gid = peer_w.gid, .gid_index = peer_w.gid_index };
     try peer.ep.connect(peer_i, peer.ep.port.active_mtu, .{ .global = true });
     peer.ring = try vl.Ring.init(&peer.ep, peer.rx.mem, peer.rx.mr.lkey, stage_slice);
 
-    try writeExactFd(fd, &ready_bytes);
+    try sendSealed(fd, seal, &ready_bytes);
     var ack: [4]u8 = undefined;
-    try readExactFd(fd, &ack);
+    try recvSealed(fd, seal, &ack);
     if (!std.mem.eql(u8, &ack, &ready_bytes)) return error.BadRdmaHandshake;
 }
 
@@ -192,6 +244,7 @@ pub const Client = struct {
     calls: u64 = 0,
 
     pub fn connect(gpa: std.mem.Allocator, cfg: RdmaConfig, hidden: u32, topk: u32) !*Client {
+        const secret = try loadSecret(cfg.secret_file);
         const c = try gpa.create(Client);
         errdefer gpa.destroy(c);
         c.gpa = gpa;
@@ -210,7 +263,9 @@ pub const Client = struct {
 
         const fd = try connectTcp(cfg.peer_ip, cfg.port);
         errdefer _ = std.c.close(fd);
-        try handshakeRdma(fd, &c.v, cfg.device, cfg.kind, cfg.gid, c.mem, &c.peer);
+        const session = try authClient(fd, &secret);
+        var seal = auth.seal.Seal.init(&session, true);
+        try handshakeRdma(fd, &seal, &c.v, cfg.device, cfg.kind, cfg.gid, c.mem, &c.peer);
         c.tcp_fd = fd;
         return c;
     }
@@ -229,10 +284,10 @@ pub const Client = struct {
         c.gpa.destroy(c);
     }
 
-    pub fn sendReq(c: *Client, layer: u32, rows: u32, pick: []const u32, wts: []const f32, x_norm_bytes: []const u8) !u32 {
+    pub fn sendReq(c: *Client, layer: u32, rows: u32, flags: u32, pick: []const u32, wts: []const f32, x_norm_bytes: []const u8) !u32 {
         c.seq +%= 1;
         const seq = c.seq;
-        const hdr: ReqHdr = .{ .magic = magic_req, .seq = seq, .layer = layer, .rows = rows, .topk = c.topk, .hidden = c.hidden };
+        const hdr: ReqHdr = .{ .magic = magic_req, .seq = seq, .layer = layer, .rows = rows, .topk = c.topk, .hidden = c.hidden, .flags = flags };
         const pick_b = std.mem.sliceAsBytes(pick);
         const wts_b = std.mem.sliceAsBytes(wts);
         const total = @sizeOf(ReqHdr) + pick_b.len + wts_b.len + x_norm_bytes.len;
@@ -250,7 +305,7 @@ pub const Client = struct {
         return seq;
     }
 
-    pub fn recvResp(c: *Client, want_seq: u32, layer: u32, rows: u32, out_bytes: []u8) !void {
+    pub fn recvRespVar(c: *Client, want_seq: u32, layer: u32, rows: u32, out_buf: []u8) ![]u8 {
         const deadline = nowNs() + 60 * std.time.ns_per_s;
         while (true) {
             if (try c.peer.ring.next()) |raw| {
@@ -262,14 +317,19 @@ pub const Client = struct {
                     return error.RdmaSeqMismatch;
                 }
                 const payload = msg[@sizeOf(RespHdr)..];
-                if (payload.len != out_bytes.len) return error.RdmaBadResp;
-                @memcpy(out_bytes, payload);
+                if (payload.len > out_buf.len) return error.RdmaBadResp;
+                @memcpy(out_buf[0..payload.len], payload);
                 c.calls += 1;
-                return;
+                return out_buf[0..payload.len];
             }
             if (nowNs() > deadline) return error.RdmaTimeout;
             std.atomic.spinLoopHint();
         }
+    }
+
+    pub fn recvResp(c: *Client, want_seq: u32, layer: u32, rows: u32, out_bytes: []u8) !void {
+        const got = try c.recvRespVar(want_seq, layer, rows, out_bytes);
+        if (got.len != out_bytes.len) return error.RdmaBadResp;
     }
 };
 
@@ -280,10 +340,12 @@ pub const WorkerConn = struct {
     tcp_fd: posix.fd_t,
     gpa: std.mem.Allocator,
 
-    pub fn accept(gpa: std.mem.Allocator, listen_fd: posix.fd_t, v: *const Verbs, dev: []const u8, kind: vqp.Kind, gid: u8) !*WorkerConn {
+    pub fn accept(gpa: std.mem.Allocator, listen_fd: posix.fd_t, secret: *const auth.Secret, v: *const Verbs, dev: []const u8, kind: vqp.Kind, gid: u8) !*WorkerConn {
         const fd = std.c.accept(listen_fd, null, null);
         if (fd < 0) return error.AcceptFailed;
         errdefer _ = std.c.close(fd);
+        const session = try authServer(fd, secret);
+        var seal = auth.seal.Seal.init(&session, false);
         const w = try gpa.create(WorkerConn);
         errdefer gpa.destroy(w);
         w.gpa = gpa;
@@ -291,7 +353,7 @@ pub const WorkerConn = struct {
         errdefer posix.munmap(w.mem);
         w.send_buf = try gpa.alloc(u8, tx_bytes - 64);
         errdefer gpa.free(w.send_buf);
-        try handshakeRdma(fd, v, dev, kind, gid, w.mem, &w.peer);
+        try handshakeRdma(fd, &seal, v, dev, kind, gid, w.mem, &w.peer);
         w.tcp_fd = fd;
         return w;
     }
