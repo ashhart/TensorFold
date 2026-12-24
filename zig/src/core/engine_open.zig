@@ -80,6 +80,7 @@ pub const Open = struct {
     learn_max_age_s: u64 = 0,
     /// --spill-gib: states evicted from RAM go to the store `learn_conversations` opens (off: written behind).
     spill: prompt_cache.rows.Spill = .off,
+    automatic_spill: bool = false, // #3619 selected the disk tier during serve startup
     /// --slide: Sliding Weights learns into the served weights, live (off: learn requests are refused).
     slide: bool = false,
     slide_forget: bool = false,

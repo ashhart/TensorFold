@@ -71,7 +71,7 @@ test "spill default: the flags written match --learn-conversations and --spill-g
     var o: api.Open = .{ .dir = "d", .model_type = "m" };
     spill.flags(&o, "/root", .conversations);
     try std.testing.expectEqualStrings("/root", o.learn.?);
-    try std.testing.expect(o.learn_conversations);
+    try std.testing.expect(o.learn_conversations and o.automatic_spill);
     try std.testing.expectEqual(api.prompt_cache.rows.Spill.off, o.spill);
     spill.flags(&o, "/root", .spilled);
     try std.testing.expectEqual(api.prompt_cache.rows.Spill.evicted, o.spill);
@@ -143,7 +143,7 @@ test "spill default: a RAM-backed default root writes no flags and says why; oth
     for ([_]vol.Volume{ .tmpfs, .ramfs }) |v| {
         var o: api.Open = .{ .dir = "d", .model_type = "m" };
         const line = spill.take(&o, "/root", .spilled, v).?;
-        try std.testing.expect(o.learn == null and !o.learn_conversations and o.spill == .off);
+        try std.testing.expect(o.learn == null and !o.learn_conversations and !o.automatic_spill and o.spill == .off);
         try std.testing.expect(std.mem.indexOf(u8, line, @tagName(v)) != null and std.mem.indexOf(u8, line, "#7447") != null);
         try std.testing.expect(std.mem.indexOfScalar(u8, line, '\n') == null);
     }
