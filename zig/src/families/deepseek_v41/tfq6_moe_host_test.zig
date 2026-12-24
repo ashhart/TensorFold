@@ -22,6 +22,7 @@ test "DeepSeek TFQ MoE: CUDA format gate admits world=1 TFQ MoE while preserving
     try testing.expect(cuda_format.problem(&release, 1, false) == null);
     try testing.expect(cuda_format.problem(&release, 1, true) == null);
     try testing.expectEqualStrings(cuda_format.release_world_problem, cuda_format.problem(&release, 2, true).?);
+    try testing.expectEqualStrings(cuda_format.tfq6_world_problem, cuda_format.problem(&release, 4, true).?);
 }
 
 test "DeepSeek TFQ MoE: backbone emits TFQ MoE call while non-backbone and off keep release MXFP4" {

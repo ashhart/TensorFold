@@ -14,6 +14,8 @@ pub const release_world = 4;
 pub const release_world_problem = "DeepSeek V4.1 CUDA: the release's FP8 and MXFP4 weights run at TF_TP_WORLD=4 " ++
     "(72 GiB a rank); other worlds need the EXL3 pack";
 
+pub const tfq6_world_problem = "DeepSeek V4.1 CUDA: TFQ experts are not split across ranks; they run at TF_TP_WORLD=1";
+
 pub const release_preview_problem = "DeepSeek V4.1 CUDA: TF_DSV41_RELEASE_PREVIEW=0 refuses the " ++
     "release weights; unset it to run them";
 
@@ -27,6 +29,7 @@ pub fn problem(c: *const Config, world: u32, preview: bool) ?[]const u8 {
     if (c.format != .release_fp8) return null;
     if (c.tfq6_moe and world == 1) return null;
     if (world != release_world) return release_world_problem;
+    if (c.tfq6_moe) return tfq6_world_problem;
     return if (preview) null else release_preview_problem;
 }
 
