@@ -11,7 +11,7 @@ const scratch = max_prompts; // a slot clear of the prompts' (0..max_prompts) fo
 const Prompt = struct { depth: usize, id: u64, suffix: []const u32, marks: []const u32 = &.{}, kept: usize = 0 };
 
 /// What one arm leaves per prompt: first token, position, next window's tokens and logits.
-const Rec = struct { first: u32, pos: usize, outs: [4]u32, logits: []const u16 };
+const Rec = struct { first: u32, pos: usize, mtp_len: usize, outs: [4]u32, logits: []const u16 };
 
 /// A fresh pass's marks keep one state at each grid depth, in order.
 const Keep = struct {
@@ -35,12 +35,13 @@ fn record(x: @import("glm_cuda").follow.Leader, a: std.mem.Allocator, slot: u32,
     const e = x.e;
     try x.bind(slot);
     const pos = e.cur.st.pos;
+    const mtp_len = e.cur.st.mtp_len;
     const win = [_]u32{ first, 101, 202, 303 };
     var outs: [4]u32 = undefined;
     try x.verify(&win, &outs, 0);
     const logits = try a.alloc(u16, win.len * V);
     try e.d.check(e.d.api.cuMemcpyDtoH_v2(logits.ptr, e.bd.logits, logits.len * 2), "cuMemcpyDtoH");
-    return .{ .first = first, .pos = pos, .outs = outs, .logits = logits };
+    return .{ .first = first, .pos = pos, .mtp_len = mtp_len, .outs = outs, .logits = logits };
 }
 
 /// The solo arm: each prompt restored on its own slot and filled a chunk a call, as the knob-off path does.
@@ -123,12 +124,95 @@ fn batched(x: @import("glm_cuda").follow.Leader, a: std.mem.Allocator, base: []c
     for (ps, 0..) |_, i| try x.release(@intCast(i));
 }
 
-/// Two records equal: same first token, position, window tokens and logits.
-fn same(x: Rec, y: Rec) bool {
-    return x.first == y.first and x.pos == y.pos and std.mem.eql(u32, &x.outs, &y.outs) and std.mem.eql(u16, x.logits, y.logits);
+/// With a drafter: a state kept at a mark of a two-piece fill keeps the ring origin the pass over `len` ids left.
+fn drafterRing(x: @import("glm_cuda").follow.Leader, a: std.mem.Allocator, base: []const u32) !void {
+    const g = @import("glm_cuda");
+    const e = x.e;
+    const C = g.engine.prompt_rows;
+    if (!e.snap_drafter) { // the ring is kept in snapshots at TP=1 or with request starts only
+        std.debug.print("FAIL multifill drafter: kept states carry no DFlash2 ring here; run with TF_GLM_REQUEST_STARTS=1\n", .{});
+        return error.DrafterRingNotKept;
+    }
+    const full = try a.dupe(u32, base[0 .. C + 300]);
+    const marks = [_]u32{@intCast(C)};
+    const want: i64 = @as(i64, @intCast(full.len)) - g.dflash.WIN; // the pass tapped only its last WIN rows
+    if (want <= 0 or want >= C) return error.TestFailed; // else the origin would equal 0 or the mark
+    var mtp: [2]usize = undefined;
+    for (0..2) |arm| { // arm 0: solo chunk fills and resume, arm 1: pieces and a pieces resume
+        var keep: Keep = .{ .e = e };
+        try x.bind(0);
+        try x.begin(null);
+        e.pass_len = 0; // a stale value, as a pass that never set it leaves
+        const mk: g.engine.Marks = .{ .at = &marks, .ctx = &keep, .call = Keep.call };
+        var start: usize = 0;
+        if (arm == 0) {
+            while (true) {
+                const c = try x.chunk(full, start, false, null, null, mk);
+                if (c.first != null) break;
+                start += c.rows;
+            }
+        } else {
+            var firsts: [1]?u32 = .{null};
+            while (firsts[0] == null) {
+                var picks: [g.engine.max_together]g.lanes_fill.Pick = undefined;
+                var at: [1]usize = .{start};
+                var lens: [1]usize = .{full.len};
+                if (g.lanes_fill.plan(&lens, &at, &picks) == 0) break;
+                const rows = picks[0].end - start;
+                const pc: [1]g.prompt_pieces.Piece = .{.{ .slot = 0, .start = start, .rows = rows, .len = full.len, .part = full[start..@min(full.len, picks[0].end + 1)], .mark = start == C }};
+                const mks: [1]?g.engine.Marks = .{mk};
+                try x.prefillPieces(&pc, &mks, &firsts);
+                start += rows;
+            }
+        }
+        try x.bind(0);
+        mtp[arm] = e.cur.st.mtp_len;
+        try x.release(0);
+        if (keep.n != 1 or keep.ids[0] == 0) return error.TestFailed;
+        const id = keep.ids[0];
+        const kept = if (e.snaps.get(id)) |sn| sn.drafter_from else null;
+        if (kept != want) {
+            std.debug.print("FAIL multifill drafter: arm {d} kept ring origin {any}, wanted {d}\n", .{ arm, kept, want });
+            return error.TestFailed;
+        }
+        try x.bind(1);
+        try x.begin(null);
+        if (arm == 0) {
+            var at: usize = C;
+            while (true) {
+                const c = try x.chunk(full, at, false, if (at == C) g.engine.Resume{ .id = id, .at = C } else null, null, null);
+                if (c.first != null) break;
+                at += c.rows;
+            }
+        } else {
+            const pc: [1]g.prompt_pieces.Piece = .{.{ .slot = 1, .start = C, .rows = full.len - C, .len = full.len, .part = full[C..], .from = .{ .id = id, .at = C } }};
+            const mks: [1]?g.engine.Marks = .{null};
+            var firsts: [1]?u32 = .{null};
+            try x.prefillPieces(&pc, &mks, &firsts);
+            if (firsts[0] == null) return error.TestFailed;
+        }
+        const from = (try e.drafter.?.snapshotSlot(1)).from;
+        if (from != want) {
+            std.debug.print("FAIL multifill drafter: arm {d} resumed with ring origin {d}, wanted {d}\n", .{ arm, from, want });
+            return error.TestFailed;
+        }
+        try x.release(1);
+        e.dropState(id);
+    }
+    if (mtp[0] != mtp[1]) {
+        std.debug.print("FAIL multifill drafter: MTP rows after the fill differ, solo {d} pieces {d}\n", .{ mtp[0], mtp[1] });
+        return error.TestFailed;
+    }
+    check.pass("multifill drafter: a state kept at a mark and resumed by a solo chunk fill and by pieces holds ring origin {d}, and no MTP rows", .{want});
 }
 
-pub fn multifillCheck(gpu: Gpu, checkpoint: []const u8, rank: c_int, world: c_int, id_path: []const u8) !void {
+/// Two records equal: same first token, position, window tokens and logits.
+fn same(x: Rec, y: Rec) bool {
+    return x.first == y.first and x.pos == y.pos and x.mtp_len == y.mtp_len and std.mem.eql(u32, &x.outs, &y.outs) and std.mem.eql(u16, x.logits, y.logits);
+}
+
+/// `drafter_dir`: DFlash2's folder, loaded so the check reaches the drafter paths.
+pub fn multifillCheck(gpu: Gpu, checkpoint: []const u8, rank: c_int, world: c_int, id_path: []const u8, drafter_dir: ?[]const u8) !void {
     const glm = @import("glm_cuda");
     var arena = std.heap.ArenaAllocator.init(gpu.gpa);
     defer arena.deinit();
@@ -143,8 +227,9 @@ pub fn multifillCheck(gpu: Gpu, checkpoint: []const u8, rank: c_int, world: c_in
         return err;
     };
     const capacity = 1 << 16;
-    const e = try glm.engine.Engine.init(gpu.gpa, gpu.io, gpu.d, gpu.ctx, checkpoint, &lib, comm, @intCast(rank), @intCast(world), .{ .capacity = capacity, .mtp = true, .settings = set });
+    const e = try glm.engine.Engine.init(gpu.gpa, gpu.io, gpu.d, gpu.ctx, checkpoint, &lib, comm, @intCast(rank), @intCast(world), .{ .capacity = capacity, .mtp = true, .settings = set, .drafter = drafter_dir != null });
     defer e.deinit();
+    if (drafter_dir) |dd| e.drafter = try glm.dflash_load.load(gpu.gpa, gpu.io, e, dd, @intCast(rank), @intCast(world), 4);
     var link = try glm.follow.Link.init(gpu.gpa, gpu.d, &lib, comm, e.stream, capacity);
     defer link.deinit();
     if (rank != 0) {
@@ -248,5 +333,6 @@ pub fn multifillCheck(gpu: Gpu, checkpoint: []const u8, rank: c_int, world: c_in
     }
     for ([_]u64{ keep.ids[0], keep.ids[1], keep.ids[2] }) |id| e.dropState(id);
     if (fails != 0) return error.TestFailed;
+    if (drafter_dir != null) try drafterRing(x, a, base);
     check.pass("multifill at TP={d}: {d} prompts, marked pieces and a multi-pass plan included (four forks of one depth-{d} state, a dense depth-{d}, one longer) batched in one pass equal their solo chunk fills in first token, window tokens and logits, and their positions; the red control differed only on its own piece", .{ world, ps.len, 3 * C, C });
 }
