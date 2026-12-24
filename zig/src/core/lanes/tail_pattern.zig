@@ -5,6 +5,9 @@ const Proposer = @import("proposer.zig").Proposer;
 const Sampling = @import("sampling.zig").Sampling;
 
 pub const max_draft: usize = 15;
+pub const max_wide_rows: usize = 64;
+/// Wide windows a pattern must have held for before it drafts one; a single window is too little to price one on.
+pub const proven_windows: usize = 2;
 pub const max_period: usize = 16;
 pub const min_periodic_run: usize = 6;
 pub const max_periodic_scan: usize = 32;
@@ -34,8 +37,10 @@ pub fn attachable(cfg: *const Config, base: Proposer, sampling: ?Sampling, has_c
 }
 
 pub const TailPattern = struct {
-    out: [max_draft]u32 = @splat(0),
+    out: [max_wide_rows - 1]u32 = @splat(0),
     out_len: usize = 0,
+    wide: usize = 0, // drafts of the wide window a long-held pattern takes (0: every pattern stays at max_draft)
+    hold: usize = 0, // tokens a pattern must have held for that window
     last_match: i64 = 0,
     zero_streak: usize = 0,
     silent_for: u32 = 0,
@@ -83,6 +88,32 @@ pub const TailPattern = struct {
 
     fn joined(history: []const u32, tail: []const u32, idx: usize) u32 {
         return if (idx < history.len) history[idx] else tail[idx - history.len];
+    }
+
+    /// Lets a long-held pattern verify `rows` rows at once (Config.pattern_rows; 0 leaves max_draft for all).
+    pub fn widen(t: *TailPattern, rows: usize) void {
+        if (rows <= max_draft + 1) return;
+        t.wide = @min(rows, max_wide_rows) - 1;
+        t.hold = proven_windows * (t.wide + 1);
+    }
+
+    /// Trailing tokens that each keep their lane's step over the token a stride earlier, counted up to `most`.
+    fn heldFor(history: []const u32, tail: []const u32, steps: []const i64, most: usize) usize {
+        const total = history.len + tail.len;
+        const end = @min(total, most);
+        var run = steps.len;
+        while (run < end) : (run += 1) {
+            const at = total - 1 - run;
+            const now: i64 = joined(history, tail, at + steps.len);
+            if (now - joined(history, tail, at) != steps[steps.len - 1 - run % steps.len]) break;
+        }
+        return run;
+    }
+
+    /// Drafts for a found pattern: the wide window once it has held for `hold` tokens and fits, else `max_draft`.
+    fn reach(t: *const TailPattern, history: []const u32, tail: []const u32, steps: []const i64, limit: usize) usize {
+        if (t.wide > 0 and limit >= t.wide and heldFor(history, tail, steps, t.hold) >= t.hold) return t.wide;
+        return @min(limit, max_draft);
     }
 
     fn upperBound(t: *TailPattern, history: []const u32, tail: []const u32) u32 {
@@ -137,10 +168,12 @@ pub const TailPattern = struct {
                 if (joined(history, tail, total - 1 - run) != joined(history, tail, total - 1 - (run % period))) break;
             }
             if (run >= need) {
-                for (0..cap) |m| t.out[m] = joined(history, tail, total - period + (m % period));
-                t.out_len = cap;
+                const still: [max_period]i64 = @splat(0);
+                const count = t.reach(history, tail, still[0..period], @intCast(limit));
+                for (0..count) |m| t.out[m] = joined(history, tail, total - period + (m % period));
+                t.out_len = count;
                 t.last_match = @intCast(@max(match_bar, @as(i64, @intCast(run))));
-                return t.out[0..cap];
+                return t.out[0..count];
             }
         }
 
@@ -170,8 +203,9 @@ pub const TailPattern = struct {
                 upper_cached = u;
                 break :blk u;
             };
+            const want = t.reach(history, tail, deltas[0..stride], @intCast(limit));
             var count: usize = 0;
-            while (count < cap) : (count += 1) {
+            while (count < want) : (count += 1) {
                 const lane = count % stride;
                 const cyc: i64 = @intCast(count / stride + 1);
                 const anchor: i64 = @intCast(joined(history, tail, base + lane));
@@ -179,6 +213,7 @@ pub const TailPattern = struct {
                 if (next < 0 or next > upper) break;
                 t.out[count] = @intCast(next);
             }
+            if (count < want) count = @min(count, cap); // the ids ran out: a wide window goes whole or not at all
             if (count < 2) continue;
             t.out_len = count;
             t.last_match = @intCast(@max(match_bar, @as(i64, @intCast((min_step_transitions + 1) * stride))));
@@ -189,6 +224,7 @@ pub const TailPattern = struct {
 
     pub fn observe(t: *TailPattern, proposed: i64, accepted: i64) void {
         if (proposed <= 0) return;
+        if (proposed > max_draft and accepted < proposed) t.hold *|= 2; // the next wide window needs twice the run
         if (accepted <= 0 or (proposed >= 6 and accepted <= 1)) {
             t.zero_streak += 1;
             if (t.zero_streak >= fail_window) {
@@ -201,7 +237,7 @@ pub const TailPattern = struct {
     }
 };
 
-/// Pairs a base suffix proposer with solo-only greedy tail extrapolation up to `max_draft`.
+/// Pairs a base suffix proposer with solo-only greedy tail extrapolation up to `max_draft`, or one wide window.
 pub const Wrapper = struct {
     base: Proposer,
     tail: TailPattern = .{},
@@ -247,7 +283,7 @@ pub const Wrapper = struct {
     fn choose(w: *Wrapper, got: []const u32, history: []const u32, tail: []const u32, limit: i64) ![]const u32 {
         w.selected = w.base;
         if (limit <= 0 or !w.isSolo()) return got;
-        const cap = @min(@as(usize, @intCast(limit)), max_draft);
+        const cap = @min(@as(usize, @intCast(limit)), @max(max_draft, w.tail.wide));
         if (got.len >= cap and w.baseSkips(got.len)) return got;
         const extra = try w.tail.proposeAfter(history, tail, limit);
         if (got.len == 0) {

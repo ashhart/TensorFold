@@ -62,9 +62,11 @@ test "tail_pattern: extrapolates repeat, periodic cycle, tail-truncated suffix c
 
 const ScriptOracle = struct {
     script: []const u32,
-    features_buf: [256]u32 = @splat(0),
+    features_buf: [512]u32 = @splat(0),
     lens: std.AutoHashMapUnmanaged(*const sm.Stream, usize) = .empty,
     verify_calls: usize = 0,
+    wide_calls: usize = 0, // windows of 64 rows
+    wide_whole: usize = 0, // and those whose every draft was the script's own token
     keep_calls: usize = 0,
     drawn: [512]u32 = @splat(0),
     next_h: u64 = 0,
@@ -146,11 +148,16 @@ const ScriptOracle = struct {
             const base = o.lens.get(w.stream).?;
             o.recordFeature(base, w.pending);
             res.sampled[0] = o.tokenAt(base + 1);
+            var landed: usize = 0;
             for (w.tokens, 0..) |dtok, i| {
                 o.recordFeature(base + 1 + i, dtok);
                 res.drafts[i] = dtok;
                 res.sampled[1 + i] = o.tokenAt(base + 2 + i);
+                landed += @intFromBool(dtok == res.sampled[i]);
             }
+            if (w.rows() > 64) return error.WiderThanAPattern;
+            if (w.rows() == 64) o.wide_calls += 1;
+            if (w.rows() == 64 and landed == 63) o.wide_whole += 1;
             try o.lens.put(gpa, w.stream, base + w.rows());
         }
     }
@@ -363,4 +370,125 @@ test "tail_pattern: lazy incremental upperBound skips 8192-token prose scan and 
         try t.expectEqual(@as(usize, 0), (try pat.proposeAfter(history[0..8196], &.{}, 15)).len);
     }
     try t.expectEqual(@as(usize, 15), (try pat.proposeAfter(history[0..8196], &.{}, 15)).len);
+}
+
+/// `step[lane]` more than the token a stride earlier, from `first[lane]` on; the head token is the largest id.
+fn fillPattern(out: []u32, largest: u32, first: []const u32, step: []const u32) void {
+    out[0] = largest;
+    for (out[1..], 0..) |*tok, i| tok.* = first[i % first.len] + step[i % first.len] * @as(u32, @intCast(i / first.len));
+}
+
+const Shape = struct { first: []const u32, step: []const u32 };
+const shapes = [_]Shape{
+    .{ .first = &.{9}, .step = &.{0} },
+    .{ .first = &.{ 60, 61, 62 }, .step = &.{ 0, 0, 0 } },
+    .{ .first = &.{100}, .step = &.{1} },
+    .{ .first = &.{ 700, 44 }, .step = &.{ 1, 0 } },
+};
+
+test "tail_pattern: a pattern held for two wide windows drafts 63 tokens at once, one token less drafts 15" {
+    var history: [320]u32 = undefined;
+    for (shapes) |shape| {
+        fillPattern(&history, 5000, shape.first, shape.step);
+        var pat: tp.TailPattern = .{};
+        pat.widen(64);
+        try t.expectEqualSlices(u32, history[128..143], try pat.proposeAfter(history[0..128], &.{}, 127));
+        try t.expectEqualSlices(u32, history[129..192], try pat.proposeAfter(history[0..128], history[128..129], 63));
+        try t.expectEqualSlices(u32, history[200..263], try pat.proposeAfter(history[0..200], &.{}, 127));
+        // A reply with no room for the whole window, and a family that asks for none, keep today's 15.
+        try t.expectEqualSlices(u32, history[200..215], try pat.proposeAfter(history[0..200], &.{}, 62));
+        var plain: tp.TailPattern = .{};
+        plain.widen(16);
+        try t.expectEqualSlices(u32, history[200..215], try plain.proposeAfter(history[0..200], &.{}, 127));
+    }
+    // A count never drafts an id past the history's largest: 62 left are not a whole window, 63 are.
+    fillPattern(&history, 100 + 198 + 62, shapes[2].first, shapes[2].step);
+    var count: tp.TailPattern = .{};
+    count.widen(64);
+    try t.expectEqualSlices(u32, history[200..215], try count.proposeAfter(history[0..200], &.{}, 127));
+    history[0] += 1;
+    try t.expectEqualSlices(u32, history[200..263], try count.proposeAfter(history[0..200], &.{}, 127));
+}
+
+test "tail_pattern: a missed wide window doubles the run the next one needs, whole and narrow windows do not" {
+    var history: [320]u32 = undefined;
+    fillPattern(&history, 5000, shapes[1].first, shapes[1].step);
+    var pat: tp.TailPattern = .{};
+    pat.widen(64);
+    pat.observe(63, 63);
+    pat.observe(15, 9);
+    try t.expectEqual(@as(usize, 63), (try pat.proposeAfter(history[0..129], &.{}, 127)).len);
+    pat.observe(63, 20);
+    try t.expectEqual(@as(usize, 15), (try pat.proposeAfter(history[0..256], &.{}, 127)).len);
+    try t.expectEqual(@as(usize, 63), (try pat.proposeAfter(history[0..257], &.{}, 127)).len);
+}
+
+test "tail_pattern: a verbatim copy of one 16-token cycle gives way to the wide window that repeats it" {
+    var history: [200]u32 = undefined;
+    for (&history, 0..) |*tok, i| tok.* = @intCast(300 + 7 * (i % 16));
+    var base = try SuffixLookup.init(gpa, .{ .ngram = 3, .min_match = 6 });
+    defer base.deinit();
+    var wrap = tp.Wrapper.init(base.proposer());
+    try t.expectEqual(@as(usize, 16), (try wrap.proposer().propose(&history, 63)).len);
+    wrap.tail.widen(64);
+    const got = try wrap.proposer().propose(&history, 63);
+    try t.expectEqual(@as(usize, 63), got.len);
+    for (got, history.len..) |tok, i| try t.expectEqual(@as(u32, @intCast(300 + 7 * (i % 16))), tok);
+}
+
+test "tail_pattern: 64-row windows keep plain decode's tokens through a whole landing and a miss inside one" {
+    const costs = [_]Cost{ .{ .width = 1, .ms = 10.0 }, .{ .width = 16, .ms = 10.5 }, .{ .width = 64, .ms = 32.0 } };
+    for (shapes) |shape| {
+        // 240 pattern tokens, then ids that follow no pattern
+        var script: [400]u32 = undefined;
+        for (&script, 0..) |*tok, i| tok.* = @intCast(2000 + (i * 73 + (i / 7) * 19) % 997);
+        fillPattern(script[10..251], 5000, shape.first, shape.step);
+        const prompt = script[0..6];
+        var calls: [2]usize = undefined;
+        var holds: [2]u32 = undefined;
+        for ([_]u32{ 0, 64 }, &calls, &holds) |pattern_rows, *called, *held| {
+            var target: ScriptOracle = .{ .script = &script };
+            defer target.deinit();
+            var strict: fixture.Strict = .{ .inner = target.backend() };
+            defer strict.deinit();
+            var head: fixture.FakeDrafter = .{ .facts_ = .{ .depth = 6, .step_ms = 0.5 } };
+            defer head.deinit();
+            var wrapped = try Drafted.init(gpa, strict.backend(), head.drafter());
+            defer wrapped.deinit();
+            var cfg = try Config.init(gpa, wrapped.facts(.{
+                .exact_width = 128,
+                .first_copy_rows = 64,
+                .pattern_rows = pattern_rows,
+                .root_copies = true,
+                .copy_match = 6,
+                .hidden_rows = true,
+                .batch_rows = 128,
+                .window_costs = &costs,
+            }), 128, 127);
+            defer cfg.deinit(gpa);
+            var clock: fake.FixedClock = .{};
+            var eng = Engine.init(gpa, &cfg, wrapped.backend(), clock.clock());
+            defer eng.deinit();
+            var lookup = try SuffixLookup.init(gpa, .{ .ngram = 3, .min_match = 6 });
+            defer lookup.deinit();
+            var wrap = tp.Wrapper.init(lookup.proposer());
+            wrap.tail.widen(cfg.pattern_rows);
+            var s = try sm.Stream.init(gpa, .{ .id = "wide", .prompt = prompt, .max_new = 380, .drafts = true, .proposer = wrap.proposer() });
+            defer s.deinit(gpa);
+            try eng.addStream(&s);
+            while (eng.activeCount() > 0) {
+                try eng.step();
+                const dlane = head.lanes.get(&s) orelse continue;
+                try t.expectEqualSlices(u32, s.context.items[0..dlane.history.items.len], dlane.history.items);
+            }
+            // plain decode of this target is the script itself
+            try t.expectEqualSlices(u32, script[prompt.len..][0..380], s.emitted());
+            try t.expectEqual(@as(usize, if (pattern_rows == 0) 0 else 2), target.wide_calls);
+            try t.expectEqual(@as(usize, if (pattern_rows == 0) 0 else 1), target.wide_whole);
+            called.* = target.verify_calls;
+            held.* = head.holds;
+        }
+        try t.expect(calls[1] < calls[0]);
+        try t.expect(holds[1] <= holds[0]);
+    }
 }

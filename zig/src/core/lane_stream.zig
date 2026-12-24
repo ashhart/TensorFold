@@ -110,6 +110,7 @@ pub fn open(h: *LaneHost, job: *Job) bool {
     };
     if (r.drafts and lanes.tail_pattern.attachable(h.core.cfg, proposer, r.sampling, r.structure != null or r.call != null)) {
         job.tail_patterns = .initSolo(proposer, .{ .ctx = h, .check = soloStream });
+        job.tail_patterns.tail.widen(h.core.cfg.pattern_rows);
         proposer = job.tail_patterns.proposer();
     }
     const recall = if (memory_active) null else recalls.reader(h, job);

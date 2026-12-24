@@ -9,10 +9,12 @@ const Target = struct {
     table: lanes.backend.Backend.VTable = undefined,
     positive: usize = 0,
     absorbs: usize = 0,
+    widest: usize = 0,
 
     fn backend(t: *Target) lanes.backend.Backend {
         t.table = t.fake.backend().vtable.*;
         t.table.draft = draft;
+        t.table.verify = verify;
         return .{ .ptr = &t.fake, .vtable = &t.table, .first_before_draft = true };
     }
 
@@ -25,12 +27,19 @@ const Target = struct {
         }
         try inner.backend().draft(requests);
     }
+
+    fn verify(ptr: *anyopaque, windows: []const lanes.backend.Window, out: []lanes.backend.Verified) !void {
+        const inner: *lanes.fake.Fake = @ptrCast(@alignCast(ptr));
+        const t: *Target = @fieldParentPtr("fake", inner);
+        for (windows) |w| t.widest = @max(t.widest, w.rows());
+        try inner.backend().verify(windows, out);
+    }
 };
 
 const Box = struct {
     mutex: std.Io.Mutex = .init,
     done: ?api.Reason = null,
-    ids: [80]u32 = undefined,
+    ids: [300]u32 = undefined,
     used: usize = 0,
     adaptive: ?api.Stats.Adaptive = null,
     replay: @FieldType(api.Stats, "replay") = null,
@@ -99,12 +108,56 @@ fn workerCopies(indexed: bool) !void {
     stopped = true;
     for (&boxes) |*b| {
         try std.testing.expectEqual(@as(usize, 80), b.used);
-        for (b.ids, 0..) |token, i| try std.testing.expectEqual(@as(u32, @intCast(11 + i % 3)), token);
+        for (b.ids[0..80], 0..) |token, i| try std.testing.expectEqual(@as(u32, @intCast(11 + i % 3)), token);
     }
     if (indexed) {
         try std.testing.expect(target.positive <= boxes.len);
         try std.testing.expect(target.absorbs > boxes.len);
     } else try std.testing.expectEqual(@as(usize, 0), target.positive);
+}
+
+test "root copy: the lone worker verifies a long cycle in the family's pattern window, 16 rows where it names none" {
+    var prompt: [120]u32 = undefined;
+    for (&prompt, 0..) |*t, i| t.* = @intCast(11 + i % 3);
+    var rounds: [2]u64 = undefined;
+    for ([_]u32{ 0, 64 }, [_]usize{ 16, 64 }, &rounds) |pattern_rows, widest, *ran| {
+        var cfg = try lanes.Config.init(a, .{
+            .exact_width = 128,
+            .first_copy_rows = 64,
+            .pattern_rows = pattern_rows,
+            .root_copies = true,
+            .copy_match = 6,
+            .hidden_rows = true,
+            .batch_rows = 128,
+            .mtp = true,
+            .speculate = true,
+            .speculate_early = false,
+            .drafts = 15,
+            .draft_streams = true,
+            .shared_costs = &.{ .{ .width = 1, .ms = 1 }, .{ .width = 128, .ms = 128 } },
+        }, 128, 127);
+        defer cfg.deinit(a);
+        var target: Target = .{};
+        defer target.fake.deinit();
+        var clock: lanes.fake.FixedClock = .{};
+        var core = lanes.Engine.init(a, &cfg, target.backend(), clock.clock());
+        defer core.deinit();
+        var host = api.LaneHost.init(a, std.testing.io, &core, .{ .lanes = 2 });
+        try host.start();
+        var stopped = false;
+        defer if (!stopped) host.stop();
+        var box: Box = .{};
+        try host.engine().submit(1, &.{ .prompt = &prompt, .max_tokens = 300 }, .{ .ctx = &box, .event = Box.event });
+        try box.wait();
+        host.stop();
+        stopped = true;
+        try std.testing.expectEqual(@as(usize, 300), box.used);
+        for (box.ids, 0..) |token, i| try std.testing.expectEqual(@as(u32, @intCast(11 + i % 3)), token);
+        try std.testing.expectEqual(widest, target.widest);
+        try std.testing.expectEqual(@as(usize, 0), target.positive);
+        ran.* = target.fake.rounds;
+    }
+    try std.testing.expect(rounds[1] < rounds[0]);
 }
 
 test "root copy: edit-cache policy is frozen at startup before checkpoint planning" {
