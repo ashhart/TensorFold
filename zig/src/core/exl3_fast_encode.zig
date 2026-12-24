@@ -8,6 +8,7 @@ const dispatch = fast.dispatch;
 const Pipelines = fast.Pipelines;
 const FastArgs = fast.FastArgs;
 const GateUpRoutesArgs = fast.GateUpRoutesArgs;
+const RowsPlanArgs = fast.RowsPlanArgs;
 const RotSwiGLU = fast.RotSwiGLU;
 const RotCombine = fast.RotCombine;
 const Matrix = x3.Matrix;
@@ -35,6 +36,10 @@ pub const Options = struct {
     force_narrow16: bool = false,
     /// Force the 32-col routed kernel even below the multi-row threshold.
     force_narrow32: bool = false,
+    /// Every expert is halves-5 mcg with `reserved` 0: the 32-col routed pass takes the one-width kernel, same bits.
+    h5_mcg: bool = false,
+    /// With `h5_mcg`: this pass's `TfMoeRowsPlan` from `encodeRowsPlan`; an expert decodes once for its rows.
+    rows_plan: ?View = null,
 };
 
 fn bind(e: mtl.ComputeEncoder, v: View, index: usize) void {
@@ -239,6 +244,12 @@ pub fn encodeIndexed(p: *const Pipelines, e: mtl.ComputeEncoder, experts: Expert
         return error.InvalidExl3GroupedRows;
     try x3.shape(experts.k, experts.n);
     try checkView(experts.descriptors, try std.math.mul(usize, experts.count, @sizeOf(x3.ExpertDescriptor)), 8);
+    // a rows plan may sit in the bucketed planner's bytes, and the ungrouped 32-column launch alone runs it
+    if (opts.rows_plan != null) {
+        const bucketed = opts.force_bucketed or (r.count >= 15 and !opts.no_mul1);
+        if (!opts.h5_mcg or r.grouped or bucketed or (opts.force_moe128 orelse p.prefer_moe128) or opts.force_narrow16 or
+            experts.n % 32 != 0) return error.InvalidExl3Rows;
+    }
 
     var a = try baseArgs(experts.k, experts.n, r);
     a.indexed = if (r.grouped) 2 else 1;
@@ -324,8 +335,21 @@ pub fn encodeIndexed(p: *const Pipelines, e: mtl.ComputeEncoder, experts: Expert
             e.barrier();
         } else {
             a.splits = 1;
-            if (opts.force_narrow32 or (!opts.force_narrow16 and routed32_default and a.n % 32 == 0)) {
-                e.setPipeline(p.routed_narrow32);
+            const wide = opts.force_narrow32 or (!opts.force_narrow16 and routed32_default and a.n % 32 == 0);
+            if (opts.rows_plan) |plan| {
+                try checkView(plan, fast.moe_rows_plan_bytes, 16);
+                inline for (0..4) |bi| {
+                    e.setPipeline(p.moe_rows[bi]);
+                    bind(e, rot_in, 0);
+                    bind(e, experts.descriptors, 1);
+                    bind(e, plan, 2);
+                    bind(e, sums, 3);
+                    e.setValue(a, 4);
+                    if (bi == 0) e.setBuffer(p.codebook_table, 0, 5); // the one-row kernel alone declares it
+                    e.dispatchIndirect(plan.buffer, plan.offset + bi * 16, .{ .width = 256 });
+                }
+            } else if (wide) {
+                e.setPipeline(if (opts.h5_mcg and a.n % 32 == 0) p.routed_h5mcg32 else p.routed_narrow32);
                 bind(e, rot_in, 0);
                 bind(e, experts.descriptors, 1);
                 bind(e, routes, 2);
@@ -397,6 +421,18 @@ pub fn encodeGateUpRoutes(p: *const Pipelines, e: mtl.ComputeEncoder, picks: Vie
     e.setValue(d, 3);
     e.dispatchGroups(.{ .width = 1 }, .{ .width = 32 });
     e.barrier();
+}
+
+/// Groups `d.slots` picks by expert into the down then the gate/up `TfMoeRowsPlan` at `plans`; no barrier after.
+pub fn encodeRowsPlan(p: *const Pipelines, e: mtl.ComputeEncoder, picks: View, plans: View, d: RowsPlanArgs) !void {
+    if (d.slots == 0 or d.slots > fast.moe_rows_max_slots or d.gu_n % 32 != 0 or d.dn_n % 32 != 0) return error.InvalidExl3Rows;
+    try checkView(picks, @as(usize, d.slots) * 4, 4);
+    try checkView(plans, 2 * fast.moe_rows_plan_bytes, 16);
+    e.setPipeline(p.moe_rows_plan);
+    bind(e, picks, 0);
+    bind(e, plans, 1);
+    e.setValue(d, 2);
+    e.dispatchGroups(.{ .width = 1 }, .{ .width = 128 });
 }
 
 /// Fused MoE epilogue 1: gate/up `rotate_out` + clamped SwiGLU (+ optional E4M3 `act_quant`) + down `rotate_in`.
