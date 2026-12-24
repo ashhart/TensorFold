@@ -288,7 +288,7 @@ test "float linear projections are opt-in" {
 test "the prefill mode joins the TP settings agreement: cuda_model sets family_settings from prefillMode after fromEnv" {
     const t = std.testing;
     const src = @embedFile("cuda_model.zig");
-    const from_env = std.mem.indexOf(u8, src, "m.tcfg = try tp.Config.fromEnv();") orelse return error.TestUnexpectedResult;
+    const from_env = std.mem.indexOf(u8, src, "m.tcfg = if (o.place) |p| try p.config() else try tp.Config.fromEnv();") orelse return error.TestUnexpectedResult;
     const mode = std.mem.indexOf(u8, src, "const prefill_mode = try @import(\"serve_knobs.zig\").prefillModeFor(") orelse return error.TestUnexpectedResult;
     const set = std.mem.indexOf(u8, src, "m.tcfg.family_settings = switch (prefill_mode)") orelse return error.TestUnexpectedResult;
     const open = std.mem.indexOf(u8, src, "m.session.open(&m.driver, m.tcfg, image)") orelse return error.TestUnexpectedResult;

@@ -552,3 +552,15 @@ test "confidential: the launcher's DeepSeek handoff starts from --experimental a
     const named = try handoff.buildHandoffEnv(a, &env, on.experimental != null);
     try t.expect(std.mem.indexOf(u8, (try confidential.refusal(a, on, &named.environ_map)).?, "TF_EXPERIMENTAL") != null);
 }
+
+test "confidential: the engine is told, so DeepSeek opens one rank when neither --tp nor --rank is given (#10687)" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const o = try cli.request(a, "d", "deepseek_v41", try parse(a, &.{ "m", "--confidential", "--prompt-cache-gib", "0" }));
+    try t.expect(o.confidential and !o.given.tp and !o.given.rank);
+    try t.expectEqual(@as(u32, 1), o.tp);
+    // the control: without the flag the engine keeps its own default
+    try t.expect(!(try cli.request(a, "d", "deepseek_v41", try parse(a, &.{"m"}))).confidential);
+}
