@@ -56,9 +56,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             try t.expectEqual(run.pageBytes(), l.pageBytes());
             Draft.late_on = true;
             const late = try lanes.piecedLayout(40960, 256, head, 0);
-            try t.expectEqual(@as(u32, 255), late.pieces.?.n);
-            try t.expectEqual(@as(u32, 49), late.pieces.?.pages); // one past the run's 48: the lanes keep the run
-            try t.expectEqual(lanes.layout(40960, 256, head, 0), try lanes.layoutPieces(40960, 256, head, 0));
+            try t.expectEqual(@as(u32, 219), late.pieces.?.n);
+            try t.expectEqual(@as(u32, 34), late.pieces.?.pages);
+            try t.expectEqual(late, try lanes.layoutPieces(40960, 256, head, 0));
             try t.expectEqual(@as(u64, 0), late.outside);
             const plain = try lanes.piecedLayout(40960, 256, null, 0);
             try t.expectEqual(@as(u32, 73), plain.pieces.?.n);
@@ -90,7 +90,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             for (seq.conv) |b| try r.append(a, .{ b.ptr, b.ptr + b.len });
             try r.append(a, .{ seq.tail.ptr, seq.tail.ptr + seq.tail.len });
             const x = d orelse return r;
-            for (x.spare) |b| try r.append(a, .{ b.ptr, b.ptr + b.len });
+            if (x.spare) |sp| for (sp) |b| try r.append(a, .{ b.ptr, b.ptr + b.len });
+            if (x.log) |b| try r.append(a, .{ b.ptr, b.ptr + b.len });
             for (x.keep.layers, 0..) |lk, layer| if (wt.linearLayer(layer)) {
                 try r.append(a, .{ lk.hist, lk.hist + x.layout.conv });
                 try r.append(a, .{ lk.proj, lk.proj + mtp.max_rows * x.layout.proj });
@@ -242,10 +243,10 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 try t.expectEqual(if (fits) pieced else run, got);
                 try t.expect(got.statePages() <= run.statePages());
             };
-            Draft.late_on = true; // the served default: 53 pieced pages against the run's 52
-            try t.expectEqual(@as(usize, 52), lanes.layout(16384, 256, served, 0).statePages());
-            try t.expectEqual(@as(usize, 53), (try lanes.piecedLayout(16384, 256, served, 0)).statePages());
-            try t.expectEqual(@as(?kv.groups.Pieces, null), (try lanes.layoutPieces(16384, 256, served, 0)).pieces);
+            Draft.late_on = true; // ReplaySSM drops 36 spare states: pieces fit within the 38-page run
+            try t.expectEqual(@as(usize, 38), lanes.layout(16384, 256, served, 0).statePages());
+            try t.expectEqual(@as(usize, 38), (try lanes.piecedLayout(16384, 256, served, 0)).statePages());
+            try t.expect((try lanes.layoutPieces(16384, 256, served, 0)).pieces != null);
             Draft.late_on = false; // without the late logs the pieces fit the run's 45 pages and stay
             try t.expectEqual(@as(usize, 45), (try lanes.layoutPieces(16384, 256, served, 0)).pieces.?.pages);
         }
