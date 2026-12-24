@@ -114,7 +114,7 @@ pub fn open(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: [
     if (own.link) |l| own.m.peer = l.peer();
     if (o.tp == 2) own.m.bf16_prompt = @import("qmmf_bf16.zig").serving(&own.k.lane, ctx.d);
     if (o.tp == 2) own.m.bulk = @import("qmmf_bulk.zig").Bulk.serving(&own.k.lane, ctx);
-    if (own.m.peer) |p| if (try @import("sys").environment.read(bool, "TF_ERNIE55_L2PF", false)) {
+    if (own.m.peer) |p| if (try @import("sys").environment.read(bool, "TF_ERNIE55_L2PF", @import("l2pf_plan.zig").byDefault(sm))) {
         own.m.l2 = try @import("l2pf.zig").L2pf.init(gpa, ctx.d, &own.w, .{ .world = o.tp, .index = p.rank });
     };
     own.b = try backend.Ernie.init(gpa, &own.m, 1);

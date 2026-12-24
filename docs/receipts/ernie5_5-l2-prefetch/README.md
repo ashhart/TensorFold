@@ -14,4 +14,4 @@
 | 3 | prefetch | 18.555 | 2026-12-23T03:58:25Z | [record-3-head.json](record-3-head.json) |
 | 4 | main | 17.675 | 2026-12-23T04:01:56Z | [record-4-main.json](record-4-main.json) |
 
-- The prefetch is off unless `TF_ERNIE55_L2PF=1`.
+- At the source tested, the prefetch was off unless `TF_ERNIE55_L2PF=1`.
