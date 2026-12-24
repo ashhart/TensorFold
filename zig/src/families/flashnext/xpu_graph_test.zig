@@ -40,7 +40,7 @@ test "flashnext xpu graph: KV buckets cover dense through 262144 and return null
 }
 
 test "flashnext xpu graph: Conditions restrict replay to single-card 1..16-row passes" {
-    const ok: graph.Conditions = .{ .enabled = true, .tp = 1, .rows = 1, .save_prompt_streams = false };
+    const ok: graph.Conditions = .{ .enabled = true, .format = .mlx_q4, .tp = 1, .rows = 1, .save_prompt_streams = false };
     try std.testing.expect(ok.usable());
     var c = ok;
     c.rows = 16;
@@ -88,13 +88,29 @@ test "flashnext xpu graph: LRU cache hits, evicts oldest, invalidates seq, and f
 test "flashnext xpu graph: replay stays off unless XPU_L0_REPLAY=1 asks for it on one card" {
     const o: @import("xpu_engine.zig").Options = .{};
     try std.testing.expect(!o.l0_replay);
-    for (1..graph.max_tp + 1) |tp| try std.testing.expect(!graph.armed(o.l0_replay, tp));
-    try std.testing.expect(graph.armed(true, 1));
-    try std.testing.expect(!graph.armed(true, 2));
-    try std.testing.expect(!graph.armed(true, graph.max_tp));
+    for (1..graph.max_tp + 1) |tp| try std.testing.expect(!graph.armed(o.l0_replay, tp, .mlx_q4));
+    try std.testing.expect(graph.armed(true, 1, .mlx_q4));
+    try std.testing.expect(!graph.armed(true, 2, .mlx_q4));
+    try std.testing.expect(!graph.armed(true, graph.max_tp, .mlx_q4));
     // A runner load did not arm keeps l0_graph false, so no pass meets the replay conditions.
     const unarmed = std.meta.fieldInfo(@import("xpu_forward.zig").Runner, .l0_graph).attrs.defaultValue(bool).?;
     try std.testing.expect(!unarmed);
-    const c: graph.Conditions = .{ .enabled = unarmed, .tp = 1, .rows = 1, .save_prompt_streams = false };
+    const c: graph.Conditions = .{ .enabled = unarmed, .format = .mlx_q4, .tp = 1, .rows = 1, .save_prompt_streams = false };
     try std.testing.expect(!c.usable());
+}
+
+test "flashnext xpu graph: stock replay refuses TFQ and FP8 at load and dispatch" {
+    const Shape = @import("xpu_shape.zig");
+    const FakeRunner = struct { l0_graph: bool = true, tp: usize = 1, shp: struct { model: Shape.Shape } };
+    for ([_]Shape.Shape{ Shape.flash_next, Shape.qwen4_q4g32 }) |stock| {
+        var runner: FakeRunner = .{ .shp = .{ .model = stock } };
+        try std.testing.expect(graph.armed(true, 1, runner.shp.model.format));
+        try std.testing.expect(graph.conditions(&runner, 1, false).usable());
+        for ([_]Shape.Format{ .tfq, .fp8 }) |format| {
+            runner.shp.model.format = format;
+            try std.testing.expect(!graph.armed(true, 1, format));
+            try std.testing.expect(!graph.conditions(&runner, 1, false).usable());
+            try std.testing.expect(!graph.conditions(&runner, 16, false).usable());
+        }
+    }
 }

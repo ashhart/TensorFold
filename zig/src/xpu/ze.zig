@@ -230,7 +230,7 @@ pub const Gpu = struct {
     };
     const own_alloc = std.heap.c_allocator;
 
-    fn keep(list: *std.ArrayList(H), h: H, destroy: *const fn (H) callconv(.c) u32) Error!H {
+    pub fn keep(list: *std.ArrayList(H), h: H, destroy: *const fn (H) callconv(.c) u32) Error!H {
         list.append(own_alloc, h) catch {
             _ = destroy(h);
             return error.OutOfMemory;
@@ -483,35 +483,12 @@ pub const Gpu = struct {
         return keep(&g.owned.lists, l, g.api.zeCommandListDestroy);
     }
 
-    pub fn regularQueue(g: *Gpu, ordinal: u32, priority: u32) Error!H {
-        var q: H = null;
-        try check(g.api.zeCommandQueueCreate(g.context, g.device, &.{ .ordinal = ordinal, .flags = queue_in_order, .mode = 2, .priority = priority }, &q));
-        return keep(&g.owned.queues, q, g.api.zeCommandQueueDestroy);
-    }
-
-    pub fn regularList(g: *Gpu, ordinal: u32) Error!H {
-        var l: H = null;
-        try check(g.api.zeCommandListCreate(g.context, g.device, &.{ .ordinal = ordinal, .flags = list_in_order }, &l));
-        return keep(&g.owned.reg_lists, l, g.api.zeCommandListDestroy);
-    }
-
-    pub fn closeList(g: *Gpu, l: H) Error!void {
-        try check(g.api.zeCommandListClose(l));
-    }
-    pub fn execList(g: *Gpu, q: H, l: H) Error!void {
-        var one = [1]H{l};
-        try check(g.api.zeCommandQueueExecuteCommandLists(q, 1, &one, null));
-    }
-    pub fn syncQueue(g: *Gpu, q: H) Error!void {
-        try check(g.api.zeCommandQueueSynchronize(q, std.math.maxInt(u64)));
-    }
-    pub fn destroyList(g: *Gpu, l: H) void {
-        for (g.owned.reg_lists.items, 0..) |x, i| if (x == l) {
-            _ = g.owned.reg_lists.swapRemove(i);
-            break;
-        };
-        _ = g.api.zeCommandListDestroy(l);
-    }
+    pub const regularQueue = @import("ze_commands.zig").regularQueue;
+    pub const regularList = @import("ze_commands.zig").regularList;
+    pub const closeList = @import("ze_commands.zig").closeList;
+    pub const execList = @import("ze_commands.zig").execList;
+    pub const syncQueue = @import("ze_commands.zig").syncQueue;
+    pub const destroyList = @import("ze_commands.zig").destroyList;
 
     pub fn module(g: *Gpu, bin: []const u8) Error!H {
         var m: H = null;

@@ -3,7 +3,6 @@ const std = @import("std");
 const ze = @import("ze");
 const ld = @import("xpu_load.zig");
 const host_cache = @import("xpu_host_cache.zig");
-const ctrl_fast = @import("xpu_ctrl_fast.zig");
 const graph = @import("xpu_graph.zig");
 const fwd = @import("xpu_forward.zig");
 const dflash2 = @import("xpu_dflash2.zig");
@@ -155,6 +154,8 @@ pub const RankActs = struct {
     top64_i: ?*anyopaque = null, // [256 * 64] i32
     row_f32: ?*anyopaque = null, // [vocab] f32
     d_pos: ?*anyopaque = null,
+    phase_arena: arena_mod.Region = undefined,
+    gdn_chunk: ?@import("xpu_gdn_chunk.zig").Scratch = null,
 };
 
 pub fn allocHostSlice(comptime T: type, d0: *Dev, gpus: []ze.Gpu, count: usize) ![]T {
@@ -520,6 +521,7 @@ pub fn snapDrop(r: *Runner, sn: *Snap) void {
     }
     r.gpa.destroy(sn);
 }
+
 /// --drafter: loads the DFlash2 drafter in `dir` onto rank 0 (TP 1, 2 or 4) and allocates `own.df`.
 pub fn loadDrafter(r: *Runner, dir: []const u8, tap_mixed: bool, df2_shortlist: bool, df2_tp_topk: bool, async_on: bool) !void {
     if (r.has_mtp) return error.DrafterWithMtp;
@@ -547,5 +549,6 @@ pub fn loadDrafter(r: *Runner, dir: []const u8, tap_mixed: bool, df2_shortlist: 
     }
     r.df = df;
 }
+
 /// Up to `want` DFlash2 drafts after `anchor` at the bound stream's position `committed` (TP 1, 2 or 4).
 pub const dflashPropose = df2_async.propose;

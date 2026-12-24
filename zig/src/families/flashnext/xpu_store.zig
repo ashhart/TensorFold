@@ -8,6 +8,8 @@ const kbin = @import("xpu_flashnext_kernels");
 pub const geometry = @import("xpu_shape.zig");
 const ctrl_fast = @import("xpu_ctrl_fast.zig");
 const graph = @import("xpu_graph.zig");
+const q4fast = @import("xpu_q4fast.zig");
+const prefill = @import("xpu_prefill.zig");
 
 pub const layers_n: usize = geometry.flash_next.layers;
 pub const linear_n: usize = geometry.flash_next.linear();
@@ -595,14 +597,4 @@ pub const Store = struct {
         return self.file.?.get(key) orelse return error.MissingTensor;
     }
 };
-pub fn asF32(gpa: std.mem.Allocator, t: Tensor) ![]f32 {
-    if (t.rank != 1) return error.UnexpectedTensor;
-    const out = try gpa.alloc(f32, t.dim(0));
-    errdefer gpa.free(out);
-    if (t.dtype == .f32 and t.bytes.len == out.len * 4) {
-        for (out, 0..) |*o, i| o.* = @bitCast(std.mem.readInt(u32, t.bytes[4 * i ..][0..4], .little));
-    } else if (t.dtype == .bf16 and t.bytes.len == out.len * 2) {
-        for (out, 0..) |*o, i| o.* = promote(std.mem.readInt(u16, t.bytes[2 * i ..][0..2], .little));
-    } else return error.UnexpectedTensor;
-    return out;
-}
+pub const asF32 = @import("xpu_tensor_f32.zig").asF32;

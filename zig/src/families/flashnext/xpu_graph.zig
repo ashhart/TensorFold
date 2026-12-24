@@ -2,6 +2,7 @@
 const std = @import("std");
 const ze = @import("ze");
 const kbin = @import("xpu_flashnext_kernels");
+const Format = @import("xpu_shape.zig").Format;
 
 pub const max_tp: usize = 4;
 pub const index_ratio: usize = 4;
@@ -32,12 +33,13 @@ pub fn scoreColumns(bucket: u8, nb_max: usize) u32 {
 
 pub const Conditions = struct {
     enabled: bool,
+    format: Format,
     tp: usize,
     rows: usize,
     save_prompt_streams: bool,
 
     pub fn usable(c: Conditions) bool {
-        return c.enabled and c.tp == 1 and c.rows >= 1 and c.rows <= max_verify_rows and !c.save_prompt_streams;
+        return c.enabled and armed(true, c.tp, c.format) and c.rows >= 1 and c.rows <= max_verify_rows and !c.save_prompt_streams;
     }
 };
 
@@ -130,13 +132,13 @@ fn loadOne(d: anytype, m: ze.H, name: [*:0]const u8, wg: u32) !ze.H {
     return k;
 }
 
-/// Whether load arms replay: only when XPU_L0_REPLAY=1 asked for it and the runner is single-card.
-pub fn armed(want: bool, tp: usize) bool {
-    return want and tp == 1;
+/// Replay is opt-in and restricted to single-card stock MLX-Q4 kernels.
+pub fn armed(want: bool, tp: usize, format: Format) bool {
+    return want and tp == 1 and format == .mlx_q4;
 }
 
 pub fn initRunner(r: anytype) !void {
-    if (r.tp != 1) return;
+    if (!armed(true, r.tp, r.shp.model.format)) return;
     const d = &r.devs[0];
     const mk = try d.g.module(&kbin.flashnext_graphkv);
     const mc = try d.g.module(&kbin.flashnext_graphctrl);
@@ -178,7 +180,7 @@ pub fn dropper(r: anytype) Dropper(@TypeOf(r.*)) {
 }
 
 pub fn conditions(r: anytype, rows: usize, save_prompt_streams: bool) Conditions {
-    return .{ .enabled = r.l0_graph, .tp = r.tp, .rows = rows, .save_prompt_streams = save_prompt_streams };
+    return .{ .enabled = r.l0_graph, .format = r.shp.model.format, .tp = r.tp, .rows = rows, .save_prompt_streams = save_prompt_streams };
 }
 
 pub fn runPass(r: anytype, s: anytype, ids: []const u32, inplace: bool, logits_mode: anytype, pos0: usize) !bool {

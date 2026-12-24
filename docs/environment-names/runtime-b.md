@@ -288,6 +288,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `XPU_HOST_CACHE_FAST` | tool, test | other |
 | `XPU_KV8` | tool, test | other |
 | `XPU_KV_INT8` | tool, test | other |
+| `XPU_L0_REPLAY` | tool, test | other |
 | `XPU_MTP` | tool, test | other |
 | `XPU_MTP_CONF` | tool, test | other |
 | `XPU_MTP_DEPTH` | tool, test | other |

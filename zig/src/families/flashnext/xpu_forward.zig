@@ -9,6 +9,10 @@ const ld = @import("xpu_load.zig");
 pub const st = @import("xpu_state.zig");
 pub const ops = @import("xpu_ops.zig");
 pub const dflash2 = @import("xpu_dflash2.zig");
+const q4fast = @import("xpu_q4fast.zig");
+const prefill = @import("xpu_prefill.zig");
+const tp_hc = @import("xpu_tp_hc_fuse.zig");
+const sp_hc_mod = @import("xpu_tp_sphc.zig");
 pub const graph = @import("xpu_graph.zig");
 
 pub const has_qwen4_fp8 = kbin.flashnext_fp8.len != 0;
@@ -69,7 +73,7 @@ pub const Runner = struct {
     cur: *Seq = undefined,
     last_rows: u32 = 0,
 
-    pub fn initTp(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, max_len: usize, tp: usize, want_mtp: bool, chunk_cap_in: usize, host_cache: bool, ctrl_fast: bool, l0_replay: bool) !*Runner {
+    pub fn initTp(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, max_len: usize, tp: usize, want_mtp: bool, chunk_cap_in: usize, host_cache: bool, ctrl_fast: bool, tp_sp_hc: bool, l0_replay: bool) !*Runner {
         const model = try ld.geometry.read(gpa, io, dir);
         const chunk_cap = @min(@max(chunk_cap_in, ld.chunk_rows), st.maxChunkRows(model));
         const shp = try TpShape.forModel(model, tp);
@@ -173,7 +177,7 @@ pub const Runner = struct {
             }
         }
         for (0..tp) |rk| r.gpus[rk] = r.devs[rk].g;
-        if (graph.armed(l0_replay, tp)) try graph.initRunner(r);
+        if (graph.armed(l0_replay, tp, model.format)) try graph.initRunner(r);
 
         // Allocate built-in `own` sequence
         r.own = try r.initSeqValue(max_len);
@@ -188,6 +192,8 @@ pub const Runner = struct {
         @import("xpu_host_cache_fast.zig").deinit(r);
         r.syncAll() catch {};
         r.graphs.deinit(graph.dropper(r));
+        @import("xpu_gdn_chunk.zig").deinitRunner(r);
+        ple_async.deinitRunner(r);
         for (0..r.tp) |rk| r.devs[rk].deinit();
         r.ngram.deinit();
         if (r.draft_ids.len > 0) r.gpa.free(r.draft_ids);
@@ -248,7 +254,7 @@ pub const Runner = struct {
         const graphed = r.df == null and graph.conditions(r, rows, save_prompt_streams != null).usable() and try graph.runPass(r, s, ids, inplace, logits_mode, pos0);
         if (!graphed) try r.passBody(s, ids, inplace, logits_mode, save_prompt_streams, pos0, false);
         r.last_rows = if (logits_mode == .none) 0 else if (logits_mode == .last) 1 else @intCast(rows);
-        if (inplace) if (r.df) |df| try df.absorb(&r.devs[0], &s.df, df.taps, pos0, rows, df.skip_below);
+        if (inplace) if (r.df) |df| try df.absorb(&r.devs[0], &s.df, df.taps, pos0, ids, df.skip_below);
         if (inplace) s.pos += @intCast(rows);
         s.win_open = !inplace;
     }
@@ -256,6 +262,8 @@ pub const Runner = struct {
     pub fn passBody(r: *Runner, s: *Seq, ids: []const u32, inplace: bool, logits_mode: LogitsMode, save_prompt_streams: ?[max_tp]*anyopaque, pos0: usize, comptime graph_rec: bool) !void {
         const rows = ids.len;
         const df_pass = if (!graph_rec) (if (r.df) |df| df.passTaps(&s.df, inplace, pos0, rows) else null) else null;
+        const ple_slot = if (!graph_rec) try ple_async.beginChunk(r, s, ids, pos0) else null;
+        errdefer if (!graph_rec) if (r.ple_async) |pa| pa.discardPending();
         if (!graph_rec) for (ids, 0..) |tok, i| {
             r.host_ids[i] = @intCast(tok);
         };
@@ -294,8 +302,9 @@ pub const Runner = struct {
             for (0..r.tp) |rk| try r.devs[rk].launch(r.devs[rk].k.hc_writeback_only, .{ .x = @intCast(rows), .y = r.shp.model.hidden / 256 }, .{ r.acts[rk].h, r.acts[rk].branch, r.acts[rk].inj, @as(i32, 1) });
         }
 
-        if (!graph_rec) try r.ngram.rows(&s.history, ids, r.host_ple[0 .. rows * r.shp.model.hidden]);
-        for (0..r.tp) |rk| {
+        if (!graph_rec) {
+            try ple_async.finishChunk(r, s, ple_slot, ids, pos0, inplace);
+        } else for (0..r.tp) |rk| {
             try r.devs[rk].copy(r.acts[rk].ple_emb, r.host_ple.ptr, rows * r.shp.model.hidden * 2);
             try r.pleRank(rk, &r.weights[rk].layers[1], &s.ranks[rk], rows, inplace);
         }
