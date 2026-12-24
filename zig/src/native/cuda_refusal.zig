@@ -52,7 +52,7 @@ pub fn backend(o: api.Open) ?[]const u8 {
     if (@import("disk_spill.zig").refusal(o, "")) |why| return why;
     if (o.rope_yarn != null and !std.mem.eql(u8, o.model_type, "qwen3_5") and !std.mem.eql(u8, o.model_type, "qwen3_5_moe") and !std.mem.eql(u8, o.model_type, "sensenova_loop"))
         return "--rope-yarn: this CUDA family has no YaRN rope; serve it without --rope-yarn";
-    if (@import("cuda_share.zig").explicitRefusal(o)) |why| return why;
+    if (@import("cuda_share_refusal.zig").explicitRefusal(o)) |why| return why;
     if (o.learn != null and !o.learn_conversations) return "--learn learns shared prompt prefixes on Macs only; CUDA keeps conversation states on disk with --learn-conversations: serve with it, or without --learn, --learn-dir or --learn-gib";
     if (o.speed_up != null) return "--speed-up links two Macs: serve without --speed-up on CUDA";
     if (o.prompt_cache_over_cap) return "--prompt-cache-over-cap lifts a Mac's 70% cap: on CUDA the prompt cache takes at most the memory the weights and streams leave, so serve without it";
