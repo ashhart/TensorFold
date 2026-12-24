@@ -40,6 +40,7 @@ pub fn Session(comptime M: type) type {
         pool: ?M.objc.Pool = null,
         pending: std.ArrayList(Pending) = .empty,
         failed: bool = false,
+        stopped: bool = false,
         epochs: queue_epoch.EpochTracker = .{},
         active_epoch: u64 = 0,
         next_seq: u64 = 0,
@@ -76,6 +77,7 @@ pub fn Session(comptime M: type) type {
         fn ensureHealthy(s: *const Self) !void {
             if (s.epochs.isQuarantined()) return error.MetalQueueQuarantined;
             if (s.failed or s.epochs.state == .faulted) return error.MetalDeviceFailed;
+            if (s.stopped) return error.MetalSessionStopped;
         }
 
         pub fn begin(s: *Self) !void {
@@ -327,6 +329,12 @@ pub fn Session(comptime M: type) type {
             try s.ensureHealthy();
         }
 
+        /// After the owner joins: forbid further encoding and prove retirement without clearing a reported fault.
+        pub fn drainForTeardown(s: *Self) !void {
+            s.stopped = true;
+            return s.drainRetained();
+        }
+
         fn drainRetained(s: *Self) !void {
             if (s.active != null) return error.MetalCommandUnsubmitted;
             try s.retire(true);
@@ -340,6 +348,7 @@ pub fn Session(comptime M: type) type {
 
         /// As recover, with an explicit monotonic timestamp for deterministic circuit-breaker testing.
         pub fn recoverAt(s: *Self, new_queue: M.Queue, residency_rebind_hook: ?RebindHook, now_ns: u64) !u64 {
+            if (s.stopped) return error.MetalSessionStopped;
             if (s.epochs.state == .active) return error.MetalQueueNotFaulted;
             try s.epochs.checkRecoveryAllowed(now_ns);
             s.discard();

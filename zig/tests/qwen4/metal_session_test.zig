@@ -2,7 +2,9 @@
 const std = @import("std");
 const a = std.testing.allocator;
 const T = std.testing;
-const Fake = struct {
+pub const Fake = struct {
+    pub const CommandSession = @import("metal").CommandSessionFor(@This());
+    pub const Device = struct { id: usize = 1 };
     const Event = enum { compute, end_compute, blit, copy, fill, end_blit, commit };
     var events: [64]Event = undefined;
     var used: usize = 0;
@@ -12,16 +14,16 @@ const Fake = struct {
     var refs: [16]usize = @splat(0);
     var autoreleased: [16]bool = @splat(false);
     var done: [16]bool = @splat(false);
-    var bad: [16]bool = @splat(false);
+    pub var bad: [16]bool = @splat(false);
     var compute_open = false;
     var blit_open = false;
     var can_complete = true;
-    var never_signals = false; // a GPU that stopped signalling: a bounded wait runs out
+    pub var never_signals = false; // a GPU that stopped signalling: a bounded wait runs out
     fn log(e: Event) void {
         events[used] = e;
         used += 1;
     }
-    fn reset() void {
+    pub fn reset() void {
         used = 0;
         made = 0;
         pools = 0;
@@ -35,8 +37,20 @@ const Fake = struct {
         can_complete = true;
         never_signals = false;
     }
-    pub const Buffer = struct {};
+    pub const Buffer = struct {
+        pub fn deviceId(_: Buffer) usize {
+            return 1;
+        }
+        pub fn length(_: Buffer) usize {
+            return 64;
+        }
+    };
     pub const objc = struct {
+        pub const Id = usize;
+        pub fn msg(comptime R: type, id: Id, comptime selector: [:0]const u8, _: anytype) R {
+            std.debug.assert(std.mem.eql(u8, selector, "device"));
+            return id;
+        }
         pub const Pool = struct {
             first: usize,
             pub fn push() Pool {
@@ -53,6 +67,7 @@ const Fake = struct {
         };
     };
     pub const Queue = struct {
+        id: usize = 1,
         pub fn commandBuffer(_: Queue) CommandBuffer {
             const i = made;
             made += 1;
@@ -128,7 +143,7 @@ const Fake = struct {
         }
     };
 };
-const Session = @import("metal").CommandSessionFor(Fake);
+const Session = Fake.CommandSession;
 test "Metal session: compute and blit stay in one ordered buffer without host waits" {
     Fake.reset();
     var s = Session.init(a, .{});
@@ -176,6 +191,88 @@ test "Metal session: a later successful empty buffer cannot hide an earlier devi
     try T.expectError(error.MetalDeviceFailed, s.begin());
     try s.deinit();
 }
+const Storage = @import("../../src/families/qwen4/metal_storage.zig").Backend(Fake);
+
+test "Metal session: stopped storage reports a new fault once and never revives the failed session" {
+    Fake.reset();
+    var s = Session.init(a, .{});
+    defer s.deinit() catch unreachable;
+    var b: Storage = .{ .device = .{}, .queue = .{}, .commands = &s };
+    const epoch = s.currentEpoch();
+    try b.zero(.{}, 0, 64);
+    Fake.bad[0] = true;
+    try T.expectError(error.MetalDeviceFailed, b.drainForTeardown());
+    try T.expectEqual(0, Fake.refs[0]);
+    try b.drainForTeardown();
+    try b.drain();
+    try T.expect(s.failed and s.epochState() == .faulted);
+    try T.expectEqual(epoch, s.currentEpoch());
+    try T.expectEqualStrings("planted", s.lastFault().?.reasonText());
+    try T.expectError(error.MetalDeviceFailed, s.drain());
+    try T.expectError(error.MetalDeviceFailed, s.begin());
+    try T.expectError(error.MetalDeviceFailed, s.submit());
+    try T.expectError(error.MetalSessionStopped, s.recoverAt(.{}, null, 1));
+    try T.expectEqual(1, Fake.made);
+}
+
+test "Metal session: teardown refuses an open command and retains incomplete and timed out work" {
+    Fake.reset();
+    var s = Session.init(a, .{});
+    defer s.deinit() catch unreachable;
+    var b: Storage = .{ .device = .{}, .queue = .{}, .commands = &s };
+    try s.zero(.{}, 0, 64);
+    try s.begin();
+    _ = try s.encoder();
+    try T.expectError(error.MetalCommandUnsubmitted, b.drainForTeardown());
+    try T.expectEqual(0, Fake.waits);
+    try T.expectError(error.MetalSessionStopped, s.encoder());
+    try T.expectError(error.MetalSessionStopped, s.submit());
+    s.discard();
+    Fake.can_complete = false;
+    try T.expectError(error.MetalCommandIncomplete, b.drain());
+    Fake.never_signals = true;
+    try T.expectError(error.MetalCommandTimeout, b.drainForTeardown());
+    try T.expectEqual(1, Fake.refs[0]);
+    try T.expectEqual(1, s.pending.items.len);
+    Fake.never_signals = false;
+    Fake.done[0] = true;
+    try b.drain();
+    try T.expectEqual(0, Fake.refs[0]);
+    try T.expectEqual(0, s.pending.items.len);
+    try T.expectError(error.MetalDeviceFailed, s.drain());
+}
+
+test "Metal session: even a clean teardown closes encoding and preserves queue context checks" {
+    Fake.reset();
+    var s = Session.init(a, .{});
+    defer s.deinit() catch unreachable;
+    var b: Storage = .{ .device = .{}, .queue = .{}, .commands = &s };
+    try b.copy(.{}, 0, .{}, 0, 64);
+    try b.drain();
+    try s.begin();
+    try s.submit();
+    try b.drainForTeardown();
+    try b.drain();
+    try T.expectEqual(0, Fake.refs[0] + Fake.refs[1]);
+    try T.expectError(error.Qwen4StorageStopped, b.copy(.{}, 0, .{}, 0, 64));
+    try T.expectError(error.Qwen4StorageStopped, b.zero(.{}, 0, 64));
+    try T.expectError(error.MetalSessionStopped, s.begin());
+    try T.expectEqual(2, Fake.made);
+    b.queue.id = 2;
+    try T.expectError(error.Qwen4DeviceContext, b.drain());
+}
+
+test "Metal session: storage without a session still waits on a queue fence during teardown" {
+    Fake.reset();
+    var b: Storage = .{ .device = .{}, .queue = .{} };
+    try b.drainForTeardown();
+    Fake.bad[1] = true;
+    try T.expectError(error.Qwen4DeviceFailed, b.drain());
+    try T.expectEqual(2, Fake.waits);
+    try T.expectEqual(0, Fake.refs[0] + Fake.refs[1]);
+    try T.expectError(error.Qwen4StorageStopped, b.zero(.{}, 0, 64));
+}
+
 test "Metal session: incomplete drains retain buffers; a retry releases only after completion" {
     Fake.reset();
     var s = Session.init(a, .{});
