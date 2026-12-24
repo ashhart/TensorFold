@@ -62,6 +62,7 @@ pub const Kernels = struct {
     attn_reduce: mtl.Pipeline,
     attn_prefill: mtl.Pipeline,
     attn_prefill_nax: ?mtl.Pipeline = null,
+    attn_prefill_nax_full: ?mtl.Pipeline = null,
     tree: tree_k.Pipelines,
     exl3_fuse: ?exl3_fuse_mod.Pipelines = null,
 
@@ -75,14 +76,8 @@ pub const Kernels = struct {
 
     pub fn init(dev: mtl.Device, lib: mtl.Library) !Kernels {
         var k: Kernels = undefined;
-        const bnames = [_][:0]const u8{
-            "mg_bf16_gemv_bf16_r1", "mg_bf16_gemv_bf16_r2", "mg_bf16_gemv_bf16_r3",
-            "mg_bf16_gemv_bf16_r4", "mg_bf16_gemv_bf16_r5",
-        };
-        const fnames = [_][:0]const u8{
-            "mg_bf16_gemv_f32_r1", "mg_bf16_gemv_f32_r2", "mg_bf16_gemv_f32_r3",
-            "mg_bf16_gemv_f32_r4", "mg_bf16_gemv_f32_r5",
-        };
+        const bnames = [_][:0]const u8{ "mg_bf16_gemv_bf16_r1", "mg_bf16_gemv_bf16_r2", "mg_bf16_gemv_bf16_r3", "mg_bf16_gemv_bf16_r4", "mg_bf16_gemv_bf16_r5" };
+        const fnames = [_][:0]const u8{ "mg_bf16_gemv_f32_r1", "mg_bf16_gemv_f32_r2", "mg_bf16_gemv_f32_r3", "mg_bf16_gemv_f32_r4", "mg_bf16_gemv_f32_r5" };
         for (0..5) |i| {
             k.gemv_bf16[i] = try pipe(dev, lib, bnames[i]);
             k.gemv_f32[i] = try pipe(dev, lib, fnames[i]);
@@ -126,6 +121,7 @@ pub const Kernels = struct {
         k.attn_reduce = try pipe(dev, lib, "mg_attn_reduce");
         k.attn_prefill = try pipe(dev, lib, "mg_attn_prefill");
         k.attn_prefill_nax = if (use_nax) optPipe(dev, lib, "mg_attn_prefill_nax") else null;
+        k.attn_prefill_nax_full = if (use_nax) optPipe(dev, lib, "mg_attn_prefill_nax_full") else null;
         k.tree = try tree_k.Pipelines.init(dev, lib);
         k.exl3_fuse = exl3_fuse_mod.Pipelines.init(dev, lib) catch null;
         return k;
@@ -170,6 +166,7 @@ pub const Kernels = struct {
         k.attn_reduce.deinit();
         k.attn_prefill.deinit();
         if (k.attn_prefill_nax) |p| p.deinit();
+        if (k.attn_prefill_nax_full) |p| p.deinit();
         k.tree.deinit();
         if (k.exl3_fuse) |*p| p.deinit();
     }
@@ -447,8 +444,9 @@ pub const Kernels = struct {
         e.setBuffer(out.buf, out.off, 5);
         e.setValue(a, 6);
         if (a.n_heads == a.n_kv * 16 and a.head_dim == 128) {
-            if (k.attn_prefill_nax) |p| {
-                e.setPipeline(p);
+            const p = if (a.ring_mask == 0) (k.attn_prefill_nax_full orelse k.attn_prefill_nax) else k.attn_prefill_nax;
+            if (p) |pipe_nax| {
+                e.setPipeline(pipe_nax);
                 e.dispatchGroups(mtl.Size.of(a.n_kv, ceilDiv(a.rows, 2), 1), mtl.Size.of(128, 1, 1));
                 return;
             }
