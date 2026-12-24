@@ -13,6 +13,8 @@ test "Qwen4 lanes: CUDA wide prompt opt-in is strict and requires a complete run
     const G = struct {
         last_state_only: bool = false,
         loaded: bool = true,
+        prompt: ?u8 = 1,
+        prompt_active: bool = false,
         pub fn supportsLastStateOnly(g: *const @This()) bool {
             return g.loaded;
         }
@@ -20,10 +22,17 @@ test "Qwen4 lanes: CUDA wide prompt opt-in is strict and requires a complete run
     var e: struct {
         o: admission.Options = .{ .capacity = 512, .prefill_window = prompt.window, .budget = 1 },
         gpu: G = .{},
+        c: struct { quant: struct { mode: enum { fp8_block, modelopt } = .fp8_block } = .{} } = .{},
         loop4hc: ?u8 = null,
         hc_cascade: ?u8 = null,
         trace: ?u8 = null,
     } = .{};
+    prompt.activate(&e.gpu, true, true);
+    try t.expect(e.gpu.last_state_only and e.gpu.prompt_active);
+    prompt.activate(&e.gpu, true, false);
+    try t.expect(e.gpu.last_state_only and !e.gpu.prompt_active);
+    prompt.activate(&e.gpu, false, false);
+    try t.expect(!e.gpu.last_state_only and !e.gpu.prompt_active);
     var empty: struct {} = .{};
     try t.expectError(error.UnsupportedQwen4, prompt.require(&empty, true, &p));
     try t.expectError(error.UnsupportedQwen4, prompt.require(&e.gpu, false, &p));
@@ -46,6 +55,11 @@ test "Qwen4 lanes: CUDA wide prompt opt-in is strict and requires a complete run
     try t.expect(try prompt.lastOnly(&e, one, .none, true, &p));
     e.gpu.loaded = false;
     try t.expectError(error.UnsupportedQwen4, prompt.lastOnly(&e, one, .none, true, &p));
+    e.gpu.loaded = true;
+    e.gpu.prompt = null;
+    try t.expectError(error.UnsupportedQwen4, prompt.require(&e.gpu, true, &p));
+    e.c.quant.mode = .modelopt;
+    try t.expect(!try prompt.lastOnly(&e, one, .none, true, &p));
     e.o.prefill_window = 0;
     try t.expect(!try prompt.lastOnly(&e, one, .none, true, &p));
 }
@@ -60,7 +74,7 @@ test "Qwen4 lanes: CUDA prompt admission charges scratch without growing verific
     var o: admission.Options = .{ .capacity = c.context, .streams = 4, .budget = std.math.maxInt(u64) };
     const base = try admission.Plan.make(&c, .cuda, 0, o, &p);
     o.prefill_window = prompt.window;
-    try t.expectError(error.UnsupportedQwen4, admission.Plan.make(&c, .cuda, 0, o, &p));
+    try t.expectError(error.UnsupportedQwen4, prompt.check(&c, &p));
     c.quant.mode = .fp8_block;
     for ([_]usize{ 512, 1024, 2048, 4096, 8192 }) |n| {
         o.prefill_window = n;

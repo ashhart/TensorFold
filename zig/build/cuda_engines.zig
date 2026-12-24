@@ -110,6 +110,7 @@ pub fn engines(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
     const api = qwen35.import_table.get("engine_api").?; // family()'s, so the server and qwen3_5 share one
     const canon = canonModule(b, target, optimize);
     const qwen4 = @import("qwen4.zig").module(b, target, optimize, core);
+    @import("qwen_contract.zig").q4wide(b, qwen4, cuda);
     const dense = @import("cuda_dense.zig").module(b, target, optimize, cuda, core, lanes, qwen4.import_table.get("qwen27_dflash").?);
     const verbs = @import("tp.zig").verbsModule(b, target, optimize);
     const glm = glmCudaShared(b, target, optimize, cuda, core, lanes, heat, api, canon, verbs);

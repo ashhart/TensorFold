@@ -14,6 +14,7 @@ pub fn Kernels(comptime C: type) type {
         single: [single_kinds.len]C.Function,
         scalar: C.Function,
         experts: C.Module,
+        fp8: if (@hasDecl(C, "experts")) C.experts.Fp8Experts else void = undefined,
         gdn: Gdn,
 
         pub fn load(g: anytype) !Self {
@@ -48,8 +49,7 @@ pub fn Kernels(comptime C: type) type {
                 fp.fns[1][@backingInt(epi)] = f;
                 fp.resident[1][@backingInt(epi)] = active * sms;
             }
-            moe.kernels.fp8g = fp;
-            return .{ .dense = dense, .project = project, .single = single, .scalar = projection.fns[0], .experts = experts, .gdn = gdn };
+            return .{ .dense = dense, .project = project, .single = single, .scalar = projection.fns[0], .experts = experts, .fp8 = fp, .gdn = gdn };
         }
 
         pub fn unload(k: *Self) void {
