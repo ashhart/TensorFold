@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- `glm`: add strict fail-closed GLM-5.4 (`glm_loop`) config reader and named unserved refusal across `info`, `plan`, `pull`, and CUDA open (#11559, refs #11549).
+
 - metal: extract shared kv_snapshot helpers for private-buffer KV snapshots (#10903). Thanks to @lxman.
 
 - dsv41(metal): exact S=16 mv_mma tiling and prefill-isolated turbo CSA2 NAX (#11134)
