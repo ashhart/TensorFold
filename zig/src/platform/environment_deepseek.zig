@@ -135,7 +135,7 @@ fn Rules(comptime Rule: type) type {
             .{ .name = "TF_DSV41_KV_SPLIT_COMPACT", .scope = .dsv41, .kind = .word, .words = &.{ "0", "off", "no", "false", "1", "on", "yes", "true", "force" }, .word_values = &.{ 0, 0, 0, 0, 1, 1, 1, 1, 2 }, .fold = true, .trim = " \t", .forms = "0 or off or no or false or 1 or on or yes or true or force" },
             .{ .name = "TF_DSV41_PREFILL_CHUNK", .scope = .dsv41, .kind = .u32, .min = 32, .max = 4096, .step = 16, .trim = " ", .forms = "a whole count 32..4096, a multiple of 16 (default automatic)" },
             .{ .name = "TF_DSV41_CALIB_BUDGET_MS", .scope = .dsv41, .kind = .u32, .trim = " \t\r\n", .max = 600000, .forms = "whole milliseconds from 0 to 600000 (0: no limit)" },
-            .{ .name = "TF_DSV41_RELEASE_PREVIEW", .scope = .dsv41, .kind = .flag, .forms = "0 or 1" },
+            .{ .name = "TF_DSV41_RELEASE_PREVIEW", .scope = .dsv41, .kind = .flag, .forms = "0 or 1 (default 1)" },
         };
     };
 }
