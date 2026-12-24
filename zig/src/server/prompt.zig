@@ -170,13 +170,18 @@ test "hiddenTools: a list of strings from the request fields or the whole body, 
     }
 }
 
+/// Hy4's off switch replaces even an explicit effort. Other templates keep the request's choice.
+pub fn offEffort(srv: *const Server, cx: *const Cx) ?[]const u8 {
+    return if (srv.text.hy4_no_think) "no_think" else cx.named_effort;
+}
+
 /// The template switches a request renders with.
 pub fn renderOptions(srv: *const Server, cx: *const Cx, tools: []const Value, thinking: bool, effort: ?[]const u8, generation: bool) model_text.RenderOptions {
     return .{
         .tools = if (tools.len > 0) Value{ .array = @constCast(tools) } else null,
         .add_generation_prompt = generation,
         .enable_thinking = thinking,
-        .reasoning_effort = if (thinking) effort else if (srv.text.hy4_no_think) "no_think" else cx.named_effort orelse srv.off_effort,
+        .reasoning_effort = if (thinking) effort else offEffort(srv, cx) orelse srv.off_effort,
         .clear_thinking = cx.clear_thinking,
         .tool_choice = cx.template_fields.get("tool_choice"),
         .response_format = cx.template_fields.get("response_format"),
