@@ -43,9 +43,14 @@ test "head screen: exact 4b+4b cascade matches full exl3.linear argmax bit-for-b
     for (0..k) |i| eye[i * k + i] = 0x3c00;
     var deye = try t.upload(eye);
     defer deye.free();
+    const ones = try gpa.alloc(u16, n);
+    defer gpa.free(ones);
+    @memset(ones, 0x3c00);
+    var dones = try t.upload(ones);
+    defer dones.free();
     var dw = try t.alloc(128 * n * 4);
     defer dw.free();
-    var dwsq = try t.alloc(n * 4);
+    var dwsq = try t.alloc(sl.wsqBytes(n));
     defer dwsq.free();
     var dcodes4 = try t.alloc(sl.code4Bytes(k, n));
     defer dcodes4.free();
@@ -71,7 +76,7 @@ test "head screen: exact 4b+4b cascade matches full exl3.linear argmax bit-for-b
         .enorm4 = at(denorm4),
         .enorm6 = at(denorm6),
     };
-    try sl.build(&t.on, at(deye), at(dw), at(dwsq), head, planes, k, t.stream.handle);
+    try sl.build(&t.on, at(deye), at(dw), at(dwsq), at(dones), head, planes, k, t.stream.handle);
 
     // Test both normal hot=8 and tiny hot=1 (forces Stage 2 + surv_list to catch missed true argmax!).
     for ([_]usize{ 8, 1 }) |hot| {
@@ -235,98 +240,6 @@ test "head screen: exact 4b+4b cascade matches full exl3.linear argmax bit-for-b
     }
 }
 
-test "head screen 2b: fast drafter screen and draft_topk match exl3.linear bit-exact across M=1,3,8,17" {
-    const t = try Rig.open(1 << 20);
-    defer t.close();
-    if (!t.on.dense.wmma12) return error.SkipZigTest;
-    var rng: rig.Rng = .{ .state = 0x2B5C };
-    const k: usize = 512;
-    const n: usize = 128 * 32;
-    const nb = n / 128;
-    const hot: usize = 8;
-    const topk: usize = 8;
-    const w16 = fmt.Width{ .halves = 16 };
-    const suh = try exl3_test.randomHalves(&rng, k);
-    defer gpa.free(suh);
-    const svh = try exl3_test.randomHalves(&rng, n);
-    defer gpa.free(svh);
-    const words = try exl3_test.randomTrellis(&rng, w16, k, n);
-    defer gpa.free(words);
-    var dsuh = try t.upload(suh);
-    defer dsuh.free();
-    var dsvh = try t.upload(svh);
-    defer dsvh.free();
-    var dtr = try t.upload(words);
-    defer dtr.free();
-    const tr = exl3.stored(at(dtr), 16, n);
-    const eye = try gpa.alloc(u16, k * k);
-    defer gpa.free(eye);
-    @memset(eye, 0);
-    for (0..k) |i| eye[i * k + i] = 0x3c00;
-    var deye = try t.upload(eye);
-    defer deye.free();
-    var dw = try t.alloc(128 * n * 4);
-    defer dw.free();
-    var dcodes = try t.alloc(sl.code2Bytes(k, n));
-    defer dcodes.free();
-    var dscales = try t.alloc(sl.scaleBytes(k, n));
-    defer dscales.free();
-    const head: sl.Head = .{ .t = tr, .svh = at(dsvh), .y = 0, .n = n };
-    try sl.build2b(&t.on, at(deye), at(dw), head, at(dcodes), at(dscales), k, t.stream.handle);
-
-    for ([_]usize{ 1, 3, 8, 17 }) |rows| {
-        const x = try gpa.alloc(u16, rows * k);
-        defer gpa.free(x);
-        for (x) |*v| v.* = rig.bf16Bits(@floatCast(rng.normal()));
-        var dx = try t.upload(x);
-        defer dx.free();
-        var dxh = try t.alloc(rows * k * 2);
-        defer dxh.free();
-        var dref = try t.alloc(rows * n * 2);
-        defer dref.free();
-        var dy = try t.alloc(rows * n * 2);
-        defer dy.free();
-        var dbmax = try t.alloc(rows * nb * 4);
-        defer dbmax.free();
-        var dlist = try t.alloc(rows * hot * 4);
-        defer dlist.free();
-        var dids = try t.alloc(rows * topk * 4);
-        defer dids.free();
-        var dvals = try t.alloc(rows * topk * 2);
-        defer dvals.free();
-        try exl3.rotIn(&t.on, at(dx), 2, at(dsuh), at(dxh), rows, k, t.stream.handle);
-        try exl3.linear(&t.on, at(dxh), tr, at(dsvh), at(dref), 2, rows, k, n, t.stream.handle);
-        try sl.screen2b(&t.on, .{ .xh = at(dxh), .codes = at(dcodes), .scales = at(dscales), .y = at(dy), .bmax = at(dbmax), .y_kind = 2, .m = @intCast(rows), .k = @intCast(k), .n = @intCast(n) }, t.stream.handle);
-        try sl.pick(&t.on, at(dbmax), at(dlist), rows, nb, hot, t.stream.handle);
-        var part = head;
-        part.y = at(dy);
-        try sl.project(&t.on, at(dxh), part, 2, rows, k, at(dlist), rows * hot, t.stream.handle);
-        try sl.draftTopk(&t.on, at(dy), at(dlist), rows, n, hot, topk, at(dids), at(dvals), t.stream.handle);
-        try t.stream.synchronize();
-
-        const ref = try rig.download(u16, dref);
-        defer gpa.free(ref);
-        const got = try rig.download(u16, dy);
-        defer gpa.free(got);
-        const list = try rig.download(i32, dlist);
-        defer gpa.free(list);
-        const ids = try rig.download(i32, dids);
-        defer gpa.free(ids);
-        const vals = try rig.download(u16, dvals);
-        defer gpa.free(vals);
-        for (0..rows) |r| {
-            for (list[r * hot ..][0..hot]) |b| {
-                const base = r * n + @as(usize, @intCast(b)) * 128;
-                try std.testing.expectEqualSlices(u16, ref[base..][0..128], got[base..][0..128]);
-            }
-            for (0..topk) |j| {
-                const id: usize = @intCast(ids[r * topk + j]);
-                try std.testing.expectEqual(ref[r * n + id], vals[r * topk + j]);
-            }
-        }
-    }
-}
-
 test "head screen: exact top-k threshold (k_req > 1) matches full exl3.linear top-k set and values bit-for-bit" {
     const t = try Rig.open(1 << 20);
     defer t.close();
@@ -357,9 +270,14 @@ test "head screen: exact top-k threshold (k_req > 1) matches full exl3.linear to
     for (0..k) |i| eye[i * k + i] = 0x3c00;
     var deye = try t.upload(eye);
     defer deye.free();
+    const ones = try gpa.alloc(u16, n);
+    defer gpa.free(ones);
+    @memset(ones, 0x3c00);
+    var dones = try t.upload(ones);
+    defer dones.free();
     var dw = try t.alloc(128 * n * 4);
     defer dw.free();
-    var dwsq = try t.alloc(n * 4);
+    var dwsq = try t.alloc(sl.wsqBytes(n));
     defer dwsq.free();
     var dcodes4 = try t.alloc(sl.code4Bytes(k, n));
     defer dcodes4.free();
@@ -382,7 +300,7 @@ test "head screen: exact top-k threshold (k_req > 1) matches full exl3.linear to
         .enorm4 = at(denorm4),
         .enorm6 = at(denorm6),
     };
-    try sl.build(&t.on, at(deye), at(dw), at(dwsq), head, planes, k, t.stream.handle);
+    try sl.build(&t.on, at(deye), at(dw), at(dwsq), at(dones), head, planes, k, t.stream.handle);
 
     const rows: usize = 4;
     const k_reqs = [_]i32{ 1, 20, 5, 32 };
