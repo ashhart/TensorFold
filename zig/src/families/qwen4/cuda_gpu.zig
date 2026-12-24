@@ -77,6 +77,8 @@ pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
         ple_readahead: bool = true,
         /// TF_QWEN4_PLE_HOST_MIB: the cap on mapped PLE table pages row reads keep resident (null: unbounded).
         ple_bound: ?*@import("ple_bound.zig").Bound = null,
+        /// The wide prompt's early PLE rows (cuda_prompt_rows.zig); null until the first eligible prompt.
+        prompt_rows: ?*@import("cuda_prompt_rows.zig").Work = null,
         rope: ?C.DeviceBuffer = null,
         pack_columns: ?C.Function = null,
         wide_x: ?C.DeviceBuffer = null, // Reusable input scratch.
@@ -253,6 +255,7 @@ pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
             if (g.regrouped_a) |a| g.regrouped.deinit(a);
             if (g.marks) |*m| for (m) |*e| e.deinit();
             if (g.ple_bound) |bound| bound.destroy();
+            if (g.prompt_rows) |work| work.destroy();
             g.* = undefined;
         }
         pub fn close(g: *Self) !void {

@@ -386,6 +386,8 @@ pub fn Engine(comptime G: type) type {
                 e.gpu.discard();
             }
             try e.scratch.rewind(0);
+            const early = @import("cuda_prompt_rows.zig").begin(e, items, tokens, cuda_prompt, p);
+            defer @import("cuda_prompt_rows.zig").end(early);
             try batch.begin();
             const Ops = @import("gpu_ops.zig").Ops(G);
             var patches: [64]Ops.EmbedPatch = undefined;
