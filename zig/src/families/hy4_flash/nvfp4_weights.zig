@@ -11,7 +11,11 @@ pub const group = 16;
 pub fn checkQuant(a: std.mem.Allocator, bytes: []const u8) !void {
     const parsed = std.json.parseFromSlice(std.json.Value, a, bytes, .{}) catch return error.UnsupportedHy4Quant;
     defer parsed.deinit();
-    const root = if (parsed.value == .object) parsed.value.object else return error.UnsupportedHy4Quant;
+    _ = try checkedObject(parsed.value);
+}
+
+pub fn checkedObject(value: std.json.Value) !std.json.ObjectMap {
+    const root = if (value == .object) value.object else return error.UnsupportedHy4Quant;
     const q = root.get("quantization") orelse return error.UnsupportedHy4Quant;
     if (q != .object) return error.UnsupportedHy4Quant;
     const algo = q.object.get("quant_algo") orelse return error.UnsupportedHy4Quant;
@@ -19,6 +23,7 @@ pub fn checkQuant(a: std.mem.Allocator, bytes: []const u8) !void {
     const size = q.object.get("group_size") orelse return error.UnsupportedHy4Quant;
     if (size != .integer or size.integer != group) return error.UnsupportedHy4Quant;
     if (q.object.get("kv_cache_quant_algo")) |kv| if (kv != .null) return error.UnsupportedHy4Quant;
+    return q.object;
 }
 
 fn expect(weights: anytype, prefix: []const u8, name: []const u8, suffix: []const u8, dtype: DType, shape: []const usize) !void {

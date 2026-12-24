@@ -140,13 +140,27 @@ pub fn mlp(w: *Weights, l: names.Layer, c: Config, at: Rank) !weights.Mlp {
         },
         .moe4 => |m| {
             const share = try partition.expert(c, at.rank, at.world);
-            const shared = try ffn(w, m.shared, at);
+            const norm = switch (m.shared) {
+                inline else => |f| f.post_norm,
+            };
+            const shared = switch (m.shared) {
+                .quant => |f| try ffn(w, f, at),
+                .bf16 => |f| blk: {
+                    const rows = try partition.ffn(f.gate.dim(0), at.rank, at.world);
+                    break :blk weights.Ffn{
+                        .gate_up = try w.projPin1(&.{.{ .p = .{ .bf16 = f.gate }, .rows = rows }}, all),
+                        .up = try w.projPin1(&.{.{ .p = .{ .bf16 = f.up }, .rows = rows }}, all),
+                        .down = try w.projPin1(&.{.{ .p = .{ .bf16 = f.down }, .rows = all }}, rows),
+                        .width = rows.len,
+                    };
+                },
+            };
             var h = try hostExperts(w.gpa, m, share);
             defer h.deinit(w.gpa);
             return .{
                 .norm = try w.upload(l.post_attn_norm.bytes),
-                .post_norm = try w.widen(m.shared.post_norm),
-                .post_norm_bf16 = try w.upload(m.shared.post_norm.bytes),
+                .post_norm = try w.widen(norm),
+                .post_norm_bf16 = try w.upload(norm.bytes),
                 .body = .{ .moe = .{
                     .router = try w.upload(m.router.bytes),
                     .router_q = try w.proj(&.{.{ .p = .{ .bf16 = m.router }, .rows = .{ .lo = 0, .len = c.experts } }}, all),

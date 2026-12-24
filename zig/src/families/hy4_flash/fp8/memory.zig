@@ -32,7 +32,7 @@ pub fn expert4Bytes(w: usize, l: usize, scale: Scale) usize {
 
 /// Release: layer 0's attention bf16, later q_b, linear_gate and o_proj e4m3; the NVFP4 build: all bf16.
 fn attnFormat(layer: usize, stored: Stored) Format {
-    return if (layer == 0 or stored == .nvfp4) .bf16 else .fp8;
+    return if (layer == 0 or stored != .fp8) .bf16 else .fp8;
 }
 
 fn attnBytes(c: Config, layer: usize, rank: usize, world: usize, scale: Scale, stored: Stored) !usize {
@@ -54,7 +54,7 @@ fn attnBytes(c: Config, layer: usize, rank: usize, world: usize, scale: Scale, s
 fn swigluBytes(c: Config, width: usize, rank: usize, world: usize, scale: Scale, stored: Stored) !usize {
     const d = c.hidden;
     const s = (try part.ffn(width, rank, world)).len;
-    if (stored == .fp8) return 2 * 3 * s * d + 2 * d;
+    if (stored != .nvfp4) return 2 * 3 * s * d + 2 * d;
     return 2 * lane4Bytes(s, d, scale) + lane4Bytes(d, s, scale) + 2 * d; // gate, up, down
 }
 
@@ -65,7 +65,7 @@ fn ffnBytes(c: Config, layer: usize, rank: usize, world: usize, scale: Scale, st
     const l = c.latent;
     var n: usize = 2 * c.experts * d + 4 * c.experts + 2 * 2 * l * d; // router, its bias, latent down and up
     n += try swigluBytes(c, c.shared_width, rank, world, scale, stored); // shared expert, combine_output_norm
-    if (stored == .nvfp4) return n + c.experts * expert4Bytes(w, l, scale);
+    if (stored != .fp8) return n + c.experts * expert4Bytes(w, l, scale);
     return n + c.experts * (projBytes(.fp8, 2 * w, l, scale) + projBytes(.fp8, l, w, scale));
 }
 
