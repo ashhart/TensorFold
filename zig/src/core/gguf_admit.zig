@@ -316,8 +316,12 @@ fn checkDenseLayer(a: Allocator, doc: *const g.Document, info: Admitted, layer: 
     try checkOptionalBias(a, doc, std.fmt.bufPrint(&buf, "blk.{d}.attn_k.bias", .{layer}) catch unreachable, kv_dim, problem);
     try checkOptionalBias(a, doc, std.fmt.bufPrint(&buf, "blk.{d}.attn_v.bias", .{layer}) catch unreachable, kv_dim, problem);
     try checkOptionalBias(a, doc, std.fmt.bufPrint(&buf, "blk.{d}.attn_output.bias", .{layer}) catch unreachable, info.hidden, problem);
-    try checkOptionalBias(a, doc, std.fmt.bufPrint(&buf, "blk.{d}.attn_q_norm.weight", .{layer}) catch unreachable, info.head_dim, problem);
-    try checkOptionalBias(a, doc, std.fmt.bufPrint(&buf, "blk.{d}.attn_k_norm.weight", .{layer}) catch unreachable, info.head_dim, problem);
+    // The forward pass skips an absent q/k norm, so Qwen3 must carry both; other dense families may omit them.
+    for ([_][]const u8{ "attn_q_norm.weight", "attn_k_norm.weight" }) |suffix| {
+        const name = std.fmt.bufPrint(&buf, "blk.{d}.{s}", .{ layer, suffix }) catch unreachable;
+        if (info.architecture == .qwen3 or doc.getTensor(name) != null)
+            _ = try requireTensor1D(a, doc, name, info.head_dim, problem);
+    }
 
     if (info.architecture == .qwen3moe) {
         _ = try requireTensor2D(a, doc, std.fmt.bufPrint(&buf, "blk.{d}.ffn_gate_inp.weight", .{layer}) catch unreachable, info.hidden, info.expert_count, problem);

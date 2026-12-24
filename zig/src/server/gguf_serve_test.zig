@@ -165,6 +165,10 @@ fn buildServerGguf(gpa: std.mem.Allocator, arch: []const u8, spm_scores: bool, c
     try addT(a, &descs, &cur, "blk.0.attn_k.weight", &.{ hidden, kv_heads * hd }, .q8_0);
     try addT(a, &descs, &cur, "blk.0.attn_v.weight", &.{ hidden, kv_heads * hd }, .q8_0);
     try addT(a, &descs, &cur, "blk.0.attn_output.weight", &.{ heads * hd, hidden }, .q8_0);
+    if (std.mem.eql(u8, arch, "qwen3")) {
+        try addT(a, &descs, &cur, "blk.0.attn_q_norm.weight", &.{hd}, .f32);
+        try addT(a, &descs, &cur, "blk.0.attn_k_norm.weight", &.{hd}, .f32);
+    }
     try addT(a, &descs, &cur, "blk.0.ffn_gate.weight", &.{ hidden, inter }, .q8_0);
     try addT(a, &descs, &cur, "blk.0.ffn_up.weight", &.{ hidden, inter }, .q8_0);
     try addT(a, &descs, &cur, "blk.0.ffn_down.weight", &.{ inter, hidden }, .q8_0);

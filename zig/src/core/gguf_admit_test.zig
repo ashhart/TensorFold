@@ -98,6 +98,8 @@ pub const DenseSpec = struct {
     norm_kind: g.TensorKind = .f32,
     tied: bool = false,
     qk_norm: bool = false,
+    /// Full name of one tensor to leave out; its data range stays behind as a gap.
+    omit: ?[]const u8 = null,
     rope_scaling: ?g.Value = null,
     rope_factor: ?g.Value = null,
     sliding_window: ?g.Value = null,
@@ -206,6 +208,12 @@ pub fn buildDenseGguf(gpa: std.mem.Allocator, spec: DenseSpec) ![]u8 {
         try addT(a, &descs, &cursor, try std.fmt.allocPrint(a, "blk.{d}.ffn_gate.weight", .{l}), &.{ spec.hidden, spec.intermediate }, spec.weight_kind);
         try addT(a, &descs, &cursor, try std.fmt.allocPrint(a, "blk.{d}.ffn_up.weight", .{l}), &.{ spec.hidden, spec.intermediate }, spec.weight_kind);
         try addT(a, &descs, &cursor, try std.fmt.allocPrint(a, "blk.{d}.ffn_down.weight", .{l}), &.{ spec.intermediate, spec.hidden }, spec.weight_kind);
+    }
+    if (spec.omit) |name| {
+        const at = for (descs.items, 0..) |d, i| {
+            if (std.mem.eql(u8, d.name, name)) break i;
+        } else return error.NoTensorToOmit;
+        _ = descs.orderedRemove(at);
     }
 
     var n_kv: u64 = 14;
@@ -344,6 +352,40 @@ test "GGUF admit: refuses unsupported architecture, quant type, split files and 
     try t.expect(std.mem.indexOf(u8, problem, "not found") != null);
 }
 
+test "GGUF admit: qwen3 missing either q/k norm in any layer refuses by name and other dense families may omit both" {
+    const gpa = t.allocator;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var problem: []const u8 = "";
+
+    const complete = try buildDenseGguf(gpa, .{ .arch = "qwen3", .layers = 2, .qk_norm = true });
+    defer gpa.free(complete);
+    const info = try admit.inspectBytes(a, gpa, complete, &problem);
+    try t.expectEqual(admit.Architecture.qwen3, info.architecture);
+
+    for ([_][]const u8{ "blk.0.attn_q_norm.weight", "blk.0.attn_k_norm.weight", "blk.1.attn_q_norm.weight", "blk.1.attn_k_norm.weight" }) |name| {
+        const bytes = try buildDenseGguf(gpa, .{ .arch = "qwen3", .layers = 2, .qk_norm = true, .omit = name });
+        defer gpa.free(bytes);
+        try t.expectError(error.Refused, admit.inspectBytes(a, gpa, bytes, &problem));
+        try t.expectEqualStrings(try std.fmt.allocPrint(a, "GGUF: missing required tensor '{s}'", .{name}), problem);
+    }
+
+    const bare = try buildDenseGguf(gpa, .{ .arch = "qwen3" });
+    defer gpa.free(bare);
+    try t.expectError(error.Refused, admit.inspectBytes(a, gpa, bare, &problem));
+    try t.expectEqualStrings("GGUF: missing required tensor 'blk.0.attn_q_norm.weight'", problem);
+
+    for ([_][]const u8{ "llama", "mistral", "qwen2" }) |arch| {
+        for ([_]bool{ false, true }) |qk_norm| {
+            const bytes = try buildDenseGguf(gpa, .{ .arch = arch, .qk_norm = qk_norm });
+            defer gpa.free(bytes);
+            const other = try admit.inspectBytes(a, gpa, bytes, &problem);
+            try t.expectEqualStrings(arch, other.gguf_architecture);
+        }
+    }
+}
+
 test "GGUF admit: refuses every malformed gguf fixture cleanly with zero panics" {
     const gpa = t.allocator;
     var arena = std.heap.ArenaAllocator.init(gpa);
@@ -393,9 +435,10 @@ test "GGUF admit V2: unscaled architectures preserve admission and unsupported R
     var arena = std.heap.ArenaAllocator.init(a);
     defer arena.deinit();
     for ([_][]const u8{ "llama", "mistral", "qwen2", "qwen3" }) |arch| {
+        const qk_norm = std.mem.eql(u8, arch, "qwen3");
         var expected: ?admit.Admitted = null;
         for ([_]?g.Value{ null, .{ .string = "none" } }) |mode| {
-            const bytes = try buildDenseGguf(a, .{ .arch = arch, .rope_scaling = mode, .rope_factor = .{ .float32 = 1 } });
+            const bytes = try buildDenseGguf(a, .{ .arch = arch, .qk_norm = qk_norm, .rope_scaling = mode, .rope_factor = .{ .float32 = 1 } });
             defer a.free(bytes);
             var doc = try g.Document.parse(a, bytes, .{});
             defer doc.deinit();
@@ -404,7 +447,7 @@ test "GGUF admit V2: unscaled architectures preserve admission and unsupported R
             if (expected) |prior| try t.expectEqualDeep(prior, info) else expected = info;
         }
         for ([_][]const u8{ "linear", "yarn", "longrope", "", "unknown" }) |mode| {
-            const bytes = try buildDenseGguf(a, .{ .arch = arch, .rope_scaling = .{ .string = mode }, .rope_factor = .{ .float32 = 8 } });
+            const bytes = try buildDenseGguf(a, .{ .arch = arch, .qk_norm = qk_norm, .rope_scaling = .{ .string = mode }, .rope_factor = .{ .float32 = 8 } });
             defer a.free(bytes);
             var doc = try g.Document.parse(a, bytes, .{});
             defer doc.deinit();
