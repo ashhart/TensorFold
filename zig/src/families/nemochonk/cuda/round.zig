@@ -521,8 +521,7 @@ pub const Scratch = struct {
     }
 };
 
-/// Compute DSA indexer score sub-batch rows. Keeps at least 16 rows so dsaIxScoresMma
-/// stays active uniformly from <= 512K through 1M context (32 MiB up to 512K, 64 MiB at 1M).
+/// Compute DSA indexer score sub-batch rows (32 MiB up to 512K, 64 MiB at 1M to keep >= 16 MMA rows).
 pub fn ixRowsMax(rows_max: u32, max_ctx: u32) u32 {
     const row_bytes: u64 = @as(u64, max_ctx) * 4;
     const budget: u64 = @max(@as(u64, 32 * 1024 * 1024), 16 * row_bytes);
