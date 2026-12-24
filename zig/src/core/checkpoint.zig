@@ -82,7 +82,7 @@ pub const Checkpoint = struct {
             ck.files.appendAssumeCapacity(f);
             try bound.verifyShardBytes(i, f.map.memory);
         }
-        if (try bound.readIndex(scratch)) |text| try @import("checkpoint_bindings.zig").validateText(scratch, text, names, ck.files.items, &.{});
+        if (bound.stampedIndex()) |text| try @import("checkpoint_bindings.zig").validateText(scratch, text, names, ck.files.items, &.{});
         try bound.referenced();
         return ck;
     }
