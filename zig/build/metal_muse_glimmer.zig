@@ -1,5 +1,6 @@
 //! Muse Glimmer 1.5 Metal module, metallib, parity check, and test wiring.
 const std = @import("std");
+const embedded = @import("metal_targets.zig").embedded;
 const lists = @import("metal_source_lists.zig");
 
 pub fn metallib(b: *std.Build, flags: []const []const u8) std.Build.LazyPath {
@@ -45,13 +46,6 @@ pub fn module(
     return mg;
 }
 
-fn embedded(b: *std.Build, lib: std.Build.LazyPath) *std.Build.Module {
-    const wf = b.addWriteFiles();
-    _ = wf.addCopyFile(lib, "muse_glimmer.metallib");
-    const src = wf.add("metallib.zig", "pub const bytes = @embedFile(\"muse_glimmer.metallib\");\n");
-    return b.createModule(.{ .root_source_file = src });
-}
-
 pub fn addTargets(
     b: *std.Build,
     target: std.Build.ResolvedTarget,
@@ -69,7 +63,7 @@ pub fn addTargets(
     const mg_lib = metallib(b, flags);
     b.getInstallStep().dependOn(&b.addInstallFile(mg_lib, "lib/muse_glimmer.metallib").step);
     const mg_mod = module(b, target, optimize, metal, engine, lanes);
-    const mg_bytes = embedded(b, if (shaders) mg_lib else no_shaders);
+    const mg_bytes = embedded(b, if (shaders) mg_lib else no_shaders, "muse_glimmer.metallib");
     engines.addImport("muse_glimmer", mg_mod);
     engines.addImport("muse_glimmer_metallib", mg_bytes);
 
@@ -136,5 +130,5 @@ pub fn addDist(
     flags: []const []const u8,
 ) void {
     engines.addImport("muse_glimmer", module(b, target, .fast, metal, engine, lanes));
-    engines.addImport("muse_glimmer_metallib", embedded(b, metallib(b, flags)));
+    engines.addImport("muse_glimmer_metallib", embedded(b, metallib(b, flags), "muse_glimmer.metallib"));
 }
