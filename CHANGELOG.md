@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- flashnext: the MTP head's streams by row through the lease's pages, no per-lane block outside the pool (#2444 P3, F2 part c) (#11406). Thanks to @jschmied.
+
 - dsv41(metal): exact S=16 mv_mma tiling and prefill-isolated turbo CSA2 NAX (#11134)
 
 - `ernie5_5`: run full A8 prompt chunks in 32-row expert tiles at TP=2 (+3.6% cold 8K prompt throughput with identical tokens) (#11360).
