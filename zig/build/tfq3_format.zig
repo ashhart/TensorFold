@@ -15,6 +15,18 @@ pub fn wire(b: *std.Build, parent: ?*std.Build.Step) void {
         step5.dependOn(&b.addRunArtifact(tests5).step);
         p.dependOn(step5);
 
+        const fake_metal = b.createModule(.{ .root_source_file = b.path("zig/src/core/tfq5_metal_grouped_fake_metal.zig"), .target = b.graph.host });
+        const metal_sources = b.createModule(.{ .root_source_file = b.path("zig/kernels/metal/sources.zig"), .target = b.graph.host });
+        const grouped = b.addTest(.{ .root_module = b.createModule(.{
+            .root_source_file = b.path("zig/src/core/tfq5_metal_grouped_test.zig"),
+            .target = b.graph.host,
+            .optimize = .ReleaseSafe,
+            .imports = &.{ .{ .name = "metal", .module = fake_metal }, .{ .name = "kernel_sources", .module = metal_sources } },
+        }) });
+        const step_grouped = b.step("test-tfq5-metal-grouped-host", "TFQ5 Metal MoE grouped by expert: plan, replayed bytes, weight reads and encode");
+        step_grouped.dependOn(&b.addRunArtifact(grouped).step);
+        p.dependOn(step_grouped);
+
         const tests6 = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/core/tfq6_format.zig"), .target = b.graph.host }) });
         const step6 = b.step("test-tfq6-format", "TFQ6 zero-LUT format checks, A16/A8 references and corruption controls");
         step6.dependOn(&b.addRunArtifact(tests6).step);
