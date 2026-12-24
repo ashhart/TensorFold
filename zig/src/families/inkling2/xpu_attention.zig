@@ -77,6 +77,17 @@ pub const Geometry = struct {
         return g;
     }
 
+    /// The geometry of a config's global or sliding layers, refused unless it is the one their image is compiled for.
+    pub fn forImage(t: config.Text, global: bool, variant: glue.Geometry.Variant) error{Inkling2Geometry}!Geometry {
+        const g = try fromKind(t, global);
+        const built: Geometry = switch (variant) {
+            .mini => compiled,
+            .tiny => if (global) compiled_tiny_global else compiled_tiny_sliding,
+        };
+        if (!std.meta.eql(g, built)) return error.Inkling2Geometry;
+        return g;
+    }
+
     /// Refuses a geometry other than a compiled one, or a group wider than a decode tile's pairs.
     pub fn check(g: Geometry) error{Inkling2Geometry}!void {
         if (g.kv_heads == 0 or g.heads % g.kv_heads != 0 or g.group() > decode_pairs) return error.Inkling2Geometry;
