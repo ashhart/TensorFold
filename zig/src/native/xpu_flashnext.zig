@@ -158,6 +158,7 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
     const df2_tp_topk: bool = try settings.read(bool, "XPU_DF2_TP_TOPK", false);
     const df2_async: bool = try settings.read(bool, "XPU_DF2_ASYNC", false);
     const ctrl_fast: bool = try settings.read(bool, "XPU_CTRL_FAST", false);
+    const l0_replay: bool = try settings.read(bool, "XPU_L0_REPLAY", false);
     const tp_spin: bool = try settings.read(bool, "XPU_TP_SPIN", false);
     const tp_hc_fuse: bool = try settings.read(bool, "XPU_TP_HC_FUSE", false);
     const gdn_chunk: bool = try settings.read(bool, "XPU_GDN_CHUNK", false);
@@ -180,6 +181,7 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
         .df2_tp_topk = df2_tp_topk,
         .df2_async = df2_async,
         .ctrl_fast = ctrl_fast,
+        .l0_replay = l0_replay,
         .tp_spin = tp_spin,
         .tp_hc_fuse = tp_hc_fuse,
         .gdn_chunk = gdn_chunk,

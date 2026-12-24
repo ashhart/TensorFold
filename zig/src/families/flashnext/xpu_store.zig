@@ -7,6 +7,7 @@ const kbin = @import("xpu_flashnext_kernels");
 
 pub const geometry = @import("xpu_shape.zig");
 const ctrl_fast = @import("xpu_ctrl_fast.zig");
+const graph = @import("xpu_graph.zig");
 const q4fast = @import("xpu_q4fast.zig");
 const prefill = @import("xpu_prefill.zig");
 
@@ -194,6 +195,12 @@ pub const Dev = struct {
     model: geometry.Shape,
     g: ze.Gpu,
     list: ze.H,
+    imm_list: ze.H = null,
+    reg_queue: ze.H = null,
+    imm_dirty: bool = false,
+    graph_dpos: ?*anyopaque = null,
+    graph_bucket: u8 = 0,
+    kf_graph: ?graph.GraphKvKernels = null,
     k: Kernels,
     kf_ctrl: ?ctrl_fast.Kernels = null, // XPU_CTRL_FAST=1 only; null runs main's control kernels
     tfq: ?@import("xpu_tfq.zig").Kernels = null,
@@ -212,6 +219,7 @@ pub const Dev = struct {
     pub fn initFromGpu(g: ze.Gpu, model: geometry.Shape, want_ctrl_fast: bool) !Dev {
         var d: Dev = .{ .model = model, .g = g, .list = null, .k = undefined };
         d.list = try d.g.immediate(0, 0);
+        d.imm_list = d.list;
         const image: []const u8 = switch (model.format) {
             .mlx_q4 => if (model.layers == 40) &kbin.flashnext35 else &kbin.flashnext,
             .fp8 => &kbin.flashnext_fp8,
@@ -297,7 +305,8 @@ pub const Dev = struct {
     }
 
     pub fn sync(d: *Dev) !void {
-        try ze.check(d.g.api.zeCommandListHostSynchronize(d.list, std.math.maxInt(u64)));
+        try ze.check(d.g.api.zeCommandListHostSynchronize(d.imm_list, std.math.maxInt(u64)));
+        d.imm_dirty = false;
     }
     pub fn allocBuf(d: *Dev, bytes: usize) !*anyopaque {
         const sz = @max(bytes, 64);
@@ -381,6 +390,7 @@ pub const Dev = struct {
     pub fn copy(d: *Dev, dst: *anyopaque, src: *const anyopaque, bytes: usize) !void {
         if (bytes == 0) return;
         try ze.check(d.g.api.zeCommandListAppendMemoryCopy(d.list, dst, src, bytes, null, 0, null));
+        if (d.list == d.imm_list) d.imm_dirty = true;
     }
 
     pub fn deinit(d: *Dev) void {
@@ -395,6 +405,7 @@ pub const Dev = struct {
     pub fn launch(d: *Dev, k: ze.H, groups: ze.GroupCount, args: anytype) !void {
         inline for (args, 0..) |v, i| try d.g.arg(k, @intCast(i), v);
         try ze.check(d.g.api.zeCommandListAppendLaunchKernel(d.list, k, &groups, null, 0, null));
+        if (d.list == d.imm_list) d.imm_dirty = true;
     }
 };
 
@@ -586,15 +597,4 @@ pub const Store = struct {
         return self.file.?.get(key) orelse return error.MissingTensor;
     }
 };
-
-pub fn asF32(gpa: std.mem.Allocator, t: Tensor) ![]f32 {
-    if (t.rank != 1) return error.UnexpectedTensor;
-    const out = try gpa.alloc(f32, t.dim(0));
-    errdefer gpa.free(out);
-    if (t.dtype == .f32 and t.bytes.len == out.len * 4) {
-        for (out, 0..) |*o, i| o.* = @bitCast(std.mem.readInt(u32, t.bytes[4 * i ..][0..4], .little));
-    } else if (t.dtype == .bf16 and t.bytes.len == out.len * 2) {
-        for (out, 0..) |*o, i| o.* = promote(std.mem.readInt(u16, t.bytes[2 * i ..][0..2], .little));
-    } else return error.UnexpectedTensor;
-    return out;
-}
+pub const asF32 = @import("xpu_tensor_f32.zig").asF32;
