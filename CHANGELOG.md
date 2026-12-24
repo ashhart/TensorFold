@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Qwen4 CUDA (#8310):** Opt-in exact wide prefill via TF_QWEN4_WIDE_PREFILL=1 (q4wide 4/5). Thanks to @jschmied.
+
 - **App (Git Hygiene):** Flag zero-padded first/second-octet private IPv4 forms in git hygiene checks (#11586).
 
 - feat(spark25,cuda): default Spark2.5 prompt retention to shared pool pages when budgeted (#11658). Thanks to @jschmied.
