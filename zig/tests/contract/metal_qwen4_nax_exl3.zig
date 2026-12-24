@@ -5,6 +5,8 @@ const ct = @import("contract");
 const family = @import("qwen4").family;
 const rig = @import("rig.zig");
 const r1_cases = @import("metal_qwen4_nax_exl3_r1.zig");
+const route_r1_cases = @import("metal_qwen4_route_r1.zig");
+const rows_512_cases = @import("metal_qwen4_exl3_512_rows.zig");
 
 const g = ct.gates;
 const spec = ct.spec;
@@ -260,6 +262,10 @@ pub const Suite = struct {
     exl3_made: usize = 0,
     r1: [r1_cases.count_max]r1_cases.Case = undefined,
     r1_made: usize = 0,
+    route_r1: [route_r1_cases.count_max]route_r1_cases.Case = undefined,
+    route_r1_made: usize = 0,
+    rows_512: [rows_512_cases.count_max]rows_512_cases.Case = undefined,
+    rows_512_made: usize = 0,
 
     pub fn create(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, out: *std.ArrayList(g.Kernel), only: ?[]const u8) !*Suite {
         const s = try a.create(Suite);
@@ -303,12 +309,16 @@ pub const Suite = struct {
             s.exl3_made += 1;
             try out.append(a, c.kernel(item.label));
         }
+        try route_r1_cases.append(a, device, queue, &s.route_r1, &s.route_r1_made, out, only);
         if (!device.tensorUnits()) return s;
         try r1_cases.append(a, device, queue, &s.r1, &s.r1_made, out, only);
+        try rows_512_cases.append(a, device, queue, &s.rows_512, &s.rows_512_made, out, only);
         return s;
     }
 
     pub fn destroy(s: *Suite) void {
+        for (s.rows_512[0..s.rows_512_made]) |*c| c.deinit();
+        for (s.route_r1[0..s.route_r1_made]) |*c| c.deinit();
         for (s.r1[0..s.r1_made]) |*c| c.deinit();
         for (s.exl3[0..s.exl3_made]) |*c| c.deinit();
         s.a.destroy(s);

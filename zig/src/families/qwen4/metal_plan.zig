@@ -81,6 +81,7 @@ pub fn cacheBytes(room_bytes: u64, asked: ?f64) !u64 {
     return @min(@as(u64, 8) << 30, room_bytes / 10);
 }
 pub fn fit(c: *const cfg.Config, i: Inventory, o: Options, available: u64, p: *cfg.Problem) !Fit {
+    if (admission.requiresMetal4Exl3(c) and (!o.metal4 or !i.exl3 or i.tfp6)) return p.reject(admission.metal4_moe_refusal);
     const capacity = try @import("serve_context.zig").choose(o.context, c.context, c.context, p);
     if (o.lanes == 0 or o.lanes > 128) return p.reject("--parallel");
     const cache = try cacheBytes(available, o.prompt_cache_gib);
@@ -97,16 +98,9 @@ pub fn fit(c: *const cfg.Config, i: Inventory, o: Options, available: u64, p: *c
         const tfp6_override = o.metal4 and i.tfp6 and o.tfp6_prefill_rows > 0;
         // UTQ kernels give one row the same bits at every width, so wide passes need no Metal 4 kernel set.
         const wide_prefill = i.utq or (o.metal4 and (i.exl3 or (i.tfp6 and !tfp6_override)));
-        const pw_start: usize = if (!wide_prefill)
-            6
-        else if (available >= @as(u64, 64) << 30)
-            0
-        else if (available >= @as(u64, 32) << 30)
-            1
-        else if (available >= @as(u64, 16) << 30)
-            2
-        else
-            6;
+        const cap_floor: usize = if (capacity > 262144) 2 else 0;
+        const room_floor: usize = if (available >= @as(u64, 64) << 30) 0 else if (available >= @as(u64, 32) << 30) 1 else if (available >= @as(u64, 16) << 30) 2 else 6;
+        const pw_start: usize = if (!wide_prefill) 6 else @max(cap_floor, room_floor);
         const tfp6_pw = [_]usize{ o.tfp6_prefill_rows, 16 };
         // pre-M5 Metal keeps every prompt pass at the 16-row state window (975-M1)
         const tfp6_wide = tfp6_override;
@@ -162,6 +156,6 @@ pub fn fitHint(a: std.mem.Allocator, io: std.Io, o: anytype, c: *const cfg.Confi
     var ignored: cfg.Problem = .{};
     const i = inventory(a, io, o.dir, c, &ignored) catch return;
     const tfp6_rows: usize = if (i.tfp6) @import("tfp6_prefill_rows.zig").read() catch 0 else 0;
-    const text = hint(&problem.fit_hint, c, i, .{ .context = o.context, .lanes = o.lanes, .lanes_fixed = o.lanes_fixed, .prompt_cache_gib = o.prompt_cache_gib, .tfp6_prefill_rows = tfp6_rows }, available) catch return;
+    const text = hint(&problem.fit_hint, c, i, .{ .context = o.context, .lanes = o.lanes, .lanes_fixed = o.lanes_fixed, .prompt_cache_gib = o.prompt_cache_gib, .metal4 = admission.requiresMetal4Exl3(c), .tfp6_prefill_rows = tfp6_rows }, available) catch return;
     problem.fit_hint_len = text.len;
 }
