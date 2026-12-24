@@ -9,7 +9,7 @@ const dense_plan = @import("dense_plan.zig");
 pub const Precision = layer_plan.Precision;
 pub const Projection = enum { dense_mma, dense_tiled, dense };
 pub const Expert = enum { tfq5, tfq3, mma, grouped, scalar };
-pub const Gate = enum { mma, split, scalar };
+pub const Gate = enum { mma, split, scalar, verify };
 
 fn denseRows(rows: u32) u32 {
     if (rows <= 1) return 1;
@@ -119,18 +119,20 @@ pub fn reportExpert(format: Precision, rows: usize, mma_loaded: bool) Expert {
     return expert(format, rows, mma_loaded, core.enabled(), null);
 }
 
-pub fn gate(rows: usize, mma_loaded: bool, on: bool, writer: ?*std.Io.Writer) Gate {
-    const choice: Gate = if (mma_loaded and rows >= 8) .mma else if (loop_plan.splitRows(rows)) .split else .scalar;
+pub fn gate(rows: usize, mma_loaded: bool, verify: bool, on: bool, writer: ?*std.Io.Writer) Gate {
+    const choice: Gate = if (verify) .verify else if (mma_loaded and rows >= 8) .mma else if (loop_plan.splitRows(rows)) .split else .scalar;
     const key: core.Key = .{ .group = .inkling_metal_gates, .shape = .{
         .rows = core.rowClass(rows),
         .flags = @as(u32, @intFromBool(mma_loaded)) | (@as(u32, @backingInt(choice)) << 1),
     } };
     const chosen = switch (choice) {
+        .verify => "tf_inkling2_loop_gates_verify",
         .mma => "tf_inkling2_loop_gates_mma",
         .split => "tf_inkling2_loop_norm+tf_inkling2_loop_down+tf_inkling2_loop_apply",
         .scalar => "tf_inkling2_loop_gates (one launch per row)",
     };
     const alternatives = switch (choice) {
+        .verify => "mma: a straight M5 verify window uses one group per row",
         .mma => "scalar: batched rows avoid one launch per row; split: MMA is loaded and rows >= 8",
         .split => if (mma_loaded)
             "mma: rows below 8; scalar: batched rows take the split path"
@@ -142,8 +144,8 @@ pub fn gate(rows: usize, mma_loaded: bool, on: bool, writer: ?*std.Io.Writer) Ga
     return choice;
 }
 
-pub fn reportGate(rows: usize, mma_loaded: bool) Gate {
-    return gate(rows, mma_loaded, core.enabled(), null);
+pub fn reportGate(rows: usize, mma_loaded: bool, verify: bool) Gate {
+    return gate(rows, mma_loaded, verify, core.enabled(), null);
 }
 
 /// Reports the launch already selected by `attention_plan.attend`; it does not re-plan.

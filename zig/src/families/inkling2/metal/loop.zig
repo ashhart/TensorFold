@@ -28,6 +28,7 @@ pub const Pipelines = struct {
     roles_scratch: mtl.Buffer,
     /// The gates of eight rows a threadgroup on simdgroup matrices.
     gates_mma: ?mtl.Pipeline = null,
+    gates_verify: ?mtl.Pipeline = null,
 
     pub fn load(device: mtl.Device) !Pipelines {
         var out = try loadSource(device, sources.loop);
@@ -44,6 +45,14 @@ pub const Pipelines = struct {
         if (pipe.maxThreads() < 256) return error.LoopThreads;
         if (p.gates_mma) |old| old.deinit();
         p.gates_mma = pipe;
+    }
+    pub fn loadVerify(p: *Pipelines, device: mtl.Device) !void {
+        const lib = try mtl.Library.fromSource(device, sources.loop_verify, mtl.CompileOptions.mlx());
+        defer lib.deinit();
+        const pipe = try mtl.Pipeline.init(device, lib, "tf_inkling2_loop_gates_verify", false);
+        errdefer pipe.deinit();
+        if (pipe.maxThreads() < 256) return error.LoopThreads;
+        p.gates_verify = pipe;
     }
     pub fn loadSource(device: mtl.Device, text: []const u8) !Pipelines {
         const lib = try mtl.Library.fromSource(device, text, mtl.CompileOptions.mlx());
@@ -68,6 +77,7 @@ pub const Pipelines = struct {
         p.down.deinit();
         p.norm.deinit();
         if (p.gates_mma) |pipe| pipe.deinit();
+        if (p.gates_verify) |pipe| pipe.deinit();
         p.gates_roles.deinit();
         p.gates_chains2.deinit();
         p.gates.deinit();
@@ -91,8 +101,18 @@ pub fn crossPassMessageAttention(p: *const Pipelines, e: mtl.ComputeEncoder, ban
 
 /// One controller tuple; `serial` picks main's kernel, false two exact independent rank chains a thread.
 pub fn encodeGates(comptime Encoder: type, p: *const Pipelines, e: Encoder, h: Ref, m: Ref, down: Ref, forget: Ref, gain: Ref, out: Ref, rows: u32, serial: bool) void {
+    encodeRows(e, if (serial) p.gates else p.gates_chains2, h, m, down, forget, gain, out, rows);
+}
+
+/// One group per verification row; unlike packed gates, consecutive messages are 48 hidden rows apart.
+pub fn gatesVerify(p: *const Pipelines, e: anytype, h: Ref, m: Ref, down: Ref, forget: Ref, gain: Ref, out: Ref, rows: u32) void {
+    std.debug.assert(rows >= mma_rows and rows <= 16);
+    encodeRows(e, p.gates_verify.?, h, m, down, forget, gain, out, rows);
+}
+
+fn encodeRows(e: anytype, pipe: mtl.Pipeline, h: Ref, m: Ref, down: Ref, forget: Ref, gain: Ref, out: Ref, rows: u32) void {
     std.debug.assert(rows > 0 and rows <= max_rows);
-    e.setPipeline(if (serial) p.gates else p.gates_chains2);
+    e.setPipeline(pipe);
     bind(e, &.{ h, m, down, forget, gain, out });
     e.setValue(RowsArgs{ .rows = rows }, 6);
     e.dispatchGroups(mtl.Size.of(rows, 1, 1), mtl.Size.of(256, 1, 1));

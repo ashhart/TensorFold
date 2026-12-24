@@ -1,4 +1,4 @@
-//! Inkling 2 Mini's loop gates on simdgroup matrices: each output equals the scalar gates', byte for byte.
+//! Inkling 2 Mini's loop gates: simdgroup matrices match scalar, and strided verify matches matrices.
 const std = @import("std");
 const mtl = @import("metal");
 const contract = @import("contract");
@@ -12,8 +12,13 @@ const src = @import("inkling2_metal");
 const name = "metal inkling2 mma tf_inkling2_loop_gates_mma";
 const hidden = 2304;
 const rank = 64;
-/// Floats from one row's message to the next: the scalar kernel's rows are `hidden` apart, the forward's are further.
-const stride = 3 * hidden;
+const verify_name = "metal inkling2 loop gates verify tf_inkling2_loop_gates_verify";
+const packed_name = "control: " ++ verify_name ++ " packed messages";
+const verify_shapes = blk: {
+    var shapes: [9]c.Shape = undefined;
+    for (&shapes, 8..) |*s, rows| s.* = .{ .rows = rows, .n = hidden, .k = rank };
+    break :blk shapes;
+};
 
 fn depth(_: c.Shape) usize {
     return 2 * hidden;
@@ -43,6 +48,7 @@ pub const Probe = struct {
     rig: rig_.Rig,
     pipes: loop.Pipelines,
     control: ?controls.Mutation,
+    packed_messages: bool = false,
     shape: c.Shape = undefined,
     refs: [6]rig_.Ref = undefined,
     baseline: rig_.Ref = undefined,
@@ -63,7 +69,20 @@ pub const Probe = struct {
     }
 
     pub fn kernel(p: *Probe) g.Kernel {
+        if (p.pipes.gates_verify != null) {
+            var s = spec(null);
+            s.name = if (p.packed_messages) packed_name else verify_name;
+            s.replaces = "tf_inkling2_loop_gates_mma at the forward's message stride";
+            s.nan = .{ .stated = "every output matches the matrix gates byte for byte" };
+            s.tiles = .{ .{}, .{}, .{} };
+            s.served = &verify_shapes;
+            return .{ .spec = s, .ctx = p, .vt = &vt, .control = if (p.packed_messages) .shapes else null };
+        }
         return .{ .spec = spec(p.control), .ctx = p, .vt = &vt, .control = if (p.control) |m| m.gate() else null };
+    }
+
+    fn messageStride(p: *const Probe) u32 {
+        return if (p.pipes.gates_verify != null) loop.message_entries * hidden else 3 * hidden;
     }
     const vt = g.hooks(Probe);
 
@@ -76,6 +95,7 @@ pub const Probe = struct {
         const rng = prng.random();
         const h = try p.a.alloc(f32, rows * hidden);
         defer p.a.free(h);
+        const stride = p.messageStride();
         const m = try p.a.alloc(f32, rows * stride);
         defer p.a.free(m);
         const down = try p.a.alloc(u16, rank * 2 * hidden);
@@ -116,11 +136,16 @@ pub const Probe = struct {
         return .{ .buf = r.buf, .off = r.off + bytes };
     }
 
-    fn launch(p: *Probe, out: rig_.Ref, scalar: bool) !void {
+    fn launch(p: *Probe, out: rig_.Ref, baseline: bool) !void {
         const pass = p.rig.begin();
         const e = pass.e;
         const rows: u32 = @intCast(p.shape.rows);
-        if (scalar) {
+        const stride = p.messageStride();
+        if (p.pipes.gates_verify != null and !baseline) {
+            // The original scalar entry is the control: it advances m by H instead of 48H.
+            const args = .{ &p.pipes, e, hr(p.refs[0], 0), hr(p.refs[1], 0), hr(p.refs[2], 0), hr(p.refs[3], 0), hr(p.refs[4], 0), hr(out, 0), rows };
+            if (p.packed_messages) @call(.auto, loop.gates, args) else @call(.auto, loop.gatesVerify, args);
+        } else if (p.pipes.gates_verify == null and baseline) {
             for (0..rows) |row| loop.gates(&p.pipes, e, hr(p.refs[0], row * hidden * 4), hr(p.refs[1], row * stride * 4), hr(p.refs[2], 0), hr(p.refs[3], 0), hr(p.refs[4], 0), hr(out, row * hidden * 4), 1);
         } else {
             try loop.gatesRows(&p.pipes, e, hr(p.refs[0], 0), hr(p.refs[1], 0), stride, hr(p.refs[2], 0), hr(p.refs[3], 0), hr(p.refs[4], 0), hr(out, 0), rows);
@@ -146,10 +171,11 @@ pub const Probe = struct {
         @memset(mag, 0);
     }
 
-    /// Non-finite inputs: every output has the scalar gates' class, and a finite one its bytes.
+    /// Non-finite inputs: verify preserves all matrix bits; matrix matches scalar up to NaN payload.
     pub fn check(p: *Probe, _: g.Gate) !?[]const u8 {
         const got = try p.rig.outputBytes();
         const want = try p.replaced();
+        if (p.pipes.gates_verify != null) return if (std.mem.eql(u8, got, want)) null else "an output differs from the matrix gates'";
         for (0..p.count()) |i| {
             const a: f32 = @bitCast(std.mem.readInt(u32, got[4 * i ..][0..4], .little));
             const b: f32 = @bitCast(std.mem.readInt(u32, want[4 * i ..][0..4], .little));
@@ -165,7 +191,7 @@ pub const Suite = struct {
     device: mtl.Device,
     queue: mtl.Queue,
     kernels: *std.ArrayList(g.Kernel),
-    probes: [3]Probe = undefined,
+    probes: [5]Probe = undefined,
     made: usize = 0,
 
     pub fn deinit(s: *Suite) void {
@@ -179,6 +205,16 @@ pub const Suite = struct {
             s.probes[s.made] = try Probe.init(s.a, s.device, s.queue, control);
             s.made += 1;
             try s.kernels.append(s.a, s.probes[s.made - 1].kernel());
+        }
+        if (s.device.generation() != 17) return;
+        for ([_][]const u8{ verify_name, packed_name }, 0..) |key, i| {
+            if (only) |needle| if (std.mem.indexOf(u8, key, needle) == null) continue;
+            const p = &s.probes[s.made];
+            p.* = try Probe.init(s.a, s.device, s.queue, null);
+            s.made += 1;
+            try p.pipes.loadVerify(s.device);
+            p.packed_messages = i != 0;
+            try s.kernels.append(s.a, p.kernel());
         }
     }
 };

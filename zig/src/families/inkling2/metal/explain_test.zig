@@ -83,15 +83,17 @@ test "TF_EXPLAIN Inkling recurrent gates choose the same split, scalar and MMA p
     for ([_]bool{ false, true }) |mma| {
         for ([_]usize{ 1, 4, 8, 31 }) |rows| {
             var off = std.Io.Writer.fixed(&off_buf);
-            const without_log = x.gate(rows, mma, false, &off);
-            const with_log = x.gate(rows, mma, true, &w);
+            const without_log = x.gate(rows, mma, false, false, &off);
+            const with_log = x.gate(rows, mma, false, true, &w);
             try t.expectEqual(without_log, with_log);
             try t.expectEqual(@as(usize, 0), off.buffered().len);
             const want: x.Gate = if (mma and rows >= 8) .mma else if (rows == 1) .scalar else .split;
             try t.expectEqual(want, with_log);
         }
     }
+    try t.expectEqual(x.Gate.verify, x.gate(8, true, true, true, &w));
     const text = w.buffered();
+    try t.expect(std.mem.indexOf(u8, text, "chosen=tf_inkling2_loop_gates_verify") != null);
     try t.expect(std.mem.indexOf(u8, text, "chosen=tf_inkling2_loop_gates_mma") != null);
     try t.expect(std.mem.indexOf(u8, text, "chosen=tf_inkling2_loop_norm+tf_inkling2_loop_down+tf_inkling2_loop_apply") != null);
     try t.expect(std.mem.indexOf(u8, text, "chosen=tf_inkling2_loop_gates (one launch per row)") != null);
@@ -172,11 +174,11 @@ test "TF_EXPLAIN Inkling boundary choices survive the same row bucket" {
     defer core.resetForTest();
     var buf: [8192]u8 = undefined;
     var w = std.Io.Writer.fixed(&buf);
-    _ = x.gate(7, true, true, &w);
-    _ = x.gate(8, true, true, &w);
+    _ = x.gate(7, true, false, true, &w);
+    _ = x.gate(8, true, false, true, &w);
     _ = x.expert(.nvfp4, 15, true, true, &w);
     _ = x.expert(.nvfp4, 16, true, true, &w);
-    _ = x.gate(8, true, true, &w);
+    _ = x.gate(8, true, false, true, &w);
     _ = x.expert(.nvfp4, 16, true, true, &w);
     try t.expectEqual(@as(usize, 2), std.mem.count(u8, w.buffered(), "TF_EXPLAIN inkling_metal_gates"));
     try t.expectEqual(@as(usize, 2), std.mem.count(u8, w.buffered(), "TF_EXPLAIN inkling_metal_experts"));

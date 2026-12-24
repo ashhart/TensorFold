@@ -103,7 +103,7 @@ pub fn attendSegments(m: *const Model, e: *mtl.ComputeEncoder, s: *state.Scratch
     try @import("forward_attention.zig").attendEach(m, e.*, s, v, segments, seg_meta, specs[0..segments.len], prep, proj_ref, scale_refs, meta_override, decode, original, prompt);
 }
 
-pub fn visit(m: *const Model, e: *mtl.ComputeEncoder, s: *state.Scratch, v: *const layer_plan.Visit, prev_fused: bool, prev_fused_norm: bool, next_v: ?*const layer_plan.Visit, final_rows: usize, segments: []const Segment, seg_meta: []const SegMeta, rows: usize, taps: ?state.Ref, meta_override: ?attention.RowMeta, decode: bool, prompt: bool, single_rank: bool, trace: ?*prof.Profiler, scope: *prof.Profiler.Scope, visit_index: usize) !void {
+pub fn visit(m: *const Model, e: *mtl.ComputeEncoder, s: *state.Scratch, v: *const layer_plan.Visit, prev_fused: bool, prev_fused_norm: bool, next_v: ?*const layer_plan.Visit, final_rows: usize, segments: []const Segment, seg_meta: []const SegMeta, rows: usize, taps: ?state.Ref, meta_override: ?attention.RowMeta, decode: bool, prompt: bool, single_rank: bool, verify: bool, trace: ?*prof.Profiler, scope: *prof.Profiler.Scope, visit_index: usize) !void {
     const lp = m.weight_plan.at(v.layer);
     const fused = fusedConv(segments, seg_meta);
     const gated = v.hasMessages();
@@ -122,7 +122,7 @@ pub fn visit(m: *const Model, e: *mtl.ComputeEncoder, s: *state.Scratch, v: *con
         widen(m, e.*, at(s.p, 0), at(s.partial, 0), rows * state.hidden);
         e.barrier();
     }
-    try prepareAttentionInputs(m, e.*, s, v, rows, prev_fused, prev_fused_norm, single_rank);
+    try prepareAttentionInputs(m, e.*, s, v, rows, prev_fused, prev_fused_norm, single_rank, verify);
     if (!prev_fused_norm) e.barrier();
     const knorm = if (gated or lp.kind == .global) at(s.k_norm, 0) else at(s.q_norm, 0);
     const vnorm = if (gated or lp.kind == .global) at(s.v_norm, 0) else at(s.q_norm, 0);
@@ -152,7 +152,7 @@ pub fn visit(m: *const Model, e: *mtl.ComputeEncoder, s: *state.Scratch, v: *con
         e.barrier();
         const c = w.controllers.?[3];
         const core = v.layer - 6;
-        try gates(m, e.*, s, at(s.mlp_ar, 0), messageRow(s, core, 3, 0), c, at(s.mlp_gated, 0), rows, single_rank);
+        try gates(m, e.*, s, at(s.mlp_ar, 0), messageRow(s, core, 3, 0), c, at(s.mlp_gated, 0), rows, single_rank, verify);
         e.barrier();
         norm(m, e.*, at(s.mlp_gated, 0), w.mlp_norm, at(s.mlp_normed, 0), rows);
     } else glue.attnPartialArNorm(&m.glue, e.*, at(s.p, 0), at(s.attn_conv, 0), at(s.blocks, 0), at(s.block_inv_rms, 0), at(s.partial, 0), r(m.weights.mlp_queries[v.layer]), r(w.mlp_norm), at(s.mlp_normed, 0), @intCast(rows), lp.mlp_sources, boundary);
