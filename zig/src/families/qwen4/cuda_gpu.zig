@@ -19,6 +19,8 @@ pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
     const Fitq = if (@hasDecl(C, "fitq")) @import("cuda_fitq_weights.zig").Weights(C) else void;
     const SafetensorsMoe = if (@hasDecl(C, "experts") and @hasDecl(C, "grouped") and @hasDecl(C, "modelopt")) @import("cuda_safetensors_experts.zig").Experts(C) else void;
     const Norms = if (@hasDecl(C, "norms")) C.norms.Norms else void;
+    const Sioq = if (@hasDecl(C, "sioq_hi6_lut64")) @import("cuda_sioq.zig").Runtime(C) else void;
+    const sioq_h = @import("cuda_gpu_sioq.zig");
     const Projection = core.weight_only_cuda_adapter(core.weight_only, C);
     const Activation = core.hc_activation_cuda_adapter(core.hc_activation, C);
     const Pointwise = core.hc_pointwise_cuda_adapter(core.hc_pointwise, C);
@@ -50,6 +52,7 @@ pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
         decode_graph: if (DecodeGraph == void) void else ?DecodeGraph = if (DecodeGraph == void) {} else null,
         safetensors_moe: ?SafetensorsMoe = null,
         mtp_probe: if (Probe == void) void else ?*Probe = if (Probe == void) {} else null,
+        sioq: ?Sioq = null,
         backend: *B,
         c: *const cfg.Config,
         rounding: core.hc_pointwise.Rounding,
@@ -152,6 +155,15 @@ pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
         pub fn loadExl3(g: *Self, a: std.mem.Allocator, reader: *@import("reader.zig").Reader, matrices: anytype, rows: usize, p: *cfg.Problem) !void {
             g.exl3 = if (Exl3 == void) return error.Qwen4RoutedLayer else try Exl3.load(a, reader, g, matrices, rows, p);
         }
+        pub fn usesSioq(_: std.mem.Allocator, io: std.Io, dir: []const u8) bool {
+            return sioq_h.usesSioq(Sioq, io, dir);
+        }
+        pub fn sioqBytes(b: *B, store: *const @import("sioq_reader.zig").Store, p: *cfg.Problem) !usize {
+            return sioq_h.sioqBytes(Sioq, b, store, p);
+        }
+        pub fn loadSioq(g: *Self, a: std.mem.Allocator, store: *const @import("sioq_reader.zig").Store, rows: usize, p: *cfg.Problem) !void {
+            return sioq_h.loadSioq(Sioq, g, a, store, rows, p);
+        }
         pub fn usesSafetensorsMoe(reader: *const @import("reader.zig").Reader, c: *const cfg.Config) bool {
             return reader.checkpoint.fitq == null and SafetensorsMoe != void and SafetensorsMoe.matches(reader, c);
         }
@@ -218,6 +230,8 @@ pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
                 return v.forward(g, layer, x, logits, shared_gate, shared, picks, weights, acts, expert_out, y);
             if (Tfp6 != void) if (g.tfp6) |*v|
                 return v.forward(g, layer, x, logits, shared_gate, shared, picks, weights, acts, expert_out, y);
+            if (Sioq != void) if (g.sioq) |*v|
+                return v.expertsForward(g, layer, x, logits, shared_gate, shared, picks, weights, acts, expert_out, y);
             if (Routed == void) return error.Qwen4RoutedLayer;
             try g.experts.?.forward(g, layer, x, logits, shared_gate, shared, picks, weights, acts, expert_out, y);
         }
@@ -231,6 +245,7 @@ pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
             if (Fitq != void) if (g.fitq) |*e| e.deinit();
             if (DecodeGraph != void) if (g.decode_graph) |*dg| dg.deinit();
             g.hc_opt.deinit();
+            if (Sioq != void) if (g.sioq) |*e| e.deinit();
             if (Norms != void) if (g.norms) |*n| n.unload();
             inline for (.{ "lexical", "gdn", "hc", "pointwise", "activation", "projection" }) |field| if (@field(g, field)) |*k| k.module.unload();
             if (g.attention) |*k| {
@@ -257,26 +272,15 @@ pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
         }
         pub fn submit(_: *Self) !void {}
         pub fn profileNow(_: *Self) f64 {
-            const c = @import("sys").c;
-            var ts: c.timespec = undefined;
-            if (c.clock_gettime(c.CLOCK.MONOTONIC, &ts) != 0) return 0;
-            return @as(f64, @floatFromInt(ts.sec)) + @as(f64, @floatFromInt(ts.nsec)) * 1e-9;
+            return sioq_h.profileNow();
         }
         /// TF_QWEN4_PROFILE only: a timing event where a part's launches begin.
         pub fn profileStart(g: *Self) !void {
-            if (g.marks == null) {
-                var start = try C.Event.init(g.backend.driver, true);
-                errdefer start.deinit();
-                g.marks = .{ start, try C.Event.init(g.backend.driver, true) };
-            }
-            try g.marks.?[0].record(g.backend.stream);
+            return sioq_h.profileStart(C, g);
         }
         /// TF_QWEN4_PROFILE only: the part's stream seconds, after waiting for its last launch.
         pub fn profileCut(g: *Self) !f64 {
-            const m = g.marks orelse return error.Qwen4ProfileStart;
-            try m[1].record(g.backend.stream);
-            try m[1].synchronize();
-            return @as(f64, try C.Event.elapsedMs(m[0], m[1])) * 1e-3;
+            return sioq_h.profileCut(C, g);
         }
         pub fn discard(_: *Self) void {}
         fn view(comptime V: type, t: *const Tensor) !V {
@@ -287,12 +291,7 @@ pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
         }
         /// Place a contiguous projection in a strided column range with one device copy.
         pub fn copyPacked(g: *Self, out: Tensor, col: usize, y: Tensor) !void {
-            const b = g.backend;
-            try b.enter();
-            if (out.buffer.d != b.driver or y.buffer.d != b.driver) return error.Qwen4DeviceContext;
-            const copy = try @import("cuda_packed_copy.zig").packedCopy(C.abi.Memcpy2D, out, col, y);
-            if (g.copy_cols != null) return g.copyCols(out, col, y);
-            try b.driver.check(b.driver.api.cuMemcpy2DAsync_v2(&copy, b.stream.handle), "qwen4 projection pack");
+            return sioq_h.copyPacked(C, g, out, col, y);
         }
         /// Group two compatible EXL3 projections. A refusal queues no work.
         pub fn pairedExperts(g: *Self, arena: *Scratch, layer: usize, l: *const Model.Layer, x: Tensor, logits: Tensor) !?Tensor {
@@ -334,6 +333,7 @@ pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
             if (y.rows != x.rows or y.width != w.params.n) return error.Qwen4ProjectionShape;
             if (Fitq != void and w.isFitq()) return (if (g.fitq) |*v| v else return error.MissingFitq).project(g.backend.stream, w, x, y);
             if (Exl3 != void and w.exl3_halves != 0) return (if (g.exl3) |*v| v else return error.Qwen4RoutedLayer).project(g.backend.stream, w, x, y);
+            if (Sioq != void and w.sioqHiId() != 0) return (if (g.sioq) |*v| v else return error.Qwen4RoutedLayer).projectDenseById(g.backend.stream, w.sioqHiId(), x, y);
             if (x.rows > projection_rows) return error.Qwen4ProjectionShape;
             const input = try view(Projection.View, &x);
             const weight = raw(Projection.View, &w.weight);
@@ -384,7 +384,7 @@ pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
             return HcnRows.launchUpMix(C, g.hcn_k256.?, g.backend.stream, w, low, normed, mixed);
         }
         pub fn supportsFusedArgmax(g: *const Self, w: Model.Matrix) bool {
-            if (w.isFitq()) return false;
+            if (w.isFitq() or w.sioqHiId() != 0) return false;
             const proj = g.projection orelse return false;
             return proj.supportsFusedArgmax(w.params);
         }

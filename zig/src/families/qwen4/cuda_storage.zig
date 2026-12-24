@@ -5,6 +5,7 @@ pub fn Backend(comptime cuda: type) type {
         const Self = @This();
         pub const Buffer = cuda.DeviceBuffer;
         pub const supports_fitq = @hasDecl(cuda, "fitq");
+        pub const supports_sioq = @hasDecl(cuda, "sioq_hi6_lut64");
         pub const Mapped = struct { host: cuda.HostBuffer, buffer: Buffer };
         driver: *const cuda.Driver,
         stream: cuda.Stream,

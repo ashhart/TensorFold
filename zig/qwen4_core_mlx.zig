@@ -42,3 +42,6 @@ pub const bf16_topk = host.bf16_topk;
 pub const joint_schema = host.joint_schema;
 pub const dflash_checkpoint = host.dflash_checkpoint;
 pub const draft_metadata = host.draft_metadata;
+pub const sioq_v098_types = host.sioq_v098_types;
+pub const sioq_kv_asym = host.sioq_kv_asym;
+pub const sioq_gdn_stepquant = host.sioq_gdn_stepquant;

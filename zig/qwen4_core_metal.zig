@@ -31,3 +31,6 @@ pub const tfq6_moe_layout = owner.tfq6_moe_layout;
 pub const exlr8 = owner.exlr8;
 pub const bf16_topk = owner.bf16_topk;
 pub const draft_metadata = owner.draft_metadata;
+pub const sioq_v098_types = owner.sioq_v098_types;
+pub const sioq_kv_asym = owner.sioq_kv_asym;
+pub const sioq_gdn_stepquant = owner.sioq_gdn_stepquant;

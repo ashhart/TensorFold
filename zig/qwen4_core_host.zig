@@ -48,3 +48,6 @@ pub const dflash_checkpoint = @import("src/core/dflash_checkpoint.zig");
 pub const bf16_round = @import("bf16_round");
 pub const kv_pool = @import("src/core/kv_pool.zig"); // the opt-in paged KV runs claim from the real pool
 pub const draft_metadata = @import("src/core/draft_metadata.zig");
+pub const sioq_v098_types = @import("src/core/sioq_v098_types.zig");
+pub const sioq_kv_asym = @import("src/core/sioq_kv_asym.zig");
+pub const sioq_gdn_stepquant = @import("src/core/sioq_gdn_stepquant.zig");

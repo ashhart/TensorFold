@@ -281,5 +281,15 @@ test {
     _ = @import("metal_int8_prefill_default_test.zig");
     _ = @import("metal_int8_prefill_gate_test.zig");
     _ = @import("hybrid_ngram");
+    _ = sioq_reader;
+    _ = sioq_gpu;
+    _ = @import("batch_lookup.zig");
+    _ = @import("core").sioq_kv_asym;
+    _ = @import("core").sioq_gdn_stepquant;
 }
 pub const moe_quant = @import("moe_quant.zig");
+pub const sioq_reader = @import("sioq_reader.zig");
+pub const sioq_gpu = @import("sioq_gpu.zig");
+pub const cuda_sioq = @import("cuda_sioq.zig");
+pub const metal_sioq_hi = @import("metal_sioq_hi.zig");
+pub const metal_sioq_pop25_moe = @import("metal_sioq_pop25_moe.zig");

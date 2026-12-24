@@ -28,14 +28,15 @@ const P = struct {
     a: std.mem.Allocator,
     commands: M.CommandSession,
     storage: B,
-    pub fn open(a: std.mem.Allocator, _: std.Io, o: Api.Open) !*Self {
+    pub fn open(a: std.mem.Allocator, io: std.Io, o: Api.Open) !*Self {
         if (o.device != null and o.device.? != 0) return error.Qwen4Device;
         const p = try a.create(Self);
         errdefer a.destroy(p);
         p.a = a;
         const device = try M.Device.init();
         errdefer device.deinit();
-        const want_m4 = try @import("sys").environment.read(bool, "TF_METAL4", device.tensorUnits());
+        const sioq_default_m4 = G.usesSioqPop25(a, io, o.dir) or G.usesSioqHi(a, io, o.dir);
+        const want_m4 = (try @import("sys").environment.read(?bool, "TF_METAL4", null)) orelse (sioq_default_m4 or device.tensorUnits());
         const queue = if (want_m4) blk: {
             if (device.queue4()) |q| {
                 std.log.info("qwen4 metal: Metal 4 command queue", .{});

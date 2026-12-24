@@ -123,34 +123,46 @@ pub fn Engine(comptime G: type) type {
             var hc_plan = try cascade_fwd.planOpen(G, a, io, dir, &e.c, o, want_passes, p);
             defer if (hc_plan) |*hp| hp.deinit(a);
             const use_exl3 = e.c.quant.mode == .exl3;
-            const use_tfp6 = if (@hasDecl(G, "usesTfp6")) !fitq_marked and !use_exl3 and e.c.experts > 0 and G.usesTfp6(a, io, dir) else false;
+            const sioq_h = @import("engine_sioq.zig");
+            const use_sioq_pop25 = sioq_h.usesPop25(G, a, io, dir, &e.c, fitq_marked, use_exl3);
+            const use_tfp6 = if (@hasDecl(G, "usesTfp6")) !fitq_marked and !use_exl3 and !use_sioq_pop25 and e.c.experts > 0 and G.usesTfp6(a, io, dir) else false;
             // A named packed shard must fail before opening the dense checkpoint.
-            const packed_expert_bytes: ?usize = if (use_tfp6) blk: {
+            const packed_expert_bytes: ?usize = if (use_sioq_pop25) blk: {
+                if (!@hasDecl(G, "sioqPop25Bytes")) return error.Qwen4RoutedLayer;
+                break :blk try G.sioqPop25Bytes(a, io, dir, &e.c, try admission.maxBatchRows(o), p);
+            } else if (use_tfp6) blk: {
                 if (!@hasDecl(G, "tfp6Bytes")) return error.Qwen4RoutedLayer;
                 break :blk try G.tfp6Bytes(b, a, io, dir, &e.c, try admission.maxBatchRows(o), p);
             } else null;
-            e.reader = if (@hasDecl(G, "openReader") and (fitq_marked or !o.unmapped)) try G.openReader(a, io, dir, &e.c, if (use_tfp6) .tfp6 else .safetensors, p) else try @import("reader.zig").Reader.openMaps(a, io, dir, &e.c, if (use_tfp6) .tfp6 else .safetensors, o.unmapped or try @import("reader.zig").Reader.lazyMaps(), p);
+            e.reader = if (@hasDecl(G, "openReader") and (fitq_marked or !o.unmapped)) try G.openReader(a, io, dir, &e.c, if (use_tfp6) .tfp6 else .safetensors, p) else try @import("reader.zig").Reader.openMapsWithPle(a, io, dir, &e.c, if (use_tfp6) .tfp6 else .safetensors, o.unmapped or try @import("reader.zig").Reader.lazyMaps(), o.ple_dir, p);
             e.stage = .reader;
             const use_fitq = e.reader.checkpoint.fitq != null;
             if (o.embedding_residency != .auto and G.kind != .cuda) return p.reject("--embedding-residency: explicit Qwen4 placement requires CUDA");
             if (comptime (G.kind == .metal and @hasDecl(G, "has_ane") and G.has_ane)) {
                 e.o.ane_columns = try @import("ane_policy.zig").columns((@import("sys").environment.Process{}).get("TF_ANE_COLUMNS"), e.c.intermediate);
             }
-            const placement = try Placed.measureFor(a, &e.reader, &e.c, o.embedding_residency, p);
+            const use_sioq_hi = sioq_h.usesHi(G, a, io, dir, use_exl3);
+            const use_cuda_sioq = sioq_h.usesCuda(G, a, io, dir, &e.reader, use_exl3);
+            var sioq_hi_idx: ?@import("metal_sioq_hi.zig").Index = if (use_sioq_hi) try @import("metal_sioq_hi.zig").Index.open(a, io, dir, p) else null;
+            defer if (sioq_hi_idx) |*idx| idx.deinit();
+            const placement = try Placed.measureForSioqHi(a, &e.reader, &e.c, o.embedding_residency, if (sioq_hi_idx) |*idx| idx else null, p);
             const bytes = placement.device;
             // EXLR8 routed experts come only through the core interface, after every other tensor is admitted.
-            const exlr8 = !use_fitq and !use_exl3 and packed_expert_bytes == null and e.c.experts > 0 and @import("exlr8_release.zig").is(io, dir);
+            const exlr8 = !use_fitq and !use_exl3 and !use_cuda_sioq and packed_expert_bytes == null and e.c.experts > 0 and @import("exlr8_release.zig").is(io, dir);
             var units: ?@import("exlr8_experts.zig").Source = if (exlr8) try @import("exlr8_experts.zig").open(a, io, dir, o.variant, &e.c, p) else null;
             defer if (units) |*s| s.deinit();
             if (units) |s| e.expert_identity = s.identity;
             if (o.variant != null and !exlr8) return p.reject("--variant requires a Qwen4 EXLR8 release folder");
-            const use_safetensors_moe = !use_exl3 and packed_expert_bytes == null and units == null and (if (@hasDecl(G, "usesSafetensorsMoe")) G.usesSafetensorsMoe(&e.reader, &e.c) else false);
-            const use_bf16_moe = !use_exl3 and packed_expert_bytes == null and units == null and !use_safetensors_moe and (if (@hasDecl(G, "usesBf16Moe")) G.usesBf16Moe(&e.reader, &e.c) else false);
+            const use_safetensors_moe = !use_exl3 and !use_cuda_sioq and packed_expert_bytes == null and units == null and (if (@hasDecl(G, "usesSafetensorsMoe")) G.usesSafetensorsMoe(&e.reader, &e.c) else false);
+            const use_bf16_moe = !use_exl3 and !use_cuda_sioq and packed_expert_bytes == null and units == null and !use_safetensors_moe and (if (@hasDecl(G, "usesBf16Moe")) G.usesBf16Moe(&e.reader, &e.c) else false);
             const effective_cache_bytes: u64 = if (!use_fitq and use_exl3) try @import("metal_exl3_lru.zig").resolveCacheBytes(&e.c, G.kind, bytes, o, placement.embedding, p) else 0;
             const expert_bytes = if (use_fitq and @hasDecl(G, "fitqBytes")) try G.fitqBytes(b, a, &e.reader, &e.c, try admission.maxBatchRows(o), p) else if (use_exl3) blk: {
                 const max_rows = try admission.maxBatchRows(o);
                 if (effective_cache_bytes > 0 and @hasDecl(G, "exl3BytesBudgeted")) break :blk try G.exl3BytesBudgeted(&e.reader, &e.c, max_rows, effective_cache_bytes);
                 break :blk if (@hasDecl(G, "exl3Bytes")) try G.exl3Bytes(&e.reader, &e.c, max_rows) else return error.Qwen4RoutedLayer;
+            } else if (use_cuda_sioq) blk: {
+                if (!@hasDecl(G, "sioqBytes")) return error.Qwen4RoutedLayer;
+                break :blk try G.sioqBytes(b, &e.reader.sioq.?, p);
             } else packed_expert_bytes orelse if (units) |s| s.bytes else if (use_safetensors_moe) blk: {
                 if (!@hasDecl(G, "safetensorsMoeBytes")) return error.Qwen4RoutedLayer;
                 break :blk try G.safetensorsMoeBytes(&e.reader, &e.c, try admission.maxBatchRows(o), p);
@@ -158,7 +170,7 @@ pub fn Engine(comptime G: type) type {
                 if (!@hasDecl(G, "bf16MoeBytes")) return error.Qwen4RoutedLayer;
                 break :blk try G.bf16MoeBytes(&e.reader, &e.c, p);
             } else try @import("moe_quant.zig").residentBytes(G, a, io, dir, &e.c, o, p);
-            const total = try std.math.add(usize, bytes, expert_bytes);
+            const total = try sioq_h.totalBytes(&e.c, o, bytes, expert_bytes, sioq_hi_idx, use_sioq_pop25);
             var placed_options = e.o;
             placed_options.embedding = placement.embedding;
             const mapped = if (G.kind == .metal and o.mapped != null)
@@ -188,39 +200,21 @@ pub fn Engine(comptime G: type) type {
                     return err;
                 };
             };
-            e.weights = Placed.openFor(a, b, &e.reader, &e.c, e.plan.weights, o.embedding_residency, p) catch |err| {
+            e.weights = Placed.openForSioqHi(a, b, &e.reader, &e.c, e.plan.weights, o.embedding_residency, if (sioq_hi_idx) |*idx| idx else null, p) catch |err| {
                 if (o.embedding_residency != .auto) @import("input_embedding.zig").refusal(p, placement.embedding, e.plan.device, o.budget, o.pinned_budget);
                 return err;
             };
             e.stage = .weights;
+            sioq_h.logReplaced(sioq_hi_idx);
             e.model = try Model.init(a, &e.weights, p);
             e.stage = .model;
-            if (G.kind == .cuda and !use_fitq and !use_exl3 and !use_safetensors_moe) @import("load_cache.zig").release(&e.reader.checkpoint, &e.model);
+            if (G.kind == .cuda and !use_fitq and !use_exl3 and !use_safetensors_moe and !e.reader.isSioq()) @import("load_cache.zig").release(&e.reader.checkpoint, &e.model);
             // Lazy maps: the placed model holds copies alone, so nothing mapped so far is still read.
             if (e.reader.lazy) e.reader.checkpoint.unmapLazy(0);
             e.gpu = try loader.load(a, b, &e.c, p);
             e.stage = .gpu;
-            if (use_fitq and @hasDecl(G, "loadFitq")) try e.gpu.loadFitq(a, &e.reader, e.plan.rows, p) else if (use_exl3) {
-                if (effective_cache_bytes > 0 and @hasDecl(G, "loadExl3Budgeted")) try e.gpu.loadExl3Budgeted(a, &e.reader, &e.weights.matrices, e.plan.rows, effective_cache_bytes, p) else if (@hasDecl(G, "loadExl3")) try e.gpu.loadExl3(a, &e.reader, &e.weights.matrices, e.plan.rows, p) else return error.Qwen4RoutedLayer;
-                @import("load_cache.zig").release(&e.reader.checkpoint, &e.model);
-            } else if (e.c.experts > 0) {
-                if (use_tfp6) {
-                    if (!@hasDecl(G, "loadTfp6")) return error.Qwen4RoutedLayer;
-                    try e.gpu.loadTfp6(a, io, dir, e.plan.rows, @intCast(e.plan.weights - bytes), p);
-                } else if (units) |*s| {
-                    if (!@hasDecl(G, "loadExlr8")) return error.Qwen4RoutedLayer;
-                    try e.gpu.loadExlr8(a, s);
-                } else if (use_safetensors_moe) {
-                    if (!@hasDecl(G, "loadSafetensorsMoe")) return error.Qwen4RoutedLayer;
-                    try e.gpu.loadSafetensorsMoe(a, &e.reader, e.plan.rows, o.decision_only, p);
-                    if (G.kind == .cuda) @import("load_cache.zig").release(&e.reader.checkpoint, &e.model);
-                } else if (use_bf16_moe) {
-                    if (!@hasDecl(G, "loadBf16Moe")) return error.Qwen4RoutedLayer;
-                    try e.gpu.loadBf16Moe(a, &e.reader, p);
-                } else if (@hasDecl(G, "loadExperts")) {
-                    try e.gpu.loadExperts(a, io, dir, e.plan.rows, p);
-                } else return error.Qwen4RoutedLayer;
-            }
+            try sioq_h.loadHi(G, &e.gpu, a, dir, e.plan.rows, p, use_sioq_hi, use_fitq);
+            try sioq_h.loadMoe(G, e, a, io, dir, use_fitq, use_cuda_sioq, use_exl3, effective_cache_bytes, use_sioq_pop25, use_tfp6, &units, use_safetensors_moe, use_bf16_moe, bytes, o, p);
             if (loop_plan) |lp| {
                 if (comptime !@hasDecl(G, "loadLoop4Hc")) unreachable;
                 try e.gpu.loadLoop4Hc(a);

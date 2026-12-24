@@ -31,7 +31,8 @@ const Table = struct {
         return .{ .bytes = bytes, .shards = .{ bytes[0 .. count * size], bytes[count * size ..] }, .fp8 = fp8, .lut = lut };
     }
     fn cache(s: *Table) @import("batch_lookup.zig").CachedPle {
-        return .{ .shards = &s.shards, .rows_per_shard = s.shards[0].len / (width * @as(usize, if (s.fp8) 1 else 2)), .cols = width, .is_bf16 = !s.fp8, .fp8_lut = s.lut };
+        const stride = width * @as(usize, if (s.fp8) 1 else 2);
+        return .{ .shards = &s.shards, .rows_per_shard = s.shards[0].len / stride, .cols = width, .kind = if (s.fp8) .fp8 else .bf16, .row_stride = stride, .fp8_lut = s.lut };
     }
     pub fn rowBytes(s: *Table, _: []const u8, id: usize, len: usize, _: void) !?[]const u8 {
         const c = s.cache();

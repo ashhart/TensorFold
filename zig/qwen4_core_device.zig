@@ -44,6 +44,9 @@ pub const bf16_round = h.bf16_round;
 pub const kv_pool = h.kv_pool;
 pub const draft_metadata = h.draft_metadata;
 pub const joint_schema = h.joint_schema;
+pub const sioq_v098_types = h.sioq_v098_types;
+pub const sioq_kv_asym = h.sioq_kv_asym;
+pub const sioq_gdn_stepquant = h.sioq_gdn_stepquant;
 comptime { // every host core decl must be re-exported here, or the device gate builds a different family
     for (@typeInfo(h).@"struct".decl_names) |name| if (!@hasDecl(@This(), name)) @compileError("qwen4_core_device.zig lacks host core decl " ++ name);
 }
