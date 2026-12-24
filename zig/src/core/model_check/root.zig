@@ -161,6 +161,7 @@ test {
     _ = @import("kv_lifecycle_model_test.zig");
     _ = @import("cpu_pool_model_test.zig");
     _ = @import("radix_evict_model_test.zig");
+    _ = @import("kv_fork_model_test.zig");
 }
 
 // From 1, `inc` adds one and `dbl` doubles; 10 is the bad state and 1-2-4-5-10 is the shortest way there.
