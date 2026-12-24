@@ -75,6 +75,11 @@ pub fn rings(c: config.Config, ring: u64, layer: usize) [2]u64 {
     return .{ k, k + half };
 }
 
+/// Bytes from a layer's rings to the next layer's.
+pub fn ringLayer(c: config.Config) usize {
+    return 2 * c.ringRows() * c.kvWidth() * 2;
+}
+
 /// What an absorb chunk reads: the target's tap ring, its rows, the chunk's first position and its rows' positions.
 pub const Chunk = struct {
     taps: u64,
@@ -95,10 +100,21 @@ pub fn absorb(o: Ops, net: Net, k: Chunk) !void {
     if (k.rows) |rs| {
         try dops.gatherRows(o, k.taps, k.tap_rows, k.start, rs, width, taps.ptr);
     } else try dops.gatherTaps(o, k.taps, k.tap_rows, k.start, k.n, width, taps.ptr);
-    const th = try o.project(taps, net.w.fc, k.n, false);
     const thn = try take(o, net.act, k.n * c.hidden);
-    try o.rms(th, net.w.hidden_norm, thn, k.n, c.hidden, c.eps);
+    if (!(try dops.projectN1RmsTail(o, taps, net.w.fc, null, 0, null, net.w.hidden_norm, null, thn, k.n, c.hidden, 0, 0, false, c.eps))) {
+        const th = try o.project(taps, net.w.fc, k.n, false);
+        try o.rms(th, net.w.hidden_norm, thn, k.n, c.hidden, c.eps);
+    }
     const kvw = c.kvWidth();
+    if (o.draftFused() and net.w.kv.n > 0) {
+        const kv = try o.project(thn, net.w.kv, k.n, false);
+        if (kv.kind == net.act) {
+            var p: dops.Pass = .{};
+            const r = rings(c, k.ring, 0);
+            p.add(r[0], r[1], k.put, c.ringRows(), k.n);
+            return dops.absorbKvPass(o, kv, net.w.k_norms, k.pos, p, c.layers, ringLayer(c), c.kv_heads, c.ringRows(), c.theta, c.eps);
+        }
+    }
     for (net.w.layers, 0..) |l, i| {
         const mark = o.arena.mark();
         defer o.arena.release(mark);
@@ -107,10 +123,14 @@ pub fn absorb(o: Ops, net: Net, k: Chunk) !void {
             .{ outs[0], outs[1] }
         else
             .{ try o.project(thn, l.k, k.n, false), try o.project(thn, l.v, k.n, false) };
-        const k32 = try o.arena.of(f32, k.n * kvw);
-        try o.qkRope(keys, kvw, head, l.k_norm, c.eps, k.n, c.kv_heads, head, head, c.theta, k.pos, k32, null, 0);
         const r = rings(c, k.ring, i);
-        try dops.ringPut(o, k32, values, r[0], r[1], k.n, kvw, k.put, c.ringRows());
+        if (o.draftFused()) {
+            try dops.absorbKv(o, keys, values, l.k_norm, k.pos, r[0], r[1], k.n, c.kv_heads, k.put, c.ringRows(), c.theta, c.eps);
+        } else {
+            const k32 = try o.arena.of(f32, k.n * kvw);
+            try o.qkRope(keys, kvw, head, l.k_norm, c.eps, k.n, c.kv_heads, head, head, c.theta, k.pos, k32, null, 0);
+            try dops.ringPut(o, k32, values, r[0], r[1], k.n, kvw, k.put, c.ringRows());
+        }
     }
 }
 
@@ -189,13 +209,27 @@ pub fn forward(o: Ops, net: Net, l: Layout, dev: u64, streams: usize, block: usi
         .window = c.window,
         .layer = 0,
     };
+    const fused_conv_rms = o.draftFused() and hd <= dops.dyn_conv_rms_max_d and net.w.layers.len > 0;
+    const xin = try take(o, net.act, B * hd);
+    const attn_dyn_buf = if (fused_conv_rms) try take(o, net.act, B * 4 * (hd / c.group)) else Tensor{ .ptr = 0, .kind = net.act };
+    var attn_pre_fused = false;
+    if (fused_conv_rms) {
+        if (try dops.rmsProjectDynConv(o, h, net.w.layers[0].input_norm, x, net.w.layers[0].attn_conv, net.w.layers[0].attn_base, xin, attn_dyn_buf, B, hd, c.group, block, c.eps) != null) {
+            attn_pre_fused = true;
+        } else {
+            try o.rms(h, net.w.layers[0].input_norm, x, B, hd, c.eps);
+        }
+    }
     for (net.w.layers, 0..) |w, i| {
         const mark = o.arena.mark();
         defer o.arena.release(mark);
-        try o.rms(h, w.input_norm, x, B, hd, c.eps);
-        const dyn = try o.project(x, w.attn_conv, B, false);
-        const xin = try take(o, net.act, B * hd);
-        try dops.dynConv(o, x, dyn, w.attn_base, null, xin, B, hd, c.group, 0, block);
+        if (!fused_conv_rms) try o.rms(h, w.input_norm, x, B, hd, c.eps);
+        const dyn = if (attn_pre_fused) attn_dyn_buf else if (try dops.projectDynConv(o, x, w.attn_conv, w.attn_base, xin, B, hd, c.group, block)) |d| d else blk: {
+            const d = try o.project(x, w.attn_conv, B, false);
+            try dops.dynConv(o, x, d, w.attn_base, null, xin, B, hd, c.group, 0, block);
+            break :blk d;
+        };
+        attn_pre_fused = false;
         var outs: [4]Tensor = undefined;
         const q, const k, const v = if (try o.projectGroup(xin, &.{ w.q, w.k, w.v }, B, &outs))
             .{ outs[0], outs[1], outs[2] }
@@ -205,36 +239,79 @@ pub fn forward(o: Ops, net: Net, l: Layout, dev: u64, streams: usize, block: usi
                 try o.project(xin, w.k, B, false),
                 try o.project(xin, w.v, B, false),
             };
-        const q32 = try o.arena.of(f32, B * c.qWidth());
         const pos = dev + l.pos;
-        try o.qkRope(q, c.qWidth(), head, w.q_norm, c.eps, B, c.heads, head, head, c.theta, pos, q32, null, 0);
-        const k32 = try o.arena.of(f32, B * c.kvWidth());
-        try o.qkRope(k, c.kvWidth(), head, w.k_norm, c.eps, B, c.kv_heads, head, head, c.theta, pos, k32, null, 0);
         const att = try take(o, net.act, B * c.qWidth());
         const parts = dops.Partials.at(try o.arena.take(dops.Partials.bytes(B, c.heads)), B, c.heads);
         var shape = at;
         shape.layer = i;
-        // the ring holds absorbed rows only (block keys come from k32 and v); causal masks block rows past local
-        try dops.attention(o, q32, k32, v, attentionMask(c.causal, dev, l), dev + l.segs, shape, parts, att);
-        const attn = try o.project(att, w.o, B, false);
-        try dops.dynConv(o, attn, dyn, w.attn_base, h, h2, B, hd, c.group, 1, block);
-        try o.rms(h2, w.post_norm, x, B, hd, c.eps);
-        const mdyn = try o.project(x, w.mlp_conv, B, false);
-        try dops.dynConv(o, x, mdyn, w.mlp_base, null, xin, B, hd, c.group, 0, block);
-        const gate, const up = if (try o.projectGroup(xin, &.{ w.gate, w.up }, B, &outs))
-            .{ outs[0], outs[1] }
-        else
-            .{ try o.project(xin, w.gate, B, false), try o.project(xin, w.up, B, false) };
-        const act = try take(o, net.act, B * c.intermediate);
-        try o.siluMul(gate, up, act, B * c.intermediate);
-        const down = try o.project(act, w.down, B, false);
-        try dops.dynConv(o, down, mdyn, w.mlp_base, h2, h, B, hd, c.group, 1, block);
+        const mask = attentionMask(c.causal, dev, l);
+        // the ring holds absorbed rows only (block keys come from k and v); causal masks block rows past local
+        if (!(o.draftFused() and try dops.attentionRope(o, q, k, v, .{ w.q_norm, w.k_norm }, pos, c.theta, c.eps, mask, dev + l.segs, shape, parts, att))) {
+            const q32 = try o.arena.of(f32, B * c.qWidth());
+            const k32 = try o.arena.of(f32, B * c.kvWidth());
+            if (o.draftFused()) {
+                try dops.qkRope(o, q, k, w.q_norm, w.k_norm, pos, q32, k32, B, c.heads, c.kv_heads, c.theta, c.eps);
+            } else {
+                try o.qkRope(q, c.qWidth(), head, w.q_norm, c.eps, B, c.heads, head, head, c.theta, pos, q32, null, 0);
+                try o.qkRope(k, c.kvWidth(), head, w.k_norm, c.eps, B, c.kv_heads, head, head, c.theta, pos, k32, null, 0);
+            }
+            try dops.attention(o, q32, k32, v, mask, dev + l.segs, shape, parts, att);
+        }
+        const mdyn = if (fused_conv_rms) (try dops.projectN1RmsDynConv(o, att, w.o, dyn, w.attn_base, h, w.post_norm, h2, x, w.mlp_conv, w.mlp_base, xin, null, B, hd, c.group, block, c.eps)) orelse blk: {
+            const attn = try o.project(att, w.o, B, false);
+            if (try dops.projectRmsDynConv(o, attn, dyn, w.attn_base, h, w.post_norm, h2, x, w.mlp_conv, w.mlp_base, xin, null, B, hd, c.group, block, c.eps)) |d| break :blk d;
+            try dops.dynConvRms(o, attn, dyn, w.attn_base, h, w.post_norm, h2, x, B, hd, c.group, 1, block, false, c.eps);
+            if (try dops.projectDynConv(o, x, w.mlp_conv, w.mlp_base, xin, B, hd, c.group, block)) |d| break :blk d;
+            const d = try o.project(x, w.mlp_conv, B, false);
+            try dops.dynConv(o, x, d, w.mlp_base, null, xin, B, hd, c.group, 0, block);
+            break :blk d;
+        } else blk: {
+            const attn = try o.project(att, w.o, B, false);
+            try dops.dynConv(o, attn, dyn, w.attn_base, h, h2, B, hd, c.group, 1, block);
+            try o.rms(h2, w.post_norm, x, B, hd, c.eps);
+            if (try dops.projectDynConv(o, x, w.mlp_conv, w.mlp_base, xin, B, hd, c.group, block)) |d| break :blk d;
+            const d = try o.project(x, w.mlp_conv, B, false);
+            try dops.dynConv(o, x, d, w.mlp_base, null, xin, B, hd, c.group, 0, block);
+            break :blk d;
+        };
+        const act = if (try o.projectPairSilu(xin, w.gate, w.up, B)) |a| a else blk: {
+            const gate, const up = if (try o.projectGroup(xin, &.{ w.gate, w.up }, B, &outs))
+                .{ outs[0], outs[1] }
+            else
+                .{ try o.project(xin, w.gate, B, false), try o.project(xin, w.up, B, false) };
+            const a = try take(o, net.act, B * c.intermediate);
+            try o.siluMul(gate, up, a, B * c.intermediate);
+            break :blk a;
+        };
+        if (fused_conv_rms) {
+            if (i + 1 < net.w.layers.len) {
+                const nw = net.w.layers[i + 1];
+                if (try dops.projectN1RmsDynConv(o, act, w.down, mdyn, w.mlp_base, h2, nw.input_norm, h, x, nw.attn_conv, nw.attn_base, xin, attn_dyn_buf, B, hd, c.group, block, c.eps) != null) {
+                    attn_pre_fused = true;
+                } else {
+                    const down = try o.project(act, w.down, B, false);
+                    if (try dops.projectRmsDynConv(o, down, mdyn, w.mlp_base, h2, nw.input_norm, h, x, nw.attn_conv, nw.attn_base, xin, attn_dyn_buf, B, hd, c.group, block, c.eps) != null) {
+                        attn_pre_fused = true;
+                    } else {
+                        try dops.dynConvRms(o, down, mdyn, w.mlp_base, h2, nw.input_norm, h, x, B, hd, c.group, 1, block, false, c.eps);
+                    }
+                }
+            } else if (!(try dops.projectN1RmsTail(o, act, w.down, mdyn, w.mlp_base, h2, net.w.final_norm, null, x, B, hd, c.group, block, true, c.eps))) {
+                const down = try o.project(act, w.down, B, false);
+                try dops.dynConvRms(o, down, mdyn, w.mlp_base, h2, net.w.final_norm, null, x, B, hd, c.group, 1, block, true, c.eps);
+            }
+        } else {
+            const down = try o.project(act, w.down, B, false);
+            try dops.dynConv(o, down, mdyn, w.mlp_base, h2, h, B, hd, c.group, 1, block);
+        }
     }
     // the draft rows: every stream's block but its pending row, final-normed, through the target's head
     const rows = streams * (block - 1);
-    const masked = try take(o, net.act, rows * hd);
-    try dops.maskRows(o, h, masked, streams, hd, block);
-    try o.rms(masked, net.w.final_norm, x, rows, hd, c.eps);
+    if (!fused_conv_rms) {
+        const masked = try take(o, net.act, rows * hd);
+        try dops.maskRows(o, h, masked, streams, hd, block);
+        try o.rms(masked, net.w.final_norm, x, rows, hd, c.eps);
+    }
     const top_ids = try o.arena.of(i32, rows * c.topk);
     const top_vals = try o.arena.of(u16, rows * c.topk);
     if (narrow) {

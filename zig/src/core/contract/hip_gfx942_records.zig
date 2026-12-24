@@ -4,13 +4,13 @@ const limits = @import("limits.zig");
 pub const compiler = @embedFile("measurements/gfx942-compiler.txt");
 pub const measured = @embedFile("measurements/gfx942-clang24.tsv");
 pub const compiler_sha256 = "c8afd5470294b9ad1146739d9f9773e390a56dc32a0ef86cf7b5cc689b9f612f";
-pub const source_sha256 = "a9248a48e8f0ee17a1ed880011ae3ae4d93d86660132f0a263ba7b6cc4a7dfc7";
+pub const source_sha256 = "fd4a049e0e13eb2b79e294b7261bbdd4f41ae9d7acefc3f00163f0cf26cfc6b6";
 pub const Row = struct { symbol: []const u8, usage: limits.HipUsage, agprs: u32 };
 pub const rows = parse();
 
-fn parse() [886]Row {
+fn parse() [934]Row {
     @setEvalBranchQuota(2_000_000);
-    var result: [886]Row = undefined;
+    var result: [934]Row = undefined;
     var count: usize = 0;
     var lines = std.mem.splitScalar(u8, measured, '\n');
     while (lines.next()) |line| {
@@ -51,7 +51,7 @@ pub fn find(symbol: []const u8) ?*const Row {
 
 pub fn validate() !void {
     const t = std.testing;
-    try t.expectEqual(@as(usize, 886), rows.len);
+    try t.expectEqual(@as(usize, 934), rows.len);
     try t.expect(std.mem.indexOf(u8, compiler, "bdc35841c97ff51400273b91d7bc05c96e19c2d9") != null);
     var hash: [32]u8 = undefined;
     std.crypto.hash.sha2.Sha256.hash(measured, &hash, .{});
@@ -94,6 +94,48 @@ pub const unserved = [_][]const u8{
     "tf_fn_sparse_vreg1_gate_bf16",
     "tf_fn_sparse_vreg1_gate_batch_f16",
     "tf_fn_sparse_vreg1_gate_batch_bf16",
+    "tf_draft_attn_wmma12_f16",
+    "tf_draft_attn_wmma12_bf16",
+    "tf_draft_attn_wmma12_rope_bf16",
+    "tf_affine_wmma12_m1_n1_g32",
+    "tf_affine_wmma12_m1_n1_g64",
+    "tf_affine_wmma12_m1_n1_g128",
+    "tf_affine_wmma12_m1_n2_g32",
+    "tf_affine_wmma12_m1_n2_g64",
+    "tf_affine_wmma12_m1_n2_g128",
+    "tf_affine_wmma12_m1_n4_g32",
+    "tf_affine_wmma12_m1_n4_g64",
+    "tf_affine_wmma12_m1_n4_g128",
+    "tf_affine_wmma12_m2_n1_g32",
+    "tf_affine_wmma12_m2_n1_g64",
+    "tf_affine_wmma12_m2_n1_g128",
+    "tf_affine_wmma12_m2_n2_g32",
+    "tf_affine_wmma12_m2_n2_g64",
+    "tf_affine_wmma12_m2_n2_g128",
+    "tf_affine_wmma12_m2_n4_g32",
+    "tf_affine_wmma12_m2_n4_g64",
+    "tf_affine_wmma12_m2_n4_g128",
+    "tf_affine_wmma12_m3_n1_g32",
+    "tf_affine_wmma12_m3_n1_g64",
+    "tf_affine_wmma12_m3_n1_g128",
+    "tf_affine_wmma12_m4_n1_g32",
+    "tf_affine_wmma12_m4_n1_g64",
+    "tf_affine_wmma12_m4_n1_g128",
+    "tf_affine_wmma12_m1_pair_g32",
+    "tf_affine_wmma12_m1_pair_g64",
+    "tf_affine_wmma12_m1_pair_g128",
+    "tf_affine_wmma12_m2_pair_g32",
+    "tf_affine_wmma12_m2_pair_g64",
+    "tf_affine_wmma12_m2_pair_g128",
+    "tf_affine_wmma12_m1_dynconv_g32",
+    "tf_affine_wmma12_m1_dynconv_g64",
+    "tf_affine_wmma12_m1_dynconv_g128",
+    "tf_affine_wmma12_m1_rms_dynconv_g32",
+    "tf_affine_wmma12_m1_rms_dynconv_g64",
+    "tf_affine_wmma12_m1_rms_dynconv_g128",
+    "tf_affine_wmma12_m1_n1_rms_dynconv_g32",
+    "tf_affine_wmma12_m1_n1_rms_dynconv_g64",
+    "tf_affine_wmma12_m1_n1_rms_dynconv_g128",
 };
 
 pub const Architecture = struct { name: []const u8, wave: u32, vector_total: u32, lds: u32, threads: u32 };

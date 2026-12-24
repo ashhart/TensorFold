@@ -23,6 +23,7 @@ const relu2_k = @import("contract_relu2.zig");
 const kv_k = @import("contract_kv_write.zig");
 const tap_k = @import("contract_tap.zig");
 const draft_k = @import("contract_draft.zig");
+const draft_w12_k = @import("contract_draft_wmma12.zig");
 const exl3_k = @import("contract_exl3.zig");
 const exl3_routed_k = @import("contract_exl3_routed.zig");
 const topk512_k = @import("contract_dsv41_topk512.zig");
@@ -157,7 +158,7 @@ fn run(a: std.mem.Allocator, io: std.Io) !usize {
     }
     var s = try hip.Stream.init(&r);
     defer s.deinit();
-    var l = try hip.Launcher.load(&r, .{ .idx_wmma = true, .products = .{ .gfx12 = true } }, hip.kernels.images);
+    var l = try hip.Launcher.load(&r, .{ .idx_wmma = true, .draft_wmma = true, .products = .{ .gfx12 = true } }, hip.kernels.images);
     defer l.unload();
     var ctl = try hip.Module.load(&r, &controls.bytes);
     defer ctl.unload();
@@ -291,6 +292,10 @@ fn run(a: std.mem.Allocator, io: std.Io) !usize {
     for (&drafts, draft_modes) |*m, w| m.* = .init(a, &r, s, &l, w);
     defer for (&drafts) |*m| m.deinit();
     for (&drafts) |*m| try kernels.append(a, m.kernel());
+    var draft_w12_port: [draft_w12_k.registrations.len]draft_w12_k.Case = undefined;
+    for (&draft_w12_port, draft_w12_k.registrations) |*m, reg| m.* = .init(a, &r, s, &l, reg);
+    defer for (&draft_w12_port) |*m| m.deinit();
+    for (&draft_w12_port) |*m| try kernels.append(a, m.kernel());
     var exl3s: [exl3_k.registrations.len]exl3_k.Case = undefined;
     for (&exl3s, exl3_k.registrations) |*m, reg| m.* = .init(a, &r, s, &l, reg);
     defer for (&exl3s) |*m| m.deinit();
@@ -389,6 +394,12 @@ fn run(a: std.mem.Allocator, io: std.Io) !usize {
         }
         for (&affine12) |*x| try kernels.append(a, x.kernel());
     } else std.debug.print("N/A  hip affine_wmma12_gemm: not served off gfx12\n", .{});
+    var draft_w12_g12: [draft_w12_k.gfx12_registrations.len]draft_w12_k.Case = undefined;
+    for (&draft_w12_g12, draft_w12_k.gfx12_registrations) |*m, reg| m.* = .init(a, &r, s, &l, reg);
+    defer for (&draft_w12_g12) |*m| m.deinit();
+    if (wmma12) {
+        for (&draft_w12_g12) |*m| try kernels.append(a, m.kernel());
+    } else std.debug.print("N/A  hip draft wmma12 fused operators: not served off gfx12\n", .{});
     var embeds: [4]embed_k.Embed = undefined;
     var nembeds: usize = 0;
     defer for (embeds[0..nembeds]) |*x| x.deinit();

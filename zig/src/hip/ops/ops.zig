@@ -42,6 +42,8 @@ pub const Ops = struct {
     prefill: bool = false,
     /// A lane round's forward: decode tiles at any row count, so a row's bits ignore the rows it shares a round with.
     window: bool = false,
+    /// A drafter's launches: gfx12's WMMA tile takes their 4-bit products at any row count, not 16 rows up only.
+    draft: bool = false,
     /// rocBLAS on this stream, for bf16 projections (null: the model has none).
     blas: ?*const @import("../blas.zig").Blas = null,
     route_tap: ?RouteTap = null,
@@ -49,6 +51,7 @@ pub const Ops = struct {
     pub const project = products.project;
     pub const projectSilu = products.projectSilu;
     pub const projectGroup = products.projectGroup;
+    pub const projectPairSilu = draft.projectPairSilu;
     pub const projectRoutedAct = products.projectRoutedAct;
     pub const projectRouted = products.projectRouted;
     pub const projectRelu2 = products.projectRelu2;
@@ -66,6 +69,11 @@ pub const Ops = struct {
     /// Whether decode.hip's merged launches are on.
     pub fn fused(o: Ops) bool {
         return o.l.fuse;
+    }
+
+    /// Whether opt-in gfx12 WMMA DFlash2 tiles and fused drafter passes are enabled (TF_HIP_DRAFT_WMMA=1).
+    pub fn draftFused(o: Ops) bool {
+        return o.l.draft_wmma;
     }
 
     pub const attnGate = attention.attnGate;

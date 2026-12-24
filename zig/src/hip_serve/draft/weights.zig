@@ -34,6 +34,8 @@ pub const Weights = struct {
     hidden_norm: u64 = 0,
     final_norm: u64 = 0,
     selector: Projection = undefined, // hidden_projection: hidden -> rank
+    kv: Projection = .{ .n = 0, .k = 0 }, // every layer's k then v rows, stacked when draft_wmma opt-in is enabled
+    k_norms: u64 = 0, // every layer's k norm, head_dim fp32 apart
     predecessor: []u16 = &.{}, // codebooks (vocab, rank) bf16, on the host
     successor: []u16 = &.{},
     layers: []Layer = &.{},
@@ -165,17 +167,58 @@ pub fn quantize(gpa: std.mem.Allocator, w: []align(1) const u16, n: usize, k: us
     return .{ .words = words, .scales = scales, .biases = biases, .n = n, .k = k };
 }
 
+/// Repacks 4-bit g64 words/scales/biases in-place into gfx12 WMMA 16-col tile order (scale.kind == 3).
+pub fn packW12InPlace(gpa: std.mem.Allocator, q: *Quantized) !void {
+    const groups = q.k / 64;
+    const nt_n = q.n / 16;
+    const pw = try gpa.alloc(u32, q.words.len);
+    errdefer gpa.free(pw);
+    const ps = try gpa.alloc(u16, q.scales.len);
+    errdefer gpa.free(ps);
+    const pb = try gpa.alloc(u16, q.biases.len);
+    errdefer gpa.free(pb);
+    for (0..nt_n) |nt| {
+        for (0..groups) |g| {
+            for (0..2) |rh| {
+                for (0..16) |cl| {
+                    const lane = rh * 16 + cl;
+                    const src = (nt * 16 + cl) * (q.k / 8) + g * 8 + rh * 4;
+                    const dst = ((nt * groups + g) * 32 + lane) * 4;
+                    @memcpy(pw[dst..][0..4], q.words[src..][0..4]);
+                }
+            }
+            for (0..16) |cl| {
+                const src = (nt * 16 + cl) * groups + g;
+                const dst = (nt * groups + g) * 16 + cl;
+                ps[dst] = q.scales[src];
+                pb[dst] = q.biases[src];
+            }
+        }
+    }
+    gpa.free(q.words);
+    gpa.free(q.scales);
+    gpa.free(q.biases);
+    q.words = pw;
+    q.scales = ps;
+    q.biases = pb;
+}
+
 const Loader = struct {
     gpa: std.mem.Allocator,
     up: hip.Upload,
     ck: *core.Checkpoint,
+    pack_w12: bool = false,
 
     /// A bf16 (n, k) tensor quantized on the host and uploaded as an MLX projection.
     fn linear(l: Loader, name: []const u8, n: usize, k: usize) !Projection {
         const t = try l.ck.expect(name, .bf16, &.{ n, k });
         var q = try quantize(l.gpa, std.mem.bytesAsSlice(u16, t.bytes), n, k);
         defer q.deinit(l.gpa);
-        return hip.quant.view(try hip.quant.upload(l.up.uploader(), .{ .mlx = q.host() }), false);
+        const do_pack = l.pack_w12 and n % 16 == 0 and k % 64 == 0 and k >= 512;
+        if (do_pack) try packW12InPlace(l.gpa, &q);
+        var view = try hip.quant.view(try hip.quant.upload(l.up.uploader(), .{ .mlx = q.host() }), false);
+        if (do_pack) view.handle.?.mlx.packed_w12 = true;
+        return view;
     }
 
     /// A bf16 vector widened to fp32 on the device, as the target keeps its norms.
@@ -186,6 +229,45 @@ const Loader = struct {
         return (try l.up.uploader().tensor(wide)).ptr;
     }
 
+    /// Every layer's k_proj then v_proj, quantized as `linear` does, uploaded as one stacked product.
+    fn stackedKv(l: Loader, s: Shape) !Projection {
+        const n = 2 * s.layers * s.kv_width;
+        var all: Quantized = .{ .n = n, .k = s.hidden, .words = try l.gpa.alloc(u32, n * s.hidden / 8), .scales = &.{}, .biases = &.{} };
+        defer l.gpa.free(all.words);
+        all.scales = try l.gpa.alloc(u16, n * s.hidden / 64);
+        defer l.gpa.free(all.scales);
+        all.biases = try l.gpa.alloc(u16, n * s.hidden / 64);
+        defer l.gpa.free(all.biases);
+        var buf: [96]u8 = undefined;
+        for (0..2 * s.layers) |j| {
+            const name = try std.fmt.bufPrint(&buf, "layers.{d}.self_attn.{s}_proj.weight", .{ j / 2, if (j % 2 == 0) "k" else "v" });
+            const t = try l.ck.expect(name, .bf16, &.{ s.kv_width, s.hidden });
+            var q = try quantize(l.gpa, std.mem.bytesAsSlice(u16, t.bytes), s.kv_width, s.hidden);
+            defer q.deinit(l.gpa);
+            @memcpy(all.words[j * q.words.len ..][0..q.words.len], q.words);
+            @memcpy(all.scales[j * q.scales.len ..][0..q.scales.len], q.scales);
+            @memcpy(all.biases[j * q.biases.len ..][0..q.biases.len], q.biases);
+        }
+        const do_pack = l.pack_w12 and n % 16 == 0 and s.kv_width % 16 == 0 and s.hidden % 64 == 0 and s.hidden >= 512;
+        if (do_pack) try packW12InPlace(l.gpa, &all);
+        var view = try hip.quant.view(try hip.quant.upload(l.up.uploader(), .{ .mlx = all.host() }), false);
+        if (do_pack) view.handle.?.mlx.packed_w12 = true;
+        return view;
+    }
+
+    /// Every layer's k norm widened to fp32, in layer order in one buffer.
+    fn stackedNorms(l: Loader, s: Shape) !u64 {
+        const all = try l.gpa.alloc(f32, s.layers * s.head_dim);
+        defer l.gpa.free(all);
+        var buf: [96]u8 = undefined;
+        for (0..s.layers) |i| {
+            const t = try l.ck.expect(try std.fmt.bufPrint(&buf, "layers.{d}.self_attn.k_norm.weight", .{i}), .bf16, &.{s.head_dim});
+            for (all[i * s.head_dim ..][0..s.head_dim], std.mem.bytesAsSlice(u16, t.bytes)) |*o, h| o.* = bf16(h);
+        }
+        const bytes = std.mem.sliceAsBytes(all);
+        return (try l.up.uploader().tensor(.{ .dtype = .f32, .rank = 1, .shape = .{ all.len, 1, 1, 1, 1 }, .bytes = bytes })).ptr;
+    }
+
     fn hostBf16(l: Loader, name: []const u8, shape: []const usize) ![]u16 {
         const t = try l.ck.expect(name, .bf16, shape);
         const out = try l.gpa.alloc(u16, t.bytes.len / 2);
@@ -194,13 +276,30 @@ const Loader = struct {
     }
 };
 
+/// Rows `first` .. `first + n` of an MLX projection, at its own addresses.
+pub fn rowsOf(p: Projection, first: usize, n: usize) Projection {
+    var v = p;
+    var m = p.handle.?.mlx;
+    m.words += first * p.k / 2;
+    m.scale += first * (p.k / 64) * 2;
+    m.bias += first * (p.k / 64) * 2;
+    v.n = @intCast(n);
+    v.handle = .{ .mlx = m };
+    return v;
+}
+
 /// The drafter checkpoint in `dir` (model.safetensors) on the device `d`, shaped as `s`.
 pub fn load(gpa: std.mem.Allocator, io: std.Io, d: *const hip.Runtime, dir: []const u8, s: Shape) !Weights {
+    return loadWith(gpa, io, d, dir, s, false, false);
+}
+
+/// Loads the drafter checkpoint, optionally repacking 4-bit g64 matrices for gfx12 WMMA and stacking layer KV.
+pub fn loadWith(gpa: std.mem.Allocator, io: std.Io, d: *const hip.Runtime, dir: []const u8, s: Shape, pack_w12: bool, stack_kv: bool) !Weights {
     var ck = try Checkpoint.openModel(gpa, io, dir);
     defer ck.close();
     var w: Weights = .{ .gpa = gpa };
     errdefer w.deinit();
-    const l: Loader = .{ .gpa = gpa, .up = .{ .r = d, .buffers = &w.buffers, .gpa = gpa }, .ck = &ck };
+    const l: Loader = .{ .gpa = gpa, .up = .{ .r = d, .buffers = &w.buffers, .gpa = gpa }, .ck = &ck, .pack_w12 = pack_w12 };
     w.fc = try l.linear("fc.weight", s.hidden, s.taps * s.hidden);
     w.hidden_norm = try l.vector("hidden_norm.weight", &.{s.hidden});
     w.final_norm = try l.vector("norm.weight", &.{s.hidden});
@@ -208,6 +307,10 @@ pub fn load(gpa: std.mem.Allocator, io: std.Io, d: *const hip.Runtime, dir: []co
     w.predecessor = try l.hostBf16("candidate_selector.predecessor_codebook", &.{ s.vocab, s.rank });
     w.successor = try l.hostBf16("candidate_selector.successor_codebook", &.{ s.vocab, s.rank });
     w.layers = try gpa.alloc(Layer, s.layers);
+    if (stack_kv) {
+        w.kv = try l.stackedKv(s);
+        w.k_norms = try l.stackedNorms(s);
+    }
     for (w.layers, 0..) |*layer, i| {
         var buf: [96]u8 = undefined;
         const Name = struct {
@@ -222,11 +325,11 @@ pub fn load(gpa: std.mem.Allocator, io: std.Io, d: *const hip.Runtime, dir: []co
             .input_norm = try l.vector(try nm.of("input_layernorm.weight"), &.{s.hidden}),
             .post_norm = try l.vector(try nm.of("post_attention_layernorm.weight"), &.{s.hidden}),
             .q = try l.linear(try nm.of("self_attn.q_proj.weight"), s.q_width, s.hidden),
-            .k = try l.linear(try nm.of("self_attn.k_proj.weight"), s.kv_width, s.hidden),
-            .v = try l.linear(try nm.of("self_attn.v_proj.weight"), s.kv_width, s.hidden),
+            .k = if (stack_kv) rowsOf(w.kv, 2 * i * s.kv_width, s.kv_width) else try l.linear(try nm.of("self_attn.k_proj.weight"), s.kv_width, s.hidden),
+            .v = if (stack_kv) rowsOf(w.kv, (2 * i + 1) * s.kv_width, s.kv_width) else try l.linear(try nm.of("self_attn.v_proj.weight"), s.kv_width, s.hidden),
             .o = try l.linear(try nm.of("self_attn.o_proj.weight"), s.hidden, s.q_width),
             .q_norm = try l.vector(try nm.of("self_attn.q_norm.weight"), &.{s.head_dim}),
-            .k_norm = try l.vector(try nm.of("self_attn.k_norm.weight"), &.{s.head_dim}),
+            .k_norm = if (stack_kv) w.k_norms + 4 * i * s.head_dim else try l.vector(try nm.of("self_attn.k_norm.weight"), &.{s.head_dim}),
             .gate = try l.linear(try nm.of("mlp.gate_proj.weight"), s.intermediate, s.hidden),
             .up = try l.linear(try nm.of("mlp.up_proj.weight"), s.intermediate, s.hidden),
             .down = try l.linear(try nm.of("mlp.down_proj.weight"), s.hidden, s.intermediate),
