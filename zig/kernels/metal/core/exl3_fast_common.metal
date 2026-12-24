@@ -176,20 +176,6 @@ inline void tf_fast_accum_multi(uint c0, uint c1, const device half* tab,
   { const float v = float(tf_fast_decode<Mul1>(tf_fast_state<S, 7>(c0, c1), tab)); TF_FAST_UNROLL for (uint r = 0; r < R; ++r) acc1[r] = tf_fast_fma_step(float(xb[r].y), v, acc1[r]); }
 }
 
-template <uint H, uint R>
-inline void tf_fast_accum_multi_h_mul1(uint c0, uint c1,
-                                       const thread half2 (&xa)[R], const thread half2 (&xb)[R],
-                                       thread float (&acc0)[R], thread float (&acc1)[R]) {
-  { const float v = float(tf_fast_mul1(tf_fast_state_h<H, 0>(c0, c1))); TF_FAST_UNROLL for (uint r = 0; r < R; ++r) acc0[r] = tf_fast_fma_step(float(xa[r].x), v, acc0[r]); }
-  { const float v = float(tf_fast_mul1(tf_fast_state_h<H, 1>(c0, c1))); TF_FAST_UNROLL for (uint r = 0; r < R; ++r) acc0[r] = tf_fast_fma_step(float(xa[r].y), v, acc0[r]); }
-  { const float v = float(tf_fast_mul1(tf_fast_state_h<H, 2>(c0, c1))); TF_FAST_UNROLL for (uint r = 0; r < R; ++r) acc0[r] = tf_fast_fma_step(float(xb[r].x), v, acc0[r]); }
-  { const float v = float(tf_fast_mul1(tf_fast_state_h<H, 3>(c0, c1))); TF_FAST_UNROLL for (uint r = 0; r < R; ++r) acc0[r] = tf_fast_fma_step(float(xb[r].y), v, acc0[r]); }
-  { const float v = float(tf_fast_mul1(tf_fast_state_h<H, 4>(c0, c1))); TF_FAST_UNROLL for (uint r = 0; r < R; ++r) acc1[r] = tf_fast_fma_step(float(xa[r].x), v, acc1[r]); }
-  { const float v = float(tf_fast_mul1(tf_fast_state_h<H, 5>(c0, c1))); TF_FAST_UNROLL for (uint r = 0; r < R; ++r) acc1[r] = tf_fast_fma_step(float(xa[r].y), v, acc1[r]); }
-  { const float v = float(tf_fast_mul1(tf_fast_state_h<H, 6>(c0, c1))); TF_FAST_UNROLL for (uint r = 0; r < R; ++r) acc1[r] = tf_fast_fma_step(float(xb[r].x), v, acc1[r]); }
-  { const float v = float(tf_fast_mul1(tf_fast_state_h<H, 7>(c0, c1))); TF_FAST_UNROLL for (uint r = 0; r < R; ++r) acc1[r] = tf_fast_fma_step(float(xb[r].y), v, acc1[r]); }
-}
-
 template <uint H, uint Book>
 inline void tf_fast_accum_scalar8(uint c0, uint c1, half2 xa, half2 xb,
                                   const device half* tab, thread float (&a)[8]) {
