@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- `ernie5_5`: add per-rank L2 prefetch of next weights during TP=2 gathers (+5.0% decode throughput with identical tokens) (#11430).
+
 - `nemochonk/metal`: add Metal 4 EXL3 (4.0/3.0 bpw) dense and dead-neuron-pruned MoE runtime with checked scratch sizing and scoped cleanup (#11347).
 
 - `nemochonk/cuda`: add SM12.1 Pixtral 30-layer ViT vision encoder with portable `sys.c.pread` shard I/O and fail-closed `--vision` + `--tp 2` refusal (#11344).
