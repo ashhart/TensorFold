@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- `muse_glimmer/cuda`: add EXL3 CUDA support with 1M context, ViT vision encoder, DFlash-2 drafting, and ATEM tool grammar (#11056).
+
 - flashnext: the MTP head's streams by row through the lease's pages, no per-lane block outside the pool (#2444 P3, F2 part c) (#11406). Thanks to @jschmied.
 
 - `muse_glimmer`: add bit-exact 0-ULP BF16 ExpPack compression for target-KV prompt-cache snapshots with pure-CPU unit coverage (#10963).
