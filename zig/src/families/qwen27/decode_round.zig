@@ -515,6 +515,11 @@ pub const Runner = struct {
         const r: *Runner = @ptrCast(@alignCast(ptr));
         var hook = GdnHook{ .pool = &r.gdn, .quant = &r.model.kernels, .glue = r.model.glue, .plan = r.current_gdn orelse return error.RoundNotReady, .linear_index = r.linear_index, .accepted_chain = r.accepted_chain, .skip_upload = r.async_staged, .out_sums = if (forward.outSums(r.model, r.reduce)) forward.sums(frame, .sums, rows) else null };
         if (r.path_b) |p| {
+            if (frame.nrm_ctx) |nc| {
+                frame.nrm_ctx = null;
+                try r.model.kernels.normShift(e, nc.h, nc.r, nc.wt, nc.eps, frame.get(.dims), nc.ho, frame.get(.input), frame.get(.sums), nc.width, nc.rows, nc.shift);
+                e.barrier();
+            }
             try p.capture(r.model.glue, e, block, frame.get(.input));
             if (block == 0 and rows == 1) hook.entry = p.entry;
         }
@@ -523,7 +528,14 @@ pub const Runner = struct {
 
     pub fn attentionForward(ptr: *anyopaque, e: mtl.ComputeEncoder, block: usize, weights: wts.Attention, f: *Frame, rows: u32) !void {
         const r: *Runner = @ptrCast(@alignCast(ptr));
-        if (r.path_b) |p| try p.capture(r.model.glue, e, block, f.get(.input));
+        if (r.path_b) |p| {
+            if (f.nrm_ctx) |nc| {
+                f.nrm_ctx = null;
+                try r.model.kernels.normShift(e, nc.h, nc.r, nc.wt, nc.eps, f.get(.dims), nc.ho, f.get(.input), f.get(.sums), nc.width, nc.rows, nc.shift);
+                e.barrier();
+            }
+            try p.capture(r.model.glue, e, block, f.get(.input));
+        }
         return @import("decode_attention.zig").forward(r, e, block, weights, f, rows);
     }
 

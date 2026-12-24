@@ -6,6 +6,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | --- | --- | --- |
 | `TF_Q27_METAL4` | release, tool, test | other |
 | `TF_Q27_MTP_GPU_PICK` | release, tool, test | other |
+| `TF_Q27_NRM` | release, tool, test | other |
 | `TF_Q27_PAIR_TRACE` | release, tool, test | logs |
 | `TF_Q27_PAIR_TRACE_EVERY` | release, tool, test | other |
 | `TF_Q27_PASS_PROFILE` | release, tool, test | logs |
@@ -19,6 +20,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_Q27_PROFILE` | release, tool, test | logs |
 | `TF_Q27_QK` | release, tool, test | other |
 | `TF_Q27_STACK_ROWS` | release, tool, test | other |
+| `TF_Q27_SWIGLU` | release, tool, test | other |
 | `TF_Q27_TAIL` | release, tool, test | other |
 | `TF_Q35_ACTIVE_TABLES` | release, tool, test | other |
 | `TF_Q35_CAPTURE` | release, tool, test | other |

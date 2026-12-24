@@ -108,12 +108,14 @@
     "TF_Q27_FIVE_BYTES",
     "TF_Q27_FLAT_GLUE",
     "TF_Q27_GEMM",
+    "TF_Q27_GLU",
     "TF_Q27_GPU_SEEDED_DRAW",
     "TF_Q27_IDLE_RELEASE",
     "TF_Q27_INLINE_SUMS",
     "TF_Q27_KV_GROW",
     "TF_Q27_METAL4",
     "TF_Q27_MTP_GPU_PICK",
+    "TF_Q27_NRM",
     "TF_Q27_PASS_PROFILE",
     "TF_Q27_PATH_AUDIT",
     "TF_Q27_PATH_B",
@@ -1956,6 +1958,24 @@
       "family": "qwen35"
     },
     {
+      "name": "TF_Q27_GLU",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": "0",
+      "host": "host sys.environment.read flag cached per launch plus the gluDown admission gate (bits/group/sum/tile/rows checks); the fused kernel keeps the scalar twin's shape",
+      "selector": "zig/src/families/qwen27/quant_gpu.zig:517",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal",
+          "reason": "Fused tf_sq kernel stays off until kernel-contract qualification lands; =1 must still match the unfused dispatch bit-for-bit."
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
       "name": "TF_Q27_GPU_SEEDED_DRAW",
       "kind": "environment",
       "backends": [
@@ -2040,6 +2060,24 @@
         {
           "value": "1",
           "expect": "equal"
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_Q27_NRM",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": "0",
+      "host": "host sys.environment.read flag cached per launch plus the nrmQuant admission gate; the normShift XO fold keeps each member's scalar twin shape",
+      "selector": "zig/src/families/qwen27/quant_gpu.zig:541",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal",
+          "reason": "Fused tf_sq kernel stays off until kernel-contract qualification lands; =1 must still match the unfused dispatch bit-for-bit."
         }
       ],
       "family": "qwen35"

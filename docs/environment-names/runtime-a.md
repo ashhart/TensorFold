@@ -388,6 +388,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_Q27_FIVE_BYTES` | release, tool, test | other |
 | `TF_Q27_FLAT_GLUE` | release, tool, test | other |
 | `TF_Q27_GEMM` | release, tool, test | other |
+| `TF_Q27_GLU` | release, tool, test | other |
 | `TF_Q27_GPU_SEEDED_DRAW` | release, tool, test | other |
 | `TF_Q27_IDLE_RELEASE` | release, tool, test | writes |
 | `TF_Q27_INLINE_SUMS` | release, tool, test | other |
