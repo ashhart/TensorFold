@@ -19,4 +19,9 @@ pub fn draftBatch(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std
     draft_run.has_side_effects = true; // the checkpoint TF_FLASHNEXT_DIR names is not a cached input
     b.step("draft-batch-gpu-build", "Compile the draft batch's GPU checks (TF_FLASHNEXT_DIR, TF_FLASHNEXT_PROMPTS)").dependOn(&draft_gpu.step);
     b.top_level_steps.get("hip-kernel-test").?.step.dependOn(&draft_run.step);
+    const ple_gpu = b.addTest(.{ .root_module = gpu.flashnext, .filters = &.{"Flash Next async PLE device:"} });
+    const ple_run = b.addRunArtifact(ple_gpu);
+    ple_run.has_side_effects = true;
+    b.step("ple-pipe-gpu-build", "Compile the async PLE pipe HIP device parity test without executing").dependOn(&ple_gpu.step);
+    b.step("ple-pipe-gpu-test", "Verify ple_pipe matches gatherLater bit-for-bit on a live HIP device").dependOn(&ple_run.step);
 }
