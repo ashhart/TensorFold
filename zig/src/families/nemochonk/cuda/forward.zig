@@ -200,7 +200,9 @@ pub fn encodeTarget(
                 const da_lo = kernels.DenseArgs{ .K = H, .N = m.head.lm_head_lo.rows(), .rows = lr, .x_stride = H, .y_stride = c.vocab };
                 const da_hi = kernels.DenseArgs{ .K = H, .N = m.head.lm_head_hi.rows(), .rows = lr, .x_stride = H, .y_stride = c.vocab };
                 try k.dense(s, h_ref, m.head.lm_head_lo, sc.ref("logits"), true, da_lo);
-                try k.dense(s, h_ref, m.head.lm_head_hi, sc.ref("logits").at(@as(usize, m.head.lm_head_lo.rows()) * 4), true, da_hi);
+                if (m.head.lm_head_hi.rows() > 0) {
+                    try k.dense(s, h_ref, m.head.lm_head_hi, sc.ref("logits").at(@as(usize, m.head.lm_head_lo.rows()) * 4), true, da_hi);
+                }
                 try k.argmaxF32(s, sc.ref("logits"), sc.ref("argmax_part"), sc.ref("tokens"), lr, c.vocab);
             }
         }

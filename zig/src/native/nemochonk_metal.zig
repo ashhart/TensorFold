@@ -41,6 +41,7 @@ const Host = struct {
     io: std.Io,
     gpu: ?Gpu = null,
     shards: ?family.shards.Shards = null,
+    sioq: ?family.sioq_weights.SioqStore = null,
     graph: ?family.graph.Graph = null,
     metal: ?*M = null,
     dflash2: ?*family.dflash2.Drafter = null,
@@ -169,6 +170,7 @@ const Host = struct {
         if (h.dflash2) |df| df.deinit();
         if (h.metal) |m| m.deinit();
         if (h.graph) |*graph| graph.deinit();
+        if (h.sioq) |*sq| sq.deinit();
         if (h.shards) |*shards| shards.deinit();
         if (h.gpu) |*gpu| gpu.deinit();
         h.a.destroy(h);
@@ -279,6 +281,13 @@ pub fn open(a: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !?api.O
     };
 }
 
+/// Decides whether MTP is enabled for a NemoChonk Metal checkpoint (including SiOQ packs with `mtp_layers.0.*`).
+pub fn resolveMtpEnabled(drafts: bool, use_dflash2: bool, has_config_mtp: bool, is_sioq: bool, has_sioq_mtp_tensors: bool, env_override: ?bool) bool {
+    if (!drafts or use_dflash2 or !has_config_mtp) return false;
+    if (is_sioq and !has_sioq_mtp_tensors) return false;
+    return env_override orelse true;
+}
+
 fn inner(_: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opened {
     const c = try family.config.Config.loadFromDir(gpa, io, o.dir);
     const capacity: i64 = o.context orelse 16384;
@@ -294,14 +303,17 @@ fn inner(_: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
 
     const env = @import("sys").environment;
     const compact_experts = try env.read(bool, "TF_NEMOCHONK_MOE_COMPACT", false);
+    const is_sioq = family.sioq_weights.dirHasSioq(io, gpa, o.dir);
     const drafter_dir: ?[]const u8 = if (o.drafts) o.drafter else null;
     const use_dflash2 = drafter_dir != null;
     const use_shortlist = use_dflash2 and (env.read(bool, "TF_NEMOCHONK_DFLASH2_SHORTLIST", true) catch true);
     const prefer_lbf11_nax = env.read(bool, "TF_NEMOCHONK_DFLASH2_LBF11_NAX", true) catch true;
     const use_tree = env.read(bool, "TF_NEMOCHONK_DFLASH2_TREE", true) catch true;
-    const use_mtp = o.drafts and !use_dflash2 and (env.read(bool, "TF_NEMOCHONK_MTP", c.mtp != null) catch (c.mtp != null));
+    const sioq_tree_mtp = env.read(bool, "TF_NEMOCHONK_SIOQ_TREE_MTP", false) catch false;
+    const env_mtp: ?bool = env.read(bool, "TF_NEMOCHONK_MTP", c.mtp != null) catch null;
+    var use_mtp = false;
     const def_priv = defaultPrivateExperts();
-    const private_experts = env.read(bool, "TF_NEMOCHONK_PRIVATE_EXPERTS", def_priv) catch def_priv;
+    const private_experts = !is_sioq and (env.read(bool, "TF_NEMOCHONK_PRIVATE_EXPERTS", def_priv) catch def_priv);
 
     const h = try gpa.create(Host);
     h.* = .{ .a = gpa, .io = io };
@@ -317,23 +329,37 @@ fn inner(_: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
         defer load_pool.pop();
         const load_q = try gpu.device.queue();
         defer load_q.deinit();
-        h.shards = try family.shards.Shards.openWith(gpa, io, gpu.device, o.dir, load_vis, private_experts);
-        h.graph = try family.graph.Graph.load(gpa, io, o.dir, gpu.device, load_q, h.shards.?.source(), .{
-            .load_mtp = use_mtp,
-            .build_shortlist = use_shortlist,
-            .load_vision = load_vis,
-            .private_experts = private_experts,
-            .compact_experts = compact_experts,
-            .lbf11_k = &gpu.k,
-        });
-        if (!h.graph.?.model.usesShards()) {
-            h.shards.?.deinit();
-            h.shards = null;
+        if (is_sioq) {
+            h.sioq = try family.sioq_weights.SioqStore.open(gpa, gpu.device, o.dir);
+            use_mtp = resolveMtpEnabled(o.drafts, use_dflash2, c.mtp != null, true, h.sioq.?.hasMtpTensors(), env_mtp);
+            h.graph = try family.graph.Graph.load(gpa, io, o.dir, gpu.device, load_q, h.sioq.?.source(), .{
+                .load_mtp = use_mtp,
+                .build_shortlist = false,
+                .load_vision = load_vis,
+                .private_experts = false,
+                .sioq = &h.sioq.?,
+            });
+        } else {
+            use_mtp = resolveMtpEnabled(o.drafts, use_dflash2, c.mtp != null, false, false, env_mtp);
+            h.shards = try family.shards.Shards.openWith(gpa, io, gpu.device, o.dir, load_vis, private_experts);
+            h.graph = try family.graph.Graph.load(gpa, io, o.dir, gpu.device, load_q, h.shards.?.source(), .{
+                .load_mtp = use_mtp,
+                .build_shortlist = use_shortlist,
+                .load_vision = load_vis,
+                .private_experts = private_experts,
+                .compact_experts = compact_experts,
+                .lbf11_k = &gpu.k,
+            });
+            if (!h.graph.?.model.usesShards()) {
+                h.shards.?.deinit();
+                h.shards = null;
+            }
         }
     }
 
     var source_bufs: std.ArrayList(mtl.Buffer) = .empty;
     defer source_bufs.deinit(gpa);
+    if (h.sioq) |*sq| try sq.appendBuffers(&source_bufs, gpa);
     if (h.shards) |*sh| try sh.buffers(&source_bufs, gpa);
 
     h.metal = try M.initWith(
@@ -349,6 +375,7 @@ fn inner(_: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
         vis_tokens,
     );
     const m = h.metal.?;
+    m.sioq_tree_mtp = sioq_tree_mtp;
 
     if (drafter_dir) |ddir| {
         h.dflash2 = try family.dflash2.Drafter.init(
@@ -371,7 +398,7 @@ fn inner(_: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
 
     const active_backend = if (h.drafted) |*d| d.backend() else m.backend();
     const model_facts = if (h.drafted) |*d| d.facts(m.facts()) else m.facts();
-    const max_drafts: u32 = if (use_dflash2 or use_mtp) family.backend.window - 1 else 0;
+    const max_drafts: u32 = if (use_dflash2) family.backend.window - 1 else if (m.use_mtp) model_facts.drafts else 0;
     h.config = try lanes.Config.init(gpa, model_facts, family.backend.window, max_drafts);
     if (model_facts.head_trees) {
         h.config.?.head_lanes = family.backend.window - 1;
@@ -385,9 +412,17 @@ fn inner(_: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
         "Mistral 5 native Metal (4.0/3.0 bpw EXL3 dense+pruned MoE, exact BF16 KV)"
     else if (compact_experts)
         "Mistral 5 native Metal (experimental compact experts; W2 arithmetic differs)"
+    else if (is_sioq and use_dflash2)
+        "Mistral 5 native Metal (SiOQ v0.9.8 zero-copy HI6_LUT64/HI6_G128 dense + lossless MXFP4 experts, DFlash2 drafter)"
+    else if (is_sioq and m.use_mtp and sioq_tree_mtp)
+        "Mistral 5 native Metal (SiOQ v0.9.8 zero-copy HI6_LUT64/HI6_G128 dense + lossless MXFP4 experts, parallel Tree-MTP)"
+    else if (is_sioq and m.use_mtp)
+        "Mistral 5 native Metal (SiOQ v0.9.8 zero-copy HI6_LUT64/HI6_G128 dense + lossless MXFP4 experts, linear MTP-3)"
+    else if (is_sioq)
+        "Mistral 5 native Metal (SiOQ v0.9.8 zero-copy HI6_LUT64/HI6_G128 dense + lossless MXFP4 experts)"
     else if (use_dflash2)
         "Mistral 5 native Metal (exact BF16/LBF11 dense+KV, native MXFP4 routed experts, DFlash2 drafter)"
-    else if (use_mtp)
+    else if (m.use_mtp)
         "Mistral 5 native Metal (exact BF16 dense+KV, native MXFP4 routed experts, exact MTP)"
     else
         "Mistral 5 native Metal (exact BF16 dense+KV, native MXFP4 routed experts, plain decode)";
@@ -505,4 +540,18 @@ test "nemochonk pixtralTargetSize rounds to merge step and clamps longest edge" 
     try std.testing.expectEqual([2]u32{ 1540, 784 }, try Host.pixtralTargetSize(3080, 1540, 1540));
     try std.testing.expectError(error.ImageTooSmall, Host.pixtralTargetSize(0, 100, 1540));
     try std.testing.expectError(error.ImageTooSmall, Host.pixtralTargetSize(100, 100, 14));
+}
+
+test "nemochonk metal resolveMtpEnabled enables SiOQ MTP when mtp_layers.0 tensors are present" {
+    const t = std.testing;
+    try t.expect(resolveMtpEnabled(true, false, true, true, true, null));
+    try t.expect(resolveMtpEnabled(true, false, true, true, true, true));
+    try t.expect(!resolveMtpEnabled(true, false, true, true, true, false));
+    try t.expect(!resolveMtpEnabled(true, false, true, true, false, true));
+    try t.expect(!resolveMtpEnabled(true, false, true, true, false, null));
+    try t.expect(!resolveMtpEnabled(false, false, true, true, true, true));
+    try t.expect(!resolveMtpEnabled(true, true, true, true, true, true));
+    try t.expect(!resolveMtpEnabled(true, false, false, true, true, true));
+    try t.expect(resolveMtpEnabled(true, false, true, false, false, null));
+    try t.expect(!resolveMtpEnabled(true, false, true, false, false, false));
 }

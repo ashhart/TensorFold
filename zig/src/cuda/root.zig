@@ -79,6 +79,12 @@ pub const affine_experts = @import("affine_experts.zig");
 pub const int4 = @import("int4.zig");
 /// FITQ A8 CUDA kernels (fitq_*.cu): repack, producer, dense decode/prefill, fused producers, routed experts.
 pub const fitq = @import("fitq.zig");
+/// SiOQ v0.9.8 HI6 + 64B int8 LUT, uniform HI6, FWHT-128 quant, and ReSET nvfp4r decode kernels.
+pub const sioq_hi6_lut64 = @import("sioq_hi6_lut64.zig");
+/// SiOQ v0.9.8 legacy HSQ4_GAUSS_G16, cast, scale broadcast, and routed MoE kernels.
+pub const sioq_hi6_lut64_ops = @import("sioq_hi6_lut64_ops.zig");
+/// SiOQ v0.9.8 HSQ4_GAUSS_G16 blk128/rot and uniform HI6 CUDA launcher.
+pub const sioq_hsq4_g16 = @import("sioq_hsq4_g16.zig");
 pub const experts32 = @import("experts32.zig");
 pub const experts_waves = @import("experts_waves.zig");
 pub const sample = @import("sample.zig");

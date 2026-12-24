@@ -7,6 +7,7 @@ const cfg = @import("dflash2_config.zig");
 const dw = @import("dflash2_weights.zig");
 const dk = @import("dflash2_kernels.zig");
 const st = @import("dflash2_state.zig");
+const sioq_k = @import("sioq.zig");
 
 const Ref = kernels.Ref;
 
@@ -17,6 +18,7 @@ pub const RunCtx = struct {
     weights: *const dw.Weights,
     pipes: *const dk.Pipelines,
     scratch: *const st.Scratch,
+    sioq_sc: ?*const sioq_k.Scratch = null,
     use_shortlist: bool,
     prefer_lbf11_nax: bool = true,
     shortlist_vocab: u32 = 65536,
@@ -315,7 +317,16 @@ fn encodeRoundImpl(
     const has_lut = ctx.use_shortlist and ctx.target.head.short_to_vocab != null;
     const lut_ref = if (has_lut) at(ctx.target.head.short_to_vocab.?, 0) else at(s.ids, 0);
 
-    if (head_w.lbf11 != null) {
+    if (head_w.sioq) |mat| {
+        const sq_sc = ctx.sioq_sc orelse @panic("nemochonk DFlash2: SIOQ scratch not initialized");
+        sioq_k.encodeSioq(&ctx.k.sioq, sq_sc, e, sioq_k.sliceRows(mat, head_v), x_draft, at(s.logits, 0), false, .{
+            .K = h,
+            .N = head_v,
+            .rows = slots,
+            .x_stride = h,
+            .y_stride = head_v,
+        });
+    } else if (head_w.lbf11 != null) {
         if (fast) {
             const hmode: dk.Mode = if (head_v <= 16384 and ctx.pipes.n16_4sg_rm != null) .n16_rm else .ws16_rm;
             _ = dk.projectWvNax(ctx.pipes, e, x_draft, head_w, null, null, at(s.logits, 0), slots, h, head_v, hmode, 1, false);

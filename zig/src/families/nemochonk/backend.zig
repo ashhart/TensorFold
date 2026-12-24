@@ -73,6 +73,7 @@ pub const Metal = struct {
     scratch: round.Scratch,
     slots: []Slot,
     use_mtp: bool,
+    sioq_tree_mtp: bool = false,
     /// Per-slot last FP32 logits [slots, vocab] f32.
     last: mtl.Buffer,
     /// Per-slot saved prompt-end target h_final [slots, H] bf16 (for initial MTP sync).
@@ -135,6 +136,9 @@ pub const Metal = struct {
         errdefer state.deinit();
         var scratch = try round.Scratch.initEx(device, &c, prefillRowsEx(&c, graph.model.has_exl3), capacity, graph.model.has_exl3);
         errdefer scratch.deinit();
+        if (graph.model.has_sioq) {
+            try scratch.initSioq(device, &c, graph.model.sioq_max_k, graph.model.sioq_max_n);
+        }
         const slots = try a.alloc(Slot, streams);
         errdefer a.free(slots);
         @memset(slots, .{});
@@ -264,6 +268,12 @@ pub const Metal = struct {
         return n;
     }
 
+    const bsioq = @import("backend_sioq.zig");
+
+    pub fn modelFactsFull(hidden: u32, streams: u32, logits_rows_max: u32, use_mtp: bool, is_sioq: bool, sioq_tree_mtp: bool) lanes.Model {
+        return bsioq.modelFactsFull(window, sharedBatchRows(logits_rows_max), hidden, streams, use_mtp, is_sioq, sioq_tree_mtp, &costs.flash_window_costs, &costs.flash_lane_costs, &costs.mtp_window_costs, &costs.mtp_lane_costs, &costs.mtp_prior);
+    }
+
     pub fn modelFacts(hidden: u32, streams: u32, logits_rows_max: u32, use_mtp: bool) lanes.Model {
         return modelFactsEx(hidden, streams, logits_rows_max, use_mtp, false);
     }
@@ -309,6 +319,7 @@ pub const Metal = struct {
     }
 
     pub fn facts(m: *const Metal) lanes.Model {
+        if (m.graph.model.has_sioq) return modelFactsFull(m.graph.c.hidden, @intCast(m.slots.len), m.scratch.logits_rows_max, m.use_mtp, true, m.sioq_tree_mtp);
         return modelFactsEx(m.graph.c.hidden, @intCast(m.slots.len), m.scratch.logits_rows_max, m.use_mtp, m.graph.model.has_exl3);
     }
 

@@ -491,7 +491,7 @@ pub fn engineModules(b: *std.Build, target: std.Build.ResolvedTarget, optimize: 
 }
 pub const server = hip_tools.server;
 /// A group's source and whether it compiles with IEEE arithmetic (`strict`: -O2 -fno-fast-math, IEEE denormals).
-const Source = struct { path: []const u8, strict: bool = false };
+pub const Source = struct { path: []const u8, strict: bool = false };
 /// The model-free kernels' source groups, in zig/src/hip/kernels.zig's Group order.
 const groups = [_]Source{
     .{ .path = "ops/ops.hip" },
@@ -524,7 +524,7 @@ const groups = [_]Source{
     .{ .path = "deepseek_v41/route.hip", .strict = true },
     .{ .path = "tiles/affine_pair.hip" },
     .{ .path = "tiles/affine_slim.hip" },
-};
+} ++ @import("hip_sioq.zig").groups;
 /// What the group sources include, so an edit to one rebuilds them: every .hpp under the kernels root.
 const headers = @import("hip_headers.zig");
 /// The flags of the kernels' first build: no contraction, wave32 on RDNA, C++20.

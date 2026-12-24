@@ -16,6 +16,19 @@ pub const verify_window_costs = [_]lanes.config.Cost{
     .{ .width = 16, .ms = 21.50 },
 };
 
+// Measured SiOQ v0.9.8 (HI6_LUT64/HI6_G128 + MXFP4) Nano-95B verify costs (ms) on M5 Ultra 80c NAX.
+pub const sioq_verify_window_costs = [_]lanes.config.Cost{
+    .{ .width = 1, .ms = 11.00 },
+    .{ .width = 2, .ms = 12.75 },
+    .{ .width = 3, .ms = 14.40 },
+    .{ .width = 4, .ms = 16.00 },
+    .{ .width = 5, .ms = 17.85 },
+    .{ .width = 6, .ms = 19.70 },
+    .{ .width = 8, .ms = 23.80 },
+    .{ .width = 12, .ms = 33.50 },
+    .{ .width = 16, .ms = 42.50 },
+};
+
 pub const flash_verify_window_costs = [_]lanes.config.Cost{
     .{ .width = 1, .ms = 29.30 },
     .{ .width = 2, .ms = 33.00 },

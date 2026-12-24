@@ -14,6 +14,7 @@ pub const rules = [_]Rule{
     .{ .name = "TF_NEMOCHONK_DFLASH2_RAW_TAP", .scope = .metal, .kind = .flag, .forms = "0 or 1 (default auto from drafter config; 1 forces un-normalized wide_residual_readout taps)" },
     .{ .name = "TF_NEMOCHONK_ADAPTIVE_TOPK", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (default 0, L8 fold of routed tails beyond the first two and last blocks)" },
     .{ .name = "TF_ROCE_MAX_KB", .scope = .cuda, .kind = .u32, .min = 1, .max = std.math.maxInt(u32) / 1024, .forms = "a whole KiB cap from 1 to 4194303 (default 4096; largest per-rank gather carried by RoCE)" },
+    .{ .name = "TF_NEMOCHONK_SIOQ_TREE_MTP", .scope = .metal, .kind = .flag, .forms = "0 or 1 (default 0; 1 enables parallel Tree-MTP on SiOQ targets instead of linear MTP-3)" },
 };
 
 pub fn cases(comptime Case: type) []const Case {
@@ -43,5 +44,7 @@ pub fn cases(comptime Case: type) []const Case {
         .{ .name = "TF_ROCE_MAX_KB", .raw = "1", .n = 1 },
         .{ .name = "TF_ROCE_MAX_KB", .raw = "4096", .n = 4096 },
         .{ .name = "TF_ROCE_MAX_KB", .raw = "4194303", .n = 4194303 },
+        .{ .name = "TF_NEMOCHONK_SIOQ_TREE_MTP", .raw = "0", .n = 0 },
+        .{ .name = "TF_NEMOCHONK_SIOQ_TREE_MTP", .raw = "1", .n = 1 },
     };
 }

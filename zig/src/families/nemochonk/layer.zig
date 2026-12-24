@@ -45,6 +45,11 @@ pub fn bindRefs(e: mtl.ComputeEncoder, refs: anytype) void {
     inline for (refs, 0..) |r, idx| e.setBuffer(r.buf, r.off, idx);
 }
 
+const RoundScratch = @import("round.zig").Scratch;
+const sioq_k = @import("sioq.zig");
+pub const denseMat = sioq_k.denseMat;
+pub const denseMatWv = sioq_k.denseMatWv;
+
 pub fn denseUnpack(k: *const kernels.Kernels, e: mtl.ComputeEncoder, x_ref: Ref, w: kernels.DenseWeight, y_ref: Ref, out_f32: bool, a: kernels.DenseArgs, xp_wv: ?Ref, unpack_buf: Ref) void {
     if (a.rows >= 17 and w.raw_freed) {
         if (w.lbf11) |lw| {
@@ -74,6 +79,10 @@ pub fn encodeGdpProj(x: Ctx, e: mtl.ComputeEncoder, g: *const weights.Gdp) void 
     const sc = x.sc;
     const H = c.hidden;
     const stride = c.gdpQkvgDbDim();
+    if (g.qkvg_sioq) |sp| {
+        sioq_k.encodeGdpProjSplit(x, e, sp, stride);
+        return;
+    }
 
     if (g.qkvg_exl3) |ew| {
         const sr = sc.exl3Refs();
@@ -120,7 +129,7 @@ pub fn encodeGdpWo(x: Ctx, e: mtl.ComputeEncoder, g: *const weights.Gdp, wv_y: b
         x.k.exl3.dense(e, sc.ref("gdp_y"), ew, sc.ref("m_out"), sc.rows, c.gdpOutDim(), H, sc.exl3Refs());
         return;
     }
-    x.k.denseEx(e, sc.ref("gdp_y"), sc.ref("gdp_y"), if (wv_y) .wv else .bf16, g.wo, sc.ref("m_out"), false, false, .{ .K = c.gdpOutDim(), .N = H, .rows = sc.rows, .x_stride = c.gdpOutDim(), .y_stride = H }, sc.ref("lbf11_xp"));
+    denseMat(x, e, sc.ref("gdp_y"), sc.ref("gdp_y"), if (wv_y) .wv else .bf16, g.wo, sc.ref("m_out"), false, false, .{ .K = c.gdpOutDim(), .N = H, .rows = sc.rows, .x_stride = c.gdpOutDim(), .y_stride = H });
 }
 
 pub fn encodeGdpWoWithRouted(x: Ctx, e: mtl.ComputeEncoder, g: *const weights.Gdp, wv_y: bool, m: *const weights.Moe, rows: u32, stage: *u8) void {
@@ -318,6 +327,10 @@ pub fn encodeDsaProjTo(x: Ctx, e: mtl.ComputeEncoder, d: *const weights.Dsa, dst
         }
         return;
     }
+    if (d.qkv_sioq) |sp| {
+        sioq_k.encodeDsaProjSplit(x, e, sp, dst, rows, stride);
+        return;
+    }
     x.k.denseEx(e, x.sc.ref("x_mixer"), x.sc.ref("x_mixer_aux"), x.auxMode(rows), d.qkv_fused, dst, false, false, .{
         .K = H,
         .N = stride,
@@ -375,13 +388,13 @@ pub fn encodeDsaProjToWithGateDown(x: Ctx, e: mtl.ComputeEncoder, d: *const weig
             .y_stride = H,
             .eps = x.c.ix_norm_eps,
         });
-        k.denseWv(e, sc.ref("x_mixer"), ix.weights_proj, sc.ref("ix_w"), false, .{
+        denseMatWv(x, e, sc.ref("x_mixer"), ix.weights_proj, sc.ref("ix_w"), false, .{
             .K = H,
             .N = x.c.ix_heads,
             .rows = rows,
             .x_stride = H,
             .y_stride = x.c.ix_heads,
-        }, null);
+        });
     };
     encodeMoeGateDown(x, e, m, rows);
 }
@@ -399,13 +412,13 @@ pub fn encodeDsaWo(x: Ctx, e: mtl.ComputeEncoder, d: *const weights.Dsa, rows: u
         x.k.exl3.dense(e, sc.ref("dsa_y"), ew, sc.ref("m_out"), rows, q_dim, H, sc.exl3Refs());
         return;
     }
-    x.k.denseWv(e, sc.ref("dsa_y"), d.wo, sc.ref("m_out"), false, .{
+    denseMatWv(x, e, sc.ref("dsa_y"), d.wo, sc.ref("m_out"), false, .{
         .K = q_dim,
         .N = H,
         .rows = rows,
         .x_stride = q_dim,
         .y_stride = H,
-    }, sc.ref("lbf11_xp"));
+    });
 }
 
 pub fn encodeDsaWoWithRouted(x: Ctx, e: mtl.ComputeEncoder, d: *const weights.Dsa, rows: u32, m: *const weights.Moe, stage: *u8) void {
@@ -425,7 +438,6 @@ pub fn encodeDsaWoWithRouted(x: Ctx, e: mtl.ComputeEncoder, d: *const weights.Ds
     encodeDsaWo(x, e, d, rows);
     stepRoutedStage(x, e, m, rows, stage);
 }
-
 pub fn runDsa(
     x: Ctx,
     e: mtl.ComputeEncoder,
@@ -469,13 +481,13 @@ pub fn runDsa(
             .y_stride = H,
             .eps = c.ix_norm_eps,
         });
-        k.denseWv(e, sc.ref("x_mixer"), ix.weights_proj, sc.ref("ix_w"), false, .{
+        denseMatWv(x, e, sc.ref("x_mixer"), ix.weights_proj, sc.ref("ix_w"), false, .{
             .K = H,
             .N = c.ix_heads,
             .rows = rows,
             .x_stride = H,
             .y_stride = c.ix_heads,
-        }, null);
+        });
     };
     sync(e);
 
@@ -483,13 +495,13 @@ pub fn runDsa(
     const ln_b = if (d.indexer) |*ix| ix.k_norm_b else sc.ref("dsa_qkv");
     k.dsaKvIxWrite(e, sc.ref("dsa_qkv"), .{ .buf = kv_cache }, ln_w, ln_b, .{ .buf = ix_cache }, mrows, dsa_args);
     if (d.indexer) |*ix| if (sparse_active) {
-        k.denseWv(e, sc.ref("ix_qn"), ix.wq_b, sc.ref("ix_q"), false, .{
+        denseMatWv(x, e, sc.ref("ix_qn"), ix.wq_b, sc.ref("ix_q"), false, .{
             .K = H,
             .N = c.ix_heads * c.ix_dim,
             .rows = rows,
             .x_stride = H,
             .y_stride = c.ix_heads * c.ix_dim,
-        }, null);
+        });
     };
     sync(e);
 
@@ -540,22 +552,22 @@ pub fn runDenseFfn(x: Ctx, e: mtl.ComputeEncoder, df: *const weights.DenseFfn, r
     };
     const wv_act = (rows >= 6 and rows <= 16 and df.w1.lbf11 != null and df.w2.lbf11 != null and
         k.lbf11ChainWv(c.hidden, c.dense_inter, c.hidden, rows));
-    k.denseEx(e, sc.ref("x_ffn"), sc.ref("x_ffn_aux"), x.auxMode(rows), df.w1, sc.ref("dense_act"), false, wv_act, .{
+    denseMat(x, e, sc.ref("x_ffn"), sc.ref("x_ffn_aux"), x.auxMode(rows), df.w1, sc.ref("dense_act"), false, wv_act, .{
         .K = c.hidden,
         .N = c.dense_inter,
         .rows = rows,
         .x_stride = c.hidden,
         .y_stride = c.dense_inter,
         .clamp_scale = c.clamp_scale,
-    }, x.sc.ref("lbf11_xp"));
+    });
     sync(e);
-    k.denseEx(e, sc.ref("dense_act"), sc.ref("dense_act"), if (wv_act) .wv else .bf16, df.w2, sc.ref("f_out"), false, false, .{
+    denseMat(x, e, sc.ref("dense_act"), sc.ref("dense_act"), if (wv_act) .wv else .bf16, df.w2, sc.ref("f_out"), false, false, .{
         .K = c.dense_inter,
         .N = c.hidden,
         .rows = rows,
         .x_stride = c.dense_inter,
         .y_stride = c.hidden,
-    }, x.sc.ref("lbf11_xp"));
+    });
 }
 
 // --- MoE individual stage helpers (cleanly composable for both standalone & concurrent Mixer||MoE schedules!) ---

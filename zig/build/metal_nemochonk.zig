@@ -9,7 +9,9 @@ pub fn metallib(b: *std.Build, flags: []const []const u8) std.Build.LazyPath {
         const cc = b.addSystemCommand(&.{ "xcrun", "-sdk", "macosx", "metal" });
         cc.addArgs(flags);
         cc.addPrefixedDirectoryArg("-I", b.path(lists.nemochonk_dir));
+        cc.addPrefixedDirectoryArg("-I", b.path("zig/kernels/metal/core"));
         for (lists.nemochonk_headers) |hdr| cc.addFileInput(b.path(b.fmt("{s}/{s}", .{ lists.nemochonk_dir, hdr })));
+        for (lists.nemochonk_deps) |dep| cc.addFileInput(b.path(dep));
         cc.addArg("-c");
         cc.addFileArg(b.path(b.fmt("{s}/{s}", .{ lists.nemochonk_dir, name })));
         cc.addArg("-o");

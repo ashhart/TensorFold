@@ -150,16 +150,33 @@ pub const Exl3MoeArgs = extern struct {
     clamp_scale: f32,
 };
 
+pub const SioqKind = enum(u8) {
+    hi6_lut64 = 0,
+    hi6_g128 = 1,
+};
+
+pub const SioqWeight = struct {
+    kind: SioqKind,
+    use_rot: bool,
+    rot_ptr: u64 = 0,
+    data_ptr: u64,
+    scale_ptr: u64,
+    N: u32,
+    K: u32,
+};
+
 pub const DenseWeight = union(enum) {
     bf16: Bf16Weight,
     lbf11: Lbf11Weight,
     exl3: Exl3DenseWeight,
+    sioq: SioqWeight,
 
     pub fn rows(self: DenseWeight) u32 {
         return switch (self) {
             .bf16 => |w| w.N,
             .lbf11 => |w| w.N,
             .exl3 => |w| w.N,
+            .sioq => |w| w.N,
         };
     }
 
@@ -168,6 +185,7 @@ pub const DenseWeight = union(enum) {
             .bf16 => |w| w.K,
             .lbf11 => |w| w.K,
             .exl3 => |w| w.K,
+            .sioq => |w| w.K,
         };
     }
 
@@ -191,6 +209,22 @@ pub const DenseWeight = union(enum) {
                 };
             },
             .exl3 => unreachable,
+            .sioq => |w| blk: {
+                const row_bytes: usize = @as(usize, w.K >> 2) * 3;
+                const blk_bytes: usize = @as(usize, w.K >> 7) * 2;
+                std.debug.assert(w.kind == .hi6_g128 or row0 == 0);
+                break :blk .{
+                    .sioq = .{
+                        .kind = w.kind,
+                        .use_rot = w.use_rot,
+                        .rot_ptr = w.rot_ptr,
+                        .data_ptr = w.data_ptr + r0 * row_bytes,
+                        .scale_ptr = if (w.kind == .hi6_g128) w.scale_ptr + r0 * blk_bytes else w.scale_ptr,
+                        .N = n_rows,
+                        .K = w.K,
+                    },
+                };
+            },
         };
     }
 };

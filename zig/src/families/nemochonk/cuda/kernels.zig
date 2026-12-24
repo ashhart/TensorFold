@@ -10,6 +10,7 @@ const df2_k = @import("dflash2_kernels.zig");
 const exl3_k = @import("kernels_exl3.zig");
 const tp_k = @import("kernels_tp.zig");
 const vis_k = @import("vision_kernels.zig");
+const sioq_mod = @import("cuda_sioq.zig");
 
 const Driver = cuda.Driver;
 const Stream = cuda.Stream;
@@ -58,6 +59,7 @@ pub const Kernels = struct {
     gpa: std.mem.Allocator,
     mods: [18]Module,
     cublas: ?*cublas_mod.Cublas = null,
+    sioq: ?*const sioq_mod.Runner = null,
     df2: df2_k.Funcs,
     exl3_loaded: ?exl3_k.Loaded = null,
     tp: tp_k.Funcs,
