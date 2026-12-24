@@ -648,7 +648,6 @@ is invalid where the registry row does not admit it (same as other strict family
 | `TF_NEMOCHONK_TP_GRAPHS` | Exactly `0` or `1` | `1` | CUDA only: capture and replay CUDA graphs when `--tp 2` is active (requires `TF_NEMOCHONK_GRAPHS=1`); `0` forces eager TP=2 launches (no effect at `--tp 1`). |
 | `TF_NEMOCHONK_SHORTLIST` | Exactly `0` or `1` | `1` | CUDA only: use the 64K expert shortlist path; `0` keeps the full routed table. |
 | `TF_NEMOCHONK_ADAPTIVE_TOPK` | Exactly `0` or `1` | `0` | CUDA only: `1` folds each routed row's tail beyond the fewest picks covering 90% of its normalized routed weight (at least 6) onto pick 0 at weight 0 for blocks after the first two and before the last; `0` keeps the full top-k route. |
-| `TF_NEMOCHONK_IX_MMA_LONG_CTX` | Exactly `0` or `1` | `0` | CUDA only: `1` raises DSA indexer score scratch above 512K context to `max(32 MiB, 16 * max_ctx * 4)` (`64 MiB` at 1M) so Tensor Core MMA stays active (may change numerical score bits vs. scalar FP32 reduction); `0` keeps the 32 MiB cap. |
 | `TF_NEMOCHONK_DFLASH2_SHORTLIST` | Exactly `0` or `1` | `1` | Metal only: `1` uses the exact BF16 ASCII_64K shortlist inside the DFlash2 drafter; `0` keeps the full routed table there. |
 | `TF_NEMOCHONK_DFLASH2_LBF11_NAX` | Exactly `0` or `1` | `1` | Metal only: `1` uses bit-exact Metal 4 LBF11 NAX for 6..16-row DFlash2 projections; `0` keeps the legacy path. |
 | `TF_NEMOCHONK_DFLASH2_TREE` | Exactly `0` or `1` | `1` | Metal only: `1` enables Tree-DFlash2 speculative drafting; `0` forces linear chain DFlash2. |

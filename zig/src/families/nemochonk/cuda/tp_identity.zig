@@ -25,7 +25,6 @@ pub const ExecIdentity = struct {
     use_graphs: bool,
     use_tp_graphs: bool,
     adaptive_topk: bool,
-    ix_mma_long_ctx: bool = false,
     use_dflash2: bool,
     roce_wanted: bool,
     roce_kb: u64,
@@ -124,7 +123,6 @@ pub fn computeWithCache(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, exe
     hashBool(&h, exec.use_graphs);
     hashBool(&h, exec.use_tp_graphs);
     hashBool(&h, exec.adaptive_topk);
-    hashBool(&h, exec.ix_mma_long_ctx);
     hashBool(&h, exec.use_dflash2);
     hashBool(&h, exec.roce_wanted);
     hashU64(&h, exec.roce_kb);
@@ -286,7 +284,7 @@ test "tp_identity: mismatched build, precision, or execution settings are reject
 
     var variants = [_]ExecIdentity{
         base_exec, base_exec, base_exec, base_exec, base_exec, base_exec, base_exec,
-        base_exec, base_exec, base_exec, base_exec, base_exec, base_exec,
+        base_exec, base_exec, base_exec, base_exec, base_exec,
     };
     variants[0].release = "1.4.1-other";
     variants[1].kernel_digest[0] ^= 0xff;
@@ -300,7 +298,6 @@ test "tp_identity: mismatched build, precision, or execution settings are reject
     variants[9].adaptive_topk = true;
     variants[10].roce_wanted = false;
     variants[11].roce_kb = 512;
-    variants[12].ix_mma_long_ctx = true;
 
     for (variants) |v| {
         const other = try computeWithCache(t.allocator, t.io, dir, v, null);

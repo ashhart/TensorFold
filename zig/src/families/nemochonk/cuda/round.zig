@@ -182,10 +182,10 @@ pub const Scratch = struct {
     h_draft_top4: HostBuffer,
 
     pub fn init(d: *const Driver, c: *const Config, rows_max: u32, max_ctx: u32) !Scratch {
-        return initEx(d, c, rows_max, max_ctx, 1, false, false);
+        return initEx(d, c, rows_max, max_ctx, 1, false);
     }
 
-    pub fn initEx(d: *const Driver, c: *const Config, rows_max: u32, max_ctx: u32, world: u32, has_exl3: bool, ix_mma_long_ctx: bool) !Scratch {
+    pub fn initEx(d: *const Driver, c: *const Config, rows_max: u32, max_ctx: u32, world: u32, has_exl3: bool) !Scratch {
         const R: usize = rows_max;
         const H: usize = c.hidden;
         const P: usize = R * c.topk;
@@ -199,7 +199,7 @@ pub const Scratch = struct {
         const local_dense_inter: usize = c.dense_inter / world;
         const local_shared_inter: usize = c.moe_inter / world;
         const logits_rows: u32 = @min(rows_max, 16);
-        const ix_rows: u32 = ixRowsMax(rows_max, max_ctx, ix_mma_long_ctx);
+        const ix_rows: u32 = ixRowsMax(rows_max, max_ctx);
         const partial_rows: usize = @min(R, 32);
         const tree_min_bytes: usize = 15 * @as(usize, local_gdp_h) * (64 * 128 * 4 + 3 * 704 * 2) + 4096;
         const chunk_bytes: usize = @max(tree_min_bytes, if (rows_max >= 32) @as(usize, @intCast(gdpChunkArgs(rows_max, 0, 1e-5, local_gdp_h).total_bytes)) else 16);
@@ -521,24 +521,20 @@ pub const Scratch = struct {
     }
 };
 
-/// Compute DSA indexer score sub-batch rows; default keeps the 32 MiB cap, opt-in keeps >= 16 rows at 1M context.
-pub fn ixRowsMax(rows_max: u32, max_ctx: u32, ix_mma_long_ctx: bool) u32 {
+/// Compute DSA indexer score sub-batch rows. Keeps at least 16 rows so dsaIxScoresMma
+/// stays active uniformly from <= 512K through 1M context (32 MiB up to 512K, 64 MiB at 1M).
+pub fn ixRowsMax(rows_max: u32, max_ctx: u32) u32 {
     const row_bytes: u64 = @as(u64, max_ctx) * 4;
-    const default_budget: u64 = 32 * 1024 * 1024;
-    const budget: u64 = if (ix_mma_long_ctx) @max(default_budget, 16 * row_bytes) else default_budget;
+    const budget: u64 = @max(@as(u64, 32 * 1024 * 1024), 16 * row_bytes);
     const max_ix_raw: u32 = @max(@as(u32, 1), @as(u32, @intCast(budget / row_bytes)));
     return @min(rows_max, if (max_ix_raw >= 64) (max_ix_raw & ~@as(u32, 63)) else max_ix_raw);
 }
 
-test "ixRowsMax keeps 32 MiB default and raises to MMA minimum only when opted in" {
+test "ixRowsMax keeps 32 MiB up to 512K and >= 16 MMA rows at 1M context" {
     const t = std.testing;
-    try t.expectEqual(@as(u32, 512), ixRowsMax(2048, 16384, false));
-    try t.expectEqual(@as(u32, 32), ixRowsMax(2048, 262144, false));
-    try t.expectEqual(@as(u32, 16), ixRowsMax(2048, 524288, false));
-    try t.expectEqual(@as(u32, 8), ixRowsMax(2048, 1048576, false));
-    try t.expectEqual(@as(u32, 512), ixRowsMax(2048, 16384, true));
-    try t.expectEqual(@as(u32, 32), ixRowsMax(2048, 262144, true));
-    try t.expectEqual(@as(u32, 16), ixRowsMax(2048, 524288, true));
-    try t.expectEqual(@as(u32, 16), ixRowsMax(2048, 1048576, true));
-    try t.expectEqual(@as(u32, 8), ixRowsMax(8, 1048576, true));
+    try t.expectEqual(@as(u32, 512), ixRowsMax(2048, 16384));
+    try t.expectEqual(@as(u32, 32), ixRowsMax(2048, 262144));
+    try t.expectEqual(@as(u32, 16), ixRowsMax(2048, 524288));
+    try t.expectEqual(@as(u32, 16), ixRowsMax(2048, 1048576));
+    try t.expectEqual(@as(u32, 8), ixRowsMax(8, 1048576));
 }

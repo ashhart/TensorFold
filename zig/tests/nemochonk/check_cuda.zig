@@ -409,7 +409,7 @@ pub fn main(init: std.process.Init) !void {
 
     var state = try nc.state.State.init(gpa, &driver, model.c, .{ .slots = 1, .log_rows = 16, .max_ctx = 16384 }, model.mtp != null);
     defer state.deinit();
-    var sc = try nc.round.Scratch.initEx(&driver, &model.c, 2048, 16384, 1, model.has_exl3, false);
+    var sc = try nc.round.Scratch.initEx(&driver, &model.c, 2048, 16384, 1, model.has_exl3);
     defer sc.deinit();
     var graphs = nc.forward.GraphCache{ .enabled = true };
     defer graphs.deinit();

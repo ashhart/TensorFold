@@ -60,11 +60,11 @@ pub const CudaBackend = struct {
         }
     }
 
-    pub fn init(a: std.mem.Allocator, d: *const cuda.Driver, ctx: cuda.Context, stream: cuda.Stream, model: *weights.Model, k: *const Kernels, streams: u32, capacity: u32, use_mtp: bool, use_graphs: bool, adaptive_topk: bool, ix_mma_long_ctx: bool) !*CudaBackend {
-        return initFull(a, d, ctx, stream, model, k, streams, capacity, use_mtp, use_graphs, adaptive_topk, ix_mma_long_ctx, .{}, null, 0);
+    pub fn init(a: std.mem.Allocator, d: *const cuda.Driver, ctx: cuda.Context, stream: cuda.Stream, model: *weights.Model, k: *const Kernels, streams: u32, capacity: u32, use_mtp: bool, use_graphs: bool, adaptive_topk: bool) !*CudaBackend {
+        return initFull(a, d, ctx, stream, model, k, streams, capacity, use_mtp, use_graphs, adaptive_topk, .{}, null, 0);
     }
 
-    pub fn initFull(a: std.mem.Allocator, d: *const cuda.Driver, ctx: cuda.Context, stream: cuda.Stream, model: *weights.Model, k: *const Kernels, streams: u32, capacity: u32, use_mtp: bool, use_graphs: bool, adaptive_topk: bool, ix_mma_long_ctx: bool, tp: tp_mod.TpGroup, link: ?*tp_mod.Link, vis_image_tokens: u32) !*CudaBackend {
+    pub fn initFull(a: std.mem.Allocator, d: *const cuda.Driver, ctx: cuda.Context, stream: cuda.Stream, model: *weights.Model, k: *const Kernels, streams: u32, capacity: u32, use_mtp: bool, use_graphs: bool, adaptive_topk: bool, tp: tp_mod.TpGroup, link: ?*tp_mod.Link, vis_image_tokens: u32) !*CudaBackend {
         if (streams == 0 or streams > 8 or capacity == 0) return error.InvalidNemochonkCapacity;
         const m = try a.create(CudaBackend);
         errdefer a.destroy(m);
@@ -73,7 +73,7 @@ pub const CudaBackend = struct {
 
         var state = try State.initEx(a, d, c, .{ .slots = streams, .log_rows = window, .max_ctx = capacity }, mtp_on, tp.world);
         errdefer state.deinit();
-        var scratch = try round.Scratch.initEx(d, &c, gpu_rows, capacity, tp.world, model.has_exl3, ix_mma_long_ctx);
+        var scratch = try round.Scratch.initEx(d, &c, gpu_rows, capacity, tp.world, model.has_exl3);
         errdefer scratch.deinit();
         const slots = try a.alloc(Slot, streams);
         errdefer a.free(slots);
