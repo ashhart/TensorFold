@@ -166,17 +166,18 @@ pub fn finishVerifyDraws(x: anytype, windows: anytype, out: anytype, picks: []co
     const wrote_taps = x.engine.drafter != null and total <= x.engine.drafter.?.max_ctx_rows;
     const row_bytes: u64 = @as(u64, x.engine.w.config.vocab) * @sizeOf(f32);
     const tile_cap: usize = @max(@as(usize, 1), layout.logitBufferRows(&x.engine.w.config, x.engine.max_batch_rows));
+    const mask_words: usize = (x.engine.w.config.vocab + 31) / 32;
     var at: usize = 0;
     for (windows, out, 0..) |w, o, wi| {
         const l = x.lanes_map.getPtr(w.stream).?;
         l.last_wrote_taps = wrote_taps;
         const n = l.rows.items.len;
         const is_sampled = if (w.stream.sampling) |smp| smp.temperature > 0.0 else false;
-        if (!is_sampled) {
-            for (0..n) |r| o.sampled[r] = try x.drawToken(w.stream, 0, picks[at + r], w.positions[r]);
+        if (!is_sampled and w.masks.len == 0) {
+            for (0..n) |r| o.sampled[r] = try x.drawToken(w.stream, 0, picks[at + r], w.positions[r], &.{});
         } else if (total <= tile_cap or x.engine.w.q4 == null) {
             const win_logits = x.engine.sc.logits + @as(u64, at) * row_bytes;
-            if (x.topk) |*tk| if (tk.canUse(w.stream.sampling.?, n)) {
+            if (w.masks.len == 0) if (x.topk) |*tk| if (tk.canUse(w.stream.sampling.?, n)) {
                 const pre = prelaunched_w0 and wi == 0;
                 if (!pre) try tk.launch(x.engine.s, win_logits, n, w.stream.sampling.?);
                 try tk.finishBatch(x.engine.s, w.stream.sampling.?, n, picks[at..][0..n], w.positions, o.sampled[0..n], !pre);
@@ -185,19 +186,25 @@ pub fn finishVerifyDraws(x: anytype, windows: anytype, out: anytype, picks: []co
                 at += n;
                 continue;
             };
-            for (0..n) |r| o.sampled[r] = try x.drawToken(w.stream, win_logits + @as(u64, r) * row_bytes, picks[at + r], w.positions[r]);
+            for (0..n) |r| {
+                const mask = verifyMask(w.masks, r, mask_words);
+                o.sampled[r] = try x.drawToken(w.stream, win_logits + @as(u64, r) * row_bytes, picks[at + r], w.positions[r], mask);
+            }
         } else {
             var roff: usize = 0;
             while (roff < n) {
                 const sub: usize = @min(tile_cap, n - roff);
                 try projectLogitTileOnly(x.engine, at + roff, sub);
-                if (x.topk) |*tk| if (tk.canUse(w.stream.sampling.?, sub)) {
+                if (w.masks.len == 0) if (x.topk) |*tk| if (tk.canUse(w.stream.sampling.?, sub)) {
                     try tk.launch(x.engine.s, x.engine.sc.logits, sub, w.stream.sampling.?);
                     try tk.finishBatch(x.engine.s, w.stream.sampling.?, sub, picks[at + roff ..][0..sub], w.positions[roff..][0..sub], o.sampled[roff..][0..sub], true);
                     roff += sub;
                     continue;
                 };
-                for (0..sub) |r| o.sampled[roff + r] = try x.drawToken(w.stream, x.engine.sc.logits + @as(u64, r) * row_bytes, picks[at + roff + r], w.positions[roff + r]);
+                for (0..sub) |r| {
+                    const mask = verifyMask(w.masks, roff + r, mask_words);
+                    o.sampled[roff + r] = try x.drawToken(w.stream, x.engine.sc.logits + @as(u64, r) * row_bytes, picks[at + roff + r], w.positions[roff + r], mask);
+                }
                 roff += sub;
             }
         }
@@ -205,4 +212,8 @@ pub fn finishVerifyDraws(x: anytype, windows: anytype, out: anytype, picks: []co
         l.len = l.base + @as(u64, n);
         at += n;
     }
+}
+
+fn verifyMask(masks: []const u32, row: usize, words: usize) []const u32 {
+    return if (masks.len >= (row + 1) * words) masks[row * words ..][0..words] else &.{};
 }

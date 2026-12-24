@@ -1,6 +1,8 @@
-//! Q4 projection dispatch; trimmed prefill retains the original chunk kernel and accumulation policy.
+//! Q4 projection dispatch; keeps Split-K reduction invariant across rows <= 128.
 const cuda = @import("cuda");
-pub const exact_verify_rows: u32 = 128;
+
+pub const splitk_max_rows: u32 = 128;
+pub const exact_verify_rows: u32 = splitk_max_rows;
 
 pub fn launchGemm(
     o: anytype,
@@ -50,7 +52,7 @@ pub fn launchGemmExRows(
     dispatch_rows: u32,
 ) !void {
     if (m == 0 or n == 0 or k == 0) return;
-    const splits: u32 = if (@max(m, dispatch_rows) <= exact_verify_rows and splitk_buf != 0 and req_splits > 1 and (k >> 8) >= req_splits) req_splits else 1;
+    const splits: u32 = if (@max(m, dispatch_rows) <= splitk_max_rows and splitk_buf != 0 and req_splits > 1 and (k >> 8) >= req_splits) req_splits else 1;
     const dst: u64 = if (splits > 1) splitk_buf else out;
     var a: cuda.Args = .{};
     a.add(x);
@@ -104,7 +106,7 @@ pub fn launchGemmRawSplitk(
     req_splits: u32,
 ) !u32 {
     if (m == 0 or n == 0 or k == 0) return 1;
-    const splits: u32 = if (m <= exact_verify_rows and splitk_buf != 0 and req_splits > 1 and (k >> 8) >= req_splits) req_splits else 1;
+    const splits: u32 = if (m <= splitk_max_rows and splitk_buf != 0 and req_splits > 1 and (k >> 8) >= req_splits) req_splits else 1;
     const dst: u64 = if (splits > 1) splitk_buf else out;
     var a: cuda.Args = .{};
     a.add(x);
@@ -209,42 +211,7 @@ pub fn launchQkvgExRows(
     dispatch_rows: u32,
 ) !void {
     if (m == 0) return;
-    const splits: u32 = if (@max(m, dispatch_rows) <= exact_verify_rows and sk_buf != 0 and req_splits > 1 and (k >> 8) >= req_splits) req_splits else 1;
-    if (dispatch_rows > 16 and splits > 1 and ng > 0) {
-        if (nq > 0) try launchGemmExRows(o, s, x, wq, soq, oq, sk_buf, m, nq, k, false, req_splits, dispatch_rows);
-        if (nk > 0) try launchGemmExRows(o, s, x, wk, sok, ok, sk_buf, m, nk, k, false, req_splits, dispatch_rows);
-        if (nv > 0) try launchGemmExRows(o, s, x, wv, sov, ov, sk_buf, m, nv, k, false, req_splits, dispatch_rows);
-        try launchGemmExRows(o, s, x, wg, sog, og, sk_buf, m, ng, k, false, req_splits, dispatch_rows);
-        return;
-    }
-    if (dispatch_rows > exact_verify_rows or (dispatch_rows > 16 and splits == 1)) {
-        const gy_p: u32 = ((nq + 63) >> 6) + ((nk + 63) >> 6) + ((nv + 63) >> 6) + ((ng + 63) >> 6);
-        const gx_p: u32 = (m + 63) >> 6;
-        var ap: cuda.Args = .{};
-        ap.add(x);
-        ap.add(wq);
-        ap.add(soq);
-        ap.add(oq);
-        ap.add(@as(i32, @intCast(nq)));
-        ap.add(wk);
-        ap.add(sok);
-        ap.add(ok);
-        ap.add(@as(i32, @intCast(nk)));
-        ap.add(wv);
-        ap.add(sov);
-        ap.add(ov);
-        ap.add(@as(i32, @intCast(nv)));
-        ap.add(wg);
-        ap.add(sog);
-        ap.add(og);
-        ap.add(@as(i32, @intCast(ng)));
-        ap.add(@as(i32, @intCast(m)));
-        ap.add(@as(i32, @intCast(k)));
-        try cuda.launch.launch(o.qkvg_m64, .{ .grid = .{ .x = gx_p, .y = gy_p }, .block = .{ .x = 128 } }, s, &ap);
-        return;
-    }
-    const gx: u32 = ((nq + 63) >> 6) + ((nk + 63) >> 6) + ((nv + 63) >> 6) + ((ng + 63) >> 6);
-    const gy: u32 = (m + 15) >> 4;
+    const splits: u32 = if (@max(m, dispatch_rows) <= splitk_max_rows and sk_buf != 0 and req_splits > 1 and (k >> 8) >= req_splits) req_splits else 1;
     var a: cuda.Args = .{};
     a.add(x);
     a.add(wq);
@@ -267,7 +234,15 @@ pub fn launchQkvgExRows(
     a.add(@as(i32, @intCast(m)));
     a.add(@as(i32, @intCast(k)));
     a.add(@as(i32, @intCast(splits)));
-    try cuda.launch.launch(o.qkvg_mma, .{ .grid = .{ .x = gx, .y = gy, .z = splits }, .block = .{ .x = 256 } }, s, &a);
+    if (dispatch_rows > 16) {
+        const gy_p: u32 = ((nq + 63) >> 6) + ((nk + 63) >> 6) + ((nv + 63) >> 6) + ((ng + 63) >> 6);
+        const gx_p: u32 = (m + 63) >> 6;
+        try cuda.launch.launch(o.qkvg_m64, .{ .grid = .{ .x = gx_p, .y = gy_p, .z = splits }, .block = .{ .x = 128 } }, s, &a);
+    } else {
+        const gx: u32 = ((nq + 63) >> 6) + ((nk + 63) >> 6) + ((nv + 63) >> 6) + ((ng + 63) >> 6);
+        const gy: u32 = (m + 15) >> 4;
+        try cuda.launch.launch(o.qkvg_mma, .{ .grid = .{ .x = gx, .y = gy, .z = splits }, .block = .{ .x = 256 } }, s, &a);
+    }
     if (splits > 1) {
         const n4: u32 = (nq + nk + nv + ng) >> 2;
         const gx_r: u32 = (n4 + 255) >> 8;
