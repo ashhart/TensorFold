@@ -384,7 +384,7 @@ test "thinking tail: mistral optional [THINK], close-without-open, direct [TOOL_
             }
         }
 
-        // 3b. Missing-opener reasoning + close: "Plan it.\n[/THINK]\n\nDone."
+        // 3b. Missing-opener reasoning + close: "Plan it.\n[/THINK]\n\nDone." (whole and every stream stride).
         {
             var tokens: std.ArrayList(u32) = .empty;
             for ("Plan it.\n") |byte| try tokens.append(a, byte);
@@ -394,15 +394,27 @@ test "thinking tail: mistral optional [THINK], close-without-open, direct [TOOL_
             var whole = try pre.sendText(tokens.items, true, request ++ "}", mode, null);
             defer whole.deinit();
             try verify(try observe(a, &whole, false), 0, "Plan it.", "Done.");
-            var stream_whole = try pre.sendText(tokens.items, true, request ++ ",\"stream\":true}", mode, 4096);
-            defer stream_whole.deinit();
-            try verify(try observe(a, &stream_whole, true), 0, "Plan it.", "Done.");
-            // Even under fine-grained streaming before [/THINK] arrives, literal [/THINK] never leaks into content.
-            for ([_]usize{ 1, 3 }) |stride| {
+            for ([_]?usize{ 1, 2, 3, 7, 31, null, 4096 }) |stride| {
                 var stream = try pre.sendText(tokens.items, true, request ++ ",\"stream\":true}", mode, stride);
                 defer stream.deinit();
-                const seen = try observe(a, &stream, true);
-                try std.testing.expect(std.mem.indexOf(u8, seen.content.items, m.close) == null);
+                try verify(try observe(a, &stream, true), 0, "Plan it.", "Done.");
+            }
+        }
+
+        // 3c. Missing-opener reasoning + close + [TOOL_CALLS]: no reasoning leak into content, 1 tool call.
+        {
+            var tokens: std.ArrayList(u32) = .empty;
+            for ("Plan it.\n") |byte| try tokens.append(a, byte);
+            if (single_close) try tokens.append(a, pre.think_end) else for (m.close) |byte| try tokens.append(a, byte);
+            for (call) |byte| try tokens.append(a, byte);
+            try tokens.append(a, pre.eos);
+            var whole = try pre.sendText(tokens.items, true, request ++ "}", mode, null);
+            defer whole.deinit();
+            try verify(try observe(a, &whole, false), 1, "Plan it.", "");
+            for ([_]?usize{ 1, 2, 3, 7, 31, null, 4096 }) |stride| {
+                var stream = try pre.sendText(tokens.items, true, request ++ ",\"stream\":true}", mode, stride);
+                defer stream.deinit();
+                try verify(try observe(a, &stream, true), 1, "Plan it.", "");
             }
         }
     }

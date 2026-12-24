@@ -205,6 +205,8 @@ pub fn splitThinkingAt(a: Allocator, full: []const u8, finished: bool, m: Marker
     }
     if (optional_no_open and close != .token) {
         if (sc) |s| s.scanned = text.len;
+        // Mistral 5 may omit [THINK] yet still emit [/THINK], so hold streaming text until [/THINK] or finish.
+        if (!finished and std.mem.eql(u8, m.close, mistral_markers.close)) return .{ .reasoning = "", .answer = "" };
         var held: usize = if (!finished and close != .pending) partialTag(text, m.close) else 0;
         for (o.calls) |c| held = @max(held, if (finished) 0 else partialTag(text, c[0]));
         return .{ .reasoning = "", .answer = text[0 .. text.len - held] };

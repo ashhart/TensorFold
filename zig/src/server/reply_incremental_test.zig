@@ -106,13 +106,29 @@ test "reply text: Mistral optional [THINK] splits close-without-open while prese
         try std.testing.expectEqualStrings("", t_bare.reasoning);
         try std.testing.expectEqualStrings("Done.", t_bare.answer);
 
-        // Direct plain text and direct [TOOL_CALLS] stay answer-only with no reasoning.
+        // Plain text holds while streaming (in case [/THINK] follows) and answers on finish; direct calls stream.
         const direct_text = try reply_text.splitThinking(a, "Done.", finished, m);
         try std.testing.expectEqualStrings("", direct_text.reasoning);
-        try std.testing.expectEqualStrings("Done.", direct_text.answer);
+        try std.testing.expectEqualStrings(if (finished) "Done." else "", direct_text.answer);
         const direct_call = try reply_text.splitThinkingAt(a, " \n[TOOL_CALLS]read[ARGS]{}", finished, m, .pending, null);
         try std.testing.expectEqualStrings("", direct_call.reasoning);
         try std.testing.expectEqualStrings("[TOOL_CALLS]read[ARGS]{}", direct_call.answer);
+    }
+
+    // Streaming skipped-[THINK] text holds prefixes until [/THINK] arrives, then splits with zero content leak.
+    const planned_stream = "Plan it.\n[/THINK]\n\nDone.";
+    var plan_scan: reply_text.SplitScan = .{};
+    const close_end = "Plan it.\n[/THINK]".len;
+    for (1..planned_stream.len + 1) |n| {
+        const part = try reply_text.splitThinkingAt(a, planned_stream[0..n], false, m, .spelled, &plan_scan);
+        if (n < close_end) {
+            try std.testing.expectEqualStrings("", part.reasoning);
+            try std.testing.expectEqualStrings("", part.answer);
+        } else {
+            try std.testing.expectEqualStrings("Plan it.\n", part.reasoning);
+            const tail = std.mem.trimStart(u8, planned_stream[close_end..n], "\n");
+            try std.testing.expectEqualStrings(tail, part.answer);
+        }
     }
 
     // Incremental scan holds every partial [/THINK] prefix so [/THINK]Done. never leaks into answer while streaming.
