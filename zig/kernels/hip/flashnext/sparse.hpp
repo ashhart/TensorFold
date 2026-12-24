@@ -135,23 +135,35 @@ tf_fn_sparse_parts12(const float* q, const void* k, const void* v, int cache_kin
                      scale, parts);
 }
 
-// Block (h, r), a thread a dim: the parts of head h of row r combined in part order, fp32 rows-major out.
+// Keep both reductions in part order, including empty parts. Unrolling exposes independent loads, not partial sums.
+template <int kUnroll>
+__device__ __forceinline__ float sparse_merge_dim(const float* po, const float* ms, int dims, int parts, int d) {
+    float top = -INFINITY;
+#pragma unroll kUnroll
+    for (long long p = 0; p < parts; ++p) top = fmaxf(top, ms[p * 2]);
+    float total = 0.f, acc = 0.f;
+#pragma unroll kUnroll
+    for (long long p = 0; p < parts; ++p) {
+        const float mp = ms[p * 2];
+        const float w = mp == -INFINITY ? 0.f : expf(mp - top);
+        total += ms[p * 2 + 1] * w;
+        acc += po[p * dims + d] * w;
+    }
+    return total > 0.f ? acc / total : 0.f;
+}
+
+// Block (h, r), a thread a dim. The served 256-wide heads have exactly one output per thread.
 extern "C" __global__ void tf_fn_sparse_merge(const float* parts_o, const float* parts_ms, float* out, int heads,
                                               int dims, int parts) {
-    const int h = blockIdx.x, r = blockIdx.y;
-    const long long at = (static_cast<long long>(r) * heads + h) * parts;
-    float top = -INFINITY;
-    for (int p = 0; p < parts; ++p) top = fmaxf(top, parts_ms[(at + p) * 2]);
-    for (int d = threadIdx.x; d < dims; d += blockDim.x) {
-        float total = 0.f, acc = 0.f;
-        for (int p = 0; p < parts; ++p) {
-            const float mp = parts_ms[(at + p) * 2];
-            const float w = mp == -INFINITY ? 0.f : expf(mp - top);
-            total += parts_ms[(at + p) * 2 + 1] * w;
-            acc += parts_o[(at + p) * dims + d] * w;
-        }
-        out[(static_cast<long long>(r) * heads + h) * dims + d] = total > 0.f ? acc / total : 0.f;
+    const long long row = static_cast<long long>(blockIdx.y) * heads + blockIdx.x;
+    const float* po = parts_o + row * parts * dims;
+    const float* ms = parts_ms + row * parts * 2;
+    if (dims == 256 && parts == 16 && blockDim.x == 256) {
+        out[row * 256 + threadIdx.x] = sparse_merge_dim<16>(po, ms, 256, 16, threadIdx.x);
+        return;
     }
+    for (int d = threadIdx.x; d < dims; d += blockDim.x)
+        out[row * dims + d] = sparse_merge_dim<1>(po, ms, dims, parts, d);
 }
 
 }  // namespace
