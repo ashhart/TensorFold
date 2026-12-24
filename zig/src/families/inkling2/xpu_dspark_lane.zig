@@ -21,7 +21,7 @@ pub fn Lane(comptime Bk: type, comptime Engine: type) type {
         engine: *Engine,
         step_ms: f64 = 5.0,
         held_: [slots]Held = @splat(.{}),
-        open_: [slots]bool = @splat(false),
+        who_: [slots]?*Stream = @splat(null), // the stream a slot is open for, freed by its own release
 
         pub fn init(backend: *Bk, engine: *Engine) Self {
             return .{ .backend = backend, .engine = engine };
@@ -46,7 +46,7 @@ pub fn Lane(comptime Bk: type, comptime Engine: type) type {
 
         fn slot(l: *Self, s: *Stream) !u32 {
             const i = l.backend.slotOfStream(s) orelse return error.DraftStreamUnknown;
-            if (!l.open_[i]) return error.DraftStreamUnknown;
+            if (l.who_[i] != s) return error.DraftStreamUnknown;
             return i;
         }
 
@@ -70,14 +70,17 @@ pub fn Lane(comptime Bk: type, comptime Engine: type) type {
         fn openFn(ptr: *anyopaque, s: *Stream) anyerror!void {
             const l = cast(ptr);
             const i = l.backend.slotOfStream(s) orelse return error.DraftStreamUnknown;
-            if (l.open_[i]) return error.DraftStreamOpen;
-            l.open_[i] = true;
+            if (l.who_[i] != null) return error.DraftStreamOpen;
+            l.who_[i] = s;
             l.held_[i] = .{};
         }
 
         fn releaseFn(ptr: *anyopaque, s: *Stream) void {
             const l = cast(ptr);
-            if (l.backend.slotOfStream(s)) |i| l.open_[i] = false;
+            for (&l.who_, &l.held_) |*w, *h| if (w.* == s) {
+                w.* = null;
+                h.* = .{};
+            };
         }
 
         /// The kept rows of a verify, from the target's tap window: rows the drafter holds already are skipped.
