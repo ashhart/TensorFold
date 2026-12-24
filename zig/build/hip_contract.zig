@@ -251,8 +251,16 @@ pub fn steps(b: *std.Build, o: Options) void {
     // the runner compiles on any host against stub kernels, so `test` catches what only it reaches
     const host_runner = runner(b, b.graph.host, .Debug, o.host, o.lighton_host, controls(b, "", null, null));
     o.test_step.dependOn(&host_runner.step);
-    const screen_checks = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/tests/hip/contract_exl3_screen_check.zig"), .target = b.graph.host }) });
-    b.step("test-exl3-screen-contract-host", "Independent tie, bound, survivor and nonfinite contract controls").dependOn(&b.addRunArtifact(screen_checks).step);
+    const screen_checks = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/tests/hip/contract_exl3_screen_check.zig"), .target = b.graph.host }) }));
+    const bound_mod = b.createModule(.{ .root_source_file = b.path("zig/tests/hip/head_screen_bound_host.zig"), .target = b.graph.host, .link_libc = true, .link_libcpp = true });
+    bound_mod.addIncludePath(b.path("zig/kernels/hip"));
+    bound_mod.addCSourceFile(.{ .file = b.path("zig/tests/hip/head_screen_bound_host.cpp"), .flags = &.{ "-std=c++20", "-fno-fast-math", "-ffp-contract=off" } });
+    const screen_bounds = b.addRunArtifact(b.addTest(.{ .root_module = bound_mod }));
+    o.test_step.dependOn(&screen_bounds.step);
+    if (b.top_level_steps.get("hip-host-test")) |host_test| host_test.step.dependOn(&screen_bounds.step);
+    const screen_step = b.step("test-exl3-screen-contract-host", "Independent tie, bound, survivor, adversarial error-bound and nonfinite controls");
+    screen_step.dependOn(&screen_checks.step);
+    screen_step.dependOn(&screen_bounds.step);
     b.step("check-hip-kernel-contract-host", "Compile the complete HIP contract registry with inert kernels").dependOn(&host_runner.step);
     const matrix = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/hip/contract_tfq6_matrix.zig"),

@@ -1,15 +1,17 @@
 #pragma once
+#include "exl3/head_screen_bound.hpp"
 // Bound each residual plane and rescore the surviving blocks with exact mm16_list before selecting top-k.
 namespace tf_exl3 {
 struct HeadScreenPackArgs {
-    const float* w;     // [128, N] fp32 rotated head columns for K-group g
+    const float* w;     // [128, N] fp32 unscaled rotated head columns (svh=1) for K-group g
+    const __half* svh;  // [N] fp16 output channel scales applied after FWHT
     u32x4* codes4;      // [K / 32, N] 4-bit symmetric uniform codes
     __half* scales4;    // [K / 128, N] fp16 step for 4-bit codes
     u32x4* codes2;      // [N, K / 32] 4-bit symmetric uniform column-major residual codes
     __half* scales2;    // [N, K / 128] fp16 step for 4-bit residual codes
-    float* enorm4;      // [N] fp32 accumulated err4_sq -> finalized L2 error bound after 4-bit
-    float* enorm6;      // [N] fp32 accumulated err8_sq -> finalized L2 error bound after 4+4-bit
-    float* wsq;         // [N] fp32 transient accumulated ||w_j||_2^2 across groups
+    float* enorm4;      // [N] fp32 accumulated err4_sq -> certified L2 error bound after 4-bit
+    float* enorm6;      // [N] fp32 accumulated err8_sq -> certified L2 error bound after 4+4-bit
+    float* wsq;         // [3 * N] fp32 transient accumulators: ||u_j||_2^2, ||s4_j||_2^2, ||s2_j||_2^2
     int g, n_groups, N;
 };
 struct HeadScreenArgs {
@@ -49,12 +51,6 @@ struct HeadScreenRefineArgs {
     int y_kind, M, K, N;
 };
 #if TF_DEVICE_WMMA_GFX12
-__device__ __forceinline__ float screen_ub_safe(float yhat, float xnorm, float enorm) {
-    const float raw = yhat + xnorm * enorm;
-    if (!isfinite(raw)) return __int_as_float(0x7f800000);
-    // Strict upper bound on bf16_rn(y_exact): > 0.5 BF16 ULP + subnormal floor.
-    return raw + fabsf(raw) * (1.0f / 254.0f) + 1.0e-5f;
-}
 __device__ __forceinline__ float screen_load_y(const void* y, int y_kind, long long idx) {
     if (y_kind == 2) return __uint_as_float(static_cast<uint32_t>(static_cast<const uint16_t*>(y)[idx]) << 16);
     if (y_kind == 0) return static_cast<const float*>(y)[idx];
@@ -77,14 +73,18 @@ __device__ __forceinline__ float screen_store_y(void* y, int y_kind, long long i
 __device__ __forceinline__ float screen_q4(float v, float inv) {
     return fminf(fmaxf(rintf(v * inv + 7.5f), 0.f), 15.f);
 }
-// Pack K-group g (128 rows of K) into 4-bit Plane 1 + 4-bit column-major residual Plane 2 and exact L2 norms.
+// Pack K-group g (128 rows of K) into 4-bit Plane 1 + 4-bit column-major residual Plane 2 and certified bounds.
 __device__ __forceinline__ void screen_pack_body(const HeadScreenPackArgs& a) {
+    __shared__ float sh_u[4];
     const int j = blockIdx.x * 128 + threadIdx.x;
     if (j >= a.N) return;
     const int N = a.N, g = a.g;
-    float ss = 0.f;
+    const float sv = __half2float(a.svh[j]);
+    float ss = 0.f, u_ss = 0.f;
     for (int i = 0; i < 128; ++i) {
-        const float v = a.w[(long long)i * N + j];
+        const float u = a.w[(long long)i * N + j];
+        const float v = u * sv;
+        u_ss += u * u;
         ss += v * v;
     }
     float s4 = 0.3352f * sqrtf(ss * (1.0f / 128.0f));
@@ -92,7 +92,7 @@ __device__ __forceinline__ void screen_pack_body(const HeadScreenPackArgs& a) {
         const float inv = 1.0f / s4;
         float num = 0.f, den = 0.f;
         for (int i = 0; i < 128; ++i) {
-            const float v = a.w[(long long)i * N + j], l = screen_q4(v, inv) - 7.5f;
+            const float v = a.w[(long long)i * N + j] * sv, l = screen_q4(v, inv) - 7.5f;
             num += v * l;
             den += l * l;
         }
@@ -107,7 +107,7 @@ __device__ __forceinline__ void screen_pack_body(const HeadScreenPackArgs& a) {
     for (int h = 0; h < 4; ++h) {
         uint32_t word[4] = {0u, 0u, 0u, 0u};
         for (int i = 0; i < 32; ++i) {
-            const float v = a.w[(long long)(h * 32 + i) * N + j], cf = screen_q4(v, inv4);
+            const float v = a.w[(long long)(h * 32 + i) * N + j] * sv, cf = screen_q4(v, inv4);
             const int r = i & 7;
             word[i >> 3] |= static_cast<uint32_t>(cf) << (4 * (r >> 1) + 16 * (r & 1));
             const float e4 = v - (cf - 7.5f) * s4q;
@@ -120,7 +120,7 @@ __device__ __forceinline__ void screen_pack_body(const HeadScreenPackArgs& a) {
         const float inv = 1.0f / s2;
         float num = 0.f, den = 0.f;
         for (int i = 0; i < 128; ++i) {
-            const float v = a.w[(long long)i * N + j];
+            const float v = a.w[(long long)i * N + j] * sv;
             const float r4 = v - (screen_q4(v, inv4) - 7.5f) * s4q, l = screen_q4(r4, inv) - 7.5f;
             num += r4 * l;
             den += l * l;
@@ -136,7 +136,7 @@ __device__ __forceinline__ void screen_pack_body(const HeadScreenPackArgs& a) {
     for (int h = 0; h < 4; ++h) {
         uint32_t word[4] = {0u, 0u, 0u, 0u};
         for (int i = 0; i < 32; ++i) {
-            const float v = a.w[(long long)(h * 32 + i) * N + j];
+            const float v = a.w[(long long)(h * 32 + i) * N + j] * sv;
             const float r4 = v - (screen_q4(v, inv4) - 7.5f) * s4q, cf = screen_q4(r4, inv2);
             const int r = i & 7;
             word[i >> 3] |= static_cast<uint32_t>(cf) << (4 * (r >> 1) + 16 * (r & 1));
@@ -145,14 +145,25 @@ __device__ __forceinline__ void screen_pack_body(const HeadScreenPackArgs& a) {
         }
         a.codes2[(long long)j * (4 * a.n_groups) + 4 * g + h] = u32x4{word[0], word[1], word[2], word[3]};
     }
-    const float tot_w = (g == 0 ? 0.f : a.wsq[j]) + ss;
+    const float tot_u = (g == 0 ? 0.f : a.wsq[j]) + u_ss;
+    const float tot_s4 = (g == 0 ? 0.f : a.wsq[(long long)N + j]) + s4q * s4q;
+    const float tot_s2 = (g == 0 ? 0.f : a.wsq[(long long)2 * N + j]) + s2q * s2q;
     const float tot_e4 = (g == 0 ? 0.f : a.enorm4[j]) + err4_ss;
     const float tot_e8 = (g == 0 ? 0.f : a.enorm6[j]) + err8_ss;
-    a.wsq[j] = tot_w;
+    a.wsq[j] = tot_u;
+    a.wsq[(long long)N + j] = tot_s4;
+    a.wsq[(long long)2 * N + j] = tot_s2;
     if (g + 1 == a.n_groups) {
-        const float eps = 1.0e-3f * sqrtf(tot_w);
-        a.enorm4[j] = sqrtf(tot_e4) * 1.0001f + eps;
-        a.enorm6[j] = sqrtf(tot_e8) * 1.0001f + eps;
+        float blk_u = tot_u;
+#pragma unroll
+        for (int o = 16; o > 0; o >>= 1) blk_u += __shfl_xor(blk_u, o, 32);
+        if ((threadIdx.x & 31) == 0) sh_u[threadIdx.x >> 5] = blk_u;
+        lds_barrier();
+        const float blk_usq = (sh_u[0] + sh_u[1]) + (sh_u[2] + sh_u[3]);
+        float e4_b = 0.f, e6_b = 0.f;
+        screen_enorm_bounds(tot_e4, tot_e8, blk_usq, tot_s4, tot_s2, sv, a.n_groups, e4_b, e6_b);
+        a.enorm4[j] = e4_b;
+        a.enorm6[j] = e6_b;
     } else {
         a.enorm4[j] = tot_e4;
         a.enorm6[j] = tot_e8;
@@ -243,7 +254,7 @@ __device__ __forceinline__ void screen4_body(const HeadScreenArgs& a) {
     if (tid < M) {
         float tot = 0.f;
         for (int g = 0; g < G; ++g) tot += gnorm2[tid][g];
-        const float xn = sqrtf(tot) * 1.0001f;
+        const float xn = screen_xnorm_ub(tot, G);
         xnorm[tid] = xn;
         if (save_stats) a.xstats[tid] = xn;
     }
@@ -278,7 +289,7 @@ __device__ __forceinline__ void screen4_body(const HeadScreenArgs& a) {
             const long long at = (long long)r * N + j;
             if (a.y_f32 != nullptr) a.y_f32[at] = v;
             float m = screen_store_y(a.y, a.y_kind, at, v);
-            float u = screen_ub_safe(v, xnorm[r], e4);
+            float u = screen_ub_safe(v, xnorm[r], e4, a.y_kind);
 #pragma unroll
             for (int o = 16; o > 0; o >>= 1) {
                 m = fmaxf(m, __shfl_xor(m, o, 32));
@@ -510,7 +521,7 @@ __device__ __forceinline__ void screen_refine_body(const HeadScreenRefineArgs& a
         for (int r = 0; r < MR; ++r) {
             if (r < M) {
                 const float v4 = a.y_f32[(long long)r * N + j];
-                if (!(screen_ub_safe(v4, xnorm[r], e4) < best[r])) rmask |= (1u << r);
+                if (!(screen_ub_safe(v4, xnorm[r], e4, a.y_kind) < best[r])) rmask |= (1u << r);
             }
         }
     }
@@ -574,7 +585,7 @@ __device__ __forceinline__ void screen_refine_body(const HeadScreenRefineArgs& a
                 const long long at = (long long)r * N + j;
                 const float v8 = a.y_f32[at] + d;
                 (void)screen_store_y(a.y, a.y_kind, at, v8);
-                if (!(screen_ub_safe(v8, xnorm[r], e6) < best[r])) wave_need = 1u;
+                if (!(screen_ub_safe(v8, xnorm[r], e6, a.y_kind) < best[r])) wave_need = 1u;
             }
         }
     }

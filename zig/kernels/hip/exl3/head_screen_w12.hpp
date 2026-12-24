@@ -42,7 +42,7 @@ __device__ __forceinline__ void screen4_w12_body(const HeadScreenArgs& a) {
     if (tid < M) {
         float tot = 0.f;
         for (int g = 0; g < G; ++g) tot += gnorm2[tid][g];
-        const float xn = sqrtf(tot) * 1.0001f;
+        const float xn = screen_xnorm_ub(tot, G);
         xnorm[tid] = xn;
         if (save_stats) a.xstats[tid] = xn;
     }
@@ -110,7 +110,7 @@ __device__ __forceinline__ void screen4_w12_body(const HeadScreenArgs& a) {
                 const long long at = (long long)row * N + j0 + nt * 16 + cl;
                 if (a.y_f32 != nullptr) __builtin_nontemporal_store(v, gl(a.y_f32 + at));
                 const float kept = screen_store_y(a.y, a.y_kind, at, v);
-                const float ub = screen_ub_safe(v, xn, e4[nt]);
+                const float ub = screen_ub_safe(v, xn, e4[nt], a.y_kind);
                 m = fmaxf(m, kept);
                 u = fmaxf(u, ub);
             }
@@ -182,7 +182,7 @@ __device__ __forceinline__ void screen4_w12_m32_body(const HeadScreenArgs& a) {
     if (tid < M) {
         float tot = 0.f;
         for (int g = 0; g < G; ++g) tot += gnorm2[tid][g];
-        const float xn = sqrtf(tot) * 1.0001f;
+        const float xn = screen_xnorm_ub(tot, G);
         xnorm[tid] = xn;
         if (save_stats) a.xstats[tid] = xn;
     }
@@ -260,7 +260,7 @@ __device__ __forceinline__ void screen4_w12_m32_body(const HeadScreenArgs& a) {
                     const long long at = (long long)row * N + j0 + nt * 16 + cl;
                     if (a.y_f32 != nullptr) __builtin_nontemporal_store(v, gl(a.y_f32 + at));
                     const float kept = screen_store_y(a.y, a.y_kind, at, v);
-                    const float ub = screen_ub_safe(v, xn, e4[nt]);
+                    const float ub = screen_ub_safe(v, xn, e4[nt], a.y_kind);
                     m = fmaxf(m, kept);
                     u = fmaxf(u, ub);
                 }
