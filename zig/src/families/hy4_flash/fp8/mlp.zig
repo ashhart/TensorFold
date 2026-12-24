@@ -58,7 +58,7 @@ pub const Kernels = struct {
         errdefer k.act.unload();
         k.sum = try cuda.rank_scatter.RankScatter.load(d);
         errdefer k.sum.unload();
-        if (stored == .nvfp4) k.fp4x = try experts.Nvfp4Experts.load(d, @intCast(try ctx.attribute(.multiprocessor_count)));
+        if (stored != .fp8) k.fp4x = try experts.Nvfp4Experts.load(d, @intCast(try ctx.attribute(.multiprocessor_count)));
         return k;
     }
 

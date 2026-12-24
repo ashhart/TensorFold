@@ -1,5 +1,6 @@
 //! Hy4-flash's dimensions from config.json (`text_config`), and the layouts this family refuses by name.
 const std = @import("std");
+const Stored = @import("../fp8_weights_nvfp4.zig").Stored;
 const eos_ids = @import("core").tokenizer.eos;
 
 pub const max_layers = 64;
@@ -121,14 +122,8 @@ pub const Config = struct {
         const text = try std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(64 << 20));
         defer gpa.free(text);
         var why: Why = .{};
-        // a ModelOpt NVFP4 build names its quantization in hf_quant_config.json (checked by Stored.read), not here
-        const q_path = try std.fs.path.join(gpa, &.{ dir, "hf_quant_config.json" });
-        defer gpa.free(q_path);
-        const nvfp4 = if (std.Io.Dir.cwd().access(io, q_path, .{})) |_| true else |e| switch (e) {
-            error.FileNotFound => false,
-            else => return e,
-        };
-        var c = parseAs(gpa, text, nvfp4, &why) catch |e| {
+        const stored = try Stored.read(gpa, io, dir);
+        var c = parseStored(gpa, text, stored, &why) catch |e| {
             if (why.len > 0) std.log.err("{s}: {s}", .{ path, why.text() });
             return e;
         };
@@ -291,8 +286,12 @@ pub fn parse(allocator: std.mem.Allocator, json_text: []const u8, why: *Why) !Co
     return parseAs(allocator, json_text, false, why);
 }
 
-/// config.json's text; `nvfp4`: a ModelOpt NVFP4 build, whose config.json carries no quantization_config.
+/// Parse the original block-FP8 or all-MLP NVFP4 export.
 pub fn parseAs(allocator: std.mem.Allocator, json_text: []const u8, nvfp4: bool, why: *Why) !Config {
+    return parseStored(allocator, json_text, if (nvfp4) .nvfp4 else .fp8, why);
+}
+
+fn parseStored(allocator: std.mem.Allocator, json_text: []const u8, stored: Stored, why: *Why) !Config {
     var parsed = try std.json.parseFromSlice(std.json.Value, allocator, json_text, .{});
     defer parsed.deinit();
     if (parsed.value != .object) return error.BadConfig;
@@ -313,7 +312,22 @@ pub fn parseAs(allocator: std.mem.Allocator, json_text: []const u8, nvfp4: bool,
     const blocks = if (q) |m| (if (m.get("weight_block_size")) |x| x == .array and x.array.items.len == 2 and
         x.array.items[0] == .integer and x.array.items[0].integer == 128 and
         x.array.items[1] == .integer and x.array.items[1].integer == 128 else false) else false;
-    if (nvfp4) {
+    // The experts-only export must agree with the layout selected by hf_quant_config.json.
+    if (stored == .radix41) {
+        const quant = q orelse return error.UnsupportedQuantization;
+        if (!string(quant.get("quant_method"), "modelopt") or
+            !string(quant.get("quant_algo"), "NVFP4") or
+            !string(top.get("dfly_mtp_fusion"), "fuse012") or
+            try int(quant, "group_size", why) != 16 or
+            try flag(quant, "four_over_six", true) or
+            !string(quant.get("input_scale_policy"), "calibrated") or
+            !string(quant.get("kv_scale_policy"), "forbidden") or
+            (quant.get("kv_cache_quant_algo") orelse .null) != .null or
+            try flag(text, "engram_fp8_embedding", true) or
+            try int(top, "dfly_num_hidden_layers", why) != 5 or
+            !try flag(top, "dfly_enable_logit_correction", false))
+            return error.UnsupportedQuantization;
+    } else if (stored == .nvfp4) {
         if (q != null) {
             why.set("an NVFP4 build (hf_quant_config.json) with a quantization_config in config.json: not a ModelOpt export", .{});
             return error.UnsupportedQuantization;
@@ -416,7 +430,10 @@ pub fn parseAs(allocator: std.mem.Allocator, json_text: []const u8, nvfp4: bool,
         }
     }
     try engram(&c, text, why);
-    try @import("dfly_config.zig").check(top, c, why);
+    if (stored == .radix41) {
+        // DFly2.1 has logit correction and fuse012. Never feed it to DFly2.
+        c.dfly_layers = 0;
+    } else try @import("dfly_config.zig").check(top, c, why);
     const ids = try eos_ids.resolve(allocator, parsed.value, .null, c.vocab);
     defer allocator.free(ids);
     try setEos(&c, ids);
@@ -556,4 +573,28 @@ test "engram_pad_id past the Engram lookup map or the vocabulary is refused; the
     const parsed_max = try parse(a, max_u32, &why);
     try std.testing.expectEqual(std.math.maxInt(u32), parsed_max.engram_pad);
     try std.testing.expectError(error.UnsupportedEngram, engram_hash.check(parsed_max, &why));
+}
+
+test "Hy4.1 requires matching experts-only metadata and leaves DFly2.1 unloaded" {
+    const a = std.testing.allocator;
+    const raw = @embedFile("fixtures/config.json");
+    var why: Why = .{};
+    const q = try std.mem.replaceOwned(u8, a, raw, "\"quant_method\": \"fp8\"",
+        \\"quant_method":"modelopt","quant_algo":"NVFP4","group_size":16,"four_over_six":false,
+        \\"kv_scale_policy":"forbidden","input_scale_policy":"calibrated"
+    );
+    defer a.free(q);
+    const target = try std.mem.replaceOwned(u8, a, q, "\"dfly_mtp_fusion\": \"slot0\"",
+        \\"dfly_mtp_fusion":"fuse012","dfly_enable_logit_correction":true
+    );
+    defer a.free(target);
+    try std.testing.expectError(error.UnsupportedQuantization, parseStored(a, target, .radix41, &why));
+    const mixed = try std.mem.replaceOwned(u8, a, target, "\"engram_fp8_embedding\": true", "\"engram_fp8_embedding\": false");
+    defer a.free(mixed);
+    const c = try parseStored(a, mixed, .radix41, &why);
+    try std.testing.expectEqual(0, c.dfly_layers);
+    try checkShapes(c, &why);
+    try std.testing.expectError(error.UnsupportedQuantization, parseStored(a, mixed, .nvfp4, &why));
+    try std.testing.expectError(error.UnsupportedQuantization, parseStored(a, mixed, .fp8, &why));
+    try std.testing.expectError(error.UnsupportedQuantization, parseStored(a, raw, .radix41, &why));
 }

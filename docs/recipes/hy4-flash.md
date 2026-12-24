@@ -79,6 +79,18 @@ TF_RANK_SECRET_FILE=/path/to/rank.key TF_TP_ROCE_FAST=1 TF_TP_MAILBOX_MAX_KB=102
 ./zig-out/native/bin/tensorfold-native serve /path/to/Hy4-flash-NVFP4 --precision full --tp 2 --rank <0|1> --master <RANK0_IP> --context 32768 --parallel 8
 ```
 
+### Hy4.1-flash with routed experts in NVFP4
+
+[RadixArk/Hy4.1-flash-NVFP4](https://huggingface.co/RadixArk/Hy4.1-flash-NVFP4) keeps the dense MLP, shared experts,
+Engram embeddings and output head in BF16. Keep both `config.json` and `hf_quant_config.json` with the checkpoint.
+The existing CUDA kernels read the routed experts as W4A16. They do not apply the export's calibrated W4A4 activation
+scales. The text target runs without the bundled DFly2.1 drafter, whose fusion and logit correction differ from DFly2.
+
+For a TP4 text smoke test on a configured switchless NCCL ring, set `TF_CUDA_PEER_RING=1`, `TF_TP_ROCE_RELAY=1`,
+`TF_COMM_BACKEND=nccl` and `TF_HY4_ENGRAM_MODE=resident` on all ranks. Use the multi-rank launch above with
+`--precision full --no-drafts --spill-gib 0`. Disabling disk spill avoids a startup prompt probe on follower ranks.
+The throughput and parity figures below cover the original Hy4-flash release only.
+
 ## Measured throughput and parity on GB10 (`sm_121`)
 
 42-layer `tencent/Hy4-flash-FP8` (`--precision full --context 32768`, BF16 paged KV, built-in 5-layer `DFly2`, `TF_HY4_SHARD_REP=1`, ConnectX-7 RoCE):
