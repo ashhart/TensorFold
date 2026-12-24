@@ -243,3 +243,26 @@ test "checkpoint admission: a loader identity stamps the shards of the one index
     var none: Fed = .{ .a = a };
     try t.expectError(error.NoSafetensors, disk.forLoader(&none, t.allocator, t.io, c.dir));
 }
+
+test "checkpoint admission: a bound open checks every path once before its load and once after" {
+    var c = try Case.init();
+    defer c.deinit();
+    var count: Count = .{};
+    const io = count.start();
+    defer counting = null;
+    var bound = try identity.Bound.stamp(t.allocator, io, c.dir);
+    defer bound.deinit();
+    const stamped = .{ .index = count.index, .shards = count.shards };
+    {
+        var ck = try Checkpoint.openModelBound(t.allocator, io, &bound);
+        defer ck.close();
+        try t.expectEqual(@as(usize, 2), count.index - stamped.index);
+        try t.expectEqual(@as(usize, 4), count.shards - stamped.shards);
+        try t.expectEqualStrings("aaaa", (try ck.get("a")).bytes);
+    }
+    // the index it stamped still binds: one that puts a in the wrong shard refuses
+    try c.write(index_name, moved);
+    var wrong = try identity.Bound.stamp(t.allocator, t.io, c.dir);
+    defer wrong.deinit();
+    try t.expectError(error.IndexTensorShardMismatch, Checkpoint.openModelBound(t.allocator, t.io, &wrong));
+}
