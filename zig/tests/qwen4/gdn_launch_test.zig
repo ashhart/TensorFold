@@ -11,6 +11,10 @@ const Trace = struct {
     var launches: usize = 0;
     var max_threads: c_int = 1024;
     var fails_drain = false;
+    var has_wide = false;
+    var steps: [16]Step = undefined;
+    var step_count: usize = 0;
+    const Step = struct { kernel: usize, grid: c_uint, threads: c_uint, rows: c_int, state: u64 = 0 };
     var expected_stride: u64 = 32768;
     var ints: [4]c_int = undefined;
     var pointers: [10]u64 = undefined;
@@ -29,7 +33,12 @@ const Trace = struct {
             out.* = @ptrFromInt(0x200);
             return 0;
         }
-        if (std.mem.eql(u8, span, "qwen4_gdn_m1_step") or std.mem.eql(u8, span, "qwen4_gdn_m1_norm"))
+        for ([_][]const u8{ "qwen4_gdn_prepare", "qwen4_gdn_recur", "qwen4_gdn_finish" }, 0..) |wide, i| if (std.mem.eql(u8, span, wide)) {
+            if (!has_wide) return cuda.abi.error_not_found;
+            out.* = @ptrFromInt(0x300 + i);
+            return 0;
+        };
+        if (std.mem.eql(u8, span, "qwen4_gdn_m1_step") or std.mem.eql(u8, span, "qwen4_gdn_m1_step_save") or std.mem.eql(u8, span, "qwen4_gdn_m1_norm") or std.mem.eql(u8, span, "qwen4_gdn_recur_fast"))
             return cuda.abi.error_not_found;
         unreachable;
     }
@@ -43,7 +52,19 @@ const Trace = struct {
     fn arg(comptime V: type, args: ?[*]?*anyopaque, i: usize) V {
         return @as(*const V, @ptrCast(@alignCast(args.?[i].?))).*;
     }
-    fn launch(_: cuda.abi.Function, gx: c_uint, gy: c_uint, gz: c_uint, bx: c_uint, by: c_uint, bz: c_uint, shared: c_uint, _: cuda.abi.Stream, args: ?[*]?*anyopaque, _: ?[*]?*anyopaque) callconv(.c) cuda.abi.Result {
+    fn launch(f: cuda.abi.Function, gx: c_uint, gy: c_uint, gz: c_uint, bx: c_uint, by: c_uint, bz: c_uint, shared: c_uint, _: cuda.abi.Stream, args: ?[*]?*anyopaque, _: ?[*]?*anyopaque) callconv(.c) cuda.abi.Result {
+        const kernel = @intFromPtr(f);
+        if (kernel >= 0x300 or has_wide) {
+            const at: usize = switch (kernel) {
+                0x300 => 6,
+                0x301 => 4,
+                0x302 => 5,
+                else => 8,
+            };
+            steps[step_count] = .{ .kernel = kernel, .grid = gx, .threads = bx, .rows = arg(c_int, args, at), .state = if (kernel == 0x301) arg(u64, args, 1) else 0 };
+            step_count += 1;
+            return 0;
+        }
         std.debug.assert(gx == 2 and gy == 1 and gz == 1 and bx == 1024 and by == 1 and bz == 1 and shared == 0);
         std.debug.assert(arg(c_int, args, 8) == 3 and arg(f32, args, 7) == @as(f32, 1e-6));
         for (pointers[0..7], 0..) |*p, i| p.* = arg(u64, args, i);
@@ -103,6 +124,59 @@ test "Qwen4 GDN launch: CUDA ABI and refusal before launch, failed drain retains
     try T.expectError(error.Qwen4GdnThreads, Cu.load(&d, &image));
     Trace.max_threads = 1024;
     try T.expectEqual(@as(usize, 0), Trace.live);
+}
+test "Qwen4 GDN launch: final-state prompts take wide strips and fall back to the chain before any launch" {
+    var d = driver();
+    const stream = cuda.Stream.borrowed(&d, null);
+    const image: [8]u8 align(8) = @splat(1);
+    defer Trace.has_wide = false;
+    Trace.has_wide = true;
+    var kernels = try Cu.load(&d, &image);
+    const wide = family.cuda_gdn_wide;
+    const p: gdn.Params = .{ .rows = 2056, .keys = 16, .values = 32, .eps = 1e-6 };
+    const s = try gdn.sizes(p);
+    const needs = [_]usize{ s.projection, s.conv_state, s.conv_weight, s.state, s.scalar, s.scalar, s.norm, s.output, s.sums, s.state };
+    var ranges: [10]wo.Range = undefined;
+    for (&ranges, needs, 0..) |*r, n, i| r.* = .{ .address = (i + 1) * 0x10000000, .len = n };
+    const strip: wo.Range = .{ .address = 0x100000000, .len = wide.strip * wide.words * 4 };
+    Trace.step_count = 0;
+    try kernels.encodeStrip(stream, p, ranges, true, strip);
+    try T.expectEqual(@as(usize, 9), Trace.step_count);
+    for ([_]c_int{ 1024, 1024, 8 }, 0..) |rows, i| {
+        const n: c_uint = @intCast(rows);
+        // The second strip continues from the state the first one published.
+        const state = ranges[if (i == 0) 3 else 9].address;
+        try T.expectEqual(Trace.Step{ .kernel = 0x300, .grid = n * 9 / 4, .threads = 128, .rows = rows }, Trace.steps[i * 3]);
+        try T.expectEqual(Trace.Step{ .kernel = 0x301, .grid = 512, .threads = 64, .rows = rows, .state = state }, Trace.steps[i * 3 + 1]);
+        try T.expectEqual(Trace.Step{ .kernel = 0x302, .grid = n * 32, .threads = 128, .rows = rows }, Trace.steps[i * 3 + 2]);
+    }
+    // Arbitrary rows >= 8 (non-multiple of 8) also take the wide strip path.
+    var p_odd = p;
+    p_odd.rows = 2055;
+    Trace.step_count = 0;
+    try kernels.encodeStrip(stream, p_odd, ranges, true, strip);
+    try T.expectEqual(@as(usize, 9), Trace.step_count);
+    const Case = struct { rows: usize, last_only: bool = true, strip: ?wo.Range };
+    for ([_]Case{
+        .{ .rows = 2056, .strip = null },
+        .{ .rows = 2056, .strip = .{ .address = strip.address, .len = strip.len - 1 } },
+        .{ .rows = 2056, .strip = .{ .address = strip.address + 8, .len = strip.len } },
+        .{ .rows = 7, .strip = strip },
+        .{ .rows = 8, .last_only = false, .strip = strip },
+    }) |case| {
+        var q = p;
+        q.rows = case.rows;
+        var views = ranges;
+        if (!case.last_only) views[9].len = (try gdn.sizes(q)).snapshots;
+        Trace.step_count = 0;
+        try kernels.encodeStrip(stream, q, views, case.last_only, case.strip);
+        try T.expectEqual(@as(usize, 1), Trace.step_count);
+        try T.expectEqual(@as(usize, 0x200), Trace.steps[0].kernel);
+    }
+    Trace.step_count = 0;
+    try T.expectError(error.Qwen4GdnAlias, kernels.encodeStrip(stream, p, ranges, true, .{ .address = ranges[0].address, .len = strip.len }));
+    try T.expectEqual(@as(usize, 0), Trace.step_count);
+    try kernels.close(stream);
 }
 const Recording = struct {
     var repeat_value: ?u32 = null;

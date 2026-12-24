@@ -10,6 +10,7 @@ pub fn Operations(comptime C: type, comptime Self: type) type {
     const Attention = @import("cuda_attention.zig").Kernels(C);
     const Pointwise = core.hc_pointwise_cuda_adapter(core.hc_pointwise, C);
     const Ple = @import("cuda_ple.zig").Kernels(C);
+    const HcOpt = @import("cuda_hc_opt.zig").HcOpt(C);
     const DecodeGraph = if (@hasDecl(C, "keyed_graph") and @hasDecl(C, "HostBuffer")) @import("cuda_decode_graph.zig").DecodeGraph(C) else void;
     return struct {
         fn view(comptime V: type, t: *const Tensor) !V {
@@ -19,6 +20,9 @@ pub fn Operations(comptime C: type, comptime Self: type) type {
             return .{ .buffer = b, .len = b.len };
         }
         pub fn delta(g: *Self, w: Model.Linear, state: anytype, layer: usize, x: Tensor, y: Tensor, sums: Tensor) !void {
+            return deltaStrip(g, w, state, layer, x, y, sums, null);
+        }
+        pub fn deltaStrip(g: *Self, w: Model.Linear, state: anytype, layer: usize, x: Tensor, y: Tensor, sums: Tensor, strip: ?Tensor) !void {
             const l = state.layout.layers[layer];
             const cs = try state.current(l.conv);
             const input = try state.current(l.recurrent);
@@ -27,12 +31,16 @@ pub fn Operations(comptime C: type, comptime Self: type) type {
             const last_only = g.last_state_only and x.rows > 1;
             const p: @import("cuda_gdn.zig").Params = .{ .final_only = prompt, .rows = x.rows, .keys = g.c.key_heads, .values = g.c.value_heads, .eps = g.c.eps, .gate = if (g.c.gate == .silu) .silu else .sigmoid, .row_stride = if (last_only) 0 else state.layout.state_bytes, .weight_flags = @import("cuda_gdn.zig").weightFlags(w.conv_bf16, w.norm.mid_bf16) };
             const gd = if (prompt) &g.prompt.?.gdn else &g.gdn.?;
-            try gd.encodeLastOnly(g.backend.stream, p, .{
+            const ranges: [10]@import("core").weight_only.Range = .{
                 try g.range(x.buffer, x.offset, try x.bytes()),          try g.range(cs.buffer, cs.offset, cs.len),    try g.range(w.conv, 0, w.conv.len),               try g.range(input.buffer, input.offset, input.len),
                 try g.range(w.alog, 0, w.alog.len),                      try g.range(w.dt, 0, w.dt.len),               try g.range(w.norm.buffer, 0, w.norm.buffer.len), try g.range(y.buffer, y.offset, try y.bytes()),
                 try g.range(sums.buffer, sums.offset, try sums.bytes()), try g.range(out.buffer, out.offset, out.len),
-            }, last_only);
-            if (last_only) try @import("cuda_gdn.zig").saveConvMode(g.backend, p, try state.rowSpan(l.conv), .{ .buffer = x.buffer, .offset = x.offset, .len = try x.bytes() }, cs, last_only) else try g.saveConv(p, try state.rowSpan(l.conv), .{ .buffer = x.buffer, .offset = x.offset, .len = try x.bytes() }, cs);
+            };
+            const cdest = try state.rowSpan(l.conv);
+            if (!prompt and !last_only and x.rows == 1 and try gd.encodeM1Save(g.backend.stream, p, ranges, try g.range(cdest.buffer, cdest.offset, cdest.len))) {} else {
+                try gd.encodeStrip(g.backend.stream, p, ranges, last_only, if (strip) |s| try g.range(s.buffer, s.offset, try s.bytes()) else null);
+                if (last_only) try @import("cuda_gdn.zig").saveConvMode(g.backend, p, cdest, .{ .buffer = x.buffer, .offset = x.offset, .len = try x.bytes() }, cs, last_only) else try g.saveConv(p, cdest, .{ .buffer = x.buffer, .offset = x.offset, .len = try x.bytes() }, cs);
+            }
             if (g.trace != null) for (0..x.rows) |r| {
                 const conv = try state.row(r, l.conv);
                 const recurrent = try state.row(r, l.recurrent);
@@ -80,6 +88,7 @@ pub fn Operations(comptime C: type, comptime Self: type) type {
             const y = output orelse return;
             if (g.trace != null) try @import("cuda_attention.zig").traceIndexed(g, layer, geometry, p, z, state.base_pos, x.rows, y.width, views);
             const attn_out: Tensor = .{ .buffer = views[20].buffer.*, .offset = views[20].offset, .rows = x.rows, .width = y.width, .kind = .bf16 };
+            if (!g.prompt_active and try HcOpt.launchWidePointwise(g, attn_out, x, w.qn.buffer.ptr, y, y.width, 1, 1, x.width, 256)) return;
             var from: usize = 0;
             while (from < x.rows) : (from += 128) {
                 const chunk = @min(@as(usize, 128), x.rows - from);

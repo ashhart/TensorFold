@@ -10,6 +10,8 @@ pub fn HcOpt(comptime C: type) type {
         const Self = @This();
         hc_norm: ?C.Function = null,
         hc_wb_norm: ?C.Function = null,
+        hc_wb_norm_fast: ?C.Function = null,
+        hc_pw_vec: ?C.Function = null,
         embed_bcast: ?C.Function = null,
         argmax_part: ?C.Function = null,
         argmax_final: ?C.Function = null,
@@ -27,6 +29,12 @@ pub fn HcOpt(comptime C: type) type {
             }
             if (optFn(module, "tf_qwen4_hc_writeback_norm_2048_4")) |f| {
                 if ((f.attribute(.max_threads_per_block) catch 0) >= 256) out.hc_wb_norm = f;
+            }
+            if (optFn(module, "tf_qwen4_hc_writeback_norm_2048_4_fast")) |f| {
+                if ((f.attribute(.max_threads_per_block) catch 0) >= 256) out.hc_wb_norm_fast = f;
+            }
+            if (optFn(module, "tf_qwen4_hc_pointwise_vec")) |f| {
+                if ((f.attribute(.max_threads_per_block) catch 0) >= 256) out.hc_pw_vec = f;
             }
             if (optFn(module, "tf_qwen4_embed_broadcast")) |f| {
                 if ((f.attribute(.max_threads_per_block) catch 0) >= 256) out.embed_bcast = f;
@@ -47,7 +55,7 @@ pub fn HcOpt(comptime C: type) type {
             self.scratch = null;
         }
 
-        /// Pre-allocate fixed 256 KiB scratch before graph capture (16x8192 bf16 + argmax parts).
+        /// Pre-allocate fixed 256 KiB scratch before graph capture (16 rows x 8192 bf16, also covers argmax parts).
         pub fn ensureScratch(self: *Self, d: *const C.Driver) !C.DeviceBuffer {
             if (self.scratch) |b| return b;
             const need = @max(max_pre_norm_rows * 2048 * 4 * 2, @as(usize, argmax_blocks) * argmax_cand_bytes);
@@ -87,7 +95,8 @@ pub fn HcOpt(comptime C: type) type {
             round_mid: c_int,
             eps: f32,
         ) !bool {
-            const f = self.hc_wb_norm orelse return false;
+            const use_fast = self.hc_wb_norm_fast != null;
+            const f = (if (use_fast) self.hc_wb_norm_fast else self.hc_wb_norm) orelse return false;
             if (!next_norm.prepared) return false;
             if (h.rows == 0 or h.rows > max_pre_norm_rows or h.width != 8192 or h.kind != .bf16) return false;
             if (branch.kind != .bf16 or inj.kind != .bf16 or next_norm.buffer.len < 8192 * 4) return false;
@@ -102,7 +111,11 @@ pub fn HcOpt(comptime C: type) type {
             a.add(dst.ptr);
             a.add(round_mid);
             a.add(eps);
-            try C.launch.launch(f, .{ .grid = .{ .x = @intCast(h.rows) }, .block = .{ .x = 256 } }, stream, &a);
+            if (use_fast) {
+                try C.launch.launch(f, .{ .grid = .{ .x = 4, .y = @intCast(h.rows) }, .block = .{ .x = 256 } }, stream, &a);
+            } else {
+                try C.launch.launch(f, .{ .grid = .{ .x = @intCast(h.rows) }, .block = .{ .x = 256 } }, stream, &a);
+            }
             return true;
         }
 
@@ -144,6 +157,68 @@ pub fn HcOpt(comptime C: type) type {
             af.add(@as(c_int, @intCast(n_blocks)));
             af.add(out_ptr);
             try C.launch.launch(ff, .{ .grid = .{ .x = 1 }, .block = .{ .x = 128 } }, stream, &af);
+            return true;
+        }
+
+        pub fn launchWideAct(g: anytype, x: anytype, y: anytype, streams: usize, injection: bool) !bool {
+            if (g.trace != null or x.rows <= 128 or x.rows > 8192 or x.kind != .bf16 or y.kind != .bf16) return false;
+            const act = g.activation orelse return false;
+            const count = try std.math.mul(usize, x.rows, x.width);
+            var a: C.Args = .{};
+            a.add(try x.buffer.at(x.offset));
+            a.add(try y.buffer.at(y.offset));
+            inline for (.{ x.rows, x.width, streams, @as(usize, @intFromBool(injection)), @as(usize, 0) }) |v| a.add(@as(c_int, @intCast(v)));
+            try C.launch.launch(act.fns[0], .{ .grid = .{ .x = @intCast((count + 255) / 256) }, .block = .{ .x = 256 } }, g.backend.stream, &a);
+            return true;
+        }
+
+        pub fn launchWideMix(g: anytype, up: anytype, x: anytype, y: anytype, sums: anytype) !bool {
+            if (g.trace != null or x.rows <= 128 or x.rows > 8192 or x.kind != .bf16 or y.kind != .bf16) return false;
+            const hc = g.hc orelse return false;
+            var a: C.Args = .{};
+            inline for (.{ up, x, y, sums }) |t| a.add(try t.buffer.at(t.offset));
+            a.add(@as(c_int, @intCast(g.c.hidden)));
+            a.add(@as(c_int, @intCast(g.c.streams)));
+            try C.launch.launch(hc.f[2], .{ .grid = .{ .x = @intCast(x.rows), .y = @intCast((g.c.hidden / 32 + 7) / 8) }, .block = .{ .x = 256 } }, g.backend.stream, &a);
+            return true;
+        }
+
+        pub fn launchWidePointwise(g: anytype, x: anytype, br: anytype, gate_ptr: u64, y: anytype, hidden: usize, streams: usize, op: c_int, gate_stride: usize, gate_dim: usize) !bool {
+            if (g.trace != null or x.rows <= 128 or x.rows > 8192 or x.kind != .bf16 or y.kind != .bf16) return false;
+            const xp = try x.buffer.at(x.offset);
+            const bp = try br.buffer.at(br.offset);
+            const yp = try y.buffer.at(y.offset);
+            if (g.hc_opt.hc_pw_vec) |vf| {
+                if ((hidden & 7) == 0 and (gate_dim == 0 or (gate_dim & 7) == 0) and (gate_stride == 0 or (gate_stride & 7) == 0) and
+                    ((xp | bp | yp) & 15) == 0)
+                {
+                    var va: C.Args = .{};
+                    inline for (.{ xp, bp, gate_ptr, yp }) |p| va.add(p);
+                    inline for (.{ @as(c_int, @intCast(x.rows)), @as(c_int, @intCast(hidden)), @as(c_int, @intCast(streams)), op, @as(c_int, @intCast(@backingInt(g.rounding))), @as(c_int, @intCast(gate_stride)), @as(c_int, @intCast(gate_dim)) }) |v| va.add(v);
+                    const gx: u32 = @intCast(((hidden >> 3) + 255) / 256);
+                    const gy: u32 = @intCast(if (op == 0) x.rows * streams else x.rows);
+                    try C.launch.launch(vf, .{ .grid = .{ .x = gx, .y = gy }, .block = .{ .x = 256 } }, g.backend.stream, &va);
+                    return true;
+                }
+            }
+            const pw = g.pointwise orelse return false;
+            const count = try std.math.mul(usize, try std.math.mul(usize, x.rows, hidden), if (op == 0) streams else 1);
+            var a: C.Args = .{};
+            inline for (.{ xp, bp, gate_ptr, yp }) |p| a.add(p);
+            inline for (.{ @as(c_int, @intCast(x.rows)), @as(c_int, @intCast(hidden)), @as(c_int, @intCast(streams)), op, @as(c_int, @intCast(@backingInt(g.rounding))), @as(c_int, @intCast(gate_stride)), @as(c_int, @intCast(gate_dim)), @as(c_int, 0) }) |v| a.add(v);
+            try C.launch.launch(pw.f[0], .{ .grid = .{ .x = @intCast((count + 255) / 256) }, .block = .{ .x = 256 } }, g.backend.stream, &a);
+            return true;
+        }
+
+        pub fn launchWideSwiglu(g: anytype, gate: anytype, up: anytype, y: anytype) !bool {
+            if (g.trace != null or gate.rows <= 128 or gate.rows > 8192 or gate.kind != .bf16 or y.kind != .bf16) return false;
+            const hc = g.hc orelse return false;
+            if (!hc.dense_bound) return false;
+            var a: C.Args = .{};
+            inline for (.{ gate, up, y }) |t| a.add(try t.buffer.at(t.offset));
+            a.add(@as(c_int, @intCast(gate.width)));
+            a.add(hc.dense_repeat);
+            try C.launch.launch(hc.f[3], .{ .grid = .{ .x = @intCast(gate.rows), .y = @intCast((gate.width + 255) / 256) }, .block = .{ .x = 256 } }, g.backend.stream, &a);
             return true;
         }
     };

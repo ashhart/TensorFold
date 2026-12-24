@@ -32,7 +32,7 @@ const argmax_shapes = [_]c.Shape{
     .{ .rows = 1, .n = 248327, .k = 1 },
 };
 
-pub const Kind = enum { hc_norm, hc_wb_norm, embed_bcast, argmax, gdn_m1 };
+pub const Kind = enum { hc_norm, hc_wb_norm, hc_wb_norm_fast, embed_bcast, argmax, gdn_m1 };
 pub const Entry = struct {
     name: []const u8,
     kind: Kind,
@@ -48,6 +48,9 @@ pub const entries = [_]Entry{
     .{ .name = "qwen4_hc tf_qwen4_hc_writeback_norm_2048_4 (round_mid=0)", .kind = .hc_wb_norm, .round_mid = false, .shapes = &hc_shapes },
     .{ .name = "qwen4_hc tf_qwen4_hc_writeback_norm_2048_4 (round_mid=1)", .kind = .hc_wb_norm, .round_mid = true, .shapes = &hc_shapes },
     .{ .name = "control: tf_qwen4_hc_writeback_norm_2048_4 wrong eps", .kind = .hc_wb_norm, .control = true, .round_mid = true, .shapes = &hc_shapes },
+    .{ .name = "qwen4_hc tf_qwen4_hc_writeback_norm_2048_4_fast (round_mid=0)", .kind = .hc_wb_norm_fast, .round_mid = false, .shapes = &hc_shapes },
+    .{ .name = "qwen4_hc tf_qwen4_hc_writeback_norm_2048_4_fast (round_mid=1)", .kind = .hc_wb_norm_fast, .round_mid = true, .shapes = &hc_shapes },
+    .{ .name = "control: tf_qwen4_hc_writeback_norm_2048_4_fast wrong eps", .kind = .hc_wb_norm_fast, .control = true, .round_mid = true, .shapes = &hc_shapes },
     .{ .name = "qwen4_hc tf_qwen4_embed_broadcast", .kind = .embed_bcast, .shapes = &hc_shapes },
     .{ .name = "control: tf_qwen4_embed_broadcast drops last row", .kind = .embed_bcast, .control = true, .shapes = &hc_shapes },
     .{ .name = "qwen4_hc tf_qwen4_argmax_bf16", .kind = .argmax, .shapes = &argmax_shapes },
@@ -70,7 +73,7 @@ pub fn spec(e: Entry) c.Spec {
         .nan = .{ .stated = "every output byte equal to the launches it replaces, planted non-finite rows included" },
         .replaces = switch (e.kind) {
             .hc_norm => "fn_hc_writeback0 then fn_hc_normalize_cols",
-            .hc_wb_norm => "qwen4_hc_branch then fn_hc_writeback0 then fn_hc_normalize_cols",
+            .hc_wb_norm, .hc_wb_norm_fast => "qwen4_hc_branch then fn_hc_writeback0 then fn_hc_normalize_cols",
             .embed_bcast => "four stream device copies of [rows, 2048] bf16",
             .argmax => "tf_argmax_rows_i32_kernel",
             .gdn_m1 => "qwen4_gdn_chain at rows=1",
@@ -160,7 +163,7 @@ pub const Case = struct {
                 self.base_ptr = try self.rig.scratch(self.out_len);
                 return true;
             },
-            .hc_wb_norm => {
+            .hc_wb_norm, .hc_wb_norm_fast => {
                 if (shape.rows == 0 or shape.rows > 16 or shape.n != wide) return false;
                 const m = shape.rows;
                 const h = try a.alloc(u16, m * wide);
@@ -287,7 +290,7 @@ pub const Case = struct {
                 a.add(if (self.entry.control) @as(f32, 1e-2) else @as(f32, 1e-6));
                 try cuda.launch.launch(self.opt.hc_norm.?, .{ .grid = .{ .x = @intCast(m) }, .block = .{ .x = 256 } }, s, &a);
             },
-            .hc_wb_norm => {
+            .hc_wb_norm, .hc_wb_norm_fast => {
                 const m = self.shape.rows;
                 const h_bytes = m * wide * 2;
                 try self.rig.gpu.d.check(self.rig.gpu.d.api.cuMemcpyDtoDAsync_v2(self.out_ptr, self.a_ptr, h_bytes, s.handle), "wb copy");
@@ -299,7 +302,11 @@ pub const Case = struct {
                 a.add(self.out_ptr + h_bytes);
                 a.add(@as(c_int, @intFromBool(self.entry.round_mid)));
                 a.add(if (self.entry.control) @as(f32, 1e-2) else @as(f32, 1e-6));
-                try cuda.launch.launch(self.opt.hc_wb_norm.?, .{ .grid = .{ .x = @intCast(m) }, .block = .{ .x = 256 } }, s, &a);
+                if (self.entry.kind == .hc_wb_norm_fast) {
+                    try cuda.launch.launch(self.opt.hc_wb_norm_fast.?, .{ .grid = .{ .x = 4, .y = @intCast(m) }, .block = .{ .x = 256 } }, s, &a);
+                } else {
+                    try cuda.launch.launch(self.opt.hc_wb_norm.?, .{ .grid = .{ .x = @intCast(m) }, .block = .{ .x = 256 } }, s, &a);
+                }
             },
             .embed_bcast => {
                 const m = self.shape.rows;
@@ -345,7 +352,7 @@ pub const Case = struct {
                 try self.hc.encode(s, .sum, p, &.{ .{ .buffer = &bh, .len = bh.len }, .{ .buffer = &bs, .len = bs.len } });
                 try self.hc.encode(s, .norm, p, &.{ .{ .buffer = &bh, .len = bh.len }, .{ .buffer = &bs, .len = bs.len }, .{ .buffer = &bsc, .len = bsc.len }, .{ .buffer = &bo, .len = bo.len } });
             },
-            .hc_wb_norm => {
+            .hc_wb_norm, .hc_wb_norm_fast => {
                 const m = self.shape.rows;
                 const h_bytes = m * wide * 2;
                 const bh_in = self.buf(self.a_ptr, self.a_len);
@@ -429,7 +436,7 @@ pub const Suite = struct {
         errdefer gdn_k.close(stream) catch {};
         var opt = HcOpt.init(hc_mod);
         errdefer opt.deinit();
-        if (opt.hc_norm == null or opt.hc_wb_norm == null or opt.embed_bcast == null or opt.argmax_part == null or opt.argmax_final == null) return error.Qwen4HcThreads;
+        if (opt.hc_norm == null or opt.hc_wb_norm == null or opt.hc_wb_norm_fast == null or opt.embed_bcast == null or opt.argmax_part == null or opt.argmax_final == null) return error.Qwen4HcThreads;
         if (gdn_k.m1 == null) return error.Qwen4GdnControls;
         self.* = .{ .hc = hc, .opt = opt, .gdn = gdn_k, .stream = stream };
         for (&self.cases, entries) |*case, e| {
