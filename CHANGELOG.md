@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- feat(spark25,cuda): default Spark2.5 prompt retention to shared pool pages when budgeted (#11658). Thanks to @jschmied.
+
 - feat(lanes): add greedy tail pattern extrapolation with DFlash-2 draft skip (#11401). Thanks to @tjm8874.
 
 - Qwen vision CUDA: retire approximate `TF_QWEN_VISION_TC_ATTN` TensorCore attention path and restore direct raw-pinned `qwen_vision.cu` build (#11657)
