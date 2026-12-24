@@ -19,11 +19,12 @@ test "the cone's rows by layer under the release config: kept 128, the ring's sp
     try std.testing.expectEqual(@as(u32, 128), try tailRows(&c, .{ .replay = true }));
     try std.testing.expectEqual(@as(u32, 20), try check(&c));
     _ = @import("prefill_mode.zig");
+    _ = @import("prompt_steps.zig");
 }
 
 test "a saved chunk is let go exactly once, on the wait, the clear, the restart and the close" {
     // Buffers are Metal objects a host test cannot count (its build owns its slots): this checks the bookkeeping.
-    var pr: Prompt = .{ .o = .{ .chunk = 8 }, .d = 0, .s = undefined, .b = undefined, .ix = &.{} };
+    var pr: Prompt = .{ .o = .{ .chunk = 8 }, .max_chunk = 8, .active_chunk = 8, .d = 0, .s = undefined, .b = undefined, .ix = &.{} };
     for (&pr.last) |*saved| saved.* = .{ .n = 0 };
     try Chunk.settle(&pr.last, 0); // a wait takes its set's record and leaves the other
     try std.testing.expect(pr.last[0] == null and pr.last[1] != null);

@@ -112,3 +112,40 @@ pub fn updateChunk(t: *Target, slot: u32) void {
     };
     pr.active_chunk = if (solo and o.solo_chunk > o.chunk) o.solo_chunk else o.chunk;
 }
+
+test "dsv41 solo chunk: scheduler updates the owned runner for live and filling peers" {
+    const testing = std.testing;
+    var slots: [2]Slot = undefined;
+    for (&slots) |*s| {
+        s.live = false;
+        s.filling = false;
+    }
+    slots[0].filling = true;
+    var t: Target = undefined;
+    t.slots = &slots;
+    t.opt = .{ .slots = 2, .limit = 16384, .prompt = .{ .chunk = 4096, .solo_chunk = 8192 } };
+    t.pr = .{ .o = t.opt.prompt, .max_chunk = 8192, .active_chunk = 4096, .d = 0, .s = undefined, .b = undefined };
+    updateChunk(&t, 0);
+    try testing.expectEqual(@as(u32, 8192), t.pr.?.active_chunk);
+    slots[1].filling = true;
+    updateChunk(&t, 0);
+    try testing.expectEqual(@as(u32, 4096), t.pr.?.active_chunk);
+    slots[1].filling = false;
+    slots[1].live = true;
+    updateChunk(&t, 0);
+    try testing.expectEqual(@as(u32, 4096), t.pr.?.active_chunk);
+    slots[1].live = false;
+    updateChunk(&t, 0);
+    try testing.expectEqual(@as(u32, 8192), t.pr.?.active_chunk);
+    for ([_]u32{ 0, 4096 }) |solo| {
+        t.opt.prompt.solo_chunk = solo;
+        updateChunk(&t, 0);
+        try testing.expectEqual(@as(u32, 4096), t.pr.?.active_chunk);
+    }
+    t.opt.prompt.chunk = 16384;
+    t.opt.prompt.solo_chunk = 8192;
+    updateChunk(&t, 0);
+    try testing.expectEqual(@as(u32, 16384), t.pr.?.active_chunk);
+    t.pr = null;
+    updateChunk(&t, 0);
+}
