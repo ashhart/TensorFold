@@ -124,8 +124,7 @@ __device__ __forceinline__ void sparse_lanes(const float* __restrict__ q, const 
     __shared__ float fs[kPsStride], m_sh[kPsStride], l_sh[kPsStride];
     __shared__ long long koffs[kSparseTile];
 
-    // On a full 64-row slice, schedule four adjacent parts of a row together, one KV head at a time.
-    // Neighboring rows often choose overlapping keys at slightly different positions in their sorted lists.
+    // Group four adjacent parts per row and KV head on full 64-row slices to reuse neighboring rows' keys.
     constexpr int kRows = 64, kParts = 16, kRun = 4;
     const bool grouped = kLanes8 && gridDim.x == 2 && gridDim.y == kRows && gridDim.z == kParts;
     const int linear = (blockIdx.z * kRows + blockIdx.y) * 2 + blockIdx.x;
