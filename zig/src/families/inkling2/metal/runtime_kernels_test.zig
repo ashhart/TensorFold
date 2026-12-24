@@ -97,6 +97,28 @@ test "linear launches bind H=2304 rows and the exact eight-byte argument ABI" {
     try t.expectEqual(@as(u32, 19), ch.tap_rows);
 }
 
+test "wide staging covers every raw row once and keeps one slab outside the opt-ins" {
+    const conv = @import("forward_conv.zig");
+    for (1..p.max_stage_rows + 1) |rows| {
+        try t.expectEqual(1, conv.stageSlabs(rows, false));
+        const slabs = conv.stageSlabs(rows, true);
+        if (rows <= 512) {
+            try t.expectEqual(1, slabs);
+            continue;
+        }
+        var written: [p.max_stage_rows]bool = @splat(false);
+        for (0..slabs) |y| {
+            const first = 16 * y;
+            try t.expect(first < rows);
+            for (first..@min(first + 16, rows)) |row| {
+                try t.expect(!written[row]);
+                written[row] = true;
+            }
+        }
+        try t.expect(std.mem.allEqual(bool, written[0..rows], true));
+    }
+}
+
 test "DSpark capture channels are packed [row][tap][H] in visit order" {
     try t.expectEqual(@as(usize, 4), p.tap_channels);
     try t.expectEqual(@as(usize, 0), p.tapOffset(0, 0));
