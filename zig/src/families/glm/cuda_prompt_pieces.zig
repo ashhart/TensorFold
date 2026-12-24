@@ -2,6 +2,7 @@
 const std = @import("std");
 const fw = @import("cuda_forward.zig");
 const engine = @import("cuda_engine.zig");
+const snapshots = @import("cuda_snapshots.zig");
 const Engine = engine.Engine;
 
 /// One stream's piece: rows from `start` of its `len`-id prompt; `part` those ids and the next one (if any).
@@ -68,19 +69,45 @@ pub fn decode(ids: []const u32, count: usize, capacity: usize, out: *[engine.max
     return out[0..count];
 }
 
+/// What a piece's first pass does to the kept state around it, as `prefillStart` does for a solo prompt.
+pub const Entry = struct {
+    copy_out: bool, // a prompt's first piece (fresh, start 0): save a resident snapshot of this slot before its rows are overwritten
+    restart_drafter: bool, // a resume that kept no DFlash2 ring: the rows before it were never tapped
+};
+
+/// `ring_kept`: the resumed state kept DFlash2's context (read before `restoreState`, which clears it).
+pub fn entry(from: ?engine.Resume, start: usize, ring_kept: bool, drafter: bool) Entry {
+    // a continuation piece (from null, start > 0) copies nothing: solo copies out at start 0 only
+    return .{ .copy_out = from == null and start == 0, .restart_drafter = from != null and drafter and !ring_kept };
+}
+
+/// A marked piece keeps its state as prefillChunk does: over a `len`-id pass (DFlash2 tapped only its last WIN rows).
+pub fn markPiece(e: anytype, p: Piece, m: ?engine.Marks) void {
+    e.pass_len = p.len;
+    if (m) |x| x.call(x.ctx, @intCast(p.start));
+}
+
+/// Whether a piece's prompt rows go through the MTP head: not when DFlash2 drafts (`prefillChunk`, `prefillMany`).
+pub fn absorbsMtp(mtp: bool, drafter: bool, next_ids: usize) bool {
+    return mtp and !drafter and next_ids > 0;
+}
+
 /// The pass on every rank: restores, marks, the gate, the shared forward, then drafter rows and first tokens.
 pub fn run(e: *Engine, pieces: []const Piece, marks: ?[]const ?engine.Marks, firsts: []?u32) !void {
     if (!fits(pieces, e.capacity) or firsts.len < pieces.len) return error.BadPrompts;
     for (pieces, 0..) |p, k| {
         if (p.slot >= e.seqs.items.len or e.seqs.items[p.slot] == null) return error.BadPrompts;
         try e.bind(p.slot);
+        const ring = if (p.from) |r| if (e.snaps.get(r.id)) |s| s.drafter_from != null else false else false;
+        const act = entry(p.from, p.start, ring, e.drafter != null);
         if (p.from) |r| { // Engine.prefillStart's resume
             try e.restoreState(r.id);
-            if (e.drafter) |dr| try dr.restart(p.slot, r.at);
+            if (act.restart_drafter) try e.drafter.?.restart(p.slot, r.at);
         }
         if (e.cur.st.pos != p.start or e.cur.st.pending != 0) return error.BadPrompts;
+        if (act.copy_out) snapshots.copyOut(e, p.slot, null); // before this piece's rows reach the unpaged KV
         if (!p.mark) continue;
-        if (marks) |m| if (m[k]) |x| x.call(x.ctx, @intCast(p.start)); // prefillChunk mark at chunk start
+        markPiece(e, p, if (marks) |m| m[k] else null); // prefillChunk mark at chunk start
         try e.gate(null); // the kept state's id to the other ranks, which copy their bound sequence now
     }
     var segs: [engine.max_together]fw.Seg = undefined;
@@ -94,7 +121,7 @@ pub fn run(e: *Engine, pieces: []const Piece, marks: ?[]const ?engine.Marks, fir
     }
     try e.gate(null);
     var one: [1]fw.Rank = .{.{ .w = &e.w, .st = segs[0].st, .b = &e.bp, .segs = segs[0..pieces.len] }};
-    var f: fw.Forward = .{ .d = e.d, .m = &e.m, .stream = e.stream, .ranks = &one, .exchange = e.exchange(), .pieces = &e.pieces, .split = e.settings.split, .ring = e.settings.ring, .kda_wide = e.settings.kda_wide, .taps = if (e.drafter) |dr| dr.taps(true) else null };
+    var f: fw.Forward = .{ .d = e.d, .m = &e.m, .stream = e.stream, .ranks = &one, .exchange = e.exchange(), .pieces = &e.pieces, .split = e.settings.split, .ring = e.settings.ring, .bi = e.settings.bi, .kda_wide = e.settings.kda_wide, .taps = if (e.drafter) |dr| dr.taps(true) else null };
     try f.run(@ptrCast(ids[0..rows]));
     if (e.drafter) |dr| for (pieces, segs[0..pieces.len]) |p, g|
         try dr.promptSegment(e, p.slot, p.start, p.rows, p.len, g.row0);
@@ -113,7 +140,7 @@ pub fn run(e: *Engine, pieces: []const Piece, marks: ?[]const ?engine.Marks, fir
     for (pieces, segs[0..pieces.len]) |p, g| {
         one[0] = .{ .w = &e.w, .st = g.st, .b = &e.bp };
         const nxt: []const u32 = p.part[1..]; // decode._absorb_rows: each row's next token, as the whole pass
-        if (e.mtp and nxt.len > 0) {
+        if (absorbsMtp(e.mtp, e.drafter != null, nxt.len)) {
             try f.mtpMode(@ptrCast(nxt), &.{e.bp.fnormed + g.row0 * D * 2}, false);
             try g.st.setMtpLen(e.stream, g.st.mtp_len + nxt.len);
         }
@@ -142,4 +169,65 @@ test "a pass's pieces cross the wire whole: resumed ids past 32 bits, marks, a p
     }
     const bad = [_]Piece{.{ .slot = 1, .start = 2, .rows = 3, .len = 9, .part = ids[2..5] }}; // part one id short
     try std.testing.expect(!fits(&bad, 1 << 16));
+}
+
+test "multifill entry: a prompt's first piece copies out a resident snapshot, a resume or a continuation does not" {
+    try std.testing.expect(entry(null, 0, false, false).copy_out);
+    try std.testing.expect(entry(null, 0, false, true).copy_out);
+    try std.testing.expect(!entry(.{ .id = 1, .at = 4 }, 4, false, true).copy_out);
+    try std.testing.expect(!entry(null, 4096, false, true).copy_out); // a later piece of a fresh prompt
+}
+
+test "multifill entry: a resume keeps DFlash2's kept ring and restarts it only when none was kept" {
+    const r = engine.Resume{ .id = 1, .at = 4 };
+    try std.testing.expect(!entry(r, 4, true, true).restart_drafter); // ring kept: restart would wipe it
+    try std.testing.expect(entry(r, 4, false, true).restart_drafter);
+    try std.testing.expect(!entry(r, 4, false, false).restart_drafter); // no drafter
+    try std.testing.expect(!entry(null, 0, false, true).restart_drafter); // fresh piece
+}
+
+test "multifill mtp: the prompt rows skip the MTP head under a DFlash2 drafter" {
+    try std.testing.expect(absorbsMtp(true, false, 3));
+    try std.testing.expect(!absorbsMtp(true, true, 3));
+    try std.testing.expect(!absorbsMtp(true, false, 0));
+    try std.testing.expect(!absorbsMtp(false, false, 3));
+}
+
+const MarkFake = struct {
+    const Slot = struct { ring: ?struct { ptr: u64 } = .{ .ptr = 0x1000 }, from: i64 = 0, v_rows: usize = 0 };
+    const Drafter = struct {
+        state: Slot = .{},
+        pub fn snapshotSlot(d: *@This(), _: u32) !*Slot {
+            return &d.state;
+        }
+    };
+    const Part = struct { live: u64, len: usize };
+    const Plan = struct { parts: [3]Part = undefined, count: usize = 0, len: usize = 0 };
+    drafter: ?*Drafter,
+    slot: u32 = 0,
+    snap_drafter: bool = true,
+    pass_len: usize = 0,
+    cur: struct { st: struct { pos: usize = 2048 } } = .{ .st = .{} },
+    origin: ?i64 = null,
+
+    fn keep(ctx: *anyopaque, _: u32) void {
+        const f: *MarkFake = @ptrCast(@alignCast(ctx));
+        var plan: Plan = .{};
+        f.origin = @import("cuda_drafter_snap.zig").append(f, &plan) catch null;
+    }
+};
+
+test "multifill mark: a marked piece keeps its state over the whole prompt pass, so the DFlash2 ring origin is not stale" {
+    var d: MarkFake.Drafter = .{};
+    var f: MarkFake = .{ .drafter = &d };
+    const ids: [6144]u32 = undefined;
+    const p: Piece = .{ .slot = 0, .start = 2048, .rows = 2048, .len = 6144, .part = ids[2048..4097] };
+    markPiece(&f, p, .{ .at = &.{2048}, .ctx = &f, .call = MarkFake.keep });
+    try std.testing.expectEqual(@as(usize, 6144), f.pass_len);
+    try std.testing.expectEqual(@as(?i64, 2048), f.origin); // no ring rows of this sequence yet: empty ring at the mark
+    // control: a prompt no longer than WIN taps every row, so the whole ring from 0 is valid
+    f = .{ .drafter = &d, .cur = .{ .st = .{ .pos = 500 } } };
+    const q: Piece = .{ .slot = 0, .start = 500, .rows = 500, .len = 1000, .part = ids[500..1001] };
+    markPiece(&f, q, .{ .at = &.{500}, .ctx = &f, .call = MarkFake.keep });
+    try std.testing.expectEqual(@as(?i64, 0), f.origin);
 }
