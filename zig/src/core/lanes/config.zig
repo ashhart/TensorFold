@@ -37,6 +37,7 @@ pub const Model = struct {
 
     exact_width: u32 = 1, // the widest window that reproduces one-token steps bit for bit
     first_copy_rows: u32 = 0, // a lone stream's first copy window (0: the exact width)
+    pattern_rows: u32 = 0, // a lone greedy stream's window for a long-held pattern (0: 16 rows; tail_pattern.zig)
     shared_copy_ramp: bool = false, // a shared round's copy takes the lone ramp too, to its stream's share of the rows
     gpu_tokens: bool = false, // one-token rounds may run a step ahead (pipelined)
     mtp: bool = false, // a draft head is loaded
@@ -115,6 +116,7 @@ pub const Config = struct {
     max_copy: u32,
     own_copy_rates: bool = false, // Model.own_copy_rates
     first_copy: u32,
+    pattern_rows: u32 = 0, // Model.pattern_rows, off when the exact width cannot verify it whole
     shared_copy_ramp: bool = false, // Model.shared_copy_ramp, with shared rounds (family_streams)
     base_width: u32,
     family_mtp: bool,
@@ -225,6 +227,7 @@ pub const Config = struct {
             .max_copy = max_copy,
             .own_copy_rates = m.own_copy_rates,
             .first_copy = first_copy,
+            .pattern_rows = if (m.pattern_rows <= max_copy + 1) m.pattern_rows else 0,
             .shared_copy_ramp = m.shared_copy_ramp and streams,
             .base_width = @min(width, first_copy + 1),
             .family_mtp = m.mtp and width >= 2 and m.speculate,
@@ -326,6 +329,19 @@ test "setup derives widths like Python" {
     var steady = try Config.init(gpa, .{ .exact_width = 16, .mtp = true, .speculate = true, .drafts = 4, .depth_rate = 0.08 }, 16, 15);
     defer steady.deinit(gpa);
     try std.testing.expectEqual(@as(f64, 0.08), steady.k.depth_rate);
+}
+
+test "a pattern window is off without copies or where the exact width cannot verify it whole" {
+    const a = std.testing.allocator;
+    const Cell = struct { width: u32, copies: bool = true, want: u32 };
+    for ([_]Cell{ .{ .width = 128, .want = 64 }, .{ .width = 64, .want = 64 }, .{ .width = 63, .want = 0 }, .{ .width = 16, .want = 0 }, .{ .width = 128, .copies = false, .want = 0 } }) |cell| {
+        var c = try Config.init(a, .{ .exact_width = cell.width, .copy_drafts = cell.copies, .pattern_rows = 64 }, 128, 127);
+        defer c.deinit(a);
+        try std.testing.expectEqual(cell.want, c.pattern_rows);
+    }
+    var unset = try Config.init(a, .{ .exact_width = 128 }, 128, 127);
+    defer unset.deinit(a);
+    try std.testing.expectEqual(@as(u32, 0), unset.pattern_rows);
 }
 
 test "checkSharedPrices: an unpriced shared-drafting setup is refused, every other shape passes" {
