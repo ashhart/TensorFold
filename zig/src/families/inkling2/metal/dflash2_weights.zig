@@ -112,21 +112,6 @@ pub const Config = struct {
     }
 };
 
-/// Returns true when `dir` holds a DFlash2DraftModel config.json rather than a DSpark checkpoint.
-pub fn isDFlash2Dir(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) bool {
-    if (std.mem.endsWith(u8, dir, ".safetensors")) return false;
-    const path = std.fs.path.join(gpa, &.{ dir, "config.json" }) catch return false;
-    defer gpa.free(path);
-    const bytes = std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(64 << 20)) catch return false;
-    defer gpa.free(bytes);
-    var doc = std.json.parseFromSlice(std.json.Value, gpa, bytes, .{}) catch return false;
-    defer doc.deinit();
-    if (doc.value != .object) return false;
-    const arch = doc.value.object.get("architectures") orelse return false;
-    if (arch != .array or arch.array.items.len == 0 or arch.array.items[0] != .string) return false;
-    return std.mem.eql(u8, arch.array.items[0].string, "DFlash2DraftModel");
-}
-
 pub const Conv = struct {
     base: ck.Tensor,
     proj: ck.Tensor,

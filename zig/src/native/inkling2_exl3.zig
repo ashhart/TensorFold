@@ -13,6 +13,8 @@ const vision = @import("../families/inkling2/metal_exl3/vision.zig");
 const dspark = @import("../families/inkling2/metal_exl3/dspark.zig");
 const dflash2 = @import("../families/inkling2/metal_exl3/dflash2.zig");
 const sidecar = @import("../families/inkling2/drafter_sidecar.zig");
+const drafter_meta = @import("../families/inkling2/drafter_metadata.zig");
+const semiar = @import("../families/inkling2/semiar_config.zig");
 
 /// A loaded drafter of either kind behind one interface: the opener's accounting and the backend's snap hooks.
 const Draft = union(enum) {
@@ -176,6 +178,16 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
     defer pool.pop();
     const resolved_draft = try sidecar.resolve(a, io, o.dir, o.drafter, o.drafter_name, o.drafts);
     var drafter_dir = resolved_draft.dir;
+    if (drafter_dir) |dir| {
+        if (drafter_meta.classify(gpa, io, dir) == .semiar) {
+            if (!resolved_draft.automatic) {
+                problem.* = try drafter_meta.semiARProblem(a);
+                return null;
+            }
+            std.log.warn("inkling2_loop: bundled {s} sidecar {s} is not served on this engine; serving plain", .{ semiar.architecture, dir });
+            drafter_dir = null;
+        }
+    }
     const ram = hostRamBytes();
     const tensor_units = if (mtl.Device.init()) |dev| blk: {
         defer dev.deinit();
