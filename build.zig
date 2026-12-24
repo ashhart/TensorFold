@@ -95,6 +95,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/derive_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/arch_desc_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/mega_dispatch_host.zig").steps(b, selected_optimize orelse .debug);
+    @import("zig/build/tfdelta_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/tier_hud_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/hetero_tp_plan_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/cta_raster_host.zig").steps(b, selected_optimize orelse .debug);

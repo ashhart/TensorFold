@@ -121,6 +121,7 @@ const linux_fast = [_][]const u8{
     "test-tool-loop-guard-host",
     "test-anthropic-tool-controls-host",
     "test-cold-start-host",
+    "test-tfdelta-host",
     "compile-checkpoint-identity",
     "compile-cluster-header-host",
     "compile-digest-cache",
@@ -409,6 +410,7 @@ const macos_deepseek = [_][]const u8{
 
 const macos_fast = [_][]const u8{
     "test-mode-sampling-host",
+    "test-tfdelta-host",
     "test-zero-trust-host",
     "test-bos-sink-guard-host",
     "test-inflight-prefix-host",
