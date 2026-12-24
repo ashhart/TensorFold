@@ -48,6 +48,18 @@ Coverage includes:
   `TF_GLM_PROMPT_STEPS`, `TF_GLM_SHARED` (on unless `0`).
 - Nemotron and Nemotron Omni on CUDA: `TF_KV_PAGES`, with their existing default-on parser.
 - Gemma 4, Bienenelfe-1, Spark2.5, Dory and GLM on the core CUDA page adapter: `TF_KV_SHARE`, where the adapter is served.
+  On CUDA, Kolibri-1 (`kolibri1`) and Spark2.5 (`spark2_5`) share whole prompt pages by default when the cache
+  can hold a page and a state. The startup line gives the prefix page and state limits or the reason for using
+  copies. Both limits come from the copy budget left after stream admission, including any `--prompt-cache-gib`
+  setting. The page store keeps sliding windows in that same budget and holds at most 64 states by default.
+  A smaller `--checkpoint-slots` caps the count. Kolibri 1.1 keeps its existing behavior.
+
+  Spark2.5 keeps automatic SSD spill where available so conversations can resume after a restart. Shared pages
+  live only until the engine closes. Explicit disk use, per-key cache salts, confidential retention and disabled
+  paging keep the copy path where supported. CUDA still refuses standalone `--learn`. A positive `TF_KV_SHARE=n`
+  requests the existing page store with up to `n` states and retains its mode restrictions. Set `TF_KV_SHARE=0`
+  for copies. As before, setting this variable also bypasses automatic spill.
+
   Dory's `TF_KV_SHARE` also puts its full-attention caches in pool pages, as `TENSORFOLD_DORY_KV_PAGES=1` does;
   with `TENSORFOLD_DORY_KV_PAGES=0` it refuses to load, by both names. With the switch unset, the startup line
   shows `TENSORFOLD_DORY_KV_PAGES=1 (arithmetic, TF_KV_SHARE)` and kept states carry the same identity as `=1`.
