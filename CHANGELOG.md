@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- muse_glimmer: plan ViT full CUDA graph capture and replay on host (Slice 1) (#11700).
+
 - tools: add a zero-lossy static CI gate to pr_check (#11693).
 
 - **Core:** Add SM-count-aware M/N tile planner and weight-stationary L2-swizzled CTA rasterization module (cta_raster) (#11688).
