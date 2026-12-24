@@ -17,6 +17,11 @@ fn coverage(total: usize, unit: usize, counts: []const usize) !void {
     try t.expectEqual(total, next);
 }
 
+test "an unset switch prefetches on a GB10 alone" {
+    try t.expect(plan.byDefault(121));
+    for ([_]usize{ 80, 89, 90, 100, 120 }) |cap| try t.expect(!plan.byDefault(cap));
+}
+
 test "owners cover HCA groups, DSA heads and aligned dense and shared columns exactly once" {
     try coverage(8, 1, &.{ 4, 4 });
     try coverage(8, 1, &.{ 3, 3, 2 });
