@@ -224,6 +224,7 @@ pub fn moe(e: *E, L: u32) !void {
         .{ .i = Et },
     });
     if (group_rot) try e.appendLast(&.{ uids, ucount, members });
+    if (e.o.hasSsdLayer(L)) try e.glue("ssd_ensure", &.{ .{ .i = L }, uids, ucount });
     const r = e.w.experts.get(L) orelse return error.NoWidth;
     const gu_ld = block.k2Range(r[0][0], r[0][1]) catch null;
     const dn_ld = block.k2Range(r[1][0], r[1][1]) catch null;
@@ -337,8 +338,14 @@ pub fn engram(e: *E, L: u32) !void {
     const K: i64 = @as(i64, e.cfg.hashCols()) * e.cfg.engram_head_dim;
     const N: i64 = (@as(i64, e.cfg.engram_max_ngram) + 1) * D;
     const kv = try e.buf("L.engram.kv", .{}, .bf16, &.{ n, N });
-    try e.glue("engram_rows", &.{ try e.buf("L.engram.rows", .{}, .bf16, &.{ n, K }), .{ .i = L } });
-    try e.upstream(try e.fmt("L{d}.engram.wkv", .{L}), try e.buf("L.engram.rows", .{}, .bf16, &.{ n, K }), K, N, kv);
+    const rows = try e.buf("L.engram.rows", .{}, .bf16, &.{ n, K });
+    try e.glue("engram_rows", &.{ rows, .{ .i = L } });
+    const wkv = try e.fmt("L{d}.engram.wkv", .{L});
+    // TF_DSV41_FLOAT_LINEAR: a pack's float wkv (width 0) runs on `_plain`, never the EXL3 linear
+    if (e.w.plain(wkv))
+        try e.plain(.{ .w = wkv, .x = rows, .y = kv, .k = @intCast(K), .n = @intCast(N) })
+    else
+        try e.upstream(wkv, rows, K, N, kv);
     const qk = try e.weight("L{d}.engram.qk", .{L}, .f32, &.{ e.cfg.hc_mult, D });
     const x = try e.streams();
     const eps: Arg = .{ .f = E.dec(e.cfg.eps) };

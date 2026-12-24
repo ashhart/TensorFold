@@ -1,0 +1,32 @@
+{
+ "schema": 1,
+ "what": "TP=2 on two GB10s, one server a build with a 4 GiB prompt cache: a chat prompt resumed from the cache on one build against the same prompt cold on the other, greedy, once each way round",
+ "checkpoint": "baidu/ERNIE-5.5-Flash-Preview",
+ "base_sha": "c9ac008f8272eeb1171d795117dc93f6d8f60d18",
+ "head_sha": "84865af9f79a14c3010b2d9600a8af96c38c6c69",
+ "base_binary_sha256": "245ccb4146868f407160c77048642c57f1ea5d603b3f36e1b434579cda6f72b1",
+ "head_binary_sha256": "9bf6455cb42b9845c9ab41f46db81b3133629904299ae074503882a837f5460d",
+ "rows": [
+  {
+   "prompt": "X",
+   "prompt_tokens": 11352,
+   "completion_tokens": 53,
+   "head_cached_tokens": 0,
+   "base_cached_tokens": 6980,
+   "token_sha": "b9857f56171c",
+   "text_sha256_12": "a9f20949d8db",
+   "equal": true
+  },
+  {
+   "prompt": "Y",
+   "prompt_tokens": 11352,
+   "completion_tokens": 56,
+   "head_cached_tokens": 6980,
+   "base_cached_tokens": 0,
+   "token_sha": "cf043fb91507",
+   "text_sha256_12": "9793edfabb8f",
+   "equal": true
+  }
+ ],
+ "all_equal": true
+}

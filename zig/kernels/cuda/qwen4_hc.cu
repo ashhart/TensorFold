@@ -183,3 +183,7 @@ extern "C" __global__ void __launch_bounds__(256) qwen4_dense_act_bad_repeat(con
 extern "C" __global__ void __launch_bounds__(256) qwen4_dense_act_bad_tail(const unsigned short* gate,const unsigned short* up,unsigned short* out,int width,int repeat) {
     qwen4_dense_run<3>(gate,up,out,width,repeat);
 }
+
+#ifdef __CUDACC__
+#include "qwen4_hc_opt.cuh"
+#endif

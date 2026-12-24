@@ -511,10 +511,12 @@ model card's reference `systemone` does. The native server serves it on one HIP 
 engine serves no chat, and `--tp` is refused. On every other engine the route keeps llama-server's System One request. `capabilities --json`
 lists such formats under `decisions` (`"qwen3_5": ["bf16"]`), apart from the `families` formats that serve chat.
 
-Cloudflare's Clef-2 BF16 uses the same endpoint on a single DGX Spark. Start with one CUDA lane and
-`--no-drafts`. Add `--vision` to accept inline images and videos. The encoder places the images in order,
+Cloudflare's Clef-2 BF16 uses the same endpoint on CUDA and Metal. Start with
+`--parallel 1 --context 8192 --no-drafts`. Add `--vision` to accept inline images and videos. The encoder places the images in order,
 then the videos in order, then the state. Only the state can be truncated to fit the 8,192-token record.
-See the [Clef-2 setup and checks](receipts/clef2-gb10/README.md#images-and-video-with-bf16-cuda).
+See the setup and checks for [DGX Spark](https://github.com/ashhart/TensorFold/blob/7b0a0971abb87116ce26ee764c0b53e48f1358b5/docs/receipts/clef2-gb10/README.md#images-and-video-with-bf16-cuda)
+and [Apple Silicon](clef2/metal.md). Metal matched strict FP32 CUDA. Standard cuBLAS tensor-core rounding
+changed four of 281 top choices in the pinned comparison.
 
 ```json
 {"model": "clef-flash",
@@ -550,9 +552,9 @@ The reply has `model`, `answers` keyed by question id, and `usage` with `input_t
 With `"raw": true` the reply also has `raw`: per question id, its `type`, `options` in encoding order and `probs`, the
 unrounded probabilities in the same order.
 
-A request holds at most 64 questions, 256 options in one question and 1,024 options in all. The record is at most
-16,384 tokens (or the engine's context, if smaller): a longer state keeps its first tokens, and a schema that needs
-more than that before the state returns 400. The route answers:
+A request holds at most 64 questions, 256 options in one question and 1,024 options in all. The route accepts up to
+16,384 tokens, subject to the engine's context and readout limits. Clef-2 BF16 accepts up to 8,192 tokens on CUDA
+and Metal. A longer state keeps its first tokens. If the schema and media alone exceed the limit, the route returns 400.
 
 | Status | When |
 | --- | --- |
@@ -2153,7 +2155,7 @@ A known snapshot is `{"schema": 1, "state": "known", "witness", "content", "inst
 | `components.engine` | The engine's own digest of what it binds for that path |
 | `components.binary` | The running executable's SHA-256, read from the file the server opened before loading the model (`/proc/self/exe` on Linux, the executable's path elsewhere) |
 | `components.text` | The checkpoint's tokenizer, template, special-token and EOS files (or their absence) and `--chat-template`'s file, whose stamps the server took before loading them |
-| `components.preparation` | The serve defaults a request starts from: sampling, `--instruct-sampling`, max tokens, thinking, loop guard, seed salt, drafts, and the loaded template and EOS ids |
+| `components.preparation` | The serve defaults a request starts from: sampling, `--instruct-sampling`, max tokens, thinking, loop guard, seed salt, drafts, the loaded template and EOS ids, and each of `--dsv41-assets`, `--dsv41-engram-dir` and `--experimental` given |
 | `components.environment` | Every `TF_*` and `TENSORFOLD_*` variable the process started with, except names ending in `_API_KEY`, `_SECRET`, `_PASSWORD`, `_TOKEN`, `_SIGNING_KEY`, `_SECRET_FILE` or `_KEY_FILE` (such as `TENSORFOLD_API_KEY`, `TENSORFOLD_TOOL_ID_KEY_FILE`, `TF_RUNTIME_SIGNING_KEY` and `TF_STAGE_SECRET_FILE`); other names, such as `TF_SLIDE_POCKET_KEY`, are hashed |
 
 Under `serve --confidential` a known or unknown snapshot also carries `"confidential": true` when the

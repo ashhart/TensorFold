@@ -61,6 +61,7 @@ pub const Options = struct {
     stage_rank: ?stage.Rank = null,
     /// TP=1 or TP=2 front stage (layers 0..31 + embedding, CED prefill + graphed decode) feeding a Metal tail
     front_stage: bool = false,
+    place: ?@import("rank_place.zig").Place = null, // serve's rank flags (null: TF_TP_WORLD, RANK, MASTER and PORT)
 };
 pub const frontStageEnv = cuda_stage.frontStageEnv;
 /// TF_DSV41_LAYERS=<lo>-<hi>: load and run only that backbone prefix (a reference prefix's model; null: every layer)
@@ -171,7 +172,7 @@ pub const Model = struct {
         errdefer if (!keep_owner) m.arena.deinit();
         const a = m.arena.allocator();
         const cwd = std.Io.Dir.cwd();
-        m.tcfg = try tp.Config.fromEnv();
+        m.tcfg = if (o.place) |p| try p.config() else try tp.Config.fromEnv();
         // TF_DSV41_PREFILL: replay and cone join the TP agreement (a mixed pair hangs); full leaves the digest default
         const pk = @import("serve_knobs.zig");
         const prefill_mode = try @import("serve_knobs.zig").prefillModeFor(&pk.env, o.own_prefill, try pk.promptTail(&pk.env), try pk.pf4k(&pk.env), try pk.pfTbo(&pk.env), cuda_stage.isStaged(o));
@@ -266,9 +267,11 @@ pub const Model = struct {
         const ex_on = try ex_stacks.enabledFor(m.cfg.format);
         const fi_on = try forms_inplace.enabledFor(m.cfg.format);
         const lazy_on = try longpf.lazyFor();
+        var ssd_state = try @import("ssd_expert_cuda.zig").openFromEnv(gpa, io, &m.ctx, &m.cfg, &m.pack, &m.pl, prepared_boot != null);
+        errdefer if (ssd_state) |s| s.deinit(gpa);
         m.weights = .{ .gpa = gpa, .digest = false, .non_bos_guard = try @import("env_validate.zig").nonBosGuard(), .pair_stacks = ex_on, .pipeline = true };
         // TF_DSV41_PREPARED (prepared.zig): each layer's host images read back instead of rebuilt from the pack
-        if (prepared_boot == null and !cuda_stage.isStaged(o)) cache = try prepared.Cache.fromEnv(gpa, io, &m.pack, try prepared.keyFor(&m.cfg, m.tcfg.rank, world, blocks, o.drafts));
+        if (prepared_boot == null and ssd_state == null and !cuda_stage.isStaged(o)) cache = try prepared.Cache.fromEnv(gpa, io, &m.pack, try prepared.keyFor(&m.cfg, m.tcfg.rank, world, blocks, o.drafts));
         var t_build: i96 = 0;
         var t_upload: i96 = 0;
         const t_load = std.Io.Clock.awake.now(io).toNanoseconds();
@@ -280,7 +283,7 @@ pub const Model = struct {
         for (m.pl.layers, 0..) |*l, i| {
             var reading: @import("core").checkpoint_read_ahead.Scope = .{};
             defer reading.deinit();
-            var b: named.Builder = .{ .gpa = gpa, .io = io, .pack = &m.pack, .readers = stage_readers };
+            var b: named.Builder = .{ .gpa = gpa, .io = io, .pack = &m.pack, .skip_routed_trellis = ssd_state != null and ssd_state.?.hasLayer(l.index), .readers = stage_readers };
             defer b.deinit();
             var tag_buf: [16]u8 = undefined;
             const tag = try std.fmt.bufPrint(&tag_buf, "L{d}", .{i});
@@ -353,10 +356,11 @@ pub const Model = struct {
         const topp = try @import("sys").environment.read(?f64, "TF_DSV41_EXPERT_TOPP", null);
         // TF_DSV41_R1=1, or the eight separate R1 knobs (the knob reader's r1)
         const r1 = try @import("serve_knobs.zig").r1(&@import("serve_knobs.zig").env);
-        m.f = fwd.Forward.init(gpa, &m.cfg, &m.widths, .{ .world = world, .rank = m.tcfg.rank, .expert_topp = topp, .r1 = r1, .taps = o.drafts, .front_stage = o.front_stage, .non_bos_guard = m.weights.non_bos_guard }, &m.runner, comm);
+        m.f = fwd.Forward.init(gpa, &m.cfg, &m.widths, .{ .world = world, .rank = m.tcfg.rank, .expert_topp = topp, .r1 = r1, .taps = o.drafts, .front_stage = o.front_stage, .non_bos_guard = m.weights.non_bos_guard, .ssd_experts = ssd_state != null }, &m.runner, comm);
         try @import("engine_hooks.zig").open(&m.f); // the forward's later-layer hooks and prefill state
         cuda_stage.configureForward(&m.f, backbone, o);
         try @import("serve_knobs_apply.zig").applyFor(&m.f, a, io, m.tcfg.rank, o.own_prefill);
+        try @import("ssd_expert_cuda.zig").attach(&m.f, &ssd_state);
         const env_ctx = try contextEnv();
         try kv_auto.bootSetup(m, gpa, io, assets, asset_names.rope, env_ctx, o, ex_on, fi_on, lazy_on, world, comm, &tr);
         try cuda_stage.validateRuntime(o, m.slots, m.f.opts.limit, m.f.kv != null);
@@ -387,7 +391,7 @@ pub const Model = struct {
         tr.plan(bp.totals());
         try m.runner.bind(&bp);
         tr.step("buffer plan", cuda.usage(false));
-        const src: forms.Source = .{ .d = &m.driver, .weights = &m.weights, .plan = &m.pl };
+        const src: forms.Source = .{ .d = &m.driver, .weights = &m.weights, .plan = &m.pl, .ssd_runtime = if (m.f.ssd_experts) |s| &s.runtime else null };
         for (bp.sizes.keys()) |role| {
             if (buffers.scopeOf(role) != .persistent) continue;
             var ra = std.heap.ArenaAllocator.init(gpa);

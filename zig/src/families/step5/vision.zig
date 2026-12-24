@@ -31,7 +31,7 @@ const Block = struct { ln1_w: Ref, ln1_b: Ref, ln2_w: Ref, ln2_b: Ref, qkv_w: Re
 pub const Vision = struct {
     gpa: std.mem.Allocator,
     lib: mtl.Library,
-    gemm: [3][2][2]mtl.Pipeline, // [bf16 nt, f32 nt, f32 nn][M % 64 == 0][N % 128 == 0]
+    gemm: mtl.vision_ops.GemmSet,
     glue: [glue_names.len]mtl.Pipeline,
     conv1: Ref,
     ln_pre_w: Ref,
@@ -71,16 +71,10 @@ pub const Vision = struct {
         defer gpa.free(src);
         v.lib = try mtl.Library.fromSource(device, src, mtl.CompileOptions.mlx());
         errdefer v.lib.deinit();
-        const kinds = [_][]const u8{ "bf16_nt", "f32_nt", "f32_nn" };
-        const gemms: *[12]mtl.Pipeline = @ptrCast(&v.gemm); // [kind][m][n] in order
-        var made: usize = 0; // pipelines created so far, gemms then glue, released if a later step fails
-        errdefer for (0..made) |i| (if (i < gemms.len) gemms[i] else v.glue[i - gemms.len]).deinit();
-        for (gemms, 0..) |*p, i| {
-            var name: [64]u8 = undefined;
-            const full = try std.fmt.bufPrint(&name, "s5v_gemm_{s}_{d}{d}", .{ kinds[i / 4], i / 2 % 2, i % 2 });
-            p.* = try mtl.Pipeline.init(device, v.lib, full, false);
-            made += 1;
-        }
+        v.gemm = try mtl.vision_ops.GemmSet.init(device, v.lib, "s5v");
+        errdefer v.gemm.deinit();
+        var made: usize = 0; // glue pipelines created so far, released if a later step fails
+        errdefer for (0..made) |i| v.glue[i].deinit();
         for (glue_names, 0..) |n, i| {
             v.glue[i] = try mtl.Pipeline.init(device, v.lib, n, false);
             made += 1;
@@ -124,7 +118,7 @@ pub const Vision = struct {
     }
 
     pub fn deinit(v: *Vision) void {
-        for (&v.gemm) |*a| for (a) |*b| for (b) |p| p.deinit();
+        v.gemm.deinit();
         for (v.glue) |p| p.deinit();
         v.lib.deinit();
         v.owned.deinit();
@@ -195,12 +189,7 @@ pub const Vision = struct {
     }
 
     fn run(v: *Vision, e: mtl.ComputeEncoder, g: G, bufs: []const Ref, grid: [3]usize, group: [3]usize, groups: bool, value: ?u32) void {
-        e.setPipeline(v.glue[@backingInt(g)]);
-        for (bufs, 0..) |r, i| e.setBuffer(r.buf, r.off, i);
-        if (value) |x| e.setValue(x, bufs.len);
-        const a = mtl.Size.of(grid[0], grid[1], grid[2]);
-        const b = mtl.Size.of(group[0], group[1], group[2]);
-        if (groups) e.dispatchGroups(a, b) else e.dispatchThreads(a, b);
+        mtl.vision_ops.run(e, v.glue[@backingInt(g)], bufs, grid, group, groups, value);
     }
 
     fn bias(v: *Vision, e: mtl.ComputeEncoder, y: Ref, b: Ref, rows: u32, n: u32) void {
@@ -212,10 +201,7 @@ pub const Vision = struct {
     }
 
     fn layerNorm(v: *Vision, e: mtl.ComputeEncoder, x: Ref, w: Ref, b: Ref, y: Ref, rows: u32) void {
-        e.setPipeline(v.glue[@backingInt(G.layer_norm)]);
-        for ([_]Ref{ x, w, b, y }, 0..) |r, i| e.setBuffer(r.buf, r.off, i);
-        e.setValue(extern struct { rows: u32, width: u32, eps: f32 }{ .rows = rows, .width = width, .eps = 1e-5 }, 4);
-        e.dispatchGroups(mtl.Size.of(rows, 1, 1), mtl.Size.of(256, 1, 1));
+        mtl.vision_ops.layerNorm(e, v.glue[@backingInt(G.layer_norm)], x, w, b, y, rows, width, 1e-5);
     }
 
     fn im2col(v: *Vision, e: mtl.ComputeEncoder, x: Ref, cols: Ref, g: u32, C: u32) void {
@@ -229,22 +215,12 @@ pub const Vision = struct {
 
     /// y [M, N] = x [M, K] w^T in bf16 (w as stored, [N, K]).
     fn linear(v: *Vision, e: mtl.ComputeEncoder, x: Ref, w: Ref, y: Ref, M: u32, N: u32, K: u32) void {
-        v.gemmAt(e, 0, x, w, y, M, N, K, K, K, N, 1, 0, 0, 0);
+        v.gemm.linear(e, x, w, y, M, N, K, N);
     }
 
     /// tfp::gemm_nax: d [batch, M, N] = a x b (kind 0: bf16 a b^T, 1: fp32 a b^T, 2: fp32 a b), batches `s*` apart.
     fn gemmAt(v: *Vision, e: mtl.ComputeEncoder, kind: usize, a: Ref, b: Ref, d: Ref, M: u32, N: u32, K: u32, lda: u32, ldb: u32, ldd: u32, batch: u32, sa: usize, sb: usize, sd: usize) void {
-        const tn = (N + 127) / 128;
-        const tm = (M + 63) / 64;
-        e.setPipeline(v.gemm[kind][@intFromBool(M % 64 == 0)][@intFromBool(N % 128 == 0)]);
-        e.setBuffer(a.buf, a.off, 0);
-        e.setBuffer(b.buf, b.off, 1);
-        var p: [16]i32 = @splat(0);
-        const vals = [_]usize{ M, N, K, lda, ldb, ldd, tn, tm, 2, K / 256, sa, sb, sd, 0, 0 };
-        for (vals, 0..) |x, i| p[i] = @intCast(x);
-        e.setBytes(std.mem.asBytes(&p), 2);
-        e.setBuffer(d.buf, d.off, 3);
-        e.dispatchThreads(mtl.Size.of(@as(usize, tn << 2) * 32, (tm + 3) / 4 * 4, @as(usize, batch) * 2), mtl.Size.of(32, 4, 2));
+        v.gemm.dispatch(e, kind, a, b, d, M, N, K, lda, ldb, ldd, batch, sa, sb, sd);
     }
 };
 

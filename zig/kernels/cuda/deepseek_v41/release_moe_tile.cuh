@@ -158,9 +158,9 @@ __device__ __forceinline__ void gateup_ctas(const RelGateUp& p, uint8_t* smem, i
     const int wrow = (warp / C::WN) * C::RM * 16, wcol = (warp % C::WN) * 32;
     const Lane l = lane_of(tid & 31);
     slot_ctas<C>(p.offs, p.active, p.nactive, p.n, first, stride, [&](int slot, int at, int np, int col0) {
-        const long long w0 = (long long)slot * p.n + col0;
-        const uint8_t* const W[2] = {p.w1 + w0 * kb, p.w3 + w0 * kb};
-        const uint8_t* const WS[2] = {p.s1 + w0 * groups, p.s3 + w0 * groups};
+        const uint8_t* W[2];
+        const uint8_t* WS[2];
+        gateup_weights(p, slot, col0, kb, groups, W, WS);
         float acc[2][C::RM][4][4] = {};
         ex_cta<C>(acc, [&](int i, const uint8_t*& c, const uint8_t*& s) { gateup_row(p, at, i, c, s); }, np, W, WS, kb,
                   groups, min(BN, p.n - col0), smem, tid, wrow, wcol);
@@ -176,9 +176,9 @@ __device__ __forceinline__ void down_ctas(const RelDown& p, uint8_t* smem, int t
     const int wrow = (warp / C::WN) * C::RM * 16, wcol = (warp % C::WN) * 32;
     const Lane l = lane_of(tid & 31);
     slot_ctas<C>(p.offs, p.active, p.nactive, p.n, first, stride, [&](int slot, int at, int np, int col0) {
-        const long long w0 = (long long)slot * p.n + col0;
-        const uint8_t* const W[1] = {p.w2 + w0 * kb};
-        const uint8_t* const WS[1] = {p.s2 + w0 * groups};
+        const uint8_t* W[1];
+        const uint8_t* WS[1];
+        down_weights(p, slot, col0, kb, groups, W, WS);
         float acc[1][C::RM][4][4] = {};
         ex_cta<C>(acc, [&](int i, const uint8_t*& c, const uint8_t*& s) { down_row(p, at, i, c, s); }, np, W, WS, kb,
                   groups, min(BN, p.n - col0), smem, tid, wrow, wcol);

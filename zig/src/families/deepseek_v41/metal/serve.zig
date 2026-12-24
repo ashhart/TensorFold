@@ -64,6 +64,8 @@ pub const Options = struct {
     /// DSpark's pass when the checkpoint has one (false: serial windows through the same lanes)
     drafts: bool = true,
     cache_bytes: u64 = 0,
+    /// host RAM the Engram reader holds (caches, scales, a pinned table); null: estimated from the cache setting
+    engram_ram_bytes: ?u64 = null,
     prompt: prompt.Opts = .{},
     /// prompts a chunk at a time between the other streams' rounds (serve_lanes.stepsFromEnv); false: whole prompts
     steps: bool = false,
@@ -96,6 +98,11 @@ pub const exl3_forward_rows: u32 = 8;
 /// The widest decode window a pack may verify: eight for EXL3, the release's sixteen otherwise.
 pub fn forwardRows(c: *const host.config.Config) u32 {
     return if (c.format == .exl3) @min(pipelines.max_rows, exl3_forward_rows) else pipelines.max_rows;
+}
+
+/// Whether `serve` advertises kept states: an EXL3 pack keeps them but runs no speculative warm pass, nor its cut.
+pub fn keptStates(c: *const host.config.Config, on: bool) bool {
+    return on and c.format != .exl3;
 }
 
 pub const Metal = struct {
@@ -167,6 +174,7 @@ pub const Metal = struct {
             .limit = m.opt.limit,
             .world = 1,
             .prefill_step = m.opt.prompt.chunk,
+            .solo_prefill_step = m.opt.prompt.solo_chunk,
             .forward_rows = forwardRows(m.parts.env.c),
             .shape = dshape,
             .target = targetFn,
@@ -175,6 +183,7 @@ pub const Metal = struct {
             .calibrate = calibrate,
             .spec_default = m.early != null,
             .spec_nucleus_default = m.early != null,
+            .hybrid_default = m.dp != null and m.parts.env.c.format != .exl3 and m.parts.front == null,
             .memory = .{ .ctx = m, .read = memory },
             .health = .{ .ctx = m, .read = healthy },
             .keepalive = m.keepalive(),
@@ -184,7 +193,8 @@ pub const Metal = struct {
             .calib = knobs(),
             .steps = m.opt.steps,
             .decode_share = m.opt.decode_share,
-            .prompt_cache = m.t.cache.on(),
+            .prompt_cache = keptStates(m.parts.env.c, m.t.cache.on()),
+            .rewind_cuts = if (keptStates(m.parts.env.c, m.t.cache.on())) .enabled else .disabled,
         };
     }
 
@@ -266,7 +276,7 @@ pub const Metal = struct {
         const pool_bytes: u64 = if (m.opt.pool) |p| @as(u64, p.blocks) * pool_bufs.bytesPerBlock(c) else 0;
         const default_engram: u32 = if ((mtl.ResidencySet.totalRam() orelse 0) >= 384 << 30) 16_777_216 else 4_194_304;
         const engram_cap = @min(try environment.read(u32, "TF_DSV41_ENGRAM_CACHE", default_engram), 16_777_216);
-        const engram_bytes = @as(u64, engram_cap) * 280 * @as(u64, c.engram_layers.len);
+        const engram_bytes = m.opt.engram_ram_bytes orelse @as(u64, engram_cap) * 280 * @as(u64, c.engram_layers.len);
         const wired = if (m.parts.resident) |r| r.held.bytes else 0;
         const scratch: u64 = if (m.t.pr) |p| @as(u64, p.s.buf.length()) + @as(u64, p.b.buf.length()) else 0;
         const rope: u64 = @as(u64, m.parts.env.tables.window.length()) + @as(u64, m.parts.env.tables.compressed.length());
@@ -334,4 +344,19 @@ test "memory peak: high-water mark climbs, a reset restarts at the live value" {
     try std.testing.expectEqual(@as(u64, 120), peak);
     try std.testing.expectEqual(@as(u64, 120), updatePeak(&peak, 90, false));
     try std.testing.expectEqual(@as(u64, 300), updatePeak(&peak, 300, false));
+}
+
+test "dsv41 metal serve: an EXL3 pack keeps its store but advertises no speculative warm pass" {
+    var c: host.config.Config = .{};
+    c.format = .exl3;
+    // the store keeps a state for a resume; the warm pass and the cut it marks are not advertised
+    try std.testing.expect(!keptStates(&c, true));
+    try std.testing.expect(!keptStates(&c, false));
+    c.format = .release_fp8;
+    try std.testing.expect(keptStates(&c, true));
+    try std.testing.expect(!keptStates(&c, false));
+    // the gate is the advertisement alone: the decode window the pack verifies is not it
+    try std.testing.expectEqual(@as(u32, 16), forwardRows(&c));
+    c.format = .exl3;
+    try std.testing.expectEqual(@as(u32, 8), forwardRows(&c));
 }

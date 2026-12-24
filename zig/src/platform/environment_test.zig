@@ -37,7 +37,7 @@ test "environment: every strict reader refuses bad text before opening a model, 
 }
 
 const valid_cases = @import("environment_valid_cases.zig").valid;
-const valid = @import("environment_peer_fabric_valid.zig").cases(@TypeOf(valid_cases[0])) ++ @import("environment_active_kv.zig").cases(@TypeOf(valid_cases[0])) ++ valid_cases ++ @import("environment_qwen35_fork_prefill_valid.zig").cases(@TypeOf(valid_cases[0])) ++ @import("environment_qwen35_head_pair_valid.zig").cases(@TypeOf(valid_cases[0])) ++ [_]@TypeOf(valid_cases[0]){
+const valid = @import("environment_peer_fabric_valid.zig").cases(@TypeOf(valid_cases[0])) ++ @import("environment_active_kv.zig").cases(@TypeOf(valid_cases[0])) ++ @import("environment_hip_head_valid.zig").cases(@TypeOf(valid_cases[0])) ++ valid_cases ++ @import("environment_qwen35_fork_prefill_valid.zig").cases(@TypeOf(valid_cases[0])) ++ @import("environment_qwen35_head_pair_valid.zig").cases(@TypeOf(valid_cases[0])) ++ [_]@TypeOf(valid_cases[0]){
     .{ .name = "TENSORFOLD_ADMISSION_SPF", .raw = "0", .n = 0 },
     .{ .name = "TENSORFOLD_ADMISSION_SPF", .raw = "1", .n = 1 },
     .{ .name = "TF_GEMMA4_FORK_PREFILL", .raw = "1", .n = 1 },
@@ -306,6 +306,19 @@ test "environment: LFM2's and LFM3's page switches are exact 0 or 1, refused by 
         try t.expect(try e.value(bool, name, "1", true));
         try t.expect(!try e.value(bool, name, "0", true));
     }
+}
+
+test "environment: TF_FLASHNEXT_STATE_PAGES is exact 0 or 1, refused when Flash Next loads, before any device work" {
+    const name = "TF_FLASHNEXT_STATE_PAGES";
+    for ([_][]const u8{ "off", "false", "no", "on", "true", "yes", "2", " 0", "1 ", "01" }) |raw| {
+        try t.expectError(error.InvalidEnvironment, e.parse(name, raw));
+        const why = (try e.refusal(a, Env{ .name = name, .raw = raw }, .{ .flashnext = true })).?;
+        defer a.free(why);
+        try t.expect(std.mem.indexOf(u8, why, name) != null);
+        try t.expect((try e.refusal(a, Env{ .name = name, .raw = raw }, .{ .cuda = true })) == null);
+    }
+    try t.expect(!try e.value(bool, name, null, false));
+    try t.expect(try e.value(bool, name, "1", false));
 }
 
 test "environment: real settings are finite, keep their lower bound and optional cap, and read as floats" {

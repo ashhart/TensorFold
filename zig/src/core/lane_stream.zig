@@ -7,6 +7,11 @@ const pc = @import("prompt_cache.zig");
 const LaneHost = host.LaneHost;
 const Job = LaneHost.Job;
 
+fn soloStream(ctx: *const anyopaque) bool {
+    const h: *const LaneHost = @ptrCast(@alignCast(ctx));
+    return h.core.alone and h.admitted.items.len <= 1;
+}
+
 /// Free a job's proposer and optional hint after stream teardown, including a retry's abandoned stream.
 pub fn freeProposer(h: *LaneHost, job: *Job) void {
     if (job.patterns) |patterns| h.gpa.destroy(patterns);
@@ -103,6 +108,10 @@ pub fn open(h: *LaneHost, job: *Job) bool {
         job.patterns.?.* = .init(proposer, patterns);
         proposer = job.patterns.?.proposer();
     };
+    if (r.drafts and lanes.tail_pattern.attachable(h.core.cfg, proposer, r.sampling, r.structure != null or r.call != null)) {
+        job.tail_patterns = .initSolo(proposer, .{ .ctx = h, .check = soloStream });
+        proposer = job.tail_patterns.proposer();
+    }
     const recall = if (memory_active) null else recalls.reader(h, job);
     // Ours until Stream.init succeeds: the stream only borrows it, and a stream that never starts never frees it.
     const reply_grammar = if (r.structure) |st| h.constraint(st) catch |e| {

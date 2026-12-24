@@ -1,17 +1,21 @@
-"""Native Metal EXL3 quantization Python bridge, calibration runner, budget planner, and converter."""
+"""Native Metal/CUDA EXL3 quantization Python bridge, calibration runner, budget planner, and converter."""
 from __future__ import annotations
 
 from .bridge import (
     CODEBOOKS,
     CODEBOOK_MARKERS,
     Exl3MetalQuantizer,
+    Exl3Quantizer,
+    PreparedHessianHandle,
     QuantStats,
     QuantizedTensor,
     TfExl3Options,
+    TfExl3OptionsV3,
     TfExl3Result,
     bits_to_halves,
     find_library,
 )
+from .block_finetune import FinetuneReport, finetune_linear_scales, finetune_torch_block
 from .budget import (
     INTEGER_BPW,
     VALID_BPW,
@@ -23,7 +27,10 @@ from .budget import (
     format_plan_summary,
     is_quantizable_tensor,
     is_stacked_expert_tensor,
+    moe_group_key,
     parse_rule_spec,
+    plan_empirical_mixed_bpw,
+    plan_weighted_mixed_bpw,
     unpack_stacked_expert_specs,
     valid_bpw_for_codebook,
 )
@@ -39,12 +46,28 @@ from .calibrate import (
     detect_backend,
     load_calibration_tokens,
 )
+from .calibrate_qep import (
+    SequentialQepCalibrator,
+    gpu_cross_cov_f64,
+    gpu_gram_f64,
+    run_sequential_qep_torch,
+    save_qep_cache_aux,
+)
 from .convert import (
     SafetensorsReader,
     ShardedSafetensorsWriter,
     build_quantization_config,
     convert_model,
     emit_exl3_layer,
+)
+from .moe_shrink import (
+    MoeShrinkCache,
+    apply_trace_ridge,
+    parse_moe_expert_prefix,
+    shrink_moe_down_hessian,
+    shrink_moe_down_hessians,
+    shrink_moe_gate_up_hessian,
+    spectral_entropy_rank,
 )
 
 __all__ = [
@@ -55,20 +78,27 @@ __all__ = [
     "CalibrationConfig",
     "CalibrationRunner",
     "Exl3MetalQuantizer",
+    "Exl3Quantizer",
+    "FinetuneReport",
     "HessianAccumulator",
     "HessianCache",
     "INTEGER_BPW",
     "LayerSpec",
     "MlxCalibrationBackend",
+    "MoeShrinkCache",
     "NoOpCalibrationBackend",
+    "PreparedHessianHandle",
     "QuantStats",
     "QuantizedTensor",
     "SafetensorsReader",
+    "SequentialQepCalibrator",
     "ShardedSafetensorsWriter",
     "TfExl3Options",
+    "TfExl3OptionsV3",
     "TfExl3Result",
     "TorchCalibrationBackend",
     "VALID_BPW",
+    "apply_trace_ridge",
     "bit_histogram",
     "bits_to_halves",
     "build_quantization_config",
@@ -78,11 +108,25 @@ __all__ = [
     "effective_bpw",
     "emit_exl3_layer",
     "find_library",
+    "finetune_linear_scales",
+    "finetune_torch_block",
     "format_plan_summary",
+    "gpu_cross_cov_f64",
+    "gpu_gram_f64",
     "is_quantizable_tensor",
     "is_stacked_expert_tensor",
     "load_calibration_tokens",
+    "moe_group_key",
+    "parse_moe_expert_prefix",
     "parse_rule_spec",
+    "plan_empirical_mixed_bpw",
+    "plan_weighted_mixed_bpw",
+    "run_sequential_qep_torch",
+    "save_qep_cache_aux",
+    "shrink_moe_down_hessian",
+    "shrink_moe_down_hessians",
+    "shrink_moe_gate_up_hessian",
+    "spectral_entropy_rank",
     "unpack_stacked_expert_specs",
     "valid_bpw_for_codebook",
 ]

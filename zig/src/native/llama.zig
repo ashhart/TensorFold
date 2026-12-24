@@ -8,6 +8,7 @@ const lanes = tf.lanes;
 const Resident = @import("resident.zig").Resident;
 const cache_room = api.cache_room;
 const mem_ctrl = @import("memory_controller.zig");
+const lane_host = api.lane_host_setup;
 const metal_admit = @import("metal_admit.zig");
 const Host = struct {
     gpa: std.mem.Allocator,
@@ -80,10 +81,8 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
             return null;
         }
     }
-    var ram: u64 = 0;
-    var len: usize = @sizeOf(u64);
-    if (@import("sys").sysctlByName("hw.memsize", &ram, &len, null, 0) != 0) ram = 0;
-    const text: ?[]const u8 = if (std.c.getenv("LLAMA_LOAD_LIMIT_GB")) |v| std.mem.span(v) else null;
+    const ram = lane_host.hostRamBytes();
+    const text = @import("sys").environment.rawText("LLAMA_LOAD_LIMIT_GB");
     // the decode window's and the prompt chunk's buffers
     const chunk = fl.state.promptRows(&model.config); // a row-prompt model's chunks are decode windows
     var scratch: u64 = fl.state.scratchBytes(&model.config, fl.state.batch_rows) + fl.state.scratchBytes(&model.config, chunk);
@@ -144,17 +143,11 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
     h.core = lanes.Engine.init(gpa, &h.config, h.metal.backend(), h.clock.clock());
     errdefer h.core.deinit();
     h.host = api.LaneHost.init(gpa, io, &h.core, .{ .lanes = streams, .context_window = @intCast(window), .prefill_step = @intCast(chunk), .structures = true, .logprobs = true });
+    // prompt chunks change arithmetic with their rows; row prompts do not (one-row bits), so they keep at any row
+    const rules: api.prompt_cache.Rules = if (model.config.row_prompts) rowRules(@intCast(chunk)) else .{ .lookahead = 0, .planned = true, .grid = @intCast(chunk), .min_prompt = 0 };
     h.cache = null;
-    h.cache_cap = if (o.prompt_cache_gib) |g| @intFromFloat(g * (1 << 30)) else budget;
-    if (h.cache_cap > 0) {
-        const M = fl.backend.Metal;
-        // prompt chunks change arithmetic with their rows; row prompts do not (one-row bits), so they keep at any row
-        const rules: api.prompt_cache.Rules = if (model.config.row_prompts) rowRules(@intCast(chunk)) else .{ .lookahead = 0, .planned = true, .grid = @intCast(chunk), .min_prompt = 0 };
-        h.cache = api.prompt_cache.Store.init(gpa, .{ .ptr = h.metal, .vtable = &.{ .bytes = M.snapBytes, .save = M.snapSave, .restore = M.snapRestore, .drop = M.snapDrop } }, rules, @min(h.cache_cap, budget));
-        h.host.cache = &h.cache.?;
-        h.host.info_.prompt_cache = true;
-        h.metal.room = .{ .ctx = h, .fit = cache_room.fit(Host) };
-    }
+    h.cache_cap = lane_host.cacheCap(o.prompt_cache_gib, budget);
+    lane_host.attachPromptCache(Host, h, gpa, budget, rules);
     errdefer if (h.cache) |*store| store.deinit();
     try fl.residency.hold(h);
     errdefer fl.residency.drop(h);
@@ -167,7 +160,6 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
         h.host.info_.draft_kv = .{ .bytes = c.layers * fl.state.slots(d.options.capacity) * fl.state.kvBytes(c), .dtype = .bf16, .scope = .stream_limit };
         h.host.info_.draft_sources.drafter = .{ .kind = "Llama drafter", .name = o.drafter_name orelse o.drafter.? };
     }
-    h.host.keepalive_target = .{ .ctx = &h.warm, .tick = mtl.keepalive.Target.tick };
     h.folded_mem = null;
     // a saved bank is read only when --slide asks for learning: its file alone never attaches it
     if (o.slide and !mem_ctrl.useLegacyPocket()) {
@@ -179,8 +171,7 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
         h.host.info_.folded_memory = true;
     }
     errdefer if (h.folded_mem) |fm| fm.deinit();
-    try h.host.start();
-    return .{ .engine = h.host.engine(), .close = Host.close, .ctx = h };
+    return try lane_host.start(h, Host.close);
 }
 
 /// Row prompts' kept states: any row (one-row bits), message starts, a fork, and a history-less prompt's tail.

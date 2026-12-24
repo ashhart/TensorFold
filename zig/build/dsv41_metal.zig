@@ -119,11 +119,20 @@ pub fn hostSteps(b: *std.Build) void {
     sources.addAnonymousImport("nemotron_packed_metallib", .{ .root_source_file = b.addWriteFiles().add("dsv41-profile-empty.zig", "pub const bytes = \"\";\n") });
     const p = package(b, metal, sources, .Debug);
     publishedFixtures(b, p.pkg);
+    const prompt_sets = b.step("test-dsv41-prompt-sets-host", "Prompt staging identity and overwrite failures in Debug and ReleaseSafe");
+    for ([_]std.builtin.OptimizeMode{ .debug, .ReleaseSafe }) |mode| {
+        const pkg = if (mode == .debug) p else package(b, metal, sources, mode);
+        prompt_sets.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = pkg.pkg, .filters = &.{"prompt_sets_test"} })).step);
+    }
     b.top_level_steps.get("test-dsv41-non-bos-guard-host").?.step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = p.pkg, .filters = &.{"non-BOS Metal:"} })).step);
     if (b.graph.host.result.os.tag != .macos) {
         const host_step = b.step("test-dsv41-metal-host", "DeepSeek-V4.1 Metal package host checks without a device");
         const host_run = b.addRunArtifact(b.addTest(.{ .root_module = p.pkg }));
         host_step.dependOn(&host_run.step);
+        const fp8_dir = "zig/src/families/deepseek_v41/metal/";
+        const fp8_fake = b.createModule(.{ .root_source_file = b.path(fp8_dir ++ "fp8_dispatch_fake_metal.zig"), .target = b.graph.host });
+        const fp8_root = b.createModule(.{ .root_source_file = b.path(fp8_dir ++ "fp8_nax_dec_dispatch_test.zig"), .target = b.graph.host, .imports = &.{ .{ .name = "metal", .module = fp8_fake }, .{ .name = "kernel_sources", .module = sources } } });
+        host_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = fp8_root })).step);
         const lanes_test = b.createModule(.{
             .root_source_file = b.path("zig/src/families/deepseek_v41/serve_lanes_test.zig"),
             .target = b.graph.host,
@@ -408,4 +417,14 @@ pub fn steps(b: *std.Build, metal: *std.Build.Module, sources: *std.Build.Module
     const sgmm_run = b.addRunArtifact(b.addTest(.{ .root_module = sgmm_mod }));
     sgmm_run.has_side_effects = true;
     b.step("test-dsv41-csa2-sgmm", "DeepSeek-V4.1 Metal: pure Metal 3.2 simdgroup_matrix sparse CSA2 GPU parity and benchmark").dependOn(&sgmm_run.step);
+    const bytes_mod = b.createModule(.{
+        .root_source_file = b.path("zig/tests/dsv41_metal/turbo_bytes_test.zig"),
+        .target = b.graph.host,
+        .optimize = .ReleaseSafe,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "dsv41_metal", .module = quick.pkg }, .{ .name = "metal", .module = metal }, .{ .name = "dsv41", .module = quick.host }, .{ .name = "kernel_sources", .module = sources } },
+    });
+    const bytes_run = b.addRunArtifact(b.addTest(.{ .root_module = bytes_mod }));
+    bytes_run.has_side_effects = true;
+    b.step("test-dsv41-turbo-bytes", "DeepSeek-V4.1 Metal: each M5+ turbo decode launch writes the bytes of the launches it replaces").dependOn(&bytes_run.step);
 }

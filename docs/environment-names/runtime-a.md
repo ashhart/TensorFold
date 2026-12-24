@@ -55,6 +55,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_ERNIE55_CONFIDENCE` | release, tool, test | other |
 | `TF_ERNIE55_DRAFT_HALVES` | release, tool, test | other |
 | `TF_ERNIE55_HEAD_HALVES` | release, tool, test | other |
+| `TF_ERNIE55_L2PF` | release, tool, test | other |
 | `TF_ERNIE55_PDL` | release, tool, test | other |
 | `TF_EXL3_DISP` | release, tool, test | logs |
 | `TF_EXL3_FAST` | tool, test | other |
@@ -132,6 +133,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_FLASHNEXT_SHARD_HEAD` | release, tool, test | other |
 | `TF_FLASHNEXT_SHARED_SIDE` | release, tool, test | other |
 | `TF_FLASHNEXT_SPLIT_DENSE` | release, tool, test | other |
+| `TF_FLASHNEXT_STATE_PAGES` | release, tool, test | other |
 | `TF_FLASHNEXT_TABLE_WARM` | release, tool, test | other |
 | `TF_FLASHNEXT_TEMPERATURE` | release, tool, test | other |
 | `TF_FLASHNEXT_TFQ3_MMA` | release, tool, test | other |
@@ -248,7 +250,9 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_HEAT_HIGH` | release, tool, test | other |
 | `TF_HEAT_LOW` | release, tool, test | other |
 | `TF_HEAT_ROOT` | release, tool, test | loads |
+| `TF_HIP_ASYNC_PLE` | tool, test | other |
 | `TF_HIP_GFX12_WMMA` | tool, test | other |
+| `TF_HIP_HEAD_SCREEN` | tool, test | other |
 | `TF_HIP_IDX_WMMA` | tool, test | other |
 | `TF_HOLD_PROFILE` | release, tool, test | logs |
 | `TF_HY4_COPIES` | release, tool, test | other |
@@ -282,6 +286,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_INKLING2_EXL3_DIR` | release, tool, test | loads |
 | `TF_INKLING2_FEWER_LAUNCHES` | release, tool, test | other |
 | `TF_INKLING2_METAL_SERIAL` | release, tool, test | other |
+| `TF_INKLING2_PACK_VRAM` | release, tool, test | other |
 | `TF_INKLING2_PREFILL_CHUNKS` | release, tool, test | other |
 | `TF_INKLING2_PROMPT_ROWS` | release, tool, test | other |
 | `TF_INKLING2_RELBIAS` | release, tool, test | other |
@@ -355,6 +360,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_NEMOCHONK_MTP` | release, tool, test | other |
 | `TF_NEMOCHONK_PRIVATE_EXPERTS` | release, tool, test | other |
 | `TF_NEMOCHONK_SHORTLIST` | test | other |
+| `TF_NEMOCHONK_TP_GRAPHS` | test | other |
 | `TF_NEMOTRON_HEAD_FP8` | release, tool, test | other |
 | `TF_NEMOTRON_METAL_KV_PAGES` | release, tool, test | other |
 | `TF_NEMOTRON_RANK` | release, tool, test | other |

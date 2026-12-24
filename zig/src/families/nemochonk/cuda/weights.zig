@@ -7,6 +7,8 @@ const shards_mod = @import("shards.zig");
 const wt = @import("weight_types.zig");
 const lbf11_mod = @import("weights_lbf11.zig");
 const exl3_load = @import("weights_exl3.zig");
+const tp_mod = @import("tp.zig");
+const vision_mod = @import("vision.zig");
 
 const Driver = cuda.Driver;
 const Stream = cuda.Stream;
@@ -74,131 +76,16 @@ const Builder = struct {
         try b.pack_jobs.append(b.gpa, pj);
     }
 
-    const BatchJob = struct {
-        job: LoadJob,
-        buf_off: usize,
-    };
-
-    fn readBatch4(shards: *const Shards, shard: u32, items: []const BatchJob, cpu_stage: []u8) !void {
-        if (items.len == 1) {
-            try shards.readRange(shard, items[0].job.loc.offset, cpu_stage[items[0].buf_off..][0..items[0].job.loc.bytes]);
-            return;
-        }
-        const n_threads = @min(@as(usize, 4), items.len);
-        const Worker = struct {
-            shards: *const Shards,
-            shard: u32,
-            items: []const BatchJob,
-            cpu_stage: []u8,
-            ok: bool = false,
-            fn run(w: *@This()) void {
-                for (w.items) |it| {
-                    w.shards.readRangeSingle(w.shard, it.job.loc.offset, w.cpu_stage[it.buf_off..][0..it.job.loc.bytes]) catch return;
-                }
-                w.ok = true;
-            }
-        };
-        var ws: [4]Worker = undefined;
-        var threads: [3]?std.Thread = .{ null, null, null };
-        const per = (items.len + n_threads - 1) / n_threads;
-        for (0..n_threads) |i| {
-            const b0 = @min(i * per, items.len);
-            const b1 = @min(b0 + per, items.len);
-            ws[i] = .{ .shards = shards, .shard = shard, .items = items[b0..b1], .cpu_stage = cpu_stage };
-        }
-        for (0..n_threads - 1) |i| {
-            if (ws[i + 1].items.len > 0) {
-                threads[i] = std.Thread.spawn(.{}, Worker.run, .{&ws[i + 1]}) catch null;
-                if (threads[i] == null) ws[i + 1].run();
-            } else ws[i + 1].ok = true;
-        }
-        ws[0].run();
-        for (threads) |mt| if (mt) |t| t.join();
-        for (0..n_threads) |i| if (!ws[i].ok) return error.ShardReadFailed;
+    fn queueLbf11ColSlice(b: *Builder, loc: TensorLoc, k_off: u32, K: u32, k_full: u32, dst: *DenseWeight) !void {
+        if (k_off == 0 and K == k_full) return b.queueLbf11(&.{loc}, K, dst);
+        var pj = PackJob{ .N = loc.shape[0], .K = K, .col_off = k_off, .col_full = k_full, .dst = dst };
+        pj.n_items = 1;
+        pj.items[0] = loc;
+        try b.pack_jobs.append(b.gpa, pj);
     }
 
     fn executeRaw(b: *Builder, shards: *const Shards, stream: Stream, h_stage: HostBuffer, cpu_stage: []u8) !void {
-        if (b.jobs.items.len == 0) return;
-        std.sort.block(LoadJob, b.jobs.items, {}, LoadJob.lessThan);
-        const stage_cap = @min(h_stage.bytes.len, cpu_stage.len);
-        var cur_shard: ?u32 = null;
-        var bytes_since_drop: u64 = 0;
-        const drop_interval: u64 = 512 * 1024 * 1024;
-        var batch = std.ArrayList(BatchJob).empty;
-        defer batch.deinit(b.gpa);
-
-        var ji: usize = 0;
-        while (ji < b.jobs.items.len) {
-            const first = b.jobs.items[ji];
-            if (cur_shard) |prev| if (prev != first.loc.shard) {
-                try stream.synchronize();
-                shards.dropShardCache(prev);
-                bytes_since_drop = 0;
-                std.log.info("nemochonk_cuda: finished raw shard {d} (dropped page cache)", .{prev + 1});
-            };
-            cur_shard = first.loc.shard;
-
-            if (first.loc.bytes > stage_cap) {
-                var done: usize = 0;
-                while (done < first.loc.bytes) {
-                    const chunk = @min(stage_cap, first.loc.bytes - done);
-                    try shards.readRange(first.loc.shard, first.loc.offset + done, cpu_stage[0..chunk]);
-                    try stream.synchronize();
-                    @memcpy(h_stage.bytes[0..chunk], cpu_stage[0..chunk]);
-                    try b.d.check(b.d.api.cuMemcpyHtoDAsync_v2(first.dst_ptr + done, h_stage.bytes.ptr, chunk, stream.handle), "cuMemcpyHtoDAsync");
-                    done += chunk;
-                }
-                bytes_since_drop += first.loc.bytes;
-                if (bytes_since_drop >= drop_interval) {
-                    shards.dropShardUpTo(first.loc.shard, first.loc.offset + first.loc.bytes);
-                    bytes_since_drop = 0;
-                }
-                ji += 1;
-                continue;
-            }
-
-            batch.clearRetainingCapacity();
-            var used: usize = 0;
-            var max_end: u64 = first.loc.offset;
-            while (ji < b.jobs.items.len) {
-                const nxt = b.jobs.items[ji];
-                if (nxt.loc.shard != first.loc.shard) break;
-                if (used + nxt.loc.bytes > stage_cap) break;
-                try batch.append(b.gpa, .{ .job = nxt, .buf_off = used });
-                used += nxt.loc.bytes;
-                max_end = @max(max_end, nxt.loc.offset + nxt.loc.bytes);
-                ji += 1;
-            }
-
-            try readBatch4(shards, first.loc.shard, batch.items, cpu_stage);
-            try stream.synchronize();
-            @memcpy(h_stage.bytes[0..used], cpu_stage[0..used]);
-
-            var bi: usize = 0;
-            while (bi < batch.items.len) {
-                const bj = batch.items[bi];
-                var run_len = bj.job.loc.bytes;
-                bi += 1;
-                while (bi < batch.items.len) {
-                    const nb = batch.items[bi];
-                    if (nb.job.buf_base != bj.job.buf_base) break;
-                    if (nb.job.dst_ptr != bj.job.dst_ptr + run_len) break;
-                    if (nb.buf_off != bj.buf_off + run_len) break;
-                    run_len += nb.job.loc.bytes;
-                    bi += 1;
-                }
-                try b.d.check(b.d.api.cuMemcpyHtoDAsync_v2(bj.job.dst_ptr, h_stage.bytes.ptr + bj.buf_off, run_len, stream.handle), "cuMemcpyHtoDAsync");
-            }
-
-            bytes_since_drop += used;
-            if (bytes_since_drop >= drop_interval) {
-                shards.dropShardUpTo(first.loc.shard, max_end);
-                bytes_since_drop = 0;
-            }
-        }
-        try stream.synchronize();
-        if (cur_shard) |last| shards.dropShardCache(last);
-        b.jobs.clearRetainingCapacity();
+        try lbf11_mod.executeRaw(b.gpa, b.d, &b.jobs, shards, stream, h_stage, cpu_stage);
     }
 
     fn executeLbf11(b: *Builder, shards: *const Shards, k: *const kernels.Kernels, stream: Stream, h_stage: HostBuffer, cpu_stage: []u8) !void {
@@ -222,7 +109,10 @@ const Builder = struct {
             const sh = pj.items[0].shard;
             if (cur_shard) |prev| if (prev != sh) shards.dropShardCache(prev);
             cur_shard = sh;
-            const packed_w = try ps.packFromShards(b.owned, shards, pj.items[0..pj.n_items], pj.N, pj.K, h_stage, cpu_stage, d_tmp);
+            const packed_w = if (pj.col_full > 0)
+                try ps.packFromShardsColSlice(b.owned, shards, pj.items[0], pj.N, pj.col_off, pj.K, pj.col_full, h_stage, cpu_stage, d_tmp)
+            else
+                try ps.packFromShards(b.owned, shards, pj.items[0..pj.n_items], pj.N, pj.K, h_stage, cpu_stage, d_tmp);
             pj.dst.* = .{ .lbf11 = packed_w };
         }
         if (cur_shard) |last| shards.dropShardCache(last);
@@ -258,15 +148,20 @@ fn loadWideConn(shards: *const Shards, bld: *Builder, sub: u32, kind: []const u8
     };
 }
 
-fn queueDsa(gpa: std.mem.Allocator, d: *const Driver, stream: Stream, h_stage: HostBuffer, c: *const Config, prefix: []const u8, has_indexer: bool, shards: *const Shards, bld: *Builder, has_exl3: *bool, dst: *Dsa) !void {
+fn queueDsa(gpa: std.mem.Allocator, d: *const Driver, stream: Stream, h_stage: HostBuffer, c: *const Config, prefix: []const u8, has_indexer: bool, shards: *const Shards, bld: *Builder, rank: u32, world: u32, has_exl3: *bool, dst: *Dsa) !void {
     var b: [160]u8 = undefined;
     const H = c.hidden;
     const q_dim = c.attn_heads * c.head_dim;
+    const q_loc = q_dim / world;
+    const q_off = rank * q_loc;
     const kv_dim = c.kv_heads * c.head_dim;
 
     dst.* = .{ .qkv_fused = undefined, .ix_wk_bf16 = null, .wo = undefined, .indexer = null };
-    const ex = try exl3_load.tryLoadDsa(gpa, d, stream, c, prefix, shards, bld.owned, h_stage, has_exl3);
-    if (ex.b) |ew| dst.wo = .{ .exl3 = ew } else try bld.queueLbf11(&.{try shards.get(try fmt(&b, "{s}.attention.wo.weight", .{prefix}), .bf16, &.{ H, q_dim })}, q_dim, &dst.wo);
+    const ex = if (world == 1) try exl3_load.tryLoadDsa(gpa, d, stream, c, prefix, shards, bld.owned, h_stage, has_exl3) else exl3_load.PairExl3{};
+    if (ex.b) |ew| dst.wo = .{ .exl3 = ew } else {
+        const wo = try shards.get(try fmt(&b, "{s}.attention.wo.weight", .{prefix}), .bf16, &.{ H, q_dim });
+        try bld.queueLbf11ColSlice(wo, q_off, q_loc, q_dim, &dst.wo);
+    }
     if (has_indexer) {
         const qin_w = try shards.get(try fmt(&b, "{s}.attention.indexer.q_input_norm.weight", .{prefix}), .bf16, &.{H});
         const qin_b = try shards.get(try fmt(&b, "{s}.attention.indexer.q_input_norm.bias", .{prefix}), .bf16, &.{H});
@@ -280,7 +175,7 @@ fn queueDsa(gpa: std.mem.Allocator, d: *const Driver, stream: Stream, h_stage: H
             dst.ix_wk_bf16 = .{ .bf16 = undefined };
             try bld.queueLbf11(&.{ix_wk}, H, &dst.ix_wk_bf16.?);
         } else {
-            const wq = try shards.get(try fmt(&b, "{s}.attention.wq.weight", .{prefix}), .bf16, &.{ q_dim, H });
+            const wq = wt.sliceAxis0(try shards.get(try fmt(&b, "{s}.attention.wq.weight", .{prefix}), .bf16, &.{ q_dim, H }), q_off, q_loc);
             const wk = try shards.get(try fmt(&b, "{s}.attention.wk.weight", .{prefix}), .bf16, &.{ kv_dim, H });
             const wv = try shards.get(try fmt(&b, "{s}.attention.wv.weight", .{prefix}), .bf16, &.{ kv_dim, H });
             try bld.queueLbf11(&.{ wq, wk, wv, ix_wk }, H, &dst.qkv_fused);
@@ -298,18 +193,20 @@ fn queueDsa(gpa: std.mem.Allocator, d: *const Driver, stream: Stream, h_stage: H
     } else if (ex.a) |ew| {
         dst.qkv_fused = .{ .exl3 = ew };
     } else {
-        const wq = try shards.get(try fmt(&b, "{s}.attention.wq.weight", .{prefix}), .bf16, &.{ q_dim, H });
+        const wq = wt.sliceAxis0(try shards.get(try fmt(&b, "{s}.attention.wq.weight", .{prefix}), .bf16, &.{ q_dim, H }), q_off, q_loc);
         const wk = try shards.get(try fmt(&b, "{s}.attention.wk.weight", .{prefix}), .bf16, &.{ kv_dim, H });
         const wv = try shards.get(try fmt(&b, "{s}.attention.wv.weight", .{prefix}), .bf16, &.{ kv_dim, H });
         try bld.queueLbf11(&.{ wq, wk, wv }, H, &dst.qkv_fused);
     }
 }
 
-fn queueMoe(gpa: std.mem.Allocator, d: *const Driver, stream: Stream, h_stage: HostBuffer, c: *const Config, prefix: []const u8, has_wide: bool, shards: *const Shards, bld: *Builder, has_exl3: *bool, dst: *Moe) !void {
+fn queueMoe(gpa: std.mem.Allocator, d: *const Driver, stream: Stream, h_stage: HostBuffer, c: *const Config, prefix: []const u8, has_wide: bool, shards: *const Shards, bld: *Builder, rank: u32, world: u32, has_exl3: *bool, dst: *Moe) !void {
     var b: [160]u8 = undefined;
     const H = c.hidden;
     const L = c.latent;
     const I = c.moe_inter;
+    const I_loc = I / world;
+    const I_off = rank * I_loc;
     const E = c.experts;
 
     var srl: ?Ref = null;
@@ -325,7 +222,7 @@ fn queueMoe(gpa: std.mem.Allocator, d: *const Driver, stream: Stream, h_stage: H
     const dp = try shards.get(try fmt(&b, "{s}.routed_expert_down_proj.weight", .{prefix}), .bf16, &.{ L, H });
     const en = try bld.rawTensor(try shards.get(try fmt(&b, "{s}.routed_expert_norm.weight", .{prefix}), .bf16, &.{L}));
     const up = try shards.get(try fmt(&b, "{s}.routed_expert_up_proj.weight", .{prefix}), .bf16, &.{ H, L });
-    const ex = try exl3_load.tryLoadMoe(gpa, d, stream, c, prefix, shards, bld.owned, h_stage, has_exl3);
+    const ex = if (world == 1) try exl3_load.tryLoadMoe(gpa, d, stream, c, prefix, shards, bld.owned, h_stage, has_exl3) else exl3_load.MoeExl3{};
     var ex_moe = ex.moe;
     errdefer if (ex_moe) |*em| em.slab.free();
 
@@ -345,8 +242,14 @@ fn queueMoe(gpa: std.mem.Allocator, d: *const Driver, stream: Stream, h_stage: H
     };
     try bld.queueLbf11(&.{ gate, dp }, H, &dst.gate_down_fused);
     try bld.queueLbf11(&.{up}, L, &dst.up_proj);
-    if (ex.sw1) |ew| dst.shared_w1 = .{ .exl3 = ew } else try bld.queueLbf11(&.{try shards.get(try fmt(&b, "{s}.shared_experts.w1.weight", .{prefix}), .bf16, &.{ I, H })}, H, &dst.shared_w1);
-    if (ex.sw2) |ew| dst.shared_w2 = .{ .exl3 = ew } else try bld.queueLbf11(&.{try shards.get(try fmt(&b, "{s}.shared_experts.w2.weight", .{prefix}), .bf16, &.{ H, I })}, I, &dst.shared_w2);
+    if (ex.sw1) |ew| dst.shared_w1 = .{ .exl3 = ew } else {
+        const sw1 = wt.sliceAxis0(try shards.get(try fmt(&b, "{s}.shared_experts.w1.weight", .{prefix}), .bf16, &.{ I, H }), I_off, I_loc);
+        try bld.queueLbf11(&.{sw1}, H, &dst.shared_w1);
+    }
+    if (ex.sw2) |ew| dst.shared_w2 = .{ .exl3 = ew } else {
+        const sw2 = try shards.get(try fmt(&b, "{s}.shared_experts.w2.weight", .{prefix}), .bf16, &.{ H, I });
+        try bld.queueLbf11ColSlice(sw2, I_off, I_loc, I, &dst.shared_w2);
+    }
 
     if (ex_moe) |em| {
         dst.exl3_moe = em;
@@ -395,17 +298,57 @@ pub const Model = struct {
     gpa: std.mem.Allocator,
     c: Config,
     has_exl3: bool = false,
+    rank: u32 = 0,
+    world: u32 = 1,
     blocks: []Block,
     ready: usize = 0,
     head: Head = undefined,
     mtp: ?Mtp = null,
+    vision: ?vision_mod.VisionWeights = null,
     owned: Owned,
     total_vram_bytes: u64 = 0,
 
+    pub fn localGdpHeads(m: *const Model) u32 {
+        return m.c.gdp_heads / m.world;
+    }
+    pub fn localAttnHeads(m: *const Model) u32 {
+        return m.c.attn_heads / m.world;
+    }
+    pub fn localGdpOutDim(m: *const Model) u32 {
+        return m.localGdpHeads() * m.c.gdp_v_dim;
+    }
+    pub fn localGdpQkvgDbDim(m: *const Model) u32 {
+        return m.c.gdpQkvgDbDim() / m.world;
+    }
+    pub fn localDsaQDim(m: *const Model) u32 {
+        return m.localAttnHeads() * m.c.head_dim;
+    }
+    pub fn localDsaQkvDim(m: *const Model) u32 {
+        return m.localDsaQDim() + 2 * m.c.kv_heads * m.c.head_dim;
+    }
+    pub fn localDsaQkvIxDim(m: *const Model) u32 {
+        return m.localDsaQkvDim() + m.c.ix_dim;
+    }
+    pub fn localDenseInter(m: *const Model) u32 {
+        return m.c.dense_inter / m.world;
+    }
+    pub fn localSharedInter(m: *const Model) u32 {
+        return m.c.moe_inter / m.world;
+    }
+
     pub fn load(gpa: std.mem.Allocator, io: std.Io, d: *const Driver, stream: Stream, k: *const kernels.Kernels, c: Config, shards: *const Shards, opts: LoadOptions) !Model {
+        const rank = opts.rank;
+        const world = opts.world;
+        try tp_mod.validateGeometry(c, rank, world);
+        if (world > 1 and shards.hasExl3()) return error.UnsupportedTpExl3;
+        if (opts.load_vision) if (c.vision) |*vc| {
+            try vision_mod.validateGeometry(&c, vc);
+        };
         var m = Model{
             .gpa = gpa,
             .c = c,
+            .rank = rank,
+            .world = world,
             .blocks = try gpa.alloc(Block, c.num_blocks),
             .owned = .{ .gpa = gpa, .d = d },
         };
@@ -443,50 +386,63 @@ pub const Model = struct {
                     const kd = c.gdpKDim();
                     const vd = c.gdpVDim();
                     const od = c.gdpOutDim();
-                    const wd = try shards.get(try fmt(&b, "layers.{d}.attention.w_decay.weight", .{ms}), .bf16, &.{ c.gdp_heads, H });
-                    const wb = try shards.get(try fmt(&b, "layers.{d}.attention.w_beta.weight", .{ms}), .bf16, &.{ c.gdp_heads * c.gdp_householder, H });
-                    const ex = try exl3_load.tryLoadGdp(gpa, d, stream, &c, ms, shards, bld.owned, h_stage, &m.has_exl3);
+                    const gh = c.gdp_heads;
+                    const gb = gh * c.gdp_householder;
+                    const wd = wt.sliceAxis0(try shards.get(try fmt(&b, "layers.{d}.attention.w_decay.weight", .{ms}), .bf16, &.{ gh, H }), rank * (gh / world), gh / world);
+                    const wb = wt.sliceAxis0(try shards.get(try fmt(&b, "layers.{d}.attention.w_beta.weight", .{ms}), .bf16, &.{ gb, H }), rank * (gb / world), gb / world);
+                    const ex = if (world == 1) try exl3_load.tryLoadGdp(gpa, d, stream, &c, ms, shards, bld.owned, h_stage, &m.has_exl3) else exl3_load.PairExl3{};
                     blk.mixer.gdp = .{
                         .qkvg_fused = undefined,
                         .db_bf16 = null,
                         .wo = undefined,
-                        .conv_q = try bld.rawTensor(try shards.get(try fmt(&b, "layers.{d}.attention.q_conv1d.weight", .{ms}), .bf16, &.{ qd, c.gdp_conv })),
-                        .conv_k = try bld.rawTensor(try shards.get(try fmt(&b, "layers.{d}.attention.k_conv1d.weight", .{ms}), .bf16, &.{ kd, c.gdp_conv })),
-                        .conv_v = try bld.rawTensor(try shards.get(try fmt(&b, "layers.{d}.attention.v_conv1d.weight", .{ms}), .bf16, &.{ vd, c.gdp_conv })),
-                        .A_log = try bld.rawTensor(try shards.get(try fmt(&b, "layers.{d}.attention.decay.A_log", .{ms}), .bf16, &.{c.gdp_heads})),
-                        .dt_bias = try bld.rawTensor(try shards.get(try fmt(&b, "layers.{d}.attention.decay.dt_bias", .{ms}), .bf16, &.{c.gdp_heads})),
-                        .o_norm = try bld.rawTensor(try shards.get(try fmt(&b, "layers.{d}.attention.o_norm.weight", .{ms}), .bf16, &.{od})),
+                        .conv_q = try bld.rawTensor(wt.sliceAxis0(try shards.get(try fmt(&b, "layers.{d}.attention.q_conv1d.weight", .{ms}), .bf16, &.{ qd, c.gdp_conv }), rank * (qd / world), qd / world)),
+                        .conv_k = try bld.rawTensor(wt.sliceAxis0(try shards.get(try fmt(&b, "layers.{d}.attention.k_conv1d.weight", .{ms}), .bf16, &.{ kd, c.gdp_conv }), rank * (kd / world), kd / world)),
+                        .conv_v = try bld.rawTensor(wt.sliceAxis0(try shards.get(try fmt(&b, "layers.{d}.attention.v_conv1d.weight", .{ms}), .bf16, &.{ vd, c.gdp_conv }), rank * (vd / world), vd / world)),
+                        .A_log = try bld.rawTensor(wt.sliceAxis0(try shards.get(try fmt(&b, "layers.{d}.attention.decay.A_log", .{ms}), .bf16, &.{gh}), rank * (gh / world), gh / world)),
+                        .dt_bias = try bld.rawTensor(wt.sliceAxis0(try shards.get(try fmt(&b, "layers.{d}.attention.decay.dt_bias", .{ms}), .bf16, &.{gh}), rank * (gh / world), gh / world)),
+                        .o_norm = try bld.rawTensor(wt.sliceAxis0(try shards.get(try fmt(&b, "layers.{d}.attention.o_norm.weight", .{ms}), .bf16, &.{od}), rank * (od / world), od / world)),
                     };
                     if (ex.a) |ew| {
                         blk.mixer.gdp.qkvg_fused = .{ .exl3 = ew };
                         blk.mixer.gdp.db_bf16 = .{ .bf16 = undefined };
                         try bld.queueLbf11(&.{ wd, wb }, H, &blk.mixer.gdp.db_bf16.?);
                     } else {
-                        const wq = try shards.get(try fmt(&b, "layers.{d}.attention.wq.weight", .{ms}), .bf16, &.{ qd, H });
-                        const wk = try shards.get(try fmt(&b, "layers.{d}.attention.wk.weight", .{ms}), .bf16, &.{ kd, H });
-                        const wv = try shards.get(try fmt(&b, "layers.{d}.attention.wv.weight", .{ms}), .bf16, &.{ vd, H });
-                        const wg = try shards.get(try fmt(&b, "layers.{d}.attention.wo_gate.weight", .{ms}), .bf16, &.{ od, H });
+                        const wq = wt.sliceAxis0(try shards.get(try fmt(&b, "layers.{d}.attention.wq.weight", .{ms}), .bf16, &.{ qd, H }), rank * (qd / world), qd / world);
+                        const wk = wt.sliceAxis0(try shards.get(try fmt(&b, "layers.{d}.attention.wk.weight", .{ms}), .bf16, &.{ kd, H }), rank * (kd / world), kd / world);
+                        const wv = wt.sliceAxis0(try shards.get(try fmt(&b, "layers.{d}.attention.wv.weight", .{ms}), .bf16, &.{ vd, H }), rank * (vd / world), vd / world);
+                        const wg = wt.sliceAxis0(try shards.get(try fmt(&b, "layers.{d}.attention.wo_gate.weight", .{ms}), .bf16, &.{ od, H }), rank * (od / world), od / world);
                         try bld.queueLbf11(&.{ wq, wk, wv, wg, wd, wb }, H, &blk.mixer.gdp.qkvg_fused);
                     }
-                    if (ex.b) |ew| blk.mixer.gdp.wo = .{ .exl3 = ew } else try bld.queueLbf11(&.{try shards.get(try fmt(&b, "layers.{d}.attention.wo.weight", .{ms}), .bf16, &.{ H, od })}, od, &blk.mixer.gdp.wo);
+                    if (ex.b) |ew| blk.mixer.gdp.wo = .{ .exl3 = ew } else {
+                        const wo = try shards.get(try fmt(&b, "layers.{d}.attention.wo.weight", .{ms}), .bf16, &.{ H, od });
+                        try bld.queueLbf11ColSlice(wo, rank * (od / world), od / world, od, &blk.mixer.gdp.wo);
+                    }
                 },
-                .dsa => try queueDsa(gpa, d, stream, h_stage, &c, try fmt(&b, "layers.{d}", .{ms}), spec.has_indexer, shards, &bld, &m.has_exl3, &blk.mixer.dsa),
+                .dsa => try queueDsa(gpa, d, stream, h_stage, &c, try fmt(&b, "layers.{d}", .{ms}), spec.has_indexer, shards, &bld, rank, world, &m.has_exl3, &blk.mixer.dsa),
             }
             switch (spec.ffn) {
                 .none => {},
                 .dense => {
                     const fs = spec.ffn_sub;
+                    const di_loc = c.dense_inter / world;
+                    const di_off = rank * di_loc;
                     blk.ffn_norm = try bld.rawTensor(try shards.get(try fmt(&b, "layers.{d}.ffn_norm.weight", .{fs}), .bf16, &.{H}));
                     blk.ffn_conn = try loadWideConn(shards, &bld, fs, "ffn", c.max_forget);
-                    const ex = try exl3_load.tryLoadDenseFfn(gpa, d, stream, &c, fs, shards, bld.owned, h_stage, &m.has_exl3);
-                    if (ex.a) |ew| blk.ffn.dense.w1 = .{ .exl3 = ew } else try bld.queueLbf11(&.{try shards.get(try fmt(&b, "layers.{d}.ffn.ffn.w1.weight", .{fs}), .bf16, &.{ c.dense_inter, H })}, H, &blk.ffn.dense.w1);
-                    if (ex.b) |ew| blk.ffn.dense.w2 = .{ .exl3 = ew } else try bld.queueLbf11(&.{try shards.get(try fmt(&b, "layers.{d}.ffn.ffn.w2.weight", .{fs}), .bf16, &.{ H, c.dense_inter })}, c.dense_inter, &blk.ffn.dense.w2);
+                    const ex = if (world == 1) try exl3_load.tryLoadDenseFfn(gpa, d, stream, &c, fs, shards, bld.owned, h_stage, &m.has_exl3) else exl3_load.PairExl3{};
+                    if (ex.a) |ew| blk.ffn.dense.w1 = .{ .exl3 = ew } else {
+                        const w1 = wt.sliceAxis0(try shards.get(try fmt(&b, "layers.{d}.ffn.ffn.w1.weight", .{fs}), .bf16, &.{ c.dense_inter, H }), di_off, di_loc);
+                        try bld.queueLbf11(&.{w1}, H, &blk.ffn.dense.w1);
+                    }
+                    if (ex.b) |ew| blk.ffn.dense.w2 = .{ .exl3 = ew } else {
+                        const w2 = try shards.get(try fmt(&b, "layers.{d}.ffn.ffn.w2.weight", .{fs}), .bf16, &.{ H, c.dense_inter });
+                        try bld.queueLbf11ColSlice(w2, di_off, di_loc, c.dense_inter, &blk.ffn.dense.w2);
+                    }
                 },
                 .moe => {
                     const fs = spec.ffn_sub;
                     blk.ffn_norm = try bld.rawTensor(try shards.get(try fmt(&b, "layers.{d}.ffn_norm.weight", .{fs}), .bf16, &.{H}));
                     blk.ffn_conn = try loadWideConn(shards, &bld, fs, "ffn", c.max_forget);
-                    try queueMoe(gpa, d, stream, h_stage, &c, try fmt(&b, "layers.{d}", .{fs}), true, shards, &bld, &m.has_exl3, &blk.ffn.moe);
+                    try queueMoe(gpa, d, stream, h_stage, &c, try fmt(&b, "layers.{d}", .{fs}), true, shards, &bld, rank, world, &m.has_exl3, &blk.ffn.moe);
                 },
             }
             m.ready += 1;
@@ -497,34 +453,27 @@ pub const Model = struct {
         const frl_sc = wt.precomputeReadSc(try wt.readBf16x3(shards, frl));
         const fnorm = try shards.get("norm.weight", .bf16, &.{H});
         const lmh = try shards.get("output.weight", .bf16, &.{ c.vocab, H });
-        const v_half: u32 = c.vocab / 2;
-        const half_bytes: usize = @as(usize, v_half) * H * 2;
-        var emb_lo_loc = emb;
-        emb_lo_loc.bytes = half_bytes;
-        emb_lo_loc.shape[0] = v_half;
-        var emb_hi_loc = emb;
-        emb_hi_loc.offset += half_bytes;
-        emb_hi_loc.bytes = emb.bytes - half_bytes;
-        emb_hi_loc.shape[0] = c.vocab - v_half;
-        var lmh_lo_loc = lmh;
-        lmh_lo_loc.bytes = half_bytes;
-        lmh_lo_loc.shape[0] = v_half;
-        var lmh_hi_loc = lmh;
-        lmh_hi_loc.offset += half_bytes;
-        lmh_hi_loc.bytes = lmh.bytes - half_bytes;
-        lmh_hi_loc.shape[0] = c.vocab - v_half;
+        const vp = try tp_mod.vocabPartition(c.vocab, rank, world);
+        const emb_lo_loc = wt.sliceAxis0(emb, 0, vp.half);
+        const emb_hi_loc = wt.sliceAxis0(emb, vp.half, c.vocab - vp.half);
+        const lmh_lo_loc = wt.sliceAxis0(lmh, 0, vp.half);
+        const lmh_hi_loc = wt.sliceAxis0(lmh, vp.half, c.vocab - vp.half);
         m.head = .{
-            .tok_emb_lo = try bld.rawTensor(emb_lo_loc),
-            .tok_emb_hi = try bld.rawTensor(emb_hi_loc),
-            .vocab_half = v_half,
+            .tok_emb_lo = if (!vp.sharded or rank == 0) try bld.rawTensor(emb_lo_loc) else .{},
+            .tok_emb_hi = if (!vp.sharded or rank == 1) try bld.rawTensor(emb_hi_loc) else .{},
+            .vocab_half = vp.half,
+            .emb_sharded = vp.sharded,
+            .lm_head_sharded = vp.sharded,
+            .vocab_off = vp.offset,
+            .vocab_local = vp.local,
             .read_logit = try bld.rawTensor(frl),
             .read_sc = frl_sc,
             .norm = try bld.rawTensor(fnorm),
             .lm_head_lo = undefined,
             .lm_head_hi = undefined,
         };
-        try bld.queueLbf11(&.{lmh_lo_loc}, H, &m.head.lm_head_lo);
-        try bld.queueLbf11(&.{lmh_hi_loc}, H, &m.head.lm_head_hi);
+        if (!vp.sharded or rank == 0) try bld.queueLbf11(&.{lmh_lo_loc}, H, &m.head.lm_head_lo);
+        if (!vp.sharded or rank == 1) try bld.queueLbf11(&.{lmh_hi_loc}, H, &m.head.lm_head_hi);
 
         if (opts.load_mtp and c.mtp != null) {
             m.mtp = .{
@@ -539,12 +488,15 @@ pub const Model = struct {
             };
             const ml = try shards.get("mtp_linear.weight", .bf16, &.{ H, 2 * H });
             try bld.queueLbf11(&.{ml}, 2 * H, &m.mtp.?.linear);
-            try queueDsa(gpa, d, stream, h_stage, &c, "mtp_layers.0", true, shards, &bld, &m.has_exl3, &m.mtp.?.dsa);
-            try queueMoe(gpa, d, stream, h_stage, &c, "mtp_layers.0", false, shards, &bld, &m.has_exl3, &m.mtp.?.moe);
+            try queueDsa(gpa, d, stream, h_stage, &c, "mtp_layers.0", true, shards, &bld, rank, world, &m.has_exl3, &m.mtp.?.dsa);
+            try queueMoe(gpa, d, stream, h_stage, &c, "mtp_layers.0", false, shards, &bld, rank, world, &m.has_exl3, &m.mtp.?.moe);
         }
 
         try bld.executeRaw(shards, stream, h_stage, cpu_stage);
         try bld.executeLbf11(shards, k, stream, h_stage, cpu_stage);
+        if (opts.load_vision) if (c.vision) |*vc| {
+            m.vision = try vision_mod.loadWeights(gpa, d, stream, &c, vc, shards, &m.owned, h_stage);
+        };
 
         // Slice fused LBF11 gate_down into zero-copy gate and down_proj views for prefill.
         for (m.blocks[0..m.ready]) |*blk| if (blk.ffn == .moe) {
@@ -562,7 +514,10 @@ pub const Model = struct {
             defer d_draft.free();
             var ps = try lbf11_mod.PackStage.init(gpa, d, k, stream, dv * (H >> 8));
             defer ps.deinit();
-            const built = try ps.buildAscii32kDraftHead(io, &m.owned, shards.dir, c.vocab, m.head.lm_head_lo.lbf11, m.head.lm_head_hi.lbf11, d_draft);
+            const built = if (m.head.lm_head_sharded)
+                try ps.buildAscii32kDraftHeadFromShards(io, &m.owned, shards, c.vocab, H, lmh, h_stage, d_draft)
+            else
+                try ps.buildAscii32kDraftHead(io, &m.owned, shards.dir, c.vocab, m.head.lm_head_lo.lbf11, m.head.lm_head_hi.lbf11, d_draft);
             m.head.draft_lm_head = built.head;
             m.head.draft_lut = built.lut;
         }
@@ -583,6 +538,7 @@ pub const Model = struct {
     }
 
     pub fn deinit(m: *Model) void {
+        if (m.vision) |*v| v.deinit(m.gpa);
         if (m.mtp) |*mtp| mtp.moe.freeExperts();
         for (m.blocks[0..m.ready]) |*blk| if (blk.ffn == .moe) blk.ffn.moe.freeExperts();
         m.owned.deinit();

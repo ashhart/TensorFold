@@ -99,6 +99,10 @@ pub fn open(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: [
     if (!forward.routed_act_fp32 and own.w.tfq6A8() > 0) {
         const m = own.w.config.moe;
         try own.k.tfq.?.reserveMoeXq(prompt_rows * m.topk, @max(m.latent, m.inter));
+        if (sm == 121 and o.tp == 2) {
+            const k = &own.k.tfq.?;
+            k.moe_prompt32 = try cuda.tfq6.moe_rt.tile.Functions.load(k);
+        }
     }
     // decode qmmf launches dependent (sm_90 on): each loads its weights while the kernel before ends, then waits for it
     own.k.lane.pdl = sm >= 90 and try @import("sys").environment.read(bool, "TF_ERNIE55_PDL", true);
@@ -110,6 +114,9 @@ pub fn open(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: [
     if (own.link) |l| own.m.peer = l.peer();
     if (o.tp == 2) own.m.bf16_prompt = @import("qmmf_bf16.zig").serving(&own.k.lane, ctx.d);
     if (o.tp == 2) own.m.bulk = @import("qmmf_bulk.zig").Bulk.serving(&own.k.lane, ctx);
+    if (own.m.peer) |p| if (try @import("sys").environment.read(bool, "TF_ERNIE55_L2PF", @import("l2pf_plan.zig").byDefault(sm))) {
+        own.m.l2 = try @import("l2pf.zig").L2pf.init(gpa, ctx.d, &own.w, .{ .world = o.tp, .index = p.rank });
+    };
     own.b = try backend.Ernie.init(gpa, &own.m, 1);
     errdefer own.b.deinit();
     if (o.rank == 0) own.b.link = own.link;
@@ -342,6 +349,7 @@ test "one rank or two, and a rank below the world" {
     try admit(1, 0);
     try admit(2, 0);
     try admit(2, 1);
+    try std.testing.expectError(error.Ernie55World, admit(3, 0));
     try std.testing.expectError(error.Ernie55World, admit(4, 0));
     try std.testing.expectError(error.BadRank, admit(2, 2));
     try std.testing.expectError(error.BadRank, admit(1, 1));

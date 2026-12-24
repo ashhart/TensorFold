@@ -908,6 +908,25 @@
           "expect": "equal"
         }
       ]
+    },
+    {
+      "name": "TF_METAL4",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": "1",
+      "host": "metal4-env-parser",
+      "selector": "zig/src/families/inkling2/metal/small_model.zig:471",
+      "alternatives": [
+        {
+          "value": null
+        },
+        {
+          "value": "0",
+          "expect": "equal"
+        }
+      ]
     }
   ],
   "non_selectors": [
@@ -965,6 +984,11 @@
       "name": "TF_INKLING2_METAL_DIR",
       "kind": "lenient",
       "reason": "Metal checkpoint/test fixture directory; it locates model data rather than forcing kernel arithmetic"
+    },
+    {
+      "name": "TF_INKLING2_PACK_VRAM",
+      "reason": "packs permanent CUDA Inkling-2-Mini boot and reserved device buffers via cuda.pack.Pack without selecting an alternate kernel path",
+      "kind": "environment"
     },
     {
       "name": "TF_INKLING2_PROMPT_ROWS",

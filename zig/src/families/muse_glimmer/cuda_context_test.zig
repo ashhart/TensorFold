@@ -46,11 +46,9 @@ test "DFlash context: real projection dispatch and surviving bytes match the ori
     dr.kc = &kc;
     dr.vc = &vc;
     dr.ring_size = Probe.chunk;
-    dr.ctx_graphs = @splat(null);
-    dr.ctx_graph_slot = @splat(0);
-    dr.ctx_graph_pos = @splat(0);
+    dr.ctx_graphs = .{};
     defer {
-        for (&dr.ctx_graphs) |*g| if (g.*) |*exec| exec.deinit();
+        dr.ctx_graphs.deinit();
         t.expectEqual(@as(usize, 0), p.live_graphs) catch @panic("context graph leaked");
     }
     const stream: cuda.Stream = .{ .d = &p.drv, .handle = null };

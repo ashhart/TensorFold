@@ -1,5 +1,6 @@
 """Unit tests for TP>1 rank-group receipt assembly and workload profiles (#6216)."""
 import argparse
+import hashlib
 import io
 import json
 from pathlib import Path
@@ -14,11 +15,12 @@ import perf_receipt_multi as prm
 
 BASE_SHA = "a" * 40
 HEAD_SHA = "b" * 40
+ABBA_SECONDS = {"base": (0, 3), "head": (1, 2)}  # when each arm's rounds start in base, head, head, base
 
 
 def make_group_record(rank_group, arm, tok_s, workload="prefill", concurrency=4,
                       world_size=2, base_sha=BASE_SHA, head_sha=HEAD_SHA,
-                      checkpoint_id="org/model@rev1", token_shift=0):
+                      checkpoint_id="org/model@rev1", token_shift=0, seconds=None):
     pack, pack_sha = pr.load_pack(pr.DEFAULT_PACK)
     prompts = {}
     for i, item in enumerate(pack["prompts"]):
@@ -55,8 +57,9 @@ def make_group_record(rank_group, arm, tok_s, workload="prefill", concurrency=4,
             "prompt_lengths": {pid: d["prompt_tokens"] for pid, d in prompts.items()},
         },
         "rounds": [
-            {"index": 0, "arm": arm, "agg_tok_s": tok_s, "prefill_tok_s": tok_s * 10, "median_ttft_s": 0.25 if arm == "base" else 0.12, "wall_s": 1.0},
-            {"index": 1, "arm": arm, "agg_tok_s": tok_s, "prefill_tok_s": tok_s * 10, "median_ttft_s": 0.25 if arm == "base" else 0.12, "wall_s": 1.0},
+            {"index": i, "arm": arm, "started_at_utc": f"2026-12-06T23:00:{sec:02d}.000000Z", "agg_tok_s": tok_s,
+             "prefill_tok_s": tok_s * 10, "median_ttft_s": 0.25 if arm == "base" else 0.12, "wall_s": 1.0}
+            for i, sec in enumerate(ABBA_SECONDS[arm] if seconds is None else seconds)
         ],
         "prompts": prompts,
     }
@@ -154,8 +157,24 @@ class MultiRankReceiptTests(unittest.TestCase):
             loaded = json.loads(out.read_text(encoding="utf-8"))
             self.assertEqual(prm.verify_assembled(loaded, expect_world_size=2, expect_workload="concurrent"), [])
 
+    def test_assemble_refuses_a_record_file_with_a_non_finite_number(self):
+        rec = make_group_record("g0", "head", 108.0)
+        del rec["record_sha256"]
+        with tempfile.TemporaryDirectory() as td:
+            p0, p1, out = Path(td) / "b.json", Path(td) / "h.json", Path(td) / "receipt.json"
+            p0.write_text(json.dumps(make_group_record("g0", "base", 100.0)), encoding="utf-8")
+            for bad, literal in ((float("nan"), "NaN"), (float("inf"), "Infinity"), (float("inf"), "1e999")):
+                with self.subTest(literal):
+                    rec["rounds"][0]["agg_tok_s"] = bad
+                    body = json.dumps(rec, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+                    forged = dict(rec, record_sha256=hashlib.sha256(body.encode("utf-8")).hexdigest())
+                    p1.write_text(json.dumps(forged).replace("Infinity", literal), encoding="utf-8")
+                    with self.assertRaises(ValueError):
+                        pr.main(["assemble", str(p0), str(p1), "--out", str(out)])
+                    self.assertFalse(out.exists())
+
     def test_record_group_skips_a_refused_logprobs_prompt_on_both_arms(self):
-        recs = [record_with_refusals(arm, lambda p: p.get("logprobs")) for arm in ("base", "head")]
+        recs = [record_with_refusals(arm, lambda p: p.get("logprobs")) for arm in ("base", "head", "head", "base")]
         lp = next(p["id"] for p in pr.load_pack()[0]["prompts"] if p.get("logprobs"))
         self.assertEqual(recs[0]["prompts"][lp], {"skipped": pr.SKIP_REASON})
         receipt = prm.assemble_rank_groups(recs)
@@ -175,6 +194,39 @@ class MultiRankReceiptTests(unittest.TestCase):
         base["record_sha256"] = pr.sha256_bytes(pr.canonical_json(base))
         with self.assertRaises(ValueError):
             prm.assemble_rank_groups([base, make_group_record("g0", "head", 110.0)])
+
+    def test_assemble_lists_the_launches_rounds_in_the_order_they_ran(self):
+        runs = [("base", 100.0, 5), ("head", 110.0, 20), ("head", 112.0, 40), ("base", 101.0, 55)]
+        recs = [make_group_record("tp2", arm, tok_s, seconds=(sec,)) for arm, tok_s, sec in runs]
+        receipt = prm.assemble_rank_groups([recs[2], recs[3], recs[0], recs[1]])
+        self.assertEqual([(r["arm"], r["agg_tok_s"], int(r["started_at_utc"][17:19])) for r in receipt["rounds"]], runs)
+        self.assertEqual(receipt["order"], ["base", "head", "head", "base"])
+        self.assertEqual(receipt["summary"]["mean_base_tok_s"], 100.5)
+        digests = receipt["rank_group_digests"]
+        self.assertEqual([digests[k] for k in ("tp2:base", "tp2:head", "tp2:head:2", "tp2:base:2")],
+                         [r["record_sha256"] for r in recs])
+        self.assertEqual(prm.verify_assembled(receipt, expect_world_size=2), [])
+
+    def test_assemble_refuses_rounds_that_did_not_alternate(self):
+        for base, head in (((0, 1), (2, 3)), ((2, 3), (0, 1)), ((0,), (1,)), ((0, 3, 4), (1, 2))):
+            with self.subTest(base=base, head=head):
+                recs = [make_group_record("tp2", "base", 100.0, seconds=base),
+                        make_group_record("tp2", "head", 110.0, seconds=head)]
+                with self.assertRaisesRegex(ValueError, "ran (base|head), "):
+                    prm.assemble_rank_groups(recs)
+
+    def test_assemble_refuses_a_round_without_its_time(self):
+        base = make_group_record("tp2", "base", 100.0)
+        del base["record_sha256"], base["rounds"][0]["started_at_utc"]
+        base["record_sha256"] = pr.sha256_bytes(pr.canonical_json(base))
+        with self.assertRaisesRegex(ValueError, "started_at_utc"):
+            prm.assemble_rank_groups([base, make_group_record("tp2", "head", 110.0)])
+
+    def test_assemble_refuses_two_launches_of_an_arm_with_different_tokens(self):
+        recs = [make_group_record("tp2", "base", 100.0, seconds=(0,)), make_group_record("tp2", "head", 110.0),
+                make_group_record("tp2", "base", 100.0, seconds=(3,), token_shift=7)]
+        with self.assertRaisesRegex(ValueError, "base token_sha256 divergence"):
+            prm.assemble_rank_groups(recs)
 
     def test_verify_assembled_rejects_bool_world_size_null_sections_and_bad_digests(self):
         recs = [make_group_record("g0", "base", 100.0), make_group_record("g0", "head", 110.0)]

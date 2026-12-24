@@ -8,12 +8,13 @@ const index = @import("metal_index.zig");
 const engram = @import("engram.zig");
 pub const snapshot = @import("serve_snapshot.zig");
 pub const snapshot_layout = @import("serve_snapshot_layout.zig");
+pub const cache_slots = @import("cache_slots.zig");
 const be = lanes.backend;
 
 pub const key_width = 576; // BF16 words in a latent KV slot: 512 latent + 64 rope
 pub const window: u32 = 512; // the sliding layers' keys
 pub const prompt_rows: u32 = 512; // a prompt chunk's rows
-pub const max_window: u32 = 6; // the pending row and DFly2's five drafts
+pub const max_window = cache_slots.max_window;
 pub const draft_stride: u32 = 2560; // a draft row's keys at most: a recalled list (2,048) and its own rows
 
 pub const Options = struct {
@@ -93,7 +94,7 @@ pub const Metal = struct {
     follow: ?mtl.ResidencySet.Follow = null,
 
     pub fn init(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, options: Options) !*Metal {
-        if (options.capacity < 2048 or options.capacity % 512 != 0 or options.capacity / 4 > 65536) return error.BadHy4Capacity;
+        try cache_slots.check(options.capacity);
         const out = try gpa.create(Metal);
         errdefer gpa.destroy(out);
         const device = try mtl.Device.init();

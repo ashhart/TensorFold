@@ -2,6 +2,7 @@
 const std = @import("std");
 const mtl = @import("metal");
 const api = @import("engine_api");
+const vision_bridge = api.vision_bridge;
 const tf = @import("tensorfold");
 const fl = tf.uocr;
 const lanes = tf.lanes;
@@ -70,8 +71,7 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
 /// Info.vision's prepare (on the HTTP thread): a page's views, gundam tiles when they fit `max_tokens`.
 fn prepareImage(ctx: *anyopaque, a: std.mem.Allocator, bytes: []const u8, max_tokens: u32) anyerror!api.PreparedImage {
     const h: *Host = @ptrCast(@alignCast(ctx));
-    const p = try h.model.prepare(a, bytes, max_tokens);
-    return .{ .pixels = p.pixels, .gh = p.gh, .gw = p.gw, .tokens = p.tokens, .hash = p.hash };
+    return vision_bridge.preparedImage(try h.model.prepare(a, bytes, max_tokens));
 }
 
 test "Unlimited-OCR-2 refuses a named --parallel above one before reading the checkpoint" {

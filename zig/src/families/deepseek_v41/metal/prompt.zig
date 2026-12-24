@@ -16,7 +16,10 @@ const prep = @import("vision_prep.zig");
 const pp = @import("prompt_prof.zig");
 const pc = @import("prompt_chunk.zig");
 const pe = @import("prompt_engram.zig");
-const Chunk = pc.Chunk;
+const psets = @import("prompt_sets.zig");
+const pre_mod = @import("w12a_engram_preissue.zig");
+const eng_st = @import("engram_safetensors.zig");
+pub const Chunk = pc.Chunk;
 
 const Config = host.config.Config;
 const ced = host.ced;
@@ -35,6 +38,8 @@ pub const score_rows: u32 = 128;
 pub const Opts = struct {
     /// rows a chunk carries (encoder and decoder passes alike)
     chunk: u32 = 4096,
+    /// wider chunk used while a single slot is active alone (`0`: keep `chunk`)
+    solo_chunk: u32 = 0,
     /// the cone's kept rows: the last layer's outputs the head and drafting read (at least the ring's spare rows + 1)
     kept: u32 = 128,
     /// logits rows and DSpark tap rows at the prompt's end
@@ -100,6 +105,8 @@ const Stage = struct { tail: *const Tail, a: u32, b: u32, set: usize };
 
 pub const Prompt = struct {
     o: Opts,
+    max_chunk: u32,
+    active_chunk: u32,
     d: u32,
     s: Scratch,
     b: Bufs,
@@ -116,6 +123,9 @@ pub const Prompt = struct {
     stage: ?Stage = null,
     /// calls whose first chunk's inputs the previous call prepared (`stage`)
     stage_hits: u64 = 0,
+    /// which chunk each set's ids and Engram rows are (a write into a set another chunk filled rewrites it whole)
+    held: [2]psets.Held = .{ .{}, .{} },
+    last: [2]?Chunk = .{ null, null },
     /// each set's Engram row ids of every layer ([rows][cols], one hash pass a chunk), then the hashes' scratch
     ix: []i64 = &.{},
 
@@ -127,16 +137,18 @@ pub const Prompt = struct {
         const d = try check(c);
         if (o.chunk == 0 or o.head_rows == 0 or o.head_rows > keptOf(c, o) or o.taps_rows > c.window) return error.BadRows;
         if (c.layers > 64) return error.TooManyLayers;
-        var s = try Scratch.init(device, c, o.chunk, o.ix_rows, limit);
+        const max_chunk = @max(o.chunk, o.solo_chunk);
+        var s = try Scratch.init(device, c, max_chunk, o.ix_rows, limit);
         errdefer s.deinit();
         if (with_tfq6) try s.initTfq6(device, c);
-        var b = try Bufs.init(device, c, o.chunk, @max(o.head_rows, score_rows), o.taps_rows);
+        var b = try Bufs.init(device, c, max_chunk, @max(o.head_rows, score_rows), o.taps_rows);
         errdefer b.deinit();
-        const ix = try std.heap.page_allocator.alloc(i64, 3 * @as(usize, o.chunk) * c.engram_layers.len * c.hashCols());
-        return .{ .o = o, .d = d, .s = s, .b = b, .ix = ix };
+        const ix = try std.heap.page_allocator.alloc(i64, 4 * @as(usize, max_chunk) * c.engram_layers.len * c.hashCols());
+        return .{ .o = o, .max_chunk = max_chunk, .active_chunk = o.chunk, .d = d, .s = s, .b = b, .ix = ix };
     }
 
     pub fn deinit(p: *Prompt) void {
+        Chunk.releaseAll(&p.last);
         p.s.deinit();
         p.b.deinit();
         std.heap.page_allocator.free(p.ix);
@@ -161,9 +173,15 @@ pub const Prompt = struct {
 
     /// The prepared next chunk is dropped if it was `tail`'s (that slot's prompt ended or restarts).
     pub fn forget(p: *Prompt, tail: *const Tail) void {
-        if (p.stage) |st| if (st.tail == tail) {
-            p.stage = null;
-        };
+        const prepared = p.stage orelse return;
+        if (prepared.tail == tail) p.stage = null;
+    }
+
+    /// The slot's rows restarted: its input sets hold nothing, and the command buffers that last read them go.
+    pub fn rewind(p: *Prompt) void {
+        p.stage = null;
+        p.held = .{ .{}, .{} };
+        Chunk.releaseAll(&p.last);
     }
 
     /// Encoder chunks over [tail.end, upto): the next chunk fills ahead; an unstaged one between its command buffers.
@@ -179,32 +197,58 @@ pub const Prompt = struct {
         };
         p.stage = null;
         const from = tail.end;
+        errdefer Chunk.settleAll(&p.last); // a failed call leaves no set this call wrote with a chunk still running
+        // Engram prefetches of the chunks after the first, hashed and issued ahead on their own thread
+        var pre = pre_mod.PreIssuer.init(env.c, env.lookup, hist, p.images, p.o.chunk, from, upto);
+        defer pre.deinit();
+        var chunk_idx: u32 = 0;
         while (tail.end < upto) {
             const a = tail.end;
             const b = try p.chunkEnd(a, upto);
-            const late: ?Late = if (staged) null else .{ .set = cur, .m = p.segRows(b - a), .n = b - a };
-            if (late) |l| try p.prepIds(env, hist, a, b, l);
+            const late: ?Late = if (staged) null else .{ .key = .{ .tail = tail, .a = a, .n = b - a }, .set = cur, .m = p.segRows(b - a), .n = b - a };
             staged = false;
             const pool = mtl.objc.Pool.push();
             defer pool.pop();
-            const te = now();
-            const filled = p.prof.prep_ns;
-            var ch = try p.encoderChunk(env, slot, tail, a, b, cur, late);
-            p.prof.enc_ns += (now() - te) - (p.prof.prep_ns - filled);
+            try Chunk.settle(&p.last, cur); // before any write into the set, staged, filled ahead or cold
+            // the set the next chunk fills ahead (maybe on the prep thread) is waited out before it is written
+            try Chunk.settle(&p.last, 1 - cur);
+            if (late) |l| try p.prepIds(env, hist, a, b, l);
+            if (chunk_idx == 0 and b < upto) {
+                if (env.lookup) |lk| if (eng_st.SafetensorsRows.isAsyncSafe(lk.source)) pre.start(env.lookup, b);
+            } else pre.allowMore(chunk_idx + pre_mod.lookahead_chunks);
+            chunk_idx += 1;
             var ahead: anyerror!void = {};
             // the next chunk of this call, else the next call's first, that call taking as many rows as this one
             const lim: u32 = if (b < upto) upto else @intCast(@min(hist.len, b + (upto - from)));
             var nb: u32 = b;
+            var bg: PrepBg = .{ .arg = .{ .p = p, .env = env, .hist = hist, .a = b, .b = b, .set = 1 - cur, .tail = tail, .pre = if (pre.thread != null and b < upto) &pre else null } };
+            var use_bg = false;
             if (b < lim) {
                 if (p.chunkEnd(b, lim)) |e| {
                     nb = e;
-                    ahead = p.prepTimed(env, hist, b, nb, 1 - cur);
+                    bg.arg.b = nb;
+                    use_bg = (nb - b) >= 1024;
                     staged = true;
                 } else |err| ahead = err;
             }
+            defer if (use_bg) {
+                _ = bg.join() catch {};
+            };
+            if (use_bg and (late == null or env.c.engram_layers.len == 0)) bg.start();
+            const te = now();
+            const filled = p.prof.prep_ns;
+            var ch = try p.encoderChunk(env, slot, tail, a, b, cur, late, if (use_bg) &bg else null);
+            p.prof.enc_ns += (now() - te) - (p.prof.prep_ns - filled);
+            if (b < lim and !use_bg and nb > b) ahead = p.prepTimedInto(env, hist, b, nb, 1 - cur, tail, &p.prof, if (pre.thread != null and nb <= upto) &pre else null);
             const t0 = now();
             const ran = ch.wait();
             p.prof.stall_ns += now() - t0;
+            if (use_bg) {
+                if (!bg.started) bg.start();
+                ahead = bg.join();
+                p.prof.mergePrep(&bg.arg.prof);
+                use_bg = false;
+            }
             try ran;
             p.prof.gpu_s += ch.gpuSeconds();
             p.prof.enc_late_s += ch.lateSeconds();
@@ -223,39 +267,43 @@ pub const Prompt = struct {
         return if (m == 0 or m >= rows) 0 else m;
     }
 
-    /// The end of the chunk starting at `a`: `chunk` rows, cut so an image's span runs inside one chunk.
+    /// Active rows, capped at 8192 for a cold first chunk through 40K, with image spans kept whole.
     fn chunkEnd(p: *const Prompt, a: u32, upto: u32) !u32 {
-        var b = @min(upto, a + p.o.chunk);
+        const step: u32 = if (a == 0 and upto <= 40960 and p.active_chunk > 8192) 8192 else p.active_chunk;
+        var b = @min(upto, a + step);
         if (p.images) |im| b = try im.chunkEnd(a, b);
         if (b > upto) return error.ImageSpanSplit;
         return b;
     }
 
     /// Commits the chunk [a, b) reading input set `set` (its ids written; its Engram rows too unless `late`).
-    fn encoderChunk(p: *Prompt, env: Env, slot: *const kv.Slot, tail: *const Tail, a: u32, b: u32, set: usize, late: ?Late) !Chunk {
-        const c = env.c;
-        try p.s.writeRows(c, a, b - a, tail.cap, 0);
+    fn encoderChunk(p: *Prompt, env: Env, slot: *const kv.Slot, tail: *const Tail, a: u32, b: u32, set: usize, late: ?Late, next_bg: ?*PrepBg) !Chunk {
+        try p.s.writeRows(env.c, a, b - a, tail.cap, 0);
         p.imageFlags(a, b);
         p.b.use(set);
         var ch: Chunk = .{};
         ch.open(env.queue);
-        const done = p.encoderPass(env, slot, tail, &ch, a, b, late);
+        const done = p.encoderPass(env, slot, tail, &ch, a, b, late, next_bg);
         if (done) |_| ch.close() else |_| ch.abandon();
+        // the record outlives this chunk's autorelease pool: it owns its buffers until a settle lets them go
+        p.last[set] = if (ch.n > 0) ch.keep() else null;
         try done;
         return ch;
     }
 
     /// The chunk's ids (image positions embed the image token, the Engram gate shuts there) and Engram rows.
-    fn prepTimed(p: *Prompt, env: Env, hist: []const u32, a: u32, b: u32, set: usize) !void {
-        try p.writeIds(env, hist, a, b, set);
+    fn prepTimedInto(p: *Prompt, env: Env, hist: []const u32, a: u32, b: u32, set: usize, tail: *const Tail, prof: *Prof, pre: ?*pre_mod.PreIssuer) !void {
+        try psets.writeIds(p, env, &p.held, hist, a, b, .{ .tail = tail, .a = a, .n = b - a }, set);
         if (env.c.engram_layers.len == 0) return;
         const t0 = now();
         try p.hashRows(env, hist, a, b, set);
-        p.prof.prep_ns += now() - t0;
-        for (0..env.c.engram_layers.len) |li| try p.rowsTimed(env, set, li, 0, b - a);
+        prof.prep_ns += now() - t0;
+        const already = if (pre) |pr| (b <= pr.upto and pr.waitIssued(b)) else false;
+        if (!already) for (1..env.c.engram_layers.len) |li| p.issue(env, set, li, 0, b - a);
+        for (0..env.c.engram_layers.len) |li| try psets.rowsTimedInto(p, env, &p.held, set, li, 0, b - a, prof);
     }
 
-    fn encoderPass(p: *Prompt, env: Env, slot: *const kv.Slot, tail: *const Tail, ch: *Chunk, a: u32, b: u32, late: ?Late) !void {
+    fn encoderPass(p: *Prompt, env: Env, slot: *const kv.Slot, tail: *const Tail, ch: *Chunk, a: u32, b: u32, late: ?Late, next_bg: ?*PrepBg) !void {
         const c = env.c;
         const rows = b - a;
         const x = p.px(env, slot, a, b);
@@ -268,18 +316,25 @@ pub const Prompt = struct {
         }
         var i: u32 = 0;
         var mark: usize = 0;
+        var eng_done: usize = 0;
         while (i < p.d) : (i += 1) {
             const w = &env.model.layers[i];
             if (w.layer != i) return error.LayerOrder;
             const at = i % 2;
             if (std.mem.indexOfScalar(u32, c.engram_layers.items(), w.layer)) |li| {
                 if (late) |l| {
-                    if (l.m > 0 and li == pe.firstEngram(c)) {
-                        i = try p.runs(env, slot, ch, a, b, l, li, i);
-                        continue;
+                    const ran = l.m > 0 and li == pe.firstEngram(c);
+                    if (ran) i = try p.runs(env, slot, ch, a, b, l, li, i) else try p.between(env, ch, l, li, 0, rows);
+                    eng_done += 1;
+                    if (next_bg) |bg| {
+                        if (eng_done == c.engram_layers.len) {
+                            bg.start();
+                        } else if (eng_done == 1 and bg.arg.pre == null) {
+                            p.hashRows(env, bg.arg.hist, bg.arg.a, bg.arg.b, bg.arg.set) catch {};
+                            p.issue(env, bg.arg.set, li, 0, bg.arg.b - bg.arg.a);
+                        }
                     }
-                    // the layers before run while this layer's rows are read and written
-                    try p.between(env, ch, l, li, 0, rows);
+                    if (ran) continue;
                 }
                 try ch.room(env.queue);
                 mark = ch.used();
@@ -309,12 +364,10 @@ pub const Prompt = struct {
         ch.close();
         if (ch.n == Chunk.cap) try ch.flush();
         if (p.prof.first_ns == 0) p.prof.first_ns = now() - p.prof.t0;
-        if (li == pe.firstEngram(c) and r0 == 0) {
-            // the chunk's first commit is out: the rest of this layer's reads, then the other layers', queue
-            if (l.m > 0) p.issue(env, l.set, li, l.m, l.n);
-            for (0..c.engram_layers.len) |lj| if (lj != li) p.issue(env, l.set, lj, 0, l.n);
-        }
-        try p.rowsTimed(env, l.set, li, r0, r1);
+        const first0 = li == pe.firstEngram(c) and r0 == 0;
+        try psets.rowsTimed(p, env, &p.held, l.set, li, r0, r1);
+        if (first0 and l.m > 0) p.issue(env, l.set, li, l.m, l.n);
+
         ch.open(env.queue);
     }
 
@@ -355,8 +408,8 @@ pub const Prompt = struct {
         if (n - st > tail.cap or st < f) return error.TailShort;
         const wmin: u32 = if (p.o.isReplay() and st > f) st else 0;
         var a = st;
-        while (a < n) : (a = @min(n, a + p.o.chunk)) {
-            try p.decoderChunk(env, slot, tail, a, @min(n, a + p.o.chunk), wmin);
+        while (a < n) : (a = @min(n, a + p.active_chunk)) {
+            try p.decoderChunk(env, slot, tail, a, @min(n, a + p.active_chunk), wmin);
         }
         p.publishTaps(c, slot);
         tail.done = n;
@@ -505,90 +558,40 @@ pub const Prompt = struct {
     fn prepIds(p: *Prompt, env: Env, hist: []const u32, a: u32, b: u32, l: Late) !void {
         const t0 = now();
         defer p.prof.prep_ns += now() - t0;
-        try p.writeIds(env, hist, a, b, l.set);
+        try psets.writeIds(p, env, &p.held, hist, a, b, l.key, l.set);
         const c = env.c;
         if (c.engram_layers.len == 0) return;
         try p.hashRows(env, hist, a, b, l.set);
-        p.issue(env, l.set, pe.firstEngram(c), 0, if (l.m > 0) l.m else b - a);
+        // a set that already carries this layer's rows of this chunk prefetches none
+        const held = l.m == 0 and p.held[l.set].isChunk(l.key) and p.held[l.set].holds(pe.firstEngram(c), b - a, psets.rowDigest(p, env, l.set, pe.firstEngram(c), b - a));
+        p.issue(env, l.set, pe.firstEngram(c), 0, if (l.m > 0) l.m else if (held) 0 else b - a);
+        for (0..c.engram_layers.len) |lj| if (lj != pe.firstEngram(c)) p.issue(env, l.set, lj, 0, b - a);
         if (p.prof.issue_ns == 0) p.prof.issue_ns = now() - t0;
     }
 
-    /// Set `set`'s Engram rows' ids of every layer for the chunk [a, b), one hash pass.
     fn hashRows(p: *Prompt, env: Env, hist: []const u32, a: u32, b: u32, set: usize) !void {
-        const c = env.c;
-        const l = env.lookup orelse return error.EngramLookupMissing;
-        const L = c.engram_layers.len;
-        if (l.host.layer_ids.len != L) return error.EngramLayers;
-        var outs: [host.engram_host.max_layers][]i64 = undefined;
-        for (outs[0..L], 0..) |*o, hl| o.* = p.ixOf(c, set, hl, b - a);
-        const hs = p.ix[2 * @as(usize, p.o.chunk) * L * c.hashCols() ..][0 .. @as(usize, b - a) * L * c.hashCols()];
-        try l.host.shardIndexAll(hist[a..b], hist[a -| (c.engram_max_ngram - 1)..a], 0, 1, hs, outs[0..L]);
+        return pe.hashRows(p.ix, p.max_chunk, env.c, env.lookup, hist, a, b, set);
     }
 
     /// Host layer index `hl`'s ids of set `set`'s first `n` rows.
-    fn ixOf(p: *const Prompt, c: *const Config, set: usize, hl: usize, n: u32) []i64 {
-        const per = @as(usize, p.o.chunk) * c.hashCols();
-        return p.ix[(set * c.engram_layers.len + hl) * per ..][0 .. @as(usize, n) * c.hashCols()];
+    pub fn ixOf(p: *const Prompt, c: *const Config, set: usize, hl: usize, n: u32) []i64 {
+        return pe.ixOf(p.ix, p.max_chunk, c, set, hl, n);
     }
 
     /// Starts reading Engram layer index `li`'s rows of set `set`'s rows [r0, r1); a failure is only logged.
     fn issue(p: *const Prompt, env: Env, set: usize, li: usize, r0: u32, r1: u32) void {
-        const l = env.lookup orelse return;
-        const s = l.source orelse return;
-        const hl = pe.hostIndex(l, env.c, li) orelse return;
-        const C = env.c.hashCols();
-        s.vtable.issue(s.ptr, hl, p.ixOf(env.c, set, hl, r1)[r0 * C ..]) catch |e| if (!@import("builtin").is_test) std.log.scoped(.dsv41).warn("engram: prefetch of layer {d} failed ({t})", .{ env.c.engram_layers.items()[li], e });
-    }
-
-    fn rowsTimed(p: *Prompt, env: Env, set: usize, li: usize, r0: u32, r1: u32) !void {
-        const t0 = now();
-        const s0 = pp.statsOf(env.lookup);
-        defer {
-            const dt = now() - t0;
-            p.prof.prep_ns += dt;
-            p.prof.eng[li].add(dt, s0, pp.statsOf(env.lookup), @as(u64, r1 - r0) * env.c.hashCols());
-        }
-        return p.engramRows(env, set, li, r0, r1);
-    }
-
-    fn writeIds(p: *const Prompt, env: Env, hist: []const u32, a: u32, b: u32, set: usize) !void {
-        const ids = hist[a..b];
-        const st = &p.b.sets[set];
-        const emb: []u32 = @alignCast(std.mem.bytesAsSlice(u32, p.b.bytes(st.ids, 4 * ids.len)));
-        const mask = p.b.bytes(st.mask, ids.len);
-        for (ids, emb, mask) |id, *o, *m| {
-            const image = prep.isVid(id);
-            if (image and p.images == null) return error.BadToken;
-            if (!image and id >= env.c.vocab) return error.BadToken;
-            o.* = if (image) p.images.?.embed_id else id;
-            m.* = @intFromBool(!image);
-        }
-    }
-
-    /// Engram layer index `li`'s rows of set `set`'s rows [r0, r1) (their ids from `hashRows`) into the set.
-    fn engramRows(p: *const Prompt, env: Env, set: usize, li: usize, r0: u32, r1: u32) !void {
-        const c = env.c;
-        const l = env.lookup orelse return error.EngramLookupMissing;
-        const K = c.hashCols() * c.engram_head_dim;
-        const all: []u16 = @alignCast(std.mem.bytesAsSlice(u16, p.b.bytes(p.b.sets[set].rows[li], 2 * @as(usize, r1) * K)));
-        const out = all[r0 * K ..];
-        const hl = pe.hostIndex(l, c, li) orelse return error.NotEngram;
-        const idx = p.ixOf(c, set, hl, r1)[r0 * c.hashCols() ..];
-        const s = l.source orelse return host.engram_host.indexRows(idx, c.engram_head_dim, out);
-        try s.vtable.rows(s.ptr, hl, idx, c.engram_head_dim, out);
+        pe.issue(p.ix, p.max_chunk, env.c, env.lookup, set, li, r0, r1);
     }
 };
 
 /// A cold chunk of `n` rows in input set `set`: its Engram rows fill late; `m` > 0: its first Engram span in two runs.
-const Late = struct { set: usize, m: u32, n: u32 };
+const Late = struct { key: psets.Key, set: usize, m: u32, n: u32 };
+const PrepArg = struct { p: *Prompt, env: Env, hist: []const u32, a: u32, b: u32, set: usize, tail: *const Tail, pre: ?*pre_mod.PreIssuer = null, prof: Prof = .{} };
+fn prepRun(arg: *PrepArg) anyerror!void {
+    return arg.p.prepTimedInto(arg.env, arg.hist, arg.a, arg.b, arg.set, arg.tail, &arg.prof, arg.pre);
+}
+const PrepBg = pc.BgJob(PrepArg, prepRun);
 
-test "the cone's rows by layer under the release config: kept 128, the ring's spare rows" {
-    const c: Config = .{};
-    const o: Opts = .{};
-    try std.testing.expectEqual(@as(u32, 128), keptOf(&c, o));
-    try std.testing.expectEqual(@as(u32, 17), keptOf(&c, .{ .kept = 1 }));
-    try std.testing.expectEqual(@as(u32, 128 + 20 * 127), try tailRows(&c, o));
-    try std.testing.expectEqual(@as(u32, 128), try tailRows(&c, .{ .replay = true }));
-    try std.testing.expectEqual(@as(u32, 20), try check(&c));
-    _ = @import("prefill_mode.zig");
+test {
+    _ = @import("prompt_test.zig");
 }

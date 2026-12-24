@@ -23,6 +23,11 @@ const whole = ctx_.whole;
 
 /// hn and hq [rows][hidden] to aout [rows][hidden]: q, window key, compressor and indexer in barrier-separated waves.
 pub fn encode(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer) !void {
+    return encodeWithFin(x, e, w, null);
+}
+
+/// `encode` with an optional pending attention hc mix finish that rides concurrently in the q_norm/kv wave.
+pub fn encodeWithFin(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer, fin: ?f.Mix) !void {
     const c = x.c;
     const s = x.s;
     const gp = &x.p.glue;
@@ -67,46 +72,80 @@ pub fn encode(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer) !vo
         }
     }
     if (!batched) {
-        try x.linWave(e, s.hq, w, .wq_a, s.qa);
-        try x.linWave(e, s.hq, w, .wkv, s.kv);
+        if (x.p.fp8_dec != null and w.x3 == null) {
+            try x.projDual(e, s.hq, ctx_.fp8Of(w, .wq_a) orelse return error.MissingProjection, s.qa, ctx_.fp8Of(w, .wkv) orelse return error.MissingProjection, s.kv);
+        } else {
+            try x.linWave(e, s.hq, w, .wq_a, s.qa);
+            try x.linWave(e, s.hq, w, .wkv, s.kv);
+        }
         if (kv_src) try compressIn(x, e, w, ratio);
     }
     if (ix_src) try g.mv(gp, e, s.hn, w.ix_wp.?, s.ixw, R, c.hidden, c.index_heads, false);
     e.barrier();
     // q_norm; the window key (kv_norm, RoPE, act_quant) into both mirror slots of the ring; the ratio-2 pool
-    try f.normq(&x.p.fused, e, cv(f.Ref, s.qa), cv(f.Ref, w.q_norm), cv(f.Ref, s.qr), cv(f.Ref, s.qrq), R, c.q_lora, c.eps);
-    if (tab) |t| try each.kv(x, e, w, t) else for (segs) |*px| {
-        const region = &px.slot.regions[l];
-        const k: f.Kv = .{
-            .kv = cv(f.Ref, px.row(s.kv, D * 2)),
-            .w = cv(f.Ref, w.kv_norm),
-            .kvn = cv(f.Ref, px.row(s.kvn, D * 2)),
-            .kvr = cv(f.Ref, px.row(s.kvr, D * 2)),
-            .kvq = cv(f.Ref, px.row(s.kvq, D * 2)),
-            .ring = .{ .buf = region.window },
-            .pos = cv(f.Ref, px.meta(Meta.pos)),
-            .table = cv(f.Ref, table),
-            .dest = cv(f.Ref, px.metaRow(Meta.wdest, 2)),
-            .reps = 2,
-        };
-        try f.kv(&x.p.fused, e, k, px.rows, D, c.eps);
+    if (x.p.decode_fused != null and c.q_lora <= 1280 and c.q_lora % 32 == 0 and D == 512 and (tab != null or segs.len == 1)) {
+        if (tab) |t| each.normqKv(x, e, w, t) else {
+            const px = &segs[0];
+            const nk: pipelines.decode_fused.NormKv = .{
+                .qa = s.qa,
+                .qw = w.q_norm,
+                .qr = s.qr,
+                .qrq = s.qrq,
+                .kv = px.row(s.kv, D * 2),
+                .kvw = w.kv_norm,
+                .kvn = px.row(s.kvn, D * 2),
+                .kvr = px.row(s.kvr, D * 2),
+                .kvq = px.row(s.kvq, D * 2),
+                .win = .{ .buf = px.slot.regions[l].window },
+                .pos = px.meta(Meta.pos),
+                .table = table,
+                .dest = px.metaRow(Meta.wdest, 2),
+                .reps = 2,
+            };
+            pipelines.decode_fused.normqKv(&x.p.decode_fused.?, e, nk, R, c.q_lora, D, c.eps);
+        }
+    } else {
+        try f.normq(&x.p.fused, e, cv(f.Ref, s.qa), cv(f.Ref, w.q_norm), cv(f.Ref, s.qr), cv(f.Ref, s.qrq), R, c.q_lora, c.eps);
+        if (tab) |t| try each.kv(x, e, w, t) else for (segs) |*px| {
+            const region = &px.slot.regions[l];
+            const k: f.Kv = .{
+                .kv = cv(f.Ref, px.row(s.kv, D * 2)),
+                .w = cv(f.Ref, w.kv_norm),
+                .kvn = cv(f.Ref, px.row(s.kvn, D * 2)),
+                .kvr = cv(f.Ref, px.row(s.kvr, D * 2)),
+                .kvq = cv(f.Ref, px.row(s.kvq, D * 2)),
+                .ring = .{ .buf = region.window },
+                .pos = cv(f.Ref, px.meta(Meta.pos)),
+                .table = cv(f.Ref, table),
+                .dest = cv(f.Ref, px.metaRow(Meta.wdest, 2)),
+                .reps = 2,
+            };
+            try f.kv(&x.p.fused, e, k, px.rows, D, c.eps);
+        }
     }
     if (kv_src and ratio != 1) {
         if (tab) |t| each.pool(x, e, t) else pool(x, e, w, segs);
     }
     e.barrier();
-    // wq_b and the index queries' wq_b on the q latent; the compressed latent's norm
-    try x.linWave(e, s.qrq, w, .wq_b, s.q);
-    if (ix_src) try x.linWave(e, s.qrq, w, .ix_wq_b, s.ixq);
+    if (fin) |m| f.mixFinish(&x.p.fused, e, m, R);
+    // wq_b (+ ix_wq_b) by `proj`, then RoPE: the fused FP8 kernels' trees change with the row count (#11182)
+    const cpos = x.byRatio(Meta.cpos, if (ratio > 0) ratio else 1);
+    if (ix_src and x.p.fp8_dec != null and w.x3 == null) {
+        try x.projDual(e, s.qrq, ctx_.fp8Of(w, .wq_b) orelse return error.MissingProjection, s.q, ctx_.fp8Of(w, .ix_wq_b) orelse return error.MissingProjection, s.ixq);
+    } else {
+        try x.linWave(e, s.qrq, w, .wq_b, s.q);
+        if (ix_src) try x.linWave(e, s.qrq, w, .ix_wq_b, s.ixq);
+    }
     if (kv_src) g.rmsnorm(gp, e, s.lat, w.comp_norm.?, s.latn, R, D, c.eps);
     e.barrier();
-    // RoPE on each head's last 64 dims, the index queries' RoPE; the latent's index key and its RoPE
     try g.rope(gp, e, s.q, s.qrope, pos, table, R, c.heads, D, @intCast(x.tables.positions));
     if (ix_src) try g.rope(gp, e, s.ixq, s.ixqr, pos, table, R, c.index_heads, c.index_dim, @intCast(x.tables.positions));
-    const cpos = x.byRatio(Meta.cpos, if (ratio > 0) ratio else 1);
     if (kv_src) {
         const wk: ?weights.X3Matrix = if (w.x3) |*m| m.m.ix_wk else null;
-        if (wk) |v| try x.x3Proj(e, v, s.latn, s.ik, false) else try g.mv(gp, e, s.latn, w.ix_wk orelse return error.MissingProjection, s.ik, R, D, c.index_dim, false);
+        if (wk) |v| try x.x3Proj(e, v, s.latn, s.ik, false) else {
+            const iwk = w.ix_wk orelse return error.MissingProjection;
+            try g.mv(gp, e, s.latn, iwk, s.ik, R, D, c.index_dim, false);
+        }
         try g.rope(gp, e, s.latn, s.latr, cpos, table, R, 1, D, @intCast(x.tables.positions));
     }
     e.barrier();
@@ -145,7 +184,7 @@ pub fn encode(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer) !vo
             .o = cv(attn.Ref, px.row(s.o, c.heads * D * 2)),
         };
         const call: attn.Call = .{ .rows = px.rows, .heads = c.heads, .out = .bf16 };
-        if (x.p.attn.nax_pipes) |*np| {
+        if (x.p.attn.decodeNax()) |np| {
             const max_keys: u32 = if (ratio == 0) 0 else px.keys(ratio);
             if (attn.nax.eligible(call.heads)) {
                 if (si > 0 and attn.nax.decodeSplits(px.rows, max_keys) > 1) e.barrier();
@@ -173,7 +212,8 @@ fn batchable(x: *const Ctx) bool {
 /// One optional dense projection: its EXL3 group when present, else its dense bf16/f16 fallback.
 fn halfProj(x: *const Ctx, e: mtl.ComputeEncoder, x3: ?weights.X3Matrix, w: ?Ref, in: Ref, out: Ref, k: u32, n: u32, f32_out: bool) !void {
     if (x3) |v| return x.x3ProjWave(e, v, in, out, f32_out);
-    return g.mv(&x.p.glue, e, in, w orelse return error.MissingProjection, out, x.rows, k, n, f32_out);
+    const wr = w orelse return error.MissingProjection;
+    return g.mv(&x.p.glue, e, in, wr, out, x.rows, k, n, f32_out);
 }
 
 /// The KV source's compressor linears on hn (bf16 in the release): a bf16 latent at ratio 1, fp32 kv and gate above.

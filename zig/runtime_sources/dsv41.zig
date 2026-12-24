@@ -23,8 +23,10 @@ pub fn add(s: *Set, device: mtl.Device) !void {
         try s.raw("deepseek-v41", "xnax", ks.xnax);
         try s.raw("deepseek-v41", "xdec", ks.xdec);
         try s.raw("deepseek-v41", "fp8_nax_dec", ks.fp8_nax_dec);
-        try s.raw("deepseek-v41", "mv_nax", ks.mv_nax);
+        try s.raw("deepseek-v41", "fp8_dec_turbo", ks.fp8_dec_turbo);
         try s.raw("deepseek-v41", "decode_turbo", ks.decode_turbo);
+        try s.rawFrom("deepseek-v41", "decode_fused", &.{ ks.segs_h, ks.decode_fused }, ks.decode_fused);
+        try s.raw("deepseek-v41", "prefill_fused", ks.prefill_fused);
     }
     try s.raw("deepseek-v41", "tfq6", ks.tfq6);
     for ([_][2]u32{ .{ 256, 8 }, .{ 128, 4 } }) |shape|

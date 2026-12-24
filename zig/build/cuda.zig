@@ -206,9 +206,10 @@ pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
     const controls = if (opts.contract_controls) |file| b.graph.cwdRelativePath(file) else if (nvcc) |tool| fatbin(b, tool, version.?, .{ .name = "contract_controls", .src = "contract_controls_set", .flags = &.{"-O3"}, .min_sm = 80 }, sms) else null;
     const volta_controls_k: Kernel = .{ .name = "contract_volta_controls", .flags = &.{"-O3"}, .min_sm = 70, .max_sm = 70 };
     const volta_controls = if (nvcc != null and catalog.anyImage(&.{volta_controls_k}, sms)) fatbin(b, nvcc.?, version.?, volta_controls_k, sms) else null;
-    const contract_images = @import("qwen_contract.zig").images(b, runner_exe, controls, volta_controls, h3_image, h3_image_fatbins, kernels, &images, nvcc, version, sms);
+    const contract_images = @import("qwen_contract.zig").images(b, runner_exe, controls, volta_controls, h3_image, h3_image_fatbins, kernels, &images, prebuilt, nvcc, version, sms);
     contract_images.dependOn(fatbin_step);
     @import("clef_cuda_contract.zig").wire(b, runner, contract_images, opts, version, compiler_check);
+    @import("nemochonk_vision_contract.zig").wire(b, runner_exe, contract_images, opts, version, compiler_check);
     @import("cuda_contract_deepseek.zig").images(b, runner_exe, contract_images, kernels, &images, prebuilt, nvcc, version, sms, opts.cuobjdump);
     @import("fp8_mma_exact.zig").hostCompile(b, runner_exe);
     @import("thor_union.zig").hostCompile(b, runner_exe);
@@ -293,13 +294,11 @@ pub fn hostTests(b: *std.Build, draft_ids: *std.Build.Module, build_options: *st
     @import("fp8_mma_exact.zig").host(b, step);
     all.dependOn(step);
     if (b.top_level_steps.get("test-qwen-prompt-stages2-refusal-host")) |refusal| step.dependOn(&refusal.step);
+    if (b.top_level_steps.get("test-nemochonk-cuda-host")) |nc_host| step.dependOn(&nc_host.step);
     @import("release_version.zig").tests(b, step);
     @import("environment.zig").tests(b, step);
     @import("machine.zig").tests(b, step);
-    const flags = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
-        .root_source_file = b.path("zig/build/cuda_release_flags.zig"),
-        .target = b.graph.host,
-    }) }));
+    const flags = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/build/cuda_release_flags.zig"), .target = b.graph.host }) }));
     b.step("test-cuda-release-flags-host", "All CUDA image flags omit private source line data").dependOn(&flags.step);
     step.dependOn(&flags.step);
     @import("cuda_release_paths.zig").tests(b, step);
@@ -426,6 +425,7 @@ pub fn hostTests(b: *std.Build, draft_ids: *std.Build.Module, build_options: *st
     @import("cuda_contract_host.zig").steps(b, host, cuda, mods, step);
     @import("cuda_int4_host.zig").steps(b, host, cuda, mods.core);
     @import("route_topk_host.zig").steps(b, step, cuda);
+    @import("experts_nan_host.zig").steps(b, step);
     @import("cuda_fitq_host.zig").steps(b, host, cuda, mods.core);
     const bolt = b.step("test-bolt-host", "Nemotron Bolt and shared lane host contracts");
     const cuda_target = b.resolveTargetQuery(.{ .cpu_arch = host.result.cpu.arch, .os_tag = .linux, .abi = .gnu });

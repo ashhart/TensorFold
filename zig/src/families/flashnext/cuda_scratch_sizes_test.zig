@@ -155,5 +155,33 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 try std.testing.expect(cuda.tfq5_prompt.chunkRows(bytes, @intCast(wt.slots - 1), wt.moe_w) >= 1);
             }
         }
+
+        test "Flash Next MTP lean prefill: allExl3Prompt fails closed unless every layer is eligible EXL3" {
+            const cuda = @import("cuda");
+            const Exl3Stub = struct { layer: cuda.exl3_experts.Layer };
+            const NativeStub = struct { exl3: ?Exl3Stub = null };
+            const LayerStub = struct { native_experts: ?NativeStub = null };
+            var ok_layer = std.mem.zeroes(cuda.exl3_experts.Layer);
+            ok_layer.experts = wt.experts_n;
+            ok_layer.dims = wt.dims;
+            ok_layer.width = wt.moe_w;
+            ok_layer.codebook = .mul1;
+            ok_layer.uniform_k2 = 8;
+            ok_layer.uniform_k2_gu = 8;
+            ok_layer.uniform_k2_d = 8;
+            var bad_layer = ok_layer;
+            bad_layer.gu_stride = 1;
+            const empty: []const LayerStub = &.{};
+            const all_ok = [_]LayerStub{ .{ .native_experts = .{ .exl3 = .{ .layer = ok_layer } } }, .{ .native_experts = .{ .exl3 = .{ .layer = ok_layer } } } };
+            const missing_native = [_]LayerStub{ .{ .native_experts = .{ .exl3 = .{ .layer = ok_layer } } }, .{ .native_experts = null } };
+            const missing_exl3 = [_]LayerStub{ .{ .native_experts = .{ .exl3 = .{ .layer = ok_layer } } }, .{ .native_experts = .{ .exl3 = null } } };
+            const ineligible = [_]LayerStub{ .{ .native_experts = .{ .exl3 = .{ .layer = ok_layer } } }, .{ .native_experts = .{ .exl3 = .{ .layer = bad_layer } } } };
+            try std.testing.expect(!sizes.allExl3Prompt(false, all_ok[0..]));
+            try std.testing.expect(!sizes.allExl3Prompt(true, empty));
+            try std.testing.expect(sizes.allExl3Prompt(true, all_ok[0..]));
+            try std.testing.expect(!sizes.allExl3Prompt(true, missing_native[0..]));
+            try std.testing.expect(!sizes.allExl3Prompt(true, missing_exl3[0..]));
+            try std.testing.expect(!sizes.allExl3Prompt(true, ineligible[0..]));
+        }
     };
 }

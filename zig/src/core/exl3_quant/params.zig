@@ -34,6 +34,12 @@ pub const Options = struct {
     out_sens: ?[]const f32 = null,
     /// Run a 2nd LDLQ pass using refitted svh and monotonically keep the lower-proxy_err result.
     refine_pass: bool = false,
+    /// Optimize trellis operating-point scale per 128-column Hadamard group with Hessian/Fisher weighting.
+    per_group_g: bool = false,
+    /// Pass Cholesky intra-tile diagonal Hessian weights diag(R_bb^T R_bb) into Viterbi DP.
+    intra_tile_weights: bool = false,
+    /// Permute 128-row Hadamard blocks by ascending Hessian trace so highest-trace blocks quantize first.
+    block_actorder: bool = false,
 };
 
 /// Quality telemetry returned for one quantized projection.

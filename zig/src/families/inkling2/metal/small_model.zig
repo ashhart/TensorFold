@@ -468,7 +468,10 @@ pub const Model = struct {
 
         m.device = try mtl.Device.init();
         errdefer m.device.deinit();
-        m.queue = try m.device.queue();
+        m.queue = if (try platform.environment.read(bool, "TF_METAL4", true))
+            m.device.queue4() catch try m.device.queue()
+        else
+            try m.device.queue();
         errdefer m.queue.deinit();
         m.checkpoint = ck.Checkpoint.init(gpa);
         errdefer m.checkpoint.deinit();

@@ -1,6 +1,6 @@
 # The signed Linux release archive in an image. Build, run and limits: docs/evaluating.md#container.
 FROM nvidia/cuda:13.0.2-base-ubuntu24.04@sha256:2ab6381d970b211fb93853796dc6707eb8a72575a375c422b17cf4d8b2641701 AS fetch
-ARG TENSORFOLD_VERSION=1.4.8
+ARG TENSORFOLD_VERSION=1.4.9
 ARG TARGETARCH
 # Rolling Ubuntu security updates prune old .deb versions; stage 1 stays minimal and cleans apt state.
 RUN DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 update \

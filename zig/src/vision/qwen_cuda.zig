@@ -238,7 +238,7 @@ pub const Tower = struct {
         t.mod = try cuda.Module.load(d, cuda.kernels.qwen_vision);
         errdefer t.mod.unload();
         inline for (@typeInfo(Fns).@"struct".field_names) |name| @field(t.f, name) = try t.mod.function("tf_qv_" ++ name);
-        t.attention = try @import("qwen_cuda_attention.zig").resolve(d, t.mod, c.headDim());
+        t.attention = try @import("qwen_cuda_attention.zig").resolve(t.mod, c.headDim());
         t.arena = try DeviceBuffer.alloc(d, weightBytes(c) + scratchBytes(c, max_patches));
         errdefer t.arena.free();
         try t.arena.fill8(0, null); // touched once now: the driver commits memory on first touch, slowly

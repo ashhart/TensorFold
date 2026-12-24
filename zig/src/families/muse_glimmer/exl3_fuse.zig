@@ -13,6 +13,7 @@ const kernels = @import("kernels.zig");
 const State = @import("state.zig").State;
 const round = @import("round.zig");
 const forward = @import("forward.zig");
+pub const prefill_fuse = @import("exl3_prefill_fuse.zig");
 
 const Ref = store.Ref;
 const Exl3Mat = exl3_w.Exl3Mat;
@@ -32,6 +33,7 @@ pub const Exl3QkvgRopeArgs = extern struct {
     kv_stride_slot: u32,
     ring_mask: u32,
     sv_signs_mask: u32,
+    rope_mode: u32 = 0,
     eps: f32,
     qk_scale: f32,
     theta: f32,
@@ -260,6 +262,10 @@ const Layout = struct {
     }
 };
 
+pub fn unchunkedPeakBytes(c: config.Config, rows: u32) usize {
+    return Layout.init(c, rows).peak_bytes;
+}
+
 fn lmhScratchBytes(c: config.Config, lmh_n: u32, lrows: u32) usize {
     return align256(@as(usize, lrows) * c.hidden * 2) + align256(@as(usize, lrows) * lmh_n * 4) + align256(@as(usize, lrows) * 4);
 }
@@ -276,7 +282,7 @@ pub fn canUseFused(m: *const weights.Model, ex: *const exl3.Gpu, rows: u32) bool
     const c = m.c;
     if (!m.has_exl3 or ex.nax == null or rows == 0 or m.layers.len == 0) return false;
     if (c.head_dim != 128 or (c.hidden % 128) != 0 or (c.intermediate % 128) != 0) return false;
-    if (Layout.init(c, rows).peak_bytes > ex.scratch.length()) return false;
+    if (prefill_fuse.needsChunk(m, ex.scratch.length(), rows, Layout.init(c, rows).peak_bytes) and !prefill_fuse.canChunk(m, ex.scratch.length(), rows)) return false;
     for (m.layers) |lay| {
         if (!isNaxNoBias(lay.q_proj) or !isNaxNoBias(lay.k_proj) or !isNaxNoBias(lay.v_proj) or !isNaxNoBias(lay.gate_proj)) return false;
         if (!isNaxNoBias(lay.o_proj) or !isNaxNoBias(lay.mlp_gate) or !isNaxNoBias(lay.mlp_up) or !isNaxNoBias(lay.mlp_down)) return false;
@@ -297,12 +303,16 @@ pub fn encodeFused(
 ) void {
     const c = m.c;
     const rows = sc.rows;
+    const lay_mem = Layout.init(c, rows);
+    if (prefill_fuse.needsChunk(m, ex.scratch.length(), rows, lay_mem.peak_bytes)) {
+        prefill_fuse.encodeChunked(m, k, fp, ex, st, sc, e, opt);
+        return;
+    }
     const H = c.hidden;
     const I = c.intermediate;
     const Q = c.qDim();
     const sm_scale = c.smScale();
     const np = &ex.nax.?;
-    const lay_mem = Layout.init(c, rows);
     const scratch = ex.scratch;
     const rstd_ref = Ref{ .buf = scratch, .off = scratch.length() - lay_mem.rstd_bytes };
 
@@ -341,7 +351,8 @@ pub fn encodeFused(
     }
 
     const lrows = opt.logits_rows;
-    const can_fuse_lmh = (lrows > 0) and isNaxNoBias(m.lm_head) and (lmhScratchBytes(c, m.lmHeadStride(), lrows) <= scratch.length());
+    const lmh_max_r = prefill_fuse.baseChunkRows(scratch.length(), @as(usize, H) * 2 + @as(usize, m.lmHeadStride()) * 4 + 32);
+    const can_fuse_lmh = (lrows > 0) and isNaxNoBias(m.lm_head) and lrows <= lmh_max_r and (lmhScratchBytes(c, m.lmHeadStride(), lrows) <= scratch.length());
     const fuse_last_to_lmh = can_fuse_lmh and (lrows == rows);
 
     for (m.layers, 0..) |*lay, li| {
@@ -372,6 +383,7 @@ pub fn encodeFused(
             .kv_stride_slot = kv_stride,
             .ring_mask = ring_mask,
             .sv_signs_mask = 0,
+            .rope_mode = 0,
             .eps = c.rms_norm_eps,
             .qk_scale = c.qk_scale_factor,
             .theta = c.rope_theta[li],
@@ -392,6 +404,7 @@ pub fn encodeFused(
                 .sm_scale = sm_scale,
             });
         } else {
+            std.debug.assert(rows <= round.logits_rows_max);
             const splits: u32 = if (is_full) round.max_splits else 4;
             k.attnDecode(e, sc.ref("q"), k_cache, v_cache, sc.ref("mrows"), sc.ref("g"), sc.ref("attn_out"), sc.ref("part_o"), sc.ref("part_m"), sc.ref("part_l"), .{
                 .rows = rows,
@@ -470,70 +483,90 @@ pub fn encodeFused(
     }
 
     // Final norm + LM head + softcap + argmax.
-    if (lrows > 0) {
-        const lstride = sc.logits_stride;
-        if (can_fuse_lmh) {
-            const lmh_em = m.lm_head.exl3;
-            const lmh_rot = proj.View{ .buffer = scratch, .offset = 0 };
-            const lmh_sums = proj.View{ .buffer = scratch, .offset = align256(@as(usize, lrows) * H * 2) };
-            if (!fuse_last_to_lmh) {
-                const first_row: usize = rows - lrows;
-                const h_tail = sc.ref("h").at(first_row * H * 2);
-                const lmh_m = [1]proj.Matrix{lmh_em.mat};
-                const rots = [1]proj.View{lmh_rot};
-                fp.postNormRstd(e, h_tail, sc.ref("o"), m.final_norm, rstd_ref, lrows, H, false, true, c.post_norm_eps, c.rms_norm_eps);
-                sync(e);
-                fp.normRotInBlk(e, h_tail, m.final_norm, rstd_ref, &lmh_m, &rots, lrows, H, false);
-                sync(e);
-            }
-            const nr = lmh_em.nax.?;
-            np.encodeMatmulPrefill(e, lmh_em.mat, nr.kind, nr.buf, nr.offset, lmh_rot, lmh_sums, lrows, .seq_128x64) catch unreachable;
-            sync(e);
-            const yv = proj.View{ .buffer = sc.ref("logits").buf, .offset = sc.ref("logits").off };
-            nax_mod.encodeRotateOut(&ex.pipes, e, lmh_em.mat, lmh_sums, yv, .{
-                .count = lrows,
-                .x_stride = H,
-                .y_stride = lstride,
-                .output = .f32,
-            }) catch unreachable;
-            sync(e);
-        } else {
+    encodeTailLogits(m, k, fp, ex, sc, e, lrows, fuse_last_to_lmh);
+}
+
+pub fn encodeTailLogits(
+    m: *const weights.Model,
+    k: *const kernels.Kernels,
+    fp: *const Pipelines,
+    ex: *const exl3.Gpu,
+    sc: *const round.Scratch,
+    e: mtl.ComputeEncoder,
+    lrows: u32,
+    fuse_last_to_lmh: bool,
+) void {
+    if (lrows == 0) return;
+    const c = m.c;
+    const rows = sc.rows;
+    const H = c.hidden;
+    const np = &ex.nax.?;
+    const scratch = ex.scratch;
+    const rstd_ref = Ref{ .buf = scratch, .off = scratch.length() - align256(@as(usize, lrows) * 4) };
+    const lmh_max_r = prefill_fuse.baseChunkRows(scratch.length(), @as(usize, H) * 2 + @as(usize, m.lmHeadStride()) * 4 + 32);
+    const can_fuse_lmh = isNaxNoBias(m.lm_head) and lrows <= lmh_max_r and (lmhScratchBytes(c, m.lmHeadStride(), lrows) <= scratch.length());
+    const lstride = sc.logits_stride;
+    if (can_fuse_lmh) {
+        const lmh_em = m.lm_head.exl3;
+        const lmh_rot = proj.View{ .buffer = scratch, .offset = 0 };
+        const lmh_sums = proj.View{ .buffer = scratch, .offset = align256(@as(usize, lrows) * H * 2) };
+        if (!fuse_last_to_lmh) {
             const first_row: usize = rows - lrows;
             const h_tail = sc.ref("h").at(first_row * H * 2);
-            k.rmsNormPlain(e, h_tail, m.final_norm, sc.ref("x"), .{
-                .D = H,
-                .rows = lrows,
-                .x_stride = H,
-                .y_stride = H,
-                .eps = c.rms_norm_eps,
-            });
+            const lmh_m = [1]proj.Matrix{lmh_em.mat};
+            const rots = [1]proj.View{lmh_rot};
+            fp.postNormRstd(e, h_tail, sc.ref("o"), m.final_norm, rstd_ref, lrows, H, false, true, c.post_norm_eps, c.rms_norm_eps);
             sync(e);
-            ex.encodeLinear(k, e, sc.ref("x"), m.lm_head, sc.ref("logits"), true, .{
-                .K = H,
-                .N = m.lmHeadStride(),
-                .rows = lrows,
-                .x_stride = H,
-                .y_stride = lstride,
-            });
+            fp.normRotInBlk(e, h_tail, m.final_norm, rstd_ref, &lmh_m, &rots, lrows, H, false);
             sync(e);
         }
+        const nr = lmh_em.nax.?;
+        np.encodeMatmulPrefill(e, lmh_em.mat, nr.kind, nr.buf, nr.offset, lmh_rot, lmh_sums, lrows, .seq_128x64) catch unreachable;
+        sync(e);
+        const yv = proj.View{ .buffer = sc.ref("logits").buf, .offset = sc.ref("logits").off };
+        nax_mod.encodeRotateOut(&ex.pipes, e, lmh_em.mat, lmh_sums, yv, .{
+            .count = lrows,
+            .x_stride = H,
+            .y_stride = lstride,
+            .output = .f32,
+        }) catch unreachable;
+        sync(e);
+    } else {
+        const first_row: usize = rows - lrows;
+        const h_tail = sc.ref("h").at(first_row * H * 2);
+        k.rmsNormPlain(e, h_tail, m.final_norm, sc.ref("x"), .{
+            .D = H,
+            .rows = lrows,
+            .x_stride = H,
+            .y_stride = H,
+            .eps = c.rms_norm_eps,
+        });
+        sync(e);
+        ex.encodeLinear(k, e, sc.ref("x"), m.lm_head, sc.ref("logits"), true, .{
+            .K = H,
+            .N = m.lmHeadStride(),
+            .rows = lrows,
+            .x_stride = H,
+            .y_stride = lstride,
+        });
+        sync(e);
+    }
 
-        if (lstride == c.vocab or lrows == 1) {
-            k.softcapArgmax(e, sc.ref("logits"), sc.ref("tokens"), .{
+    if (lstride == c.vocab or lrows == 1) {
+        k.softcapArgmax(e, sc.ref("logits"), sc.ref("tokens"), .{
+            .vocab = c.vocab,
+            .rows = lrows,
+            .out_mult = c.output_multiplier,
+            .softcap = c.final_logit_softcapping,
+        });
+    } else {
+        for (0..lrows) |r| {
+            k.softcapArgmax(e, sc.ref("logits").at(r * lstride * 4), sc.ref("tokens").at(r * 4), .{
                 .vocab = c.vocab,
-                .rows = lrows,
+                .rows = 1,
                 .out_mult = c.output_multiplier,
                 .softcap = c.final_logit_softcapping,
             });
-        } else {
-            for (0..lrows) |r| {
-                k.softcapArgmax(e, sc.ref("logits").at(r * lstride * 4), sc.ref("tokens").at(r * 4), .{
-                    .vocab = c.vocab,
-                    .rows = 1,
-                    .out_mult = c.output_multiplier,
-                    .softcap = c.final_logit_softcapping,
-                });
-            }
         }
     }
 }

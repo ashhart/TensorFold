@@ -230,13 +230,15 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     dr.gpa = t.allocator;
                     dr.layout = mtp.Draft.Layout.of(.half);
                     dr.saved = .{ .d = d, .ptr = base + 0x30000, .len = 64, .borrowed = true };
-                    for (&dr.spare, 0..) |*b, i| b.* = .{ .d = d, .ptr = base + 0x40000 + i * 0x100, .len = 64, .borrowed = true };
+                    var spare: [S.linear_n]cuda.DeviceBuffer = undefined;
+                    for (&spare, 0..) |*b, i| b.* = .{ .d = d, .ptr = base + 0x40000 + i * 0x100, .len = 64, .borrowed = true };
+                    dr.spare = spare;
                     dr.keep = .{};
                     for (&dr.keep.layers, 0..) |*lk, layer| if (wt.linearLayer(layer)) {
                         const li = wt.linearIndex(layer);
                         lk.hist = base + 0x50000 + li * 0x100;
                         lk.proj = base + 0x60000 + li * 0x100;
-                        lk.state_out = dr.spare[li].ptr;
+                        lk.state_out = dr.spare.?[li].ptr;
                     };
                     dr.open = open;
                     dr.log = null;
@@ -381,8 +383,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     var snaps: [2][4]Snap = undefined;
                     for (0..n) |i| {
                         const d1 = sess[1].windows.getPtr(10 + i).?;
-                        snaps[0][i] = .{ .fed = seq0[i].fed, .hist = seq0[i].history, .rows = dr0[i].rows, .open = dr0[i].open, .state0 = seq0[i].state[0].ptr, .spare0 = dr0[i].spare[0].ptr };
-                        snaps[1][i] = .{ .fed = seq1[i].fed, .hist = seq1[i].history, .rows = d1.rows, .open = d1.open, .state0 = seq1[i].state[0].ptr, .spare0 = d1.spare[0].ptr };
+                        snaps[0][i] = .{ .fed = seq0[i].fed, .hist = seq0[i].history, .rows = dr0[i].rows, .open = dr0[i].open, .state0 = seq0[i].state[0].ptr, .spare0 = dr0[i].spare.?[0].ptr };
+                        snaps[1][i] = .{ .fed = seq1[i].fed, .hist = seq1[i].history, .rows = d1.rows, .open = d1.open, .state0 = seq1[i].state[0].ptr, .spare0 = d1.spare.?[0].ptr };
                     }
                     return .{ .snaps = snaps, .cmds = cmds, .syncs = .{ syncs[0].load(.monotonic), syncs[1].load(.monotonic) }, .launches = .{ launches[0].load(.monotonic), launches[1].load(.monotonic) } };
                 }

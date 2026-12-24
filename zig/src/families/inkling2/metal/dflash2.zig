@@ -9,6 +9,7 @@ const k = @import("dflash2_kernels.zig");
 const state = @import("dflash2_state.zig");
 const batch_ops = @import("dflash2_batch.zig");
 const st = @import("state.zig");
+const df2_tree = @import("../dflash2_tree.zig");
 
 const dr = lanes.drafter;
 const Stream = lanes.Stream;
@@ -47,9 +48,13 @@ pub const Drafter = struct {
     pending: ?mtl.CommandBuffer = null,
     step_ms: f64 = 0,
     use_embed_norm: bool = true,
+    gumbel_couple: bool = df2_tree.default_gumbel_couple,
+    gumbel_alpha: f32 = df2_tree.default_gumbel_alpha,
 
     pub fn initForTarget(gpa: std.mem.Allocator, io: std.Io, device: mtl.Device, target: *const Model, target_dir: ?[]const u8, drafter_dir: []const u8) !*Drafter {
         if (target.config.quant != .modelopt_nvfp4) return error.UnsupportedDFlash2TargetQuant;
+        const gumbel_couple = try df2_tree.gumbelCouple();
+        const gumbel_alpha = try df2_tree.gumbelAlpha();
         const pool = mtl.objc.Pool.push();
         defer pool.pop();
         const d = try gpa.create(Drafter);
@@ -60,6 +65,8 @@ pub const Drafter = struct {
             .loaded = try w.loadForTarget(gpa, io, target, target_dir, drafter_dir),
             .pipelines = undefined,
             .scratch = undefined,
+            .gumbel_couple = gumbel_couple,
+            .gumbel_alpha = gumbel_alpha,
         };
         errdefer d.loaded.deinit();
         d.pipelines = try k.Pipelines.load(device);
@@ -67,8 +74,8 @@ pub const Drafter = struct {
         d.scratch = try state.Scratch.init(device);
         errdefer d.scratch.deinit();
         try d.warm();
-        std.log.info("inkling2_loop DFlash2: loaded {s} (block={d}, top_k={d}, block_ms={d:.2})", .{
-            drafter_dir, d.loaded.config.block, d.loaded.config.top_k, d.step_ms * 7.0,
+        std.log.info("inkling2_loop DFlash2: loaded {s} (block={d}, top_k={d}, block_ms={d:.2}, gumbel_couple={s}, alpha={d:.2})", .{
+            drafter_dir, d.loaded.config.block, d.loaded.config.top_k, d.step_ms * 7.0, if (d.gumbel_couple) "on" else "off", d.gumbel_alpha,
         });
         return d;
     }
@@ -93,12 +100,16 @@ pub const Drafter = struct {
     }
 
     pub fn drafter(d: *Drafter) dr.Drafter {
-        return .{ .kind = "DFlash2", .ptr = d, .vtable = &.{ .taps = tapsFn, .facts = factsFn, .open = openFn, .absorb = absorbFn, .hold = holdFn, .clear_proposals = clearProposalsFn, .held = heldFn, .chances = chancesFn, .release = releaseFn } };
+        return .{ .kind = "DFlash2", .marks_after_absorb = true, .ptr = d, .vtable = &.{ .taps = tapsFn, .facts = factsFn, .open = openFn, .absorb = absorbFn, .hold = holdFn, .clear_proposals = clearProposalsFn, .held = heldFn, .chances = chancesFn, .release = releaseFn } };
     }
 
     pub fn saveSnap(d: *Drafter, stream: *Stream, at_pos: u32, tap: st.Tap, tap_gen: u64) !?state.Snap {
         const lane = d.contexts.getPtr(stream) orelse return null;
         try d.settle();
+        if (stream.max_new <= 1 and lane.end < at_pos) {
+            // Single-token replies skip prompt-row absorption in Drafted; emit a valid empty sliding window at at_pos.
+            return .{ .buf = null, .from = at_pos, .end = at_pos, .bytes_held = 0, .tail_off = null };
+        }
         // At in-chunk prefill marks or decode end, trailing rows may still sit unabsorbed in `tap`.
         if (lane.end + 1 < at_pos) {
             if (at_pos > state.max_context) return error.SnapshotOutOfStep;
@@ -128,6 +139,7 @@ pub const Drafter = struct {
             try failed(cb, "saveSnap absorb");
             lane.end = at_pos;
             lane.held_len = 0;
+            lane.verified_drafts = 0;
             lane.probs_valid = false;
             lane.sampled = false;
         }
@@ -136,16 +148,34 @@ pub const Drafter = struct {
     }
 
     pub fn restoreSnap(d: *Drafter, stream: *Stream, snap: ?*const state.Snap, at_pos: usize) !void {
-        const lane = d.contexts.getPtr(stream) orelse return;
+        const existing = d.contexts.getPtr(stream);
+        if (existing == null and !stream.drafts) return;
         const s = snap orelse return error.DFlash2SnapshotMissing;
         const expected_end = std.math.add(u64, s.end, if (s.tail_off != null) @as(u64, 1) else 0) catch return error.DFlash2SnapshotGeometry;
         if (expected_end != at_pos or expected_end > state.max_context) return error.DFlash2SnapshotGeometry;
         try d.settle();
+        var preopened = false;
+        const lane = existing orelse blk: {
+            var new_lane = try state.Lane.init(d.target.device);
+            new_lane.preopened = true;
+            errdefer new_lane.deinit();
+            try d.contexts.put(d.gpa, stream, new_lane);
+            preopened = true;
+            break :blk d.contexts.getPtr(stream).?;
+        };
+        errdefer if (preopened) {
+            if (d.contexts.fetchRemove(stream)) |entry| {
+                var removed = entry.value;
+                removed.deinit();
+            }
+        };
         try state.Snap.restore(lane, d.target.queue, s);
         lane.probs_valid = false;
         lane.sampled = false;
+        lane.verified_drafts = 0;
+        lane.calib = state.sampled_calib_init;
         if (s.tail_off) |tail_off| {
-            errdefer state.clearLane(lane);
+            errdefer if (!preopened) state.clearLane(lane);
             const buf = s.buf orelse return error.DFlash2SnapshotGeometry;
             const pool = mtl.objc.Pool.push();
             defer pool.pop();
@@ -162,7 +192,27 @@ pub const Drafter = struct {
 
     pub fn resetLane(d: *Drafter, stream: *Stream) void {
         d.settle() catch {};
-        if (d.contexts.getPtr(stream)) |lane| state.clearLane(lane);
+        if (d.contexts.getPtr(stream)) |lane| {
+            if (lane.preopened) {
+                if (d.contexts.fetchRemove(stream)) |entry| {
+                    var removed = entry.value;
+                    removed.deinit();
+                }
+                return;
+            }
+            state.clearLane(lane);
+        }
+    }
+
+    pub fn releasePreopened(d: *Drafter, stream: *Stream) void {
+        if (d.contexts.getPtr(stream)) |lane| {
+            if (!lane.preopened) return;
+            d.settle() catch {};
+            if (d.contexts.fetchRemove(stream)) |entry| {
+                var removed = entry.value;
+                removed.deinit();
+            }
+        }
     }
 
     fn cast(ptr: *anyopaque) *Drafter {
@@ -194,6 +244,7 @@ pub const Drafter = struct {
         d.settle() catch {};
         if (d.contexts.getPtr(stream)) |lane| {
             lane.held_len = 0;
+            lane.verified_drafts = 0;
             lane.probs_valid = false;
             lane.sampled = false;
         }
@@ -202,7 +253,7 @@ pub const Drafter = struct {
     fn chancesFn(ptr: *anyopaque, stream: *Stream, out: []f64) anyerror!bool {
         const d = cast(ptr);
         const lane = d.contexts.getPtr(stream) orelse return false;
-        if (lane.held_len == 0 or !lane.probs_valid or lane.sampled or out.len > lane.held_len) return false;
+        if (lane.held_len == 0 or !lane.probs_valid or out.len > lane.held_len) return false;
         var reach: f64 = 1.0;
         for (out, lane.probs[0..out.len]) |*o, p| {
             reach *= @as(f64, p);
@@ -220,7 +271,11 @@ pub const Drafter = struct {
 
     fn openFn(ptr: *anyopaque, stream: *Stream) anyerror!void {
         const d = cast(ptr);
-        if (d.contexts.contains(stream)) return error.DraftStreamOpen;
+        if (d.contexts.getPtr(stream)) |existing| {
+            if (!existing.preopened) return error.DraftStreamOpen;
+            existing.preopened = false;
+            return;
+        }
         var lane = try state.Lane.init(d.target.device);
         errdefer lane.deinit();
         try d.contexts.put(d.gpa, stream, lane);
@@ -240,6 +295,7 @@ pub const Drafter = struct {
         for (streams, out) |stream, tokens| {
             const lane = d.contexts.getPtr(stream) orelse return error.DraftStreamUnknown;
             if (tokens.len > lane.held_len) return error.DraftHeldFewer;
+            lane.verified_drafts = @intCast(tokens.len);
             @memcpy(tokens, lane.held[0..tokens.len]);
         }
     }
@@ -253,6 +309,8 @@ pub const Drafter = struct {
             .pipelines = &d.pipelines,
             .scratch = &d.scratch,
             .use_embed_norm = d.use_embed_norm,
+            .gumbel_couple = d.gumbel_couple,
+            .gumbel_alpha = d.gumbel_alpha,
         };
     }
 
@@ -266,6 +324,16 @@ pub const Drafter = struct {
             if (m > start and m < horizon) horizon = m;
         }
         return horizon;
+    }
+
+    /// Credits a sampled lane's calibration with the drafts the target kept; a grammar may replace the drafts it read.
+    fn observeCalib(lane: *state.Lane, stream: *const Stream, rows: usize) void {
+        if (stream.grammar != null or lane.verified_drafts == 0 or !lane.probs_valid or !lane.sampled) return;
+        const accepted_drafts: usize = if (rows > 0) rows - 1 else 0;
+        const offered: usize = @min(@as(usize, lane.verified_drafts), @as(usize, lane.held_len));
+        const hits = @min(accepted_drafts, offered);
+        for (0..hits) |e_idx| lane.calib.observe(e_idx, lane.raw_probs[e_idx], true);
+        if (accepted_drafts < offered) lane.calib.observe(accepted_drafts, lane.raw_probs[accepted_drafts], false);
     }
 
     fn absorbFn(ptr: *anyopaque, items: []const dr.Absorb) anyerror!void {
@@ -309,8 +377,10 @@ pub const Drafter = struct {
                 d.absorbRows(e, lane, at(source, offset), position, rows);
                 position += rows;
             }
+            if (!item.prompt) observeCalib(lane, item.stream, features.rows);
             lane.end = end;
             lane.held_len = 0;
+            lane.verified_drafts = 0;
             lane.probs_valid = false;
             lane.sampled = false;
         }
@@ -319,13 +389,13 @@ pub const Drafter = struct {
         d.pending = cb.retain();
     }
 
-    pub fn encodeBlock(d: *Drafter, e: mtl.ComputeEncoder, lane: *const state.Lane, pending: u32, anchor: u64) void {
+    pub fn encodeBlock(d: *Drafter, e: mtl.ComputeEncoder, lane: *const state.Lane, pending: u32, anchor: u64, sampling: ?lanes.Sampling) void {
         const item = BlockItem{
             .lane = @constCast(lane),
             .pending = pending,
             .anchor = anchor,
             .depth = w.block_size - 1,
-            .sampled = false,
+            .sampling = sampling,
         };
         d.encodeBlocks(e, &.{item});
     }
@@ -350,7 +420,7 @@ pub const Drafter = struct {
                 .pending = item.pending,
                 .anchor = anchor,
                 .depth = @min(item.depth, slots),
-                .sampled = if (item.sampling) |sp| sp.temperature > 0 else false,
+                .sampling = item.sampling,
             };
             gpu_count += 1;
         }
@@ -377,7 +447,7 @@ pub const Drafter = struct {
             }
             // Absorb preceded hold on the same serial queue, so settling now catches errors with zero wait.
             if (off == 0) try d.settle();
-            try batch_ops.finishBatch(&d.loaded, &d.scratch, batch, pred_raw, succ_raw, have_cb);
+            try batch_ops.finishBatch(&d.loaded, &d.scratch, batch, pred_raw, succ_raw, have_cb, d.gumbel_couple, d.gumbel_alpha);
             off += take;
         }
     }
@@ -386,13 +456,14 @@ pub const Drafter = struct {
         var lane = try state.Lane.init(d.target.device);
         defer lane.deinit();
         var best: f64 = std.math.inf(f64);
+        const warm_samp: lanes.Sampling = .{ .seed = 1, .temperature = 1.0, .top_k = 0, .top_p = 1.0 };
         for (0..3) |run| {
             const t0 = now();
             const pool = mtl.objc.Pool.push();
             defer pool.pop();
             const cb = d.target.queue.commandBuffer();
             const e = cb.compute(.serial);
-            d.encodeBlock(e, &lane, 2, 0);
+            d.encodeBlock(e, &lane, 2, 0, if (run == 0) warm_samp else null);
             e.end();
             cb.commit();
             try failed(cb, "warm");
@@ -403,7 +474,7 @@ pub const Drafter = struct {
     }
 };
 
-test "DFlash2 facts and chancesFn expose fixed-block chances and fall back on sampled or cleared lanes" {
+test "DFlash2 facts and chancesFn expose fixed-block chances for greedy and sampled lanes and clear on reset" {
     const t = std.testing;
     var d: Drafter = .{ .gpa = t.allocator, .target = undefined, .loaded = undefined, .pipelines = undefined, .scratch = undefined, .step_ms = 0.75 };
     defer d.contexts.deinit(t.allocator);
@@ -426,8 +497,25 @@ test "DFlash2 facts and chancesFn expose fixed-block chances and fall back on sa
     try t.expectApproxEqAbs(@as(f64, 0.4), got[1], 1e-6);
     try t.expectApproxEqAbs(@as(f64, 0.2), got[2], 1e-6);
     d.contexts.getPtr(&stream).?.sampled = true;
-    try t.expect(!try iface.chances(&stream, &got));
-    d.contexts.getPtr(&stream).?.sampled = false;
+    try t.expect(try iface.chances(&stream, &got));
+    try t.expectApproxEqAbs(@as(f64, 0.8), got[0], 1e-6);
+    try t.expectApproxEqAbs(@as(f64, 0.4), got[1], 1e-6);
+    try t.expectApproxEqAbs(@as(f64, 0.2), got[2], 1e-6);
     iface.vtable.clear_proposals.?(&d, &stream);
     try t.expect(!try iface.chances(&stream, &got));
+}
+
+test "DFlash2 sampled calibration skips grammar-constrained streams" {
+    const t = std.testing;
+    var stream = try Stream.init(t.allocator, .{ .id = "s", .prompt = &.{ 1, 2 }, .max_new = 16 });
+    defer stream.deinit(t.allocator);
+    var lane: state.Lane = .{ .k = undefined, .v = undefined, .held_len = 3, .verified_drafts = 3, .probs_valid = true, .sampled = true };
+    lane.raw_probs[0..3].* = .{ 0.9, 0.6, 0.3 };
+    var constraint: lanes.grammar.Constraint = undefined;
+    stream.grammar = &constraint;
+    Drafter.observeCalib(&lane, &stream, 2);
+    try t.expectEqualDeep(state.sampled_calib_init, lane.calib);
+    stream.grammar = null;
+    Drafter.observeCalib(&lane, &stream, 2);
+    try t.expect(!std.meta.eql(state.sampled_calib_init, lane.calib));
 }

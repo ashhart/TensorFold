@@ -591,3 +591,4 @@ extern "C" __global__ void __launch_bounds__(256) tf_ctl_ink2_df2_walk_nonfinite
 }
 
 #include "controls/gdn_vsplit_reference.cuh"
+#include "controls/muse_glimmer_controls.cuh"

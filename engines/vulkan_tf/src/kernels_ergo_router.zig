@@ -3,6 +3,7 @@ const std = @import("std");
 const spv = @import("spv.zig");
 const Builder = spv.Builder;
 const common = @import("kernels_ergo_common.zig");
+const router_score = @import("router_score.zig");
 const WG_SIZE = common.WG_SIZE;
 const QK_WG_SIZE = common.QK_WG_SIZE;
 const MAX_ROUTER_EXPERTS = common.MAX_ROUTER_EXPERTS;
@@ -66,7 +67,9 @@ pub fn spvErgoSigmoidTopkRouter(a: std.mem.Allocator) ![]u32 {
     const lg = b.loadF32(b.addrF32(logits_row, e));
     // Clamp -lg to [-88, 88] for overflow-free exp
     const neg_lg = b.fClamp(b.fneg(lg), b.constF32(-88.0), b.constF32(88.0));
-    const prob = b.fdiv(b.constF32(1.0), b.fadd(b.constF32(1.0), b.exp(neg_lg)));
+    const sig = b.fdiv(b.constF32(1.0), b.fadd(b.constF32(1.0), b.exp(neg_lg)));
+    // The clamp may turn a NaN into a bound, and the row's weights must show it.
+    const prob = b.select(tf32, router_score.emitIsNan(&b, lg), lg, sig);
     b.storeWorkgroup(sm_prob, e, prob);
 
     const sel_v = b.declVarInit(tf32, prob);
@@ -74,7 +77,7 @@ pub fn spvErgoSigmoidTopkRouter(a: std.mem.Allocator) ![]u32 {
     const bv = emitLoadWeightDynamic(&b, bias_base, e, bias_dtype);
     b.storeVar(sel_v, b.fadd(prob, bv));
     b.ifEnd(if_b);
-    b.storeWorkgroup(sm_sel, e, b.loadVar(sel_v, tf32));
+    b.storeWorkgroup(sm_sel, e, router_score.emitRouterScore(&b, b.loadVar(sel_v, tf32)));
     b.ifEnd(if_e);
     b.subgroupBarrier();
 

@@ -72,7 +72,13 @@ test {
     _ = @import("published_admission_test.zig");
     _ = @import("shared_nax_funnel_test.zig");
     _ = @import("engram_safetensors_test.zig");
+    _ = @import("w12a_engram_io_test.zig");
+    _ = @import("w12a_engram_preissue.zig");
+    _ = @import("prompt_sets_test.zig");
     _ = @import("engram_fallback_test.zig");
+    _ = @import("exact_dispatch_test.zig");
+    _ = @import("xnax_unpack_test.zig");
+    _ = @import("moe_order_test.zig");
     _ = tail_input;
     std.testing.refAllDecls(@This());
     _ = ctx;

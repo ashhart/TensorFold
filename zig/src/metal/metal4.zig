@@ -39,14 +39,7 @@ const feedback_naps = 200_000;
 
 /// The Objective-C block ABI for the commit feedback handler: a global block, so nothing copies or frees it.
 const BlockDescriptor = extern struct { reserved: c_ulong, size: c_ulong, signature: [*:0]const u8 };
-const Block = extern struct {
-    isa: *const anyopaque,
-    flags: c_int,
-    reserved: c_int,
-    invoke: *const fn (*const Block, Id) callconv(.c) void,
-    descriptor: *const BlockDescriptor,
-    slot: *Slot,
-};
+const Block = extern struct { isa: *const anyopaque, flags: c_int, reserved: c_int, invoke: *const fn (*const Block, Id) callconv(.c) void, descriptor: *const BlockDescriptor, slot: *Slot };
 extern const _NSConcreteGlobalBlock: anyopaque;
 const block_global: c_int = 1 << 28;
 const block_signature: c_int = 1 << 30;
@@ -187,6 +180,9 @@ pub const Slot = struct {
     pub fn commit(s: *Slot) void {
         s.q.commit(s);
     }
+    pub fn abandon(s: *Slot, use: u32) void {
+        @import("metal4_wait.zig").abandonSlot(s, use);
+    }
 
     /// Blocks until use `use` of this slot completed, or `ms` ran out (false); at once for a later or uncommitted use.
     pub fn waitWithin(s: *Slot, use: u32, ms: u64) bool {
@@ -313,7 +309,13 @@ pub fn forget(buffer: Id) void {
     if (!any_queue or registered.load(.acquire) == 0) return;
     for (&registry) |*r| if (r.load(.acquire)) |q| q.drop(buffer);
 }
-
+/// Prove registered Metal 4 queues are idle; `purgeDropped` also removes dropped residency allocations.
+pub fn ensureIdle() !void {
+    try @import("metal4_wait.zig").syncQueues(any_queue, &registered, &registry, wait_ms, false);
+}
+pub fn purgeDropped() !void {
+    try @import("metal4_wait.zig").syncQueues(any_queue, &registered, &registry, wait_ms, true);
+}
 fn nap(ns: u64) void {
     const t: std.c.timespec = .{ .sec = 0, .nsec = @intCast(ns) };
     _ = sys.c.nanosleep(&t, null);
@@ -384,11 +386,11 @@ pub const State = struct {
         return objc.msg(?Id, device, "newResidencySetWithDescriptor:error:", .{ d, &err }) orelse @panic("metal 4: no residency set");
     }
 
-    fn lock(q: *State) void {
+    pub fn lock(q: *State) void {
         hold(&q.lock_word);
     }
 
-    fn unlock(q: *State) void {
+    pub fn unlock(q: *State) void {
         releaseLock(&q.lock_word);
     }
 
@@ -443,7 +445,7 @@ pub const State = struct {
     }
 
     /// Blocks until the queue's event reaches `v`, or `ms` ran out (false).
-    fn reach(q: *State, v: u64, ms: u64) bool {
+    pub fn reach(q: *State, v: u64, ms: u64) bool {
         if (@import("metal4_wait.zig").spinReach(q.event, v)) return true;
         var seconds: u64 = 0;
         while (!objc.msg(bool, q.event, "waitUntilSignaledValue:timeoutMS:", .{ v, @as(u64, 1000) })) {
@@ -570,17 +572,14 @@ pub const State = struct {
     pub fn roundBegin(q: *State, name: []const u8) void {
         if (q.timeline) |t| t.begin(name);
     }
-
     /// After the round's last wait: a stamped round's stages are read and summed.
     pub fn roundEnd(q: *State) void {
         if (q.timeline) |t| t.end();
     }
 };
-
 pub fn waitForFence(e: Id, fence: Id) void {
     objc.msg(void, e, "waitForFence:beforeEncoderStages:", .{ fence, stage_dispatch });
 }
-
 pub fn updateFence(e: Id, fence: Id) void {
     objc.msg(void, e, "updateFence:afterEncoderStages:", .{ fence, stage_dispatch });
 }

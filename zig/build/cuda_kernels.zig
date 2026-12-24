@@ -82,6 +82,9 @@ const torch_ops = &[_][]const u8{ "-O3", "--fmad=false", "--ftz=false" };
 const glue = &[_][]const u8{ "-O3", "--fmad=false", "--ftz=false", "--prec-div=true", "--prec-sqrt=true" };
 
 pub const kernels = [_]Kernel{
+    .{ .name = "q4wide_fp8", .flags = &.{"-O3"}, .min_sm = 80 },
+    .{ .name = "q4wide_dense", .flags = glue, .min_sm = 80 },
+    .{ .name = "qwen4_prompt_state", .flags = glue, .min_sm = 80 },
     .{ .name = "qwen4_projection", .flags = glue },
     .{ .name = "qwen4_gdn", .flags = glue },
     .{ .name = "qwen4_hc", .flags = glue },
@@ -149,7 +152,7 @@ pub const kernels = [_]Kernel{
     .{ .name = "qwen35", .flags = &.{"-O3"} }, // ours: the Qwen3.5 hybrids' glue, the Metal kernels' rounding points
     .{ .name = "qwen35_draft", .flags = &.{"-O3"} }, // ours: the DFlash2 drafter's glue (draft_ops.metal's rounding)
     .{ .name = "qwen35_keep", .flags = &.{"-O3"} }, // ours: a verified window's kept path applied to its stream's state
-    .{ .name = "qwen_vision", .src = "qwen_vision_tc", .flags = &.{ "-O3", "--fmad=false" } }, // ours: the Qwen3.5 vision tower's glue and attention
+    .{ .name = "qwen_vision", .flags = &.{ "-O3", "--fmad=false" } }, // ours: the Qwen3.5 vision tower's glue and attention
     .{ .name = "gdn_prefill", .flags = &.{ "-O3", "--fmad=false" } }, // ours: a prompt chunk's gated delta rule (v0.6.6's chain)
     .{ .name = "qwen35_kv8", .flags = &.{"-O3"}, .min_sm = 80 }, // ours: --kv-cache fp8's e4m3 attention rows for the Qwen3.5 hybrids
     .{ .name = "qwen35_bf16_rows", .flags = &.{"-O3"} }, // ours: bf16 token rows and small bf16 dense projections (qwen3_5/cuda_bf16_rows.zig)
@@ -329,6 +332,9 @@ pub const standalone = [_]Kernel{
     .{ .name = "h3", .flags = &.{"-O3"}, .min_sm = 80 },
     .{ .name = "h3_image_decoder", .flags = &.{ "-O3", "--fmad=false" }, .min_sm = 80 },
     .{ .name = "h3_image_prompt", .flags = &.{"-O3"}, .min_sm = 80 },
+    .{ .name = "exl3_quant_ops", .flags = &.{"-O3"}, .min_sm = 80 },
+    .{ .name = "exl3_quant_viterbi", .flags = &.{"-O3"}, .min_sm = 80 },
+    .{ .name = "exl3_quant_beam", .flags = &.{"-O3"}, .min_sm = 80 },
 };
 
 /// Exact legacy TFQ units built with `--use_fast_math`; every other CUDA unit stays off fast math.

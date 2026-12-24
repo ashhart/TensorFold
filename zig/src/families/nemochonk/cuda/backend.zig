@@ -11,14 +11,16 @@ const forward = @import("forward.zig");
 const tree_draft = @import("tree_draft.zig");
 const taps_mod = @import("taps.zig");
 const backend_taps = @import("backend_taps.zig");
+const tp_mod = @import("tp.zig");
+const backend_tp = @import("backend_tp.zig");
 const Kernels = @import("kernels.zig").Kernels;
 const kernels = @import("kernels.zig");
+const vision_mod = @import("vision.zig");
 
 const gpu_rows: usize = 2048;
 const helpers = @import("backend_helpers.zig");
 pub const window = helpers.window;
 pub const Slot = helpers.Slot;
-const greedy = helpers.greedy;
 const windowPosition = helpers.windowPosition;
 threadlocal var bound_ctx: cuda.abi.Context = null;
 
@@ -35,10 +37,12 @@ pub const CudaBackend = struct {
     slots: []Slot,
     use_mtp: bool,
     use_tree: bool = false,
+    sync: backend_tp.Sync = .{},
     taps: ?backend_taps.TapStore = null,
     on_release: ?struct { ctx: *anyopaque, func: *const fn (*anyopaque, *lanes.Stream) void } = null,
     on_restore: ?struct { ctx: *anyopaque, func: *const fn (*anyopaque, *lanes.Stream, *const @import("snapshot.zig").Snap) anyerror!void } = null,
     adaptive_topk: bool,
+    vis: ?vision_mod.VisionRuntime = null,
     last: []f32,
     slot_h_last: []u8,
     slot_verify_h: cuda.DeviceBuffer,
@@ -57,15 +61,19 @@ pub const CudaBackend = struct {
     }
 
     pub fn init(a: std.mem.Allocator, d: *const cuda.Driver, ctx: cuda.Context, stream: cuda.Stream, model: *weights.Model, k: *const Kernels, streams: u32, capacity: u32, use_mtp: bool, use_graphs: bool, adaptive_topk: bool) !*CudaBackend {
+        return initFull(a, d, ctx, stream, model, k, streams, capacity, use_mtp, use_graphs, adaptive_topk, .{}, null, 0);
+    }
+
+    pub fn initFull(a: std.mem.Allocator, d: *const cuda.Driver, ctx: cuda.Context, stream: cuda.Stream, model: *weights.Model, k: *const Kernels, streams: u32, capacity: u32, use_mtp: bool, use_graphs: bool, adaptive_topk: bool, tp: tp_mod.TpGroup, link: ?*tp_mod.Link, vis_image_tokens: u32) !*CudaBackend {
         if (streams == 0 or streams > 8 or capacity == 0) return error.InvalidNemochonkCapacity;
         const m = try a.create(CudaBackend);
         errdefer a.destroy(m);
         const c = model.c;
         const mtp_on = use_mtp and model.mtp != null;
 
-        var state = try State.init(a, d, c, .{ .slots = streams, .log_rows = window, .max_ctx = capacity }, mtp_on);
+        var state = try State.initEx(a, d, c, .{ .slots = streams, .log_rows = window, .max_ctx = capacity }, mtp_on, tp.world);
         errdefer state.deinit();
-        var scratch = try round.Scratch.initEx(d, &c, gpu_rows, capacity, model.has_exl3);
+        var scratch = try round.Scratch.initEx(d, &c, gpu_rows, capacity, tp.world, model.has_exl3);
         errdefer scratch.deinit();
         const slots = try a.alloc(Slot, streams);
         errdefer a.free(slots);
@@ -80,6 +88,11 @@ pub const CudaBackend = struct {
         errdefer slot_verify_h.free();
         const values = try a.alloc(f32, c.vocab);
         errdefer a.free(values);
+        var vis: ?vision_mod.VisionRuntime = if (vis_image_tokens > 0 and model.vision != null)
+            try vision_mod.VisionRuntime.init(a, d, streams, c.hidden, vis_image_tokens)
+        else
+            null;
+        errdefer if (vis) |*vr| vr.deinit();
 
         m.* = .{
             .a = a,
@@ -93,7 +106,9 @@ pub const CudaBackend = struct {
             .graphs = .{ .enabled = use_graphs, .adaptive_topk = adaptive_topk },
             .slots = slots,
             .use_mtp = mtp_on,
+            .sync = .{ .tp = tp, .link = link },
             .adaptive_topk = adaptive_topk,
+            .vis = vis,
             .last = last,
             .slot_h_last = slot_h_last,
             .slot_verify_h = slot_verify_h,
@@ -104,6 +119,8 @@ pub const CudaBackend = struct {
 
     pub fn deinit(m: *CudaBackend) void {
         m.ensureCtx() catch {};
+        m.sync.deinit(m.a);
+        if (m.vis) |*vr| vr.deinit();
         if (m.taps) |*ts| ts.deinit();
         m.graphs.deinit();
         m.slot_verify_h.free();
@@ -210,30 +227,13 @@ pub const CudaBackend = struct {
         for (m.slots, 0..) |*slot, i| {
             if (slot.stream == null) {
                 const idx: u32 = @intCast(i);
+                try m.sync.sendStep(m.k, .{ .kind = @backingInt(tp_mod.StepKind.reset), .slot = idx }, &.{});
+                if (m.vis) |*vr| vr.resetSlot(idx);
                 try m.state.reset(idx, m.stream.handle);
                 try m.stream.synchronize();
                 slot.* = .{ .stream = s };
                 errdefer slot.* = .{};
-                if (s.reuse.saved) |ptr| {
-                    const snap: *const @import("snapshot.zig").Snap = @ptrCast(@alignCast(ptr));
-                    const df2_ok = if (m.on_restore) |cb| blk: {
-                        if (cb.func(cb.ctx, s, snap)) |_| break :blk true else |_| break :blk false;
-                    } else true;
-                    if (df2_ok) {
-                        if (@import("snapshot.zig").restore(&m.state, idx, snap, m.hLastBytes(idx), m.logits(idx))) {
-                            slot.last_argmax = snap.last_argmax;
-                            slot.mtp_pos = if (snap.at > 0) snap.at - 1 else 0;
-                            slot.held_count = 0;
-                        } else |_| {
-                            if (m.on_release) |cb| cb.func(cb.ctx, s);
-                            m.state.reset(idx, m.stream.handle) catch {};
-                            m.stream.synchronize() catch {};
-                            s.reuse_failed = true;
-                        }
-                    } else {
-                        s.reuse_failed = true;
-                    }
-                }
+                if (s.reuse.saved) |ptr| helpers.restoreSlotSnap(m, s, slot, idx, ptr);
                 s.cached = m.state.streams[idx].pos;
                 s.fill_at.store(m.state.streams[idx].pos, .release);
                 return idx;
@@ -285,34 +285,46 @@ pub const CudaBackend = struct {
         const rows: u32 = @intCast(end - pos);
         const is_final = (end == s.prompt_len);
         const prompt = s.prompt();
-        for (prompt[pos..end]) |id| if (id >= m.model.c.vocab) return error.NemochonkTokenOutOfRange;
+        const plan = backend_tp.PrefillPlan.init(slot, pos, rows, is_final, m.use_mtp);
+        const relay_end = pos + plan.relayWords();
+        if (relay_end > prompt.len) return error.NemochonkPrefillBounds;
+        for (prompt[pos..relay_end]) |id| if (id >= m.model.c.vocab) return error.NemochonkTokenOutOfRange;
 
         const H: usize = m.model.c.hidden;
         const need_bridge = m.use_mtp and pos > 0 and m.slots[slot].mtp_pos < pos;
         if (need_bridge) {
             const bid = [_]u32{prompt[pos]};
+            try m.sync.sendStep(m.k, .{ .kind = @backingInt(tp_mod.StepKind.mtp_bridge), .slot = slot, .p0 = pos }, &bid);
             const bmr = [_]kernels.DsaRow{.{ .slot = slot, .pos = pos - 1 }};
             try m.scratch.uploadMtpMeta(&bid, &bmr, m.stream);
             try m.scratch.h_final.upload(0, m.hLastBytes(slot));
-            try forward.encodeMtpEx(m.model, m.k, &m.state, &m.scratch, m.stream, m.scratch.ref("mtp_sync_ids"), m.scratch.ref("h_final"), m.scratch.ref("mtp_mrows"), m.scratch.ref("mtp_h_out"), null, 1, pos - 1);
+            try forward.encodeMtpEx(m.model, m.k, &m.state, &m.scratch, m.stream, m.scratch.ref("mtp_sync_ids"), m.scratch.ref("h_final"), m.scratch.ref("mtp_mrows"), m.scratch.ref("mtp_h_out"), null, 1, pos - 1, m.sync.tp);
             try m.stream.synchronize();
+            try m.sync.tp.check();
             m.slots[slot].mtp_pos = pos;
         }
 
+        const mtp_rows = plan.mtp_rows;
+        try m.sync.sendStep(m.k, plan.header(), prompt[pos..relay_end]);
         try m.scratch.load(&m.state, &.{.{ .slot = slot, .rows = rows, .commit = true }}, prompt[pos..end], m.stream);
 
-        const mtp_rows: u32 = if (!m.use_mtp) 0 else if (!is_final) rows else if (rows > 1) rows - 1 else 0;
         if (mtp_rows > 0) {
             const pmr = m.scratch.h_mtp_mrows.slice(kernels.DsaRow)[0..mtp_rows];
             for (0..mtp_rows) |i| pmr[i] = .{ .slot = slot, .pos = pos + @as(u32, @intCast(i)) };
             try m.scratch.uploadMtpMeta(prompt[pos + 1 .. pos + 1 + mtp_rows], pmr, m.stream);
         }
 
-        try forward.encodeTarget(m.model, m.k, &m.state, &m.scratch, m.stream, .{ .logits_rows = if (is_final) 1 else 0, .adaptive_topk = m.adaptive_topk, .taps = m.tapCtx() });
+        if (s.images.len > 0) {
+            const vr = &(m.vis orelse return error.NemochonkTextOnly);
+            const vw = &(m.model.vision orelse return error.NemochonkTextOnly);
+            try vr.prepareSlot(m.stream, m.k, &m.model.c, vw, slot, s.images, s.prompt_len, pos);
+        }
+        try forward.encodeTarget(m.model, m.k, &m.state, &m.scratch, m.stream, .{ .logits_rows = if (is_final) 1 else 0, .adaptive_topk = m.adaptive_topk, .taps = m.tapCtx(), .tp = m.sync.tp, .vis = if (m.vis) |*vr| vr.scatterOpts(slot, pos) else .{} });
         if (mtp_rows > 0) {
-            try forward.encodeMtpEx(m.model, m.k, &m.state, &m.scratch, m.stream, m.scratch.ref("mtp_sync_ids"), m.scratch.ref("h_final"), m.scratch.ref("mtp_mrows"), m.scratch.ref("mtp_h_out"), null, mtp_rows, pos + mtp_rows - 1);
+            try forward.encodeMtpEx(m.model, m.k, &m.state, &m.scratch, m.stream, m.scratch.ref("mtp_sync_ids"), m.scratch.ref("h_final"), m.scratch.ref("mtp_mrows"), m.scratch.ref("mtp_h_out"), null, mtp_rows, pos + mtp_rows - 1, m.sync.tp);
         }
         try m.stream.synchronize();
+        try m.sync.tp.check();
         if (m.taps) |*ts| try ts.recordChunk(m.stream, s, slot, pos, rows, is_final);
 
         lanes.prefill_widths.completed(m.a, s, rows);
@@ -335,20 +347,7 @@ pub const CudaBackend = struct {
     }
 
     fn draw(m: *CudaBackend, s: *lanes.Stream, logits_f32: ?[]const f32, gpu_argmax: ?u32, pos: u64, mask: []const u32) !u32 {
-        const is_greedy = (s.sampling == null or s.sampling.?.temperature <= 0);
-        if (is_greedy and mask.len == 0) {
-            if (gpu_argmax) |tok| return tok;
-            return greedy(logits_f32.?);
-        }
-        @memcpy(m.values, logits_f32.?);
-        if (mask.len > 0) {
-            for (m.values, 0..) |*out, i| {
-                if (!lanes.grammar.allows(mask, i)) out.* = -std.math.inf(f32);
-            }
-        }
-        if (s.sampling) |sample| if (sample.temperature > 0)
-            return lanes.gpu_full.sample(m.a, m.values, sample, @intCast(pos), null);
-        return greedy(m.values);
+        return helpers.drawToken(m.a, m.values, s, logits_f32, gpu_argmax, pos, mask);
     }
 
     fn answer(m: *CudaBackend, token: u32) !u64 {
@@ -380,9 +379,11 @@ pub const CudaBackend = struct {
         if (token >= m.model.c.vocab) return error.NemochonkTokenOutOfRange;
 
         const is_greedy = (s.sampling == null or s.sampling.?.temperature <= 0);
+        try m.sync.sendStep(m.k, .{ .kind = @backingInt(tp_mod.StepKind.decode1), .slot = slot, .p0 = token, .p1 = @intFromBool(is_greedy) }, &.{});
         try m.scratch.load(&m.state, &.{.{ .slot = slot, .rows = 1, .commit = true }}, &.{token}, m.stream);
-        try m.graphs.runTargetDecode1(m.model, m.k, &m.state, &m.scratch, m.stream, is_greedy, m.tapCtx());
+        try m.graphs.runTargetDecode1(m.model, m.k, &m.state, &m.scratch, m.stream, is_greedy, m.tapCtx(), m.sync.tp);
         const toks = try m.syncTokens(1);
+        try m.sync.tp.check();
         if (m.taps) |*ts| try ts.recordOne(m.stream, slot, m.state.streams[slot].pos);
         m.slots[slot].last_argmax = toks[0];
         if (!is_greedy) {
@@ -437,6 +438,7 @@ pub const CudaBackend = struct {
             if (!is_greedy or w.masks.len > 0) any_needs_logits = true;
         }
         for (ids[0..total]) |id| if (id >= vocab) return error.NemochonkTokenOutOfRange;
+        try m.sync.relayVerify(m.k, segments[0..windows.len], ids[0..total], any_needs_logits, if (is_tree) windows[0].parents else null);
 
         if (is_tree) {
             try m.scratch.loadTree(&m.state, segments[0].slot, ids[0..total], windows[0].parents.?, m.stream);
@@ -444,13 +446,14 @@ pub const CudaBackend = struct {
             try m.scratch.load(&m.state, segments[0..windows.len], ids[0..total], m.stream);
         }
         if (windows.len == 1) {
-            try m.graphs.runVerifySingle(m.model, m.k, &m.state, &m.scratch, m.stream, @intCast(total), !any_needs_logits, m.tapCtx());
+            try m.graphs.runVerifySingle(m.model, m.k, &m.state, &m.scratch, m.stream, @intCast(total), !any_needs_logits, m.tapCtx(), m.sync.tp);
         } else {
             try forward.encodeTarget(m.model, m.k, &m.state, &m.scratch, m.stream, .{
                 .logits_rows = @intCast(total),
                 .argmax_only = !any_needs_logits,
                 .adaptive_topk = m.adaptive_topk,
                 .taps = m.tapCtx(),
+                .tp = m.sync.tp,
             });
         }
 
@@ -495,11 +498,14 @@ pub const CudaBackend = struct {
         const m = self(ptr);
         try m.ensureCtx();
         if (windows.len != paths.len) return error.NemochonkWindow;
-        for (windows, paths) |w, path| {
+        var slot_ids: [8]u32 = undefined;
+        for (windows, paths, 0..) |w, path, i| {
             const slot = try m.find(w.stream);
             if (path.len == 0 or path.len > w.rows() or m.slots[slot].verified != w.rows()) return error.NemochonkWindow;
             for (path) |p| if (p >= w.rows()) return error.NemochonkWindow;
+            slot_ids[i] = slot;
         }
+        try m.sync.relayKeep(m.k, slot_ids[0..windows.len], paths);
         var any_compacted = false;
         for (windows, paths) |w, path| {
             const slot = try m.find(w.stream);
@@ -553,7 +559,10 @@ pub const CudaBackend = struct {
             }
 
             const lone = requests.len == 1 and helpers.activeSlots(m.slots) <= 1;
-            try tree_draft.runDraftSlot(m.model, m.k, &m.state, &m.scratch, m.stream, slot, rec, sync_ids_buf[0..sync_rows], mtp_start, depth, m.use_tree and lone, &m.graphs);
+            const do_tree = m.use_tree and lone;
+            try m.sync.relayDraft(m.k, slot, depth, do_tree, r.rows == null, mtp_start, sync_ids_buf[0..sync_rows], r.rows);
+            try tree_draft.runDraftSlot(m.model, m.k, &m.state, &m.scratch, m.stream, slot, rec, sync_ids_buf[0..sync_rows], mtp_start, depth, do_tree, &m.graphs, m.sync.tp);
+            try m.sync.tp.check();
         }
     }
 
@@ -572,9 +581,16 @@ pub const CudaBackend = struct {
         defer if (m.on_release) |cb| cb.func(cb.ctx, s);
         m.ensureCtx() catch {};
         const slot = m.find(s) catch return;
+        if (m.vis) |*vr| vr.resetSlot(slot);
         if (m.taps) |*ts| ts.clearSlot(slot);
+        m.sync.sendStep(m.k, .{ .kind = @backingInt(tp_mod.StepKind.reset), .slot = slot }, &.{}) catch {};
         m.state.reset(slot, m.stream.handle) catch {};
         m.stream.synchronize() catch {};
         m.slots[slot] = .{};
+        if (helpers.activeSlots(m.slots) == 0) m.sync.sendIdle(m.k, m.stream);
+    }
+
+    pub fn follow(m: *CudaBackend, io: std.Io, link: *tp_mod.Link) !void {
+        return backend_tp.Sync.follow(m, io, link);
     }
 };

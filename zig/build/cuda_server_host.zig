@@ -20,6 +20,7 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
         .link_libc = true,
         .imports = &.{ .{ .name = "engine_api", .module = native_modules.api }, .{ .name = "tokenizer", .module = mods.tokenizer }, .{ .name = "template", .module = template }, .{ .name = "living", .module = mods.living }, .{ .name = "core", .module = mods.core } },
     });
+    b.step("test-rewind-cuts-host", "Server rewind cuts, continued prompts, warm turns and compaction without sockets").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{ "rewind_cuts_test", "warm_prefix_test", "compact_test", "prefill_test", "assistant prefill:", "warm_reasoning_test", "warm_hidden_tools_test", "warm_structured_test", "warm_tool_turn_test", "glm_warm_cuts_test" } })).step);
     const pair_fabric = b.createModule(.{ .root_source_file = b.path("zig/src/fabric/fabric.zig"), .target = host, .link_libc = true });
     pair_fabric.addImport("verbs", @import("tp.zig").verbsModule(b, host, .debug));
     const pair_server = b.createModule(.{ .root_source_file = b.path("zig/pair_health_tests.zig"), .target = host, .optimize = .debug, .link_libc = true, .imports = &.{ .{ .name = "engine_api", .module = native_modules.api }, .{ .name = "tokenizer", .module = mods.tokenizer }, .{ .name = "template", .module = template }, .{ .name = "living", .module = mods.living }, .{ .name = "core", .module = mods.core }, .{ .name = "fabric", .module = pair_fabric }, .{ .name = "lanes", .module = mods.lanes } } });

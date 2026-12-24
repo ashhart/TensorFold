@@ -8,11 +8,12 @@ pub const units = [_]cuda_build.Kernel{
     .{ .name = "muse_glimmer_attn", .src = "muse_glimmer/attn", .flags = &.{ "-O3", "--fmad=false" }, .min_sm = 80 },
     .{ .name = "muse_glimmer_q4", .src = "muse_glimmer/q4", .flags = &.{ "-O3", "--fmad=false" }, .min_sm = 80 },
     .{ .name = "muse_glimmer_dflash2", .src = "muse_glimmer/dflash2", .flags = &.{ "-O3", "--fmad=false" }, .min_sm = 80 },
+    .{ .name = "muse_glimmer_vision", .src = "muse_glimmer/vision", .flags = &.{ "-O3", "--fmad=false" }, .min_sm = 80 },
 };
 
 test "muse_glimmer cuda build units: sm_80-sm_121 portable, --fmad=false, no lineinfo" {
     const release = "80,86,110,120,121";
-    try std.testing.expectEqual(@as(usize, 4), units.len);
+    try std.testing.expectEqual(@as(usize, 5), units.len);
     for (units) |u| {
         try std.testing.expectEqual(@as(u32, 80), u.min_sm);
         try std.testing.expect(!u.arch_specific);

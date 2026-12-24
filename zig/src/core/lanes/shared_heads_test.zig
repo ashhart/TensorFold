@@ -70,8 +70,8 @@ test "drafter shared prices: shared_heads gates row allocation" {
 const Taken = struct { heads: [4]u64 = @splat(0), copied: u64 = 0 };
 
 /// Drafts two streams take over 12 rounds with a third live, paused, back, then paused while a prompt fills.
-fn sharedMost(copies: bool) !Taken {
-    const m: lanes.Model = .{ .exact_width = 8, .hidden_rows = true, .mtp = true, .speculate = true, .speculate_early = false, .drafts = 4, .allocate_shared_drafts = true, .shared_most = 2 };
+fn sharedMost(copies: bool, lane_depth: u32) !Taken {
+    const m: lanes.Model = .{ .exact_width = 8, .hidden_rows = true, .mtp = true, .speculate = true, .speculate_early = false, .drafts = 4, .allocate_shared_drafts = true, .shared_most = 2, .lane_depth = lane_depth, .draft_streams = lane_depth > 0 };
     var cfg = try lanes.Config.init(a, m, 8, 7);
     defer cfg.deinit(a);
     var target: lanes.fake.Fake = .{ .gpa = a, .cycle_after = 0 }; // replies repeat, so their copies land
@@ -107,10 +107,12 @@ fn sharedMost(copies: bool) !Taken {
 }
 
 test "drafter shared prices: shared_most holds heads to rounds of that many streams, and leaves their copies" {
-    const drafted = try sharedMost(false);
+    const drafted = try sharedMost(false, 0);
     try t.expect(drafted.heads[0] == 0 and drafted.heads[1] > 0 and drafted.heads[2] == 0 and drafted.heads[3] == 0);
-    const copied = try sharedMost(true);
+    const copied = try sharedMost(true, 0);
     try t.expect(copied.heads[0] == 0 and copied.heads[2] == 0 and copied.copied > drafted.copied);
+    const fixed = try sharedMost(false, 3); // Model.lane_depth: every lane drafts, whatever the count
+    for (fixed.heads) |n| try t.expect(n > 0);
 }
 
 test "drafter shared prices: a stream opening ahead of rounds past shared_most asks for no first drafts" {

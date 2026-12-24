@@ -228,7 +228,11 @@ test "mixed EXL3 and BF16 FFN pairs are rejected at load and layer dispatch with
     sc.dense_act = dummy_buf;
     sc.sh_act = dummy_buf;
     sc.lbf11_tmp_a = dummy_buf;
-    const ctx = layer.Ctx{ .c = &c, .k = &k, .st = &st, .sc = &sc };
+    var m: weights.Model = undefined;
+    m.c = c;
+    m.rank = 0;
+    m.world = 1;
+    const ctx = layer.Ctx{ .c = &c, .m = &m, .k = &k, .st = &st, .sc = &sc };
     const s = cuda.Stream{ .d = undefined, .handle = null };
 
     const df_mixed_a = wt.DenseFfn{ .w1 = .{ .exl3 = dummyExl3Weight(c.dense_inter, c.hidden) }, .w2 = .{ .bf16 = dummyBf16Weight(c.hidden, c.dense_inter) } };

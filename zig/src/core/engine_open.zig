@@ -56,6 +56,8 @@ pub const Open = struct {
     speed_up: ?[]const u8 = null,
     prompt_cache_gib: ?f64 = null,
     prompt_cache_over_cap: bool = false,
+    cache_salt_per_key: bool = false, // --cache-salt-per-key requires a store that keys by salt
+    confidential: bool = false, // --confidential: an engine with its own default world serves one rank instead
     confidential_keep_seconds: u32 = 0, // --confidential-keep-seconds: the most a request's keep_seconds may ask
     ssd_experts_gib: ?f64 = null,
     /// --moe-top-k: served routed experts a token (Eq.4; null: the checkpoint's num_experts_per_tok).
@@ -78,6 +80,7 @@ pub const Open = struct {
     learn_max_age_s: u64 = 0,
     /// --spill-gib: states evicted from RAM go to the store `learn_conversations` opens (off: written behind).
     spill: prompt_cache.rows.Spill = .off,
+    automatic_spill: bool = false, // #3619 selected the disk tier during serve startup
     /// --slide: Sliding Weights learns into the served weights, live (off: learn requests are refused).
     slide: bool = false,
     slide_forget: bool = false,

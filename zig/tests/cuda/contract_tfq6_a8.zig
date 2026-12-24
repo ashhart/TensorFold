@@ -66,6 +66,7 @@ pub fn spec(op: Op, f32_io: bool, control: bool) c.Spec {
 
 /// One call on a random A8 shard of `experts` experts at top `topk`: the prepass's codes and scales, or act or ey.
 pub const Case = struct {
+    variant: Variant = .base,
     rig: rig_.Rig,
     k: *const cuda.tfq6.Kernels,
     op: Op,
@@ -98,7 +99,19 @@ pub const Case = struct {
     const vt = g.hooks(Case);
 
     pub fn kernel(self: *Case) g.Kernel {
-        return .{ .spec = spec(self.op, self.f32_io, self.control), .ctx = self, .vt = &vt, .control = if (self.control) .shapes else null };
+        var description = spec(self.op, self.f32_io, self.control);
+        if (self.variant != .base) {
+            description.name = switch (self.variant) {
+                .base => unreachable,
+                .down32 => if (self.control) "control: tfq6 tile down, no act" else "cuda tfq6 moe tf_tfq6_moe_down_a8_32",
+                .strip => if (self.downSide())
+                    (if (self.control) "control: tfq6 strip down, no act" else "cuda tfq6 moe tf_tfq6_moe_down_a8_strip_32")
+                else if (self.control) "control: tfq6 strip GU, no X" else "cuda tfq6 moe tf_tfq6_moe_gu_a8_strip_32",
+            };
+            if (self.downSide()) description.out = .f32;
+            if (!self.control) description.tiles[0].size = 32;
+        }
+        return .{ .spec = description, .ctx = self, .vt = &vt, .control = if (self.control) .shapes else null };
     }
 
     fn width(self: *const Case) usize {
@@ -114,7 +127,7 @@ pub const Case = struct {
     }
 
     fn elem(self: *const Case) usize {
-        return if (self.f32_io) 4 else 2;
+        return if (self.f32_io or (self.variant != .base and self.downSide())) 4 else 2;
     }
 
     /// The prepass's regions: two (gate's and up's) for pf, one (down's) for xq.
@@ -216,6 +229,7 @@ pub const Case = struct {
     }
 
     fn flags(self: *const Case) u32 {
+        if (self.variant != .base and self.downSide()) return 2;
         return if (self.f32_io) 7 else 0; // fp32 x, ey and act
     }
 
@@ -234,6 +248,15 @@ pub const Case = struct {
         const s = self.rig.s;
         const l = self.l;
         const rows: u32 = @intCast(self.shape.rows);
+        if (use and self.variant != .base) {
+            const slots32 = self.batch + try moe.tilesRegionBytes(self.pairs);
+            const b = try moe.tile.Batch.make(k, s, l, self.picks, rows, topk, topk, self.batch, slots32);
+            if (do_ahead) try self.prepass(self.q);
+            if (self.variant == .down32) return b.down(s, k.moe_down_a8_32, l, self.q[0], self.q[1], out, topk, topk, true);
+            const f = try moe.tile.Functions.load(k);
+            if (self.op == .gu) return b.gu(s, f.gu, l, self.q, out, self.act_mode, self.p0, self.p1);
+            return b.down(s, f.down, l, self.q[0], self.q[1], out, topk, topk, true);
+        }
         const mt = try moe.maxTiles(rows, topk, experts, moe.tile_bm_prefill);
         const slots = self.batch + try moe.tilesRegionBytes(self.pairs);
         try moe.launchBucketTokens(k, s, self.picks, self.batch, slots, rows, topk, topk, experts, moe.tile_bm_prefill, mt);
@@ -330,7 +353,7 @@ pub const Case = struct {
             return std.fmt.bufPrint(&self.msg, "byte {d} of {d} differs from X quantized in the loop", .{ i, got.len }) catch "bytes differ";
         if (at != .nonfinite) return null;
         var seen = [2]usize{ 0, 0 }; // finite, non-finite among the live pairs' outputs (the prepasses: their scales)
-        const out: c.Elem = if (self.f32_io) .f32 else .bf16;
+        const out: c.Elem = if (self.elem() == 4) .f32 else .bf16;
         for (0..self.pairs) |p| if (self.live(p)) {
             if (ahead(self.op)) {
                 for (0..self.regions()) |j| for (0..nbc) |i| {
@@ -352,7 +375,7 @@ pub const Case = struct {
 };
 
 /// A block of 128, su applied, as tfq6_common.cuh's FWHT-128 and A8 quantization make its codes and scale.
-fn quantBlock(v: *[128]f32, codes: *[128]u8) f32 {
+pub fn quantBlock(v: *[128]f32, codes: *[128]u8) f32 {
     // the lanes' butterflies (element bits 4 to 64), then each lane's four (bits 1 and 2), then the scale
     for ([_]usize{ 4, 8, 16, 32, 64, 1, 2 }) |bit| for (0..128) |i| if (i & bit == 0) {
         const lo = v[i];
@@ -386,10 +409,13 @@ const cases = [_]struct { Op, bool, bool }{
     .{ .pf, false, true },  .{ .xq, true, true },  .{ .gu, true, true },     .{ .down, false, true },
 };
 
+const Variant = enum { base, strip, down32 };
+const tiles = [_]struct { Op, Variant }{ .{ .gu, .strip }, .{ .down, .strip }, .{ .down, .down32 } };
+
 pub const Set = struct {
     a: std.mem.Allocator,
     k: cuda.tfq6.Kernels,
-    tests: [cases.len]Case,
+    tests: [cases.len + 2 * tiles.len]Case,
 
     pub fn init(gpu: check_.Gpu, s: cuda.Stream, a: std.mem.Allocator, list: *std.ArrayList(g.Kernel)) !*Set {
         const self = try a.create(Set);
@@ -397,7 +423,16 @@ pub const Set = struct {
         self.a = a;
         self.k = try cuda.tfq6.Kernels.load(gpu.d);
         errdefer self.k.unload();
-        for (&self.tests, cases) |*t, x| t.* = .{ .rig = .{ .gpu = gpu, .s = s }, .k = &self.k, .op = x[0], .f32_io = x[1], .control = x[2], .arena = .init(a) };
+        for (self.tests[0..cases.len], cases) |*t, x| t.* = .{ .rig = .{ .gpu = gpu, .s = s }, .k = &self.k, .op = x[0], .f32_io = x[1], .control = x[2], .arena = .init(a) };
+        for (self.tests[cases.len..], 0..) |*t, i| t.* = .{
+            .rig = .{ .gpu = gpu, .s = s },
+            .k = &self.k,
+            .op = tiles[i % tiles.len][0],
+            .variant = tiles[i % tiles.len][1],
+            .f32_io = false,
+            .control = i >= tiles.len,
+            .arena = .init(a),
+        };
         errdefer for (&self.tests) |*t| t.deinit();
         for (&self.tests) |*t| try list.append(a, t.kernel());
         return self;

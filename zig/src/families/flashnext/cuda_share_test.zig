@@ -423,11 +423,11 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             try t.expectEqual(@as(u64, 0xa), q.images[0].hash);
         }
 
-        test "Flash Next share: TF_KV_SHARE on ranks, without pages or with in-pass keeps is refused at load; a drafter shares" {
+        test "Flash Next share: TF_KV_SHARE on ranks, without pages, with in-pass keeps or state pages is refused at load; a drafter shares" {
             if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
             const env = @import("sys").env;
-            const names = [_][*:0]const u8{ "TF_KV_SHARE", "TF_FLASHNEXT_KV_PAGES", "TF_FLASHNEXT_KEEP_INPASS" };
-            var before: [names.len]?[:0]u8 = .{ null, null, null };
+            const names = [_][*:0]const u8{ "TF_KV_SHARE", "TF_FLASHNEXT_KV_PAGES", "TF_FLASHNEXT_KEEP_INPASS", "TF_FLASHNEXT_STATE_PAGES" };
+            var before: [names.len]?[:0]u8 = @splat(null);
             defer {
                 for (names, before) |n, b| {
                     if (b) |v| {
@@ -440,7 +440,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             // every driver entry point undefined: the refusal comes before the first call
             var driver: cuda.Driver = undefined;
             const ctx: cuda.Context = .{ .d = &driver, .device = 0, .handle = null };
-            const Case = struct { share: ?[*:0]const u8, pages: ?[*:0]const u8, tp: usize, cache: ?f64 = null, in_pass: ?[*:0]const u8 = null, drafter: ?[]const u8 = null, refused: ?anyerror };
+            const Case = struct { share: ?[*:0]const u8, pages: ?[*:0]const u8, tp: usize, cache: ?f64 = null, in_pass: ?[*:0]const u8 = null, drafter: ?[]const u8 = null, state: ?[*:0]const u8 = null, refused: ?anyerror };
             for ([_]Case{
                 .{ .share = "4", .pages = null, .tp = 1, .refused = error.FlashNextShareNeedsPages },
                 .{ .share = "4", .pages = null, .tp = 1, .cache = 0, .refused = error.FlashNextShareNeedsPages },
@@ -454,12 +454,16 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 .{ .share = null, .pages = "256", .tp = 1, .in_pass = "1", .refused = null },
                 .{ .share = "4", .pages = "256", .tp = 1, .drafter = "df2", .refused = null }, // its rings keep too
                 .{ .share = null, .pages = "256", .tp = 1, .drafter = "df2", .refused = null }, // DFlash2 on pages
+                .{ .share = "4", .pages = "256", .tp = 1, .state = "1", .refused = error.FlashNextStatePagesWithShare },
+                .{ .share = "4", .pages = "256", .tp = 1, .cache = 0, .state = "1", .refused = null }, // off
+                // pieces without TF_KV_SHARE
+                .{ .share = null, .pages = "256", .tp = 1, .state = "1", .refused = null },
             }) |c| {
-                for (names, [_]?[*:0]const u8{ c.share, c.pages, c.in_pass }) |n, v| _ = if (v) |x| env.setenv(n, x, 1) else env.unsetenv(n);
+                for (names, [_]?[*:0]const u8{ c.share, c.pages, c.in_pass, c.state }) |n, v| _ = if (v) |x| env.setenv(n, x, 1) else env.unsetenv(n);
                 const F = @import("cuda_launch.zig").native;
                 if (c.drafter != null and !F.takes_drafter) continue; // --drafter: a -Dflashnext-qwen4-moe build's cases
                 const got = F.open(t.allocator, t.io, &ctx, "no-such-checkpoint", null, .{ .context = 4096, .drafts = c.drafter != null, .drafter = c.drafter, .tp = c.tp, .prompt_cache_gib = c.cache });
-                const named = [_]anyerror{ error.FlashNextShareOnRanks, error.FlashNextShareNeedsPages, error.FlashNextShareInPass };
+                const named = [_]anyerror{ error.FlashNextShareOnRanks, error.FlashNextShareNeedsPages, error.FlashNextShareInPass, error.FlashNextStatePagesWithShare };
                 // a drafter's case passes the pages gate too
                 if (c.refused) |e| try t.expectError(e, got) else try t.expect(if (got) |_| false else |e| std.mem.indexOfScalar(anyerror, &named, e) == null and (c.drafter == null or e != error.FlashNextPagesUnsupported));
             }

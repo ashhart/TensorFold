@@ -6,6 +6,7 @@ const weights = @import("cuda_weights.zig");
 const dsa_block = @import("cuda_dsa_block.zig");
 const wg = @import("cuda_window_graph.zig");
 const sparse_mod = @import("cuda_sparse.zig");
+const kv_host = @import("cuda_kv_host.zig");
 const kg = @import("cuda").keyed_graph;
 
 const dense_limit = 2048;
@@ -159,4 +160,80 @@ test "GLM graphs: eager index geometry determines the pool bucket and score grid
     const wider = key(&m, &s, 0, 3);
     try t.expect(sameSlot(pooled, wider));
     try t.expect(!std.meta.eql(pooled, wider));
+}
+
+test "GLM graphs: windows straddling the dense limit by different row counts take different graphs" {
+    var m: Model = undefined;
+    m.init();
+    var s: Seq = undefined;
+    s.init(0x10000, dense_limit - 2); // rows dense_limit - 2 .. dense_limit: 2 dense rows, then sparse
+    const two = key(&m, &s, 0, 3);
+    s.st.pos = dense_limit - 1; // 1 dense row: the same chunks, pool bucket and score grid
+    const one = key(&m, &s, 0, 3);
+    try t.expect(!sameSlot(two, one));
+    s.st.pos = dense_limit - 2;
+    try t.expectEqual(two, key(&m, &s, 0, 3));
+    var b: Seq = undefined;
+    b.init(0x90000, 100);
+    const segs = [_]fw.Seg{ .{ .st = &b.st, .row0 = 0, .rows = 1 }, .{ .st = &s.st, .row0 = 1, .rows = 3 } };
+    const shared_two = shared(&m, &segs, &.{ 0, 1 });
+    s.st.pos = dense_limit - 1;
+    try t.expect(!std.meta.eql(kg.slotOf(shared_two), kg.slotOf(shared(&m, &segs, &.{ 0, 1 }))));
+}
+
+test "GLM graphs: dense rows are the rows before the dense limit" {
+    var l: dsa_block.Layer = undefined;
+    l.dense_limit = dense_limit;
+    try t.expectEqual(@as(usize, 3), dsa_block.denseRows(l, 100, 3));
+    try t.expectEqual(@as(usize, 2), dsa_block.denseRows(l, dense_limit - 2, 3));
+    try t.expectEqual(@as(usize, 1), dsa_block.denseRows(l, dense_limit - 1, 3));
+    try t.expectEqual(@as(usize, 0), dsa_block.denseRows(l, dense_limit, 3));
+    try t.expect(!dsa_block.sparseRows(l, dense_limit - 3, 3) and dsa_block.sparseRows(l, dense_limit - 2, 3));
+}
+
+test "GLM graphs: the pooled keys' own table (TF_GLM_KV_SPLIT) is part of the key" {
+    var m: Model = undefined;
+    m.init();
+    var s: Seq = undefined;
+    s.init(0x10000, 9000);
+    s.caches[0].pt = 0x50000;
+    s.caches[0].ps = 512 * 1024;
+    s.caches[0].pks = 512 * 256;
+    s.caches[0].pkt = 0x60000;
+    const split = key(&m, &s, 0, 3);
+    s.caches[0].pkt = 0x70000; // another table, the same pt, ps and pks: the same kernels, in place
+    const moved = key(&m, &s, 0, 3);
+    try t.expect(!std.meta.eql(split, moved));
+    try t.expect(sameSlot(split, moved));
+    s.caches[0].pkt = 0; // the latent rows' table serves the pooled keys too
+    try t.expect(!sameSlot(split, key(&m, &s, 0, 3)));
+}
+
+test "GLM graphs: TF_GLM_KV_HOST's gather buffers are part of the key" {
+    const was = kv_host.active;
+    defer kv_host.active = was;
+    var m: Model = undefined;
+    m.init();
+    var s: Seq = undefined;
+    s.init(0x10000, 9000);
+    s.caches[0].pt = 0x50000;
+    s.caches[0].ps = 512 * 1024;
+    s.caches[0].pks = 512 * 256;
+    kv_host.active = null;
+    const device = key(&m, &s, 0, 3);
+    var g: kv_host.Gather = undefined;
+    inline for (.{ "slot_of", "list", "slots", "n", "prev_of", "prev_rows", "prev_n", "cache" }, 0..) |name, i| @field(g, name).ptr = 0xA0000 + 0x1000 * i;
+    g.over_dev = 0xB0000;
+    g.cap = 4096;
+    g.row_bytes = 1024;
+    kv_host.active = g;
+    const host = key(&m, &s, 0, 3);
+    try t.expect(!sameSlot(device, host)); // the gather's launches: other kernels
+    try t.expectEqual(host, key(&m, &s, 0, 3)); // the same gather: replays
+    kv_host.active.?.slots.ptr += 0x100000; // another gather's slots, which the attention reads
+    const other = key(&m, &s, 0, 3);
+    try t.expect(!std.meta.eql(host, other));
+    kv_host.active.?.slots.ptr -= 0x100000;
+    kv_host.active.?.cap = 2048;
+    try t.expect(!sameSlot(host, key(&m, &s, 0, 3)));
 }

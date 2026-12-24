@@ -112,7 +112,8 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
         problem.* = "--prefill-from serves Qwen3.8-27B only (#1594 step 2b): serve this model without it";
         return null;
     }
-    if (o.prompt_int8 or (o.rope_yarn != null and !q27_eng.isSenseNova(o.model_type))) {
+    const q27_yarn_ok = q27_eng.isSenseNova(o.model_type) or q27_eng.ownsQwen27(a, io, o.model_type, o.dir);
+    if (o.prompt_int8 or (o.rope_yarn != null and !q27_yarn_ok)) {
         problem.* = if (o.prompt_int8) prompt_int8_refusal else "--rope-yarn: the Metal engine has no YaRN rope; serve without --rope-yarn";
         return null;
     }
@@ -140,6 +141,7 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
         .kimi => return openOrDay0(a, gpa, io, o, problem, try @import("kimi_metal.zig").open(a, gpa, io, o, problem)),
         .nemochonk => return openOrDay0(a, gpa, io, o, problem, try @import("nemochonk_metal.zig").open(a, gpa, io, o, problem)),
         .muse_glimmer => return openOrDay0(a, gpa, io, o, problem, try @import("muse_glimmer_metal.zig").open(a, gpa, io, o, problem)),
+        .glm_loop => return openOrDay0(a, gpa, io, o, problem, try @import("glm_loop_metal.zig").open(a, gpa, io, o, problem)),
         else => {},
     };
     const qwen4 = @import("qwen4").family;
@@ -386,7 +388,7 @@ fn openQwen27(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[
     const learn = spill.qwen27(o, drafter);
     const witness = try q27_witness.begin(gpa, io, o); // before the load: stamps, and the libraries it builds
     defer q27_witness.release(witness);
-    const h = qwen27.open(gpa, io, o.dir, .{ .context = @intCast(context), .streams = o.lanes, .streams_fixed = o.lanes_fixed, .drafts = if (sn) o.drafts else true, .drafter = drafter, .drafter_name = o.drafter_name, .drafter_bits = o.drafter_bits, .mtp_drafts = if (o.drafts) o.mtp_drafts else null, .mtp_confidence = o.mtp_confidence, .cache_gib = o.prompt_cache_gib, .cache_over_cap = o.prompt_cache_over_cap, .pair = o.speed_up, .decode_share = o.decode_share, .glp = o.glp, .learn = learn, .vision = o.vision, .rope_yarn = if (sn) o.rope_yarn else null, .exlr8_variant = o.variant, .slide = o.slide, .myelin = .{ .on = o.myelin, .cache_dir = o.myelin_cache_dir, .no_cache = o.myelin_no_cache, .model_dir = o.dir }, .remote = o.remote_prefill }, a, &why) catch |err| {
+    const h = qwen27.open(gpa, io, o.dir, .{ .context = @intCast(context), .streams = o.lanes, .streams_fixed = o.lanes_fixed, .drafts = if (sn) o.drafts else true, .drafter = drafter, .drafter_name = o.drafter_name, .drafter_bits = o.drafter_bits, .mtp_drafts = if (o.drafts) o.mtp_drafts else null, .mtp_confidence = o.mtp_confidence, .cache_gib = o.prompt_cache_gib, .cache_over_cap = o.prompt_cache_over_cap, .pair = o.speed_up, .decode_share = o.decode_share, .glp = o.glp, .learn = learn, .vision = o.vision, .rope_yarn = o.rope_yarn, .exlr8_variant = o.variant, .slide = o.slide, .myelin = .{ .on = o.myelin, .cache_dir = o.myelin_cache_dir, .no_cache = o.myelin_no_cache, .model_dir = o.dir }, .remote = o.remote_prefill }, a, &why) catch |err| {
         problem.* = if (why.len > 0) why else try std.fmt.allocPrint(a, "the native {s} engine cannot load {s} ({s})", .{ if (sn) "SenseNova" else "Qwen (27B class)", o.dir, @errorName(err) });
         return null;
     };
@@ -399,7 +401,7 @@ fn openQwen27(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[
 pub const openFlashNext = @import("flashnext_open.zig").openFlashNext;
 
 test {
-    _ = .{ @import("kimi_metal.zig"), @import("nemochonk_metal.zig"), @import("muse_glimmer_metal.zig"), @import("lfm3.zig"), metal_slide, @import("metal_slide_test.zig"), @import("draft_sources_metal_test.zig"), @import("dory_metal.zig"), day0_metal, @import("metal_test.zig"), metal_families };
+    _ = .{ @import("kimi_metal.zig"), @import("nemochonk_metal.zig"), @import("muse_glimmer_metal.zig"), @import("glm_loop_metal.zig"), @import("lfm3.zig"), metal_slide, @import("metal_slide_test.zig"), @import("draft_sources_metal_test.zig"), @import("dory_metal.zig"), day0_metal, @import("metal_test.zig"), metal_families };
     _ = .{ flashnext, glm, glm_dsa, qwen27, @import("cache_fit.zig"), metal_admit, @import("resident.zig"), @import("metal_identity.zig"), @import("qwen27_landing.zig"), spill, @import("metal_link.zig"), metal_shared, @import("uocr.zig") };
 }
 

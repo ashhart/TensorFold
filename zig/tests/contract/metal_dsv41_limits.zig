@@ -6,9 +6,11 @@ const sources = @import("kernel_sources");
 const limits = @import("contract").limits;
 const Launch = @import("metal_limits.zig").Launch;
 
-/// The tensor-unit prompt expert kernels and the opt-in EXL3 TensorOps prefill: tensor units only, no M1/M2 library.
+/// The tensor-unit prompt expert kernels, opt-in EXL3 TensorOps prefill and Metal 4 NAX paths: units only.
 pub fn tensorOnly(name: []const u8) bool {
-    return std.mem.startsWith(u8, name, "dsv41 xmma units ") or std.mem.startsWith(u8, name, "dsv41 exl3 tensorops ");
+    return std.mem.startsWith(u8, name, "dsv41 xmma units ") or
+        std.mem.startsWith(u8, name, "dsv41 exl3 tensorops ") or
+        std.mem.startsWith(u8, name, "dsv41 attn nax ");
 }
 
 /// The dsv41 launch's sources, or null when the name belongs to another family.
@@ -48,6 +50,10 @@ pub fn launchOf(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch,
     if (std.mem.startsWith(u8, d.name, "dsv41 attn sgmm ")) {
         if (!assemble) return @as(Launch, undefined);
         return .{ .decl = d, .function = fun, .here = sources.dsv41.csa2_sgmm, .pre_m5 = sources.dsv41.csa2_sgmm };
+    }
+    if (std.mem.startsWith(u8, d.name, "dsv41 attn nax ")) {
+        if (!assemble) return @as(Launch, undefined);
+        return .{ .decl = d, .function = fun, .here = sources.dsv41.csa2_nax, .pre_m5 = "" };
     }
     if (std.mem.startsWith(u8, d.name, "dsv41 attn ")) {
         if (!assemble) return @as(Launch, undefined);
@@ -156,7 +162,8 @@ pub fn launchOf(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch,
     }
     if (std.mem.startsWith(u8, d.name, "dsv41 exl3 ")) {
         if (!assemble) return @as(Launch, undefined);
-        const text = if (std.mem.startsWith(u8, fun, "tf_exl3_matmul_row_walk")) sources.core_exl3_walk else sources.core_exl3_rows;
+        const walk = std.mem.startsWith(u8, fun, "tf_exl3_matmul_row_walk") or std.mem.startsWith(u8, fun, "tf_exl3_matmul_rows_walk");
+        const text = if (walk) sources.core_exl3_walk else sources.core_exl3_rows;
         return .{ .decl = d, .function = fun, .here = text, .pre_m5 = text };
     }
     return null;

@@ -1,5 +1,6 @@
 //! Native CUDA SM12.1 LBF11 DFlash2 drafter for NemoChonk-Nano-95B implementing `lanes.drafter.Drafter`.
 const std = @import("std");
+const sys = @import("sys").c;
 const cuda = @import("cuda");
 const lanes = @import("lanes");
 const weights = @import("weights.zig");
@@ -31,8 +32,8 @@ const verify_window_costs = [_]lanes.config.Cost{
 const draft_prior = [_]f64{ 0.85, 0.80, 0.75, 0.70, 0.65, 0.60, 0.55, 0.50, 0.45, 0.40, 0.35, 0.30, 0.25, 0.20, 0.16 };
 
 fn nowMs() f64 {
-    var ts: std.c.timespec = undefined;
-    _ = std.c.clock_gettime(.MONOTONIC, &ts);
+    var ts: sys.timespec = undefined;
+    _ = sys.clock_gettime(sys.CLOCK.MONOTONIC, &ts);
     return @as(f64, @floatFromInt(ts.sec)) * 1e3 + @as(f64, @floatFromInt(ts.nsec)) * 1e-6;
 }
 
@@ -494,3 +495,11 @@ pub const Drafter = struct {
         self.step_ms = best / @as(f64, @floatFromInt(self.loaded.config.block - 1));
     }
 };
+
+test "dflash2 monotonic clock returns finite non-decreasing milliseconds" {
+    const t0 = nowMs();
+    const t1 = nowMs();
+    try std.testing.expect(std.math.isFinite(t0));
+    try std.testing.expect(std.math.isFinite(t1));
+    try std.testing.expect(t1 >= t0);
+}

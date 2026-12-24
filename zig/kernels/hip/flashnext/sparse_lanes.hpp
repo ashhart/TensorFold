@@ -94,7 +94,7 @@ __device__ __forceinline__ void lanes_accum_v8(float (&o)[kVHeads][8], const flo
 
 // Block (g, r, p) as sparse_parts over a kKind cache (1 fp16, 2 bf16): a lane a key, kQHeads heads per wave.
 template <int kSparseGroup, int kKind, bool kTree = false>
-__device__ void sparse_lanes(const float* __restrict__ q, const void* __restrict__ k, const void* __restrict__ v,
+__device__ __forceinline__ void sparse_lanes(const float* __restrict__ q, const void* __restrict__ k, const void* __restrict__ v,
                              const int* __restrict__ ids, long long id_stride, const int* __restrict__ count,
                              const int* __restrict__ sparse, float* __restrict__ parts_o, float* __restrict__ parts_ms,
                              int heads, int kv_heads, int dims, long long cap, float scale, int parts,

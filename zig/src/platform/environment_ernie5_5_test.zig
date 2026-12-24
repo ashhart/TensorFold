@@ -1,4 +1,4 @@
-//! TF_ERNIE55_CONFIDENCE through the registry: on by default, 0 disables, blank and other text refused at CUDA start.
+//! ERNIE 5.5's flags on CUDA: unset takes the reader's default, and blank or invalid values are refused.
 const std = @import("std");
 const e = @import("environment.zig");
 const t = std.testing;
@@ -6,10 +6,27 @@ const name = "TF_ERNIE55_CONFIDENCE";
 
 const One = struct {
     raw: ?[]const u8,
+    setting: []const u8 = name,
     pub fn get(v: One, key: []const u8) ?[]const u8 {
-        return if (std.mem.eql(u8, key, name)) v.raw else null;
+        return if (std.mem.eql(u8, key, v.setting)) v.raw else null;
     }
 };
+
+test "environment: TF_ERNIE55_L2PF takes 0 or 1 over either default, with blank and padded flags refused" {
+    const key = "TF_ERNIE55_L2PF";
+    try t.expect(!e.rule(key).blank_default);
+    for ([_]?[]const u8{ null, "0", "1" }, [_]?bool{ null, false, true }) |raw, on| {
+        for ([_]bool{ false, true }) |default| try t.expectEqual(on orelse default, try e.value(bool, key, raw, default));
+        try t.expect(try e.refusal(t.allocator, One{ .raw = raw, .setting = key }, .{ .cuda = true }) == null);
+    }
+    for ([_][]const u8{ "", " ", "\t", "\r\n", "2", "true", "on", "yes", "false", "off", "01", "00", " 1", "1 ", "0\n", "\t0" }) |raw| {
+        try t.expectError(error.InvalidEnvironment, e.value(bool, key, raw, true));
+        const why = (try e.refusal(t.allocator, One{ .raw = raw, .setting = key }, .{ .cuda = true })) orelse return error.MissingRefusal;
+        defer t.allocator.free(why);
+        try t.expect(std.mem.startsWith(u8, why, key));
+    }
+    try t.expect(try e.refusal(t.allocator, One{ .raw = "on", .setting = key }, .{ .metal = true }) == null);
+}
 
 test "environment: TF_ERNIE55_CONFIDENCE is on when unset or 1, off at 0, and blank or other text is refused" {
     // the reader's own default: unset is on, 0 skips the confidence head

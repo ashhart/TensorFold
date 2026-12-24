@@ -4,9 +4,16 @@ const mtl = @import("metal");
 const abi = @import("kernels_abi.zig");
 const loader = @import("kernels_load.zig");
 const lbf = @import("kernels_lbf11.zig");
+const dsa_k = @import("kernels_dsa.zig");
 const prefill_k = @import("kernels_prefill.zig");
 const comp_k = @import("kernels_moe_comp.zig");
+const exl3_k = @import("kernels_exl3.zig");
 pub const Lbf11SampleArgs = lbf.Lbf11SampleArgs;
+pub const DsaTopkPartArgs = abi.DsaTopkPartArgs;
+pub const DsaTopkScratch = dsa_k.TopkScratch;
+pub const Exl3DenseWeight = exl3_k.DenseWeight;
+pub const Exl3MoeWeight = exl3_k.MoeWeight;
+pub const Exl3ScratchRefs = exl3_k.ScratchRefs;
 
 pub const Ref = abi.Ref;
 pub const WideArgs = abi.WideArgs;
@@ -66,6 +73,7 @@ pub const Kernels = struct {
     bf16_lmhead_tree: [3]mtl.Pipeline,
     lbf11: lbf.Pipelines,
     comp: comp_k.Pipelines,
+    exl3: exl3_k.Pipelines,
     bf16_shortlist_top4: [4]mtl.Pipeline,
     bf16_shortlist_top4_reduce: mtl.Pipeline,
     bf16_shortlist_top8_r1: mtl.Pipeline,
@@ -143,6 +151,7 @@ pub const Kernels = struct {
     dsa_tree_mqa_merge: mtl.Pipeline,
     dsa_tree_commit_kv: mtl.Pipeline,
     vis: loader.VisionPipelines,
+    dsa_long: dsa_k.Pipelines,
 
     pub fn init(device: mtl.Device, lib: mtl.Library) !Kernels {
         return loader.init(device, lib);
@@ -482,7 +491,6 @@ pub const Kernels = struct {
         e.setValue(ga, 5);
         e.dispatchGroups(mtl.Size.of(ga.h_num, nseg, 1), mtl.Size.of(512, 1, 1));
     }
-
     pub fn gdpDec4Commit(k: *const Kernels, e: mtl.ComputeEncoder, qkvg: Ref, u_buf: Ref, o_norm: Ref, y: Ref, segs: Ref, st: GdpState, w: GdpWeights, a: GdpArgs) void {
         e.setPipeline(k.gdp_dec4_commit);
         bind(e, .{ qkvg, u_buf, segs });
@@ -497,57 +505,51 @@ pub const Kernels = struct {
         e.setValue(a, 6);
         e.dispatchGroups(mtl.Size.of(a.h_num * 4, 1, 1), mtl.Size.of(64, 1, 1));
     }
-
     pub fn dsaKvIxWrite(k: *const Kernels, e: mtl.ComputeEncoder, qkv: Ref, kv: Ref, ln_w: Ref, ln_b: Ref, ix: Ref, mrows: Ref, a: DsaArgs) void {
         e.setPipeline(k.dsa_kv_ix_write);
         bind(e, .{ qkv, kv, ln_w, ln_b, ix, mrows });
         e.setValue(a, 6);
         e.dispatchGroups(mtl.Size.of(a.rows, 1, 1), mtl.Size.of(256, 1, 1));
     }
-
     pub fn dsaIxScores(k: *const Kernels, e: mtl.ComputeEncoder, q_ix: Ref, w_ix: Ref, ix: Ref, mrows: Ref, scores: Ref, active_len: u32, single_slot: bool, a: DsaArgs) void {
-        prefill_k.dsaIxScores(k, e, q_ix, w_ix, ix, mrows, scores, active_len, single_slot, a);
+        dsa_k.ixScores(&k.dsa_long, k.dsa_ix_scores, k.dsa_ix_scores_nax, e, q_ix, w_ix, ix, mrows, scores, active_len, single_slot, a);
     }
-
-    pub fn dsaIxTopk(k: *const Kernels, e: mtl.ComputeEncoder, scores: Ref, mrows: Ref, topk_idx: Ref, a: DsaArgs) void {
-        e.setPipeline(k.dsa_ix_topk);
-        bind(e, .{ scores, mrows, topk_idx });
-        e.setValue(a, 3);
-        e.dispatchGroups(mtl.Size.of(a.rows, 1, 1), mtl.Size.of(256, 1, 1));
+    pub fn dsaIxScoresScalar(k: *const Kernels, e: mtl.ComputeEncoder, q_ix: Ref, w_ix: Ref, ix: Ref, mrows: Ref, scores: Ref, active_len: u32, a: DsaArgs) void {
+        dsa_k.ixScoresScalar(k.dsa_ix_scores, e, q_ix, w_ix, ix, mrows, scores, active_len, a);
     }
-
+    pub fn dsaIxTopk(k: *const Kernels, e: mtl.ComputeEncoder, scores: Ref, mrows: Ref, topk_idx: Ref, active_len: u32, ts: DsaTopkScratch, a: DsaArgs) void {
+        dsa_k.ixTopk(&k.dsa_long, k.dsa_ix_topk, e, scores, mrows, topk_idx, active_len, ts, a);
+    }
+    pub fn dsaIxTopkSingle(k: *const Kernels, e: mtl.ComputeEncoder, scores: Ref, mrows: Ref, topk_idx: Ref, a: DsaArgs) void {
+        dsa_k.ixTopkSingle(k.dsa_ix_topk, e, scores, mrows, topk_idx, a);
+    }
     pub fn dsaMqaDirect(k: *const Kernels, e: mtl.ComputeEncoder, qkv: Ref, kv: Ref, mrows: Ref, topk_idx: Ref, out: Ref, a: DsaArgs) void {
         prefill_k.dsaMqaDirect(k, e, qkv, kv, mrows, topk_idx, out, a);
     }
-
     pub fn dsaMqaAttend(k: *const Kernels, e: mtl.ComputeEncoder, qkv: Ref, kv: Ref, mrows: Ref, topk_idx: Ref, partial: Ref, a: DsaArgs) void {
         e.setPipeline(k.dsa_mqa_attend);
         bind(e, .{ qkv, kv, mrows, topk_idx, partial });
         e.setValue(a, 5);
         e.dispatchGroups(mtl.Size.of(a.splits, a.rows, (a.n_heads + 15) / 16), mtl.Size.of(256, 1, 1));
     }
-
     pub fn dsaMqaMerge(k: *const Kernels, e: mtl.ComputeEncoder, partial: Ref, out: Ref, a: DsaArgs) void {
         e.setPipeline(k.dsa_mqa_merge);
         bind(e, .{ partial, out });
         e.setValue(a, 2);
         e.dispatchGroups(mtl.Size.of(a.n_heads, a.rows, 1), mtl.Size.of(256, 1, 1));
     }
-
     pub fn gatherBf16Rows(k: *const Kernels, e: mtl.ComputeEncoder, src: Ref, ids: Ref, dst: Ref, rows: u32, K: u32) void {
         e.setPipeline(k.gather_bf16_rows);
         bind(e, .{ src, ids, dst });
         e.setValue(K, 3);
         e.dispatchGroups(mtl.Size.of(rows, 1, 1), mtl.Size.of(128, 1, 1));
     }
-
     pub fn treePickDraftIds(k: *const Kernels, e: mtl.ComputeEncoder, short_ids: Ref, short_probs: Ref, lut: Ref, held_gpu: Ref, next_ids: Ref, alt_ids: Ref, alt_probs: Ref, a: TreePickArgs) void {
         e.setPipeline(k.tree_pick_draft_ids);
         bind(e, .{ short_ids, short_probs, lut, held_gpu, next_ids, alt_ids, alt_probs });
         e.setValue(a, 7);
         e.dispatchGroups(mtl.Size.of(1, 1, 1), mtl.Size.of(1, 1, 1));
     }
-
     pub fn gdpTreeConv(k: *const Kernels, e: mtl.ComputeEncoder, qkvg: Ref, parents: Ref, t_qk: Ref, t_v: Ref, t_gb: Ref, conv_tree: Ref, st: GdpState, w: GdpWeights, a: TreeGdpArgs) void {
         e.setPipeline(k.gdp_tree_conv);
         bind(e, .{ qkvg, parents, t_qk, t_v, t_gb, conv_tree });
@@ -556,21 +558,18 @@ pub const Kernels = struct {
         e.setValue(a, 8);
         e.dispatchGroups(mtl.Size.of(a.h_num, 1, 1), mtl.Size.of(256, 1, 1));
     }
-
     pub fn gdpTreeStep(k: *const Kernels, e: mtl.ComputeEncoder, t_qk: Ref, t_v: Ref, t_gb: Ref, qkvg: Ref, parents: Ref, s_comm: Ref, s_tree: Ref, gdp_u: Ref, a: TreeGdpArgs) void {
         e.setPipeline(if (a.rows <= 8) k.gdp_tree_step_r8 else k.gdp_tree_step);
         bind(e, .{ t_qk, t_v, t_gb, qkvg, parents, s_comm, s_tree, gdp_u });
         e.setValue(a, 8);
         e.dispatchGroups(mtl.Size.of(a.h_num, 64, 1), mtl.Size.of(32, 1, 1));
     }
-
     pub fn gdpTreeOnorm(k: *const Kernels, e: mtl.ComputeEncoder, gdp_u: Ref, o_norm: Ref, y: Ref, a: TreeGdpArgs) void {
         e.setPipeline(k.gdp_tree_onorm);
         bind(e, .{ gdp_u, o_norm, y });
         e.setValue(a, 3);
         e.dispatchGroups(mtl.Size.of(a.h_num, a.rows, 1), mtl.Size.of(32, 1, 1));
     }
-
     pub fn gdpTreeCommit(k: *const Kernels, e: mtl.ComputeEncoder, s_tree: Ref, conv_tree: Ref, st: GdpState, a: TreeGdpArgs) void {
         e.setPipeline(k.gdp_tree_commit);
         bind(e, .{ s_tree, conv_tree });
@@ -590,7 +589,6 @@ pub const Kernels = struct {
         e.setValue(a, 2);
         e.dispatchGroups(mtl.Size.of(a.n_heads, a.rows, 1), mtl.Size.of(256, 1, 1));
     }
-
     pub fn dsaTreeCommitKv(k: *const Kernels, e: mtl.ComputeEncoder, qkv: Ref, accept_ids: Ref, kv_cache: Ref, ix_ln_w: Ref, ix_ln_b: Ref, ix_cache: Ref, a: DsaTreeArgs) void {
         e.setPipeline(k.dsa_tree_commit_kv);
         bind(e, .{ qkv, accept_ids, kv_cache, ix_ln_w, ix_ln_b, ix_cache });

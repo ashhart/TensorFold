@@ -4,6 +4,204 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Core:** Add SM-count-aware M/N tile planner and weight-stationary L2-swizzled CTA rasterization module (cta_raster) (#11688).
+
+- **Core Lanes:** Add opt-in fixed draft depth per lane (Model.lane_depth) for batch-invariant speculative decode up to 32 concurrent lanes (#11687).
+
+- **Kimi-K3.1:** Add DFlash2 tap-plane contract and opt-in Metal tap-buffer plumbing (#11685).
+
+- Metal TFQ5 MoE: share routed-expert weight reads across batched streams with bit-exact per-row accumulation (#11652)
+
+- **ERNIE 5.5 CUDA:** Enable 32-row A8 MoE prompt tiles for chunks of 64+ rows on SM121 TP=2 (#11630).
+
+- **Qwen4 CUDA (#8310):** Opt-in exact wide prefill via TF_QWEN4_WIDE_PREFILL=1 (q4wide 4/5). Thanks to @jschmied.
+
+- **App (Git Hygiene):** Flag zero-padded first/second-octet private IPv4 forms in git hygiene checks (#11586).
+
+- feat(spark25,cuda): default Spark2.5 prompt retention to shared pool pages when budgeted (#11658). Thanks to @jschmied.
+
+- feat(lanes): add greedy tail pattern extrapolation with DFlash-2 draft skip (#11401). Thanks to @tjm8874.
+
+- Qwen vision CUDA: retire approximate `TF_QWEN_VISION_TC_ATTN` TensorCore attention path and restore direct raw-pinned `qwen_vision.cu` build (#11657)
+
+- perf(llama,metal): skip unused intermediate prompt heads and share full-window K/V/down loads for faster Nanbeige4.3-3B cold prefill (#7820). Thanks to @jschmied.
+
+- feat(nemotron_parse): add v1.2/2.0 cross-attention config, schema, and float64 host reference contract (#11664).
+
+- fix(deepseek_v41,cuda): support dense F16 projections and float-linear engram.wkv (#11662, fixes #11574).
+
+- Hy4-flash Metal: raise recall group cap from `65536` to `65664` via `cache_slots` so `--context 262144` serves without `BadHy4Capacity` (#11659, Fixes #11639)
+
+- **muse_glimmer (#11411):** Reuse 16-row Q4 logits and keep 0-ULP Split-K across wide verify. Thanks to @tjm8874.
+
+- Inkling 2 XPU: add 48-visit forward pass with compiled attention-geometry checks and checkpoint expert contract records (#8475)
+
+- `deepseek_v41/metal`: add bit-exact compact Engram I/O caching, async pre-issue, and 1M Hybrid Spark suffix index (#11646).
+
+- **flashnext(cuda) (#11613):** Bit-exact ReplaySSM GDN with folded rollback capture. Thanks to @jayleaton.
+
+- feat(exl3_quant): Metal 4 NAX & CUDA SRAM Viterbi quantizer, Hessian Sinkhorn, GPU clip stats, QEP, and CLI (#10427). Thanks to @cantkow.
+
+- **Qwen4 CUDA (#8309):** One prompt recurrence frame with spliced GDN and PLE history tails (q4wide 3/5). Thanks to @jschmied.
+
+- **ERNIE 5.5 CUDA:** Enable per-rank L2 prefetch by default on GB10 (`TF_ERNIE55_L2PF`), +3.5-5% tok/s. Thanks to @Bizuayeu.
+
+- dsv41 metal: TF_DSV41_CHUNK_SOLO solo prompt chunk widening (stacked on #2950) (#3671). Thanks to @gilby.
+
+- **rows (#11607):** Free an eviction save's handoff chunks. Thanks to @kelchm.
+
+- **cli(utq) (#11594):** Report utq.v1 manifest metadata in tensorfold info. Thanks to @swbiggart.
+
+- Defer drafted prefillStep reuse marks until drafter sync and pre-open restored drafter lanes (#7701). Thanks to @lotar.
+
+- **dsv41(cuda) (#11619):** Add native MXFP4 routed-expert SSD indirection on sm_121 ATS hosts. Thanks to @lxman.
+
+- flashnext cuda: serve logprobs, the first row and one a token through MTP verify (#10926). Thanks to @BadAd84.
+
+- Add opt-in CUDA boot/reserve VRAM packer (TF_INKLING2_PACK_VRAM=1, default off) for Inkling 2 Mini (#7945). Thanks to @lotar.
+
+- core(fitq): add FITQ 2.0 container reader, 16-code decoder, golden fixtures, and CLI info (Refs #11417) (#11425). Thanks to @cantkow.
+
+- hip(flashnext): opt-in bit-exact async PLE n-gram pipe (#7890). Thanks to @jayleaton.
+
+- `muse_glimmer/cuda`: add EXL3 CUDA support with 1M context, ViT vision encoder, DFlash-2 drafting, and ATEM tool grammar (#11056).
+
+- dsv41 metal: restore the pre-#11525 bytes of the M5 fused launches, with a device byte test (#11582). Thanks to @spavlenko.
+
+- `qwen4/metal4`: add streaming GPU LRU EXL3 expert cache, 3-CB overlap, checked pool admission, and deferred teardown reclamation (#10417).
+
+- dsv41: start-up inputs and ranks as serve flags, admitted by --confidential (Refs #10687) (#10931). Thanks to @kotevcode.
+
+- hip(exl3): opt-in certified-lossless LM-head screen (head_screen) (#7874). Thanks to @jayleaton.
+
+- inkling2: deduplicate quant-agnostic plans, DSpark weights, and state between metal and metal_exl3 (#10908). Thanks to @lxman.
+
+- Add opt-in --prompt-cache-disk NVMe KV cache for Inkling-2-Mini Metal with parallel pread (#7714). Thanks to @lotar.
+
+- metal: extract shared vision_ops GEMM set and compute dispatch helpers (#10910). Thanks to @lxman.
+
+- dsv41(cuda): wire opt-in unified-memory SSD routed-expert residency (Slice 3) (#11571). Thanks to @lxman.
+
+- flashnext: the MTP head's streams by row through the lease's pages, no per-lane block outside the pool (#2444 P3, F2 part c) (#11406). Thanks to @jschmied.
+
+- `muse_glimmer`: add bit-exact 0-ULP BF16 ExpPack compression for target-KV prompt-cache snapshots with pure-CPU unit coverage (#10963).
+
+- core: add SiOQ v0.9.8 direct multi-shard reader, validators, SIOQHI01, and C12 codec (#10995). Thanks to @gilby.
+
+- metal: extract shared kv_snapshot helpers for private-buffer KV snapshots (#10903). Thanks to @lxman.
+
+- dsv41(metal): exact S=16 mv_mma tiling and prefill-isolated turbo CSA2 NAX (#11134)
+
+- `ernie5_5`: run full A8 prompt chunks in 32-row expert tiles at TP=2 (+3.6% cold 8K prompt throughput with identical tokens) (#11360).
+
+- `native`: extract shared `lane_host_setup` and `vision_bridge` helpers in `engine_api` while preserving Inkling prompt-cache splice hooks (#10906).
+
+- lanes: keep draft hints within a shared round's batch_rows (#11568). Thanks to @kelchm.
+
+- `ernie5_5`: add per-rank L2 prefetch of next weights during TP=2 gathers (+5.0% decode throughput with identical tokens) (#11430).
+
+- `nemochonk/metal`: add Metal 4 EXL3 (4.0/3.0 bpw) dense and dead-neuron-pruned MoE runtime with checked scratch sizing and scoped cleanup (#11347).
+
+- `nemochonk/cuda`: add SM12.1 Pixtral 30-layer ViT vision encoder with portable `sys.c.pread` shard I/O and fail-closed `--vision` + `--tp 2` refusal (#11344).
+
+- `muse_glimmer`: streaming NAX repack, drafter compaction, lazy KV allocation, and single-owner double-buffered staging cleanup (#10800).
+
+- exl3(metal): walk 2 to 16 unrouted rows with one-row split-K arithmetic on Apple Silicon (+4.4% drafted decode on DeepSeek-V4.1 EXL3 with bit-identical tokens) (#11085)
+
+- `exl3(metal)`: decode `mcg` in registers in routed expert decode (+19.0% on DeepSeek-V4.1 EXL3 with bit-identical greedy tokens) (#11014).
+
+- `glm_loop` Metal: add native Metal engine for GLM-5.4 official lossless MXFP8 checkpoints with 106-slot LoopLM dual-bank SWA-128 + DSA sparse MLA, built-in MTP Layer 78 speculative decoding, 24-layer ViT vision, Metal 4 NAX prefill, and 2-node Thunderbolt 5 RDMA EP=2 MoE (#11570).
+
+- core(draft_tree_budget): price tree cuts on a measured verify-cost staircase (#11030). Thanks to @joshuaswarren.
+
+- `tools/perf_receipt`: verify `draft_check` is an object with `equal is True` and two matching 64-hex token hashes (#11566, fixes #11558).
+
+- `muse_glimmer` CUDA: add LRU `DraftGraphCache` and `CtxGraphCache` for multi-stream DFlash-2 serving with exact Q4 Split-K (`rows <= 128`) and `__fmaf_rn` parity (#11429).
+
+- contract: dsv41 tensorops suites end their encoder when a launch fails, so the error returns instead of aborting (#11059). Thanks to @jishnuvenugopal.
+
+- `qwen27`: add strictly lossless, row-invariant Metal 4 NAX EXL3 MoE and BF16 backbone support for `qwen3_5_moe` checkpoints (#11531).
+
+- `tools/perf_receipt`: verify the `summary` block (`mean_base_tok_s`, `mean_head_tok_s`, `gain_pct`, `base_noise_pct`) against recomputed `rounds` values and reject booleans or mismatched summaries (#11552, fixes #11550).
+
+- Add comptime struct reflection (`zig/src/core/derive/`, `test-derive-host`) deriving CLI parsing, injectable env lookup, Markdown doc tables, and JSON Schema from a single struct definition (#11546).
+
+- Add injectable `FixedClock`, `MemFs`, and `KeepaliveGate` test seams (`zig/src/core/env_seam/`, `test-env-seam-host`) for deterministic timing and spill testing (#11547).
+
+- Add structured concurrency `Scope`, `CancelToken`, and `all`/`race` combinators with guaranteed join-before-cleanup (`zig/src/core/scope/`, `test-scope-host`) (#11543).
+
+- Add zero-cost comptime refinement types (`Bounded`, `PowerOfTwo`, `MultipleOf`, `FiniteFloat`, `NonEmpty`) and serving boundary validators (`zig/src/core/refined/`, `test-refined-host`) (#11539).
+
+- `tools/metal_lint`: recognize the Metal 4.1 `unpack` builtin used by DeepSeek-V4.1 FP8 MMA shaders (#11534).
+
+- Add deterministic property-testing and bounded shrinking harness (`zig/src/core/prop/`, `test-prop-host`) covering lossless KV codec round-trips and IEEE-754 numeric edge cases (#11538).
+
+- Add finite-state BFS model checker (`zig/src/core/model_check/`, `test-model-check-host`) covering KV page lifecycle, `cpu_pool` shutdown, and radix eviction state models (#11536).
+
+- `tools`: catch private/link-local IPv4 literals with zero-padded octets in `perf_receipt.py`, `bench_profile_guards.py`, and `ci_local.py` while keeping version strings publishable (#11533, fixes #11532).
+
+- perf(flashnext cuda): lossless GDN prompt, graphed 1-GPU decode, DFlash2 verify opts, and QMMF small-N unfuse (#11489). Thanks to @cantkow.
+
+- qwen3_5 cuda: TF_QWEN_REQUEST_STARTS keeps message starts on the TF_QWEN_KV_SHARE store (#3617, #2444 P3) (#11518). Thanks to @jschmied.
+
+- qwen27: enable --rope-yarn static YaRN context extension on Metal (#11527). Thanks to @cantkow.
+
+- qwen4(cuda): add 0-ULP M=1 decode graph, ping-pong state, and fused GDN/HC/argmax kernels (#11440). Thanks to @cantkow.
+
+- perf_receipt: verify requires the boolean true for complete and equal (#11528). Thanks to @joshuaswarren.
+
+- perf_receipt: refuse NaN and Infinity in receipts and rank-group records (#11520). Thanks to @joshuaswarren.
+
+- contract: GLM's expert cases take their Metal text from the loader (#11511). Thanks to @joshuaswarren.
+
+- docs: name the lenient switches in environment.md and give TENSORFOLD_ROWS_SYNC its strict row (#11455). Thanks to @karthikodes.
+
+- vulkan_tf: sort NaN router scores below every finite expert via bitwise NaN check in Ergo and Inkling 2 routers (#11504, refs #11377). Thanks to @joshuaswarren.
+
+- feat(inkling2): lossless Small Metal vision tower, DSpark context budget fix, and M4 concurrent encoding (#11488). Thanks to @cantkow.
+
+- rows: read TENSORFOLD_ROWS_SYNC through platform/environment.zig, as the eviction tier does (#11481). Thanks to @karthikodes.
+
+- feat(ling,qwen_vl,kimi): add Ling-3.2 VL config, disable_merger_proj, and MLA ulong offset fix (#11493). Thanks to @cantkow.
+
+- ernie5_5: finish each rank's MoE, DSA and dense prompt rows locally before gathering BF16 (#11490). Thanks to @Bizuayeu.
+
+- perf(nemochonk): bit-exact 1M parallel DSA radix top-k and multi-row SIMD scores (#11482). Thanks to @cantkow.
+
+- feat(nemochonk/cuda): add multi-node TP=2 over RoCE RDMA + Rank 1 idle sleep (#11354). Thanks to @cantkow.
+
+- cuda: one definition of the qwen35 attention loaders' put and tile reads (#6939, same SASS) (#11474). Thanks to @jschmied.
+
+- cuda: the EXL3 block linears share their parts, checked against float64 (#6939, same SASS) (#11473). Thanks to @jschmied.
+
+- dsv41(cuda): a prompt window joins the L2 prefetches it forked (#11472). Thanks to @hackenschere.
+
+- tools/perf_receipt_multi: a receipt's rounds in the order they ran (#11486). Thanks to @Bizuayeu.
+
+- host tests: supply shared draft prices in the GLM and Inkling fixtures (#11460). Thanks to @jishnuvenugopal.
+
+- Add keyed-Gumbel coupled DFlash2 Metal walk kernel and calibrated sampled chances (#7711). Thanks to @lotar.
+
+- Metal serves single-lane Clef-2 BF16 decisions at `/v1/systemone`, including images and video with `--vision` (#8630).
+
+## 1.4.9
+
+- hip: a NaN router row picks experts in range (Refs #11377) (#11457). Thanks to @joshuaswarren.
+
+- cuda: CUDA TFQ 16-row decode kernels (rows 3-12) get a stated 2-CTA minimum (#11447). Thanks to @joshuaswarren.
+
+- cuda: Hunyuan-4 Flash shares its small device parts (same SASS) (#11463). Thanks to @jschmied.
+
+- info tests: use the effective Metal working set for Qwen27 pricing (#11461). Thanks to @jishnuvenugopal.
+
+- **Qwen4 CUDA (#8307):** Exact routed FP8 prompt tiles (q4wide 1/5). Thanks to @jschmied.
+
+- perf(muse_glimmer): chunked fused EXL3 prefill, rope_mode contract, and Metal 3.2 fallback test (#11443). Thanks to @mrv777.
+
+- cuda: share Inkling 2's small device parts (inkling2/parts.cuh) (#11436). Thanks to @jschmied.
+
+- **HIP Flash Next (#8061):** Make multi-stream decode graphs slot-agnostic across QSA, GDN, PLE, and draft taps, add power-of-two anchored slot bucketing, fuse the PLE anchor conv, and fix the >8-stream VRAM OOM. Thanks to @jayleaton.
+
 - Core cleanup: remove 134 dead orphan sources and 13 unwired `core/*` islands (-33,863 lines) and deduplicate loopback/URL validators (#11393).
 
 - muse_glimmer(cuda): ModelOpt NVFP4 checkpoints and DFlash-2 drafts for BF16/NVFP4 targets (#10478). Thanks to @cswenor.
@@ -110,7 +308,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - dsv41(cuda): accelerate prepared-cache weight loads with parallel pread workers and 2-layer readahead (#11149). Thanks to @micachi.
 
-- **Qwen4 TFP6 Metal (#8054):** Reuse the SIMD router for Qwen4 TFP6 expert blocks, with check-mode comparison of the 1024-thread and 32-lane results. Thanks to @hobbesd.
+- **Qwen4 TFQ Metal (#8054):** Reuse the SIMD router for Qwen4 TFQ expert blocks, with check-mode comparison of the 1024-thread and 32-lane results. Thanks to @hobbesd.
 
 - ernie5_5(cuda): opt split ckv and router projections into BF16 and FP8G bulk prompt tiles and share `cp_bulk_tx` in common CUDA helpers (#11158)
 
@@ -170,7 +368,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Web UI: preserve Myelin Hive automation, cadence, and thermal budget settings across store restarts with the same type checks and bounds as live configuration (#11191).
 
-- DeepSeek-V4.1 Metal: keep NAX CSA2 Split-K and 1-row FP8 decode bit-exact across decode row counts and align multi-token TFQ6 FP16 FMA order with m1, fixing drafted-vs-plain greedy divergence on Apple Silicon (#11198). Thanks to spavlenko and LeoGarcia109.
+- DeepSeek-V4.1 Metal: keep NAX CSA2 Split-K and 1-row FP8 decode bit-exact across decode row counts and align multi-token TFQ FP16 FMA order with m1, fixing drafted-vs-plain greedy divergence on Apple Silicon (#11198). Thanks to spavlenko and LeoGarcia109.
 
 - Tests: loop fake worker awake-time sleep in prompt_only_wait to eliminate Windows coarse-timer flake (#11195)
 
@@ -178,7 +376,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - dsv41: clear unshared prefill debt when a decoder joins after solo prefill (#11167). Thanks to @ajbmachon.
 
-- cuda: one definition of DeepSeek V4.1's mHC parts for the decode boundary and prefill site (#6939 step 4) (#11181). Thanks to @jschmied.
+- cuda: one definition of DeepSeek V4.1's mHC parts for the decode boundary and prefill site (step 4) (#11181). Thanks to @jschmied.
 
 - core: adopt shared config_fields parsing helpers across 10 model family config parsers (#11166). Thanks to @lxman.
 

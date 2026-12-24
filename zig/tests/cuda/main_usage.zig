@@ -125,12 +125,14 @@ pub const usage =
     \\  ernie5_5-hca-attn         ERNIE 5.5's HCA attention (window and compressed rows, fp32 sinks): contract gates 1-4, controls red
     \\  ernie5_5-vha              ERNIE 5.5's VHA, including gathered rank sums and inverse RoPE: contract gates 1-4, controls red
     \\  ernie5_5-hca-rows        HCA prompt on one GPU: virtual head and row splits, exact stages and timings
+    \\  ernie5_5-moe-rows        MoE and dense prompt rows on one GPU: all rows a rank against its own rows, stages, controls, timings
     \\  ernie5_5-inv-rope         ERNIE 5.5's inverse rope (the attention output's GPT-J pairs turned back): contract gates 1-4, controls red
     \\  ernie5_5-out-gate         ERNIE 5.5's output gate (z bf16(sigmoid(g)) as torch rounds it): contract gates 1-4, controls red
     \\  ernie5_5-long <ckpt> <tokens>  a release cut by layers through a long prompt: greedy draws on the stream's own rows, on shuffled pool pages whole and in chunks, and on two virtual ranks on pages, logits byte for byte
     \\  ernie5_5-tfq6             TFQ v6 routed experts at ERNIE 5.5's widths through launchMoe with SiTU: one call, steps of 4 and of 1, and each half of the experts alone, byte for byte, at A16 and A8
     \\  tfq6-a8-staged            batched A8 MoE kernels' staged loop, X in it or ahead, byte for byte the former loop: rates 1-12, su or none, fp32/bf16, 1-40 rows
     \\  tfq6-expert-rows          TFQ6 routed experts for a window: grouped, planned, one-launch and split gate/up rows bit-equal to one-row launches, controls red
+    \\  ernie-tfq6-a8-tile        TFQ6 BF16-act prompt tiles: exact stages, three controls and single-rank times
     \\  tfq6-rows-contract        TFQ6 A16 dense decode: each row bit-equal to its single-row launch, gates 1-4, the row-split control red
     \\  ernie5_5-moe              ERNIE 5.5's router (two sigmoid scores, top k by score + bias, scaled weights): contract gates 1-4, controls red
     \\  ernie5_5-dsp-tap          ERNIE 5.5's DSpark tap (a row's 4 mHC streams averaged in fp32, rounded once): contract gates 1-4, controls red
@@ -144,6 +146,7 @@ pub const usage =
     \\  ernie5_5-dspark [ckpt]    ERNIE 5.5's bundled DSpark draft (a fixture's, or ckpt's): drafts and head rows the same however fed, a record for float64
     \\  ernie5_5-drafted          ERNIE 5.5's bundled DSpark through the lane core: drafted equals plain, greedy and sampled, alone and four together
     \\  ernie5_5-tp <ckpt> <rank> <world>  a release cut by layers: greedy and sampled draws, unsplit and on two virtual ranks (world 1) or the real split (world 2: NCCL_COMM_ID, TF_RANK_SECRET_FILE), logits byte for byte
+    \\  ernie5_5-l2pf <ckpt> <rank> <world>  verify the L2 table, per-call launches, joins, logits and state on a layer cut (world 1 simulates two ranks, world 2 uses NCCL)
     \\  projection-f32            FP32 projection outputs against FP64, rounding and row/reduction invariance
     \\  mxfp8                     MXFP8 strided projections against FP64 and row-count invariance
     \\  quant-ref                 FP8 and NVFP4 projections and experts against float64 references (synthetic)
@@ -252,7 +255,7 @@ pub const usage =
     \\  glm-split-check <ckpt> <dc.json> <rank> <world> <idfile>  prompt chunks with their indexer rows split across ranks against whole twins, byte for byte
     \\  glm-cap-check <ckpt> <dc.json> <rank> <world> <idfile>  full GLM-5.3's capped prompt steps against cold passes, state bytes but the index rings
     \\  glm-solo-check <ckpt> <dc.json> <rank> <world> <idfile>  solo prompt passes against twins a chunk a step, logits and states byte for byte
-    \\  glm-multifill-check <ckpt> <rank> <world> <idfile>  TF_GLM_MULTI_FILL: batched resumed prompt pieces against solo chunk fills, logits byte for byte
+    \\  glm-multifill-check <ckpt> <rank> <world> <idfile> [drafter-dir]  TF_GLM_MULTI_FILL: batched resumed prompt pieces against solo chunk fills, logits byte for byte; with a DFlash2 folder, also the kept ring origin at a mark
     \\  glm-tap-split-check <ckpt> <drafter> <rank> <world> <idfile>  DFlash2 prompt taps: split and ring retained taps against gather, byte for byte, every rank
     \\  glm-paged-check <ckpt> <rank> <world> <idfile>  a paged stream (pages out of order, NaN first) against a whole-window twin
     \\  glm-graph-check <ckpt> <rank> <world>  TF_GLM_GRAPHS' lone and shared windows against eager twins; ranks meet

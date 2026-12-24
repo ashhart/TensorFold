@@ -438,6 +438,8 @@ test "muse_glimmer launchAttention keeps 16/8 Split-KV across rows <= 128 within
     var dummy_w: wts_mod.Weights = undefined;
     dummy_w.config = cfg;
     dummy_w.q4 = null;
+    dummy_w.nvfp4 = null;
+    dummy_w.exl3 = null;
     var dummy_lin: lin_mod.LinearRunner = undefined;
     var eng = try fwd.Engine.init(t.allocator, &drv, st, &ops, &dummy_w, &kv, &dummy_lin, 130);
     defer eng.deinit();
@@ -487,5 +489,26 @@ test "muse_glimmer launchAttention keeps 16/8 Split-KV across rows <= 128 within
         try t.expectEqual(@as(c_uint, 16), Rec.calls[ci * 2].gz);
         try t.expectEqual(@as(c_uint, 1), Rec.calls[ci * 2].gy);
         try t.expectEqual(@as(c_uint, 16), Rec.calls[ci * 2 + 1].gy);
+    }
+
+    const qkvg_cols = 2 * cfg.heads * cfg.head_dim + 2 * cfg.kv_heads * cfg.head_dim;
+    const sk_cols = @max(cfg.hidden, qkvg_cols);
+    try t.expectEqual(@as(usize, 8 * 16 * sk_cols * @sizeOf(f32)), Rec.sizeOfPtr(eng16.sc.q4_splitk));
+    for ([_]struct { rows: u32, want_qkvg: c_uint, want_raw: u32 }{
+        .{ .rows = 1, .want_qkvg = 4, .want_raw = 8 },
+        .{ .rows = 16, .want_qkvg = 4, .want_raw = 8 },
+        .{ .rows = 17, .want_qkvg = 4, .want_raw = 8 },
+        .{ .rows = 64, .want_qkvg = 4, .want_raw = 8 },
+        .{ .rows = 128, .want_qkvg = 4, .want_raw = 8 },
+        .{ .rows = 129, .want_qkvg = 1, .want_raw = 1 },
+    }) |tc| {
+        Rec.call_n = 0;
+        try q4_ops.launchQkvgEx(st, 0x10, 0x20, 0x30, 0x40, 256, 0x50, 0x60, 0x70, 64, 0x80, 0x90, 0xa0, 64, 0xb0, 0xc0, 0xd0, 256, 0xe0, tc.rows, 2048, 4);
+        try t.expectEqual(tc.want_qkvg, Rec.calls[0].gz);
+        try t.expectEqual(@as(usize, if (tc.want_qkvg > 1) 2 else 1), Rec.call_n);
+        Rec.call_n = 0;
+        const sp = try q4_ops.launchGemmRawSplitk(st, 0x10, 0x20, 0x30, 0x40, 0x50, tc.rows, 256, 2048, false, 8);
+        try t.expectEqual(tc.want_raw, sp);
+        try t.expectEqual(@as(c_uint, tc.want_raw), Rec.calls[0].gz);
     }
 }

@@ -73,10 +73,6 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         const rows_tile: usize = cuda.experts.RowsExperts.tile;
         const plan_small: usize = cuda.grouped.small;
 
-        fn cint(v: usize) c_int {
-            return @intCast(v);
-        }
-
         fn cdiv(a: usize, b: usize) usize {
             return (a + b - 1) / b;
         }
@@ -114,6 +110,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             keep: ?*Keep = null,
             streams: u64 = 0, // Device [rows, wide] bf16: rows' streams after last write-back; 0: none.
             taps: Taps = .{}, // target hidden-state taps for an external drafter (e.g. DFlash2); count 0: none
+            stream_rows: @import("core").kv_pool.pieces.Placed = .{}, // pieces: `streams` by row, row 0 is `from`
             /// A training pass's adds to each layer's MoE output, in place of the model's own (Model.pocket).
             moe_add: ?MoeAdd = null,
             /// The rows are prompt tokens (a fill), not a decode or verify window.
@@ -210,6 +207,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         pub const ple_lane_bytes = sizes.ple_lane_bytes;
         pub const ple_lanes_bytes = sizes.ple_lanes_bytes;
         pub const tap_lanes_bytes = sizes.tap_lanes_bytes;
+        pub const allExl3Prompt = sizes.allExl3Prompt;
         const hcPartBytes = sizes.hcPartBytes;
         const partRows = sizes.partRows;
 
@@ -436,8 +434,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 s.shared_up = try s.add(gpa, d, cap * z.shared * 2);
                 s.shared_act = try s.add(gpa, d, cap * z.shared * 2);
                 s.shared_out = try s.add(gpa, d, cap * dims * 4);
-                s.moe_act = try s.add(gpa, d, sizes.moeActBytes(cap, z.slots));
-                if (z.exl3) s.exl3_scratch = try s.add(gpa, d, sizes.exl3Bytes(cap, z.slots));
+                s.moe_act = try s.add(gpa, d, sizes.moeActBytesFor(cap, z.slots, z.exl3_prompt));
+                if (z.exl3) s.exl3_scratch = try s.add(gpa, d, sizes.exl3Bytes(cap, z.slots, z.exl3_prompt));
                 s.y = try s.add(gpa, d, (pairs + sizes.extraMoeRows(z.tp) * z.slots) * dims * 4); // exchange pad rows
                 s.branch = try s.add(gpa, d, cap * dims * 2);
                 s.moe_f32 = try s.add(gpa, d, (cap + sizes.extraMoeRows(z.tp)) * dims * 4);

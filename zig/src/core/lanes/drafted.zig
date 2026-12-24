@@ -241,7 +241,8 @@ pub const Drafted = struct {
         const step = x.target.vtable.prefill_step.?;
         if (!s.drafts) return step(x.target.ptr, s, max_rows);
         errdefer x.dropStream(s);
-        const done = try step(x.target.ptr, s, max_rows);
+        var deferred: @import("drafted_reuse_hook.zig").Deferred = .{ .orig = if (x.drafter.marks_after_absorb) s.reuse.hook else null };
+        const done = try deferred.step(step, x.target.ptr, s, max_rows);
         if (!x.lanes.contains(s)) { // the target's lane is open now: the drafter that keeps its stream's rows finds it
             try x.lanes.ensureUnusedCapacity(x.gpa, 1);
             try x.drafter.open(s);
@@ -251,29 +252,29 @@ pub const Drafted = struct {
         const from = lane.stepped orelse passFrom(s); // a resumed pass starts at its kept state, or re-runs it
         const to: u64 = if (done) s.prompt().len else if (s.fed > 0) s.fed else s.fill_at.load(.monotonic);
         lane.stepped = if (done) null else to;
-        if (!drafting(s) or x.restored(s)) return done;
+        if (!drafting(s) or x.restored(s)) return deferred.fire(s, done);
         if (x.defer_prompt_rows != 0 and to > from) {
             const last = s.prompt_len -| 1;
-            if (from >= last) return done; // token one supplies the follow for this row
+            if (from >= last) return deferred.fire(s, done); // token one supplies the follow for this row
             if (to >= last) {
                 if (lane.prompt_from == null) lane.prompt_from = from else lane.prompt_split = from;
-                return done;
+                return deferred.fire(s, done);
             }
             if (s.prompt_len - from <= x.defer_prompt_rows) {
                 // A further cut arrived. Consume the oldest span and retain just this new predecessor.
                 if (lane.prompt_from) |kept| try x.absorbPrompt(s, kept, from);
                 lane.prompt_from = from;
-                return done;
+                return deferred.fire(s, done);
             }
         }
-        if (to > from and !done and x.waits(s, from)) {
+        if (to > from and !done and deferred.mark == null and x.waits(s, from)) {
             if (lane.prompt_from == null) lane.prompt_from = from;
         } else if (to > from) {
             const kept = lane.prompt_from orelse from;
             lane.prompt_from = null;
             try x.absorbPrompt(s, kept, to);
         }
-        return done;
+        return deferred.fire(s, done);
     }
 
     /// A lazy drafter's earlier chunk rows wait for the last chunk's where the target holds them (prompt_held).

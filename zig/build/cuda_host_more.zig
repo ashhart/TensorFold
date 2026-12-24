@@ -137,6 +137,13 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
     const parse_tests = b.createModule(.{ .root_source_file = b.path("zig/src/server/tool_parse_test.zig"), .target = host, .optimize = .debug, .link_libc = true, .imports = &.{ .{ .name = "engine_api", .module = native_modules.api }, .{ .name = "tokenizer", .module = mods.tokenizer }, .{ .name = "template", .module = template } } });
     _ = @import("server.zig").addTo(b, parse_tests, host, .debug);
     @import("server.zig").toolHostTests(b, parse_tests, server_tests, step);
+    // MiniMax-M3 blocks: the parser's tests again in ReleaseSafe, and the server's that rewrite or stream them
+    const parse_safe = b.createModule(.{ .root_source_file = b.path("zig/src/server/tool_parse_test.zig"), .target = host, .optimize = .ReleaseSafe, .link_libc = true, .imports = &.{ .{ .name = "engine_api", .module = native_modules.api }, .{ .name = "tokenizer", .module = mods.tokenizer }, .{ .name = "template", .module = template } } });
+    _ = @import("server.zig").addTo(b, parse_safe, host, .ReleaseSafe);
+    @import("server.zig").testImports(b, parse_safe, host, .ReleaseSafe);
+    const minimax = b.step("test-tool-minimax-host", "MiniMax-M3 blocks whose values hold their own tags, whole and streamed, Debug and ReleaseSafe");
+    for ([_]*std.Build.Module{ parse_tests, parse_safe }) |m| minimax.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"MiniMax"} })).step);
+    minimax.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{ "tool_minimax:", "tool conformance:", "thinking tail:", "tool text values:" } })).step);
     // Living Weights: the family-neutral learner, then the pocket in each family's shards over the core's shard files
     const living_run = b.addRunArtifact(b.addTest(.{ .root_module = mods.living }));
     const shards = b.createModule(.{ .root_source_file = b.path("zig/src/living_shards_test.zig"), .target = host, .optimize = .debug, .link_libc = true, .imports = &.{.{ .name = "living", .module = mods.living }} });

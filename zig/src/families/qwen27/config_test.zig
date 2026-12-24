@@ -100,6 +100,49 @@ test "a scaled rope (rope_type or type yarn, a rope_scaling block) is refused; a
     _ = try parse(a, json, null);
 }
 
+test "Qwen3.5-MoE accepts --rope-yarn 4 over 262,144 and reaches 1,048,576 with exact YaRN frequencies" {
+    const a = std.testing.allocator;
+    const moe_256k = try std.mem.replaceOwned(
+        u8,
+        a,
+        hf_fixture,
+        "\"eos_token_id\":248044",
+        "\"max_position_embeddings\":262144,\"rope_parameters\":{\"rope_theta\":10000000,\"partial_rotary_factor\":0.25,\"type\":\"default\"},\"eos_token_id\":248044",
+    );
+    defer a.free(moe_256k);
+    const c = try cfg.parseWithOptions(a, moe_256k, null, .{ .rope_yarn = 4.0 });
+    try std.testing.expectEqual(@as(usize, 1048576), c.max_position);
+    const y = @import("core").rope_yarn.yarn(10000000, 4.0, 262144);
+    try std.testing.expectEqual(y.scale, c.rope.yarn.scale);
+    try std.testing.expectEqualSlices(f32, &y.freq, &c.rope.yarn.freq);
+    // rope_parameters without an explicit type/rope_type still applies --rope-yarn
+    const no_type = try std.mem.replaceOwned(u8, a, moe_256k, ",\"type\":\"default\"", "");
+    defer a.free(no_type);
+    const c2 = try cfg.parseWithOptions(a, no_type, null, .{ .rope_yarn = 4.0 });
+    try std.testing.expectEqual(@as(usize, 1048576), c2.max_position);
+    try std.testing.expectEqual(y.scale, c2.rope.yarn.scale);
+    // Config-embedded static YaRN works and conflicts with a mismatched --rope-yarn factor.
+    const emb_yarn = try std.mem.replaceOwned(
+        u8,
+        a,
+        hf_fixture,
+        "\"eos_token_id\":248044",
+        "\"max_position_embeddings\":524288,\"rope_parameters\":{\"rope_theta\":10000000,\"partial_rotary_factor\":0.25,\"rope_type\":\"yarn\",\"factor\":2.0,\"original_max_position_embeddings\":262144},\"eos_token_id\":248044",
+    );
+    defer a.free(emb_yarn);
+    const c3 = try cfg.parseWithOptions(a, emb_yarn, null, .{});
+    try std.testing.expectEqual(@as(usize, 524288), c3.max_position);
+    try std.testing.expectError(error.RopeYarnConflict, cfg.parseWithOptions(a, emb_yarn, null, .{ .rope_yarn = 4.0 }));
+    try std.testing.expectError(error.RopeYarnFactor, cfg.parseWithOptions(a, moe_256k, null, .{ .rope_yarn = 0.5 }));
+    // Non-64 rotary dimensions are refused under YaRN so glue.metal yarn_freq[32] cannot read out of bounds.
+    const r128 = try std.mem.replaceOwned(u8, a, moe_256k, "\"partial_rotary_factor\":0.25", "\"partial_rotary_factor\":0.5");
+    defer a.free(r128);
+    try std.testing.expectError(error.UnsupportedRopeScaling, cfg.parseWithOptions(a, r128, null, .{ .rope_yarn = 4.0 }));
+    const r32 = try std.mem.replaceOwned(u8, a, moe_256k, "\"partial_rotary_factor\":0.25", "\"partial_rotary_factor\":0.125");
+    defer a.free(r32);
+    try std.testing.expectError(error.UnsupportedRopeScaling, cfg.parseWithOptions(a, r32, null, .{ .rope_yarn = 4.0 }));
+}
+
 test "a routed config reads its experts, the shared expert's width as the layer's and the routing flag" {
     const a = std.testing.allocator;
     const json = hf_fixture;

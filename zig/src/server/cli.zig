@@ -122,7 +122,7 @@ pub const flags = [_]Flag{
     .{ .name = "--slide-forget", .kind = .store_true, .native = true },
     .{ .name = "--drafter", .native = true },
     .{ .name = "--drafter-bits", .choices = &.{ "0", "4" }, .native = true },
-    .{ .name = "--rope-yarn", .native = cuda_build },
+    .{ .name = "--rope-yarn", .native = cuda_build or builtin.os.tag == .macos },
     .{ .name = "--record", .path = true, .native = true },
     .{ .name = "--record-lens", .path = true, .native = true },
     .{ .name = "--kv-cache", .choices = &.{ "bf16", "fp8" }, .native = true },
@@ -196,7 +196,7 @@ pub const flags = [_]Flag{
     .{ .name = "--myelin-no-cache", .kind = .store_true, .native = myelin_opts.enabled and (builtin.os.tag == .macos or cuda_build) },
     .{ .name = "--myelin-day0", .kind = .store_true, .native = myelin_opts.enabled and (builtin.os.tag == .macos or cuda_build) },
     .{ .name = "--allow-myelin-install", .kind = .store_true, .native = myelin_opts.enabled and (builtin.os.tag == .macos or cuda_build) },
-} ++ @import("cli_gpu_flags.zig").flags ++ @import("cli_remote.zig").flags(Flag, served("--mcdma-produce"));
+} ++ @import("cli_gpu_flags.zig").flags ++ @import("cli_dsv41.zig").flags ++ @import("cli_remote.zig").flags(Flag, served("--mcdma-produce"));
 
 /// The variables this binary honours as the Python engine does, then the CUDA build's or the Metal build's.
 pub const env = [_][]const u8{ "TENSORFOLD_API_KEY", "TENSORFOLD_NO_LIVE", "TENSORFOLD_SEED_SALT", "TENSORFOLD_REQUEST_LOG", "TENSORFOLD_REQUEST_LOG_REPLIES", "TENSORFOLD_REQUEST_JOURNAL", "TENSORFOLD_TOOL_ID_KEY_FILE", "TENSORFOLD_PHASE_METRICS", "TENSORFOLD_LIBPDFIUM", "TENSORFOLD_MAX_PDF_PAGES", "TENSORFOLD_DEVICE_CHECK", @import("resource_limits").switch_name, "HF_HOME", "HF_HUB_CACHE", "BRAVE_SEARCH_API_KEY", "TENSORFOLD_PARALLEL", "TF_QWEN_MLP_SEG", "TF_QWEN_PROMPT_SPLITK", "TF_QWEN_MERGE_WIDE", "TF_QWEN_PROMPT_SPLITK_VERIFY", "TF_QWEN_PROMPT_COOP", "TF_QWEN_INT8_TILES", "TF_QWEN_LAZY_SAVE", "TF_QWEN_LAZY_SAVE_VERIFY", "TF_QWEN_STARTS_MERGE", "TF_LOAD_PREFETCH", "TENSORFOLD_ADMISSION_SPF", "TENSORFOLD_PREFILL_SHARE", "TENSORFOLD_PREFILL_BUDGET", "TENSORFOLD_PREFILL_BETWEEN", "TENSORFOLD_PREFILL_POLICY", "TENSORFOLD_PREFILL_TOKENS", "TENSORFOLD_PREFIX_WAIT_MS", "TENSORFOLD_PRIORITY_AGE_MS", "TENSORFOLD_PRESSURE_CACHE_PERCENT", "TENSORFOLD_RESTORE_PREFETCH", "TENSORFOLD_RESTORE_PREFETCH_GIB", "TENSORFOLD_RESTORE_PREFETCH_MS", "TENSORFOLD_PULL_CONNECT_SECONDS", "TENSORFOLD_PULL_STALL_SECONDS", "TENSORFOLD_ROWS_SECOND_SIGHT", "TENSORFOLD_LEARN_RECLAIM_OTHERS", "TENSORFOLD_ROWS_RAM_CACHE_FLOOR_MIB", "TF_IMPRINT_MIN_TOKENS", "TF_IMPRINT_MIN_NEW_TOKENS", "TF_IMPRINT_MIN_TURNS", "TF_CACHE_EVICT", "TF_KV_COMPRESS_LOSSLESS", "TF_PROMPT_MESSAGE_STARTS_HEAD", "TF_CACHE_WHY", "TF_CONTEXT_LENGTH_HTTP", "TF_SHARED_PRICE_LOG", "TF_STARTUP_RECEIPT", "TF_QWEN_PDL", "TF_QWEN_DECODE_W2", "TENSORFOLD_LOG_TIME", "TENSORFOLD_TOOL_GRAMMAR", "TF_DSV41_TOOL_GRAMMAR", "TF_GLM_WORLD", "TF_GLM_CLEAR_THINKING", "TF_DSV41_SCHEMA_PROMPT", "TF_SLIDE_TAKE_OUT_CHECK", "TF_DS_NON_BOS_GUARD", "TF_RANK_SECRET_FILE", "TF_LOOP_ADAPTER", "TF_HC_CASCADE_ADAPTER", "TF_HC_CASCADE_PHASE_GATED", "TF_EXPLAIN", "TF_CANONICAL_ROPE", "TF_EDIT_CACHE", "TF_SUFFIX_VOTE", "TF_INDEXED_SUFFIX", "TF_ADAPTIVE_DEPTH", "TF_SHARED_VERIFY_MEASURED_RATE", "TF_PACKED_PREFILL", "TF_X3_COPY_CAP", "TENSORFOLD_SWITCH_DRAIN_TIMEOUT_S", "TF_VULKAN_BF16_ADD_FIX", "TF_VULKAN_FINITE_LOGITS_SG", "TF_VULKAN_GDN_SPLIT_SG", "TF_VULKAN_NORM_SUBGROUP", "TF_VULKAN_PLE_SHUFFLE", "TF_QWEN4_DFLASH_SHARED_2", "TF_QWEN4_PREFILL_INVARIANT", "TF_QWEN4_SSD_SPARSE_STATE", "TF_QWEN4_FAST_PROJ", "TF_QWEN4_FUSED_ARGMAX", "TF_QWEN4_LAZY_MAPS", "TF_RECALL_MIN_MATCH", "TF_RECALL_SHORT_MAX", "TF_Q4_ROWPAR_QKN", "TF_VULKAN_ARGREDUCE_SG", "TF_GLM_MIXED_NAX", "TF_VERIFY_SINK_AUDIT", "TF_LOOP_GUARD_STRICT", "TF_ACTIVE_KV_SSD_SPILL", "TENSORFOLD_ROWS_SYNC" } ++
@@ -411,6 +411,7 @@ fn apply(a: Allocator, out: *Args, name: []const u8, value: ?[]const u8, u: *Usa
         return if (is(name, "--cors-origin")) repeated.cors.append(a, v) else repeated.origins.append(a, v);
     }
     if (try cudaFlag(a, out, name, v, u) or try gpuFlag(a, out, name, v, u)) return;
+    if (try @import("cli_dsv41.zig").flag(a, out, name, v, u)) return;
     if (try @import("cli_recall.zig").flag(a, out, name, v, u)) return;
     if (@import("voice_cli.zig").apply(&out.voice, name)) return;
     if (@import("speech_cli.zig").apply(&out.speech, name)) return;

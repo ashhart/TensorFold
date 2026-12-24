@@ -317,7 +317,9 @@ test "pure Metal 3.2 fast_batched and sgmm_prefill (16/32/64 dense + grouped MoE
 test {
     _ = @import("exl3_fast_bucket_test.zig");
     _ = @import("exl3_fast_plan_test.zig");
+    _ = @import("exl3_fast_mcg_test.zig");
     _ = @import("exl3_fast_prompt_pairs.zig");
+    _ = @import("exl3_fast_row_bits_test.zig");
 }
 
 test "pure Metal 3.2 routed_narrow32 matches routed_narrow bit-for-bit" {

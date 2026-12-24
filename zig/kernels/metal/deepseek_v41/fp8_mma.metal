@@ -250,7 +250,7 @@ template <typename T>
 }
 
 #if TF_CTL == 0
-// M5+ NAX 128x64x64 tile on 8 simdgroups (256 threads, exact 16 KiB TGSM = 2 TGs/core): single FP32 acc + tg.z batch.
+// M5+ NAX 128x64x64 tile on 8 simdgroups (256 threads, 16 KiB TGSM = 2 TGs/core): one FP32 acc + tg.z batch.
 template <typename T>
 [[kernel, max_total_threads_per_threadgroup(256)]] void tf_dsv41_fp8_mma_nax128(
     const device ushort* X [[buffer(0)]], const device uchar* W [[buffer(1)]],

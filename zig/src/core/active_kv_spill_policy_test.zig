@@ -369,6 +369,28 @@ test "active KV spill: opt-in and sync switches use the registered strict parser
     }
 }
 
+test "active KV spill: a rows store opened directly reads TENSORFOLD_ROWS_SYNC through the strict parser" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const env = @import("sys").env;
+    const name = "TENSORFOLD_ROWS_SYNC";
+    defer _ = env.unsetenv(name);
+    const root = try std.fmt.allocPrint(t.allocator, "/tmp/tf-rows-sync-{d}", .{@import("sys").c.getpid()});
+    defer t.allocator.free(root);
+    defer @import("prompt_imprint_test.zig").rmTree(root);
+    var f: support.Fake = .{ .gpa = t.allocator };
+    const o: support.rows.Options = .{ .root = root, .identity = 872, .cap = 1 << 20, .floor = 0, .daily = 1 << 20, .lookahead = 1 };
+    for ([_][:0]const u8{ "yes", " 1", "" }) |raw| {
+        _ = env.setenv(name, raw, 1);
+        try t.expectError(error.InvalidEnvironment, support.rows.Rows.open(t.allocator, f.snapshots(), o));
+    }
+    for ([_][:0]const u8{ "0", "1" }, [_]bool{ false, true }) |raw, sync| {
+        _ = env.setenv(name, raw, 1);
+        const r = try support.rows.Rows.open(t.allocator, f.snapshots(), o);
+        defer r.deinit();
+        try t.expectEqual(sync, r.sync_writes);
+    }
+}
+
 test "active KV spill: keep-others refuses an unrelated restore without evicting its RAM prefix" {
     if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
     const x = try Fixture.open("keep-others", 1 << 20);

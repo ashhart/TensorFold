@@ -60,6 +60,14 @@ pub fn denseUnpack(k: *const kernels.Kernels, e: mtl.ComputeEncoder, x_ref: Ref,
     k.denseWv(e, x_ref, w, y_ref, out_f32, a, xp_wv);
 }
 
+fn finishExl3Body(k: *const kernels.Kernels, e: mtl.ComputeEncoder, ew: kernels.Exl3DenseWeight, y: kernels.Ref, rows: u32, y_stride: u32, sr: kernels.Exl3ScratchRefs) void {
+    const splits = k.exl3.denseBody(e, ew, y, rows, y_stride, sr);
+    if (splits != 0) {
+        sync(e);
+        k.exl3.encodeRotOut(e, sr.sums, ew.svh, y, rows, ew.N, y_stride, splits);
+    }
+}
+
 pub fn encodeGdpProj(x: Ctx, e: mtl.ComputeEncoder, g: *const weights.Gdp) void {
     const c = x.c;
     const k = x.k;
@@ -67,12 +75,66 @@ pub fn encodeGdpProj(x: Ctx, e: mtl.ComputeEncoder, g: *const weights.Gdp) void 
     const H = c.hidden;
     const stride = c.gdpQkvgDbDim();
 
+    if (g.qkvg_exl3) |ew| {
+        const sr = sc.exl3Refs();
+        k.exl3.encodePrep(e, sc.ref("x_mixer"), ew, sc.rows, H, sr);
+        sync(e);
+        k.denseWv(e, sc.ref("x_mixer"), g.db_bf16.?, sc.ref("qkvg").at(@as(usize, c.gdpQkvgDim()) * 2), false, .{ .K = H, .N = c.gdpDecayBetaDim(), .rows = sc.rows, .x_stride = H, .y_stride = stride }, sc.ref("lbf11_xp"));
+        finishExl3Body(k, e, ew, sc.ref("qkvg"), sc.rows, stride, sr);
+        return;
+    }
+
     const da = kernels.DenseArgs{ .K = H, .N = stride, .rows = sc.rows, .x_stride = H, .y_stride = stride };
     if (sc.rows >= 17 and g.qkvg_fused.raw_freed) {
         denseUnpack(k, e, sc.ref("x_mixer"), g.qkvg_fused, sc.ref("qkvg"), false, da, null, sc.ref("lbf11_unpack"));
     } else {
         k.denseEx(e, sc.ref("x_mixer"), sc.ref("x_mixer_aux"), x.auxMode(sc.rows), g.qkvg_fused, sc.ref("qkvg"), false, false, da, null);
     }
+}
+
+/// Concurrent Wave 1: overlaps EXL3 qkvg matmul with BOTH db_bf16 and MoE gateDown.
+pub fn encodeGdpProjWithGateDown(x: Ctx, e: mtl.ComputeEncoder, g: *const weights.Gdp, m: *const weights.Moe, rows: u32) void {
+    const c = x.c;
+    const k = x.k;
+    const sc = x.sc;
+    const H = c.hidden;
+    const stride = c.gdpQkvgDbDim();
+    if (g.qkvg_exl3) |ew| {
+        const sr = sc.exl3Refs();
+        k.exl3.encodePrep(e, sc.ref("x_mixer"), ew, rows, H, sr);
+        sync(e);
+        k.denseWv(e, sc.ref("x_mixer"), g.db_bf16.?, sc.ref("qkvg").at(@as(usize, c.gdpQkvgDim()) * 2), false, .{ .K = H, .N = c.gdpDecayBetaDim(), .rows = rows, .x_stride = H, .y_stride = stride }, sc.ref("lbf11_xp"));
+        encodeMoeGateDown(x, e, m, rows);
+        finishExl3Body(k, e, ew, sc.ref("qkvg"), rows, stride, sr);
+        return;
+    }
+    encodeGdpProj(x, e, g);
+    encodeMoeGateDown(x, e, m, rows);
+}
+
+pub fn encodeGdpWo(x: Ctx, e: mtl.ComputeEncoder, g: *const weights.Gdp, wv_y: bool) void {
+    const c = x.c;
+    const sc = x.sc;
+    const H = c.hidden;
+    if (g.wo_exl3) |ew| {
+        x.k.exl3.dense(e, sc.ref("gdp_y"), ew, sc.ref("m_out"), sc.rows, c.gdpOutDim(), H, sc.exl3Refs());
+        return;
+    }
+    x.k.denseEx(e, sc.ref("gdp_y"), sc.ref("gdp_y"), if (wv_y) .wv else .bf16, g.wo, sc.ref("m_out"), false, false, .{ .K = c.gdpOutDim(), .N = H, .rows = sc.rows, .x_stride = c.gdpOutDim(), .y_stride = H }, sc.ref("lbf11_xp"));
+}
+
+pub fn encodeGdpWoWithRouted(x: Ctx, e: mtl.ComputeEncoder, g: *const weights.Gdp, wv_y: bool, m: *const weights.Moe, rows: u32, stage: *u8) void {
+    if (g.wo_exl3) |ew| {
+        const sc = x.sc;
+        const sr = sc.exl3Refs();
+        x.k.exl3.encodePrep(e, sc.ref("gdp_y"), ew, rows, x.c.gdpOutDim(), sr);
+        sync(e);
+        stepRoutedStage(x, e, m, rows, stage);
+        finishExl3Body(x.k, e, ew, sc.ref("m_out"), rows, x.c.hidden, sr);
+        return;
+    }
+    encodeGdpWo(x, e, g, wv_y);
+    stepRoutedStage(x, e, m, rows, stage);
 }
 
 pub fn gdpWeightsOf(g: *const weights.Gdp) kernels.GdpWeights {
@@ -197,7 +259,7 @@ pub fn runGdp(x: Ctx, e: mtl.ComputeEncoder, gdp_idx: u32, g: *const weights.Gdp
     encodeGdpProj(x, e, g);
     sync(e);
 
-    const path = selectGdpDecodePath(c, sc.is_tree, sc.gdp_commit_nokept, sc.nseg, sc.rows, g.wo.lbf11 != null);
+    const path = selectGdpDecodePath(c, sc.is_tree, sc.gdp_commit_nokept, sc.nseg, sc.rows, g.wo_exl3 == null and g.wo.lbf11 != null);
     const use_dec8 = path.use_dec8;
     const wv_y = path.wv_y;
     if (use_dec8) {
@@ -231,24 +293,137 @@ pub fn runGdp(x: Ctx, e: mtl.ComputeEncoder, gdp_idx: u32, g: *const weights.Gdp
     }
     sync(e);
 
-    k.denseEx(e, sc.ref("gdp_y"), sc.ref("gdp_y"), .bf16, g.wo, sc.ref("m_out"), false, false, .{
-        .K = c.gdpOutDim(),
-        .N = H,
-        .rows = sc.rows,
-        .x_stride = c.gdpOutDim(),
-        .y_stride = H,
-    }, sc.ref("lbf11_xp"));
+    encodeGdpWo(x, e, g, false);
 }
 
-pub fn encodeDsaProj(x: Ctx, e: mtl.ComputeEncoder, d: *const weights.Dsa, rows: u32, stride: u32) void {
+pub fn encodeDsaProjTo(x: Ctx, e: mtl.ComputeEncoder, d: *const weights.Dsa, dst: Ref, rows: u32, stride: u32) void {
     const H = x.c.hidden;
-    x.k.denseEx(e, x.sc.ref("x_mixer"), x.sc.ref("x_mixer_aux"), x.auxMode(rows), d.qkv_fused, x.sc.ref("dsa_qkv"), false, false, .{
+    if (d.qkv_exl3) |ew| {
+        const sr = x.sc.exl3Refs();
+        x.k.exl3.encodePrep(e, x.sc.ref("x_mixer"), ew, rows, H, sr);
+        sync(e);
+        if (d.ix_wk_bf16) |ixw| {
+            x.k.denseWv(e, x.sc.ref("x_mixer"), ixw, dst.at(@as(usize, x.c.dsaQkvDim()) * 2), false, .{
+                .K = H,
+                .N = x.c.ix_dim,
+                .rows = rows,
+                .x_stride = H,
+                .y_stride = stride,
+            }, x.sc.ref("lbf11_xp"));
+        }
+        const splits = x.k.exl3.denseBody(e, ew, dst, rows, stride, sr);
+        if (splits != 0) {
+            sync(e);
+            x.k.exl3.encodeRotOut(e, sr.sums, ew.svh, dst, rows, ew.N, stride, splits);
+        }
+        return;
+    }
+    x.k.denseEx(e, x.sc.ref("x_mixer"), x.sc.ref("x_mixer_aux"), x.auxMode(rows), d.qkv_fused, dst, false, false, .{
         .K = H,
         .N = stride,
         .rows = rows,
         .x_stride = H,
         .y_stride = stride,
     }, null);
+}
+
+pub fn encodeDsaProjToWithGateDown(x: Ctx, e: mtl.ComputeEncoder, d: *const weights.Dsa, dst: Ref, rows: u32, stride: u32, sparse_active: bool, m: *const weights.Moe) void {
+    const H = x.c.hidden;
+    const k = x.k;
+    const sc = x.sc;
+    if (d.qkv_exl3) |ew| {
+        const sr = sc.exl3Refs();
+        k.exl3.encodePrep(e, sc.ref("x_mixer"), ew, rows, H, sr);
+        sync(e);
+        if (d.ix_wk_bf16) |ixw| {
+            k.denseWv(e, sc.ref("x_mixer"), ixw, dst.at(@as(usize, x.c.dsaQkvDim()) * 2), false, .{
+                .K = H,
+                .N = x.c.ix_dim,
+                .rows = rows,
+                .x_stride = H,
+                .y_stride = stride,
+            }, sc.ref("lbf11_xp"));
+        }
+        if (d.indexer) |*ix| if (sparse_active) {
+            k.layerNorm(e, sc.ref("x_mixer"), ix.q_input_norm_w, ix.q_input_norm_b, sc.ref("ix_qn"), rows, .{
+                .D = H,
+                .x_stride = H,
+                .y_stride = H,
+                .eps = x.c.ix_norm_eps,
+            });
+            k.denseWv(e, sc.ref("x_mixer"), ix.weights_proj, sc.ref("ix_w"), false, .{
+                .K = H,
+                .N = x.c.ix_heads,
+                .rows = rows,
+                .x_stride = H,
+                .y_stride = x.c.ix_heads,
+            }, null);
+        };
+        encodeMoeGateDown(x, e, m, rows);
+        const splits = k.exl3.denseBody(e, ew, dst, rows, stride, sr);
+        if (splits != 0) {
+            sync(e);
+            k.exl3.encodeRotOut(e, sr.sums, ew.svh, dst, rows, ew.N, stride, splits);
+        }
+        return;
+    }
+    encodeDsaProjTo(x, e, d, dst, rows, stride);
+    if (d.indexer) |*ix| if (sparse_active) {
+        k.layerNorm(e, sc.ref("x_mixer"), ix.q_input_norm_w, ix.q_input_norm_b, sc.ref("ix_qn"), rows, .{
+            .D = H,
+            .x_stride = H,
+            .y_stride = H,
+            .eps = x.c.ix_norm_eps,
+        });
+        k.denseWv(e, sc.ref("x_mixer"), ix.weights_proj, sc.ref("ix_w"), false, .{
+            .K = H,
+            .N = x.c.ix_heads,
+            .rows = rows,
+            .x_stride = H,
+            .y_stride = x.c.ix_heads,
+        }, null);
+    };
+    encodeMoeGateDown(x, e, m, rows);
+}
+
+pub fn encodeDsaProj(x: Ctx, e: mtl.ComputeEncoder, d: *const weights.Dsa, rows: u32, stride: u32) void {
+    encodeDsaProjTo(x, e, d, x.sc.ref("dsa_qkv"), rows, stride);
+}
+
+pub fn encodeDsaWo(x: Ctx, e: mtl.ComputeEncoder, d: *const weights.Dsa, rows: u32) void {
+    const c = x.c;
+    const sc = x.sc;
+    const q_dim = c.dsaOutDim();
+    const H = c.hidden;
+    if (d.wo_exl3) |ew| {
+        x.k.exl3.dense(e, sc.ref("dsa_y"), ew, sc.ref("m_out"), rows, q_dim, H, sc.exl3Refs());
+        return;
+    }
+    x.k.denseWv(e, sc.ref("dsa_y"), d.wo, sc.ref("m_out"), false, .{
+        .K = q_dim,
+        .N = H,
+        .rows = rows,
+        .x_stride = q_dim,
+        .y_stride = H,
+    }, sc.ref("lbf11_xp"));
+}
+
+pub fn encodeDsaWoWithRouted(x: Ctx, e: mtl.ComputeEncoder, d: *const weights.Dsa, rows: u32, m: *const weights.Moe, stage: *u8) void {
+    if (d.wo_exl3) |ew| {
+        const sc = x.sc;
+        const sr = sc.exl3Refs();
+        x.k.exl3.encodePrep(e, sc.ref("dsa_y"), ew, rows, x.c.dsaOutDim(), sr);
+        sync(e);
+        stepRoutedStage(x, e, m, rows, stage);
+        const splits = x.k.exl3.denseBody(e, ew, sc.ref("m_out"), rows, x.c.hidden, sr);
+        if (splits != 0) {
+            sync(e);
+            x.k.exl3.encodeRotOut(e, sr.sums, ew.svh, sc.ref("m_out"), rows, ew.N, x.c.hidden, splits);
+        }
+        return;
+    }
+    encodeDsaWo(x, e, d, rows);
+    stepRoutedStage(x, e, m, rows, stage);
 }
 
 pub fn runDsa(
@@ -269,7 +444,6 @@ pub fn runDsa(
     const has_ix = (d.indexer != null);
     const qkv_dim = c.dsaQkvDim();
     const stride = if (has_ix) c.dsaQkvIxDim() else qkv_dim;
-    const q_dim = c.dsaOutDim();
     const active_len = max_pos + 1;
     const splits: u32 = if (rows >= 64 or active_len <= 64) 1 else if (active_len <= 256) 4 else 16;
     const sparse_active = use_sparse and active_len > c.dsa_topk;
@@ -328,9 +502,17 @@ pub fn runDsa(
             sub_a.rows = sub_r;
             sub_a.row_base = rb;
             sub_a.scores_stride = s_stride;
-            k.dsaIxScores(e, sc.ref("ix_q"), sc.ref("ix_w"), .{ .buf = ix_cache }, mrows, sc.ref("ix_scores"), active_len, sc.nseg == 1, sub_a);
+            if (sc.force_scalar_dsa) {
+                k.dsaIxScoresScalar(e, sc.ref("ix_q"), sc.ref("ix_w"), .{ .buf = ix_cache }, mrows, sc.ref("ix_scores"), active_len, sub_a);
+            } else {
+                k.dsaIxScores(e, sc.ref("ix_q"), sc.ref("ix_w"), .{ .buf = ix_cache }, mrows, sc.ref("ix_scores"), active_len, sc.nseg == 1, sub_a);
+            }
             sync(e);
-            k.dsaIxTopk(e, sc.ref("ix_scores"), mrows, sc.ref("topk_idx"), sub_a);
+            if (sc.force_scalar_dsa) {
+                k.dsaIxTopkSingle(e, sc.ref("ix_scores"), mrows, sc.ref("topk_idx"), sub_a);
+            } else {
+                k.dsaIxTopk(e, sc.ref("ix_scores"), mrows, sc.ref("topk_idx"), active_len, sc.dsaTopkScratch(), sub_a);
+            }
             sync(e);
             rb += sub_r;
         }
@@ -345,19 +527,17 @@ pub fn runDsa(
     }
     sync(e);
 
-    k.denseWv(e, sc.ref("dsa_y"), d.wo, sc.ref("m_out"), false, .{
-        .K = q_dim,
-        .N = H,
-        .rows = rows,
-        .x_stride = q_dim,
-        .y_stride = H,
-    }, sc.ref("lbf11_xp"));
+    encodeDsaWo(x, e, d, rows);
 }
 
 pub fn runDenseFfn(x: Ctx, e: mtl.ComputeEncoder, df: *const weights.DenseFfn, rows: u32) void {
     const c = x.c;
     const k = x.k;
     const sc = x.sc;
+    if (df.w1_exl3) |ew1| if (df.w2_exl3) |ew2| {
+        k.exl3.denseFfn(e, sc.ref("x_ffn"), ew1, ew2, sc.ref("f_out"), rows, c.clamp_scale, sc.exl3Refs());
+        return;
+    };
     const wv_act = (rows >= 6 and rows <= 16 and df.w1.lbf11 != null and df.w2.lbf11 != null and
         k.lbf11ChainWv(c.hidden, c.dense_inter, c.hidden, rows));
     k.denseEx(e, sc.ref("x_ffn"), sc.ref("x_ffn_aux"), x.auxMode(rows), df.w1, sc.ref("dense_act"), false, wv_act, .{
@@ -390,7 +570,9 @@ pub const encodeMoeXpW2 = moe.encodeMoeXpW2;
 pub const encodeMoeCombineNorm = moe.encodeMoeCombineNorm;
 pub const encodeMoeUp = moe.encodeMoeUp;
 pub const encodeMoeSharedW1 = moe.encodeMoeSharedW1;
+pub const encodeMoeSharedW1WithRouted = moe.encodeMoeSharedW1WithRouted;
 pub const encodeMoeSharedW2 = moe.encodeMoeSharedW2;
+pub const encodeMoeSharedW2WithRouted = moe.encodeMoeSharedW2WithRouted;
 pub const stepRoutedStage = moe.stepRoutedStage;
 pub const runMoe = moe.runMoe;
 pub const runMoeFrom = moe.runMoeFrom;

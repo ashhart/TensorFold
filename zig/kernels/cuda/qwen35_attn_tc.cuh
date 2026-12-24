@@ -48,6 +48,8 @@ struct TileStore {
     float *ksc, *vsc;
 };
 
+#include "qwen35_attn_stage.cuh"
+
 // e4m3 rows (qwen35_kv8.cu's layout): a tile's codes and scales loaded into registers a tile ahead, widened on put.
 #include "qwen35_attn_tiles.cuh"
 #include "qwen35_attn_whole.cuh"

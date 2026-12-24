@@ -463,7 +463,9 @@ pub const Harness = struct {
             if (self.drafted_wrap) |*w| w.deinit();
             if (self.drafter) |*d| d.deinit();
         }
-        const facts = if (self.drafted_wrap) |*w| w.facts(self.target.facts()) else self.target.facts();
+        var facts = if (self.drafted_wrap) |*w| w.facts(self.target.facts()) else self.target.facts();
+        // The real loader measures shared windows; give the fake drafter deterministic prices instead.
+        if (opts.with_dspark) facts.shared_costs = &.{ .{ .width = 1, .ms = 1 }, .{ .width = st.window_rows, .ms = 2 } };
         self.cfg = try lanes.Config.init(gpa, facts, st.window_rows, st.window_rows - 1);
         errdefer self.cfg.deinit(gpa);
         self.clock = .{ .io = io };

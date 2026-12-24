@@ -18,8 +18,8 @@ inline fn align16(v: usize) usize {
 }
 
 fn appendDsa(list: *std.ArrayList(*DenseWeight), gpa: std.mem.Allocator, d: *weights.Dsa) !void {
-    try list.append(gpa, &d.qkv_fused);
-    try list.append(gpa, &d.wo);
+    if (d.qkv_exl3 == null) try list.append(gpa, &d.qkv_fused);
+    if (d.wo_exl3 == null) try list.append(gpa, &d.wo);
     if (d.indexer) |*ix| {
         try list.append(gpa, &ix.wq_b);
         try list.append(gpa, &ix.weights_proj);
@@ -29,8 +29,8 @@ fn appendDsa(list: *std.ArrayList(*DenseWeight), gpa: std.mem.Allocator, d: *wei
 fn appendMoe(list: *std.ArrayList(*DenseWeight), gpa: std.mem.Allocator, m: *weights.Moe) !void {
     try list.append(gpa, &m.gate_down_fused);
     try list.append(gpa, &m.up_proj);
-    try list.append(gpa, &m.shared_w1);
-    try list.append(gpa, &m.shared_w2);
+    if (m.shared_w1_exl3 == null) try list.append(gpa, &m.shared_w1);
+    if (m.shared_w2_exl3 == null) try list.append(gpa, &m.shared_w2);
 }
 
 fn collectWeights(gpa: std.mem.Allocator, m: *weights.Model) !std.ArrayList(*DenseWeight) {
@@ -39,16 +39,16 @@ fn collectWeights(gpa: std.mem.Allocator, m: *weights.Model) !std.ArrayList(*Den
     for (m.blocks[0..m.ready]) |*blk| {
         switch (blk.mixer) {
             .gdp => |*g| {
-                try list.append(gpa, &g.qkvg_fused);
-                try list.append(gpa, &g.wo);
+                if (g.qkvg_exl3 == null) try list.append(gpa, &g.qkvg_fused);
+                if (g.wo_exl3 == null) try list.append(gpa, &g.wo);
             },
             .dsa => |*d| try appendDsa(&list, gpa, d),
         }
         switch (blk.ffn) {
             .none => {},
             .dense => |*df| {
-                try list.append(gpa, &df.w1);
-                try list.append(gpa, &df.w2);
+                if (df.w1_exl3 == null) try list.append(gpa, &df.w1);
+                if (df.w2_exl3 == null) try list.append(gpa, &df.w2);
             },
             .moe => |*moe| try appendMoe(&list, gpa, moe),
         }

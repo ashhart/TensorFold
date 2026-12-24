@@ -165,8 +165,29 @@ test "verify diagnostics: explicit selection refuses zero registrations" {
     try inventory.add(false);
     try selection.validate("unrelated selected kernel", inventory.items.items);
 }
+test "Clef-2 diagnostics require a real kernel and control for each registered Metal launch" {
+    var inventory: Inventory = .{};
+    defer inventory.items.deinit(inventory.a);
+    for (&@import("contract").registry.metal) |*launch| {
+        if (!std.mem.startsWith(u8, launch.name, "metal clef2 ")) continue;
+        try inventory.add(false);
+        try inventory.add(true);
+    }
+
+    for ([_][]const u8{ "clef2", "metal clef2" }) |selector| {
+        const items = inventory.items.items;
+        try t.expectError(error.EmptyExplicitSelection, selection.validate(selector, items[0..0]));
+        try selection.validate(selector, items);
+        try t.expectError(error.IncompleteDiagnosticSelection, selection.validate(selector, items[1..]));
+        try t.expectError(error.IncompleteDiagnosticSelection, selection.validate(selector, items[0 .. items.len - 1]));
+        items[0].control = .shapes;
+        try t.expectError(error.IncompleteDiagnosticSelection, selection.validate(selector, items));
+        items[0].control = null;
+    }
+}
+
 test "verify diagnostics: actual registration visitors require complete real and control inventories" {
-    for (selection.diagnostics) |diagnostic| {
+    for (selection.nemotron_diagnostics) |diagnostic| {
         var inventory: Inventory = .{};
         defer inventory.items.deinit(inventory.a);
         try @import("tests/contract/nemotron_decode_cases.zig").visit(&inventory, diagnostic.selector);

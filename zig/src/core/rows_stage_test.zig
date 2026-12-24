@@ -236,6 +236,7 @@ test "rows stage: longest sizes the eviction allowance while keeping the sliced 
             try t.expect(job.eviction and job.streamed and !job.sliced);
             try t.expectEqual(@as(usize, 2), job.chunks.len);
             for (job.chunks) |chunk| try t.expectEqual(@as(usize, 4 << 20), chunk.bytes.len);
+            try t.expect(job.arena.queryCapacity() >= 2 * (4 << 20)); // the job owns its chunks, so destroy frees them
         }
         hold.release.store(true, .release);
         thread.join();

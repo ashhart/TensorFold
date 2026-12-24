@@ -10,6 +10,6 @@ pub const rules = [_]Rule{
     .{ .name = "TF_GLM_KEYED_DRAFTS", .scope = .metal, .kind = .flag, .forms = "0 or 1 (0 drafts a sampled GLM-5.3-Flash stream's MTP tokens by argmax; default 1, its keyed draw at half its temperature)" },
     .{ .name = "TF_GLM_COPY_SHARE", .scope = .glm, .kind = .flag, .forms = "0 or 1 (1, with TF_GLM_COPIES=1: copies in shared rounds take the lone ramp)" },
     .{ .name = "TF_GLM_TFQ3_GROUPED_MOE", .scope = .glm, .kind = .flag, .forms = "0 or 1 (default 0; 1 loads the opt-in TFQ3 grouped MoE, fused SwiGLU and PDL prefill image for GLM and Flash Next on CUDA)" },
-    .{ .name = "TF_GLM_PROMPT_MANY", .scope = .glm, .kind = .flag, .forms = "0 or 1" },
-    .{ .name = "TF_GLM_MULTI_FILL", .scope = .glm, .kind = .flag, .forms = "0 or 1" },
+    .{ .name = "TF_GLM_PROMPT_MANY", .scope = .glm, .kind = .flag, .forms = "0 or 1 (default 0; used when TF_GLM_MULTI_FILL=0)" },
+    .{ .name = "TF_GLM_MULTI_FILL", .scope = .glm, .kind = .flag, .forms = "0 or 1 (default 1; 0 hands the fresh-prompt batch to TF_GLM_PROMPT_MANY)" },
 };

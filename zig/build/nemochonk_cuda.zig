@@ -26,6 +26,8 @@ pub const units = [_]Unit{
     .{ .key = "exl3_dense", .src = "nc_exl3_dense.cu" },
     .{ .key = "exl3_moe_dec", .src = "nc_exl3_moe_dec.cu" },
     .{ .key = "exl3_moe_prefill", .src = "nc_exl3_moe_prefill.cu" },
+    .{ .key = "tp", .src = "nc_tp.cu" },
+    .{ .key = "vision", .src = "nc_vision.cu" },
 };
 
 const headers = [_][]const u8{
@@ -46,7 +48,16 @@ const common_headers = [_][]const u8{
 
 pub const Images = struct {
     files: [units.len]std.Build.LazyPath,
+    roce_gather: ?std.Build.LazyPath = null,
+    sm: []const u8 = "121",
 };
+
+fn roceGatherKernel() @import("cuda_kernels.zig").Kernel {
+    for (@import("cuda_kernels.zig").kernels) |k| {
+        if (std.mem.eql(u8, k.name, "roce_gather")) return k;
+    }
+    @panic("cuda_kernels.zig missing roce_gather");
+}
 
 fn compileFatbin(
     b: *std.Build,
@@ -76,6 +87,8 @@ fn compileFatbin(
 pub fn buildImages(b: *std.Build, nvcc: ?[]const u8, prebuilt: ?[]const u8, sm: []const u8) ?*const Images {
     const step = b.step("fatbins-nemochonk", "Build or install NemoChonk CUDA kernel fatbins");
     const out = b.allocator.create(Images) catch @panic("OOM");
+    out.roce_gather = null;
+    out.sm = sm;
     if (prebuilt) |dir| {
         for (units, &out.files) |u, *p| {
             const path = b.pathJoin(&.{ dir, b.fmt("nc_{s}.fatbin", .{u.key}) });
@@ -85,6 +98,10 @@ pub fn buildImages(b: *std.Build, nvcc: ?[]const u8, prebuilt: ?[]const u8, sm: 
             };
             p.* = b.graph.cwdRelativePath(path);
         }
+        const rg_path = b.pathJoin(&.{ dir, "roce_gather.fatbin" });
+        if (std.Io.Dir.cwd().access(b.graph.io, rg_path, .{})) |_| {
+            out.roce_gather = b.graph.cwdRelativePath(rg_path);
+        } else |_| {}
     } else if (nvcc) |compiler| {
         const ver_cmd = b.addSystemCommand(&.{ compiler, "--version" });
         ver_cmd.has_side_effects = true;
@@ -92,12 +109,16 @@ pub fn buildImages(b: *std.Build, nvcc: ?[]const u8, prebuilt: ?[]const u8, sm: 
         for (units, &out.files) |u, *p| {
             p.* = compileFatbin(b, compiler, ver, u, sm);
         }
+        out.roce_gather = @import("cuda_fatbin.zig").fatbin(b, compiler, ver, roceGatherKernel(), sm);
     } else {
         step.dependOn(&b.addFail("fatbins-nemochonk requires -Dnemochonk-nvcc=PATH or -Dnemochonk-fatbins=DIR").step);
         return null;
     }
     for (units, out.files) |u, f| {
         step.dependOn(&b.addInstallFile(f, b.fmt("fatbin/nc_{s}.fatbin", .{u.key})).step);
+    }
+    if (out.roce_gather) |rg| {
+        step.dependOn(&b.addInstallFile(rg, "fatbin/roce_gather.fatbin").step);
     }
     return out;
 }
@@ -167,6 +188,8 @@ fn standaloneCoreStack(
     b: *std.Build,
     target: std.Build.ResolvedTarget,
     optimize: std.builtin.OptimizeMode,
+    roce_gather: ?std.Build.LazyPath,
+    sm: []const u8,
 ) struct {
     cuda: *std.Build.Module,
     core: *std.Build.Module,
@@ -174,8 +197,16 @@ fn standaloneCoreStack(
     lanes: *std.Build.Module,
     api: *std.Build.Module,
 } {
-    // NemoChonk CUDA uses only its own fatbins, so the base CUDA runtime needs zero external fatbins.
-    const cuda = @import("cuda_runtime.zig").runtime(b, target, optimize, &.{});
+    // Embed roce_gather in standalone device builds so RoCE RDMA collectives work.
+    const cuda_kernels = @import("cuda_kernels.zig");
+    const cuda = if (roce_gather) |rg| blk: {
+        const empty = b.addWriteFiles().add("empty-cuda-rt.fatbin", "");
+        var rt_images: [cuda_kernels.kernels.len]?std.Build.LazyPath = @splat(empty);
+        for (cuda_kernels.kernels, &rt_images) |k, *slot| {
+            if (std.mem.eql(u8, k.name, "roce_gather")) slot.* = rg;
+        }
+        break :blk @import("cuda_runtime.zig").runtimeWithTargets(b, target, optimize, &rt_images, null, sm);
+    } else @import("cuda_runtime.zig").runtime(b, target, optimize, &.{});
     const tokenizer = b.createModule(.{
         .root_source_file = b.path("zig/src/core/tokenizer/tokenizer.zig"),
         .target = target,
@@ -222,7 +253,13 @@ fn serverExe(
     build_options_module: *std.Build.Module,
     embedded: ?*const Images,
 ) *std.Build.Step.Compile {
-    const stack = standaloneCoreStack(b, target, optimize);
+    const stack = standaloneCoreStack(
+        b,
+        target,
+        optimize,
+        if (embedded) |im| im.roce_gather else null,
+        if (embedded) |im| im.sm else "121",
+    );
     const engine = serveEngineModule(b, target, optimize, stack.cuda, stack.core, stack.lanes, stack.api, embedded);
 
     const template = b.createModule(.{
@@ -299,7 +336,7 @@ pub fn steps(
     // 1. Standalone parity & benchmark runner: `tf-nemochonk-cuda-check`
     const check_step = b.step("nemochonk-cuda-check", "Build & install tf-nemochonk-cuda-check (parity + benchmarks)");
     if (imgs) |im| {
-        const stack = standaloneCoreStack(b, target, optimize);
+        const stack = standaloneCoreStack(b, target, optimize, im.roce_gather, im.sm);
         const nc_mod = module(b, target, optimize, stack.cuda, stack.core, stack.lanes, im);
         const check_mod = b.createModule(.{
             .root_source_file = b.path("zig/tests/nemochonk/check_cuda.zig"),
@@ -328,10 +365,37 @@ pub fn steps(
     }
 
     // 3. Host unit tests (no GPU or nvcc required)
-    const host_stack = standaloneCoreStack(b, b.graph.host, .Debug);
+    const host_stack = standaloneCoreStack(b, b.graph.host, .Debug, null, "121");
     const host_mod = module(b, b.graph.host, .Debug, host_stack.cuda, host_stack.core, host_stack.lanes, null);
     const host_test = b.addTest(.{ .root_module = host_mod });
     const host_step = b.step("test-nemochonk-cuda-host", "NemoChonk CUDA config & host unit tests without GPU");
     host_step.dependOn(&b.addRunArtifact(host_test).step);
+    const serve_host_mod = serveEngineModule(b, b.graph.host, .Debug, host_stack.cuda, host_stack.core, host_stack.lanes, host_stack.api, null);
+    const serve_host_test = b.addTest(.{ .root_module = serve_host_mod });
+    host_step.dependOn(&b.addRunArtifact(serve_host_test).step);
     @import("nc_route_adaptive_host.zig").steps(b, host_step, host_stack.cuda);
+    longGraphSteps(b, host_step);
+}
+
+/// Long-context graph replay against eager launches on a recording driver, Debug and ReleaseSafe (no GPU or nvcc).
+fn longGraphSteps(b: *std.Build, all: *std.Build.Step) void {
+    const step = b.step("test-nemochonk-long-graphs-host", "NemoChonk long-context CUDA graphs replay the eager launches (no GPU)");
+    for ([_]std.builtin.OptimizeMode{ .Debug, .ReleaseSafe }) |mode| {
+        const stack = standaloneCoreStack(b, b.graph.host, mode, null, "121");
+        const m = b.createModule(.{
+            .root_source_file = b.path("zig/src/families/nemochonk/cuda_long_graphs_test.zig"),
+            .target = b.graph.host,
+            .optimize = mode,
+            .link_libc = true,
+            .imports = &.{
+                .{ .name = "cuda", .module = stack.cuda },
+                .{ .name = "core", .module = stack.core },
+                .{ .name = "lanes", .module = stack.lanes },
+            },
+        });
+        attachImages(b, m, null);
+        const run = b.addRunArtifact(b.addTest(.{ .root_module = m }));
+        step.dependOn(&run.step);
+        all.dependOn(&run.step);
+    }
 }

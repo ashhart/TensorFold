@@ -4,6 +4,8 @@
 #include <cuda_fp16.h>
 #include <stdint.h>
 
+#include "common/fclamp.cuh"
+
 struct Tfq3Tables {
     uint32_t magic;
     uint32_t version;
@@ -85,8 +87,8 @@ __device__ __forceinline__ float tfq3_glu(float g, float u, float lim, uint32_t 
     float uv = __bfloat162float(__float2bfloat16(u));
     if (act_mode == 0u && lim > 0.0f) {
         float fl = __bfloat162float(__float2bfloat16(lim));
-        gv = fminf(gv, fl);
-        uv = fminf(fmaxf(uv, -fl), fl);
+        gv = tf_clamp_hi(gv, fl);
+        uv = tf_clamp_lo_hi(uv, -fl, fl);
     }
     float sg = gv / (1.0f + __expf(-gv));
     sg = __bfloat162float(__float2bfloat16(sg));

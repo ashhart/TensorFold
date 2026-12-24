@@ -17,17 +17,36 @@ pub const floor_pos: f64 = 8192;
 /// Global keys to 1M wrap a 4,096-slot ring (key p in slot p % ring): no 2 GiB cache needed.
 pub const global_ring = 4096;
 
+/// One attention geometry: query and key heads and the layer's bias extent (Mini's, or one of Mini-tiny's two).
+pub const Geo = struct {
+    heads: usize,
+    kv: usize,
+    extent: usize,
+
+    pub fn group(geo: Geo) usize {
+        return geo.heads / geo.kv;
+    }
+};
+pub const mini: Geo = .{ .heads = heads, .kv = kv, .extent = ref.extent };
+pub const tiny_sliding: Geo = .{ .heads = 4, .kv = 2, .extent = 128 };
+pub const tiny_global: Geo = .{ .heads = 4, .kv = 2, .extent = 256 };
+
 /// A call's streams: rows of stream i sit at its own positions and its caches `segs[i].off` elements in.
 pub const Layout = struct {
     layer: X.Layer,
     rows: usize,
     streams: usize,
     segs: [3]X.Seg,
+    geo: Geo = mini,
 
     /// Stream 0's rows end at the context (k - 1), stream 1's near k / 2, stream 2's near k / 3: far from its end.
     pub fn of(layer: X.Layer, rows: usize, k: usize, streams: usize) Layout {
-        var x: Layout = .{ .layer = layer, .rows = rows, .streams = streams, .segs = undefined };
-        const cache: i64 = @intCast(@as(usize, layer.ring) * kv * D);
+        return ofGeo(mini, layer, rows, k, streams);
+    }
+
+    pub fn ofGeo(geo: Geo, layer: X.Layer, rows: usize, k: usize, streams: usize) Layout {
+        var x: Layout = .{ .layer = layer, .rows = rows, .streams = streams, .segs = undefined, .geo = geo };
+        const cache: i64 = @intCast(@as(usize, layer.ring) * geo.kv * D);
         var row0: usize = 0;
         for (0..3) |i| {
             const n = if (i >= streams) 0 else if (i > 0) rows / streams else rows - (streams - 1) * (rows / streams);
@@ -92,8 +111,8 @@ pub const Data = struct {
             for (0..ring) |slot| {
                 const p = lo + (slot + ring - lo % ring) % ring; // the position in lo.. that slot holds
                 if (p <= last) continue;
-                for (0..kv) |h| {
-                    const at = ((st * kv + h) * ring + slot) * D;
+                for (0..lay.geo.kv) |h| { // the layout's key heads: Mini-tiny's caches hold 2, not Mini's 8
+                    const at = ((st * lay.geo.kv + h) * ring + slot) * D;
                     @memset(d.kc[at..][0..D], 0x7fc0);
                     @memset(d.vc[at..][0..D], 0x7fc0);
                     planted += 1;
@@ -107,6 +126,7 @@ pub const Data = struct {
     pub fn make(d: *Data, a: std.mem.Allocator, lay: Layout, fill: g.Fill, seed: u64) !void {
         const rows = lay.rows;
         const ring: usize = lay.layer.ring;
+        const geo = lay.geo;
         d.pos = try a.alloc(usize, rows);
         d.stream = try a.alloc(usize, rows);
         for (0..rows) |r| {
@@ -116,20 +136,20 @@ pub const Data = struct {
         var prng = std.Random.DefaultPrng.init(seed);
         const rng = prng.random();
         const stress = fill == .stress;
-        d.q = try a.alloc(u16, rows * heads * D);
-        d.kc = try a.alloc(u16, lay.streams * kv * ring * D);
+        d.q = try a.alloc(u16, rows * geo.heads * D);
+        d.kc = try a.alloc(u16, lay.streams * geo.kv * ring * D);
         d.vc = try a.alloc(u16, d.kc.len);
-        d.tab = try a.alloc(u16, rows * heads * ref.extent);
-        d.sink = try a.alloc(u16, rows * heads);
-        d.gate = try a.alloc(u16, rows * heads * D);
+        d.tab = try a.alloc(u16, rows * geo.heads * geo.extent);
+        d.sink = try a.alloc(u16, rows * geo.heads);
+        d.gate = try a.alloc(u16, rows * geo.heads * D);
         const amp: f64 = if (fill == .nonfinite) 0.3 else 3; // non-finite rows: no p underflows, so 0 x inf never meets
         var x: [D]f64 = undefined;
-        for (0..rows * heads) |rh| {
+        for (0..rows * geo.heads) |rh| {
             for (&x) |*v| v.* = if (stress) 0 else rng.floatNorm(f64) * amp;
             const f = ref.clipFactor(&x, ref.qk_clip);
             for (d.q[rh * D ..][0..D], x) |*o, v| o.* = ref.bits(v * f); // q/k L2 clip, then one bf16 rounding
         }
-        for (0..lay.streams * kv * ring) |slot| {
+        for (0..lay.streams * geo.kv * ring) |slot| {
             for (&x) |*v| v.* = rng.floatNorm(f64) * 2.5;
             const f = ref.clipFactor(&x, ref.qk_clip);
             for (d.kc[slot * D ..][0..D], x) |*o, v| o.* = ref.bits(v * f);
@@ -139,19 +159,19 @@ pub const Data = struct {
                 ss += v.* * v.*;
             }
             const inv = 1 / @sqrt(ss / D + ref.eps);
-            const col0 = (slot / ring % kv) * D;
+            const col0 = (slot / ring % geo.kv) * D;
             for (d.vc[slot * D ..][0..D], x, 0..) |*o, v, dd| o.* = ref.bits(if (stress) periodic(slot % ring, col0 + dd) else v * inv);
         }
         var proj: [ref.d_rel * ref.extent]f64 = undefined;
         for (&proj) |*p| p.* = ref.rn(rng.floatNorm(f64) * 0.5);
         var rel: [ref.d_rel]f64 = undefined;
-        for (0..rows * heads) |rh| {
+        for (0..rows * geo.heads) |rh| {
             for (&rel) |*v| v.* = rng.floatNorm(f64);
             const f = ref.clipFactor(&rel, ref.rel_clip);
             for (&rel) |*v| v.* = ref.rn(v.* * f);
-            for (d.tab[rh * ref.extent ..][0..ref.extent], 0..) |*o, dd| {
+            for (d.tab[rh * geo.extent ..][0..geo.extent], 0..) |*o, dd| {
                 var acc: f64 = 0;
-                for (rel, 0..) |rv, j| acc += rv * proj[j * ref.extent + dd];
+                for (rel, 0..) |rv, j| acc += rv * proj[j * geo.extent + dd];
                 // the bf16 table: rel . proj rounded once (transformers' bf16 matmul)
                 o.* = if (stress) 0 else ref.bits(acc);
             }
@@ -159,16 +179,17 @@ pub const Data = struct {
             // raw, pre-sigmoid
             for (d.gate[rh * D ..][0..D]) |*o| o.* = ref.bits(if (stress) 32 else rng.floatNorm(f64) * 2);
         }
-        if (fill == .nonfinite) d.plantNonfinite(ring);
+        if (fill == .nonfinite) d.plantNonfinite(ring, geo.heads, geo.kv);
     }
 
     /// No infinity in the cache: NaN q and key, +inf sink, gate infinities, a non-finite value row as prep leaves it.
-    fn plantNonfinite(d: *Data, ring: usize) void {
+    fn plantNonfinite(d: *Data, ring: usize, hn: usize, kvn: usize) void {
+        // the heads below are Mini's; on Mini-tiny's 4 query and 2 KV heads each folds onto one it has
         const nan = c.toBf16(std.math.nan(f32));
         const inf = c.toBf16(std.math.inf(f32));
         if (d.pos.len > 3) {
-            d.sink[3 * heads + 4] = nan;
-            d.gate[(3 * heads + 5) * D + 7] = nan;
+            d.sink[3 * hn + 4 % hn] = nan;
+            d.gate[(3 * hn + 5 % hn) * D + 7] = nan;
         }
         const rows = d.pos.len;
         const p0 = d.pos[0];
@@ -177,19 +198,19 @@ pub const Data = struct {
                 return (kvh * r + slot) * D;
             }
         }.f;
-        d.q[(0 * heads + 1) * D + 5] = nan;
-        if (rows > 1) d.sink[1 * heads + 2] = inf;
+        d.q[(0 * hn + 1 % hn) * D + 5] = nan;
+        if (rows > 1) d.sink[1 * hn + 2 % hn] = inf;
         if (rows > 2) {
-            d.gate[(2 * heads + 3) * D + 0] = inf;
-            d.gate[(2 * heads + 3) * D + 1] = inf | 0x8000;
+            d.gate[(2 * hn + 3 % hn) * D + 0] = inf;
+            d.gate[(2 * hn + 3 % hn) * D + 1] = inf | 0x8000;
         }
-        const key = d.kc[at(2, p0 % ring, ring)..][0..D];
+        const key = d.kc[at(2 % kvn, p0 % ring, ring)..][0..D];
         @memset(key, 0);
         key[7] = nan; // an infinite key head: its infinite value times a zero clip factor
         for ([_]usize{ p0 % ring, (p0 + ring - 1) % ring }, 0..) |slot, i| {
             if (i == 1 and p0 == 0) break;
-            @memset(d.kc[at(1, slot, ring)..][0..D], nan); // a non-finite value row makes its key NaN
-            @memset(d.vc[at(1, slot, ring)..][0..D], 0); // and is stored as zeros
+            @memset(d.kc[at(1 % kvn, slot, ring)..][0..D], nan); // a non-finite value row makes its key NaN
+            @memset(d.vc[at(1 % kvn, slot, ring)..][0..D], 0); // and is stored as zeros
         }
     }
 };
@@ -218,7 +239,7 @@ fn fillExactP(d: *Data, a: std.mem.Allocator, lay: Layout, seed: u64) !void {
     for (d.vc) |*o| o.* = ref.bits(@floatFromInt(rng.intRangeAtMost(i32, -16, 16)));
     const top = ref.bits(2);
     for (0..d.sink.len) |rh| {
-        const t = d.tab[rh * ref.extent ..][0..ref.extent];
+        const t = d.tab[rh * lay.geo.extent ..][0..lay.geo.extent];
         t[0] = top;
         for (t[1..]) |*o| { // biases in [-1, 1.75]: every P in [2^-5, 1), its bf16 lsb at least 2^-12
             o.* = ref.bits(-1 + 2.75 * rng.float(f64));
@@ -258,17 +279,18 @@ fn fillPlantTies(d: *Data, lay: Layout) void {
         }
     }
     const ring: usize = lay.layer.ring;
+    const geo = lay.geo;
     for (0..lay.rows) |r| {
         if (d.pos[r] != 2) continue;
-        for (0..heads) |h| {
-            const t = d.tab[(r * heads + h) * ref.extent ..][0..ref.extent];
+        for (0..geo.heads) |h| {
+            const t = d.tab[(r * geo.heads + h) * geo.extent ..][0..geo.extent];
             t[1] = tie_biases[0];
             t[2] = tie_biases[1];
         }
-        for (0..kv) |kvh| {
+        for (0..geo.kv) |kvh| {
             for (0..D) |dim| {
                 const t = ties[(kvh * D + dim) % n];
-                const base = (d.stream[r] * kv + kvh) * ring * D;
+                const base = (d.stream[r] * geo.kv + kvh) * ring * D;
                 for (0..3) |k| d.vc[base + (2 - k) * D + dim] = ref.bits(@floatFromInt(t[k]));
             }
         }
@@ -279,12 +301,12 @@ fn fillPlantTies(d: *Data, lay: Layout) void {
 pub fn exactP(call: *const ref.Call, r: usize, h: usize, out: []f64) void {
     const pos = call.pos[r];
     const lo = if (call.window > 0) (pos + 1) -| call.window else 0;
-    const t = call.tab[(r * heads + h) * ref.extent ..][0..ref.extent];
-    const base = (call.stream[r] * kv + h / group) * call.ring;
+    const t = call.tab[(r * call.heads + h) * call.extent ..][0..call.extent];
+    const base = (call.stream[r] * call.kv + h / (call.heads / call.kv)) * call.ring;
     var o: [D]f64 = @splat(0);
     var l: f64 = 0;
     for (lo..pos + 1) |p| {
-        const w = roundedP(score(if (pos - p < ref.extent) t[pos - p] else 0) - score(t[0])).?; // past table
+        const w = roundedP(score(if (pos - p < call.extent) t[pos - p] else 0) - score(t[0])).?; // past table
         l += w;
         for (&o, call.v[(base + p % call.ring) * D ..][0..D]) |*x, v| x.* += w * ref.bf(v);
     }
@@ -312,14 +334,16 @@ pub const Pool = struct {
             var i = j.first;
             while (i < j.items) : (i += j.step) {
                 if (pool.sim) |s| {
-                    const r = i / kv;
-                    const h0 = (i % kv) * group;
-                    const o = pool.want[(r * heads + h0) * D ..][0..D];
+                    const cl = pool.call;
+                    const r = i / cl.kv;
+                    const grp = cl.heads / cl.kv;
+                    const h0 = (i % cl.kv) * grp;
+                    const o = pool.want[(r * cl.heads + h0) * D ..][0..D];
                     ref.simulate(pool.call, r, h0, s.acc, s.order, j.p, j.col, o);
-                    for (1..group) |e| @memcpy(pool.want[(r * heads + h0 + e) * D ..][0..D], o);
+                    for (1..grp) |e| @memcpy(pool.want[(r * cl.heads + h0 + e) * D ..][0..D], o);
                 } else {
                     const at = i * D;
-                    ref.row(pool.call, i / heads, i % heads, j.ks, pool.want[at..][0..D], pool.tol[at..][0..D]);
+                    ref.row(pool.call, i / pool.call.heads, i % pool.call.heads, j.ks, pool.want[at..][0..D], pool.tol[at..][0..D]);
                 }
             }
         }

@@ -12,7 +12,6 @@ const pipelines = @import("pipelines.zig");
 const snapshots = @import("snapshots.zig");
 const tree_ = @import("tree.zig");
 const steps = @import("prompt_steps.zig");
-const picks = @import("picks.zig");
 const logprob = @import("target_logprob.zig");
 const Row = lanes.logprob.Row;
 const vision = @import("vision.zig");
@@ -90,7 +89,7 @@ pub const Target = struct {
     tree: tree_.Tree = .{},
     /// the ViT and aligner, when the environment has a tower
     tower: ?vt.Tower = null,
-    /// sampled picks' float64 logits (picks.rows rows) and the ids 0 .. vocab - 1, kept between picks
+    /// sampled picks' float64 logits (launch_.pick_rows rows) and the ids 0 .. vocab - 1, kept between picks
     pick_vals: []f64 = &.{},
     pick_ids: []u64 = &.{},
     /// the drafter's work behind a window (null: none)
@@ -117,7 +116,7 @@ pub const Target = struct {
         }
         errdefer if (t.pr) |*p| p.deinit();
         errdefer if (t.front) |fs| fs.deinit();
-        t.pick_vals = try a.alloc(f64, picks.rows * @as(usize, c.vocab));
+        t.pick_vals = try a.alloc(f64, launch_.pick_rows * @as(usize, c.vocab));
         errdefer a.free(t.pick_vals);
         t.pick_ids = try a.alloc(u64, c.vocab);
         errdefer a.free(t.pick_ids);
@@ -271,7 +270,7 @@ pub const Target = struct {
         const s = st.s;
         const prompt_ids = s.hist.items; // image positions carry their virtual ids
         if (st.hit) |e| if (e.ids.len == prompt_ids.len) return t.endPrompt(s, e.logits.?, smp, draw);
-        // states later prompts can resume from that share less than all of this one (kept as the prompt passes them)
+        steps.updateChunk(t, slot);
         for (t.keepPoints(prompt_ids, s.resumed)) |end| if (end > 0) try t.keepAt(s, end);
         t.pr.?.run(t.promptEnv(), &s.kv, &s.tail, prompt_ids) catch |e| return t.fail(e);
         return t.endPrompt(s, null, smp, draw);
@@ -305,7 +304,7 @@ pub const Target = struct {
         s.open = false;
         s.rows = 0;
         s.hit_on = false;
-        t.pr.?.forget(&s.tail);
+        t.pr.?.rewind(); // a cleared, restored or other prompt's slot: its input sets hold no row of this one
         t.stats.prompts += 1;
         var hit = if (t.cache.on() and !s.prompt_rows_mode) t.cache.best(ids, t.opt.prompt.isReplay()) else null;
         if (hit) |e| for (images) |im| if (e.ids.len > im.at and e.ids.len < im.at + im.tokens) {
@@ -320,7 +319,7 @@ pub const Target = struct {
         // rows a failed whole prompt left are freed; the shared prompt runner reads this slot's rows, or none
         if (s.image_rows) |*r| r.deinit();
         s.image_rows = null;
-        if (images.len > 0) s.image_rows = try vrows.Rows.build(t.a, t.env.device, &t.tower.?, images, @intCast(ids.len), t.opt.prompt.chunk, at);
+        if (images.len > 0) s.image_rows = try vrows.Rows.build(t.a, t.env.device, &t.tower.?, images, @intCast(ids.len), t.pr.?.max_chunk, at);
         t.pr.?.images = if (s.image_rows) |*r| r else null;
         s.resumed = at;
         s.tail.end = at;
@@ -479,10 +478,7 @@ pub const Target = struct {
         for (group, choices) |g, out| {
             const s = &t.slots[g.slot];
             const n = g.tokens.len;
-            const keyed = if (g.sampling) |smp| smp.temperature > 0 and n > 1 else false;
-            if (keyed) try picks.keyed(lg[r0 * V ..][0 .. n * V], g.draws, g.sampling.?, t.pick_vals, t.pick_ids, out[0..n]) else {
-                for (0..n) |r| out[r] = try pick.choose(t, lg[(r0 + r) * V ..][0..V], g.draws[r], g.sampling);
-            }
+            try launch_.chooseSegment(t, lg, r0, n, V, g, out[0..n]);
             s.base = g.start;
             s.rows = @intCast(n);
             s.open = true;

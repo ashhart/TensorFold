@@ -45,6 +45,9 @@ pub fn add(s: *Set) !void {
     try s.fragments("sensenova", "awq_w4a16", ksrc.qwen27_awq_w4a16);
     try s.raw("qwen27", "moe-pocket", ksrc.qwen3_5_moe_pocket);
     try s.raw("qwen27", "dspine", ksrc.qwen27_dspine);
+    try s.rawFrom("qwen27", "bf16-proj", &.{ ks.bf16_proj, ks.bf16_proj_fused }, ks.bf16_proj ++ "\n" ++ ks.bf16_proj_fused);
+    try s.raw("qwen27", "moe-exl3", ks.moe_exl3);
+    if (s.units) try s.raw("qwen27", "moe-exl3-nax", ks.moe_exl3_nax);
 }
 
 fn attentionOrigins(s: *Set, prompt: bool, paged: bool) ![]const []const u8 {

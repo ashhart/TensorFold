@@ -1,15 +1,10 @@
 // Dynamic cuBLAS BF16 Tensor Core GEMM wrapper for prefill with dual stream-isolated handles and fallback.
 const std = @import("std");
+const builtin = @import("builtin");
+const platform = @import("sys");
 const cuda = @import("cuda");
 const kt = @import("kernel_types.zig");
 
-const c = struct {
-    extern "c" fn dlopen(path: [*:0]const u8, flags: c_int) ?*anyopaque;
-    extern "c" fn dlsym(handle: *anyopaque, symbol: [*:0]const u8) ?*anyopaque;
-    extern "c" fn dlclose(handle: *anyopaque) c_int;
-};
-
-const rtld_lazy: c_int = 1;
 const Handle = *anyopaque;
 
 const CUDA_R_32F: c_int = 0;
@@ -45,7 +40,7 @@ const FnGemmEx = *const fn (
 ) callconv(.c) c_int;
 
 pub const Cublas = struct {
-    lib: *anyopaque,
+    lib: platform.DynLib,
     handles: [2]Handle,
     streams: [2]cuda.abi.Stream = .{ null, null },
     fn_destroy: FnDestroy,
@@ -53,45 +48,48 @@ pub const Cublas = struct {
     fn_gemm_ex: FnGemmEx,
 
     pub fn open() ?Cublas {
-        const names = [_][*:0]const u8{
-            "libcublas.so.13",
-            "/usr/local/cuda/lib64/libcublas.so.13",
-            "libcublas.so.12",
-            "libcublas.so",
-        };
-        var lib: ?*anyopaque = null;
+        const names: []const []const u8 = if (builtin.os.tag == .windows)
+            &.{ "cublas64_13.dll", "cublas64_12.dll" }
+        else
+            &.{
+                "libcublas.so.13",
+                "/usr/local/cuda/lib64/libcublas.so.13",
+                "libcublas.so.12",
+                "libcublas.so",
+            };
+        var lib: ?platform.DynLib = null;
         for (names) |name| {
-            if (c.dlopen(name, rtld_lazy)) |h| {
+            if (platform.DynLib.open(name)) |h| {
                 lib = h;
                 break;
-            }
+            } else |_| {}
         }
-        const so = lib orelse return null;
-        const fn_create: FnCreate = @ptrCast(@alignCast(c.dlsym(so, "cublasCreate_v2") orelse {
-            _ = c.dlclose(so);
+        var so = lib orelse return null;
+        const fn_create = so.lookup(FnCreate, "cublasCreate_v2") orelse {
+            so.close();
             return null;
-        }));
-        const fn_destroy: FnDestroy = @ptrCast(@alignCast(c.dlsym(so, "cublasDestroy_v2") orelse {
-            _ = c.dlclose(so);
+        };
+        const fn_destroy = so.lookup(FnDestroy, "cublasDestroy_v2") orelse {
+            so.close();
             return null;
-        }));
-        const fn_set_stream: FnSetStream = @ptrCast(@alignCast(c.dlsym(so, "cublasSetStream_v2") orelse {
-            _ = c.dlclose(so);
+        };
+        const fn_set_stream = so.lookup(FnSetStream, "cublasSetStream_v2") orelse {
+            so.close();
             return null;
-        }));
-        const fn_gemm_ex: FnGemmEx = @ptrCast(@alignCast(c.dlsym(so, "cublasGemmEx") orelse {
-            _ = c.dlclose(so);
+        };
+        const fn_gemm_ex = so.lookup(FnGemmEx, "cublasGemmEx") orelse {
+            so.close();
             return null;
-        }));
+        };
         var h0: ?Handle = null;
         var h1: ?Handle = null;
         if (fn_create(&h0) != 0 or h0 == null) {
-            _ = c.dlclose(so);
+            so.close();
             return null;
         }
         if (fn_create(&h1) != 0 or h1 == null) {
             _ = fn_destroy(h0.?);
-            _ = c.dlclose(so);
+            so.close();
             return null;
         }
         return .{
@@ -106,7 +104,7 @@ pub const Cublas = struct {
     pub fn close(cb: *Cublas) void {
         _ = cb.fn_destroy(cb.handles[0]);
         _ = cb.fn_destroy(cb.handles[1]);
-        _ = c.dlclose(cb.lib);
+        cb.lib.close();
     }
 
     fn pickHandle(cb: *Cublas, stream: cuda.abi.Stream) ?Handle {

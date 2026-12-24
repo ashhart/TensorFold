@@ -56,6 +56,7 @@ pub const Sets = struct {
     joint_schema: *@import("contract_joint_schema.zig").Set,
     clef: ?*@import("contract_clef.zig").Set,
     dsv41_top_positions: ?*@import("contract_dsv41_top_positions.zig").Set,
+    nc_vision: ?*@import("contract_nemochonk_vision.zig").Set,
     repetition: *@import("contract_repetition_set.zig").Set,
     idol: *@import("contract_idol.zig").Set,
     idol_decoder: *@import("contract_idol_decoder.zig").Set,
@@ -90,6 +91,8 @@ pub const Sets = struct {
     ling: *@import("contract_ling.zig").Set,
     vonly: *@import("contract_window_vonly.zig").Set,
     nemochonk_exl3: *@import("contract_nemochonk_exl3.zig").Set,
+    nemochonk_tp: *@import("contract_nemochonk_tp.zig").Set,
+    muse_glimmer: *@import("contract_muse_glimmer_attn.zig").Set,
 
     pub fn init(gpu: check.Gpu, s: cuda.Stream, controls: cuda.Module, a: std.mem.Allocator, list: *std.ArrayList(g.Kernel), affine4: *cuda.qlinear.Affine4Kernels, cap: u32) !Sets {
         const bf16_experts = try @import("contract_experts_bf16.zig").Set.init(gpu, s, a, list);
@@ -198,6 +201,8 @@ pub const Sets = struct {
         errdefer if (clef) |set| set.deinit();
         const dsv41_top_positions = if (cap >= 90) try @import("contract_dsv41_top_positions.zig").Set.init(gpu, s, a, list) else null;
         errdefer if (dsv41_top_positions) |set| set.deinit();
+        const nc_vision = if (cap == 121) try @import("contract_nemochonk_vision.zig").Set.init(gpu, s, controls, a, list) else null;
+        errdefer if (nc_vision) |set| set.deinit();
         const idol = try @import("contract_idol.zig").Set.init(gpu, s, a, list);
         errdefer idol.deinit();
         const idol_decoder = try @import("contract_idol_decoder.zig").Set.init(gpu, s, a, list);
@@ -291,6 +296,11 @@ pub const Sets = struct {
         errdefer vonly.deinit();
         errdefer ling.deinit();
         const nemochonk_exl3 = try @import("contract_nemochonk_exl3.zig").Set.init(gpu, s, a, list);
+        errdefer nemochonk_exl3.deinit();
+        const nemochonk_tp = try @import("contract_nemochonk_tp.zig").Set.init(gpu, s, controls, a, list);
+        errdefer nemochonk_tp.deinit();
+        const muse_glimmer = try @import("contract_muse_glimmer_attn.zig").Set.init(gpu, s, controls, a, list);
+        errdefer muse_glimmer.deinit();
         return .{
             .gpa = gpu.gpa,
             .bf16_experts = bf16_experts,
@@ -335,6 +345,7 @@ pub const Sets = struct {
             .joint_schema = joint_schema,
             .clef = clef,
             .dsv41_top_positions = dsv41_top_positions,
+            .nc_vision = nc_vision,
             .repetition = repetition,
             .idol = idol,
             .vonly = vonly,
@@ -372,10 +383,13 @@ pub const Sets = struct {
             .flashnext_scale_idx = flashnext_scale_idx,
             .ling = ling,
             .nemochonk_exl3 = nemochonk_exl3,
+            .nemochonk_tp = nemochonk_tp,
+            .muse_glimmer = muse_glimmer,
         };
     }
 
     pub fn deinit(sets: Sets) void {
+        sets.nemochonk_tp.deinit();
         sets.nemochonk_exl3.deinit();
         sets.exl3_mul1_prompt.deinit();
         sets.exl3_mul1_rot.deinit();
@@ -408,11 +422,13 @@ pub const Sets = struct {
         sets.vonly.deinit();
         sets.ripple_draft.deinit();
         sets.ripple.deinit();
+        if (sets.nc_vision) |set| set.deinit();
         if (sets.dsv41_top_positions) |set| set.deinit();
         if (sets.clef) |set| set.deinit();
         sets.joint_schema.deinit();
         sets.repetition.deinit();
         sets.muse.destroy(sets.a);
+        sets.muse_glimmer.deinit();
         sets.ling.deinit();
         sets.prompt.deinit();
         sets.gpa.destroy(sets.prompt);

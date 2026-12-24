@@ -414,11 +414,10 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 }
                 // head_local: the draft head's lanes on one GPU, a pass's rows split
                 const parts = @import("cuda_batch_state.zig").NS(S);
-                const z: parts.Sizes = .{ .head_rows = if (e.collective != null) @max(cap, parts.head_rows_one) else parts.head_rows_one, .lane_reduce = !e.batch_k.native_lane.clusters, .slots = e.widths.slots(), .shared = e.widths.shared, .tail = @import("cuda_blockfp8_load.zig").tailRows(e.layers[0..e.n_layers]), .keep_rows = e.keep_rows, .exl3 = e.batch_k.exl3 != null, .tp = if (e.collective) |c| c.world else 1 };
+                const z: parts.Sizes = .{ .head_rows = if (e.collective != null) @max(cap, parts.head_rows_one) else parts.head_rows_one, .lane_reduce = !e.batch_k.native_lane.clusters, .slots = e.widths.slots(), .shared = e.widths.shared, .tail = @import("cuda_blockfp8_load.zig").tailRows(e.layers[0..e.n_layers]), .keep_rows = e.keep_rows, .exl3 = e.batch_k.exl3 != null, .exl3_prompt = parts.allExl3Prompt(e.batch_k.exl3 != null, e.layers[0..e.n_layers]), .tp = if (e.collective) |c| c.world else 1 };
                 e.batch_s = try batch.Scratch.alloc(e.gpa, e.driver, e.stream.*, cap, z);
                 return &e.batch_s.?;
             }
-
             /// The batched pass over `ids` from `seq.fed` in chunks.
             pub fn forward(e: *Engine, comptime Tri: type, tri: Tri, seq: *Seq, ids: []const u32, hooks: batch.Hooks) !void {
                 if (ids.len == 0 or seq.fed + ids.len > seq.cap) return error.UnexpectedTensor;
@@ -448,7 +447,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     var ahead = e.ngram.warmAsync(ids, at + n, @min(ids.len, at + n + s.cap));
                     defer ahead.join();
                     p.hooks.logits = if (last) hooks.logits else .none;
-                    p.hooks.streams = if (hooks.streams != 0) hooks.streams + at * wide * 2 else 0;
+                    p.hooks.streams = if (hooks.streams != 0 and hooks.stream_rows.bases.len == 0) hooks.streams + at * wide * 2 else hooks.streams;
+                    p.hooks.stream_rows.from = hooks.stream_rows.from + @as(u32, @intCast(at));
                     p.hooks.next = if (last) hooks.next else ids[at + n ..][0..@min(s.cap, ids.len - at - n)];
                     p.hooks.taps.dst = if (hooks.taps.dst != 0) hooks.taps.dst + at * @as(usize, hooks.taps.count) * dims * 2 else 0;
                     try p.chunk(ids[at..][0..n], seq.fed + at, if (last and hooks.logits != .none and hooks.host_logits) seq.logits else null);

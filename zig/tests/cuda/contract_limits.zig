@@ -28,6 +28,10 @@ const clef_image = struct {
     pub const bytes align(16) = @embedFile("fatbin_clef_cuda").*;
 };
 
+const nc_vision_image = struct {
+    pub const bytes align(16) = @embedFile("fatbin_nc_vision").*;
+};
+
 const h3_image_decoder = struct {
     pub const bytes align(16) = @embedFile("fatbin_h3_image_decoder").*;
 };
@@ -60,6 +64,18 @@ const nc_exl3_moe_prefill_image = struct {
     pub const bytes align(16) = @embedFile("fatbin_nc_exl3_moe_prefill").*;
 };
 
+const nc_tp_image = struct {
+    pub const bytes align(16) = @embedFile("fatbin_nc_tp").*;
+};
+
+const mg_vision_image = struct {
+    pub const bytes align(16) = @embedFile("fatbin_muse_glimmer_vision").*;
+};
+
+const mg_dflash2_image = struct {
+    pub const bytes align(16) = @embedFile("fatbin_muse_glimmer_dflash2").*;
+};
+
 /// The named embedded image; only contract_controls may select the planted controls.
 pub fn image(name: []const u8) error{UnknownContractImage}![]const u8 {
     if (std.mem.eql(u8, name, "flashnext_gdn_vsplit")) return kk.flashnext_gdn_vsplit;
@@ -71,7 +87,9 @@ pub fn image(name: []const u8) error{UnknownContractImage}![]const u8 {
     if (std.mem.eql(u8, name, "window_rows")) return kk.window_rows;
     if (std.mem.eql(u8, name, "joint_schema")) return kk.joint_schema;
     if (std.mem.eql(u8, name, "clef_cuda")) return &clef_image.bytes;
+    if (std.mem.eql(u8, name, "nc_vision")) return &nc_vision_image.bytes;
     if (std.mem.eql(u8, name, "fp8_experts")) return kk.fp8_experts;
+    if (std.mem.eql(u8, name, "q4wide_fp8")) return @import("q4wide_kernels").q4wide_fp8;
     if (std.mem.eql(u8, name, "mla")) return kk.mla;
     if (std.mem.eql(u8, name, "ricursive_tp2")) return kk.ricursive_tp2;
     if (std.mem.eql(u8, name, "ricursive_tp2_draft")) return kk.ricursive_tp2_draft;
@@ -81,6 +99,9 @@ pub fn image(name: []const u8) error{UnknownContractImage}![]const u8 {
     if (std.mem.eql(u8, name, "nc_exl3_dense")) return &nc_exl3_dense_image.bytes;
     if (std.mem.eql(u8, name, "nc_exl3_moe_dec")) return &nc_exl3_moe_dec_image.bytes;
     if (std.mem.eql(u8, name, "nc_exl3_moe_prefill")) return &nc_exl3_moe_prefill_image.bytes;
+    if (std.mem.eql(u8, name, "nc_tp")) return &nc_tp_image.bytes;
+    if (std.mem.eql(u8, name, "muse_glimmer_vision")) return &mg_vision_image.bytes;
+    if (std.mem.eql(u8, name, "muse_glimmer_dflash2")) return &mg_dflash2_image.bytes;
     if (std.mem.eql(u8, name, "h3")) return &h3_image.bytes;
     if (std.mem.eql(u8, name, "flashnext_hcn")) return kk.flashnext_hcn;
     if (std.mem.eql(u8, name, "h3_image_decoder")) return &h3_image_decoder.bytes;
@@ -88,6 +109,7 @@ pub fn image(name: []const u8) error{UnknownContractImage}![]const u8 {
     if (std.mem.eql(u8, name, "thor_union")) return &thor_union_image.bytes;
     inline for (.{ "exlr8", "exlr8_dense", "affine8" }) |n|
         if (std.mem.eql(u8, name, n)) return @field(kk, n);
+    if (std.mem.eql(u8, name, "q4wide_dense")) return @import("q4wide_kernels").q4wide_dense;
     inline for (.{ "qwen4_projection", "qwen4_hc", "qwen4_gdn", "qwen4_ple", "qwen4_paged_attn", "gemma4_ple", "gemma4_moe" }) |n|
         if (std.mem.eql(u8, name, n)) return @field(kk, n);
     inline for (.{ "tree_round", "act_rows", "gdn_prep", "gdn_prefill", "qk_rows", "norms", "moe", "experts", "qwen36_mtp", "nemotron_attention", "nemotron_route", "nemotron_latent", "qmm_group", "qmm_prefill", "qmm_volta", "lane_gemv", "prompt16", "qmmf", "ck_experts", "nvfp4_experts", "nvfp4_experts_tile", "nvfp4_experts32", "rank_sum", "prefill_attention", "prefill_attention_volta", "vit", "embed_rows", "nvfp4_round", "sparse_rows", "sparse_pool", "route_rows", "flashnext_gdn", "flashnext_batch", "flashnext_hc", "flashnext_attn", "flashnext_mtp", "qwen_vision", "exl3_linear", "exl3_experts", "exl3_candidate", "experts3", "experts3_prefill", "drama3", "drama3_fp8", "drama3_codec", "glm_mm", "glm_dflash", "glm_glue", "glm_ops", "glm_index", "nemotron_mamba", "sample", "qwen35", "qwen35_bf16_rows", "qwen35_keep", "qwen35_kv8", "w4a8_prefill", "qwen35_draft", "ck_lane", "gdn_train", "train_q4", "train_attn", "flashnext_train", "train", "attn_train", "qwen27_train", "tree_attention", "block_attention", "topk_rows", "sparse_index", "window_attention", "window_pages", "window_vonly", "moe_glue", "dense_rows", "qmm", "flashnext_fact", "flashnext_hcf", "flashnext_fexp", "experts_rows", "nemotron_ops", "minimax_m3", "minimax_m3_attn", "experts_bf16", "experts_mxfp4", "nemo_audio", "moss_image", "glm_vision", "idol", "idol_decoder", "lfm3", "lfm2_moe", "lfm2", "dots_mocr", "muse_glue", "muse_attention", "muse_linear", "muse_experts2", "muse_dflash", "muse_dflash2", "muse_glimmer_nvfp4", "ricursive", "ricursive_prep" }) |n| if (std.mem.eql(u8, name, n)) return @field(kk, n);

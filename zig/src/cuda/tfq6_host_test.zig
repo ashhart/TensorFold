@@ -431,4 +431,5 @@ test "CUDA TFQ v6: a Col-TP slice keeps a padded last block's checkpoint rows, a
 
 test {
     _ = @import("tfq6_smem_dedup_test.zig");
+    _ = @import("tfq6_moe_tile_test.zig");
 }

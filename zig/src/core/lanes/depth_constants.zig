@@ -21,4 +21,5 @@ pub const Constants = struct {
     hold_row_ms: f64 = 0, // and what each context row its blocks read adds
     verify_row_ms: f64 = 0, // what each context row behind a verified row adds to a shared round
     absorb_ms: f64 = 0, // a lazy drafter's absorb pass: a round holding drafts pays it, a round of copies not
+    lane_depth: i64 = 0, // Model.lane_depth: every drafting lane's head depth, lone or shared (0: priced)
 };

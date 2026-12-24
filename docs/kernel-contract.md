@@ -1578,6 +1578,46 @@ FP16 and BF16 simulations must fail in each of the three accumulator orders. Poo
 reduction separately from the physical grid width, so the small stress grid remains a valid launch.
 NaN and both infinity signs have explicit class controls. These registrations still require the device gates.
 
+## Qwen4 routed FP8 prompt tiles
+
+[Gate 5 records](../zig/src/core/contract/q4wide_records.zig) for the `q4wide_fp8` image use the
+`Fp8Experts.run` launch and the kernels' 128-thread bound. Both launches have cluster width 1.
+
+| Symbol | Threads per block | Dynamic shared bytes | sm_121 registers per thread | sm_121 static shared bytes |
+| --- | ---: | ---: | ---: | ---: |
+| `tf_q4wide_up` | 128 | 0 | 182 | 32,768 |
+| `tf_q4wide_down` | 128 | 0 | 182 | 32,768 |
+
+The [sm_121 measurements](receipts/cuda-gate5-sm121/README.md) are provisional pending compiler and
+image verification. The other four release SMs and later compiler sets still need measurements.
+
+## Qwen4 CUDA dense prompt projection
+
+`tf_q4wide_dense` replaces `tf_qwen4_projection` in the CUDA contract. Gate 3 compares every BF16 output byte
+with the scalar projection on the same buffers, slicing the baseline into views of at most 128 rows.
+The dense grid covers 128 rows by 32 columns per block. The checks include both sides of the 32-row and
+8-column specializations, tile edges, a 129-by-35 double tail, 512-by-32 outputs at K=2048, and separate
+row, column and K probes reaching 8192. Contiguous and padded destinations exercise the output stride.
+The runner checks the padding before packing rows for comparison.
+
+The 22 cases use BF16 activations. BF16, FP16 and scaled E4M3 weights allow single-element K tails.
+NVFP4 uses one E4M3 scale per 16 weights and a global scale, with K a multiple of 16. These four layouts
+accumulate in groups of 64. MLX4 and MLX8 use whole groups of 32, 64 or 128 with BF16, FP16 or FP32
+scales and biases. Each lane accumulates FP32 FMAs in increasing K order before the lane-zero XOR tree
+(16, 8, 4, 2, 1). Group totals add in order before a single round to nearest even BF16.
+The shared fixtures check nonfinite classes against FP64, five guarded repeats and FP32 accumulation.
+Three shape controls omit the last row, swap two BF16 inputs across lanes, or split MLX4 groups of 128
+into pairs of 64 with duplicated metadata. The latter two turn an exact zero into one on the cancellation row.
+
+Gate 5 records the nvcc 13.0.88 sm_121 compile for `q4wide_dense` (fatbin SHA-256
+`260d4ccee5a6a02de0754a12444aadc857c39bac1ef2c14c52fbaea44839959e`).
+The launch and bound are 256 threads, with 255 registers per thread, 49,152 B static shared memory
+(two 24,576 B panels) and zero dynamic shared memory. The raw `cuobjdump` count of 50,176 B includes
+the block's reserved 1,024 B, which [the cubin reader](../zig/src/core/contract/cubin.zig) subtracts.
+`ptxas` reports an 8 B stack frame, 4 B of spill stores and 4 B of spill loads. The disassembly has one
+`STL` and one `LDL` at the same stack offset even though `cuobjdump` reports `LOCAL:0`.
+Other SMs, independent later compiler records and device gates remain pending.
+
 ## Qwen4 draft tap gather
 
 Qwen4's draft-only `tf_q4d2_gather_taps` copies raw BF16 words from tap planes into position-major draft rows.
@@ -1653,3 +1693,8 @@ control that reads the next row's picks, red. For several streams, `tf_tfq6_moe_
 planned windows of 1 to 100 rows and 8 to 512 slots against the one-row launches, with a control that reads the next
 row's picks and a refusal past 512 slots. `tfq6_moe_rows_records.zig` holds nvcc 13.0's usage on all five SMs; nvcc
 13.3 compiles the same registers and shared bytes.
+
+Inkling 2 Mini's Metal DFlash 2 selector adds `tf_ink2_df2_walk_sample` (`zig/kernels/metal/inkling2/dflash2_sample.metal`,
+registered in `inkling2_dflash2_metal_records.zig` with 256 threads and 528 bytes of threadgroup memory, tested by
+`metal_inkling2_dflash2*.zig`) for keyed-Gumbel coupled sampled walks matching `lanes.gpu_full`'s SplitMix64 uniform,
+with planted controls for dropping Gumbel noise (`walk_sample`) and unguarded invalid predecessors (`walk_sample_nonfinite`).

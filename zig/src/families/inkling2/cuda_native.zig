@@ -10,6 +10,7 @@ const engine = @import("loop_engine.zig");
 const backend = @import("loop_backend.zig");
 const dspark = @import("dspark.zig");
 const cuda_dspark = @import("cuda_dspark.zig");
+const cuda_pack = @import("cuda_pack.zig");
 
 pub const model_type = "inkling2_loop";
 pub const formats: []const []const u8 = &.{ "modelopt-mixed", "tfq3", "tfq5" };
@@ -42,6 +43,7 @@ pub const Options = struct {
 
 pub const Owned = struct {
     gpa: std.mem.Allocator,
+    boot_pack: ?*cuda_pack.BootPack = null,
     dir: []u8,
     admission: loop.Admission,
     kernels: engine.Kernels,
@@ -75,13 +77,27 @@ fn release(p: *anyopaque) void {
     o.model.deinit();
     o.kernels.deinit();
     o.weights.deinit();
+    if (o.boot_pack) |bp| bp.deinit(o.gpa);
     const gpa = o.gpa;
     gpa.destroy(o);
 }
 
 /// The server's stream count: a cache slot each, past the one allocated at load.
 fn reserve(p: *anyopaque, streams: u32) anyerror!void {
-    return own(p).backend.reserve(streams);
+    const o = own(p);
+    if (streams > engine.max_slots) return error.Inkling2TooManyStreams;
+    try o.model.dropSlots(o.stream);
+    if (o.boot_pack) |bp| {
+        bp.begin();
+        defer bp.end();
+        try o.model.addSlots(o.stream, streams);
+        try o.backend.slotBuffers(streams);
+        bp.end();
+        bp.logSummary("reserve");
+        return;
+    }
+    try o.model.addSlots(o.stream, streams);
+    try o.backend.slotBuffers(streams);
 }
 
 pub fn fits(p: *anyopaque, prompt: u32, max_tokens: u32) bool {
@@ -98,6 +114,7 @@ pub fn open(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: [
     if (kernels != null) return error.Inkling2CapturedKernels;
     if (o.segments != 1 or o.tp != 1 or o.rank != 0) return error.Inkling2LoopOneRankOnly;
     if (o.vision != null) return error.Inkling2LoopTextOnly;
+    const pack_vram = try cuda_pack.enabled();
     const path = try std.fs.path.join(gpa, &.{ dir, "config.json" });
     defer gpa.free(path);
     const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(64 << 20));
@@ -120,6 +137,10 @@ pub fn open(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: [
     for (ck.files.items) |file| try @import("names.zig").merge(header_arena.allocator(), &merged, file.names);
     try @import("names.zig").precisionsWithDir(gpa, io, merged, c.text.layers, dir, &precisions);
     const p = try plan_.build(&c.text, precisions[0..c.text.layers]);
+    const boot_pack: ?*cuda_pack.BootPack = if (pack_vram) try cuda_pack.BootPack.init(gpa, ctx) else null;
+    errdefer if (boot_pack) |bp| bp.deinit(gpa);
+    if (boot_pack) |bp| bp.begin();
+    defer if (boot_pack) |bp| bp.end();
     var w = try @import("loop_weights.zig").loadWith(gpa, io, ctx.d, &ck, &c, p, dir);
     errdefer w.deinit();
     if (ck.unused() != 0) return error.UnusedCheckpointTensor;
@@ -135,7 +156,13 @@ pub fn open(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: [
     be.copy_drafts = o.drafts;
     const out = try gpa.create(Owned);
     errdefer gpa.destroy(out);
-    out.* = .{ .gpa = gpa, .dir = try gpa.dupe(u8, dir), .admission = .{ .context = @intCast(o.context) }, .kernels = k, .stream = stream, .weights = w, .model = m, .backend = be };
+    const dir_copy = try gpa.dupe(u8, dir);
+    errdefer gpa.free(dir_copy);
+    if (boot_pack) |bp| {
+        bp.end();
+        bp.logSummary("open");
+    }
+    out.* = .{ .gpa = gpa, .boot_pack = boot_pack, .dir = dir_copy, .admission = .{ .context = @intCast(o.context) }, .kernels = k, .stream = stream, .weights = w, .model = m, .backend = be };
     // The value copies above own pointers to their old stack homes; retarget the live model/backend now.
     out.model.w = &out.weights;
     out.backend.m = &out.model;
@@ -166,24 +193,72 @@ fn reserveDrafter(ptr: *anyopaque, streams: u32) anyerror!void {
     return d.reserve(streams);
 }
 
+const DrafterHandle = struct {
+    own: *Owned,
+    ctx: *anyopaque,
+    close: *const fn (*anyopaque) void,
+    reserve: *const fn (*anyopaque, u32) anyerror!void,
+};
+
+fn closeDrafterHandle(ptr: *anyopaque) void {
+    const h: *DrafterHandle = @ptrCast(@alignCast(ptr));
+    const gpa = h.own.gpa;
+    h.close(h.ctx);
+    gpa.destroy(h);
+}
+
+fn reserveDrafterHandle(ptr: *anyopaque, streams: u32) anyerror!void {
+    const h: *DrafterHandle = @ptrCast(@alignCast(ptr));
+    if (h.own.boot_pack) |bp| {
+        bp.begin();
+        defer bp.end();
+        try h.reserve(h.ctx, streams);
+        bp.end();
+        bp.logSummary("drafter-reserve");
+        return;
+    }
+    try h.reserve(h.ctx, streams);
+}
+
+fn wrapDrafter(o: *Owned, opened: OpenedDrafter) !OpenedDrafter {
+    if (o.boot_pack == null) return opened;
+    errdefer opened.close(opened.ctx);
+    const h = try o.gpa.create(DrafterHandle);
+    h.* = .{ .own = o, .ctx = opened.ctx, .close = opened.close, .reserve = opened.reserve };
+    return .{ .drafter = opened.drafter, .ctx = h, .close = closeDrafterHandle, .reserve = reserveDrafterHandle, .first_rows = opened.first_rows };
+}
+
 pub fn openDrafter(gpa: std.mem.Allocator, io: std.Io, ptr: *anyopaque, dir: []const u8, _: u8) !OpenedDrafter {
     const o = own(ptr);
     if (o.model.dflash2_active) return error.DSparkAlreadyAttached;
+    if (o.boot_pack) |bp| bp.begin();
+    defer if (o.boot_pack) |bp| bp.end();
     if (@import("cuda_dflash2_config.zig").isDFlash2Dir(gpa, io, dir)) {
         if (o.kernels.draft != null) return error.DSparkAlreadyAttached;
         const d = try @import("cuda_dflash2.zig").openForTarget(gpa, io, &o.model, &o.kernels, o.stream, o.dir, dir);
         o.model.dflash2_active = true;
-        return .{ .drafter = d.drafter, .ctx = d.ctx, .close = d.close, .reserve = d.reserve };
+        errdefer o.model.dflash2_active = false;
+        const wrapped = try wrapDrafter(o, .{ .drafter = d.drafter, .ctx = d.ctx, .close = d.close, .reserve = d.reserve });
+        if (o.boot_pack) |bp| {
+            bp.end();
+            bp.logSummary("drafter");
+        }
+        return wrapped;
     }
     if (o.kernels.draft != null) return error.DSparkAlreadyAttached;
     _ = try cuda_dspark.Drafter.validateBeforeLoad(gpa, io, &o.model.w.c, o.dir, dir, null);
     o.kernels.draft = try dspark.Kernels.load(o.model.d);
-    errdefer {
-        o.kernels.draft.?.unload();
+    errdefer if (o.kernels.draft) |*dk| {
+        dk.unload();
         o.kernels.draft = null;
-    }
+    };
     const d = try cuda_dspark.Drafter.init(gpa, io, &o.model, &o.kernels, o.stream, o.dir, dir);
-    return .{ .drafter = d.drafter(), .ctx = d, .close = closeDrafter, .reserve = reserveDrafter };
+    const wrapped = try wrapDrafter(o, .{ .drafter = d.drafter(), .ctx = d, .close = closeDrafter, .reserve = reserveDrafter });
+    if (o.boot_pack) |bp| {
+        bp.end();
+        bp.logSummary("drafter");
+    }
+    return wrapped;
 }
 
 pub fn snap_bytes(ptr: *anyopaque, at: u32) u64 {
@@ -442,4 +517,24 @@ test "Mini CUDA admission refuses EXL3 Mini v1 and v2 checkpoints while keeping 
         try t.expectEqual(config.Quant.exl3_mini_v1, exl3.quant);
         try t.expectError(error.UnsupportedQuant, loop.validateLoad(&exl3, 1, false));
     }
+}
+
+test "Mini CUDA open refuses invalid TF_INKLING2_PACK_VRAM before any allocation" {
+    const t = std.testing;
+    const sys = @import("sys");
+    const prev = if (sys.getenv("TF_INKLING2_PACK_VRAM")) |v| try t.allocator.dupeSentinel(u8, v, 0) else null;
+    defer {
+        if (prev) |v| {
+            _ = sys.env.setenv("TF_INKLING2_PACK_VRAM", v.ptr, 1);
+            t.allocator.free(v);
+        } else {
+            _ = sys.env.unsetenv("TF_INKLING2_PACK_VRAM");
+        }
+    }
+    _ = sys.env.setenv("TF_INKLING2_PACK_VRAM", "yes", 1);
+    var failing = std.testing.FailingAllocator.init(t.allocator, .{ .fail_index = 0 });
+    var d: cuda.Driver = undefined;
+    const ctx: cuda.Context = .{ .d = &d, .handle = undefined, .device = 0 };
+    try t.expectError(error.InvalidEnvironment, open(failing.allocator(), std.testing.io, &ctx, "/nonexistent", null, .{ .context = 4096, .drafts = false }));
+    try t.expectEqual(@as(usize, 0), failing.allocations);
 }

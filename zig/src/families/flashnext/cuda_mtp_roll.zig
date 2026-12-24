@@ -21,13 +21,14 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         pub fn lateRoll(o: anytype, seq: *prompt.Seq, d: *Draft, keep: usize) !void {
             var t: parts.RollJobs = .{};
             var n: usize = 0;
+            const proj_stride: c_longlong = @intCast(if (d.log != null) gdn.conv_dim else gdn.proj_width);
             for (o.e.layers[0..o.e.n_layers], 0..) |*lw, layer| {
                 if (!lw.linear) continue;
                 const lk = d.keep.layers[layer];
-                t.j[n] = .{ .win = seq.conv[n].ptr, .hist = lk.hist, .rows = lk.proj, .stride = @intCast(gdn.proj_width), .taps = @intCast(gdn.taps - 1), .c = @intCast(gdn.conv_dim) };
+                t.j[n] = .{ .win = seq.conv[n].ptr, .hist = lk.hist, .rows = lk.proj, .stride = proj_stride, .taps = @intCast(gdn.taps - 1), .c = @intCast(gdn.conv_dim) };
                 n += 1;
             }
-            t.j[n] = .{ .win = seq.tail.ptr, .hist = d.saved.ptr + d.layout.tail_at, .rows = d.saved.ptr + d.layout.nrow_at, .stride = @intCast(wt.wide), .taps = @intCast(wt.ple_tail_n), .c = @intCast(wt.wide) };
+            t.j[n] = .{ .win = seq.tail.ptr, .hist = d.saved_tail, .rows = d.saved_nrow, .stride = @intCast(wt.wide), .taps = @intCast(wt.ple_tail_n), .c = @intCast(wt.wide) };
             n += 1;
             t.n = @intCast(n);
             try rollJobs(o, &t, keep);
@@ -36,7 +37,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 var u: parts.RollJobs = .{};
                 for (0..x.slots.len) |j| {
                     const lk = x.keepOf(j);
-                    u.j[@intCast(u.n)] = .{ .win = seq.conv[wt.linear_n + j].ptr, .hist = lk.hist, .rows = lk.proj, .stride = @intCast(gdn.proj_width), .taps = @intCast(gdn.taps - 1), .c = @intCast(gdn.conv_dim) };
+                    u.j[@intCast(u.n)] = .{ .win = seq.conv[wt.linear_n + j].ptr, .hist = lk.hist, .rows = lk.proj, .stride = proj_stride, .taps = @intCast(gdn.taps - 1), .c = @intCast(gdn.conv_dim) };
                     u.n += 1;
                     if (u.n == parts.roll_jobs_max or j + 1 == x.slots.len) {
                         try rollJobs(o, &u, keep);
@@ -66,8 +67,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
             pub fn run(r: @This()) !void {
                 const k = &r.e.batch_k;
-                try copyAsync(r.st, r.seq.tail.ptr, r.d.saved.ptr + r.d.layout.tail_at, wt.ple_tail_n * wt.wide * 2);
-                try shift(k, r.st, r.seq.tail.ptr, r.d.saved.ptr + r.d.layout.nrow_at, wt.wide, r.keep, wt.ple_tail_n, wt.wide);
+                try copyAsync(r.st, r.seq.tail.ptr, r.d.saved_tail, wt.ple_tail_n * wt.wide * 2);
+                try shift(k, r.st, r.seq.tail.ptr, r.d.saved_nrow, wt.wide, r.keep, wt.ple_tail_n, wt.wide);
                 var li: usize = 0;
                 for (r.e.layers[0..r.e.n_layers], 0..) |*lw, layer| {
                     if (!lw.linear) continue;

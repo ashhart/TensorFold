@@ -76,6 +76,7 @@ pub const Scratch = struct {
     gdp_chunk_slot: u32 = 0,
     force_seq_gdp: bool = false,
     force_rp4_moe: bool = false,
+    force_scalar_dsa: bool = false,
     is_tree: bool = false,
     tree_slot: u32 = 0,
     tree_prefix_len: u32 = 0,
@@ -113,6 +114,9 @@ pub const Scratch = struct {
     ix_q: mtl.Buffer, // [R, 512] bf16
     ix_w: mtl.Buffer, // [R, 4] bf16
     ix_scores: mtl.Buffer, // [ix_rows_max, max_ctx] f32
+    dsa_topk_hist: mtl.Buffer, // [R, 256] u32
+    dsa_topk_state: mtl.Buffer, // [R, 5, 2] u32 (disjoint per-pass slots)
+    dsa_topk_blk_cnt: mtl.Buffer, // [R, 80, 2] u32
     topk_idx: mtl.Buffer, // [R, 2048] u32
     dsa_partial: mtl.Buffer, // [min(R, 64), 16, 16, 258] f32
 
@@ -182,35 +186,57 @@ pub const Scratch = struct {
     mtp_held_gpu: mtl.Buffer, // [16] u32 (Shared)
     mtp_alt_ids: mtl.Buffer, // [16, 4] u32 (Shared)
     mtp_alt_probs: mtl.Buffer, // [16, 4] f32 (Shared)
+    exl3_x_rot: mtl.Buffer,
+    exl3_sums: mtl.Buffer,
+    exl3_deq_w: mtl.Buffer,
+    exl3_xp_x_rot: mtl.Buffer,
+    exl3_xp_sums: mtl.Buffer,
+    exl3_buckets: mtl.Buffer,
+    exl3_bpairs: mtl.Buffer,
+    exl3_bcount: mtl.Buffer,
+    exl3_ind: mtl.Buffer,
 
     pub fn init(device: mtl.Device, c: *const Config, rows_max: u32, max_ctx: u32) !Scratch {
+        return initEx(device, c, rows_max, max_ctx, false);
+    }
+
+    pub fn exl3DenseBytes(c: *const Config, rows_max: u32) struct { x_rot: usize, sums: usize, deq_w: usize } {
+        const R: usize = rows_max;
+        const H: usize = c.hidden;
+        const max_inter: usize = @max(@as(usize, c.dense_inter), @as(usize, c.moe_inter));
+        const max_in: usize = @max(H, @max(max_inter, @max(@as(usize, c.gdpOutDim()), @as(usize, c.dsaOutDim()))));
+        const max_out: usize = @max(H, @max(max_inter, @max(@as(usize, c.gdpQkvgDim()), @as(usize, c.dsaQkvDim()))));
+        const max_deq_n: usize = @max(max_inter, @max(@as(usize, c.gdpQkvgDim()), @as(usize, c.dsaQkvDim())));
+        return .{
+            .x_rot = R * max_in * 2,
+            .sums = @max(@as(usize, 128) * max_out * 4, R * max_inter * 2),
+            .deq_w = max_deq_n * H * 2,
+        };
+    }
+
+    fn allocPrefix(comptime BufferT: type, device: anytype, opts: anytype, sizes: []const usize, out: []BufferT) !void {
+        var done: usize = 0;
+        errdefer for (out[0..done]) |buf| buf.deinit();
+        for (sizes, 0..) |sz, i| {
+            out[i] = try device.buffer(@max(sz, 16), opts);
+            done += 1;
+        }
+    }
+
+    pub fn allocAll(comptime BufferT: type, device: anytype, c: *const Config, rows_max: u32, max_ctx: u32, has_exl3: bool, sink: anytype) !void {
         const R: usize = rows_max;
         const H: usize = c.hidden;
         const P: usize = R * c.topk;
         const b_stride: u32 = @intCast(c.experts + P / 128 + 32);
         const logits_rows: u32 = @min(rows_max, 32);
-        const ix_floats: usize = @max(@as(usize, 32) * 1024 * 1024, @as(usize, 16) * max_ctx);
+        const stride_max: usize = (@as(usize, max_ctx) + 15) & ~@as(usize, 15);
+        const ix_floats: usize = @max(@as(usize, 32) * 1024 * 1024, @as(usize, 16) * stride_max);
         const partial_rows: usize = @min(R, 64);
         const chunk_bytes: usize = if (rows_max >= 32) @intCast(gdpChunkArgs(rows_max, 0, c.norm_eps, c.gdp_heads, c.gdp_decay_lower_bound).total_bytes) else 16;
         const tiles_max: usize = c.experts + P / 32 + 32;
         const shared_opts = mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked;
         const priv_opts = mtl.ResourceOptions.private | mtl.ResourceOptions.untracked;
-        var s: Scratch = undefined;
-        s.rows_max = rows_max;
-        s.max_ctx = max_ctx;
-        s.ix_scores_floats = ix_floats;
-        s.logits_rows_max = logits_rows;
-        s.rows = 0;
-        s.nseg = 0;
-        s.max_pos = 0;
-        s.gdp_chunk_ok = false;
-        s.gdp_chunk_slot = 0;
-        s.force_seq_gdp = false;
-        s.force_rp4_moe = false;
-        s.bucket_stride = b_stride;
-        s.is_tree = false;
-        s.tree_slot = 0;
-        s.tree_prefix_len = 0;
+        const exl3_dense = exl3DenseBytes(c, rows_max);
 
         const shared_specs = .{
             .{ "ids", R * 4 },
@@ -258,6 +284,9 @@ pub const Scratch = struct {
             .{ "ix_q", R * c.ix_heads * c.ix_dim * 2 },
             .{ "ix_w", R * c.ix_heads * 2 },
             .{ "ix_scores", ix_floats * 4 },
+            .{ "dsa_topk_hist", R * 256 * 4 },
+            .{ "dsa_topk_state", R * @import("kernels_dsa.zig").topk_state_words_per_row * 4 },
+            .{ "dsa_topk_blk_cnt", R * @as(usize, @import("kernels_dsa.zig").max_topk_parts) * 8 },
             .{ "topk_idx", R * c.dsa_topk * 4 },
             .{ "dsa_partial", partial_rows * c.attn_heads * 16 * (c.head_dim + 2) * 4 },
             .{ "dense_act", R * c.dense_inter * 2 },
@@ -299,9 +328,64 @@ pub const Scratch = struct {
             .{ "mtp_tree_h", 48 * H * 2 },
             .{ "mtp_tree_qkv", 48 * c.dsaQkvIxDim() * 2 },
             .{ "mtp_tree_h_in", 4 * H * 2 },
+            .{ "exl3_x_rot", if (has_exl3) exl3_dense.x_rot else 16 },
+            .{ "exl3_sums", if (has_exl3) exl3_dense.sums else 16 },
+            .{ "exl3_deq_w", if (has_exl3) exl3_dense.deq_w else 16 },
+            .{ "exl3_xp_x_rot", if (has_exl3) R * c.latent * 2 else 16 },
+            .{ "exl3_xp_sums", if (has_exl3) @max(@as(usize, 32) * c.topk * @max(@as(usize, c.latent), @as(usize, c.moe_inter)) * 4, P * c.latent * 2) else 16 },
+            .{ "exl3_buckets", if (has_exl3) (@as(usize, c.experts) + P / 8 + 64) * 16 else 16 },
+            .{ "exl3_bpairs", if (has_exl3) P * 4 else 16 },
+            .{ "exl3_bcount", 16 },
+            .{ "exl3_ind", 64 },
         };
-        inline for (shared_specs) |b| @field(s, b[0]) = try device.buffer(@max(b[1], 16), shared_opts);
-        inline for (priv_specs) |b| @field(s, b[0]) = try device.buffer(@max(b[1], 16), priv_opts);
+        var shared_sizes: [shared_specs.len]usize = undefined;
+        inline for (shared_specs, 0..) |b, i| shared_sizes[i] = b[1];
+        var shared_bufs: [shared_specs.len]BufferT = undefined;
+        try allocPrefix(BufferT, device, shared_opts, &shared_sizes, &shared_bufs);
+        errdefer for (shared_bufs) |buf| buf.deinit();
+
+        var priv_sizes: [priv_specs.len]usize = undefined;
+        inline for (priv_specs, 0..) |b, i| priv_sizes[i] = b[1];
+        var priv_bufs: [priv_specs.len]BufferT = undefined;
+        try allocPrefix(BufferT, device, priv_opts, &priv_sizes, &priv_bufs);
+
+        inline for (shared_specs, 0..) |b, i| sink.setField(b[0], shared_bufs[i]);
+        inline for (priv_specs, 0..) |b, i| sink.setField(b[0], priv_bufs[i]);
+    }
+
+    pub fn initEx(device: mtl.Device, c: *const Config, rows_max: u32, max_ctx: u32, has_exl3: bool) !Scratch {
+        const R: usize = rows_max;
+        const P: usize = R * c.topk;
+        const b_stride: u32 = @intCast(c.experts + P / 128 + 32);
+        const logits_rows: u32 = @min(rows_max, 32);
+        const stride_max: usize = (@as(usize, max_ctx) + 15) & ~@as(usize, 15);
+        const ix_floats: usize = @max(@as(usize, 32) * 1024 * 1024, @as(usize, 16) * stride_max);
+        var s: Scratch = undefined;
+        s.rows_max = rows_max;
+        s.max_ctx = max_ctx;
+        s.ix_scores_floats = ix_floats;
+        s.logits_rows_max = logits_rows;
+        s.rows = 0;
+        s.nseg = 0;
+        s.max_pos = 0;
+        s.gdp_chunk_ok = false;
+        s.gdp_commit_nokept = false;
+        s.gdp_chunk_slot = 0;
+        s.force_seq_gdp = false;
+        s.force_rp4_moe = false;
+        s.force_scalar_dsa = false;
+        s.bucket_stride = b_stride;
+        s.is_tree = false;
+        s.tree_slot = 0;
+        s.tree_prefix_len = 0;
+
+        const Sink = struct {
+            s: *Scratch,
+            pub inline fn setField(self: @This(), comptime name: []const u8, buf: mtl.Buffer) void {
+                @field(self.s, name) = buf;
+            }
+        };
+        try allocAll(mtl.Buffer, device, c, rows_max, max_ctx, has_exl3, Sink{ .s = &s });
         return s;
     }
 
@@ -314,6 +398,28 @@ pub const Scratch = struct {
 
     pub fn ref(s: *const Scratch, comptime field: []const u8) kernels.Ref {
         return .{ .buf = @field(s, field) };
+    }
+
+    pub fn dsaTopkScratch(s: *const Scratch) kernels.DsaTopkScratch {
+        return .{ .hist = s.ref("dsa_topk_hist"), .state = s.ref("dsa_topk_state"), .blk_cnt = s.ref("dsa_topk_blk_cnt") };
+    }
+
+    pub fn exl3Refs(s: *const Scratch) kernels.Exl3ScratchRefs {
+        return .{
+            .x_rot = s.ref("exl3_x_rot"),
+            .sums = s.ref("exl3_sums"),
+            .deq_w = s.ref("exl3_deq_w"),
+            .xp_x_rot = s.ref("exl3_xp_x_rot"),
+            .xp_x_sorted = s.ref("xp_x_sorted"),
+            .xp_act_rot = s.ref("xp_act"),
+            .xp_out = s.ref("xp_out"),
+            .xp_sums = s.ref("exl3_xp_sums"),
+            .buckets = s.ref("exl3_buckets"),
+            .bpairs = s.ref("exl3_bpairs"),
+            .where = s.ref("where"),
+            .bcount = s.ref("exl3_bcount"),
+            .ind = s.ref("exl3_ind"),
+        };
     }
 
     pub fn buffers(s: *const Scratch, out: *std.ArrayList(mtl.Buffer), a: std.mem.Allocator) !void {

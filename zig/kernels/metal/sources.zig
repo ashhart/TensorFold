@@ -99,7 +99,7 @@ pub const core_exl3_tensorops_moe = @embedFile("core/exl3_tensorops_moe.metal") 
 pub const core_exl3_rows = core_exl3_projection ++ @embedFile("core/exl3_rows.metal");
 pub const core_exl3_small_m = core_exl3_rows ++ @embedFile("core/exl3_small_m.metal");
 /// Optional split-K walk library; never compiled by the default row or gate/up loader.
-pub const core_exl3_walk = core_exl3_projection ++ @embedFile("core/exl3_row_walk.metal");
+pub const core_exl3_walk = core_exl3_projection ++ @embedFile("core/exl3_row_walk.metal") ++ @embedFile("core/exl3_rows_walk.metal");
 /// Pure Metal 3.2 EXL3 fast dense, indirect-bucketed MoE (16-col W=8 and 128-col), SGMM, and fused MoE epilogues.
 pub const core_exl3_fast = @embedFile("core/exl3_fast_common.metal") ++
     "\n" ++ @embedFile("core/exl3_fast_dense.metal") ++
@@ -118,6 +118,8 @@ pub const core_exlr8_prompt = @embedFile("core/exlr8_prompt.metal");
 pub const core_exlr8_dense_prompt = @embedFile("core/exlr8_dense_prompt.metal");
 pub const core_tfq5 = @embedFile("core/tfq5.metal");
 pub const core_tfq5_moe = @embedFile("core/tfq5_moe.metal");
+/// The TFQ5 MoE kernels grouped by expert, compiled after the per-pair kernels whose helpers they call.
+pub const core_tfq5_moe_grouped = core_tfq5_moe ++ @embedFile("core/tfq5_moe_grouped.metal");
 pub const core_pair = @embedFile("core/pair.metal");
 /// The row-split seam's kernels (see `pair_rows.zig`): `pair.metal` above stays as it is for glm_dsa.
 pub const core_pair_rows = @embedFile("core/pair_rows.metal");

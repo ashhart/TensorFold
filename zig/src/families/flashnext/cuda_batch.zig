@@ -269,14 +269,15 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     const cd = h.convDim();
                     _ = try self.lane(s.mixed, s.xsm, lw.proj, s.proj, s.dummy, n, 1);
                     if (self.lora) |at| try loop_pass.gdnProj(self, at, pw);
-                    // a lone pass keeps its projection and conv window; a shared pass keeps each lane's own
-                    if (self.lanes.len == 0) {
+                    // a lone pass keeps its projection and conv window (logged windows fold them into front_log)
+                    if (self.lanes.len == 0 and keep.log == 0) {
                         try self.copy(keep.proj, s.proj, n * pw * 2);
                         try self.copy(keep.hist, self.seq.conv[li].ptr, (gdn.taps - 1) * cd * 2);
                     }
                     // every row's conv, norms and gates, the recurrence, then the gated norm
                     const vsplit = self.lanes.len == 0 and n >= 64 and keep.log == 0 and h.eql(.full) and self.k.gdn_vsplit != null;
                     const fused = !vsplit and self.lanes.len == 0 and (n >= 64 or marks.inPass(self)) and self.k.forms.gdn_fused;
+                    const fast_gdn = !vsplit and !fused and self.lanes.len == 0 and n >= 64 and !marks.inPass(self) and keep.log == 0 and h.nv == gdn.nv and self.k.gdn_prompt != null;
                     const cuts = try marks.cuts(self, li, fused or vsplit);
                     if (fused and keep.log != 0) return error.UnexpectedTensor;
                     if (fused) {
@@ -287,6 +288,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     } else if (vsplit) {
                         try gdn_launch.front(self, g, lw, s.proj, self.seq.conv[li].ptr, n, s.gq, s.gk, s.gv, s.ggb);
                         try gdn_launch.vsplit(self, s.gq, s.gk, s.gv, s.ggb, self.seq.state[li].ptr, keep.state_out, n, s.ys, cuts);
+                    } else if (fast_gdn) {
+                        try gdn_launch.rowsPrompt(self, g, lw, li, keep.state_out, n);
                     } else if (self.lanes.len == 0 and keep.log != 0) {
                         // pending rows (one GPU, whole heads: --tp refuses them): the window into the log
                         try late.front(self.k, self.stream, lw, s.proj, self.seq.conv[li].ptr, n, s.gq, keep);
@@ -303,12 +306,12 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                             const qk = row0 * h.nk * gdn.dk * 4;
                             const v = row0 * h.valueDim() * 4;
                             const gb = row0 * h.nv * 2 * 4;
-                            try self.copy(lk.proj, proj, l.rows * pw * 2);
-                            try self.copy(lk.hist, l.seq.conv[li].ptr, (gdn.taps - 1) * cd * 2);
                             if (lk.log != 0) {
                                 try late.front(self.k, self.stream, lw, proj, l.seq.conv[li].ptr, l.rows, s.gq + qk, lk);
                                 try late.chain(self.k, self.stream, s.gq + qk, lk, l.seq.state[li].ptr, l.rows, s.ys + v);
                             } else {
+                                try self.copy(lk.proj, proj, l.rows * pw * 2);
+                                try self.copy(lk.hist, l.seq.conv[li].ptr, (gdn.taps - 1) * cd * 2);
                                 try gdn_launch.front(self, g, lw, proj, l.seq.conv[li].ptr, l.rows, s.gq + qk, s.gk + qk, s.gv + v, s.ggb + gb);
                                 try gdn_launch.chain(self, g, h, s.gq + qk, s.gk + qk, s.gv + v, s.ggb + gb, l.seq.state[li].ptr, lk.state_out, l.rows, s.ys + v);
                             }
@@ -426,14 +429,17 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     const n = self.rows;
                     const pairs = n * s.slots;
                     try self.copy(keep.moe_x, s.mixed, n * dims * 2);
+                    const pre_side = if (lw.native_experts) |*native| try moe_native.markShared(self, native, n) else null;
                     try self.tri.routerMany(s.mixed, lw.router.ptr, s.router_l, dims, n);
+                    var side_live = if (pre_side) |x| try moe_native.launchShared(self, x, &lw.native_experts.?, n) else null;
+                    errdefer if (side_live) |x| moe_native.abortShared(self, x);
                     if (self.lora) |at| try loop_pass.router(self, at);
                     try self.tri.topkMany(s.router_l, s.picks, s.wts, n, s.slots);
                     try self.copy(keep.moe_ids, s.picks, pairs * 4);
                     try self.copy(keep.moe_wts, s.wts, pairs * 4);
                     const e = experts_n + 1;
                     const plan: cuda.grouped.Plan = .{ .members = s.members, .items = s.items, .counts = s.counts, .rank = s.rank, .hist = s.hist };
-                    if (lw.native_experts) |*native| return moe_native.run(self, native, n, pairs, plan);
+                    if (lw.native_experts) |*native| return moe_native.run(self, native, n, pairs, plan, moe_native.takeSide(&side_live));
                     if (n >= 64) {
                         // prompt rows on 64-pair factored tiles, expert_rows' bits
                         try self.k.router.route(self.stream, s.picks, pairs, e, tk.fexp_tile, plan);
@@ -548,11 +554,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                                 }
                             }
                         }
-                        if (lw.linear) {
-                            try self.gdnBlock(lw, layer, wt.linearIndex(layer), keep);
-                        } else {
-                            try self.attnBlockKeep(lw, wt.attnIndex(layer), keep);
-                        }
+                        if (lw.linear) try self.gdnBlock(lw, layer, wt.linearIndex(layer), keep) else try self.attnBlockKeep(lw, wt.attnIndex(layer), keep);
                         if (prof) |p| p.mark(.attn);
                         if (keep.mix_branch != 0) try self.sumSlices(s.part, keep.mix_branch, true, n * dims, self.out_slices);
                         const rs = n * dims;
@@ -577,17 +579,14 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     if (self.m.collective) |c| return c.finish(self.stream);
                     try self.stream.synchronize();
                 }
-
                 /// Column tiles keep their own reduction order; each gathered row restores global vocabulary order.
                 pub fn projectHead(self: *Self, out: u64, n: usize) !void {
                     return @import("cuda_batch_head.zig").NS(S).projectHead(self, out, n);
                 }
-
                 /// After a layer's experts, when something keeps its output: slots' fp32 sum, adds, branch.
                 pub fn moeAdds(self: *Self, layer: usize, keep: LayerKeep) !void {
                     return @import("cuda_batch_moe.zig").NS(S).moeAdds(self, layer, keep);
                 }
-
                 pub fn head(self: *Self, logits_host: ?[]u8) !void {
                     return @import("cuda_batch_head.zig").NS(S).head(self, logits_host);
                 }

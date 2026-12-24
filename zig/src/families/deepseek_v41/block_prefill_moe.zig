@@ -126,6 +126,7 @@ pub fn moeRows(s: *Seg, L: u32, n: i64, x: Arg, comptime bias: []const u8, part:
     try e.glue(if (again) "gm_ticket_again" else "gm_ticket", &.{ticket});
     const tmax = @divFloor(P, gm_bm) + Et + 1;
     const lim: f64 = E.dec(e.cfg.swiglu_limit);
+    if (e.o.hasSsdLayer(L)) try e.glue("ssd_ensure_prefill", &.{ .{ .i = L }, pk });
     // TF_DSV41_GM_V2 (gm2pf.zig): x3gm._run_v2's gm2_kernel launches in place of the loop below
     if (e.o.gm_v2 != .off) try gm2pf.emit(e, e.o.gm_v2, .{ .L = L, .pre = pre, .P = P, .Et = Et, .D = D, .I = I, .pk = pk, .xg = xg, .xu = xu, .xd = xd, .y = y, .ticket = ticket, .limit = lim, .widths = widths }) else for (0..2) |down| {
         const wd = (widths orelse return error.NoWidth)[down];

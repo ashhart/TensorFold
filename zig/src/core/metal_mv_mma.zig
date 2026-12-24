@@ -9,9 +9,9 @@ pub const Call = struct { k: u32, n: u32, rows: u32, out: Out = .f32 };
 
 const Args = extern struct { k: u32, n: u32, rows: u32 };
 
-pub const row_tile = 16;
-pub const col_tile = 16;
-pub const threads = 128;
+pub const row_tile = 32;
+pub const col_tile = 32;
+pub const threads = 512;
 
 pub const names = [2][:0]const u8{ "tf_dsv41_mv_mma_f32", "tf_dsv41_mv_mma_bf16" };
 

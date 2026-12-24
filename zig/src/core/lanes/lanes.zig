@@ -9,6 +9,7 @@ pub const window_price = @import("window_price.zig");
 pub const lone_costs = @import("lone_costs.zig");
 pub const accept = @import("accept.zig");
 pub const proposer = @import("proposer.zig");
+pub const tail_pattern = @import("tail_pattern.zig");
 pub const copy_index = @import("copy_index.zig"); // dormant indexed verbatim-suffix copy drafter
 pub const json_copy = @import("json_copy.zig");
 pub const recall = @import("recall.zig");
@@ -90,6 +91,7 @@ test {
     _ = @import("logprob.zig");
     _ = @import("suffix_inactive_test.zig");
     _ = @import("suffix_skip_test.zig");
+    _ = @import("tail_pattern_test.zig");
     _ = @import("adaptive_flags_test.zig");
     _ = @import("copy_cap_test.zig");
     std.testing.refAllDecls(@This());
@@ -97,6 +99,7 @@ test {
     _ = @import("stage_rounds_test.zig");
     _ = @import("round_receipt.zig");
     _ = @import("plain_streams_test.zig");
+    _ = @import("multilane_spec_test.zig");
     _ = @import("deep_chain_test.zig");
     _ = @import("shared_heads_test.zig");
     _ = @import("shared_verify.zig");
@@ -108,6 +111,7 @@ test {
     _ = @import("loop_stop_test.zig");
     _ = @import("handover_test.zig");
     _ = @import("forced_drain_test.zig");
+    _ = @import("forced_room_test.zig");
     _ = @import("open_first_test.zig");
     _ = @import("open_trace_test.zig");
     _ = @import("recorder_test.zig");

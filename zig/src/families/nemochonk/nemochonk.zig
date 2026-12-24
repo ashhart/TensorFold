@@ -32,9 +32,12 @@ test {
     _ = backend_tree;
     _ = config;
     _ = @import("kernels_load.zig");
+    _ = @import("kernels_exl3.zig");
+    _ = @import("weights_exl3_test.zig");
     _ = draw32;
     _ = @import("backend_prefill.zig");
     _ = @import("kernels_lbf11_lmh.zig");
+    _ = @import("kernels_dsa.zig");
     _ = taps;
     _ = dflash2_config;
     _ = dflash2_kernels;

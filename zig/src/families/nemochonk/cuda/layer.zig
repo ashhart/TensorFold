@@ -5,9 +5,11 @@ const config = @import("../config.zig");
 const weights = @import("weights.zig");
 const kernels = @import("kernels.zig");
 const exl3_k = @import("kernels_exl3.zig");
+const seq_ops = @import("kernels_seq.zig");
 const State = @import("state.zig").State;
 const round = @import("round.zig");
 const Scratch = round.Scratch;
+const tp_mod = @import("tp.zig");
 
 const Config = config.Config;
 const Kernels = kernels.Kernels;
@@ -16,9 +18,11 @@ const Ref = kernels.Ref;
 
 pub const Ctx = struct {
     c: *const Config,
+    m: *const weights.Model,
     k: *const Kernels,
     st: *const State,
     sc: *const Scratch,
+    tp: tp_mod.TpGroup = .{},
     adaptive_topk: bool = false, // TENSORFOLD_NEMOCHONK_ADAPTIVE_TOPK: L8 folding on non-boundary blocks
 };
 
@@ -27,7 +31,9 @@ pub fn runGdp(x: Ctx, s: Stream, gdp_idx: u32, g: *const weights.Gdp) !void {
     const k = x.k;
     const sc = x.sc;
     const H = c.hidden;
-    const stride = c.gdpQkvgDbDim();
+    const h_loc = x.m.localGdpHeads();
+    const out_loc = x.m.localGdpOutDim();
+    const stride = x.m.localGdpQkvgDbDim();
 
     switch (g.qkvg_fused) {
         .exl3 => |ew| {
@@ -58,37 +64,30 @@ pub fn runGdp(x: Ctx, s: Stream, gdp_idx: u32, g: *const weights.Gdp) !void {
         .o_norm = g.o_norm.ptr,
     };
     const gst = x.st.gdpState(gdp_idx, sc.ref("gdp_chunk_scr").ptr);
+    const ga = kernels.GdpArgs{ .log_rows = x.st.limits.log_rows, .eps = c.norm_eps, .h_num = h_loc };
 
     if (sc.gdp_chunk_ok and !sc.force_seq_gdp) {
-        const ca = round.gdpChunkArgs(sc.rows, sc.gdp_chunk_slot, c.norm_eps).args;
+        const ca = round.gdpChunkArgs(sc.rows, sc.gdp_chunk_slot, c.norm_eps, h_loc).args;
         try k.gdpChunkMma(s, sc.ref("qkvg"), sc.ref("gdp_chunk_scr"), sc.ref("gdp_u"), g.o_norm, sc.ref("gdp_y"), gst, gw, ca);
     } else if (sc.gdp_commit_nokept) {
-        try k.gdpDec4Commit(s, sc.ref("qkvg"), sc.ref("gdp_u"), g.o_norm, sc.ref("gdp_y"), sc.ref("gseg"), gst, gw, .{
-            .log_rows = x.st.limits.log_rows,
-            .eps = c.norm_eps,
-        });
+        try k.gdpDec4Commit(s, sc.ref("qkvg"), sc.ref("gdp_u"), g.o_norm, sc.ref("gdp_y"), sc.ref("gseg"), gst, gw, ga);
     } else if (sc.rows <= 16) {
-        try k.gdpDec(s, sc.ref("qkvg"), sc.ref("gdp_y"), sc.ref("gseg"), sc.nseg, gst, gw, .{
-            .log_rows = x.st.limits.log_rows,
-            .eps = c.norm_eps,
-        });
+        try k.gdpDec(s, sc.ref("qkvg"), sc.ref("gdp_y"), sc.ref("gseg"), sc.nseg, gst, gw, ga);
     } else {
-        try k.gdpRound(s, sc.ref("qkvg"), sc.ref("gdp_gb"), sc.ref("gdp_u"), g.o_norm, sc.ref("gdp_y"), sc.ref("gseg"), sc.nseg, sc.rows, gst, gw, .{
-            .log_rows = x.st.limits.log_rows,
-            .eps = c.norm_eps,
-        });
+        try k.gdpRound(s, sc.ref("qkvg"), sc.ref("gdp_gb"), sc.ref("gdp_u"), g.o_norm, sc.ref("gdp_y"), sc.ref("gseg"), sc.nseg, sc.rows, gst, gw, ga);
     }
 
     switch (g.wo) {
-        .exl3 => |ew| try exl3_k.Ops.dense(k, s, sc.ref("gdp_y"), ew, sc.ref("m_out"), sc.exl3Refs(), sc.rows, c.gdpOutDim(), H),
+        .exl3 => |ew| try exl3_k.Ops.dense(k, s, sc.ref("gdp_y"), ew, sc.ref("m_out"), sc.exl3Refs(), sc.rows, out_loc, H),
         else => try k.denseMat(s, sc.ref("gdp_y"), g.wo, sc.ref("m_out"), sc.ref("lbf11_tmp_a"), false, .{
-            .K = c.gdpOutDim(),
+            .K = out_loc,
             .N = H,
             .rows = sc.rows,
-            .x_stride = c.gdpOutDim(),
+            .x_stride = out_loc,
             .y_stride = H,
         }),
     }
+    try x.tp.allReduceBf16(k, s, sc.ref("m_out"), sc.ref("tp_recv"), sc.tp_recv_bytes, sc.rows * H);
 }
 
 pub fn runDsa(
@@ -107,9 +106,10 @@ pub fn runDsa(
     const sc = x.sc;
     const H = c.hidden;
     const has_ix = (d.indexer != null);
-    const qkv_dim = c.dsaQkvDim();
-    const stride = if (has_ix) c.dsaQkvIxDim() else qkv_dim;
-    const q_dim = c.dsaOutDim();
+    const n_heads_loc = x.m.localAttnHeads();
+    const qkv_dim = x.m.localDsaQkvDim();
+    const stride = if (has_ix) x.m.localDsaQkvIxDim() else qkv_dim;
+    const q_dim = x.m.localDsaQDim();
 
     switch (d.qkv_fused) {
         .exl3 => |ew| {
@@ -147,6 +147,7 @@ pub fn runDsa(
         .splits = splits,
         .qkv_stride = stride,
         .has_ix = @intFromBool(has_ix),
+        .n_heads = n_heads_loc,
     };
 
     const ln_w = if (d.indexer) |*ix| ix.k_norm_w else sc.ref("dsa_qkv");
@@ -174,20 +175,16 @@ pub fn runDsa(
             .x_stride = H,
             .y_stride = c.ix_heads,
         });
-        var rb: u32 = 0;
-        while (rb < rows) {
-            const sub_r = @min(sc.ix_rows_max, rows - rb);
-            var sub_a = dsa_args;
-            sub_a.rows = sub_r;
-            sub_a.row_base = rb;
-            if (sc.nseg == 1 and rows >= 17 and sub_r >= 16 and !sc.graph_mode) {
-                try k.dsaIxScoresMma(s, sc.ref("ix_q"), sc.ref("ix_w"), Ref.fromBuf(ix_cache), mrows, sc.ref("ix_scores"), active_len, sub_a);
-            } else {
-                try k.dsaIxScores(s, sc.ref("ix_q"), sc.ref("ix_w"), Ref.fromBuf(ix_cache), mrows, sc.ref("ix_scores"), active_len, sub_a);
-            }
-            try k.dsaIxTopk(s, sc.ref("ix_scores"), mrows, sc.ref("topk_idx"), sub_a);
-            rb += sub_r;
-        }
+        const refs = seq_ops.IxRefs{
+            .q_ix = sc.ref("ix_q"),
+            .w_ix = sc.ref("ix_w"),
+            .ix_cache = Ref.fromBuf(ix_cache),
+            .mrows = mrows,
+            .scores = sc.ref("ix_scores"),
+            .topk_idx = sc.ref("topk_idx"),
+        };
+        const mma = (sc.nseg == 1 and rows >= 17 and !sc.graph_mode);
+        try seq_ops.Ops.dsaIxSelect(k, s, refs, active_len, rows, sc.ix_rows_max, mma, dsa_args);
     };
 
     if (use_prefill_mma) {
@@ -209,6 +206,7 @@ pub fn runDsa(
             .y_stride = H,
         }),
     }
+    try x.tp.allReduceBf16(k, s, sc.ref("m_out"), sc.ref("tp_recv"), sc.tp_recv_bytes, rows * H);
 }
 
 pub fn runDenseFfn(x: Ctx, s: Stream, df: *const weights.DenseFfn, rows: u32) !void {
@@ -218,23 +216,26 @@ pub fn runDenseFfn(x: Ctx, s: Stream, df: *const weights.DenseFfn, rows: u32) !v
     if (df.w1 == .exl3 or df.w2 == .exl3) {
         if (df.w1 != .exl3 or df.w2 != .exl3) return error.MixedExl3FfnPair;
         try exl3_k.Ops.denseFfn(k, s, sc.ref("x_ffn"), df.w1.exl3, df.w2.exl3, sc.ref("f_out"), sc.exl3Refs(), sc.ref("dense_act"), rows, c.clamp_scale);
+        try x.tp.allReduceBf16(k, s, sc.ref("f_out"), sc.ref("tp_recv"), sc.tp_recv_bytes, rows * c.hidden);
         return;
     }
+    const di_loc = x.m.localDenseInter();
     try k.denseMat(s, sc.ref("x_ffn"), df.w1, sc.ref("dense_act"), sc.ref("lbf11_tmp_a"), false, .{
         .K = c.hidden,
-        .N = c.dense_inter,
+        .N = di_loc,
         .rows = rows,
         .x_stride = c.hidden,
-        .y_stride = c.dense_inter,
+        .y_stride = di_loc,
         .clamp_scale = c.clamp_scale,
     });
     try k.denseMat(s, sc.ref("dense_act"), df.w2, sc.ref("f_out"), sc.ref("lbf11_tmp_a"), false, .{
-        .K = c.dense_inter,
+        .K = di_loc,
         .N = c.hidden,
         .rows = rows,
-        .x_stride = c.dense_inter,
+        .x_stride = di_loc,
         .y_stride = c.hidden,
     });
+    try x.tp.allReduceBf16(k, s, sc.ref("f_out"), sc.ref("tp_recv"), sc.tp_recv_bytes, rows * c.hidden);
 }
 
 pub fn runMoeRouted(x: Ctx, s: Stream, m: *const weights.Moe, rows: u32, bi: ?u32) !void {
@@ -338,27 +339,29 @@ pub fn runMoeShared(x: Ctx, s: Stream, m: *const weights.Moe, rows: u32) !void {
     const k = x.k;
     const sc = x.sc;
     const H = c.hidden;
-    const I = c.moe_inter;
     if (m.shared_w1 == .exl3 or m.shared_w2 == .exl3) {
         if (m.shared_w1 != .exl3 or m.shared_w2 != .exl3) return error.MixedExl3FfnPair;
         try exl3_k.Ops.denseFfn(k, s, sc.ref("x_ffn"), m.shared_w1.exl3, m.shared_w2.exl3, sc.ref("s_out"), sc.exl3Refs(), sc.ref("sh_act"), rows, c.clamp_scale);
+        try x.tp.allReduceBf16(k, s, sc.ref("s_out"), sc.ref("tp_recv"), sc.tp_recv_bytes, rows * H);
         return;
     }
+    const I_loc = x.m.localSharedInter();
     try k.denseMat(s, sc.ref("x_ffn"), m.shared_w1, sc.ref("sh_act"), sc.ref("lbf11_tmp_a"), false, .{
         .K = H,
-        .N = I,
+        .N = I_loc,
         .rows = rows,
         .x_stride = H,
-        .y_stride = I,
+        .y_stride = I_loc,
         .clamp_scale = c.clamp_scale,
     });
     try k.denseMat(s, sc.ref("sh_act"), m.shared_w2, sc.ref("s_out"), sc.ref("lbf11_tmp_a"), false, .{
-        .K = I,
+        .K = I_loc,
         .N = H,
         .rows = rows,
-        .x_stride = I,
+        .x_stride = I_loc,
         .y_stride = H,
     });
+    try x.tp.allReduceBf16(k, s, sc.ref("s_out"), sc.ref("tp_recv"), sc.tp_recv_bytes, rows * H);
 }
 
 pub fn runMoe(x: Ctx, s: Stream, m: *const weights.Moe, rows: u32, bi: ?u32) !void {

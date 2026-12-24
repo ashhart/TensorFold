@@ -44,7 +44,7 @@ fn benchPrompt(
     {
         const prev = [_]u32{plain_out[0]};
         try sc.load(state, &.{.{ .slot = 0, .rows = 1, .commit = true }}, &prev, stream);
-        try graphs.runTargetDecode1(model, k, state, sc, stream, true, null);
+        try graphs.runTargetDecode1(model, k, state, sc, stream, true, null, .{});
         try stream.synchronize();
         state.advance(0, 1, true, 1);
         try sc.tokens.download(0, std.mem.asBytes(&plain_out[1]));
@@ -54,7 +54,7 @@ fn benchPrompt(
     for (2..decode_tokens) |step_i| {
         const prev = [_]u32{plain_out[step_i - 1]};
         try sc.load(state, &.{.{ .slot = 0, .rows = 1, .commit = true }}, &prev, stream);
-        try graphs.runTargetDecode1(model, k, state, sc, stream, true, null);
+        try graphs.runTargetDecode1(model, k, state, sc, stream, true, null, .{});
         const tok_dst = sc.h_tokens.slice(u32)[0..1];
         try sc.d.check(sc.d.api.cuMemcpyDtoHAsync_v2(tok_dst.ptr, sc.tokens.ptr, 4, stream.handle), "cuMemcpyDtoHAsync");
         try stream.synchronize();
@@ -93,7 +93,7 @@ fn benchPrompt(
             const pmr = sc.h_mtp_mrows.slice(nc.kernels.DsaRow)[0..plen];
             for (0..plen) |i| pmr[i] = .{ .slot = 0, .pos = @intCast(i) };
             try sc.uploadMtpMeta(mtp_prefill_ids, pmr, stream);
-            try nc.forward.encodeMtpEx(model, k, state, sc, stream, sc.ref("mtp_sync_ids"), sc.ref("h_final"), sc.ref("mtp_mrows"), sc.ref("mtp_h_out"), sc.ref("ids").at(4), plen, plen - 1);
+            try nc.forward.encodeMtpEx(model, k, state, sc, stream, sc.ref("mtp_sync_ids"), sc.ref("h_final"), sc.ref("mtp_mrows"), sc.ref("mtp_h_out"), sc.ref("ids").at(4), plen, plen - 1, .{});
             if (plen > 1) {
                 try sc.mtp_h_out.copyFrom(0, try sc.mtp_h_out.at(@as(usize, plen - 1) * H * 2), H * 2, stream.handle);
             }
@@ -117,7 +117,7 @@ fn benchPrompt(
                 try sc.uploadMtpMeta(sync_ids_host[0..prev_sync_rows], mr, stream);
 
                 _ = try sc.loadMeta(state, &.{.{ .slot = 0, .rows = width, .commit = false }}, stream);
-                try graphs.runFusedMtpVerifyEx(model, k, state, sc, stream, prev_sync_rows, depth, mtp_pos);
+                try graphs.runFusedMtpVerifyEx(model, k, state, sc, stream, prev_sync_rows, depth, mtp_pos, .{});
 
                 const drafted = sc.h_ids.slice(u32)[0..width];
                 const preds = sc.h_tokens.slice(u32)[0..width];
@@ -195,7 +195,7 @@ fn benchPrompt(
             defer gpa.free(init_ids);
             for (0..plen - 1) |i| init_ids[i] = prompt_ids[i + 1];
             init_ids[plen - 1] = t0;
-            var plan = try nc.tree_draft.absorbAndDraftTree(model, k, state, sc, stream, 0, init_ids, 0, tcfg, graphs);
+            var plan = try nc.tree_draft.absorbAndDraftTree(model, k, state, sc, stream, 0, init_ids, 0, tcfg, graphs, .{});
             var mtp_pos: u32 = plen;
 
             var n_emit: u32 = 1;
@@ -217,7 +217,7 @@ fn benchPrompt(
                 }
                 const base_pos = state.streams[0].pos;
                 try sc.loadTree(state, 0, w_toks[0..w_rows], w_pars[0..w_rows], stream);
-                try graphs.runVerifySingle(model, k, state, sc, stream, w_rows, true, null);
+                try graphs.runVerifySingle(model, k, state, sc, stream, w_rows, true, null, .{});
                 try saved_h.copyFrom(0, sc.h_final.ptr, w_rows * H_sz * 2, stream.handle);
 
                 const preds = sc.h_tokens.slice(u32)[0..w_rows];
@@ -265,7 +265,7 @@ fn benchPrompt(
                     for (0..p_len) |j| {
                         try sc.h_final.copyFrom(j * H_sz * 2, saved_h.ptr + @as(usize, path[j]) * H_sz * 2, H_sz * 2, stream.handle);
                     }
-                    plan = try nc.tree_draft.absorbAndDraftTree(model, k, state, sc, stream, 0, follow[0..p_len], mtp_pos, tcfg, graphs);
+                    plan = try nc.tree_draft.absorbAndDraftTree(model, k, state, sc, stream, 0, follow[0..p_len], mtp_pos, tcfg, graphs, .{});
                     mtp_pos += @intCast(p_len);
                 }
             }
@@ -325,7 +325,7 @@ fn benchPrompt(
             w_toks[0] = cur_pending;
             for (0..slots_d) |i| w_toks[i + 1] = if (h_seq[i + 1] < model.c.vocab) h_seq[i + 1] else 0;
             try sc.load(state, &.{.{ .slot = 0, .rows = n_blk, .commit = false }}, w_toks[0..n_blk], stream);
-            try graphs.runVerifySingle(model, k, state, sc, stream, n_blk, true, tc);
+            try graphs.runVerifySingle(model, k, state, sc, stream, n_blk, true, tc, .{});
             const preds = sc.h_tokens.slice(u32)[0..n_blk];
             try sc.d.check(sc.d.api.cuMemcpyDtoHAsync_v2(preds.ptr, sc.tokens.ptr, n_blk * 4, stream.handle), "cuMemcpyDtoHAsync");
             try stream.synchronize();
@@ -409,7 +409,7 @@ pub fn main(init: std.process.Init) !void {
 
     var state = try nc.state.State.init(gpa, &driver, model.c, .{ .slots = 1, .log_rows = 16, .max_ctx = 16384 }, model.mtp != null);
     defer state.deinit();
-    var sc = try nc.round.Scratch.initEx(&driver, &model.c, 2048, 16384, model.has_exl3);
+    var sc = try nc.round.Scratch.initEx(&driver, &model.c, 2048, 16384, 1, model.has_exl3);
     defer sc.deinit();
     var graphs = nc.forward.GraphCache{ .enabled = true };
     defer graphs.deinit();
@@ -501,6 +501,7 @@ pub fn main(init: std.process.Init) !void {
             null,
             @intCast(prompt.len),
             @intCast(prompt.len - 1),
+            .{},
         );
         const last_h = sc.ref("mtp_h_out").at((prompt.len - 1) * H * 2);
         try k.dense(stream, last_h, model.head.lm_head_lo, sc.ref("logits"), true, .{

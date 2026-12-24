@@ -160,15 +160,18 @@ pub fn Namespace(comptime S: flashnext_geom.Shape, comptime Tri: type) type {
             part_seq: ?cuda.DeviceBuffer = null,
             part_kv: ?cuda.DeviceBuffer = null,
             part_draft: ?cuda.DeviceBuffer = null,
-            /// Kept states its current prompt chunk fills on the way, until the cache takes them
-            prepared: [prompt.batch.max_marks]?*snap.Snap = .{ null, null },
+            prepared: [prompt.batch.max_marks]?*snap.Snap = .{ null, null }, // kept states its chunk fills on the way
             shared: @import("cuda_lanes_share.zig").NS(S).Lane = .{}, // TF_KV_SHARE: its marks, resume, states kept
+            first_pick: u32 = 0,
+            first: ?LogRow = null, // the first token's pick and its row (none without logprobs)
         };
         const Parts = @import("cuda_lane_parts.zig").Parts;
         const seq_parts = @import("cuda_seq_parts.zig").NS(S);
         const Ops = mtp.Ops(Tri);
         const snaps = @import("cuda_lanes_snap.zig").NS(S).Snaps(Cuda);
         const shares = @import("cuda_lanes_share.zig").NS(S).Share(Cuda);
+        const logprobs = @import("cuda_lanes_logprobs.zig");
+        const LogRow = logprobs.LogRow; // a token's log probability row
         pub const Cuda = struct {
             gpa: std.mem.Allocator,
             context: usize,
@@ -192,17 +195,17 @@ pub fn Namespace(comptime S: flashnext_geom.Shape, comptime Tri: type) type {
             parts: Parts = .{},
             /// A round's scores, every row [round_streams, vocab] bf16.
             logits: cuda.DeviceBuffer,
+            greedy_best: ?@import("cuda_greedy_best.zig").NS(S).Best = null,
             drawn: [ring]u32 = undefined,
             next: u64 = 0,
             /// --slide: the pocket's layout, from config.json at load.
             lay: living.Layout = undefined,
             kv: kvl.State = .{},
             pens: pens.Rows = .{}, // presence and frequency penalties' device staging (cuda_penalties.zig)
-
+            lp: ?*logprobs.State = null, // the logprob rows' module and buffers, made at the first ask
             pub fn tri(self: *Cuda) Tri {
                 return .{ .set = if (self.set) |*x| x else null, .own = &self.glue, .s = self.stream };
             }
-
             pub fn ops(self: *Cuda) Ops {
                 return .{ .e = self.engine, .tri = self.tri(), .h = self.head.?, .main = if (self.ranks != null) .{
                     .ptr = self,
@@ -211,17 +214,14 @@ pub fn Namespace(comptime S: flashnext_geom.Shape, comptime Tri: type) type {
                     .rollback = mainRollback,
                 } else null };
             }
-
             fn mainForward(ptr: *anyopaque, q: *prompt.Seq, ids: []const u32, hooks: prompt.batch.Hooks) anyerror!void {
                 const self = of(ptr);
                 return self.ranks.?.forward(Tri, self.tri(), q, ids, hooks);
             }
-
             fn mainVerify(ptr: *anyopaque, q: *prompt.Seq, d: *mtp.Draft, ids: []const u32) anyerror!void {
                 const self = of(ptr);
                 return self.ranks.?.verify(Tri, self.tri(), q, d, ids);
             }
-
             fn mainRollback(ptr: *anyopaque, q: *prompt.Seq, d: *mtp.Draft, keep: usize) anyerror!void {
                 const self = of(ptr);
                 return self.ranks.?.keep(Tri, self.tri(), q, d, keep);
@@ -232,20 +232,22 @@ pub fn Namespace(comptime S: flashnext_geom.Shape, comptime Tri: type) type {
                     .prefill = prefillFn,
                     .prefill_step = prefillStepFn,
                     .cancel_prefill = cancelPrefillFn,
-                    .first = firstFn,
+                    .first = logprobs.NS(S, Cuda).firstFn,
                     .queue = queueFn,
                     .read = readFn,
                     .verify = verifyFn,
                     .keep = keepFn,
                     .draft = draftFn,
                     .release = releaseFn,
+                    .first_row = logprobs.NS(S, Cuda).firstRowFn,
                     .tree = treeFn,
                     .probabilities = probabilitiesFn,
                     .score = @import("cuda_score.zig").NS(S).Hook(Cuda, Tri).call,
-                    .first_masked = firstMaskedFn,
+                    .first_masked = logprobs.NS(S, Cuda).firstMaskedFn,
                 };
                 const ranked_table = comptime @import("cuda_score.zig").NS(S).withoutScore(scoring_table);
-                return .{ .ptr = self, .warm_images = false, .proposal_head = if (self.head) |h| &h.service else null, .first_before_draft = mtp.firstEarly(), .penalties = pens.offered(self.ranks != null), .vtable = if (self.ranks == null) &scoring_table else &ranked_table };
+                const bare = comptime logprobs.NS(S, Cuda).withoutFirstRow(scoring_table); // C1: DFlash2 refuses logprobs at admission
+                return .{ .ptr = self, .warm_images = false, .proposal_head = if (self.head) |h| &h.service else null, .first_before_draft = mtp.firstEarly(), .penalties = pens.offered(self.ranks != null), .vtable = if (self.dflash != null) (if (self.ranks == null) &bare else &comptime @import("cuda_score.zig").NS(S).withoutScore(bare)) else (if (self.ranks == null) &scoring_table else &ranked_table) };
             }
 
             /// With the head: chains of up to 16 rows cut by its confidence; with DFlash2: block-8 (7 parallel drafts).
@@ -254,7 +256,7 @@ pub fn Namespace(comptime S: flashnext_geom.Shape, comptime Tri: type) type {
                 return lane_costs.facts(self.head != null, lane_costs.pricesOn(), if (self.prices) |*p| p else null, self.depth, self.depth_greedy, lanes_draft.batchHeads());
             }
 
-            fn take(self: *Cuda, token: u32) u64 {
+            pub fn take(self: *Cuda, token: u32) u64 {
                 const h = self.next;
                 self.drawn[h % ring] = token;
                 self.next += 1;
@@ -269,7 +271,7 @@ pub fn Namespace(comptime S: flashnext_geom.Shape, comptime Tri: type) type {
             }
 
             /// The token after seq.logits' row at `position`, after penalties and `mask` (`w`: a plain round's).
-            fn tokenAt(self: *Cuda, seq: *prompt.Seq, s: *lanes.Stream, position: u64, mask: []const u32, w: ?be.Window) !u32 {
+            pub fn tokenAt(self: *Cuda, seq: *prompt.Seq, s: *lanes.Stream, position: u64, mask: []const u32, w: ?be.Window) !u32 {
                 const penalized = s.penalties.active();
                 if (s.sampling == null and mask.len == 0 and !penalized) return prompt.argmax(seq.logits);
                 const row = try self.gpa.alloc(u16, prompt.vocabulary);
@@ -389,8 +391,10 @@ pub fn Namespace(comptime S: flashnext_geom.Shape, comptime Tri: type) type {
             own.parts.deinit(own.gpa);
             own.engine.round_graph.clear();
             own.pens.deinit(own.gpa);
+            if (own.greedy_best) |*gb| gb.deinit();
             own.logits.free();
             if (own.dflash) |df| df.deinit();
+            if (own.lp) |lp| lp.deinit(own.gpa);
             if (own.head) |h| h.deinit();
             if (own.vision) |v| v.deinit();
             if (own.ranks) |r| r.deinit();
@@ -437,21 +441,6 @@ pub fn Namespace(comptime S: flashnext_geom.Shape, comptime Tri: type) type {
 
         fn cancelPrefillFn(ptr: *anyopaque, s: *lanes.Stream) !void {
             if (of(ptr).lanes.getPtr(s)) |l| if (l.filled) |at| s.keepInterruptedPrefill(@intCast(at));
-        }
-
-        fn firstFn(ptr: *anyopaque, s: *lanes.Stream, position: u64) anyerror!u64 {
-            const self = of(ptr);
-            const l = try self.lane(s);
-            if (l.filled != null or position != l.seq.fed) return error.PositionMismatch;
-            return self.take(try self.tokenAt(&l.seq, s, position, &.{}, null));
-        }
-
-        /// The first token drawn among `mask`'s allowed tokens (structured output), from the prompt's last row.
-        fn firstMaskedFn(ptr: *anyopaque, s: *lanes.Stream, position: u64, mask: []const u32) anyerror!u64 {
-            const self = of(ptr);
-            const l = try self.lane(s);
-            if (l.filled != null or position != l.seq.fed) return error.PositionMismatch;
-            return self.take(try self.tokenAt(&l.seq, s, position, mask, null));
         }
 
         fn queueFn(_: *anyopaque, _: *lanes.Stream, _: be.Feed, _: u64) anyerror!u64 {
@@ -502,13 +491,19 @@ pub fn Namespace(comptime S: flashnext_geom.Shape, comptime Tri: type) type {
             }
             const env_rows = try @import("sys").environment.read(usize, "TF_FLASHNEXT_WINDOW_ROWS", mtp.round_rows);
             const cap = @min(@min(env_rows, mtp.round_rows), self.engine.chunk);
-            try @import("cuda_lanes_verify.zig").NS(S).windows(self, windows, out, drafted[0..held], row_ids, cap);
+            const lp_hook = try logprobs.NS(S, Cuda).hookFor(self, out);
+            try @import("cuda_lanes_verify.zig").NS(S).windows(self, windows, out, drafted[0..held], row_ids, cap, lp_hook);
+            if (lp_hook == null and plain == 1 and self.ranks == null and seqs[0].media == null and self.engine.pockets.mask() == 0) {
+                out[at_window[0]].sampled[0] = try @import("cuda_greedy_best.zig").NS(S).plainOne(Tri, self, seqs[0], ids[0..1], windows[at_window[0]]);
+                return;
+            }
             var at: usize = 0;
             while (at < plain) : (at += round_streams) {
                 const n = @min(round_streams, plain - at);
                 if (self.ranks) |r| try r.round(Tri, self.tri(), seqs[at..][0..n], ids[at..][0..n], self.logits.ptr) else try self.engine.round(Tri, self.tri(), seqs[at..][0..n], ids[at..][0..n], self.logits.ptr);
+                try logprobs.NS(S, Cuda).plainBatch(self, windows, out, seqs, at_window, at, n, lp_hook != null);
             }
-            for (seqs[0..plain], at_window[0..plain]) |q, wi| out[wi].sampled[0] = try self.tokenAt(q, windows[wi].stream, windows[wi].positions[0], windows[wi].masks, windows[wi]);
+            if (lp_hook != null) try logprobs.NS(S, Cuda).readBack(self, windows, out);
         }
 
         /// Each window keeps its first rows (a chain's prefix): the DeltaNet states replayed over them alone.

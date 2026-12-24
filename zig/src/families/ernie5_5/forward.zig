@@ -523,13 +523,13 @@ pub fn moeShared(k: Kernels, x: MoeKernels, s: cuda.Stream, c: *const Config, w:
 }
 
 /// The pairs' experts [first, first + count) from `picks` (others skipped): SiTU's up and the fp32 down into b.y.
-fn routed(x: MoeKernels, s: cuda.Stream, c: *const Config, w: *const weights.Moe, first: usize, count: usize, picks: u64, b: MoeBufs, n: usize) !void {
+pub fn routed(x: MoeKernels, s: cuda.Stream, c: *const Config, w: *const weights.Moe, first: usize, count: usize, picks: u64, b: MoeBufs, n: usize) !void {
     const pairs = n * c.moe.topk;
     if (w.tfq6Part(first, count)) |l| {
         // TFQ v6's softcap mode applies SiTU to bf16 g and u, then writes the routed act to b.up.
         const t = x.tfq orelse return error.NoTfq6Kernels;
         const m = c.moe;
-        return cuda.tfq6.moe_rt.launchMoe(t, s, l, b.lat, m.latent, picks, m.topk, b.y, m.topk, n, m.topk, .swiglu_softcap, @floatCast(c.situ_beta), @floatCast(c.situ_linear_beta), false, true, .{ .ptr = b.up, .elements = pairs * @as(usize, m.inter), .fp32 = routed_act_fp32 });
+        return cuda.tfq6.moe_rt.launchMoe(t, s, l, b.lat, m.latent, picks, m.topk, b.y, m.topk, n, m.topk, .swiglu_softcap, @floatCast(c.situ_beta), @floatCast(c.situ_linear_beta), false, true, .{ .ptr = b.up, .elements = pairs * @as(usize, m.inter), .fp32 = routed_act_fp32, .prompt32 = t.moe_prompt32 });
     }
     const view = w.view(c, first, count);
     const tile = cuda.experts.promptTile(.mxfp4);

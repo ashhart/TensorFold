@@ -152,6 +152,7 @@ pub fn main(init: std.process.Init) !void {
     var skip_serial = false;
     var oracle_only = false;
     var do_profile = false;
+    var check_wide_exact = false;
 
     var pos_idx: usize = 0;
     while (args_it.next()) |arg| {
@@ -169,6 +170,8 @@ pub fn main(init: std.process.Init) !void {
             oracle_only = true;
         } else if (std.mem.eql(u8, arg, "--profile")) {
             do_profile = true;
+        } else if (std.mem.eql(u8, arg, "--check-wide-exact")) {
+            check_wide_exact = true;
         } else {
             switch (pos_idx) {
                 0 => model_dir = arg,
@@ -185,6 +188,7 @@ pub fn main(init: std.process.Init) !void {
     defer drv.close();
     var ctx = try cuda.Context.init(&drv, 0);
     defer ctx.deinit();
+    if (check_wide_exact) return @import("cuda_wide_exact.zig").run(a, io, &drv, model_dir, draft_dir);
     var stream = try cuda.Stream.init(&drv, false);
     defer stream.deinit();
 
@@ -378,16 +382,20 @@ pub fn main(init: std.process.Init) !void {
         // Time 30 graphed df_draft replays (pure GPU)
         try drafter.runDraft(stream, &wts, 0, 100, 16, eng.sc.ids, eng.sc.positions, true);
         try stream.synchronize();
+        const key_df: mg.dflash2.DraftGraphKey = .{ .slot = 0, .verify_ids = eng.sc.ids, .verify_pos = eng.sc.positions, .use_tree = false };
+        const df_entry = drafter.draft_graphs.find(key_df).?;
         t0 = std.Io.Clock.awake.now(io);
-        for (0..30) |_| try drafter.draft_graph.?.launchOn(stream);
+        for (0..30) |_| try df_entry.exec.launchOn(stream);
         try stream.synchronize();
         const df_pure_ms = elapsedMs(io, t0) / 30.0;
 
         // Time 30 graphed df_ctx(9 rows) replays (pure GPU)
         try drafter.encodeContextUpdate(stream, 0, 9, eng.sc.positions);
         try stream.synchronize();
+        const key_ctx: mg.dflash2.CtxGraphKey = .{ .slot = 0, .row_off = 0, .rows = 9, .pos_dev = eng.sc.positions };
+        const ctx_entry = drafter.ctx_graphs.find(key_ctx).?;
         t0 = std.Io.Clock.awake.now(io);
-        for (0..30) |_| try drafter.ctx_graphs[8].?.launchOn(stream);
+        for (0..30) |_| try ctx_entry.exec.launchOn(stream);
         try stream.synchronize();
         const ctx9_ms = elapsedMs(io, t0) / 30.0;
 

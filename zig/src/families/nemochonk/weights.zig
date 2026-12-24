@@ -33,7 +33,10 @@ pub const WideConn = struct {
 
 pub const Gdp = struct {
     qkvg_fused: DenseWeight, // [18528, 3072] exact BF16 (q|k|v|g|decay|beta)
+    qkvg_exl3: ?kernels.Exl3DenseWeight = null, // optional 4.0/3.0 bpw EXL3 (q|k|v|g)
+    db_bf16: ?DenseWeight = null, // optional verbatim BF16 (decay|beta) when qkvg_exl3 != null
     wo: DenseWeight, // [3072, 1536] exact BF16
+    wo_exl3: ?kernels.Exl3DenseWeight = null,
     conv_q: Ref, // [3072, 4] BF16
     conv_k: Ref, // [9216, 4] BF16
     conv_v: Ref, // [4608, 4] BF16
@@ -53,13 +56,18 @@ pub const Indexer = struct {
 
 pub const Dsa = struct {
     qkv_fused: DenseWeight, // [4736, 3072] (with ix_wk) or [4608, 3072] exact BF16
+    qkv_exl3: ?kernels.Exl3DenseWeight = null, // optional 4.0/3.0 bpw EXL3 (q|k|v)
+    ix_wk_bf16: ?DenseWeight = null, // optional verbatim BF16 indexer wk when qkv_exl3 != null
     wo: DenseWeight, // [3072, 4096] exact BF16
+    wo_exl3: ?kernels.Exl3DenseWeight = null,
     indexer: ?Indexer = null,
 };
 
 pub const DenseFfn = struct {
     w1: DenseWeight, // [12288, 3072] exact BF16
     w2: DenseWeight, // [3072, 12288] exact BF16
+    w1_exl3: ?kernels.Exl3DenseWeight = null,
+    w2_exl3: ?kernels.Exl3DenseWeight = null,
 };
 
 pub const Moe = struct {
@@ -74,12 +82,15 @@ pub const Moe = struct {
     up_proj: DenseWeight, // [3072, 768] exact BF16
     shared_w1: DenseWeight, // [4096, 3072] exact BF16
     shared_w2: DenseWeight, // [3072, 4096] exact BF16
-    table: mtl.Buffer, // ExpertPtrs[512] in Private+Untracked GPU memory
+    shared_w1_exl3: ?kernels.Exl3DenseWeight = null,
+    shared_w2_exl3: ?kernels.Exl3DenseWeight = null,
+    table: ?mtl.Buffer = null, // ExpertPtrs[512] in Private+Untracked GPU memory (MXFP4)
     slab: ?mtl.Buffer = null, // optional contiguous 16B-aligned Private+Untracked MXFP4 slab
     slab_w1s_off: usize = 0,
     slab_w2_off: usize = 0,
     slab_w2s_off: usize = 0,
     comp: ?moe_compact.CompactMoe = null,
+    exl3: ?kernels.Exl3MoeWeight = null, // optional dead-neuron-pruned 4.0/3.0 bpw EXL3 routed experts
 };
 
 pub const Block = struct {
@@ -116,6 +127,8 @@ pub const Mtp = struct {
 const pack = @import("weights_pack.zig");
 const shortlist = @import("weights_shortlist.zig");
 const lbf11_pack = @import("weights_lbf11.zig");
+const exl3_load = @import("weights_exl3.zig");
+const dummy_dense = DenseWeight{ .w = .{ .buf = undefined }, .N = 0, .K = 0 };
 pub const Owned = pack.Owned;
 const Packer = pack.Packer;
 
@@ -182,16 +195,20 @@ fn loadWideConn(src: store.Source, p: *Packer, sub: u32, kind: []const u8, max_f
     };
 }
 
-fn loadDsa(c: *const Config, prefix: []const u8, has_indexer: bool, src: store.Source, p: *Packer) !Dsa {
+fn loadDsa(gpa: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, c: *const Config, prefix: []const u8, has_indexer: bool, src: store.Source, p: *Packer, has_exl3: *bool) !Dsa {
     var b: [160]u8 = undefined;
+    var bs: [4][160]u8 = undefined;
     const H = c.hidden;
     const q_dim = c.attn_heads * c.head_dim;
     const kv_dim = c.kv_heads * c.head_dim;
-
-    const wq = try src.get(try fmt(&b, "{s}.attention.wq.weight", .{prefix}), .bf16, &.{ q_dim, H });
-    const wk = try src.get(try fmt(&b, "{s}.attention.wk.weight", .{prefix}), .bf16, &.{ kv_dim, H });
-    const wv = try src.get(try fmt(&b, "{s}.attention.wv.weight", .{prefix}), .bf16, &.{ kv_dim, H });
-    const wo = try src.get(try fmt(&b, "{s}.attention.wo.weight", .{prefix}), .bf16, &.{ H, q_dim });
+    const sq = try fmt(&bs[0], "{s}.attention.wq", .{prefix});
+    const sk = try fmt(&bs[1], "{s}.attention.wk", .{prefix});
+    const sv = try fmt(&bs[2], "{s}.attention.wv", .{prefix});
+    const so = try fmt(&bs[3], "{s}.attention.wo", .{prefix});
+    const qkv_exl3 = try exl3_load.tryLoadFusedDense(gpa, device, queue, src, p, &.{ sq, sk, sv }, &.{ q_dim, kv_dim, kv_dim }, H);
+    const wo_exl3 = try exl3_load.tryLoadDense(gpa, device, queue, src, p, so, H, q_dim);
+    if (qkv_exl3 != null or wo_exl3 != null) has_exl3.* = true;
+    const wo_w = if (wo_exl3 == null) try p.one(try src.get(try fmt(&b, "{s}.attention.wo.weight", .{prefix}), .bf16, &.{ H, q_dim })) else dummy_dense;
 
     if (has_indexer) {
         const qin_w = try src.get(try fmt(&b, "{s}.attention.indexer.q_input_norm.weight", .{prefix}), .bf16, &.{H});
@@ -201,9 +218,18 @@ fn loadDsa(c: *const Config, prefix: []const u8, has_indexer: bool, src: store.S
         const kn_w = try src.get(try fmt(&b, "{s}.attention.indexer.k_norm.weight", .{prefix}), .bf16, &.{c.ix_dim});
         const kn_b = try src.get(try fmt(&b, "{s}.attention.indexer.k_norm.bias", .{prefix}), .bf16, &.{c.ix_dim});
         const wp = try src.get(try fmt(&b, "{s}.attention.indexer.weights_proj.weight", .{prefix}), .bf16, &.{ c.ix_heads, H });
+        const qkv_w = if (qkv_exl3 == null) blk: {
+            const wq = try src.get(try fmt(&b, "{s}.attention.wq.weight", .{prefix}), .bf16, &.{ q_dim, H });
+            const wk = try src.get(try fmt(&b, "{s}.attention.wk.weight", .{prefix}), .bf16, &.{ kv_dim, H });
+            const wv = try src.get(try fmt(&b, "{s}.attention.wv.weight", .{prefix}), .bf16, &.{ kv_dim, H });
+            break :blk try p.fused(&.{ wq, wk, wv, ix_wk }, H);
+        } else dummy_dense;
         return .{
-            .qkv_fused = try p.fused(&.{ wq, wk, wv, ix_wk }, H),
-            .wo = try p.one(wo),
+            .qkv_fused = qkv_w,
+            .qkv_exl3 = qkv_exl3,
+            .ix_wk_bf16 = if (qkv_exl3 != null) try p.one(ix_wk) else null,
+            .wo = wo_w,
+            .wo_exl3 = wo_exl3,
             .indexer = .{
                 .q_input_norm_w = try p.copyPrivate(qin_w),
                 .q_input_norm_b = try p.copyPrivate(qin_b),
@@ -214,14 +240,18 @@ fn loadDsa(c: *const Config, prefix: []const u8, has_indexer: bool, src: store.S
             },
         };
     }
-    return .{
-        .qkv_fused = try p.fused(&.{ wq, wk, wv }, H),
-        .wo = try p.one(wo),
-    };
+    const qkv_w = if (qkv_exl3 == null) blk: {
+        const wq = try src.get(try fmt(&b, "{s}.attention.wq.weight", .{prefix}), .bf16, &.{ q_dim, H });
+        const wk = try src.get(try fmt(&b, "{s}.attention.wk.weight", .{prefix}), .bf16, &.{ kv_dim, H });
+        const wv = try src.get(try fmt(&b, "{s}.attention.wv.weight", .{prefix}), .bf16, &.{ kv_dim, H });
+        break :blk try p.fused(&.{ wq, wk, wv }, H);
+    } else dummy_dense;
+    return .{ .qkv_fused = qkv_w, .qkv_exl3 = qkv_exl3, .wo = wo_w, .wo_exl3 = wo_exl3 };
 }
 
-fn loadMoe(c: *const Config, prefix: []const u8, has_wide: bool, has_shortcut: bool, src: store.Source, device: mtl.Device, queue: mtl.Queue, p: *Packer, opts: LoadOptions) !Moe {
+fn loadMoe(gpa: std.mem.Allocator, c: *const Config, prefix: []const u8, has_wide: bool, has_shortcut: bool, src: store.Source, device: mtl.Device, queue: mtl.Queue, p: *Packer, opts: LoadOptions, has_exl3: *bool) !Moe {
     var b: [160]u8 = undefined;
+    var bs: [2][160]u8 = undefined;
     const H = c.hidden;
     const L = c.latent;
     const I = c.moe_inter;
@@ -236,76 +266,76 @@ fn loadMoe(c: *const Config, prefix: []const u8, has_wide: bool, has_shortcut: b
     const dp = try src.get(try fmt(&b, "{s}.routed_expert_down_proj.weight", .{prefix}), .bf16, &.{ L, H });
     const en = try p.copyPrivate(try src.get(try fmt(&b, "{s}.routed_expert_norm.weight", .{prefix}), .bf16, &.{L}));
     const up = try src.get(try fmt(&b, "{s}.routed_expert_up_proj.weight", .{prefix}), .bf16, &.{ H, L });
-    const sw1 = try src.get(try fmt(&b, "{s}.shared_experts.w1.weight", .{prefix}), .bf16, &.{ I, H });
-    const sw2 = try src.get(try fmt(&b, "{s}.shared_experts.w2.weight", .{prefix}), .bf16, &.{ H, I });
+    const sw1_exl3 = try exl3_load.tryLoadDense(gpa, device, queue, src, p, try fmt(&bs[0], "{s}.shared_experts.w1", .{prefix}), I, H);
+    const sw2_exl3 = try exl3_load.tryLoadDense(gpa, device, queue, src, p, try fmt(&bs[1], "{s}.shared_experts.w2", .{prefix}), H, I);
+    try exl3_load.validateFfnPair(sw1_exl3 != null, sw2_exl3 != null);
+    const sw1_w = if (sw1_exl3 == null) try p.one(try src.get(try fmt(&b, "{s}.shared_experts.w1.weight", .{prefix}), .bf16, &.{ I, H })) else dummy_dense;
+    const sw2_w = if (sw2_exl3 == null) try p.one(try src.get(try fmt(&b, "{s}.shared_experts.w2.weight", .{prefix}), .bf16, &.{ H, I })) else dummy_dense;
+    const moe_exl3 = try exl3_load.tryLoadMoe(gpa, device, queue, c, prefix, src, p);
+    if (sw1_exl3 != null or sw2_exl3 != null or moe_exl3 != null) has_exl3.* = true;
 
-    const table_bytes = @as(usize, E) * @sizeOf(kernels.ExpertPtrs);
-    const staging = try device.buffer(table_bytes, mtl.ResourceOptions.shared);
-    errdefer staging.deinit();
-    const rows = staging.slice(kernels.ExpertPtrs, E);
+    var table: ?mtl.Buffer = null;
+    errdefer if (table) |tb| tb.deinit();
     var slab: ?mtl.Buffer = null;
     var slab_w1s_off: usize = 0;
     var slab_w2_off: usize = 0;
     var slab_w2s_off: usize = 0;
     var comp: ?moe_compact.CompactMoe = null;
-    if (opts.private_experts) {
-        const w1_e: usize = @as(usize, I) * (L / 2);
-        const w1s_e: usize = @as(usize, I) * (L / 32);
-        const w2_e: usize = @as(usize, L) * (I / 2);
-        const w2s_e: usize = @as(usize, L) * (I / 32);
-        slab_w1s_off = @as(usize, E) * w1_e;
-        slab_w2_off = slab_w1s_off + @as(usize, E) * w1s_e;
-        slab_w2s_off = slab_w2_off + @as(usize, E) * w2_e;
-        const sb = try p.owned.allocBuf(device, slab_w2s_off + @as(usize, E) * w2s_e);
-        const base_addr = sb.gpuAddress();
-        slab = sb;
-        for (0..E) |ei| {
-            const e: u32 = @intCast(ei);
-            const w1p = try src.get(try fmt(&b, "{s}.experts.{d}.w1.weight", .{ prefix, e }), .u8, &.{ I, L / 2 });
-            const w1s = try src.get(try fmt(&b, "{s}.experts.{d}.w1.weight_scale", .{ prefix, e }), .u8, &.{ I, L / 32 });
-            const w2p = try src.get(try fmt(&b, "{s}.experts.{d}.w2.weight", .{ prefix, e }), .u8, &.{ L, I / 2 });
-            const w2s = try src.get(try fmt(&b, "{s}.experts.{d}.w2.weight_scale", .{ prefix, e }), .u8, &.{ L, I / 32 });
-            const o1 = ei * w1_e;
-            const o1s = slab_w1s_off + ei * w1s_e;
-            const o2 = slab_w2_off + ei * w2_e;
-            const o2s = slab_w2s_off + ei * w2s_e;
-            try p.blits.append(p.gpa, .{ .src = w1p.ref, .dst = .{ .buf = sb, .off = o1 }, .bytes = w1_e });
-            try p.blits.append(p.gpa, .{ .src = w1s.ref, .dst = .{ .buf = sb, .off = o1s }, .bytes = w1s_e });
-            try p.blits.append(p.gpa, .{ .src = w2p.ref, .dst = .{ .buf = sb, .off = o2 }, .bytes = w2_e });
-            try p.blits.append(p.gpa, .{ .src = w2s.ref, .dst = .{ .buf = sb, .off = o2s }, .bytes = w2s_e });
-            rows[ei] = .{
-                .w1p = base_addr + o1,
-                .w1s = base_addr + o1s,
-                .w2p = base_addr + o2,
-                .w2s = base_addr + o2s,
-            };
-        }
-        try p.flushBlits(queue);
-        if (opts.compact_experts) if (opts.lbf11_k) |lk| {
-            const raw_total = slab_w2s_off + @as(usize, E) * w2s_e;
-            if (try moe_compact.maybeCompact(p.gpa, device, queue, lk, p.owned, c, sb, slab_w1s_off, slab_w2_off, slab_w2s_off, raw_total)) |cm| {
-                comp = cm;
-                slab = null;
-                @memset(rows, .{ .w1p = 0, .w1s = 0, .w2p = 0, .w2s = 0 });
+    if (moe_exl3 == null) {
+        const table_bytes = @as(usize, E) * @sizeOf(kernels.ExpertPtrs);
+        const staging = try device.buffer(table_bytes, mtl.ResourceOptions.shared);
+        var staging_owned = true;
+        errdefer if (staging_owned) staging.deinit();
+        const rows = staging.slice(kernels.ExpertPtrs, E);
+        if (opts.private_experts) {
+            const w1_e: usize = @as(usize, I) * (L / 2);
+            const w1s_e: usize = @as(usize, I) * (L / 32);
+            const w2_e: usize = @as(usize, L) * (I / 2);
+            const w2s_e: usize = @as(usize, L) * (I / 32);
+            slab_w1s_off = @as(usize, E) * w1_e;
+            slab_w2_off = slab_w1s_off + @as(usize, E) * w1s_e;
+            slab_w2s_off = slab_w2_off + @as(usize, E) * w2_e;
+            const sb = try p.owned.allocBuf(device, slab_w2s_off + @as(usize, E) * w2s_e);
+            const base_addr = sb.gpuAddress();
+            slab = sb;
+            for (0..E) |ei| {
+                const e: u32 = @intCast(ei);
+                const w1p = try src.get(try fmt(&b, "{s}.experts.{d}.w1.weight", .{ prefix, e }), .u8, &.{ I, L / 2 });
+                const w1s = try src.get(try fmt(&b, "{s}.experts.{d}.w1.weight_scale", .{ prefix, e }), .u8, &.{ I, L / 32 });
+                const w2p = try src.get(try fmt(&b, "{s}.experts.{d}.w2.weight", .{ prefix, e }), .u8, &.{ L, I / 2 });
+                const w2s = try src.get(try fmt(&b, "{s}.experts.{d}.w2.weight_scale", .{ prefix, e }), .u8, &.{ L, I / 32 });
+                const o1 = ei * w1_e;
+                const o1s = slab_w1s_off + ei * w1s_e;
+                const o2 = slab_w2_off + ei * w2_e;
+                const o2s = slab_w2s_off + ei * w2s_e;
+                try p.blits.append(p.gpa, .{ .src = w1p.ref, .dst = .{ .buf = sb, .off = o1 }, .bytes = w1_e });
+                try p.blits.append(p.gpa, .{ .src = w1s.ref, .dst = .{ .buf = sb, .off = o1s }, .bytes = w1s_e });
+                try p.blits.append(p.gpa, .{ .src = w2p.ref, .dst = .{ .buf = sb, .off = o2 }, .bytes = w2_e });
+                try p.blits.append(p.gpa, .{ .src = w2s.ref, .dst = .{ .buf = sb, .off = o2s }, .bytes = w2s_e });
+                rows[ei] = .{ .w1p = base_addr + o1, .w1s = base_addr + o1s, .w2p = base_addr + o2, .w2s = base_addr + o2s };
             }
-        };
-    } else {
-        for (0..E) |ei| {
-            const e: u32 = @intCast(ei);
-            const w1p = try src.get(try fmt(&b, "{s}.experts.{d}.w1.weight", .{ prefix, e }), .u8, &.{ I, L / 2 });
-            const w1s = try src.get(try fmt(&b, "{s}.experts.{d}.w1.weight_scale", .{ prefix, e }), .u8, &.{ I, L / 32 });
-            const w2p = try src.get(try fmt(&b, "{s}.experts.{d}.w2.weight", .{ prefix, e }), .u8, &.{ L, I / 2 });
-            const w2s = try src.get(try fmt(&b, "{s}.experts.{d}.w2.weight_scale", .{ prefix, e }), .u8, &.{ L, I / 32 });
-            rows[ei] = .{
-                .w1p = w1p.ref.gpuAddress(),
-                .w1s = w1s.ref.gpuAddress(),
-                .w2p = w2p.ref.gpuAddress(),
-                .w2s = w2s.ref.gpuAddress(),
+            try p.flushBlits(queue);
+            if (opts.compact_experts) if (opts.lbf11_k) |lk| {
+                const raw_total = slab_w2s_off + @as(usize, E) * w2s_e;
+                if (try moe_compact.maybeCompact(p.gpa, device, queue, lk, p.owned, c, sb, slab_w1s_off, slab_w2_off, slab_w2s_off, raw_total)) |cm| {
+                    comp = cm;
+                    slab = null;
+                    @memset(rows, .{ .w1p = 0, .w1s = 0, .w2p = 0, .w2s = 0 });
+                }
             };
+        } else {
+            for (0..E) |ei| {
+                const e: u32 = @intCast(ei);
+                const w1p = try src.get(try fmt(&b, "{s}.experts.{d}.w1.weight", .{ prefix, e }), .u8, &.{ I, L / 2 });
+                const w1s = try src.get(try fmt(&b, "{s}.experts.{d}.w1.weight_scale", .{ prefix, e }), .u8, &.{ I, L / 32 });
+                const w2p = try src.get(try fmt(&b, "{s}.experts.{d}.w2.weight", .{ prefix, e }), .u8, &.{ L, I / 2 });
+                const w2s = try src.get(try fmt(&b, "{s}.experts.{d}.w2.weight_scale", .{ prefix, e }), .u8, &.{ L, I / 32 });
+                rows[ei] = .{ .w1p = w1p.ref.gpuAddress(), .w1s = w1s.ref.gpuAddress(), .w2p = w2p.ref.gpuAddress(), .w2s = w2s.ref.gpuAddress() };
+            }
         }
+        table = try p.copyPrivateBuf(staging, table_bytes);
+        staging_owned = false;
     }
-    const table = try p.copyPrivateBuf(staging, table_bytes);
-    errdefer table.deinit();
 
     const gd_fused = try p.fused(&.{ gate, dp }, H);
     return .{
@@ -318,14 +348,17 @@ fn loadMoe(c: *const Config, prefix: []const u8, has_wide: bool, has_shortcut: b
         .down_proj = gd_fused.sliceRows(E, L),
         .expert_norm = en,
         .up_proj = try p.one(up),
-        .shared_w1 = try p.one(sw1),
-        .shared_w2 = try p.one(sw2),
+        .shared_w1 = sw1_w,
+        .shared_w2 = sw2_w,
+        .shared_w1_exl3 = sw1_exl3,
+        .shared_w2_exl3 = sw2_exl3,
         .table = table,
         .slab = slab,
         .slab_w1s_off = slab_w1s_off,
         .slab_w2_off = slab_w2_off,
         .slab_w2s_off = slab_w2s_off,
         .comp = comp,
+        .exl3 = moe_exl3,
     };
 }
 
@@ -350,6 +383,7 @@ pub const Model = struct {
     vision: ?vision.VisionWeights = null,
     owned: Owned,
     owns_all_weights: bool = false,
+    has_exl3: bool = false,
 
     pub fn usesShards(m: *const Model) bool {
         return !m.owns_all_weights;
@@ -390,16 +424,31 @@ pub const Model = struct {
                     const kd = c.gdpKDim();
                     const vd = c.gdpVDim();
                     const od = c.gdpOutDim();
-                    const wq = try src.get(try fmt(&b, "layers.{d}.attention.wq.weight", .{ms}), .bf16, &.{ qd, H });
-                    const wk = try src.get(try fmt(&b, "layers.{d}.attention.wk.weight", .{ms}), .bf16, &.{ kd, H });
-                    const wv = try src.get(try fmt(&b, "layers.{d}.attention.wv.weight", .{ms}), .bf16, &.{ vd, H });
-                    const wg = try src.get(try fmt(&b, "layers.{d}.attention.wo_gate.weight", .{ms}), .bf16, &.{ od, H });
+                    var bs: [5][160]u8 = undefined;
+                    const qkvg_exl3 = try exl3_load.tryLoadFusedDense(gpa, device, queue, src, &packer, &.{
+                        try fmt(&bs[0], "layers.{d}.attention.wq", .{ms}),
+                        try fmt(&bs[1], "layers.{d}.attention.wk", .{ms}),
+                        try fmt(&bs[2], "layers.{d}.attention.wv", .{ms}),
+                        try fmt(&bs[3], "layers.{d}.attention.wo_gate", .{ms}),
+                    }, &.{ qd, kd, vd, od }, H);
+                    const wo_exl3 = try exl3_load.tryLoadDense(gpa, device, queue, src, &packer, try fmt(&bs[4], "layers.{d}.attention.wo", .{ms}), H, od);
+                    if (qkvg_exl3 != null or wo_exl3 != null) m.has_exl3 = true;
                     const wd = try src.get(try fmt(&b, "layers.{d}.attention.w_decay.weight", .{ms}), .bf16, &.{ c.gdp_heads, H });
                     const wb = try src.get(try fmt(&b, "layers.{d}.attention.w_beta.weight", .{ms}), .bf16, &.{ c.gdp_heads * c.gdp_householder, H });
-                    const wo = try src.get(try fmt(&b, "layers.{d}.attention.wo.weight", .{ms}), .bf16, &.{ H, od });
+                    const qkvg_w = if (qkvg_exl3 == null) blk_q: {
+                        const wq = try src.get(try fmt(&b, "layers.{d}.attention.wq.weight", .{ms}), .bf16, &.{ qd, H });
+                        const wk = try src.get(try fmt(&b, "layers.{d}.attention.wk.weight", .{ms}), .bf16, &.{ kd, H });
+                        const wv = try src.get(try fmt(&b, "layers.{d}.attention.wv.weight", .{ms}), .bf16, &.{ vd, H });
+                        const wg = try src.get(try fmt(&b, "layers.{d}.attention.wo_gate.weight", .{ms}), .bf16, &.{ od, H });
+                        break :blk_q try packer.fused(&.{ wq, wk, wv, wg, wd, wb }, H);
+                    } else dummy_dense;
+                    const wo_w = if (wo_exl3 == null) try packer.one(try src.get(try fmt(&b, "layers.{d}.attention.wo.weight", .{ms}), .bf16, &.{ H, od })) else dummy_dense;
                     break :blk .{ .gdp = .{
-                        .qkvg_fused = try packer.fused(&.{ wq, wk, wv, wg, wd, wb }, H),
-                        .wo = try packer.one(wo),
+                        .qkvg_fused = qkvg_w,
+                        .qkvg_exl3 = qkvg_exl3,
+                        .db_bf16 = if (qkvg_exl3 != null) try packer.fused(&.{ wd, wb }, H) else null,
+                        .wo = wo_w,
+                        .wo_exl3 = wo_exl3,
                         .conv_q = try packer.copyPrivate(try src.get(try fmt(&b, "layers.{d}.attention.q_conv1d.weight", .{ms}), .bf16, &.{ qd, c.gdp_conv })),
                         .conv_k = try packer.copyPrivate(try src.get(try fmt(&b, "layers.{d}.attention.k_conv1d.weight", .{ms}), .bf16, &.{ kd, c.gdp_conv })),
                         .conv_v = try packer.copyPrivate(try src.get(try fmt(&b, "layers.{d}.attention.v_conv1d.weight", .{ms}), .bf16, &.{ vd, c.gdp_conv })),
@@ -408,7 +457,7 @@ pub const Model = struct {
                         .o_norm = try packer.copyPrivate(try src.get(try fmt(&b, "layers.{d}.attention.o_norm.weight", .{ms}), .bf16, &.{od})),
                     } };
                 },
-                .dsa => .{ .dsa = try loadDsa(&c, try fmt(&b, "layers.{d}", .{ms}), spec.has_indexer, src, &packer) },
+                .dsa => .{ .dsa = try loadDsa(gpa, device, queue, &c, try fmt(&b, "layers.{d}", .{ms}), spec.has_indexer, src, &packer, &m.has_exl3) },
             };
 
             var fn_ref: ?Ref = null;
@@ -419,18 +468,20 @@ pub const Model = struct {
                     const fs = spec.ffn_sub;
                     fn_ref = try packer.copyPrivate(try src.get(try fmt(&b, "layers.{d}.ffn_norm.weight", .{fs}), .bf16, &.{H}));
                     fc_opt = try loadWideConn(src, &packer, fs, "ffn", c.max_forget);
-                    const w1 = try src.get(try fmt(&b, "layers.{d}.ffn.ffn.w1.weight", .{fs}), .bf16, &.{ c.dense_inter, H });
-                    const w2 = try src.get(try fmt(&b, "layers.{d}.ffn.ffn.w2.weight", .{fs}), .bf16, &.{ H, c.dense_inter });
-                    break :blk .{ .dense = .{
-                        .w1 = try packer.one(w1),
-                        .w2 = try packer.one(w2),
-                    } };
+                    var bs: [2][160]u8 = undefined;
+                    const w1_exl3 = try exl3_load.tryLoadDense(gpa, device, queue, src, &packer, try fmt(&bs[0], "layers.{d}.ffn.ffn.w1", .{fs}), c.dense_inter, H);
+                    const w2_exl3 = try exl3_load.tryLoadDense(gpa, device, queue, src, &packer, try fmt(&bs[1], "layers.{d}.ffn.ffn.w2", .{fs}), H, c.dense_inter);
+                    try exl3_load.validateFfnPair(w1_exl3 != null, w2_exl3 != null);
+                    if (w1_exl3 != null or w2_exl3 != null) m.has_exl3 = true;
+                    const w1_w = if (w1_exl3 == null) try packer.one(try src.get(try fmt(&b, "layers.{d}.ffn.ffn.w1.weight", .{fs}), .bf16, &.{ c.dense_inter, H })) else dummy_dense;
+                    const w2_w = if (w2_exl3 == null) try packer.one(try src.get(try fmt(&b, "layers.{d}.ffn.ffn.w2.weight", .{fs}), .bf16, &.{ H, c.dense_inter })) else dummy_dense;
+                    break :blk .{ .dense = .{ .w1 = w1_w, .w2 = w2_w, .w1_exl3 = w1_exl3, .w2_exl3 = w2_exl3 } };
                 },
                 .moe => blk: {
                     const fs = spec.ffn_sub;
                     fn_ref = try packer.copyPrivate(try src.get(try fmt(&b, "layers.{d}.ffn_norm.weight", .{fs}), .bf16, &.{H}));
                     fc_opt = try loadWideConn(src, &packer, fs, "ffn", c.max_forget);
-                    break :blk .{ .moe = try loadMoe(&c, try fmt(&b, "layers.{d}", .{fs}), true, true, src, device, queue, &packer, opts) };
+                    break :blk .{ .moe = try loadMoe(gpa, &c, try fmt(&b, "layers.{d}", .{fs}), true, true, src, device, queue, &packer, opts, &m.has_exl3) };
                 },
             };
 
@@ -483,20 +534,24 @@ pub const Model = struct {
             const nh = try packer.copyPrivate(try src.get("mtp_norm_h.weight", .bf16, &.{H}));
             const ml = try src.get("mtp_linear.weight", .bf16, &.{ H, 2 * H });
             const man = try packer.copyPrivate(try src.get("mtp_layers.0.attention_norm.weight", .bf16, &.{H}));
-            const mdsa = try loadDsa(&c, "mtp_layers.0", true, src, &packer);
+            const mdsa = try loadDsa(gpa, device, queue, &c, "mtp_layers.0", true, src, &packer, &m.has_exl3);
             const mfn = try packer.copyPrivate(try src.get("mtp_layers.0.ffn_norm.weight", .bf16, &.{H}));
-            const mmoe = try loadMoe(&c, "mtp_layers.0", false, c.mtp.?.shortcut_moe, src, device, queue, &packer, opts);
+            const mmoe = try loadMoe(gpa, &c, "mtp_layers.0", false, c.mtp.?.shortcut_moe, src, device, queue, &packer, opts, &m.has_exl3);
+            var mmoe_table_owned = true;
+            errdefer if (mmoe_table_owned) if (mmoe.table) |tb| tb.deinit();
             const mnorm = try packer.copyPrivate(try src.get("mtp_norm.weight", .bf16, &.{H}));
+            const mlin = try packer.one(ml);
             m.mtp = .{
                 .norm_e = ne,
                 .norm_h = nh,
-                .linear = try packer.one(ml),
+                .linear = mlin,
                 .attn_norm = man,
                 .dsa = mdsa,
                 .ffn_norm = mfn,
                 .moe = mmoe,
                 .final_norm = mnorm,
             };
+            mmoe_table_owned = false;
         }
 
         if (opts.load_vision) if (c.vision) |*vc| {
@@ -506,6 +561,7 @@ pub const Model = struct {
         try packer.flush(queue);
         src.flushed(true);
         if (opts.lbf11_k) |lk| {
+            if (m.has_exl3 and !lk.exl3.hasNax()) return error.Exl3RequiresMetal4Nax;
             try lbf11_pack.packModel(gpa, device, queue, lk, &m);
             if (m.head.lm_head.lbf11 == null or m.head.draft_head.lbf11 == null) return error.MissingPackedHead;
             m.head.lm_head.w = m.head.norm;
@@ -520,16 +576,16 @@ pub const Model = struct {
     pub fn buffers(m: *const Model, out: *std.ArrayList(mtl.Buffer), a: std.mem.Allocator) !void {
         try out.appendSlice(a, m.owned.bufs.items);
         for (m.blocks[0..m.ready]) |blk| {
-            if (blk.ffn == .moe) try out.append(a, blk.ffn.moe.table);
+            if (blk.ffn == .moe) if (blk.ffn.moe.table) |t| try out.append(a, t);
         }
-        if (m.mtp) |mtp| try out.append(a, mtp.moe.table);
+        if (m.mtp) |mtp| if (mtp.moe.table) |t| try out.append(a, t);
     }
 
     pub fn deinit(m: *Model) void {
         if (m.vision) |*v| m.gpa.free(v.layers);
-        if (m.mtp) |*mtp| mtp.moe.table.deinit();
+        if (m.mtp) |*mtp| if (mtp.moe.table) |t| t.deinit();
         for (m.blocks[0..m.ready]) |*blk| {
-            if (blk.ffn == .moe) blk.ffn.moe.table.deinit();
+            if (blk.ffn == .moe) if (blk.ffn.moe.table) |t| t.deinit();
         }
         if (m.head.short_to_vocab) |b| b.deinit();
         m.owned.deinit();

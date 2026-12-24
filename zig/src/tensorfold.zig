@@ -10,21 +10,20 @@ pub const bf16_round = @import("bf16_round");
 pub const tokenizer = struct {
     pub const eos = @import("checkpoint_eos");
 };
+pub const unserved = @import("core/unserved.zig");
 pub const benchmark_group = @import("core/benchmark_group.zig");
 pub const mode_sampling = @import("core/mode_sampling/root.zig");
-pub const kv_exponent_pack = @import("core/kv_exponent_pack/root.zig");
-pub const boot_manifest = @import("core/boot_manifest/root.zig");
-pub const metal_vm = @import("core/metal_vm/root.zig");
 pub const ue8m0_codec = @import("core/ue8m0_codec/root.zig");
 pub const chunked_write = @import("core/chunked_write.zig");
 pub const safetensors = @import("core/safetensors.zig");
+pub const joint_schema = @import("core/joint_schema/joint_schema.zig");
 /// torch.save archives and WAV files: Drama 3's codec and clips, through its `core` shim.
 pub const torch_pth = @import("core/torch_pth.zig");
 pub const wav = @import("core/wav.zig");
 pub const y4m = @import("core/y4m.zig");
 pub const gguf = @import("core/gguf.zig");
-pub const glp_steer = @import("core/glp_steer/root.zig");
 pub const fitq = @import("core/fitq.zig");
+pub const utq = @import("core/utq/utq.zig");
 pub const Checkpoint = checkpoint_host.Checkpoint;
 pub const checkpoint_host = @import("core/checkpoint.zig");
 pub const checkpoint_file_cache = @import("core/checkpoint_file_cache.zig");

@@ -46,7 +46,7 @@ namespace {
 
 constexpr int MAXC = 8;  // experts a lane holds: up to 256 routed experts
 
-// The larger of two (value, index) picks: a higher value, or the lower index on a tie (values are never NaN).
+// The larger of two (value, index) picks: higher value, or lower index on a tie; NaN never wins (starts at NE).
 __device__ __forceinline__ bool beats(float v, int i, float bv, int bi) { return v > bv || (v == bv && i < bi); }
 
 }  // namespace
@@ -75,7 +75,7 @@ extern "C" __global__ void __launch_bounds__(32) tf_moe_topk(const float* __rest
     int id[MAXC];
     for (int k = 0; k < TOPK; ++k) {
         float bv = -INFINITY;
-        int bi = 0x7fffffff;
+        int bi = NE;  // padded sentinel: no candidate ever beats it, so a NaN row publishes NE
 #pragma unroll
         for (int c = 0; c < MAXC; ++c)
             if (lane + 32 * c < NE && beats(v[c], lane + 32 * c, bv, bi)) bv = v[c], bi = lane + 32 * c;

@@ -1,4 +1,4 @@
-//! Native CUDA DFlash-2 speculative drafter for Muse-Glimmer-1.5-30B (fractional_q4, NVFP4, BF16; CUDA-Graph safe).
+//! Native CUDA DFlash-2 speculative drafter for Muse-Glimmer-1.5-30B (Q4, NVFP4, EXL3, BF16; CUDA-Graph safe).
 const std = @import("std");
 const core = @import("core");
 const cuda = @import("cuda");
@@ -19,6 +19,15 @@ const DeviceBuffer = cuda.DeviceBuffer;
 const Q4Mat = q4_mod.Q4Mat;
 
 pub const default_ring_size: u32 = 4096;
+const df2_graphs = @import("cuda_df2_graphs.zig");
+pub const max_draft_graphs = df2_graphs.max_draft_graphs;
+pub const max_ctx_graphs = df2_graphs.max_ctx_graphs;
+pub const DraftGraphKey = df2_graphs.DraftGraphKey;
+pub const DraftGraphEntry = df2_graphs.DraftGraphEntry;
+pub const DraftGraphCache = df2_graphs.DraftGraphCache;
+pub const CtxGraphKey = df2_graphs.CtxGraphKey;
+pub const CtxGraphEntry = df2_graphs.CtxGraphEntry;
+pub const CtxGraphCache = df2_graphs.CtxGraphCache;
 
 pub const DConfig = @import("cuda_df2_config.zig").DConfig;
 
@@ -101,18 +110,12 @@ pub const Drafter = struct {
     buffers: std.ArrayList(DeviceBuffer) = .empty,
     device_bytes: u64 = 0,
 
-    // Per-slot captured draft graph (replays full 5-layer draft + topk + walk + prep_verify).
-    draft_graph: ?cuda.graph.Exec = null,
-    draft_graph_slot: u32 = std.math.maxInt(u32),
-    draft_graph_verify_ids: u64 = 0,
-    draft_graph_verify_pos: u64 = 0,
-    draft_graph_tree: bool = false,
+    // Bounded LRU CUDA Graph caches across active stream slots (prevents C>=2 thrashing).
+    draft_graphs: DraftGraphCache = .{},
     host_anchor: [1]u32 = .{0},
     host_tree_params: [1]tree_mod.TreeParams = .{.{}},
     host_pos0: [1]i64 = .{0},
-    ctx_graphs: [16]?cuda.graph.Exec = @splat(null),
-    ctx_graph_slot: [16]u32 = @splat(std.math.maxInt(u32)),
-    ctx_graph_pos: [16]u64 = @splat(0),
+    ctx_graphs: CtxGraphCache = .{},
 
     pub fn open(
         gpa: std.mem.Allocator,
@@ -129,6 +132,7 @@ pub const Drafter = struct {
         max_ctx_rows: u32,
     ) !*Drafter {
         const target_cfg = &target_w.config;
+        if (target_cfg.dtype != .bf16) return error.UnsupportedDtype;
         const c = try DConfig.loadFromDir(gpa, io, dir);
         if (c.hidden != target_cfg.hidden or c.vocab != target_cfg.vocab) return error.DrafterTargetMismatch;
         for (c.taps[0..c.ntaps]) |t| if (t >= target_cfg.layers) return error.DrafterTapOutOfRange;
@@ -286,7 +290,8 @@ pub const Drafter = struct {
         dr.out_drafts = try dr.allocZero(s, 256);
         dr.out_parents = try dr.allocZero(s, 256);
         dr.tree_params_dev = try dr.allocZero(s, 256);
-        dr.splitk_buf = try dr.allocBuf(8 * 32 * @max(H, Q + 2 * KV) * 4);
+        const sk_rows: usize = @min(CR, q4k.splitk_max_rows);
+        dr.splitk_buf = try dr.allocBuf(8 * sk_rows * @max(H, Q + 2 * KV) * 4);
         dr.mats.splitk = dr.splitk_buf;
         var nv_mats: std.ArrayList(MatRef) = .empty;
         defer nv_mats.deinit(gpa);
@@ -296,14 +301,16 @@ pub const Drafter = struct {
         var part = dr.mats.partBytes(CR, nv_mats.items);
         if (target_w.nvfp4) |nw| part = @max(part, dr.mats.partBytes(B1, &.{.{ .nv = nw.lm_head }}));
         if (part > 0) dr.mats.part = try dr.allocBuf(part);
-        dr.block = try mat.BlockEmbed.init(d, target_w, try dr.allocBuf(64), c.block_size, c.mask_token_id);
+        if (target_w.exl3 == null) {
+            dr.block = try mat.BlockEmbed.init(d, target_w, try dr.allocBuf(64), c.block_size, c.mask_token_id);
+        }
         try s.synchronize();
         return dr;
     }
 
     pub fn deinit(dr: *Drafter) void {
-        if (dr.draft_graph) |*g| g.deinit();
-        for (&dr.ctx_graphs) |*cg| if (cg.*) |*g| g.deinit();
+        dr.draft_graphs.deinit();
+        dr.ctx_graphs.deinit();
         for (dr.buffers.items) |*b| b.free();
         dr.buffers.deinit(dr.gpa);
         if (dr.vc.len > 0) dr.gpa.free(dr.vc);
@@ -376,7 +383,11 @@ pub const Drafter = struct {
         const DYN = c.convDynDim();
         const sm_scale: f32 = 1.0 / @sqrt(@as(f32, @floatFromInt(c.head_dim)));
 
-        try dr.block.run(s, &dr.mats, target_w, dr.anchor_dev, dr.x, H, B, c.mask_token_id);
+        if (target_w.exl3 != null) {
+            try dr.df_ops.launchBlockEmbedBf16(s, target_w.embed_tokens, dr.anchor_dev, dr.x, H, c.vocab, B, c.mask_token_id);
+        } else {
+            try dr.block.run(s, &dr.mats, target_w, dr.anchor_dev, dr.x, H, B, c.mask_token_id);
+        }
 
         for (dr.layers, 0..) |*ly, li| {
             try dr.base_ops.launchPlainRmsNorm(s, B, dr.x, false, ly.in_norm, dr.h, H, c.rms_norm_eps, .bf16);
@@ -454,8 +465,10 @@ pub const Drafter = struct {
             try dr.q4_ops.launchGemm(s, dr.h, qw.lm_head.mma, qw.lm_head.so, dr.logits, B1, c.vocab, H, true);
         } else if (target_w.nvfp4) |*nw| {
             try dr.runMat(s, dr.h, .{ .nv = nw.lm_head }, dr.logits, B1, c.vocab, H, true);
-        } else {
+        } else if (target_w.lm_head != 0) {
             try dr.lin.project(s, B1, dr.h, target_w.lm_head, dr.logits, c.vocab, H, true);
+        } else {
+            return error.UnsupportedDtype;
         }
         try dr.lin.project(s, B1, dr.h, dr.sel_proj, dr.sg_h, c.sel_rank, H, false);
 
@@ -487,34 +500,46 @@ pub const Drafter = struct {
             dr.host_tree_params[0] = tp;
             try dr.d.check(dr.d.api.cuMemcpyHtoDAsync_v2(dr.tree_params_dev, &dr.host_tree_params, @sizeOf(tree_mod.TreeParams), s.handle), "cuMemcpyHtoDAsync");
         }
-        if (!use_graph) return dr.encodeDraftBodyEx(s, target_w, slot, verify_ids_opt, verify_pos_opt, use_tree);
-        const hit = dr.draft_graph != null and dr.draft_graph_slot == slot and
-            dr.draft_graph_verify_ids == verify_ids_opt and dr.draft_graph_verify_pos == verify_pos_opt and dr.draft_graph_tree == use_tree;
-        if (!hit) {
-            if (dr.draft_graph) |*old| {
-                old.deinit();
-                dr.draft_graph = null;
-            }
-            try dr.encodeDraftBodyEx(s, target_w, slot, verify_ids_opt, verify_pos_opt, use_tree);
-            try s.synchronize();
-            try cuda.graph.beginCapture(s, .relaxed);
-            errdefer {
-                var aborted = cuda.graph.endCapture(s) catch null;
-                if (aborted) |*g| g.deinit();
-            }
-            try dr.encodeDraftBodyEx(s, target_w, slot, verify_ids_opt, verify_pos_opt, use_tree);
-            var g = try cuda.graph.endCapture(s);
-            defer g.deinit();
-            var exec = try g.instantiate();
-            errdefer exec.deinit();
-            dr.draft_graph = exec;
-            dr.draft_graph_slot = slot;
-            dr.draft_graph_verify_ids = verify_ids_opt;
-            dr.draft_graph_verify_pos = verify_pos_opt;
-            dr.draft_graph_tree = use_tree;
+        if (!use_graph or !dr.draft_graphs.enabled) return dr.encodeDraftBodyEx(s, target_w, slot, verify_ids_opt, verify_pos_opt, use_tree);
+        const key: DraftGraphKey = .{
+            .slot = slot,
+            .verify_ids = verify_ids_opt,
+            .verify_pos = verify_pos_opt,
+            .use_tree = use_tree,
+        };
+        dr.draft_graphs.tick += 1;
+        if (dr.draft_graphs.find(key)) |hit| {
+            hit.used = dr.draft_graphs.tick;
+            dr.draft_graphs.replays += 1;
+            try hit.exec.launchOn(s);
             return;
         }
-        try dr.draft_graph.?.launchOn(s);
+        try dr.encodeDraftBodyEx(s, target_w, slot, verify_ids_opt, verify_pos_opt, use_tree);
+        try s.synchronize();
+        cuda.graph.beginCapture(s, .relaxed) catch |err| {
+            if (err == error.GraphNotPermitted) {
+                dr.draft_graphs.enabled = false;
+                return;
+            }
+            return err;
+        };
+        dr.encodeDraftBodyEx(s, target_w, slot, verify_ids_opt, verify_pos_opt, use_tree) catch |err| {
+            var aborted = cuda.graph.endCapture(s) catch null;
+            if (aborted) |*g| g.deinit();
+            return err;
+        };
+        var g = try cuda.graph.endCapture(s);
+        defer g.deinit();
+        const exec = g.instantiate() catch |err| {
+            if (err == error.GraphNotPermitted) {
+                dr.draft_graphs.enabled = false;
+                return;
+            }
+            return err;
+        };
+        const victim = dr.draft_graphs.allocVictim();
+        victim.* = .{ .valid = true, .key = key, .exec = exec, .used = dr.draft_graphs.tick };
+        dr.draft_graphs.captures += 1;
     }
     pub fn readDrafts(dr: *const Drafter, s: cuda.Stream, out: []u32) !void {
         try s.synchronize();

@@ -470,6 +470,20 @@ tf_mg_df_walk(const float* __restrict__ uv, const uint32_t* __restrict__ ui,
     }
 }
 
+// Raw BF16 block embedding for DFlash-2 when target embed_tokens is BF16 (row 0 = *anchor_dev, rest = mask_tok).
+extern "C" __global__ void __launch_bounds__(256)
+tf_mg_df_block_embed_bf16(const uint16_t* __restrict__ table, const uint32_t* __restrict__ anchor_dev,
+                          uint16_t* __restrict__ out, int hidden, int vocab, int block, uint32_t mask_tok) {
+    const int d = static_cast<int>(blockIdx.x) * blockDim.x + threadIdx.x;
+    const int r = static_cast<int>(blockIdx.y);
+    if (d >= hidden || r >= block) return;
+    const uint32_t tok = (r == 0) ? anchor_dev[0] : mask_tok;
+    const int64_t dst = static_cast<int64_t>(r) * static_cast<int64_t>(hidden) + d;
+    out[dst] = (tok < static_cast<uint32_t>(vocab))
+        ? table[static_cast<int64_t>(tok) * static_cast<int64_t>(hidden) + d]
+        : 0u;
+}
+
 // Prepare 16-row target verify inputs (ids & positions) directly on GPU for zero-sync CUDA Graph rounds.
 extern "C" __global__ void __launch_bounds__(32)
 tf_mg_df_prep_verify(const uint32_t* __restrict__ anchor_dev, const uint32_t* __restrict__ drafts_dev,

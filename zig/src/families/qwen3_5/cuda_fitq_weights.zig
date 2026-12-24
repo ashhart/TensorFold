@@ -38,6 +38,7 @@ pub const Kit = struct {
     /// Every served projection of `ck`'s FITQ records repacked on the card and planned for passes of `rows` rows.
     pub fn init(gpa: std.mem.Allocator, d: *const cuda.Driver, s: cuda.Stream, ck: *core.Checkpoint, rows: usize) !*Kit {
         const index = ck.fitq orelse return error.MissingFitq;
+        if (index.isFitq2()) return error.UnsupportedFitqVersion;
         const k = try gpa.create(Kit);
         errdefer gpa.destroy(k);
         k.* = .{ .kernels = undefined, .dense = undefined, .buf = undefined, .b16 = undefined, .cap = storage.cap(rows) };
@@ -130,12 +131,13 @@ pub const Kit = struct {
 
 /// One record's raw rows repacked into `dst` at `at` (with its row scales and output signs), staged through `staging`.
 fn pack(k: *const fq.Kernels, s: cuda.Stream, r: *const Record, dst: *cuda.DeviceBuffer, at: *usize, staging: *cuda.DeviceBuffer) !fq.Matrix {
+    if (r.isFitq2()) return error.UnsupportedFitqVersion;
     const code = try recordCode(r);
     const n: u32 = @intCast(r.shape[0]);
     const kk: u32 = @intCast(r.shape[1]);
     const raw = try rawBytes(r);
     const srow = r.parts.s_row;
-    if (srow.len == 0) return error.FitqMissingPart;
+    if (srow.len != @as(usize, n) * 2) return error.FitqMissingPart;
     const w_at = alignUp(at.*, 256);
     at.* = w_at + try fq.layout(code, n, kk);
     const s_at = alignUp(at.*, 16);

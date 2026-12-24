@@ -122,6 +122,8 @@ pub const keepalive = struct {
     pub const Target = real.keepalive.TargetFor(Self);
 };
 pub const lfm = real.lfm.For(Self);
+pub const kv_snapshot = real.kv_snapshot.For(Self);
+pub const vision_ops = real.vision_ops.For(Self);
 pub const resident = struct {
     pub const trace = real.resident.trace;
     pub const Resident = real.resident.Owner(Self);

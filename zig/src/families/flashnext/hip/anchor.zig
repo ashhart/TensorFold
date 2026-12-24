@@ -260,14 +260,24 @@ pub const State = struct {
         return @as([*]pops.AnchorSlot, @ptrCast(@alignCast(a.host.bytes[off_slots..].ptr)))[0..n];
     }
 
+    /// Power-of-two slot bucket for anchored multi-stream decode graphs (collapses 3->4, 5..7->8).
+    pub fn slotBucket(n: usize) usize {
+        if (n <= 1) return n;
+        if (n <= 2) return 2;
+        if (n <= 4) return 4;
+        if (n <= 8) return 8;
+        return n;
+    }
+
     /// Populate host control words and per-(linear_layer, slot) device addresses before a batched window round.
     pub fn fillRound(a: *State, segs: []const forward.Seg) !void {
         if (segs.len == 0 or segs.len > forward.max_segs) return error.TooManyStreams;
+        const bucket = slotBucket(segs.len);
         const first = a.hostInts(off_first, forward.max_segs);
         const count = a.hostInts(off_count, forward.max_segs);
         const prev_n = a.hostInts(off_prev_n, forward.max_segs);
         const prev_idx = a.hostInts(off_prev_idx, forward.max_segs * max_window);
-        const lslots = a.hostSlots(a.linear_layers * segs.len);
+        const lslots = a.hostSlots(a.linear_layers * bucket);
         var row0: usize = 0;
         for (segs, 0..) |g, si| {
             const n = g.tokens.len;
@@ -283,7 +293,7 @@ pub const State = struct {
             const samp_base = sb.samples.base();
             for (0..a.linear_layers) |li| {
                 const lv = g.c.linearAt(a.lin_to_layer[li]);
-                lslots[li * segs.len + si] = .{
+                lslots[li * bucket + si] = .{
                     .conv = lv.conv,
                     .state = lv.state,
                     .samples = samp_base + li * a.samples_stride,
@@ -294,8 +304,14 @@ pub const State = struct {
             sb.last_rows = n;
             row0 += n;
         }
+        for (segs.len..bucket) |si| {
+            first[si] = 0;
+            count[si] = 0;
+            prev_n[si] = 0;
+            for (0..a.linear_layers) |li| lslots[li * bucket + si] = std.mem.zeroes(pops.AnchorSlot);
+        }
         a.active = true;
-        a.active_slots = segs.len;
+        a.active_slots = bucket;
     }
 
     /// Select fast 1-token RoundPlan (when allSingle and no pending deferred keeps) or deferred anchor for `segs`.
@@ -458,7 +474,7 @@ pub fn linear(
             if (g.c.id < st.slots.len) max_steps = @max(max_steps, st.slots[g.c.id].pending_kept);
         }
         const can_conv_anchor = o.fused() and d.key_dim == 128 and d.value_dim == 128 and
-            o.l.fnx_dec.flags != 0 and segs.len * d.key_heads <= hip.launches.flashnext_decode.Fns.flags_cap and
+            o.l.fnx_dec.flags != 0 and st.active_slots * d.key_heads <= hip.launches.flashnext_decode.Fns.flags_cap and
             max_steps <= max_window;
         if (can_conv_anchor) {
             try pops.gdnConvAnchor(o, .{
@@ -478,7 +494,7 @@ pub fn linear(
                 .flags = o.l.fnx_dec.flags,
                 .round = rr,
                 .li = @intCast(li),
-                .slots = @intCast(segs.len),
+                .slots = @intCast(st.active_slots),
                 .max_window = max_window,
                 .channels = @intCast(ch),
                 .kernel = @intCast(d.conv),
@@ -507,13 +523,13 @@ pub fn linear(
                 .dt_bias = l.dt_bias,
                 .heads = @intCast(d.value_heads),
                 .li = @intCast(li),
-                .slots = @intCast(segs.len),
+                .slots = @intCast(st.active_slots),
                 .max_window = max_window,
                 .round = rr,
                 .x_in = if (fuse_ab) a_t.ptr else 0,
                 .x_k = if (fuse_ab) @intCast(d.hidden) else 0,
             });
-            try pops.gdnAnchor(o, qn, y, rr, li, segs.len, d.key_heads, d.value_heads, d.value_dim, max_window);
+            try pops.gdnAnchor(o, qn, y, rr, li, st.active_slots, d.key_heads, d.value_heads, d.value_dim, max_window);
         }
     }
     const out = try take(o, m.act, rows * vw);

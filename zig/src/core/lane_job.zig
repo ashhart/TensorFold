@@ -20,6 +20,7 @@ pub const Job = struct {
     /// the family's proposer (LaneHost.proposers), in place of `proposer`
     custom: ?lanes.proposer.Proposer = null,
     patterns: ?*lanes.proposer.Pair = null,
+    tail_patterns: lanes.tail_pattern.Wrapper = undefined,
     delivered: usize = 0,
     started: bool = false,
     prefill_sent: bool = false, // a lone driver's prefilled event went out
@@ -138,7 +139,11 @@ pub const Job = struct {
             return;
         }
         if (job.request.scope != 0) { // #2349: its scope's own store, never the shared queue's
-            if (job.promptStore()) |store| _ = store.keepBornFrame(job.cacheKey(), job.request.bornLen(), at, s, job.request.chunks, job.host.spans(job.request), job.request.images, job.frame);
+            const store = job.promptStore() orelse return;
+            const previous_spliced = store.keep_spliced; // a spliced prefix's keeps stay spliced: never exported
+            store.keep_spliced = s.reuse.spliced;
+            defer store.keep_spliced = previous_spliced;
+            _ = store.keepBornFrame(job.cacheKey(), job.request.bornLen(), at, s, job.request.chunks, job.host.spans(job.request), job.request.images, job.frame);
             return;
         }
         const store = job.host.cache orelse return;

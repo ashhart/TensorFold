@@ -8,6 +8,8 @@ const dense_ops = @import("kernels_dense.zig").Ops;
 const seq_ops = @import("kernels_seq.zig").Ops;
 const df2_k = @import("dflash2_kernels.zig");
 const exl3_k = @import("kernels_exl3.zig");
+const tp_k = @import("kernels_tp.zig");
+const vis_k = @import("vision_kernels.zig");
 
 const Driver = cuda.Driver;
 const Stream = cuda.Stream;
@@ -54,11 +56,12 @@ fn loadAlignedModule(gpa: std.mem.Allocator, d: *const Driver, raw: []const u8) 
 
 pub const Kernels = struct {
     gpa: std.mem.Allocator,
-    mods: [16]Module,
+    mods: [18]Module,
     cublas: ?*cublas_mod.Cublas = null,
     df2: df2_k.Funcs,
     exl3_loaded: ?exl3_k.Loaded = null,
-
+    tp: tp_k.Funcs,
+    vis: vis_k.Funcs,
     embed_wide: Function,
     embed_one: Function,
     wide_read_norm: Function,
@@ -76,12 +79,10 @@ pub const Kernels = struct {
     argmax_part: Function,
     argmax_join: Function,
     dsa_compact_path: Function,
-
     bf16: GemvSet,
     bf16_gate_down: [6]Function,
     bf16_lmhead_argmax_r1: Function,
     clamped_relu2_inplace: Function,
-
     lbf11_hist: Function,
     lbf11_count: Function,
     lbf11_pack: Function,
@@ -92,7 +93,6 @@ pub const Kernels = struct {
     lbf11_lmhead_argmax_r1: Function,
     lbf11_lmhead_argmax_join: Function,
     draft_top4_softmax: Function,
-
     gdp_dec: Function,
     gdp_dec4_commit: Function,
     gdp_onorm_tail: Function,
@@ -102,7 +102,6 @@ pub const Kernels = struct {
     gdp_chunk_qkv: Function,
     gdp_chunk_wy: Function,
     gdp_chunk_recur_mma: Function,
-
     dsa_kv_ix_write: Function,
     dsa_ix_scores: Function,
     dsa_ix_scores_mma: Function,
@@ -113,7 +112,6 @@ pub const Kernels = struct {
     dsa_mqa_direct: Function,
     dsa_mqa_attend: Function,
     dsa_mqa_merge: Function,
-
     xp_w1_r1: Function,
     xp_w2_r1: Function,
     xp_combine_norm_r1: Function,
@@ -133,30 +131,37 @@ pub const Kernels = struct {
     xp_combine_norm: Function,
     xp_lut_selftest: Function,
 
+    const fatbin_blobs = [_][]const u8{
+        @embedFile("nemochonk_fatbin_wide_res"),    @embedFile("nemochonk_fatbin_wide_res_fast"),
+        @embedFile("nemochonk_fatbin_route"),       @embedFile("nemochonk_fatbin_dsa"),
+        @embedFile("nemochonk_fatbin_dsa_mma"),     @embedFile("nemochonk_fatbin_gdp_dec"),
+        @embedFile("nemochonk_fatbin_gdp_seq"),     @embedFile("nemochonk_fatbin_gdp_chunk"),
+        @embedFile("nemochonk_fatbin_experts_dec"), @embedFile("nemochonk_fatbin_experts_mma"),
+        @embedFile("nemochonk_fatbin_dense_bf16"),  @embedFile("nemochonk_fatbin_dense_mma"),
+        @embedFile("nemochonk_fatbin_lbf11_pack"),  @embedFile("nemochonk_fatbin_lbf11_gemv"),
+        @embedFile("nemochonk_fatbin_lbf11_sk"),    @embedFile("nemochonk_fatbin_dflash2"),
+        @embedFile("nemochonk_fatbin_tp"),          @embedFile("nemochonk_fatbin_vision"),
+    };
+
+    pub fn embeddedDigest() [32]u8 {
+        var h = std.crypto.hash.sha2.Sha256.init(.{});
+        h.update("nc-fatbins-v1");
+        h.update(&.{@intFromBool(opts.with_kernels)});
+        for (fatbin_blobs) |b| {
+            h.update(std.mem.asBytes(&@as(u64, b.len)));
+            h.update(b);
+        }
+        h.update(std.mem.asBytes(&@as(u64, cuda.kernels.roce_gather.len)));
+        h.update(cuda.kernels.roce_gather);
+        return h.finalResult();
+    }
+
     pub fn load(gpa: std.mem.Allocator, d: *const Driver) !Kernels {
         if (!opts.with_kernels) return error.KernelsNotEmbedded;
-        const blobs = [_][]const u8{
-            @embedFile("nemochonk_fatbin_wide_res"),
-            @embedFile("nemochonk_fatbin_wide_res_fast"),
-            @embedFile("nemochonk_fatbin_route"),
-            @embedFile("nemochonk_fatbin_dsa"),
-            @embedFile("nemochonk_fatbin_dsa_mma"),
-            @embedFile("nemochonk_fatbin_gdp_dec"),
-            @embedFile("nemochonk_fatbin_gdp_seq"),
-            @embedFile("nemochonk_fatbin_gdp_chunk"),
-            @embedFile("nemochonk_fatbin_experts_dec"),
-            @embedFile("nemochonk_fatbin_experts_mma"),
-            @embedFile("nemochonk_fatbin_dense_bf16"),
-            @embedFile("nemochonk_fatbin_dense_mma"),
-            @embedFile("nemochonk_fatbin_lbf11_pack"),
-            @embedFile("nemochonk_fatbin_lbf11_gemv"),
-            @embedFile("nemochonk_fatbin_lbf11_sk"),
-            @embedFile("nemochonk_fatbin_dflash2"),
-        };
-        var mods: [16]Module = undefined;
+        var mods: [18]Module = undefined;
         var loaded: usize = 0;
         errdefer for (mods[0..loaded]) |*m| m.unload();
-        for (blobs, 0..) |b, i| {
+        for (fatbin_blobs, 0..) |b, i| {
             mods[i] = try loadAlignedModule(gpa, d, b);
             loaded += 1;
         }
@@ -192,6 +197,8 @@ pub const Kernels = struct {
             .mods = mods,
             .cublas = cb_ptr,
             .df2 = try df2_k.Funcs.load(m_df2, m_route),
+            .tp = try tp_k.Funcs.load(mods[16]),
+            .vis = try vis_k.Funcs.load(mods[17]),
             .embed_wide = try m_wide.function("nc_embed_wide"),
             .embed_one = try m_wide.function("nc_embed_one"),
             .wide_read_norm = try m_wide.function("nc_wide_read_norm"),
@@ -409,64 +416,19 @@ pub const Kernels = struct {
     }
 
     pub fn wideWrite(k: *const Kernels, s: Stream, streams: Ref, upd: Ref, extra: ?Ref, wl: Ref, rt: Ref, wa: WideArgs) !void {
-        var a = wa;
-        a.has_extra = @intFromBool(extra != null);
-        var args = Args{};
-        args.add(streams.ptr);
-        args.add(upd.ptr);
-        args.add(if (extra) |x| x.ptr else upd.ptr);
-        args.add(wl.ptr);
-        args.add(rt.ptr);
-        args.add(a);
-        try launch(k.wide_write, .{ .grid = .{ .x = (a.D + 255) / 256, .y = a.rows }, .block = .{ .x = 256 } }, s, &args);
+        return seq_ops.wideWrite(k, s, streams, upd, extra, wl, rt, wa);
     }
-
     pub fn addRmsNorm(k: *const Kernels, s: Stream, res: Ref, upd: Ref, extra: ?Ref, w: Ref, y: Ref, wa: WideArgs) !void {
-        var a = wa;
-        a.has_extra = @intFromBool(extra != null);
-        var args = Args{};
-        args.add(res.ptr);
-        args.add(upd.ptr);
-        args.add(if (extra) |x| x.ptr else upd.ptr);
-        args.add(w.ptr);
-        args.add(y.ptr);
-        args.add(a);
-        try launch(k.add_rms_norm, .{ .grid = .{ .x = a.rows }, .block = .{ .x = 256 } }, s, &args);
+        return seq_ops.addRmsNorm(k, s, res, upd, extra, w, y, wa);
     }
-
     pub fn layerNorm(k: *const Kernels, s: Stream, x: Ref, w: Ref, b: Ref, y: Ref, rows: u32, na: NormArgs) !void {
-        var args = Args{};
-        args.add(x.ptr);
-        args.add(w.ptr);
-        args.add(b.ptr);
-        args.add(y.ptr);
-        args.add(na);
-        try launch(k.layer_norm, .{ .grid = .{ .x = rows }, .block = .{ .x = 256 } }, s, &args);
+        return seq_ops.layerNorm(k, s, x, w, b, y, rows, na);
     }
-
     pub fn mtpPrep(k: *const Kernels, s: Stream, ids: Ref, tok_emb_lo: Ref, tok_emb_hi: Ref, h_in: Ref, ne: Ref, nh: Ref, cat: Ref, rows: u32, na: NormArgs, half_v: u32) !void {
-        var args = Args{};
-        args.add(ids.ptr);
-        args.add(tok_emb_lo.ptr);
-        args.add(tok_emb_hi.ptr);
-        args.add(h_in.ptr);
-        args.add(ne.ptr);
-        args.add(nh.ptr);
-        args.add(cat.ptr);
-        args.add(na);
-        args.add(half_v);
-        try launch(k.mtp_prep, .{ .grid = .{ .x = rows }, .block = .{ .x = 256 } }, s, &args);
+        return seq_ops.mtpPrep(k, s, ids, tok_emb_lo, tok_emb_hi, h_in, ne, nh, cat, rows, na, half_v);
     }
-
     pub fn dualRmsNorm(k: *const Kernels, s: Stream, x: Ref, w1: Ref, y1: Ref, w2: Ref, y2: Ref, rows: u32, na: NormArgs) !void {
-        var args = Args{};
-        args.add(x.ptr);
-        args.add(w1.ptr);
-        args.add(y1.ptr);
-        args.add(w2.ptr);
-        args.add(y2.ptr);
-        args.add(na);
-        try launch(k.dual_rms_norm, .{ .grid = .{ .x = rows }, .block = .{ .x = 256 } }, s, &args);
+        return seq_ops.dualRmsNorm(k, s, x, w1, y1, w2, y2, rows, na);
     }
 
     pub fn routeTopk(k: *const Kernels, s: Stream, logits: Ref, bias: Ref, tids: Ref, tw: Ref, rows: u32, ra: RouteArgs) !void {

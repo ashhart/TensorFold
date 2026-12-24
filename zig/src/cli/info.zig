@@ -1,6 +1,7 @@
 //! The `info` command: one checkpoint's family, format, context, weights size and memory floor or startup budget.
 const std = @import("std");
 const info_qwen4 = @import("info_qwen4.zig");
+const info_utq = @import("info_utq.zig");
 const Allocator = std.mem.Allocator;
 const hub = @import("hub.zig");
 const core = @import("core");
@@ -57,6 +58,7 @@ pub fn runStart(a: Allocator, io: std.Io, out: *std.Io.Writer, env: ?*const std.
         return 1;
     };
     if (try pipelineInfo(a, io, out, model, dir)) |code| return code;
+    if (try info_utq.report(a, io, out, model, dir)) |code| return code;
     var fitq_why: core.fitq.Why = .{};
     var fitq_model = core.fitq.folder.detectModel(a, io, dir, .{ .why = &fitq_why }) catch |e| {
         if (e == error.OutOfMemory) return e;
@@ -77,7 +79,7 @@ pub fn runStart(a: Allocator, io: std.Io, out: *std.Io.Writer, env: ?*const std.
         if (bytes) |b| if (try info_qwen4.report(a, io, out, dir, b)) |code| return code;
     }
     const family = hub.family(model_type) orelse {
-        try out.print("{s}: no registered Zig family serves model_type {s}; the 0.6 line may: tensorfold@0.6\n", .{ model, model_type });
+        try core.unserved.print(out, model, model_type);
         return 1;
     };
     const flash_metal = fitq_model == null and flashMetal(model_type);
@@ -92,10 +94,11 @@ pub fn runStart(a: Allocator, io: std.Io, out: *std.Io.Writer, env: ?*const std.
     const title = if (details.is_bolt) "Nemotron 3.5 Bolt" else family.title;
     try out.print("family: {s} ({s})\n", .{ title, family.model_type });
     if (fitq_model) |*fm| {
+        const ver: []const u8 = if (fm.isFitq2()) " 2.0" else "";
         if (fm.default_code) |code|
-            try out.print("format: FITQ ({s})\n", .{code})
+            try out.print("format: FITQ{s} ({s})\n", .{ ver, code })
         else
-            try out.writeAll("format: FITQ\n");
+            try out.print("format: FITQ{s}\n", .{ver});
         var dwhy: core.fitq.Why = .{};
         var bundled = core.fitq.folder.discoverDrafter(a, io, fm, null, .{ .why = &dwhy }) catch |e| {
             if (e == error.OutOfMemory) return e;

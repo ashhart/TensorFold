@@ -9,6 +9,8 @@ const round_prof = @import("round_prof.zig");
 const ctx_ = @import("ctx.zig");
 const pipelines = @import("pipelines.zig");
 const Target = @import("target.zig").Target;
+const picks = @import("picks.zig");
+pub const pick_rows = picks.rows;
 const iface = host.iface;
 const lanes = host.lanes;
 const R = pipelines.max_rows;
@@ -98,4 +100,21 @@ pub fn serial(t: *Target, slot: u32, ids: []const u32, n: usize, smp: ?lanes.Sam
     }
     tg.release(slot);
     return out.toOwnedSlice(t.a);
+}
+
+/// Picks a segment's choices using GPU argmax for greedy rows (falling back on NaN or sampled rows).
+pub fn chooseSegment(t: *const Target, lg: []const f32, r0: usize, n: usize, V: usize, g: iface.Segment, out: []u32) !void {
+    if (t.env.p.decode_fused != null and (g.sampling == null or g.sampling.?.temperature <= 0)) {
+        const ids = t.b.argmaxOf(r0 + n)[r0..][0..n];
+        var ok = true;
+        for (ids) |id| if (id >= V) {
+            ok = false;
+            break;
+        };
+        if (ok) {
+            @memcpy(out, ids);
+            return;
+        }
+    }
+    try picks.chooseWindow(t, lg[r0 * V ..][0 .. n * V], g.draws, g.sampling, out);
 }

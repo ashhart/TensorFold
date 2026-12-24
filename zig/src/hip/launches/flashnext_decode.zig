@@ -39,6 +39,8 @@ pub const Fns = struct {
     sparse_prep_idx_sel_bf16: Function,
     ple_shift: Function,
     ple_conv_batch_bf16: Function,
+    ple_conv_anchor_batch_bf16: Function,
+    sparse_lanes8_batch_bf16: Function,
     /// Zero-initialized arrival counters shared by fused GDN/QSA decode kernels.
     flags: u64 = 0,
 
@@ -66,6 +68,8 @@ pub const Fns = struct {
             .sparse_prep_idx_sel_bf16 = try m.function("tf_fn_sparse_prep_idx_sel_bf16"),
             .ple_shift = try m.function("tf_fn_ple_shift"),
             .ple_conv_batch_bf16 = try m.function("tf_fn_ple_conv_batch_bf16"),
+            .ple_conv_anchor_batch_bf16 = try m.function("tf_fn_ple_conv_anchor_batch_bf16"),
+            .sparse_lanes8_batch_bf16 = try m.function("tf_fn_sparse_lanes8_batch_bf16"),
         };
     }
 
@@ -490,4 +494,64 @@ pub fn pleConvBatchBf16(
     var a: Args = .{};
     inline for (.{ tails, ad(cur), ad(weight), ad(gated), ad(h), ad(out), rows, width, taps, dilation }) |v| try a.add(v);
     try l.go(l.fnx_dec.ple_conv_batch_bf16, dim(cdiv(width >> 3, 256), rows, 1), dim(256, 1, 1), 0, s, &a);
+}
+
+/// Batched multi-row anchored BF16 PLE shift + scatter + conv + single-row tail commit.
+pub fn pleConvAnchorBatchBf16(
+    l: *const Launcher,
+    cins: u64,
+    tails: u64,
+    first: u64,
+    count: u64,
+    dev_prev_n: u64,
+    dev_prev_idx: u64,
+    cur: C,
+    weight: CF,
+    gated: C,
+    h: C,
+    out: P,
+    slots: c_int,
+    max_window: c_int,
+    width: c_int,
+    taps: c_int,
+    dilation: c_int,
+    s: S,
+) Error!void {
+    if (slots <= 0 or slots > 65535 or max_window <= 0 or width <= 0 or (width & 7) != 0 or taps <= 0 or dilation <= 0 or cins == 0 or tails == 0)
+        return util.invalid("pleConvAnchorBatchBf16");
+    if (((ad(cur) | ad(gated) | ad(h) | ad(out)) & 15) != 0) return util.invalid("pleConvAnchorBatchBf16 align");
+    var a: Args = .{};
+    inline for (.{ cins, tails, first, count, dev_prev_n, dev_prev_idx, ad(cur), ad(weight), ad(gated), ad(h), ad(out), slots, max_window, width, taps, dilation }) |v| try a.add(v);
+    try l.go(l.fnx_dec.ple_conv_anchor_batch_bf16, dim(cdiv(@as(usize, @intCast(width >> 3)), 256), slots, 1), dim(256, 1, 1), 0, s, &a);
+}
+
+/// Multi-stream batched group-8 BF16 sparse_lanes + sparse_merge (bit-exact to per-stream fn_sparse_attention).
+pub fn sparseAttentionLanesBatchBf16(
+    l: *const Launcher,
+    q: CF,
+    slots: u64,
+    ids: CI,
+    id_stride: i64,
+    count: CI,
+    sparse: CI,
+    parts_o: F,
+    parts_ms: F,
+    out: F,
+    rows: c_int,
+    heads: c_int,
+    kv_heads: c_int,
+    dims: c_int,
+    scale: f32,
+    parts: c_int,
+    s: S,
+) Error!void {
+    if (rows <= 0 or slots == 0 or dims <= 0 or dims > 256 or @rem(dims, 8) != 0 or @rem(heads, kv_heads) != 0 or @divExact(heads, kv_heads) != 8 or parts <= 0)
+        return util.invalid("sparseAttentionLanesBatchBf16");
+    if (((ad(q) | ad(parts_o)) & 15) != 0) return util.invalid("sparseAttentionLanesBatchBf16 align");
+    var c: Args = .{};
+    inline for (.{ ad(q), slots, ad(ids), id_stride, ad(count), ad(sparse), ad(parts_o), ad(parts_ms), heads, kv_heads, dims, scale, parts }) |v| try c.add(v);
+    try l.go(l.fnx_dec.sparse_lanes8_batch_bf16, dim(kv_heads, rows, parts), dim(64, 1, 1), 0, s, &c);
+    var b: Args = .{};
+    inline for (.{ ad(parts_o), ad(parts_ms), ad(out), heads, dims, parts }) |v| try b.add(v);
+    try l.go(l.fnx.sparse_merge, dim(heads, rows, 1), dim(256, 1, 1), 0, s, &b);
 }

@@ -67,13 +67,22 @@ pub const Target = struct {
 
 /// The drafter at `dir` against target `c` and its borrowed embedding: each failure is refused by what caused it.
 pub fn open(a: std.mem.Allocator, io: std.Io, dir: []const u8, c: Target, embed: ck.Linear, p: *cfg.Problem) !Bound {
+    return openWeights(a, io, dir, try readConfig(a, io, dir, c, false, p), embed, p);
+}
+
+fn readConfig(a: std.mem.Allocator, io: std.Io, dir: []const u8, c: Target, priced: bool, p: *cfg.Problem) !dcfg.Config {
     var why: [192]u8 = undefined;
     const config_path = try std.fs.path.join(a, &.{ dir, "config.json" });
     defer a.free(config_path);
     const text = std.Io.Dir.cwd().readFileAlloc(io, config_path, a, .limited(64 << 20)) catch return p.reject("DFlash2 config.json");
     defer a.free(text);
-    const dc = dcfg.parseQwen4(a, text, .{ .layers = std.math.cast(u32, c.layers) orelse return p.reject("DFlash2 target layers") }) catch |e|
+    const dc = dcfg.parseQwen4(a, text, .{
+        .layers = std.math.cast(u32, c.layers) orelse return p.reject("DFlash2 target layers"),
+        .required_block = if (priced) 8 else null,
+    }) catch |e| {
+        if (e == error.DraftBlockMismatch) return p.reject("TF_QWEN4_DFLASH_PRICES_MS requires DFlash2 block 8");
         return p.reject(try std.fmt.bufPrint(&why, "DFlash2 config.json ({s})", .{@errorName(e)}));
+    };
     dc.bind(c.hidden, c.vocab, c.layers) catch |e|
         return p.reject(try std.fmt.bufPrint(&why, "DFlash2 config.json against the target ({s})", .{@errorName(e)}));
     const draft_tok = dm.hashTokenizerFile(a, io, dir) catch |e|
@@ -120,6 +129,11 @@ pub fn open(a: std.mem.Allocator, io: std.Io, dir: []const u8, c: Target, embed:
     var diag: dm.Diagnostic = .{};
     _ = dm.validate(t_meta, d_meta, &diag) catch |e|
         return p.reject(try std.fmt.bufPrint(&why, "DFlash2 metadata ({s}: {s})", .{ @errorName(e), diag.text() }));
+    return dc;
+}
+
+fn openWeights(a: std.mem.Allocator, io: std.Io, dir: []const u8, dc: dcfg.Config, embed: ck.Linear, p: *cfg.Problem) !Bound {
+    var why: [192]u8 = undefined;
     const weights_path = try std.fs.path.join(a, &.{ dir, "model.safetensors" });
     defer a.free(weights_path);
     var file = st.File.open(a, io, weights_path) catch return p.reject("DFlash2 model.safetensors");
@@ -154,14 +168,10 @@ const Reads = struct {
     }
 };
 
+pub const Options = struct { runs: bool, priced: bool = false };
+
 /// --drafter at startup, before any device allocation: bound on the host; refused by name where its forward is not.
-pub fn startup(a: std.mem.Allocator, io: std.Io, target: []const u8, dir: []const u8, c: *const cfg.Config, shared: weights.SharedExpert, runs: bool, p: *cfg.Problem) !Bound {
-    var r = try Reader.openLayout(a, io, target, c, shared, p);
-    defer r.close();
-    var buf: [64]u8 = undefined;
-    const names = try borrowedNames(r.namespace, c.tie_embeddings, &buf);
-    const embed = try borrowed(&r, c, names[0], p);
-    _ = try borrowed(&r, c, names[1], p);
+pub fn startup(a: std.mem.Allocator, io: std.Io, target: []const u8, dir: []const u8, c: *const cfg.Config, shared: weights.SharedExpert, options: Options, p: *cfg.Problem) !Bound {
     var why_buf: [192]u8 = undefined;
     const target_mrope = @import("mtp_config.zig").parseTargetMrope(c.text) catch |e|
         return p.reject(try std.fmt.bufPrint(&why_buf, "DFlash2 target mrope ({s})", .{@errorName(e)}));
@@ -174,7 +184,7 @@ pub fn startup(a: std.mem.Allocator, io: std.Io, target: []const u8, dir: []cons
         .ple_width = @intCast(c.ple_dim),
         .ple_layer_count = @intCast(c.ple_count),
     } else .{};
-    var b = try open(a, io, dir, .{
+    const shape: Target = .{
         .layers = c.layers,
         .hidden = c.hidden,
         .vocab = c.vocab,
@@ -185,8 +195,20 @@ pub fn startup(a: std.mem.Allocator, io: std.Io, target: []const u8, dir: []cons
         .mrope_interleaved = target_mrope.interleaved,
         .ple = ple,
         .tokenizer = target_tok,
-    }, embed, p);
-    if (!runs) {
+    };
+    // Check an explicit price table against the drafter before mapping either checkpoint.
+    const dc = if (options.priced) try readConfig(a, io, dir, shape, true, p) else null;
+    var r = try Reader.openLayout(a, io, target, c, shared, p);
+    defer r.close();
+    var buf: [64]u8 = undefined;
+    const names = try borrowedNames(r.namespace, c.tie_embeddings, &buf);
+    const embed = try borrowed(&r, c, names[0], p);
+    _ = try borrowed(&r, c, names[1], p);
+    var b = if (dc) |config|
+        try openWeights(a, io, dir, config, embed, p)
+    else
+        try open(a, io, dir, shape, embed, p);
+    if (!options.runs) {
         b.deinit(io);
         return p.reject("Qwen4: --drafter binds this DFlash2 checkpoint, but its forward is not on Qwen4's Metal devices yet");
     }

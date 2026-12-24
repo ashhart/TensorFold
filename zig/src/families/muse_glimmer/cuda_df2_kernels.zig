@@ -17,6 +17,7 @@ pub const Df2Ops = struct {
     prep_verify: cuda.Function,
     tree_walk: cuda.Function,
     taps_compact: cuda.Function,
+    block_embed_bf16: cuda.Function,
 
     pub fn load(d: *const cuda.Driver) !Df2Ops {
         if (!kern.available) return error.BuiltWithoutKernels;
@@ -38,6 +39,7 @@ pub const Df2Ops = struct {
             .prep_verify = try mod.function("tf_mg_df_prep_verify"),
             .tree_walk = try mod.function("tf_mg_df_tree_walk"),
             .taps_compact = try mod.function("tf_mg_df_taps_compact"),
+            .block_embed_bf16 = try mod.function("tf_mg_df_block_embed_bf16"),
         };
     }
 
@@ -281,5 +283,28 @@ pub const Df2Ops = struct {
         a.add(verify_pos);
         a.add(@as(i32, @intCast(block)));
         try cuda.launch.launch(o.prep_verify, .{ .grid = .{ .x = 1 }, .block = .{ .x = 32 } }, s, &a);
+    }
+
+    pub fn launchBlockEmbedBf16(
+        o: *const Df2Ops,
+        s: cuda.Stream,
+        table: u64,
+        anchor_dev: u64,
+        out: u64,
+        hidden: u32,
+        vocab: u32,
+        block: u32,
+        mask_tok: u32,
+    ) !void {
+        const gx: u32 = (hidden + 255) >> 8;
+        var a: cuda.Args = .{};
+        a.add(table);
+        a.add(anchor_dev);
+        a.add(out);
+        a.add(@as(i32, @intCast(hidden)));
+        a.add(@as(i32, @intCast(vocab)));
+        a.add(@as(i32, @intCast(block)));
+        a.add(mask_tok);
+        try cuda.launch.launch(o.block_embed_bf16, .{ .grid = .{ .x = gx, .y = block }, .block = .{ .x = 256 } }, s, &a);
     }
 };

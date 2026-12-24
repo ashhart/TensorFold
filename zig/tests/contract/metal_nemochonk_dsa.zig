@@ -234,6 +234,7 @@ pub const Suite = struct {
     queue: mtl.Queue,
     kernels: *std.ArrayList(g.Kernel),
     probes: std.ArrayList(*Probe) = .empty,
+    long: ?*@import("metal_nemochonk_dsa_long.zig").Suite = null,
 
     pub fn create(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, kernels: *std.ArrayList(g.Kernel), only: ?[]const u8) !*Suite {
         const s = try a.create(Suite);
@@ -242,10 +243,12 @@ pub const Suite = struct {
         for (std.enums.values(ref.Kind)) |kind| for (std.enums.values(Ctl)) |ctl| {
             if (controls.applies(kind, ctl)) try s.add(kind, ctl, only);
         };
+        s.long = try @import("metal_nemochonk_dsa_long.zig").Suite.create(a, device, queue, kernels, only);
         return s;
     }
 
     pub fn destroy(s: *Suite) void {
+        if (s.long) |l| l.destroy();
         for (s.probes.items) |probe| {
             probe.deinit();
             s.a.destroy(probe);

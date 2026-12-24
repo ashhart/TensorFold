@@ -1,4 +1,4 @@
-//! Mini DFlash 2's eleven real Metal launches with guarded buffers, FP64/FP32 references and red controls.
+//! Mini DFlash 2's twelve real Metal launches with guarded buffers, FP64/FP32 references and red controls.
 const std = @import("std");
 const mtl = @import("metal");
 const controls = @import("metal_inkling2_dflash2_controls.zig");
@@ -64,7 +64,7 @@ pub const Probe = struct {
             .attend_merge => self.setServed(&.{ .{ .rows = BLOCK, .n = 1, .k = 0 }, .{ .rows = BLOCK, .n = 2, .k = 0 }, .{ .rows = BLOCK, .n = 3, .k = 0 } }),
             .silu_mul => self.setServed(&.{.{ .rows = BLOCK, .n = INTER, .k = 0 }}),
             .topk16 => self.setServed(&.{ .{ .rows = 7, .n = 64, .k = 0 }, .{ .rows = 7, .n = 4096, .k = 0 }, .{ .rows = 7, .n = 256, .k = 1 } }),
-            .walk => self.setServed(&.{ .{ .rows = 7, .n = 64, .k = 1 }, .{ .rows = 7, .n = 64, .k = 0 } }),
+            .walk, .walk_sample => self.setServed(&.{ .{ .rows = 7, .n = 64, .k = 1 }, .{ .rows = 7, .n = 64, .k = 0 } }),
         }
         return self;
     }
@@ -87,7 +87,7 @@ pub const Probe = struct {
             .ops = 0,
             .mids = 0,
             .out = switch (self.kind) {
-                .embed, .attend, .topk16, .walk => .f32,
+                .embed, .attend, .topk16, .walk, .walk_sample => .f32,
                 else => .bf16,
             },
             .served = self.served[0..self.served_len],
@@ -105,7 +105,7 @@ pub const Probe = struct {
             .attend_merge => self.shape.rows * Q,
             .silu_mul => self.shape.rows * INTER,
             .topk16 => 2 * self.shape.rows * host.top_k,
-            .walk => 1 + self.shape.rows,
+            .walk, .walk_sample => 1 + self.shape.rows,
         };
     }
 
@@ -291,7 +291,7 @@ pub const Probe = struct {
                 try self.output(0, rows * host.top_k, .f32);
                 try self.output(1, rows * host.top_k, .f32);
             },
-            .walk => {
+            .walk, .walk_sample => {
                 const slots = rows;
                 const vocab = shape.n;
                 const top: usize = host.top_k;
@@ -319,10 +319,15 @@ pub const Probe = struct {
                 self.f[0][5] = 0.0;
                 for (self.f[1..4]) |v| rounded(v);
                 if (nf) {
-                    // Slot 0 mimics a rejected non-finite topk16 row so slot 1 must guard prev before reading A.
+                    // Slot `bad` is a rejected topk16 row, so the next guards prev; walk_sample's slot 0 has NaN/+inf.
+                    const bad: usize = if (self.kind == .walk_sample) 1 else 0;
+                    if (bad == 1) {
+                        self.f[0][0] = std.math.nan(f32);
+                        self.f[0][1] = std.math.inf(f32);
+                    }
                     for (0..top) |ci| {
-                        self.u[0][ci] = 0xffffffff;
-                        self.f[0][ci] = -std.math.inf(f32);
+                        self.u[0][bad * top + ci] = 0xffffffff;
+                        self.f[0][bad * top + ci] = -std.math.inf(f32);
                     }
                 }
                 self.refs[0] = try self.inputF(self.f[0], false);
@@ -361,6 +366,7 @@ pub const Probe = struct {
             .silu_mul => host.siluMul(p, e, hostRef(R[0]), hostRef(R[1]), hostRef(O[0]), @intCast(self.shape.rows * INTER)),
             .topk16 => host.topk16(p, e, hostRef(R[0]), hostRef(O[0]), hostRef(O[1]), .{ .rows = @intCast(self.shape.rows), .vocab = @intCast(self.shape.n), .k = host.top_k, .stride = @intCast(self.shape.n + 16) }),
             .walk => host.walk(p, e, hostRef(R[0]), hostRef(R[1]), hostRef(R[2]), hostRef(R[3]), hostRef(R[4]), hostRef(O[0]), .{ .slots = @intCast(self.shape.rows), .rank = RANK, .top = host.top_k, .vocab = @intCast(self.shape.n), .softcap = if (self.shape.k != 0) 30.0 else 0.0 }),
+            .walk_sample => host.walkSample(p, e, hostRef(R[0]), hostRef(R[1]), hostRef(R[2]), hostRef(R[3]), hostRef(R[4]), hostRef(O[0]), walkSampleArgs(self.shape)),
         }
         try self.rig.finish(pass);
     }
@@ -374,12 +380,30 @@ pub const Probe = struct {
         const bytes = try self.rig.outputBytes();
         if (self.kind == .topk16) return ref.checkTopk16(self.a, self.shape, self.f[0], bytes);
         if (self.kind == .walk) return ref.checkWalk(self.shape, self.f, self.u[0], bytes);
+        if (self.kind == .walk_sample) return ref.checkWalkSample(self.shape, self.f, self.u[0], bytes, walkSampleArgs(self.shape));
         const want = try self.a.alloc(f64, self.count());
         defer self.a.free(want);
         const mag = try self.a.alloc(f64, self.count());
         defer self.a.free(mag);
         try self.reference(want, mag);
         return ref.checkNumeric(self.kind, self.shape, want, bytes);
+    }
+    fn walkSampleArgs(shape: c.Shape) host.WalkSampleArgs {
+        return .{
+            .slots = @intCast(shape.rows),
+            .rank = RANK,
+            .top = host.top_k,
+            .vocab = @intCast(shape.n),
+            .pos0 = 10,
+            .seed_lo = 42,
+            .seed_hi = 0,
+            .top_k = 0,
+            .inv_t = 1.0,
+            .top_p = 0.95,
+            .min_log = -std.math.inf(f32),
+            .softcap = if (shape.k != 0) 30.0 else 0.0,
+            .alpha = 0.85,
+        };
     }
 };
 
@@ -396,6 +420,7 @@ fn controlKind(ctl: controls.Control) host.Kind {
         .silu_mul => .silu_mul,
         .topk16, .topk16_nonfinite => .topk16,
         .walk, .walk_nonfinite => .walk,
+        .walk_sample, .walk_sample_nonfinite => .walk_sample,
     };
 }
 

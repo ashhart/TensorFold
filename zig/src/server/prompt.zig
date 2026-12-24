@@ -373,7 +373,7 @@ fn prepareFull(srv: *Server, cx: *Cx, input: chat.Input, thinking: bool, effort:
     const count = if (input.messages == .array) input.messages.array.len else 0;
     var rw_rend: model_text.Rendered = .{ .text = "" };
     var rw_ids: []const u32 = &.{};
-    const rewind_len = if (srv.info.prompt_cache) rewindLenOut(srv, cx, input.messages, count, input.tools, prompt, thinking, effort, if (cap_on) &rw_rend else null, if (cap_on) &rw_ids else null) else 0;
+    const rewind_len = if (srv.info.effectiveRewindCuts()) rewindLenOut(srv, cx, input.messages, count, input.tools, prompt, thinking, effort, if (cap_on) &rw_rend else null, if (cap_on) &rw_ids else null) else 0;
     if (cap_on) if (capture) |c| {
         if (hist_rend.text.len > 0 and hist_rend.segments.len == 0 and history.len > 0) {
             c.hist_rend = hist_rend;

@@ -230,3 +230,32 @@ test "FITQ contract: exact and rotated embeddings are refused, unrotated plain8 
     defer f.deinit();
     try t.expectEqual(whole_bytes, try f.measure());
 }
+
+test "FITQ contract: FITQ 2.0 manifest, plain8, and packed records are explicitly refused at Qwen3.5 CUDA boundaries" {
+    const storage = @import("cuda_fitq_storage.zig");
+    const contract = @import("cuda_fitq_contract.zig");
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try std.fmt.allocPrint(t.allocator, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    defer t.allocator.free(dir);
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "config.json", .data = config });
+    try tmp.dir.writeFile(t.io, .{ .sub_path = core.fitq.v2.manifest_filename, .data = "{}" });
+    try t.expectError(error.UnsupportedFitqVersion, geometry.Geometry.read(t.allocator, t.io, dir));
+
+    var ck = try core.checkpoint.fitq_model.open(t.allocator, t.io, "zig/tests/fixtures/fitq2_golden/mixed16");
+    defer ck.close();
+    const index = ck.fitq orelse return error.TestUnexpectedResult;
+    try t.expect(index.isFitq2());
+    const p8 = index.find("m.plain8") orelse return error.TestUnexpectedResult;
+    const fq4 = index.find("m.fq4") orelse return error.TestUnexpectedResult;
+    try t.expectError(error.UnsupportedFitqVersion, storage.recordCode(p8));
+    try t.expectError(error.UnsupportedFitqVersion, storage.recordCode(fq4));
+    try t.expectError(error.UnsupportedFitqVersion, storage.Plan.of(index, 16, 1));
+    const single_p8 = [_]core.fitq.Record{p8.*};
+    try t.expectError(error.UnsupportedFitqVersion, storage.Plan.of(.{ .records = &single_p8 }, 16, 1));
+    try t.expectError(error.UnsupportedFitqVersion, contract.projection(index, "m.plain8", 16, 16));
+    try t.expectError(error.UnsupportedFitqVersion, contract.projection(index, "m.fq4", 32, 32));
+    try t.expectError(error.UnsupportedFitqVersion, contract.projection(.{ .records = &single_p8 }, "m.plain8", 16, 16));
+    try t.expectError(error.UnsupportedFitqVersion, contract.embedding(p8, 16, 16));
+    try t.expectError(error.UnsupportedFitqVersion, contract.embedding(fq4, 32, 32));
+}

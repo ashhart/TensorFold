@@ -8,6 +8,7 @@ const Record = core.fitq.Record;
 
 /// Projection `name` as the dense kit packs it: a packed or plain8 [n, k] record whose kernel layout exists.
 pub fn projection(index: core.fitq.Index, name: []const u8, n: usize, k: usize) !void {
+    if (index.isFitq2()) return error.UnsupportedFitqVersion;
     const r = index.find(name) orelse {
         std.log.warn("FITQ: no packed projection {s}", .{name});
         return error.MissingTensor;
@@ -30,6 +31,7 @@ pub fn projection(index: core.fitq.Index, name: []const u8, n: usize, k: usize) 
 
 /// The embedding as rows the reference decoder returns unchanged: int8row, packedrow, or an unrotated matrix.
 pub fn embedding(r: *const Record, vocab: usize, hidden: usize) !void {
+    if (r.isFitq2()) return error.UnsupportedFitqVersion;
     if (r.rank != 2 or r.shape[0] != vocab or r.shape[1] != hidden) {
         std.log.warn("FITQ {s}: rank {d} [{d}, {d}], expected [{d}, {d}]", .{ r.name, r.rank, r.shape[0], r.shape[1], vocab, hidden });
         return error.UnexpectedTensor;

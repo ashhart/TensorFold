@@ -19,6 +19,8 @@ pub const Chunk = struct {
     late_s: f64 = 0,
     /// constants the last encoded group added, the next split's size estimate
     last: usize = 0,
+    prev_end: f64 = 0,
+    has_prev: bool = false,
 
     pub fn open(ch: *Chunk, q: mtl.Queue) void {
         ch.cbs[ch.n] = q.commandBuffer();
@@ -35,12 +37,48 @@ pub const Chunk = struct {
         ch.live = false;
     }
 
+    /// The same chunk owning its buffers: Metal 3 hands them out autoreleased, so a record kept past it retains.
+    pub fn keep(ch: *const Chunk) Chunk {
+        var held = ch.*;
+        for (held.cbs[0..held.n]) |*cb| cb.* = cb.retain();
+        return held;
+    }
+
+    /// Lets go the buffers `keep` retained, once they are waited out (never one still running).
+    pub fn drop(ch: *Chunk) void {
+        for (ch.cbs[0..ch.n]) |cb| cb.release();
+        ch.n = 0;
+    }
+
+    /// Waits out the record `sets[i]` holds, then lets it go (a failed buffer releases its `keep`ed refs too).
+    pub fn settle(sets: *[2]?Chunk, i: usize) !void {
+        var saved = sets[i] orelse return;
+        sets[i] = null;
+        defer saved.drop();
+        try saved.wait();
+    }
+
+    /// Every saved record waited out and let go (an encode that failed leaves what it had running).
+    pub fn settleAll(sets: *[2]?Chunk) void {
+        for (0..sets.len) |i| settle(sets, i) catch |err| std.log.debug("dsv41 prompt: set {d}'s saved chunk failed ({t})", .{ i, err });
+    }
+
+    /// Every saved record let go without a wait: only for a prompt that is closing (its queue drained) or restarting.
+    pub fn releaseAll(sets: *[2]?Chunk) void {
+        for (sets) |*saved| {
+            if (saved.*) |*ch| ch.drop();
+            saved.* = null;
+        }
+    }
+
     /// Waits out every committed buffer, banks its seconds, and frees the set for reuse.
     pub fn flush(ch: *Chunk) !void {
         if (ch.n == 0) return;
         try ch.wait();
         ch.gpu_s += ch.liveGpu();
         ch.late_s += ch.liveLate();
+        ch.prev_end = ch.cbs[ch.n - 1].gpuEnd();
+        ch.has_prev = true;
         ch.n = 0;
         ch.last = 0;
     }
@@ -50,10 +88,25 @@ pub const Chunk = struct {
         return if (ch.n == 0) 0 else ch.cbs[ch.n - 1].constantsBytes();
     }
 
-    /// Closes the open buffer and opens the next one, waiting the set out when it is full.
+    /// Reaps the oldest committed buffer when full so pipelined handoffs never drain the GPU.
+    fn reapOldest(ch: *Chunk) !void {
+        if (ch.n < cap) return;
+        const cb0 = ch.cbs[0];
+        try submitted(cb0);
+        ch.gpu_s += cb0.gpuSeconds();
+        const ready = if (ch.has_prev) @max(ch.at[0], ch.prev_end) else ch.at[0];
+        ch.late_s += @max(0, cb0.gpuStart() - ready);
+        ch.prev_end = cb0.gpuEnd();
+        ch.has_prev = true;
+        std.mem.copyForwards(mtl.CommandBuffer, ch.cbs[0 .. ch.n - 1], ch.cbs[1..ch.n]);
+        std.mem.copyForwards(f64, ch.at[0 .. ch.n - 1], ch.at[1..ch.n]);
+        ch.n -= 1;
+    }
+
+    /// Closes the open buffer and opens the next one, reaping the oldest when full.
     pub fn reopen(ch: *Chunk, q: mtl.Queue) !void {
         ch.close();
-        if (ch.n == cap) try ch.flush();
+        try ch.reapOldest();
         ch.open(q);
     }
 
@@ -105,12 +158,44 @@ pub const Chunk = struct {
     fn liveLate(ch: *const Chunk) f64 {
         var t: f64 = 0;
         for (ch.cbs[0..ch.n], ch.at[0..ch.n], 0..) |cb, at, k| {
-            const ready = if (k == 0) at else @max(at, ch.cbs[k - 1].gpuEnd());
+            const ready = if (k == 0) (if (ch.has_prev) @max(at, ch.prev_end) else at) else @max(at, ch.cbs[k - 1].gpuEnd());
             t += @max(0, cb.gpuStart() - ready);
         }
         return t;
     }
 };
+
+/// Runs one host prep task on a background thread while Metal command buffers execute.
+pub fn BgJob(comptime Arg: type, comptime work: fn (*Arg) anyerror!void) type {
+    return struct {
+        const Self = @This();
+        arg: Arg,
+        err: anyerror!void = {},
+        thread: ?std.Thread = null,
+        started: bool = false,
+
+        pub fn start(self: *Self) void {
+            if (self.started) return;
+            self.started = true;
+            self.thread = std.Thread.spawn(.{}, run, .{self}) catch {
+                self.err = work(&self.arg);
+                return;
+            };
+        }
+
+        fn run(self: *Self) void {
+            self.err = work(&self.arg);
+        }
+
+        pub fn join(self: *Self) anyerror!void {
+            if (self.thread) |t| {
+                t.join();
+                self.thread = null;
+            }
+            return self.err;
+        }
+    };
+}
 
 comptime {
     std.debug.assert(Chunk.cap >= 2 + host.engram_host.max_layers);

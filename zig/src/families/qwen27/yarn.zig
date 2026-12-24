@@ -48,7 +48,7 @@ pub fn resolve(tower: std.json.ObjectMap, root: std.json.ObjectMap, rope_opt: ?s
 }
 
 fn resolveBlock(block: std.json.ObjectMap, older: bool, theta: f64, max_pos: usize, flag: ?f64) Error!Resolved {
-    const kind = block.get("rope_type") orelse block.get("type") orelse return if (older) error.UnsupportedRopeScaling else .{ .rope = .plain, .ceiling = max_pos };
+    const kind = block.get("rope_type") orelse block.get("type") orelse return if (older) error.UnsupportedRopeScaling else applyFlag(theta, max_pos, flag);
     if (kind != .string) return error.UnsupportedRopeScaling;
     if (std.mem.eql(u8, kind.string, "default") and !older) return applyFlag(theta, max_pos, flag);
     if (!std.mem.eql(u8, kind.string, "yarn")) return error.UnsupportedRopeScaling;

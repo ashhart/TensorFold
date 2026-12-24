@@ -156,6 +156,12 @@ pub fn preparation(a: Allocator, config: Config, text: model_text.Text) ![32]u8 
         field(&h, try std.fmt.bufPrint(&buf, "{d}", .{config.confidential_keep_seconds})); // #6460: the keep bound binds too
     }
     if (config.clamp_max_tokens) field(&h, "clamp_max_tokens"); // only when on, so every digest without it stays the same
+    // start-up inputs named by flag, each only when given; the environment part never sees them (#10687)
+    const named = [_]struct { []const u8, ?[]const u8 }{ .{ "--dsv41-assets", config.dsv41_assets }, .{ "--dsv41-engram-dir", config.dsv41_engram_dir }, .{ "--experimental", config.experimental } };
+    for (named) |n| if (n[1]) |v| {
+        field(&h, n[0]);
+        field(&h, v);
+    };
     return h.finalResult();
 }
 

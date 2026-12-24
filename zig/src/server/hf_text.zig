@@ -66,6 +66,7 @@ pub const HfText = struct {
     overridden: bool = false, // the chat template is --chat-template's file
     unread_template: bool = false, // a native DeepSeek checkpoint's own Jinja, which its encoder replaces
     clear_thinking: ?bool = null, // GLM-5.3's, given to its template on every render (``glmClearThinking``)
+    muse_schema: bool = false, // Muse Glimmer: its template is given a json ``response_format`` (muse_schema.zig)
     tool_source: []const u8 = "",
     compiled: ?template.Compiled = null,
     tool_compiled: ?template.Compiled = null,
@@ -143,12 +144,14 @@ pub const HfText = struct {
             const canonical = if (kind == .string) @import("checkpoint_config").canonicalModelType(kind.string) else "";
             t.positional_without_tools = std.mem.eql(u8, canonical, "qwen4_exp");
             t.positional_with_tools = t.positional_without_tools;
+            t.muse_schema = kind == .string and @import("muse_schema.zig").named(kind.string);
             t.native_deepseek = template_override == null and kind == .string and
                 (std.mem.eql(u8, kind.string, "deepseek_v4") or std.mem.eql(u8, kind.string, "deepseek_v41"));
-            const glm = kind == .string and (std.mem.eql(u8, kind.string, "glm5_next") or std.mem.eql(u8, kind.string, "glm_moe_dsa"));
+            const is_glm_loop = kind == .string and (std.mem.eql(u8, kind.string, "glm_loop") or std.mem.eql(u8, kind.string, "glm_loop_text"));
+            const glm = kind == .string and (std.mem.eql(u8, kind.string, "glm5_next") or std.mem.eql(u8, kind.string, "glm_moe_dsa") or is_glm_loop);
             if (glm) {
-                // Flash keeps its vocabulary in text_config; full GLM's engine reads only the root
-                const nested = if (std.mem.eql(u8, kind.string, "glm5_next")) model_config.object.get("text_config") else null;
+                // Flash and GLM-5.4 keep vocabulary in text_config; full GLM-5.3 reads only the root
+                const nested = if (std.mem.eql(u8, kind.string, "glm5_next") or std.mem.eql(u8, kind.string, "glm_loop")) model_config.object.get("text_config") else null;
                 const target = nested orelse model_config;
                 if (target == .object) if (target.object.get("vocab_size")) |size| if (size == .integer and size.integer > 0) {
                     const vocab: usize = @intCast(size.integer);
@@ -158,7 +161,7 @@ pub const HfText = struct {
                         return error.Load;
                     }
                 };
-                if (std.mem.eql(u8, kind.string, "glm5_next")) {
+                if (std.mem.eql(u8, kind.string, "glm5_next") or is_glm_loop) {
                     const value = if (std.c.getenv(clear_thinking_env)) |v| std.mem.span(v) else null;
                     t.clear_thinking = glmClearThinking(value) orelse {
                         problem.* = try std.fmt.allocPrint(pa, "{s}={s}: expected 0 or 1", .{ clear_thinking_env, value.? });
@@ -380,9 +383,7 @@ pub const HfText = struct {
     fn renderDeepseek(t: *HfText, a: Allocator, messages: Value, options: model_text.RenderOptions, problem: *[]const u8) model_text.Error!model_text.Rendered {
         var opts: dsv41.Options = .{ .thinking = options.enable_thinking, .add_generation_prompt = options.add_generation_prompt };
         if (options.images) opts.image = .{ .text = imageMarker }; // the image token, expanded by images.zig
-        if (t.schema_prompt) if (options.response_format) |rf| {
-            opts.response_format = try @import("deepseek_schema.zig").schemaFor(a, rf);
-        };
+        if (t.schema_prompt and options.response_format != null) opts.response_format = try @import("deepseek_schema.zig").schemaFor(a, options.response_format.?);
         if (options.tools) |tools| {
             if (tools != .array) {
                 problem.* = "tools must be a list";
@@ -429,6 +430,7 @@ pub const HfText = struct {
         if (options.reasoning_effort) |e| try context.put(a, "reasoning_effort", .{ .string = e });
         if (t.clear_thinking) |clear| try context.put(a, "clear_thinking", .{ .bool = options.clear_thinking orelse clear });
         if (options.hidden_tools) |names| try context.put(a, "hidden_tools", try toStd(a, names));
+        try @import("muse_schema.zig").put(a, &context, t.muse_schema, options.response_format);
         var diag: template.Diag = .{};
         const tools: std.json.Value = if (options.tools) |tl| try toStd(a, tl) else .null;
         const out = template.renderMarked(a, compiled, try toStd(a, messages), tools, .{ .object = context }, .{ .object = globals }, options.add_generation_prompt, &diag, options.message_starts) catch |e| {

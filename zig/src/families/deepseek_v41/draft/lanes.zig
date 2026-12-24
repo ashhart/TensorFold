@@ -28,6 +28,7 @@ pub const Options = struct {
     lane_alloc: bool = false, // measured width and priced copy windows (TF_DSV41_LANE_ALLOC, CUDA serving)
     steps: bool = false, // prompts a step at a time between rounds (lane_steps.zig), for a target with pieces
     step_rows: u32 = 0, // a step's rows when the host sets no cap (the target's prompt chunk)
+    solo_step_rows: u32 = 0, // wider step's rows when a single stream is open (0: keep step_rows)
 };
 /// A stream's slot and what the backend holds for it between rounds.
 pub const St = struct {
@@ -52,6 +53,7 @@ pub const St = struct {
     ring_end: ?u64 = null, // the drafter holds the committed rows before this position (null: none yet)
     conf_ema: ?f64 = null, // running EMA of mean draft confidence for TF_DSV41_DRAFT_TEMP_ADAPT
     autoskip: @import("autoskip.zig").State = .{},
+    window_open: bool = false,
     /// Node i of the held tree: the main chain's drafts, then each sibling's rows.
     pub fn nodes(st: *const St) u32 {
         var n = st.n;
@@ -90,6 +92,7 @@ pub const Lanes = struct {
     pub fn drop(x: *Lanes, st: *St) void {
         st.shown.deinit(x.gpa);
         st.first_bits.deinit(x.gpa);
+        st.hybrid.deinit(x.gpa);
         x.gpa.destroy(st);
     }
     pub fn backend(x: *Lanes) be.Backend {
@@ -378,6 +381,7 @@ pub const Lanes = struct {
             const st = try x.get(w.stream);
             st.base = st.len;
             st.len += w.rows();
+            st.window_open = true;
         }
         if (x.spec != null) try x.speculate(a, windows, segs, choices);
     }
@@ -442,6 +446,7 @@ pub const Lanes = struct {
             const ts = dspark.adaptiveScale(x.draft_temp_scale, x.draft_temp_adapt, st.conf_ema);
             if (g.parents) |ps| {
                 const wp = @import("lanes_siblings.zig").treeWinPath(g.tokens, ps, c, &path_pool[n]);
+                if (!@import("lane_ingest.zig").tapsReady(x, st.slot, wp)) continue;
                 cands[n] = .{ .slot = st.slot, .start = g.start, .accepted = @intCast(wp.len - 1), .bonus = c[wp[wp.len - 1]], .sampling = g.sampling, .temp_scale = ts, .path = wp };
             } else {
                 var acc: u32 = 0;
@@ -458,7 +463,7 @@ pub const Lanes = struct {
             const st = x.by_slot[ask.slot] orelse return error.UnknownStream;
             try x.ingest(st, st.base, sp.winPath(ask.slot) orelse rows[0 .. ask.start - st.base]);
         }
-        try sp.run(x.pass, x.opts.siblings > 0);
+        try sp.run(x.pass, x.opts.siblings > 0 and asks.len == 1);
     }
 
     const lanes_max_rows = 64;
@@ -468,8 +473,7 @@ pub const Lanes = struct {
         for (windows, paths) |w, path| {
             const st = try x.get(w.stream);
             if (x.policy.depth.set.hybrid.enabled) st.hybrid.consumeLast(path.len);
-            try x.target.keep(st.slot, path);
-            st.len = st.base + path.len;
+            try @import("lane_ingest.zig").keepWindow(x, st, path);
         }
     }
 
@@ -509,7 +513,10 @@ pub const Lanes = struct {
                 // the speculation ingested another path of this window than the commit kept: the kept one lands now
                 const redo = !done and if (x.spec) |*sp| sp.differs(st.slot, r.start) else false;
                 // a shared round drafts before its keep: the path, not st.len; no ask: the next ingest catches it up
-                if (!done and (asks_now or redo or !@import("lane_ingest.zig").deferred(x))) try x.ingest(st, r.start, path);
+                if (!done and (asks_now or redo or !@import("lane_ingest.zig").deferred(x))) {
+                    try @import("lane_ingest.zig").ensureTaps(x, st, path);
+                    try x.ingest(st, r.start, path);
+                }
                 at = r.start + path.len;
             }
             if (r.position != at + 1) return error.PositionMismatch;
@@ -535,7 +542,7 @@ pub const Lanes = struct {
         if (n == 0) return;
         const b = x.opts.shape.block;
         const c = x.opts.shape.candidates;
-        const markov = if (x.opts.siblings > 0) x.pass.markov() else null;
+        const markov = if (x.opts.siblings > 0 and n == 1) x.pass.markov() else null;
         const props = try a.alloc(iface.Proposal, n);
         for (props, 0..) |*p, i| p.* = .{
             .drafts = x.drafts[i * b ..][0..b],
@@ -551,7 +558,7 @@ pub const Lanes = struct {
             @memcpy(st.held[0..st.n], p.drafts[0..st.n]);
             for (st.conf[0..st.n], p.conf[0..st.n]) |*q, f| q.* = f;
             st.conf_ema = dspark.updateConfEma(st.conf_ema, p.conf[0..st.n]);
-            st.hybrid.extend(x.policy.depth.set.hybrid, stream.context.items, ask.anchor, &st.held, &st.conf, &st.n, d, x.policy.depth.calForConst(if (stream.sampling) |sm| sm.temperature > 0.0 else false));
+            st.hybrid.extendIndexed(x.gpa, x.policy.depth.set.hybrid, stream.context.items, ask.anchor, &st.held, &st.conf, &st.n, d, x.policy.depth.calForConst(if (stream.sampling) |sm| sm.temperature > 0.0 else false));
             if (markov) |m| if (!st.hybrid.last_from_ctx) try @import("lanes_siblings.zig").siblings(x.opts, a, st, m, p, ask);
         }
         try @import("lanes_siblings.zig").warmDraftEnd(x.target, a, whose[0..n], asks[0..n]);

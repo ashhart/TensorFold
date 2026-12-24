@@ -5,8 +5,6 @@ const tf = @import("tensorfold");
 const contract = @import("contract");
 const sources = @import("kernel_sources");
 const limit_sources = @import("metal_limits_sources.zig");
-const topk_text = tf.bf16_topk_gpu.source;
-
 const limits = contract.limits;
 const registry = contract.registry;
 
@@ -15,9 +13,6 @@ const launch_helpers = @import("metal_launch_helpers.zig");
 /// A registered pipeline's declaration, function, source here and pre-M5 source (empty: the loader has none).
 pub const Launch = launch_helpers.Launch;
 const preM5 = launch_helpers.preM5;
-const boltSource = launch_helpers.boltSource;
-const attentionLaunch = launch_helpers.attentionLaunch;
-const pagedLaunch = launch_helpers.pagedLaunch;
 pub const onThisGpu = launch_helpers.onThisGpu;
 
 /// Each registration's function is its label's last word; the label's words say which source it compiles.
@@ -63,12 +58,17 @@ pub fn supported(device: mtl.Device, d: limits.MetalLaunch) bool {
         return @import("metal_support.zig").tensor(device.tensorUnits(), d.name);
     if (std.mem.startsWith(u8, d.name, "lane projection ") and std.mem.indexOf(u8, d.name, " reg ") != null)
         return @import("metal_support.zig").tensor(device.tensorUnits(), d.name);
-    if (std.mem.startsWith(u8, d.name, "qwen27 bytes ")) return @import("metal_support.zig").tensor(device.tensorUnits(), d.name);
-    return !std.mem.startsWith(u8, d.name, "qwen27 q8 ") or @import("metal_support.zig").tensor(device.tensorUnits(), d.name);
+    if (std.mem.startsWith(u8, d.name, "qwen27 bytes ") or std.mem.startsWith(u8, d.name, "qwen27 q8 ") or std.mem.startsWith(u8, d.name, "nemochonk exl3 nax ")) return @import("metal_support.zig").tensor(device.tensorUnits(), d.name);
+    return true;
 }
 
 fn resolve(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch, comptime assemble: bool) !Launch {
     const fun = d.name[std.mem.lastIndexOfScalar(u8, d.name, ' ').? + 1 ..];
+    if (std.mem.startsWith(u8, d.name, "metal clef2 ")) {
+        if (!assemble) return undefined;
+        const text = @import("metal_clef.zig").source(fun);
+        return .{ .decl = d, .function = fun, .here = text, .pre_m5 = text, .math_functions = .precise };
+    }
     if (std.mem.startsWith(u8, d.name, "Metal FITQ ")) {
         if (!assemble) return undefined;
         return .{ .decl = d, .function = fun, .here = sources.core_fitq_rot_gemv, .pre_m5 = sources.core_fitq_rot_gemv, .language = .{ 3, 2 }, .math_functions = .precise };
@@ -325,8 +325,8 @@ fn resolve(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch, comp
     }
     if (std.mem.startsWith(u8, d.name, "metal nemochonk dsa ")) {
         if (!assemble) return undefined;
-        const src = @import("nemochonk_metal").dsa;
-        return .{ .decl = d, .function = fun, .here = src, .pre_m5 = src };
+        const src = @import("nemochonk_metal").limitsSource(d.name);
+        return .{ .decl = d, .function = fun, .here = src.here, .pre_m5 = src.pre_m5, .language = src.language };
     }
     if (try @import("metal_dsv41_limits.zig").launchOf(a, device, d, fun, assemble)) |l| return l;
     if (try @import("metal_glm_launch.zig").launchOf(a, device, d, fun, assemble)) |l| return l;
@@ -493,7 +493,7 @@ fn resolve(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch, comp
         if (!assemble) return undefined;
         // the tree source as kernels.zig compiles it below the M5, where Bolt is refused before load
         if (has(d.name, " mamba ")) head = "#define TF_SIMD_LAYOUT 1\n";
-        text = if (has(d.name, " mamba ")) sources.nemotron_tree else try boltSource(d.name);
+        text = if (has(d.name, " mamba ")) sources.nemotron_tree else try launch_helpers.boltSource(d.name);
     } else if (std.mem.startsWith(u8, d.name, "q27 out sums ")) {
         if (!assemble) return undefined;
         text = if (has(d.name, "tf_delta_gdn_post_sums")) sources.core_deltanet else try tf.qwen27.simd_attention.library(a, true, true);
@@ -522,7 +522,7 @@ fn resolve(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch, comp
         text = sources.ops_embed_norm;
     } else if (has(d.name, "top-k")) {
         if (!assemble) return undefined;
-        text = topk_text;
+        text = tf.bf16_topk_gpu.source;
     } else if (std.mem.startsWith(u8, d.name, "gguf row projection ")) {
         if (!assemble) return undefined;
         text = sources.core_gguf_row_projection;

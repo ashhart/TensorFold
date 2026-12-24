@@ -267,3 +267,59 @@ test "GLM commit: a deferred repeated key preserves the unchanged GLM and JSON t
         for ([_]usize{ 0, 1, 13 }) |stride| try sameAt(a, text, "lookup", stride, prefix.len + tail.len);
     };
 }
+
+test "GLM commit: a closer or opener inside a GLM or XML value is its text over JSON and SSE (#11480)" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const code = "def check_loss(text, start=\"<tool_call>\", end=\"</tool_call>\"):\n    return start in text and end in text\n";
+    const args = "{\"content\":" ++ "\"def check_loss(text, start=\\\"<tool_call>\\\", end=\\\"</tool_call>\\\"):\\n    return start in text and end in text\\n\"" ++
+        ",\"path\":\"src/loss.py\"}";
+    const glm = "<tool_call>write<arg_key>content</arg_key><arg_value>" ++ code ++ "</arg_value><arg_key>path</arg_key><arg_value>src/loss.py</arg_value></tool_call>";
+    const xml = "<tool_call>\n<function=write>\n<parameter=content>\n" ++ code ++ "\n</parameter>\n<parameter=path>\nsrc/loss.py\n</parameter>\n</function>\n</tool_call>";
+    const open = "<tool_call>write<arg_key>path</arg_key><arg_value>a</tool_call>\n";
+    for ([_][3][]const u8{ .{ glm, args, "" }, .{ xml, args, "" }, .{ open ++ glm, args, open[0 .. open.len - 1] } }) |c| {
+        for ([_]bool{ false, true }) |streaming| {
+            const got = try send(a, c[0], "write", streaming, 1, false);
+            try t.expectEqualStrings("tool_calls", got.finish);
+            try t.expectEqualStrings(c[2], got.content.items);
+            try t.expectEqual(@as(usize, 1), got.calls.items.len);
+            try t.expectEqualStrings("write", got.calls.items[0].name);
+            try t.expectEqualStrings(c[1], got.calls.items[0].args.items);
+        }
+        for ([_]usize{ 0, 1, 7 }) |stride| try same(a, c[0], "write", stride);
+    }
+}
+
+test "GLM commit: a value that never closes ends at its stray closer, and the next call streams whole (#11480)" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const xml_open = "<tool_call>\n<function=lookup>\n<parameter=q>\na</tool_call>\n";
+    const glm_open = "<tool_call>lookup<arg_key>q</arg_key><arg_value>a</tool_call>\n";
+    const next = [_][]const u8{
+        "<tool_call>\n<function=lookup>\n<parameter=q>\nb\n</parameter>\n</function>\n</tool_call>",
+        "<tool_call>lookup<arg_key>q</arg_key><arg_value>b</arg_value></tool_call>",
+        "<tool_call>{\"name\":\"lookup\",\"arguments\":{\"q\":\"b\"}}</tool_call>",
+    };
+    for (next) |call| for ([_]usize{ 0, 1, 3, 7 }) |stride| {
+        try same(a, try std.mem.concat(a, u8, &.{ glm_open, call }), "lookup", stride);
+        const text = try std.mem.concat(a, u8, &.{ xml_open, call });
+        const whole = try send(a, text, "lookup", false, stride, false);
+        const sse = try send(a, text, "lookup", true, stride, false);
+        try t.expectEqualStrings("tool_calls", whole.finish);
+        try t.expectEqualStrings(whole.finish, sse.finish);
+        try t.expectEqualStrings(xml_open[0 .. xml_open.len - 1], whole.content.items);
+        try t.expectEqualStrings(whole.content.items, sse.content.items);
+        try t.expectEqual(whole.malformed, sse.malformed);
+        try t.expectEqual(whole.unoffered, sse.unoffered);
+        try t.expectEqual(whole.kept == null, sse.kept == null);
+        try t.expectEqual(@as(usize, 1), whole.calls.items.len);
+        try t.expectEqualStrings("{\"q\":\"b\"}", whole.calls.items[0].args.items);
+        // an XML header goes out as written: the call its stray closer ended comes first, closed there
+        try t.expectEqual(@as(usize, 2), sse.calls.items.len);
+        for (sse.calls.items) |c| try t.expect(c.header and std.mem.eql(u8, c.name, "lookup"));
+        try t.expectEqualStrings("{\"q\":\"a\"}", sse.calls.items[0].args.items);
+        try t.expectEqualStrings(whole.calls.items[0].args.items, sse.calls.items[1].args.items);
+    };
+}

@@ -1,8 +1,25 @@
-//! Prompt-cache KV snapshot save/restore for Muse Glimmer 1.5 (hybrid target KV + optional DFlash-2 KV).
+//! Prompt-cache KV snapshots for Muse Glimmer 1.5 (lossless 0-ULP ExpPack target KV + BF16 DFlash-2 KV).
 const std = @import("std");
 const config = @import("config.zig");
 const State = @import("state.zig").State;
 const dflash2 = @import("dflash2.zig");
+const ep = @import("snapshot_exppack.zig");
+
+pub const chunk_elems = ep.chunk_elems;
+pub const ChunkMode = ep.ChunkMode;
+
+const max_workers: usize = 8;
+const parallel_min_elems: usize = 512 * 1024; // 1 MiB raw threshold for spawning workers
+const PairConst = ep.PairConst;
+const PairMut = ep.PairMut;
+const subPairConst = ep.subPairConst;
+const subPairMut = ep.subPairMut;
+const ringPairConst = ep.ringPairConst;
+const ringPairMut = ep.ringPairMut;
+const ChunkScratch = ep.ChunkScratch;
+const maxChunkBytes = ep.maxChunkBytes;
+const encodeChunkInto = ep.encodeChunkInto;
+const decodeChunk = ep.decodeChunk;
 
 pub const Snap = struct {
     at: u32,
@@ -10,98 +27,424 @@ pub const Snap = struct {
     df_kept: u32,
     last_argmax: u32,
     kv_bytes: []u8,
+    chunk_offs: []u64,
+    df_bytes: []u8,
     logits: []f32,
 
     pub fn charge(s: *const Snap) u64 {
-        return s.kv_bytes.len + s.logits.len * @sizeOf(f32);
+        return s.kv_bytes.len + s.chunk_offs.len * @sizeOf(u64) + s.df_bytes.len + s.logits.len * @sizeOf(f32);
     }
 
     pub fn deinit(s: *const Snap, a: std.mem.Allocator) void {
         a.free(s.kv_bytes);
+        a.free(s.chunk_offs);
+        a.free(s.df_bytes);
         a.free(s.logits);
         a.destroy(s);
     }
 };
 
+fn ceilChunks(elems: usize) usize {
+    return if (elems == 0) 0 else (elems + chunk_elems - 1) / chunk_elems;
+}
+
+fn dfBytesFor(layers: u32, df_kept: u32, df_row_elems: usize) u64 {
+    return @as(u64, layers) * df_kept * 2 * df_row_elems * 2;
+}
+
 pub fn bound(c: *const config.Config, dr: ?*const dflash2.Drafter, at: u32) u64 {
-    const kv_row: u64 = @as(u64, c.n_kv) * c.head_dim * 2;
+    return boundAny(c, dr, at);
+}
+
+pub fn boundAny(c: *const config.Config, dr: anytype, at: u32) u64 {
+    const kv_row_elems: usize = @as(usize, c.n_kv) * c.head_dim;
+    const kv_row: u64 = @as(u64, kv_row_elems) * 2;
     const slide_kept: u64 = @min(at, c.sliding_window);
     const full_b: u64 = @as(u64, c.full_count) * at * kv_row * 2;
     const slide_b: u64 = @as(u64, c.sliding_count) * slide_kept * kv_row * 2;
+    const full_chunks: u64 = @as(u64, c.full_count) * 2 * ceilChunks(@as(usize, at) * kv_row_elems);
+    const slide_chunks: u64 = @as(u64, c.sliding_count) * 2 * ceilChunks(@as(usize, @intCast(slide_kept)) * kv_row_elems);
+    const n_chunks: u64 = full_chunks + slide_chunks;
+    const meta_b: u64 = if (n_chunks > 0) n_chunks + (n_chunks + 1) * @sizeOf(u64) else 0;
     var df_b: u64 = 0;
-    if (dr) |d| {
-        const df_row: u64 = @as(u64, d.c.n_kv) * d.c.head_dim * 2;
-        const df_kept: u64 = @min(at, d.c.sliding_window);
-        df_b = @as(u64, d.c.layers) * df_kept * df_row * 2;
+    if (@TypeOf(dr) != @TypeOf(null)) {
+        if (dr) |d| {
+            const df_row_elems: usize = @as(usize, d.c.n_kv) * d.c.head_dim;
+            const df_kept: u32 = @min(at, d.c.sliding_window);
+            df_b = dfBytesFor(d.c.layers, df_kept, df_row_elems);
+        }
     }
-    return full_b + slide_b + df_b + @as(u64, c.vocab) * @sizeOf(f32);
+    return full_b + slide_b + meta_b + df_b + @as(u64, c.vocab) * @sizeOf(f32);
+}
+
+const TargetLayout = struct {
+    full_count: usize,
+    sliding_count: usize,
+    kv_row_elems: usize,
+    full_slot_elems: usize,
+    slide_slot_elems: usize,
+    ring_size: u32,
+    at: u32,
+    slide_kept: u32,
+    full_elems: usize,
+    slide_elems: usize,
+    full_chunks_per_t: usize,
+    slide_chunks_per_t: usize,
+    n_full_chunks: usize,
+    n_total_chunks: usize,
+
+    fn init(st: anytype, at: u32, slide_kept: u32) TargetLayout {
+        const c = st.c;
+        const kv_row_elems: usize = @as(usize, c.n_kv) * c.head_dim;
+        const full_elems = @as(usize, at) * kv_row_elems;
+        const slide_elems = @as(usize, slide_kept) * kv_row_elems;
+        const fc_per = ceilChunks(full_elems);
+        const sc_per = ceilChunks(slide_elems);
+        const n_full = @as(usize, c.full_count) * 2 * fc_per;
+        const n_slide = @as(usize, c.sliding_count) * 2 * sc_per;
+        return .{
+            .full_count = c.full_count,
+            .sliding_count = c.sliding_count,
+            .kv_row_elems = kv_row_elems,
+            .full_slot_elems = @as(usize, st.limits.max_ctx) * kv_row_elems,
+            .slide_slot_elems = @as(usize, st.limits.ring_size) * kv_row_elems,
+            .ring_size = st.limits.ring_size,
+            .at = at,
+            .slide_kept = slide_kept,
+            .full_elems = full_elems,
+            .slide_elems = slide_elems,
+            .full_chunks_per_t = fc_per,
+            .slide_chunks_per_t = sc_per,
+            .n_full_chunks = n_full,
+            .n_total_chunks = n_full + n_slide,
+        };
+    }
+
+    fn chunkElems(lay: TargetLayout, ci: usize) usize {
+        if (ci < lay.n_full_chunks) {
+            const off = (ci % lay.full_chunks_per_t) * chunk_elems;
+            return @min(chunk_elems, lay.full_elems - off);
+        }
+        const ri = ci - lay.n_full_chunks;
+        const off = (ri % lay.slide_chunks_per_t) * chunk_elems;
+        return @min(chunk_elems, lay.slide_elems - off);
+    }
+
+    fn chunkConst(lay: TargetLayout, st: anytype, slot: u32, ci: usize) PairConst {
+        if (ci < lay.n_full_chunks) {
+            const t = ci / lay.full_chunks_per_t;
+            const lc = ci % lay.full_chunks_per_t;
+            const fi = t >> 1;
+            const is_v = (t & 1) != 0;
+            const buf = if (is_v) st.full_v[fi] else st.full_k[fi];
+            const base = buf.slice(u16, @as(usize, st.allocated_slots) * lay.full_slot_elems)[@as(usize, slot) * lay.full_slot_elems ..][0..lay.full_elems];
+            const off = lc * chunk_elems;
+            const len = @min(chunk_elems, lay.full_elems - off);
+            return .{ .a = base[off..][0..len], .b = &.{} };
+        }
+        const ri = ci - lay.n_full_chunks;
+        const t = ri / lay.slide_chunks_per_t;
+        const lc = ri % lay.slide_chunks_per_t;
+        const si = t >> 1;
+        const is_v = (t & 1) != 0;
+        const buf = if (is_v) st.slide_v[si] else st.slide_k[si];
+        const base = buf.slice(u16, @as(usize, st.allocated_slots) * lay.slide_slot_elems)[@as(usize, slot) * lay.slide_slot_elems ..][0..lay.slide_slot_elems];
+        const rp = ringPairConst(base, lay.ring_size, lay.kv_row_elems, lay.at, lay.slide_kept);
+        const off = lc * chunk_elems;
+        const len = @min(chunk_elems, lay.slide_elems - off);
+        return subPairConst(rp.a, rp.b, off, len);
+    }
+
+    fn chunkMut(lay: TargetLayout, st: anytype, slot: u32, ci: usize) PairMut {
+        if (ci < lay.n_full_chunks) {
+            const t = ci / lay.full_chunks_per_t;
+            const lc = ci % lay.full_chunks_per_t;
+            const fi = t >> 1;
+            const is_v = (t & 1) != 0;
+            const buf = if (is_v) st.full_v[fi] else st.full_k[fi];
+            const base = buf.slice(u16, @as(usize, st.allocated_slots) * lay.full_slot_elems)[@as(usize, slot) * lay.full_slot_elems ..][0..lay.full_elems];
+            const off = lc * chunk_elems;
+            const len = @min(chunk_elems, lay.full_elems - off);
+            return .{ .a = base[off..][0..len], .b = &.{} };
+        }
+        const ri = ci - lay.n_full_chunks;
+        const t = ri / lay.slide_chunks_per_t;
+        const lc = ri % lay.slide_chunks_per_t;
+        const si = t >> 1;
+        const is_v = (t & 1) != 0;
+        const buf = if (is_v) st.slide_v[si] else st.slide_k[si];
+        const base = buf.slice(u16, @as(usize, st.allocated_slots) * lay.slide_slot_elems)[@as(usize, slot) * lay.slide_slot_elems ..][0..lay.slide_slot_elems];
+        const rp = ringPairMut(base, lay.ring_size, lay.kv_row_elems, lay.at, lay.slide_kept);
+        const off = lc * chunk_elems;
+        const len = @min(chunk_elems, lay.slide_elems - off);
+        return subPairMut(rp.a, rp.b, off, len);
+    }
+};
+
+pub fn workerCount(total_elems: usize, items: usize) usize {
+    if (total_elems < parallel_min_elems or items <= 1) return 1;
+    const cpus = std.Thread.getCpuCount() catch 1;
+    return @max(1, @min(max_workers, @min(cpus, items)));
+}
+
+fn runWorkers(comptime Worker: type, workers: []Worker) void {
+    var threads: [max_workers]?std.Thread = @splat(null);
+    for (1..workers.len) |wi| {
+        threads[wi] = std.Thread.spawn(.{}, Worker.run, .{&workers[wi]}) catch blk: {
+            workers[wi].run();
+            break :blk null;
+        };
+    }
+    workers[0].run();
+    for (1..workers.len) |wi| if (threads[wi]) |t| t.join();
+}
+
+fn SaveWorker(comptime StateT: type) type {
+    return struct {
+        st: *const StateT,
+        lay: TargetLayout,
+        slot: u32,
+        c_start: usize,
+        c_end: usize,
+        chunk_lens: []u32,
+        scratch: *ChunkScratch,
+        out_buf: []u8,
+        out_len: usize = 0,
+
+        fn run(w: *@This()) void {
+            var pos: usize = 0;
+            for (w.c_start..w.c_end) |ci| {
+                const pair = w.lay.chunkConst(w.st, w.slot, ci);
+                const wrote = encodeChunkInto(w.out_buf[pos..], w.scratch, pair);
+                w.chunk_lens[ci] = @intCast(wrote);
+                pos += wrote;
+            }
+            w.out_len = pos;
+        }
+    };
+}
+
+fn RestoreWorker(comptime StateT: type) type {
+    return struct {
+        st: *StateT,
+        lay: TargetLayout,
+        slot: u32,
+        kv_bytes: []const u8,
+        chunk_offs: []const u64,
+        c_start: usize,
+        c_end: usize,
+        err: ?anyerror = null,
+
+        fn run(w: *@This()) void {
+            for (w.c_start..w.c_end) |ci| {
+                const o0: usize = @intCast(w.chunk_offs[ci]);
+                const o1: usize = @intCast(w.chunk_offs[ci + 1]);
+                if (o0 > o1 or o1 > w.kv_bytes.len) {
+                    w.err = error.CorruptSnapshot;
+                    return;
+                }
+                const pair = w.lay.chunkMut(w.st, w.slot, ci);
+                decodeChunk(w.kv_bytes[o0..o1], pair) catch |e| {
+                    w.err = e;
+                    return;
+                };
+            }
+        }
+    };
+}
+
+fn DfSaveWorker(comptime DrafterT: type) type {
+    return struct {
+        dr: *const DrafterT,
+        slot: u32,
+        at: u32,
+        df_kept: u32,
+        df_row_elems: usize,
+        per_tensor_bytes: usize,
+        df_bytes: []u8,
+        t_start: usize,
+        t_end: usize,
+
+        fn run(w: *@This()) void {
+            const slot_elems = @as(usize, w.dr.ring_size) * w.df_row_elems;
+            for (w.t_start..w.t_end) |t| {
+                const li = t >> 1;
+                const is_v = (t & 1) != 0;
+                const buf = if (is_v) w.dr.vc[li] else w.dr.kc[li];
+                const base = buf.slice(u16, @as(usize, w.dr.allocated_slots) * slot_elems)[@as(usize, w.slot) * slot_elems ..][0..slot_elems];
+                const rp = ringPairConst(base, w.dr.ring_size, w.df_row_elems, w.at, w.df_kept);
+                const dst = w.df_bytes[t * w.per_tensor_bytes ..][0..w.per_tensor_bytes];
+                const a_bytes = rp.a.len * 2;
+                if (a_bytes > 0) @memcpy(dst[0..a_bytes], std.mem.sliceAsBytes(rp.a));
+                if (rp.b.len > 0) @memcpy(dst[a_bytes..], std.mem.sliceAsBytes(rp.b));
+            }
+        }
+    };
+}
+
+fn DfRestoreWorker(comptime DrafterT: type) type {
+    return struct {
+        dr: *DrafterT,
+        slot: u32,
+        at: u32,
+        df_kept: u32,
+        df_row_elems: usize,
+        per_tensor_bytes: usize,
+        df_bytes: []const u8,
+        t_start: usize,
+        t_end: usize,
+        err: ?anyerror = null,
+
+        fn run(w: *@This()) void {
+            const slot_elems = @as(usize, w.dr.ring_size) * w.df_row_elems;
+            for (w.t_start..w.t_end) |t| {
+                const li = t >> 1;
+                const is_v = (t & 1) != 0;
+                const buf = if (is_v) w.dr.vc[li] else w.dr.kc[li];
+                const base = buf.slice(u16, @as(usize, w.dr.allocated_slots) * slot_elems)[@as(usize, w.slot) * slot_elems ..][0..slot_elems];
+                const rp = ringPairMut(base, w.dr.ring_size, w.df_row_elems, w.at, w.df_kept);
+                const src = w.df_bytes[t * w.per_tensor_bytes ..][0..w.per_tensor_bytes];
+                const a_bytes = rp.a.len * 2;
+                const b_bytes = rp.b.len * 2;
+                if (src.len != a_bytes + b_bytes) {
+                    w.err = error.CorruptSnapshot;
+                    return;
+                }
+                if (a_bytes > 0) @memcpy(std.mem.sliceAsBytes(rp.a), src[0..a_bytes]);
+                if (b_bytes > 0) @memcpy(std.mem.sliceAsBytes(rp.b), src[a_bytes..]);
+            }
+        }
+    };
 }
 
 pub fn save(a: std.mem.Allocator, st: *const State, dr: ?*const dflash2.Drafter, slot: u32, at: u32, last_logits: []const f32, last_argmax: u32) !*Snap {
+    return saveAny(a, st, dr, slot, at, last_logits, last_argmax);
+}
+
+pub fn saveAny(
+    a: std.mem.Allocator,
+    st: anytype,
+    dr: anytype,
+    slot: u32,
+    at: u32,
+    last_logits: []const f32,
+    last_argmax: u32,
+) !*Snap {
+    const StateT = @typeInfo(@TypeOf(st)).pointer.child;
     const c = st.c;
-    const kv_row: usize = @as(usize, c.n_kv) * c.head_dim * 2;
     const slide_kept: u32 = @min(at, c.sliding_window);
-    const df_kept: u32 = if (dr) |d| @min(at, d.c.sliding_window) else 0;
-    var total_kv: usize = (@as(usize, c.full_count) * at + @as(usize, c.sliding_count) * slide_kept) * kv_row * 2;
-    if (dr) |d| {
-        const df_row: usize = @as(usize, d.c.n_kv) * d.c.head_dim * 2;
-        total_kv += @as(usize, d.c.layers) * df_kept * df_row * 2;
-    }
+    const df_kept: u32 = if (@TypeOf(dr) != @TypeOf(null)) (if (dr) |d| @min(at, d.c.sliding_window) else 0) else 0;
+    const lay = TargetLayout.init(st, at, slide_kept);
 
     const snap = try a.create(Snap);
     errdefer a.destroy(snap);
-    const kv_bytes = try a.alloc(u8, total_kv);
-    errdefer a.free(kv_bytes);
     const logits = try a.dupe(f32, last_logits);
     errdefer a.free(logits);
 
-    var off: usize = 0;
-    const full_slot_bytes: usize = @as(usize, st.limits.max_ctx) * kv_row;
-    const full_copy: usize = @as(usize, at) * kv_row;
-    for (0..c.full_count) |fi| {
-        const sk = st.full_k[fi].slice(u8, st.limits.slots * full_slot_bytes)[slot * full_slot_bytes ..][0..full_copy];
-        const sv = st.full_v[fi].slice(u8, st.limits.slots * full_slot_bytes)[slot * full_slot_bytes ..][0..full_copy];
-        @memcpy(kv_bytes[off .. off + full_copy], sk);
-        off += full_copy;
-        @memcpy(kv_bytes[off .. off + full_copy], sv);
-        off += full_copy;
+    var kv_bytes: []u8 = &.{};
+    var chunk_offs: []u64 = &.{};
+    errdefer {
+        a.free(kv_bytes);
+        a.free(chunk_offs);
     }
 
-    const slide_slot_bytes: usize = @as(usize, st.limits.ring_size) * kv_row;
-    const ring_mask: u32 = st.limits.ring_size - 1;
-    const k_start: u32 = at - slide_kept;
-    for (0..c.sliding_count) |si| {
-        const sk_base = st.slide_k[si].slice(u8, st.limits.slots * slide_slot_bytes)[slot * slide_slot_bytes ..];
-        const sv_base = st.slide_v[si].slice(u8, st.limits.slots * slide_slot_bytes)[slot * slide_slot_bytes ..];
-        for (0..slide_kept) |j| {
-            const cpos: usize = (k_start + @as(u32, @intCast(j))) & ring_mask;
-            @memcpy(kv_bytes[off .. off + kv_row], sk_base[cpos * kv_row ..][0..kv_row]);
-            off += kv_row;
-        }
-        for (0..slide_kept) |j| {
-            const cpos: usize = (k_start + @as(u32, @intCast(j))) & ring_mask;
-            @memcpy(kv_bytes[off .. off + kv_row], sv_base[cpos * kv_row ..][0..kv_row]);
-            off += kv_row;
-        }
-    }
+    if (lay.n_total_chunks > 0) {
+        chunk_offs = try a.alloc(u64, lay.n_total_chunks + 1);
+        const chunk_lens = try a.alloc(u32, lay.n_total_chunks);
+        defer a.free(chunk_lens);
 
-    if (dr) |d| {
-        const df_row: usize = @as(usize, d.c.n_kv) * d.c.head_dim * 2;
-        const df_slot_bytes: usize = @as(usize, d.ring_size) * df_row;
-        const df_mask: u32 = d.ring_size - 1;
-        const df_start: u32 = at - df_kept;
-        for (0..d.c.layers) |li| {
-            const sk_base = d.kc[li].slice(u8, d.slots * df_slot_bytes)[slot * df_slot_bytes ..];
-            const sv_base = d.vc[li].slice(u8, d.slots * df_slot_bytes)[slot * df_slot_bytes ..];
-            for (0..df_kept) |j| {
-                const cpos: usize = (df_start + @as(u32, @intCast(j))) & df_mask;
-                @memcpy(kv_bytes[off .. off + df_row], sk_base[cpos * df_row ..][0..df_row]);
-                off += df_row;
+        const total_target_elems = @as(usize, c.full_count) * 2 * lay.full_elems + @as(usize, c.sliding_count) * 2 * lay.slide_elems;
+        const n_workers = workerCount(total_target_elems, lay.n_total_chunks);
+        const Worker = SaveWorker(StateT);
+        var workers: [max_workers]Worker = undefined;
+        const per = (lay.n_total_chunks + n_workers - 1) / n_workers;
+
+        // Pre-allocate all scratch and staging buffers on the calling thread so workers never touch `a`.
+        const scratches = try a.alloc(ChunkScratch, n_workers);
+        defer a.free(scratches);
+        var worker_caps: [max_workers]usize = @splat(0);
+        var stage_total: usize = 0;
+        for (0..n_workers) |wi| {
+            const c_start = @min(wi * per, lay.n_total_chunks);
+            const c_end = @min(c_start + per, lay.n_total_chunks);
+            var cap: usize = 0;
+            for (c_start..c_end) |ci| cap += maxChunkBytes(lay.chunkElems(ci));
+            worker_caps[wi] = cap;
+            stage_total += cap;
+        }
+        const stage = try a.alloc(u8, stage_total);
+        defer a.free(stage);
+
+        var stage_off: usize = 0;
+        for (0..n_workers) |wi| {
+            const c_start = @min(wi * per, lay.n_total_chunks);
+            const c_end = @min(c_start + per, lay.n_total_chunks);
+            const cap = worker_caps[wi];
+            workers[wi] = .{
+                .st = st,
+                .lay = lay,
+                .slot = slot,
+                .c_start = c_start,
+                .c_end = c_end,
+                .chunk_lens = chunk_lens,
+                .scratch = &scratches[wi],
+                .out_buf = stage[stage_off .. stage_off + cap],
+            };
+            stage_off += cap;
+        }
+        runWorkers(Worker, workers[0..n_workers]);
+
+        var total_bytes: usize = 0;
+        for (0..lay.n_total_chunks) |ci| {
+            chunk_offs[ci] = @intCast(total_bytes);
+            total_bytes += chunk_lens[ci];
+        }
+        chunk_offs[lay.n_total_chunks] = @intCast(total_bytes);
+
+        kv_bytes = try a.alloc(u8, total_bytes);
+        var write_off: usize = 0;
+        for (0..n_workers) |wi| {
+            const wb = workers[wi].out_buf[0..workers[wi].out_len];
+            if (wb.len > 0) {
+                @memcpy(kv_bytes[write_off .. write_off + wb.len], wb);
+                write_off += wb.len;
             }
-            for (0..df_kept) |j| {
-                const cpos: usize = (df_start + @as(u32, @intCast(j))) & df_mask;
-                @memcpy(kv_bytes[off .. off + df_row], sv_base[cpos * df_row ..][0..df_row]);
-                off += df_row;
+        }
+        std.debug.assert(write_off == total_bytes);
+    }
+
+    var df_bytes: []u8 = &.{};
+    errdefer a.free(df_bytes);
+    if (@TypeOf(dr) != @TypeOf(null)) {
+        if (dr) |d| {
+            const DrafterT = @typeInfo(@TypeOf(d)).pointer.child;
+            if (df_kept > 0 and d.c.layers > 0) {
+                const df_row_elems: usize = @as(usize, d.c.n_kv) * d.c.head_dim;
+                const total_df: usize = @intCast(dfBytesFor(d.c.layers, df_kept, df_row_elems));
+                df_bytes = try a.alloc(u8, total_df);
+                const n_tensors: usize = @as(usize, d.c.layers) * 2;
+                const per_tensor: usize = total_df / n_tensors;
+                const total_df_elems = n_tensors * @as(usize, df_kept) * df_row_elems;
+                const n_workers = workerCount(total_df_elems, n_tensors);
+                const Worker = DfSaveWorker(DrafterT);
+                var workers: [max_workers]Worker = undefined;
+                const per = (n_tensors + n_workers - 1) / n_workers;
+                for (0..n_workers) |wi| {
+                    const t_start = @min(wi * per, n_tensors);
+                    const t_end = @min(t_start + per, n_tensors);
+                    workers[wi] = .{
+                        .dr = d,
+                        .slot = slot,
+                        .at = at,
+                        .df_kept = df_kept,
+                        .df_row_elems = df_row_elems,
+                        .per_tensor_bytes = per_tensor,
+                        .df_bytes = df_bytes,
+                        .t_start = t_start,
+                        .t_end = t_end,
+                    };
+                }
+                runWorkers(Worker, workers[0..n_workers]);
             }
         }
     }
@@ -112,67 +455,105 @@ pub fn save(a: std.mem.Allocator, st: *const State, dr: ?*const dflash2.Drafter,
         .df_kept = df_kept,
         .last_argmax = last_argmax,
         .kv_bytes = kv_bytes,
+        .chunk_offs = chunk_offs,
+        .df_bytes = df_bytes,
         .logits = logits,
     };
     return snap;
 }
 
 pub fn restore(st: *State, dr: ?*dflash2.Drafter, slot: u32, snap: *const Snap, dst_logits: []f32) !void {
+    return restoreAny(st, dr, slot, snap, dst_logits);
+}
+
+pub fn restoreAny(st: anytype, dr: anytype, slot: u32, snap: *const Snap, dst_logits: []f32) !void {
+    const StateT = @typeInfo(@TypeOf(st)).pointer.child;
     if (snap.at > st.limits.max_ctx) return error.ContextFull;
+    if (snap.slide_kept > snap.at or snap.slide_kept > st.limits.ring_size) return error.CorruptSnapshot;
+    if (dst_logits.len != snap.logits.len) return error.CorruptSnapshot;
     const c = st.c;
-    const kv_row: usize = @as(usize, c.n_kv) * c.head_dim * 2;
-    var off: usize = 0;
+    const lay = TargetLayout.init(st, snap.at, snap.slide_kept);
 
-    const full_slot_bytes: usize = @as(usize, st.limits.max_ctx) * kv_row;
-    const full_copy: usize = @as(usize, snap.at) * kv_row;
-    for (0..c.full_count) |fi| {
-        const dk = st.full_k[fi].slice(u8, st.limits.slots * full_slot_bytes)[slot * full_slot_bytes ..][0..full_copy];
-        const dv = st.full_v[fi].slice(u8, st.limits.slots * full_slot_bytes)[slot * full_slot_bytes ..][0..full_copy];
-        @memcpy(dk, snap.kv_bytes[off .. off + full_copy]);
-        off += full_copy;
-        @memcpy(dv, snap.kv_bytes[off .. off + full_copy]);
-        off += full_copy;
+    if (lay.n_total_chunks > 0) {
+        if (snap.chunk_offs.len != lay.n_total_chunks + 1) return error.CorruptSnapshot;
+        const total_target_elems = @as(usize, c.full_count) * 2 * lay.full_elems + @as(usize, c.sliding_count) * 2 * lay.slide_elems;
+        const n_workers = workerCount(total_target_elems, lay.n_total_chunks);
+        const Worker = RestoreWorker(StateT);
+        var workers: [max_workers]Worker = undefined;
+        const per = (lay.n_total_chunks + n_workers - 1) / n_workers;
+
+        for (0..n_workers) |wi| {
+            const c_start = @min(wi * per, lay.n_total_chunks);
+            const c_end = @min(c_start + per, lay.n_total_chunks);
+            workers[wi] = .{
+                .st = st,
+                .lay = lay,
+                .slot = slot,
+                .kv_bytes = snap.kv_bytes,
+                .chunk_offs = snap.chunk_offs,
+                .c_start = c_start,
+                .c_end = c_end,
+            };
+        }
+        runWorkers(Worker, workers[0..n_workers]);
+        for (0..n_workers) |wi| if (workers[wi].err) |e| return e;
     }
 
-    const slide_slot_bytes: usize = @as(usize, st.limits.ring_size) * kv_row;
-    const ring_mask: u32 = st.limits.ring_size - 1;
-    const k_start: u32 = snap.at - snap.slide_kept;
-    for (0..c.sliding_count) |si| {
-        const dk_base = st.slide_k[si].slice(u8, st.limits.slots * slide_slot_bytes)[slot * slide_slot_bytes ..];
-        const dv_base = st.slide_v[si].slice(u8, st.limits.slots * slide_slot_bytes)[slot * slide_slot_bytes ..];
-        for (0..snap.slide_kept) |j| {
-            const cpos: usize = (k_start + @as(u32, @intCast(j))) & ring_mask;
-            @memcpy(dk_base[cpos * kv_row ..][0..kv_row], snap.kv_bytes[off .. off + kv_row]);
-            off += kv_row;
-        }
-        for (0..snap.slide_kept) |j| {
-            const cpos: usize = (k_start + @as(u32, @intCast(j))) & ring_mask;
-            @memcpy(dv_base[cpos * kv_row ..][0..kv_row], snap.kv_bytes[off .. off + kv_row]);
-            off += kv_row;
-        }
-    }
-
-    if (dr) |d| {
-        const df_row: usize = @as(usize, d.c.n_kv) * d.c.head_dim * 2;
-        const df_slot_bytes: usize = @as(usize, d.ring_size) * df_row;
-        const df_mask: u32 = d.ring_size - 1;
-        const df_start: u32 = snap.at - snap.df_kept;
-        for (0..d.c.layers) |li| {
-            const dk_base = d.kc[li].slice(u8, d.slots * df_slot_bytes)[slot * df_slot_bytes ..];
-            const dv_base = d.vc[li].slice(u8, d.slots * df_slot_bytes)[slot * df_slot_bytes ..];
-            for (0..snap.df_kept) |j| {
-                const cpos: usize = (df_start + @as(u32, @intCast(j))) & df_mask;
-                @memcpy(dk_base[cpos * df_row ..][0..df_row], snap.kv_bytes[off .. off + df_row]);
-                off += df_row;
-            }
-            for (0..snap.df_kept) |j| {
-                const cpos: usize = (df_start + @as(u32, @intCast(j))) & df_mask;
-                @memcpy(dv_base[cpos * df_row ..][0..df_row], snap.kv_bytes[off .. off + df_row]);
-                off += df_row;
+    if (@TypeOf(dr) != @TypeOf(null)) {
+        if (dr) |d| {
+            const DrafterT = @typeInfo(@TypeOf(d)).pointer.child;
+            if (snap.df_kept > snap.at or snap.df_kept > d.ring_size or snap.df_kept > d.c.sliding_window) return error.CorruptSnapshot;
+            const df_kept = snap.df_kept;
+            if (df_kept == 0) {
+                if (snap.df_bytes.len != 0) return error.CorruptSnapshot;
+            } else if (d.c.layers > 0) {
+                const df_row_elems: usize = @as(usize, d.c.n_kv) * d.c.head_dim;
+                const n_tensors: usize = @as(usize, d.c.layers) * 2;
+                const expected_df: usize = @intCast(dfBytesFor(d.c.layers, df_kept, df_row_elems));
+                if (snap.df_bytes.len != expected_df) return error.CorruptSnapshot;
+                const per_tensor: usize = expected_df / n_tensors;
+                const total_df_elems = n_tensors * @as(usize, df_kept) * df_row_elems;
+                const n_workers = workerCount(total_df_elems, n_tensors);
+                const Worker = DfRestoreWorker(DrafterT);
+                var workers: [max_workers]Worker = undefined;
+                const per = (n_tensors + n_workers - 1) / n_workers;
+                for (0..n_workers) |wi| {
+                    const t_start = @min(wi * per, n_tensors);
+                    const t_end = @min(t_start + per, n_tensors);
+                    workers[wi] = .{
+                        .dr = d,
+                        .slot = slot,
+                        .at = snap.at,
+                        .df_kept = df_kept,
+                        .df_row_elems = df_row_elems,
+                        .per_tensor_bytes = per_tensor,
+                        .df_bytes = snap.df_bytes,
+                        .t_start = t_start,
+                        .t_end = t_end,
+                    };
+                }
+                runWorkers(Worker, workers[0..n_workers]);
+                for (0..n_workers) |wi| if (workers[wi].err) |e| return e;
             }
         }
     }
 
     @memcpy(dst_logits, snap.logits);
     st.streams[slot].pos = snap.at;
+}
+
+/// Encode a single chunk (split across optional ring wrap `a ++ b`, len <= chunk_elems) into a newly allocated slice.
+pub fn encodeChunkAlloc(a: std.mem.Allocator, part_a: []const u16, part_b: []const u16) ![]u8 {
+    const n = part_a.len + part_b.len;
+    const sc = try a.create(ChunkScratch);
+    defer a.destroy(sc);
+    const tmp = try a.alloc(u8, maxChunkBytes(n));
+    defer a.free(tmp);
+    const wrote = encodeChunkInto(tmp, sc, .{ .a = part_a, .b = part_b });
+    return a.dupe(u8, tmp[0..wrote]);
+}
+
+/// Decode a single compressed chunk into `part_a ++ part_b` (fails closed on truncation/corruption).
+pub fn decodeChunkSlice(src: []const u8, part_a: []u16, part_b: []u16) !void {
+    return decodeChunk(src, .{ .a = part_a, .b = part_b });
 }

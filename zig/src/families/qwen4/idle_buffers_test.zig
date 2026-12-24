@@ -124,38 +124,58 @@ test "Metal idle release: grace is exactly ten idle seconds and resets on work o
         const Calls = struct {
             transient: usize = 0,
             slots: usize = 0,
-            fail: bool = false,
+            slot_tries: usize = 0,
+            fail_transient: bool = false,
+            fail_slots: bool = false,
             fn call(ctx: *anyopaque, slots: bool) !void {
                 const c: *@This() = @ptrCast(@alignCast(ctx));
-                if (c.fail) return error.PlantedDrain;
+                if (slots) c.slot_tries += 1;
+                if (if (slots) c.fail_slots else c.fail_transient) return error.PlantedDrain;
                 if (slots) c.slots += 1 else c.transient += 1;
             }
+            fn expect(c: *const @This(), transient: usize, slots: usize) !void {
+                try t.expectEqual(transient, c.transient);
+                try t.expectEqual(slots, c.slots);
+            }
         };
+        const g = R.grace_ns;
         var calls: Calls = .{};
         var owner: R.Owner = .{ .ctx = &calls, .reclaim = Calls.call };
         owner.poll(0, false);
-        try t.expectEqual(@as(usize, 1), calls.transient);
-        owner.poll(R.grace_ns - 1, false);
-        try t.expectEqual(@as(usize, 0), calls.slots);
-        owner.poll(R.grace_ns, false);
-        owner.poll(2 * R.grace_ns, false);
-        try t.expectEqual(@as(usize, 1), calls.slots);
-        owner.poll(2 * R.grace_ns, true);
-        owner.poll(3 * R.grace_ns, false);
-        try t.expectEqual(@as(usize, 2), calls.transient);
-        try t.expectEqual(@as(usize, 1), calls.slots);
-        owner.poll(2 * R.grace_ns, false);
-        owner.poll(3 * R.grace_ns - 1, false);
-        try t.expectEqual(@as(usize, 1), calls.slots);
-        owner.poll(3 * R.grace_ns, false);
-        try t.expectEqual(@as(usize, 2), calls.slots);
-        owner.poll(4 * R.grace_ns, true);
-        calls.fail = true;
-        owner.poll(5 * R.grace_ns, false);
-        try t.expectEqual(@as(usize, 2), calls.transient);
-        calls.fail = false;
-        owner.poll(5 * R.grace_ns, false);
-        try t.expectEqual(@as(usize, 3), calls.transient);
+        owner.poll(g / 2, false);
+        owner.poll(g - 1, false);
+        try calls.expect(0, 0); // back-to-back requests inside the grace keep every Metal buffer
+        owner.poll(g, false);
+        try calls.expect(1, 1);
+        owner.poll(2 * g, false);
+        try calls.expect(1, 1);
+        owner.poll(2 * g, true);
+        owner.poll(2 * g, false);
+        owner.poll(3 * g - 1, false);
+        try calls.expect(1, 1);
+        owner.poll(3 * g, false);
+        try calls.expect(2, 2);
+        owner.poll(4 * g, true);
+        owner.poll(4 * g, false);
+        owner.poll(3 * g, false); // a reversed clock restarts the grace from the earlier reading
+        owner.poll(4 * g - 1, false);
+        try calls.expect(2, 2);
+        owner.poll(4 * g, false);
+        try calls.expect(3, 3);
+        owner.poll(5 * g, true);
+        calls.fail_transient = true;
+        owner.poll(5 * g, false);
+        owner.poll(6 * g, false);
+        try calls.expect(3, 3);
+        try t.expectEqual(@as(usize, 3), calls.slot_tries);
+        calls.fail_transient = false;
+        calls.fail_slots = true;
+        owner.poll(6 * g, false);
+        try calls.expect(4, 3);
+        calls.fail_slots = false;
+        owner.poll(6 * g, false);
+        try calls.expect(4, 4);
+        try t.expectEqual(@as(usize, 5), calls.slot_tries);
     } else try t.expect(false);
 }
 
@@ -293,7 +313,7 @@ test "Metal idle release: the real lane worker serializes an arrival behind idle
         }
     };
     var race: Race = .{ .host = &host };
-    host.idle_reclaim = .{ .ctx = &race, .reclaim = Race.reclaim };
+    host.idle_reclaim = .{ .ctx = &race, .reclaim = Race.reclaim, .since = -Host.IdleReclaim.grace_ns };
     try host.start();
     defer host.stop();
     defer race.allow.store(true, .release);

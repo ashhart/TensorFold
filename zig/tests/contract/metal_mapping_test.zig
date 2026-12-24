@@ -306,6 +306,22 @@ test "Metal launch map: both EXL3 one-pass walk kernels are mapped on M3 and M5"
     try std.testing.expectEqual(@as(usize, 2), count);
 }
 
+test "Metal launch map: the three EXL3 multi-row walk kernels are mapped on M3 and M5" {
+    var count: usize = 0;
+    for (registry.all_metal) |d| {
+        if (!std.mem.startsWith(u8, d.name, "dsv41 exl3 row tf_exl3_matmul_rows_walk")) continue;
+        count += 1;
+        try launches.requireMapped(d);
+        try std.testing.expectEqual(@as(u32, 1024), d.threads);
+        try std.testing.expectEqual(@as(u32, 1024), d.reserved);
+        try std.testing.expectEqual(@as(u32, 4096), d.tg_memory);
+        try std.testing.expect(d.offline);
+        try std.testing.expect(launches.supported(.{ .units = false }, d));
+        try std.testing.expect(launches.supported(.{ .units = true }, d));
+    }
+    try std.testing.expectEqual(@as(usize, 3), count);
+}
+
 test "Metal launch map: the opt-in EXL3 TensorOps prefill launches are M5-only and mapped" {
     var count: usize = 0;
     for (registry.all_metal) |d| {
@@ -318,6 +334,22 @@ test "Metal launch map: the opt-in EXL3 TensorOps prefill launches are M5-only a
         try std.testing.expect(launches.supported(.{ .units = true }, d));
     }
     try std.testing.expectEqual(@as(usize, 49), count);
+}
+
+test "Metal launch map: DeepSeek-V4.1 NAX attention launches are M5-only and mapped" {
+    var count: usize = 0;
+    for (registry.all_metal) |d| {
+        if (!std.mem.startsWith(u8, d.name, "dsv41 attn nax ")) continue;
+        count += 1;
+        try launches.requireMapped(d);
+        try std.testing.expectEqual(@as(u32, 128), d.threads);
+        try std.testing.expectEqual(@as(u32, 128), d.reserved);
+        try std.testing.expectEqual(@as(u32, 8320), d.tg_memory);
+        try std.testing.expect(!d.offline);
+        try std.testing.expect(!launches.supported(.{ .units = false }, d));
+        try std.testing.expect(launches.supported(.{ .units = true }, d));
+    }
+    try std.testing.expectEqual(@as(usize, 2), count);
 }
 
 test "Metal launch map: gguf row projection launches resolve on every Metal GPU" {
@@ -399,4 +431,40 @@ test "Metal launch map: NemoChonk GDP fast decode launch maps and supports M1-M5
         count += 1;
     }
     try std.testing.expectEqual(@as(usize, 1), count);
+}
+
+test "Metal launch map: NemoChonk DSA long launches support M1-M5" {
+    var long_count: usize = 0;
+    for (registry.all_metal) |d| {
+        if (!std.mem.startsWith(u8, d.name, "metal nemochonk dsa long ")) continue;
+        try launches.requireMapped(d);
+        try std.testing.expect(d.offline);
+        try std.testing.expect(launches.supported(.{ .units = false }, d));
+        try std.testing.expect(launches.supported(.{ .units = true }, d));
+        long_count += 1;
+    }
+    try std.testing.expectEqual(@as(usize, 8), long_count);
+}
+
+test "Metal launch map: NemoChonk EXL3 launches map (7 Metal 3 M1-M5 + 48 Metal 4 NAX M5-only)" {
+    var m3_count: usize = 0;
+    var nax_count: usize = 0;
+    for (registry.all_metal) |d| {
+        if (!std.mem.startsWith(u8, d.name, "nemochonk exl3 ")) continue;
+        try launches.requireMapped(d);
+        try std.testing.expectEqual(d.threads, d.reserved);
+        if (std.mem.startsWith(u8, d.name, "nemochonk exl3 nax ")) {
+            try std.testing.expect(!d.offline);
+            try std.testing.expect(!launches.supported(.{ .units = false }, d));
+            try std.testing.expect(launches.supported(.{ .units = true }, d));
+            nax_count += 1;
+        } else {
+            try std.testing.expect(d.offline);
+            try std.testing.expect(launches.supported(.{ .units = false }, d));
+            try std.testing.expect(launches.supported(.{ .units = true }, d));
+            m3_count += 1;
+        }
+    }
+    try std.testing.expectEqual(@as(usize, 7), m3_count);
+    try std.testing.expectEqual(@as(usize, 48), nax_count);
 }

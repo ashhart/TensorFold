@@ -408,7 +408,8 @@ pub const Lane = struct {
                     return launch_.launch(fn48, .{ .grid = .{ .x = @intCast((m + 15) / 16), .y = 1, .z = 1 }, .block = .{ .x = if (use_wk4) 384 else 192, .y = 1, .z = 1 }, .shared = if (use_wk4) narrow48_wk4_shared else narrow48_wk2_shared, .pdl = false }, s, &a);
                 }
             }
-            if (m >= 64 and w.n >= 128 and w.k > 0 and w.npad % 128 == 0 and out == .bf16 and p.fused and !prompt) if (l.bf16_prompt_k64) |fpk| {
+            const unfuse_small = l.clusters and l.half_below != 0 and l.quarter_below != 0 and p.sk <= 8 and ((m + p.bm - 1) / p.bm) * ((w.n + bn - 1) / bn) <= 128;
+            if (!unfuse_small and m >= 64 and w.n >= 128 and w.k > 0 and w.npad % 128 == 0 and out == .bf16 and p.fused and !prompt) if (l.bf16_prompt_k64) |fpk| {
                 const rt = (m + 63) / 64;
                 const ct = (w.n + 127) / 128;
                 if (rt * ct <= 65535) {

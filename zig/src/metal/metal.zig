@@ -30,7 +30,6 @@ pub const ResidencySet = @import("residency.zig").ResidencySet;
 pub const resident = @import("resident.zig");
 pub const residency_policy = @import("residency_policy.zig");
 pub const keepalive = @import("keepalive.zig");
-pub const latency_guard = @import("latency_guard.zig");
 pub const clock = @import("clock.zig");
 pub const phase_trace = @import("phase_trace.zig");
 pub const pass_metrics = @import("pass_metrics.zig");
@@ -41,6 +40,8 @@ pub const metal4 = @import("metal4.zig");
 pub const lbf11 = @import("lbf11.zig");
 pub const turbo_arena = @import("turbo_arena.zig");
 pub const lfm = @import("lfm.zig");
+pub const kv_snapshot = @import("kv_snapshot.zig");
+pub const vision_ops = @import("vision_ops.zig");
 
 test {
     std.testing.refAllDecls(@This());
