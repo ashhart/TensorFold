@@ -148,4 +148,5 @@ pub fn run(gpu: check.Gpu) !void {
     for ([_]usize{ 128, 512, 513, 1023, 1024 }) |ne| for ([_]usize{ 1, 8, 128 }) |k| try select(gpu, s, moe, &route, .block, ne, k);
     check.pass("tf_moe_topk to 256 experts and tf_route_topk to 1024: exceptional rows pick by the serial rule, all-NaN gives NE", .{});
     try clamps(gpu, s);
+    try @import("glm_swiglu_nan_tests.zig").run(gpu, s);
 }
