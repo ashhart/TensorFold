@@ -79,6 +79,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/espa_expert_stream_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/prefill_sched_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/packed_prefill_host.zig").steps(b, selected_optimize orelse .debug);
+    @import("zig/build/boot_profile_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/mode_sampling_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/qwen35_cache_host.zig").tests(b);
     @import("zig/build/residency_host.zig").steps(b);
