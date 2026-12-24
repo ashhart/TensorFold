@@ -68,6 +68,7 @@ pub const reader = @import("reader.zig");
 pub const reader_fixture = @import("reader_fixture.zig");
 pub const ple_rows = @import("ple_rows.zig");
 pub const ple_bound = @import("ple_bound.zig");
+pub const ple_populate = @import("cuda_ple_populate.zig");
 pub const node_gate = @import("node_gate.zig");
 pub const device_gate = @import("device_gate.zig");
 pub const device_fixture = @import("device_fixture.zig");
@@ -183,6 +184,7 @@ test {
     _ = @import("ple_prefill_test.zig");
     _ = @import("ple_bound_test.zig");
     _ = @import("cuda_prompt_rows.zig");
+    _ = @import("cuda_ple_populate.zig");
     _ = @import("state_layout_test.zig");
     _ = @import("kv_pages_test.zig");
     _ = @import("kv_runs_test.zig");
