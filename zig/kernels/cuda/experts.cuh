@@ -5,6 +5,7 @@
 #include <stdint.h>
 #include "common/act.cuh"
 #include "common/cp_async.cuh"
+#include "common/fclamp.cuh"
 #include "common/qmm_frag.cuh"
 
 namespace {
@@ -48,8 +49,8 @@ __device__ __forceinline__ float bf(float x) { return __bfloat162float(__float2b
 __device__ __forceinline__ float swiglu(float g, float u, float limit) {
   float gv = bf(g), uv = bf(u);
   if (limit > 0.f) {
-    gv = fminf(gv, limit);
-    uv = fminf(fmaxf(uv, -limit), limit);
+    gv = tf_clamp_hi(gv, limit);
+    uv = tf_clamp_lo_hi(uv, -limit, limit);
   }
   return bf(gv / (1.f + expf(-gv))) * uv;
 }
