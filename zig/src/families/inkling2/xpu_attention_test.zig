@@ -328,3 +328,18 @@ test "inkling2 xpu attention: attend refuses a bad ring, zero streams and short 
     try attend(&kern, call(4, 1, 5000), l, part(9, 4 * 24 * 9));
     try t.expectEqual(@as(usize, 5 + 1 + 2), Mock.count);
 }
+
+test "inkling2 xpu attention: a kind's geometry must be its image's compiled one, in both extent directions" {
+    var why: config.Why = .{};
+    const tiny = (try config.parse(t.allocator, fixtures.tiny_mini, &why)).text;
+    try t.expectEqual(k.compiled_tiny_global, try k.Geometry.forImage(tiny, true, .tiny));
+    try t.expectEqual(k.compiled_tiny_sliding, try k.Geometry.forImage(tiny, false, .tiny));
+    var narrow = tiny;
+    narrow.rel_extent = 128; // passes check() as the sliding image's, but the global image has EXTENT 256
+    try t.expectError(error.Inkling2Geometry, k.Geometry.forImage(narrow, true, .tiny));
+    var wide = tiny;
+    wide.window = 256; // passes check() as the global image's, but the sliding image has EXTENT 128
+    try t.expectError(error.Inkling2Geometry, k.Geometry.forImage(wide, false, .tiny));
+    // a tiny-shaped config on the Mini variant is not the Mini image's geometry either
+    try t.expectError(error.Inkling2Geometry, k.Geometry.forImage(tiny, true, .mini));
+}
