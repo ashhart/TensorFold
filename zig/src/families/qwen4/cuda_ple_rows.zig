@@ -15,17 +15,18 @@ pub fn stage(comptime C: type, g: anytype, a: std.mem.Allocator, weights: anytyp
     }
     const heads = (c.ngram - 1) * c.ngram_heads;
     const width = c.ple_dim / heads;
-    const n = try std.math.mul(usize, tokens.len, heads);
+    const early: ?[]const u16 = if (comptime @hasField(@TypeOf(g.*), "prompt_rows")) if (g.prompt_rows) |work| work.take(w.table, tokens, offset) else null else null;
+    const n = if (early != null) 0 else try std.math.mul(usize, tokens.len, heads);
     var local: [256]usize = undefined;
     const ids = if (n <= local.len) local[0..n] else try a.alloc(usize, n);
     defer if (n > local.len) a.free(ids);
-    try g.ple_history.ids(w.policy, offset, tokens, ids);
+    if (early == null) try g.ple_history.ids(w.policy, offset, tokens, ids);
     try g.backend.enter();
     if (embedding.buffer.d != g.backend.driver) return error.Qwen4DeviceContext;
     var upload = try C.copy_source.Stage.temporary(g.backend.driver, bytes);
     defer upload.deinit();
     const dst = std.mem.bytesAsSlice(u16, upload.buf.?.bytes[0..bytes]);
-    try fill(a, weights, w.table, ids, tokens.len, heads, width, dst, problem, g.ple_bound, if (g.ple_readahead) .{} else null);
+    if (early) |staged| @memcpy(dst, staged) else try fill(a, weights, w.table, ids, tokens.len, heads, width, dst, problem, g.ple_bound, if (g.ple_readahead) .{} else null);
     try upload.copyTo(embedding.buffer, to, g.backend.stream);
     upload.abandon();
 }
