@@ -152,6 +152,7 @@ test "openLane releases newly acquired slot and lane entry when vision encoding 
     eng.kv = &kv;
     eng.drafter = null;
     eng.max_logit_rows = 16;
+    eng.nv = .{}; // one GPU: dropLane's --tp idle hook finds no link
 
     var free_slots = [_]bool{true};
     var slot_logits = [_]cuda.DeviceBuffer{.{ .d = undefined, .ptr = 0x1000, .len = 64 }};
