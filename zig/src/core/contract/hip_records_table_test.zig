@@ -3,13 +3,13 @@ const hip = @import("hip_records.zig");
 
 test "table rows: HIP base records retain all original values and order" {
     try std.testing.expectEqual(@as(usize, 41), hip.own_count);
-    try std.testing.expectEqual(@as(usize, 447), hip.base_records.len);
-    try std.testing.expectEqual(@as(usize, 455 + @import("hip_records_flashnext_decode.zig").records.len), hip.records.len);
+    try std.testing.expectEqual(@as(usize, 449), hip.base_records.len);
+    try std.testing.expectEqual(@as(usize, 457 + @import("hip_records_flashnext_decode.zig").records.len), hip.records.len);
     const bytes = try std.json.Stringify.valueAlloc(std.testing.allocator, hip.records[0..hip.base_records.len], .{});
     defer std.testing.allocator.free(bytes);
     var digest: [32]u8 = undefined;
     std.crypto.hash.sha2.Sha256.hash(bytes, &digest, .{});
-    try std.testing.expectEqualStrings("9c28a18c8e02ee8bd11e271a0214cfe0c64f72d75c5fdf966d870306903c021e", &std.fmt.bytesToHex(digest, .lower));
+    try std.testing.expectEqualStrings("8e33a4d2b5cff3ee5e1cd6412b8a113f28371ee9ccc02ed8bb906ca609094f15", &std.fmt.bytesToHex(digest, .lower));
 }
 
 test "table rows: EXL3 extensions follow the frozen base exactly once in symbol order" {

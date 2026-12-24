@@ -5,7 +5,7 @@ const records = core.contract.hip_records;
 const cdna = records.gfx942;
 const t = std.testing;
 test "gfx942 resources: every receiving main launch is measured and supported resources fit" {
-    try t.expectEqual(@as(usize, 482), records.records.len);
+    try t.expectEqual(@as(usize, 484), records.records.len);
     try t.expectEqual(@as(usize, 886), cdna.rows.len);
     try t.expectEqual(@as(usize, 0), try cdna.check(t.allocator, &records.records, false));
     var unavailable: usize = 0;
