@@ -184,7 +184,71 @@ fn gate(gpu: Gpu, a: std.mem.Allocator, e: *glm.engine.Engine) !void {
     check.pass("gate: {d} rows from {e} to {e} within a bf16 step of float64", .{ sizes.len, sizes[0], sizes[sizes.len - 1] });
 }
 
-/// `glm-loop-check <ckpt> <refs> <layers>`: a prompt after `layers` runs; with every layer, 140 steps too.
+/// The hidden row of each of `out.len` one-token steps on `ids`, as stored.
+fn trail(gpu: Gpu, e: *glm.engine.Engine, ids: []const u32, out: [][]u16) !void {
+    var one: [1]glm.forward.Rank = undefined;
+    const f = e.view(&e.bd, &one);
+    for (out, ids[0..out.len]) |row, id| {
+        try f.run(&.{@intCast(id)});
+        try f.commit(1);
+        try e.stream.synchronize();
+        try gpu.d.check(gpu.d.api.cuMemcpyDtoH_v2(row.ptr, e.bd.hidden, row.len * 2), "cuMemcpyDtoH");
+    }
+}
+
+/// Resumed equals fresh, byte for byte, for 140 steps: past the 128-token window's wrap, and past the key rows' move.
+fn resumed(gpu: Gpu, a: std.mem.Allocator, e: *glm.engine.Engine, ids: []const u32) !void {
+    const D = e.c.hidden;
+    const more = 140;
+    try e.prepareSnapshots(8 * e.stateBytes(4096));
+    const sets = try a.alloc([more][]u16, 2);
+    for (sets) |*set| for (set) |*row| {
+        row.* = try a.alloc(u16, D);
+    };
+    const fresh, const again = .{ &sets[0], &sets[1] };
+    const same = struct {
+        fn rows(x: *const [more][]u16, y: *const [more][]u16, name: []const u8, at: usize) !void {
+            for (x, y, 1..) |u, v, step| try check.expect(std.mem.eql(u16, u, v), "resumed at {d}, {s}: step {d} differs from the fresh run", .{ at, name, step });
+            check.pass("resumed at {d}, {s}: 140 steps equal the fresh run's bytes", .{ at, name });
+        }
+    };
+    for ([_][2]usize{ .{ 60, 0 }, .{ 100, 60 }, .{ 2300, 7 }, .{ 2470, 30 } }) |c| {
+        const at = c[0] + c[1];
+        try e.begin(null);
+        _ = try e.prefill(ids[0..c[0]], null, null, null);
+        try trail(gpu, e, ids[c[0]..], again[0..c[1]]);
+        const id = try e.keepState();
+        try trail(gpu, e, ids[at..], fresh);
+        try e.restoreState(id); // from the slot it was kept in
+        try trail(gpu, e, ids[at..], again);
+        try same.rows(fresh, again, "in its own slot", at);
+        try e.begin(null);
+        _ = try e.prefill(ids[150..2550], null, null, null); // another prompt takes the slot
+        try trail(gpu, e, ids[7..], again[0..70]);
+        try e.restoreState(id);
+        try trail(gpu, e, ids[at..], again);
+        try same.rows(fresh, again, "after another prompt", at);
+        e.dropState(id);
+    }
+    // a prompt resumed at its first cut, against the whole prompt at once
+    const cut = glm.engine.prompt_rows;
+    const len = cut + 300;
+    try e.begin(null);
+    _ = try e.prefill(ids[0..len], null, null, null);
+    try trail(gpu, e, ids[len..], fresh);
+    try e.begin(null);
+    _ = try e.prefill(ids[0..cut], null, null, null);
+    const id = try e.keepState();
+    try e.begin(null);
+    _ = try e.prefill(ids[150..400], null, null, null);
+    try e.begin(null);
+    _ = try e.prefill(ids[0..len], .{ .id = id, .at = cut }, null, null);
+    try trail(gpu, e, ids[len..], again);
+    try same.rows(fresh, again, "as a prompt", cut);
+    e.dropState(id);
+}
+
+/// `glm-loop-check <ckpt> <refs> <layers>`: a prompt after `layers` runs; with every layer, 140 steps and resumes.
 pub fn run(gpu: Gpu, checkpoint: []const u8, refs: []const u8, layers_text: []const u8) !void {
     var arena = std.heap.ArenaAllocator.init(gpu.gpa);
     defer arena.deinit();
@@ -215,6 +279,7 @@ pub fn run(gpu: Gpu, checkpoint: []const u8, refs: []const u8, layers_text: []co
     @memcpy(std.mem.sliceAsBytes(ids), ids_t.bytes);
     const both: Refs = .{ .fp32 = &fp32, .bf16 = &bf16 };
     const whole = layers == e.c.layers;
+    if (whole) try resumed(gpu, a, e, ids);
     for ([_]usize{ 0, 3 }) |drafts| for (prompts) |p| {
         if (drafts > 0 and !whole) continue;
         try e.begin(null);

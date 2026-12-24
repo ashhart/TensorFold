@@ -506,7 +506,7 @@ pub const State = struct {
     pub fn restoreHost(st: *State, stream: cuda.Stream, pos: usize, mtp_len: usize, cur: []const u1, bases: [2]usize) !void {
         @memcpy(st.cur, cur);
         st.setBases(bases[0], bases[1]);
-        if (st.loop) |*k| k.end = 0; // a kept state carries no second keys: the next pass is refused
+        if (st.loop) |*k| k.hold(pos);
         st.pending = 0;
         st.prompt = false;
         try st.setPos(stream, pos);
