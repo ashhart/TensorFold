@@ -35,6 +35,7 @@ pub const Set = struct {
     topk: topk_k.TopK,
     loop: *loop_k.Set,
     vsplit: *@import("contract_gdn_vsplit.zig").Set,
+    wy: *@import("contract_gdn_wy.zig").Set,
     gdn_prompt: *@import("contract_flashnext_gdn_prompt.zig").Set,
     head_screen: *@import("contract_flashnext_head_screen.zig").Set,
 
@@ -82,6 +83,8 @@ pub const Set = struct {
         errdefer self.vsplit.deinit();
         self.gdn_prompt = try @import("contract_flashnext_gdn_prompt.zig").Set.init(gpu, s, b, a, kernels);
         errdefer self.gdn_prompt.deinit();
+        self.wy = try @import("contract_gdn_wy.zig").Set.init(gpu, s, a, kernels, self.lanes_fns.rows_to);
+        errdefer self.wy.deinit();
         self.head_screen = try @import("contract_flashnext_head_screen.zig").Set.init(gpu, s, a, self.mtp, kernels);
         return self;
     }
@@ -98,6 +101,7 @@ pub const Set = struct {
         self.loop.deinit();
         self.head_screen.deinit();
         self.gdn_prompt.deinit();
+        self.wy.deinit();
         self.vsplit.deinit();
         self.mtp.unload();
         self.glue.deinit();

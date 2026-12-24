@@ -39,6 +39,7 @@ pub const tiles = @import("cuda_tiles.zig").NS(served);
 pub const readout_fused = @import("readout_fused.zig");
 pub const gdn = @import("cuda_gdn.zig").NS(served);
 pub const gdn_vsplit_contract = @import("cuda_gdn_vsplit_contract.zig");
+pub const gdn_wy_contract = @import("cuda_gdn_wy_contract.zig");
 pub const mlp = @import("cuda_mlp.zig");
 pub const moe = @import("cuda_moe.zig");
 pub const attn = @import("cuda_attn.zig");
@@ -537,7 +538,6 @@ test "rmsnorm block is the next power of two at or above the group" {
     try std.testing.expectEqual(@as(usize, 4096), rmsBlock(2560));
     try std.testing.expectEqual(@as(usize, 16384), rmsBlock(10240));
 }
-
 pub const fn_back = @import("cuda_fn_back.zig");
 pub const gradient_gate = @import("cuda_gradient_gate.zig");
 test {
