@@ -8,3 +8,4 @@ pub const exl3_load = core.exl3_load;
 pub const exl3_projection = core.exl3_projection;
 pub const exl3_nax = core.exl3_nax;
 pub const exl3_dequant = core.exl3_dequant;
+pub const sioq_v098 = core.sioq_v098;

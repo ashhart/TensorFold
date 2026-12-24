@@ -57,7 +57,7 @@ pub const Rule = struct {
 pub fn isReal(kind: Kind) bool {
     return kind == .real or kind == .positive_real or kind == .signed_real;
 }
-const stock_rules = @import("environment_wo_fast_rules.zig").rules ++ [_]Rule{
+const stock_rules = @import("environment_wo_fast_rules.zig").rules ++ @import("environment_mg_sioq_rules.zig").rules ++ [_]Rule{
     .{ .name = "TF_X_PROBE_CACHE", .scope = .cuda, .kind = .word, .words = &.{ "0", "1", "verify" }, .forms = "0 (off), 1 (use a kept identity probe) or verify (run the probe again and compare it with the record)" },
     .{ .name = "TF_X_PROBE_CACHE_DIR", .scope = .cuda, .kind = .path, .forms = "a path without control characters to the folder the probe records are kept in (default ~/.cache/tensorfold/x-start-probe)" },
     .{ .name = "TF_X_DRAFT_CACHE", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (default 0)" },
@@ -593,5 +593,5 @@ pub const Process = struct {
 };
 test {
     _ = .{ @import("environment_test.zig"), @import("environment_qwen4_dflash_shared_test.zig"), @import("environment_deepseek_test.zig"), @import("environment_flashnext_test.zig"), @import("environment_kv_test.zig"), @import("environment_kolibri_test.zig"), @import("environment_nemochonk_test.zig"), @import("environment_prefill_test.zig"), @import("environment_inkling2_test.zig") };
-    _ = .{ @import("environment_load_direct.zig"), @import("environment_pair_test.zig"), @import("environment_exl3_small_m_test.zig"), @import("environment_qwen4_fast_test.zig"), @import("environment_qwen4_exl3_strict_test.zig"), @import("environment_hip_exl3_test.zig"), @import("environment_draft_vocab_test.zig"), @import("environment_qwen4_int8_prefill.zig"), @import("environment_hip_head_test.zig") };
+    _ = .{ @import("environment_load_direct.zig"), @import("environment_pair_test.zig"), @import("environment_exl3_small_m_test.zig"), @import("environment_qwen4_fast_test.zig"), @import("environment_qwen4_exl3_strict_test.zig"), @import("environment_hip_exl3_test.zig"), @import("environment_draft_vocab_test.zig"), @import("environment_qwen4_int8_prefill.zig"), @import("environment_hip_head_test.zig"), @import("environment_mg_sioq_test.zig") };
 }

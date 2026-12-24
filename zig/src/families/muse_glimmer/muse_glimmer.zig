@@ -6,6 +6,8 @@ pub const exl3_weights = @import("exl3_weights.zig");
 pub const exl3 = @import("exl3.zig");
 pub const exl3_fuse = @import("exl3_fuse.zig");
 pub const exl3_dflash = @import("exl3_dflash.zig");
+pub const sioq_weights = @import("sioq_weights.zig");
+pub const sioq = @import("sioq.zig");
 pub const weights = @import("weights.zig");
 pub const kernels = @import("kernels.zig");
 pub const state = @import("state.zig");
@@ -28,4 +30,5 @@ test {
     _ = vision_config;
     _ = media;
     _ = q4k;
+    _ = sioq_weights;
 }

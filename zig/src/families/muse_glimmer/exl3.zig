@@ -218,6 +218,7 @@ pub const Gpu = struct {
         switch (lin) {
             .bf16 => |w| k.dense(e, x, w, y, f32_out, a),
             .exl3 => |em| g.encodeExl3(e, em, x, y, f32_out, a),
+            .sioq => unreachable,
         }
     }
 
@@ -288,7 +289,7 @@ pub const Gpu = struct {
                     all_nax = false;
                     break;
                 },
-                .bf16 => {
+                .bf16, .sioq => {
                     all_nax = false;
                     break;
                 },
@@ -321,6 +322,7 @@ pub const Gpu = struct {
                     });
                     had_exl3 = true;
                 },
+                .sioq => unreachable,
             }
         }
     }

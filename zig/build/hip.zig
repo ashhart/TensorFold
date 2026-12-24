@@ -245,9 +245,7 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     const parse_host = b.addRunArtifact(b.addTest(.{ .root_module = host.parse }));
     test_step.dependOn(&parse_host.step);
     b.step("test-nemotron-parse-prefill-host", "Parse cancelled-prefill prefix retention without GPU execution").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host.parse, .filters = &.{"Parse cancelled prefill"} })).step);
-    const native_host_tests = b.addRunArtifact(b.addTest(.{ .root_module = host.native }));
-    test_step.dependOn(&native_host_tests.step);
-    b.step("test-native-hip-host", "Native HIP family offers and flags without a device").dependOn(&native_host_tests.step);
+    @import("hip_sioq.zig").addHostTests(b, test_step, host.native, host.hip);
     // the GPU programs compile on any host against stub kernels, so `test` catches what only they reach
     test_step.dependOn(&checksExe(b, b.graph.host, .Debug, host).step);
     test_step.dependOn(&clefExe(b, b.graph.host, .Debug, host).step);
@@ -491,7 +489,7 @@ pub fn engineModules(b: *std.Build, target: std.Build.ResolvedTarget, optimize: 
 }
 pub const server = hip_tools.server;
 /// A group's source and whether it compiles with IEEE arithmetic (`strict`: -O2 -fno-fast-math, IEEE denormals).
-const Source = struct { path: []const u8, strict: bool = false };
+pub const Source = struct { path: []const u8, strict: bool = false };
 /// The model-free kernels' source groups, in zig/src/hip/kernels.zig's Group order.
 const groups = [_]Source{
     .{ .path = "ops/ops.hip" },
@@ -524,7 +522,7 @@ const groups = [_]Source{
     .{ .path = "deepseek_v41/route.hip", .strict = true },
     .{ .path = "tiles/affine_pair.hip" },
     .{ .path = "tiles/affine_slim.hip" },
-};
+} ++ @import("hip_sioq.zig").groups;
 /// What the group sources include, so an edit to one rebuilds them: every .hpp under the kernels root.
 const headers = @import("hip_headers.zig");
 /// The flags of the kernels' first build: no contraction, wave32 on RDNA, C++20.

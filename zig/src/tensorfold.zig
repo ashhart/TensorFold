@@ -303,3 +303,4 @@ pub const workspace_manifest = @import("core/workspace_manifest.zig");
 pub const tfq6_format = @import("tfq3_format").tfq6;
 pub const tfq6_moe_layout = @import("tfq3_format").tfq6_moe_layout;
 pub const solospec = @import("core/solospec/root.zig");
+pub const sioq_v098 = @import("core/sioq_v098.zig");

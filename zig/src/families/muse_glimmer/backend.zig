@@ -12,6 +12,7 @@ const dflash2 = @import("dflash2.zig");
 const vision = @import("vision.zig");
 const snapshot = @import("snapshot.zig");
 const exl3 = @import("exl3.zig");
+const sioq = @import("sioq.zig");
 const exl3_dflash = @import("exl3_dflash.zig");
 
 pub const gpu_rows: u32 = 2048;
@@ -39,6 +40,7 @@ pub const Metal = struct {
     queue: mtl.Queue,
     k: *const kernels.Kernels,
     exl3_gpu: ?exl3.Gpu = null,
+    sioq_gpu: ?sioq.Gpu = null,
     state: State,
     scratch: round.Scratch,
     slots: []Slot,
@@ -49,34 +51,15 @@ pub const Metal = struct {
     next: u64 = 0,
     healthy: std.atomic.Value(bool) = .init(true),
 
-    pub fn init(
-        a: std.mem.Allocator,
-        model: *weights.Model,
-        drafter: ?*dflash2.Drafter,
-        vision_tower: ?*vision.VisionTower,
-        device: mtl.Device,
-        queue: mtl.Queue,
-        k: *const kernels.Kernels,
-        streams: u32,
-        capacity: u32,
-        source_buffers: []const mtl.Buffer,
-    ) !*Metal {
-        return initWithExl3(a, model, drafter, vision_tower, null, device, queue, k, streams, capacity, source_buffers);
+    pub fn init(a: std.mem.Allocator, model: *weights.Model, drafter: ?*dflash2.Drafter, vision_tower: ?*vision.VisionTower, device: mtl.Device, queue: mtl.Queue, k: *const kernels.Kernels, streams: u32, capacity: u32, source_buffers: []const mtl.Buffer) !*Metal {
+        return initWithQuants(a, model, drafter, vision_tower, null, null, device, queue, k, streams, capacity, source_buffers);
     }
 
-    pub fn initWithExl3(
-        a: std.mem.Allocator,
-        model: *weights.Model,
-        drafter: ?*dflash2.Drafter,
-        vision_tower: ?*vision.VisionTower,
-        pre_exl3: ?exl3.Gpu,
-        device: mtl.Device,
-        queue: mtl.Queue,
-        k: *const kernels.Kernels,
-        streams: u32,
-        capacity: u32,
-        source_buffers: []const mtl.Buffer,
-    ) !*Metal {
+    pub fn initWithExl3(a: std.mem.Allocator, model: *weights.Model, drafter: ?*dflash2.Drafter, vision_tower: ?*vision.VisionTower, pre_exl3: ?exl3.Gpu, device: mtl.Device, queue: mtl.Queue, k: *const kernels.Kernels, streams: u32, capacity: u32, source_buffers: []const mtl.Buffer) !*Metal {
+        return initWithQuants(a, model, drafter, vision_tower, pre_exl3, null, device, queue, k, streams, capacity, source_buffers);
+    }
+
+    pub fn initWithQuants(a: std.mem.Allocator, model: *weights.Model, drafter: ?*dflash2.Drafter, vision_tower: ?*vision.VisionTower, pre_exl3: ?exl3.Gpu, pre_sioq: ?sioq.Gpu, device: mtl.Device, queue: mtl.Queue, k: *const kernels.Kernels, streams: u32, capacity: u32, source_buffers: []const mtl.Buffer) !*Metal {
         if (streams == 0 or streams > 8 or capacity == 0) return error.InvalidMuseGlimmerCapacity;
         const m = try a.create(Metal);
         errdefer a.destroy(m);
@@ -114,6 +97,7 @@ pub const Metal = struct {
         try scratch.buffers(&buffers, a);
         try buffers.append(a, last);
         if (exl3_gpu) |*ex| try ex.appendBuffers(a, &buffers);
+        if (pre_sioq) |*sq| try sq.appendBuffers(a, &buffers);
         if (drafter) |dr| try dr.buffers(&buffers, a);
         if (vision_tower) |vt| try vt.buffers(&buffers, a);
 
@@ -135,6 +119,7 @@ pub const Metal = struct {
             .queue = queue,
             .k = k,
             .exl3_gpu = exl3_gpu,
+            .sioq_gpu = pre_sioq,
             .state = state,
             .scratch = scratch,
             .slots = slots,
@@ -165,6 +150,7 @@ pub const Metal = struct {
             r.deinit();
         }
         if (m.exl3_gpu) |*ex| ex.deinit();
+        if (m.sioq_gpu) |*sq| sq.deinit();
         m.last.deinit();
         m.state.deinit();
         m.scratch.deinit();
@@ -261,6 +247,7 @@ pub const Metal = struct {
             .drafter = if (update_drafter) m.drafter else null,
             .vis = vis,
             .exl3_gpu = if (m.exl3_gpu) |*ex| ex else null,
+            .sioq_gpu = if (m.sioq_gpu) |*sq| sq else null,
         });
         enc.end();
         cb.commit();

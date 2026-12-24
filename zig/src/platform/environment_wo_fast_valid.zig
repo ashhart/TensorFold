@@ -20,6 +20,8 @@ fn Cases(comptime Case: type) type {
             .{ .name = "TF_WO_MLX8_SG", .raw = "1", .n = 1 },
             .{ .name = "TF_WO_MLX8_SG64", .raw = "0", .n = 0 },
             .{ .name = "TF_WO_MLX8_SG64", .raw = "1", .n = 1 },
+            .{ .name = "TF_MG_SIOQ_FUSE", .raw = "0", .n = 0 },
+            .{ .name = "TF_MG_SIOQ_FUSE", .raw = "1", .n = 1 },
         };
     };
 }

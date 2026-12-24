@@ -224,6 +224,7 @@ pub fn encodeDraftLmHead(
             .x_stride = hidden,
             .y_stride = logits_stride,
         }),
+        .sioq => unreachable,
     }
 }
 

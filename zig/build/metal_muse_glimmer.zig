@@ -9,7 +9,9 @@ pub fn metallib(b: *std.Build, flags: []const []const u8) std.Build.LazyPath {
         const cc = b.addSystemCommand(&.{ "xcrun", "-sdk", "macosx", "metal" });
         cc.addArgs(flags);
         cc.addPrefixedDirectoryArg("-I", b.path(lists.muse_glimmer_dir));
+        cc.addPrefixedDirectoryArg("-I", b.path("zig/kernels/metal/core"));
         for (lists.muse_glimmer_headers) |hdr| cc.addFileInput(b.path(b.fmt("{s}/{s}", .{ lists.muse_glimmer_dir, hdr })));
+        for (lists.muse_glimmer_deps) |dep| cc.addFileInput(b.path(dep));
         cc.addArg("-c");
         cc.addFileArg(b.path(b.fmt("{s}/{s}", .{ lists.muse_glimmer_dir, name })));
         cc.addArg("-o");
