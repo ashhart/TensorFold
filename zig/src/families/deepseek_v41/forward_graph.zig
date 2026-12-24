@@ -35,7 +35,7 @@ pub fn graphState(f: *Forward) !?*Graphed {
     if (!f.graphs_read) {
         f.graphs_read = true;
         const s = try graphs.Settings.fromEnvOr(f.graphs_default);
-        if (s.on and f.planned_rows > 0) {
+        if (s.on and f.planned_rows > 0 and f.ssd_experts == null) {
             const g = try f.gpa.create(Graphed);
             errdefer f.gpa.destroy(g);
             try g.init(f, s);

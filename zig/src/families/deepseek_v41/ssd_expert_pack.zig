@@ -309,7 +309,7 @@ fn divShare(s: Share, d: u32) Share {
     return .{ .lo = s.lo / d, .len = s.len / d };
 }
 
-fn readExl3Expert(
+pub fn readExl3Expert(
     allocator: std.mem.Allocator,
     io: Io,
     pack: *const Pack,
@@ -331,7 +331,7 @@ fn readExl3Expert(
     return out;
 }
 
-fn readMxfp4Expert(
+pub fn readMxfp4Expert(
     allocator: std.mem.Allocator,
     io: Io,
     pack: *const Pack,
