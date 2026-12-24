@@ -2,21 +2,14 @@
 const std = @import("std");
 const st = @import("safetensors.zig");
 
-pub fn validate(a: std.mem.Allocator, io: std.Io, dir: []const u8, paths: []const [:0]u8, files: []const st.File, prefixes: []const []const u8) !void {
-    var arena = std.heap.ArenaAllocator.init(a);
-    defer arena.deinit();
-    const scratch = arena.allocator();
-    const path = try std.fs.path.join(scratch, &.{ dir, "model.safetensors.index.json" });
-    const text = std.Io.Dir.cwd().readFileAlloc(io, path, scratch, .limited(st.index.max_bytes)) catch |err|
-        return if (err == error.FileNotFound) {} else err;
-    const names = try scratch.alloc([]const u8, paths.len);
-    for (paths, names) |p, *n| n.* = p[dir.len + 1 ..];
-    return validateText(scratch, text, names, files, prefixes);
-}
-
+/// `check` against the index `text`, for a caller that holds its stamped bytes (Checkpoint.openModelBound).
 pub fn validateText(scratch: std.mem.Allocator, text: []const u8, names: []const []const u8, files: []const st.File, prefixes: []const []const u8) !void {
     const parsed = try std.json.parseFromSliceLeaky(std.json.Value, scratch, text, .{});
-    const map = try st.index.weightMap(parsed);
+    return check(scratch, try st.index.weightMap(parsed), names, files, prefixes);
+}
+
+/// `files` (one per name, opened with `prefixes`) hold each selected tensor of `map` in its shard, and no other.
+pub fn check(scratch: std.mem.Allocator, map: std.json.ObjectMap, names: []const []const u8, files: []const st.File, prefixes: []const []const u8) !void {
     var positions: std.StringHashMapUnmanaged(usize) = .empty;
     for (names, 0..) |name, i| try positions.put(scratch, name, i);
     for (map.keys(), map.values()) |name, shard| {
