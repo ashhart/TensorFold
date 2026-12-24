@@ -22,6 +22,8 @@ pub const Tables = struct {
     count: u32,
     /// Set by the loader when no matrix is mul1; false when unknown.
     no_mul1: bool = false,
+    /// Set by the loader when every matrix is halves-5 mcg at full width (reserved 0); false when unknown.
+    h5_mcg: bool = false,
 };
 
 const Args = extern struct { k: u32, n: u32, pairs: u32, experts: u32, limit: f32 = 0 };

@@ -413,6 +413,16 @@ pub fn expertsFastPost(
     const routes_bytes = x3_fast.align16(gu_slots * 4);
     const fused_ids = at(scratch, tail_off);
     const fused_sources = at(scratch, tail_off + routes_bytes);
+    // two rows and up of a halves-5 mcg table group by expert; the plans take the bucketed planner's unused bytes
+    const grouped = t.h5_mcg and rows >= 2 and slots <= x3_fast.moe_rows_max_slots and !fp.prefer_moe128;
+    const dn_plan = at(scratch, tail_off - x3_fast.moe_plan_bytes);
+    const gu_plan = at(dn_plan, x3_fast.moe_rows_plan_bytes);
+    if (grouped) try x3_fast.encode.encodeRowsPlan(fp, e, view(picks), view(dn_plan), .{
+        .slots = @intCast(slots),
+        .experts = t.count,
+        .gu_n = expert_width,
+        .dn_n = hidden,
+    });
 
     x3_fast.encode.encodeGateUpRoutes(fp, e, view(picks), view(fused_ids), view(fused_sources), .{
         .rows = rows,
@@ -434,7 +444,7 @@ pub fn expertsFastPost(
         .input_rows = rows,
         .output_rows = gu_slots,
         .routes = .{ .ids = view(fused_ids), .repeat = 1 },
-    }, .{ .no_epilogue = true, .no_mul1 = t.no_mul1 });
+    }, .{ .no_epilogue = true, .no_mul1 = t.no_mul1, .h5_mcg = t.h5_mcg, .rows_plan = if (grouped) view(gu_plan) else null });
 
     const gu_sums_off = try x3_fast.sumsOffset(hidden, gu_slots);
     const gu_sums_gate = at(scratch, gu_sums_off);
@@ -474,7 +484,7 @@ pub fn expertsFastPost(
         .input_rows = slots,
         .output_rows = slots,
         .routes = .{ .ids = view(picks), .repeat = 1 },
-    }, .{ .prerotated = true, .no_epilogue = true, .no_mul1 = t.no_mul1 });
+    }, .{ .prerotated = true, .no_epilogue = true, .no_mul1 = t.no_mul1, .h5_mcg = t.h5_mcg, .rows_plan = if (grouped) view(dn_plan) else null });
 
     const dn_sums_off = try x3_fast.sumsOffset(expert_width, slots);
     x3_fast.encode.encodeRotCombineTail(
