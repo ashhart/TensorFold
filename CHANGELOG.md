@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- `qwen4/metal`: add Clef-2 BF16 text, image, and video decision support using ordered FP32 FMA accumulation throughout (#8630).
+
 - dsv41 metal: TF_DSV41_CHUNK_SOLO solo prompt chunk widening (stacked on #2950) (#3671). Thanks to @gilby.
 
 - **rows (#11607):** Free an eviction save's handoff chunks. Thanks to @kelchm.
@@ -140,7 +142,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Add keyed-Gumbel coupled DFlash2 Metal walk kernel and calibrated sampled chances (#7711). Thanks to @lotar.
 
-- Metal serves single-lane Clef-2 BF16 decisions at `/v1/systemone`, including images and video with `--vision` (#8630).
 
 ## 1.4.9
 
