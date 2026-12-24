@@ -57,12 +57,15 @@ pub fn Backend(comptime Dev: type, comptime Loaded: type) type {
         streams: [state.max_slots]?*lanes.Stream = @splat(null),
         drawn: [token_ring]u32 = undefined,
         next: u64 = 0,
+        top_stage: ?[]u32 = null, // the last call's best ids, staged here so a failed wait never strands the copy
 
         pub fn init(gpa: std.mem.Allocator, parts: Parts) Self {
             return .{ .gpa = gpa, .p = parts };
         }
 
         pub fn deinit(b: *Self) void {
+            if (b.top_stage) |t| b.retire(t);
+            b.top_stage = null;
             for (&b.lane) |*l| if (l.*) |*x| {
                 x.rows.deinit(b.gpa);
                 if (x.first_raw) |r| b.gpa.free(r);
@@ -107,21 +110,32 @@ pub fn Backend(comptime Dev: type, comptime Loaded: type) type {
             try F.run(b.p.k, b.p.stream, b.p.loaded.*, b.p.state, b.p.x, b.p.ex, chains, head);
         }
 
-        /// The device's best ids of the first `out.len` logits rows of the last call.
-        fn tops(b: *Self, out: []u32) !void {
+        /// Frees host memory a queued copy writes once the stream has drained; a stream that will not drain keeps it.
+        fn retire(b: *Self, buf: anytype) void {
+            if (b.p.stream.drained()) return b.gpa.free(buf);
+            std.log.warn("xpu: inkling2 stream did not drain: {d} bytes of host staging are kept", .{std.mem.sliceAsBytes(buf).len});
+        }
+
+        /// The device's best ids of the first `n` logits rows of the last call, in staging the backend keeps.
+        pub fn tops(b: *Self, n: usize) ![]const u32 {
+            const stage = b.top_stage orelse blk: {
+                b.top_stage = try b.gpa.alloc(u32, round_rows);
+                break :blk b.top_stage.?;
+            };
             try b.p.stream.synchronize();
-            try Dev.copy(b.p.stream, out.ptr, b.p.x.top_id, 4 * out.len);
+            try Dev.copy(b.p.stream, stage.ptr, b.p.x.top_id, 4 * n);
             try b.p.stream.synchronize();
+            return stage[0..n];
         }
 
         /// The row's draw: the device's best id when greedy, else the keyed draw over the row's capped logits.
-        fn draw(b: *Self, s: *const lanes.Stream, row: u32, best: u32, position: u64, mask: []const u32) !u32 {
+        pub fn draw(b: *Self, s: *const lanes.Stream, row: u32, best: u32, position: u64, mask: []const u32) !u32 {
             if (mask.len == 0) {
                 const sampling = s.sampling orelse return best;
                 if (sampling.temperature <= 0) return best;
             }
             const logits = try b.gpa.alloc(f32, b.p.unpadded);
-            defer b.gpa.free(logits);
+            defer b.retire(logits);
             try b.cappedRow(row, logits);
             return maskm.pick(b.gpa, logits, s.sampling, position, mask);
         }
@@ -190,15 +204,14 @@ pub fn Backend(comptime Dev: type, comptime Loaded: type) type {
             const slot = b.slotOf(s).?;
             try b.run(&.{.{ .slot = slot, .p0 = at, .tokens = prompt[at..end] }}, if (done) .{ .head0 = n - 1, .heads = 1 } else .{});
             if (done) {
-                var best: [1]u32 = undefined;
-                try b.tops(&best);
+                const best = try b.tops(1);
                 l.first = try b.draw(s, 0, best[0], prompt.len, &.{});
                 l.first_row = null;
                 if (l.first_raw) |old| b.gpa.free(old);
                 l.first_raw = null;
                 if (s.logprobs != null or s.grammar != null) {
                     const raw = try b.gpa.alloc(f32, b.p.unpadded);
-                    errdefer b.gpa.free(raw);
+                    errdefer b.retire(raw);
                     try b.cappedRow(0, raw);
                     if (s.logprobs) |k| l.first_row = logrow.row(raw, l.first, k);
                     if (s.grammar != null) l.first_raw = raw else b.gpa.free(raw);
@@ -253,8 +266,7 @@ pub fn Backend(comptime Dev: type, comptime Loaded: type) type {
             try b.run(&.{.{ .slot = slot, .p0 = l.len, .tokens = &.{token} }}, .{ .heads = 1 });
             l.len += 1;
             b.p.pool.pos[slot] = l.len;
-            var best: [1]u32 = undefined;
-            try b.tops(&best);
+            const best = try b.tops(1);
             return b.handle(try b.draw(s, 0, best[0], position, &.{}));
         }
 
@@ -283,8 +295,7 @@ pub fn Backend(comptime Dev: type, comptime Loaded: type) type {
             }
             if (total > round_rows) return error.RoundTooWide;
             try b.run(chains[0..windows.len], .{ .heads = total, .record = true });
-            var best: [round_rows]u32 = undefined;
-            try b.tops(best[0..total]);
+            const best = try b.tops(total);
             var at: u32 = 0;
             for (windows, out) |w, *o| {
                 const l = try b.laneOf(w.stream);
@@ -296,7 +307,7 @@ pub fn Backend(comptime Dev: type, comptime Loaded: type) type {
                     const k = w.stream.logprobs orelse return error.LogprobRowsMismatch;
                     if (o.rows.len != n) return error.LogprobRowsMismatch;
                     const raw = try b.gpa.alloc(f32, b.p.unpadded);
-                    defer b.gpa.free(raw);
+                    defer b.retire(raw);
                     for (o.rows, 0..) |*r, i| {
                         try b.cappedRow(at + @as(u32, @intCast(i)), raw);
                         r.* = logrow.row(raw, o.sampled[i], k);
@@ -371,7 +382,7 @@ pub fn Backend(comptime Dev: type, comptime Loaded: type) type {
                 at = end;
             }
             const raw = try b.gpa.alloc(f32, b.p.unpadded);
-            defer b.gpa.free(raw);
+            defer b.retire(raw);
             try b.cappedRow(0, raw);
             return logrow.labels(raw, wanted, logits, mass);
         }

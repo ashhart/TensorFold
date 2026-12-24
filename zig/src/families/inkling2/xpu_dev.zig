@@ -1,4 +1,5 @@
 //! The Dev of Inkling 2's XPU forward: the kernel plans' calls over the xpu package, the weights' card and the state's.
+const std = @import("std");
 const xpu = @import("xpu");
 
 pub const Context = xpu.Context;
@@ -35,10 +36,13 @@ pub fn copy(s: Stream, dst: ?*anyopaque, src: ?*anyopaque, bytes: usize) !void {
     try s.copy(dst, src, bytes);
 }
 
-/// The host's bytes are on the card when this returns: the caller's tables live on its stack.
+/// The host's bytes are on the card when this returns, from a copy that is kept if a failed wait leaves it running.
 pub fn put(s: Stream, dst: ?*anyopaque, bytes: []const u8) !void {
-    try s.copy(dst, bytes.ptr, bytes.len);
+    const staged = try std.heap.c_allocator.dupe(u8, bytes);
+    errdefer if (s.drained()) std.heap.c_allocator.free(staged);
+    try s.copy(dst, staged.ptr, staged.len);
     try s.synchronize();
+    std.heap.c_allocator.free(staged);
 }
 
 /// The weights loader's card (xpu_weights.zig): Level Zero allocations and uploads, addresses as numbers.
