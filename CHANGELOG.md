@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix(glm,cuda): preserve NaN in dense and shared SwiGLU (#11696).
+
 - tools: add a zero-lossy static CI gate to pr_check (#11693).
 
 - **Core:** Add SM-count-aware M/N tile planner and weight-stationary L2-swizzled CTA rasterization module (cta_raster) (#11688).
