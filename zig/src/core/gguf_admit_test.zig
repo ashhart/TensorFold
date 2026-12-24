@@ -100,6 +100,8 @@ pub const DenseSpec = struct {
     qk_norm: bool = false,
     rope_scaling: ?g.Value = null,
     rope_factor: ?g.Value = null,
+    sliding_window: ?g.Value = null,
+    sliding_pattern: ?g.Value = null,
     split_count: ?u32 = null,
     tok_model: []const u8 = "gpt2",
     chat_template: ?[]const u8 = null,
@@ -209,6 +211,8 @@ pub fn buildDenseGguf(gpa: std.mem.Allocator, spec: DenseSpec) ![]u8 {
     var n_kv: u64 = 14;
     if (spec.rope_scaling != null) n_kv += 1;
     if (spec.rope_factor != null) n_kv += 1;
+    if (spec.sliding_window != null) n_kv += 1;
+    if (spec.sliding_pattern != null) n_kv += 1;
     if (spec.split_count != null) n_kv += 1;
     if (spec.chat_template != null) n_kv += 1;
     var b = try Builder.init(gpa, descs.items.len, n_kv);
@@ -232,7 +236,7 @@ pub fn buildDenseGguf(gpa: std.mem.Allocator, spec: DenseSpec) ![]u8 {
         const piece = if (i == 0) "<|bos|>" else if (i == 1) "<|eos|>" else try std.fmt.allocPrint(a, "t{d}", .{i});
         try b.string(piece);
     }
-    for ([_]?g.Value{ spec.rope_scaling, spec.rope_factor }, [_][]const u8{ "rope.scaling.type", "rope.scaling.factor" }) |maybe, key| {
+    for ([_]?g.Value{ spec.rope_scaling, spec.rope_factor, spec.sliding_window, spec.sliding_pattern }, [_][]const u8{ "rope.scaling.type", "rope.scaling.factor", "attention.sliding_window", "attention.sliding_window_pattern" }) |maybe, key| {
         if (maybe) |value| {
             const name = try std.fmt.allocPrint(a, "{s}.{s}", .{ spec.arch, key });
             switch (value) {
@@ -408,6 +412,37 @@ test "GGUF admit V2: unscaled architectures preserve admission and unsupported R
             try t.expectError(error.Refused, admit.inspectDocument(arena.allocator(), &doc, &problem));
             try t.expect(std.mem.indexOf(u8, problem, "rope.scaling.type") != null);
             try t.expect(std.mem.indexOf(u8, problem, mode) != null);
+        }
+    }
+}
+
+test "GGUF admit V2: attention.sliding_window is kept when it can hide a key, and malformed or per-layer windows refuse" {
+    const a = t.allocator;
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const Case = struct { window: ?g.Value, pattern: ?g.Value = null, keys: ?u32 = null, refused: ?[]const u8 = null };
+    const cases = [_]Case{
+        .{ .window = null },
+        .{ .window = .{ .uint32 = 0 } },
+        .{ .window = .{ .uint32 = 4 }, .keys = 4 },
+        .{ .window = .{ .uint32 = 511 }, .keys = 511 },
+        .{ .window = .{ .uint32 = 512 }, .pattern = .{ .uint32 = 6 } },
+        .{ .window = .{ .uint32 = 4 }, .pattern = .{ .uint32 = 6 }, .refused = "attention.sliding_window_pattern" },
+        .{ .window = .{ .string = "4" }, .refused = "attention.sliding_window'" },
+        .{ .window = .{ .float32 = 4 }, .refused = "attention.sliding_window'" },
+    };
+    for ([_][]const u8{ "llama", "mistral", "qwen2", "qwen3" }) |arch| {
+        for (cases) |c| {
+            const bytes = try buildDenseGguf(a, .{ .arch = arch, .context = 512, .qk_norm = std.mem.eql(u8, arch, "qwen3"), .sliding_window = c.window, .sliding_pattern = c.pattern });
+            defer a.free(bytes);
+            var problem: []const u8 = "";
+            const info = admit.inspectBytes(arena.allocator(), a, bytes, &problem);
+            if (c.refused) |key| {
+                try t.expectError(error.Refused, info);
+                try t.expect(std.mem.indexOf(u8, problem, key) != null);
+            } else {
+                try t.expectEqual(c.keys, (try info).sliding_window);
+            }
         }
     }
 }

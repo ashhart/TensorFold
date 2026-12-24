@@ -268,6 +268,7 @@ pub fn stepToken(m: *const Model, cache: *KvCache, s: *Scratch, token_id: u32, c
         return error.InvalidForwardPosition;
     }
     const pos = cache.len;
+    const first: usize = if (cfg.sliding_window) |window| (pos + 1) -| window else 0;
     try m.loaded.embeddingRow(token_id, s.x);
 
     const heads: usize = cfg.heads;
@@ -306,7 +307,7 @@ pub fn stepToken(m: *const Model, cache: *KvCache, s: *Scratch, token_id: u32, c
             const qh = s.q[h * hd ..][0..hd];
             const kvh = h / group_size;
             var max_score: f64 = -std.math.inf(f64);
-            for (0..pos + 1) |t| {
+            for (first..pos + 1) |t| {
                 const kt = cache.k[cache.slot(l, t) + kvh * hd ..][0..hd];
                 var dot: f64 = 0.0;
                 for (qh, kt) |qv, kv| dot += @as(f64, qv) * @as(f64, kv);
@@ -315,7 +316,7 @@ pub fn stepToken(m: *const Model, cache: *KvCache, s: *Scratch, token_id: u32, c
                 if (sc > max_score) max_score = sc;
             }
             var sum_exp: f64 = 0.0;
-            for (0..pos + 1) |t| {
+            for (first..pos + 1) |t| {
                 const e = @exp(s.scores[t] - max_score);
                 s.scores[t] = e;
                 sum_exp += e;
@@ -323,7 +324,7 @@ pub fn stepToken(m: *const Model, cache: *KvCache, s: *Scratch, token_id: u32, c
             const out_h = s.attn[h * hd ..][0..hd];
             for (0..hd) |d| {
                 var acc: f64 = 0.0;
-                for (0..pos + 1) |t| {
+                for (first..pos + 1) |t| {
                     const vt = cache.v[cache.slot(l, t) + kvh * hd + d];
                     acc += (s.scores[t] / sum_exp) * @as(f64, vt);
                 }
