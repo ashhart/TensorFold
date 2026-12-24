@@ -2,6 +2,7 @@
 const std = @import("std");
 const tokenizer = @import("tokenizer");
 const qwen4_assets = @import("qwen4_release_assets.zig");
+const post_processor = @import("hf_post_processor.zig");
 const Allocator = std.mem.Allocator;
 
 /// The templates a checkpoint publishes, borrowed from `a`: the default one and the tool one.
@@ -11,6 +12,16 @@ pub fn readJson(io: std.Io, a: Allocator, dir: []const u8, name: []const u8) std
     const path = std.fs.path.join(a, &.{ dir, name }) catch return .null;
     const bytes = std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(64 << 20)) catch return .null;
     return std.json.parseFromSliceLeaky(std.json.Value, a, bytes, .{}) catch .null;
+}
+
+/// What `dir`'s own tokenizer.json adds around one text, in `a`; the file and its parse are freed on return.
+pub fn postProcessor(io: std.Io, gpa: Allocator, a: Allocator, dir: []const u8, vocab: usize) !post_processor.Tokens {
+    var scratch: std.heap.ArenaAllocator = .init(gpa);
+    defer scratch.deinit();
+    const s = scratch.allocator();
+    const path = std.fs.path.join(s, &.{ dir, "tokenizer.json" }) catch return .{};
+    const bytes = std.Io.Dir.cwd().readFileAlloc(io, path, s, .limited(64 << 20)) catch return .{};
+    return post_processor.ofJson(a, s, bytes, vocab);
 }
 
 /// Optional EOS documents are absent only on FileNotFound; malformed present data refuses the text load.

@@ -102,3 +102,32 @@ test "post_processor: an id no token id can hold refuses startup and does not en
         try refuses(gpa, io, dir, a);
     }
 }
+
+test "post_processor: a loaded checkpoint keeps its tokens and not the tokenizer.json they were read from" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    var model: std.ArrayList(u8) = .empty;
+    try model.appendSlice(a, "\"model\":{\"type\":\"BPE\",\"vocab\":{\"x\":0,\"<s>\":1,\"</s>\":2");
+    for (3..4096) |id| try model.print(a, ",\"t{d}\":{d}", .{ id, id });
+    try model.appendSlice(a, "},\"merges\":[]}");
+    const cases = [_]struct { []const u8, []const u32 }{
+        .{ "{\"type\":\"ByteLevel\",\"add_prefix_space\":false,\"trim_offsets\":true,\"use_regex\":false}", &.{0} },
+        .{ try single(a, "1", "2"), &.{ 1, 0, 2 } },
+    };
+    for (cases) |c| {
+        const json = try std.mem.concat(a, u8, &.{ "{\"added_tokens\":[],\"post_processor\":", c[0], ",", model.items, "}" });
+        try tmp.dir.writeFile(io, .{ .sub_path = "tokenizer.json", .data = json });
+        var problem: []const u8 = "";
+        const t = try HfText.load(gpa, io, dir, null, a, &problem);
+        defer t.deinit();
+        try std.testing.expectEqualSlices(u32, c[1], try t.text().encode(a, "x", true));
+        // the arena lives as long as the server: a second vocabulary there is several times the file's own size
+        try std.testing.expect(t.arena.queryCapacity() < json.len / 4);
+    }
+}
