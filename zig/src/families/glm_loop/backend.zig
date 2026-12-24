@@ -349,7 +349,7 @@ pub const Metal = struct {
             .chunk_pos = pos,
         } else null;
         const prompt = s.prompt();
-        fwd.run(m.model, m.k, m.queue, &m.state, &m.scratch, metas[0..rows], prompt[pos..end], if (is_final) .last_row else .none, vis_opt) catch |err| {
+        fwd.run(m.model, m.k, m.queue, &m.state, &m.scratch, metas[0..rows], prompt[pos..end], if (is_final) .last_row else .none, vis_opt, .prefill) catch |err| {
             m.healthy.store(false, .release);
             return err;
         };
@@ -407,7 +407,7 @@ pub const Metal = struct {
         };
         const rp: u32 = @intCast(@as(i64, cur) + m.state.streams[slot].rope_delta);
         const meta = [1]kn.RowMeta{.{ .slot = slot, .seq_pos = cur, .pos_t = rp, .pos_h = rp, .pos_w = rp }};
-        fwd.run(m.model, m.k, m.queue, &m.state, &m.scratch, &meta, &.{tok}, .last_row, null) catch |err| {
+        fwd.run(m.model, m.k, m.queue, &m.state, &m.scratch, &meta, &.{tok}, .last_row, null, .decode) catch |err| {
             m.healthy.store(false, .release);
             return err;
         };
@@ -454,7 +454,7 @@ pub const Metal = struct {
             m.slots[slot].verified = n;
             total += n;
         }
-        fwd.run(m.model, m.k, m.queue, &m.state, &m.scratch, metas[0..total], ids[0..total], .all_rows, null) catch |err| {
+        fwd.run(m.model, m.k, m.queue, &m.state, &m.scratch, metas[0..total], ids[0..total], .all_rows, null, .decode) catch |err| {
             m.healthy.store(false, .release);
             return err;
         };

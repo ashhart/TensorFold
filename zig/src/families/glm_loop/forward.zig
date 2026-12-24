@@ -8,11 +8,17 @@ const st = @import("state.zig");
 const rd = @import("round.zig");
 const ec = @import("expert_cache.zig");
 const ep_split = @import("ep_split.zig");
+const rdma = @import("rdma_moe.zig");
 
 pub const LogitsMode = enum {
     none,
     last_row,
     all_rows,
+};
+
+pub const PassMode = enum {
+    decode,
+    prefill,
 };
 
 pub const VisSpan = struct {
@@ -42,15 +48,16 @@ fn encodeIndexFull(
     topk_bank: rd.TopkBank,
     rows: u32,
     max_seq_pos: u32,
+    allow_nax: bool,
 ) !void {
     const c = &model.c;
     const idx_kv_idx = c.fullIndexerBank(phys) orelse return error.MissingFullIndexer;
     const idx_kv = state.index_kv[idx_kv_idx];
 
     // 1) wq_b(q_a_norm) -> idx_wqb, wk(x_norm) -> idx_wk, weights_proj(x_norm) -> idx_wts
-    try k.encodeLinear(enc, sc.q_a_norm, ix.wq_b, sc.idx_wqb, rows);
-    try k.encodeLinear(enc, sc.x_norm, ix.wk, sc.idx_wk, rows);
-    try k.encodeLinearBf16F32(enc, sc.x_norm, 0, ix.weights_proj, sc.idx_wts, rows, c.hidden, c.i_heads);
+    try k.encodeLinear(enc, sc.q_a_norm, ix.wq_b, sc.idx_wqb, rows, allow_nax);
+    try k.encodeLinear(enc, sc.x_norm, ix.wk, sc.idx_wk, rows, allow_nax);
+    try k.encodeLinearBf16F32(enc, sc.x_norm, 0, ix.weights_proj, sc.idx_wts, rows, c.hidden, c.i_heads, allow_nax);
     enc.barrier();
 
     const score_stride: u32 = @max(sc.max_ctx, 256);
@@ -124,6 +131,7 @@ fn encodeAttention(
     phys: u32,
     rows: u32,
     max_seq_pos: u32,
+    allow_nax: bool,
 ) !void {
     const c = &model.c;
     const lw = model.layers[phys];
@@ -132,8 +140,8 @@ fn encodeAttention(
     const topk_bank = sc.topk_banks[sc.anchor_bank[slot]];
 
     // Q_a and KV_a projections in parallel
-    try k.encodeLinear(enc, sc.x_norm, lw.q_a, sc.q_a, rows);
-    try k.encodeLinear(enc, sc.x_norm, lw.kv_a, sc.kv_a, rows);
+    try k.encodeLinear(enc, sc.x_norm, lw.q_a, sc.q_a, rows, allow_nax);
+    try k.encodeLinear(enc, sc.x_norm, lw.kv_a, sc.kv_a, rows, allow_nax);
     enc.barrier();
 
     // q_a_layernorm -> q_a_norm; kv_a -> kv_cache (full bank or Cycle-1 SWA ring bank)
@@ -176,17 +184,17 @@ fn encodeAttention(
     // Full indexer (only on non-later-cycle full-indexer layers; Cycle 1 reuses Cycle 0's Top-K bank)
     if (!is_later) {
         if (lw.indexer) |ix| {
-            try encodeIndexFull(model, k, state, sc, enc, ix, phys, topk_bank, rows, max_seq_pos);
+            try encodeIndexFull(model, k, state, sc, enc, ix, phys, topk_bank, rows, max_seq_pos, allow_nax);
         }
     }
 
     // q_b_proj(q_a_norm) -> q_b
-    try k.encodeLinear(enc, sc.q_a_norm, lw.q_b, sc.q_b, rows);
+    try k.encodeLinear(enc, sc.q_a_norm, lw.q_b, sc.q_b, rows, allow_nax);
     enc.barrier();
 
     // Q absorb + MRoPE -> q_lat, q_rope
     if (lw.kv_b.s) |sref| {
-        const use_nax_q = k.use_nax and rows > 16 and (c.nope % 32) == 0 and (c.kv_lora % 32) == 0 and k.nax_mla_q_abs_mx != null;
+        const use_nax_q = k.use_nax and allow_nax and (c.nope % 32) == 0 and (c.kv_lora % 32) == 0 and k.nax_mla_q_abs_mx != null;
         enc.setPipeline(if (use_nax_q) k.nax_mla_q_abs_mx.? else k.mla_q_abs_mx);
         enc.setBuffer(sc.q_b, 0, 0);
         enc.setBuffer(lw.kv_b.w.buf, lw.kv_b.w.off, 1);
@@ -241,7 +249,7 @@ fn encodeAttention(
 
     // V up-projection -> o_v [rows, heads * v_dim]
     if (lw.kv_b.s) |sref| {
-        const use_nax_v = k.use_nax and rows > 16 and (c.kv_lora % 32) == 0 and (c.v_dim % 32) == 0 and k.nax_mla_v_up_mx != null;
+        const use_nax_v = k.use_nax and allow_nax and (c.kv_lora % 32) == 0 and (c.v_dim % 32) == 0 and k.nax_mla_v_up_mx != null;
         enc.setPipeline(if (use_nax_v) k.nax_mla_v_up_mx.? else k.mla_v_up_mx);
         enc.setBuffer(sc.o_lat, 0, 0);
         enc.setBuffer(lw.kv_b.w.buf, lw.kv_b.w.off, 1);
@@ -264,7 +272,7 @@ fn encodeAttention(
     enc.barrier();
 
     // Output projection -> sc.h
-    try k.encodeLinear(enc, sc.o_v, lw.o_proj, sc.h, rows);
+    try k.encodeLinear(enc, sc.o_v, lw.o_proj, sc.h, rows, allow_nax);
     enc.barrier();
 }
 
@@ -275,13 +283,14 @@ fn encodeDenseMlp(
     w: wt.DenseMlpW,
     out_buf: mtl.Buffer,
     rows: u32,
+    allow_nax: bool,
 ) !void {
-    try k.encodeLinear(enc, sc.x_norm, w.gate, sc.mlp_g, rows);
-    try k.encodeLinear(enc, sc.x_norm, w.up, sc.mlp_u, rows);
+    try k.encodeLinear(enc, sc.x_norm, w.gate, sc.mlp_g, rows, allow_nax);
+    try k.encodeLinear(enc, sc.x_norm, w.up, sc.mlp_u, rows, allow_nax);
     enc.barrier();
     try k.encodeSiluMul(enc, sc.mlp_g, sc.mlp_u, sc.mlp_act, rows, w.gate.out_dim);
     enc.barrier();
-    try k.encodeLinear(enc, sc.mlp_act, w.down, out_buf, rows);
+    try k.encodeLinear(enc, sc.mlp_act, w.down, out_buf, rows, allow_nax);
     enc.barrier();
 }
 
@@ -292,17 +301,21 @@ pub fn runMoe(
     sc: *const rd.Scratch,
     cb_ptr: *mtl.CommandBuffer,
     enc_ptr: *mtl.ComputeEncoder,
+    enc_open: *bool,
     mm: wt.MoeMlpW,
     phys: u32,
     rows: u32,
+    allow_nax: bool,
 ) !void {
     const c = &model.c;
+    const nax_flag: u32 = if (allow_nax) rdma.flag_nax else 0;
     if (model.remote_moe != null and model.remote_moe.?.ep_mode) {
         const rm = model.remote_moe.?;
-        try k.encodeLinearBf16F32(enc_ptr.*, sc.x_norm, 0, mm.router_w, sc.moe_logits, rows, c.hidden, c.experts);
+        try k.encodeLinearBf16F32(enc_ptr.*, sc.x_norm, 0, mm.router_w, sc.moe_logits, rows, c.hidden, c.experts, allow_nax);
         enc_ptr.barrier();
         try k.encodeMoeRoute(enc_ptr.*, sc.moe_logits, mm.router_bias, sc.moe_pick, sc.moe_wts, rows, c.experts, c.topk, c.routed_scale);
         enc_ptr.end();
+        enc_open.* = false;
         cb_ptr.commit();
         cb_ptr.wait();
         if (cb_ptr.failure() != null) return error.GlmLoopGpuFailed;
@@ -310,76 +323,77 @@ pub fn runMoe(
         const pick_n: usize = @as(usize, rows) * c.topk;
         const pick = sc.moe_pick.slice(u32, pick_n);
         const wts = sc.moe_wts.slice(f32, pick_n);
-        const x_bytes = sc.x_norm.contents()[0 .. @as(usize, rows) * c.hidden * 2];
-        const seq = try rm.sendReq(phys, rows, pick, wts, x_bytes);
+        const row_b: usize = @as(usize, c.hidden) * 2;
+        const x_all = sc.x_norm.contents()[0 .. @as(usize, rows) * row_b];
+        const routed_all = sc.moe_routed.contents()[0 .. pick_n * row_b];
 
-        const loc_wts = sc.ep_wts.slice(f32, pick_n);
+        const first_n: u32 = @min(rows, ep_split.ep_chunk_rows);
+        const first_p: usize = @as(usize, first_n) * c.topk;
+        const first_seq = try rm.sendReq(phys, first_n, rdma.flag_ep | nax_flag, pick[0..first_p], wts[0..first_p], x_all[0 .. @as(usize, first_n) * row_b]);
+
         const jobs = sc.moe_jobs.slice(ec.MoeJob, c.experts);
         const pairs = sc.moe_pairs.slice(u32, pick_n);
-        const n_loc = ep_split.prepareOwnedJobs(&model.experts, phys, pick, wts, loc_wts, rows, jobs, pairs);
-
+        const n_loc = ep_split.prepareOwnedJobs(&model.experts, phys, pick, rows, jobs, pairs);
         const run_gpu = (n_loc > 0 or mm.shared != null);
         if (run_gpu) {
             cb_ptr.* = queue.commandBufferUnretained();
             enc_ptr.* = cb_ptr.compute(.serial);
-            if (mm.shared) |sh_w| try encodeDenseMlp(k, sc, enc_ptr.*, sh_w, sc.mlp_shared, rows);
+            enc_open.* = true;
+            if (mm.shared) |sh_w| try encodeDenseMlp(k, sc, enc_ptr.*, sh_w, sc.mlp_shared, rows, allow_nax);
             if (n_loc > 0) {
-                try k.encodeMoeExperts(enc_ptr.*, &model.experts, phys, sc.x_norm, sc.moe_jobs, sc.moe_pairs, sc.moe_act, sc.moe_routed, n_loc, rows);
-                enc_ptr.barrier();
-                try k.encodeMoeCombine(enc_ptr.*, sc.moe_routed, sc.ep_wts, null, sc.h, rows, c.hidden, c.topk);
+                try k.encodeMoeExperts(enc_ptr.*, &model.experts, phys, sc.x_norm, sc.moe_jobs, sc.moe_pairs, sc.moe_act, sc.moe_routed, n_loc, allow_nax);
             }
             enc_ptr.end();
+            enc_open.* = false;
             cb_ptr.commit();
         }
-        const rem_bytes = sc.ep_remote.contents()[0 .. @as(usize, rows) * c.hidden * 2];
-        try rm.recvResp(seq, phys, rows, rem_bytes);
+        const first_rem = try rm.recvRespVar(first_seq, phys, first_n, sc.ep_remote);
         if (run_gpu) {
             cb_ptr.wait();
             if (cb_ptr.failure() != null) return error.GlmLoopGpuFailed;
         }
-        if (n_loc == 0) @memcpy(sc.h.contents()[0..rem_bytes.len], rem_bytes);
+        try ep_split.scatterRemotePairs(&model.experts, phys, pick[0..first_p], first_rem, routed_all[0 .. first_p * row_b]);
+
+        var r_off: u32 = first_n;
+        while (r_off < rows) {
+            const take: u32 = @min(rows - r_off, ep_split.ep_chunk_rows);
+            const p0: usize = @as(usize, r_off) * c.topk;
+            const pn: usize = @as(usize, take) * c.topk;
+            const seq = try rm.sendReq(phys, take, rdma.flag_ep | nax_flag, pick[p0..][0..pn], wts[p0..][0..pn], x_all[@as(usize, r_off) * row_b ..][0 .. @as(usize, take) * row_b]);
+            const rem = try rm.recvRespVar(seq, phys, take, sc.ep_remote);
+            try ep_split.scatterRemotePairs(&model.experts, phys, pick[p0..][0..pn], rem, routed_all[p0 * row_b ..][0 .. pn * row_b]);
+            r_off += take;
+        }
+
         cb_ptr.* = queue.commandBufferUnretained();
         enc_ptr.* = cb_ptr.compute(.serial);
-        const elems = rows * c.hidden;
-        if (n_loc > 0) {
-            enc_ptr.setPipeline(k.add_inplace);
-            enc_ptr.setBuffer(sc.h, 0, 0);
-            enc_ptr.setBuffer(sc.ep_remote, 0, 1);
-            enc_ptr.setValue(elems, 2);
-            enc_ptr.dispatchGroups(.{ .width = ceilDiv(elems, 256), .height = 1, .depth = 1 }, .{ .width = 256, .height = 1, .depth = 1 });
-            enc_ptr.barrier();
-        }
-        if (mm.shared != null) {
-            enc_ptr.setPipeline(k.add_inplace);
-            enc_ptr.setBuffer(sc.h, 0, 0);
-            enc_ptr.setBuffer(sc.mlp_shared, 0, 1);
-            enc_ptr.setValue(elems, 2);
-            enc_ptr.dispatchGroups(.{ .width = ceilDiv(elems, 256), .height = 1, .depth = 1 }, .{ .width = 256, .height = 1, .depth = 1 });
-            enc_ptr.barrier();
-        }
+        enc_open.* = true;
+        try k.encodeMoeCombine(enc_ptr.*, sc.moe_routed, sc.moe_wts, if (mm.shared != null) sc.mlp_shared else null, sc.h, rows, c.hidden, c.topk);
+        enc_ptr.barrier();
         return;
     }
     const use_remote = if (model.remote_moe) |rm| phys >= rm.split_layer else false;
     const pinned_jb = if (!use_remote and c.experts <= 256) model.experts.pinnedJobsBuf(phys) else null;
-    try k.encodeLinearBf16F32(enc_ptr.*, sc.x_norm, 0, mm.router_w, sc.moe_logits, rows, c.hidden, c.experts);
+    try k.encodeLinearBf16F32(enc_ptr.*, sc.x_norm, 0, mm.router_w, sc.moe_logits, rows, c.hidden, c.experts, allow_nax);
     enc_ptr.barrier();
     try k.encodeMoeRoute(enc_ptr.*, sc.moe_logits, mm.router_bias, sc.moe_pick, sc.moe_wts, rows, c.experts, c.topk, c.routed_scale);
     if (pinned_jb) |pjb| {
-        if (mm.shared) |sh_w| try encodeDenseMlp(k, sc, enc_ptr.*, sh_w, sc.mlp_shared, rows);
+        if (mm.shared) |sh_w| try encodeDenseMlp(k, sc, enc_ptr.*, sh_w, sc.mlp_shared, rows, allow_nax);
         enc_ptr.barrier();
         const max_act: u32 = @min(rows * c.topk, c.experts);
         try k.encodeMoePackPinned(enc_ptr.*, sc.moe_pick, pjb, sc.moe_jobs, sc.moe_pairs, rows, c.topk, c.experts, max_act);
         enc_ptr.barrier();
-        try k.encodeMoeExperts(enc_ptr.*, &model.experts, phys, sc.x_norm, sc.moe_jobs, sc.moe_pairs, sc.moe_act, sc.moe_routed, max_act, rows);
+        try k.encodeMoeExperts(enc_ptr.*, &model.experts, phys, sc.x_norm, sc.moe_jobs, sc.moe_pairs, sc.moe_act, sc.moe_routed, max_act, allow_nax);
         enc_ptr.barrier();
         try k.encodeMoeCombine(enc_ptr.*, sc.moe_routed, sc.moe_wts, if (mm.shared != null) sc.mlp_shared else null, sc.h, rows, c.hidden, c.topk);
         enc_ptr.barrier();
         return;
     }
     if (!use_remote) if (mm.shared) |sh_w| {
-        try encodeDenseMlp(k, sc, enc_ptr.*, sh_w, sc.mlp_shared, rows);
+        try encodeDenseMlp(k, sc, enc_ptr.*, sh_w, sc.mlp_shared, rows, allow_nax);
     };
     enc_ptr.end();
+    enc_open.* = false;
     cb_ptr.commit();
     cb_ptr.wait();
     if (cb_ptr.failure() != null) return error.GlmLoopGpuFailed;
@@ -389,13 +403,15 @@ pub fn runMoe(
         const rm = model.remote_moe.?;
         const wts = sc.moe_wts.slice(f32, @as(usize, rows) * c.topk);
         const x_bytes = sc.x_norm.contents()[0 .. @as(usize, rows) * c.hidden * 2];
-        const seq = try rm.sendReq(phys, rows, pick, wts, x_bytes);
+        const seq = try rm.sendReq(phys, rows, nax_flag, pick, wts, x_bytes);
 
         if (mm.shared) |sh_w| {
             cb_ptr.* = queue.commandBufferUnretained();
             enc_ptr.* = cb_ptr.compute(.serial);
-            try encodeDenseMlp(k, sc, enc_ptr.*, sh_w, sc.mlp_shared, rows);
+            enc_open.* = true;
+            try encodeDenseMlp(k, sc, enc_ptr.*, sh_w, sc.mlp_shared, rows, allow_nax);
             enc_ptr.end();
+            enc_open.* = false;
             cb_ptr.commit();
         }
         const h_bytes = sc.h.contents()[0 .. @as(usize, rows) * c.hidden * 2];
@@ -405,6 +421,7 @@ pub fn runMoe(
             if (cb_ptr.failure() != null) return error.GlmLoopGpuFailed;
             cb_ptr.* = queue.commandBufferUnretained();
             enc_ptr.* = cb_ptr.compute(.serial);
+            enc_open.* = true;
             enc_ptr.setPipeline(k.add_inplace);
             enc_ptr.setBuffer(sc.h, 0, 0);
             enc_ptr.setBuffer(sc.mlp_shared, 0, 1);
@@ -414,6 +431,7 @@ pub fn runMoe(
         } else {
             cb_ptr.* = queue.commandBufferUnretained();
             enc_ptr.* = cb_ptr.compute(.serial);
+            enc_open.* = true;
         }
     } else {
         const jobs = sc.moe_jobs.slice(ec.MoeJob, c.experts);
@@ -422,7 +440,8 @@ pub fn runMoe(
 
         cb_ptr.* = queue.commandBufferUnretained();
         enc_ptr.* = cb_ptr.compute(.serial);
-        try k.encodeMoeExperts(enc_ptr.*, &model.experts, phys, sc.x_norm, sc.moe_jobs, sc.moe_pairs, sc.moe_act, sc.moe_routed, n_jobs, rows);
+        enc_open.* = true;
+        try k.encodeMoeExperts(enc_ptr.*, &model.experts, phys, sc.x_norm, sc.moe_jobs, sc.moe_pairs, sc.moe_act, sc.moe_routed, n_jobs, allow_nax);
         enc_ptr.barrier();
         try k.encodeMoeCombine(enc_ptr.*, sc.moe_routed, sc.moe_wts, if (mm.shared != null) sc.mlp_shared else null, sc.h, rows, c.hidden, c.topk);
         enc_ptr.barrier();
@@ -440,10 +459,12 @@ pub fn run(
     ids: []const u32,
     logits_mode: LogitsMode,
     vis: ?VisOverride,
+    mode: PassMode,
 ) !void {
     const rows: u32 = @intCast(ids.len);
     if (rows == 0 or rows > sc.max_rows or rows > state.limits.max_rows or metas.len != rows) return error.InvalidForwardRows;
     const c = &model.c;
+    const allow_nax = (mode == .prefill);
 
     var max_seq_pos: u32 = 0;
     for (metas) |m| {
@@ -459,6 +480,8 @@ pub fn run(
 
     var cb = queue.commandBufferUnretained();
     var enc = cb.compute(.serial);
+    var enc_open = true;
+    errdefer if (enc_open) enc.end();
 
     // 1) Embedding lookup (+ optional vision embedding splice)
     try k.encodeEmbed(enc, sc.ids, model.embed, sc.h, rows, c.hidden, c.vocab);
@@ -466,6 +489,7 @@ pub fn run(
 
     if (vis) |vo| {
         enc.end();
+        enc_open = false;
         const blit = cb.blit();
         const row_bytes: usize = @as(usize, c.hidden) * 2;
         for (vo.spans) |sp| {
@@ -481,6 +505,7 @@ pub fn run(
         }
         blit.end();
         enc = cb.compute(.serial);
+        enc_open = true;
     }
 
     // 2) 106 effective layers (prelude -> cycle 0 -> cycle 1 -> coda)
@@ -501,17 +526,17 @@ pub fn run(
         try k.encodeAddRms(enc, sc.h, sc.residual, lw.in_norm, sc.x_norm, rows, c.hidden, c.eps, has_res);
         enc.barrier();
 
-        try encodeAttention(model, k, state, sc, enc, slot, phys, rows, max_seq_pos);
+        try encodeAttention(model, k, state, sc, enc, slot, phys, rows, max_seq_pos, allow_nax);
 
         try k.encodeAddRms(enc, sc.h, sc.residual, lw.post_norm, sc.x_norm, rows, c.hidden, c.eps, true);
         enc.barrier();
 
         switch (lw.mlp) {
             .dense => |dm| {
-                try encodeDenseMlp(k, sc, enc, dm, sc.h, rows);
+                try encodeDenseMlp(k, sc, enc, dm, sc.h, rows, allow_nax);
             },
             .moe => |mm| {
-                try runMoe(model, k, queue, sc, &cb, &enc, mm, phys, rows);
+                try runMoe(model, k, queue, sc, &cb, &enc, &enc_open, mm, phys, rows, allow_nax);
             },
         }
         has_res = true;
@@ -526,23 +551,24 @@ pub fn run(
     try k.encodeAddRms(enc, sc.h, sc.residual, model.norm, sc.x_norm, rows, c.hidden, c.eps, has_res);
     enc.barrier();
 
-    // 4) Optional lm_head + GPU argmax
+    // 4) Optional lm_head + GPU argmax (always scalar row-invariant)
     switch (logits_mode) {
         .none => {},
         .last_row => {
             const last_off: usize = @as(usize, rows - 1) * c.hidden * 2;
-            try k.encodeLinearBf16F32(enc, sc.x_norm, last_off, model.lm_head, sc.logits, 1, c.hidden, c.vocab);
+            try k.encodeLinearBf16F32(enc, sc.x_norm, last_off, model.lm_head, sc.logits, 1, c.hidden, c.vocab, false);
             enc.barrier();
             try k.encodeArgmax(enc, sc.logits, sc.tokens, c.vocab, 1);
         },
         .all_rows => {
-            try k.encodeLinearBf16F32(enc, sc.x_norm, 0, model.lm_head, sc.logits, rows, c.hidden, c.vocab);
+            try k.encodeLinearBf16F32(enc, sc.x_norm, 0, model.lm_head, sc.logits, rows, c.hidden, c.vocab, false);
             enc.barrier();
             try k.encodeArgmax(enc, sc.logits, sc.tokens, c.vocab, rows);
         },
     }
 
     enc.end();
+    enc_open = false;
     cb.commit();
     cb.wait();
     if (cb.failure() != null) return error.GlmLoopGpuFailed;

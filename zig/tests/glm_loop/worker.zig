@@ -1,4 +1,4 @@
-//! Standalone GLM-5.4 Rank-1 Thunderbolt 5 RDMA MoE expert worker (layers split..layers).
+//! Standalone GLM-5.4 Rank-1 Thunderbolt 5 RDMA MoE expert worker (layers split..layers or EP=2).
 const std = @import("std");
 const mtl = @import("metal");
 const fabric = @import("fabric");
@@ -13,12 +13,17 @@ pub fn main(init: std.process.Init) !void {
     const io = init.io;
     const args = try init.minimal.args.toSlice(init.arena.allocator());
     if (args.len < 2) {
-        std.debug.print("usage: tf-glm-loop-worker <model_dir> [--dev rdma_en3] [--port 29540] [--split 39] [--gid 1]\n", .{});
+        std.debug.print(
+            "usage: tf-glm-loop-worker <model_dir> [--dev rdma_en3] [--bind 127.0.0.1] [--port 29540] [--split 39] [--gid 1] [--ep] [--rank-secret FILE]\n",
+            .{},
+        );
         return;
     }
 
     const dir = args[1];
     var dev: []const u8 = "rdma_en3";
+    var bind_ip: []const u8 = "127.0.0.1";
+    var secret_file: ?[]const u8 = null;
     var port: u16 = 29540;
     var split_layer: u32 = 39;
     var gid: u8 = 1;
@@ -31,6 +36,12 @@ pub fn main(init: std.process.Init) !void {
             if (std.mem.eql(u8, args[i], "--dev")) {
                 i += 1;
                 dev = args[i];
+            } else if (std.mem.eql(u8, args[i], "--bind")) {
+                i += 1;
+                bind_ip = args[i];
+            } else if (std.mem.eql(u8, args[i], "--rank-secret")) {
+                i += 1;
+                secret_file = args[i];
             } else if (std.mem.eql(u8, args[i], "--port")) {
                 i += 1;
                 port = try std.fmt.parseInt(u16, args[i], 10);
@@ -44,6 +55,7 @@ pub fn main(init: std.process.Init) !void {
         }
     }
 
+    const secret = try gl.rdma_moe.loadSecret(secret_file);
     const cfg_path = try std.fs.path.join(gpa, &.{ dir, "config.json" });
     defer gpa.free(cfg_path);
     const cfg_bytes = try std.Io.Dir.cwd().readFileAlloc(io, cfg_path, gpa, .limited(16 << 20));
@@ -73,7 +85,7 @@ pub fn main(init: std.process.Init) !void {
         try gl.ep_split.initRank1(gpa, device, &shards, c)
     else
         try gl.expert_cache.ExpertCache.initRange(gpa, device, &shards, c, 0, .{ .lo = split_layer, .hi = hi_layer });
-    const loaded_hi: u32 = if (c.mtp > 0 and experts.pinned[c.layers].count > 0) c.layers + 1 else if (c.mtp > 0 and experts.locs[c.layers].len > 0) c.layers + 1 else c.layers;
+    const loaded_hi: u32 = if (c.mtp > 0 and (experts.pinned[c.layers].count > 0 or experts.locs[c.layers].len > 0)) c.layers + 1 else c.layers;
     defer experts.deinit();
 
     var res_list: std.ArrayList(mtl.Buffer) = .empty;
@@ -84,10 +96,10 @@ pub fn main(init: std.process.Init) !void {
     var warm = if (resident) |*r| r.target() else mtl.keepalive.Target{ .queue = queue };
     try warm.drain();
     const load_s = @as(f64, @floatFromInt(std.Io.Clock.awake.now(io).toNanoseconds() - t0)) / 1e9;
-    std.debug.print("glm_loop worker ready: layers={d}..{d} pinned={d} mmap_gib={d:.2} dev={s} port={d} in {d:.2}s\n", .{
+    std.debug.print("glm_loop worker ready: layers={d}..{d} pinned={d} mmap_gib={d:.2} dev={s} bind={s}:{d} in {d:.2}s\n", .{
         min_layer,                                                              loaded_hi - 1, experts.pinned_layers_count,
-        @as(f64, @floatFromInt(experts.mmap_pinned_bytes)) / @as(f64, 1 << 30), dev,           port,
-        load_s,
+        @as(f64, @floatFromInt(experts.mmap_pinned_bytes)) / @as(f64, 1 << 30), dev,           bind_ip,
+        port,                                                                   load_s,
     });
 
     const opt = mtl.ResourceOptions.shared;
@@ -107,15 +119,17 @@ pub fn main(init: std.process.Init) !void {
     defer out_buf.deinit();
     const pick_host = try gpa.alloc(u32, @as(usize, max_rows) * c.topk);
     defer gpa.free(pick_host);
+    const ep_pack = try gpa.alloc(u8, @as(usize, gl.ep_split.ep_chunk_rows) * c.topk * c.hidden * 2);
+    defer gpa.free(ep_pack);
 
     var v = try fabric.verbs.Verbs.open(null);
     defer v.close();
-    const lfd = try gl.rdma_moe.listenTcp(port);
+    const lfd = try gl.rdma_moe.listenTcp(bind_ip, port);
     defer _ = std.c.close(lfd);
 
     while (true) {
-        std.debug.print("glm_loop worker: waiting for Rank 0 on port {d}...\n", .{port});
-        var conn = gl.rdma_moe.WorkerConn.accept(gpa, lfd, &v, dev, .uc, gid) catch |err| {
+        std.debug.print("glm_loop worker: waiting for Rank 0 on {s}:{d}...\n", .{ bind_ip, port });
+        var conn = gl.rdma_moe.WorkerConn.accept(gpa, lfd, &secret, &v, dev, .uc, gid) catch |err| {
             std.debug.print("glm_loop worker: accept/handshake failed: {s}\n", .{@errorName(err)});
             continue;
         };
@@ -154,47 +168,125 @@ pub fn main(init: std.process.Init) !void {
                 std.debug.print("glm_loop worker: Rank 0 disconnected cleanly after {d} remote MoE passes\n", .{served});
                 break;
             }
-            if (hdr.magic != gl.rdma_moe.magic_req or hdr.rows == 0 or hdr.rows > max_rows or hdr.layer < min_layer or hdr.layer >= loaded_hi) {
-                std.debug.print("glm_loop worker: bad header magic=0x{x} layer={d} rows={d}\n", .{ hdr.magic, hdr.layer, hdr.rows });
+            const req_ep = (hdr.flags & gl.rdma_moe.flag_ep) != 0;
+            const allow_nax = (hdr.flags & gl.rdma_moe.flag_nax) != 0;
+            const row_cap: u32 = if (ep_mode) gl.ep_split.ep_chunk_rows else max_rows;
+            if (hdr.magic != gl.rdma_moe.magic_req or req_ep != ep_mode or
+                hdr.rows == 0 or hdr.rows > row_cap or hdr.topk != c.topk or hdr.hidden != c.hidden or
+                hdr.layer < min_layer or hdr.layer >= loaded_hi or @as(u64, hdr.rows) * c.topk > 65535)
+            {
+                std.debug.print("glm_loop worker: bad header magic=0x{x} layer={d} rows={d} flags=0x{x}\n", .{ hdr.magic, hdr.layer, hdr.rows, hdr.flags });
                 break;
             }
             const pick_n = @as(usize, hdr.rows) * c.topk;
             const pick_bytes = pick_n * 4;
             const wts_bytes = pick_n * 4;
-            const x_bytes = @as(usize, hdr.rows) * c.hidden * 2;
-            if (msg.len != @sizeOf(gl.rdma_moe.ReqHdr) + pick_bytes + wts_bytes + x_bytes) break;
+            const row_bytes = @as(usize, c.hidden) * 2;
+            const x_bytes = @as(usize, hdr.rows) * row_bytes;
+            if (msg.len != @sizeOf(gl.rdma_moe.ReqHdr) + pick_bytes + wts_bytes + x_bytes) {
+                std.debug.print("glm_loop worker: bad payload len={d}\n", .{msg.len});
+                break;
+            }
 
             const p0 = @sizeOf(gl.rdma_moe.ReqHdr);
             @memcpy(std.mem.sliceAsBytes(pick_host[0..pick_n]), msg[p0..][0..pick_bytes]);
+            var pick_ok = true;
+            for (pick_host[0..pick_n]) |e| {
+                if (e >= c.experts) {
+                    pick_ok = false;
+                    break;
+                }
+            }
+            if (!pick_ok) {
+                std.debug.print("glm_loop worker: out-of-range expert index in request\n", .{});
+                break;
+            }
             @memcpy(wts_buf.contents()[0..wts_bytes], msg[p0 + pick_bytes ..][0..wts_bytes]);
             @memcpy(x_buf.contents()[0..x_bytes], msg[p0 + pick_bytes + wts_bytes ..][0..x_bytes]);
 
             const jobs = jobs_buf.slice(gl.expert_cache.MoeJob, c.experts);
             const pairs = pairs_buf.slice(u32, pick_n);
-            const wts_slice = wts_buf.slice(f32, pick_n);
             const n_jobs: u32 = if (ep_mode)
-                gl.ep_split.prepareOwnedJobs(&experts, hdr.layer, pick_host[0..pick_n], wts_slice, wts_slice, hdr.rows, jobs, pairs)
+                gl.ep_split.prepareOwnedJobs(&experts, hdr.layer, pick_host[0..pick_n], hdr.rows, jobs, pairs)
             else
-                try experts.prepareLayerJobs(hdr.layer, pick_host[0..pick_n], hdr.rows, jobs, pairs);
+                experts.prepareLayerJobs(hdr.layer, pick_host[0..pick_n], hdr.rows, jobs, pairs) catch |err| {
+                    std.debug.print("glm_loop worker: prepareLayerJobs error ({s})\n", .{@errorName(err)});
+                    break;
+                };
 
-            if (n_jobs == 0) {
-                @memset(out_buf.contents()[0..x_bytes], 0);
+            var resp_slice: []const u8 = &.{};
+            if (ep_mode) {
+                if (n_jobs > 0) {
+                    const ok_gpu = runWorkerGpu(&k, queue, &experts, hdr.layer, x_buf, jobs_buf, pairs_buf, act_buf, routed_buf, wts_buf, out_buf, n_jobs, hdr.rows, c.hidden, c.topk, false, allow_nax);
+                    if (!ok_gpu) break;
+                    const packed_len = gl.ep_split.packOwnedPairs(&experts, hdr.layer, pick_host[0..pick_n], routed_buf.contents()[0 .. pick_n * row_bytes], ep_pack) catch |err| {
+                        std.debug.print("glm_loop worker: packOwnedPairs error ({s})\n", .{@errorName(err)});
+                        break;
+                    };
+                    resp_slice = ep_pack[0..packed_len];
+                }
             } else {
-                const step_pool = mtl.objc.Pool.push();
-                defer step_pool.pop();
-                const cb = queue.commandBufferUnretained();
-                const enc = cb.compute(.serial);
-                try k.encodeMoeExperts(enc, &experts, hdr.layer, x_buf, jobs_buf, pairs_buf, act_buf, routed_buf, n_jobs, hdr.rows);
-                enc.barrier();
-                try k.encodeMoeCombine(enc, routed_buf, wts_buf, null, out_buf, hdr.rows, c.hidden, c.topk);
-                enc.end();
-                cb.commit();
-                cb.wait();
-                if (cb.failure() != null) return error.GlmLoopWorkerGpuFailed;
+                if (n_jobs == 0) {
+                    @memset(out_buf.contents()[0..x_bytes], 0);
+                } else {
+                    const ok_gpu = runWorkerGpu(&k, queue, &experts, hdr.layer, x_buf, jobs_buf, pairs_buf, act_buf, routed_buf, wts_buf, out_buf, n_jobs, hdr.rows, c.hidden, c.topk, true, allow_nax);
+                    if (!ok_gpu) break;
+                }
+                resp_slice = out_buf.contents()[0..x_bytes];
             }
 
-            try conn.sendResp(hdr.seq, hdr.layer, hdr.rows, out_buf.contents()[0..x_bytes]);
+            conn.sendResp(hdr.seq, hdr.layer, hdr.rows, resp_slice) catch |err| {
+                std.debug.print("glm_loop worker: sendResp error ({s})\n", .{@errorName(err)});
+                break;
+            };
             served += 1;
         }
     }
+}
+
+fn runWorkerGpu(
+    k: *const gl.kernels.Kernels,
+    queue: mtl.Queue,
+    experts: *const gl.expert_cache.ExpertCache,
+    layer: u32,
+    x_buf: mtl.Buffer,
+    jobs_buf: mtl.Buffer,
+    pairs_buf: mtl.Buffer,
+    act_buf: mtl.Buffer,
+    routed_buf: mtl.Buffer,
+    wts_buf: mtl.Buffer,
+    out_buf: mtl.Buffer,
+    n_jobs: u32,
+    rows: u32,
+    hidden: u32,
+    topk: u32,
+    do_combine: bool,
+    allow_nax: bool,
+) bool {
+    const step_pool = mtl.objc.Pool.push();
+    defer step_pool.pop();
+    const cb = queue.commandBufferUnretained();
+    const enc = cb.compute(.serial);
+    var enc_open = true;
+    defer if (enc_open) enc.end();
+    k.encodeMoeExperts(enc, experts, layer, x_buf, jobs_buf, pairs_buf, act_buf, routed_buf, n_jobs, allow_nax) catch |err| {
+        std.debug.print("glm_loop worker: encodeMoeExperts error ({s})\n", .{@errorName(err)});
+        return false;
+    };
+    if (do_combine) {
+        enc.barrier();
+        k.encodeMoeCombine(enc, routed_buf, wts_buf, null, out_buf, rows, hidden, topk) catch |err| {
+            std.debug.print("glm_loop worker: encodeMoeCombine error ({s})\n", .{@errorName(err)});
+            return false;
+        };
+    }
+    enc.end();
+    enc_open = false;
+    cb.commit();
+    cb.wait();
+    if (cb.failure() != null) {
+        std.debug.print("glm_loop worker: GPU command buffer failed on layer {d}\n", .{layer});
+        return false;
+    }
+    return true;
 }

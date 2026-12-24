@@ -76,7 +76,7 @@ inline float gl_block32_dot(uint4 w0, uint4 w1, uchar sc, uint4 x0, uint4 x1, ui
   const uint4 m1 = (w1 & 0x7F7F7F7Fu) + 0x01010101u;
   const uint4 ws[2] = {w0, w1};
   const uint4 xs[4] = {x0, x1, x2, x3};
-  if (sc <= 247u && !any(((m0 | m1) & 0x80808080u) != 0u)) {
+  if (sc <= 246u && !any(((m0 | m1) & 0x80808080u) != 0u)) {
     const float x256 = gl_e8m0(sc) * 256.0f;
     _Pragma("clang loop unroll(full)") for (uint h = 0u; h < 2u; ++h) {
       _Pragma("clang loop unroll(full)") for (uint j = 0u; j < 4u; ++j) {
@@ -108,7 +108,7 @@ inline float gl_block32_dot(uint4 w0, uint4 w1, uchar sc, uint4 x0, uint4 x1, ui
 // Exact 16-weight MXFP8 dequant to threadgroup bfloat[16] (every finite E4M3*E8M0 is exact in bfloat16).
 inline void gl_stage16_mxfp8(threadgroup bfloat* dst, uint4 w, uchar sc) {
   const uint4 m = (w & 0x7F7F7F7Fu) + 0x01010101u;
-  if (sc <= 247u && !any((m & 0x80808080u) != 0u)) {
+  if (sc <= 246u && !any((m & 0x80808080u) != 0u)) {
     const float x256 = gl_e8m0(sc) * 256.0f;
     _Pragma("clang loop unroll(full)") for (uint j = 0u; j < 4u; ++j) {
       const half2 a2 = gl_e4m3_h2(w[j]), b2 = gl_e4m3_h2(w[j] >> 8u);
