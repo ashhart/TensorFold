@@ -235,7 +235,7 @@ __device__ __forceinline__ void screen4_body(const HeadScreenArgs& a) {
         for (int k = 0; k < 128; ++k) {
             const float xv = static_cast<float>(xr[k]);
             s += xv;
-            ss += xv * xv;
+            ss = screen_accum_xnorm2(ss, xv, __builtin_bit_cast(uint16_t, xr[k]));
         }
         gsum[r][g] = s;
         gnorm2[r][g] = ss;

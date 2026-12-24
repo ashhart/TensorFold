@@ -1,6 +1,6 @@
 #pragma once
 
-// Certified IEEE-754 a-priori error bounds for the 4b+4b EXL3 head screen (valid under IEEE subnormals and FTZ).
+// Certified IEEE-754 a-priori bounds for 4b+4b EXL3 head screen (IEEE/FTZ FP32; fails closed on FP16 subnormal xh).
 
 #include <cmath>
 #include <cstdint>
@@ -49,11 +49,25 @@ TF_HS_HD float mul_up(float a, float b) {
     return f32_up(a * b);
 }
 
-// Certified >= sqrt(a) even with up to 3-ULP hardware sqrtf; negative or non-finite fails closed to +Inf.
-TF_HS_HD float sqrt_up(float a) {
+// Certified >= sqrt(a) for <=3.5-ULP-low s_hat (1+8u > 1+3.5*2u) and FTZ/DAZ subnormal a; bad inputs return +Inf.
+TF_HS_HD float sqrt_up_from(float s_hat, float a) {
     if (!f32_is_finite(a) || a < 0.0f) return f32_pos_inf();
     if (a == 0.0f) return 0.0f;
-    return mul_up(sqrtf(a), 1.0f + 4.0f * kF32U);
+    if (a < kF32MinNormal) return 0x1p-63f;
+    if (!f32_is_finite(s_hat) || s_hat < 0.0f) return f32_pos_inf();
+    return mul_up(s_hat, 1.0f + 8.0f * kF32U);
+}
+
+TF_HS_HD float sqrt_up(float a) { return sqrt_up_from(sqrtf(a), a); }
+
+// Nonzero IEEE-754 binary16 subnormal (0 < |x| < 2^-14): fail closed so FP16 DAZ cannot break acc - 23.5*gsum.
+TF_HS_HD bool f16_bits_is_subnormal(uint16_t h) {
+    const uint32_t ab = h & 0x7fffu;
+    return ab != 0u && ab < 0x0400u;
+}
+
+TF_HS_HD float screen_accum_xnorm2(float ss, float xv, uint16_t xbits) {
+    return f16_bits_is_subnormal(xbits) ? f32_pos_inf() : (ss + xv * xv);
 }
 
 // Certified upper bound on Higham's gamma_n = n*u / (1 - n*u) for 0 <= n*u <= 0.5 using x*(1 + 2*x) >= x/(1 - x).
@@ -77,40 +91,37 @@ TF_HS_HD float screen_round_bf16_rn(float f) {
     return u32_to_f32((u + bias) & 0xffff0000u);
 }
 
-TF_HS_HD float screen_round_f16_rn(float f) {
-#if defined(__HIP_DEVICE_COMPILE__)
-    return __half2float(__float2half_rn(f));
-#else
+#if !defined(__HIP_DEVICE_COMPILE__)
+TF_HS_HD uint16_t screen_f32_to_f16_bits_rn(float f) {
     const uint32_t u = f32_to_u32(f);
     const uint32_t sign = (u >> 16) & 0x8000u;
     const uint32_t exp = (u >> 23) & 0xffu;
     const uint32_t mant = u & 0x7fffffu;
-    uint16_t h = 0u;
-    if (exp == 0xffu) {
-        h = static_cast<uint16_t>(sign | 0x7c00u | (mant ? 0x0200u : 0u));
-    } else if (exp > 142u) {
-        h = static_cast<uint16_t>(sign | 0x7c00u);
-    } else if (exp < 113u) {
-        if (exp >= 102u) {
-            const uint32_t shift = 126u - exp;
-            const uint32_t sig = 0x00800000u | mant;
-            const uint32_t half_bit = 1u << (shift - 1u);
-            const uint32_t rem_mask = (1u << shift) - 1u;
-            const uint32_t rem = sig & rem_mask;
-            uint32_t frac = sig >> shift;
-            if (rem > half_bit || (rem == half_bit && (frac & 1u))) frac += 1u;
-            h = static_cast<uint16_t>(sign | frac);
-        } else {
-            h = static_cast<uint16_t>(sign);
-        }
-    } else {
-        const uint32_t he = exp - 112u;
-        const uint32_t round_bias = 0x0fffu + ((mant >> 13) & 1u);
-        const uint32_t rounded = mant + round_bias;
-        const uint32_t he_out = he + (rounded >> 23);
-        h = (he_out >= 31u) ? static_cast<uint16_t>(sign | 0x7c00u)
-                            : static_cast<uint16_t>(sign | (he_out << 10) | ((rounded >> 13) & 0x03ffu));
+    if (exp == 0xffu) return static_cast<uint16_t>(sign | 0x7c00u | (mant ? 0x0200u : 0u));
+    if (exp > 142u) return static_cast<uint16_t>(sign | 0x7c00u);
+    if (exp < 113u) {
+        if (exp < 102u) return static_cast<uint16_t>(sign);
+        const uint32_t shift = 126u - exp;
+        const uint32_t sig = 0x00800000u | mant;
+        const uint32_t half_bit = 1u << (shift - 1u);
+        const uint32_t rem = sig & ((1u << shift) - 1u);
+        uint32_t frac = sig >> shift;
+        if (rem > half_bit || (rem == half_bit && (frac & 1u))) frac += 1u;
+        return static_cast<uint16_t>(sign | frac);
     }
+    const uint32_t he = exp - 112u;
+    const uint32_t rounded = mant + 0x0fffu + ((mant >> 13) & 1u);
+    const uint32_t he_out = he + (rounded >> 23);
+    if (he_out >= 31u) return static_cast<uint16_t>(sign | 0x7c00u);
+    return static_cast<uint16_t>(sign | (he_out << 10) | ((rounded >> 13) & 0x03ffu));
+}
+#endif
+
+TF_HS_HD float screen_round_f16_rn(float f) {
+#if defined(__HIP_DEVICE_COMPILE__)
+    return __half2float(__float2half_rn(f));
+#else
+    const uint16_t h = screen_f32_to_f16_bits_rn(f);
     const uint32_t hs = static_cast<uint32_t>(h & 0x8000u) << 16;
     const uint32_t h_exp = (h >> 10) & 0x1fu;
     const uint32_t h_mant = h & 0x03ffu;

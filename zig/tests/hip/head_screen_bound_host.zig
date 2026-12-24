@@ -3,6 +3,10 @@ const std = @import("std");
 const t = std.testing;
 
 extern "C" fn tf_hs_xnorm_ub(tot: f32, n_groups: c_int) f32;
+extern "C" fn tf_hs_sqrt_up_from(s_hat: f32, a: f32) f32;
+extern "C" fn tf_hs_old_sqrt_up_from(s_hat: f32, a: f32) f32;
+extern "C" fn tf_hs_accum_xnorm2(ss: f32, xv: f32, xbits: u16) f32;
+extern "C" fn tf_hs_f32_to_f16_bits(f: f32) u16;
 extern "C" fn tf_hs_enorm_bounds(
     tot_e4: f32,
     tot_e8: f32,
@@ -27,14 +31,18 @@ extern "C" fn tf_hs_simulate_block(
     screen_mode: c_int,
     y_kind: c_int,
     ftz_flag: c_int,
+    f16_daz_flag: c_int,
     out_full_f32: [*]f32,
     out_full_rnd: [*]f32,
     out_ub4: [*]f32,
     out_ub6: [*]f32,
     out_old_ub4: [*]f32,
     out_old_ub6: [*]f32,
+    out_unguarded_ub4: ?[*]f32,
+    out_unguarded_ub6: ?[*]f32,
     out_enorm4: [*]f32,
     out_enorm6: [*]f32,
+    out_xnorm: ?*f32,
     out_e4_vec_col0: ?[*]f32,
     out_e8_vec_col0: ?[*]f32,
 ) void;
@@ -46,11 +54,14 @@ const SimResult = struct {
     ub6: [128]f32,
     old_ub4: [128]f32,
     old_ub6: [128]f32,
+    unguarded_ub4: [128]f32,
+    unguarded_ub6: [128]f32,
     enorm4: [128]f32,
     enorm6: [128]f32,
+    xnorm: f32,
 };
 
-fn simulate(
+fn simulateEx(
     t_blk: []const f32,
     svh: *const [128]f32,
     xh: []const f32,
@@ -58,6 +69,7 @@ fn simulate(
     screen_mode: c_int,
     y_kind: c_int,
     ftz: bool,
+    f16_daz: bool,
     e4_col0: ?[]f32,
     e8_col0: ?[]f32,
 ) SimResult {
@@ -71,18 +83,36 @@ fn simulate(
         screen_mode,
         y_kind,
         if (ftz) 1 else 0,
+        if (f16_daz) 1 else 0,
         &r.full_f32,
         &r.full_rnd,
         &r.ub4,
         &r.ub6,
         &r.old_ub4,
         &r.old_ub6,
+        &r.unguarded_ub4,
+        &r.unguarded_ub6,
         &r.enorm4,
         &r.enorm6,
+        &r.xnorm,
         if (e4_col0) |s| s.ptr else null,
         if (e8_col0) |s| s.ptr else null,
     );
     return r;
+}
+
+fn simulate(
+    t_blk: []const f32,
+    svh: *const [128]f32,
+    xh: []const f32,
+    wk: c_int,
+    screen_mode: c_int,
+    y_kind: c_int,
+    ftz: bool,
+    e4_col0: ?[]f32,
+    e8_col0: ?[]f32,
+) SimResult {
+    return simulateEx(t_blk, svh, xh, wk, screen_mode, y_kind, ftz, false, e4_col0, e8_col0);
 }
 
 fn expectCertified(r: *const SimResult) !void {
@@ -322,4 +352,108 @@ test "head screen bound: FTZ subnormal safety and non-finite fail-closed across 
     // FP16 overflow in screen_ub_safe yields +Inf (monotonic upper bound for FP16).
     try t.expectEqual(inf, tf_hs_ub_safe(65536.0, 0.0, 0.0, 1));
     try t.expectEqual(@as(f32, 65536.0), tf_hs_ub_safe(65536.0, 0.0, 0.0, 2));
+}
+
+test "head screen bound: FP16 input-denormal DAZ fails closed on subnormal xh" {
+    const inf = std.math.inf(f32);
+    const k: usize = 4096;
+    const t_blk = try t.allocator.alloc(f32, k * 128);
+    defer t.allocator.free(t_blk);
+    const xh = try t.allocator.alloc(f32, k);
+    defer t.allocator.free(xh);
+    var state: u64 = 0xD1B54A32D192ED03;
+    for (t_blk) |*v| v.* = tf_hs_round_f16(prngNext(&state) * 2.0);
+    var svh: [128]f32 = @splat(1.0);
+    @memset(xh, @as(f32, 0x1p-16));
+
+    // All-subnormal row xh=2^-16 at K=4096 with FP16-DAZ in fdot2/WMMA vs exact cvt in gsum.
+    for ([_]c_int{ 0, 1 }) |mode| {
+        for ([_]c_int{ 0, 1, 2 }) |y_kind| {
+            const r = simulateEx(t_blk, &svh, xh, 4, mode, y_kind, false, true, null, null);
+            try expectCertified(&r);
+            try t.expectEqual(inf, r.xnorm);
+            var unguarded_pruned: usize = 0;
+            for (0..128) |c| {
+                try t.expectEqual(@as(f32, 0.0), r.full_rnd[c]);
+                try t.expectEqual(inf, r.ub4[c]);
+                try t.expectEqual(inf, r.ub6[c]);
+                if (r.unguarded_ub4[c] < r.full_rnd[c]) unguarded_pruned += 1;
+            }
+            // Negative control: unguarded path prunes all 128/128 columns below full head's exact 0.
+            try t.expectEqual(@as(usize, 128), unguarded_pruned);
+        }
+    }
+
+    // Single nonzero FP16 subnormal anywhere in a normal row must also fail closed to +Inf.
+    @memset(xh, 1.0);
+    xh[k - 1] = 0x1p-24;
+    const single = simulateEx(t_blk, &svh, xh, 4, 0, 2, false, true, null, null);
+    try t.expectEqual(inf, single.xnorm);
+    for (0..128) |c| {
+        try t.expectEqual(inf, single.ub4[c]);
+        try t.expectEqual(inf, single.ub6[c]);
+    }
+
+    // Exact boundary check on screen_accum_xnorm2: +/-0 and +/-2^-14 stay finite; subnormals yield +Inf.
+    try t.expectEqual(@as(f32, 0.0), tf_hs_accum_xnorm2(0.0, 0.0, 0x0000));
+    try t.expectEqual(@as(f32, 0.0), tf_hs_accum_xnorm2(0.0, -0.0, 0x8000));
+    const min_norm: f32 = 0x1p-14;
+    try t.expect(std.math.isFinite(tf_hs_accum_xnorm2(0.0, min_norm, tf_hs_f32_to_f16_bits(min_norm))));
+    try t.expect(std.math.isFinite(tf_hs_accum_xnorm2(0.0, -min_norm, tf_hs_f32_to_f16_bits(-min_norm))));
+    const max_sub: f32 = 0x1p-14 - 0x1p-24;
+    try t.expectEqual(inf, tf_hs_accum_xnorm2(0.0, max_sub, tf_hs_f32_to_f16_bits(max_sub)));
+    try t.expectEqual(inf, tf_hs_accum_xnorm2(0.0, -max_sub, tf_hs_f32_to_f16_bits(-max_sub)));
+    try t.expectEqual(inf, tf_hs_accum_xnorm2(0.0, 0x1p-24, 0x0001));
+    try t.expectEqual(inf, tf_hs_accum_xnorm2(0.0, -0x1p-24, 0x8001));
+}
+
+test "head screen bound: sqrt_up_from certifies 3-ULP-low sqrtf and FTZ subnormal inputs" {
+    const inf = std.math.inf(f32);
+    const nan = std.math.nan(f32);
+
+    // Negative control: at a = 1 + 13*2^-23, 3 ULP below RN(sqrt(a)) broke the old (1 + 4u) factor.
+    const a_neg: f32 = @bitCast(@as(u32, 0x3f80000d));
+    const s_rn_neg: f32 = @sqrt(a_neg);
+    const s_low_neg: f32 = @bitCast(@as(u32, @bitCast(s_rn_neg)) - 3);
+    const exact_neg: f64 = @sqrt(@as(f64, a_neg));
+    try t.expect(@as(f64, tf_hs_old_sqrt_up_from(s_low_neg, a_neg)) < exact_neg);
+    try t.expect(@as(f64, tf_hs_sqrt_up_from(s_low_neg, a_neg)) >= exact_neg);
+
+    // Sweep powers of two and boundary neighborhoods with 0..3 ULP-low s_hat (up to 3.5 ULP below exact sqrt).
+    const bases = [_]f32{ 0x1p-126, 0x1p-64, 0x1p-2, 1.0, 2.0, 4.0, 0x1p+40, 0x1p+120 };
+    const deltas = [_]i32{ -4, -2, -1, 0, 1, 2, 3, 6, 7, 13, 16 };
+    for (bases) |base| {
+        const bu: u32 = @bitCast(base);
+        for (deltas) |d| {
+            const au_i: i64 = @as(i64, bu) + d;
+            if (au_i < 0x00800000 or au_i >= 0x7f800000) continue;
+            const a: f32 = @bitCast(@as(u32, @intCast(au_i)));
+            const exact: f64 = @sqrt(@as(f64, a));
+            const s_rn: f32 = @sqrt(a);
+            const su: u32 = @bitCast(s_rn);
+            for ([_]u32{ 0, 1, 2, 3 }) |ulps| {
+                const s_low: f32 = @bitCast(su - ulps);
+                try t.expect(@as(f64, tf_hs_sqrt_up_from(s_low, a)) >= exact);
+            }
+        }
+    }
+
+    // Subnormal a < 2^-126 under FTZ/DAZ (sqrtf flushed to 0.0) must return 2^-63 >= sqrt(a).
+    const subs = [_]u32{ 0x00000001, 0x00040000, 0x007fffff };
+    for (subs) |su| {
+        const a: f32 = @bitCast(su);
+        const hi = tf_hs_sqrt_up_from(0.0, a);
+        try t.expectEqual(@as(f32, 0x1p-63), hi);
+        try t.expect(@as(f64, hi) >= @sqrt(@as(f64, a)));
+    }
+
+    // Fail-closed and exact-zero behavior.
+    try t.expectEqual(@as(f32, 0.0), tf_hs_sqrt_up_from(0.0, 0.0));
+    try t.expectEqual(@as(f32, 0.0), tf_hs_sqrt_up_from(0.0, -0.0));
+    try t.expectEqual(inf, tf_hs_sqrt_up_from(1.0, -1.0));
+    try t.expectEqual(inf, tf_hs_sqrt_up_from(1.0, nan));
+    try t.expectEqual(inf, tf_hs_sqrt_up_from(1.0, inf));
+    try t.expectEqual(inf, tf_hs_sqrt_up_from(nan, 1.0));
+    try t.expectEqual(inf, tf_hs_sqrt_up_from(-1.0, 1.0));
+    try t.expectEqual(inf, tf_hs_sqrt_up_from(inf, 1.0));
 }
