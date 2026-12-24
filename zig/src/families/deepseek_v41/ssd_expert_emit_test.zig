@@ -87,7 +87,9 @@ test "dsv41 ssd emit: ssd_experts=true inserts exact per-layer ensure glue befor
     try t.expectEqual(pf_off.len, pf_off_idx);
 }
 
-test "dsv41 ssd emit: multi-slot batch row graphs stay off under SSD residency even with TF_DSV41_GRAPHS=1" {
+test "dsv41 ssd emit: piecewise batch row graphs follow TF_DSV41_GRAPHS and stay off under layer_hash" {
+    const graphs = @import("graphs.zig");
+    const calls = @import("block_calls.zig");
     const prev = sys.environment.rawText("TF_DSV41_GRAPHS");
     const saved: ?[:0]u8 = if (prev) |raw| try std.fmt.allocPrintSentinel(t.allocator, "{s}", .{raw}, 0) else null;
     defer {
@@ -106,9 +108,6 @@ test "dsv41 ssd emit: multi-slot batch row graphs stay off under SSD residency e
     f.layer_hash = null;
     f.ssd_experts = null;
 
-    const resident_s = try batch.resolveGraphSettings(&f);
-    try t.expect(resident_s.on);
-
     var dummy_state: ssd_cuda.State = undefined;
     var dummy_layers = [_]u32{3};
     dummy_state.runtime.reader.loaded.layer_indices = &dummy_layers;
@@ -120,14 +119,22 @@ test "dsv41 ssd emit: multi-slot batch row graphs stay off under SSD residency e
     f.opts.pf_tbo = false;
     try ssd_cuda.attach(&f, &state_ptr);
     try t.expect(state_ptr == null);
-    try t.expect(!f.graphs_default);
+    try t.expect(f.graphs_default);
     try t.expect(f.ssd_experts != null);
     f.opts.ssd_experts = true;
     try t.expect(f.opts.hasSsdLayer(3));
     try t.expect(!f.opts.hasSsdLayer(4));
 
-    const ssd_s = try batch.resolveGraphSettings(&f);
-    try t.expect(!ssd_s.on);
+    // Piecewise graphs stay enabled under SSD residency with TF_DSV41_GRAPHS=1, and turn off with =0.
+    try t.expect((try batch.resolveGraphSettings(&f)).on);
+    try t.expectEqual(@as(c_int, 0), sys.env.setenv("TF_DSV41_GRAPHS", "0", 1));
+    try t.expect(!(try batch.resolveGraphSettings(&f)).on);
+
+    // graphs.audit admits decode SSD glue (handled piecewise) and refuses prefill SSD glue.
+    const dec_ok = [_]calls.Call{ .{ .triton = false, .name = "glue.ssd_ensure", .glue = true, .args = &.{} }, .{ .triton = false, .name = "glue.ssd_ensure_release", .glue = true, .args = &.{} } };
+    try t.expect(graphs.audit(&dec_ok) == null);
+    const pf_bad = [_]calls.Call{.{ .triton = false, .name = "glue.ssd_ensure_prefill", .glue = true, .args = &.{} }};
+    try t.expect(graphs.audit(&pf_bad) != null);
 }
 
 test "dsv41 ssd emit: release MXFP4 ssd_experts=false is unchanged and true emits ssd_ensure_release + gateup_ssd/down_ssd" {
