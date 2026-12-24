@@ -1,0 +1,279 @@
+The CUDA test runner of ecf2c6ab8f840aead1e0b7e61f6c48364f3ff672 on one GB10 (sm_121),
+built by `zig build compile-cuda-tests -Dsm=121 -Dnvcc=<nvcc 13.0.88>`. Each test ran as `tf-cuda-test <name>`.
+Exit status, the PASS and FAIL counts, then the test's own result lines, cut at 400 characters.
+FAIL lines in front of a CONTROL line are planted faults, which must fail.
+
+== ernie-tfq6-a8-tile, run 1 (exit 0)
+RESOURCE route=x16 part=gu regs=128 shared=42304 local=0 blocks=2
+RESOURCE route=x16 part=down regs=127 shared=34112 local=0 blocks=2
+RESOURCE route=strip part=gu regs=128 shared=34432 local=0 blocks=2
+RESOURCE route=strip part=down regs=128 shared=34432 local=0 blocks=2
+CONTROL ernie-tfq6-a8-tile pair17=red
+CONTROL ernie-tfq6-a8-tile scale=red
+CONTROL ernie-tfq6-a8-tile unrounded=red
+RESULT ernie-tfq6-a8-tile rows=1 picks=spread round=1 plans=6 samples=9 tile=16 live16_sum=33 live32_sum=33 former_ms=0.276736 x16_ms=0.196651 strip_ms=0.197584 strip_saved42_ms=-0.039200 x16_range_ms=0.019264 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=1 picks=spread round=2 plans=6 samples=9 tile=16 live16_sum=33 live32_sum=33 former_ms=0.276624 x16_ms=0.197739 strip_ms=0.197931 strip_saved42_ms=-0.008064 x16_range_ms=0.005973 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=4 picks=spread round=1 plans=6 samples=9 tile=16 live16_sum=123 live32_sum=123 former_ms=0.781605 x16_ms=0.608240 strip_ms=0.606869 strip_saved42_ms=0.057568 x16_range_ms=0.030640 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=4 picks=spread round=2 plans=6 samples=9 tile=16 live16_sum=123 live32_sum=123 former_ms=0.781792 x16_ms=0.609429 strip_ms=0.607733 strip_saved42_ms=0.071232 x16_range_ms=0.065328 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=8 picks=spread round=1 plans=6 samples=9 tile=16 live16_sum=217 live32_sum=217 former_ms=1.329813 x16_ms=1.045611 strip_ms=1.031488 strip_saved42_ms=0.593151 x16_range_ms=0.062688 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=8 picks=spread round=2 plans=6 samples=9 tile=16 live16_sum=217 live32_sum=217 former_ms=1.330821 x16_ms=1.043584 strip_ms=1.030485 strip_saved42_ms=0.550146 x16_range_ms=0.006181 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=16 picks=spread round=1 plans=6 samples=9 tile=16 live16_sum=398 live32_sum=398 former_ms=2.317840 x16_ms=1.869637 strip_ms=1.837189 strip_saved42_ms=1.362815 x16_range_ms=0.040896 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=16 picks=spread round=2 plans=6 samples=9 tile=16 live16_sum=398 live32_sum=398 former_ms=2.316421 x16_ms=1.867712 strip_ms=1.836523 strip_saved42_ms=1.309950 x16_range_ms=0.139360 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=32 picks=spread round=1 plans=6 samples=9 tile=16 live16_sum=708 live32_sum=708 former_ms=4.158245 x16_ms=3.320080 strip_ms=3.228997 strip_saved42_ms=3.825481 x16_range_ms=0.108432 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=32 picks=spread round=2 plans=6 samples=9 tile=16 live16_sum=708 live32_sum=708 former_ms=4.154693 x16_ms=3.319557 strip_ms=3.228288 strip_saved42_ms=3.833305 x16_range_ms=0.116507 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=48 picks=spread round=1 plans=6 samples=9 tile=16 live16_sum=942 live32_sum=942 former_ms=5.608736 x16_ms=4.436128 strip_ms=4.281301 strip_saved42_ms=6.502726 x16_range_ms=0.199728 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=48 picks=spread round=2 plans=6 samples=9 tile=16 live16_sum=942 live32_sum=942 former_ms=5.610101 x16_ms=4.438251 strip_ms=4.348843 strip_saved42_ms=3.755133 x16_range_ms=0.105296 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=64 picks=spread round=1 plans=6 samples=9 tile=32 live16_sum=1144 live32_sum=1144 former_ms=6.881062 x16_ms=5.414128 strip_ms=5.202037 strip_saved42_ms=8.907814 x16_range_ms=0.113722 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=64 picks=spread round=2 plans=6 samples=9 tile=32 live16_sum=1144 live32_sum=1144 former_ms=6.880352 x16_ms=5.437984 strip_ms=5.202373 strip_saved42_ms=9.895647 x16_range_ms=0.206987 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=96 picks=spread round=1 plans=6 samples=9 tile=32 live16_sum=1323 live32_sum=1323 former_ms=8.023568 x16_ms=6.336405 strip_ms=6.044827 strip_saved42_ms=12.246315 x16_range_ms=0.142981 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=96 picks=spread round=2 plans=6 samples=9 tile=32 live16_sum=1323 live32_sum=1323 former_ms=8.019547 x16_ms=6.343274 strip_ms=6.037402 strip_saved42_ms=12.846622 x16_range_ms=0.038405 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=128 picks=spread round=1 plans=6 samples=9 tile=32 live16_sum=1425 live32_sum=1425 former_ms=8.829046 x16_ms=6.918192 strip_ms=6.634299 strip_saved42_ms=11.923504 x16_range_ms=0.124080 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=128 picks=spread round=2 plans=6 samples=9 tile=32 live16_sum=1425 live32_sum=1425 former_ms=8.803173 x16_ms=6.923040 strip_ms=6.527482 strip_saved42_ms=16.613411 x16_range_ms=0.112480 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=192 picks=spread round=1 plans=6 samples=9 tile=32 live16_sum=1501 live32_sum=1501 former_ms=9.275702 x16_ms=7.473963 strip_ms=7.006442 strip_saved42_ms=19.635857 x16_range_ms=0.122101 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=192 picks=spread round=2 plans=6 samples=9 tile=32 live16_sum=1501 live32_sum=1501 former_ms=9.275738 x16_ms=7.474166 strip_ms=6.939547 strip_saved42_ms=22.453999 x16_range_ms=0.116571 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=256 picks=spread round=1 plans=6 samples=9 tile=32 live16_sum=1525 live32_sum=1525 former_ms=9.582309 x16_ms=7.765579 strip_ms=7.110235 strip_saved42_ms=27.524448 x16_range_ms=0.110209 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=256 picks=spread round=2 plans=6 samples=9 tile=32 live16_sum=1525 live32_sum=1525 former_ms=9.576475 x16_ms=7.772453 strip_ms=7.109760 strip_saved42_ms=27.833107 x16_range_ms=0.099840 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=512 picks=spread round=1 plans=6 samples=9 tile=32 live16_sum=1589 live32_sum=1536 former_ms=10.983851 x16_ms=8.628149 strip_ms=7.470848 strip_saved42_ms=48.606640 x16_range_ms=0.099632 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=512 picks=spread round=2 plans=6 samples=9 tile=32 live16_sum=1589 live32_sum=1536 former_ms=10.953798 x16_ms=8.634496 strip_ms=7.466581 strip_saved42_ms=49.052418 x16_range_ms=0.119125 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=832 picks=spread round=1 plans=6 samples=9 tile=32 live16_sum=2227 live32_sum=1536 former_ms=14.223947 x16_ms=9.560987 strip_ms=7.860645 strip_saved42_ms=71.414345 x16_range_ms=0.331808 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=832 picks=spread round=2 plans=6 samples=9 tile=32 live16_sum=2227 live32_sum=1536 former_ms=14.221162 x16_ms=9.566816 strip_ms=7.866618 strip_saved42_ms=71.408283 x16_range_ms=0.125029 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=1024 picks=spread round=1 plans=6 samples=9 tile=32 live16_sum=2748 live32_sum=1546 former_ms=17.025824 x16_ms=10.319728 strip_ms=8.119696 strip_saved42_ms=92.401340 x16_range_ms=0.241792 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=1024 picks=spread round=2 plans=6 samples=9 tile=32 live16_sum=2748 live32_sum=1546 former_ms=17.036672 x16_ms=10.334651 strip_ms=8.121856 strip_saved42_ms=92.937374 x16_range_ms=0.235414 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=1280 picks=spread round=1 plans=6 samples=9 tile=32 live16_sum=3123 live32_sum=1632 former_ms=19.827750 x16_ms=11.154346 strip_ms=8.591115 strip_saved42_ms=107.655735 x16_range_ms=0.147781 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=1280 picks=spread round=2 plans=6 samples=9 tile=32 live16_sum=3123 live32_sum=1632 former_ms=19.843814 x16_ms=11.287445 strip_ms=8.489691 strip_saved42_ms=117.505680 x16_range_ms=0.130198 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=1856 picks=spread round=1 plans=6 samples=9 tile=32 live16_sum=4235 live32_sum=2661 former_ms=26.470634 x16_ms=13.347040 strip_ms=9.851824 strip_saved42_ms=146.799061 x16_range_ms=0.353354 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=1856 picks=spread round=2 plans=6 samples=9 tile=32 live16_sum=4235 live32_sum=2661 former_ms=26.471252 x16_ms=13.354246 strip_ms=9.983328 strip_saved42_ms=141.578541 x16_range_ms=0.254044 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=2048 picks=spread round=1 plans=6 samples=9 tile=32 live16_sum=4573 live32_sum=2903 former_ms=28.564224 x16_ms=14.186337 strip_ms=10.297211 strip_saved42_ms=163.343285 x16_range_ms=0.279967 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=2048 picks=spread round=2 plans=6 samples=9 tile=32 live16_sum=4573 live32_sum=2903 former_ms=28.500501 x16_ms=13.952752 strip_ms=10.431040 strip_saved42_ms=147.911930 x16_range_ms=0.269819 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=1 picks=zipf round=1 plans=6 samples=9 tile=16 live16_sum=34 live32_sum=34 former_ms=0.250464 x16_ms=0.186624 strip_ms=0.190213 strip_saved42_ms=-0.150753 x16_range_ms=0.013701 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=1 picks=zipf round=2 plans=6 samples=9 tile=16 live16_sum=34 live32_sum=34 former_ms=0.248933 x16_ms=0.187184 strip_ms=0.189904 strip_saved42_ms=-0.114240 x16_range_ms=0.006299 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=4 picks=zipf round=1 plans=6 samples=9 tile=16 live16_sum=97 live32_sum=97 former_ms=0.646608 x16_ms=0.489419 strip_ms=0.491120 strip_saved42_ms=-0.071455 x16_range_ms=0.050165 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=4 picks=zipf round=2 plans=6 samples=9 tile=16 live16_sum=97 live32_sum=97 former_ms=0.647307 x16_ms=0.486677 strip_ms=0.491808 strip_saved42_ms=-0.215489 x16_range_ms=0.110608 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=8 picks=zipf round=1 plans=6 samples=9 tile=16 live16_sum=183 live32_sum=183 former_ms=1.120731 x16_ms=0.886069 strip_ms=0.881595 strip_saved42_ms=0.187935 x16_range_ms=0.072704 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=8 picks=zipf round=2 plans=6 samples=9 tile=16 live16_sum=183 live32_sum=183 former_ms=1.121045 x16_ms=0.885040 strip_ms=0.880267 strip_saved42_ms=0.200479 x16_range_ms=0.004624 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=16 picks=zipf round=1 plans=6 samples=9 tile=16 live16_sum=300 live32_sum=300 former_ms=1.783920 x16_ms=1.433221 strip_ms=1.412091 strip_saved42_ms=0.887490 x16_range_ms=0.075525 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=16 picks=zipf round=2 plans=6 samples=9 tile=16 live16_sum=300 live32_sum=300 former_ms=1.782763 x16_ms=1.435456 strip_ms=1.412069 strip_saved42_ms=0.982239 x16_range_ms=0.065413 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=32 picks=zipf round=1 plans=6 samples=9 tile=16 live16_sum=456 live32_sum=445 former_ms=2.683179 x16_ms=2.124379 strip_ms=2.080757 strip_saved42_ms=1.832098 x16_range_ms=0.010251 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=32 picks=zipf round=2 plans=6 samples=9 tile=16 live16_sum=456 live32_sum=445 former_ms=2.681269 x16_ms=2.124859 strip_ms=2.079728 strip_saved42_ms=1.895491 x16_range_ms=0.005664 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=48 picks=zipf round=1 plans=6 samples=9 tile=16 live16_sum=589 live32_sum=573 former_ms=3.482725 x16_ms=2.729963 strip_ms=2.639493 strip_saved42_ms=3.799713 x16_range_ms=0.109125 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=48 picks=zipf round=2 plans=6 samples=9 tile=16 live16_sum=589 live32_sum=573 former_ms=3.479632 x16_ms=2.735264 strip_ms=2.641056 strip_saved42_ms=3.956739 x16_range_ms=0.113578 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=64 picks=zipf round=1 plans=6 samples=9 tile=32 live16_sum=702 live32_sum=677 former_ms=4.149019 x16_ms=3.222843 strip_ms=3.106251 strip_saved42_ms=4.896854 x16_range_ms=0.007115 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=64 picks=zipf round=2 plans=6 samples=9 tile=32 live16_sum=702 live32_sum=677 former_ms=4.147989 x16_ms=3.226240 strip_ms=3.106107 strip_saved42_ms=5.045603 x16_range_ms=0.006917 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=96 picks=zipf round=1 plans=6 samples=9 tile=32 live16_sum=888 live32_sum=842 former_ms=5.277307 x16_ms=4.035648 strip_ms=3.849675 strip_saved42_ms=7.810886 x16_range_ms=0.008912 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=96 picks=zipf round=2 plans=6 samples=9 tile=32 live16_sum=888 live32_sum=842 former_ms=5.276475 x16_ms=4.040107 strip_ms=3.849317 strip_saved42_ms=8.013161 x16_range_ms=0.011253 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=128 picks=zipf round=1 plans=6 samples=9 tile=32 live16_sum=1026 live32_sum=954 former_ms=6.134565 x16_ms=4.585141 strip_ms=4.320715 strip_saved42_ms=11.105915 x16_range_ms=0.103205 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=128 picks=zipf round=2 plans=6 samples=9 tile=32 live16_sum=1026 live32_sum=954 former_ms=6.133226 x16_ms=4.587269 strip_ms=4.321675 strip_saved42_ms=11.154982 x16_range_ms=0.103114 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=192 picks=zipf round=1 plans=6 samples=9 tile=32 live16_sum=1281 live32_sum=1163 former_ms=7.744464 x16_ms=5.656534 strip_ms=5.247717 strip_saved42_ms=17.170286 x16_range_ms=0.116096 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=192 picks=zipf round=2 plans=6 samples=9 tile=32 live16_sum=1281 live32_sum=1163 former_ms=7.743766 x16_ms=5.662336 strip_ms=5.246112 strip_saved42_ms=17.481401 x16_range_ms=0.108048 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=256 picks=zipf round=1 plans=6 samples=9 tile=32 live16_sum=1534 live32_sum=1366 former_ms=9.291723 x16_ms=6.620240 strip_ms=6.087926 strip_saved42_ms=22.357201 x16_range_ms=0.014507 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=256 picks=zipf round=2 plans=6 samples=9 tile=32 live16_sum=1534 live32_sum=1366 former_ms=9.290277 x16_ms=6.624517 strip_ms=6.088192 strip_saved42_ms=22.525669 x16_range_ms=0.128667 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=512 picks=zipf round=1 plans=6 samples=9 tile=32 live16_sum=2125 live32_sum=1732 former_ms=13.038949 x16_ms=8.496272 strip_ms=7.671056 strip_saved42_ms=34.659058 x16_range_ms=0.230923 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=512 picks=zipf round=2 plans=6 samples=9 tile=32 live16_sum=2125 live32_sum=1732 former_ms=13.043509 x16_ms=8.519445 strip_ms=7.676907 strip_saved42_ms=35.386631 x16_range_ms=0.224773 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=832 picks=zipf round=1 plans=6 samples=9 tile=32 live16_sum=2727 live32_sum=2035 former_ms=16.560528 x16_ms=10.004832 strip_ms=8.696192 strip_saved42_ms=54.962887 x16_range_ms=0.264165 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=832 picks=zipf round=2 plans=6 samples=9 tile=32 live16_sum=2727 live32_sum=2035 former_ms=16.557851 x16_ms=10.010534 strip_ms=8.812805 strip_saved42_ms=50.304596 x16_range_ms=0.226369 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=1024 picks=zipf round=1 plans=6 samples=9 tile=32 live16_sum=3072 live32_sum=2201 former_ms=18.723014 x16_ms=10.858465 strip_ms=9.345270 strip_saved42_ms=63.554192 x16_range_ms=0.149024 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=1024 picks=zipf round=2 plans=6 samples=9 tile=32 live16_sum=3072 live32_sum=2201 former_ms=18.810902 x16_ms=10.867441 strip_ms=9.358021 strip_saved42_ms=63.395603 x16_range_ms=0.242416 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=1280 picks=zipf round=1 plans=6 samples=9 tile=32 live16_sum=3551 live32_sum=2425 former_ms=21.782415 x16_ms=12.063435 strip_ms=9.985573 strip_saved42_ms=87.270168 x16_range_ms=0.139946 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=1280 picks=zipf round=2 plans=6 samples=9 tile=32 live16_sum=3551 live32_sum=2425 former_ms=21.871269 x16_ms=11.943274 strip_ms=10.094112 strip_saved42_ms=77.664822 x16_range_ms=0.255024 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=1856 picks=zipf round=1 plans=6 samples=9 tile=32 live16_sum=4668 live32_sum=2912 former_ms=28.496277 x16_ms=14.655355 strip_ms=11.849061 strip_saved42_ms=117.864326 x16_range_ms=0.406251 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=1856 picks=zipf round=2 plans=6 samples=9 tile=32 live16_sum=4668 live32_sum=2912 former_ms=28.477130 x16_ms=14.542427 strip_ms=11.965263 strip_saved42_ms=108.240875 x16_range_ms=0.259883 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=2048 picks=zipf round=1 plans=6 samples=9 tile=32 live16_sum=5095 live32_sum=3094 former_ms=30.671359 x16_ms=15.482838 strip_ms=12.346144 strip_saved42_ms=131.741119 x16_range_ms=0.261963 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=2048 picks=zipf round=2 plans=6 samples=9 tile=32 live16_sum=5095 live32_sum=3094 former_ms=30.647509 x16_ms=15.476816 strip_ms=12.444890 strip_saved42_ms=127.340858 x16_range_ms=0.377168 bytes=equal
+SUMMARY ernie-tfq6-a8-tile plans=205 bytes=equal controls=3/3 strip_faster=44/44 from=64 ok=true
+PASS ernie-tfq6-a8-tile
+
+== ernie-tfq6-a8-tile, run 2 (exit 0)
+RESOURCE route=x16 part=gu regs=128 shared=42304 local=0 blocks=2
+RESOURCE route=x16 part=down regs=127 shared=34112 local=0 blocks=2
+RESOURCE route=strip part=gu regs=128 shared=34432 local=0 blocks=2
+RESOURCE route=strip part=down regs=128 shared=34432 local=0 blocks=2
+CONTROL ernie-tfq6-a8-tile pair17=red
+CONTROL ernie-tfq6-a8-tile scale=red
+CONTROL ernie-tfq6-a8-tile unrounded=red
+RESULT ernie-tfq6-a8-tile rows=1 picks=spread round=1 plans=6 samples=9 tile=16 live16_sum=33 live32_sum=33 former_ms=0.278283 x16_ms=0.198757 strip_ms=0.198928 strip_saved42_ms=-0.007168 x16_range_ms=0.031040 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=1 picks=spread round=2 plans=6 samples=9 tile=16 live16_sum=33 live32_sum=33 former_ms=0.278304 x16_ms=0.197920 strip_ms=0.199131 strip_saved42_ms=-0.050848 x16_range_ms=0.038869 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=4 picks=spread round=1 plans=6 samples=9 tile=16 live16_sum=123 live32_sum=123 former_ms=0.783664 x16_ms=0.609253 strip_ms=0.609259 strip_saved42_ms=-0.000224 x16_range_ms=0.012997 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=4 picks=spread round=2 plans=6 samples=9 tile=16 live16_sum=123 live32_sum=123 former_ms=0.783669 x16_ms=0.609429 strip_ms=0.609931 strip_saved42_ms=-0.021057 x16_range_ms=0.056821 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=8 picks=spread round=1 plans=6 samples=9 tile=16 live16_sum=217 live32_sum=217 former_ms=1.338699 x16_ms=1.047467 strip_ms=1.036757 strip_saved42_ms=0.449793 x16_range_ms=0.044320 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=8 picks=spread round=2 plans=6 samples=9 tile=16 live16_sum=217 live32_sum=217 former_ms=1.337941 x16_ms=1.048501 strip_ms=1.036235 strip_saved42_ms=0.515199 x16_range_ms=0.004608 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=16 picks=spread round=1 plans=6 samples=9 tile=16 live16_sum=398 live32_sum=398 former_ms=2.329733 x16_ms=1.877984 strip_ms=1.849851 strip_saved42_ms=1.181602 x16_range_ms=0.005691 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=16 picks=spread round=2 plans=6 samples=9 tile=16 live16_sum=398 live32_sum=398 former_ms=2.330432 x16_ms=1.877109 strip_ms=1.848107 strip_saved42_ms=1.218112 x16_range_ms=0.041088 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=32 picks=spread round=1 plans=6 samples=9 tile=16 live16_sum=708 live32_sum=708 former_ms=4.178069 x16_ms=3.338368 strip_ms=3.245360 strip_saved42_ms=3.906338 x16_range_ms=0.103669 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=32 picks=spread round=2 plans=6 samples=9 tile=16 live16_sum=708 live32_sum=708 former_ms=4.177568 x16_ms=3.339413 strip_ms=3.245221 strip_saved42_ms=3.956059 x16_range_ms=0.040144 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=48 picks=spread round=1 plans=6 samples=9 tile=16 live16_sum=942 live32_sum=942 former_ms=5.750699 x16_ms=4.459317 strip_ms=4.304693 strip_saved42_ms=6.494207 x16_range_ms=0.133675 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=48 picks=spread round=2 plans=6 samples=9 tile=16 live16_sum=942 live32_sum=942 former_ms=5.635376 x16_ms=4.462373 strip_ms=4.307264 strip_saved42_ms=6.514595 x16_range_ms=0.008384 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=64 picks=spread round=1 plans=6 samples=9 tile=32 live16_sum=1144 live32_sum=1144 former_ms=6.916917 x16_ms=5.450139 strip_ms=5.231899 strip_saved42_ms=9.166084 x16_range_ms=0.012154 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=64 picks=spread round=2 plans=6 samples=9 tile=32 live16_sum=1144 live32_sum=1144 former_ms=6.922693 x16_ms=5.454571 strip_ms=5.235835 strip_saved42_ms=9.186913 x16_range_ms=0.112320 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=96 picks=spread round=1 plans=6 samples=9 tile=32 live16_sum=1323 live32_sum=1323 former_ms=8.070933 x16_ms=6.387168 strip_ms=6.077707 strip_saved42_ms=12.997387 x16_range_ms=0.123248 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=96 picks=spread round=2 plans=6 samples=9 tile=32 live16_sum=1323 live32_sum=1323 former_ms=8.180149 x16_ms=6.393888 strip_ms=6.081931 strip_saved42_ms=13.102196 x16_range_ms=0.111270 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=128 picks=spread round=1 plans=6 samples=9 tile=32 live16_sum=1425 live32_sum=1425 former_ms=8.747451 x16_ms=6.965029 strip_ms=6.564960 strip_saved42_ms=16.802921 x16_range_ms=0.120939 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=128 picks=spread round=2 plans=6 samples=9 tile=32 live16_sum=1425 live32_sum=1425 former_ms=8.747099 x16_ms=6.967925 strip_ms=6.567424 strip_saved42_ms=16.821053 x16_range_ms=0.104752 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=192 picks=spread round=1 plans=6 samples=9 tile=32 live16_sum=1501 live32_sum=1501 former_ms=9.427179 x16_ms=7.510213 strip_ms=6.975061 strip_saved42_ms=22.476376 x16_range_ms=0.113408 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=192 picks=spread round=2 plans=6 samples=9 tile=32 live16_sum=1501 live32_sum=1501 former_ms=9.323088 x16_ms=7.512032 strip_ms=6.971322 strip_saved42_ms=22.709812 x16_range_ms=0.117830 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=256 picks=spread round=1 plans=6 samples=9 tile=32 live16_sum=1525 live32_sum=1525 former_ms=9.632544 x16_ms=7.818150 strip_ms=7.154811 strip_saved42_ms=27.860237 x16_range_ms=0.111814 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=256 picks=spread round=2 plans=6 samples=9 tile=32 live16_sum=1525 live32_sum=1525 former_ms=9.630437 x16_ms=7.827749 strip_ms=7.153765 strip_saved42_ms=28.307323 x16_range_ms=0.103419 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=512 picks=spread round=1 plans=6 samples=9 tile=32 live16_sum=1589 live32_sum=1536 former_ms=11.006310 x16_ms=8.688890 strip_ms=7.515936 strip_saved42_ms=49.264091 x16_range_ms=0.117216 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=512 picks=spread round=2 plans=6 samples=9 tile=32 live16_sum=1589 live32_sum=1536 former_ms=11.006069 x16_ms=8.704906 strip_ms=7.519072 strip_saved42_ms=49.805038 x16_range_ms=0.233061 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=832 picks=spread round=1 plans=6 samples=9 tile=32 live16_sum=2227 live32_sum=1536 former_ms=14.284373 x16_ms=9.623285 strip_ms=7.905909 strip_saved42_ms=72.129795 x16_range_ms=0.251931 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=832 picks=spread round=2 plans=6 samples=9 tile=32 live16_sum=2227 live32_sum=1536 former_ms=14.279259 x16_ms=9.624427 strip_ms=7.906229 strip_saved42_ms=72.164295 x16_range_ms=0.121717 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=1024 picks=spread round=1 plans=6 samples=9 tile=32 live16_sum=2748 live32_sum=1546 former_ms=16.965936 x16_ms=10.385845 strip_ms=8.158133 strip_saved42_ms=93.563904 x16_range_ms=0.233813 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=1024 picks=spread round=2 plans=6 samples=9 tile=32 live16_sum=2748 live32_sum=1546 former_ms=17.086011 x16_ms=10.390293 strip_ms=8.159040 strip_saved42_ms=93.712639 x16_range_ms=0.151707 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=1280 picks=spread round=1 plans=6 samples=9 tile=32 live16_sum=3123 live32_sum=1632 former_ms=19.872134 x16_ms=11.207765 strip_ms=8.500266 strip_saved42_ms=113.714939 x16_range_ms=0.237200 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=1280 picks=spread round=2 plans=6 samples=9 tile=32 live16_sum=3123 live32_sum=1632 former_ms=19.871131 x16_ms=11.333195 strip_ms=8.503211 strip_saved42_ms=118.859329 x16_range_ms=0.131632 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=1856 picks=spread round=1 plans=6 samples=9 tile=32 live16_sum=4235 live32_sum=2661 former_ms=26.487994 x16_ms=13.537365 strip_ms=9.881728 strip_saved42_ms=153.536758 x16_range_ms=0.364880 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=1856 picks=spread round=2 plans=6 samples=9 tile=32 live16_sum=4235 live32_sum=2661 former_ms=26.500651 x16_ms=13.412571 strip_ms=9.960208 strip_saved42_ms=144.999233 x16_range_ms=0.208800 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=2048 picks=spread round=1 plans=6 samples=9 tile=32 live16_sum=4573 live32_sum=2903 former_ms=28.598223 x16_ms=14.230245 strip_ms=10.416197 strip_saved42_ms=160.189995 x16_range_ms=0.380923 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=2048 picks=spread round=2 plans=6 samples=9 tile=32 live16_sum=4573 live32_sum=2903 former_ms=28.605883 x16_ms=14.024609 strip_ms=10.333547 strip_saved42_ms=155.024590 x16_range_ms=0.388512 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=1 picks=zipf round=1 plans=6 samples=9 tile=16 live16_sum=34 live32_sum=34 former_ms=0.250981 x16_ms=0.189552 strip_ms=0.191792 strip_saved42_ms=-0.094079 x16_range_ms=0.029819 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=1 picks=zipf round=2 plans=6 samples=9 tile=16 live16_sum=34 live32_sum=34 former_ms=0.249296 x16_ms=0.191920 strip_ms=0.191611 strip_saved42_ms=0.012992 x16_range_ms=0.004757 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=4 picks=zipf round=1 plans=6 samples=9 tile=16 live16_sum=97 live32_sum=97 former_ms=0.648667 x16_ms=0.490437 strip_ms=0.492635 strip_saved42_ms=-0.092287 x16_range_ms=0.013573 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=4 picks=zipf round=2 plans=6 samples=9 tile=16 live16_sum=97 live32_sum=97 former_ms=0.648325 x16_ms=0.491136 strip_ms=0.492117 strip_saved42_ms=-0.041216 x16_range_ms=0.041611 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=8 picks=zipf round=1 plans=6 samples=9 tile=16 live16_sum=183 live32_sum=183 former_ms=1.125867 x16_ms=0.888277 strip_ms=0.882997 strip_saved42_ms=0.221761 x16_range_ms=0.003035 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=8 picks=zipf round=2 plans=6 samples=9 tile=16 live16_sum=183 live32_sum=183 former_ms=1.126027 x16_ms=0.888475 strip_ms=0.884187 strip_saved42_ms=0.180098 x16_range_ms=0.002384 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=16 picks=zipf round=1 plans=6 samples=9 tile=16 live16_sum=300 live32_sum=300 former_ms=1.789584 x16_ms=1.441243 strip_ms=1.417835 strip_saved42_ms=0.983140 x16_range_ms=0.058624 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=16 picks=zipf round=2 plans=6 samples=9 tile=16 live16_sum=300 live32_sum=300 former_ms=1.789365 x16_ms=1.441088 strip_ms=1.415819 strip_saved42_ms=1.061313 x16_range_ms=0.117440 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=32 picks=zipf round=1 plans=6 samples=9 tile=16 live16_sum=456 live32_sum=445 former_ms=2.689771 x16_ms=2.133808 strip_ms=2.088437 strip_saved42_ms=1.905564 x16_range_ms=0.007184 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=32 picks=zipf round=2 plans=6 samples=9 tile=16 live16_sum=456 live32_sum=445 former_ms=2.686357 x16_ms=2.136043 strip_ms=2.089739 strip_saved42_ms=1.944764 x16_range_ms=0.007888 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=48 picks=zipf round=1 plans=6 samples=9 tile=16 live16_sum=589 live32_sum=573 former_ms=3.495072 x16_ms=2.741899 strip_ms=2.649648 strip_saved42_ms=3.874521 x16_range_ms=0.102709 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=48 picks=zipf round=2 plans=6 samples=9 tile=16 live16_sum=589 live32_sum=573 former_ms=3.494923 x16_ms=2.743925 strip_ms=2.650704 strip_saved42_ms=3.915297 x16_range_ms=0.005696 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=64 picks=zipf round=1 plans=6 samples=9 tile=32 live16_sum=702 live32_sum=677 former_ms=4.163024 x16_ms=3.236981 strip_ms=3.115781 strip_saved42_ms=5.090397 x16_range_ms=0.014864 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=64 picks=zipf round=2 plans=6 samples=9 tile=32 live16_sum=702 live32_sum=677 former_ms=4.160992 x16_ms=3.237835 strip_ms=3.113627 strip_saved42_ms=5.216728 x16_range_ms=0.008160 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=96 picks=zipf round=1 plans=6 samples=9 tile=32 live16_sum=888 live32_sum=842 former_ms=5.288912 x16_ms=4.050560 strip_ms=3.927600 strip_saved42_ms=5.164324 x16_range_ms=0.108363 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=96 picks=zipf round=2 plans=6 samples=9 tile=32 live16_sum=888 live32_sum=842 former_ms=5.288043 x16_ms=4.054400 strip_ms=3.858064 strip_saved42_ms=8.246117 x16_range_ms=0.005488 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=128 picks=zipf round=1 plans=6 samples=9 tile=32 live16_sum=1026 live32_sum=954 former_ms=6.225205 x16_ms=4.597707 strip_ms=4.326997 strip_saved42_ms=11.369793 x16_range_ms=0.114085 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=128 picks=zipf round=2 plans=6 samples=9 tile=32 live16_sum=1026 live32_sum=954 former_ms=6.148266 x16_ms=4.595648 strip_ms=4.327899 strip_saved42_ms=11.245478 x16_range_ms=0.007429 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=192 picks=zipf round=1 plans=6 samples=9 tile=32 live16_sum=1281 live32_sum=1163 former_ms=7.783829 x16_ms=5.677680 strip_ms=5.258309 strip_saved42_ms=17.613554 x16_range_ms=0.110933 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=192 picks=zipf round=2 plans=6 samples=9 tile=32 live16_sum=1281 live32_sum=1163 former_ms=7.756048 x16_ms=5.683462 strip_ms=5.256587 strip_saved42_ms=17.928741 x16_range_ms=0.111659 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=256 picks=zipf round=1 plans=6 samples=9 tile=32 live16_sum=1534 live32_sum=1366 former_ms=9.300187 x16_ms=6.643787 strip_ms=6.100443 strip_saved42_ms=22.820442 x16_range_ms=0.111739 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=256 picks=zipf round=2 plans=6 samples=9 tile=32 live16_sum=1534 live32_sum=1366 former_ms=9.293776 x16_ms=6.664117 strip_ms=6.101952 strip_saved42_ms=23.610928 x16_range_ms=0.114699 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=512 picks=zipf round=1 plans=6 samples=9 tile=32 live16_sum=2125 live32_sum=1732 former_ms=12.927600 x16_ms=8.555973 strip_ms=7.579573 strip_saved42_ms=41.008789 x16_range_ms=0.155509 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=512 picks=zipf round=2 plans=6 samples=9 tile=32 live16_sum=2125 live32_sum=1732 former_ms=13.044432 x16_ms=8.554944 strip_ms=7.695450 strip_saved42_ms=36.098717 x16_range_ms=0.117120 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=832 picks=zipf round=1 plans=6 samples=9 tile=32 live16_sum=2727 live32_sum=2035 former_ms=16.581477 x16_ms=10.036096 strip_ms=8.699637 strip_saved42_ms=56.131271 x16_range_ms=0.237040 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=832 picks=zipf round=2 plans=6 samples=9 tile=32 live16_sum=2727 live32_sum=2035 former_ms=16.570480 x16_ms=9.925861 strip_ms=8.814496 strip_saved42_ms=46.677357 x16_range_ms=0.244059 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=1024 picks=zipf round=1 plans=6 samples=9 tile=32 live16_sum=3072 live32_sum=2201 former_ms=18.700874 x16_ms=10.987376 strip_ms=9.253440 strip_saved42_ms=72.825298 x16_range_ms=0.316998 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=1024 picks=zipf round=2 plans=6 samples=9 tile=32 live16_sum=3072 live32_sum=2201 former_ms=18.802741 x16_ms=10.911680 strip_ms=9.371333 strip_saved42_ms=64.694538 x16_range_ms=0.239792 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=1280 picks=zipf round=1 plans=6 samples=9 tile=32 live16_sum=3551 live32_sum=2425 former_ms=21.783936 x16_ms=11.941558 strip_ms=9.983541 strip_saved42_ms=82.236675 x16_range_ms=0.143200 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=1280 picks=zipf round=2 plans=6 samples=9 tile=32 live16_sum=3551 live32_sum=2425 former_ms=21.816724 x16_ms=11.950373 strip_ms=10.013638 strip_saved42_ms=81.342903 x16_range_ms=0.129893 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=1856 picks=zipf round=1 plans=6 samples=9 tile=32 live16_sum=4668 live32_sum=2912 former_ms=28.506271 x16_ms=14.620346 strip_ms=11.733397 strip_saved42_ms=121.251854 x16_range_ms=0.432874 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=1856 picks=zipf round=2 plans=6 samples=9 tile=32 live16_sum=4668 live32_sum=2912 former_ms=28.574801 x16_ms=14.635957 strip_ms=11.850352 strip_saved42_ms=116.995415 x16_range_ms=0.228069 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=2048 picks=zipf round=1 plans=6 samples=9 tile=32 live16_sum=5095 live32_sum=3094 former_ms=30.669380 x16_ms=15.601190 strip_ms=12.337035 strip_saved42_ms=137.094513 x16_range_ms=0.269979 bytes=equal
+RESULT ernie-tfq6-a8-tile rows=2048 picks=zipf round=2 plans=6 samples=9 tile=32 live16_sum=5095 live32_sum=3094 former_ms=30.663419 x16_ms=15.497120 strip_ms=12.545397 strip_saved42_ms=123.972343 x16_range_ms=0.490112 bytes=equal
+SUMMARY ernie-tfq6-a8-tile plans=205 bytes=equal controls=3/3 strip_faster=44/44 from=64 ok=true
+PASS ernie-tfq6-a8-tile
+
+== ernie5_5-tfq6: exit 0, 9 PASS, 0 FAIL (0 of them planted), 0 CONTROL
+PASS ernie5_5-tfq6: A16: 256 rows x 10 picks of 512 experts (2048 x 2048, 4 bits): one call, steps of 4 and of 1, and each half of the experts on its own, byte-identical in 5242880 outputs
+PASS ernie5_5-tfq6: A16: against float64 on 4 rows' 40 slots (|g| up to 9.76), as rms over the reference's: SiTU's activations 1.919e-4 off (SwiGLU's 2.271e-1, the next expert's 1.321e0), down on them 1.813e-7 (the next expert's 1.360e0)
+PASS ernie5_5-tfq6: A8: 256 rows x 10 picks of 512 experts (2048 x 2048, 4 bits): one call, steps of 4 and of 1, and each half of the experts on its own, byte-identical in 5242880 outputs
+PASS ernie5_5-tfq6: A8: against float64 on 4 rows' 40 slots (|g| up to 9.75), as rms over the reference's: SiTU's activations 7.059e-4 off (SwiGLU's 2.270e-1, the next expert's 1.321e0), down on them 1.446e-7 (the next expert's 1.359e0)
+PASS ernie5_5-tfq6: the same codes flagged A8 take the int8 route: 5242863 of 5242880 outputs differ from A16
+PASS ernie5_5-tfq6: A16: 64 experts for 2560 slots: one call twice, steps of 4 and of 1, byte-identical in 5242880 outputs
+PASS ernie5_5-tfq6: A8: 64 experts for 2560 slots: one call twice, steps of 4 and of 1, byte-identical in 5242880 outputs
+PASS ernie5_5-tfq6: A16: a folder with moe_L01 and moe_L02 (512 experts, 4 bits): refused without the module; a 300-token prompt and 8 greedy draws { 728, 727, 726, 725, 724, 723, 722, 721 }, every step's logits byte-identical whole, again, in chunks, on two virtual ranks and on shuffled pool pages
+PASS ernie5_5-tfq6: A8: a folder with moe_L01 and moe_L02 (512 experts, 4 bits): refused without the module; a 300-token prompt and 8 greedy draws { 728, 727, 726, 725, 724, 723, 722, 721 }, every step's logits byte-identical whole, again, in chunks, on two virtual ranks and on shuffled pool pages
+
+== ernie5_5-moe-rows: exit 0, 1 PASS, 0 FAIL (0 of them planted), 0 CONTROL
+PASS ernie5_5-moe-rows: MoE and dense, 5 row counts byte-identical, 3 controls red at each
+
+== ernie5_5-layer-moe: exit 0, 1 PASS, 0 FAIL (0 of them planted), 0 CONTROL
+split post: 0 of 2080 values (both ranks) differ from the unsplit run
+split comb: 0 of 8320 values (both ranks) differ from the unsplit run
+split logits: 0 of 532480 values (both ranks) differ from the unsplit run
+split picks: 0 of 5200 values (both ranks) differ from the unsplit run
+split weights: 0 of 5200 values (both ranks) differ from the unsplit run
+split h: 0 of 2129920 values (both ranks) differ from the unsplit run
+split fc1: 0 of 1064960 values (both ranks) differ from the unsplit run
+split routed sum: 0 of 1064960 values (both ranks) differ from the unsplit run
+split latent norm: 0 of 1064960 values (both ranks) differ from the unsplit run
+split fc2 and shared: 0 of 4259840 values (both ranks) differ from the unsplit run
+split sum: 0 of 2129920 values (both ranks) differ from the unsplit run
+split mHC post: 0 of 8519680 values (both ranks) differ from the unsplit run
+split experts' up: 0 of 5324800 values of the owned pairs differ from the unsplit run
+split experts' down: 0 of 5324800 values of the owned pairs differ from the unsplit run
+split shared gate: 0 of 532480 bf16 differ from the unsplit run
+split shared up: 0 of 532480 bf16 differ from the unsplit run
+split shared SiTU: 0 of 532480 bf16 differ from the unsplit run
+split out: 0 of 8519680 bf16 (both ranks) differ from the unsplit run
+rows split: 0 of 1064960 bf16 differ from the unsplit run
+control, each rank's routed partial alone (no all-reduce): 4226491 of 4259840 bf16 outputs of rank 0 differ
+control, the latent norm and fc2 on each partial, then summed: 4225309 of 4259840 bf16 outputs of rank 0 differ
+control, the router's top-k without the bias: 4247983 of 4259840 bf16 outputs of rank 0 differ
+PASS ernie5_5-layer-moe: 260 tokens, two passes byte-identical, all finite; split on two virtual ranks (experts by owner, 1313 and 1287 picks; shared expert by columns) byte-identical in out and 17 stages, its controls (no all-reduce, norm before the sum, no router bias) off in 4226491, 4225309, 4247983 outputs; against float64 at the vendor's roundings at 16 rows, 239243 of 262144 bf16 outputs eq
+
+== ernie5_5-layer-dsa: exit 0, 1 PASS, 0 FAIL (0 of them planted), 0 CONTROL
+split q: 0 of 37748736 bf16 differ from the unsplit run
+split qa: 0 of 84934656 bf16 differ from the unsplit run
+split latent out: 0 of 75497472 bf16 differ from the unsplit run
+split attention: 0 of 37748736 bf16 differ from the unsplit run
+split VHA: 0 of 37748736 bf16 differ from the unsplit run
+split gate: 0 of 37748736 bf16 differ from the unsplit run
+split y: 0 of 37748736 bf16 differ from the unsplit run
+split out: 0 of 9437184 bf16 differ from the unsplit run
+control, each rank's outputs from its own z (no all-reduce): 9419757 of 9437184 bf16 outputs differ
+rows split: 0 of 9437184 bf16 differ from the unsplit run
+control, the indexer's q unturned: lists differ in 128 of 128 choosing rows, 0 of the rest
+PASS ernie5_5-layer-dsa: 2304 tokens, two passes byte-identical, all finite; the indexer's rows in two halves the same lists; split on two virtual ranks byte-identical in out and seven stages, its control (no all-reduce of z) off in 9419757 outputs; the indexer's control (q unturned) moves 128 of 128 choosing rows' lists; against float64 at the vendor's roundings at 24 rows, 38165 of 98304 bf16 ou
+
+== ernie5_5-layer-hca: exit 0, 1 PASS, 0 FAIL (0 of them planted), 0 CONTROL
+split q: 0 of 8519680 bf16 differ from the unsplit run
+split attention: 0 of 8519680 bf16 differ from the unsplit run
+split VHA: 0 of 8519680 bf16 differ from the unsplit run
+split turn back: 0 of 8519680 bf16 differ from the unsplit run
+split z: 0 of 2129920 bf16 differ from the unsplit run
+split y: 0 of 2129920 bf16 differ from the unsplit run
+split out: 0 of 1064960 bf16 differ from the unsplit run
+control, each rank's outputs from its own z (no all-reduce): 1062809 of 1064960 bf16 outputs differ
+PASS ernie5_5-layer-hca: 260 tokens, two passes byte-identical, all finite; split on two virtual ranks byte-identical in out and six stages, its control (no all-reduce of z) off in 1062809 outputs; against float64 at the vendor's roundings 370644 of 1064960 bf16 outputs equal, |error| / row RMS mean 3.321e-3 max 3.241e-2
+
+== ernie5_5-hca-rows: exit 0, 1 PASS, 0 FAIL (0 of them planted), 8 CONTROL
+CONTROL ernie5_5-hca-rows stale_position=red
+CONTROL ernie5_5-hca-rows overwrite_o=red
+CONTROL ernie5_5-hca-rows stale_position=red
+CONTROL ernie5_5-hca-rows overwrite_o=red
+CONTROL ernie5_5-hca-rows stale_position=red
+CONTROL ernie5_5-hca-rows overwrite_o=red
+CONTROL ernie5_5-hca-rows stale_position=red
+CONTROL ernie5_5-hca-rows overwrite_o=red
+SUMMARY ernie5_5-hca-rows bytes=4/4 controls=8/8 timing=4/4 ok=true
+PASS ernie5_5-hca-rows
+
+== ernie5_5-model: exit 0, 2 PASS, 0 FAIL (0 of them planted), 0 CONTROL
+PASS ernie5_5-model: a folder on 64 experts refused (RouteShape: the router reads the release's 512)
+PASS ernie5_5-model: layers [128, 128, -2], MoE in layers 1 and 2 (layer 2's last chunk on 10 experts, 480 and 480 slots by owner), vocab 2048, decisive: a 2400-token prompt and 16 greedy draws (16 distinct); every step's logits byte-identical whole, in chunks across 128, 2,176 and a block's end, row by row, from the prompt with the first 6 taught, on two virtual ranks whole, in chunks and at ever
+
+== ernie5_5-window: exit 0, 1 PASS, 0 FAIL (0 of them planted), 0 CONTROL
+PASS ernie5_5-window: layers [128, 128, -2], MoE in layers 1 and 2, vocab 2048, decisive: windows of 1 to 8 rows in one call give each row's logits as fed a row at a time, and a full window rolled back to 3 rows then another window gives the logits of the stream fed without its rejected rows, byte for byte; the rejected rows straddle a block's end and the window's edge, the HCA rings' wrap, a pool
+
+== ernie5_5-decode: exit 0, 1 PASS, 0 FAIL (0 of them planted), 0 CONTROL
+PASS ernie5_5-decode: the lane core on the ERNIE backend at one rank (layers [128, 128, -2], MoE in layers 1 and 2, vocab 2048): 12 greedy draws equal the model's own, two sampled runs equal, four streams (greedy and sampled, 2,400 and 300 tokens) together equal each alone; two virtual ranks draw the same, greedy and sampled; the four together on a pool just wide enough, its pages shuffled, draw t
+
+== ernie5_5-drafted: exit 0, 1 PASS, 0 FAIL (0 of them planted), 0 CONTROL
+PASS ernie5_5-drafted: the bundled DSpark draft through lanes.drafted on ernie5_5-model's folder: greedy and sampled, prompts of 600 and 100, each drafted run's 24 tokens equal its plain run's, four together equal each alone; 23 of 103 drafts accepted, and with copies beside it 60 of 188 (windows landing several rows) equal plain too; on two virtual ranks the same
+
+== ernie5_5-dspark: exit 0, 5 PASS, 0 FAIL (0 of them planted), 0 CONTROL
+PASS ernie5_5-mixcap: split=false draft=false nine mixed prompts match full chunks byte for byte
+PASS ernie5_5-mixcap: split=false draft=true nine mixed prompts match full chunks byte for byte
+PASS ernie5_5-mixcap: split=true draft=false nine mixed prompts match full chunks byte for byte
+PASS ernie5_5-mixcap: split=true draft=true nine mixed prompts match full chunks byte for byte
+PASS ernie5_5-dspark: the fixture: a 300-token context through the target's taps { 2, 0, 1 } into the draft's window, a 7-row block through 3 draft layers: drafts { 1362, 1023, 1023, 1023, 1023, 1023, 1023 }, the host's replay of the picks the same; drafts, head rows and the confidence head's chances byte-identical in calls across 128, row by row, under two virtual ranks (whole, and on the vocabul
+
+== ernie5_5-taps: exit 0, 1 PASS, 0 FAIL (0 of them planted), 0 CONTROL
+PASS ernie5_5-taps: layers [2, 0, 1] tapped over a 600-token prompt: the last row's logits byte-identical to the untapped model's; layer 2's taps equal its streams averaged on the host (2320491 of 2457600 values differ from stream 0 alone); every row byte-identical whole, in calls across 128 and a block's end, row by row, on two virtual ranks and on shuffled pool pages; a window's rows fed again a
+
+== ernie5_5-moe-own: exit 0, 7 PASS, 4 FAIL (4 of them planted), 4 CONTROL
+PASS nonfinite cuda ernie5_5 moe tf_ernie55_moe_own (a range's experts as ids from 0, else -1; their weights, else 0): the stated rule holds: the host's slots: an expert in [first, first + count) as its id minus first and its weight's bits, else -1 and 0
+PASS repeat cuda ernie5_5 moe tf_ernie55_moe_own (a range's experts as ids from 0, else -1; their weights, else 0): five runs byte-identical (512 bytes), inputs and guards untouched, no overlap
+PASS shapes cuda ernie5_5 moe tf_ernie55_moe_own (a range's experts as ids from 0, else -1; their weights, else 0): 9 shapes exact by its own check (worst 0.000 of the bound), 0 edges refused by the kernel
+FAIL shapes control: ernie5_5 range slots taking the range's end in: at 80x512x0: pair 3 (expert 256) is 256, the host's -1
+CONTROL control: ernie5_5 range slots taking the range's end in: red at shapes, as planted
+FAIL shapes control: ernie5_5 range slots keeping the experts' own ids: at 80x512x256: pair 1 (expert 256) is 256, the host's 0
+CONTROL control: ernie5_5 range slots keeping the experts' own ids: red at shapes, as planted
+PASS nonfinite cuda ernie5_5 moe tf_ernie55_moe_combine (a rank's fp32 partial, y read at its slots only): the stated rule holds: moe_glue tf_moe_combine's bytes over y zeroed at the others' slots: NaN and infinities in y and weights
+PASS repeat cuda ernie5_5 moe tf_ernie55_moe_combine (a rank's fp32 partial, y read at its slots only): five runs byte-identical (8192 bytes), inputs and guards untouched, no overlap
+PASS shapes cuda ernie5_5 moe tf_ernie55_moe_combine (a rank's fp32 partial, y read at its slots only): 11 shapes bit-equal to the kernel it replaces (worst 0.000 of the bound), 0 edges refused by the kernel
+PASS sums cuda ernie5_5 moe tf_ernie55_moe_combine (a rank's fp32 partial, y read at its slots only): exact sums at k 10, where fp16 sums would miss by infx and bf16 by 83886080x
+FAIL shapes control: ernie5_5 rank partial reading y at every slot: at 1x2048x10 its bytes differ from tf_moe_combine's from byte 0
+CONTROL control: ernie5_5 rank partial reading y at every slot: red at shapes, as planted
+FAIL shapes control: ernie5_5 rank partial leaving the others' slots' fma out: at 1x2048x10 its bytes differ from tf_moe_combine's from byte 3
+CONTROL control: ernie5_5 rank partial leaving the others' slots' fma out: red at shapes, as planted
+SUMMARY ernie5_5 moe_own: 2 kernels, 2 pass gates 1-4, 0 fail, 0 known findings; 4 controls: 4 red as planted, 0 missed

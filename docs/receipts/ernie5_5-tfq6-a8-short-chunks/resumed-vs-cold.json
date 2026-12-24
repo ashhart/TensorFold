@@ -1,0 +1,33 @@
+{
+ "schema": 1,
+ "what": "TP=2 on two GB10s, one server a build with a 4 GiB prompt cache: a chat prompt resumed from the cache on one build against the same prompt cold on the other, greedy, once each way round",
+ "checkpoint": "Bizuayeu/ERNIE-5.5-Flash-Preview-TFQ6-Uniform4-A8@cced8660ebc62149fcdd4fd0edcd78ad8285f9a7 routed experts, the rest baidu/ERNIE-5.5-Flash-Preview@ace1100dcde7bf4eb06add6ae11ce4f43a11ddfe",
+ "base_sha": "1266a8ad112e42c1b0e622e6420737334293f8d1",
+ "head_sha": "ecf2c6ab8f840aead1e0b7e61f6c48364f3ff672",
+ "base_binary_sha256": "172a1d791a7d3ef00096b5142e8804664cc65adca1ab7032a73fd04a7def93ba",
+ "head_binary_sha256": "e917a5b6b4832012ce425391db7cb91f4955fe2f49f11159417b6d248509f992",
+ "note": "This PR's server in this file is an earlier build of the same code, one source comment apart: the same .text section, 197 of 266,710,936 bytes differ from the server in the receipts",
+ "rows": [
+  {
+   "prompt": "X",
+   "prompt_tokens": 11352,
+   "completion_tokens": 53,
+   "head_cached_tokens": 0,
+   "base_cached_tokens": 6980,
+   "token_sha": "b9857f56171c",
+   "text_sha256_12": "a9f20949d8db",
+   "equal": true
+  },
+  {
+   "prompt": "Y",
+   "prompt_tokens": 11352,
+   "completion_tokens": 56,
+   "head_cached_tokens": 6980,
+   "base_cached_tokens": 0,
+   "token_sha": "cf043fb91507",
+   "text_sha256_12": "9793edfabb8f",
+   "equal": true
+  }
+ ],
+ "all_equal": true
+}
