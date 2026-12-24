@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Defer drafted prefillStep reuse marks until drafter sync and pre-open restored drafter lanes (#7701). Thanks to @lotar.
+
 - feat(server): expose metadata-only prompt-cache touch (`/v1/cache/touch`) (#11274). Thanks to @anagnorisis2peripeteia.
 
 - feat(exl3_quant): Metal 4 NAX & CUDA SRAM Viterbi quantizer, Hessian Sinkhorn, GPU clip stats, QEP, and CLI (#10427). Thanks to @cantkow.
