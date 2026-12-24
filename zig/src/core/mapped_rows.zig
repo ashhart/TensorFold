@@ -17,6 +17,9 @@ pub fn willNeed(_: ?*anyopaque, lo: usize, len: usize) void {
     _ = std.c.madvise(@ptrFromInt(lo), len, std.c.MADV.WILLNEED);
 }
 
+/// MADV_POPULATE_READ (Linux 5.14+): map the pages read now; Zig's table stops at COLD.
+pub const populate_read: u32 = 22;
+
 /// The pages of the rows a window will read: collected before the first read, then advised once each in address order.
 pub const Ahead = struct {
     ranges: std.ArrayList(Range) = .empty,
@@ -57,6 +60,6 @@ pub const Ahead = struct {
     }
 };
 
-fn lower(_: void, x: Range, y: Range) bool {
+pub fn lower(_: void, x: Range, y: Range) bool {
     return x.lo < y.lo;
 }

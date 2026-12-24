@@ -294,6 +294,10 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: Api.Ope
         problem.* = why;
         return null;
     }
+    if (F.ple_populate.refusal()) |why| {
+        problem.* = why;
+        return null;
+    }
     if (try pleBoundRefusal(a, io, o)) |why| {
         problem.* = why;
         return null;
@@ -326,6 +330,45 @@ fn pleBoundRefusal(a: std.mem.Allocator, io: std.Io, o: Api.Open) !?[]const u8 {
     const room = P.hostRoom(a, io) catch return "TF_QWEN4_PLE_HOST_MIB: available host memory cannot be measured";
     if (cap > room) return try std.fmt.allocPrint(a, "TF_QWEN4_PLE_HOST_MIB: {d} MiB is more than the host's {d} MiB available", .{ cap >> 20, room >> 20 });
     return null;
+}
+
+test "Qwen4 PLE populate reaches the CUDA engine's GPU type" {
+    try std.testing.expect(F.ple_populate.applies(G));
+    try std.testing.expect(@hasDecl(P, "pinnedRoom") and @hasDecl(P, "sharedPool"));
+    try std.testing.expect(@FieldType(P.Engine, "gpu") == G);
+}
+
+test "Qwen4 PLE populate: open refuses invalid values and unservable pairs by name before the checkpoint" {
+    const sys = @import("sys");
+    const names = [_][:0]const u8{ F.ple_populate.name, "TF_PLE_READAHEAD", "TF_QWEN4_PLE_HOST_MIB" };
+    var saved: [names.len]?[:0]u8 = @splat(null);
+    for (names, &saved) |n, *s| {
+        if ((sys.environment.Process{}).get(n)) |v| s.* = try std.testing.allocator.dupeSentinel(u8, v, 0);
+        _ = sys.env.unsetenv(n);
+    }
+    defer for (names, saved) |n, s| {
+        if (s) |v| {
+            _ = sys.env.setenv(n, v.ptr, 1);
+            std.testing.allocator.free(v);
+        } else _ = sys.env.unsetenv(n);
+    };
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const req: Api.Open = .{ .dir = "/nonexistent-qwen4-ple-populate", .model_type = "qwen4" };
+    const Case = struct { set: []const [2][:0]const u8, want: []const u8 };
+    for ([_]Case{
+        .{ .set = &.{.{ F.ple_populate.name, "2" }}, .want = F.ple_populate.name },
+        .{ .set = &.{ .{ F.ple_populate.name, "1" }, .{ "TF_QWEN4_PLE_HOST_MIB", "2048" } }, .want = "TF_QWEN4_PLE_HOST_MIB's cap" },
+        .{ .set = &.{ .{ F.ple_populate.name, "1" }, .{ "TF_PLE_READAHEAD", "0" } }, .want = "needs PLE read-ahead" },
+    }) |case| {
+        for (names) |n| _ = sys.env.unsetenv(n);
+        for (case.set) |kv| _ = sys.env.setenv(kv[0], kv[1].ptr, 1);
+        var why: []const u8 = "";
+        try std.testing.expect((try open(a, a, std.testing.io, req, &why)) == null);
+        try std.testing.expect(std.mem.indexOf(u8, why, F.ple_populate.name) != null);
+        try std.testing.expect(std.mem.indexOf(u8, why, case.want) != null);
+    }
 }
 
 test "slide admission: qwen4_cuda refuses before checkpoint or device access" {
