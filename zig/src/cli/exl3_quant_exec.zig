@@ -232,7 +232,45 @@ fn writeAndLog(
     try out.flush();
 }
 
-/// Quantizes a rank-3 stacked MoE expert tensor, reusing PreparedHessian across shared-input gate/up experts.
+/// Names slice `idx` of a stacked tensor; a gate/up stack alternates each expert's gate_proj and up_proj.
+fn slicePrefix(a: Allocator, info: cli.StackedExpertInfo, idx: usize) ![]u8 {
+    if (info.split_gate_up) {
+        const sub: []const u8 = if ((idx & 1) == 0) "gate_proj" else "up_proj";
+        return std.fmt.allocPrint(a, "{s}.{d}.{s}", .{ info.base, idx / 2, sub });
+    }
+    if (info.proj.len > 0) return std.fmt.allocPrint(a, "{s}.{d}.{s}", .{ info.base, idx, info.proj });
+    return std.fmt.allocPrint(a, "{s}.{d}", .{ info.base, idx });
+}
+
+/// Where a gate/up stack's Hessians come from: no files, one matrix every slice shares, or a file per slice.
+const GateUpHessian = union(enum) { none, shared: []f32, per_slice };
+
+/// Shares the gate_up_proj Hessian, or expert 0's gate Hessian when every other slice has a matching file.
+fn resolveGateUpHessian(a: Allocator, io: std.Io, hess_dir: []const u8, info: cli.StackedExpertInfo, num_experts: usize, k_orig: usize) !GateUpHessian {
+    const stack_name = try std.fmt.allocPrint(a, "{s}.gate_up_proj", .{info.base});
+    defer a.free(stack_name);
+    if (try cli.loadHessianF32Optional(a, io, hess_dir, stack_name, k_orig)) |h| return .{ .shared = h };
+
+    const first_name = try slicePrefix(a, info, 0);
+    defer a.free(first_name);
+    const first = try cli.loadHessianF32Optional(a, io, hess_dir, first_name, k_orig);
+    errdefer if (first) |h| a.free(h);
+    for (1..num_experts * 2) |idx| {
+        const name = try slicePrefix(a, info, idx);
+        defer a.free(name);
+        const own = try cli.loadHessianF32Optional(a, io, hess_dir, name, k_orig);
+        defer if (own) |h| a.free(h);
+        const matches = if (first) |f| own != null and hessiansApproxEqualF32(f, own.?) else own == null;
+        if (!matches) {
+            if (first) |h| a.free(h);
+            return .per_slice;
+        }
+    }
+    if (first) |h| return .{ .shared = h };
+    return .none;
+}
+
+/// Quantizes a rank-3 stacked MoE expert tensor, reusing one PreparedHessian when gate/up slices share a Hessian.
 pub fn quantizeStackedExperts(
     comptime eq: type,
     a: Allocator,
@@ -253,17 +291,14 @@ pub fn quantizeStackedExperts(
     if (info.split_gate_up) {
         const k_orig = t.shape[2];
         const inter = t.shape[1] / 2;
-        const shared_h: ?[]f32 = if (hess_dir) |hd| blk: {
-            const p0 = try std.fmt.allocPrint(a, "{s}.gate_up_proj", .{info.base});
-            defer a.free(p0);
-            if (try cli.loadHessianF32Optional(a, io, hd, p0, k_orig)) |h| break :blk h;
-            const p1 = try std.fmt.allocPrint(a, "{s}.0.gate_proj", .{info.base});
-            defer a.free(p1);
-            break :blk try cli.loadHessianF32Optional(a, io, hd, p1, k_orig);
-        } else null;
+        const source: GateUpHessian = if (hess_dir) |hd| try resolveGateUpHessian(a, io, hd, info, num_experts, k_orig) else .none;
+        const shared_h: ?[]f32 = switch (source) {
+            .shared => |h| h,
+            .none, .per_slice => null,
+        };
         defer if (shared_h) |h| a.free(h);
 
-        if (shared_h != null or o.batch_experts > 1) {
+        if (shared_h != null or (source == .none and o.batch_experts > 1)) {
             const ref_w = try cli.loadSliceTransposedF32(a, t.dtype, t.bytes, 0, inter, k_orig);
             defer a.free(ref_w);
             const base_opts = makeEngineOpts(eq, o, exp_halves, @as(u64, q_count.*));
@@ -308,12 +343,14 @@ pub fn quantizeStackedExperts(
         }
     }
 
-    if (o.batch_experts > 1 and !info.split_gate_up) {
+    if (o.batch_experts > 1) {
+        const per_expert: usize = if (info.split_gate_up) 2 else 1;
         const k_orig = if (info.transpose_nk) t.shape[2] else t.shape[1];
-        const n_orig = if (info.transpose_nk) t.shape[1] else t.shape[2];
+        const n_orig = (if (info.transpose_nk) t.shape[1] else t.shape[2]) / per_expert;
+        const num_slices = num_experts * per_expert;
         var e0: usize = 0;
-        while (e0 < num_experts) : (e0 += o.batch_experts) {
-            const cnt = @min(o.batch_experts, num_experts - e0);
+        while (e0 < num_slices) : (e0 += o.batch_experts) {
+            const cnt = @min(o.batch_experts, num_slices - e0);
             const w_owned = try a.alloc(?[]f32, cnt);
             @memset(w_owned, null);
             defer {
@@ -338,12 +375,21 @@ pub fn quantizeStackedExperts(
                 w_owned[j] = w_kn;
                 w_views[j] = w_kn;
                 if (hess_dir) |hd| {
-                    const pfx = if (info.proj.len > 0) try std.fmt.allocPrint(a, "{s}.{d}.{s}", .{ info.base, e, info.proj }) else try std.fmt.allocPrint(a, "{s}.{d}", .{ info.base, e });
+                    const pfx = try slicePrefix(a, info, e);
                     defer a.free(pfx);
                     if (try cli.loadHessianF32Optional(a, io, hd, pfx, k_orig)) |h32| {
                         h_owned[j] = h32;
                     } else all_h = false;
                 }
+            }
+            // A batch takes all of its Hessians or none, so a gate/up batch missing one runs slice by slice.
+            if (info.split_gate_up and !all_h) {
+                for (w_views, e0..) |w_kn, e| {
+                    const pfx = try slicePrefix(a, info, e);
+                    defer a.free(pfx);
+                    try emitOneLinear(eq, a, io, out, quantizer, writer, pfx, w_kn, k_orig, n_orig, exp_halves, null, hess_dir, o, q_count, snr_sum);
+                }
+                continue;
             }
             var h_views_owned: ?[][]const f32 = null;
             defer if (h_views_owned) |hv| a.free(hv);
@@ -358,8 +404,7 @@ pub fn quantizeStackedExperts(
                 a.free(layers);
             }
             for (layers, 0..) |*layer, j| {
-                const e = e0 + j;
-                const pfx = if (info.proj.len > 0) try std.fmt.allocPrint(a, "{s}.{d}.{s}", .{ info.base, e, info.proj }) else try std.fmt.allocPrint(a, "{s}.{d}", .{ info.base, e });
+                const pfx = try slicePrefix(a, info, e0 + j);
                 defer a.free(pfx);
                 try writeAndLog(out, writer, pfx, layer, null, k_orig, n_orig, exp_halves, q_count, snr_sum);
             }
