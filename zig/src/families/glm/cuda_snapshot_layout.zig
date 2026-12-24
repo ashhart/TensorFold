@@ -25,8 +25,10 @@ pub fn halfOf(cur: []const u1, layers: usize, on: bool) ?u1 {
 pub const Part = walk.Part;
 /// Latent caches a plan carries at most: full GLM-5.3's 78 DSA layers and its MTP layer (GLM-5.3-Flash: 12).
 pub const max_caches = 79;
+/// GLM-5.4's second key sets a plan carries at most, one a looped layer (the release: 28).
+const max_looped = 32;
 pub const Plan = struct {
-    parts: [5 * max_caches + 3]Part = undefined,
+    parts: [5 * max_caches + 3 + max_looped]Part = undefined,
     count: usize = 0,
     len: usize = 0,
     ids: []const u32 = &.{}, // a paged sequence's pages in row order
@@ -120,6 +122,7 @@ pub const Plan = struct {
             if (n > st.capacity) return error.SnapshotShape;
             try p.rows(st, c, st.mtp_caches, st.caches.len, n);
         }
+        if (st.loop) |*k| try p.second(st, c, k, at);
         if (st.mtp_pos_dev < st.arena.buf.ptr or st.mtp_pos_dev - st.arena.buf.ptr > st.arena.buf.len)
             return error.SnapshotShape;
         const end = if (st.table != 0) st.table else st.arena.buf.ptr + st.arena.buf.len; // its table stays its own
@@ -140,6 +143,18 @@ pub const Plan = struct {
         try p.add(st, st.rings[2 * j], ring);
         try p.add(st, st.rings[2 * j + 1], ring);
         try p.addCache(st, x, x.pk, pooled, s.pkBytes(), if (x.pks != 0) x.pks else x.ps);
+    }
+
+    /// GLM-5.4's second key sets, from their own buffer: the rows the pass after `at` reads.
+    fn second(p: *Plan, st: *const State, c: *const Config, k: *const @import("cuda_loop.zig").Keys, at: usize) !void {
+        const len = @TypeOf(k.*).kept(at) * k.row;
+        if (len == 0) return;
+        if (st.table != 0 or st.caches.len < c.loop.prelude + c.loop.body or c.loop.body > p.parts.len - p.count) return error.SnapshotShape;
+        for (0..c.loop.body) |i| {
+            p.parts[p.count] = .{ .live = try k.keptAt(i, st.caches[c.loop.prelude + i].lc, at), .len = len };
+            p.count += 1;
+            p.len = try std.math.add(usize, p.len, len);
+        }
     }
 
     /// A cache's rows: in the arena, or on the sequence's pages, `span` bytes a page (past the store's `shared`).

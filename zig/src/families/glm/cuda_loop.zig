@@ -12,8 +12,10 @@ const weights = @import("cuda_weights.zig");
 
 /// Rows each second key set holds: a prompt chunk's, the window before it and a verify window's rollback, and room.
 pub const key_rows = 2560;
+/// Rows before its own that a row reads of its layer's second key set (the release's window of 128, itself included).
+const reach = 127;
 /// The rows before a pass a rebase keeps: the window its first row reads, and a verify window's rolled back rows.
-const keep_rows = 128 + fw.window_rows;
+const keep_rows = reach + 1 + fw.window_rows;
 /// torch.nn.functional.rms_norm's default epsilon, fp32's own on a bf16 tensor too, which the gate's norm takes.
 pub const gate_eps: f32 = std.math.floatEps(f32);
 
@@ -70,7 +72,7 @@ pub const Keys = struct {
     }
 
     /// Looped layer `i`'s set, a whole number of rows from `lc`, so one token list reaches both.
-    fn at(k: *const Keys, i: usize, lc: u64) !u64 {
+    pub fn at(k: *const Keys, i: usize, lc: u64) !u64 {
         const p = k.buf.ptr + i * stride(k.row);
         const past = @mod(try apart(p, lc), @as(i64, @intCast(k.row)));
         const set = if (past == 0) p else p + (k.row - @as(u64, @intCast(past)));
@@ -79,13 +81,34 @@ pub const Keys = struct {
         return set;
     }
 
+    /// Rows below `pos` a kept state carries of each set: those the row at `pos` reads.
+    pub fn kept(pos: usize) usize {
+        return @min(pos, reach);
+    }
+
+    /// Whether each set still has the rows a state kept at `pos` carries.
+    pub fn holds(k: *const Keys, pos: usize) bool {
+        return pos <= k.end and pos - kept(pos) >= k.base;
+    }
+
+    /// The sets as a restore to `pos` leaves them: the kept rows at the front, whatever the slot held before.
+    pub fn hold(k: *Keys, pos: usize) void {
+        k.base = pos - kept(pos);
+        k.end = pos;
+    }
+
+    /// Where looped layer `i`'s kept rows start. Meaningful bytes only where `holds(pos)`; a sizing plan reads none.
+    pub fn keptAt(k: *const Keys, i: usize, lc: u64, pos: usize) !u64 {
+        return try k.at(i, lc) +% (pos - kept(pos)) * k.row -% k.base * k.row;
+    }
+
     /// Room for `rows` rows at `pos`; when they run past the end, the rows a pass still reads move to the front.
     fn ready(k: *Keys, stream: cuda.Stream, caches: []const dsa_block.Caches, pos: usize, rows: usize) !void {
         if (pos == 0) {
             k.base = 0;
             k.end = 0;
         }
-        if (pos > k.end or pos < k.base or (k.base > 0 and pos - k.base < 127)) return error.LoopKeysMissing;
+        if (pos > k.end or pos < k.base or (k.base > 0 and pos - k.base < reach)) return error.LoopKeysMissing;
         if (rows > key_rows - keep_rows) return error.BadWindow;
         if (pos + rows > k.base + key_rows) {
             const nb = pos - keep_rows; // past key_rows, so past keep_rows
@@ -237,6 +260,21 @@ test "GLM-5.4 config: each looped layer finds its indexed layer's picks, seven l
     try std.testing.expectEqual(@as(usize, 0), group(&c, 29));
     try std.testing.expectEqual(@as(usize, 1), group(&c, 30));
     try std.testing.expectEqual(@as(usize, 6), group(&c, 53));
+}
+
+test "GLM-5.4 config: a kept state's second keys are the 127 rows before it, and a restore finds them at the front" {
+    const row = 1152;
+    var k: Keys = .{ .buf = .{ .ptr = 0x7000000, .len = 28 * Keys.stride(row), .d = undefined }, .row = row };
+    k.base = 1000;
+    k.end = 3000;
+    try std.testing.expect(k.holds(3000) and k.holds(1127) and !k.holds(1126) and !k.holds(3001));
+    const lc = 0x500100;
+    try std.testing.expectEqual(try k.at(3, lc) + (3000 - 127 - 1000) * row, try k.keptAt(3, lc, 3000));
+    k.hold(3000);
+    try std.testing.expectEqual(try k.at(3, lc), try k.keptAt(3, lc, 3000));
+    try std.testing.expect(k.holds(3000) and k.base == 2873 and k.end == 3000);
+    k.hold(60); // a short prompt keeps every row it has
+    try std.testing.expect(Keys.kept(60) == 60 and k.base == 0 and k.holds(60) and k.holds(0));
 }
 
 test "GLM-5.4 config: a second key set lies whole rows from its first cache, either side, and inside its own bytes" {

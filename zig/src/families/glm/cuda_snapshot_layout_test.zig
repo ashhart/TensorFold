@@ -265,3 +265,36 @@ test "GLM snapshots: TF_GLM_KEPT_SLOT defaults on, parses strictly and every ran
     try t.expectEqual(@as(u32, 33), all[0].layout);
     try t.expectEqual(ranks.Mismatch{ .field = .kept_slot, .rank = 1 }, ranks.mismatch(&all).?);
 }
+
+test "GLM-5.4: a plan carries each looped layer's second keys, 127 rows of them, from where the ring has them" {
+    var d = Fake.driver();
+    var layers: [4]weights.Layer = undefined;
+    for (&layers) |*l| l.mixer = .{ .mla = undefined };
+    var w: weights.Weights = undefined;
+    w.config = .{ .layers = 4, .rope = 64, .kpool = 1, .dsa = true, .loop = .{ .prelude = 1, .body = 2, .coda = 1 } };
+    w.share = try shard.Share.of(&w.config, 0, 1);
+    w.layers = &layers;
+    var st = try state.State.init(t.allocator, &d, &w, 4096);
+    defer st.deinit();
+    const k = &st.loop.?;
+    k.end = 2400;
+    const plan = try layout.Plan.withHalf(&st, &w.config, 2300, null, 0, null);
+    const mine = plan.parts[plan.count - 3 .. plan.count - 1]; // the MTP words come last
+    for (mine, 0..) |p, i| {
+        try t.expectEqual(@as(usize, 127 * 1152), p.len);
+        try t.expectEqual(try k.keptAt(i, st.caches[1 + i].lc, 2300), p.live);
+        try t.expect(p.live >= k.buf.ptr and p.live + p.len <= k.buf.ptr + k.buf.len);
+    }
+    // a restore into a slot whose ring had moved: the same bytes in the same order, at the front
+    k.base = 1800;
+    k.hold(2300);
+    try t.expectEqual(try k.at(1, st.caches[2].lc), try k.keptAt(1, st.caches[2].lc, 2300));
+    const back = try layout.Plan.initFor(&st, &w.config, 2300, null, 0, st.cur);
+    try t.expectEqual(plan.len, back.len);
+    try t.expectEqual(plan.count, back.count);
+    try t.expectEqual(plan.parts[plan.count - 2].len, back.parts[back.count - 2].len);
+    // the keys go with the small bytes a resident cut copies: the slot's ring moves on without it
+    const split = try layout.Plan.residentFor(&st, &w.config, 2300, null, 0, st.cur);
+    try t.expectEqual(back.parts[back.count - 2], split.small.parts[split.small.count - 2]);
+    try t.expectEqual(back.len, split.small.len + split.latent.len);
+}
