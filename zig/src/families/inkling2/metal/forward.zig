@@ -61,7 +61,25 @@ pub const Options = struct {
     taps: ?state.Ref = null,
     images: []const ImageRows = &.{},
     profile: ?*prof.Profiler = null,
+
+    // Verify sets all, queue sets decode. A queued prompt tail may set neither, even when it is one row.
+    fn parallelRanks(o: *const Options, rows: usize, tensor_units: bool) bool {
+        return rows == 1 and tensor_units and !o.prompt and (o.decode or o.all);
+    }
 };
+
+test "only one-row M5 decode and verify spread gate ranks across two SIMD groups" {
+    const verify: Options = .{ .all = true };
+    const queue: Options = .{ .decode = true };
+    const prompt: Options = .{ .prompt = true };
+    const chunk: Options = .{};
+    try std.testing.expect(verify.parallelRanks(1, true));
+    try std.testing.expect(queue.parallelRanks(1, true));
+    try std.testing.expect(!verify.parallelRanks(1, false));
+    try std.testing.expect(!verify.parallelRanks(2, true));
+    try std.testing.expect(!prompt.parallelRanks(1, true));
+    try std.testing.expect(!chunk.parallelRanks(1, true));
+}
 
 pub const FinalPlan = @import("forward_final.zig").Plan;
 pub const finalPlan = @import("forward_final.zig").plan;
@@ -91,12 +109,12 @@ pub fn messageRow(s: *state.Scratch, core: usize, role: usize, i: usize) Ref {
 }
 
 /// One controller over every row: m's rows are a token's message entries apart; the bits equal per-row `loop.gates`.
-pub fn gates(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, h: Ref, msg: Ref, c: model_file.Controller, out: Ref, rows: usize) !void {
+pub fn gates(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, h: Ref, msg: Ref, c: model_file.Controller, out: Ref, rows: usize, single_rank: bool) !void {
     const stride: u32 = state.message_entries * state.hidden;
     switch (explain.reportGate(rows, m.loop.gates_mma != null)) {
         .mma => return loop.gatesRows(&m.loop, e, l(h), l(msg), stride, l(r(c.down)), l(r(c.forget)), l(r(c.gain)), l(out), @intCast(rows)),
         .scalar => {
-            for (0..rows) |_| loop.encodeGates(mtl.ComputeEncoder, &m.loop, e, l(h), l(msg), l(r(c.down)), l(r(c.forget)), l(r(c.gain)), l(out), 1, m.serial_chains);
+            loop.encodeGates(mtl.ComputeEncoder, &m.loop, e, l(h), l(msg), l(r(c.down)), l(r(c.forget)), l(r(c.gain)), l(out), 1, single_rank);
             return;
         },
         .split => {},
@@ -166,7 +184,7 @@ pub fn bankAndReset(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, r
     e.barrier();
 }
 
-pub fn prepareAttentionInputs(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, v: *const layer_plan.Visit, rows: usize, pre_fused: bool, pre_fused_norm: bool) !void {
+pub fn prepareAttentionInputs(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, v: *const layer_plan.Visit, rows: usize, pre_fused: bool, pre_fused_norm: bool, single_rank: bool) !void {
     const lp = m.weight_plan.at(v.layer);
     const w = &m.weights.layers[v.layer];
     if (v.layer == 0) {
@@ -190,7 +208,7 @@ pub fn prepareAttentionInputs(m: *const Model, e: mtl.ComputeEncoder, s: *state.
         if (rows == 1 and m.fewer_launches) {
             loop.gatesDecode(&m.loop, e, &roles, true);
         } else if (rows == 1 or (m.loop.gates_mma != null and rows >= loop.mma_rows)) {
-            for (controllers[0..3], 0..) |c, role| try gates(m, e, s, arRow(s, if (lp.kind == .local) 0 else role, rows, 0, false), messageRow(s, core, role, 0), c, arRow(s, role, rows, 0, true), rows);
+            for (controllers[0..3], 0..) |c, role| try gates(m, e, s, arRow(s, if (lp.kind == .local) 0 else role, rows, 0, false), messageRow(s, core, role, 0), c, arRow(s, role, rows, 0, true), rows, single_rank);
         } else {
             explain.reportRoles(rows, roles.len);
             loop.gatesEach(&m.loop, e, &roles, @intCast(rows), state.message_entries * state.hidden);
@@ -323,12 +341,14 @@ pub fn runShared(m: *const Model, s: *state.Scratch, segments: []const Segment, 
         for (options.images) |im| copyBf16(m, e, at(im.buf, im.off), at(s.p, im.row * state.hidden * 2), im.rows * state.hidden);
     }
     e.barrier();
+    // The original gate assigns one ordered dot to each of 64 threads. Keep the router's chain choice separate.
+    const single_rank = m.serial_chains or options.parallelRanks(rows, m.attention.units);
     for (visits, 0..) |*v, vi| {
         const prev_fused = vi > 0 and canPreFuse(v);
         const prev_fused_norm = vi > 0 and canPreFuseNorm(&m.weight_plan, v);
         const next_v: ?*const layer_plan.Visit = if (vi + 1 < visits.len) &visits[vi + 1] else null;
         try visit_impl.transition(m, s, segments, use_fused_conv, trace, &scope, &e, .attention, vi);
-        try visit_impl.visit(m, &e, s, v, prev_fused, prev_fused_norm, next_v, final.work_rows, segments, seg_meta[0..segments.len], rows, options.taps, options.meta, options.decode, options.prompt, trace, &scope, vi);
+        try visit_impl.visit(m, &e, s, v, prev_fused, prev_fused_norm, next_v, final.work_rows, segments, seg_meta[0..segments.len], rows, options.taps, options.meta, options.decode, options.prompt, single_rank, trace, &scope, vi);
         if (trace == null and commit.pieceBoundary(vi, visits.len, m.commit_visits)) {
             try commit.submit(mtl, &committed, &cb, &e, m.queue, true);
             for (segments) |seg| if (seg.cache.pending != null) {
@@ -391,7 +411,7 @@ pub fn serialVisitPreAttn(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scra
     }
     if (v.pass > 1 and v.layer == 6) bankAndReset(m, e, s, 1);
     if (v.layer != 0 and !prev_fused) widen(m, e, at(s.p, 0), at(s.partial, 0), state.hidden);
-    try prepareAttentionInputs(m, e, s, v, 1, prev_fused, false);
+    try prepareAttentionInputs(m, e, s, v, 1, prev_fused, false, m.serial_chains);
 }
 
 /// Single-row attention stage for the CPU-affine4 serial reference.
@@ -411,7 +431,7 @@ pub fn serialVisitPostAttn(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scr
     forward_attention.staticPostConv(m, e, s, cache, v.cache_slot, 2, at(s.attn_dense, 0), w.attn_conv, at(s.attn_conv, 0), 0, 1, false);
     glue.attnPartialAr(&m.glue, e, at(s.p, 0), at(s.attn_conv, 0), at(s.blocks, 0), at(s.block_inv_rms, 0), at(s.partial, 0), r(m.weights.mlp_queries[v.layer]), at(s.mlp_ar, 0), 1, lp.mlp_sources, if (lp.boundary) lp.blocks_in + 1 else 0);
     if (v.hasMessages()) {
-        try gates(m, e, s, at(s.mlp_ar, 0), messageRow(s, v.layer - 6, 3, 0), w.controllers.?[3], at(s.mlp_gated, 0), 1);
+        try gates(m, e, s, at(s.mlp_ar, 0), messageRow(s, v.layer - 6, 3, 0), w.controllers.?[3], at(s.mlp_gated, 0), 1, m.serial_chains);
         norm(m, e, at(s.mlp_gated, 0), w.mlp_norm, at(s.mlp_normed, 0), 1);
     } else norm(m, e, at(s.mlp_ar, 0), w.mlp_norm, at(s.mlp_normed, 0), 1);
     glue.router(&m.glue, e, at(s.mlp_normed, 0), r(w.router_weight), r(w.router_bias), at(s.route_ids, 0), at(s.route_weights, 0), 1);
