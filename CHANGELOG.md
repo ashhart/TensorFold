@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- perf(deepseek_v41,metal): add Wave 12B1 bit-exact shift-only FP4 unpack, shared w2 overlap, and prompt-cache snapshot speedups (\#11674).
+
 - feat(lanes): add greedy tail pattern extrapolation with DFlash-2 draft skip (#11401). Thanks to @tjm8874.
 
 - Qwen vision CUDA: retire approximate `TF_QWEN_VISION_TC_ATTN` TensorCore attention path and restore direct raw-pinned `qwen_vision.cu` build (#11657)
