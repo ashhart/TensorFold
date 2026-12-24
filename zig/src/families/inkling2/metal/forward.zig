@@ -38,6 +38,8 @@ pub const encodeVisitProjections = projection.encodeVisitProjections;
 
 pub const Ref = state.Ref;
 pub const RowMeta = attention.RowMeta;
+/// Non-null only for a synchronous prompt chunk. Its pipeline belongs to the backend, never decode scratch.
+pub const Prompt = struct { wide_raw: ?mtl.Pipeline = null };
 pub const Draw = sample.Draw;
 pub const DrawMode = sample.DrawMode;
 pub const drawMode = sample.drawMode;
@@ -50,7 +52,7 @@ pub const SegMeta = struct { is_tree: bool = false, max_depth: u32 = 0 };
 pub const ImageRows = struct { row: u32, rows: u32, buf: mtl.Buffer, off: usize = 0 };
 pub const Options = struct {
     all: bool = false,
-    prompt: bool = false,
+    prompt: ?*const Prompt = null,
     decode: bool = false,
     logits: bool = true,
     ids: ?Ref = null,
@@ -401,7 +403,7 @@ pub fn serialVisitAttend(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scrat
     var enc = e;
     var scope: prof.Profiler.Scope = .{ .encoder = enc };
     conv.declareConvResources(enc, s, &segs);
-    try visit_impl.attendSegments(m, &enc, s, v, &segs, &meta, null, false, false, null, &scope, 0);
+    try visit_impl.attendSegments(m, &enc, s, v, &segs, &meta, null, false, null, null, &scope, 0);
 }
 
 /// Single-row post-attention conv, residual, router, MoE, and loop stage for the CPU-affine4 serial reference.

@@ -49,6 +49,10 @@ pub fn launchOf(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch,
         const raw = @import("inkling2_metal").vision;
         return .{ .decl = d, .function = fun, .here = try tf.frags.source(device, a, raw), .pre_m5 = try preM5(a, "", raw) };
     }
+    if (std.mem.startsWith(u8, d.name, wide_prompt)) {
+        if (!assemble) return @as(Launch, undefined);
+        return .{ .decl = d, .function = fun, .here = @import("inkling2_metal").prompt_m5_raw1k, .pre_m5 = "" };
+    }
     if (std.mem.startsWith(u8, d.name, "metal inkling2 dspark_units ")) {
         if (!assemble) return @as(Launch, undefined);
         return .{ .decl = d, .function = fun, .here = @import("inkling2_metal").inkling2_dspark_units, .pre_m5 = "" };
@@ -176,4 +180,12 @@ pub fn launchOf(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch,
         return .{ .decl = d, .function = fun, .here = text_d3, .pre_m5 = text_d3 };
     }
     return null;
+}
+
+const wide_prompt = "metal inkling2 prompt m5 wide depth ";
+
+pub fn inklingUnitsOnly(name: []const u8) bool {
+    return std.mem.startsWith(u8, name, "metal inkling2 units ") or
+        std.mem.startsWith(u8, name, "metal inkling2 dspark_units ") or
+        std.mem.startsWith(u8, name, wide_prompt);
 }

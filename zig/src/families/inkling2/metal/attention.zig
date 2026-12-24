@@ -12,6 +12,16 @@ pub const Cache = struct { k: Ref, v: Ref };
 pub const BatchedCache = struct { k: Ref, v: Ref, row0: i32, n: i32, p0: i32, ring: u32 };
 pub const RowMeta = struct { pos: Ref, seg_of: Ref, segs: Ref, prompt_segs: ?Ref = null };
 
+/// Separate library: neither the M5 prompt/decode library nor its pre-M5 variant contains this kernel.
+pub fn loadWidePrompt(device: mtl.Device) !mtl.Pipeline {
+    const lib = try mtl.Library.fromSource(device, src.prompt_m5_raw1k, mtl.CompileOptions.mlx());
+    defer lib.deinit();
+    const pipe = try mtl.Pipeline.init(device, lib, "tf_ink2_attn_prompt_m5_raw1k", false);
+    errdefer pipe.deinit();
+    if (pipe.maxThreads() < planning.prompt_threads) return error.AttentionThreads;
+    return pipe;
+}
+
 pub const Kernels = struct {
     scalar_lib: mtl.Library,
     prompt_lib: mtl.Library,

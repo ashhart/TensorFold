@@ -26,7 +26,20 @@ pub fn feedChunk(self: anytype, cache: *st.Cache, ids: []const u32, stream: ?*la
     if (capture) _ = self.nextTapGeneration();
     const taps: ?st.Ref = if (capture) .{ .buf = s.taps.? } else null;
     const rows_of: []const fwd.ImageRows = if (pictures) |p| p.chunk(base, base + end) else &.{};
-    try fwd.run(self.model, s, cache, ids[0..end], .{ .taps = taps, .images = rows_of, .prompt = true });
+    var prompt: fwd.Prompt = .{};
+    if (end > 512 and end <= 1024 and base + end <= 65536 and self.model.attention.units and self.model.experts.units != null) {
+        // Compile at most once, before opening a command encoder and only for original global visits.
+        if (self.wide_raw == null) {
+            const plan = &self.model.weight_plan;
+            for (plan.layers[0..plan.n]) |layer| {
+                if (layer.kind != .global or (layer.precision != .nvfp4 and layer.precision != .mxfp8)) continue;
+                self.wide_raw = try @import("attention.zig").loadWidePrompt(self.model.device);
+                break;
+            }
+        }
+        prompt.wide_raw = self.wide_raw;
+    }
+    try fwd.run(self.model, s, cache, ids[0..end], .{ .taps = taps, .images = rows_of, .prompt = &prompt });
     if (capture) {
         const rows = end;
         if (self.sink) |k| try k.take(k.ptr, stream.?, .{

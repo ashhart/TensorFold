@@ -34,6 +34,7 @@ pub const Metal = struct {
     options: Options,
     scratch: st.Scratch,
     prompt: st.Scratch,
+    wide_raw: ?mtl.Pipeline = null,
     caches: std.AutoHashMapUnmanaged(*lanes.Stream, *st.Cache) = .empty,
     held: u64 = 0,
     room: ?Room = null,
@@ -88,6 +89,7 @@ pub const Metal = struct {
         self.caches.deinit(self.gpa);
         self.scratch.deinit();
         self.prompt.deinit();
+        if (self.wide_raw) |pipe| pipe.deinit();
         self.gpa.free(self.values);
         self.gpa.destroy(self);
     }
