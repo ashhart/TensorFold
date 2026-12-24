@@ -63,6 +63,7 @@ pub const boot = impl.boot;
 pub const pocket = impl.pocket;
 pub const calib = impl.calib;
 pub const exl3_lane = impl.exl3_lane;
+pub const exl3_exact_dense = impl.exl3_exact_dense;
 pub const experts_exl3 = impl.experts_exl3;
 pub const weights_exl3 = impl.weights_exl3;
 pub const moe_exl3 = impl.moe_exl3;

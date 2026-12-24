@@ -11,6 +11,7 @@ const xe = @import("experts_exl3.zig");
 const reglean = @import("exl3_reglean.zig");
 const glue = @import("glue.zig");
 const x3_dec = @import("exl3_decode_lane.zig");
+pub const exact_dense = @import("exl3_exact_dense.zig");
 
 pub const Mode = x3_to.Mode;
 
@@ -41,6 +42,8 @@ pub const LoadOptions = struct {
     reglean: bool = false,
     /// TF_EXL3_FAST_DECODE: compensated-TwoSum mul1 SWAR 1-8-row decode; default on; =0 exact.
     fast_decode: bool = true,
+    /// TF_DSV41_EXL3_EXACT: decode's dense mcg sums on the tensor units in the default walk's bits (default off).
+    exact: bool = false,
 };
 
 pub const Pipes = struct {
@@ -51,6 +54,8 @@ pub const Pipes = struct {
     tensorops: ?x3_to.Pipelines = null,
     tensorops_moe: ?x3_to_moe.Pipelines = null,
     fast_decode: ?x3_fd.Pipelines = null,
+    /// the opt-in bit-exact tensor-unit lane with its copies and column norms; null leaves every launch as it was
+    exact: ?exact_dense.Lane = null,
 
     pub fn load(device: mtl.Device) !Pipes {
         return loadWith(device, .{});
@@ -103,10 +108,12 @@ pub const Pipes = struct {
             };
         }
         errdefer if (fd) |*q| q.deinit();
-        return .{ .proj = rows, .gate_up = pair, .experts = ex_p, .fast = fp, .tensorops = to, .tensorops_moe = tom, .fast_decode = fd };
+        const xl: ?exact_dense.Lane = if (opts.exact) try exact_dense.Lane.load(device, &rows) else null;
+        return .{ .proj = rows, .gate_up = pair, .experts = ex_p, .fast = fp, .tensorops = to, .tensorops_moe = tom, .fast_decode = fd, .exact = xl };
     }
 
     pub fn deinit(p: *Pipes) void {
+        if (p.exact) |*l| l.deinit();
         if (p.fast) |*fp| fp.deinit();
         if (p.tensorops_moe) |*tp| tp.deinit();
         if (p.tensorops) |*tp| tp.deinit();
@@ -137,7 +144,7 @@ pub fn canFastExperts(t: xe.Tables, hidden: u32, expert_width: u32, topk: u32, r
 }
 
 /// Each linear's K x N of an EXL3 pack: the kernels decode whole 128-value Hadamard blocks on both sides.
-fn shapes(c: *const Config, out: *[11][2]usize) []const [2]usize {
+pub fn shapes(c: *const Config, out: *[11][2]usize) []const [2]usize {
     const kg = @as(usize, c.heads) / c.o_groups * c.head_dim;
     out[0..10].* = .{
         .{ c.hidden, c.q_lora },                          .{ c.hidden, c.head_dim },
