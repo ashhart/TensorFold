@@ -85,5 +85,61 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             a.add(s.ys);
             try cuda.launch.launch(self.k.gdn_prompt.?, .{ .grid = .{ .x = h.nv, .y = 4 }, .block = .{ .x = 512 } }, self.stream, &a);
         }
+
+        /// Chunked-WY TF32 Tensor-Core GDN prefill tiled in 1024-row (C = 32 x 32 chunks) scratch slabs.
+        pub fn wy(self: anytype, gq: u64, gk: u64, gv: u64, ggb: u64, state: u64, state_out: u64, rows: usize, ys: u64) !void {
+            const wy_mod = @import("cuda_gdn_wy.zig");
+            const w = &self.k.gdn_wy.?;
+            const slab_max: usize = @as(usize, w.max_chunks) * wy_mod.chunk;
+            const dst_state: u64 = if (state_out != 0) state_out else state;
+            const base: u64 = w.scratch.ptr;
+            var r0: usize = 0;
+            while (r0 < rows) : (r0 += slab_max) {
+                const slab_rows = @min(rows - r0, slab_max);
+                const nc: u32 = wy_mod.nChunks(slab_rows);
+                const hdr: usize = @as(usize, nc) * wy_mod.nv;
+                const w_buf = base;
+                const u_buf = w_buf + hdr * wy_mod.chunk * wy_mod.dk * 4;
+                const m_buf = u_buf + hdr * wy_mod.chunk * wy_mod.dk * 4;
+                const g_buf = m_buf + hdr * wy_mod.chunk * wy_mod.chunk * 4;
+                const gend_buf = g_buf + hdr * wy_mod.chunk * 4;
+
+                const qn_off = gq + r0 * wy_mod.nk * wy_mod.dk * 4;
+                const kn_off = gk + r0 * wy_mod.nk * wy_mod.dk * 4;
+                const v_off = gv + r0 * wy_mod.nv * wy_mod.dv * 4;
+                const gb_off = ggb + r0 * wy_mod.nv * 2 * 4;
+                const ys_off = ys + r0 * wy_mod.nv * wy_mod.dv * 4;
+                const cur_in: u64 = if (r0 == 0) state else dst_state;
+
+                var p: cuda.Args = .{};
+                p.add(qn_off);
+                p.add(kn_off);
+                p.add(v_off);
+                p.add(gb_off);
+                p.add(w_buf);
+                p.add(u_buf);
+                p.add(m_buf);
+                p.add(g_buf);
+                p.add(gend_buf);
+                p.add(cint(nc));
+                p.add(cint(slab_rows));
+                try cuda.launch.launch(w.prep, .{ .pdl = self.k.pdl, .grid = .{ .x = nc, .y = wy_mod.nv }, .block = .{ .x = 256 } }, self.stream, &p);
+
+                var rc: cuda.Args = .{};
+                rc.add(qn_off);
+                rc.add(kn_off);
+                rc.add(g_buf);
+                rc.add(gend_buf);
+                rc.add(w_buf);
+                rc.add(u_buf);
+                rc.add(m_buf);
+                rc.add(cur_in);
+                rc.add(ys_off);
+                rc.add(dst_state);
+                rc.add(cint(nc));
+                rc.add(cint(slab_rows));
+                try cuda.launch.launch(w.recur, .{ .pdl = self.k.pdl, .grid = .{ .x = wy_mod.nv, .y = wy_mod.dv / wy_mod.dv_tile }, .block = .{ .x = 64 } }, self.stream, &rc);
+            }
+        }
     };
 }

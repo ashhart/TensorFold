@@ -538,7 +538,6 @@ test "rmsnorm block is the next power of two at or above the group" {
     try std.testing.expectEqual(@as(usize, 4096), rmsBlock(2560));
     try std.testing.expectEqual(@as(usize, 16384), rmsBlock(10240));
 }
-
 pub const fn_back = @import("cuda_fn_back.zig");
 pub const gradient_gate = @import("cuda_gradient_gate.zig");
 test {

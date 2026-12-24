@@ -11,8 +11,7 @@
 #define GDN_WY_DV 128      // value dim
 #define GDN_WY_DV_TILE 16  // Kernel 2 value-dim slice: grid y = DV / DV_TILE = 8 -> 256 CTAs
 #define GDN_WY_TILE_STRIDE 132 // 128 + 4: kills the 32-way row alias on sK/sK Q/sSt
-#define GDN_WY_SUC_STRIDE 20   // dv_tile + 4: sUc dv columns (16 rows of dv + 4 pad; old stride 32 aliased
-                               // the mma B reads 4-8 way)
+#define GDN_WY_SUC_STRIDE 20   // dv_tile + 4: pad sUc columns to avoid MMA B-read bank conflicts.
 #define GDN_WY_ST_STRIDE 36    // C + 4: sT columns
 
 static __device__ __forceinline__ float gdn_wy_bf(float x) { return __bfloat162float(__float2bfloat16_rn(x)); }
@@ -59,7 +58,7 @@ extern "C" __global__ void __launch_bounds__(256) fn_gdn_wy_prep(
     for (int i = t; i < C * dk; i += 256) {
         const int s = i >> 7, cc = i & (dk - 1);
         sK[s][cc] = (s < L) ? K[(size_t)s * nk * dk + cc] : 0.0f; // tail-chunk guard: rows >= L never read
-        sQ[s][cc] = (s < L) ? Q[(size_t)s * nk * dk + cc] : 0.0f; // (the lead's OOB catch: kn ends at rows)
+        sQ[s][cc] = (s < L) ? Q[(size_t)s * nk * dk + cc] : 0.0f; // query tail rows are not read
     }
 
     // ---- (1) raw log decay and beta of the chunk's rows ----

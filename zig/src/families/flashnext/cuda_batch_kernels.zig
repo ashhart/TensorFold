@@ -38,6 +38,37 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             }
         };
 
+        /// Opt-in chunked-WY TF32 Tensor-Core GDN prefill module and fixed 32-chunk (1024-row) scratch slab.
+        pub const GdnWy = struct {
+            pub const slab_rows: usize = 1024;
+            mod: cuda.Module,
+            prep: cuda.Function,
+            recur: cuda.Function,
+            scratch: cuda.DeviceBuffer,
+            max_chunks: u32,
+
+            pub fn load(d: *const cuda.Driver) !GdnWy {
+                const wy_mod = @import("cuda_gdn_wy.zig");
+                var mod = try cuda.Module.load(d, cuda.kernels.flashnext_gdn_wy);
+                errdefer mod.unload();
+                const prep = try mod.function(wy_mod.prep_symbol);
+                const recur = try mod.function(wy_mod.recur_symbol);
+                const scratch = try cuda.DeviceBuffer.alloc(d, wy_mod.scratchBytes(slab_rows));
+                return .{
+                    .mod = mod,
+                    .prep = prep,
+                    .recur = recur,
+                    .scratch = scratch,
+                    .max_chunks = wy_mod.nChunks(slab_rows),
+                };
+            }
+
+            pub fn deinit(w: *GdnWy) void {
+                w.scratch.free();
+                w.mod.unload();
+            }
+        };
+
         /// Resolved once with the other kernel forms; malformed values were refused during startup.
         fn routedPlan() bool {
             return @import("sys").environment.read(bool, "TF_FLASHNEXT_ROUTED_PLAN", false) catch false;
@@ -66,6 +97,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         pub const Forms = struct {
             gdn_fused: bool = true, // TF_FLASHNEXT_GDN_FUSED
             gdn_vsplit: bool = false, // TF_FLASHNEXT_GDN_VSPLIT
+            gdn_wy: bool = false, // TF_FLASHNEXT_GDN_WY
             routed_plan: bool = false, // TF_FLASHNEXT_ROUTED_PLAN
             gdn_chain_tpr: bool = false, // TF_FLASHNEXT_GDN_CHAIN_TPR
             hc_fuse: bool = true, // TF_FLASHNEXT_HC_FUSE
@@ -80,6 +112,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 return .{
                     .gdn_fused = @import("cuda_gdn_fused.zig").NS(S).on(),
                     .gdn_vsplit = @import("sys").environment.read(bool, "TF_FLASHNEXT_GDN_VSPLIT", false) catch false,
+                    .gdn_wy = @import("sys").environment.read(bool, "TF_FLASHNEXT_GDN_WY", false) catch false,
                     .routed_plan = routedPlan(),
                     .gdn_chain_tpr = @import("cuda_gdn.zig").NS(S).chainTpr(),
                     .hc_fuse = @import("cuda_batch_hc.zig").NS(S).on(),
@@ -148,6 +181,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             expert_tile: ?cuda.experts_tile.Tile = null,
             /// Opt-in parallel-V bit-exact GDN prefill chain (TF_FLASHNEXT_GDN_VSPLIT=1, Qwen4-35B-A3B).
             gdn_vsplit: ?GdnVsplit = null,
+            /// Opt-in chunked-WY TF32 Tensor-Core GDN prefill (TF_FLASHNEXT_GDN_WY=1, Qwen4-35B-A3B).
+            gdn_wy: ?GdnWy = null,
             /// The DeltaNet kernels for the whole layer's heads and for a rank's half under the head split (gdnSet).
             gdn: Gdn,
             gdn_h8: Gdn,
@@ -190,6 +225,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 k.tfq5_grouped = null;
                 k.expert_tile = null;
                 k.gdn_vsplit = null;
+                k.gdn_wy = null;
                 k.native_group = null;
                 k.gdn_prompt = null;
                 k.qmm = try cuda.Module.load(d, cuda.kernels.qmm);
@@ -232,6 +268,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 errdefer if (k.expert_tile) |*tile| tile.unload();
                 if (k.forms.gdn_vsplit and flashnext_geom.isQwen4Moe(S)) k.gdn_vsplit = try GdnVsplit.load(d);
                 errdefer if (k.gdn_vsplit) |*v| v.deinit();
+                if (k.forms.gdn_wy and flashnext_geom.isQwen4Moe(S) and cap >= 80) k.gdn_wy = try GdnWy.load(d);
+                errdefer if (k.gdn_wy) |*w| w.deinit();
                 k.sum = try k.batch.function("fn_sum_slices");
                 k.moe_sum = try k.batch.function("fn_moe_sum");
                 k.copy_cols = try k.batch.function("fn_copy_cols");
@@ -332,6 +370,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 if (k.tfq5) |*t| t.unload();
                 if (k.tfq3) |*t| t.unload();
                 if (k.gdn_vsplit) |*v| v.deinit();
+                if (k.gdn_wy) |*w| w.deinit();
                 if (k.expert_tile) |*tile| tile.unload();
                 if (k.bf16) |*b| b.unload();
                 k.fp8.unload();

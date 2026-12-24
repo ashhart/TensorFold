@@ -256,7 +256,7 @@ pub const kernels = [_]Kernel{
     .{ .name = "inkling2_dflash2", .src = "inkling2/dflash2", .flags = glue }, // Mini's external DFlash2 block, attention and selector
     .{ .name = "flashnext_dflash2", .flags = glue }, // Flash Next (Qwen4-35B-A3B) external DFlash2 block, attention and selector
     .{ .name = "flashnext_gdn_vsplit", .flags = glue, .min_sm = 80 }, // parallel-V bit-exact GDN prefill chain (fn_gdn_chain_v8)
-    .{ .name = "flashnext_gdn_wy", .flags = &.{"-O3"}, .min_sm = 80 }, // chunked-WY TF32 Tensor-Core GDN prefill (fn_gdn_wy_prep, fn_gdn_wy_recur)
+    .{ .name = "flashnext_gdn_wy", .flags = &.{"-O3"}, .min_sm = 80 }, // opt-in TF32 GDN prefill
     .{ .name = "ricursive_dflash2_attn", .flags = glue, .min_sm = 80 }, // ours: Ripple's DFlash2 draft attention (split over keys, merged) and top-32
     .{ .name = "ricursive", .flags = glue }, // ours: Ripple's glue (embed, add-norms, output gate, FFN activation), glue.metal step for step
     .{ .name = "ricursive_prep", .flags = glue }, // ours: Ripple's attention prep (q/k head norms, RoPE, K and V into rings or pages)
