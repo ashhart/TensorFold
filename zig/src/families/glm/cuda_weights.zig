@@ -20,9 +20,9 @@ const mul1 = @import("cuda_mul1_load.zig");
 const glue = @import("cuda_glue.zig");
 const tfq6 = @import("cuda_tfq6.zig");
 const Tensor = core.checkpoint.Tensor;
-/// Tensor names' prefix: GLM-5.3-Flash's text model in its multimodal checkpoint, or full GLM-5.3's.
+/// Tensor names' prefix: a text model in its multimodal checkpoint (GLM-5.3-Flash, GLM-5.4), or full GLM-5.3's.
 pub fn prefixOf(c: *const cfg.Config) []const u8 {
-    return if (c.dsa) "model." else "model.language_model.";
+    return if (c.dsa and c.loop.body == 0) "model." else "model.language_model.";
 }
 /// A hyper-connection site: fn bf16 [s (s + 2)][s d], base and scale widened to fp32.
 pub const Hc = struct { fn_w: u64, base: u64, scale: u64 };

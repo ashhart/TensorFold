@@ -65,6 +65,7 @@ pub const Config = struct {
     mtp: u32 = 1,
     shares: u32 = 0, // the shares every rank count sums in (full GLM-5.3: 3; 0: one a rank, as GLM-5.3-Flash)
     dsa: bool = false, // full GLM-5.3 (glm_moe_dsa): every layer MLA, a plain residual (hc 1), no KDA, SwiGLU unclamped
+    loop: @import("config_loop.zig").Loop = .{}, // GLM-5.4: its middle layers run twice (no body: every layer once)
     tp: u32 = 1, // tensor parallel: the Macs splitting the attention heads
     tp_rank: u32 = 0,
     eos: [3]u32 = .{ 154820, 154827, 154829 },

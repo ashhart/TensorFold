@@ -96,8 +96,8 @@ pub fn plan(l: loop_config.Loop, shared: anytype) Error!Plan {
 }
 
 /// The plan of a parsed GLM-5.4 checkpoint.
-pub fn fromConfig(c: loop_config.Config) Error!Plan {
-    return plan(c.loop, c.text.shared);
+pub fn fromConfig(c: @import("config.zig").Config) Error!Plan {
+    return plan(c.loop, c.shared);
 }
 
 /// Refuses a plan off the loop rules: layers, full banks, rings on later passes only, and each run's top-k source.
@@ -163,7 +163,7 @@ test "GLM-5.4 CUDA loop: the released config.json plans 106 runs that keep the l
     var problem: @import("config_fields").Problem = .{};
     const c = try loop_config.parse(t.allocator, @embedFile("glm54_config_fixture.json"), &problem);
     const p = try fromConfig(c);
-    try check(&p, c.loop, c.text.shared);
+    try check(&p, c.loop, c.shared);
     try t.expectEqual(@as(u32, 106), p.len);
     try t.expectEqual(@as(u32, 28), p.rings);
 }
