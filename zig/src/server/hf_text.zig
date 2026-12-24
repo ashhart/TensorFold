@@ -239,10 +239,7 @@ pub const HfText = struct {
 
     /// The tokens ``add_special_tokens`` adds, each an id this tokenizer has (hf_post_processor.zig).
     fn readPostProcessor(t: *HfText, io: std.Io, a: Allocator, dir: []const u8) !void {
-        const doc = readJson(io, a, dir, "tokenizer.json");
-        if (doc != .object) return;
-        const pp = doc.object.get("post_processor") orelse return;
-        const around = try @import("hf_post_processor.zig").read(a, pp, t.tok.id_to_token.tokens.items.len);
+        const around = try files.postProcessor(io, t.gpa, a, dir, t.tok.id_to_token.tokens.items.len);
         t.prefix = around.prefix.items;
         t.suffix = around.suffix.items;
     }
