@@ -283,6 +283,8 @@ pub const MappedFile = struct {
     pub const FirstTouchReport = first_touch.Report;
 
     pub fn open(path: [*:0]const u8) !MappedFile {
+        const mapping = @import("profile").boot_profile.span(.weights_map);
+        defer mapping.end();
         const fd = platform.c.open(path, .{ .ACCMODE = .RDONLY });
         if (fd < 0) return error.OpenFailed;
         defer _ = platform.c.close(fd);
