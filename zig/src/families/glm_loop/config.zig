@@ -236,6 +236,14 @@ fn parseQuant(root: std.json.ObjectMap, text: std.json.ObjectMap) Error!QuantKin
     return .mxfp8;
 }
 
+fn addU32(a: u32, b: u32) Error!u32 {
+    return std.math.add(u32, a, b) catch error.UnsupportedGlmLoopShape;
+}
+
+fn mulU32(a: u32, b: u32) Error!u32 {
+    return std.math.mul(u32, a, b) catch error.UnsupportedGlmLoopShape;
+}
+
 fn parseVision(root: std.json.ObjectMap, proc_json: ?[]const u8, arena: std.mem.Allocator) Error!?VisionConfig {
     const vv = root.get("vision_config") orelse return null;
     if (vv == .null) return null;
@@ -256,9 +264,21 @@ fn parseVision(root: std.json.ObjectMap, proc_json: ?[]const u8, arena: std.mem.
     vc.image_token_id = try getU32(root, "image_token_id", vc.image_token_id);
     vc.image_start_token_id = try getU32(root, "image_start_token_id", vc.image_start_token_id);
     vc.image_end_token_id = try getU32(root, "image_end_token_id", vc.image_end_token_id);
-    if (vc.num_heads == 0 or vc.hidden_size % vc.num_heads != 0 or vc.headDim() > 64) {
+    if (vc.depth == 0 or vc.hidden_size == 0 or vc.num_heads == 0 or vc.intermediate_size == 0 or
+        vc.out_hidden_size == 0 or vc.projection_intermediate_size == 0 or
+        vc.patch_size == 0 or vc.temporal_patch_size == 0 or vc.spatial_merge_size == 0 or vc.in_channels == 0)
+    {
         return error.UnsupportedGlmLoopShape;
     }
+    if (vc.hidden_size % vc.num_heads != 0 or vc.headDim() == 0 or vc.headDim() > 64 or (vc.headDim() % 4) != 0) {
+        return error.UnsupportedGlmLoopShape;
+    }
+    _ = try mulU32(vc.patch_size, vc.spatial_merge_size);
+    const p2 = try mulU32(vc.patch_size, vc.patch_size);
+    const ct = try mulU32(vc.in_channels, vc.temporal_patch_size);
+    _ = try mulU32(ct, p2);
+    const m2 = try mulU32(vc.spatial_merge_size, vc.spatial_merge_size);
+    _ = try mulU32(vc.hidden_size, m2);
     if (proc_json) |pj| {
         const pdoc = std.json.parseFromSliceLeaky(std.json.Value, arena, pj, .{}) catch return error.BadConfig;
         if (pdoc == .object) if (pdoc.object.get("image_processor")) |ipv| if (ipv == .object) {
@@ -280,6 +300,9 @@ fn parseVision(root: std.json.ObjectMap, proc_json: ?[]const u8, arena: std.mem.
                 });
             };
         };
+    }
+    if (vc.min_image_tokens == 0 or vc.max_image_tokens == 0 or vc.min_image_tokens > vc.max_image_tokens) {
+        return error.UnsupportedGlmLoopShape;
     }
     return vc;
 }
@@ -353,9 +376,9 @@ pub fn parse(gpa: std.mem.Allocator, json_bytes: []const u8, proc_json: ?[]const
                 c.eos_n = 1;
             },
             .array => |arr| {
+                if (arr.items.len > c.eos.len) return error.UnsupportedGlmLoopShape;
                 c.eos_n = 0;
                 for (arr.items) |item| {
-                    if (c.eos_n >= c.eos.len) break;
                     if (item != .integer) return error.BadConfig;
                     c.eos[c.eos_n] = std.math.cast(u32, item.integer) orelse return error.BadConfig;
                     c.eos_n += 1;
@@ -365,18 +388,45 @@ pub fn parse(gpa: std.mem.Allocator, json_bytes: []const u8, proc_json: ?[]const
         }
     }
 
-    if (c.layers == 0 or c.layers + c.mtp > max_physical_layers) return error.TooManyLayers;
+    const total_phys = try addU32(c.layers, c.mtp);
+    if (c.layers == 0 or total_phys > max_physical_layers) return error.TooManyLayers;
+    if (c.dense_layers > c.layers) return error.UnsupportedGlmLoopShape;
     if (c.loop_layers == 0 or c.loop_cycles == 0 or c.loop_cycles > max_cycles) return error.UnsupportedGlmLoopShape;
-    if (c.loop_prelude_layers + c.loop_layers + c.loop_coda_layers != c.layers) return error.UnsupportedGlmLoopShape;
-    if (c.effectiveLayers() > max_effective_layers) return error.TooManyLayers;
-    if (c.experts == 0 or c.experts > max_experts or c.topk == 0 or c.topk > c.experts) return error.UnsupportedGlmLoopShape;
-    if (c.kv_lora == 0 or c.kv_lora > 512 or c.rope == 0 or c.rope > 64 or (c.rope % 2) != 0) return error.UnsupportedGlmLoopShape;
+    const pre_loop = try addU32(c.loop_prelude_layers, c.loop_layers);
+    const phys_sum = try addU32(pre_loop, c.loop_coda_layers);
+    if (phys_sum != c.layers) return error.UnsupportedGlmLoopShape;
+    const loop_span = try mulU32(c.loop_layers, c.loop_cycles);
+    const coda_slot = try addU32(c.loop_prelude_layers, loop_span);
+    const eff_layers = try addU32(coda_slot, c.loop_coda_layers);
+    if (eff_layers > max_effective_layers) return error.TooManyLayers;
+    if (c.hidden == 0 or c.vocab == 0 or c.dense_inter == 0 or c.moe_inter == 0 or c.q_lora == 0 or
+        c.heads == 0 or c.v_dim == 0 or c.loop_swa_window == 0 or c.max_position_embeddings == 0 or c.i_topk == 0)
+    {
+        return error.UnsupportedGlmLoopShape;
+    }
+    if (c.nope == 0 or c.nope > 256 or c.kv_lora == 0 or c.kv_lora > 512 or
+        c.rope == 0 or c.rope > 64 or (c.rope % 2) != 0)
+    {
+        return error.UnsupportedGlmLoopShape;
+    }
+    if (c.experts == 0 or c.experts > max_experts or c.topk == 0 or c.topk > 16 or c.topk > c.experts) {
+        return error.UnsupportedGlmLoopShape;
+    }
     if (c.i_dim == 0 or c.i_dim > 128 or (c.i_dim & (c.i_dim - 1)) != 0 or c.i_heads == 0 or c.i_heads > 64) {
         return error.UnsupportedGlmLoopShape;
     }
+    const qk_dim = try addU32(c.nope, c.rope);
+    const nv_dim = try addU32(c.nope, c.v_dim);
+    _ = try mulU32(c.heads, qk_dim);
+    _ = try mulU32(c.heads, nv_dim);
+    const hv = try mulU32(c.heads, c.v_dim);
+    _ = try mulU32(c.heads, c.kv_lora);
+    _ = try addU32(c.kv_lora, c.rope);
+    _ = try mulU32(c.i_heads, c.i_dim);
+    _ = try mulU32(c.moe_inter, @max(c.shared_experts, 1));
     if (c.quant == .mxfp8) {
         if ((c.hidden % 32) != 0 or (c.dense_inter % 32) != 0 or (c.moe_inter % 32) != 0 or
-            (c.q_lora % 32) != 0 or (c.kv_lora % 32) != 0 or ((c.heads * c.v_dim) % 32) != 0)
+            (c.q_lora % 32) != 0 or (c.kv_lora % 32) != 0 or (hv % 32) != 0)
         {
             return error.UnsupportedGlmLoopShape;
         }

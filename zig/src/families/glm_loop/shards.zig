@@ -129,9 +129,11 @@ pub const Shards = struct {
     }
 
     fn addShard(s: *Shards, a: std.mem.Allocator, path: [:0]const u8) !void {
-        const fd = std.c.open(path.ptr, .{ .ACCMODE = .RDONLY }, @as(std.c.mode_t, 0));
+        var fd = std.c.open(path.ptr, .{ .ACCMODE = .RDONLY }, @as(std.c.mode_t, 0));
         if (fd < 0) return error.OpenShardFailed;
-        errdefer _ = std.c.close(fd);
+        errdefer if (fd >= 0) {
+            _ = std.c.close(fd);
+        };
 
         var st_buf: std.c.Stat = undefined;
         if (std.c.fstat(fd, &st_buf) != 0) return error.StatFailed;
@@ -152,6 +154,7 @@ pub const Shards = struct {
 
         const fidx: u16 = std.math.cast(u16, s.files.items.len) orelse return error.TooManyShards;
         try s.files.append(a, .{ .path = path, .fd = fd, .size = file_size });
+        fd = -1; // ownership moved to s.files; s.deinit() closes it on subsequent error
 
         for (header.keys(), header.values()) |name, entry| {
             if (entry.rank > 5) return error.TensorShape;

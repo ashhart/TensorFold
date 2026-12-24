@@ -206,13 +206,14 @@ pub fn initRank1(gpa: std.mem.Allocator, device: mtl.Device, shards: *sh.Shards,
     return cache;
 }
 
-/// Filter `pick` to experts owned by this rank, zero non-owned weights, and pack jobs/pairs.
+/// Max rows per EP=2 per-pair RDMA chunk (64 * 8 * 6144 * 2 B = 6 MiB worst-case payload).
+pub const ep_chunk_rows: u32 = 64;
+
+/// Pack jobs/pairs for experts owned by this rank, returning count of unique owned experts.
 pub fn prepareOwnedJobs(
     cache: *const ec.ExpertCache,
     layer: u32,
     pick: []const u32,
-    wts_in: []const f32,
-    wts_out: []f32,
     rows: u32,
     jobs_out: []ec.MoeJob,
     pairs_out: []u32,
@@ -227,14 +228,11 @@ pub fn prepareOwnedJobs(
     for (0..total) |p| {
         const e = pick[p];
         if (e < cache.c.experts and owned.isSet(e)) {
-            wts_out[p] = wts_in[p];
             if (counts[e] == 0) {
                 unique_e[nu] = e;
                 nu += 1;
             }
             counts[e] += 1;
-        } else {
-            wts_out[p] = 0.0;
         }
     }
     if (nu == 0) return 0;
@@ -262,4 +260,58 @@ pub fn prepareOwnedJobs(
         }
     }
     return @intCast(nu);
+}
+
+/// Count how many (row, k) pairs in `pick` are NOT owned by this rank (i.e. remote EP rank).
+pub fn countRemotePairs(cache: *const ec.ExpertCache, layer: u32, pick: []const u32) usize {
+    const owned = cache.ep_owned[layer];
+    var n: usize = 0;
+    for (pick) |e| {
+        if (e < cache.c.experts and !owned.isSet(e)) n += 1;
+    }
+    return n;
+}
+
+/// Pack Rank-1 owned routed rows from `routed` [rows*topk, hidden] BF16 into compact `dst`.
+pub fn packOwnedPairs(
+    cache: *const ec.ExpertCache,
+    layer: u32,
+    pick: []const u32,
+    routed: []const u8,
+    dst: []u8,
+) !usize {
+    const row_bytes: usize = @as(usize, cache.c.hidden) * 2;
+    const owned = cache.ep_owned[layer];
+    var out_off: usize = 0;
+    for (pick, 0..) |e, p| {
+        if (e < cache.c.experts and owned.isSet(e)) {
+            if (out_off + row_bytes > dst.len) return error.RdmaMsgTooLarge;
+            const src_off = p * row_bytes;
+            @memcpy(dst[out_off..][0..row_bytes], routed[src_off..][0..row_bytes]);
+            out_off += row_bytes;
+        }
+    }
+    return out_off;
+}
+
+/// Scatter compact Rank-1 routed rows into Rank-0's non-owned slots of `routed_dst` for exact combine.
+pub fn scatterRemotePairs(
+    cache: *const ec.ExpertCache,
+    layer: u32,
+    pick: []const u32,
+    src: []const u8,
+    routed_dst: []u8,
+) !void {
+    const row_bytes: usize = @as(usize, cache.c.hidden) * 2;
+    const owned = cache.ep_owned[layer];
+    var in_off: usize = 0;
+    for (pick, 0..) |e, p| {
+        if (e < cache.c.experts and !owned.isSet(e)) {
+            if (in_off + row_bytes > src.len) return error.RdmaBadResp;
+            const dst_off = p * row_bytes;
+            @memcpy(routed_dst[dst_off..][0..row_bytes], src[in_off..][0..row_bytes]);
+            in_off += row_bytes;
+        }
+    }
+    if (in_off != src.len) return error.RdmaBadResp;
 }
