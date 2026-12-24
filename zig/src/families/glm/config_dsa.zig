@@ -5,13 +5,21 @@ const cfg = @import("config.zig");
 const shard = @import("cuda_shard.zig");
 
 pub const model_type = "glm_moe_dsa";
+const loop = @import("config_loop.zig");
 
-/// The CUDA pieces' Config of either checkpoint: full GLM-5.3's by its model_type, GLM-5.3-Flash's otherwise.
+/// The CUDA pieces' Config: full GLM-5.3's and GLM-5.4's by their model_type, GLM-5.3-Flash's otherwise.
 pub fn of(gpa: std.mem.Allocator, json: []const u8) !cfg.Config {
     const parsed = try std.json.parseFromSlice(std.json.Value, gpa, json, .{});
     defer parsed.deinit();
     const t = if (parsed.value == .object) parsed.value.object.get("model_type") else null;
     if (t != null and t.? == .string and std.mem.eql(u8, t.?.string, model_type)) return parse(gpa, json);
+    if (t != null and t.? == .string and std.mem.eql(u8, t.?.string, loop.model_type)) {
+        var problem: @import("config_fields").Problem = .{};
+        return loop.parse(gpa, json, &problem) catch |err| {
+            if (err == error.BadConfigField) std.log.err("{s}", .{problem.text()});
+            return err;
+        };
+    }
     return cfg.parse(gpa, json);
 }
 
