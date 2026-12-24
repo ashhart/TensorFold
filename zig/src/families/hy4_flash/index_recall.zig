@@ -1,6 +1,7 @@
 //! Shapes for scoring completed index groups and expanding their token positions.
 const std = @import("std");
 const groups = @import("index_groups.zig");
+const cache_slots = @import("cache_slots.zig");
 
 pub const heads = 16;
 pub const width = 128;
@@ -19,7 +20,7 @@ pub const Shape = extern struct {
 
     pub fn check(self: Shape) !void {
         if (self.rows == 0 or self.rows > std.math.maxInt(u16) or self.score_groups == 0 or
-            self.score_groups > 65536 or self.group_budget < 2 or self.group_budget > 512)
+            self.score_groups > cache_slots.most_groups or self.group_budget < 2 or self.group_budget > 512)
             return error.BadHy4RecallShape;
     }
 
