@@ -190,12 +190,12 @@ fn expectActivePointersMatchCheckpoint(
     }
 }
 
-test "dsv41 ssd runtime: admitDevice enforces sm_121 ATS and EXL3 format" {
+test "dsv41 ssd runtime: admitDevice enforces sm_121 ATS and EXL3/MXFP4 formats" {
     try ssd_rt.admitDevice(121, true, .exl3);
     try t.expectError(error.UnsupportedDevice, ssd_rt.admitDevice(120, true, .exl3));
     try t.expectError(error.UnsupportedDevice, ssd_rt.admitDevice(89, true, .exl3));
     try t.expectError(error.UnsupportedDevice, ssd_rt.admitDevice(121, false, .exl3));
-    try t.expectError(error.UnsupportedFormat, ssd_rt.admitDevice(121, true, .release_fp8));
+    try ssd_rt.admitDevice(121, true, .release_fp8);
 }
 
 test "dsv41 ssd runtime: ragged EXL3 TP=2 eviction, zeroing, byte-exact pointers, and shared preservation" {
@@ -448,4 +448,8 @@ test "dsv41 ssd runtime: verifyCheckpointAnchors rejects modified checkpoint byt
     var mutated = try pk.Pack.open(a, io, ckpt_dir);
     defer mutated.deinit();
     try t.expectError(error.PackPlanMismatch, rt.verifyCheckpointAnchors(io, &mutated, &pl));
+}
+
+test {
+    _ = @import("ssd_expert_mxfp4_test.zig");
 }
