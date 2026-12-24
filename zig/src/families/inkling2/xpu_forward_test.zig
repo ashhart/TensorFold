@@ -278,6 +278,13 @@ test "inkling2 xpu forward: refusals" {
     mixed.global.q = 24;
     mixed.global.kv = 8;
     try t.expectError(error.Inkling2Geometry, F.load(&ctx, .{ .glue = "g", .loop = "l", .attention = .{ "a", "a" }, .proj_p = "p" }, mixed, false));
+    // the image is chosen by the variant, so a window or relative extent other than the image's extent is refused
+    var narrow = tiny.text;
+    narrow.rel_extent = 128; // the global image's EXTENT is 256
+    try t.expectError(error.Inkling2Geometry, F.load(&ctx, .{ .glue = "g", .loop = "l", .attention = .{ "a", "b" }, .proj_p = "p" }, narrow, false));
+    var wide_window = tiny.text;
+    wide_window.window = 256; // the sliding image's EXTENT is 128
+    try t.expectError(error.Inkling2Geometry, F.load(&ctx, .{ .glue = "g", .loop = "l", .attention = .{ "a", "b" }, .proj_p = "p" }, wide_window, false));
     // tiny has two extents, so two attention images
     var ok = try F.load(&ctx, .{ .glue = "g", .loop = "l", .attention = .{ "a", "b" }, .proj_p = "p" }, tiny.text, false);
     F.unload(&ok);

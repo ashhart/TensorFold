@@ -377,13 +377,17 @@ pub fn Forward(comptime Dev: type) type {
         }
 
         pub fn load(ctx: *const Dev.Context, images: Images, c: config.Text, prompt: bool) !Kernels {
-            var gk = try G.Kernels.load(ctx, images.glue, try glue.Geometry.fromText(c));
+            const gg = try glue.Geometry.fromText(c);
+            const variant = gg.variant() orelse return error.Inkling2Geometry; // the images are chosen by it
+            const gag = try attention.Geometry.forImage(c, true, variant);
+            const gal = try attention.Geometry.forImage(c, false, variant);
+            var gk = try G.Kernels.load(ctx, images.glue, gg);
             errdefer gk.unload();
             var lk = try L.Kernels.load(ctx, images.loop, try loop.Geometry.fromText(c));
             errdefer lk.unload();
-            var ag = try A.Kernels.load(ctx, images.attention[0], try attention.Geometry.fromKind(c, true));
+            var ag = try A.Kernels.load(ctx, images.attention[0], gag);
             errdefer ag.unload();
-            var al = try A.Kernels.load(ctx, images.attention[1], try attention.Geometry.fromKind(c, false));
+            var al = try A.Kernels.load(ctx, images.attention[1], gal);
             errdefer al.unload();
             const pk: ?P = if (prompt) try P.load(ctx, images.proj_p) else null;
             return .{ .glue = gk, .loop = lk, .attn = .{ ag, al }, .prompt = pk };
