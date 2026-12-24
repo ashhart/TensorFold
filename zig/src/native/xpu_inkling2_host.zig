@@ -108,7 +108,7 @@ fn assemble(gpa: Allocator, io: std.Io, opened: *Opened, context: u32, window: i
     h.clock = .{ .io = io };
     h.core = lanes.Engine.init(gpa, &h.cfg, h.b.backend(), h.clock.clock());
     errdefer h.core.deinit();
-    const kept = opened.slots - opened.streams;
+    const kept = opened.spare;
     h.startup = try std.fmt.allocPrint(gpa, "Intel GPU engine: {s}, {d:.2} GB on the device, context {d}; {d} stream(s) a round on the lane core, {d} kept prompt state(s), sampling on the host", .{ opened.ctx.name(), @as(f64, @floatFromInt(opened.loaded.arena)) / 1e9, window, opened.streams, kept });
     errdefer gpa.free(h.startup);
     h.host = api.LaneHost.init(gpa, io, &h.core, .{ .name = "xpu-inkling2", .lanes = opened.streams, .context_window = @intCast(window), .context_fitted = true, .startup = h.startup, .prefill_step = prompt_rows, .logprobs = h.b.backend().vtable.first_row != null, .structures = h.b.backend().vtable.first_masked != null });
@@ -127,7 +127,7 @@ fn assemble(gpa: Allocator, io: std.Io, opened: *Opened, context: u32, window: i
 }
 
 /// An open model with no card behind it: what `assemble` reads, and nothing for `Opened.deinit` to release.
-fn stubModel(gpa: Allocator, c: run.config.Config) !*Opened {
+fn stubModel(gpa: Allocator, c: run.config.Config, spare: u32) !*Opened {
     const o = try gpa.create(Opened);
     o.gpa = gpa;
     o.made = 0;
@@ -136,24 +136,51 @@ fn stubModel(gpa: Allocator, c: run.config.Config) !*Opened {
     o.ctx.gpu.props = .{};
     o.loaded.arena = 1 << 20;
     o.streams = 1;
-    o.slots = 2;
+    o.spare = spare;
+    o.slots = 1 + spare + 1;
     var prec: [run.config.max_layers]run.plan.Precision = @splat(.nvfp4);
     const plan = try run.plan.build(&o.c.text, prec[0..o.c.text.layers]);
     o.pool.shape = try run.state.Shape.init(&o.c.text, &plan, 4096);
     return o;
 }
 
-fn assembleStub(gpa: Allocator, c: run.config.Config) !void {
-    const model = try stubModel(std.testing.allocator, c);
+fn assembleStub(gpa: Allocator, c: run.config.Config, spare: u32) !void {
+    const model = try stubModel(std.testing.allocator, c, spare);
     errdefer std.testing.allocator.destroy(model); // a failed assemble leaves the model to its caller
     const made = try assemble(gpa, std.testing.io, model, 4096, 4096);
     made.close(made.ctx);
 }
 
+fn tinyConfig(arena: Allocator) !run.config.Config {
+    var why: run.config.Why = .{};
+    return try run.config.parse(arena, @import("inkling2_xpu").fixtures.tiny_mini, &why);
+}
+
 test "inkling2 host: every failed allocation of the lane host's construction releases what was made before it" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
-    var why: run.config.Why = .{};
-    const c = try run.config.parse(arena.allocator(), @import("inkling2_xpu").fixtures.tiny_mini, &why);
-    try std.testing.checkAllAllocationFailures(std.testing.allocator, assembleStub, .{c});
+    const c = try tinyConfig(arena.allocator());
+    for ([_]u32{ 0, 1 }) |spare| try std.testing.checkAllAllocationFailures(std.testing.allocator, assembleStub, .{ c, spare });
+}
+
+/// The cache an open with `spare` kept slots gets: none at zero, else a budget of exactly the kept slots.
+fn expectBudget(c: run.config.Config, spare: u32) !void {
+    const model = try stubModel(std.testing.allocator, c, spare);
+    errdefer std.testing.allocator.destroy(model);
+    const made = try assemble(std.testing.allocator, std.testing.io, model, 4096, 4096);
+    defer made.close(made.ctx);
+    const h: *Host = @ptrCast(@alignCast(made.ctx));
+    try std.testing.expectEqual(spare > 0, h.host.info_.prompt_cache);
+    if (spare == 0) return try std.testing.expect(h.cache == null);
+    // the scoring slot is not a kept state: the store may hold `spare` states and evicts before it asks for one more
+    try std.testing.expectEqual(@as(u64, spare) * model.pool.shape.slotBytes(), h.cache.?.budget);
+}
+
+test "inkling2 host: the prompt cache budget is the spare slots, not the slots a stream does not take" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const c = try tinyConfig(arena.allocator());
+    try expectBudget(c, 0); // one stream and the scoring slot: nothing to keep, so no caching advertised
+    try expectBudget(c, 1);
+    try expectBudget(c, 3);
 }
