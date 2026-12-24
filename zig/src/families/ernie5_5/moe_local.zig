@@ -11,10 +11,17 @@ pub const Wire = struct {
     rank: usize,
     world: usize,
     rows: usize,
+    /// The call's rows: the slots hold them all, the last ones maybe with padding.
+    total: usize,
     latent: usize,
 
     pub fn count(w: Wire) usize {
         return w.rows * w.latent;
+    }
+
+    /// The call's rows that rank `by` finishes.
+    pub fn held(w: Wire, by: usize) usize {
+        return @min(w.rows, w.total -| by * w.rows);
     }
 
     pub fn own(w: Wire, halves: u64, from: usize) u64 {
@@ -29,14 +36,14 @@ pub const Wire = struct {
 /// This rank's experts over every row, then their partial by the rank that finishes each row.
 pub fn parts(x: fw.MoeKernels, s: cuda.Stream, c: *const Config, m: *const weights.Moe, b: fw.MoeBufs, w: Wire) !void {
     const moe = c.moe;
-    const n = w.world * w.rows;
+    const n = w.total;
     const held = moe.experts / w.world;
     try x.moe.own(s, .{ .ids = b.ids, .ids_out = b.own, .pairs = n * moe.topk, .first = w.rank * held, .count = held });
     try fw.routed(x, s, c, m, w.rank * held, held, b.own, b, n);
     for (0..w.world) |to| {
         const at = to * w.rows * moe.topk * 4;
         const slot = if (to == w.rank) w.own(b.halves, to) else w.out(b.halves, to);
-        try x.moe.combine(s, .{ .y = b.y + at * moe.latent, .wts = b.wts + at, .own = b.own + at, .out = slot, .rows = w.rows, .slots = moe.topk, .dims = moe.latent });
+        try x.moe.combine(s, .{ .y = b.y + at * moe.latent, .wts = b.wts + at, .own = b.own + at, .out = slot, .rows = w.held(to), .slots = moe.topk, .dims = moe.latent });
     }
 }
 
@@ -59,9 +66,10 @@ pub fn finish(
     out: u64,
     p: Plan,
 ) !void {
-    try fw.moeBack(k, s, c, m, b, p.count);
-    for (0..2) |i| try fw.moeSharedRank(k, s, c, m, b, h + p.x, i, p.count);
-    try fw.moeFinish(k, x, s, c, b, out + p.x, p.count);
+    // the partials lie a slot apart, so the whole slot runs: a padding row is computed and never read
+    try fw.moeBack(k, s, c, m, b, p.slot);
+    for (0..2) |i| try fw.moeSharedRank(k, s, c, m, b, h + p.x, i, p.slot);
+    try fw.moeFinish(k, x, s, c, b, out + p.x, p.slot);
 }
 
 /// A dense layer's rows of the rank: both halves of the columns and their sum. The caller shares the rows.
@@ -96,7 +104,7 @@ test "MoE wire: a rank sends each other rank its rows alone, and the slots it ad
     };
     const base = 0x12340000;
     for ([_]usize{ 2, 4 }) |world| for (0..world) |rank| {
-        const w: Wire = .{ .rank = rank, .world = world, .rows = 2048 / world, .latent = 2048 };
+        const w: Wire = .{ .rank = rank, .world = world, .rows = 2048 / world, .total = 2048, .latent = 2048 };
         const slot = 2048 / world * 2048 * 4;
         var seen = Seen{};
         try trade(&seen, null, base, w);
@@ -109,5 +117,15 @@ test "MoE wire: a rank sends each other rank its rows alone, and the slots it ad
         }
         // the added and the sent slots fill the two whole partials the buffer holds, and no more
         try t.expectEqual(base + 2 * 2048 * 2048 * 4, w.out(base, world - 1) + slot);
+    };
+    // an odd call: whole slots on the wire, the last of them a row short, still inside the buffer of 2,048 rows
+    for ([_]usize{ 513, 2001, 2047 }) |n| for (0..2) |rank| {
+        const w: Wire = .{ .rank = rank, .world = 2, .rows = (n + 1) / 2, .total = n, .latent = 2048 };
+        try t.expectEqual((n + 1) / 2, w.held(0));
+        try t.expectEqual(n / 2, w.held(1));
+        var seen = Seen{};
+        try trade(&seen, null, base, w);
+        try t.expectEqual((n + 1) / 2 * 2048, seen.calls[0].count);
+        try t.expect(w.out(base, 1) + w.count() * 4 <= base + 2 * 2048 * 2048 * 4);
     };
 }

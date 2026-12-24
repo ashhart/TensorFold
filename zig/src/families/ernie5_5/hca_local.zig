@@ -16,8 +16,8 @@ pub fn choose(c: *const config.Config, n: usize, width: usize, call: Call, split
     if (c.hidden != 4096 or h.q_lora != 1024 or h.heads != 64 or h.head_dim != 512) return null;
     if (h.o_groups != 8 or h.o_lora != 1024) return null;
     const p = try rows.plan(n, width, rank.?);
-    // A rank's half must reach qmmf's fused tile, which the head split runs from 256 rows.
-    return if (p.local and p.count >= cuda.qmmf.fused_rows) p else null;
+    // The smaller half must reach qmmf's fused tile, which the head split runs from 256 rows: both ranks choose alike.
+    return if (p.local and n / 2 >= cuda.qmmf.fused_rows) p else null;
 }
 
 /// The two front calls share work space except for o and the two z slots, live until both back calls.
@@ -40,7 +40,7 @@ pub fn finish(k: fw.Kernels, sk: fw.SplitKernels, s: cuda.Stream, c: *const conf
     try fw.addRanks(k, s, c, sp, x + p.x, p.count);
 }
 
-/// In-place all-gather takes a count in elements. The local output is already in its receive slot.
+/// In-place all-gather takes a count in elements, whole slots. The local output is already in its receive slot.
 pub fn gather(comm: anytype, stream: cuda.abi.Stream, x: u64, p: rows.Plan) !void {
     try comm.allGather(x + p.x, x, p.transfers()[0].bytes / 2, .bf16, stream);
 }
@@ -62,7 +62,8 @@ const Capture = struct {
     }
 
     fn valid(self: Capture, x: u64, n: usize, rank: usize) bool {
-        return self.calls == 1 and self.sent == x + rank * n * 4096 and self.received == x and self.count * 2 == n * 4096;
+        const slot = (n + 1) / 2 * 8192; // alike on both ranks: an odd call's last row is padding
+        return self.calls == 1 and self.sent == x + rank * slot and self.received == x and self.count * 2 == slot;
     }
 };
 
@@ -70,7 +71,7 @@ test "HCA wire: only two real peers on a prompt, with the same exchange for both
     var problem: config.Problem = .{};
     const c = try config.parse(t.allocator, @import("config_edit.zig").release_json, &problem);
     const x = 0x12340000;
-    for ([_]usize{ 512, 514, 832, 1024, 1280, 1856, 2048 }) |n| {
+    for ([_]usize{ 512, 513, 514, 832, 833, 1023, 1024, 1280, 1856, 1857, 2001, 2047, 2048 }) |n| {
         try t.expect(try choose(&c, n, 448, .prompt, false, null) == null);
         try t.expect(try choose(&c, n, 448, .prompt, true, null) == null);
         const a = (try choose(&c, n, 448, .prompt, true, 0)).?;
@@ -84,7 +85,7 @@ test "HCA wire: only two real peers on a prompt, with the same exchange for both
             try gather(&seen, null, x, p);
             try t.expect(seen.valid(x, n, rank));
             try t.expectEqual(p.transfers()[0].bytes, seen.count * 2);
-            try t.expectEqual(x + (rank + 1) * n * 4096, seen.sent + seen.count * 2);
+            try t.expectEqual(x + (rank + 1) * ((n + 1) / 2) * 8192, seen.sent + seen.count * 2);
             var full = seen;
             full.count *= 2;
             try t.expect(!full.valid(x, n, rank));
@@ -95,7 +96,8 @@ test "HCA wire: only two real peers on a prompt, with the same exchange for both
             }
         }
     }
-    for ([_]usize{ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 128, 254, 256, 258, 510, 511, 513, 831, 833, 1023, 2047 }) |n| {
+    // 511: the first rank's half would reach the fused tile and the second's would not
+    for ([_]usize{ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 128, 254, 256, 258, 510, 511 }) |n| {
         for (0..2) |rank| try t.expect(try choose(&c, n, 448, .prompt, true, rank) == null);
     }
     var other = c;
@@ -108,7 +110,7 @@ fn checkCuts(c: *const config.Config, cuts: []const usize) !void {
         const left = try rows.plan(n, 448, 0);
         const right = try rows.plan(n, 448, 1);
         try t.expectEqualSlices(rows.Transfer, left.transfers(), right.transfers());
-        const local = n >= 512 and n % 2 == 0;
+        const local = n >= 512;
         for ([_]rows.Plan{ left, right }, 0..) |plan, rank| {
             const selected = try choose(c, n, 448, .prompt, true, rank);
             try t.expectEqual(local, selected != null);
@@ -130,11 +132,12 @@ fn checkCuts(c: *const config.Config, cuts: []const usize) !void {
 test "HCA wire: both ranks agree on every exchange across prompt tails and mixed decoder caps" {
     var problem: config.Problem = .{};
     const c = try config.parse(t.allocator, @import("config_edit.zig").release_json, &problem);
-    for ([_]usize{ 8000, 32000 }) |total| {
+    for ([_]usize{ 2001, 8000, 8001, 32000, 32001 }) |total| {
         for ([_]usize{ 2048, 1024 }) |step| {
             var cuts: [32]usize = @splat(step);
-            cuts[total / step] = total % step;
-            try checkCuts(&c, cuts[0 .. total / step + 1]);
+            const whole = total / step;
+            cuts[whole] = total % step;
+            try checkCuts(&c, cuts[0 .. whole + 1]);
         }
     }
     for ([_]usize{ 1, 7, 8, 9 }) |tail| {
