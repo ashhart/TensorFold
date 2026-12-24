@@ -18,7 +18,6 @@ pub const xmma = @import("experts_mma.zig");
 pub const xnax = @import("experts_mxfp4_nax.zig");
 pub const xdec = @import("experts_mxfp4_dec.zig");
 pub const fp8_nax_dec = @import("fp8_nax_dec.zig");
-pub const mv_nax = @import("mv_nax.zig");
 pub const decode_turbo = @import("decode_turbo.zig");
 pub const decode_fused = @import("decode_fused.zig");
 pub const prefill_fused = @import("prefill_fused.zig");
@@ -94,7 +93,6 @@ pub const Pipelines = struct {
     xnax: ?xnax.Pipelines = null,
     xdec: ?xdec.Pipelines = null,
     fp8_dec: ?fp8_nax_dec.Pipelines = null,
-    mv_nax: ?mv_nax.Pipelines = null,
     decode_turbo: ?decode_turbo.Pipelines = null,
     decode_fused: ?decode_fused.Pipelines = null,
     prefill_fused: ?prefill_fused.Pipelines = null,
@@ -182,8 +180,6 @@ pub const Pipelines = struct {
         errdefer if (p.xdec) |*q| q.deinit();
         p.fp8_dec = if (nax_turbo) fp8_nax_dec.Pipelines.load(device) catch null else null;
         errdefer if (p.fp8_dec) |*q| q.deinit();
-        p.mv_nax = if (nax_turbo) mv_nax.Pipelines.load(device) catch null else null;
-        errdefer if (p.mv_nax) |*q| q.deinit();
         p.decode_turbo = if (nax_turbo) decode_turbo.Pipelines.load(device) catch null else null;
         errdefer if (p.decode_turbo) |*q| q.deinit();
         p.decode_fused = if (nax_turbo) decode_fused.Pipelines.load(device) catch null else null;
@@ -233,7 +229,6 @@ pub const Pipelines = struct {
         if (p.xnax) |*q| q.deinit();
         if (p.xdec) |*q| q.deinit();
         if (p.fp8_dec) |*q| q.deinit();
-        if (p.mv_nax) |*q| q.deinit();
         if (p.decode_turbo) |*q| q.deinit();
         if (p.decode_fused) |*q| q.deinit();
         if (p.prefill_fused) |*q| q.deinit();
