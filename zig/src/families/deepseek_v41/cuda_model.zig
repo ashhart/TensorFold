@@ -266,7 +266,7 @@ pub const Model = struct {
         const ex_on = try ex_stacks.enabledFor(m.cfg.format);
         const fi_on = try forms_inplace.enabledFor(m.cfg.format);
         const lazy_on = try longpf.lazyFor();
-        var ssd_state = try @import("ssd_expert_cuda.zig").openFromEnv(gpa, io, &m.ctx, &m.cfg, &m.pl, prepared_boot != null);
+        var ssd_state = try @import("ssd_expert_cuda.zig").openFromEnv(gpa, io, &m.ctx, &m.cfg, &m.pack, &m.pl, prepared_boot != null);
         errdefer if (ssd_state) |s| s.deinit(gpa);
         m.weights = .{ .gpa = gpa, .digest = false, .non_bos_guard = try @import("env_validate.zig").nonBosGuard(), .pair_stacks = ex_on, .pipeline = true };
         // TF_DSV41_PREPARED (prepared.zig): each layer's host images read back instead of rebuilt from the pack

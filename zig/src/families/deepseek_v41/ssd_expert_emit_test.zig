@@ -1,8 +1,12 @@
 //! Gate B host emitter contract tests for DeepSeek-V4.1 opt-in SSD routed-expert residency.
 const std = @import("std");
 const t = std.testing;
+const sys = @import("sys");
+const batch = @import("batch.zig");
 const block = @import("block.zig");
 const block_prefill = @import("block_prefill.zig");
+const fwd = @import("forward.zig");
+const ssd_cuda = @import("ssd_expert_cuda.zig");
 const listing = @import("widths_listing.zig");
 const Config = @import("config.zig").Config;
 
@@ -81,4 +85,42 @@ test "dsv41 ssd emit: ssd_experts=true inserts exact per-layer ensure glue befor
     }
     try t.expectEqual(layers.len, pf_found);
     try t.expectEqual(pf_off.len, pf_off_idx);
+}
+
+test "dsv41 ssd emit: multi-slot batch row graphs stay off under SSD residency even with TF_DSV41_GRAPHS=1" {
+    const prev = sys.environment.rawText("TF_DSV41_GRAPHS");
+    const saved: ?[:0]u8 = if (prev) |raw| try std.fmt.allocPrintSentinel(t.allocator, "{s}", .{raw}, 0) else null;
+    defer {
+        if (saved) |raw| {
+            _ = sys.env.setenv("TF_DSV41_GRAPHS", raw, 1);
+            t.allocator.free(raw);
+        } else {
+            _ = sys.env.unsetenv("TF_DSV41_GRAPHS");
+        }
+    }
+    try t.expectEqual(@as(c_int, 0), sys.env.setenv("TF_DSV41_GRAPHS", "1", 1));
+
+    var f: fwd.Forward = undefined;
+    f.opts = .{};
+    f.graphs_default = true;
+    f.layer_hash = null;
+    f.ssd_experts = null;
+
+    const resident_s = try batch.resolveGraphSettings(&f);
+    try t.expect(resident_s.on);
+
+    var dummy_state: ssd_cuda.State = undefined;
+    var state_ptr: ?*ssd_cuda.State = &dummy_state;
+    f.opts.pf_tbo = true;
+    try t.expectError(error.UnsupportedMode, ssd_cuda.attach(&f, &state_ptr));
+    try t.expect(state_ptr != null);
+
+    f.opts.pf_tbo = false;
+    try ssd_cuda.attach(&f, &state_ptr);
+    try t.expect(state_ptr == null);
+    try t.expect(!f.graphs_default);
+    try t.expect(f.ssd_experts != null);
+
+    const ssd_s = try batch.resolveGraphSettings(&f);
+    try t.expect(!ssd_s.on);
 }
