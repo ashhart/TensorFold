@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- hip(flashnext): opt-in bit-exact async PLE n-gram pipe (#7890). Thanks to @jayleaton.
+
 - dsv41 metal: restore the pre-#11525 bytes of the M5 fused launches, with a device byte test (#11582). Thanks to @spavlenko.
 
 - `qwen4/metal4`: add streaming GPU LRU EXL3 expert cache, 3-CB overlap, checked pool admission, and deferred teardown reclamation (#10417).
