@@ -129,7 +129,8 @@ pub fn released(a: Allocator, io: std.Io, dir: []const u8, model_type: []const u
             env.rawText("TF_KV_SHARE") == null and env.rawText("TF_GLM_REQUEST_STARTS") == null)
         {
             const special = if (comptime @hasDecl(native, "isSpecial")) native.isSpecial(a, io, o) else false;
-            if (!special) {
+            const share_first = @hasDecl(native, "prompt_sharing") and native.prompt_sharing.beforeSpill(model_type);
+            if (!special and !share_first) {
                 switch (spill.shape(native.refusals, native.registry, o)) {
                     .none => {},
                     .conversations, .spilled => |s| if (api.prompt_cache.rows.spillRoot(a) catch null) |root|
