@@ -397,6 +397,13 @@ shared expert): relu^2 up into act rows and down added into the shared expert's 
 down to fp32 and bf16, against float64, the neurons past the count NaN so a read of one shows (two controls: the up's
 relu by `fmaxf`, and the down launched one neuron short).
 
+Metal also registers row products on entropy-coded weights (`core/entropy_weight_decode.metal`,
+`metal_core_entropy.zig`; [the format](entropy-weight-decode.md)). `tf_ewd_mxfp4_rows` and `tf_ewd_fp8_rows` must equal
+the fp32 order of Kimi K3's and DeepSeek V4.1's rows on the plain weights bit for bit, and `tf_ewd_mxfp4_unpack` and
+`tf_ewd_fp8_unpack` must give back the checkpoint's bytes. Ten controls: lanes that all refill from one word, and signs
+or FP8 mantissas taken from other codes (`shapes`); sums rounded to fp16 (`sums`); a write past the output (`repeat`).
+No Mac has run them yet.
+
 Metal also checks DeepSeek V4.1's CSA2 attention (`csa2_attn.metal`): decode rows (ring or linear windows) and prompt rows
 (16-key tiles at absolute positions), fp32 and bf16 out, against float64's softmax over the window, the selected rows and
 the sink with the inverse RoPE, and a row's bytes equal across chunk splits and between the two launches (four controls,
