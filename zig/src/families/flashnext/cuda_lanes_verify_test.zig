@@ -589,6 +589,12 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             o.calls_n = 0;
             try verify.windows(&o, &wins, &out, &.{ 0, 1, 2 }, &row_ids, 64, null);
             try t.expectEqual(@as(usize, 0), o.calls_n);
+            // paged drafts' lone verifies write the lanes' buffer: each window's rows are read there
+            for (0..3) |wi| o.lanes_[wi].draft.?.logit_paged = true;
+            o.log = .{};
+            try verify.windows(&o, &wins, &out, &.{ 0, 1, 2 }, &row_ids, 4, o.hook());
+            try t.expectEqual(@as(usize, 3), o.calls_n);
+            for (0..3) |wi| try t.expectEqual(@as(u64, 0x1000), o.calls[wi].src);
         }
     };
 }
