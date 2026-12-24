@@ -1,4 +1,4 @@
-// TFQ5 MoE grouped by expert after the per-pair TFQ5 MoE kernels: one weight read serves up to 8 pairs, their bytes unchanged.
+// TFQ5 MoE grouped by expert: one weight read serves up to 8 pairs with unchanged output bytes.
 
 #define TF5G_ROWS 8u
 
