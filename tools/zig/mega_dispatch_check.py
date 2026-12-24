@@ -123,7 +123,7 @@ WALKS = (
         head                   o.head("""),
     part("qwen4_moe", "delta", QWEN + "gpu_ops.zig:deltaAt", """
         qkv          o.pack(x, &.{ w.qkv
-        delta        o.gpu.delta(w, state
+        delta        o.runDelta(w, state
         project_out  o.project(w.out, out)"""),
     part("qwen4_moe", "indexed", QWEN + "gpu_ops.zig:indexedAt", """
         qkv                     o.pack(x, &.{ w.q,
