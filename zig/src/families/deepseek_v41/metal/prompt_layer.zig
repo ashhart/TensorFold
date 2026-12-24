@@ -351,7 +351,7 @@ pub fn moeSeq(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Layer, o: u
         try expertsTfq6(x, e, o, m);
     } else {
         const table: ex.Ref = .{ .buf = w.table };
-        if (!x.expert_loop and x.p.xnax != null and pipelines.xnax.eligible(.{ .rows = R, .k = H, .n = W, .experts = c.experts, .topk = K }) and (R * K >= 128 or (R < 256 and x.p.xdec != null))) {
+        if (!x.expert_loop and x.p.xnax != null and pipelines.xnax.eligible(.{ .rows = R, .k = H, .n = W, .experts = c.experts, .topk = K })) {
             try fast.expertsXnax(x, e, o, table);
         } else {
             if (x.expert_loop) try expertsLoop(x, e, o, table) else try expertsMma(x, e, o, table);

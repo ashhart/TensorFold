@@ -74,6 +74,7 @@ test {
     _ = @import("engram_safetensors_test.zig");
     _ = @import("prompt_sets_test.zig");
     _ = @import("engram_fallback_test.zig");
+    _ = @import("exact_dispatch_test.zig");
     _ = tail_input;
     std.testing.refAllDecls(@This());
     _ = ctx;

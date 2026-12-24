@@ -3,9 +3,6 @@
 using namespace metal;
 
 #if defined(TF_DSV41_NAX_QUALIFIED) && !defined(TF_SIMD_FRAGS) && __METAL_VERSION__ >= 400
-#if __METAL_VERSION__ >= 410
-#include <metal_packed_numeric>
-#endif
 #include <MetalPerformancePrimitives/MetalPerformancePrimitives.h>
 #define TF_DSV41_NAX 1
 #else
@@ -94,35 +91,13 @@ inline void tf_dsv41_nax_stage16(threadgroup bfloat* dst, uint4 w, uint scode) {
   }
 }
 
-inline void tf_dsv41_nax_stage32_fast(threadgroup bfloat* dst, uint4 w0, uint4 w1, uint scode) {
-#if __METAL_VERSION__ >= 410
-  if (scode >= 10u && scode <= 246u) {
-    const bfloat sc_bf = bfloat(as_type<float>(scode << 23u));
-    _Pragma("clang loop unroll(full)") for (uint j = 0u; j < 2u; ++j) {
-      packed_metal_fp8_e4m3<8> pk0, pk1;
-      *(thread ulong*)&pk0 = ((const thread ulong*)&w0)[j];
-      *(thread ulong*)&pk1 = ((const thread ulong*)&w1)[j];
-      const vec<bfloat, 8> u0 = unpack<bfloat>(pk0);
-      const vec<bfloat, 8> u1 = unpack<bfloat>(pk1);
-      *(threadgroup bfloat4*)(dst + 8u * j) = bfloat4(u0[0], u0[1], u0[2], u0[3]) * sc_bf;
-      *(threadgroup bfloat4*)(dst + 8u * j + 4u) = bfloat4(u0[4], u0[5], u0[6], u0[7]) * sc_bf;
-      *(threadgroup bfloat4*)(dst + 16u + 8u * j) = bfloat4(u1[0], u1[1], u1[2], u1[3]) * sc_bf;
-      *(threadgroup bfloat4*)(dst + 16u + 8u * j + 4u) = bfloat4(u1[4], u1[5], u1[6], u1[7]) * sc_bf;
-    }
-    return;
-  }
-#endif
-  tf_dsv41_nax_stage16(dst, w0, scode);
-  tf_dsv41_nax_stage16(dst + 16u, w1, scode);
-}
-
 inline void tf_dsv41_nax_zero16(threadgroup bfloat* dst) {
   _Pragma("clang loop unroll(full)") for (uint j = 0; j < 16; j += 4) *(threadgroup bfloat4*)(dst + j) = bfloat4(0);
 }
 
 // Group 8-row strips across N so active X strips and W tiles stay SLC-resident.
 inline uint2 tf_dsv41_nax_swizzle(uint2 tg, uint2 grid) {
-  const uint sw = (grid.x <= 96u) ? 16u : 8u;
+  const uint sw = 8u;
   const uint id = tg.y * grid.x + tg.x;
   const uint band = id / (grid.x * sw);
   const uint rem = id % (grid.x * sw);
@@ -275,9 +250,9 @@ template <typename T>
 }
 
 #if TF_CTL == 0
-// M5+ NAX 128x64x64 tile on 4 simdgroups (128T, 16 KiB TGSM, HW FP8 unpack, zero dynamic_extent, tg.z batch).
+// M5+ NAX 128x64x64 tile on 8 simdgroups (256 threads, 16 KiB TGSM = 2 TGs/core): one FP32 acc + tg.z batch.
 template <typename T>
-[[kernel, max_total_threads_per_threadgroup(128)]] void tf_dsv41_fp8_mma_nax128(
+[[kernel, max_total_threads_per_threadgroup(256)]] void tf_dsv41_fp8_mma_nax128(
     const device ushort* X [[buffer(0)]], const device uchar* W [[buffer(1)]],
     const device uchar* S [[buffer(2)]], device T* Y [[buffer(3)]],
     constant TfDsv41Fp8Mma128Args& a [[buffer(4)]],
@@ -290,8 +265,6 @@ template <typename T>
   const uint n0 = tg.x * 64u, r0 = tg.y * 128u;
   if (r0 >= a.R || n0 >= a.N) return;
   const uint nr = min(128u, a.R - r0);
-  const uint rbase = (r0 + 128u <= a.R) ? r0 : (a.R - 128u);
-  const uint roff = r0 - rbase;
   const uint groups = a.K / 32u, steps = a.K / 64u;
 
   const device ushort* Xg = X + ulong(batch) * a.x_stride;
@@ -299,63 +272,58 @@ template <typename T>
   const device uchar* Sg = S + ulong(batch) * a.s_stride;
   device T* Yg = Y + ulong(batch) * a.y_stride;
 
-  const uint wrow = tid >> 1u;
-  const uint wg = tid & 1u;
-  const uint wcol = wg * 32u;
+  // 256 threads = 64 rows x 4 chunks of 16 FP8 weights across BK=64.
+  const uint wrow = tid >> 2u;
+  const uint wsub = tid & 3u;
+  const uint wcol = wsub * 16u;
+  const uint wg = wsub >> 1u;
   const uint dst_off = wrow * 64u + wcol;
   const bool wlive = n0 + wrow < a.N;
   const device uchar* Wt = Wg + ulong(min(n0 + wrow, a.N - 1u)) * a.K + wcol;
   const device uchar* Sn = Sg + ulong(min(tg.x * 2u + (wrow >> 5u), a.N / 32u - 1u)) * groups;
 
-  if (wlive) {
-    tf_dsv41_nax_stage32_fast(wt[0] + dst_off, *(const device uint4*)(Wt), *(const device uint4*)(Wt + 16u), Sn[wg]);
-  } else {
-    tf_dsv41_nax_zero16(wt[0] + dst_off);
-    tf_dsv41_nax_zero16(wt[0] + dst_off + 16u);
-  }
+  uint4 wnx = wlive ? *(const device uint4*)(Wt) : uint4(0);
+  uint snx = wlive ? Sn[wg] : 127u;
+  if (wlive) tf_dsv41_nax_stage16(wt[0] + dst_off, wnx, snx);
+  else tf_dsv41_nax_zero16(wt[0] + dst_off);
   threadgroup_barrier(mem_flags::mem_threadgroup);
 
   constexpr auto d_mul = matmul2d_descriptor(128, 64, 64, false, true, false, matmul2d_descriptor::mode::multiply);
   constexpr auto d_mac =
       matmul2d_descriptor(128, 64, 64, false, true, false, matmul2d_descriptor::mode::multiply_accumulate);
-  matmul2d<d_mul, execution_simdgroups<4>> op_mul;
-  matmul2d<d_mac, execution_simdgroups<4>> op_mac;
+  matmul2d<d_mul, execution_simdgroups<8>> op_mul;
+  matmul2d<d_mac, execution_simdgroups<8>> op_mac;
 
-  tensor<device bfloat, dextents<int32_t, 2>, tensor_inline> xt((device bfloat*)(Xg + ulong(rbase) * a.K),
-                                                                dextents<int32_t, 2>(int(a.K), 128));
-  tensor<threadgroup bfloat, extents<int, 64, 64>, tensor_inline> tb0(wt[0], extents<int, 64, 64>{});
-  tensor<threadgroup bfloat, extents<int, 64, 64>, tensor_inline> tb1(wt[1], extents<int, 64, 64>{});
+  tensor<device bfloat, dextents<int32_t, 2>, tensor_inline> xt((device bfloat*)(Xg + ulong(r0) * a.K),
+                                                                dextents<int32_t, 2>(int(a.K), int(nr)));
+  tensor<threadgroup bfloat, dextents<int32_t, 2>, tensor_inline> tb0(wt[0], dextents<int32_t, 2>(64, 64));
   auto tot = op_mac.template get_destination_cooperative_tensor<decltype(xt), decltype(tb0), float>();
 
-  for (uint s = 0u; s < steps; s += 2u) {
-    auto xg0 = xt.slice<64, 128>(int(s * 64u), 0);
-    if (s == 0u) op_mul.run(xg0, tb0, tot);
-    else op_mac.run(xg0, tb0, tot);
-    if (s + 1u < steps) {
-      if (wlive) {
-        const device uchar* Wn1 = Wt + (s + 1u) * 64u;
-        tf_dsv41_nax_stage32_fast(wt[1] + dst_off, *(const device uint4*)(Wn1), *(const device uint4*)(Wn1 + 16u), Sn[(s + 1u) * 2u + wg]);
-      } else {
-        tf_dsv41_nax_zero16(wt[1] + dst_off);
-        tf_dsv41_nax_zero16(wt[1] + dst_off + 16u);
-      }
+  for (uint s = 0u; s < steps; ++s) {
+    const uint cur = s & 1u, nxt = cur ^ 1u;
+    const bool more = (s + 1u) < steps;
+    if (more && wlive) {
+      wnx = *(const device uint4*)(Wt + (s + 1u) * 64u);
+      snx = Sn[(s + 1u) * 2u + wg];
+    }
+    tensor<threadgroup bfloat, dextents<int32_t, 2>, tensor_inline> tb(wt[cur], dextents<int32_t, 2>(64, 64));
+    if (nr == 128u) {
+      auto xg = xt.slice<64, 128>(int(s * 64u), 0);
+      if (s == 0u) op_mul.run(xg, tb, tot);
+      else op_mac.run(xg, tb, tot);
+    } else {
+      auto xg = xt.slice<64, dynamic_extent>(int(s * 64u), 0);
+      if (s == 0u) op_mul.run(xg, tb, tot);
+      else op_mac.run(xg, tb, tot);
+    }
+    if (more) {
+      if (wlive) tf_dsv41_nax_stage16(wt[nxt] + dst_off, wnx, snx);
+      else tf_dsv41_nax_zero16(wt[nxt] + dst_off);
       threadgroup_barrier(mem_flags::mem_threadgroup);
-      auto xg1 = xt.slice<64, 128>(int((s + 1u) * 64u), 0);
-      op_mac.run(xg1, tb1, tot);
-      if (s + 2u < steps) {
-        if (wlive) {
-          const device uchar* Wn2 = Wt + (s + 2u) * 64u;
-          tf_dsv41_nax_stage32_fast(wt[0] + dst_off, *(const device uint4*)(Wn2), *(const device uint4*)(Wn2 + 16u), Sn[(s + 2u) * 2u + wg]);
-        } else {
-          tf_dsv41_nax_zero16(wt[0] + dst_off);
-          tf_dsv41_nax_zero16(wt[0] + dst_off + 16u);
-        }
-        threadgroup_barrier(mem_flags::mem_threadgroup);
-      }
     }
   }
 
-  if (nr == 128u && roff == 0u && n0 + 64u <= a.N) {
+  if (nr == 128u && n0 + 64u <= a.N) {
     tensor<device T, dextents<int32_t, 2>, tensor_inline> yt(Yg + ulong(r0) * a.N + n0,
                                                              dextents<int32_t, 2>(int(a.N), 128));
     if constexpr (is_same_v<T, float>) {
@@ -369,8 +337,8 @@ template <typename T>
     _Pragma("clang loop unroll(full)") for (ushort i = 0; i < tot.get_capacity(); ++i) {
       if (!tot.is_valid_element(i)) continue;
       auto idx = tot.get_multidimensional_index(i);
-      const uint rr = uint(idx[1]), cc = n0 + uint(idx[0]);
-      if (rr >= roff && rr < roff + nr && cc < a.N) Yg[ulong(r0 + rr - roff) * a.N + cc] = T(tot[i]);
+      const uint rr = r0 + uint(idx[1]), cc = n0 + uint(idx[0]);
+      if (rr < a.R && cc < a.N) Yg[ulong(rr) * a.N + cc] = T(tot[i]);
     }
   }
 }

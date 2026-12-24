@@ -90,23 +90,15 @@ pub fn encodeFused(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer
     g.route(sh.route, e, rt, R, sh.topk, c.routed_scale);
     f.swiglu(&x.p.fused, e, cv(f.Ref, s.sg), cv(f.Ref, s.su), cv(f.Ref, s.sact), cv(f.Ref, s.sactq), R * c.expert_width, c.swiglu_limit);
     e.barrier();
-    // the routed plan, then gate/up and down overlapped with the shared FP8 w2
+    // #11577: 805796615's plan and act_quant beside the shared w2, then upCoded and down (no xdec here)
     ex.use(e, w.backing());
     ex.plan(&x.p.experts, e, route, call);
+    ex.quant(&x.p.experts, e, cv(ex.Ref, s.hn2), cv(ex.Ref, s.xq), cv(ex.Ref, s.xqs), call);
     try x.proj(e, s.sactq, w.shared[1], s.sout, false);
-    const use_xdec = x.p.xdec != null and pipelines.xdec.eligible(call);
-    if (!use_xdec) ex.quant(&x.p.experts, e, cv(ex.Ref, s.hn2), cv(ex.Ref, s.xq), cv(ex.Ref, s.xqs), call);
     e.barrier();
-    if (use_xdec) {
-        const xd = &x.p.xdec.?;
-        pipelines.xdec.encodeUp(xd, e, cv(ex.Ref, s.hq2), table, route, cv(ex.Ref, s.act), call, c.swiglu_limit);
-        e.barrier();
-        pipelines.xdec.encodeDown(xd, e, cv(ex.Ref, s.act), table, route, cv(ex.Ref, s.eout), call);
-    } else {
-        ex.upCoded(&x.p.experts, e, cv(ex.Ref, s.xq), cv(ex.Ref, s.xqs), table, route, cv(ex.Ref, s.act), call);
-        e.barrier();
-        ex.down(&x.p.experts, e, cv(ex.Ref, s.act), table, route, cv(ex.Ref, s.eout), call);
-    }
+    ex.upCoded(&x.p.experts, e, cv(ex.Ref, s.xq), cv(ex.Ref, s.xqs), table, route, cv(ex.Ref, s.act), call);
+    e.barrier();
+    ex.down(&x.p.experts, e, cv(ex.Ref, s.act), table, route, cv(ex.Ref, s.eout), call);
     e.barrier();
     joinWith(x, e, sh, j, call, next);
 }
@@ -136,7 +128,6 @@ pub fn sharedUp(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer, i
     const s = x.s;
     const w1 = w.shared[0];
     const w3 = w.shared[2];
-    if (x.p.fp8_dec != null and w1.k == w3.k) return x.projDual(e, in, w1, s.sg, w3, s.su);
     if (w1.w.buf.id != w3.w.buf.id or w1.s.buf.id != w3.s.buf.id) {
         try x.proj(e, in, w1, s.sg, false);
         return x.proj(e, in, w3, s.su, false);

@@ -343,7 +343,7 @@ test "Metal runtime source coverage: DeepSeek V4.1 tensor-unit decode and prefil
     const ks = sources.dsv41;
     const set = try inventory.generateForOs(arena.allocator(), true, 17, 26);
     const want = [_]struct { name: []const u8, text: []const u8 }{
-        .{ .name = "fp8_mma_nax", .text = "#define TF_DSV41_NAX_QUALIFIED 1\n" ++ ks.fp8_mma ++ "\n" ++ ks.fp8_mma_dual },
+        .{ .name = "fp8_mma_nax", .text = "#define TF_DSV41_NAX_QUALIFIED 1\n" ++ ks.fp8_mma },
         .{ .name = "fp8_nax_dec", .text = ks.fp8_nax_dec },
         .{ .name = "fp8_dec_turbo", .text = ks.fp8_dec_turbo },
         .{ .name = "decode_turbo", .text = ks.decode_turbo },

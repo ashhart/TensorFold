@@ -208,8 +208,6 @@ fn engram(x: *const Ctx, e: mtl.ComputeEncoder, b: *const Bufs, l: *const weight
         try x.x3ProjWave(e, v, b.emb, b.ekv, false);
     } else if (bf16) |v| {
         try g.mv(&x.p.glue, e, b.emb, v.w, b.ekv, x.rows, v.k, v.n, false);
-    } else if (x.p.fp8_dec != null) {
-        try x.proj(e, b.emb, w.wkv, b.ekv, false);
     } else {
         // the projection on the MMA tile at the rows it takes (the same bits), else on the row kernel
         const t = pipelines.fp8_tile;
