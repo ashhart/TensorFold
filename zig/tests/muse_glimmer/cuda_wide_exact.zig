@@ -30,7 +30,7 @@ pub fn run(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, dir: []con
     var stream = try cuda.Stream.init(d, false);
     defer stream.deinit();
 
-    var wts = try mg.weights.loadEx(gpa, io, d, stream, &q4_ops, dir, false);
+    var wts = try mg.weights.loadEx(gpa, io, d, stream, &q4_ops, null, dir, false);
     defer wts.deinit();
     if (wts.q4 == null) return error.ExpectedQ4Checkpoint;
     const vocab = wts.config.vocab;
@@ -271,7 +271,7 @@ pub fn run(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, dir: []con
         }
     }
     if (draft_dir.len > 0) {
-        const dr = try mg.dflash2.Drafter.open(gpa, io, d, stream, &ops, &q4_ops, &lin, &wts.config, draft_dir, 2, 128);
+        const dr = try mg.dflash2.Drafter.open(gpa, io, d, stream, &ops, &q4_ops, &lin, null, &wts, draft_dir, 2, 128);
         defer dr.deinit();
         try kv.resetSlot(stream, 0);
         eng.drafter = null;

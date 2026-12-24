@@ -102,7 +102,29 @@ pub fn q4MatrixBytes(rows: u64, cols: u64, mma_pad: bool) !u64 {
     return std.math.add(u64, packed_b, so_b);
 }
 
+/// Device bytes of one lane-packed NVFP4 [n, k] projection: codes and e4m3 scales over whole 128-row blocks.
+pub fn nvfp4MatrixBytes(rows: u64, cols: u64) !u64 {
+    const npad = try alignUpChecked(rows, 128);
+    return std.math.mul(u64, npad, cols / 2 + cols / cfg_mod.nvfp4_group_size);
+}
+
+/// Device bytes of NVFP4 text weights: raw embed table, packed lm_head and projections, BF16 norms.
+fn nvfp4TextBytes(cfg: *const Config) !u64 {
+    const h: u64 = cfg.hidden;
+    const q_dim = try std.math.mul(u64, cfg.heads, cfg.head_dim);
+    const kv_dim = try std.math.mul(u64, cfg.kv_heads, cfg.head_dim);
+    const inter: u64 = cfg.intermediate;
+    const embed = try std.math.mul(u64, cfg.vocab, h / 2 + h / cfg_mod.nvfp4_group_size);
+    const top = try std.math.add(u64, try std.math.add(u64, embed, try nvfp4MatrixBytes(cfg.vocab, h)), h * 2);
+    var per: u64 = h * 2 * 4;
+    per = try std.math.add(u64, per, 2 * try nvfp4MatrixBytes(q_dim, h) + 2 * try nvfp4MatrixBytes(kv_dim, h));
+    per = try std.math.add(u64, per, try nvfp4MatrixBytes(h, q_dim) + try nvfp4MatrixBytes(h, inter));
+    per = try std.math.add(u64, per, 2 * try nvfp4MatrixBytes(inter, h));
+    return std.math.add(u64, top, try std.math.mul(u64, per, cfg.layers));
+}
+
 pub fn textWeightBytes(cfg: *const Config) !u64 {
+    if (cfg.quant == .modelopt_nvfp4) return nvfp4TextBytes(cfg);
     if (cfg.quant == .fractional_q4) {
         const h: u64 = cfg.hidden;
         const v: u64 = cfg.vocab;
@@ -212,15 +234,16 @@ pub fn scratchBytes(cfg: *const Config, max_batch_rows: usize) !u64 {
     const inter: u64 = cfg.intermediate;
     const meta = try std.math.mul(u64, rows, 12);
     const res_f32 = try std.math.mul(u64, try std.math.mul(u64, rows, h), 4);
-    const normed = try std.math.mul(u64, try std.math.mul(u64, rows, h), elem);
-    const sublayer = normed;
+    const normed_rows: u64 = if (cfg.quant == .exl3) try std.math.add(u64, rows, 15) else rows;
+    const normed = try std.math.mul(u64, try std.math.mul(u64, normed_rows, h), elem);
+    const sublayer = try std.math.mul(u64, try std.math.mul(u64, rows, h), elem);
     const q_gate_attn = try std.math.mul(u64, try std.math.mul(u64, rows, q_dim), try std.math.mul(u64, elem, 3));
     const kv_proj = try std.math.mul(u64, try std.math.mul(u64, rows, kv_dim), try std.math.mul(u64, elem, 2));
     const mlp_bufs = try std.math.mul(u64, try std.math.mul(u64, rows, inter), try std.math.mul(u64, elem, 3));
-    const pick_rows: u64 = @min(rows, max_logit_rows);
-    const logit_rows: u64 = logitBufferRows(cfg, max_batch_rows);
-    const logits_f32 = try std.math.mul(u64, try std.math.mul(u64, logit_rows, cfg.vocab), 4);
-    const picks = try std.math.mul(u64, pick_rows, 8);
+    const logits_rows: u64 = @min(rows, max_logit_rows);
+    const logits_buf_rows: u64 = if (cfg.quant == .exl3) try alignUpChecked(logits_rows, 16) else logitBufferRows(cfg, max_batch_rows);
+    const logits_f32 = try std.math.mul(u64, try std.math.mul(u64, logits_buf_rows, cfg.vocab), 4);
+    const picks = try std.math.mul(u64, logits_rows, 8);
     var sum: u64 = 0;
     for ([_]u64{ meta, res_f32, normed, sublayer, q_gate_attn, kv_proj, mlp_bufs, logits_f32, picks }) |part| {
         sum = try std.math.add(u64, sum, try alignUpChecked(part, kv_align));
