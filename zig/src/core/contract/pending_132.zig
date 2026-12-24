@@ -20,6 +20,10 @@ pub fn lookup(name: []const u8, release: limits.Nvcc) ?[limits.sms.len]limits.Us
         for (measured) |r|
             if (std.mem.eql(u8, r.name, name)) return r.usage;
     }
+    if (release.major == 13 and release.minor == 2) {
+        for (@import("utq_cuda_132.zig").cuda_132) |r|
+            if (std.mem.eql(u8, r.name, name)) return r.usage;
+    }
     if (release.major < 13 or (release.major == 13 and release.minor < 2)) return null;
     for (records) |r| if (std.mem.eql(u8, r.name, name)) return r.usage;
     return null;

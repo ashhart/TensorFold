@@ -3,8 +3,8 @@ const std = @import("std");
 const cfg = @import("config.zig");
 const qsa = @import("cuda_attention.zig");
 pub const Backend = enum { metal, cuda, vulkan };
-/// Flipped to true once the CUDA UTQ serving backend lands; prevents admitting UTQ without an active backend.
-pub const cuda_utq_enabled = false;
+/// True once the CUDA UTQ serving backend is wired; prevents admitting UTQ without an active backend.
+pub const cuda_utq_enabled = true;
 /// The most serving lanes (--parallel) one engine opens.
 pub const max_streams = 128;
 pub fn check(c: *const cfg.Config, backend: Backend, p: *cfg.Problem) !qsa.Geometry {

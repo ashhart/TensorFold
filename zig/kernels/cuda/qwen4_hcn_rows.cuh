@@ -121,3 +121,84 @@ TF_QWEN4_HCN_ROWS(f16_m2, 2, 1)
 TF_QWEN4_HCN_ROWS(f16_m4, 4, 1)
 TF_QWEN4_HCN_ROWS(f16_m8, 8, 1)
 TF_QWEN4_HCN_ROWS(f16_m16, 16, 1)
+
+// Int8 group-size-64 (F16 scale) fused HC down+inject and up+mix rows (hoisted scale, 4-way FP32 accum).
+__device__ __forceinline__ float hcn_gs64_lane16(uint4 x0, uint4 x1, uint4 codes, float scale) {
+    const unsigned cw[4] = {codes.x, codes.y, codes.z, codes.w};
+    const unsigned xw[8] = {x0.x, x0.y, x0.z, x0.w, x1.x, x1.y, x1.z, x1.w};
+    float a0 = 0.0f, a1 = 0.0f, a2 = 0.0f, a3 = 0.0f;
+#pragma unroll
+    for (int g = 0; g < 4; ++g) {
+        const unsigned ww = cw[g];
+        const unsigned x01 = xw[g * 2];
+        const unsigned x23 = xw[g * 2 + 1];
+        a0 = __fmaf_rn(__uint_as_float(x01 << 16), float(static_cast<signed char>(ww & 255u)), a0);
+        a1 = __fmaf_rn(__uint_as_float(x01 & 0xffff0000u), float(static_cast<signed char>((ww >> 8) & 255u)), a1);
+        a2 = __fmaf_rn(__uint_as_float(x23 << 16), float(static_cast<signed char>((ww >> 16) & 255u)), a2);
+        a3 = __fmaf_rn(__uint_as_float(x23 & 0xffff0000u), float(static_cast<signed char>(ww >> 24)), a3);
+    }
+    return ((a0 + a1) + (a2 + a3)) * scale;
+}
+
+// Row-invariant 8-warp HC down+inject gs64 (1 CTA per (col, row), grid.y = rows).
+extern "C" __global__ void __launch_bounds__(256) tf_qwen4_hcn_downinj_gs64_m1(
+    const unsigned short* x, const unsigned char* w, const unsigned short* s, unsigned short* low,
+    const unsigned char* gate_w, const unsigned short* gate_s, unsigned short* gates, int rows) {
+    const int r = int(blockIdx.y);
+    if (r >= rows) return;
+    const int warp = int(threadIdx.x >> 5), lane = int(threadIdx.x & 31u);
+    const bool gate = blockIdx.x >= 256u;
+    const int col = gate ? int(blockIdx.x) - 256 : int(blockIdx.x);
+    const int g = lane >> 2, t = lane & 3;
+    const uint4* wv = reinterpret_cast<const uint4*>((gate ? gate_w : w) + (TF_INDEX)col * 8192ull);
+    const unsigned short* sv = (gate ? gate_s : s) + (TF_INDEX)col * 128ull;
+    const uint4* xv_base = reinterpret_cast<const uint4*>(x + (TF_INDEX)r * 8192ull);
+    const int g0 = warp * 16 + g, g1 = g0 + 8;
+    const int x0a = g0 * 8 + t * 2, x0b = g1 * 8 + t * 2;
+    const uint4 c0 = __ldg(wv + g0 * 4 + t);
+    const float s0 = TF_HALF(__ldg(sv + g0));
+    const uint4 xa0 = __ldg(xv_base + x0a), xa1 = __ldg(xv_base + x0a + 1);
+    const uint4 c1 = __ldg(wv + g1 * 4 + t);
+    const float s1 = TF_HALF(__ldg(sv + g1));
+    const uint4 xb0 = __ldg(xv_base + x0b), xb1 = __ldg(xv_base + x0b + 1);
+    float sum_w = __fadd_rn(hcn_gs64_lane16(xa0, xa1, c0, s0), hcn_gs64_lane16(xb0, xb1, c1, s1));
+#pragma unroll
+    for (int off = 16; off > 0; off >>= 1) sum_w = __fadd_rn(sum_w, __shfl_xor_sync(0xffffffffu, sum_w, off));
+    __shared__ float wsum1[8];
+    if (lane == 0) wsum1[warp] = sum_w;
+    __syncthreads();
+    if (threadIdx.x == 0) {
+        const float sum = __fadd_rn(
+            __fadd_rn(__fadd_rn(wsum1[0], wsum1[1]), __fadd_rn(wsum1[2], wsum1[3])),
+            __fadd_rn(__fadd_rn(wsum1[4], wsum1[5]), __fadd_rn(wsum1[6], wsum1[7])));
+        (gate ? gates + (TF_INDEX)r * 4ull : low + (TF_INDEX)r * 256ull)[col] = tf_hc_activation(tf_wo_round(sum), 4, gate);
+    }
+}
+// Zero-barrier, zero-SMEM row-invariant HC up+mix gs64 (1 warp/channel, 4 channels/CTA, grid.y = rows).
+extern "C" __global__ void __launch_bounds__(128) tf_qwen4_hcn_upmix_gs64_m1(
+    const unsigned short* x, const unsigned char* w, const unsigned short* s,
+    const unsigned short* normed, unsigned short* mixed, int rows) {
+    const int r = int(blockIdx.y);
+    if (r >= rows) return;
+    const int warp = int(threadIdx.x >> 5), lane = int(threadIdx.x & 31u);
+    const int ch = int(blockIdx.x) * 4 + warp;
+    const int st = lane >> 3, t = lane & 7;
+    const int grp = t >> 1, half = t & 1;
+    const int col = st * 2048 + ch;
+    const uint4* wv = reinterpret_cast<const uint4*>(w + (TF_INDEX)col * 256ull);
+    const uint4* xv = reinterpret_cast<const uint4*>(x + (TF_INDEX)r * 256ull);
+    const uint4 c0 = __ldg(wv + grp * 4 + half * 2);
+    const uint4 c1 = __ldg(wv + grp * 4 + half * 2 + 1);
+    const float sc = TF_HALF(__ldg(s + (TF_INDEX)col * 4ull + grp));
+    const int x0 = grp * 8 + half * 4;
+    const uint4 xa0 = __ldg(xv + x0), xa1 = __ldg(xv + x0 + 1);
+    const uint4 xb0 = __ldg(xv + x0 + 2), xb1 = __ldg(xv + x0 + 3);
+    float part = __fadd_rn(hcn_gs64_lane16(xa0, xa1, c0, sc), hcn_gs64_lane16(xb0, xb1, c1, sc));
+    part = __fadd_rn(part, __shfl_xor_sync(0xffffffffu, part, 4));
+    part = __fadd_rn(part, __shfl_xor_sync(0xffffffffu, part, 2));
+    part = __fadd_rn(part, __shfl_xor_sync(0xffffffffu, part, 1));
+    float term = (t == 0) ? tf_glue::hc_mix_term(tf_wo_bf(tf_wo_round(part)), tf_wo_bf(__ldg(normed + (TF_INDEX)r * 8192ull + col))) : 0.0f;
+    term = __fadd_rn(term, __shfl_xor_sync(0xffffffffu, term, 16));
+    term = __fadd_rn(term, __shfl_xor_sync(0xffffffffu, term, 8));
+    if (lane == 0) mixed[(TF_INDEX)r * 2048ull + ch] = __bfloat16_as_ushort(__float2bfloat16_rn(__fdiv_rn(term, 4.0f)));
+}
