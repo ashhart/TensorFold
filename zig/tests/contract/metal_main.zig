@@ -565,6 +565,8 @@ pub fn main(init: std.process.Init) !u8 {
     defer mlx_tf_tfq5_moe.destroy();
     const mg_exl3 = try @import("metal_muse_glimmer_exl3.zig").Suite.create(a, device, queue, &kernels, o.only);
     defer mg_exl3.destroy();
+    const mg_attn = try @import("metal_muse_glimmer_attn.zig").Suite.create(a, device, queue, &kernels, o.only);
+    defer mg_attn.destroy();
     var nc_suites = try @import("metal_nemochonk_suites.zig").Suites.create(a, device, queue, &kernels, o.only);
     defer nc_suites.destroy();
     try @import("metal_selection.zig").validate(o.only, kernels.items);

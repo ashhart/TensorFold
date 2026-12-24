@@ -1,11 +1,33 @@
-//! Source lookup for Muse Glimmer EXL3 contract launches beside the main Metal resolver.
+//! Gate 5 Metal launch resolver for Muse Glimmer 1.5 EXL3, tree, and NAX prefill attention records.
 const std = @import("std");
 const sources = @import("kernel_sources");
+const limits = @import("contract").limits;
+const Launch = @import("metal_launch_helpers.zig").Launch;
 
-pub fn resolveSource(name: []const u8) ![]const u8 {
-    if (std.mem.startsWith(u8, name, "muse_glimmer exl3 fuse ")) return sources.muse_glimmer_exl3_fuse;
-    if (std.mem.startsWith(u8, name, "muse_glimmer exl3 ops ")) return sources.muse_glimmer_ops;
-    if (std.mem.startsWith(u8, name, "muse_glimmer exl3 df ")) return sources.muse_glimmer_dflash2;
-    if (std.mem.startsWith(u8, name, "muse_glimmer exl3 tree ")) return sources.muse_glimmer_tree;
+pub fn tensorOnly(name: []const u8) bool {
+    return std.mem.startsWith(u8, name, "muse_glimmer attn nax ");
+}
+
+pub fn resolve(d: limits.MetalLaunch, fun: []const u8, comptime assemble: bool) !Launch {
+    if (std.mem.startsWith(u8, d.name, "muse_glimmer exl3 fuse ")) {
+        if (!assemble) return undefined;
+        return .{ .decl = d, .function = fun, .here = sources.muse_glimmer_exl3_fuse, .pre_m5 = if (d.offline) sources.muse_glimmer_exl3_fuse else "" };
+    }
+    if (std.mem.startsWith(u8, d.name, "muse_glimmer exl3 ops ")) {
+        if (!assemble) return undefined;
+        return .{ .decl = d, .function = fun, .here = sources.muse_glimmer_ops, .pre_m5 = if (d.offline) sources.muse_glimmer_ops else "" };
+    }
+    if (std.mem.startsWith(u8, d.name, "muse_glimmer exl3 df ")) {
+        if (!assemble) return undefined;
+        return .{ .decl = d, .function = fun, .here = sources.muse_glimmer_dflash2, .pre_m5 = if (d.offline) sources.muse_glimmer_dflash2 else "" };
+    }
+    if (std.mem.startsWith(u8, d.name, "muse_glimmer exl3 tree ")) {
+        if (!assemble) return undefined;
+        return .{ .decl = d, .function = fun, .here = sources.muse_glimmer_tree, .pre_m5 = if (d.offline) sources.muse_glimmer_tree else "" };
+    }
+    if (std.mem.startsWith(u8, d.name, "muse_glimmer attn nax ")) {
+        if (!assemble) return undefined;
+        return .{ .decl = d, .function = fun, .here = sources.muse_glimmer_attn, .pre_m5 = if (d.offline) sources.muse_glimmer_attn else "" };
+    }
     return error.UnknownLaunch;
 }
