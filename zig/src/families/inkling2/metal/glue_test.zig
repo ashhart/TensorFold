@@ -10,10 +10,10 @@ fn near(want: f64, got: f64) !void {
     try t.expectApproxEqAbs(want, got, 1e-10);
 }
 
-fn expectMaxThreads(threads: u32, symbol: []const u8) !void {
+fn expectMaxThreads(source: []const u8, threads: u32, symbol: []const u8) !void {
     var hdr: [96]u8 = undefined;
     const reserved = try std.fmt.bufPrint(&hdr, "[[max_total_threads_per_threadgroup({d})]]\nkernel void {s}(", .{ threads, symbol });
-    try t.expectEqual(@as(usize, 1), std.mem.count(u8, shader, reserved));
+    try t.expectEqual(@as(usize, 1), std.mem.count(u8, source, reserved));
 }
 
 test "glue entries have one shader, symbol, unique launch record and honest scalar reservation" {
@@ -27,7 +27,7 @@ test "glue entries have one shader, symbol, unique launch record and honest scal
         const fn_decl = try std.fmt.bufPrint(&decl, "kernel void {s}(", .{kind.symbol()});
         try t.expectEqual(@as(usize, 1), std.mem.count(u8, shader, fn_decl));
         try t.expectEqual(record.threads, record.reserved);
-        try expectMaxThreads(record.threads, kind.symbol());
+        try expectMaxThreads(shader, record.threads, kind.symbol());
     }
     try t.expect(std.mem.indexOf(u8, shader, "#pragma METAL fp contract(off)") != null);
     try t.expect(std.mem.indexOf(u8, shader, "INKLING_AR_SCALE = 0x1.555556p-6f") != null);
@@ -42,16 +42,17 @@ test "glue entries have one shader, symbol, unique launch record and honest scal
     try t.expectEqual(@as(u32, 240), records[@backingInt(p.Kind.mlp_partial_ar_norm)].tg_memory);
 }
 
-test "the split router's two launches follow the kinds' records, one symbol and one scalar record each" {
+test "the split router's score and select launch records match their respective libraries" {
     const split = records[std.enums.values(p.Kind).len..][0..2];
-    try t.expectEqual(@as(usize, 2), split.len);
-    for (split, [_][]const u8{ "tf_inkling2_route_scores", "tf_inkling2_route_select" }, [_]u32{ 0, 0 }) |record, symbol, tg_mem| {
+    const libraries = [_][]const u8{ shader, @import("inkling2_metal").route_select };
+    const symbols = [_][]const u8{ "tf_inkling2_route_scores", "tf_inkling2_route_select_simd" };
+    for (split, symbols, libraries) |record, symbol, source| {
         try t.expect(std.mem.endsWith(u8, record.name, symbol));
-        try t.expectEqual(@as(usize, 1), std.mem.count(u8, shader, symbol));
+        try t.expectEqual(@as(usize, 1), std.mem.count(u8, source, symbol));
         try t.expectEqual(@as(u32, 32), record.threads);
-        try t.expectEqual(tg_mem, record.tg_memory);
+        try t.expectEqual(@as(u32, 0), record.tg_memory);
         try t.expectEqual(record.threads, record.reserved);
-        try expectMaxThreads(record.threads, symbol);
+        try expectMaxThreads(source, record.threads, symbol);
     }
 }
 
@@ -91,7 +92,7 @@ test "coalesced multi-row logits kernels have unique records, valid tg memory an
         try t.expectEqual(w.threads, record.threads);
         try t.expectEqual(w.tg_memory, record.tg_memory);
         try t.expectEqual(record.threads, record.reserved);
-        try expectMaxThreads(record.threads, w.symbol);
+        try expectMaxThreads(shader, record.threads, w.symbol);
     }
 }
 
@@ -302,6 +303,32 @@ test "router bias affects top-8 only; sigmoid weights normalize to eight after a
     try t.expect(changed.ids[7] != 127);
 }
 
+test "router ties keep low IDs, even at minus infinity or after exhausting a lane" {
+    const x: [p.hidden]f32 = @splat(0);
+    const matrix: [p.expert_count * p.hidden]f32 = @splat(0);
+    var bias: [p.expert_count]f32 = @splat(-std.math.inf(f32));
+    const flat = p.route(&x, &matrix, &bias);
+    try t.expectEqualSlices(u32, &.{ 0, 1, 2, 3, 4, 5, 6, 7 }, &flat.ids);
+    for (0..4) |k| bias[32 * k] = std.math.inf(f32);
+    const exhausted = p.route(&x, &matrix, &bias);
+    try t.expectEqualSlices(u32, &.{ 0, 1, 2, 3, 4, 32, 64, 96 }, &exhausted.ids);
+    for (exhausted.weights) |w| try near(1, w);
+}
+
+test "router takes a NaN only as the first remaining key" {
+    const x: [p.hidden]f32 = @splat(0);
+    const matrix: [p.expert_count * p.hidden]f32 = @splat(0);
+    var bias: [p.expert_count]f32 = @splat(0);
+    for (120..128) |e| bias[e] = 1;
+    bias[1] = std.math.nan(f32);
+    const skipped = p.route(&x, &matrix, &bias);
+    try t.expectEqualSlices(u32, &.{ 120, 121, 122, 123, 124, 125, 126, 127 }, &skipped.ids);
+    bias[0] = std.math.nan(f32);
+    const first = p.route(&x, &matrix, &bias);
+    try t.expectEqualSlices(u32, &.{ 0, 1, 120, 121, 122, 123, 124, 125 }, &first.ids);
+    for (first.weights) |w| try near(1, w);
+}
+
 test "interleaved SwiGLU caps gate and up separately with one BF16 activation store" {
     try near(p.cap(3, 4) * p.sigmoid(3) * p.cap(7, 25), p.swiglu(3, 7));
     try t.expect(p.swiglu(40, 100) < 100);
@@ -337,7 +364,7 @@ test "paired router has one reserved symbol and an exact launch record" {
     try t.expectEqual(@as(u32, 256), record.threads);
     try t.expectEqual(record.threads, record.reserved);
     try t.expectEqual(@as(u32, 1616), record.tg_memory);
-    try expectMaxThreads(256, "tf_inkling2_router_chains2");
+    try expectMaxThreads(shader, 256, "tf_inkling2_router_chains2");
 }
 
 test "glue ownership: the production teardown releases every pipeline exactly once" {

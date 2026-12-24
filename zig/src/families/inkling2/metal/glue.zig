@@ -48,8 +48,14 @@ pub const Pipelines = struct {
         return loadSource(device, sources.glue);
     }
     pub fn loadSource(device: mtl.Device, text: []const u8) !Pipelines {
+        return loadSources(device, text, sources.route_select);
+    }
+    pub fn loadSources(device: mtl.Device, text: []const u8, select_text: []const u8) !Pipelines {
         const lib = try mtl.Library.fromSource(device, text, mtl.CompileOptions.mlx());
         defer lib.deinit();
+        const select_lib = try mtl.Library.fromSource(device, select_text, mtl.CompileOptions.mlx());
+        defer select_lib.deinit();
+        const select_name = "tf_inkling2_route_select_simd";
         var pipes: [27]mtl.Pipeline = undefined;
         var made: usize = 0;
         errdefer for (pipes[0..made]) |pipe| pipe.deinit();
@@ -70,7 +76,7 @@ pub const Pipelines = struct {
             "tf_inkling2_expert_pick",
             "tf_inkling2_expert_combine",
             "tf_inkling2_route_scores",
-            "tf_inkling2_route_select",
+            select_name,
             "tf_inkling2_coalesced_logits_r4",
             "tf_inkling2_coalesced_logits_r8",
             "tf_inkling2_coalesced_logits_r16",
@@ -82,7 +88,8 @@ pub const Pipelines = struct {
             "tf_ink2_argmax",
             "tf_inkling2_router_chains2",
         }, [_]usize{ 256, 256, 256, 256, 256, 256, 32, 256, 32, 256, 256, 32, 32, 32, 32, 32, 32, 128, 128, 128, 256, 256, 256, 256, 256, 1024, 256 }, &pipes) |name, req_threads, *pipe| {
-            pipe.* = try mtl.Pipeline.init(device, lib, name, false);
+            const owner = if (std.mem.eql(u8, name, select_name)) select_lib else lib;
+            pipe.* = try mtl.Pipeline.init(device, owner, name, false);
             made += 1;
             if (pipe.maxThreads() < req_threads) return error.GlueThreads;
         }
@@ -326,7 +333,7 @@ pub fn router(p: *const Pipelines, e: mtl.ComputeEncoder, x: Ref, weight: Ref, b
     encodeRouter(mtl.ComputeEncoder, p, e, x, weight, bias, ids, weights, rows, true);
 }
 
-/// `router`'s bits in two launches, a thread an (expert, row) score then a thread a row; scores: [rows][128] F32.
+/// `router`'s bits in two launches: a thread per score, then a SIMD group per row over [rows][128] F32 scores.
 pub fn routerSplit(p: *const Pipelines, e: mtl.ComputeEncoder, x: Ref, weight: Ref, bias: Ref, scores: Ref, ids: Ref, weights: Ref, rows: u32) void {
     std.debug.assert(rows > 0);
     e.setPipeline(p.route_scores);
@@ -334,10 +341,14 @@ pub fn routerSplit(p: *const Pipelines, e: mtl.ComputeEncoder, x: Ref, weight: R
     e.setValue(RouteArgs{ .rows = rows }, 3);
     e.dispatchGroups(mtl.Size.of(experts / 32, rows, 1), unit);
     e.barrier();
+    routeSelect(p, e, scores, bias, ids, weights, rows);
+}
+
+pub fn routeSelect(p: *const Pipelines, e: mtl.ComputeEncoder, scores: Ref, bias: Ref, ids: Ref, weights: Ref, rows: u32) void {
     e.setPipeline(p.route_select);
     inline for (.{ scores, bias, ids, weights }, 0..) |r, i| e.setBuffer(r.buf, r.off, i);
     e.setValue(RouteArgs{ .rows = rows }, 4);
-    e.dispatchGroups(mtl.Size.of((rows + 31) / 32, 1, 1), unit);
+    e.dispatchGroups(mtl.Size.of(rows, 1, 1), unit);
 }
 
 const ActArgs = extern struct { rows: u32, width: u32 };

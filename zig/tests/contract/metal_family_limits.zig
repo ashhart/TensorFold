@@ -111,6 +111,8 @@ pub fn launchOf(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch,
             @import("inkling2_metal").loop_mma
         else if (std.mem.startsWith(u8, d.name, "metal inkling2 mma "))
             @import("inkling2_metal").experts_mma
+        else if (std.mem.eql(u8, fun, "tf_inkling2_route_select_simd"))
+            @import("inkling2_metal").route_select
         else if (std.mem.startsWith(u8, d.name, "metal inkling2 glue "))
             @import("inkling2_metal").glue
         else if (std.mem.startsWith(u8, d.name, "metal inkling2 sample tf_ink2_"))
