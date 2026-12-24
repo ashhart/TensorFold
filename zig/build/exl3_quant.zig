@@ -162,7 +162,7 @@ fn attachQuantFatbins(mod: *std.Build.Module, ops: std.Build.LazyPath, vit: std.
     mod.addAnonymousImport("fatbin_exl3_quant_beam", .{ .root_source_file = beam });
 }
 
-/// Registers CUDA EXL3 quantizer C-ABI shared library (`exl3-quant-lib`) and live GPU test (`test-exl3-quant-cuda`).
+/// Registers CUDA EXL3 quantizer C-ABI shared library (`exl3-quant-lib`) and live GPU test (`exl3-quant-cuda-test`).
 pub fn cudaTargets(
     b: *std.Build,
     target: std.Build.ResolvedTarget,
@@ -172,11 +172,11 @@ pub fn cudaTargets(
     sms: []const u8,
 ) void {
     const lib_step = b.step("exl3-quant-lib", "Build libtf_exl3_quant dynamic library for Python/C EXL3 quantization (CUDA)");
-    const test_step = b.step("test-exl3-quant-cuda", "Run native CUDA EXL3 quantizer GPU tests (requires -Dnvcc and NVIDIA GPU)");
+    const test_step = b.step("exl3-quant-cuda-test", "Run native CUDA EXL3 quantizer GPU tests (requires -Dnvcc and NVIDIA GPU)");
     const bin_step = b.step("build-exl3-quant-cuda-test", "Install tf-exl3-quant-cuda-test binary (for compute-sanitizer)");
     const tool = nvcc orelse {
         lib_step.dependOn(&b.addFail("exl3-quant-lib on CUDA needs -Dnvcc").step);
-        test_step.dependOn(&b.addFail("test-exl3-quant-cuda needs -Dnvcc").step);
+        test_step.dependOn(&b.addFail("exl3-quant-cuda-test needs -Dnvcc").step);
         bin_step.dependOn(&b.addFail("build-exl3-quant-cuda-test needs -Dnvcc").step);
         return;
     };
