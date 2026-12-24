@@ -433,6 +433,16 @@ count routed to them; their control drops the rows body's TwoSum error term and 
 of `tf_exl3_swiglu` (w1 mul1 2.5 and w3 mcg 2 bits; w1 3inst 6 and w3 mul1 1.5 bits with biases) must equal the bytes
 of w1 and w3 through `tf_exl3_matmul_hoisted` then `tf_dsv41_f_swiglu`, y then its act_quant round trip, at the shared
 expert's 1, 2, 4 and 16 rows; their control drops the up clamp.
+The opt-in `TF_DSV41_EXL3_EXACT` lane (`deepseek_v41/exl3_exact_units.metal` and `exl3_exact_walk.metal`, M5 tensor
+units) has two launch registrations, mcg 6 bits to bf16 and 8 bits to fp32: one launch is `tf_dsv41_x3x_prep`, the
+`tf_dsv41_x3x_{12,16}_{1..4}` kernel of its row count and `tf_dsv41_x3x_redo`, and its bytes must equal
+`tf_exl3_matmul_row_walk`'s at 16 slices, each row launched alone, at the eight dense decode shapes over 1 to 16 rows
+(every digit tile count) and the row, N and K edges. Gate 4's stress inputs are past the int8 digits' range, so they
+take the lane's fallback, as such inputs do in service; the certified sums are integer sums with no fp16 or fp32
+accumulator. `tf_dsv41_x3x_colnorm` has two registrations that check each column's norm against the host decoder's
+weights in float64. Five controls go red: the certificate off (non-finite: a NaN or Inf row keeps its int8 sums), and
+at shapes the digits of x in base 512, the int8 sums 2^-13 too large, every sum redone by a fold without its low
+part, and norms 0.2% short.
 The decode gate/up and down for an expert's slot of 2 to 16 rows (`tf_dsv41_xp_upc_rows`, `tf_dsv41_xp_down_rows`)
 decode its weights once for every row of a pass, each row in the one-row kernel's order: both run with every row on
 the same six experts as well, and a probe holds a launch's act, out and combine output bit-equal to each row launched

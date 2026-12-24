@@ -48,6 +48,9 @@ fn deepseek(s: *Set) !void {
     try s.raw("deepseek-v41", "vision", ks.dsv41.vision);
     try s.rawFrom("deepseek-v41", "experts_exl3", &.{ ks.core_exl3_projection, ks.dsv41.experts_exl3 }, @import("../src/families/deepseek_v41/metal/experts_exl3.zig").text);
     try s.rawFrom("deepseek-v41", "experts_exl3_lean", &.{ ks.core_exl3_projection, ks.dsv41.experts_exl3, ks.dsv41.experts_exl3_lean }, @import("../src/families/deepseek_v41/metal/experts_exl3.zig").lean_text);
+    const x3x = @import("../src/families/deepseek_v41/metal/exl3_exact_dense.zig");
+    try s.rawFrom("deepseek-v41", "exl3_exact_units", &.{ ks.core_exl3_nax, ks.dsv41.exl3_exact_units }, x3x.units_text);
+    try s.rawFrom("deepseek-v41", "exl3_exact_walk", &.{ ks.core_exl3_walk, ks.dsv41.exl3_exact_walk }, x3x.walk_text);
     try s.rawFrom("deepseek-v41", "early", &.{ ks.dsv41.keyed, ks.dsv41.early }, ks.dsv41.keyed ++ ks.dsv41.early);
     try s.rawFrom("deepseek-v41", "markov", &.{ ks.dsv41.keyed, ks.dsv41.markov }, ks.dsv41.keyed ++ ks.dsv41.markov);
     try s.rawFrom("deepseek-v41", "early_filtered", &.{ ks.dsv41.keyed, ks.dsv41.early_filtered }, ks.dsv41.keyed ++ ks.dsv41.early_filtered);

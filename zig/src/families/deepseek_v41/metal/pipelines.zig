@@ -118,6 +118,8 @@ pub const Pipelines = struct {
         exl3_reglean: bool = false,
         /// TF_EXL3_FAST_DECODE: compensated-TwoSum mul1 SWAR 1-8-row decode; default on; =0 exact.
         fast_decode: bool = true,
+        /// TF_DSV41_EXL3_EXACT: decode's dense mcg EXL3 sums on the tensor units, in the default's bits (off).
+        exl3_exact: bool = false,
         nax_turbo: ?bool = null,
     };
 
@@ -201,7 +203,7 @@ pub const Pipelines = struct {
         else
             null;
         errdefer if (p.lbf11) |*lb| lb.deinit();
-        p.x3 = if (c.format == .exl3) try exl3.Pipes.loadWith(device, .{ .fast_moe = opts.exl3_fast, .moe128 = opts.exl3_moe128, .split_k = opts.split_k, .prefill_tensorops = opts.prefill_tensorops, .reglean = opts.exl3_reglean, .fast_decode = opts.fast_decode }) else null;
+        p.x3 = if (c.format == .exl3) try exl3.Pipes.loadWith(device, .{ .fast_moe = opts.exl3_fast, .moe128 = opts.exl3_moe128, .split_k = opts.split_k, .prefill_tensorops = opts.prefill_tensorops, .reglean = opts.exl3_reglean, .fast_decode = opts.fast_decode, .exact = opts.exl3_exact }) else null;
         return p;
     }
 

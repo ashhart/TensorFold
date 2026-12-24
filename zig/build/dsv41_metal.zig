@@ -187,6 +187,8 @@ pub fn hostSteps(b: *std.Build) void {
     engram_st.dependOn(&engram_st_safe.step);
     const csa2_nax_run = b.addRunArtifact(b.addTest(.{ .root_module = p.pkg, .filters = &.{"dsv41 csa2 nax"} }));
     b.step("test-dsv41-csa2-nax-host", "DeepSeek-V4.1 Metal: opt-in Metal 4 NAX CSA2 prompt defaults and geometry").dependOn(&csa2_nax_run.step);
+    const exl3_exact_host = b.addRunArtifact(b.addTest(.{ .root_module = p.pkg, .filters = &.{"dsv41 exl3 exact host:"} }));
+    b.step("test-dsv41-exl3-exact-host", "DeepSeek-V4.1 Metal: TF_DSV41_EXL3_EXACT eligibility, launch choice, slab plan and scratch slices without a GPU").dependOn(&exl3_exact_host.step);
     const tfq_compile_src = b.addWriteFiles().add("dsv41_tfq_compile.zig",
         \\const m = @import("dsv41_metal");
         \\export fn compileDsv41TfqMetal() usize {
@@ -424,6 +426,18 @@ pub fn steps(b: *std.Build, metal: *std.Build.Module, sources: *std.Build.Module
         .link_libc = true,
         .imports = &.{ .{ .name = "dsv41_metal", .module = quick.pkg }, .{ .name = "metal", .module = metal }, .{ .name = "dsv41", .module = quick.host }, .{ .name = "kernel_sources", .module = sources } },
     });
+    const exl3_exact_mod = b.createModule(.{
+        .root_source_file = b.path("zig/tests/dsv41_metal/exl3_exact_dense_test.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "dsv41_metal", .module = p.pkg }, .{ .name = "metal", .module = metal }, .{ .name = "dsv41", .module = p.host }, .{ .name = "exl3_proj", .module = p.pkg.import_table.get("exl3_proj").? }, .{ .name = "kernel_sources", .module = sources } },
+    });
+    const exl3_exact_test = b.addTest(.{ .root_module = exl3_exact_mod });
+    const exl3_exact_run = b.addRunArtifact(exl3_exact_test);
+    exl3_exact_run.has_side_effects = true;
+    b.step("test-dsv41-metal-exl3-exact", "DeepSeek-V4.1 Metal: TF_DSV41_EXL3_EXACT against the default lane bit for bit at 1..16 rows on every dense shape, with controls, and decode's call sites with the switch off and on").dependOn(&exl3_exact_run.step);
+    b.step("compile-dsv41-metal-exl3-exact", "DeepSeek-V4.1 Metal: compile the TF_DSV41_EXL3_EXACT device test without running it").dependOn(&exl3_exact_test.step);
     const bytes_run = b.addRunArtifact(b.addTest(.{ .root_module = bytes_mod }));
     bytes_run.has_side_effects = true;
     b.step("test-dsv41-turbo-bytes", "DeepSeek-V4.1 Metal: each M5+ turbo decode launch writes the bytes of the launches it replaces").dependOn(&bytes_run.step);

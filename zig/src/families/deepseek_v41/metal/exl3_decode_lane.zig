@@ -18,7 +18,8 @@ fn at(r: Ref, bytes: usize) Ref {
     return .{ .buf = r.buf, .off = r.off + bytes };
 }
 
-fn swigluSums(gate_up: *const x3.gate_up.Pipelines, e: mtl.ComputeEncoder, w1: Matrix, w3: Matrix, in: x3.View, y: Ref, yq: Ref, sg: x3.View, su: x3.View, rows: u32, limit: f32) !void {
+/// The SwiGLU epilogue over two fp32 sums slices `sg` and `su` (also TF_DSV41_EXL3_EXACT's).
+pub fn swigluSums(gate_up: *const x3.gate_up.Pipelines, e: mtl.ComputeEncoder, w1: Matrix, w3: Matrix, in: x3.View, y: Ref, yq: Ref, sg: x3.View, su: x3.View, rows: u32, limit: f32) !void {
     const r: x3.Rows = .{ .count = rows, .x_stride = w1.k, .y_stride = w1.n };
     const ag = try x3.matrixArgs(w1, in, view(y), sg, r);
     const au = try x3.matrixArgs(w3, in, view(yq), su, r);

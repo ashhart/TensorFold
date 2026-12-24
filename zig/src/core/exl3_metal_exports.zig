@@ -6,5 +6,6 @@ pub const exl3_fast = @import("exl3_fast.zig");
 pub const exl3_tensorops = @import("exl3_tensorops.zig");
 pub const exl3_tensorops_moe = @import("exl3_tensorops_moe.zig");
 pub const exl3_fast_decode = @import("exl3_fast_decode.zig");
+pub const exl3_nax = @import("exl3_nax.zig");
 pub const metal_mv = @import("metal_mv.zig");
 pub const metal_mv_mma = @import("metal_mv_mma.zig");
