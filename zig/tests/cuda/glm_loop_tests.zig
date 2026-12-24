@@ -130,6 +130,60 @@ fn steps(gpu: Gpu, a: std.mem.Allocator, e: *glm.engine.Engine, refs: Refs, p: P
     try pooled.within(1.25, try std.fmt.allocPrint(a, "{s}: the steps together", .{p.name})); // one row's near-tied picks average out
 }
 
+/// The gate on rows from tiny to large against float64: a row near torch's epsilon shows which one the norm adds.
+fn gate(gpu: Gpu, a: std.mem.Allocator, e: *glm.engine.Engine) !void {
+    const D = e.c.hidden;
+    const sizes = [_]f32{ 1e-4, 1e-3, 0.05, 1, 40 };
+    var rng = std.Random.DefaultPrng.init(54);
+    const r = rng.random();
+    const half = struct {
+        fn of(v: f32) u16 {
+            return core.bf16_round.bits(v);
+        }
+        fn up(h: u16) f64 {
+            return @as(f32, @bitCast(@as(u32, h) << 16));
+        }
+    };
+    const x0 = try a.alloc(u16, sizes.len * D);
+    const x = try a.alloc(u16, sizes.len * D);
+    const w = try a.alloc(u16, D + 1);
+    for (x0, x, 0..) |*u, *v, i| {
+        u.* = half.of(sizes[i / D] * r.floatNorm(f32));
+        v.* = half.of(sizes[i / D] * r.floatNorm(f32));
+    }
+    for (w[0..D]) |*v| v.* = half.of(2 * r.floatNorm(f32) / @sqrt(@as(f32, @floatFromInt(D))));
+    w[D] = half.of(0.25);
+    var dx0 = try cuda.DeviceBuffer.fromHost(gpu.d, std.mem.sliceAsBytes(x0));
+    defer dx0.free();
+    var dx = try cuda.DeviceBuffer.fromHost(gpu.d, std.mem.sliceAsBytes(x));
+    defer dx.free();
+    var dw = try cuda.DeviceBuffer.fromHost(gpu.d, std.mem.sliceAsBytes(w));
+    defer dw.free();
+    try glm.loop.gateRows(e.m.ops(), e.stream, dx0.ptr, dx.ptr, dw.ptr, D, sizes.len);
+    try e.stream.synchronize();
+    const got = try a.alloc(u16, x.len);
+    try dx.download(0, std.mem.sliceAsBytes(got));
+    for (sizes, 0..) |size, row| {
+        var squares: f64 = 0;
+        var dot: f64 = 0;
+        for (x0[row * D ..][0..D], w[0..D]) |u, v| {
+            squares += half.up(u) * half.up(u);
+            dot += half.up(u) * half.up(v);
+        }
+        const z = dot / @sqrt(squares / @as(f64, @floatFromInt(D)) + 0x1p-23) + half.up(w[D]);
+        const beta = 1 / (1 + @exp(-z));
+        for (0..D) |i| {
+            const u = half.up(x0[row * D + i]);
+            const v = half.up(x[row * D + i]);
+            const want = u + beta * (v - u);
+            // half a bf16 step of the rounding, and as much again for the fp32 sums at the inputs' size
+            const room = (@abs(want) + (@abs(u) + @abs(v)) * 0x1p-10) * 0x1p-7;
+            try check.expect(@abs(half.up(got[row * D + i]) - want) <= room, "gate at size {e}: value {d} is {e}, not {e}", .{ size, i, half.up(got[row * D + i]), want });
+        }
+    }
+    check.pass("gate: {d} rows from {e} to {e} within a bf16 step of float64", .{ sizes.len, sizes[0], sizes[sizes.len - 1] });
+}
+
 /// `glm-loop-check <ckpt> <refs> <layers>`: a prompt after `layers` runs; with every layer, 140 steps too.
 pub fn run(gpu: Gpu, checkpoint: []const u8, refs: []const u8, layers_text: []const u8) !void {
     var arena = std.heap.ArenaAllocator.init(gpu.gpa);
@@ -151,6 +205,7 @@ pub fn run(gpu: Gpu, checkpoint: []const u8, refs: []const u8, layers_text: []co
     defer e.deinit();
     const loop = e.c.loop;
     try check.expect(loop.body > 0, "glm-loop-check takes a glm_loop checkpoint", .{});
+    try gate(gpu, a, e);
     var fp32 = try core.Checkpoint.openModelPrefix(gpu.gpa, gpu.io, try std.fs.path.join(a, &.{ refs, "fp32" }), "");
     defer core.checkpoint.cache.close(&fp32);
     var bf16 = try core.Checkpoint.openModelPrefix(gpu.gpa, gpu.io, try std.fs.path.join(a, &.{ refs, "bf16" }), "");
