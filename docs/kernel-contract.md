@@ -1737,6 +1737,12 @@ state, and gating every strip's norm with the first strip's rows.
 
 All four have zero stack, spill and dynamic shared memory. Other SMs and later compilers remain pending.
 
+Gate 3 also runs the production `qwen4_gdn` strip loop (`Kernels.encode`) for both recurrence variants against
+`qwen4_gdn_prompt` at 8, 16, 128, 2,048, 8,191 and 8,192 rows and at 1,023, 1,024 and 1,025. It compares the same
+three buffers, exercises all four weight masks and both gates across the variants, and checks the same nonfinite
+inputs and planted faults, including a restart control for each recurrence. These production-image strip records
+remain pending in `qwen4_m1_opt_records.zig`, distinct from the measured `qwen4_prompt_state` variants above.
+
 ## Qwen4 draft tap gather
 
 Qwen4's draft-only `tf_q4d2_gather_taps` copies raw BF16 words from tap planes into position-major draft rows.

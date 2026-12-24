@@ -203,3 +203,15 @@ test "Qwen4 prompt GDN records keep the strip kernels on sm_121 beside the gener
         try t.expectEqual(1, found);
     }
 }
+
+test "Qwen4 production strip launches remain distinct from prompt-state launches" {
+    for ([_][]const u8{ "qwen4_gdn_prepare", "qwen4_gdn_recur", "qwen4_gdn_recur_fast", "qwen4_gdn_finish" }) |symbol| {
+        var found: usize = 0;
+        for (registry.all_cuda) |record| {
+            if (!std.mem.eql(u8, record.launch.symbol, symbol) or !std.mem.eql(u8, record.launch.image, "qwen4_gdn")) continue;
+            found += 1;
+            try std.testing.expectEqualDeep(registry.none, record.usage);
+        }
+        try std.testing.expectEqual(1, found);
+    }
+}
