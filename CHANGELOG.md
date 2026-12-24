@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- dsv41(metal): vectorize bit-exact prefill attention, hc, and glue kernels (#11152)
+
 - `ernie5_5`: run full A8 prompt chunks in 32-row expert tiles at TP=2 (+3.6% cold 8K prompt throughput with identical tokens) (#11360).
 
 - `ernie5_5`: add per-rank L2 prefetch of next weights during TP=2 gathers (+5.0% decode throughput with identical tokens) (#11430).
