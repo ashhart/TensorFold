@@ -46,6 +46,21 @@ pub fn eligible(l: q.Lane, rows: usize, parts: []const Many) bool {
 
 /// Decode only; incompatible members keep their separate launches and reuse scratch in stream order.
 pub fn matmulMany(l: q.Lane, s: Stream, x: u64, ldx: usize, rows: usize, parts: []const Many, scratch: u64) !void {
+    if (l.skinny) |sk_const| if (sk_const.enable_na128 and x % 16 == 0) {
+        var all_ok = true;
+        for (parts) |part| {
+            if (!@import("qmmf_skinny.zig").eligible(rows, part.w, ldx)) {
+                all_ok = false;
+                break;
+            }
+        }
+        if (all_ok) {
+            var sk = sk_const;
+            sk.pdl = l.pdl;
+            for (parts) |part| try sk.matmul(s, x, ldx, rows, part.w, part.out, .bf16, scratch);
+            return;
+        }
+    };
     if (!eligible(l, rows, parts)) {
         for (parts) |part| try l.matmulOut(s, x, ldx, rows, part.w, part.out, .bf16, scratch);
         return;
@@ -143,6 +158,8 @@ test "qmmf many: compatible members launch once and incompatible members call ma
     const old: @import("module.zig").Function = .{ .d = &driver, .handle = @ptrFromInt(7) };
     var lane: q.Lane = undefined;
     lane.clusters = false;
+    lane.pdl = false;
+    lane.skinny = null;
     lane.half_below = 0;
     for (&lane.fns) |*set| set.* = @splat(old);
     for (&lane.many, 0..) |*function, i| function.* = .{ .d = &driver, .handle = @ptrFromInt(100 + i) };

@@ -368,6 +368,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             };
             const FakeK = struct {
                 native_lane: cuda.qmmf.Lane = undefined,
+                forms: struct { comptime shared_fuse: bool = false } = .{},
                 pub fn nativeMatmul(_: @This(), _: cuda.Stream, _: u64, _: usize, _: usize, _: cuda.qmmf.Weight, _: u64, _: u64, _: anytype) !void {}
                 pub fn projectionMatmul(_: @This(), _: cuda.Stream, _: u64, _: usize, _: usize, _: anytype, _: u64, _: u64, _: anytype) !void {}
             };

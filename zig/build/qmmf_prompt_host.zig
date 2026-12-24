@@ -50,6 +50,14 @@ pub fn steps(b: *std.Build, cuda: *std.Build.Module, core: *std.Build.Module, st
     }), .filters = &.{"qmmf prompt contract"} }));
     b.step("test-qmmf-prompt-contract-host", "BF16 K64 and K32 prompt instances, controls and limits without a GPU").dependOn(&qmmf_prompt_contract.step);
     step.dependOn(&qmmf_prompt_contract.step);
+    const qmmf_skinny_contract = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/tests/cuda/contract_qmmf_skinny_host.zig"),
+        .target = host,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "core", .module = core } },
+    }) }));
+    b.step("test-qmmf-skinny-contract-host", "Skinny BF16 GEMV and fused shared SwiGLU contract compile, stress witness and pending records without a GPU").dependOn(&qmmf_skinny_contract.step);
+    step.dependOn(&qmmf_skinny_contract.step);
     const dots_shapes = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/cuda/qmmf_dots_prompt_test.zig"),
         .target = host,

@@ -131,6 +131,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_FLASHNEXT_SCALE_INDEX` | release, tool, test | other |
 | `TF_FLASHNEXT_SEED` | release, tool, test | other |
 | `TF_FLASHNEXT_SHARD_HEAD` | release, tool, test | other |
+| `TF_FLASHNEXT_SHARED_FUSE` | release, tool, test | other |
 | `TF_FLASHNEXT_SHARED_SIDE` | release, tool, test | other |
 | `TF_FLASHNEXT_SPLIT_DENSE` | release, tool, test | other |
 | `TF_FLASHNEXT_STATE_PAGES` | release, tool, test | other |

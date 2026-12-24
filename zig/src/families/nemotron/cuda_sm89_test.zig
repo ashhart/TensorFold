@@ -62,6 +62,7 @@ const Fake = struct {
         var l: qmmf.Lane = undefined;
         l.clusters = cluster;
         l.pdl = false;
+        l.skinny = null;
         l.fuse_split_n = 0;
         l.mod = .{ .d = d, .handle = @ptrFromInt(1) };
         for (&l.fns, 0..) |*set, mi| for (set, 0..) |*f, i| {

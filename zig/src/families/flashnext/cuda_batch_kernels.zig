@@ -75,6 +75,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             readout_fused: bool = true, // TF_FLASHNEXT_READOUT_FUSED
             tfq3_mma: bool = false, // TF_FLASHNEXT_TFQ3_MMA
             tfq5_mma: bool = false, // TF_FLASHNEXT_TFQ5_MMA
+            shared_fuse: bool = false, // TF_FLASHNEXT_SHARED_FUSE
 
             pub fn resolve() Forms {
                 return .{
@@ -89,6 +90,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     .readout_fused = @import("readout_fused.zig").on(),
                     .tfq3_mma = @import("sys").environment.read(bool, "TF_FLASHNEXT_TFQ3_MMA", false) catch false,
                     .tfq5_mma = @import("sys").environment.read(bool, "TF_FLASHNEXT_TFQ5_MMA", false) catch false,
+                    .shared_fuse = cuda.qmmf_skinny.sharedFuseOn(),
                 };
             }
 
@@ -210,6 +212,10 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 k.native_lane = try cuda.qmmf.Lane.load(d, cap / 10); // the current device: its tiles
                 errdefer k.native_lane.unload();
                 k.native_lane.pdl = k.pdl;
+                if (k.forms.shared_fuse and k.native_lane.skinny == null and cap >= 80) {
+                    k.native_lane.skinny = try cuda.qmmf_skinny.Set.load(d, cap / 10, k.pdl);
+                }
+                if (k.native_lane.skinny) |*sk| sk.pdl = k.pdl;
                 k.native_group = try cuda.qmmf_group.Group.load(&k.native_lane);
                 const bf16 = try @import("sys").environment.read(bool, "TF_FLASHNEXT_PROMPT_BF16", true);
                 if (bf16) try k.native_lane.loadPrompt(d); // the shapes qmmf-prompt-bench times

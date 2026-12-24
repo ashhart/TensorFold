@@ -47,6 +47,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             // Non-cluster SMs (sm_80/86/89): qmmPartBytes covers every DFlash2 linear shape at its max non-fused m.
             var lane_no_cluster: cuda.qmmf.Lane = undefined;
             lane_no_cluster.clusters = false;
+            lane_no_cluster.skinny = null;
             const shapes = [_]struct { n: u32, k: u32, m: usize }{
                 .{ .n = cfg.hidden, .k = cfg.taps_n * cfg.hidden, .m = state_mod.absorb_rows - 1 },
                 .{ .n = cfg.query_width, .k = cfg.hidden, .m = cfg.block_size },
