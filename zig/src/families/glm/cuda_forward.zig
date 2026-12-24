@@ -241,7 +241,7 @@ pub const Forward = struct {
         try glue.hcPre(f.set(), f.stream, b.x, hc.fn_w, hc.base, hc.scale, norm, b.normed, b.xs, b.post, b.comb, b.hcpart, c.eps, c.hc_eps, c.sinkhorn, rows, c.hidden, c.hc);
     }
 
-    fn post(f: *const Forward, r: Rank, rows: usize) !void {
+    pub fn post(f: *const Forward, r: Rank, rows: usize) !void {
         const stamp = prof_mod.span(f.prof, f.stream, .glue);
         defer stamp.end();
         const c = &r.w.config;
@@ -280,7 +280,7 @@ pub const Forward = struct {
     }
 
     /// A prompt chunk's indexer rows split across the ranks (index_split) over NCCL; in-process ranks pick every row.
-    fn indexSplit(f: *const Forward, r: Rank) ?sparse.Split {
+    pub fn indexSplit(f: *const Forward, r: Rank) ?sparse.Split {
         if (!f.index_split or !r.b.prefill) return null;
         return switch (f.exchange) {
             .local => null,
@@ -443,7 +443,7 @@ pub const Forward = struct {
         embed_stamp.end();
         if (f.prof) |p| p.mark(f.stream, .embed);
         var cut: [max_pieces][2]usize = undefined;
-        const pieces = if (f.pieces) |p| (if (f.ranks[0].b.prefill) ranges(R, p.count, &cut) else 0) else 0;
+        const pieces = if (c.loop.body > 0) 0 else if (f.pieces) |p| (if (f.ranks[0].b.prefill) ranges(R, p.count, &cut) else 0) else 0;
         // overlap.Overlap.begin: pieced with two pieces or more, and split takes a chunk of one piece too
         var taps_finished = false;
         if (pieces > 1 or (pieces == 1 and f.splits(R))) {
@@ -455,7 +455,7 @@ pub const Forward = struct {
                     taps_finished = true;
                 } else try f.shareTaps(f.stream, t, cut[0..pieces]);
             }
-        } else try f.whole(R);
+        } else if (c.loop.body > 0) try @import("cuda_loop.zig").whole(f, R) else try f.whole(R);
         if (!taps_finished) try f.finish(R, head);
         if (f.prof) |p| p.mark(f.stream, .head);
     }

@@ -193,7 +193,7 @@ pub const Engine = struct {
         if (o.settings.layers > c.layers) return error.BadLayers;
         const layers = try a.alloc(u32, if (o.settings.layers > 0) o.settings.layers else c.layers);
         for (layers, 0..) |*l, i| l.* = @intCast(i);
-        if (c.loop.body > 0 and layers.len > c.loop.prelude + c.loop.body) return error.LoopNotServed; // its second cycle
+        try @import("cuda_loop.zig").refused(&c, layers.len, &o);
         e.* = .{ .gpa = gpa, .io = io, .heat_gate = .{ .bands = o.settings.heat, .root = @import("cuda_engine_prof.zig").heatRoot() }, .shared_buf = undefined, .d = d, .c = c, .share = share, .spans = spans, .lib = lib, .comm = comm, .group = null, .mesh = place, .backend = backend, .collective = backend.collective(), .checkpoint_digest = checkpoint_digest, .settings = o.settings, .m = m, .stream = stream, .pieces = pieces, .w = undefined, .capacity = o.capacity, .bp = undefined, .bd = undefined, .pairs = undefined, .smp = undefined, .prompt_out = undefined, .mtp = o.mtp and (c.mtp > 0 or o.drafter), .has_drafter = o.drafter, .graphs = if (o.settings.graphs) .{} else null, .snap_drafter = @import("cuda_drafter_snap.zig").enabled(rank, world, @import("cuda_env.zig").requestStarts()) };
         // The engine copy owns mutable mul1 scratch before weights.load can reserve or grow it.
         m.mul1 = null;
@@ -572,6 +572,7 @@ test "resident slots: teardown after snaps deinit frees slots without touching f
         st.cur = &.{};
         st.caches = &.{};
         st.rings = &.{};
+        st.loop = null;
         const q = try t.allocator.create(Seq);
         q.* = .{ .st = st };
         try e.seqs.append(t.allocator, q);

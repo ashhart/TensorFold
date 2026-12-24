@@ -29,6 +29,7 @@ pub const forward = @import("cuda_forward.zig");
 pub const relay = @import("cuda_relay.zig");
 pub const config = @import("config.zig");
 pub const config_dsa = @import("config_dsa.zig");
+pub const loop = @import("cuda_loop.zig");
 pub const config_loop = @import("config_loop.zig"); // GLM-5.4 (glm_loop): config, plan and MLA; unserved
 pub const loop_plan = @import("cuda_loop_plan.zig");
 pub const loop_mla = @import("cuda_loop_mla.zig");
@@ -78,6 +79,7 @@ test {
     _ = @import("cuda_tile.zig");
     _ = @import("config_dsa.zig");
     _ = config_loop;
+    _ = loop;
     _ = loop_plan;
     _ = loop_mla;
     _ = loop_kernels;
