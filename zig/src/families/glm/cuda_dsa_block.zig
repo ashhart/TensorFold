@@ -410,7 +410,7 @@ fn writeKeys(k: Kernels, stream: cuda.Stream, l: Layer, c: Caches, s: Scratch, r
 }
 
 /// The latent rows into the cache at pos; a roped row's key columns roped first (k_pe from dp, at pos + r).
-fn writeLatent(set: glue.Set, stream: cuda.Stream, l: Layer, c: Caches, s: Scratch, t: latent.Table, pos: u64, rows: usize) !void {
+pub fn writeLatent(set: glue.Set, stream: cuda.Stream, l: Layer, c: Caches, s: Scratch, t: latent.Table, pos: u64, rows: usize) !void {
     if (l.rope != 0) {
         const kpe: latent.RopeRows = .{ .x = s.dp + (l.q_lora + l.lw) * 2, .x_row = l.q_lora + l.row(), .x_head = 0, .out = s.lat + l.lw * 2, .o_row = l.row(), .o_head = 0 };
         try latent.rope(set, stream, kpe, rows, 1, pos, l.rope_inv);
@@ -419,7 +419,7 @@ fn writeLatent(set: glue.Set, stream: cuda.Stream, l: Layer, c: Caches, s: Scrat
 }
 
 /// A roped row's queries: each head's rope dims of q (past qk) roped at pos + r into qa past the latent.
-fn ropeQueries(set: glue.Set, stream: cuda.Stream, l: Layer, s: Scratch, rows: usize, pos: u64) !void {
+pub fn ropeQueries(set: glue.Set, stream: cuda.Stream, l: Layer, s: Scratch, rows: usize, pos: u64) !void {
     if (l.rope == 0) return;
     const q: latent.RopeRows = .{ .x = s.q + l.qk * 2, .x_row = l.heads * l.qHead(), .x_head = l.qHead(), .out = s.qa + l.lw * 2, .o_row = l.heads * l.row(), .o_head = l.row() };
     try latent.rope(set, stream, q, rows, l.heads, pos, l.rope_inv);
