@@ -133,6 +133,7 @@ pub const Options = struct {
     batch_invariant: bool = false,
     /// Preserve solo m<=16 grouped release projections in 16-row-capped multi-slot rounds so solo and batch match.
     preserve_grouped_dense: bool = false,
+    /// Opt-in SSD routed-expert residency (TF_DSV41_SSD_EXPERTS_GIB/DIR); `ssd_layers` narrows partial packs.
     ssd_experts: bool = false,
     ssd_layers: ?[]const u32 = null,
     pub fn hasSsdLayer(o: Options, L: u32) bool {

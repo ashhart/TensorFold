@@ -13,6 +13,7 @@ test {
     inline for (.{ @import("cuda_weights.zig"), @import("cuda_weights.zig").Weights, @import("forms.zig"), @import("forms_inplace.zig"), @import("ex_stacks.zig"), @import("triton_capture.zig"), @import("host_stage.zig").Stage }) |m| std.testing.refAllDecls(m);
     _ = @import("block_test.zig");
     _ = @import("ssd_expert_emit_test.zig");
+    _ = @import("ssd_expert_graph_test.zig");
     _ = @import("release_dense.zig");
     _ = @import("release_moe.zig");
     _ = @import("tfq6_moe_host_test.zig");
