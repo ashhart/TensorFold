@@ -51,10 +51,7 @@ const common = [_]Reg{
 } ++ affine_k.half ++ affine_k.glm_m3 ++ affine_k.draft_twins;
 /// The lane kernel takes every format on the M5's tensor units, and 6-bit groups of 32 alone before them.
 const m5_only = @import("metal_lane_variants.zig").m5;
-fn wanted(o: opts.Opts, name: []const u8) bool {
-    const only = o.only orelse return true;
-    return std.mem.indexOf(u8, name, only) != null;
-}
+const wanted = opts.wanted;
 pub fn main(init: std.process.Init) !u8 {
     const a = std.heap.page_allocator;
     const args = try init.minimal.args.toSlice(init.arena.allocator());
@@ -387,6 +384,8 @@ pub fn main(init: std.process.Init) !u8 {
     var glm_dflash_follow: @import("metal_glm_dflash_follow.zig").Suite = .{ .a = a, .device = device, .queue = queue, .kernels = &kernels };
     defer glm_dflash_follow.deinit();
     try glm_dflash_follow.collect(o.only);
+    var glm_kvb8 = try @import("metal_glm_kvb_q8.zig").Suite.create(a, device, queue, &kernels, o.only);
+    defer glm_kvb8.destroy();
     var glm_mtp_opt = try @import("metal_glm_mtp_opt.zig").Suite.create(a, device, queue, &kernels, o.only);
     defer glm_mtp_opt.destroy();
     var glm_ep: @import("metal_glm_ep.zig").Suite = .{ .a = a, .device = device, .queue = queue };
