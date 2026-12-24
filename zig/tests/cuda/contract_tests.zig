@@ -62,7 +62,6 @@ const fn_groups_k = @import("contract_flashnext_groups.zig");
 const q35_contiguous = @import("contract_q35_contiguous.zig");
 const g = core.contract.gates;
 const kk = cuda.kernels;
-const control_image align(16) = @embedFile("fatbin_contract_controls").*;
 /// Gates 1-4 on every registered CUDA kernel and each control at its own gate, then gate 5; `args`: contract_shard.zig.
 pub fn run(gpu: check.Gpu, args: []const [:0]const u8) !void {
     const opt = try @import("contract_shard.zig").parse(gpu.gpa, args);
@@ -73,7 +72,6 @@ pub fn run(gpu: check.Gpu, args: []const [:0]const u8) !void {
     const t = try registered(gpu, opt, &t0, &listed);
     try @import("contract_finish.zig").run(gpu, opt, t, listed, t0);
 }
-// The registered owners and modules end here, before the standalone suites allocate their working sets.
 fn registered(gpu: check.Gpu, opt: @import("contract_shard.zig").Options, t0: *i96, listed: *usize) !g.Tally {
     const a = gpu.gpa;
     if (!kk.available) return error.BuiltWithoutKernels;
@@ -88,7 +86,7 @@ fn registered(gpu: check.Gpu, opt: @import("contract_shard.zig").Options, t0: *i
     var mods: [8]cuda.Module = undefined;
     var loaded: usize = 0;
     defer for (mods[0..loaded]) |*m| m.unload();
-    for ([_][]const u8{ kk.nemotron_route, kk.qmm_group, kk.qmm_prefill, kk.lane_gemv, kk.affine4_pack, &control_image, kk.experts, kk.nemotron_mamba }, 0..) |img, i| {
+    for ([_][]const u8{ kk.nemotron_route, kk.qmm_group, kk.qmm_prefill, kk.lane_gemv, kk.affine4_pack, &@import("contract_control_image.zig").controls, kk.experts, kk.nemotron_mamba }, 0..) |img, i| {
         mods[i] = try cuda.Module.load(gpu.d, img);
         loaded += 1;
     }

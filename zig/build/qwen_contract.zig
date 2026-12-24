@@ -48,8 +48,10 @@ pub fn q4wide(b: *std.Build, consumer: *std.Build.Module, images_module: *std.Bu
     consumer.addImport("q4wide_kernels", owner);
 }
 
-pub fn images(b: *std.Build, runner: *std.Build.Step.Compile, controls: ?std.Build.LazyPath, volta_controls: ?std.Build.LazyPath, h3: ?std.Build.LazyPath, h3_image: [2]?std.Build.LazyPath, kernels: anytype, files: []const ?std.Build.LazyPath) *std.Build.Step {
+pub fn images(b: *std.Build, runner: *std.Build.Step.Compile, controls: ?std.Build.LazyPath, volta_controls: ?std.Build.LazyPath, h3: ?std.Build.LazyPath, h3_image: [2]?std.Build.LazyPath, kernels: anytype, files: []const ?std.Build.LazyPath, prebuilt: ?[]const u8, nvcc: ?[]const u8, version: ?std.Build.LazyPath, sms: []const u8) *std.Build.Step {
     const install = @import("kernel_contract.zig").cuda(b, runner, controls, volta_controls, h3, h3_image);
+    @import("thor_union.zig").target(b, runner, nvcc, version, sms, install);
+    @import("nemochonk_tp_contract.zig").target(b, runner, prebuilt, nvcc, version, sms, install);
     q4wide(b, runner.root_module, runner.root_module.import_table.get("cuda").?);
     for (kernels, files) |k, file| {
         // nan_safety_tests.zig's probe of the TFQ headers, built with the shipped tfq5 unit's own flags
