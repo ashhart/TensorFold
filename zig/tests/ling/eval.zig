@@ -5,7 +5,7 @@ const ling = @import("ling");
 
 fn usage() void {
     std.debug.print(
-        "usage: tf-ling-eval <model_dir> --ids 1,2,3 [--dump-logits FILE] [--gen N] [--context N] [--no-metal4]\n",
+        "usage: tf-ling-eval <model_dir> --ids 1,2,3 [--dump-logits FILE] [--dspark DIR] [--dump-dspark FILE] [--gen N] [--context N] [--no-metal4]\n",
         .{},
     );
 }
@@ -22,6 +22,8 @@ pub fn main(init: std.process.Init) !void {
     var ids_list: std.ArrayList(u32) = .empty;
     defer ids_list.deinit(a);
     var dump_path: ?[]const u8 = null;
+    var dspark_dir: ?[]const u8 = null;
+    var dump_dspark: ?[]const u8 = null;
     var gen_n: usize = 0;
     var ctx_len: u32 = 4096;
     var metal4 = true;
@@ -41,6 +43,12 @@ pub fn main(init: std.process.Init) !void {
         } else if (std.mem.eql(u8, args[i], "--dump-logits") and i + 1 < args.len) {
             i += 1;
             dump_path = args[i];
+        } else if (std.mem.eql(u8, args[i], "--dspark") and i + 1 < args.len) {
+            i += 1;
+            dspark_dir = args[i];
+        } else if (std.mem.eql(u8, args[i], "--dump-dspark") and i + 1 < args.len) {
+            i += 1;
+            dump_dspark = args[i];
         } else if (std.mem.eql(u8, args[i], "--gen") and i + 1 < args.len) {
             i += 1;
             gen_n = try std.fmt.parseInt(usize, args[i], 10);
@@ -72,6 +80,13 @@ pub fn main(init: std.process.Init) !void {
 
     const m = try ling.backend.Metal.initOpts(a, &graph, device, queue, &k, 1, @max(ctx_len, @as(u32, @intCast(ids_list.items.len + gen_n + 16))), ling.backend.configuredPrefillRows(), dump_path != null, 1.0, 0);
     defer m.deinit();
+
+    var ds_problem: []const u8 = "";
+    const ds_opt: ?*ling.dspark.Drafter = if (dspark_dir) |dd|
+        try ling.dspark.Drafter.load(a, io, m, dd, null, &ds_problem)
+    else
+        null;
+    defer if (ds_opt) |ds| ds.deinit();
 
     const vocab = graph.c.vocab;
     const all_logits: []f32 = if (dump_path != null) try a.alloc(f32, ids_list.items.len * vocab) else &.{};
@@ -111,6 +126,28 @@ pub fn main(init: std.process.Init) !void {
         try f.writeStreamingAll(io, &hdr);
         try f.writeStreamingAll(io, std.mem.sliceAsBytes(all_logits));
         std.debug.print("ling-eval: wrote logits to {s}\n", .{path});
+    }
+
+    if (ds_opt) |ds| {
+        const res = try ds.debugPropose(0, ids_list.items.len, last_tok);
+        std.debug.print("DSPARK_DRAFT:", .{});
+        for (res.tokens, 0..) |tok, idx| std.debug.print("{s}{d}", .{ if (idx == 0) " " else ",", tok });
+        std.debug.print("\nDSPARK_CONF:", .{});
+        for (res.probs, 0..) |pr, idx| std.debug.print("{s}{d:.6}", .{ if (idx == 0) " " else ",", pr });
+        std.debug.print("\n", .{});
+        if (dump_dspark) |dpath| {
+            var df = try std.Io.Dir.cwd().createFile(io, dpath, .{});
+            defer df.close(io);
+            const f32_buf = try a.alloc(f32, res.base_logits_bf16.len);
+            defer a.free(f32_buf);
+            for (res.base_logits_bf16, f32_buf) |bits, *out| out.* = @bitCast(@as(u32, bits) << 16);
+            var dhdr: [16]u8 = undefined;
+            @memcpy(dhdr[0..8], "TFDSPK01");
+            std.mem.writeInt(u32, dhdr[8..12], ds.c.block, .little);
+            std.mem.writeInt(u32, dhdr[12..16], vocab, .little);
+            try df.writeStreamingAll(io, &dhdr);
+            try df.writeStreamingAll(io, std.mem.sliceAsBytes(f32_buf));
+        }
     }
 
     if (gen_n > 0) {

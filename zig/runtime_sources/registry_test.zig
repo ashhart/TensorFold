@@ -48,6 +48,7 @@ test "Metal runtime source registry: H3 and Ling standalone libraries preserve o
         try expectEvery(set, ling.bf16_proj);
         try expectEvery(set, ling.csa_indexer);
         try expectEvery(set, ling.moe_fp8_nax);
+        try expectEvery(set, ling.dspark);
         try expectEvery(set, try ling_rt.withKimiCommon(arena.allocator(), ling.ling_kda));
         if (units) {
             try expectEvery(set, ling.bf16_nax);

@@ -37,6 +37,9 @@ const Host = struct {
     graph: ?family.graph.Graph = null,
     vision: ?*LingVision = null,
     metal: ?*M = null,
+    dspark: ?*family.dspark.Drafter = null,
+    drafter_name: ?[]u8 = null,
+    wrap: ?lanes.drafted.Drafted = null,
     cache: ?api.prompt_cache.Store = null,
     config: ?lanes.Config = null,
     clock: lanes.backend.WallClock = undefined,
@@ -51,6 +54,9 @@ const Host = struct {
         if (h.cache) |*store| store.deinit();
         if (h.core) |*core| core.deinit();
         if (h.config) |*cfg| cfg.deinit(h.a);
+        if (h.wrap) |*w| w.deinit();
+        if (h.dspark) |ds| ds.deinit();
+        if (h.drafter_name) |n| h.a.free(n);
         if (h.metal) |m| m.deinit();
         if (h.vision) |v| v.deinitDrained();
         if (h.graph) |*graph| graph.deinit();
@@ -105,7 +111,7 @@ pub fn refusal(o: api.Open) ?[]const u8 {
     if (o.device) |id| if (id != 0) return "Ling: this native adapter serves the default Metal device only";
     if (o.kv8 or o.prompt_int8) return "Ling: this adapter retains bf16 activations and the exact latent cache";
     if (o.precision) |p| if (p != .full) return "Ling: --precision checkpoint is unsupported; use full";
-    if (o.drafter != null or o.mtp_confidence != null) return "Ling: external drafters are not enabled in this adapter";
+    if (o.mtp_confidence) |cf| if (!std.math.isFinite(cf) or cf < 0.0 or cf > 1.0) return "Ling: --mtp-confidence must be between 0 and 1";
     if (o.mtp_drafts) |d| if (d > family.backend.window - 1) return "Ling: --mtp-drafts must be between 0 and 15";
     if (o.slide or o.learn != null or o.learn_conversations or o.recall or o.record != null or o.spill != .off) return "Ling: learned states and on-disk prompt states are not implemented";
     if (o.loops != null) return "Ling: --loops is for a looped model, not this fixed-layer graph";
@@ -220,17 +226,37 @@ fn inner(a: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
     if (o.vision) |vo| {
         h.vision = try LingVision.open(gpa, io, gpu.device, gpu.queue, o.dir, h.graph.?.c.hidden, streams, h.graph.?.c.hasCsaIndexer(), vo, problem);
     }
-    const mtp_drafts: u32 = if (h.graph.?.mtp == null or !o.drafts) 0 else if (o.mtp_drafts) |d| @intCast(d) else family.backend.default_mtp_drafts;
+    const use_drafter = o.drafter != null and o.drafts;
+    const mtp_drafts: u32 = if (use_drafter or h.graph.?.mtp == null or !o.drafts) 0 else if (o.mtp_drafts) |d| @intCast(d) else family.backend.default_mtp_drafts;
     h.metal = try M.initOpts(gpa, &h.graph.?, gpu.device, gpu.queue, &gpu.k, streams, @intCast(capacity), prefill_rows, false, yarn_factor, mtp_drafts);
     const m = h.metal.?;
     if (h.vision) |v| m.vision_hook = v.hook();
     var facts = m.facts();
     facts.copy_drafts = o.drafts;
-    if (m.hasMtp()) std.log.info("ling: native MTP speculative decoding enabled (max_drafts={d})", .{m.mtp_drafts});
+    var active_backend = m.backend();
+    if (use_drafter) {
+        const draft_dir = o.drafter.?;
+        const dcfg_path = try std.fs.path.join(a, &.{ draft_dir, "config.json" });
+        defer a.free(dcfg_path);
+        const dcfg_bytes = std.Io.Dir.cwd().readFileAlloc(io, dcfg_path, a, .limited(8 << 20)) catch &[_]u8{};
+        defer if (dcfg_bytes.len > 0) a.free(dcfg_bytes);
+        if (dcfg_bytes.len == 0 or !family.dspark_config.isDSparkConfig(a, dcfg_bytes)) {
+            problem.* = "Ling: only official Ling-3.3 DSpark drafters (LingV3ForCausalLMDSparkMLA) are supported";
+            return error.UnsupportedDrafter;
+        }
+        h.drafter_name = try gpa.dupe(u8, o.drafter_name orelse std.fs.path.basename(draft_dir));
+        h.dspark = try family.dspark.Drafter.load(gpa, io, m, draft_dir, o.mtp_confidence, problem);
+        h.wrap = try lanes.drafted.Drafted.init(gpa, active_backend, h.dspark.?.drafter());
+        facts = h.wrap.?.facts(facts);
+        active_backend = h.wrap.?.backend();
+        std.log.info("ling: external DSpark drafter active ({s}, max_drafts={d})", .{ h.drafter_name.?, facts.drafts });
+    } else if (m.hasMtp()) {
+        std.log.info("ling: native MTP speculative decoding enabled (max_drafts={d})", .{m.mtp_drafts});
+    }
 
     h.config = try lanes.Config.init(gpa, facts, family.backend.window, family.backend.window - 1);
     h.clock = .{ .io = io };
-    h.core = lanes.Engine.init(gpa, &h.config.?, m.backend(), h.clock.clock());
+    h.core = lanes.Engine.init(gpa, &h.config.?, active_backend, h.clock.clock());
     const name: []const u8 = if (std.mem.eql(u8, o.model_type, "bailing_moe_v3_vl")) "bailing_moe_v3_vl" else "bailing_hybrid";
     h.host = api.LaneHost.init(gpa, io, &h.core.?, .{
         .name = name,
@@ -244,7 +270,8 @@ fn inner(a: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
         .warm_turns = cache > 0,
         .plain_only = !o.drafts,
         .vision = if (h.vision) |v| v.offer() else null,
-        .policy = if (h.graph.?.remote_moe != null and h.vision != null) "Ling-3.3 Official FP8 Metal 4 NAX EP=2 RDMA+Vision" else if (h.graph.?.remote_moe != null) "Ling-3.3 Official FP8 Metal 4 NAX EP=2 RDMA" else if (m.hasMtp() and h.vision != null) "Ling Lossless Metal+MTP+Vision" else if (m.hasMtp()) "Ling Lossless Metal+MTP" else if (h.vision != null) "Ling Lossless Metal+Vision" else if (gpu.k.bf16_nax != null) "Ling Lossless Metal 4 NAX" else "Ling Lossless Metal",
+        .draft_sources = if (use_drafter) .{ .drafter = .{ .kind = "DSpark", .name = h.drafter_name.? } } else .{},
+        .policy = if (h.graph.?.remote_moe != null and use_drafter and h.vision != null) "Ling-3.3 Official FP8 Metal 4 NAX EP=2 RDMA+DSpark+Vision" else if (h.graph.?.remote_moe != null and use_drafter) "Ling-3.3 Official FP8 Metal 4 NAX EP=2 RDMA+DSpark" else if (h.graph.?.remote_moe != null and h.vision != null) "Ling-3.3 Official FP8 Metal 4 NAX EP=2 RDMA+Vision" else if (h.graph.?.remote_moe != null) "Ling-3.3 Official FP8 Metal 4 NAX EP=2 RDMA" else if (use_drafter and h.vision != null) "Ling Lossless Metal+DSpark+Vision" else if (use_drafter) "Ling Lossless Metal+DSpark" else if (m.hasMtp() and h.vision != null) "Ling Lossless Metal+MTP+Vision" else if (m.hasMtp()) "Ling Lossless Metal+MTP" else if (h.vision != null) "Ling Lossless Metal+Vision" else if (gpu.k.bf16_nax != null) "Ling Lossless Metal 4 NAX" else "Ling Lossless Metal",
     });
     h.host.?.explain = .{ .text = words };
     h.host.?.health = .{ .ctx = h, .read = Host.healthy };
