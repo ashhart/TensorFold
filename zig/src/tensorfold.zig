@@ -259,6 +259,7 @@ pub const geglu_erf = @import("core/geglu_erf.zig");
 /// Entropy-coded MXFP4 and FP8 weights: the host coder, and the Metal kernels that decode them in registers.
 pub const entropy_weight = @import("core/entropy_weight.zig");
 pub const entropy_weight_metal = @import("core/entropy_weight_metal.zig");
+pub const entropy_weight_load = @import("core/entropy_weight_load.zig");
 
 pub const shared_attention = @import("core/shared_attention.zig");
 /// Runtime-shaped Metal blocks (core/metal_blocks.zig): block products, the sigmoid MoE layer, row glue, NVFP4.
