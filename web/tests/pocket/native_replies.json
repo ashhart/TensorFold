@@ -1,0 +1,358 @@
+{
+ "native": "tensorfold-native 1.4.9",
+ "models": {
+  "f32": [
+   {
+    "input": "the one",
+    "count": 64,
+    "prompt_tokens": 4,
+    "token_sha256": "063b6edf7cfa5e11bc56954bc783ee910ffc87e17839cccdb1102a3e6990a5f1",
+    "text": "ƌįĘĘĘĘĘĘĘĘĄƌĄƸĄƸĄǠęǠǎŀĄƸĄǠǎŀĄƸĄǠǎŀƸŚǠŃǠƨŃŃŵǠǤńŦŦŦŦŦŦŦŦŦŦŦŦŦŦŦŦŦŦ",
+    "token_ids": [431, 338, 315, 315, 315, 315, 315, 315, 315, 315, 295, 431, 295, 475, 295, 475, 295, 515, 316, 515, 497, 355, 295, 475, 295, 515, 497, 355, 295, 475, 295, 515, 497, 355, 475, 381, 515, 358, 515, 459, 358, 358, 408, 515, 519, 359, 393, 393, 393, 393, 393, 393, 393, 393, 393, 393, 393, 393, 393, 393, 393, 393, 393, 393]
+   },
+   {
+    "input": "nasbo ĉĞ then she é 😀",
+    "count": 64,
+    "prompt_tokens": 21,
+    "token_sha256": "fa8c515c047893a39c51ed832c158138bb7b44ede6c316a9a3e0a98bde23a4ee",
+    "text": "ĮįǃİǃİǂƌįǂǃİĘƌĮįǂǃİĘƌįǃİĘƌįǂĮįĘǂƌįĘİĘǂįĘİĘƌįĘǂįĘǃǮįĘǂįĘǃǮįĘǃƌįĘǃ",
+    "token_ids": [337, 338, 486, 339, 486, 339, 485, 431, 338, 485, 486, 339, 315, 431, 337, 338, 485, 486, 339, 315, 431, 338, 486, 339, 315, 431, 338, 485, 337, 338, 315, 485, 431, 338, 315, 339, 315, 485, 338, 315, 339, 315, 431, 338, 315, 485, 338, 315, 486, 529, 338, 315, 485, 338, 315, 486, 529, 338, 315, 486, 431, 338, 315, 486]
+   },
+   {
+    "input": "the oneƌįĘĘĘĘĘĘĘĘĄƌĄƸĄƸĄǠęǠ",
+    "count": 44,
+    "prompt_tokens": 24,
+    "token_sha256": "616f994e860b852e34b1ed3bb138a4ea5a5db5ffa214c70389753c573e0ae81d",
+    "text": "ǎŀĄƸĄǠǎŀĄƸĄǠǎŀƸŚǠŃǠƨŃŃŵǠǤńŦŦŦŦŦŦŦŦŦŦŦŦŦŦŦŦŦŦ",
+    "token_ids": [497, 355, 295, 475, 295, 515, 497, 355, 295, 475, 295, 515, 497, 355, 475, 381, 515, 358, 515, 459, 358, 358, 408, 515, 519, 359, 393, 393, 393, 393, 393, 393, 393, 393, 393, 393, 393, 393, 393, 393, 393, 393, 393, 393]
+   }
+  ],
+  "f16_tied": [
+   {
+    "input": "the one",
+    "count": 64,
+    "prompt_tokens": 4,
+    "token_sha256": "f5337cb1e53de3de5827d47d216f3dd702f831870b3ce11ac954c2ef3d6eed9c",
+    "text": "ĝƬǦǦǦǦǦǦǦǦǦǦǦǦǦǦǦǦǦǦǦǦǦǦǦǦǦǦǦǦǦǦǦǦǦǦǦǦǦǦǦǦǦǦǦǦǦǦǦǦǦǦǦǦǦǦǦǦǦǦǦǦǦǦ",
+    "token_ids": [320, 463, 521, 521, 521, 521, 521, 521, 521, 521, 521, 521, 521, 521, 521, 521, 521, 521, 521, 521, 521, 521, 521, 521, 521, 521, 521, 521, 521, 521, 521, 521, 521, 521, 521, 521, 521, 521, 521, 521, 521, 521, 521, 521, 521, 521, 521, 521, 521, 521, 521, 521, 521, 521, 521, 521, 521, 521, 521, 521, 521, 521, 521, 521]
+   },
+   {
+    "input": "nasbo ĉĞ then she é 😀",
+    "count": 64,
+    "prompt_tokens": 21,
+    "token_sha256": "6f8b188b75c7f477ccef97694035611b0f7294f5c861b631e634c357b22be477",
+    "text": "žžžžžžžſįžſſįžįžįſīƭǦǦǦǦǦǦǦǦǦǦǦǦǦǦǦǦǦǦǦǦǦǦǦǦǦǦǦǦǦǦǦǦǦǦǦǦǦǦǦǦǦǦǦǦ",
+    "token_ids": [417, 417, 417, 417, 417, 417, 417, 418, 338, 417, 418, 418, 338, 417, 338, 417, 338, 418, 334, 464, 521, 521, 521, 521, 521, 521, 521, 521, 521, 521, 521, 521, 521, 521, 521, 521, 521, 521, 521, 521, 521, 521, 521, 521, 521, 521, 521, 521, 521, 521, 521, 521, 521, 521, 521, 521, 521, 521, 521, 521, 521, 521, 521, 521]
+   }
+  ],
+  "bf16_part_rope": [
+   {
+    "input": "the one",
+    "count": 64,
+    "prompt_tokens": 4,
+    "token_sha256": "d9e782246dac6e566df59a4bde08937eceb95c34b08c98233ed55adcc98b8d8d",
+    "text": "ǄǬǅƠƠǄǄǄǄǄǄǄǄǄǄǄǄǄǄǄǄǄǄǄǄǄǄǄǄǄǄǄǄǄǄǄǄǄǄǄǄǄǄǄǄǄǄǄǄǄǄǄǄǄǄǄǄǄǄǄǄǄǄǄ",
+    "token_ids": [487, 527, 488, 451, 451, 487, 487, 487, 487, 487, 487, 487, 487, 487, 487, 487, 487, 487, 487, 487, 487, 487, 487, 487, 487, 487, 487, 487, 487, 487, 487, 487, 487, 487, 487, 487, 487, 487, 487, 487, 487, 487, 487, 487, 487, 487, 487, 487, 487, 487, 487, 487, 487, 487, 487, 487, 487, 487, 487, 487, 487, 487, 487, 487]
+   },
+   {
+    "input": "nasbo ĉĞ then she é 😀",
+    "count": 64,
+    "prompt_tokens": 21,
+    "token_sha256": "1a87ccca5db0ef92e436713dc4200ecad9d6a5a8c3b69dc389eb942fc088d37e",
+    "text": "ǄƠƠƠƠƠƠƠơƠơƠƠƠơƠƠƠơƠƠƠƠƠƠƠơƠơƠƠơƠƠƠƠơƠƠƠƠƠƠƠƠƠƠƠơƠƠƠƠơƠơƠơƠƠƠƠƠƠ",
+    "token_ids": [487, 451, 451, 451, 451, 451, 451, 451, 452, 451, 452, 451, 451, 451, 452, 451, 451, 451, 452, 451, 451, 451, 451, 451, 451, 451, 452, 451, 452, 451, 451, 452, 451, 451, 451, 451, 452, 451, 451, 451, 451, 451, 451, 451, 451, 451, 451, 451, 452, 451, 451, 451, 451, 452, 451, 452, 451, 452, 451, 451, 451, 451, 451, 451]
+   }
+  ],
+  "cancelling": [
+   {
+    "input": "the one",
+    "count": 64,
+    "prompt_tokens": 4,
+    "token_sha256": "2169d1c09b66dcf2a6d3469ef16b6634e130d92e34cdfc9719bf417ef95b49e8",
+    "text": "ŹĚƼƼƽŸƽŸƼƽŸƼƼƼƼƼƽŸƽŸƽŸƽŸƽŸƽŸƽŸƽŸƽŸƼƼƽŸƽŸƽŸƽŸƽŸƽŸƽŸƽŸƽŸƽŸƽŸƽŸƽŸƽŸ",
+    "token_ids": [412, 317, 479, 479, 480, 411, 480, 411, 479, 480, 411, 479, 479, 479, 479, 479, 480, 411, 480, 411, 480, 411, 480, 411, 480, 411, 480, 411, 480, 411, 480, 411, 480, 411, 479, 479, 480, 411, 480, 411, 480, 411, 480, 411, 480, 411, 480, 411, 480, 411, 480, 411, 480, 411, 480, 411, 480, 411, 480, 411, 480, 411, 480, 411]
+   },
+   {
+    "input": "nasbo ĉĞ then she é 😀",
+    "count": 64,
+    "prompt_tokens": 21,
+    "token_sha256": "6c118cc6ac15618057eebc87ffbafe42fc39856698c0abea8f879ba3bdc8c5f4",
+    "text": "ƼƽŸĚŪĚĬƼƽŸĚĬƽŸĚĬƼƽŸƽŸƽŸƽŸƽŸƽŸƽŸƽŸƽŸƽŸƽŸƽŸƽŸƽŸƽŸƽŸƽŸƽŸƽŸƽŸƽŸƽŸƽŸƽ",
+    "token_ids": [479, 480, 411, 317, 397, 317, 335, 479, 480, 411, 317, 335, 480, 411, 317, 335, 479, 480, 411, 480, 411, 480, 411, 480, 411, 480, 411, 480, 411, 480, 411, 480, 411, 480, 411, 480, 411, 480, 411, 480, 411, 480, 411, 480, 411, 480, 411, 480, 411, 480, 411, 480, 411, 480, 411, 480, 411, 480, 411, 480, 411, 480, 411, 480]
+   }
+  ]
+ },
+ "encodings": {
+  "": [1],
+  " ": [1, 259],
+  "  ": [1, 288],
+  "the": [1, 274],
+  " the": [1, 274],
+  "the one": [1, 274, 259, 284],
+  "then she": [1, 274, 266, 259, 287],
+  "abc  bc": [1, 259, 279, 288, 278],
+  "tthhee": [1, 272, 269, 270, 262],
+  "a\nb\tc": [1, 280, 13, 264, 12, 265],
+  "on▁the": [1, 259, 276, 274],
+  "<s>": [1, 259, 63, 268, 65],
+  "</s> the": [1, 259, 63, 50, 268, 65, 274],
+  "<unk>": [1, 259, 63, 120, 266, 110, 65],
+  "<0x41>": [1, 259, 63, 51, 123, 55, 52, 65],
+  "café été": [1, 259, 265, 263, 105, 289, 259, 289, 260, 289],
+  "A 😀 the": [1, 259, 68, 259, 243, 162, 155, 131, 274],
+  "中文": [1, 259, 231, 187, 176, 233, 153, 138],
+  "\u0000then": [1, 259, 3, 271, 266],
+  "an a an": [1, 281, 280, 281],
+  "the Ą": [1, 274, 259, 295]
+ },
+ "transcript": [
+  {
+   "type": "response.created",
+   "sequence_number": 0,
+   "response": {
+    "id": "resp_ae7e28c7bac7aa6ae49926750efdd2af",
+    "object": "response",
+    "created_at": 1798158187,
+    "status": "in_progress",
+    "error": null,
+    "incomplete_details": null,
+    "model": "model.gguf",
+    "output": [],
+    "usage": null,
+    "instructions": null,
+    "max_output_tokens": 3,
+    "metadata": {},
+    "parallel_tool_calls": true,
+    "previous_response_id": null,
+    "reasoning": {
+     "effort": null,
+     "summary": null
+    },
+    "store": false,
+    "temperature": 0,
+    "text": {
+     "format": {
+      "type": "text"
+     }
+    },
+    "tool_choice": "auto",
+    "tools": [],
+    "top_p": null,
+    "truncation": "disabled",
+    "user": null,
+    "background": false
+   }
+  },
+  {
+   "type": "response.in_progress",
+   "sequence_number": 1,
+   "response": {
+    "id": "resp_ae7e28c7bac7aa6ae49926750efdd2af",
+    "object": "response",
+    "created_at": 1798158187,
+    "status": "in_progress",
+    "error": null,
+    "incomplete_details": null,
+    "model": "model.gguf",
+    "output": [],
+    "usage": null,
+    "instructions": null,
+    "max_output_tokens": 3,
+    "metadata": {},
+    "parallel_tool_calls": true,
+    "previous_response_id": null,
+    "reasoning": {
+     "effort": null,
+     "summary": null
+    },
+    "store": false,
+    "temperature": 0,
+    "text": {
+     "format": {
+      "type": "text"
+     }
+    },
+    "tool_choice": "auto",
+    "tools": [],
+    "top_p": null,
+    "truncation": "disabled",
+    "user": null,
+    "background": false
+   }
+  },
+  {
+   "type": "response.output_item.added",
+   "sequence_number": 2,
+   "output_index": 0,
+   "item": {
+    "id": "msg_d3a0a071fb1bb08c0f3eb86c8fd7c61d",
+    "type": "message",
+    "role": "assistant",
+    "status": "in_progress",
+    "content": []
+   }
+  },
+  {
+   "type": "response.content_part.added",
+   "sequence_number": 3,
+   "item_id": "msg_d3a0a071fb1bb08c0f3eb86c8fd7c61d",
+   "output_index": 0,
+   "content_index": 0,
+   "part": {
+    "type": "output_text",
+    "text": "",
+    "annotations": [],
+    "logprobs": []
+   }
+  },
+  {
+   "type": "response.output_text.delta",
+   "sequence_number": 4,
+   "item_id": "msg_d3a0a071fb1bb08c0f3eb86c8fd7c61d",
+   "output_index": 0,
+   "content_index": 0,
+   "delta": "ƌ",
+   "logprobs": []
+  },
+  {
+   "type": "response.output_text.delta",
+   "sequence_number": 5,
+   "item_id": "msg_d3a0a071fb1bb08c0f3eb86c8fd7c61d",
+   "output_index": 0,
+   "content_index": 0,
+   "delta": "į",
+   "logprobs": []
+  },
+  {
+   "type": "response.output_text.delta",
+   "sequence_number": 6,
+   "item_id": "msg_d3a0a071fb1bb08c0f3eb86c8fd7c61d",
+   "output_index": 0,
+   "content_index": 0,
+   "delta": "Ę",
+   "logprobs": []
+  },
+  {
+   "type": "response.output_text.done",
+   "sequence_number": 7,
+   "item_id": "msg_d3a0a071fb1bb08c0f3eb86c8fd7c61d",
+   "output_index": 0,
+   "content_index": 0,
+   "text": "ƌįĘ",
+   "logprobs": []
+  },
+  {
+   "type": "response.content_part.done",
+   "sequence_number": 8,
+   "item_id": "msg_d3a0a071fb1bb08c0f3eb86c8fd7c61d",
+   "output_index": 0,
+   "content_index": 0,
+   "part": {
+    "type": "output_text",
+    "text": "ƌįĘ",
+    "annotations": [],
+    "logprobs": []
+   }
+  },
+  {
+   "type": "response.output_item.done",
+   "sequence_number": 9,
+   "output_index": 0,
+   "item": {
+    "id": "msg_d3a0a071fb1bb08c0f3eb86c8fd7c61d",
+    "type": "message",
+    "role": "assistant",
+    "status": "incomplete",
+    "content": [
+     {
+      "type": "output_text",
+      "text": "ƌįĘ",
+      "annotations": [],
+      "logprobs": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "response.incomplete",
+   "sequence_number": 10,
+   "response": {
+    "id": "resp_ae7e28c7bac7aa6ae49926750efdd2af",
+    "object": "response",
+    "created_at": 1798158187,
+    "status": "incomplete",
+    "error": null,
+    "incomplete_details": {
+     "reason": "max_output_tokens"
+    },
+    "model": "model.gguf",
+    "output": [
+     {
+      "id": "msg_d3a0a071fb1bb08c0f3eb86c8fd7c61d",
+      "type": "message",
+      "role": "assistant",
+      "status": "incomplete",
+      "content": [
+       {
+        "type": "output_text",
+        "text": "ƌįĘ",
+        "annotations": [],
+        "logprobs": []
+       }
+      ]
+     }
+    ],
+    "usage": {
+     "input_tokens": 4,
+     "input_tokens_details": {
+      "cached_tokens": 0
+     },
+     "output_tokens": 3,
+     "output_tokens_details": {
+      "reasoning_tokens": 0
+     },
+     "total_tokens": 7
+    },
+    "instructions": null,
+    "max_output_tokens": 3,
+    "metadata": {},
+    "parallel_tool_calls": true,
+    "previous_response_id": null,
+    "reasoning": {
+     "effort": null,
+     "summary": null
+    },
+    "store": false,
+    "temperature": 0,
+    "text": {
+     "format": {
+      "type": "text"
+     }
+    },
+    "tool_choice": "auto",
+    "tools": [],
+    "top_p": null,
+    "truncation": "disabled",
+    "user": null,
+    "background": false,
+    "tensorfold": {
+     "enable_thinking": true,
+     "reasoning_effort": null,
+     "engine": "lanes",
+     "tokens_per_second": 11312.153211803101,
+     "seconds": 0.000176801,
+     "prefill_seconds": 0.000073749,
+     "prefill_widths": [],
+     "prefill_raised": [],
+     "time_to_first_token": 0.000810105,
+     "sampling": "greedy",
+     "drafts": true,
+     "token_sha": "9c6c82e96ca1",
+     "token_sha256": "9c6c82e96ca1f0ec866ea129406629c0588dbff1c87767ef8de066c085ef64ab",
+     "token_ids": [431, 338, 315],
+     "min_rows": 1
+    }
+   }
+  }
+ ]
+}
