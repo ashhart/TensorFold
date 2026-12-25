@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Server / Boot**: add default-off `--trace-boot` (`TF_BOOT_TRACE=1|json`) startup phase profiler and fail-closed startup/size ceiling gate (#11769)
+
 - tools, docs: add reproducible multi-turn agent trace benchmark and exactness receipt harness (#11908)
 
 - Add `.tfdelta` v1 content-addressed model delta packs and `tensorfold delta diff|apply|verify` updater with bit-exact SHA-256 verification (#11872)
