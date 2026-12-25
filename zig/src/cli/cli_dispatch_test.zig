@@ -70,6 +70,20 @@ test "cli.dispatch: doctor --help and doctor --json succeed without devices" {
     try std.testing.expect(parsed.value.object.get("status") != null);
 }
 
+test "cli.dispatch: prove --help reaches the receipt CLI; a bad prove subcommand is a usage error" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var env: std.process.Environ.Map = .init(a);
+    var out: std.Io.Writer.Allocating = .init(a);
+    var err_w: std.Io.Writer.Allocating = .init(a);
+    try std.testing.expect(cli.wants(&.{ "prove", "sign", "--key", "k", "--seal", "s.json" }));
+    try std.testing.expectEqual(@as(u8, 0), try cli.dispatch(a, a, std.testing.io, &out.writer, &err_w.writer, &env, &.{ "prove", "--help" }));
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), "tensorfold prove verify RECEIPT.json") != null);
+    try std.testing.expectEqual(@as(u8, 2), try cli.dispatch(a, a, std.testing.io, &out.writer, &err_w.writer, &env, &.{ "prove", "mint" }));
+    try std.testing.expect(std.mem.indexOf(u8, err_w.written(), "usage: tensorfold prove keygen") != null);
+}
+
 test "update_cmd and cli.dispatch: update --help, --check, and target --version planning" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
