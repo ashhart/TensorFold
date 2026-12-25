@@ -8,15 +8,20 @@ const rig = @import("rig.zig");
 const g = ct.gates;
 const spec = ct.spec;
 pub const Mode = enum { production, bad };
+pub const Gate = family.cuda_gdn.Gate;
+/// Each output gate with its production case and planted control.
+pub const count = std.enums.values(Mode).len * std.enums.values(Gate).len;
 
 fn depthK(s: spec.Shape) usize {
     return s.k;
 }
 
-const gdn_last_only_shapes = [_]spec.Shape{
-    .{ .rows = 8, .n = 256, .k = 128 },
-    .{ .rows = 16, .n = 256, .k = 128 },
-    .{ .rows = 32, .n = 256, .k = 128 },
+/// Full and partial passes up to TF_QWEN4_WIDE_PROMPT's 128 rows, on both sides of the chain's 16-row window.
+const gdn_last_only_shapes = blk: {
+    const rows = [_]usize{ 8, 2, 16, 17, 32, 100, 128 };
+    var shapes: [rows.len]spec.Shape = undefined;
+    for (&shapes, rows) |*s, r| s.* = .{ .rows = r, .n = 256, .k = 128 };
+    break :blk shapes;
 };
 
 pub const Case = struct {
@@ -25,6 +30,7 @@ pub const Case = struct {
     k: family.metal_gdn.Kernels(mtl),
     bad_step: ?mtl.Pipeline = null,
     mode: Mode,
+    gate: Gate,
     shape: spec.Shape = gdn_last_only_shapes[0],
     want_out: std.ArrayList(u16) = .empty,
     p_r: rig.Ref = undefined,
@@ -54,7 +60,7 @@ pub const Case = struct {
         c.rig.reset();
         c.shape = s;
         const rows = s.rows;
-        const p1: family.cuda_gdn.Params = .{ .rows = 1, .keys = 1, .values = 2, .eps = 1e-6, .gate = .silu, .row_stride = 0, .weight_flags = 3 };
+        const p1: family.cuda_gdn.Params = .{ .rows = 1, .keys = 1, .values = 2, .eps = 1e-6, .gate = c.gate, .row_stride = 0, .weight_flags = 3 };
         const sz1 = try family.cuda_gdn.sizes(p1);
         const chunk_rows = @min(rows, @as(usize, 16));
         var prng = std.Random.DefaultPrng.init(seed);
@@ -97,8 +103,8 @@ pub const Case = struct {
 
     pub fn run(c: *Case) !void {
         const rows = c.shape.rows;
-        const p1: family.cuda_gdn.Params = .{ .rows = 1, .keys = 1, .values = 2, .eps = 1e-6, .gate = .silu, .row_stride = 0, .weight_flags = 3 };
-        const p_all: family.cuda_gdn.Params = .{ .rows = rows, .keys = 1, .values = 2, .eps = 1e-6, .gate = .silu, .row_stride = 0, .weight_flags = 3 };
+        const p1: family.cuda_gdn.Params = .{ .rows = 1, .keys = 1, .values = 2, .eps = 1e-6, .gate = c.gate, .row_stride = 0, .weight_flags = 3 };
+        const p_all: family.cuda_gdn.Params = .{ .rows = rows, .keys = 1, .values = 2, .eps = 1e-6, .gate = c.gate, .row_stride = 0, .weight_flags = 3 };
         const sz1 = try family.cuda_gdn.sizes(p1);
         const V = family.metal_gdn.Kernels(mtl).View;
         const pass = c.rig.begin();
@@ -126,7 +132,7 @@ pub const Case = struct {
         var last_n: usize = 0;
         while (off < rows) : (chunk_idx += 1) {
             const n = @min(@as(usize, 16), rows - off);
-            const p_chunk: family.cuda_gdn.Params = .{ .rows = n, .keys = 1, .values = 2, .eps = 1e-6, .gate = .silu, .row_stride = 0, .weight_flags = 3 };
+            const p_chunk: family.cuda_gdn.Params = .{ .rows = n, .keys = 1, .values = 2, .eps = 1e-6, .gate = c.gate, .row_stride = 0, .weight_flags = 3 };
             const even = (chunk_idx % 2) == 0;
             const in_cs = if (chunk_idx == 0) c.cs_r else if (even) c.cso_r1 else c.cso_r0;
             const in_s = if (chunk_idx == 0) c.s_r else if (even) c.so_r1 else c.so_r0;
@@ -188,10 +194,10 @@ pub const Case = struct {
     }
 };
 
-pub fn initCase(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, mode: Mode) !Case {
-    const text = try family.metal_gdn.source(a, 1, 2, .silu);
+pub fn initCase(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, mode: Mode, gate: Gate) !Case {
+    const text = try family.metal_gdn.source(a, 1, 2, gate);
     defer a.free(text);
-    var k = try family.metal_gdn.Kernels(mtl).loadMetal4(device, text, 1, 2, .silu, false);
+    var k = try family.metal_gdn.Kernels(mtl).loadMetal4(device, text, 1, 2, gate, false);
     errdefer k.deinit();
     if (!k.supportsLastOnly()) return error.Qwen4GdnLastOnlyMissing;
     var bad_step: ?mtl.Pipeline = null;
@@ -205,5 +211,5 @@ pub fn initCase(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, mode
         defer mlib.deinit();
         bad_step = try mtl.Pipeline.init(device, mlib, "qwen4_gdn_step_split", false);
     }
-    return .{ .a = a, .rig = .{ .a = a, .device = device, .queue = queue }, .k = k, .bad_step = bad_step, .mode = mode };
+    return .{ .a = a, .rig = .{ .a = a, .device = device, .queue = queue }, .k = k, .bad_step = bad_step, .mode = mode, .gate = gate };
 }

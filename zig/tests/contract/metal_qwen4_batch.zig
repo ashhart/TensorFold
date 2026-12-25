@@ -358,7 +358,7 @@ pub const Suite = struct {
     a: std.mem.Allocator,
     gdn: [2]GdnBatchCase = undefined,
     gdn_made: usize = 0,
-    last_only: [2]gdn_last_only.Case = undefined,
+    last_only: [gdn_last_only.count]gdn_last_only.Case = undefined,
     last_only_made: usize = 0,
     qsa: [2]QsaBatchCase = undefined,
     qsa_made: usize = 0,
@@ -393,15 +393,15 @@ pub const Suite = struct {
                 try out.append(a, c.kernel(label));
             }
         }
-        inline for (std.enums.values(gdn_last_only.Mode)) |mode| {
-            const label = "metal Qwen4 last_only_gdn " ++ @tagName(mode);
+        inline for (std.enums.values(gdn_last_only.Gate)) |gate| inline for (std.enums.values(gdn_last_only.Mode)) |mode| {
+            const label = "metal Qwen4 last_only_gdn " ++ @tagName(gate) ++ " " ++ @tagName(mode);
             if (only == null or std.mem.indexOf(u8, label, only.?) != null) {
                 const c = &s.last_only[s.last_only_made];
-                c.* = try gdn_last_only.initCase(a, device, queue, mode);
+                c.* = try gdn_last_only.initCase(a, device, queue, mode, gate);
                 s.last_only_made += 1;
                 try out.append(a, c.kernel(label));
             }
-        }
+        };
         inline for (std.enums.values(Mode)) |mode| {
             const label = "metal Qwen4 batch_qsa " ++ @tagName(mode);
             if (only == null or std.mem.indexOf(u8, label, only.?) != null) {
