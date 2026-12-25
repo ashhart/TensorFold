@@ -1,4 +1,4 @@
-//! Metal `utq.v1` pinned LUT upload and `CheckpointPlan`-backed shard store with 4-byte alignment and atomic rollback.
+//! Metal `utq.v1` LUT upload and `CheckpointPlan`-backed shard store with 4-byte alignment and rollback.
 
 const std = @import("std");
 const utq = @import("core").utq;
@@ -154,7 +154,7 @@ pub fn StoreFor(comptime M: type) type {
             }
         }
 
-        /// Atomically mounts all planned trellis entries belonging to one shard file with guaranteed 4-byte alignment.
+        /// Atomically mounts planned trellis entries for one shard with guaranteed 4-byte alignment.
         pub fn mountShardEntries(
             self: *Self,
             io: std.Io,
@@ -452,7 +452,7 @@ test "utq metal store host: alignment guard, realigned copy, expert addressing, 
         const es1 = try w.expertSigns(1);
         try std.testing.expectEqual(w.signs.off + 16, es1.off);
 
-        // 2. Duplicate canonical key (`model.X` vs `X`) fails atomically with zero leaked buffers or extra entries.
+        // 2. Duplicate canonical key (`model.X` vs `X`) fails atomically with zero leaked buffers or entries.
         var dup1 = base_entry;
         dup1.prefix = "model.dup";
         var dup2 = base_entry;

@@ -1,4 +1,4 @@
-//! Qwen4 `utq.v1` weights on Metal: mapped trellis shards, code-specialized kernels, and one shared scratch buffer.
+//! Qwen4 `utq.v1` weights on Metal: mapped trellis shards, specialized kernels, and shared scratch.
 
 const std = @import("std");
 const cfg = @import("config.zig");
@@ -129,12 +129,13 @@ pub fn Weights(comptime M: type, comptime U: type, comptime utq: type) type {
         fn sharedLayer(store: *const Store, i: usize, c: *const cfg.Config) !?Moe.Layer {
             var out: [3]Moe.Experts = undefined;
             const n = [_]usize{ c.intermediate, c.intermediate, c.hidden };
-            for ([_][]const u8{ "gate_proj", "up_proj", "down_proj" }, &out, n) |part, *e, rows| {
+            const k = [_]usize{ c.hidden, c.hidden, c.intermediate };
+            for ([_][]const u8{ "gate_proj", "up_proj", "down_proj" }, &out, n, k) |part, *e, rows, cols| {
                 var buf: [128]u8 = undefined;
                 const w = for (prefixes) |prefix| {
                     if (store.get(try std.fmt.bufPrint(&buf, "{s}layers.{d}.mlp.shared_expert.{s}", .{ prefix, i, part }))) |w| break w;
                 } else return null;
-                if (w.experts > 1 or w.eff_n != rows) return null;
+                if (w.experts > 1 or w.eff_n != rows or w.eff_k != cols or w.signs_per_expert) return null;
                 e.* = .{ .words = ref(w.words), .scales = ref(w.scales), .signs = ref(w.signs), .code = codeOf(w) };
             }
             return if (sameSigns(out[0].signs, out[1].signs, c.hidden)) .{ .gate = out[0], .up = out[1], .down = out[2] } else null;

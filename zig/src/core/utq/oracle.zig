@@ -23,7 +23,7 @@ pub inline fn bf16Round(x: f32) f32 {
     return @bitCast(rounded);
 }
 
-/// Applies `signs * FWHT-128` in fixed FP32 order to BF16-rounded input `x_in[0..orig_k]`, writing BF16-rounded output.
+/// Applies `signs * FWHT-128` in fixed FP32 order to BF16-rounded `x_in[0..orig_k]`, writing BF16 output.
 pub fn rotateInputBf16(
     x_in: []const f32,
     signs_bytes: []const u8,
