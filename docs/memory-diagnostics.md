@@ -14,6 +14,9 @@ zero means a measured or configured zero. The endpoint publishes no paths, UUIDs
 | `process.source` | `darwin_rusage_info_v4`; this scope is currently available on macOS. |
 | `process.physical_footprint_bytes` | Kernel physical footprint, including charged Metal buffers. |
 | `process.lifetime_peak_physical_footprint_bytes` | Kernel lifetime maximum, including peaks between polls. Never reset by TensorFold. |
+| `energy.source` | `darwin_rusage_info_v6`; present on macOS when the kernel reports it. |
+| `energy.energy_nj` | Cumulative process energy in nanojoules since process start. |
+| `energy.user_time_ns`, `energy.system_time_ns` | Cumulative user and system CPU time in nanoseconds (scaled from Mach ticks via `mach_timebase_info`). |
 | `device.active_bytes`, `device.cache_bytes` | Existing backend allocator counters, where implemented. |
 | `device.peak_bytes` | Backend peak since startup or the last `/health?reset_peak=1`. |
 | `device.peak_scope` | `since_start_or_health_reset`; distinct from the process lifetime peak. |
@@ -43,6 +46,11 @@ device gauges retain their backend scope and reset behavior. Process and device 
 unified memory: do not add them. RSS, allocator peaks and physical footprint are different measurements.
 The Darwin structure follows Apple's `sys/resource.h` `rusage_info_v4` layout; host tests check its size
 and both footprint offsets, and exercise the kernel reader on macOS.
+On macOS, `/metrics` also reports `tensorfold:process_energy_nj_total`, the cumulative process energy in
+nanojoules from `rusage_info_v6`, when the kernel reports it. The same reading feeds `/memory`'s `energy`
+object (with `user_time_ns` and `system_time_ns` scaled from Mach absolute ticks via `mach_timebase_info`);
+both are omitted on platforms or kernels that do not provide it. Host tests check the v6 structure size,
+its energy offsets, Mach timebase scaling, and read the counters on macOS.
 `tensorfold:open_connections` gauges admitted client connections — over TCP and the Unix socket alike — until
 close, including the scrape itself and idle keep-alive connections; rejected-over-limit connections are
 excluded.
