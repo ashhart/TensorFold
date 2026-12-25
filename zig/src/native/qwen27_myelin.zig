@@ -5,7 +5,7 @@ const mtl = @import("metal");
 const Host = @import("qwen27_served.zig").Host;
 const Allocator = std.mem.Allocator;
 
-pub const Config = struct {
+pub const Config = if (myelin_opts.enabled) @import("tf_myelin_qwen27").Config else struct {
     on: bool = false,
     cache_dir: ?[]const u8 = null,
     no_cache: bool = false,

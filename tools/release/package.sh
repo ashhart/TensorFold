@@ -102,7 +102,7 @@ if [ -n "$capture" ]; then
     [ "$found" -gt 0 ] || { echo 'CUDA capture input requires sm<capability>/aot.json and cubins/*.cubin' >&2; exit 1; }
 fi
 case "$platform" in
-    *-host-only) printf '%s\n' 'CPU verification only. This binary has no embedded CUDA kernels and cannot run inference.' > "$stage/HOST-ONLY" ;;
+    *-host-only|*-host-only-myelin) printf '%s\n' 'CPU verification only. This binary has no embedded CUDA kernels and cannot run inference.' > "$stage/HOST-ONLY" ;;
 esac
 # The walk (refuse symlinks, check every regular file, require a real directory)
 # runs inside the checker, so it behaves the same on every host.
