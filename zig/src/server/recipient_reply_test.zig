@@ -25,6 +25,7 @@ const all_bytes = blk: {
 /// Bytes as tokens and each marker of the format as one token from 300; every prompt renders as `prompt`.
 pub const Text = struct {
     harmony: bool = false,
+    eom_ends: bool = false, // `<|eom|>` is one of the model's end tokens too
     prompt: []const u8 = "prompt<|start|>assistant", // rendered after `effort=E;`, the effort the template heard
 
     pub fn text(t: *@This()) model_text.Text {
@@ -83,7 +84,7 @@ pub const Text = struct {
 
     fn eosIds(ctx: *anyopaque) []const u32 {
         const t: *Text = @ptrCast(@alignCast(ctx));
-        return if (t.harmony) &harmony_eos else &muse_eos;
+        return if (t.harmony) &harmony_eos else if (t.eom_ends) &.{ 302, 303 } else &muse_eos;
     }
 
     fn render(ctx: *anyopaque, a: std.mem.Allocator, _: json.Value, o: model_text.RenderOptions, _: *[]const u8) model_text.Error!model_text.Rendered {

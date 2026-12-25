@@ -34,15 +34,23 @@ const rest_of_thought = thought("") ++ ",";
 /// The headers the reader takes as an answer's: to the user, or to no one named.
 const header = "{\"type\":\"or\",\"elements\":[" ++ constant(" to=user<|message|>") ++ "," ++ constant("<|message|>") ++ "]},";
 
+/// Whether `<|eom|>` ends the model's replies: no grammar takes an end token as text, so no thought can close.
+pub fn thoughtIsLast(srv: *const Server) bool {
+    const id = srv.text.tokenId("<|eom|>") orelse return false;
+    return std.mem.indexOfScalar(u32, srv.eos, id) != null;
+}
+
 /// `s` compiled for a chat's `prompt` (empty: a raw prompt), inside the messages its reply still has to write.
 pub fn structure(srv: *Server, cx: *Cx, f: Value, s: grammar.Spec, prompt: []const u32, thinking: bool) errors.Refused!api.Structure {
     if (!srv.recipients or prompt.len == 0) return srv.compiledStructure(cx, s.kind, s.text, s.field, thinking);
     // its text is free, so the model writes its messages, calls included, as it would with no format
     if (s.kind == .structural_tag) return srv.compiledStructure(cx, s.kind, s.text, s.field, false);
-    const lead = (try recipient_reply.Reading.of(cx.a, srv.text, prompt, &.{}, thinking)).lead;
+    const place = recipient_reply.placeAfter((try recipient_reply.Reading.of(cx.a, srv.text, prompt, &.{}, thinking)).lead);
+    const last = thoughtIsLast(srv);
     // grammar_budget's limits were set on bare grammars, never on a thought's free text: it keeps `s` alone
     const budget = if (f.get("grammar_budget")) |b| b.truthy() else false;
-    const text = if (budget) null else try wrapped(cx.a, s, recipient_reply.placeAfter(lead), thinking);
+    const bare = budget or (last and place == .thought);
+    const text = if (bare) null else try wrapped(cx.a, s, place, thinking and !last);
     var st = try srv.compiledStructure(cx, if (text == null) s.kind else .structural_tag, text orelse s.text, s.field, false);
     st.holds = if (text == null) .answer else .messages;
     return st;
