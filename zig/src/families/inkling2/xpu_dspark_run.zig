@@ -139,7 +139,7 @@ pub fn Drafter(comptime Dev: type) type {
             }
         }
 
-        /// The rows of a wide chunk's last window into the slot's tap window, as a chunk of that window leaves them.
+        /// A wide chunk's last window rows into the slot's tap window, as a chunk of that window leaves them.
         pub fn keepWindow(d: *Self, slot: u32, p0: u32, n: u32) !void {
             const row = @as(usize, d.g.hidden) * 2;
             const last = (n - 1) / rows_max * rows_max;
@@ -224,7 +224,7 @@ pub fn Drafter(comptime Dev: type) type {
             const hw = &d.head;
             const c = d.g.hidden;
             d.pin[0] = anchor;
-            try Dev.copy(s, b.tok, &d.pin, 4);
+            try Dev.hostCopy(s, b.tok, &d.pin, 4);
             try Dev.Pool.zero(d.ctx, s, @intFromPtr(b.state), @as(u64, d.g.rank) * 2);
             try D.embed(&d.k, s, .{ .tok = b.tok, .table = p(d.t.embed), .norm = p(d.t.embed_norm), .mask = p(hw.mask), .out = b.h0 });
             for (0..d.g.layers) |l| {
@@ -272,8 +272,8 @@ pub fn Drafter(comptime Dev: type) type {
                 try d.gemm(fold, b.latent, b.fb, d.g.rank, 1);
                 try D.step(&d.k, s, .{ .base = at(b.base, t * d.g.vocab * 2), .fold = b.fb, .fold_b = p(hw.fold_b), .pv = b.pv, .pid = b.pid, .ps = b.ps, .tok = at(b.tok, (t + 1) * 4), .conf = at(b.conf, t * 4) });
             }
-            try Dev.copy(s, &d.pin[8], b.tok, 32);
-            try Dev.copy(s, &d.pin[16], b.conf, 32);
+            try Dev.hostCopy(s, &d.pin[8], b.tok, 32);
+            try Dev.hostCopy(s, &d.pin[16], b.conf, 32);
             try Dev.Pool.sync(d.ctx, s);
             var reach: f64 = 1.0;
             for (0..steps) |t| {

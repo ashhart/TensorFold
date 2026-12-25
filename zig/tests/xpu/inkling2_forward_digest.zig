@@ -9,7 +9,7 @@ const Sha = std.crypto.hash.sha2.Sha256;
 /// Tokens each stream is fed in `digest` mode: past both sliding rings (Mini 3,072 rows, Mini-tiny 2,176).
 pub const wrap_tokens = 4096;
 
-/// One call's rows hashed: hidden rows, raw logits (padded width), capped logits (unpadded width), top ids and values.
+/// One call's rows hashed: hidden rows, raw logits (padded), capped logits (unpadded), top ids and values.
 fn hashCall(rg: anytype, rows: u32, g: r.glue.Geometry, buf: []u8, hs: *[4]Sha) !void {
     const parts = [_]struct { p: ?*anyopaque, n: usize, h: usize }{
         .{ .p = rg.x.hidden, .n = @as(usize, rows) * rg.hidden * 2, .h = 0 },
@@ -49,10 +49,10 @@ fn hashState(rg: anytype, slot: u32, fed: u32, kv: *Sha, conv: *Sha) !void {
     };
 }
 
-/// Rows of each tap plane: the widest call that taps (a 1-row step beside a 7-row window, or a recorded 4-row window).
+/// Rows of each tap plane: the widest tapping call (a 1-row step beside a 7-row window, or a recorded 4-row one).
 const tap_rows = 8;
 
-/// A fixed schedule of two streams hashed with `replay` on or off, then both slots' written K/V rows and conv states.
+/// A fixed schedule of two streams hashed with `replay` on or off, then both slots' K/V rows and conv states.
 pub fn digest(rg: anytype, g: r.glue.Geometry, src: []const i32, n: usize, need_wrap: bool) ![32]u8 {
     const F = r.forward.Forward(r.dev);
     const gpa = rg.gpa;
@@ -68,7 +68,7 @@ pub fn digest(rg: anytype, g: r.glue.Geometry, src: []const i32, n: usize, need_
     for (0..2) |slot| try rg.pool.reset(@intCast(slot));
     const pool = rg.pool;
     const log_len: usize = @intCast(@as(u64, pool.nslots) * pool.shape.logBytes());
-    try rg.stream.fill8(@ptrFromInt(pool.log()), 0, log_len); // a recorded call writes its rows; the rest stays zero
+    try rg.stream.fill8(@ptrFromInt(pool.log()), 0, log_len); // a recorded call writes its rows, the rest is zero
     const log_host = try gpa.alloc(u8, log_len);
     defer gpa.free(log_host);
     const plane: usize = tap_rows * @as(usize, rg.hidden) * 2;
@@ -96,7 +96,7 @@ pub fn digest(rg: anytype, g: r.glue.Geometry, src: []const i32, n: usize, need_
         var record = false;
         if (pa < half) { // A's prompt alone in mixed widths, 1 to 64 rows
             na = @min(@min(wa[calls % wa.len], rg.rows), half - pa);
-        } else if (pb < half) { // A one row beside B's prompt in windows of 1 to 7: calls of at most 8 rows, replayed
+        } else if (pb < half) { // A: 1 row beside B's prompt windows of 1 to 7, replayed calls of at most 8 rows
             na = @intFromBool(pa < n);
             nb = @min(wb[calls % wb.len], half - pb);
         } else if (pa < n and calls % 97 == 0 and n - pa >= 4) { // a recorded 4-row window for A every 97th call
@@ -186,7 +186,7 @@ fn counts() [2]u64 {
     return .{ r.dev.replay.captured, r.dev.replay.played };
 }
 
-/// The schedule queued, then replayed, in this binary: the same hashes, no graph while queued, graphs replayed after.
+/// The schedule queued, then replayed, in one binary: the same hashes, no graph while queued, graphs replayed.
 pub fn queuedReplayed(rg: anytype, g: r.glue.Geometry, src: []const i32) !void {
     const c0 = counts();
     r.dev.replay.enabled = false;

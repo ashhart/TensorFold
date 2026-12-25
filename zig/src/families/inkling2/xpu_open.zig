@@ -77,7 +77,7 @@ const RowCost = struct {
     }
 };
 
-/// Device bytes a chunk's buffers may take: what the card has left less the headroom and what the drafter still takes.
+/// Device bytes a chunk's buffers may take: what the card has left less the headroom and the drafter's share.
 fn promptBudget(o: *Opened, geometry: ?dspark.Geometry, context: u32) u64 {
     const mem = o.ctx.gpu.memory() catch return 0;
     const left = @min(mem.free, mem.size -| xpu.rt.alloc_now);
@@ -110,7 +110,7 @@ pub const Opened = struct {
     made: u8 = 0,
     stream_ok: bool = false,
 
-    /// Opens `dir`: `wanted` slots, `cache_bytes` of kept states, chunks of `rows` at most (fitted), `vision` tower.
+    /// Opens `dir`: `wanted` slots, `cache_bytes` of kept states, chunks of `rows` at most (fitted), a tower.
     pub fn open(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, ordinal: ?u32, context: u32, wanted: u32, rows: u32, cache_bytes: u64, vision: bool, drafter: ?[]const u8) !*Opened {
         const o = try gpa.create(Opened);
         o.gpa = gpa;
