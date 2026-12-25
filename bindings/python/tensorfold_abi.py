@@ -7,7 +7,6 @@ import os
 import queue
 import sys
 import threading
-from contextlib import contextmanager
 from dataclasses import astuple, dataclass
 from pathlib import Path
 from typing import Callable, Iterator, NamedTuple, Optional, Sequence, Union
@@ -190,49 +189,76 @@ def _bind(library):
     return library
 
 
+def _keeping_lost(failure: list, call):
+    """Return call(), keeping what a signal handler raises before `receive` enters its try: ctypes only prints it."""
+    if threading.current_thread() is not threading.main_thread():
+        return call()  # Python runs signal handlers on the main thread only
+    report = sys.unraisablehook
+
+    def keep(lost):
+        frame = lost.exc_traceback.tb_frame if lost.exc_traceback else None
+        if frame is not None and frame.f_locals.get("failure") is failure:
+            failure.append(lost.exc_value)
+        else:
+            report(lost)
+
+    try:
+        sys.unraisablehook = keep
+        return call()
+    finally:
+        sys.unraisablehook = report
+
+
 class Engine:
     """One loaded model. Calls from several threads wait their turn; on_token cannot call its own engine."""
 
-    _handle = None
+    _handles = ()  # one native handle while the model is open
 
     def __init__(self, model: StrPath, draft: Optional[StrPath] = None, *, max_context: int = 0, library=None):
         self._turn_lock = threading.Lock()
         self._owner: Optional[int] = None
         if library is None or isinstance(library, (str, os.PathLike)):
             library = load_library(library)
-        self._library = library
-        reason = _TEXT()
-        self._handle = library.tensorfold_open(
-            _path(model), None if draft is None else _path(draft), _in_range("max_context", max_context, 32),
-            ctypes.byref(reason),
-        )
-        if not self._handle:
-            raise TensorfoldError(f"could not open {os.fspath(model)}: {_text(reason.value) or 'no reason given'}")
-        self.backend = _text(library.tensorfold_backend())
-        self.device = _text(library.tensorfold_device_name(self._handle))
-        self.arch = _text(library.tensorfold_arch_name(self._handle))
-        self.has_vision = bool(library.tensorfold_has_vision(self._handle))
+        self._library, self._handles, reason = library, [], _TEXT()
+        model_path, draft_path = _path(model), None if draft is None else _path(draft)
+        context = _in_range("max_context", max_context, 32)
+        try:
+            # Ctrl-C raises as soon as a C call returns, so C code stores the handle: `=` would come too late.
+            opened = map(library.tensorfold_open, [model_path], [draft_path], [context], [ctypes.byref(reason)])
+            self._handles.extend(filter(None, opened))
+            if not self._handles:
+                raise TensorfoldError(f"could not open {os.fspath(model)}: {_text(reason.value) or 'no reason given'}")
+            self.backend = _text(library.tensorfold_backend())
+            self.device = _text(library.tensorfold_device_name(self._handles[0]))
+            self.arch = _text(library.tensorfold_arch_name(self._handles[0]))
+            self.has_vision = bool(library.tensorfold_has_vision(self._handles[0]))
+        except BaseException:
+            self.close()
+            raise
 
     def _refuse_own_callback(self) -> None:
         if self._owner == threading.get_ident():
             raise RuntimeError("on_token cannot call the engine that is calling it")
 
-    @contextmanager
-    def _turn(self):
+    def _in_turn(self, call):
+        """Return call(), made while no other thread is in the engine. A @contextmanager would leave gaps for Ctrl-C."""
         self._refuse_own_callback()
         with self._turn_lock:
             self._owner = threading.get_ident()
             try:
-                yield
+                return call()
             finally:
                 self._owner = None
 
     def close(self) -> None:
         """Free the model, after any reply still running. Closing twice is fine."""
-        with self._turn():
-            handle, self._handle = self._handle, None
-            if handle:
-                self._library.tensorfold_close(handle)
+        def free():
+            # Python looks for Ctrl-C after a call, and none comes between taking the handle and freeing it.
+            handles, self._handles = self._handles, ()
+            if handles:
+                self._library.tensorfold_close(handles[0])
+
+        self._in_turn(free)
 
     def __enter__(self) -> "Engine":
         return self
@@ -241,7 +267,7 @@ class Engine:
         self.close()
 
     def __del__(self) -> None:
-        if self._handle:
+        if self._handles:
             self.close()
 
     def generate(
@@ -264,6 +290,8 @@ class Engine:
         def receive(_user_data, token_id, address, length):
             # An exception cannot cross the C frames, so it waits here and stops the reply.
             try:
+                if failure:
+                    return 0
                 data = ctypes.string_at(address, length) if length else b""
                 token = Token(token_id, data, decoder.decode(data))
                 tokens.append(token)
@@ -272,18 +300,22 @@ class Engine:
                 failure.append(error)
                 return 0
 
-        callback, stats = _TokenCallback(receive), _Stats()
-        with self._turn():
-            if not self._handle:
+        def call():
+            if not self._handles:
                 raise ValueError("the engine is closed")
-            code = self._library.tensorfold_generate(
-                self._handle, request.prompt, len(request.prompt), request.images, request.num_images,
+            return self._library.tensorfold_generate(
+                self._handles[0], request.prompt, len(request.prompt), request.images, request.num_images,
                 ctypes.byref(request.options), callback, None, ctypes.byref(stats),
             )
+
+        callback, stats = _TokenCallback(receive), _Stats()
+        code = self._in_turn(lambda: _keeping_lost(failure, call))
         if failure:
             raise failure.pop()
         if code != 0:
             raise TensorfoldError(_text(self._library.tensorfold_error_text(code)), code)
+        if stats.completion_tokens != len(tokens):
+            raise TensorfoldError(f"the library sent {stats.completion_tokens} tokens but {len(tokens)} arrived")
         return Reply(
             "".join(token.text for token in tokens), b"".join(token.data for token in tokens),
             [token.id for token in tokens], Stats(*(getattr(stats, name) for name in Stats._fields)),
@@ -292,11 +324,11 @@ class Engine:
     def _stream(self, request: "_Request") -> Iterator[Token]:
         self._refuse_own_callback()  # checked here because the worker is another thread and would wait forever
         items: queue.SimpleQueue = queue.SimpleQueue()
-        left = threading.Event()
+        left = False
 
         def forward(token):
             items.put(token)
-            return not left.is_set()
+            return not left
 
         def work():
             try:
@@ -306,13 +338,13 @@ class Engine:
 
         # Not a daemon: the interpreter must not exit under a thread that is still inside the engine.
         worker = threading.Thread(target=work, name="tensorfold-stream")
-        worker.start()
         try:
+            worker.start()
             while isinstance(item := items.get(), Token):
                 yield item
         finally:
-            left.set()
-            if worker is not threading.current_thread():
+            left = True
+            if worker.is_alive() and worker is not threading.current_thread():
                 worker.join()
         if isinstance(item, BaseException):
             raise item

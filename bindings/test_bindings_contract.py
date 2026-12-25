@@ -1,8 +1,9 @@
-"""Check every binding and both engines against include/tensorfold.h, and stream through the C, Rust and Node parts."""
+"""Check every binding and both engines against include/tensorfold.h, and stream through each compiled part."""
 from __future__ import annotations
 
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -15,6 +16,7 @@ sys.path.insert(0, str(ROOT / "bindings" / "python"))
 import tensorfold_abi as tf
 
 HEADER = (ROOT / "include" / "tensorfold.h").read_text(encoding="utf-8")
+FAKE_ENGINE = ROOT / "bindings" / "c" / "fake_engine.c"
 ENGINES = {"metal": ROOT / "engines" / "mlx_tf", "vulkan": ROOT / "engines" / "vulkan_tf"}
 REPLY = b"Hello, \xf0\x9f\x98\x80\0 w\xc3\xb6rld"
 
@@ -27,6 +29,23 @@ KINDS = {
     "pointer": "ptr", "buffer": "ptr", "function": "ptr",
 }
 SIZES = {"u8": 1, "u32": 4, "i32": 4, "f32": 4, "u64": 8, "f64": 8, "size": 8, "ptr": 8}
+
+
+def tool(name: str, variable: str) -> list:
+    """How to run a tool: its environment variable, such as CC="zig cc", or else its name. Empty when it is missing."""
+    value = os.environ.get(variable, "").strip() or name
+    program, *arguments = [value] if shutil.which(value) else shlex.split(value, posix=os.name == "posix")
+    found = shutil.which(program)
+    return [os.path.abspath(found), *arguments] if found else []
+
+
+CC, CXX, RUSTC, NODE = tool("cc", "CC"), tool("c++", "CXX"), tool("rustc", "RUSTC"), tool("node", "NODE")
+# Each JavaScript runtime with an FFI module, and what lets a script use it.
+RUNTIMES = {
+    "bun": (tool("bun", "BUN"), []),
+    "deno": (tool("deno", "DENO"), ["run", "--allow-ffi", "--allow-read", "--allow-env"]),
+    "node": (NODE, ["--experimental-ffi"]),
+}
 
 
 def kind(name: str) -> str:
@@ -203,13 +222,12 @@ class Streaming(unittest.TestCase):
 
     def cc(self, output, *arguments):
         flags = ["-std=c11", "-Wall", "-Wextra", "-Werror", "-pedantic", "-I", ROOT / "include"]
-        self.run_ok(shutil.which("cc"), *flags, *arguments, "-o", self.folder / output)
+        self.run_ok(*CC, *flags, *arguments, "-o", self.folder / output)
         return self.folder / output
 
-    @unittest.skipUnless(shutil.which("cc") and os.name == "posix", "needs a C compiler")
+    @unittest.skipUnless(CC and os.name == "posix", "needs a C compiler")
     def test_c_example_streams_exact_bytes_and_stops_when_its_output_fails(self):
-        source = ROOT / "bindings" / "c"
-        example = self.cc("example", source / "example.c", source / "fake_engine.c")
+        example = self.cc("example", ROOT / "bindings" / "c" / "example.c", FAKE_ENGINE)
         done = self.run_ok(example, "/model", "Hi")
         self.assertEqual(done.stdout, REPLY)
         self.assertIn(b"script on Fake GPU", done.stderr)
@@ -224,9 +242,9 @@ class Streaming(unittest.TestCase):
             self.assertEqual(done.returncode, 1)
             self.assertIn(b"1 tokens", done.stderr)
 
-    @unittest.skipUnless(shutil.which("cc") and os.name == "posix", "needs a C compiler")
+    @unittest.skipUnless(CC and os.name == "posix", "needs a C compiler")
     def test_python_streams_from_a_compiled_library(self):
-        library = self.cc("libfake.so", "-shared", "-fPIC", ROOT / "bindings" / "c" / "fake_engine.c")
+        library = self.cc("libfake.so", "-shared", "-fPIC", FAKE_ENGINE)
         with tf.Engine("/model", library=library) as engine:
             self.assertEqual((engine.backend, engine.device, engine.arch), ("fake", "Fake GPU", "script"))
             self.assertIs(engine.has_vision, False)
@@ -241,25 +259,39 @@ class Streaming(unittest.TestCase):
         with self.assertRaisesRegex(tf.TensorfoldError, "FileNotFound"):
             tf.Engine("/missing", library=library)
 
-    @unittest.skipUnless(shutil.which("c++"), "needs a C++ compiler")
+    @unittest.skipUnless(CC and os.name == "posix", "needs a C compiler")
+    def test_javascript_streams_from_a_compiled_library(self):
+        probe, usable = [*NODE, "--experimental-ffi", "-e", "import('node:ffi')"], {}
+        for name, (command, flags) in RUNTIMES.items():
+            if command and (name != "node" or subprocess.run(probe, capture_output=True, timeout=60).returncode == 0):
+                usable[name] = [*command, *flags]
+        if not usable:
+            self.skipTest("needs Bun, Deno or Node.js 26.1")
+        library = self.cc("libfake.so", "-shared", "-fPIC", FAKE_ENGINE)
+        for name, command in usable.items():
+            with self.subTest(name):
+                check = ROOT / "bindings" / "node" / "native_check.mjs"
+                self.assertIn(b"passed", self.run_ok(*command, check, library, cwd=self.folder).stdout)
+
+    @unittest.skipUnless(CXX, "needs a C++ compiler")
     def test_the_header_is_also_cpp(self):
         source = self.folder / "use.cpp"
         source.write_text('#include "tensorfold.h"\nTensorfoldOptions options = TENSORFOLD_OPTIONS_DEFAULT;\n')
         flags = ["-std=c++11", "-Wall", "-Wextra", "-Werror", "-pedantic", "-I", ROOT / "include"]
-        self.run_ok(shutil.which("c++"), *flags, "-c", source, "-o", self.folder / "use.o")
+        self.run_ok(*CXX, *flags, "-c", source, "-o", self.folder / "use.o")
 
-    @unittest.skipUnless(shutil.which("rustc"), "needs rustc")
+    @unittest.skipUnless(RUSTC, "needs rustc")
     def test_rust_streaming(self):
         source, tests = ROOT / "bindings" / "rust" / "lib.rs", self.folder / "tests"
-        self.run_ok("rustc", "--edition", "2021", "-D", "warnings", "--test", source, "-o", tests)
+        self.run_ok(*RUSTC, "--edition", "2021", "-D", "warnings", "--test", source, "-o", tests)
         self.assertIn(b"6 passed", self.run_ok(tests).stdout)
 
-    @unittest.skipUnless(shutil.which("node"), "needs Node.js")
+    @unittest.skipUnless(NODE, "needs Node.js")
     def test_javascript_streaming(self):
-        major = int(self.run_ok("node", "--version").stdout.decode().lstrip("v").split(".")[0])
+        major = int(self.run_ok(*NODE, "--version").stdout.decode().lstrip("v").split(".")[0])
         if major < 22:
             self.skipTest("the tests use Node.js 22's test runner")
-        self.run_ok("node", "--test", ROOT / "bindings" / "node" / "tensorfold.test.mjs", cwd=self.folder)
+        self.run_ok(*NODE, "--test", ROOT / "bindings" / "node" / "tensorfold.test.mjs", cwd=self.folder)
 
 
 if __name__ == "__main__":
