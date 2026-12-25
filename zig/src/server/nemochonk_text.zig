@@ -52,7 +52,7 @@ pub const NemochonkText = struct {
     }
 
     pub fn text(t: *NemochonkText) mt.Text {
-        return .{ .ctx = t, .vtable = &.{
+        return .{ .raw = @import("fast_sse/source.zig").Source.tekken(&t.tok), .ctx = t, .vtable = &.{
             .format = .template,
             .encode = encode,
             .encode_plain = plain,

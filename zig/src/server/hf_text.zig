@@ -248,7 +248,7 @@ pub const HfText = struct {
         if (t.native_gguf) |gg| return gg.text();
         if (t.native_kimi) |kimi| return kimi.text();
         if (t.native_nemochonk) |nc| return nc.text();
-        return .{ .exact_token_bytes = if (t.tok.decoder) |*d| d.tokenLocal() else false, .native_deepseek = t.native_deepseek and t.compiled == null, .native_inkling2 = t.native_inkling2 and (t.compiled != null or t.tool_compiled != null), .positional_without_tools = t.positional_without_tools, .positional_with_tools = t.positional_with_tools, .native_ernie = @import("hf_marks.zig").ernieActive(&t.tok), .deferred_native = @import("deferred_tools.zig").native(if (t.tool_source.len > 0) t.tool_source else t.source), .ctx = t, .vtable = &.{
+        return .{ .exact_token_bytes = if (t.tok.decoder) |*d| d.tokenLocal() else false, .native_deepseek = t.native_deepseek and t.compiled == null, .native_inkling2 = t.native_inkling2 and (t.compiled != null or t.tool_compiled != null), .positional_without_tools = t.positional_without_tools, .positional_with_tools = t.positional_with_tools, .native_ernie = @import("hf_marks.zig").ernieActive(&t.tok), .raw = @import("fast_sse/source.zig").Source.hf(&t.tok), .deferred_native = @import("deferred_tools.zig").native(if (t.tool_source.len > 0) t.tool_source else t.source), .ctx = t, .vtable = &.{
             .encode = encodeFn,
             .decode = decodeFn,
             .token_id = tokenIdFn,
