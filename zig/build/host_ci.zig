@@ -271,6 +271,7 @@ const linux_host = [_][]const u8{
     "test-lane-lone-host",
     "test-lane-strand-host",
     "test-lfm2-load-host",
+    "test-lfm-metal-argmax-host",
     "test-living-shards-host",
     "test-merge",
     "test-metal-residency-host",
