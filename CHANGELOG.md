@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix(gguf): enforce CPU sliding window attention and require Qwen3 q_norm/k_norm (#11725).
+
 - perf(metal): lossless entropy-coded MXFP4 and FP8 weight decode kernel (#11735).
 
 - **EXL3 Metal side-by-side dense decode waves (+9.26% on M5 Ultra)** (#11729) — batches up to 4 independent dense decode rows through existing 0-ULP EXL3 Metal kernels without altering kernel math or grids, lifting M5 Ultra dense decode from 66.10 to 72.23 tok/s (thanks @spavlenko).
