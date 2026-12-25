@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Fluid Core strictly 0-ULP first-boot kernel schedule tuner** (#11755) — tunes candidate schedules within a bounded startup budget using zero heap allocations, atomic record persistence, and strict 0-ULP bit-exact verification against stock before accepting any schedule.
+
 - **GPU-resident decode OS burst control block & schedule verifier** (#11754) — adds the strictly 0-ULP decode burst control block and device-side schedule verifier (`zig/src/core/decode_os/`) governing persistent multi-step decode bursts, draft verification, KV paging, and stop checks.
 
 - **Myelin Engine & Canonical Hive v1 (`tf-myelin v0.2.0`)** (#11746) — wires the opt-in `-Dmyelin=true` `tensorfold settings hive` CLI/sync client (`status`, `contribute`, `fetch`, `sync`, `off`, `join`, `link`, `resume`, `key`, `forget`) to canonical `tensorfold.myelin.hive.v1` at `tensorfold.dev/api/myelin/v1/*`, pins `ashhart/tf-myelin v0.2.0`, and preserves zero-Myelin default builds.
