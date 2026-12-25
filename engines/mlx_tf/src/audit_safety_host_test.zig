@@ -559,4 +559,5 @@ test "audit safety: checkedSmallBytesNemotron and checkedSmallBytesStandard refu
 
 test {
     _ = c_safety;
+    _ = @import("c_api_rules.zig");
 }
