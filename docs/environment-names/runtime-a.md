@@ -52,6 +52,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_DSV41_WIN_PROF` | tool, test | logs |
 | `TF_DSV41_X3LD_EPI` | tool, test | other |
 | `TF_EDIT_CACHE` | release, tool, test | other |
+| `TF_ENTROPY_DRAFT_GOV` | release, tool, test | other |
 | `TF_ERNIE55_BATCH_FFN` | release, tool, test | other |
 | `TF_ERNIE55_CONFIDENCE` | release, tool, test | other |
 | `TF_ERNIE55_DRAFT_HALVES` | release, tool, test | other |

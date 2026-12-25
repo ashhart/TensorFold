@@ -17,7 +17,7 @@ fn reader(comptime name: [:0]const u8) !void {
         } else _ = sys.env.unsetenv(name.ptr);
         var cfg = try Config.init(a, .{}, 8, 7);
         defer cfg.deinit(a);
-        const enabled = if (comptime std.mem.eql(u8, name, "TF_EDIT_CACHE")) cfg.edit_cache else if (comptime std.mem.eql(u8, name, "TF_SUFFIX_VOTE")) cfg.suffix_vote else if (comptime std.mem.eql(u8, name, "TF_INDEXED_SUFFIX")) cfg.indexed_suffix else if (comptime std.mem.eql(u8, name, "TF_EDIT_COPY_DRAFT")) cfg.edit_copy_draft else cfg.k.adaptive_depth;
+        const enabled = if (comptime std.mem.eql(u8, name, "TF_EDIT_CACHE")) cfg.edit_cache else if (comptime std.mem.eql(u8, name, "TF_SUFFIX_VOTE")) cfg.suffix_vote else if (comptime std.mem.eql(u8, name, "TF_INDEXED_SUFFIX")) cfg.indexed_suffix else if (comptime std.mem.eql(u8, name, "TF_EDIT_COPY_DRAFT")) cfg.edit_copy_draft else if (comptime std.mem.eql(u8, name, "TF_ENTROPY_DRAFT_GOV")) cfg.k.entropy_depth else cfg.k.adaptive_depth;
         try std.testing.expectEqual(raw != null and std.mem.eql(u8, raw.?, "1"), enabled);
     }
     for ([_][:0]const u8{ "", " ", "\t", "\n", "2", "true", " 1" }) |raw| {
@@ -47,6 +47,10 @@ test "adaptive flags: TF_SUFFIX_VOTE production reader" {
 
 test "adaptive flags: TF_ADAPTIVE_DEPTH production reader" {
     try reader("TF_ADAPTIVE_DEPTH");
+}
+
+test "adaptive flags: TF_ENTROPY_DRAFT_GOV production reader" {
+    try reader("TF_ENTROPY_DRAFT_GOV");
 }
 
 test "adaptive flags: TF_Q27_PATH_BOUND and TF_Q27_PATH_ROWS accept their values and refuse the rest by name" {

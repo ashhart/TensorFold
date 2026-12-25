@@ -44,6 +44,11 @@ pub fn steps(b: *std.Build) void {
     explore.addOptions("explore_options", seeds);
     b.step("test-lane-explore-host", "Lane host invariants under seeded arrivals, cancels, room and pressure, without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = explore, .filters = &.{"explore:"} })).step);
     b.step("test-lanes-sampler-launch-host", "A Metal sampler launch of many rows binds each row's one-row bytes, without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lanes, .filters = &.{"sampler launch:"} })).step);
+    const entropy_gov = b.step("test-entropy-draft-gov-host", "Entropy/fork-guided strictly-exact speculative draft-depth governor in Debug and ReleaseSafe");
+    for ([_]std.builtin.OptimizeMode{ .debug, .ReleaseSafe }) |mode| {
+        const m = b.createModule(.{ .root_source_file = b.path("zig/src/core/lanes/lanes.zig"), .target = b.graph.host, .optimize = mode, .link_libc = true });
+        entropy_gov.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"entropy draft gov:"} })).step);
+    }
     const forced_room = b.step("test-forced-room-host", "#11470: forced closes stay within the context window, in Debug and ReleaseSafe");
     for ([_]std.builtin.OptimizeMode{ .debug, .ReleaseSafe }) |mode| {
         const m = b.createModule(.{ .root_source_file = b.path("zig/src/core/lanes/lanes.zig"), .target = b.graph.host, .optimize = mode, .link_libc = true });
