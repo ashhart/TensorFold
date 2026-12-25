@@ -16,7 +16,7 @@ sys.path.insert(0, str(ROOT / "bindings" / "python"))
 import tensorfold_abi as tf
 
 HEADER = (ROOT / "include" / "tensorfold.h").read_text(encoding="utf-8")
-FAKE_ENGINE = ROOT / "bindings" / "c" / "fake_engine.c"
+FAKE_ENGINE, ABI_CHECK = ROOT / "bindings" / "c" / "fake_engine.c", ROOT / "bindings" / "c" / "abi_check.c"
 ENGINES = {"metal": ROOT / "engines" / "mlx_tf", "vulkan": ROOT / "engines" / "vulkan_tf"}
 REPLY = b"Hello, \xf0\x9f\x98\x80\0 w\xc3\xb6rld"
 
@@ -120,6 +120,16 @@ class Contract(unittest.TestCase):
             last = offsets([k for _, k in fields])[-1] + SIZES[fields[-1][1]]
             self.assertEqual((last + 7) // 8 * 8, 56)
 
+    def test_c(self):
+        source = ABI_CHECK.read_text(encoding="utf-8")
+        for name, fields in (("TensorfoldOptions", OPTIONS), ("TensorfoldStats", STATS)):
+            rows = re.findall(r"^FIELD\(%s, (\w+), (\w+), (\d+)\);" % name, source, re.M)
+            want = [(field, k, at) for (field, k), at in zip(fields, offsets([k for _, k in fields]))]
+            self.assertEqual([(field, kind(type_), int(at)) for type_, field, at in rows], want)
+            self.assertIn(f"CHECK({name}, sizeof({name}) == 56);", source)
+        codes = re.findall(r"^CHECK\((\w+), TENSORFOLD_\1 == (-?\d+)\);", source, re.M)
+        self.assertEqual({name: int(value) for name, value in codes}, header_codes())
+
     def test_python(self):
         of = lambda type_: "void" if type_ is None else kind(getattr(type_, "__name__", ""))
         pointers = {"c_char_p", "c_void_p", "LP_c_char_p", "LP__Options", "LP__Stats", "CFunctionType"}
@@ -136,10 +146,11 @@ class Contract(unittest.TestCase):
             self.assertEqual([name for name, _ in structure._fields_], [name for name, _ in fields])
             self.assertEqual([getattr(structure, name).offset for name, _ in fields], offsets([k for _, k in fields]))
             self.assertEqual([getattr(structure, name).size for name, _ in fields], [SIZES[k] for _, k in fields])
-        native = tf.Options()._native()
+        native = tf._native(tf.Options())
         self.assertEqual({name: getattr(native, name) for name in DEFAULTS}, DEFAULTS)
         self.assertEqual(tf.Stats._fields, tuple(name for name, _ in STATS))
         self.assertEqual(tf.ABI_VERSION, int(body(r"#define TENSORFOLD_ABI_VERSION (\d+)", HEADER)))
+        self.assertEqual({code.name: code.value for code in tf.Code}, header_codes())
 
     def test_javascript(self):
         source = (ROOT / "bindings" / "node" / "tensorfold.mjs").read_text(encoding="utf-8")
@@ -158,6 +169,8 @@ class Contract(unittest.TestCase):
         value = {"true": 1.0, "false": 0.0}
         given = {snake(n): value[v] if v in value else float(v.rstrip("n")) for n, _, _, v in rows}
         self.assertEqual(given, {name: DEFAULTS[name] for name, _ in visible})
+        codes = re.findall(r"^  (\w+): (-?\d+),", body(r"export const CODES = \{(.*?)\n\};", source), re.M)
+        self.assertEqual({name: int(value) for name, value in codes}, header_codes())
         rows = re.findall(r'^  \["(\w+)", "(\w+)", (\d+)\]', body(r"export const STATS = \[(.*?)\n\];", source), re.M)
         want = [(name, k, at) for (name, k), at in zip(STATS, offsets([k for _, k in STATS]))]
         self.assertEqual([(snake(n), k, int(at)) for n, k, at in rows], want)
@@ -176,6 +189,12 @@ class Contract(unittest.TestCase):
         value = {"true": 1.0, "false": 0.0}
         rows = re.findall(r"^            (\w+): ([\w.]+),", text, re.M)
         self.assertEqual({name: value[v] if v in value else float(v) for name, v in rows}, DEFAULTS)
+        codes = re.findall(r"^    pub const (\w+): i32 = (-?\d+);", body(r"pub mod code \{(.*?)\n\}", source), re.M)
+        self.assertEqual({name: int(value) for name, value in codes}, header_codes())
+        for name, fields in (("Options", OPTIONS), ("Stats", STATS)):
+            places = re.findall(r"offset_of!\(%s, (\w+)\) == (\d+)\)" % name, source)
+            want = zip([field for field, _ in fields], offsets([k for _, k in fields]))
+            self.assertEqual([(field, int(at)) for field, at in places], list(want))
 
     def test_both_engines_export_every_function(self):
         for backend, engine in ENGINES.items():
@@ -221,9 +240,31 @@ class Streaming(unittest.TestCase):
         return done
 
     def cc(self, output, *arguments):
-        flags = ["-std=c11", "-Wall", "-Wextra", "-Werror", "-pedantic", "-I", ROOT / "include"]
+        flags = ["-std=c99", "-Wall", "-Wextra", "-Werror", "-pedantic", "-I", ROOT / "include"]
         self.run_ok(*CC, *flags, *arguments, "-o", self.folder / output)
         return self.folder / output
+
+    @unittest.skipUnless(CC and os.name == "posix", "needs a C compiler")
+    def test_a_c_compiler_confirms_the_layout_and_notices_each_change(self):
+        """Each changed header is missing its own size checks, so abi_check.c alone has to notice."""
+        copy, output = self.folder / "tensorfold.h", self.folder / "check.o"
+        command = [*CC, "-std=c99", "-pedantic-errors", "-I", self.folder, "-c", ABI_CHECK, "-o", output]
+        changes = {
+            "    float top_p;\n    uint32_t top_k;\n": "    uint32_t top_k;\n    float top_p;\n",
+            "    uint64_t seed;\n": "    double seed_; uint64_t seed;\n",
+            "TENSORFOLD_TOO_LONG = -6": "TENSORFOLD_TOO_LONG = -16",
+            "tensorfold_error_text(int32_t code)": "tensorfold_error_text(int64_t code)",
+            "uint32_t token_id,": "uint64_t token_id,",
+        }
+        copy.write_text(HEADER, encoding="utf-8")
+        self.run_ok(*command)
+        for old, new in changes.items():
+            with self.subTest(old.strip()):
+                self.assertEqual(HEADER.count(old), 1)
+                copy.write_text(re.sub(r"typedef char .*;", "", HEADER.replace(old, new)), encoding="utf-8")
+                done = subprocess.run([str(part) for part in command], capture_output=True, timeout=60)
+                self.assertNotEqual(done.returncode, 0)
+                self.assertIn(b"abi_check.c", done.stderr)
 
     @unittest.skipUnless(CC and os.name == "posix", "needs a C compiler")
     def test_c_example_streams_exact_bytes_and_stops_when_its_output_fails(self):
