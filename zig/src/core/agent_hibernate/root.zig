@@ -2,6 +2,7 @@
 pub const format = @import("format.zig");
 pub const cow_fork = @import("cow_fork.zig");
 pub const receipt = @import("receipt.zig");
+pub const session_chain = @import("session_chain.zig");
 pub const sampler = @import("sampler.zig");
 pub const gguf_runner = @import("gguf_runner.zig");
 
@@ -37,4 +38,5 @@ pub const resolveServedModelPath = gguf_runner.resolveServedModelPath;
 
 test {
     _ = @import("agent_hibernate_test.zig");
+    _ = @import("session_chain_test.zig");
 }
