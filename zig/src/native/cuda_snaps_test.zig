@@ -164,6 +164,18 @@ test "snap hooks: a family's spare, trim and reuses reach the prompt cache, and 
     try std.testing.expectEqual(@as(usize, 3), qwen); // dense, MoE and Loop entry points
 }
 
+test "snap hooks: a family on shared pages whose states may give pages back lists them, or no prompt of it can be forked" {
+    const Snaps = @import("cuda_snaps.zig").Snaps;
+    const glm = @import("glm_cuda");
+    var glms: usize = 0;
+    inline for (@import("cuda_families.zig").registry) |F| if (comptime @hasDecl(F, "share_attach")) {
+        const v = Snaps(F, null).vtable;
+        try std.testing.expect(v.reclaimable == null or v.pool_pages != null); // kv_fork/forks.zig `supported`
+        if (comptime F == glm.native or F == glm.native_dsa) glms += @intFromBool(v.pool_pages != null);
+    };
+    try std.testing.expectEqual(@as(usize, 2), glms); // Flash, and the full model on its engine
+}
+
 test "request starts: snap_cut_invariant: message starts are on by default for invariant families, opt-in for the rest" {
     const snaps = @import("cuda_snaps.zig");
     // Nemotron/LFM-style: chunk-invariant, no switch; the step is prompt_rows or a declared snap_grid.
