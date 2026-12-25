@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Docs:** remove resolved issues and reconcile stale rows in `docs/known-issues.md` and `docs/optimization-ledger.md` (#11799).
+
 - **Core / Quantization:** add exact FP8/MXFP4/NVFP4/EXL3/TFQ3 universal dequant contract and 12-digest golden verifier (#11793)
 
 - **Lossless embedded metallib compression & zero-init TLS** (#11760) — deflates embedded Metal libraries at build time with byte-for-byte + XxHash64 round-trip verification (`5.8 MB -> 1.5 MB`) and zero-initializes `pass_metrics.mode` TLS to trim binary size and cold-boot overhead.
