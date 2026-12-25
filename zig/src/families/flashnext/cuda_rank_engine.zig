@@ -36,11 +36,11 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
         /// The checkpoint's bytes as every rank sees them: the pinned digest.
         pub fn identity(a: std.mem.Allocator, io: std.Io, dir: []const u8, context: usize, chunk: usize) !Identity {
-            return identityWorld(a, io, dir, context, chunk, 2);
+            return identityWorld(a, io, dir, context, chunk, 2, false);
         }
 
-        /// The checkpoint's bytes and execution settings bound to `world` ranks (2 or 4).
-        pub fn identityWorld(a: std.mem.Allocator, io: std.Io, dir: []const u8, context: usize, chunk: usize, world: usize) !Identity {
+        /// The checkpoint's bytes and execution settings bound to `world` ranks and Volta state.
+        pub fn identityWorld(a: std.mem.Allocator, io: std.Io, dir: []const u8, context: usize, chunk: usize, world: usize, on_volta: bool) !Identity {
             var checkpoint: [32]u8 = undefined;
             const env = @import("sys").environment;
             const digest = try env.path("TENSORFOLD_CHECKPOINT_SHA256", (env.Process{}).get("TENSORFOLD_CHECKPOINT_SHA256"));
@@ -54,7 +54,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             defer a.free(index);
             const program = try std.process.executablePathAlloc(io, a);
             defer a.free(program);
-            return .{ .config = try fileHash(io, config), .index = try fileHash(io, index), .program = try fileHash(io, program), .checkpoint = checkpoint, .context = context, .chunk = chunk, .decode_graph = @intFromBool(@import("cuda_round_graph.zig").NS(S).enabled()), .head_sharded = @intFromBool(try @import("cuda_head.zig").enabled()), .dense_split = @intFromBool(try @import("cuda_dense_split.zig").NS(S).appliesDir(a, io, dir, world)), .world = world };
+            return .{ .config = try fileHash(io, config), .index = try fileHash(io, index), .program = try fileHash(io, program), .checkpoint = checkpoint, .context = context, .chunk = chunk, .decode_graph = @intFromBool(@import("cuda_round_graph.zig").NS(S).enabled()), .head_sharded = @intFromBool(try @import("cuda_head.zig").enabled()), .dense_split = @intFromBool(try @import("cuda_dense_split.zig").NS(S).appliesDirOn(a, io, dir, world, on_volta)), .world = world };
         }
 
         /// How long a rank waits for its peer: a minute, or 30 while hashing.
@@ -168,6 +168,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 s.benchmark_group = try @import("core").benchmark_group.cuda(s.gpa, io, ctx, &s.collective, stream);
                 const cap = try @import("cuda_collective.zig").NS(S).roceBytes((@import("sys").environment.Process{}).get("TF_ROCE_MAX_KB"));
                 try s.collective.openRoce(s.gpa, io, ctx.d, stream, cap);
+                try s.collective.openP2p(s.gpa, ctx.d, try ctx.capability(), stream, cuda.p2p_collective.default_max_bytes);
             }
 
             pub fn command(s: *Session, input: wire.Header, payload: []const u8) !wire.Header {

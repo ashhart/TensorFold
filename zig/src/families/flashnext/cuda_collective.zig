@@ -28,6 +28,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             failed: bool = false,
             round_graph: ?*@import("cuda_round_graph.zig").NS(S).Cache = null,
             roce: ?*cuda.roce.Gather = null,
+            p2p: ?*cuda.p2p_collective.Group = null,
 
             /// `link` has completed the two-rank handshake; it stays owned by the caller.
             pub fn init(link: wire.Link, rank: usize, timeout_ms: u64) !Collective {
@@ -80,6 +81,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     c.round_graph = null;
                     graph.clear();
                 }
+                if (c.p2p) |p| p.abort();
                 if (c.comm) |comm| {
                     _ = c.api.ncclCommAbort(comm);
                     c.comm = null;
@@ -92,6 +94,10 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 if (c.roce) |g| {
                     c.roce = null;
                     g.deinit();
+                }
+                if (c.p2p) |p| {
+                    c.p2p = null;
+                    p.deinit();
                 }
                 c.lib.close();
             }
@@ -126,6 +132,10 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     c.abort();
                     return e;
                 };
+                if (c.p2p) |p| p.check() catch |e| {
+                    c.abort();
+                    return e;
+                };
             }
 
             /// Small gathers and FP32 sums up to `max_bytes` use direct RoCE writes when every rank reaches its peer.
@@ -134,6 +144,40 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 if (c.roce != null or try cuda.peer_fabric_policy.forceHost()) return;
                 c.roce = try cuda.roce.Gather.initOver(gpa, io, d, c, stream, cuda.roce.wanted(c.world), max_bytes);
                 if (c.roce) |r| try cuda.peer_fabric_roce.verify(d, &c.lib, c.comm, c.rank, c.world, r);
+            }
+
+            /// Whether Volta direct CUDA IPC P2P is eligible to open on this collective.
+            pub fn p2pAllowed(sm: u32, has_roce: bool, has_p2p: bool, force_host: bool) bool {
+                return sm == 70 and !has_roce and !has_p2p and !force_host;
+            }
+
+            /// Small gathers and FP32 sums use Volta (sm_70) CUDA IPC P2P when RoCE is off and peers open cleanly.
+            pub fn openP2p(c: *Collective, gpa: std.mem.Allocator, d: *const cuda.Driver, sm: u32, stream: cuda.Stream, max_bytes: usize) !void {
+                if (c.failed or c.comm == null) return error.RankDisconnected;
+                if (!p2pAllowed(sm, c.roce != null, c.p2p != null, try cuda.peer_fabric_policy.forceHost())) return;
+                c.p2p = try cuda.p2p_collective.Group.initOver(gpa, d, sm, c, stream, max_bytes, c.timeout_ms);
+            }
+
+            /// Direct NCCL FP32 all-gather used by startup qualification probes to compare against P2P.
+            pub fn ncclGatherF32(c: *Collective, stream: cuda.Stream, local: u64, out: u64, count: usize) !void {
+                if (c.failed or c.comm == null) return error.RankDisconnected;
+                if (count == 0) return;
+                errdefer c.abort();
+                try c.checkPeers();
+                try c.submitted(c.lib.api.ncclAllGather(local, out, count, .f32, c.comm, stream.handle));
+                try c.wait(null, wire.deadline(c.timeout_ms));
+                try c.finish(stream);
+            }
+
+            /// Direct NCCL FP32 all-reduce sum used by startup qualification probes to compare against P2P.
+            pub fn ncclSumF32(c: *Collective, stream: cuda.Stream, values: u64, count: usize) !void {
+                if (c.failed or c.comm == null) return error.RankDisconnected;
+                if (count == 0) return;
+                errdefer c.abort();
+                try c.checkPeers();
+                try c.submitted(c.lib.api.ncclAllReduce(values, values, count, .f32, .sum, c.comm, stream.handle));
+                try c.wait(null, wire.deadline(c.timeout_ms));
+                try c.finish(stream);
             }
 
             /// Host-value all-gather over the nonblocking NCCL communicator (used by RoCE QP metadata exchange).
@@ -196,6 +240,15 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                         return;
                     }
                 }
+                if (c.p2p) |p| {
+                    const elem: usize = if (dtype == .bf16) 2 else 4;
+                    const bytes = count * elem;
+                    if (p.fits(bytes) and local % 16 == 0 and out % 16 == 0) {
+                        errdefer c.abort();
+                        try p.gather(stream, local, out, bytes);
+                        return;
+                    }
+                }
                 errdefer c.abort();
                 try c.checkPeers();
                 try c.submitted(c.lib.api.ncclAllGather(local, out, count, dtype, c.comm, stream.handle));
@@ -217,6 +270,14 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 if (c.roce) |g| {
                     errdefer c.abort();
                     if (try g.sumF32(stream.handle, values, count * 4)) return;
+                }
+                if (c.p2p) |p| {
+                    const bytes = count * 4;
+                    if (p.fits(bytes) and values % 16 == 0) {
+                        errdefer c.abort();
+                        try p.sumF32(stream, values, bytes);
+                        return;
+                    }
                 }
                 errdefer c.abort();
                 try c.checkPeers();
@@ -248,6 +309,33 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             try std.testing.expectEqual(@as(usize, 8192 << 10), try roceBytes("8192"));
             try std.testing.expectError(error.BadRoceCap, roceBytes("0"));
             try std.testing.expectError(error.BadRoceCap, roceBytes("bad"));
+        }
+
+        test "flashnext openP2p honors TF_CUDA_PEER_FORCE_HOST=1 and refuses invalid values" {
+            const t = std.testing;
+            const env = @import("sys").env;
+            defer _ = env.unsetenv("TF_CUDA_PEER_FORCE_HOST");
+            try t.expect(Collective.p2pAllowed(70, false, false, false));
+            try t.expect(!Collective.p2pAllowed(70, false, false, true));
+            try t.expect(!Collective.p2pAllowed(70, true, false, false));
+            try t.expect(!Collective.p2pAllowed(70, false, true, false));
+            for ([_]u32{ 80, 86, 89, 90, 120, 121 }) |sm| try t.expect(!Collective.p2pAllowed(sm, false, false, false));
+            var c: Collective = .{
+                .lib = undefined,
+                .api = undefined,
+                .comm = @ptrFromInt(0x1000),
+                .link = wire.Link.invalid,
+                .timeout_ms = 1000,
+                .rank = 0,
+                .world = 4,
+            };
+            const fake_driver: *const cuda.Driver = @ptrFromInt(@alignOf(cuda.Driver));
+            const fake_stream: cuda.Stream = .{ .d = fake_driver, .handle = null };
+            _ = env.setenv("TF_CUDA_PEER_FORCE_HOST", "1", 1);
+            try c.openP2p(t.allocator, fake_driver, 70, fake_stream, cuda.p2p_collective.default_max_bytes);
+            try t.expect(c.p2p == null);
+            _ = env.setenv("TF_CUDA_PEER_FORCE_HOST", "bogus", 1);
+            try t.expectError(error.InvalidEnvironment, c.openP2p(t.allocator, fake_driver, 70, fake_stream, cuda.p2p_collective.default_max_bytes));
         }
     };
 }

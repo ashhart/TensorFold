@@ -136,9 +136,12 @@ pub fn NS(comptime S: geom.Shape) type {
             var s: ranks.Session = .{ .gpa = t.allocator, .rank = rank, .link = .{ .fd = fd }, .collective = undefined, .engine = e };
             s.collective.failed = false;
             s.collective.round_graph = null;
+            s.collective.rank = rank;
+            s.collective.world = 2;
             s.collective.roce = null;
             s.collective.world = 2;
             s.collective.extra_count = 0;
+            s.collective.p2p = null;
             s.collective.comm = @ptrFromInt(rank + 1);
             s.collective.link = s.link;
             s.collective.timeout_ms = 1000;
