@@ -332,6 +332,7 @@ const kernels = [_]Kernel{
     .{ .name = "nanbeige43", .options = cl3 },
     .{ .name = "qwen3_asr", .options = cl3 },
     .{ .name = "qwen3_asr_mv", .options = cl3 },
+    .{ .name = "b70_flash_attn_decode", .options = cl3 },
 };
 /// The runtime module; `with_kernels` false builds it host-only (empty images).
 fn runtime(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, images: []const std.Build.LazyPath, ze: *std.Build.Module, core: *std.Build.Module, dpas: bool) *std.Build.Module {
@@ -556,15 +557,9 @@ pub fn hostTests(b: *std.Build, step: *std.Build.Step) void {
     head_step.dependOn(&head_tests.step);
     head_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = qwen, .filters = &.{"draft head launch:"} })).step);
     step.dependOn(&head_tests.step);
-    const qwen4_inspect = b.createModule(.{
-        .root_source_file = b.path("zig/qwen4_dflash2_host.zig"),
-        .target = host,
-        .optimize = .ReleaseSafe,
-        .imports = &.{.{ .name = "core", .module = core }},
-    });
+    const qwen4_inspect = b.createModule(.{ .root_source_file = b.path("zig/qwen4_dflash2_host.zig"), .target = host, .optimize = .ReleaseSafe, .imports = &.{.{ .name = "core", .module = core }} });
     const qwen4_check = b.addExecutable(.{ .name = "tf-qwen4-dflash2-inspect", .root_module = qwen4_inspect });
-    b.step("qwen4-dflash2-inspect", "Validate Qwen4 FP8 and causal DFlash2 checkpoint headers on the host")
-        .dependOn(&b.addInstallArtifact(qwen4_check, .{}).step);
+    b.step("qwen4-dflash2-inspect", "Validate Qwen4 FP8 and causal DFlash2 checkpoint headers on the host").dependOn(&b.addInstallArtifact(qwen4_check, .{}).step);
     for ([_][2][]const u8{ .{ "qwen4_fp8_config", "zig/tests/fixtures/qwen4_fp8/config.json" }, .{ "qwen4_fp8_facts", "zig/tests/fixtures/qwen4_fp8/facts.json" }, .{ "fn_q4_fast_cl", "zig/kernels/xpu/flashnext/fn_q4_fast.cl" }, .{ "fn_fuse_fast_cl", "zig/kernels/xpu/flashnext/fn_fuse_fast.cl" }, .{ "fn_prefill_fast_cl", "zig/kernels/xpu/flashnext/fn_prefill_fast.cl" }, .{ "fn_gdn_chunk_cl", "zig/kernels/xpu/flashnext/fn_gdn_chunk.cl" }, .{ "fn_mixers_cl", "zig/kernels/xpu/flashnext/fn_mixers.cl" }, .{ "xpu_build_zig", "zig/build/xpu.zig" } }) |s| fn_host.addAnonymousImport(s[0], .{ .root_source_file = b.path(s[1]) });
     const fn_runner_host = b.createModule(.{ .root_source_file = b.path("zig/src/families/flashnext/xpu_main.zig"), .target = host, .optimize = .debug, .link_libc = true });
     var fn_imports = fn_host.import_table.iterator();

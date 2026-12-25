@@ -451,6 +451,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/no_backend_host.zig").steps(b, test_step);
     if (target.result.os.tag != .macos) @import("zig/build/qwen3_cuda.zig").steps(b, target, optimize, cuda_options, test_step);
     xpu_build.hostTests(b, test_step);
+    @import("zig/build/xpu_b70_flashattn_host.zig").steps(b, test_step, selected_optimize orelse .debug);
     @import("zig/build/inkling2_xpu.zig").hostTests(b, test_step);
     @import("zig/build/inkling2_mini_base.zig").steps(b, test_step);
     @import("zig/build/cuda_vmm_sleep_host.zig").steps(b, test_step);
