@@ -1,11 +1,30 @@
 //! Shared launch adapter instantiated in its owning core or native family module.
 const std = @import("std");
+const route = @import("weight_only_wo_route_main.zig");
 /// The frozen main shader beside this adapter, for contract roots that import it as a module.
 pub const shader = @embedFile("weight_only_main.metal");
 pub fn Adapter(comptime wo: type, comptime mtl: type) type {
     return struct {
+        /// A TF_WO_* fast kernel: a library built without its source has none, which is not logged as an error.
+        fn optional(device: anytype, lib: anytype, name: []const u8) !mtl.Pipeline {
+            if (comptime !@hasDecl(mtl.Pipeline, "initWithLog")) return mtl.Pipeline.init(device, lib, name, false);
+            var buf: [96]u8 = undefined;
+            var len: usize = 0;
+            return mtl.Pipeline.initWithLog(device, lib, name, false, &buf, &len);
+        }
         pub const Control = enum(u3) { production, nan, repeat, tail, sums };
-        pub const Options = struct { fast: bool = false, fused_argmax: bool = false };
+        pub const Options = struct { fast: bool = false, fused_argmax: bool = false, wo: Policy = .{} };
+        pub const Policy = route.Policy;
+        pub const Kind = route.Kind;
+        pub const Pick = route.Pick;
+        /// The TF_WO_* policy from the process; resolve it once, before choosing the source text.
+        pub fn readPolicy() !Policy {
+            return route.read(@import("sys").environment.Process{});
+        }
+        /// The same strict read from any `get(name)` source, for fixtures.
+        pub fn policyFrom(environment: anytype) !Policy {
+            return route.read(environment);
+        }
         pub const names = [_][]const u8{
             "tf_weight_only_projection",          "tf_weight_only_projection_bad_nan",  "tf_weight_only_projection_bad_repeat",
             "tf_weight_only_projection_bad_tail", "tf_weight_only_projection_bad_sums",
@@ -35,7 +54,7 @@ pub fn Adapter(comptime wo: type, comptime mtl: type) type {
             buffer: mtl.Buffer,
             offset: usize = 0,
             len: usize,
-            fn range(v: View, device: mtl.Device) !wo.Range {
+            pub fn range(v: View, device: mtl.Device) !wo.Range {
                 if (v.buffer.deviceId() != device.id) return error.WeightOnlyContext;
                 if (v.offset > v.buffer.length() or v.len > v.buffer.length() - v.offset) return error.WeightOnlyBuffer;
                 return .{ .address = try std.math.add(usize, @intCast(v.buffer.gpuAddress()), v.offset), .len = v.len };
@@ -57,16 +76,27 @@ pub fn Adapter(comptime wo: type, comptime mtl: type) type {
             fast_enabled: bool = false,
             argmax_pipes: [argmax_names.len]mtl.Pipeline = undefined,
             argmax_count: usize = 0,
+            policy: route.Policy = .{},
+            /// Created only for kinds the policy can select; a missing one falls back to the next candidate.
+            wo_pipes: [route.count]?mtl.Pipeline = @splat(null),
+            have: route.Have = .{},
+            argmax_override: ?*const fn (*const Kernels, mtl.ComputeEncoder, wo.Params, View, View, View, View) anyerror!void = null,
+            argmax_extra: ?[2]mtl.Pipeline = null,
             pub fn load(device: mtl.Device, text: []const u8, controls: bool) !Kernels {
+                return loadPolicy(device, text, controls, try readPolicy());
+            }
+            /// `policy` must be the one the source text was chosen for.
+            pub fn loadPolicy(device: mtl.Device, text: []const u8, controls: bool, policy: Policy) !Kernels {
                 return loadWithOptions(device, text, controls, .{
                     .fast = try wo.fastProjEnabled(),
                     .fused_argmax = try wo.fusedArgmaxEnabled(),
+                    .wo = policy,
                 });
             }
             pub fn loadWithOptions(device: mtl.Device, text: []const u8, controls: bool, opts: Options) !Kernels {
                 const lib = try mtl.Library.fromSource(device, text, mtl.CompileOptions.mlx());
                 defer lib.deinit();
-                var out: Kernels = .{ .device = device, .fast_enabled = opts.fast };
+                var out: Kernels = .{ .device = device, .fast_enabled = opts.fast, .policy = opts.wo };
                 errdefer out.deinit();
                 for (names[0..if (controls) names.len else 1]) |name| {
                     const pipe = try mtl.Pipeline.init(device, lib, name, false);
@@ -91,14 +121,30 @@ pub fn Adapter(comptime wo: type, comptime mtl: type) type {
                         if (pipe.maxThreads() < 128 or pipe.simdWidth() != 32) return error.WeightOnlyThreads;
                     }
                 }
+                for (std.enums.values(route.Kind)) |kind| if (route.wanted(opts.wo, kind)) {
+                    const p = optional(device, lib, route.symbol(kind)) catch continue;
+                    if (p.maxThreads() >= route.threads(kind) and p.simdWidth() == 32) {
+                        out.wo_pipes[@backingInt(kind)] = p;
+                        out.have.insert(kind);
+                    } else p.deinit();
+                };
                 return out;
             }
             /// The owner must drain its command buffers before releasing these pipelines.
             pub fn deinit(k: *Kernels) void {
+                if (k.argmax_extra) |pipes| for (pipes) |pipe| pipe.deinit();
                 for (k.argmax_pipes[0..k.argmax_count]) |pipe| pipe.deinit();
                 for (k.fast_pipes[0..k.fast_count]) |pipe| pipe.deinit();
+                for (k.wo_pipes) |slot| if (slot) |p| p.deinit();
                 for (k.pipes[0..k.count]) |pipe| pipe.deinit();
                 k.* = undefined;
+            }
+            /// The opt-in kernel and grid `encode` would launch, or null for the maintained one; checks run first.
+            pub fn selection(k: *const Kernels, p: wo.Params, x: View, w: View, s: View, b: View, out: View) !?Pick {
+                if (k.fast_enabled and p.format != .f16) return null;
+                const ranges = [_]wo.Range{ try x.range(k.device), try w.range(k.device), try s.range(k.device), try b.range(k.device), try out.range(k.device) };
+                try wo.buffers(p, ranges[0], ranges[1], ranges[2], ranges[3], ranges[4]);
+                return route.pick(k.policy, k.have, p, ranges[1].address % 2 == 0, ranges[2].address % 2 == 0 and ranges[3].address % 2 == 0);
             }
             pub fn supportsFusedArgmax(k: *const Kernels, p: wo.Params) bool {
                 return k.argmax_count == argmax_names.len and p.format == .bf16;
@@ -113,6 +159,16 @@ pub fn Adapter(comptime wo: type, comptime mtl: type) type {
                 const views = [_]View{ x, w, s, b, out };
                 const ranges = [_]wo.Range{ try x.range(k.device), try w.range(k.device), try s.range(k.device), try b.range(k.device), try out.range(k.device) };
                 try wo.buffers(p, ranges[0], ranges[1], ranges[2], ranges[3], ranges[4]);
+                const aligned_scales = ranges[2].address % 2 == 0 and ranges[3].address % 2 == 0;
+                if (control == .production) if (route.pick(k.policy, k.have, p, ranges[1].address % 2 == 0, aligned_scales)) |pick| {
+                    enc.setPipeline(k.wo_pipes[@backingInt(pick.kind)].?);
+                    for (views, 0..) |v, i| enc.setBuffer(v.buffer, v.offset, i);
+                    enc.setBytes(std.mem.asBytes(&p), 5);
+                    enc.setBytes(std.mem.asBytes(&repetition), 6);
+                    enc.dispatchGroups(mtl.Size.of(pick.grid_x, pick.grid_y, 1), mtl.Size.of(pick.threads, 1, 1));
+                    enc.barrier();
+                    return;
+                };
                 enc.setPipeline(k.pipes[@backingInt(control)]);
                 for (views, 0..) |v, i| enc.setBuffer(v.buffer, v.offset, i);
                 enc.setBytes(std.mem.asBytes(&p), 5);
@@ -148,6 +204,10 @@ pub fn Adapter(comptime wo: type, comptime mtl: type) type {
                 enc.barrier();
             }
             pub fn encodeArgmax(k: *const Kernels, enc: mtl.ComputeEncoder, p: wo.Params, x: View, w: View, parts: View, out: View) !void {
+                if (k.argmax_override) |encode_override| return encode_override(k, enc, p, x, w, parts, out);
+                return k.encodeArgmaxRaw(enc, p, x, w, parts, out);
+            }
+            pub fn encodeArgmaxRaw(k: *const Kernels, enc: mtl.ComputeEncoder, p: wo.Params, x: View, w: View, parts: View, out: View) !void {
                 if (k.argmax_count != argmax_names.len) return error.WeightOnlyArgmaxUnavailable;
                 if (enc.deviceId() != k.device.id) return error.WeightOnlyContext;
                 const rx = try x.range(k.device);
