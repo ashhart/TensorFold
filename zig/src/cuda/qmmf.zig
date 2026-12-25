@@ -280,7 +280,7 @@ pub const Lane = struct {
             try pk.setAttribute(.preferred_shared_memory_carveout, 100);
             l.bf16_prompt_k64 = pk;
         }
-        try @import("qmmf_half.zig").apply(&l, d);
+        try @import("qmmf_half.zig").applyFor(&l, d, capability_major);
         try @import("qmmf_wide.zig").apply(&l, d);
         return l;
     }

@@ -562,6 +562,9 @@ pub fn run(gpu: check.Gpu, opt: shard.Options) !void {
     const sioq_hsq4 = try @import("contract_sioq_hsq4.zig").Set.init(gpu, s, a, &kernels);
     defer sioq_hsq4.deinit();
 
+    const p2p_g = try @import("contract_volta_p2p.zig").Group.create(a, gpu, s, &kernels);
+    defer p2p_g.destroy();
+
     const sh = opt.effectiveShard();
     var t_start: i96 = t0;
     var listed: usize = 0;
