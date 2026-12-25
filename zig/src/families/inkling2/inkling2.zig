@@ -2,6 +2,7 @@
 
 pub const image = @import("image.zig");
 pub const vision = @import("vision.zig");
+pub const cuda_vision = @import("cuda_vision.zig");
 pub const kernels = @import("kernels.zig");
 pub const ops = @import("ops.zig");
 pub const proj_group = @import("cuda").exl3.proj_group;
@@ -48,4 +49,5 @@ test {
     _ = @import("loop_prompt_rows.zig");
     _ = @import("cuda_round_costs.zig");
     _ = cuda_pack;
+    _ = @import("cuda_vision_test.zig");
 }
