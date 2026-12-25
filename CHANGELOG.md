@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Bindings / C ABI**: export stable `libtensorfold` C ABI v1 (`include/tensorfold.h`) from `libmlxtf` and `libvulkantf` with C, Python, JS (Bun/Deno/Node), Rust, and Swift bindings (#11855)
+
 - **Lanes / Scheduling**: wire unified chunked prefill and decode batch scheduling into `lane_host` and `lane_host_fill` (#11851)
 
 - Add a reproducible 5-minute exact agent hibernation demo pack (`examples/agent-hibernation/demo.sh`, `docs/agent-hibernation-demo.md`) with synthetic GGUF generator and automated flag/tamper smoke tests (#11832).
