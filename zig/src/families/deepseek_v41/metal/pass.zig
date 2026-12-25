@@ -20,7 +20,7 @@ pub const Pass = struct {
     passes: u64 = 0,
     ingests: u64 = 0,
     begun: Begun = .none,
-    asks: [16]dspark.Ask = undefined,
+    asks: [iface.max_slots]dspark.Ask = undefined,
     n_asks: usize = 0,
 
     pub fn pass(p: *Pass) iface.Pass {
@@ -78,7 +78,7 @@ pub const Pass = struct {
     fn propose(ptr: *anyopaque, asks: []const iface.Ask, out: []iface.Proposal) anyerror!void {
         const p = self(ptr);
         if (p.begun != .none) return error.PassBegun;
-        var ys: [16]dspark.Proposal = undefined;
+        var ys: [iface.max_slots]dspark.Proposal = undefined;
         try p.convert(asks, out, &ys);
         try p.chainDone();
         p.passes += 1;
@@ -105,7 +105,7 @@ pub const Pass = struct {
         const p = self(ptr);
         const how = p.begun;
         p.begun = .none;
-        var ys: [16]dspark.Proposal = undefined;
+        var ys: [iface.max_slots]dspark.Proposal = undefined;
         if (out.len != p.n_asks) return error.BadOutput;
         for (out, ys[0..out.len]) |o, *y| y.* = .{ .drafts = o.drafts, .conf = o.conf, .cand = o.cand, .base = o.base };
         const asks = p.asks[0..p.n_asks];
@@ -143,4 +143,31 @@ pub const Pass = struct {
 test "the pass's asks and proposals are the drafter's, field for field" {
     try std.testing.expectEqual(@sizeOf(iface.Ask), @sizeOf(dspark.Ask));
     try std.testing.expectEqual(@sizeOf(iface.Proposal), @sizeOf(dspark.Proposal));
+}
+
+test "Metal pass accepts 33 to 64 concurrent slots bit-identical to solo and rejects 65" {
+    try std.testing.expectEqual(@as(u32, 64), iface.max_slots);
+    var p: Pass = .{ .x = undefined, .t = undefined };
+    var asks: [iface.max_slots + 1]iface.Ask = undefined;
+    var drafts: [iface.max_slots + 1][2]u32 = undefined;
+    var confs: [iface.max_slots + 1][2]f32 = undefined;
+    var outs: [iface.max_slots + 1]iface.Proposal = undefined;
+    for (0..asks.len) |i| {
+        asks[i] = .{ .slot = @intCast(i), .anchor = @intCast(100 + i), .start = 10 + i, .params = host.dspark.Params.of(null, 10 + i) };
+        outs[i] = .{ .drafts = &drafts[i], .conf = &confs[i] };
+    }
+    var ys: [iface.max_slots]dspark.Proposal = undefined;
+    for ([_]usize{ 33, iface.max_slots }) |n| {
+        try p.convert(asks[0..n], outs[0..n], &ys);
+        try std.testing.expectEqual(n, p.n_asks);
+        for (32..n) |i| {
+            var solo: Pass = .{ .x = undefined, .t = undefined };
+            var sys: [iface.max_slots]dspark.Proposal = undefined;
+            try solo.convert(asks[i .. i + 1], outs[i .. i + 1], &sys);
+            try std.testing.expectEqual(solo.asks[0], p.asks[i]);
+            try std.testing.expectEqual(sys[0].drafts.ptr, ys[i].drafts.ptr);
+            try std.testing.expectEqual(sys[0].conf.ptr, ys[i].conf.ptr);
+        }
+    }
+    try std.testing.expectError(error.TooManySlots, p.convert(&asks, &outs, &ys));
 }

@@ -9,7 +9,7 @@ pub fn init(gpa: std.mem.Allocator, target: iface.Target, pass: iface.Pass, pric
     var opts = opts_in;
     const b = opts.shape.block;
     const c = opts.shape.candidates;
-    if (b == 0 or b > ln.max_block or c == 0 or c > 1024 or opts.slots == 0 or opts.slots > 16 or opts.siblings > @import("tree.zig").max_siblings) return error.BadOptions;
+    if (b == 0 or b > ln.max_block or c == 0 or c > 1024 or opts.slots == 0 or opts.slots > @import("iface.zig").max_slots or opts.siblings > @import("tree.zig").max_siblings) return error.BadOptions;
     const x = try gpa.create(ln.Lanes);
     errdefer gpa.destroy(x);
     const set = blk: {

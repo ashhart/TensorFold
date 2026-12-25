@@ -45,7 +45,7 @@ pub const Owner = struct { ctx: *anyopaque, close: *const fn (ctx: *anyopaque) v
 pub fn resolveSlots(stage_link_set: bool, lanes_fixed: bool, lanes: u32, env_slots: ?u32) u32 {
     if (stage_link_set) return 1;
     const asked = if (!lanes_fixed) env_slots orelse lanes else lanes;
-    return @max(1, @min(asked, 16));
+    return @max(1, @min(asked, iface.max_slots));
 }
 
 /// Peak after one reading: a reset restarts at the live value, else the high-water mark climbs.
@@ -332,7 +332,9 @@ test "serve slots: a fixed --parallel beats TF_DSV41_SLOTS and a stage link is o
     try std.testing.expectEqual(@as(u32, 1), resolveSlots(false, false, 64, 1));
     try std.testing.expectEqual(@as(u32, 1), resolveSlots(false, false, 4, 1));
     try std.testing.expectEqual(@as(u32, 8), resolveSlots(false, false, 8, null));
-    try std.testing.expectEqual(@as(u32, 16), resolveSlots(false, false, 64, null));
+    try std.testing.expectEqual(@as(u32, 64), resolveSlots(false, false, 64, null));
+    try std.testing.expectEqual(@as(u32, 64), resolveSlots(false, false, 65, null));
+    try std.testing.expectEqual(@as(u32, 48), resolveSlots(false, true, 48, 1));
     try std.testing.expectEqual(@as(u32, 1), resolveSlots(true, true, 4, 1));
     try std.testing.expectEqual(@as(u32, 1), resolveSlots(true, false, 8, null));
 }
