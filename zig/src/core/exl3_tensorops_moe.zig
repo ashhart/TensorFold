@@ -84,7 +84,7 @@ const bucket_bytes = max_tiles * @sizeOf(Tile);
 /// Bucket index order; h5 is last because the even widths came first.
 const halves_list = [6]u32{ 4, 6, 8, 10, 12, 5 };
 
-fn bucketIndOffset(height: usize, bucket: usize) usize {
+pub fn bucketIndOffset(height: usize, bucket: usize) usize {
     return ind_off + (height * 6 + bucket) * 4 * 4;
 }
 
@@ -172,7 +172,7 @@ fn mhalfIndex(bucket: usize) ?usize {
 }
 
 /// True when `a` and `b` hold the same per-expert halves, so a gate plan's buckets and ind fit `up` too.
-fn sameHalves(a: x3.View, b: x3.View, count: u32) bool {
+pub fn sameHalves(a: x3.View, b: x3.View, count: u32) bool {
     const bytes = @as(usize, count) * @sizeOf(x3.ExpertDescriptor);
     const la_len = a.buffer.length();
     const lb_len = b.buffer.length();
@@ -309,15 +309,15 @@ fn flatView(p: *const Pipelines, height: usize) x3.View {
     return planView(p, flat_off + height * bucket_bytes);
 }
 
-fn orderView(p: *const Pipelines) x3.View {
+pub fn orderView(p: *const Pipelines) x3.View {
     return planView(p, order_off);
 }
 
-fn bucketView(p: *const Pipelines, height: usize, bucket: usize) x3.View {
+pub fn bucketView(p: *const Pipelines, height: usize, bucket: usize) x3.View {
     return planView(p, bucketOffset(height, bucket));
 }
 
-fn encodePlan(p: *const Pipelines, e: mtl.ComputeEncoder, descriptors: x3.View, picks: x3.View, slots: u32, experts: u32, k: u32, n: u32, tile_m: u32) void {
+pub fn encodePlan(p: *const Pipelines, e: mtl.ComputeEncoder, descriptors: x3.View, picks: x3.View, slots: u32, experts: u32, k: u32, n: u32, tile_m: u32) void {
     e.setPipeline(p.plan);
     e.setBuffer(picks.buffer, picks.offset, 0);
     e.setBuffer(descriptors.buffer, descriptors.offset, 1);
@@ -327,7 +327,7 @@ fn encodePlan(p: *const Pipelines, e: mtl.ComputeEncoder, descriptors: x3.View, 
     e.barrier();
 }
 
-fn encodeRot(p: *const Pipelines, e: mtl.ComputeEncoder, x: x3.View, descriptors: x3.View, picks: u32, k: u32, x_stride: u64, per_slot_x: u32, height: u32) void {
+pub fn encodeRot(p: *const Pipelines, e: mtl.ComputeEncoder, x: x3.View, descriptors: x3.View, picks: u32, k: u32, x_stride: u64, per_slot_x: u32, height: u32) void {
     const h = heightClass(height);
     e.setPipeline(p.rot_in);
     e.setBuffer(x.buffer, x.offset, 0);
@@ -339,7 +339,6 @@ fn encodeRot(p: *const Pipelines, e: mtl.ComputeEncoder, x: x3.View, descriptors
     e.setBuffer(p.x_rot, 0, 4);
     e.setValue(RotArgs{ .slots = 0, .picks = picks, .per_slot_x = per_slot_x, .k = k, .x_stride = x_stride, .tile_m = height, .pad = 0 }, 5);
     e.dispatchIndirect(p.plan_buf, rotIndOffset(h), .{ .width = 128 });
-    e.barrier();
 }
 
 fn encodeGemms(p: *const Pipelines, e: mtl.ComputeEncoder, descriptors: x3.View, y: x3.View, k: u32, n: u32, x_rot_rows: u32) void {
@@ -401,7 +400,7 @@ pub fn noteFallback() void {
 }
 
 /// One projection with an optional plan already built by an earlier call whose buckets match.
-fn encodeProjectionWithPlan(
+pub fn encodeProjectionWithPlan(
     p: *const Pipelines,
     e: mtl.ComputeEncoder,
     descriptors: x3.View,
@@ -423,6 +422,7 @@ fn encodeProjectionWithPlan(
     if (p.mode != .twosum) encodeRot(p, e, x, descriptors, picks_n, k, x_stride, per_slot_x, 16);
     encodeRot(p, e, x, descriptors, picks_n, k, x_stride, per_slot_x, 32);
     if (p.mode != .twosum) encodeRot(p, e, x, descriptors, picks_n, k, x_stride, per_slot_x, 64);
+    e.barrier(); // each height rotates its own tiles
     encodeGemms(p, e, descriptors, y, k, n, max_tiles * 32);
 }
 

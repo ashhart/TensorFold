@@ -6,6 +6,11 @@ fn portable(comptime name: []const u8, m1: u32, m2: u32) M {
     return .{ .name = "hy4 affine_experts " ++ name, .threads = 128, .tg_memory = 0, .m1 = m1, .m2 = m2 };
 }
 
+/// metal_exl3_experts.Kernels' SwiGLU: a thread a value in groups of 256.
+fn act(comptime label: []const u8) M {
+    return .{ .name = "hy4 affine_experts " ++ label ++ "tf_hy4_clipped_swiglu", .threads = 256, .tg_memory = 0, .m1 = 1024, .m2 = 1024 };
+}
+
 // every pipeline the loader builds; Hy4's rows a job launch only the 32-row GLU and scatter gathers
 const products = .{ "tf_affine_mm", "tf_affine_gather_32", "tf_affine_gather_64", "tf_affine_gather_scatter_32", "tf_affine_gather_scatter_64", "tf_affine_gather_glu_32", "tf_affine_gather_glu_64" };
 
@@ -25,7 +30,22 @@ fn dispatch(comptime name: []const u8, threads: u32, tg: u32) M {
     return .{ .name = "hy4 units tensor_dispatch " ++ name, .threads = threads, .tg_memory = tg, .reserved = if (threads > 256) threads else 0, .offline = false };
 }
 
+/// metal_exl3_experts' planner: one group, a thread a slot.
+fn tiles(comptime label: []const u8) M {
+    return .{ .name = "hy4 expert_tiles " ++ label ++ "tf_hy4_expert_tiles", .threads = 384, .tg_memory = 1872, .m1 = 1024, .m2 = 1024 };
+}
+
+/// The down projection's fp32 tiles (core/exl3_tensorops_moe.metal), tensor units only.
+fn down(comptime label: []const u8, comptime halves: []const u8) M {
+    return .{ .name = "hy4 units exl3 down " ++ label ++ "tf_exl3_to_moe_h" ++ halves ++ "_bm16_f32", .threads = 128, .tg_memory = 8192, .reserved = 128, .offline = false };
+}
+
 pub const records = [_]M{
+    down("", "6"),
+    down("", "8"),
+    down("rounded ", "6"),
+    tiles(""),
+    tiles("tall "),
     portable("tf_affine_experts_up_4", 928, 928),
     portable("tf_affine_experts_down_4", 1024, 1024),
     portable("tf_affine_experts_up_8", 928, 928),
@@ -33,6 +53,9 @@ pub const records = [_]M{
     portable("silu-unrounded tf_affine_experts_up_4", 928, 928),
     portable("weight-unrounded tf_affine_experts_down_8", 1024, 1024),
     portable("half-sums tf_affine_experts_down_4", 1024, 1024),
+    act(""),
+    act("glu-silu-unrounded "),
+    act("glu-nan-clipped "),
 } ++ units("q4") ++ units("q8") ++ [_]M{
     .{ .name = "hy4 units affine_mm q4 map-ignored-glu tf_affine_gather_glu_32", .threads = 128, .tg_memory = 9728, .offline = false },
     .{ .name = "hy4 units affine_mm q8 mlx-sigmoid tf_affine_gather_glu_32", .threads = 128, .tg_memory = 9728, .offline = false },
