@@ -1,0 +1,632 @@
+{
+  "binary_sha256": "7dbfd48e0132b291c7f1271a8dd5f0e5bd6bf553cf0be27d041c4e5e054f6287",
+  "cells": [
+    {
+      "aggregate_tps": 42.8,
+      "alone": {
+        "equal": 3,
+        "failed": 0,
+        "unequal": 0,
+        "vacuous": "3 of 3 reps had fewer than two observed decode spans"
+      },
+      "cache_pairs": {
+        "alone_vs_serial": {
+          "cold/cold": 1
+        },
+        "concurrent_vs_alone": {
+          "cold/cold": 3
+        }
+      },
+      "completions": {
+        "truncated": 3
+      },
+      "end_to_end_tps": 42.31196490770765,
+      "failed": 0,
+      "makespan_s": 6.050298079004278,
+      "per_stream_tps": 42.8,
+      "pooled": {
+        "aggregate_prefill_tps": 152.481,
+        "aggregate_prompt_ttft_tps": 152.481,
+        "chunk_tpot_estimate_ms": 23.366,
+        "itl_mean_ms": 23.366,
+        "itl_p50_ms": 23.358,
+        "itl_p95_ms": 24.166,
+        "round_gap_p50_ms": 23.358,
+        "round_gap_p95_ms": 24.166,
+        "tokens_per_chunk": 1.0,
+        "tpot_ms": 23.366
+      },
+      "prompt": "code",
+      "request": {
+        "chunk_tpot_estimate_ms": 23.366,
+        "decode_tps": 42.796,
+        "first_content_s": 0.092,
+        "first_output_s": 0.092,
+        "first_payload_s": 0.092,
+        "first_reasoning_s": null,
+        "first_tool_s": null,
+        "headers_s": 0.001,
+        "itl_mean_ms": 23.366,
+        "itl_p50_ms": 23.358,
+        "itl_p95_ms": 24.166,
+        "last_output_s": 6.05,
+        "prefill_tps": 152.481,
+        "prompt_ttft_tps": 152.481,
+        "round_gap_p50_ms": 23.358,
+        "round_gap_p95_ms": 24.166,
+        "tokens_per_chunk": 1.0,
+        "tpot_ms": 23.366,
+        "ttft_s": 0.092
+      },
+      "serial": {
+        "accepted": 0,
+        "equal": 1,
+        "failed": 0,
+        "plain_drafted": 0,
+        "unequal": 0,
+        "vacuous": "the drafted runs accepted no draft"
+      },
+      "steady_overlap_s": null,
+      "steady_tps": null,
+      "streams": 1,
+      "temperature": 1.0,
+      "timing_valid": true,
+      "ttft_s_max": 0.09,
+      "unmeasured": 0
+    },
+    {
+      "aggregate_tps": 70.6,
+      "alone": {
+        "equal": 12,
+        "failed": 0,
+        "unequal": 0
+      },
+      "cache_pairs": {
+        "alone_vs_serial": {
+          "cold/cold": 4
+        },
+        "concurrent_vs_alone": {
+          "cold/cold": 12
+        }
+      },
+      "completions": {
+        "truncated": 12
+      },
+      "end_to_end_tps": 70.39553780020384,
+      "failed": 0,
+      "makespan_s": 14.546376546000829,
+      "per_stream_tps": 17.9,
+      "pooled": {
+        "aggregate_prefill_tps": 155.837,
+        "aggregate_prompt_ttft_tps": 155.837,
+        "chunk_tpot_estimate_ms": 56.14,
+        "itl_mean_ms": 56.14,
+        "itl_p50_ms": 55.685,
+        "itl_p95_ms": 58.324,
+        "round_gap_p50_ms": 55.685,
+        "round_gap_p95_ms": 58.324,
+        "tokens_per_chunk": 1.0,
+        "tpot_ms": 56.14
+      },
+      "prompt": "code",
+      "request": {
+        "chunk_tpot_estimate_ms": 56.139,
+        "decode_tps": 17.813,
+        "first_content_s": 0.226,
+        "first_output_s": 0.226,
+        "first_payload_s": 0.226,
+        "first_reasoning_s": null,
+        "first_tool_s": null,
+        "headers_s": 0.002,
+        "itl_mean_ms": 56.139,
+        "itl_p50_ms": 55.688,
+        "itl_p95_ms": 58.328,
+        "last_output_s": 14.543,
+        "prefill_tps": 64.284,
+        "prompt_ttft_tps": 64.284,
+        "round_gap_p50_ms": 55.688,
+        "round_gap_p95_ms": 58.328,
+        "tokens_per_chunk": 1.0,
+        "tpot_ms": 56.139,
+        "ttft_s": 0.226
+      },
+      "serial": {
+        "accepted": 0,
+        "equal": 4,
+        "failed": 0,
+        "plain_drafted": 0,
+        "unequal": 0,
+        "vacuous": "the drafted runs accepted no draft"
+      },
+      "steady_overlap_s": 14.181185607012594,
+      "steady_tps": 71.9,
+      "streams": 4,
+      "temperature": 1.0,
+      "timing_valid": true,
+      "ttft_s_max": 0.36,
+      "unmeasured": 0
+    },
+    {
+      "aggregate_tps": 42.4,
+      "alone": {
+        "equal": 3,
+        "failed": 0,
+        "unequal": 0,
+        "vacuous": "3 of 3 reps had fewer than two observed decode spans"
+      },
+      "cache_pairs": {
+        "alone_vs_serial": {
+          "reused/reused": 1
+        },
+        "concurrent_vs_alone": {
+          "reused/reused": 3
+        }
+      },
+      "completions": {
+        "truncated": 3
+      },
+      "end_to_end_tps": 42.184442614315,
+      "failed": 0,
+      "makespan_s": 6.0685879469965585,
+      "per_stream_tps": 42.4,
+      "pooled": {
+        "aggregate_prefill_tps": null,
+        "aggregate_prompt_ttft_tps": null,
+        "chunk_tpot_estimate_ms": 23.584,
+        "itl_mean_ms": 23.584,
+        "itl_p50_ms": 23.578,
+        "itl_p95_ms": 24.324,
+        "round_gap_p50_ms": 23.578,
+        "round_gap_p95_ms": 24.324,
+        "tokens_per_chunk": 1.0,
+        "tpot_ms": 23.584
+      },
+      "prompt": "chat",
+      "request": {
+        "chunk_tpot_estimate_ms": 23.584,
+        "decode_tps": 42.402,
+        "first_content_s": 0.054,
+        "first_output_s": 0.054,
+        "first_payload_s": 0.001,
+        "first_reasoning_s": null,
+        "first_tool_s": null,
+        "headers_s": 0.001,
+        "itl_mean_ms": 23.584,
+        "itl_p50_ms": 23.578,
+        "itl_p95_ms": 24.324,
+        "last_output_s": 6.068,
+        "prefill_tps": null,
+        "prompt_ttft_tps": null,
+        "round_gap_p50_ms": 23.578,
+        "round_gap_p95_ms": 24.324,
+        "tokens_per_chunk": 1.0,
+        "tpot_ms": 23.584,
+        "ttft_s": 0.054
+      },
+      "serial": {
+        "accepted": 0,
+        "equal": 1,
+        "failed": 0,
+        "plain_drafted": 0,
+        "unequal": 0,
+        "vacuous": "the drafted runs accepted no draft"
+      },
+      "steady_overlap_s": null,
+      "steady_tps": null,
+      "streams": 1,
+      "temperature": 1.0,
+      "timing_valid": true,
+      "ttft_s_max": 0.05,
+      "unmeasured": 0
+    },
+    {
+      "aggregate_tps": 69.5,
+      "alone": {
+        "equal": 12,
+        "failed": 0,
+        "unequal": 0
+      },
+      "cache_pairs": {
+        "alone_vs_serial": {
+          "reused/reused": 4
+        },
+        "concurrent_vs_alone": {
+          "reused/reused": 12
+        }
+      },
+      "completions": {
+        "truncated": 12
+      },
+      "end_to_end_tps": 69.49329838966523,
+      "failed": 0,
+      "makespan_s": 14.735233810002683,
+      "per_stream_tps": 17.4,
+      "pooled": {
+        "aggregate_prefill_tps": null,
+        "aggregate_prompt_ttft_tps": null,
+        "chunk_tpot_estimate_ms": 57.255,
+        "itl_mean_ms": 57.206,
+        "itl_p50_ms": 57.006,
+        "itl_p95_ms": 58.884,
+        "round_gap_p50_ms": 56.963,
+        "round_gap_p95_ms": 58.9,
+        "tokens_per_chunk": 1.004,
+        "tpot_ms": 57.206
+      },
+      "prompt": "chat",
+      "request": {
+        "chunk_tpot_estimate_ms": 57.249,
+        "decode_tps": 17.468,
+        "first_content_s": 0.132,
+        "first_output_s": 0.132,
+        "first_payload_s": 0.002,
+        "first_reasoning_s": null,
+        "first_tool_s": null,
+        "headers_s": 0.002,
+        "itl_mean_ms": 57.157,
+        "itl_p50_ms": 56.984,
+        "itl_p95_ms": 58.92,
+        "last_output_s": 14.732,
+        "prefill_tps": null,
+        "prompt_ttft_tps": null,
+        "round_gap_p50_ms": 56.972,
+        "round_gap_p95_ms": 58.92,
+        "tokens_per_chunk": 1.0,
+        "tpot_ms": 57.157,
+        "ttft_s": 0.132
+      },
+      "serial": {
+        "accepted": 0,
+        "equal": 4,
+        "failed": 0,
+        "plain_drafted": 0,
+        "unequal": 0,
+        "vacuous": "the drafted runs accepted no draft"
+      },
+      "steady_overlap_s": 14.52237346000038,
+      "steady_tps": 70.3,
+      "streams": 4,
+      "temperature": 1.0,
+      "timing_valid": true,
+      "ttft_s_max": 0.21,
+      "unmeasured": 0
+    },
+    {
+      "aggregate_tps": 44.4,
+      "alone": {
+        "equal": 3,
+        "failed": 0,
+        "unequal": 0,
+        "vacuous": "3 of 3 reps had fewer than two observed decode spans"
+      },
+      "cache_pairs": {
+        "alone_vs_serial": {
+          "cold/cold": 1
+        },
+        "concurrent_vs_alone": {
+          "cold/cold": 3
+        }
+      },
+      "completions": {
+        "truncated": 3
+      },
+      "end_to_end_tps": 43.837494281797866,
+      "failed": 0,
+      "makespan_s": 5.839749835024122,
+      "per_stream_tps": 44.4,
+      "pooled": {
+        "aggregate_prefill_tps": 152.3,
+        "aggregate_prompt_ttft_tps": 152.3,
+        "chunk_tpot_estimate_ms": 22.537,
+        "itl_mean_ms": 22.537,
+        "itl_p50_ms": 22.499,
+        "itl_p95_ms": 23.316,
+        "round_gap_p50_ms": 22.499,
+        "round_gap_p95_ms": 23.316,
+        "tokens_per_chunk": 1.0,
+        "tpot_ms": 22.537
+      },
+      "prompt": "code",
+      "request": {
+        "chunk_tpot_estimate_ms": 22.537,
+        "decode_tps": 44.371,
+        "first_content_s": 0.092,
+        "first_output_s": 0.092,
+        "first_payload_s": 0.092,
+        "first_reasoning_s": null,
+        "first_tool_s": null,
+        "headers_s": 0.001,
+        "itl_mean_ms": 22.537,
+        "itl_p50_ms": 22.499,
+        "itl_p95_ms": 23.316,
+        "last_output_s": 5.84,
+        "prefill_tps": 152.3,
+        "prompt_ttft_tps": 152.3,
+        "round_gap_p50_ms": 22.499,
+        "round_gap_p95_ms": 23.316,
+        "tokens_per_chunk": 1.0,
+        "tpot_ms": 22.537,
+        "ttft_s": 0.092
+      },
+      "serial": {
+        "accepted": 0,
+        "equal": 1,
+        "failed": 0,
+        "plain_drafted": 0,
+        "unequal": 0,
+        "vacuous": "the drafted runs accepted no draft"
+      },
+      "steady_overlap_s": null,
+      "steady_tps": null,
+      "streams": 1,
+      "temperature": 0.0,
+      "timing_valid": true,
+      "ttft_s_max": 0.09,
+      "unmeasured": 0
+    },
+    {
+      "aggregate_tps": 68.6,
+      "alone": {
+        "equal": 12,
+        "failed": 0,
+        "unequal": 0
+      },
+      "cache_pairs": {
+        "alone_vs_serial": {
+          "cold/cold": 1
+        },
+        "concurrent_vs_alone": {
+          "cold/cold": 12
+        }
+      },
+      "completions": {
+        "truncated": 12
+      },
+      "end_to_end_tps": 68.40170290540124,
+      "failed": 0,
+      "makespan_s": 14.970387526991544,
+      "per_stream_tps": 17.3,
+      "pooled": {
+        "aggregate_prefill_tps": 156.134,
+        "aggregate_prompt_ttft_tps": 156.134,
+        "chunk_tpot_estimate_ms": 57.814,
+        "itl_mean_ms": 57.814,
+        "itl_p50_ms": 57.33,
+        "itl_p95_ms": 60.501,
+        "round_gap_p50_ms": 57.33,
+        "round_gap_p95_ms": 60.501,
+        "tokens_per_chunk": 1.0,
+        "tpot_ms": 57.814
+      },
+      "prompt": "code",
+      "request": {
+        "chunk_tpot_estimate_ms": 57.809,
+        "decode_tps": 17.298,
+        "first_content_s": 0.225,
+        "first_output_s": 0.225,
+        "first_payload_s": 0.225,
+        "first_reasoning_s": null,
+        "first_tool_s": null,
+        "headers_s": 0.002,
+        "itl_mean_ms": 57.809,
+        "itl_p50_ms": 57.323,
+        "itl_p95_ms": 60.534,
+        "last_output_s": 14.967,
+        "prefill_tps": 64.602,
+        "prompt_ttft_tps": 64.602,
+        "round_gap_p50_ms": 57.323,
+        "round_gap_p95_ms": 60.534,
+        "tokens_per_chunk": 1.0,
+        "tpot_ms": 57.809,
+        "ttft_s": 0.225
+      },
+      "serial": {
+        "accepted": 0,
+        "equal": 1,
+        "failed": 0,
+        "plain_drafted": 0,
+        "unequal": 0,
+        "vacuous": "the drafted runs accepted no draft"
+      },
+      "steady_overlap_s": 14.608862622000743,
+      "steady_tps": 69.6,
+      "streams": 4,
+      "temperature": 0.0,
+      "timing_valid": true,
+      "ttft_s_max": 0.36,
+      "unmeasured": 0
+    },
+    {
+      "aggregate_tps": 44.0,
+      "alone": {
+        "equal": 3,
+        "failed": 0,
+        "unequal": 0,
+        "vacuous": "3 of 3 reps had fewer than two observed decode spans"
+      },
+      "cache_pairs": {
+        "alone_vs_serial": {
+          "reused/reused": 1
+        },
+        "concurrent_vs_alone": {
+          "reused/reused": 3
+        }
+      },
+      "completions": {
+        "truncated": 3
+      },
+      "end_to_end_tps": 43.77583339424782,
+      "failed": 0,
+      "makespan_s": 5.847975473006954,
+      "per_stream_tps": 44.0,
+      "pooled": {
+        "aggregate_prefill_tps": null,
+        "aggregate_prompt_ttft_tps": null,
+        "chunk_tpot_estimate_ms": 22.721,
+        "itl_mean_ms": 22.721,
+        "itl_p50_ms": 22.733,
+        "itl_p95_ms": 23.464,
+        "round_gap_p50_ms": 22.733,
+        "round_gap_p95_ms": 23.464,
+        "tokens_per_chunk": 1.0,
+        "tpot_ms": 22.721
+      },
+      "prompt": "chat",
+      "request": {
+        "chunk_tpot_estimate_ms": 22.721,
+        "decode_tps": 44.012,
+        "first_content_s": 0.054,
+        "first_output_s": 0.054,
+        "first_payload_s": 0.001,
+        "first_reasoning_s": null,
+        "first_tool_s": null,
+        "headers_s": 0.001,
+        "itl_mean_ms": 22.721,
+        "itl_p50_ms": 22.733,
+        "itl_p95_ms": 23.464,
+        "last_output_s": 5.848,
+        "prefill_tps": null,
+        "prompt_ttft_tps": null,
+        "round_gap_p50_ms": 22.733,
+        "round_gap_p95_ms": 23.464,
+        "tokens_per_chunk": 1.0,
+        "tpot_ms": 22.721,
+        "ttft_s": 0.054
+      },
+      "serial": {
+        "accepted": 0,
+        "equal": 1,
+        "failed": 0,
+        "plain_drafted": 0,
+        "unequal": 0,
+        "vacuous": "the drafted runs accepted no draft"
+      },
+      "steady_overlap_s": null,
+      "steady_tps": null,
+      "streams": 1,
+      "temperature": 0.0,
+      "timing_valid": true,
+      "ttft_s_max": 0.05,
+      "unmeasured": 0
+    },
+    {
+      "aggregate_tps": 68.2,
+      "alone": {
+        "equal": 12,
+        "failed": 0,
+        "unequal": 0
+      },
+      "cache_pairs": {
+        "alone_vs_serial": {
+          "reused/reused": 1
+        },
+        "concurrent_vs_alone": {
+          "reused/reused": 12
+        }
+      },
+      "completions": {
+        "truncated": 12
+      },
+      "end_to_end_tps": 68.25029154257939,
+      "failed": 0,
+      "makespan_s": 15.003598912997404,
+      "per_stream_tps": 17.1,
+      "pooled": {
+        "aggregate_prefill_tps": null,
+        "aggregate_prompt_ttft_tps": null,
+        "chunk_tpot_estimate_ms": 58.308,
+        "itl_mean_ms": 58.308,
+        "itl_p50_ms": 58.113,
+        "itl_p95_ms": 60.9,
+        "round_gap_p50_ms": 58.113,
+        "round_gap_p95_ms": 60.9,
+        "tokens_per_chunk": 1.0,
+        "tpot_ms": 58.308
+      },
+      "prompt": "chat",
+      "request": {
+        "chunk_tpot_estimate_ms": 58.31,
+        "decode_tps": 17.15,
+        "first_content_s": 0.131,
+        "first_output_s": 0.131,
+        "first_payload_s": 0.002,
+        "first_reasoning_s": null,
+        "first_tool_s": null,
+        "headers_s": 0.002,
+        "itl_mean_ms": 58.31,
+        "itl_p50_ms": 58.119,
+        "itl_p95_ms": 60.924,
+        "last_output_s": 15.0,
+        "prefill_tps": null,
+        "prompt_ttft_tps": null,
+        "round_gap_p50_ms": 58.119,
+        "round_gap_p95_ms": 60.924,
+        "tokens_per_chunk": 1.0,
+        "tpot_ms": 58.31,
+        "ttft_s": 0.131
+      },
+      "serial": {
+        "accepted": 0,
+        "equal": 1,
+        "failed": 0,
+        "plain_drafted": 0,
+        "unequal": 0,
+        "vacuous": "the drafted runs accepted no draft"
+      },
+      "steady_overlap_s": 14.791311274981126,
+      "steady_tps": 69.1,
+      "streams": 4,
+      "temperature": 0.0,
+      "timing_valid": true,
+      "ttft_s_max": 0.21,
+      "unmeasured": 0
+    }
+  ],
+  "commit": "0b30a908dfc6d0f94ebcc881cce346989a7cee0f",
+  "conditions": {
+    "alone": true,
+    "context": 8192,
+    "levels": [
+      1,
+      4
+    ],
+    "no_drafts": true,
+    "parallel": 4,
+    "reps": 3,
+    "seed": 1234,
+    "serial": true,
+    "temperatures": [
+      1.0,
+      0.0
+    ],
+    "tokens": 256,
+    "tp": 1
+  },
+  "cuda_errors": 0,
+  "gates": {
+    "all_pass": true,
+    "alone": {
+      "failed": 0,
+      "unequal": 0
+    },
+    "cells": 8,
+    "error_cells": 0,
+    "failed": 0,
+    "serial": {
+      "failed": 0,
+      "unequal": 0,
+      "vacuous_cells": 8
+    },
+    "timing_valid": true,
+    "unequal": 0,
+    "unmeasured": 0
+  },
+  "generated_utc": "2026-12-25T14:01:33Z",
+  "load_seconds": 71.268,
+  "model": "qwen4-35b-a3b-nvfp4",
+  "raw_report_sha256": "7f60d8cb58bd83d5290463309eb59bcbbcec2d0b057095bf1abe1c35193e56a2",
+  "schema": "tensorfold.sm70-pr2-concurrent/1",
+  "vram_mib_per_rank": [
+    25270
+  ]
+}
