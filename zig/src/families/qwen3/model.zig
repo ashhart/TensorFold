@@ -58,7 +58,8 @@ pub const Model = struct {
         ck.scope = scopeOf(&ck);
         var m: Model = .{ .gpa = gpa, .spec = spec, .embed = undefined, .head = headKey(spec.tied, ck.scope), .final_norm = 0, .layers = &.{} };
         errdefer m.deinit();
-        const up: hip.Upload = .{ .r = rt, .buffers = &m.buffers, .gpa = gpa };
+        var up = hip.Upload.init(rt, &m.buffers, gpa);
+        defer up.deinit();
         var scratch: std.heap.ArenaAllocator = .init(gpa);
         defer scratch.deinit();
         var t: Table = .{ .ck = &ck };
