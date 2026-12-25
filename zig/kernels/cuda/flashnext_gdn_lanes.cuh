@@ -1,6 +1,6 @@
-// A shared pass's lanes, one launch a DeltaNet step (device-staged lane table, up to 32 lanes).
+// A shared pass's lanes, one launch a DeltaNet step (device-staged lane table, up to 64 lanes).
 namespace fn_lanes {
-constexpr int MAXL = 32;
+constexpr int MAXL = 64;
 struct Lane {
     const __nv_bfloat16* proj;  // the lane's projection rows in the pass
     __nv_bfloat16* conv;        // its conv window

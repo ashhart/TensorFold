@@ -99,7 +99,7 @@ pub const Tree = struct {
     open: []Open = &.{},
     stats: Stats = .{},
 
-    pub const Stats = struct { trees: u64 = 0, launches: u64 = 0, shadow_rows: u64 = 0, adopted: u64 = 0, binds: u64 = 0, synced_rows: u64 = 0, by_slot: [16]u64 = @splat(0) };
+    pub const Stats = struct { trees: u64 = 0, launches: u64 = 0, shadow_rows: u64 = 0, adopted: u64 = 0, binds: u64 = 0, synced_rows: u64 = 0, by_slot: [iface.max_slots]u64 = @splat(0) };
 
     /// The shadows leave the weights' residency owner, then go.
     pub fn deinit(tr: *Tree, t: *Target) void {

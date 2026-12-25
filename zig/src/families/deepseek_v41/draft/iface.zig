@@ -4,6 +4,9 @@ const lanes = @import("lanes");
 const dspark = @import("dspark.zig");
 const sessions = @import("sessions");
 
+/// Maximum concurrent user slots supported by the shared draft lanes and Metal pass.
+pub const max_slots: u32 = 64;
+
 /// One slot's verify rows: row 0 the pending token at `start`; row r attends cache + `parents`, keyed at `draws[r]`.
 pub const Segment = struct {
     slot: u32,

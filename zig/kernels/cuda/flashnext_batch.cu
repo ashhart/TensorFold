@@ -464,7 +464,7 @@ extern "C" __global__ void __launch_bounds__(1024) fn_qsa_select_lanes(const flo
                                                                        const int* LI, int* ids,
                                                                        int* nkr, int* spr, int nb,
                                                                        int idw, int top, int ratio) { flashnext_pdl::enter();
-    constexpr int MAX = 32;
+    constexpr int MAX = 64;
     fn_qsa_select_body(sc, LI + LI[4 * MAX + blockIdx.x], ids, nkr, spr, nb, idw, top, ratio);
 }
 
