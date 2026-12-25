@@ -1,4 +1,4 @@
-//! HTTP routes `POST /v1/sessions/{freeze,thaw,fork,control,verify}` for exact `.tfsnap` agent hibernation.
+//! HTTP routes `POST /v1/sessions/{freeze,thaw,fork,resume,control,verify}` for exact `.tfsnap` agent hibernation.
 const std = @import("std");
 const core = @import("core");
 const hib = core.agent_hibernate;
@@ -13,12 +13,13 @@ const Conn = http_conn.Conn;
 const Value = json.Value;
 const Allocator = std.mem.Allocator;
 
-pub const Op = enum { freeze, thaw, fork, control, verify };
+pub const Op = enum { freeze, thaw, fork, @"resume", control, verify };
 
 pub fn match(route: []const u8) ?Op {
     if (std.mem.eql(u8, route, "/v1/sessions/freeze")) return .freeze;
     if (std.mem.eql(u8, route, "/v1/sessions/thaw")) return .thaw;
     if (std.mem.eql(u8, route, "/v1/sessions/fork")) return .fork;
+    if (std.mem.eql(u8, route, "/v1/sessions/resume")) return .@"resume";
     if (std.mem.eql(u8, route, "/v1/sessions/control")) return .control;
     if (std.mem.eql(u8, route, "/v1/sessions/verify")) return .verify;
     return null;
@@ -76,6 +77,7 @@ fn optU64(body: Value, key: []const u8, default: u64) u64 {
     if (f == .int) return std.fmt.parseInt(u64, f.int, 10) catch default;
     const v = f.float64() orelse return default;
     if (!std.math.isFinite(v) or v < 0.0) return default;
+    if (v >= @as(f64, @floatFromInt(std.math.maxInt(u64)))) return std.math.maxInt(u64);
     return @intFromFloat(v);
 }
 
@@ -112,10 +114,10 @@ fn ensureRuntimeLocked(io: std.Io, model_path: []const u8, a: Allocator, problem
     return &cached.rt.?;
 }
 
-/// Dispatches POST /v1/sessions/{freeze,thaw,fork,control,verify} with loopback/admin protection on file I/O.
+/// Dispatches POST /v1/sessions/{freeze,thaw,fork,resume,control,verify} with loopback/admin checks on file I/O.
 pub fn post(srv: *Server, conn: *Conn, a: Allocator, op: Op) void {
     if (op != .verify and op != .control) {
-        if (!keyless_local.authorizeAdmin(srv, conn, a, "freeze, thaw or fork session snapshots", true)) return;
+        if (!keyless_local.authorizeAdmin(srv, conn, a, "freeze, thaw, resume or fork session snapshots", true)) return;
     }
     var cx: errors.Cx = .{ .a = a };
     const body = http_body.readJson(conn, &cx) catch {
@@ -127,6 +129,7 @@ pub fn post(srv: *Server, conn: *Conn, a: Allocator, op: Op) void {
         .freeze => handleFreeze(srv, conn, a, body),
         .thaw => handleThaw(srv, conn, a, body),
         .fork => handleFork(srv, conn, a, body),
+        .@"resume" => handleResume(srv, conn, a, body),
         .control => handleControl(srv, conn, a, body),
     }
 }
@@ -428,6 +431,64 @@ fn handleControl(srv: *Server, conn: *Conn, a: Allocator, body: Value) void {
     conn.sendJson(200, out.items);
 }
 
+fn appendOptU64(a: Allocator, out: *std.ArrayList(u8), value: ?u64) !void {
+    if (value) |n| {
+        try out.appendSlice(a, try std.fmt.allocPrint(a, "{d}", .{n}));
+    } else {
+        try out.appendSlice(a, "null");
+    }
+}
+
+fn handleResume(srv: *Server, conn: *Conn, a: Allocator, body: Value) void {
+    const model_path = modelPathFor(srv, body, true) orelse {
+        return sendErr(conn, a, 400, "unsupported_model", "live session resume requires a served dense GGUF checkpoint");
+    };
+    const tfsnap_path = body.strField("tfsnap_path") orelse return sendErr(conn, a, 400, "missing_path", "tfsnap_path is required");
+    const steps = optU32(body, "steps", 16);
+    const extra_prompt = body.strField("extra_prompt");
+    const rates: hib.gate.Rates = .{
+        .prefill_tokens_per_s = optF64(body, "prefill_tps", 0.0),
+        .snapshot_read_bytes_per_s = optF64(body, "read_mib_s", 0.0) * 1048576.0,
+        .snapshot_decode_bytes_per_s = optF64(body, "decode_mib_s", 0.0) * 1048576.0,
+        .deadline_ms = optU64(body, "deadline_ms", 0),
+    };
+    const snap_bytes = std.Io.Dir.cwd().readFileAlloc(srv.io, tfsnap_path, srv.gpa, .limited(hib.format.max_snapshot_bytes)) catch {
+        return sendErr(conn, a, 404, "tfsnap_not_found", "cannot read .tfsnap file");
+    };
+    defer srv.gpa.free(snap_bytes);
+
+    cached.mutex.lockUncancelable(srv.io);
+    defer cached.mutex.unlock(srv.io);
+    var problem: []const u8 = "";
+    const rt = ensureRuntimeLocked(srv.io, model_path, a, &problem) catch {
+        return sendErr(conn, a, 500, "model_open_failed", if (problem.len > 0) problem else "failed to open GGUF model");
+    };
+    const extra_ids: []const u32 = if (extra_prompt) |ep| (rt.encodePrompt(a, ep, false) catch return sendErr(conn, a, 500, "tokenize_failed", "tokenization failed")) else &.{};
+    var res = hib.admission.run(srv.gpa, srv.io, rt, snap_bytes, extra_ids, steps, rates) catch |e| {
+        return sendErr(conn, a, 400, "resume_failed", @errorName(e));
+    };
+    defer res.deinit();
+
+    const cont_hex = std.fmt.bytesToHex(res.continuation_hash, .lower);
+    const prompt_hex = std.fmt.bytesToHex(res.prompt_hash, .lower);
+    const cont_text = rt.decodeTokens(a, res.continuation_tokens) catch "";
+    var out: std.ArrayList(u8) = .empty;
+    const head = std.fmt.allocPrint(a, "{{\"object\":\"session.resumed\",\"route\":\"{s}\",\"reason\":\"{s}\",\"restore_ms\":", .{ @tagName(res.decision.route), @tagName(res.decision.reason) }) catch return;
+    out.appendSlice(a, head) catch return;
+    appendOptU64(a, &out, res.decision.restore_ms) catch return;
+    out.appendSlice(a, ",\"recompute_ms\":") catch return;
+    appendOptU64(a, &out, res.decision.recompute_ms) catch return;
+    const tail = std.fmt.allocPrint(a, ",\"elapsed_ms\":{d}.{d:0>3},\"seq_len\":{d},\"prompt_hash\":\"{s}\",\"continuation_hash\":\"{s}\",\"continuation_tokens\":", .{ res.elapsed_us / 1000, res.elapsed_us % 1000, res.header.seq_len, &prompt_hex, &cont_hex }) catch return;
+    out.appendSlice(a, tail) catch return;
+    appendU32Array(a, &out, res.continuation_tokens) catch return;
+    out.appendSlice(a, ",\"continuation_text\":") catch return;
+    appendJsonStr(a, &out, cont_text) catch return;
+    out.appendSlice(a, ",\"tool_state\":") catch return;
+    appendJsonStr(a, &out, res.tool_state_json) catch return;
+    out.append(a, '}') catch return;
+    conn.sendJson(200, out.items);
+}
+
 fn handleVerify(srv: *Server, conn: *Conn, a: Allocator, body: Value) void {
     const r_bytes: []const u8 = if (body.field("receipt")) |rv|
         (json.stringify(a, rv, .{}) catch return sendErr(conn, a, 400, "invalid_receipt", "cannot stringify receipt"))
@@ -460,4 +521,22 @@ fn handleVerify(srv: *Server, conn: *Conn, a: Allocator, body: Value) void {
         .{ if (verified.fields.exact_match) "true" else "false", verified.fields.branch_id, &cont_hex, &pk_hex },
     ) catch return;
     conn.sendJson(200, resp);
+}
+
+test "session routes: resume path maps to the resume op" {
+    try std.testing.expectEqual(Op.@"resume", match("/v1/sessions/resume").?);
+    try std.testing.expectEqual(Op.thaw, match("/v1/sessions/thaw").?);
+    try std.testing.expect(match("/v1/sessions/unknown") == null);
+}
+
+test "security: session routes optU64 clamps huge floats without panic" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const parsed = switch (try json.parse(arena.allocator(), "{\"deadline_ms\":1e30,\"neg\":-5,\"ok\":42}")) {
+        .ok => |v| v,
+        .err => return error.InvalidJson,
+    };
+    try std.testing.expectEqual(std.math.maxInt(u64), optU64(parsed, "deadline_ms", 0));
+    try std.testing.expectEqual(@as(u64, 7), optU64(parsed, "neg", 7));
+    try std.testing.expectEqual(@as(u64, 42), optU64(parsed, "ok", 0));
 }

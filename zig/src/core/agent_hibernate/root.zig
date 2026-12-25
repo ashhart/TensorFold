@@ -5,6 +5,8 @@ pub const receipt = @import("receipt.zig");
 pub const sampler = @import("sampler.zig");
 pub const gguf_runner = @import("gguf_runner.zig");
 pub const lane_snapshot = @import("lane_snapshot.zig");
+pub const gate = @import("gate.zig");
+pub const admission = @import("admission.zig");
 
 pub const KvLayout = format.KvLayout;
 pub const BackendKind = format.BackendKind;
@@ -16,6 +18,7 @@ pub const ThawedSession = format.ThawedSession;
 pub const freeze = format.freeze;
 pub const thaw = format.thaw;
 pub const inspect = format.inspect;
+pub const readPrefix = format.readPrefix;
 pub const computeStateSha256 = format.computeStateSha256;
 
 pub const CowPagePool = cow_fork.CowPagePool;
@@ -41,4 +44,6 @@ pub const resolveServedModelPath = gguf_runner.resolveServedModelPath;
 test {
     _ = @import("agent_hibernate_test.zig");
     _ = @import("lane_snapshot_test.zig");
+    _ = @import("gate.zig");
+    _ = @import("gate_test.zig");
 }
