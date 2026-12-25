@@ -1,4 +1,4 @@
-//! Draft trees for a lane backend that only runs chains: a `Trees` field, its vtable through `attach`, an undo.
+//! Draft trees for a lane backend that only runs chains: a `Trees`, the vtable through it, and an undo.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const tree = @import("tree.zig");
@@ -38,12 +38,15 @@ pub fn Trees(comptime lanes: type) type {
         gpa: Allocator,
         open: std.ArrayList(*Open) = .empty,
         stats: Stats = .{},
+        under: be.Backend.VTable = undefined, // `wrap`: the backend's own table, its hooks, and the table with trees
+        more: More = undefined,
+        over: be.Backend.VTable = undefined,
 
         /// Lanes beside a stream's own, each running another chain of its tree in the same forward.
         pub const Spare = struct {
             /// A lane with the stream's state as it stands, drawing as the stream does; null when none is free.
             fork: *const fn (*anyopaque, *Stream) anyerror!?*Stream,
-            /// The stream takes the spare lane's state and last window in place of its own.
+            /// The stream takes the spare lane's state, last window and tapped features in place of its own.
             adopt: *const fn (*anyopaque, *Stream, *Stream) anyerror!void,
             free: *const fn (*anyopaque, *Stream) void,
         };
@@ -64,6 +67,9 @@ pub fn Trees(comptime lanes: type) type {
             keep: *const fn (*anyopaque, []const be.Window, []const []const u32) anyerror!void,
             more: More,
         };
+
+        /// A backend's own table, and what it adds for trees.
+        const Below = struct { table: *const be.Backend.VTable, more: *const More };
 
         /// A stream's tree window from its verify until the stream's next one; `chain` ran the accepted path.
         const Open = struct {
@@ -95,49 +101,91 @@ pub fn Trees(comptime lanes: type) type {
         /// `base` with tree windows, through the `Trees` in field `name` of the backend `B` its `ptr` points to.
         pub fn attach(comptime B: type, comptime name: []const u8, comptime base: be.Backend.VTable, comptime more: More) be.Backend.VTable {
             if (base.verify_issue != null) @compileError("tree windows need a verify that is not split in two");
-            const Hooks = struct {
-                fn trees(ptr: *anyopaque) *Self {
+            const Field = struct {
+                const own_table: be.Backend.VTable = base;
+                const own_more: More = more;
+
+                fn find(ptr: *anyopaque) *Self {
                     const b: *B = @ptrCast(@alignCast(ptr));
                     return &@field(b, name);
                 }
-                fn family(ptr: *anyopaque) Family {
-                    return .{ .ptr = ptr, .verify = base.verify, .keep = base.keep, .more = more };
-                }
-                fn verify(ptr: *anyopaque, windows: []const be.Window, out: []be.Verified) anyerror!void {
-                    return trees(ptr).verify(family(ptr), windows, out);
-                }
-                fn keep(ptr: *anyopaque, windows: []const be.Window, paths: []const []const u32) anyerror!void {
-                    return trees(ptr).keep(family(ptr), windows, paths);
-                }
-                fn draft(ptr: *anyopaque, asked: []const be.DraftRequest) anyerror!void {
-                    const t = trees(ptr);
-                    const list = try t.requests(asked);
-                    defer t.gpa.free(list);
-                    return base.draft(ptr, list);
-                }
-                fn proposal(ptr: *anyopaque, asked: []const be.DraftRequest) anyerror!void {
-                    const t = trees(ptr);
-                    const list = try t.requests(asked);
-                    defer t.gpa.free(list);
-                    return base.proposal_draft.?(ptr, list);
-                }
-                fn release(ptr: *anyopaque, s: *Stream) void {
-                    trees(ptr).forget(s);
-                    base.release(ptr, s);
+                fn below(_: *Self) Below {
+                    return .{ .table = &own_table, .more = &own_more };
                 }
             };
-            var v = base;
-            v.verify = Hooks.verify;
-            v.keep = Hooks.keep;
-            v.draft = Hooks.draft;
-            v.release = Hooks.release;
-            if (base.proposal_draft != null) v.proposal_draft = Hooks.proposal;
-            return v;
+            return Hooks(Field.find, Field.below).over(base);
+        }
+
+        /// `attach` for a run-time vtable, as `lanes.drafted` makes one; `find` gives `t`, which must not move.
+        pub fn wrap(t: *Self, b: be.Backend, comptime find: fn (*anyopaque) *Self, more: More) error{SplitVerify}!be.Backend {
+            if (b.vtable.verify_issue != null) return error.SplitVerify;
+            const Kept = struct {
+                fn below(x: *Self) Below {
+                    return .{ .table = &x.under, .more = &x.more };
+                }
+            };
+            t.under = b.vtable.*;
+            t.more = more;
+            t.over = Hooks(find, Kept.below).over(t.under);
+            var wrapped = b;
+            wrapped.vtable = &t.over;
+            return wrapped;
+        }
+
+        /// The hooks of the `Trees` that `find` gives, over the backend that `below` gives.
+        fn Hooks(comptime find: fn (*anyopaque) *Self, comptime below: fn (*Self) Below) type {
+            return struct {
+                const H = @This();
+
+                fn family(ptr: *anyopaque, t: *Self) Family {
+                    const own = below(t);
+                    return .{ .ptr = ptr, .verify = own.table.verify, .keep = own.table.keep, .more = own.more.* };
+                }
+                fn verify(ptr: *anyopaque, windows: []const be.Window, out: []be.Verified) anyerror!void {
+                    const t = find(ptr);
+                    return t.verify(family(ptr, t), windows, out);
+                }
+                fn keep(ptr: *anyopaque, windows: []const be.Window, paths: []const []const u32) anyerror!void {
+                    const t = find(ptr);
+                    return t.keep(family(ptr, t), windows, paths);
+                }
+                fn draft(ptr: *anyopaque, asked: []const be.DraftRequest) anyerror!void {
+                    const t = find(ptr);
+                    const list = try t.requests(asked) orelse return below(t).table.draft(ptr, asked);
+                    defer t.gpa.free(list);
+                    return below(t).table.draft(ptr, list);
+                }
+                fn proposal(ptr: *anyopaque, asked: []const be.DraftRequest) anyerror!void {
+                    const t = find(ptr);
+                    const list = try t.requests(asked) orelse return below(t).table.proposal_draft.?(ptr, asked);
+                    defer t.gpa.free(list);
+                    return below(t).table.proposal_draft.?(ptr, list);
+                }
+                fn release(ptr: *anyopaque, s: *Stream) void {
+                    const t = find(ptr);
+                    t.forget(s);
+                    below(t).table.release(ptr, s);
+                }
+                fn over(base: be.Backend.VTable) be.Backend.VTable {
+                    var v = base;
+                    v.verify = H.verify;
+                    v.keep = H.keep;
+                    v.draft = H.draft;
+                    v.release = H.release;
+                    if (base.proposal_draft != null) v.proposal_draft = H.proposal;
+                    return v;
+                }
+            };
         }
 
         /// `Backend.verify`: chains run as they came, each tree as chains until its accepted path has ended.
         pub fn verify(t: *Self, f: Family, windows: []const be.Window, out: []be.Verified) anyerror!void {
             if (out.len != windows.len) return error.WindowCount;
+            for (windows) |w| if (t.of(w.stream)) |last| if (last.waiting) return error.TreeNotKept;
+            if (plain(windows)) {
+                for (windows) |w| t.forget(w.stream);
+                return f.verify(f.ptr, windows, out);
+            }
             var arena: std.heap.ArenaAllocator = .init(t.gpa);
             defer arena.deinit();
             const a = arena.allocator();
@@ -150,7 +198,6 @@ pub fn Trees(comptime lanes: type) type {
                 }
             }
             for (windows, out, jobs) |w, o, *j| {
-                if (t.of(w.stream)) |last| if (last.waiting) return error.TreeNotKept;
                 t.forget(w.stream);
                 if (!branches(w)) continue;
                 if (windows.len > 1 and !f.more.again) return error.SharedTrees;
@@ -219,6 +266,7 @@ pub fn Trees(comptime lanes: type) type {
         /// `Backend.keep`: a tree's path is the first rows of the chain that ran it, the stream's last window.
         pub fn keep(t: *Self, f: Family, windows: []const be.Window, paths: []const []const u32) anyerror!void {
             if (paths.len != windows.len) return error.WindowCount;
+            if (plain(windows)) return f.keep(f.ptr, windows, paths);
             var arena: std.heap.ArenaAllocator = .init(t.gpa);
             defer arena.deinit();
             const a = arena.allocator();
@@ -239,12 +287,20 @@ pub fn Trees(comptime lanes: type) type {
         }
 
         /// Requests for a head that reads its stream's last window: a tree's kept rows are its chain's first ones.
-        pub fn requests(t: *Self, asked: []const be.DraftRequest) ![]be.DraftRequest {
+        pub fn requests(t: *Self, asked: []const be.DraftRequest) Allocator.Error!?[]be.DraftRequest {
+            for (asked) |r| {
+                if (t.branched(r.stream)) break;
+            } else return null; // the requests hold as they are
             const list = try t.gpa.dupe(be.DraftRequest, asked);
-            for (list) |*r| if (t.of(r.stream) != null) if (r.rows) |rows| {
+            for (list) |*r| if (t.branched(r.stream)) if (r.rows) |rows| {
                 r.rows = counting[0..rows.len];
             };
             return list;
+        }
+
+        /// Whether the stream's last window was a tree that ran as chains.
+        pub fn branched(t: *const Self, s: *const Stream) bool {
+            return t.of(s) != null;
         }
 
         /// The stream leaves, or runs its next window: its last tree is over.
@@ -295,6 +351,12 @@ pub fn Trees(comptime lanes: type) type {
         fn freeSpares(f: Family, j: *Job) void {
             if (j.n > 1) for (j.lanes[1..j.n]) |lane| f.more.spare.?.free(f.ptr, lane);
             j.n = 0;
+        }
+
+        /// Whether every window is a chain by its form, so that the round needs nothing from here.
+        fn plain(windows: []const be.Window) bool {
+            for (windows) |w| if (w.parents != null) return false;
+            return true;
         }
 
         fn branches(w: be.Window) bool {
