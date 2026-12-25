@@ -7,8 +7,8 @@
         // Optional companion package (ashhart/tf-myelin): fetched ONLY on explicit `-Dmyelin=true`
         // without `-Dmyelin-path=<dir>`. Update URL and hash when ashhart/tf-myelin is tagged.
         .tf_myelin = .{
-            .url = "https://github.com/ashhart/tf-myelin/archive/refs/tags/v0.1.0.tar.gz",
-            .hash = "tf_myelin-0.1.0-axsIMBFYIwBVzJUOBSo0kwB_RG4SKmg-e3UzynKssvVZ",
+            .url = "https://github.com/ashhart/tf-myelin/archive/refs/tags/v0.2.0.tar.gz",
+            .hash = "tf_myelin-0.2.0-axsIMGz7JQCbtMSIPy1Sock4bUvsselS6BDcU_Npprhs",
             .lazy = true,
         },
     },
