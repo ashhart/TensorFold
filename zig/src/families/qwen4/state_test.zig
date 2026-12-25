@@ -208,6 +208,9 @@ test "Qwen4 split frames: reservations, lazy rollback storage and commit contrac
     var s = try openSplit(&b, &c, layout, 4, 4, true);
     defer s.close() catch unreachable;
     try s.reset();
+    // The M=1 graph binds resident row offsets and cannot publish a split recurrent slot.
+    try std.testing.expectError(error.Qwen4StatePhase, s.beginInPlace());
+    try std.testing.expectEqual(@as(u1, 0), s.parityBit());
     const frames = s.frameRotation().?.recurrent_frames.?;
     for (frames) |byte| try std.testing.expectEqual(@as(u8, 0), byte);
     try std.testing.expectEqual(try layout.frameBytes(4), s.bytes);
