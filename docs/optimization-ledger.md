@@ -5,6 +5,7 @@ A change proven on one family should be ported to the others, not invented again
 it first and the families still to do. The cross-family parts live in shared helpers, so a port is mostly the family's
 own hook on top of them. Update a cell in the same PR that changes it.
 How to approach a speed change, from bounding it to measuring it, is in [optimizing](optimizing.md).
+For a live, code-grounded All-Models x All-Backends scan and diff propagation check, see [win propagation audit](win-propagation-audit.md) (`tools/win_propagation_audit.py`).
 
 Shared helpers that hold the cross-family parts:
 
