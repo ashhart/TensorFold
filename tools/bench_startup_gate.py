@@ -256,7 +256,7 @@ def show(rows):
 def proposal(results, percent, runs, model):
     """Ceilings this far above the run, and never closer than 2 ms or 2 MB, for a person to review and commit."""
     note = f"{runs} runs on {datetime.date.today()}, plus {percent:g}%"
-    notes = {"serve": f"{note}, {Path(model).resolve().name}"} if model else {}  # another checkpoint needs its own profile
+    notes = {"serve": f"{note}, {Path(model).resolve().name}"} if model else {}  # a profile is per checkpoint
     return {case: {m: {"max": math.ceil(max(v * (1 + percent / 100), v + 2) * 10) / 10, "basis": "measured", "note": notes.get(case, note)}
                    for m, v in got.items()} for case, got in results.items()}
 
