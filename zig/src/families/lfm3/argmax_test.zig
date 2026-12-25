@@ -28,6 +28,10 @@ const rows = [_]Row{
     .{ .plants = &.{.{ 64000, 0x7f80 }}, .nonfinite = true },
     .{ .plants = &.{.{ 127999, 0xff80 }}, .nonfinite = true },
     .{ .plants = &.{ .{ 50, 0 }, .{ 100, 1 } }, .fill = 0xbf80 }, // a flushed subnormal would tie +0 and pick 50
+    .{ .plants = &.{ .{ 50, 0x8001 }, .{ 100, 0x8000 } }, .fill = 0xbf80 }, // -0.0 beats negative subnormal
+    .{ .plants = &.{ .{ 50, 1 }, .{ 70001, 0x007f } }, .fill = 0xbf80 }, // distinct positive subnormals keep order
+    .{ .fill = 0xff7f }, // minimum finite BF16 beats sentinel and picks id 0
+    .{ .plants = &.{ .{ 300, 0 }, .{ 301, 0x8000 } }, .fill = 0xbf80 }, // +0.0 before -0.0 still picks 300
 };
 
 test "LFM3: the GPU's greedy pick is greedy.select's on the same logits, and flags a nonfinite row" {
@@ -71,6 +75,6 @@ test "LFM3: the GPU's greedy pick is greedy.select's on the same logits, and fla
         try std.testing.expectEqual(try greedy.select(logit_row), picks[2 * r]);
     }
     // The planted ties go to their lowest id, wherever the kernel splits them.
-    for ([_][2]u32{ .{ 1, 7 }, .{ 2, 255 }, .{ 3, 8191 }, .{ 4, 8 }, .{ 5, 9 }, .{ 6, 127999 }, .{ 8, 300 }, .{ 13, 100 } }) |want|
+    for ([_][2]u32{ .{ 1, 7 }, .{ 2, 255 }, .{ 3, 8191 }, .{ 4, 8 }, .{ 5, 9 }, .{ 6, 127999 }, .{ 8, 300 }, .{ 13, 100 }, .{ 14, 100 }, .{ 15, 70001 }, .{ 16, 0 }, .{ 17, 300 } }) |want|
         try std.testing.expectEqual(want[1], picks[2 * want[0]]);
 }
