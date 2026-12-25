@@ -9,7 +9,8 @@ const tp = @import("tp.zig");
 const weights = @import("weights.zig");
 
 pub const model_type = "bailing_hybrid";
-pub const formats: []const []const u8 = &.{ "bf16", "exl3" };
+pub const cuda_also_model_types: []const []const u8 = &.{"bailing_moe_v3_vl"};
+pub const formats: []const []const u8 = &.{ "bf16", "fp8-block128", "exl3" };
 pub const default_context: i64 = 8192;
 pub const max_segments: u32 = 1;
 pub const prompt_rows: u32 = engine.prompt_rows;
@@ -90,6 +91,7 @@ fn openRank(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: [
     errdefer if (own.group) |*g| g.close();
     own.e = try engine.Engine.init(gpa, io, ctx.d, ctx, dir, .{ .capacity = capacity(o.context), .group = if (own.group) |*g| g else null });
     errdefer own.e.deinit();
+    if (o.context > own.e.c.max_position_embeddings) return error.LingContext;
     var peer: ?Peer = null;
     if (own.group) |*g| {
         try tp.roce(g, gpa, io, ctx.d, own.e.stream);
@@ -216,17 +218,17 @@ pub fn snap_drop(ptr: *anyopaque, saved: *anyopaque) void {
 /// The server's words for this family's refusals.
 pub fn explain(_: ?*anyopaque, err: anyerror) ?[]const u8 {
     return switch (err) {
-        error.Quant => "Ling-3.1 on CUDA reads EXL3 packs (and bf16 for checks): the log names what config.json has",
-        error.LingFormat => "Ling-3.1 on CUDA reads EXL3 packs (and bf16 for checks): FP8 and NVFP4 checkpoints are not loaded yet",
-        error.LingContext => "Ling-3.1 on CUDA serves up to its native 262,144 positions: lower --context (YaRN past it is not built here)",
-        error.NoDraftHead => "Ling-3.1 on CUDA drafts from the prompt's own text only: its MTP layer is not loaded yet",
+        error.Quant => "Ling on CUDA reads bf16, FP8 block-128 and EXL3 packs: the log names what config.json has",
+        error.LingFormat => "Ling on CUDA reads bf16, FP8 block-128 and EXL3 packs: NVFP4 checkpoints are not loaded yet",
+        error.LingContext => "Ling on CUDA serves up to the checkpoint's max_position_embeddings (up to 1,048,576): lower --context",
+        error.NoDraftHead => "Ling on CUDA drafts from the prompt's own text only: its MTP/DSpark head is not loaded yet",
         error.InfiniteBiasPair => "a MoE layer's expert_bias puts +inf and -inf in one routing group (it scores NaN): the log names it",
-        error.QuantizedRouter => "Ling-3.1's routing kernels read a bf16 router (mlp.gate): this checkpoint quantized it",
+        error.QuantizedRouter => "Ling's routing kernels read a bf16 router (mlp.gate): this checkpoint quantized it",
         error.PromptTooLong => "the prompt and its reply exceed the window: raise --context",
         error.NoRank => "Ling at TP over hosts: set TF_LING_RANK and TF_LING_WORLD (1 or 2) on every host, or neither for one GPU",
         error.TpWorld => "Ling on CUDA runs on one GPU or two ranks: set TF_LING_WORLD to 1 or 2",
         error.NoCommId => "Ling's ranks meet over NCCL: with TF_LING_WORLD 2, set NCCL_COMM_ID to rank 0's address:port on every host",
-        error.TpFormat => "TP=2 reads EXL3 packs (their 128-wide blocks are the cuts): serve another format on one GPU",
+        error.TpFormat => "TP=2 reads bf16, FP8 block-128 or EXL3 packs (their 128-wide blocks are the cuts): serve NVFP4 on one GPU",
         error.TpShape => "this checkpoint's heads or widths do not split into two shares of whole 128-wide blocks (the log names which)",
         error.RopeScaling => "config.json sets rope_scaling: Ling on CUDA runs the plain rope within the native window",
         else => null,
@@ -238,7 +240,7 @@ test "capacity keeps a verify window past the context and a multiple of 64" {
     try std.testing.expect(capacity(1000) % 64 == 0 and capacity(1000) >= 1016);
 }
 
-test "admission: contexts up to the native 262,144 positions; one past it is refused by name" {
+test "admission: contexts up to the native 1,048,576 positions; one past it is refused by name" {
     try admit(.{ .context = engine.native_window, .drafts = true });
     try std.testing.expectError(error.LingContext, admit(.{ .context = engine.native_window + 1, .drafts = false }));
     try std.testing.expect(explain(null, error.LingContext) != null and explain(null, error.LingFormat) != null);
