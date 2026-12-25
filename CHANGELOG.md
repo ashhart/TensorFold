@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Widen core lane concurrent slot ceiling to 64 across lanes, FlashNext CUDA, and DeepSeek-V4.1 Metal/draft paths (#11856)
+
 - Hold idle buffer reclaim and weight release until pending SSD/NVMe restore-point and eviction-spill writes drain (#11860)
 
 - **Bindings / C ABI**: export stable `libtensorfold` C ABI v1 (`include/tensorfold.h`) from `libmlxtf` and `libvulkantf` with C, Python, JS (Bun/Deno/Node), Rust, and Swift bindings (#11855)
