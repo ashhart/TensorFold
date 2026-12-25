@@ -510,6 +510,8 @@ pub const rows_peak_allocator = @import("rows_peak_allocator.zig");
 pub const prompt_radix = @import("prompt_radix.zig");
 /// Copy-on-write forks of that cache's states, and the HTTP contract that names them (kv_fork/README.md).
 pub const kv_fork = @import("kv_fork/root.zig");
+/// Rollout trees over those forks: their schedule, seeds and receipts (rollout_tree/README.md).
+pub const rollout_tree = @import("rollout_tree/root.zig");
 /// Decoded prompt rows as canonical spans, for a cache keyed by arithmetic that made each row (cache_modes.zig).
 pub const cache_modes = @import("cache_modes.zig");
 /// Shared prompt-cache room callback and host-store regression fixtures (cache_room.zig).
@@ -541,6 +543,7 @@ test {
     _ = @import("engine_api_test.zig");
     _ = @import("engine_hc_cascade.zig");
     _ = vision_types;
+    _ = rollout_tree;
     _ = @import("engine_capabilities.zig");
     _ = cache_room;
     _ = lane_host_setup;
