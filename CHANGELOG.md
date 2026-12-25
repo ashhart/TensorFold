@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- DeepSeek-V4.1 Metal Ozaki-II V2: dynamic S=6/7/8 int8 CRT dense prefill with per-column exact norm bounds, batched dense/small-row waves, and universal exact-rounded MoE (B2 radix-2048 NAX for rows >= 64 and Metal 3.2 int64/int96 with fused SwiGLU/combine/hc_post for rows = 1..63, zero-sync int96 fixup) (#11834, @EugeneClaw).
+
 - Normalize JSON Schema union type arrays, combinators (`oneOf`/`anyOf`/`allOf`), and local `$ref` tool arguments across JSON and XML calls (#11857)
 
 - **Muse Glimmer (Metal)**: size EXL3 projection paths and prefill command-buffer seams by the Metal GPU's actual core count (fixes #11795) (#11848)
