@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- dsv41 metal: opt-in TF_DSV41_EXL3_ROUND, exactly rounded dense mcg sums at every row count (#11763). Thanks to @spavlenko.
+
 - **Fluid Core universal bit-exact channel MoE mixer** (#11741) — adds the strictly 0-ULP universal channel MoE mixer reference with deterministic fixed-order routing and accumulation across dense, top-k, and shared-expert topologies.
 
 - receipts: v0 turn-chained session receipt format, stdlib checker and host tests (#11756). Thanks to @bikepresentball.
