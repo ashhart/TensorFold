@@ -400,6 +400,19 @@ fn moeExl3(x: *const Px, e: mtl.ComputeEncoder, m: *const weights.X3, o: u32) !v
         }
         pipelines.exl3.noteMoeFallback();
     }
+    if (!x.expert_loop) if (p.ozaki_moe) |*om| {
+        if (try pipelines.exl3.ozaki_moe_lane.promptEncode(om, e, x.at(s.hq2, o, 2 * H), m.experts, x.at(s.picks, o, 4 * K), x.at(s.wts, o, 4 * K), s.ones, x.at(s.yr, o, 4 * H), s.x3, R, H, W, K, c.swiglu_limit)) {
+            try cut(x, .experts);
+            try shared.gateUp(x.p, e, sh, x.at(s.hq2, o, 2 * H), x.at(s.sact, o, 2 * W), x.at(s.sactq, o, 2 * W), R, c.swiglu_limit, s.x3);
+            e.barrier();
+            try x.x3Proj(e, sh[1], x.at(s.sactq, o, 2 * W), x.at(s.sout, o, 2 * H), R, false);
+            e.barrier();
+            cl.join(x.p, e, x.at(s.yr, o, 4 * H), x.at(s.sout, o, 2 * H), x.at(s.mout, o, 2 * H), R * H);
+            e.barrier();
+            try cut(x, .shared);
+            return;
+        }
+    };
     if (!x.expert_loop) if (p.fast) |*fp| {
         const chunk_cap = pipelines.exl3.fastMaxRows(K);
         if (pipelines.exl3.canFastExperts(m.experts, H, W, K, @min(chunk_cap, R))) {

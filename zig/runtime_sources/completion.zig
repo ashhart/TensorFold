@@ -31,6 +31,14 @@ fn direct(s: *Set) !void {
     try s.rawFrom("core", "ozaki-small", &.{
         ks.ozaki_int8, ks.ozaki_small,
     }, ks.ozaki_int8 ++ ks.ozaki_small);
+    try s.rawFrom("core", "ozaki-moe", &.{
+        ks.core_exl3_rows, ks.core_exl3_tensorops_dense, ks.ozaki_int8,
+        ks.ozaki_moe,      ks.ozaki_moe_b2,
+    }, ks.core_exl3_rows ++ ks.core_exl3_tensorops_dense ++
+        ks.ozaki_int8 ++ ks.ozaki_moe ++ ks.ozaki_moe_b2);
+    try s.rawFrom("core", "ozaki-moe-small", &.{
+        ks.ozaki_int8, ks.ozaki_moe_small,
+    }, ks.ozaki_int8 ++ ks.ozaki_moe_small);
     inline for (.{
         "hy4_flash_indexpool",
         "hy4_flash_index_recall",

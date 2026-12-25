@@ -1,23 +1,53 @@
-// Shared Ozaki-II helpers: CRT constants, mul1 LUT grid sum, unpack, and exact int96/non-finite dots.
+// Shared Ozaki-II helpers: CRT constants (S=6/7/8), mul1 fastmad decode, unpack, and exact int96 dots.
 #include <metal_stdlib>
 using namespace metal;
 
 struct TfOzakiEncodeArgs {
-  uint rows, k, n, count;
+  uint rows, k, n, tiles;
   int bx, bw;
+  float limit6, limit7;
+  uint epoch, pad;
 };
+static_assert(sizeof(TfOzakiEncodeArgs) == 40, "TfOzakiEncodeArgs ABI mismatch");
+
+// Per-group bindings for the batched dense path (up to 8 wo_a slices at once).
+struct TfOzakiBatchArgs {
+  ulong trellis[8];
+  ulong suh[8];
+  ulong svh[8];
+  ulong x_addr[8];
+  ulong y_addr[8];
+  uint norm_slot[8];
+  uint groups;
+  uint tn_stride;
+  ulong a_stride;
+  ulong b_stride;
+  ulong c_stride;
+};
+static_assert(sizeof(TfOzakiBatchArgs) == 384, "TfOzakiBatchArgs ABI mismatch");
 
 struct TfOzakiFixupArgs {
   uint rows, k, n, halves, su_signs, sv_signs, has_bias, output_f32;
-  uint row_stride, aligned4;
+  uint row_stride, aligned4, epoch, stride_rows;
   ulong x_stride, y_stride, tile_k_stride, tile_n_stride;
 };
+static_assert(sizeof(TfOzakiFixupArgs) == 80, "TfOzakiFixupArgs ABI mismatch");
 
 inline int tf_ozaki_ceil_log2_pos(float v) {
   if (v <= 0.0f) return 0;
   const uint bits = as_type<uint>(v);
   const int e = int((bits >> 23u) & 0xFFu) - 127;
   return e + ((bits & 0x7FFFFFu) != 0u ? 1 : 0);
+}
+
+// Least significant bit exponent of a nonzero fp16 value (100 for zero).
+inline int tf_ozaki_half_lsb_exp(half h) {
+  const ushort bits = as_type<ushort>(h) & 0x7FFFu;
+  if (bits == 0u) return 100;
+  const uint e = (bits >> 10u) & 0x1Fu;
+  const uint m = bits & 0x3FFu;
+  if (e == 0u) return -24;
+  return int(e) - 25 + int(ctz(1024u + m));
 }
 
 // r in [0, m): float reciprocal avoids a 32-bit integer division per element.
@@ -41,20 +71,30 @@ inline int tf_ozaki_centered(int x, int m, float invm) {
 inline ushort tf_ozaki_mul1_sum(ushort state) {
   const uint x = uint(state) * 0x83DCD12Du;
   const uint bs = (x & 0x00FF00FFu) + ((x >> 8u) & 0x00FF00FFu);
-  const ushort2 h = as_type<ushort2>(bs);
-  return ushort(h.x + h.y);
+  return ushort((bs * 0x00010001u) >> 16u);
 }
 
 inline half tf_ozaki_mul1_f16(ushort state) {
-  const half hs = as_type<half>(ushort(0x6400u + tf_ozaki_mul1_sum(state)));
+  const uint x = uint(state) * 0x83DCD12Du;
+  const uint bs = (x & 0x00FF00FFu) + ((x >> 8u) & 0x00FF00FFu);
+  const half hs = as_type<half>(ushort((bs * 0x00010001u + 0x64000000u) >> 16u));
   return fma(hs, as_type<half>(ushort(0x1EEEu)), as_type<half>(ushort(0xC931u)));
 }
 
 inline int2 tf_ozaki_wint_alu(ushort sa, ushort sb) {
-  const ushort2 t2 = ushort2(tf_ozaki_mul1_sum(sa), tf_ozaki_mul1_sum(sb));
-  const half2 h2 = as_type<half2>(t2 | ushort2(0x6400u));
-  const half2 w = fma(h2, half2(as_type<half>(ushort(0x1EEEu))), half2(as_type<half>(ushort(0xC931u))));
+  const uint xa = uint(sa) * 0x83DCD12Du, xb = uint(sb) * 0x83DCD12Du;
+  const uint bsa = (xa & 0x00FF00FFu) + ((xa >> 8u) & 0x00FF00FFu);
+  const uint bsb = (xb & 0x00FF00FFu) + ((xb >> 8u) & 0x00FF00FFu);
+  const ushort ha = ushort((bsa * 0x00010001u + 0x64000000u) >> 16u);
+  const ushort hb = ushort((bsb * 0x00010001u + 0x64000000u) >> 16u);
+  const half2 w = fma(as_type<half2>(ushort2(ha, hb)),
+                      half2(as_type<half>(ushort(0x1EEEu))),
+                      half2(as_type<half>(ushort(0xC931u))));
   return int2(float2(w) * 131072.0f);
+}
+
+inline int2 tf_ozaki_wint_hlut(ushort sa, ushort sb, const device half* hl) {
+  return int2(float2(half2(hl[sa], hl[sb])) * 131072.0f);
 }
 
 inline float tf_ozaki_scale(const device ushort* p, uint i, uint signs) {
@@ -131,7 +171,7 @@ inline void tf_ozaki_int96_add(thread uint& lo, thread uint& mid, thread int& hi
   hi = hi + phi + int(c1a + c1b);
 }
 
-// Single IEEE-754 RNE rounding of signed 96-bit fixed-point sum * 2^-41 (|S| < 2^72).
+// Single IEEE-754 RNE rounding of signed 96-bit fixed-point sum * 2^exp_shift (|S| < 2^72).
 inline float tf_ozaki_int96_to_f32_rne_exp(uint lo, uint mid, int hi, int exp_shift) {
   if ((lo | mid | uint(hi)) == 0u) return 0.0f;
   const bool neg = hi < 0;
@@ -186,7 +226,7 @@ inline float tf_ozaki_int96_to_f32_rne(uint lo, uint mid, int hi) {
   return tf_ozaki_int96_to_f32_rne_exp(lo, mid, hi, -41);
 }
 
-// Compile-time fixed S=8 CRT constants (moduli {256,255,253,251,247,241,239,233}, M = product).
+// Compile-time S=8 CRT constants (moduli {256,255,253,251,247,241,239,233}, M = product).
 constant int TF_OZAKI_MODS[8] = {256, 255, 253, 251, 247, 241, 239, 233};
 constant uint TF_OZAKI_INVS[8] = {225u, 83u, 180u, 158u, 68u, 132u, 33u, 115u};
 constant float TF_OZAKI_INVM[8] = {
@@ -198,4 +238,19 @@ constant ulong TF_OZAKI_MHALF = 6870877577813758080ul;
 constant ulong TF_OZAKI_MI[8] = {
     53678731076669985ul, 53889235904421632ul, 54315237769278720ul, 54748028508476160ul,
     55634636257601280ul, 57019730936213760ul, 57496883496349440ul, 58977489938315520ul,
+};
+// S=7 ({256..239}) and S=6 ({256..241}) CRT constants.
+constant ulong TF_OZAKI_M7 = 58977489938315520ul;
+constant ulong TF_OZAKI_MHALF7 = 29488744969157760ul;
+constant uint TF_OZAKI_INVS7[7] = {201u, 214u, 195u, 168u, 36u, 149u, 41u};
+constant ulong TF_OZAKI_MI7[7] = {
+    230380820071545ul, 231284274267904ul, 233112608451840ul, 234970079435520ul,
+    238775262908160ul, 244719875262720ul, 246767740327680ul,
+};
+constant ulong TF_OZAKI_M6 = 246767740327680ul;
+constant ulong TF_OZAKI_MHALF6 = 123383870163840ul;
+constant uint TF_OZAKI_INVS6[6] = {167u, 146u, 53u, 243u, 206u, 184u};
+constant ulong TF_OZAKI_MI6[6] = {
+    963936485655ul, 967716628736ul, 975366562560ul, 983138407680ul,
+    999059677440ul, 1023932532480ul,
 };

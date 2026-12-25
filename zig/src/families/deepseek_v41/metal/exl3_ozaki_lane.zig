@@ -1,22 +1,21 @@
-//! Ozaki-II dense/shared EXL3 routing across rows = 1..N (S=8 CRT, exact int64/int96 small-row, OOM fallback).
+//! DeepSeek-V4.1 Ozaki-II exact-rounded dense/shared lane: dynamic S=6/7/8 CRT + small-row/OOM fallback.
 const mtl = @import("metal");
 const x3 = @import("exl3_proj").exl3_projection;
 const x3_oz = @import("exl3_proj").exl3_ozaki;
 const glue = @import("glue.zig");
+
 const Ref = glue.Ref;
 const Matrix = x3.Matrix;
-
-pub const Wave = struct { m: Matrix, in: Ref, out: Ref, f32_out: bool = false };
 
 fn view(r: Ref) x3.View {
     return .{ .buffer = r.buf, .offset = r.off };
 }
 
-fn at(r: Ref, bytes: usize) Ref {
-    return .{ .buf = r.buf, .off = r.off + bytes };
+fn at(r: Ref, off: usize) Ref {
+    return .{ .buf = r.buf, .off = r.off + off };
 }
 
-/// Route Ozaki-eligible dense/shared projections across ALL rows = 1..N; false leaves ineligible shapes on legacy.
+/// Exact-rounded Ozaki projection for rows = 1..N (V2 CRT for rows >= 64, int64/int96 small for < 64 & OOM).
 pub fn proj(
     oz: *const x3_oz.Pipelines,
     proj_pipes: *const x3.Pipelines,
@@ -38,35 +37,59 @@ pub fn proj(
     };
     if (!x3_oz.supportsSmall(m, rows, rs_check)) return false;
     const ob: usize = if (f32_out) 4 else 2;
-    const aligned = rows - (rows % 64);
-    if (aligned > 0) {
-        const rs_al: x3.Rows = .{
-            .count = aligned,
-            .x_stride = m.k,
-            .y_stride = m.n,
-            .output = if (f32_out) .f32 else .bf16,
-        };
-        if (try x3_oz.encodeDense(oz, e, m, view(in), view(out), aligned, rs_al)) {
-            if (aligned == rows) return true;
-            const tail = rows - aligned;
-            x3_oz.noteTail(tail);
+    if (rows >= 64) {
+        var r0: u32 = 0;
+        while (r0 < rows) {
+            const rem = rows - r0;
+            const take: u32 = @intCast(@min(@as(usize, rem), x3_oz.max_strip_rows));
+            if (take >= 64) {
+                const rs_chunk: x3.Rows = .{
+                    .count = take,
+                    .x_stride = m.k,
+                    .y_stride = m.n,
+                    .output = if (f32_out) .f32 else .bf16,
+                };
+                if (try x3_oz.encodeDense(
+                    oz,
+                    e,
+                    m,
+                    view(at(in, @as(usize, r0) * m.k * 2)),
+                    view(at(out, @as(usize, r0) * m.n * ob)),
+                    take,
+                    rs_chunk,
+                )) {
+                    r0 += take;
+                    continue;
+                }
+                // OOM scratch refusal: zero-scratch exact int64/int96 fallback for all remaining rows.
+                try x3_oz.small.encodeOut(
+                    &oz.small_pipes,
+                    e,
+                    m,
+                    view(at(in, @as(usize, r0) * m.k * 2)),
+                    view(at(out, @as(usize, r0) * m.n * ob)),
+                    rem,
+                    f32_out,
+                    trail_barrier,
+                );
+                x3_oz.noteSmallHit();
+                return true;
+            }
+            x3_oz.noteTail(take);
             try x3_oz.small.encodeHybrid(
                 &oz.small_pipes,
                 proj_pipes,
                 e,
                 m,
-                view(at(in, @as(usize, aligned) * m.k * 2)),
-                view(at(out, @as(usize, aligned) * m.n * ob)),
+                view(at(in, @as(usize, r0) * m.k * 2)),
+                view(at(out, @as(usize, r0) * m.n * ob)),
                 view(scratch),
-                tail,
+                take,
                 f32_out,
                 trail_barrier,
             );
-            return true;
+            r0 += take;
         }
-        // OOM scratch refusal or oversize strip: zero-scratch exact int64/int96 fallback for all rows.
-        try x3_oz.small.encodeOut(&oz.small_pipes, e, m, view(in), view(out), rows, f32_out, trail_barrier);
-        x3_oz.noteSmallHit();
         return true;
     }
     try x3_oz.small.encodeHybrid(
@@ -83,6 +106,32 @@ pub fn proj(
     );
     x3_oz.noteSmallHit();
     return true;
+}
+
+/// Batched Ozaki-II V2 dense CRT for 2..8 equal-shape matrices (e.g. 8 wo_a slices) at rows >= 64.
+pub fn projBatch(
+    oz: *const x3_oz.Pipelines,
+    e: mtl.ComputeEncoder,
+    mats: []const Matrix,
+    ins: []const Ref,
+    outs: []const Ref,
+    rows: u32,
+    f32_out: bool,
+) !bool {
+    if (rows < 64 or rows > 4096 or mats.len < 2 or mats.len > 8) return false;
+    var xv: [8]x3.View = undefined;
+    var yv: [8]x3.View = undefined;
+    for (0..mats.len) |i| {
+        xv[i] = view(ins[i]);
+        yv[i] = view(outs[i]);
+    }
+    const rs: x3.Rows = .{
+        .count = rows,
+        .x_stride = mats[0].k,
+        .y_stride = mats[0].n,
+        .output = if (f32_out) .f32 else .bf16,
+    };
+    return x3_oz.encodeDenseBatch(oz, e, mats, xv[0..mats.len], yv[0..mats.len], rows, rs);
 }
 
 /// Batched single-barrier exact wave for 1..8 Ozaki-eligible matrices at rows < 64 when scratch holds sums.
@@ -106,12 +155,13 @@ pub fn projWaveBatch(
     for (items, 0..) |it, i| {
         v[i] = .{ .m = it.m, .in = view(it.in), .out = view(it.out), .f32_out = it.f32_out };
     }
-    try x3_oz.small.encodeWave(&oz.small_pipes, proj_pipes, e, v[0..items.len], rows, view(scratch), trail_barrier);
+    _ = trail_barrier;
+    try x3_oz.small.encodeWave(&oz.small_pipes, proj_pipes, e, v[0..items.len], rows, view(scratch), true);
     x3_oz.noteSmallHit();
     return true;
 }
 
-/// Shared expert w1/w3 exact int64/int96 sums + tf_exl3_swiglu; false leaves ineligible shapes on legacy.
+/// Shared expert w1/w3 exact int64/int96 sums + fused SwiGLU/fixup; false leaves ineligible shapes on legacy.
 pub fn gateUp(
     oz: *const x3_oz.Pipelines,
     gu_pipes: *const x3.gate_up.Pipelines,
