@@ -249,19 +249,37 @@ pub fn sums(p: *const Pipelines, e: mtl.ComputeEncoder, a: Args, trellis: View, 
 /// The matmul stage's two dispatch shapes.
 pub const Middle = union(enum) { indexed: bool, units: UnitsLaunch };
 
+/// `stagesImpl` whole, or one stage of it with no barrier: a wave issues each stage for all its launches at once.
+pub const Part = enum { all, rotate_in, sums, rotate_out };
+
+/// Whether an unrouted launch has a rotate_in stage of its own; null when its sums cannot share a wave.
+pub fn waveShape(p: *const Pipelines, a: Args, trellis: View) ?bool {
+    if (a.indexed != 0 or a.routed != 0 or a.input_ids != 0) return null;
+    const one = p.row != null and a.rows == 1;
+    if (one and walkRotPipeline(p, a, trellis) != null) return false;
+    const walk = if (one) walkPipeline(p, a, trellis) != null else rowsWalkPipeline(p, a) != null;
+    // the split arm's two passes meet in one partials buffer with a barrier between: one launch at a time
+    return if (!walk and splitArm(p, a, one).split) null else true;
+}
+
+/// One stage of an unrouted launch `waveShape` took, its barriers left to the wave.
+pub fn stagePart(p: *const Pipelines, e: anytype, a: Args, trellis: View, su: View, sv: View, bias: View, x: View, y: View, scratch: View, r: Rows, part: Part) void {
+    stagesImpl(p, e, a, trellis, su, sv, bias, scratch, x, y, scratch, r, .{ .indexed = false }, false, part);
+}
+
 pub fn stages(p: *const Pipelines, e: mtl.ComputeEncoder, a: Args, trellis: View, su: View, sv: View, bias: View, descriptors: View, x: View, y: View, scratch: View, r: Rows, middle: Middle) void {
     stagesOn(p, e, a, trellis, su, sv, bias, descriptors, x, y, scratch, r, middle);
 }
 
 pub fn stagesPreRotated(p: *const Pipelines, e: mtl.ComputeEncoder, a: Args, trellis: View, su: View, sv: View, bias: View, descriptors: View, x: View, y: View, scratch: View, r: Rows) void {
-    stagesImpl(p, e, a, trellis, su, sv, bias, descriptors, x, y, scratch, r, .{ .indexed = false }, true);
+    stagesImpl(p, e, a, trellis, su, sv, bias, descriptors, x, y, scratch, r, .{ .indexed = false }, true, .all);
 }
 
 pub fn stagesOn(p: *const Pipelines, e: anytype, a: Args, trellis: View, su: View, sv: View, bias: View, descriptors: View, x: View, y: View, scratch: View, r: Rows, middle: Middle) void {
-    stagesImpl(p, e, a, trellis, su, sv, bias, descriptors, x, y, scratch, r, middle, false);
+    stagesImpl(p, e, a, trellis, su, sv, bias, descriptors, x, y, scratch, r, middle, false, .all);
 }
 
-fn stagesImpl(p: *const Pipelines, e: anytype, a: Args, trellis: View, su: View, sv: View, bias: View, descriptors: View, x: View, y: View, scratch: View, r: Rows, middle: Middle, skip_rotate_in: bool) void {
+fn stagesImpl(p: *const Pipelines, e: anytype, a: Args, trellis: View, su: View, sv: View, bias: View, descriptors: View, x: View, y: View, scratch: View, r: Rows, middle: Middle, skip_rotate_in: bool, part: Part) void {
     var sums_view = sumsView(scratch, a);
     if (middle == .units) sums_view.offset += middle.units.sums_shift;
     const routes = if (r.routes) |v| v.ids else scratch;
@@ -275,7 +293,7 @@ fn stagesImpl(p: *const Pipelines, e: anytype, a: Args, trellis: View, su: View,
     };
     const rot_pipe = if (do_rotate_in and indexed_middle and p.row != null and a.rows == 1 and a.indexed == 0 and
         a.routed == 0 and a.input_ids == 0) walkRotPipeline(p, a, trellis) else null;
-    if (do_rotate_in and rot_pipe == null) {
+    if (do_rotate_in and rot_pipe == null and (part == .all or part == .rotate_in)) {
         e.setPipeline(p.rotate_in);
         bind(e, x, 0);
         bind(e, su, 1);
@@ -285,9 +303,9 @@ fn stagesImpl(p: *const Pipelines, e: anytype, a: Args, trellis: View, su: View,
         bind(e, routes, 5);
         bind(e, descriptors, 6);
         e.dispatchGroups(.{ .width = a.k / 128, .height = a.rows }, .{ .width = 32 });
-        e.barrier();
+        if (part == .all) e.barrier();
     }
-    switch (middle) {
+    if (part == .all or part == .sums) switch (middle) {
         .indexed => |aligned4| {
             if (rot_pipe) |rp| {
                 e.setPipeline(rp);
@@ -342,7 +360,7 @@ fn stagesImpl(p: *const Pipelines, e: anytype, a: Args, trellis: View, su: View,
             e.setValue(UnitsArgs{ .k = a.k, .n = a.n, .cap = u.cap, .experts = experts_word }, 7);
             e.dispatchIndirect(u.meta, @as(usize, u.arg_word) * @sizeOf(u32), .{ .width = u.threads });
         },
-    }
+    };
     const trail = switch (middle) {
         .units => |u| u.barriers,
         .indexed => true,
@@ -351,8 +369,8 @@ fn stagesImpl(p: *const Pipelines, e: anytype, a: Args, trellis: View, su: View,
         .units => |u| u.rotate_out,
         .indexed => true,
     };
-    if (emit_out) {
-        e.barrier();
+    if (emit_out and (part == .all or part == .rotate_out)) {
+        if (part == .all) e.barrier();
         e.setPipeline(p.rotate_out);
         bind(e, sums_view, 0);
         bind(e, sv, 1);
@@ -364,5 +382,5 @@ fn stagesImpl(p: *const Pipelines, e: anytype, a: Args, trellis: View, su: View,
         bind(e, descriptors, 7);
         e.dispatchGroups(.{ .width = a.n / 128, .height = a.rows }, .{ .width = 32 });
     }
-    if (trail) e.barrier();
+    if (trail and part == .all) e.barrier();
 }

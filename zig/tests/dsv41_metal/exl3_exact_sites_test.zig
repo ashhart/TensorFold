@@ -44,6 +44,8 @@ const Sweep = struct {
     used: usize = 0,
     stages: usize = 0,
     differ: usize = 0,
+    /// batches the exact lane issued as one wave (`lane.walkWave`)
+    waves: usize = 0,
     /// the routed lane main took in the last layer
     path: []const u8 = "",
 
@@ -75,8 +77,19 @@ const Sweep = struct {
         }
         if (how == .batch) {
             const pass = fixture.Pass.begin(sw.r.queue);
-            try lane.projWaveBatch(x3p, pass.e, ws[0..items.len], sw.rows, scratch, false);
+            // the exact lane's wave when it takes the batch (counted), else as `lane.projWaveBatch` issues it
+            if (try lane.walkWave(x3p, pass.e, ws[0..items.len], sw.rows, scratch, false)) {
+                sw.waves += 1;
+            } else try lane.projWaveBatch(x3p, pass.e, ws[0..items.len], sw.rows, scratch, false);
             try pass.finish();
+            for (items, 0..) |it, i| sw.same(layer, it.name, it.out, ws[i].out, size[i]);
+            // and with no wave at all: one projection, its barrier, the next
+            for (ws[0..items.len], 0..) |*w, i| {
+                w.out = try sw.take(size[i]);
+                const one = fixture.Pass.begin(sw.r.queue);
+                try lane.proj(x3p, one.e, w.m, w.in, w.out, sw.rows, w.f32_out, scratch);
+                try one.finish();
+            }
         } else for (ws[0..items.len]) |w| {
             const pass = fixture.Pass.begin(sw.r.queue);
             if (how == .proj) {
@@ -291,6 +304,30 @@ test "dsv41 exl3 exact device: with the switch off, a layer's launches and the h
         }
     }
     try testing.expectEqual(@as(usize, 0), bad);
+}
+
+test "dsv41 exl3 walk waves device: a batch on the exact lane gives the bytes of one projection at a time at 1 to 16 rows" {
+    const a = testing.allocator;
+    const r = try fixture.Rig.initWith(a, testing.io, config(), 2048, 43);
+    defer r.deinit();
+    const alt = try r.device.buffer(8 << 20, mtl.ResourceOptions.shared);
+    defer alt.deinit();
+    // the served default (the walk at 16 slices), then the row kernels with no walk; both issue batches
+    for ([_]u32{ 16, 0 }) |split_k| {
+        var p = try Pipelines.loadWith(a, r.device, &r.c, .{ .exl3_fast = true, .split_k = split_k });
+        defer p.deinit();
+        var waves: usize = 0;
+        for ([_]u32{ 1, 2, 3, 4, 5, 8, 9, 16 }) |rows| {
+            var sw: Sweep = .{ .r = r, .p = &p, .alt = alt, .rows = rows };
+            try sw.run();
+            waves += sw.waves;
+            std.debug.print("{s} dsv41 exl3 walk waves (split K {d}): {d} rows, {d} waves, {d} of {d} stages differ from one projection at a time\n", .{ if (sw.differ == 0) "PASS" else "FAIL", split_k, rows, sw.waves, sw.differ, sw.stages });
+            try testing.expectEqual(@as(usize, 0), sw.differ);
+            // from 9 rows no launch is the fast decode's: every batch of the layers is a wave
+            if (rows > 8) try testing.expect(sw.waves > 0);
+        }
+        try testing.expect(waves > 0);
+    }
 }
 
 test "dsv41 exl3 exact device: with TF_DSV41_EXL3_EXACT on, the launches its lane does not take give main's bytes" {
