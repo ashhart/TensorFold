@@ -100,7 +100,7 @@ pub fn savePlan(p: Params, z: Sizes, d: wo.Range, x: wo.Range, c: wo.Range) ?Sav
     if (z.conv_state / 16 > std.math.maxInt(u32) or overlaps(d, c) or overlaps(d, x)) return null;
     return .{ .stride = @intCast(stride / 16), .input_stride = @intCast(input_stride / 16), .width = @intCast(width / 16) };
 }
-fn overlaps(a: wo.Range, b: wo.Range) bool {
+pub fn overlaps(a: wo.Range, b: wo.Range) bool {
     if (a.len == 0 or b.len == 0) return false;
     return if (a.address <= b.address) b.address - a.address < a.len else a.address - b.address < b.len;
 }

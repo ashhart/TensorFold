@@ -49,9 +49,9 @@ test "contract image: all Qwen4 launches select their own embedded images" {
         try names.put(std.testing.allocator, r.launch.image, {});
         count += 1;
     }
-    // 53 prior, 105 fast, 22 HCN, 6 argmax, 23 prefill, and 7 M=1 opt share 4 images; paged adds a fifth.
-    try std.testing.expectEqual(@as(usize, 217), count);
-    try std.testing.expectEqual(@as(usize, 5), names.count());
+    // 53 prior, 105 fast, 22 HCN, 6 argmax, 23 prefill and 7 M=1 opt share 4 images; paged and prompt GDN add two.
+    try std.testing.expectEqual(@as(usize, 221), count);
+    try std.testing.expectEqual(@as(usize, 6), names.count());
 }
 
 test "contract image: every registered CUDA launch and control selects its own image" {
