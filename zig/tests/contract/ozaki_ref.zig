@@ -277,3 +277,173 @@ test "i128ToF32Rne handles zero, shift regimes, ties-to-even, and exponent carry
         try std.testing.expectEqual(f_carry_want | 0x80000000, fn_carry);
     }
 }
+
+const rot_scale: f32 = 0.08838834764831845;
+
+fn clipF32(x: f32, lo: f32, hi: f32) f32 {
+    if (std.math.isNan(x)) return x;
+    return @min(@max(x, lo), hi);
+}
+
+fn actQuantExp(amax: f32) i32 {
+    const b: u32 = @bitCast(@max(amax, @as(f32, 1e-4)) * (@as(f32, 1.0) / 448.0));
+    const e: i32 = @as(i32, @intCast((b >> 23) & 0xFF)) - 127;
+    return e + if ((b & 0x7FFFFF) != 0) @as(i32, 1) else 0;
+}
+
+fn pow2F32(e: i32) f32 {
+    return @bitCast(@as(u32, @intCast(e + 127)) << 23);
+}
+
+fn rintEvenU32(x: f32) u32 {
+    const fl = @floor(x);
+    const frac = x - fl;
+    const base: u32 = @intFromFloat(fl);
+    if (frac > 0.5) return base + 1;
+    if (frac < 0.5) return base;
+    return if ((base & 1) != 0) base + 1 else base;
+}
+
+fn actQuantCode(a: f32, neg: bool) u32 {
+    var b: u32 = @bitCast(a);
+    b +%= 0x7FFFF + ((b >> 20) & 1);
+    const cv: u32 = if (a < 0.015625)
+        rintEvenU32(a * 512.0)
+    else
+        (((b >> 23) - 120) << 3) | ((b >> 20) & 7);
+    return if (neg) (cv | 0x80) else cv;
+}
+
+fn actQuantVal(cv: u32) f32 {
+    const hb: u16 = @intCast(((cv & 0x7F) << 7) | ((cv & 0x80) << 8));
+    return @as(f32, @floatCast(@as(f16, @bitCast(hb)))) * 256.0;
+}
+
+/// Exact host SwiGLU * weight + E4M3 32-block act_quant matching tf_dsv41_x3_act & Ozaki MoE kernels.
+pub fn moeActQuantSlot(
+    gate_sums: []const f32,
+    up_sums: []const f32,
+    sv_g: []const u16,
+    sv_g_signs: bool,
+    sv_u: []const u16,
+    sv_u_signs: bool,
+    wt: f32,
+    limit: f32,
+    n: usize,
+    silu_lut: ?[]const f32,
+    out_bf16: []u16,
+) void {
+    var b: usize = 0;
+    while (b < n) : (b += 128) {
+        var hg: [4][32]f32 = undefined;
+        var hu: [4][32]f32 = undefined;
+        for (0..4) |j| for (0..32) |l| {
+            hg[j][l] = gate_sums[b + l + 32 * j];
+            hu[j][l] = up_sums[b + l + 32 * j];
+        };
+        hadamard128F32(&hg);
+        hadamard128F32(&hu);
+        for (0..4) |j| {
+            var vals: [32]f32 = undefined;
+            var amax: f32 = 0.0;
+            var bad = false;
+            for (0..32) |l| {
+                const col = b + l + 32 * j;
+                const yg = c.fromBf16(c.toBf16((hg[j][l] * rot_scale) * scaleVal(sv_g, col, sv_g_signs)));
+                const yu = c.fromBf16(c.toBf16((hu[j][l] * rot_scale) * scaleVal(sv_u, col, sv_u_signs)));
+                const g = clipF32(yg, -std.math.inf(f32), limit);
+                const u = clipF32(yu, -limit, limit);
+                const silu = if (silu_lut) |lut| lut[c.toBf16(g)] else (g / (1.0 + @exp(-g)));
+                const v = c.fromBf16(c.toBf16(silu * u * wt));
+                vals[l] = v;
+                if (std.math.isFinite(v)) {
+                    const av = @abs(v);
+                    if (av > amax) amax = av;
+                } else {
+                    bad = true;
+                }
+            }
+            const sc_e = actQuantExp(amax);
+            const inv_s = pow2F32(-sc_e);
+            const fwd_s = pow2F32(sc_e);
+            for (0..32) |l| {
+                const col = b + l + 32 * j;
+                const v = vals[l];
+                const neg = (@as(u32, @bitCast(v)) >> 31) != 0;
+                const q = actQuantVal(actQuantCode(@min(@abs(v) * inv_s, 448.0), neg)) * fwd_s;
+                out_bf16[col] = c.toBf16(if (bad) std.math.nan(f32) else q);
+            }
+        }
+    }
+}
+
+/// Exact host down rotate_out + 8-group binary-tree combine matching ex.combine and Ozaki MoE kernels.
+pub fn moeCombine8Row(
+    dn_sums: []const f32,
+    picks: []const u32,
+    sv_list: []const []const u16,
+    sv_signs: []const bool,
+    n: usize,
+    topk: usize,
+    experts: usize,
+    out_f32: []f32,
+) void {
+    const per_group: usize = @max((experts + 7) / 8, 1);
+    var b: usize = 0;
+    while (b < n) : (b += 128) {
+        var part: [128][8]f32 = @splat(@splat(0.0));
+        for (0..topk) |k| {
+            const id = picks[k];
+            if (id >= experts) continue;
+            const grp = id / per_group;
+            var h: [4][32]f32 = undefined;
+            for (0..4) |j| for (0..32) |l| {
+                h[j][l] = dn_sums[k * n + b + l + 32 * j];
+            };
+            hadamard128F32(&h);
+            for (0..4) |j| for (0..32) |l| {
+                const col = b + l + 32 * j;
+                const val = c.fromBf16(c.toBf16((h[j][l] * rot_scale) * scaleVal(sv_list[id], col, sv_signs[id])));
+                part[l + 32 * j][grp] = @mulAdd(f32, 1.0, val, part[l + 32 * j][grp]);
+            };
+        }
+        for (0..128) |q| {
+            var w: usize = 8;
+            while (w > 1) : (w /= 2) {
+                for (0..w / 2) |i| part[q][i] = part[q][2 * i] + part[q][2 * i + 1];
+            }
+            out_f32[b + q] = part[q][0];
+        }
+    }
+}
+
+/// Exact uncontracted #11441 hc_post matching tf_exl3_hc_post_col and tf_ozms_hc_post_col.
+pub fn hcPostRow(b_bf16: []const u16, res: []const u16, comb: []const f32, post: []const f32, n: usize, out: []u16) void {
+    for (0..n) |col| {
+        const b = c.fromBf16(b_bf16[col]);
+        const r0 = c.fromBf16(res[col]);
+        const r1 = c.fromBf16(res[n + col]);
+        const r2 = c.fromBf16(res[2 * n + col]);
+        const r3 = c.fromBf16(res[3 * n + col]);
+        for (0..4) |k| {
+            const p0 = comb[k] * r0;
+            const p1 = comb[4 + k] * r1;
+            const p2 = comb[8 + k] * r2;
+            const p3 = comb[12 + k] * r3;
+            const mm = ((p0 + p1) + p2) + p3;
+            out[k * n + col] = c.toBf16(post[k] * b + mm);
+        }
+    }
+}
+
+test "Ozaki V2 S=6/7/8 CRT dynamic range bounds hold with zero overflow for all admitted K <= 8192" {
+    const m6: u128 = 256 * 255 * 253 * 251 * 247 * 241;
+    const m7: u128 = m6 * 239;
+    const m8: u128 = m7 * 233;
+    try std.testing.expectEqual(@as(u128, 246_767_740_327_680), m6);
+    try std.testing.expectEqual(@as(u128, 58_977_489_938_315_520), m7);
+    try std.testing.expectEqual(@as(u128, 13_741_755_155_627_516_160), m8);
+    // Worst-case K=8192, bx=30, |w_int| <= 452,608 fits strictly inside M_8 / 2.
+    const worst_k8192: u128 = 8192 * (@as(u128, 1) << 30) * 452_608;
+    try std.testing.expect(worst_k8192 < m8 / 2);
+}

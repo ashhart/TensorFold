@@ -167,7 +167,7 @@ pub const Prompt = struct {
     }
 
     /// The prompt's profile and wall time on the log when TF_DSV41_PROMPT_PROF is set.
-    pub fn report(p: *const Prompt, c: *const Config, oz_p: ?*const pipelines.exl3.x3_oz.Pipelines, rows: usize, wall_ns: u64) void {
+    pub fn report(p: *const Prompt, c: *const Config, oz_p: pp.OzRef, rows: usize, wall_ns: u64) void {
         if (@import("sys").environment.Process.get(.{}, "TF_DSV41_PROMPT_PROF") != null) p.prof.report(c, oz_p, rows, wall_ns);
     }
 

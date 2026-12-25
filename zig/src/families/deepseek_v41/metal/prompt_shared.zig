@@ -1,4 +1,4 @@
-//! Shared expert w1/w3: Ozaki S=8 CRT (rows >= 64) + exact small-row/OOM fallback, else legacy gate/up.
+//! Shared expert w1/w3 and batched wo_a: Ozaki V2 dynamic S=6/7/8 CRT + exact small-row/OOM fallback.
 const mtl = @import("metal");
 const x3 = @import("exl3_proj").exl3_projection;
 const x3_oz = @import("exl3_proj").exl3_ozaki;
@@ -23,4 +23,23 @@ pub fn gateUp(p: *const pipelines.Pipelines, e: mtl.ComputeEncoder, sh: [3]weigh
         }
     }
     try pipelines.exl3.gateUp(q, e, sh[0], sh[2], in, y, yq, rows, limit, scratch);
+}
+
+/// Batched wo_a projections of an EXL3 layer: Ozaki V2 batch chain when loaded, else per-group exact launches.
+pub fn outputX3(x: anytype, e: mtl.ComputeEncoder, m: *const weights.X3, oq: Ref, oa: Ref, G: u32, R: u32, kg: u32, ol: u32) !void {
+    const p = if (x.p.x3) |*q| q else return error.Exl3PipelinesMissing;
+    var ms: [8]weights.X3Matrix = undefined;
+    var ins: [8]Ref = undefined;
+    var outs: [8]Ref = undefined;
+    for (0..G) |gi| {
+        ms[gi] = m.m.wo_a[gi] orelse return error.MissingProjection;
+        ins[gi] = ctx_.plus(oq, gi * R * kg * 2);
+        outs[gi] = ctx_.plus(oa, gi * R * ol * 2);
+    }
+    if (!try pipelines.exl3.projBatch(p, e, ms[0..G], ins[0..G], outs[0..G], R, false)) {
+        for (0..G) |gi| {
+            try x.x3Proj(e, ms[gi], ins[gi], outs[gi], R, false);
+            e.barrier();
+        }
+    }
 }
