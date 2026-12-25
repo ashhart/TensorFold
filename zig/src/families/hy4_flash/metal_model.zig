@@ -116,7 +116,7 @@ pub const Model = struct {
         errdefer route.deinit();
         var mem = try memory.Kernels.load(device);
         errdefer mem.deinit();
-        var ix = try index.Kernels.load(device);
+        var ix = try index.Kernels.load(a, device);
         errdefer ix.deinit();
         var head = try Head.upload(a, device, try weights.Head.read(&host, 1), common.linears != null);
         errdefer head.deinit();

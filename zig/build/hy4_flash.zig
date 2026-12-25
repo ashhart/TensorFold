@@ -70,6 +70,6 @@ pub fn metalTests(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std
     });
     root.addImport("core", root);
     root.addImport("bf16_round", b.createModule(.{ .root_source_file = b.path("zig/src/core/bf16_round.zig") }));
-    const run = b.addRunArtifact(b.addTest(.{ .root_module = root, .filters = &.{ "Hy4 EXL3 experts", "Hy4 lists:" } }));
+    const run = b.addRunArtifact(b.addTest(.{ .root_module = root, .filters = &.{ "Hy4 EXL3 experts", "Hy4 index:", "Hy4 lists:" } }));
     b.step("test-hy4-exl3-metal", "Hy4-flash's EXL3 routed experts on the GPU against their float64 decode").dependOn(&run.step);
 }

@@ -16,6 +16,7 @@ pub const hy4_flash_rows = @embedFile("hy4_flash/rows.metal");
 pub const hy4_flash_expert_tiles = @embedFile("hy4_flash/expert_tiles.metal");
 pub const hy4_flash_mla_nax = @embedFile("hy4_flash/mla_nax.metal");
 pub const hy4_flash_mla_lists_nax = @embedFile("hy4_flash/mla_lists_nax.metal");
+pub const hy4_flash_index_scores_nax = @embedFile("hy4_flash/index_scores_nax.metal");
 pub const hy4_flash_route_rows = @embedFile("hy4_flash/route_rows.metal");
 pub const hy4_flash_engram = @embedFile("hy4_flash/engram.metal");
 pub const hy4_flash_affine_experts = @embedFile("hy4_flash/affine_experts.metal");
