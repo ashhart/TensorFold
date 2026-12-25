@@ -147,6 +147,7 @@ pub const usage =
     \\  ernie5_5-drafted          ERNIE 5.5's bundled DSpark through the lane core: drafted equals plain, greedy and sampled, alone and four together
     \\  ernie5_5-tp <ckpt> <rank> <world>  a release cut by layers: greedy and sampled draws, unsplit and on two virtual ranks (world 1) or the real split (world 2: NCCL_COMM_ID, TF_RANK_SECRET_FILE), logits byte for byte
     \\  ernie5_5-l2pf <ckpt> <rank> <world>  verify the L2 table, per-call launches, joins, logits and state on a layer cut (world 1 simulates two ranks, world 2 uses NCCL)
+    \\  ernie5_5-batch <ckpt> <rank> <world>  MXFP4 or TFQ v6 A8 cut, verify rows alone and together on virtual or real ranks
     \\  projection-f32            FP32 projection outputs against FP64, rounding and row/reduction invariance
     \\  mxfp8                     MXFP8 strided projections against FP64 and row-count invariance
     \\  quant-ref                 FP8 and NVFP4 projections and experts against float64 references (synthetic)

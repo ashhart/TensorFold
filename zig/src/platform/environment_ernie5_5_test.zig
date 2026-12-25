@@ -4,6 +4,17 @@ const e = @import("environment.zig");
 const t = std.testing;
 const name = "TF_ERNIE55_CONFIDENCE";
 
+test "environment: TF_ERNIE55_BATCH_FFN defaults on and rejects blank or padded flags" {
+    const key = "TF_ERNIE55_BATCH_FFN";
+    try t.expect(!e.rule(key).blank_default);
+    for ([_]?[]const u8{ null, "0", "1" }, [_]bool{ true, false, true }) |raw, on| {
+        try t.expectEqual(on, try e.value(bool, key, raw, true));
+        try t.expect(try e.refusal(t.allocator, One{ .raw = raw, .setting = key }, .{ .cuda = true }) == null);
+    }
+    for ([_][]const u8{ "", " ", "\t", "01", " 1", "1 ", "true", "off", "2", "1\n" }) |raw|
+        try t.expectError(error.InvalidEnvironment, e.value(bool, key, raw, true));
+}
+
 const One = struct {
     raw: ?[]const u8,
     setting: []const u8 = name,
