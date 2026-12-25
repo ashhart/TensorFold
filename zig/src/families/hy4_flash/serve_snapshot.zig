@@ -252,16 +252,22 @@ pub fn prefill(self: *serve.Metal, s: *lanes.Stream) !void {
             s.keepInterruptedPrefill(@intCast(at));
             return error.Cancelled;
         }
-        var end = @min(ids.len, at + serve.prompt_rows);
-        for (s.reuse.marks) |mark| if (mark > at and mark < end) {
-            end = mark;
-        };
-        try self.pass(c, ids[at..end], false);
+        const end = chunkEnd(self.chunk, ids.len, s.reuse.marks, at);
+        try self.passBefore(c, ids[at..end], false, ids[end..chunkEnd(self.chunk, ids.len, s.reuse.marks, end)]);
         lanes.prefill_widths.completed(self.gpa, s, end - at);
         at = end;
         s.fill_at.store(@intCast(at), .monotonic);
         if (std.mem.indexOfScalar(u32, s.reuse.marks, @intCast(at)) != null) if (s.reuse.hook) |hook| hook.at(hook.ptr, s, @intCast(at));
     }
+}
+
+/// Where the prompt chunk from `at` ends: a full chunk, the first mark inside it, or the prompt's end.
+fn chunkEnd(chunk: u32, len: usize, marks: []const u32, at: usize) usize {
+    var end = @min(len, at + chunk);
+    for (marks) |mark| if (mark > at and mark < end) {
+        end = mark;
+    };
+    return end;
 }
 
 const keyRow: u32 = serve.key_width * @sizeOf(u16);

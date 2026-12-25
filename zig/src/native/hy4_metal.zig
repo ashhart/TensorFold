@@ -109,7 +109,7 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
     h.clock = .{ .io = io };
     h.core = lanes.Engine.init(gpa, &h.config, metal.backend(), h.clock.clock());
     errdefer h.core.deinit();
-    h.host = api.LaneHost.init(gpa, io, &h.core, .{ .lanes = 1, .context_window = asked, .prefill_step = hy4.prompt_rows, .decode_share = o.decode_share, .structures = true, .logprobs = true });
+    h.host = api.LaneHost.init(gpa, io, &h.core, .{ .lanes = 1, .context_window = asked, .prefill_step = metal.chunk, .decode_share = o.decode_share, .structures = true, .logprobs = true });
     var why: []const u8 = "";
     const plan = cache_fit.budgetBeside(o.prompt_cache_gib, o.prompt_cache_over_cap, metal.device.maxWorkingSet() -| metal.device.allocated() -| cache_fit.MARGIN, 0, a, &why, "") catch |err| {
         if (err == error.CacheOverCap) problem.* = why;
@@ -117,7 +117,7 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
     };
     h.host.info_.prompt_cache_plan = plan;
     if (plan.budget_bytes > 0) {
-        h.cache = pc.Store.init(gpa, .{ .ptr = metal, .vtable = &.{ .bytes = hy4.snapshot.snapBytes, .save = hy4.snapshot.snapSave, .restore = hy4.snapshot.snapRestore, .drop = hy4.snapshot.snapDrop, .rows = &disk.image } }, .{ .lookahead = 1, .chunk = hy4.prompt_rows, .warm = .on, .min_prompt = 0 }, plan.budget_bytes);
+        h.cache = pc.Store.init(gpa, .{ .ptr = metal, .vtable = &.{ .bytes = hy4.snapshot.snapBytes, .save = hy4.snapshot.snapSave, .restore = hy4.snapshot.snapRestore, .drop = hy4.snapshot.snapDrop, .rows = &disk.image } }, .{ .lookahead = 1, .chunk = metal.chunk, .warm = .on, .min_prompt = 0 }, plan.budget_bytes);
         h.host.cache = &h.cache.?;
         metal.release_hook = .{ .ctx = h, .kept = Host.keepReply };
     }
@@ -163,6 +163,7 @@ const LifecycleFixture = if (@hasDecl(mtl, "Record")) struct {
         self.metal.device = self.record.device();
         self.metal.queue = self.record.queue();
         self.metal.capacity = capacity;
+        self.metal.chunk = 512;
         self.metal.vocab = 8;
         self.metal.draft.width = 2;
         self.metal.draft.first = 1;
