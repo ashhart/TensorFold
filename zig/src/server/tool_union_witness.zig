@@ -58,8 +58,14 @@ pub fn tools(a: A, schema: []const u8) A.Error![]V {
 
 /// The shell tool with its request parameter declared by `schema`, and `defs` beside the properties.
 pub fn toolsWith(a: A, schema: []const u8, defs: []const u8) A.Error![]V {
+    return toolsWithNormalize(a, schema, defs, false);
+}
+
+/// The shell tool with optional `x-tensorfold-normalize-arguments`, `schema`, and `defs`.
+pub fn toolsWithNormalize(a: A, schema: []const u8, defs: []const u8, normalize_args: bool) A.Error![]V {
     const comma = if (defs.len == 0) "" else ",";
-    const text = try std.mem.concat(a, u8, &.{ "[{\"type\":\"function\",\"function\":{\"name\":\"shell\",\"description\":\"Run a shell command\",\"parameters\":{\"type\":\"object\",\"required\":[\"request\"],\"properties\":{\"request\":", schema, "}", comma, defs, "}}}]" });
+    const flag = if (normalize_args) "\"x-tensorfold-normalize-arguments\":true," else "";
+    const text = try std.mem.concat(a, u8, &.{ "[{\"type\":\"function\",\"function\":{\"name\":\"shell\",\"description\":\"Run a shell command\",", flag, "\"parameters\":{\"type\":\"object\",\"required\":[\"request\"],\"properties\":{\"request\":", schema, "}", comma, defs, "}}}]" });
     return (try json.parse(a, text)).ok.array;
 }
 
@@ -218,4 +224,31 @@ pub const unconstrained_cases = [_]Case{
     .{ .schema = free_schema, .defs = free_defs, .value = "{\"a\": 1}", .expected = "{\"request\":\"{\\\"a\\\": 1}\"}" },
     .{ .schema = cycle_schema, .defs = cycle_defs, .value = "{\"id\": 7}", .expected = "{\"request\":\"{\\\"id\\\": 7}\"}" },
     .{ .schema = missing_schema, .value = "{\"id\": 7}", .expected = "{\"request\":\"{\\\"id\\\": 7}\"}" },
+};
+
+/// Nullable string type list.
+pub const string_or_null_schema = "{\"type\":[\"string\",\"null\"]}";
+
+/// Nullable integer type list.
+pub const integer_or_null_schema = "{\"type\":[\"integer\",\"null\"]}";
+
+/// Nullable string under anyOf.
+pub const any_of_string_or_null_schema = "{\"anyOf\":[{\"type\":\"string\"},{\"type\":\"null\"}]}";
+
+/// Nullable integer under anyOf.
+pub const any_of_integer_or_null_schema = "{\"anyOf\":[{\"type\":\"integer\"},{\"type\":\"null\"}]}";
+
+/// Multi-type nullable schemas: null and typed values normalize while unrelated strings stay strings.
+pub const nullable_cases = [_]Case{
+    .{ .schema = string_or_null_schema, .value = "null", .expected = "{\"request\":null}" },
+    .{ .schema = string_or_null_schema, .value = "hello", .expected = "{\"request\":\"hello\"}" },
+    .{ .schema = string_or_null_schema, .value = "123", .expected = "{\"request\":\"123\"}" },
+    .{ .schema = string_or_null_schema, .value = "true", .expected = "{\"request\":\"true\"}" },
+    .{ .schema = integer_or_null_schema, .value = "42", .expected = "{\"request\":42}" },
+    .{ .schema = integer_or_null_schema, .value = "null", .expected = "{\"request\":null}" },
+    .{ .schema = integer_or_null_schema, .value = "hello", .expected = "{\"request\":\"hello\"}" },
+    .{ .schema = any_of_string_or_null_schema, .value = "null", .expected = "{\"request\":null}" },
+    .{ .schema = any_of_string_or_null_schema, .value = "42", .expected = "{\"request\":\"42\"}" },
+    .{ .schema = any_of_integer_or_null_schema, .value = "7", .expected = "{\"request\":7}" },
+    .{ .schema = any_of_integer_or_null_schema, .value = "null", .expected = "{\"request\":null}" },
 };
