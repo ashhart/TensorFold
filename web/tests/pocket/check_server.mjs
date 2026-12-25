@@ -6,7 +6,9 @@ import { pageFile, recordedEvents } from './fake_page.mjs'
 import { GOLDEN_MODELS, tinyModel } from './tiny_model.mjs'
 import { acceptSocket } from './ws_server.mjs'
 
-const TYPES = { js: 'text/javascript', css: 'text/css', wat: 'text/plain', wgsl: 'text/plain' }
+const TYPES = {
+  js: 'text/javascript', css: 'text/css', json: 'application/json', wat: 'text/plain', wgsl: 'text/plain',
+}
 const COUNT = 64
 const HANDOFF = 20
 const { models: recorded } = JSON.parse(readFileSync(new URL('native_replies.json', import.meta.url), 'utf8'))

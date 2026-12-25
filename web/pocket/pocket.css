@@ -48,6 +48,8 @@ code:empty, #message:empty { display: none; }
 .badge strong { font-size: 22px; letter-spacing: .02em; }
 .badge[data-level="exact"] { background: var(--good-soft); border-color: var(--good); }
 .badge[data-level="exact"] strong { color: var(--good); }
+.badge[data-level="recorded"] { border-color: var(--good); }
+.badge[data-level="recorded"] strong { color: var(--good); }
 .badge[data-level="different"] { background: var(--bad-soft); border-color: var(--bad); }
 .badge[data-level="different"] strong { color: var(--bad); }
 .badge[data-level="local"] { background: var(--warn-soft); border-color: var(--warn); }

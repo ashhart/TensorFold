@@ -2,7 +2,7 @@
 import { admitModel, parseGguf } from './gguf.js'
 import { arithmeticCases, countDifferent } from './self_test.js'
 import { Tokenizer } from './tokenizer.js'
-import { NativeBridge, badgeFor, compareReplies, relay, tokenSha256 } from './verify_bridge.js'
+import { NativeBridge, badgeFor, compareReplies, recordedReply, relay, tokenSha256 } from './verify_bridge.js'
 import { WasmEngine } from './wasm_engine.js'
 import { WebGpuEngine } from './webgpu_engine.js'
 
@@ -31,6 +31,7 @@ export class Pocket {
       if (file) await this.load(file.name, () => file.arrayBuffer())
     })
     this.at('command').textContent = `tensorfold-native serve pocket.gguf --allowed-origin ${this.location.origin}`
+    this.recording = this.#source('recorded.json').then(JSON.parse).catch(() => null)
     await this.load('pocket.gguf', async () => {
       const response = await this.fetch('pocket.gguf')
       if (!response.ok) throw new Error('There is no pocket.gguf here. Run prepare_model.py, or open a prepared file.')
@@ -65,7 +66,8 @@ export class Pocket {
       const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))
       const size = `${model.layers.length} layers, ${count(model.parameters)} parameters`
       this.at('model').textContent = `${name}: llama, ${size}, context ${count(model.context)}`
-      this.at('model-hash').textContent = Array.from(digest, (b) => b.toString(16).padStart(2, '0')).join('')
+      this.modelHash = Array.from(digest, (b) => b.toString(16).padStart(2, '0')).join('')
+      this.at('model-hash').textContent = this.modelHash
       await this.#openGpu(model)
       this.model = model
     } catch (error) {
@@ -219,19 +221,30 @@ export class Pocket {
         results.native = await bridge.generate(text, tokens, { onText, signal })
         return results.native.ids
       })
-      if (!results.native) {
-        this.#lane('relay', 'skipped', 'needs the native server')
-        return
-      }
+      const live = results.native !== undefined
+      if (!live && !await this.#useRecording(request, results)) return
       for (const [name, ids] of [['wasm', wasm], ['webgpu', webgpu]]) {
         if (!ids) continue
         results[name] = await compareReplies(prompt.length, ids, results.native)
         this.#showParity(name, results[name])
       }
-      await this.#relay(request, bridge, results, signal)
+      if (live) await this.#relay(request, bridge, results, signal)
     } finally {
       bridge?.close()
     }
+  }
+
+  /** Puts native's recorded reply in the native lane when no server gave one; false if none fits this request. */
+  async #useRecording({ text, tokens }, results) {
+    this.#lane('relay', 'skipped', 'needs the native server')
+    const native = await recordedReply(await this.recording, this.modelHash, text, tokens)
+    if (!native) return false
+    results.native = native
+    const why = this.at('native-note').textContent
+    this.#lane('native', 'recorded', `${why}, so this is the reply recorded from ${native.recordedFrom}`)
+    this.at('native-text').textContent = this.tokenizer.decode(native.ids)
+    this.at('native-hash').textContent = native.sha256
+    return true
   }
 
   /** Every K/V value, the last logits and the last FP64 results, WebGPU against WebAssembly. */
