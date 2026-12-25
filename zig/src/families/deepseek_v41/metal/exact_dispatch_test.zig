@@ -17,6 +17,7 @@ const mma = @embedFile("fp8_mma.zig");
 const forward = @embedFile("forward.zig");
 const prompt = @embedFile("prompt.zig");
 const boot = @import("boot.zig");
+const unpack = @import("xnax_unpack_test.zig");
 
 /// SHA-256 of a kernel's code lines (no `//` line) on 805796615: #11525 reordered bodies no call-site needle sees.
 fn sameAsReference(text: []const u8, want: *const [64]u8) !void {
@@ -29,9 +30,13 @@ fn sameAsReference(text: []const u8, want: *const [64]u8) !void {
     try std.testing.expectEqualStrings(want, &std.fmt.bytesToHex(h.finalResult(), .lower));
 }
 
-test "#11577 MXFP4/FP8: xdec, xnax and fp8_mma run 805796615's kernel code, byte for byte" {
+test "#11577 MXFP4/FP8: xdec, xnax and fp8_mma run 805796615's kernel code, byte for byte but xnax's proven unpack" {
     try sameAsReference(sources.dsv41.xdec, "a229f809d2179f73a93fe653da9907c68835c1772ad1a8fde7d32c4a26ef727c");
-    try sameAsReference(sources.dsv41.xnax, "47a0355f4526767b388057e6274935d312a510bcfe8daafd77174880bb60cc4f");
+    try sameAsReference(sources.dsv41.xnax, "619fd2a732a0f53f956cde85095802be4e79dd27366a0de4e55f36debcc51c91");
+    // the shift-only unpack put back to xnax_fp4_pair is 805796615's xnax again (xnax_unpack_test: the same bits)
+    const back = try std.mem.replaceOwned(u8, std.testing.allocator, sources.dsv41.xnax, unpack.shift_unpack, unpack.pair_unpack);
+    defer std.testing.allocator.free(back);
+    try sameAsReference(back, "47a0355f4526767b388057e6274935d312a510bcfe8daafd77174880bb60cc4f");
     try sameAsReference(sources.dsv41.fp8_mma, "eb912f36e5a0db70ec6c4e0163345099a37fc7635158879235db429549b68881");
     try std.testing.expect(!@hasDecl(sources.dsv41, "fp8_mma_dual"));
 }

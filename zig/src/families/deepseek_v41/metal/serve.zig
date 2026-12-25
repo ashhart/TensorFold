@@ -64,6 +64,8 @@ pub const Options = struct {
     /// DSpark's pass when the checkpoint has one (false: serial windows through the same lanes)
     drafts: bool = true,
     cache_bytes: u64 = 0,
+    /// host RAM the Engram reader holds (caches, scales, a pinned table); null: estimated from the cache setting
+    engram_ram_bytes: ?u64 = null,
     prompt: prompt.Opts = .{},
     /// prompts a chunk at a time between the other streams' rounds (serve_lanes.stepsFromEnv); false: whole prompts
     steps: bool = false,
@@ -75,6 +77,8 @@ pub const Options = struct {
     gpu_chain: bool = false,
     /// top-K GPU Markov chain width for filtered sampling (TF_DSV41_MARKOV_TOPK; 0: full-vocab; 1..256: top-K)
     markov_topk: u32 = 64,
+    /// draft trees are on (TF_DSV41_TREE, as serve_lanes reads it): one-ask chains select candidates on the GPU
+    trees: bool = false,
     /// the drafts of a pass after a window that verified fewer (0: every pass makes the config's block)
     narrow: u32 = 0,
     /// TF_DSV41_POOL_TOKENS: the slots share one pool of positions (null: `limit` positions a slot)
@@ -134,7 +138,7 @@ pub const Metal = struct {
         errdefer if (m.rp) |p| p.deinit();
         const e = parts.env;
         if (opt.drafts) if (parts.dspark) |w| {
-            m.dp = try dspark.Pass.init(a, e.device, e.queue, e.c, e.p, e.s, e.tables, parts.top, w, .{ .slots = opt.slots, .candidates = @min(candidates, e.c.vocab), .gpu_chain = opt.gpu_chain, .markov_topk = opt.markov_topk, .narrow = opt.narrow });
+            m.dp = try dspark.Pass.init(a, e.device, e.queue, e.c, e.p, e.s, e.tables, parts.top, w, .{ .slots = opt.slots, .candidates = @min(candidates, e.c.vocab), .gpu_chain = opt.gpu_chain, .markov_topk = opt.markov_topk, .trees = opt.trees, .narrow = opt.narrow });
             errdefer m.dp.?.deinit();
             m.ad = .{ .x = m.dp.?, .t = m.t };
             if (opt.early) m.early = try early_.Early.init(a, m.dp.?);
@@ -172,6 +176,7 @@ pub const Metal = struct {
             .limit = m.opt.limit,
             .world = 1,
             .prefill_step = m.opt.prompt.chunk,
+            .solo_prefill_step = m.opt.prompt.solo_chunk,
             .forward_rows = forwardRows(m.parts.env.c),
             .shape = dshape,
             .target = targetFn,
@@ -273,7 +278,7 @@ pub const Metal = struct {
         const pool_bytes: u64 = if (m.opt.pool) |p| @as(u64, p.blocks) * pool_bufs.bytesPerBlock(c) else 0;
         const default_engram: u32 = if ((mtl.ResidencySet.totalRam() orelse 0) >= 384 << 30) 16_777_216 else 4_194_304;
         const engram_cap = @min(try environment.read(u32, "TF_DSV41_ENGRAM_CACHE", default_engram), 16_777_216);
-        const engram_bytes = @as(u64, engram_cap) * 280 * @as(u64, c.engram_layers.len);
+        const engram_bytes = m.opt.engram_ram_bytes orelse @as(u64, engram_cap) * 280 * @as(u64, c.engram_layers.len);
         const wired = if (m.parts.resident) |r| r.held.bytes else 0;
         const scratch: u64 = if (m.t.pr) |p| @as(u64, p.s.buf.length()) + @as(u64, p.b.buf.length()) else 0;
         const rope: u64 = @as(u64, m.parts.env.tables.window.length()) + @as(u64, m.parts.env.tables.compressed.length());

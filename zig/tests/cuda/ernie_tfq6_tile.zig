@@ -1,4 +1,4 @@
-//! Compare the original A8 loop, prequantized inputs and the served 32-row strip on the same picks.
+//! Compare the original A8 loop, prequantized inputs and the 32-row strip on the same picks, and the served choice.
 const std = @import("std");
 const cuda = @import("cuda");
 const check = @import("check.zig");
@@ -11,9 +11,9 @@ const Plan = data.Plan;
 const width = data.dims;
 const top = data.topk;
 const passes = 9;
-const sizes = [_]usize{ 1, 4, 8, 16, 32, 256, 832, 1024, 1280, 1856, 2048 };
+const sizes = [_]usize{ 1, 4, 8, 16, 32, 48, 64, 96, 128, 192, 256, 512, 832, 1024, 1280, 1856, 2048 };
 
-const Route = enum { former, x16, strip };
+const Route = enum { former, x16, strip, served };
 const routes = [_]Route{ .former, .x16, .strip };
 
 const Fixture = struct {
@@ -34,14 +34,25 @@ const Fixture = struct {
         try b.k.moe_batch.?.fill8(0xff, s);
     }
 
-    /// Include the bucket and both prepasses. The strip uses the served eligibility check.
+    /// Include the bucket and both prepasses. `strip` runs it at any row count, `served` where launchMoe picks it.
     fn execute(b: Fixture, p: Plan, route: Route) !void {
         if (route == .former) return data.former(b.k, b.r.s, b.l, b.x, p, b.act.ptr, b.ey.ptr, false);
+        if (route == .strip) return moe.tile.run(b.k, b.r.s, b.strip, .{
+            .layer = b.l,
+            .kind = .batch_a8,
+            .take = b.n,
+            .top_k = top,
+            .mode = .swiglu_softcap,
+            .input_f32 = false,
+            .act_f32 = false,
+            .output_f32 = true,
+            .ahead = true,
+        }, b.x, width, p.ids, top, b.act.ptr, b.ey.ptr, top, 4, 25);
         try moe.launchMoe(b.k, b.r.s, b.l, b.x, width, p.ids, top, b.ey.ptr, top, b.n, top, .swiglu_softcap, 4, 25, false, true, .{
             .ptr = b.act.ptr,
             .elements = b.n * top * width,
             .fp32 = false,
-            .prompt32 = if (route == .strip) b.strip else null,
+            .prompt32 = if (route == .served) b.strip else null,
         });
     }
 
@@ -110,11 +121,11 @@ const Fixture = struct {
         const down_x = try b.snapshot(a, mem.ptr, mem.len);
         if (b.n == 65) try quantized(b, p, act, gu_x, down_x);
         try b.clear();
-        try b.execute(p, .strip);
+        try b.execute(p, .served);
         try b.compare("served bf16 act", b.act.ptr, act);
         try b.compare("served fp32 ey", b.ey.ptr, ey);
         try b.compare("served down X", mem.ptr, down_x);
-        try b.checkTiles(p, if (b.n == 2048) 32 else 16);
+        try b.checkTiles(p, if (b.n >= moe.tile.min_rows) 32 else 16);
         // Also force the tile on tails and snapshot gate's regions before down overwrites them.
         try b.clear();
         const q = try b.prep(p);
@@ -239,22 +250,14 @@ fn quantized(b: Fixture, p: Plan, act: []const u8, gu: []const u8, down: []const
     }
 }
 
-const Verdict = struct {
-    strip: usize = 0,
-    small: usize = 0,
-    shortfalls: usize = 0,
-
-    fn ok(v: Verdict) bool {
-        return v.strip == 4 and v.shortfalls == 0 and v.small == 2 * (sizes.len - 1);
-    }
-};
+/// The rounds at a row count the strip serves, and those whose median beat every 16-row sample.
+const Verdict = struct { served: usize = 0, faster: usize = 0 };
 
 fn timings(b: Fixture, ps: []const Plan, how: data.Picks, verdict: *Verdict) !void {
     var nt: [2]usize = @splat(0);
     for (ps) |p| for (&nt, p.tiles) |*n, v| {
         n.* += v;
     };
-    var outliers: u32 = 0;
     for (0..2) |round| {
         var times: [routes.len][passes]f64 = undefined;
         for (0..passes + 1) |j| {
@@ -271,21 +274,18 @@ fn timings(b: Fixture, ps: []const Plan, how: data.Picks, verdict: *Verdict) !vo
         }
         const noise = times[1][passes - 1] - times[1][0];
         const saved = 42 * (median[1] - median[2]);
-        const wide = b.n == 2048;
+        const wide = b.n >= moe.tile.min_rows;
         if (wide) {
-            verdict.strip += @intFromBool(saved >= 25);
-        } else if (saved < -42 * noise) outliers += 1;
+            verdict.served += 1;
+            verdict.faster += @intFromBool(median[2] < times[1][0]);
+        }
         std.debug.print("RESULT ernie-tfq6-a8-tile rows={d} picks={s} round={d} plans={d} samples={d} tile={d} " ++
             "live16_sum={d} live32_sum={d} former_ms={d:.6} x16_ms={d:.6} strip_ms={d:.6} " ++
-            "strip_saved42_ms={d:.6} x16_range_ms={d:.6} limit_ms=25 bytes=equal\n", .{
+            "strip_saved42_ms={d:.6} x16_range_ms={d:.6} bytes=equal\n", .{
             b.n,   @tagName(how), round + 1, ps.len,    passes,    @as(u32, if (wide) 32 else 16),
             nt[0], nt[1],         median[0], median[1], median[2], saved,
             noise,
         });
-    }
-    if (b.n != 2048) {
-        verdict.small += 1;
-        verdict.shortfalls += @intFromBool(outliers == 2);
     }
 }
 
@@ -367,10 +367,10 @@ pub fn run(gpu: check.Gpu) !void {
     for ([_]data.Picks{ .spread, .zipf }) |how| {
         for (sizes) |n| try exercise(gpu, s, &k, owned.layer, rng, &zipf, n, how, &verdict);
     }
-    std.debug.print("SUMMARY ernie-tfq6-a8-tile plans={d} bytes=equal controls=3/3 strip={d}/4 " ++
-        "short_cases={d} strip_slow={d} ok={}\n", .{
-        1 + sizes.len * 2 * data.reps, verdict.strip, verdict.small, verdict.shortfalls, verdict.ok(),
+    const ok = verdict.served > 0 and verdict.faster == verdict.served;
+    std.debug.print("SUMMARY ernie-tfq6-a8-tile plans={d} bytes=equal controls=3/3 strip_faster={d}/{d} from={d} ok={}\n", .{
+        1 + sizes.len * 2 * data.reps, verdict.faster, verdict.served, moe.tile.min_rows, ok,
     });
-    try check.expect(verdict.ok(), "served 32-row strip failed timing", .{});
+    try check.expect(ok, "the served 32-row strip failed timing", .{});
     check.pass("ernie-tfq6-a8-tile", .{});
 }

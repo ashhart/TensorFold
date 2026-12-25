@@ -5,6 +5,7 @@ const quant = @import("quant.zig");
 const st = @import("core").safetensors;
 const ngram = @import("hybrid_ngram");
 const exl3 = @import("exl3_checkpoint.zig");
+const utq_serve = @import("utq_serve.zig");
 pub const Namespace = enum {
     causal,
     conditional,
@@ -18,8 +19,8 @@ pub const Namespace = enum {
     }
 };
 pub const Shape = struct { rank: u8, dims: [3]usize = @splat(1) };
-pub const Role = enum { matrix, norm, conv, scalar_vector, embedding, integer_vector, fp8_table, bf16_table, table_scale, expert_stack };
-pub const PackedPle = enum { scaled_fp8, bf16, exl3 };
+pub const Role = enum { matrix, norm, conv, scalar_vector, embedding, integer_vector, fp8_table, bf16_table, utq_nf4_table, utq_nf4_scale, table_scale, expert_stack };
+pub const PackedPle = enum { scaled_fp8, bf16, exl3, utq_nf4_gs64 };
 pub const SharedExpert = enum { safetensors, tfp6 };
 pub const RoutedFormat = @import("safetensors_moe.zig").Format;
 pub const Want = struct {
@@ -27,6 +28,7 @@ pub const Want = struct {
     shape: Shape,
     recipe: quant.Recipe = .{},
     exl3_checkpoint: bool = false,
+    utq_checkpoint: bool = false,
     exl3_codebook: exl3.Codebook = .mul1,
     exl3_part: Exl3Part = .none,
 };
@@ -188,7 +190,7 @@ fn Walker(comptime Sink: type) type {
         fn matrix(w: *W, name: []const u8, n: usize, k: usize, role: Role) !void {
             // The pinned V2b release keeps routers and GDN a/b in BF16 beside its affine Q8 projections.
             const recipe = if (w.tfp6 and w.c.tfq_v2b and @import("tfq_release.zig").bf16(name)) quant.Recipe{} else try w.c.quant.of(name, w.p);
-            try w.sink.take(name, Want{ .role = role, .shape = .{ .rank = 2, .dims = .{ n, k, 1 } }, .recipe = recipe, .exl3_checkpoint = w.c.quant.mode == .exl3, .exl3_codebook = w.c.quant.exl3_codebook });
+            try w.sink.take(name, Want{ .role = role, .shape = .{ .rank = 2, .dims = .{ n, k, 1 } }, .recipe = recipe, .exl3_checkpoint = w.c.quant.mode == .exl3, .utq_checkpoint = w.c.quant.mode == .utq, .exl3_codebook = w.c.quant.exl3_codebook });
         }
         fn proj(w: *W, stem: []const u8, tail: []const u8, n: usize, k: usize) !void {
             var b: [256]u8 = undefined;
@@ -265,10 +267,20 @@ fn Walker(comptime Sink: type) type {
             try w.raw(pre, "ple_embedding.ngram_heads_offsets", .integer_vector, &.{heads});
             if (c.experts > 0) {
                 const shard_rows = try packedShardRows(rows, c.ngram_parts, w.p);
+                const width = c.ple_dim / heads;
+                if (w.packed_ple == .utq_nf4_gs64) {
+                    if ((width & 63) != 0) return w.p.reject("UTQ NF4 n-gram row width");
+                    for (0..c.ngram_parts) |i| {
+                        var tail: [96]u8 = undefined;
+                        try w.raw(pre, try std.fmt.bufPrint(&tail, "ple_embedding.ngram_embedding.shard_{d}.weight", .{i}), .utq_nf4_table, &.{ shard_rows, width / 2 });
+                        try w.raw(pre, try std.fmt.bufPrint(&tail, "ple_embedding.ngram_embedding.shard_{d}.weight_scale", .{i}), .utq_nf4_scale, &.{ shard_rows, width / 64 });
+                    }
+                    return;
+                }
                 const storage: Role = if (w.packed_ple == .bf16) .bf16_table else .fp8_table;
                 for (0..c.ngram_parts) |i| {
                     var tail: [96]u8 = undefined;
-                    try w.raw(pre, try std.fmt.bufPrint(&tail, "ple_embedding.ngram_embedding.shard_{d}.weight", .{i}), storage, &.{ shard_rows, c.ple_dim / heads });
+                    try w.raw(pre, try std.fmt.bufPrint(&tail, "ple_embedding.ngram_embedding.shard_{d}.weight", .{i}), storage, &.{ shard_rows, width });
                 }
                 if (w.packed_ple == .scaled_fp8) try w.raw(pre, "ple_embedding.ngram_embedding.weight_scale", .table_scale, &.{1});
                 return;
@@ -315,8 +327,15 @@ pub fn headers(name: []const u8, w: Want, map: st.Header, p: *cfg.Problem) !void
         if (w.role == .expert_stack) return if (same(e, .bf16, w.shape.dims[0..w.shape.rank])) {} else p.reject(name);
         if (w.role == .table_scale) {
             if (!same(e, .bf16, &.{1}) and !same(e, .f32, &.{}) and !same(e, .f32, &.{1})) return p.reject(name);
-        } else if (w.role == .fp8_table or w.role == .bf16_table) {
-            if (!same(e, if (w.role == .fp8_table) .f8_e4m3 else .bf16, w.shape.dims[0..w.shape.rank])) {
+        } else if (w.role == .fp8_table or w.role == .bf16_table or w.role == .utq_nf4_table or w.role == .utq_nf4_scale) {
+            const dt: st.DType = switch (w.role) {
+                .fp8_table => .f8_e4m3,
+                .bf16_table => .bf16,
+                .utq_nf4_table => .u8,
+                .utq_nf4_scale => .f16,
+                else => unreachable,
+            };
+            if (!same(e, dt, w.shape.dims[0..w.shape.rank])) {
                 return @import("moe_quant.zig").fileError(p, name, error.Qwen4MoeTableShardShape);
             }
         } else if (w.role == .integer_vector) {
@@ -328,6 +347,10 @@ pub fn headers(name: []const u8, w: Want, map: st.Header, p: *cfg.Problem) !void
     }
     const n = w.shape.dims[0];
     const k = w.shape.dims[1];
+    if (w.utq_checkpoint) {
+        if (utq_serve.isPacked(map, name)) return utq_serve.validatePackedHeader(map, name, 0, n, k, p);
+        if (utq_serve.isInt8Gs64(map, name)) return utq_serve.validateInt8Header(map, name, n, k, p);
+    }
     if (w.exl3_checkpoint and (w.exl3_part == .routed or exl3.hasMatrix(map, name))) {
         if (w.role == .embedding) return p.reject(name);
         _ = try exl3.matrixSpec(map, name, n, k, w.exl3_codebook, p);
@@ -385,6 +408,7 @@ pub fn admitLayoutK(a: std.mem.Allocator, c: *const cfg.Config, ns: Namespace, m
     defer sink.used.deinit(a);
     defer sink.projections.deinit(a);
     try walkLayoutK(c, ns, packed_ple, shared_expert, &sink, p, ngram_k);
+    if (c.quant.mode == .utq and c.experts > 0) try utq_serve.markExperts(&sink, c, ns.prefix());
     try safetensors_moe.admit(c, ns.prefix(), routed, map, &sink, p);
     try c.quant.validateUsed(sink.projections, p);
     for (map.keys()) |name| if (!sink.used.contains(name) and !unread(c, ns, name)) return p.reject(name);
@@ -397,7 +421,7 @@ fn packedPleOf(c: *const cfg.Config, ns: Namespace, map: st.Header, p: *cfg.Prob
         if (!enabled) continue;
         var buf: [256]u8 = undefined;
         const trellis_name = try std.fmt.bufPrint(&buf, "{s}layers.{d}.ple.ple_embedding.ngram_embedding.shard_0.trellis", .{ ns.prefix(), layer });
-        const packed_ple: PackedPle = if (c.quant.mode == .exl3 and map.contains(trellis_name)) .exl3 else blk: {
+        const packed_ple: PackedPle = if (c.quant.mode == .utq and utq_serve.isUtqNf4Ple(map, ns.prefix(), layer)) .utq_nf4_gs64 else if (c.quant.mode == .exl3 and map.contains(trellis_name)) .exl3 else blk: {
             const name = try std.fmt.bufPrint(&buf, "{s}layers.{d}.ple.ple_embedding.ngram_embedding.shard_0.weight", .{ ns.prefix(), layer });
             const e = map.get(name) orelse return p.reject(name);
             break :blk switch (e.dtype) {
@@ -435,6 +459,16 @@ const HeaderSink = struct {
     }
     pub fn take(s: *@This(), name: []const u8, w: Want) !void {
         try headers(name, w, s.map, s.p);
+        if (w.utq_checkpoint and w.role == .matrix) {
+            if (utq_serve.isPacked(s.map, name)) {
+                s.stats.matrices += 1;
+                return utq_serve.markPacked(s, name, 0, w.shape.dims[0], w.shape.dims[1]);
+            }
+            if (utq_serve.isInt8Gs64(s.map, name)) {
+                s.stats.matrices += 1;
+                return utq_serve.markInt8(s, name, w.shape.dims[0], w.shape.dims[1]);
+            }
+        }
         if (w.exl3_checkpoint and (w.exl3_part == .routed or exl3.hasMatrix(s.map, name))) {
             var buf: [320]u8 = undefined;
             s.stats.matrices += 1;

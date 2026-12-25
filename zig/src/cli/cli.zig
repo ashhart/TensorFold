@@ -15,6 +15,7 @@ const journal_log = @import("journal_log.zig");
 const setup_agents = @import("setup_agents.zig");
 const tune = @import("tune.zig");
 const verify = @import("verify.zig");
+const prove = @import("prove.zig");
 const bench = @import("bench.zig");
 const lora_merge = @import("core").lora_merge;
 /// The checkpoints `models` lists, sized, for `tensorfold device`.
@@ -34,6 +35,8 @@ pub const cluster_wizard = @import("cluster_wizard.zig");
 pub const cluster_state_store = @import("cluster_state_store.zig");
 pub const cluster_wizard_transport = @import("cluster_wizard_transport.zig");
 pub const cluster_cmd = @import("cluster_cmd.zig");
+pub const settings_hive = @import("settings_hive.zig");
+pub const session_cmd = @import("session_cmd.zig");
 pub const interactive_picker = @import("interactive_picker.zig");
 pub const refusal_hints = @import("refusal_hints.zig");
 pub const cli_hints = @import("cli_hints.zig");
@@ -67,12 +70,15 @@ const usage =
     \\       tensorfold tune --catalog|--show|--reset|--verify-profile PATH [--json]
     \\       tensorfold verify --model MODEL [--url URL] [--checks LIST] [--out PATH] [--json]
     \\       tensorfold verify --check-seal FILE.json [--json]
+    \\       tensorfold prove keygen|sign|verify ...   (Ed25519 parity receipts from verify seals; prove --help)
     \\       tensorfold bench [--url URL] [--suite NAME] [--concurrency LIST] [--prompt-tokens LIST] [--max-tokens N] [--out PATH] [--markdown PATH] [--json]
     \\       tensorfold doctor [--json] [--port PORT] [--cache-dir DIR] [--spill-dir DIR]
     \\       tensorfold update [--check] [--version VER] [--allow-prerelease] [--base-url URL] [--json]
     \\       tensorfold cluster init [--name NAME] [--host HOST] [--iface IFACE] [--port PORT] [--transport auto|usb4|rdma|tcp] [--ttl SEC] [--state-file PATH] [--listen] [--json]
     \\       tensorfold cluster join <token-or-uri> [--iface IFACE] [--state-file PATH] [--dry-run] [--json]
     \\       tensorfold cluster status [--state-file PATH] [--json]
+    \\       tensorfold settings hive <status|contribute|fetch|sync|off|interval|help> [--json]
+    \\       tensorfold session <freeze|thaw|fork|control|verify> [flags]
     \\
 ;
 
@@ -87,11 +93,12 @@ pub fn wants(args: []const []const u8) bool {
     const cmd = args[0];
     if (std.mem.eql(u8, cmd, "run")) return !run_cmd.isLowLevelRunnerArgs(args[1..]);
     if (std.mem.eql(u8, cmd, "cluster")) return cluster_cmd.wantsWizard(args);
-    return std.mem.eql(u8, cmd, "models") or std.mem.eql(u8, cmd, "info") or std.mem.eql(u8, cmd, "pull") or std.mem.eql(u8, cmd, "merge") or std.mem.eql(u8, cmd, "plan") or std.mem.eql(u8, cmd, "fit") or std.mem.eql(u8, cmd, "rm") or std.mem.eql(u8, cmd, "tfq3") or std.mem.eql(u8, cmd, "exl3") or std.mem.eql(u8, cmd, "log") or std.mem.eql(u8, cmd, "setup") or std.mem.eql(u8, cmd, "tune") or std.mem.eql(u8, cmd, "verify") or std.mem.eql(u8, cmd, "bench") or std.mem.eql(u8, cmd, "doctor") or std.mem.eql(u8, cmd, "update");
+    return std.mem.eql(u8, cmd, "models") or std.mem.eql(u8, cmd, "info") or std.mem.eql(u8, cmd, "pull") or std.mem.eql(u8, cmd, "merge") or std.mem.eql(u8, cmd, "plan") or std.mem.eql(u8, cmd, "fit") or std.mem.eql(u8, cmd, "rm") or std.mem.eql(u8, cmd, "tfq3") or std.mem.eql(u8, cmd, "exl3") or std.mem.eql(u8, cmd, "log") or std.mem.eql(u8, cmd, "setup") or std.mem.eql(u8, cmd, "tune") or std.mem.eql(u8, cmd, "verify") or std.mem.eql(u8, cmd, "prove") or std.mem.eql(u8, cmd, "bench") or std.mem.eql(u8, cmd, "doctor") or std.mem.eql(u8, cmd, "update") or std.mem.eql(u8, cmd, "settings") or std.mem.eql(u8, cmd, "session");
 }
 
 /// Runs a checkpoint subcommand; `argv` is argv[1..] as in cluster.cli.main.
 pub fn main(init: std.process.Init, argv: []const [:0]const u8) !u8 {
+    if (argv.len >= 1 and std.mem.eql(u8, argv[0], "settings")) return settings_hive.runInit(init, argv[1..]);
     const a = init.arena.allocator();
     var out_buf: [64 << 10]u8 = undefined;
     var err_buf: [4 << 10]u8 = undefined;
@@ -186,6 +193,7 @@ pub fn dispatch(
     if (std.mem.eql(u8, args[0], "verify")) {
         return verify.run(a, io, out, err, env, args[1..]);
     }
+    if (std.mem.eql(u8, args[0], "prove")) return prove.run(a, io, out, err, args[1..]);
     if (std.mem.eql(u8, args[0], "bench")) {
         return bench.run(a, io, out, err, env, args[1..]);
     }
@@ -228,6 +236,12 @@ pub fn dispatch(
     if (std.mem.eql(u8, args[0], "cluster")) {
         return cluster_cmd.run(a, io, out, err, env, args[1..]);
     }
+    if (std.mem.eql(u8, args[0], "settings")) {
+        return settings_hive.runWithWriters(a, io, env, args[1..], out, err);
+    }
+    if (std.mem.eql(u8, args[0], "session")) {
+        return session_cmd.run(gpa, io, out, err, args[1..]);
+    }
     const info_start = if (args.len >= 2) info.parseStart(args[2..]) else null;
     if (info_start == null) {
         try err.writeAll(usage);
@@ -248,6 +262,7 @@ test "wants only the checkpoint subcommands" {
     try std.testing.expect(wants(&.{ "setup", "claude-code" }));
     try std.testing.expect(wants(&.{"tune"}) and wants(&.{ "tune", "--catalog" }));
     try std.testing.expect(wants(&.{"verify"}) and wants(&.{ "verify", "--model", "demo" }));
+    try std.testing.expect(wants(&.{"prove"}) and wants(&.{ "prove", "verify", "receipt.json" }));
     try std.testing.expect(wants(&.{"bench"}) and wants(&.{ "bench", "--url", "http://127.0.0.1:8080" }));
     try std.testing.expect(wants(&.{ "fit", "Org/Flash", "--json" }));
     try std.testing.expect(wants(&.{"run"}) and wants(&.{ "run", "qwen4-35b", "--serve" }));

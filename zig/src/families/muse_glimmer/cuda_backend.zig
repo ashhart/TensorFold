@@ -14,6 +14,7 @@ const Stream = lanes.Stream;
 
 pub const max_window: usize = 128;
 pub const max_draft_held: usize = 16;
+pub const pattern_rows: u32 = 64;
 pub const prompt_rows: usize = 1024;
 pub const round_rows: usize = 128;
 pub const max_streams_cap: usize = 64;
@@ -83,7 +84,7 @@ pub const MuseGlimmer = struct {
         }
         const host_logits = try gpa.alloc(f32, vocab);
         errdefer gpa.free(host_logits);
-        var topk: ?topk_mod.TopkSampler = if (engine.q4_ops != null) topk_mod.TopkSampler.init(gpa, d, engine.ops, @min(max_window, engine.max_logit_rows), vocab) catch null else null;
+        var topk: ?topk_mod.TopkSampler = if (engine.q4_ops != null) topk_mod.TopkSampler.init(gpa, d, engine.ops, @min(max_window, engine.logit_cap_rows), vocab) catch null else null;
         errdefer if (topk) |*t| t.deinit();
         const snap_stage = if (engine.q4_ops != null) cuda.HostBuffer.alloc(d, snap_stage_bytes) catch null else null;
         return .{ .gpa = gpa, .d = d, .engine = engine, .free_slots = free_slots, .slot_logits = slot_logits, .slot_snap_id = slot_snap_id, .slot_snap_at = slot_snap_at, .snap_stage = snap_stage, .topk = topk, .host_logits = host_logits };
@@ -151,6 +152,8 @@ pub const MuseGlimmer = struct {
             m.drafts = B - 1;
             m.mtp_step_ms = 0.02;
             m.window_costs = if (win_cap > B) &tree_mod.df_window_costs else tree_mod.df_window_costs[0..@min(B, win_cap)];
+            // On INT4 a whole 64-row window costs less a token than 16 rows, a 32-row one more (df_window_costs).
+            if (x.engine.w.q4 != null and win_cap >= pattern_rows) m.pattern_rows = pattern_rows;
             m.draft_prior = tree_mod.df_prior[0..@min(B - 1, tree_mod.df_prior.len)];
         }
         return m;
@@ -360,7 +363,7 @@ pub const MuseGlimmer = struct {
         return x.runChunk(s, l, max_rows);
     }
 
-    fn drawToken(x: *MuseGlimmer, s: *const Stream, logits_ptr: u64, pick: fwd.Pick, position: u64, mask: []const u32) !u32 {
+    pub fn drawToken(x: *MuseGlimmer, s: *const Stream, logits_ptr: u64, pick: fwd.Pick, position: u64, mask: []const u32) !u32 {
         if (pick.nonfinite) return error.NonFiniteLogits;
         if (mask.len == 0) {
             const smp = s.sampling orelse return pick.token;
@@ -482,34 +485,7 @@ pub const MuseGlimmer = struct {
 
         var picks: [round_rows]fwd.Pick = undefined;
         try x.engine.readPicks(picks[0..total]);
-        const wrote_taps = x.engine.drafter != null and total <= x.engine.drafter.?.max_ctx_rows;
-        const vocab = x.engine.w.config.vocab;
-        const row_bytes: u64 = @as(u64, vocab) * @sizeOf(f32);
-        const mask_words: usize = (vocab + 31) / 32;
-        var at: usize = 0;
-        for (windows, out, 0..) |w, o, wi| {
-            const l = x.lanes_map.getPtr(w.stream).?;
-            l.last_wrote_taps = wrote_taps;
-            const n = l.rows.items.len;
-            const win_logits = x.engine.sc.logits + @as(u64, at) * row_bytes;
-            if (w.masks.len == 0) if (x.topk) |*tk| if (w.stream.sampling) |smp| if (tk.canUse(smp, n)) {
-                const pre = prelaunched_w0 and wi == 0;
-                if (!pre) try tk.launch(x.engine.s, win_logits, n, smp);
-                try tk.finishBatch(x.engine.s, smp, n, picks[at..][0..n], w.positions, o.sampled[0..n], !pre);
-                @memcpy(o.drafts[0 .. n - 1], l.rows.items[1..]);
-                l.len = l.base + @as(u64, n);
-                at += n;
-                continue;
-            };
-            for (0..n) |r| {
-                const lp = win_logits + @as(u64, r) * row_bytes;
-                const mask = if (w.masks.len >= (r + 1) * mask_words) w.masks[r * mask_words ..][0..mask_words] else &.{};
-                o.sampled[r] = try x.drawToken(w.stream, lp, picks[at + r], w.positions[r], mask);
-            }
-            @memcpy(o.drafts[0 .. n - 1], l.rows.items[1..]);
-            l.len = l.base + @as(u64, n);
-            at += n;
-        }
+        try @import("cuda_q4_forward.zig").finishVerifyDraws(x, windows, out, picks[0..total], total, prelaunched_w0);
     }
 
     fn applyKept(x: *MuseGlimmer, l: *Lane, path: []const u32) !void {

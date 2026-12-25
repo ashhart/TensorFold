@@ -147,6 +147,7 @@ pub const usage =
     \\  ernie5_5-drafted          ERNIE 5.5's bundled DSpark through the lane core: drafted equals plain, greedy and sampled, alone and four together
     \\  ernie5_5-tp <ckpt> <rank> <world>  a release cut by layers: greedy and sampled draws, unsplit and on two virtual ranks (world 1) or the real split (world 2: NCCL_COMM_ID, TF_RANK_SECRET_FILE), logits byte for byte
     \\  ernie5_5-l2pf <ckpt> <rank> <world>  verify the L2 table, per-call launches, joins, logits and state on a layer cut (world 1 simulates two ranks, world 2 uses NCCL)
+    \\  ernie5_5-batch <ckpt> <rank> <world>  MXFP4 or TFQ v6 A8 cut, verify rows alone and together on virtual or real ranks
     \\  projection-f32            FP32 projection outputs against FP64, rounding and row/reduction invariance
     \\  mxfp8                     MXFP8 strided projections against FP64 and row-count invariance
     \\  quant-ref                 FP8 and NVFP4 projections and experts against float64 references (synthetic)
@@ -222,6 +223,7 @@ pub const usage =
     \\  qwen-pdl-stress           int8 prompt -> head norms -> FP8 RoPE: fixed PDL launches == all-plain bytes on GB10
     \\  qwen-table                qwen35's gdn_pre, conv_commit, gdn_chain, tf_q35k_conv: _table on pieces == main's, red controls
     \\  rope-yarn                 YaRN rope in tf_q35_rope, tf_q35_rope8 and tf_q36m_norm_rope against float64, to 1M
+    \\  glm-loop-mla              GLM-5.4 looped MLA against its lane model: batch vs rows alone, chunk vs decode, controls red
     \\  kernel-contract-limits DIR   each registered launch against release SMs or sm_110 in DIR's fatbins
     \\  pocket-contract           Nemotron's pocket kernels (learned neurons) through gates 1-4, controls red
     \\  flashnext-modelopt-contract  Flash Next NVFP4's BF16 dense and FP8 MTP-expert downs through gates 1-4
@@ -255,7 +257,7 @@ pub const usage =
     \\  glm-split-check <ckpt> <dc.json> <rank> <world> <idfile>  prompt chunks with their indexer rows split across ranks against whole twins, byte for byte
     \\  glm-cap-check <ckpt> <dc.json> <rank> <world> <idfile>  full GLM-5.3's capped prompt steps against cold passes, state bytes but the index rings
     \\  glm-solo-check <ckpt> <dc.json> <rank> <world> <idfile>  solo prompt passes against twins a chunk a step, logits and states byte for byte
-    \\  glm-multifill-check <ckpt> <rank> <world> <idfile>  TF_GLM_MULTI_FILL: batched resumed prompt pieces against solo chunk fills, logits byte for byte
+    \\  glm-multifill-check <ckpt> <rank> <world> <idfile> [drafter-dir]  TF_GLM_MULTI_FILL: batched resumed prompt pieces against solo chunk fills, logits byte for byte; with a DFlash2 folder, also the kept ring origin at a mark
     \\  glm-tap-split-check <ckpt> <drafter> <rank> <world> <idfile>  DFlash2 prompt taps: split and ring retained taps against gather, byte for byte, every rank
     \\  glm-paged-check <ckpt> <rank> <world> <idfile>  a paged stream (pages out of order, NaN first) against a whole-window twin
     \\  glm-graph-check <ckpt> <rank> <world>  TF_GLM_GRAPHS' lone and shared windows against eager twins; ranks meet
@@ -286,7 +288,8 @@ pub const usage =
     \\  kolibri-pages MODEL TEXT N  Kolibri-1: full layers in pool pages == linear caches, replies and logits
     \\  kolibri-greedy MODEL PROMPTS N OUT  Kolibri-1 greedy from each prompt (JSON id lists): ids and top-2 margins
     \\  kolibri-logits MODEL IDS OUT [PROMPTS]  Kolibri-1's teacher-forced fp32 logits of 2,048 prompt rows; each prompt's last
-    \\  glm-synth <dir> [fp8pb|local]  a synthetic GLM-5.3-Flash checkpoint (2 layers, 16 experts) and its dc.json for the lane checks
+    \\  glm-synth <dir> [fp8pb|local|mxfp8|mxfp8-wide]  a synthetic GLM-5.3-Flash checkpoint (2 layers, 16 experts) and its dc.json for the lane checks
+    \\  glm-twin-check <ckpt> <ckpt>  the same prompts through two checkpoints of the same values in two formats: how far the logits stand apart
     \\  glm-loader-gate <ckpt>   every rank's uploads at TP 1, 2 and 3 against the checkpoint cut on the host, byte for byte
     \\  glm-fp8g-shares          block-FP8 TP shares packed as GLM's loader packs them, on the lane, against FP64 of the cut
     \\  aot-fallback <dir>        a launch's 1 from the runtime-parameter variant: the folded variant's bits (#1003)

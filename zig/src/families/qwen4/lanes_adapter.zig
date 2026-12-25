@@ -73,7 +73,8 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
             return (comptime @hasField(D, "coupled_verify")) and l.d.coupled_verify;
         }
         pub fn facts(l: *const Self) L.Model {
-            return .{ .exact_width = @intCast(l.e.o.window), .hidden_rows = true, .batch_rows = @intCast(l.e.plan.rows), .max_streams = @intCast(l.lanes.len), .streams_exact = l.lanes.len > 1, .copy_drafts = true };
+            const shared = if (E.Gpu.kind == .cuda) @import("native_admission.zig").verifyRows(l.e.o) catch unreachable else l.e.plan.rows;
+            return .{ .exact_width = @intCast(l.e.o.window), .hidden_rows = true, .batch_rows = @intCast(shared), .max_streams = @intCast(l.lanes.len), .streams_exact = l.lanes.len > 1, .copy_drafts = true };
         }
         pub fn backend(l: *Self) be.Backend {
             const plain: *const be.Backend.VTable = &.{ .prefill = prefill, .readout_finish = finishReadout, .prefill_step = step, .cancel_prefill = cancelPrefill, .first = first, .first_masked = firstMasked, .queue = queue, .read = read, .verify = verify, .keep = keep, .draft = draft, .release = release, .reports_fill = true, .prepare_features = prepareFeatures, .features = features };
@@ -225,6 +226,16 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
             if (s.readout) |spec| {
                 const j = l.joint orelse return error.ReadoutsUnsupported;
                 if (lane.decision == null) lane.decision = try j.open(j.ptr, spec, s.prompt(), lane.slot.?.state.vision, &lane.borrowed_rows);
+                // The complete record drives its own recurrence tiles independently of prefix-cache cuts.
+                const clef = @import("metal_clef.zig");
+                if (comptime clef.tiled and @hasDecl(E.Gpu, "has_clef") and E.Gpu.has_clef) {
+                    if (l.e.o.prefill_window == clef.tile_rows and lane.borrowed_rows == null) {
+                        try @import("metal_clef_record.zig").forward(l.e, &lane.slot.?.state, s, j, lane.decision.?);
+                        lane.filled = s.prompt_len;
+                        s.fill_at.store(@intCast(lane.filled), .release);
+                        return true;
+                    }
+                }
             }
             const count = end - lane.filled;
             var decision_rows: ?E.Tensor = null;
@@ -328,6 +339,9 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
                 l.pens.clear();
                 try l.pens.stageOne(l.a, s, lane.slot.?.state.pos, value, 0);
             }
+            const utq_scoped = E.Gpu.kind == .cuda and @hasDecl(E.Gpu, "setUtqVerify");
+            if (utq_scoped) l.e.gpu.setUtqVerify(true);
+            defer if (utq_scoped) l.e.gpu.setUtqVerify(false);
             if (comptime @hasField(D, "output")) {
                 if (comptime E.Gpu.kind == .cuda and @hasDecl(E.Gpu, "has_decode_graph") and E.Gpu.has_decode_graph) {
                     if (!use_coupled and isGreedy(lane.stream.?.sampling) and l.pens.len() == 0) {
@@ -403,6 +417,9 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
                 segments[i] = .{ .state = &lane.slot.?.state, .tokens = tokens[count..][0..n] };
                 count += n;
             }
+            const utq_scoped = E.Gpu.kind == .cuda and @hasDecl(E.Gpu, "setUtqVerify");
+            if (utq_scoped) l.e.gpu.setUtqVerify(true);
+            defer if (utq_scoped) l.e.gpu.setUtqVerify(false);
             if (comptime @hasDecl(D, "drawCoupledVerify") and @hasDecl(D, "readVerifyResults") and @hasField(D, "coupled_verify")) {
                 if (l.d.coupled_verify) {
                     l.coupled_pens.clear();

@@ -152,6 +152,7 @@ pub fn main(init: std.process.Init) !void {
     var skip_serial = false;
     var oracle_only = false;
     var do_profile = false;
+    var check_wide_exact = false;
 
     var pos_idx: usize = 0;
     while (args_it.next()) |arg| {
@@ -169,6 +170,8 @@ pub fn main(init: std.process.Init) !void {
             oracle_only = true;
         } else if (std.mem.eql(u8, arg, "--profile")) {
             do_profile = true;
+        } else if (std.mem.eql(u8, arg, "--check-wide-exact")) {
+            check_wide_exact = true;
         } else {
             switch (pos_idx) {
                 0 => model_dir = arg,
@@ -185,6 +188,7 @@ pub fn main(init: std.process.Init) !void {
     defer drv.close();
     var ctx = try cuda.Context.init(&drv, 0);
     defer ctx.deinit();
+    if (check_wide_exact) return @import("cuda_wide_exact.zig").run(a, io, &drv, model_dir, draft_dir);
     var stream = try cuda.Stream.init(&drv, false);
     defer stream.deinit();
 

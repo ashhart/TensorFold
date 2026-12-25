@@ -1,4 +1,4 @@
-//! EXL3's tile candidate on CUDA: codebooks and tiles bit for bit against core/exl3_format.zig, FP64 bounds, rows.
+//! EXL3's tile candidate on CUDA: codebooks by the quant contract, tiles by exl3_format, FP64 bounds, rows.
 const std = @import("std");
 const cuda = @import("cuda");
 const core = @import("core");
@@ -99,9 +99,14 @@ fn codebooks(gpu: Gpu, k: *const E.Kernels, s: cuda.Stream) !void {
         try k.codebook(s, c, out);
         try s.synchronize();
         try rig.get(out, std.mem.sliceAsBytes(got));
-        for (got, 0..) |g, i| try check.expect(g == @as(u16, @bitCast(fmt.codebookValue(refBook(c), @intCast(i)))), "exl3 {t} state {d}", .{ c, i });
+        const book: core.contract.quant.exl3.Book = switch (c) {
+            .inst3 => .inst3,
+            .mcg => .mcg,
+            .mul1 => .mul1,
+        };
+        for (got, 0..) |g, i| try check.expect(g == core.contract.quant.exl3.word(book, @intCast(i)), "exl3 {t} state {d}", .{ c, i });
     }
-    check.pass("3 codebooks x 65536 states: the GPU's fp16 weights equal exl3_format.codebookValue bit for bit", .{});
+    check.pass("3 codebooks x 65536 states: the GPU's fp16 weights equal the quant contract's bit for bit", .{});
 }
 
 fn tiles(gpu: Gpu, k: *const E.Kernels, s: cuda.Stream) !void {

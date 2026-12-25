@@ -322,6 +322,30 @@ test "Metal launch map: the three EXL3 multi-row walk kernels are mapped on M3 a
     try std.testing.expectEqual(@as(usize, 3), count);
 }
 
+test "Metal launch map: Ozaki-II dense launches are M5-only and small-row launches are Metal 3.2" {
+    var dense_count: usize = 0;
+    var small_count: usize = 0;
+    for (registry.all_metal) |d| {
+        if (std.mem.startsWith(u8, d.name, "dsv41 exl3 ozaki dense ")) {
+            dense_count += 1;
+            try launches.requireMapped(d);
+            try std.testing.expectEqual(d.threads, d.reserved);
+            try std.testing.expect(!d.offline);
+            try std.testing.expect(!launches.supported(.{ .units = false }, d));
+            try std.testing.expect(launches.supported(.{ .units = true }, d));
+        } else if (std.mem.startsWith(u8, d.name, "dsv41 exl3 ozaki small ")) {
+            small_count += 1;
+            try launches.requireMapped(d);
+            try std.testing.expectEqual(d.threads, d.reserved);
+            try std.testing.expect(d.offline);
+            try std.testing.expect(launches.supported(.{ .units = false }, d));
+            try std.testing.expect(launches.supported(.{ .units = true }, d));
+        }
+    }
+    try std.testing.expectEqual(@as(usize, 9), dense_count);
+    try std.testing.expectEqual(@as(usize, 16), small_count);
+}
+
 test "Metal launch map: the opt-in EXL3 TensorOps prefill launches are M5-only and mapped" {
     var count: usize = 0;
     for (registry.all_metal) |d| {
@@ -334,6 +358,21 @@ test "Metal launch map: the opt-in EXL3 TensorOps prefill launches are M5-only a
         try std.testing.expect(launches.supported(.{ .units = true }, d));
     }
     try std.testing.expectEqual(@as(usize, 49), count);
+}
+
+test "Metal launch map: the opt-in TF_DSV41_EXL3_EXACT launches are mapped, the tensor-unit nine M5-only" {
+    var count: usize = 0;
+    for (registry.all_metal) |d| {
+        if (!std.mem.startsWith(u8, d.name, "dsv41 exl3 exact ")) continue;
+        count += 1;
+        try launches.requireMapped(d);
+        try std.testing.expectEqual(d.threads, d.reserved);
+        const units = std.mem.startsWith(u8, d.name, "dsv41 exl3 exact units ");
+        try std.testing.expectEqual(!units, d.offline);
+        try std.testing.expectEqual(!units, launches.supported(.{ .units = false }, d));
+        try std.testing.expect(launches.supported(.{ .units = true }, d));
+    }
+    try std.testing.expectEqual(@as(usize, 11), count);
 }
 
 test "Metal launch map: DeepSeek-V4.1 NAX attention launches are M5-only and mapped" {

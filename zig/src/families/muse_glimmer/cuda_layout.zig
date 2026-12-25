@@ -8,6 +8,12 @@ pub const kv_align: u64 = 256;
 pub const default_safety_reserve: u64 = 1 << 30;
 pub const default_workspace_bytes: usize = 32 << 20;
 pub const max_logit_rows: usize = 128;
+pub const logit_tile_rows: usize = 16;
+
+pub fn logitBufferRows(cfg: *const Config, max_batch_rows: usize) usize {
+    const cap = if (cfg.quant == .fractional_q4) logit_tile_rows else max_logit_rows;
+    return @min(max_batch_rows, cap);
+}
 
 pub const TensorEntry = struct {
     name: []const u8,
@@ -235,7 +241,7 @@ pub fn scratchBytes(cfg: *const Config, max_batch_rows: usize) !u64 {
     const kv_proj = try std.math.mul(u64, try std.math.mul(u64, rows, kv_dim), try std.math.mul(u64, elem, 2));
     const mlp_bufs = try std.math.mul(u64, try std.math.mul(u64, rows, inter), try std.math.mul(u64, elem, 3));
     const logits_rows: u64 = @min(rows, max_logit_rows);
-    const logits_buf_rows: u64 = if (cfg.quant == .exl3) try alignUpChecked(logits_rows, 16) else logits_rows;
+    const logits_buf_rows: u64 = if (cfg.quant == .exl3) try alignUpChecked(logits_rows, 16) else logitBufferRows(cfg, max_batch_rows);
     const logits_f32 = try std.math.mul(u64, try std.math.mul(u64, logits_buf_rows, cfg.vocab), 4);
     const picks = try std.math.mul(u64, logits_rows, 8);
     var sum: u64 = 0;

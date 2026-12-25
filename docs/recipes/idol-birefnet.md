@@ -162,8 +162,8 @@ End to end against the SDK's `IdolPipeline.__call__` on MPS:
 
 Our `preprocessed.png` differs from the SDK's preprocessed image in 2 pixels by at most 1 on each photo.
 
-The PLYs, as in [Quality](#quality). The NN columns are against the SDK's PLY of the same photo; the sampled baseline
-is 0.00922 for the opaque photo and 0.00896 for the webp.
+The PLYs, as in [Quality](idol-generate.md#quality). The NN columns are against the SDK's PLY of the same photo; the
+sampled baseline is 0.00922 for the opaque photo and 0.00896 for the webp.
 
 | run | xyz std | opacity mean (q50) | NN, sampled | NN, all points | sample cosine |
 | --- | --- | --- | ---: | ---: | ---: |

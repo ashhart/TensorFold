@@ -132,4 +132,58 @@ pub fn wire(b: *std.Build, parent: *std.Build.Step) void {
         conf_run.setCwd(b.path("."));
         step.dependOn(&conf_run.step);
     }
+
+    const plan_step = b.step("test-utq-plan", "UTQ backend-independent checkpoint tensor plan and budget tests");
+    parent.dependOn(plan_step);
+    for ([_]std.builtin.OptimizeMode{ .Debug, .ReleaseFast }) |mode| {
+        const utq_mod = b.createModule(.{
+            .root_source_file = b.path("zig/src/core/utq/utq.zig"),
+            .target = b.graph.host,
+            .optimize = mode,
+        });
+        const plan_test_mod = b.createModule(.{
+            .root_source_file = b.path("zig/tests/utq_plan_test.zig"),
+            .target = b.graph.host,
+            .optimize = mode,
+            .imports = &.{.{ .name = "utq_format", .module = utq_mod }},
+        });
+        const plan_run = b.addRunArtifact(b.addTest(.{ .root_module = plan_test_mod }));
+        inline for (tracked_fixtures) |f| plan_run.addFileInput(b.path(fixture_dir ++ "/" ++ f));
+        plan_run.setCwd(b.path("."));
+        plan_step.dependOn(&plan_run.step);
+    }
+
+    const q4_step = b.step("test-qwen4-utq-admission", "Qwen4 UTQ CPU admission, role/shape checks, competing markers, and budgets");
+    parent.dependOn(q4_step);
+    const utq_core_shim = b.addWriteFiles().add("utq_core_shim.zig", "pub const utq = @import(\"utq_format\");\n");
+    for ([_]std.builtin.OptimizeMode{ .Debug, .ReleaseFast }) |mode| {
+        const utq_mod = b.createModule(.{
+            .root_source_file = b.path("zig/src/core/utq/utq.zig"),
+            .target = b.graph.host,
+            .optimize = mode,
+        });
+        const core_shim = b.createModule(.{
+            .root_source_file = utq_core_shim,
+            .target = b.graph.host,
+            .optimize = mode,
+            .imports = &.{.{ .name = "utq_format", .module = utq_mod }},
+        });
+        const q4_plan_mod = b.createModule(.{
+            .root_source_file = b.path("zig/src/families/qwen4/utq_plan.zig"),
+            .target = b.graph.host,
+            .optimize = mode,
+            .imports = &.{.{ .name = "core", .module = core_shim }},
+        });
+        const q4_test_mod = b.createModule(.{
+            .root_source_file = b.path("zig/tests/qwen4_utq_admission_test.zig"),
+            .target = b.graph.host,
+            .optimize = mode,
+            .imports = &.{
+                .{ .name = "core", .module = core_shim },
+                .{ .name = "qwen4_utq_plan", .module = q4_plan_mod },
+            },
+        });
+        const q4_run = b.addRunArtifact(b.addTest(.{ .root_module = q4_test_mod }));
+        q4_step.dependOn(&q4_run.step);
+    }
 }

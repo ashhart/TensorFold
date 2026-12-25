@@ -8,6 +8,11 @@ pub const Span = struct { at: u32 = 0, rows: u32 = 0, bytes: u64 = 0 };
 pub const budget: u64 = 12 << 20;
 const max_sources = 16;
 
+/// Whether an unset TF_ERNIE55_L2PF prefetches on a GPU of capability `cap`: a GB10's (sm_121) alone.
+pub fn byDefault(cap: usize) bool {
+    return cap == 121;
+}
+
 pub const Rank = struct {
     world: usize,
     index: usize,

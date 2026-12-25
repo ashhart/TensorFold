@@ -1,6 +1,9 @@
 //! bf16 rounding of float64 values, for float64 references of kernels that round to bf16 between their steps.
 const std = @import("std");
 
+// The engine and the kernel contract share one module owner for the FP64 GELU reference.
+pub const erf = @import("erf_ref.zig").erf;
+
 /// v to the nearest bf16, ties to even, in one rounding (not through fp32); NaN and infinities pass, overflow is Inf.
 pub fn bf16(v: f64) f64 {
     if (!std.math.isFinite(v) or v == 0) return v;

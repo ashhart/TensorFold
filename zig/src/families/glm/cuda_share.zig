@@ -95,6 +95,20 @@ pub const Owner = struct {
     }
 };
 
+/// The pool pages a kept state holds itself, for a fork to hold too: none unless TF_GLM_REQUEST_STARTS is on.
+pub fn statePages(ptr: *anyopaque, saved: *anyopaque) []const u32 {
+    const e: *engine.Engine = @ptrCast(@alignCast(ptr));
+    const k: *engine.Kept = @ptrCast(@alignCast(saved));
+    return refs.own(e, k.id);
+}
+
+/// The radix entry owns these actual prefix pages even when its canonical path names different ones.
+pub fn stateReclaimable(ptr: *anyopaque, saved: *anyopaque) bool {
+    const e: *engine.Engine = @ptrCast(@alignCast(ptr));
+    const k: *engine.Kept = @ptrCast(@alignCast(saved));
+    return refs.reclaimable(e, k.id);
+}
+
 /// Before a prompt pass: the deepest kept state's pages in `adopt` (held for the stream), the state in `owner`.
 pub fn begin(e: *engine.Engine, s: *Stream, owner: *Owner, adopt: *std.ArrayList(u32)) !kp.Plan {
     const prompts = of(e) orelse return error.NoPromptStore;

@@ -9,6 +9,7 @@ const kv = @import("kv.zig");
 const rope = @import("rope.zig");
 const ps = @import("prompt_scratch.zig");
 const fast = @import("prompt_layer_fast.zig");
+const shared = @import("prompt_shared.zig");
 
 const Ref = ctx_.Ref;
 const g = pipelines.glue;
@@ -386,7 +387,7 @@ fn moeExl3(x: *const Px, e: mtl.ComputeEncoder, m: *const weights.X3, o: u32) !v
     const sh = m.m.shared;
     if (p.tensorops_moe != null) {
         if (R >= 16 and pipelines.exl3.canTensorOpsMoE(p, m.experts, H, W, K, R)) {
-            try pipelines.exl3.gateUp(p, e, sh[0], sh[2], x.at(s.hq2, o, 2 * H), x.at(s.sact, o, 2 * W), x.at(s.sactq, o, 2 * W), R, c.swiglu_limit, s.x3);
+            try shared.gateUp(x.p, e, sh, x.at(s.hq2, o, 2 * H), x.at(s.sact, o, 2 * W), x.at(s.sactq, o, 2 * W), R, c.swiglu_limit, s.x3);
             e.barrier();
             try x.x3Proj(e, sh[1], x.at(s.sactq, o, 2 * W), x.at(s.sout, o, 2 * H), R, false);
             e.barrier();
@@ -402,7 +403,7 @@ fn moeExl3(x: *const Px, e: mtl.ComputeEncoder, m: *const weights.X3, o: u32) !v
     if (!x.expert_loop) if (p.fast) |*fp| {
         const chunk_cap = pipelines.exl3.fastMaxRows(K);
         if (pipelines.exl3.canFastExperts(m.experts, H, W, K, @min(chunk_cap, R))) {
-            try pipelines.exl3.gateUp(p, e, sh[0], sh[2], x.at(s.hq2, o, 2 * H), x.at(s.sact, o, 2 * W), x.at(s.sactq, o, 2 * W), R, c.swiglu_limit, s.x3);
+            try shared.gateUp(x.p, e, sh, x.at(s.hq2, o, 2 * H), x.at(s.sact, o, 2 * W), x.at(s.sactq, o, 2 * W), R, c.swiglu_limit, s.x3);
             e.barrier();
             try x.x3Proj(e, sh[1], x.at(s.sactq, o, 2 * W), x.at(s.sout, o, 2 * H), R, false);
             e.barrier();
@@ -418,7 +419,7 @@ fn moeExl3(x: *const Px, e: mtl.ComputeEncoder, m: *const weights.X3, o: u32) !v
     };
     try exactExpertCalls(ExactExpert{ .x = x, .e = e, .m = m }, o, x.b, .{ .rows = 0, .k = H, .n = W, .experts = c.experts, .topk = K });
     try cut(x, .experts);
-    try pipelines.exl3.gateUp(p, e, sh[0], sh[2], x.at(s.hq2, o, 2 * H), x.at(s.sact, o, 2 * W), x.at(s.sactq, o, 2 * W), R, c.swiglu_limit, s.x3);
+    try shared.gateUp(x.p, e, sh, x.at(s.hq2, o, 2 * H), x.at(s.sact, o, 2 * W), x.at(s.sactq, o, 2 * W), R, c.swiglu_limit, s.x3);
     e.barrier();
     try x.x3Proj(e, sh[1], x.at(s.sactq, o, 2 * W), x.at(s.sout, o, 2 * H), R, false);
     e.barrier();

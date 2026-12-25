@@ -14,6 +14,11 @@ pub const records = [_]M{
     .{ .name = "core glue tf_moe_plan", .threads = 1, .tg_memory = 0, .reserved = 32 },
     .{ .name = "core glue tf_moe_combine", .threads = 256, .tg_memory = 0, .reserved = 256 },
     .{ .name = "core fp4 tf_nvfp4_round", .threads = 64, .tg_memory = 0, .reserved = 64 },
+    // core/entropy_weight_decode.metal: one SIMD group a strip of rows
+    .{ .name = "core ewd tf_ewd_mxfp4_rows", .threads = 32, .tg_memory = 0, .reserved = 32 },
+    .{ .name = "core ewd tf_ewd_fp8_rows", .threads = 32, .tg_memory = 0, .reserved = 32 },
+    .{ .name = "core ewd tf_ewd_mxfp4_unpack", .threads = 32, .tg_memory = 0, .reserved = 32 },
+    .{ .name = "core ewd tf_ewd_fp8_unpack", .threads = 32, .tg_memory = 0, .reserved = 32 },
     .{ .name = "core sel tf_index_scores_rows", .threads = 64, .tg_memory = 4096, .reserved = 64 },
     .{ .name = "core sel tf_topk_rows", .threads = 256, .tg_memory = 1072, .reserved = 256 },
     .{ .name = "core sel tf_index_lists", .threads = 256, .tg_memory = 0, .reserved = 256 },

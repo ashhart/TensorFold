@@ -79,6 +79,7 @@ pub fn moduleWithImages(
             .{ .name = "core", .module = core },
             .{ .name = "core_bridge", .module = core },
             .{ .name = "lanes", .module = lanes },
+            .{ .name = "mega_dispatch", .module = @import("mega_dispatch_host.zig").shared(b, target, optimize, cuda) },
         },
     });
     m.addOptions("mg_kernel_options", opts);
@@ -206,6 +207,7 @@ pub fn bench(
         .link_libc = true,
         .imports = &.{
             .{ .name = "cuda", .module = thin_cuda },
+            .{ .name = "lanes", .module = lanes },
             .{ .name = "muse_glimmer_cuda", .module = mg },
         },
     });

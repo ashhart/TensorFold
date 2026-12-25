@@ -511,10 +511,12 @@ model card's reference `systemone` does. The native server serves it on one HIP 
 engine serves no chat, and `--tp` is refused. On every other engine the route keeps llama-server's System One request. `capabilities --json`
 lists such formats under `decisions` (`"qwen3_5": ["bf16"]`), apart from the `families` formats that serve chat.
 
-Cloudflare's Clef-2 BF16 uses the same endpoint on a single DGX Spark. Start with one CUDA lane and
-`--no-drafts`. Add `--vision` to accept inline images and videos. The encoder places the images in order,
+Cloudflare's Clef-2 BF16 uses the same endpoint on CUDA and Metal. Start with
+`--parallel 1 --context 8192 --no-drafts`. Add `--vision` to accept inline images and videos. The encoder places the images in order,
 then the videos in order, then the state. Only the state can be truncated to fit the 8,192-token record.
-See the [Clef-2 setup and checks](receipts/clef2-gb10/README.md#images-and-video-with-bf16-cuda).
+See the setup and checks for [DGX Spark](https://github.com/ashhart/TensorFold/blob/7b0a0971abb87116ce26ee764c0b53e48f1358b5/docs/receipts/clef2-gb10/README.md#images-and-video-with-bf16-cuda)
+and [Apple Silicon](clef2/metal.md). Metal matched strict FP32 CUDA. Standard cuBLAS tensor-core rounding
+changed four of 281 top choices in the pinned comparison.
 
 ```json
 {"model": "clef-flash",
@@ -550,9 +552,9 @@ The reply has `model`, `answers` keyed by question id, and `usage` with `input_t
 With `"raw": true` the reply also has `raw`: per question id, its `type`, `options` in encoding order and `probs`, the
 unrounded probabilities in the same order.
 
-A request holds at most 64 questions, 256 options in one question and 1,024 options in all. The record is at most
-16,384 tokens (or the engine's context, if smaller): a longer state keeps its first tokens, and a schema that needs
-more than that before the state returns 400. The route answers:
+A request holds at most 64 questions, 256 options in one question and 1,024 options in all. The route accepts up to
+16,384 tokens, subject to the engine's context and readout limits. Clef-2 BF16 accepts up to 8,192 tokens on CUDA
+and Metal. A longer state keeps its first tokens. If the schema and media alone exceed the limit, the route returns 400.
 
 | Status | When |
 | --- | --- |
@@ -688,9 +690,10 @@ UTF-8 sequences.
 the requested `top_logprobs`), and the entries' `bytes` joined spell `content`. With thinking on, the reasoning's
 tokens are in `logprobs.reasoning_content`; with tools, each call has an `{index, content}` group in
 `logprobs.tool_calls` with the entries of the markup the model wrote for it (not the arguments JSON the reply returns;
-a closer the server adds to a cut call has none). Thinking markers, the whitespace the text drops, a stop string and
-the text after it have no entries. A token the text shows only part of, such as one a stop string ends inside, shows
-the kept bytes in `token` and `bytes` and its id in `token_id`, with its own `logprob` and alternatives.
+a closer the server adds to a cut call has none). Thinking markers, the headers of Muse's messages and the blank lines
+that join them, the whitespace the text drops, a stop string and the text after it have no entries. A token the text
+shows only part of, such as one a stop string ends inside, shows the kept bytes in `token` and `bytes` and its id in
+`token_id`, with its own `logprob` and alternatives.
 
 A stream sends each entry with the chunk whose text completes that token, reasoning entries before the answer's first
 text; with tools offered, the entries come in one chunk before the finishing one, once the calls are parsed. The
@@ -1094,6 +1097,14 @@ back to the host before each verify, the grammar cuts the ones it rejects and dr
 closing markup), and each row's logits are masked before its draw, so drafted, `"draft": false` and concurrent replies
 are the same.
 
+Muse models write a reply as messages to recipients, so the native server's grammar covers those messages too. With
+thinking on, a structured chat reply may open with one thought (`to=self`), returned as `reasoning_content`; the
+answer's header must follow, then only the value, returned whole as `content` even when a string in it spells one of
+the model's markers. A checkpoint whose end tokens include `<|eom|>`, the marker that closes a thought, gets no thought
+there, nor before a required tool call. With `grammar_budget: true` the value starts at the reply's first token, with
+no thought. A raw `/v1/completions` prompt gets the grammar alone, as its client writes the header. A `structural_tag`
+reply (below) is free text, so it keeps every message the model writes, tool calls included.
+
 The native server also takes `response_format: {"type": "structural_tag", "structures": [...], "triggers": [...]}` on
 `/v1/chat/completions` and `/v1/completions`. The reply is free text, and each structure's `begin` string opens a region
 that must be JSON matching its `schema` and close with its `end` string. Each structure is
@@ -1296,10 +1307,11 @@ back sends the text twice, which costs prompt tokens on the next turn.
 `thinking_budget` (the native request field; absent or 0 takes `--thinking-budget`) replaces the reply's budget-th token,
 while it is still thinking, with a closing sequence, then continues the answer. The generic sequence is a newline, the
 closing think marker and a blank line; Inkling 2 uses `<|end_message|><|message_model|><|content_text|>` to close the
-thought message and open the text channel. A model that closes the block earlier is left alone. The cut depends on token
-count, so serial and drafted decoding use the same cut. The MLX engine forces the close inside its rounds; CUDA stops
-the engine at the cut and decodes on from the reply, as for a required tool call. Flash Next forces it inside its
-GPU-side rounds, on one Mac and in speed-up mode.
+thought message and open the text channel. Muse writes its thought as a message with no such close, so a budget is
+accepted and cuts nothing. A model that closes the block earlier is left alone. The cut depends on token count, so
+serial and drafted decoding use the same cut. The MLX engine forces the close inside its rounds; CUDA stops the engine
+at the cut and decodes on from the reply, as for a required tool call. Flash Next forces it inside its GPU-side
+rounds, on one Mac and in speed-up mode.
 
 With both the native request field and `--thinking-budget` absent or 0, no budget cut occurs. `max_tokens` still caps
 the whole reply, including forced close tokens: a native budget equal to it can emit only the first close token in the

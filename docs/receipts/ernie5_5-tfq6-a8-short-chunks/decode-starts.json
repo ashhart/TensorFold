@@ -1,0 +1,345 @@
+{
+ "schema": 1,
+ "what": "TP=2 on two GB10s: one-stream decode on fresh server starts, in the order they ran. plain: tools/bench_openai.py --tokens 256 --reps 3 --temperatures 0, the median of three, and one round of the standard receipt pack (tools/perf_receipt.py record-group --rounds 1); drafted: the same tool at temperatures 0 and 1.0 with --drafter",
+ "checkpoint": "Bizuayeu/ERNIE-5.5-Flash-Preview-TFQ6-Uniform4-A8@cced8660ebc62149fcdd4fd0edcd78ad8285f9a7 routed experts, the rest baidu/ERNIE-5.5-Flash-Preview@ace1100dcde7bf4eb06add6ae11ce4f43a11ddfe",
+ "base_sha": "1266a8ad112e42c1b0e622e6420737334293f8d1",
+ "head_sha": "ecf2c6ab8f840aead1e0b7e61f6c48364f3ff672",
+ "base_binary_sha256_16": "172a1d791a7d3ef0",
+ "head_binary_sha256_16": "7bdb18cca8fbdcef",
+ "plain": [
+  {
+   "start": 1,
+   "arm": "base",
+   "fibonacci_raw_tok_s": 18.742,
+   "gpu_chat_no_think_tok_s": 18.744,
+   "standard_pack_tok_s": 18.1041,
+   "startup_verify_window_ms": [
+    59.08,
+    82.6
+   ],
+   "slow_starts_set_aside_ms": [
+    [
+     70.05,
+     94.13
+    ]
+   ]
+  },
+  {
+   "start": 2,
+   "arm": "head",
+   "fibonacci_raw_tok_s": 18.688,
+   "gpu_chat_no_think_tok_s": 18.707,
+   "standard_pack_tok_s": 18.2498,
+   "startup_verify_window_ms": [
+    58.59,
+    81.36
+   ]
+  },
+  {
+   "start": 3,
+   "arm": "head",
+   "fibonacci_raw_tok_s": 18.62,
+   "gpu_chat_no_think_tok_s": 18.607,
+   "standard_pack_tok_s": 18.2668,
+   "startup_verify_window_ms": [
+    57.48,
+    81.25
+   ]
+  },
+  {
+   "start": 4,
+   "arm": "base",
+   "fibonacci_raw_tok_s": 18.692,
+   "gpu_chat_no_think_tok_s": 18.717,
+   "standard_pack_tok_s": 18.0966,
+   "startup_verify_window_ms": [
+    58.64,
+    81.49
+   ]
+  },
+  {
+   "start": 5,
+   "arm": "head",
+   "fibonacci_raw_tok_s": 18.793,
+   "gpu_chat_no_think_tok_s": 18.783,
+   "standard_pack_tok_s": 18.2939,
+   "startup_verify_window_ms": [
+    57.42,
+    82.24
+   ]
+  },
+  {
+   "start": 6,
+   "arm": "base",
+   "fibonacci_raw_tok_s": 18.683,
+   "gpu_chat_no_think_tok_s": 18.681,
+   "standard_pack_tok_s": 18.1926,
+   "startup_verify_window_ms": [
+    57.83,
+    82.48
+   ]
+  },
+  {
+   "start": 7,
+   "arm": "base",
+   "fibonacci_raw_tok_s": 18.599,
+   "gpu_chat_no_think_tok_s": 18.606,
+   "standard_pack_tok_s": 18.1039,
+   "startup_verify_window_ms": [
+    59.33,
+    81.99
+   ]
+  },
+  {
+   "start": 8,
+   "arm": "head",
+   "fibonacci_raw_tok_s": 18.538,
+   "gpu_chat_no_think_tok_s": 18.545,
+   "standard_pack_tok_s": 18.0635,
+   "startup_verify_window_ms": [
+    57.88,
+    81.21
+   ]
+  },
+  {
+   "start": 9,
+   "arm": "base",
+   "fibonacci_raw_tok_s": 18.538,
+   "gpu_chat_no_think_tok_s": 18.549,
+   "standard_pack_tok_s": 18.0724,
+   "startup_verify_window_ms": [
+    59.77,
+    82.21
+   ]
+  },
+  {
+   "start": 10,
+   "arm": "head",
+   "fibonacci_raw_tok_s": 18.67,
+   "gpu_chat_no_think_tok_s": 18.661,
+   "standard_pack_tok_s": 18.1858,
+   "startup_verify_window_ms": [
+    58.08,
+    81.64
+   ]
+  },
+  {
+   "start": 11,
+   "arm": "head",
+   "fibonacci_raw_tok_s": 18.678,
+   "gpu_chat_no_think_tok_s": 18.666,
+   "standard_pack_tok_s": 18.1734,
+   "startup_verify_window_ms": [
+    58.54,
+    82.23
+   ]
+  },
+  {
+   "start": 12,
+   "arm": "base",
+   "fibonacci_raw_tok_s": 18.66,
+   "gpu_chat_no_think_tok_s": 18.668,
+   "standard_pack_tok_s": 18.1571,
+   "startup_verify_window_ms": [
+    58.47,
+    82.82
+   ]
+  },
+  {
+   "start": 13,
+   "arm": "head",
+   "fibonacci_raw_tok_s": 18.764,
+   "gpu_chat_no_think_tok_s": 18.685,
+   "standard_pack_tok_s": 18.1862,
+   "startup_verify_window_ms": [
+    59.32,
+    82.25
+   ]
+  },
+  {
+   "start": 14,
+   "arm": "base",
+   "fibonacci_raw_tok_s": 18.631,
+   "gpu_chat_no_think_tok_s": 18.632,
+   "standard_pack_tok_s": 18.1332,
+   "startup_verify_window_ms": [
+    58.4,
+    81.73
+   ]
+  },
+  {
+   "start": 15,
+   "arm": "base",
+   "fibonacci_raw_tok_s": 18.701,
+   "gpu_chat_no_think_tok_s": 18.715,
+   "standard_pack_tok_s": 18.1378,
+   "startup_verify_window_ms": [
+    58.16,
+    82.58
+   ]
+  },
+  {
+   "start": 16,
+   "arm": "head",
+   "fibonacci_raw_tok_s": 18.706,
+   "gpu_chat_no_think_tok_s": 18.679,
+   "standard_pack_tok_s": 18.2153,
+   "startup_verify_window_ms": [
+    58.02,
+    82.09
+   ]
+  }
+ ],
+ "drafted": [
+  {
+   "start": 1,
+   "arm": "base",
+   "fibonacci_raw_greedy_tok_s": 52.171,
+   "fibonacci_raw_t1_tok_s": 41.67,
+   "gpu_chat_no_think_greedy_tok_s": 32.839,
+   "gpu_chat_no_think_t1_tok_s": 30.552,
+   "startup_verify_window_ms": [
+    58.96,
+    82.81
+   ],
+   "slow_starts_set_aside_ms": [
+    [
+     78.13,
+     97.56
+    ]
+   ]
+  },
+  {
+   "start": 2,
+   "arm": "head",
+   "fibonacci_raw_greedy_tok_s": 51.682,
+   "fibonacci_raw_t1_tok_s": 44.631,
+   "gpu_chat_no_think_greedy_tok_s": 33.284,
+   "gpu_chat_no_think_t1_tok_s": 30.466,
+   "startup_verify_window_ms": [
+    58.96,
+    81.66
+   ]
+  },
+  {
+   "start": 3,
+   "arm": "head",
+   "fibonacci_raw_greedy_tok_s": 52.187,
+   "fibonacci_raw_t1_tok_s": 41.807,
+   "gpu_chat_no_think_greedy_tok_s": 33.483,
+   "gpu_chat_no_think_t1_tok_s": 30.313,
+   "startup_verify_window_ms": [
+    58.51,
+    83.99
+   ]
+  },
+  {
+   "start": 4,
+   "arm": "base",
+   "fibonacci_raw_greedy_tok_s": 52.011,
+   "fibonacci_raw_t1_tok_s": 43.283,
+   "gpu_chat_no_think_greedy_tok_s": 33.378,
+   "gpu_chat_no_think_t1_tok_s": 30.653,
+   "startup_verify_window_ms": [
+    58.8,
+    83.3
+   ]
+  },
+  {
+   "start": 5,
+   "arm": "head",
+   "fibonacci_raw_greedy_tok_s": 51.81,
+   "fibonacci_raw_t1_tok_s": 43.227,
+   "gpu_chat_no_think_greedy_tok_s": 33.49,
+   "gpu_chat_no_think_t1_tok_s": 30.401,
+   "startup_verify_window_ms": [
+    58.96,
+    83.37
+   ]
+  },
+  {
+   "start": 6,
+   "arm": "base",
+   "fibonacci_raw_greedy_tok_s": 52.403,
+   "fibonacci_raw_t1_tok_s": 43.966,
+   "gpu_chat_no_think_greedy_tok_s": 33.409,
+   "gpu_chat_no_think_t1_tok_s": 30.524,
+   "startup_verify_window_ms": [
+    58.44,
+    82.36
+   ]
+  },
+  {
+   "start": 7,
+   "arm": "base",
+   "fibonacci_raw_greedy_tok_s": 53.65,
+   "fibonacci_raw_t1_tok_s": 45.698,
+   "gpu_chat_no_think_greedy_tok_s": 33.462,
+   "gpu_chat_no_think_t1_tok_s": 30.072,
+   "startup_verify_window_ms": [
+    58.23,
+    82.05
+   ]
+  },
+  {
+   "start": 8,
+   "arm": "head",
+   "fibonacci_raw_greedy_tok_s": 52.337,
+   "fibonacci_raw_t1_tok_s": 41.561,
+   "gpu_chat_no_think_greedy_tok_s": 33.362,
+   "gpu_chat_no_think_t1_tok_s": 30.432,
+   "startup_verify_window_ms": [
+    58.17,
+    82.06
+   ]
+  },
+  {
+   "start": 9,
+   "arm": "base",
+   "fibonacci_raw_greedy_tok_s": 52.126,
+   "fibonacci_raw_t1_tok_s": 44.726,
+   "gpu_chat_no_think_greedy_tok_s": 33.242,
+   "gpu_chat_no_think_t1_tok_s": 30.483,
+   "startup_verify_window_ms": [
+    59.21,
+    81.72
+   ]
+  },
+  {
+   "start": 10,
+   "arm": "head",
+   "fibonacci_raw_greedy_tok_s": 53.301,
+   "fibonacci_raw_t1_tok_s": 45.171,
+   "gpu_chat_no_think_greedy_tok_s": 33.194,
+   "gpu_chat_no_think_t1_tok_s": 30.108,
+   "startup_verify_window_ms": [
+    58.64,
+    81.59
+   ]
+  },
+  {
+   "start": 11,
+   "arm": "head",
+   "fibonacci_raw_greedy_tok_s": 54.391,
+   "fibonacci_raw_t1_tok_s": 43.686,
+   "gpu_chat_no_think_greedy_tok_s": 32.568,
+   "gpu_chat_no_think_t1_tok_s": 30.211,
+   "startup_verify_window_ms": [
+    58.67,
+    83.24
+   ]
+  },
+  {
+   "start": 12,
+   "arm": "base",
+   "fibonacci_raw_greedy_tok_s": 54.253,
+   "fibonacci_raw_t1_tok_s": 44.827,
+   "gpu_chat_no_think_greedy_tok_s": 33.452,
+   "gpu_chat_no_think_t1_tok_s": 30.237,
+   "startup_verify_window_ms": [
+    58.39,
+    81.66
+   ]
+  }
+ ]
+}

@@ -55,6 +55,11 @@ test "routes: unsupported shapes, switches and mixed sparse passes run eagerly" 
     // The MTP prefix still dense while the target is sparse (and the reverse): kernels differ per call, so eager.
     try t.expectEqual(long.Route.eager, long.fusedRoute(on, 2050, 4, 3, 4, 2040));
     try t.expectEqual(long.Route.eager, long.fusedRoute(on, 2046, 4, 3, 4, 2044));
+    // Straddling the parallel top-k threshold (8192): kernels differ per call, so eager.
+    try t.expectEqual(long.Route.eager, long.fusedRoute(on, 8192, 4, 3, 4, 8185));
+    try t.expectEqual(long.Route.eager, long.fusedRoute(on, 8191, 4, 3, 4, 8188));
+    try t.expectEqual(long.Route.long, long.fusedRoute(on, 8191, 4, 3, 4, 8180));
+    try t.expectEqual(long.Route.long, long.fusedRoute(on, 8200, 4, 3, 4, 8190));
     try t.expectEqual(long.Route.eager, long.fusedRoute(missed, 4095, 4, 3, 4, 4000));
 }
 
@@ -87,28 +92,35 @@ test "plan: one entry per eager indexer launch, chunked by ix_rows_max, in eager
 
 fn replayCase(p: Pass, step: *long.Step, key: fg.GraphKey, steps: []const long.Step) !void {
     var gc = fg.GraphCache{ .gpa = t.allocator };
-    var prev: ?long.Step = null;
-    for (steps, 0..) |st, i| {
+    var prev_by_par: [2]?long.Step = .{ null, null };
+    var slot_by_par: [2]?usize = .{ null, null };
+    for (steps) |st| {
+        var k_step = key;
+        const par = st.max_pos + 1 > seq.dsa_topk_par_thresh;
+        k_step.par_topk = par;
+        const pi: usize = @intFromBool(par);
         const want = try eagerAt(p, step, st);
         try t.expect(want.len > 0);
         const sets_before = Fake.sets;
         const graph_before = Fake.graph_launches;
         const eager_before = Fake.eager_launches;
-        const got = try cachedAt(&gc, key, p, step, st);
+        const got = try cachedAt(&gc, k_step, p, step, st);
         try t.expect(same(want, got));
         try t.expectEqual(graph_before + 1, Fake.graph_launches);
         try t.expectEqual(eager_before, Fake.eager_launches);
-        try t.expectEqual(@as(usize, 1), gc.len);
-        try t.expectEqual(@as(usize, 1), Fake.execs_made);
-        try t.expect(gc.held[0] != null);
-        if (i == 0) try t.expectEqual(sets_before, Fake.sets);
-        if (prev) |ps| {
-            const h = gc.held[0].?;
+        if (slot_by_par[pi] == null) {
+            slot_by_par[pi] = gc.len - 1;
+            try t.expectEqual(sets_before, Fake.sets);
+        } else if (prev_by_par[pi]) |ps| {
+            const h = gc.held[slot_by_par[pi].?].?;
             var moved: usize = 0;
             for (h.launches[0..h.n]) |l| moved += @intFromBool((long.activeLen(l, ps) + 3) / 4 != (long.activeLen(l, st) + 3) / 4);
             try t.expectEqual(sets_before + moved, Fake.sets);
         }
-        prev = st;
+        try t.expect(gc.len <= 2);
+        try t.expectEqual(gc.len, Fake.execs_made);
+        try t.expect(gc.held[slot_by_par[pi].?] != null);
+        prev_by_par[pi] = st;
     }
     try expectNoLeaks(&gc);
 }

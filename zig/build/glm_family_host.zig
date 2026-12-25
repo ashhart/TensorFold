@@ -8,6 +8,10 @@ pub fn steps(b: *std.Build, cuda: *std.Build.Module, glm: *std.Build.Module, mod
     const loop = b.addRunArtifact(b.addTest(.{ .root_module = glm, .filters = &.{"GLM-5.4 config:"} }));
     b.step("test-glm-loop-config-host", "GLM-5.4's released config, its layer runs and every refusal by field, without devices").dependOn(&loop.step);
     step.dependOn(&loop.step);
+    const loop_cuda = b.addRunArtifact(b.addTest(.{ .root_module = glm, .filters = &.{"GLM-5.4 CUDA loop"} }));
+    b.step("test-glm-loop-cuda-plan-host", "GLM-5.4 CUDA loop plan, MLA launch shapes and lane model, planted routing faults").dependOn(&loop_cuda.step);
+    step.dependOn(&loop_cuda.step);
+    @import("glm_loop_cuda_host.zig").step(b, glm, step);
     const pack_module = b.createModule(.{
         .root_source_file = b.path("zig/src/families/glm/pack_quantized.zig"),
         .target = b.graph.host,
@@ -242,7 +246,7 @@ pub fn steps(b: *std.Build, cuda: *std.Build.Module, glm: *std.Build.Module, mod
     b.step("test-glm-kept-slot-host", "Resident layout partition, strict opt-out parsing and rank agreement without devices").dependOn(&resident.step);
     step.dependOn(&resident.step);
     b.step("test-glm-prompt-settings-host", "Actual opt-in settings and rank agreement on the CPU").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = glm, .filters = &.{ "prompt K experiment", "TF_GLM_PAIR_EXPERTS", "TF_GLM_PREFILL_OVERLAP", "startup switches", "nvfp4 paired prompt staging bytes", "plan sizes as the Python" } })).step);
-    b.step("test-glm-dsa-columns-host", "GLM DSA output-column sharding, environment and gather planning without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = glm, .filters = &.{ "GLM strict env:", "GLM DSA columns:", "GLM DSA column transport:" } })).step);
+    b.step("test-glm-dsa-columns-host", "GLM DSA output-column sharding, environment and gather planning without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = glm, .filters = &.{ "GLM strict env:", "GLM DSA columns:", "GLM DSA column transport:", "GLM DSA load:" } })).step);
     const preflight = b.createModule(.{
         .root_source_file = b.path("zig/glm_dsa_preflight_host.zig"),
         .target = host,

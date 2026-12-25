@@ -2,6 +2,7 @@
 const cuda = @import("cuda");
 
 pub const splitk_max_rows: u32 = 128;
+pub const exact_verify_rows: u32 = splitk_max_rows;
 
 pub fn launchGemm(
     o: anytype,
@@ -51,7 +52,7 @@ pub fn launchGemmExRows(
     dispatch_rows: u32,
 ) !void {
     if (m == 0 or n == 0 or k == 0) return;
-    const splits: u32 = if (dispatch_rows <= splitk_max_rows and splitk_buf != 0 and req_splits > 1 and (k >> 8) >= req_splits) req_splits else 1;
+    const splits: u32 = if (@max(m, dispatch_rows) <= splitk_max_rows and splitk_buf != 0 and req_splits > 1 and (k >> 8) >= req_splits) req_splits else 1;
     const dst: u64 = if (splits > 1) splitk_buf else out;
     var a: cuda.Args = .{};
     a.add(x);
@@ -210,7 +211,7 @@ pub fn launchQkvgExRows(
     dispatch_rows: u32,
 ) !void {
     if (m == 0) return;
-    const splits: u32 = if (dispatch_rows <= splitk_max_rows and sk_buf != 0 and req_splits > 1 and (k >> 8) >= req_splits) req_splits else 1;
+    const splits: u32 = if (@max(m, dispatch_rows) <= splitk_max_rows and sk_buf != 0 and req_splits > 1 and (k >> 8) >= req_splits) req_splits else 1;
     var a: cuda.Args = .{};
     a.add(x);
     a.add(wq);

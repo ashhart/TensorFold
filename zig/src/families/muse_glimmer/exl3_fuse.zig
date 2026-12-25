@@ -114,8 +114,8 @@ pub const Pipelines = struct {
         e.dispatchGroups(mtl.Size.of(inter / 128, rows, 1), mtl.Size.of(32, 1, 1));
     }
 
-    pub fn qkvgRotOutRopeKv(
-        p: *const Pipelines,
+    pub fn qkvgRotOutRopeKvPipe(
+        pipe: mtl.Pipeline,
         e: mtl.ComputeEncoder,
         sums: [4]proj.View,
         mats: [4]proj.Matrix,
@@ -132,7 +132,7 @@ pub const Pipelines = struct {
             if (mats[i].svh_format == .packed_signs) mask |= (@as(u32, 1) << @intCast(i));
         }
         args.sv_signs_mask = mask;
-        e.setPipeline(p.qkvg_rot_out_rope_kv);
+        e.setPipeline(pipe);
         for (0..4) |i| {
             e.setBuffer(sums[i].buffer, sums[i].offset, i);
             e.setBuffer(mats[i].svh.buffer, mats[i].svh.offset, 4 + i);
@@ -144,6 +144,21 @@ pub const Pipelines = struct {
         e.setBuffer(mrows.buf, mrows.off, 12);
         e.setValue(args, 13);
         e.dispatchGroups(mtl.Size.of(2 * args.n_heads + args.n_kv, args.rows, 1), mtl.Size.of(32, 1, 1));
+    }
+
+    pub fn qkvgRotOutRopeKv(
+        p: *const Pipelines,
+        e: mtl.ComputeEncoder,
+        sums: [4]proj.View,
+        mats: [4]proj.Matrix,
+        q_out: Ref,
+        g_out: Ref,
+        k_cache: Ref,
+        v_cache: Ref,
+        mrows: Ref,
+        a: Exl3QkvgRopeArgs,
+    ) void {
+        qkvgRotOutRopeKvPipe(p.qkvg_rot_out_rope_kv, e, sums, mats, q_out, g_out, k_cache, v_cache, mrows, a);
     }
 
     pub fn postNormRstd(
@@ -298,9 +313,10 @@ pub fn encodeFused(
     ex: *const exl3.Gpu,
     st: *const State,
     sc: *const round.Scratch,
-    e: mtl.ComputeEncoder,
+    e_in: mtl.ComputeEncoder,
     opt: forward.Options,
 ) void {
+    var e = e_in;
     const c = m.c;
     const rows = sc.rows;
     const lay_mem = Layout.init(c, rows);
@@ -376,47 +392,32 @@ pub fn encodeFused(
         sync(e);
 
         // 2. Fused Q/K/V/Gate rotate_out + QK-norm + RoPE + KV-cache store (0 B TG mem, 80-core parallel).
-        fp.qkvgRotOutRopeKv(e, sums_qkvg, qkvg_m, sc.ref("q"), sc.ref("g"), k_cache, v_cache, sc.ref("mrows"), .{
-            .rows = rows,
-            .n_heads = c.n_heads,
-            .n_kv = c.n_kv,
-            .kv_stride_slot = kv_stride,
-            .ring_mask = ring_mask,
-            .sv_signs_mask = 0,
-            .rope_mode = 0,
-            .eps = c.rms_norm_eps,
-            .qk_scale = c.qk_scale_factor,
-            .theta = c.rope_theta[li],
-        });
+        Pipelines.qkvgRotOutRopeKvPipe(
+            if (sc.is_tree) k.tree.exl3_qkvg_rot_out_rope_kv else fp.qkvg_rot_out_rope_kv,
+            e,
+            sums_qkvg,
+            qkvg_m,
+            sc.ref("q"),
+            sc.ref("g"),
+            k_cache,
+            v_cache,
+            if (sc.is_tree) sc.ref("tree_meta") else sc.ref("mrows"),
+            .{ .rows = rows, .n_heads = c.n_heads, .n_kv = c.n_kv, .kv_stride_slot = kv_stride, .ring_mask = ring_mask, .sv_signs_mask = 0, .rope_mode = 0, .eps = c.rms_norm_eps, .qk_scale = c.qk_scale_factor, .theta = c.rope_theta[li] },
+        );
         sync(e);
 
-        // 3. Attention + fused sigmoid gate (matching forward.zig's Split-K NAX decode & prefill).
-        if (sc.single_slot and rows > 16) {
-            k.attnPrefill(e, sc.ref("q"), k_cache, v_cache, sc.ref("mrows"), sc.ref("g"), sc.ref("attn_out"), .{
-                .rows = rows,
-                .n_heads = c.n_heads,
-                .n_kv = c.n_kv,
-                .head_dim = c.head_dim,
-                .kv_stride_slot = kv_stride,
-                .ring_mask = ring_mask,
-                .window = window,
-                .splits = 1,
-                .sm_scale = sm_scale,
-            });
-        } else {
+        // 3. Attention + fused sigmoid gate (0-ULP bit-exact across EXL3 plain, linear, and tree verify).
+        var attn_a = kernels.AttnArgs{ .rows = rows, .n_heads = c.n_heads, .n_kv = c.n_kv, .head_dim = c.head_dim, .kv_stride_slot = kv_stride, .ring_mask = ring_mask, .window = window, .splits = 1, .sm_scale = sm_scale };
+        if (sc.is_tree) {
             std.debug.assert(rows <= round.logits_rows_max);
             const splits: u32 = if (is_full) round.max_splits else 4;
-            k.attnDecode(e, sc.ref("q"), k_cache, v_cache, sc.ref("mrows"), sc.ref("g"), sc.ref("attn_out"), sc.ref("part_o"), sc.ref("part_m"), sc.ref("part_l"), .{
-                .rows = rows,
-                .n_heads = c.n_heads,
-                .n_kv = c.n_kv,
-                .head_dim = c.head_dim,
-                .kv_stride_slot = kv_stride,
-                .ring_mask = ring_mask,
-                .window = window,
-                .splits = splits,
-                .sm_scale = sm_scale,
-            });
+            k.treeAttnDecode(e, sc.ref("q"), k_cache, v_cache, sc.ref("tree_meta"), sc.ref("g"), sc.ref("attn_out"), sc.ref("part_o"), sc.ref("part_m"), sc.ref("part_l"), .{ .rows = rows, .n_heads = c.n_heads, .n_kv = c.n_kv, .head_dim = c.head_dim, .kv_stride_slot = kv_stride, .ring_mask = ring_mask, .window = window, .splits = splits, .sm_scale = sm_scale, .base_pos = sc.base_pos });
+        } else if (sc.single_slot and rows > 16) {
+            k.attnPrefill(e, sc.ref("q"), k_cache, v_cache, sc.ref("mrows"), sc.ref("g"), sc.ref("attn_out"), attn_a);
+        } else {
+            std.debug.assert(rows <= round.logits_rows_max);
+            attn_a.splits = if (is_full) round.max_splits else 4;
+            k.attnDecode(e, sc.ref("q"), k_cache, v_cache, sc.ref("mrows"), sc.ref("g"), sc.ref("attn_out"), sc.ref("part_o"), sc.ref("part_m"), sc.ref("part_l"), attn_a);
         }
         sync(e);
 
@@ -475,11 +476,12 @@ pub fn encodeFused(
             fp.normRotInBlk(e, sc.ref("h"), m.final_norm, rstd_ref, &lmh_m, rot_qkvg[0..1], rows, H, false);
             sync(e);
         }
+        if (opt.seam) |s| e = s.after(li, e);
     }
 
     // DFlash-2 context KV update from captured taps.
     if (opt.drafter) |dr| {
-        dr.encodeContextUpdate(k, e, sc.ref("mrows"), rows);
+        dr.encodeContextUpdate(k, e, if (sc.is_tree) sc.ref("tree_meta") else sc.ref("mrows"), rows, sc.is_tree);
     }
 
     // Final norm + LM head + softcap + argmax.

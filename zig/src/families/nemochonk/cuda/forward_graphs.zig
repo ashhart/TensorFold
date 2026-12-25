@@ -9,6 +9,7 @@ const State = @import("state.zig").State;
 const Scratch = @import("round.zig").Scratch;
 const fwd = @import("forward.zig");
 const long = @import("forward_graphs_long.zig");
+const seq_ops = @import("kernels_seq.zig");
 
 const Stream = cuda.Stream;
 const ForwardOpts = fwd.ForwardOpts;
@@ -22,6 +23,7 @@ pub const GraphKey = struct {
     p1: u8 = 0,
     p2: u8 = 0,
     long_ctx: bool = false,
+    par_topk: bool = false,
 };
 
 pub const GraphCache = struct {
@@ -150,7 +152,7 @@ pub const GraphCache = struct {
             return;
         }
         const p2: u8 = @intCast(@as(u32, @intFromBool(argmax_only)) | (@as(u32, @intFromBool(taps != null)) << 1));
-        const key = GraphKey{ .kind = .decode_r1, .p1 = 1, .p2 = p2, .long_ctx = route == .long };
+        const key = GraphKey{ .kind = .decode_r1, .p1 = 1, .p2 = p2, .long_ctx = route == .long, .par_topk = route == .long and sc.max_pos + 1 > seq_ops.dsa_topk_par_thresh };
         if (route == .long) {
             const pass = TargetPass{ .m = m, .k = k, .st = st, .sc = sc, .s = s, .opts = .{ .logits_rows = 1, .argmax_only = argmax_only, .taps = taps, .adaptive_topk = gc.adaptive_topk, .tp = tp } };
             return gc.runLong(k.dsa_ix_scores, s, key, targetShape(m, sc), .{ .max_pos = sc.max_pos }, pass);
@@ -198,7 +200,7 @@ pub const GraphCache = struct {
             return;
         }
         const p2: u8 = @intCast((logits_rows & 0x1F) | (@as(u32, @intFromBool(argmax_only)) << 5) | (@as(u32, @intFromBool(taps != null)) << 6));
-        const key = GraphKey{ .kind = .verify_single, .p1 = @intCast(sc.rows), .p2 = p2, .long_ctx = route == .long };
+        const key = GraphKey{ .kind = .verify_single, .p1 = @intCast(sc.rows), .p2 = p2, .long_ctx = route == .long, .par_topk = route == .long and sc.max_pos + 1 > seq_ops.dsa_topk_par_thresh };
         if (route == .long) {
             const pass = TargetPass{ .m = m, .k = k, .st = st, .sc = sc, .s = s, .opts = .{ .logits_rows = logits_rows, .argmax_only = argmax_only, .taps = taps, .adaptive_topk = gc.adaptive_topk, .tp = tp } };
             return gc.runLong(k.dsa_ix_scores, s, key, targetShape(m, sc), .{ .max_pos = sc.max_pos }, pass);
@@ -245,7 +247,7 @@ pub const GraphCache = struct {
             try encodeFusedMtpVerifyEx(m, k, st, sc, s, sync_rows, draft_depth, mtp_pos, tp);
             return;
         }
-        const key = GraphKey{ .kind = .fused_mtp, .p1 = @intCast(sync_rows), .p2 = @intCast(draft_depth), .long_ctx = route == .long };
+        const key = GraphKey{ .kind = .fused_mtp, .p1 = @intCast(sync_rows), .p2 = @intCast(draft_depth), .long_ctx = route == .long, .par_topk = route == .long and sc.max_pos + 1 > seq_ops.dsa_topk_par_thresh };
         if (route == .long) {
             var shape = targetShape(m, sc);
             shape.mtp_ix = if (m.mtp) |*mt| mt.dsa.indexer != null else false;

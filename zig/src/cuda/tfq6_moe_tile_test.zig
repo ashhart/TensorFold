@@ -29,28 +29,31 @@ const enabled: tile.Request = .{
     .ahead = true,
 };
 
-test "CUDA TFQ v6: A8 tile: only a complete eligible call after scratch splitting" {
-    for ([_]usize{ 1, 4, 8, 16, 32, 256, 832, 1024, 1280, 1856, 2047, 2048, 2049 }) |n| {
+test "CUDA TFQ v6: A8 tile: only an eligible call of enough rows after scratch splitting" {
+    for ([_]usize{ 1, 4, 8, 16, 32, 63, 64, 256, 832, 1024, 1280, 1856, 2047, 2048, 2049 }) |n| {
         var req = enabled;
         req.take = n;
         const dp = plan.planMoeDispatch(layer, n, 10, n * 10 * 2048 * 2, false, true);
         try t.expectEqual(plan.MoeDispatchKind.batch_a8, dp.kind);
         try t.expectEqual(@as(u32, 16), dp.tile_bm);
-        try t.expectEqual(n == 2048, req.use32());
+        try t.expectEqual(n >= tile.min_rows, req.use32());
     }
     inline for (.{ "input_f32", "act_f32", "output_f32", "ahead" }) |field| {
         var req = enabled;
         @field(req, field) = !@field(req, field);
         try t.expect(!req.use32());
     }
-    inline for (.{ "dims", "inter", "experts", "total_experts" }) |field| {
+    inline for (.{ "dims", "inter", "total_experts" }) |field| {
         var req = enabled;
         @field(req.layer, field) /= 2;
         try t.expect(!req.use32());
     }
     var req = enabled;
-    req.layer.first_expert = 256;
-    try t.expect(req.use32());
+    // an expert's rows do not depend on how many ranks share the experts, so any rank's range takes the strip
+    for ([_][2]u32{ .{ 0, 512 }, .{ 256, 256 }, .{ 341, 171 }, .{ 384, 128 } }) |own| {
+        req.layer.first_expert, req.layer.experts = own;
+        try t.expect(req.use32());
+    }
     req.layer.prefers_a8 = false;
     try t.expect(!req.use32());
     req = enabled;

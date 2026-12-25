@@ -59,6 +59,7 @@ const not_lanes = "--recall drafts from a record in the lane engine's rounds, " 
 
 /// The flags past the common ones this binary's backend serves; cli.zig reads them from the root.
 pub const serves = engines.serves;
+pub const myelin_contributions = if (@import("myelin_build_options").has_hive_v1) @import("tf_myelin_hive_v1") else void;
 
 pub const std_options = engines.std_options;
 pub const mem_governor_budget: u64 = if (@hasDecl(@import("build_options"), "mem_governor_budget")) @import("build_options").mem_governor_budget else 0;
@@ -84,7 +85,7 @@ pub fn main(init: std.process.Init) !u8 {
     // help and a bare run lead with what this machine runs: the saved profile, or a quick scan with no driver
     if (argv.len == 2 and (std.mem.eql(u8, argv[1], "--help") or std.mem.eql(u8, argv[1], "-h") or std.mem.eql(u8, argv[1], "help"))) {
         try std.Io.File.stdout().writeStreamingAll(io, device_cli.summary(init));
-        try std.Io.File.stdout().writeStreamingAll(io, "usage: tensorfold-native --version | capabilities --json | device [--json] [--rescan] | models [--json] | info MODEL | pull REPO[@REVISION] | rm REPO[@REVISION] | tfq3 MODEL [flags] | log [list|show ID|follow] [PATH] | verify --model MODEL [flags] | bench [--url URL] [flags] | slide rollback FOLDER | slide {pin|unpin} ID [flags] | web [ARGS...] | launch <agent> [args...] | slide audit [flags] | serve MODEL [flags] | serve --router [flags] | fit MODEL [--json] | benchmark MODEL [flags] | chat [MODEL] [flags] | mcp\n" ++ usage_line ++ @import("vision_limits_cli.zig").help_text);
+        try std.Io.File.stdout().writeStreamingAll(io, "usage: tensorfold-native --version | capabilities --json | device [--json] [--rescan] | models [--json] | info MODEL | pull REPO[@REVISION] | rm REPO[@REVISION] | tfq3 MODEL [flags] | log [list|show ID|follow] [PATH] | verify --model MODEL [flags] | bench [--url URL] [flags] | slide rollback FOLDER | slide {pin|unpin} ID [flags] | web [ARGS...] | launch <agent> [args...] | slide audit [flags] | serve MODEL [flags] | serve --router [flags] | fit MODEL [--json] | benchmark MODEL [flags] | chat [MODEL] [flags] | settings hive <status|contribute|fetch|sync|off> | mcp\n" ++ usage_line ++ @import("vision_limits_cli.zig").help_text);
         return 0;
     }
     if (argv.len >= 2 and std.mem.eql(u8, argv[1], "device")) return device_cli.main(init, argv[2..]);
@@ -142,7 +143,7 @@ pub fn main(init: std.process.Init) !u8 {
     // a chat with a running server works on every platform; chat_cli.zig refuses its own serve child on Windows
     if (argv.len >= 2 and std.mem.eql(u8, argv[1], "chat")) return chat_cli.main(init, argv[2..]);
     if (argv.len < 2 or !std.mem.eql(u8, argv[1], "serve")) {
-        std.debug.print("{s}usage: tensorfold-native capabilities --json | device [--json] [--rescan] | models [--json] | info MODEL | pull REPO[@REVISION] | rm REPO[@REVISION] | tfq3 MODEL [flags] | log [list|show ID|follow] [PATH] | verify --model MODEL [flags] | bench [--url URL] [flags] | slide rollback FOLDER | slide {{pin|unpin}} ID [flags] | launch <agent> [args...] | slide audit [flags] | serve MODEL [flags] | serve --router [flags] | fit MODEL [--json] | benchmark MODEL [flags] | chat [MODEL] [flags] | mcp\n", .{if (argv.len < 2) device_cli.summary(init) else ""});
+        std.debug.print("{s}usage: tensorfold-native capabilities --json | device [--json] [--rescan] | models [--json] | info MODEL | pull REPO[@REVISION] | rm REPO[@REVISION] | tfq3 MODEL [flags] | log [list|show ID|follow] [PATH] | verify --model MODEL [flags] | bench [--url URL] [flags] | slide rollback FOLDER | slide {{pin|unpin}} ID [flags] | launch <agent> [args...] | slide audit [flags] | serve MODEL [flags] | serve --router [flags] | fit MODEL [--json] | benchmark MODEL [flags] | chat [MODEL] [flags] | settings hive <status|contribute|fetch|sync|off> | mcp\n", .{if (argv.len < 2) device_cli.summary(init) else ""});
         return 2;
     }
     const started = std.Io.Clock.awake.now(io).toNanoseconds();
@@ -166,6 +167,8 @@ pub fn main(init: std.process.Init) !u8 {
     // before the settings check reads them
     if (try confidential.enforce(a, args, init.environ_map)) |why| return fail(why);
     if (try engines.environment(a, args)) |why| return fail(why);
+    if (comptime myelin_contributions != void) myelin_contributions.start(init, args.confidential);
+    defer if (comptime myelin_contributions != void) myelin_contributions.stop();
     // TENSORFOLD_PARALLEL names the default lanes once the environment check passed; the flag wins.
     if (try @import("sys").environment.parallel(if (args.parallel_named) args.parallel else null, @import("sys").environment.Process.get(.{}, "TENSORFOLD_PARALLEL"))) |text| args.parallel = text;
     const receipt = @import("core").startup_receipt;
@@ -329,7 +332,7 @@ pub fn main(init: std.process.Init) !u8 {
         .plan_make = engines.plan,
         .owned = engines.owned,
         .released_open = engines.released,
-        .text_identity = up.text.identity(a) catch null,
+        .text_identity = startup.switchIdentity(args.switching(), up.text, a),
     });
 }
 

@@ -1,5 +1,6 @@
 //! Both device factories serve one native forward owner through the existing lane host and prompt-cache store.
 const std = @import("std");
+const cuda_prefill = @import("cuda_prefill.zig");
 const cfg = @import("config.zig");
 pub const formats: []const []const u8 = &.{ "exlr8", "bf16", "mlx-q4g32", "mlx-q4g64", "mlx-q4g128", "mlx-q8g32", "mlx-q8g64", "mlx-q8g128", "modelopt-fp8", "modelopt-nvfp4", "fp8-block128" };
 pub fn refusal(o: anytype) ?[]const u8 {
@@ -154,6 +155,12 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
             defer a.free(text);
             var c = try cfg.parse(a, text, p);
             defer c.deinit();
+            if (c.quant.mode != .utq and @import("utq_serve.zig").hasManifest(a, io, o.dir)) return p.reject("UTQ requires quant_method=utq");
+            if (c.quant.mode == .utq) {
+                if (o.vision != null or (o.drafts and o.drafter != null)) return p.reject("UTQ text does not support vision or external drafters");
+                if (o.mtp_drafts != null and o.mtp_drafts.? > 0) return p.reject("UTQ MTP execution is unsupported");
+                if (o.loops != null or o.hc_cascade != null) return p.reject("UTQ does not admit extra adapters");
+            }
             const default_context = if (@hasDecl(P, "defaultContext") and o.context == null)
                 P.defaultContext(a, io, o.dir, &c)
             else
@@ -162,6 +169,10 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
             const mode: @import("input_embedding.zig").Residency = if (o.embedding_residency) |v| std.meta.stringToEnum(@import("input_embedding.zig").Residency, @tagName(v)).? else .auto;
             if (mode != .auto and E.Gpu.kind != .cuda) return p.reject("--embedding-residency: explicit Qwen4 placement requires CUDA");
             _ = try @import("native_admission.zig").check(&c, E.Gpu.kind, p);
+            const cuda_window = if (E.Gpu.kind == .cuda and try cuda_prefill.requested(p)) blk: {
+                try cuda_prefill.check(&c, p);
+                break :blk cuda_prefill.window;
+            } else @as(usize, 0);
             const uses_tfp6 = if (@hasDecl(E.Gpu, "usesTfp6")) c.experts > 0 and E.Gpu.usesTfp6(a, io, o.dir) else false;
             const tfp6_rows: usize = if ((comptime E.Gpu.kind == .metal) and uses_tfp6) try @import("tfp6_prefill_rows.zig").read() else 0;
             // --no-drafts never drafts, so it never reads --drafter's files (missing or not, they refuse nothing)
@@ -179,7 +190,7 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
                         .priced = prices != null,
                     }, p);
                 }
-            } else if (c.experts > 0 and c.mtp_layers > 0 and (o.mtp_drafts orelse default_mtp_depth) > 0) {
+            } else if (c.quant.mode != .utq and c.experts > 0 and c.mtp_layers > 0 and (o.mtp_drafts orelse default_mtp_depth) > 0) {
                 try @import("mtp_config.zig").check(&c, p);
             };
             h.p = try P.open(a, io, o);
@@ -214,7 +225,7 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
                     0;
                 const ds_bytes = if (has_ds and ds_dir != null) DS.reserve(streams, E.ringRows(@import("native_admission.zig").serving_window, 0)) else 0;
                 const base_draw = ds_bytes + try D.bytes(c.vocab, rows, streams) + vis_bytes;
-                if (base_draw + drafterBytes(h, streams, o.drafts, 0) > room - cache) {
+                if (base_draw + drafterBytes(h, streams, o.drafts, @min(cap, cuda_window)) > room - cache) {
                     if (o.lanes_fixed) {
                         if (@hasDecl(P, "fitHint")) P.fitHint(a, io, o, &c, room, p);
                         return error.Qwen4PathDoesNotFit;
@@ -224,12 +235,15 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
                 const pinned: u64 = if (mode == .host) if (@hasDecl(P, "pinnedRoom")) platform.pinnedRoom(a, io) catch return p.reject("--embedding-residency host: available host memory cannot be measured") else 0 else 0;
                 const shared_pool = if (mode == .host) if (@hasDecl(P, "sharedPool")) try platform.sharedPool() else false else false;
                 const is_metal4 = if (@hasDecl(P, "isMetal4")) platform.isMetal4() else false;
-                const wide_prefill = (comptime E.Gpu.kind == .metal) and is_metal4 and c.experts > 0 and (c.quant.mode == .exl3 or (uses_tfp6 and tfp6_rows == 0));
+                // Clef requires one complete recurrence tile even when a wider prefill would fit.
+                const decision_window = if (@hasDecl(E.Gpu, "decision_window")) E.Gpu.decision_window else 0;
+                const tile: usize = if (decision_bytes != 0) decision_window else 0;
+                const wide_prefill = tile != 0 or ((comptime E.Gpu.kind == .metal) and is_metal4 and c.experts > 0 and (c.quant.mode == .exl3 or (uses_tfp6 and tfp6_rows == 0)));
                 const cuda_wide = (comptime E.Gpu.kind == .cuda) and @import("prompt_rows.zig").cudaWidePrefill(c.experts, c.quant.mode, uses_tfp6);
-                const metal_pw = [_]usize{ 8192, 4096, 2048, 1024, 512, 256, 0 };
-                const pw_memory: usize = if (room >= @as(u64, 64) << 30) 0 else if (room >= @as(u64, 32) << 30) 1 else if (room >= @as(u64, 16) << 30) 2 else 6;
+                const metal_pw = [_]usize{ 8192, 4096, 2048, 1024, 512, 256, tile };
+                const pw_memory: usize = if (tile != 0) metal_pw.len - 1 else if (room >= @as(u64, 64) << 30) 0 else if (room >= @as(u64, 32) << 30) 1 else if (room >= @as(u64, 16) << 30) 2 else 6;
                 const pw_start = if (wide_prefill) @max(pw_memory, try @import("prefill_invariant.zig").windowStart(a, io, &metal_pw)) else pw_memory;
-                const wide_slice: ?[]const usize = if (wide_prefill) metal_pw[pw_start..] else if (cuda_wide) &@import("prompt_rows.zig").cuda_wide_windows else null;
+                const wide_slice: ?[]const usize = if (wide_prefill) metal_pw[pw_start..] else if (cuda_window > 0) &.{cuda_window} else if (cuda_wide) (if (c.quant.mode == .utq) &@import("prompt_rows.zig").utq_cuda_wide_windows else &@import("prompt_rows.zig").cuda_wide_windows) else null;
                 const prefill_candidates = @import("tfp6_prefill_rows.zig").candidates(wide_slice, if (is_metal4) tfp6_rows else 0);
                 var opened = false;
                 for (prefill_candidates) |pw| {
@@ -302,7 +316,12 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
                 const room_now = platform.room(a, io) catch 0;
                 // the default reads the prompt in long head passes; an explicit depth keeps a pass a prompt step
                 const absorb_rows: usize = if (o.mtp_drafts == null) Mtp.prompt_rows else e.o.window;
-                h.mtp = Mtp.load(a, e, &h.adapter, o.mtp_drafts orelse default_mtp_depth, absorb_rows, room_now -| cache, &why) catch |err| {
+                const ring = if (cuda_window == 0) 0 else blk: {
+                    const width = @max(e.o.window, @min(e.o.capacity, cuda_window));
+                    const rows = E.ringRows(width, @min(absorb_rows, e.o.capacity));
+                    break :blk try std.math.mul(usize, e.o.streams * rows, e.c.wide() * 2);
+                };
+                h.mtp = Mtp.load(a, e, &h.adapter, o.mtp_drafts orelse default_mtp_depth, absorb_rows, room_now -| cache -| ring, &why) catch |err| {
                     std.log.warn("Qwen4: MTP drafting is off ({s}); copied drafts remain", .{if (why.name().len > 0) why.name() else @errorName(err)});
                     break :mtp;
                 };
@@ -363,6 +382,7 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
         }
         fn policyOf(c: *const cfg.Config, e: anytype) []const u8 {
             if (e.reader.checkpoint.fitq != null) return "Qwen4 FITQ 1.0 projections and routed experts with A8 activations";
+            if (c.quant.mode == .utq) return "Qwen4 MoE, UTQ projections and experts with BF16 activations and NF4 PLE";
             if (c.quant.mode == .exl3) return "Qwen4 MoE, EXL3 projections and experts with disk-mapped n-gram rows";
             if (e.reader.stats.shared_expert == .tfp6) return "Qwen4 MoE, TFP6 routed and shared experts with checkpoint-flagged A8";
             if (comptime @hasField(E, "expert_identity")) if (e.expert_identity != null) return "Qwen4 MoE, EXLR8 routed units with bf16 activations";

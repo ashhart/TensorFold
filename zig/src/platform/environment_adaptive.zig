@@ -6,6 +6,8 @@ pub const rules = [_]Rule{
     .{ .name = "TF_SHARED_VERIFY_MEASURED_RATE", .scope = .common, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0)" },
     .{ .name = "TF_EDIT_CACHE", .scope = .common, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0)" },
     .{ .name = "TF_SUFFIX_VOTE", .scope = .common, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0)" },
+    .{ .name = "TF_SERVE_AUTOTUNE", .scope = .common, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0)" },
+    .{ .name = "TF_EDIT_COPY_DRAFT", .scope = .common, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0)" },
 };
 
 pub fn cases(comptime Case: type) []const Case {
@@ -22,5 +24,9 @@ pub fn cases(comptime Case: type) []const Case {
         .{ .name = "TF_SUFFIX_VOTE", .raw = "1", .n = 1 },
         .{ .name = "TF_PACKED_PREFILL", .raw = "0", .n = 0 },
         .{ .name = "TF_PACKED_PREFILL", .raw = "1", .n = 1 },
+        .{ .name = "TF_SERVE_AUTOTUNE", .raw = "0", .n = 0 },
+        .{ .name = "TF_SERVE_AUTOTUNE", .raw = "1", .n = 1 },
+        .{ .name = "TF_EDIT_COPY_DRAFT", .raw = "0", .n = 0 },
+        .{ .name = "TF_EDIT_COPY_DRAFT", .raw = "1", .n = 1 },
     } ++ @import("environment_safe_rules.zig").cases(Case));
 }

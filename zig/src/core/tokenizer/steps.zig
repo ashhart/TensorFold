@@ -241,6 +241,21 @@ const char_bytes: [0x144]i16 = blk: {
     break :blk table;
 };
 
+/// A token's bytes in the byte-level step: its characters mapped back, or its own text if one stands for no byte.
+pub fn appendBytes(out: *std.ArrayList(u8), a: Allocator, token: []const u8) Allocator.Error!void {
+    const start = out.items.len;
+    var i: usize = 0;
+    while (i < token.len) {
+        const c = unicode.decodeAt(token, i);
+        if (c.cp >= char_bytes.len or char_bytes[c.cp] < 0) {
+            out.shrinkRetainingCapacity(start);
+            return out.appendSlice(a, token);
+        }
+        try out.append(a, @intCast(char_bytes[c.cp]));
+        i += c.len;
+    }
+}
+
 const gpt2_pattern = "'s|'t|'re|'ve|'m|'ll|'d| ?\\p{L}+| ?\\p{N}+| ?[^\\s\\p{L}\\p{N}]+|\\s+(?!\\S)|\\s+";
 
 fn scheme(v: Value) Error!Scheme {
@@ -448,20 +463,7 @@ pub const Decoder = union(enum) {
             },
             .byte_level => {
                 var bytes: std.ArrayList(u8) = .empty;
-                for (tokens) |token| {
-                    const start = bytes.items.len;
-                    var i: usize = 0;
-                    const mapped = while (i < token.len) {
-                        const c = unicode.decodeAt(token, i);
-                        if (c.cp >= char_bytes.len or char_bytes[c.cp] < 0) break false;
-                        try bytes.append(a, @intCast(char_bytes[c.cp]));
-                        i += c.len;
-                    } else true;
-                    if (!mapped) {
-                        bytes.shrinkRetainingCapacity(start);
-                        try bytes.appendSlice(a, token);
-                    }
-                }
+                for (tokens) |token| try appendBytes(&bytes, a, token);
                 if (ctx.raw_bytes) return a.dupe([]const u8, &.{bytes.items});
                 var text: std.ArrayList(u8) = .empty;
                 try unicode.appendLossy(&text, a, bytes.items);

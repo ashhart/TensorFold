@@ -10,7 +10,7 @@ const c = contract.spec;
 const g = contract.gates;
 const parts = flash.batch_state;
 
-pub const Kind = enum { front, chain };
+pub const Kind = enum { front, front_keep, chain, chain2, chain_null, chain2_null };
 
 const nk = 16;
 const nv = 48;
@@ -40,11 +40,15 @@ const served = [_]c.Shape{
 pub fn spec(kind: Kind) c.Spec {
     return switch (kind) {
         .front => .{ .name = "cuda flashnext DeltaNet window rows into the pending log fn_gdn_front_log", .accum = .none, .depth = noSums, .out = .raw, .nan = .{ .stated = "q, and k, v and the gates in the log's slots after the pending rows, bit-equal to fn_gdn_front's; other slots untouched" }, .replaces = "fn_gdn_front", .served = &served },
+        .front_keep => .{ .name = "cuda flashnext ReplaySSM folded keep_proj/keep_hist fn_gdn_front_log", .accum = .none, .depth = noSums, .out = .raw, .nan = .{ .stated = "q, log slots, compact conv-dim keep_proj and keep_hist bit-equal to fn_gdn_front + rollback copies" }, .replaces = "fn_gdn_front", .served = &served },
         .chain => .{ .name = "cuda flashnext DeltaNet chain after pending rows fn_gdn_rows_late", .accum = .none, .depth = noSums, .out = .raw, .nan = .{ .stated = "ys, the end state and the stored state bit-equal to fn_gdn_rows_to over the pending rows, then over the window's" }, .replaces = "fn_gdn_rows_to", .in_place = true, .served = &served },
+        .chain2 => .{ .name = "cuda flashnext 2-row/warp ReplaySSM chain fn_gdn_rows_late_2", .accum = .none, .depth = noSums, .out = .raw, .nan = .{ .stated = "ys, the end state and the stored state bit-equal to fn_gdn_rows_to over the pending rows, then over the window's" }, .replaces = "fn_gdn_rows_to", .in_place = true, .served = &served },
+        .chain_null => .{ .name = "cuda flashnext ReplaySSM null state_out chain fn_gdn_rows_late", .accum = .none, .depth = noSums, .out = .raw, .nan = .{ .stated = "ys and state_in (rows==1 drains in place; rows>1 writes pending past threshold only) bit-equal to fn_gdn_rows_to" }, .replaces = "fn_gdn_rows_to", .in_place = true, .served = &served },
+        .chain2_null => .{ .name = "cuda flashnext ReplaySSM null state_out 2-row/warp chain fn_gdn_rows_late_2", .accum = .none, .depth = noSums, .out = .raw, .nan = .{ .stated = "ys and state_in (rows==1 drains in place; rows>1 writes pending past threshold only) bit-equal to fn_gdn_rows_to" }, .replaces = "fn_gdn_rows_to", .in_place = true, .served = &served },
     };
 }
 
-pub const Fns = struct { front: cuda.Function, front_log: cuda.Function, rows_to: cuda.Function, rows_late: cuda.Function };
+pub const Fns = struct { front: cuda.Function, front_log: cuda.Function, rows_to: cuda.Function, rows_late: cuda.Function, rows_late_2: cuda.Function };
 
 pub const Late = struct {
     rig: rig_.Rig,
@@ -52,8 +56,8 @@ pub const Late = struct {
     f: *const Fns,
     shape: c.Shape = .{ .rows = 0, .n = 0, .k = 0 },
     ins: [6]u64 = @splat(0),
-    outs: [3]u64 = @splat(0),
-    lens: [3]usize = @splat(0),
+    outs: [4]u64 = @splat(0),
+    lens: [4]usize = @splat(0),
     nout: usize = 0,
     base: u64 = 0,
     first: usize = 0,
@@ -119,7 +123,7 @@ pub const Late = struct {
         self.place(m, seed);
         const ctl = [4]u32{ @intCast(self.first | self.pending << 16), 0, 0, 0 };
         switch (self.kind) {
-            .front => {
+            .front, .front_keep => {
                 const proj = try self.bfs(m * proj_w, r, -1, 1);
                 defer a.free(proj);
                 const cs = try self.bfs((taps - 1) * conv_c, r, -1, 1);
@@ -138,8 +142,12 @@ pub const Late = struct {
                 for ([_][]const u8{ std.mem.sliceAsBytes(proj), std.mem.sliceAsBytes(cs), std.mem.sliceAsBytes(cw), std.mem.sliceAsBytes(a_log), std.mem.sliceAsBytes(dt), std.mem.sliceAsBytes(&ctl) }, 0..) |b, i| self.ins[i] = try self.rig.input(b);
                 _ = try self.out(m * k_row); // q, as fn_gdn_front's
                 _ = try self.out(lr * (k_row + v_row + g_row)); // the log: only the window's slots are written
+                if (self.kind == .front_keep) {
+                    _ = try self.out(m * conv_c * 2); // folded compact keep_proj (stride = conv_dim)
+                    _ = try self.out((taps - 1) * conv_c * 2); // folded keep_hist
+                }
             },
-            .chain => {
+            .chain, .chain2, .chain_null, .chain2_null => {
                 const qn = try self.f32s(m * nk * dk, r, -0.1, 0.1);
                 defer a.free(qn);
                 const ks = try self.f32s(lr * nk * dk, r, -0.1, 0.1);
@@ -159,8 +167,8 @@ pub const Late = struct {
                 defer a.free(log);
                 for ([_][]const u8{ std.mem.sliceAsBytes(qn), log, std.mem.sliceAsBytes(&ctl), std.mem.sliceAsBytes(st) }, 0..) |b, i| self.ins[i] = try self.rig.input(b);
                 _ = try self.out(m * v_row); // ys
-                self.state = try self.out(state_len); // the state read, and stored in place past the threshold
-                _ = try self.out(state_len); // the state after the window
+                self.state = try self.out(state_len); // state_in (updated on rows==1 drain or pending > store_above)
+                if (self.kind == .chain or self.kind == .chain2) _ = try self.out(state_len); // state_out
                 self.fresh = try a.dupe(u8, std.mem.sliceAsBytes(st));
             },
         }
@@ -170,11 +178,15 @@ pub const Late = struct {
         return true;
     }
 
-    fn launchFront(self: *Late, fun: cuda.Function, q: u64, tail: []const u64, log: bool) !void {
+    fn launchFront(self: *Late, fun: cuda.Function, q: u64, tail: []const u64, log: bool, keep_proj: u64, keep_hist: u64) !void {
         var a: cuda.Args = .{};
         for ([_]u64{ self.ins[0], self.ins[1], self.ins[2], self.ins[3], self.ins[4], q }) |v| a.add(v);
         for (tail) |v| a.add(v);
-        if (log) a.add(@as(c_int, @intCast(lr)));
+        if (log) {
+            a.add(@as(c_int, @intCast(lr)));
+            a.add(keep_proj);
+            a.add(keep_hist);
+        }
         try cuda.launch.launch(fun, .{ .grid = .{ .x = @intCast(self.shape.rows), .y = nk + nv }, .block = .{ .x = 256 } }, self.rig.s, &a);
     }
 
@@ -205,32 +217,42 @@ pub const Late = struct {
 
     fn ours(self: *Late, o: []const u64) !void {
         switch (self.kind) {
-            .front => try self.launchFront(self.f.front_log, o[0], &.{ o[1], self.ins[5] }, true),
-            .chain => {
+            .front => try self.launchFront(self.f.front_log, o[0], &.{ o[1], self.ins[5] }, true, 0, 0),
+            .front_keep => try self.launchFront(self.f.front_log, o[0], &.{ o[1], self.ins[5] }, true, o[2], o[3]),
+            .chain, .chain2, .chain_null, .chain2_null => {
+                const null_out = self.kind == .chain_null or self.kind == .chain2_null;
+                const two_row = self.kind == .chain2 or self.kind == .chain2_null;
                 var a: cuda.Args = .{};
                 for ([_]u64{ self.ins[0], self.ins[1], self.ins[2] }) |v| a.add(v);
                 a.add(@as(c_int, @intCast(lr)));
                 a.add(@as(c_int, @intCast(parts.late_store)));
                 a.add(o[1]);
-                a.add(o[2]);
+                a.add(if (null_out) @as(u64, 0) else o[2]);
                 a.add(@as(c_int, @intCast(self.shape.rows)));
                 a.add(o[0]);
-                try cuda.launch.launch(self.f.rows_late, .{ .grid = .{ .x = nv, .y = dv / 16 }, .block = .{ .x = 128 } }, self.rig.s, &a);
+                const f = if (two_row) self.f.rows_late_2 else self.f.rows_late;
+                const gy: u32 = if (two_row) dv / 8 else dv / 16;
+                try cuda.launch.launch(f, .{ .grid = .{ .x = nv, .y = gy }, .block = .{ .x = 128 } }, self.rig.s, &a);
             },
         }
     }
 
-    /// The replaced kernels: fn_gdn_front, rows copied to slots; fn_gdn_rows_to over the pending rows, then the window.
+    /// The replaced kernels: fn_gdn_front + rollback copies; fn_gdn_rows_to over pending rows then window.
     fn theirs(self: *Late, o: []const u64) !void {
         const m = self.shape.rows;
         const after = self.first + self.pending;
         switch (self.kind) {
-            .front => {
+            .front, .front_keep => {
                 const flat = [3]u64{ try self.rig.scratch(m * k_row), try self.rig.scratch(m * v_row), try self.rig.scratch(m * g_row) };
-                try self.launchFront(self.f.front, o[0], &flat, false);
+                try self.launchFront(self.f.front, o[0], &flat, false, 0, 0);
                 try self.slots(o[1], flat, after, m, true);
+                if (self.kind == .front_keep) {
+                    for (0..m) |r| try self.copy(o[2] + r * conv_c * 2, self.ins[0] + r * proj_w * 2, conv_c * 2);
+                    try self.copy(o[3], self.ins[1], (taps - 1) * conv_c * 2);
+                }
             },
-            .chain => {
+            .chain, .chain2, .chain_null, .chain2_null => {
+                const null_out = self.kind == .chain_null or self.kind == .chain2_null;
                 const mid = try self.rig.scratch(state_len);
                 if (self.pending > 0) {
                     const np = self.pending;
@@ -241,8 +263,16 @@ pub const Late = struct {
                 } else try self.copy(mid, self.ins[3], state_len);
                 const win = [3]u64{ try self.rig.scratch(m * k_row), try self.rig.scratch(m * v_row), try self.rig.scratch(m * g_row) };
                 try self.slots(self.ins[1], win, after, m, false);
-                try self.rowsTo(self.ins[0], win[0], win[1], win[2], mid, o[2], m, o[0]);
-                try self.copy(o[1], if (self.pending > parts.late_store) mid else self.ins[3], state_len);
+                if (null_out and m == 1) {
+                    try self.rowsTo(self.ins[0], win[0], win[1], win[2], mid, o[1], m, o[0]);
+                } else if (null_out) {
+                    const end_st = try self.rig.scratch(state_len);
+                    try self.rowsTo(self.ins[0], win[0], win[1], win[2], mid, end_st, m, o[0]);
+                    try self.copy(o[1], if (self.pending > parts.late_store) mid else self.ins[3], state_len);
+                } else {
+                    try self.rowsTo(self.ins[0], win[0], win[1], win[2], mid, o[2], m, o[0]);
+                    try self.copy(o[1], if (self.pending > parts.late_store) mid else self.ins[3], state_len);
+                }
             },
         }
     }
@@ -261,7 +291,7 @@ pub const Late = struct {
     /// The scratch the replaced kernels write: the outputs' layout back to back, poisoned like them (0xff).
     fn baseline(self: *Late) ![]const u8 {
         var at = self.base;
-        var o: [3]u64 = undefined;
+        var o: [4]u64 = undefined;
         var total: usize = 0;
         for (self.lens[0..self.nout], 0..) |l, i| {
             o[i] = at;

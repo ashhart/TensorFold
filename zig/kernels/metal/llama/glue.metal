@@ -235,6 +235,45 @@ TF_BF16_ARGMAX(ll_argmax)
 // The bf16 linear rows ll_matvec_1 to ll_matvec_32 (core/bf16_matvec.metal).
 TF_BF16_MATVECS(ll)
 
+// Two adjacent outputs share each X load. Keep ll_matvec_16's lane order, dot pairs and final rounding.
+kernel void ll_matvec_16_o2(const device bfloat* X [[buffer(0)]], const device bfloat* W [[buffer(1)]],
+    constant tf_bf16_mv_args& a [[buffer(2)]], device bfloat* Y [[buffer(3)]],
+    uint3 tg [[threadgroup_position_in_grid]], uint sg [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]) {
+  const uint col = (tg.x * 8 + sg) * 2;
+  if (!a.rows || col >= a.n) return;
+  if (a.rows < 16 || col + 1 == a.n) {
+    for (uint j = col; j < min(col + 2, a.n); ++j)
+      tf_bf16_matvec_chunk<16, false>(X, W + (size_t)j * a.k, a, Y, j, lane, 0, a.rows);
+    return;
+  }
+  float acc[16][2] = {};
+  for (uint i = lane * 8; i < a.k; i += 256) {
+    float4 w0[2], w1[2];
+    #pragma clang loop unroll(full)
+    for (uint j = 0; j < 2; ++j) {
+      const device bfloat* w = W + (size_t)(col + j) * a.k + i;
+      w0[j] = float4(*(const device bfloat4*)w);
+      w1[j] = float4(*(const device bfloat4*)(w + 4));
+    }
+    #pragma clang loop unroll(full)
+    for (uint r = 0; r < 16; ++r) {
+      const device bfloat* x = X + (size_t)r * a.k + i;
+      const float4 x0 = float4(*(const device bfloat4*)x), x1 = float4(*(const device bfloat4*)(x + 4));
+      #pragma clang loop unroll(full)
+      for (uint j = 0; j < 2; ++j) acc[r][j] += dot(w0[j], x0) + dot(w1[j], x1);
+    }
+  }
+  #pragma clang loop unroll(full)
+  for (uint r = 0; r < 16; ++r) {
+    #pragma clang loop unroll(full)
+    for (uint j = 0; j < 2; ++j) {
+      const float sum = simd_sum(acc[r][j]);
+      if (lane == 0) Y[(size_t)r * a.ldy + col + j] = bfloat(sum);
+    }
+  }
+}
+
 // Pack-quantized int4 (layout in weights.zig's Int4): nibble e of `word` is bf16((q - z) * s), as its decompressor.
 inline float ll_q4(uint word, uint e, float z, float s) { return float(bfloat((float((word >> (4 * e)) & 15u) - z) * s)); }
 

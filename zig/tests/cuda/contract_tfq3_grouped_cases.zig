@@ -16,6 +16,7 @@ extern fn tf_tq3h_run(
     gy: c_uint,
     threads: c_uint,
 ) c_int;
+extern fn tf_tq3h_glu(shared: c_int, g: f32, u: f32, lim: f32, mode: c_uint) f32;
 
 /// Mode 0 with a clamp, FP32 rows and routing weights; mode 2 with a tight clamp, bfloat16 rows, PDL, no weights.
 fn moeCases(f: anytype) ![2]*host.Moe {
@@ -102,6 +103,48 @@ test "TFQ3 grouped contract: every planted fault in the CUDA source changes outp
         if (caught == 0) std.debug.print("planted fault not caught: {s}\n", .{fault.name});
         try t.expect(caught > 0);
     }
+}
+
+/// tfq3_opt_glu as it was: fminf and fmaxf (Zig's @min and @max) return the operand that is not NaN.
+fn oldGlu(g: f32, u: f32, lim: f32, mode: u32) f32 {
+    @setFloatMode(.strict);
+    var gv = ref.fromBf16(ref.bf16(g));
+    var uv = ref.fromBf16(ref.bf16(u));
+    if (mode != 1 and lim > 0.0) {
+        const fl = if (mode == 2) lim else ref.fromBf16(ref.bf16(lim));
+        gv = @min(gv, fl);
+        uv = @min(@max(uv, -fl), fl);
+    }
+    const s = ref.fromBf16(ref.bf16(gv / (1.0 + ref.expF(-gv))));
+    return ref.fromBf16(ref.bf16(s * uv));
+}
+
+fn bitsOf(x: f32) u32 {
+    return @bitCast(x);
+}
+
+test "TFQ3 grouped contract: the opt-in SwiGLU keeps a NaN as tfq3_glu does, and every other bf16 input's bits" {
+    host.setMath();
+    const inf = std.math.inf(f32);
+    const nan = std.math.nan(f32);
+    const others = [_]f32{ nan, -nan, -inf, -30, -7, -0.0, 0.0, 1, 7, inf };
+    const cases = [_]struct { f32, u32 }{ .{ 7, 0 }, .{ inf, 0 }, .{ 0.75, 2 }, .{ 7, 1 } };
+    var hidden: usize = 0; // NaN inputs the old clamps turned into a number
+    for (cases) |c| for (0..1 << 16) |b| {
+        const lim, const mode = c;
+        const v: f32 = @bitCast(@as(u32, @intCast(b)) << 16);
+        for (others) |o| for ([_][2]f32{ .{ v, o }, .{ o, v } }) |p| {
+            const got = tf_tq3h_glu(0, p[0], p[1], lim, mode);
+            try t.expectEqual(bitsOf(ref.glu(p[0], p[1], lim, mode)), bitsOf(got));
+            if (mode == 0) try t.expectEqual(bitsOf(tf_tq3h_glu(1, p[0], p[1], lim, mode)), bitsOf(got));
+            const old = oldGlu(p[0], p[1], lim, mode);
+            if (std.math.isNan(p[0]) or std.math.isNan(p[1])) {
+                try t.expect(std.math.isNan(got));
+                hidden += @intFromBool(!std.math.isNan(old));
+            } else if (!std.math.isNan(old)) try t.expectEqual(bitsOf(old), bitsOf(got)) else try t.expect(std.math.isNan(got));
+        };
+    };
+    try t.expect(hidden > 0);
 }
 
 test "TFQ3 grouped contract: shipped tfq3 and tfq3_moe sources hold no opt-in code; only the tfq3_grouped unit does" {

@@ -20,7 +20,7 @@ pub const Set = struct {
     a: std.mem.Allocator,
     batch: cuda.Module,
     late_fns: late_k.Fns,
-    late: [2]late_k.Late,
+    late: [std.enums.values(late_k.Kind).len]late_k.Late,
     roll_fns: roll_k.Fns,
     roll: roll_k.Roll,
     lanes_fns: lanes_k.Fns,
@@ -45,7 +45,7 @@ pub const Set = struct {
         self.batch = try cuda.Module.load(gpu.d, cuda.kernels.flashnext_batch);
         errdefer self.batch.unload();
         const b = &self.batch;
-        self.late_fns = .{ .front = try b.function("fn_gdn_front"), .front_log = try b.function("fn_gdn_front_log"), .rows_to = try b.function("fn_gdn_rows_to"), .rows_late = try b.function("fn_gdn_rows_late") };
+        self.late_fns = .{ .front = try b.function("fn_gdn_front"), .front_log = try b.function("fn_gdn_front_log"), .rows_to = try b.function("fn_gdn_rows_to"), .rows_late = try b.function("fn_gdn_rows_late"), .rows_late_2 = try b.function("fn_gdn_rows_late_2") };
         for (std.enums.values(late_k.Kind), &self.late) |kind, *x| x.* = .{ .rig = .{ .gpu = gpu, .s = s }, .kind = kind, .f = &self.late_fns };
         for (&self.late) |*x| try kernels.append(a, x.kernel());
         self.roll_fns = .{ .shift = try b.function("fn_shift_window"), .roll = try b.function("fn_late_roll") };

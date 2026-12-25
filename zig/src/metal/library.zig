@@ -1,5 +1,6 @@
 //! Libraries (a build-time metallib, or source compiled at run time) and compute pipelines.
 const std = @import("std");
+const boot_diet = @import("boot_diet");
 const objc = @import("objc.zig");
 const platform = @import("sys");
 const metal4 = @import("metal4.zig");
@@ -72,8 +73,19 @@ pub const Library = struct {
         return .{ .id = id orelse return fail("metallib {s}: {s}", path, err) };
     }
 
-    /// A metallib held in memory (for example embedded in the executable); Metal copies the bytes.
+    /// A metallib held in memory, plain or as the build packs the ones it embeds; Metal copies the bytes.
     pub fn fromBytes(device: Device, bytes: []const u8) Error!Library {
+        if (!boot_diet.isPacked(bytes)) return fromPlain(device, bytes);
+        const a = std.heap.page_allocator;
+        const plain = boot_diet.unpack(a, bytes) catch |err| {
+            std.log.err("embedded metallib ({d} bytes packed): {t}", .{ bytes.len, err });
+            return error.LibraryLoad;
+        };
+        defer a.free(plain);
+        return fromPlain(device, plain);
+    }
+    /// A watched load hashes these bytes, so packing an image leaves its digest as it was.
+    fn fromPlain(device: Device, bytes: []const u8) Error!Library {
         built.report(bytes, null);
         const data = dispatch_data_create(bytes.ptr, bytes.len, null, null) orelse return error.LibraryLoad;
         defer dispatch_release(data);
@@ -157,22 +169,36 @@ pub const Pipeline = struct {
     pub fn init(device: Device, library: Library, name: []const u8, indirect: bool) Error!Pipeline {
         var dummy: [1]u8 = undefined;
         var dummy_len: usize = 0;
-        return make(device, library, name, indirect, false, &dummy, &dummy_len, false);
+        return make(device, library, name, indirect, false, false, &dummy, &dummy_len, false);
     }
 
     /// `init` for a pipeline the caller can do without: a failed build is logged as info, not as an error.
     pub fn initOptional(device: Device, library: Library, name: []const u8, indirect: bool) Error!Pipeline {
         var dummy: [1]u8 = undefined;
         var dummy_len: usize = 0;
-        return make(device, library, name, indirect, true, &dummy, &dummy_len, false);
+        return make(device, library, name, indirect, false, true, &dummy, &dummy_len, false);
+    }
+
+    /// `init` with `threadGroupSizeIsMultipleOfThreadExecutionWidth = true` for SIMD-width-aligned dispatches.
+    pub fn initAligned(device: Device, library: Library, name: []const u8, indirect: bool) Error!Pipeline {
+        var dummy: [1]u8 = undefined;
+        var dummy_len: usize = 0;
+        return make(device, library, name, indirect, true, false, &dummy, &dummy_len, false);
+    }
+
+    /// `initAligned` for a pipeline the caller can do without: a failed build is logged as info, not as an error.
+    pub fn initAlignedOptional(device: Device, library: Library, name: []const u8, indirect: bool) Error!Pipeline {
+        var dummy: [1]u8 = undefined;
+        var dummy_len: usize = 0;
+        return make(device, library, name, indirect, true, true, &dummy, &dummy_len, false);
     }
 
     /// `init` that captures any missing-function or pipeline error message into `err_buf` without spamming logs.
     pub fn initWithLog(device: Device, library: Library, name: []const u8, indirect: bool, err_buf: []u8, err_len: *usize) Error!Pipeline {
-        return make(device, library, name, indirect, true, err_buf, err_len, true);
+        return make(device, library, name, indirect, false, true, err_buf, err_len, true);
     }
 
-    fn make(device: Device, library: Library, name: []const u8, indirect: bool, optional: bool, err_buf: []u8, err_len: *usize, capture: bool) Error!Pipeline {
+    fn make(device: Device, library: Library, name: []const u8, indirect: bool, aligned: bool, optional: bool, err_buf: []u8, err_len: *usize, capture: bool) Error!Pipeline {
         err_len.* = 0;
         const timing = @import("profile").startup_receipt.span(.metal_pipeline_build);
         defer timing.end();
@@ -189,6 +215,9 @@ pub const Pipeline = struct {
         defer objc.release(desc);
         objc.msg(void, desc, "setComputeFunction:", .{func});
         objc.msg(void, desc, "setSupportIndirectCommandBuffers:", .{indirect});
+        if (aligned) {
+            objc.msg(void, desc, "setThreadGroupSizeIsMultipleOfThreadExecutionWidth:", .{true});
+        }
         // the kernel's name on the pipeline, for the Metal 4 timeline only (TF_METAL4_TIMELINE): nothing else reads it
         if (metal4.enabled and timelineOn()) {
             const label = objc.string(name);

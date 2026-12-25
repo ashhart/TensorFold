@@ -83,6 +83,8 @@ const glue = &[_][]const u8{ "-O3", "--fmad=false", "--ftz=false", "--prec-div=t
 
 pub const kernels = [_]Kernel{
     .{ .name = "q4wide_fp8", .flags = &.{"-O3"}, .min_sm = 80 },
+    .{ .name = "q4wide_dense", .flags = glue, .min_sm = 80 },
+    .{ .name = "qwen4_prompt_state", .flags = glue, .min_sm = 80 },
     .{ .name = "qwen4_projection", .flags = glue },
     .{ .name = "qwen4_gdn", .flags = glue },
     .{ .name = "qwen4_hc", .flags = glue },
@@ -150,7 +152,7 @@ pub const kernels = [_]Kernel{
     .{ .name = "qwen35", .flags = &.{"-O3"} }, // ours: the Qwen3.5 hybrids' glue, the Metal kernels' rounding points
     .{ .name = "qwen35_draft", .flags = &.{"-O3"} }, // ours: the DFlash2 drafter's glue (draft_ops.metal's rounding)
     .{ .name = "qwen35_keep", .flags = &.{"-O3"} }, // ours: a verified window's kept path applied to its stream's state
-    .{ .name = "qwen_vision", .src = "qwen_vision_tc", .flags = &.{ "-O3", "--fmad=false" } }, // ours: the Qwen3.5 vision tower's glue and attention
+    .{ .name = "qwen_vision", .flags = &.{ "-O3", "--fmad=false" } }, // ours: the Qwen3.5 vision tower's glue and attention
     .{ .name = "gdn_prefill", .flags = &.{ "-O3", "--fmad=false" } }, // ours: a prompt chunk's gated delta rule (v0.6.6's chain)
     .{ .name = "qwen35_kv8", .flags = &.{"-O3"}, .min_sm = 80 }, // ours: --kv-cache fp8's e4m3 attention rows for the Qwen3.5 hybrids
     .{ .name = "qwen35_bf16_rows", .flags = &.{"-O3"} }, // ours: bf16 token rows and small bf16 dense projections (qwen3_5/cuda_bf16_rows.zig)
@@ -217,6 +219,7 @@ pub const kernels = [_]Kernel{
     .{ .name = "ling_act", .flags = &.{"-O3"} }, // ours: Ling-3.1's dense SwiGLU in its clamp order (glm_swiglu.cuh)
     .{ .name = "glm_ops", .flags = &.{"-O3"} }, // ours: GLM's integer work the Python family did in torch (the DSA token lists)
     .{ .name = "glm_index", .flags = &.{"-O3"}, .min_sm = 80 }, // a prompt chunk's DSA scores and top-512 pools
+    .{ .name = "glm_loop_mla", .flags = glue, .min_sm = 80 }, // GLM-5.4 looped layers: dual-bank MLA, IEEE ops
     .{ .name = "hy4_indexpool", .src = "hy4_flash/indexpool", .flags = &.{ "-O3", "--fmad=false" } },
     .{ .name = "hy4_engram", .src = "hy4_flash/engram", .flags = &.{ "-O3", "--fmad=false" } },
     .{ .name = "hy4_engram_fp8", .src = "hy4_flash/engram_fp8", .flags = &.{ "-O3", "--fmad=false" } },
@@ -313,6 +316,7 @@ pub const kernels = [_]Kernel{
     .{ .name = "zonos3_encoder", .flags = glue }, // ours: ZONOS3's codec encoder front end in fp32
     .{ .name = "zonos3_teacher", .flags = glue }, // ours: ZONOS3's SSL teacher's attention and convolution in fp32
     .{ .name = "fn_int4", .flags = &.{"-O3"}, .min_sm = 80 }, // GPTQ int4 g128 routed experts and lm_head (fn_int4.cu)
+    .{ .name = "utq", .flags = glue, .min_sm = 80 }, // UTQ trellis decode, fused MoE, TC prefill, and int8_gs64
     .{ .name = "fitq_load", .flags = &.{"-O3"}, .min_sm = 80 }, // FITQ load repack, int8row lookup, and q-plane checks
     .{ .name = "fitq_rot", .flags = &.{"-O3"}, .min_sm = 80 }, // FITQ Hadamard input rotation and int8 quant producer
     .{ .name = "fitq_dec", .flags = &.{"-O3"}, .min_sm = 80 }, // FITQ decode GEMV/GEMM kernels (t2..t6, plain8)
@@ -330,6 +334,9 @@ pub const standalone = [_]Kernel{
     .{ .name = "h3", .flags = &.{"-O3"}, .min_sm = 80 },
     .{ .name = "h3_image_decoder", .flags = &.{ "-O3", "--fmad=false" }, .min_sm = 80 },
     .{ .name = "h3_image_prompt", .flags = &.{"-O3"}, .min_sm = 80 },
+    .{ .name = "exl3_quant_ops", .flags = &.{"-O3"}, .min_sm = 80 },
+    .{ .name = "exl3_quant_viterbi", .flags = &.{"-O3"}, .min_sm = 80 },
+    .{ .name = "exl3_quant_beam", .flags = &.{"-O3"}, .min_sm = 80 },
 };
 
 /// Exact legacy TFQ units built with `--use_fast_math`; every other CUDA unit stays off fast math.

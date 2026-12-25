@@ -115,3 +115,29 @@ test "Metal runtime source registry: Dory prompt attention has a sliding ring fo
         for (st.prompt_row_tiers) |rows| try expectEvery(set, try dm.attentionSource(device, a, c, st.slidingRing(c.window, rows), true));
     }
 }
+
+test "Metal runtime source registry: Ozaki dense and small-row libraries include every served kernel" {
+    const dense = ks.core_exl3_rows ++ ks.core_exl3_tensorops_dense ++ ks.ozaki_int8 ++
+        ks.ozaki_int8_s8 ++ ks.ozaki_dense;
+    const small_src = ks.ozaki_int8 ++ ks.ozaki_small;
+    for ([_]bool{ false, true }) |units| {
+        var arena: std.heap.ArenaAllocator = .init(t.allocator);
+        defer arena.deinit();
+        const set = try inventory.generate(arena.allocator(), units, if (units) 17 else 13);
+        try expectEvery(set, dense);
+        try expectEvery(set, small_src);
+    }
+    for ([_][]const u8{
+        "tf_ozaki_rot_enc_x_s8",        "tf_ozaki_rot_enc_x_s8_k8192", "tf_ozaki_crt_ulong_rotate_out_s8",
+        "tf_ozaki_fixup_s8",            "tf_ozaki_fixup_s8_k8192",     "tf_on_unpack_encode_h10_n_s8",
+        "tf_on_unpack_encode_h12_n_s8", "tf_on_mm_128x64x128_4_n",     "tf_on_mm_64x128x128_4_n",
+    }) |name| try t.expect(std.mem.indexOf(u8, dense, name) != null);
+    for ([_][]const u8{
+        "tf_ozaki_small_r1_h10",     "tf_ozaki_small_r2_h10",     "tf_ozaki_small_r4_h10",
+        "tf_ozaki_small_r1_h12",     "tf_ozaki_small_r2_h12",     "tf_ozaki_small_r4_h12",
+        "tf_ozaki_small_out_r1_h10", "tf_ozaki_small_out_r2_h10", "tf_ozaki_small_out_r4_h10",
+        "tf_ozaki_small_out_r1_h12", "tf_ozaki_small_out_r2_h12", "tf_ozaki_small_out_r4_h12",
+        "tf_ozaki_small_fixup",      "tf_ozaki_small_out_fixup",  "tf_ozaki_small_rot_out",
+        "tf_ozaki_small_swiglu",
+    }) |name| try t.expect(std.mem.indexOf(u8, small_src, name) != null);
+}

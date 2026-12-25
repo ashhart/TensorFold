@@ -1,8 +1,12 @@
-//! C-ABI shared library entry points for the Metal EXL3 quantizer (`libtf_exl3_quant.dylib`).
+//! C-ABI shared library entry points for the EXL3 quantizer (`libtf_exl3_quant`).
 const std = @import("std");
+const builtin = @import("builtin");
 const params = @import("params.zig");
 const pack = @import("pack.zig");
-const metal_engine = @import("metal_engine.zig");
+const eng = @import("engine.zig");
+
+/// Activates Metal 4 command queue and residency sets in `libtf_exl3_quant` on macOS.
+pub const tf_metal4 = builtin.os.tag == .macos;
 
 const gpa = std.heap.c_allocator;
 
@@ -46,32 +50,32 @@ comptime {
     if (@sizeOf(TfExl3Result) != 104) @compileError("TfExl3Result ABI size mismatch");
 }
 
-/// Opaque C-ABI context holding the Metal quantizer pipelines, device, and last error text.
+/// Opaque C-ABI context holding the GPU quantizer pipelines, device, and last error text.
 pub const TfExl3Ctx = struct {
-    quantizer: metal_engine.Quantizer,
+    quantizer: eng.Quantizer,
     default_workspace_mib: u32,
     err_buf: [512]u8 = @splat(0),
 
-    fn setError(self: *TfExl3Ctx, comptime fmt: []const u8, args: anytype) void {
+    pub fn setError(self: *TfExl3Ctx, comptime fmt: []const u8, args: anytype) void {
         const msg = std.fmt.bufPrint(&self.err_buf, fmt, args) catch self.err_buf[0 .. self.err_buf.len - 1];
         const term = @min(msg.len, self.err_buf.len - 1);
         self.err_buf[term] = 0;
     }
 
-    fn clearError(self: *TfExl3Ctx) void {
+    pub fn clearError(self: *TfExl3Ctx) void {
         self.err_buf[0] = 0;
     }
 };
 
 threadlocal var global_err_buf: [512]u8 = @splat(0);
 
-fn setGlobalError(comptime fmt: []const u8, args: anytype) void {
+pub fn setGlobalError(comptime fmt: []const u8, args: anytype) void {
     const msg = std.fmt.bufPrint(&global_err_buf, fmt, args) catch global_err_buf[0 .. global_err_buf.len - 1];
     const term = @min(msg.len, global_err_buf.len - 1);
     global_err_buf[term] = 0;
 }
 
-fn parseCodebook(code: u8) ?params.Codebook {
+pub fn parseCodebook(code: u8) ?params.Codebook {
     return switch (code) {
         0 => .inst3,
         1 => .mcg,
@@ -80,7 +84,7 @@ fn parseCodebook(code: u8) ?params.Codebook {
     };
 }
 
-fn codebookCode(cb: params.Codebook) u8 {
+pub fn codebookCode(cb: params.Codebook) u8 {
     return switch (cb) {
         .inst3 => 0,
         .mcg => 1,
@@ -88,7 +92,7 @@ fn codebookCode(cb: params.Codebook) u8 {
     };
 }
 
-fn transposeNkToKn(src_nk: []const f32, dst_kn: []f32, k: usize, n: usize) void {
+pub fn transposeNkToKn(src_nk: []const f32, dst_kn: []f32, k: usize, n: usize) void {
     const tile: usize = 32;
     const n_tiles = (n + tile - 1) / tile;
     const cpus = if (k * n < 262_144) 1 else (std.Thread.getCpuCount() catch 1);
@@ -133,7 +137,7 @@ fn transposeNkToKn(src_nk: []const f32, dst_kn: []f32, k: usize, n: usize) void 
     for (threads[0..spawned]) |t| t.join();
 }
 
-/// Creates a Metal EXL3 quantizer context; pass 0 for default 512 MiB workspace budget.
+/// Creates a GPU EXL3 quantizer context; pass 0 for default 512 MiB workspace budget.
 pub export fn tf_exl3_ctx_create(workspace_mib: u32) callconv(.c) ?*TfExl3Ctx {
     global_err_buf[0] = 0;
     const default_mib: u32 = if (workspace_mib == 0) 512 else workspace_mib;
@@ -142,9 +146,9 @@ pub export fn tf_exl3_ctx_create(workspace_mib: u32) callconv(.c) ?*TfExl3Ctx {
         return null;
     };
     ctx.* = .{
-        .quantizer = metal_engine.Quantizer.init(gpa, default_mib) catch |err| {
+        .quantizer = eng.Quantizer.init(gpa, default_mib) catch |err| {
             gpa.destroy(ctx);
-            setGlobalError("Metal quantizer init failed: {s}", .{@errorName(err)});
+            setGlobalError("EXL3 quantizer init failed: {s}", .{@errorName(err)});
             return null;
         },
         .default_workspace_mib = default_mib,
@@ -460,4 +464,9 @@ pub export fn tf_exl3_dequantize_f32(
 pub export fn tf_exl3_last_error(ctx_opt: ?*const TfExl3Ctx) callconv(.c) [*:0]const u8 {
     if (ctx_opt) |ctx| return @ptrCast(&ctx.err_buf);
     return @ptrCast(&global_err_buf);
+}
+
+pub const v3 = @import("c_api_v3.zig");
+comptime {
+    _ = v3;
 }

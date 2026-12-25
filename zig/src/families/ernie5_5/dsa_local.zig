@@ -48,3 +48,13 @@ test "DSA rows split only once every row reads a full list" {
     try t.expect(choose(p, 0) == null and choose(p, 2175) == null and choose(null, 4096) == null);
     try t.expectEqual(p, choose(p, 2176).?);
 }
+
+test "DSA rows: a rank finishes the rows it picked for, odd calls too" {
+    const t = @import("std").testing;
+    for ([_]usize{ 512, 513, 2001, 2047, 2048 }) |n| for (0..2) |rank| {
+        const p = try @import("hca_rows.zig").plan(n, window.window, rank);
+        const own = fw.indexRows(n, rank, 8);
+        try t.expectEqual(own.first, p.first);
+        try t.expectEqual(own.count, p.count);
+    };
+}

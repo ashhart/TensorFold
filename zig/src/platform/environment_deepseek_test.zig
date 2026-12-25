@@ -265,6 +265,20 @@ test "DeepSeek runtime: TF_DSV41_EXL3_REGLEAN is exactly 0 or 1, unset is off an
     }
 }
 
+test "DeepSeek runtime: TF_DSV41_EXL3_EXACT is exactly 0 or 1, unset is off and blank text is refused at startup" {
+    const name = "TF_DSV41_EXL3_EXACT";
+    try t.expectEqual(@as(?u64, 0), try e.parse(name, "0"));
+    try t.expectEqual(@as(?u64, 1), try e.parse(name, "1"));
+    try t.expect(!try e.value(bool, name, null, false));
+    try t.expect(!try e.value(bool, name, "0", false));
+    try t.expect(try e.value(bool, name, "1", false));
+    for ([_][]const u8{ "", " ", "2", "on", "true", " 1", "1 " }) |raw| {
+        try t.expectError(error.InvalidEnvironment, e.parse(name, raw));
+        try t.expectError(error.InvalidEnvironment, e.value(bool, name, raw, false));
+        try t.expectError(error.InvalidEnvironment, e.checkScope(.metal, Fixture{ .name = name, .raw = raw }));
+    }
+}
+
 test "non-BOS guard: registry defaults, strict values and named startup refusal" {
     for ([_]?[]const u8{ null, "", "0" }) |raw| try t.expect(!try e.value(bool, "TF_DS_NON_BOS_GUARD", raw, false));
     try t.expect(try e.value(bool, "TF_DS_NON_BOS_GUARD", "1", false));
@@ -290,4 +304,14 @@ test "DeepSeek SSD expert tier: registry defaults, valid values, and named start
     }
     const bad_dir: Fixture = .{ .name = "TF_DSV41_SSD_EXPERTS_DIR", .raw = "bad\npath" };
     try t.expectError(error.InvalidEnvironment, e.checkScope(.dsv41, bad_dir));
+}
+
+test "DeepSeek runtime: solo chunks accept only documented widening sizes" {
+    for ([_]u64{ 0, 4096, 8192 }) |n| {
+        var buf: [20]u8 = undefined;
+        const raw = try std.fmt.bufPrint(&buf, "{d}", .{n});
+        try t.expectEqual(@as(?u64, n), try e.parse("TF_DSV41_CHUNK_SOLO", raw));
+    }
+    for ([_][]const u8{ "1", "16384" }) |raw|
+        try t.expectError(error.InvalidEnvironment, e.parse("TF_DSV41_CHUNK_SOLO", raw));
 }

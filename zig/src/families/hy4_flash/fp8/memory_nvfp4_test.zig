@@ -99,3 +99,11 @@ test "packed, the NVFP4 build holds about 46 GiB a rank at TP=2 and 23-25 GiB at
     try testing.expect(four > 23 * GiB and four < 25 * GiB);
     for (1..4) |r| try testing.expectEqual(four, try memory.weightBytes(c, r, 4, .packed_, .nvfp4));
 }
+
+test "Hy4.1 experts-only NVFP4 decoder payload without Engram lookup embeddings" {
+    const c = try release();
+    const sizes = [_]usize{ 402_782_160, 2_284_538_776, 2_363_663_696 };
+    for (sizes, 0..) |size, i| try testing.expectEqual(size, try memory.layerBytes(c, i, 0, 1, .stored, .radix41));
+    const total = try memory.weightBytes(c, 0, 1, .stored, .radix41);
+    try testing.expectEqual(@as(usize, 96_108_139_584), total - try memory.topBytes(c, 0, 1));
+}

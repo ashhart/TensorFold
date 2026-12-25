@@ -8,6 +8,7 @@ const make_mod = @import("prompt_radix_make.zig");
 const tail_mod = @import("prompt_radix_tail.zig");
 const evict_mod = @import("prompt_radix_evict.zig");
 const flush_mod = @import("prompt_radix_flush.zig");
+const fork_mod = @import("kv_fork/forks.zig");
 const sched = @import("prompt_radix_query.zig").Schedule(Query);
 const why = @import("lanes").paged_why;
 const Allocator = std.mem.Allocator;
@@ -110,6 +111,8 @@ pub const Store = struct {
     /// Checkpoints inside a page (C4): any row on the request's schedule, the partial page a held copy.
     tails: bool = false,
     snapshot_tails: bool = false,
+    /// The named pins on its states (kv_fork/forks.zig); none until the store's owner gives them room.
+    forks: fork_mod.Forks = .{},
 
     const SHARED_KEYS = 64;
 
@@ -168,7 +171,7 @@ pub const Store = struct {
     }
 
     /// What the tree matches of `q`: its first `len` words, its images, and its namespace and frame.
-    fn keyOf(q: Query, len: usize) Key {
+    pub fn keyOf(q: Query, len: usize) Key {
         return .{ .tokens = q.key[0..len], .images = q.images, .ns = .{ .namespace = q.namespace, .frame = q.frame, .salt = q.salt } };
     }
 
@@ -180,12 +183,13 @@ pub const Store = struct {
     }
 
     /// Tokens a resume leaves past its state: the lookahead it read, and at least one to prefill.
-    fn past(s: *const Store) u32 {
+    pub fn past(s: *const Store) u32 {
         return @max(1, s.rules.lookahead);
     }
 
     pub fn deinit(s: *Store) void {
         if (s.disk) |d| d.close();
+        fork_mod.deinit(s);
         s.shared_keys.deinit(s.tree.gpa);
         s.tree.deinit();
     }
@@ -347,6 +351,7 @@ pub const Store = struct {
     pub fn resumed(s: *Store, f: Found, prompt: []const u32, ok: bool) void {
         if (!ok) {
             s.tree.counts.failed += 1;
+            fork_mod.lose(s, f.node);
             return s.tree.evictAtReason(f, .expired);
         }
         const e = f.entry();
@@ -387,6 +392,7 @@ pub const Store = struct {
         const f = s.find(cut) orelse return;
         if (f.at() != at) return;
         s.tree.counts.failed += 1;
+        fork_mod.lose(s, f.node);
         s.tree.evictAtReason(f, .expired);
     }
 

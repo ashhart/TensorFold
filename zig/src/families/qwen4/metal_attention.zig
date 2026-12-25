@@ -4,6 +4,7 @@ const qsa = @import("cuda_attention.zig");
 const generation = @import("metal_attention_source.zig");
 const batch_qsa = @import("metal_attention_batch.zig");
 const stage = @import("metal_attention_stage.zig");
+const clef = @import("metal_attention_clef.zig");
 const splitk = @import("metal_qsa_splitk.zig");
 const Plan = @import("attention_plan.zig").Plan;
 const wo = @import("core").weight_only;
@@ -43,9 +44,17 @@ pub fn sizesForParts(g: qsa.Geometry, p: qsa.Call, parts: usize) !Sizes {
 pub fn Kernels(comptime metal: type) type {
     return struct {
         const Self = @This();
+        const has_clef = clef.enabled and @hasDecl(metal, "built");
+        const Clef = if (has_clef) clef.Kernels(metal) else void;
+        pub fn enableClef(k: *Self) !void {
+            if (comptime has_clef) {
+                if (k.decision == null) k.decision = try Clef.load(k.device, k.geometry);
+            }
+        }
         pub const View = struct { buffer: metal.Buffer, offset: usize = 0, len: usize };
         pub const Mrope = struct { pos3: []const i32, block_pos3: []const i32 };
         pub const names = generation.names;
+        decision: ?Clef = null,
         device: metal.Device,
         geometry: qsa.Geometry,
         pipes: [6]metal.Pipeline = undefined,
@@ -145,6 +154,7 @@ pub fn Kernels(comptime metal: type) type {
         }
         /// The owner drains its inference session before releasing pipelines referenced by earlier encoders.
         pub fn deinit(k: *Self) void {
+            if (comptime has_clef) if (k.decision) |*c| c.deinit();
             if (k.splitk_adapt) |*sp| sp.deinit();
             if (k.stage_pipe) |p| p.deinit();
             if (k.batch_h1) |p| p.deinit();
@@ -227,6 +237,11 @@ pub fn Kernels(comptime metal: type) type {
                 const x = ranges[i];
                 const y = ranges[j];
                 if (if (x.address <= y.address) y.address - x.address < x.len else x.address - y.address < y.len) return error.Qwen4AttentionAlias;
+            };
+            if (comptime has_clef) if (k.decision) |*c| {
+                // The tracer needs 16 softmax partials. Clef's single pass over absolute key tiles has none.
+                if (need_scores) return error.Clef2AttentionTraceUnsupported;
+                return c.encode(try session.encoder(), k.pipes[3], &plan, z.score_stride, try g.ids(), v, gated_out, mrope);
             };
             const staged = stage.applies(k.stage_pipe != null, cache_pipe != null, mrope != null, need_scores);
             const direct_k = (cache_pipe != null and !need_scores) or staged;

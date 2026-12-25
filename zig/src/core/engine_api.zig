@@ -508,6 +508,8 @@ pub const cache_salt_key = @import("cache_salt_key.zig");
 pub const rows_peak_allocator = @import("rows_peak_allocator.zig");
 /// The same for a paged cache over the backend's own KV pages (prompt_radix.zig).
 pub const prompt_radix = @import("prompt_radix.zig");
+/// Copy-on-write forks of that cache's states, and the HTTP contract that names them (kv_fork/README.md).
+pub const kv_fork = @import("kv_fork/root.zig");
 /// Decoded prompt rows as canonical spans, for a cache keyed by arithmetic that made each row (cache_modes.zig).
 pub const cache_modes = @import("cache_modes.zig");
 /// Shared prompt-cache room callback and host-store regression fixtures (cache_room.zig).
@@ -543,5 +545,6 @@ test {
     _ = cache_room;
     _ = lane_host_setup;
     _ = vision_bridge;
+    _ = kv_fork;
     _ = @import("rows_header_test.zig");
 }

@@ -101,7 +101,7 @@ fn clamps(gpu: check.Gpu, s: cuda.Stream) !void {
     defer g.free();
     var u = try cuda.DeviceBuffer.fromHost(gpu.d, std.mem.asBytes(&ups));
     defer u.free();
-    var out = try cuda.DeviceBuffer.alloc(gpu.d, n * 6 * 4);
+    var out = try cuda.DeviceBuffer.alloc(gpu.d, n * 9 * 4);
     defer out.free();
     var args: cuda.Args = .{};
     args.add(g.ptr);
@@ -112,7 +112,7 @@ fn clamps(gpu: check.Gpu, s: cuda.Stream) !void {
     args.add(@as(i32, n));
     try cuda.launch.launch(try mod.function("tf_ctl_tfq_clamps"), .{ .grid = .{ .x = (n + 31) / 32 }, .block = .{ .x = 32 } }, s, &args);
     try s.synchronize();
-    var got: [n][6]f32 = undefined;
+    var got: [n][9]f32 = undefined;
     try out.download(0, std.mem.asBytes(&got));
     var hidden: usize = 0; // NaN inputs the old clamps turned into a number
     for (got, gates, ups) |o, gate, up| {
@@ -124,9 +124,16 @@ fn clamps(gpu: check.Gpu, s: cuda.Stream) !void {
             try check.expect(if (nan) std.math.isNan(o[j]) else same, "{s}(0x{x:0>8}, 0x{x:0>8}): 0x{x:0>8}, the old clamps gave 0x{x:0>8}", .{ name, gate, up, now, old });
             if (nan and !std.math.isNan(o[j + 3])) hidden += 1;
         }
+        // the opt-in copy (TF_GLM_TFQ3_GROUPED_MOE): mode 0 has tfq3_glu's bits, NaN too; 7 is exact in bf16
+        try check.expect(@as(u32, @bitCast(o[6])) == @as(u32, @bitCast(o[0])), "tfq3_opt_glu(0x{x:0>8}, 0x{x:0>8}): 0x{x:0>8}, tfq3_glu gave 0x{x:0>8}", .{ gate, up, @as(u32, @bitCast(o[6])), @as(u32, @bitCast(o[0])) });
+        const now: u32 = @bitCast(o[7]);
+        const old: u32 = @bitCast(o[8]);
+        const same = now == old or (std.math.isNan(o[7]) and std.math.isNan(o[8]));
+        try check.expect(if (nan) std.math.isNan(o[7]) else same, "tfq3_opt_glu mode 2(0x{x:0>8}, 0x{x:0>8}): 0x{x:0>8}, the old clamps gave 0x{x:0>8}", .{ gate, up, now, old });
+        if (nan and !std.math.isNan(o[8])) hidden += 1;
     }
     try check.expect(hidden > 0, "the old clamps hid no NaN: the control is dead", .{});
-    check.pass("TFQ3/5/6 clamps with --use_fast_math: {d} edge pairs, NaN stays NaN ({d} hidden before), every other bit unchanged", .{ n, hidden });
+    check.pass("TFQ3/5/6 and opt-in TFQ3 clamps with --use_fast_math: {d} edge pairs, NaN stays NaN ({d} hidden before), every other bit unchanged", .{ n, hidden });
 }
 
 pub fn run(gpu: check.Gpu) !void {
@@ -141,4 +148,5 @@ pub fn run(gpu: check.Gpu) !void {
     for ([_]usize{ 128, 512, 513, 1023, 1024 }) |ne| for ([_]usize{ 1, 8, 128 }) |k| try select(gpu, s, moe, &route, .block, ne, k);
     check.pass("tf_moe_topk to 256 experts and tf_route_topk to 1024: exceptional rows pick by the serial rule, all-NaN gives NE", .{});
     try clamps(gpu, s);
+    try @import("glm_swiglu_nan_tests.zig").run(gpu, s);
 }

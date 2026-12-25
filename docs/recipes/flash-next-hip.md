@@ -5,9 +5,8 @@ The integrated-GPU platform (gfx1151, Strix Halo) has its own section in the MLX
 [Native HIP on a Strix Halo iGPU](qwen3.8-flash-next.md#native-hip-on-a-strix-halo-igpu), which this page
 does not repeat.
 
-Discrete gfx12 cards are covered here by two receipts,
-[docs/receipts/gfx1201-flashnext-tp2-f8dacd77](../receipts/gfx1201-flashnext-tp2-f8dacd77/README.md) and
-[docs/receipts/gfx1201-flashnext-tp4-6fc30cf0b](../receipts/gfx1201-flashnext-tp4-6fc30cf0b/README.md):
+Discrete gfx12 cards are covered here by two archived [receipts](../receipts/README.md),
+`gfx1201-flashnext-tp2-f8dacd77` and `gfx1201-flashnext-tp4-6fc30cf0b`:
 two Radeon AI PRO R9700s (gfx1201, 32 GiB each) at `--tp 2` and four of them at `--tp 4`, one host,
 with `Qwen3.8-Flash-Next-MLX-oQ2-MTP` at `0a1bf6fa` — decode at `--parallel 4 --context 4096` (121.2 and
 122.9 tok/s, `bench_openai` fibonacci-raw) and cold prefill at `--parallel 1 --context 40960`
@@ -42,7 +41,7 @@ HIP_VISIBLE_DEVICES=<card> tensorfold-native serve TensorFold/Qwen3.8-Flash-Next
 ```
 
 - Measured at `v1.2.7-1722-g6fc30cf0b` on four R9700s, one rank per card
-  ([gfx1201-flashnext-tp4-6fc30cf0b](../receipts/gfx1201-flashnext-tp4-6fc30cf0b/README.md)): decode 122.9 tok/s,
+  (`gfx1201-flashnext-tp4-6fc30cf0b`): decode 122.9 tok/s,
   concurrent code 123.8/242.0 and chat 103.5/205.2 tok/s at 1/4 streams, cold prefill 1,412/1,358/1,263 tok/s.
 - A world-2 control on the same binary, cards and flags isolates the world: +15.8/+16.6/+17.1% on cold prefill,
   +1.4% on single-stream decode, and −3.0% on 4-stream code aggregate. World 4 is the prefill choice; it is not

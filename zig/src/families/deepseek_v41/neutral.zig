@@ -26,6 +26,8 @@ pub const handoff_fp4 = @import("handoff/fp4.zig");
 pub const dspark = @import("draft/dspark.zig");
 /// The lanes' contract with a backend (Target, Pass) and the served engine over one (serve_lanes.Model).
 pub const iface = @import("draft/iface.zig");
+/// The draft trees' settings (TF_DSV41_TREE / _DUP_MS / _ROWS), as serve_lanes reads them at open.
+pub const tree = @import("draft/tree.zig");
 pub const serve_lanes = @import("serve_lanes.zig");
 pub const calib_env = @import("draft/calib_env.zig");
 pub const calib_lanes = @import("calib_lanes.zig");

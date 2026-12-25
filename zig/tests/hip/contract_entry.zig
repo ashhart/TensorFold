@@ -10,5 +10,6 @@ pub const Profile = enum { smoke, full };
 pub const Entry = struct {
     group: hip.kernels.Group,
     records: []const []const u8 = &.{},
+    wmma12_only: bool = false,
     run: *const fn (std.mem.Allocator, std.Io, Profile) anyerror!core.contract.gates.Tally,
 };

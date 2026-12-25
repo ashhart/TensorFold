@@ -27,12 +27,11 @@ pub fn dsa(L: anytype, i: u32) !dsa_block.Layer {
     const c = &L.w.config;
     const h = L.w.share.mla;
     const qk = c.nope;
-    // the MTP layer's may be MXFP8 (FP4-Local's): on the lane as stored, kv_b widened exactly for its halves
     const mtp = i == c.layers;
-    const wants: []const formats.Format = if (mtp) &.{ .bf16, .fp8_pb, .mxfp8 } else &.{ .bf16, .fp8_pb };
+    const wants: []const formats.Format = &.{ .bf16, .fp8_pb, .mxfp8 }; // MXFP8 on the lane as stored, kv_b widened exactly
     var kb: [96]u8 = undefined;
     const kv_name = try std.fmt.bufPrint(&kb, "{s}layers.{d}.self_attn.kv_b_proj", .{ L.prefix, i });
-    const kv_mx = mtp and (try L.get("layers.{d}.self_attn.kv_b_proj.weight", .{i})).dtype == .f8_e4m3;
+    const kv_mx = (try L.get("layers.{d}.self_attn.kv_b_proj.weight", .{i})).dtype == .f8_e4m3;
     try L.format("layers.{d}.self_attn.kv_b_proj", .{i}, if (kv_mx) .mxfp8 else .bf16);
     const kv_wide: ?formats.mxfp8.Mxfp8 = if (kv_mx) try formats.mxfp8.Mxfp8.read(L.ck, kv_name) else null;
     const columns = L.w.share.dsa_columns and !mtp;
@@ -102,7 +101,7 @@ fn projectionParts(ps: ?shard.Span, q_lora: usize, parts: *[2]formats.Part) usiz
 /// The layer's own indexer: [wk | weights_proj], wq_b and its key LayerNorm; GLM-5.3-Flash's pool gate and ape too.
 fn index(L: anytype, i: u32, mtp: bool, inv: u64) !dsa_block.Index {
     const c = &L.w.config;
-    const iw: []const formats.Format = if (mtp) &.{ .bf16, .mxfp8 } else &.{.bf16};
+    const iw: []const formats.Format = &.{ .bf16, .mxfp8 };
     const kw = try formats.cutProj(L, L.prefix, i, &.{ .{ .rel = "self_attn.indexer.wk" }, .{ .rel = "self_attn.indexer.weights_proj" } }, iw, "layers.{d}.dsa.index.kw");
     const qs: ?shard.Span = if (L.w.share.dsa_columns and !mtp) try shard.Share.outputColumns(c.i_heads * c.i_dim, L.w.share.rank, L.w.share.world) else null;
     if (qs != null) try L.format("layers.{d}.self_attn.indexer.wq_b", .{i}, .bf16);
@@ -143,7 +142,7 @@ fn ropeInv(L: anytype) !u64 {
     return L.w.rope_inv;
 }
 
-/// kv_b's rows [lo, hi) onto the host bytes: bf16 as stored, or MXFP8 (`mx`, the MTP layer's) widened exactly.
+/// kv_b's rows [lo, hi) onto the host bytes: bf16 as stored, or MXFP8 (`mx`) widened exactly.
 fn absorbRows(L: anytype, mx: ?formats.mxfp8.Mxfp8, t: anytype, name: []const u8, lo: usize, hi: usize, total: usize) !void {
     if (mx) |p| return formats.mxfp8.appendWide(L, p, name, lo, hi);
     try L.rows(t, lo, hi, total, .bf16);

@@ -375,12 +375,12 @@ fn finishRank(a: OpenArgs) !Loaded {
         cuda.memory_receipt.emit(@intCast(p.rank), .cleanup_end, false);
         std.process.exit(0);
     }
-    // Rank 0 reads: PROMPT_STEPS=0 whole, PROMPT_MANY=1 short one pass, MULTI_FILL=1 resumed too, SHARED=0 alone.
+    // Rank 0: PROMPT_STEPS=0 whole, PROMPT_MANY=1 one pass, MULTI_FILL (default on, =0 off) resumed too, SHARED=0 alone
     const steps = try @import("sys").environment.value(bool, "TF_GLM_PROMPT_STEPS", ranks.environment("TF_GLM_PROMPT_STEPS"), true);
     const shared = try @import("sys").environment.value(bool, "TF_GLM_SHARED", ranks.environment("TF_GLM_SHARED"), true);
     own.link.lead(cuda.tp_watch.open(), p.world); // the other ranks begin asleep (follow): the first step wakes them
     if (own.e.local.len > 0 and o.mtp_confidence != null) return error.SharesOneRankEach; // chances need every share's
-    own.lanes = .{ .x = .{ .e = own.e, .link = &own.link }, .whole = !steps, .steps = try @import("cuda_lanes_fill.zig").fromEnv(own.share > 0), .alone = !shared or own.e.local.len > 0, .mtp_confidence = o.mtp_confidence };
+    own.lanes = .{ .x = .{ .e = own.e, .link = &own.link }, .whole = !steps, .steps = try @import("cuda_lanes_fill.zig").fromEnv(own.share > 0, own.e.m.tiled, own.e.local.len), .alone = !shared or own.e.local.len > 0, .mtp_confidence = o.mtp_confidence };
     const extra: u64 = (if (o.drafter != null) dflash.ring_bytes else 0) + if (own.e.images) |v| v.streamBytes() else @as(usize, 0);
     own.layout = if (set.pages) try pages_mod.layout(gpa, own.e, extra) else null;
     if (own.share > 0) if (own.layout) |*l| { // TF_KV_SHARE: the plan counts each kept state's slot
@@ -448,12 +448,9 @@ pub fn snap_reuses(ptr: *anyopaque, at: u32) bool {
     return snap_spare(ptr) >= snap_bytes(ptr, at);
 }
 
-/// The radix entry owns these actual prefix pages even when its canonical path names different ones.
-pub fn snap_reclaimable(ptr: *anyopaque, saved: *anyopaque) bool {
-    const e: *engine.Engine = @ptrCast(@alignCast(ptr));
-    const k: *engine.Kept = @ptrCast(@alignCast(saved));
-    return @import("cuda_snapshot_refs.zig").reclaimable(e, k.id);
-}
+/// TF_KV_SHARE: the pool pages a kept state holds itself, and whether it may give them back (cuda_share.zig).
+pub const snap_pool_pages = share_mod.statePages;
+pub const snap_reclaimable = share_mod.stateReclaimable;
 
 /// The prompt pass stands at `at` (a mark at a chunk start): copy the state there under a new id, with its cuts below.
 pub fn snap_save(ptr: *anyopaque, owner: ?*anyopaque, at: u32) anyerror!*anyopaque {

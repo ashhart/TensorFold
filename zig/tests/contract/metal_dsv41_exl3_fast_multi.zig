@@ -1,25 +1,38 @@
-//! Narrow32 and every coalesced EXL3 bucket through numerical gates, narrow16 replacement bytes and controls.
+//! Narrow32, each coalesced bucket and the halves-5 mcg rows kernels: gates, narrow16 replacement bytes, controls.
 const std = @import("std");
 const mtl = @import("metal");
 const tf = @import("tensorfold");
 const sources = @import("kernel_sources");
 const contract = @import("contract");
 const rig_ = @import("rig.zig");
-const oracle = @import("exl3_fast_multi_ref.zig");
 const planner = @import("metal_dsv41_exl3_fast_plan.zig");
+const rows_planner = @import("metal_dsv41_exl3_fast_rows_plan.zig");
 const c = contract.spec;
 const g = contract.gates;
 const fast = tf.exl3_fast;
 const fmt = tf.exl3_projection.format;
 const experts = 8;
 const stress_x: f16 = 512;
-const Mode = enum { narrow32, singleton, h6, h5, h8, other };
+/// `one` and `r1` to `r4`: the halves-5 mcg table's one-width launch and its planned jobs of that many rows.
+const Mode = enum { narrow32, singleton, h6, h5, h8, other, one, r1, r2, r3, r4 };
 const Fault = enum { clean, nonfinite, shapes, sums, repeat };
 const Variant = struct { mode: Mode, halves: u16 = 4, book: fmt.Codebook = .mul1, shifted: bool = false, tail: bool = false };
 const symbols = [_][]const u8{
     "tf_exl3_fast_routed_narrow32", "tf_exl3_fast_moe_multi_r1_32", "tf_exl3_fast_moe_multi_h6_r4",
     "tf_exl3_fast_moe_multi_h5_r4", "tf_exl3_fast_moe_multi_h8_r4", "tf_exl3_fast_moe_multi_other",
+    "tf_exl3_fast_routed_h5mcg32",  "tf_exl3_fast_moe_rows_r1",     "tf_exl3_fast_moe_rows_r2",
+    "tf_exl3_fast_moe_rows_r3",     "tf_exl3_fast_moe_rows_r4",
 };
+/// Rows an expert takes in a rows-kernel mode's routes, or 0 for the other modes.
+fn perJob(mode: Mode) usize {
+    return switch (mode) {
+        .one, .r1 => 1,
+        .r2 => 2,
+        .r3 => 3,
+        .r4 => 4,
+        else => 0,
+    };
+}
 const served = [_]c.Shape{
     .{ .rows = 8, .n = 128, .k = 5120 },
     .{ .rows = 1, .n = 256, .k = 512 },
@@ -33,6 +46,8 @@ const served = [_]c.Shape{
     .{ .rows = 8, .n = 5120, .k = 2304 },
     .{ .rows = 128, .n = 128, .k = 128 },
 };
+/// The rows planner takes 108 picks at most.
+const served_rows: []const c.Shape = served[0 .. served.len - 1] ++ [_]c.Shape{.{ .rows = 108, .n = 128, .k = 128 }};
 
 fn depth(s: c.Shape) usize {
     return s.k + 16;
@@ -46,6 +61,13 @@ pub fn controlSource(a: std.mem.Allocator, fault: Fault) ![]u8 {
     }
     const ctl: u8 = if (fault == .shapes) 2 else if (fault == .sums) 3 else 0;
     return std.fmt.allocPrint(a, "#define TF_FAST_CTL {d}\n{s}", .{ ctl, sources.core_exl3_fast });
+}
+
+/// The rows planner with a down grid one threadgroup too wide.
+fn rowsPlanControl(a: std.mem.Allocator) ![]u8 {
+    const needle = "plans[0].ind[k][0] = live * (a.dn_n / t16);";
+    if (std.mem.count(u8, sources.core_exl3_fast, needle) != 1) return error.ControlSourceChanged;
+    return std.mem.replaceOwned(u8, a, sources.core_exl3_fast, needle, "plans[0].ind[k][0] = live * (a.dn_n / t16 + 1u);");
 }
 
 const Probe = struct {
@@ -78,7 +100,7 @@ const Probe = struct {
                 .out = .f32,
                 .replaces = "tf_exl3_fast_routed_narrow",
                 .tiles = .{ .{ .size = 4 }, .{ .size = 256, .step = 128, .min = 128 }, .{ .size = 256, .step = 128, .min = 128 } },
-                .served = &served,
+                .served = if (perJob(p.v.mode) != 0) served_rows else &served,
             },
             .ctx = p,
             .vt = &vt,
@@ -116,6 +138,8 @@ const Probe = struct {
 
     pub fn prepare(p: *Probe, s: c.Shape, fill: g.Fill, seed: u64) !bool {
         if (s.rows == 0 or s.rows > 128 or s.n % 128 != 0 or s.k % 128 != 0) return false;
+        const per = perJob(p.v.mode);
+        if (per != 0 and s.rows > fast.moe_rows_max_slots) return false;
         p.drop();
         p.shape = s;
         const a = p.rig.a;
@@ -129,6 +153,7 @@ const Probe = struct {
                 .h5 => 5,
                 .h8 => 8,
                 .other => p.v.halves,
+                .one, .r1, .r2, .r3, .r4 => 5,
             };
             const width = fmt.Width{ .halves = halves };
             p.words[i] = try a.alloc(i16, (s.k / 16) * (s.n / 16) * width.tileWords());
@@ -161,6 +186,7 @@ const Probe = struct {
         p.routes_h = try a.alloc(u32, s.rows);
         for (p.routes_h, 0..) |*r, i| r.* = @intCast(switch (p.v.mode) {
             .narrow32, .singleton => i % experts,
+            .one, .r1, .r2, .r3, .r4 => i / per % experts,
             else => if (s.rows < 4) 0 else i % 2,
         });
         p.x = try p.rig.input(std.mem.sliceAsBytes(p.xh));
@@ -170,8 +196,8 @@ const Probe = struct {
         @memset(p.rig.bytes(p.y, s.rows * s.n * 4), 0);
         p.ref = try p.rig.scratch(s.rows * s.n * 4);
         @memset(p.rig.bytes(p.ref, s.rows * s.n * 4), 0);
-        p.plan = try p.rig.scratch(@sizeOf(oracle.Plan));
-        @memset(p.rig.bytes(p.plan, @sizeOf(oracle.Plan)), 0xff);
+        p.plan = try p.rig.scratch(2 * @sizeOf(rows_planner.Plan));
+        @memset(p.rig.bytes(p.plan, 2 * @sizeOf(rows_planner.Plan)), 0xff);
         return true;
     }
 
@@ -199,10 +225,24 @@ const Probe = struct {
         const pass = p.rig.begin();
         var y = p.y;
         if (p.fault == .repeat) y.off += 4;
-        if (p.v.mode == .narrow32) {
-            pass.e.setPipeline(p.pipes.routed_narrow32);
+        if (p.v.mode == .narrow32 or p.v.mode == .one) {
+            pass.e.setPipeline(if (p.v.mode == .one) p.pipes.routed_h5mcg32 else p.pipes.routed_narrow32);
             p.bind(pass.e, p.routes, y, p.pipes);
             pass.e.dispatchGroups(.{ .width = p.shape.n / 32, .height = p.shape.rows }, .{ .width = 256 });
+        } else if (perJob(p.v.mode) != 0) {
+            // the down plan alone: this table holds no up matrices for the gate/up plan's jobs
+            const n: u32 = @intCast(p.shape.n);
+            pass.e.setPipeline(p.baseline.moe_rows_plan);
+            pass.e.setBuffer(p.routes.buf, p.routes.off, 0);
+            pass.e.setBuffer(p.plan.buf, p.plan.off, 1);
+            pass.e.setValue(fast.RowsPlanArgs{ .slots = @intCast(p.shape.rows), .experts = experts, .gu_n = n, .dn_n = n }, 2);
+            pass.e.dispatchGroups(.{ .width = 1 }, .{ .width = 128 });
+            pass.e.barrier();
+            for (p.pipes.moe_rows, 0..) |pipe, b| {
+                pass.e.setPipeline(pipe);
+                p.bind(pass.e, p.plan, y, p.pipes);
+                pass.e.dispatchIndirect(p.plan.buf, p.plan.off + b * 16, .{ .width = 256 });
+            }
         } else {
             pass.e.setPipeline(p.baseline.moe_multi_plan);
             pass.e.setBuffer(p.routes.buf, p.routes.off, 0);
@@ -272,7 +312,9 @@ pub const Suite = struct {
     pipes: [4]?fast.Pipelines = @splat(null),
     probes: std.ArrayList(*Probe) = .empty,
     plans: std.ArrayList(*planner.Probe) = .empty,
+    rows_plans: std.ArrayList(*rows_planner.Probe) = .empty,
     bad_plan: ?mtl.Pipeline = null,
+    bad_rows_plan: ?mtl.Pipeline = null,
 
     fn add(s: *Suite, device: mtl.Device, queue: mtl.Queue, kernels: *std.ArrayList(g.Kernel), only: ?[]const u8, v: Variant, fault: Fault) !void {
         const name = try std.fmt.allocPrint(s.a, "dsv41 exl3 fast {s} {s} {s} h{d} {t} {t}", .{
@@ -301,10 +343,15 @@ pub const Suite = struct {
         s.* = .{ .a = a };
         errdefer s.destroy();
         for (std.enums.values(Mode)) |mode| {
+            const v: Variant = if (perJob(mode) != 0) .{ .mode = mode, .halves = 5, .book = .mcg } else .{ .mode = mode };
             for ([_]bool{ false, true }) |shifted| for ([_]bool{ false, true }) |tail| {
-                try s.add(device, queue, kernels, only, .{ .mode = mode, .shifted = shifted, .tail = tail }, .clean);
+                if (tail and perJob(mode) != 0) continue; // the rows kernels take full-width experts alone
+                var arm = v;
+                arm.shifted = shifted;
+                arm.tail = tail;
+                try s.add(device, queue, kernels, only, arm, .clean);
             };
-            for ([_]Fault{ .nonfinite, .repeat, .shapes, .sums }) |fault| try s.add(device, queue, kernels, only, .{ .mode = mode }, fault);
+            for ([_]Fault{ .nonfinite, .repeat, .shapes, .sums }) |fault| try s.add(device, queue, kernels, only, v, fault);
         }
         for ([_]Variant{
             .{ .mode = .other, .halves = 10 },    .{ .mode = .other, .halves = 3 },
@@ -335,6 +382,24 @@ pub const Suite = struct {
             errdefer p.deinit();
             try contract.register(a, &s.plans, kernels, p, p.kernel());
         }
+        for ([_][]const u8{
+            "dsv41 exl3 fast tf_exl3_fast_moe_rows_plan integer oracle",
+            "dsv41 exl3 fast tf_exl3_fast_moe_rows_plan invalid picks",
+            "dsv41 exl3 fast tf_exl3_fast_moe_rows_plan control: indirect grid",
+        }, 0..) |name, i| {
+            if (only) |text| if (std.mem.indexOf(u8, name, text) == null) continue;
+            if (s.pipes[0] == null) s.pipes[0] = try fast.Pipelines.load(device);
+            if (i == 2) {
+                const source = try rowsPlanControl(a);
+                defer a.free(source);
+                s.bad_rows_plan = try rig_.pipeline(device, source, "tf_exl3_fast_moe_rows_plan");
+            }
+            const p = try a.create(rows_planner.Probe);
+            errdefer a.destroy(p);
+            p.* = .{ .rig = .{ .a = a, .device = device, .queue = queue }, .pipe = if (i == 2) s.bad_rows_plan.? else s.pipes[0].?.moe_rows_plan, .name = name, .control = i == 2, .all_invalid = i == 1 };
+            errdefer p.deinit();
+            try contract.register(a, &s.rows_plans, kernels, p, p.kernel());
+        }
         return s;
     }
 
@@ -349,7 +414,13 @@ pub const Suite = struct {
             s.a.destroy(p);
         }
         s.plans.deinit(s.a);
+        for (s.rows_plans.items) |p| {
+            p.deinit();
+            s.a.destroy(p);
+        }
+        s.rows_plans.deinit(s.a);
         if (s.bad_plan) |pipe| pipe.deinit();
+        if (s.bad_rows_plan) |pipe| pipe.deinit();
         for (&s.pipes) |*pipes| if (pipes.*) |*p| p.deinit();
         s.a.destroy(s);
     }
@@ -383,4 +454,25 @@ test "EXL3 multi contract host: source controls retain a single nonfinite fault 
             try std.testing.expectEqual(@as(usize, 0), std.mem.count(u8, source, "const float r = fma(x, w, acc);"));
         }
     }
+}
+
+test "EXL3 multi contract host: the rows planner oracle groups each expert's slots four a job, in slot order" {
+    const picks = [_]u32{ 3, 9, 3, 3, 1, 3, 3, 8, 3, 3, 3 };
+    const got = rows_planner.plans(&picks, 8, 2304, 5120);
+    // expert 3: slots 0 2 3 5, then 6 8 9 10; expert 1: slot 4; picks 9 and 8 join no job
+    try std.testing.expectEqual([4]u32{ 5120 / 32, 1, 1, 0 }, got[0].ind[0]);
+    try std.testing.expectEqual([4]u32{ 0, 0, 0, 1 }, got[0].ind[1]);
+    try std.testing.expectEqual([4]u32{ 5120 / 16, 2, 1, 1 }, got[0].ind[3]);
+    try std.testing.expectEqual([4]u32{ 2304 / 16, 4, 1, 2 }, got[1].ind[3]);
+    try std.testing.expectEqual(rows_planner.Job{ .expert = 1, .count = 1, .rows = .{ 4, 0, 0, 0 } }, got[0].jobs[0]);
+    try std.testing.expectEqual(rows_planner.Job{ .expert = 3, .count = 4, .rows = .{ 6, 8, 9, 10 } }, got[0].jobs[2]);
+    try std.testing.expectEqual(rows_planner.Job{ .expert = 11, .count = 4, .rows = .{ 11, 13, 14, 16 } }, got[1].jobs[3]);
+    try std.testing.expectEqual(@as(u32, 0xffffffff), got[0].jobs[3].expert);
+    comptime std.debug.assert(@sizeOf(rows_planner.Plan) == fast.moe_rows_plan_bytes);
+}
+
+test "EXL3 multi contract host: the rows planner control widens one indirect grid" {
+    const source = try rowsPlanControl(std.testing.allocator);
+    defer std.testing.allocator.free(source);
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, source, "a.dn_n / t16 + 1u"));
 }

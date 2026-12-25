@@ -98,9 +98,9 @@ fn frozen(name: []const u8, expected: []const u8, planner: bool) !void {
     try t.expectEqualStrings(expected, &std.fmt.bytesToHex(hash, .lower));
 }
 test "EXL3 fast default: every retained compute body equals literal main" {
-    // main less tf_exl3_fast_gateup_routes and its args, moved as is to exl3_fast_moe_multi.metal
-    try frozen("exl3_fast_moe.metal", "08979da8fa2fb260dc70c443a69079521a83dbf469007fae993e75fb2376a0a0", true);
-    try frozen("exl3_fast_moe128.metal", "2a3e49c69efc6a4537d63b14853f98f91b2d3b670cd87bc2392c44b64e1b2352", false);
+    // main less the moved tf_exl3_fast_gateup_routes; the multi-row walks keep the one-row walk's chains and fold
+    try frozen("exl3_fast_moe.metal", "18d7ad7b51a0b9fa2ff8aa858a3ff06f5d8bbd45bf92b6430e8b6777a61752c6", true);
+    try frozen("exl3_fast_moe128.metal", "288b28ad94fdb5e06c7d67ea1aefc9564ddf770cbac1d6edc1970d7d5acd7af6", false);
 }
 test "EXL3 fast default: every single result bit and unequal lengths are rejected" {
     const original = [_]u8{ 0, 0, 0x80, 0x3f, 0x80, 0x3f };

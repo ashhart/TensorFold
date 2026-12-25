@@ -127,10 +127,15 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
         drafter_sync.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = sync_unit, .filters = sync_filters })).step);
     }
     drafter_sync.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Qwen4 MTP prompt:"} })).step);
+    b.step("test-qwen4-metal-outgate-host", "Qwen4 Metal attention output gate in 128-row launches, each element as one launch").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Qwen4 Metal output gate:"} })).step);
     b.step("test-qwen4-metal-sf-experts-host", "Qwen4 zero-copy mmap Metal NVFP4/FP8 experts, 0-ULP decode/prefill parity, and residency teardown").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Qwen4 Metal SF experts:"} })).step);
     b.step("test-qwen4-mtp-sampled-host", "MTP drafts on sampled streams under the target's keyed draw").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Qwen4 MTP sampled drafts:"} })).step);
     b.step("test-qwen4-capacity-estimates-host", "Qwen4 capacity estimates beside the admission plan and --decode-gap at startup").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{ "Qwen4 stream capacity:", "Qwen4 native admission:", "Qwen4 native host: advertised" } })).step);
     const step = b.step("test-qwen4-host", "Qwen4 explicit config admission and synthetic graph contracts");
+    const prompt_state = b.createModule(.{ .root_source_file = b.path("zig/qwen4_prompt_state_host.zig"), .target = b.graph.host, .optimize = .debug, .imports = &.{.{ .name = "core", .module = core }} });
+    const prompt_state_run = b.addRunArtifact(b.addTest(.{ .root_module = prompt_state }));
+    b.step("test-qwen4-prompt-state-host", "Single-frame CUDA prompt owners, exact history suffixes and verified-mode guards").dependOn(&prompt_state_run.step);
+    step.dependOn(&prompt_state_run.step);
     const idle_release = b.step("test-metal-idle-buffer-release-host", "Drained Metal scratch and idle slots, exact restore and retained snapshots");
     idle_release.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Metal idle release:"} })).step);
     const idle_core = b.createModule(.{ .root_source_file = b.path("zig/src/core/lane_idle_reclaim.zig"), .target = b.graph.host, .optimize = .ReleaseSafe, .link_libc = true });
@@ -218,6 +223,10 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     parent.dependOn(step);
     const cu = @import("cuda_runtime.zig").runtime(b, b.graph.host, .debug, &.{});
     @import("qwen4_cuda_fitq_host.zig").steps(b, core, parent);
+    const utq_host = b.createModule(.{ .root_source_file = b.path("zig/qwen4_cuda_utq_host.zig"), .target = b.graph.host, .optimize = .ReleaseSafe, .link_libc = true, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "cuda", .module = cu }, .{ .name = "qwen4", .module = family } } });
+    const utq_tests = b.addRunArtifact(b.addTest(.{ .root_module = utq_host }));
+    b.step("test-qwen4-cuda-utq-host", "CUDA UTQ weight indexing and projection geometry without a GPU").dependOn(&utq_tests.step);
+    parent.dependOn(&utq_tests.step);
     const admission_host = b.createModule(.{ .root_source_file = b.path("zig/qwen4_cuda_admission_host.zig"), .target = b.graph.host, .optimize = .ReleaseSafe, .link_libc = true, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "cuda", .module = cu }, .{ .name = "qwen4", .module = family } } });
     b.step("test-qwen4-cuda-admission-host", "Real TFQ release headers and named CUDA preflight refusals")
         .dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = admission_host, .filters = &.{"Qwen4 CUDA TFQ admission:"} })).step);
@@ -276,6 +285,7 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     @import("qwen4_dflash2_metal_host.zig").primitives(b, core, actual_metal);
     const actual_projection = b.createModule(.{ .root_source_file = b.path("zig/src/core/weight_only_metal.zig"), .target = b.graph.host, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "metal", .module = actual_metal } } });
     const bodies = b.createModule(.{ .root_source_file = b.path("zig/qwen4_projection_bodies.zig"), .target = b.graph.host, .optimize = .Debug, .link_libc = true, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "cuda", .module = cu }, .{ .name = "metal", .module = actual_metal }, .{ .name = "cuda_projection", .module = cproj }, .{ .name = "metal_projection", .module = actual_projection } } });
+    @import("qwen_contract.zig").q4wide(b, family, cu);
     bodies.addImport("qwen4", family);
     bodies.addOptions("dspark_options", b.addOptions());
     jointHead(b, bodies, b.graph.host, core, cu);
@@ -339,6 +349,7 @@ pub fn crossBodies(b: *std.Build, parent: *std.Build.Step) void {
         core.addImport("engine_api", b.createModule(.{ .root_source_file = b.path("zig/src/core/engine_api.zig"), .target = target, .imports = &.{.{ .name = "lanes", .module = core.import_table.get("lanes").? }} }));
         const family = module(b, target, .Debug, core);
         const cu = @import("cuda_runtime.zig").runtime(b, target, .Debug, &.{});
+        @import("qwen_contract.zig").q4wide(b, family, cu);
         const root = b.createModule(.{ .root_source_file = b.path("zig/qwen4_cuda_bodies.zig"), .target = target, .optimize = .Debug, .link_libc = true, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "cuda", .module = cu }, .{ .name = "qwen4", .module = family } } });
         jointHead(b, root, target, core, cu);
         root.addImport("lanes", core.import_table.get("lanes").?);

@@ -151,6 +151,139 @@ fn parseCodebookKey(key: []const u8) ?luts.CodebookId {
     return null;
 }
 
+/// Validates `schema_version`, `format`, `format_version`, and `min_reader_version` from `utq_config.json`.
+pub fn parseVersionFields(cfg: std.json.ObjectMap, check_reader_max: bool) !u32 {
+    if (cfg.get("schema_version") == null and cfg.get("format") == null) return error.UnsupportedSchemaVersion;
+    if (cfg.get("schema_version")) |sv| {
+        if (sv != .string or !std.mem.eql(u8, sv.string, fmt.schema_version)) return error.UnsupportedSchemaVersion;
+    }
+    if (cfg.get("format")) |fv| {
+        if (fv != .string or !std.mem.eql(u8, fv.string, fmt.schema_version)) return error.UnsupportedSchemaVersion;
+    }
+    if (cfg.get("format_version")) |fv| {
+        if ((strictInt(fv) catch return error.UnsupportedSchemaVersion) != 1) return error.UnsupportedSchemaVersion;
+    }
+    const mv_v = cfg.get("min_reader_version") orelse return error.UnsupportedReaderVersion;
+    const min_ver_i = strictInt(mv_v) catch return error.UnsupportedReaderVersion;
+    const min_ver = std.math.cast(u32, min_ver_i) orelse return error.UnsupportedReaderVersion;
+    if (min_ver < 1 or (check_reader_max and min_ver > fmt.max_reader_version)) return error.UnsupportedReaderVersion;
+    return min_ver;
+}
+
+/// Validates UTQ v1 ABI flags and packaging mode fields from `utq_config.json`.
+pub fn validateAbiAndPackaging(cfg: std.json.ObjectMap) !PackagingMode {
+    const mc_v = cfg.get("mul_const") orelse return error.InvalidAbiFlag;
+    if ((try parseHexOrDecU32(mc_v)) != fmt.mul_const) return error.InvalidAbiFlag;
+
+    const bo_v = cfg.get("bit_order") orelse return error.InvalidAbiFlag;
+    if (bo_v != .string or !std.mem.eql(u8, bo_v.string, fmt.bit_order)) return error.InvalidAbiFlag;
+
+    const ts_v = cfg.get("tile_shape") orelse return error.InvalidAbiFlag;
+    if (ts_v != .string or !std.mem.eql(u8, ts_v.string, fmt.tile_shape)) return error.InvalidAbiFlag;
+
+    const hb_v = cfg.get("hadamard_block") orelse return error.InvalidAbiFlag;
+    if (hb_v != .integer or hb_v.integer != fmt.hadamard_block) return error.InvalidAbiFlag;
+
+    const ro_v = cfg.get("rot_out") orelse return error.InvalidAbiFlag;
+    if (ro_v != .bool or ro_v.bool != false) return error.InvalidAbiFlag;
+
+    const tb_v = cfg.get("tail_bite") orelse return error.InvalidAbiFlag;
+    if (tb_v != .bool or tb_v.bool != true) return error.InvalidAbiFlag;
+
+    const signs_v = cfg.get("signs_dtype") orelse return error.InvalidAbiFlag;
+    if (signs_v != .string or !std.mem.eql(u8, signs_v.string, fmt.signs_dtype)) return error.InvalidAbiFlag;
+
+    if (cfg.get("scale_factor")) |scale_v| {
+        const f: f64 = switch (scale_v) {
+            .float => |x| x,
+            .integer => |n| @floatFromInt(n),
+            else => return error.InvalidAbiFlag,
+        };
+        if (!std.math.isFinite(f) or f != fmt.scale_factor) return error.InvalidAbiFlag;
+    }
+
+    const pm_v = cfg.get("packaging_mode") orelse return error.InvalidPackagingMode;
+    if (pm_v != .string) return error.InvalidPackagingMode;
+    const pkg_mode = PackagingMode.parse(pm_v.string) orelse return error.InvalidPackagingMode;
+    if (cfg.get("is_complete")) |ic_v| {
+        if (ic_v != .bool or ic_v.bool != (pkg_mode == .complete)) return error.InvalidPackagingMode;
+    }
+    return pkg_mode;
+}
+
+/// Validates required overlay/strict base provenance fields from `utq_config.json`.
+pub fn validateProvenance(cfg: std.json.ObjectMap, pkg_mode: PackagingMode, strict_utq: bool) !void {
+    if (pkg_mode == .overlay or strict_utq) {
+        const prov_err = if (pkg_mode == .overlay) error.MissingOverlayProvenance else error.MissingProvenance;
+        const brev = cfg.get("base_revision") orelse return prov_err;
+        const bsha = cfg.get("base_manifest_sha256") orelse return prov_err;
+        if (brev != .string or isBlankString(brev.string)) return prov_err;
+        if (bsha != .string or !isHex64(bsha.string)) return prov_err;
+    }
+}
+
+/// Validates optional `luts_sha256` and `codebook_lut_sha256` pins against compiled canonical LUTs.
+pub fn validateLutPins(cfg: std.json.ObjectMap) !void {
+    if (cfg.get("luts_sha256")) |lv| {
+        if (lv != .string or !std.mem.eql(u8, lv.string, luts.blob_sha256)) return error.InvalidAbiFlag;
+    }
+    if (cfg.get("codebook_lut_sha256")) |cbv| {
+        if (cbv != .object or cbv.object.count() == 0) return error.InvalidAbiFlag;
+        var cbit = cbv.object.iterator();
+        while (cbit.next()) |ckv| {
+            const cb = parseCodebookKey(ckv.key_ptr.*) orelse return error.InvalidAbiFlag;
+            if (ckv.value_ptr.* != .string or !std.mem.eql(u8, ckv.value_ptr.string, cb.expectedSha256())) {
+                return error.InvalidAbiFlag;
+            }
+        }
+    }
+}
+
+/// Validates declared shard paths, `tensors`, and `shard_sha256` syntax without touching disk.
+pub fn validateDeclaredShardRefs(cfg: std.json.ObjectMap) !struct { tensors: usize, shards: usize } {
+    const tensors_v = cfg.get("tensors") orelse return error.EmptyTensorMap;
+    if (tensors_v != .object or tensors_v.object.count() == 0) return error.EmptyTensorMap;
+    if (cfg.get("passthrough_shards")) |ps_v| {
+        if (ps_v != .array) return error.InvalidManifestJson;
+        for (ps_v.array.items) |item| {
+            if (item != .string) return error.UnsafeShardPath;
+            try paths.validateSafeRelPath(item.string);
+        }
+    }
+    var tit = tensors_v.object.iterator();
+    while (tit.next()) |tkv| {
+        if (tkv.value_ptr.* != .object) return error.InvalidManifestJson;
+        if (tkv.value_ptr.object.get("shard")) |sv| {
+            if (sv != .string) return error.UnsafeShardPath;
+            try paths.validateSafeRelPath(sv.string);
+        }
+    }
+    if (cfg.get("layers")) |lv| {
+        if (lv == .object) {
+            var lit = lv.object.iterator();
+            while (lit.next()) |lkv| {
+                if (lkv.value_ptr.* == .object) {
+                    if (lkv.value_ptr.object.get("shard")) |sv| {
+                        if (sv != .string) return error.UnsafeShardPath;
+                        try paths.validateSafeRelPath(sv.string);
+                    }
+                }
+            }
+        }
+    }
+    var shard_count: usize = 0;
+    if (cfg.get("shard_sha256")) |smv| {
+        if (smv != .object) return error.InvalidManifestJson;
+        var sit = smv.object.iterator();
+        while (sit.next()) |skv| {
+            try paths.validateSafeRelPath(skv.key_ptr.*);
+            if (skv.value_ptr.* != .string or !isHex64(skv.value_ptr.string)) return error.InvalidManifestJson;
+        }
+        shard_count = smv.object.count();
+    }
+    return .{ .tensors = tensors_v.object.count(), .shards = shard_count };
+}
+
 /// Verified checkpoint summary plus the exact immutable list of verified UTQ shard relative paths.
 pub const VerifiedPlan = struct {
     summary: DirSummary,
@@ -197,67 +330,13 @@ pub fn verifyDirPlan(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, opts: 
     if (parsed != .object) return error.InvalidManifestJson;
     const cfg = parsed.object;
 
-    if (cfg.get("schema_version") == null and cfg.get("format") == null) return error.UnsupportedSchemaVersion;
-    if (cfg.get("schema_version")) |sv| {
-        if (sv != .string or !std.mem.eql(u8, sv.string, fmt.schema_version)) return error.UnsupportedSchemaVersion;
-    }
-    if (cfg.get("format")) |fv| {
-        if (fv != .string or !std.mem.eql(u8, fv.string, fmt.schema_version)) return error.UnsupportedSchemaVersion;
-    }
-    if (cfg.get("format_version")) |fv| {
-        if ((strictInt(fv) catch return error.UnsupportedSchemaVersion) != 1) return error.UnsupportedSchemaVersion;
-    }
-
-    const mv_v = cfg.get("min_reader_version") orelse return error.UnsupportedReaderVersion;
-    const min_ver = strictInt(mv_v) catch return error.UnsupportedReaderVersion;
-    if (min_ver < 1 or min_ver > fmt.max_reader_version) return error.UnsupportedReaderVersion;
+    _ = try parseVersionFields(cfg, true);
 
     const declared = try aux_checks.features(cfg);
 
-    const mc_v = cfg.get("mul_const") orelse return error.InvalidAbiFlag;
-    if ((try parseHexOrDecU32(mc_v)) != fmt.mul_const) return error.InvalidAbiFlag;
-
-    const bo_v = cfg.get("bit_order") orelse return error.InvalidAbiFlag;
-    if (bo_v != .string or !std.mem.eql(u8, bo_v.string, fmt.bit_order)) return error.InvalidAbiFlag;
-
-    const ts_v = cfg.get("tile_shape") orelse return error.InvalidAbiFlag;
-    if (ts_v != .string or !std.mem.eql(u8, ts_v.string, fmt.tile_shape)) return error.InvalidAbiFlag;
-
-    const hb_v = cfg.get("hadamard_block") orelse return error.InvalidAbiFlag;
-    if (hb_v != .integer or hb_v.integer != fmt.hadamard_block) return error.InvalidAbiFlag;
-
-    const ro_v = cfg.get("rot_out") orelse return error.InvalidAbiFlag;
-    if (ro_v != .bool or ro_v.bool != false) return error.InvalidAbiFlag;
-
-    const tb_v = cfg.get("tail_bite") orelse return error.InvalidAbiFlag;
-    if (tb_v != .bool or tb_v.bool != true) return error.InvalidAbiFlag;
-
-    const signs_v = cfg.get("signs_dtype") orelse return error.InvalidAbiFlag;
-    if (signs_v != .string or !std.mem.eql(u8, signs_v.string, fmt.signs_dtype)) return error.InvalidAbiFlag;
-
-    if (cfg.get("scale_factor")) |scale_v| {
-        const f: f64 = switch (scale_v) {
-            .float => |x| x,
-            .integer => |n| @floatFromInt(n),
-            else => return error.InvalidAbiFlag,
-        };
-        if (!std.math.isFinite(f) or f != fmt.scale_factor) return error.InvalidAbiFlag;
-    }
-
-    const pm_v = cfg.get("packaging_mode") orelse return error.InvalidPackagingMode;
-    if (pm_v != .string) return error.InvalidPackagingMode;
-    const pkg_mode = PackagingMode.parse(pm_v.string) orelse return error.InvalidPackagingMode;
+    const pkg_mode = try validateAbiAndPackaging(cfg);
     if (pkg_mode == .overlay and declared.count() != 0) return error.InvalidPackagingMode;
-    if (cfg.get("is_complete")) |ic_v| {
-        if (ic_v != .bool or ic_v.bool != (pkg_mode == .complete)) return error.InvalidPackagingMode;
-    }
-    if (pkg_mode == .overlay or opts.strict_utq) {
-        const prov_err = if (pkg_mode == .overlay) error.MissingOverlayProvenance else error.MissingProvenance;
-        const brev = cfg.get("base_revision") orelse return prov_err;
-        const bsha = cfg.get("base_manifest_sha256") orelse return prov_err;
-        if (brev != .string or isBlankString(brev.string)) return prov_err;
-        if (bsha != .string or !isHex64(bsha.string)) return prov_err;
-    }
+    try validateProvenance(cfg, pkg_mode, opts.strict_utq);
 
     const tensors_v = cfg.get("tensors") orelse return error.EmptyTensorMap;
     if (tensors_v != .object or tensors_v.object.count() == 0) return error.EmptyTensorMap;
@@ -312,19 +391,7 @@ pub fn verifyDirPlan(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, opts: 
         }
     }
 
-    if (cfg.get("luts_sha256")) |lv| {
-        if (lv != .string or !std.mem.eql(u8, lv.string, luts.blob_sha256)) return error.InvalidAbiFlag;
-    }
-    if (cfg.get("codebook_lut_sha256")) |cbv| {
-        if (cbv != .object or cbv.object.count() == 0) return error.InvalidAbiFlag;
-        var cbit = cbv.object.iterator();
-        while (cbit.next()) |ckv| {
-            const cb = parseCodebookKey(ckv.key_ptr.*) orelse return error.InvalidAbiFlag;
-            if (ckv.value_ptr.* != .string or !std.mem.eql(u8, ckv.value_ptr.string, cb.expectedSha256())) {
-                return error.InvalidAbiFlag;
-            }
-        }
-    }
+    try validateLutPins(cfg);
 
     const idx = try checks.parseIndex(a, io, root_real, dir, @tagName(pkg_mode), pkg_mode == .overlay, opts.strict_utq, &all_shards);
 

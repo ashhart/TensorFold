@@ -35,7 +35,12 @@ pub fn fusedRoute(g: Gate, max_pos: u32, rows: u32, sync_rows: u32, depth: u32, 
     if (!long_ctx) return .short;
     if (g.long_off or rows > 16 or max_pos + 1 <= g.topk) return .eager;
     const first_mtp: ?u32 = if (sync_rows > 0) mtp_pos + sync_rows else if (depth > 1) mtp_pos + 1 else null;
-    if (first_mtp) |len| if (len <= g.topk) return .eager;
+    if (first_mtp) |len| {
+        if (len <= g.topk) return .eager;
+        const last_mtp = mtp_pos + sync_rows + (if (depth > 1) depth - 1 else 0);
+        const target_par = max_pos + 1 > seq.dsa_topk_par_thresh;
+        if ((len > seq.dsa_topk_par_thresh) != target_par or (last_mtp > seq.dsa_topk_par_thresh) != target_par) return .eager;
+    }
     return .long;
 }
 

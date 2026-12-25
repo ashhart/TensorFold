@@ -5,6 +5,7 @@ const api = @import("engine_api");
 const Allocator = std.mem.Allocator;
 
 const Impl = if (myelin_opts.enabled) @import("tf_myelin_day0_metal").Impl(struct {
+    pub const noBackendMessage = @import("no_backend.zig").message;
     pub const cache_fit = @import("cache_fit.zig");
     pub const Resident = @import("resident.zig").Resident;
 }) else struct {};

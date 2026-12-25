@@ -40,8 +40,10 @@ test "zero-myelin extraction: passive adapters contain zero embedded HTML, NVRTC
         "zig/src/native/day0_cuda.zig",
         "zig/src/native/day0_metal.zig",
         "zig/src/native/qwen27_myelin.zig",
+        "zig/src/native/muse_glimmer_myelin.zig",
         "zig/src/core/lane_host_myelin.zig",
         "zig/src/core/myelin_api.zig",
+        "zig/src/cli/settings_hive.zig",
     };
     const forbidden = [_][]const u8{
         "<!DOCTYPE",

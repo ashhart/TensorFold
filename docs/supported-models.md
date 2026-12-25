@@ -18,7 +18,7 @@ CUDA release images include sm_80, sm_86, sm_120 and sm_121. The A100 (sm_80) ha
 ([#846](https://github.com/ashhart/TensorFold/pull/846)), but no served checkpoint on record, so it is not model-qualified.
 Nemotron and dense Qwen have NVFP4/FP8 fallback code for sm_80 to sm_89 (#901, #1470); no NVFP4/FP8 model run on sm_80 to sm_89 is recorded. The separate Qwen3.5-2B MLX 4-bit receipt on RTX A4500 ([#5271](https://github.com/ashhart/TensorFold/issues/5271)) does not qualify those formats.
 
-Run a table command after installation. On a Linux archive installation, use the `tensorfold` shell function from the [quick start](../README.md#linux-with-an-nvidia-gpu).
+Run a table command after installation. On a Linux archive installation, use the `tensorfold` command that the [quick start](quickstart.md#linux-with-an-nvidia-gpu) puts on `PATH`.
 `REPO@revision` pins a pull; serve the repository name without the revision after pulling it.
 Conversions are explicitly marked: their upstream weights need the linked conversion before native serving.
 
@@ -56,7 +56,7 @@ Conversions are explicitly marked: their upstream weights need the linked conver
 | Bienenelfe-1 (formerly Kolibri-1), block FP8 (research) | `tensorfold pull Aleph-Alpha/Kolibri-1@e52eb4627d11516b0c01de49210ab5a4e4061444` | One NVIDIA GPU; GB10 measured; 78.9 GB checkpoint. | [Bienenelfe-1](recipes/kolibri-1.md). Text only; copy drafts, EAGLE-3 drafter with `--drafter`. |
 | Liquid AI d1-3B, decisions | Not documented yet. | Native CUDA; RAM minimum not published. | [API section](run-guide.md#serve-flags). `/v1/systemone` and `/v1/decisions`. |
 | Fish Audio Drama 3, speech | Not documented yet. | Native Metal or CUDA; GB10 measured. | [Release audio instructions](../CHANGELOG.md#110), [reference voices and dialogue speakers](drama-http-voices.md). `/v1/audio/speech` with [sampling controls](speech-sampling.md); checkpoint and `codec.pth` required. |
-| Drama 3 pruned NVFP4, speech | `hf download plotarmordev/drama-3-NVFP4-Pruned --revision 494db08481db952f834b2241bce63fb3dfa72554 --local-dir drama-3-NVFP4-Pruned` | Native Metal or CUDA; roughly 21 GiB checkpoint plus runtime state. Not a minimum-RAM or cross-backend quality claim. | Packed experts, BF16 dense/tower weights and FP32 accumulation; no conversion. [Serve and check it](drama-3-nvfp4.md); the [measured receipt](receipts/drama3-pruned-main/README.md) covers Metal and a GB10. |
+| Drama 3 pruned NVFP4, speech | `hf download plotarmordev/drama-3-NVFP4-Pruned --revision 494db08481db952f834b2241bce63fb3dfa72554 --local-dir drama-3-NVFP4-Pruned` | Native Metal or CUDA; roughly 21 GiB checkpoint plus runtime state. Not a minimum-RAM or cross-backend quality claim. | Packed experts, BF16 dense/tower weights and FP32 accumulation; no conversion. [Serve and check it](drama-3-nvfp4.md); the archived [receipt](receipts/README.md) `drama3-pruned-main` covers Metal and a GB10. |
 
 ### GLM-5.3: one machine or two?
 
@@ -89,7 +89,7 @@ Large files come down in pieces over up to 16 connections, and an interrupted pu
 It refuses a checkpoint whose `model_type` has no native family, and fetches the 27B's DFlash2 drafter for `--drafter`. `info` shows one checkpoint's family, format, context and memory floor; for TFQ3 it also shows the row-sign declaration in `pw_v3_tables.bin`, so a folder holding only that file and `config.json` can be checked before the large download.
 `models` reads this machine's chip, memory, GPU limit and memory bandwidth, then lists the chat checkpoints from [Pick a model](#pick-a-model) that fit, largest first.
 Each line gives the memory the engine keeps (weights, any drafter and a 2 GiB margin; context and caches take more) and a one-stream speed with drafts as shipped: measured on this chip, or `~` estimated from a measurement on another chip of the same backend, scaled by memory bandwidth.
-Quality is the share of TensorFold Web's 228-item quality suite the checkpoint answers right, greedy with thinking off, measured once a checkpoint with `tools/quality_suite.py`; each score's receipt is in [quality receipts](receipts/quality-suite/README.md), and `-` means not rated yet.
+Quality is the share of TensorFold Web's 228-item quality suite the checkpoint answers right, greedy with thinking off, measured once a checkpoint with `tools/quality_suite.py`; each score's receipt is in [quality receipts](receipts/quality-suite), and `-` means not rated yet.
 The line under it installs the checkpoint. `--all` also lists what needs more memory, two machines or the other backend. Last come the cached checkpoints with a model type it knows.
 A gated repo (one whose terms you accept on its Hugging Face page first, such as Llama or Gemma) or a private one needs your Hugging Face token.
 `pull` reads `HF_TOKEN`, then `HUGGING_FACE_HUB_TOKEN`, then the one token file the `hf` tools read: the file `HF_TOKEN_PATH` names, else `$HF_HOME/token`, else `~/.cache/huggingface/token`, where `hf auth login` saves it.
@@ -97,7 +97,7 @@ It sends the token only to the hub's own host (`huggingface.co`, or the host of 
 When the hub refuses a repo, `pull` names it and says whether a token is missing or the token lacks access; without a token, Hugging Face refuses a mistyped repo name the same way.
 `models --json` prints one document for programs: `schema` 1 and `models`, each cached checkpoint's `repo`, `family` and `model_type` (`family` is a display title and `model_type` is the key to match on), plus `machine` and `catalog`, each entry's `need_bytes`, `fit`, `tok_s` (null when unmeasured), `quality` (passed, items, share, suite digest and receipt; null when unrated), `on_disk` and `install`.
 `tensorfold serve REPO` serves a cached checkpoint by its repository name.
-`tensorfold serve --router` serves every cached checkpoint, or the models a `--router-config` file lists, at one address, each loaded when a request's `model` field names it; see [several models at one address](docs/router.md).
+`tensorfold serve --router` serves every cached checkpoint, or the models a `--router-config` file lists, at one address, each loaded when a request's `model` field names it; see [several models at one address](router.md).
 `rm REPO` removes a cached checkpoint with all its snapshots, blobs and refs, and then the repo's folder.
 `rm REPO@REVISION` removes one snapshot, named by a ref such as `main` or by its commit, and the refs that name it. Blobs another snapshot still links to stay.
 Before deleting, it lists each snapshot and the bytes freed, counting a blob two snapshots share once, and asks.

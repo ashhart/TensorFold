@@ -9,6 +9,10 @@ const State = @import("state.zig").State;
 const round = @import("round.zig");
 const dflash2 = @import("dflash2.zig");
 const vision = @import("vision.zig");
+const gpu_plan = @import("gpu_plan.zig");
+
+/// The layer-boundary command-buffer seam of one target pass.
+pub const Seam = gpu_plan.Seam(mtl.Queue);
 
 pub const VisSpan = struct {
     pos: u32,
@@ -32,6 +36,8 @@ pub const Options = struct {
     vis: ?VisOverride = null,
     /// Optional EXL3 GPU dispatcher (required whenever `m.has_exl3` is true).
     exl3_gpu: ?*const exl3.Gpu = null,
+    /// Optional seam that ends the command buffer between layers once its core-scaled FLOP budget is spent.
+    seam: ?*Seam = null,
 };
 
 inline fn sync(e: mtl.ComputeEncoder) void {
@@ -59,9 +65,10 @@ pub fn encode(
     k: *const kernels.Kernels,
     st: *const State,
     sc: *const round.Scratch,
-    e: mtl.ComputeEncoder,
+    e_in: mtl.ComputeEncoder,
     opt: Options,
 ) void {
+    var e = e_in;
     const c = m.c;
     const rows = sc.rows;
     const H = c.hidden;
@@ -150,7 +157,7 @@ pub fn encode(
         }
         sync(e);
         // QK-norm + qk_scale on Q + RoPE (when theta > 0) + KV cache store
-        k.qkNormRopeKv(e, sc.ref("q"), sc.ref("k"), sc.ref("v"), k_cache, v_cache, sc.ref("mrows"), .{
+        const qk_args = kernels.QkRopeArgs{
             .rows = rows,
             .n_heads = c.n_heads,
             .n_kv = c.n_kv,
@@ -160,11 +167,31 @@ pub fn encode(
             .eps = c.rms_norm_eps,
             .qk_scale = c.qk_scale_factor,
             .theta = c.rope_theta[li],
-        });
+        };
+        if (sc.is_tree) {
+            k.treeQkNormRopeKv(e, sc.ref("q"), sc.ref("k"), sc.ref("v"), k_cache, v_cache, sc.ref("tree_meta"), qk_args);
+        } else {
+            k.qkNormRopeKv(e, sc.ref("q"), sc.ref("k"), sc.ref("v"), k_cache, v_cache, sc.ref("mrows"), qk_args);
+        }
         sync(e);
 
-        // Attention + fused sigmoid gate: NAX prefill (>16 rows single-slot), else position-invariant Split-K NAX.
-        if (sc.single_slot and rows > 16) {
+        // Attention + fused sigmoid gate: tree decode, NAX prefill (>16 rows single-slot), or Split-K NAX decode.
+        if (sc.is_tree) {
+            std.debug.assert(rows <= round.logits_rows_max);
+            const splits: u32 = if (is_full) round.max_splits else 4;
+            k.treeAttnDecode(e, sc.ref("q"), k_cache, v_cache, sc.ref("tree_meta"), sc.ref("g"), sc.ref("attn_out"), sc.ref("part_o"), sc.ref("part_m"), sc.ref("part_l"), .{
+                .rows = rows,
+                .n_heads = c.n_heads,
+                .n_kv = c.n_kv,
+                .head_dim = c.head_dim,
+                .kv_stride_slot = kv_stride,
+                .ring_mask = ring_mask,
+                .window = window,
+                .splits = splits,
+                .sm_scale = sm_scale,
+                .base_pos = sc.base_pos,
+            });
+        } else if (sc.single_slot and rows > 16) {
             k.attnPrefill(e, sc.ref("q"), k_cache, v_cache, sc.ref("mrows"), sc.ref("g"), sc.ref("attn_out"), .{
                 .rows = rows,
                 .n_heads = c.n_heads,
@@ -335,6 +362,7 @@ pub fn encode(
                 }
             }
         }
+        if (opt.seam) |s| e = s.after(li, e);
     }
 
     // 2b + 3. Final plain RMSNorm (if not fused) + LM head + softcap/argmax overlapped with DFlash-2 update.
@@ -385,6 +413,6 @@ pub fn encode(
         }
     }
     if (opt.drafter) |dr| {
-        dr.encodeContextKv(k, e, sc.ref("mrows"), rows);
+        dr.encodeContextKv(k, e, if (sc.is_tree) sc.ref("tree_meta") else sc.ref("mrows"), rows, sc.is_tree);
     }
 }

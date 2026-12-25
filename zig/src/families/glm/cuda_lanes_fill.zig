@@ -33,18 +33,28 @@ pub fn canBatch(s: anytype) bool {
     return s.prompt_logprobs == null and s.images.len == 0 and s.reuse.saved == null and s.prompt_len <= engine.prompt_rows and s.chunks.len == 0;
 }
 
-/// The stepped vtable rank 0 runs; a shared prompt store keeps a pass alone, so the fallback logs once at startup.
-fn pick(many: bool, multi: bool, shared: bool) ?*const lanes.backend.Backend.VTable {
-    if ((many or multi) and shared) std.log.info("TF_KV_SHARE keeps a prompt pass alone: prompts fill one a time, TF_GLM_PROMPT_MANY and TF_GLM_MULTI_FILL batch nothing", .{});
+/// The stepped vtable rank 0 runs; a pass kept alone (a shared store, untiled or local shares) takes null.
+fn pick(many: bool, multi: bool, shared: bool, tiled: bool, local_shares: usize, opted: bool) ?*const lanes.backend.Backend.VTable {
+    if (shared and opted) std.log.info("TF_KV_SHARE keeps a prompt pass alone: prompts fill one a time, TF_GLM_PROMPT_MANY and TF_GLM_MULTI_FILL batch nothing", .{});
+    if (shared or !tiled or local_shares > 0) return null;
     return if (multi) &steps_multi_vt else if (many) &steps_many_vt else null;
 }
 
-/// Rank 0's read of TF_GLM_PROMPT_MANY and TF_GLM_MULTI_FILL (both default off) into its stepped vtable.
-pub fn fromEnv(shared: bool) !?*const lanes.backend.Backend.VTable {
+/// Rank 0's read: MULTI_FILL (default on, `0` off) wins; PROMPT_MANY (default off) counts only when MULTI_FILL is `0`.
+pub fn fromEnv(shared: bool, tiled: bool, local_shares: usize) !?*const lanes.backend.Backend.VTable {
     const env = @import("sys").environment;
     const ranks = @import("cuda_ranks.zig");
-    const many = try env.value(bool, "TF_GLM_PROMPT_MANY", ranks.environment("TF_GLM_PROMPT_MANY"), false);
-    return pick(many, try env.value(bool, "TF_GLM_MULTI_FILL", ranks.environment("TF_GLM_MULTI_FILL"), false), shared);
+    // read as the raw parse, not value(): unset and blank keep the default and an explicit =1 must be told from it
+    const many = try env.parse("TF_GLM_PROMPT_MANY", ranks.environment("TF_GLM_PROMPT_MANY"));
+    const multi = try env.parse("TF_GLM_MULTI_FILL", ranks.environment("TF_GLM_MULTI_FILL"));
+    return pick(
+        (many orelse 0) != 0,
+        if (multi) |n| n != 0 else true, // unset and blank keep the default: on
+        shared,
+        tiled,
+        local_shares,
+        (many orelse 0) != 0 or (multi orelse 0) != 0, // an explicit opt-in, not the default (the TF_KV_SHARE startup line only fires for one)
+    );
 }
 
 /// MULTI_FILL's prefill_many: the pieces pass, else the fresh-prompt batch; multi-pass prompts go one at a time.
@@ -270,6 +280,37 @@ test "multifill takes a pair a call, in one pass: rows past the kept states fit 
     // resumed: only rows past kept state count (two 10,240-token prompts kept at 10,240 minus their suffixes)
     try std.testing.expect(onePass(&[_]S{ .{ .prompt_len = 10240 + 680, .reuse = .{ .saved = &keep, .at = 10240 } }, .{ .prompt_len = 10240 + 690, .reuse = .{ .saved = &keep, .at = 10240 } } }));
     try std.testing.expect(!onePass(&[_]S{ .{ .prompt_len = 4096 + 1632, .reuse = .{ .saved = &keep, .at = 4096 } }, .{ .prompt_len = 4096 + 1792, .reuse = .{ .saved = &keep, .at = 4096 } } }));
+}
+
+test "multifill default: MULTI_FILL unset is on, =0 hands the batch to PROMPT_MANY, =1 is on" {
+    const env = @import("sys").env;
+    const names = [_][:0]const u8{ "TF_GLM_MULTI_FILL", "TF_GLM_PROMPT_MANY" };
+    var held: [names.len]?[:0]u8 = .{ null, null };
+    defer for (names, 0..) |name, i| { // a value the process already had goes back, as kv_prompts' TF_KV_SHARE does
+        if (held[i]) |v| {
+            _ = env.setenv(name, v, 1);
+            std.testing.allocator.free(v);
+        } else _ = env.unsetenv(name);
+    };
+    for (names, 0..) |name, i| held[i] = if (@import("sys").getenv(name)) |v| try std.testing.allocator.dupeSentinel(u8, v, 0) else null;
+    _ = env.unsetenv("TF_GLM_MULTI_FILL");
+    _ = env.unsetenv("TF_GLM_PROMPT_MANY");
+    try std.testing.expectEqual(@as(?*const lanes.backend.Backend.VTable, &steps_multi_vt), try fromEnv(false, true, 0)); // unset: the batched pass defaults on
+    try std.testing.expectEqual(@as(?*const lanes.backend.Backend.VTable, null), try fromEnv(true, true, 0)); // TF_KV_SHARE keeps a pass alone, quietly by default
+    try std.testing.expectEqual(@as(?*const lanes.backend.Backend.VTable, null), try fromEnv(false, false, 0)); // untiled: each goes alone
+    try std.testing.expectEqual(@as(?*const lanes.backend.Backend.VTable, null), try fromEnv(false, true, 1)); // local shares (full GLM-5.3 at TP=1) too
+    _ = env.setenv("TF_GLM_MULTI_FILL", " ", 1);
+    try std.testing.expectEqual(@as(?*const lanes.backend.Backend.VTable, &steps_multi_vt), try fromEnv(false, true, 0)); // blank is unset: the default
+    _ = env.setenv("TF_GLM_MULTI_FILL", "0", 1);
+    try std.testing.expectEqual(@as(?*const lanes.backend.Backend.VTable, null), try fromEnv(false, true, 0)); // =0 with PROMPT_MANY unset: no batched pass at all
+    _ = env.setenv("TF_GLM_PROMPT_MANY", "1", 1);
+    try std.testing.expectEqual(@as(?*const lanes.backend.Backend.VTable, &steps_many_vt), try fromEnv(false, true, 0)); // =0: PROMPT_MANY's fresh-only batch
+    _ = env.setenv("TF_GLM_MULTI_FILL", "1", 1);
+    try std.testing.expectEqual(@as(?*const lanes.backend.Backend.VTable, &steps_multi_vt), try fromEnv(false, true, 0)); // =1 explicit: the multi pass
+    _ = env.unsetenv("TF_GLM_MULTI_FILL");
+    try std.testing.expectEqual(@as(?*const lanes.backend.Backend.VTable, &steps_multi_vt), try fromEnv(false, true, 0)); // PROMPT_MANY=1 alone: the multi pass
+    _ = env.setenv("TF_GLM_PROMPT_MANY", "0", 1);
+    try std.testing.expectEqual(@as(?*const lanes.backend.Backend.VTable, &steps_multi_vt), try fromEnv(false, true, 0)); // PROMPT_MANY=0 does not veto the default
 }
 
 test "multifill stale resume: a resume that comes back null stands its prompt cold, so the pass refuses" {

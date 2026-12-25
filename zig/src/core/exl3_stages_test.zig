@@ -2,6 +2,7 @@
 const std = @import("std");
 const mtl = @import("metal");
 const proj = @import("exl3_projection.zig");
+const wave = @import("exl3_projection_wave.zig");
 
 const StageEvent = enum { dispatch, barrier };
 
@@ -285,4 +286,60 @@ test "EXL3 small-M dispatch: exact legacy defaults, eligible bounds and routed/i
         }
         try expectNoBackToBackBarriers(encoder.slice());
     };
+}
+
+test "EXL3 stages of a wave: two launches side by side issue the dispatches of one launch each" {
+    var pipes: proj.Pipelines = .{
+        .rotate_in = fakePipeline(0x1000),
+        .matmul = fakePipeline(0x2000),
+        .rotate_out = fakePipeline(0x3000),
+        .prefill = null,
+        .route32 = null,
+        .lut = fakeBuffer(0x9000),
+    };
+    const v: proj.View = .{ .buffer = fakeBuffer(0x8000), .offset = 0 };
+    var a = sampleArgs();
+    a.routed = 0;
+    a.indexed = 0;
+    a.rows = 4;
+    var b = a;
+    b.n = 256;
+    const m: proj.Matrix = .{ .trellis = v, .suh = v, .svh = v, .k = a.k, .n = a.n, .width = .{ .halves = 6 } };
+    const r: proj.Rows = .{ .count = 4, .x_stride = a.k, .y_stride = a.n };
+    const launches = [2]wave.Launch{
+        .{ .a = a, .m = m, .x = v, .y = v, .scratch = v, .r = r },
+        .{ .a = b, .m = m, .x = v, .y = v, .scratch = .{ .buffer = v.buffer, .offset = 1 << 20 }, .r = r },
+    };
+    var enc: MockEncoder = .{};
+    try std.testing.expect(wave.stages(&pipes, &enc, &launches, true));
+    const d = StageEvent.dispatch;
+    const bar = StageEvent.barrier;
+    try std.testing.expectEqualSlices(StageEvent, &.{ d, d, bar, d, d, bar, d, d, bar }, enc.slice());
+    // one launch at a time: the same six dispatches, launch by launch
+    var one: MockEncoder = .{};
+    for (launches) |l| proj.stagesOn(&pipes, &one, l.a, l.m.trellis, l.m.suh, l.m.svh, l.m.svh, l.scratch, l.x, l.y, l.scratch, l.r, .{ .indexed = false });
+    try std.testing.expectEqualSlices(StageEvent, &.{ d, bar, d, bar, d, bar, d, bar, d, bar, d, bar }, one.slice());
+    for (0..3) |stage| for (0..2) |i|
+        try std.testing.expectEqual(one.dispatched()[i * 3 + stage], enc.dispatched()[stage * 2 + i]);
+    // the caller's barrier closes the wave when it asks for none
+    var open: MockEncoder = .{};
+    try std.testing.expect(wave.stages(&pipes, &open, &launches, false));
+    try std.testing.expectEqualSlices(StageEvent, &.{ d, d, bar, d, d, bar, d, d }, open.slice());
+    // a routed launch, an indexed one, and one row on the split arm's shared partials: no wave, nothing encoded
+    var none: MockEncoder = .{};
+    var routed = launches;
+    routed[1].a.routed = 1;
+    try std.testing.expect(!wave.stages(&pipes, &none, &routed, true));
+    routed[1].a = sampleArgs();
+    try std.testing.expect(!wave.stages(&pipes, &none, &routed, true));
+    pipes.row = fakePipeline(0x4000);
+    pipes.row_split = fakePipeline(0x4100);
+    pipes.row_reduce = fakePipeline(0x4200);
+    pipes.split_partials = fakeBuffer(0x4300);
+    pipes.split_k = 16;
+    pipes.split_n = 1 << 20;
+    var split = launches;
+    split[0].a.rows = 1;
+    try std.testing.expect(!wave.stages(&pipes, &none, &split, true));
+    try std.testing.expectEqual(@as(usize, 0), none.len);
 }

@@ -12,6 +12,7 @@ const f = pipelines.fused;
 const lane = pipelines.exl3;
 const gf = pipelines.gate_fast;
 const cv = ctx_.cv;
+const xx = lane.exact_dense;
 
 /// moe.zig's `encodeWith` on the trellises: each expert reads act_quant(x), as the shared FP8 expert does.
 pub fn encode(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer, m: *const weights.X3, sh: moe.Shape, j: moe.Join, fin: ?f.Mix) !void {
@@ -33,17 +34,18 @@ pub fn encode(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer, m: 
                 .bf16_w = 1,
             };
             if (lane.fastDecodeEligible(p, m.m.shared[0], m.m.shared[2], m.m.shared[1], s.x3, R, c.hidden, c.expert_width, sh.topk)) {
+                const oz_gu = p.ozaki != null and lane.x3_oz.small.eligible(m.m.shared[0], R) and lane.x3_oz.small.eligible(m.m.shared[2], R);
                 // Wave 1: layer mixSums (already encoded) + gate + shared w1, then one barrier.
                 const sv = try lane.fastDecodeSharedViews(m.m.shared[0], m.m.shared[1], s.x3, R, c.hidden, c.expert_width, sh.topk);
                 gf.encodeNoBarrier(&x.p.gate_fast, e, cv(gf.Ref, s.hn2), cv(gf.Ref, w.gate_w), cv(gf.Ref, s.logits), gate_args);
                 ex.use(e, w.backing());
-                try lane.fastDecodeSums(p, e, m.m.shared[0], s.hq2, sv.sg, R);
+                _ = try lane.fastDecodeSumsStart(p, e, m.m.shared[0], s.hq2, sv.sg, R, 0, oz_gu);
                 e.barrier();
 
-                // Wave 2: mix finish + route + shared w3, then one barrier.
+                // Wave 2: mix finish + route + shared w3, then one barrier (fused SwiGLU fixes rare rows).
                 if (fin) |mx| f.mixFinish(&x.p.fused, e, mx, R);
                 g.route(sh.route, e, rt, R, sh.topk, c.routed_scale);
-                try lane.fastDecodeSums(p, e, m.m.shared[2], s.hq2, sv.su, R);
+                _ = try lane.fastDecodeSumsStart(p, e, m.m.shared[2], s.hq2, sv.su, R, 1, oz_gu);
                 e.barrier();
 
                 lane.moeFastDecodeRestPost(p, e, m.m.shared[0], m.m.shared[2], m.m.shared[1], m.experts, s.hq2, s.picks, s.wts, s.sact, s.sactq, s.sout, s.mout, s.x3, R, c.hidden, c.expert_width, sh.topk, c.swiglu_limit, hc) catch |err| switch (err) {
@@ -56,7 +58,7 @@ pub fn encode(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer, m: 
                 };
             } else {
                 gf.encode(&x.p.gate_fast, e, cv(gf.Ref, s.hn2), cv(gf.Ref, w.gate_w), cv(gf.Ref, s.logits), gate_args);
-                try lane.gateUp(p, e, m.m.shared[0], m.m.shared[2], s.hq2, s.sact, s.sactq, R, c.swiglu_limit, s.x3);
+                try xx.gateUp(p, e, m.m.shared[0], m.m.shared[2], s.hq2, s.sact, s.sactq, R, c.swiglu_limit, s.x3);
                 if (fin) |mx| f.mixFinish(&x.p.fused, e, mx, R);
                 g.route(sh.route, e, rt, R, sh.topk, c.routed_scale);
                 e.barrier();
@@ -72,7 +74,7 @@ pub fn encode(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer, m: 
     try ex.check(call);
     const route: ex.Route = .{ .ids = cv(ex.Ref, s.picks), .weights = cv(ex.Ref, s.wts), .slots = cv(ex.Ref, s.plan[0]), .nslots = cv(ex.Ref, s.plan[1]), .pairs = cv(ex.Ref, s.plan[2]), .where = cv(ex.Ref, s.plan[3]) };
     try g.mv(&x.p.glue, e, s.hn2, w.gate_w, s.logits, R, c.hidden, sh.experts, true);
-    try lane.gateUp(p, e, m.m.shared[0], m.m.shared[2], s.hq2, s.sact, s.sactq, R, c.swiglu_limit, s.x3);
+    try xx.gateUp(p, e, m.m.shared[0], m.m.shared[2], s.hq2, s.sact, s.sactq, R, c.swiglu_limit, s.x3);
     if (fin) |mx| f.mixFinish(&x.p.fused, e, mx, R);
     g.route(sh.route, e, rt, R, sh.topk, c.routed_scale);
     e.barrier();

@@ -173,6 +173,8 @@ pub const Text = struct {
     positional_with_tools: bool = false,
     /// ``token_bytes`` gives every id its own exact bytes, whatever its neighbours: a token-local decoder.
     exact_token_bytes: bool = false,
+    /// Set where ``decode`` only joins its tokens' own bytes: streams read each once. A new ``decode`` clears it.
+    raw: ?@import("fast_sse/source.zig").Source = null,
     ctx: *anyopaque,
     vtable: *const VTable,
 

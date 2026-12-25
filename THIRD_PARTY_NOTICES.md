@@ -722,3 +722,30 @@ GLM-5.3 License, which users accept when they obtain them.
 [CohereLabs/cohere-transcribe-2.0-nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano) as published on
 2026-12-07, unchanged. Both model cards declare the Apache License 2.0; see [the license text](LICENSES/Apache-2.0.txt).
 TensorFold ships no weight file of either checkpoint.
+
+## Clef probabilities on macOS
+
+`shiftedExp` in `zig/src/server/clef_answer.zig` adapts the FP32 exponential
+from Zig 0.17.0 `lib/compiler_rt/exp.zig`, derived from musl expf.
+The [MIT license](LICENSES/MIT.txt) applies with these copyright notices.
+
+Copyright (c) Zig contributors
+Copyright © 2005-2020 Rich Felker, et al.
+
+## Exact exp, cos and sin in the browser demo
+
+`web/pocket/exact_math.js`, `web/pocket/kernels.wat` and `web/pocket/forward.wgsl` port the FP64 `exp`, and
+`exact_math.js` the FP64 `cos` and `sin`, from Zig 0.17.0 `lib/compiler_rt/exp.zig`, `trig.zig` and `rem_pio2.zig`,
+derived from musl. The [MIT license](LICENSES/MIT.txt) applies with these copyright notices.
+
+Copyright (c) Zig contributors
+Copyright © 2005-2020 Rich Felker, et al.
+
+musl took these functions from FreeBSD's msun, with this notice:
+
+> Copyright (C) 1993, 2004 by Sun Microsystems, Inc. All rights reserved.
+> Permission to use, copy, modify, and distribute this software is freely granted, provided that this notice is
+> preserved.
+
+`ropeFrequencies` in `exact_math.js` is TensorFold's own code. It repeats the operation order of Zig's `std.math.pow`,
+which was ported from Go (BSD-3-Clause, Copyright (c) 2009 The Go Authors).

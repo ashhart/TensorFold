@@ -105,9 +105,10 @@ pub fn encodeChunked(
     ex: *const exl3.Gpu,
     st: *const State,
     sc: *const round.Scratch,
-    e: mtl.ComputeEncoder,
+    e_in: mtl.ComputeEncoder,
     opt: forward.Options,
 ) void {
+    var e = e_in;
     const c = m.c;
     const rows = sc.rows;
     const H = c.hidden;
@@ -300,10 +301,11 @@ pub fn encodeChunked(
             dr.encodeTap(e, sc.ref("h"), rows, tap_idx);
             sync(e);
         };
+        if (opt.seam) |s| e = s.after(li, e);
     }
 
     if (opt.drafter) |dr| {
-        dr.encodeContextUpdate(k, e, sc.ref("mrows"), rows);
+        dr.encodeContextUpdate(k, e, sc.ref("mrows"), rows, false);
     }
 
     exl3_fuse.encodeTailLogits(m, k, fp, ex, sc, e, opt.logits_rows, false);

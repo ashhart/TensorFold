@@ -5,16 +5,15 @@ const weights = @import("weights.zig");
 const layer = @import("layer.zig");
 const Tensor = @import("store.zig").Tensor;
 const kernels = @import("kernels.zig");
+const taps_mod = @import("taps.zig");
 
-/// Layers whose output (the residual block's prefix sum) a drafter reads, one bf16 plane of rows each.
+/// Layers whose output (the residual block's prefix sum) a drafter reads, one bf16 plane of rows each (taps.zig).
 pub const Taps = struct {
-    layers: []const u32,
+    layout: taps_mod.Layout,
     out: mtl.Buffer,
 
-    /// DSpark (RadixArk/Kimi-K3-DSpark) reads layers 7, 23, 51, 67 and 83.
-    pub const dspark = [_]u32{ 7, 23, 51, 67, 83 };
-    /// DFlash2 (lightseekorg/kimi-k3-dflash2) reads layers 19, 37, 66, 78 and 90.
-    pub const dflash2 = [_]u32{ 19, 37, 66, 78, 90 };
+    pub const dspark = taps_mod.dspark;
+    pub const dflash2 = taps_mod.dflash2;
 };
 
 /// A node's pipeline stage: layers [first, last) present in `layers` (indexed by layer), the head on the last stage.
@@ -29,15 +28,13 @@ pub const Stage = struct {
     pub fn encode(s: Stage, x: layer.Ctx, e: mtl.ComputeEncoder, taps: ?Taps) !void {
         const sc = x.sc;
         if (x.c.dsa != null) for (sc.mrows.slice(kernels.MlaRow, sc.rows)) |r| try x.c.checkEnd(r.pos, 1);
+        if (taps) |t| if (t.layout.rows_max != sc.rows_max or t.layout.hidden != x.c.hidden) return error.KimiTapLayout;
         if (s.first == 0) x.k.embedRows(e, sc.ref("ids"), (s.embed orelse return error.NoEmbedding).ref, sc.ref("prefix"), sc.rows, x.c.hidden);
         for (s.first..s.last) |li| {
             const i: u32 = @intCast(li);
             try layer.encode(x, e, i, &s.layers[i - s.first]);
             const t = taps orelse continue;
-            for (t.layers, 0..) |tl, j| if (tl == i) {
-                const plane = @as(usize, sc.rows_max) * x.c.hidden * 2;
-                x.k.add(e, sc.ref("prefix"), sc.ref("delta"), .{ .buf = t.out, .off = j * plane }, sc.rows * x.c.hidden);
-            };
+            if (t.layout.slot(i)) |j| x.k.add(e, sc.ref("prefix"), sc.ref("delta"), .{ .buf = t.out, .off = t.layout.offset(j) }, sc.rows * x.c.hidden);
         }
         if (s.head) |h| {
             layer.head(x, e, h, s.last);

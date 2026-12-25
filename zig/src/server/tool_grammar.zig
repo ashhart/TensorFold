@@ -48,7 +48,7 @@ const mm = "]<]minimax[>[";
 pub fn structure(srv: *Server, cx: *Cx, tools: []const Value, parallel: bool, thinking: bool) errors.Refused!api.Structure {
     const rendered = try probed(srv, cx);
     if (@import("chat_inkling2.zig").enabled(srv) and inkling.isNative(rendered, probe)) return native(srv, cx, tools, parallel, thinking);
-    if (srv.recipients and atem.isNative(rendered, probe, key)) if (try atem.build(cx.a, tools, parallel, thinking)) |text| {
+    if (srv.recipients and atem.isNative(rendered, probe, key)) if (try atem.build(cx.a, tools, parallel, thinking and !@import("recipient_grammar.zig").thoughtIsLast(srv))) |text| {
         try fits(cx, text);
         const reason = try std.fmt.allocPrint(cx.a, "tool_choice \"required\" or a named function on backend '{s}'", .{srv.backendName()});
         var st = try srv.compiledStructure(cx, .structural_tag, text, reason, false);

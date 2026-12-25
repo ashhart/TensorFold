@@ -150,7 +150,7 @@ test "Inkling native attachPromptCacheWithVtable preserves TF_INK2_KV_SPLICE, TF
         const kv_splice_zero = if (kv_splice) c.env_zero else false;
         var m: FakeMetal = .{};
         var h: FakeHost = .{ .metal = &m };
-        api.lane_host.attachPromptCacheWithVtable(
+        api.lane_host_setup.attachPromptCacheWithVtable(
             FakeHost,
             &h,
             std.testing.allocator,

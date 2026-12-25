@@ -31,8 +31,15 @@ pub const flashnext = Spec{
     .taps = config.flashnext_tap_ids[0..5],
 };
 
+/// The Kimi K3.1 drafter: registered for its taps; the Kimi Metal adapter still refuses an external drafter.
+pub const kimi_k31 = Spec{
+    .repository = "lightseekorg/kimi-k3-dflash2",
+    .family = "kimi_k31",
+    .taps = config.kimi_k31_tap_ids[0..5],
+};
+
 /// Every drafter the runtime knows, one row per target family.
-pub const all = [_]Spec{ qwen27, flint, flashnext };
+pub const all = [_]Spec{ qwen27, flint, flashnext, kimi_k31 };
 
 /// The drafter a family admits, or null when the family has none.
 pub fn forFamily(family: []const u8) ?Spec {
@@ -54,4 +61,8 @@ test "known drafters resolve by family and repository and carry their taps" {
     try std.testing.expectEqualStrings("flashnext", f.family);
     try std.testing.expectEqualSlices(u32, &.{ 5, 15, 25, 35, 45 }, f.taps);
     try std.testing.expectEqual(@as(?Spec, null), forFamily("lfm2"));
+    const k = forFamily("kimi_k31").?;
+    try std.testing.expectEqualSlices(u32, &.{ 19, 37, 66, 78, 90 }, k.taps);
+    try std.testing.expectEqualStrings("kimi_k31", forRepository("lightseekorg/kimi-k3-dflash2").?.family);
+    try std.testing.expectEqual(@as(?Spec, null), forFamily("kimi_k3"));
 }

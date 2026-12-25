@@ -38,11 +38,13 @@ pub fn host(b: *std.Build, core: *std.Build.Module, all: *std.Build.Step) void {
 
 pub fn q4wide(b: *std.Build, consumer: *std.Build.Module, images_module: *std.Build.Module) void {
     const owner = b.createModule(.{ .root_source_file = b.path("zig/src/cuda/q4wide_kernels.zig") });
-    const name = "fatbin_q4wide_fp8";
-    if (images_module.import_table.get(name)) |image|
-        owner.addImport(name, image)
-    else
-        owner.addAnonymousImport(name, .{ .root_source_file = b.addWriteFiles().add("q4wide_fp8.fatbin", "") });
+    inline for (.{ "q4wide_fp8", "q4wide_dense", "qwen4_prompt_state" }) |image_name| {
+        const name = "fatbin_" ++ image_name;
+        if (images_module.import_table.get(name)) |image|
+            owner.addImport(name, image)
+        else
+            owner.addAnonymousImport(name, .{ .root_source_file = b.addWriteFiles().add(image_name ++ ".fatbin", "") });
+    }
     consumer.addImport("q4wide_kernels", owner);
 }
 
@@ -50,7 +52,9 @@ pub fn images(b: *std.Build, runner: *std.Build.Step.Compile, controls: ?std.Bui
     const install = @import("kernel_contract.zig").cuda(b, runner, controls, volta_controls, h3, h3_image);
     @import("thor_union.zig").target(b, runner, nvcc, version, sms, install);
     @import("nemochonk_tp_contract.zig").target(b, runner, prebuilt, nvcc, version, sms, install);
-    q4wide(b, runner.root_module, runner.root_module.import_table.get("cuda").?);
+    @import("nemochonk_dsa_topk_contract.zig").target(b, runner, prebuilt, nvcc, version, sms, install);
+    const family = runner.root_module.import_table.get("qwen4").?;
+    runner.root_module.addImport("q4wide_kernels", family.import_table.get("q4wide_kernels").?);
     for (kernels, files) |k, file| {
         // nan_safety_tests.zig's probe of the TFQ headers, built with the shipped tfq5 unit's own flags
         if (std.mem.eql(u8, k.name, "tfq5")) {
@@ -58,6 +62,13 @@ pub fn images(b: *std.Build, runner: *std.Build.Step.Compile, controls: ?std.Bui
             probe.name = "contract_tfq_clamps";
             const image = if (nvcc) |tool| @import("cuda_fatbin.zig").fatbin(b, tool, version.?, probe, sms) else b.addWriteFiles().add("contract_tfq_clamps.fatbin", "");
             runner.root_module.addAnonymousImport("fatbin_contract_tfq_clamps", .{ .root_source_file = image });
+        }
+        // glm_swiglu_nan_tests.zig's probe of GLM's and Ling's SwiGLU, with the shipped glm_glue unit's flags
+        if (std.mem.eql(u8, k.name, "glm_glue")) {
+            var probe = k;
+            probe.name = "contract_glm_swiglu";
+            const image = if (nvcc) |tool| @import("cuda_fatbin.zig").fatbin(b, tool, version.?, probe, sms) else b.addWriteFiles().add("contract_glm_swiglu.fatbin", "");
+            runner.root_module.addAnonymousImport("fatbin_contract_glm_swiglu", .{ .root_source_file = image });
         }
         if (std.mem.eql(u8, k.name, "moe") or std.mem.eql(u8, k.name, "experts") or std.mem.eql(u8, k.name, "qwen36_mtp") or std.mem.eql(u8, k.name, "sample") or std.mem.eql(u8, k.name, "glm_glue")) {
             if (file) |image| install.dependOn(&b.addInstallFile(image, b.fmt("fatbin/{s}.fatbin", .{k.name})).step);
@@ -99,7 +110,7 @@ fn imageTests(b: *std.Build, core: *std.Build.Module, all: *std.Build.Step) void
     tests.addAnonymousImport("fatbin_contract_volta_controls", .{ .root_source_file = files.add("contract_volta_controls.fatbin", "contract_volta_controls") });
     tests.addAnonymousImport("fatbin_h3", .{ .root_source_file = files.add("h3.fatbin", "h3") });
     tests.addAnonymousImport("fatbin_clef_cuda", .{ .root_source_file = files.add("clef_cuda.fatbin", "clef_cuda") });
-    for ([_][]const u8{ "h3_image_decoder", "h3_image_prompt", "thor_union", "ling_glue", "ling_act", "nc_exl3_dense", "nc_exl3_moe_dec", "nc_exl3_moe_prefill", "nc_tp", "nc_vision", "muse_glimmer_vision", "muse_glimmer_dflash2" }) |n| tests.addAnonymousImport(b.fmt("fatbin_{s}", .{n}), .{ .root_source_file = files.add(b.fmt("{s}.fatbin", .{n}), n) });
+    for ([_][]const u8{ "h3_image_decoder", "h3_image_prompt", "thor_union", "ling_glue", "ling_act", "nc_exl3_dense", "nc_exl3_moe_dec", "nc_exl3_moe_prefill", "nc_tp", "nc_dsa_topk_par", "nc_vision", "muse_glimmer_vision", "muse_glimmer_dflash2" }) |n| tests.addAnonymousImport(b.fmt("fatbin_{s}", .{n}), .{ .root_source_file = files.add(b.fmt("{s}.fatbin", .{n}), n) });
     const run = b.addRunArtifact(b.addTest(.{ .root_module = tests, .filters = &.{"contract image:"} }));
     b.step("test-contract-images-host", "Live contract image routing and unknown-name refusal with inert bytes").dependOn(&run.step);
     all.dependOn(&run.step);

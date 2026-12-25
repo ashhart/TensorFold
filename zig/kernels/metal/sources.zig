@@ -93,6 +93,14 @@ pub const core_exl3_nax_int8 = @embedFile("core/exl3_nax_int8.metal");
 pub const core_exl3_dequant = @embedFile("core/exl3_dequant.metal");
 /// Metal 4 tensor-unit dense prefill over the stored trellis, the opt-in TF_EXL3_PREFILL_TENSOROPS path.
 pub const core_exl3_tensorops_dense = @embedFile("core/exl3_tensorops_dense.metal");
+/// Ozaki-II int8 CRT helpers, exact int96/non-finite math, and unpack primitives.
+pub const ozaki_int8 = @embedFile("core/exl3_ozaki_int8.metal");
+/// S=8 Ozaki-II int8 CRT dense kernels and zero-sync per-row GPU fixup.
+pub const ozaki_int8_s8 = @embedFile("core/exl3_ozaki_int8_s8.metal");
+/// Ozaki-II dense int8 GEMM and constant-grid LUT unpack/encode.
+pub const ozaki_dense = @embedFile("core/exl3_ozaki_dense.metal");
+/// Exact int64/int96 small-row EXL3 mul1 kernels (pure Metal 3.2, rows = 1..N).
+pub const ozaki_small = @embedFile("core/exl3_ozaki_small.metal") ++ @embedFile("core/exl3_ozaki_small_fixup.metal");
 /// Metal 4 tensor-unit grouped MoE over disk-native expert descriptors, the same opt-in path.
 pub const core_exl3_tensorops_moe = @embedFile("core/exl3_tensorops_moe.metal") ++ @embedFile("core/exl3_tensorops_moe_mhalf.metal");
 /// The EXL3 projection with its 2-16 row bodies and the gate/up pair's SwiGLU (`core/exl3_rows.metal`).
@@ -105,6 +113,7 @@ pub const core_exl3_fast = @embedFile("core/exl3_fast_common.metal") ++
     "\n" ++ @embedFile("core/exl3_fast_dense.metal") ++
     "\n" ++ @embedFile("core/exl3_fast_moe.metal") ++
     "\n" ++ @embedFile("core/exl3_fast_moe_multi.metal") ++
+    "\n" ++ @embedFile("core/exl3_fast_moe_rows.metal") ++
     "\n" ++ @embedFile("core/exl3_fast_moe128.metal") ++
     "\n" ++ @embedFile("core/exl3_fast_sgmm.metal") ++
     "\n" ++ @embedFile("core/exl3_fast_epilogue.metal");
@@ -118,6 +127,8 @@ pub const core_exlr8_prompt = @embedFile("core/exlr8_prompt.metal");
 pub const core_exlr8_dense_prompt = @embedFile("core/exlr8_dense_prompt.metal");
 pub const core_tfq5 = @embedFile("core/tfq5.metal");
 pub const core_tfq5_moe = @embedFile("core/tfq5_moe.metal");
+/// The TFQ5 MoE kernels grouped by expert, compiled after the per-pair kernels whose helpers they call.
+pub const core_tfq5_moe_grouped = core_tfq5_moe ++ @embedFile("core/tfq5_moe_grouped.metal");
 pub const core_pair = @embedFile("core/pair.metal");
 /// The row-split seam's kernels (see `pair_rows.zig`): `pair.metal` above stays as it is for glm_dsa.
 pub const core_pair_rows = @embedFile("core/pair_rows.metal");
@@ -322,6 +333,8 @@ pub const core_row_glue = @embedFile("core/row_glue.metal");
 pub const core_nvfp4_round = @embedFile("core/nvfp4_round.metal");
 /// Kolibri 1.1's selection: index scores, an exact row top-k, lists and masks (core/sparse_rows_metal.zig).
 pub const core_sparse_rows = @embedFile("core/sparse_rows.metal");
+/// Row products on entropy-coded MXFP4 and FP8 weights, and the bytes back (core/entropy_weight_metal.zig).
+pub const core_entropy_weight_decode = @embedFile("core/entropy_weight_decode.metal");
 /// The core DeltaNet kernels (core/deltanet_kernels.zig).
 pub const core_deltanet = @embedFile("core/deltanet.metal") ++ "\n" ++ @embedFile("core/deltanet_slots.metal") ++ "\n" ++ @embedFile("core/deltanet_sums.metal");
 /// SenseNova-Loop two-stream mHC routing, stream enter/leave collapse, and norm kernels.
@@ -510,3 +523,4 @@ const mg_common_hdr = blk: {
 pub const muse_glimmer_exl3_fuse = inlined(@embedFile("muse_glimmer/mg_exl3_fuse.metal"), "mg_common.h", mg_common_hdr);
 pub const muse_glimmer_ops = inlined(@embedFile("muse_glimmer/mg_ops.metal"), "mg_common.h", mg_common_hdr);
 pub const muse_glimmer_dflash2 = inlined(@embedFile("muse_glimmer/mg_dflash2.metal"), "mg_common.h", mg_common_hdr);
+pub const muse_glimmer_tree = inlined(@embedFile("muse_glimmer/mg_tree.metal"), "mg_common.h", mg_common_hdr);

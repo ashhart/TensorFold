@@ -26,6 +26,7 @@ pub const Model = struct {
     /// tensor-parallel ranks (1: none)
     world: u32,
     prefill_step: u32,
+    solo_prefill_step: u32 = 0,
     /// the widest forward the depth policy plans (row windows' cap)
     forward_rows: u32,
     /// DSpark's shape at this world, as the backend's model() declares it
@@ -183,7 +184,7 @@ pub const Served = struct {
                 if (dset_in.cap >= hr) dset_in.cap = hr - 1;
             }
         }
-        s.x = try ln.Lanes.init(gpa, tgt, pass, s.costs, .{ .shape = backend.shape, .slots = backend.slots, .siblings = trees.siblings, .sib_rows = trees.sib_rows, .dup = trees.dup, .depth = dset_in, .spec = if (dspark_on) try spec.Settings.fromEnvOr2(backend.spec_default, backend.spec_nucleus_default) else .{}, .plain_streams_default = 3, .steps = backend.steps, .step_rows = backend.prefill_step });
+        s.x = try ln.Lanes.init(gpa, tgt, pass, s.costs, .{ .shape = backend.shape, .slots = backend.slots, .siblings = trees.siblings, .sib_rows = trees.sib_rows, .dup = trees.dup, .depth = dset_in, .spec = if (dspark_on) try spec.Settings.fromEnvOr2(backend.spec_default, backend.spec_nucleus_default) else .{}, .plain_streams_default = 3, .steps = backend.steps, .step_rows = backend.prefill_step, .solo_step_rows = backend.solo_prefill_step });
         s.arena = std.heap.ArenaAllocator.init(gpa);
         s.cfg = try lanes.Config.init(gpa, try s.x.model(s.arena.allocator(), 64), backend.forward_rows, @min(15, backend.forward_rows - 1));
         s.x.policy.depth.forward_rows = backend.forward_rows;

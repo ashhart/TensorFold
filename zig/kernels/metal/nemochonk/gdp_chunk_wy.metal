@@ -7,10 +7,6 @@ constant constexpr uint C_TOK = 21u;
 constant constexpr uint C_STEP = 64u;
 constant constexpr uint C_QT = 32u;
 
-inline short2 nc_nax_home(ushort l) {
-  return short2(short((l & 8) + ((l & 1) << 2)), short(((l & 16) >> 2) | ((l >> 1) & 3)));
-}
-
 // Kernel 3A: Parallel sliding Conv1d + SiLU + L2-norm + decay/beta across all (24 heads, nc chunks). Read-only on
 [[kernel, max_total_threads_per_threadgroup(128)]] void nc_gdp_chunk_qkv(
     device const bfloat* qkvg [[buffer(0)]],

@@ -1,8 +1,19 @@
-//! The CUDA registry enables CONFIDENCE and disables L2PF by default. Both reject blank or invalid values.
+//! ERNIE 5.5's flags on CUDA: unset takes the reader's default, and blank or invalid values are refused.
 const std = @import("std");
 const e = @import("environment.zig");
 const t = std.testing;
 const name = "TF_ERNIE55_CONFIDENCE";
+
+test "environment: TF_ERNIE55_BATCH_FFN defaults on and rejects blank or padded flags" {
+    const key = "TF_ERNIE55_BATCH_FFN";
+    try t.expect(!e.rule(key).blank_default);
+    for ([_]?[]const u8{ null, "0", "1" }, [_]bool{ true, false, true }) |raw, on| {
+        try t.expectEqual(on, try e.value(bool, key, raw, true));
+        try t.expect(try e.refusal(t.allocator, One{ .raw = raw, .setting = key }, .{ .cuda = true }) == null);
+    }
+    for ([_][]const u8{ "", " ", "\t", "01", " 1", "1 ", "true", "off", "2", "1\n" }) |raw|
+        try t.expectError(error.InvalidEnvironment, e.value(bool, key, raw, true));
+}
 
 const One = struct {
     raw: ?[]const u8,
@@ -12,15 +23,15 @@ const One = struct {
     }
 };
 
-test "environment: TF_ERNIE55_L2PF needs exactly 1, with blank and padded flags refused" {
+test "environment: TF_ERNIE55_L2PF takes 0 or 1 over either default, with blank and padded flags refused" {
     const key = "TF_ERNIE55_L2PF";
     try t.expect(!e.rule(key).blank_default);
-    for ([_]?[]const u8{ null, "0", "1" }, [_]bool{ false, false, true }) |raw, on| {
-        try t.expectEqual(on, try e.value(bool, key, raw, false));
+    for ([_]?[]const u8{ null, "0", "1" }, [_]?bool{ null, false, true }) |raw, on| {
+        for ([_]bool{ false, true }) |default| try t.expectEqual(on orelse default, try e.value(bool, key, raw, default));
         try t.expect(try e.refusal(t.allocator, One{ .raw = raw, .setting = key }, .{ .cuda = true }) == null);
     }
     for ([_][]const u8{ "", " ", "\t", "\r\n", "2", "true", "on", "yes", "false", "off", "01", "00", " 1", "1 ", "0\n", "\t0" }) |raw| {
-        try t.expectError(error.InvalidEnvironment, e.value(bool, key, raw, false));
+        try t.expectError(error.InvalidEnvironment, e.value(bool, key, raw, true));
         const why = (try e.refusal(t.allocator, One{ .raw = raw, .setting = key }, .{ .cuda = true })) orelse return error.MissingRefusal;
         defer t.allocator.free(why);
         try t.expect(std.mem.startsWith(u8, why, key));

@@ -79,6 +79,7 @@ pub const Engine = struct {
                 .shared_cap = cfg.shared_mtp_cap,
                 .family_costs = &cfg.family_costs,
                 .shared_costs = &cfg.shared_costs,
+                .lone_verify_costs = cfg.lone_verify_costs,
                 .mtp_step_ms = cfg.mtp_step_ms,
                 .draft_step_ms = cfg.draft_step_ms,
                 .plain_guard = cfg.plain_guard,
@@ -206,7 +207,7 @@ pub const Engine = struct {
         var rows: u64 = 0;
         for (order) |i| {
             const s = live[i];
-            const need: u64 = if (s.drafts) @min(@min(e.cfg.base_width, e.cfg.batch_rows), 1 + s.force.items.len) else 1;
+            const need: u64 = if (s.drafts) @max(@min(e.cfg.base_width, e.cfg.batch_rows, 1 + s.force.items.len), @min(e.cfg.batch_rows, 1 + e.cfg.k.lane_depth)) else 1;
             if (chosen.items.len == most) break;
             if (chosen.items.len > 0 and rows + need > e.cfg.batch_rows) continue;
             try chosen.append(a, i);

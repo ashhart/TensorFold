@@ -5,7 +5,7 @@ const seal = @import("verify_seal.zig");
 const json_typed = @import("core").json_typed;
 const Allocator = std.mem.Allocator;
 
-const JsonDiff = struct {
+pub const JsonDiff = struct {
     kind: []const u8,
     first_diff_index: ?usize = null,
     lane_index: ?u32 = null,
@@ -18,7 +18,7 @@ const JsonDiff = struct {
     detail: []const u8,
 };
 
-const JsonCheck = struct {
+pub const JsonCheck = struct {
     name: []const u8,
     enabled: bool,
     passed: bool,
@@ -35,7 +35,7 @@ const JsonCheck = struct {
     diff: ?JsonDiff = null,
 };
 
-const JsonReceipt = struct {
+pub const JsonReceipt = struct {
     schema_version: u32,
     verdict: []const u8,
     url: []const u8,

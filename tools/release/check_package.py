@@ -186,4 +186,19 @@ run = subprocess.run(command(), env=dict(os.environ, PATH=str(fake_bin) + os.pat
 assert run.returncode != 0 and "archive refused" in run.stderr, run.stderr
 assert str(root) not in run.stderr
 assert archive.read_bytes() == clean_archive and companion.read_bytes() == clean_hash
+
+for myelin_plat, want_host_only in (("linux-x86_64-myelin", False), ("linux-x86_64-host-only-myelin", True)):
+    m_args = ["sh", str(script), version, myelin_plat, str(binary), str(root / "LICENSE"),
+              str(root / "NOTICE"), str(root / "packaging/RUNTIME.md"), str(root / "LICENSES"),
+              str(root / "THIRD_PARTY_NOTICES.md"), str(output),
+              f"--path-checker={options.path_checker.resolve()}", f"--build-root={root}"]
+    subprocess.run(m_args, check=True)
+    m_name = f"tensorfold-{version}-{myelin_plat}"
+    m_arc = output / (m_name + ".tar.gz")
+    m_sum = m_arc.with_name(m_arc.name + ".sha256")
+    assert hashlib.sha256(m_arc.read_bytes()).hexdigest() == m_sum.read_text().split()[0]
+    with tarfile.open(m_arc) as tar:
+        m_members = {m.name.removeprefix(m_name + "/") for m in tar.getmembers() if m.isfile()}
+    assert ("HOST-ONLY" in m_members) == want_host_only, f"{myelin_plat} HOST-ONLY mismatch"
+
 print(f"PASS repeated packaging, hashes, notices, contents and LICENSES symlink refusal; receipt {receipt}")

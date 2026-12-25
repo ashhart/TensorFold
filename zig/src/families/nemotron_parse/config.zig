@@ -27,8 +27,9 @@ pub const deviation = [3]f32{ 0.26862954, 0.26130258, 0.27577711 };
 
 pub const Error = error{ BadParseConfig, UnsupportedParseConfig } || std.mem.Allocator.Error;
 
-/// Check fields that affect arithmetic or geometry; exported aliases must agree.
+/// Check fields that affect arithmetic or geometry; exported aliases must agree. v1.2/2.0 is named, not served.
 pub fn validate(a: std.mem.Allocator, bytes: []const u8) !void {
+    if (try @import("encdec_detect.zig").detectText(a, bytes) == .cross_attention) return error.NemotronParseEncDecPending;
     const doc = try std.json.parseFromSlice(Value, a, bytes, .{});
     defer doc.deinit();
     const root = try object(doc.value);

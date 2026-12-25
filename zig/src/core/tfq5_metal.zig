@@ -185,10 +185,14 @@ pub const Pipelines = struct {
     }
 };
 
+pub const grouped = @import("tfq5_metal_grouped.zig");
+
 pub const MoePipelines = struct {
     moe_gu: mtl.Pipeline,
     moe_down: mtl.Pipeline,
     own_picks: mtl.Pipeline,
+    /// The kernels for 8..64-row calls grouped by expert, or null where their library does not build.
+    group: ?grouped.Grouped = null,
 
     pub fn load(device: mtl.Device) !MoePipelines {
         const pool = mtl.objc.Pool.push();
@@ -202,10 +206,11 @@ pub const MoePipelines = struct {
         const own_picks = try mtl.Pipeline.init(device, lib, "tf_tfq5_moe_own_picks", false);
         errdefer own_picks.deinit();
         if (moe_gu.maxThreads() < 256 or moe_down.maxThreads() < 256) return error.UnsupportedTfq5Pipeline;
-        return .{ .moe_gu = moe_gu, .moe_down = moe_down, .own_picks = own_picks };
+        return .{ .moe_gu = moe_gu, .moe_down = moe_down, .own_picks = own_picks, .group = grouped.Grouped.load(device) };
     }
 
     pub fn deinit(self: *MoePipelines) void {
+        if (self.group) |*g| g.deinit();
         self.own_picks.deinit();
         self.moe_down.deinit();
         self.moe_gu.deinit();
@@ -488,6 +493,17 @@ pub fn encodeMoe(
         .x_stride = x_stride,
         .flags = flags,
     };
+    if (p.group) |*g| if (grouped.plan.takes(rows, top_k, layer.num_experts, layer.dims, layer.inter)) {
+        g.encode(e, layer, x, picks, act_scratch, ey, params);
+        return;
+    };
+    return encodeMoePairs(p, e, layer, x, picks, act_scratch, ey, params);
+}
+
+/// The per-pair kernels: one threadgroup a route pair and output block, each reading its expert's weights.
+pub fn encodeMoePairs(p: *const MoePipelines, e: mtl.ComputeEncoder, layer: MoeLayer, x: Ref, picks: Ref, act_scratch: Ref, ey: Ref, params: MoeParams) void {
+    const rows = params.rows;
+    const top_k = params.top_k;
     const slots: usize = @as(usize, rows) * @as(usize, top_k);
 
     e.setPipeline(p.moe_gu);

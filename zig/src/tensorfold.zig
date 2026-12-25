@@ -16,12 +16,16 @@ pub const mode_sampling = @import("core/mode_sampling/root.zig");
 pub const ue8m0_codec = @import("core/ue8m0_codec/root.zig");
 pub const chunked_write = @import("core/chunked_write.zig");
 pub const safetensors = @import("core/safetensors.zig");
+pub const joint_schema = @import("core/joint_schema/joint_schema.zig");
 /// torch.save archives and WAV files: Drama 3's codec and clips, through its `core` shim.
 pub const torch_pth = @import("core/torch_pth.zig");
 pub const wav = @import("core/wav.zig");
 pub const y4m = @import("core/y4m.zig");
 pub const gguf = @import("core/gguf.zig");
+pub const gguf_forward = @import("core/gguf_forward.zig");
+pub const agent_hibernate = @import("core/agent_hibernate/root.zig");
 pub const fitq = @import("core/fitq.zig");
+pub const utq = @import("core/utq/utq.zig");
 pub const Checkpoint = checkpoint_host.Checkpoint;
 pub const checkpoint_host = @import("core/checkpoint.zig");
 pub const checkpoint_file_cache = @import("core/checkpoint_file_cache.zig");
@@ -104,11 +108,14 @@ pub const exl3_ngram = @import("core/exl3_ngram.zig");
 pub const exl3_load = @import("core/exl3_load.zig");
 pub const exl3_fast_dispatch = @import("core/exl3_fast_dispatch.zig");
 pub const exl3_projection = @import("core/exl3_projection.zig");
+pub const exl3_projection_wave = @import("core/exl3_projection_wave.zig");
 pub const exl3_fast = @import("core/exl3_fast.zig");
 pub const exl3_fast_decode = @import("core/exl3_fast_decode.zig");
 pub const exl3_nax = @import("core/exl3_nax.zig");
 pub const exl3_nax_int8 = @import("core/exl3_nax_int8.zig");
 pub const exl3_dequant = @import("core/exl3_dequant.zig");
+pub const exl3_ozaki = @import("core/exl3_ozaki.zig");
+pub const exl3_ozaki_small = @import("core/exl3_ozaki_small.zig");
 pub const exl3_tensorops = @import("core/exl3_tensorops.zig");
 pub const exl3_tensorops_moe = @import("core/exl3_tensorops_moe.zig");
 pub const metal_mv = @import("core/metal_mv.zig");
@@ -245,6 +252,10 @@ pub const kv_prompts = @import("core/kv_prompts.zig");
 pub const loopback = @import("core/loopback.zig");
 
 pub const rope_freq = @import("rope_freq");
+
+/// Entropy-coded MXFP4 and FP8 weights: the host coder, and the Metal kernels that decode them in registers.
+pub const entropy_weight = @import("core/entropy_weight.zig");
+pub const entropy_weight_metal = @import("core/entropy_weight_metal.zig");
 
 pub const shared_attention = @import("core/shared_attention.zig");
 /// Runtime-shaped Metal blocks (core/metal_blocks.zig): block products, the sigmoid MoE layer, row glue, NVFP4.

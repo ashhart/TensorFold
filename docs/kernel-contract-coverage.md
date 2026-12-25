@@ -397,6 +397,13 @@ shared expert): relu^2 up into act rows and down added into the shared expert's 
 down to fp32 and bf16, against float64, the neurons past the count NaN so a read of one shows (two controls: the up's
 relu by `fmaxf`, and the down launched one neuron short).
 
+Metal also registers row products on entropy-coded weights (`core/entropy_weight_decode.metal`,
+`metal_core_entropy.zig`; [the format](entropy-weight-decode.md)). `tf_ewd_mxfp4_rows` and `tf_ewd_fp8_rows` must equal
+the fp32 order of Kimi K3's and DeepSeek V4.1's rows on the plain weights bit for bit, and `tf_ewd_mxfp4_unpack` and
+`tf_ewd_fp8_unpack` must give back the checkpoint's bytes. Ten controls: lanes that all refill from one word, and signs
+or FP8 mantissas taken from other codes (`shapes`); sums rounded to fp16 (`sums`); a write past the output (`repeat`).
+No Mac has run them yet.
+
 Metal also checks DeepSeek V4.1's CSA2 attention (`csa2_attn.metal`): decode rows (ring or linear windows) and prompt rows
 (16-key tiles at absolute positions), fp32 and bf16 out, against float64's softmax over the window, the selected rows and
 the sink with the inverse RoPE, and a row's bytes equal across chunk splits and between the two launches (four controls,
@@ -514,3 +521,14 @@ CUDA also checks Ling-3.1-flash's own kernels (`tf-cuda-test ling-contract`): li
 slot and by expert), row copy and expanded prompt MLA rows (`tf_ling_pattn`), and ling_act's SwiGLU in Ling's order at
 both blocks with its 64-sums. The shared kernels the family calls (the mla image, the EXL3 finish-after, the
 group-limited top-k) are checked with their own images.
+
+CUDA also checks Qwen4's uniform-rate `utq.v1` kernels (`utq.cu` and `qwen4_hcn_rows.cuh`, `contract_utq_*_cuda.zig`;
+`tf-cuda-test kernel-contract utq`): `utq_int8_gs64_bf16`
+(decode, block-32, split-K and Tensor Core tile forms) against float64; trellis `utq_dense_dec_cb0_r4_b1`,
+`utq_dense_rot1_cb0_r4_b1`, `utq_dense_rot2_cb0_r4_b1`, `utq_pre_bf16_cb0_r4`, `utq_deq_bf16_cb0_r4` +
+`utq_bf16_gemm_scaled(_64)`, `utq_moe_gu_cb0_r4_b1` + `utq_splitk_reduce_swiglu_bf16` + `utq_moe_down_cb0_r4_b1`,
+`utq_bf16_pair_m1`, and `tf_qwen4_hcn_downinj_gs64_m1` / `tf_qwen4_hcn_upmix_gs64_m1` against float64 references (with
+FWHT-128 signs where rotated); `utq_route_ranked` bit-equal to `q4_route_ranked` and `utq_qwen4_mix` bit-equal to
+`q4_mix_exl3`; and multi-row decode/verify row-invariance across M = 1..16 (and slabbed verify widths up to M = 64)
+matching per-row M = 1 byte for byte. Every registration has a planted control with in-bounds inputs, red at `shapes`.
+Their five-SM launch records live in `utq_cuda_records.zig`.

@@ -39,6 +39,21 @@ pub fn loop(gpa: std.mem.Allocator, m: *model.Model, link: *tp.Session, chain: ?
         if (msg.len == 0) continue;
         switch (try tp.decode(gpa, msg, &ids)) {
             .stop => return,
+            .batch_format => |format| {
+                const local = @import("batch.zig").Format.of(m.w);
+                if (!try link.agree(m.s, local == format)) return error.RankIdentityMismatch;
+                m.batch_ffn = true;
+            },
+            .batch => |*b| {
+                var group: [@import("batch.zig").max_windows]*model.Stream = undefined;
+                const live = group[0..b.len];
+                const valid = for (b.parts(), live) |p, *st| {
+                    st.* = streams.getPtr(p.id) orelse break false;
+                } else m.accepts(b, live);
+                if (!try link.agree(m.s, valid)) continue;
+                try m.batchBody(b, live);
+                for (b.parts()) |p| try m.head(p.offset, p.n, p.half);
+            },
             .open => |o| {
                 if (streams.contains(o.id)) return error.BadPlan;
                 var st = m.openFor(o.cap);

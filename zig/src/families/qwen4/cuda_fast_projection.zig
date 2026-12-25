@@ -12,9 +12,14 @@ pub fn qualified(c: anytype, ctx: anytype) !bool {
     return std.mem.eql(u8, try ctx.name(&buf), "NVIDIA GB10");
 }
 
+/// UTQ checkpoints keep BF16 routers, readouts and hyper-connections, so unset selects their exact-order kernels.
+pub fn selected(c: anytype, override: ?bool) bool {
+    return override orelse (c.quant.mode == .utq);
+}
+
 pub fn loadKernels(comptime C: type, comptime Projection: type, b: anytype, out: anytype, image: []const u8) !void {
     const fast_override = try Projection.Kernels.fastOverride(@import("sys").environment.rawText("TF_QWEN4_FAST_PROJ"));
-    out.projection_memory = b.projection orelse .{ .fast = fast_override orelse false };
+    out.projection_memory = b.projection orelse .{ .fast = selected(out.c, fast_override) };
     out.projection = try Projection.Kernels.loadWithOptions(b.driver, image, false, .{
         .fast = if (out.projection_memory.fast) true else fast_override,
         .fused_argmax = try core.weight_only.fusedArgmaxEnabled(),
@@ -40,4 +45,15 @@ pub fn prepareAuto(g: anytype, reader: anytype) !void {
     std.log.info("Qwen4 CUDA FAST_PROJ auto GB10 FP8 BF16 verify M=2..8 {s}", .{if (projection.verifyFastReady()) "enabled" else "scalar (fast image unavailable)"});
     std.log.info("Qwen4 CUDA FAST_PROJ auto GB10 FP8 BF16 verify M=9..16 {s}", .{if (projection.verifyM16Ready()) "enabled" else "scalar (fast image unavailable)"});
     std.log.info("Qwen4 CUDA FAST_PROJ auto GB10 FP8 BF16 M=1 {s}", .{if (ready) "enabled" else "scalar (fast image unavailable)"});
+}
+
+test "Qwen4 fast projection: unset selects UTQ alone and an explicit value always wins" {
+    const Fake = struct { quant: struct { mode: @FieldType(@FieldType(@import("config.zig").Config, "quant"), "mode") } };
+    const t = std.testing;
+    for (std.enums.values(@FieldType(@FieldType(Fake, "quant"), "mode"))) |mode| {
+        const c: Fake = .{ .quant = .{ .mode = mode } };
+        try t.expectEqual(mode == .utq, selected(&c, null));
+        try t.expect(!selected(&c, false));
+        try t.expect(selected(&c, true));
+    }
 }

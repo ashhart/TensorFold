@@ -68,6 +68,7 @@ const Owned = struct {
     m: model.Model,
     b: backend.Ernie,
     opening_costs: [window_rows]lanes.config.Cost = undefined,
+    shared: @import("batch_serve.zig").Prices = .{},
 };
 
 /// One rank, or two (the split the model runs, #3476's): rank 0 serves, rank 1 replays its ops (follower.zig).
@@ -79,12 +80,15 @@ pub fn admit(world: usize, rank: usize) !void {
 pub fn open(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: []const u8, kernels: ?[]const u8, o: Options) !Loaded {
     if (kernels != null) return error.CapturedKernels;
     try admit(o.tp, o.rank);
+    const batch_ffn = try @import("sys").environment.read(bool, "TF_ERNIE55_BATCH_FFN", true);
     const sm = try ctx.capability();
     const own = try gpa.create(Owned);
     errdefer gpa.destroy(own);
     own.* = .{ .gpa = gpa, .w = undefined, .k = undefined, .s = undefined, .m = undefined, .b = undefined };
     if (o.tp == 2) {
-        const mine = try tp.identity(gpa, io, dir, o.context, prompt_rows, o.tp);
+        var mine = try tp.identity(gpa, io, dir, o.context, prompt_rows, o.tp);
+        mine.batch_ffn = @intFromBool(batch_ffn);
+        own.shared.enabled = batch_ffn;
         own.link = try tp.Session.open(gpa, io, ctx.d, .{ .rank = o.rank, .master = o.master, .master_port = o.master_port, .device = @intCast(ctx.device) }, mine);
     }
     errdefer if (own.link) |l| l.close();
@@ -99,7 +103,7 @@ pub fn open(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: [
     if (!forward.routed_act_fp32 and own.w.tfq6A8() > 0) {
         const m = own.w.config.moe;
         try own.k.tfq.?.reserveMoeXq(prompt_rows * m.topk, @max(m.latent, m.inter));
-        if (sm == 121 and o.tp == 2 and prompt_rows >= 2048) {
+        if (sm == 121 and o.tp == 2) {
             const k = &own.k.tfq.?;
             k.moe_prompt32 = try cuda.tfq6.moe_rt.tile.Functions.load(k);
         }
@@ -114,7 +118,7 @@ pub fn open(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: [
     if (own.link) |l| own.m.peer = l.peer();
     if (o.tp == 2) own.m.bf16_prompt = @import("qmmf_bf16.zig").serving(&own.k.lane, ctx.d);
     if (o.tp == 2) own.m.bulk = @import("qmmf_bulk.zig").Bulk.serving(&own.k.lane, ctx);
-    if (own.m.peer) |p| if (try @import("sys").environment.read(bool, "TF_ERNIE55_L2PF", false)) {
+    if (own.m.peer) |p| if (try @import("sys").environment.read(bool, "TF_ERNIE55_L2PF", @import("l2pf_plan.zig").byDefault(sm))) {
         own.m.l2 = try @import("l2pf.zig").L2pf.init(gpa, ctx.d, &own.w, .{ .world = o.tp, .index = p.rank });
     };
     own.b = try backend.Ernie.init(gpa, &own.m, 1);
@@ -155,6 +159,7 @@ pub fn priceWindows(ptr: *anyopaque, io: std.Io, _: *const cuda.Context, _: []co
     var out = facts;
     out.window_costs = c;
     if (own.m.peer != null and own.w.draft != null) out.opening_costs = openingCosts(c, &own.opening_costs);
+    try own.shared.configure(&own.b, io, &out);
     return out;
 }
 
@@ -332,7 +337,7 @@ pub fn explain(_: ?*anyopaque, err: anyerror) ?[]const u8 {
         error.Ernie55World => "--tp: ERNIE 5.5 on CUDA serves at 1 or 2 tensor-parallel ranks (--tp 2: rank 0 serves, rank 1 follows)",
         error.BadRank => "--rank: ERNIE 5.5 at --tp 2 takes rank 0 or 1",
         error.BadCheckpointDigest => "TENSORFOLD_CHECKPOINT_SHA256 must be a 64-character hex SHA-256 digest",
-        error.RankIdentityMismatch => "ERNIE 5.5's two ranks disagree on the checkpoint, its config or index, the binary, the context or the chunk",
+        error.RankIdentityMismatch => "ERNIE 5.5's two ranks disagree on the checkpoint, its config or index, the binary, the context, the chunk, shared FFN setting or expert format",
         error.PeerNotKept => "the other rank could not keep this prompt state",
         else => null,
     };

@@ -59,17 +59,25 @@ using tf_common::sigmoidf_;
 
 using tf_common::softplusf_;
 
-template <int NK, int NV>
+template <int NK, int NV, bool LOG = false>
 static __device__ __forceinline__ float conv_act(const __nv_bfloat16* P, const __nv_bfloat16* cs,
-                                                 const __nv_bfloat16* cw, int r, int c) {
+                                                 const __nv_bfloat16* cw, int r, int c,
+                                                 __nv_bfloat16* keep_proj = nullptr,
+                                                 __nv_bfloat16* keep_hist = nullptr) {
     constexpr int C = G<NK, NV>::C, PW = G<NK, NV>::PW;
     float acc = 0.0f;
 #pragma unroll
     for (int tap = 0; tap < TAPS; ++tap) {
         const int at = r + tap;
-        const float x = at < TAPS - 1 ? __bfloat162float(cs[at * C + c])
-                                      : __bfloat162float(P[(size_t)(at - (TAPS - 1)) * PW + c]);
-        acc = acc + __bfloat162float(cw[c * TAPS + tap]) * x;
+        __nv_bfloat16 raw;
+        if (at < TAPS - 1) {
+            raw = cs[at * C + c];
+            if (LOG && r == 0 && keep_hist) keep_hist[(size_t)at * C + c] = raw;
+        } else {
+            raw = P[(size_t)(at - (TAPS - 1)) * PW + c];
+            if (LOG && tap == TAPS - 1 && keep_proj) keep_proj[(size_t)r * C + c] = raw;
+        }
+        acc = acc + __bfloat162float(cw[c * TAPS + tap]) * __bfloat162float(raw);
     }
     return bf(acc / (1.0f + expf(-acc)));
 }
@@ -87,7 +95,8 @@ template <int NK, int NV, bool LOG>  // LOG: k, v and the gates go into the log'
 static __device__ __forceinline__ void gdn_front(
         const __nv_bfloat16* P, const __nv_bfloat16* cs, const __nv_bfloat16* cw,
         const float* a_log, const float* dt_bias, float* qn,
-        float* kn, float* v, float* gb, const unsigned* ctl, int log_rows) {
+        float* kn, float* v, float* gb, const unsigned* ctl, int log_rows,
+        __nv_bfloat16* keep_proj = nullptr, __nv_bfloat16* keep_hist = nullptr) {
     using namespace fn_gdn;
     constexpr int C = G<NK, NV>::C, PW = G<NK, NV>::PW;
     const int r = blockIdx.x, u = blockIdx.y, t = threadIdx.x, warp = t >> 5, lane = t & 31;
@@ -95,7 +104,7 @@ static __device__ __forceinline__ void gdn_front(
     if (u < NK) {
         __shared__ float x[2][DK];
         const int hk = u;
-        x[t / DK][t % DK] = conv_act<NK, NV>(P, cs, cw, r, t < DK ? hk * DK + t : NK * DK + hk * DK + (t - DK));
+        x[t / DK][t % DK] = conv_act<NK, NV, LOG>(P, cs, cw, r, t < DK ? hk * DK + t : NK * DK + hk * DK + (t - DK), keep_proj, keep_hist);
         __syncthreads();
         if (warp < 2) {
             float v4[4], ss = 0.0f;
@@ -113,7 +122,7 @@ static __device__ __forceinline__ void gdn_front(
         }
     } else {
         const int hv = u - NK;
-        if (t < DV) v[(size_t)kr * NV * DV + hv * DV + t] = conv_act<NK, NV>(P, cs, cw, r, 2 * NK * DK + hv * DV + t);
+        if (t < DV) v[(size_t)kr * NV * DV + hv * DV + t] = conv_act<NK, NV, LOG>(P, cs, cw, r, 2 * NK * DK + hv * DV + t, keep_proj, keep_hist);
         else if (t == DV) {
             const float b = __bfloat162float(P[(size_t)r * PW + C + NV * DV + hv]);
             const float a = __bfloat162float(P[(size_t)r * PW + C + NV * DV + NV + hv]);
@@ -130,14 +139,15 @@ extern "C" __global__ void __launch_bounds__(256) fn_gdn_front(
     gdn_front<FLASHNEXT_NK, FLASHNEXT_NV, false>(P, cs, cw, a_log, dt_bias, qn, kn, v, gb, nullptr, 1);
 }
 
-// fn_gdn_front (whole heads) with the window's k, v and gates into the log after its pending rows (q as there).
+// fn_gdn_front (whole heads) into the pending-row log, recording conv channels and history for fn_late_roll.
 extern "C" __global__ void __launch_bounds__(256) fn_gdn_front_log(
         const __nv_bfloat16* P, const __nv_bfloat16* cs, const __nv_bfloat16* cw,
         const float* a_log, const float* dt_bias, float* qn,
-        float* log, const unsigned* ctl, int log_rows) { flashnext_pdl::enter();
+        float* log, const unsigned* ctl, int log_rows,
+        __nv_bfloat16* keep_proj, __nv_bfloat16* keep_hist) { flashnext_pdl::enter();
     using namespace fn_gdn;
     float* vl = log + (size_t)log_rows * NK * DK;
-    gdn_front<NK, NV, true>(P, cs, cw, a_log, dt_bias, qn, log, vl, vl + (size_t)log_rows * NV * DV, ctl, log_rows);
+    gdn_front<NK, NV, true>(P, cs, cw, a_log, dt_bias, qn, log, vl, vl + (size_t)log_rows * NV * DV, ctl, log_rows, keep_proj, keep_hist);
 }
 
 // fn_gdn_front on one rank's half of the key and value heads.
@@ -147,6 +157,8 @@ extern "C" __global__ void __launch_bounds__(256) fn_gdn_front_h8(
         float* kn, float* v, float* gb) { flashnext_pdl::enter();
     gdn_front<FLASHNEXT_NK / 2, FLASHNEXT_NV / 2, false>(P, cs, cw, a_log, dt_bias, qn, kn, v, gb, nullptr, 1);
 }
+
+#include "flashnext_gdn_replay.cuh"
 
 // The chain through the chunk from state_in to state_out (in place, or apart for a rollback): a warp 4 state rows.
 template <int NK, int NV>
@@ -159,61 +171,23 @@ static __device__ __forceinline__ void gdn_rows(
     const size_t sbase = (size_t)hv * DV * DK;
     float s[4][4];
 #pragma unroll
-    for (int j = 0; j < 4; ++j)
-#pragma unroll
-        for (int i = 0; i < 4; ++i) s[j][i] = state_in[sbase + (size_t)(row0 + j) * DK + lane * 4 + i];
-    float kk[4], qq[4], vv[4], g = 0.0f, beta = 0.0f;
-    auto load = [&](int r, float (&k_)[4], float (&q_)[4], float (&v_)[4], float& g_, float& b_) {
+    for (int j = 0; j < 4; ++j) {
+        const float4 s4 = tf_common::ldcs_f4(state_in + sbase + (size_t)(row0 + j) * DK + lane * 4);
+        s[j][0] = s4.x; s[j][1] = s4.y; s[j][2] = s4.z; s[j][3] = s4.w;
+    }
+    for (int r = 0; r < rows; ++r) {
         const float4 k4 = *reinterpret_cast<const float4*>(kn + ((size_t)r * NK + hk) * DK + lane * 4);
         const float4 q4 = *reinterpret_cast<const float4*>(qn + ((size_t)r * NK + hk) * DK + lane * 4);
         const float4 v4 = *reinterpret_cast<const float4*>(v + (size_t)r * NV * DV + hv * DV + row0);
-        k_[0] = k4.x; k_[1] = k4.y; k_[2] = k4.z; k_[3] = k4.w;
-        q_[0] = q4.x; q_[1] = q4.y; q_[2] = q4.z; q_[3] = q4.w;
-        v_[0] = v4.x; v_[1] = v4.y; v_[2] = v4.z; v_[3] = v4.w;
-        g_ = gb[((size_t)r * NV + hv) * 2];
-        b_ = gb[((size_t)r * NV + hv) * 2 + 1];
-    };
-    if (rows > 0) load(0, kk, qq, vv, g, beta);
-    for (int r = 0; r < rows; ++r) {
-        float nk[4], nq[4], nv[4], ng = 0.0f, nb = 0.0f;
-        if (r + 1 < rows) load(r + 1, nk, nq, nv, ng, nb);
-#pragma unroll
-        for (int j = 0; j < 4; ++j) {
-            float kv = 0.0f;
-#pragma unroll
-            for (int i = 0; i < 4; ++i) {
-                s[j][i] = s[j][i] * g;
-                kv = kv + s[j][i] * kk[i];
-            }
-            kv = warp_sum(kv);
-            const float delta = (vv[j] - kv) * beta;
-#pragma unroll
-            for (int i = 0; i < 4; ++i) s[j][i] = s[j][i] + kk[i] * delta;
-        }
-        float o4[4];
-#pragma unroll
-        for (int j = 0; j < 4; ++j) {
-            float o = 0.0f;
-#pragma unroll
-            for (int i = 0; i < 4; ++i) o = o + s[j][i] * qq[i];
-            o4[j] = bf(warp_sum(o));
-        }
-        if (lane == 0) *reinterpret_cast<float4*>(ys_out + ((size_t)r * NV + hv) * DV + row0) = make_float4(o4[0], o4[1], o4[2], o4[3]);
-        if (r + 1 < rows) {
-#pragma unroll
-            for (int i = 0; i < 4; ++i) {
-                kk[i] = nk[i];
-                qq[i] = nq[i];
-                vv[i] = nv[i];
-            }
-            g = ng;
-            beta = nb;
-        }
+        const float2 gb2 = *reinterpret_cast<const float2*>(gb + ((size_t)r * NV + hv) * 2);
+        gdn_step_4(s, k4, v4, gb2.x, gb2.y);
+        const float4 o4 = gdn_out_4(s, q4);
+        if (lane == 0) *reinterpret_cast<float4*>(ys_out + ((size_t)r * NV + hv) * DV + row0) = o4;
     }
 #pragma unroll
     for (int j = 0; j < 4; ++j)
-#pragma unroll
-        for (int i = 0; i < 4; ++i) state_out[sbase + (size_t)(row0 + j) * DK + lane * 4 + i] = s[j][i];
+        tf_common::stcs_f4(state_out + sbase + (size_t)(row0 + j) * DK + lane * 4,
+                           make_float4(s[j][0], s[j][1], s[j][2], s[j][3]));
 }
 
 extern "C" __global__ void __launch_bounds__(128) fn_gdn_rows(
@@ -229,74 +203,6 @@ extern "C" __global__ void __launch_bounds__(128) fn_gdn_rows_to(
 }
 
 #include "flashnext_gdn_prompt.cuh"
-
-// A window's chain after its stream's pending rows: those first (state only), then its rows read out; fn_gdn_rows' sums
-static __device__ __forceinline__ void gdn_rows_late(
-        const float* qn, const float* log, const unsigned* ctl, int log_rows,
-        int store_above, float* state_in, float* state_out, int rows, float* ys_out) {
-    using namespace fn_gdn;
-    const int hv = blockIdx.x, hk = hv / (NV / NK), warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
-    const int row0 = blockIdx.y * 16 + warp * 4;
-    const size_t sbase = (size_t)hv * DV * DK;
-    const float* vl = fn_late::vs(log, log_rows);
-    const float* gl = fn_late::gbs(log, log_rows);
-    const unsigned first = *ctl & 0xffffu, np = *ctl >> 16;
-    float s[4][4];
-#pragma unroll
-    for (int j = 0; j < 4; ++j)
-#pragma unroll
-        for (int i = 0; i < 4; ++i) s[j][i] = state_in[sbase + (size_t)(row0 + j) * DK + lane * 4 + i];
-    const unsigned total = np + (unsigned)rows;
-    for (unsigned p = 0; p < total; ++p) {
-        if (p == np && (int)np > store_above) {
-#pragma unroll
-            for (int j = 0; j < 4; ++j)
-#pragma unroll
-                for (int i = 0; i < 4; ++i) state_in[sbase + (size_t)(row0 + j) * DK + lane * 4 + i] = s[j][i];
-        }
-        const size_t lr = (first + p) % (unsigned)log_rows;
-        const float4 k4 = *reinterpret_cast<const float4*>(log + (lr * NK + hk) * DK + lane * 4);
-        const float4 v4 = *reinterpret_cast<const float4*>(vl + lr * NV * DV + hv * DV + row0);
-        const float kk[4] = {k4.x, k4.y, k4.z, k4.w}, vv[4] = {v4.x, v4.y, v4.z, v4.w};
-        const float g = gl[(lr * NV + hv) * 2], beta = gl[(lr * NV + hv) * 2 + 1];
-#pragma unroll
-        for (int j = 0; j < 4; ++j) {
-            float kv = 0.0f;
-#pragma unroll
-            for (int i = 0; i < 4; ++i) {
-                s[j][i] = s[j][i] * g;
-                kv = kv + s[j][i] * kk[i];
-            }
-            kv = warp_sum(kv);
-            const float delta = (vv[j] - kv) * beta;
-#pragma unroll
-            for (int i = 0; i < 4; ++i) s[j][i] = s[j][i] + kk[i] * delta;
-        }
-        if (p < np) continue;
-        const int r = (int)(p - np);
-        const float4 q4 = *reinterpret_cast<const float4*>(qn + ((size_t)r * NK + hk) * DK + lane * 4);
-        const float qq[4] = {q4.x, q4.y, q4.z, q4.w};
-        float o4[4];
-#pragma unroll
-        for (int j = 0; j < 4; ++j) {
-            float o = 0.0f;
-#pragma unroll
-            for (int i = 0; i < 4; ++i) o = o + s[j][i] * qq[i];
-            o4[j] = bf(warp_sum(o));
-        }
-        if (lane == 0) *reinterpret_cast<float4*>(ys_out + ((size_t)r * NV + hv) * DV + row0) = make_float4(o4[0], o4[1], o4[2], o4[3]);
-    }
-#pragma unroll
-    for (int j = 0; j < 4; ++j)
-#pragma unroll
-        for (int i = 0; i < 4; ++i) state_out[sbase + (size_t)(row0 + j) * DK + lane * 4 + i] = s[j][i];
-}
-
-extern "C" __global__ void __launch_bounds__(128) fn_gdn_rows_late(
-        const float* qn, const float* log, const unsigned* ctl, int log_rows,
-        int store_above, float* state_in, float* state_out, int rows, float* ys_out) { flashnext_pdl::enter();
-    gdn_rows_late(qn, log, ctl, log_rows, store_above, state_in, state_out, rows, ys_out);
-}
 
 // A rolled-back lane's conv windows and n-gram tail in one launch: each window is its copy moved on by `keep` rows.
 namespace fn_roll {

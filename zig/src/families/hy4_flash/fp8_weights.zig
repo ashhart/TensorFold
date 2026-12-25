@@ -232,7 +232,7 @@ fn engramTensors(nm: *Names, text: Text, number: u32, stored: Stored) !Engram {
     var g: Engram = undefined;
     g.table_scale = null;
     switch (stored) {
-        .fp8 => g.table = try nm.bf(&.{ rows, head_dim }, p ++ "multi_head_embedding.embedding.weight", .{}),
+        .fp8, .radix41 => g.table = try nm.bf(&.{ rows, head_dim }, p ++ "multi_head_embedding.embedding.weight", .{}),
         .nvfp4 => {
             g.table = try nm.t(.f8_e4m3, &.{ rows, head_dim }, p ++ "multi_head_embedding.embedding.weight", .{});
             g.table_scale = try nm.bf(&.{rows}, p ++ "multi_head_embedding.embedding.weight_scale_inv", .{});
@@ -270,7 +270,9 @@ pub fn layerAs(ck: *Checkpoint, text: Text, i: usize, stored: Stored) !Layer {
         .hc_attn = try nm.hc(text, "hc_attn_layer"),
         .hc_mlp = try nm.hc(text, "hc_mlp_layer"),
         .attn = try attn(&nm, text),
-        .mlp = if (stored == .nvfp4) (if (text.mlp_layer_types[i] == .dense)
+        .mlp = if (stored == .radix41 and text.mlp_layer_types[i] != .dense)
+            .{ .moe4 = try nvfp4.moeAs(ck, text, i, true) }
+        else if (stored == .nvfp4) (if (text.mlp_layer_types[i] == .dense)
             .{ .dense4 = try nvfp4.dense(ck, text, i) }
         else
             .{ .moe4 = try nvfp4.moe(ck, text, i) }) else if (text.mlp_layer_types[i] == .dense) .{ .dense = .{
@@ -310,7 +312,7 @@ pub fn checkStored(ck: *Checkpoint, text: Text, stored: Stored) !void {
     var buf: [80]u8 = undefined;
     const name = switch (stored) {
         .fp8 => try std.fmt.bufPrint(&buf, "model.layers.{d}.mlp.experts.gate_up_proj", .{first}),
-        .nvfp4 => try std.fmt.bufPrint(&buf, "model.layers.{d}.mlp.experts.0.gate_proj.weight", .{first}),
+        .nvfp4, .radix41 => try std.fmt.bufPrint(&buf, "model.layers.{d}.mlp.experts.0.gate_proj.weight", .{first}),
     };
     if (!ck.has(name)) return error.UnsupportedQuantization;
 }
@@ -318,7 +320,7 @@ pub fn checkStored(ck: *Checkpoint, text: Text, stored: Stored) !void {
 /// The build's MLP storage, its kernels loaded with AllKernels (`fp4_loaded`) and its tensors where the file says.
 pub fn storedFor(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, ck: *Checkpoint, text: Text, fp4_loaded: bool) !Stored {
     const stored = try Stored.read(gpa, io, dir);
-    if (stored == .nvfp4 and !fp4_loaded) return error.FormatNotLoaded;
+    if (stored != .fp8 and !fp4_loaded) return error.FormatNotLoaded;
     try checkStored(ck, text, stored);
     return stored;
 }

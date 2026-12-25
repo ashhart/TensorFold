@@ -7,6 +7,7 @@ const nax_mod = cb.exl3_nax;
 const store = @import("store.zig");
 const kernels = @import("kernels.zig");
 const exl3_w = @import("exl3_weights.zig");
+const gpu_plan = @import("gpu_plan.zig");
 
 const Ref = store.Ref;
 const Linear = exl3_w.Linear;
@@ -47,7 +48,7 @@ pub const Gpu = struct {
     pub fn init(a: std.mem.Allocator, device: mtl.Device) !Gpu {
         var pipes = try proj.Pipelines.load(device);
         errdefer pipes.deinit();
-        pipes.gpu_cores = if (device.tensorUnits()) 64 else 32;
+        pipes.gpu_cores = gpu_plan.exl3Cores(device.gpuCores(), device.tensorUnits());
         var nax: ?nax_mod.Pipelines = if (device.tensorUnits()) nax_mod.Pipelines.load(device) catch null else null;
         errdefer if (nax) |*p| p.deinit();
         const scratch = try device.buffer(scratch_bytes, mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked);

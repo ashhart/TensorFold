@@ -7,19 +7,19 @@ const fwd = @import("cuda_forward.zig");
 const df2 = @import("cuda_dflash2.zig");
 const t = std.testing;
 
-const Recorder = struct {
+pub const Recorder = struct {
     var taps: u64 = 0;
     var positions: [5]u64 = @splat(0);
     var slots: [5]u32 = @splat(0);
-    var rows: [5]u32 = @splat(0);
-    var fc_calls: usize = 0;
-    var kv_calls: usize = 0;
+    pub var rows: [5]u32 = @splat(0);
+    pub var fc_calls: usize = 0;
+    pub var kv_calls: usize = 0;
     var compact_calls: usize = 0;
     var graph_launches: usize = 0;
     var graph_destroys: usize = 0;
     var fail_launch: bool = false;
 
-    fn reset() void {
+    pub fn reset() void {
         taps = 0;
         positions = @splat(0);
         slots = @splat(0);
@@ -36,7 +36,7 @@ const Recorder = struct {
         return @as(*const T, @ptrCast(@alignCast(params[i].?))).*;
     }
 
-    fn launch(f: cuda.abi.Function, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: cuda.abi.Stream, params: ?[*]?*anyopaque, _: ?[*]?*anyopaque) callconv(.c) cuda.abi.Result {
+    pub fn launch(f: cuda.abi.Function, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: cuda.abi.Stream, params: ?[*]?*anyopaque, _: ?[*]?*anyopaque) callconv(.c) cuda.abi.Result {
         const a = params.?;
         switch (@intFromPtr(f.?)) {
             1 => {
@@ -67,44 +67,44 @@ const Recorder = struct {
         return cuda.abi.success;
     }
 
-    fn begin(_: cuda.abi.Stream, _: cuda.abi.CaptureMode) callconv(.c) cuda.abi.Result {
+    pub fn begin(_: cuda.abi.Stream, _: cuda.abi.CaptureMode) callconv(.c) cuda.abi.Result {
         return cuda.abi.success;
     }
-    fn end(_: cuda.abi.Stream, out: *cuda.abi.Graph) callconv(.c) cuda.abi.Result {
+    pub fn end(_: cuda.abi.Stream, out: *cuda.abi.Graph) callconv(.c) cuda.abi.Result {
         out.* = @ptrFromInt(1);
         return cuda.abi.success;
     }
-    fn instantiate(out: *cuda.abi.GraphExec, _: cuda.abi.Graph, _: c_ulonglong) callconv(.c) cuda.abi.Result {
+    pub fn instantiate(out: *cuda.abi.GraphExec, _: cuda.abi.Graph, _: c_ulonglong) callconv(.c) cuda.abi.Result {
         out.* = @ptrFromInt(1);
         return cuda.abi.success;
     }
-    fn destroyGraph(_: cuda.abi.Graph) callconv(.c) cuda.abi.Result {
+    pub fn destroyGraph(_: cuda.abi.Graph) callconv(.c) cuda.abi.Result {
         return cuda.abi.success;
     }
-    fn destroyExec(_: cuda.abi.GraphExec) callconv(.c) cuda.abi.Result {
+    pub fn destroyExec(_: cuda.abi.GraphExec) callconv(.c) cuda.abi.Result {
         graph_destroys += 1;
         return cuda.abi.success;
     }
-    fn replay(_: cuda.abi.GraphExec, _: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
+    pub fn replay(_: cuda.abi.GraphExec, _: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
         graph_launches += 1;
         // 600 = CUDA_ERROR_NOT_READY: fails launchOn without triggering an error log.
         if (fail_launch) return 600;
         return cuda.abi.success;
     }
-    fn errName(_: cuda.abi.Result, out: *?[*:0]const u8) callconv(.c) cuda.abi.Result {
+    pub fn errName(_: cuda.abi.Result, out: *?[*:0]const u8) callconv(.c) cuda.abi.Result {
         out.* = "CUDA_ERROR_INVALID_VALUE";
         return cuda.abi.success;
     }
-    fn errStr(_: cuda.abi.Result, out: *?[*:0]const u8) callconv(.c) cuda.abi.Result {
+    pub fn errStr(_: cuda.abi.Result, out: *?[*:0]const u8) callconv(.c) cuda.abi.Result {
         out.* = "injected failure";
         return cuda.abi.success;
     }
-    fn upload(dst: cuda.abi.DevicePtr, src: ?*const anyopaque, n: usize, _: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
+    pub fn upload(dst: cuda.abi.DevicePtr, src: ?*const anyopaque, n: usize, _: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
         const bytes: [*]u8 = @ptrFromInt(dst);
         @memcpy(bytes[0..n], @as([*]const u8, @ptrCast(src.?))[0..n]);
         return cuda.abi.success;
     }
-    fn function(d: *const cuda.Driver, id: usize) cuda.Function {
+    pub fn function(d: *const cuda.Driver, id: usize) cuda.Function {
         return .{ .d = d, .handle = @ptrFromInt(id) };
     }
 };
@@ -186,6 +186,7 @@ fn checkKept(row_off: u32, tree: bool) !void {
     engine.drafter = &dr;
     engine.host_pos = &host_pos;
     engine.sc.positions = @intFromPtr(&positions);
+    engine.sc.kv_layers = 0;
     engine.sc.kv_layers = 0;
     engine.tree_ops = .{ .rope_kv_write_tree = undefined, .kv_compact_path = Recorder.function(&d, 5) };
     var mg: backend.MuseGlimmer = .{
@@ -461,10 +462,13 @@ test "CtxGraphCache does not double-destroy when cuGraphLaunch fails after captu
     try t.expectEqual(@as(usize, 1), Recorder.graph_destroys);
 }
 
-test "MuseGlimmer.facts enables multi-stream chain safety and suffix-first copy cascade" {
+const Loaded = struct { q4: bool = false, exl3: bool = false, drafter: bool = true, logit_rows: usize = 128 };
+
+fn factsOf(x: Loaded) lanes.Model {
     var d: cuda.Driver = undefined;
     var w: @import("cuda_weights.zig").Weights = undefined;
-    w.exl3 = null;
+    w.q4 = if (x.q4) @as(@import("cuda_q4.zig").Q4Weights, undefined) else null;
+    w.exl3 = if (x.exl3) @as(@import("cuda_exl3.zig").Exl3Weights, undefined) else null;
     var kv: @import("cuda_kv.zig").KvCache = undefined;
     kv.streams = 8;
     var dr: df2.Drafter = undefined;
@@ -472,8 +476,8 @@ test "MuseGlimmer.facts enables multi-stream chain safety and suffix-first copy 
     var engine: fwd.Engine = undefined;
     engine.w = &w;
     engine.kv = &kv;
-    engine.max_logit_rows = 128;
-    engine.drafter = &dr;
+    engine.max_logit_rows = x.logit_rows;
+    engine.drafter = if (x.drafter) &dr else null;
     const mg: backend.MuseGlimmer = .{
         .gpa = t.allocator,
         .d = &d,
@@ -484,7 +488,11 @@ test "MuseGlimmer.facts enables multi-stream chain safety and suffix-first copy 
         .slot_snap_at = &.{},
         .host_logits = &.{},
     };
-    const m = mg.facts();
+    return mg.facts();
+}
+
+test "MuseGlimmer.facts enables multi-stream chain safety and suffix-first copy cascade" {
+    const m = factsOf(.{});
     try t.expect(m.copy_drafts);
     try t.expect(m.root_copies);
     try t.expect(m.copy_first);
@@ -494,4 +502,34 @@ test "MuseGlimmer.facts enables multi-stream chain safety and suffix-first copy 
     try t.expectEqual(@as(u32, 64), m.first_copy_rows);
     try t.expectEqual(@as(u32, 128), m.exact_width);
     try t.expectEqual(@as(u32, 8), m.max_streams);
+}
+
+test "MuseGlimmer.facts gives long-held patterns 64 rows on Q4 with a drafter and room for them, else none" {
+    var cfg = try lanes.Config.init(t.allocator, factsOf(.{ .q4 = true }), 128, 127);
+    defer cfg.deinit(t.allocator);
+    try t.expectEqual(@as(u32, 64), cfg.pattern_rows);
+    try t.expect(cfg.family_mtp and cfg.root_copies);
+    for ([_]Loaded{ .{}, .{ .exl3 = true }, .{ .q4 = true, .drafter = false }, .{ .q4 = true, .logit_rows = 63 } }) |x| {
+        try t.expectEqual(@as(u32, 0), factsOf(x).pattern_rows);
+    }
+}
+
+/// Expected tokens a ms after `held` landings: k more land with chance (held + 1) / (held + 1 + k).
+fn patternRate(held: usize, rows: usize) f64 {
+    var expected: f64 = 0;
+    const seen: f64 = @floatFromInt(held + 1);
+    for (0..rows) |k| expected += seen / (seen + @as(f64, @floatFromInt(k)));
+    for (@import("cuda_tree.zig").df_window_costs) |c| if (c.width == rows) return expected / c.ms;
+    unreachable;
+}
+
+test "muse_glimmer window costs: 64 pattern rows beat 16 after two windows held, not after one, and 32 never do" {
+    const tail = lanes.tail_pattern;
+    const hold = tail.proven_windows * backend.pattern_rows;
+    for (1..tail.max_period + 1) |stride| {
+        // a pattern's first stride sets it, so only the tokens after it are landings
+        try t.expect(patternRate(hold - stride, 64) > patternRate(hold - stride, 16));
+        try t.expect(patternRate(backend.pattern_rows - stride, 64) < patternRate(backend.pattern_rows - stride, 16));
+    }
+    for ([_]usize{ 16, 128, 1024, 1 << 20 }) |held| try t.expect(patternRate(held, 32) < patternRate(held, 16));
 }

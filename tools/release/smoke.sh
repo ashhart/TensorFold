@@ -17,7 +17,7 @@ for file in LICENSE NOTICE THIRD_PARTY_NOTICES.md \
         LICENSES/MIT.txt LICENSES/Apache-2.0.txt LICENSES/MiaAI-Lab-MIT.txt; do
     [ -f "$root/$file" ] || { echo "missing legal file: $file" >&2; exit 1; }
 done
-case "$archive" in
+case "$(basename "$archive")" in
     *-macos-*.tar.gz)
         [ -f "$root/bin/tensorfold-dsv41" ] && [ -x "$root/bin/tensorfold-dsv41" ] || {
             echo 'missing executable bin/tensorfold-dsv41 in macOS archive' >&2
@@ -53,4 +53,22 @@ if [ -e "$root/bin/tensorfold-dsv41" ]; then
     env -i PATH=/usr/bin:/bin HOME="$scratch/home" "$root/bin/tensorfold-dsv41" serve --help > "$scratch/dsv41-serve-help.txt"
     grep -q 'usage: tensorfold serve' "$scratch/dsv41-serve-help.txt"
 fi
+archive_base=$(basename "$archive")
+case "$archive_base" in
+    *-myelin.tar.gz|*-myelin-*.tar.gz)
+        env -i PATH=/usr/bin:/bin HOME="$scratch/home" "$root/bin/tensorfold-native" settings hive status --json > "$scratch/hive-status.json"
+        grep -q '"schema":"tensorfold.myelin.hive.v1"' "$scratch/hive-status.json"
+        grep -q '"mode":"off"' "$scratch/hive-status.json"
+        env -i PATH=/usr/bin:/bin HOME="$scratch/home" "$root/bin/tensorfold-native" settings hive --help > "$scratch/hive-help.txt"
+        for sub in status contribute fetch sync off; do
+            grep -q "$sub" "$scratch/hive-help.txt"
+        done
+        ;;
+    *)
+        if env -i PATH=/usr/bin:/bin HOME="$scratch/home" "$root/bin/tensorfold-native" settings hive status > "$scratch/hive-refuse.out" 2> "$scratch/hive-refuse.err"; then
+            echo 'standard zero-Myelin archive unexpectedly accepted settings hive status' >&2
+            exit 1
+        fi
+        ;;
+esac
 printf 'PASS %s: version/help from empty cwd, clean environment; receipt %s\n' "$(basename "$archive")" "$scratch"

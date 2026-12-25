@@ -72,7 +72,6 @@ pub fn run(gpu: check.Gpu, args: []const [:0]const u8) !void {
     const t = try registered(gpu, opt, &t0, &listed);
     try @import("contract_finish.zig").run(gpu, opt, t, listed, t0);
 }
-// The registered owners and modules end here, before the standalone suites allocate their working sets.
 fn registered(gpu: check.Gpu, opt: @import("contract_shard.zig").Options, t0: *i96, listed: *usize) !g.Tally {
     const a = gpu.gpa;
     if (!kk.available) return error.BuiltWithoutKernels;
@@ -580,6 +579,8 @@ fn registered(gpu: check.Gpu, opt: @import("contract_shard.zig").Options, t0: *i
     defer weight_only.destroy(a);
     const q4wide = try @import("contract_q4wide.zig").Suite.create(gpu, s, mods[6], try @import("contract_limits.zig").image("q4wide_fp8"), &kernels);
     defer q4wide.destroy();
+    const dense = try @import("contract_q4wide_dense.zig").Suite.create(gpu, s, try @import("contract_limits.zig").image("q4wide_dense"), &weight_only.kernels, &kernels);
+    defer dense.destroy();
     var ink2_dflash2: @import("contract_inkling2_dflash2_set.zig").Set = undefined;
     try ink2_dflash2.init(gpu, s, &mods[5], &kernels);
     defer ink2_dflash2.deinit();

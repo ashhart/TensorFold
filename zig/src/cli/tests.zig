@@ -9,6 +9,7 @@ test {
     _ = @import("info_qwen4.zig");
     _ = @import("info_row_signs.zig");
     _ = @import("info_tfq.zig");
+    _ = @import("info_utq.zig");
     _ = @import("fitq_info_test.zig");
     _ = @import("info_hexagon.zig");
     _ = @import("pull.zig");

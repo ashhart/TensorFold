@@ -31,7 +31,7 @@ fn e4m3(x: f32) u8 {
 }
 
 fn e4m3Value(b: u8) f32 {
-    return std.math.ldexp(1 + @as(f32, @floatFromInt(b & 7)) / 8, @as(i32, b >> 3) - 7);
+    return core.contract.quant.singles.e4m3[b];
 }
 
 /// fp32 to e2m1 by nearest, ties to the even code, saturating at 6; the sign bit is kept.
