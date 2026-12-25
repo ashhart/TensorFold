@@ -19,16 +19,20 @@ pub fn preflightColumns(L: anytype, ids: []const u32) !void {
     for (ids) |i| {
         if (i >= c.layers) return error.BadLayer;
         if (c.kind(i) != .mla) continue;
-        try stored(L, i, "q_a_proj", split_wants);
-        try stored(L, i, "kv_a_proj_with_mqa", split_wants);
-        if (!c.dsa and !c.shared.isSet(i)) try stored(L, i, "indexer.wq_b", &.{.bf16});
+        const q = try stored(L, i, "q_a_proj", split_wants);
+        const kv = try stored(L, i, "kv_a_proj_with_mqa", split_wants);
+        if (q != kv) { // only a rank that stacks both would see it, and mid-load
+            if (!@import("builtin").is_test) std.log.err("{s}layers.{d}.self_attn: q_a_proj stored as {t}, kv_a_proj_with_mqa as {t}; a split needs one format", .{ L.prefix, i, q, kv });
+            return error.UnreadableFormat;
+        }
+        if (!c.dsa and !c.shared.isSet(i)) _ = try stored(L, i, "indexer.wq_b", &.{.bf16});
     }
 }
 
-/// Layer `i`'s attention module `rel` is stored as one of `wants`, or it is refused by name.
-fn stored(L: anytype, i: u32, comptime rel: []const u8, wants: []const formats.Format) !void {
+/// The one of `wants` that layer `i`'s attention module `rel` is stored as, or it is refused by name.
+fn stored(L: anytype, i: u32, comptime rel: []const u8, wants: []const formats.Format) !formats.Format {
     var buf: [192]u8 = undefined;
-    _ = try L.formatOne(L.ck, try std.fmt.bufPrint(&buf, "{s}layers.{d}.self_attn." ++ rel, .{ L.prefix, i }), wants);
+    return L.formatOne(L.ck, try std.fmt.bufPrint(&buf, "{s}layers.{d}.self_attn." ++ rel, .{ L.prefix, i }), wants);
 }
 
 /// weights.load's dsa(i) (latent): [q_a | kv_a], norms, q_b by heads, kv_b as wk/wv (AbsorbW), o by cols, indexer.
@@ -181,6 +185,7 @@ test "GLM DSA columns: whole and split outputs keep the same K slices" {
     }
     try std.testing.expectEqual(@as(usize, 8), mm.splitK(2048, 4096));
     try std.testing.expectEqual(mm.splitK(2048, 4096), mm.splitK(1024, 4096));
+    try std.testing.expectEqual(cuda.qmmf.splitK(2048, 4096), cuda.qmmf.splitK(1024, 4096));
     try std.testing.expectEqual(@as(usize, 4), mm.splitK(4096, 1536));
     try std.testing.expectEqual(mm.splitK(4096, 1536), mm.splitK(2048, 1536));
 }
@@ -193,12 +198,13 @@ test "GLM DSA columns: preflight is off without queries and checks only requeste
         w: W,
         calls: usize,
         mxfp8: usize = 0, // queries that take MXFP8 too
+        kv_a: formats.Format = .bf16,
         ck: u0 = 0,
         prefix: []const u8 = "",
-        fn formatOne(self: *Self, _: u0, _: []const u8, wants: []const formats.Format) !formats.Format {
+        fn formatOne(self: *Self, _: u0, module: []const u8, wants: []const formats.Format) !formats.Format {
             self.calls += 1;
             self.mxfp8 += @intFromBool(std.mem.indexOfScalar(formats.Format, wants, .mxfp8) != null);
-            return wants[0];
+            return if (std.mem.endsWith(u8, module, "kv_a_proj_with_mqa")) self.kv_a else wants[0];
         }
     };
     var mock: Mock = .{ .w = .{ .config = .{}, .share = undefined }, .calls = 0 };
@@ -215,4 +221,10 @@ test "GLM DSA columns: preflight is off without queries and checks only requeste
     mock.w.config.dsa = true;
     try preflightColumns(&mock, &.{3}); // full GLM keeps wq_b whole: nothing to ask of it
     try std.testing.expectEqual(@as(usize, 7), mock.calls);
+    mock.kv_a = .mxfp8;
+    for (0..3) |rank| { // every rank refuses a mixed pair from the headers: the mock can load nothing
+        mock.w.share = try shard.Share.of(&mock.w.config, rank, 3);
+        mock.w.share.dsa_columns = true;
+        try std.testing.expectError(error.UnreadableFormat, preflightColumns(&mock, &.{3}));
+    }
 }
