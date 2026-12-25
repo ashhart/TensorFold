@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- dsv41 metal: opt-in TF_DSV41_EXL3_ROUND, exactly rounded dense mcg sums at every row count (#11763). Thanks to @spavlenko.
+
 - fix(fluid): handle signaling NaNs explicitly in channel_mixer_test swallowed helper (#11776).
 
 - session: add lossless .tfsnap agent hibernation, O(1) COW fork, and Ed25519 receipts (#11720).
