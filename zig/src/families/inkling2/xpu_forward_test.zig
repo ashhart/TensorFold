@@ -62,7 +62,7 @@ const Dev = struct {
         try puts.append(t.allocator, bytes.len);
     }
 
-    /// The recorded step as the card's graphs give it (xpu_replay.zig): `play` and `record` answer as a test sets them.
+    /// The recorded step as the card's graphs give it (xpu_replay.zig): `play` and `record` answer as a test says.
     pub const replay = struct {
         pub const Taps = struct { base: u64, plane: usize, rows: u32, visits: [3]u32, chains: u32, slots: [8]u8, lens: [8]u8 };
         pub const Key = struct {
@@ -240,7 +240,7 @@ test "inkling2 xpu forward: Mini's 48 visits in the engine's order, one decode r
     defer f.deinit();
     defer Dev.launches.clearAndFree(t.allocator);
     defer Dev.puts.clearAndFree(t.allocator);
-    const ex: fwd.Experts = .{ .ctx = f, .run = noExperts };
+    const ex: fwd.Experts = .{ .ctx = f, .run = noExperts, .decode_rows = 8 };
     const c = f.loaded.text.c.text;
     const lp = c.loop.?;
     const chains = [_]fwd.Chain{.{ .slot = 0, .p0 = 7, .tokens = &.{5} }};
@@ -258,7 +258,8 @@ test "inkling2 xpu forward: Mini's 48 visits in the engine's order, one decode r
     try t.expectEqual(@as(usize, 2 * visits + 1), count("ink2_proj")); // joined weight, output projection, head
     try t.expectEqual(@as(usize, 0), count("ink2_proj_p"));
     const messaged = (lp.passes - 1) * (lp.core_end - lp.core_start);
-    try t.expectEqual(@as(usize, 2 * messaged), count("ink2_gate_down")); // attention, key and value in one, then mlp
+    // attention, key and value in one, then mlp
+    try t.expectEqual(@as(usize, 2 * messaged), count("ink2_gate_down"));
     try t.expectEqual(@as(usize, 2 * messaged), count("ink2_gate_out"));
     try t.expectEqual(@as(usize, 1), count("ink2_softcap"));
     try t.expectEqual(@as(usize, 1), count("ink2_top1"));
@@ -287,7 +288,7 @@ test "inkling2 xpu forward: a prompt of 60 rows takes the prompt projection and 
     defer f.deinit();
     defer Dev.launches.clearAndFree(t.allocator);
     defer Dev.puts.clearAndFree(t.allocator);
-    const ex: fwd.Experts = .{ .ctx = f, .run = noExperts };
+    const ex: fwd.Experts = .{ .ctx = f, .run = noExperts, .decode_rows = 8 };
     var tokens: [60]u32 = undefined;
     for (&tokens, 0..) |*tk, i| tk.* = @intCast(i);
     const chains = [_]fwd.Chain{.{ .slot = 0, .p0 = 0, .tokens = &tokens }};
@@ -304,7 +305,7 @@ test "inkling2 xpu forward: refusals" {
     defer f.deinit();
     defer Dev.launches.clearAndFree(t.allocator);
     defer Dev.puts.clearAndFree(t.allocator);
-    const ex: fwd.Experts = .{ .ctx = f, .run = noExperts };
+    const ex: fwd.Experts = .{ .ctx = f, .run = noExperts, .decode_rows = 8 };
     const two = [_]fwd.Chain{ .{ .slot = 0, .p0 = 0, .tokens = &.{1} }, .{ .slot = 0, .p0 = 0, .tokens = &.{2} } };
     try t.expectError(error.Inkling2Streams, F.run(&f.k, 0, f.loaded, &f.st, &f.x, ex, &two, .{}));
     const bad = [_]fwd.Chain{.{ .slot = 0, .p0 = 0, .tokens = &.{c_vocab} }};
@@ -355,7 +356,7 @@ test "inkling2 xpu forward: the taps are each wanted chain's rows before visits 
     f.st.slots = 3;
     defer Dev.launches.clearAndFree(t.allocator);
     defer Dev.puts.clearAndFree(t.allocator);
-    const ex: fwd.Experts = .{ .ctx = f, .run = noExperts };
+    const ex: fwd.Experts = .{ .ctx = f, .run = noExperts, .decode_rows = 8 };
     const h: usize = 2304;
     const taps: fwd.Taps = .{ .base = window_base, .plane = plane, .rows = 64, .visits = .{ 5, 23, 41 } };
     const chains = [_]fwd.Chain{ .{ .slot = 2, .p0 = 7, .tokens = &.{ 5, 6, 7 } }, .{ .slot = 0, .p0 = 3, .tokens = &.{9} } };
@@ -383,7 +384,7 @@ test "inkling2 xpu forward: unwanted chains leave no tap, no taps leave no copy,
     f.st.slots = 2;
     defer Dev.launches.clearAndFree(t.allocator);
     defer Dev.puts.clearAndFree(t.allocator);
-    const ex: fwd.Experts = .{ .ctx = f, .run = noExperts };
+    const ex: fwd.Experts = .{ .ctx = f, .run = noExperts, .decode_rows = 8 };
     var tokens: [60]u32 = undefined;
     for (&tokens, 0..) |*tk, i| tk.* = @intCast(i);
     const chains = [_]fwd.Chain{.{ .slot = 1, .p0 = 0, .tokens = &tokens }};
@@ -499,7 +500,7 @@ test "inkling2 xpu forward: a decode step is recorded once, then replayed while 
     defer Dev.puts.clearAndFree(t.allocator);
     defer Dev.replay.want_play = false;
     defer Dev.replay.want_record = false;
-    const ex: fwd.Experts = .{ .ctx = f, .run = noExperts };
+    const ex: fwd.Experts = .{ .ctx = f, .run = noExperts, .decode_rows = 8 };
     const chains = [_]fwd.Chain{.{ .slot = 0, .p0 = 7, .tokens = &.{5} }};
     const head: fwd.Head = .{ .head0 = 0, .heads = 1 };
     Dev.reset();
@@ -535,13 +536,35 @@ test "inkling2 xpu forward: a decode step is recorded once, then replayed while 
     try t.expect(Dev.replay.key == null);
 }
 
+test "inkling2 xpu forward: at topk 16 a call of 5 to 8 rows reads picks back, so it gets no replay key" {
+    const f = try Fixture.init(16, 4096);
+    defer f.deinit();
+    defer Dev.launches.clearAndFree(t.allocator);
+    defer Dev.puts.clearAndFree(t.allocator);
+    defer Dev.replay.want_record = false;
+    var text = f.loaded.text.c.text;
+    text.topk = 16;
+    const g = try @import("xpu_experts_config.zig").geometry(text);
+    try t.expectEqual(@as(u32, 4), g.maxRows());
+    const ex: fwd.Experts = .{ .ctx = f, .run = noExperts, .decode_rows = g.maxRows() };
+    var tokens: [8]u32 = @splat(5);
+    Dev.replay.want_record = true;
+    for (1..9) |n| {
+        Dev.reset();
+        Dev.replay.key = null;
+        const chains = [_]fwd.Chain{.{ .slot = 0, .p0 = 7, .tokens = tokens[0..n] }};
+        try F.run(&f.k, 0, f.loaded, &f.st, &f.x, ex, &chains, .{ .head0 = 0, .heads = 1 });
+        if (n <= 4) try t.expectEqual(@as(u32, @intCast(n)), Dev.replay.key.?.rows) else try t.expect(Dev.replay.key == null);
+    }
+}
+
 test "inkling2 xpu forward: gates whose weights are apart take a launch pair each" {
     const f = try Fixture.init(4, 4096);
     defer f.deinit();
     defer Dev.launches.clearAndFree(t.allocator);
     defer Dev.puts.clearAndFree(t.allocator);
     for (f.loaded.text.layers) |*l| l.controllers[1].down += 256;
-    const ex: fwd.Experts = .{ .ctx = f, .run = noExperts };
+    const ex: fwd.Experts = .{ .ctx = f, .run = noExperts, .decode_rows = 8 };
     const lp = f.loaded.text.c.text.loop.?;
     const chains = [_]fwd.Chain{.{ .slot = 0, .p0 = 7, .tokens = &.{5} }};
     try F.run(&f.k, 0, f.loaded, &f.st, &f.x, ex, &chains, .{ .head0 = 0, .heads = 1 });
