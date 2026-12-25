@@ -35,6 +35,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Extract and wire the universal chain-only speculative tree verifier (`core.spec_tree_universal`) into DeepSeek-V4.1 draft branch resolution (#11839).
 
 - Wire opt-in Myelin bridge hook for Muse Glimmer Metal serving (`muse_glimmer_metal.zig`, `myelin_opt.zig`) while keeping default `-Dmyelin=false` builds zero-Myelin (#11842).
+- Session receipts: add the Zig v0 session-chain verifier (`tensorfold-native session verify --chain FILE.json [--pubkey HEX]`) with Ed25519 verification and host tests (#11841).
 
 - CLI: add `tensorfold prove` (`keygen`, `sign`, `verify`) Ed25519 parity receipts over verify seals and saturating diff totals (#11818).
 
