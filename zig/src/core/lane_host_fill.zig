@@ -4,6 +4,7 @@ const LaneHost = @import("lane_host.zig").LaneHost;
 const load = @import("lane_host_load.zig");
 const ends = @import("lane_host_end.zig");
 const lane_trace = @import("lane_trace.zig");
+const turn = @import("chunked_batch/turn.zig");
 pub const decodeShare = @import("lane_host_decode_share.zig"); // --decode-share: the flag/env/default resolution and its tests
 pub const preference_rounds = 8;
 /// After eight skipped choices, oldest wait wins; each fill runs within eight plus the admitted lane count.
@@ -15,27 +16,19 @@ fn took(h: *const LaneHost, at: usize) usize { // Fill `at` taken: its wait star
     return at;
 }
 /// The fill `next` takes among `among`, its waits untouched; null when none waits.
-fn pick(h: *const LaneHost, among: enum { all, short, long }) ?usize {
+pub fn pick(h: *const LaneHost, among: enum { all, short, long }) ?usize {
     var found: ?usize = null;
     for (h.filling.items, 0..) |j, i| {
         if (@import("lane_host_mem_governor.zig").paused(h, j)) continue;
         if (among != .all and short(j) != (among == .short)) continue;
-        const at = found orelse {
-            found = i;
-            continue;
-        };
-        const best = h.filling.items[at];
-        const aged = j.fill_wait >= preference_rounds;
-        const best_aged = best.fill_wait >= preference_rounds;
-        if (aged != best_aged) {
-            if (aged) found = i;
-        } else if (aged) {
-            if (j.fill_wait > best.fill_wait) found = i;
-        } else if (j.request.background != best.request.background) {
-            if (!j.request.background) found = i;
-        } else if (remaining(h, j) < remaining(h, best)) found = i;
+        if (found) |at| if (!turn.before(turnOf(h, j), turnOf(h, h.filling.items[at]), preference_rounds)) continue;
+        found = i;
     }
     return found;
+}
+
+fn turnOf(h: *const LaneHost, j: *const LaneHost.Job) turn.Turn {
+    return .{ .waited = j.fill_wait, .background = j.request.background, .left = remaining(h, j) };
 }
 
 pub fn remaining(h: *const LaneHost, j: *const LaneHost.Job) u64 {
@@ -68,6 +61,8 @@ pub const Share = struct {
     defaulted: bool = false, // the share came from an engine default
     env_share: bool = false, // the env's TENSORFOLD_PREFILL_SHARE is set
     balance: @import("lane_host_adaptive.zig").Controller = .{},
+    book: @import("chunked_batch/ledger.zig").Ledger = .{}, // policy unified's rows left this round, and rows owed
+    counted: u64 = 0, // the prompt rows computed so far (`load`) that its book has seen
     pub const short_rows = 512;
     pub const Policy = @import("lane_host_continuity.zig").Policy;
     pub const default_tokens: u32 = 2048; // fcfs at 2048 stalls decoders ~1.7 s a chunk (8192: ~5.9 s) for ~+13% last TTFT at N=8 x 14336
@@ -94,11 +89,7 @@ pub const Share = struct {
     }
     /// Explicit policy names only.
     pub fn policyOf(text: []const u8) Policy {
-        const t = std.mem.trim(u8, text, " \t");
-        if (std.mem.eql(u8, t, "fcfs")) return .fcfs;
-        if (std.mem.eql(u8, t, "adaptive")) return .adaptive;
-        if (std.mem.eql(u8, t, "interactive")) return .interactive;
-        return .stock;
+        return std.meta.stringToEnum(Policy, std.mem.trim(u8, text, " \t")) orelse .stock;
     }
     /// Whole rows clamped to [min_tokens, max_tokens]; no number is the default.
     pub fn tokensOf(text: []const u8) u32 {
@@ -136,7 +127,11 @@ pub const decode_cap_rows: u32 = 512;
 
 /// Prompts before next round: none waiting is main's round; short ones go whole; then a long one's step when due.
 pub fn run(h: *LaneHost) void {
-    if (h.filling.items.len == 0 or runnable(h) == 0) h.share.debt_ns = 0; // owed to streams that ended or paused: no one's
+    if (h.filling.items.len == 0 or runnable(h) == 0) { // owed to streams that ended or paused: no one's
+        h.share.debt_ns = 0;
+        h.share.book = .{};
+        h.share.counted = h.load.prefill_compute;
+    }
     if (h.filling.items.len == 0) h.share.balance.window = .{};
     if (h.filling.items.len == 0) return;
     if (@import("lane_host_mem_governor.zig").held(h)) return;
@@ -144,6 +139,7 @@ pub fn run(h: *LaneHost) void {
         if (due(h)) if (pick(h, .all)) |at| @import("lane_host_continuity.zig").visit(h, at);
         return;
     }
+    if (h.share.policy == .unified) return @import("lane_host_unified.zig").visit(h);
     if (h.share.policy != .stock) return policyRun(h); // opt-in only; the default path below
     const budget = h.share.rows;
     var used: u64 = 0; // rows filled while a stream could decode: the budget counts no others
