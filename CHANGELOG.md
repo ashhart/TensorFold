@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools: add transitive Zig host-test graph and content-hash reuse planner (#11713).
+
 - fix(glm,cuda): preserve NaN in TFQ3 grouped clamped SwiGLU (#11701).
 
 - core: add deterministic rank-ordered TP reduce with chunked staging (Slice 1) (#11699).
