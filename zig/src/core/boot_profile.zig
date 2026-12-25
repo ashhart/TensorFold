@@ -140,7 +140,7 @@ pub const Span = struct {
         const p = s.phase orelse return;
         lock.lockUncancelable(io);
         defer lock.unlock(io);
-        if (stage.load(.monotonic) == .boot) recorder.end(p, now()); // after ready the report has counted it already
+        if (stage.load(.monotonic) == .boot) recorder.end(p, now()); // after ready, the report has counted it
     }
 };
 
