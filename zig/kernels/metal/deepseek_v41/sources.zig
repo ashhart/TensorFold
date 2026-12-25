@@ -39,6 +39,9 @@ pub const experts_exl3_lean = @embedFile("experts_exl3_lean.metal");
 pub const exl3_exact_units = @embedFile("exl3_exact_units.metal");
 /// The same switch's column norms and its fallback on the walk's own adds, appended after core's walk source.
 pub const exl3_exact_walk = @embedFile("exl3_exact_walk.metal");
+/// TF_DSV41_EXL3_ROUND's kernels: rounded-once dense sums after exl3_exact_units, the wide rows after core's walk.
+pub const exl3_round_units = @embedFile("exl3_round_units.metal");
+pub const exl3_round_wide = @embedFile("exl3_round_wide.metal");
 pub const xmma = @embedFile("experts_mma.metal");
 /// DeepSeek V4.1's prompt experts on M5 tensor units, appended to xmma: exact groups there, the rest by decode fmas.
 pub const xunits = @embedFile("experts_units.metal");
