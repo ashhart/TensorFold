@@ -1,13 +1,12 @@
 //! Tree verify windows on a chain-only target: siblings run lazily as fresh chain windows on the slot itself, exact.
-const std = @import("std");
 const lanes = @import("lanes");
 const iface = @import("iface.zig");
+const universal = @import("core").spec_tree_universal;
 
 pub const max_rows = 64;
-pub const unrun: u32 = std.math.maxInt(u32);
-const none: u8 = std.math.maxInt(u8);
+pub const unrun = universal.resolve.unrun;
 
-pub const Error = error{ TreeRows, TreeParents, TreeDraws, BranchUnstable, NotResolved, NoTree };
+pub const Error = universal.resolve.Error || error{NoTree};
 
 /// A target's chain operations on one slot.
 pub const Chains = struct {
@@ -40,72 +39,40 @@ pub const Resolver = struct {
     pub fn window(r: *Resolver, ch: Chains, s: iface.Segment, choices: []u32) !void {
         const n = s.tokens.len;
         const parents = s.parents orelse return error.NoTree;
-        if (n == 0 or n > max_rows or parents.len != n or s.draws.len != n or choices.len < n) return error.TreeRows;
-        // each row's children in row order (a linked list: first child, next sibling), parents before children
-        var first: [max_rows]u8 = undefined;
-        var next: [max_rows]u8 = undefined;
-        var last: [max_rows]u8 = undefined;
-        @memset(first[0..n], none);
-        @memset(next[0..n], none);
-        if (parents[0] != -1) return error.TreeParents;
-        for (parents[1..], 1..) |q, row| {
-            if (q < 0 or q >= row) return error.TreeParents;
-            const p: usize = @intCast(q);
-            if (s.draws[row] != s.draws[p] + 1) return error.TreeDraws; // a child sits one position after its parent
-            if (first[p] == none) first[p] = @intCast(row) else next[last[p]] = @intCast(row);
-            last[p] = @intCast(row);
-        }
-        @memset(choices[0..n], unrun);
+        if (n > max_rows or choices.len < n) return error.TreeRows;
+        var v: universal.Resolver = try .init(s.tokens, parents);
+        try v.tree.checkDraws(s.draws);
         r.live = false;
         r.stats.trees += 1;
+        var chain: [1]universal.Chain = undefined;
         var tok: [max_rows]u32 = undefined;
         var draws: [max_rows]u64 = undefined;
         var picks: [max_rows]u32 = undefined;
         var scores: [max_rows]lanes.logprob.Row = undefined;
         if (s.logrows.len != (if (s.logprobs != null) n else @as(usize, 0))) return error.LogprobRow;
-        var held: usize = 0; // chain rows already on the path (re-run in front of a branch)
-        var head: u8 = 0;
-        var runs: usize = 0;
         while (true) {
-            // the chain: the path so far, then `head` and its first children
-            var m = held;
-            var at = head;
-            while (at != none) : (at = first[at]) {
-                r.rows[m] = at;
-                m += 1;
-            }
-            for (r.rows[0..m], tok[0..m], draws[0..m]) |row, *t, *d| {
+            const held = v.accepted().len; // chain rows already on the path (run again in front of a branch)
+            r.stats.deep += @intFromBool(held > 1); // a branch below row 0
+            if (held > 0) try ch.vtable.drop(ch.ptr, s.slot);
+            const rows = v.wave(&chain, 0)[0].rows();
+            const m = rows.len;
+            @memcpy(r.rows[0..m], rows);
+            for (rows, tok[0..m], draws[0..m]) |row, *t, *d| {
                 t.* = s.tokens[row];
                 d.* = s.draws[row];
             }
-            if (runs > 0) try ch.vtable.drop(ch.ptr, s.slot);
             if (s.logprobs) |k| {
                 const scored = ch.vtable.scored orelse return error.LogprobsUnsupported;
                 try scored(ch.ptr, .{ .slot = s.slot, .start = s.start, .tokens = tok[0..m], .draws = draws[0..m], .sampling = s.sampling, .parents = null, .logprobs = k, .logrows = scores[0..m] }, picks[0..m]);
-                for (r.rows[0..m], scores[0..m]) |row, score| s.logrows[row] = score;
+                for (rows, scores[0..m]) |row, score| s.logrows[row] = score;
             } else try ch.vtable.run(ch.ptr, s.slot, s.start, tok[0..m], draws[0..m], s.sampling, picks[0..m]);
-            runs += 1;
             r.stats.chains += 1;
             r.stats.rerun_rows += held;
-            for (r.rows[0..held], picks[0..held]) |row, p| if (choices[row] != p) return error.BranchUnstable;
-            for (r.rows[0..m], picks[0..m]) |row, p| choices[row] = p;
-            // follow the choices from the head: the first child by row whose token is the row's choice
-            var i = held;
-            const branch: ?u8 = while (i < m) : (i += 1) {
-                var c = first[r.rows[i]];
-                while (c != none and s.tokens[c] != picks[i]) c = next[c];
-                if (c == none) break null; // the path ends at chain row i
-                if (i + 1 < m and r.rows[i + 1] == c) continue;
-                break c; // a later sibling: its chain runs behind the path so far
-            } else null;
-            const b = branch orelse {
-                r.n = @intCast(m);
-                break;
-            };
-            held = i + 1;
-            head = b;
-            r.stats.deep += @intFromBool(held > 1); // a branch below row 0
+            try v.take(&chain[0], picks[0..m]);
+            r.n = @intCast(m);
+            if (v.advance()) break;
         }
+        @memcpy(choices[0..n], v.picks[0..n]);
         @memset(r.of[0..n], unrun);
         for (r.rows[0..r.n], 0..) |row, i| r.of[row] = @intCast(i);
         r.tree_rows = @intCast(n);
