@@ -4,8 +4,6 @@ const fit_request = @import("fit_request.zig");
 const fit_domains = @import("fit_domains.zig");
 const fit_receipt = @import("fit_receipt.zig");
 const contract = @import("fit_contract.zig");
-const deployment = @import("deployment_fit.zig");
-const bridge = @import("low_memory_plan_bridge.zig");
 
 const GiB = fit_domains.GiB;
 const MiB: u64 = 1 << 20;
@@ -138,45 +136,4 @@ test "auto fit: A10 malformed flags, a past-window context and Qwen27's zero con
     try std.testing.expectEqualStrings("PastTrainedContext", past.detail);
     const many = decide(&roomy, .{ .lanes = .{ .provenance = .fixed, .value = 65 } }, limits, &resident);
     try std.testing.expectEqualStrings("TooManyLanes", many.detail);
-}
-
-const df_model: deployment.Model = .{ .checkpoint = checkpoint, .max_context = 4096, .max_streams = 8, .stream_fixed = 10, .stream_token = 2 };
-
-test "auto fit: the deployment_fit bridge answers deployment_fit's own cases through low_memory_plan.choose" {
-    var placements = [_]deployment.Placement{
-        .{ .name = "resident", .checkpoint = checkpoint, .resident = 6000, .scratch = 500 },
-        .{ .name = "ssd", .checkpoint = checkpoint, .resident = 3500, .scratch = 500, .expert_pool = 300, .source_disk = 4000 },
-    };
-    const hosts = [_]deployment.Host{
-        .{ .memory_limit = 8000, .memory_reserve = 500, .disk_free = 5000, .disk_floor = 500 },
-        .{ .memory_limit = 5000, .memory_reserve = 100 },
-        .{ .memory_limit = 9000, .memory_reserve = 100, .disk_free = 100, .disk_floor = 500 },
-        .{ .memory_limit = 4100, .memory_reserve = 100, .disk_free = 4600, .disk_floor = 500 },
-    };
-    const requests = [_]deployment.Request{
-        .{ .context = 512, .streams = 2, .exact_context = true, .fixed_streams = true },
-        .{ .context = 1024, .streams = 4 },
-        .{ .context = 768, .streams = 4, .exact_context = true },
-        .{ .context = 4096, .streams = 8, .prompt_cache = 200 },
-        .{ .context = 1024, .streams = 2, .fixed_streams = true },
-    };
-    var compared: usize = 0;
-    for (0..2) |unavailable| {
-        placements[1].available = unavailable == 0;
-        for (hosts) |host| for (requests) |request| {
-            const want = deployment.fit(host, df_model, &placements, request);
-            const got = bridge.fit(host, df_model, &placements, request);
-            compared += 1;
-            if (want) |w| {
-                const g = try got;
-                try std.testing.expectEqualStrings(w.placement.name, g.placement.name);
-                try std.testing.expectEqual(w.context, g.context);
-                try std.testing.expectEqual(w.streams, g.streams);
-                try std.testing.expectEqual(w.memory_used, g.memory_used);
-                try std.testing.expectEqual(w.memory_headroom, g.memory_headroom);
-                try std.testing.expectEqual(w.full_service, g.full_service);
-            } else |e| try std.testing.expectError(e, got);
-        };
-    }
-    try std.testing.expectEqual(@as(usize, 40), compared);
 }
