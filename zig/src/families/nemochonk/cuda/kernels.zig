@@ -137,15 +137,15 @@ pub const Kernels = struct {
     xp_lut_selftest: Function,
 
     const fatbin_blobs = [_][]const u8{
-        @embedFile("nemochonk_fatbin_wide_res"),    @embedFile("nemochonk_fatbin_wide_res_fast"),
-        @embedFile("nemochonk_fatbin_route"),       @embedFile("nemochonk_fatbin_dsa"),
-        @embedFile("nemochonk_fatbin_dsa_mma"),     @embedFile("nemochonk_fatbin_gdp_dec"),
-        @embedFile("nemochonk_fatbin_gdp_seq"),     @embedFile("nemochonk_fatbin_gdp_chunk"),
-        @embedFile("nemochonk_fatbin_experts_dec"), @embedFile("nemochonk_fatbin_experts_mma"),
-        @embedFile("nemochonk_fatbin_dense_bf16"),  @embedFile("nemochonk_fatbin_dense_mma"),
-        @embedFile("nemochonk_fatbin_lbf11_pack"),  @embedFile("nemochonk_fatbin_lbf11_gemv"),
-        @embedFile("nemochonk_fatbin_lbf11_sk"),    @embedFile("nemochonk_fatbin_dflash2"),
-        @embedFile("nemochonk_fatbin_tp"),          @embedFile("nemochonk_fatbin_vision"),
+        @embedFile("nemochonk_fatbin_wide_res"),     @embedFile("nemochonk_fatbin_wide_res_fast"),
+        @embedFile("nemochonk_fatbin_route"),        @embedFile("nemochonk_fatbin_dsa"),
+        @embedFile("nemochonk_fatbin_dsa_mma"),      @embedFile("nemochonk_fatbin_gdp_dec"),
+        @embedFile("nemochonk_fatbin_gdp_seq"),      @embedFile("nemochonk_fatbin_gdp_chunk"),
+        @embedFile("nemochonk_fatbin_experts_dec"),  @embedFile("nemochonk_fatbin_experts_mma"),
+        @embedFile("nemochonk_fatbin_dense_bf16"),   @embedFile("nemochonk_fatbin_dense_mma"),
+        @embedFile("nemochonk_fatbin_lbf11_pack"),   @embedFile("nemochonk_fatbin_lbf11_gemv"),
+        @embedFile("nemochonk_fatbin_lbf11_sk"),     @embedFile("nemochonk_fatbin_dflash2"),
+        @embedFile("nemochonk_fatbin_tp"),           @embedFile("nemochonk_fatbin_vision"),
         @embedFile("nemochonk_fatbin_dsa_topk_par"),
     };
 
