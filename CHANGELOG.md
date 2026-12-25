@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix(fluid): handle signaling NaNs explicitly in channel_mixer_test swallowed helper (#11776).
+
 - session: add lossless .tfsnap agent hibernation, O(1) COW fork, and Ed25519 receipts (#11720).
 
 - core(fluid): add pluggable exact token mixers and skip-envelope contract (#11761).
