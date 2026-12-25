@@ -27,6 +27,14 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return @fromBackingInt(@intCast(try environment.read(u1, name, @backingInt(default_mode))));
         }
 
+        /// Effective draft-head mode: defaults to `bf16` when `qmm.cu` (affine4) is absent from this build.
+        pub fn modeFor(has_qmm: bool) !Mode {
+            const fallback: u1 = @backingInt(if (has_qmm) default_mode else Mode.bf16);
+            const m: Mode = @fromBackingInt(@intCast(try environment.read(u1, name, fallback)));
+            if (m == .affine4 and !has_qmm) return error.UnsupportedQuantization;
+            return m;
+        }
+
         pub fn draft(a: std.mem.Allocator, d: *cuda.Driver, store: *wt.Store, artifact: *const core.proposal_vocab.Artifact, role: Mode) !wt.Q4 {
             const ids = artifact.ids();
             const affine = role == .affine4;
@@ -81,6 +89,19 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             try std.testing.expectEqual(Mode.bf16, try parse("bf16"));
             try std.testing.expectEqual(Mode.affine4, try parse("affine4"));
             for ([_][]const u8{ "BF16", "affine", "fp8", "1", "bf16 ", "checkpoint" }) |raw| try std.testing.expectError(error.InvalidEnvironment, parse(raw));
+        }
+
+        test "modeFor defaults to bf16 without qmm and refuses explicit affine4" {
+            const env = @import("sys").env;
+            defer _ = env.unsetenv(name);
+            _ = env.unsetenv(name);
+            try std.testing.expectEqual(Mode.affine4, try modeFor(true));
+            try std.testing.expectEqual(Mode.bf16, try modeFor(false));
+            _ = env.setenv(name, "bf16", 1);
+            try std.testing.expectEqual(Mode.bf16, try modeFor(false));
+            _ = env.setenv(name, "affine4", 1);
+            try std.testing.expectEqual(Mode.affine4, try modeFor(true));
+            try std.testing.expectError(error.UnsupportedQuantization, modeFor(false));
         }
     };
 }
