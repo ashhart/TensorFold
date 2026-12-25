@@ -6,14 +6,11 @@ const c = contract.spec;
 const rows = contract.rows;
 
 pub fn e4m3(code: u8) f32 {
-    const e: i32 = (code >> 3) & 15;
-    const m: f32 = @floatFromInt(code & 7);
-    const v: f32 = if (e == 0) std.math.ldexp(m, -9) else std.math.ldexp(1 + m / 8, e - 7);
-    return if (code & 0x80 != 0) -v else v;
+    return contract.quant.singles.e4m3[code];
 }
 
 pub fn e8m0(code: u8) f32 {
-    return std.math.ldexp(@as(f32, 1), @as(i32, code) - 127);
+    return contract.quant.singles.ue8m0[code];
 }
 
 /// Codes of the E4M3 values 1..8 (integers): gate 4's weights, so every product and sum is exact.
