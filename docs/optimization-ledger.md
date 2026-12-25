@@ -32,7 +32,7 @@ Shared helpers that hold the cross-family parts:
 Flash Next CUDA sampled reductions: one check in top-k and batched verify/draft completions prepared (#2920);
 CUDA candidate bytes, parity and served/speed qualification are pending.
 
-Qwen3.8-27B on Thor has an experimental cuBLASLt path for 4,096-row NVFP4 gate/up prefill ([#7431](https://github.com/ashhart/TensorFold/issues/7431)).
+Qwen3.8-27B on Thor has an opt-in cuBLASLt path for 4,096-row NVFP4 gate/up prefill ([#8043], closed [#7431]).
 Operator byte equality and timing were measured on Thor. Served token identity and prompt latency are pending.
 
 Qwen4 CUDA ranks all 256 expert logits per row in parallel, then normalizes the eight selected logits in order.
@@ -75,7 +75,7 @@ last two hold the families with only a Metal, HIP or scoring backend.
 | 4. iGPU states | done [#2113] | done¹ | yes | done¹ | done¹ |
 | 5. State walk | done C[#2392] | done C[#2392] | done [#2215] | done C[#2392] | done C[#2392] |
 | 6. KV ledger | done [#2127] | done [#2127] | done [#2127] | done [#2127] | done [#2127] |
-| 7. Host KV tier | yes | open [#1522] (core tier done [#1501]) | done [#1795] | yes | yes |
+| 7. Host KV tier | yes | yes (core tier done [#1501]) | done [#1795] | yes | yes |
 | 8. Disk cache | done C[#1358] | done C[#1359] M[#519] | done C[#1411] M¹ | done C[#3135] | done C[#1413] M¹ |
 | 9. FP8 KV | done [#886] | yes | done¹ | yes | yes |
 | 10. FP4/FP8 decode | yes | yes | yes | no (affine) | yes |
@@ -108,7 +108,7 @@ last two hold the families with only a Metal, HIP or scoring backend.
 | 37. Text metadata uploads | failed C[#3741] | ? | ? | ? | ? |
 | 38. Greedy readback | ? | ? | ? | ? | ? |
 | 39. Drafted rows share the walk | done H[#4754] (carries [#4673]) | ? | ? | ? | ? |
-| Lossless BF16 device embeddings | open C [Qwen NVFP4](https://github.com/ashhart/TensorFold/issues/6073) | ? | ? | ? | ? |
+| Lossless BF16 device embeddings | done C [#6086] (opt-in, closed [#6073]) | ? | ? | ? | ? |
 | 40. Mapped host embeddings | yes | ? | ? | ? | ? |
 | 41. Optional sampler probability output | ? | ? | yes C [#3711] | ? | ? |
 | 42. Small-row FP8 prompt tile | done [#5244] (opt-in) | no (no NVFP4 prompt) | done [#5244] (opt-in) | no (no NVFP4 prompt) | done [#5244] (opt-in) |
@@ -118,7 +118,7 @@ Flash Next Metal's SSD expert forecast, rolling reads and reply-level draft-dept
 [receipt](receipts/README.md) `flashnext-ssd-3667`.
 This is inference-time SSD read-ahead, separate from row 21's checkpoint load read-ahead.
 
-Flash Next Metal DFlash2 is under evaluation in [#1484](https://github.com/ashhart/TensorFold/issues/1484). The
+Flash Next Metal DFlash2 landed on the shared drafter runtime in [#10581] (closed [#1484]). The
 archived one-stream M6 [receipt](receipts/README.md) `flashnext-metal-dflash2` has exact greedy output and a missed
 decode speed gate.
 
@@ -188,7 +188,7 @@ decode speed gate.
 | 14. CUDA graphs | yes | yes | done C (M=1 decode graph, Refs #11417) | yes |
 | 15. MTP | no (no head) | no (no head) | no (no head) | yes |
 | 16. DFlash(2) | yes | yes | yes | yes |
-| 17. DSpark | open [#1394] | yes | [GB10 opt-in](recipes/qwen4-dspark16-cuda.md) | yes |
+| 17. DSpark | yes | yes | [GB10 opt-in](recipes/qwen4-dspark16-cuda.md) | yes |
 | 18. Copy drafts | done M¹ | done X[#1696] | done¹ | yes |
 | 19. Shared drafts | done [#1779] | no (no head) | no (no head) | yes |
 | 20. Solo chunks | yes | yes | yes | yes |
@@ -196,7 +196,7 @@ decode speed gate.
 | 22. Direct load | yes | yes | yes | yes |
 | 23. Page drop | done M[#1885] | yes | done [#1887] | yes |
 | 24. L2 prefetch | yes | yes | yes | yes |
-| 25. TP ranks | yes | no (1.7B) | yes | yes [#850] |
+| 25. TP ranks | yes | no (1.7B) | yes | done C [#850] |
 | 26. Pipeline | yes | no (1.7B) | yes | yes |
 | 27. Profiles | yes | yes | yes | yes |
 | 28. Scale index | ? | ? | ? | ? |
@@ -221,7 +221,7 @@ q3.5 `qwen3_5` (C, M, H, X), fnext `flashnext` (C, M, H), glm `glm` (C, M), gem4
 nemo `nemotron` (C, M, H, X), kol1 `kolibri1` (C), spk25 `spark25` (C, M),
 dory `dory` (C), mm3 `minimax_m3` (C, M), dsv41 `deepseek_v41` (its own CUDA binary, not the release's CUDA server;
 M), lfm2m `lfm2_moe` (C, M), lfm3 `lfm3` (X; C on [#1508]), qwen4 `qwen4` (C, M),
-ling `ling` (host package only, no engine yet; CUDA plan in [#850]).
+ling `ling` (C TP=1/TP=2, closed [#850]; CPU host/GGUF).
 
 The Clef-2 BF16 decision benchmark covers the CUDA Qwen4 MoE readout with stacked experts kept in checkpoint
 order; its archived [receipt](receipts/README.md) `clef2-gb10` has a section for each change below. Ordinary
@@ -251,16 +251,16 @@ tokens instead, 1.50× on two GB10s and 1.97× on four at 3,357 tokens.
 | 13. MoE grouped | done [#1125] | no (dense) | no (dense) | done¹ |
 | 14. CUDA graphs | no (Metal) | no (scores) | no (Metal) | no (Metal) |
 | 15. MTP | done M[#2464] | no (scores) | no (no head) | done¹ |
-| 16. DFlash(2) | done [#578]; X vocabulary sharding prepared (#6386), device gate pending | no (scores) | yes | yes |
+| 16. DFlash(2) | done [#578]; X vocabulary sharding done [#6756] [#6796] (closed [#6386]) | no (scores) | yes | yes |
 | 17. DSpark | yes | no (scores) | yes | yes |
 | 18. Copy drafts | done¹ | no (scores) | done M¹ | done M¹ |
-| 19. Shared drafts | done [#578]; X plain-cost guard prepared (#6387), context sweep pending | no (scores) | no (no head) | yes |
+| 19. Shared drafts | done [#578]; X plain-cost guard done (closed [#6387]) | no (scores) | no (no head) | yes |
 | 20. Solo chunks | M5 yes; pre-M5 implemented M[#2916], device gate pending | no (scores) | yes | yes |
 | 21. Read-ahead | no (Metal) | yes | no (Metal) | no (Metal) |
 | 22. Direct load | yes | yes | yes | yes |
 | 23. Page drop | done M[#1885] | done [#1884] | done M[#1885] | done M[#1885] |
 | 24. L2 prefetch | no (Metal) | no (scores) | no (Metal) | no (Metal) |
-| 25. TP ranks | open [#1434] | no (small) | yes | yes |
+| 25. TP ranks | done [#1434] | no (small) | yes | yes |
 | 26. Pipeline | done M[#2375] | no (small) | yes | yes |
 | 27. Profiles | yes | yes | yes | yes |
 | 28. Scale index | ? | ? | ? | ? |
@@ -516,7 +516,7 @@ below; these are estimates for planning a port, not results.
 
 14. **CUDA graphs for decode and verify.** Each decode or verify shape is captured once and replayed, which removes the
     host's launch cost from every step. `TENSORFOLD_GEMMA4_GRAPHS=0` (and the same switch for Kolibri, Spark
-    and Dory) keeps those eager. GLM's capture is [#2279] (open), for [#1490].
+    and Dory) keeps those eager. GLM's capture landed in [#2279] (opt-in, for [#1490]).
 
 15. **MTP drafts.** The checkpoint's own MTP head drafts tokens that the target verifies in one pass, with the same
     replies as serial decode. `--mtp-drafts` and `--mtp-confidence` size the drafts on Nemotron and GLM.
@@ -679,7 +679,7 @@ below; these are estimates for planning a port, not results.
 29. **DSpine drafter.** Tencent's DSpine-b16 for Qwen3.8-27B, opt-in by `--drafter` with its folder, never the
     default. It reuses DFlash2's taps and tap ring and adds a code bridge and an exact-sender table.
     `core/dspine.zig` and the tree walker in `core/lanes/draft_tree.zig` are on main through the CUDA binding
-    ([#2633]); the Metal binding ([#2634]) is still open. On a GB10, against DFlash2: agent prompts decode 2–20 %
+    ([#2633]) and the Metal binding landed in [#2634] (opt-in). On a GB10, against DFlash2: agent prompts decode 2–20 %
     faster, chat and code 10–19 % slower. It needs the checkpoint's own DSpine drafter, so other families have none.
 
 30. **Small-kernel fusion.** Launches under 20 µs, fused into one launch where they sit next to each other, to save the
@@ -841,7 +841,6 @@ below; these are estimates for planning a port, not results.
 [#1359]: https://github.com/ashhart/TensorFold/pull/1359
 [#1385]: https://github.com/ashhart/TensorFold/pull/1385
 [#1388]: https://github.com/ashhart/TensorFold/pull/1388
-[#1394]: https://github.com/ashhart/TensorFold/pull/1394
 [#1411]: https://github.com/ashhart/TensorFold/pull/1411
 [#1413]: https://github.com/ashhart/TensorFold/pull/1413
 [#3135]: https://github.com/ashhart/TensorFold/pull/3135
@@ -971,8 +970,17 @@ below; these are estimates for planning a port, not results.
 [#5879]: https://github.com/ashhart/TensorFold/pull/5879
 [#5471]: https://github.com/ashhart/TensorFold/issues/5471
 [#4951]: https://github.com/ashhart/TensorFold/issues/4951
-[#1522]: https://github.com/ashhart/TensorFold/pull/1522
 [#3868]: https://github.com/ashhart/TensorFold/pull/3868
 [#4754]: https://github.com/ashhart/TensorFold/pull/4754
 [#5244]: https://github.com/ashhart/TensorFold/pull/5244
 [#5506]: https://github.com/ashhart/TensorFold/pull/5506
+[#1484]: https://github.com/ashhart/TensorFold/issues/1484
+[#6073]: https://github.com/ashhart/TensorFold/issues/6073
+[#6086]: https://github.com/ashhart/TensorFold/pull/6086
+[#6386]: https://github.com/ashhart/TensorFold/issues/6386
+[#6387]: https://github.com/ashhart/TensorFold/issues/6387
+[#6756]: https://github.com/ashhart/TensorFold/pull/6756
+[#6796]: https://github.com/ashhart/TensorFold/pull/6796
+[#7431]: https://github.com/ashhart/TensorFold/issues/7431
+[#8043]: https://github.com/ashhart/TensorFold/pull/8043
+[#10581]: https://github.com/ashhart/TensorFold/pull/10581
