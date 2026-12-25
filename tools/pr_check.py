@@ -232,6 +232,7 @@ def check(root, requested=None, pr=None):
     findings.extend(structure_findings)
     island_findings, islands = unwired_islands(base, current)
     findings.extend(island_findings)
+    findings.extend(portability_issues(base, current, changes, additions))
     return findings, dict(merge_base=revision,changed_files=len(changes),lean_base=sum(before.values()),
                           lean_head=sum(after.values()),new_lean=sum((after - before).values()),
                           **structure, **islands)
@@ -245,6 +246,19 @@ def import_cycles(root, base, current):
 def unwired_islands(base, current):
     """New unwired core/ or formats/ modules outside zig/src/experimental/ are ERRORs."""
     return compare_unwired_islands(base, current, baseline=BASELINE_UNWIRED_ISLANDS)
+
+
+def portability_issues(base, current, changes, additions):
+    """Windows/Metal 4/macOS core-export/common-env portability guards are ERRORs."""
+    mod = getattr(portability_issues, '_mod', None)
+    if mod is None:
+        import importlib.util
+        path = Path(__file__).resolve().parent / 'zig/portability_check.py'
+        spec = importlib.util.spec_from_file_location('tf_portability_check', path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        portability_issues._mod = mod
+    return mod.check_changes(base, current, changes, additions)
 
 
 def main(argv=None):
