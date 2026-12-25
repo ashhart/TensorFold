@@ -363,7 +363,9 @@ def files_under(root_real, rel):
     """(sorted repo-relative files below folder rel, True when it or anything in it leaves the repository)."""
     top = safe_repo_path(root_real, rel)
     if top is None or not os.path.isdir(top):
-        return [], top is None and (".." in rel.split("/") or os.path.lexists(os.path.join(root_real, rel)))
+        # Absolute paths leave the repo on every host; never probe them via os.path.join(root_real, rel).
+        outside = rel.startswith("/") or re.match(r'[A-Za-z]:', rel) or ".." in rel.split("/")
+        return [], top is None and bool(outside or (rel and os.path.lexists(os.path.join(root_real, rel))))
     found, escaped = [], False
     for folder, dirs, files in os.walk(os.path.join(root_real, rel)):
         escaped = escaped or any(os.path.islink(os.path.join(folder, d)) for d in dirs)
