@@ -118,7 +118,7 @@ python3 bindings/generate_bindings.py --check  # only name the files that are ou
 `python3 -m pytest bindings` needs no model, GPU or engine build. It streams a scripted reply through each binding and
 checks all four, and both engines' exports, against the header.
 
-A part is skipped when its tool is missing, and Windows skips the parts that build C code. `CC`, `CXX`, `RUSTC`, `NODE`,
-`BUN` and `DENO` each name the command to use, such as `CC="zig cc"` and `CXX="zig c++"`. `tensorfold.test.mjs` uses
-stand-ins for each runtime's FFI module. `native_check.mjs` uses the real one, on every runtime found, and needs a C
-compiler to build the scripted engine.
+A part is skipped when its tool is missing, and Windows skips the parts that build C code. `CC`, `CXX`, `RUSTC`,
+`NODE`, `BUN` and `DENO` each name the command to use, such as `CC="zig cc"` and `CXX="zig c++"`.
+`tensorfold.test.mjs` uses stand-ins for each runtime's FFI module. The other checks call a compiled `fake_engine.c`,
+which prints back every option it received, so a field at a wrong offset shows. They need a C compiler.

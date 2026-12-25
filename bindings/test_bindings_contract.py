@@ -293,10 +293,22 @@ class Streaming(unittest.TestCase):
             self.assertEqual(b"".join(token.data for token in engine.stream("Hi")), REPLY)
             stopped = engine.generate("Hi", lambda token: token.id != 7)
             self.assertEqual((stopped.ids, stopped.stats.completion_tokens), ([101, 4294967295, 7], 3))
-            for prompt, options, code in (("", {}, -5), ("Hi", {"top_p": 0.0}, -8), ("fail", {}, -4)):
+            images = ["/image.png", "/other.png"]
+            for prompt, options, code in (
+                ("", {}, tf.Code.NO_PROMPT), ("fail", {}, tf.Code.ENGINE_FAILED),
+                ("Hi", {"top_p": 0.0}, tf.Code.BAD_OPTION),
+                ("Hi", {"images": images[:1] * 2}, tf.Code.NO_VISION), ("Hi", {"images": images}, tf.Code.BAD_IMAGE),
+            ):
                 with self.assertRaises(tf.TensorfoldError) as caught:
                     engine.generate(prompt, **options)
                 self.assertEqual(caught.exception.code, code)
+            received = engine.generate(
+                "options", max_tokens=11, temperature=0.5, top_p=0.25, top_k=12, min_p=0.125, seed=2**64 - 1,
+                enable_thinking=True, repetition_penalty=1.5, frequency_penalty=-0.75, presence_penalty=2.0,
+            )
+            self.assertEqual(received.text, "11 0.5 0.25 12 0.125 18446744073709551615 1 0 1 0 1.5 -0.75 2 0")
+            self.assertEqual(received.stats, (7, 1, 3, 4, 5, 6, 7.5, 8.5, 9.5, 250.25))
+            self.assertEqual(engine.generate("options").text, "256 0 1 0 0 42 0 0 1 0 1 0 0 0")
         with self.assertRaisesRegex(tf.TensorfoldError, "FileNotFound"):
             tf.Engine("/missing", library=library)
 
@@ -326,6 +338,18 @@ class Streaming(unittest.TestCase):
         source, tests = ROOT / "bindings" / "rust" / "lib.rs", self.folder / "tests"
         self.run_ok(*RUSTC, "--edition", "2021", "-D", "warnings", "--test", source, "-o", tests)
         self.assertIn(b"6 passed", self.run_ok(tests).stdout)
+
+    @unittest.skipUnless(CC and RUSTC and os.name == "posix", "needs a C compiler and rustc")
+    def test_rust_streams_from_a_compiled_library(self):
+        self.cc("libmlxtf.dylib" if sys.platform == "darwin" else "libvulkantf.so", "-shared", "-fPIC", FAKE_ENGINE)
+        rust, crate = ROOT / "bindings" / "rust", self.folder / "libtensorfold_abi.rlib"
+        flags = ["--edition", "2021", "-D", "warnings", "-L", self.folder]
+        library = ["--crate-type", "rlib", "--crate-name", "tensorfold_abi"]
+        self.run_ok(*RUSTC, *flags, *library, rust / "lib.rs", "-o", crate)
+        check = self.folder / "check"
+        self.run_ok(*RUSTC, *flags, "--extern", f"tensorfold_abi={crate}", rust / "native_check.rs", "-o", check)
+        found = {"LD_LIBRARY_PATH": str(self.folder), "DYLD_LIBRARY_PATH": str(self.folder)}
+        self.assertIn(b"passed", self.run_ok(check, env={**os.environ, **found}).stdout)
 
     @unittest.skipUnless(NODE, "needs Node.js")
     def test_javascript_streaming(self):
