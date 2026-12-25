@@ -135,6 +135,11 @@ pub const Snapshot = struct {
 pub fn publish(h: *LaneHost) void {
     h.lock();
     defer h.unlock();
+    publishLocked(h);
+}
+
+/// Publishes before an admission releases the lock, including after a disk restore.
+pub fn publishLocked(h: *LaneHost) void {
     var tmp: api.Status = .{};
     fillTotals(h, &tmp);
     const seq = h.st.seq.load(.monotonic);
