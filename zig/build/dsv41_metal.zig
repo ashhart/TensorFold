@@ -120,9 +120,11 @@ pub fn hostSteps(b: *std.Build) void {
     const p = package(b, metal, sources, .Debug);
     publishedFixtures(b, p.pkg);
     const prompt_sets = b.step("test-dsv41-prompt-sets-host", "Prompt staging identity and overwrite failures in Debug and ReleaseSafe");
+    const ix_i8 = b.step("test-dsv41-ix-i8-host", "INT8 prompt indexer against the stated order, bit for bit, in Debug and ReleaseSafe");
     for ([_]std.builtin.OptimizeMode{ .debug, .ReleaseSafe }) |mode| {
         const pkg = if (mode == .debug) p else package(b, metal, sources, mode);
         prompt_sets.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = pkg.pkg, .filters = &.{"prompt_sets_test"} })).step);
+        ix_i8.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = pkg.pkg, .filters = &.{"dsv41 ix int8 (issue 11798)"} })).step);
     }
     b.top_level_steps.get("test-dsv41-non-bos-guard-host").?.step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = p.pkg, .filters = &.{"non-BOS Metal:"} })).step);
     const mk_dir = "zig/src/families/deepseek_v41/metal/";

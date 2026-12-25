@@ -65,6 +65,8 @@ pub const Pipelines = struct {
     score: mtl.Pipeline,
     /// Metal 4 NAX 64x64x32 prefill indexer (0-ULP bit-exact; null off tensor-unit GPUs or TF_CTL != 0)
     score_nax: ?mtl.Pipeline = null,
+    /// INT8 NAX prompt indexer in its own library: the scalar bits; null off tensor-unit GPUs or on a failed build
+    score_i8: ?mtl.Pipeline = null,
     /// Pre-unpacked head-major bf16 Q + direct-device BK=128 Metal 4 NAX prefill indexers (loadTurbo only)
     unpack_q: ?mtl.Pipeline = null,
     score_nax_direct_64: ?mtl.Pipeline = null,
@@ -80,20 +82,20 @@ pub const Pipelines = struct {
     topk_merge: mtl.Pipeline,
 
     pub fn load(device: mtl.Device) !Pipelines {
-        return loadSourceWith(device, sources.dsv41.index, false);
+        return loadSourceWith(device, sources.dsv41.index, false, true);
     }
 
     /// Production loader: enables pre-scaled bfloat16 Metal 4 NAX BK=128 prefill indexers on M5+ GPUs.
     pub fn loadTurbo(device: mtl.Device) !Pipelines {
-        return loadSourceWith(device, sources.dsv41.index, true);
+        return loadSourceWith(device, sources.dsv41.index, true, true);
     }
 
     /// The same kernel from other text: the contract's planted controls prefix a TF_CTL define.
     pub fn loadSource(device: mtl.Device, text: []const u8) !Pipelines {
-        return loadSourceWith(device, text, false);
+        return loadSourceWith(device, text, false, false);
     }
 
-    fn loadSourceWith(device: mtl.Device, text: []const u8, turbo: bool) !Pipelines {
+    fn loadSourceWith(device: mtl.Device, text: []const u8, turbo: bool, int8: bool) !Pipelines {
         const lib = try mtl.Library.fromSource(device, text, mtl.CompileOptions.mlx());
         defer lib.deinit();
         var p: Pipelines = undefined;
@@ -103,6 +105,8 @@ pub const Pipelines = struct {
         errdefer p.score.deinit();
         p.score_nax = if (use_nax) mtl.Pipeline.initOptional(device, lib, "tf_dsv41_ix_scores_nax", false) catch null else null;
         errdefer if (p.score_nax) |sn| sn.deinit();
+        p.score_i8 = if (use_nax and int8) loadInt8(device) else null;
+        errdefer if (p.score_i8) |sn| sn.deinit();
         p.unpack_q = if (use_turbo) mtl.Pipeline.initOptional(device, lib, "tf_dsv41_ix_unpack_q_bf16", false) catch null else null;
         errdefer if (p.unpack_q) |sn| sn.deinit();
         p.score_nax_direct_64 = if (use_turbo) mtl.Pipeline.initOptional(device, lib, "tf_dsv41_ix_scores_nax_direct_64", false) catch null else null;
@@ -124,6 +128,7 @@ pub const Pipelines = struct {
     pub fn deinit(p: *Pipelines) void {
         p.score.deinit();
         if (p.score_nax) |sn| sn.deinit();
+        if (p.score_i8) |sn| sn.deinit();
         if (p.unpack_q) |sn| sn.deinit();
         if (p.score_nax_direct_64) |sn| sn.deinit();
         if (p.score_nax_direct_128) |sn| sn.deinit();
@@ -136,6 +141,13 @@ pub const Pipelines = struct {
 };
 
 const TopkParts = struct { part: mtl.Pipeline, merge: mtl.Pipeline };
+
+/// The INT8 prompt indexer's own library: a build or pipeline failure leaves the prompt on `score_nax`.
+fn loadInt8(device: mtl.Device) ?mtl.Pipeline {
+    const lib = mtl.Library.fromSource(device, sources.dsv41.index_i8, mtl.CompileOptions.mlx()) catch return null;
+    defer lib.deinit();
+    return mtl.Pipeline.initOptional(device, lib, "tf_dsv41_ix_scores_i8", false) catch null;
+}
 
 fn loadTopkParts(device: mtl.Device) !TopkParts {
     const lib = try mtl.Library.fromSource(device, sources.dsv41.topk512, mtl.CompileOptions.mlx());
@@ -185,8 +197,12 @@ pub fn encode(p: *const Pipelines, e: mtl.ComputeEncoder, q: Ref, qs: Ref, w: Re
         .mask_stride = c.mask_stride,
         .w_scale = c.w_scale,
     };
-    const use_nax = p.score_nax != null and c.rows >= 16 and c.keys >= 16;
-    e.setPipeline(if (use_nax) p.score_nax.? else p.score);
+    const kernel = kernelFor(p.score_i8 != null, p.score_nax != null, c);
+    e.setPipeline(switch (kernel) {
+        .int8 => p.score_i8.?,
+        .nax => p.score_nax.?,
+        .scalar => p.score,
+    });
     e.setBuffer(q.buf, q.off, 0);
     e.setBuffer(qs.buf, qs.off, 1);
     e.setBuffer(w.buf, w.off, 2);
@@ -194,12 +210,25 @@ pub fn encode(p: *const Pipelines, e: mtl.ComputeEncoder, q: Ref, qs: Ref, w: Re
     e.setBuffer(s.buf, s.off, 4);
     e.setBuffer(cm.buf, cm.off, 5);
     e.setValue(args, 6);
-    if (use_nax) {
-        e.dispatchGroups(mtl.Size.of((c.keys + 63) / 64, (c.rows + 63) / 64, 1), mtl.Size.of(128, 1, 1));
-    } else {
-        const chunks = (c.keys + args.chunk - 1) / args.chunk;
-        e.dispatchGroups(mtl.Size.of(chunks, (c.rows + rows_group - 1) / rows_group, 1), mtl.Size.of(32 * simdgroups, 1, 1));
-    }
+    const at = grid(kernel, c, args.chunk);
+    e.dispatchGroups(mtl.Size.of(at.groups[0], at.groups[1], 1), mtl.Size.of(at.threads, 1, 1));
+}
+
+/// A prompt launch's kernel from 16 rows and keys: INT8 NAX (the scalar kernel's bits), else fp16 NAX.
+pub const Kernel = enum { int8, nax, scalar };
+
+pub fn kernelFor(has_int8: bool, has_nax: bool, c: Call) Kernel {
+    if (c.rows < 16 or c.keys < 16) return .scalar;
+    return if (has_int8) .int8 else if (has_nax) .nax else .scalar;
+}
+
+/// Threadgroups (keys, rows) and threads a kernel's launch takes: INT8 tiles are 32 rows x 64 keys.
+pub fn grid(k: Kernel, c: Call, chunk: u32) struct { groups: [2]u32, threads: u32 } {
+    return switch (k) {
+        .int8 => .{ .groups = .{ (c.keys + 63) / 64, (c.rows + 31) / 32 }, .threads = 128 },
+        .nax => .{ .groups = .{ (c.keys + 63) / 64, (c.rows + 63) / 64 }, .threads = 128 },
+        .scalar => .{ .groups = .{ (c.keys + chunk - 1) / chunk, (c.rows + rows_group - 1) / rows_group }, .threads = 32 * simdgroups },
+    };
 }
 
 pub fn hasDirect(p: *const Pipelines) bool {
