@@ -316,6 +316,44 @@ test "agent_hibernate: synthetic GGUF end-to-end greedy, seeded, and 4-way fork 
     }
 }
 
+test "agent_hibernate: thaw input_hash commits the full input token sequence (prompt + extra tokens)" {
+    const gpa = t.allocator;
+    const io = t.io;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+
+    const raw = try buildTinyGguf(gpa);
+    defer gpa.free(raw);
+    try tmp.dir.writeFile(io, .{ .sub_path = "tiny.gguf", .data = raw });
+    const path = try tmp.dir.realPathFileAlloc(io, "tiny.gguf", a);
+
+    var problem: []const u8 = "";
+    var rt = try runner.LoadedRuntime.open(gpa, io, path, a, &problem);
+    defer rt.deinit();
+
+    const prompt = [_]u32{ 1, 2, 3 };
+    var frozen = try runner.runFreeze(gpa, io, &rt, .{ .prompt_tokens = &prompt, .prefix_steps = 3 });
+    defer frozen.deinit();
+
+    const extra = [_]u32{ 5, 7 };
+    const full = prompt ++ extra;
+    var fresh_rt = try runner.LoadedRuntime.open(gpa, io, path, a, &problem);
+    defer fresh_rt.deinit();
+
+    var with_extra = try runner.runThaw(gpa, io, &fresh_rt, frozen.freeze_res.bytes, .{ .steps = 2, .extra_tokens = &extra });
+    defer with_extra.deinit();
+    try t.expectEqualSlices(u8, &runner.hashTokenIds(&prompt), &with_extra.prompt_hash);
+    try t.expectEqualSlices(u8, &runner.hashTokenIds(&full), &with_extra.input_hash);
+    try t.expect(!std.mem.eql(u8, &with_extra.prompt_hash, &with_extra.input_hash));
+
+    var plain = try runner.runThaw(gpa, io, &fresh_rt, frozen.freeze_res.bytes, .{ .steps = 2 });
+    defer plain.deinit();
+    try t.expectEqualSlices(u8, &runner.hashTokenIds(&prompt), &plain.input_hash);
+}
+
 fn buildTinyGguf(gpa: std.mem.Allocator) ![]u8 {
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();

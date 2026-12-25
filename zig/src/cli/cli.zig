@@ -278,4 +278,5 @@ test {
     _ = @import("refusal_hints.zig");
     _ = @import("cli_dispatch_test.zig");
     _ = @import("cli_wiring_ux_test.zig");
+    _ = @import("session_cmd_test.zig");
 }

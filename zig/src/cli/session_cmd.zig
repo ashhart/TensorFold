@@ -3,15 +3,19 @@ const std = @import("std");
 const core = @import("core");
 const hib = core.agent_hibernate;
 const sub_mod = @import("session_fork_cmd.zig");
+const cli_build_options = @import("cli_build_options");
+const emit = hib.session_chain_emit;
 const Allocator = std.mem.Allocator;
 
 pub const usage =
     \\usage: tensorfold session freeze --model FILE.gguf (--prompt TEXT | --tokens CSV) --steps N --out FILE.tfsnap
     \\              [--temperature F] [--seed N] [--top-k N] [--top-p F] [--min-p F]
     \\              [--tool-state JSON] [--receipt FILE.json] [--key FILE] [--rev STR]
+    \\              [--chain FILE.json --session-id ID]
     \\       tensorfold session thaw --model FILE.gguf --in FILE.tfsnap --steps M
     \\              [--extra-prompt TEXT | --extra-tokens CSV] [--out FILE.tfsnap] [--branch-id N]
     \\              [--control-hash HEX] [--freeze-ms F] [--receipt FILE.json] [--key FILE] [--rev STR]
+    \\              [--chain FILE.json [--session-id ID]]
     \\       tensorfold session fork --model FILE.gguf --in FILE.tfsnap --steps M --branch TEXT [--branch TEXT]...
     \\              [--control-hash HEX]... [--freeze-ms F] [--receipt-prefix PATH] [--key FILE] [--rev STR]
     \\       tensorfold session control --model FILE.gguf (--prompt TEXT | --tokens CSV) --prefix N --steps M
@@ -36,6 +40,32 @@ pub fn run(gpa: Allocator, io: std.Io, out: *std.Io.Writer, err: *std.Io.Writer,
     return 2;
 }
 
+fn chainFileExists(io: std.Io, path: []const u8) bool {
+    std.Io.Dir.cwd().access(io, path, .{}) catch |e| switch (e) {
+        error.FileNotFound => return false,
+        else => return true,
+    };
+    return true;
+}
+
+fn writeChainAtomic(gpa: Allocator, io: std.Io, path: []const u8, bytes: []const u8) !void {
+    const nanos = std.Io.Clock.awake.now(io).toNanoseconds();
+    const tmp_path = try std.fmt.allocPrint(gpa, "{s}.{d}.{d}.tmp", .{ path, std.c.getpid(), nanos });
+    defer gpa.free(tmp_path);
+    const cwd = std.Io.Dir.cwd();
+    var file = try cwd.createFile(io, tmp_path, .{ .truncate = true });
+    file.writeStreamingAll(io, bytes) catch |e| {
+        file.close(io);
+        cwd.deleteFile(io, tmp_path) catch {};
+        return e;
+    };
+    file.close(io);
+    cwd.rename(tmp_path, cwd, path, io) catch |e| {
+        cwd.deleteFile(io, tmp_path) catch {};
+        return e;
+    };
+}
+
 fn runFreeze(gpa: Allocator, io: std.Io, out: *std.Io.Writer, err: *std.Io.Writer, args: []const []const u8) !u8 {
     var model_path: ?[]const u8 = null;
     var prompt_text: ?[]const u8 = null;
@@ -47,10 +77,19 @@ fn runFreeze(gpa: Allocator, io: std.Io, out: *std.Io.Writer, err: *std.Io.Write
     var code_rev: []const u8 = "dev";
     var steps: u32 = 8;
     var sampling: hib.SamplingState = .{};
+    var chain_flags: emit.ChainFlags = .{};
 
     var i: usize = 0;
     while (i < args.len) : (i += 1) {
         const arg = args[i];
+        switch (emit.parseChainFlag(args, &i, &chain_flags)) {
+            .matched => continue,
+            .missing_value => {
+                try err.writeAll("tensorfold session freeze: --chain and --session-id require a value\n");
+                return 2;
+            },
+            .not_chain => {},
+        }
         if (std.mem.eql(u8, arg, "--model")) {
             model_path = sub_mod.nextArg(args, &i) orelse return 2;
         } else if (std.mem.eql(u8, arg, "--prompt")) {
@@ -87,6 +126,23 @@ fn runFreeze(gpa: Allocator, io: std.Io, out: *std.Io.Writer, err: *std.Io.Write
     }
     if (model_path == null or out_path == null or (prompt_text == null and tokens_csv == null)) {
         try err.writeAll("tensorfold session freeze: requires --model, --out, and --prompt or --tokens\n");
+        return 2;
+    }
+    if (chain_flags.chain_path) |cp| {
+        const sid = chain_flags.session_id orelse {
+            try err.writeAll("tensorfold session freeze: --chain requires --session-id\n");
+            return 2;
+        };
+        if (!emit.validSessionId(sid)) {
+            try err.print("tensorfold session freeze: invalid session id '{s}' (8..64 of [A-Za-z0-9._-])\n", .{sid});
+            return 2;
+        }
+        if (chainFileExists(io, cp)) {
+            try err.print("tensorfold session freeze: chain file already exists: {s}\n", .{cp});
+            return 1;
+        }
+    } else if (chain_flags.session_id != null) {
+        try err.writeAll("tensorfold session freeze: --session-id requires --chain\n");
         return 2;
     }
 
@@ -140,6 +196,36 @@ fn runFreeze(gpa: Allocator, io: std.Io, out: *std.Io.Writer, err: *std.Io.Write
         try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = rp, .data = doc });
     }
 
+    var chain_out: ?[]u8 = null;
+    defer if (chain_out) |c| gpa.free(c);
+    var chain_head: ?[]const u8 = null;
+    var chain_signed = false;
+    if (chain_flags.chain_path) |cp| {
+        const signer: ?emit.Ed25519.KeyPair = if (key_path != null) try hib.loadOrCreateKeyPair(gpa, io, key_path) else null;
+        chain_signed = signer != null;
+        chain_out = emit.newChain(gpa, .{
+            .session_id = chain_flags.session_id.?,
+            .engine_model = std.fs.path.basename(model_path.?),
+            .engine_version = cli_build_options.version,
+            .engine_backend = "cpu",
+            .prompt_sha256 = res.prompt_hash,
+            .tokens_in = @intCast(prompt_ids.len),
+            .tokens = res.prefix_tokens,
+            .state = res.freeze_res.state_sha256,
+            .tfsnap = res.freeze_res.file_sha256,
+            .seed = if (sampling.enabled) sampling.seed else null,
+            .temperature = if (sampling.enabled) sampling.temperature else null,
+        }, signer) catch |e| {
+            try err.print("tensorfold session freeze: chain emit refused: {s}\n", .{@errorName(e)});
+            return 1;
+        };
+        chain_head = try emit.chainHead(a, chain_out.?);
+        writeChainAtomic(gpa, io, cp, chain_out.?) catch |e| {
+            try err.print("tensorfold session freeze: chain write failed: {s}\n", .{@errorName(e)});
+            return 1;
+        };
+    }
+
     const m_hex = std.fmt.bytesToHex(rt.model_digest, .lower);
     const c_hex = std.fmt.bytesToHex(rt.contract_digest, .lower);
     const p_hex = std.fmt.bytesToHex(res.prompt_hash, .lower);
@@ -159,7 +245,7 @@ fn runFreeze(gpa: Allocator, io: std.Io, out: *std.Io.Writer, err: *std.Io.Write
     try out.print(
         ",\"uncompressed_bytes\":{d},\"compressed_tfsnap_bytes\":{d}," ++
             "\"compression_ratio\":{d}.{d:0>6},\"freeze_ms\":{d}.{d:0>3}," ++
-            "\"kv_pages\":{d},\"exp_pack_pages\":{d},\"rle_pages\":{d},\"raw_pages\":{d}}}\n",
+            "\"kv_pages\":{d},\"exp_pack_pages\":{d},\"rle_pages\":{d},\"raw_pages\":{d}",
         .{
             res.freeze_res.uncompressed_bytes,
             res.freeze_res.compressed_bytes,
@@ -173,6 +259,12 @@ fn runFreeze(gpa: Allocator, io: std.Io, out: *std.Io.Writer, err: *std.Io.Write
             res.freeze_res.mode_counts.raw_passthrough,
         },
     );
+    if (chain_out != null) {
+        try out.writeAll(",\"chain_path\":");
+        try sub_mod.writeJsonStr(out, chain_flags.chain_path.?);
+        try out.print(",\"chain_head\":\"{s}\",\"chain_turn\":0,\"chain_signed\":{s}", .{ chain_head.?, if (chain_signed) "true" else "false" });
+    }
+    try out.writeAll("}\n");
     return 0;
 }
 
@@ -189,10 +281,19 @@ fn runThaw(gpa: Allocator, io: std.Io, out: *std.Io.Writer, err: *std.Io.Writer,
     var steps: u32 = 16;
     var branch_id: u32 = 0;
     var freeze_us: u64 = 0;
+    var chain_flags: emit.ChainFlags = .{};
 
     var i: usize = 0;
     while (i < args.len) : (i += 1) {
         const arg = args[i];
+        switch (emit.parseChainFlag(args, &i, &chain_flags)) {
+            .matched => continue,
+            .missing_value => {
+                try err.writeAll("tensorfold session thaw: --chain and --session-id require a value\n");
+                return 2;
+            },
+            .not_chain => {},
+        }
         if (std.mem.eql(u8, arg, "--model")) {
             model_path = sub_mod.nextArg(args, &i) orelse return 2;
         } else if (std.mem.eql(u8, arg, "--in")) {
@@ -225,6 +326,34 @@ fn runThaw(gpa: Allocator, io: std.Io, out: *std.Io.Writer, err: *std.Io.Writer,
     }
     if (model_path == null or in_path == null) {
         try err.writeAll("tensorfold session thaw: requires --model and --in\n");
+        return 2;
+    }
+    var existing_chain: ?[]u8 = null;
+    defer if (existing_chain) |b| gpa.free(b);
+    var prior_turns: usize = 0;
+    if (chain_flags.chain_path) |cp| {
+        if (out_path == null) {
+            try err.writeAll("tensorfold session thaw: --chain requires --out (the new saved state)\n");
+            return 2;
+        }
+        if (chain_flags.session_id) |sid| {
+            if (!emit.validSessionId(sid)) {
+                try err.print("tensorfold session thaw: invalid session id '{s}' (8..64 of [A-Za-z0-9._-])\n", .{sid});
+                return 2;
+            }
+        }
+        const bytes = std.Io.Dir.cwd().readFileAlloc(io, cp, gpa, .limited(16 << 20)) catch |e| {
+            try err.print("tensorfold session thaw: cannot read chain {s}: {s}\n", .{ cp, @errorName(e) });
+            return 1;
+        };
+        prior_turns = emit.chainTurnCount(gpa, bytes) catch |e| {
+            gpa.free(bytes);
+            try err.print("tensorfold session thaw: chain {s} refused: {s}\n", .{ cp, @errorName(e) });
+            return 1;
+        };
+        existing_chain = bytes;
+    } else if (chain_flags.session_id != null) {
+        try err.writeAll("tensorfold session thaw: --session-id requires --chain\n");
         return 2;
     }
 
@@ -289,6 +418,51 @@ fn runThaw(gpa: Allocator, io: std.Io, out: *std.Io.Writer, err: *std.Io.Writer,
 
     if (receipt_path) |rp| try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = rp, .data = receipt_json });
 
+    var new_chain: ?[]u8 = null;
+    defer if (new_chain) |c| gpa.free(c);
+    var chain_head: ?[]const u8 = null;
+    var chain_signed = false;
+    if (existing_chain) |old_chain| {
+        const snap = res.branch_tfsnap orelse {
+            try err.writeAll("tensorfold session thaw: internal error: missing saved branch snapshot\n");
+            return 1;
+        };
+        const signer: ?emit.Ed25519.KeyPair = if (key_path != null) try hib.loadOrCreateKeyPair(gpa, io, key_path) else null;
+        chain_signed = signer != null;
+        const extra_len: u32 = std.math.cast(u32, extra_ids.len) orelse {
+            try err.writeAll("tensorfold session thaw: too many extra tokens\n");
+            return 2;
+        };
+        const tokens_in = std.math.add(u32, res.header.prompt_len, extra_len) catch {
+            try err.writeAll("tensorfold session thaw: input token count overflow\n");
+            return 2;
+        };
+        const bytes = emit.appendTurn(gpa, old_chain, .{
+            .session_id = chain_flags.session_id orelse "",
+            .engine_model = std.fs.path.basename(model_path.?),
+            .engine_version = cli_build_options.version,
+            .engine_backend = "cpu",
+            .prompt_sha256 = res.input_hash,
+            .tokens_in = tokens_in,
+            .tokens = res.continuation_tokens,
+            .state = snap.state_sha256,
+            .parent_state = res.header.state_sha256,
+            .tfsnap = snap.file_sha256,
+            .seed = if (res.header.sampling.enabled) res.header.sampling.seed else null,
+            .temperature = if (res.header.sampling.enabled) res.header.sampling.temperature else null,
+        }, signer) catch |e| {
+            try err.print("tensorfold session thaw: chain append refused: {s}\n", .{@errorName(e)});
+            return 1;
+        };
+        chain_head = try emit.chainHead(a, bytes);
+        writeChainAtomic(gpa, io, chain_flags.chain_path.?, bytes) catch |e| {
+            gpa.free(bytes);
+            try err.print("tensorfold session thaw: chain write failed: {s}\n", .{@errorName(e)});
+            return 1;
+        };
+        new_chain = bytes;
+    }
+
     const cont_text = try rt.decodeTokens(a, res.continuation_tokens);
     const s_hex = std.fmt.bytesToHex(res.header.state_sha256, .lower);
     try out.print(
@@ -301,6 +475,72 @@ fn runThaw(gpa: Allocator, io: std.Io, out: *std.Io.Writer, err: *std.Io.Writer,
     try sub_mod.writeJsonStr(out, cont_text);
     try out.writeAll(",\"tool_state\":");
     try sub_mod.writeJsonStr(out, res.tool_state_json);
-    try out.print(",\"receipt\":{s}}}\n", .{std.mem.trim(u8, receipt_json, " \t\r\n")});
+    try out.print(",\"receipt\":{s}", .{std.mem.trim(u8, receipt_json, " \t\r\n")});
+    if (new_chain != null) {
+        try out.writeAll(",\"chain_path\":");
+        try sub_mod.writeJsonStr(out, chain_flags.chain_path.?);
+        try out.print(",\"chain_head\":\"{s}\",\"chain_turn\":{d},\"chain_signed\":{s}", .{
+            chain_head.?, prior_turns, if (chain_signed) "true" else "false",
+        });
+    }
+    try out.writeAll("}\n");
     return if (exact_match) 0 else 1;
+}
+
+test "session_cmd: chain flags validate session id, existing chain, and --out before any model load" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var out: std.Io.Writer.Allocating = .init(a);
+    var err_w: std.Io.Writer.Allocating = .init(a);
+
+    try std.testing.expectEqual(@as(u8, 0), try run(a, io, &out.writer, &err_w.writer, &.{"--help"}));
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), "--chain FILE.json") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), "verify --chain FILE.json") != null);
+
+    out.clearRetainingCapacity();
+    err_w.clearRetainingCapacity();
+    const missing_sid = try run(a, io, &out.writer, &err_w.writer, &.{
+        "freeze", "--model", "m.gguf", "--tokens", "1", "--out", "s.tfsnap", "--chain", "c.json",
+    });
+    try std.testing.expectEqual(@as(u8, 2), missing_sid);
+    try std.testing.expect(std.mem.indexOf(u8, err_w.written(), "--chain requires --session-id") != null);
+
+    out.clearRetainingCapacity();
+    err_w.clearRetainingCapacity();
+    const bad_sid = try run(a, io, &out.writer, &err_w.writer, &.{
+        "freeze", "--model", "m.gguf", "--tokens", "1", "--out", "s.tfsnap", "--chain", "c.json", "--session-id", "short",
+    });
+    try std.testing.expectEqual(@as(u8, 2), bad_sid);
+    try std.testing.expect(std.mem.indexOf(u8, err_w.written(), "invalid session id") != null);
+
+    out.clearRetainingCapacity();
+    err_w.clearRetainingCapacity();
+    const sid_without_chain = try run(a, io, &out.writer, &err_w.writer, &.{
+        "thaw", "--model", "m.gguf", "--in", "i.tfsnap", "--session-id", "sess-cli-0001",
+    });
+    try std.testing.expectEqual(@as(u8, 2), sid_without_chain);
+    try std.testing.expect(std.mem.indexOf(u8, err_w.written(), "--session-id requires --chain") != null);
+
+    out.clearRetainingCapacity();
+    err_w.clearRetainingCapacity();
+    const no_out = try run(a, io, &out.writer, &err_w.writer, &.{
+        "thaw", "--model", "m.gguf", "--in", "i.tfsnap", "--chain", "c.json",
+    });
+    try std.testing.expectEqual(@as(u8, 2), no_out);
+    try std.testing.expect(std.mem.indexOf(u8, err_w.written(), "--chain requires --out") != null);
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "chain.json", .data = "{}" });
+    const chain_path = try tmp.dir.realPathFileAlloc(io, "chain.json", a);
+    out.clearRetainingCapacity();
+    err_w.clearRetainingCapacity();
+    const exists = try run(a, io, &out.writer, &err_w.writer, &.{
+        "freeze",  "--model",  "m.gguf",       "--tokens",      "1", "--out", "s.tfsnap",
+        "--chain", chain_path, "--session-id", "sess-cli-0001",
+    });
+    try std.testing.expectEqual(@as(u8, 1), exists);
+    try std.testing.expect(std.mem.indexOf(u8, err_w.written(), "chain file already exists") != null);
 }
