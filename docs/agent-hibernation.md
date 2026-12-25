@@ -4,6 +4,11 @@ TensorFold freezes a live agent session mid-generation into a lossless, content-
 thaws it in a brand-new process after a hard kill (`SIGKILL`), forks independent branches with zero-copy
 prefix page sharing, and emits an Ed25519-signed JSON execution receipt.
 
+**Current scope (`v1.4.10`):** Live CLI (`tensorfold-native session`) and HTTP (`POST /v1/sessions/*`)
+execution currently supports dense-GQA GGUF checkpoints on the host CPU runner (`llama`, `mistral`,
+`qwen2`, `qwen3`; `srv.config.model_dir`). Live Metal/CUDA `srv.engine` lane hibernation is planned for
+`v1.5.0` (see [Metal / CUDA Swap Contract & Honest Limitations](#metal--cuda-swap-contract--honest-limitations)).
+
 Every layer of the format is strictly lossless (0 ULP, 0.0000 KL): KV tensors and last-step logits pass
 through TensorFold's `kv_compress_lossless` (`TFKV` frames with exponent-plane packing, byte-plane RLE, or
 verbatim fallback and per-page SHA-256 verification). No approximate quantization or lossy pruning is used.
@@ -50,14 +55,15 @@ and FP16 caches (`KvLayout.bf16` / `.fp16`) bypass the `lo16` plane completely.
 
 ## CLI & HTTP API
 
-Standalone CLI (`tensorfold-native session`):
+Standalone CLI (`tensorfold-native session`; CPU dense-GQA GGUF checkpoints `llama`, `mistral`, `qwen2`, `qwen3`):
 - `tensorfold-native session freeze --model M.gguf --prompt TEXT --steps N --out state.tfsnap [--temperature F --seed S] [--tool-state JSON] [--receipt r.json] [--key k.key]`
 - `tensorfold-native session thaw --model M.gguf --in state.tfsnap --steps M [--extra-prompt TEXT] [--control-hash HEX] [--receipt r.json] [--key k.key]`
 - `tensorfold-native session fork --model M.gguf --in state.tfsnap --steps M --branch P1 --branch P2 ... [--receipt-prefix dir/b]`
 - `tensorfold-native session control --model M.gguf --prompt TEXT --prefix N --steps M [--extra-prompt TEXT]`
 - `tensorfold-native session verify --receipt r.json [--tfsnap state.tfsnap] [--pubkey HEX]`
 
-Live server HTTP routes (`tensorfold-native serve M.gguf`):
+Live server HTTP routes (`tensorfold-native serve M.gguf`; loopback/admin gated, CPU dense-GQA GGUF runner
+via `srv.config.model_dir` in `v1.4.10` — live Metal/CUDA `srv.engine` integration is planned for `v1.5.0`):
 - `POST /v1/sessions/freeze` — prefill + mid-stream decode + lossless `.tfsnap` write (loopback/admin gated).
 - `POST /v1/sessions/thaw` — verify digests, decompress KV/logits/RNG/tool state, continue decode, return signed receipt.
 - `POST /v1/sessions/fork` — thaw once into shared `CowPagePool`, fork `1..64` branches in `O(1)` page retentions.
