@@ -33,7 +33,6 @@ pub fn rawBytes(r: *const Record) []const u8 {
     return if (r.kind == .plain8) r.parts.u8 else r.parts.streams;
 }
 pub fn matrix(index: fq.Index, r: *const Record, n: usize, k: usize) !void {
-    if (index.isFitq2() or r.isFitq2()) return error.UnsupportedFitqVersion;
     if (!coded(r)) return error.UnsupportedFitqKind;
     if (r.rank != 2 or r.shape[0] != n or r.shape[1] != k) return error.FitqShape;
     if (n == 0 or n > std.math.maxInt(i32) - 127 or k == 0 or k > 32768 or n % 16 != 0 or k % 16 != 0)
@@ -67,7 +66,6 @@ pub fn projection(index: fq.Index, name: []const u8, n: usize, k: usize) !*const
 }
 
 pub fn rows(r: *const Record) !void {
-    if (r.isFitq2()) return error.UnsupportedFitqVersion;
     if (r.rank != 2) return error.FitqShape;
     if (r.kind == .int8row or r.kind == .packedrow) return;
     if (coded(r) and r.rot_in == 1 and r.rot_out == 1) return;
@@ -216,14 +214,15 @@ const Sink = struct {
     }
 };
 
-test "Qwen4 CUDA FITQ 1.0 contract refuses FITQ 2.0 plain8 and packed records" {
+test "Qwen4 CUDA FITQ contract accepts FITQ 2.0 plain8 and packed records" {
     var ck = try core.checkpoint.fitq_model.open(std.testing.allocator, std.testing.io, "zig/tests/fixtures/fitq2_golden/mixed16");
     defer ck.close();
     const index = ck.fitq orelse return error.TestUnexpectedResult;
     const p8 = index.find("m.plain8") orelse return error.TestUnexpectedResult;
     const fq4 = index.find("m.fq4") orelse return error.TestUnexpectedResult;
-    try std.testing.expectError(error.UnsupportedFitqVersion, matrix(index, p8, 16, 16));
-    try std.testing.expectError(error.UnsupportedFitqVersion, matrix(index, fq4, 32, 32));
-    try std.testing.expectError(error.UnsupportedFitqVersion, rows(p8));
-    try std.testing.expectError(error.UnsupportedFitqVersion, rows(fq4));
+    try matrix(index, p8, 16, 16);
+    try matrix(index, fq4, 32, 32);
+    try std.testing.expectError(error.FitqShape, matrix(index, p8, 32, 32));
+    try std.testing.expectError(error.UnsupportedFitqKind, rows(p8));
+    try std.testing.expectError(error.UnsupportedFitqKind, rows(fq4));
 }

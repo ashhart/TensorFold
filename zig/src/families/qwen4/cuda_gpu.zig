@@ -330,19 +330,11 @@ pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
             return null;
         }
         pub fn projectPacked(g: *Self, matrices: []const Model.Matrix, x: Tensor, out: Tensor) !bool {
+            if (g.prompt_active) return g.projectPackedPrompt(matrices, x, out);
             return if (Fitq != void or Qmmf != void) QmmfMod.projectPacked(g, matrices, x, out) else false;
         }
-        pub fn stageEmbed(g: *Self, weights: anytype, name: []const u8, tokens: []const u32, hidden: usize, streams: usize, h: Tensor, problem: *cfg.Problem) !bool {
+        pub fn stageEmbedQmmf(g: *Self, weights: anytype, name: []const u8, tokens: []const u32, hidden: usize, streams: usize, h: Tensor, problem: *cfg.Problem) !bool {
             return if (Fitq != void) QmmfMod.stageEmbed(C, g, weights, name, tokens, hidden, streams, h, problem) else false;
-        }
-        pub fn fastArgmax(g: *Self, logits: Tensor, out_buf: C.DeviceBuffer, out_off: usize) !bool {
-            return if (Fitq != void) QmmfMod.fastArgmax(g, logits, out_buf, out_off) else false;
-        }
-        pub fn hcWritebackNorm(g: *Self, h: Tensor, branch: Tensor, injection: Tensor, next_norm: Model.Norm, eps: f32) !bool {
-            return if (Fitq != void) QmmfMod.hcWritebackNorm(g, h, branch, injection, next_norm, eps) else false;
-        }
-        pub fn takePreNormed(g: *const Self, rows: usize) !Tensor {
-            return if (Fitq != void) QmmfMod.takePreNormed(Tensor, g, rows) else error.Qwen4HcGeometry;
         }
         pub fn projectPair(g: *Self, a: Model.Matrix, b: Model.Matrix, x: Tensor, ya: Tensor, yb: Tensor) !bool {
             if (ya.rows != x.rows or yb.rows != x.rows or ya.width != a.params.n or yb.width != b.params.n) return false;
@@ -375,7 +367,7 @@ pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
         fn regroupedFor(g: *Self, w: *const Model.Matrix, p: core.weight_only.Params) !?*const C.DeviceBuffer {
             return @import("cuda_projection_memory.zig").regroupedFor(C, Projection.View, g, &w.weight, p);
         }
-        pub fn projectPacked(g: *Self, matrices: []const Model.Matrix, x: Tensor, out: Tensor) !bool {
+        fn projectPackedPrompt(g: *Self, matrices: []const Model.Matrix, x: Tensor, out: Tensor) !bool {
             if (!g.prompt_active) return false;
             const prompt = if (g.prompt) |*k| k else return error.Qwen4PromptFormat;
             var col: usize = 0;

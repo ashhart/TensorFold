@@ -275,6 +275,7 @@ test "Qwen4 HC ops: CUDA row pairs select both stages together and refuse incomp
     var d = driver();
     var g: G = undefined;
     g.hcn_rows = null;
+    g.qmmf = null;
     try T.expect(!g.hasHcnRows());
     var table: [2][5][2]cuda.Function = undefined;
     for (&table, 0..) |*tiles, f| for (tiles, 0..) |*pair, r| {

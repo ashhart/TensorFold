@@ -29,7 +29,9 @@ const Trace = struct {
             out.* = @ptrFromInt(0x200);
             return 0;
         }
-        if (std.mem.eql(u8, span, "qwen4_gdn_m1_step") or std.mem.eql(u8, span, "qwen4_gdn_m1_norm"))
+        if (std.mem.eql(u8, span, "qwen4_gdn_m1_step") or std.mem.eql(u8, span, "qwen4_gdn_m1_norm") or
+            std.mem.eql(u8, span, "qwen4_gdn_wy_front") or std.mem.eql(u8, span, "qwen4_gdn_wy_prep") or
+            std.mem.eql(u8, span, "qwen4_gdn_wy_recur") or std.mem.eql(u8, span, "qwen4_gdn_wy_back"))
             return cuda.abi.error_not_found;
         unreachable;
     }

@@ -15,6 +15,9 @@ pub fn fill(comptime G: type, o: anytype, tokens: []const u32, hidden: usize, st
 
 fn fillRows(comptime G: type, o: anytype, tokens: []const u32, hidden: usize, streams: usize, h: anytype, bytes: usize) !void {
     const B = G.Storage;
+    if (comptime @hasDecl(G, "stageEmbedQmmf")) {
+        if (try o.gpu.stageEmbedQmmf(o.model.weights, o.model.embedding, tokens, hidden, streams, h, o.problem)) return;
+    }
     if (comptime @hasDecl(G, "stageEmbed")) {
         if (try o.gpu.stageEmbed(hidden, streams, tokens.len, h)) return;
     }

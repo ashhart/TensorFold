@@ -211,6 +211,10 @@ pub const Mat = struct {
     params: core.weight_only.Params,
     exl3_halves: u16 = 0,
     exl3_codebook: enum { inst3, mcg, mul1 } = .mul1,
+    fitq_name: ?[]const u8 = null,
+    pub fn isFitq(_: @This()) bool {
+        return false;
+    }
 };
 pub const Hc = struct { norm: Norm, down: Mat, up: Mat, inject: ?Mat };
 

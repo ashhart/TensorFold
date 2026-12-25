@@ -216,11 +216,11 @@ pub fn Kernels(comptime cuda: type) type {
             return out;
         }
         fn loadWy(module: *const cuda.Module) ?WyFns {
-            const front = module.function("qwen4_gdn_wy_front") catch return null;
-            const prep = module.function("qwen4_gdn_wy_prep") catch return null;
-            const recur = module.function("qwen4_gdn_wy_recur") catch return null;
-            const back = module.function("qwen4_gdn_wy_back") catch return null;
-            recur.allowDynamicShared(wy_recur_smem) catch return null;
+            if (comptime !@hasDecl(cuda.Module, "optionalFunction")) return null;
+            const front = (module.optionalFunction("qwen4_gdn_wy_front") catch null) orelse return null;
+            const prep = (module.optionalFunction("qwen4_gdn_wy_prep") catch null) orelse return null;
+            const recur = (module.optionalFunction("qwen4_gdn_wy_recur") catch null) orelse return null;
+            const back = (module.optionalFunction("qwen4_gdn_wy_back") catch null) orelse return null;
             return .{ .front = front, .prep = prep, .recur = recur, .back = back };
         }
         fn loadM1(module: *const cuda.Module) ?M1Fns {
@@ -240,7 +240,7 @@ pub fn Kernels(comptime cuda: type) type {
         pub fn encodeLastOnly(self: *Self, stream: cuda.Stream, p: Params, ranges: [10]wo.Range, last_only: bool) !void {
             if (self.final_only != p.final_only) return error.Qwen4GdnMode;
             if (!p.final_only and p.rows == 1 and self.m1 != null and (ranges[3].address & 15) == 0 and (ranges[9].address & 15) == 0) {
-                return self.encodeM1(stream, p, ranges);
+                return self.encodeM1(stream, p, ranges, false);
             }
             return self.testEncodeMode(stream, p, ranges, .production, 0, last_only);
         }
@@ -248,22 +248,24 @@ pub fn Kernels(comptime cuda: type) type {
         pub fn encodeMode(self: *Self, stream: cuda.Stream, p: Params, ranges: [10]wo.Range, last_only: bool, wy_scratch: ?WyScratch) !void {
             if (self.final_only != p.final_only) return error.Qwen4GdnMode;
             if (!p.final_only and p.rows == 1 and self.m1 != null and (ranges[3].address & 15) == 0 and (ranges[9].address & 15) == 0) {
-                return self.encodeM1(stream, p, ranges);
+                return self.encodeM1(stream, p, ranges, false);
             }
             if (!p.final_only and last_only and p.rows >= 32 and self.wy != null) if (wy_scratch) |sc| {
                 if (wyScratchFits(p, sc)) return self.encodeWy(stream, p, ranges, sc);
             };
             return self.testEncodeMode(stream, p, ranges, .production, 0, last_only);
         }
-        pub fn encodeM1(self: *Self, stream: cuda.Stream, p: Params, ranges: [10]wo.Range) !void {
+        pub fn encodeM1(self: *Self, stream: cuda.Stream, p: Params, ranges: [10]wo.Range, drop_block: bool) !void {
             if (stream.d != self.module.d) return error.Qwen4GdnContext;
             if (self.final_only or p.final_only) return error.Qwen4GdnMode;
+            if (p.rows != 1) return error.Qwen4GdnShape;
             const m1 = self.m1 orelse return error.Qwen4GdnControls;
             try validateMode(p, ranges, false);
+            if ((ranges[3].address & 15) != 0 or (ranges[9].address & 15) != 0) return error.Qwen4GdnAlignment;
             var sa: cuda.Args = .{};
-            inline for (.{ ranges[0].address, ranges[1].address, ranges[2].address, ranges[3].address, ranges[4].address, ranges[5].address, ranges[7].address, ranges[9].address }) |addr| sa.add(@as(u64, @intCast(addr)));
-            inline for (.{ p.keys, p.values, @as(usize, p.weight_flags) }) |v| sa.add(@as(c_int, @intCast(v)));
-            try cuda.launch.launch(m1.step, .{ .grid = .{ .x = @intCast(p.values), .y = 8 }, .block = .{ .x = 128 } }, stream, &sa);
+            inline for (.{ 0, 1, 2, 3, 4, 5, 7, 9 }) |idx| sa.add(@as(u64, @intCast(ranges[idx].address)));
+            inline for (.{ @as(c_int, @intCast(p.keys)), @as(c_int, @intCast(p.values)), @as(c_int, p.weight_flags) }) |v| sa.add(v);
+            try cuda.launch.launch(m1.step, .{ .grid = .{ .x = @intCast(p.values), .y = if (drop_block) 7 else 8 }, .block = .{ .x = 128 } }, stream, &sa);
             var na: cuda.Args = .{};
             inline for (.{ ranges[0].address, ranges[6].address }) |addr| na.add(@as(u64, @intCast(addr)));
             na.add(p.eps);
@@ -278,6 +280,7 @@ pub fn Kernels(comptime cuda: type) type {
             if (stream.d != self.module.d) return error.Qwen4GdnContext;
             if (self.final_only or p.final_only) return error.Qwen4GdnMode;
             const wy = self.wy orelse return error.Qwen4GdnControls;
+            if (comptime @hasDecl(cuda.Function, "allowDynamicShared")) try wy.recur.allowDynamicShared(wy_recur_smem);
             try validateMode(p, ranges, true);
             const lay = try wyLayout(p);
             if (!wyScratchFits(p, sc)) return error.Qwen4GdnBuffer;

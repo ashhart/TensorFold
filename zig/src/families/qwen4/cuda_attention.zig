@@ -111,12 +111,14 @@ pub fn Kernels(comptime cuda: type) type {
                 out.f[i] = try (if (i == 3) b else a).function(name);
                 if (try out.f[i].attribute(.max_threads_per_block) < n) return error.Qwen4AttentionThreads;
             }
-            if (a.function("fn_attn_prep_media") catch null) |fm| if ((fm.attribute(.max_threads_per_block) catch 0) >= 256) {
-                out.prep_media = fm;
-            };
-            if (a.function("fn_qsa_pool_media") catch null) |fm| if ((fm.attribute(.max_threads_per_block) catch 0) >= 128) {
-                out.pool_media = fm;
-            };
+            if (comptime @hasDecl(cuda.Module, "optionalFunction")) {
+                if (a.optionalFunction("fn_attn_prep_media") catch null) |fm| if ((fm.attribute(.max_threads_per_block) catch 0) >= 256) {
+                    out.prep_media = fm;
+                };
+                if (a.optionalFunction("fn_qsa_pool_media") catch null) |fm| if ((fm.attribute(.max_threads_per_block) catch 0) >= 128) {
+                    out.pool_media = fm;
+                };
+            }
             try out.f[4].allowDynamicShared(shared);
             return out;
         }
