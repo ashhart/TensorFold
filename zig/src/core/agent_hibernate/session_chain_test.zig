@@ -205,26 +205,59 @@ test "session_chain: signature shape-only pass, notes excluded, shape refusals" 
     try expectFailure(&lres, "signature.format", "turn[2].signature");
 }
 
+fn signatureObjectFor(gpa: std.mem.Allocator, kp: sc.Ed25519.KeyPair, receipt_hex: []const u8) ![]u8 {
+    var msg: std.ArrayList(u8) = .empty;
+    defer msg.deinit(gpa);
+    try msg.appendSlice(gpa, sc.sign_prefix);
+    try msg.appendSlice(gpa, receipt_hex);
+    const sig = try kp.sign(msg.items, null);
+    const pk_hex = std.fmt.bytesToHex(kp.public_key.toBytes(), .lower);
+    const sig_hex = std.fmt.bytesToHex(sig.toBytes(), .lower);
+    return std.fmt.allocPrint(
+        gpa,
+        "\"signature\":{{\"alg\":\"ed25519\",\"domain\":\"{s}\",\"public_key\":\"{s}\",\"signature\":\"{s}\"}}",
+        .{ sc.domain, &pk_hex, &sig_hex },
+    );
+}
+
 fn buildSignedChain(gpa: std.mem.Allocator, kp: sc.Ed25519.KeyPair) ![]u8 {
     var parsed = try sc.parseDocument(gpa, golden_json);
     defer parsed.deinit();
     const turns = parsed.value.object.get("turns").?.array.items;
     const receipt2 = try sc.receiptSha256(gpa, turns[2]);
     defer gpa.free(receipt2);
-    var msg: std.ArrayList(u8) = .empty;
-    defer msg.deinit(gpa);
-    try msg.appendSlice(gpa, sc.sign_prefix);
-    try msg.appendSlice(gpa, receipt2);
-    const sig = try kp.sign(msg.items, null);
-    const pk_hex = std.fmt.bytesToHex(kp.public_key.toBytes(), .lower);
-    const sig_hex = std.fmt.bytesToHex(sig.toBytes(), .lower);
-    const sig_obj = try std.fmt.allocPrint(
-        gpa,
-        "\"signature\":{{\"alg\":\"ed25519\",\"domain\":\"{s}\",\"public_key\":\"{s}\",\"signature\":\"{s}\"}}",
-        .{ sc.domain, &pk_hex, &sig_hex },
-    );
+    const sig_obj = try signatureObjectFor(gpa, kp, receipt2);
     defer gpa.free(sig_obj);
     return replaceLast(gpa, golden_json, "\"signature\":null", sig_obj);
+}
+
+/// Signs turns 0 and 1 of the golden chain and leaves the head turn (turn 2) unsigned.
+fn buildSignedPrefixChain(gpa: std.mem.Allocator, kp: sc.Ed25519.KeyPair) ![]u8 {
+    var parsed = try sc.parseDocument(gpa, golden_json);
+    defer parsed.deinit();
+    const turns = parsed.value.object.get("turns").?.array.items;
+    const receipt0 = try sc.receiptSha256(gpa, turns[0]);
+    defer gpa.free(receipt0);
+    const sig0 = try signatureObjectFor(gpa, kp, receipt0);
+    defer gpa.free(sig0);
+    const receipt1 = try sc.receiptSha256(gpa, turns[1]);
+    defer gpa.free(receipt1);
+    const sig1 = try signatureObjectFor(gpa, kp, receipt1);
+    defer gpa.free(sig1);
+    const signed0 = try replaceFirst(gpa, golden_json, "\"signature\":null", sig0);
+    defer gpa.free(signed0);
+    return replaceFirst(gpa, signed0, "\"signature\":null", sig1);
+}
+
+fn nestedArrayDoc(gpa: std.mem.Allocator, depth: usize) ![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(gpa);
+    var i: usize = 0;
+    while (i < depth) : (i += 1) try out.append(gpa, '[');
+    try out.append(gpa, '0');
+    i = 0;
+    while (i < depth) : (i += 1) try out.append(gpa, ']');
+    return out.toOwnedSlice(gpa);
 }
 
 test "session_chain: Ed25519 verification accepts the right key and rejects tampering" {
@@ -274,4 +307,80 @@ test "session_chain: Ed25519 verification accepts the right key and rejects tamp
     defer tamper_res.deinit();
     try expectFailure(&tamper_res, "signature.value", "turn[2].signature");
     try expectFailure(&tamper_res, "head", "chain");
+}
+
+test "session_chain: --pubkey fails closed when the head turn is unsigned" {
+    const gpa = t.allocator;
+    const seed: [sc.Ed25519.KeyPair.seed_length]u8 = @splat(0x55);
+    const kp = try sc.Ed25519.KeyPair.generateDeterministic(seed);
+
+    // All-unsigned chain fails under --pubkey.
+    var res = try sc.verifyChain(gpa, golden_json, .{ .expected_pubkey = kp.public_key.toBytes() });
+    defer res.deinit();
+    try expectFailure(&res, "signature.value", "turn[2].signature");
+    var found = false;
+    for (res.failures) |f| {
+        if (std.mem.eql(u8, f.name, "signature.value") and std.mem.indexOf(u8, f.detail, "signed head turn is required") != null) found = true;
+    }
+    try t.expect(found);
+    try t.expectEqual(@as(usize, 0), res.signatures_present);
+
+    // Without --pubkey the same chain still passes shape-only.
+    var shape = try sc.verifyChain(gpa, golden_json, .{});
+    defer shape.deinit();
+    try t.expect(shape.passed());
+
+    // Signed prefix with an unsigned head turn also fails under --pubkey.
+    const prefix = try buildSignedPrefixChain(gpa, kp);
+    defer gpa.free(prefix);
+    var pres = try sc.verifyChain(gpa, prefix, .{ .expected_pubkey = kp.public_key.toBytes() });
+    defer pres.deinit();
+    try expectFailure(&pres, "signature.value", "turn[2].signature");
+    try t.expectEqual(@as(usize, 2), pres.signatures_present);
+    for (pres.failures) |f| {
+        if (std.mem.eql(u8, f.where, "turn[0].signature") or std.mem.eql(u8, f.where, "turn[1].signature")) {
+            return error.SignedPrefixTurnShouldNotFail;
+        }
+    }
+
+    // Shape-only accepts the same signed-prefix chain and its head is unchanged.
+    var pshape = try sc.verifyChain(gpa, prefix, .{});
+    defer pshape.deinit();
+    try t.expect(pshape.passed());
+    try t.expectEqualStrings(golden_head, pshape.head.?);
+}
+
+test "session_chain: deeply nested JSON fails cleanly as json and valid nesting still passes" {
+    const gpa = t.allocator;
+    const deep = try nestedArrayDoc(gpa, 100_000);
+    defer gpa.free(deep);
+    var res = try sc.verifyChain(gpa, deep, .{});
+    defer res.deinit();
+    try expectFailure(&res, "json", "document");
+    try t.expectEqual(@as(usize, 1), res.checks);
+    var found = false;
+    for (res.failures) |f| {
+        if (std.mem.eql(u8, f.name, "json") and std.mem.indexOf(u8, f.detail, "nesting too deep") != null) found = true;
+    }
+    try t.expect(found);
+
+    // One past the cap is refused as json.
+    const over = try nestedArrayDoc(gpa, sc.max_nesting_depth + 1);
+    defer gpa.free(over);
+    var ores = try sc.verifyChain(gpa, over, .{});
+    defer ores.deinit();
+    try expectFailure(&ores, "json", "document");
+
+    // At the cap it parses and fails on shape instead of json.
+    const at_cap = try nestedArrayDoc(gpa, sc.max_nesting_depth);
+    defer gpa.free(at_cap);
+    var ares = try sc.verifyChain(gpa, at_cap, .{});
+    defer ares.deinit();
+    try expectFailure(&ares, "schema", "chain");
+    for (ares.failures) |f| try t.expect(!std.mem.eql(u8, f.name, "json"));
+
+    // A legitimate depth-2 chain still passes.
+    var ok = try sc.verifyChain(gpa, golden_json, .{});
+    defer ok.deinit();
+    try t.expect(ok.passed());
 }
