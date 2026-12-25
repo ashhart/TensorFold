@@ -176,8 +176,7 @@ pub fn Backend(comptime Dev: type, comptime Loaded: type) type {
             if (b.top_stage == null) b.top_stage = try b.gpa.alloc(u32, round_rows);
             const stage = b.top_stage.?;
             try b.p.stream.synchronize();
-            try Dev.copy(b.p.stream, stage.ptr, b.p.x.top_id, 4 * n);
-            try b.p.stream.synchronize();
+            try Dev.readback(b.p.stream, stage.ptr, b.p.x.top_id, 4 * n);
             return stage[0..n];
         }
 
@@ -195,8 +194,7 @@ pub fn Backend(comptime Dev: type, comptime Loaded: type) type {
 
         /// Row `row` of the last call's capped logits (ink2_softcap's f32 rows, the greedy pick's), drawable ids.
         fn cappedRow(b: *Self, row: u32, out: []f32) !void {
-            try Dev.copy(b.p.stream, out.ptr, glue.at(b.p.x.capped, @as(usize, row) * b.p.unpadded * 4), 4 * out.len);
-            try b.p.stream.synchronize();
+            try Dev.readback(b.p.stream, out.ptr, glue.at(b.p.x.capped, @as(usize, row) * b.p.unpadded * 4), 4 * out.len);
         }
 
         fn handle(b: *Self, token: u32) u64 {

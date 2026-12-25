@@ -289,7 +289,7 @@ const Served = struct {
         fakeWeights(&w.layers, tiles);
         fakeWeights(&o.loaded.attn, tiles);
         inline for (.{ &w.embed, &w.embed_norm, &w.norm, &w.output_query, &w.unembed, &o.loaded.head_tiles }) |a| fakeWeights(a, tiles);
-        x.b = B.init(t.allocator, .{ .stream = o.stream, .k = &o.kern, .loaded = &o.loaded, .x = &o.x, .ex = .{ .ctx = o, .run = noExperts }, .pool = &o.pool, .state = &o.view.state, .context = 1024, .vocab = g.vocab, .unpadded = g.unpadded_vocab, .streams = 1, .encoder = .{ .ctx = o, .encode = encodePicture, .free = freePicture } });
+        x.b = B.init(t.allocator, .{ .stream = o.stream, .k = &o.kern, .loaded = &o.loaded, .x = &o.x, .ex = .{ .ctx = o, .run = noExperts, .decode_rows = 8 }, .pool = &o.pool, .state = &o.view.state, .context = 1024, .vocab = g.vocab, .unpadded = g.unpadded_vocab, .streams = 1, .encoder = .{ .ctx = o, .encode = encodePicture, .free = freePicture } });
         x.prompt = @splat(1);
         x.images = .{.{ .pixels = &.{}, .gh = 2, .gw = 3, .at = 0, .tokens = 6 }};
         x.s = try lanes.Stream.init(t.allocator, .{ .id = "p", .prompt = x.prompt[0..rows], .max_new = 4, .eos = &.{}, .images = &x.images });

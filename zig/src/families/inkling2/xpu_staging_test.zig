@@ -38,6 +38,10 @@ const Dev = struct {
         pending = .{ @intFromPtr(dst), @intFromPtr(src) };
         if (dst) |d| @memset(@as([*]u8, @ptrCast(d))[0..n], 0);
     }
+    pub fn readback(q: Queue, dst: ?*anyopaque, src: ?*anyopaque, n: usize) !void {
+        try copy(q, dst, src, n);
+        try q.synchronize();
+    }
 };
 
 const Backend = backend.Backend(Dev, struct {});
