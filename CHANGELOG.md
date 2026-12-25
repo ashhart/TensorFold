@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- ernie5_5(cuda): share each layer's feed-forward pass across concurrently verifying DSpark streams at TP=2 behind default-on TF_ERNIE55_BATCH_FFN (#11775). Thanks to @Bizuayeu.
+
 ## 1.4.10
 
 - fix(fluid): handle signaling NaNs explicitly in channel_mixer_test swallowed helper (#11776).
