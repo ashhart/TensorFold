@@ -89,7 +89,10 @@ pub const Fixture = struct {
         var pack = try self.open(pack_name);
         errdefer pack.close(io);
         try t.expectEqualSlices(u8, &summary.id, &pack.id);
-        const report = try applyPack(t.allocator, io, &pack, summary.target, self.old, self.tmp.dir, built_name);
+        try t.expectEqualSlices(u8, &summary.source, &pack.header.source);
+        const tallies = [_]format.Tally{ summary.copied, summary.patched, summary.added, summary.dropped };
+        for (std.enums.values(format.Kind), tallies) |kind, tally| try t.expectEqual(pack.tally(kind), tally);
+        const report = try applyPack(t.allocator, io, &pack, summary.target, self.old, self.tmp.dir, built_name, null);
         try t.expectEqual(summary.target_bytes, report.bytes);
         var built = try self.tmp.dir.openDir(io, built_name, .{});
         defer built.close(io);
@@ -122,8 +125,8 @@ pub fn expectSame(want: Io.Dir, got: Io.Dir) !void {
     var arena = std.heap.ArenaAllocator.init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const want_paths = try manifest.paths(a, io, want);
-    const got_paths = try manifest.paths(a, io, got);
+    const want_paths = try manifest.paths(a, io, want, null);
+    const got_paths = try manifest.paths(a, io, got, null);
     try t.expectEqual(want_paths.len, got_paths.len);
     for (want_paths, got_paths) |want_path, got_path| {
         try t.expectEqualStrings(want_path, got_path);

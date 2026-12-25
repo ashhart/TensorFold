@@ -36,7 +36,27 @@ pub fn stagingName(a: Allocator, name: []const u8) ![]u8 {
     return std.mem.concat(a, u8, &.{ ".", name, ".partial" });
 }
 
-pub fn absent(io: Io, dir: Io.Dir, name: []const u8) !void {
+/// Finds a taken name, or what a stopped run left, before the work that ends in `publish`.
+pub fn vacant(io: Io, dir: Io.Dir, staging: []const u8, name: []const u8) !void {
+    try absent(io, dir, name);
+    absent(io, dir, staging) catch |err| return if (err == error.DestinationExists) error.StagingExists else err;
+}
+
+/// Gives the finished `staging` its name, never over what took it meanwhile; true once that is on disk too.
+pub fn publish(io: Io, dir: Io.Dir, staging: []const u8, name: []const u8) !bool {
+    dir.renamePreserve(staging, dir, name, io) catch |err| switch (err) {
+        error.PathAlreadyExists => return error.DestinationExists,
+        // NFS and a few other file systems have no such rename, so there the name is checked just before.
+        error.OperationUnsupported, error.Unexpected => {
+            try absent(io, dir, name);
+            try dir.rename(staging, dir, name, io);
+        },
+        else => return err,
+    };
+    return if (syncFolder(io, dir)) |_| true else |_| false;
+}
+
+fn absent(io: Io, dir: Io.Dir, name: []const u8) !void {
     _ = dir.statFile(io, name, .{ .follow_symlinks = false }) catch |err| switch (err) {
         error.FileNotFound => return,
         else => return err,

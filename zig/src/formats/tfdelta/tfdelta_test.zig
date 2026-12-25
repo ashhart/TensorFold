@@ -227,6 +227,16 @@ test "a hub snapshot's linked files are read through, and hidden files left out"
     // A linked folder could loop or leave the checkpoint.
     try f.old.symLink(io, "../new", "linked", .{ .is_directory = true });
     try t.expectError(error.UnsupportedEntry, manifest.digestOf(t.allocator, io, f.old));
+    try expectBlamed(f.old, error.UnsupportedEntry, "linked");
+}
+
+/// Listing `dir` gives `want` and names the path it is about.
+fn expectBlamed(dir: std.Io.Dir, want: anyerror, path: []const u8) !void {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    var wrong: []const u8 = "";
+    try t.expectError(want, manifest.paths(arena.allocator(), io, dir, &wrong));
+    try t.expectEqualStrings(path, wrong);
 }
 
 test "a manifest digest is the SHA-256 of what sha256sum prints" {
@@ -249,9 +259,10 @@ test "folders that are no checkpoint are refused" {
     try fixture.put(f.old, "config.json", "{}");
     const out = f.tmp.dir;
     try t.expectError(error.EmptyCheckpoint, diffFolders(t.allocator, io, f.old, f.new, out, "p.tfdelta"));
-    try fixture.put(f.new, "config.json.tensorfold-rollback", "{}");
+    try fixture.put(f.new, "sub/config.json.tensorfold-rollback", "{}");
     try t.expectError(error.UnsupportedPath, diffFolders(t.allocator, io, f.old, f.new, out, "p.tfdelta"));
-    try f.new.deleteFile(io, "config.json.tensorfold-rollback");
+    try expectBlamed(f.new, error.UnsupportedPath, "sub/config.json.tensorfold-rollback");
+    try f.new.deleteFile(io, "sub/config.json.tensorfold-rollback");
     try fixture.put(f.new, "config.json", "{}");
     for ([_][]const u8{ "", "..", ".hidden", "sub/p.tfdelta" }) |name| {
         try t.expectError(error.UnsupportedPath, diffFolders(t.allocator, io, f.old, f.new, out, name));

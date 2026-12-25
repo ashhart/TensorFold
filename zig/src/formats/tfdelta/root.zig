@@ -6,10 +6,15 @@ pub const Pack = format.Pack;
 pub const Op = format.Op;
 pub const Kind = format.Kind;
 pub const Role = format.Role;
+pub const Tally = format.Tally;
 pub const Digest = manifest.Digest;
 pub const Manifest = manifest.Manifest;
 pub const digestOf = manifest.digestOf;
+pub const paths = manifest.paths;
+pub const stagingName = @import("files.zig").stagingName;
+pub const Summary = @import("diff.zig").Summary;
 pub const diff = @import("diff.zig").diff;
+pub const Report = @import("apply.zig").Report;
 pub const apply = @import("apply.zig").apply;
 
 test {
