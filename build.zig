@@ -103,8 +103,10 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/auto_serve_tuner_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/model_check_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/prop_host.zig").steps(b, selected_optimize orelse .debug);
+    @import("zig/build/decode_os_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/scope_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/env_seam_host.zig").steps(b, selected_optimize orelse .debug);
+    @import("zig/build/fluid_tune_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/lane_halt_host.zig").steps(b);
     @import("zig/build/verify_sink_host.zig").steps(b);
     @import("zig/build/lane_status_host.zig").steps(b);
@@ -558,6 +560,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/inflight_prefix_host.zig").steps(b, test_step);
     @import("zig/build/draft_tree_budget_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/formal_rollback_verify_host.zig").steps(b, selected_optimize orelse .debug, test_step);
+    @import("zig/build/fluid_mixers_host.zig").tests(b, test_step);
     @import("zig/build/host_ci.zig").steps(b);
     @import("zig/build/shared_filtered_tests.zig").wire(b);
     @import("zig/build/test_reads.zig").wire(b); // tests declare the files they read
