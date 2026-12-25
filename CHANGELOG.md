@@ -88,6 +88,8 @@ muse_glimmer: import gpu_plan test through family module to fix test-muse-glimme
 
 - Eliminate inter-simdgroup threadgroup-memory WAR race in NemoChonk Metal `nc_dsa_kv_ix_write` by splitting `part[8]` into disjoint `part_sum[4]` and `part_var[4]` (#11866)
 
+- nemochonk (CUDA): give each `nc_dsa_kv_ix_write` block reduction its own shared partials, removing a shared-memory WAR race in the indexer-cache write (fixes #11778) (#11873)
+
 - Align MiniMax-M3 streaming tool-call parsing with whole-reply block refusal semantics so refused or truncated blocks emit no partial calls (#11861)
 
 - Normalize JSON Schema union type arrays, combinators (`oneOf`/`anyOf`/`allOf`), and local `$ref` tool arguments across JSON and XML calls (#11857)
