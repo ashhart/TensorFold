@@ -399,6 +399,24 @@ test "GLM DSA block: a window's rows from r0 rope full GLM-5.3's keys and querie
     try t.expectError(error.NoRopeFreqs, dsa.attend(k, f.stream(), l, .{ .lc = 0, .ik = 0, .ig = 0, .pk = 0, .pk_rows = 0 }, s, 0, 3, 0x850_0000, 5, 1, 3));
 }
 
+test "GLM DSA block: a shared batch's keys-only rows from r0 land as the same rows' attention writes them, at both widths" {
+    for ([_]bool{ false, true }) |full| {
+        var f: Fakes = undefined;
+        const l = layer(full);
+        const c: dsa.Caches = .{ .lc = 0x800_0000, .ik = 0x810_0000, .ig = 0x820_0000, .pk = 0x830_0000, .pk_rows = 4098 };
+        var wrote: [2][2]Seen = undefined; // each path's latent write, and its roped keys on full GLM-5.3
+        for (&wrote, 0..) |*w, path| {
+            f.init();
+            const k: dsa.Kernels = .{ .set = .{ .glue = &f.ks, .mla = if (full) &f.m else null }, .ops = .{ .d = &f.d, .handle = null } };
+            if (path == 0) try dsa.attend(k, f.stream(), l, c, scratch(), 2, 3, 0x850_0000, 0, 1, 3) else try dsa.writeKeysAt(k, f.stream(), l, c, scratch(), 2, 3, 0x850_0000);
+            var got: [8]Seen = undefined;
+            w[0] = Launch.of(ids.lat_write, &got)[0];
+            w[1] = if (full) Launch.of(mla_ids.rope, &got)[0] else w[0];
+        }
+        try t.expectEqual(wrote[0], wrote[1]);
+    }
+}
+
 test "prefill exact: boundary dense prefix keeps the full chunk's head block" {
     var f: Fakes = undefined;
     f.init();
