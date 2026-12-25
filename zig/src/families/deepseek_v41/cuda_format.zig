@@ -1,4 +1,4 @@
-//! The CUDA format gate: EXL3 at any world; the release at world 4 behind TF_DSV41_RELEASE_PREVIEW=1 (fidelity open).
+//! The CUDA format gate: EXL3 at any world; the release at world 4 (TF_DSV41_RELEASE_PREVIEW=0 refuses it).
 
 const std = @import("std");
 const Config = @import("config.zig").Config;
@@ -14,21 +14,28 @@ pub const release_world = 4;
 pub const release_world_problem = "DeepSeek V4.1 CUDA: the release's FP8 and MXFP4 weights run at TF_TP_WORLD=4 " ++
     "(72 GiB a rank); other worlds need the EXL3 pack";
 
-pub const release_preview_problem = "DeepSeek V4.1 CUDA: the release weights are not admitted yet (the FP32 " ++
-    "compressor and mHC arms and the teacher-forced comparison are open); TF_DSV41_RELEASE_PREVIEW=1 runs them";
+pub const tfq6_world_problem = "DeepSeek V4.1 CUDA: TFQ experts are not split across ranks; they run at TF_TP_WORLD=1";
 
-/// The refusal's text for `c` at `world` (`preview`: TF_DSV41_RELEASE_PREVIEW=1), null when this engine runs it.
+pub const release_preview_problem = "DeepSeek V4.1 CUDA: TF_DSV41_RELEASE_PREVIEW=0 refuses the " ++
+    "release weights; unset it to run them";
+
+/// TF_DSV41_RELEASE_PREVIEW: the release weights run unless it is 0.
+pub fn previewEnv() !bool {
+    return environment.read(bool, "TF_DSV41_RELEASE_PREVIEW", true);
+}
+
+/// The refusal's text for `c` at `world` (`preview`: previewEnv), null when this engine runs it.
 pub fn problem(c: *const Config, world: u32, preview: bool) ?[]const u8 {
     if (c.format != .release_fp8) return null;
     if (c.tfq6_moe and world == 1) return null;
     if (world != release_world) return release_world_problem;
+    if (c.tfq6_moe) return tfq6_world_problem;
     return if (preview) null else release_preview_problem;
 }
 
 /// Gate format admission and boot release assets before opening the pack.
 pub fn admit(k: *dk.Kernels, ctx: *const cuda.Context, io: std.Io, c: *const Config, rank: u32, world: u32) !void {
-    const preview = try environment.read(bool, "TF_DSV41_RELEASE_PREVIEW", false);
-    if (problem(c, world, preview)) |text| {
+    if (problem(c, world, try previewEnv())) |text| {
         if (!quiet) std.log.err("{s}", .{text});
         return error.UnsupportedCheckpoint;
     }
@@ -80,6 +87,17 @@ test "the CUDA gate admits EXL3 at any world and the release at world 4 only, re
     try std.testing.expect(problem(&release, 4, true) == null);
     try std.testing.expectEqualStrings(release_preview_problem, problem(&release, 4, false).?);
     for ([_]u32{ 1, 2, 3, 8 }) |w| for ([_]bool{ false, true }) |pv| try std.testing.expectEqualStrings(release_world_problem, problem(&release, w, pv).?);
+}
+
+test "the release runs at world 4 with TF_DSV41_RELEASE_PREVIEW unset, and 0 refuses it" {
+    const env = @import("sys").env;
+    const name = "TF_DSV41_RELEASE_PREVIEW";
+    defer _ = env.unsetenv(name);
+    const release = try Config.parse(std.testing.allocator, @embedFile("fixtures/flash1017-config.json"));
+    _ = env.unsetenv(name);
+    try std.testing.expect(problem(&release, release_world, try previewEnv()) == null);
+    _ = env.setenv(name, "0", 1);
+    try std.testing.expectEqualStrings(release_preview_problem, problem(&release, release_world, try previewEnv()).?);
 }
 
 test "a release run names the EXL3-only knob it refuses" {
