@@ -1,6 +1,6 @@
 //! Host regressions use no shaders, model or GPU execution.
 const std = @import("std");
-pub fn tests(b: *std.Build, test_step: *std.Build.Step, build_options: *std.Build.Module) void {
+pub fn tests(b: *std.Build, test_step: *std.Build.Step, build_options: *std.Build.Module, optimize: std.builtin.OptimizeMode) void {
     const real_metal = b.createModule(.{ .root_source_file = b.path("zig/src/metal/metal.zig"), .target = b.graph.host });
     const recording = b.createModule(.{ .root_source_file = b.path("zig/qwen27_quant_metal.zig"), .target = b.graph.host, .imports = &.{.{ .name = "real_metal", .module = real_metal }} });
     const quant_sources = b.createModule(.{ .root_source_file = b.path("zig/kernels/metal/sources.zig") });
@@ -147,14 +147,25 @@ pub fn tests(b: *std.Build, test_step: *std.Build.Step, build_options: *std.Buil
     }), .filters = &.{"qwen27 speed:"} }));
     equal.has_side_effects = true;
     b.step("test-qwen27-equality-host", "Shared lanes drafted, resumed and concurrent equality on the fake target").dependOn(&equal.step);
-    const resume_lanes = b.createModule(.{ .root_source_file = b.path("zig/src/core/lanes/lanes.zig"), .target = b.graph.host, .link_libc = true });
-    const resume_api = b.createModule(.{ .root_source_file = b.path("zig/src/core/engine_api.zig"), .target = b.graph.host, .link_libc = true, .imports = &.{.{ .name = "lanes", .module = resume_lanes }} });
+    const resume_lanes = b.createModule(.{ .root_source_file = b.path("zig/src/core/lanes/lanes.zig"), .target = b.graph.host, .optimize = optimize, .link_libc = true });
+    const resume_api = b.createModule(.{ .root_source_file = b.path("zig/src/core/engine_api.zig"), .target = b.graph.host, .optimize = optimize, .link_libc = true, .imports = &.{.{ .name = "lanes", .module = resume_lanes }} });
     const prompt_stats = b.createModule(.{ .root_source_file = b.path("zig/src/qwen27_prefill_stats_test.zig"), .target = b.graph.host, .optimize = .debug, .link_libc = true, .imports = &.{ .{ .name = "lanes", .module = resume_lanes }, .{ .name = "engine_api", .module = resume_api } } });
     const prompt_stats_run = b.addRunArtifact(b.addTest(.{ .root_module = prompt_stats, .filters = &.{"qwen27 prefill stats:"} }));
     prompt_stats_run.has_side_effects = true;
     test_step.dependOn(&prompt_stats_run.step);
     b.step("test-qwen27-prefill-stats-host", "Completed prompt passes through the lane host and server mailbox without a GPU").dependOn(&prompt_stats_run.step);
-    const idle_extents = b.createModule(.{ .root_source_file = b.path("zig/src/families/qwen27/idle_release_test.zig"), .target = b.graph.host, .link_libc = true });
+    const idle_adapter = b.createModule(.{ .root_source_file = b.path("zig/src/native/qwen27_idle.zig") });
+    const idle_extents = b.createModule(.{
+        .root_source_file = b.path("zig/src/families/qwen27/idle_release_test.zig"),
+        .target = b.graph.host,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "engine_api", .module = resume_api }, .{ .name = "lanes", .module = resume_lanes }, .{ .name = "idle_adapter", .module = idle_adapter } },
+    });
+    b.step("test-lane-host-rows", "Lane host rows persistence and idle writer drains").dependOn(&b.addRunArtifact(b.addTest(.{
+        .root_module = resume_api,
+        .filters = &.{"lane_host_rows_test."},
+    })).step);
     const idle_step = b.step("test-qwen27-idle-release-host", "Exact serialized extents, quiet release, restore failures and pre-admission hooks without a GPU");
     idle_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = idle_extents })).step);
     // the Metal bridge's purgeable states, as numbers the Metal ABI defines: testable without a Mac

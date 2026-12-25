@@ -18,6 +18,7 @@ pub fn drainThread(h: *LaneHost) void {
     h.lock();
     h.closing.store(true, .release);
     h.wake.broadcast(h.io);
+    while (h.restoration.active) h.restoration.done.waitUncancelable(h.io, &h.mutex);
     h.unlock();
     if (h.thread) |t| t.join();
     h.thread = null;

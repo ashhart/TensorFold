@@ -22,43 +22,98 @@ pub const WeightRelease = struct {
     ctx: *anyopaque,
     restore: *const fn (*anyopaque) anyerror!void,
     idle: *const fn (*anyopaque) void,
+    snapshot: ?Snapshot = null,
+    restore_needed: ?*const fn (*anyopaque) bool = null,
+
+    /// The engine checks readiness under the host lock, then writes without it.
+    pub const Snapshot = struct {
+        due: *const fn (*anyopaque) bool,
+        write: *const fn (*anyopaque) void,
+    };
 };
 
-/// Restore before a submission joins the queue; destroy its unused job and refuse if exact bytes cannot return.
-pub fn restore(h: anytype, job: anytype) error{Busy}!void {
-    restoreWork(h) catch {
-        h.gpa.destroy(job);
-        return error.Busy;
-    };
-}
+/// One unlocked restore owns the released buffers. Other admissions fail fast instead of waiting for disk.
+pub const Restoration = struct {
+    active: bool = false,
+    id: ?@import("engine_api.zig").Id = null,
+    cancelled: bool = false,
+    done: @import("std").Io.Condition = .init,
+};
 
-/// Restore before any queued work that reads weights, including scoring and folded-memory compilation.
-pub fn restoreWork(h: anytype) error{Busy}!void {
+/// Called with the host lock, returned with it held. A successful unlocked restore needs revalidation.
+pub fn restoreWork(h: anytype, id: ?@import("engine_api.zig").Id) error{Busy}!bool {
+    if (comptime @hasField(@TypeOf(h.*), "restoration")) if (h.restoration.active) return error.Busy;
     if (comptime @hasField(@TypeOf(h.*), "idle_reclaim")) if (h.idle_reclaim) |*r| {
         r.reset();
         if (r.restore) |f| f(r.ctx) catch return error.Busy;
     };
-    if (h.weight_release) |r| r.restore(r.ctx) catch |err| {
+    const r = h.weight_release orelse return false;
+    var unlocked = false;
+    if (comptime @hasField(@TypeOf(h.*), "restoration")) if (r.restore_needed) |needed| {
+        if (needed(r.ctx)) {
+            h.restoration.active = true;
+            h.restoration.id = id;
+            h.restoration.cancelled = false;
+            h.unlock();
+            unlocked = true;
+        }
+    };
+    const result = r.restore(r.ctx);
+    if (comptime @hasField(@TypeOf(h.*), "restoration")) if (unlocked) {
+        h.lock();
+        h.restoration.active = false;
+        h.restoration.id = null;
+        h.restoration.done.broadcast(h.io);
+    };
+    result catch |err| {
         @import("std").log.warn("lane host: weight restoration refused admission ({s})", .{@errorName(err)});
         return error.Busy;
     };
+    return unlocked;
 }
 
-/// Finish an owned work activity, release only at true idle, then give learned rows one idle turn.
+/// Whether any async or sync disk restore-point write or eviction spill is still pending or in flight.
+pub fn hasPendingDiskWrites(h: anytype) bool {
+    const T = @typeInfo(@TypeOf(h)).pointer.child;
+    if (comptime !@hasField(T, "cache")) return false;
+    const store = h.cache orelse return false;
+    const S = @typeInfo(@TypeOf(store)).pointer.child;
+    if (comptime @hasField(S, "disk")) if (store.disk) |r| {
+        const R = @typeInfo(@TypeOf(r)).pointer.child;
+        if (comptime @hasDecl(R, "hasPendingDiskWrites")) {
+            if (r.hasPendingDiskWrites()) return true;
+        } else if (@import("rows_write.zig").anyPending(r)) return true;
+    };
+    if (comptime @hasField(S, "imprint")) if (store.imprint) |im| {
+        if (im.hasLiveWriter()) return true;
+    };
+    return false;
+}
+
+/// Finish owned work and service idle rows and weights. True means unlocked: restart the engine turn.
 pub fn idleRows(h: anytype, activity: anytype) bool {
     activity.end();
-    idle(h);
-    return @import("lane_host_rows.zig").idle(h);
+    if (@import("lane_host_rows.zig").idle(h)) return true;
+    return idle(h);
 }
 
-/// Release only an entirely idle host; callers hold the host lock so submission cannot slip into this episode.
-pub fn idle(h: anytype) void {
-    const release = h.weight_release orelse return;
-    if (h.closing.load(.acquire)) return;
+/// Called under the host lock; a snapshot unlocks and restarts the engine turn to recheck idle.
+pub fn idle(h: anytype) bool {
+    const release = h.weight_release orelse return false;
+    if (h.closing.load(.acquire)) return false;
+    if (comptime @hasField(@TypeOf(h.*), "restoration")) if (h.restoration.active) return false;
     const work = h.queued.items.len != 0 or h.admitted.items.len != 0 or h.filling.items.len != 0 or @import("lane_host_end.zig").hasPendingCancels(h) or h.core.activeCount() != 0;
     const extra = h.scores.asks.items.len != 0 or h.mem_ops.asks.items.len != 0 or h.lesson_open or h.lessons.items.len != 0;
-    if (work or extra) return;
+    if (work or extra or hasPendingDiskWrites(h)) return false;
+    if (release.snapshot) |snapshot| {
+        if (snapshot.due(release.ctx)) {
+            h.unlock();
+            snapshot.write(release.ctx);
+            return true;
+        }
+    }
     release.idle(release.ctx);
+    return false;
 }
 
 /// A backend hears the error that failed a round or request; the message each stream receives does not depend on it.
