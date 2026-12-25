@@ -61,7 +61,7 @@ inline void tf_ozaki_moe_act_rot_enc_impl(const device float* sums,
   for (uint base = sg * 128u; base < k; base += 4u * 128u) {
     float yv[2][4];
     for (uint v = 0u; v < 2u; ++v) {
-      const TfExl3Expert& d = (v == 0u) ? dg : du;
+      const thread TfExl3Expert& d = (v == 0u) ? dg : du;
       const ulong off = (ulong(v) * ulong(f.pairs) + ulong(slot)) * ulong(f.n);
       float h[4];
       for (uint j = 0u; j < 4u; ++j) h[j] = sums[off + base + lane + 32u * j];
