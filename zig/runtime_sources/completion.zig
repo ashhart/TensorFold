@@ -77,6 +77,7 @@ fn deepseek(s: *Set) !void {
 fn hy4(s: *Set, device: mtl.Device) !void {
     try s.fragments("hy4-flash", "hy4_flash_mla_nax", ks.hy4_flash_mla_nax);
     try s.fragments("hy4-flash", "hy4_flash_mla_lists_nax", ks.hy4_flash_mla_lists_nax);
+    try s.fragments("hy4-flash", "hy4_flash_index_scores_nax", ks.hy4_flash_index_scores_nax);
     try s.rawFrom("hy4-flash", "rows", &.{ ks.core_row_projection, ks.hy4_flash_rows }, try std.mem.concat(s.a, u8, &.{
         @import("../src/core/row_projection.zig").source(true),
         ks.hy4_flash_rows,

@@ -15,6 +15,8 @@ pub const width = recall.width;
 pub const budget_groups: u32 = 512;
 /// A row's recalled key list: 512 groups of four slots.
 pub const keys_a_row: u32 = budget_groups * 4;
+/// Closed groups from which the tensor units score first (M5 and later): 8K tokens.
+const unit_groups: u32 = 2048;
 
 pub const Weights = struct {
     token_keys: dense.Linear,
@@ -25,10 +27,14 @@ pub const Weights = struct {
     gates: mtl.Buffer,
     bias: mtl.Buffer,
     norm: mtl.Buffer,
+    /// No group key is longer: its columns have unit mean square before this norm, and two BF16 roundings after.
+    key_bound: f32,
 
     /// The projections take the row kernels: the tensor units' packings exist only for the layers' own shapes.
     pub fn upload(b: *dense.Buffers, w: *const weights.Index, tensors: bool) !Weights {
         _ = tensors;
+        var gain: f32 = 0;
+        for (std.mem.bytesAsSlice(f32, w.group_norm.bytes)) |v| gain = @max(gain, @abs(v));
         return .{
             .token_keys = try b.linear(w.token_keys, false),
             .token_norm = try b.upload(w.token_norm.bytes),
@@ -38,6 +44,7 @@ pub const Weights = struct {
             .gates = try b.upload(w.group_gates.bytes),
             .bias = try b.upload(w.group_bias.bytes),
             .norm = try b.upload(w.group_norm.bytes),
+            .key_bound = 1.05 * @sqrt(@as(f32, width)) * gain,
         };
     }
 };
@@ -47,8 +54,10 @@ pub const Kernels = struct {
     groups: mtl.Pipeline,
     score: mtl.Pipeline,
     select: mtl.Pipeline,
+    /// The tensor units' scores, and the lists from them.
+    units: ?struct { score: mtl.Pipeline, select: mtl.Pipeline } = null,
 
-    pub fn load(device: mtl.Device) !Kernels {
+    pub fn load(a: std.mem.Allocator, device: mtl.Device) !Kernels {
         const build = try mtl.Library.fromSource(device, source.hy4_flash_index_build, mtl.CompileOptions.mlx());
         defer build.deinit();
         const rec = try mtl.Library.fromSource(device, source.hy4_flash_index_recall, mtl.CompileOptions.mlx());
@@ -59,7 +68,17 @@ pub const Kernels = struct {
         errdefer groups.deinit();
         var score = try mtl.Pipeline.init(device, rec, "tf_hy4_group_scores", false);
         errdefer score.deinit();
-        return .{ .keys = keys, .groups = groups, .score = score, .select = try mtl.Pipeline.init(device, rec, "tf_hy4_recall_groups", false) };
+        var out: Kernels = .{ .keys = keys, .groups = groups, .score = score, .select = try mtl.Pipeline.init(device, rec, "tf_hy4_recall_groups", false) };
+        errdefer out.select.deinit();
+        if (!device.tensorUnits()) return out;
+        const text = try @import("../../core/lane_projection.zig").frags.source(device, a, source.hy4_flash_index_scores_nax);
+        defer a.free(text);
+        const nax = try mtl.Library.fromSource(device, text, mtl.CompileOptions.mlx());
+        defer nax.deinit();
+        var fast = try mtl.Pipeline.init(device, nax, "tf_hy4_group_scores_nax", false);
+        errdefer fast.deinit();
+        out.units = .{ .score = fast, .select = try mtl.Pipeline.init(device, rec, "tf_hy4_recall_screened", false) };
+        return out;
     }
 
     pub fn deinit(self: *Kernels) void {
@@ -67,6 +86,10 @@ pub const Kernels = struct {
         self.groups.deinit();
         self.score.deinit();
         self.select.deinit();
+        if (self.units) |*u| {
+            u.score.deinit();
+            u.select.deinit();
+        }
     }
 };
 
@@ -135,10 +158,15 @@ pub const Cache = struct {
     token_keys: Ref, // [capacity][128] BF16
     group_keys: Ref, // [capacity / 4][128] BF16, RoPE'd at each group's first slot
     capacity: u32, // slots (a multiple of 4)
-    scores: Ref, // [rows][score_groups] fp32, shared by every layer of a pass
+    scores: Ref, // scoreBytes: [rows][score_groups] fp32, shared by every layer of a pass, then each 32 groups' best
     score_groups: u32,
     tokens: Ref, // [rows][2048] i32: each row's recalled slots, this layer's (the drafter reads the anchor's)
     counts: Ref, // [rows] i32
+
+    /// A pass's scores over `capacity` slots, and each block of 32 groups' best.
+    pub fn scoreBytes(rows: usize, capacity: u32) usize {
+        return rows * (capacity / 4 + (capacity / 4 + 31) / 32) * 4;
+    }
 
     pub fn tokenBytes(capacity: u32) usize {
         return @as(usize, capacity) * width * 2;
@@ -212,7 +240,9 @@ fn encode(p: Pass, common: *const dense.Kernels, project: mla_gpu.Projections, e
     const last = s.first + rows - 1;
     const shape: RecallShape = .{ .rows = rows, .score_groups = c.score_groups, .group_budget = budget_groups };
     if (last / 4 > c.score_groups) return error.Hy4IndexPastCapacity;
-    e.setPipeline(k.score);
+    const groups = last / 4;
+    const units = if (groups >= unit_groups and s.first / 4 >= budget_groups) k.units else null;
+    e.setPipeline(if (units) |u| u.score else k.score);
     e.setBuffer(s.query.buffer, s.query.offset, 0);
     e.setBuffer(c.group_keys.buffer, c.group_keys.offset, 1);
     e.setBuffer(s.head_weights.buffer, s.head_weights.offset, 2);
@@ -220,7 +250,17 @@ fn encode(p: Pass, common: *const dense.Kernels, project: mla_gpu.Projections, e
     e.setBuffer(c.scores.buffer, c.scores.offset, 4);
     e.setValue(shape, 5);
     e.setValue(recall.head_scale, 6);
-    e.dispatchGroups(mtl.Size.of((last / 4 + 3) / 4, rows, 1), mtl.Size.of(128, 1, 1));
+    if (units) |u| {
+        const tops: Ref = .{ .buffer = c.scores.buffer, .offset = c.scores.offset + @as(usize, s.capacity) * c.score_groups * 4 };
+        e.setBuffer(tops.buffer, tops.offset, 7);
+        e.dispatchGroups(mtl.Size.of((groups + 31) / 32, (rows + 15) / 16, 1), mtl.Size.of(128, 1, 1));
+        e.barrier();
+        e.setPipeline(u.select);
+        e.setValue(w.key_bound, 7);
+        for ([_]Ref{ tops, c.tokens, c.counts }, 8..) |b, i| e.setBuffer(b.buffer, b.offset, i);
+        return e.dispatchGroups(mtl.Size.of(rows, 1, 1), mtl.Size.of(256, 1, 1));
+    }
+    e.dispatchGroups(mtl.Size.of((groups + 3) / 4, rows, 1), mtl.Size.of(128, 1, 1));
     e.barrier();
     e.setPipeline(k.select);
     e.setBuffer(c.scores.buffer, c.scores.offset, 0);

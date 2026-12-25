@@ -11,6 +11,10 @@ pub const records = [_]M{
     .{ .name = "hy4 index_recall tf_hy4_recall_groups", .threads = 256, .tg_memory = 3152, .m1 = 928, .m2 = 928 },
     .{ .name = "hy4 index_recall signed-zero tf_hy4_recall_groups", .threads = 256, .tg_memory = 3152, .m1 = 928, .m2 = 928 },
     .{ .name = "hy4 index_recall own-token tf_hy4_recall_groups", .threads = 256, .tg_memory = 3152, .m1 = 928, .m2 = 928 },
+    .{ .name = "hy4 index_recall tf_hy4_recall_screened", .threads = 256, .tg_memory = 19568, .m1 = 928, .m2 = 928 },
+    .{ .name = "hy4 index_recall no-margin tf_hy4_recall_screened", .threads = 256, .tg_memory = 19568, .m1 = 928, .m2 = 928 },
+    .{ .name = "hy4 units index_scores tf_hy4_group_scores_nax", .threads = 128, .tg_memory = 0, .offline = false },
+    .{ .name = "hy4 units index_scores half-heads tf_hy4_group_scores_nax", .threads = 128, .tg_memory = 0, .offline = false },
 };
 
 test "Hy4-flash's index launches fit every Apple family" {
