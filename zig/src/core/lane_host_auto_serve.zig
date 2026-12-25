@@ -5,12 +5,14 @@ const api = @import("engine_api.zig");
 const fill = @import("lane_host_fill.zig");
 const host = @import("lane_host.zig");
 const tuner = @import("auto_serve_tuner/root.zig");
+const governor = @import("lane_host_governor.zig");
 
 const LaneHost = host.LaneHost;
 
 pub const State = struct {
     mode: api.AutoServeMode = .off,
     controller: ?tuner.AutoServeController = null,
+    gov: governor.State = .{},
     baseline_tokens: u32 = fill.Share.default_tokens,
     sample_interval_ns: i96 = 2 * std.time.ns_per_s,
     last_sample_ns: i96 = 0,
@@ -25,6 +27,7 @@ pub const State = struct {
         if (mode == .off) {
             self.mode = .off;
             self.controller = null;
+            try self.gov.enable(.off, baseline_tokens, 0, 0);
             return;
         }
         const clamped = clampChunk(baseline_tokens);
@@ -42,6 +45,7 @@ pub const State = struct {
         self.mode = mode;
         self.controller = ctrl;
         self.baseline_tokens = clamped;
+        try self.gov.enable(mode, clamped, 0, if (hw.supports_speculative) 8 else 0);
         self.last_sample_ns = 0;
         self.last_decision = null;
         self.observations = 0;
@@ -50,8 +54,19 @@ pub const State = struct {
         self.cap_at_ns = null;
     }
 
-    /// Feed one window: shadow logs proposals only; canary tunes prefill_chunk with automatic rollback.
+    /// Feed one window: shadow logs proposals only; canary enforces single-owner control over `h.share.tokens`.
     pub fn observe(self: *State, h: *LaneHost, w: tuner.TelemetryWindow) !?tuner.StepDecision {
+        return self.observeWithHealth(h, w, 0, true);
+    }
+
+    /// Feed one window with explicit error count and exactness health for the closed-loop governor.
+    pub fn observeWithHealth(
+        self: *State,
+        h: *LaneHost,
+        w: tuner.TelemetryWindow,
+        error_count: u32,
+        exact_ok: bool,
+    ) !?tuner.StepDecision {
         if (self.mode == .off) return null;
         const ctrl = if (self.controller) |*controller| controller else return null;
         const decision = try ctrl.ingest(w);
@@ -59,31 +74,42 @@ pub const State = struct {
         self.observations += 1;
         if (self.mode == .shadow) return decision;
 
-        const target = clampChunk(decision.active_knobs.prefill_chunk_tokens);
-        switch (decision.action) {
-            // The B2 decision ends the probe and serves the baseline for the A2 observation.
-            .probe_started, .trial_in_progress, .committed => {
-                if (decision.probed_knob == null or decision.probed_knob.? == .prefill_chunk) {
-                    if (h.share.tokens != target) {
-                        h.share.tokens = target;
-                        self.applied_changes += 1;
+        const gov_owns_prefill = self.gov.ownsPrefillKnob(.mixed);
+        if (!gov_owns_prefill) {
+            const target = clampChunk(decision.active_knobs.prefill_chunk_tokens);
+            switch (decision.action) {
+                // The B2 decision ends the probe and serves the baseline for the A2 observation.
+                .probe_started, .trial_in_progress, .committed => {
+                    if (decision.probed_knob == null or decision.probed_knob.? == .prefill_chunk) {
+                        if (h.share.tokens != target) {
+                            h.share.tokens = target;
+                            self.applied_changes += 1;
+                        }
                     }
-                }
-            },
-            .rolled_back, .slo_shrink, .emergency_backoff => {
-                const safe = if (decision.action == .emergency_backoff) @min(target, self.baseline_tokens) else target;
-                if (h.share.tokens != safe) {
-                    h.share.tokens = safe;
-                    self.rollbacks_applied += 1;
-                }
-            },
-            .steady => {},
+                },
+                .rolled_back, .slo_shrink, .emergency_backoff => {
+                    const safe = if (decision.action == .emergency_backoff) @min(target, self.baseline_tokens) else target;
+                    if (h.share.tokens != safe) {
+                        h.share.tokens = safe;
+                        self.rollbacks_applied += 1;
+                    }
+                },
+                .steady => {},
+            }
+            if (decision.action != .steady) {
+                std.log.info("auto-serve canary: {s} ({s}), cap {d}, cap observed {}", .{
+                    @tagName(decision.action), @tagName(decision.stage), h.share.tokens, w.prefill_cap_used,
+                });
+            }
         }
-        if (decision.action != .steady) {
-            std.log.info("auto-serve canary: {s} ({s}), cap {d}, cap observed {}", .{
-                @tagName(decision.action), @tagName(decision.stage), h.share.tokens, w.prefill_cap_used,
-            });
-        }
+        const effective_errors = error_count + @as(u32, if (decision.action == .emergency_backoff) 1 else 0);
+        const rep = self.gov.stepCanary(h, .mixed, .{
+            .p95_latency_ms = w.p95_ttft_ms + w.p95_tpot_ms,
+            .error_count = effective_errors,
+            .exact_ok = exact_ok,
+            .vram_pressure_bps = w.vram_pressure_bps,
+        });
+        if (rep.action == .canary_rolled_back) self.rollbacks_applied += 1;
         return decision;
     }
 
@@ -178,7 +204,7 @@ fn defaultProfile(h: *const LaneHost) tuner.HardwareProfile {
     };
 }
 
-/// Engine.configure_auto_serve for LaneHost: called once after open when --auto-serve-tuner != off.
+/// Engine.configure_auto_serve for LaneHost: called after open when auto-serve tuning is enabled.
 pub fn configure(ctx: *anyopaque, mode: api.AutoServeMode) !void {
     const h: *LaneHost = @ptrCast(@alignCast(ctx));
     if (mode == .canary and (h.share.policy != .fcfs or h.rounds != null or !h.core.fills() or
@@ -189,4 +215,6 @@ pub fn configure(ctx: *anyopaque, mode: api.AutoServeMode) !void {
     }
     const hw = defaultProfile(h);
     try h.auto_serve.enable(mode, hw, .{}, h.share.tokens);
+    const cap: u32 = if (h.core.cfg.family_width > 1) h.core.cfg.family_width - 1 else 0;
+    try h.auto_serve.gov.enable(mode, h.share.tokens, h.core.rule.most_drafts, cap);
 }
