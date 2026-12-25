@@ -26,9 +26,10 @@ pub const Forward = struct {
     picks: ?u64 = null, // i32 [MoE layers][rows][top_k + 1]: every MoE layer's picks, for checks
     kda_wide: bool = true, // GLM's TF_GLM_KDA_DECODE_WIDE default: decode windows on the three-kernel chain
     nch_fix: usize = 0, // a graphed window's MLA chunk count (steps.zig); 0: each call's own
+    csa_blks_fix: usize = 0, // a graphed window's CSA score grid blocks (steps.zig); 0: each call's own
 
     pub fn ops(f: *const Forward) graph.Ops {
-        return .{ .m = f.m, .s = f.s, .prompt = f.b.prompt, .part = f.b.part, .kda_wide = f.kda_wide, .nch_fix = f.nch_fix };
+        return .{ .m = f.m, .s = f.s, .prompt = f.b.prompt, .part = f.b.part, .kda_wide = f.kda_wide, .nch_fix = f.nch_fix, .csa_blks_fix = f.csa_blks_fix };
     }
 
     /// Segments in row order from row 0, each on its own committed sequence with room (and scratch) for its rows.

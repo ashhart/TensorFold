@@ -143,10 +143,46 @@ pub const Reader = struct {
         if (k % cuda.qmmf.group != 0) return error.UnexpectedTensor;
         return switch (r.c.format(module)) {
             .bf16 => r.bf16(module, n, k),
-            .fp8_block128, .nvfp4 => error.LingFormat, // weights.load refuses these checkpoints first
-            // EXL3 packs keep unquantized tensors (b_proj, kv_b_proj, head gate) as bf16 weights
-            .exl3 => if (r.ck.has(try r.name(module, "trellis"))) .{ .exl3 = try r.exl3Linear(module, n, k) } else r.bf16(module, n, k),
+            .fp8_block128 => if (r.ck.has(try r.name(module, "weight_scale_inv"))) r.fp8Linear(module, n, k) else r.bf16(module, n, k),
+            .nvfp4 => error.LingFormat,
+            // EXL3 packs keep unquantized tensors (b_proj, kv_b_proj, head gate) as bf16 or fp8 weights
+            .exl3 => if (r.ck.has(try r.name(module, "trellis")))
+                .{ .exl3 = try r.exl3Linear(module, n, k) }
+            else if (r.ck.has(try r.name(module, "weight_scale_inv")))
+                r.fp8Linear(module, n, k)
+            else
+                r.bf16(module, n, k),
         };
+    }
+
+    /// Block-128 FP8 E4M3 linear [n, k]: codes repacked on GPU via fp8Lane, block scales tiled for qmmf.
+    pub fn fp8Linear(r: *Reader, module: []const u8, n: usize, k: usize) !Proj {
+        const w = try r.ck.get(try r.name(module, "weight"));
+        if (!w.is(.f8_e4m3, &.{ n, k })) return wrong(module, .fp8_block128, w, n, k);
+        const nb = (n + cuda.fp8.block - 1) / cuda.fp8.block;
+        const kb = (k + cuda.fp8.block - 1) / cuda.fp8.block;
+        const s = try r.ck.get(try r.name(module, "weight_scale_inv"));
+        if (!s.is(.f32, &.{ nb, kb })) return wrong(module, .fp8_block128, s, nb, kb);
+        const inv = try r.gpa.alloc(f32, nb * kb);
+        defer r.gpa.free(inv);
+        @memcpy(std.mem.sliceAsBytes(inv), s.bytes);
+        return r.fp8Of(module, w.bytes, inv, n, k, 0, 0, n, k);
+    }
+
+    /// Pack a [n, k] slice (at origin row0, k0 of [rows, cols]) of FP8 E4M3 codes and block-128 scales.
+    pub fn fp8Of(r: *Reader, module: []const u8, w_bytes: []const u8, scale_inv: []const f32, rows: usize, cols: usize, row0: usize, k0: usize, n: usize, k: usize) !Proj {
+        if (w_bytes.len != n * k or k % cuda.fp8.group != 0 or k0 % cuda.fp8.group != 0) return error.UnexpectedTensor;
+        var src = try r.staged(w_bytes);
+        defer if (r.settled()) src.free();
+        const out_codes = try r.store.alloc(cuda.fp8.padded(n) * k, module);
+        r.queued = true;
+        try r.pack.fp8Lane(r.stream, src.ptr, out_codes, n, k);
+        try r.drain();
+        const scales = try r.gpa.alloc(f32, cuda.fp8.padded(n) * (k / cuda.fp8.group));
+        defer r.gpa.free(scales);
+        cuda.fp8.packScalesAt(scales, scale_inv, rows, cols, row0, k0, n, k);
+        const out_scales = try r.store.keep(std.mem.sliceAsBytes(scales), try r.name(module, "weight_scale_inv"));
+        return .{ .fp8g = cuda.fp8.weight(out_codes, out_scales, n, k) };
     }
 
     /// One EXL3 group as exl3_load admits it: trellis int16 [k/16][n/16][16 bits], fp16 suh [k], svh [n].
@@ -287,31 +323,132 @@ pub const Reader = struct {
         return r.store.keep(host.items, out_name);
     }
 
-    /// Layer i routed experts 0..count [width, dims], one format; `cut` is TP rank width span (EXL3 only).
+    /// Layer i routed experts 0..count [width, dims], one format; `cut` is TP rank width span.
     pub fn experts(r: *Reader, i: u32, count: usize, width: usize, dims: usize, limit: f32, cut: ?Span) !Routed {
         const names = @import("names.zig");
         var b: [192]u8 = undefined;
-        const f = r.c.format(try names.moduleName(&b, i, .expert_gate, 0));
+        var pb: [224]u8 = undefined;
+        const detect = struct {
+            fn of(rd: *Reader, m: []const u8, p: *[224]u8) !Quant {
+                if (rd.ck.has(try std.fmt.bufPrint(p, "{s}.trellis", .{m}))) return .exl3;
+                if (rd.ck.has(try std.fmt.bufPrint(p, "{s}.weight_scale_inv", .{m}))) return .fp8_block128;
+                return .bf16;
+            }
+        }.of;
+        const f = try detect(r, try names.moduleName(&b, i, .expert_gate, 0), &pb);
         for (0..count) |e| for ([_]names.Role{ .expert_gate, .expert_up, .expert_down }) |role| {
-            const g = r.c.format(try names.moduleName(&b, i, role, @intCast(e)));
+            const mod = try names.moduleName(&b, i, role, @intCast(e));
+            const g = try detect(r, mod, &pb);
             if (g != f) {
-                std.log.err("{s} is {t}, expert 0's gate {t}: the grouped kernels take one format a layer", .{ try names.moduleName(&b, i, role, @intCast(e)), g, f });
+                std.log.err("{s} is {t}, expert 0's gate {t}: the grouped kernels take one format a layer", .{ mod, g, f });
                 return error.MixedExperts;
             }
         };
         var prefix: [96]u8 = undefined;
-        if (cut != null and f != .exl3) return error.TpFormat;
         switch (f) {
             .bf16 => {
                 const lanes = try r.gpa.alloc(Mlp, count);
                 errdefer r.gpa.free(lanes);
-                for (lanes, 0..) |*m, e| m.* = try r.mlp(try std.fmt.bufPrint(&prefix, "model.layers.{d}.mlp.experts.{d}.", .{ i, e }), width, dims);
+                for (lanes, 0..) |*m, e| {
+                    const pfx = try std.fmt.bufPrint(&prefix, "model.layers.{d}.mlp.experts.{d}.", .{ i, e });
+                    if (cut) |s| {
+                        var nb: [192]u8 = undefined;
+                        m.* = .{
+                            .gate = try cuts.linear(r, try std.fmt.bufPrint(&nb, "{s}gate_proj", .{pfx}), width, dims, .{ .out = &.{s} }),
+                            .up = try cuts.linear(r, try std.fmt.bufPrint(&nb, "{s}up_proj", .{pfx}), width, dims, .{ .out = &.{s} }),
+                            .down = try cuts.linear(r, try std.fmt.bufPrint(&nb, "{s}down_proj", .{pfx}), dims, width, .{ .in = s }),
+                        };
+                    } else m.* = try r.mlp(pfx, width, dims);
+                }
                 try r.store.lanes.append(r.gpa, lanes);
                 return .{ .lanes = lanes };
             },
-            .fp8_block128, .nvfp4 => return error.LingFormat,
+            .fp8_block128 => return .{ .grouped = try r.fp8Experts(i, count, width, dims, limit, cut) },
+            .nvfp4 => return error.LingFormat,
             .exl3 => return .{ .grouped = try r.exl3Experts(i, count, width, dims, limit, cut) },
         }
+    }
+
+    /// experts.Layer fp8g form (Fp8Experts): block-128 E4M3 gate/up paired and down packed per expert.
+    fn fp8Experts(r: *Reader, i: u32, count: usize, ni: usize, d: usize, limit: f32, cut: ?Span) !cuda.experts.Layer {
+        // Fp8Experts clamps g before silu; in bf16 this is bit-identical to clamp-after for limit == 0 or >= 8.
+        if (limit > 0 and limit < 8.0) return error.OptionNotBuilt;
+        const w = if (cut) |s| s.len() else ni;
+        if (w == 0 or w % 128 != 0 or d % 128 != 0 or ni % 128 != 0) return error.UnexpectedTensor;
+        if (cut) |s| if (s.lo % 128 != 0 or s.hi % 128 != 0 or s.hi > ni) return error.TpCut;
+        const nb_ni = ni / 128;
+        const nb_w = w / 128;
+        const nb_d = d / 128;
+        const lo_blk = if (cut) |s| s.lo / 128 else 0;
+        const up_expert_bytes = 2 * w * d;
+        const dn_expert_bytes = d * w;
+        var lb: [96]u8 = undefined;
+        const up_ptr = try r.store.alloc(count * up_expert_bytes, try label(&lb, i, "up.fp8"));
+        const up_buf = &r.store.buffers.items[r.store.buffers.items.len - 1];
+        const up_scales = try r.gpa.alloc(f32, count * 2 * nb_w * nb_d);
+        defer r.gpa.free(up_scales);
+        const up_pack = try r.gpa.alloc(u32, up_expert_bytes / 4);
+        defer r.gpa.free(up_pack);
+        const g_tmp = try r.gpa.alloc(u8, w * d);
+        defer r.gpa.free(g_tmp);
+        const u_tmp = try r.gpa.alloc(u8, w * d);
+        defer r.gpa.free(u_tmp);
+        var b: [192]u8 = undefined;
+        var sb: [224]u8 = undefined;
+        for (0..count) |e| {
+            const gm = try expertModule(&b, i, e, "gate_proj");
+            const gw = try r.ck.get(try std.fmt.bufPrint(&sb, "{s}.weight", .{gm}));
+            const gs = try r.ck.get(try std.fmt.bufPrint(&sb, "{s}.weight_scale_inv", .{gm}));
+            if (!gw.is(.f8_e4m3, &.{ ni, d }) or !gs.is(.f32, &.{ nb_ni, nb_d })) return wrong(gm, .fp8_block128, gw, ni, d);
+            const um = try expertModule(&b, i, e, "up_proj");
+            const uw = try r.ck.get(try std.fmt.bufPrint(&sb, "{s}.weight", .{um}));
+            const us = try r.ck.get(try std.fmt.bufPrint(&sb, "{s}.weight_scale_inv", .{um}));
+            if (!uw.is(.f8_e4m3, &.{ ni, d }) or !us.is(.f32, &.{ nb_ni, nb_d })) return wrong(um, .fp8_block128, uw, ni, d);
+            const row_off = if (cut) |s| s.lo * d else 0;
+            @memcpy(g_tmp, gw.bytes[row_off..][0 .. w * d]);
+            @memcpy(u_tmp, uw.bytes[row_off..][0 .. w * d]);
+            try cuda.experts.Fp8Experts.packGateUp(r.gpa, up_pack, g_tmp, u_tmp, w, d);
+            try up_buf.upload(e * up_expert_bytes, std.mem.sliceAsBytes(up_pack));
+            const sc_off = lo_blk * nb_d * 4;
+            const sc_bytes = nb_w * nb_d * 4;
+            @memcpy(std.mem.sliceAsBytes(up_scales[(e * 2) * nb_w * nb_d ..][0 .. nb_w * nb_d]), gs.bytes[sc_off..][0..sc_bytes]);
+            @memcpy(std.mem.sliceAsBytes(up_scales[(e * 2 + 1) * nb_w * nb_d ..][0 .. nb_w * nb_d]), us.bytes[sc_off..][0..sc_bytes]);
+            if ((e + 1) % 32 == 0) r.ck.release();
+        }
+        r.ck.release();
+        const up_sc_ptr = try r.store.keep(std.mem.sliceAsBytes(up_scales), try label(&lb, i, "up.scale"));
+
+        const dn_ptr = try r.store.alloc(count * dn_expert_bytes, try label(&lb, i, "down.fp8"));
+        const dn_buf = &r.store.buffers.items[r.store.buffers.items.len - 1];
+        const dn_scales = try r.gpa.alloc(f32, count * nb_d * nb_w);
+        defer r.gpa.free(dn_scales);
+        const dn_pack = try r.gpa.alloc(u32, dn_expert_bytes / 4);
+        defer r.gpa.free(dn_pack);
+        const d_tmp = try r.gpa.alloc(u8, d * w);
+        defer r.gpa.free(d_tmp);
+        for (0..count) |e| {
+            const dm = try expertModule(&b, i, e, "down_proj");
+            const dw = try r.ck.get(try std.fmt.bufPrint(&sb, "{s}.weight", .{dm}));
+            const ds = try r.ck.get(try std.fmt.bufPrint(&sb, "{s}.weight_scale_inv", .{dm}));
+            if (!dw.is(.f8_e4m3, &.{ d, ni }) or !ds.is(.f32, &.{ nb_d, nb_ni })) return wrong(dm, .fp8_block128, dw, d, ni);
+            if (cut) |s| {
+                for (0..d) |row| @memcpy(d_tmp[row * w ..][0..w], dw.bytes[row * ni + s.lo ..][0..w]);
+                for (0..nb_d) |rb| {
+                    const dst = dn_scales[(e * nb_d + rb) * nb_w ..][0..nb_w];
+                    const src = ds.bytes[(rb * nb_ni + lo_blk) * 4 ..][0 .. nb_w * 4];
+                    @memcpy(std.mem.sliceAsBytes(dst), src);
+                }
+            } else {
+                @memcpy(d_tmp, dw.bytes);
+                @memcpy(std.mem.sliceAsBytes(dn_scales[e * nb_d * nb_w ..][0 .. nb_d * nb_w]), ds.bytes);
+            }
+            cuda.experts.Fp8Experts.packOne(dn_pack, d_tmp, d, w);
+            try dn_buf.upload(e * dn_expert_bytes, std.mem.sliceAsBytes(dn_pack));
+            if ((e + 1) % 32 == 0) r.ck.release();
+        }
+        r.ck.release();
+        const dn_sc_ptr = try r.store.keep(std.mem.sliceAsBytes(dn_scales), try label(&lb, i, "down.scale"));
+        return .{ .format = .fp8g, .up = up_ptr, .down = dn_ptr, .up_scale = up_sc_ptr, .down_scale = dn_sc_ptr, .width = w, .dims = d, .experts = count, .limit = limit, .after = false };
     }
 
     /// experts.Layer exl3 form (exl3_grouped): stored trellises, pointers, and half-bit widths per expert.

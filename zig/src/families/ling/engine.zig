@@ -18,8 +18,8 @@ pub const window_rows = fw.window_rows;
 /// A shared verify's most rows and streams.
 pub const shared_rows = 64;
 pub const max_shared = 8;
-/// The native window (max_position_embeddings): open refuses a longer context (YaRN past it is not built here).
-pub const native_window = 262144;
+/// Native window ceiling (Ling-3.3-flash: 1M; checkpoint max_position_embeddings also bounds open).
+pub const native_window = 1_048_576;
 
 pub const Options = struct {
     capacity: usize, // tokens a sequence holds

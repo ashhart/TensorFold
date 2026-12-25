@@ -16,7 +16,10 @@ const lw = 512;
 
 /// Room for a segment's rows: the sequence's cache and the scratch's attention partials (512-key chunks).
 pub fn room(b: *const state.Buffers, st: *const state.State, rows: usize) !void {
-    if (st.pos + rows > st.capacity or latent.chunksFor(st.pos + rows) > b.nch) return error.CacheFull;
+    if (st.pos + rows > st.capacity) return error.CacheFull;
+    if (st.has_csa) {
+        if (st.csa_max_blocks > b.csa_max_blocks or b.csa_rows == 0) return error.CacheFull;
+    } else if (latent.chunksFor(st.pos + rows) > b.nch) return error.CacheFull;
 }
 
 /// The block on b.normed into b.y: q (lora pair or q_proj), latent and roped key into the cache, attention, gate.
@@ -38,8 +41,16 @@ pub fn block(o: Ops, b: *const state.Buffers, a: weights.Mla, ab: graph.Absorb, 
     try o.mm(a.kv_a, b.normed, D, rows, b.kv);
     try glue.rmsnorm(o.set(), o.s, b.kv, kvs, a.kv_a_norm, b.lat, kw, null, c.eps, rows, lw);
     if (a.gate) |gp| try o.mm(gp, b.normed, D, rows, b.g);
-    const wide = expanded.takes(o, b); // prompt rows in the expanded form: no absorb, no expand_v
+    const wide = !c.hasCsaIndexer() and a.kv_b != null and expanded.takes(o, b);
     if (!wide) try ops.absorbQ(&o.m.ling, o.s, b.q, qk, ab.wk, b.qa, kw, rows, H, nope, lw);
+    if (a.indexer) |idx| {
+        try o.mm(idx.wk, b.normed, D, rows, b.csa_wk);
+        if (idx.wk_gate) |wg| try o.mm(wg, b.normed, D, rows, b.csa_wkg);
+        const q_in = if (a.q_a != null) b.qr else b.normed;
+        const q_ld: usize = if (a.q_a != null) c.q_lora else D;
+        try o.mm(idx.wq_b, q_in, q_ld, rows, b.csa_q);
+        try o.mm(idx.weights_proj, b.normed, D, rows, b.csa_w);
+    }
     const scale = c.smScale();
     for (segs) |sg| try room(b, sg.st, sg.rows); // every segment before the first cache write
     for (segs) |sg| {
@@ -56,6 +67,31 @@ pub fn block(o: Ops, b: *const state.Buffers, a: weights.Mla, ab: graph.Absorb, 
         try latent.latentWrite(o.set(), o.s, b.lat + r * kw * 2, kw, st.cacheAt(mi), .{}, st.pos_dev, sg.rows, kw);
         if (wide) {
             try expanded.attend(o, b, a, g, mi, sg, scale);
+            continue;
+        }
+        if (a.indexer) |idx| {
+            if (c.index_head_dim != 128 or c.index_compress_ratio != 4 or c.indexBudget() == 0 or c.indexBudget() > 512) return error.LatentShape;
+            const idx_h: usize = c.index_n_heads;
+            const idx_d: usize = c.index_head_dim;
+            const q_seg = b.csa_q + r * idx_h * idx_d * 2;
+            try ops.rope(&o.m.ling, o.s, .{ .x = q_seg, .x_row = idx_h * idx_d, .x_head = idx_d, .out = q_seg, .o_row = idx_h * idx_d, .o_head = idx_d }, sg.rows, idx_h, rp, g.freq, 1);
+            try o.csaUpdateKeys(b.csa_wk + r * idx_d * 2, if (idx.wk_gate != null) b.csa_wkg + r * idx_d * 2 else 0, idx.wk_gate_ape, idx.k_norm_w, idx.k_norm_b, g.freq, st.pos_dev, st.idxRawKAt(mi), st.idxRawGAt(mi), st.idxCacheAt(mi), sg.rows, st.csa_max_blocks, c.index_compress_ratio, st.rope_base, c.index_k_norm_layernorm, c.index_weighted_pooling, c.index_k_norm_eps);
+            var r0: usize = 0;
+            while (r0 < sg.rows) : (r0 += b.csa_rows) {
+                const m = @min(b.csa_rows, sg.rows - r0);
+                var at = st.pos_dev;
+                if (r0 > 0) {
+                    try o.addI32(st.pos_dev, r0, b.at);
+                    at = b.at;
+                }
+                const row = r + r0;
+                const scored = @min(st.csa_max_blocks, @max((st.pos + r0 + m) / c.index_compress_ratio, o.csa_blks_fix));
+                if (scored > c.indexBudget()) {
+                    try o.csaScore(b.csa_q + row * idx_h * idx_d * 2, b.csa_w + row * idx_h * 2, st.idxCacheAt(mi), at, b.csa_scores, m, scored, c.index_n_heads, c.index_compress_ratio, c.indexBudget(), b.csa_max_blocks, st.csa_max_blocks);
+                }
+                try o.csaTopkExpand(b.csa_scores, at, b.csa_tokens, b.csa_counts, m, c.index_compress_ratio, c.indexBudget(), b.csa_max_blocks, b.csa_tok_w, st.csa_max_blocks);
+                try ops.attentionSparse(&o.m.ling, o.set(), o.s, b.qa + row * H * kw * 2, st.cacheAt(mi), at, b.csa_tokens, b.csa_counts, b.csa_tok_w, b.partials, b.ol + row * H * lw * 2, b.dummy, m, H, lw, b.nch, scale);
+            }
             continue;
         }
         var r0: usize = 0;
