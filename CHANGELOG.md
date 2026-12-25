@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- receipts: v0 turn-chained session receipt format, stdlib checker and host tests (#11756). Thanks to @bikepresentball.
+
 - fix(gguf): enforce CPU sliding window attention and require Qwen3 q_norm/k_norm (#11725).
 
 - perf(metal): lossless entropy-coded MXFP4 and FP8 weight decode kernel (#11735).
