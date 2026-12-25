@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fail when a link in the repository's Markdown names a local file or heading that does not exist."""
+"""Fail when a link in the repository's Markdown names a local file, pinned ref, or heading that does not exist."""
 from collections import Counter
 from functools import lru_cache
 from pathlib import Path, PurePosixPath
@@ -12,9 +12,17 @@ from urllib.parse import unquote
 
 # The changelog is history: an old entry keeps the links it shipped with
 SKIPPED = {"CHANGELOG.md"}
-REPO_MAIN = re.compile(r"https://(?:github\.com/ashhart/TensorFold/(?:blob|tree|raw)"
-                       r"|raw\.githubusercontent\.com/ashhart/TensorFold)/main/")
+REPO_MAIN = re.compile(
+    r"^https://(?:github\.com/ashhart/TensorFold/(?:blob|tree|raw)"
+    r"|raw\.githubusercontent\.com/ashhart/TensorFold)/main(?:/|(?=[?#]|$))"
+)
+REPO_REF = re.compile(
+    r"^https://(?:github\.com/ashhart/TensorFold/(?:blob|tree|raw)"
+    r"|raw\.githubusercontent\.com/ashhart/TensorFold)/([^/#?]+)(?:/([^#?]*))?(?:\?[^#]*)?(?:#(.*))?$"
+)
+SAFE_REF = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]*\Z")
 EXTERNAL = re.compile(r"[a-z][a-z0-9+.-]*:|//", re.I)
+LINE_FRAGMENT = re.compile(r"^L\d+(?:C\d+)?(?:-L\d+(?:C\d+)?)?\Z")
 FENCE = re.compile(r"[ \t>]*(?:(?:[-*+]|\d+[.)])[ \t]+)*(`{3,}(?=[^`]*$)|~{3,})")
 # A code span may wrap onto the next line, but not into another paragraph, list item, heading or table row
 NEXT_BLOCK = r"\n[ \t>]*(?:\n|[-*+][ \t]|\d+[.)][ \t]|#{1,6}[ \t]|\|)"
@@ -26,7 +34,9 @@ LINKS = (
     re.compile(r"<[a-z][^>]*?\s(?:href|src)\s*=\s*[\"']([^\"']+)", re.I),
 )
 HEADING = re.compile(r"^ {0,3}#{1,6}[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$", re.M)
-HEADING_MARKUP = re.compile(r"(`+)(.+?)\1|\[([^\]]*)\]\([^)]*\)|(?<!\w)(_+)(\S|\S.*?\S)\4(?!\w)|<[^>]+>")
+HEADING_MARKUP = re.compile(
+    r"(`+)(.+?)\1|\[([^\]]*)\]\([^)]*\)|\[([^\]]*)\]\[[^\]]*\]|(?<!\w)(_+)(\S|\S.*?\S)\5(?!\w)|<[^>]+>"
+)
 HTML_ID = re.compile(r"<[a-z][^>]*?\s(?:id|name)\s*=\s*[\"']([^\"']+)", re.I)
 
 
@@ -60,7 +70,7 @@ def links(text):
 
 def slug(heading):
     """GitHub's anchor for a heading: letters, marks, digits, _ and - are kept, and each space is a hyphen."""
-    plain = HEADING_MARKUP.sub(lambda markup: markup[2] or markup[3] or markup[5] or "", heading).lower()
+    plain = HEADING_MARKUP.sub(lambda m: m[2] or m[3] or m[4] or m[6] or "", heading).lower()
     kinds = ((char, unicodedata.category(char)) for char in plain)
     kept = (char for char, kind in kinds if char in " -" or kind in ("Nd", "Pc") or kind[0] in "LM")
     return "".join(kept).replace(" ", "-")
@@ -90,11 +100,63 @@ def destination(page, target):
     return posixpath.normpath(path), unquote(fragment)
 
 
+def valid_ref(ref):
+    """Return True when `ref` is a safe single-segment git ref without flags, revspecs, whitespace, or NUL."""
+    return bool(SAFE_REF.match(ref)) and ".." not in ref and not ref.endswith(".")
+
+
+def pinned_ref(target):
+    """Return (ref, subpath, fragment) for a non-main GitHub blob/tree/raw link to this repo, else None."""
+    match = REPO_REF.match(target)
+    if not match or match[1] == "main":
+        return None
+    ref = unquote(match[1])
+    raw_path = unquote(match[2] or "").strip("/")
+    subpath = raw_path if "\x00" in raw_path else (posixpath.normpath(raw_path) if raw_path else "")
+    return ref, subpath, unquote(match[3] or "")
+
+
 def listed(root, *options):
     """Return the paths `git ls-files` prints for `options`."""
     argv = ["git", "-C", str(root), "ls-files", "-z", *options]
     output = subprocess.run(argv, stdout=subprocess.PIPE, check=True).stdout
     return {name for name in output.decode("utf-8", "surrogateescape").split("\0") if name}
+
+
+def is_shallow(root):
+    """Return True when the checkout at `root` is a shallow git clone."""
+    proc = subprocess.run(["git", "-C", str(root), "rev-parse", "--is-shallow-repository"],
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    return proc.returncode == 0 and proc.stdout.strip() == "true"
+
+
+def check_pinned(page, line, target, ref, subpath, fragment, shallow, commit_ok, obj_type, ref_anchors):
+    """Validate a commit/tag-pinned GitHub link against local git objects and Markdown anchors."""
+    if target.endswith("#"):
+        return f"{page}:{line}: {target}: empty heading anchor"
+    if not valid_ref(ref):
+        return f"{page}:{line}: {target}: invalid pinned git ref {ref}"
+    if "\x00" in subpath:
+        return f"{page}:{line}: {target}: invalid null byte in pinned path"
+    if not commit_ok(ref):
+        if shallow:
+            return None
+        return f"{page}:{line}: {target}: pinned git ref {ref} is not in repository history"
+    kind = obj_type(ref, subpath) if subpath else "tree"
+    if kind is None:
+        return f"{page}:{line}: {target}: {subpath} not found at {ref}"
+    if not fragment:
+        return None
+    md_path = posixpath.normpath(posixpath.join(subpath, "README.md")) if kind == "tree" else subpath
+    if md_path.lower().endswith(".md"):
+        if obj_type(ref, md_path) != "blob":
+            loc = subpath or "repository root"
+            return f"{page}:{line}: {target}: {loc} at {ref} has no README.md for #{fragment}"
+        if fragment not in ref_anchors(ref, md_path):
+            return f"{page}:{line}: {target}: {md_path} at {ref} has no heading for #{fragment}"
+    elif not LINE_FRAGMENT.match(fragment):
+        return f"{page}:{line}: {target}: {subpath} at {ref} has no anchor for #{fragment}"
+    return None
 
 
 def check(root):
@@ -104,19 +166,59 @@ def check(root):
     texts = {name: (root / name).read_text(encoding="utf-8", errors="replace")
              for name in files if name.lower().endswith(".md")}
     page_anchors = lru_cache(maxsize=None)(lambda name: anchors(texts[name]))
+    shallow = is_shallow(root)
+
+    @lru_cache(maxsize=None)
+    def commit_ok(ref):
+        if not valid_ref(ref):
+            return False
+        return subprocess.run(["git", "-C", str(root), "cat-file", "-e", f"{ref}^{{commit}}"],
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+
+    @lru_cache(maxsize=None)
+    def obj_type(ref, subpath):
+        if not valid_ref(ref) or "\x00" in subpath:
+            return None
+        proc = subprocess.run(["git", "-C", str(root), "cat-file", "-t", f"{ref}:{subpath}"],
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        return proc.stdout.strip() if proc.returncode == 0 else None
+
+    @lru_cache(maxsize=None)
+    def ref_anchors(ref, md_path):
+        if not valid_ref(ref) or "\x00" in md_path:
+            return set()
+        proc = subprocess.run(["git", "-C", str(root), "cat-file", "blob", f"{ref}:{md_path}"],
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        return anchors(proc.stdout.decode("utf-8", errors="replace")) if proc.returncode == 0 else set()
+
     pages, problems, checked = sorted(texts.keys() - SKIPPED), [], 0
     for page in pages:
         for line, target in links(texts[page]):
+            pinned = pinned_ref(target)
+            if pinned is not None:
+                checked += 1
+                err = check_pinned(page, line, target, *pinned, shallow, commit_ok, obj_type, ref_anchors)
+                if err:
+                    problems.append(err)
+                continue
             found = destination(page, target)
             if found is None:
                 continue
             checked += 1
             path, fragment = found
-            shown = posixpath.join(path, "README.md") if path in folders else path
-            if path not in files and path not in folders:
+            shown = posixpath.normpath(posixpath.join(path, "README.md")) if path in folders else path
+            if target.endswith("#"):
+                problems.append(f"{page}:{line}: {target}: empty heading anchor")
+            elif path not in files and path not in folders:
                 problems.append(f"{page}:{line}: {target}: not in the repository (names are case-sensitive)")
-            elif fragment and shown in texts and fragment not in page_anchors(shown):
-                problems.append(f"{page}:{line}: {target}: {shown} has no heading for #{fragment}")
+            elif fragment:
+                if shown in texts:
+                    if fragment not in page_anchors(shown):
+                        problems.append(f"{page}:{line}: {target}: {shown} has no heading for #{fragment}")
+                elif path in folders:
+                    problems.append(f"{page}:{line}: {target}: {path} has no README.md for #{fragment}")
+                elif not LINE_FRAGMENT.match(fragment):
+                    problems.append(f"{page}:{line}: {target}: {path} has no anchor for #{fragment}")
     return problems, checked, len(pages)
 
 
