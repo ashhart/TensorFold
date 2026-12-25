@@ -1,7 +1,7 @@
 /** Runs in the page: uses its controls for what the check asks and posts what the page showed. */
 
 export const LANES = ['wasm', 'webgpu', 'native', 'relay']
-export const CHECKS = ['arithmetic', 'state', 'wasm', 'webgpu', 'relay']
+export const CHECKS = ['arithmetic', 'rows', 'state', 'wasm', 'webgpu', 'relay']
 
 const pause = () => new Promise((resolve) => setTimeout(resolve, 20))
 

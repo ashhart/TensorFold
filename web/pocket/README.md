@@ -43,8 +43,30 @@ It copies the tensors unchanged and replaces the chat template, so that the page
 | LOCAL ONLY | WebGPU and WebAssembly agree, but there was no native reply to the same prompt, live or recorded |
 | NO PARITY CLAIM | Nothing was compared |
 
-Before a WebGPU reply counts, the page compares 8,192 single operations with WebAssembly.
+Before a WebGPU reply counts, the page compares 8,192 single operations with WebAssembly,
+and rows of quantized matrices with the words that native's own functions gave for them.
 After it, the page compares every K/V value, the last logits and the last attention shares.
+
+## Quantized rows
+
+`wgsl/` holds the GPU kernels for quantized matrices and their check:
+
+| File | What it holds |
+| --- | --- |
+| `quant.wgsl` | The kernels. They use the doubles of `forward.wgsl`, so the two files are compiled as one |
+| `quant.js` | GGUF blocks repacked as native repacks them, and the same rows in JavaScript's doubles |
+| `rows_check.js` | 25 fixed cases: similar numbers, extreme ones, and sums that leave nothing but their rounding |
+| `native_rows.json` | The SHA-256 of native's words for each case |
+
+- **Q4, Q6 and Q8.** A row times `x` is the sum over its groups of `scale * sum(x * code) + bias * sum(x)`.
+  Each step rounds to a double, and the row's end rounds to FP32, as in `zig/src/core/gguf_dequant.zig`.
+  If the numbers of a group have similar exponents, no addition inside the group can round.
+  For 4-bit codes that means at most 20 apart, for 8-bit codes 16.
+  The shader then adds 64-bit integers, which is faster and gives the same bits.
+- **FP8.** A weight is its e4m3 code times the scale of its block of 128 rows and columns.
+  A double holds each weight and each product with `x` exactly, so only the additions round.
+  GGUF has no FP8 type, so the page checks these rows but no model here uses them.
+- A NaN counts as a NaN whatever its bits.
 
 ## Limits
 
