@@ -44,11 +44,30 @@ pub fn restoreWork(h: anytype) error{Busy}!void {
     };
 }
 
-/// Finish an owned work activity, release only at true idle, then give learned rows one idle turn.
+/// Whether any async or sync disk restore-point write or eviction spill is still pending or in flight.
+pub fn hasPendingDiskWrites(h: anytype) bool {
+    const T = @typeInfo(@TypeOf(h)).pointer.child;
+    if (comptime !@hasField(T, "cache")) return false;
+    const store = h.cache orelse return false;
+    const S = @typeInfo(@TypeOf(store)).pointer.child;
+    if (comptime @hasField(S, "disk")) if (store.disk) |r| {
+        const R = @typeInfo(@TypeOf(r)).pointer.child;
+        if (comptime @hasDecl(R, "hasPendingDiskWrites")) {
+            if (r.hasPendingDiskWrites()) return true;
+        } else if (@import("rows_write.zig").anyPending(r)) return true;
+    };
+    if (comptime @hasField(S, "imprint")) if (store.imprint) |im| {
+        if ((im.pendingWrite() catch return true) != null) return true;
+    };
+    return false;
+}
+
+/// Finish an owned work activity, give learned rows one idle turn, then release weights only at true idle.
 pub fn idleRows(h: anytype, activity: anytype) bool {
     activity.end();
+    if (@import("lane_host_rows.zig").idle(h)) return true;
     idle(h);
-    return @import("lane_host_rows.zig").idle(h);
+    return false;
 }
 
 /// Release only an entirely idle host; callers hold the host lock so submission cannot slip into this episode.
@@ -57,7 +76,7 @@ pub fn idle(h: anytype) void {
     if (h.closing.load(.acquire)) return;
     const work = h.queued.items.len != 0 or h.admitted.items.len != 0 or h.filling.items.len != 0 or @import("lane_host_end.zig").hasPendingCancels(h) or h.core.activeCount() != 0;
     const extra = h.scores.asks.items.len != 0 or h.mem_ops.asks.items.len != 0 or h.lesson_open or h.lessons.items.len != 0;
-    if (work or extra) return;
+    if (work or extra or hasPendingDiskWrites(h)) return;
     release.idle(release.ctx);
 }
 
