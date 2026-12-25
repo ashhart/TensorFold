@@ -1,4 +1,4 @@
-//! DFly2 on Metal. The scheduler supplies the target KV and retained indices for each draft layer.
+//! DFly2 and DFly2.1 on Metal. The scheduler supplies the target KV and retained indices for each draft layer.
 const std = @import("std");
 const mtl = @import("metal");
 const source = @import("kernel_sources");
@@ -13,6 +13,9 @@ const geom = @import("mla_weights.zig");
 const rope = @import("rope.zig");
 
 pub const Ref = common.Ref;
+
+/// Tokens a draft proposes at most: the verify window less its pending row.
+pub const most_drafts: u32 = 5;
 
 /// TF_HY4_DRAFT_BITS=4 or 8 quantizes DFly2's BF16 linears at load (MLX affine
 fn draftBits() !?u8 {
@@ -109,6 +112,13 @@ fn offset(x: Ref, words: usize) Ref {
 
 const Feed = struct { gate: Linear, up: Linear, down: Linear };
 
+/// Each of the first `slots` scales repeated over a [vocab] row.
+fn scaleRows(b: *common.Buffers, bytes: []const u8, slots: u32, vocab: u32) !mtl.Buffer {
+    const out = try b.alloc(@as(usize, slots) * vocab * 2);
+    for (0..slots) |i| @memset(out.slice(u16, @as(usize, slots) * vocab)[i * vocab ..][0..vocab], std.mem.readInt(u16, bytes[2 * i ..][0..2], .little));
+    return out;
+}
+
 pub const Block = struct {
     target_kv: u32,
     target_index: u32,
@@ -164,17 +174,21 @@ pub const Block = struct {
 pub const Draft = struct {
     own: common.Buffers,
     blocks: []Block,
+    /// The block's rows, and the row its first token is drafted from.
     width: u32,
+    first: u32,
     hidden: u32,
     epsilon: f32,
     anchor_norm: mtl.Buffer,
     hidden_norm: mtl.Buffer,
     fusion: Linear,
-    fusion_gate: mtl.Buffer,
+    fusion_gates: [3]?mtl.Buffer,
     final_norm: mtl.Buffer,
     correct_hidden: mtl.Buffer,
     correct_embed: mtl.Buffer,
     correction: Feed,
+    /// DFly2.1's rank-to-vocabulary projection, and each drafted token's scale as a [vocab] row for `fuse`.
+    logits: ?struct { out: Linear, scale: mtl.Buffer },
     fuse: mtl.Pipeline,
     residual: mtl.Pipeline,
 
@@ -191,16 +205,23 @@ pub const Draft = struct {
         defer lib.deinit();
         var fuse = try mtl.Pipeline.init(d, lib, "tf_hy4_draft_fuse", false);
         errdefer fuse.deinit();
+        const first: u32 = if (try cfg.drafter() == .dfly21) 0 else 1;
+        const count = @min(try cfg.draftTokens(), most_drafts);
+        var gates: [3]?mtl.Buffer = @splat(null);
+        for (&gates, w.fusion_gates) |*dst, gate| if (gate) |g| {
+            dst.* = try b.upload(g.bytes);
+        };
         var out: Draft = .{
             .own = undefined,
             .blocks = blocks,
-            .width = cfg.speculative_config.num_speculative_tokens + 1,
+            .width = count + first,
+            .first = first,
             .hidden = t.hidden_size,
             .epsilon = t.rms_norm_eps,
             .anchor_norm = try b.upload(w.anchor_norm.bytes),
             .hidden_norm = try b.upload(w.hidden_norm.bytes),
             .fusion = try Linear.upload(&b, w.fusion),
-            .fusion_gate = try b.upload(w.fusion_gate.bytes),
+            .fusion_gates = gates,
             .final_norm = try b.upload(w.norm.bytes),
             .correct_hidden = try b.upload(w.correction_hidden_norm.bytes),
             .correct_embed = try b.upload(w.correction_embedding_norm.bytes),
@@ -209,6 +230,7 @@ pub const Draft = struct {
                 .up = try Linear.upload(&b, w.correction.up),
                 .down = try Linear.upload(&b, w.correction.down),
             },
+            .logits = if (w.logits) |l| .{ .out = try Linear.upload(&b, l.out), .scale = try scaleRows(&b, l.scale.bytes, count, t.vocab_size) } else null,
             .fuse = fuse,
             .residual = try mtl.Pipeline.init(d, lib, "tf_hy4_draft_residual", false),
         };
@@ -221,6 +243,18 @@ pub const Draft = struct {
         self.residual.deinit();
         self.own.a.free(self.blocks);
         self.own.clear();
+    }
+
+    pub fn drafts(self: *const Draft) u32 {
+        return self.width - self.first;
+    }
+
+    /// x + gain * delta in place, over rows `every` widths apart.
+    fn blend(self: *const Draft, e: mtl.ComputeEncoder, x: Ref, delta: Ref, gain: Ref, width: u32, every: u32, rows: u32) void {
+        e.setPipeline(self.fuse);
+        for ([_]Ref{ x, delta, gain }, 0..) |r, i| e.setBuffer(r.buffer, r.offset, i);
+        e.setValue([2]u32{ width, every }, 3);
+        e.dispatchThreads(mtl.Size.of(width, rows, 1), mtl.Size.of(128, 1, 1));
     }
 
     fn norm(self: *const Draft, ops: dense_ops.Ops, e: mtl.ComputeEncoder, x: Ref, gain: mtl.Buffer, y: Ref, rows: u32, dim: u32, xs: u32, ys: u32) !void {
@@ -273,12 +307,9 @@ pub const Draft = struct {
         e.barrier();
         try self.fusion.run(&target.common, e, s.concat, s.delta, lanes);
         e.barrier();
-        e.setPipeline(self.fuse);
-        e.setBuffer(begin.buffer, begin.offset, 0);
-        e.setBuffer(s.delta.buffer, s.delta.offset, 1);
-        e.setBuffer(self.fusion_gate, 0, 2);
-        e.setValue([2]u32{ h, self.width }, 3);
-        e.dispatchThreads(mtl.Size.of(h, lanes, 1), mtl.Size.of(128, 1, 1));
+        for (self.fusion_gates, 0..) |gate, slot| if (gate) |g| if (slot < self.width) {
+            self.blend(e, offset(begin, slot * h), s.delta, reference(g), h, self.width, lanes);
+        };
         e.barrier();
         var x = begin;
         var y = s.streams[1];
@@ -341,9 +372,10 @@ pub const Draft = struct {
         self.add(e, s.after_attention, v.branch, y, rows, h);
     }
 
-    /// Apply the hidden correction at the chosen draft column with the previous proposal's token.
-    pub fn next(self: *const Draft, target: *const model.Model, e: mtl.ComputeEncoder, s: *const Frame, previous: Ref, column: u32) !Ref {
-        if (column == 0 or column >= self.width or s.lanes == 0) return error.BadHy4DraftColumn;
+    /// Logits of drafted token `index`, corrected (its hidden row, or in DFly2.1 the logits) by the token before it.
+    pub fn next(self: *const Draft, target: *const model.Model, e: mtl.ComputeEncoder, s: *const Frame, previous: Ref, index: u32) !Ref {
+        if (index >= self.drafts() or s.lanes == 0) return error.BadHy4DraftColumn;
+        const column = self.first + index;
         const ops = target.common.dense;
         const rows = s.lanes;
         const h = self.hidden;
@@ -355,6 +387,17 @@ pub const Draft = struct {
         e.barrier();
         try mlp(&target.common, e, self.correction, &s.common, s.concat, s.delta, rows);
         e.barrier();
+        if (self.logits) |l| {
+            // the readout takes rows side by side, and one lane's draft row is
+            if (rows != 1) return error.BadHy4DraftFrame;
+            const vocab = l.out.n;
+            const change = s.change orelse return error.ShortHy4Scratch;
+            try l.out.run(&target.common, e, s.delta, change, 1);
+            try target.readout(e, draft, s.logits, 1);
+            e.barrier();
+            self.blend(e, s.logits, change, offset(reference(l.scale), @as(usize, index) * vocab), vocab, 1, 1);
+            return s.logits;
+        }
         self.add(e, draft, s.delta, s.previous, rows, h * self.width);
         e.barrier();
         try target.readout(e, s.previous, s.logits, rows);
@@ -374,6 +417,8 @@ pub const Frame = struct {
     after_attention: Ref,
     previous: Ref,
     logits: Ref,
+    /// DFly2.1's change to the logits.
+    change: ?Ref,
 
     pub fn init(a: std.mem.Allocator, d: mtl.Device, target: *const model.Model, draft: *const Draft, lanes: u32, keys: u32) !Frame {
         if (lanes == 0 or draft.blocks.len == 0) return error.BadHy4DraftFrame;
@@ -405,6 +450,7 @@ pub const Frame = struct {
             .after_attention = try b.rows(rows, h),
             .previous = try b.rows(lanes, h),
             .logits = try b.rows(lanes, t.vocab_size),
+            .change = if (draft.logits != null) try b.rows(lanes, t.vocab_size) else null,
         };
         out.own = b;
         return out;

@@ -229,20 +229,30 @@ fn checkDraft(weights: anytype, model: config.Model) !void {
     const inner = model.dfly_intermediate_size orelse try std.math.mul(u32, h, 3);
     const root = "model.dfly_layers.";
     const fusion = root ++ "mtp_fusion.";
-    const correction = root ++ "hidden_correction.";
+    const correction = if (try model.drafter() == .dfly21) root ++ "logit_correction." else root ++ "hidden_correction.";
     try expect(weights, root, "final_norm.weight", "", .bf16, &.{h});
-    try expect(weights, root ++ "confidence_head.", "proj.weight", "", .bf16, &.{ 1, h });
+    const version = try model.drafter();
+    const rank = model.dfly_logit_correction_rank orelse 0;
+    const seen = if (model.dfly_confidence_head_with_lc) @as(usize, h) + rank else h;
+    try expect(weights, root ++ "confidence_head.", "proj.weight", "", .bf16, &.{ 1, seen });
     try expect(weights, root ++ "confidence_head.", "proj.bias", "", .bf16, &.{1});
     for ([_][]const u8{ "enorm.weight", "hnorm.weight", "gate" }) |name| {
         try expect(weights, fusion, name, "", .bf16, &.{h});
     }
     try expect(weights, fusion, "eh_proj.weight", "", .bf16, &.{ h, @as(usize, h) * 2 });
+    const wide = if (version == .dfly21) model.dfly_logit_correction_intermediate_size orelse h else h;
     for ([_][]const u8{ "embed_norm.weight", "hidden_norm.weight" }) |name| {
         try expect(weights, correction, name, "", .bf16, &.{h});
     }
-    try expect(weights, correction, "gate_proj.weight", "", .bf16, &.{ h, @as(usize, h) * 2 });
-    try expect(weights, correction, "up_proj.weight", "", .bf16, &.{ h, @as(usize, h) * 2 });
-    try expect(weights, correction, "down_proj.weight", "", .bf16, &.{ h, h });
+    try expect(weights, correction, "gate_proj.weight", "", .bf16, &.{ wide, @as(usize, h) * 2 });
+    try expect(weights, correction, "up_proj.weight", "", .bf16, &.{ wide, @as(usize, h) * 2 });
+    try expect(weights, correction, "down_proj.weight", "", .bf16, &.{ if (version == .dfly21) rank else h, wide });
+    if (version == .dfly21) {
+        try expect(weights, fusion, "gate1", "", .bf16, &.{h});
+        try expect(weights, fusion, "gate2", "", .bf16, &.{h});
+        try expect(weights, correction, "out_proj.weight", "", .bf16, &.{ t.vocab_size, rank });
+        try expect(weights, correction, "slot_scale", "", .bf16, &.{model.dfly_logit_correction_num_slots.?});
+    }
     for (model.dfly_target_kv_layers, 0..) |target_layer, draft_layer| {
         var prefix_buffer: [60]u8 = undefined;
         const layer = try std.fmt.bufPrint(&prefix_buffer, root ++ "{d}.", .{draft_layer});

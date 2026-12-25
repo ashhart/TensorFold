@@ -74,7 +74,7 @@ fn params(a: std.mem.Allocator) !m.Params {
     const cfg = try h.text(a);
     defer cfg.deinit();
     const t = cfg.value.text_config;
-    if (t.hidden_size != h.hidden or t.hc_mult != m.streams or cfg.value.speculative_config.num_speculative_tokens + 1 != h.window_rows) return error.BadHy4Fixture;
+    if (t.hidden_size != h.hidden or t.hc_mult != m.streams or (try cfg.value.draftTokens()) + 1 != h.window_rows) return error.BadHy4Fixture;
     return .{ .eps = t.rms_norm_eps, .gate_eps = t.hc_eps, .magnitude = t.hc_magnitude };
 }
 

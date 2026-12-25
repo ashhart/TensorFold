@@ -120,7 +120,7 @@ pub const Metal = struct {
         out.mask_token = out.model.host.config.value.dfly_mask_token_id;
         out.draft = try dfly.Draft.open(gpa, device, &out.model.host);
         errdefer out.draft.deinit();
-        if (out.draft.width > max_window) return error.Hy4DraftTooWide;
+        if (out.draft.drafts() >= max_window) return error.Hy4DraftTooWide;
         out.frame = try target.Frame.init(gpa, device, &out.model, prompt_rows, index.keys_a_row);
         errdefer out.frame.deinit();
         out.dframe = try dfly.Frame.init(gpa, device, &out.model, &out.draft, 1, draft_stride);
@@ -387,7 +387,7 @@ pub const Metal = struct {
             .mtp = true,
             .speculate = true,
             .speculate_early = false,
-            .drafts = self.draft.width - 1,
+            .drafts = self.draft.drafts(),
             .window_costs = &self.costs,
             .mtp_step_ms = self.draft_ms,
             .max_streams = 1,
