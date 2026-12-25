@@ -117,7 +117,7 @@ pub fn buildLayerDescs(gpa: std.mem.Allocator, kv: *const kv_mod.KvCache) ![]KvL
     return out;
 }
 
-/// Build GPU TreeParams from stream sampling state (aligned with lanes.gpu_rule.uniform24 Gumbel draw).
+/// Build GPU TreeParams from stream sampling state without Gumbel noise (target verification runs keyed draws).
 pub fn makeParams(pos0: u64, sampling: ?lanes.Sampling, max_nodes: usize) TreeParams {
     var pr: TreeParams = .{
         .pos0 = pos0,
@@ -126,7 +126,7 @@ pub fn makeParams(pos0: u64, sampling: ?lanes.Sampling, max_nodes: usize) TreePa
     if (sampling) |smp| if (smp.temperature > 0.0) {
         pr.seed = smp.seed;
         pr.inv_t = @floatCast(1.0 / @max(smp.temperature, 1e-6));
-        pr.noise_w = 0.7;
+        pr.noise_w = 0.0;
     };
     return pr;
 }
