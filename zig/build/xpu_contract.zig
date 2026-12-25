@@ -3,7 +3,7 @@ const std = @import("std");
 const kernel_contract = @import("kernel_contract.zig");
 
 /// `-Dxpu-contract=true`: tf-xpu-kernel-contract, the objects it reads, and the no-GPU audit.
-pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, ocloc: []const u8, device: []const u8, prebuilt: ?[]const u8, ngen_include: []const u8) *std.Build.Module {
+pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, ocloc: []const u8, device: []const u8, prebuilt: ?[]const u8, ngen_include: []const u8) void {
     const core = kernel_contract.module(b, target, optimize);
     const exe = b.addExecutable(.{ .name = "tf-xpu-kernel-contract", .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/xpu/contract_main.zig"),
@@ -55,13 +55,12 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     audit.addDirectoryArg(files.getDirectory());
     b.step("xpu-kernel-contract-limits", "Every registered XPU launch against the BMG card and its compiled images (no GPU)").dependOn(&audit.step);
     expNgen(b, files, ngen_include, device, false);
-    const images = runner(b, target, optimize, ocloc, device, prebuilt, ngen_include);
+    runner(b, target, optimize, ocloc, device, prebuilt, ngen_include);
     @import("xe2_dpas.zig").steps(b, target, optimize, ocloc, device);
-    return images;
 }
 
 /// The device runner: gates 1 to 4 and gate 5 live on a card, with the images linked in; `prebuilt` is -Dxpu-images.
-pub fn runner(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, ocloc: []const u8, device: []const u8, prebuilt: ?[]const u8, ngen_include: []const u8) *std.Build.Module {
+pub fn runner(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, ocloc: []const u8, device: []const u8, prebuilt: ?[]const u8, ngen_include: []const u8) void {
     const core = kernel_contract.module(b, target, optimize);
     const ze = b.createModule(.{ .root_source_file = b.path("zig/src/xpu/ze.zig"), .target = target, .optimize = optimize, .link_libc = true });
     const options = b.addOptions();
@@ -311,7 +310,6 @@ pub fn runner(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
     b.step("tf-xpu-contract-run", "Build the XPU kernel-contract runner: gates 1 to 4 and gate 5 live on a card").dependOn(&b.addInstallArtifact(exe, .{}).step);
     const run = b.addRunArtifact(exe);
     b.step("xpu-contract-run", "Run the XPU kernel contract on this card (tf-xpu-contract-run [--device N])").dependOn(&run.step);
-    return images;
 }
 
 pub fn tfq6Image(b: *std.Build, ocloc: []const u8, device: []const u8) std.Build.LazyPath {
@@ -540,7 +538,7 @@ fn expImagesSource(b: *std.Build, serving_only: bool) []const u8 {
     return text.items;
 }
 
-/// The engine's serving images, no audit controls or baselines: a source name, then the name the module exports it as.
+/// The engine's serving images, no controls or baselines: a source name, then the name the module exports.
 const serving_images = [_][2][]const u8{
     .{ "inkling2_attention", "inkling2" },
     .{ "inkling2_attention_tiny_sliding", "inkling2_attention_tiny_sliding" },
@@ -553,7 +551,7 @@ const serving_images = [_][2][]const u8{
     .{ "inkling2_dspark", "inkling2_dspark" },
 };
 
-/// The serving images as a module (`xpu_inkling2_images`), imported by the plain native build and the contract build.
+/// The serving images as a module (`xpu_inkling2_images`), for the plain native build and the contract build.
 pub fn serving(b: *std.Build, ocloc: []const u8, device: []const u8, ngen_include: []const u8) *std.Build.Module {
     const files = b.addWriteFiles();
     var text: std.ArrayList(u8) = .empty;

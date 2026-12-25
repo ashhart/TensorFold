@@ -52,7 +52,7 @@ pub fn Backend(comptime Dev: type, comptime Loaded: type) type {
             unpadded: u32, // the tokens a row can draw
             streams: u32 = 0, // slots for live streams, the rest keep prompt states (0: all)
             encoder: ?Encoder = null, // the image tower, when --vision is on
-            drafter: ?*Dsr = null, // the DSpark head, when --drafter is on: the forward then taps every row it runs
+            drafter: ?*Dsr = null, // the DSpark head with --drafter: the forward then taps every row it runs
         };
 
         /// A stream's place: its position, where its prompt fill stands, its window and the token the prompt drew.
@@ -64,7 +64,7 @@ pub fn Backend(comptime Dev: type, comptime Loaded: type) type {
             first_row: ?logrow.Row = null, // the prompt's last row, with `logprobs`
             first_raw: ?[]f32 = null, // the prompt's last capped logits row, kept under a grammar for first_masked
             rows: std.ArrayList(u32) = .empty,
-            pics: std.ArrayList(?Picture) = .empty, // the prompt's pictures, by index, encoded as a chunk reaches them
+            pics: std.ArrayList(?Picture) = .empty, // pictures by index, encoded as a chunk reaches them
         };
 
         gpa: std.mem.Allocator,
@@ -119,7 +119,7 @@ pub fn Backend(comptime Dev: type, comptime Loaded: type) type {
             return if (b.lane[i]) |*l| l else error.UnknownStream;
         }
 
-        /// Rows an entry writes, admitted before any state moves: real (unpadded) tokens ending within the context.
+        /// Rows an entry writes, admitted before any state moves: real (unpadded) tokens within the context.
         fn admit(b: *const Self, p0: usize, tokens: []const u32) !void {
             if (p0 > b.p.context or tokens.len > b.p.context - p0) return error.PastContext;
             for (tokens) |t| if (t >= b.p.unpadded) return error.TokenOutsideVocabulary;
@@ -161,7 +161,7 @@ pub fn Backend(comptime Dev: type, comptime Loaded: type) type {
             try d.absorb(slot, p0, n, @ptrFromInt(d.st.window(slot, 0)), dsp.win_rows);
         }
 
-        /// Frees host memory a queued copy writes once the stream has drained; a stream that will not drain keeps it.
+        /// Frees host memory a queued copy writes once the stream drains; a stream that will not drain keeps it.
         fn retire(b: *Self, buf: anytype) void {
             if (b.p.stream.drained()) return b.gpa.free(buf);
             std.log.warn("xpu: inkling2 stream did not drain: {d} bytes of host staging are kept", .{std.mem.sliceAsBytes(buf).len});
@@ -191,7 +191,7 @@ pub fn Backend(comptime Dev: type, comptime Loaded: type) type {
             return maskm.pick(b.gpa, logits, s.sampling, position, mask);
         }
 
-        /// Row `row` of the last call's capped logits (ink2_softcap's f32 rows, the greedy pick's), drawable tokens.
+        /// Row `row` of the last call's capped logits (ink2_softcap's f32 rows, the greedy pick's), drawable ids.
         fn cappedRow(b: *Self, row: u32, out: []f32) !void {
             try Dev.copy(b.p.stream, out.ptr, glue.at(b.p.x.capped, @as(usize, row) * b.p.unpadded * 4), 4 * out.len);
             try b.p.stream.synchronize();
@@ -253,7 +253,7 @@ pub fn Backend(comptime Dev: type, comptime Loaded: type) type {
             l.pics = .empty;
         }
 
-        /// The pictures' rows inside prompt positions [start, end), as rows of that chunk (encoded on first reach).
+        /// The pictures' rows in prompt positions [start, end), as rows of that chunk (encoded on first reach).
         fn pictures(b: *Self, s: *const lanes.Stream, l: *Lane, start: usize, end: usize, out: *std.ArrayList(fwd.ImageRows)) !void {
             for (s.images, 0..) |im, i| {
                 const from = @max(start, im.at);
@@ -357,7 +357,7 @@ pub fn Backend(comptime Dev: type, comptime Loaded: type) type {
             return b.handle(try b.draw(s, 0, best[0], position, &.{}));
         }
 
-        /// One forward over `streams` windows of `rows` tokens on empty slots, as a verify runs it: the load timing.
+        /// One forward over `streams` windows of `rows` tokens on empty slots, as a verify runs it (load timing).
         pub fn probe(b: *Self, rows: u32, streams: u32) !void {
             if (rows == 0 or rows > window_rows or streams == 0 or streams > 16 or rows * streams > round_rows) return error.WindowTooWide;
             var chains: [16]fwd.Chain = undefined;
@@ -444,7 +444,7 @@ pub fn Backend(comptime Dev: type, comptime Loaded: type) type {
             return self(ptr).scoreIds(ids, wanted, logits, mass);
         }
 
-        /// A packed decision: each branch scored after the trunk, its labels' logits packed in `logits` by `counts`.
+        /// Packed decision: each branch scored after the trunk, its labels' logits packed in `logits` by `counts`.
         fn decide(ptr: *anyopaque, trunk: []const u32, branches: []const []const u32, counts: []const usize, labels: []const u32, logits: []f64, problem: *[]const u8) anyerror!void {
             const b = self(ptr);
             logrow.checkDecision(trunk, branches, counts, labels, logits, b.p.context, b.p.unpadded) catch |err| {

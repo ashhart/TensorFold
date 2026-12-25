@@ -270,7 +270,7 @@ fn generated(rg: *const Rig, ids: []const u32, at: u32) !Generated {
     return .{ .pixels = pixels, .gh = gh, .gw = gw, .prompt = prompt };
 }
 
-/// The tower's rows on a reference picture equal what the X7 runner saved for it (device_proj_out.bf16), bit for bit.
+/// The tower's rows on a reference picture equal what the X7 runner saved (device_proj_out.bf16), bit for bit.
 fn towerMatchesRunner(rg: *const Rig, io: std.Io, dir: []const u8) !void {
     const cwd = std.Io.Dir.cwd();
     const rgb_path = try std.fmt.allocPrint(rg.gpa, "{s}/rgb.npy", .{dir});
@@ -399,7 +399,7 @@ const Stop = struct {
     }
 };
 
-/// Two pictures in one prompt = the driver; a failed or cancelled prefill after the first frees it, and retries match.
+/// Two pictures in one prompt = the driver; a failed or cancelled prefill after the first frees it; retries match.
 fn pictureFaults(rg: *const Rig, ids: []const u32) !void {
     const g = try generated(rg, ids, 20);
     defer rg.gpa.free(g.pixels);

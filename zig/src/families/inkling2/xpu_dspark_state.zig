@@ -73,7 +73,7 @@ pub fn State(comptime Dev: type) type {
             return Dev.addr(s.mem[s.frnnIndex()]) + @as(u64, slot) * s.g.hidden * 2;
         }
 
-        /// Tap `tap` of window row 0 of `slot`; row r is `r * hidden * 2` on (the taps are planes of `win_rows` rows).
+        /// Tap `tap` of window row 0 of `slot`; row r is `r * hidden * 2` on (taps are planes of `win_rows` rows).
         pub fn window(s: *const Self, slot: u32, tap: u32) u64 {
             const plane = @as(u64, dsp.win_rows) * s.g.hidden * 2;
             return Dev.addr(s.mem[s.winIndex()]) + (@as(u64, slot) * dsp.taps + tap) * plane;
@@ -92,7 +92,7 @@ pub fn State(comptime Dev: type) type {
             s.win_n[slot] = n;
         }
 
-        /// `from` at `at` onto `to` (a kept prompt state and back): the rings' live keys and f_rnn; returns the copies.
+        /// `from` at `at` onto `to` (kept state and back): the rings' live keys and f_rnn; returns its copy count.
         pub fn copy(s: *Self, from: u32, to: u32, at: u32) !u32 {
             if (from >= s.nslots or to >= s.nslots or from == to) return error.Inkling2DrafterState;
             if (s.end[from] != at) return error.DSparkSnapshotGeometry;

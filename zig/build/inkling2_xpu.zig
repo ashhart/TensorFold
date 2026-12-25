@@ -6,7 +6,7 @@ pub fn module(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
     return b.createModule(.{ .root_source_file = b.path("zig/src/families/inkling2/xpu.zig"), .target = target, .optimize = optimize, .link_libc = true });
 }
 
-/// The server build's forward: its core, the xpu package, lanes and the card's images (built with the DPAS engines).
+/// The server build's forward: its core, the xpu package, lanes and the card's images (with the DPAS engines).
 pub fn engine(mod: *std.Build.Module, core: *std.Build.Module, xpu: *std.Build.Module, lanes: *std.Build.Module, images: *std.Build.Module) void {
     mod.addImport("core", core);
     mod.addImport("lanes", lanes);
