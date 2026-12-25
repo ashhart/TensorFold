@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CLI: add `tensorfold prove` (`keygen`, `sign`, `verify`) Ed25519 parity receipts over verify seals and saturating diff totals (#11818).
+
 - KV Fork & GLM: fix lookahead prefix fork pinning (`400 kv_fork_mismatch`) and report exact GLM held pool pages (#11816).
 
 - Docs: align `docs/releases/1.4.10.md`, `docs/agent-hibernation.md`, and `docs/session-receipts.md` with `v1.4.10` runtime scope (#11824).
