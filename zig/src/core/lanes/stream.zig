@@ -249,6 +249,7 @@ pub const Stream = struct {
     gpu_seconds: ?f64 = null, // a timed backend's passes this stream ran in; null: untimed
     paused: bool = false,
     depth: ?State = null,
+    entropy_gov: ?@import("entropy_depth.zig").Governor = null,
     adjusted_estimates: u64 = 0, // depth forecasts of round states already dropped (adjustedEstimates adds live)
     mode: ?Mode = null,
     next: ?Held = null,
@@ -328,6 +329,13 @@ pub const Stream = struct {
         s.dropRoundState(gpa);
     }
 
+    /// Feed a target concentration signal directly into this stream's entropy draft-depth governor.
+    pub fn observeEntropy(s: *Stream, sig: @import("entropy_depth.zig").Signal) u32 {
+        const ed = @import("entropy_depth.zig");
+        if (s.entropy_gov == null) s.entropy_gov = ed.Governor.init(1, 8, 2, .{});
+        return s.entropy_gov.?.observe(sig);
+    }
+
     /// #8034: TF_ADAPTIVE_DEPTH's adjusted depth estimates over the stream's life, its dropped round states' too.
     pub fn adjustedEstimates(s: *const Stream) u64 {
         return s.adjusted_estimates + if (s.depth) |d| d.adjusted else 0;
@@ -339,6 +347,7 @@ pub const Stream = struct {
         if (s.depth) |*d| d.deinit(gpa);
         s.dropHeld(gpa);
         s.depth = null;
+        if (s.entropy_gov) |*g| g.reset();
         s.mode = null;
         s.inflight = null;
         s.served = null;
