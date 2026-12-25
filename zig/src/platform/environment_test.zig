@@ -578,7 +578,7 @@ test "environment: the Qwen CUDA anchor and inline switches are exactly 0 or 1 a
 }
 
 test "environment: small-row Metal opt-ins refuse blanks by name and preserve unset/0/1" {
-    for ([_][:0]const u8{ "TF_WO_SPLIT", "TF_QWEN4_EXPERT_BLOCKS" }) |name| {
+    for ([_][:0]const u8{"TF_WO_SPLIT"}) |name| {
         try t.expect(!try e.value(bool, name, null, false));
         try t.expect(!try e.value(bool, name, "0", false));
         try t.expect(try e.value(bool, name, "1", false));

@@ -25,7 +25,7 @@ pub fn scratch(hidden: usize, inter: usize, rows: usize, active: bool) usize {
     return sizes[0] + sizes[1] + sizes[2];
 }
 
-/// TF_QWEN4_EXPERT_BLOCKS_CHECK's snapshot and counts: allocated on every chip when it and the switch are on.
+/// TF_QWEN4_EXPERT_BLOCKS_CHECK's snapshot and counts: allocated when it and the switch are on.
 pub fn checkScratch(on: bool, check: bool) usize {
     return if (on and check) @import("metal_tfq6_check.zig").scratch_bytes else 0;
 }

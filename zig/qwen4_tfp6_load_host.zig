@@ -47,7 +47,7 @@ const M = struct {
     pub const CompileOptions = struct {
         language: usize = 0,
         pub fn mlx() @This() {
-            return .{};
+            return .{ .language = types.languageVersion(4, 0) };
         }
     };
     pub const Library = struct {
@@ -232,6 +232,10 @@ test "Qwen4 TFP6 load: real settings reach the owner and only empty projection g
                 defer r.deinit();
                 var backend: Backend = .{ .device = .{ .inner = r.device(), .id = @ptrCast(&r), .tensor_units = tensor_units }, .queue = .{ .id = @ptrCast(&r) } };
                 var gpu = .{ .c = &c, .backend = &backend };
+                if (expert_blocks and !tensor_units) {
+                    try t.expectError(error.InvalidEnvironment, Ex.load(t.allocator, t.io, dir, &gpu, rows, 1 << 24, &problem));
+                    continue;
+                }
                 var ex = try Ex.load(t.allocator, t.io, dir, &gpu, rows, 1 << 24, &problem);
                 defer ex.deinit();
                 const expected = index == 2 and !expert_blocks;

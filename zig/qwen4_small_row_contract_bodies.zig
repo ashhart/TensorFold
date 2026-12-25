@@ -14,7 +14,7 @@ export fn qwen4SmallRowContractBodies(raw: *anyopaque) usize {
     defer suite.destroy();
     const text = split.text(a) catch return 0;
     defer a.free(text);
-    var kernels = split.Kernels.loadWithOptions(device, text, true, .{ .split = true }) catch return 0;
+    var kernels = split.Kernels.loadWithOptions(device, text, true, .{ .wo = .{ .split = true } }) catch return 0;
     defer kernels.deinit();
     var cases: [split.count]split.Case = undefined;
     const count = split.collect(a, device, queue, &kernels, &cases, &out, null) catch return 0;
