@@ -149,6 +149,7 @@ pub const Served = struct {
         var cal = try calib_env.load(gpa, io, knobs, want, 64);
         defer if (cal.path) |p| gpa.free(p);
         if (cal.source == .default) if (backend.default_costs) |def_fn| {
+            errdefer cal.costs.deinit(gpa);
             const alt = try def_fn(gpa, 64);
             cal.costs.deinit(gpa);
             cal.costs = alt;

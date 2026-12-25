@@ -41,6 +41,7 @@ test "EXL3 fast decode default is on and 0 opts out" {
 }
 
 test "exl3 lane: small-row ozaki loads independently of prefill_tensorops while CRT stays null" {
+    if (@import("builtin").os.tag != .macos) return error.SkipZigTest;
     const device = mtl.Device.init() catch return error.SkipZigTest;
     defer device.deinit();
     for ([_]lane.Mode{ .twosum, .turbo }) |mode| {
