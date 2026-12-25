@@ -159,6 +159,7 @@ pub fn build(b: *std.Build) void {
     const draft_ids = b.createModule(.{ .root_source_file = ids_files.add("draft_ids.zig", "pub const text = @embedFile(\"draft_ids.txt\");\n") });
     const test_step = b.step("test", "Unit tests (macOS includes available Metal device checks)");
     @import("zig/build/moe_hetero_host.zig").steps(b, test_step, selected_optimize orelse .Debug);
+    @import("zig/build/entropy_load_host.zig").steps(b, test_step);
     @import("zig/build/fluid_channel_host.zig").steps(b, test_step);
     @import("zig/build/boot_diet.zig").tests(b, test_step, selected_optimize orelse .debug);
     @import("zig/build/ue8m0_codec_host.zig").steps(b, test_step, if (b.user_input_options.contains("optimize")) optimize else .Debug);
@@ -349,6 +350,7 @@ pub fn build(b: *std.Build) void {
         admission_mods.sources.addImport("nemotron_packed_metallib", embedded(b, admission_empty, "nemotron_packed.metallib"));
         @import("zig/build/residency_host.zig").compileTarget(b, admission_target, admission_mods.metal, admission_mods.engine, admission_mods.lanes, build_options_module);
         @import("zig/build/muse_glimmer_q4k_host.zig").compileMetal(b, admission_target, admission_mods.metal, admission_mods.engine, admission_mods.lanes);
+        @import("zig/build/entropy_load_host.zig").compileMetal(b, admission_target, admission_mods.engine);
         @import("zig/build/minimax_forward_host.zig").metalBinding(b, admission_target, admission_mods.engine, test_step);
     }
     if (b.graph.host.result.os.tag != .macos) @import("zig/build/persistence_host.zig").steps(b, draft_ids);

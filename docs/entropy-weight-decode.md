@@ -5,9 +5,11 @@
 right where it multiplies them, so the GPU reads only the smaller stream from memory. The kernels do the plain
 kernels' operations in the plain kernels' order, so a row's sums keep their bits.
 
-**Status.** No model loads or runs these kernels yet, and they have not been compiled or timed on a Mac. The sizes
-below are exact. They bound the gain: a row product limited by memory bandwidth can cover at most 1.07 to 1.20 times
-as many weights a byte read, and only if decoding keeps up with memory. Measure that before wiring a family to it.
+**Status.** Every model loads coded tensors: the shared loaders decode them back to the checkpoint's own bytes
+(see [Loading](#loading)), so the plain kernels run on them unchanged. No family runs the kernels below yet, and they
+have not been compiled or timed on a Mac. The sizes below are exact. They bound the gain: a row product limited by
+memory bandwidth can cover at most 1.07 to 1.20 times as many weights a byte read, and only if decoding keeps up with
+memory. Measure that before wiring a family's projections to them.
 
 **Cost.** Counted in the kernels' sources for one activation row, a coded FP8 row takes 1.6 times the plain kernel's
 operations a weight, and a coded MXFP4 row 1.2 times Kimi K3's or 2.0 times DeepSeek V4.1's. So coding can only gain
@@ -39,6 +41,38 @@ Revisions: `deepseek-ai/DeepSeek-V4.1-Flash` at `314113f8a7da`, `Qwen/Qwen3-4B-I
 ```bash
 python3 tools/zig/entropy_weight_sizes.py model.safetensors TENSOR [--rows N] [--chains C]
 ```
+
+## Loading
+
+A coded tensor stays in its safetensors shard as four or five tensors beside the ones left plain. For the codes'
+tensor `NAME` they are:
+
+| Tensor | Holds |
+| --- | --- |
+| `NAME.ewd.meta` | U32 [32]: `TFEW`, version 1, the kind, the coder's shape, the plain tensors' dtypes and dims, and the SHA-256 of the plain bytes (codes, then MXFP4's scales) |
+| `NAME.ewd.words` | U32: every strip's stream, then 32 zero words |
+| `NAME.ewd.starts` | U32 [strips + 1]: where each strip starts, and where the last one ends |
+| `NAME.ewd.table` | U32 [512] for MXFP4, [1024] for FP8 |
+| `NAME.ewd.scales` | MXFP4 only, U8: the name of the scales tensor the group codes too |
+
+There is no switch. `core/checkpoint.zig` (`Checkpoint`, mapped, lazy or bound) and `core/checkpoint_metal.zig` find
+every group when a shard opens, through `core/checkpoint_entropy.zig` and `core/checkpoint_metal_entropy.zig`. Both
+answer `NAME` and the scales' name with the plain dtype, shape and bytes, so a family's loader is unchanged. The
+`Checkpoint` decodes a group on its first `get` and keeps it until it closes, as long as a mapped tensor lives. The
+Metal checkpoint decodes it while the shard loads, into a shared buffer of its own, and drops the group's parts.
+
+Decoding is checked before any byte is served, and every failure names the tensor and stops the load:
+
+- the header: magic, version, kind, the coder's shape, and dims that hold exactly the bytes the shape codes;
+- the parts: present, U32 rows of the counts the shape needs, and an MXFP4 scales name that is a plain name;
+- the table: every entry a code of 1 to 8 bits (FP8: 10) with its value only in the bits the kernels place;
+- the starts: from 0, in order, the last strip ending 32 zero words before the end, and each stream ending at its strip;
+- the bytes: their SHA-256 equals the header's;
+- the names: a name stored plain as well as coded, or coded twice, is refused.
+
+A byte-range read (`readAt`, `locate`) of a coded tensor is refused by name, since its file holds no plain bytes.
+`entropy_weight_load.write` makes a group's tensors, and decodes them back and compares every byte before it gives
+them. On the host the loaders decode with the scalar `Coded.decode`, a cost paid once per load.
 
 ## The stream
 
@@ -73,6 +107,9 @@ length-limited prefix codes (package-merge), numbered by length and then by symb
 
 - `zig build test` covers the coder and its host decoder: round trips, streams equal to the Python reference's, damaged
   streams, refusals and failed allocations.
+- `zig build test-entropy-weight-load-host` runs the loaders in Debug and ReleaseSafe. Coded and plain checkpoints give
+  equal bytes, the shared FP8 reader and MXFP4 row products give equal bits, and damage to every part is refused. The
+  Metal checkpoint loader runs on host memory buffers.
 - `python3 -m unittest entropy_weight_sizes_test` in `tools/zig` checks the size tool against the same streams.
 - `tf-kernel-contract --only "core ewd"` on a Mac runs the four kernels through the gates of the
   [kernel contract](kernel-contract.md), and ten planted faults that must fail them.
