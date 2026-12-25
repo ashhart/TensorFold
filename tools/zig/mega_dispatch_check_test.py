@@ -46,9 +46,10 @@ class MegaDispatchCheckTest(unittest.TestCase):
                     self.assertTrue(self.problems(sources={w.path: text[:line] + "//" + text[line:]}))
 
     def test_a_stop_that_leaves_a_program_or_joins_it_is_noticed(self):
+        walked = {(w.family, part) for w in check.WALKS for part in (w.blocks if w.tail == ("-",) else ("open", *w.blocks))}
         for family, program in self.programs.items():
             for part, stops in program.items():
-                if part == "close":
+                if (family, part) not in walked:
                     continue
                 for i in range(len(stops)):
                     for change in (stops[:i] + stops[i + 1:], stops[:i] + ["mask"] + stops[i:]):
