@@ -291,11 +291,11 @@ pub fn Ops(comptime G: type) type {
                         return h;
                     }
                     // The slot is the unfused hcNorm output's; one overlapping a live input keeps two launches.
-                    if (comptime @hasDecl(G, "promptBranchNorm")) if (next_b == .mlp and o.gpu.canPromptBranchNorm()) {
+                    if (comptime @hasDecl(G, "promptBranchNorm")) if (o.gpu.canPromptBranchNorm()) {
                         try o.scratch.rewind(o.layer_mark);
                         const out = try o.take(h.rows, h.width);
                         if (apart(out, branch) and apart(out, injection)) {
-                            try o.gpu.promptBranchNorm(h, branch, injection, o.hc(next_layer, .mlp).norm, out, o.model.c.eps);
+                            try o.gpu.promptBranchNorm(h, branch, injection, o.hc(next_layer, next_b).norm, out, o.model.c.eps);
                             o.pre_normed = true;
                             o.prompt_normed = out;
                             return h;
@@ -549,7 +549,8 @@ pub fn Ops(comptime G: type) type {
             const live = o.hidden orelse return error.Qwen4ResidualMissing;
             if (h.offset != live.offset or h.width != live.width or h.rows != live.rows) return error.Qwen4ResidualMoved;
             o.ane = null;
-            try o.scratch.rewind(o.layer_mark);
+            // A queued attention or readout norm stays live across this rewind, as the unfused output would.
+            try o.scratch.rewind(if (o.prompt_normed) |t| t.offset + t.allocation_bytes else o.layer_mark);
             o.finished += 1;
             // Periodic commits overlap later layer encoding; streaming EXL3 flushes per layer.
             if (comptime @hasDecl(G, "flush_every")) if (!((comptime @hasDecl(G, "isStreamingExl3")) and o.gpu.isStreamingExl3()) and o.profile == null and o.finished % G.flush_every == 0) try o.gpu.flush();
