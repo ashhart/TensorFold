@@ -5,12 +5,13 @@ const cfg = @import("config.zig");
 const fixture = @import("engine_test.zig");
 const E = @import("engine.zig").Engine(fixture.G);
 const fitq_index_bytes = @sizeOf(@FieldType(@import("core").checkpoint.Checkpoint, "fitq"));
+const entropy_ptr_bytes = @sizeOf(@FieldType(@import("core").checkpoint.Checkpoint, "entropy"));
 const safetensors_file_bytes = @sizeOf(@import("core").safetensors.File);
 // File.filtered adds one aligned word to safetensors.File across Linux, macOS, and Windows.
 const file_filtered_bytes = @alignOf(@import("core").safetensors.File);
 // Engine holds Options twice (o and mapped_selection.?.options); unmapped fits in existing padding.
 const stream_opt_bytes = 2 * @sizeOf(@FieldType(@import("native_admission.zig").Options, "expert_cache_bytes"));
-const owner_extra_bytes = fitq_index_bytes + stream_opt_bytes;
+const owner_extra_bytes = fitq_index_bytes + entropy_ptr_bytes + stream_opt_bytes;
 // Single-pass Plan.read drops 5 redundant index/validate allocs (75->70); Windows safetensors.File is +16B.
 const main_record = if (@import("builtin").os.tag == .windows)
     "01cfc91b92d2c5ce6e30e4518cf2b0981b52808cbda508f20549b774199d9ec1"

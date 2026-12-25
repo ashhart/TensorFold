@@ -6,6 +6,7 @@ const st = @import("core").safetensors;
 const file_cache = @import("core").checkpoint_file_cache;
 const loadDirect = platform.environment.loadDirectMetal; // strict: unset or 0 keeps the cached reads
 const Bound = @import("core").checkpoint_identity.Bound;
+const entropy = @import("checkpoint_metal_entropy.zig");
 
 pub const DType = st.DType;
 
@@ -152,7 +153,10 @@ pub const Checkpoint = struct {
         }
         const bytes = limit - begin;
         self.selected_bytes += bytes;
-        if (later) |pick| return self.split(device, src, held, data_start, entries, prefix, pick);
+        if (later) |pick| {
+            try self.split(device, src, held, data_start, entries, prefix, pick);
+            return entropy.attach(self, device, prefix, entries.keys());
+        }
         const buffer = try device.buffer(@max(bytes, 16), mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked);
         var transferred = false;
         errdefer if (!transferred) buffer.deinit();
@@ -170,6 +174,7 @@ pub const Checkpoint = struct {
             if (slot.found_existing) return error.DuplicateTensor;
             slot.value_ptr.* = t;
         }
+        try entropy.attach(self, device, prefix, entries.keys());
     }
 
     /// The kept entries packed into one buffer, the `later` ones recorded for `read`; `held` once the file stays open.

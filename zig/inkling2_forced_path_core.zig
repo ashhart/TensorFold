@@ -2,6 +2,7 @@
 const portable = @import("src/core/root.zig");
 pub const safetensors = portable.safetensors;
 pub const checkpoint_file_cache = portable.checkpoint_file_cache;
+pub const entropy_weight_load = portable.entropy_weight_load;
 pub const checkpoint_host = portable.checkpoint_host;
 pub const Checkpoint = portable.Checkpoint;
 pub const exl3_load = portable.exl3_load;
