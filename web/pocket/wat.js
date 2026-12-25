@@ -14,7 +14,10 @@ const PLAIN = {
   'i64.reinterpret_f64': 0xbd, 'f64.reinterpret_i64': 0xbf,
 }
 
-const MEMORY = { 'f32.load': [0x2a, 2], 'f64.load': [0x2b, 3], 'f32.store': [0x38, 2], 'f64.store': [0x39, 3] }
+const MEMORY = {
+  'f32.load': [0x2a, 2], 'f64.load': [0x2b, 3], 'i32.load8_u': [0x2d, 0],
+  'f32.store': [0x38, 2], 'f64.store': [0x39, 3],
+}
 
 /** Reads S-expressions: a list is an array and an atom is its text. */
 function parse(source) {

@@ -368,6 +368,13 @@ fn put_row(row: u32, value: u32) {
   }
 }
 
+// f32(gate / (1 + exp(-gate)) * up)
+fn gated(gate_bits: u32, up_bits: u32) -> u32 {
+  let g = f64_from_f32(gate_bits);
+  let silu = f64_div(g, f64_add(ONE, f64_exp(vec2u(g.x, g.y ^ SIGN))));
+  return f32_from_f64(f64_mul(silu, f64_from_f32(up_bits)));
+}
+
 @compute @workgroup_size(64)
 fn embed(@builtin(global_invocation_id) id: vec3u) {
   if (id.x >= op.count) { return; }
@@ -383,10 +390,7 @@ fn project(@builtin(global_invocation_id) id: vec3u) {
 @compute @workgroup_size(64)
 fn gate(@builtin(global_invocation_id) id: vec3u) {
   if (id.x >= op.count) { return; }
-  let g = f64_from_f32(row_sum(op.weight + id.x * op.cols));
-  let up = f64_from_f32(row_sum(op.weight2 + id.x * op.cols));
-  let silu = f64_div(g, f64_add(ONE, f64_exp(vec2u(g.x, g.y ^ SIGN))));
-  state[op.dst + id.x] = f32_from_f64(f64_mul(silu, up));
+  state[op.dst + id.x] = gated(row_sum(op.weight + id.x * op.cols), row_sum(op.weight2 + id.x * op.cols));
 }
 
 @compute @workgroup_size(1)
