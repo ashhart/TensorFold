@@ -1,5 +1,4 @@
 //! Backend-neutral engine parts: checkpoint files, the CUDA draft-depth rule, the copy index, the tokenizer.
-pub const stall_timeout = @import("stall_timeout.zig");
 pub const bos_sink_guard = @import("bos_sink_guard/root.zig");
 pub const graph_tp = @import("graph_tp/root.zig");
 pub const draft_tree_budget = @import("draft_tree_budget/root.zig");
@@ -45,16 +44,13 @@ pub const exl3_ngram = @import("exl3_ngram.zig");
 pub const exlr8 = @import("exlr8.zig");
 pub const eaq_container = @import("eaq_container.zig");
 pub const digest_cache = @import("digest_cache.zig");
-pub const inflight_prefix = @import("inflight_prefix/root.zig");
 /// Opt-in host-RAM LRU of merged vision embeddings, content-keyed: see vision_embed_cache.zig.
 pub const vision_embed_cache = @import("vision_embed_cache.zig");
 pub const checkpoint_identity = @import("checkpoint_identity.zig");
 pub const disk_checkpoint_identity = @import("disk_checkpoint_identity.zig");
 pub const artifact_resolution = @import("artifact_resolution.zig");
-pub const deployment_fit = @import("deployment_fit.zig");
 pub const tier_residency = @import("tier_residency/root.zig");
 pub const low_memory_plan = @import("low_memory_plan.zig");
-pub const low_memory_plan_bridge = @import("low_memory_plan_bridge.zig");
 pub const fit_request = @import("fit_request.zig");
 pub const hetero_tp_plan = @import("hetero_tp_plan/root.zig");
 pub const parallel = @import("parallel.zig");
@@ -258,7 +254,6 @@ test {
     _ = @import("checkpoint_fitq.zig");
     _ = checkpoint_identity;
     _ = artifact_resolution;
-    _ = deployment_fit;
     _ = tier_residency;
     _ = low_memory_plan;
     _ = parallel;
