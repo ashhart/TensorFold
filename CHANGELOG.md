@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **WebGPU pocket browser engine & bit-exact native verify bridge** (#11751) — adds the browser-side WebGPU pocket engine demo and WebSocket verification bridge that checks `token_sha256` against local native TensorFold and lights the `BIT-EXACT` badge only on exact byte-for-byte parity.
+
 - core: pin cached prompts as copy-on-write forks for agent swarms (#11733).
 
 - core(suffix_drafter): add O(1) suffix-automaton repository-aware lossless copy drafter (#11721).
