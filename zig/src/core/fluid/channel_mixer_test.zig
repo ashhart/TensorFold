@@ -312,8 +312,9 @@ test "a row's terms add in slot order with the shared expert last, and a dense l
 
 /// The clamp `Act` replaces: fmin and fmax answer with the bound when the other operand is a NaN.
 fn swallowed(gate: f32, up: f32, limit: f32) f32 {
-    const g = if (gate < limit) gate else limit;
-    const u = if (!(up > -limit)) -limit else if (up < limit) up else limit;
+    // Branch on isNan first: AArch64 FMINNM propagates sNaN when lowering ordered float selects.
+    const g = if (std.math.isNan(gate)) limit else if (gate < limit) gate else limit;
+    const u = if (std.math.isNan(up)) -limit else if (!(up > -limit)) -limit else if (up < limit) up else limit;
     const plain: cm.Act = .{ .swiglu = .{} };
     return plain.apply(.bf16, cm.host, g, u);
 }
