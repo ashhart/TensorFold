@@ -29,13 +29,21 @@ pub const objc = struct {
 };
 pub const ResourceOptions = struct {
     pub const shared: usize = 0;
+    pub const private_untracked: usize = 0;
 };
 pub const CompileOptions = struct {
     pub fn mlx() @This() {
         return .{};
     }
 };
-pub const Size = struct { width: usize, height: usize = 1, depth: usize = 1 };
+pub const Size = struct {
+    width: usize,
+    height: usize = 1,
+    depth: usize = 1,
+    pub fn of(w: usize, h: usize, d: usize) @This() {
+        return .{ .width = w, .height = h, .depth = d };
+    }
+};
 pub const Device = struct {
     pub fn tensorUnits(_: @This()) bool {
         return false;
@@ -48,11 +56,31 @@ pub const Device = struct {
         state.live_buffers += 1;
         return .{ .data = data, .id = @intFromPtr(data.ptr) };
     }
+    pub fn queue(_: @This()) !Queue {
+        return error.RecordingDeviceHasNoQueue;
+    }
     pub fn name(_: @This()) [*:0]const u8 {
         return "recording";
     }
     pub fn generation(_: @This()) u32 {
         return 15;
+    }
+};
+/// No command runs here: a queue is refused, so load's GPU checks compile and can never pass.
+pub const Queue = struct {
+    pub fn commandBuffer(_: @This()) CommandBuffer {
+        return .{};
+    }
+    pub fn deinit(_: @This()) void {}
+};
+pub const CommandBuffer = struct {
+    pub fn compute(_: @This(), _: enum { serial, concurrent }) ComputeEncoder {
+        return .{};
+    }
+    pub fn commit(_: @This()) void {}
+    pub fn wait(_: @This()) void {}
+    pub fn status(_: @This()) enum { completed, @"error" } {
+        return .@"error";
     }
 };
 pub const Buffer = struct {
@@ -127,4 +155,5 @@ pub const ComputeEncoder = struct {
     pub fn dispatchGroups(_: @This(), _: Size, _: Size) void {}
     pub fn dispatchIndirect(_: @This(), _: Buffer, _: usize, _: Size) void {}
     pub fn barrier(_: @This()) void {}
+    pub fn end(_: @This()) void {}
 };
