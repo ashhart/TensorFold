@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **DeepSeek-V4.1 Metal:** add exact-rounded Ozaki-II EXL3 dense and shared projections across all row counts (#10907). Thanks to @EugeneClaw.
+
 - **Muse Glimmer:** add native `response_format` grammar wrapping and per-message logprob splitting (#11804).
 
 - **Core:** open checkpoints in a single pass over the safetensors index, eliminating 5 redundant allocations per open (#11801).
