@@ -227,6 +227,54 @@ export const STATS_SIZE = {abi.stats.size};
 """
 
 
+def swift(abi: Abi) -> str:
+    def kind(field: Field) -> str:
+        return "Bool" if field.flag else field.scalar.swift
+
+    def default(field: Field) -> str:
+        return f"        {_camel(field.name)}: {kind(field)} = {field.literal}"
+
+    def native(field: Field) -> str:
+        return f"        out.{field.name} = {_camel(field.name)}{' ? 1 : 0' if field.flag else ''}"
+
+    lines = "\n".join
+    options, stats = abi.options.shown, abi.stats.shown
+    return f"""\
+/// What the library's generate returns; `TensorfoldError.generate` carries one of these.
+public struct Code: RawRepresentable, Hashable, Sendable {{
+    public let rawValue: Int32
+    public init(rawValue: Int32) {{ self.rawValue = rawValue }}
+
+{lines(f"    public static let {_camel(name)} = Code(rawValue: {value})" for name, value in abi.codes.items())}
+}}
+
+/// How to generate; the defaults are TENSORFOLD_OPTIONS_DEFAULT.
+public struct Options: Equatable, Sendable {{
+{lines(f"    public var {_camel(field.name)}: {kind(field)}" for field in options)}
+
+    public init(
+{",{0}".format(chr(10)).join(map(default, options))}
+    ) {{
+{lines(f"        self.{_camel(field.name)} = {_camel(field.name)}" for field in options)}
+    }}
+
+    var native: TensorfoldOptions {{
+        var out = TensorfoldOptions()  // zeroed, so a field left out below is 0
+{lines(map(native, options))}
+        return out
+    }}
+}}
+
+public struct Stats: Equatable, Sendable {{
+{lines(f"    public let {_camel(field.name)}: {kind(field)}" for field in stats)}
+
+    init(_ native: TensorfoldStats) {{
+{lines(f"        {_camel(field.name)} = native.{field.name}" for field in stats)}
+    }}
+}}
+"""
+
+
 def c_check(abi: Abi) -> str:
     def spelled(type_: Type) -> str:
         """`const` sits left of the base, and right of every star whose pointer is itself pointed at as const."""
@@ -281,6 +329,7 @@ BINDINGS: dict = {
     "bindings/python/tensorfold_abi.py": ("#", python),
     "bindings/node/tensorfold.mjs": ("//", javascript),
     "bindings/rust/lib.rs": ("//", rust),
+    "bindings/swift/Sources/Tensorfold/Tensorfold.swift": ("//", swift),
 }
 
 

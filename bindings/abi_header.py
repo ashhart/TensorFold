@@ -14,16 +14,17 @@ class Scalar(NamedTuple):
     python: str
     rust: str
     javascript: str
+    swift: str
 
 
 SCALARS = {
-    "uint8_t": Scalar(1, "_U8", "u8", "u8"),
-    "uint32_t": Scalar(4, "_U32", "u32", "u32"),
-    "uint64_t": Scalar(8, "_U64", "u64", "u64"),
-    "int32_t": Scalar(4, "_I32", "i32", "i32"),
-    "size_t": Scalar(8, "_SIZE", "usize", "usize"),
-    "float": Scalar(4, "_F32", "f32", "f32"),
-    "double": Scalar(8, "_F64", "f64", "f64"),
+    "uint8_t": Scalar(1, "_U8", "u8", "u8", "UInt8"),
+    "uint32_t": Scalar(4, "_U32", "u32", "u32", "UInt32"),
+    "uint64_t": Scalar(8, "_U64", "u64", "u64", "UInt64"),
+    "int32_t": Scalar(4, "_I32", "i32", "i32", "Int32"),
+    "size_t": Scalar(8, "_SIZE", "usize", "usize", "Int"),
+    "float": Scalar(4, "_F32", "f32", "f32", "Float"),
+    "double": Scalar(8, "_F64", "f64", "f64", "Double"),
 }
 
 
