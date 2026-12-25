@@ -64,6 +64,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_EXL3_FAST_MOE128` | tool, test | other |
 | `TF_EXL3_METAL_SMALL_M` | release, tool, test | other |
 | `TF_EXL3_PDL` | release, tool, test | other |
+| `TF_EXL3_PREFILL_OZAKI` | tool, test | other |
 | `TF_EXL3_PREFILL_TENSOROPS` | tool, test | other |
 | `TF_EXL3_ROW_SPLIT_K` | tool, test | other |
 | `TF_EXPERIMENTAL` | release, tool, test | other |

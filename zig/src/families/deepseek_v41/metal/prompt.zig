@@ -156,19 +156,19 @@ pub const Prompt = struct {
 
     /// The whole prompt: positions [tail.end, hist.len) through the encoder, then the decoder's cone and the head.
     pub fn run(p: *Prompt, env: Env, slot: *const kv.Slot, tail: *Tail, hist: []const u32) !void {
-        p.prof = .{ .t0 = now() };
+        p.prof = pp.Prof.begin(pp.Prof.ozOf(env.p.x3));
         p.stage = null;
         const t0 = p.prof.t0;
         try p.encode(env, slot, tail, hist, @intCast(hist.len));
         const td = now();
         try p.finish(env, slot, tail);
         p.prof.dec_ns = now() - td;
-        p.report(env.c, hist.len, now() - t0);
+        p.report(env.c, pp.Prof.ozOf(env.p.x3), hist.len, now() - t0);
     }
 
     /// The prompt's profile and wall time on the log when TF_DSV41_PROMPT_PROF is set.
-    pub fn report(p: *const Prompt, c: *const Config, rows: usize, wall_ns: u64) void {
-        if (@import("sys").environment.Process.get(.{}, "TF_DSV41_PROMPT_PROF") != null) p.prof.report(c, rows, wall_ns);
+    pub fn report(p: *const Prompt, c: *const Config, oz_p: ?*const pipelines.exl3.x3_oz.Pipelines, rows: usize, wall_ns: u64) void {
+        if (@import("sys").environment.Process.get(.{}, "TF_DSV41_PROMPT_PROF") != null) p.prof.report(c, oz_p, rows, wall_ns);
     }
 
     /// The prepared next chunk is dropped if it was `tail`'s (that slot's prompt ended or restarts).

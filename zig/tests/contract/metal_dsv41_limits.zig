@@ -11,6 +11,7 @@ pub fn tensorOnly(name: []const u8) bool {
     return std.mem.startsWith(u8, name, "dsv41 xmma units ") or
         std.mem.startsWith(u8, name, "dsv41 exl3 tensorops ") or
         std.mem.startsWith(u8, name, "dsv41 exl3 exact units ") or
+        std.mem.startsWith(u8, name, "dsv41 exl3 ozaki dense ") or
         std.mem.startsWith(u8, name, "dsv41 attn nax ");
 }
 
@@ -141,6 +142,17 @@ pub fn launchOf(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch,
         const xd = tf.dsv41_metal.exl3_lane.exact_dense;
         if (std.mem.startsWith(u8, d.name, "dsv41 exl3 exact units ")) return .{ .decl = d, .function = fun, .here = xd.units_text, .pre_m5 = "" };
         return .{ .decl = d, .function = fun, .here = xd.walk_text, .pre_m5 = xd.walk_text };
+    }
+    if (std.mem.startsWith(u8, d.name, "dsv41 exl3 ozaki dense ")) {
+        if (!assemble) return @as(Launch, undefined);
+        const text = sources.core_exl3_rows ++ sources.core_exl3_tensorops_dense ++
+            sources.ozaki_int8 ++ sources.ozaki_int8_s8 ++ sources.ozaki_dense;
+        return .{ .decl = d, .function = fun, .here = text, .pre_m5 = "" };
+    }
+    if (std.mem.startsWith(u8, d.name, "dsv41 exl3 ozaki small ")) {
+        if (!assemble) return @as(Launch, undefined);
+        const text = sources.ozaki_int8 ++ sources.ozaki_small;
+        return .{ .decl = d, .function = fun, .here = text, .pre_m5 = text };
     }
     if (std.mem.startsWith(u8, d.name, "dsv41 exl3 fast decode ")) {
         if (!assemble) return @as(Launch, undefined);
