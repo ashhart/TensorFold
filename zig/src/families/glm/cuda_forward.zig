@@ -380,10 +380,14 @@ pub const Forward = struct {
         const stamp = prof_mod.span(f.prof, f.stream, .glue);
         defer stamp.end();
         const c = &r.w.config;
-        const layers = r.w.layers;
+        const l = r.w.layers[pieces_mod.layerOf(f, j)];
         try f.postRows(r, lo, hi, g, own);
-        if (site == .mixer) return f.preRows(r, layers[j].ffn_hc, layers[j].post_norm, lo, hi);
-        if (j + 1 < layers.len) return f.preRows(r, layers[j + 1].attn_hc, layers[j + 1].in_norm, lo, hi);
+        if (site == .mixer) return f.preRows(r, l.ffn_hc, l.post_norm, lo, hi);
+        if (c.loop.body > 0) try @import("cuda_loop.zig").passed(f, r, j, lo, hi);
+        if (j + 1 < pieces_mod.passes(f)) {
+            const next = r.w.layers[pieces_mod.layerOf(f, j + 1)];
+            return f.preRows(r, next.attn_hc, next.in_norm, lo, hi);
+        }
         try glue.streamMean(f.set(), f.stream, r.b.x + lo * c.hc * c.hidden * 2, r.b.hidden + lo * c.hidden * 2, hi - lo, c.hidden, c.hc);
     }
 
@@ -440,11 +444,11 @@ pub const Forward = struct {
         embed_stamp.end();
         if (f.prof) |p| p.mark(f.stream, .embed);
         var cut: [max_pieces][2]usize = undefined;
-        const pieces = if (c.loop.body > 0) 0 else if (f.pieces) |p| (if (f.ranks[0].b.prefill) ranges(R, p.count, &cut) else 0) else 0;
+        const pieces = if (f.pieces) |p| (if (f.ranks[0].b.prefill) ranges(R, p.count, &cut) else 0) else 0;
         // overlap.Overlap.begin: pieced with two pieces or more, and split takes a chunk of one piece too
         var taps_finished = false;
         if (pieces > 1 or (pieces == 1 and f.splits(R))) {
-            try f.pieced(f.pieces.?, R, cut[0..pieces]);
+            if (c.loop.body > 0) try @import("cuda_loop.zig").pieced(f, f.pieces.?, R, cut[0..pieces]) else try f.pieced(f.pieces.?, R, cut[0..pieces]);
             if (f.taps) |t| {
                 const p = f.pieces.?;
                 if (p.tap_overlap != null) {

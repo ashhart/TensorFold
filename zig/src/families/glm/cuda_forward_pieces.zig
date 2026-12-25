@@ -97,6 +97,17 @@ pub const Pieces = struct {
     }
 };
 
+/// Pass `j`'s stored layer: `j` itself, but for GLM-5.4, whose middle layers run twice.
+pub fn layerOf(f: *const Forward, j: usize) usize {
+    return f.ranks[0].w.config.loop.layerOf(@intCast(j));
+}
+
+/// The layer passes of a forward: the loaded layers, or GLM-5.4's unrolled loop over them.
+pub fn passes(f: *const Forward) usize {
+    const w = f.ranks[0].w;
+    return if (w.config.loop.body > 0 and w.layers.len == w.config.layers) w.config.loop.runs() else w.layers.len;
+}
+
 /// overlap.Overlap.partials: each piece filled on the main stream, exchanged on the second (gathered or split).
 pub fn exchangePieces(f: *const Forward, p: *const Pieces, j: usize, site: Site, cut: []const [2]usize) !void {
     defer prof.context(f.prof, j, null, if (site == .mixer) .mixer else .ffn);
@@ -106,7 +117,7 @@ pub fn exchangePieces(f: *const Forward, p: *const Pieces, j: usize, site: Site,
         const lo = piece[0];
         const n = piece[1] - lo;
         const split = f.splits(n);
-        for (f.ranks) |r| try f.fillRows(r, r.w.layers[j], site, lo, piece[1], if (split) r.b.part + lo * D * 4 else room(r, lo) + r.w.share.rank * n * D * 4);
+        for (f.ranks) |r| try f.fillRows(r, r.w.layers[layerOf(f, j)], site, lo, piece[1], if (split) r.b.part + lo * D * 4 else room(r, lo) + r.w.share.rank * n * D * 4);
         try p.filled[q].record(f.stream);
         var stamp = prof.span(f.prof, p.side, .wait_filled);
         try p.side.wait(p.filled[q]);
@@ -123,7 +134,7 @@ pub fn gluePieces(f: *const Forward, p: *const Pieces, j: usize, site: Site, cut
     defer prof.context(f.prof, j, null, if (site == .mixer) .mixer else .ffn);
     const world = f.ranks[0].w.share.world;
     const D = f.ranks[0].w.config.hidden;
-    const last = site == .ffn and j + 1 == f.ranks[0].w.layers.len;
+    const last = site == .ffn and j + 1 == passes(f);
     var sent: usize = 0;
     for (cut, 0..) |piece, q| {
         prof.context(f.prof, j, q, if (site == .mixer) .mixer else .ffn);
