@@ -259,13 +259,13 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 errdefer if (k.affine8_mod.handle != null) k.affine_n.deinit();
                 k.nvfp4 = try cuda.experts.Nvfp4Experts.load(d, @intCast(sms));
                 errdefer k.nvfp4.unload();
-                if (cap >= 80 and cuda.kernels.fp8_experts.len > 0) {
+                if (cuda.kernels.fp8_experts.len > 0) {
                     k.fp8 = try cuda.experts.Fp8Experts.load(d, @intCast(sms));
                 } else {
                     k.fp8 = .{ .mod = none_mod, .fns = @splat(@splat(none_fn)), .resident = @splat(@splat(0)) };
                 }
                 errdefer if (k.fp8.mod.handle != null) k.fp8.unload();
-                k.bf16 = if (cap >= 80 and flashnext_geom.isQwen4Moe(S) and cuda.kernels.experts_bf16.len > 0) try cuda.experts.Bf16Experts.load(d, @intCast(sms)) else null;
+                k.bf16 = if (flashnext_geom.isQwen4Moe(S) and cuda.kernels.experts_bf16.len > 0) try cuda.experts.Bf16Experts.load(d, @intCast(sms)) else null;
                 errdefer if (k.bf16) |*b| b.unload();
                 if (tile_mode != .off) k.expert_tile = try cuda.experts_tile.Tile.load(d, @intCast(sms), tile_mode);
                 errdefer if (k.expert_tile) |*tile| tile.unload();
