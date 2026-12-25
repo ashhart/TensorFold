@@ -28,6 +28,10 @@ optional:
 `tokens` is what no branch prefills again. A fork never prefills anything itself: send the prompt once as an ordinary
 request, then fork it with the same `messages`. Prompt images and audio are outside this contract for now.
 
+Some models' states also read the token after them (Flash Next, Nemotron). Their forks end early enough that this token
+is shared text too, so a branch may go on with any token. A history that ends exactly on a page edge may then have no
+state to fork, and gets `kv_fork_not_cached`: add a word to it, or accept a shorter state with `min_tokens`.
+
 ### `kv_fork_id` on `/v1/chat/completions` and `/v1/responses`
 
 The request's prompt must repeat every token the fork holds, under the same `cache_salt` and the same API key, and add
