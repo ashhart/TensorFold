@@ -388,7 +388,7 @@ const Loader = struct {
             x3 = if (c.exl3_mul1) try exl3.loadAs(L, i, count, d, c.moe_inter, cut, c.dsa, .mul1) else try exl3.load(L, i, count, d, c.moe_inter, cut, c.dsa);
         } else routed = try L.nvfp4Experts(i);
         const sh = L.w.share.shared;
-        const sw: []const formats.Format = if (i == c.layers) &.{ .bf16, .fp8_pb, .mxfp8 } else &.{ .bf16, .fp8_pb }; // MTP's MXFP8
+        const sw: []const formats.Format = &.{ .bf16, .fp8_pb, .mxfp8 };
         const gu_parts = [_]formats.Part{ .{ .rel = "mlp.shared_experts.gate_proj", .rows = .{ sh.lo, sh.hi } }, .{ .rel = "mlp.shared_experts.up_proj", .rows = .{ sh.lo, sh.hi } } };
         const gu = if (c.exl3_mul1) try mul1.pair(L, "layers.{d}.mlp.shared_experts.gate_proj", "layers.{d}.mlp.shared_experts.up_proj", .{i}, d, c.shared_inter, c.shared_inter) else try formats.cutProj(L, L.prefix, i, &gu_parts, sw, "layers.{d}.moe.shared.gu");
         const sd: projection.Proj = if (c.exl3_mul1) .{ .exl3 = try mul1.single(L, "layers.{d}.mlp.shared_experts.down_proj", .{i}, c.shared_inter, d) } else try formats.cutProj(L, L.prefix, i, &.{.{ .rel = "mlp.shared_experts.down_proj", .cols = .{ sh.lo, sh.hi } }}, sw, "layers.{d}.moe.shared.down");
@@ -567,6 +567,7 @@ test {
     _ = @import("cuda_proj.zig");
     _ = @import("cuda_fp8pb.zig");
     _ = @import("cuda_mxfp8.zig");
+    _ = @import("cuda_dsa_mxfp8_test.zig");
     _ = @import("cuda_dfloat11.zig");
     _ = @import("cuda_load_ahead.zig");
     _ = @import("cuda_load_pack.zig");
