@@ -380,7 +380,7 @@ pub fn metal(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
         "metal_dsv41_exl3_row.zig",         "metal_dsv41_exl3_prefill.zig",
         "metal_dsv41_exl3_rows.zig",        "metal_dsv41_x3.zig",
         "metal_dsv41_exl3_fast_decode.zig", "metal_dsv41_exl3_fast_decode_out.zig",
-        "metal_dsv41_exl3_exact.zig",
+        "metal_dsv41_exl3_exact.zig",       "metal_dsv41_exl3_round.zig",
     }) |file| {
         const root = b.createModule(.{ .root_source_file = b.path(b.fmt("zig/tests/contract/{s}", .{file})), .target = target, .optimize = optimize, .link_libc = true });
         for (exe.root_module.import_table.keys(), exe.root_module.import_table.values()) |name, m| root.addImport(name, m);

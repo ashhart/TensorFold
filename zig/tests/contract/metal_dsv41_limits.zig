@@ -11,6 +11,7 @@ pub fn tensorOnly(name: []const u8) bool {
     return std.mem.startsWith(u8, name, "dsv41 xmma units ") or
         std.mem.startsWith(u8, name, "dsv41 exl3 tensorops ") or
         std.mem.startsWith(u8, name, "dsv41 exl3 exact units ") or
+        std.mem.startsWith(u8, name, "dsv41 exl3 round units ") or
         std.mem.startsWith(u8, name, "dsv41 attn nax ");
 }
 
@@ -141,6 +142,12 @@ pub fn launchOf(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch,
         const xd = tf.dsv41_metal.exl3_lane.exact_dense;
         if (std.mem.startsWith(u8, d.name, "dsv41 exl3 exact units ")) return .{ .decl = d, .function = fun, .here = xd.units_text, .pre_m5 = "" };
         return .{ .decl = d, .function = fun, .here = xd.walk_text, .pre_m5 = xd.walk_text };
+    }
+    if (std.mem.startsWith(u8, d.name, "dsv41 exl3 round ")) {
+        if (!assemble) return @as(Launch, undefined);
+        const xr = tf.dsv41_metal.exl3_lane.round_dense;
+        if (std.mem.startsWith(u8, d.name, "dsv41 exl3 round units ")) return .{ .decl = d, .function = fun, .here = xr.units_text, .pre_m5 = "" };
+        return .{ .decl = d, .function = fun, .here = xr.wide_text, .pre_m5 = xr.wide_text };
     }
     if (std.mem.startsWith(u8, d.name, "dsv41 exl3 fast decode ")) {
         if (!assemble) return @as(Launch, undefined);

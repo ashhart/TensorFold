@@ -351,6 +351,21 @@ test "Metal launch map: the opt-in TF_DSV41_EXL3_EXACT launches are mapped, the 
     try std.testing.expectEqual(@as(usize, 11), count);
 }
 
+test "Metal launch map: the opt-in TF_DSV41_EXL3_ROUND launches are mapped, the tensor-unit ten M5-only" {
+    var count: usize = 0;
+    for (registry.all_metal) |d| {
+        if (!std.mem.startsWith(u8, d.name, "dsv41 exl3 round ")) continue;
+        count += 1;
+        try launches.requireMapped(d);
+        try std.testing.expectEqual(d.threads, d.reserved);
+        const units = std.mem.startsWith(u8, d.name, "dsv41 exl3 round units ");
+        try std.testing.expectEqual(!units, d.offline);
+        try std.testing.expectEqual(!units, launches.supported(.{ .units = false }, d));
+        try std.testing.expect(launches.supported(.{ .units = true }, d));
+    }
+    try std.testing.expectEqual(@as(usize, 11), count);
+}
+
 test "Metal launch map: DeepSeek-V4.1 NAX attention launches are M5-only and mapped" {
     var count: usize = 0;
     for (registry.all_metal) |d| {

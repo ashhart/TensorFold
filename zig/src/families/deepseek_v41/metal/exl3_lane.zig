@@ -13,6 +13,7 @@ const reglean = @import("exl3_reglean.zig");
 const glue = @import("glue.zig");
 const x3_dec = @import("exl3_decode_lane.zig");
 pub const exact_dense = @import("exl3_exact_dense.zig");
+pub const round_dense = @import("exl3_round_dense.zig");
 
 pub const Mode = x3_to.Mode;
 
@@ -45,6 +46,8 @@ pub const LoadOptions = struct {
     fast_decode: bool = true,
     /// TF_DSV41_EXL3_EXACT: decode's dense mcg sums on the tensor units in the default walk's bits (default off).
     exact: bool = false,
+    /// TF_DSV41_EXL3_ROUND: dense mcg sums on the tensor units, the exact sum rounded once (default off).
+    round: bool = false,
 };
 
 pub const Pipes = struct {
@@ -57,6 +60,8 @@ pub const Pipes = struct {
     fast_decode: ?x3_fd.Pipelines = null,
     /// the opt-in bit-exact tensor-unit lane with its copies and column norms; null leaves every launch as it was
     exact: ?exact_dense.Lane = null,
+    /// the opt-in exactly rounded lane with its copies; null leaves every launch as it was
+    round: ?round_dense.Lane = null,
 
     pub fn load(device: mtl.Device) !Pipes {
         return loadWith(device, .{});
@@ -109,11 +114,15 @@ pub const Pipes = struct {
             };
         }
         errdefer if (fd) |*q| q.deinit();
+        // one sum cannot be both the default's bits and the exact sum rounded once: with both set, neither loads
+        if (opts.exact and opts.round) return error.Exl3ExactWithRound;
         const xl: ?exact_dense.Lane = if (opts.exact) try exact_dense.Lane.load(device, &rows) else null;
-        return .{ .proj = rows, .gate_up = pair, .experts = ex_p, .fast = fp, .tensorops = to, .tensorops_moe = tom, .fast_decode = fd, .exact = xl };
+        const rl: ?round_dense.Lane = if (opts.round) try round_dense.Lane.load(device) else null;
+        return .{ .proj = rows, .gate_up = pair, .experts = ex_p, .fast = fp, .tensorops = to, .tensorops_moe = tom, .fast_decode = fd, .exact = xl, .round = rl };
     }
 
     pub fn deinit(p: *Pipes) void {
+        if (p.round) |*l| l.deinit();
         if (p.exact) |*l| l.deinit();
         if (p.fast) |*fp| fp.deinit();
         if (p.tensorops_moe) |*tp| tp.deinit();
@@ -205,7 +214,7 @@ fn at(r: Ref, bytes: usize) Ref {
 }
 
 /// Rows per launch that fit the scratch: the request, capped at 256 normally and 16 for the wide vocab head.
-fn chunkRows(k: usize, n: usize, rows: u32, scratch_bytes: usize) !u32 {
+pub fn chunkRows(k: usize, n: usize, rows: u32, scratch_bytes: usize) !u32 {
     const cap = @min(rows, max_rows);
     const head_cap = @min(rows, head_max_rows);
     if (try x3.scratchBytes(k, n, cap) <= scratch_bytes) return cap;
@@ -216,6 +225,7 @@ fn chunkRows(k: usize, n: usize, rows: u32, scratch_bytes: usize) !u32 {
 /// x [rows][k] bf16 through `m` into y [rows][n] (bf16 or fp32); `scratch` holds one launch.
 pub fn proj(p: *const Pipes, e: mtl.ComputeEncoder, m: Matrix, in: Ref, out: Ref, rows: u32, f32_out: bool, scratch: Ref) !void {
     if (rows == 0) return;
+    if (round_dense.entry(p, m)) |ent| return round_dense.proj(p, e, m, ent, in, out, rows, f32_out, scratch);
     if (p.tensorops) |*to| {
         if (try x3_to.encodeDense(to, e, m, view(in), view(out), .{ .count = rows, .x_stride = m.k, .y_stride = m.n, .output = if (f32_out) .f32 else .bf16 })) return;
     }
@@ -244,6 +254,7 @@ fn projExact(p: *const Pipes, e: mtl.ComputeEncoder, m: Matrix, in: Ref, out: Re
 /// `proj` for a wave the caller closes: the fused launch writes `out` with no scratch and no trailing barrier.
 pub fn projWave(p: *const Pipes, e: mtl.ComputeEncoder, m: Matrix, in: Ref, out: Ref, rows: u32, f32_out: bool, scratch: Ref) !void {
     if (rows == 0) return;
+    if (round_dense.entry(p, m)) |ent| return round_dense.proj(p, e, m, ent, in, out, rows, f32_out, scratch);
     if (p.tensorops) |*to| {
         const rs: x3.Rows = .{
             .count = rows,
@@ -268,6 +279,7 @@ pub const Wave = struct { m: Matrix, in: Ref, out: Ref, f32_out: bool = false };
 /// A wave of one to eight projections: every sums launch back to back, one barrier, every rotate_out.
 pub fn projWaveBatch(p: *const Pipes, e: mtl.ComputeEncoder, items: []const Wave, rows: u32, scratch: Ref, trail_barrier: bool) !void {
     if (rows == 0 or items.len == 0) return;
+    if (try round_dense.waveBatch(p, e, items, rows, scratch, trail_barrier)) return;
     if (p.fast_decode) |fd| {
         var fast = items.len <= 8;
         for (items) |it| {
@@ -302,6 +314,7 @@ pub fn walkWave(p: *const Pipes, e: mtl.ComputeEncoder, items: []const Wave, row
 
 /// The shared expert's w1 and w3 on x [rows][k], its clamped SwiGLU into y and that SwiGLU's act_quant into yq.
 pub fn gateUp(p: *const Pipes, e: mtl.ComputeEncoder, w1: Matrix, w3: Matrix, in: Ref, y: Ref, yq: Ref, rows: u32, limit: f32, scratch: Ref) !void {
+    if (try round_dense.gateUp(p, e, w1, w3, in, y, yq, rows, limit, scratch)) return;
     if (p.tensorops) |*to| {
         if (p.tensorops_moe) |*moe| {
             const rs: x3.Rows = .{ .count = rows, .x_stride = w1.k, .y_stride = w1.n };
@@ -562,38 +575,4 @@ pub fn moeFastDecodeRestPost(p: *const Pipes, e: mtl.ComputeEncoder, w1: Matrix,
 
 fn cast(r: Ref) xe.Ref {
     return .{ .buf = r.buf, .off = r.off };
-}
-
-test "an EXL3 config's scratch holds its widest launch and the release's takes none" {
-    var c: Config = .{};
-    try std.testing.expectEqual(@as(usize, 0), try scratchBytes(&.{ .format = .release_fp8 }));
-    try check(&c);
-    try std.testing.expectEqual(@as(u32, 18), fastMaxRows(6));
-    try std.testing.expectEqual(@as(u32, 14), fastMaxRows(8));
-    try std.testing.expect((try scratchBytes(&c)) >= 16 * 5120 * 2 + 16 * @as(usize, c.vocab) * 4);
-    try std.testing.expect((try scratchBytes(&c)) >= try x3_fast.moeScratchBytes(c.hidden, c.expert_width, 18 * 6));
-    c.q_lora = 1200;
-    try std.testing.expectError(error.UnsupportedExl3Shape, check(&c));
-    try std.testing.expectError(error.UnsupportedExl3Shape, scratchBytes(&c));
-}
-
-test "EXL3 scratch caps the vocab head and exact experts at 16 rows" {
-    const c: Config = .{};
-    try std.testing.expectEqual(Mode.off, (LoadOptions{}).prefill_tensorops);
-    try std.testing.expectEqual(true, (LoadOptions{}).fast_decode);
-    const bytes = try scratchBytes(&c);
-    try std.testing.expectEqual(@as(usize, 34_209_792), bytes);
-    try std.testing.expect(bytes < 40 * 1024 * 1024);
-    try std.testing.expect(bytes < try x3.scratchBytes(c.hidden, c.vocab, max_rows));
-    try std.testing.expectEqual(max_rows, try chunkRows(c.hidden, c.expert_width, max_rows, bytes));
-    try std.testing.expectEqual(head_max_rows, try chunkRows(c.hidden, c.vocab, max_rows, bytes));
-    const one_row = try x3.scratchBytes(c.hidden, c.vocab, 1);
-    try std.testing.expectEqual(@as(u32, 1), try chunkRows(c.hidden, c.vocab, 1, one_row));
-    try std.testing.expectEqual(head_max_rows, try chunkRows(c.hidden, c.vocab, 32, try x3.scratchBytes(c.hidden, c.vocab, 16)));
-    try std.testing.expectError(error.ScratchTooSmall, chunkRows(c.hidden, c.vocab, max_rows, 0));
-}
-
-test "EXL3 fast decode default is on and 0 opts out" {
-    try std.testing.expect((LoadOptions{}).fast_decode);
-    try std.testing.expect(!(LoadOptions{ .fast_decode = false }).fast_decode);
 }
