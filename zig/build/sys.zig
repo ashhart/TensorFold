@@ -9,7 +9,8 @@ pub fn wire(b: *std.Build) void {
     var memory_targets: std.StringHashMapUnmanaged(*std.Build.Module) = .empty;
     var asd_targets: std.StringHashMapUnmanaged(*std.Build.Module) = .empty;
     var diet_targets: std.StringHashMapUnmanaged(*std.Build.Module) = .empty;
-    var w: Walk = .{ .b = b, .seen_steps = &seen_steps, .seen_mods = &seen_mods, .per_target = &per_target, .memory_targets = &memory_targets, .asd_targets = &asd_targets, .diet_targets = &diet_targets };
+    var pack_cores: std.AutoHashMapUnmanaged(*std.Build.Module, *std.Build.Module) = .empty;
+    var w: Walk = .{ .b = b, .seen_steps = &seen_steps, .seen_mods = &seen_mods, .per_target = &per_target, .memory_targets = &memory_targets, .asd_targets = &asd_targets, .diet_targets = &diet_targets, .pack_cores = &pack_cores };
     for (b.top_level_steps.values()) |top| w.step(&top.step);
 }
 
@@ -22,6 +23,7 @@ const Walk = struct {
     memory_targets: *std.StringHashMapUnmanaged(*std.Build.Module),
     asd_targets: *std.StringHashMapUnmanaged(*std.Build.Module),
     diet_targets: *std.StringHashMapUnmanaged(*std.Build.Module),
+    pack_cores: *std.AutoHashMapUnmanaged(*std.Build.Module, *std.Build.Module),
     cli_opts: ?*std.Build.Step.Options = null,
 
     fn step(w: *Walk, s: *std.Build.Step) void {
@@ -59,6 +61,11 @@ const Walk = struct {
                 ends(path, "cli/fit_recommend_cmd.zig") or ends(path, "src/main.zig");
             if (needs_asd and !m.import_table.contains("auto_serve_defaults"))
                 m.addImport("auto_serve_defaults", w.autoServeDefaults(target));
+            const needs_tfdelta = ends(path, "cli/cli.zig") or ends(path, "cli/tests.zig") or
+                ends(path, "cli/cli_dispatch_test.zig") or ends(path, "cli/cli_wiring_ux_test.zig") or
+                ends(path, "cli/delta_test.zig") or ends(path, "src/main.zig");
+            if (needs_tfdelta and !m.import_table.contains("tfdelta")) if (m.import_table.get("core")) |core|
+                m.addImport("tfdelta", w.tfdelta(m, core, target));
         };
         for (m.import_table.values()) |dep| w.module(dep, target);
     }
@@ -76,6 +83,19 @@ const Walk = struct {
         const key = target.result.zigTriple(w.b.allocator) catch @panic("OOM");
         const slot = w.asd_targets.getOrPut(w.b.allocator, key) catch @panic("OOM");
         if (!slot.found_existing) slot.value_ptr.* = w.b.createModule(.{ .root_source_file = w.b.path("zig/src/native/auto_serve_defaults.zig"), .target = target });
+        return slot.value_ptr.*;
+    }
+
+    /// Model delta packs over the caller's own `core`. Packs are downloads, so release builds keep safety checks.
+    fn tfdelta(w: *Walk, m: *std.Build.Module, core: *std.Build.Module, target: std.Build.ResolvedTarget) *std.Build.Module {
+        const slot = w.pack_cores.getOrPut(w.b.allocator, core) catch @panic("OOM");
+        if (!slot.found_existing) slot.value_ptr.* = w.b.createModule(.{
+            .root_source_file = w.b.path("zig/src/formats/tfdelta/root.zig"),
+            .target = target,
+            .optimize = if ((m.optimize orelse .debug) == .debug) .debug else .safe,
+            .link_libc = true,
+            .imports = &.{.{ .name = "core", .module = core }},
+        });
         return slot.value_ptr.*;
     }
 
