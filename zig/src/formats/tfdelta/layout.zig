@@ -28,7 +28,7 @@ pub const Checkpoint = struct {
 pub fn scan(gpa: Allocator, arena: Allocator, io: Io, dir: Io.Dir) !Checkpoint {
     const buffer = try gpa.alloc(u8, 1 << 20);
     defer gpa.free(buffer);
-    const paths = try manifest.paths(arena, io, dir);
+    const paths = try manifest.paths(arena, io, dir, null);
     const files = try arena.alloc(manifest.File, paths.len);
     const parts = try arena.alloc([]const Part, paths.len);
     var unreadable: usize = 0;

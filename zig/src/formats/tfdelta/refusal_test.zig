@@ -1,10 +1,12 @@
 //! What must never make a checkpoint: a damaged pack, another base, another target, or a name already taken.
 const std = @import("std");
+const builtin = @import("builtin");
 const applyPack = @import("apply.zig").apply;
 const diffFolders = @import("diff.zig").diff;
 const fixture = @import("fixture.zig");
 const format = @import("format.zig");
 const manifest = @import("manifest.zig");
+const publish = @import("files.zig").publish;
 const Fixture = fixture.Fixture;
 const t = std.testing;
 const io = t.io;
@@ -16,10 +18,12 @@ fn expectNothingBuilt(f: *Fixture) !void {
     }
 }
 
-/// `apply` gives `want`, removes everything it wrote and leaves the source as it was.
+/// `apply` gives `want`, removes everything it wrote and leaves the source as it was. A wrong base names its file.
 fn expectRefused(f: *Fixture, pack: *const format.Pack, want: anyerror) !void {
     const before = try manifest.digestOf(t.allocator, io, f.old);
-    try t.expectError(want, applyPack(t.allocator, io, pack, pack.header.target, f.old, f.tmp.dir, fixture.built_name));
+    var wrong: []const u8 = "";
+    try t.expectError(want, applyPack(t.allocator, io, pack, pack.header.target, f.old, f.tmp.dir, fixture.built_name, &wrong));
+    try t.expectEqualStrings(if (want == error.WrongBase) shard else "", wrong);
     try expectNothingBuilt(f);
     const after = try manifest.digestOf(t.allocator, io, f.old);
     try t.expectEqualSlices(u8, &before, &after);
@@ -52,7 +56,7 @@ test "a base with one wrong bit, another size or a missing file is refused" {
     try expectRefused(&f, &pack, error.WrongBase);
 
     try fixture.put(f.old, shard, good);
-    _ = try applyPack(t.allocator, io, &pack, pack.header.target, f.old, f.tmp.dir, fixture.built_name);
+    _ = try applyPack(t.allocator, io, &pack, pack.header.target, f.old, f.tmp.dir, fixture.built_name, null);
 }
 
 test "a base that differs only where no op reads still gives the exact target" {
@@ -63,7 +67,7 @@ test "a base that differs only where no op reads still gives the exact target" {
     var pack = try f.open(fixture.pack_name);
     defer pack.close(io);
     try f.old.deleteFile(io, "notes.txt");
-    _ = try applyPack(t.allocator, io, &pack, summary.target, f.old, f.tmp.dir, fixture.built_name);
+    _ = try applyPack(t.allocator, io, &pack, summary.target, f.old, f.tmp.dir, fixture.built_name, null);
     const built = try f.tmp.dir.openDir(io, fixture.built_name, .{});
     defer built.close(io);
     try fixture.expectSame(f.new, built);
@@ -77,7 +81,8 @@ fn expectDamaged(f: *Fixture, bytes: []const u8) !void {
         else => return err,
     };
     defer pack.close(io);
-    const got = applyPack(t.allocator, io, &pack, pack.header.target, f.old, f.tmp.dir, fixture.built_name);
+    try t.expectError(error.CorruptPack, pack.checkPayloads(t.allocator, io));
+    const got = applyPack(t.allocator, io, &pack, pack.header.target, f.old, f.tmp.dir, fixture.built_name, null);
     try t.expectError(error.CorruptPack, got);
     try expectNothingBuilt(f);
 }
@@ -117,9 +122,9 @@ test "another target and a taken name are refused, and what is there stays" {
     defer pack.close(io);
     const out = f.tmp.dir;
     const other = try manifest.digestOf(t.allocator, io, f.old);
-    try t.expectError(error.WrongTarget, applyPack(t.allocator, io, &pack, other, f.old, out, fixture.built_name));
+    try t.expectError(error.WrongTarget, applyPack(t.allocator, io, &pack, other, f.old, out, fixture.built_name, null));
     for ([_][]const u8{ "", "..", "../built", ".built", "sub/built" }) |name| {
-        try t.expectError(error.UnsupportedPath, applyPack(t.allocator, io, &pack, summary.target, f.old, out, name));
+        try t.expectError(error.UnsupportedPath, applyPack(t.allocator, io, &pack, summary.target, f.old, out, name, null));
     }
     try expectNothingBuilt(&f);
 
@@ -132,11 +137,53 @@ test "another target and a taken name are refused, and what is there stays" {
         const mine = try std.fs.path.join(t.allocator, &.{ folder, "mine.txt" });
         defer t.allocator.free(mine);
         try fixture.put(out, mine, "mine");
-        const got = applyPack(t.allocator, io, &pack, summary.target, f.old, out, fixture.built_name);
+        const got = applyPack(t.allocator, io, &pack, summary.target, f.old, out, fixture.built_name, null);
         try t.expectError(refusal, got);
         const kept = try f.read(mine);
         defer t.allocator.free(kept);
         try t.expectEqualStrings("mine", kept);
+    }
+}
+
+test "a pack's own payloads read back clean, and a leftover shows before anything is read" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    try f.release();
+    _ = try diffFolders(t.allocator, io, f.old, f.new, f.tmp.dir, fixture.pack_name);
+    var pack = try f.open(fixture.pack_name);
+    defer pack.close(io);
+    try pack.checkPayloads(t.allocator, io);
+
+    // An empty checkpoint would be refused too, so the leftover was looked for first.
+    var empty = try f.tmp.dir.createDirPathOpen(io, "empty", .{});
+    defer empty.close(io);
+    try fixture.put(f.tmp.dir, ".next.tfdelta.partial", "left by a stopped run");
+    try t.expectError(error.StagingExists, diffFolders(t.allocator, io, empty, f.new, f.tmp.dir, "next.tfdelta"));
+    const kept = try f.read(".next.tfdelta.partial");
+    defer t.allocator.free(kept);
+    try t.expectEqualStrings("left by a stopped run", kept);
+}
+
+test "publishing never replaces what took the name at the last moment" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    const out = f.tmp.dir;
+    try fixture.put(out, "staged.bin", "new");
+    try fixture.put(out, "taken.bin", "mine");
+    try t.expectError(error.DestinationExists, publish(io, out, "staged.bin", "taken.bin"));
+    // A plain rename replaces an empty folder. Windows words its refusal differently.
+    if (builtin.os.tag != .windows) {
+        try fixture.put(out, "staged/config.json", "{}");
+        try out.createDir(io, "taken", .default_dir);
+        try t.expectError(error.DestinationExists, publish(io, out, "staged", "taken"));
+        _ = try out.statFile(io, "staged/config.json", .{});
+    }
+    _ = try publish(io, out, "staged.bin", "free.bin");
+    try t.expectError(error.FileNotFound, out.statFile(io, "staged.bin", .{}));
+    for ([_][]const u8{ "taken.bin", "free.bin" }, [_][]const u8{ "mine", "new" }) |name, want| {
+        const got = try f.read(name);
+        defer t.allocator.free(got);
+        try t.expectEqualStrings(want, got);
     }
 }
 

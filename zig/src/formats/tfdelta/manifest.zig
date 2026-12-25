@@ -40,7 +40,7 @@ pub fn digestOf(gpa: Allocator, io: Io, dir: Io.Dir) !Digest {
     defer arena_state.deinit();
     const arena = arena_state.allocator();
     const buffer = try arena.alloc(u8, 1 << 20);
-    const names = try paths(arena, io, dir);
+    const names = try paths(arena, io, dir, null);
     const files = try arena.alloc(File, names.len);
     for (files, names) |*file, path| {
         const handle = try dir.openFile(io, path, .{});
@@ -66,12 +66,12 @@ pub fn digestRange(io: Io, file: Io.File, start: u64, len: u64, buffer: []u8, wh
     return hash.finalResult();
 }
 
-/// Every file of the folder in manifest order. Names starting with '.' are caches and markers and are skipped.
-pub fn paths(arena: Allocator, io: Io, dir: Io.Dir) ![]const []const u8 {
+/// Every file of the folder in manifest order, but no hidden one: those are caches and markers. See `blame`.
+pub fn paths(arena: Allocator, io: Io, dir: Io.Dir, wrong: ?*[]const u8) ![]const []const u8 {
     var out: std.ArrayList([]const u8) = .empty;
     var root = try dir.openDir(io, ".", .{ .iterate = true });
     defer root.close(io);
-    try walk(arena, io, root, "", &out);
+    try walk(arena, io, root, "", &out, wrong);
     if (out.items.len == 0) return error.EmptyCheckpoint;
     std.mem.sort([]const u8, out.items, {}, struct {
         fn less(_: void, a: []const u8, b: []const u8) bool {
@@ -81,22 +81,28 @@ pub fn paths(arena: Allocator, io: Io, dir: Io.Dir) ![]const []const u8 {
     return out.items;
 }
 
-fn walk(arena: Allocator, io: Io, dir: Io.Dir, prefix: []const u8, out: *std.ArrayList([]const u8)) !void {
+/// Puts the path at fault in the slot a caller gave, if any, and returns the error.
+pub fn blame(wrong: ?*[]const u8, path: []const u8, comptime fault: anytype) @TypeOf(fault) {
+    if (wrong) |slot| slot.* = path;
+    return fault;
+}
+
+fn walk(arena: Allocator, io: Io, dir: Io.Dir, prefix: []const u8, out: *std.ArrayList([]const u8), wrong: ?*[]const u8) !void {
     var it = dir.iterate();
     while (try it.next(io)) |entry| {
         if (entry.name[0] == '.') continue;
         const path = try std.mem.concat(arena, u8, &.{ prefix, entry.name });
-        if (!validPath(path)) return error.UnsupportedPath;
+        if (!validPath(path)) return blame(wrong, path, error.UnsupportedPath);
         var kind = (try dir.statFile(io, entry.name, .{ .follow_symlinks = false })).kind;
         if (kind == .directory) {
             var sub = try dir.openDir(io, entry.name, .{ .iterate = true, .follow_symlinks = false });
             defer sub.close(io);
-            try walk(arena, io, sub, try std.mem.concat(arena, u8, &.{ path, "/" }), out);
+            try walk(arena, io, sub, try std.mem.concat(arena, u8, &.{ path, "/" }), out, wrong);
             continue;
         }
         // Hub snapshots link each file to its blob; a linked folder could loop or leave the checkpoint.
         if (kind == .sym_link) kind = (try dir.statFile(io, entry.name, .{})).kind;
-        if (kind != .file) return error.UnsupportedEntry;
+        if (kind != .file) return blame(wrong, path, error.UnsupportedEntry);
         try out.append(arena, path);
     }
 }

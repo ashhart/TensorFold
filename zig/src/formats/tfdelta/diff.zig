@@ -14,12 +14,19 @@ const Span = format.Span;
 pub const Summary = struct {
     /// SHA-256 of the pack's header, enough to check a download against.
     id: Digest,
+    source: Digest,
     /// The manifest digest `apply` is told to produce.
     target: Digest,
     target_bytes: u64,
     pack_bytes: u64,
+    copied: format.Tally,
+    patched: format.Tally,
+    added: format.Tally,
+    dropped: format.Tally,
     /// Weight files of either checkpoint whose tensor table did not read, so only whole-file ops cover them.
     unreadable: usize,
+    /// Whether the final rename reached the disk too. The pack is complete and checked either way.
+    durable: bool = false,
 };
 
 /// Writes the pack `name` into `out`. The same two checkpoints always give the same bytes.
@@ -28,7 +35,7 @@ pub fn diff(gpa: Allocator, io: Io, source: Io.Dir, target: Io.Dir, out: Io.Dir,
     defer arena_state.deinit();
     const arena = arena_state.allocator();
     const staging = try files.stagingName(arena, name);
-    try files.absent(io, out, name);
+    try files.vacant(io, out, staging, name);
     const old = try layout.scan(gpa, arena, io, source);
     const new = try layout.scan(gpa, arena, io, target);
     const file = out.createFile(io, staging, .{ .exclusive = true }) catch |err| switch (err) {
@@ -53,18 +60,25 @@ pub fn diff(gpa: Allocator, io: Io, source: Io.Dir, target: Io.Dir, out: Io.Dir,
         try packer.run(old, new);
         try file.sync(io);
     }
-    // Nothing is published that this version could not read back.
-    var pack = try format.Pack.open(gpa, io, out, staging);
-    const summary: Summary = .{
-        .id = pack.id,
-        .target = pack.header.target,
-        .target_bytes = new.files.bytes(),
-        .pack_bytes = format.header_bytes + pack.header.payload_bytes + pack.header.index_bytes,
-        .unreadable = old.unreadable + new.unreadable,
+    var summary: Summary = made: {
+        // Nothing is published that this version could not read back whole.
+        var pack = try format.Pack.open(gpa, io, out, staging);
+        defer pack.close(io);
+        try pack.checkPayloads(gpa, io);
+        break :made .{
+            .id = pack.id,
+            .source = pack.header.source,
+            .target = pack.header.target,
+            .target_bytes = new.files.bytes(),
+            .pack_bytes = format.header_bytes + pack.header.payload_bytes + pack.header.index_bytes,
+            .copied = pack.tally(.copy_exact),
+            .patched = pack.tally(.xor_rle_patch),
+            .added = pack.tally(.add_tensor),
+            .dropped = pack.tally(.drop_tensor),
+            .unreadable = old.unreadable + new.unreadable,
+        };
     };
-    pack.close(io);
-    try files.absent(io, out, name);
-    try out.rename(staging, out, name, io);
+    summary.durable = try files.publish(io, out, staging, name);
     return summary;
 }
 
