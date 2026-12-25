@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **EXL3 Metal side-by-side dense decode waves (+9.26% on M5 Ultra)** (#11729) — batches up to 4 independent dense decode rows through existing 0-ULP EXL3 Metal kernels without altering kernel math or grids, lifting M5 Ultra dense decode from 66.10 to 72.23 tok/s (thanks @spavlenko).
+
 - core(suffix_drafter): add O(1) suffix-automaton repository-aware lossless copy drafter (#11721).
 
 - core(mega): unify five model family kernel tables and deletable-line inventory (#11722).
