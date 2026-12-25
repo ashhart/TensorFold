@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools, docs: add local zero-phone-home first-10-min agent readiness self-check (#11910)
+
 - tools, docs: add reproducible multi-turn agent trace benchmark and exactness receipt harness (#11908)
 
 - Add `.tfdelta` v1 content-addressed model delta packs and `tensorfold delta diff|apply|verify` updater with bit-exact SHA-256 verification (#11872)
