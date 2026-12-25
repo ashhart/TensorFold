@@ -31,7 +31,7 @@ pub fn baseChunkRows(scratch_len: usize, per_row: usize) u32 {
     return if (raw >= 128) (raw & ~@as(u32, 127)) else raw;
 }
 
-fn qkvgBaseRows(c: config.Config, scratch_len: usize, shared_suh: bool) u32 {
+pub fn qkvgBaseRows(c: config.Config, scratch_len: usize, shared_suh: bool) u32 {
     const n_rot: usize = if (shared_suh) 1 else 4;
     return baseChunkRows(scratch_len, n_rot * (@as(usize, c.hidden) * 2 + 16) + (2 * @as(usize, c.qDim()) + 2 * @as(usize, c.kvDim())) * 4 + 64);
 }
@@ -133,6 +133,8 @@ pub fn encodeChunked(
         const kv_stride: u32 = if (is_full) st.limits.max_ctx else st.limits.ring_size;
         const ring_mask: u32 = if (is_full) 0 else (st.limits.ring_size - 1);
         const window: u32 = if (is_full) 0 else c.sliding_window;
+        const tapped = if (opt.drafter) |dr| dr.c.tapIndexOf(li) != null else false;
+        const skip_post_kv = forward.skipFinalLayerPostKv(sc.single_slot, sc.is_tree, li + 1 == m.layers.len, tapped, rows, opt.logits_rows);
 
         // 1. Chunked fused norm+rotate_in -> concurrent Q/K/V/Gate NAX -> fused rotate_out+QK-RoPE+KV.
         {
@@ -158,6 +160,7 @@ pub fn encodeChunked(
                 fp.normRotInBlk(e, sc.ref("h").at(@as(usize, done) * H * 2), lay.input_norm, rstd_ref.at(@as(usize, done) * 4), qkvg_m[0..n_rot], rot_v[0..n_rot], take, H, true);
                 sync(e);
                 for (0..4) |i| {
+                    if (skip_post_kv and (i == 0 or i == 3)) continue;
                     const nr = qkvg_em[i].nax.?;
                     const rv = rot_v[if (lay.shared_qkvg_suh) 0 else i];
                     np.encodeMatmulPrefill(e, qkvg_em[i].mat, nr.kind, nr.buf, nr.offset, rv, sums_v[i], take, .seq_128x64) catch unreachable;
@@ -188,6 +191,12 @@ pub fn encodeChunked(
                 sync(e);
                 done += take;
             }
+        }
+
+        // Non-final prefill chunk on the final untapped layer only needs KV cache writes above.
+        if (skip_post_kv) {
+            if (opt.seam) |s| e = s.after(li, e);
+            break;
         }
 
         // 2. Full-sequence Attention + fused sigmoid gate.
