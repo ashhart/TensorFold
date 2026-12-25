@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- core: add deterministic rank-ordered TP reduce with chunked staging (Slice 1) (#11699).
+
 - ernie5_5: split prompt chunks of an odd number of rows between two ranks too (#11695). Thanks to @Bizuayeu.
 
 - muse_glimmer: plan ViT full CUDA graph capture and replay on host (Slice 1) (#11700).
