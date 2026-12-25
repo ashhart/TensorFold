@@ -17,7 +17,13 @@ test "prompt recurrence retains the entire production loop and has exactly one p
     const edit = @import("src/families/flashnext/geometry_source.zig");
     const loop = "for (int r = 0; r < rows; ++r)";
     const original = try edit.function(base, loop);
-    const body = try edit.function(source, loop);
+    const fallback = try edit.function(source, "qwen4_gdn_prompt(");
+    const body = try edit.function(fallback, loop);
+    for ([_][]const u8{ "qwen4_gdn_prepare(", "qwen4_gdn_recur(", "qwen4_gdn_finish(" }) |name|
+        _ = try edit.function(source, name);
+    const recur = try edit.function(source, "qwen4_gdn_recur(");
+    try t.expect(std.mem.indexOf(u8, recur, "__syncthreads") == null);
+    try t.expectEqual(1, std.mem.count(u8, recur, "update(s, kk, value, 0, gb.x, gb.y)"));
     const cut = std.mem.indexOf(u8, original, "        if (state_out").?;
     try t.expectEqualStrings(original[0..cut], body[0..cut]);
     try t.expectEqualStrings("    }", body[cut..]);

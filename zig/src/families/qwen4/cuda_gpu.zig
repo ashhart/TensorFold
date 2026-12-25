@@ -77,6 +77,8 @@ pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
         ple_readahead: bool = true,
         /// TF_QWEN4_PLE_HOST_MIB: the cap on mapped PLE table pages row reads keep resident (null: unbounded).
         ple_bound: ?*@import("ple_bound.zig").Bound = null,
+        /// The wide prompt's early PLE rows (cuda_prompt_rows.zig); null until the first eligible prompt.
+        prompt_rows: ?*@import("cuda_prompt_rows.zig").Work = null,
         rope: ?C.DeviceBuffer = null,
         pack_columns: ?C.Function = null,
         wide_x: ?C.DeviceBuffer = null, // Reusable input scratch.
@@ -253,6 +255,7 @@ pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
             if (g.regrouped_a) |a| g.regrouped.deinit(a);
             if (g.marks) |*m| for (m) |*e| e.deinit();
             if (g.ple_bound) |bound| bound.destroy();
+            if (g.prompt_rows) |work| work.destroy();
             g.* = undefined;
         }
         pub fn close(g: *Self) !void {
@@ -439,6 +442,14 @@ pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
             };
             for (0..y.rows) |r| try g.backend.copy(out.buffer, out.offset + (r * out.width + col) * 2, y.buffer, y.offset + r * y.width * 2, y.width * 2);
         }
+        /// One launch for the prompt residual writeback and next MLP norm, gated like WideHc on prompt_active.
+        pub fn canPromptBranchNorm(g: *const Self) bool {
+            return g.prompt_active and g.c.hidden == 2048 and g.c.streams == 4 and
+                g.prompt != null and g.prompt.?.hc_norm != null;
+        }
+        pub fn promptBranchNorm(g: *Self, h: Tensor, branch: Tensor, injection: Tensor, n: Model.Norm, out: Tensor, eps: f32) !void {
+            try WideHc.branchNorm(g, g.prompt.?.hc_norm.?, h, branch, injection, n, out, eps);
+        }
         pub fn hcNorm(g: *Self, n: Model.Norm, x: Tensor, sums: Tensor, y: Tensor, eps: f32) !void {
             if (g.prompt_active) return WideHc.hcNorm(g, n, x, sums, y, eps);
             if (!n.prepared) return error.Qwen4NormNotPrepared;
@@ -528,6 +539,9 @@ pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
         }
         pub fn delta(g: *Self, w: Model.Linear, state: anytype, layer: usize, x: Tensor, y: Tensor, sums: Tensor) !void {
             return StateOps.delta(g, w, state, layer, x, y, sums);
+        }
+        pub fn deltaWithScratch(g: *Self, scratch: *Scratch, w: Model.Linear, state: anytype, layer: usize, x: Tensor, y: Tensor, sums: Tensor) !void {
+            return StateOps.deltaWithScratch(g, scratch, w, state, layer, x, y, sums);
         }
         fn stateView(v: anytype) Tensor {
             return .{ .buffer = v.buffer, .offset = v.offset, .rows = 1, .width = (v.len + 3) / 4, .kind = .f32 };
