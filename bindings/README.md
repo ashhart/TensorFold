@@ -12,8 +12,9 @@ library's folder to build it:
 The main `tensorfold` engine (CUDA, HIP, XPU and its own Metal path) is a server and does not export this ABI: use its
 [HTTP API](../docs/api.md). Parallel streams, serving and conversion stay in each engine's own header.
 
-Each binding is one file with no dependencies, so you can copy it into a project. Python and JavaScript load the library
-that `TENSORFOLD_LIB` names, or this checkout's build of it. They never look in the current directory.
+Each binding is one file with no dependencies, so you can copy it into a project; Swift also needs the header. Python
+and JavaScript load the library that `TENSORFOLD_LIB` names, or this checkout's build of it. They never look in the
+current directory.
 
 ## Python
 
@@ -65,6 +66,39 @@ engine.generate(b"Why is the sky blue?", &[], &Options::default(), |token| {
 
 Tell the linker where the library is, for example `RUSTFLAGS="-L engines/vulkan_tf/zig-out/lib"`.
 
+## Swift
+
+```swift
+import Foundation
+import Tensorfold
+
+let engine = try Engine(model: "/models/qwen")
+let options = Options(maxTokens: 200, useChatTemplate: true)
+for try await token in engine.stream("Why is the sky blue?", options: options) {
+    print(token.text, terminator: "")
+    fflush(nil)
+}
+let firstLine = try engine.generate("Name three moons.") { !$0.text.contains("\n") }
+print(firstLine.text, firstLine.stats.tokPerSec)
+```
+
+Your `Package.swift` needs `platforms: [.macOS(.v14)]` or later, `.package(path: "tensorfold/bindings/swift")` in its
+dependencies, and `.product(name: "Tensorfold", package: "swift")` in the target that uses it. Then tell the linker
+where the engine is:
+
+```sh
+lib="$PWD/tensorfold/engines/mlx_tf/zig-out/lib"
+swift build -Xlinker "-L$lib" -Xlinker -rpath -Xlinker "$lib"
+```
+
+`stream` runs the engine on a thread of its own, which starts with the loop. Leaving the loop or cancelling its task
+stops the reply at the next token, and the engine's next call waits for that. A second loop over the same stream writes
+a new reply. `generate` blocks its thread, so an app should call it off the main thread.
+
+Without the package, add `Tensorfold.swift` to your target, include `tensorfold.h` in its bridging header and link
+`mlxtf`. This does not suit a target that puts all its code on the main actor by default, as new Xcode 26 apps do: use
+the package there.
+
 ## C
 
 ```sh
@@ -86,8 +120,8 @@ On a Mac, link `-lmlxtf` from `engines/mlx_tf/zig-out/lib` and set `DYLD_LIBRARY
   more, are still computed up to the end token or `max_tokens` before `generate` returns. The extra tokens are dropped.
 - An exception or a panic in a callback stops the reply and comes out of the binding's `generate`.
 - A failed `generate` may already have delivered tokens. Its stats are not written.
-- Each binding names the codes of the header: `Code.TOO_LONG` in Python, `CODES.TOO_LONG` in JavaScript
-  and `code::TOO_LONG` in Rust.
+- Each binding names the codes of the header: `Code.TOO_LONG` in Python, `CODES.TOO_LONG` in JavaScript,
+  `code::TOO_LONG` in Rust and `Code.tooLong` in Swift.
 - An engine takes one call at a time and must not be called from its own callback. The bindings enforce both.
 - `temperature` is 0 or more, `top_p` above 0 and up to 1, `min_p` 0 to 1, `repetition_penalty` above 0, all finite.
   Anything else is refused with -8, where the engines' own `mlxtf_*` and `vktf_*` functions may ignore the value.
@@ -116,9 +150,9 @@ python3 bindings/generate_bindings.py --check  # only name the files that are ou
 ## Tests
 
 `python3 -m pytest bindings` needs no model, GPU or engine build. It streams a scripted reply through each binding and
-checks all four, and both engines' exports, against the header.
+checks all five, and both engines' exports, against the header.
 
 A part is skipped when its tool is missing, and Windows skips the parts that build C code. `CC`, `CXX`, `RUSTC`,
-`NODE`, `BUN` and `DENO` each name the command to use, such as `CC="zig cc"` and `CXX="zig c++"`.
+`SWIFT`, `SWIFTC`, `NODE`, `BUN` and `DENO` each name the command to use, such as `CC="zig cc"` and `CXX="zig c++"`.
 `tensorfold.test.mjs` uses stand-ins for each runtime's FFI module. The other checks call a compiled `fake_engine.c`,
 which prints back every option it received, so a field at a wrong offset shows. They need a C compiler.

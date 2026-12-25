@@ -40,6 +40,7 @@ def tool(name: str, variable: str) -> list:
 
 
 CC, CXX, RUSTC, NODE = tool("cc", "CC"), tool("c++", "CXX"), tool("rustc", "RUSTC"), tool("node", "NODE")
+SWIFT, SWIFTC = tool("swift", "SWIFT"), tool("swiftc", "SWIFTC")
 # Each JavaScript runtime with an FFI module, and what lets a script use it.
 RUNTIMES = {
     "bun": (tool("bun", "BUN"), []),
@@ -196,6 +197,28 @@ class Contract(unittest.TestCase):
             want = zip([field for field, _ in fields], offsets([k for _, k in fields]))
             self.assertEqual([(field, int(at)) for field, at in places], list(want))
 
+    def test_swift(self):
+        source = (ROOT / "bindings/swift/Sources/Tensorfold/Tensorfold.swift").read_text(encoding="utf-8")
+        codes = re.findall(r"public static let (\w+) = Code\(rawValue: (-?\d+)\)", source)
+        self.assertEqual({snake(name).upper(): int(value) for name, value in codes}, header_codes())
+        text = body(r"public struct Options: [^{]*\{(.*?)\n\}", source)
+        swift = {"UInt32": "u32", "UInt64": "u64", "Float": "f32", "Bool": "u8", "Double": "f64"}
+        visible = [(name, k) for name, k in OPTIONS if not name.startswith("_")]
+        rows = re.findall(r"^        (\w+): (\w+) = ([\w.]+),?$", text, re.M)
+        self.assertEqual([(snake(name), swift[type_]) for name, type_, _ in rows], visible)
+        value = {"true": 1.0, "false": 0.0}
+        given = {snake(name): value[v] if v in value else float(v) for name, _, v in rows}
+        self.assertEqual(given, {name: DEFAULTS[name] for name, _ in visible})
+        self.assertEqual(re.findall(r"^    public var (\w+): (\w+)$", text, re.M), [row[:2] for row in rows])
+        for pattern in (r"self\.(\w+) = (\w+)", r"out\.(\w+) = (\w+)(?: \? 1 : 0)?"):
+            pairs = re.findall(r"^        %s$" % pattern, text, re.M)
+            self.assertEqual([(snake(a), snake(b)) for a, b in pairs], [(name, name) for name, _ in visible])
+        text = body(r"public struct Stats: [^{]*\{(.*?)\n\}", source)
+        rows = re.findall(r"^    public let (\w+): (\w+)$", text, re.M)
+        self.assertEqual([(snake(name), swift[type_]) for name, type_ in rows], STATS)
+        pairs = re.findall(r"^        (\w+) = native\.(\w+)$", text, re.M)
+        self.assertEqual([(snake(a), b) for a, b in pairs], [(name, name) for name, _ in STATS])
+
     def test_both_engines_export_every_function(self):
         for backend, engine in ENGINES.items():
             with self.subTest(backend):
@@ -350,6 +373,35 @@ class Streaming(unittest.TestCase):
         self.run_ok(*RUSTC, *flags, "--extern", f"tensorfold_abi={crate}", rust / "native_check.rs", "-o", check)
         found = {"LD_LIBRARY_PATH": str(self.folder), "DYLD_LIBRARY_PATH": str(self.folder)}
         self.assertIn(b"passed", self.run_ok(check, env={**os.environ, **found}).stdout)
+
+    @unittest.skipUnless(CC and SWIFTC and os.name == "posix", "needs a C compiler and Swift")
+    def test_swift_streams_from_a_compiled_library(self):
+        swift, engine = ROOT / "bindings" / "swift", self.cc("fake_engine.o", "-c", "-fPIC", FAKE_ENGINE)
+        flags = ["-parse-as-library", "-module-cache-path", self.folder / "cache", "-I", swift / "Sources/CTensorfold"]
+        sources = [swift / "Sources/Tensorfold/Tensorfold.swift", swift / "Tests/Checks.swift"]
+        self.run_ok(*SWIFTC, *flags, *sources, engine, "-o", self.folder / "checks")
+        self.assertIn(b"passed", self.run_ok(self.folder / "checks").stdout)
+
+    @unittest.skipUnless(CC and SWIFT and SWIFTC and os.name == "posix", "needs a C compiler and Swift")
+    def test_an_app_can_use_the_swift_package(self):
+        """The app names the package, its product and the linker flags as README.md does."""
+        self.cc("libmlxtf.dylib" if sys.platform == "darwin" else "libvulkantf.so", "-shared", "-fPIC", FAKE_ENGINE)
+        app = self.folder / "app"
+        (app / "Sources" / "App").mkdir(parents=True)
+        (app / "Package.swift").write_text(f"""// swift-tools-version: 5.9
+import PackageDescription
+
+let package = Package(
+    name: "App",
+    platforms: [.macOS(.v14)],
+    dependencies: [.package(path: "{ROOT}/bindings/swift")],
+    targets: [.executableTarget(name: "App", dependencies: [.product(name: "Tensorfold", package: "swift")])]
+)
+""", encoding="utf-8")
+        main = 'import Tensorfold\n\nprint(try Engine(model: "/model").generate("Hi").text)\n'
+        (app / "Sources" / "App" / "main.swift").write_text(main, encoding="utf-8")
+        flags = ["-Xlinker", f"-L{self.folder}", "-Xlinker", "-rpath", "-Xlinker", self.folder]
+        self.assertIn(REPLY + b"\n", self.run_ok(*SWIFT, "run", "--package-path", app, *flags, "App").stdout)
 
     @unittest.skipUnless(NODE, "needs Node.js")
     def test_javascript_streaming(self):
