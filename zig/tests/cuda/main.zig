@@ -318,6 +318,7 @@ fn run(gpu: check.Gpu, cmd: []const u8, rest: []const [:0]const u8) !void {
     if (std.mem.eql(u8, cmd, "ernie-qmmf-bench")) return @import("ernie_qmmf_bench.zig").run(gpu);
     if (std.mem.eql(u8, cmd, "ernie5_5-index")) return @import("contract_ernie5_5_index.zig").run(gpu);
     if (std.mem.eql(u8, cmd, "ernie5_5-mhc")) return @import("contract_ernie5_5_mhc.zig").run(gpu);
+    if (std.mem.eql(u8, cmd, "ernie5_5-mhc-rows")) return @import("ernie5_5_mhc_rows.zig").run(gpu);
     if (std.mem.eql(u8, cmd, "ernie5_5-hca")) return @import("contract_ernie5_5_hca.zig").run(gpu);
     if (std.mem.eql(u8, cmd, "ernie5_5-hca-attn")) return @import("contract_ernie5_5_hca_attn.zig").run(gpu);
     if (std.mem.eql(u8, cmd, "ernie5_5-vha")) return @import("contract_ernie5_5_vha.zig").run(gpu);

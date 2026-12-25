@@ -356,8 +356,8 @@ fn runShape(gpu: check.Gpu, s: cuda.Stream, kernels: fw.Kernels, cfg: *const fam
         .half = try slots(&rig, (n + 1) / 2),
         .joined = try rig.output(n * hidden * 2),
         .plans = .{
-            (try fam.hca_local.choose(cfg, n, width, .prompt, true, 0)) orelse return error.InvalidShape,
-            (try fam.hca_local.choose(cfg, n, width, .prompt, true, 1)) orelse return error.InvalidShape,
+            (try fam.hca_local.choose(cfg, n, 2048, width, .prompt, true, 0)) orelse return error.InvalidShape,
+            (try fam.hca_local.choose(cfg, n, 2048, width, .prompt, true, 1)) orelse return error.InvalidShape,
         },
     };
     for (bench.plans, 0..) |p, rank| {
