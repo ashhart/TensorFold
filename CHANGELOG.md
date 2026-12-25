@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen4 (Metal): add clean-room UTQ Metal kernels, shard store, and serving path (#11737)
+
 - **XPU**: Add an opt-in exact Xe2/Arc B70 flash-attention decode path behind `TF_XPU_B70_FLASH_ATTN` (#11894).
 
 - kimi_k3 metal: add exact FP32-accumulated 16-row split-K dense and GLU block dispatch (#11890).
