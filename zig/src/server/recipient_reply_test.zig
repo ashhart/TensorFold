@@ -413,6 +413,11 @@ test "recipient replies: a streamed read goes on from the last call and equals a
             const got = try done.split(a, reply, end);
             try std.testing.expectEqualStrings(want.reasoning, got.reasoning);
             try std.testing.expectEqualStrings(want.answer, got.answer);
+            try std.testing.expect(done.st.parts.items.len > 0);
+            for (done.st.parts.items) |p| { // the reply's own bytes, so never a call written over
+                const shown = if (p.thought) got.reasoning else got.answer;
+                try std.testing.expectEqualStrings(shown[p.at..][0 .. p.end - p.start], reply[p.start..p.end]);
+            }
         }
     };
 }
