@@ -1,8 +1,10 @@
 """Streaming tests for tensorfold_abi.py against a scripted engine reached through real C function pointers."""
 from __future__ import annotations
 
+import _thread
 import ctypes
 import os
+import signal
 import struct
 import sys
 import tempfile
@@ -10,6 +12,8 @@ import threading
 import time
 import types
 import unittest
+from contextlib import contextmanager
+from functools import partial
 from pathlib import Path
 from unittest import mock
 
@@ -27,12 +31,34 @@ HANDLE = 0x7F0000001000
 WAIT = 10.0
 
 
+def signalled(call):
+    """Make `call` with a SIGINT pending, as when Ctrl-C arrives inside C code: no Python code runs in between."""
+    *_, result = map(partial.__call__, [partial(_thread.interrupt_main), call])
+    return result
+
+
+@contextmanager
+def first_join():
+    """Yield an event that is set once a thread is waited for, so a test need not guess how soon that happens."""
+    join, joining = threading.Thread.join, threading.Event()
+
+    def joined(thread, timeout=None):
+        joining.set()
+        join(thread, timeout)
+    with mock.patch.object(threading.Thread, "join", joined):
+        yield joining
+
+
 class FakeEngine:
     """Implements include/tensorfold.h in Python; every call crosses ctypes twice, as a real library's would."""
 
-    def __init__(self, script=SCRIPT, *, abi=1, code=0, code_after=None, open_error=None, before_token=None):
+    def __init__(
+        self, script=SCRIPT, *, abi=1, code=0, code_after=None, open_error=None, before_token=None,
+        signal_open=False, signal_at=None, unsent=0,
+    ):
         self.script, self.code, self.code_after = script, code, code_after
         self.open_error, self.before_token = open_error, before_token
+        self.signal_open, self.signal_at, self.unsent = signal_open, signal_at, unsent
         self.abi, self.opened, self.closed, self.calls, self.answers = abi, [], [], [], []
         self.running, self.most_running = 0, 0
         self._guard = threading.Lock()
@@ -64,7 +90,7 @@ class FakeEngine:
         read = lambda address: None if address is None else ctypes.string_at(address)
         self.opened.append((read(model), read(draft), max_context))
         if self.open_error is None:
-            return HANDLE
+            return signalled(partial(int, HANDLE)) if self.signal_open else HANDLE
         error[0] = ctypes.cast(self._address(self.open_error), ctypes.c_char_p)
         return None
 
@@ -102,12 +128,14 @@ class FakeEngine:
                 if self.before_token:
                     self.before_token(at)
                 piece = ctypes.create_string_buffer(data, len(data)) if data else None
-                answers.append(on_token(user_data, token_id, ctypes.addressof(piece) if piece else None, len(data)))
+                call = partial(on_token, user_data, token_id, ctypes.addressof(piece) if piece else None, len(data))
+                answers.append(signalled(call) if at == self.signal_at else call())
                 if piece:
                     ctypes.memset(piece, 0x58, len(data))  # the bytes are only good during the call
-                if answers[-1] == 0:
+                # ctypes answers for an interrupted call with whatever was in memory, so the engine may well go on.
+                if answers[-1] == 0 and at != self.signal_at:
                     break
-            stats.contents.prompt_tokens, stats.contents.completion_tokens = size, len(answers)
+            stats.contents.prompt_tokens, stats.contents.completion_tokens = size, len(answers) + self.unsent
             stats.contents.prefill_ms, stats.contents.tok_per_sec = 1.5, 250.25
             return 0
         finally:
@@ -165,6 +193,42 @@ class Streaming(unittest.TestCase):
             self.assertEqual(fake.answers.pop(), [1, 1, 0])
         self.assertEqual(len(engine.generate("Hi").ids), 8)
 
+    def test_what_a_signal_handler_raises_inside_the_engine_comes_out_of_generate(self):
+        def time_out(*_):
+            raise TimeoutError("mine")
+        fake, hook = FakeEngine(), sys.unraisablehook
+        engine, other = engine_on(fake), engine_on(FakeEngine(signal_at=5))
+        self.addCleanup(signal.signal, signal.SIGINT, signal.getsignal(signal.SIGINT))
+        for handler, error in ((signal.default_int_handler, KeyboardInterrupt), (time_out, TimeoutError)):
+            signal.signal(signal.SIGINT, handler)
+            for fake.signal_at in (0, 2, 7):
+                seen = []
+                with self.subTest(error=error, at=fake.signal_at), self.assertRaises(error):
+                    engine.generate("Hi", seen.append)
+                self.assertEqual([token.id for token in seen], [i for i, _ in SCRIPT[:fake.signal_at]])
+                self.assertEqual(len(fake.answers.pop()), min(fake.signal_at + 2, len(SCRIPT)))
+            fake.signal_at = None
+            with self.assertRaises(error):
+                engine.generate("Hi", lambda _: other.generate("Hi"))
+            self.assertEqual(len(fake.answers.pop()), 1)
+        self.assertIs(sys.unraisablehook, hook)
+        self.assertEqual(len(engine.generate("Hi").ids), 8)
+
+    def test_other_lost_exceptions_still_reach_the_hook(self):
+        class Broken:
+            def __del__(self):
+                raise OSError("not from the reply")
+        hooks = []
+        with mock.patch.object(sys, "unraisablehook") as hook:
+            engine_on(FakeEngine()).generate("Hi", lambda _: Broken() and None)
+            list(engine_on(FakeEngine(before_token=lambda _: hooks.append(sys.unraisablehook))).stream("Hi"))
+        self.assertEqual([call.args[0].exc_type for call in hook.call_args_list], [OSError] * len(SCRIPT))
+        self.assertEqual(set(hooks), {hook})  # a reply on another thread leaves the hook alone
+
+    def test_a_reply_with_a_token_missing_is_an_error(self):
+        with self.assertRaisesRegex(tf.TensorfoldError, "sent 9 tokens but 8 arrived"):
+            engine_on(FakeEngine(unsent=1)).generate("Hi")
+
     def test_stream_yields_a_token_before_the_engine_writes_the_next(self):
         got, late = [threading.Event() for _ in SCRIPT], []
         fake = FakeEngine(before_token=lambda at: at and (got[at - 1].wait(WAIT) or late.append(at)))
@@ -182,16 +246,29 @@ class Streaming(unittest.TestCase):
         self.assertEqual((replies[0].text, replies[0].stats.completion_tokens), ("Hello, ", 2))
 
     def test_leaving_a_stream_stops_the_engine_before_the_next_line_runs(self):
-        left = threading.Event()
-        fake = FakeEngine(before_token=lambda at: at == 2 and left.wait(WAIT))
-        engine = engine_on(fake)
-        tokens = engine.stream("Hi")
-        self.assertEqual([next(tokens).id, next(tokens).id], [101, 4294967295])
-        threading.Timer(0.05, left.set).start()
-        tokens.close()
+        with first_join() as joining:
+            fake = FakeEngine(before_token=lambda at: at == 2 and joining.wait(WAIT))
+            engine = engine_on(fake)
+            tokens = engine.stream("Hi")
+            self.assertEqual([next(tokens).id, next(tokens).id], [101, 4294967295])
+            tokens.close()
         self.assertEqual((fake.running, fake.answers), (0, [[1, 1, 0]]))
         self.assertFalse([t for t in threading.enumerate() if t.name == "tensorfold-stream"])
         self.assertEqual(len(engine.generate("Hi").ids), 8)
+
+    def test_ctrl_c_as_a_stream_starts_stops_its_reply(self):
+        start = threading.Thread.start
+
+        def interrupted(thread):
+            start(thread)
+            raise KeyboardInterrupt
+        with first_join() as joining, mock.patch.object(threading.Thread, "start", interrupted):
+            fake = FakeEngine(before_token=lambda at: at == 1 and joining.wait(WAIT))
+            with self.assertRaises(KeyboardInterrupt):
+                next(engine_on(fake).stream("Hi"))
+        self.assertEqual((fake.running, fake.answers.pop()[-1]), (0, 0))
+        with mock.patch.object(threading.Thread, "start", side_effect=RuntimeError("can't start new thread")):
+            self.assertRaisesRegex(RuntimeError, "start new", next, engine_on(fake).stream("Hi"))
 
     def test_a_failure_after_some_tokens_raises_after_them(self):
         fake, seen = FakeEngine(code=-4, code_after=2), []
@@ -298,6 +375,15 @@ class Lifetime(unittest.TestCase):
         engine.close()
         self.assertEqual(fake.closed, [HANDLE])
         self.assertRaisesRegex(ValueError, "closed", engine.generate, "Hi")
+
+    def test_ctrl_c_while_a_model_opens_frees_the_model(self):
+        fake, closed = FakeEngine(signal_open=True), None
+        self.addCleanup(signal.signal, signal.SIGINT, signal.signal(signal.SIGINT, signal.default_int_handler))
+        try:
+            engine_on(fake)
+        except KeyboardInterrupt:
+            closed = list(fake.closed)  # read while the traceback still holds the engine, as at a Python prompt
+        self.assertEqual((len(fake.opened), closed), (1, [HANDLE]))
 
     def test_a_dropped_engine_is_freed(self):
         fake = FakeEngine()

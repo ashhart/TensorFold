@@ -27,8 +27,10 @@ with Engine("/models/qwen") as engine:
     print(first_line.text, first_line.stats.tok_per_sec)
 ```
 
-`stream` runs the engine on a thread; leaving the loop stops it. `generate` calls `on_token` on your thread and returns
-the text, bytes, token ids and stats.
+`stream` runs the engine on a thread, and leaving the loop stops it. If you keep the generator in a variable, call its
+`close()`. `generate` calls `on_token` on your thread and returns the text, bytes, token ids and stats. On the main
+thread, Ctrl-C stops either one as `False` would and is raised in your code. The exception is a stream that a `break` is
+still stopping: Python then only prints the Ctrl-C.
 
 ## JavaScript
 
@@ -43,9 +45,9 @@ engine.generate("Why is the sky blue?", {
 engine.close();
 ```
 
-It needs a runtime with FFI: Bun, Deno (`--allow-ffi --allow-read --allow-env`) or a Node.js that has `node:ffi`.
-`generate` blocks its thread, so call it from a worker in a server. Keep the braces in `onToken`: `write` returns
-`false` when its buffer is full, and `false` stops the reply.
+It needs a runtime with FFI: Bun, Deno (`--allow-ffi --allow-read --allow-env`) or Node.js 26.1 or newer. The first
+Node.js versions with FFI also need `--experimental-ffi`. `generate` blocks its thread, so call it from a worker in a
+server. Keep the braces in `onToken`: `write` returns `false` when its buffer is full, and `false` stops the reply.
 
 ## Rust
 
@@ -93,5 +95,9 @@ On a Mac, link `-lmlxtf` from `engines/mlx_tf/zig-out/lib` and set `DYLD_LIBRARY
 ## Tests
 
 `python3 -m pytest bindings` needs no model, GPU or engine build. It streams a scripted reply through each binding and
-checks all four, and both engines' exports, against the header. The C, Rust and Node.js parts are skipped when `cc`,
-`rustc` or `node` is missing. The JavaScript tests use stand-ins for each runtime's FFI module, not the real ones.
+checks all four, and both engines' exports, against the header.
+
+A part is skipped when its tool is missing, and Windows skips the parts that build C code. `CC`, `CXX`, `RUSTC`, `NODE`,
+`BUN` and `DENO` each name the command to use, such as `CC="zig cc"` and `CXX="zig c++"`. `tensorfold.test.mjs` uses
+stand-ins for each runtime's FFI module. `native_check.mjs` uses the real one, on every runtime found, and needs a C
+compiler to build the scripted engine.

@@ -104,10 +104,10 @@ class FakeLibrary {
   }
 }
 
-/** One runtime's FFI over the fake: its type names, how it writes a pointer, and which values it takes for one. */
+/** One runtime's FFI over the fake: its names, how it writes a pointer, and which values it takes for one. */
 function symbols(fake, spec, runtime) {
   return Object.fromEntries(Object.entries(spec).map(([name, one]) => {
-    const [result, args] = [one.result ?? one.returns, one.parameters ?? one.args];
+    const [result, args] = runtime.keys.map((key) => one[key]);
     assert.deepEqual([result, ...args], FUNCTIONS[name].map((type) => runtime.names[type] ?? type), name);
     return [name, (...values) => {
       assert.equal(values.length, args.length, name);
@@ -127,7 +127,8 @@ function symbols(fake, spec, runtime) {
 const RUNTIMES = {
   bun: (fake) => {
     const names = { pointer: "ptr", buffer: "ptr", function: "ptr", usize: "u64" };
-    const runtime = { names, toAddress: (p) => BigInt(p), fromAddress: (a) => (a === 0n ? null : Number(a)) };
+    const fromAddress = (address) => (address === 0n ? null : Number(address));
+    const runtime = { keys: ["returns", "args"], names, toAddress: (p) => BigInt(p), fromAddress };
     return {
       dlopen: (_path, spec) => ({
         symbols: symbols(fake, spec, runtime),
@@ -152,7 +153,7 @@ const RUNTIMES = {
   deno: (fake) => {
     const names = { pointer: "pointer", usize: "usize" };
     const pointer = (address) => (address === 0n ? null : { address });
-    const runtime = { names, toAddress: (p) => p.address, fromAddress: pointer };
+    const runtime = { keys: ["result", "parameters"], names, toAddress: (p) => p.address, fromAddress: pointer };
     return {
       dlopen: (_path, spec) => {
         assert.deepEqual(Object.keys(spec).filter((name) => spec[name].callback), ["tensorfold_generate"]);
@@ -174,15 +175,15 @@ const RUNTIMES = {
     };
   },
   node: (fake) => {
-    const names = { buffer: "pointer", usize: "u64" };
-    const runtime = { names: { pointer: "pointer", ...names }, toAddress: (p) => p, fromAddress: (a) => a };
+    const names = { pointer: "pointer", buffer: "pointer", usize: "u64" };
+    const runtime = { keys: ["return", "arguments"], names, toAddress: (p) => p, fromAddress: (a) => a };
     return {
       dlopen: (_path, spec) => ({
         functions: symbols(fake, spec, runtime),
         lib: {
           close: () => fake.unloaded++,
-          registerCallback({ parameters, result }, fn) {
-            assert.deepEqual([result, ...parameters], ["u8", "pointer", "u32", "pointer", "u64"]);
+          registerCallback(signature, fn) {
+            assert.deepEqual(signature, { arguments: ["pointer", "u32", "pointer", "u64"], return: "u8" });
             return fake.addCallback((user, id, at, n) => fn(user, id, at, BigInt(n)));
           },
           unregisterCallback: (p) => fake.callbacks.delete(p),
