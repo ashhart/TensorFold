@@ -128,7 +128,7 @@ pub const Pipes = struct {
         // one sum cannot be both the default's bits and the exact sum rounded once: with both set, neither loads
         if (opts.exact and opts.round) return error.Exl3ExactWithRound;
         const xl: ?exact_dense.Lane = if (opts.exact) try exact_dense.Lane.load(device, &rows) else null;
-        const rl: ?round_dense.Lane = if (opts.round) try round_dense.Lane.load(device) else null;
+        const rl: ?round_dense.Lane = if (opts.round) try round_dense.Lane.load(device, &rows) else null;
         return .{ .proj = rows, .gate_up = pair, .experts = ex_p, .fast = fp, .tensorops = to, .tensorops_moe = tom, .ozaki = ozl.oz, .ozaki_moe = ozl.ozm, .ozaki_small = ozl.ozs, .ozaki_moe_small = ozl.ozms, .fast_decode = fd, .exact = xl, .round = rl };
     }
 

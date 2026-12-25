@@ -15,5 +15,5 @@ test "Metal launch map: the opt-in TF_DSV41_EXL3_ROUND launches are mapped, the 
         try std.testing.expectEqual(!units, launches.supported(.{ .units = false }, d, false));
         try std.testing.expect(launches.supported(.{ .units = true }, d, false));
     }
-    try std.testing.expectEqual(@as(usize, 11), count);
+    try std.testing.expectEqual(@as(usize, 12), count);
 }

@@ -20,14 +20,16 @@ fn sh(rows: usize, n: usize, k: usize) c.Shape {
 
 // the release's dense shapes at decode's row counts (each digit tile size) and at three prompt row counts
 const served = [_]c.Shape{ sh(6, 1280, 5120), sh(1, 512, 5120), sh(3, 32768, 1280), sh(11, 1024, 4096), sh(16, 5120, 8192), sh(13, 2304, 5120), sh(9, 5120, 2304), sh(16, 4096, 1280), sh(40, 512, 5120), sh(65, 1024, 4096), sh(256, 128, 256) };
+// the release's 6 bpw dense shapes at decode's one row
+const served_one = [_]c.Shape{ sh(1, 1280, 5120), sh(1, 512, 5120), sh(1, 32768, 1280), sh(1, 1024, 4096), sh(1, 5120, 8192), sh(1, 2304, 5120), sh(1, 5120, 2304), sh(1, 4096, 1280) };
 const rule = "IEEE's value of the plain sum: a NaN, Inf * 0 or Infs of both signs give the NaN 0x7fc00000, Infs of one sign it";
 
 /// One edit of a kernel source for a planted control; the text must hold `from` exactly once.
 const Edit = struct { from: []const u8, to: []const u8 };
 const Plant = struct { gate: g.Gate, units: ?Edit = null, wide: ?Edit = null };
 
-/// A registration: the width, the output, the wide kernel alone on every row (`direct`), and a control's edits.
-pub const Variant = struct { halves: u16, out: ex.Output = .bf16, direct: bool = false, plant: ?Plant = null };
+/// A registration: width, output, the wide (`direct`) or one-row (`one`) kernel on every row, a control's edits.
+pub const Variant = struct { halves: u16, out: ex.Output = .bf16, direct: bool = false, one: bool = false, plant: ?Plant = null };
 
 pub fn spec(v: Variant, name: []const u8) c.Spec {
     var s = row.spec(.{ .halves = v.halves, .book = .mcg, .out = v.out }, name);
@@ -35,6 +37,10 @@ pub fn spec(v: Variant, name: []const u8) c.Spec {
     s.replaces = null;
     s.tiles = .{ .{ .size = 16, .step = 4, .min = 1 }, .{ .size = 256, .step = 128, .min = 128 }, .{ .size = 512, .step = 256, .min = 256 } };
     s.served = &served;
+    if (v.one) {
+        s.tiles[0] = .{};
+        s.served = &served_one;
+    }
     s.nan = .{ .stated = rule };
     return s;
 }
@@ -71,7 +77,7 @@ pub const Proj = struct {
         errdefer a.destroy(inner);
         inner.* = try row.Proj.init(a, device, queue, .{ .halves = v.halves, .book = .mcg, .out = v.out }, name);
         errdefer inner.deinit();
-        var l = try xr.Lane.load(device);
+        var l = try xr.Lane.load(device, &inner.pipes);
         errdefer l.deinit();
         if (v.plant) |pl| {
             const units = try edited(a, xr.units_text, pl.units);
@@ -101,6 +107,7 @@ pub const Proj = struct {
         if (shape.rows > xr.max_rows or !xr.eligibleShape(shape.k, shape.n, .mcg, p.v.halves)) return false;
         p.lane.copies.clear();
         if (!try p.inner.prepare(shape, fill, seed)) return false;
+        if (p.v.one and !xr.rowTakes(p.inner.m, 1)) return false;
         if (try p.lane.repack(p.inner.a, p.rig.device, &.{p.inner.m}) != 1) return error.Exl3RoundCopyMissing;
         p.work = try p.rig.scratch(try xr.span(shape.k, shape.n, shape.rows));
         p.plane = try p.rig.scratch(shape.rows * shape.n * 4);
@@ -126,6 +133,24 @@ pub const Proj = struct {
             nax.encodeRotateOut(&p.inner.pipes, pass.e, m, .{ .buffer = p.work.buf, .offset = p.work.off + v.sums }, view(p.inner.y), p.rows()) catch |err| return p.rig.cancel(pass, err);
         } else {
             const item: lane.Wave = .{ .m = m, .in = ref(p.inner.x), .out = ref(p.inner.y), .f32_out = p.v.out == .f32 };
+            // the one-row kernel rotates in its own memory: main's rotate_in leaves the rows for `check`
+            if (p.v.one or xr.rowTakes(m, n)) {
+                nax.encodeRotateIn(&p.inner.pipes, pass.e, m, view(p.inner.x), view(p.work), p.rows()) catch |err| return p.rig.cancel(pass, err);
+                pass.e.barrier();
+            }
+            if (p.v.one) {
+                // each row of the shape is a launch of its own, as decode issues it; then main's rotate_out of all
+                var v = xr.Slices.of(m.k, m.n, n) catch |err| return p.rig.cancel(pass, err);
+                const all = v.sums;
+                for (0..n) |r| {
+                    const one: lane.Wave = .{ .m = m, .in = .{ .buf = p.inner.x.buf, .off = p.inner.x.off + r * m.k * 2 }, .out = item.out };
+                    v.sums = all + r * m.n * 4;
+                    p.lane.row(pass.e, one, ref(p.work), v, false) catch |err| return p.rig.cancel(pass, err);
+                }
+                pass.e.barrier();
+                nax.encodeRotateOut(&p.inner.pipes, pass.e, m, .{ .buffer = p.work.buf, .offset = p.work.off + all }, view(p.inner.y), p.rows()) catch |err| return p.rig.cancel(pass, err);
+                return p.rig.finish(pass);
+            }
             p.lane.wave(&p.inner.pipes, pass.e, &.{item}, &.{ent}, n, ref(p.work), true) catch |err| return p.rig.cancel(pass, err);
         }
         try p.rig.finish(pass);
@@ -196,6 +221,9 @@ pub const Suite = struct {
         .{ .v = .{ .halves = 16, .out = .f32 }, .name = base ++ "tf_dsv41_x3r mcg 8-bit fp32 out: clear, prep, tf_dsv41_x3r_16_1 to _4, wide" },
         .{ .v = .{ .halves = 12, .out = .f32, .direct = true }, .name = base ++ "tf_dsv41_x3r_wide mcg 6-bit fp32 out, every row" },
         .{ .v = .{ .halves = 16, .direct = true }, .name = base ++ "tf_dsv41_x3r_wide mcg 8-bit, every row" },
+        .{ .v = .{ .halves = 12, .one = true }, .name = base ++ "tf_dsv41_x3r_row mcg 6-bit, one row" },
+        .{ .v = .{ .halves = 12, .out = .f32, .one = true, .plant = .{ .gate = .shapes, .wide = .{ .from = "TF_DSV41_X3R_MAC(s1, x3, 7);", .to = "" } } }, .name = base ++ "control: tf_dsv41_x3r_row without one product in sixteen" },
+        .{ .v = .{ .halves = 12, .one = true, .plant = .{ .gate = .nonfinite, .wide = .{ .from = "& 31u) >= 22u); }", .to = "& 31u) >= 99u); }" } } }, .name = base ++ "control: tf_dsv41_x3r_row flags no row, so a NaN or Inf row keeps its int64 sums" },
         .{ .v = .{ .halves = 12, .plant = .{ .gate = .shapes, .units = round_down } }, .name = base ++ "control: the tensor kernels' sums rounded toward zero" },
         .{ .v = .{ .halves = 16, .out = .f32, .plant = .{ .gate = .shapes, .units = .{ .from = "      v = (v - c) >> 8;\n      }\n    }\n    #pragma clang loop unroll(full)\n    for (uint d = 0u; d < 4u; ++d) {\n      const ulong at", .to = "      v = (v - c) >> 9;\n      }\n    }\n    #pragma clang loop unroll(full)\n    for (uint d = 0u; d < 4u; ++d) {\n      const ulong at" } } }, .name = base ++ "control: tf_dsv41_x3r_prep's digits of x in base 512" },
         .{ .v = .{ .halves = 12, .plant = .{ .gate = .nonfinite, .units = .{ .from = "      bad |= uint(e >= 22u || xi > 0x7F7F7F7Fu);\n", .to = "" } } }, .name = base ++ "control: no row flagged, so a NaN or Inf row keeps its int8 sums" },
