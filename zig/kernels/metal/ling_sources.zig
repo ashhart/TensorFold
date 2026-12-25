@@ -11,6 +11,7 @@ pub const mla_nax_proj = ling.mla_nax_proj;
 pub const csa_indexer = ling.csa_indexer;
 pub const moe_fp8_nax = ling.moe_fp8_nax;
 pub const ling_kda = ling.ling_kda;
+pub const dspark = ling.dspark;
 pub const nemotron_sample = @embedFile("nemotron/nemotron_sample.metal");
 
 pub const core_fp4_e8m0 = @embedFile("core/fp4_e8m0.h");

@@ -108,8 +108,8 @@ const spark_formats: []const []const u8 = &.{
 pub const entries = [_]Entry{
     .{ .model_type = "kimi_k3", .route = .kimi, .formats = &.{"mxfp4"} },
     .{ .model_type = "kimi_k31", .route = .kimi, .formats = &.{"mxfp4"} },
-    .{ .model_type = "bailing_hybrid", .route = .ling, .formats = &.{ "bf16", "fp8-block128" }, .vision = true },
-    .{ .model_type = "bailing_moe_v3_vl", .route = .ling, .formats = &.{ "bf16", "fp8-block128" }, .vision = true },
+    .{ .model_type = "bailing_hybrid", .route = .ling, .formats = &.{ "bf16", "fp8-block128" }, .drafter = true, .vision = true },
+    .{ .model_type = "bailing_moe_v3_vl", .route = .ling, .formats = &.{ "bf16", "fp8-block128" }, .drafter = true, .vision = true },
     .{ .model_type = "mistral_large5", .route = .nemochonk, .formats = &.{ "mxfp4", "mxfp8", "bf16", "tfq6", "exl3" } },
     .{ .model_type = "nemochonk", .route = .nemochonk, .formats = &.{ "mxfp4", "mxfp8", "bf16", "tfq6", "exl3" } },
     .{ .model_type = "muse_glimmer", .route = .muse_glimmer, .formats = &.{ "bf16", "exl3" }, .vision = true, .drafter = true },
