@@ -328,3 +328,100 @@ test "draft_temp_adapt preserves exact serial parity at T>0 with spec active" {
         }
     }
 }
+
+test "33 to 64 concurrent slots succeed without TooManySlots and match solo bit for bit" {
+    const iface = @import("iface.zig");
+    try std.testing.expectEqual(@as(u32, 64), iface.max_slots);
+    var prompts: [64][5]u32 = undefined;
+    var cases: [64]Case = undefined;
+    for (0..64) |i| {
+        prompts[i] = .{ 2, @intCast(3 + (i % 29)), @intCast(7 + ((i * 5) % 31)), @intCast(1 + (i % 17)), @intCast(4 + (i / 16)) };
+        cases[i] = .{ .prompt = &prompts[i], .max_new = 14, .sampling = if (i % 3 == 0) hot else null };
+    }
+    for ([_]u32{ 33, 64 }) |slots| {
+        const r = try run(cases[0..slots], .{ .slots = slots, .costs = .flat, .spec = true, .depth = .{ .plain_streams = 0 } });
+        defer r.deinit();
+        try expectSerial(cases[0..slots], r, .{});
+        try std.testing.expect(r.widest >= slots);
+    }
+    const t = try twin.Twin.init(gpa, .{}, 65);
+    defer t.deinit();
+    const d = try twin.Drafter.init(gpa, t, 65);
+    defer d.deinit();
+    var prices = try costs_mod.defaults(gpa, 64);
+    defer prices.deinit(gpa);
+    try std.testing.expectError(error.BadOptions, ln.Lanes.init(gpa, t.target(), d.pass(), prices, .{ .shape = d.shape, .slots = 65 }));
+}
+
+test "roundPieces and roundFinals accept 33 to 64 slots and reject 65 with TooManySlots" {
+    const iface = @import("iface.zig");
+    const Rec = struct {
+        pieces_seen: usize = 0,
+        replays_seen: usize = 0,
+        last_piece_slot: u32 = 0,
+        last_replay_slot: u32 = 0,
+        fn prefill(_: *anyopaque, _: u32, _: []const u32, _: ?lanes.Sampling, _: u64) anyerror!u32 {
+            return 1;
+        }
+        fn window(_: *anyopaque, _: []const iface.Segment, _: [][]u32) anyerror!void {}
+        fn keep(_: *anyopaque, _: u32, _: []const u32) anyerror!void {}
+        fn taps(_: *anyopaque, _: u32) iface.Taps {
+            return .{ .address = 0, .rows = 0, .stride = 0 };
+        }
+        fn release(_: *anyopaque, _: u32) void {}
+        fn begin(_: *anyopaque, _: u32, _: []const u32) anyerror!iface.Target.Begun {
+            return .{ .at = 0 };
+        }
+        fn piece(_: *anyopaque, _: u32, _: []const u32, _: u64, _: u64, _: bool) anyerror!void {}
+        fn finish(_: *anyopaque, _: u32, _: []const u32, _: ?lanes.Sampling, _: u64) anyerror!u32 {
+            return 1;
+        }
+        fn pieces(ptr: *anyopaque, list: []const iface.Target.Piece) anyerror!void {
+            const r: *@This() = @ptrCast(@alignCast(ptr));
+            r.pieces_seen = list.len;
+            r.last_piece_slot = list[list.len - 1].slot;
+        }
+        fn replays(ptr: *anyopaque, list: []const iface.Target.Final) anyerror!void {
+            const r: *@This() = @ptrCast(@alignCast(ptr));
+            r.replays_seen = list.len;
+            r.last_replay_slot = list[list.len - 1].slot;
+        }
+        const vt: iface.Target.VTable = .{ .prefill = prefill, .window = window, .keep = keep, .taps = taps, .release = release, .begin = begin, .piece = piece, .finish = finish, .pieces = pieces, .replays = replays };
+    };
+    var rec: Rec = .{};
+    const t = try twin.Twin.init(gpa, .{}, 64);
+    defer t.deinit();
+    const d = try twin.Drafter.init(gpa, t, 64);
+    defer d.deinit();
+    var prices = try costs_mod.defaults(gpa, 64);
+    defer prices.deinit(gpa);
+    const x = try ln.Lanes.init(gpa, .{ .ptr = &rec, .vtable = &Rec.vt }, d.pass(), prices, .{ .shape = d.shape, .slots = 64 });
+    defer x.deinit();
+    const be = x.backend();
+    var streams: [64]lanes.Stream = undefined;
+    var ptrs: [65]*lanes.Stream = undefined;
+    var pcs: [65]lanes.backend.Backend.Piece = undefined;
+    const prompt = [_]u32{ 1, 2, 3, 4 };
+    for (&streams, 0..) |*s, i| {
+        s.* = try lanes.Stream.init(gpa, .{ .id = "p", .prompt = &prompt, .max_new = 4 });
+        _ = try be.vtable.begin.?(be.ptr, s);
+        ptrs[i] = s;
+        pcs[i] = .{ .stream = s, .start = 0, .end = 4, .save = false };
+    }
+    defer for (&streams) |*s| {
+        be.vtable.release(be.ptr, s);
+        s.deinit(gpa);
+    };
+    ptrs[64] = &streams[0];
+    pcs[64] = pcs[0];
+    for ([_]usize{ 33, 64 }) |n| {
+        try be.vtable.pieces.?(be.ptr, pcs[0..n]);
+        try std.testing.expectEqual(n, rec.pieces_seen);
+        try std.testing.expectEqual(@as(u32, @intCast(n - 1)), rec.last_piece_slot);
+        try be.vtable.finals.?(be.ptr, ptrs[0..n]);
+        try std.testing.expectEqual(n, rec.replays_seen);
+        try std.testing.expectEqual(@as(u32, @intCast(n - 1)), rec.last_replay_slot);
+    }
+    try std.testing.expectError(error.TooManySlots, be.vtable.pieces.?(be.ptr, &pcs));
+    try std.testing.expectError(error.TooManySlots, be.vtable.finals.?(be.ptr, &ptrs));
+}

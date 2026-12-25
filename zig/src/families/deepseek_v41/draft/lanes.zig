@@ -82,8 +82,8 @@ pub const Lanes = struct {
     spec: ?spec_mod.Spec = null,
     /// each slot's stream state (null: free)
     by_slot: []?*St,
-    retired: [16]bool = @splat(false),
-    release_requested: [16]bool = @splat(false),
+    retired: [iface.max_slots]bool = @splat(false),
+    release_requested: [iface.max_slots]bool = @splat(false),
     warm_stats: @import("warm_turns.zig").Accounting = .{},
     autoskip: u8 = 0,
     autoskip_measured: bool = false, // the trim commit supplies the round time
@@ -255,7 +255,7 @@ pub const Lanes = struct {
     fn roundPieces(ptr: *anyopaque, list: []const be.Backend.Piece) anyerror!void {
         const x = self(ptr);
         try x.settle();
-        var ps: [16]iface.Target.Piece = undefined;
+        var ps: [iface.max_slots]iface.Target.Piece = undefined;
         if (list.len > ps.len) return error.TooManySlots;
         for (list, ps[0..list.len]) |p, *q| {
             const st = try x.get(p.stream);
@@ -268,7 +268,7 @@ pub const Lanes = struct {
     fn roundFinals(ptr: *anyopaque, streams: []const *Stream) anyerror!void {
         const x = self(ptr);
         try x.settle();
-        var fs: [16]iface.Target.Final = undefined;
+        var fs: [iface.max_slots]iface.Target.Final = undefined;
         if (streams.len > fs.len) return error.TooManySlots;
         for (streams, fs[0..streams.len]) |s, *q| q.* = .{ .slot = (try x.get(s)).slot, .ids = s.prompt() };
         return x.target.runReplays(fs[0..streams.len]);

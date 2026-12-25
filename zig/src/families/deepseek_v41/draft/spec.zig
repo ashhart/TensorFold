@@ -255,7 +255,7 @@ pub const Spec = struct {
             s.begun = true;
             return;
         }
-        var props: [64]iface.Proposal = undefined;
+        var props: [iface.max_slots]iface.Proposal = undefined;
         if (s.n > props.len) return error.TooManySlots;
         s.proposals(props[0..s.n], trees);
         try pass.propose(s.asks[0..s.n], props[0..s.n]);
@@ -264,7 +264,7 @@ pub const Spec = struct {
     /// Collects a begun pass before other pass, target or ingest work (collective order); proposals stay for `take`.
     pub fn settle(s: *Spec, pass: iface.Pass) !void {
         if (!s.begun) return;
-        var props: [64]iface.Proposal = undefined;
+        var props: [iface.max_slots]iface.Proposal = undefined;
         s.proposals(props[0..s.n], s.trees);
         try pass.vtable.collect.?(pass.ptr, props[0..s.n]);
         s.begun = false;
