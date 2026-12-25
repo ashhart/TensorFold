@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- dsv41 metal: opt-in TF_DSV41_EXL3_ROUND, exactly rounded dense mcg sums at every row count (#11763). Thanks to @spavlenko.
+
 - Fix host-dependent ROCm path false positive in `tools/zig_test_graph.py` cwd-read scan (#11785)
 
 - ernie5_5(cuda): share each layer's feed-forward pass across concurrently verifying DSpark streams at TP=2 behind default-on TF_ERNIE55_BATCH_FFN (#11775). Thanks to @Bizuayeu.
