@@ -6,7 +6,7 @@ pub const index_width: usize = 128;
 pub const max_held: usize = 6;
 pub const magic = [8]u8{ 'H', 'Y', '4', 'K', 'E', 'P', 'T', 2 };
 pub const version: u32 = 2;
-pub const prompt_rows: u32 = 512;
+pub const prompt_rows: u32 = 1024;
 
 /// The first position a sliding layer keeps of `at`: its next row's 511 keys back, on a 512 boundary.
 pub fn tailStart(at: u32) u32 {
