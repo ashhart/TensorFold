@@ -1,6 +1,8 @@
 // The functions of tensorfold.h with a script for a model, so tests of a binding need no GPU.
 #include "tensorfold.h"
 
+#include <inttypes.h>
+#include <stdio.h>
 #include <string.h>
 
 struct TensorfoldEngine {
@@ -78,7 +80,22 @@ uint8_t tensorfold_has_vision(TensorfoldEngine *engine) {
     return 0;
 }
 
-// The prompt "fail" fails after two tokens. Each piece is wiped after its call, as a binding must have copied it.
+static int is(const char *prompt, size_t prompt_len, const char *word) {
+    return prompt_len == strlen(word) && memcmp(prompt, word, prompt_len) == 0;
+}
+
+// Every option in the header's order, as this compiler reads them.
+static size_t print_options(const TensorfoldOptions *o, char *out, size_t size) {
+    const int len = snprintf(
+        out, size, "%" PRIu32 " %g %g %" PRIu32 " %g %" PRIu64 " %d %d %d %d %g %g %g %" PRIu32,
+        o->max_tokens, o->temperature, o->top_p, o->top_k, o->min_p, o->seed,
+        o->enable_thinking, o->use_chat_template, o->stop_on_eos, o->_pad,
+        o->repetition_penalty, o->frequency_penalty, o->presence_penalty, o->_reserved
+    );
+    return len > 0 && (size_t)len < size ? (size_t)len : 0;
+}
+
+// "fail" fails after two tokens, "forever" repeats the script until a stop, and "options" prints the options.
 int32_t tensorfold_generate(
     TensorfoldEngine *engine,
     const char *prompt,
@@ -95,14 +112,24 @@ int32_t tensorfold_generate(
     if (options == NULL) options = &defaults;
     if (!(options->top_p > 0 && options->top_p <= 1)) return TENSORFOLD_BAD_OPTION;
     if (prompt == NULL || prompt_len == 0) return TENSORFOLD_NO_PROMPT;
+    // It can read one image, and has no vision encoder for it.
+    for (uint32_t i = 0; image_paths != NULL && i < num_images; i++) {
+        if (strcmp(image_paths[i], "/image.png") != 0) return TENSORFOLD_BAD_IMAGE;
+    }
     if (image_paths != NULL && num_images > 0) return TENSORFOLD_NO_VISION;
 
-    const int fails = prompt_len == 4 && memcmp(prompt, "fail", 4) == 0;
+    char text[256];
+    const Piece report = { 1, text, print_options(options, text, sizeof text) };
+    const int reports = is(prompt, prompt_len, "options");
+    const int fails = is(prompt, prompt_len, "fail");
+    const int endless = is(prompt, prompt_len, "forever");
+    const Piece *pieces = reports ? &report : script;
+    const size_t count = reports ? 1 : sizeof script / sizeof script[0];
     uint32_t delivered = 0;
-    while (delivered < sizeof script / sizeof script[0] && delivered < options->max_tokens) {
+    while ((endless || delivered < count) && delivered < options->max_tokens) {
         if (fails && delivered == 2) return TENSORFOLD_ENGINE_FAILED;
-        const Piece *piece = &script[delivered++];
-        char scratch[8];
+        const Piece *piece = &pieces[delivered++ % count];
+        char scratch[sizeof text];  // wiped after the call, as a binding must have copied it
         memcpy(scratch, piece->bytes, piece->len);
         const uint8_t more = on_token == NULL || on_token(user_data, piece->token_id, scratch, piece->len);
         memset(scratch, 'X', sizeof scratch);
@@ -110,10 +137,7 @@ int32_t tensorfold_generate(
     }
     engine->generated += delivered;
     if (stats != NULL) {
-        memset(stats, 0, sizeof *stats);
-        stats->prompt_tokens = (uint32_t)prompt_len;
-        stats->completion_tokens = delivered;
-        stats->tok_per_sec = 250.25;
+        *stats = (TensorfoldStats){ (uint32_t)prompt_len, delivered, 3, 4, 5, 6, 7.5, 8.5, 9.5, 250.25 };
     }
     return TENSORFOLD_OK;
 }
