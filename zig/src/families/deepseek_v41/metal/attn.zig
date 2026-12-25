@@ -208,7 +208,7 @@ pub fn encodeWithFin(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Lay
 
 /// Whether the opt-in fast decode is loaded: only then may a wave be batched, else every item keeps its barrier.
 fn batchable(x: *const Ctx) bool {
-    return if (x.p.x3) |*q| q.fast_decode != null else false;
+    return if (x.p.x3) |*q| (q.fast_decode != null or q.ozaki != null) else false;
 }
 
 /// wq_b and ix_wq_b as one staged wave when TF_DSV41_EXL3_EXACT's lane takes both; null keeps their two launches.
