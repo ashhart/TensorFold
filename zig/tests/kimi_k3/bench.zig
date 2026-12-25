@@ -120,7 +120,7 @@ pub fn main(init: std.process.Init) !void {
         const x = if (sh.k == W) sc.ref("dact") else sc.ref("xin");
         const y = sc.ref("logits");
         const bytes = @as(f64, @floatFromInt(@as(u64, sh.n) * sh.k * 2 * @as(u64, if (sh.glu) 2 else 1)));
-        for ([_]u32{ 1, 2, 4, 8, 16, 32, 64, 128, 256 }) |r| {
+        for ([_]u32{ 1, 2, 4, 8, 12, 16, 32, 64, 128, 256 }) |r| {
             if (sh.n == cfg.vocab and r > 64) continue;
             const a = k3.kernels.RowsArgs{ .K = sh.k, .N = sh.n, .rows = r, .x_stride = sh.k, .y_stride = sh.n, .beta = cfg.situ_beta, .lin = cfg.situ_linear };
             const c = RowsCase{ .k = &g.k, .x = x, .w = w.ref, .y = y, .part = sc.ref("part"), .a = a, .glu = if (sh.glu) u.ref else null, .mma = false };
