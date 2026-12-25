@@ -31,7 +31,39 @@ pub const MAX_CTX: usize = 2048; // context rows one ingest takes (a prompt chun
 pub const STEP_ROWS: usize = 32; // a verify's tap rows (the shared windows' rows at most)
 pub const TAP_ROW: usize = taps_mod.layers.len * D * 2; // bytes of one row's taps
 
-/// Device bytes a stream's context ring takes (K and V of every layer).
+/// One release's drafter sizes; the constants above are GLM-5.3-Flash's, and what is not here both share.
+pub const Shape = struct {
+    d: usize = D,
+    kvw: usize = KVW,
+    qh: usize = QH,
+    hd: usize = HD,
+    theta: f32 = THETA,
+    scale: f32 = SCALE,
+    streams: usize = 4,
+    taps: [LAYERS]usize = taps_mod.layers,
+
+    /// The fused q, k and v rows.
+    pub fn qkv(s: Shape) usize {
+        return s.d + 2 * s.kvw;
+    }
+    /// A conv's dynamic weights: two taps of two convs, one a group of 16 channels.
+    pub fn dyn(s: Shape) usize {
+        return 4 * s.d / 16;
+    }
+    /// Bytes of one row's taps.
+    pub fn tapRow(s: Shape) usize {
+        return s.taps.len * s.d * 2;
+    }
+    /// Weights in the largest linear as stored: fc, or gate and up stacked.
+    pub fn largest(s: Shape, ff: usize) usize {
+        return @max(s.taps.len * s.d * s.d, 2 * ff * s.d);
+    }
+};
+pub const flash: Shape = .{};
+/// Inferact/GLM-5.4-DFlash2: its taps are passes over the unrolled loop, the first after the last cycle's gate.
+pub const loop: Shape = .{ .d = 6144, .kvw = 768, .qh = 96, .hd = 64, .theta = 8_000_000, .scale = 0.125, .streams = 1, .taps = .{ 81, 87, 93, 99, 105 } };
+
+/// Device bytes a stream's context ring takes (K and V of every layer; GLM-5.4's needs three quarters of it).
 pub const ring_bytes: u64 = LAYERS * 2 * @as(u64, @intCast(WIN)) * KVW * 2;
 
 /// taps_prefill's rows: a prompt pass's taps whole (TF_GLM_CHUNK_SOLO: two chunks); an ingest keeps its window's.
@@ -52,9 +84,8 @@ pub fn mlpSplit(world: usize, wide: bool) MlpSplit {
 }
 
 /// Device bytes of the loader's raw scratch: a 4-bit linear's words, scales and biases, for the largest at `world`.
-pub fn rawBytes(bits: u8, world: usize, wide: bool) usize {
-    const ff = mlpSplit(world, wide).ff; // the MLP width a rank holds, as dflash_load splits it
-    const nk: usize = @max(5 * D * D, 2 * ff * D); // fc, or gate and up stacked
+pub fn rawBytes(shape: Shape, bits: u8, world: usize, wide: bool) usize {
+    const nk = shape.largest(mlpSplit(world, wide).ff); // the MLP width a rank holds, as dflash_load splits it
     return if (bits == 4) nk / 2 + 2 * nk / 32 + 1024 else 256;
 }
 
@@ -105,6 +136,8 @@ pub const Run = struct { ring: u64, taps: u64, n: usize, pos0: i64 };
 pub const Drafter = struct {
     checkpoint_digest: [32]u8 = @splat(0), // the loaded artifact, for the window-price cache key
     bits: u8 = 0, // the loader's actual linear precision
+    shape: Shape = flash,
+    tap_row: usize = TAP_ROW, // the shape's
     gpa: std.mem.Allocator,
     d: *const cuda.Driver,
     module: cuda.Module,
@@ -209,7 +242,7 @@ pub const Drafter = struct {
 
     /// Where a forward's taps go: a prompt chunk's rows or a verify's.
     pub fn taps(dr: *const Drafter, chunk: bool) taps_mod.Taps {
-        return .{ .f = dr.k.tap, .out = if (chunk) dr.taps_prefill else dr.taps_step };
+        return .{ .f = dr.k.tap, .out = if (chunk) dr.taps_prefill else dr.taps_step, .layers = &dr.shape.taps, .hidden = dr.shape.d, .streams = dr.shape.streams };
     }
 
     fn slot(dr: *Drafter, i: u32) !*Slot {
@@ -251,7 +284,7 @@ pub const Drafter = struct {
         if (N > MAX_CTX) return error.DrafterContextTooWide;
         var row: usize = 0;
         for (runs) |r| {
-            try block.copy(e, dr.cin + row * TAP_ROW, r.taps, r.n * TAP_ROW);
+            try block.copy(e, dr.cin + row * dr.tap_row, r.taps, r.n * dr.tap_row);
             for (0..r.n) |j| {
                 dr.h_cpos[row + j] = r.pos0 + @as(i64, @intCast(j));
                 dr.h_crings[row + j] = r.ring;
@@ -278,7 +311,7 @@ pub const Drafter = struct {
                 dr.lost += 1;
                 continue;
             }
-            runs[nr] = .{ .ring = s.ring.?.ptr, .taps = dr.taps_step + s.v_row0 * TAP_ROW, .n = q.n, .pos0 = s.v_pos0 };
+            runs[nr] = .{ .ring = s.ring.?.ptr, .taps = dr.taps_step + s.v_row0 * dr.tap_row, .n = q.n, .pos0 = s.v_pos0 };
             nr += 1;
         }
         try dr.ingest(e, runs[0..nr]);
@@ -347,19 +380,19 @@ fn uploadIds(dr: *const Drafter, e: anytype, ids: []const i32) !void {
     try block.upload(dr, e, dr.ids, std.mem.sliceAsBytes(ids));
 }
 
-/// Prompt context retained in the window; row0 is a tap-buffer offset, not a position; cap is that buffer's rows.
-pub fn promptRun(ring: u64, taps: u64, start: usize, rows: usize, len: usize, row0: usize, cap: usize) !?Run {
+/// Prompt context kept in the window; row0 is a tap-buffer offset, not a position; tap_row is a row's bytes.
+pub fn promptRun(ring: u64, taps: u64, start: usize, rows: usize, len: usize, row0: usize, cap: usize, tap_row: usize) !?Run {
     if (start > len or rows > len - start) return error.BadPromptContext;
     if (rows > cap or row0 > cap - rows) return error.DrafterContextTooWide;
     const keep_from = len -| @as(usize, @intCast(WIN));
     if (start + rows <= keep_from) return null;
     const lo = keep_from -| start;
-    return .{ .ring = ring, .taps = taps + (row0 + lo) * TAP_ROW, .n = rows - lo, .pos0 = @intCast(start + lo) };
+    return .{ .ring = ring, .taps = taps + (row0 + lo) * tap_row, .n = rows - lo, .pos0 = @intCast(start + lo) };
 }
 
 pub fn ingestPrompt(dr: anytype, e: anytype, i: u32, start: usize, rows: usize, len: usize, row0: usize) !void {
     const s = try dr.slot(i);
-    const run = (try promptRun(s.ring.?.ptr, dr.taps_prefill, start, rows, len, row0, dr.tap_rows)) orelse return;
+    const run = (try promptRun(s.ring.?.ptr, dr.taps_prefill, start, rows, len, row0, dr.tap_rows, dr.tap_row)) orelse return;
     try dr.ingest(e, &.{run});
 }
 

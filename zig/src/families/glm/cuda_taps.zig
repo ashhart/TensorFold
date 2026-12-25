@@ -18,16 +18,21 @@ pub fn slot(j: usize) ?i32 {
 pub const Taps = struct {
     f: cuda.Function,
     out: u64,
+    layers: *const [layers.len]usize = &layers, // GLM-5.4: passes over its unrolled loop
+    hidden: usize = hidden,
+    streams: usize = 4, // the residual's
 
-    /// After layer `j` (nothing off the tapped layers): rows lo..lo + n of residual `x` (bf16 [rows][4][hidden]).
+    /// After layer `j` (nothing off the tapped ones): rows lo..lo + n of residual `x` (bf16 [rows][streams][hidden]).
     pub fn at(t: Taps, s: cuda.Stream, j: usize, x: u64, lo: usize, n: usize) !void {
-        const k = slot(j) orelse return;
+        const k: i32 = for (t.layers, 0..) |l, i| {
+            if (l == j) break @intCast(i);
+        } else return;
         if (n == 0) return;
         var a: cuda.Args = .{};
-        a.add(x + lo * 4 * hidden * 2);
-        a.add(t.out + lo * layers.len * hidden * 2);
+        a.add(x + lo * t.streams * t.hidden * 2);
+        a.add(t.out + lo * layers.len * t.hidden * 2);
         a.add(k);
-        a.add(@as(i32, 0)); // the mean of the 4 streams (df_tap's mode 0)
-        try cuda_pdl.launch(t.f, .{ .grid = .{ .x = @intCast(n), .y = hidden / 1024 }, .block = .{ .x = 256 } }, s, &a);
+        a.add(@as(i32, 0)); // the mean of the streams (df_tap's mode 0)
+        try cuda_pdl.launch(t.f, .{ .grid = .{ .x = @intCast(n), .y = @intCast(t.hidden / 1024) }, .block = .{ .x = 256 } }, s, &a);
     }
 };

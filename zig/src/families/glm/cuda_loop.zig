@@ -27,7 +27,7 @@ fn has(c: *const cfg.Config) bool {
 pub fn refused(c: *const cfg.Config, layers: usize, o: anytype) !void {
     if (!has(c)) return;
     const s = &o.settings;
-    if (s.pages or s.kv8 or s.solo or s.pair or s.graphs or s.kv_host != 0 or s.kv_split or o.drafter) return error.LoopSetting;
+    if (s.pages or s.kv8 or s.solo or s.pair or s.graphs or s.kv_host != 0 or s.kv_split) return error.LoopSetting;
     if (s.dense_bits != 16 or s.head_bits != 16) return error.LoopSetting;
     if (layers != c.layers and layers > c.loop.prelude + c.loop.body) return error.LoopCutShort; // a cut inside the coda
 }
@@ -212,6 +212,7 @@ pub fn whole(f: *const fw.Forward, R: usize) !void {
         if (f.prof) |p| p.mark(f.stream, .gather_b);
         if (looped and j + 1 == loop.prelude + loop.body) if (layers == c.layers) for (f.ranks) |r|
             try gate(f, r, cycle, R);
+        if (f.taps) |t| try t.at(f.stream, run, f.ranks[0].b.x, 0, R);
     }
     for (f.ranks) |r| try glue.streamMean(f.set(), f.stream, r.b.x, r.b.hidden, R, c.hidden, c.hc);
     if (pf) |p| try p.join(f.stream);
@@ -318,25 +319,22 @@ test "GLM-5.4 config: each looped layer finds its indexed layer's picks, seven l
 }
 
 test "GLM-5.4 config: each setting the loop does not carry is refused, weights packed at load too; GLM-5.3 keeps them" {
-    const O = struct { mtp: bool = false, drafter: bool = false, settings: @import("cuda_ranks.zig").Settings = .{ .pair = false } };
+    const O = struct { settings: @import("cuda_ranks.zig").Settings = .{ .pair = false } };
     const c: cfg.Config = .{ .layers = 78, .loop = .{ .prelude = 26, .body = 28, .coda = 24 } };
     const flash: cfg.Config = .{ .layers = 78 };
     try refused(&c, 78, &O{});
     try refused(&c, 54, &O{});
     try std.testing.expectError(error.LoopCutShort, refused(&c, 55, &O{}));
-    try refused(&c, 78, &O{ .mtp = true });
-    var each: [11]O = @splat(.{});
-    each[0].settings.kv_host = 2;
-    each[1].drafter = true;
-    each[2].settings.dense_bits = 4;
-    each[3].settings.head_bits = 8;
-    each[4].settings.pages = true;
-    each[5].settings.kv8 = true;
-    each[6].settings.solo = true;
-    each[7].settings.pair = true;
-    each[8].settings.graphs = true;
-    each[9].settings.kv_host = 1;
-    each[10].settings.kv_split = true;
+    var each: [9]O = @splat(.{});
+    each[0].settings.dense_bits = 4;
+    each[1].settings.head_bits = 8;
+    each[2].settings.pages = true;
+    each[3].settings.kv8 = true;
+    each[4].settings.solo = true;
+    each[5].settings.pair = true;
+    each[6].settings.graphs = true;
+    each[7].settings.kv_host = 1;
+    each[8].settings.kv_split = true;
     for (&each) |*o| {
         try std.testing.expectError(error.LoopSetting, refused(&c, 78, o));
         try refused(&flash, 78, o);

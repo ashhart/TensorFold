@@ -7,8 +7,6 @@ const q4 = @import("cuda_q4.zig");
 const quant = @import("cuda_quant.zig");
 const taps_mod = @import("cuda_taps.zig");
 const df = @import("dflash.zig");
-const D = df.D;
-const KVW = df.KVW;
 const FF = df.FF;
 const Drafter = df.Drafter;
 
@@ -126,7 +124,10 @@ fn layerName(b: *[96]u8, li: usize, s: []const u8) ![]const u8 {
 pub fn load(gpa: std.mem.Allocator, io: std.Io, e: anytype, dir: []const u8, rank: usize, world: usize, bits: u8) !*Drafter {
     if (bits != 0 and bits != 4) return error.BadDrafterBits;
     if (e.w.config.vocab < df.VOCAB) return error.TargetVocab;
-    try checkConfig(gpa, io, dir);
+    const shape: df.Shape = if (e.w.config.loop.body > 0) df.loop else df.flash;
+    const D = shape.d;
+    const KVW = shape.kvw;
+    try checkConfig(gpa, io, dir, shape);
     if (e.c.vocab != df.VOCAB) return error.DrafterConfigUnexpected; // MASK and drafts embed via the target's table
     const checkpoint_digest = try core.checkpoint_identity.fullIdentity(gpa, io, dir);
     const d = e.d;
@@ -150,17 +151,17 @@ pub fn load(gpa: std.mem.Allocator, io: std.Io, e: anytype, dir: []const u8, ran
     const mlp = df.mlpSplit(world, e.settings.draftWide()); // the MLP split across the ranks, or whole
     const split = mlp.split;
     const ff = mlp.ff;
-    const small: u64 = 6 * 4096 * 2 + 2 * 128 * 2 + 2 * 2 * 2 * D * 2 + 16 * 256;
+    const small: u64 = 6 * D * 2 + 2 * shape.hd * 2 + 2 * 2 * 2 * D * 2 + 16 * 256;
     const per: u64 = if (bits == 4) 1 else 4; // quarter-bytes a weight: 4 bits (plus scales and biases below) or bf16
-    const lin_elems: u64 = df.QKV * D + 2 * KVW * D + D * D + 2 * ff * D + 2 * KVW * D + 5 * D * D / df.LAYERS;
+    const lin_elems: u64 = shape.qkv() * D + 2 * KVW * D + D * D + 2 * ff * D + 2 * shape.dyn() * D + 5 * D * D / df.LAYERS;
     const total: u64 = df.LAYERS * (lin_elems * per / 2 + lin_elems / 16 + D * ff * 2 + small + 32 * 256) + df.RANK * D * 2 + 2 * D * 2 + 64 * 256;
     var wbuf = try cuda.DeviceBuffer.alloc(d, total);
     errdefer wbuf.free();
-    var tmp = try cuda.DeviceBuffer.alloc(d, 2 * FF * D * 2); // the largest linear as stored
+    var tmp = try cuda.DeviceBuffer.alloc(d, shape.largest(FF) * 2); // the largest linear as stored
     defer tmp.free();
-    var raw = try cuda.DeviceBuffer.alloc(d, df.rawBytes(bits, world, e.settings.draftWide()));
+    var raw = try cuda.DeviceBuffer.alloc(d, df.rawBytes(shape, bits, world, e.settings.draftWide()));
     defer raw.free();
-    var module = try cuda.Module.load(d, cuda.kernels.glm_dflash);
+    var module = try cuda.Module.load(d, if (shape.streams == 1) cuda.kernels.glm_loop_dflash else cuda.kernels.glm_dflash);
     errdefer module.unload();
     var l: Loader = .{ .gpa = gpa, .io = io, .file = file, .ents = &ents, .w = &wbuf, .tmp = &tmp, .mk = &e.m.mm, .qk = &e.m.quant, .pk = &e.m.q4, .qraw = &raw, .bits = bits, .stream = e.stream };
     defer {
@@ -169,14 +170,14 @@ pub fn load(gpa: std.mem.Allocator, io: std.Io, e: anytype, dir: []const u8, ran
     }
     const dr = try gpa.create(Drafter);
     errdefer gpa.destroy(dr);
-    dr.* = .{ .checkpoint_digest = checkpoint_digest, .bits = bits, .gpa = gpa, .d = d, .module = module, .k = try df.Kernels.load(module), .weights = wbuf, .split = split, .ff = ff, .rank = rank, .world = world, .tap_rows = df.tapRows(e.bp.rows) };
+    dr.* = .{ .checkpoint_digest = checkpoint_digest, .bits = bits, .shape = shape, .tap_row = shape.tapRow(), .gpa = gpa, .d = d, .module = module, .k = try df.Kernels.load(module), .weights = wbuf, .split = split, .ff = ff, .rank = rank, .world = world, .tap_rows = df.tapRows(e.bp.rows) };
     defer @import("cuda_load_owner.zig").drain(e.stream, d);
     var nb: [4][96]u8 = undefined;
     for (&dr.layers, 0..) |*lw, i| {
         lw.in_norm = try l.raw(try layerName(&nb[0], i, "input_layernorm.weight"), D * 2);
         lw.post_norm = try l.raw(try layerName(&nb[0], i, "post_attention_layernorm.weight"), D * 2);
-        lw.qn = try l.raw(try layerName(&nb[0], i, "self_attn.q_norm.weight"), 128 * 2);
-        lw.kn = try l.raw(try layerName(&nb[0], i, "self_attn.k_norm.weight"), 128 * 2);
+        lw.qn = try l.raw(try layerName(&nb[0], i, "self_attn.q_norm.weight"), shape.hd * 2);
+        lw.kn = try l.raw(try layerName(&nb[0], i, "self_attn.k_norm.weight"), shape.hd * 2);
         lw.a_base = try l.raw(try layerName(&nb[0], i, "attention_conv.base_kernel"), 2 * 2 * D * 2);
         lw.m_base = try l.raw(try layerName(&nb[0], i, "mlp_conv.base_kernel"), 2 * 2 * D * 2);
         const q = try layerName(&nb[1], i, "self_attn.q_proj.weight");
@@ -195,8 +196,8 @@ pub fn load(gpa: std.mem.Allocator, io: std.Io, e: anytype, dir: []const u8, ran
             lw.gu = try l.linear(&.{ gate, up }, &.{ FF, FF }, D, null);
             lw.down = try l.linearB(&.{down}, &.{D}, FF, null);
         }
-        lw.a_proj = try l.linear(&.{try layerName(&nb[1], i, "attention_conv.kernel_projection.weight")}, &.{KVW}, D, null);
-        lw.m_proj = try l.linear(&.{try layerName(&nb[1], i, "mlp_conv.kernel_projection.weight")}, &.{KVW}, D, null);
+        lw.a_proj = try l.linear(&.{try layerName(&nb[1], i, "attention_conv.kernel_projection.weight")}, &.{shape.dyn()}, D, null);
+        lw.m_proj = try l.linear(&.{try layerName(&nb[1], i, "mlp_conv.kernel_projection.weight")}, &.{shape.dyn()}, D, null);
     }
     dr.fc = try l.linear(&.{"fc.weight"}, &.{D}, 5 * D, null);
     dr.hproj = try l.linearB(&.{"candidate_selector.hidden_projection.weight"}, &.{df.RANK}, D, null);
@@ -211,7 +212,7 @@ pub fn load(gpa: std.mem.Allocator, io: std.Io, e: anytype, dir: []const u8, ran
     const kn = dr.knobs;
     std.log.info("dflash2: TF_GLM_DRAFT_NOISE={d} TF_GLM_DRAFT_EDGE={d} TF_GLM_DRAFT_BETA={?d} TF_GLM_DRAFT_CUTS={any}", .{ kn.noise, kn.edge, kn.beta, kn.cuts[0..kn.n_cuts] });
     if (std.c.getenv("TF_GLM_DFLASH2_PROF") != null) dr.prof = io;
-    std.log.info("dflash2: drafter from {s} (Apache-2.0), linears at {d} bits, {d:.2} GiB on the device", .{ dir, if (bits == 0) 16 else bits, @as(f64, @floatFromInt(l.at)) / (1 << 30) });
+    std.log.info("dflash2: drafter from {s}, linears at {d} bits, {d:.2} GiB on the device", .{ dir, if (bits == 0) 16 else bits, @as(f64, @floatFromInt(l.at)) / (1 << 30) });
     return dr;
 }
 
@@ -235,6 +236,8 @@ const Tail = struct {
 
 /// The drafter's scratch, every field one carved piece of one buffer.
 fn carve(dr: *Drafter, d: *const cuda.Driver, head_n: usize) !void {
+    const D: u64 = dr.shape.d;
+    const KVW: u64 = dr.shape.kvw;
     const M: u64 = df.MAX_M;
     const C: u64 = df.MAX_CTX;
     const chunks: u64 = (head_n + 4095) / 4096;
@@ -248,16 +251,16 @@ fn carve(dr: *Drafter, d: *const cuda.Driver, head_n: usize) !void {
     if (dr.fc == .bf16) part = @max(part, mm.partBytes(64, dr.fc.bf16));
     part = @max(part, mm.partBytes(64, dr.hproj));
     const fields = .{
-        .{ "x", M * D * 2 },                                                                     .{ "y", M * D * 2 },                        .{ "y2", M * D * 2 },                                     .{ "dyn", M * KVW * 2 },
-        .{ "qkv", M * df.QKV * 2 },                                                              .{ "q", M * D * 2 },                        .{ "kb", M * KVW * 2 },                                   .{ "vb", M * KVW * 2 },
-        .{ "att", M * D * 2 },                                                                   .{ "a", M * D * 2 },                        .{ "gu", M * 2 * FF * 2 },                                .{ "act", M * FF * 2 },
-        .{ "hn", M * D * 2 },                                                                    .{ "xs", M * (D / 64) * 4 },                .{ "g", M * df.RANK * 4 },                                .{ "logits", M * head_n * 2 },
-        .{ "part", part },                                                                       .{ "gs", C * 5 * (D / 64) * 4 },            .{ "sums", (if (dr.split) dr.world else 1) * M * D * 4 }, .{ "cin", C * df.TAP_ROW },
-        .{ "c1", C * D * 2 },                                                                    .{ "ctx", C * D * 2 },                      .{ "ckv", C * 2 * KVW * 2 },                              .{ "taps_step", df.STEP_ROWS * df.TAP_ROW },
-        .{ "taps_prefill", dr.tap_rows * df.TAP_ROW },                                           .{ "ids", M * 4 },                          .{ "bpos", M * 4 },                                       .{ "rings", df.MAX_S * 8 },
-        .{ "starts", df.MAX_S * 8 },                                                             .{ "froms", df.MAX_S * 8 },                 .{ "cpos", C * 8 },                                       .{ "crings", C * 8 },
-        .{ "gtk", @import("dflash_candidates.zig").Layout.init(dr.world, M, df.CW).device * 4 }, .{ "pv", M * chunks * df.TOPK * 4 },        .{ "pi", M * chunks * df.TOPK * 4 },                      .{ "pm", M * df.QH * df.CH * 4 },
-        .{ "pl", M * df.QH * df.CH * 4 },                                                        .{ "pacc", M * df.QH * df.CH * df.HD * 4 },
+        .{ "x", M * D * 2 },                                                                     .{ "y", M * D * 2 },                 .{ "y2", M * D * 2 },                                     .{ "dyn", M * dr.shape.dyn() * 2 },
+        .{ "qkv", M * dr.shape.qkv() * 2 },                                                      .{ "q", M * D * 2 },                 .{ "kb", M * KVW * 2 },                                   .{ "vb", M * KVW * 2 },
+        .{ "att", M * D * 2 },                                                                   .{ "a", M * D * 2 },                 .{ "gu", M * 2 * FF * 2 },                                .{ "act", M * FF * 2 },
+        .{ "hn", M * D * 2 },                                                                    .{ "xs", M * (D / 64) * 4 },         .{ "g", M * df.RANK * 4 },                                .{ "logits", M * head_n * 2 },
+        .{ "part", part },                                                                       .{ "gs", C * 5 * (D / 64) * 4 },     .{ "sums", (if (dr.split) dr.world else 1) * M * D * 4 }, .{ "cin", C * dr.tap_row },
+        .{ "c1", C * D * 2 },                                                                    .{ "ctx", C * D * 2 },               .{ "ckv", C * 2 * KVW * 2 },                              .{ "taps_step", df.STEP_ROWS * dr.tap_row },
+        .{ "taps_prefill", dr.tap_rows * dr.tap_row },                                           .{ "ids", M * 4 },                   .{ "bpos", M * 4 },                                       .{ "rings", df.MAX_S * 8 },
+        .{ "starts", df.MAX_S * 8 },                                                             .{ "froms", df.MAX_S * 8 },          .{ "cpos", C * 8 },                                       .{ "crings", C * 8 },
+        .{ "gtk", @import("dflash_candidates.zig").Layout.init(dr.world, M, df.CW).device * 4 }, .{ "pv", M * chunks * df.TOPK * 4 }, .{ "pi", M * chunks * df.TOPK * 4 },                      .{ "pm", M * dr.shape.qh * df.CH * 4 },
+        .{ "pl", M * dr.shape.qh * df.CH * 4 },                                                  .{ "pacc", M * D * df.CH * 4 },
     };
     var at: u64 = 0;
     inline for (fields) |f| {
@@ -271,14 +274,14 @@ fn carve(dr: *Drafter, d: *const cuda.Driver, head_n: usize) !void {
 }
 
 /// Device bytes the drafter's scratch takes beside its weights (the memory budget's share, before loading).
-pub fn checkConfig(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !void {
+pub fn checkConfig(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, shape: df.Shape) !void {
     const path = try std.fs.path.join(gpa, &.{ dir, "config.json" });
     defer gpa.free(path);
     const text = try std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(64 << 20));
     defer gpa.free(text);
     const p = try std.json.parseFromSlice(std.json.Value, gpa, text, .{});
     defer p.deinit();
-    return configValue(p.value);
+    return if (shape.streams == 1) speculators(p.value, shape) else configValue(p.value);
 }
 
 /// Whether `key` is there and is the integer `want`: the file may hold any JSON in a field's place.
@@ -287,13 +290,36 @@ fn is(o: std.json.ObjectMap, key: []const u8, want: i64) bool {
     return v == .integer and v.integer == want;
 }
 
+/// GLM-5.4's drafter, in the Speculators library's layout; its tap ids count the passes before each tap.
+fn speculators(root: std.json.Value, shape: df.Shape) !void {
+    if (root != .object) return error.NotDFlash2;
+    const o = root.object;
+    const held = o.get("transformer_layer_config") orelse return error.NotDFlash2;
+    if (held != .object) return error.NotDFlash2;
+    const tc = held.object;
+    const ok = is(tc, "hidden_size", @intCast(shape.d)) and is(tc, "num_hidden_layers", df.LAYERS) and
+        is(tc, "num_attention_heads", @intCast(shape.qh)) and is(tc, "num_key_value_heads", @intCast(shape.kvw / shape.hd)) and
+        is(tc, "head_dim", @intCast(shape.hd)) and is(tc, "intermediate_size", FF) and is(tc, "vocab_size", df.VOCAB) and
+        is(tc, "sliding_window", df.WIN) and is(o, "block_size", df.BLOCK) and is(o, "mask_token_id", df.MASK) and
+        is(o, "selector_top_k", df.TOPK) and is(o, "selector_rank", df.RANK) and
+        is(o, "conv_kernel_size", 2) and is(o, "conv_group_size", 16);
+    if (!ok) return error.DrafterConfigUnexpected;
+    const rope = tc.get("rope_parameters") orelse return error.DrafterConfigUnexpected;
+    if (rope != .object) return error.DrafterConfigUnexpected;
+    const theta = rope.object.get("rope_theta") orelse return error.DrafterConfigUnexpected;
+    if (theta != .float or theta.float != shape.theta) return error.DrafterConfigUnexpected;
+    const ids = o.get("aux_hidden_state_layer_ids") orelse return error.DrafterConfigUnexpected;
+    if (ids != .array or ids.array.items.len != shape.taps.len) return error.DrafterConfigUnexpected;
+    for (ids.array.items, shape.taps) |t, w| if (t != .integer or t.integer != w + 1) return error.DrafterConfigUnexpected;
+}
+
 fn configValue(root: std.json.Value) !void {
     if (root != .object) return error.NotDFlash2;
     const o = root.object;
     const held = o.get("dflash_config") orelse return error.NotDFlash2;
     if (held != .object) return error.NotDFlash2;
     const dc = held.object;
-    const ok = is(o, "hidden_size", D) and is(o, "num_hidden_layers", df.LAYERS) and
+    const ok = is(o, "hidden_size", df.D) and is(o, "num_hidden_layers", df.LAYERS) and
         is(o, "num_attention_heads", 32) and is(o, "num_key_value_heads", 8) and
         is(o, "intermediate_size", FF) and is(o, "vocab_size", df.VOCAB) and
         is(dc, "block_size", df.BLOCK) and is(dc, "mask_token_id", df.MASK) and
@@ -345,7 +371,7 @@ test "GLM embedding: drafter checkConfig refuses missing fields and wrong JSON t
     defer arena.deinit();
     const a = arena.allocator();
     const good = try std.json.Stringify.valueAlloc(a, .{
-        .hidden_size = D,
+        .hidden_size = df.D,
         .num_hidden_layers = df.LAYERS,
         .num_attention_heads = 32,
         .num_key_value_heads = 8,
@@ -388,5 +414,24 @@ test "GLM embedding: drafter checkConfig refuses missing fields and wrong JSON t
     const path = try tmp.dir.realPathFileAlloc(std.testing.io, ".", std.testing.allocator);
     defer std.testing.allocator.free(path);
     try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "config.json", .data = "[1]" });
-    try std.testing.expectError(error.NotDFlash2, checkConfig(std.testing.allocator, std.testing.io, path));
+    try std.testing.expectError(error.NotDFlash2, checkConfig(std.testing.allocator, std.testing.io, path, df.flash));
+    try std.testing.expectError(error.NotDFlash2, checkConfig(std.testing.allocator, std.testing.io, path, df.loop));
+}
+
+test "GLM-5.4 drafter: its published config is taken, and a wrong size, tap or rope base is refused" {
+    const good =
+        \\{"aux_hidden_state_layer_ids":[82,88,94,100,106],"block_size":8,"conv_group_size":16,"conv_kernel_size":2,
+        \\"mask_token_id":154856,"selector_rank":256,"selector_top_k":16,"transformer_layer_config":{"head_dim":64,
+        \\"hidden_size":6144,"intermediate_size":12288,"num_attention_heads":96,"num_hidden_layers":5,
+        \\"num_key_value_heads":12,"rope_parameters":{"rope_theta":8000000.0},"sliding_window":2048,"vocab_size":154880}}
+    ;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try speculators(try std.json.parseFromSliceLeaky(std.json.Value, a, good, .{}), df.loop);
+    for ([_][2][]const u8{ .{ "[82,", "[81," }, .{ "\"head_dim\":64", "\"head_dim\":128" }, .{ "8000000.0", "10000.0" }, .{ ":2048", ":1024" }, .{ "106]", "106,107]" } }) |swap| {
+        const bad = try std.mem.replaceOwned(u8, a, good, swap[0], swap[1]);
+        try std.testing.expect(!std.mem.eql(u8, bad, good));
+        try std.testing.expectError(error.DrafterConfigUnexpected, speculators(try std.json.parseFromSliceLeaky(std.json.Value, a, bad, .{}), df.loop));
+    }
 }

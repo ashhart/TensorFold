@@ -172,7 +172,8 @@ other code or rotation is refused by name at load.
 
 - Images and video: `--vision` is refused.
 - Several streams: each takes its own pass, and rounds shared between them are refused.
-- Drafts: the model's own MTP layer drafts, and `--drafter` is refused.
+- Drafts: the model's own MTP layer, or DFlash2 with `--drafter`, on three ranks. One rank holding all three shares
+  refuses `--drafter`, and so does a model cut short by `TF_GLM_LAYERS`.
 
 ## GLM-5.3-Flash's float32 tensors on CUDA
 
