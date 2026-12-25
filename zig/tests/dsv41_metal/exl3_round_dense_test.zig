@@ -74,7 +74,7 @@ fn half(v: f32) u16 {
     return @bitCast(@as(f16, @floatCast(v)));
 }
 
-/// Rotated rows as the sums kernels read them. 0 plain; 1 cancelling pairs; 2 past the digits, Inf, NaN.
+/// Rotated rows as the sums kernels read them. 0 plain; 1 cancelling pairs; 2 past the digits, Inf, NaN; 3 by 128.
 fn fill(x: []u16, k: usize, family: usize, seed: u64) void {
     var prng = std.Random.DefaultPrng.init(seed);
     const rng = prng.random();
@@ -89,6 +89,15 @@ fn fill(x: []u16, k: usize, family: usize, seed: u64) void {
                 const big = 1 + @as(f32, @floatFromInt((col % (k / 8)) % 97)) * 1.25;
                 const small = u * std.math.pow(f32, 2, -@as(f32, @floatFromInt(6 + row % 14)));
                 v.* = half(if (col % 5 == 0) small else if ((col / (k / 8)) % 2 == 0) big else -big);
+            },
+            // halves from 127.5 up to 128: the digits leave them to the wide kernel, the one-row kernel keeps them
+            3 => v.* = switch (row % 4) {
+                // the largest half under 128 throughout: on the one-weight matrix the int64 sum's largest
+                0 => 0x57ff,
+                1 => (0x57f8 + @as(u16, rng.int(u3))) | (@as(u16, rng.int(u1)) << 15),
+                2 => if (col % 5 == 0) (0x57f8 + @as(u16, rng.int(u3))) | (@as(u16, rng.int(u1)) << 15) else half(u * 127),
+                // 128 itself now and then: the first half of the one-row kernel's wide arm
+                else => if (col == 3 and row % 8 == 7) 0x5800 else half(u * 127.9),
             },
             else => v.* = switch (row % 8) {
                 0 => half(u * 60000),
@@ -105,6 +114,9 @@ fn fill(x: []u16, k: usize, family: usize, seed: u64) void {
         }
     }
 }
+
+/// The one-row kernel's launches of the rig's lane.
+var row_count: u64 = 0;
 
 const Rig = struct {
     device: mtl.Device,
@@ -123,6 +135,7 @@ const Rig = struct {
         errdefer queue.deinit();
         var p = try lane.Pipes.loadWith(device, .{ .round = true, .split_k = 16 });
         errdefer p.deinit();
+        p.round.?.row_seen = &row_count;
         return .{ .device = device, .queue = queue, .p = p, .scratch = try device.buffer(96 << 20, mtl.ResourceOptions.shared) };
     }
 
@@ -158,7 +171,26 @@ const shapes = [_]Shape{
     .{ .k = 256, .n = 128, .halves = 16, .ref_rows = R },   .{ .k = 8192, .n = 256, .halves = 12, .random = false, .ref_rows = R },
 };
 
-const Tally = struct { checked: u64 = 0, wrong: u64 = 0, differ: u64 = 0, compared: u64 = 0, huge: u64 = 0 };
+const Tally = struct {
+    checked: u64 = 0,
+    wrong: u64 = 0,
+    differ: u64 = 0,
+    compared: u64 = 0,
+    huge: u64 = 0,
+    /// one-row launches whose row holds a half from 128, and those whose largest is in 127.5 up to 128
+    arm: u64 = 0,
+    band: u64 = 0,
+
+    fn add(t: *Tally, o: Tally) void {
+        t.checked += o.checked;
+        t.wrong += o.wrong;
+        t.differ += o.differ;
+        t.compared += o.compared;
+        t.huge += o.huge;
+        t.arm += o.arm;
+        t.band += o.band;
+    }
+};
 
 /// One shape over the three input families: the 256-row launch against the host, every other count against it.
 fn run(r: *Rig, s: Shape, si: usize, only_full: bool, say: bool) !Tally {
@@ -235,6 +267,115 @@ test "dsv41 exl3 round device: sums equal rn of the big-integer sum and do not d
     std.debug.print("{s} dsv41 exl3 round: {d} sums against the host, {d} against the 256-row launch, {d} wrong; {d} rows launched, {d} of the units' through the wide kernel, {d} sums past 2^26\n", .{ if (bad == 0) "PASS" else "FAIL", checked, compared, bad, r.launches, r.wide, huge });
     try testing.expect(r.wide > 0 and checked > 0 and compared > 0 and huge > 0);
     try testing.expectEqual(@as(u64, 0), bad);
+}
+
+/// One 6 bpw shape through the one-row kernel, a row a launch: against the host and the 256-row launch's rows.
+fn runRow(r: *Rig, s: Shape, si: usize, say: bool) !Tally {
+    const a = testing.allocator;
+    var all: Tally = .{};
+    const mat = try Mat.init(r.device, s.k, s.n, s.halves, 0x726e + si, s.random);
+    defer mat.deinit();
+    try testing.expectEqual(@as(usize, 1), try r.p.round.?.repack(a, r.device, &.{mat.m}));
+    defer r.p.round.?.copies.clear();
+    try testing.expect(xr.rowTakes(mat.m, 1) and !xr.rowTakes(mat.m, 2));
+    const wf = try a.alloc(f16, s.k * s.n);
+    defer a.free(wf);
+    const words = @as([*]const i16, @ptrCast(@alignCast(mat.tb.contents())))[0 .. try mat.m.storageBytes() / 2];
+    const w = try a.alloc(i16, s.k * s.n);
+    defer a.free(w);
+    xr.check.integers(mat.m.width, words, s.k, s.n, wf, w);
+    const x = try a.alloc(u16, R * s.k);
+    defer a.free(x);
+    const full = try a.alloc(u32, @as(usize, R) * s.n);
+    defer a.free(full);
+    for (0..4) |family| {
+        fill(x, s.k, family, 0x900 + si * 8 + family);
+        @memcpy(full, try r.sums(mat.m, x, R, .units));
+        var t: Tally = .{};
+        for (0..R) |row| {
+            const xs = x[row * s.k ..][0..s.k];
+            var top: u16 = 0;
+            for (xs) |h| top = @max(top, h & 0x7fff);
+            // a half from 128 sends the row to the kernel's wide arm; from 127.5 the 256-row launch flags it
+            t.arm += @intFromBool(top >= 0x5800);
+            t.band += @intFromBool(top >= 0x57f8 and top < 0x5800);
+            const got = try r.sums(mat.m, xs, 1, .row);
+            for (got, full[row * s.n ..][0..s.n]) |g, f| t.differ += @intFromBool(g != f);
+            t.compared += s.n;
+            if (s.ref_rows < R and row >= 16 and row % 37 != 0 and row != R - 1) continue;
+            for (got, 0..) |g, col| {
+                const want = xr.check.rounded(xs, w, s.n, col);
+                t.wrong += @intFromBool(want != g);
+                t.huge += @intFromBool((want & 0x7fffffff) >= 0x4c800000 and (want & 0x7fffffff) < 0x7f800000);
+            }
+            t.checked += s.n;
+        }
+        if (say) std.debug.print("dsv41 exl3 round one row {d}x{d} family {d}: {d} sums against the host, {d} wrong; {d} against the 256-row launch, {d} differ; {d} rows in the wide arm, {d} in the 127.5 band\n", .{ s.k, s.n, family, t.checked, t.wrong, t.compared, t.differ, t.arm, t.band });
+        all.add(t);
+    }
+    return all;
+}
+
+test "dsv41 exl3 round device: the one-row kernel gives rn of the big-integer sum and the 256-row launch's rows" {
+    var r = try Rig.init();
+    defer r.deinit();
+    var all: Tally = .{};
+    const before = row_count;
+    for (shapes, 0..) |s, si| {
+        if (s.halves != 12) continue;
+        const t = try runRow(&r, s, si, true);
+        all.add(t);
+    }
+    const launched = row_count - before;
+    const bad = all.wrong + all.differ;
+    std.debug.print("{s} dsv41 exl3 round one row: {d} launches, {d} sums against the host, {d} against the 256-row launch, {d} wrong; {d} rows in the wide arm, {d} in the 127.5 band, {d} sums past 2^26\n", .{ if (bad == 0) "PASS" else "FAIL", launched, all.checked, all.compared, bad, all.arm, all.band, all.huge });
+    try testing.expect(launched > 0 and all.checked > 0 and all.arm > 0 and all.band > 0 and all.huge > 0);
+    try testing.expectEqual(@as(u64, 0), bad);
+    // a 16-halves matrix and two rows are not the kernel's
+    const head = try Mat.init(r.device, 256, 128, 16, 1, true);
+    defer head.deinit();
+    try testing.expect(!xr.rowTakes(head.m, 1));
+    // a raw row reads the scales: a view too short for them, as f16 or as packed signs, or off 2 bytes is refused
+    const six = try Mat.init(r.device, 256, 128, 12, 2, true);
+    defer six.deinit();
+    const v = try xr.Slices.of(256, 128, 1);
+    const pass = Pass.begin(r.queue);
+    const l = &r.p.round.?;
+    var m = six.m;
+    const item: lane.Wave = .{ .m = m, .in = .{ .buf = six.su }, .out = .{ .buf = r.scratch } };
+    var short = item;
+    // a matrix the kernel is not written for is refused, not summed
+    try testing.expectError(error.InvalidExl3View, l.row(pass.e, .{ .m = head.m, .in = item.in, .out = item.out }, .{ .buf = r.scratch }, v, false));
+    short.m.suh.offset = 2;
+    try testing.expectError(error.InvalidExl3View, l.row(pass.e, short, .{ .buf = r.scratch }, v, false));
+    short.m.suh.offset = 1;
+    try testing.expectError(error.InvalidExl3View, l.row(pass.e, short, .{ .buf = r.scratch }, v, false));
+    m.suh_format = .packed_signs;
+    short = .{ .m = m, .in = item.in, .out = item.out };
+    short.m.suh.offset = 256 * 2 - 30;
+    try testing.expectError(error.InvalidExl3View, l.row(pass.e, short, .{ .buf = r.scratch }, v, false));
+    short.m.suh.offset = 256 * 2 - 32;
+    try l.row(pass.e, short, .{ .buf = r.scratch }, v, false);
+    try l.row(pass.e, item, .{ .buf = r.scratch, .off = 1 << 20 }, v, false);
+    try pass.finish();
+}
+
+test "dsv41 exl3 round device: one-row controls - a dropped product, a late flag, a short shift, a dropped wide limb, Inf - Inf" {
+    var r = try Rig.init();
+    defer r.deinit();
+    const controls = [_][2][]const u8{
+        .{ "TF_DSV41_X3R_MAC(s1, x3, 7);", "" },
+        .{ "& 31u) >= 22u); }", "& 31u) >= 23u); }" },
+        .{ "(min(e, 21u) - 1u)) : m;\n  return", "(min(e, 20u) - 1u)) : m;\n  return" },
+        .{ "sl[c] += (X & 0xFFFFFl) * n;", "" },
+        .{ "if ((f & 1u) || (f & 6u) == 6u) y", "if (f & 1u) y" },
+    };
+    for (controls, 0..) |c, i| {
+        try plant(&r, c[0], c[1]);
+        const t = try runRow(&r, shapes[1], 1, false);
+        std.debug.print("PASS dsv41 exl3 round one-row control {d}: {d} of {d} sums wrong, as planted\n", .{ i, t.wrong, t.checked });
+        try testing.expect(t.wrong > 0);
+    }
 }
 
 /// The lane's kernels from edited text.

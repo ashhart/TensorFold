@@ -20,10 +20,12 @@ pub const Entry = copies_.Entry;
 /// Rows of one launch: sixteen 16-row groups, each one decode of the weights.
 pub const max_rows: u32 = 256;
 pub const max_wave = xd.max_wave;
+/// K slices (simdgroups) of the one-row kernel's threadgroup; its integer sums are the same at any count.
+pub const row_slices: u32 = 16;
 
-/// The tensor kernels' text (after core's tensor-unit decode and the digit helpers) and the wide kernel's.
+/// The tensor kernels' text (after core's tensor-unit decode and the digit helpers) and the 64-bit kernels'.
 pub const units_text = xd.units_text ++ sources.dsv41.exl3_round_units;
-pub const wide_text = sources.core_exl3_walk ++ sources.dsv41.exl3_round_wide;
+pub const wide_text = sources.core_exl3_walk ++ sources.dsv41.exl3_round_wide ++ sources.dsv41.exl3_round_row;
 
 /// The kernels' TfDsv41X3rArgs and TfDsv41X3rWide.
 const Args = extern struct { rows: u32, k: u32, n: u32, g0: u32 = 0 };
@@ -108,7 +110,7 @@ fn rowsOf(m: Matrix, count: usize, f32_out: bool) x3.Rows {
     return .{ .count = count, .x_stride = m.k, .y_stride = m.n, .output = if (f32_out) .f32 else .bf16 };
 }
 
-pub const kernel_names = [11][:0]const u8{ "tf_dsv41_x3r_clear", "tf_dsv41_x3r_prep", "tf_dsv41_x3r_12_1", "tf_dsv41_x3r_12_2", "tf_dsv41_x3r_12_3", "tf_dsv41_x3r_12_4", "tf_dsv41_x3r_16_1", "tf_dsv41_x3r_16_2", "tf_dsv41_x3r_16_3", "tf_dsv41_x3r_16_4", "tf_dsv41_x3r_wide" };
+pub const kernel_names = [12][:0]const u8{ "tf_dsv41_x3r_clear", "tf_dsv41_x3r_prep", "tf_dsv41_x3r_12_1", "tf_dsv41_x3r_12_2", "tf_dsv41_x3r_12_3", "tf_dsv41_x3r_12_4", "tf_dsv41_x3r_16_1", "tf_dsv41_x3r_16_2", "tf_dsv41_x3r_16_3", "tf_dsv41_x3r_16_4", "tf_dsv41_x3r_wide", "tf_dsv41_x3r_row" };
 
 pub const Pipes = struct {
     clear: mtl.Pipeline,
@@ -116,6 +118,8 @@ pub const Pipes = struct {
     /// [6 bpw, 8 bpw][16-row tiles of digit rows - 1]
     sums: [2][4]mtl.Pipeline,
     wide: mtl.Pipeline,
+    /// one row of a 6 bpw matrix, rotate_in fused
+    row: mtl.Pipeline,
 
     pub fn load(device: mtl.Device) !Pipes {
         return loadSource(device, units_text, wide_text);
@@ -128,16 +132,17 @@ pub const Pipes = struct {
         defer ul.deinit();
         const wl = try mtl.Library.fromSource(device, wide, mtl.CompileOptions.mlx());
         defer wl.deinit();
-        var made: [11]mtl.Pipeline = undefined;
+        var made: [12]mtl.Pipeline = undefined;
         var n: usize = 0;
         errdefer for (made[0..n]) |q| q.deinit();
         for (kernel_names, 0..) |name, i| {
-            made[i] = try mtl.Pipeline.init(device, if (i == 10) wl else ul, name, false);
+            made[i] = try mtl.Pipeline.init(device, if (i >= 10) wl else ul, name, false);
             n = i + 1;
         }
         for (made[2..10]) |q| if (q.maxThreads() < 256) return error.Exl3RoundThreads;
         if (made[0].maxThreads() < 32 or made[1].maxThreads() < 32 or made[10].maxThreads() < 32) return error.Exl3RoundThreads;
-        return .{ .clear = made[0], .prep = made[1], .sums = .{ made[2..6].*, made[6..10].* }, .wide = made[10] };
+        if (made[11].maxThreads() < row_slices * 32) return error.Exl3RoundThreads;
+        return .{ .clear = made[0], .prep = made[1], .sums = .{ made[2..6].*, made[6..10].* }, .wide = made[10], .row = made[11] };
     }
 
     pub fn deinit(p: *Pipes) void {
@@ -145,26 +150,29 @@ pub const Pipes = struct {
         p.prep.deinit();
         for (p.sums) |set| for (set) |q| q.deinit();
         p.wide.deinit();
+        p.row.deinit();
     }
 };
 
-/// A launch's kernels: the tensor units with the wide kernel for flagged rows, or (tests) the wide kernel alone.
-pub const Path = enum { units, direct };
+/// A launch's kernels: tensor units with the wide kernel for flagged rows; tests: wide or one-row kernel alone.
+pub const Path = enum { units, direct, row };
 
 /// The kernels and the K-contiguous copies load made; a matrix with a copy is summed here at every row count.
 pub const Lane = struct {
     pipes: Pipes,
     copies: copies_.Copies,
+    /// tests: counts the one-row kernel's launches
+    row_seen: ?*u64 = null,
 
     /// The switch asked for this lane: a GPU without tensor units, or one whose sums fail the check, refuses it.
-    pub fn load(device: mtl.Device) !Lane {
+    pub fn load(device: mtl.Device, base: *const x3.Pipelines) !Lane {
         if (!device.tensorUnits()) {
             std.log.err("dsv41 metal: TF_DSV41_EXL3_ROUND=1 needs a GPU with tensor units (M5 or later)", .{});
             return error.Exl3RoundNeedsTensorUnits;
         }
         var pipes = try Pipes.load(device);
         errdefer pipes.deinit();
-        const wrong = try check.run(device, &pipes);
+        const wrong = try check.run(device, &pipes, base);
         if (wrong != 0) {
             std.log.err("dsv41 metal: TF_DSV41_EXL3_ROUND=1 refused: {d} of this GPU's test sums are not the exact sum rounded once", .{wrong});
             return error.Exl3RoundSelfCheck;
@@ -248,25 +256,64 @@ pub const Lane = struct {
         } else e.dispatchIndirect(s.buf, s.off + v.count, mtl.Size.of(32, 1, 1));
     }
 
+    /// One row of a 6 bpw matrix, its sums at `v.sums` of `s`: raw bf16 `in`, or (`rotated`) the scratch's halves.
+    pub fn row(l: *const Lane, e: mtl.ComputeEncoder, it: lane.Wave, s: Ref, v: Slices, rotated: bool) !void {
+        const in = if (rotated) at(s, v.rot) else it.in;
+        const m = it.m;
+        // the kernel is written for 6-bit mcg, K <= 8192 and tiles on 4-byte offsets
+        if (!rowTakes(m, 1)) return error.InvalidExl3View;
+        try x3.check(m.trellis, try m.storageBytes(), 4);
+        try x3.check(view(in), m.k * 2, 2);
+        try x3.check(view(at(s, v.sums)), m.n * 4, 4);
+        try x3.disjoint(view(in), m.k * 2, view(at(s, v.sums)), m.n * 4);
+        // the fused rotate_in reads the scales, as f16 or as packed signs
+        const su_bytes = m.k * 2 / (if (m.suh_format == .packed_signs) @as(usize, 16) else 1);
+        if (!rotated) {
+            try x3.check(m.suh, su_bytes, 2);
+            try x3.disjoint(m.suh, su_bytes, view(at(s, v.sums)), m.n * 4);
+        }
+        const a: x3.Args = .{ .k = @intCast(m.k), .n = @intCast(m.n), .rows = 1, .halves = m.width.halves, .codebook = @intCast(@backingInt(m.codebook)), .su_signs = @intFromBool(m.suh_format == .packed_signs), .sv_signs = 0, .has_bias = 0, .output_f32 = 1, .input_ids = 0, .output_ids = 0, .routed = 0, .expert_id = row_slices, .repeat = @intFromBool(rotated), .x_stride = m.k, .y_stride = m.n, .tile_k_stride = try m.kStride(), .tile_n_stride = m.nStride() };
+        e.setPipeline(l.pipes.row);
+        x3.bind(e, view(in), 0);
+        x3.bind(e, m.suh, 1);
+        x3.bind(e, m.trellis, 2);
+        x3.bind(e, view(at(s, v.sums)), 3);
+        e.setValue(a, 4);
+        e.dispatchGroups(mtl.Size.of(m.n / 16, 1, 1), mtl.Size.of(row_slices * 32, 1, 1));
+        if (l.row_seen) |seen| seen.* += 1;
+    }
+
     /// Each item's sums in its slice, stage by stage and side by side; `base` issues rotate_in in the first stage.
     fn stages(l: *const Lane, base: ?*const x3.Pipelines, e: mtl.ComputeEncoder, items: []const lane.Wave, ents: []const Entry, offs: []const usize, rows: u32, scratch: Ref, path: Path) !void {
         var v: [max_wave]Slices = undefined;
+        var one: [max_wave]bool = undefined;
+        var all = true;
         for (items, offs, 0..) |it, off, i| {
             if (rows == 0 or rows > max_rows or !eligible(it.m)) return error.InvalidExl3Rows;
             v[i] = try Slices.of(it.m.k, it.m.n, rows);
             try x3.check(view(at(scratch, off)), v[i].end, 16);
+            one[i] = path == .row or (path == .units and base != null and rowTakes(it.m, rows));
+            if (path == .row and !rowTakes(it.m, rows)) return error.InvalidExl3Rows;
+            all = all and one[i];
+            // a one-row item needs no rotate_in, digits or flags: its kernel shares the launch's first stage
+            if (one[i]) {
+                try l.row(e, it, at(scratch, off), v[i], path == .row);
+                continue;
+            }
             if (base) |b| try nax.encodeRotateIn(b, e, it.m, view(it.in), view(at(scratch, off)), rowsOf(it.m, rows, it.f32_out));
             if (path == .units) l.clear(e, it.m, at(scratch, off), v[i], rows);
         }
-        if (base != null or path == .units) e.barrier();
+        if (base != null or path != .direct) e.barrier();
+        if (all) return;
         if (path == .direct) {
             for (items, ents, offs, 0..) |it, r, off, i| l.wide(e, it.m, r, at(scratch, off), v[i], rows);
             return e.barrier();
         }
-        for (items, offs, 0..) |it, off, i| l.prep(e, it.m, at(scratch, off), v[i], rows);
+        for (items, offs, 0..) |it, off, i| if (!one[i]) l.prep(e, it.m, at(scratch, off), v[i], rows);
         e.barrier();
         // the tensor kernels leave a flagged row to the wide kernel, so the two share a stage
         for (items, ents, offs, 0..) |it, r, off, i| {
+            if (one[i]) continue;
             l.sums(e, it.m, r, at(scratch, off), v[i], rows);
             l.wide(e, it.m, r, at(scratch, off), v[i], null);
         }
@@ -309,6 +356,12 @@ pub const Lane = struct {
         e.barrier();
     }
 };
+
+/// Whether a launch of `rows` rows of `m` goes to the one-row kernel: 6 bpw, its tiles on 4-byte offsets.
+pub fn rowTakes(m: Matrix, rows: u32) bool {
+    if (rows != 1 or m.width.halves != 12 or !eligible(m)) return false;
+    return m.trellis.offset % 4 == 0 and m.nStride() % 4 == 0 and (m.kStride() catch return false) % 4 == 0;
+}
 
 /// The rows the last units launch of this shape sent to the wide kernel, read from its scratch slice.
 pub fn listed(scratch: Ref, k: usize, n: usize, rows: usize) !u32 {
@@ -366,7 +419,7 @@ pub fn waveBatch(p: *const lane.Pipes, e: mtl.ComputeEncoder, items: []const lan
 
 /// `lane.gateUp` under the switch when both matrices have copies.
 pub fn gateUp(p: *const lane.Pipes, e: mtl.ComputeEncoder, w1: Matrix, w3: Matrix, in: Ref, y: Ref, yq: Ref, rows: u32, limit: f32, scratch: Ref) !bool {
-    if (w1.k != w3.k or w1.n != w3.n) return false;
+    if (rows == 0 or w1.k != w3.k or w1.n != w3.n) return false;
     const r1 = entry(p, w1) orelse return false;
     const r3 = entry(p, w3) orelse return false;
     const st = try step(w1.k, w1.n, rows, 2, scratch.buf.length() -| scratch.off);

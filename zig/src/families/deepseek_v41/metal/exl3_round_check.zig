@@ -2,7 +2,9 @@
 const std = @import("std");
 const mtl = @import("metal");
 const x3 = @import("exl3_proj").exl3_projection;
+const nax = @import("exl3_proj").exl3_nax;
 const round = @import("exl3_round_dense.zig");
+const Ref = @import("glue.zig").Ref;
 
 /// The check's matrix: four 256-steps of K (the sums kernels' read-ahead runs), the narrowest N the lane takes.
 const K = 1024;
@@ -69,8 +71,70 @@ fn fill(x: []u16, rng: std.Random) void {
     }
 }
 
+/// One launch of `x`'s rows from the scratch's rotated slice: its sums that are not the reference's.
+fn launch(l: *const round.Lane, queue: mtl.Queue, m: x3.Matrix, ent: round.Entry, scratch: mtl.Buffer, x: []const u16, w: []const i16, path: round.Path) !u64 {
+    const rows: u32 = @intCast(x.len / K);
+    @memcpy(scratch.slice(u16, x.len), x);
+    const cb = queue.commandBuffer();
+    const e = cb.compute(.concurrent);
+    const v = l.sumsOf(e, m, ent, rows, .{ .buf = scratch }, path) catch |err| {
+        e.end();
+        return err;
+    };
+    e.end();
+    cb.commit();
+    cb.wait();
+    if (cb.status() != .completed) return error.Exl3RoundSelfCheck;
+    const got = @as([*]const u32, @ptrCast(@alignCast(scratch.contents() + v.sums)))[0 .. rows * N];
+    var wrong: u64 = 0;
+    for (0..rows) |row| for (0..N) |col| {
+        wrong += @intFromBool(got[row * N + col] != rounded(x[row * K ..][0..K], w, N, col));
+    };
+    return wrong;
+}
+
+/// Raw bf16 rows: plain ones, two large enough for halves past 128, two with an infinity.
+fn fillRaw(x: []u16, rng: std.Random) void {
+    for (x, 0..) |*v, i| {
+        const row = i / K;
+        const f = (rng.float(f32) * 2 - 1) * @as(f32, if (row % 8 == 3) 4000 else 1);
+        v.* = if (row % 8 == 5 and i % K == 300) 0x7f80 else @truncate(@as(u32, @bitCast(f)) >> 16);
+    }
+}
+
+/// The one-row kernel's own rotate_in on `raw`'s rows, against the halves the default lane's rotate_in writes.
+fn fused(l: *const round.Lane, base: *const x3.Pipelines, queue: mtl.Queue, m: x3.Matrix, scratch: mtl.Buffer, raw: mtl.Buffer, out: mtl.Buffer, w: []const i16) !u64 {
+    const v = try round.Slices.of(K, N, 1);
+    const stride = v.sums + N * 4;
+    const cb = queue.commandBuffer();
+    const e = cb.compute(.concurrent);
+    encodeFused(l, base, e, m, scratch, raw, out, v, stride) catch |err| {
+        e.end();
+        return err;
+    };
+    e.end();
+    cb.commit();
+    cb.wait();
+    if (cb.status() != .completed) return error.Exl3RoundSelfCheck;
+    const halves = scratch.slice(u16, rows_max * K);
+    var wrong: u64 = 0;
+    for (0..rows_max) |row| {
+        const got = @as([*]const u32, @ptrCast(@alignCast(out.contents() + row * stride + v.sums)))[0..N];
+        for (got, 0..) |g, col| wrong += @intFromBool(g != rounded(halves[row * K ..][0..K], w, N, col));
+    }
+    return wrong;
+}
+
+fn encodeFused(l: *const round.Lane, base: *const x3.Pipelines, e: mtl.ComputeEncoder, m: x3.Matrix, scratch: mtl.Buffer, raw: mtl.Buffer, out: mtl.Buffer, v: round.Slices, stride: usize) !void {
+    try nax.encodeRotateIn(base, e, m, .{ .buffer = raw }, .{ .buffer = scratch }, .{ .count = rows_max, .x_stride = K, .y_stride = N, .output = .f32 });
+    for (0..rows_max) |row| {
+        const s: Ref = .{ .buf = out, .off = row * stride };
+        try l.row(e, .{ .m = m, .in = .{ .buf = raw, .off = row * K * 2 }, .out = s }, s, v, false);
+    }
+}
+
 /// Every pipeline of `pipes` on a small matrix at 6 and 8 bits: the sums that are not the reference's (0: sound).
-pub fn run(device: mtl.Device, pipes: *const round.Pipes) !u64 {
+pub fn run(device: mtl.Device, pipes: *const round.Pipes, base: *const x3.Pipelines) !u64 {
     const a = std.heap.page_allocator;
     // a lane of its own over the same kernels, so load's lane starts with no copy and no allocator
     var own: round.Lane = .{ .pipes = pipes.*, .copies = try @import("exl3_exact_copies.zig").Copies.load(device) };
@@ -87,7 +151,10 @@ pub fn run(device: mtl.Device, pipes: *const round.Pipes) !u64 {
     defer su.deinit();
     const sv = try device.buffer(N * 2, mtl.ResourceOptions.shared);
     defer sv.deinit();
-    @memset(su.contents()[0 .. K * 2], 0);
+    const raw = try device.buffer(rows_max * K * 2, mtl.ResourceOptions.shared);
+    defer raw.deinit();
+    const out = try device.buffer(rows_max * (K * 2 + N * 4), mtl.ResourceOptions.shared);
+    defer out.deinit();
     @memset(sv.contents()[0 .. N * 2], 0);
     const wf = try a.alloc(f16, K * N);
     defer a.free(wf);
@@ -97,6 +164,8 @@ pub fn run(device: mtl.Device, pipes: *const round.Pipes) !u64 {
     defer a.free(x);
     var prng = std.Random.DefaultPrng.init(0x726e64);
     const rng = prng.random();
+    // scales of 0.5 to 1.5 with either sign; their first bits serve as the packed signs
+    for (su.slice(u16, K)) |*h| h.* = @bitCast(@as(f16, @floatCast((rng.float(f32) + 0.5) * @as(f32, if (rng.boolean()) -1 else 1))));
     var wrong: u64 = 0;
     // random words at both widths, then one byte throughout: weights near -1.93, so the top row's sums pass 2^26
     for ([_]struct { u16, bool }{ .{ 12, true }, .{ 16, true }, .{ 12, false } }) |kind| {
@@ -115,22 +184,16 @@ pub fn run(device: mtl.Device, pipes: *const round.Pipes) !u64 {
         fill(x, rng);
         // 4, 8, 12 and 16 rows are the four tile sizes of the tensor kernels; then the wide kernel on its own grid
         for ([_]struct { u32, round.Path }{ .{ 4, .units }, .{ 8, .units }, .{ 12, .units }, .{ 16, .units }, .{ 16, .direct } }) |c| {
-            const rows = c[0];
-            @memcpy(scratch.slice(u16, rows * K), x[0 .. rows * K]);
-            const cb = queue.commandBuffer();
-            const e = cb.compute(.concurrent);
-            const v = l.sumsOf(e, m, ent, rows, .{ .buf = scratch }, c[1]) catch |err| {
-                e.end();
-                return err;
-            };
-            e.end();
-            cb.commit();
-            cb.wait();
-            if (cb.status() != .completed) return error.Exl3RoundSelfCheck;
-            const got = @as([*]const u32, @ptrCast(@alignCast(scratch.contents() + v.sums)))[0 .. rows * N];
-            for (0..rows) |row| for (0..N) |col| {
-                wrong += @intFromBool(got[row * N + col] != rounded(x[row * K ..][0..K], w, N, col));
-            };
+            wrong += try launch(l, queue, m, ent, scratch, x[0 .. c[0] * K], w, c[1]);
+        }
+        // the one-row kernel takes 6 bpw: each row alone, the plain ones in int64 and the rest in its wide arm
+        if (halves != 12) continue;
+        for (0..rows_max) |row| wrong += try launch(l, queue, m, ent, scratch, x[row * K ..][0..K], w, .row);
+        // the kernel's rotate_in from raw rows, with the scales as f16 and as packed signs
+        for ([_]x3.ScaleFormat{ .f16, .packed_signs }) |format| {
+            fillRaw(raw.slice(u16, rows_max * K), rng);
+            m.suh_format = format;
+            wrong += try fused(l, base, queue, m, scratch, raw, out, w);
         }
     }
     return wrong;

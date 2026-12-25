@@ -22,6 +22,8 @@ pub const records = [_]M{
     sums("tf_dsv41_x3r_16_4"),
     // plain Metal after core's walk source; the source reserves its threads
     .{ .name = base ++ "wide tf_dsv41_x3r_wide", .threads = 32, .tg_memory = 640, .reserved = 32 },
+    // 16 simdgroups a 16-column tile: the rotated row, then each slice's 64-bit sums and its flags
+    .{ .name = base ++ "row tf_dsv41_x3r_row", .threads = 512, .tg_memory = 21648, .reserved = 512 },
 };
 
 test "DeepSeek-V4.1's TF_DSV41_EXL3_ROUND launches fit every Apple GPU family" {
