@@ -24,6 +24,8 @@ fn Cases(comptime Case: type) type {
             .{ .name = "TF_DSV41_EXL3_REGLEAN", .raw = "1", .n = 1 },
             .{ .name = "TF_DSV41_EXL3_EXACT", .raw = "0", .n = 0 },
             .{ .name = "TF_DSV41_EXL3_EXACT", .raw = "1", .n = 1 },
+            .{ .name = "TF_DSV41_EXL3_ROUND", .raw = "0", .n = 0 },
+            .{ .name = "TF_DSV41_EXL3_ROUND", .raw = "1", .n = 1 },
         };
     };
 }

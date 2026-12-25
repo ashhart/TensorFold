@@ -5,6 +5,7 @@ const host = @import("dsv41");
 const pipelines = @import("pipelines.zig");
 const Mode = pipelines.Mode;
 const exact_dense = pipelines.exl3.exact_dense;
+const round_dense = pipelines.exl3.round_dense;
 const model_weights = @import("model_weights.zig");
 const dspark = @import("dspark.zig");
 const rope = @import("rope.zig");
@@ -145,8 +146,14 @@ pub const Boot = struct {
         const exl3_reglean = try environment.read(bool, "TF_DSV41_EXL3_REGLEAN", false);
         const fast_decode_on = try environment.read(bool, "TF_EXL3_FAST_DECODE", true);
         const exl3_exact_on = try environment.read(bool, "TF_DSV41_EXL3_EXACT", false);
+        const exl3_round_on = try environment.read(bool, "TF_DSV41_EXL3_ROUND", false);
         if (exl3_exact_on and c.format != .exl3) std.log.warn("dsv41 metal: TF_DSV41_EXL3_EXACT=1 does nothing for a {s} pack", .{@tagName(c.format)});
-        b.p = try pipelines.Pipelines.loadWith(a, b.device, c, .{ .exl3_fast = exl3_fast_on, .exl3_moe128 = exl3_moe128, .split_k = row_split_k, .prefill_tensorops = prefill_tensorops, .prefill_ozaki = prefill_ozaki, .exl3_reglean = exl3_reglean, .fast_decode = fast_decode_on, .exl3_exact = exl3_exact_on, .nax_turbo = o.nax_turbo });
+        if (exl3_round_on and c.format != .exl3) std.log.warn("dsv41 metal: TF_DSV41_EXL3_ROUND=1 does nothing for a {s} pack", .{@tagName(c.format)});
+        if (exl3_exact_on and exl3_round_on and c.format == .exl3) {
+            std.log.err("dsv41 metal: TF_DSV41_EXL3_EXACT=1 and TF_DSV41_EXL3_ROUND=1 name two different sums: set one of them", .{});
+            return error.Exl3ExactWithRound;
+        }
+        b.p = try pipelines.Pipelines.loadWith(a, b.device, c, .{ .exl3_fast = exl3_fast_on, .exl3_moe128 = exl3_moe128, .split_k = row_split_k, .prefill_tensorops = prefill_tensorops, .prefill_ozaki = prefill_ozaki, .exl3_reglean = exl3_reglean, .fast_decode = fast_decode_on, .exl3_exact = exl3_exact_on, .exl3_round = exl3_round_on, .nax_turbo = o.nax_turbo });
         errdefer b.p.deinit();
         var pack = if (o.bound) |bn| try host.pack.Pack.openBound(a, io, bn) else try host.pack.Pack.open(a, io, dir);
         defer pack.deinit();
@@ -154,13 +161,15 @@ pub const Boot = struct {
         if (has_tfq6) try b.p.enableTfq6(b.device);
         b.w = try model_weights.Model.loadRangeWith(a, io, b.device, b.queue, &pack, c, first_layer, null, has_tfq6);
         errdefer b.w.deinit();
-        // TF_DSV41_EXL3_EXACT: the tensor-unit copies are made before the pool is sized, so `fits` counts them
+        // TF_DSV41_EXL3_EXACT, TF_DSV41_EXL3_ROUND: the copies are made before the pool is sized, so `fits` counts them
         if (b.p.x3) |*xp| try exact_dense.repackModel(a, b.device, xp, b.w.layers, b.w.top.head_x3, if (b.w.resident) |*r| r.follow() else null, "backbone");
+        if (b.p.x3) |*xp| try round_dense.repackModel(a, b.device, xp, b.w.layers, b.w.top.head_x3, if (b.w.resident) |*r| r.follow() else null, .backbone);
         if (ps) |x| try fits(b.device, c, x, slots);
         if (o.drafts and c.mtp_layers > 0) b.ds = try dspark.loadWeights(a, io, b.device, &pack, c);
         errdefer if (b.ds) |*w| w.deinit();
         // the drafter's copies follow its weights, which main also loads after `fits`: that check holds neither
         if (b.ds) |*d| if (b.p.x3) |*xp| try exact_dense.repackModel(a, b.device, xp, d.stages, d.main_proj_x3, null, "drafter");
+        if (b.ds) |*d| if (b.p.x3) |*xp| try round_dense.repackModel(a, b.device, xp, d.stages, d.main_proj_x3, null, .drafter);
         if (!tail) try b.loadVision(io, dir, &pack, o);
         errdefer b.closeVision();
         b.tables = try rope.Tables.init(b.device, c, rope.tablePositions(limit, c));

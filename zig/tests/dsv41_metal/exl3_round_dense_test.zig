@@ -1,0 +1,297 @@
+//! TF_DSV41_EXL3_ROUND on this GPU: sums against a big-integer host sum, the same at every row count and path.
+const std = @import("std");
+const mtl = @import("metal");
+const pkg = @import("dsv41_metal");
+const ex = @import("exl3_proj").exl3_projection;
+const sources = @import("kernel_sources");
+
+const testing = std.testing;
+const lane = pkg.exl3_lane;
+const xr = lane.round_dense;
+const Ref = pkg.ctx.Ref;
+const R: u32 = xr.max_rows;
+const counts = [_]u32{ 256, 1, 2, 7, 8, 9, 15, 16, 17, 31, 32, 63, 64, 65, 128 };
+
+test {
+    _ = @import("exl3_round_sites_test.zig");
+}
+
+const Pass = struct {
+    pool: mtl.objc.Pool,
+    cb: mtl.CommandBuffer,
+    e: mtl.ComputeEncoder,
+
+    fn begin(q: mtl.Queue) Pass {
+        const pool = mtl.objc.Pool.push();
+        const cb = q.commandBuffer();
+        return .{ .pool = pool, .cb = cb, .e = cb.compute(.concurrent) };
+    }
+
+    fn finish(p: Pass) !void {
+        defer p.pool.pop();
+        p.e.end();
+        p.cb.commit();
+        p.cb.wait();
+        if (p.cb.failure()) |msg| {
+            std.debug.print("command buffer failed: {s}\n", .{msg});
+            return error.CommandBufferFailed;
+        }
+    }
+};
+
+/// A trellis, random or one byte throughout (weights near -1.93: the largest sums), with +-1/sqrt(K) scales.
+const Mat = struct {
+    tb: mtl.Buffer,
+    su: mtl.Buffer,
+    sv: mtl.Buffer,
+    m: ex.Matrix,
+
+    fn init(device: mtl.Device, k: usize, n: usize, halves: u16, seed: u64, random: bool) !Mat {
+        const probe: ex.Matrix = .{ .trellis = undefined, .suh = undefined, .svh = undefined, .k = k, .n = n, .width = .{ .halves = halves }, .codebook = .mcg };
+        const bytes = try probe.storageBytes();
+        const tb = try device.buffer(bytes, mtl.ResourceOptions.shared);
+        errdefer tb.deinit();
+        const su = try device.buffer(k * 2, mtl.ResourceOptions.shared);
+        errdefer su.deinit();
+        const sv = try device.buffer(n * 2, mtl.ResourceOptions.shared);
+        var prng = std.Random.DefaultPrng.init(seed);
+        const rng = prng.random();
+        if (random) rng.bytes(tb.contents()[0..bytes]) else @memset(tb.contents()[0..bytes], 0xaa);
+        const scale: f16 = @floatCast(1.0 / @sqrt(@as(f32, @floatFromInt(k))));
+        for (su.slice(u16, k)) |*v| v.* = @bitCast(if (rng.boolean()) @as(f16, 1) else @as(f16, -1));
+        for (sv.slice(u16, n)) |*v| v.* = @bitCast(if (rng.boolean()) scale else -scale);
+        return .{ .tb = tb, .su = su, .sv = sv, .m = .{ .trellis = .{ .buffer = tb }, .suh = .{ .buffer = su }, .svh = .{ .buffer = sv }, .k = k, .n = n, .width = .{ .halves = halves }, .codebook = .mcg } };
+    }
+
+    fn deinit(m: Mat) void {
+        m.sv.deinit();
+        m.su.deinit();
+        m.tb.deinit();
+    }
+};
+
+fn half(v: f32) u16 {
+    return @bitCast(@as(f16, @floatCast(v)));
+}
+
+/// Rotated rows as the sums kernels read them. 0 plain; 1 cancelling pairs; 2 past the digits, Inf, NaN.
+fn fill(x: []u16, k: usize, family: usize, seed: u64) void {
+    var prng = std.Random.DefaultPrng.init(seed);
+    const rng = prng.random();
+    for (x, 0..) |*v, i| {
+        const row = i / k;
+        const col = i % k;
+        const u = rng.float(f32) * 2 - 1;
+        switch (family) {
+            0 => v.* = half(u * std.math.pow(f32, 2, -@as(f32, @floatFromInt(row % 12)))),
+            1 => {
+                // pairs of +a, -a an eighth of K apart leave the small terms alone in the exact sum
+                const big = 1 + @as(f32, @floatFromInt((col % (k / 8)) % 97)) * 1.25;
+                const small = u * std.math.pow(f32, 2, -@as(f32, @floatFromInt(6 + row % 14)));
+                v.* = half(if (col % 5 == 0) small else if ((col / (k / 8)) % 2 == 0) big else -big);
+            },
+            else => v.* = switch (row % 8) {
+                0 => half(u * 60000),
+                1 => if (col == 77) 0x7c00 else half(u),
+                2 => if (col == k - 3) 0x7e01 else half(u * 3),
+                3 => if (col == 5) 0x7c00 else if (col == k / 2) 0xfc00 else half(u),
+                4 => half(if (u < 0) u * 72 - 127.5 else u * 72 + 127.5),
+                5 => if (col % 3 == 0) @as(u16, @truncate(rng.int(u16) & 0x83ff)) else half(u * 0.01),
+                // both sides of the flag: 127.4375 is the digits' last half, 127.5 the wide kernel's first
+                6 => if (col % 7 == 0) 0x57f7 + @as(u16, @intFromBool(row >= 8)) else if (col % 7 == 1) 0xd7f7 + @as(u16, @intFromBool(row >= 8)) else half(u * 127),
+                // the largest half: on the one-weight matrix a sum passes 2^63 units (the wide sticky arm)
+                else => 0x7bff,
+            },
+        }
+    }
+}
+
+const Rig = struct {
+    device: mtl.Device,
+    queue: mtl.Queue,
+    p: lane.Pipes,
+    scratch: mtl.Buffer,
+    /// rows launched, and rows of units launches that went to the wide kernel
+    launches: u64 = 0,
+    wide: u64 = 0,
+
+    fn init() !Rig {
+        const device = try mtl.Device.init();
+        errdefer device.deinit();
+        if (!device.tensorUnits()) return error.SkipZigTest;
+        const queue = try pkg.boot.openQueue(device, true);
+        errdefer queue.deinit();
+        var p = try lane.Pipes.loadWith(device, .{ .round = true, .split_k = 16 });
+        errdefer p.deinit();
+        return .{ .device = device, .queue = queue, .p = p, .scratch = try device.buffer(96 << 20, mtl.ResourceOptions.shared) };
+    }
+
+    fn deinit(r: *Rig) void {
+        r.scratch.deinit();
+        r.p.deinit();
+        r.queue.deinit();
+        r.device.deinit();
+    }
+
+    /// The fp32 sums of `rows` rotated rows `x`, as the lane leaves them in the scratch.
+    fn sums(r: *Rig, m: ex.Matrix, x: []const u16, rows: u32, path: xr.Path) ![]const u32 {
+        const s = try xr.Slices.of(m.k, m.n, rows);
+        @memcpy(r.scratch.slice(u16, rows * m.k), x[0 .. rows * m.k]);
+        @memset(r.scratch.contents()[s.sums..s.end], 0xa5);
+        const pass = Pass.begin(r.queue);
+        ex.useMatrix(pass.e, m);
+        _ = try r.p.round.?.sumsOf(pass.e, m, r.p.round.?.find(m).?, rows, .{ .buf = r.scratch }, path);
+        try pass.finish();
+        r.launches += rows;
+        if (path == .units) r.wide += try xr.listed(.{ .buf = r.scratch }, m.k, m.n, rows);
+        return @as([*]const u32, @ptrCast(@alignCast(r.scratch.contents() + s.sums)))[0 .. rows * m.n];
+    }
+};
+
+const Shape = struct { k: usize, n: usize, halves: u16, random: bool = true, most: u32 = R, ref_rows: u32 = 24 };
+const shapes = [_]Shape{
+    .{ .k = 5120, .n = 1280, .halves = 12, .ref_rows = R }, .{ .k = 5120, .n = 512, .halves = 12, .ref_rows = R },
+    .{ .k = 1280, .n = 32768, .halves = 12 },               .{ .k = 4096, .n = 1024, .halves = 12, .ref_rows = R },
+    .{ .k = 8192, .n = 5120, .halves = 12 },                .{ .k = 1280, .n = 4096, .halves = 12, .ref_rows = R },
+    .{ .k = 512, .n = 128, .halves = 12, .ref_rows = R },   .{ .k = 5120, .n = 2304, .halves = 12 },
+    .{ .k = 2304, .n = 5120, .halves = 12 },                .{ .k = 5120, .n = 129280, .halves = 16, .most = 16, .ref_rows = 3 },
+    .{ .k = 256, .n = 128, .halves = 16, .ref_rows = R },   .{ .k = 8192, .n = 256, .halves = 12, .random = false, .ref_rows = R },
+};
+
+const Tally = struct { checked: u64 = 0, wrong: u64 = 0, differ: u64 = 0, compared: u64 = 0, huge: u64 = 0 };
+
+/// One shape over the three input families: the 256-row launch against the host, every other count against it.
+fn run(r: *Rig, s: Shape, si: usize, only_full: bool, say: bool) !Tally {
+    const a = testing.allocator;
+    var all: Tally = .{};
+    const mat = try Mat.init(r.device, s.k, s.n, s.halves, 0x726e + si, s.random);
+    defer mat.deinit();
+    try testing.expectEqual(@as(usize, 1), try r.p.round.?.repack(a, r.device, &.{mat.m}));
+    defer r.p.round.?.copies.clear();
+    const wf = try a.alloc(f16, s.k * s.n);
+    defer a.free(wf);
+    const words = @as([*]const i16, @ptrCast(@alignCast(mat.tb.contents())))[0 .. try mat.m.storageBytes() / 2];
+    const w = try a.alloc(i16, s.k * s.n);
+    defer a.free(w);
+    xr.check.integers(mat.m.width, words, s.k, s.n, wf, w);
+    const x = try a.alloc(u16, R * s.k);
+    defer a.free(x);
+    const full = try a.alloc(u32, @as(usize, s.most) * s.n);
+    defer a.free(full);
+    for (0..3) |family| {
+        fill(x, s.k, family, 0x900 + si * 8 + family);
+        var t: Tally = .{};
+        for (counts) |count| {
+            const rows = @min(count, s.most);
+            if (only_full and count != R) continue;
+            const got = try r.sums(mat.m, x, rows, .units);
+            if (count == R) {
+                @memcpy(full, got);
+                // every place of a 16-row group, rows of other groups, and the last
+                for (0..s.most) |row| {
+                    if (s.ref_rows < R and row + 4 >= s.ref_rows and row % 37 != 0 and row != s.most - 1) continue;
+                    for (0..s.n) |col| {
+                        const want = xr.check.rounded(x[row * s.k ..][0..s.k], w, s.n, col);
+                        t.wrong += @intFromBool(want != full[row * s.n + col]);
+                        // finite and at least 2^26: more than 2^63 units of 2^-37
+                        t.huge += @intFromBool((want & 0x7fffffff) >= 0x4c800000 and (want & 0x7fffffff) < 0x7f800000);
+                    }
+                    t.checked += s.n;
+                }
+            } else {
+                for (got, full[0..got.len]) |g, f| t.differ += @intFromBool(g != f);
+                t.compared += got.len;
+                // up to 16 rows, also the wide kernel alone on every row
+                if (rows <= 16) {
+                    for (try r.sums(mat.m, x, rows, .direct), full[0 .. rows * s.n]) |g, f| t.differ += @intFromBool(g != f);
+                    t.compared += rows * s.n;
+                }
+            }
+        }
+        if (say) std.debug.print("dsv41 exl3 round {d}x{d} family {d}: {d} sums against the host, {d} wrong; other row counts and paths differ in {d}\n", .{ s.k, s.n, family, t.checked, t.wrong, t.differ });
+        all.checked += t.checked;
+        all.wrong += t.wrong;
+        all.differ += t.differ;
+        all.compared += t.compared;
+        all.huge += t.huge;
+    }
+    return all;
+}
+
+test "dsv41 exl3 round device: sums equal rn of the big-integer sum and do not depend on the row count" {
+    var r = try Rig.init();
+    defer r.deinit();
+    var bad: u64 = 0;
+    var checked: u64 = 0;
+    var compared: u64 = 0;
+    var huge: u64 = 0;
+    for (shapes, 0..) |s, si| {
+        const t = try run(&r, s, si, false, true);
+        bad += t.wrong + t.differ;
+        checked += t.checked;
+        compared += t.compared;
+        huge += t.huge;
+    }
+    std.debug.print("{s} dsv41 exl3 round: {d} sums against the host, {d} against the 256-row launch, {d} wrong; {d} rows launched, {d} of the units' through the wide kernel, {d} sums past 2^26\n", .{ if (bad == 0) "PASS" else "FAIL", checked, compared, bad, r.launches, r.wide, huge });
+    try testing.expect(r.wide > 0 and checked > 0 and compared > 0 and huge > 0);
+    try testing.expectEqual(@as(u64, 0), bad);
+}
+
+/// The lane's kernels from edited text.
+fn plant(r: *Rig, from: []const u8, to: []const u8) !void {
+    const a = testing.allocator;
+    const units = try std.mem.replaceOwned(u8, a, xr.units_text, from, to);
+    defer a.free(units);
+    const wide = try std.mem.replaceOwned(u8, a, xr.wide_text, from, to);
+    defer a.free(wide);
+    if (std.mem.count(u8, xr.units_text, from) + std.mem.count(u8, xr.wide_text, from) != 1) return error.ControlNotPlanted;
+    const pipes = try xr.Pipes.loadSource(r.device, units, wide);
+    r.p.round.?.pipes.deinit();
+    r.p.round.?.pipes = pipes;
+}
+
+test "dsv41 exl3 round device: controls - a truncating round, a dropped digit, a dropped wide limb and Inf - Inf as +Inf" {
+    var r = try Rig.init();
+    defer r.deinit();
+    const controls = [_][2][]const u8{
+        .{ "if (rem > hb || (rem == hb && (keep & 1ul))) ++keep;\n  const float r = float(uint(keep)) * tf_dsv41_x3x_pow2", "const float r = float(uint(keep)) * tf_dsv41_x3x_pow2" },
+        .{ "for (uint d = 0; d < 4u; ++d) t += val(4u * B + d, e) << (8u * d);\n      } else {\n        const long u = val(4u * NF, e) + (val(4u * NF + 1u, e) << 16);\n        lay", "for (uint d = 1; d < 4u; ++d) t += val(4u * B + d, e) << (8u * d);\n      } else {\n        const long u = val(4u * NF, e) + (val(4u * NF + 1u, e) << 16);\n        lay" },
+        .{ "sl += (X & 0xFFFFFl) * n;", "" },
+        .{ "if ((f & 1u) || (f & 6u) == 6u) y", "if (f & 1u) y" },
+    };
+    for (controls, 0..) |c, i| {
+        try plant(&r, c[0], c[1]);
+        const t = try run(&r, shapes[1], 1, true, false);
+        std.debug.print("PASS dsv41 exl3 round control {d}: {d} of {d} sums wrong, as planted\n", .{ i, t.wrong, t.checked });
+        try testing.expect(t.wrong > 0);
+    }
+}
+
+test "dsv41 exl3 round device: every row count from 1 to 256 gives the rows of the 256-row launch" {
+    const a = testing.allocator;
+    var r = try Rig.init();
+    defer r.deinit();
+    var differ: u64 = 0;
+    var compared: u64 = 0;
+    for ([_]usize{ 1, 3, 10 }) |si| {
+        const s = shapes[si];
+        const mat = try Mat.init(r.device, s.k, s.n, s.halves, 0x726e + si, s.random);
+        defer mat.deinit();
+        _ = try r.p.round.?.repack(a, r.device, &.{mat.m});
+        defer r.p.round.?.copies.clear();
+        const x = try a.alloc(u16, R * s.k);
+        defer a.free(x);
+        const full = try a.alloc(u32, @as(usize, R) * s.n);
+        defer a.free(full);
+        for ([_]usize{ 0, 2 }) |family| {
+            fill(x, s.k, family, 0x900 + si * 8 + family);
+            @memcpy(full, try r.sums(mat.m, x, R, .units));
+            for (1..R) |rows| {
+                for (try r.sums(mat.m, x, @intCast(rows), .units), full[0 .. rows * s.n]) |g, f| differ += @intFromBool(g != f);
+                compared += rows * s.n;
+            }
+        }
+    }
+    std.debug.print("{s} dsv41 exl3 round sweep: launches of 1 to 255 rows, {d} sums against the 256-row launch's, {d} differ\n", .{ if (differ == 0) "PASS" else "FAIL", compared, differ });
+    try testing.expectEqual(@as(u64, 0), differ);
+}
