@@ -4,7 +4,8 @@
 each once to fp32. This note is the argument that every sum the lane writes is `RN(S)`, the fp32 nearest to
 the real sum `S = sum_k x_k w_k` with ties to even, at every row count, and it says how that differs from the
 default lane ("main" below). Kernels: `zig/kernels/metal/deepseek_v41/exl3_round_units.metal` (flags, digits,
-int8 matmul, rounding) and `exl3_round_wide.metal` (64-bit limbs, Inf and NaN); encoder:
+int8 matmul, rounding), `exl3_round_wide.metal` (64-bit limbs, Inf and NaN) and `exl3_round_row.metal` (one
+row of a 6-bit matrix in int64, section 4.1); encoder:
 `zig/src/families/deepseek_v41/metal/exl3_round_dense.zig`; host reference and load check:
 `exl3_round_check.zig`; device test: `zig build test-dsv41-metal-exl3-round`. Section 9 lists what is proven,
 assumed and only tested; section 10 has the timings, which no test of this change re-measures.
@@ -19,10 +20,11 @@ k-th weight. `X_k = x_k * 2^24` and `n_k = w_k * 2^13`; "unit" means `2^-37`, so
 - A1. Weights are mcg codebook values: every one of the 65,536 states is an integer multiple of `2^-13` with
   `|w| <= 32352 * 2^-13 = 3.94921875`, and is an fp16 value (a host test enumerates the host decoder's
   values; `dsv41-exl3-exact-proof.md` uses the same fact as its A3). So `n_k` is an integer, `|n_k| <= 32352`.
-- A2. The GPU's two decoders give the host decoder's weights: `tf_exl3_nax_decode` in the tensor kernels and
+- A2. The GPU's decoders give the host decoder's weights: `tf_exl3_nax_decode` in the tensor kernels and
   `tf_exl3_walk_general_state` with `tf_exl3_value` in the wide kernel, both main's, reading the K-contiguous
-  copy main's repack kernel makes at load. This is tested, not proven (section 8), and load re-tests it on
-  each GPU (section 7).
+  copy main's repack kernel makes at load; and in the one-row kernel main's walk decoder (`tf_exl3_walk_load`,
+  `tf_exl3_walk_state`, and `tf_exl3_walk_general_state` in its wide arm) with `tf_exl3_value`, reading the
+  pack's own tiles. This is tested, not proven (section 8), and load re-tests it on each GPU (section 7).
 - A3. Metal's `matmul2d` on tensor units with int8 inputs and an int32 destination in `multiply_accumulate`
   mode adds the exact integer products into the destination, and the two cooperative tensors index their
   elements as the kernels assume. The index maps are read back at run time (section 6); the integer
@@ -32,6 +34,7 @@ k-th weight. `X_k = x_k * 2^24` and `n_k = w_k * 2^13`; "unit" means `2^-37`, so
 - A5. 64-bit integer `+`, `*`, shifts and `clz` in the Metal shading language are exact (two's complement,
   arithmetic right shift of a signed value), and an fp32 multiply by a power of two is exact when the result
   is a normal number. Both libraries are compiled with `mtl.CompileOptions.mlx()` (math mode `safe`).
+  `simd_shuffle_xor` hands a lane the value of the lane it names, unchanged.
 
 ## 1. The digits of x are exact
 
@@ -100,7 +103,41 @@ For a listed row the wide kernel takes every finite `X` (`|X| < 2^40`, section 1
 
 A finite row's largest sum is `65504 * 3.95 * 8192 < 2^32`, far from fp32's overflow, so a finite row always
 gets a finite `RN(S)`. The wide kernel's arithmetic does not depend on the digits' range: tests also run it
-alone on every row (section 8) and it must give the tensor path's bits.
+alone on every row (section 8) and it must give the tensor path's bits. The last step, from `Hs`, `Ls` and
+the flag bits to the float, is the function `tf_dsv41_x3r_finish`, shared with section 4.1.
+
+### 4.1 One row of a 6-bit matrix
+
+A launch of one row of a 6-bit matrix whose tiles lie on 4-byte offsets is `tf_dsv41_x3r_row` alone: no
+digits, no tensor units, no flag list, and the pack's own tiles instead of the copy. A threadgroup is 16
+columns by 16 slices of K (simdgroups); a lane sums two columns over its slice.
+
+- The row. The kernel rotates the raw row into threadgroup memory with the statements of main's `rotate_in`
+  (the same fp32 operations in the same order, then one conversion to fp16), so `x_k` is the half main's
+  `rotate_in` writes. That equality is tested (section 8) and checked at load (section 7), like the rest of
+  main's rotation, not proven.
+- The flag. While rotating, every threadgroup looks at each of the row's K halves once and marks the row when
+  one has `e >= 22`: `|x| >= 128`, an infinity or a NaN. One thread ORs the 16 slices' marks after a barrier
+  and all read the result after the next one. Every threadgroup of the launch holds the same row, so all of
+  them take the same arm.
+- Unmarked row. Every half has `e <= 21`, so `|X| = (1024 + m) << (e - 1) <= 2047 * 2^20 < 2^31` (section 1)
+  fits an int32, and `n` is formed as in section 1 with `|n| <= 32352 < 2^15`. A lane adds `long(X) * long(n)`
+  into an int64 accumulator a column; the four lanes of a column and then the 16 slices are added in int64.
+  All K terms of a column: `|v| < 2^31 * 2^15 * 2^13 = 2^59`. No add or product overflows, integer addition
+  does not depend on its order, so `v` units is `S` exactly. `tf_dsv41_x3r_finish(0, v, 0)` (the wide
+  kernel's last step) forms `T = v >> 20`, `r = v & 0xFFFFF`, takes the magnitude as section 4 does, and
+  since `A < 2^39` rounds `A * 2^20 + r'` once as in section 3; zero gives `+0`. The result is `RN(S)`.
+- Marked row. Each lane goes over its slice again with the wide kernel's term: the same `Xh`, `Xl`, `n` and
+  flag bits into two 64-bit limbs a column, a term at most `2^35` and all K terms of a column below `2^48`.
+  The lanes' and slices' limbs are added and `tf_dsv41_x3r_finish` is the wide kernel's own last step, so
+  the result is section 4's and section 5's.
+- Halves from 127.5 up to 128. The digits cannot hold them and the tensor path flags such a row; this kernel
+  keeps it in int64 (`|X| < 2^31` still holds). Both give `RN(S)`, by two different routes, and the tests
+  compare them on such rows (section 8).
+- A 64-bit sum crosses lanes as two 32-bit words (`simd_shuffle_xor` on a `uint2`) and threadgroup memory
+  the same way; it is put together again with shifts and an OR, exactly (A5).
+
+A matrix at 8 bits, two rows or more, or tiles off 4-byte offsets keep the path of sections 1 to 4.
 
 ## 5. NaN, infinities and zero
 
@@ -130,12 +167,17 @@ Load's check (section 7) would refuse such a GPU first, so no launch should reac
 `Lane.load` refuses a GPU without tensor units, and then runs every pipeline once on a 1024 x 128 matrix:
 random trellis words at 6 and at 8 bits, and at 6 bits one byte throughout, whose weights are all near -1.93.
 Each is launched at 4, 8, 12 and 16 rows through the tensor kernels (the four tile sizes, four 256-steps of K
-so the kernels' read-ahead runs) and at 16 rows through the wide kernel alone. The rows hold plain values,
+so the kernels' read-ahead runs) and at 16 rows through the wide kernel alone, and at 6 bits each of the 16
+rows is also a launch of its own through the one-row kernel, from rotated halves. The rows hold plain values,
 values past the digits' range, an infinity, a NaN, both infinities, subnormals, 127.4375 (the last half the
 digits take) and 127.5 (the first the wide kernel takes) with both signs, and a row of the largest half, whose
-sums on the third matrix pass 2^26 (section 4's second case). Each of the 21,504 sums must equal the host's
-integer sum rounded once (`rounded` in `exl3_round_check.zig`: the same integers summed in 128 bits, one
-rounding by the compiler's integer to fp32 conversion). One wrong sum refuses the load by name. The copies and
+sums on the third matrix pass 2^26 (section 4's second case). The one-row kernel's own rotation is checked
+too: at 6 bits, 16 raw bf16 rows (plain ones, two large enough for halves past 128, two with an infinity)
+go through it one launch each, with the scales read as fp16 and again as packed signs, and their sums are
+compared with the host's sums of the halves main's `rotate_in` writes for the same rows. Each of the 33,792
+sums must equal the host's integer sum rounded once (`rounded` in `exl3_round_check.zig`: the same integers
+summed in 128 bits, one rounding by the compiler's integer to fp32 conversion). One wrong sum refuses the load
+by name. The copies and
 buffers of the check are freed before the model's copies are made.
 
 With `TF_DSV41_EXL3_EXACT=1` also set the load is refused: that switch promises main's bits and this one the
@@ -147,7 +189,9 @@ Sections 1 to 5 use nothing but the row's own K halves and the column's K weight
 not depend on other rows, an int32 element sums one digit row with one column exactly whatever the tile, the
 flag is a property of the row, and the wide kernel is one threadgroup a (row, column). So a row's sums are
 the same bits in a launch of 1 row or of 256, at any place in the launch, in a wave beside other
-projections, and however a prompt is cut into launches.
+projections, and however a prompt is cut into launches. The one-row kernel forms the same integer `S` from
+the same halves and weights and rounds it by the same step (section 4.1), so a row summed alone has the bits
+it has in any larger launch.
 
 On an M5 Ultra:
 
@@ -160,16 +204,29 @@ On an M5 Ultra:
   second case).
 - sweep: every row count from 1 to 255 on three shapes and two families, 108,625,920 sums against the
   256-row launch's, 0 differing.
+- the one-row kernel, the ten 6-bit shapes, a fourth input family added (halves from 127.5 up to 128, the
+  largest of them throughout a row, and 128 itself): 10,240 launches of one row, 11,639,808 sums against the
+  host's integer sums, 0 wrong, and 53,870,592 against the same rows of the 256-row launch, 0 differing; 2,240
+  of the rows took its wide arm, 2,539 had their largest half in 127.5 up to 128 (int64 here, the wide kernel
+  in the 256-row launch), and 8,192 of the checked sums are past 2^26.
 - controls: a sum rounded toward zero, a dropped digit, the wide kernel without its low limb and with
-  `Inf - Inf` as `+Inf` are each caught by the host comparison.
+  `Inf - Inf` as `+Inf` are each caught by the host comparison; so are the one-row kernel without one product
+  in sixteen, marking rows from 256 instead of 128, with `x` shifted one bit short at the top exponent, without
+  its wide arm's low limb, and with `Inf - Inf` as `+Inf`.
+- load check: kernels that negate a sum are refused with 5,376 wrong sums (tensor kernels) and 7,936 (the
+  one-row kernel); a one-row kernel whose own rotation negates the halves, and one that reads packed signs as
+  fp16 scales, are refused with 7,168 and 3,584 wrong sums, all of them of raw rows.
 - call sites: on a tiny pack whose dense groups are all 6 or 8 bit mcg, a decode layer's 107 launches (every
   dense group, the shared expert's pair, the head) at 1, 2, 3, 4, 5, 8, 9 and 16 rows equal main's
   `rotate_in`, the host's sums and main's `rotate_out`, in bf16 where decode stores bf16 and in fp32 for every
-  one of them; with sums kernels that negate, all 97 launches compared with the host differ. A prompt of 80
-  rows gives the same logits bit for bit at chunks of 80, 16 and 5 rows, and other logits with the negating
-  kernels.
-- kernel contract: four registrations (tensor kernels at 6 bits to bf16 and 8 bits to fp32, the wide kernel
-  alone at both) pass gates 1 to 4 against the host's sums at 23 shapes each; five controls go red.
+  one of them; with sums kernels that negate, all 97 launches compared with the host differ, at four rows and
+  at one. At one row each of the 27 launches of a 6-bit matrix the layers issue (single projections, staged
+  waves, the shared expert's pair) is counted in the one-row kernel, and at every other row count none is. A
+  prompt of 80 rows gives the same logits bit for bit at chunks of 80, 16, 5 and 79 rows (the last leaves a
+  chunk of one row, 37 launches of the one-row kernel), and other logits with the negating kernels.
+- kernel contract: five registrations (tensor kernels at 6 bits to bf16 and 8 bits to fp32, the wide kernel
+  alone at both, the one-row kernel on every row at 16 shapes) pass gates 1 to 4 against the host's sums, the
+  first four at 23 shapes each; seven controls go red.
 
 ## 9. Proven, assumed, tested
 
@@ -179,8 +236,10 @@ or NaN follow section 5; no sum depends on the row count.
 Assumed and tested: A2 (the GPU decoders against the host decoder, by every comparison of section 8 and the
 load check), A3's integer arithmetic (the same), A5. Assumed and checked at run time: A3's element order
 (section 6). Not covered: `rotate_in`, `rotate_out` and the scales are main's kernels, unchanged, and their
-own rounding is outside this note; routed experts, other codebooks, widths below 6 bits and other shapes
-keep main's sums.
+own rounding is outside this note; that the one-row kernel's copy of `rotate_in`'s statements gives
+`rotate_in`'s halves is tested by the call sites above and by the load check, not proven; routed experts,
+other codebooks, widths below 6 bits and other shapes keep main's sums with `TF_EXL3_PREFILL_OZAKI=0`,
+since the switch leaves the Ozaki lanes unloaded.
 
 ## 10. How this differs from the default, and timings
 
@@ -207,20 +266,24 @@ run each:
 
 | measure | main | `TF_DSV41_EXL3_ROUND=1` |
 | --- | --- | --- |
-| first word after a 2,248-token prompt | 15.8 s | 7.2 s |
+| first word after a 2,248-token prompt | 15.9 s | 7.3 s |
 | first word after an 8,892-token prompt | 46.2 s | 20.6 s |
-| first word after a 20,431-token prompt | 98.7 s | 44.0 s |
-| verify of 1, 2, 4, 6, 8, 16 rows, ms | 22.6, 31.2, 46.4, 74.8, 81.4, 144.9 | 25.6, 28.2, 32.8, 41.5, 46.0, 82.7 |
-| six 1,000-token replies, drafted | 53.0 tok/s | 65.0 and 65.0 tok/s |
-| the same six, drafts off | 44.0 tok/s | 38.7 tok/s |
-| one 256-token request, drafted, greedy: code, chat | 61.2, 56.8 tok/s | 90.5, 76.8 tok/s |
-| two such requests at once, both streams together | 78.4, 69.6 tok/s | 128.3, 110.4 tok/s |
+| first word after a 20,431-token prompt | 98.8 s | 43.9 s |
+| verify of 1, 2, 4, 6, 8, 16 rows, ms | 22.6, 31.1, 46.4, 74.9, 82.9, 145.4 | 22.1, 28.2, 32.8, 41.6, 46.0, 82.5 |
+| six 1,000-token replies, drafted | 53.0 and 53.0 tok/s | 65.2 and 65.2 tok/s |
+| the same six, drafts off | 44.0 tok/s | 44.9 tok/s |
+| one 256-token request, drafted, greedy: code, chat | 61.5, 56.4 tok/s | 89.8, 76.4 tok/s |
+| two such requests at once, both streams together | 78.4, 69.6 tok/s | 128.1, 110.0 tok/s |
 
 The replies were byte-identical between the two columns, drafted and plain.
 
-At one row the switch is slower than the default: 25.6 ms a token against 22.6, so decoding with drafts off
-loses about an eighth. The tensor kernels' smallest tile is four rows of x, so one row costs what four do,
-and a launch has four stages where the default's walk has three; the default's one-row walk does one row's
-work. The other exact path, the wide kernel on every row, is slower still at one row. From two rows up, and
-so in drafted decode and in prompts, the switch is the faster one. The routed experts' sums, which this
-change does not touch, are the larger part of what remains of the prompt encoder's time.
+At one row a 6-bit matrix takes the one-row kernel of section 4.1, whose launch is the shape of the default's
+fused walk (rotation and sums in one kernel, then `rotate_out`) with int64 products in place of compensated
+fp32 adds: a token costs 22.1 ms against the default's 22.6, and decoding with drafts off is level with the
+default. Before that kernel one row went through the tensor kernels, whose smallest tile is four rows of x and
+whose launch has four stages, and cost 25.5 ms (38.8 tok/s with drafts off, same day). In a development
+harness the one-row kernel's launches took 0 to 5 % longer than the default's on the release's 6-bit shapes
+alone and in waves, 13 % on a wave of eight 4096 x 1024; the 8-bit head stays on the tensor kernels, which
+take half the default's time there. From two rows up, and so in drafted decode and in prompts, the switch
+is the faster one. The routed experts' sums, which this change does not touch, are the larger part of what
+remains of the prompt encoder's time.

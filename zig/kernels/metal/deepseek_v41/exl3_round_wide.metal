@@ -11,6 +11,27 @@ inline float tf_dsv41_x3r_rn(ulong v, int ue) {
   return float(uint(keep)) * as_type<float>(uint(127 + drop + ue) << 23);
 }
 
+// Two limbs of a sum (units of 2^-17 and 2^-37) and its Inf and NaN bits: the fp32 nearest it, or IEEE's answer.
+inline float tf_dsv41_x3r_finish(long Hs, long Ls, uint f) {
+  float y;
+  if ((f & 1u) || (f & 6u) == 6u) y = as_type<float>(0x7FC00000u);
+  else if (f & 2u) y = INFINITY;
+  else if (f & 4u) y = -INFINITY;
+  else {
+    // the sum in units of 2^-37 is T * 2^20 + r with 0 <= r < 2^20
+    const long T = Hs + (Ls >> 20);
+    ulong r = ulong(Ls) & 0xFFFFFul, A = ulong(T);
+    const bool neg = T < 0;
+    if (neg) { A = ulong(-T); if (r) { A -= 1ul; r = 0x100000ul - r; } }
+    if (A == 0ul && r == 0ul) y = 0.0f;
+    else {
+      y = A < (1ul << 43) ? tf_dsv41_x3r_rn((A << 20) | r, -37) : tf_dsv41_x3r_rn((A << 1) | ulong(r != 0ul), -18);
+      if (neg) y = -y;
+    }
+  }
+  return y;
+}
+
 // One (column, row) a threadgroup, the row listed or (direct) the grid's; NaN, Inf * 0, both Infs: NaN; one Inf: it.
 [[kernel, max_total_threads_per_threadgroup(32)]] void tf_dsv41_x3r_wide(
     const device ushort* x [[buffer(0)]],
@@ -60,21 +81,5 @@ inline float tf_dsv41_x3r_rn(ulong v, int ue) {
     Ls += long(ulong(tl[0][i]) | (ulong(tl[1][i]) << 32));
     f |= tf[i];
   }
-  float y;
-  if ((f & 1u) || (f & 6u) == 6u) y = as_type<float>(0x7FC00000u);
-  else if (f & 2u) y = INFINITY;
-  else if (f & 4u) y = -INFINITY;
-  else {
-    // the sum in units of 2^-37 is T * 2^20 + r with 0 <= r < 2^20
-    const long T = Hs + (Ls >> 20);
-    ulong r = ulong(Ls) & 0xFFFFFul, A = ulong(T);
-    const bool neg = T < 0;
-    if (neg) { A = ulong(-T); if (r) { A -= 1ul; r = 0x100000ul - r; } }
-    if (A == 0ul && r == 0ul) y = 0.0f;
-    else {
-      y = A < (1ul << 43) ? tf_dsv41_x3r_rn((A << 20) | r, -37) : tf_dsv41_x3r_rn((A << 1) | ulong(r != 0ul), -18);
-      if (neg) y = -y;
-    }
-  }
-  sums[ulong(row) * a.n + col] = y;
+  sums[ulong(row) * a.n + col] = tf_dsv41_x3r_finish(Hs, Ls, f);
 }

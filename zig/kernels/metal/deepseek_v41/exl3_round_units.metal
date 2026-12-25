@@ -1,4 +1,4 @@
-// TF_DSV41_EXL3_ROUND: dense mcg sums as rn(sum x w), one fp32 rounding; after exl3_exact_units.metal.
+// TF_DSV41_EXL3_ROUND: dense mcg sums as rn(sum x w), one fp32 rounding; follows the exact lane's unit source.
 struct TfDsv41X3rArgs { uint rows, k, n, g0; };
 
 // One thread, before the digits: no row flagged, and the wide kernel's indirect grid at n columns by no rows.

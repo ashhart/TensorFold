@@ -23,6 +23,8 @@ const row_counts = [_]u32{ 1, 2, 3, 4, 5, 8, 9, 16 };
 const lane_widths = [_]x3fx.Width{ .{ 12, .mcg }, .{ 16, .mcg } };
 /// A sums kernel that negates every sum: each launch the lane runs then differs from the reference.
 const negated = [2][]const u8{ "const float y = tf_dsv41_x3x_round(v, 0.0f, near);", "const float y = tf_dsv41_x3x_round(-v, 0.0f, near);" };
+/// The same for the one-row kernel's int64 sums.
+const negated_row = [2][]const u8{ "tf_dsv41_x3r_finish(0, v, 0u);", "tf_dsv41_x3r_finish(0, -v, 0u);" };
 
 /// The FP8 fixture's geometry as an EXL3 pack with every dense K a multiple of 256: the lane takes them all.
 fn config(base: pkg.host.config.Config) pkg.host.config.Config {
@@ -40,17 +42,24 @@ fn headOf(r: *const fixture.Rig) ?Matrix {
     return if (r.top) |*t| t.head_x3 else null;
 }
 
+/// The one-row kernel's launches of the lanes `loadOn` made.
+var row_count: u64 = 0;
+
 /// Boot's load with the switch on and its pass over the model; `planted` swaps in the negating sums kernels.
 fn loadOn(a: std.mem.Allocator, r: *fixture.Rig, fast_decode: bool, planted: bool) !Pipelines {
     var on = try Pipelines.loadWith(a, r.device, &r.c, .{ .exl3_fast = true, .fast_decode = fast_decode, .exl3_round = true });
     errdefer on.deinit();
     const x3p = &on.x3.?;
+    x3p.round.?.row_seen = &row_count;
     try xr.repackModel(a, r.device, x3p, r.layers, headOf(r), null, .backbone);
     if (planted) {
         if (std.mem.count(u8, xr.units_text, negated[0]) != 1) return error.ControlNotPlanted;
         const text = try std.mem.replaceOwned(u8, a, xr.units_text, negated[0], negated[1]);
         defer a.free(text);
-        const pipes = try xr.Pipes.loadSource(r.device, text, xr.wide_text);
+        if (std.mem.count(u8, xr.wide_text, negated_row[0]) != 1) return error.ControlNotPlanted;
+        const row_text = try std.mem.replaceOwned(u8, a, xr.wide_text, negated_row[0], negated_row[1]);
+        defer a.free(row_text);
+        const pipes = try xr.Pipes.loadSource(r.device, text, row_text);
         x3p.round.?.pipes.deinit();
         x3p.round.?.pipes = pipes;
     }
@@ -73,6 +82,9 @@ const Sweep = struct {
     fp32_words: usize = 0,
     /// comparisons with the lane's own gate/up launch, which a planted kernel changes on both sides
     own: usize = 0,
+    /// one-row kernel launches decode's own encodes issued, and its launches of one row of a 6 bpw matrix
+    row_kernel: u64 = 0,
+    row_sites: u64 = 0,
     say: bool = true,
 
     fn take(sw: *Sweep, bytes: usize) !Ref {
@@ -138,6 +150,7 @@ const Sweep = struct {
         const x3p = &sw.p.x3.?;
         for (items) |it| {
             if (xr.entry(x3p, it.m) == null) return error.StageNotOnTheLane;
+            sw.row_sites += @intFromBool(xr.rowTakes(it.m, sw.rows));
             const bytes = @as(usize, sw.rows) * it.m.n;
             sw.same(layer, it.name, it.out, try sw.exact(it.m, it.in, it.f32_out), bytes * @as(usize, if (it.f32_out) 4 else 2));
             const got = try sw.take(bytes * 4);
@@ -197,6 +210,7 @@ const Sweep = struct {
         sw.same(w.layer, "shared gate/up", s.sact, y, wide);
         sw.same(w.layer, "shared gate/up act_quant", s.sactq, yq, wide);
         sw.own += 2;
+        sw.row_sites += @as(u64, @intFromBool(xr.rowTakes(sh[0], sw.rows))) + @intFromBool(xr.rowTakes(sh[2], sw.rows));
         try sw.check(w.layer, &.{.{ .name = "shared w2", .m = sh[1], .in = s.sactq, .out = s.sout }});
     }
 
@@ -213,9 +227,11 @@ const Sweep = struct {
         const pr = r.pres();
         for (r.layers) |*w| {
             try r.s.writeRows(&r.c, p0, rows);
+            const before = row_count;
             const pass = fixture.Pass.begin(r.queue);
             try pkg.layer.encode(&x, pass.e, w, .{ .x = st[0], .pre = pr[0], .x_out = st[1], .pre_out = pr[1] });
             try pass.finish();
+            sw.row_kernel += row_count - before;
             @memset(sw.alt.contents()[0..sw.alt.length()], 0xa5);
             sw.used = 0;
             try sw.attention(w);
@@ -259,14 +275,39 @@ test "dsv41 exl3 round device: both switches refuse to load, and the load check 
     defer r.deinit();
     if (!r.device.tensorUnits()) return error.SkipZigTest;
     try testing.expectError(error.Exl3ExactWithRound, Pipelines.loadWith(a, r.device, &r.c, .{ .exl3_exact = true, .exl3_round = true }));
+    var base = try Pipelines.loadWith(a, r.device, &r.c, .{ .exl3_fast = true });
+    defer base.deinit();
     const text = try std.mem.replaceOwned(u8, a, xr.units_text, negated[0], negated[1]);
     defer a.free(text);
     var bad = try xr.Pipes.loadSource(r.device, text, xr.wide_text);
     defer bad.deinit();
-    const wrong = try xr.check.run(r.device, &bad);
+    const wrong = try xr.check.run(r.device, &bad, &base.x3.?.proj);
     std.debug.print("PASS dsv41 exl3 round load check: {d} test sums of the negating kernels are refused\n", .{wrong});
     // the rows the digits take (plain, subnormal, 127.4375) in launches of 4 to 16 rows: 14, by 128 sums, by 3 matrices
     try testing.expectEqual(@as(u64, 14 * 128 * 3), wrong);
+    const row_text = try std.mem.replaceOwned(u8, a, xr.wide_text, negated_row[0], negated_row[1]);
+    defer a.free(row_text);
+    var bad_row = try xr.Pipes.loadSource(r.device, xr.units_text, row_text);
+    defer bad_row.deinit();
+    const wrong_row = try xr.check.run(r.device, &bad_row, &base.x3.?.proj);
+    std.debug.print("PASS dsv41 exl3 round load check: {d} test sums of the negating one-row kernel are refused\n", .{wrong_row});
+    // its int64 arm's rows: 7 of 16 rotated (plain, subnormal, 127.4375, 127.5), 12 of 16 raw, both scale formats
+    try testing.expectEqual(@as(u64, (7 + 2 * 12) * 128 * 2), wrong_row);
+    // edits of the kernel's own rotate_in alone: only raw rows' sums change; the packed signs' launches run
+    const fused = [_]struct { []const u8, []const u8, u64 }{
+        .{ "const half h = half(v[j] * 0.08838834764831845f)", "const half h = half(v[j] * -0.08838834764831845f)", 2 * 16 * 128 * 2 },
+        .{ "tf_exl3_scale(su, k, a.su_signs)", "tf_exl3_scale(su, k, 0u)", 16 * 128 * 2 },
+    };
+    for (fused) |c| {
+        if (std.mem.count(u8, xr.wide_text, c[0]) != 1) return error.ControlNotPlanted;
+        const edit = try std.mem.replaceOwned(u8, a, xr.wide_text, c[0], c[1]);
+        defer a.free(edit);
+        var pipes = try xr.Pipes.loadSource(r.device, xr.units_text, edit);
+        defer pipes.deinit();
+        const n = try xr.check.run(r.device, &pipes, &base.x3.?.proj);
+        std.debug.print("{s} dsv41 exl3 round load check: {d} of at most {d} raw-row sums refused with `{s}`\n", .{ if (n > 0 and n <= c[2]) "PASS" else "FAIL", n, c[2], c[1] });
+        try testing.expect(n > 0 and n <= c[2]);
+    }
 }
 
 test "dsv41 exl3 round device: decode's launches of every dense group and the head equal the exact reference in fp32" {
@@ -289,6 +330,10 @@ test "dsv41 exl3 round device: decode's launches of every dense group and the he
             std.debug.print("{s} dsv41 exl3 round sites (fast decode {}): {d} rows, {d} of {d} launches differ from the reference; {d} fp32 words compared\n", .{ if (sw.differ == 0) "PASS" else "FAIL", fast_decode, rows, sw.differ, sw.stages, sw.fp32_words });
             try testing.expect(sw.stages > 0 and sw.fp32_words > 0);
             try testing.expectEqual(@as(usize, 0), sw.differ);
+            // every launch decode issues of one row of a 6 bpw matrix is the one-row kernel's, and no other is
+            std.debug.print("PASS dsv41 exl3 round sites: {d} rows, {d} of decode's {d} launches of a 6 bpw matrix went to the one-row kernel\n", .{ rows, sw.row_kernel, sw.row_sites });
+            try testing.expectEqual(sw.row_sites, sw.row_kernel);
+            try testing.expect((rows == 1) == (sw.row_kernel > 0));
         }
     }
 }
@@ -302,10 +347,13 @@ test "dsv41 exl3 round device: control - with negating sums kernels every launch
     defer alt.deinit();
     var bad = try loadOn(a, r, true, true);
     defer bad.deinit();
-    var sw: Sweep = .{ .a = a, .r = r, .p = &bad, .alt = alt, .rows = 4, .say = false };
-    try sw.run();
-    std.debug.print("PASS dsv41 exl3 round sites control: {d} of {d} launches compared with the host's sums differ\n", .{ sw.differ, sw.stages - sw.own });
-    try testing.expectEqual(sw.stages - sw.own, sw.differ);
+    // four rows are the tensor kernels', one row is the one-row kernel's wherever the matrix is 6 bpw
+    for ([_]u32{ 4, 1 }) |rows| {
+        var sw: Sweep = .{ .a = a, .r = r, .p = &bad, .alt = alt, .rows = rows, .say = false };
+        try sw.run();
+        std.debug.print("PASS dsv41 exl3 round sites control: {d} rows, {d} of {d} launches compared with the host's sums differ\n", .{ rows, sw.differ, sw.stages - sw.own });
+        try testing.expectEqual(sw.stages - sw.own, sw.differ);
+    }
 }
 
 const prompt_rows: u32 = 80;
@@ -351,7 +399,7 @@ test "dsv41 exl3 round device: a prompt runs on the lane, near the default's log
     const hist = try ff.ids(a, &f.r.c, prompt_rows, 0x52);
     defer a.free(hist);
     const v = f.r.c.vocab;
-    var logits: [5][]f32 = undefined;
+    var logits: [6][]f32 = undefined;
     for (&logits) |*l| l.* = try a.alloc(f32, v);
     defer for (logits) |l| a.free(l);
     // the default lane; the switch at chunks of 80, 16 and 5 rows; the negating kernels
@@ -360,17 +408,22 @@ test "dsv41 exl3 round device: a prompt runs on the lane, near the default's log
     try promptLogits(f, &on, 16, hist, logits[2]);
     try promptLogits(f, &on, 5, hist, logits[3]);
     try promptLogits(f, &bad, 80, hist, logits[4]);
+    // chunks of 79 rows leave a last chunk of one row, which the one-row kernel takes
+    const before = row_count;
+    try promptLogits(f, &on, 79, hist, logits[5]);
+    const one_row = row_count - before;
     var far: f32 = 0;
     for (logits[0], logits[1]) |x, y| {
         try testing.expect(std.math.isFinite(x) and std.math.isFinite(y));
         far = @max(far, @abs(x - y));
     }
-    const by_chunk = [2]usize{ differing(logits[1], logits[2]), differing(logits[1], logits[3]) };
+    const by_chunk = [3]usize{ differing(logits[1], logits[2]), differing(logits[1], logits[3]), differing(logits[1], logits[5]) };
     const control = differing(logits[1], logits[4]);
-    std.debug.print("PASS dsv41 exl3 round prompt: {d} rows, logits within {e:.3} of the default lane's ({d} of {d} differ); chunks of 16 and 5 rows differ from 80's in {d} and {d}; the negating kernels in {d}\n", .{ prompt_rows, far, differing(logits[0], logits[1]), v, by_chunk[0], by_chunk[1], control });
+    std.debug.print("PASS dsv41 exl3 round prompt: {d} rows, logits within {e:.3} of the default lane's ({d} of {d} differ); chunks of 16, 5 and 79 rows differ from 80's in {d}, {d} and {d} ({d} one-row kernel launches in the last); the negating kernels in {d}\n", .{ prompt_rows, far, differing(logits[0], logits[1]), v, by_chunk[0], by_chunk[1], by_chunk[2], one_row, control });
     // the default's compensated sums are nearly always the exact sum rounded once, so the logits stay close
     try testing.expect(far <= 1e-3);
     // the lane's sums do not depend on how many rows a launch holds
-    try testing.expectEqual([2]usize{ 0, 0 }, by_chunk);
+    try testing.expectEqual([3]usize{ 0, 0, 0 }, by_chunk);
+    try testing.expect(one_row > 0);
     try testing.expect(control > 0);
 }
