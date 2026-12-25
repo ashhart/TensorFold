@@ -88,6 +88,7 @@ pub const muse_glimmer_kernels = [_][]const u8{
     "mg_vision.metal",
     "mg_exl3_fuse.metal",
     "mg_tree.metal",
+    "mg_tree_sample.metal",
 };
 
 /// Packed Nemotron kernels for compilers refusing uint4b_format (one AOT unit and its templates).
