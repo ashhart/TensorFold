@@ -304,7 +304,7 @@ pub fn runMoeRouted(x: Ctx, s: Stream, m: *const weights.Moe, rows: u32, bi: ?u3
             });
             // Gather contiguous X_sorted into xp_out (0 extra VRAM; overwritten by W2 after W1 reads it).
             try k.xpGatherX(s, sc.ref("lat_in"), sc.ref("pairs"), sc.ref("xp_out"), up_args);
-            const max_t = [3]u32{ @min(c.experts, pairs), @min(c.experts, pairs / 17), pairs / 33 };
+            const max_t = bucketMaxTiles(c.experts, pairs, sc.tiles_stride);
             inline for (0..3) |b| {
                 const tb = sc.ref("xp_tiles").at(b * stride_bytes);
                 try k.xpW1MmaBucket(s, b, sc.ref("xp_out"), tbl, tb, sc.ref("nslots"), null, sc.ref("xp_act"), max_t[b], up_args);
@@ -325,6 +325,13 @@ pub fn runMoeRouted(x: Ctx, s: Stream, m: *const weights.Moe, rows: u32, bi: ?u3
         .x_stride = L,
         .y_stride = H,
     });
+}
+
+/// Launch bound (grid.y) per bucket of the MXFP4 prefill expert tiles that nc_route_plan_buckets allocates.
+pub fn bucketMaxTiles(experts: u32, pairs: u32, tiles_stride: u32) [3]u32 {
+    // Bucket 2 holds ceil(n / 64) tiles per expert with n >= 33 pairs; ceil(n / 64) <= 2n / 65 for every such n.
+    const b2: u32 = @intCast(@as(u64, pairs) * 2 / 65);
+    return .{ @min(experts, pairs), @min(experts, pairs / 17), @min(tiles_stride, b2) };
 }
 
 /// 0x666c6f's L8 bounds: at least this many picks, then the fewest covering this share; edge blocks route full.
