@@ -7,9 +7,7 @@ const draw = @import("dflash_draw.zig");
 
 const Cand = struct { v: f32, id: u32 };
 
-fn bf(x: u16) f32 {
-    return @bitCast(@as(u32, x) << 16);
-}
+const bf = @import("bf16_round").value;
 
 /// Stream `i`'s 7 drafts: each row's best of the ranks' 16 by logit plus codebook score; keyed to the draw if sampled.
 pub fn select(dr: *const df.Drafter, i: usize, M: usize, q: df.Req) void {

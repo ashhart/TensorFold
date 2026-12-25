@@ -38,9 +38,7 @@ pub const WideConn = struct {
     rt: [3]f32 = .{ 0, 0, 0 },
 };
 
-pub fn bf16ToF32(bits: u16) f32 {
-    return @bitCast(@as(u32, bits) << 16);
-}
+pub const bf16ToF32 = @import("bf16_round").value;
 
 pub fn roundBf16(x: f32) f32 {
     const u: u32 = @bitCast(x);

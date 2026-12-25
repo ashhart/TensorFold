@@ -93,9 +93,7 @@ fn fmax(a: f32, b: f32) f32 {
     return if (a < b) b else a;
 }
 
-pub fn bf(h: u16) f32 {
-    return @bitCast(@as(u32, h) << 16);
-}
+pub const bf = @import("bf16_round").value;
 
 /// cvt.rn.bf16.f32: nearest even, any NaN to 0x7fff.
 pub fn toBf16(v: f32) u16 {

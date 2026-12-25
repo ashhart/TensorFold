@@ -10,9 +10,7 @@ pub fn bits(v: f32) u16 {
 }
 
 /// The fp32 value of bf16 bits.
-pub fn value(h: u16) f32 {
-    return @bitCast(@as(u32, h) << 16);
-}
+pub const value = @import("bf16_round").value;
 
 /// ImageEncoder's ImageNet mean and std, fp32 as torch.tensor makes them.
 const mean = [3]f32{ 0.485, 0.456, 0.406 };

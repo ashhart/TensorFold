@@ -56,9 +56,7 @@ pub const ChunkedAccumulator = struct {
     }
 };
 
-fn bf16ToF32(bits: u16) f32 {
-    return @bitCast(@as(u32, bits) << 16);
-}
+const bf16ToF32 = @import("bf16_round").value;
 
 fn f32ToBf16Rne(x: f32) u16 {
     const bits: u32 = @bitCast(x);

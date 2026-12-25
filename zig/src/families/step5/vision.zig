@@ -231,9 +231,7 @@ pub fn bf16(x: f32) u16 {
     return @truncate((u +% 0x7fff +% ((u >> 16) & 1)) >> 16);
 }
 
-fn f32of(h: u16) f32 {
-    return @bitCast(@as(u32, h) << 16);
-}
+const f32of = @import("bf16_round").value;
 
 /// A conv weight [out, in, 3, 3] as [out, ky, kx, in]: the GEMM over im2col's (ky, kx, c) windows.
 fn reorder(src: []const u16, dst: []u16, out: usize, in: usize) void {

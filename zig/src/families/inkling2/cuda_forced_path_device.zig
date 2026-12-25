@@ -18,9 +18,7 @@ fn bf(x: f32) u16 {
     return @bitCast(@as(u16, @truncate(@as(u32, @bitCast(x)) >> 16)));
 }
 
-fn asFloat(x: u16) f32 {
-    return @bitCast(@as(u32, x) << 16);
-}
+const asFloat = @import("bf16_round").value;
 
 fn mixed(seed: u64, i: usize) u64 {
     var x = seed +% (i + 1) *% 0x9e3779b97f4a7c15;
