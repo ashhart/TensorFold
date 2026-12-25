@@ -18,7 +18,7 @@ pub const Layer = struct {
     tfq3: ?cuda.tfq3.MoeLayer = null,
     tfq5: ?cuda.tfq5.MoeLayer = null,
     count: usize,
-    shared_gu: projection.Proj, // as the checkpoint stores them: bf16, block FP8 or the MTP's MXFP8
+    shared_gu: projection.Proj, // as the checkpoint stores them: bf16, block FP8 or MXFP8
     shared_down: projection.Proj,
     shared: usize,
     top_k: usize,
