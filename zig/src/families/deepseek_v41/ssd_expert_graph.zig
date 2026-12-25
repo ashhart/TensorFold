@@ -226,7 +226,7 @@ pub const CudaBackend = struct {
     }
 
     pub fn launchExec(_: *CudaBackend, ex: Exec, stream: cuda.Stream) !void {
-        try ex.launch(stream);
+        try ex.launchOn(stream);
     }
 
     pub fn runGlue(self: *CudaBackend, c: *const calls.Call) !void {
