@@ -1,0 +1,92 @@
+# Exact Agent Hibernation (`.tfsnap`), O(1) Fork, and Signed Receipts
+
+TensorFold freezes a live agent session mid-generation into a lossless, content-addressed `.tfsnap` file,
+thaws it in a brand-new process after a hard kill (`SIGKILL`), forks independent branches with zero-copy
+prefix page sharing, and emits an Ed25519-signed JSON execution receipt.
+
+Every layer of the format is strictly lossless (0 ULP, 0.0000 KL): KV tensors and last-step logits pass
+through TensorFold's `kv_compress_lossless` (`TFKV` frames with exponent-plane packing, byte-plane RLE, or
+verbatim fallback and per-page SHA-256 verification). No approximate quantization or lossy pruning is used.
+
+## 5-Minute Reproducible Demo
+
+Build the CPU server/CLI binary and run the end-to-end proof against any dense GQA GGUF checkpoint
+(`llama`, `mistral`, `qwen2`, or `qwen3`):
+
+```bash
+zig build native-cpu
+python3 tools/demo_agent_hibernation.py \
+  --binary ./zig-out/native-cpu/bin/tensorfold-native \
+  --model /path/to/SmolLM2-135M-Instruct-Q8_0.gguf \
+  --prefix-tokens 16 \
+  --cont-tokens 24
+```
+
+The script proves all five invariants against uninterrupted single-pass control runs:
+1. Greedy (`T=0`) cross-process freeze -> process exit -> fresh process thaw matches control bit-for-bit.
+2. Seeded sampled (`T=0.8`, `seed=20261225`) cross-process freeze -> thaw matches control bit-for-bit.
+3. 4-way `O(1)` COW branch fork from one `.tfsnap` matches all four uninterrupted controls bit-for-bit.
+4. Live `tensorfold-native serve` `POST /v1/sessions/freeze` -> `SIGKILL` -> fresh server PID
+   `POST /v1/sessions/thaw` + `POST /v1/sessions/verify` matches control bit-for-bit.
+5. Single-field tampering of a signed receipt is rejected fail-closed by `Ed25519.Signature.verifyStrict`.
+
+## Measured Reference Results (`SmolLM2-135M-Instruct-Q8_0.gguf`, CPU FP32)
+
+Measured on `SmolLM2-135M-Instruct-Q8_0.gguf` (30 layers, 3 KV heads, head dim 64, 49,152 vocab, 139 MiB,
+SHA-256 `5a1395716f7913741cc51d98581b9b1228d80987a9f7d3664106742eb06bba83`, prompt 7 tokens + 16 generated
+prefix tokens + 24 continuation tokens):
+
+| Proof Case | Uncompressed | `.tfsnap` Size | Lossless Ratio | Freeze | Thaw / Fork | Control == Thaw SHA-256 |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| Greedy (`T=0`, CLI cross-process) | 1,256,601 B | 1,059,728 B | 1.186x | 113.25 ms | 47.35 ms | `fbf594ef...dc196e` (exact) |
+| Seeded (`T=0.8`, `seed=20261225`) | 1,256,601 B | 1,054,275 B | 1.192x | 49.79 ms | 40.10 ms | `8a7f77b4...b8ad66993` (exact) |
+| Live HTTP `SIGKILL` (PID1 -> PID2) | 1,256,601 B | 1,059,728 B | 1.186x | 33.33 ms | 25.44 ms | `fbf594ef...dc196e` (exact) |
+| 4-way COW Fork (17 shared 64 KiB pages) | 1,256,601 B | 1,059,728 B | 1.186x | (reused) | 60.55 ms root / 0.10-0.12 ms fork | 4/4 branches bit-exact |
+
+FP32 KV and logit tensors are split bit-exactly into IEEE-754 `hi16` (sign + 8-bit exponent + top 7 mantissa
+bits, identical to BF16) and `lo16` (low 16 mantissa bits) planes. All 11 `hi16` planes compress via
+`exp_plane_pack` while the 11 `lo16` planes preserve exact full FP32 mantissa bits losslessly. Native BF16
+and FP16 caches (`KvLayout.bf16` / `.fp16`) bypass the `lo16` plane completely.
+
+## CLI & HTTP API
+
+Standalone CLI (`tensorfold-native session`):
+- `tensorfold-native session freeze --model M.gguf --prompt TEXT --steps N --out state.tfsnap [--temperature F --seed S] [--tool-state JSON] [--receipt r.json] [--key k.key]`
+- `tensorfold-native session thaw --model M.gguf --in state.tfsnap --steps M [--extra-prompt TEXT] [--control-hash HEX] [--receipt r.json] [--key k.key]`
+- `tensorfold-native session fork --model M.gguf --in state.tfsnap --steps M --branch P1 --branch P2 ... [--receipt-prefix dir/b]`
+- `tensorfold-native session control --model M.gguf --prompt TEXT --prefix N --steps M [--extra-prompt TEXT]`
+- `tensorfold-native session verify --receipt r.json [--tfsnap state.tfsnap] [--pubkey HEX]`
+
+Live server HTTP routes (`tensorfold-native serve M.gguf`):
+- `POST /v1/sessions/freeze` — prefill + mid-stream decode + lossless `.tfsnap` write (loopback/admin gated).
+- `POST /v1/sessions/thaw` — verify digests, decompress KV/logits/RNG/tool state, continue decode, return signed receipt.
+- `POST /v1/sessions/fork` — thaw once into shared `CowPagePool`, fork `1..64` branches in `O(1)` page retentions.
+- `POST /v1/sessions/control` — uninterrupted reference run on the served checkpoint.
+- `POST /v1/sessions/verify` — strict Ed25519 signature verification over receipt JSON.
+
+## `.tfsnap` v1 Format & Signed Receipt
+
+- **Container (`zig/src/core/agent_hibernate/format.zig`):** 256-byte explicit little-endian header (`magic="TFSN"`,
+  `version=1`, backend kind, KV layout, geometry, token cursor, sampling RNG parameters, `model_digest`,
+  `contract_digest`, `parent_state_sha256`, `state_sha256`), followed by LE `u32` token IDs, verbatim
+  `tool_state_json`, `TFKV`-framed KV / logits / recurrent sections, and a trailing whole-file SHA-256.
+- **Receipt (`zig/src/core/agent_hibernate/receipt.zig`):** JSON document binding `model_digest`,
+  `contract_digest`, `prompt_hash`, `state_hash`, `tfsnap_sha256`, `continuation_hash`, `uncompressed_bytes`,
+  `compressed_tfsnap_bytes`, `compression_ratio`, `freeze_ms`, `thaw_ms`, `code_rev`, `exact_match`, and
+  `public_key`, signed with Ed25519 under domain `"tensorfold-hibernation-receipt-v1\n"` and verified via
+  `Ed25519.Signature.verifyStrict`.
+
+## Metal / CUDA Swap Contract & Honest Limitations
+
+- **Measured today:** End-to-end live execution is proven on the host CPU GGUF dense GQA engine (`llama`,
+  `mistral`, `qwen2`, `qwen3` in FP32 KV with `f32_split16`). Unit tests also verify BF16/FP16 container
+  compression, recurrent/SSM blob round-trip, tamper rejection, and 4-way COW page-table isolation.
+- **Metal & CUDA swap contract (not yet wired to GPU device buffers):** `LaneHibernateVTable`
+  (`zig/src/core/agent_hibernate/cow_fork.zig`) defines `evict_lane`, `restore_lane`, `fork_lane`, and
+  `contract_digest` for `BackendKind.metal_bf16` and `BackendKind.cuda_bf16`. Wiring Metal/CUDA backends
+  requires staging GPU KV/SSM buffers to host pinned memory into the exact same `.tfsnap` v1 wire layout and
+  pinning each backend's kernel contract digest; cross-backend thaw refuses mismatched `contract_digest`
+  fail-closed unless both machines prove an identical arithmetic contract.
+- **Current scope limits:** Live `/v1/sessions/*` routes currently support dense GQA GGUF checkpoints on CPU
+  and serialize file paths only for loopback/admin callers; multi-rank TP/EP distributed lane eviction and
+  hybrid SSM GPU eviction remain follow-up slices built on the same `.tfsnap` v1 container.
