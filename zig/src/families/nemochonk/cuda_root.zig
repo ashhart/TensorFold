@@ -34,6 +34,7 @@ test {
     _ = kernels_exl3;
     _ = weights_exl3;
     _ = @import("cuda/weights_exl3_test.zig");
+    _ = @import("cuda/tfsnap_lane_test.zig");
     _ = taps;
     _ = dflash2_config;
     _ = dflash2;
