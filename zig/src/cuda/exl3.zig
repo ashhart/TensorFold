@@ -23,9 +23,9 @@ pub const Codebook = enum(u3) { inst3 = 0, mcg = 1, mul1 = 2 };
 /// One compiled kernel: 2 * bits halves, a codebook, and the warps one block runs.
 pub const Variant = struct { halves: u32, codebook: Codebook, warps: u32 };
 
-/// Every instantiation of exl3_linear.cu: every width (whole bits, the mul1 half steps), 2, 4 and 8 warps.
+/// Every instantiation of exl3_linear.cu: whole bits, mul1 half steps, and 2.5-bit mcg (2, 4, 8 warps).
 pub const variants = blk: {
-    var vs: [90]Variant = undefined;
+    var vs: [93]Variant = undefined;
     var i: usize = 0;
     const counts = [_]u32{ 4, 8, 2 }; // 2 last: the 4- and 8-warp indices stay as they were
     for (counts) |warps| {
@@ -36,13 +36,17 @@ pub const variants = blk: {
                 vs[i] = .{ .halves = halves, .codebook = cb, .warps = warps };
                 i += 1;
             }
-            if (cb != .mul1) continue; // CUDA kernels carry the half steps for mul1 only
+            if (cb != .mul1) continue; // CUDA kernels carry the remaining half steps for mul1 only
             halves = 3;
             while (halves <= 13) : (halves += 2) { // the mul1 half steps, 1.5 to 6.5 bits (format.py's BITS)
                 vs[i] = .{ .halves = halves, .codebook = cb, .warps = warps };
                 i += 1;
             }
         }
+    }
+    for (counts) |warps| {
+        vs[i] = .{ .halves = 5, .codebook = .mcg, .warps = warps };
+        i += 1;
     }
     break :blk vs;
 };
@@ -493,7 +497,10 @@ test "every variant's symbol is its instantiation's name" {
     try std.testing.expectEqualStrings("tf_exl3_linear_8_0_4", symbol(8, .inst3, 4));
     try std.testing.expectEqual(@as(?usize, 5), variantIndex(12, .mul1, 4));
     try std.testing.expectEqual(@as(?usize, 2), variantIndex(6, .mul1, 4));
-    try std.testing.expectEqual(@as(?usize, null), variantIndex(3, .mcg, 4)); // the half steps are mul1's alone
+    try std.testing.expectEqual(@as(?usize, 90), variantIndex(5, .mcg, 4));
+    try std.testing.expectEqual(@as(?usize, 91), variantIndex(5, .mcg, 8));
+    try std.testing.expectEqual(@as(?usize, 92), variantIndex(5, .mcg, 2));
+    try std.testing.expectEqual(@as(?usize, null), variantIndex(3, .mcg, 4)); // other mcg half steps are absent
 }
 
 test "matmul refuses shapes the loader would refuse, before any launch" {

@@ -7,6 +7,9 @@ const weights = @import("weights.zig");
 const fw = @import("forward.zig");
 const tp = @import("tp.zig");
 const steps = @import("steps.zig");
+const dspark_mod = @import("cuda_dspark.zig");
+const vision_mod = @import("cuda_vision.zig");
+const lanes = @import("lanes");
 
 const sampler = glm.sampler;
 pub const Sampling = sampler.Sampling;
@@ -27,6 +30,8 @@ pub const Options = struct {
     layers: ?[]const u32 = null, // a thin model's backbone layers, ascending (checks on a real checkpoint); null: all
     group: ?*const cuda.tp_group.Group = null, // TP=2: the ranks' group (this rank's share loads, blocks reduce)
     prompt_logits: usize = 1, // rows the prompt pass's logits hold: the last row's is all it reads (checks: more)
+    drafter: ?[]const u8 = null, // optional LingV3ForCausalLMDSparkMLA draft checkpoint directory
+    vision: ?vision_mod.Limits = null, // optional --vision image token/count limits
 };
 
 /// Rank 0's word on its request (cancelled or not), asked before each chunk.
@@ -42,9 +47,10 @@ pub const Marks = struct { at: []const u32, ctx: *anyopaque, call: *const fn (ct
 /// One chunk's outcome: where the pass stands, and the first token once the prompt is done.
 pub const Step = struct { at: usize, first: ?u32 };
 
-/// A stream's sequence: the layers' caches and its sampling rule.
+/// A stream's sequence: the layers' caches, optional DSpark KV ring, and its sampling rule.
 pub const Seq = struct {
     st: fw.State,
+    ds: ?dspark_mod.SeqState = null,
     sampling: ?Sampling = null, // null: greedy
 };
 
@@ -78,6 +84,8 @@ pub const Engine = struct {
     asleep: bool = false, // rank 0: the other ranks sleep on their lines until its next step
     dropped: std.ArrayList(u64) = .empty, // kept states dropped since the last step: rank 1 drops them first
     graphs: ?*steps.Graphs = null, // one sequence's verify windows as CUDA graphs
+    dspark: ?*dspark_mod.Drafter = null, // optional external Ling-3.3 DSpark drafter (TP=1 or TP=2)
+    images: ?*vision_mod.Images = null, // optional CUDA vision tower + per-slot image rows/M-RoPE
 
     /// The checkpoint at `dir` in its own format.
     pub fn init(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, ctx: *const cuda.Context, dir: []const u8, o: Options) !*Engine {
@@ -89,7 +97,7 @@ pub const Engine = struct {
         };
         defer opened.ck.close();
         const c = opened.c;
-        if (c.mtp > 0) std.log.info("{s}: the MTP layer is not loaded: drafts come from the prompt's own text only", .{dir});
+        if (c.mtp > 0 and o.drafter == null) std.log.info("{s}: the MTP layer is not loaded: drafts come from the prompt's own text only", .{dir});
         const e = try gpa.create(Engine);
         errdefer gpa.destroy(e);
         e.* = .{ .gpa = gpa, .d = d, .c = c, .m = undefined, .stream = undefined, .w = undefined, .main = undefined, .g = undefined, .att = undefined, .bp = undefined, .bd = undefined, .bs = undefined, .smp = undefined, .pairs = undefined, .capacity = o.capacity, .chunk = o.prompt_rows };
@@ -99,12 +107,12 @@ pub const Engine = struct {
         errdefer e.stream.deinit();
         const layers = try backbone(gpa, &c, o.layers);
         defer gpa.free(layers);
-        {
-            var pack = try cuda.modelopt.Packer.load(d);
-            defer pack.unload();
-            const g = o.group;
-            e.w = try weights.load(gpa, d, e.stream, &pack, &opened.ck, c, layers, .{ .rank = if (g) |x| @intCast(x.rank) else 0, .world = if (g) |x| @intCast(x.world) else 1 });
-        }
+        var pack = try cuda.modelopt.Packer.load(d);
+        defer pack.unload();
+        const g = o.group;
+        const rank: u32 = if (g) |x| @intCast(x.rank) else 0;
+        const world: u32 = if (g) |x| @intCast(x.world) else 1;
+        e.w = try weights.load(gpa, d, e.stream, &pack, &opened.ck, c, layers, .{ .rank = rank, .world = world });
         errdefer e.w.drop(weights.drains(e.stream)); // leaked on a failed drain: a queued launch may read them
         e.main = e.w;
         e.g = try fw.Graph.init(gpa, d, &e.m, e.stream, &e.main);
@@ -122,6 +130,14 @@ pub const Engine = struct {
         errdefer e.smp.deinit();
         e.pairs = try cuda.DeviceBuffer.alloc(d, 8 * window_rows);
         errdefer e.pairs.free();
+        if (o.drafter) |ddir| {
+            e.dspark = try dspark_mod.Drafter.init(gpa, io, d, e.stream, &e.m, &pack, ddir, &c, e.w.head, o.group, @max(o.prompt_rows, shared_rows));
+        }
+        errdefer if (e.dspark) |ds| ds.deinit();
+        if (o.vision) |vl| {
+            e.images = try vision_mod.Images.init(gpa, io, d, e.stream, dir, &c, vl, o.prompt_rows, rank == 0);
+        }
+        errdefer if (e.images) |v| v.deinit();
         errdefer {
             for (0..e.seqs.items.len) |i| e.dropSeq(i);
             e.seqs.deinit(gpa);
@@ -130,7 +146,7 @@ pub const Engine = struct {
         errdefer cuda.completion.drain(d, e.stream, "a failed Ling engine open did not drain");
         try e.bind(0);
         e.graphs = try steps.Graphs.create(gpa, d);
-        errdefer if (e.graphs) |g| g.destroy();
+        errdefer if (e.graphs) |gr| gr.destroy();
         try e.stream.synchronize();
         return e;
     }
@@ -156,6 +172,8 @@ pub const Engine = struct {
         e.dropped.deinit(e.gpa);
         for (0..e.seqs.items.len) |i| e.free(i);
         e.seqs.deinit(e.gpa);
+        if (e.images) |v| v.deinit();
+        if (e.dspark) |ds| ds.deinit();
         e.pairs.free();
         e.smp.deinit();
         e.bs.deinit();
@@ -181,6 +199,8 @@ pub const Engine = struct {
             const q = try e.gpa.create(Seq);
             errdefer e.gpa.destroy(q);
             q.* = .{ .st = try fw.State.init(e.gpa, e.d, &e.g, e.capacity) };
+            errdefer q.st.deinit();
+            if (e.dspark) |ds| q.ds = try dspark_mod.SeqState.init(e.d, &ds.c);
             e.seqs.items[slot] = q;
         }
         e.cur = e.seqs.items[slot].?;
@@ -229,6 +249,7 @@ pub const Engine = struct {
     /// Frees slot `slot`'s sequence (slot 0 stays) and binds slot 0.
     pub fn release(e: *Engine, slot: u32) void {
         e.sendOn(slot, .{ .kind = @backingInt(tp.Kind.release) }, &.{}) catch |err| std.log.err("release step to the other ranks: {s}", .{@errorName(err)});
+        if (e.images) |v| v.releaseSlot(slot);
         if (slot != 0) e.free(slot);
         e.cur = e.seqs.items[0].?;
         e.slot = 0;
@@ -243,14 +264,16 @@ pub const Engine = struct {
     /// Slot `slot`'s sequence gone, its arena freed (the stream has drained).
     fn dropSeq(e: *Engine, slot: usize) void {
         const q = e.seqs.items[slot] orelse return;
+        if (q.ds) |*ds| ds.deinit();
         q.st.deinit();
         e.gpa.destroy(q);
         e.seqs.items[slot] = null;
     }
 
-    /// Bytes one more stream's sequence takes: its arena.
+    /// Bytes one more stream's sequence takes: its arena plus optional DSpark ring and vision rows.
     pub fn seqBytes(e: *const Engine) u64 {
-        return e.seqs.items[0].?.st.arena.buf.len;
+        const q = e.seqs.items[0].?;
+        return q.st.arena.buf.len + (if (q.ds) |d| d.arena.len else 0) + (if (e.images) |v| v.streamBytes() else 0);
     }
 
     /// The committed length: the pending token sits here, a window's row r draws position pos + 1 + r.
@@ -271,7 +294,50 @@ pub const Engine = struct {
             sh.top_k = s.top_k;
         }
         try e.send(.begin, sh, &.{});
+        if (e.images) |v| v.clearSlot(e.slot);
+        if (e.cur.ds) |*ds| ds.reset();
         try e.cur.st.reset(e.stream);
+    }
+
+    fn mropeOf(e: *const Engine, st: *const fw.State) dspark_mod.Mrope {
+        return .{ .pos3 = st.mrope_pos3, .frame_end = st.mrope_frame_end, .delta = st.mrope_delta, .hw_n = e.c.mrope_section[1] + e.c.mrope_section[2] };
+    }
+
+    /// Rank 0: encode request images, apply 3D M-RoPE metadata, and broadcast rows + pos3 at TP=2.
+    pub fn encodeImages(e: *Engine, imgs: []const lanes.stream.Image, prompt_len: usize, from: usize) !void {
+        if (imgs.len == 0) return;
+        const v = e.images orelse return error.NoVision;
+        if (e.lead) try e.idle(); // avoid NCCL wait timeout while rank 0 runs vision tower
+        try v.begin(e.slot, imgs, prompt_len, from);
+        const meta = v.slotMeta(e.slot);
+        e.cur.st.mrope_pos3 = meta.pos3_ptr;
+        e.cur.st.mrope_frame_end = meta.frame_end;
+        e.cur.st.mrope_delta = meta.delta;
+        if (e.lead) {
+            const spans = v.slotSpans(e.slot);
+            const words = try e.gpa.alloc(u32, spans.len * 3);
+            defer e.gpa.free(words);
+            for (spans, 0..) |sp, i| {
+                words[i * 3] = sp.at;
+                words[i * 3 + 1] = sp.n;
+                words[i * 3 + 2] = sp.row;
+            }
+            try e.send(.vision, .{ .kind = 0, .depth = @intCast(meta.frame_end), .a = @bitCast(@as(i64, meta.delta)), .seed = @intCast(meta.row_count) }, words);
+            try e.link.?.rows(meta.rows_ptr, meta.row_count * v.out_hidden * 2);
+            if (meta.frame_end > 0) try e.link.?.rows(meta.pos3_ptr, meta.frame_end * 3 * 4);
+        }
+    }
+
+    /// Rank 1 follower: receive vision spans + broadcast feature rows and 3D M-RoPE pos3.
+    pub fn takeImages(e: *Engine, words: []const u32, frame_end: usize, delta: i32, row_count: usize) !void {
+        const v = e.images orelse return error.NoVision;
+        try v.take(e.slot, words, frame_end, delta, row_count);
+        const meta = v.slotMeta(e.slot);
+        try e.link.?.rows(meta.rows_ptr, meta.row_count * v.out_hidden * 2);
+        if (meta.frame_end > 0) try e.link.?.rows(meta.pos3_ptr, meta.frame_end * 3 * 4);
+        e.cur.st.mrope_pos3 = meta.pos3_ptr;
+        e.cur.st.mrope_frame_end = meta.frame_end;
+        e.cur.st.mrope_delta = meta.delta;
     }
 
     /// The whole prompt pass: chunks, then the first token from the last row; `from` restores a kept state.
@@ -316,10 +382,12 @@ pub const Engine = struct {
         if (stop <= at or stop > len or part.len < stop - at or at != e.cur.st.pos) return error.BadChunk;
         const ids = part;
         const rows = stop - at;
-        const f = e.forward(&e.bp);
+        var f = e.forward(&e.bp);
+        if (e.dspark) |ds| f.taps = .{ .layers = ds.c.tapIds(), .dst = ds.tap_buf };
         steps.eager(e.graphs, rows, true); // the prompt path's scratch may move: graphs are captured again after it
         const seg = [_]fw.Seg{.{ .st = &e.cur.st, .row0 = 0, .rows = rows }};
         try f.embed(@ptrCast(ids[0..rows]));
+        if (e.images) |v| try v.splice(f.ops(), e.slot, at, rows, e.bp.x);
         try f.stack(&seg);
         try f.final(rows);
         var first: ?u32 = null;
@@ -330,6 +398,7 @@ pub const Engine = struct {
             first = t[0];
         }
         try f.commit(&e.cur.st, rows);
+        if (e.dspark) |ds| try ds.absorb(&e.cur.ds.?, ds.tap_buf, at, rows, e.mropeOf(&e.cur.st));
         return .{ .at = stop, .first = first };
     }
 
@@ -337,7 +406,8 @@ pub const Engine = struct {
     pub fn verify(e: *Engine, ids: []const u32, out: []u32) !void {
         if (ids.len == 0 or ids.len > window_rows) return error.WindowTooWide;
         try e.send(.verify, .{ .kind = 0 }, ids);
-        const f = e.forward(&e.bd);
+        var f = e.forward(&e.bd);
+        if (e.dspark) |ds| f.taps = .{ .layers = ds.c.tapIds(), .dst = e.cur.ds.?.win_taps };
         const at = e.cur.st.pos;
         try steps.run(e.graphs, f, &.{.{ .st = &e.cur.st, .row0 = 0, .rows = ids.len }}, @ptrCast(ids));
         try e.draw(e.bd.logits, ids.len, at + 1, out);
@@ -369,7 +439,16 @@ pub const Engine = struct {
             @memcpy(ids[rows..][0..p.ids.len], p.ids);
             rows += p.ids.len;
         }
-        try steps.shared(e.graphs, e.forward(&e.bs), segs[0..parts.len], @ptrCast(ids[0..rows]));
+        var f = e.forward(&e.bs);
+        if (e.dspark) |ds| f.taps = .{ .layers = ds.c.tapIds(), .dst = ds.tap_buf };
+        try steps.shared(e.graphs, f, segs[0..parts.len], @ptrCast(ids[0..rows]));
+        if (e.dspark) |ds| {
+            const row_b = @as(usize, ds.c.tapWidth()) * 2;
+            for (parts, segs[0..parts.len]) |p, sg| {
+                const q = e.seqs.items[p.slot].?;
+                try e.copy(q.ds.?.win_taps, ds.tap_buf + sg.row0 * row_b, sg.rows * row_b);
+            }
+        }
         for (parts, segs[0..parts.len]) |p, sg| {
             try e.bind(p.slot);
             try e.draw(e.bs.logits + sg.row0 * e.c.vocab * 2, sg.rows, sg.st.pos + 1, p.out);
@@ -379,7 +458,22 @@ pub const Engine = struct {
     /// The last window's first `n` rows committed (the KDA states replayed when fewer than it ran).
     pub fn keep(e: *Engine, n: usize) !void {
         try e.send(.keep, .{ .kind = 0, .a = n }, &.{});
+        const old_pos = e.cur.st.pos;
         try e.forward(&e.bd).commit(&e.cur.st, n);
+        if (e.dspark) |ds| try ds.absorb(&e.cur.ds.?, e.cur.ds.?.win_taps, old_pos, n, e.mropeOf(&e.cur.st));
+    }
+
+    /// Propose `depth` DSpark draft tokens on the bound sequence at `anchor` with `pending` token.
+    pub fn draft(e: *Engine, pending: u32, anchor: usize, depth: usize, out_drafts: []u32, out_confs: ?[]f32, dump_logits: ?[]u16) !void {
+        return e.draftEx(pending, anchor, depth, out_drafts, out_confs, dump_logits, dump_logits != null);
+    }
+
+    /// Propose with explicit TP-symmetric base_logits gather flag (used by tp.follow when rank 0 dumps logits).
+    pub fn draftEx(e: *Engine, pending: u32, anchor: usize, depth: usize, out_drafts: []u32, out_confs: ?[]f32, dump_logits: ?[]u16, gather_logits: bool) !void {
+        const ds = e.dspark orelse return error.NoDraftHead;
+        const head_w = e.w.head orelse return error.TiedHeadNotBuilt;
+        if (e.lead) try e.send(.draft, .{ .kind = 0, .flags = @intFromBool(gather_logits), .depth = @intCast(depth), .a = anchor, .seed = pending }, &.{});
+        try ds.propose(&e.cur.ds.?, e.w.embed, head_w, pending, anchor, depth, out_drafts, out_confs, dump_logits, gather_logits, e.mropeOf(&e.cur.st));
     }
 
     /// `rows` logits rows -> the tokens at positions first, first + 1, ...
@@ -400,9 +494,9 @@ pub const Engine = struct {
         for (out[0..rows], got[0..rows]) |*o, p| o.* = p[1];
     }
 
-    /// Bytes a state kept at `at` takes: the KDA part and the MLA rows below `at`.
+    /// Bytes a state kept at `at` takes: KDA part, MLA rows, CSA caches, and optional DSpark ring.
     pub fn stateBytes(e: *const Engine, at: usize) u64 {
-        return kept.bytes(&e.cur.st, at);
+        return kept.bytes(e, &e.cur.st, at);
     }
 
     /// The bound sequence's state kept under a new id (the pass standing at a mark): kept.keep.

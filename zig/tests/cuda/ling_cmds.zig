@@ -16,6 +16,8 @@ pub const usage =
     \\  ling-init-faults <dir> [--every N]   the backend opened with each driver call, then each allocation, failing
     \\  ling-size-check <dir> <rank> <world>   a rank's loaded weight buffers against the admission census
     \\  ling-exl3-clamp <dir> [layer]   an EXL3 MoE layer's grouped gate-up in Ling's clamp order vs float64
+    \\  ling-exl3-2p5             synthetic 2.5 bpw (halves=5) mul1 & mcg dense + grouped MoE parity (TP=1 & TP=2)
+    \\  ling-dspark-load <target-cfg.json> <dspark-dir> [rank world]   smoke-load real DSpark checkpoint on GPU
     \\  ling-tp <dir> <out> [--layers a,b] [--steps N] [--prompt N] [--capacity N] [--resume M] [--window W] [--ids F]
     \\                            greedy rows at TP=1, or TP=2 over TF_LING_RANK/WORLD
     \\  ling-contract             the Ling family's own kernels (ling_glue, ling_act) through kernel-contract gates 1-4
@@ -57,6 +59,10 @@ pub fn run(gpu: check.Gpu, cmd: []const u8, rest: []const [:0]const u8) !bool {
         try @import("ling_size.zig").run(gpu, rest);
     } else if (eq(u8, cmd, "ling-exl3-clamp")) {
         try @import("ling_exl3_clamp.zig").run(gpu, rest);
+    } else if (eq(u8, cmd, "ling-exl3-2p5")) {
+        try @import("ling_exl3_2p5.zig").run(gpu);
+    } else if (eq(u8, cmd, "ling-dspark-load")) {
+        try @import("ling_exl3_2p5.zig").runDsparkLoad(gpu, rest);
     } else if (eq(u8, cmd, "ling-tp")) {
         try @import("ling_tp.zig").run(gpu, rest);
     } else if (eq(u8, cmd, "ling-contract")) {

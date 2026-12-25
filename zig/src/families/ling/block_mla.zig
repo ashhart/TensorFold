@@ -53,17 +53,26 @@ pub fn block(o: Ops, b: *const state.Buffers, a: weights.Mla, ab: graph.Absorb, 
     }
     const scale = c.smScale();
     for (segs) |sg| try room(b, sg.st, sg.rows); // every segment before the first cache write
+    const hw_n: u32 = c.mrope_section[1] + c.mrope_section[2];
     for (segs) |sg| {
         const st = sg.st;
         const r = sg.row0;
-        var rp = st.pos_dev; // the rope's first position: the cache's, or past it by a check's rope_base
-        if (st.rope_base != 0) {
-            try o.addI32(st.pos_dev, st.rope_base, b.at + 4);
+        const use_mrope = st.mrope_pos3 != 0 and st.pos < st.mrope_frame_end;
+        const shift: i32 = @as(i32, @intCast(st.rope_base)) + st.mrope_delta;
+        var rp = st.pos_dev;
+        if (!use_mrope and shift != 0) {
+            try o.addI32Signed(st.pos_dev, shift, b.at + 4);
             rp = b.at + 4;
         }
         const qr: ops.RopeRows = if (wide) .{ .x = b.q + (r * H * qk + nope) * 2, .x_row = H * qk, .x_head = qk, .out = b.q + (r * H * qk + nope) * 2, .o_row = H * qk, .o_head = qk } else .{ .x = b.q + (r * H * qk + nope) * 2, .x_row = H * qk, .x_head = qk, .out = b.qa + (r * H * kw + lw) * 2, .o_row = H * kw, .o_head = kw };
-        try ops.rope(&o.m.ling, o.s, qr, sg.rows, H, rp, g.freq, 1); // the plain rope: cos and sin as they are
-        try ops.rope(&o.m.ling, o.s, .{ .x = b.kv + (r * kvs + lw) * 2, .x_row = kvs, .x_head = 0, .out = b.lat + (r * kw + lw) * 2, .o_row = kw, .o_head = 0 }, sg.rows, 1, rp, g.freq, 1);
+        const kr: ops.RopeRows = .{ .x = b.kv + (r * kvs + lw) * 2, .x_row = kvs, .x_head = 0, .out = b.lat + (r * kw + lw) * 2, .o_row = kw, .o_head = 0 };
+        if (use_mrope) {
+            try o.mrope(qr, sg.rows, H, st.pos_dev, st.mrope_pos3, st.mrope_frame_end, st.mrope_delta, hw_n, g.freq);
+            try o.mrope(kr, sg.rows, 1, st.pos_dev, st.mrope_pos3, st.mrope_frame_end, st.mrope_delta, hw_n, g.freq);
+        } else {
+            try ops.rope(&o.m.ling, o.s, qr, sg.rows, H, rp, g.freq, 1);
+            try ops.rope(&o.m.ling, o.s, kr, sg.rows, 1, rp, g.freq, 1);
+        }
         try latent.latentWrite(o.set(), o.s, b.lat + r * kw * 2, kw, st.cacheAt(mi), .{}, st.pos_dev, sg.rows, kw);
         if (wide) {
             try expanded.attend(o, b, a, g, mi, sg, scale);
@@ -74,8 +83,13 @@ pub fn block(o: Ops, b: *const state.Buffers, a: weights.Mla, ab: graph.Absorb, 
             const idx_h: usize = c.index_n_heads;
             const idx_d: usize = c.index_head_dim;
             const q_seg = b.csa_q + r * idx_h * idx_d * 2;
-            try ops.rope(&o.m.ling, o.s, .{ .x = q_seg, .x_row = idx_h * idx_d, .x_head = idx_d, .out = q_seg, .o_row = idx_h * idx_d, .o_head = idx_d }, sg.rows, idx_h, rp, g.freq, 1);
-            try o.csaUpdateKeys(b.csa_wk + r * idx_d * 2, if (idx.wk_gate != null) b.csa_wkg + r * idx_d * 2 else 0, idx.wk_gate_ape, idx.k_norm_w, idx.k_norm_b, g.freq, st.pos_dev, st.idxRawKAt(mi), st.idxRawGAt(mi), st.idxCacheAt(mi), sg.rows, st.csa_max_blocks, c.index_compress_ratio, st.rope_base, c.index_k_norm_layernorm, c.index_weighted_pooling, c.index_k_norm_eps);
+            const qi: ops.RopeRows = .{ .x = q_seg, .x_row = idx_h * idx_d, .x_head = idx_d, .out = q_seg, .o_row = idx_h * idx_d, .o_head = idx_d };
+            if (use_mrope) {
+                try o.mrope(qi, sg.rows, idx_h, st.pos_dev, st.mrope_pos3, st.mrope_frame_end, st.mrope_delta, hw_n, g.freq);
+            } else {
+                try ops.rope(&o.m.ling, o.s, qi, sg.rows, idx_h, rp, g.freq, 1);
+            }
+            try o.csaUpdateKeys(b.csa_wk + r * idx_d * 2, if (idx.wk_gate != null) b.csa_wkg + r * idx_d * 2 else 0, idx.wk_gate_ape, idx.k_norm_w, idx.k_norm_b, g.freq, st.pos_dev, st.idxRawKAt(mi), st.idxRawGAt(mi), st.idxCacheAt(mi), sg.rows, st.csa_max_blocks, c.index_compress_ratio, st.rope_base, c.index_k_norm_layernorm, c.index_weighted_pooling, c.index_k_norm_eps, if (use_mrope) st.mrope_pos3 else 0, st.mrope_frame_end, st.mrope_delta, hw_n);
             var r0: usize = 0;
             while (r0 < sg.rows) : (r0 += b.csa_rows) {
                 const m = @min(b.csa_rows, sg.rows - r0);

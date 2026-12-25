@@ -443,6 +443,7 @@ TF_EXL3_CODEBOOK(2) // mul1
 TF_EXL3_WIDTHS(3, 2) TF_EXL3_WIDTHS(5, 2) TF_EXL3_WIDTHS(7, 2) TF_EXL3_WIDTHS(9, 2)
 TF_EXL3_WIDTHS(11, 2) TF_EXL3_WIDTHS(13, 2)
 TF_EXL3_CODEBOOK(1) // mcg
+TF_EXL3_WIDTHS(5, 1) // 2.5-bit mcg
 TF_EXL3_CODEBOOK(0) // inst3
 // The mid-M kernels for the mul1 widths a dense family serves (3 to 6 bits), P = 1 (17-48 rows) and 2 (49-128).
 #define TF_EXL3_MPG(K2, WK, P)                                                           \

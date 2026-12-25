@@ -7,6 +7,7 @@ const engine = @import("engine.zig");
 const ling_lanes = @import("lanes.zig");
 const tp = @import("tp.zig");
 const weights = @import("weights.zig");
+const vision_mod = @import("cuda_vision.zig");
 
 pub const model_type = "bailing_hybrid";
 pub const cuda_also_model_types: []const []const u8 = &.{"bailing_moe_v3_vl"};
@@ -15,7 +16,16 @@ pub const default_context: i64 = 8192;
 pub const max_segments: u32 = 1;
 pub const prompt_rows: u32 = engine.prompt_rows;
 
-pub const Options = struct { context: usize, drafts: bool, segments: usize = 1, slide: bool = false, room: ?Room = null };
+pub const Options = struct {
+    context: usize,
+    drafts: bool,
+    segments: usize = 1,
+    slide: bool = false,
+    room: ?Room = null,
+    drafter: ?[]const u8 = null,
+    mtp_confidence: ?f64 = null,
+    vision: ?vision_mod.Limits = null,
+};
 
 /// Server reading of this rank's room after load (stream admission budget); null if unreadable.
 pub const Room = struct { ctx: *anyopaque, read: *const fn (*anyopaque) ?u64 };
@@ -36,6 +46,8 @@ pub const Loaded = struct {
     lone: ?LoneRun = null,
     target: *engine.Engine, // the prompt cache keeps this engine's states (snap_*)
     peer_room: ?Peer = null, // rank 0: the server admits streams by this when it is smaller than its own
+    draft_kind: ?[]const u8 = null,
+    vision: ?*vision_mod.Images = null,
 };
 
 /// Positions a sequence holds: `context` plus a verify window, a multiple of 64.
@@ -57,6 +69,13 @@ pub fn weightShare(a: std.mem.Allocator, io: std.Io, dir: []const u8, total: u64
     const p = tp.place(tp.env) catch return total;
     if (p.world == 1) return total;
     return weights.size.rankBytesAt(a, io, dir, p.rank, p.world) catch total; // each buffer the loader keeps
+}
+
+/// Device bytes the vision tower takes on this rank (rank 0 only), 0 without a vision_config.
+pub fn visionBytes(a: std.mem.Allocator, io: std.Io, dir: []const u8, rank: u32, world: u32) !u64 {
+    _ = world;
+    const p = tp.place(tp.env) catch return vision_mod.Images.weightBytes(a, io, dir, rank);
+    return vision_mod.Images.weightBytes(a, io, dir, p.rank);
 }
 
 /// What this build serves: contexts within the native window (no YaRN, no split latent cache past it).
@@ -89,7 +108,12 @@ fn openRank(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: [
     own.* = .{ .gpa = gpa, .e = undefined };
     if (p.world > 1) own.group = try tp.group(io, p);
     errdefer if (own.group) |*g| g.close();
-    own.e = try engine.Engine.init(gpa, io, ctx.d, ctx, dir, .{ .capacity = capacity(o.context), .group = if (own.group) |*g| g else null });
+    own.e = try engine.Engine.init(gpa, io, ctx.d, ctx, dir, .{
+        .capacity = capacity(o.context),
+        .group = if (own.group) |*g| g else null,
+        .drafter = if (o.drafts) o.drafter else null,
+        .vision = o.vision,
+    });
     errdefer own.e.deinit();
     if (o.context > own.e.c.max_position_embeddings) return error.LingContext;
     var peer: ?Peer = null;
@@ -116,7 +140,7 @@ fn openRank(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: [
         }
         own.e.asleep = cuda.tp_watch.open(); // the other ranks begin asleep: the first step wakes them
     }
-    own.lanes = .{ .e = own.e };
+    own.lanes = .{ .e = own.e, .mtp_confidence = o.mtp_confidence };
     return .{
         .backend = own.lanes.backend(),
         .facts = own.lanes.facts(),
@@ -126,10 +150,12 @@ fn openRank(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: [
         .deinit = close,
         .target = own.e,
         .peer_room = peer,
+        .draft_kind = if (own.e.dspark != null) "DSpark" else null,
+        .vision = own.e.images,
     };
 }
 
-/// What the ranks must agree on: config.json's bytes, the context, the checkpoint's identity and every shard byte.
+/// What the ranks must agree on: config.json's bytes, context, drafter config, vision flag, checkpoint bytes.
 fn digest(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, o: Options, bytes: [32]u8) ![32]u8 {
     const path = try std.fs.path.join(gpa, &.{ dir, "config.json" });
     defer gpa.free(path);
@@ -137,7 +163,14 @@ fn digest(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, o: Options, bytes
     defer gpa.free(text);
     var h = std.crypto.hash.sha2.Sha256.init(.{});
     h.update(text);
-    h.update(std.mem.asBytes(&[_]u64{o.context}));
+    h.update(std.mem.asBytes(&[_]u64{ o.context, @intFromBool(o.vision != null) }));
+    if (o.drafts) if (o.drafter) |ddir| {
+        const dp = try std.fs.path.join(gpa, &.{ ddir, "config.json" });
+        defer gpa.free(dp);
+        const dt = try std.Io.Dir.cwd().readFileAlloc(io, dp, gpa, .limited(8 << 20));
+        defer gpa.free(dt);
+        h.update(dt);
+    };
     h.update(&try core.checkpoint_identity.identity(gpa, io, dir)); // the index, each shard's name, size and header
     h.update(&bytes);
     return h.finalResult();
@@ -221,7 +254,11 @@ pub fn explain(_: ?*anyopaque, err: anyerror) ?[]const u8 {
         error.Quant => "Ling on CUDA reads bf16, FP8 block-128 and EXL3 packs: the log names what config.json has",
         error.LingFormat => "Ling on CUDA reads bf16, FP8 block-128 and EXL3 packs: NVFP4 checkpoints are not loaded yet",
         error.LingContext => "Ling on CUDA serves up to the checkpoint's max_position_embeddings (up to 1,048,576): lower --context",
-        error.NoDraftHead => "Ling on CUDA drafts from the prompt's own text only: its MTP/DSpark head is not loaded yet",
+        error.NoDraftHead => "Ling on CUDA has no draft head loaded: pass --drafter <dspark-dir> or draft from prompt copies",
+        error.BadDSparkConfig, error.UnsupportedDSpark => "Ling on CUDA --drafter takes a BF16 LingV3ForCausalLMDSparkMLA checkpoint",
+        error.DraftForAnotherTarget => "Ling on CUDA --drafter targets a different model geometry than this checkpoint",
+        error.NoVision => "this Ling checkpoint has no vision tower or was opened without --vision",
+        error.UnsupportedQwenVision => "Ling on CUDA --vision takes a Qwen3-VL ViT checkpoint matching this model's hidden_size",
         error.InfiniteBiasPair => "a MoE layer's expert_bias puts +inf and -inf in one routing group (it scores NaN): the log names it",
         error.QuantizedRouter => "Ling's routing kernels read a bf16 router (mlp.gate): this checkpoint quantized it",
         error.PromptTooLong => "the prompt and its reply exceed the window: raise --context",

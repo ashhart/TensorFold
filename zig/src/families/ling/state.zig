@@ -335,6 +335,9 @@ pub const State = struct {
     gpa: std.mem.Allocator,
     capacity: usize,
     rope_base: u32 = 0, // positions the rope adds past the cache's (a check's long-position probe; 0 when serving)
+    mrope_pos3: u64 = 0, // non-owning device ptr to i32 [frame_end][3] when vision is active on this sequence
+    mrope_frame_end: usize = 0,
+    mrope_delta: i32 = 0,
     pos: usize = 0,
     pending: usize = 0, // rows of the last forward until its commit
     prompt: bool = false, // whether those rows were prompt rows (their KDA states already committed)
@@ -429,6 +432,9 @@ pub const State = struct {
         @memset(st.cur, 0);
         st.pending = 0;
         st.prompt = false;
+        st.mrope_pos3 = 0;
+        st.mrope_frame_end = 0;
+        st.mrope_delta = 0;
         try st.setPos(s, 0);
     }
 

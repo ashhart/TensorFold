@@ -8,7 +8,7 @@ pub const Link = glm.follow.Link;
 pub const Header = glm.follow.Header;
 
 /// The steps rank 1 replays, in rank 0's order (Header.kind).
-pub const Kind = enum(u32) { begin = 1, restore, chunk, verify, shared, keep, keep_state, drop, release, idle, end };
+pub const Kind = enum(u32) { begin = 1, restore, chunk, verify, shared, keep, keep_state, drop, release, idle, end, draft, vision };
 
 /// This rank's place: TF_LING_RANK of TF_LING_WORLD (both unset: one GPU).
 pub const Place = struct { rank: u32, world: u32 };
@@ -62,7 +62,7 @@ pub fn follow(e: *engine.Engine, io: std.Io) !void {
     while (true) {
         const step = try l.receive();
         const h = step.h;
-        if (h.kind < 1 or h.kind > @backingInt(Kind.end)) return error.BadStep;
+        if (h.kind < 1 or h.kind > @backingInt(Kind.vision)) return error.BadStep;
         const kind: Kind = @fromBackingInt(@intCast(h.kind));
         switch (kind) {
             .drop, .idle, .end, .shared, .release => {},
@@ -97,6 +97,12 @@ pub fn follow(e: *engine.Engine, io: std.Io) !void {
             .release => e.release(h.slot),
             .idle => cuda.tp_watch.sleep(io),
             .end => return cuda.tp_watch.ended(), // rank 0 ends on purpose: its line closing from here is expected
+            .draft => {
+                var tmp: [16]u32 = undefined;
+                if (h.depth == 0 or h.depth > tmp.len) return error.BadStep;
+                try e.draftEx(@intCast(h.seed), @intCast(h.a), h.depth, tmp[0..h.depth], null, null, (h.flags & 1) != 0);
+            },
+            .vision => try e.takeImages(step.ids, h.depth, @intCast(@as(i64, @bitCast(h.a))), @intCast(h.seed)),
         }
     }
 }
