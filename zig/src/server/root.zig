@@ -217,6 +217,7 @@ test {
     _ = @import("clef_systemone_test.zig");
     _ = @import("memory_routes.zig");
     _ = @import("process_memory.zig");
+    _ = @import("process_energy.zig");
     _ = @import("process_resident.zig");
     _ = @import("log.zig");
     _ = @import("log_test.zig");
