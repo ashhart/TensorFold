@@ -65,9 +65,7 @@ fn blockRows(w: []const u16, k: usize, codes: []u8, scales: []u8, first: usize, 
     };
 }
 
-fn bf16(b: u16) f32 {
-    return @bitCast(@as(u32, b) << 16);
-}
+const bf16 = @import("bf16_round").value;
 
 /// The least power of two 2^e with amax <= 448 * 2^e, e in [-126, 120] (E8M0 codes 1 to 247; 0 for a zero block).
 fn scaleExp(amax: f32) i32 {

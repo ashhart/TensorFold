@@ -25,9 +25,7 @@ fn bf16Round(x: f32) u16 {
     return @intCast((u +% 0x7fff +% ((u >> 16) & 1)) >> 16);
 }
 
-fn bf16Value(w: u16) f32 {
-    return @bitCast(@as(u32, w) << 16);
-}
+const bf16Value = @import("bf16_round").value;
 
 /// MLX affine quantization of a BF16 [n, k] matrix
 fn quantize(b: *common.Buffers, bytes: []const u8, n: u32, k: u32, bits: u8) !affine.Weights {

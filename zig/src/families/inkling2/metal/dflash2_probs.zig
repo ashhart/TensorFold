@@ -3,9 +3,7 @@ const std = @import("std");
 const w = @import("dflash2_weights.zig");
 const df2_tree = @import("../dflash2_tree.zig");
 
-fn bf16ToF32(bits: u16) f32 {
-    return @bitCast(@as(u32, bits) << 16);
-}
+const bf16ToF32 = @import("bf16_round").value;
 
 fn bf16Round(x: f32) f32 {
     const u: u32 = @bitCast(x);

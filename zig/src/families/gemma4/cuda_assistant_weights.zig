@@ -136,9 +136,7 @@ fn quantizeGroup(x: []const u16, words: []u32, scale: *u16, bias: *u16) void {
     }
 }
 
-fn bf(v: u16) f32 {
-    return @bitCast(@as(u32, v) << 16);
-}
+const bf = @import("bf16_round").value;
 
 /// Round to nearest even, as MLX casts.
 const toBf = core.bf16_round.bits;

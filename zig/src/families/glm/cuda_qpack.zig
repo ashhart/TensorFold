@@ -2,9 +2,7 @@
 
 const std = @import("std");
 
-fn bf16Value(h: u16) f32 {
-    return @bitCast(@as(u32, h) << 16);
-}
+const bf16Value = @import("bf16_round").value;
 
 /// x rounded to the nearest integer, halves to even.
 fn roundEven(x: f32) f32 {

@@ -11,9 +11,7 @@ const off = ld.off;
 
 pub const max_block: usize = 16;
 
-pub fn bfVal(h: u16) f32 {
-    return @bitCast(@as(u32, h) << 16);
-}
+pub const bfVal = @import("bf16_round").value;
 
 /// f32 to BF16 bits, rounding to nearest even (a NaN stays a quiet NaN).
 pub fn toBf(f: f32) u16 {
