@@ -2,8 +2,8 @@
 const std = @import("std");
 const groups = @import("index_groups.zig");
 
-/// The longest window the native Hy4-flash engine serves.
-pub const most_context: u32 = 262144;
+/// The longest window the native Hy4-flash engine serves: the model's own 1M positions.
+pub const most_context: u32 = 1048576;
 /// The pending row and DFly2's five drafts.
 pub const max_window: u32 = 6;
 /// The slots of caches that hold `context` tokens and a verify window past them.
@@ -19,19 +19,19 @@ pub fn check(capacity: u32) !void {
     if (capacity < 2048 or capacity % 512 != 0 or capacity > most) return error.BadHy4Capacity;
 }
 
-test "every window up to the documented 262,144 tokens gets caches the engine and the index recall accept" {
+test "every window up to the model's 1,048,576 tokens gets caches the engine and the index recall accept" {
     const recall = @import("index_recall.zig");
-    try std.testing.expectEqual(@as(u32, 262656), most);
-    try std.testing.expectEqual(@as(u32, 65664), most_groups);
-    for (262138..most_context + 1) |context| {
+    try std.testing.expectEqual(@as(u32, 1049088), most);
+    try std.testing.expectEqual(@as(u32, 262272), most_groups);
+    for (most_context - 6..most_context + 1) |context| {
         const slots = of(@intCast(context));
         try check(slots);
         const shape: recall.Shape = .{ .rows = 1, .score_groups = slots / groups.slots, .group_budget = 512 };
         try shape.check();
         try std.testing.expect(slots >= context + max_window);
     }
-    try std.testing.expectEqual(@as(u32, 262144), of(262138));
-    try std.testing.expectEqual(@as(u32, 262656), of(262139));
+    try std.testing.expectEqual(@as(u32, 1048576), of(most_context - 6));
+    try std.testing.expectEqual(@as(u32, 1049088), of(most_context - 5));
     try std.testing.expectError(error.BadHy4Capacity, check(most + 512));
     try std.testing.expectError(error.BadHy4Capacity, check(1536));
     try std.testing.expectError(error.BadHy4Capacity, check(4097));

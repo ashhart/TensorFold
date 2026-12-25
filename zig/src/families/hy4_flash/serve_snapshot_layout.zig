@@ -4,9 +4,14 @@ const std = @import("std");
 pub const key_width: usize = 576;
 pub const index_width: usize = 128;
 pub const max_held: usize = 6;
-pub const magic = [8]u8{ 'H', 'Y', '4', 'K', 'E', 'P', 'T', 1 };
-pub const version: u32 = 1;
+pub const magic = [8]u8{ 'H', 'Y', '4', 'K', 'E', 'P', 'T', 2 };
+pub const version: u32 = 2;
 pub const prompt_rows: u32 = 512;
+
+/// The first position a sliding layer keeps of `at`: its next row's 511 keys back, on a 512 boundary.
+pub fn tailStart(at: u32) u32 {
+    return (at -| 511) / 512 * 512;
+}
 
 pub const Spec = struct {
     layers: u32,
@@ -37,7 +42,8 @@ pub const Header = extern struct {
 pub const Layout = struct {
     metadata: usize,
     image: usize,
-    kv: usize,
+    kv: usize, // a sparse layer's keys: the whole history
+    tail: usize, // a sliding layer's
     token: usize,
     group: usize,
 };
@@ -57,17 +63,18 @@ pub fn layout(spec: Spec, at: u32) !Layout {
     const logits = try mul(spec.vocab, @sizeOf(u16));
     const metadata = std.mem.alignForward(usize, try add(try add(@sizeOf(Header), history), logits), 4);
     const kv = try mul(at, key_width * @sizeOf(u16));
+    const tail = try mul(at - tailStart(at), key_width * @sizeOf(u16));
     const token = try mul(at, index_width * @sizeOf(u16));
     const group = try mul(at / 4, index_width * @sizeOf(u16)); // only complete groups; the next pass recomputes a partial one
     var image = metadata;
     for (0..spec.layers) |layer| {
-        image = try add(image, kv);
+        image = try add(image, if (layer < spec.sparse) kv else tail);
         if (layer < spec.sparse) {
             image = try add(image, token);
             image = try add(image, group);
         }
     }
-    return .{ .metadata = metadata, .image = image, .kv = kv, .token = token, .group = group };
+    return .{ .metadata = metadata, .image = image, .kv = kv, .tail = tail, .token = token, .group = group };
 }
 
 /// The metadata's deterministic bytes. Draft slots past `nheld` are never serialized stale.
@@ -190,6 +197,18 @@ test "kept image layout excludes rollback-stale rows and serializes independent 
     try getLogits(bytes, history.len, &saved_logits);
     try t.expectEqual(@as(u32, 4), saved_history[0]);
     try t.expectEqual(@as(u16, 1), saved_logits[0]);
+}
+
+test "kept image: a sliding layer keeps its next row's window, never more than two chunks" {
+    const t = std.testing;
+    const spec: Spec = .{ .layers = 3, .sparse = 1, .capacity = 1 << 20, .vocab = 5, .draft_width = 6, .drafts = 5 };
+    for ([_][2]u32{ .{ 1, 0 }, .{ 511, 0 }, .{ 1022, 0 }, .{ 1023, 512 }, .{ 1024, 512 }, .{ 1534, 512 }, .{ 1535, 1024 }, .{ 1 << 20, (1 << 20) - 512 } }) |c| {
+        try t.expectEqual(c[1], tailStart(c[0]));
+        const l = try layout(spec, c[0]);
+        try t.expectEqual(@as(usize, c[0] - c[1]) * 576 * 2, l.tail);
+        try t.expectEqual(l.metadata + l.kv + l.token + l.group + 2 * l.tail, l.image);
+        try t.expect(c[0] - c[1] <= 1022 and (c[1] == 0 or c[0] - c[1] >= 511));
+    }
 }
 
 test "kept image validation catches truncation stale geometry and incomplete metadata" {
