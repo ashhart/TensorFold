@@ -27,7 +27,7 @@ pub const Stream = struct {
         try d.check(d.api.zeCommandListHostSynchronize(self.list, @import("std").math.maxInt(u64)), "zeCommandListHostSynchronize");
     }
 
-    /// True once everything queued has finished; false leaves the queued work possibly running, so keep its buffers.
+    /// True once everything queued has finished; on false the queued work may still run, so keep its buffers.
     pub fn drained(self: Stream) bool {
         const max = @import("std").math.maxInt(u64);
         return self.ctx.d.api.zeCommandListHostSynchronize(self.list, max) == 0;

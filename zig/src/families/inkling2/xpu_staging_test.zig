@@ -116,7 +116,7 @@ test "inkling2 xpu staging: the best-id rows stay owned by the backend past a fa
     b.deinit(); // a stream that will not drain keeps the staging
     try t.expect(!probe.violated);
     ok_waits = std.math.maxInt(usize);
-    t.allocator.rawFree(probe.last, probe.alignment, @returnAddress()); // what its owner frees once the stream is quiet
+    t.allocator.rawFree(probe.last, probe.alignment, @returnAddress()); // freed by its owner on a quiet stream
 }
 
 test "inkling2 xpu staging: the best-id rows are freed by a backend whose stream drained" {
