@@ -251,7 +251,7 @@ pub fn runNamed(srv: *Server, a: Allocator, out: Out, gone: Gone, is_chat: bool,
     if (p.choices > 1) return @import("choices.zig").run(srv, a, observed, gone, is_chat, p, raw);
     if (srv.config.journal != null or srv.config.request_log_replies) p.input.trace = &trace;
     const turn = cortheon.begin(srv, a, raw, id, is_chat, &p.input);
-    var r: Run = .{ .srv = srv, .a = a, .out = observed, .is_chat = is_chat, .plan = p, .id = id, .created = std.Io.Clock.real.now(srv.io).toSeconds(), .turn = turn, .call_ids = .{ .key = &srv.tool_ids, .body = raw }, .withhold_cut_call = openai_route };
+    var r: Run = .{ .srv = srv, .a = a, .out = observed, .is_chat = is_chat, .plan = p, .id = id, .created = std.Io.Clock.real.now(srv.io).toSeconds(), .turn = turn, .call_ids = .{ .key = &srv.tool_ids, .body = raw }, .withhold_cut_call = openai_route, .key_digest = gone.conn.key_digest };
     if (p.stream) r.stream(gone, field) else r.whole(gone, field);
 }
 
@@ -274,6 +274,7 @@ pub const Run = struct {
     text_offset: usize = 0, // characters a completion stream's logprob rows have covered
     turn: ?*cortheon.Turn = null, // --cortheon's work on this request
     call_ids: ids.Calls, // the reply's tool-call ids, from this request (openai_calls.zig)
+    key_digest: ?[32]u8 = null,
     warm: bool = true, // the next turn prefills from this reply (one of n choices: choice 0's alone)
     withhold_cut_call: bool = false, // the whole reply drops a cut call whose arguments do not parse (openai_calls.zig)
 
@@ -326,9 +327,17 @@ pub const Run = struct {
         return .{ .object = o };
     }
 
+    fn cacheHandle(r: *Run, o: *json.Object, reply: *const chat.Reply) Allocator.Error!void {
+        if (reply.cache_ticket) |ticket| {
+            const handle = try @import("cache_handle.zig").encode(r.a, &r.srv.cache_handle_key, r.key_digest, ticket);
+            try o.put(r.a, "cache_handle", .{ .string = handle });
+        }
+    }
+
     /// ``response_extras``: exact_mode, the matched stop, the runtime and the draft counters.
     fn extras(r: *Run, o: *json.Object, reply: *const chat.Reply) Allocator.Error!void {
         try o.put(r.a, "exact_mode", .{ .string = reply.exactMode() });
+        try r.cacheHandle(o, reply);
         if (reply.stop_sequence) |s| try o.put(r.a, "stop_sequence", .{ .string = s });
         if (r.srv.config.spark_stats) try @import("spark_wire.zig").add(r.a, reply);
         try o.put(r.a, "tensorfold", reply.runtime);
@@ -556,6 +565,7 @@ pub const Run = struct {
             const u = r.chunk(null, null) catch return;
             u.object.put(a, "choices", .{ .array = &.{} }) catch return;
             u.object.put(a, "usage", use) catch return;
+            r.cacheHandle(u.object, &reply) catch return;
             r.emit(u) catch return;
         }
         if (reply.loop_stop) |period| r.emit(wrapError(a, @import("loop_stop.zig").errorBody(a, period) catch return) catch return) catch return;

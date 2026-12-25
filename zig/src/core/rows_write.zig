@@ -44,6 +44,11 @@ pub fn queued(r: *Rows, e: *pc.Entry, starts: []const u32) void {
 
 /// Queue a newly kept entry under request generation `request_gen`; transient families stage only admitted keeps.
 pub fn queuedGen(r: *Rows, e: *pc.Entry, starts: []const u32, request_gen: u64) void {
+    queuedGenPoint(r, e, starts, request_gen, null);
+}
+
+/// Queue a kept state and return the exact durable point only when a write was accepted.
+pub fn queuedGenPoint(r: *Rows, e: *pc.Entry, starts: []const u32, request_gen: u64, ticket: ?*?chain.Name) void {
     if (r.stopped) return;
     if (r.eviction != null) return @import("prompt_cache_eviction_spill.zig").queued(r, e, starts);
     if (e.image_frame != 0 or e.images.len != 0 or !@import("cache_images.zig").diskSafe(e.tokens)) {
@@ -51,7 +56,9 @@ pub fn queuedGen(r: *Rows, e: *pc.Entry, starts: []const u32, request_gen: u64) 
         e.image_noted = true;
         return;
     }
-    if (sync.queuedGen(r, e, starts, request_gen) == .held) return;
+    var name: ?chain.Name = null;
+    if (sync.queuedGenPoint(r, e, starts, request_gen, &name) == .held) return;
+    if (ticket) |out| out.* = name;
     if (r.img.transient) |mutable| if (mutable(r.family.ptr, e.saved)) preserve(r, e, true);
 }
 
@@ -148,6 +155,10 @@ pub fn wanted(r: *const Rows, n: chain.Stem) bool {
     if (r.sync_writes) return sync.wanted(r, n);
     return if (r.worker) |w| w.wanted(n) else false;
 }
+
+pub const Touch = @import("rows_touch.zig").Touch;
+pub const durableName = @import("rows_touch.zig").durableName;
+pub const touchPoint = @import("rows_touch.zig").touchPoint;
 
 /// Reconcile finished jobs and gather one idle-sized slice of the active or newest queued save.
 pub fn step(r: *Rows) bool {
@@ -366,7 +377,7 @@ const Stage = enum { done, waiting, oversized };
 fn stageSliced(r: *Rows, q: Queued) Stage {
     const at = q.entry.at;
     r.next_job +%= 1;
-    const name = chain.state(r.keying, q.entry.tokens, q.entry.decode_spans, q.starts, at);
+    const name = q.name;
     const j = sync.prepare(r, q) catch |err| {
         skip(r, name, at, err);
         return .done;
@@ -389,7 +400,7 @@ fn stageSliced(r: *Rows, q: Queued) Stage {
                 r.sliced.waiting_used = 0;
             }
             if (!q.waited) r.counts.waited += 1; // once a save: it waits off the decode loop for an earlier one
-            r.queue.appendAssumeCapacity(.{ .entry = q.entry, .starts = q.starts, .waited = true });
+            r.queue.appendAssumeCapacity(.{ .entry = q.entry, .starts = q.starts, .name = q.name, .waited = true });
             return .waiting;
         }
         skip(r, j.name, at, err);
@@ -404,7 +415,7 @@ fn stageSliced(r: *Rows, q: Queued) Stage {
 fn stage(r: *Rows, q: Queued, may_wait: bool, borrowed: bool) Stage {
     const at = q.entry.at;
     r.next_job +%= 1;
-    const name = chain.state(r.keying, q.entry.tokens, q.entry.decode_spans, q.starts, at);
+    const name = q.name;
     const j = sync.prepare(r, q) catch |err| {
         skip(r, name, at, err);
         return .done;
@@ -425,7 +436,7 @@ fn stage(r: *Rows, q: Queued, may_wait: bool, borrowed: bool) Stage {
             r.sliced.waiting_slot = false;
             r.sliced.waiting_used = 0;
             if (!q.waited) r.counts.waited += 1;
-            r.queue.appendAssumeCapacity(.{ .entry = q.entry, .starts = q.starts, .waited = true });
+            r.queue.appendAssumeCapacity(.{ .entry = q.entry, .starts = q.starts, .name = q.name, .waited = true });
             pc.note("imprint: {d} borrowed tokens: AlreadyWriting; waiting for the earlier write", .{at});
             return .waiting;
         }
@@ -439,7 +450,7 @@ fn stage(r: *Rows, q: Queued, may_wait: bool, borrowed: bool) Stage {
             queued_again = true;
             if (err == error.StagingBusy) r.waiting = q.entry;
             if (err == error.StagingBusy and !q.waited) r.counts.waited += 1;
-            r.queue.appendAssumeCapacity(.{ .entry = q.entry, .starts = q.starts, .waited = err == error.StagingBusy });
+            r.queue.appendAssumeCapacity(.{ .entry = q.entry, .starts = q.starts, .name = q.name, .waited = err == error.StagingBusy });
             return if (err == error.StagingBusy) .waiting else .oversized;
         }
         // An eviction cannot wait: a same-name write already in flight is an explicit refusal, nothing charged.

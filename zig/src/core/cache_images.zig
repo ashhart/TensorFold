@@ -68,6 +68,18 @@ pub fn keepBornFrame(s: *pc.Store, prompt: []const u32, born: u32, at: u32, owne
     return s.keepBorn(prompt, born, at, owner, starts, spans);
 }
 
+/// Keep and return the exact queued durable point, scoped to the image frame.
+pub fn keepBornFramePoint(s: *pc.Store, prompt: []const u32, born: u32, at: u32, owner: ?*anyopaque, starts: []const u32, spans: []const modes.Span, images: []const Image, frame: u32) @import("prompt_cache_keep.zig").Kept {
+    std.debug.assert(s.image_query == null);
+    s.image_query = images;
+    s.image_frame = frame;
+    defer {
+        s.image_query = null;
+        s.image_frame = 0;
+    }
+    return @import("prompt_cache_keep.zig").keepBornPoint(s, prompt, born, at, owner, starts, spans);
+}
+
 /// Current disk formats have no image metadata. Their reserved image words cannot be read or published safely.
 pub fn diskSafe(tokens: []const u32) bool {
     for (tokens) |word| if (word & 0x8000_0000 != 0) return false;

@@ -111,6 +111,52 @@ fn session(root: []const u8, spill: pc.rows.Spill, comptime check: fn (h: *LaneH
     try check(&host, rows, &target);
 }
 
+test "durable point: a host withdraws queued touches and cancels taken touches" {
+    const gpa = std.testing.allocator;
+    var cfg = try lanes.Config.init(gpa, .{ .exact_width = 8, .gpu_tokens = true, .hidden_rows = true }, 8, 7);
+    defer cfg.deinit(gpa);
+    var target: lanes.fake.Fake = .{ .gpa = gpa };
+    defer target.deinit();
+    var clock: lanes.fake.FixedClock = .{};
+    var core = lanes.Engine.init(gpa, &cfg, target.backend(), clock.clock());
+    defer core.deinit();
+    const family: pc.Snapshots = .{ .ptr = &target, .vtable = &Snaps.vtable };
+    var store = pc.Store.init(gpa, family, .{}, 1 << 20);
+    defer store.deinit();
+    var host = LaneHost.init(gpa, std.testing.io, &core, .{ .lanes = 2 });
+    host.cache = &store;
+    defer host.stop();
+    const engine = host.engine();
+    const queued = try gpa.create(api.ImprintAsk);
+    queued.* = .{ .op = .touch, .owner = gpa };
+    defer queued.releaseOwned();
+    queued.retainOwned();
+    try std.testing.expect(engine.imprintAsk(queued));
+    try std.testing.expect(engine.withdrawImprint(queued));
+    try std.testing.expect(queued.canceled());
+    try std.testing.expectEqual(@as(u8, 1), queued.owners.load(.acquire));
+    try std.testing.expectEqual(@as(usize, 0), host.disk.touches.items.len);
+    const taken = try gpa.create(api.ImprintAsk);
+    taken.* = .{ .op = .touch, .owner = gpa };
+    defer taken.releaseOwned();
+    taken.retainOwned();
+    try std.testing.expect(engine.imprintAsk(taken));
+    host.lock();
+    var touches = host.disk.takeTouches();
+    host.unlock();
+    defer touches.deinit(gpa);
+    try std.testing.expect(!engine.withdrawImprint(taken));
+    try std.testing.expect(taken.canceled());
+    try std.testing.expectEqual(@as(u8, 2), taken.owners.load(.acquire));
+    host.lock();
+    const requeued = host.disk.pushTouch(gpa, taken);
+    host.unlock();
+    try std.testing.expect(!requeued);
+    try std.testing.expectEqual(@as(?bool, false), taken.answerTouch(&store));
+    try std.testing.expectEqual(@as(u8, 1), taken.owners.load(.acquire));
+    try std.testing.expectEqual(@as(usize, 0), host.disk.touches.items.len);
+}
+
 fn prompt(n: usize) [700]u32 {
     var p: [700]u32 = undefined;
     for (&p, 0..) |*t, i| t.* = @intCast((i * 7919 + n) % 997);
@@ -340,4 +386,18 @@ test "spill age idle: actual idle turns expire with no writer work or imprint as
         if (!disabled) host.unlock();
         try std.testing.expect(!disabled);
     }
+}
+
+test "cache touch: a lane host without a prompt cache refuses the touch ask" {
+    const gpa = std.testing.allocator;
+    var cfg = try lanes.Config.init(gpa, .{ .exact_width = 8, .gpu_tokens = true, .hidden_rows = true }, 8, 7);
+    defer cfg.deinit(gpa);
+    var target: lanes.fake.Fake = .{ .gpa = gpa };
+    defer target.deinit();
+    var clock: lanes.fake.FixedClock = .{};
+    var core = lanes.Engine.init(gpa, &cfg, target.backend(), clock.clock());
+    defer core.deinit();
+    var host = LaneHost.init(gpa, std.testing.io, &core, .{ .lanes = 2 });
+    var ask: api.ImprintAsk = .{ .op = .touch, .ticket = @splat(0x11) };
+    try std.testing.expect(!host.engine().imprintAsk(&ask));
 }

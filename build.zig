@@ -442,6 +442,9 @@ pub fn build(b: *std.Build) void {
         const lane_admit = b.step("test-lane-admit-host", "Lane host refusals at admission, ahead of the busy-lane hold");
         lane_admit.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = api_mod, .filters = &.{ "never fit", "refuse-equipped" } })).step);
         test_step.dependOn(lane_admit);
+        const reply_point = b.step("test-lane-reply-point-host", "Finished replies carry a durable point ticket only after publish, and touch without inference");
+        reply_point.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = api_mod, .filters = &.{"prompt_cache durable point:"} })).step);
+        test_step.dependOn(reply_point);
         const cuda_admit = b.createModule(.{ .root_source_file = b.path("zig/src/native/cuda_admit.zig"), .target = target, .optimize = .debug, .link_libc = true, .imports = &.{.{ .name = "engine_api", .module = api_mod }} });
         const cuda_admit_step = b.step("test-cuda-admit-host", "CUDA admission: a non-paged refusal is wired, a window-only family has none");
         cuda_admit_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = cuda_admit })).step);

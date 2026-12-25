@@ -66,6 +66,7 @@ pub const Job = struct {
     ticket: ?*@import("lane_remote.zig").Ticket = null, // its fill under way while it is queued
     remote_looked: bool = false, // queued, it was weighed for a remote fill once
     exported: bool = false, // a handoff request's state went to the exporter (or its failure did)
+    cache_ticket: ?@import("rows_chain.zig").Name = null, // reply-end exact point queued for durable publication
     cut: [1]u32 = .{0}, // a handoff request's one chunk start: its prompt's last token
     adaptive_draft: ?@import("agent_loop/runtime_wiring.zig").AdaptiveDraftAdapter = null,
     spf_wait_ticks: u64 = 0,

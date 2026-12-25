@@ -34,6 +34,7 @@ pub const Policy = struct {
 pub const Deferred = struct {
     entry: *pc.Entry,
     starts: []u32,
+    name: Name,
     turns: u32,
     last_gen: u64,
 };
@@ -102,7 +103,7 @@ pub const Cadence = struct {
                 r.gpa.free(own);
                 return false;
             }
-            c.deferred.append(r.gpa, .{ .entry = e, .starts = own, .turns = 0, .last_gen = gen }) catch |err| {
+            c.deferred.append(r.gpa, .{ .entry = e, .starts = own, .name = state_name, .turns = 0, .last_gen = gen }) catch |err| {
                 r.gpa.free(own);
                 r.counts.skipped += 1;
                 pc.note("imprint: saving {d} tokens skipped ({s})", .{ e.at, @errorName(err) });
@@ -117,7 +118,7 @@ pub const Cadence = struct {
             (p.min_new_tokens > 0 and delta >= p.min_new_tokens) or
                 (p.min_turns > 0 and turns >= p.min_turns);
         if (due) return c.admitNow(r, e, own, state_name, gen);
-        c.deferred.append(r.gpa, .{ .entry = e, .starts = own, .turns = turns, .last_gen = gen }) catch |err| {
+        c.deferred.append(r.gpa, .{ .entry = e, .starts = own, .name = state_name, .turns = turns, .last_gen = gen }) catch |err| {
             r.gpa.free(own);
             r.counts.skipped += 1;
             pc.note("imprint: saving {d} tokens skipped ({s})", .{ e.at, @errorName(err) });
@@ -148,7 +149,7 @@ pub const Cadence = struct {
             r.gpa.free(d.starts);
             return;
         }
-        r.queue.append(r.gpa, .{ .entry = d.entry, .starts = d.starts }) catch |err| {
+        r.queue.append(r.gpa, .{ .entry = d.entry, .starts = d.starts, .name = d.name }) catch |err| {
             r.gpa.free(d.starts);
             r.counts.skipped += 1;
             pc.note("imprint: saving {d} tokens skipped ({s})", .{ d.entry.at, @errorName(err) });
@@ -194,7 +195,7 @@ pub const Cadence = struct {
                 r.gpa.free(d.starts);
                 continue;
             }
-            r.queue.append(r.gpa, .{ .entry = d.entry, .starts = d.starts }) catch |err| {
+            r.queue.append(r.gpa, .{ .entry = d.entry, .starts = d.starts, .name = d.name }) catch |err| {
                 r.gpa.free(d.starts);
                 r.counts.skipped += 1;
                 pc.note("imprint: saving {d} tokens skipped ({s})", .{ d.entry.at, @errorName(err) });

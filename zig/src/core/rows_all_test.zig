@@ -44,4 +44,5 @@ test {
     _ = @import("rows_cadence_floor_test.zig");
     _ = @import("rows_cadence_audit_test.zig");
     _ = @import("rows_cadence_slice_test.zig");
+    _ = @import("rows_point_test.zig");
 }

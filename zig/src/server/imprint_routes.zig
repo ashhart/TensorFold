@@ -107,6 +107,7 @@ fn reply(a: Allocator, ask: *const Ask) !Value {
         .load => "imprint.load",
         .forget, .forget_one => "imprint.forget",
         .flush => "prompt_cache.flush",
+        .touch => "prompt_cache.touch",
         .scope_open, .scope_drop, .export_state, .import_state => "imprint.handover",
     } });
     try o.put(a, "disk", .{ .bool = ask.disk });

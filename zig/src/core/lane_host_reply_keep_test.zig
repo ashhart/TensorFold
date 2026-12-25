@@ -168,6 +168,7 @@ const Reply = struct {
     cached: u32 = 0,
     tokens: std.ArrayList(u32) = .empty,
     done: ?api.Reason = null,
+    ticket: ?api.CacheTicket = null,
     fn deinit(r: *Reply) void {
         r.tokens.deinit(t.allocator);
     }
@@ -178,7 +179,10 @@ const Reply = struct {
         switch (e.*) {
             .prefilled => |c| r.cached = c,
             .tokens => |toks| r.tokens.appendSlice(t.allocator, toks) catch {},
-            .finished => |f| r.done = f.reason,
+            .finished => |f| {
+                r.done = f.reason;
+                r.ticket = f.cache_ticket;
+            },
             else => {},
         }
     }
@@ -303,14 +307,14 @@ test "prompt_cache reply keep: cancelled and errored replies are never snapshott
     const p1 = [_]u32{ 3, 4, 5, 6 };
     var failed = try rig.turn(1, &.{ .prompt = &p1, .max_tokens = 6 });
     defer failed.deinit();
-    try t.expect(failed.done.? == .failed and rig.store.entries.items.len == 0);
+    try t.expect(failed.done.? == .failed and failed.ticket == null and rig.store.entries.items.len == 0);
     rig.target.fail_on, rig.target.stall = .{ null, true };
     var cancelled: Reply = .{};
     defer cancelled.deinit();
     try rig.host.engine().submit(2, &.{ .prompt = &p1, .max_tokens = 40 }, .{ .ctx = &cancelled, .event = Reply.event });
     std.Io.sleep(std.testing.io, .fromMilliseconds(8), .awake) catch {};
     rig.host.engine().cancel(2);
-    try t.expect(cancelled.wait() == .cancelled and rig.store.entries.items.len == 0);
+    try t.expect(cancelled.wait() == .cancelled and cancelled.ticket == null and rig.store.entries.items.len == 0);
 }
 
 test "prompt_cache reply keep: end-to-end SSD spill round-trip via rows_store and rows_pin" {
@@ -368,4 +372,46 @@ test "prompt_cache reply keep: same-turn pre-reply anchor survives eviction ahea
     var r_drift = try rig.turn(3, &.{ .prompt = &drifted, .max_tokens = 3 });
     defer r_drift.deinit();
     try t.expectEqual(@as(u32, 5), r_drift.cached);
+}
+
+test "prompt_cache durable point: finished ticket touches only after publish and without inference" {
+    const tmp = if (platform.c.getenv("TMPDIR")) |p| std.mem.span(p) else ".";
+    const root = try std.fmt.allocPrint(t.allocator, "{s}/tf-reply-point-{d}", .{ tmp, platform.c.getpid() });
+    defer {
+        rmTree(root);
+        t.allocator.free(root);
+    }
+    const rig = try Rig.open(t.allocator, false, false, true);
+    const disk = try rows.attach(t.allocator, &rig.store, .{ .root = root, .identity = 23, .cap = 1 << 24, .floor = 0, .daily = 1 << 24, .spill = .off, .slots = 2, .staging_bytes = 2048, .longest = 400 });
+    defer disk.deinit();
+    try rig.host.start();
+    defer rig.close(t.allocator);
+    var prompt: [300]u32 = undefined;
+    for (&prompt, 0..) |*tok, i| tok.* = @intCast((i * 11 + 3) % 89 + 1);
+    var reply = try rig.turn(1, &.{ .prompt = &prompt, .max_tokens = 4 });
+    defer reply.deinit();
+    try t.expect(reply.done.? == .length and reply.ticket != null);
+    const ticket = reply.ticket.?;
+    const rounds_before = rig.target.rounds;
+    const kv_before = rig.target.kv.items.len;
+    var ask: api.ImprintAsk = .{ .op = .touch, .ticket = ticket };
+    try t.expect(rig.host.engine().imprintAsk(&ask));
+    try t.expect(ask.wait(std.testing.io, 5000));
+    try t.expect(ask.found and ask.failed == null);
+    try t.expectEqual(rounds_before, rig.target.rounds);
+    try t.expectEqual(kv_before, rig.target.kv.items.len);
+    var again: api.ImprintAsk = .{ .op = .touch, .ticket = ticket };
+    try t.expect(rig.host.engine().imprintAsk(&again));
+    try t.expect(again.wait(std.testing.io, 5000) and again.found);
+}
+
+test "prompt_cache durable point: a refused reply keep has no ticket" {
+    const rig = try Rig.open(t.allocator, false, false, true);
+    rig.store.budget = 1;
+    try rig.host.start();
+    defer rig.close(t.allocator);
+    const prompt = [_]u32{ 4, 5, 6, 7, 8 };
+    var reply = try rig.turn(1, &.{ .prompt = &prompt, .max_tokens = 3 });
+    defer reply.deinit();
+    try t.expect(reply.done.? == .length and reply.ticket == null);
 }

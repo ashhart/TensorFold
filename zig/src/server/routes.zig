@@ -31,6 +31,7 @@ const myelin_routes = @import("myelin.zig");
 const recall = @import("recall_routes.zig");
 const imprint = @import("imprint_routes.zig");
 const flush = @import("cache_flush.zig");
+const touch = @import("cache_touch.zig");
 const handover_routes = @import("handover_routes.zig");
 const slide_forget = @import("slide_forget.zig");
 const media_jobs = @import("media_job_routes.zig");
@@ -245,6 +246,7 @@ fn post(srv: *Server, conn: *Conn, a: Allocator) void {
     if (std.mem.eql(u8, route, flush.path)) { // an admin action outside admission: it waits for requests, holding no slot
         return flush.post(srv, conn, a);
     }
+    if (std.mem.eql(u8, route, touch.path)) return touch.post(srv, conn, a);
     if (media_jobs.cancelPath(route)) |id| {
         discardBody(conn, a);
         return media_jobs.post(srv, conn, a, id);
