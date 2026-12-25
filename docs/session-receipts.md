@@ -67,13 +67,13 @@ The checker enforces each rule and names the failed check.
 
 The documented signing rule matches the [performance receipt](../tools/perf_receipt.py) prefix convention: Ed25519 over `b"tensorfold-session-receipt-v0\n"` followed by the ASCII `receipt_sha256`. The checker records whether signatures are present and does not verify them.
 
-Malformed JSON, duplicate object keys at any level, and non-finite numbers (the non-standard `NaN`, `Infinity` and `-Infinity` constants and overflowing floats such as `1e309`) are refused at parse time as `FAIL document json`, with exit code 1 and no traceback.
+Malformed JSON, duplicate object keys at any level, non-finite numbers (the non-standard `NaN`, `Infinity` and `-Infinity` constants and overflowing floats such as `1e309`), and container nesting deeper than 256 levels (reported as `JSON nesting too deep`) are refused at parse time as `FAIL document json`, with exit code 1 and no traceback.
 
 ## What a check establishes and cannot
 
 A passing check establishes that the document has the strict v0 shape, that every hex, session, index and scalar field has a valid form, that receipt links, state links and the head agree with recomputed turn hashes, and that every available preimage matches its declared digest. It also establishes that `notes` and `signature` did not contribute to any hash.
 
-A passing check cannot establish that a turn ran, that a server produced the tokens, or that a state digest names real state. The hash chain is an integrity check over the document, not an origin proof: a fabricated but self-consistent chain passes. `canonical_json` and `token_sha256` are deterministic, so any party can recompute them. Ed25519 verification is outside the stdlib checker, so a signature field with valid shape proves nothing about who signed it, and a public key is not matched to any trust anchor. Absent preimages (`tokens`, `args` or `descriptor` null) leave their digests unchecked, and `notes` is deliberately outside the receipt bytes.
+A passing check cannot establish that a turn ran, that a server produced the tokens, or that a state digest names real state. The hash chain is an integrity check over the document, not an origin proof: a fabricated but self-consistent chain passes. `canonical_json` and `token_sha256` are deterministic, so any party can recompute them. Ed25519 verification is outside the stdlib checker, so a signature field with valid shape proves nothing about who signed it, and a public key is not matched to any trust anchor (the Zig verifier's `--pubkey` mode is the exception: it verifies the key and fails closed). Absent preimages (`tokens`, `args` or `descriptor` null) leave their digests unchecked, and `notes` is deliberately outside the receipt bytes.
 
 ## CLI
 
@@ -97,8 +97,36 @@ The turn line shows the first 12 characters of `parent_receipt_sha256` (or `-` w
 
 `--head` runs the same checks. On a pass it prints only the computed head hex on stdout and exits 0; the declared head is accepted only through R7. On a failure it prints the `FAIL` lines and exits 1. A missing or unreadable file prints an `ERROR:` line on stderr and exits 2. Output contains no timestamps and is deterministic.
 
-Failure names are `json`, `schema`, `keys`, `version`, `session_id`, `turn_index`, `hex`, `parent_receipt_sha256`, `parent_state_sha256`, `head`, `tokens_sha256`, `args_sha256`, `state_sha256`, `signature.format`, `field`, `finish_reason` and `kv_fork_id`. Generic scalar type or range failures use `field`; non-object or wrong-container failures use `schema`; unknown or missing keys use `keys`.
+Failure names are `json`, `schema`, `keys`, `version`, `session_id`, `turn_index`, `hex`, `parent_receipt_sha256`, `parent_state_sha256`, `head`, `tokens_sha256`, `args_sha256`, `state_sha256`, `signature.format`, `field`, `finish_reason` and `kv_fork_id`. Generic scalar type or range failures use `field`; non-object or wrong-container failures use `schema`; unknown or missing keys use `keys`. The Zig verifier also reports `signature.value` when Ed25519 verification under `--pubkey` fails or the head turn is unsigned.
+
+```sh
+tensorfold-native session verify --chain FILE.json [--pubkey HEX]
+```
+
+The Zig verifier (`zig/src/core/agent_hibernate/session_chain.zig`, wired through `zig/src/core/agent_hibernate/root.zig`) runs the same R1–R10 checks and prints the same `file:`, `session:`, turn, `FAIL`, `checks:` and `RESULT:` lines with the same exit codes: 0 pass, 1 fail, 2 for an unreadable file or usage error. With `--pubkey HEX` it fails closed: the head turn (`turns[turns.len-1]`) must carry a non-null `signature` that verifies as Ed25519 over `tensorfold-session-receipt-v0\n` followed by the ASCII `receipt_sha256` under that 32-byte key, and every other non-null `signature` must verify too; a missing head signature fails `signature.value` with detail `signed head turn is required when a public key is given`, and any other verification failure is reported as `signature.value`. The summary line shows `(Ed25519 verified)` only when `--pubkey` was given, signatures were present and every check passed; otherwise it shows `(Ed25519 not verified)`. Without `--pubkey`, signatures are shape-checked only and an all-unsigned chain still passes. Container nesting deeper than 256 levels is refused as `FAIL document json` (`JSON nesting too deep`). The existing `--receipt` and `--tfsnap` verification behaviour is unchanged.
+
+## Emitter
+
+The host CLI (`tensorfold-native`, wired through `zig/src/cli/session_cmd.zig` and `zig/src/core/agent_hibernate/session_chain_emit.zig`) emits chains from the existing CPU dense-GGUF freeze and thaw paths:
+
+```sh
+tensorfold-native session freeze --model FILE.gguf (--prompt TEXT | --tokens CSV) --steps N \
+    --out FILE.tfsnap --chain FILE.json --session-id ID [--key FILE]
+tensorfold-native session thaw --model FILE.gguf --in FILE.tfsnap --steps M \
+    --out FILE.tfsnap --branch-id N [--extra-prompt TEXT | --extra-tokens CSV] \
+    --chain FILE.json [--session-id ID] [--key FILE]
+```
+
+Conventions the emitter pins:
+
+- `freeze --chain` starts turn 0 and refuses when the chain file already exists (no clobber); `--session-id` is required and must be 8 to 64 characters of `[A-Za-z0-9._-]`. `thaw --chain` appends the next turn, requires `--out` (the new saved branch snapshot that the turn names), refuses when the chain file does not exist, and inherits the chain's session id when `--session-id` is omitted (a mismatching id is refused).
+- `chain_version` and every turn `version` are `"0"`. `engine.version` is the repository release version (for example `"1.4.10"`), `engine.backend` is `"cpu"` and `engine.model` is the basename of the `--model` path with no directory or host information.
+- `state.kv_fork_id` is emitted as `null` on every emitted turn: freeze and thaw states have no `kvf_` fork id (the snapshot header carries only the numeric `branch_id`), and the format permits `null`. `state.descriptor`, `request.seed`, `request.temperature`, `response.tool_calls` and `notes` follow the host runner: greedy turns have `null` seed and temperature, seeded turns carry the runner's seed and temperature, and `notes` is `null`.
+- On a thaw turn `request.prompt_sha256` is the digest of the full input token sequence of that turn (the snapshot prompt tokens followed by any `--extra-*` tokens) and `request.tokens_in` is that sequence's length; a freeze turn uses the prompt digest and prompt length. `response.finish_reason` is `"length"` because the host runner takes exactly `--steps` forward steps with no EOS test, and `response.tool_calls` is `[]`.
+- `thaw --chain` first verifies the existing chain (R1-R10) and refuses unless the input snapshot's `state.state_sha256` equals the last turn's `state.state_sha256` (R6). The emitter then verifies its own canonical bytes before returning.
+- `--key FILE` signs every emitted turn with Ed25519 over the binary signing prefix above and self-verifies with that public key before writing; without `--key` every turn is unsigned (`signature: null`) and the stdout JSON carries `"chain_signed": false`.
+- Writes are atomic: a temporary file in the chain's directory plus rename, after verification. A refused emit or append leaves the chain file byte-identical. One appender per chain file is assumed; no multi-writer locking is provided. When `--chain` is given, freeze and thaw stdout JSON gains additive `chain_path`, `chain_head`, `chain_turn` and `chain_signed` keys.
 
 ## What stays out
 
-This v0 slice covers the format, the stdlib checker and host tests only. A Zig emitter, a `session verify` command and Ed25519 verification in the checker are follow-up work. Other chain or turn versions are refused rather than interpreted; a new version needs its own document and domain.
+HTTP routes (`/v1/sessions/{freeze,thaw,fork}`) stay receipt-less in v0, and `fork` and `control` do not emit chain turns; fork emission and multi-writer locking are follow-up work. Tool-call capture is out of scope (`tool_calls` is `[]`), and EOS-aware `finish_reason` values are follow-up. Ed25519 verification is performed only by the Zig verifier with `--pubkey`, which fails closed by requiring a valid head-turn signature and a valid signature on every other signed turn; the stdlib checker checks signature shape only. Other chain or turn versions are refused rather than interpreted; a new version needs its own document and domain.

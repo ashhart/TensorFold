@@ -227,6 +227,7 @@ pub const ThawOutput = struct {
     header: format.Header,
     file_sha256: [32]u8,
     prompt_hash: [32]u8,
+    input_hash: [32]u8,
     continuation_tokens: []u32,
     continuation_hash: [32]u8,
     tool_state_json: []u8,
@@ -312,11 +313,16 @@ pub fn runThaw(gpa: Allocator, io: std.Io, rt: *const LoadedRuntime, tfsnap_byte
     }
 
     const prompt_slice = thawed.tokens[0..@min(thawed.tokens.len, thawed.header.prompt_len)];
+    var input_tokens: std.ArrayList(u32) = .empty;
+    defer input_tokens.deinit(gpa);
+    try input_tokens.appendSlice(gpa, prompt_slice);
+    try input_tokens.appendSlice(gpa, opts.extra_tokens);
     return .{
         .gpa = gpa,
         .header = thawed.header,
         .file_sha256 = thawed.file_sha256,
         .prompt_hash = hashTokenIds(prompt_slice),
+        .input_hash = hashTokenIds(input_tokens.items),
         .continuation_tokens = cont,
         .continuation_hash = hashTokenIds(cont),
         .tool_state_json = try gpa.dupe(u8, thawed.tool_state_json),
