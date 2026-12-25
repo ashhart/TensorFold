@@ -11,6 +11,8 @@ pub const round_layer = @import("native_round_layer.zig");
 pub const round = @import("native_round.zig");
 pub const backend = @import("native_backend.zig");
 pub const rdma_moe = @import("rdma_moe.zig");
+pub const dspark_config = @import("native_dspark_config.zig");
+pub const dspark = @import("native_dspark.zig");
 
 test {
     const std = @import("std");

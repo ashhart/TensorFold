@@ -68,6 +68,7 @@ pub fn add(s: *Set, device: @import("metal").Device) !void {
     try s.raw("ling", "bf16_proj", ling.bf16_proj);
     try s.raw("ling", "csa_indexer", ling.csa_indexer);
     try s.raw("ling", "moe_fp8_nax", ling.moe_fp8_nax);
+    try s.raw("ling", "dspark", ling.dspark);
     try s.rawFrom("ling", "ling_kda", &.{ling.ling_kda}, try ling_rt.withKimiCommon(s.a, ling.ling_kda));
     if (s.units) {
         try s.raw("ling", "bf16_nax", ling.bf16_nax);

@@ -8,3 +8,4 @@ pub const mla_nax_proj = @embedFile("mla_nax_proj.metal");
 pub const csa_indexer = @embedFile("csa_indexer.metal");
 pub const moe_fp8_nax = @embedFile("moe_fp8_nax.metal");
 pub const ling_kda = @embedFile("kda.metal");
+pub const dspark = @embedFile("dspark.metal");
