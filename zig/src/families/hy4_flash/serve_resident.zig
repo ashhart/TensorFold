@@ -10,7 +10,7 @@ pub fn buffers(self: *Metal, list: *std.ArrayList(mtl.Buffer)) !void {
     try gather(dfly.Draft, &self.draft, list, self.gpa);
     try gather(target.Frame, &self.frame, list, self.gpa);
     try gather(dfly.Frame, &self.dframe, list, self.gpa);
-    for ([_]mtl.Buffer{ self.positions, self.writes, self.slide_keys, self.slide_counts, self.sparse_keys, self.sparse_counts, self.slide_ranges, self.sparse_ranges, self.tiles, self.scores, self.d_ids, self.d_tokens, self.d_positions, self.d_writes }) |b| try list.append(self.gpa, b);
+    for ([_]mtl.Buffer{ self.positions, self.writes, self.slide_writes, self.slide_keys, self.slide_counts, self.sparse_keys, self.sparse_counts, self.slide_ranges, self.sparse_ranges, self.tiles, self.scores, self.d_ids, self.d_tokens, self.d_positions, self.d_writes }) |b| try list.append(self.gpa, b);
     try list.appendSlice(self.gpa, self.d_keys);
     try list.appendSlice(self.gpa, self.d_counts);
     for (self.ix_tokens, self.ix_counts) |x, y| {
