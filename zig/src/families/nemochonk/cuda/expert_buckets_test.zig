@@ -46,9 +46,15 @@ fn check(c: *const Counts, stride: u32, st: *Stats) !void {
 /// Concentrated: every row routes to the same `hot` experts (hot <= topk).
 fn concentrated(rows: u32, topk: u32, experts: u32, hot: u32) Counts {
     var c = Counts{ .experts = experts };
-    for (0..rows) |r| {
-        for (0..topk) |k| c.add(@intCast((k + (if (hot > topk) r else 0)) % hot));
+    if (hot > topk) {
+        for (0..rows) |r| {
+            for (0..topk) |k| c.add(@intCast((k + r) % hot));
+        }
+        return c;
     }
+    // With hot <= topk the routing ignores the row, so each hot expert's count is rows times its share of topk.
+    for (0..topk) |k| c.buf[k % hot] += rows;
+    c.pairs = rows * topk;
     return c;
 }
 
@@ -82,6 +88,8 @@ test "bucket launch bounds cover adversarial and random routings" {
     var rows: u32 = 1;
     while (rows <= 2048) : (rows += 1) {
         var experts: u32 = 10;
+        // Concentrated on 10 experts depends only on rows, so build it once per rows instead of once per experts.
+        var conc = concentrated(rows, 10, 10, 10);
         while (experts <= 512) : (experts += 1) {
             // Even spread of rows * 10 pairs over `experts` experts, and concentrated on 10 experts.
             var c = Counts{ .experts = experts };
@@ -89,7 +97,10 @@ test "bucket launch bounds cover adversarial and random routings" {
             for (0..experts) |e| c.buf[e] = pairs / experts + @intFromBool(e < pairs % experts);
             c.pairs = pairs;
             try check(&c, strideFor(experts, pairs), &st);
-            if (experts >= 10) try check(&concentrated(rows, 10, experts, 10), strideFor(experts, pairs), &st);
+            if (experts >= 10) {
+                conc.experts = experts;
+                try check(&conc, strideFor(experts, pairs), &st);
+            }
         }
     }
     const adversarial = st.checked;
