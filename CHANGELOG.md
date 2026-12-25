@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Kimi K3 & GLM: add Metal `mem_device` replay fence for KDA/SSM transitions and fix GLM PDL KDA `__restrict__` aliasing (#11813).
+
 - **DeepSeek-V4.1 Metal:** add exact-rounded Ozaki-II EXL3 dense and shared projections across all row counts (#10907). Thanks to @EugeneClaw.
 
 - **Muse Glimmer:** add native `response_format` grammar wrapping and per-message logprob splitting (#11804).
