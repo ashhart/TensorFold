@@ -1,6 +1,7 @@
 //! GLM-5.4 (glm_loop) Metal module, metallib, parity check CLI, and test wiring.
 const std = @import("std");
 const embedded = @import("metal_targets.zig").embedded;
+const embeddedDual = @import("metal_targets.zig").embeddedDual;
 const lists = @import("metal_source_lists.zig");
 
 pub fn metallib(b: *std.Build, flags: []const []const u8) std.Build.LazyPath {
@@ -128,8 +129,17 @@ pub fn addDist(
     engine: *std.Build.Module,
     lanes: *std.Build.Module,
     engines: *std.Build.Module,
-    flags: []const []const u8,
+    base_flags: []const []const u8,
+    m4_flags: ?[]const []const u8,
+    shaders: bool,
+    no_shaders: std.Build.LazyPath,
 ) void {
     engines.addImport("glm_loop", module(b, target, .ReleaseFast, metal, engine, lanes));
-    engines.addImport("glm_loop_metallib", embedded(b, metallib(b, flags), "glm_loop.metallib"));
+    const mod = if (!shaders)
+        embedded(b, no_shaders, "glm_loop.metallib")
+    else if (m4_flags) |mf|
+        embeddedDual(b, metallib(b, base_flags), metallib(b, mf), "glm_loop.metallib", "glm_loop_metal4.metallib")
+    else
+        embedded(b, metallib(b, base_flags), "glm_loop.metallib");
+    engines.addImport("glm_loop_metallib", mod);
 }

@@ -383,10 +383,11 @@ pub fn build(b: *std.Build) void {
     }
     const tp_options = @import("zig/build/options.zig").tp(b);
     const metal_lib = b.option([]const u8, "metal-lib", "Library (.a or .so) exporting the ObjC/Metal C ABI for Linux arm64 Metal builds");
+    const metal_std_opt = b.option([]const u8, "metal-std", "Metal language version override (dev: host default; dist: Metal 4 tier)");
     test_step.dependOn(metal_build.determinismStep(b, optimize));
     switch (target.result.os.tag) {
-        .macos => metalTargets(b, target, optimize, draft_ids, build_options, test_step, null),
-        .linux => if (metal_lib != null) metalTargets(b, target, optimize, draft_ids, build_options, test_step, metal_lib) else {
+        .macos => metalTargets(b, target, optimize, draft_ids, build_options, test_step, null, metal_std_opt),
+        .linux => if (metal_lib != null) metalTargets(b, target, optimize, draft_ids, build_options, test_step, metal_lib, metal_std_opt) else {
             cuda_build.targets(b, target, optimize, draft_ids, build_options, cuda_options);
             @import("zig/build/exl3_quant.zig").cudaTargets(b, target, optimize, cuda_options.nvcc, null, cuda_options.sms);
         },
@@ -415,7 +416,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/qwen27_host.zig").tests(b, test_step, build_options_module);
     @import("zig/build/prefill_widths_metal.zig").tests(b, test_step);
     const xgrammar = grammar_build.option(b);
-    dist_build.targets(b, draft_ids, build_options, release_version, xgrammar);
+    dist_build.targets(b, draft_ids, build_options, release_version, xgrammar, metal_std_opt);
     @import("zig/build/standalone_dist.zig").targets(b, release_version);
     @import("zig/build/release_paths_step.zig").tests(b, test_step);
     @import("zig/build/sessions.zig").add(b, test_step);
