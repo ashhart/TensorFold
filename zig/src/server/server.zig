@@ -346,7 +346,7 @@ pub const Server = struct {
             .min_p = @floatCast(number(options.get("min_p")) orelse 0.0),
         };
     }
-    /// Additive penalties use configured defaults; repetition is request-only and defaults to identity.
+    /// Additive penalties use configured defaults; a sampled request inherits the served repetition default.
     pub fn resolvePenalties(srv: *Server, cx: *Cx, f: Value, instruct: bool) errors.Refused!api.Penalties {
         const options = try json.newObject(cx.a);
         const supplied = try fields.parseNumbers(cx, f);
@@ -354,7 +354,7 @@ pub const Server = struct {
         try merge(options, cx, supplied);
         const presence = number(options.get("presence_penalty")) orelse 0;
         const frequency = number(options.get("frequency_penalty")) orelse 0;
-        const repetition = try fields.repetitionFactor(cx, number(supplied.get("repetition_penalty")) orelse 1, srv.info.capability(.repetition_penalty), srv.backendName());
+        const repetition = try fields.repetitionFactor(cx, fields.repetitionAsked(supplied, .{ .object = options }, srv.info.capability(.repetition_penalty)), srv.info.capability(.repetition_penalty), srv.backendName());
         if (!srv.info.capability(.penalties) and (presence != 0 or frequency != 0)) return cx.fail(.request, "presence_penalty and frequency_penalty are not supported by backend '{s}': send 0 or leave them out", .{srv.backendName()});
         return .{ .presence = @floatCast(presence), .frequency = @floatCast(frequency), .repetition = repetition };
     }

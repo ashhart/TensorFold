@@ -140,8 +140,34 @@ fn nonIdentityRepetition(obj: json.Value) ?f64 {
 
 /// A checkpoint repetition factor is request-only, so name the ignored value for the operator.
 pub fn requestOnlyRepetitionNote(a: std.mem.Allocator, generation_config: ?[]const u8) !?[]const u8 {
+    return repetitionNote(a, generation_config, false);
+}
+
+/// generation_config.json's flat repetition_penalty as a sampled default on an engine that applies it, else null.
+pub fn servedRepetition(a: std.mem.Allocator, generation_config: ?[]const u8, supported: bool) !?f64 {
+    if (!supported or try greedyConfig(a, generation_config)) return null;
+    return nonIdentityRepetition((try parseConfig(a, generation_config)) orelse return null);
+}
+
+/// ``set`` plus a served ``repetition_penalty``; a null set stays null unless ``fresh`` asks for one.
+pub fn withRepetition(a: std.mem.Allocator, set: ?json.Value, factor: ?f64, fresh: bool) !?json.Value {
+    const f = factor orelse return set;
+    const out = if (set) |s| s.object else if (fresh) try json.newObject(a) else return null;
+    try out.put(a, "repetition_penalty", .{ .float = f });
+    return .{ .object = out };
+}
+
+/// Startup with or without --instruct-sampling; a served flat repetition factor needs no request-only note.
+pub fn startupServed(a: std.mem.Allocator, model_type: []const u8, generation_config: ?[]const u8, flags: Flags, penalties: bool, text: ?[]const u8, repetition: ?f64) !Startup {
+    const note = try repetitionNote(a, generation_config, repetition != null);
+    if (text) |t| return startupNoted(a, model_type, generation_config, flags, penalties, t, note);
+    return startupAutoNoted(a, model_type, generation_config, flags, penalties, note);
+}
+
+fn repetitionNote(a: std.mem.Allocator, generation_config: ?[]const u8, flat_served: bool) !?[]const u8 {
     const cfg = (try parseConfig(a, generation_config)) orelse return null;
-    const factor = nonIdentityRepetition(cfg) orelse blk: {
+    const flat = if (flat_served) null else nonIdentityRepetition(cfg);
+    const factor = flat orelse blk: {
         const ms = cfg.get("mode_sampling") orelse return null;
         if (ms != .object) return null;
         for ([_][]const u8{ "thinking", "standard" }) |k| if (ms.field(k)) |m| if (m == .object) {
@@ -162,7 +188,10 @@ fn joinedNote(a: std.mem.Allocator, first: ?[]const u8, second: ?[]const u8) !?[
 
 /// ``--instruct-sampling text`` at startup: the set and a note, or the problem that refuses the start.
 pub fn startup(a: std.mem.Allocator, model_type: []const u8, generation_config: ?[]const u8, flags: Flags, penalties: bool, text: []const u8) !Startup {
-    const repetition_note = try requestOnlyRepetitionNote(a, generation_config);
+    return startupNoted(a, model_type, generation_config, flags, penalties, text, try requestOnlyRepetitionNote(a, generation_config));
+}
+
+fn startupNoted(a: std.mem.Allocator, model_type: []const u8, generation_config: ?[]const u8, flags: Flags, penalties: bool, text: []const u8, repetition_note: ?[]const u8) !Startup {
     const cfg = try parseConfig(a, generation_config);
     if (cfg) |c| validateModeSampling(c) catch return .{ .problem = "generation_config.json has an invalid mode_sampling block" };
     if (try greedyConfig(a, generation_config))
@@ -192,7 +221,10 @@ pub fn startup(a: std.mem.Allocator, model_type: []const u8, generation_config: 
 
 /// Default startup without ``--instruct-sampling``: serves mode_sampling.standard when defined.
 pub fn startupAuto(a: std.mem.Allocator, model_type: []const u8, generation_config: ?[]const u8, flags: Flags, penalties: bool) !Startup {
-    const repetition_note = try requestOnlyRepetitionNote(a, generation_config);
+    return startupAutoNoted(a, model_type, generation_config, flags, penalties, try requestOnlyRepetitionNote(a, generation_config));
+}
+
+fn startupAutoNoted(a: std.mem.Allocator, model_type: []const u8, generation_config: ?[]const u8, flags: Flags, penalties: bool, repetition_note: ?[]const u8) !Startup {
     const cfg = try parseConfig(a, generation_config);
     const mode_std = hasModeStandard(cfg) catch return .{ .problem = "generation_config.json has an invalid mode_sampling block" };
     if (!mode_std or try greedyConfig(a, generation_config)) return .{ .note = repetition_note };
