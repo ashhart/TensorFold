@@ -19,8 +19,7 @@ const Blocks = extern struct { rows: u32, top: u32, experts: u32, shared: u32, h
 const plan = @import("metal_tfq6_plan.zig");
 const blockBytes = plan.blockBytes;
 const block_rows = plan.block_rows;
-/// TF_QWEN4_EXPERT_BLOCKS: 1 runs the block plan, bit-equal to the NAX kernels; unset or 0 keeps the default.
-/// Refused without tensor units: the default kernels there keep fp32 activations, which the int8 blocks do not match.
+/// TF_QWEN4_EXPERT_BLOCKS: 1 runs the NAX-equal int8 blocks; refused without tensor units, whose default is fp32.
 pub fn blocksEnabled(tensor_units: bool) !bool {
     const on = try @import("sys").environment.read(bool, "TF_QWEN4_EXPERT_BLOCKS", plan.blocks_default);
     if (on and !tensor_units) return refuseBlocks("this GPU has no tensor units (M5 or later)");
@@ -125,7 +124,7 @@ pub fn Experts(comptime M: type) type {
             const device = g.backend.device;
             const on = try blocksEnabled(device.tensorUnits());
             const tight_tiles = try schedule.enabled();
-            // One policy with tfp6Bytes: the block plan with its switch on or on Metal 4, plus its check with both on.
+            // One policy with tfp6Bytes: the block plan with its switch on or on Metal 4, its check with both on.
             const has_m4 = comptime @hasDecl(M, "Queue") and @hasDecl(M.Queue, "isMetal4");
             const m4_blocks = if (has_m4) g.backend.queue.isMetal4() and device.tensorUnits() else false;
             const use_blocks = on or m4_blocks;
