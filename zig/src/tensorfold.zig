@@ -252,6 +252,8 @@ pub const kv_prompts = @import("core/kv_prompts.zig");
 pub const loopback = @import("core/loopback.zig");
 
 pub const rope_freq = @import("rope_freq");
+/// GEGLU through the exact erf GELU in fp32 steps, and the hidden_act map families admit it by.
+pub const geglu_erf = @import("core/geglu_erf.zig");
 
 /// Entropy-coded MXFP4 and FP8 weights: the host coder, and the Metal kernels that decode them in registers.
 pub const entropy_weight = @import("core/entropy_weight.zig");
