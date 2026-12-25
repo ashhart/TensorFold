@@ -250,6 +250,7 @@ test {
     _ = checkpoint;
     _ = @import("checkpoint_prefetch.zig");
     _ = @import("checkpoint_direct.zig");
+    _ = @import("checkpoint_stream_test.zig");
     _ = @import("dfloat11.zig");
     _ = dfloat11_config;
     _ = @import("checkpoint_coded_test.zig");

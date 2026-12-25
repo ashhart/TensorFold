@@ -182,14 +182,17 @@ pub const Checkpoint = struct {
 
     /// The tensor a header names `name` (the full name), marked as used; null when no file holds it.
     pub fn stored(self: *Checkpoint, name: []const u8) !?Tensor {
-        for (self.files.items) |*f| if (try f.tensor(name)) |t| {
-            const key = f.names.getKey(name).?;
-            try self.used.put(self.gpa, key, {});
-            var out = t;
+        for (self.files.items) |*f| if (f.names.getEntry(name)) |kv| {
+            const key = kv.key_ptr.*;
             if (self.copies) |c| if (c.get(key)) |bytes| {
-                out.bytes = bytes;
+                try self.used.put(self.gpa, key, {});
+                const e = kv.value_ptr.*;
+                return .{ .dtype = e.dtype, .rank = e.rank, .shape = e.shape, .bytes = bytes };
             };
-            return out;
+            if (try f.tensor(name)) |t| {
+                try self.used.put(self.gpa, key, {});
+                return t;
+            }
         };
         return null;
     }
