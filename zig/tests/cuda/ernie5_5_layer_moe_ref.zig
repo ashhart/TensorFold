@@ -104,15 +104,14 @@ pub fn expertFill(e: usize, m: Mat, codes: []u8, scales: []u8) !void {
 }
 
 fn e2m1(q: u8) f64 {
-    const mag = [8]f64{ 0, 0.5, 1, 1.5, 2, 3, 4, 6 };
-    return if (q & 8 != 0) -mag[q & 7] else mag[q & 7];
+    return core.contract.quant.doubles.e2m1[q];
 }
 
 /// x dotted with a stored MXFP4 row (codes [k/2], scales [k/32]), in float64.
 fn mxDot(codes: []const u8, scales: []const u8, x: []const f64) f64 {
     var acc: f64 = 0;
     for (scales, 0..) |s, g| {
-        const sc = std.math.ldexp(@as(f64, 1), @as(i32, s) - 127);
+        const sc = core.contract.quant.doubles.ue8m0[s];
         for (codes[g * 16 ..][0..16], 0..) |b, j| {
             acc += sc * (e2m1(b & 15) * x[g * 32 + 2 * j] + e2m1(b >> 4) * x[g * 32 + 2 * j + 1]);
         }
