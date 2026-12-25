@@ -157,9 +157,9 @@ pub const Drafter = struct {
             .slots = slots,
             .ring_size = default_ring_size,
             .max_ctx_rows = max_ctx_rows,
-            // Meta INT4 assistant packed_quant_config.json: output_multiplier=1.0, no final logit softcapping.
-            .out_mult = if (c.quant == .fractional_q4) 1.0 else @floatCast(target_cfg.output_multiplier),
-            .softcap = if (c.quant == .fractional_q4) 0.0 else @floatCast(target_cfg.final_logit_softcapping),
+            // The assistant's own scale for every format, never the target's 0.196 and softcap 20.
+            .out_mult = c.out_mult,
+            .softcap = c.softcap,
             .fc = undefined,
             .hidden_norm = 0,
             .norm = 0,
