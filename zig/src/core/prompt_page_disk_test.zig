@@ -390,6 +390,24 @@ test "page disk: request memory pressure abandons pinned staging without any fil
     try t.expectEqual(@as(usize, 64), r.f.pool.available());
 }
 
+test "page disk: a flush of the store lets go of a cut that still waits for the write thread" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(t.io, ".", t.allocator);
+    defer t.allocator.free(root);
+    const r = try Rig.open(root, identity_base);
+    defer r.close();
+    for ([_]u32{ 0, 1 }) |retain| {
+        try r.keep(.of(&prompt_a), 8);
+        try r.keep(.of(&prompt_a), 16);
+        _ = try r.s.flush(retain);
+        try t.expectEqual(@as(usize, 0), r.tier.pending.items.len);
+        r.tier.flush(); // the next boundary reads no node that is gone
+        try t.expectEqual(@as(u64, 0), r.tier.worker.writes.load(.acquire));
+        try t.expectEqual(@as(usize, retain), r.s.tree.snaps);
+    }
+}
+
 test "page disk: a process restart reuses durable cuts and another checkpoint with the same shape stays cold" {
     var tmp = t.tmpDir(.{});
     defer tmp.cleanup();
