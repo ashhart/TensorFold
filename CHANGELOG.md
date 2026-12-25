@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Eliminate inter-simdgroup threadgroup-memory WAR race in NemoChonk Metal `nc_dsa_kv_ix_write` by splitting `part[8]` into disjoint `part_sum[4]` and `part_var[4]` (#11866)
+
 - Normalize JSON Schema union type arrays, combinators (`oneOf`/`anyOf`/`allOf`), and local `$ref` tool arguments across JSON and XML calls (#11857)
 
 - **Muse Glimmer (Metal)**: size EXL3 projection paths and prefill command-buffer seams by the Metal GPU's actual core count (fixes #11795) (#11848)
