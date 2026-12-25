@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Widen core lane concurrent slot ceiling to 64 across lanes, FlashNext CUDA, and DeepSeek-V4.1 Metal/draft paths (#11856)
+
 - tools, docs: add reproducible multi-turn agent trace benchmark and exactness receipt harness (#11908)
 
 - Add `.tfdelta` v1 content-addressed model delta packs and `tensorfold delta diff|apply|verify` updater with bit-exact SHA-256 verification (#11872)
