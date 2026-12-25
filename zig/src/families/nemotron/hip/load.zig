@@ -336,9 +336,10 @@ pub fn loadInto(
     var l: Loader = .{
         .a = arena.allocator(),
         .t = &tables,
-        .up = .{ .r = r, .buffers = &w.buffers, .gpa = gpa },
+        .up = hip.Upload.init(r, &w.buffers, gpa),
         .d = dims,
     };
+    defer l.up.deinit();
     w.blocks = try gpa.alloc(model.Block, c.layers);
     for (c.kinds[0..c.layers], 0..) |kind, i| {
         _ = arena.reset(.retain_capacity);
