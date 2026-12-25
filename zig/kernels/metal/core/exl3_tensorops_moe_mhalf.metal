@@ -153,3 +153,19 @@ TF_EXL3_TO_MOE_MHALF(tf_exl3_to_moe_h12_bm32t, 12u, 16, true)
 
 #undef TF_EXL3_TO_MOE_MHALF
 #endif
+
+// The 16-row tiles with the output kept in fp32, for a caller that sums its experts before rounding.
+#define TF_EXL3_TO_MOE_GEMM_F32(NAME, H)                                                                           \
+  [[kernel, max_total_threads_per_threadgroup(128)]] void NAME(                                                    \
+      const device TfExl3Expert* descriptors [[buffer(0)]], const device TfExl3ToMoeTile* tiles [[buffer(1)]],     \
+      const device uint* order [[buffer(2)]], device half* x_rot [[buffer(3)]], device float* y [[buffer(4)]],     \
+      constant TfExl3ToMoeGemmArgs& a [[buffer(5)]], uint sg [[simdgroup_index_in_threadgroup]],                   \
+      uint lane [[thread_index_in_simdgroup]], uint2 tg [[threadgroup_position_in_grid]]) {                        \
+    threadgroup TfExl3ToMoeSmem<16> smem;                                                                          \
+    tf_exl3_to_moe_gemm_impl<H, 16>(descriptors, tiles, order, x_rot, y, a, smem.wt, smem.red, sg, lane, tg);      \
+  }
+
+TF_EXL3_TO_MOE_GEMM_F32(tf_exl3_to_moe_h6_bm16_f32, 6u)
+TF_EXL3_TO_MOE_GEMM_F32(tf_exl3_to_moe_h8_bm16_f32, 8u)
+
+#undef TF_EXL3_TO_MOE_GEMM_F32
