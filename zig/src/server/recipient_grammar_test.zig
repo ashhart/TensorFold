@@ -190,10 +190,28 @@ test "recipient grammar: a raw prompt, an open answer, a budget and other famili
         try expectEqualStrings("{\"a\":\"<|eom|>\"}", got.shown.content.items);
         try expectEqualStrings("", got.shown.reasoning.items);
     }
-    // a required call's grammar is the tool's: its messages still end where the model ends them
-    var call = try send(a, .{}, true, " to=user<|message|>Hi.<|eot|>", 4096, ask ++ weather ++ ",\"tool_choice\":\"required\"}");
-    defer call.shown.deinit();
-    try expectEqual(@as(@FieldType(api.Structure, "holds"), .reply), call.structure.?.holds);
+    // where `<|eom|>` ends the reply no answer can follow a thought: the header and the value, or the value alone
+    const short = [_]struct { Text, []const u8, []const u8 }{
+        .{ .{ .eom_ends = true }, whole("", any_object), " to=user<|message|>{}<|eot|>" },
+        .{ .{ .eom_ends = true, .prompt = to_self.prompt }, "", "{}" },
+    };
+    for (short) |c| {
+        var got = try send(a, c[0], true, c[2], 4096, ask ++ object ++ "}");
+        defer got.shown.deinit();
+        try expectEqualStrings(c[1], got.structure.?.text);
+        try expectEqualStrings("{}", got.shown.content.items);
+    }
+    // a required call's grammar is the tool's: the model ends its messages, and a thought is offered if it can end
+    const rendered = "<|start|>assistant to=tfprobe_fn<|message|><atem:function_calls>\n<atem:invoke name=\"tfprobe_fn\">\n" ++
+        "<atem:parameter name=\"tfprobe_k\">v</atem:parameter>\n</atem:invoke>\n</atem:function_calls><|eot|><|start|>assistant";
+    for ([_]bool{ false, true }) |ends| {
+        var call = try send(a, .{ .prompt = rendered, .eom_ends = ends }, true, " to=user<|message|>Hi.<|eot|>", 4096, ask ++ weather ++ ",\"tool_choice\":\"required\"}");
+        defer call.shown.deinit();
+        const st = call.structure.?;
+        try expectEqual(@as(@FieldType(api.Structure, "holds"), .reply), st.holds);
+        try std.testing.expect(std.mem.indexOf(u8, st.text, " to=get_weather<|message|>") != null);
+        try expectEqual(ends, std.mem.indexOf(u8, st.text, " to=self<|message|>") == null);
+    }
 }
 
 test "recipient grammar: whole and streamed, the value is the content byte for byte and the thought is the reasoning" {
