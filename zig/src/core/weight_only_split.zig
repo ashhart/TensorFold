@@ -1,4 +1,4 @@
-//! The split launches: 1-8 rows a thread a (column, 64-group) partial; 9-128 rows a staged 64-row x 32-column tile.
+//! The split launches: 1-8 rows, a thread per (column, 64-group) partial; 9-128 rows, 64-row x 32-column tiles.
 const std = @import("std");
 const wo = @import("weight_only.zig");
 
@@ -61,7 +61,7 @@ pub fn tile(p: wo.Params, x: wo.Range, w: wo.Range) ?Tile {
     return .{ .meta = .{ .cpt = 0, .groups = @divExact(p.k, 64) }, .cols = (n + tile_cols - 1) / tile_cols, .rows = (rows + tile_rows - 1) / tile_rows };
 }
 
-/// The parts launch for tiled passes with few tiles over many groups, or null when the tile or split kernel takes it.
+/// The parts launch for passes with few tiles over many groups, or null when the tile or split kernel takes it.
 pub fn parts(p: wo.Params, x: wo.Range, w: wo.Range) ?Parts {
     const tiles = tile(p, x, w) orelse return null;
     const groups: usize = @intCast(@divExact(p.k, 64));

@@ -24,7 +24,7 @@ fn dropGroup(g: *G) !void {
     const planted = try Projection.Kernels.loadWithOptions(k.device, text, true, .{ .fast = k.fast_enabled, .wo = policy });
     k.deinit();
     k.* = planted;
-    std.mem.swap(M.Pipeline, &k.split.?.tile, &k.split_bad_groups.?.tile);
+    std.mem.swap(M.Pipeline, &k.wo_pipes[@backingInt(Projection.Kind.tile)].?, &k.split_bad_groups.?.tile);
 }
 pub fn main(init: std.process.Init) !void {
     const pool = M.objc.Pool.push();

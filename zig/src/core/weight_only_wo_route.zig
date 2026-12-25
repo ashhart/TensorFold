@@ -59,7 +59,7 @@ pub const Kind = enum {
     mlx4_gemm_sg,
     mlx4_gemm_sg32,
     mlx4_gemm_sg64,
-    /// TF_WO_SPLIT's kernels, launched by the adapter's encodeSplit from weight_only_split.zig's plans, ahead of `pick`.
+    /// TF_WO_SPLIT's kernels, launched by encodeSplit from weight_only_split.zig's plans, ahead of `pick`.
     split,
     tile,
     tile_parts,

@@ -1,4 +1,4 @@
-//! The scalar projection library's text: main's four sources, then only the opt-in sources the TF_WO_* policy asks for.
+//! The scalar projection library's text: main's four sources, then the opt-in sources the TF_WO_* policy asks for.
 const dir = "../../../kernels/metal/core/";
 
 /// The default library, byte for byte main's.

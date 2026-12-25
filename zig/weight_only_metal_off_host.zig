@@ -49,6 +49,8 @@ const M = struct {
     var live: usize = 0;
     var tensor = false;
     var selected: u64 = 0;
+    /// A pipeline this device cannot make.
+    var refuse: ?[]const u8 = null;
     fn event(kind: u8, a: u64, b: u64, c: u64) void {
         events[used] = .{ .kind = kind, .a = a, .b = b, .c = c };
         used += 1;
@@ -87,6 +89,7 @@ const M = struct {
         symbol: u64,
         pub fn init(_: Device, _: Library, name: []const u8, indirect: bool) !Pipeline {
             try t.expect(!indirect);
+            if (refuse) |v| if (std.mem.eql(u8, v, name)) return error.PipelineRefused;
             const symbol = std.hash.Wyhash.hash(0, name);
             event(3, symbol, 0, 0);
             live += 1;
@@ -265,5 +268,25 @@ test "small-row split: production launches each split kernel its plan names and 
         try t.expectEqual(std.hash.Wyhash.hash(0, c[3] ++ "_bad_groups"), M.selected);
     };
     controls.deinit();
+    try t.expectEqual(@as(usize, 0), M.live);
+}
+
+test "small-row split: one missing kernel turns the set off, and an oversized column stride is refused" {
+    const p: wo.Params = .{ .rows = 2, .n = 7, .k = 192, .format = .bf16, .group = 64, .scale_kind = .bf16 };
+    const v = try viewsFor(p);
+    M.used = 0;
+    M.refuse = "tf_weight_only_tile";
+    var partial = try Current.Kernels.loadWithOptions(.{}, "current source", false, .{ .wo = .{ .split = true } });
+    M.refuse = null;
+    try t.expect(partial.splitSet() == null);
+    try partial.encode(.{}, p, v[0], v[1], v[2], v[3], v[4]);
+    try t.expectEqual(std.hash.Wyhash.hash(0, "tf_weight_only_projection"), M.selected);
+    partial.deinit();
+    M.used = 0;
+    var full = try Current.Kernels.loadWithOptions(.{}, "current source", false, .{ .wo = .{ .split = true } });
+    try t.expect(try full.encodeColumns(.{}, p, v[0], v[1], v[2], v[3], v[4], 7));
+    for ([_]usize{ 6, 8, std.math.maxInt(c_int), std.math.maxInt(c_int) + 1, std.math.maxInt(usize) }) |stride|
+        try t.expectError(error.WeightOnlyShape, full.encodeColumns(.{}, p, v[0], v[1], v[2], v[3], v[4], stride));
+    full.deinit();
     try t.expectEqual(@as(usize, 0), M.live);
 }

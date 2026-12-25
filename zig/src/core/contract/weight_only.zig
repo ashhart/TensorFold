@@ -241,7 +241,7 @@ pub fn Case(comptime contract: type, comptime B: type) type {
             self.repetition = 0;
             self.stress = fill == .stress;
             self.fixture = try Fixture.init(self.arena.?.allocator(), .{ .rows = @intCast(shape.rows), .n = @intCast(shape.n), .k = @intCast(shape.k), .format = self.format, .group = self.group, .scale_kind = self.scale_kind }, fill, seed);
-            // A replacement compared bit for bit gets inputs whose fp32 sums round, so a changed summation order shows.
+            // A replacement compared bit for bit gets inputs whose fp32 sums round, so a changed order shows.
             if (comptime @hasDecl(B, "orderSensitive")) {
                 const sensitive = fill == .random and self.backend.orderSensitive();
                 if (sensitive) rounding(self.fixture, seed);

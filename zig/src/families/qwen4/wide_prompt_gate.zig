@@ -62,7 +62,7 @@ pub fn Gate(comptime G: type, comptime read: anytype, comptime dropGroup: fn (*G
             try out.state.append(s.mem, state);
             try out.logits.append(s.mem, logits);
         }
-        /// Reads `ids` from `start` in passes of `rows`, checking each 128-row seam, then decodes a few single rows.
+        /// Reads `ids` from `start` in `rows`-row passes, checking each 128-row seam, then decodes a few rows.
         fn prompt(s: *Self, ids: []const u32, start: usize, rows: usize, out: *Trace) !void {
             const slot = try s.e.lease();
             if (start > 0) try s.pass(slot, ids[0..start], true);
@@ -93,7 +93,7 @@ pub fn Gate(comptime G: type, comptime read: anytype, comptime dropGroup: fn (*G
             defer e.close() catch {};
             if (@import("prompt_rows.zig").rows(e) != rows) return error.Qwen4WidePromptWindow;
             const experts = if (e.gpu.tfp6) |*v| v else return error.Qwen4WidePromptExperts;
-            if ((e.gpu.projection.?.scalar.split != null) != switches.split or (experts.blocks != null) != switches.blocks) return error.Qwen4WidePromptSwitch;
+            if ((e.gpu.projection.?.scalar.splitSet() != null) != switches.split or (experts.blocks != null) != switches.blocks) return error.Qwen4WidePromptSwitch;
             if (fault == .tile) try dropGroup(&e.gpu);
             var s: Self = .{ .a = a, .mem = mem, .e = e };
             var out: Trace = .{};
