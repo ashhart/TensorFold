@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Normalize JSON Schema union type arrays, combinators (`oneOf`/`anyOf`/`allOf`), and local `$ref` tool arguments across JSON and XML calls (#11857)
+
 - **Muse Glimmer (Metal)**: size EXL3 projection paths and prefill command-buffer seams by the Metal GPU's actual core count (fixes #11795) (#11848)
 
 - **CI**: deduplicate host shard test targets, warm PR cache suites in shard A, and deduplicate file-input test runs (#11846)
