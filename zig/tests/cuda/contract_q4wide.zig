@@ -15,6 +15,7 @@ pub const Suite = struct {
     wide: Fp8,
     router: grouped.Router,
     cases: [2 * std.enums.values(fx.Fault).len]Case = undefined,
+    gdn: ?*@import("contract_qwen4_gdn_wide.zig").Set = null,
 
     pub fn create(gpu: checks.Gpu, stream: cuda.Stream, router_mod: cuda.Module, image: []const u8, kernels: *std.ArrayList(g.Kernel)) !*Suite {
         const a = gpu.gpa;
@@ -45,12 +46,14 @@ pub const Suite = struct {
                 i += 1;
             }
         }
+        self.gdn = try @import("contract_qwen4_gdn_wide.zig").Set.create(gpu, stream, try @import("contract_limits.zig").image("qwen4_prompt_state"), kernels);
         return self;
     }
 
     pub fn destroy(self: *Suite) void {
         const a = self.cases[0].rig.gpu.gpa;
         for (&self.cases) |*case| case.rig.deinit();
+        if (self.gdn) |x| x.destroy();
         self.wide.unload();
         self.old.unload();
         a.destroy(self);

@@ -11,11 +11,13 @@ pub fn Kernels(comptime C: type) type {
         const Self = @This();
         dense: C.Module,
         project: C.Function,
+        tiles: ?struct { wide: C.Function, narrow: C.Function, tiny: C.Function },
         single: [single_kinds.len]C.Function,
         scalar: C.Function,
         experts: C.Module,
         fp8: if (@hasDecl(C, "experts")) C.experts.Fp8Experts else void = undefined,
         gdn: Gdn,
+        wide_gdn: ?@import("cuda_gdn_wide.zig").Kernels(C) = null,
 
         pub fn load(g: anytype) !Self {
             if (g.c.quant.mode != .fp8_block or g.safetensors_moe == null) return error.Qwen4PromptFormat;
@@ -37,8 +39,20 @@ pub fn Kernels(comptime C: type) type {
             errdefer dense.unload();
             const project = try dense.function("tf_q4wide_dense");
             if (try project.occupancy(256, 0) == 0) return error.Qwen4PromptResources;
+            const gb10 = try ctx.attribute(.compute_capability_major) == 12 and
+                try ctx.attribute(.compute_capability_minor) == 1;
+            const tiles: @FieldType(Self, "tiles") = if (gb10) .{
+                .wide = try dense.function("tf_q4wide_bf16_64"),
+                .narrow = try dense.function("tf_q4wide_bf16_32"),
+                .tiny = try dense.function("tf_q4wide_bf16_tiny"),
+            } else null;
+            if (tiles) |f| {
+                if (try f.wide.occupancy(256, 0) == 0 or try f.narrow.occupancy(128, 0) == 0 or
+                    try f.tiny.occupancy(128, 0) == 0) return error.Qwen4PromptResources;
+            }
             var gdn = try Gdn.loadPrompt(driver, images.qwen4_prompt_state);
             errdefer gdn.module.unload();
+            const wide_gdn = try @import("cuda_gdn_wide.zig").Kernels(C).load(ctx, &gdn.module);
             var experts = try C.Module.load(driver, images.q4wide_fp8);
             errdefer experts.unload();
             var fp = moe.kernels.fp8g;
@@ -49,7 +63,7 @@ pub fn Kernels(comptime C: type) type {
                 fp.fns[1][@backingInt(epi)] = f;
                 fp.resident[1][@backingInt(epi)] = active * sms;
             }
-            return .{ .dense = dense, .project = project, .single = single, .scalar = projection.fns[0], .experts = experts, .fp8 = fp, .gdn = gdn };
+            return .{ .dense = dense, .project = project, .tiles = tiles, .single = single, .scalar = projection.fns[0], .experts = experts, .fp8 = fp, .gdn = gdn, .wide_gdn = wide_gdn };
         }
 
         pub fn unload(k: *Self) void {
@@ -103,6 +117,24 @@ pub fn Kernels(comptime C: type) type {
                 }, backend.stream, &args);
             }
             args.add(@as(c_int, @intCast(y.width)));
+            // Only complete BF16 tiles can use the unmasked vector reads.
+            if (k.tiles) |f| {
+                if (p.format == .bf16 and p.group == 64 and @rem(p.k, 64) == 0) {
+                    if (n == 1 or n == 4) return C.launch.launch(f.tiny, .{
+                        .grid = .{ .x = 1, .y = @intCast((x.rows + 3) / 4) },
+                        .block = .{ .x = 128 },
+                    }, backend.stream, &args);
+                    const height: usize = if (n == 32) 64 else 128;
+                    if (x.rows % height == 0 and (n == 32 or n % 64 == 0) and
+                        (input.address | weight.address) & 15 == 0)
+                    {
+                        return C.launch.launch(if (n == 32) f.narrow else f.wide, .{
+                            .grid = .{ .x = @intCast(@max(1, n / 64)), .y = @intCast(x.rows / height) },
+                            .block = .{ .x = if (n == 32) 128 else 256 },
+                        }, backend.stream, &args);
+                    }
+                }
+            }
             try C.launch.launch(k.project, .{
                 .grid = .{ .x = @intCast((n + 31) / 32), .y = @intCast((x.rows + 127) / 128) },
                 .block = .{ .x = 256 },
