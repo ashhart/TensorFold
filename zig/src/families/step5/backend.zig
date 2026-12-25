@@ -489,9 +489,7 @@ fn gib(bytes: u64) f64 {
     return @as(f64, @floatFromInt(bytes)) / (1 << 30);
 }
 
-fn logit(word: u16) f32 {
-    return @bitCast(@as(u32, word) << 16);
-}
+const logit = @import("bf16_round").value;
 
 fn argmax(l: []const u16) usize {
     var best: usize = 0;

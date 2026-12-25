@@ -58,9 +58,7 @@ fn qlinearAt(ck: *ckpt.Checkpoint, cfg: *const config_mod.Config, path: []const 
     return .{ .w = w, .s = s, .b = b, .rows = rows, .k = k, .kw = kw, .spec = spec };
 }
 
-fn bf16ToF32(bits: u16) f32 {
-    return @bitCast(@as(u32, bits) << 16);
-}
+const bf16ToF32 = @import("bf16_round").value;
 
 /// f32 bits to bf16 bits, round-half-even: the cast MLX's bf16 store does. Infinities and NaNs keep their top half.
 fn f32ToBf16(bits: u32) u16 {

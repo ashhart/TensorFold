@@ -3,9 +3,7 @@ const std = @import("std");
 pub const rope_table = @import("dflash2_rope.zig");
 const topk_ = @import("core").bf16_topk;
 
-pub fn f(x: u16) f32 {
-    return @bitCast(@as(u32, x) << 16);
-}
+pub const f = @import("bf16_round").value;
 /// Round to nearest even, as __float2bfloat16_rn (NaN kept quiet).
 pub fn bf(x: f32) u16 {
     const u: u32 = @bitCast(x);

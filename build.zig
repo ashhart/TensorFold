@@ -556,6 +556,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/cpu_contract.zig").steps(b, test_step);
     @import("zig/build/seal_kv_tcq_host.zig").wire(b, test_step);
     @import("zig/build/tier_residency_host.zig").wire(b, optimize, test_step);
+    @import("zig/build/fluid_mixers_host.zig").tests(b, test_step);
     @import("zig/build/bf16_round.zig").wire(b, test_step);
     @import("zig/build/kv_compress_lossless_host.zig").wire(b);
     @import("zig/build/tfq3_format.zig").wire(b, test_step);
@@ -568,7 +569,6 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/inflight_prefix_host.zig").steps(b, test_step);
     @import("zig/build/draft_tree_budget_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/formal_rollback_verify_host.zig").steps(b, selected_optimize orelse .debug, test_step);
-    @import("zig/build/fluid_mixers_host.zig").tests(b, test_step);
     @import("zig/build/host_ci.zig").steps(b);
     @import("zig/build/shared_filtered_tests.zig").wire(b);
     @import("zig/build/test_reads.zig").wire(b); // tests declare the files they read

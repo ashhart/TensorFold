@@ -81,9 +81,7 @@ pub fn checkGlobal(global: f32) Error!void {
     if (!std.math.isFinite(global) or global == 0) return error.W4a16Global;
 }
 
-fn bf16Value(h: u16) f32 {
-    return @bitCast(@as(u32, h) << 16);
-}
+const bf16Value = @import("bf16_round").value;
 
 /// fp32 to bf16 bits, nearest with ties to even (__float2bfloat16_rn on every non-NaN value).
 pub fn bf16Bits(v: f32) u16 {

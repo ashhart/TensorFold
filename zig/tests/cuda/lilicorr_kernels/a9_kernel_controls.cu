@@ -226,7 +226,7 @@ static void control_tail() {
 
     // first device run of this control REDd on them - the real kernel (and its sibling
 
-    // tf_lilicorr_factor, and the head's Zig reference at cuda_lilicorr_head.zig:380)
+    // tf_lilicorr_factor, and the head's Zig reference at cuda_lilicorr_head.zig:361)
 
     // outputs silu. The cell was cured to these silu goldens in the same leg; the RED
 

@@ -4,9 +4,7 @@ const bf16_round = @import("bf16_round");
 
 pub const group = 64;
 
-pub fn f32of(b: u16) f32 {
-    return @bitCast(@as(u32, b) << 16);
-}
+pub const f32of = bf16_round.value;
 
 /// The nearest bf16, ties to even; NaN stays NaN.
 pub const bf16of = bf16_round.bits;
