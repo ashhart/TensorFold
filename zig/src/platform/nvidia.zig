@@ -33,8 +33,7 @@ const Total = *const fn (*usize, c_int) callconv(.c) c_int;
 const Attribute = *const fn (*c_int, c_int, c_int) callconv(.c) c_int;
 const Uuid = *const fn (*[16]u8, c_int) callconv(.c) c_int;
 
-/// The caller owns devices. Null allows the command-line fallback. An empty
-/// list is authoritative: do not rediscover GPUs hidden from CUDA via NVML.
+/// Caller owns devices; null allows CLI fallback, while an empty slice is authoritative (never rediscover via NVML).
 pub fn discover(a: std.mem.Allocator) ?Inventory {
     if (comptime builtin.os.tag != .linux or !builtin.link_libc) return null;
     var lib = Lib.open("libcuda.so.1") catch return null;
@@ -78,8 +77,7 @@ const Driver = *const fn ([*]u8, c_uint) callconv(.c) c_int;
 const ByUuid = *const fn ([*:0]const u8, *Handle) callconv(.c) c_int;
 const Info = *const fn (Handle, *Memory) callconv(.c) c_int;
 
-/// NVML reports the installed driver release, unlike cuDriverGetVersion.
-/// Match by UUID, never by ordinal: CUDA_VISIBLE_DEVICES can reorder devices.
+/// Enrich with NVML driver release and memory via UUID, never ordinal (CUDA_VISIBLE_DEVICES may reorder devices).
 fn enrich(result: *Inventory, cuda: *Lib, get: Get) void {
     var lib = Lib.open("libnvidia-ml.so.1") catch return;
     defer lib.close();
@@ -90,7 +88,7 @@ fn enrich(result: *Inventory, cuda: *Lib, get: Get) void {
     if (lib.lookup(Driver, "nvmlSystemGetDriverVersion")) |version| {
         if (version(&result.release, result.release.len) != 0) result.release[0] = 0;
     }
-    const uuid = cuda.lookup(Uuid, "cuDeviceGetUuid_v2") orelse return;
+    const uuid = cuda.lookup(Uuid, "cuDeviceGetUuid_v2") orelse cuda.lookup(Uuid, "cuDeviceGetUuid") orelse return;
     const lookup = lib.lookup(ByUuid, "nvmlDeviceGetHandleByUUID") orelse return;
     const memory = lib.lookup(Info, "nvmlDeviceGetMemoryInfo") orelse return;
     for (result.devices, 0..) |*gpu, i| {
@@ -109,6 +107,12 @@ fn enrich(result: *Inventory, cuda: *Lib, get: Get) void {
     }
 }
 
+/// Whether `visible` matches the process's CUDA_VISIBLE_DEVICES that cuInit reads.
+pub fn matchesProcessVisibility(visible: ?[]const u8) bool {
+    const proc: ?[]const u8 = if (comptime builtin.os.tag == .linux and builtin.link_libc) @import("sys.zig").getenv("CUDA_VISIBLE_DEVICES") else null;
+    return if (visible) |v| (if (proc) |p| std.mem.eql(u8, v, p) else false) else proc == null;
+}
+
 test "NVIDIA inventory: optional driver and management libraries" {
     const inv = discover(std.testing.allocator) orelse return;
     defer std.testing.allocator.free(inv.devices);
@@ -116,6 +120,12 @@ test "NVIDIA inventory: optional driver and management libraries" {
         try std.testing.expect(gpu.name().len != 0);
         if (gpu.unified) try std.testing.expect(gpu.total == null and gpu.free == null);
     }
+}
+
+test "process visibility check matches current CUDA_VISIBLE_DEVICES" {
+    const current: ?[]const u8 = if (comptime builtin.os.tag == .linux and builtin.link_libc) @import("sys.zig").getenv("CUDA_VISIBLE_DEVICES") else null;
+    try std.testing.expect(matchesProcessVisibility(current));
+    try std.testing.expect(!matchesProcessVisibility("__tensorfold_mismatch_sentinel__"));
 }
 
 fn formatUuid(raw: [16]u8, buf: *[41]u8) [:0]const u8 {

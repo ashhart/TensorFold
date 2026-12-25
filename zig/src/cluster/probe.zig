@@ -275,7 +275,7 @@ pub const LinuxTexts = struct {
     mount: []const u8 = "/",
 };
 
-/// A Linux host's inventory; gpu_limit is 0 without a reported dedicated memory size, for gpu_limit_gb (a GB10 left 0 is refused).
+/// Linux host inventory; gpu_limit is 0 without dedicated VRAM, for gpu_limit_gb (a GB10 left 0 is refused).
 pub fn inventoryLinux(t: LinuxTexts) node.Inventory {
     const mem = meminfo(t.meminfo);
     const gpu = t.local_gpu orelse nvidiaSmi(t.nvidia);

@@ -4,6 +4,7 @@ const builtin = @import("builtin");
 const checks = @import("doctor_checks.zig");
 pub const parsers = @import("doctor_parsers.zig");
 const grammar_probe = @import("doctor_grammar.zig");
+const nvidia_probe = @import("doctor_nvidia.zig");
 pub const apfs = @import("doctor_apfs.zig");
 const Allocator = std.mem.Allocator;
 pub const MacCapacity = apfs.MacCapacity;
@@ -215,52 +216,29 @@ fn probeLocalGpu(a: Allocator, io: std.Io, env: ?*const std.process.Environ.Map,
     const cuda_vis: ?[]const u8 = if (env) |m| m.get("CUDA_VISIBLE_DEVICES") else null;
     const cuda_dev_raw: ?[]const u8 = if (env) |m| m.get("TF_CUDA_DEVICE") else null;
     const cuda_sel = parseCudaDeviceEnv(cuda_dev_raw);
-    if (@import("sys").nvidia.discover(a)) |inv| {
-        defer a.free(inv.devices);
-        g.cuda_init_error = inv.init_error;
-        if (inv.devices.len > 0) {
-            g.cuda_driver_api = inv.api;
-            g.nvidia_gpu_count = @intCast(inv.devices.len);
-            g.nvidia_driver_version = a.dupe(u8, inv.driver()) catch "";
-            const ordinal: u32 = switch (cuda_sel) {
-                .default => 0,
-                .index => |idx| idx,
-                .invalid => {
-                    g.nvidia_selection_error = .invalid_value;
-                    return g;
-                },
+    switch (nvidia_probe.probe(a, &g, cuda_vis, env != null, cuda_sel)) {
+        .found => return g,
+        .empty => {},
+        .fallback => if (runProbeCmd(a, io, &.{ "nvidia-smi", "--query-gpu=index,uuid,name,memory.total,memory.free,driver_version", "--format=csv,noheader,nounits" })) |smi| {
+            const cuda_uuid: ?[]const u8 = switch (cuda_sel) {
+                .default => probeCudaDeviceUuid(a, 0),
+                .index => |idx| probeCudaDeviceUuid(a, idx),
+                .invalid => null,
             };
-            if (ordinal >= inv.devices.len) {
-                g.nvidia_selection_error = .out_of_range;
-                g.nvidia_requested_device = ordinal;
+            const parsed = parseNvidiaSmi(smi, cuda_vis, cuda_dev_raw, cuda_uuid);
+            if (parsed.nvidia_smi_found) {
+                g.nvidia_smi_found = true;
+                g.nvidia_gpu_name = parsed.nvidia_gpu_name;
+                g.nvidia_gpu_count = parsed.nvidia_gpu_count;
+                g.nvidia_vram_mib = parsed.nvidia_vram_mib;
+                g.nvidia_vram_free_mib = parsed.nvidia_vram_free_mib;
+                g.nvidia_unified_memory = parsed.nvidia_unified_memory;
+                g.nvidia_selection_error = parsed.nvidia_selection_error;
+                g.nvidia_requested_device = parsed.nvidia_requested_device;
+                g.nvidia_driver_version = parsed.nvidia_driver_version;
                 return g;
             }
-            const gpu = &inv.devices[ordinal];
-            g.nvidia_gpu_name = a.dupe(u8, gpu.name()) catch "";
-            g.nvidia_unified_memory = gpu.unified;
-            g.nvidia_vram_mib = (gpu.total orelse 0) >> 20;
-            if (gpu.free) |free| g.nvidia_vram_free_mib = free >> 20;
-            return g;
-        }
-    } else if (runProbeCmd(a, io, &.{ "nvidia-smi", "--query-gpu=index,uuid,name,memory.total,memory.free,driver_version", "--format=csv,noheader,nounits" })) |smi| {
-        const cuda_uuid: ?[]const u8 = switch (cuda_sel) {
-            .default => probeCudaDeviceUuid(a, 0),
-            .index => |idx| probeCudaDeviceUuid(a, idx),
-            .invalid => null,
-        };
-        const parsed = parseNvidiaSmi(smi, cuda_vis, cuda_dev_raw, cuda_uuid);
-        if (parsed.nvidia_smi_found) {
-            g.nvidia_smi_found = true;
-            g.nvidia_gpu_name = parsed.nvidia_gpu_name;
-            g.nvidia_gpu_count = parsed.nvidia_gpu_count;
-            g.nvidia_vram_mib = parsed.nvidia_vram_mib;
-            g.nvidia_vram_free_mib = parsed.nvidia_vram_free_mib;
-            g.nvidia_unified_memory = parsed.nvidia_unified_memory;
-            g.nvidia_selection_error = parsed.nvidia_selection_error;
-            g.nvidia_requested_device = parsed.nvidia_requested_device;
-            g.nvidia_driver_version = parsed.nvidia_driver_version;
-            return g;
-        }
+        },
     }
     if (os == .linux) {
         const hip_paths = [_][]const u8{ "/opt/rocm/lib/libamdhip64.so", "/usr/lib/x86_64-linux-gnu/libamdhip64.so", "/usr/lib64/libamdhip64.so" };
@@ -469,7 +447,7 @@ fn probePortAvailable(io: std.Io, port: u16) ?bool {
 /// Resolves the active doctor backend from OS and probed GPU state.
 pub fn resolveBackend(os: checks.OsKind, gpu: checks.GpuInfo) checks.BackendKind {
     if (os == .macos and gpu.metal_device_detected == true and gpu.arch_arm64 == true) return .metal;
-    if (gpu.nvidia_smi_found or gpu.cuda_driver_api != null) return .cuda;
+    if (gpu.nvidia_smi_found or gpu.cuda_driver_api != null or (gpu.cuda_init_error != null and !gpu.rocm_hip_found)) return .cuda;
     if (gpu.rocm_hip_found) return .rocm;
     if (gpu.vulkan_available) return .vulkan;
     return .none;
