@@ -161,3 +161,161 @@ test "mailbox sum: rank 0's value starts the fold, so a lone negative zero keeps
     reference.reduce(&want, &.{ &neg, &neg, &neg }, .f32, .sum);
     try std.testing.expectEqualSlices(u8, &want, &got);
 }
+
+fn f32Word(x: f32) [4]u8 {
+    var out: [4]u8 = undefined;
+    std.mem.writeInt(u32, &out, @bitCast(x), .little);
+    return out;
+}
+
+fn bfWord(h: u16) [2]u8 {
+    var out: [2]u8 = undefined;
+    std.mem.writeInt(u16, &out, h, .little);
+    return out;
+}
+
+fn readF32(buf: []const u8) f32 {
+    return @bitCast(std.mem.readInt(u32, buf[0..4], .little));
+}
+
+fn readU16(buf: []const u8) u16 {
+    return std.mem.readInt(u16, buf[0..2], .little);
+}
+
+fn rmsNorm(x: []const f32, out: []f32) void {
+    @setFloatMode(.strict);
+    var sum: f32 = 0;
+    for (x) |v| sum += v * v;
+    const inv: f32 = 1.0 / @sqrt(sum / @as(f32, @floatFromInt(x.len)));
+    for (x, 0..) |v, i| out[i] = v * inv;
+}
+
+test "tp contract C1: a column split repeats no sum, a row split sums the rank partials in rank order" {
+    @setFloatMode(.strict);
+    const x = [_]f32{ 1.0e7, 0.1, -1.0e7, 0.7 };
+    var serial: f32 = 0;
+    for (x) |v| serial += v;
+    try std.testing.expectEqual(@as(u32, 0x3f333333), @as(u32, @bitCast(serial)));
+    var partials = [_][4]u8{ f32Word(0), f32Word(0) };
+    for (0..2) |r| {
+        var acc: f32 = 0;
+        for (x[2 * r ..][0..2]) |v| acc += v;
+        partials[r] = f32Word(acc);
+    }
+    var views: [2][]const u8 = .{ &partials[0], &partials[1] };
+    var sum: [4]u8 = undefined;
+    reference.reduce(&sum, &views, .f32, .sum);
+    try std.testing.expectEqual(@as(u32, 0x3f800000), std.mem.readInt(u32, &sum, .little));
+    try std.testing.expect(!std.mem.eql(u8, &partials[0], &sum));
+    var column: f32 = 0;
+    for (x) |v| column += v;
+    try std.testing.expectEqual(@as(u32, 0x3f333333), @as(u32, @bitCast(column)));
+}
+
+test "tp contract C2: prompt bf16 partial transport is a named exception; decode f32 partials keep the bit" {
+    @setFloatMode(.strict);
+    const tiny: f32 = @bitCast(@as(u32, 0x3ca01000));
+    const f32_inputs = [_][4]u8{ f32Word(1.5), f32Word(tiny) };
+    var f32_views: [2][]const u8 = undefined;
+    for (&f32_inputs, 0..) |*input, r| f32_views[r] = input;
+    var sum: [4]u8 = undefined;
+    reference.reduce(&sum, &f32_views, .f32, .sum);
+    try std.testing.expectEqual(@as(u32, 0x3fc28040), std.mem.readInt(u32, &sum, .little));
+    const f32_out = reference.f32ToBf16(readF32(&sum));
+    try std.testing.expectEqual(@as(u16, 0x3fc3), f32_out);
+    const bf_inputs = [_][2]u8{ bfWord(reference.f32ToBf16(1.5)), bfWord(reference.f32ToBf16(tiny)) };
+    var bf_views: [2][]const u8 = undefined;
+    for (&bf_inputs, 0..) |*input, r| bf_views[r] = input;
+    var bf_out: [2]u8 = undefined;
+    reference.reduce(&bf_out, &bf_views, .bf16, .sum);
+    try std.testing.expectEqual(@as(u16, 0x3fc2), readU16(&bf_out));
+    try std.testing.expect(!std.mem.eql(u8, std.mem.asBytes(&f32_out), std.mem.asBytes(&bf_out)));
+}
+
+test "tp contract C3: f32 partials sum rank 0 first in one chain, and swapping two ranks changes the bits" {
+    @setFloatMode(.strict);
+    const inputs = [_][4]u8{ f32Word(16777216.0), f32Word(1.0), f32Word(-16777216.0) };
+    var views: [3][]const u8 = undefined;
+    for (&inputs, 0..) |*input, r| views[r] = input;
+    var got: [4]u8 = undefined;
+    reference.reduce(&got, &views, .f32, .sum);
+    try std.testing.expectEqual(@as(u32, 0x00000000), std.mem.readInt(u32, &got, .little));
+    std.mem.swap([]const u8, &views[1], &views[2]);
+    reference.reduce(&got, &views, .f32, .sum);
+    try std.testing.expectEqual(@as(u32, 0x3f800000), std.mem.readInt(u32, &got, .little));
+}
+
+test "tp contract C4: one shared scale multiplies the rank-order sum, not each rank's partial" {
+    @setFloatMode(.strict);
+    const scale: f32 = 3.0;
+    const inputs = [_][4]u8{ f32Word(1.0e7), f32Word(-1.0e7), f32Word(0.1), f32Word(0.7) };
+    var views: [4][]const u8 = undefined;
+    for (&inputs, 0..) |*input, r| views[r] = input;
+    var sum: [4]u8 = undefined;
+    reference.reduce(&sum, &views, .f32, .sum);
+    const once = f32Word(readF32(&sum) * scale);
+    try std.testing.expectEqual(@as(u32, 0x4019999a), std.mem.readInt(u32, &once, .little));
+    var per_rank: [4]u8 = f32Word(0.0);
+    for (views) |input| {
+        var scaled = f32Word(readF32(input) * scale);
+        reference.accumulate(&per_rank, &scaled, .f32, .sum);
+    }
+    try std.testing.expectEqual(@as(u32, 0x40199999), std.mem.readInt(u32, &per_rank, .little));
+    try std.testing.expect(!std.mem.eql(u8, &once, &per_rank));
+}
+
+test "tp contract C5: bf16 near-tie rounds once after the rank-order sum, not after each add" {
+    const inputs = [_][2]u8{ bfWord(0x3f80), bfWord(0x3b80), bfWord(0x3b80), bfWord(0x3b80) };
+    var views: [4][]const u8 = undefined;
+    for (&inputs, 0..) |*input, r| views[r] = input;
+    var got: [2]u8 = undefined;
+    reference.reduce(&got, &views, .bf16, .sum);
+    try std.testing.expectEqual(@as(u16, 0x3f82), readU16(&got));
+    var per_rank = inputs[0];
+    for (views[1..]) |input| reference.accumulate(&per_rank, input, .bf16, .sum);
+    try std.testing.expectEqual(@as(u16, 0x3f80), readU16(&per_rank));
+    try std.testing.expect(!std.mem.eql(u8, &got, &per_rank));
+}
+
+test "tp contract C6: replicated norm and residual add compute the same bits on every rank, never reduced" {
+    @setFloatMode(.strict);
+    const x = [_]f32{ 1.0, 2.0, 3.0, 4.0 };
+    const delta: f32 = 0.5;
+    var rank_a: [4]f32 = undefined;
+    var rank_b: [4]f32 = undefined;
+    for (x, 0..) |v, i| {
+        rank_a[i] = v + delta;
+        rank_b[i] = v + delta;
+    }
+    try std.testing.expectEqualSlices(u8, std.mem.sliceAsBytes(&rank_a), std.mem.sliceAsBytes(&rank_b));
+    try std.testing.expectEqual(@as(u32, 0x3fc00000), @as(u32, @bitCast(rank_a[0])));
+    var norm_a: [4]f32 = undefined;
+    var norm_b: [4]f32 = undefined;
+    rmsNorm(&x, &norm_a);
+    rmsNorm(&x, &norm_b);
+    try std.testing.expectEqualSlices(u8, std.mem.sliceAsBytes(&norm_a), std.mem.sliceAsBytes(&norm_b));
+    for (0..4) |i| {
+        const wrong = rank_a[i] + rank_b[i];
+        try std.testing.expect(!std.mem.eql(u8, std.mem.asBytes(&wrong), std.mem.asBytes(&rank_a[i])));
+        const wrong_norm = norm_a[i] + norm_b[i];
+        try std.testing.expect(!std.mem.eql(u8, std.mem.asBytes(&wrong_norm), std.mem.asBytes(&norm_a[i])));
+    }
+}
+
+test "tp contract C1/C2: lm_head is a vocab column split, so the rank slices join without a sum" {
+    @setFloatMode(.strict);
+    const h = [_]f32{ 1.0, 0.5, -0.25 };
+    const w = [_][3]f32{ .{ 1.5, 2.0, 4.0 }, .{ -1.0, 0.25, 2.0 } };
+    var logits: [2]f32 = undefined;
+    for (w, 0..) |row, j| {
+        var acc: f32 = 0;
+        for (h, 0..) |v, i| acc += v * row[i];
+        logits[j] = acc;
+    }
+    try std.testing.expectEqual(@as(u32, 0x3fc00000), @as(u32, @bitCast(logits[0])));
+    try std.testing.expectEqual(@as(u32, 0xbfb00000), @as(u32, @bitCast(logits[1])));
+    try std.testing.expect(logits[0] > logits[1]);
+    const wrong = logits[0] + logits[1];
+    try std.testing.expectEqual(@as(u32, 0x3e000000), @as(u32, @bitCast(wrong)));
+    try std.testing.expect(!std.mem.eql(u8, std.mem.asBytes(&wrong), std.mem.asBytes(&logits[0])));
+}
