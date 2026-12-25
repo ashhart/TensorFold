@@ -113,7 +113,8 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
         return null;
     }
     const q27_yarn_ok = q27_eng.isSenseNova(o.model_type) or q27_eng.ownsQwen27(a, io, o.model_type, o.dir);
-    if (o.prompt_int8 or (o.rope_yarn != null and !q27_yarn_ok)) {
+    const ling_yarn_ok = std.mem.eql(u8, o.model_type, "bailing_hybrid") or std.mem.eql(u8, o.model_type, "bailing_moe_v3_vl");
+    if (o.prompt_int8 or (o.rope_yarn != null and !q27_yarn_ok and !ling_yarn_ok)) {
         problem.* = if (o.prompt_int8) prompt_int8_refusal else "--rope-yarn: the Metal engine has no YaRN rope; serve without --rope-yarn";
         return null;
     }
@@ -139,6 +140,7 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
     }
     if (!o.myelin_day0) if (route) |r| switch (r) {
         .kimi => return openOrDay0(a, gpa, io, o, problem, try @import("kimi_metal.zig").open(a, gpa, io, o, problem)),
+        .ling => return openOrDay0(a, gpa, io, o, problem, try @import("ling_metal.zig").open(a, gpa, io, o, problem)),
         .nemochonk => return openOrDay0(a, gpa, io, o, problem, try @import("nemochonk_metal.zig").open(a, gpa, io, o, problem)),
         .muse_glimmer => return openOrDay0(a, gpa, io, o, problem, try @import("muse_glimmer_metal.zig").open(a, gpa, io, o, problem)),
         .glm_loop => return openOrDay0(a, gpa, io, o, problem, try @import("glm_loop_metal.zig").open(a, gpa, io, o, problem)),
