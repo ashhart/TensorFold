@@ -274,6 +274,29 @@ test "cluster_cmd: live loopback TCP peer handshake persists authenticated coord
     try std.testing.expect(!(try cluster_state_store.load(a, io, closed_path, &probe_state)));
 }
 
+test "cli.dispatch: delta gets its words and both streams, and its exit code comes back" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var env: std.process.Environ.Map = .init(a);
+    const Case = struct { code: u8, words: []const []const u8, out: []const u8 = "", err: []const u8 = "" };
+    const cases = [_]Case{
+        .{ .code = 0, .words = &.{ "delta", "--help" }, .out = "usage: tensorfold delta diff OLD NEW" },
+        .{ .code = 2, .words = &.{"delta"}, .err = "diff or apply comes first" },
+        .{ .code = 1, .words = &.{ "delta", "apply", "no such folder", "p", "-o", "new" }, .err = "there is no folder no such folder" },
+        .{ .code = 1, .words = &.{ "delta", "diff", "no such folder", "new", "-o", "p", "--json" }, .out = "{\"ok\":false,\"code\":\"FileNotFound\"" },
+    };
+    for (cases) |case| {
+        var out: std.Io.Writer.Allocating = .init(a);
+        var err_w: std.Io.Writer.Allocating = .init(a);
+        try std.testing.expectEqual(case.code, try cli.dispatch(a, std.testing.allocator, std.testing.io, &out.writer, &err_w.writer, &env, case.words));
+        for ([_][]const u8{ out.written(), err_w.written() }, [_][]const u8{ case.out, case.err }) |text, want| {
+            try std.testing.expectEqual(want.len == 0, text.len == 0);
+            try std.testing.expect(std.mem.indexOf(u8, text, want) != null);
+        }
+    }
+}
+
 test "doctor_env.memoryOverridesFromPairs parses CUDA, HIP, and reserve caps canonically" {
     const pairs = [_][2][]const u8{
         .{ "TENSORFOLD_CUDA_MEMORY_LIMIT_GB", "24" },

@@ -25,6 +25,7 @@ test {
     _ = @import("pull_tfq5_test.zig");
     _ = @import("rm.zig");
     _ = @import("rm_test.zig");
+    _ = @import("delta_test.zig");
     _ = @import("tfq3.zig");
     _ = @import("tfq3_encode.zig");
     _ = @import("tfq3_test.zig");
