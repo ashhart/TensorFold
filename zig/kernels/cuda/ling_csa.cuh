@@ -30,7 +30,8 @@ extern "C" __global__ void __launch_bounds__(128)
                             const int* __restrict__ pos_dev, __nv_bfloat16* __restrict__ raw_k,
                             __nv_bfloat16* __restrict__ raw_g, __nv_bfloat16* __restrict__ k_cache, int rows,
                             int max_blocks, int ratio, int rope_base, int k_norm_layernorm, int weighted_pooling,
-                            float k_norm_eps) {
+                            float k_norm_eps, const int* __restrict__ pos3, int frame_end, int mrope_delta,
+                            int hw_n) {
   using namespace ling_csa;
   __shared__ float sh_sum[4];
   __shared__ float sh_rot[64];
@@ -104,8 +105,13 @@ extern "C" __global__ void __launch_bounds__(128)
         const int pi = d >> 1;
         const float x0 = sh_rot[2 * pi];
         const float x1 = sh_rot[2 * pi + 1];
+        const int axis = (hw_n > 0 && hw_n <= 32) ? (pi < hw_n ? ((pi & 1) == 0 ? 1 : 2) : 0) : 0;
+        const int64_t seq_p = (int64_t)blk * ratio;
+        const int64_t rp = (pos3 != nullptr && seq_p < frame_end)
+                               ? ((int64_t)pos3[seq_p * 3 + axis] + rope_base)
+                               : (seq_p + (int64_t)mrope_delta + rope_base);
         float s, c;
-        sincosf(__fmul_rn(inv_freq[pi], (float)((int64_t)blk * ratio + rope_base)), &s, &c);
+        sincosf(__fmul_rn(inv_freq[pi], (float)rp), &s, &c);
         out_val = ((d & 1) == 0) ? __float2bfloat16_rn(__fsub_rn(__fmul_rn(x0, c), __fmul_rn(x1, s)))
                                  : __float2bfloat16_rn(__fadd_rn(__fmul_rn(x1, c), __fmul_rn(x0, s)));
       }

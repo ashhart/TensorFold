@@ -4,6 +4,8 @@
 
 #include "ling_pattn.cuh"
 #include "ling_csa.cuh"
+#include "ling_dspark.cuh"
+#include "ling_vision.cuh"
 
 namespace ling_glue {
 __device__ __forceinline__ float bf(__nv_bfloat16 x) { return __bfloat162float(x); }
