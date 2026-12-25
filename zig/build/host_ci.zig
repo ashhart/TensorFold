@@ -143,6 +143,7 @@ const linux_fast = [_][]const u8{
     "test-fitq2-host",
     "test-qwen4-metal-fitq-host",
     "test-tokenizer-host",
+    "test-dist-metal-std-host",
     "test-workspace-draft-host",
     "test-suffix-drafter-host",
     "test-espa-expert-stream-host",
@@ -448,6 +449,7 @@ const macos_fast = [_][]const u8{
     "test-muse-glimmer-q4k-host",
     "test-qwen4-metal-fitq-host",
     "test-tokenizer-host",
+    "test-dist-metal-std-host",
     "test-espa-expert-stream-host",
 };
 

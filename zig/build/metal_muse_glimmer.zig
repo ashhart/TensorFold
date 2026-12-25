@@ -1,6 +1,7 @@
 //! Muse Glimmer 1.5 Metal module, metallib, parity check, and test wiring.
 const std = @import("std");
 const embedded = @import("metal_targets.zig").embedded;
+const embeddedDual = @import("metal_targets.zig").embeddedDual;
 const lists = @import("metal_source_lists.zig");
 
 pub fn metallib(b: *std.Build, flags: []const []const u8) std.Build.LazyPath {
@@ -127,8 +128,17 @@ pub fn addDist(
     engine: *std.Build.Module,
     lanes: *std.Build.Module,
     engines: *std.Build.Module,
-    flags: []const []const u8,
+    base_flags: []const []const u8,
+    m4_flags: ?[]const []const u8,
+    shaders: bool,
+    no_shaders: std.Build.LazyPath,
 ) void {
     engines.addImport("muse_glimmer", module(b, target, .fast, metal, engine, lanes));
-    engines.addImport("muse_glimmer_metallib", embedded(b, metallib(b, flags), "muse_glimmer.metallib"));
+    const mod = if (!shaders)
+        embedded(b, no_shaders, "muse_glimmer.metallib")
+    else if (m4_flags) |mf|
+        embeddedDual(b, metallib(b, base_flags), metallib(b, mf), "muse_glimmer.metallib", "muse_glimmer_metal4.metallib")
+    else
+        embedded(b, metallib(b, base_flags), "muse_glimmer.metallib");
+    engines.addImport("muse_glimmer_metallib", mod);
 }
