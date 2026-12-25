@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- qwen4(metal): run attention output gate in 128-row slices (#11734).
+
 - fix(gguf): enforce CPU sliding window attention and require Qwen3 q_norm/k_norm (#11725).
 
 - perf(metal): lossless entropy-coded MXFP4 and FP8 weight decode kernel (#11735).
