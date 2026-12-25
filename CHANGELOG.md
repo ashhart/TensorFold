@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Muse Glimmer CUDA Drafter Parity:** Fixed post-norm residual reduction width to match exact 512-thread target reduction so drafted and plain decode agree bit-for-bit (#11758).
+
 - **FlashNext**: Split Linux pack peak test ceilings by CPU architecture (`x86_64` vs `aarch64`) (#11870).
 
 - tools, docs: add local zero-phone-home first-10-min agent readiness self-check (#11910)
