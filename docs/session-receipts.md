@@ -105,6 +105,28 @@ tensorfold-native session verify --chain FILE.json [--pubkey HEX]
 
 The Zig verifier (`zig/src/core/agent_hibernate/session_chain.zig`, wired through `zig/src/core/agent_hibernate/root.zig`) runs the same R1–R10 checks and prints the same `file:`, `session:`, turn, `FAIL`, `checks:` and `RESULT:` lines with the same exit codes: 0 pass, 1 fail, 2 for an unreadable file or usage error. With `--pubkey HEX` it fails closed: the head turn (`turns[turns.len-1]`) must carry a non-null `signature` that verifies as Ed25519 over `tensorfold-session-receipt-v0\n` followed by the ASCII `receipt_sha256` under that 32-byte key, and every other non-null `signature` must verify too; a missing head signature fails `signature.value` with detail `signed head turn is required when a public key is given`, and any other verification failure is reported as `signature.value`. The summary line shows `(Ed25519 verified)` only when `--pubkey` was given, signatures were present and every check passed; otherwise it shows `(Ed25519 not verified)`. Without `--pubkey`, signatures are shape-checked only and an all-unsigned chain still passes. Container nesting deeper than 256 levels is refused as `FAIL document json` (`JSON nesting too deep`). The existing `--receipt` and `--tfsnap` verification behaviour is unchanged.
 
+## Emitter
+
+The host CLI (`tensorfold-native`, wired through `zig/src/cli/session_cmd.zig` and `zig/src/core/agent_hibernate/session_chain_emit.zig`) emits chains from the existing CPU dense-GGUF freeze and thaw paths:
+
+```sh
+tensorfold-native session freeze --model FILE.gguf (--prompt TEXT | --tokens CSV) --steps N \
+    --out FILE.tfsnap --chain FILE.json --session-id ID [--key FILE]
+tensorfold-native session thaw --model FILE.gguf --in FILE.tfsnap --steps M \
+    --out FILE.tfsnap --branch-id N [--extra-prompt TEXT | --extra-tokens CSV] \
+    --chain FILE.json [--session-id ID] [--key FILE]
+```
+
+Conventions the emitter pins:
+
+- `freeze --chain` starts turn 0 and refuses when the chain file already exists (no clobber); `--session-id` is required and must be 8 to 64 characters of `[A-Za-z0-9._-]`. `thaw --chain` appends the next turn, requires `--out` (the new saved branch snapshot that the turn names), refuses when the chain file does not exist, and inherits the chain's session id when `--session-id` is omitted (a mismatching id is refused).
+- `chain_version` and every turn `version` are `"0"`. `engine.version` is the repository release version (for example `"1.4.10"`), `engine.backend` is `"cpu"` and `engine.model` is the basename of the `--model` path with no directory or host information.
+- `state.kv_fork_id` is emitted as `null` on every emitted turn: freeze and thaw states have no `kvf_` fork id (the snapshot header carries only the numeric `branch_id`), and the format permits `null`. `state.descriptor`, `request.seed`, `request.temperature`, `response.tool_calls` and `notes` follow the host runner: greedy turns have `null` seed and temperature, seeded turns carry the runner's seed and temperature, and `notes` is `null`.
+- On a thaw turn `request.prompt_sha256` is the digest of the full input token sequence of that turn (the snapshot prompt tokens followed by any `--extra-*` tokens) and `request.tokens_in` is that sequence's length; a freeze turn uses the prompt digest and prompt length. `response.finish_reason` is `"length"` because the host runner takes exactly `--steps` forward steps with no EOS test, and `response.tool_calls` is `[]`.
+- `thaw --chain` first verifies the existing chain (R1-R10) and refuses unless the input snapshot's `state.state_sha256` equals the last turn's `state.state_sha256` (R6). The emitter then verifies its own canonical bytes before returning.
+- `--key FILE` signs every emitted turn with Ed25519 over the binary signing prefix above and self-verifies with that public key before writing; without `--key` every turn is unsigned (`signature: null`) and the stdout JSON carries `"chain_signed": false`.
+- Writes are atomic: a temporary file in the chain's directory plus rename, after verification. A refused emit or append leaves the chain file byte-identical. One appender per chain file is assumed; no multi-writer locking is provided. When `--chain` is given, freeze and thaw stdout JSON gains additive `chain_path`, `chain_head`, `chain_turn` and `chain_signed` keys.
+
 ## What stays out
 
-This slice covers the format, the stdlib checker, the Zig verifier and host tests. The Zig emitter that writes chains from `session freeze/thaw/fork` is follow-up work. Ed25519 verification is performed only by the Zig verifier with `--pubkey`, which fails closed by requiring a valid head-turn signature and a valid signature on every other signed turn; the stdlib checker checks signature shape only. Other chain or turn versions are refused rather than interpreted; a new version needs its own document and domain.
+HTTP routes (`/v1/sessions/{freeze,thaw,fork}`) stay receipt-less in v0, and `fork` and `control` do not emit chain turns; fork emission and multi-writer locking are follow-up work. Tool-call capture is out of scope (`tool_calls` is `[]`), and EOS-aware `finish_reason` values are follow-up. Ed25519 verification is performed only by the Zig verifier with `--pubkey`, which fails closed by requiring a valid head-turn signature and a valid signature on every other signed turn; the stdlib checker checks signature shape only. Other chain or turn versions are refused rather than interpreted; a new version needs its own document and domain.
