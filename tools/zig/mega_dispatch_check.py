@@ -221,11 +221,16 @@ def problems(root, program=None, sources=None):
         bodies = [function(text, f) for f in w.functions]
         out += [f"{w.path}: no function {f}" for f, b in zip(w.functions, bodies) if not b]
         body, at = "\n".join(bodies), 0
-        for stops, call in w.calls:
+        for idx, (stops, call) in enumerate(w.calls):
             found = body.find(call, at)
             if found < 0:
                 out.append(f"{where}: {'+'.join(stops)} expects `{call}` next, and it is {'earlier' if call in body else 'gone'}")
                 break
+            if idx + 1 < len(w.calls):
+                next_stops, next_call = w.calls[idx + 1]
+                if next_stops != stops and next_call != call and body.find(next_call, at, found) >= 0:
+                    out.append(f"{where}: {'+'.join(next_stops)} `{next_call}` appears before {'+'.join(stops)} `{call}`")
+                    break
             at = found + len(call)
     return out
 

@@ -66,6 +66,17 @@ class MegaDispatchCheckTest(unittest.TestCase):
         found = self.problems(sources={path: self.sources[path].replace("fn runGdp(", "fn runGdpOld(")})
         self.assertIn(f"{path}: no function runGdp", found)
 
+    def test_swapped_calls_are_noticed_even_with_duplicate_fallback_branch(self):
+        path = check.QWEN + "gpu_routed.zig"
+        text = self.sources[path]
+        w = next(w for w in check.WALKS if w.path == path)
+        spots = list(self.spots(w))
+        for k in (1, 2):
+            (i, a), (j, b) = spots[k], spots[k + 1]
+            moved = text[:i] + b + text[i + len(a):j] + a + text[j + len(b):]
+            found = self.problems(sources={path: moved})
+            self.assertTrue(any("appears before" in m for m in found), found)
+
 
 if __name__ == "__main__":
     unittest.main()
