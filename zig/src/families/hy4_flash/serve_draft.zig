@@ -24,7 +24,7 @@ pub fn run(self: *Metal, c: *Cache, anchor_row: u32, bonus: u32, depth: u32) !vo
     const wr = self.d_writes.slice(i32, w);
     for (0..w) |i| {
         const at = p + @as(u32, @intCast(i));
-        pos3[i * 3 ..][0..3].* = @splat(@intCast(at));
+        pos3[i * 3 ..][0..3].* = c.position(at);
         wr[i] = @intCast(at);
     }
     // each block's keys: past 2,048 the anchor's recalled list in its target layer, then the draft's own rows
