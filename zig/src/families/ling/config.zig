@@ -2,6 +2,7 @@
 const std = @import("std");
 const route = @import("route.zig");
 const config_vl = @import("config_vl.zig");
+const quant_cfg = @import("config_quant.zig");
 
 /// Backbone plus MTP layers the per-layer tables hold (Ling-3.1-flash: 72 + 1).
 pub const max_layers = 80;
@@ -47,6 +48,18 @@ pub const Config = struct {
     rope_dim: u32, // qk_rope_head_dim: the modeling's rotary embedding takes it whole (partial factor 1)
     rope_style: RopeStyle,
     group: u32, // layer_group_size: MLA on each group's last layer and on the tail past the last full group
+    has_layer_kinds: bool = false, // Ling-3.3: explicit per-layer kind array in layer_group_size (1=KDA, 0=MLA)
+    layer_kinds: [max_layers]Kind = @splat(.kda),
+    max_position_embeddings: u32 = 262144,
+    mrope_section: [3]u32 = .{ 8, 12, 12 },
+    index_compress_ratio: u32 = 0, // Ling-3.3 CSA indexer (4 -> 4-token blocks); 0/1 = disabled
+    index_topk: u32 = 0, // total selected tokens (2048 -> 512 blocks of 4)
+    index_n_heads: u32 = 0, // 32
+    index_head_dim: u32 = 0, // 128
+    index_k_norm_eps: f32 = 1e-6,
+    index_k_norm_layernorm: bool = true,
+    index_weighted_pooling: bool = false,
+    indexer_rope_interleave: bool = true,
     dense_layers: u32, // first_k_dense_replace
     dense_inter: u32,
     kda_heads: u32,
@@ -78,15 +91,26 @@ pub const Config = struct {
     bos: ?u32,
     quant: Quant,
     codebook: ?Codebook = null, // an EXL3 pack's declared codebook, which each marker must match; null: markers decide
-    plain_text: [8192]u8, // modules_to_not_convert (FP8) or ignore / exclude_modules (ModelOpt), packed
+    plain_text: [16384]u8, // modules_to_not_convert (FP8) or ignore / exclude_modules (ModelOpt), packed
     plain_ends: [512]u16, // plain_ends[i] ends entry i
     plain_n: u32,
 
     /// Layer i's mixer: the modeling's schedule for the backbone; the MTP layers are MLA (mtp_use_kda false).
     pub fn kind(c: *const Config, i: u32) Kind {
         if (i >= c.layers) return .mla;
+        if (c.has_layer_kinds) return c.layer_kinds[i];
         const full = c.layers / c.group * c.group;
         return if ((i + 1) % c.group == 0 or i >= full) .mla else .kda;
+    }
+
+    /// True when MLA layers use Ling-3.3 compressed sparse attention (BailingCSAIndexer + w_kc/w_vc).
+    pub fn hasCsaIndexer(c: *const Config) bool {
+        return c.index_compress_ratio > 1;
+    }
+
+    /// Number of complete compressed blocks kept per query row by BailingCSAIndexer.
+    pub fn indexBudget(c: *const Config) u32 {
+        return if (c.index_compress_ratio > 1) c.index_topk / c.index_compress_ratio else 0;
     }
 
     /// Layer i has routed experts (the MTP layers always do); the first dense_layers run a dense MLP.
@@ -126,7 +150,7 @@ pub const Config = struct {
         return c.plain_text[lo..c.plain_ends[i]];
     }
 
-    /// A linear module the exception list leaves in bf16: named whole, ended after a dot, or matched by a `*` glob.
+    /// A linear module left in bf16: named whole, parent prefix, ended after a dot, or matched by a `*` glob.
     pub fn unconverted(c: *const Config, module: []const u8) bool {
         for (0..c.plain_n) |i| {
             const p = c.plain(@intCast(i));
@@ -135,6 +159,7 @@ pub const Config = struct {
                 continue;
             }
             if (std.mem.eql(u8, module, p)) return true;
+            if (module.len > p.len and std.mem.startsWith(u8, module, p) and module[p.len] == '.') return true;
             if (module.len > p.len and std.mem.endsWith(u8, module, p) and module[module.len - p.len - 1] == '.') return true;
         }
         return false;
@@ -243,103 +268,6 @@ fn limits(o: std.json.ObjectMap, key: []const u8, layers: u32, out: *[max_layers
     }
 }
 
-/// An exception list's names, packed into the config (modules left in bf16).
-fn exceptions(v: ?std.json.Value, c: *Config, why: *Why) !void {
-    const list = v orelse return;
-    if (list != .array) return;
-    var at: usize = if (c.plain_n == 0) 0 else c.plain_ends[c.plain_n - 1];
-    for (list.array.items) |m| {
-        if (m != .string or c.plain_n == c.plain_ends.len or at + m.string.len > c.plain_text.len) {
-            why.set("the quantization's exception list holds more than the loader keeps", .{});
-            return error.Quant;
-        }
-        @memcpy(c.plain_text[at..][0..m.string.len], m.string);
-        at += m.string.len;
-        c.plain_ends[c.plain_n] = @intCast(at);
-        c.plain_n += 1;
-    }
-}
-
-fn fp8Block(q: std.json.ObjectMap, c: *Config, why: *Why) !void {
-    const block = q.get("weight_block_size");
-    const b128 = block != null and block.? == .array and block.?.array.items.len == 2 and
-        block.?.array.items[0] == .integer and block.?.array.items[0].integer == 128 and
-        block.?.array.items[1] == .integer and block.?.array.items[1].integer == 128;
-    if (!b128 or !std.mem.eql(u8, text(q, "fmt") orelse "e4m3", "e4m3") or
-        !std.mem.eql(u8, text(q, "activation_scheme") orelse "dynamic", "dynamic"))
-    {
-        why.set("quantization fp8: the loader reads FP8 e4m3 in 128x128 blocks with dynamic activations", .{});
-        return error.Quant;
-    }
-    c.quant = .fp8_block128;
-    try exceptions(q.get("modules_to_not_convert"), c, why);
-}
-
-fn isInt(v: std.json.Value, want: i64) bool {
-    return v == .integer and v.integer == want;
-}
-
-fn groups16(why: *Why) error{Quant} {
-    why.set("ModelOpt NVFP4 with weights other than 4-bit in groups of 16", .{});
-    return error.Quant;
-}
-
-/// ModelOpt NVFP4 from config.json's quantization_config or hf_quant_config.json's "quantization" block.
-fn modelopt(q: std.json.ObjectMap, c: *Config, why: *Why) !void {
-    const algo = text(q, "quant_algo") orelse "";
-    if (!std.ascii.eqlIgnoreCase(algo, "NVFP4")) {
-        why.set("ModelOpt {s}: the loader reads ModelOpt NVFP4 (e2m1 in groups of 16)", .{if (algo.len > 0) algo else "without quant_algo"});
-        return error.Quant;
-    }
-    if (q.get("group_size")) |v| if (!isInt(v, 16)) return groups16(why);
-    if (q.get("config_groups")) |g| if (g == .object) {
-        var it = g.object.iterator();
-        while (it.next()) |e| {
-            const w = if (e.value_ptr.* == .object) e.value_ptr.object.get("weights") else null;
-            if (w == null or w.? != .object) return groups16(why);
-            const bits = w.?.object.get("num_bits") orelse return groups16(why);
-            const size = w.?.object.get("group_size") orelse return groups16(why);
-            if (!isInt(bits, 4) or !isInt(size, 16)) return groups16(why);
-        }
-    };
-    c.quant = .nvfp4;
-    inline for (.{ "ignore", "exclude_modules", "modules_to_not_convert" }) |key| try exceptions(q.get(key), c, why);
-}
-
-fn quantization(o: std.json.ObjectMap, fallback: ?std.json.ObjectMap, c: *Config, why: *Why) !void {
-    c.quant = .bf16;
-    c.codebook = null;
-    c.plain_n = 0;
-    const qv = o.get("quantization_config") orelse (if (fallback) |f| f.get("quantization_config") else null) orelse return;
-    if (qv == .null) return;
-    if (qv != .object) {
-        why.set("quantization_config is not an object", .{});
-        return error.Quant;
-    }
-    const q = qv.object;
-    const method = text(q, "quant_method") orelse "";
-    if (std.mem.eql(u8, method, "fp8")) return fp8Block(q, c, why);
-    if (std.ascii.eqlIgnoreCase(method, "modelopt")) return modelopt(q, c, why);
-    if (std.ascii.eqlIgnoreCase(method, "exl3")) return exl3(q, c, why);
-    why.set("quantization {s}: the loader reads bf16, FP8 128x128 blocks, ModelOpt NVFP4 or EXL3", .{if (method.len > 0) method else "without quant_method"});
-    return error.Quant;
-}
-
-/// EXL3 packs: a quantized linear holds `.trellis` (bits in its shape); loader distinguishes by tensors.
-fn exl3(q: std.json.ObjectMap, c: *Config, why: *Why) !void {
-    if (text(q, "codebook")) |book| {
-        const books = [_]struct { []const u8, Codebook }{ .{ "mul1", .mul1 }, .{ "mcg", .mcg }, .{ "3inst", .inst3 } };
-        for (books) |x| (if (std.mem.eql(u8, book, x[0])) {
-            c.codebook = x[1];
-        });
-        if (c.codebook == null) {
-            why.set("EXL3 codebook {s}: the shared EXL3 kernels take mul1, mcg or 3inst", .{book});
-            return error.Exl3;
-        }
-    }
-    c.quant = .exl3;
-}
-
 fn tokens(o: std.json.ObjectMap, c: *Config, why: *Why) !void {
     c.eos_n = 0;
     const v = try get(o, "eos_token_id", why);
@@ -382,7 +310,7 @@ pub fn parseWith(gpa: std.mem.Allocator, json: []const u8, hf_quant: ?[]const u8
         why.set("hf_quant_config.json has no quantization block", .{});
         return error.Quant;
     }
-    try modelopt(q.?.object, &c, why);
+    try quant_cfg.modelopt(q.?.object, &c, why);
     return c;
 }
 
@@ -423,7 +351,27 @@ fn parseConfig(gpa: std.mem.Allocator, json: []const u8, why: *Why) !Config {
     c.layers = try int(o, "num_hidden_layers", why);
     c.vocab = try int(o, "vocab_size", why);
     c.eps = try finiteF32(o, "rms_norm_eps", true, why);
-    c.group = try int(o, "layer_group_size", why);
+    c.max_position_embeddings = if (o.get("max_position_embeddings")) |_| try int(o, "max_position_embeddings", why) else 262144;
+    c.mrope_section = .{ 8, 12, 12 };
+    const lgs = try get(o, "layer_group_size", why);
+    if (lgs == .array) {
+        if (lgs.array.items.len != c.layers or c.layers > max_layers) {
+            why.set("layer_group_size array length {d} does not match {d} layers", .{ lgs.array.items.len, c.layers });
+            return error.BadConfig;
+        }
+        c.has_layer_kinds = true;
+        c.group = 1;
+        for (lgs.array.items, 0..) |item, idx| {
+            if (item != .integer or (item.integer != 0 and item.integer != 1)) {
+                why.set("layer_group_size[{d}] must be 0 (MLA) or 1 (KDA)", .{idx});
+                return error.BadConfig;
+            }
+            c.layer_kinds[idx] = if (item.integer == 0) .mla else .kda;
+        }
+    } else {
+        c.has_layer_kinds = false;
+        c.group = try int(o, "layer_group_size", why);
+    }
     c.dense_layers = try int(o, "first_k_dense_replace", why);
     c.dense_inter = try int(o, "intermediate_size", why);
     c.mtp_given = o.get("num_nextn_predict_layers") != null;
@@ -435,6 +383,36 @@ fn parseConfig(gpa: std.mem.Allocator, json: []const u8, why: *Why) !Config {
     if (c.layers > max_layers or c.mtp > max_layers - c.layers) {
         why.set("{d} layers and {d} MTP layers: the loader holds {d}", .{ c.layers, c.mtp, max_layers });
         return error.TooManyLayers;
+    }
+    if (try flag(o, "use_attention_residual", false, why) or try flag(o, "use_power_adaptive_activation", false, why) or try flag(o, "use_latent_moe", false, why)) {
+        why.set("use_attention_residual / use_power_adaptive_activation / use_latent_moe: unsupported variant", .{});
+        return error.BadConfig;
+    }
+    c.index_compress_ratio = if (o.get("index_compress_ratio")) |v| (if (v == .null) 0 else try int(o, "index_compress_ratio", why)) else 0;
+    if (c.index_compress_ratio > 1) {
+        c.index_topk = try int(o, "index_topk", why);
+        c.index_n_heads = try int(o, "index_n_heads", why);
+        c.index_head_dim = try int(o, "index_head_dim", why);
+        c.index_k_norm_eps = if (o.get("index_k_norm_eps")) |v| (if (v == .null) c.eps else try finiteF32(o, "index_k_norm_eps", true, why)) else c.eps;
+        const kn_t = text(o, "index_k_norm_type") orelse "LayerNorm";
+        if (std.mem.eql(u8, kn_t, "LayerNorm")) {
+            c.index_k_norm_layernorm = true;
+        } else if (std.mem.eql(u8, kn_t, "RMSNorm")) {
+            c.index_k_norm_layernorm = false;
+        } else {
+            why.set("index_k_norm_type {s}: expected LayerNorm or RMSNorm", .{kn_t});
+            return error.MlaGeometry;
+        }
+        c.index_weighted_pooling = try flag(o, "index_weighted_pooling", false, why);
+        c.indexer_rope_interleave = try flag(o, "indexer_rope_interleave", true, why);
+        if (!c.indexer_rope_interleave) {
+            why.set("indexer_rope_interleave false: CSA indexer requires interleaved RoPE", .{});
+            return error.MlaGeometry;
+        }
+        if (c.index_compress_ratio != 4 or c.index_head_dim != 128 or c.index_n_heads == 0 or c.index_n_heads > 64 or c.index_topk == 0 or (c.index_topk % c.index_compress_ratio) != 0 or (c.index_topk / c.index_compress_ratio) > 512) {
+            why.set("CSA indexer shape ratio={d} topk={d} heads={d} dim={d}: unsupported", .{ c.index_compress_ratio, c.index_topk, c.index_n_heads, c.index_head_dim });
+            return error.MlaGeometry;
+        }
     }
     if (c.mtp > 1 or try flag(o, "mtp_use_kda", false, why)) {
         why.set("MTP: the engine runs one MLA MTP layer", .{});
@@ -476,6 +454,10 @@ fn parseConfig(gpa: std.mem.Allocator, json: []const u8, why: *Why) !Config {
     if (o.get("rope_scaling")) |r| if (r != .null) {
         why.set("rope_scaling: the engine's MLA has plain rope only", .{});
         return error.RopeScaling;
+    };
+    try config_vl.mropeSection(o, &c, why);
+    if (o.get("mrope_section")) |mv| if (mv == .array and mv.array.items.len == 3) {
+        for (mv.array.items, 0..) |e, idx| c.mrope_section[idx] = @intCast(e.integer);
     };
     const gate = o.get("gated_attention_proj_granularity_type") orelse std.json.Value.null;
     c.head_gate = gate == .string and std.mem.eql(u8, gate.string, "head_wise");
@@ -529,7 +511,7 @@ fn parseConfig(gpa: std.mem.Allocator, json: []const u8, why: *Why) !Config {
         false;
     try tokens(o, &c, why);
     try geometry(o, &c, why);
-    try quantization(o, fallback, &c, why);
+    try quant_cfg.parse(o, fallback, &c, why);
     return c;
 }
 

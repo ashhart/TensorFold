@@ -259,7 +259,8 @@ test "bailing_moe_v3_vl unwraps text_config, inherits quantization_config, and d
         \\  },
         \\  "quantization_config": {
         \\    "quant_method": "exl3",
-        \\    "codebook": "mcg"
+        \\    "codebook": "mcg",
+        \\    "modules_to_not_convert": ["lm_head", "model.word_embeddings"]
         \\  }
         \\}
     ;
@@ -442,4 +443,100 @@ test "Ling-3.2's mrope_section must cover the rope's 32 column pairs, huge secti
         var why: config.Why = .{};
         try t.expectError(error.RopeScaling, config.parse(t.allocator, bad, &why));
     }
+}
+
+test "Ling-3.3-flash array layer_group_size, CSA indexer, 1M context, and refusal of non-interleaved indexer RoPE" {
+    const l33_json =
+        \\{
+        \\  "model_type": "bailing_moe_v3_vl",
+        \\  "architectures": ["BailingMoeV3VLForConditionalGeneration"],
+        \\  "tie_word_embeddings": false,
+        \\  "text_config": {
+        \\    "model_type": "bailing_hybrid",
+        \\    "num_hidden_layers": 8,
+        \\    "hidden_size": 4096,
+        \\    "intermediate_size": 10240,
+        \\    "eos_token_id": 156895,
+        \\    "first_k_dense_replace": 4,
+        \\    "max_position_embeddings": 1048576,
+        \\    "moe_intermediate_size": 1280,
+        \\    "moe_shared_expert_intermediate_size": 1280,
+        \\    "num_shared_experts": 1,
+        \\    "num_experts_per_tok": 8,
+        \\    "num_attention_heads": 64,
+        \\    "num_key_value_heads": 64,
+        \\    "q_lora_rank": 1536,
+        \\    "kv_lora_rank": 512,
+        \\    "qk_nope_head_dim": 128,
+        \\    "qk_rope_head_dim": 64,
+        \\    "v_head_dim": 128,
+        \\    "num_experts": 512,
+        \\    "rope_theta": 20000000,
+        \\    "rms_norm_eps": 1e-6,
+        \\    "head_dim": 128,
+        \\    "vocab_size": 157184,
+        \\    "moe_router_enable_expert_bias": true,
+        \\    "routed_scaling_factor": 2.5,
+        \\    "n_group": 8,
+        \\    "topk_group": 4,
+        \\    "score_function": "sigmoid",
+        \\    "layer_group_size": [1, 1, 1, 1, 1, 1, 1, 0],
+        \\    "short_conv_kernel_size": 4,
+        \\    "gated_attention_proj_granularity_type": "head_wise",
+        \\    "no_kda_lora": true,
+        \\    "kda_safe_gate": true,
+        \\    "kda_lower_bound": -5.0,
+        \\    "norm_topk_prob": true,
+        \\    "index_n_heads": 32,
+        \\    "index_head_dim": 128,
+        \\    "index_topk": 2048,
+        \\    "index_compress_ratio": 4,
+        \\    "index_weighted_pooling": true,
+        \\    "index_k_norm_type": "LayerNorm",
+        \\    "index_k_norm_eps": 1e-6,
+        \\    "indexer_rope_interleave": true,
+        \\    "mrope_section": [8, 12, 12],
+        \\    "num_nextn_predict_layers": 0
+        \\  },
+        \\  "quantization_config": {
+        \\    "quant_method": "fp8",
+        \\    "fmt": "e4m3",
+        \\    "activation_scheme": "dynamic",
+        \\    "weight_block_size": [128, 128],
+        \\    "modules_to_not_convert": ["lm_head", "model.word_embeddings"]
+        \\  }
+        \\}
+    ;
+    var why: config.Why = .{};
+    const c = try config.parse(t.allocator, l33_json, &why);
+    try t.expect(c.has_layer_kinds);
+    try t.expectEqual(@as(u32, 7), c.countKind(.kda));
+    try t.expectEqual(@as(u32, 1), c.countKind(.mla));
+    try t.expectEqual(config.Kind.mla, c.kind(7));
+    try t.expectEqual(@as(u32, 1048576), c.max_position_embeddings);
+    try t.expect(c.hasCsaIndexer());
+    try t.expectEqual(@as(u32, 512), c.indexBudget());
+    try t.expectEqual(@as(u32, 32), c.index_n_heads);
+    try t.expect(c.index_weighted_pooling and c.index_k_norm_layernorm);
+    try t.expectEqual(config.Quant.fp8_block128, c.quant);
+
+    const bad_rope = try std.mem.replaceOwned(u8, t.allocator, l33_json, "\"indexer_rope_interleave\": true", "\"indexer_rope_interleave\": false");
+    defer t.allocator.free(bad_rope);
+    try t.expectError(error.MlaGeometry, config.parse(t.allocator, bad_rope, &why));
+
+    const idx_exc = try std.mem.replaceOwned(
+        u8,
+        t.allocator,
+        l33_json,
+        "\"modules_to_not_convert\": [\"lm_head\", \"model.word_embeddings\"]",
+        "\"modules_to_not_convert\": [\"lm_head\", \"model.layers.7.attention.indexer\"]",
+    );
+    defer t.allocator.free(idx_exc);
+    const c_exc = try config.parse(t.allocator, idx_exc, &why);
+    try t.expect(c_exc.unconverted("model.layers.7.attention.indexer.wq_b"));
+    try t.expect(c_exc.unconverted("model.layers.7.attention.indexer.wk"));
+    try t.expect(c_exc.unconverted("model.layers.7.attention.indexer.weights_proj"));
+    try t.expect(c_exc.unconverted("model.layers.7.attention.indexer.wk_gate"));
+    try t.expect(!c_exc.unconverted("model.layers.7.attention.indexer_other.wk"));
+    try t.expect(!c_exc.unconverted("model.layers.15.attention.indexer.wk"));
 }
