@@ -65,8 +65,6 @@ inline float tf_g_e2m1v(uint c) {
   return e == 0u ? float(m) * 0.5f : ldexp(float(m) + 2.0f, int(e) - 2);
 }
 
-inline float tf_g_clip(float x, float lo, float hi) { return x != x ? x : clamp(x, lo, hi); }
-
 struct TfGNormArgs {
   uint dim, in_stride, out_stride;
   float eps;
