@@ -7,6 +7,7 @@ pub const row_projection = @import("src/core/row_projection.zig");
 pub const lane_projection = @import("src/core/lane_projection.zig");
 pub const safetensors = @import("src/core/safetensors.zig");
 pub const checkpoint_file_cache = @import("src/core/checkpoint_file_cache.zig");
+pub const entropy_weight_load = @import("src/core/entropy_weight_load.zig");
 pub const checkpoint_metal = @import("src/core/checkpoint_metal.zig");
 pub const tree_round = @import("src/core/tree_round.zig");
 pub const bf16_topk = @import("src/core/bf16_topk.zig");
