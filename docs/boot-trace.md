@@ -30,7 +30,7 @@ Different phases can overlap (the tokenizer loads beside the model), so they do 
 | `server_bind` | Opening the TCP or Unix listening socket |
 | `first_token` | From a request's arrival to its first token; it follows the ready line |
 
-Work without a phase of its own counts as `other`: formats that map their own files (GGUF, TFQ3 to TFQ6, EXLR8 and SIOQ), uploads to a CUDA device, precompiled Metal libraries, and CUDA, HIP, XPU and Vulkan kernels.
+Work without a phase of its own counts as `other`: safetensors read by a family's own loader (Qwen3.5 on a CPU, HIP or Vulkan, for example), formats that map their own files (GGUF, TFQ3 to TFQ6, EXLR8 and SIOQ), uploads to a CUDA device, precompiled Metal libraries, and CUDA, HIP, XPU and Vulkan kernels.
 Embedding, image and audio requests do not report a first token.
 A follower rank and `--check-request` print nothing, and a socket passed with `--listen-fd` has no `server_bind`.
 
