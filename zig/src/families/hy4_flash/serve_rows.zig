@@ -37,6 +37,13 @@ fn reach(runs: []const []const u32) [engram.order - 1]?u32 {
     return out;
 }
 
+/// Picture rows take no lookup.
+fn pictures(self: *const Metal, out: *[prompt_rows]u32, tokens: []const u32) []const u32 {
+    const mark: ?u32 = if (self.vision) |v| v.c.image_token else null;
+    for (tokens, out[0..tokens.len]) |tk, *o| o.* = @intFromBool(mark != null and tk == mark.?);
+    return out[0..tokens.len];
+}
+
 /// Engram windows and ids for `tokens` at slots start.. (the cache's history holds the tokens before start).
 pub fn stage(self: *Metal, c: *const serve.Cache, start: u32, tokens: []const u32) !void {
     const before = [_][]const u32{c.hist.items[0..start]};
@@ -44,30 +51,35 @@ pub fn stage(self: *Metal, c: *const serve.Cache, start: u32, tokens: []const u3
     self.ahead = null;
     if (ready) return self.frame.takeAhead(&self.model, tokens);
     var rows: [prompt_rows][engram.order]u32 = undefined;
-    const media: [prompt_rows]u32 = @splat(0);
+    var media: [prompt_rows]u32 = undefined;
     windows(self, &rows, &before, tokens);
-    try self.frame.stage(&self.model, tokens, rows[0..tokens.len], media[0..tokens.len]);
+    try self.frame.stage(&self.model, tokens, rows[0..tokens.len], pictures(self, &media, tokens));
 }
 
 /// Read the lookup rows of the pass after `tokens`, into the buffers the running pass does not use.
 pub fn prepare(self: *Metal, c: *const serve.Cache, start: u32, tokens: []const u32, next: []const u32) !void {
     if (next.len == 0) return;
     var rows: [prompt_rows][engram.order]u32 = undefined;
-    const media: [prompt_rows]u32 = @splat(0);
+    var media: [prompt_rows]u32 = undefined;
     const before = [_][]const u32{ c.hist.items[0..start], tokens };
     windows(self, &rows, &before, next);
-    try self.frame.stageAhead(&self.model, rows[0..next.len], media[0..next.len]);
+    try self.frame.stageAhead(&self.model, rows[0..next.len], pictures(self, &media, next));
     self.ahead = .{ .start = start + @as(u32, @intCast(tokens.len)), .before = reach(&before), .tokens = undefined, .n = @intCast(next.len) };
     @memcpy(self.ahead.?.tokens[0..next.len], next);
 }
 
 /// Positions, write slots and the key lists and ranges of `n` rows at start.., and the indexer's rows.
-pub fn layout(self: *Metal, base: u32, start: u32, n: u32) !void {
+pub fn layout(self: *Metal, c: *const serve.Cache, start: u32, n: u32) !void {
+    const base = c.base;
     const pos3 = self.positions.slice(i32, prompt_rows * 3);
     const wr = self.writes.slice(i32, prompt_rows);
     const sw = self.slide_writes.slice(i32, prompt_rows);
     const last_end = start + n;
     try self.frame.index.stage(start, n);
+    if (c.pictures != null) {
+        const g0, const count = self.frame.index.groupRange();
+        for (self.frame.index.group_positions.slice([3]i32, count), 0..) |*p, g| p.* = c.position((g0 + @as(u32, @intCast(g))) * 4);
+    }
     const lists = self.frame.index.selects();
     const sparse_stride: u32 = if (lists) index.keys_a_row else ((last_end + window - 1) / window) * window;
     const sk = self.slide_keys.slice(u32, prompt_rows * window);
@@ -77,7 +89,7 @@ pub fn layout(self: *Metal, base: u32, start: u32, n: u32) !void {
     for (0..n) |r| {
         const pos = start + @as(u32, @intCast(r));
         const end = pos + 1;
-        pos3[r * 3 ..][0..3].* = @splat(@intCast(pos));
+        pos3[r * 3 ..][0..3].* = c.position(pos);
         wr[r] = @intCast(pos);
         sw[r] = @intCast(pos - base);
         const count = @min(end, window);
