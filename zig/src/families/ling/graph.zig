@@ -25,6 +25,10 @@ pub const Modules = struct {
     add: cuda.Function,
     combine: cuda.Function,
     pattn: cuda.Function, // tf_ling_pattn: MLA prompt rows in the expanded form
+    csa_update_keys: cuda.Function,
+    csa_score: cuda.Function,
+    csa_topk_expand: cuda.Function,
+    fp8_experts: cuda.experts.Fp8Experts,
     x3: *Exl3,
 
     /// Shared EXL3 kernels, heap-held (grouped view points to them): dense rows and grouped experts.
@@ -53,12 +57,18 @@ pub const Modules = struct {
         m.combine = try m.mods[4].function("tf_ling_combine");
         m.pattn = try m.mods[4].function("tf_ling_pattn");
         try m.pattn.allowDynamicShared(@import("block_mla_prompt.zig").smem);
+        m.csa_update_keys = try m.mods[4].function("tf_ling_csa_update_keys");
+        m.csa_score = try m.mods[4].function("tf_ling_csa_score");
+        m.csa_topk_expand = try m.mods[4].function("tf_ling_csa_topk_expand");
         m.ling = try ops.Kernels.load(d);
         errdefer m.ling.unload();
         m.lane = try cuda.qmmf.Lane.load(d, @intCast(try ctx.attribute(.compute_capability_major)));
         errdefer m.lane.unload();
         m.prompt = try cuda.nvfp4.Prompt.load(d);
         errdefer m.prompt.unload();
+        const sms: usize = @intCast(try ctx.attribute(.multiprocessor_count));
+        m.fp8_experts = try cuda.experts.Fp8Experts.load(d, sms);
+        errdefer m.fp8_experts.unload();
         const x3 = try std.heap.page_allocator.create(Exl3);
         errdefer std.heap.page_allocator.destroy(x3);
         x3.dense = try cuda.exl3.Dense.load(d);
@@ -77,6 +87,7 @@ pub const Modules = struct {
         m.ling.unload();
         m.lane.unload();
         m.prompt.unload();
+        m.fp8_experts.unload();
         m.x3.grouped.deinit();
         m.x3.experts.unload();
         if (m.x3.tiles) |*t| t.unload();
@@ -100,7 +111,7 @@ pub const Modules = struct {
     }
 
     pub fn grouped(m: *const Modules) cuda.experts.Grouped {
-        return .{ .exl3 = &m.x3.grouped };
+        return .{ .exl3 = &m.x3.grouped, .fp8g = &m.fp8_experts };
     }
 };
 
@@ -117,6 +128,8 @@ pub const Ops = struct {
     kda_wide: bool = true, // decode windows on KDA's three-kernel chain (bit-equal to the fused one, faster)
     // > 0: every MLA attention call runs this many chunks (a graph's; trailing ones merge as nothing)
     nch_fix: usize = 0,
+    // > 0: CSA score grid width in blocks (a graph's; unused blocks past n_complete return immediately)
+    csa_blks_fix: usize = 0,
 
     pub fn set(o: Ops) glue.Set {
         return o.m.set();
@@ -165,6 +178,37 @@ pub const Ops = struct {
         inline for (.{ pos, @as(c_int, @intCast(r)), out }) |v| a.add(v);
         try cuda.launch.launch(o.m.add_i32, .{ .grid = .{ .x = 1 }, .block = .{ .x = 32 } }, o.s, &a);
     }
+
+    /// Update CSA 8-block raw ring and finalize completed 4-token blocks into k_cache.
+    pub fn csaUpdateKeys(o: Ops, wk_out: u64, wkg_out: u64, ape: u64, kn_w: u64, kn_b: u64, inv_freq: u64, pos_dev: u64, raw_k: u64, raw_g: u64, k_cache: u64, rows: usize, max_blocks: usize, ratio: u32, rope_base: u32, layernorm: bool, weighted: bool, eps: f32) !void {
+        if (rows == 0) return;
+        if (ratio != 4 or max_blocks == 0) return error.LatentShape;
+        var a: cuda.Args = .{};
+        inline for (.{ wk_out, wkg_out, ape, kn_w, kn_b, inv_freq, pos_dev, raw_k, raw_g, k_cache }) |v| a.add(v);
+        inline for (.{ rows, max_blocks, @as(usize, ratio), @as(usize, rope_base), @as(usize, @intFromBool(layernorm)), @as(usize, @intFromBool(weighted)) }) |v| a.add(@as(c_int, @intCast(v)));
+        a.add(eps);
+        try cuda.launch.launch(o.m.csa_update_keys, .{ .grid = .{ .x = 1 }, .block = .{ .x = 128 } }, o.s, &a);
+    }
+
+    /// Score complete compressed blocks [0..scored_blocks) per query row into `scores[rows][score_ld]`.
+    pub fn csaScore(o: Ops, q_idx: u64, w_idx: u64, k_cache: u64, pos_dev: u64, scores: u64, rows: usize, scored_blocks: usize, idx_heads: u32, ratio: u32, budget: u32, score_ld: usize, max_blocks: usize) !void {
+        if (rows == 0 or scored_blocks == 0) return;
+        if (idx_heads == 0 or idx_heads > 64 or ratio != 4 or budget == 0 or budget > 512 or scored_blocks > score_ld) return error.LatentShape;
+        var a: cuda.Args = .{};
+        inline for (.{ q_idx, w_idx, k_cache, pos_dev, scores }) |v| a.add(v);
+        inline for (.{ rows, @as(usize, idx_heads), @as(usize, ratio), @as(usize, budget), score_ld, max_blocks }) |v| a.add(@as(c_int, @intCast(v)));
+        try cuda.launch.launch(o.m.csa_score, .{ .grid = .{ .x = cdiv(scored_blocks, 4), .y = @intCast(rows) }, .block = .{ .x = 128 } }, o.s, &a);
+    }
+
+    /// Exact radix top-K block selection + expansion into token lists [rows][tok_w] and counts [rows].
+    pub fn csaTopkExpand(o: Ops, scores: u64, pos_dev: u64, tokens: u64, counts: u64, rows: usize, ratio: u32, budget: u32, score_ld: usize, tok_w: usize, max_blocks: usize) !void {
+        if (rows == 0) return;
+        if (ratio != 4 or budget == 0 or budget > 512 or tok_w < @as(usize, budget) * ratio + ratio - 1) return error.LatentShape;
+        var a: cuda.Args = .{};
+        inline for (.{ scores, pos_dev, tokens, counts }) |v| a.add(v);
+        inline for (.{ rows, @as(usize, ratio), @as(usize, budget), score_ld, tok_w, max_blocks }) |v| a.add(@as(c_int, @intCast(v)));
+        try cuda.launch.launch(o.m.csa_topk_expand, .{ .grid = .{ .x = @intCast(rows) }, .block = .{ .x = 256 } }, o.s, &a);
+    }
 };
 
 /// MLA layer kv_b for absorbed path (bf16): keys wk [heads][nope][lw] and values wv [heads][v][lw].
@@ -205,7 +249,11 @@ pub const Graph = struct {
         g.zero_bias = try g.store.keep(zero, "ling.zero_bias");
         g.absorb = try gpa.alloc(Absorb, g.mla_layers);
         for (w.layers, g.slot) |l, x| if (l.mixer == .mla) {
-            g.absorb[x] = try absorbOf(gpa, &g.store, m, s, c, l.mixer.mla.kv_b, l.index);
+            const mla_w = l.mixer.mla;
+            g.absorb[x] = if (mla_w.wk != 0 and mla_w.wv != 0)
+                .{ .wk = mla_w.wk, .wv = mla_w.wv }
+            else
+                try absorbOf(gpa, &g.store, m, s, c, mla_w.kv_b orelse return error.UnexpectedTensor, l.index);
         };
         return g;
     }
