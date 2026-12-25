@@ -207,4 +207,18 @@ pub const sm70 = [_]CudaRecord{
     r("flashnext_hcn volta fn_hcn_down3", "fn_hcn_down3", "flashnext_hcn", 224, 19968, false),
     r("flashnext_hcn volta fn_hcn_down4", "fn_hcn_down4", "flashnext_hcn", 224, 26624, false),
     r("flashnext_hcn volta fn_hcn_up3", "fn_hcn_up3", "flashnext_hcn", 256, 43776, false),
+    // experts_bf16 and fp8_experts: Volta sm_70 embedded MTP draft-head expert kernels
+    r("experts_bf16 volta tf_bf16_experts_swiglu", "tf_bf16_experts_swiglu", "experts_bf16", 128, 0, false),
+    r("experts_bf16 volta tf_bf16_experts_down_f32", "tf_bf16_experts_down_f32", "experts_bf16", 128, 0, false),
+    r("experts_bf16 volta tf_bf16_experts_prompt_swiglu", "tf_bf16_experts_prompt_swiglu", "experts_bf16", 128, 0, false),
+    r("experts_bf16 volta tf_bf16_experts_prompt_down_f32", "tf_bf16_experts_prompt_down_f32", "experts_bf16", 128, 0, false),
+    r("fp8_experts volta decode gate-up", "_ZN14tf_fp8_experts17fp8_expert_kernelILi2ELi2ELi4EEEvPK13__nv_bfloat16iiPK5uint4PKfiiPKiSA_SA_Pvifi", "fp8_experts", 128, 0, false),
+    r("fp8_experts volta decode down f32", "_ZN14tf_fp8_experts17fp8_expert_kernelILi1ELi0ELi4EEEvPK13__nv_bfloat16iiPK5uint4PKfiiPKiSA_SA_Pvifi", "fp8_experts", 128, 0, false),
+    r("fp8_experts volta prompt gate-up", "_ZN14tf_fp8_experts24fp8_expert_prompt_kernelILi2ELi2ELi2ELi2EEEvPK13__nv_bfloat16iiPK5uint4PKfiiPKiSA_SA_Pvifi", "fp8_experts", 128, 0, false),
+    r("fp8_experts volta prompt down f32", "_ZN14tf_fp8_experts24fp8_expert_prompt_kernelILi1ELi0ELi4ELi4EEEvPK13__nv_bfloat16iiPK5uint4PKfiiPKiSA_SA_Pvifi", "fp8_experts", 128, 0, false),
+    // flashnext_mtp: Volta sm_70 embedded MTP draft-head row-best and top-k kernels
+    r("flashnext_mtp volta fn_row_best", "fn_row_best", "flashnext_mtp", 1024, 0, false),
+    r("flashnext_mtp volta fn_row_best_max", "fn_row_best_max", "flashnext_mtp", 32, 0, false),
+    r("flashnext_mtp volta fn_row_best_sum", "fn_row_best_sum", "flashnext_mtp", 32, 0, false),
+    r("flashnext_mtp volta fn_row_topk", "fn_row_topk", "flashnext_mtp", 1024, 0, false),
 };

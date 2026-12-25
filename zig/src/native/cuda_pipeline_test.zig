@@ -113,8 +113,11 @@ test "cuda pipeline dispatch: Volta refuses dense Qwen4 and admits plain Qwen4-3
         }
         var problem: []const u8 = "";
         const drafted: api.Open = .{ .dir = dir, .model_type = model_type, .device = 1, .drafts = true };
-        try std.testing.expectEqual(@as(?pipeline.ImageHost, null), try pipeline.admit(a, io, drafted, volta, noCapability, &problem));
-        try std.testing.expect(std.mem.indexOf(u8, problem, "--no-drafts") != null);
+        try std.testing.expectEqual(@as(?pipeline.ImageHost, .none), try pipeline.admit(a, io, drafted, volta, noCapability, &problem));
+        try std.testing.expectEqualStrings("", problem);
+        const ext_draft: api.Open = .{ .dir = dir, .model_type = model_type, .device = 1, .drafts = true, .drafter = "df" };
+        try std.testing.expectEqual(@as(?pipeline.ImageHost, null), try pipeline.admit(a, io, ext_draft, volta, noCapability, &problem));
+        try std.testing.expect(std.mem.indexOf(u8, problem, "--drafter") != null);
         const tp3: api.Open = .{ .dir = dir, .model_type = model_type, .device = 1, .drafts = false, .tp = 3 };
         try std.testing.expectEqual(@as(?pipeline.ImageHost, null), try pipeline.admit(a, io, tp3, mixed, capability, &problem));
         try std.testing.expect(std.mem.indexOf(u8, problem, "--tp 1, --tp 2 or --tp 4") != null);
