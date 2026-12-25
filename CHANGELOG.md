@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- receipts: v0 turn-chained session receipt format, stdlib checker and host tests (#11756). Thanks to @bikepresentball.
+
 - qwen4(metal): run attention output gate in 128-row slices (#11734).
 
 - fix(gguf): enforce CPU sliding window attention and require Qwen3 q_norm/k_norm (#11725).
