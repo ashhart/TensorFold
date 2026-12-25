@@ -597,3 +597,27 @@ test "doctor: rendered human and JSON reports include macOS APFS purgeable capac
     defer a.free(json);
     try t.expect(std.mem.indexOf(u8, json, "APFS important-available 180.0 GiB") != null);
 }
+
+test "doctor distinguishes CUDA API compatibility from the NVIDIA release" {
+    const a = t.allocator;
+    var gpu: checks.GpuInfo = .{ .os = .linux, .cuda_driver_api = 13000, .nvidia_gpu_count = 1, .nvidia_gpu_name = "NVIDIA GB10", .nvidia_unified_memory = true };
+    try t.expectEqual(checks.BackendKind.cuda, probes.resolveBackend(.linux, gpu));
+    var unknown = try checks.evaluateGpu(a, gpu);
+    defer unknown.deinit(a);
+    try t.expectEqual(checks.Status.warn, unknown.status);
+    gpu.nvidia_driver_version = "580.196.07";
+    var ready = try checks.evaluateGpu(a, gpu);
+    defer ready.deinit(a);
+    try t.expectEqual(checks.Status.ok, ready.status);
+    gpu.cuda_driver_api = 12090;
+    var old = try checks.evaluateGpu(a, gpu);
+    defer old.deinit(a);
+    try t.expectEqual(checks.Status.fail, old.status);
+}
+
+test "doctor fails when the CUDA driver rejects initialization" {
+    const a = t.allocator;
+    var result = try checks.evaluateGpu(a, .{ .os = .linux, .cuda_init_error = 803 });
+    defer result.deinit(a);
+    try t.expectEqual(checks.Status.fail, result.status);
+}

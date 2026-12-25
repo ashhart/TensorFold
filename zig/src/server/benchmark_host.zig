@@ -9,7 +9,7 @@ pub const Gpu = receipt.Gpu;
 pub const Hardware = receipt.Hardware;
 pub const unavailable: Hardware = .{};
 
-/// What the probes found: the hardware block, and on Linux the single driver version nvidia-smi reports.
+/// What the probes found: the hardware block, and on Linux the NVIDIA driver release when available.
 pub const Probe = struct { hardware: Hardware, driver: ?[]const u8 = null };
 
 /// The host's allowlisted facts for a backend; no hostname, serial, UUID or model identifier is recorded.
@@ -22,6 +22,17 @@ pub fn detect(a: Allocator, io: std.Io, env: *const std.process.Environ.Map, bac
     }
     const cpu = cpuinfo(a, readProc(a, io, "/proc/cpuinfo") orelse "");
     const memory = meminfo(readProc(a, io, "/proc/meminfo") orelse "") orelse (std.process.totalSystemMemory() catch null);
+    if (std.mem.eql(u8, backend, "cuda")) {
+        if (@import("sys").nvidia.discover(a)) |inv| {
+            defer a.free(inv.devices);
+            var gpus: std.ArrayList(Gpu) = .empty;
+            for (inv.devices) |*gpu| {
+                const name = modelName(a, gpu.name()) orelse continue;
+                gpus.append(a, .{ .name = name, .memory_bytes = gpu.total }) catch break;
+            }
+            return .{ .hardware = summarize(cpu, memory, gpus.items, false), .driver = if (driverVersion(inv.driver())) a.dupe(u8, inv.driver()) catch null else null };
+        }
+    }
     const out = if (gpuQuery(backend)) |argv| run(a, io, argv) orelse "" else "";
     if (std.mem.eql(u8, backend, "rocm")) return rocm(a, cpu, memory, out, rocmVisible(env));
     return linux(a, cpu, memory, out, env.get("CUDA_VISIBLE_DEVICES"));

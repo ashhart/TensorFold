@@ -11,6 +11,7 @@ pub const Output = struct { code: u8, stdout: []const u8 };
 
 /// Runs a command for node `name` (over ssh, or locally) and returns its exit code and stdout; tests swap in a fake.
 pub const Runner = struct {
+    local_nvidia: ?*const fn (Allocator) ?probe.Nvidia = null,
     ptr: *anyopaque,
     run: *const fn (ptr: *anyopaque, a: Allocator, name: []const u8, argv: []const []const u8) anyerror!Output,
 };
@@ -126,10 +127,12 @@ fn probeOut(a: Allocator, r: Runner, c: config.Config, n: config.Node, local: bo
 /// One node's inventory from its tools over ssh (or locally when `local`); a CUDA node with Linux tools, not macOS's.
 pub fn inventory(a: Allocator, r: Runner, c: config.Config, n: config.Node, local: bool) !node.Inventory {
     if (n.backend == .cuda) {
+        const gpu = if (local and r.local_nvidia != null) r.local_nvidia.?(a) else null;
         var inv = probe.inventoryLinux(.{
             .name = n.name,
             .meminfo = try probeOut(a, r, c, n, local, linux_probes[0]),
-            .nvidia = try probeOut(a, r, c, n, local, linux_probes[1]),
+            .local_gpu = gpu,
+            .nvidia = if (gpu != null) "" else try probeOut(a, r, c, n, local, linux_probes[1]),
             .devinfo = try probeOut(a, r, c, n, local, linux_probes[2]),
             .df = try probeOut(a, r, c, n, local, linux_probes[3]),
             .machine_id = try probeOut(a, r, c, n, local, linux_probes[4]),
@@ -138,7 +141,7 @@ pub fn inventory(a: Allocator, r: Runner, c: config.Config, n: config.Node, loca
         if (n.memory) |m| inv.memory = m;
         if (n.gpu_limit) |g| inv.gpu_limit = g;
         if (std.mem.indexOf(u8, inv.chip.str(), "GB10") != null and inv.gpu_limit == 0) {
-            std.log.warn("refused: {s} is a GB10 and nvidia-smi printed no memory. Set gpu_limit_gb for {s} in the cluster file.", .{ n.name, n.name });
+            std.log.warn("refused: {s} is a GB10 with no dedicated VRAM reported. Set gpu_limit_gb for {s} in the cluster file.", .{ n.name, n.name });
             return error.GpuLimitMissing;
         }
         return inv;

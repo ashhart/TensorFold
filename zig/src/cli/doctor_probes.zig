@@ -215,7 +215,34 @@ fn probeLocalGpu(a: Allocator, io: std.Io, env: ?*const std.process.Environ.Map,
     const cuda_vis: ?[]const u8 = if (env) |m| m.get("CUDA_VISIBLE_DEVICES") else null;
     const cuda_dev_raw: ?[]const u8 = if (env) |m| m.get("TF_CUDA_DEVICE") else null;
     const cuda_sel = parseCudaDeviceEnv(cuda_dev_raw);
-    if (runProbeCmd(a, io, &.{ "nvidia-smi", "--query-gpu=index,uuid,name,memory.total,memory.free,driver_version", "--format=csv,noheader,nounits" })) |smi| {
+    if (@import("sys").nvidia.discover(a)) |inv| {
+        defer a.free(inv.devices);
+        g.cuda_init_error = inv.init_error;
+        if (inv.devices.len > 0) {
+            g.cuda_driver_api = inv.api;
+            g.nvidia_gpu_count = @intCast(inv.devices.len);
+            g.nvidia_driver_version = a.dupe(u8, inv.driver()) catch "";
+            const ordinal: u32 = switch (cuda_sel) {
+                .default => 0,
+                .index => |idx| idx,
+                .invalid => {
+                    g.nvidia_selection_error = .invalid_value;
+                    return g;
+                },
+            };
+            if (ordinal >= inv.devices.len) {
+                g.nvidia_selection_error = .out_of_range;
+                g.nvidia_requested_device = ordinal;
+                return g;
+            }
+            const gpu = &inv.devices[ordinal];
+            g.nvidia_gpu_name = a.dupe(u8, gpu.name()) catch "";
+            g.nvidia_unified_memory = gpu.unified;
+            g.nvidia_vram_mib = (gpu.total orelse 0) >> 20;
+            if (gpu.free) |free| g.nvidia_vram_free_mib = free >> 20;
+            return g;
+        }
+    } else if (runProbeCmd(a, io, &.{ "nvidia-smi", "--query-gpu=index,uuid,name,memory.total,memory.free,driver_version", "--format=csv,noheader,nounits" })) |smi| {
         const cuda_uuid: ?[]const u8 = switch (cuda_sel) {
             .default => probeCudaDeviceUuid(a, 0),
             .index => |idx| probeCudaDeviceUuid(a, idx),
@@ -442,7 +469,7 @@ fn probePortAvailable(io: std.Io, port: u16) ?bool {
 /// Resolves the active doctor backend from OS and probed GPU state.
 pub fn resolveBackend(os: checks.OsKind, gpu: checks.GpuInfo) checks.BackendKind {
     if (os == .macos and gpu.metal_device_detected == true and gpu.arch_arm64 == true) return .metal;
-    if (gpu.nvidia_smi_found) return .cuda;
+    if (gpu.nvidia_smi_found or gpu.cuda_driver_api != null) return .cuda;
     if (gpu.rocm_hip_found) return .rocm;
     if (gpu.vulkan_available) return .vulkan;
     return .none;

@@ -578,7 +578,15 @@ pub const System = struct {
     io: std.Io,
 
     pub fn runner(s: *System) launch.Runner {
-        return .{ .ptr = s, .run = runFn };
+        return .{ .ptr = s, .run = runFn, .local_nvidia = localNvidia };
+    }
+
+    fn localNvidia(a: Allocator) ?@import("probe.zig").Nvidia {
+        const inv = platform.nvidia.discover(a) orelse return null;
+        defer a.free(inv.devices);
+        if (inv.devices.len == 0) return .{};
+        const gpu = &inv.devices[0];
+        return .{ .name = .of(gpu.name()), .memory = gpu.total orelse 0, .free = gpu.free orelse 0 };
     }
 
     fn runFn(ptr: *anyopaque, a: Allocator, _: []const u8, argv: []const []const u8) anyerror!launch.Output {

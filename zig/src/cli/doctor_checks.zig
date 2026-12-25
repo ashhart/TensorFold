@@ -95,6 +95,8 @@ pub const GpuInfo = struct {
     macos_minor: u16 = 0,
     metal4_available: ?bool = null,
     apple_chip: []const u8 = "",
+    cuda_init_error: ?c_int = null,
+    cuda_driver_api: ?c_int = null,
     nvidia_smi_found: bool = false,
     nvidia_gpu_name: []const u8 = "",
     nvidia_gpu_count: u32 = 0,
@@ -242,7 +244,14 @@ pub fn evaluateGpu(a: Allocator, g: GpuInfo) Allocator.Error!CheckResult {
         return ownedResult(a, .gpu_driver, .ok, msg, det, null);
     }
 
-    if (g.nvidia_smi_found and g.nvidia_gpu_count > 0) {
+    if (g.cuda_init_error) |code| {
+        if (!g.rocm_hip_found) {
+            const msg = try std.fmt.allocPrint(a, "CUDA initialization failed (cuInit error {d})", .{code});
+            defer a.free(msg);
+            return ownedResult(a, .gpu_driver, .fail, msg, null, "Check GPU access and that the NVIDIA kernel module and driver libraries match");
+        }
+    }
+    if ((g.nvidia_smi_found or g.cuda_driver_api != null) and g.nvidia_gpu_count > 0) {
         const name = if (g.nvidia_gpu_name.len > 0) g.nvidia_gpu_name else "NVIDIA GPU";
         if (g.nvidia_selection_error == .out_of_range) {
             const req = g.nvidia_requested_device orelse g.nvidia_gpu_count;
@@ -257,6 +266,13 @@ pub fn evaluateGpu(a: Allocator, g: GpuInfo) Allocator.Error!CheckResult {
         }
         if (g.nvidia_selection_error == .invalid_value) {
             return ownedResult(a, .gpu_driver, .fail, "TF_CUDA_DEVICE is invalid; CUDA device selection failed", null, "Unset `TF_CUDA_DEVICE` or set it to a valid GPU ordinal (for example, `TF_CUDA_DEVICE=0`)");
+        }
+        if (g.cuda_driver_api) |api| {
+            if (api < 13000 or parseDriverMajor(g.nvidia_driver_version) == null) {
+                const msg = try std.fmt.allocPrint(a, "{s} reports CUDA driver API {d}.{d}, {s}", .{ name, @divTrunc(api, 1000), @divTrunc(@mod(api, 1000), 10), if (api < 13000) "below required CUDA 13.0" else "NVIDIA driver release unknown" });
+                defer a.free(msg);
+                return ownedResult(a, .gpu_driver, if (api < 13000) .fail else .warn, msg, null, "Verify NVIDIA driver R580 or newer is installed");
+            }
         }
         if (parseDriverMajor(g.nvidia_driver_version)) |major| {
             if (major < min_nvidia_driver_major) {

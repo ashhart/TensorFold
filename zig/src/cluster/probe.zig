@@ -267,6 +267,7 @@ pub fn nvidiaSmi(text: []const u8) Nvidia {
 pub const LinuxTexts = struct {
     name: []const u8,
     meminfo: []const u8,
+    local_gpu: ?Nvidia = null,
     nvidia: []const u8,
     devinfo: []const u8,
     df: []const u8,
@@ -274,10 +275,10 @@ pub const LinuxTexts = struct {
     mount: []const u8 = "/",
 };
 
-/// A Linux host's inventory; gpu_limit is 0 without nvidia-smi's memory, for gpu_limit_gb (a GB10 left 0 is refused).
+/// A Linux host's inventory; gpu_limit is 0 without a reported dedicated memory size, for gpu_limit_gb (a GB10 left 0 is refused).
 pub fn inventoryLinux(t: LinuxTexts) node.Inventory {
     const mem = meminfo(t.meminfo);
-    const gpu = nvidiaSmi(t.nvidia);
+    const gpu = t.local_gpu orelse nvidiaSmi(t.nvidia);
     const chip = if (gpu.name.len > 0) gpu.name else Name.of("CUDA");
     const gb10 = std.mem.indexOf(u8, chip.str(), "GB10") != null;
     var devs: [node.max_ports]Device = undefined;
