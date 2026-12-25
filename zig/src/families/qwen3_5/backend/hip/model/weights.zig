@@ -237,7 +237,8 @@ pub const Model = struct {
         const whole = ck.spec();
         var m: Model = .{ .gpa = gpa, .spec = if (rank) |r| try slicing.localSpec(whole, r) else whole, .sliced = rank != null };
         errdefer m.deinit();
-        const u: Uploader = .{ .up = .{ .r = d, .buffers = &m.buffers, .gpa = gpa } };
+        var u: Uploader = .{ .up = hip.Upload.init(d, &m.buffers, gpa) };
+        defer u.up.deinit();
         var scratch: std.heap.ArenaAllocator = .init(gpa);
         defer scratch.deinit();
         const embed = try ck.embed(scratch.allocator());

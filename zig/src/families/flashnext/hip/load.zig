@@ -259,7 +259,7 @@ const Loader = struct {
                 .sparse_attention => .{ .sparse = try l.sparse(base, c, whole) },
             },
             .moe = if (!whole) if (l.tfq6_dir) |src|
-                try tfq6_pack.loadRouted(l.a, src.io, l.up, l.t, src.dir, idx, base, c)
+                try tfq6_pack.loadRouted(l.a, src.io, &l.up, l.t, src.dir, idx, base, c)
             else
                 try l.moe(base, c, whole) else try l.moe(base, c, whole),
         };
@@ -483,7 +483,6 @@ test "the MTP head's HIP names follow the index's root, so oMLX's top-level mtp.
     try std.testing.expectEqualStrings("mtp.layers.0", om.layer0);
     try std.testing.expectEqualStrings("mtp.hyper_connection_mixer", om.mixer);
 }
-
 /// One rank's weights (`rank` null: the whole model) from `ck`; rank 0 also holds the MTP head when `mtp_root` is set.
 pub fn load(gpa: Allocator, d: *const hip.Runtime, ck: *core.checkpoint.Checkpoint, c: *const config.Config, rank: ?Rank, act: model.Kind, mtp_root: ?[]const u8) !Weights {
     return loadWith(gpa, d, ck, c, rank, act, mtp_root, null);
@@ -499,7 +498,8 @@ pub fn loadWith(gpa: Allocator, d: *const hip.Runtime, ck: *core.checkpoint.Chec
     const prefix = try tensors.Prefix.detect(ck);
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
-    const l: Loader = .{ .a = arena.allocator(), .t = &tables, .up = .{ .r = d, .buffers = &w.buffers, .gpa = gpa }, .rank = rank, .around_one = try aroundOne(arena.allocator(), &tables, prefix, c.layers), .prefix = prefix, .mtp_root = mtp_root, .act = act, .tfq6_dir = tfq6 };
+    var l: Loader = .{ .a = arena.allocator(), .t = &tables, .around_one = try aroundOne(arena.allocator(), &tables, prefix, c.layers), .up = hip.Upload.init(d, &w.buffers, gpa), .rank = rank, .prefix = prefix, .mtp_root = mtp_root, .act = act, .tfq6_dir = tfq6 };
+    defer l.up.deinit();
     const world_n: usize = if (rank) |r| r.world else 1;
     if (tfq6 != null and world_n != 1) return error.UnevenSplit;
     const dims = try model.Dims.of(c, world_n);

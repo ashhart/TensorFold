@@ -276,12 +276,14 @@ pub fn load(
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     const a = arena.allocator();
-    const l: Loader = .{
+    const around_one = try aroundOne(a, ck, c.layers);
+    var l: Loader = .{
         .a = a,
         .ck = ck,
-        .up = .{ .r = d, .buffers = &w.buffers, .gpa = gpa },
-        .around_one = try aroundOne(a, ck, c.layers),
+        .up = hip.Upload.init(d, &w.buffers, gpa),
+        .around_one = around_one,
     };
+    defer l.up.deinit();
     w.layers = try gpa.alloc(model.Layer, c.layers);
     var ple: ?model.Ple = null;
     // each layer read past the page cache by threads, the next while one uploads; the n-gram layer stays mapped
