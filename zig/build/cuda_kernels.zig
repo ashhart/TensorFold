@@ -326,6 +326,14 @@ pub const kernels = [_]Kernel{
     .{ .name = "nc_exl3_dense", .src = "nemochonk/nc_exl3_dense", .flags = &.{"-O3"}, .min_sm = 80 }, // NemoChonk EXL3 4/3 bpw dense rotations, MMA, dequant
     .{ .name = "nc_exl3_moe_dec", .src = "nemochonk/nc_exl3_moe_dec", .flags = &.{"-O3"}, .min_sm = 80 }, // NemoChonk EXL3 pruned MoE bucketing, decode MMA, combine
     .{ .name = "nc_exl3_moe_prefill", .src = "nemochonk/nc_exl3_moe_prefill", .flags = &.{"-O3"}, .min_sm = 80 }, // NemoChonk EXL3 pruned MoE grouped prefill MMA
+    .{ .name = "sioq_hi6_decode", .flags = &.{"-O3"}, .min_sm = 80, .arch_specific = true }, // SiOQ v0.9.8 HI6 decode
+    .{ .name = "sioq_hi6_prefill", .flags = &.{"-O3"}, .min_sm = 80, .arch_specific = true }, // SiOQ v0.9.8 HI6 prefill
+    .{ .name = "sioq_hi6_quant", .flags = &.{"-O3"}, .min_sm = 80 }, // SiOQ v0.9.8 FWHT-128 INT8 quantizers
+    .{ .name = "sioq_hi6_reset", .flags = &.{"-O3"}, .min_sm = 80 }, // SiOQ v0.9.8 canonical ReSET nvfp4r decode
+    .{ .name = "sioq_hsq4_decode", .flags = &.{"-O3"}, .min_sm = 70 }, // SiOQ v0.9.8 HSQ4_GAUSS_G16 decode
+    .{ .name = "sioq_hsq4_prefill", .flags = &.{"-O3"}, .min_sm = 70 }, // SiOQ v0.9.8 HSQ4_GAUSS_G16 prefill
+    .{ .name = "sioq_hsq4_quant", .flags = &.{"-O3"}, .min_sm = 70 }, // SiOQ v0.9.8 HSQ4 quant/cast/bcast
+    .{ .name = "sioq_hsq4_moe", .flags = &.{"-O3"}, .min_sm = 70 }, // SiOQ v0.9.8 routed HSQ4 MoE
 };
 
 /// Production CUDA images constructed beside the main catalog by cuda.zig.
