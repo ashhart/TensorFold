@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- docs: repair 41 broken local links and add CI Markdown link checker (#11717).
+
 - tools: add transitive Zig host-test graph and content-hash reuse planner (#11713).
 
 - fix(glm,cuda): preserve NaN in TFQ3 grouped clamped SwiGLU (#11701).
