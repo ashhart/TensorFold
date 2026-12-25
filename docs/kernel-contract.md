@@ -278,7 +278,8 @@ Hy4-flash's `tf_hy4_attend_chunks` and `tf_hy4_attend_scored` give NaN for a row
 with a -Inf score, where float64 leaves that key out: the running max is still -Inf there, so the first rescale is
 exp(-Inf - -Inf). Its `tf_hy4_attend_nax` gives NaN for a row whose 32-key tile reads a non-finite value at a key it
 masks (0 x Inf inside the P x V mma), and 0 for a row whose every score is NaN, where float64 gives NaN: Metal's `max`
-drops the NaN, so the running max stays -Inf and the kernel's guard weighs every key 0. Each has an entry of its own.
+drops the NaN, so the running max stays -Inf and the kernel's guard weighs every key 0. Its `tf_hy4_attend_lists_nax`
+gives 0 for that row the same way. Each has an entry of its own.
 Hy4-flash's `tf_hy4_route_select_rank` ranks a NaN key 0, since every comparison with it is false, so it races the
 row's best expert for the first pick; the core select it stands beside never picks a NaN key.
 Hy4-flash's `tf_hy4_group_scores` scores a NaN dot as 0 where float64 keeps the NaN: its relu is `max(dot, 0.0f)`.

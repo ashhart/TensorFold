@@ -90,7 +90,10 @@ fn checkEngram(weights: anytype, t: config.Text, layer: []const u8, number: u32,
     }
 }
 
-pub fn check(weights: anytype, model: config.Model, bits: u8) !void {
+/// How the routed experts are stored: two stacked affine tensors, or an EXL3 tuple a matrix (checked as it is read).
+pub const ExpertFormat = enum { affine, exl3 };
+
+pub fn check(weights: anytype, model: config.Model, bits: u8, experts: ExpertFormat) !void {
     try model.validate();
     const t = model.text_config;
     const affine: Affine = .{ .bits = bits, .group_size = 64 };
@@ -131,8 +134,10 @@ pub fn check(weights: anytype, model: config.Model, bits: u8) !void {
             try expect(weights, layer, "mlp.gate.e_score_correction_bias", "", .f32, &.{expert});
             try affine.check(weights, layer, "mlp.routed_expert_down_proj", &.{ latent, h });
             try affine.check(weights, layer, "mlp.routed_expert_up_proj", &.{ h, latent });
-            try affine.check(weights, layer, "mlp.experts.gate_up_proj", &.{ expert, @as(usize, inner) * 2, latent });
-            try affine.check(weights, layer, "mlp.experts.down_proj", &.{ expert, latent, inner });
+            if (experts == .affine) {
+                try affine.check(weights, layer, "mlp.experts.gate_up_proj", &.{ expert, @as(usize, inner) * 2, latent });
+                try affine.check(weights, layer, "mlp.experts.down_proj", &.{ expert, latent, inner });
+            }
             try affineMlp(weights, layer, "mlp.shared_experts.", affine, h, @as(usize, inner) * t.n_shared_experts);
             try expect(weights, layer, "mlp.combine_output_norm", ".weight", .bf16, &.{h});
         } else {
