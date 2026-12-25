@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Web Pocket:** add 0-ULP bit-exact WebGPU and WebAssembly row kernels for GGUF Q4/Q6/Q8 and FP8 checkpoints (#11807).
+
 - **Docs:** remove resolved issues and reconcile stale rows in `docs/known-issues.md` and `docs/optimization-ledger.md` (#11799).
 
 - **Core / Quantization:** add exact FP8/MXFP4/NVFP4/EXL3/TFQ3 universal dequant contract and 12-digest golden verifier (#11793)
