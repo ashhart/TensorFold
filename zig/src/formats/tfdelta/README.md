@@ -6,6 +6,8 @@ offset. A tensor that changed travels as an XOR against its old bytes, and anyth
 
 It works on bytes and never reads a weight as a number, so the result is the target file for file, or an error.
 
+`tensorfold delta` is the command over this library: see [Model deltas](../../../../docs/model-deltas.md).
+
 ```zig
 const tfdelta = @import("formats/tfdelta/root.zig");
 
@@ -118,8 +120,9 @@ A payload is one frame per MiB of result. A frame is a 4-byte word, `body length
 | 3 | its bit planes: for each byte plane, bit 0 of eight elements per byte, then bit 1, up to bit 7 |
 
 Plane bodies are pairs of counts, zeros then literals, each pair followed by its literal bytes, until the block is
-full. Counts are base-128 numbers, low digits first, in as few bytes as hold them. The encoder keeps the shortest mode
-and, on a tie, the lowest. Sixteen 2-byte elements where only number 5 changed, by `21 43`, code as:
+full. Counts are base-128 numbers, low digits first, in as few bytes as hold them. The encoder ends a run of literals
+only at four zeros or more. It keeps the shortest mode and, on a tie, the lowest. Sixteen 2-byte elements where only
+number 5 changed, by `21 43`, code as:
 
 ```text
 82 00 00 00  05 01 21  0f 01 43  0a 00
