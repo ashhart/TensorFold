@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Muse Glimmer (Metal)**: size EXL3 projection paths and prefill command-buffer seams by the Metal GPU's actual core count (fixes #11795) (#11848)
+
 - **CI**: deduplicate host shard test targets, warm PR cache suites in shard A, and deduplicate file-input test runs (#11846)
 
 - GLM CUDA: load body-layer MXFP8 attention, indexer, and shared-expert projections via the existing MTP lane packing and exact `kv_b` BF16 widening paths (#11806, thanks @Bizuayeu).
