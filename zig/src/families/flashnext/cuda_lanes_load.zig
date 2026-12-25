@@ -49,8 +49,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             const checked = try config.read(gpa, io, dir);
             const mode = checked.mode;
             const served = mode == .modelopt or mode == .exl3 or mode == .tfq3;
-            if (flashnext_geom.isQwen4Moe(S) and !flashnext_geom.qwen4MoeServes(served, o.tp, o.slide, captured != null)) {
-                std.log.warn("flashnext: the qwen4_moe shape serves ModelOpt NVFP4, EXL3 or TFQ on one GPU with our own glue", .{});
+            const on_volta = (try ctx.capability()) == 70;
+            if (flashnext_geom.isQwen4Moe(S) and !flashnext_geom.qwen4MoeServes(served, mode == .modelopt, on_volta, o.tp, o.slide, captured != null)) {
+                std.log.warn("flashnext: the qwen4_moe shape serves ModelOpt NVFP4, EXL3 or TFQ on one GPU (or ModelOpt NVFP4 at --tp 2/4 on sm_70) with our own glue", .{});
                 return error.FlashNextQwen4MoeScope;
             }
             if (captured != null and !@import("cuda_widths.zig").NS(S).capturedServes(checked.widths)) {
