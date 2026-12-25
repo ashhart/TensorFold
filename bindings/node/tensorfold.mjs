@@ -1,4 +1,4 @@
-// JavaScript binding for include/tensorfold.h on Bun, Deno and any Node.js that has node:ffi. No packages.
+// JavaScript binding for include/tensorfold.h on Bun, Deno and Node.js 26.1 or newer. No packages.
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import process from "node:process";
@@ -255,7 +255,8 @@ export const ADAPTERS = {
   },
 
   node(ffi, path) {
-    const convert = types({ buffer: "pointer", usize: "u64" }, (parameters, result) => ({ parameters, result }));
+    // Node.js 26.1 also took `parameters` and `result`; later versions document these two names only.
+    const convert = types({ buffer: "pointer", usize: "u64" }, (args, result) => ({ arguments: args, return: result }));
     const { lib, functions } = ffi.dlopen(path, signatures(convert));
     return {
       symbols: functions,
@@ -278,8 +279,8 @@ async function thisRuntime() {
   try {
     return [ADAPTERS.node, await import("node:ffi")];
   } catch (cause) {
-    const hint = "a newer one may need --experimental-ffi, and Bun and Deno have their own";
-    throw new Error(`this Node.js has no node:ffi module; ${hint}`, { cause });
+    const hint = "it came in 26.1, at first behind --experimental-ffi. Bun and Deno have their own";
+    throw new Error(`Node.js ${process.versions.node} has no node:ffi module here: ${hint}`, { cause });
   }
 }
 
