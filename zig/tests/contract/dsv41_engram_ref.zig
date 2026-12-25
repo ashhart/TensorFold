@@ -11,15 +11,11 @@ pub const hc = 4;
 pub const Stage = enum { embed, aq, wkv, gate, add };
 
 pub fn e4m3(code: u8) f64 {
-    if (code & 0x7f == 0x7f) return std.math.nan(f64);
-    const e: i32 = (code >> 3) & 15;
-    const m: f64 = @floatFromInt(code & 7);
-    const v = if (e == 0) std.math.ldexp(m, -9) else std.math.ldexp(1 + m / 8, e - 7);
-    return if (code & 0x80 != 0) -v else v;
+    return contract.quant.doubles.e4m3[code];
 }
 
 pub fn e8m0(code: u8) f64 {
-    return if (code == 255) std.math.nan(f64) else std.math.ldexp(@as(f64, 1), @as(i32, code) - 127);
+    return contract.quant.doubles.ue8m0[code];
 }
 
 /// An f64 value as the kernel stores it: rounded to fp32, then to bf16.

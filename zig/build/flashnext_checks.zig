@@ -19,7 +19,7 @@ pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
         .target = target,
         .optimize = optimize,
         .link_libc = true,
-        .imports = &.{ .{ .name = "metal", .module = metal }, .{ .name = "tensorfold", .module = engine } },
+        .imports = &.{ .{ .name = "metal", .module = metal }, .{ .name = "tensorfold", .module = engine }, .{ .name = "contract", .module = @import("kernel_contract.zig").module(b, target, optimize) } },
     }) });
     const route_test = b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/flashnext_tfq3_route_test.zig"),
