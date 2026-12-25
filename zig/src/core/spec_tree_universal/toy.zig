@@ -67,10 +67,13 @@ pub const Toy = struct {
         t.trees.deinit();
     }
 
-    const chain_table: be.Backend.VTable = .{ .prefill = prefill, .first = first, .queue = queue, .read = read, .verify = verify, .keep = keep, .draft = draft, .tree = heldTree, .release = release };
-    const lone_table = Trees.attach(Toy, "trees", chain_table, .{ .undo = undo, .rows = 64 });
+    const chain_table: be.Backend.VTable = .{ .prefill = prefill, .first = first, .queue = queue, .read = read, .verify = verify, .keep = keep, .draft = draft, .tree = heldTree, .features = features, .release = release };
+    /// What the toy gives for trees: on the stream's own lane, and with spare lanes beside it.
+    pub const own_lane: Trees.More = .{ .undo = undo };
+    pub const more_lanes: Trees.More = .{ .undo = undo, .rows = spare_rows, .again = true, .spare = .{ .fork = fork, .adopt = adopt, .free = free } };
+    const lone_table = Trees.attach(Toy, "trees", chain_table, own_lane);
     const shared_table = Trees.attach(Toy, "trees", chain_table, .{ .undo = undo, .rows = 64, .again = true });
-    const spare_table = Trees.attach(Toy, "trees", chain_table, .{ .undo = undo, .rows = spare_rows, .again = true, .spare = .{ .fork = fork, .adopt = adopt, .free = free } });
+    const spare_table = Trees.attach(Toy, "trees", chain_table, more_lanes);
 
     /// `bare` has no trees; the others take them alone, in shared rounds too, and with spare lanes besides.
     pub const Kind = enum { bare, lone, shared, spare };
@@ -221,52 +224,64 @@ pub const Toy = struct {
         self(ptr).drop(s);
     }
 
-    fn heldTree(ptr: *anyopaque, s: *Stream, into: std.mem.Allocator) anyerror!?Held {
+    /// The rows stay in their lane: `buffer` is the first one's index there.
+    fn features(ptr: *anyopaque, s: *Stream, _: []const u32, start: u64, count: u32) anyerror!be.Features {
+        if (start + count > self(ptr).lane(s).fed.items.len) return error.NoFeatures;
+        return .{ .buffer = start, .rows = count, .row_bytes = 4, .space = .host, .dtype = .u32 };
+    }
+
+    pub fn heldTree(ptr: *anyopaque, s: *Stream, into: std.mem.Allocator) anyerror!?Held {
         const h = self(ptr).lane(s).held orelse return null;
         return .{ .count = h.count, .tokens = try into.dupe(u32, h.tokens.?), .parents = try into.dupe(i32, h.parents.?) };
     }
 
-    /// A head's tree from the target's own next draws: some first guesses wrong, the right token a later sibling.
     fn draft(ptr: *anyopaque, asked: []const be.DraftRequest) anyerror!void {
         const t = self(ptr);
         for (asked) |r| {
             const l = t.lane(r.stream);
             clearHeld(l);
             if (r.depth == 0) continue;
-            var fed: std.ArrayList(u32) = .empty;
-            defer fed.deinit(gpa);
             if (r.rows) |rows| for (rows, 0..) |row, i| if (row != i) return error.ChainsOnly;
-            try fed.appendSlice(gpa, if (r.rows) |rows| l.fed.items[0 .. l.base + rows.len] else l.fed.items);
-            if (r.position != fed.items.len + 1) return error.PositionMismatch;
-            try fed.append(gpa, if (r.first) |feed| t.value(feed) else r.follow[r.follow.len - 1]);
-            var tokens: std.ArrayList(u32) = .empty;
-            errdefer tokens.deinit(gpa);
-            var parents: std.ArrayList(i32) = .empty;
-            errdefer parents.deinit(gpa);
-            var at: i32 = -1;
-            const salt = fed.items.len;
-            for (0..4) |level| {
-                const right = try draw(fed.items, r.stream.sampling, fed.items.len, t.wide, &.{});
-                const wrong = (right + 1) % vocab;
-                const shape = (salt * 7 + level * 3) % 5;
-                if (shape < 2) {
-                    try tokens.appendSlice(gpa, &.{ wrong, wrong });
-                    try parents.appendSlice(gpa, &.{ at, @intCast(tokens.items.len - 2) });
-                }
-                try tokens.append(gpa, right);
-                try parents.append(gpa, at);
-                const next: i32 = @intCast(tokens.items.len - 1);
-                if (shape == 2) {
-                    try tokens.append(gpa, wrong);
-                    try parents.append(gpa, at);
-                }
-                at = next;
-                try fed.append(gpa, right);
-            }
-            const count: u32 = @intCast(tokens.items.len);
-            const ids = try tokens.toOwnedSlice(gpa);
-            errdefer gpa.free(ids);
-            l.held = .{ .count = count, .tokens = ids, .parents = try parents.toOwnedSlice(gpa) };
+            const kept = if (r.rows) |rows| l.base + rows.len else l.fed.items.len;
+            if (r.position != kept + 1) return error.PositionMismatch;
+            try t.grow(l, kept, if (r.first) |feed| t.value(feed) else r.follow[r.follow.len - 1]);
         }
+    }
+
+    /// Hold a tree from the target's own draws after `kept` rows and `pending`; the right token may come second.
+    pub fn grow(t: *Toy, l: *Lane, kept: usize, pending: u32) !void {
+        clearHeld(l);
+        var fed: std.ArrayList(u32) = .empty;
+        defer fed.deinit(gpa);
+        try fed.appendSlice(gpa, l.fed.items[0..kept]);
+        try fed.append(gpa, pending);
+        var tokens: std.ArrayList(u32) = .empty;
+        errdefer tokens.deinit(gpa);
+        var parents: std.ArrayList(i32) = .empty;
+        errdefer parents.deinit(gpa);
+        var at: i32 = -1;
+        const salt = fed.items.len + @as(usize, @intCast(t.forwards)); // so equal steps do not repeat one shape
+        for (0..4) |level| {
+            const right = try draw(fed.items, l.stream.sampling, fed.items.len, t.wide, &.{});
+            const wrong = (right + 1) % vocab;
+            const shape = (salt * 7 + level * 3) % 5;
+            if (shape < 2) {
+                try tokens.appendSlice(gpa, &.{ wrong, wrong });
+                try parents.appendSlice(gpa, &.{ at, @intCast(tokens.items.len - 2) });
+            }
+            try tokens.append(gpa, right);
+            try parents.append(gpa, at);
+            const next: i32 = @intCast(tokens.items.len - 1);
+            if (shape == 2) {
+                try tokens.append(gpa, wrong);
+                try parents.append(gpa, at);
+            }
+            at = next;
+            try fed.append(gpa, right);
+        }
+        const count: u32 = @intCast(tokens.items.len);
+        const ids = try tokens.toOwnedSlice(gpa);
+        errdefer gpa.free(ids);
+        l.held = .{ .count = count, .tokens = ids, .parents = try parents.toOwnedSlice(gpa) };
     }
 };

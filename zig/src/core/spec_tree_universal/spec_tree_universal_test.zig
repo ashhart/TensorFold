@@ -77,11 +77,11 @@ const Case = struct {
 };
 
 test "any trees and chains in a round: the accepted paths' draws, rows and caches are the target's own" {
-    var prng = std.Random.DefaultPrng.init(65);
-    const r = prng.random();
     var hops: [2]u64 = @splat(0);
     var wins: [2]u64 = @splat(0);
-    for (all_draws) |d| for ([_]Toy.Kind{ .shared, .spare }, &hops, &wins) |kind, *hopped, *won| {
+    for (all_draws, 65..) |d, seed| for ([_]Toy.Kind{ .shared, .spare }, &hops, &wins) |kind, *hopped, *won| {
+        var prng = std.Random.DefaultPrng.init(seed); // the same trees with spare lanes and without
+        const r = prng.random();
         var t = Toy.init(gpa);
         defer t.deinit();
         t.wide = d.wide;
@@ -160,16 +160,18 @@ fn serial(prompt: []const u32, n: usize, d: Draws) ![]u32 {
 
 const prompts = [_][]const u32{ &.{ 3, 1, 4, 1, 5 }, &.{ 9, 2, 6 }, &.{ 5, 3, 5, 8, 9, 7, 9 } };
 
-/// The prompts' replies through the lane engine, `live` streams at a time, each checked against the serial reply.
-fn replies(kind: Toy.Kind, live: usize, d: Draws, max_new: u32) !universal.lane.Stats {
-    const costs = [_]lanes.config.Cost{ .{ .width = 1, .ms = 9.7 }, .{ .width = 4, .ms = 12.2 }, .{ .width = 8, .ms = 14.75 }, .{ .width = 16, .ms = 19.6 } };
-    var t = Toy.init(gpa);
-    defer t.deinit();
-    t.wide = d.wide;
-    var cfg = try lanes.Config.init(gpa, .{ .exact_width = 16, .hidden_rows = true, .batch_rows = 48, .max_streams = 8, .streams_exact = true, .shared_trees = kind != .lone, .copy_drafts = false, .mtp = true, .speculate = true, .speculate_early = false, .plain_guard = false, .drafts = 15, .mtp_step_ms = 0.58, .window_costs = &costs, .lane_costs = &costs }, 16, 15);
+const costs = [_]lanes.config.Cost{ .{ .width = 1, .ms = 9.7 }, .{ .width = 4, .ms = 12.2 }, .{ .width = 8, .ms = 14.75 }, .{ .width = 16, .ms = 19.6 } };
+
+fn model(shared_trees: bool) lanes.config.Model {
+    return .{ .exact_width = 16, .hidden_rows = true, .batch_rows = 48, .max_streams = 8, .streams_exact = true, .shared_trees = shared_trees, .copy_drafts = false, .mtp = true, .speculate = true, .speculate_early = false, .plain_guard = false, .drafts = 15, .mtp_step_ms = 0.58, .window_costs = &costs, .lane_costs = &costs };
+}
+
+/// The first `live` prompts' replies through the lane engine over `b`, each checked against its serial reply.
+fn decode(b: be.Backend, m: lanes.config.Model, live: usize, d: Draws, max_new: u32) !void {
+    var cfg = try lanes.Config.init(gpa, m, 16, 15);
     defer cfg.deinit(gpa);
     var clock: lanes.fake.FixedClock = .{};
-    var e = lanes.Engine.init(gpa, &cfg, t.backend(kind), clock.clock());
+    var e = lanes.Engine.init(gpa, &cfg, b, clock.clock());
     defer e.deinit();
     var streams: [prompts.len]Stream = undefined;
     for (streams[0..live], prompts[0..live]) |*s, prompt| {
@@ -183,6 +185,13 @@ fn replies(kind: Toy.Kind, live: usize, d: Draws, max_new: u32) !universal.lane.
         defer gpa.free(want);
         try std.testing.expectEqualSlices(u32, want, s.emitted());
     }
+}
+
+fn replies(kind: Toy.Kind, live: usize, d: Draws, max_new: u32) !universal.lane.Stats {
+    var t = Toy.init(gpa);
+    defer t.deinit();
+    t.wide = d.wide;
+    try decode(t.backend(kind), model(kind != .lone), live, d, max_new);
     return t.trees.stats;
 }
 
@@ -198,6 +207,94 @@ test "replies with trees are the undrafted replies, token for token, alone and i
         try std.testing.expect(spare.trees > 0 and spare.spare_wins > 0);
         try std.testing.expect(spare.hops < shared.hops);
     }
+}
+
+/// A drafter outside the family: it grows trees, and checks that each row it is given is one the reply took.
+const Grower = struct {
+    t: *Toy,
+    rows: usize = 0, // the reply's rows it was given
+    counted: usize = 0, // of its nodes, those it was told a window carried
+    head_trees: bool = false,
+
+    const table: lanes.drafter.Drafter.VTable = .{ .taps = taps, .facts = facts, .open = open, .absorb = absorb, .hold = hold, .held = held, .release = release, .tree = tree };
+
+    fn self(ptr: *anyopaque) *Grower {
+        return @ptrCast(@alignCast(ptr));
+    }
+    fn taps(_: *anyopaque) []const u32 {
+        return &.{0};
+    }
+    fn facts(ptr: *anyopaque) lanes.drafter.Facts {
+        const g = self(ptr);
+        return .{ .depth = 15, .step_ms = 0.58, .trees = g.head_trees, .tree_nodes = if (g.head_trees) 0 else 15, .plain_guard = false };
+    }
+    fn open(_: *anyopaque, _: *Stream) anyerror!void {}
+    fn release(_: *anyopaque, _: *Stream) void {}
+    fn held(_: *anyopaque, _: []const *Stream, _: []const []u32) anyerror!void {
+        return error.HeldOnHost;
+    }
+    fn tree(ptr: *anyopaque, s: *Stream, into: std.mem.Allocator) anyerror!?lanes.stream.Held {
+        return Toy.heldTree(self(ptr).t, s, into);
+    }
+    fn hold(ptr: *anyopaque, items: []const lanes.drafter.Hold) anyerror!void {
+        const t = self(ptr).t;
+        for (items) |it| try t.grow(t.lane(it.stream), it.position - 1, it.pending);
+    }
+    fn absorb(ptr: *anyopaque, items: []const lanes.drafter.Absorb) anyerror!void {
+        const g = self(ptr);
+        for (items) |it| {
+            if (it.rows != null or it.features.buffer != it.start or it.features.rows < it.follow.len) return error.OtherRows;
+            const cache = g.t.lane(it.stream).fed.items;
+            for (it.follow, 0..) |token, i| {
+                const n = it.start + i + 1;
+                const prompt = it.stream.prompt();
+                const next = if (n < prompt.len) prompt[n] else try toy.draw(cache[0..n], it.stream.sampling, n, g.t.wide, &.{});
+                try std.testing.expectEqual(next, token);
+            }
+            if (!it.prompt) g.rows += it.follow.len;
+            if (it.offered == 0) continue;
+            // it counts its nodes in their order, which is only the window's order where they are one chain
+            const grown = g.t.lane(it.stream).held.?;
+            for (grown.parents.?[0..it.offered], 0..) |q, i| try std.testing.expectEqual(@as(i32, @intCast(i)) - 1, q);
+            const landed = @min(it.offered, it.follow.len - 1);
+            try std.testing.expectEqualSlices(u32, it.follow[0..landed], grown.tokens.?[0..landed]);
+            g.counted += it.offered;
+        }
+    }
+};
+
+test "a drafter that grows trees over a chain-only target: replies and the rows it is given are the undrafted reply's" {
+    var counted: usize = 0;
+    for (all_draws) |d| for ([_]toy.Trees.More{ Toy.own_lane, Toy.more_lanes }) |hooks| for ([_]usize{ 1, 3 }) |live| {
+        var target = Toy.init(gpa);
+        defer target.deinit();
+        target.wide = d.wide;
+        var g: Grower = .{ .t = &target };
+        var x = try universal.Drafting(lanes).init(gpa, target.backend(.bare), .{ .ptr = &g, .vtable = &Grower.table }, hooks);
+        defer x.deinit();
+        const f = x.facts(model(true));
+        try std.testing.expect(!f.shared_trees and !f.head_trees);
+        try decode(try x.backend(), f, live, d, 24);
+        try std.testing.expect(g.rows > 0);
+        counted += g.counted;
+        const st = x.trees.stats;
+        if (live == 1) try std.testing.expect(st.trees > 0 and (if (hooks.spare == null) st.hops else st.spare_wins) > 0);
+        for (target.busy) |busy| try std.testing.expect(!busy);
+        try std.testing.expectEqual(@as(usize, 0), x.trees.open.items.len + x.lead.count()); // every stream has left
+    };
+    try std.testing.expect(counted > 0); // trees that were chains still count for the drafter
+}
+
+test "Drafting.facts turns off head_trees and shared_trees even when the drafter advertises head trees" {
+    var target = Toy.init(gpa);
+    defer target.deinit();
+    var g: Grower = .{ .t = &target, .head_trees = true };
+    var x = try universal.Drafting(lanes).init(gpa, target.backend(.bare), .{ .ptr = &g, .vtable = &Grower.table }, Toy.own_lane);
+    defer x.deinit();
+    const before = x.drafted.facts(model(true));
+    try std.testing.expect(before.shared_trees and before.head_trees);
+    const after = x.facts(model(true));
+    try std.testing.expect(!after.shared_trees and !after.head_trees);
 }
 
 test "a window no tree can be resolved from is refused by name, before any forward" {
@@ -249,6 +346,40 @@ test "a window no tree can be resolved from is refused by name, before any forwa
     try b.keep(&.{good}, &.{&.{0}});
     try std.testing.expectError(error.TreeKept, b.keep(&.{good}, &.{&.{0}}));
     try std.testing.expectEqualSlices(u32, &.{ 1, 2, 4 }, t.lane(&s).fed.items);
+    // the stream's next window ends the tree
+    try std.testing.expect(t.trees.branched(&s));
+    const next: be.Window = .{ .stream = &s, .pending = 5, .held = 0, .tokens = &.{}, .parents = null, .positions = &.{4} };
+    try b.verify(&.{next}, out[1..2]);
+    try std.testing.expect(!t.trees.branched(&s));
+}
+
+test "a round without trees reaches the family as it came and allocates nothing here" {
+    var failing: std.testing.FailingAllocator = .init(gpa, .{ .fail_index = 0 });
+    var t = Toy.init(failing.allocator());
+    defer t.deinit();
+    const b = t.backend(.spare);
+    var streams: [2]Stream = undefined;
+    for (&streams) |*s| {
+        s.* = try Stream.init(gpa, .{ .id = "s", .prompt = &.{ 1, 2 }, .max_new = 8 });
+        try b.prefill(s);
+    }
+    defer for (&streams) |*s| s.deinit(gpa);
+    var windows: [2]be.Window = undefined;
+    for (&windows, &streams) |*w, *s| w.* = .{ .stream = s, .pending = 4, .held = 0, .tokens = &.{5}, .parents = null, .positions = &.{ 3, 4 } };
+    var picks: [2][2]u32 = undefined;
+    var drafts: [2][1]u32 = undefined;
+    const out = [_]be.Verified{ .{ .sampled = &picks[0], .drafts = &drafts[0] }, .{ .sampled = &picks[1], .drafts = &drafts[1] } };
+    var results = out;
+    try b.verify(&windows, &results);
+    const asked: be.DraftRequest = .{ .stream = &streams[0], .follow = picks[0][0..1], .rows = &.{0}, .start = 2, .position = 4, .depth = 4 };
+    try b.vtable.draft(b.ptr, &.{asked});
+    try b.keep(&windows, &.{ &.{0}, &.{ 0, 1 } });
+    try std.testing.expectEqualSlices(u32, &.{ 1, 2, 4 }, t.lane(&streams[0]).fed.items);
+    try std.testing.expectEqualSlices(u32, &.{ 1, 2, 4, 5 }, t.lane(&streams[1]).fed.items);
+    try std.testing.expect(!failing.has_induced_failure);
+    windows[0].parents = &.{ -1, 0 }; // a tree by its form alone still needs a list of its own
+    windows[0].positions = &.{ 4, 5 };
+    try std.testing.expectError(error.OutOfMemory, b.verify(windows[0..1], results[0..1]));
 }
 
 /// A window whose accepted path leaves the first chain: row 0 draws row 3's token.
