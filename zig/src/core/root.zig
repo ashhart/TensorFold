@@ -133,6 +133,7 @@ pub const w4a16_gate_up = @import("w4a16_gate_up.zig");
 pub const index_rows = @import("index_rows.zig");
 /// Lossless entropy coding of MXFP4 and FP8 weights: 32 lanes a stream, decoded in the registers that multiply.
 pub const entropy_weight = @import("entropy_weight.zig");
+pub const entropy_weight_load = @import("entropy_weight_load.zig");
 pub const nvfp4_csf32 = @import("nvfp4_csf32.zig");
 pub const modelopt = @import("modelopt.zig");
 /// Pictures as 0.6.6 loaded them: PNG, JPEG through the pinned libjpeg-turbo, orientation, the shared bicubic resizes.
@@ -254,6 +255,7 @@ test {
     _ = @import("dfloat11.zig");
     _ = dfloat11_config;
     _ = @import("checkpoint_coded_test.zig");
+    _ = @import("checkpoint_entropy_test.zig");
     _ = @import("checkpoint_plan_test.zig");
     _ = @import("checkpoint_fitq.zig");
     _ = checkpoint_identity;
