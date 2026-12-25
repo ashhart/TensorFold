@@ -123,16 +123,26 @@ test "unbounded streams: a shared forward takes the host's admitted streams with
     try t.expectEqual(@as(usize, 128), (try together(128, .{ .admitted = 128 }, refs)).widest);
     try t.expectEqual(@as(usize, 64), (try together(128, .{ .admitted = 128, .rows = 64 }, refs)).widest);
     try t.expectEqual(@as(usize, 40), (try together(128, .{ .admitted = 128, .max_streams = 40 }, refs)).widest);
-    try t.expectEqual(@as(usize, 32), (try together(128, .{ .admitted = 20 }, refs)).widest); // 32 stays the floor
+    try t.expectEqual(@as(usize, legacy_streams), (try together(128, .{ .admitted = 20 }, refs)).widest); // 64 floor
     for ([_]usize{ 1, 16 }) |n| try t.expectEqual(n, (try together(n, .{ .admitted = @intCast(n) }, refs[0..n])).widest);
 }
 
-test "unbounded streams: streamsAtOnce keeps a named count, else the admitted count within rows, 32 at least" {
+test "unbounded streams: 33 to 64 streams run in one legacy shared forward, bit-identical to solo" {
+    try t.expectEqual(@as(u32, 64), legacy_streams);
+    for ([_]usize{ 33, 48, 64 }) |n| {
+        const refs = try references(n);
+        defer free(refs);
+        const seen = try together(n, .{}, refs);
+        try t.expectEqual(n, seen.widest);
+    }
+}
+
+test "unbounded streams: streamsAtOnce keeps a named count, else the admitted count within rows, 64 at least" {
     var cfg = try Config.init(gpa, .{ .exact_width = 8, .hidden_rows = true, .batch_rows = 512 }, 8, 7);
     defer cfg.deinit(gpa);
     try t.expectEqual(legacy_streams, cfg.batch_streams); // as main derives it
     try t.expect(cfg.host_streams);
-    for ([_][2]u32{ .{ 0, 32 }, .{ 1, 32 }, .{ 16, 32 }, .{ 32, 32 }, .{ 33, 33 }, .{ 64, 64 }, .{ 128, 128 }, .{ 5000, 512 } }) |c| try t.expectEqual(c[1], cfg.streamsAtOnce(c[0]));
+    for ([_][2]u32{ .{ 0, 64 }, .{ 1, 64 }, .{ 16, 64 }, .{ 32, 64 }, .{ 33, 64 }, .{ 64, 64 }, .{ 65, 65 }, .{ 128, 128 }, .{ 5000, 512 } }) |c| try t.expectEqual(c[1], cfg.streamsAtOnce(c[0]));
     var named = try Config.init(gpa, .{ .exact_width = 8, .hidden_rows = true, .batch_rows = 512, .max_streams = 6 }, 8, 7);
     defer named.deinit(gpa);
     try t.expectEqual(@as(u32, 6), named.streamsAtOnce(128));

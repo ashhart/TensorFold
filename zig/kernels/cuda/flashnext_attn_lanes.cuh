@@ -2,7 +2,7 @@
 #pragma once
 
 namespace fn_lanes {
-constexpr int MAX = 32;
+constexpr int MAX = 64;
 __device__ __forceinline__ const int* shift(const int* LI, int l) { return LI + l; }
 __device__ __forceinline__ const int* pos(const int* LI, int l) { return LI + MAX + l; }
 __device__ __forceinline__ int rows(const int* LI, int l) { return LI[2 * MAX + l]; }
