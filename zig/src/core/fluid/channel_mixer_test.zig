@@ -403,6 +403,51 @@ test "weights where every step is exact" {
     }
 }
 
+test "every rounding the kernels make shows in these values, worked out in exact arithmetic" {
+    // Without any one of its roundings, SwiGLU's four or GeGLU's twelve, an activation misses a value here.
+    for ([_]struct { cm.Act, f32, f32, f32 }{
+        .{ .{ .swiglu = .{} }, 1.0419497, -1.2844695, -0.98046875 },
+        .{ .geglu, -1.2311963, 1.0668129, -0.142578125 },
+        .{ .geglu, 1.9139007, 0.22176763, 0.41015625 },
+        .{ .geglu, -1.6503254, -0.21619175, 0.01806640625 },
+    }) |t| try equal(t[3], t[0].apply(.bf16, cm.host, t[1], t[2]));
+
+    const logits = [_]f32{ -2.716923, 2.0699525, -0.56226826, -2.3339934 };
+    const bias = [_]f32{ -0.117497414, 0.16871142, -0.49526832 };
+    const soft: cm.Route = .{ .experts = 3, .topk = 3, .shared = .gated };
+    var stored = soft;
+    stored.steps = .bf16;
+    // Ranked by sigmoid plus bias, the first logit passes the larger third. Mirroring moves two last bits.
+    var plain: cm.Route = .{ .experts = 3, .topk = 3, .shared = .unit, .score = true, .scale = 2.5 };
+    plain.weigh = .{ .sigmoid = .{ .normalize = true, .eps = 1e-20 } };
+    var mirrored = plain;
+    mirrored.mirror = true;
+    for ([_]struct { cm.Route, [4]u32, [4]f32 }{
+        .{ soft, .{ 1, 2, 0, 3 }, .{ 0.9257056, 0.06657542, 0.007718967, 0.088346496 } },
+        .{ stored, .{ 1, 2, 0, 3 }, .{ 0.92578125, 0.06640625, 0.007720947265625, 0.0888671875 } },
+        .{ plain, .{ 1, 0, 2, 3 }, .{ 1.6907463, 0.11802044, 0.6912333, 1 } },
+        .{ mirrored, .{ 1, 0, 2, 3 }, .{ 1.6907463, 0.118020445, 0.69123334, 1 } },
+    }) |t| {
+        var picks: [4]u32 = undefined;
+        var weights: [4]f32 = undefined;
+        t[0].row(cm.host, logits[0..t[0].logitsPerRow()], if (t[0].score) &bias else null, &picks, &weights);
+        try equal(t[1], picks);
+        try equal(t[2], weights);
+    }
+
+    const y: Constants = .{ .of = &.{ -0.49345264, 0.26943713, -0.16902539, -3.0650938 } };
+    for ([_]struct { ?cm.Route, cm.Steps, f32 }{
+        .{ soft, .fp32, -0.036432713 },
+        .{ soft, .bf16, -0.036376953125 },
+        .{ null, .bf16, -0.494140625 },
+    }) |t| {
+        const c: Mixer = .{ .width = 1, .hidden = 1, .route = t[0], .steps = t[1] };
+        var out: [1]f32 = undefined;
+        try c.mix(std.testing.allocator, y, .{ .x = &.{0}, .logits = if (t[0] == null) &.{} else &logits }, &out);
+        try equal(t[2], out[0]);
+    }
+}
+
 test "the portable exponential is within two ulps of e^x, and exact at 0 and past its ends" {
     var x: f32 = -87;
     while (x < 88) : (x += 0.0137) {
@@ -470,6 +515,7 @@ test "routes, limits and shapes that do not fit are refused" {
         .{ .experts = 8, .topk = 1, .groups = 0 },
         .{ .experts = 8, .topk = 1, .groups = 3 },
         .{ .experts = 4, .topk = 1, .groups = 4 },
+        .{ .experts = 2 * (cm.max_groups + 1), .topk = 1, .groups = cm.max_groups + 1 },
         .{ .experts = 8, .topk = 1, .groups = 4, .keep = 0 },
         .{ .experts = 8, .topk = 1, .groups = 4, .keep = 5 },
         .{ .experts = 8, .topk = 5, .groups = 4, .keep = 2 },
