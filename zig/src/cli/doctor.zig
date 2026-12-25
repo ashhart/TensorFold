@@ -4,6 +4,9 @@ pub const checks = @import("doctor_checks.zig");
 pub const probes = @import("doctor_probes.zig");
 pub const apple_pmp = @import("doctor_apple_pmp.zig");
 pub const live_url = @import("doctor_url.zig");
+pub const golden10 = @import("doctor_golden10.zig");
+pub const receipt = @import("doctor_receipt.zig");
+pub const snapshot = @import("doctor_snapshot.zig");
 const Allocator = std.mem.Allocator;
 
 pub const schema_version: u32 = 1;
@@ -11,6 +14,8 @@ pub const schema_version: u32 = 1;
 pub const usage =
     \\usage: tensorfold doctor [--json] [--port PORT] [--cache-dir DIR] [--spill-dir DIR] [--help]
     \\       tensorfold doctor --url URL [--model MODEL] [--api-key KEY] [--timeout SEC] [--strict-load] [--json]
+    \\       tensorfold doctor --golden10 [--json] [--receipt PATH] [--snapshot FILE.tfsnap] [--cache-dir DIR]
+    \\       tensorfold doctor --check-receipt FILE.json
     \\
 ;
 
@@ -25,6 +30,10 @@ pub const Options = struct {
     api_key: ?[]const u8 = null,
     timeout_s: u32 = live_url.http.default_timeout_s,
     strict_load: bool = false,
+    golden10: bool = false,
+    receipt_path: ?[]const u8 = null,
+    snapshot_path: ?[]const u8 = null,
+    check_receipt: ?[]const u8 = null,
 };
 
 pub const Report = struct {
@@ -116,11 +125,30 @@ pub fn parseArgs(args: []const []const u8) ?Options {
             out.timeout_s = sec;
         } else if (std.mem.eql(u8, arg, "--strict-load")) {
             out.strict_load = true;
+        } else if (std.mem.eql(u8, arg, "--golden10")) {
+            out.golden10 = true;
+        } else if (std.mem.eql(u8, arg, "--receipt")) {
+            out.receipt_path = pathAfter(args, &i) orelse return null;
+        } else if (std.mem.eql(u8, arg, "--snapshot")) {
+            out.snapshot_path = pathAfter(args, &i) orelse return null;
+        } else if (std.mem.eql(u8, arg, "--check-receipt")) {
+            out.check_receipt = pathAfter(args, &i) orelse return null;
         } else {
             return null;
         }
     }
+    // a receipt or snapshot belongs to the Golden-10 report, which reads this machine, never a URL
+    if (out.receipt_path != null or out.snapshot_path != null) out.golden10 = true;
+    if (out.golden10 and (out.url != null or out.check_receipt != null)) return null;
+    if (out.check_receipt != null and (out.url != null or out.json)) return null;
     return out;
+}
+
+/// The non-empty value after the flag at `i.*`, consumed; null when it is missing.
+fn pathAfter(args: []const []const u8, i: *usize) ?[]const u8 {
+    i.* += 1;
+    if (i.* >= args.len or args[i.*].len == 0) return null;
+    return args[i.*];
 }
 
 /// Evaluates all 5 core checks into an owned Report; caller reclaims all memory via `Report.deinit()`.
@@ -279,6 +307,17 @@ pub fn run(a: Allocator, io: std.Io, out: *std.Io.Writer, err: *std.Io.Writer, e
         try out.writeAll(usage);
         return 0;
     }
+    if (opts.check_receipt) |path| return receipt.runCheck(a, io, out, err, path);
+    if (opts.golden10) {
+        const started = std.Io.Clock.awake.now(io).toNanoseconds();
+        var local = opts;
+        local.port = 0; // port 0 skips the loopback listen probe: this report opens no socket
+        var owned = try collectLocal(a, io, env, local);
+        defer owned.deinit();
+        const mc = @import("sys").machine.detect(a, io);
+        const req: receipt.Request = .{ .json = opts.json, .receipt_path = opts.receipt_path, .snapshot_path = opts.snapshot_path };
+        return receipt.run(a, io, out, err, req, &mc, owned.snapshot.storage.cache_free_bytes, started);
+    }
     if (opts.url) |target_url| {
         return live_url.run(a, io, out, env, .{
             .url = target_url,
@@ -300,4 +339,5 @@ test {
     _ = @import("doctor_test.zig");
     _ = @import("doctor_apple_pmp.zig");
     _ = @import("doctor_url_test.zig");
+    _ = @import("doctor_golden10_test.zig");
 }
