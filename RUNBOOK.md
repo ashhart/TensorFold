@@ -176,15 +176,16 @@ A pass stops after one chunk when no stream can decode, when `TENSORFOLD_PREFILL
 N bounds only these extra chunks, not all prompt work between two decode rounds: short prompts run before them as described above. When a cap is set and a long prompt has waited eight turns, its one step goes first and the pass ends after the short prompts, as with 0. `TENSORFOLD_PREFILL_POLICY=fcfs` does not use this setting.
 Larger N lengthens each decode pause in exchange for fewer rounds before the new prompt's first token. Token equality with the setting on is shown only by host tests with a test engine; no GPU result is recorded yet and no model family is qualified.
 
-`TENSORFOLD_PREFILL_POLICY` takes `fcfs`.
+`TENSORFOLD_PREFILL_POLICY` takes `fcfs`, `adaptive`, `interactive` or `unified`.
 Unset or empty keeps the default order described above. `serve` refuses any other text at start.
 Under `fcfs` the host takes one step of the oldest long prompt (more than 512 uncached rows) on each visit, and the decoding streams take one round after each chunk.
 When a decoder is active and the backend declares chunk invariance, the step uses the `TENSORFOLD_PREFILL_TOKENS` row limit. Other calls use the engine's own cut.
 Short prompts run as they do without the policy. `TENSORFOLD_PREFILL_BUDGET` does not apply under a policy; `TENSORFOLD_PREFILL_SHARE` is checked once per visit.
+Under `unified` a decode round and the prompt steps before it share one budget of `TENSORFOLD_PREFILL_TOKENS` rows, short prompts included. [docs/environment.md](docs/environment.md) has its rules, and those of `adaptive` and `interactive`.
 
 `TENSORFOLD_PREFILL_TOKENS` takes a whole number of prompt rows from 64 to 16384. Values outside the range are clamped.
 The default is 2048, and empty text or 0 gives the default. `serve` refuses text that is not a whole number at start.
-It applies to chunk-invariant backends under `TENSORFOLD_PREFILL_POLICY=fcfs`.
+It applies to chunk-invariant backends under `TENSORFOLD_PREFILL_POLICY=fcfs`. Under `unified` it is every backend's row budget for a round.
 Smaller chunks shorten each pause the decoding streams see while a prompt fills; larger chunks let later prompts start sooner.
 In an earlier Flash Next Metal experiment with eight 14336-row prompts arriving together, `fcfs` at 2048 paused decoders about 1.7 s per chunk with the last first token at about 94 s;
 4096 gave about 3.1 s and 87 s; 8192 gave about 5.9 s and 83 s. 16384 matches 8192 at that prompt length.

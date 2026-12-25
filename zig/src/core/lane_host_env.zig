@@ -19,7 +19,7 @@ pub fn problemIn(buf: []u8, get: *const fn ([:0]const u8) ?[]const u8) ?[]const 
     };
     if (get("TENSORFOLD_PREFILL_POLICY")) |t| {
         const s = std.mem.trim(u8, t, " \t");
-        if (s.len > 0 and Share.policyOf(s) == .stock) return refuse(buf, "TENSORFOLD_PREFILL_POLICY", t, "fcfs, adaptive or interactive, or unset for the default order");
+        if (s.len > 0 and Share.policyOf(s) == .stock) return refuse(buf, "TENSORFOLD_PREFILL_POLICY", t, "fcfs, adaptive, interactive or unified, or unset for the default order");
     }
     inline for (.{ "TENSORFOLD_PREFILL_TOKENS", "TENSORFOLD_PREFILL_BUDGET", "TENSORFOLD_PREFILL_BETWEEN" }) |name| if (get(name)) |t| {
         const s = std.mem.trim(u8, t, " \t");
@@ -58,6 +58,7 @@ test "prefill variables: the values the readers take pass, as do unset and empty
         .{ "TENSORFOLD_PREFILL_TOKENS", " 512" }, .{ "TENSORFOLD_PREFILL_BUDGET", "0" },        .{ "TENSORFOLD_PREFILL_BUDGET", "4294967295" },
         .{ "TENSORFOLD_PREFILL_BETWEEN", "256" }, .{ "TENSORFOLD_PREFILL_POLICY", "adaptive" }, .{ "TENSORFOLD_PREFILL_POLICY", " interactive\t" },
     }) |kv| try std.testing.expectEqual(@as(?[]const u8, null), check(&.{kv}));
+    try std.testing.expectEqual(@as(?[]const u8, null), check(&.{.{ "TENSORFOLD_PREFILL_POLICY", "unified" }}));
 }
 
 test "prefill variables: a value its reader would turn into a default is refused by name, with the value" {
