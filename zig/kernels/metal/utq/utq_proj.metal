@@ -62,7 +62,7 @@ kernel void utq_rot_bf16(
     x_rot[row * args.k_pad + k] = bfloat(buf[tid] * UTQ_INV_SQRT_128);
 }
 
-// Decodes packed TILE_32x8 utq.v1 tiles against BF16 rotated inputs with 4-simdgroup strided FP32 FMA accumulation.
+// Decodes packed TILE_32x8 utq.v1 tiles against BF16 rotated inputs with 4-simdgroup FP32 FMA accumulation.
 [[max_total_threads_per_threadgroup(128)]]
 kernel void utq_proj_bf16(
     const device uint* words [[buffer(0)]],

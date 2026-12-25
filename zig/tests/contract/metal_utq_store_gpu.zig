@@ -1,4 +1,4 @@
-//! Live Apple Silicon GPU test of `StoreFor(mtl).loadPlan`: zero-copy, buffered, misaligned copy, and 4-expert MoE.
+//! Live Apple Silicon GPU test of `StoreFor(mtl).loadPlan`: zero-copy, buffered, misaligned, and 4-expert MoE.
 
 const std = @import("std");
 const mtl = @import("metal");
@@ -58,7 +58,7 @@ fn verifyWeightOnGpu(
     cb.wait();
     if (cb.failure()) |_| return error.MetalCommandFailed;
 
-    // Compare GPU output against oracle run on independently read file slices (never read back from store buffers).
+    // Compare GPU output against oracle run on independently read file slices (never from store buffers).
     const xr_ref = try gpa.alloc(f32, k_pad);
     defer gpa.free(xr_ref);
     const y_ref = try gpa.alloc(f32, w.eff_n);

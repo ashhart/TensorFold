@@ -50,7 +50,7 @@ fn cast(v: usize) !u32 {
 
 /// Validates one routed layer's shape, codes and pair count.
 pub fn makeArgs(s: Shape, rows: usize, gate: Code, up: Code, down: Code) !Args {
-    if (rows == 0 or s.experts == 0 or s.top_k == 0 or s.hidden == 0 or s.inter == 0) return error.InvalidUtqDispatch;
+    if (rows == 0 or s.experts == 0 or s.experts > 256 or s.top_k == 0 or s.hidden == 0 or s.inter == 0) return error.InvalidUtqDispatch;
     if (pad128(@max(s.hidden, s.inter)) > dense.narrow_k_max) return error.InvalidUtqDispatch;
     for ([_]Code{ gate, up, down }) |c| if (!utq.luts.validRateCodebook(c.bpw_x2, c.cb)) return error.InvalidRateCodebook;
     const pairs = std.math.mul(usize, rows, s.top_k) catch return error.InvalidUtqDispatch;
