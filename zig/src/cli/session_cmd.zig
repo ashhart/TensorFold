@@ -17,6 +17,7 @@ pub const usage =
     \\       tensorfold session control --model FILE.gguf (--prompt TEXT | --tokens CSV) --prefix N --steps M
     \\              [--extra-prompt TEXT | --extra-tokens CSV] [--temperature F] [--seed N] [--top-k N] [--top-p F]
     \\       tensorfold session verify --receipt FILE.json [--tfsnap FILE.tfsnap] [--pubkey HEX]
+    \\       tensorfold session verify --chain FILE.json [--pubkey HEX]
     \\
 ;
 
