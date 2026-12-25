@@ -14,7 +14,7 @@ const Backend = struct {
     fast: bool = false,
     /// TF_WO_SPLIT's 1-128 row kernels, compared byte for byte with production on the same inputs.
     split: bool = false,
-    /// Split cases with order-sensitive inputs write as columns `col0..` of rows `pad` wider, as Qwen4's pack does.
+    /// Split cases with order-sensitive inputs write columns `col0..` of rows `pad` wider, as Qwen4's pack does.
     columns: bool = false,
     /// A control case writes plain rows, so its gates see only the planted fault.
     controlled: bool = false,
