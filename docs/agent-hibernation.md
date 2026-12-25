@@ -63,6 +63,7 @@ Standalone CLI (`tensorfold-native session`; CPU dense-GQA GGUF checkpoints `lla
 - `tensorfold-native session freeze --model M.gguf --prompt TEXT --steps N --out state.tfsnap [--temperature F --seed S] [--tool-state JSON] [--receipt r.json] [--key k.key]`
 - `tensorfold-native session thaw --model M.gguf --in state.tfsnap --steps M [--extra-prompt TEXT] [--control-hash HEX] [--receipt r.json] [--key k.key]`
 - `tensorfold-native session fork --model M.gguf --in state.tfsnap --steps M --branch P1 --branch P2 ... [--receipt-prefix dir/b]`
+- `tensorfold-native session resume --model M.gguf --in state.tfsnap --steps M [--extra-prompt TEXT] [--prefill-tps F] [--read-mib-s F] [--decode-mib-s F] [--deadline-ms N] [--json]`
 - `tensorfold-native session control --model M.gguf --prompt TEXT --prefix N --steps M [--extra-prompt TEXT]`
 - `tensorfold-native session verify --receipt r.json [--tfsnap state.tfsnap] [--pubkey HEX]`
 
@@ -71,8 +72,16 @@ via `srv.config.model_dir` in `v1.4.10` — live Metal/CUDA `srv.engine` integra
 - `POST /v1/sessions/freeze` — prefill + mid-stream decode + lossless `.tfsnap` write (loopback/admin gated).
 - `POST /v1/sessions/thaw` — verify digests, decompress KV/logits/RNG/tool state, continue decode, return signed receipt.
 - `POST /v1/sessions/fork` — thaw once into shared `CowPagePool`, fork `1..64` branches in `O(1)` page retentions.
+- `POST /v1/sessions/resume`: admission-gated thaw or recompute from the snapshot's stored tokens (loopback/admin gated).
 - `POST /v1/sessions/control` — uninterrupted reference run on the served checkpoint.
 - `POST /v1/sessions/verify` — strict Ed25519 signature verification over receipt JSON.
+
+## Admission gate
+
+`session resume` and `POST /v1/sessions/resume` pick the state route before running:
+- **Manifest match.** The snapshot's model digest, contract digest, backend, KV layout, layer count, KV heads, head dim and vocab size must equal the target's. Any difference refuses the snapshot and recomputes on the target from the tokens stored in the snapshot instead.
+- **Cost.** With no measured rates, a matching snapshot takes the exact thaw route. When all three rates are given (`--prefill-tps`, `--read-mib-s`, `--decode-mib-s`; HTTP `prefill_tps`, `read_mib_s`, `decode_mib_s`), the gate estimates `restore_ms = file_bytes / read + uncompressed_bytes / decode` and `recompute_ms = seq_len / prefill_tokens_per_s`. Recompute wins ties. An optional `deadline_ms` selects recompute when the restore misses it and recompute meets it.
+- **Response.** Both routes report `route` (`snapshot` or `recompute`), `reason`, `restore_ms` and `recompute_ms` when measured, the continuation tokens and text, hashes, and the stored tool state. A recompute rebuilds state from tokens on the target; on the CPU GGUF runner its continuation matches the control run token for token.
 
 ## `.tfsnap` v1 Format & Signed Receipt
 
