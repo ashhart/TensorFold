@@ -96,6 +96,8 @@ muse_glimmer: import gpu_plan test through family module to fix test-muse-glimme
 
 - Align MiniMax-M3 streaming tool-call parsing with whole-reply block refusal semantics so refused or truncated blocks emit no partial calls (#11861)
 
+- **Inkling 2 Mini (CUDA)**: serve images with `--vision` by loading the checkpoint's image tower and splicing its BF16 rows into the prompt (refs #7448) (#11868)
+
 - Normalize JSON Schema union type arrays, combinators (`oneOf`/`anyOf`/`allOf`), and local `$ref` tool arguments across JSON and XML calls (#11857)
 
 - **Muse Glimmer (Metal)**: size EXL3 projection paths and prefill command-buffer seams by the Metal GPU's actual core count (fixes #11795) (#11848)
@@ -5899,7 +5901,7 @@ docs: allow explicit default-off opt-in lossy modes while keeping defaults bit-e
 
 - Two-Mac speed-up mode: a peer that goes silent or a GPU that stops signalling now fails by name instead of hanging, the server can still stop, and a GLM paired load that fails closes its link.
 
-- `serve --confidential` refuses `BRAVE_SEARCH_API_KEY` in the environment, like the variables it already names, and on Windows checkpoint and cache paths of 260 characters or more now open through the `\\?\` long form instead of failing as file not found, as do new folders of 248 or more, the limit Windows applies before it needs a folder's short name, and relative paths whose full form passes the limit, which are made full before the length decides. The run guide says to pass API keys by file or environment on shared machines.
+- `serve --confidential` refuses `BRAVE_SEARCH_API_KEY` in the environment, like the variables it already names, and on Windows checkpoint and cache paths of 260 characters or more now open through the `\\?` long form instead of failing as file not found, as do new folders of 248 or more, the limit Windows applies before it needs a folder's short name, and relative paths whose full form passes the limit, which are made full before the length decides. The run guide says to pass API keys by file or environment on shared machines.
 
 - Checkpoint loading: TFQ3 and TFQ5 files whose records partly share weight words, scales or row-block tables are refused at load, while exact shared copies still load; empty TFQ4 dense shards and MiniMax fc cuts that are not whole 64-input groups are refused too. Checkpoints that load give the same tokens as before.
 
