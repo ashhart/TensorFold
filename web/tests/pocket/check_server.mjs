@@ -94,7 +94,7 @@ export async function serveCheck({ names = Object.keys(GOLDEN_MODELS), say = () 
       response.writeHead(status, { 'content-type': type, 'cache-control': 'no-store', ...more })
       response.end(body)
     }
-    const [, name, file] = /^\/(\w+)\/([\w.]*)$/.exec(request.url) ?? []
+    const [, name, file] = /^\/(\w+)\/((?:wgsl\/)?[\w.]*)$/.exec(request.url) ?? []
     if (request.url === '/') return answer(302, 'text/plain', '', { location: `/${names[0]}/` })
     if (!models.has(name)) return answer(404, 'text/plain', 'not here')
     if (request.method === 'POST' && file === 'report') {
