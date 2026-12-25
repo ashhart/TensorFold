@@ -279,6 +279,7 @@ test {
     _ = image_rows;
     _ = stream_tool;
     _ = @import("nvfp4_fixture_test.zig");
+    _ = @import("quant_decoders_test.zig");
     _ = @import("drafter_release_test.zig");
     _ = @import("drafter_published.zig");
     _ = unserved;
