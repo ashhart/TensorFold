@@ -5,6 +5,7 @@ const config = @import("config.zig");
 const weights = @import("weights.zig");
 const context = @import("context.zig");
 const shortlist = @import("shortlist.zig");
+const absorb_pages = @import("absorb.zig");
 
 const Ops = hip.ops.Ops;
 const Tensor = hip.ops.Tensor;
@@ -88,7 +89,8 @@ pub const Chunk = struct {
 };
 
 /// An absorb chunk: the taps through fc and the hidden norm, then every layer's keys (normed, rotated) and values.
-pub fn absorb(o: Ops, net: Net, k: Chunk) !void {
+pub fn absorb(base: Ops, net: Net, k: Chunk) !void {
+    const o = absorb_pages.ops(base);
     const c = net.c;
     const width = c.n_taps * c.hidden;
     const taps = try take(o, net.act, k.n * width);
