@@ -136,6 +136,12 @@ pub fn Cache(comptime Key: type) type {
             c.entries.clearRetainingCapacity();
         }
 
+        fn dropAllOn(c: *Self, stream: Stream) !void {
+            if (c.entries.count() == 0) return;
+            if (c.engine.wait) |wait| try wait(c.engine.ctx, stream);
+            c.dropAll();
+        }
+
         fn agreed(c: *Self, ok: bool) !bool {
             const a = c.agree orelse return ok;
             return a.all(a.ctx, ok);
@@ -186,11 +192,11 @@ pub fn Cache(comptime Key: type) type {
         }
 
         /// A capture failed on some rank: held graphs stay and a later miss tries again, until `give_up` in a row.
-        fn captureFailed(c: *Self) void {
+        fn captureFailed(c: *Self, stream: Stream) !void {
             c.failures += 1;
             if (c.failures >= give_up) {
                 c.failed = true;
-                c.dropAll();
+                try c.dropAllOn(stream);
                 if (!quiet) std.log.warn("graph cache {s}: {d} captures failed in a row: eager from here on", .{ c.name, c.failures });
                 return;
             }
@@ -203,7 +209,11 @@ pub fn Cache(comptime Key: type) type {
         pub fn run(c: *Self, key: Key, stream: Stream, fingerprint: u64, body: Body) !Outcome {
             defer c.publish();
             if (!c.settings.on or c.failed or c.settings.max == 0) return c.eager(stream, body);
-            if (c.fingerprint != null and c.fingerprint.? != fingerprint) c.dropAll();
+            if (c.fingerprint != null and c.fingerprint.? != fingerprint) {
+                try c.dropAllOn(stream);
+                c.failures = 0;
+                c.retry_at = 0;
+            }
             c.fingerprint = fingerprint;
             c.tick += 1;
             if (c.entries.getPtr(key)) |e| {
@@ -217,7 +227,7 @@ pub fn Cache(comptime Key: type) type {
                     if (fresh) |x| e.exec = x;
                     if (!try c.agreed(fresh != null)) {
                         c.failed = true;
-                        c.dropAll();
+                        try c.dropAllOn(stream);
                         return c.eager(stream, body);
                     }
                 }
@@ -250,7 +260,6 @@ pub fn Cache(comptime Key: type) type {
                 if (!quiet) std.log.info("graph cache: room again on every rank: cap {d} -> {d}", .{ c.cap, c.settings.max });
                 c.cap = c.settings.max;
             }
-            while (c.entries.count() >= c.cap) try c.evictOldest(stream);
             const before = c.avail();
             const exec = c.engine.capture(c.engine.ctx, stream, body) catch |err| blk: {
                 // the only trace of why a capture failed (the step then runs eagerly, which may fail the same way)
@@ -260,9 +269,10 @@ pub fn Cache(comptime Key: type) type {
             var owned = exec; // freed here until the map holds it, so a failed agreement cannot leak it
             defer if (owned) |x| c.engine.free(c.engine.ctx, x);
             if (!try c.agreed(exec != null)) {
-                c.captureFailed();
+                try c.captureFailed(stream);
                 return c.eager(stream, body);
             }
+            while (c.entries.count() >= c.cap) try c.evictOldest(stream);
             c.failures = 0;
             c.entries.putAssumeCapacityNoClobber(key, .{ .exec = exec.?, .used = c.tick });
             owned = null;
