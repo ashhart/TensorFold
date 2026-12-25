@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- perf(server): trim cold-boot startup latency in HF post-processor and text loading (#11767).
+
 - Fix host-dependent ROCm path false positive in `tools/zig_test_graph.py` cwd-read scan (#11785)
 
 - ernie5_5(cuda): share each layer's feed-forward pass across concurrently verifying DSpark streams at TP=2 behind default-on TF_ERNIE55_BATCH_FFN (#11775). Thanks to @Bizuayeu.
