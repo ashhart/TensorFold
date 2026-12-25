@@ -93,6 +93,14 @@ pub const core_exl3_nax_int8 = @embedFile("core/exl3_nax_int8.metal");
 pub const core_exl3_dequant = @embedFile("core/exl3_dequant.metal");
 /// Metal 4 tensor-unit dense prefill over the stored trellis, the opt-in TF_EXL3_PREFILL_TENSOROPS path.
 pub const core_exl3_tensorops_dense = @embedFile("core/exl3_tensorops_dense.metal");
+/// Ozaki-II int8 CRT helpers, exact int96/non-finite math, and unpack primitives.
+pub const ozaki_int8 = @embedFile("core/exl3_ozaki_int8.metal");
+/// S=8 Ozaki-II int8 CRT dense kernels and zero-sync per-row GPU fixup.
+pub const ozaki_int8_s8 = @embedFile("core/exl3_ozaki_int8_s8.metal");
+/// Ozaki-II dense int8 GEMM and constant-grid LUT unpack/encode.
+pub const ozaki_dense = @embedFile("core/exl3_ozaki_dense.metal");
+/// Exact int64/int96 small-row EXL3 mul1 kernels (pure Metal 3.2, rows = 1..N).
+pub const ozaki_small = @embedFile("core/exl3_ozaki_small.metal") ++ @embedFile("core/exl3_ozaki_small_fixup.metal");
 /// Metal 4 tensor-unit grouped MoE over disk-native expert descriptors, the same opt-in path.
 pub const core_exl3_tensorops_moe = @embedFile("core/exl3_tensorops_moe.metal") ++ @embedFile("core/exl3_tensorops_moe_mhalf.metal");
 /// The EXL3 projection with its 2-16 row bodies and the gate/up pair's SwiGLU (`core/exl3_rows.metal`).

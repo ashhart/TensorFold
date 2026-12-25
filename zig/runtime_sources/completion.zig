@@ -23,6 +23,14 @@ pub fn add(s: *Set, device: mtl.Device) !void {
 fn direct(s: *Set) !void {
     try s.raw("core", "core_exl3_rows", ks.core_exl3_rows);
     try s.raw("core", "core_exl3_walk", ks.core_exl3_walk);
+    try s.rawFrom("core", "ozaki-dense", &.{
+        ks.core_exl3_rows, ks.core_exl3_tensorops_dense, ks.ozaki_int8,
+        ks.ozaki_int8_s8,  ks.ozaki_dense,
+    }, ks.core_exl3_rows ++ ks.core_exl3_tensorops_dense ++
+        ks.ozaki_int8 ++ ks.ozaki_int8_s8 ++ ks.ozaki_dense);
+    try s.rawFrom("core", "ozaki-small", &.{
+        ks.ozaki_int8, ks.ozaki_small,
+    }, ks.ozaki_int8 ++ ks.ozaki_small);
     inline for (.{
         "hy4_flash_indexpool",
         "hy4_flash_index_recall",
