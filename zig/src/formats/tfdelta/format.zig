@@ -137,6 +137,17 @@ pub const Pack = struct {
         self.* = undefined;
     }
 
+    /// Reads every payload back and compares it with its digest.
+    pub fn checkPayloads(self: Pack, gpa: Allocator, io: Io) !void {
+        const buffer = try gpa.alloc(u8, 1 << 20);
+        defer gpa.free(buffer);
+        for (self.contents.ops) |op| {
+            const payload = op.payload orelse continue;
+            const got = try manifest.digestRange(io, self.file, header_bytes + payload.at, payload.len, buffer, null);
+            if (!std.mem.eql(u8, &got, &payload.sha256)) return error.CorruptPack;
+        }
+    }
+
     pub fn tally(self: Pack, kind: Kind) Tally {
         var out: Tally = .{};
         for (self.contents.ops) |op| {

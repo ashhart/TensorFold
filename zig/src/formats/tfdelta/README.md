@@ -15,8 +15,12 @@ const summary = try tfdelta.diff(gpa, io, old_dir, new_dir, out_dir, "rev2.tfdel
 // Receiver: `want` is that digest, from a source it trusts.
 var pack = try tfdelta.Pack.open(gpa, io, downloads, "rev2.tfdelta");
 defer pack.close(io);
-const report = try tfdelta.apply(gpa, io, &pack, want, old_dir, models_dir, "model-rev2");
+var wrong: []const u8 = "";
+const report = try tfdelta.apply(gpa, io, &pack, want, old_dir, models_dir, "model-rev2", &wrong);
 ```
+
+On `WrongBase`, `wrong` names the first source file at fault; pass `null` to leave it out. `paths` lists a folder's
+files and takes the same slot, for a name a pack cannot hold.
 
 `zig build test-tfdelta-host` runs every check without a GPU.
 
@@ -45,23 +49,27 @@ the gaps between them. Any other file, and a weight file whose table does not re
 A shorter base counts as zeros past its end, so a grown vocabulary costs its new rows. A changed expert costs that
 expert: untouched blocks of a fused tensor take four bytes per MiB.
 
+The pack is written as the hidden file `.<name>.partial`, synced and read back against its own digests before one
+rename gives it its name. The same two checkpoints always give the same bytes.
+
 ## What `apply` guarantees
 
 1. The header, index and manifests are checked in full before anything is written.
 2. Files are built in the hidden folder `.<name>.partial` beside the destination, with about 4 MiB of buffers.
 3. Every op checks its payload, then its source bytes, then its result. The finished file is synced, read back and
    compared with the target manifest.
-4. One folder rename publishes the checkpoint. On any error the partial folder is removed and the destination never
-   appears. Nothing that was already there is overwritten or deleted.
+4. One folder rename publishes the checkpoint, and it refuses to replace anything, even an empty folder made meanwhile.
+   On any error the partial folder is removed and the destination never appears. NFS and a few other file systems have
+   no such rename; there the name is checked just before a plain one.
 
 | Error | Meaning |
 | --- | --- |
 | `NotDeltaPack`, `UnsupportedPackVersion` | not a version 1 pack |
 | `CorruptPack`, `IndexTooLarge` | the pack is damaged, or its index contradicts itself |
 | `WrongTarget` | the pack makes another checkpoint than the one asked for |
-| `WrongBase` | a source file is missing or resized, or bytes an op reads differ |
+| `WrongBase` | the source file `wrong` names is missing or resized, or bytes an op reads from it differ |
 | `TargetMismatch` | the pack's own digests disagree with what it builds |
-| `DestinationExists`, `StagingExists` | the name is taken, or a killed run left its partial folder: remove that by hand |
+| `DestinationExists`, `StagingExists` | the name is taken, or a killed run left its partial output: remove that by hand |
 
 Digests show damage and mix-ups. They do not show who made a pack, so `want` must come from somewhere trusted.
 A source that differs only in bytes no op reads still gives the exact target.

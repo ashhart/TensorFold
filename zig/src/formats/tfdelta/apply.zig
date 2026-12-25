@@ -16,27 +16,25 @@ pub const Report = struct {
     durable: bool,
 };
 
-/// Publishes the target as the new folder `name` in `parent`. `want` is its manifest digest from a trusted place.
-pub fn apply(gpa: Allocator, io: Io, pack: *const format.Pack, want: Digest, source: Io.Dir, parent: Io.Dir, name: []const u8) !Report {
+/// Makes the target as the new folder `name`. `want` is its digest, from a trusted place; `wrong`, see `blame`.
+pub fn apply(gpa: Allocator, io: Io, pack: *const format.Pack, want: Digest, source: Io.Dir, parent: Io.Dir, name: []const u8, wrong: ?*[]const u8) !Report {
     if (!std.mem.eql(u8, &pack.header.target, &want)) return error.WrongTarget;
     const staging = try files.stagingName(gpa, name);
     defer gpa.free(staging);
-    try files.absent(io, parent, name);
-    try checkSource(gpa, io, pack.contents, source);
+    try files.vacant(io, parent, staging, name);
+    if (try badSource(gpa, io, pack.contents, source)) |path| return manifest.blame(wrong, path, error.WrongBase);
     parent.createDir(io, staging, .default_dir) catch |err| switch (err) {
         error.PathAlreadyExists => return error.StagingExists,
         else => return err,
     };
     errdefer parent.deleteTree(io, staging) catch {};
-    try rebuild(gpa, io, pack, source, parent, staging);
-    try files.absent(io, parent, name);
-    try parent.rename(staging, parent, name, io);
-    const durable = if (files.syncFolder(io, parent)) |_| true else |_| false;
+    try rebuild(gpa, io, pack, source, parent, staging, wrong);
+    const durable = try files.publish(io, parent, staging, name);
     return .{ .files = pack.contents.target.files.len, .bytes = pack.contents.target.bytes(), .durable = durable };
 }
 
-/// Finds missing and resized source files before anything is written. Their bytes are checked as ops read them.
-fn checkSource(gpa: Allocator, io: Io, contents: format.Contents, source: Io.Dir) !void {
+/// The first missing or resized source file, found before anything is written. Bytes are checked as ops read them.
+fn badSource(gpa: Allocator, io: Io, contents: format.Contents, source: Io.Dir) !?[]const u8 {
     const seen = try gpa.alloc(bool, contents.source.files.len);
     defer gpa.free(seen);
     @memset(seen, false);
@@ -46,14 +44,15 @@ fn checkSource(gpa: Allocator, io: Io, contents: format.Contents, source: Io.Dir
         seen[span.file] = true;
         const file = contents.source.files[span.file];
         const stat = source.statFile(io, file.path, .{}) catch |err| switch (err) {
-            error.FileNotFound, error.NotDir => return error.WrongBase,
+            error.FileNotFound, error.NotDir => return file.path,
             else => return err,
         };
-        if (stat.kind != .file or stat.size != file.size) return error.WrongBase;
+        if (stat.kind != .file or stat.size != file.size) return file.path;
     }
+    return null;
 }
 
-fn rebuild(gpa: Allocator, io: Io, pack: *const format.Pack, source: Io.Dir, parent: Io.Dir, staging: []const u8) !void {
+fn rebuild(gpa: Allocator, io: Io, pack: *const format.Pack, source: Io.Dir, parent: Io.Dir, staging: []const u8, wrong: ?*[]const u8) !void {
     var stage = try parent.openDir(io, staging, .{ .iterate = true });
     defer stage.close(io);
     const work = try gpa.create(Work);
@@ -73,7 +72,10 @@ fn rebuild(gpa: Allocator, io: Io, pack: *const format.Pack, source: Io.Dir, par
         // `parse` checked that the ops tile the files exactly.
         var at: u64 = 0;
         while (at < file.size) : (ops = ops[1..]) {
-            try worker.run(ops[0], out, at);
+            worker.run(ops[0], out, at) catch |err| {
+                if (err != error.WrongBase) return err;
+                return manifest.blame(wrong, pack.contents.source.files[ops[0].source.?.file].path, error.WrongBase);
+            };
             at += ops[0].len;
         }
         try out.sync(io);
