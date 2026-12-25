@@ -13,6 +13,8 @@ pub fn learn(s: *Store, e: *const Entry, starts: []const u32) void {
     if (e.decode_spans.len != 0) return; // learned states are prompt arithmetic only: their key holds no span map
     const write = s.family.vtable.write orelse return;
     const key = imprint.Imprint.keyOf(e.tokens);
+    _ = im.live_writers.fetchAdd(1, .acq_rel);
+    defer _ = im.live_writers.fetchSub(1, .release);
     if (im.admission.waiting(im.dir)) return;
     // the pending mark, payload and index record are one server's at a time; another's learn in flight skips this one
     const lock = im.tryHold();
