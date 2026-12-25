@@ -154,7 +154,7 @@ test "lfm3 refusal: the XPU open refuses the block FP8 export by name, before th
     try std.testing.expectEqualStrings(cfg.config.servedProblem(error.Lfm3Fp8BlockNotOnXpu).?, problem);
 }
 
-test "inkling2 refusal: the XPU open refuses Inkling 2 Mini by name, before the driver or any weight" {
+test "inkling2 refusal: a build without the engine refuses Inkling 2 Mini by name, before the driver or any weight" {
     const std = @import("std");
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
@@ -170,7 +170,7 @@ test "inkling2 refusal: the XPU open refuses Inkling 2 Mini by name, before the 
     const o: @import("engine_api").Open = .{ .dir = dir, .model_type = cfg.model_type, .context = 4096 };
     try std.testing.expect((try @import("xpu.zig").open(a, std.testing.allocator, io, o, &problem)) == null);
     try std.testing.expectEqualStrings(try cfg.refusal(a, cfg.fixtures.mini), problem);
-    try std.testing.expect(std.mem.indexOf(u8, problem, "not available yet") != null);
+    try std.testing.expect(std.mem.indexOf(u8, problem, "has no Inkling 2 Mini engine") != null);
     // a config the family refuses keeps its own reason, still ahead of the driver
     try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = "{" });
     try std.testing.expect((try @import("xpu.zig").open(a, std.testing.allocator, io, o, &problem)) == null);

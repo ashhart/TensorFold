@@ -38,7 +38,7 @@ pub const Geometry = struct {
     text_hidden: u32,
     eps: f32,
 
-    /// Refuses a patch, merge or position grid other than the ones the shared tables and taps hardcode, as Metal does.
+    /// Refuses a patch, merge or position grid the shared tables and taps do not hardcode, as Metal does.
     pub fn fromConfig(v: config.Vision, patch_width: u32) error{Inkling2Geometry}!Geometry {
         if (v.patch != image_patch or v.merge != image_merge or v.grid != image_grid) return error.Inkling2Geometry;
         if (patch_width != 3 * image_patch * image_patch) return error.Inkling2Geometry;

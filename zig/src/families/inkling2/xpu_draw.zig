@@ -37,30 +37,31 @@ pub fn draw(gpa: std.mem.Allocator, logits: []const f32, s: lanes.Sampling, posi
     return @intCast(try lanes.sampling.choose(gpa, values[0..filled], ids[0..filled], position, s));
 }
 
-/// The scan the draw replaced: every candidate inserted in order, quadratic past a few hundred.
-fn inserted(gpa: std.mem.Allocator, logits: []const f32, s: lanes.Sampling, position: u64) !u32 {
-    const k: usize = if (s.top_k == 0) logits.len else @min(logits.len, s.top_k);
-    const values = try gpa.alloc(f64, k);
-    defer gpa.free(values);
-    const ids = try gpa.alloc(u64, k);
-    defer gpa.free(ids);
-    var filled: usize = 0;
-    for (logits, 0..) |word, id| {
-        const x: f64 = word;
-        if (filled == k and x <= values[k - 1]) continue;
-        var at = @min(filled, k - 1);
-        while (at > 0 and x > values[at - 1]) : (at -= 1) {
-            values[at] = values[at - 1];
-            ids[at] = ids[at - 1];
-        }
-        values[at] = x;
-        ids[at] = id;
-        filled = @min(filled + 1, k);
-    }
-    return @intCast(try lanes.sampling.choose(gpa, values[0..filled], ids[0..filled], position, s));
-}
-
 test "draw: the whole row, and a wide top_k, give the sorted scan's token (ties included)" {
+    const Scan = struct {
+        /// The scan the draw replaced: every candidate inserted in order, quadratic past a few hundred.
+        fn inserted(gpa: std.mem.Allocator, logits: []const f32, s: lanes.Sampling, position: u64) !u32 {
+            const k: usize = if (s.top_k == 0) logits.len else @min(logits.len, s.top_k);
+            const values = try gpa.alloc(f64, k);
+            defer gpa.free(values);
+            const ids = try gpa.alloc(u64, k);
+            defer gpa.free(ids);
+            var filled: usize = 0;
+            for (logits, 0..) |word, id| {
+                const x: f64 = word;
+                if (filled == k and x <= values[k - 1]) continue;
+                var at = @min(filled, k - 1);
+                while (at > 0 and x > values[at - 1]) : (at -= 1) {
+                    values[at] = values[at - 1];
+                    ids[at] = ids[at - 1];
+                }
+                values[at] = x;
+                ids[at] = id;
+                filled = @min(filled + 1, k);
+            }
+            return @intCast(try lanes.sampling.choose(gpa, values[0..filled], ids[0..filled], position, s));
+        }
+    };
     const gpa = std.testing.allocator;
     var prng = std.Random.DefaultPrng.init(7);
     const row = try gpa.alloc(f32, 1500);
@@ -69,9 +70,9 @@ test "draw: the whole row, and a wide top_k, give the sorted scan's token (ties 
     for ([_]u32{ 0, 1, 20, 256, 257, 700, 5000 }) |top_k| {
         for (0..8) |seed| {
             const s: lanes.Sampling = .{ .seed = seed, .top_k = top_k, .top_p = 1.0 };
-            try std.testing.expectEqual(try inserted(gpa, row, s, seed + 3), try draw(gpa, row, s, seed + 3));
+            try std.testing.expectEqual(try Scan.inserted(gpa, row, s, seed + 3), try draw(gpa, row, s, seed + 3));
             const g: lanes.Sampling = .{ .seed = seed, .temperature = 0, .top_k = top_k };
-            try std.testing.expectEqual(try inserted(gpa, row, g, 1), try draw(gpa, row, g, 1));
+            try std.testing.expectEqual(try Scan.inserted(gpa, row, g, 1), try draw(gpa, row, g, 1));
         }
     }
 }

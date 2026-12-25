@@ -1,4 +1,4 @@
-//! tf-inkling2-dspark-xpu: Inkling 2 Mini served through the lanes with the DSpark drafter against the same without it.
+//! tf-inkling2-dspark-xpu: Inkling 2 Mini served through the lanes with the DSpark drafter against no drafter.
 const std = @import("std");
 const lanes = @import("lanes");
 const r = @import("inkling2_run");

@@ -1,4 +1,4 @@
-//! The DSpark drafter's absorb and block pass over a recording device: the launches, the key ranges and the refusals.
+//! The DSpark drafter's absorb and block pass over a recording device: launches, key ranges and refusals.
 const std = @import("std");
 const config = @import("config.zig");
 const fixtures = @import("config_test.zig");

@@ -88,7 +88,7 @@ pub const Opened = struct {
     made: u8 = 0,
     stream_ok: bool = false,
 
-    /// Opens `dir`: `wanted` stream slots, `cache_bytes` of kept states, `rows`-row scratch, the tower if `vision`.
+    /// Opens `dir`: `wanted` stream slots, `cache_bytes` of kept states, `rows`-row scratch, a tower if `vision`.
     pub fn open(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, ordinal: ?u32, context: u32, wanted: u32, rows: u32, cache_bytes: u64, vision: bool, drafter: ?[]const u8) !*Opened {
         const o = try gpa.create(Opened);
         o.gpa = gpa;
@@ -183,7 +183,7 @@ pub const Opened = struct {
         return o.exr.experts();
     }
 
-    /// Drains the stream before the first free; a failed drain keeps everything, since queued work may still read it.
+    /// Drains the stream before the first free; a failed drain keeps everything, as queued work may still read it.
     pub fn deinit(o: *Opened) void {
         if (o.stream_ok and !o.stream.drained()) {
             std.log.warn("xpu: inkling2 stream did not drain: device memory, modules and context are kept", .{});
