@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **NemoChonk CUDA 0-ULP chunk-parallel Top-2048 DSA Pass-2** (#11691, fixes #11642) — parallelises long-context (> 8,192) DSA Pass-2 top-k across CTAs with bit-exact ascending tie order and CUDA-graph bucket splitting, delivering +3.08% aggregate (+4.64% at 125.4K) plain decode speedup on Blackwell with 0-ULP parity (thanks @tjm8874).
+
 - core: pin cached prompts as copy-on-write forks for agent swarms (#11733).
 
 - core(suffix_drafter): add O(1) suffix-automaton repository-aware lossless copy drafter (#11721).
