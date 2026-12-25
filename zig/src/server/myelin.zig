@@ -75,6 +75,9 @@ pub fn hiveStatus(srv: *Server, conn: *Conn, a: Allocator) void {
 pub fn hiveLandscape(srv: *Server, conn: *Conn, a: Allocator) void {
     if (comptime myelin_opts.enabled) Impl.hiveLandscape(srv, conn, a) else disabled(conn);
 }
+pub fn hiveSync(srv: *Server, conn: *Conn, a: Allocator) void {
+    if (comptime myelin_opts.has_hive_v1) Impl.hiveSync(srv, conn, a) else disabled(conn);
+}
 
 /// This server's own Hive console, made by `Server.init`; Mode A compiles every Hive type away.
 pub const Hive = if (myelin_opts.enabled) @import("tf_myelin_server").HiveRuntime else void;

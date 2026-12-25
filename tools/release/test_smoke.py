@@ -25,6 +25,19 @@ esac
 """
 
 
+MYELIN_NATIVE = f"""#!/bin/sh
+case "$*" in
+    --version) echo 'tensorfold-native {VERSION}' ;;
+    --help) echo 'tensorfold-native serve MODEL' ;;
+    'serve --help') echo 'usage: tensorfold serve MODEL' ;;
+    'settings hive status') echo 'Myelin Hive off' ;;
+    'settings hive status --json') echo '{{"schema":"tensorfold.myelin.hive.v1","mode":"off"}}' ;;
+    'settings hive --help') echo 'status contribute fetch sync off' ;;
+    *) exit 2 ;;
+esac
+"""
+
+
 @unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("sh"), "smoke.sh fixture runs on Linux")
 class SmokeLegalFileTests(unittest.TestCase):
     def setUp(self):
@@ -32,12 +45,12 @@ class SmokeLegalFileTests(unittest.TestCase):
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
 
-    def archive(self, omit=None, platform="linux-x86_64", dsv41=None, dsv41_mode=0o755):
+    def archive(self, omit=None, platform="linux-x86_64", dsv41=None, dsv41_mode=0o755, native=NATIVE):
         archive_name = f"tensorfold-{VERSION}-{platform}"
         label = "-".join(p for p in [platform, (omit or "all").replace("/", "-"), "dsv41" if dsv41 is not None else "no-dsv41", oct(dsv41_mode)] if p)
         build = self.root / ("build-" + label)
         stage = build / archive_name
-        files = {"bin/tensorfold-native": NATIVE.encode(), "VERSION": (VERSION + "\n").encode()}
+        files = {"bin/tensorfold-native": native.encode(), "VERSION": (VERSION + "\n").encode()}
         if dsv41 is not None:
             files["bin/tensorfold-dsv41"] = dsv41.encode()
         for name in LEGAL:
@@ -103,6 +116,19 @@ class SmokeLegalFileTests(unittest.TestCase):
 
                 non_exec = self.smoke(self.archive(platform=platform, dsv41=NATIVE, dsv41_mode=0o644))
                 self.assertNotEqual(non_exec.returncode, 0, non_exec.stdout)
+
+
+    def test_myelin_archive_verifies_hive_cli_and_standard_archive_refuses_it(self):
+        myelin_ok = self.smoke(self.archive(platform="linux-x86_64-myelin", native=MYELIN_NATIVE))
+        self.assertEqual(myelin_ok.returncode, 0, myelin_ok.stderr)
+        self.assertIn(f"PASS tensorfold-{VERSION}-linux-x86_64-myelin", myelin_ok.stdout)
+
+        myelin_missing_hive = self.smoke(self.archive(platform="linux-x86_64-myelin", native=NATIVE))
+        self.assertNotEqual(myelin_missing_hive.returncode, 0, myelin_missing_hive.stdout)
+
+        standard_with_hive = self.smoke(self.archive(platform="linux-x86_64", native=MYELIN_NATIVE))
+        self.assertNotEqual(standard_with_hive.returncode, 0, standard_with_hive.stdout)
+        self.assertIn("standard zero-Myelin archive unexpectedly accepted", standard_with_hive.stderr)
 
 
 if __name__ == "__main__":

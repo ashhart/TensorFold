@@ -112,3 +112,17 @@ The formula declares Apple Silicon and macOS Ventura requirements and has CPU-on
 The tap has not been changed, and the formula still needs review and an actual release URL before publication.
 
 The additional Windows Vulkan and macOS mlx_tf archives use the [standalone release steps](STANDALONE.md).
+
+## Opt-in `-myelin` release archives
+
+The three default `dist` archives are 100% zero-Myelin (`-Dmyelin=false`). To build the optional `-myelin`
+archives (`tensorfold-<version>-<platform>-myelin.tar.gz`) matching `packaging/install.sh --with-myelin`,
+pass `-Dmyelin=true` (and optionally `-Dmyelin-path=/path/to/tf-myelin` before tagging a new `tf-myelin`
+release) to the same `dist` command:
+
+```sh
+zig build dist -Dmyelin=true -Dversion=MAJOR.MINOR.PATCH -Ddist-fatbins=/path/to/fatbins -Dxgrammar=/path/to/xgrammar
+```
+
+`tools/release/smoke.sh` verifies that `-myelin` archives answer `settings hive status --json` in `off` mode
+(`tensorfold.myelin.hive.v1`) and that standard archives refuse `settings hive status`.
