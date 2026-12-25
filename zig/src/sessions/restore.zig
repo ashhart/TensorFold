@@ -1,4 +1,4 @@
-//! The leader names a restored entry by logical identity before any rank mutates its slot.
+//! The leader names a restored or spilled entry by logical identity: entry ids are each rank's own.
 
 const std = @import("std");
 
@@ -20,6 +20,13 @@ pub const Want = struct {
         return w;
     }
 
+    /// This rank's id of the entry: the leader's `id` if it holds it here, else where this rank's index holds it.
+    pub fn resolve(w: Want, index: anytype, id: u32) ?u32 {
+        if (index.holds(id, w.pos, w.key)) return id;
+        const own = index.lookup(w.key) orelse return null;
+        return if (index.holds(own, w.pos, w.key)) own else null;
+    }
+
     pub fn check(w: Want, index: anytype, id: u32) !void {
         if (!index.holds(id, w.pos, w.key)) return error.NotTheEntry;
     }
@@ -36,4 +43,35 @@ test "restore identity wire preserves high key bits and refuses old or negative 
     try t.expectError(error.BadPlan, Want.decode(words[0..2]));
     words[0] = -1;
     try t.expectError(error.BadPlan, Want.decode(&words));
+}
+
+/// An entry the leader spills at an admission: its id there and its identity, wired as [id, position, key words].
+pub const Spill = struct {
+    id: u32,
+    want: Want,
+
+    pub const words = 4;
+
+    pub fn encode(x: Spill, out: []i64) void {
+        out[0] = x.id;
+        x.want.encode(out[1..words]);
+    }
+
+    pub fn decode(in: []const i64) !Spill {
+        if (in.len != words or in[0] < 0 or in[0] > std.math.maxInt(u32)) return error.BadPlan;
+        return .{ .id = @intCast(in[0]), .want = try Want.decode(in[1..]) };
+    }
+};
+
+test "spill wire: an id and an identity round-trip; a short record and an id out of range are refused" {
+    const t = std.testing;
+    const x: Spill = .{ .id = 7, .want = .{ .pos = 185883, .key = @splat(254) } };
+    var out: [Spill.words]i64 = undefined;
+    x.encode(&out);
+    try t.expectEqual(x, try Spill.decode(&out));
+    try t.expectError(error.BadPlan, Spill.decode(out[0..3]));
+    for ([_]i64{ -1, 1 << 32 }) |bad| {
+        out[0] = bad;
+        try t.expectError(error.BadPlan, Spill.decode(&out));
+    }
 }
