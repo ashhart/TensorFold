@@ -7,6 +7,7 @@ pub const x3_fast = @import("exl3_proj").exl3_fast;
 pub const x3_to = @import("exl3_proj").exl3_tensorops;
 pub const x3_to_moe = @import("exl3_proj").exl3_tensorops_moe;
 const x3_fd = @import("exl3_proj").exl3_fast_decode;
+const x3_wave = @import("exl3_proj").exl3_projection_wave;
 const xe = @import("experts_exl3.zig");
 const reglean = @import("exl3_reglean.zig");
 const glue = @import("glue.zig");
@@ -282,7 +283,21 @@ pub fn projWaveBatch(p: *const Pipes, e: mtl.ComputeEncoder, items: []const Wave
             return;
         }
     }
+    if (try walkWave(p, e, items, rows, scratch, trail_barrier)) return;
     for (items) |it| try proj(p, e, it.m, it.in, it.out, rows, it.f32_out, scratch);
+}
+
+/// Rows of a wave on the exact lane (decode's verify launches); the scratch of 256 rows holds eight such launches.
+pub const wave_max_rows = 16;
+/// A wave no fast kernel takes, its stages side by side on the exact lane in `proj`'s bytes; false: not taken.
+pub fn walkWave(p: *const Pipes, e: mtl.ComputeEncoder, items: []const Wave, rows: u32, scratch: Ref, trail_barrier: bool) !bool {
+    if (p.tensorops != null or rows > wave_max_rows or items.len > x3_wave.max_items) return false;
+    var v: [x3_wave.max_items]x3_wave.Item = undefined;
+    for (items, 0..) |it, i| {
+        if (p.fast_decode != null and x3_fd.eligible(it.m, rows) and it.m.n % 128 == 0) return false;
+        v[i] = .{ .m = it.m, .x = view(it.in), .y = view(it.out), .f32_out = it.f32_out };
+    }
+    return x3_wave.encode(&p.proj, e, v[0..items.len], rows, view(scratch), trail_barrier);
 }
 
 /// The shared expert's w1 and w3 on x [rows][k], its clamped SwiGLU into y and that SwiGLU's act_quant into yq.
