@@ -407,7 +407,7 @@ test "dsv41 exl3 suite: fast decode SWAR half2 pair is bit-exact for all 65,536 
     var bad: usize = 0;
     for (0..65536) |s| {
         const state: u16 = @intCast(s);
-        const want: u16 = @bitCast(fmt.codebookValue(.mul1, state));
+        const want = contract.quant.exl3.word(.mul1, state);
         const have = std.mem.readInt(u16, got[2 * s ..][0..2], .little);
         if (want != have) bad += 1;
     }
@@ -428,7 +428,7 @@ fn swarHost(state: u16) u16 {
 test "dsv41 exl3 suite: fast decode SWAR pair matches mul1 for all 65,536 states" {
     for (0..65536) |s| {
         const state: u16 = @intCast(s);
-        try std.testing.expectEqual(@as(u16, @bitCast(fmt.codebookValue(.mul1, state))), swarHost(state));
+        try std.testing.expectEqual(contract.quant.exl3.word(.mul1, state), swarHost(state));
     }
 }
 
