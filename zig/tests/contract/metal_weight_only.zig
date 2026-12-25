@@ -124,3 +124,30 @@ fn replaced(ctx: *anyopaque) anyerror![]const u8 {
     try case.backend.launch(&case.rig, case.fixture.p, .production, 0);
     return case.backend.baseline.buffer.contents()[case.backend.baseline.offset..][0..case.backend.baseline.len];
 }
+
+/// Every weight-only case with the split kernels loaded, and the frozen-main cases with them off.
+pub const Suite = struct {
+    a: std.mem.Allocator,
+    kernels: Kernels,
+    cases: [count]Case = undefined,
+    made: usize = 0,
+    off: *@import("metal_weight_only_off.zig").Suite,
+    pub fn create(a: std.mem.Allocator, device: metal.Device, queue: metal.Queue, out: *std.ArrayList(contract.gates.Kernel), only: ?[]const u8) !*Suite {
+        const s = try a.create(Suite);
+        errdefer a.destroy(s);
+        const source = try text(a);
+        defer a.free(source);
+        s.* = .{ .a = a, .kernels = try Kernels.loadWithOptions(device, source, true, .{ .fast = true, .fused_argmax = true, .wo = .{ .split = true } }), .off = undefined };
+        errdefer s.kernels.deinit();
+        s.made = try collect(a, device, queue, &s.kernels, &s.cases, out, only);
+        errdefer for (s.cases[0..s.made]) |*case| case.deinit();
+        s.off = try @import("metal_weight_only_off.zig").Suite.create(a, device, queue, out, only);
+        return s;
+    }
+    pub fn destroy(s: *Suite) void {
+        s.off.destroy();
+        for (s.cases[0..s.made]) |*case| case.deinit();
+        s.kernels.deinit();
+        s.a.destroy(s);
+    }
+};
