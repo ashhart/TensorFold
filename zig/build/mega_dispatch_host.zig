@@ -15,6 +15,13 @@ pub fn module(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
     });
 }
 
+/// The instance every engine over one CUDA runtime shares, since a file may stand in only one module of a program.
+pub fn shared(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, cuda: *std.Build.Module) *std.Build.Module {
+    if (cuda.import_table.get("mega_dispatch")) |made| return made;
+    cuda.addImport("mega_dispatch", module(b, target, optimize));
+    return cuda.import_table.get("mega_dispatch").?;
+}
+
 pub fn steps(b: *std.Build, optimize: std.builtin.OptimizeMode) void {
     const step = b.step("test-mega-dispatch-host", "One decode round for every CUDA family, against its engine's launch order");
     for ([_]std.builtin.OptimizeMode{ optimize, .safe }, 0..) |mode, i| {
