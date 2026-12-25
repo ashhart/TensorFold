@@ -10,6 +10,8 @@
 
 // The rest go by the low bit of FNV-1a of the name, stable across runs and independent of registration order.
 
+// Named checks often share actions, so B leaves out each one A runs: only both shards together are a full run.
+
 const std = @import("std");
 const Step = std.Build.Step;
 const Set = std.AutoHashMapUnmanaged(*Step, void);
@@ -72,7 +74,7 @@ pub fn wire(b: *std.Build, target: std.Build.ResolvedTarget) void {
 
     const all = b.step("test-host", "Native Linux host tests and compile checks with reviewed exclusions");
     const shard_a = b.step("test-host-a", "First shard of the native Linux host tests and compile checks");
-    const shard_b = b.step("test-host-b", "Second shard of the native Linux host tests and compile checks");
+    const shard_b = b.step("test-host-b", "Second shard of the native Linux host tests and compile checks, less what test-host-a runs");
     all.dependOn(shard_a);
     all.dependOn(shard_b);
 
@@ -124,7 +126,29 @@ pub fn wire(b: *std.Build, target: std.Build.ResolvedTarget) void {
     if (rejected.items.len != 0) {
         all.dependencies = rejected;
     } else {
+        // Taken before the dedup, which only swaps a test run for broader ones that A keeps.
+        var ran: Set = .empty;
+        collect(b.allocator, shard_a, &ran);
         @import("host_test_dedup.zig").wire(b);
+        leaveOut(b, shard_b, &ran);
+    }
+}
+
+/// Drops every action in `ran` from `shard`, opening named steps that mix both kinds.
+fn leaveOut(b: *std.Build, shard: *Step, ran: *const Set) void {
+    var seen: Set = .empty;
+    var rest: std.ArrayList(*Step) = .empty;
+    for (shard.dependencies.items) |dep| keepNew(b, dep, ran, &seen, &rest);
+    shard.dependencies = rest;
+}
+
+fn keepNew(b: *std.Build, step: *Step, ran: *const Set, seen: *Set, rest: *std.ArrayList(*Step)) void {
+    if (ran.contains(step)) return;
+    if ((seen.getOrPut(b.allocator, step) catch @panic("OOM")).found_existing) return;
+    if (step.tag == .top_level and step.max_rss == 0 and step.owner == b) {
+        for (step.dependencies.items) |dep| keepNew(b, dep, ran, seen, rest);
+    } else {
+        rest.append(b.allocator, step) catch @panic("OOM");
     }
 }
 
