@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **GPU-resident decode OS burst control block & schedule verifier** (#11754) — adds the strictly 0-ULP decode burst control block and device-side schedule verifier (`zig/src/core/decode_os/`) governing persistent multi-step decode bursts, draft verification, KV paging, and stop checks.
+
 - refactor(kernels): prune 17 unreachable inline kernel helpers (byte-identical device code) (#11764).
 
 - **Signed `.tfimage` compiled model image format** (#11745) — adds the content-addressed `.tfimage` container format (`zig/src/formats/tfimage/`) bundling checkpoint weights, tokenizer, per-chip kernels, schedules, and golden suites with page-aligned Merkle verification and Ed25519 manifest signatures.
