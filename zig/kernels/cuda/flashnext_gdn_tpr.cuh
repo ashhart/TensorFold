@@ -6,10 +6,18 @@ namespace gdn_tpr {
 constexpr int DK = 128, DV = 128;
 __device__ __forceinline__ float bf(float x) { return __bfloat162float(__float2bfloat16_rn(x)); }
 __device__ __forceinline__ void cp16(void* dst, const void* src) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+    *reinterpret_cast<uint4*>(dst) = *reinterpret_cast<const uint4*>(src);
+#else
     asm volatile("cp.async.cg.shared.global [%0], [%1], 16;\n" ::"r"(static_cast<uint32_t>(__cvta_generic_to_shared(dst))), "l"(src));
+#endif
 }
 __device__ __forceinline__ void cp8(void* dst, const void* src) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+    *reinterpret_cast<uint2*>(dst) = *reinterpret_cast<const uint2*>(src);
+#else
     asm volatile("cp.async.ca.shared.global [%0], [%1], 8;\n" ::"r"(static_cast<uint32_t>(__cvta_generic_to_shared(dst))), "l"(src));
+#endif
 }
 template <int STEPS> struct Stage {
     static constexpr int ROW = (DK + DK + DV) * 4 + 16;
@@ -53,16 +61,22 @@ __device__ __forceinline__ void chain(const float* qn, const float* kn, const fl
             else if (u < 96) cp16(d + 2 * DK * 4 + (u - 64) * 16, v + (size_t)rr * NV * DV + hv * DV + (u - 64) * 4);
             else cp8(d + (2 * DK + DV) * 4, gb + ((size_t)rr * NV + hv) * 2);
         }
+#if !defined(__CUDA_ARCH__) || __CUDA_ARCH__ >= 800
         asm volatile("cp.async.commit_group;\n" ::);
+#endif
     };
     const int batches = (rows + STEPS - 1) / STEPS;
     if (batches > 0) load(0, 0);
     for (int bi = 0; bi < batches; ++bi) {
         if (bi + 1 < batches) {
             load((bi + 1) & 1, (bi + 1) * STEPS);
+#if !defined(__CUDA_ARCH__) || __CUDA_ARCH__ >= 800
             asm volatile("cp.async.wait_group 1;\n" ::);
+#endif
         } else {
+#if !defined(__CUDA_ARCH__) || __CUDA_ARCH__ >= 800
             asm volatile("cp.async.wait_group 0;\n" ::);
+#endif
         }
         __syncthreads();
         const unsigned char* base = smem + (bi & 1) * S::BYTES;

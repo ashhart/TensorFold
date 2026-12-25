@@ -109,6 +109,8 @@ pub fn image(name: []const u8) error{UnknownContractImage}![]const u8 {
     if (std.mem.eql(u8, name, "muse_glimmer_dflash2")) return &mg_dflash2_image.bytes;
     if (std.mem.eql(u8, name, "h3")) return &h3_image.bytes;
     if (std.mem.eql(u8, name, "flashnext_hcn")) return kk.flashnext_hcn;
+    inline for (.{ "flashnext_gdn_qwen4", "flashnext_batch_qwen4", "flashnext_hc_qwen4", "flashnext_hcn_qwen4" }) |n|
+        if (std.mem.eql(u8, name, n)) return @field(kk, n);
     if (std.mem.eql(u8, name, "h3_image_decoder")) return &h3_image_decoder.bytes;
     if (std.mem.eql(u8, name, "h3_image_prompt")) return &h3_image_prompt.bytes;
     if (std.mem.eql(u8, name, "thor_union")) return &thor_union_image.bytes;

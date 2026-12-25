@@ -73,12 +73,14 @@ pub fn plan(a: Allocator, io: std.Io, asked: api.Open, problem: *[]const u8) !?a
     if (try refusals.startup(a, asked, problem)) return null;
     if (@import("save_admission.zig").refused(io, asked.dir, problem)) return null;
     const moss_image = @import("moss_image_spec.zig").recognize(a, io, asked.dir);
-    const targets: refusals.Targets = .{ .built_sm = cuda.kernels.built_sm, .sms = cuda.kernels.target_sms };
-    if (try refusals.sm110Startup(a, io, asked, moss_image, targets, device_cli.selectedCapability, problem)) return null;
+    const targets: refusals.Targets = .{ .built_sm = cuda.kernels.built_sm, .sms = cuda.kernels.target_sms, .with_kernels = cuda.kernels.available };
+    if (try refusals.productStartup(a, io, asked, moss_image, targets, device_cli.selectedCapability, problem)) return null;
     if (refusals.backend(asked)) |why| {
         problem.* = why;
         return null;
     }
+    const on_volta = (try @import("cuda_sm70_refusal.zig").isVolta(a, asked, moss_image, targets, device_cli.selectedCapability, problem)) orelse return null;
+    if (@import("cuda_open.zig").isFlashNextQwen4MoeOn(a, io, asked, on_volta)) return planWith(@import("flashnext").qwen4_moe_native, a, io, asked, problem);
     const at = @import("cuda_alias.zig").which(asked.model_type) orelse
         return unsupported(a, asked, moss_image, problem);
     inline for (registry, 0..) |F, k| if (at == k) return planWith(F, a, io, asked, problem);
