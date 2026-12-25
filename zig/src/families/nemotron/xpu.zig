@@ -3,6 +3,7 @@
 pub const Config = @import("config.zig").Config;
 pub const cfg = @import("xpu_config.zig");
 pub const model = @import("xpu_model.zig");
+pub const b70_attn = @import("xpu_b70_attn.zig");
 pub const win = @import("xpu_win.zig");
 pub const mtp = @import("xpu_mtp.zig");
 pub const engine = @import("xpu_engine.zig");
@@ -11,4 +12,6 @@ pub const Engine = engine.Engine;
 test {
     _ = @import("config.zig");
     _ = cfg;
+    _ = b70_attn;
+    _ = @import("xpu_b70_attn_test.zig");
 }

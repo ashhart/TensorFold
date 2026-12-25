@@ -3,6 +3,7 @@ const std = @import("std");
 const platform = @import("sys");
 const rt = @import("xpu").rt;
 const model = @import("xpu_model.zig");
+const b70_attn = @import("xpu_b70_attn.zig");
 
 const stop = @import("xpu").stop;
 
@@ -419,6 +420,14 @@ pub const Win = struct {
         }
         const scale: f32 = 1.0 / @sqrt(@as(f32, @floatFromInt(c.head_dim)));
         var off: u32 = 0;
+        if (m.b70_flash_attn and m.k.b70 != null) {
+            while (off < n) : (off += max_rows) {
+                const rb = @min(max_rows, n - off);
+                const qo = @as(usize, off) * q_dim * 2;
+                const sc: b70_attn.Scratch = .{ .q = at(w.q, qo), .kc = aw.kc, .vc = aw.vc, .out = at(w.att, qo), .po = w.po, .pm = w.pm, .pl = w.pl };
+                if ((try b70_attn.dispatchRows(m.r, &m.k.b70.?, c, m.cap, pos0 + off + 1, rb, scale, m.b70_flash_attn, sc)) != .b70) break;
+            }
+        }
         if (m.k.a_dec != null) { // the decode kernel per row, 16 rows a launch: the same bits as each token decoded alone
             while (off < n) : (off += max_rows) {
                 const rb = @min(max_rows, n - off);

@@ -14,6 +14,8 @@ pub const launch = @import("launch.zig");
 pub const rt = @import("rt.zig");
 pub const loader = @import("loader.zig");
 pub const attn_tiles = @import("attn_tiles.zig");
+pub const b70_flash_attn = @import("b70_flash_attn.zig");
+pub const b70_flash_attn_ref = @import("b70_flash_attn_ref.zig");
 pub const Pool = @import("pool.zig").Pool;
 pub const stop = @import("stop.zig");
 pub const decode = @import("decode.zig");
@@ -25,4 +27,5 @@ test {
     _ = decode;
     _ = loader;
     _ = attn_tiles;
+    _ = b70_flash_attn;
 }
