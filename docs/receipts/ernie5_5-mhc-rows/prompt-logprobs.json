@@ -1,0 +1,33 @@
+{
+ "schema": 1,
+ "what": "TP=2 on two GB10s, four server starts in the order base, head, head, base: every prompt row's log-probabilities (/v1/completions, prompt_logprobs 5, cold, greedy, 16 tokens); sha256 is of the prompt_logprobs list as JSON with sorted keys, text_sha256 of the completion",
+ "checkpoint": "Bizuayeu/ERNIE-5.5-Flash-Preview-TFQ6-Uniform4-A8@cced8660ebc62149fcdd4fd0edcd78ad8285f9a7 routed experts, the rest baidu/ERNIE-5.5-Flash-Preview@ace1100dcde7bf4eb06add6ae11ce4f43a11ddfe",
+ "base_sha": "62ad8f2b858501d82325ce4e331ad412e6739cfb",
+ "head_sha": "7f6b75120df74985a048cdf116895878e75015f4",
+ "base_binary_sha256": "fa327c76827e341e21ad11e17174fefb5b3ed4b50773a9fa21f16a6733948000",
+ "head_binary_sha256": "de136b0e4ae06344155bff24a91b11627a1fe7d1076923c67f40a0f5aeae52c1",
+ "rows": [
+  {
+   "prompt_tokens": 2000,
+   "rows": 2000,
+   "sha256": "f7be82b75385382254dfb8345d9a07ccd6e3f67065a66c19fea80fdfc8386912",
+   "text_sha256": "035ae31d9053c25278f98a2e84ab0b282659e4491a123ceff2951f069fe40d67",
+   "starts_equal": "4 of 4"
+  },
+  {
+   "prompt_tokens": 2001,
+   "rows": 2001,
+   "sha256": "a36b892dd1f9926fa8254028e7818f7df097c8550b69157540734b482e2dcfbd",
+   "text_sha256": "bf4e4234442190f8cfe5b39f57e50600830d4340122ef0198ae6cdfe8e56fa41",
+   "starts_equal": "4 of 4"
+  },
+  {
+   "prompt_tokens": 4609,
+   "rows": 4609,
+   "sha256": "b8a368d130aa11783cb14c3d05fb32fdb650f8884a6ca20756252aaa11edfbb6",
+   "text_sha256": "032c68de5b1c37c29fd0c6811bebd2854bb6c4b023fdbfc601ffecce9653fbad",
+   "starts_equal": "4 of 4"
+  }
+ ],
+ "all_equal": true
+}

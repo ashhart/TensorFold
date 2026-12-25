@@ -1,0 +1,244 @@
+{
+ "schema": 1,
+ "what": "TP=2 on two GB10s, two server starts a build in the order base, head, head, base, all with --drafter (DSpark): each prompt cold, once with \"draft\": false and once drafted, through tools/bench_concurrent.py",
+ "checkpoint": "Bizuayeu/ERNIE-5.5-Flash-Preview-TFQ6-Uniform4-A8@cced8660ebc62149fcdd4fd0edcd78ad8285f9a7 routed experts, the rest baidu/ERNIE-5.5-Flash-Preview@ace1100dcde7bf4eb06add6ae11ce4f43a11ddfe",
+ "base_sha": "62ad8f2b858501d82325ce4e331ad412e6739cfb",
+ "head_sha": "7f6b75120df74985a048cdf116895878e75015f4",
+ "base_binary_sha256": "fa327c76827e341e21ad11e17174fefb5b3ed4b50773a9fa21f16a6733948000",
+ "head_binary_sha256": "de136b0e4ae06344155bff24a91b11627a1fe7d1076923c67f40a0f5aeae52c1",
+ "prompt_chunk_rows": 2048,
+ "rows": [
+  {
+   "prompt_tokens": 511,
+   "full_chunks": 0,
+   "tail_rows": 511,
+   "temperature": 0,
+   "seed": 1234,
+   "tokens": 128,
+   "cached_tokens": 0,
+   "token_sha256": "80df464d616ccc4af7fc0d2251130141a1a798abac3e14fbd124bbed560e1498",
+   "drafted_equals_plain": "4 of 4 starts",
+   "head_equals_base": true,
+   "base_draft_accepted": [
+    82,
+    82
+   ],
+   "head_draft_accepted": [
+    82,
+    82
+   ],
+   "plain_drafted": 0
+  },
+  {
+   "prompt_tokens": 513,
+   "full_chunks": 0,
+   "tail_rows": 513,
+   "temperature": 0,
+   "seed": 1234,
+   "tokens": 128,
+   "cached_tokens": 0,
+   "token_sha256": "0eb845d6989037afae3d98618d58955d31532b7487a6b11a47ed736d1a4dc41d",
+   "drafted_equals_plain": "4 of 4 starts",
+   "head_equals_base": true,
+   "base_draft_accepted": [
+    79,
+    79
+   ],
+   "head_draft_accepted": [
+    79,
+    79
+   ],
+   "plain_drafted": 0
+  },
+  {
+   "prompt_tokens": 1025,
+   "full_chunks": 0,
+   "tail_rows": 1025,
+   "temperature": 0,
+   "seed": 1234,
+   "tokens": 128,
+   "cached_tokens": 0,
+   "token_sha256": "884dc7d08107ef4f0884763a01106a1e959f41d5b72155beb498403f61ce1c1b",
+   "drafted_equals_plain": "4 of 4 starts",
+   "head_equals_base": true,
+   "base_draft_accepted": [
+    91,
+    91
+   ],
+   "head_draft_accepted": [
+    91,
+    91
+   ],
+   "plain_drafted": 0
+  },
+  {
+   "prompt_tokens": 2001,
+   "full_chunks": 0,
+   "tail_rows": 2001,
+   "temperature": 0,
+   "seed": 1234,
+   "tokens": 128,
+   "cached_tokens": 0,
+   "token_sha256": "4bd541c465a90249e53f5ea9a20ee4ed43b08f73c9ded9b40773c6422ab96eb3",
+   "drafted_equals_plain": "4 of 4 starts",
+   "head_equals_base": true,
+   "base_draft_accepted": [
+    91,
+    91
+   ],
+   "head_draft_accepted": [
+    91,
+    91
+   ],
+   "plain_drafted": 0
+  },
+  {
+   "prompt_tokens": 2047,
+   "full_chunks": 0,
+   "tail_rows": 2047,
+   "temperature": 0,
+   "seed": 1234,
+   "tokens": 128,
+   "cached_tokens": 0,
+   "token_sha256": "486d76769b8aa9e48605c4010f52802804b2f9ef1588030d20e68c936f3af0b5",
+   "drafted_equals_plain": "4 of 4 starts",
+   "head_equals_base": true,
+   "base_draft_accepted": [
+    90,
+    90
+   ],
+   "head_draft_accepted": [
+    90,
+    90
+   ],
+   "plain_drafted": 0
+  },
+  {
+   "prompt_tokens": 2561,
+   "full_chunks": 1,
+   "tail_rows": 513,
+   "temperature": 0,
+   "seed": 1234,
+   "tokens": 128,
+   "cached_tokens": 0,
+   "token_sha256": "1e661af97871ef421201da5d3fea0f744a5aca0b893ca7f1740c34300d5ccb97",
+   "drafted_equals_plain": "4 of 4 starts",
+   "head_equals_base": true,
+   "base_draft_accepted": [
+    100,
+    100
+   ],
+   "head_draft_accepted": [
+    100,
+    100
+   ],
+   "plain_drafted": 0
+  },
+  {
+   "prompt_tokens": 4095,
+   "full_chunks": 1,
+   "tail_rows": 2047,
+   "temperature": 0,
+   "seed": 1234,
+   "tokens": 128,
+   "cached_tokens": 0,
+   "token_sha256": "a5241a3ce847dac7cad04fa08abd09cf2160981430750f98c11c2ab7bc1e912c",
+   "drafted_equals_plain": "4 of 4 starts",
+   "head_equals_base": true,
+   "base_draft_accepted": [
+    92,
+    92
+   ],
+   "head_draft_accepted": [
+    92,
+    92
+   ],
+   "plain_drafted": 0
+  },
+  {
+   "prompt_tokens": 8001,
+   "full_chunks": 3,
+   "tail_rows": 1857,
+   "temperature": 0,
+   "seed": 1234,
+   "tokens": 128,
+   "cached_tokens": 0,
+   "token_sha256": "1ddfe6681f7dd76421abd8209a86af22d0e29238f98fbd742874040bef5a810f",
+   "drafted_equals_plain": "4 of 4 starts",
+   "head_equals_base": true,
+   "base_draft_accepted": [
+    92,
+    92
+   ],
+   "head_draft_accepted": [
+    92,
+    92
+   ],
+   "plain_drafted": 0
+  },
+  {
+   "prompt_tokens": 32001,
+   "full_chunks": 15,
+   "tail_rows": 1281,
+   "temperature": 0,
+   "seed": 1234,
+   "tokens": 128,
+   "cached_tokens": 0,
+   "token_sha256": "edc2eb20e4a0a8b5d25e9e767394f2628b3bed6a25653d01c8eb025e8c94f674",
+   "drafted_equals_plain": "4 of 4 starts",
+   "head_equals_base": true,
+   "base_draft_accepted": [
+    83,
+    83
+   ],
+   "head_draft_accepted": [
+    83,
+    83
+   ],
+   "plain_drafted": 0
+  },
+  {
+   "prompt_tokens": 2001,
+   "full_chunks": 0,
+   "tail_rows": 2001,
+   "temperature": 1.0,
+   "seed": 1234,
+   "tokens": 128,
+   "cached_tokens": 0,
+   "token_sha256": "d6cfcca77b1d65a15e00f706b7df412a7441d77f1840901cd969306f42c36afc",
+   "drafted_equals_plain": "4 of 4 starts",
+   "head_equals_base": true,
+   "base_draft_accepted": [
+    52,
+    49
+   ],
+   "head_draft_accepted": [
+    51,
+    52
+   ],
+   "plain_drafted": 0
+  },
+  {
+   "prompt_tokens": 8001,
+   "full_chunks": 3,
+   "tail_rows": 1857,
+   "temperature": 1.0,
+   "seed": 1234,
+   "tokens": 128,
+   "cached_tokens": 0,
+   "token_sha256": "04e53800830c798709e236520dda2f25ce26ef49765bc5181d5f9fcabe1155f1",
+   "drafted_equals_plain": "4 of 4 starts",
+   "head_equals_base": true,
+   "base_draft_accepted": [
+    48,
+    48
+   ],
+   "head_draft_accepted": [
+    48,
+    48
+   ],
+   "plain_drafted": 0
+  }
+ ],
+ "all_equal": true
+}
