@@ -92,3 +92,16 @@ jobs:
           }
       - name: No untracked built files
         run: test -z "$(git status --porcelain -- ../tensorfold_web/ui_dist)"
+
+  pocket:
+    if: ${{ !(startsWith(github.head_ref, 'lead/train-') && github.event.pull_request.head.repo.full_name == github.repository) }}  # a landing train's tip: see the note above jobs
+    # the browser demo against replies recorded from the native server; needs no browser and no GPU
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 22
+      - run: node --test web/tests/pocket/*.test.mjs
