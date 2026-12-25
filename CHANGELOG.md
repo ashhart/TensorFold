@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Widen core lane concurrent slot ceiling to 64 across lanes, FlashNext CUDA, and DeepSeek-V4.1 Metal/draft paths (#11856)
+
 - Hold idle buffer reclaim and weight release until pending SSD/NVMe restore-point and eviction-spill writes drain (#11860)
 
 - Add a reproducible 5-minute exact agent hibernation demo pack (`examples/agent-hibernation/demo.sh`, `docs/agent-hibernation-demo.md`) with synthetic GGUF generator and automated flag/tamper smoke tests (#11832).
