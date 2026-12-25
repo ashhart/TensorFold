@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Fluid Core universal bit-exact channel MoE mixer** (#11741) — adds the strictly 0-ULP universal channel MoE mixer reference with deterministic fixed-order routing and accumulation across dense, top-k, and shared-expert topologies.
+
 - core(suffix_drafter): add O(1) suffix-automaton repository-aware lossless copy drafter (#11721).
 
 - core(mega): unify five model family kernel tables and deletable-line inventory (#11722).
