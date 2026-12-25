@@ -134,7 +134,7 @@ pub const Reader = struct {
 
     /// The config gives `module` format `f`; the file disagrees (dtype or shape): refused, both named.
     fn wrong(module: []const u8, f: Quant, t: Tensor, n: usize, k: usize) error{UnexpectedTensor} {
-        std.log.err("{s}: the config makes it {t} [{d}, {d}], the file holds {t} {any}", .{ module, f, n, k, t.dtype, t.shape[0..t.rank] });
+        if (!@import("builtin").is_test) std.log.err("{s}: the config makes it {t} [{d}, {d}], the file holds {t} {any}", .{ module, f, n, k, t.dtype, t.shape[0..t.rank] });
         return error.UnexpectedTensor;
     }
 
@@ -216,7 +216,8 @@ pub const Reader = struct {
             std.log.warn("{s}: the config declares the {t} codebook, the markers make it {t}", .{ module, w, codebook });
             return error.CodebookDiffers;
         };
-        if (halves % 2 == 1 and codebook != .mul1) return wrong(module, .exl3, t, n, k); // half steps are mul1's alone
+        if (halves % 2 == 1 and codebook != .mul1 and !(codebook == .mcg and halves == 5))
+            return wrong(module, .exl3, t, n, k); // CUDA linear kernels carry mul1 half steps plus 2.5-bit mcg
         const suh = try ck.get(try std.fmt.bufPrint(&b, "{s}.suh", .{module}));
         const svh = try ck.get(try std.fmt.bufPrint(&b, "{s}.svh", .{module}));
         if (!suh.is(.f16, &.{k}) or !svh.is(.f16, &.{np})) return wrong(module, .exl3, suh, n, k);
