@@ -209,9 +209,12 @@ test "instant tune: the candidate list is fixed by the target and holds only sch
     var again: [tuner.max_candidates]Schedule = undefined;
     try t.expectEqualSlices(Schedule, list, tuner.candidates(moe, &again));
 
-    var odd = moe;
-    odd.ffn = 1568;
-    for (tuner.candidates(odd, &room)) |s| try t.expectEqual(1, s.tile_mult);
+    for ([_][2]u32{ .{ 4128, 1536 }, .{ 4096, 1568 } }) |shape| {
+        var odd = moe;
+        odd.hidden = shape[0];
+        odd.ffn = shape[1];
+        for (tuner.candidates(odd, &room)) |s| try t.expectEqual(1, s.tile_mult);
+    }
 }
 
 test "instant tune: every part of the chip, the kernel and the shape changes the key" {
@@ -265,14 +268,14 @@ test "instant tune: a stock kernel that drifts, skips a word or gives one flat v
         .{ .s = .{}, .bug = .unwritten },
         .{ .s = .{}, .bug = .flat },
     };
-    for (faults) |fault| {
+    for ([_]bool{ false, true }) |bf16| for (faults) |fault| {
         var tmp = t.tmpDir(.{});
         defer tmp.cleanup();
         var plants = [_]Plant{ fault, .{ .s = row4, .ns = 1 * ms } };
-        var fake: Fake = .{ .plants = &plants };
+        var fake: Fake = .{ .plants = &plants, .bf16 = bf16 };
         try t.expectError(error.BadOracle, proven(start(tmp.dir, moe, &fake, full)));
         try t.expectEqual(null, try stored(tmp.dir, moe));
-    }
+    };
 }
 
 test "instant tune: probing stops inside the budget and no caller can raise it past two seconds" {
@@ -330,6 +333,27 @@ test "instant tune: a launch that overruns the deadline is dropped and the earli
     try t.expectEqual(1, out.refused);
     try t.expectEqual(3, fake.prepares);
     try t.expectEqual(7, fake.launches);
+}
+
+test "instant tune: a last launch that ends late neither locks a candidate nor proves a stored winner" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    // Stock's third launch is the last of the first candidate's five.
+    var closing = [_]Plant{ .{ .s = .{}, .third_ns = 5_000 * ms }, .{ .s = row4, .ns = 1 * ms } };
+    var late: Fake = .{ .plants = &closing };
+    const none = try tuned(start(tmp.dir, moe, &late, full));
+    try t.expectEqual(Schedule{}, none.record.schedule);
+    try t.expectEqual(1, none.refused);
+    try t.expectEqual(6, late.launches);
+
+    var plants = [_]Plant{.{ .s = row2, .ns = 1 * ms }};
+    var first: Fake = .{ .plants = &plants };
+    const won = try tuned(start(tmp.dir, moe, &first, full));
+    try t.expectEqual(row2, won.record.schedule);
+    plants[0].wall_ns = 5_000 * ms;
+    var second: Fake = .{ .plants = &plants };
+    try t.expectError(error.TimedOut, proven(start(tmp.dir, moe, &second, full)));
+    try t.expectEqual(won.record, (try stored(tmp.dir, moe)).?);
 }
 
 test "instant tune: a candidate that hangs costs one start, and the next start goes past it" {
