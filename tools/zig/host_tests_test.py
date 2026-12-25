@@ -260,6 +260,18 @@ pub fn build(b: *std.Build) void {
     filtered.setCwd(b.path("two"));''')
         self.assert_tests(self.build(extra), 4)
 
+    def declared_files(self, full, filtered):
+        for name in {full, filtered}:
+            (self.root / name).write_text("read at run time")
+        return self.full_and_filtered(f'''    full.addFileInput(b.path("{full}"));
+    filtered.addFileInput(b.path("{filtered}"));''')
+
+    def test_same_declared_files_share_one_execution(self):
+        self.assert_tests(self.build(self.declared_files("one.txt", "one.txt")), 3)
+
+    def test_different_declared_files_keep_both_runs(self):
+        self.assert_tests(self.build(self.declared_files("one.txt", "two.txt")), 4)
+
     def test_explicit_side_effects_preserve_deliberate_repeat(self):
         extra = self.full_and_filtered('''    full.has_side_effects = true;
     filtered.has_side_effects = true;''')
