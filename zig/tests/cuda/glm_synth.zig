@@ -1,4 +1,4 @@
-//! `glm-synth OUT_DIR [fp8pb|local|mxfp8|mxfp8-wide]`: a 2-layer + MTP GLM-5.3-Flash checkpoint, dc.json; run TF_GLM_LAYERS=2.
+//! `glm-synth DIR [fp8pb|local|mxfp8|mxfp8-wide]`: a 2-layer + MTP GLM-5.3-Flash checkpoint; run TF_GLM_LAYERS=2.
 const std = @import("std");
 const core = @import("core");
 const glm = @import("glm_cuda");
@@ -21,7 +21,7 @@ const layer1 = nv4("layers.1.mlp.experts") ++ "," ++ pb("layers.1.mlp.shared_exp
 const mixed_block = mixed_head ++ nv4("layers.0.mlp") ++ "," ++ layer1 ++ "}}";
 /// local: as fp8pb; layer 0's KDA q k v o, dense MLP, lm_head and the MTP layer (mtp_block) as FP4-Local stores them.
 const local_block = mixed_head ++ mx8_head ++ "," ++ layer1 ++ mtp_block ++ "}}";
-/// mxfp8: as local, layer 1's attention, indexer and shared expert in MXFP8 too (GLM-5.4's own checkpoint, its experts apart).
+/// mxfp8: as local, layer 1's attention, indexer and shared expert in MXFP8 too (GLM-5.4's form but its experts).
 const mxfp8_block = mixed_head ++ mx8_head ++ "," ++ nv4("layers.1.mlp.experts") ++ mxLayer("layers.1.") ++ mtp_block ++ "}}";
 /// mxfp8-wide: mxfp8's values, every MXFP8 matrix stored as the bf16 it equals.
 const wide_block = mixed_head ++ nv4("layers.1.mlp.experts") ++ "," ++ w4("layers.2.mlp.experts") ++ "}}";
@@ -51,7 +51,7 @@ fn w4(comptime module: []const u8) []const u8 {
 }
 const P = "model.language_model.";
 
-/// The synthetic checkpoint's forms: NVFP4 as nvidia's, FP4-Local's block FP8 added, its MXFP8 too, or MXFP8 in every layer.
+/// The checkpoint's forms: nvidia's NVFP4, FP4-Local's block FP8 added, its MXFP8 too, or MXFP8 in every layer.
 pub const Kind = enum { nvfp4, fp8pb, local, mxfp8, @"mxfp8-wide" };
 
 fn nv4(comptime module: []const u8) []const u8 {
