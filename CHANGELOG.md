@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- perf(server): trim cold-boot startup latency in HF post-processor and text loading (#11767).
+
 - fix(fluid): handle signaling NaNs explicitly in channel_mixer_test swallowed helper (#11776).
 
 - session: add lossless .tfsnap agent hibernation, O(1) COW fork, and Ed25519 receipts (#11720).
