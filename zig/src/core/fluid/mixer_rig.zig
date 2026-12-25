@@ -13,13 +13,14 @@ pub const index: mixers.Dsa.Index = .{ .dim = 4, .block = 4 };
 const gqa: Spec = .{ .gqa = .{ .kv_heads = 2, .head_dim = 3 } };
 const mla: Spec = .{ .mla = .{ .latent = 5, .rope = 2 } };
 const gdn: Spec = .{ .gdn = .{ .key_heads = 1, .value_heads = 2, .key_dim = 3, .value_dim = 2, .taps = 4 } };
+const mamba: Spec = .{ .mamba = .{ .heads = 2, .head_dim = 2, .state_dim = 3, .groups = 1, .taps = 4 } };
 const dsa: Spec = .{ .dsa = .{ .base = .{ .mla = .{ .latent = 5, .rope = 2 } }, .topk = 5, .index = index } };
 const reuses: Spec = .{ .dsa = .{ .base = .{ .gqa = .{ .kv_heads = 2, .head_dim = 3 } }, .topk = 5, .index = null } };
 
 /// Two sparse layers, each with index keys of its own.
 pub const indexed: []const Group = &.{.{ .spec = dsa, .layers = 2 }};
 
-/// Each mixer alone, then two mixed stacks: a recurrence beside rows, and layers that reuse another's picks.
+/// Each mixer alone, then mixed stacks: recurrences beside rows, and layers that reuse another's picks.
 pub const stacks = [_][]const Group{
     &.{.{ .spec = gqa, .layers = 2 }},
     &.{.{ .spec = mla, .layers = 2 }},
@@ -27,6 +28,8 @@ pub const stacks = [_][]const Group{
     indexed,
     &.{ .{ .spec = gdn, .layers = 3 }, .{ .spec = gqa, .layers = 1 } },
     &.{ .{ .spec = dsa, .layers = 1 }, .{ .spec = reuses, .layers = 2 } },
+    &.{.{ .spec = mamba, .layers = 2 }},
+    &.{ .{ .spec = mamba, .layers = 3 }, .{ .spec = gqa, .layers = 1 } },
 };
 
 pub const Rig = struct {

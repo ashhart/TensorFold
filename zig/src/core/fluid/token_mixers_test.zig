@@ -1,4 +1,4 @@
-//! The four mixers down one path: sizes against main's, then freeze, thaw, fork and rollback against serial runs.
+//! The five mixers down one path: sizes against main's, then freeze, thaw, fork and rollback against serial runs.
 const std = @import("std");
 const image = @import("../rows_image.zig");
 const mixers = @import("token_mixers.zig");
@@ -16,7 +16,7 @@ const prompt = [_]u32{ 5, 9, 2, 7, 1, 8, 3, 3, 6, 4, 0 };
 const reply = [_]u32{ 12, 15, 11, 19, 14, 13 };
 const other = [_]u32{ 21, 28, 24, 22, 27, 20 };
 
-test "fluid mixers: five models' states come out at the bytes main gives them" {
+test "fluid mixers: six models' states come out at the bytes main gives them" {
     const latent: mixers.Mla = .{ .latent = 512, .rope = 64 };
     const full: Spec = .{ .dsa = .{ .base = .{ .mla = latent }, .topk = 2048, .index = .{ .dim = 128, .block = 64 } } };
     const reuses: Spec = .{ .dsa = .{ .base = .{ .mla = latent }, .topk = 2048, .index = null } };
@@ -32,12 +32,17 @@ test "fluid mixers: five models' states come out at the bytes main gives them" {
         .{ .spec = .{ .gdn = .{ .key_heads = 16, .value_heads = 16, .key_dim = 128, .value_dim = 128, .taps = 4 } }, .layers = 18 },
         .{ .spec = .{ .mla = latent }, .layers = 6 },
     };
+    const nemotron = [_]Group{
+        .{ .spec = .{ .mamba = .{ .heads = 64, .head_dim = 64, .state_dim = 128, .groups = 8, .taps = 4 } }, .layers = 1 },
+        .{ .spec = .{ .gqa = .{ .kv_heads = 2, .head_dim = 128 } }, .layers = 1 },
+    };
     const glm = [_]Group{ .{ .spec = full, .layers = 21 }, .{ .spec = reuses, .layers = 57 } };
     const ernie = [_]Group{.{ .spec = full, .layers = 6 }};
     const cases = [_]struct { stack: []const Group, fixed: u64, token: u64 }{
         .{ .stack = &qwen, .fixed = 153_944_064, .token = 65_536 }, // 48 x (48 x 128 x 128 x 4 + 3 x 10240 x 2)
         .{ .stack = &k3, .fixed = 449_372_160, .token = 27_648 }, // cluster/model.zig: 69 linear, 24 MLA
         .{ .stack = &ling, .fixed = 19_537_920, .token = 6_912 }, // ling/metal_forward.zig: 18 linear, 6 MLA
+        .{ .stack = &nemotron, .fixed = 2_134_016, .token = 1_024 }, // nemotron/snapshot.zig: a layer of each kind
         .{ .stack = &glm, .fixed = 0, .token = 95_232 }, // GLM-5.3: 1,152 a layer, 256 more in 21 of them
         .{ .stack = &ernie, .fixed = 0, .token = 8_448 }, // ERNIE 5.5: 6,912 of latents, 1,536 of keys
     };
@@ -73,12 +78,17 @@ test "fluid mixers: a shape with a zero, a contradiction or too many bytes is re
         .{ .mla = .{ .latent = 8, .rope = 0 } },
         .{ .gdn = .{ .key_heads = 16, .value_heads = 40, .key_dim = 8, .value_dim = 8, .taps = 4 } },
         .{ .gdn = .{ .key_heads = 1, .value_heads = 1, .key_dim = 8, .value_dim = 8, .taps = 1 } },
+        .{ .mamba = .{ .heads = 64, .head_dim = 8, .state_dim = 8, .groups = 0, .taps = 4 } },
+        .{ .mamba = .{ .heads = 64, .head_dim = 8, .state_dim = 8, .groups = 7, .taps = 4 } },
+        .{ .mamba = .{ .heads = 0, .head_dim = 8, .state_dim = 8, .groups = 8, .taps = 4 } },
+        .{ .mamba = .{ .heads = 64, .head_dim = 8, .state_dim = 8, .groups = 8, .taps = 1 } },
         .{ .dsa = .{ .base = rows, .topk = 0, .index = null } },
         .{ .dsa = .{ .base = rows, .topk = 4, .index = .{ .dim = 8, .block = 0 } } },
         .{ .dsa = .{ .base = rows, .topk = 4, .index = .{ .dim = 0, .block = 4 } } },
     };
     for (bad) |spec| try expectError(error.BadMixer, spec.planes());
     const large = [_]Spec{
+        .{ .mamba = .{ .heads = big, .head_dim = big, .state_dim = big, .groups = 1, .taps = 4 } },
         .{ .gqa = .{ .kv_heads = 1, .head_dim = big } },
         .{ .mla = .{ .latent = big, .rope = 1 } },
         .{ .gdn = .{ .key_heads = big, .value_heads = big, .key_dim = big, .value_dim = big, .taps = 4 } },
