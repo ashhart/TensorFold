@@ -168,6 +168,7 @@ pub const Args = struct {
     myelin_day0: bool = false, // --myelin-day0: Day-0 for a model type no Metal engine claims (off: main's refusal)
     allow_myelin_install: bool = false, // --allow-myelin-install: opt in to POST /v1/myelin/install (off by default)
     auto_serve_tuner: api.AutoServeMode = .off, // --auto-serve-tuner: off|shadow|canary (opt-in closed-loop tuner)
+    image_pubkey: ?[]const u8 = null, // --image-pubkey: trusted Ed25519 key (64 hex or file) for .tfimage models
 
     /// Whether `--allow-switch` was given at all: its presence publishes `POST /v1/switch`, its values where it may go.
     pub fn switching(a: Args) bool {

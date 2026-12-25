@@ -64,6 +64,7 @@ const usage =
     \\       tensorfold lanes MODEL PROMPTS.json [--solo] [--max-tokens N] [--no-drafts] [sampling as run] [--report PATH]
     \\                (every prompt through the lane core at once, or one at a time with --solo)
     \\       tensorfold config validate FILE
+    \\       tensorfold image <build|inspect|verify> [flags]
     \\       tensorfold doctor [--json] [--port PORT] [--cache-dir DIR] [--spill-dir DIR]
     \\       tensorfold update [--check] [--version VER] [--allow-prerelease] [--base-url URL] [--json]
     \\       tensorfold cluster init|join|pair|up|check|status

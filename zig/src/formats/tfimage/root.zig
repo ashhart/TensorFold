@@ -1,5 +1,6 @@
 //! Compiled model images. One `.tfimage` file holds a checkpoint and what each chip needs to run it.
-const layout = @import("layout.zig");
+pub const layout = @import("layout.zig");
+pub const merkle = @import("merkle.zig");
 const builder = @import("builder.zig");
 const reader = @import("reader.zig");
 pub const signature = @import("signature.zig");

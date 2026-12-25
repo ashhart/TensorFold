@@ -38,6 +38,7 @@ pub const cluster_wizard_transport = @import("cluster_wizard_transport.zig");
 pub const cluster_cmd = @import("cluster_cmd.zig");
 pub const settings_hive = @import("settings_hive.zig");
 pub const session_cmd = @import("session_cmd.zig");
+pub const image_cmd = @import("image_cmd.zig");
 pub const interactive_picker = @import("interactive_picker.zig");
 pub const refusal_hints = @import("refusal_hints.zig");
 pub const cli_hints = @import("cli_hints.zig");
@@ -83,6 +84,9 @@ const usage =
     \\       tensorfold cluster status [--state-file PATH] [--json]
     \\       tensorfold settings hive <status|contribute|fetch|sync|off|interval|help> [--json]
     \\       tensorfold session <freeze|thaw|fork|resume|control|verify|bench> [flags]
+    \\       tensorfold image build <model_dir|file.gguf> -o <out.tfimage> [--sign-key KEY] [--json]
+    \\       tensorfold image inspect <file.tfimage> [--json]
+    \\       tensorfold image verify <file.tfimage> [--pubkey KEY] [--json]
     \\
 ;
 
@@ -98,7 +102,7 @@ pub fn wants(args: []const []const u8) bool {
     if (std.mem.eql(u8, cmd, "delta")) return true;
     if (std.mem.eql(u8, cmd, "run")) return !run_cmd.isLowLevelRunnerArgs(args[1..]);
     if (std.mem.eql(u8, cmd, "cluster")) return cluster_cmd.wantsWizard(args);
-    return std.mem.eql(u8, cmd, "models") or std.mem.eql(u8, cmd, "info") or std.mem.eql(u8, cmd, "pull") or std.mem.eql(u8, cmd, "merge") or std.mem.eql(u8, cmd, "plan") or std.mem.eql(u8, cmd, "fit") or std.mem.eql(u8, cmd, "rm") or std.mem.eql(u8, cmd, "tfq3") or std.mem.eql(u8, cmd, "exl3") or std.mem.eql(u8, cmd, "log") or std.mem.eql(u8, cmd, "setup") or std.mem.eql(u8, cmd, "tune") or std.mem.eql(u8, cmd, "verify") or std.mem.eql(u8, cmd, "prove") or std.mem.eql(u8, cmd, "bench") or std.mem.eql(u8, cmd, "doctor") or std.mem.eql(u8, cmd, "update") or std.mem.eql(u8, cmd, "settings") or std.mem.eql(u8, cmd, "session");
+    return std.mem.eql(u8, cmd, "models") or std.mem.eql(u8, cmd, "info") or std.mem.eql(u8, cmd, "pull") or std.mem.eql(u8, cmd, "merge") or std.mem.eql(u8, cmd, "plan") or std.mem.eql(u8, cmd, "fit") or std.mem.eql(u8, cmd, "rm") or std.mem.eql(u8, cmd, "tfq3") or std.mem.eql(u8, cmd, "exl3") or std.mem.eql(u8, cmd, "log") or std.mem.eql(u8, cmd, "setup") or std.mem.eql(u8, cmd, "tune") or std.mem.eql(u8, cmd, "verify") or std.mem.eql(u8, cmd, "prove") or std.mem.eql(u8, cmd, "bench") or std.mem.eql(u8, cmd, "doctor") or std.mem.eql(u8, cmd, "update") or std.mem.eql(u8, cmd, "settings") or std.mem.eql(u8, cmd, "session") or std.mem.eql(u8, cmd, "image");
 }
 
 /// Runs a checkpoint subcommand; `argv` is argv[1..] as in cluster.cli.main.
@@ -250,6 +254,9 @@ pub fn dispatch(
     if (std.mem.eql(u8, args[0], "session")) {
         return session_cmd.run(gpa, io, out, err, args[1..]);
     }
+    if (std.mem.eql(u8, args[0], "image")) {
+        return image_cmd.run(a, gpa, io, out, err, env, args[1..]);
+    }
     const info_start = if (args.len >= 2) info.parseStart(args[2..]) else null;
     if (info_start == null) {
         try err.writeAll(usage);
@@ -270,6 +277,9 @@ test "wants only the checkpoint subcommands" {
     try std.testing.expect(wants(&.{"log"}) and wants(&.{ "log", "show", "chatcmpl-a" }));
     try std.testing.expect(wants(&.{ "setup", "claude-code" }));
     try std.testing.expect(wants(&.{"tune"}) and wants(&.{ "tune", "--catalog" }));
+    try std.testing.expect(wants(&.{ "image", "build", "dir", "-o", "out.tfimage" }));
+    try std.testing.expect(wants(&.{ "image", "inspect", "out.tfimage" }));
+    try std.testing.expect(wants(&.{ "image", "verify", "out.tfimage" }));
     try std.testing.expect(wants(&.{"verify"}) and wants(&.{ "verify", "--model", "demo" }));
     try std.testing.expect(wants(&.{"prove"}) and wants(&.{ "prove", "verify", "receipt.json" }));
     try std.testing.expect(wants(&.{"bench"}) and wants(&.{ "bench", "--url", "http://127.0.0.1:8080" }));
