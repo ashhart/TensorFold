@@ -264,7 +264,7 @@ pub const OpenedDrafter = struct {
 /// The bundled draft from `dir` (the checkpoint's folder) on the loaded model; the lane core then asks for its taps.
 pub fn openDrafter(gpa: std.mem.Allocator, io: std.Io, ptr: *anyopaque, dir: []const u8, _: u8) !OpenedDrafter {
     const own = of(ptr);
-    // draft runs on rank 0 (its taps are rank 0's); the other rank holds the Markov head for its half
+    // draft runs on rank 0; the other rank taps its own prompt rows and holds the Markov head for its half
     const halves = own.m.peer != null and try @import("sys").environment.read(bool, "TF_ERNIE55_DRAFT_HALVES", true);
     if (own.m.peer) |p| if (p.rank != 0) {
         if (halves and own.m.halves != null and own.chain == null) {
