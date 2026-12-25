@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Tensor-parallel arithmetic contract: document the six C1–C6 rank-order/single-round rules with a 23-site witness table (`docs/tp-arithmetic-contract.md`) and add seven literal-bit host witnesses with negative controls in `zig/src/fabric/tp/reference_sum_test.zig` (#11835, @bikepresentball).
+
 - CLI: add `tensorfold prove` (`keygen`, `sign`, `verify`) Ed25519 parity receipts over verify seals and saturating diff totals (#11818).
 
 - KV Fork & GLM: fix lookahead prefix fork pinning (`400 kv_fork_mismatch`) and report exact GLM held pool pages (#11816).
