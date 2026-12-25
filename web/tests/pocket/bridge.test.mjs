@@ -70,6 +70,14 @@ test('stopping closes the socket and gives the reason', async () => {
   assert.ok(bridge.socket.closed)
 })
 
+test('a request on a socket the server has closed fails instead of waiting', async () => {
+  const bridge = await NativeBridge.open(URL_HERE, { WebSocket: playing([]) })
+  for (const state of [2, 3]) {
+    bridge.socket.readyState = state
+    await assert.rejects(bridge.generate('x', 3), /closed the connection/)
+  }
+})
+
 test('a reply is exact only for the same prompt, ids and hash', async () => {
   const reply = { ids: [5, 6], sha256: await tokenSha256([5, 6]), promptTokens: 4 }
   assert.deepEqual(await compareReplies(4, [5, 6], reply), { state: 'exact', tokens: 2 })
