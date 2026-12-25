@@ -358,8 +358,8 @@ pub const Metal = struct {
             enc,
             m.model.embed,
             m.model.lm_head,
-            m.model.c.output_multiplier,
-            m.model.c.final_logit_softcapping,
+            dr.c.out_mult, // the assistant's own scale, never the target's 0.196 and softcap 20
+            dr.c.softcap,
             slot,
             anchor_tok,
             pos0,
