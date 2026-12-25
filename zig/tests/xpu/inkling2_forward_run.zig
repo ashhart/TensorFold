@@ -32,7 +32,7 @@ pub fn main(init: std.process.Init) !void {
     var ids: []i32 = &.{};
     if (is_bar) ids = try bar.readIds(gpa, io, ref, prompt);
     defer gpa.free(ids);
-    // chunks DIR REF PROMPT ORDINAL ROWS...: the prompt at 64 rows against each ROWS (the open fits them to the card)
+    // chunks DIR REF PROMPT ORDINAL ROWS...: the prompt at 64 rows against each ROWS (the open fits them)
     var sizes: [8]u32 = undefined;
     var n_sizes: usize = 0;
     if (is_chunks) while (args.next()) |a| : (n_sizes += 1) {

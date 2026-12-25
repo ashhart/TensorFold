@@ -1,4 +1,4 @@
-//! A decode step recorded once per shape as a Level Zero graph and replayed: one graph for all of a step's launches.
+//! A decode step recorded once per shape as a Level Zero graph and replayed: one graph for a step's launches.
 const std = @import("std");
 const xpu = @import("xpu");
 const ze = xpu.ze;
@@ -20,15 +20,7 @@ pub const Key = struct {
     sliding_stride: u32,
 };
 
-const Fns = struct {
-    begin: *const fn (ze.H, ?*const anyopaque) callconv(.c) u32,
-    end: *const fn (ze.H, ?*const anyopaque, *ze.H) callconv(.c) u32,
-    instantiate: *const fn (ze.H, ?*const anyopaque, *ze.H) callconv(.c) u32,
-    append: *const fn (ze.H, ze.H, ?*const anyopaque, ze.H, u32, ?[*]ze.H) callconv(.c) u32,
-    destroy_graph: *const fn (ze.H) callconv(.c) u32,
-    destroy_exec: *const fn (ze.H) callconv(.c) u32,
-    capturing: *const fn (ze.H) callconv(.c) u32,
-};
+const Fns = ze.GraphApi;
 
 /// zeCommandListIsGraphCaptureEnabledExt's answer when the list records nothing.
 const query_false: u32 = 0x78000023;
@@ -58,15 +50,10 @@ fn load(s: xpu.Stream) ?Fns {
     if (tried) return fns;
     tried = true;
     var lib = s.ctx.d.lib;
-    fns = .{
-        .begin = lib.lookup(@FieldType(Fns, "begin"), "zeCommandListBeginGraphCaptureExt") orelse return null,
-        .end = lib.lookup(@FieldType(Fns, "end"), "zeCommandListEndGraphCaptureExt") orelse return null,
-        .instantiate = lib.lookup(@FieldType(Fns, "instantiate"), "zeGraphInstantiateExt") orelse return null,
-        .append = lib.lookup(@FieldType(Fns, "append"), "zeCommandListAppendGraphExt") orelse return null,
-        .destroy_graph = lib.lookup(@FieldType(Fns, "destroy_graph"), "zeGraphDestroyExt") orelse return null,
-        .destroy_exec = lib.lookup(@FieldType(Fns, "destroy_exec"), "zeExecutableGraphDestroyExt") orelse return null,
-        .capturing = lib.lookup(@FieldType(Fns, "capturing"), "zeCommandListIsGraphCaptureEnabledExt") orelse return null,
-    };
+    var f: Fns = undefined;
+    const info = @typeInfo(Fns).@"struct";
+    inline for (info.field_names, info.field_types) |name, T| @field(f, name) = lib.lookup(T, name) orelse return null;
+    fns = f; // a driver without the extension queues every call; ze.resolve would print each missing name
     return fns;
 }
 
@@ -82,9 +69,14 @@ pub fn healthy() !void {
     if (stuck) return error.GraphCaptureStuck;
 }
 
+/// A host copy in a capture would be frozen into the graph: puts and readbacks fail while one is open.
+pub fn uncaptured() !void {
+    if (open != null) return error.HostCopyInGraphCapture;
+}
+
 /// After a failed end: a list still capturing, or one that cannot say, would swallow every later launch.
 fn checkEnded(f: Fns, s: xpu.Stream) void {
-    if (f.capturing(s.list) != query_false) stuck = true;
+    if (f.zeCommandListIsGraphCaptureEnabledExt(s.list) != query_false) stuck = true;
 }
 
 fn find(key: Key) ?usize {
@@ -93,8 +85,8 @@ fn find(key: Key) ?usize {
 }
 
 fn destroy(f: Fns, e: *Entry) void {
-    if (e.exec != null) _ = f.destroy_exec(e.exec);
-    if (e.graph != null) _ = f.destroy_graph(e.graph);
+    if (e.exec != null) _ = f.zeExecutableGraphDestroyExt(e.exec);
+    if (e.graph != null) _ = f.zeGraphDestroyExt(e.graph);
     e.exec = null;
     e.graph = null;
 }
@@ -106,7 +98,7 @@ pub fn play(s: xpu.Stream, key: Key) !bool {
     if (entries[i].exec == null) return false;
     tick += 1;
     entries[i].used = tick;
-    try s.ctx.d.check(f.append(s.list, entries[i].exec, null, null, 0, null), "zeCommandListAppendGraphExt");
+    try s.ctx.d.check(f.zeCommandListAppendGraphExt(s.list, entries[i].exec, null, null, 0, null), "zeCommandListAppendGraphExt");
     played += 1;
     return true;
 }
@@ -115,6 +107,7 @@ pub fn play(s: xpu.Stream, key: Key) !bool {
 pub fn record(s: xpu.Stream, key: Key) bool {
     const f = usable(s) orelse return false;
     if (open != null) return false;
+    if (!s.drained()) return false; // an evicted graph could still be queued, and a capture must not free it
     const i = find(key) orelse blk: {
         if (count == max_entries) {
             var old: usize = 0;
@@ -132,7 +125,7 @@ pub fn record(s: xpu.Stream, key: Key) bool {
     if (entries[i].dead) return false;
     entries[i].seen += 1;
     if (entries[i].seen < 2) return false;
-    if (f.begin(s.list, null) != 0) return false;
+    if (f.zeCommandListBeginGraphCaptureExt(s.list, null) != 0) return false;
     open = i;
     return true;
 }
@@ -143,20 +136,20 @@ pub fn finish(s: xpu.Stream) !bool {
     const i = open.?;
     open = null;
     var e = &entries[i];
-    if (f.end(s.list, null, &e.graph) != 0) {
+    if (f.zeCommandListEndGraphCaptureExt(s.list, null, &e.graph) != 0) {
         e.graph = null;
         e.dead = true;
         checkEnded(f, s);
         return if (stuck) error.GraphCaptureStuck else error.GraphCaptureDidNotEnd;
     }
-    if (f.instantiate(e.graph, null, &e.exec) != 0) {
+    if (f.zeGraphInstantiateExt(e.graph, null, &e.exec) != 0) {
         destroy(f, e);
         e.dead = true;
         return false;
     }
     tick += 1;
     e.used = tick;
-    s.ctx.d.check(f.append(s.list, e.exec, null, null, 0, null), "zeCommandListAppendGraphExt") catch |err| {
+    s.ctx.d.check(f.zeCommandListAppendGraphExt(s.list, e.exec, null, null, 0, null), "zeCommandListAppendGraphExt") catch |err| {
         destroy(f, e);
         e.dead = true;
         return err;
@@ -171,7 +164,7 @@ pub fn drop(s: xpu.Stream) void {
     const i = open orelse return;
     open = null;
     var g: ze.H = null;
-    if (f.end(s.list, null, &g) != 0) checkEnded(f, s) else if (g != null) _ = f.destroy_graph(g);
+    if (f.zeCommandListEndGraphCaptureExt(s.list, null, &g) != 0) checkEnded(f, s) else if (g != null) _ = f.zeGraphDestroyExt(g);
     entries[i].seen = 0;
 }
 
@@ -185,4 +178,14 @@ pub fn release(s: xpu.Stream) void {
     stuck = false;
     fns = null;
     tried = false;
+}
+
+test "inkling2 xpu teardown: a put, readback or host copy inside a graph capture fails before it touches the list" {
+    const dev = @import("xpu_dev.zig");
+    open = 0;
+    defer open = null;
+    var word: u32 = 0;
+    try std.testing.expectError(error.HostCopyInGraphCapture, dev.put(undefined, null, std.mem.asBytes(&word)));
+    try std.testing.expectError(error.HostCopyInGraphCapture, dev.readback(undefined, &word, null, 4));
+    try std.testing.expectError(error.HostCopyInGraphCapture, dev.hostCopy(undefined, &word, null, 4));
 }

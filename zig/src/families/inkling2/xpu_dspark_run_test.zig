@@ -21,12 +21,14 @@ const Dev = struct {
     var launches: std.ArrayList(Launch) = .empty;
     var zeros: usize = 0;
     var syncs: usize = 0;
+    var host_copies: usize = 0;
 
     fn reset() void {
         made = 0;
         launches.clearRetainingCapacity();
         zeros = 0;
         syncs = 0;
+        host_copies = 0;
     }
 
     pub fn load(_: *const Context, _: []const u8) !Module {
@@ -44,6 +46,9 @@ const Dev = struct {
         try launches.append(t.allocator, .{ .name = names[kern.id], .grid = grid });
     }
     pub fn copy(_: Stream, _: ?*anyopaque, _: ?*anyopaque, _: usize) !void {}
+    pub fn hostCopy(_: Stream, _: ?*anyopaque, _: ?*anyopaque, _: usize) !void {
+        host_copies += 1;
+    }
 
     pub const Pool = struct {
         pub const Context = u8;
@@ -193,6 +198,7 @@ test "dspark run: a draft of seven launches the plan's kernels in order, and sho
         launches += depth; // each step_b is a launch of its own
         try t.expectEqual(launches, Dev.launches.items.len);
         try t.expectEqual(@as(u32, depth), out.n);
+        try t.expectEqual(@as(usize, 3), Dev.host_copies); // anchor in, tokens and confidences out
         try t.expectEqual(@as(usize, depth), count("dsp_gates"));
         try t.expectEqual(@as(usize, 3), count("dsp_attn"));
         try t.expectEqual(@as(usize, 3), count("dsp_merge"));

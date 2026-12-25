@@ -43,11 +43,27 @@ pub fn copy(s: Stream, dst: ?*anyopaque, src: ?*anyopaque, bytes: usize) !void {
 /// The host's bytes are on the card when this returns, from a copy kept if a failed wait leaves it running.
 pub fn put(s: Stream, dst: ?*anyopaque, bytes: []const u8) !void {
     try replay.healthy();
+    try replay.uncaptured();
     const staged = try std.heap.c_allocator.dupe(u8, bytes);
     errdefer if (s.drained()) std.heap.c_allocator.free(staged);
     try s.copy(dst, staged.ptr, staged.len);
     try s.synchronize();
     std.heap.c_allocator.free(staged);
+}
+
+/// A queued copy between the card and host memory kept valid until the next sync; never inside a capture.
+pub fn hostCopy(s: Stream, dst: ?*anyopaque, src: ?*anyopaque, bytes: usize) !void {
+    try replay.healthy();
+    try replay.uncaptured();
+    try s.copy(dst, src, bytes);
+}
+
+/// The card's bytes are in host memory when this returns; never inside a capture, which would freeze the copy.
+pub fn readback(s: Stream, dst: ?*anyopaque, src: ?*anyopaque, bytes: usize) !void {
+    try replay.healthy();
+    try replay.uncaptured();
+    try s.copy(dst, src, bytes);
+    try s.synchronize();
 }
 
 /// The weights loader's card (xpu_weights.zig): Level Zero allocations and uploads, addresses as numbers.
