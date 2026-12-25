@@ -30,6 +30,7 @@ pub const Switch = enum {
     TF_QWEN_STARTS_MERGE,
     TF_GLM_REQUEST_STARTS,
     TF_KV_SHARE,
+    TF_KV_PAGE_SHM,
     TF_KV_PAGE_DISK,
     TF_FLASHNEXT_KV_PAGES,
     TF_FLASHNEXT_KV_PAGES_ALL,
@@ -237,6 +238,7 @@ pub const entries = [_]Entry{
     .{ .id = .TF_QWEN_BYTEHINGE_EMBED, .families = qwen, .backend = "cuda", .class = .identical, .syntax = .one, .report_values = &.{"1"}, .effect = "Pack the dense Qwen3.8-27B NVFP4 device embedding losslessly by row", .evidence = "#6073; default off; the loader verifies every packed row against the checkpoint on the GPU" },
     .{ .id = .TF_QWEN_KV_SHARE, .families = qwen, .class = .identical, .effect = "Keep prompt pages and bounded recurrent snapshots", .evidence = "#1357" },
     .{ .id = .TF_QWEN_KV_HOST, .families = qwen, .class = .identical, .syntax = .one, .effect = "Keep KV pages in mapped host memory; one stream, state runs on the device", .evidence = "#2637" },
+    .{ .id = .TF_KV_PAGE_SHM, .families = glm, .backend = "cuda", .class = .identical, .effect = "GiB of prompt pages under TF_KV_SHARE that this process shows to the machine's other servers in shared memory", .evidence = "Default off pending device replay; test-shm-prefix-host and test-page-shared-host" },
     .{ .id = .TF_KV_PAGE_DISK, .families = glm, .backend = "cuda", .class = .identical, .syntax = .one, .effect = "Opt into exact per-page disk persistence under TF_KV_SHARE", .evidence = "Default off pending device replay; checked page and recurrence bytes" },
     .{ .id = .TF_KV_SHARE, .families = &.{ "gemma4", "gemma4_unified", "kolibri1", "spark2_5", "glm5_next", "glm_moe_dsa", "dory", "hy_v4_flash", "qwen4_exp" }, .class = .identical, .effect = "Keep prompt states over the core KV pool", .evidence = "#1657" },
     .{ .id = .TF_FLASHNEXT_KV_PAGES, .families = flash, .class = .experimental, .effect = "KV pool page size; no profile qualifies it yet", .evidence = "#1660" },
@@ -373,6 +375,11 @@ pub fn resolve(profile: Profile, id: Switch, environment: ?[:0]const u8) ?[:0]co
 /// The only served profile is stable; no global setting or environment mutation is needed to select it.
 pub inline fn get(comptime id: Switch) ?[:0]const u8 {
     return value(.stable, id);
+}
+
+/// Whether GLM's paged prompt store has a tier, in files or shared memory: both name pages by checkpoint content.
+pub fn pageTier() bool {
+    return std.mem.eql(u8, get(.TF_KV_PAGE_DISK) orelse "", "1") or (std.fmt.parseInt(u16, given(.TF_KV_PAGE_SHM) orelse "0", 10) catch 0) > 0;
 }
 
 /// `get` for a reader that parses the text: empty or whitespace-only text reads as unset (`docs/environment.md`).

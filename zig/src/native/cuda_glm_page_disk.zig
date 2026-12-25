@@ -4,6 +4,7 @@ const api = @import("engine_api");
 const glm = @import("glm_cuda");
 const cuda = @import("cuda");
 const disk = api.prompt_radix.PageDisk;
+const shared = @import("cuda_glm_page_shared.zig");
 const raw = glm.page_disk;
 const Engine = glm.engine.Engine;
 const Kept = glm.engine.Kept;
@@ -138,22 +139,31 @@ pub fn memoryLimits(available: u64) struct { staging: u64, reads: u64 } {
     const staging = @min(@as(u64, 1 << 30), room / 8);
     return .{ .staging = staging, .reads = @min(@as(u64, 16 << 30), room - staging) };
 }
-pub fn attach(a: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, e: *Engine, store: *api.prompt_radix.Store, root: []const u8, kernels: ?[]const u8, o: api.Open) !*Bridge {
+/// The codec both tiers use, one at a time on the serving thread.
+fn bridgeOf(a: std.mem.Allocator, e: *Engine) !*Bridge {
     if (!e.share_pages or e.pages == null or e.pages.?.arena == null or e.share.world > 8 or e.pages.?.page < front_max) return error.PageDiskLayout;
     const b = try a.create(Bridge);
-    errdefer a.destroy(b);
     b.* = .{ .e = e };
-    var hash = std.crypto.hash.sha2.Sha256.init(.{});
+    return b;
+}
+/// The checkpoint's digest, with everything else that decides a page's bits added to `hash`.
+fn identify(a: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, e: *Engine, kernels: ?[]const u8, o: api.Open, hash: *std.crypto.hash.sha2.Sha256) ![32]u8 {
     hash.update("glm-paged-disk-arithmetic-v1");
     const cd = @import("cuda_disk.zig");
     var name_buf: [256]u8 = undefined;
-    try cd.components(&hash, a, io, .{ .binary = try @import("sys").file_identity.running(a, io), .checkpoint = null, .kernels = kernels, .device = try cd.deviceOf(ctx, &name_buf), .facts = &.{}, .probed = null, .profile = .{ .family = o.model_type, .backend = "cuda" } });
+    try cd.components(hash, a, io, .{ .binary = try @import("sys").file_identity.running(a, io), .checkpoint = null, .kernels = kernels, .device = try cd.deviceOf(ctx, &name_buf), .facts = &.{}, .probed = null, .profile = .{ .family = o.model_type, .backend = "cuda" } });
     hash.update(&e.checkpoint_digest);
     const facts = [_]u64{ e.share.world, e.capacity, @intFromBool(e.mtp), e.c.hidden, e.pages.?.page, @intFromBool(e.drafter != null), @intFromBool(e.m.mm.pdl), @intFromBool(e.m.tiled) };
     hash.update(std.mem.sliceAsBytes(&facts));
     const asleep = glm.disk_ranks.asleep(e);
     defer Bridge.rest(e, asleep);
-    const checkpoint = try rankIdentity(e, &hash);
+    return rankIdentity(e, hash);
+}
+pub fn attach(a: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, e: *Engine, store: *api.prompt_radix.Store, root: []const u8, kernels: ?[]const u8, o: api.Open) !*Bridge {
+    const b = try bridgeOf(a, e);
+    errdefer a.destroy(b);
+    var hash = std.crypto.hash.sha2.Sha256.init(.{});
+    const checkpoint = try identify(a, io, ctx, e, kernels, o, &hash);
     var problem: []const u8 = "";
     const memory = try @import("cuda_family_memory.zig").pool(a, io, ctx, &problem) orelse return error.PageDiskMemory;
     const buffers = memoryLimits(memory.free);
@@ -166,19 +176,30 @@ pub fn free(a: std.mem.Allocator, p: *anyopaque) void {
     a.destroy(@as(*Bridge, @ptrCast(@alignCast(p))));
 }
 
+fn onDisk(o: api.Open) bool {
+    return o.learn_conversations and o.learn != null and std.mem.eql(u8, api.profile.get(.TF_KV_PAGE_DISK) orelse "", "1");
+}
+/// Whether the paged store gets a tier: files (TF_KV_PAGE_DISK), shared memory (TF_KV_PAGE_SHM) or both.
 pub fn wanted(comptime F: type, share: bool, o: api.Open) bool {
-    const v = api.profile.get(.TF_KV_PAGE_DISK) orelse return false;
-    return share and o.learn_conversations and o.learn != null and @import("cuda_glm_disk.zig").serves(F) and std.mem.eql(u8, v, "1");
+    return (share and @import("cuda_glm_disk.zig").serves(F) and onDisk(o)) or shared.wanted(F, share, o);
 }
 pub fn install(h: anytype, io: std.Io, ctx: *const cuda.Context, e: *Engine, kernels: ?[]const u8, o: api.Open) !void {
     const adapter = h.prompts orelse return error.PageDiskStoreUnavailable;
-    const bridge = try attach(h.gpa, io, ctx, e, &adapter.store, o.learn.?, kernels, o);
+    const bridge = if (onDisk(o)) try attach(h.gpa, io, ctx, e, &adapter.store, o.learn.?, kernels, o) else try bridgeOf(h.gpa, e);
     adapter.disk_owner = bridge;
     adapter.disk_free = free;
+    if (o.confidential or (shared.gib() orelse 0) == 0) return;
+    var hash = std.crypto.hash.sha2.Sha256.init(.{});
+    const checkpoint = try identify(h.gpa, io, ctx, e, kernels, o, &hash);
+    try shared.attach(&adapter.store, .{ .checkpoint = checkpoint, .profile = hash.finalResult() }, bridge.codec());
 }
 
 pub fn accepts(comptime F: type, share: bool, o: api.Open, problem: *[]const u8) bool {
-    if (!o.learn_conversations or !share or wanted(F, share, o)) return true;
+    if (shared.refusal(F, share, o)) |why| {
+        problem.* = why;
+        return false;
+    }
+    if (!o.learn_conversations or !share or (onDisk(o) and @import("cuda_glm_disk.zig").serves(F))) return true;
     problem.* = "--prompt-cache-disk with TF_KV_SHARE needs GLM CUDA and TF_KV_PAGE_DISK=1";
     return false;
 }

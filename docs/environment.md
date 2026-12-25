@@ -846,6 +846,25 @@ L2 prefetch numeric overrides must match the active emitter; its site lists keep
 Accept logging and prompt profiling retain presence semantics: a present `0` still enables the marker.
 
 
+## Prompt states shared between servers
+
+`TF_KV_PAGE_SHM=n` on every rank, with `TF_KV_SHARE`, lets GLM CUDA servers on one machine resume each other's prompts.
+Each server keeps up to `n` GiB of its prompt pages and recurrence states in `/dev/shm`, in files that only it writes.
+The others map them read-only and use the pages in place, so they keep no copy of their own in host memory;
+only the CUDA upload passes each page through a temporary buffer. A system prompt that one server has read is
+not read again by the next. It is off by default pending device replay.
+
+Two servers share only if checkpoint content, serving code, kernels, device model, driver, arithmetic settings, chunk
+schedule and exact optional cache salt all agree, and if the same user runs them. Every size, offset and checksum is
+checked before use; whatever fails is a miss, and the server reads the prompt itself.
+
+- At its limit a server drops the cut it used longest ago. It also stops adding cuts while less than 1 GiB of `/dev/shm` is free.
+- Containers often get 64 MiB of `/dev/shm`. Servers in different containers share only if they mount the same one.
+- `POST /v1/prompt_cache/flush` also withdraws what that server shows, but not what others show: flush each of them.
+  Forgetting a single conversation answers 501.
+- A server removes its files when it stops. After a crash they stay until the next server with this setting starts.
+- `--confidential` refuses the setting, and Windows does not have it.
+
 ## Paged prompt states on disk
 
 `TF_KV_PAGE_DISK=1` on every rank opts GLM CUDA into a per-page disk tier when `TF_KV_SHARE=n`
