@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Add 0-ULP FP32 `erf`-based GEGLU (`core/geglu_erf.zig`) and wire strict `.gelu_erf` admission into Spark 2.5 config (#11875)
+
 - Skip per-row masks on whole routed-expert tiles in Kimi K3 Metal MoE (`k3_xp_up_r{1,4}` / `k3_xp_down_r{1,4}`) with exact 0-ULP reduction order and masked tail handling (#11867)
 
 - Eliminate inter-simdgroup threadgroup-memory WAR race in NemoChonk Metal `nc_dsa_kv_ix_write` by splitting `part[8]` into disjoint `part_sum[4]` and `part_var[4]` (#11866)
