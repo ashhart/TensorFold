@@ -263,7 +263,7 @@ pub fn Module(comptime Hash: type, comptime max_n: usize, comptime lastIds: anyt
                     const ids = try gpa.alloc(i64, count);
                     errdefer gpa.free(ids);
                     @memcpy(ids[0..reused_ids], rows.ids[offset..][0..reused_ids]);
-                    // The normal gather consumes one contiguous ordered-ID slice. Only this partial-prefix fallback copies cached IDs into it; full hits above borrow the cache directly.
+                    // Partial hits copy IDs into one gather slice. Full hits borrow the cache.
                     var out: Rows = .{ .gpa = gpa, .ids = ids, .owned_ids = ids, .reused_ids = reused_ids, .hashed_ids = count - reused_ids, .copied_ids = reused_ids };
                     try hashRows(h, prefix_history[0..history.len], tokens[reused_tokens..], ids[reused_ids..], out.history_after[0..history.len]);
                     return out;
