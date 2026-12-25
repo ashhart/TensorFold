@@ -24,8 +24,21 @@ fn isFlashNextRoutedExl3(a: Allocator, io: std.Io, dir: []const u8) bool {
     return routed and dense_out and dense_shared;
 }
 
-/// Whether `o` routes to the Qwen4 CUDA engine (dense Qwen4 or a supported 35B qwen4_moe checkpoint).
-pub fn isQwen4(a: Allocator, io: std.Io, o: api.Open) bool {
+/// Whether `o` routes to Flash Next's `qwen4_moe_native` backend (35B NVFP4 on a Volta target).
+pub fn isFlashNextQwen4MoeOn(a: Allocator, io: std.Io, o: api.Open, on_volta: bool) bool {
+    if (!on_volta) return false;
+    if (!std.mem.eql(u8, o.model_type, "qwen4_exp") and !std.mem.eql(u8, o.model_type, "qwen4_exp_text")) return false;
+    const qwen4 = @import("qwen4").family;
+    return qwen4.safetensors_moe.dirFormat(a, io, o.dir, o.model_type) == .nvfp4;
+}
+
+/// Whether `o` routes to Flash Next's `qwen4_moe_native` backend using the build-time target SM.
+pub fn isFlashNextQwen4Moe(a: Allocator, io: std.Io, o: api.Open) bool {
+    return isFlashNextQwen4MoeOn(a, io, o, (@import("cuda").kernels.built_sm orelse 0) == 70);
+}
+
+/// Whether `o` routes to the Qwen4 CUDA engine given whether the opened device targets Volta (`on_volta`).
+pub fn isQwen4On(a: Allocator, io: std.Io, o: api.Open, on_volta: bool) bool {
     const qwen4 = @import("qwen4").family;
     const tfp6 = std.mem.eql(u8, o.model_type, "qwen4_exp") and qwen4.cuda_tfq6_pack.marked(io, o.dir);
     const qwen4_exl3 = qwen4.exl3_checkpoint.matches(a, io, o.dir, o.model_type) and !isFlashNextRoutedExl3(a, io, o.dir);
@@ -34,27 +47,62 @@ pub fn isQwen4(a: Allocator, io: std.Io, o: api.Open) bool {
     // a TFQ5 pack with MLX dense layers goes to Flash Next on a -Dflashnext-qwen4-moe build, which reads both
     const flashnext = tfq5 and @import("cuda").kernels.flashnext_qwen4_moe and qwen4.moe_quant.mlxDense(a, io, o.dir);
     const sf = qwen4.safetensors_moe.dirFormat(a, io, o.dir, o.model_type);
-    const safetensors = sf != .none and !(@import("cuda").kernels.flashnext_qwen4_moe and sf == .nvfp4);
+    const safetensors = sf != .none and !((@import("cuda").kernels.flashnext_qwen4_moe or on_volta) and sf == .nvfp4);
     return std.mem.eql(u8, o.model_type, "qwen4") or std.mem.eql(u8, o.model_type, "qwen4_text") or
         tfp6 or qwen4_exl3 or qwen4_utq or (tfq5 and !flashnext) or qwen4.exlr8_release.matches(io, o.dir, o.model_type) or safetensors;
 }
 
-/// Whether `special` opens `o` outside the CUDA registry table (so registry default-spill must not apply).
-pub fn isSpecial(a: Allocator, io: std.Io, o: api.Open) bool {
+/// Whether `o` routes to the Qwen4 CUDA engine (dense Qwen4 or a supported 35B qwen4_moe checkpoint).
+pub fn isQwen4(a: Allocator, io: std.Io, o: api.Open) bool {
+    return isQwen4On(a, io, o, (@import("cuda").kernels.built_sm orelse 0) == 70);
+}
+
+/// Whether `special` opens `o` outside the CUDA registry table given `on_volta`.
+pub fn isSpecialOn(a: Allocator, io: std.Io, o: api.Open, on_volta: bool) bool {
     return std.mem.eql(u8, o.model_type, "fish_omni") or std.mem.eql(u8, o.model_type, "zonos3") or
-        isQwen4(a, io, o) or std.mem.eql(u8, o.model_type, @import("lfm2.zig").family.model_type) or
+        isQwen4On(a, io, o, on_volta) or std.mem.eql(u8, o.model_type, @import("lfm2.zig").family.model_type) or
         @import("nemotron_decision.zig").claims(a, io, o);
 }
 
-/// Drama's, ZONOS3's, Qwen4's and LFM2's own engines by model type, and the types known and not served yet.
-pub fn special(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]const u8) !Answer {
+/// `isSpecial` using `targets` and a capability probe, matching runtime `isVolta` on multi-SM builds.
+pub fn isSpecialWith(
+    a: Allocator,
+    io: std.Io,
+    o: api.Open,
+    targets: refusals.Targets,
+    capability: *const fn (Allocator, ?u32, *[]const u8) anyerror!?u32,
+) bool {
+    var problem: []const u8 = "";
+    const on_volta = (@import("cuda_sm70_refusal.zig").isVolta(a, o, false, targets, capability, &problem) catch false) orelse false;
+    return isSpecialOn(a, io, o, on_volta);
+}
+
+/// Whether `special` opens `o` outside the CUDA registry table (so registry default-spill must not apply).
+pub fn isSpecial(a: Allocator, io: std.Io, o: api.Open) bool {
+    const cuda = @import("cuda");
+    const targets: refusals.Targets = .{ .built_sm = cuda.kernels.built_sm, .sms = cuda.kernels.target_sms, .with_kernels = cuda.kernels.available };
+    const probe = struct {
+        fn get(_: Allocator, flag: ?u32, _: *[]const u8) !?u32 {
+            const environment = @import("sys").environment;
+            const ord = environment.device(flag, environment.rawText("TF_CUDA_DEVICE")) catch return null;
+            const dev = std.math.cast(c_int, ord) orelse return null;
+            var driver = cuda.Driver.open() catch return null;
+            defer driver.close();
+            return driver.capability(dev) catch null;
+        }
+    }.get;
+    return isSpecialWith(a, io, o, targets, probe);
+}
+
+/// Drama's, ZONOS3's, Qwen4's and LFM2's own engines by model type, using `on_volta` for Volta routing.
+pub fn specialOn(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, on_volta: bool, problem: *[]const u8) !Answer {
     if (@import("core").unserved.why(o.model_type)) |why| {
         problem.* = why;
         return .{ .opened = null };
     }
     if (std.mem.eql(u8, o.model_type, "fish_omni")) return .{ .opened = try @import("drama_open.zig").open(a, gpa, io, o, problem) };
     if (std.mem.eql(u8, o.model_type, "zonos3")) return .{ .opened = try @import("zonos_open.zig").open(a, gpa, io, o, problem) };
-    if (isQwen4(gpa, io, o))
+    if (isQwen4On(gpa, io, o, on_volta))
         return .{ .opened = try @import("qwen4_cuda.zig").open(a, gpa, io, o, problem) };
     if (@import("nemotron_decision.zig").claims(a, io, o)) return .{ .opened = try @import("nemotron_decision.zig").open(a, gpa, io, o, problem) };
     const lfm2 = @import("lfm2.zig");
@@ -64,6 +112,11 @@ pub fn special(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *
         return .{ .opened = null };
     }
     return .{ .opened = try lfm2.open(a, gpa, io, o, problem) };
+}
+
+/// Drama's, ZONOS3's, Qwen4's and LFM2's own engines by model type, and the types known and not served yet.
+pub fn special(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]const u8) !Answer {
+    return specialOn(a, gpa, io, o, (@import("cuda").kernels.built_sm orelse 0) == 70, problem);
 }
 
 /// A family that names its `ranks` (--tp) opens only at them; another family of its model_type takes the rest.
@@ -140,9 +193,26 @@ test "isQwen4 routes 35B qwen4_moe NVFP4, Block-FP8 and BF16 without claiming 12
     // Block-FP8 [128, 128].
     try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = "{\"model_type\":\"qwen4_moe\",\"quantization_config\":{\"quant_method\":\"fp8\",\"weight_block_size\":[128,128]}," ++ body35 ++ "}" });
     try std.testing.expect(isQwen4(std.testing.allocator, io, .{ .dir = dir, .model_type = "qwen4_exp" }));
-    // ModelOpt MIXED_PRECISION NVFP4 routes to qwen4 on standard builds and yields to -Dflashnext-qwen4-moe builds.
+    // ModelOpt MIXED_PRECISION NVFP4 routes to qwen4 on non-Volta builds (any --tp) and to flashnext on Volta.
     try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = "{\"model_type\":\"qwen4_moe\",\"quantization_config\":{\"quant_method\":\"modelopt\",\"quant_algo\":\"MIXED_PRECISION\",\"quantized_layers\":{\"model.language_model.layers.0.mlp.experts\":{\"quant_algo\":\"NVFP4\",\"group_size\":16}}}," ++ body35 ++ "}" });
-    try std.testing.expectEqual(!@import("cuda").kernels.flashnext_qwen4_moe, isQwen4(std.testing.allocator, io, .{ .dir = dir, .model_type = "qwen4_exp" }));
+    for ([_]u32{ 1, 2, 4 }) |tp| {
+        const open_req: api.Open = .{ .dir = dir, .model_type = "qwen4_exp", .tp = tp };
+        try std.testing.expectEqual(!@import("cuda").kernels.flashnext_qwen4_moe, isQwen4On(std.testing.allocator, io, open_req, false));
+        try std.testing.expectEqual(!@import("cuda").kernels.flashnext_qwen4_moe, isSpecialOn(std.testing.allocator, io, open_req, false));
+        try std.testing.expect(!isFlashNextQwen4MoeOn(std.testing.allocator, io, open_req, false));
+        try std.testing.expect(!isQwen4On(std.testing.allocator, io, open_req, true));
+        try std.testing.expect(!isSpecialOn(std.testing.allocator, io, open_req, true));
+        try std.testing.expect(isFlashNextQwen4MoeOn(std.testing.allocator, io, open_req, true));
+    }
+    // Multi-SM -Dsm=70,86 build: isSpecialWith follows runtime capability (V100 -> Flash Next, Ampere -> Qwen4).
+    const mixed: refusals.Targets = .{ .built_sm = null, .sms = &.{ 70, 86 }, .with_kernels = true };
+    const cap_fn = struct {
+        fn get(_: Allocator, device: ?u32, _: *[]const u8) !?u32 {
+            return if ((device orelse 0) == 1) @as(u32, 70) else @as(u32, 86);
+        }
+    }.get;
+    try std.testing.expect(!isSpecialWith(std.testing.allocator, io, .{ .dir = dir, .model_type = "qwen4_exp", .device = 1 }, mixed, cap_fn));
+    try std.testing.expectEqual(!@import("cuda").kernels.flashnext_qwen4_moe, isSpecialWith(std.testing.allocator, io, .{ .dir = dir, .model_type = "qwen4_exp", .device = 0 }, mixed, cap_fn));
     // 35B MLX affine stays on flashnext, not qwen4.
     try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = "{\"model_type\":\"qwen4_moe\",\"quantization_config\":{\"bits\":4,\"group_size\":32,\"mode\":\"affine\"}," ++ body35 ++ "}" });
     try std.testing.expect(!isQwen4(std.testing.allocator, io, .{ .dir = dir, .model_type = "qwen4_exp" }));
