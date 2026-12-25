@@ -6,6 +6,8 @@ const lanes = @import("lanes");
 const format = @import("serve_snapshot_layout.zig");
 const index = @import("metal_index.zig");
 const serve = @import("serve_metal.zig");
+const media = @import("serve_media.zig");
+const pictures = @import("vision_prompt.zig");
 const slide_window = @import("serve_window.zig");
 
 /// One immutable state. Its shared buffer owns every serialized byte; no live cache buffer is borrowed.
@@ -219,7 +221,7 @@ pub fn prepareCache(self: *serve.Metal, s: *lanes.Stream, c: *serve.Cache, ids: 
     }
     // The established single in-memory keep: its longest exact prefix, leaving one prompt row to run.
     var same: usize = 0;
-    const most = @min(c.hist.items.len, ids.len - 1);
+    const most = @min(c.hist.items.len, ids.len - 1, pictures.shared(if (c.pictures) |*p| &p.placed else null, s.images));
     while (same < most and c.hist.items[same] == ids[same]) same += 1;
     if (same < 64 or !slide_window.reaches(c, @intCast(same))) same = 0;
     if (same == 0) c.base = 0;
@@ -246,6 +248,8 @@ pub fn prefill(self: *serve.Metal, s: *lanes.Stream) !void {
     try self.caches.put(self.gpa, s, c);
     errdefer _ = self.caches.remove(s);
     s.cached = reused;
+    try media.begin(self, c, s, reused);
+    defer media.finish(self, c);
     var at: usize = reused;
     while (at < ids.len) {
         if (s.isCancelled()) {

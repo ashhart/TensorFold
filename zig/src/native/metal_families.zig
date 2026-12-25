@@ -161,7 +161,7 @@ pub const entries = [_]Entry{
     .{ .model_type = "inkling2_loop_text", .route = .inkling2_loop, .formats = &.{ "modelopt-nvfp4", "tfq3", "tfq5", "mlx-q4g64" }, .drafter = true },
     .{ .model_type = "inkling2", .route = .inkling2_small, .formats = &.{"exl3"}, .drafter = true, .vision = true },
     .{ .model_type = "minimax_m3_vl", .route = .minimax_m3, .formats = &.{ "mlx-q3g64", "mlx-q8g64" }, .name = "MiniMax-M3.1-Flash", .one_mac = true, .refuses_learn = true, .vision = true },
-    .{ .model_type = "hy_v4_flash", .route = .hy4, .formats = &.{ "mlx-q4g64", "mlx-q8g64" } },
+    .{ .model_type = "hy_v4_flash", .route = .hy4, .formats = &.{ "mlx-q4g64", "mlx-q8g64" }, .vision = true },
     .{ .model_type = "qwen3", .route = .qwen3, .formats = &.{"bf16"} },
     .{ .model_type = "mistral_contrastive", .route = .mistral_contrastive, .formats = &.{"bf16"} },
     .{ .model_type = "llama", .route = .llama, .formats = &.{ "bf16", "compressed-tensors-int4-g32", "tfq5", "mlx-q4g32", "mlx-q4g64", "mlx-q8g32", "mlx-q8g64" }, .name = "Llama", .one_mac = true, .refuses_learn = true, .drafter = true },
@@ -306,7 +306,7 @@ test "Metal capabilities: family table matches one-Mac, learn, drafter, vision, 
     }
     try std.testing.expect(!supportsDrafter("nemotron_h", false) and !supportsDrafter("nanbeige", false));
 
-    for ([_][]const u8{ "qwen4_exp", "glm5_next", "lfm3", "lfm3_vl", "gemma4", "gemma4_unified", "step5_vl", "minimax_m3_vl", "inkling2_loop", "inkling2", "unlimited-ocr" }) |t| {
+    for ([_][]const u8{ "qwen4_exp", "glm5_next", "lfm3", "lfm3_vl", "gemma4", "gemma4_unified", "step5_vl", "minimax_m3_vl", "inkling2_loop", "inkling2", "unlimited-ocr", "hy_v4_flash" }) |t| {
         try std.testing.expect(supportsVision(t));
     }
     try std.testing.expect(!supportsVision("qwen3_5") and !supportsVision("spark2_5") and !supportsVision("unknown"));

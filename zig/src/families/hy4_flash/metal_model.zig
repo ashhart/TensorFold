@@ -157,8 +157,10 @@ pub const Model = struct {
         if (frame.rows == 0 or cache.len != self.blocks.len) return error.BadHy4MetalFrame;
         var x = frame.streams[0];
         var y = frame.streams[1];
-        self.embedRows(e, frame.ids, x, frame.rows * ihc.streams);
-        e.barrier();
+        if (!frame.embedded) {
+            self.embedRows(e, frame.ids, x, frame.rows * ihc.streams);
+            e.barrier();
+        }
         var mem_ix: usize = 0;
         // each sub-block's tail writes the next collapse's partials (an Engram layer between them recomputes them)
         var ready = false;
@@ -245,6 +247,8 @@ pub const Frame = struct {
     rows: u32 = 0,
     /// Read out only the last row's logits (a prompt chunk); they land in logits row 0.
     last_logits: bool = false,
+    /// The first streams already hold this pass's rows (a chunk with pictures); encode starts at layer 0.
+    embedded: bool = false,
     streams: [2]Ref,
     ids: Ref,
     logits: Ref,

@@ -8,6 +8,9 @@ const index = @import("metal_index.zig");
 const engram = @import("engram.zig");
 pub const serve_window = @import("serve_window.zig");
 const rows_of = @import("serve_rows.zig");
+const media = @import("serve_media.zig");
+pub const vision = @import("metal_vision.zig");
+pub const vision_config = @import("vision_config.zig");
 pub const snapshot = @import("serve_snapshot.zig");
 pub const snapshot_layout = @import("serve_snapshot_layout.zig");
 pub const cache_slots = @import("cache_slots.zig");
@@ -21,6 +24,7 @@ pub const draft_stride: u32 = 2560; // a draft row's keys at most: a recalled li
 
 pub const Options = struct {
     capacity: u32, // slots a stream's caches hold (a multiple of 512)
+    vision: ?vision_config.Limits = null, // null: text only
 };
 
 pub const ReleaseHook = struct {
@@ -40,9 +44,16 @@ pub const Cache = struct {
     nheld: u32 = 0,
     logits: []u16, // the last pass's last row
     anchor: u32 = 0, // the row of the last pass whose final hidden the drafter reads (with no kept rows given)
+    pictures: ?media.Pictures = null,
     selected: bool = false, // the last pass's sparse layers attended recalled lists
 
+    /// A slot's time, height and width: its own number until the first picture.
+    pub fn position(self: *const Cache, slot: u32) [3]i32 {
+        return if (self.pictures) |*p| p.placed.position(slot) else @splat(@intCast(slot));
+    }
+
     pub fn deinit(self: *Cache, gpa: std.mem.Allocator) void {
+        if (self.pictures) |*p| p.deinit(gpa);
         for (self.kv) |b| b.deinit();
         for (self.token_keys) |b| if (b) |x| x.deinit();
         for (self.group_keys) |b| if (b) |x| x.deinit();
@@ -59,6 +70,7 @@ pub const Metal = struct {
     device: mtl.Device,
     queue: mtl.Queue,
     model: target.Model,
+    vision: ?*vision.Vision = null,
     draft: dfly.Draft,
     frame: target.Frame,
     dframe: dfly.Frame,
@@ -122,6 +134,8 @@ pub const Metal = struct {
         out.ahead = null;
         out.model = try target.Model.open(gpa, io, device, dir);
         errdefer out.model.deinit();
+        out.vision = if (options.vision) |limits| try vision.Vision.open(gpa, io, device, dir, limits) else null;
+        errdefer if (out.vision) |v| v.deinit();
         const t = out.model.host.config.value.text_config;
         out.vocab = t.vocab_size;
         out.pad = t.engram_pad_id;
@@ -222,6 +236,7 @@ pub const Metal = struct {
         self.dframe.deinit();
         self.frame.deinit();
         self.draft.deinit();
+        if (self.vision) |v| v.deinit();
         self.model.deinit();
         self.queue.deinit();
         self.device.deinit();
@@ -319,11 +334,23 @@ pub const Metal = struct {
         self.bind(c);
         try rows_of.stage(self, c, start, tokens);
         try serve_window.makeRoom(self, c, n);
-        try rows_of.layout(self, c.base, start, n);
+        try rows_of.layout(self, c, start, n);
         self.frame.last_logits = !all and n > 1;
         defer self.frame.last_logits = false;
         const pool = mtl.objc.Pool.push();
         defer pool.pop();
+        defer self.frame.embedded = false;
+        if (c.pictures) |*p| if (p.placed.touches(start, n)) {
+            const first = self.queue.commandBuffer();
+            const embed = first.compute(.concurrent);
+            self.model.embedRows(embed, self.frame.ids, self.frame.streams[0], n * 4);
+            embed.end();
+            first.commit();
+            first.wait();
+            if (first.failure() != null) return error.Hy4GpuFailed;
+            try media.splice(self, p, start, n);
+            self.frame.embedded = true;
+        };
         const cb = self.queue.commandBuffer();
         const e = cb.compute(.concurrent);
         _ = self.model.encode(e, &self.frame, self.lanes) catch |err| {

@@ -7,6 +7,7 @@ const Metal = @import("serve_metal.zig").Metal;
 
 pub fn buffers(self: *Metal, list: *std.ArrayList(mtl.Buffer)) !void {
     try gather(target.Model, &self.model, list, self.gpa);
+    if (self.vision) |v| try list.appendSlice(self.gpa, &v.tower.buffers());
     try gather(dfly.Draft, &self.draft, list, self.gpa);
     try gather(target.Frame, &self.frame, list, self.gpa);
     try gather(dfly.Frame, &self.dframe, list, self.gpa);
