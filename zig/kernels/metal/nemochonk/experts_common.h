@@ -41,14 +41,6 @@ constant constexpr uint NOWHERE = 0xFFFFFFFFu;
 constant constexpr uint XP_TM = 32u;
 constant constexpr uint XP_TM_P4 = 128u;
 
-inline float nc_fp4_dot4_us(ushort u, float4 x, float acc) {
-  const float2 f0 = nc_fp4_pair(u & 0xFFu);
-  const float2 f1 = nc_fp4_pair(u >> 8);
-  acc = fma(x.x, f0.x, acc); acc = fma(x.y, f0.y, acc);
-  acc = fma(x.z, f1.x, acc); acc = fma(x.w, f1.y, acc);
-  return acc;
-}
-
 // Bit-exact parallel half2 E2M1 decode for 4 bytes (8 weights, zero integer multiply).
 inline float nc_xp_fp4_dot8(uint word, float4 xa, float4 xb, float acc) {
   const half2 h04 = as_type<half2>(((word & 0x00070007u) << 9) | ((word & 0x00080008u) << 12));
@@ -183,64 +175,6 @@ inline void nc_fp4_dot32_u16_rn(device const uchar* wp16, float sc,
   nc_fp4_dot8_rn<RN>(q.y, xp, k0 + 8u,  grp);
   nc_fp4_dot8_rn<RN>(q.z, xp, k0 + 16u, grp);
   nc_fp4_dot8_rn<RN>(q.w, xp, k0 + 24u, grp);
-  #pragma clang loop unroll(full)
-  for (int r = 0; r < RN; ++r) acc[r] = fma(grp[r], sc, acc[r]);
-}
-
-template <int RN>
-inline void nc_fp4_dot8_seq_rn(uint word, device const bfloat* x0, uint K, uint k_off, thread float (&grp)[RN]) {
-  float4 wa, wb;
-  nc_xp_fp4_unpack8(word, wa, wb);
-  #pragma clang loop unroll(full)
-  for (int r = 0; r < RN; ++r) {
-    const uint4 xv = *reinterpret_cast<device const uint4*>(x0 + ulong(r) * K + k_off);
-    grp[r] += dot(nc_bf16x4(xv.xy), wa) + dot(nc_bf16x4(xv.zw), wb);
-  }
-}
-
-template <int RN>
-inline void nc_fp4_dot32_u16_seq_rn(device const uchar* wp16, float sc, device const bfloat* x0,
-                                    uint K, uint k0, thread float (&acc)[RN]) {
-  const uint4 q = *reinterpret_cast<device const uint4*>(wp16);
-  float grp[RN];
-  #pragma clang loop unroll(full)
-  for (int r = 0; r < RN; ++r) grp[r] = 0.0f;
-  nc_fp4_dot8_seq_rn<RN>(q.x, x0, K, k0 + 0u,  grp);
-  nc_fp4_dot8_seq_rn<RN>(q.y, x0, K, k0 + 8u,  grp);
-  nc_fp4_dot8_seq_rn<RN>(q.z, x0, K, k0 + 16u, grp);
-  nc_fp4_dot8_seq_rn<RN>(q.w, x0, K, k0 + 24u, grp);
-  #pragma clang loop unroll(full)
-  for (int r = 0; r < RN; ++r) acc[r] = fma(grp[r], sc, acc[r]);
-}
-
-inline float nc_fp4_dot32_u16_tg(device const uchar* wp16, threadgroup const uint4* xq) {
-  const uint4 q = *reinterpret_cast<device const uint4*>(wp16);
-  float g = 0.0f;
-  #pragma clang loop unroll(full)
-  for (uint j = 0; j < 4; ++j) {
-    const uint4 xv = xq[j];
-    g = nc_xp_fp4_dot8(q[j], nc_bf16x4(xv.xy), nc_bf16x4(xv.zw), g);
-  }
-  return g;
-}
-
-template <int RN>
-inline void nc_fp4_dot32_u16_tg_rn(device const uchar* wp16, float sc,
-                                   threadgroup const uint4* sm_x, uint k_u4, uint k_g4, thread float (&acc)[RN]) {
-  const uint4 q = *reinterpret_cast<device const uint4*>(wp16);
-  float grp[RN];
-  #pragma clang loop unroll(full)
-  for (int r = 0; r < RN; ++r) grp[r] = 0.0f;
-  #pragma clang loop unroll(full)
-  for (uint j = 0; j < 4; ++j) {
-    float4 wa, wb;
-    nc_xp_fp4_unpack8(q[j], wa, wb);
-    #pragma clang loop unroll(full)
-    for (int r = 0; r < RN; ++r) {
-      const uint4 xv = sm_x[r * k_u4 + k_g4 + j];
-      grp[r] += dot(nc_bf16x4(xv.xy), wa) + dot(nc_bf16x4(xv.zw), wb);
-    }
-  }
   #pragma clang loop unroll(full)
   for (int r = 0; r < RN; ++r) acc[r] = fma(grp[r], sc, acc[r]);
 }
