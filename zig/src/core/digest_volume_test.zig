@@ -347,13 +347,19 @@ test "digest volume: a written digest that an exact record contradicts is refuse
     try t.expectError(error.DigestFileChanged, c.on(one).remember(a, t.io, c.path, live, @splat(6)));
 }
 
-test "digest volume: a macOS file reports its APFS volume UUID and other systems report none" {
+test "digest volume: a macOS file reports its APFS volume UUID and a Linux file its local file system identity" {
     var tmp = t.tmpDir(.{});
     defer tmp.cleanup();
     try tmp.dir.writeFile(t.io, .{ .sub_path = "file", .data = "first" });
     const file = try tmp.dir.openFile(t.io, "file", .{});
     defer file.close(t.io);
     const id = try descriptor.volume(file);
+    if (builtin.os.tag == .linux) {
+        if (!descriptor.linux_statfs) return error.SkipZigTest;
+        try t.expect(id != null);
+        try t.expectEqual(id, try descriptor.volume(file));
+        return;
+    }
     if (builtin.os.tag != .macos) return t.expect(id == null);
     try t.expectEqual(id, try descriptor.volume(file));
     try t.expectEqual(try oracle(&tmp), id);
