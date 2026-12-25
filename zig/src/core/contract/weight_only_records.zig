@@ -40,7 +40,7 @@ pub const metal = blk: {
         records[i] = .{ .name = "weight-only tf_weight_only_projection" ++ suffix, .threads = 128, .tg_memory = 0, .reserved = 128 };
         records[suffixes.len + i] = .{ .name = "weight-only-wide tf_weight_only_wide" ++ suffix, .threads = 128, .tg_memory = 0, .reserved = 128 };
     }
-    // TF_WO_SPLIT's kernels and controls: 256 threads; split's part[4096], the tiles' xs and ws, the parts sum none.
+    // TF_WO_SPLIT's kernels and controls: 256 threads; split's part[4096], the tiles' xs and ws, parts_sum none.
     const tiles = 1024 * 16 + 1024 * 8;
     for ([_][]const u8{ "", "_bad_groups" }, 0..) |suffix, i| {
         const at = 2 * suffixes.len + 4 * i;

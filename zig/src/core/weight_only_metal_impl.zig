@@ -68,15 +68,16 @@ pub fn Adapter(comptime wo: type, comptime mtl: type) type {
                 for ([_]mtl.Pipeline{ s.parts_sum, s.tile_parts, s.tile, s.split }) |pipe| pipe.deinit();
             }
         };
-        fn splitPipes(device: mtl.Device, lib: mtl.Library, comptime suffix: []const u8) !SplitPipes {
-            const bases = [_][]const u8{ "tf_weight_only_split", "tf_weight_only_tile", "tf_weight_only_tile_parts", "tf_weight_only_parts_sum" };
-            var pipes: [bases.len]mtl.Pipeline = undefined;
+        /// The same kernels with group zero dropped, for the contract's controls.
+        fn badSplit(device: mtl.Device, lib: mtl.Library) !SplitPipes {
+            const kinds = [_]Kind{ .split, .tile, .tile_parts, .parts_sum };
+            var pipes: [kinds.len]mtl.Pipeline = undefined;
             var n: usize = 0;
             errdefer for (pipes[0..n]) |pipe| pipe.deinit();
-            inline for (bases) |base| {
-                pipes[n] = try mtl.Pipeline.init(device, lib, base ++ suffix, false);
+            inline for (kinds) |kind| {
+                pipes[n] = try mtl.Pipeline.init(device, lib, comptime route.symbol(kind) ++ "_bad_groups", false);
                 n += 1;
-                if (pipes[n - 1].maxThreads() < 256 or pipes[n - 1].simdWidth() != 32) return error.WeightOnlyThreads;
+                if (pipes[n - 1].maxThreads() < route.threads(kind) or pipes[n - 1].simdWidth() != 32) return error.WeightOnlyThreads;
             }
             return .{ .split = pipes[0], .tile = pipes[1], .tile_parts = pipes[2], .parts_sum = pipes[3] };
         }
@@ -153,7 +154,7 @@ pub fn Adapter(comptime wo: type, comptime mtl: type) type {
                     } else p.deinit();
                 };
                 if (opts.wo.split) {
-                    if (controls) out.split_bad_groups = try splitPipes(device, lib, "_bad_groups");
+                    if (controls) out.split_bad_groups = try badSplit(device, lib);
                     out.scratch = try device.buffer(wo.split.parts_bytes, mtl.ResourceOptions.private);
                 }
                 return out;
