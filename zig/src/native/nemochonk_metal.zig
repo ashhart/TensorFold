@@ -22,7 +22,7 @@ const Gpu = struct {
         errdefer device.deinit();
         const queue = device.queue4() catch try device.queue();
         errdefer queue.deinit();
-        const lib = try mtl.Library.fromBytes(device, metallib_mod.bytes);
+        const lib = try mtl.Library.fromBytes(device, mtl.selectMetallib(metallib_mod, mtl.objc.osVersion().major, device.tensorUnits()));
         errdefer lib.deinit();
         const k = try family.kernels.Kernels.init(device, lib);
         return .{ .device = device, .queue = queue, .lib = lib, .k = k };

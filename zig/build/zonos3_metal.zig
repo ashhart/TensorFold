@@ -1,15 +1,18 @@
 //! macOS: ZONOS3 Mini's metallib, the family module over Metal and `zig build zonos3-generate`.
 const std = @import("std");
+const metal_std = @import("metal_std.zig");
 
 const dir = "zig/kernels/metal/zonos3";
 const sources = [_][]const u8{ "backbone.metal", "codec.metal", "encoder.metal", "teacher.metal" };
 
 /// Each source with `dir` on the include path, safe math, precise fp32 functions, no contraction (CUDA's --fmad=false).
-pub fn metallib(b: *std.Build, metal_std: []const u8) std.Build.LazyPath {
+pub fn metallib(b: *std.Build, spec: metal_std.Spec) std.Build.LazyPath {
+    const target_flags = metal_std.targetFlags(b, spec);
     const link = b.addSystemCommand(&.{ "xcrun", "-sdk", "macosx", "metallib", "-o" });
     const out = link.addOutputFileArg("zonos3.metallib");
     for (sources) |name| {
-        const cc = b.addSystemCommand(&.{ "xcrun", "-sdk", "macosx", "metal", b.fmt("-std={s}", .{metal_std}), "-fmetal-math-mode=safe", "-fmetal-math-fp32-functions=precise", "-ffp-contract=off" });
+        const cc = b.addSystemCommand(&.{ "xcrun", "-sdk", "macosx", "metal", "-fmetal-math-mode=safe", "-fmetal-math-fp32-functions=precise", "-ffp-contract=off" });
+        cc.addArgs(target_flags);
         cc.addPrefixedDirectoryArg("-I", b.path(dir));
         cc.addFileInput(b.path(dir ++ "/z3_common.h"));
         cc.addArg("-c");
