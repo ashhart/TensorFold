@@ -1,12 +1,22 @@
 //! Host verifier for v0 turn-chained session receipts (docs/session-receipts.md).
-//! Pure stdlib: strict JSON admission, canonical JSON matching tools/perf_receipt.py,
-//! rules R1-R10 with the stdlib checker's failure names, and optional Ed25519 verification.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const canon = @import("session_chain_canon.zig");
 
 pub const Ed25519 = std.crypto.sign.Ed25519;
-pub const domain = "tensorfold-session-receipt-v0";
-pub const sign_prefix = "tensorfold-session-receipt-v0\n";
+pub const domain = canon.domain;
+pub const sign_prefix = canon.sign_prefix;
+pub const ParseError = canon.ParseError;
+pub const canonicalJson = canon.canonicalJson;
+pub const receiptSha256 = canon.receiptSha256;
+pub const parseDocument = canon.parseDocument;
+
+const isIntLexeme = canon.isIntLexeme;
+const isIntValue = canon.isIntValue;
+const isNumberValue = canon.isNumberValue;
+const sha256Canonical = canon.sha256Canonical;
+const tokenSha256 = canon.tokenSha256;
+const appendPythonFloatRepr = canon.appendPythonFloatRepr;
 
 pub const Failure = struct {
     where: []const u8,
@@ -45,17 +55,10 @@ pub const VerifyResult = struct {
     }
 };
 
-pub const ParseError = error{
-    InvalidJson,
-    DuplicateJsonKey,
-    NonFiniteNumber,
-    OutOfMemory,
-};
-
 const CHAIN_KEYS = [_][]const u8{ "chain_version", "head", "session_id", "turns" };
 const TURN_KEYS = [_][]const u8{
-    "engine", "notes", "parent_receipt_sha256", "request", "response",
-    "session_id", "signature", "state", "turn_index", "version",
+    "engine",     "notes",     "parent_receipt_sha256", "request",    "response",
+    "session_id", "signature", "state",                 "turn_index", "version",
 };
 const REQUEST_KEYS = [_][]const u8{ "prompt_sha256", "seed", "temperature", "tokens_in" };
 const RESPONSE_KEYS = [_][]const u8{ "finish_reason", "tokens", "tokens_sha256", "tool_calls" };
@@ -68,250 +71,6 @@ const SIGNATURE_KEYS = [_][]const u8{ "alg", "domain", "public_key", "signature"
 
 fn strLessThan(_: void, lhs: []const u8, rhs: []const u8) bool {
     return std.mem.order(u8, lhs, rhs) == .lt;
-}
-
-fn numberIsIntLexeme(s: []const u8) bool {
-    return std.mem.indexOfAny(u8, s, ".eE") == null;
-}
-
-fn findNonFinite(v: std.json.Value) ?[]const u8 {
-    switch (v) {
-        .number_string => |s| {
-            if (numberIsIntLexeme(s)) return null;
-            const f = std.fmt.parseFloat(f64, s) catch return s;
-            if (!std.math.isFinite(f)) return s;
-            return null;
-        },
-        .array => |arr| {
-            for (arr.items) |item| {
-                if (findNonFinite(item)) |bad| return bad;
-            }
-            return null;
-        },
-        .object => |obj| {
-            var it = obj.iterator();
-            while (it.next()) |entry| {
-                if (findNonFinite(entry.value_ptr.*)) |bad| return bad;
-            }
-            return null;
-        },
-        else => return null,
-    }
-}
-
-/// Strictly parses a chain document: refuses duplicate keys, NaN/Infinity and non-finite floats.
-pub fn parseDocument(gpa: Allocator, bytes: []const u8) ParseError!std.json.Parsed(std.json.Value) {
-    var parsed = std.json.parseFromSlice(std.json.Value, gpa, bytes, .{ .parse_numbers = false }) catch |err| return switch (err) {
-        error.OutOfMemory => error.OutOfMemory,
-        error.DuplicateField => error.DuplicateJsonKey,
-        else => error.InvalidJson,
-    };
-    errdefer parsed.deinit();
-    if (findNonFinite(parsed.value) != null) return error.NonFiniteNumber;
-    return parsed;
-}
-
-fn appendPythonFloatRepr(gpa: Allocator, out: *std.ArrayList(u8), value: f64) !void {
-    var buf: [400]u8 = undefined;
-    const sci = std.fmt.float.render(&buf, value, .{ .mode = .scientific }) catch unreachable;
-    var rest = sci;
-    var negative = false;
-    if (rest.len > 0 and rest[0] == '-') {
-        negative = true;
-        rest = rest[1..];
-    }
-    const e_idx = std.mem.indexOfScalar(u8, rest, 'e') orelse unreachable;
-    const mantissa = rest[0..e_idx];
-    const exp = std.fmt.parseInt(i32, rest[e_idx + 1 ..], 10) catch unreachable;
-
-    var digits_buf: [64]u8 = undefined;
-    var digits_len: usize = 0;
-    for (mantissa) |ch| {
-        if (ch == '.') continue;
-        digits_buf[digits_len] = ch;
-        digits_len += 1;
-    }
-    const digits = digits_buf[0..digits_len];
-
-    if (digits_len == 0) unreachable;
-    var all_zero = true;
-    for (digits) |ch| {
-        if (ch != '0') {
-            all_zero = false;
-            break;
-        }
-    }
-    if (negative) try out.append(gpa, '-');
-    if (all_zero) {
-        try out.appendSlice(gpa, "0.0");
-        return;
-    }
-
-    const decpt: i32 = exp + 1;
-    const len_i: i32 = @intCast(digits.len);
-    if (decpt <= -4 or decpt > 16) {
-        try out.append(gpa, digits[0]);
-        if (digits.len > 1) {
-            try out.append(gpa, '.');
-            try out.appendSlice(gpa, digits[1..]);
-        }
-        try out.append(gpa, 'e');
-        var e = decpt - 1;
-        if (e < 0) {
-            try out.append(gpa, '-');
-            e = -e;
-        } else {
-            try out.append(gpa, '+');
-        }
-        if (e < 10) try out.append(gpa, '0');
-        try out.print(gpa, "{d}", .{e});
-    } else if (decpt <= 0) {
-        try out.appendSlice(gpa, "0.");
-        var z: i32 = 0;
-        while (z < -decpt) : (z += 1) try out.append(gpa, '0');
-        try out.appendSlice(gpa, digits);
-    } else if (decpt >= len_i) {
-        try out.appendSlice(gpa, digits);
-        var z: i32 = len_i;
-        while (z < decpt) : (z += 1) try out.append(gpa, '0');
-        try out.appendSlice(gpa, ".0");
-    } else {
-        const cut: usize = @intCast(decpt);
-        try out.appendSlice(gpa, digits[0..cut]);
-        try out.append(gpa, '.');
-        try out.appendSlice(gpa, digits[cut..]);
-    }
-}
-
-fn appendJsonString(gpa: Allocator, out: *std.ArrayList(u8), s: []const u8) !void {
-    try out.append(gpa, '"');
-    var i: usize = 0;
-    while (i < s.len) {
-        const ch = s[i];
-        if (ch < 0x80) {
-            switch (ch) {
-                '"' => try out.appendSlice(gpa, "\\\""),
-                '\\' => try out.appendSlice(gpa, "\\\\"),
-                0x08 => try out.appendSlice(gpa, "\\b"),
-                0x0c => try out.appendSlice(gpa, "\\f"),
-                '\n' => try out.appendSlice(gpa, "\\n"),
-                '\r' => try out.appendSlice(gpa, "\\r"),
-                '\t' => try out.appendSlice(gpa, "\\t"),
-                else => if (ch < 0x20 or ch >= 0x7f) {
-                    try out.print(gpa, "\\u{x:0>4}", .{ch});
-                } else try out.append(gpa, ch),
-            }
-            i += 1;
-        } else {
-            const seq_len = std.unicode.utf8ByteSequenceLength(ch) catch unreachable;
-            const cp = std.unicode.utf8Decode(s[i .. i + seq_len]) catch unreachable;
-            if (cp <= 0xffff) {
-                try out.print(gpa, "\\u{x:0>4}", .{cp});
-            } else {
-                const v = cp - 0x10000;
-                const hi: u16 = @intCast(0xd800 + (v >> 10));
-                const lo: u16 = @intCast(0xdc00 + (v & 0x3ff));
-                try out.print(gpa, "\\u{x:0>4}\\u{x:0>4}", .{ hi, lo });
-            }
-            i += seq_len;
-        }
-    }
-    try out.append(gpa, '"');
-}
-
-fn appendCanonicalNumber(gpa: Allocator, out: *std.ArrayList(u8), lexeme: []const u8) !void {
-    if (numberIsIntLexeme(lexeme)) {
-        if (std.mem.eql(u8, lexeme, "-0")) {
-            try out.append(gpa, '0');
-        } else {
-            try out.appendSlice(gpa, lexeme);
-        }
-    } else {
-        const f = std.fmt.parseFloat(f64, lexeme) catch unreachable;
-        try appendPythonFloatRepr(gpa, out, f);
-    }
-}
-
-fn appendCanonicalValue(gpa: Allocator, out: *std.ArrayList(u8), value: std.json.Value, skip_receipt_fields: bool) !void {
-    switch (value) {
-        .null => try out.appendSlice(gpa, "null"),
-        .bool => |b| try out.appendSlice(gpa, if (b) "true" else "false"),
-        .integer => |i| try out.print(gpa, "{d}", .{i}),
-        .float => |f| try appendPythonFloatRepr(gpa, out, f),
-        .number_string => |s| try appendCanonicalNumber(gpa, out, s),
-        .string => |s| try appendJsonString(gpa, out, s),
-        .array => |arr| {
-            try out.append(gpa, '[');
-            for (arr.items, 0..) |item, idx| {
-                if (idx > 0) try out.append(gpa, ',');
-                try appendCanonicalValue(gpa, out, item, false);
-            }
-            try out.append(gpa, ']');
-        },
-        .object => |obj| {
-            try out.append(gpa, '{');
-            var keys: std.ArrayList([]const u8) = .empty;
-            defer keys.deinit(gpa);
-            var it = obj.iterator();
-            while (it.next()) |entry| {
-                const k = entry.key_ptr.*;
-                if (skip_receipt_fields and (std.mem.eql(u8, k, "notes") or std.mem.eql(u8, k, "signature"))) continue;
-                try keys.append(gpa, k);
-            }
-            std.mem.sort([]const u8, keys.items, {}, strLessThan);
-            for (keys.items, 0..) |k, idx| {
-                if (idx > 0) try out.append(gpa, ',');
-                try appendJsonString(gpa, out, k);
-                try out.append(gpa, ':');
-                const v = obj.get(k).?;
-                try appendCanonicalValue(gpa, out, v, false);
-            }
-            try out.append(gpa, '}');
-        },
-    }
-}
-
-/// Canonical JSON bytes: sorted keys, compact separators, ASCII escaping, Python float repr.
-pub fn canonicalJson(gpa: Allocator, value: std.json.Value) Allocator.Error![]u8 {
-    var out: std.ArrayList(u8) = .empty;
-    errdefer out.deinit(gpa);
-    try appendCanonicalValue(gpa, &out, value, false);
-    return out.toOwnedSlice(gpa);
-}
-
-fn sha256Hex(gpa: Allocator, bytes: []const u8) Allocator.Error![]u8 {
-    var digest: [32]u8 = undefined;
-    std.crypto.hash.sha2.Sha256.hash(bytes, &digest, .{});
-    const hex = std.fmt.bytesToHex(digest, .lower);
-    return gpa.dupe(u8, &hex);
-}
-
-fn sha256Canonical(gpa: Allocator, value: std.json.Value) ![]u8 {
-    var out: std.ArrayList(u8) = .empty;
-    defer out.deinit(gpa);
-    try appendCanonicalValue(gpa, &out, value, false);
-    return sha256Hex(gpa, out.items);
-}
-
-/// sha256(canonical_json(turn minus "notes" and "signature")) as lowercase hex.
-pub fn receiptSha256(gpa: Allocator, turn: std.json.Value) Allocator.Error![]u8 {
-    var out: std.ArrayList(u8) = .empty;
-    defer out.deinit(gpa);
-    try appendCanonicalValue(gpa, &out, turn, true);
-    return sha256Hex(gpa, out.items);
-}
-
-fn tokenSha256(gpa: Allocator, tokens: []const std.json.Value) ![]u8 {
-    var out: std.ArrayList(u8) = .empty;
-    defer out.deinit(gpa);
-    try out.append(gpa, '[');
-    for (tokens, 0..) |tok, idx| {
-        if (idx > 0) try out.append(gpa, ',');
-        const lex = tok.number_string;
-        if (std.mem.eql(u8, lex, "-0")) try out.append(gpa, '0') else try out.appendSlice(gpa, lex);
-    }
-    try out.append(gpa, ']');
-    return sha256Hex(gpa, out.items);
 }
 
 const Report = struct {
@@ -343,10 +102,6 @@ fn cat(gpa: Allocator, base: []const u8, suffix: []const u8) Allocator.Error![]c
     return std.fmt.allocPrint(gpa, "{s}{s}", .{ base, suffix });
 }
 
-fn isIntValue(v: std.json.Value) bool {
-    return v == .number_string and numberIsIntLexeme(v.number_string);
-}
-
 fn intGe(v: std.json.Value, n: i128) bool {
     if (!isIntValue(v)) return false;
     if (std.fmt.parseInt(i128, v.number_string, 10)) |x| {
@@ -360,13 +115,6 @@ fn intEq(v: std.json.Value, n: i128) bool {
     if (!isIntValue(v)) return false;
     const x = std.fmt.parseInt(i128, v.number_string, 10) catch return false;
     return x == n;
-}
-
-fn isNumberValue(v: std.json.Value) bool {
-    if (isIntValue(v)) return true;
-    if (v != .number_string) return false;
-    const f = std.fmt.parseFloat(f64, v.number_string) catch return false;
-    return std.math.isFinite(f);
 }
 
 fn numberGeZero(v: std.json.Value) bool {
@@ -426,7 +174,7 @@ fn valueDetail(gpa: Allocator, v: std.json.Value) Allocator.Error![]const u8 {
         .null => "None",
         .bool => |b| if (b) "True" else "False",
         .string => |s| s,
-        .number_string => |s| if (numberIsIntLexeme(s))
+        .number_string => |s| if (isIntLexeme(s))
             (if (std.mem.eql(u8, s, "-0")) "0" else s)
         else blk: {
             const f = std.fmt.parseFloat(f64, s) catch break :blk s;
@@ -450,9 +198,7 @@ fn jsonValuesEqual(gpa: Allocator, a: std.json.Value, b: std.json.Value) bool {
     if (a == .string and b == .string) return std.mem.eql(u8, a.string, b.string);
     if (a == .bool and b == .bool) return a.bool == b.bool;
     if (a == .number_string and b == .number_string) {
-        const na = isIntValue(a);
-        const nb = isIntValue(b);
-        if (na and nb) {
+        if (isIntValue(a) and isIntValue(b)) {
             return std.mem.eql(u8, if (std.mem.eql(u8, a.number_string, "-0")) "0" else a.number_string, if (std.mem.eql(u8, b.number_string, "-0")) "0" else b.number_string);
         }
         const fa = std.fmt.parseFloat(f64, a.number_string) catch return false;
@@ -783,51 +529,7 @@ fn checkChain(rep: *Report, a: Allocator, data: std.json.Value, info: *Info, opt
     info.head = computed;
 }
 
-/// Verifies a v0 session chain document against rules R1-R10; returns the computed head and failures.
-pub fn verifyChain(gpa: Allocator, bytes: []const u8, opts: VerifyOptions) !VerifyResult {
-    var arena = std.heap.ArenaAllocator.init(gpa);
-    errdefer arena.deinit();
-    const a = arena.allocator();
-
-    var rep = Report{ .a = a };
-    var info = Info{};
-
-    var parsed = std.json.parseFromSlice(std.json.Value, a, bytes, .{ .parse_numbers = false }) catch |err| {
-        const detail: []const u8 = switch (err) {
-            error.DuplicateField => "duplicate JSON key",
-            else => "invalid JSON",
-        };
-        _ = rep.check(false, "document", "json", detail);
-        if (rep.oom) return error.OutOfMemory;
-        return .{
-            .arena = arena,
-            .failures = rep.failures.items,
-            .checks = rep.checks,
-            .session = info.session,
-            .turns = info.turns,
-            .signatures_present = info.signatures_present,
-            .rows = info.rows.items,
-            .head = info.head,
-        };
-    };
-    defer parsed.deinit();
-    if (findNonFinite(parsed.value)) |bad| {
-        const detail = try std.fmt.allocPrint(a, "non-finite JSON number {s}", .{bad});
-        _ = rep.check(false, "document", "json", detail);
-        if (rep.oom) return error.OutOfMemory;
-        return .{
-            .arena = arena,
-            .failures = rep.failures.items,
-            .checks = rep.checks,
-            .session = info.session,
-            .turns = info.turns,
-            .signatures_present = info.signatures_present,
-            .rows = info.rows.items,
-            .head = info.head,
-        };
-    }
-    try checkChain(&rep, a, parsed.value, &info, opts);
-    if (rep.oom) return error.OutOfMemory;
+fn makeResult(arena: std.heap.ArenaAllocator, rep: *Report, info: *Info) VerifyResult {
     return .{
         .arena = arena,
         .failures = rep.failures.items,
@@ -838,4 +540,29 @@ pub fn verifyChain(gpa: Allocator, bytes: []const u8, opts: VerifyOptions) !Veri
         .rows = info.rows.items,
         .head = info.head,
     };
+}
+
+/// Verifies a v0 session chain document against rules R1-R10; returns the computed head and failures.
+pub fn verifyChain(gpa: Allocator, bytes: []const u8, opts: VerifyOptions) !VerifyResult {
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    errdefer arena.deinit();
+    const a = arena.allocator();
+    var rep = Report{ .a = a };
+    var info = Info{};
+
+    const outcome = try canon.parseForVerify(a, bytes);
+    switch (outcome) {
+        .fail => |detail| {
+            _ = rep.check(false, "document", "json", detail);
+            if (rep.oom) return error.OutOfMemory;
+            return makeResult(arena, &rep, &info);
+        },
+        .ok => |parsed_value| {
+            var parsed = parsed_value;
+            defer parsed.deinit();
+            try checkChain(&rep, a, parsed.value, &info, opts);
+        },
+    }
+    if (rep.oom) return error.OutOfMemory;
+    return makeResult(arena, &rep, &info);
 }
