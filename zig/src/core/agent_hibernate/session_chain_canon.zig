@@ -17,6 +17,15 @@ pub const ParseOutcome = union(enum) {
     fail: []const u8,
 };
 
+/// Maximum container nesting depth admitted in a chain document and canonicalised value.
+pub const max_nesting_depth: usize = 256;
+
+pub const CanonError = Allocator.Error || error{
+    NestingTooDeep,
+    InvalidFloat,
+    InvalidUtf8,
+};
+
 fn strLessThan(_: void, lhs: []const u8, rhs: []const u8) bool {
     return std.mem.order(u8, lhs, rhs) == .lt;
 }
@@ -36,32 +45,76 @@ pub fn isNumberValue(v: std.json.Value) bool {
     return std.math.isFinite(f);
 }
 
-fn findNonFinite(v: std.json.Value) ?[]const u8 {
+const Problem = union(enum) {
+    ok,
+    non_finite: []const u8,
+    too_deep,
+};
+
+fn findProblem(v: std.json.Value, depth: usize) Problem {
+    if (depth > max_nesting_depth) return .too_deep;
     switch (v) {
         .number_string => |s| {
-            if (isIntLexeme(s)) return null;
-            const f = std.fmt.parseFloat(f64, s) catch return s;
-            if (!std.math.isFinite(f)) return s;
-            return null;
+            if (isIntLexeme(s)) return .ok;
+            const f = std.fmt.parseFloat(f64, s) catch return .{ .non_finite = s };
+            if (!std.math.isFinite(f)) return .{ .non_finite = s };
+            return .ok;
         },
         .array => |arr| {
             for (arr.items) |item| {
-                if (findNonFinite(item)) |bad| return bad;
+                switch (findProblem(item, depth + 1)) {
+                    .ok => {},
+                    .non_finite => |bad| return .{ .non_finite = bad },
+                    .too_deep => return .too_deep,
+                }
             }
-            return null;
+            return .ok;
         },
         .object => |obj| {
             var it = obj.iterator();
             while (it.next()) |entry| {
-                if (findNonFinite(entry.value_ptr.*)) |bad| return bad;
+                switch (findProblem(entry.value_ptr.*, depth + 1)) {
+                    .ok => {},
+                    .non_finite => |bad| return .{ .non_finite = bad },
+                    .too_deep => return .too_deep,
+                }
             }
-            return null;
+            return .ok;
         },
-        else => return null,
+        else => return .ok,
     }
 }
 
-/// Strictly parses a chain document: refuses duplicate keys, NaN/Infinity and non-finite floats.
+/// Raw-byte scan: true when container nesting outside strings exceeds max_nesting_depth.
+fn exceedsNestingLimit(bytes: []const u8) bool {
+    var depth: usize = 0;
+    var in_string = false;
+    var escaped = false;
+    for (bytes) |ch| {
+        if (in_string) {
+            if (escaped) {
+                escaped = false;
+            } else if (ch == '\\') {
+                escaped = true;
+            } else if (ch == '"') {
+                in_string = false;
+            }
+        } else switch (ch) {
+            '"' => in_string = true,
+            '[', '{' => {
+                depth += 1;
+                if (depth > max_nesting_depth) return true;
+            },
+            ']', '}' => if (depth > 0) {
+                depth -= 1;
+            },
+            else => {},
+        }
+    }
+    return false;
+}
+
+/// Strictly parses: refuses duplicate keys, NaN/Infinity, non-finite floats and deep nesting.
 pub fn parseDocument(gpa: Allocator, bytes: []const u8) ParseError!std.json.Parsed(std.json.Value) {
     const outcome = try parseForVerify(gpa, bytes);
     return switch (outcome) {
@@ -72,42 +125,51 @@ pub fn parseDocument(gpa: Allocator, bytes: []const u8) ParseError!std.json.Pars
 
 /// Parses a document for verification, mapping parse failure to the stdlib checker's detail text.
 pub fn parseForVerify(a: Allocator, bytes: []const u8) Allocator.Error!ParseOutcome {
+    if (exceedsNestingLimit(bytes)) return .{ .fail = "JSON nesting too deep" };
     const parsed = std.json.parseFromSlice(std.json.Value, a, bytes, .{ .parse_numbers = false }) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.DuplicateField => return .{ .fail = "duplicate JSON key" },
         else => return .{ .fail = "invalid JSON" },
     };
-    if (findNonFinite(parsed.value)) |bad| {
-        var owned = parsed;
-        owned.deinit();
-        return .{ .fail = try std.fmt.allocPrint(a, "non-finite JSON number {s}", .{bad}) };
+    switch (findProblem(parsed.value, 0)) {
+        .ok => return .{ .ok = parsed },
+        .too_deep => {
+            var owned = parsed;
+            owned.deinit();
+            return .{ .fail = "JSON nesting too deep" };
+        },
+        .non_finite => |bad| {
+            var owned = parsed;
+            owned.deinit();
+            return .{ .fail = try std.fmt.allocPrint(a, "non-finite JSON number {s}", .{bad}) };
+        },
     }
-    return .{ .ok = parsed };
 }
 
-pub fn appendPythonFloatRepr(gpa: Allocator, out: *std.ArrayList(u8), value: f64) !void {
+pub fn appendPythonFloatRepr(gpa: Allocator, out: *std.ArrayList(u8), value: f64) CanonError!void {
     var buf: [400]u8 = undefined;
-    const sci = std.fmt.float.render(&buf, value, .{ .mode = .scientific }) catch unreachable;
+    const sci = std.fmt.float.render(&buf, value, .{ .mode = .scientific }) catch return error.InvalidFloat;
     var rest = sci;
     var negative = false;
     if (rest.len > 0 and rest[0] == '-') {
         negative = true;
         rest = rest[1..];
     }
-    const e_idx = std.mem.indexOfScalar(u8, rest, 'e') orelse unreachable;
+    const e_idx = std.mem.indexOfScalar(u8, rest, 'e') orelse return error.InvalidFloat;
     const mantissa = rest[0..e_idx];
-    const exp = std.fmt.parseInt(i32, rest[e_idx + 1 ..], 10) catch unreachable;
+    const exp = std.fmt.parseInt(i32, rest[e_idx + 1 ..], 10) catch return error.InvalidFloat;
 
     var digits_buf: [64]u8 = undefined;
     var digits_len: usize = 0;
     for (mantissa) |ch| {
         if (ch == '.') continue;
+        if (digits_len >= digits_buf.len) return error.InvalidFloat;
         digits_buf[digits_len] = ch;
         digits_len += 1;
     }
     const digits = digits_buf[0..digits_len];
 
-    if (digits_len == 0) unreachable;
+    if (digits_len == 0) return error.InvalidFloat;
     var all_zero = true;
     for (digits) |ch| {
         if (ch != '0') {
@@ -157,7 +219,7 @@ pub fn appendPythonFloatRepr(gpa: Allocator, out: *std.ArrayList(u8), value: f64
     }
 }
 
-fn appendJsonString(gpa: Allocator, out: *std.ArrayList(u8), s: []const u8) !void {
+fn appendJsonString(gpa: Allocator, out: *std.ArrayList(u8), s: []const u8) CanonError!void {
     try out.append(gpa, '"');
     var i: usize = 0;
     while (i < s.len) {
@@ -177,8 +239,8 @@ fn appendJsonString(gpa: Allocator, out: *std.ArrayList(u8), s: []const u8) !voi
             }
             i += 1;
         } else {
-            const seq_len = std.unicode.utf8ByteSequenceLength(ch) catch unreachable;
-            const cp = std.unicode.utf8Decode(s[i .. i + seq_len]) catch unreachable;
+            const seq_len = std.unicode.utf8ByteSequenceLength(ch) catch return error.InvalidUtf8;
+            const cp = std.unicode.utf8Decode(s[i .. i + seq_len]) catch return error.InvalidUtf8;
             if (cp <= 0xffff) {
                 try out.print(gpa, "\\u{x:0>4}", .{cp});
             } else {
@@ -193,7 +255,7 @@ fn appendJsonString(gpa: Allocator, out: *std.ArrayList(u8), s: []const u8) !voi
     try out.append(gpa, '"');
 }
 
-fn appendCanonicalNumber(gpa: Allocator, out: *std.ArrayList(u8), lexeme: []const u8) !void {
+fn appendCanonicalNumber(gpa: Allocator, out: *std.ArrayList(u8), lexeme: []const u8) CanonError!void {
     if (isIntLexeme(lexeme)) {
         if (std.mem.eql(u8, lexeme, "-0")) {
             try out.append(gpa, '0');
@@ -201,12 +263,13 @@ fn appendCanonicalNumber(gpa: Allocator, out: *std.ArrayList(u8), lexeme: []cons
             try out.appendSlice(gpa, lexeme);
         }
     } else {
-        const f = std.fmt.parseFloat(f64, lexeme) catch unreachable;
+        const f = std.fmt.parseFloat(f64, lexeme) catch return error.InvalidFloat;
         try appendPythonFloatRepr(gpa, out, f);
     }
 }
 
-fn appendCanonicalValue(gpa: Allocator, out: *std.ArrayList(u8), value: std.json.Value, skip_receipt_fields: bool) !void {
+fn appendCanonicalValue(gpa: Allocator, out: *std.ArrayList(u8), value: std.json.Value, skip_receipt_fields: bool, depth: usize) CanonError!void {
+    if (depth > max_nesting_depth) return error.NestingTooDeep;
     switch (value) {
         .null => try out.appendSlice(gpa, "null"),
         .bool => |b| try out.appendSlice(gpa, if (b) "true" else "false"),
@@ -218,7 +281,7 @@ fn appendCanonicalValue(gpa: Allocator, out: *std.ArrayList(u8), value: std.json
             try out.append(gpa, '[');
             for (arr.items, 0..) |item, idx| {
                 if (idx > 0) try out.append(gpa, ',');
-                try appendCanonicalValue(gpa, out, item, false);
+                try appendCanonicalValue(gpa, out, item, false, depth + 1);
             }
             try out.append(gpa, ']');
         },
@@ -238,7 +301,7 @@ fn appendCanonicalValue(gpa: Allocator, out: *std.ArrayList(u8), value: std.json
                 try appendJsonString(gpa, out, k);
                 try out.append(gpa, ':');
                 const v = obj.get(k).?;
-                try appendCanonicalValue(gpa, out, v, false);
+                try appendCanonicalValue(gpa, out, v, false, depth + 1);
             }
             try out.append(gpa, '}');
         },
@@ -246,10 +309,10 @@ fn appendCanonicalValue(gpa: Allocator, out: *std.ArrayList(u8), value: std.json
 }
 
 /// Canonical JSON bytes: sorted keys, compact separators, ASCII escaping, Python float repr.
-pub fn canonicalJson(gpa: Allocator, value: std.json.Value) Allocator.Error![]u8 {
+pub fn canonicalJson(gpa: Allocator, value: std.json.Value) CanonError![]u8 {
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(gpa);
-    try appendCanonicalValue(gpa, &out, value, false);
+    try appendCanonicalValue(gpa, &out, value, false, 0);
     return out.toOwnedSlice(gpa);
 }
 
@@ -263,15 +326,15 @@ fn sha256Hex(gpa: Allocator, bytes: []const u8) Allocator.Error![]u8 {
 pub fn sha256Canonical(gpa: Allocator, value: std.json.Value) ![]u8 {
     var out: std.ArrayList(u8) = .empty;
     defer out.deinit(gpa);
-    try appendCanonicalValue(gpa, &out, value, false);
+    try appendCanonicalValue(gpa, &out, value, false, 0);
     return sha256Hex(gpa, out.items);
 }
 
 /// sha256(canonical_json(turn minus "notes" and "signature")) as lowercase hex.
-pub fn receiptSha256(gpa: Allocator, turn: std.json.Value) Allocator.Error![]u8 {
+pub fn receiptSha256(gpa: Allocator, turn: std.json.Value) CanonError![]u8 {
     var out: std.ArrayList(u8) = .empty;
     defer out.deinit(gpa);
-    try appendCanonicalValue(gpa, &out, turn, true);
+    try appendCanonicalValue(gpa, &out, turn, true, 0);
     return sha256Hex(gpa, out.items);
 }
 
