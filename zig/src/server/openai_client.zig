@@ -13,7 +13,7 @@ pub const ClientOut = struct {
     a: Allocator,
 
     pub fn out(c: *ClientOut) Out {
-        return .{ .ctx = c, .vt = &.{ .incremental = true, .open = open, .event = event, .reply = reply, .keepalive = keepalive } };
+        return .{ .ctx = c, .vt = &.{ .incremental = true, .open = open, .event = event, .text = text, .reply = reply, .keepalive = keepalive } };
     }
 
     fn open(ctx: *anyopaque, _: usize) error{Closed}!void {
@@ -24,6 +24,11 @@ pub const ClientOut = struct {
     fn event(ctx: *anyopaque, payload: ?Value) error{Closed}!void {
         const c: *ClientOut = @ptrCast(@alignCast(ctx));
         return if (payload) |p| sse.data(c.conn, c.a, p) else sse.done(c.conn);
+    }
+
+    fn text(ctx: *anyopaque, frame: []const u8) error{Closed}!void {
+        const c: *ClientOut = @ptrCast(@alignCast(ctx));
+        return c.conn.writeAll(frame);
     }
 
     fn reply(ctx: *anyopaque, status: u16, payload: Value) void {
